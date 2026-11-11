@@ -39,8 +39,6 @@ logger = logging.getLogger("marketing.rowboat_client")
 
 
 _DEFAULT_BASE = "http://127.0.0.1:3100"
-_DEFAULT_PROJECT_ID = "c157ade4-7e8d-4f4f-a8f7-bafbbbcc"
-_DEFAULT_BEARER = "vibemind-local-key"
 _DEFAULT_TIMEOUT_S = 30
 
 
@@ -52,16 +50,25 @@ def _base_url() -> str:
 
 
 def _project_id() -> str:
-    return os.environ.get("ROWBOAT_PROJECT_ID", _DEFAULT_PROJECT_ID)
+    val = os.environ.get("ROWBOAT_PROJECT_ID", "").strip()
+    if not val:
+        raise RuntimeError("ROWBOAT_PROJECT_ID fehlt (Umgebungsvariable nicht gesetzt)")
+    return val
 
 
 def _bearer() -> str:
-    return os.environ.get("ROWBOAT_BEARER_TOKEN", _DEFAULT_BEARER)
+    val = os.environ.get("ROWBOAT_BEARER_TOKEN", "").strip()
+    if not val:
+        raise RuntimeError("ROWBOAT_BEARER_TOKEN fehlt (Umgebungsvariable nicht gesetzt)")
+    return val
 
 
 def is_configured() -> bool:
-    """Cheap config-check — usable from health endpoints."""
-    return bool(_base_url() and _project_id() and _bearer())
+    """Cheap config-check — usable from health endpoints. Never raises."""
+    try:
+        return bool(_base_url() and _project_id() and _bearer())
+    except RuntimeError:
+        return False
 
 
 # ─── Health probe ─────────────────────────────────────────────────────

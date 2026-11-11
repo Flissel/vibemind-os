@@ -1059,7 +1059,7 @@ social_perception_bridge:
 minibook:
   enabled: true
   base_url: "http://127.0.0.1:3480"
-  api_key: "mb_73338c7eacbe40609093d92975a4f140"  # BrainTest agent
+  api_key: ""  # BrainTest agent
   agent_name: "BrainTest"
   default_project_id: "46daa2f8-6f39-4cde-87c3-c95235bfb557"  # VibeMind Collaboration
   heartbeat_interval: 60            # Seconds between heartbeats

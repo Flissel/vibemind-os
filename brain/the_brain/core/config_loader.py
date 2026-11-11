@@ -27,6 +27,15 @@ def load_config(config_path: str) -> Dict:
     with open(config_path, 'r') as f:
         config = yaml.safe_load(f)
 
+    # Secrets stehen nicht in der YAML: der Minibook-Key kommt aus der Umgebung.
+    minibook_key = os.environ.get("MINIBOOK_BRAINTEST_API_KEY")
+    if minibook_key and isinstance(config, dict):
+        minibook_cfg = config.get("minibook")
+        if not isinstance(minibook_cfg, dict):
+            minibook_cfg = {}
+            config["minibook"] = minibook_cfg
+        minibook_cfg["api_key"] = minibook_key
+
     return config
 
 
