@@ -9,6 +9,7 @@
 security/pocs/defense/canary/canary.py private_ip  # Canary-Koeder (Fake-IP)
 security/pocs/defense/canary/canary.py provider_key  # Canary-Koeder (Fake-Schluessel)
 security/pocs/defense/canary/canary.py secret_assignment  # Canary-Koeder (Fake-Zugangsdaten)
+security/pocs/defense/canary/canary.py url_credentials  # Canary-Koeder (Fake-Verbindungs-URL)
 spaces/marketing/claw/webseite.py private_ip  # SSRF-Guard definiert private Netzbereiche
 spaces/marketing/claw/tests/test_webseite.py private_ip  # SSRF-Guard-Test braucht private Adressen als Testeingabe
 spaces/rowboat/rowboat/apps/x/packages/core/src/runtime/tools/channel-fetch.test.ts private_ip  # SSRF-Guard-Test (Upstream Rowboat), private Adressen als Testeingabe
@@ -40,6 +41,9 @@ spaces/rowboat/rowboat/apps/rowboat/test/plugins/plugins.repository.test.ts:1233
 spaces/rowboat/tests/test_pc_suche.py:155:9680  # Redaction-Test: leerer PEM-Header, kein Schluessel
 spaces/rowboat/tests/test_pc_suche.py:331:88ea  # Redaction-Test: erfundene Schluesselformen
 spaces/rowboat/rowboat/apps/x/apps/mobile/eas.json:33:0640  # Upstream Rowboat: App-Store-Connect Issuer-ID (Kennung, ohne .p8-Schluessel nutzlos)
+skills/security/ffuf-web-fuzzing/SKILL.md:216:7d78  # Doku-Beispiel: gekuerzter JWT-Header im Bearer, kein Token
+spaces/plugin-setup/tests/test_werkzeuge.py:1104:64a1  # Test-Fake (fake-Bearer in Attrappen-Antwort)
+spaces/rowboat/tests/test_pc_suche.py:329:e3ca  # Redaction-Test: erfundener Bearer-Wert
 
 # Binaere Medien (kein Text, nicht scanbar): Endungen und ein Einzelpfad
 *.png  # Bilder

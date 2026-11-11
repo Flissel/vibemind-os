@@ -424,3 +424,123 @@ def test_allowlist_pfad_regel_gilt_nur_fuer_diese_regel(tmp_path):
     assert sorted(x.rule for x in v) == ["private_ip", "secret_assignment"]
     assert [x.rule for x in pe.apply_allow(v, ["d/ private_ip"])] == ["secret_assignment"]
     assert [x.rule for x in pe.apply_allow(v, ["d/a.py private_ip"])] == ["secret_assignment"]
+
+
+def _alnum(n: int) -> str:
+    """Zufaellige Buchstaben/Ziffern mit mindestens einer Ziffer und einem Buchstaben."""
+    import string
+    abc = string.ascii_letters + string.digits
+    while True:
+        v = "".join(secrets.choice(abc) for _ in range(n))
+        if any(c.isdigit() for c in v) and any(c.isalpha() for c in v) and pe._entropy(v) >= 3.6:
+            return v
+
+
+@pytest.mark.parametrize("bau", [
+    lambda: "gsk_" + _alnum(52),
+    lambda: "sk_" + "live_" + _alnum(24),
+    lambda: "rk_" + "live_" + _alnum(24),
+    lambda: "AI" + "za" + _alnum(35),
+    lambda: "xox" + "b-" + "-".join(str(10**11 + secrets.randbelow(10**11)) for _ in range(2)) + "-" + _alnum(24),
+    lambda: "xox" + "p-" + _alnum(30),
+    lambda: "hf_" + _alnum(34),
+    lambda: "gh" + "o_" + _alnum(36),
+    lambda: "gh" + "s_" + _alnum(36),
+    lambda: "gh" + "u_" + _alnum(36),
+    lambda: "gh" + "r_" + _alnum(36),
+    lambda: "github" + "_pat_" + _alnum(22) + "_" + _alnum(59),
+    lambda: "sm" + "_" + _alnum(32),
+    lambda: str(1000000000 + secrets.randbelow(10**9)) + ":AA" + _alnum(33),
+], ids=["gsk", "sk_live", "rk_live", "AIza", "xoxb", "xoxp", "hf", "gho", "ghs", "ghu", "ghr",
+        "github_pat", "sm", "telegram"])
+def test_praefix_schluessel_ohne_zuweisung(tmp_path, bau):
+    wert = bau()
+    (tmp_path / "a.md").write_text(f"siehe {wert} im Text\n")
+    v = scan_tree(tmp_path, frozenset())
+    assert [x.rule for x in v] == ["provider_key"]
+    assert wert not in repr(v)
+
+
+@pytest.mark.parametrize("zeile", [
+    "sm_config = load()",
+    "from sm_utils import sm_client_factory_builder",
+    "hf_hub_download(repo_id)",
+    "gho_ = 1",
+    "xoxb-",
+    "AIza_kurz",
+    "port 12345678:abc",
+])
+def test_praefix_bezeichner_sind_ok(tmp_path, zeile):
+    (tmp_path / "a.py").write_text(zeile + "\n")
+    assert scan_tree(tmp_path, frozenset()) == []
+
+
+def test_sm_mit_niedriger_entropie_ist_ok(tmp_path):
+    (tmp_path / "a.py").write_text("x = sm_" + "ab1" * 10 + "\n")
+    assert scan_tree(tmp_path, frozenset()) == []
+
+
+def test_zugangsdaten_in_url(tmp_path):
+    pw = _alnum(14)
+    (tmp_path / "a.env").write_text(f"DB=postgresql://app:{pw}@db.example.test:5432/x\n")
+    v = scan_tree(tmp_path, frozenset())
+    assert [x.rule for x in v] == ["url_credentials"]
+    assert pw not in repr(v)
+
+
+def test_zugangsdaten_in_url_mit_sonderzeichen(tmp_path):
+    pw = _alnum(14) + "!#&"
+    (tmp_path / "a.env").write_text(f"redis://user:{pw}@cache.example.test\n")
+    assert [x.rule for x in scan_tree(tmp_path, frozenset())] == ["url_credentials"]
+
+
+@pytest.mark.parametrize("zeile", [
+    "postgresql://postgres:postgres@localhost:5432/db",
+    "postgresql://user:password@localhost/db",
+    "postgresql://user:${DB_PASS}@localhost/db",
+    "postgresql://user:<passwort>@localhost/db",
+    "https://user:****@host.example.test",
+    "redis://:changeme@localhost:6379",
+    "https://user:kurz@host.example.test",
+    "postgresql://u:{pw}@h/db",
+    "https://example.test/pfad@version",
+])
+def test_url_platzhalter_sind_ok(tmp_path, zeile):
+    (tmp_path / "a.md").write_text(zeile + "\n")
+    assert scan_tree(tmp_path, frozenset()) == []
+
+
+def test_bearer_token(tmp_path):
+    t = _alnum(40)
+    (tmp_path / "a.sh").write_text(f'curl -H "Authorization: Bearer {t}" https://api.example.test\n')
+    v = scan_tree(tmp_path, frozenset())
+    assert [x.rule for x in v] == ["bearer_token"]
+    assert t not in repr(v)
+
+
+@pytest.mark.parametrize("zeile", [
+    'headers = {"Authorization": f"Bearer {self.api_key}"}',
+    "Authorization: Bearer ${ROWBOAT_BEARER_TOKEN_VALUE}",
+    "Authorization: Bearer <your-token-goes-here-123>",
+    "Authorization: Bearer YOUR_TOKEN_HERE_1234567890",
+    "Authorization: Bearer xxxxxxxxxxxxxxxxxxxxxxxxxxx",
+])
+def test_bearer_platzhalter_sind_ok(tmp_path, zeile):
+    (tmp_path / "a.py").write_text(zeile + "\n")
+    assert scan_tree(tmp_path, frozenset()) == []
+
+
+def test_pgp_private_key_block(tmp_path):
+    (tmp_path / "k.asc").write_text("-----BEGIN PGP PRIVATE " + "KEY BLOCK-----\n")
+    assert [x.rule for x in scan_tree(tmp_path, frozenset())] == ["private_key"]
+
+
+def test_private_term_mit_unterstrich(tmp_path):
+    kern = secrets.token_hex(4)
+    t = _terms(tmp_path, "host-" + kern)
+    root = tmp_path / "r"
+    root.mkdir()
+    (root / "a.py").write_text(f"ZIEL = host_{kern}\nx = mein_host_{kern}_vm\n")
+    v = scan_tree(root, t)
+    assert [(x.line, x.rule) for x in v] == [(1, "private_term"), (2, "private_term")]
+    assert kern not in repr(v)

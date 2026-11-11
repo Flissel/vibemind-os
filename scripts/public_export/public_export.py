@@ -158,18 +158,45 @@ _ASSIGN = re.compile(
     r"""([A-Za-z0-9_\-+/=]{20,})(?![\w(.\[])""",
     re.IGNORECASE,
 )
-_PEM = re.compile(r"-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----")
+_PEM = re.compile(r"-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----")
 _SIMPLE: list[tuple[str, re.Pattern[str]]] = [
     ("provider_key", re.compile(r"\bsk-(?:or-v1-|ant-|proj-)?[A-Za-z0-9_\-]{20,}")),
     ("provider_key", re.compile(r"\bsb_secret_[A-Za-z0-9_\-]{10,}")),
-    ("provider_key", re.compile(r"\bghp_[A-Za-z0-9]{30,}")),
+    ("provider_key", re.compile(r"\bgh[oprsu]_[A-Za-z0-9]{30,}")),
     ("provider_key", re.compile(r"\bgithub_pat_[A-Za-z0-9_]{30,}")),
+    ("provider_key", re.compile(r"\bgsk_[A-Za-z0-9]{20,}")),                    # Groq
+    ("provider_key", re.compile(r"\b[sr]k_live_[A-Za-z0-9]{16,}")),             # Stripe
+    ("provider_key", re.compile(r"\bAIza[0-9A-Za-z_\-]{35}(?![0-9A-Za-z_\-])")),  # Google
+    ("provider_key", re.compile(r"\bxox[abprs]-[A-Za-z0-9-]{10,}")),            # Slack
+    ("provider_key", re.compile(r"\bhf_[A-Za-z0-9]{30,}")),                     # Hugging Face
+    ("provider_key", re.compile(r"(?<![\w:])\d{8,10}:[A-Za-z0-9_-]{35}(?![A-Za-z0-9_-])")),  # Telegram-Bot
     ("personal_email", re.compile(r"[\w.+-]+@(?:gmail\.com|gmx\.de|web\.de|t-online\.de)\b", re.I)),
     ("iban", re.compile(r"\bDE\d{2}(?:\s?\d{4}){4}\s?\d{2}\b")),
     ("internal_host", re.compile(r"\btail[0-9a-f]{6}\.ts\.net\b", re.I)),
 ]
 _AKIA_EXAMPLE = "AKIAIOSFODNN7EXAMPLE"
-_TOKEN = re.compile(r"[A-Za-z0-9.-]{4,}")
+_TOKEN = re.compile(r"[A-Za-z0-9._-]{4,}")
+# sm_ zaehlt nur mit Laenge, Ziffer und Entropie (sm_config ist ein Bezeichner).
+_SM = re.compile(r"\bsm_([A-Za-z0-9]{24,})(?![A-Za-z0-9_])")
+_URL_CRED = re.compile(r"\b[A-Za-z][A-Za-z0-9+.\-]*://([^\s:/@\"'<>]+):([^\s@/\"'<>]{6,})@[^\s/@]")
+_BEARER = re.compile(r"\bBearer\s+([A-Za-z0-9._~+/=\-]{20,})", re.IGNORECASE)
+_PLATZHALTER_WORTE = ("password", "passwort", "passwd", "changeme", "example", "placeholder",
+                      "your", "dummy", "redacted", "geheim", "secret", "token", "xxxx")
+
+
+def _platzhalter(wert: str) -> bool:
+    """Offensichtliche Platzhalter (${X}, <pw>, ****, changeme, xxxx) statt echter Werte."""
+    if any(c in wert for c in "${}<>*%[]"):
+        return True
+    w = wert.lower()
+    if len(set(w)) <= 2:
+        return True
+    return any(x in w for x in _PLATZHALTER_WORTE)
+
+
+def _geheimnis_form(wert: str, schwelle: float = 3.3) -> bool:
+    """Bezeichner/Funktionsaufrufe haben keine Ziffern; echte Secrets fast immer."""
+    return _entropy(wert) >= schwelle and bool(re.search(r"\d", wert)) and bool(re.search(r"[A-Za-z]", wert))
 
 
 def load_private_terms(path: Path | None = None) -> frozenset[str]:
@@ -180,11 +207,15 @@ def load_private_terms(path: Path | None = None) -> frozenset[str]:
 
 
 def _term_candidates(token: str):
-    """Token, seine Domain-Labels und alle zusammenhaengenden Bindestrich-Teilfolgen, kleingeschrieben."""
-    token = token.strip(".-").lower()
+    """Token, seine Domain-Labels und alle zusammenhaengenden Teilfolgen, kleingeschrieben.
+
+    Teilfolgen entstehen an "-" und "_" und werden mit "-" verbunden: host_abcd ergibt host-abcd.
+    """
+    token = token.strip("._-").lower()
     yield token
     for label in token.split("."):
-        parts = [p for p in label.split("-") if p]
+        yield label
+        parts = [p for p in re.split(r"[-_]", label) if p]
         n = min(len(parts), 8)
         for i in range(n):
             for j in range(i + 1, n + 1):
@@ -253,10 +284,19 @@ def _scan_line(rel: str, no: int, line: str, terms: frozenset[str]) -> list[Viol
     for rule, rx in _SIMPLE:
         for m in rx.finditer(line):
             found.append(Violation(rel, no, rule, _h4(m.group(0))))
+    for m in _SM.finditer(line):
+        if _geheimnis_form(m.group(1), 3.5):
+            found.append(Violation(rel, no, "provider_key", _h4(m.group(0))))
+    for m in _URL_CRED.finditer(line):
+        user, pw = m.group(1), m.group(2)
+        if not _platzhalter(pw) and pw.lower() != user.lower():
+            found.append(Violation(rel, no, "url_credentials", _h4(pw)))
+    for m in _BEARER.finditer(line):
+        if not _platzhalter(m.group(1)) and _geheimnis_form(m.group(1), 3.0):
+            found.append(Violation(rel, no, "bearer_token", _h4(m.group(1))))
     for m in _ASSIGN.finditer(line):
         val = m.group(1)
-        # Bezeichner/Funktionsaufrufe haben keine Ziffern; echte Secrets fast immer.
-        if _entropy(val) >= 3.3 and re.search(r"\d", val) and re.search(r"[A-Za-z]", val):
+        if _geheimnis_form(val):
             found.append(Violation(rel, no, "secret_assignment", _h4(val)))
     if terms:
         for d in _private_term_hits(line, terms):
@@ -340,7 +380,7 @@ MEDIA_EXT = frozenset({"png", "jpg", "jpeg", "webp", "gif", "ico", "woff", "woff
 
 RULES = frozenset({
     "private_key", "private_ip", "supabase_service_role", "provider_key", "personal_email", "iban",
-    "internal_host", "secret_assignment", "private_term",
+    "internal_host", "url_credentials", "bearer_token", "secret_assignment", "private_term",
     "unscanned", "private_submodule",
 })
 
