@@ -1,0 +1,4 @@
+# Bewusste Ausnahmen vom Secret-Gate. Zwei Formen:
+#   pfad:zeile:h4         eine einzelne Fundstelle (h4 = sha256[:4] aus der Gate-Ausgabe)
+#   pfad oder prefix/     ganze Datei bzw. Verzeichnis
+# Jede Zeile darf mit "# Grund" enden.

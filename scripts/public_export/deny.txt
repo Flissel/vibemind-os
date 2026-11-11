@@ -1,0 +1,15 @@
+security/pocs/offense/
+security/poc_site_verifier/
+ops/poc_site_verifier/
+ops/pocs/git_agents/
+ops/pc-cleaner/
+docs/operations/
+docs/superpowers/
+docs/reviews/
+E2E-PROOF.md
+MERGE-REPORT.md
+migration_report.json
+spaces/autogen/config/
+spaces/autogen/farm/minibook/domino_agents.json
+spaces/autogen/planner/_lib/
+spaces/video/vibevideo_deepfake

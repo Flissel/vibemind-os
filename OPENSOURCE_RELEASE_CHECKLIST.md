@@ -219,3 +219,5 @@ When all 5 commands return clean: **ready to publish.**
 | `python shared/scripts/sanitize_env.py --root . --in-place` | Rewrite real `.env` files (DANGER) |
 | `git grep -nE "sk-or-v[0-9]|sk-proj-"` | Final grep for raw keys |
 | `pip install -e shared/` | Install vibemind-shared editable |
+
+Snapshot-Export mit Deny-Liste und Secret-Gate: `py -I scripts/public_export/public_export.py --source <rev> --out <dir> --check-only` (Exit 0 = sauber, Exit 2 = Gate-Verstoss; Ausnahmen in `scripts/public_export/allow.txt`).
