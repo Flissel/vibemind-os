@@ -16,13 +16,6 @@ brain/the_brain/docs/OPENROUTER_SWARM_SETUP.md:314:9a91  # Doku-Platzhalter (YOU
 brain/the_brain/tests/test_safety_regulation.py:396:106c  # Test-Fake bzw. Redaction-Marker, kein echter Wert
 ops/git_agent/README.md:20:46eb  # Platzhalter xxx... in Beispiel
 ops/mcp/secrets.example.json:3:46eb  # Platzhalter xxx... in Beispiel
-ops/pocs/distributed/legitimate_worker.py:110:4388  # PoC-Demo mit erfundenem Fake-Key
-ops/pocs/docker/setup_db.py:81:4388  # PoC-Demo mit erfundenem Fake-Key
-ops/pocs/docker/silent_attack_demo.py:270:76f9  # PoC-Demo mit erfundenem Fake-Key
-scripts/public_export/public_export.py:147:040d  # Gate-Regex nennt die verbotenen Hostnamen selbst (kein Fund)
-scripts/public_export/public_export.py:147:4d6b  # Gate-Regex nennt die verbotenen Hostnamen selbst (kein Fund)
-scripts/public_export/public_export.py:147:8434  # Gate-Regex nennt die verbotenen Hostnamen selbst (kein Fund)
-scripts/public_export/public_export.py:147:d20d  # Gate-Regex nennt die verbotenen Hostnamen selbst (kein Fund)
 security/pocs/defense/network_monitor/honeypot.py:779:76c0  # Honeypot-Koeder mit Fake-Zugangsdaten
 spaces/mirofish/mirofish/backend/uv.lock:1570:666e  # Paketversion, keine IP
 spaces/mirofish/mirofish/backend/uv.lock:1573:666e  # Paketversion, keine IP
@@ -34,10 +27,23 @@ spaces/rowboat/rowboat/apps/rowboat/test/plugins/plugin-shadow-parity.test.ts:6:
 spaces/rowboat/rowboat/apps/rowboat/test/plugins/plugin-shadow-parity.test.ts:165:1627  # Test-Fake bzw. Redaction-Marker, kein echter Wert
 spaces/rowboat/rowboat/apps/rowboat/test/plugins/plugin-shadow-parity.test.ts:170:1627  # Test-Fake bzw. Redaction-Marker, kein echter Wert
 spaces/rowboat/rowboat/apps/x/packages/core/src/integrations/openfang-integrations.test.ts:187:f504  # SSRF-Test (Upstream Rowboat): private Adresse als Testeingabe
-spaces/rowboat/tests/test_pc_suche.py:314:88ea  # Test-Fake bzw. Redaction-Marker, kein echter Wert
 spaces/rowboat/tests/test_rowboat_umzug.py:25:7c7d  # Test-Fake bzw. Redaction-Marker, kein echter Wert
 spaces/rowboat/tests/test_werkzeuge_gitea.py:23:deb8  # Test-Fake (0123456789abcdef-Muster bzw. GEHEIM-Marker)
 spaces/rowboat/tests/test_werkzeuge_github.py:23:7e7c  # Test-Fake (0123456789abcdef-Muster bzw. GEHEIM-Marker)
-spaces/rowboat/tests/test_werkzeuge_server.py:26:7331  # Test-Fake (0123456789abcdef-Muster bzw. GEHEIM-Marker)
 spaces/rowboat/tests/test_werkzeuge_server.py:193:deb8  # Test-Fake (0123456789abcdef-Muster bzw. GEHEIM-Marker)
 supabase/heal.sh:39:9705  # oeffentlicher Supabase-CLI-Standard-Key fuer lokales Dev (publishable)
+spaces/rowboat/rowboat/apps/rowboat/test/plugins/plugins.repository.test.ts:1233:da52  # Redaction-Test: leerer PEM-Header als Eingabe (Upstream Rowboat)
+spaces/rowboat/tests/test_pc_suche.py:155:9680  # Redaction-Test: leerer PEM-Header, kein Schluessel
+spaces/rowboat/tests/test_pc_suche.py:331:88ea  # Redaction-Test: erfundene Schluesselformen (sk-proj-abcdefghijklmnop)
+spaces/rowboat/rowboat/apps/x/apps/mobile/eas.json:33:0640  # Upstream Rowboat: App-Store-Connect Issuer-ID (Kennung, ohne .p8-Schluessel nutzlos)
+
+# Binaere Medien (kein Text, nicht scanbar): Endungen und ein Einzelpfad
+*.png  # Bilder
+*.jpg  # Bilder
+*.jpeg  # Bilder
+*.webp  # Bilder
+*.gif  # Bilder
+*.ico  # Icons
+*.woff2  # Schriftdateien
+*.mp3  # Audio (Upstream Rowboat Tour)
+spaces/rowboat/rowboat/apps/x/apps/main/icons/icon.icns  # macOS-Icon (Binaer)
