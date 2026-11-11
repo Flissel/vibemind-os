@@ -390,6 +390,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--terms", default=str(TERMS_FILE), help="Datei mit sha256-Hashes privater Begriffe")
     ap.add_argument("--repo", default=str(REPO_ROOT))
     args = ap.parse_args(argv)
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(errors="backslashreplace")   # Pfade mit Nicht-cp1252-Zeichen
 
     created_out: Path | None = None
     if args.source_dir:
