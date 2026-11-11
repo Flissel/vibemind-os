@@ -203,7 +203,7 @@ def test_domain_allowlist_external_aborts(fake):
         _check("gate5_external_aborts", False)
     except sp.ParanoidAbort as e:
         _check("gate5_external_aborts",
-               e.guard == "domain_allowlist" and "gmail.com" in str(e))
+               e.guard == "domain_allowlist" and "example.com" in str(e))
 
 
 @with_db
