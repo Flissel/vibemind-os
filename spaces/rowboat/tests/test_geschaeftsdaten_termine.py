@@ -11,6 +11,7 @@ sys.path.insert(0, str(_ROWBOAT / "geschaeftsdaten"))
 sys.path.insert(0, str(_ROWBOAT.parents[1]))
 
 from geschaeftsdaten_fake import ereignis  # noqa: E402
+import termine  # noqa: E402
 from termine import Termin, gesperrte_termin_schluessel, termine_aus, termine_soll  # noqa: E402
 
 HEUTE = date(2026, 11, 8)
@@ -226,10 +227,18 @@ def test_front_matter_hat_uhrzeit_und_dauer_nur_wenn_vorhanden():
     assert "uhrzeit" not in kopf and "dauer_minuten" not in kopf
 
 
+def test_sales_ui_aus_umgebung():
+    f = termine.sales_ui_aus_umgebung
+    assert f({}) == "http://127.0.0.1"
+    assert f({"SALES_UI_URL": " https://ui.example.test/ "}) == "https://ui.example.test"
+    assert f({"VIBEMIND_VM_NAME": "vm", "VIBEMIND_TAILNET_DOMAIN": ".example-tailnet.ts.net"}) == "https://vm.example-tailnet.ts.net"
+    assert f({"VIBEMIND_VM_NAME": "vm"}) == "http://127.0.0.1"
+
+
 def test_kalender_ist_ein_markdown_link_und_hinweis_ist_neutral():
     t = Termin("l1", "u1", date(2026, 11, 12), None, None, None, None)
     soll = {s.schluessel: s for s in _soll([t])}
-    assert "](https://vm-host-1.example-tailnet.ts.net/kalender)" in soll["termine:uebersicht"].inhalt
+    assert f"]({termine.SALES_UI}/kalender)" in soll["termine:uebersicht"].inhalt
     assert "`/kalender`" not in soll["termine:uebersicht"].inhalt
     assert "nächtliche" not in soll["termin:l1:u1"].inhalt
     assert "Änderungen hier gehen verloren" in soll["termin:l1:u1"].inhalt

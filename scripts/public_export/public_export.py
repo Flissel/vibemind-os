@@ -127,15 +127,22 @@ def export_tree(source_rev: str, out_dir: Path, deny: list[str], repo: Path | No
 
 # --------------------------------------------------------------------------- scan
 
+TERMS_FILE = HERE / "private_terms.sha256"
+BLOCK = 20000
+OVERLAP = 2000
+
 _IP = re.compile(r"(?<![\d.])(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})(?!\d|\.\d)")
 _JWT = re.compile(r"eyJ[A-Za-z0-9_-]{5,}\.(eyJ[A-Za-z0-9_-]{5,})\.[A-Za-z0-9_-]{3,}")
 _AKIA = re.compile(r"\bAKIA[0-9A-Z]{16}\b")
+_KEYWORDS = r"(?:api[_-]?key|token|secret|passw(?:or)?d|service[_-]?role|private[_-]?key|access[_-]?key)"
 _ASSIGN = re.compile(
-    r"""(?ix)(?:api[_-]?key|token|secret|passw(?:or)?d)["']?\s*[:=]\s*["']?([A-Za-z0-9_\-+/=]{20,})(?![\w(.\[])"""
+    _KEYWORDS + r"""\w*["']?"""                       # Name, auch SECRET_KEY, STRIPE_SECRET_KEY
+    r"""(?:\s*:\s*[A-Za-z_][\w.\[\], |]*)?"""         # optionale Typannotation (api_key: str = ...)
+    r"""\s*[:=]\s*(?:[bBrRuU]{1,2}(?=["']))?["']?"""  # b"..." / r'...'
+    r"""([A-Za-z0-9_\-+/=]{20,})(?![\w(.\[])""",
+    re.IGNORECASE,
 )
-_PEM = re.compile(
-    r"-----BEGIN (?:[A-Z]+ )*PRIVATE KEY-----\s*([A-Za-z0-9+/=\s]{40,}?)-----END (?:[A-Z]+ )*PRIVATE KEY-----"
-)
+_PEM = re.compile(r"-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----")
 _SIMPLE: list[tuple[str, re.Pattern[str]]] = [
     ("provider_key", re.compile(r"\bsk-(?:or-v1-|ant-|proj-)?[A-Za-z0-9_\-]{20,}")),
     ("provider_key", re.compile(r"\bsb_secret_[A-Za-z0-9_\-]{10,}")),
@@ -144,9 +151,39 @@ _SIMPLE: list[tuple[str, re.Pattern[str]]] = [
     ("personal_email", re.compile(r"[\w.+-]+@(?:gmail\.com|gmx\.de|web\.de|t-online\.de)\b", re.I)),
     ("iban", re.compile(r"\bDE\d{2}(?:\s?\d{4}){4}\s?\d{2}\b")),
     ("internal_host", re.compile(r"\btail[0-9a-f]{6}\.ts\.net\b", re.I)),
-    ("internal_host", re.compile(r"\b(?:desktop-p303ria|vibemind-offload-1|offload-vm|proxmox)\b", re.I)),
 ]
 _AKIA_EXAMPLE = "AKIAIOSFODNN7EXAMPLE"
+_TOKEN = re.compile(r"[A-Za-z0-9.-]{4,}")
+
+
+def load_private_terms(path: Path | None = None) -> frozenset[str]:
+    """sha256-Hexwerte (kleingeschrieben) bekannter Infra-Namen; der Klartext steht nirgends im Repo."""
+    return frozenset(
+        t.lower() for t in load_list(path or TERMS_FILE) if re.fullmatch(r"[0-9a-fA-F]{64}", t)
+    )
+
+
+def _term_candidates(token: str):
+    """Token, seine Domain-Labels und alle zusammenhaengenden Bindestrich-Teilfolgen, kleingeschrieben."""
+    token = token.strip(".-").lower()
+    yield token
+    for label in token.split("."):
+        parts = [p for p in label.split("-") if p]
+        n = min(len(parts), 8)
+        for i in range(n):
+            for j in range(i + 1, n + 1):
+                yield "-".join(parts[i:j])
+
+
+def _private_term_hits(line: str, terms: frozenset[str]) -> list[str]:
+    hits: list[str] = []
+    for m in _TOKEN.finditer(line):
+        for cand in _term_candidates(m.group(0)):
+            if len(cand) >= 4:
+                d = hashlib.sha256(cand.encode("utf-8")).hexdigest()
+                if d in terms:
+                    hits.append(d)
+    return hits
 
 
 def _private_ip(m: re.Match[str]) -> bool:
@@ -172,49 +209,108 @@ def _jwt_is_service_role(payload_b64: str) -> bool:
     return isinstance(data, dict) and data.get("role") == "service_role"
 
 
-def _scan_text(rel: str, text: str) -> list[Violation]:
+def _blocks(line: str):
+    """Lange Zeilen in ueberlappenden Bloecken scannen statt zu kuerzen."""
+    if len(line) <= BLOCK:
+        yield line
+        return
+    step = BLOCK - OVERLAP
+    for start in range(0, len(line), step):
+        yield line[start:start + BLOCK]
+        if start + BLOCK >= len(line):
+            break
+
+
+def _scan_line(rel: str, no: int, line: str, terms: frozenset[str]) -> list[Violation]:
     found: list[Violation] = []
-    for m in _PEM.finditer(text):
-        found.append(Violation(rel, text.count("\n", 0, m.start()) + 1, "private_key", _h4(m.group(1))))
-    for no, line in enumerate(text.splitlines(), 1):
-        if len(line) > 20000:
-            line = line[:20000]
-        for m in _IP.finditer(line):
-            if _private_ip(m):
-                found.append(Violation(rel, no, "private_ip", _h4(m.group(0))))
-        for m in _JWT.finditer(line):
-            if _jwt_is_service_role(m.group(1)):
-                found.append(Violation(rel, no, "supabase_service_role", _h4(m.group(0))))
-        for m in _AKIA.finditer(line):
-            if m.group(0) != _AKIA_EXAMPLE:
-                found.append(Violation(rel, no, "provider_key", _h4(m.group(0))))
-        for rule, rx in _SIMPLE:
-            for m in rx.finditer(line):
-                found.append(Violation(rel, no, rule, _h4(m.group(0))))
-        for m in _ASSIGN.finditer(line):
-            val = m.group(1)
-            # Bezeichner/Funktionsaufrufe haben keine Ziffern; echte Secrets fast immer.
-            if _entropy(val) >= 3.3 and re.search(r"\d", val) and re.search(r"[A-Za-z]", val):
-                found.append(Violation(rel, no, "secret_assignment", _h4(val)))
+    for m in _PEM.finditer(line):
+        found.append(Violation(rel, no, "private_key", _h4(line[m.end():m.end() + 64])))
+    for m in _IP.finditer(line):
+        if _private_ip(m):
+            found.append(Violation(rel, no, "private_ip", _h4(m.group(0))))
+    for m in _JWT.finditer(line):
+        if _jwt_is_service_role(m.group(1)):
+            found.append(Violation(rel, no, "supabase_service_role", _h4(m.group(0))))
+    for m in _AKIA.finditer(line):
+        if m.group(0) != _AKIA_EXAMPLE:
+            found.append(Violation(rel, no, "provider_key", _h4(m.group(0))))
+    for rule, rx in _SIMPLE:
+        for m in rx.finditer(line):
+            found.append(Violation(rel, no, rule, _h4(m.group(0))))
+    for m in _ASSIGN.finditer(line):
+        val = m.group(1)
+        # Bezeichner/Funktionsaufrufe haben keine Ziffern; echte Secrets fast immer.
+        if _entropy(val) >= 3.3 and re.search(r"\d", val) and re.search(r"[A-Za-z]", val):
+            found.append(Violation(rel, no, "secret_assignment", _h4(val)))
+    if terms:
+        for d in _private_term_hits(line, terms):
+            found.append(Violation(rel, no, "private_term", d[:4]))
     return found
 
 
-def scan_tree(root: Path) -> list[Violation]:
+def _scan_text(rel: str, text: str, terms: frozenset[str] = frozenset()) -> list[Violation]:
+    found: list[Violation] = []
+    for no, line in enumerate(text.splitlines(), 1):
+        for block in _blocks(line):
+            found.extend(_scan_line(rel, no, block, terms))
+    return found
+
+
+def _lesbar(text: str) -> bool:
+    return sum(c.isprintable() or c in "\r\n\t" for c in text) >= 0.9 * len(text)
+
+
+def _decode(data: bytes) -> str | None:
+    """Text aus den Rohbytes oder None, wenn die Datei nicht als Text lesbar ist."""
+    if data.startswith((b"\xff\xfe", b"\xfe\xff")):
+        try:
+            return data.decode("utf-16")
+        except UnicodeDecodeError:
+            return None
+    nul = data.count(b"\0")
+    if nul == 0:
+        return data.decode("utf-8", "replace")
+    if nul * 4 >= len(data):                      # UTF-16 ohne BOM (jedes zweite Byte NUL)
+        for enc in ("utf-16-le", "utf-16-be"):
+            try:
+                text = data.decode(enc)
+            except UnicodeDecodeError:
+                continue
+            if _lesbar(text):
+                return text
+        return None
+    try:                                            # einzelne NULs in sonst lesbarem Text
+        text = data.replace(b"\0", b" ").decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+    return text if _lesbar(text) else None
+
+
+def scan_tree(root: Path, terms: frozenset[str] | None = None) -> list[Violation]:
     root = Path(root)
+    if terms is None:
+        terms = load_private_terms()
     found: list[Violation] = []
     for p in sorted(root.rglob("*")):
         rel = p.relative_to(root).as_posix()
-        if ".git" in rel.split("/") or not p.is_file() or p.is_symlink():
+        if ".git" in rel.split("/") or p.is_symlink():
             continue
         try:
-            if p.stat().st_size > MAX_SCAN_BYTES:
+            if not p.is_file():
+                continue
+            size = p.stat().st_size
+            if size > MAX_SCAN_BYTES:
+                found.append(Violation(rel, 0, "unscanned", _h4(f"{rel}:{size}")))
                 continue
             data = p.read_bytes()
         except OSError:
+            found.append(Violation(rel, 0, "unscanned", _h4(rel)))
             continue
-        if b"\0" in data[:8192]:
+        text = _decode(data)
+        if text is None:
+            found.append(Violation(rel, 0, "unscanned", hashlib.sha256(data).hexdigest()[:4]))
             continue
-        found.extend(_scan_text(rel, data.decode("utf-8", "replace")))
+        found.extend(_scan_text(rel, text, terms))
     # Duplikate (gleiche Stelle, Regel, Hash) zusammenfassen
     return list(dict.fromkeys(found))
 
@@ -222,15 +318,23 @@ def scan_tree(root: Path) -> list[Violation]:
 # ---------------------------------------------------------------------- allowlist
 
 _ALLOW_LINE = re.compile(r"^(.+):(\d+):([0-9a-f]{4})$")
+MEDIA_EXT = frozenset({"png", "jpg", "jpeg", "webp", "gif", "ico", "woff", "woff2", "ttf", "otf",
+                       "mp3", "wav", "ogg", "mp4", "pdf"})
 
 
 def apply_allow(violations: list[Violation], entries: list[str]) -> list[Violation]:
+    """Allowlist: `pfad:zeile:h4`, Pfad/Praefix, oder `*.ext` (nur Medien, nur fuer `unscanned`)."""
     exact: set[tuple[str, int, str]] = set()
     prefixes: list[str] = []
+    media: set[str] = set()
     for e in entries:
         m = _ALLOW_LINE.match(e)
         if m:
             exact.add((m.group(1), int(m.group(2)), m.group(3)))
+        elif e.startswith("*."):
+            ext = e[2:].lower()
+            if ext in MEDIA_EXT:
+                media.add(ext)
         else:
             prefixes.append(e.rstrip("/"))
     kept = []
@@ -238,6 +342,8 @@ def apply_allow(violations: list[Violation], entries: list[str]) -> list[Violati
         if (v.path, v.line, v.h4) in exact:
             continue
         if any(v.path == p or v.path.startswith(p + "/") for p in prefixes):
+            continue
+        if v.rule == "unscanned" and "." in v.path and v.path.rsplit(".", 1)[-1].lower() in media:
             continue
         kept.append(v)
     return kept
@@ -281,6 +387,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--check-only", action="store_true", help="Snapshot behalten und nur das Gate melden")
     ap.add_argument("--deny", default=str(HERE / "deny.txt"))
     ap.add_argument("--allow", default=str(HERE / "allow.txt"))
+    ap.add_argument("--terms", default=str(TERMS_FILE), help="Datei mit sha256-Hashes privater Begriffe")
     ap.add_argument("--repo", default=str(REPO_ROOT))
     args = ap.parse_args(argv)
 
@@ -303,7 +410,7 @@ def main(argv: list[str] | None = None) -> int:
         print("FEHLER: --source und --out oder --source-dir angeben", file=sys.stderr)
         return 1
 
-    violations = scan_tree(root) + check_submodules(root / ".gitmodules")
+    violations = scan_tree(root, load_private_terms(Path(args.terms))) + check_submodules(root / ".gitmodules")
     violations = apply_allow(violations, load_list(Path(args.allow)))
     for v in violations:
         print(f"{v.path}:{v.line}  {v.rule}  {v.h4}")

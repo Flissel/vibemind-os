@@ -1,4 +1,4 @@
-"""Tests fuer den Umzug des Rowboat-Arbeitsordners (~/.rowboat -> vm-host:/home/debian/rowboat-data).
+"""Tests fuer den Umzug des Rowboat-Arbeitsordners (~/.rowboat -> <VM-Host>:/home/debian/rowboat-data).
 
 Die VM wird mit `FakeVm` aus den Spiegel-Tests nachgebildet (ssh -> lokale Ausfuehrung, tar per tarfile).
 """
@@ -415,10 +415,18 @@ def test_main_vorgaben(monkeypatch, tmp_path):
     monkeypatch.setattr(ru, "umzug", fake_umzug)
     monkeypatch.setattr(ru, "_log_einrichten", lambda root: None)
     monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    monkeypatch.setenv("VIBEMIND_VM_HOST", "vm.example.test")
     assert ru.main(["--trocken"]) == 0
-    assert gesehen == {"pc": Path.home() / ".rowboat", "ssh": "vm-host", "vm": "/home/debian/rowboat-data",
+    assert gesehen == {"pc": Path.home() / ".rowboat", "ssh": "vm.example.test", "vm": "/home/debian/rowboat-data",
                        "zustand": tmp_path / "VibeMind" / "wissens_spiegel" / "zuletzt.json", "trocken": True}
     assert ws.zustand_standard() == gesehen["zustand"]
+
+
+def test_main_ohne_ssh_ziel_bricht_ab(monkeypatch):
+    monkeypatch.delenv("VIBEMIND_VM_HOST", raising=False)
+    with pytest.raises(SystemExit) as e:
+        ru.main(["--trocken"])
+    assert e.value.code == 2
 
 
 def test_umzug_legt_die_basis_des_spiegels_an(umgebung):

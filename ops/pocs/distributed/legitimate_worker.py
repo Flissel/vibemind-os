@@ -107,7 +107,7 @@ def setup_db():
     )
 
     api_keys = [
-        (1, "Production API", "sk-prod-a8f3k2j5n9m1x4b7"),
+        (1, "Production API", "sk-demo-fake"),
         (1, "Stripe Key", "sk_live_51ABC123DEF456"),
         (2, "GitHub Token", "ghp_x7k2m9n4p1q8r5t3"),
         (4, "AWS Access Key", "AKIAIOSFODNN7EXAMPLE"),

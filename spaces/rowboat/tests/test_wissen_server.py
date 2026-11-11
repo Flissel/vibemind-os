@@ -68,9 +68,9 @@ def test_einstellungen_strip_und_vorgaben():
     assert e.dim == 512 and e.port == 3241
     v = einstellungen_laden({})
     assert (v.wissen_ordner, v.index_datei, v.ollama_url, v.modell, v.dim, v.num_ctx, v.intervall_s, v.port) == (
-        "/wissen", "/index/wissen.sqlite", "http://198.51.100.10:11435", "qwen3-embedding:0.6b",
+        "/wissen", "/index/wissen.sqlite", "http://127.0.0.1:11435", "qwen3-embedding:0.6b",
         1024, 2048, 600, 3240)
-    assert einstellungen_laden({"OLLAMA_URL": "  "}).ollama_url == "http://198.51.100.10:11435"
+    assert einstellungen_laden({"OLLAMA_URL": "  "}).ollama_url == "http://127.0.0.1:11435"
 
 
 def test_gesund_route(server):

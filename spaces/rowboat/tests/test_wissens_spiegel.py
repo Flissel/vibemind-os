@@ -629,6 +629,13 @@ def test_rohname_der_zielseite_wird_ersetzt(seiten):
     assert (pc / nfc).read_text() == "vm"
 
 
+def test_main_ohne_ssh_ziel_bricht_ab(monkeypatch):
+    monkeypatch.delenv("VIBEMIND_VM_HOST", raising=False)
+    with pytest.raises(SystemExit) as e:
+        ws.main(["--trocken"])
+    assert e.value.code == 2
+
+
 def test_main_vorgaben(monkeypatch, tmp_path):
     gesehen = {}
 
@@ -639,9 +646,10 @@ def test_main_vorgaben(monkeypatch, tmp_path):
     monkeypatch.setattr(ws, "lauf", fake_lauf)
     monkeypatch.setenv("VIBEMIND_ROOT", str(tmp_path))
     monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "lad"))
+    monkeypatch.setenv("VIBEMIND_VM_HOST", "vm.example.test")
     assert ws.main(["--trocken"]) == 0
     assert gesehen["pc"] == Path.home() / ".rowboat" / "knowledge"
-    assert gesehen["ziel"] == "vm-host"
+    assert gesehen["ziel"] == "vm.example.test"
     assert gesehen["vm"] == "/home/debian/rowboat-data/knowledge"
     assert gesehen["zustand"] == tmp_path / "lad" / "VibeMind" / "wissens_spiegel" / "zuletzt.json"
     assert gesehen["trocken"] is True

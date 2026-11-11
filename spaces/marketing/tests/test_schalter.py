@@ -13,8 +13,12 @@ NODE = shutil.which("node")
 pytestmark = pytest.mark.skipif(NODE is None, reason="node fehlt")
 
 
-def _node(ausdruck: str):
-    skript = (f"const s = require({json.dumps(str(JS))});"
+DOMAIN = "example-tailnet.ts.net"   # Test-Fixture, kein echtes Tailnet
+
+
+def _node(ausdruck: str, domain: str | None = DOMAIN):
+    setze = f"globalThis.VIBEMIND_TAILNET_DOMAIN = {json.dumps(domain)};" if domain else ""
+    skript = (f"{setze}const s = require({json.dumps(str(JS))});"
               f"process.stdout.write(JSON.stringify({ausdruck}));")
     r = subprocess.run([NODE, "-e", skript], capture_output=True,
                        text=True, timeout=20)
@@ -37,10 +41,16 @@ def test_tailnet_https_wird_angenommen(gut):
     "//x.ts.net", "nicht mal eine adresse",
     # fremdes Tailnet (z. B. oeffentlicher Tailscale-Funnel) — nur das eigene gilt
     "https://x.other-tailnet.ts.net", "https://other-tailnet.ts.net",
+    # die eigene nackte Tailnet-Domain ist kein Rechner im Tailnet
+    "https://example-tailnet.ts.net",
     "https://x.example-tailnet.ts.net.boese.ts.net",
 ])
 def test_alles_andere_wird_abgewiesen(schlecht):
     assert _node(f"s.rueckwegPruefen({json.dumps(schlecht)})") == ""
+
+
+def test_ohne_konfigurierte_domain_wird_alles_abgewiesen():
+    assert _node(f"s.rueckwegPruefen({json.dumps('https://vm.' + DOMAIN)})", domain=None) == ""
 
 
 def test_parameter_schlaegt_gemerkten_wert_und_wird_gemerkt():

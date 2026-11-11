@@ -57,9 +57,10 @@ def _project_id() -> str:
 
 
 def _bearer() -> str:
-    val = os.environ.get("ROWBOAT_BEARER_TOKEN", "").strip()
+    # Der Betrieb setzt ROWBOAT_API_KEY; ROWBOAT_BEARER_TOKEN bleibt als Fallback.
+    val = (os.environ.get("ROWBOAT_API_KEY", "") or os.environ.get("ROWBOAT_BEARER_TOKEN", "")).strip()
     if not val:
-        raise RuntimeError("ROWBOAT_BEARER_TOKEN fehlt (Umgebungsvariable nicht gesetzt)")
+        raise RuntimeError("ROWBOAT_API_KEY fehlt (Umgebungsvariable nicht gesetzt)")
     return val
 
 

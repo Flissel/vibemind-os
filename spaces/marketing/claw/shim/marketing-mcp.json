@@ -15,7 +15,7 @@
       ],
       "env": {
         "LAURA_TOKEN": "laura-ui-test",
-        "LAURA_API_URL": "http://198.51.100.11:8765"
+        "LAURA_API_URL": "${LAURA_API_URL:-http://127.0.0.1:8765}"
       }
     }
   },

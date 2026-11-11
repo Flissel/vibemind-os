@@ -1,4 +1,4 @@
-"""Weiterleitung ``pc_suchen``: VM -> Suchdienst am PC (Tailnet ``198.51.100.10:8149``).
+"""Weiterleitung ``pc_suchen``: VM -> Suchdienst am PC (Tailnet ``<PC-IP>:8149``).
 
 Ist der PC aus oder Tailscale am PC weg, antwortet die Weiterleitung nach hoechstens 3 s
 Verbindungsaufbau mit der festen Meldung ``PC_AUS_MELDUNG``. Steht die Verbindung, aber der Dienst

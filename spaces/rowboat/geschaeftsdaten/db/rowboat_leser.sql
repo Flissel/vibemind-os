@@ -1,7 +1,7 @@
 -- Rowboat-Zentrale Teil B: Lese-Rolle `rowboat_leser` fuer den naechtlichen Geschaeftsdaten-Lauf.
 -- Plan: docs/superpowers/plans/2026-10-26-rowboat-zentrale-teil-b-geschaeftsdaten.md (Task 1).
 --
--- Anwenden als supabase_admin auf debian-supabase-db-1 (vm-host):
+-- Anwenden als supabase_admin auf debian-supabase-db-1 (<VM-Host>):
 --   docker exec -i debian-supabase-db-1 psql -U supabase_admin -d postgres -f - < rowboat_leser.sql
 -- Danach immer verify_rowboat_leser.sql (Transaktion mit ROLLBACK).
 --

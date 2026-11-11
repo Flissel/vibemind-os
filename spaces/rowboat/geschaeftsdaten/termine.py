@@ -8,6 +8,7 @@ Eintrag). `termine_soll` baut daraus je Termin eine Notiz unter `Termine/` und e
 from __future__ import annotations
 
 import logging
+import os
 import re
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
@@ -25,7 +26,22 @@ UEBERSICHT_STAMM = "_overview"
 VORSCHAU_TAGE = 14  # Uebersicht: heute bis heute + 14 (einschliesslich)
 MAX_THEMA = 200
 MAX_NAME = 100
-SALES_UI = "https://vm-host-1.example-tailnet.ts.net"  # post.py importiert von hier
+
+
+def sales_ui_aus_umgebung(umgebung) -> str:
+    """Basis-URL der sales-ui: ``SALES_UI_URL``, sonst ``https://<VIBEMIND_VM_NAME>.<VIBEMIND_TAILNET_DOMAIN>``,
+    sonst Loopback (Links zeigen dann ins Leere statt auf einen fremden Rechner)."""
+    url = (umgebung.get("SALES_UI_URL") or "").strip().rstrip("/")
+    if url:
+        return url
+    name = (umgebung.get("VIBEMIND_VM_NAME") or "").strip()
+    domain = (umgebung.get("VIBEMIND_TAILNET_DOMAIN") or "").strip().lstrip(".")
+    if name and domain:
+        return f"https://{name}.{domain}"
+    return "http://127.0.0.1"
+
+
+SALES_UI = sales_ui_aus_umgebung(os.environ)  # post.py importiert von hier
 _UHRZEIT = re.compile(r"^\d{1,2}:\d{2}$")
 _ZAHL = re.compile(r"^[0-9]+$")
 _LEERRAUM = re.compile(r"\s+")

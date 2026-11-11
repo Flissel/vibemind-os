@@ -710,7 +710,7 @@ def test_in_bloecke_schluessel_id_und_verbindung(db, c, monkeypatch):
         raise RuntimeError("ssh: connect to host vm-host: Connection refused")
     monkeypatch.setattr(_db, "query_one", wirft)
     r = c.post(f"/api/pult/inhalte/{IID}/in_bloecke", headers=H, json={})
-    assert r.status_code == 503 and "offload" not in r.text
+    assert r.status_code == 503 and "vm-host" not in r.text
 
 
 # --- Medien-Verweise (Betreiber 01.10.2026: Bilder aus der Bibliothek loeschen) ---
@@ -1032,7 +1032,7 @@ def test_loeschen_schluessel_id_und_verbindung(db, c):
     assert db.sql == []
     db.fehler = [RuntimeError("ssh: connect to host vm-host")]
     r = c.post(f"/api/pult/inhalte/{IID}/loeschen", headers=H, json={"mandant": "vibemind"})
-    assert r.status_code == 503 and "offload" not in r.text
+    assert r.status_code == 503 and "vm-host" not in r.text
 
 
 def _verweis(iid, mandant, titel, fmt="bloecke", fassung=4, status="entwurf", wo="aktuell"):

@@ -1,7 +1,7 @@
 """PC-Suche fuer Rowboat auf dem Mini-PC: kleiner, nur lesender Suchdienst am Windows-PC (nur stdlib).
 
-Lauscht nur auf der Tailnet-IP des PCs (``198.51.100.10:8149``) und beantwortet nur Anfragen von der
-VM (``198.51.100.11``) mit passender Kopfzeile ``X-PC-Suche-Key`` (Schluessel aus dem OpenFang-Tresor,
+Lauscht nur auf der Tailnet-IP des PCs (``VIBEMIND_PC_HOST``, Port 8149) und beantwortet nur Anfragen von der
+VM (``VIBEMIND_VM_IP``) mit passender Kopfzeile ``X-PC-Suche-Key`` (Schluessel aus dem OpenFang-Tresor,
 ``ROWBOAT_PC_SUCHE_KEY``). Sucht in Desktop und Dokumente (Entscheid D2) nach Dateinamen oder Inhalten;
 Geheimnis-Dateien und -Ordner sind nie Treffer, Inhaltsauszuege mit ``key=``/``token:`` werden
 geschwaerzt. Keine Shell, keine Schreibzugriffe, Symlinks und Junctions werden nicht betreten.
@@ -72,9 +72,9 @@ log = logging.getLogger("pc_suche")
 @dataclass(frozen=True)
 class Einstellungen:
     wurzeln: tuple[Path, ...]
-    host: str = "198.51.100.10"
+    host: str = "127.0.0.1"
     port: int = 8149
-    vm_ip: str = "198.51.100.11"
+    vm_ip: str = ""
     zeitlimit_s: float = 10.0
     max_treffer: int = 50
 
@@ -84,6 +84,18 @@ def wurzeln_aus_umgebung(umgebung: Mapping[str, str]) -> tuple[Path, ...]:
     roh = (umgebung.get("PC_SUCHE_WURZELN") or "").strip()
     teile = tuple(Path(t.strip()) for t in roh.split(";") if t.strip())
     return teile or WURZELN_VORGABE
+
+
+def einstellungen_aus_umgebung(umgebung: Mapping[str, str]) -> Einstellungen:
+    """Wurzeln aus ``PC_SUCHE_WURZELN``, Bindeadresse aus ``VIBEMIND_PC_HOST`` (Vorgabe 127.0.0.1),
+    erlaubte Quelladresse aus ``VIBEMIND_VM_IP`` (leer = niemand darf, fail-closed)."""
+    return Einstellungen(
+        wurzeln=wurzeln_aus_umgebung(umgebung),
+        host=(umgebung.get("VIBEMIND_PC_HOST") or "").strip() or "127.0.0.1",
+        vm_ip=(umgebung.get("VIBEMIND_VM_IP") or "").strip(),
+    )
+
+
 
 
 def _name_ausgeschlossen(name: str) -> bool:
@@ -502,7 +514,10 @@ def main(argv: list[str] | None = None, *, tresor: Callable[[str], str | None] |
     parser.add_argument("--log", help="Logdatei (nur Start, Stopp, Fehlertyp)")
     args = parser.parse_args(argv)
     _log_einrichten(args.log)
-    einst = Einstellungen(wurzeln=wurzeln_aus_umgebung(os.environ))
+    einst = einstellungen_aus_umgebung(os.environ)
+    if not einst.vm_ip:
+        log.error("VIBEMIND_VM_IP fehlt (Tailnet-IP der VM, einziger erlaubter Aufrufer) – beendet.")
+        return 2
     try:
         holen = tresor or _tresor_laden()
     except Exception as e:  # noqa: BLE001

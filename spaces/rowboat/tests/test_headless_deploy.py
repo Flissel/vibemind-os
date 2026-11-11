@@ -99,7 +99,8 @@ def test_bauen_loescht_nichts_auf_der_vm():
     skript = (HEADLESS / "bauen.ps1").read_text(encoding="utf-8")
     for param in ("NurBauen", "Quelle", "Ziel"):
         assert f"${param}" in skript
-    assert "vm-host:~/rowboat-headless/app/" in skript
+    assert "$($env:VIBEMIND_VM_HOST):~/rowboat-headless/app/" in skript
+    assert "VIBEMIND_VM_HOST setzen" in skript
     assert "build:headless" in skript and "run deps" in skript
     code = re.sub(r"<#.*?#>", "", skript, flags=re.DOTALL)
     code = "\n".join(z for z in code.splitlines() if not z.lstrip().startswith("#"))
@@ -269,7 +270,7 @@ def test_wissen_dienst_vertrag():
     assert env["WISSEN_PORT"] == "3240"
     assert env["WISSEN_ORDNER"] == "/wissen"
     assert env["WISSEN_INDEX"] == "/index/wissen.sqlite"
-    assert env["OLLAMA_URL"] == "http://198.51.100.10:11435"
+    assert env["OLLAMA_URL"] == "http://${VIBEMIND_PC_HOST:?fehlt}:11435"
     assert env["EMBED_MODELL"] == "qwen3-embedding:0.6b"
     assert env["EMBED_DIM"] == "1024" and env["EMBED_NUM_CTX"] == "2048"
     assert env["INDEX_INTERVALL_S"] == "600"
@@ -333,7 +334,7 @@ def test_werkzeuge_dienst_vertrag():
     # Fehlt werkzeuge.env, startet der Stack trotzdem (die Werkzeuge melden "nicht eingerichtet")
     assert svc["env_file"] == [{"path": "./werkzeuge.env", "required": False}]
     assert env["WERKZEUGE_PORT"] == "8150"
-    assert env["PC_SUCHE_URL"] == "http://198.51.100.10:8149"
+    assert env["PC_SUCHE_URL"] == "http://${VIBEMIND_PC_HOST:?fehlt}:8149"
     assert env["GITHUB_BESITZER"] == "Flissel=GITHUB_LESEN_FLISSEL,Vibemind-LAB=GITHUB_LESEN_VIBEMIND_LAB"
     assert env["GITEA_URL"] == "http://127.0.0.1:3002"   # Loopback: Host-Netz, Gitea-Port der VM
     probe = " ".join(svc["healthcheck"]["test"])

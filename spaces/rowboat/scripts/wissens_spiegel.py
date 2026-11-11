@@ -1221,10 +1221,13 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="Wissens-Spiegel: PC-Kopie und VM von knowledge/ nach Besitzer abgleichen.")
     ap.add_argument("--trocken", action="store_true", help="nur planen, Aktionen ins Log, nichts schreiben")
     ap.add_argument("--pc-wurzel", type=Path, default=Path.home() / ".rowboat" / "knowledge")
-    ap.add_argument("--ssh-ziel", default="vm-host")
+    ap.add_argument("--ssh-ziel", default=os.environ.get("VIBEMIND_VM_HOST", ""),
+                    help="SSH-Ziel der VM (Vorgabe: Umgebungsvariable VIBEMIND_VM_HOST)")
     ap.add_argument("--vm-wurzel", default="/home/debian/rowboat-data/knowledge")
     ap.add_argument("--zustand", type=Path, default=None)
     args = ap.parse_args(argv)
+    if not args.ssh_ziel.strip():
+        ap.error("--ssh-ziel oder VIBEMIND_VM_HOST fehlt")
     root = Path(os.environ.get("VIBEMIND_ROOT") or "C:/Users/User/Desktop/Vibemind_V1")
     zustand = args.zustand or zustand_standard()
     _log_einrichten(root)

@@ -23,7 +23,7 @@ _spec.loader.exec_module(server)
 from pc_suche_relay import NICHT_EINGERICHTET  # noqa: E402
 
 UMG = {"GITHUB_BESITZER": "Flissel=GITHUB_LESEN_FLISSEL,Vibemind-LAB=GITHUB_LESEN_VIBEMIND_LAB"}
-TOKEN = "github_pat_SCHREIBT123"
+TOKEN = "fake-token-for-tests-only"
 ZWOELF = {"github_repos", "github_issues", "github_prs", "github_commits", "github_ci", "github_datei",
           "github_ueberblick", "gitea_repos", "gitea_issues", "gitea_commits", "gitea_datei", "pc_suchen"}
 

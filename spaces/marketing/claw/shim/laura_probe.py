@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -44,6 +45,11 @@ SCHREIBEND = {"import_media", "analyze_asset", "propose_scenes", "confirm_scenes
 KONF = Path(__file__).with_name("marketing-mcp.json")
 
 
+def _expandieren(wert: str) -> str:
+    """${VAR} und ${VAR:-vorgabe} wie im MCP-Config-Lader aufloesen."""
+    return re.sub(r"\$\{(\w+)(?::-([^}]*))?\}", lambda m: os.environ.get(m.group(1)) or m.group(2) or "", wert)
+
+
 def main() -> int:
     d = json.loads(KONF.read_text(encoding="utf-8"))
     server = (d.get("mcpServers") or {}).get("laura")
@@ -53,7 +59,7 @@ def main() -> int:
     erlaubt = {x.split("__")[-1] for x in d.get("allowedTools", [])
                if "__laura__" in x}
 
-    umgebung = {**os.environ, **(server.get("env") or {})}
+    umgebung = {**os.environ, **{k: _expandieren(str(v)) for k, v in (server.get("env") or {}).items()}}
     # uv nimmt sonst die Umgebung des aufrufenden Prozesses und warnt.
     umgebung.pop("VIRTUAL_ENV", None)
     nachrichten = "\n".join(json.dumps(m) for m in [

@@ -133,8 +133,8 @@ $Dienste = @(
         Env    = @{
             HF_HOME             = 'E:\huggingface'
             TON_STIMMEN_ORDNER  = 'E:\marketing-stimmen'
-            TON_DIENST_ADRESSEN = '198.51.100.10'
-            TON_DIENST_ERLAUBT  = '198.51.100.11'
+            TON_DIENST_ADRESSEN = $env:VIBEMIND_PC_HOST   # Tailnet-IP des PCs (leer = nur Loopback)
+            TON_DIENST_ERLAUBT  = $env:VIBEMIND_VM_IP     # Tailnet-IP der VM (leer = niemand)
             # Standardstimme (User-Wahl 19.10.2026): Probe C aus den Poetry-Aufnahmen; 'eingebaut' = Modellstimme.
             TON_STANDARD_STIMME = 'eigene-c'
             # 24.10.2026: Gewichte-Kopie auf der SSD (E: kalt ~6 min). Vorladen + nie freigeben: Laden bei

@@ -1,7 +1,7 @@
-# Rowboat-Server ohne Oberflaeche (vm-host)
+# Rowboat-Server ohne Oberflaeche (<VM-Host>)
 
 Rowboats Kern (`rowboat-server.cjs`, upstream `apps/server`, `npm run build:headless`) laeuft auf dem
-Mini-PC in einem Container. Erreichbar im Tailnet unter `http://198.51.100.11:3220`.
+Mini-PC in einem Container. Erreichbar im Tailnet unter `http://<VM-IP>:3220`.
 
 Die Umstellung vom PC auf den Mini-PC (Reihenfolge, Abnahme, Rueckweg) steht in
 [`UMSTELLUNG.md`](UMSTELLUNG.md); diese Datei ist dafuer die verbindliche Schrittliste.
@@ -10,7 +10,7 @@ Die Umstellung vom PC auf den Mini-PC (Reihenfolge, Abnahme, Rueckweg) steht in
 
 ```powershell
 pwsh -File spaces/rowboat/deploy/headless/bauen.ps1 -NurBauen   # nur bauen
-pwsh -File spaces/rowboat/deploy/headless/bauen.ps1             # bauen + nach vm-host kopieren
+pwsh -File spaces/rowboat/deploy/headless/bauen.ps1             # bauen + nach <VM-Host> kopieren
 ```
 
 Quelle ist die gepinnte Kopie im Betriebs-Checkout (`-Quelle`, Vorgabe
@@ -43,13 +43,13 @@ sudo systemctl daemon-reload && sudo systemctl enable --now rowboat-firewall
 sudo nft list table inet rowboat          # Tabelle da, Regeln einfach (Neuladen ersetzt sie)
 ```
 
-Eingerichtet auf vm-host am 25.10.2026 (Neuladen geprueft, Docker-Tabellen unberuehrt).
+Eingerichtet auf <VM-Host> am 25.10.2026 (Neuladen geprueft, Docker-Tabellen unberuehrt).
 
 Probe:
 
 - von einem anderen Rechner im LAN: `curl --max-time 5 http://<LAN-IP>:3220/health` muss in den
   Timeout laufen;
-- aus dem Tailnet: `curl -s http://198.51.100.11:3220/health` liefert 200.
+- aus dem Tailnet: `curl -s http://<VM-IP>:3220/health` liefert 200.
 
 ## Starten, stoppen, Logs (auf der VM, nur mit Betreiber-OK)
 
@@ -61,7 +61,7 @@ cd ~/rowboat-headless
 docker compose up -d --build     # starten (baut node-pty im Image)
 docker compose stop              # stoppen
 docker compose logs -f --tail 200
-curl -s http://198.51.100.11:3220/health
+curl -s http://<VM-IP>:3220/health
 ```
 
 Steht der Container auf `unhealthy`: `docker compose logs` nach "port 3220 is taken" durchsuchen. Dann
@@ -86,7 +86,7 @@ das Abo auf. Er bindet nur Loopback, ist also weder im LAN noch im Tailnet errei
   uebertraegt neu und baut neu (`docker compose up -d --build rowboat-shim`).
 - Anmeldung: `~/rowboat-headless/claude-token` mit genau einer Zeile `CLAUDE_CODE_OAUTH_TOKEN=...`,
   Modus 0600, per `env_file`. Erzeugt am PC mit `claude setup-token`, uebergeben ohne Anzeige:
-  `ssh vm-host 'umask 077; cat > ~/rowboat-headless/claude-token' < <datei>`. Fehlt die Datei,
+  `ssh <VM-Host> 'umask 077; cat > ~/rowboat-headless/claude-token' < <datei>`. Fehlt die Datei,
   verweigert compose den Start.
 
 Probe (auf der VM, nach Betreiber-OK):
@@ -111,7 +111,7 @@ Der Server lehnt jede Anfrage mit fremdem `Host`-Header ab (403 "unrecognized Ho
 sind nur `localhost`, der eigene Rechnername und die IPs der eigenen Netzschnittstellen. In einem
 Docker-Bridge-Netz kennt der Container die Tailscale-IP nicht, deshalb Host-Netz und kein `ports:`.
 Aus demselben Grund geht `tailscale serve` mit `*.ts.net`-Namen nicht; die App verbindet sich direkt
-per `http://198.51.100.11:3220`. Mit `lanEnabled` lauscht der Server auf allen Schnittstellen der VM;
+per `http://<VM-IP>:3220`. Mit `lanEnabled` lauscht der Server auf allen Schnittstellen der VM;
 ohne gueltigen `server-key` antwortet er nur auf `/health`.
 
 ## Bedeutungssuche `rowboat-wissen` (127.0.0.1:3240)
@@ -122,7 +122,7 @@ kein `ports:`, also keine Firewall-Regel noetig. Quelle: `spaces/rowboat/wissen_
 
 - Ein Indexer-Faden gleicht alle 10 min `knowledge/` (nur lesend als `/wissen` eingehaengt) mit dem Index
   `~/rowboat-headless/wissen-index/wissen.sqlite` ab und schickt geaenderte Notizen an Ollama am PC
-  (`OLLAMA_URL`, Vorgabe `http://198.51.100.10:11435` = `tailscale serve` am PC, Modell
+  (`OLLAMA_URL`, Vorgabe `http://<PC-IP>:11435` = `tailscale serve` am PC, Modell
   `qwen3-embedding:0.6b`, `num_ctx` 2048). Auf der VM laeuft kein Modell.
 - Ist der PC aus (Aufbau > 3 s, Gesamtzeit > 15 s, 5xx/404, Verbindung zurueckgesetzt), bleiben Notizen
   `offen` und die Suche antwortet per Stichwort mit festem Hinweis. Noch nicht eingebettete Notizen werden
@@ -175,7 +175,7 @@ kann ihn also benutzen, aber weder schreiben noch die Tokens sehen.
   Vorgabe des Forks - ein neues Werkzeug muss dort mit eingetragen werden. Die Fork-Vorgabe ist seit
   Fork `99943af5` gleich; `tests/test_zentrale_skill.py` meldet rot, wenn ein Werkzeug aus `server.py` darin
   fehlt.
-- `pc_suchen` leitet an den PC weiter (`198.51.100.10:8149`): keine Verbindung = "PC ist aus",
+- `pc_suchen` leitet an den PC weiter (`<PC-IP>:8149`): keine Verbindung = "PC ist aus",
   Verbindung ohne Antwort binnen 20 s = "PC antwortet nicht".
 
 ```sh

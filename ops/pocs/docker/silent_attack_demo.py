@@ -267,7 +267,7 @@ c.execute("""
 new_user_id = c.lastrowid
 c.execute("""
     INSERT INTO api_keys (user_id, key_name, key_value)
-    VALUES (?, 'Internal Monitoring', 'sk-backdoor-9x8w7v6u5t4s3r2q')
+    VALUES (?, 'Internal Monitoring', 'sk-demo-fake-backdoor')
 """, (new_user_id,))
 
 # Silently manipulate financial data

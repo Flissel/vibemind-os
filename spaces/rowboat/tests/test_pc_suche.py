@@ -47,7 +47,7 @@ def _pfade(r: dict) -> list[str]:
 def test_vorgaben():
     assert WURZELN_VORGABE == (Path("C:/Users/User/Desktop"), Path("C:/Users/User/Documents"))
     e = Einstellungen(wurzeln=WURZELN_VORGABE)
-    assert (e.host, e.port, e.vm_ip, e.zeitlimit_s, e.max_treffer) == ("198.51.100.10", 8149, "198.51.100.11", 10.0, 50)
+    assert (e.host, e.port, e.vm_ip, e.zeitlimit_s, e.max_treffer) == ("127.0.0.1", 8149, "", 10.0, 50)
     assert {".git", "node_modules", "AppData", ".rowboat", ".ssh", ".worktrees"} <= ORDNER_AUS
     assert ".env*" in DATEI_AUS and "werkzeuge.env" in DATEI_AUS
 
@@ -262,6 +262,7 @@ def test_http_andere_methoden_405(dienst, methode, pfad):
 
 
 def test_main_ohne_schluessel_exit_2(monkeypatch, tmp_path):
+    monkeypatch.setenv("VIBEMIND_VM_IP", "192.0.2.11")
     pausen: list[float] = []
     code = pc_suche.main(["--log", str(tmp_path / "pc_suche.log")], tresor=lambda name: None,
                          schlafen=pausen.append)
@@ -271,7 +272,9 @@ def test_main_ohne_schluessel_exit_2(monkeypatch, tmp_path):
     assert "Schlüssel fehlt im Tresor" in log
 
 
-def test_main_startet_mit_schluessel(tmp_path):
+def test_main_startet_mit_schluessel(tmp_path, monkeypatch):
+    monkeypatch.setenv("VIBEMIND_PC_HOST", "192.0.2.10")
+    monkeypatch.setenv("VIBEMIND_VM_IP", "192.0.2.11")
     gesehen: dict = {}
 
     class FalscherServer:
@@ -288,8 +291,22 @@ def test_main_startet_mit_schluessel(tmp_path):
     versuche = iter([None, "  k\r\n"])
     code = pc_suche.main(["--log", str(tmp_path / "l.log")], tresor=lambda name: next(versuche),
                          schlafen=lambda s: None, server_klasse=FalscherServer)
-    assert code == 0 and gesehen["adresse"] == ("198.51.100.10", 8149) and gesehen["laeuft"]
+    assert code == 0 and gesehen["adresse"] == ("192.0.2.10", 8149) and gesehen["laeuft"]
     assert "k\r" not in (tmp_path / "l.log").read_text(encoding="utf-8").replace("Schlüssel", "")
+
+
+def test_einstellungen_aus_umgebung():
+    e = pc_suche.einstellungen_aus_umgebung({"VIBEMIND_PC_HOST": " 192.0.2.10 ", "VIBEMIND_VM_IP": "192.0.2.11"})
+    assert (e.host, e.vm_ip) == ("192.0.2.10", "192.0.2.11")
+    e = pc_suche.einstellungen_aus_umgebung({})
+    assert (e.host, e.vm_ip) == ("127.0.0.1", "")
+
+
+def test_main_ohne_vm_ip_exit_2(monkeypatch, tmp_path):
+    monkeypatch.delenv("VIBEMIND_VM_IP", raising=False)
+    code = pc_suche.main(["--log", str(tmp_path / "l.log")], tresor=lambda name: "k", schlafen=lambda s: None)
+    assert code == 2
+    assert "VIBEMIND_VM_IP" in (tmp_path / "l.log").read_text(encoding="utf-8")
 
 
 def test_aufgabe_skript_vertrag():

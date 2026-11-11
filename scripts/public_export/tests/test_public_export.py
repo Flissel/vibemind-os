@@ -130,3 +130,194 @@ def test_allowlist_pfad_zeile_hash(tmp_path, capsys):
 def test_sauberer_baum_exit_0(tmp_path):
     (tmp_path / "ok.py").write_text("x = 1\n")
     assert main(["--check-only", "--source-dir", str(tmp_path)]) == 0
+
+
+# ----------------------------------------------------------------- Fix-Runde 1
+
+def _wert() -> str:
+    """Zufaelliger Fake-Wert mit Ziffer, Buchstabe und hoher Entropie (zur Laufzeit erzeugt)."""
+    while True:
+        v = "k7" + secrets.token_urlsafe(30)
+        if pe._entropy(v) >= 3.6 and not v.endswith(("-", "_")):
+            return v
+
+
+@pytest.mark.parametrize("vorlage", [
+    'SECRET_KEY = "{v}"',
+    "STRIPE_SECRET_KEY={v}",
+    "SUPABASE_SERVICE_ROLE_KEY={v}",
+    'api_key: str = "{v}"',
+    'api_key = b"{v}"',
+    "client_secret: 'r{v}'".replace("'r{v}'", "'{v}'"),
+    '"password": "{v}"',
+])
+def test_secret_assignment_varianten(tmp_path, vorlage):
+    v = _wert()
+    (tmp_path / "c.py").write_text(vorlage.format(v=v) + "\n")
+    assert [x.rule for x in scan_tree(tmp_path)] == ["secret_assignment"]
+
+
+def test_secret_assignment_ohne_fehlalarme(tmp_path):
+    (tmp_path / "c.py").write_text(
+        "tokenizer = AutoTokenizer.from_pretrained(model_name_or_path)\n"
+        "max_tokens_per_request = some_function_with_long_name(arg)\n"
+        "api_key = os.environ.get('SOME_LONG_ENVIRONMENT_NAME')\n"
+    )
+    assert scan_tree(tmp_path) == []
+
+
+# --- private_terms (R13): nur Hashes, Begriffe zur Laufzeit
+
+def _terms(tmp_path, *begriffe):
+    f = tmp_path / "terms.sha256"
+    import hashlib
+    f.write_text("# Kommentar\n" + "\n".join(hashlib.sha256(b.encode()).hexdigest() for b in begriffe) + "\n")
+    return pe.load_private_terms(f)
+
+
+@pytest.mark.parametrize("zeile", [
+    "ssh {t} 'ls'",
+    "Ziel: {T}:/home/x",
+    "https://{t}.example.test/x",
+    "x-{t}-y und {t}-vm",
+    "Der {T}-Rechner",
+])
+def test_private_term_wird_gefunden(tmp_path, zeile):
+    term = "host-" + secrets.token_hex(4)
+    t = _terms(tmp_path, term)
+    root = tmp_path / "r"
+    root.mkdir()
+    (root / "a.md").write_text(zeile.format(t=term, T=term.upper()) + "\n")
+    v = scan_tree(root, t)
+    assert [x.rule for x in v] == ["private_term"]
+    assert term not in repr(v)
+
+
+def test_private_term_domain_label_und_teilfolge(tmp_path):
+    kern = secrets.token_hex(5)
+    t = _terms(tmp_path, "tail" + kern, "vm-" + kern)
+    root = tmp_path / "r"
+    root.mkdir()
+    (root / "a.md").write_text(f"x.tail{kern}.ts.net und a-vm-{kern}-b\n")
+    assert [x.rule for x in scan_tree(root, t)] == ["private_term", "private_term"]
+
+
+def test_private_term_harmloser_text_ist_ok(tmp_path):
+    t = _terms(tmp_path, "host-" + secrets.token_hex(4))
+    root = tmp_path / "r"
+    root.mkdir()
+    (root / "a.md").write_text("normaler Text mit host-name und vm-host\n")
+    assert scan_tree(root, t) == []
+
+
+def test_klartext_der_echten_namen_steht_in_keiner_gate_datei():
+    import hashlib
+    hashes = pe.load_private_terms()
+    assert len(hashes) >= 4
+    gate_dir = Path(pe.__file__).resolve().parent
+    treffer = []
+    for p in gate_dir.rglob("*"):
+        if p.is_file() and p.suffix in {".py", ".txt", ".sha256"}:
+            treffer += [(p.name, x.rule) for x in scan_tree_file(p, hashes)]
+    assert treffer == []
+
+
+def scan_tree_file(p: Path, terms):
+    return pe._scan_text(p.name, p.read_text(encoding="utf-8"), terms)
+
+
+def test_main_terms_parameter(tmp_path, capsys):
+    term = "host-" + secrets.token_hex(4)
+    _terms(tmp_path, term)
+    root = tmp_path / "r"
+    root.mkdir()
+    (root / "a.md").write_text(f"ssh {term}\n")
+    assert main(["--check-only", "--source-dir", str(root), "--terms", str(tmp_path / "terms.sha256")]) == 2
+    out = capsys.readouterr().out
+    assert term not in out and "private_term" in out
+
+
+# --- F4: nichts wird still uebersprungen
+
+def test_binaer_ist_unscanned(tmp_path):
+    (tmp_path / "x.bin").write_bytes(b"\x89PNG\r\n\x1a\n\0\0\0" + secrets.token_bytes(64).replace(b"\0", b"\1") + b"\0\xff\xfe")
+    v = scan_tree(tmp_path)
+    assert [(x.path, x.rule) for x in v] == [("x.bin", "unscanned")]
+
+
+def test_unscanned_medien_per_endung_freigeben_andere_nicht(tmp_path):
+    (tmp_path / "a.png").write_bytes(b"\x89PNG\0\0\xff\xd8" * 10)
+    (tmp_path / "b.bin").write_bytes(b"\0\xff\xd8\x80" * 10)
+    v = scan_tree(tmp_path)
+    assert {x.path for x in v} == {"a.png", "b.bin"}
+    rest = pe.apply_allow(v, ["*.png", "*.bin"])          # *.bin ist keine erlaubte Medienendung
+    assert [x.path for x in rest] == ["b.bin"]
+    assert pe.apply_allow(v, ["b.bin"]) == [x for x in v if x.path == "a.png"]
+
+
+def test_allowlist_endung_gilt_nicht_fuer_andere_regeln(tmp_path):
+    (tmp_path / "a.pdf").write_text("host: 192.168." + "1.1\n")
+    rest = pe.apply_allow(scan_tree(tmp_path), ["*.pdf"])
+    assert [x.rule for x in rest] == ["private_ip"]
+
+
+def test_grosse_datei_ist_unscanned(tmp_path, monkeypatch):
+    monkeypatch.setattr(pe, "MAX_SCAN_BYTES", 100)
+    (tmp_path / "gross.txt").write_text("x" * 200)
+    assert [(x.path, x.rule) for x in scan_tree(tmp_path)] == [("gross.txt", "unscanned")]
+
+
+def test_oserror_ist_unscanned(tmp_path, monkeypatch):
+    (tmp_path / "kaputt.txt").write_text("x = 1\n")
+    echt = Path.read_bytes
+
+    def lesen(self):
+        if self.name == "kaputt.txt":
+            raise PermissionError("nein")
+        return echt(self)
+
+    monkeypatch.setattr(Path, "read_bytes", lesen)
+    assert [(x.path, x.rule) for x in scan_tree(tmp_path)] == [("kaputt.txt", "unscanned")]
+
+
+@pytest.mark.parametrize("kodierung", ["utf-16", "utf-16-le", "utf-16-be"])
+def test_utf16_wird_gescannt(tmp_path, kodierung):
+    text = 'api_key = "' + _wert() + '"\n' + "host 192.168." + "1.1\n"
+    (tmp_path / "u.txt").write_bytes(text.encode(kodierung))
+    assert sorted(x.rule for x in scan_tree(tmp_path)) == ["private_ip", "secret_assignment"]
+
+
+def test_einzelne_nul_bytes_im_text_werden_ersetzt_und_gescannt(tmp_path):
+    (tmp_path / "lock.ts").write_bytes(b"export const x = 1;\n\0\0\0\0\nhost = 192.168." + b"1.1\n")
+    assert [x.rule for x in scan_tree(tmp_path)] == ["private_ip"]
+
+
+@pytest.mark.parametrize("position", [30000, 17950, 18000, 25000])
+def test_lange_zeile_wird_in_bloecken_gescannt(tmp_path, position):
+    zeile = "a " * (position // 2) + "ip 192.168." + "1.1 " + "b " * 5000
+    (tmp_path / "min.js").write_text(zeile + "\n")
+    assert [x.rule for x in scan_tree(tmp_path)] == ["private_ip"]
+
+
+def test_pem_marker_allein_genuegt(tmp_path):
+    marker = "-----BEGIN RSA PRIVATE " + "KEY-----"
+    (tmp_path / "a.pem").write_text(marker + "\n")
+    (tmp_path / "b.py").write_text(f'K = "{marker}\\nabc"\n')
+    v = scan_tree(tmp_path)
+    assert sorted((x.path, x.rule) for x in v) == [("a.pem", "private_key"), ("b.py", "private_key")]
+    assert all(len(x.h4) == 4 for x in v)
+
+
+def test_pem_leerer_test_header_per_allowlist(tmp_path):
+    marker = "-----BEGIN PRIVATE " + "KEY-----"
+    (tmp_path / "t.py").write_text(f'H = "{marker}"\n')
+    v = scan_tree(tmp_path)[0]
+    allow = tmp_path / "allow.txt"
+    allow.write_text(f"t.py:{v.line}:{v.h4}  # leerer Test-Header\n")
+    assert pe.apply_allow([v], pe.load_list(allow)) == []
+
+
+def test_main_meldet_unscanned_mit_exit_2(tmp_path, capsys):
+    (tmp_path / "x.bin").write_bytes(b"\0\xff\xd8\x80" * 10)
+    assert main(["--check-only", "--source-dir", str(tmp_path)]) == 2
+    assert "unscanned" in capsys.readouterr().out

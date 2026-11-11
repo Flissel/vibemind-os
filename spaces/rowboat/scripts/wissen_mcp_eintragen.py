@@ -2,7 +2,7 @@
 
 Laeuft auf der VM ohne Abhaengigkeiten (nur stdlib):
 
-    ssh vm-host 'python3 - ~/rowboat-data/config/mcp.json' < spaces/rowboat/scripts/wissen_mcp_eintragen.py
+    ssh <VM-Host> 'python3 - ~/rowboat-data/config/mcp.json' < spaces/rowboat/scripts/wissen_mcp_eintragen.py
 
 Legt vor der ersten Aenderung ``mcp.json.bak-vor-wissen`` an (nie ueberschrieben), schreibt atomar
 (``os.replace``) und laesst alle anderen Server unveraendert. Mehrfaches Ausfuehren aendert nichts mehr.

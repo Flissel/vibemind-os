@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-  Baut den Rowboat-Server ohne Oberflaeche (dist-headless) und uebertraegt ihn auf vm-host.
+  Baut den Rowboat-Server ohne Oberflaeche (dist-headless) und uebertraegt ihn auf die VM (VIBEMIND_VM_HOST).
 
 .DESCRIPTION
   1. In -Quelle (apps/x des Betriebs-Checkouts): npm run deps, dann in apps/server npm run build:headless.
@@ -33,7 +33,7 @@ param(
     [switch]$NurBauen,
     [switch]$NurWerkzeuge,
     [string]$Quelle = 'C:/Users/User/ClaudeWork/vibemind-betrieb/spaces/rowboat/rowboat/apps/x',
-    [string]$Ziel = 'vm-host:~/rowboat-headless/app/',
+    [string]$Ziel = $(if ($env:VIBEMIND_VM_HOST) { "$($env:VIBEMIND_VM_HOST):~/rowboat-headless/app/" } else { '' }),
     [string]$ShimQuelle = (Join-Path $HOME '.local/bin'),
     [string]$BudgetRepo = 'C:/Users/User/Desktop/Vibemind_V1'
 )
@@ -74,6 +74,7 @@ function Test-WerkzeugeKontext {
     }
 }
 
+if (-not $Ziel) { throw 'Ziel fehlt: -Ziel host:pfad angeben oder VIBEMIND_VM_HOST setzen' }
 if ($Ziel -match 'rowboat-data') { throw "Ziel darf nicht im Arbeitsordner rowboat-data liegen: $Ziel" }
 if ($NurWerkzeuge) {
     # Kein npm-Bau: nur Werkzeug-Kontext, compose.yml und .dockerignore uebertragen.
