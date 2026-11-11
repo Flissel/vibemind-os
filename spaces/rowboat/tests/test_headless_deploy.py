@@ -99,8 +99,11 @@ def test_bauen_loescht_nichts_auf_der_vm():
     skript = (HEADLESS / "bauen.ps1").read_text(encoding="utf-8")
     for param in ("NurBauen", "Quelle", "Ziel"):
         assert f"${param}" in skript
+    # SSH-Ziel: VIBEMIND_VM_SSH, Rueckfall VIBEMIND_VM_HOST (R17)
+    assert "$($env:VIBEMIND_VM_SSH):~/rowboat-headless/app/" in skript
     assert "$($env:VIBEMIND_VM_HOST):~/rowboat-headless/app/" in skript
-    assert "VIBEMIND_VM_HOST setzen" in skript
+    assert skript.index("$env:VIBEMIND_VM_SSH") < skript.index("$env:VIBEMIND_VM_HOST")
+    assert "VIBEMIND_VM_SSH (bzw. VIBEMIND_VM_HOST) setzen" in skript
     assert "build:headless" in skript and "run deps" in skript
     code = re.sub(r"<#.*?#>", "", skript, flags=re.DOTALL)
     code = "\n".join(z for z in code.splitlines() if not z.lstrip().startswith("#"))

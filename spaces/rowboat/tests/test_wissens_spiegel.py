@@ -629,11 +629,35 @@ def test_rohname_der_zielseite_wird_ersetzt(seiten):
     assert (pc / nfc).read_text() == "vm"
 
 
-def test_main_ohne_ssh_ziel_bricht_ab(monkeypatch):
+def _log_handler_loesen():
+    log = logging.getLogger("wissens_spiegel")
+    for h in list(log.handlers):
+        h.close()
+        log.removeHandler(h)
+
+
+def test_main_ohne_ssh_ziel_schreibt_ins_log_und_endet_mit_2(monkeypatch, tmp_path):
+    monkeypatch.delenv("VIBEMIND_VM_SSH", raising=False)
     monkeypatch.delenv("VIBEMIND_VM_HOST", raising=False)
-    with pytest.raises(SystemExit) as e:
-        ws.main(["--trocken"])
-    assert e.value.code == 2
+    monkeypatch.setenv("VIBEMIND_ROOT", str(tmp_path))
+    monkeypatch.setattr(ws, "lauf", lambda *a, **k: pytest.fail("lauf ohne SSH-Ziel"))
+    try:
+        assert ws.main(["--trocken"]) == 2      # kein SystemExit: unter pythonw gibt es kein stderr
+        text = (tmp_path / "logs" / "rowboat" / "wissens_spiegel.log").read_text(encoding="utf-8")
+        assert "VIBEMIND_VM_SSH" in text and "ERROR" in text
+    finally:
+        _log_handler_loesen()
+
+
+@pytest.mark.parametrize("ssh, host, erwartet", [
+    ("vm-alias", "vm.example.test", "vm-alias"),
+    ("", "vm.example.test", "vm.example.test"),
+    ("vm-alias", "", "vm-alias"),
+])
+def test_vm_ssh_ziel_vorrang(monkeypatch, ssh, host, erwartet):
+    monkeypatch.setenv("VIBEMIND_VM_SSH", ssh)
+    monkeypatch.setenv("VIBEMIND_VM_HOST", host)
+    assert ws.vm_ssh_ziel() == erwartet
 
 
 def test_main_vorgaben(monkeypatch, tmp_path):
@@ -646,6 +670,7 @@ def test_main_vorgaben(monkeypatch, tmp_path):
     monkeypatch.setattr(ws, "lauf", fake_lauf)
     monkeypatch.setenv("VIBEMIND_ROOT", str(tmp_path))
     monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "lad"))
+    monkeypatch.delenv("VIBEMIND_VM_SSH", raising=False)
     monkeypatch.setenv("VIBEMIND_VM_HOST", "vm.example.test")
     assert ws.main(["--trocken"]) == 0
     assert gesehen["pc"] == Path.home() / ".rowboat" / "knowledge"

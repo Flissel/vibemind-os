@@ -1217,20 +1217,33 @@ def zustand_standard() -> Path:
     return lokal / "VibeMind" / "wissens_spiegel" / "zuletzt.json"
 
 
+def vm_ssh_ziel() -> str:
+    """SSH-Ziel der VM: `VIBEMIND_VM_SSH` (darf ein ssh-config-Alias sein), sonst `VIBEMIND_VM_HOST`.
+
+    `VIBEMIND_VM_HOST` allein ist der HTTP-Host der VM (brain-core-Compose, space_reachability);
+    der Rueckfall haelt bestehende Einrichtungen am Laufen.
+    """
+    return (os.environ.get("VIBEMIND_VM_SSH") or os.environ.get("VIBEMIND_VM_HOST") or "").strip()
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="Wissens-Spiegel: PC-Kopie und VM von knowledge/ nach Besitzer abgleichen.")
     ap.add_argument("--trocken", action="store_true", help="nur planen, Aktionen ins Log, nichts schreiben")
     ap.add_argument("--pc-wurzel", type=Path, default=Path.home() / ".rowboat" / "knowledge")
-    ap.add_argument("--ssh-ziel", default=os.environ.get("VIBEMIND_VM_HOST", ""),
-                    help="SSH-Ziel der VM (Vorgabe: Umgebungsvariable VIBEMIND_VM_HOST)")
+    ap.add_argument("--ssh-ziel", default=None,
+                    help="SSH-Ziel der VM (Vorgabe: Umgebungsvariable VIBEMIND_VM_SSH, sonst VIBEMIND_VM_HOST)")
     ap.add_argument("--vm-wurzel", default="/home/debian/rowboat-data/knowledge")
     ap.add_argument("--zustand", type=Path, default=None)
     args = ap.parse_args(argv)
-    if not args.ssh_ziel.strip():
-        ap.error("--ssh-ziel oder VIBEMIND_VM_HOST fehlt")
     root = Path(os.environ.get("VIBEMIND_ROOT") or "C:/Users/User/Desktop/Vibemind_V1")
     zustand = args.zustand or zustand_standard()
+    # Erst das Log, dann pruefen: unter pythonw (geplante Aufgabe) gibt es kein stderr.
     _log_einrichten(root)
+    ssh_ziel = (args.ssh_ziel if args.ssh_ziel is not None else vm_ssh_ziel()).strip()
+    if not ssh_ziel:
+        log.error("SSH-Ziel fehlt: --ssh-ziel angeben oder VIBEMIND_VM_SSH (bzw. VIBEMIND_VM_HOST) setzen – beendet.")
+        return 2
+    args.ssh_ziel = ssh_ziel
     try:
         return lauf(args.pc_wurzel, args.ssh_ziel, args.vm_wurzel, zustand, trocken=args.trocken)
     except Exception:  # noqa: BLE001 - die Aufgabe soll einen lesbaren Grund im Log hinterlassen

@@ -415,6 +415,7 @@ def test_main_vorgaben(monkeypatch, tmp_path):
     monkeypatch.setattr(ru, "umzug", fake_umzug)
     monkeypatch.setattr(ru, "_log_einrichten", lambda root: None)
     monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    monkeypatch.delenv("VIBEMIND_VM_SSH", raising=False)
     monkeypatch.setenv("VIBEMIND_VM_HOST", "vm.example.test")
     assert ru.main(["--trocken"]) == 0
     assert gesehen == {"pc": Path.home() / ".rowboat", "ssh": "vm.example.test", "vm": "/home/debian/rowboat-data",
@@ -422,7 +423,19 @@ def test_main_vorgaben(monkeypatch, tmp_path):
     assert ws.zustand_standard() == gesehen["zustand"]
 
 
+def test_main_ssh_ziel_aus_vibemind_vm_ssh(monkeypatch, tmp_path):
+    gesehen = {}
+    monkeypatch.setattr(ru, "umzug", lambda pc, ssh, vm, z, trocken=False, **_: gesehen.update(ssh=ssh) or 0)
+    monkeypatch.setattr(ru, "_log_einrichten", lambda root: None)
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    monkeypatch.setenv("VIBEMIND_VM_SSH", "vm-alias")
+    monkeypatch.setenv("VIBEMIND_VM_HOST", "vm.example.test")
+    assert ru.main(["--trocken"]) == 0
+    assert gesehen == {"ssh": "vm-alias"}
+
+
 def test_main_ohne_ssh_ziel_bricht_ab(monkeypatch):
+    monkeypatch.delenv("VIBEMIND_VM_SSH", raising=False)
     monkeypatch.delenv("VIBEMIND_VM_HOST", raising=False)
     with pytest.raises(SystemExit) as e:
         ru.main(["--trocken"])

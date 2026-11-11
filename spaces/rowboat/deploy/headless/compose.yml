@@ -1,4 +1,4 @@
-# Rowboat-Server ohne Oberflaeche auf der VM (VIBEMIND_VM_HOST). Liegt dort unter ~/rowboat-headless/ (bauen.ps1).
+# Rowboat-Server ohne Oberflaeche auf der VM (SSH-Ziel VIBEMIND_VM_SSH, sonst VIBEMIND_VM_HOST). Liegt dort unter ~/rowboat-headless/ (bauen.ps1).
 # Pflicht in der Umgebung bzw. .env neben dieser Datei: VIBEMIND_PC_HOST (Tailnet-IP des PCs).
 services:
   rowboat-server:

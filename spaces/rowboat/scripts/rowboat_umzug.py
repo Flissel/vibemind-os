@@ -465,13 +465,13 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="Rowboat-Arbeitsordner einmalig auf den Mini-PC umziehen.")
     ap.add_argument("--trocken", action="store_true", help="nur lesen: Anzahl, Groessen, Vorbedingungen")
     ap.add_argument("--pc-wurzel", type=Path, default=Path.home() / ".rowboat")
-    ap.add_argument("--ssh-ziel", default=os.environ.get("VIBEMIND_VM_HOST", ""),
-                    help="SSH-Ziel der VM (Vorgabe: Umgebungsvariable VIBEMIND_VM_HOST)")
+    ap.add_argument("--ssh-ziel", default=ws.vm_ssh_ziel(),
+                    help="SSH-Ziel der VM (Vorgabe: Umgebungsvariable VIBEMIND_VM_SSH, sonst VIBEMIND_VM_HOST)")
     ap.add_argument("--vm-wurzel", default="/home/debian/rowboat-data")
     ap.add_argument("--zustand", type=Path, default=None)
     args = ap.parse_args(argv)
     if not args.ssh_ziel.strip():
-        ap.error("--ssh-ziel oder VIBEMIND_VM_HOST fehlt")
+        ap.error("--ssh-ziel oder VIBEMIND_VM_SSH (bzw. VIBEMIND_VM_HOST) fehlt")
     root = Path(os.environ.get("VIBEMIND_ROOT") or "C:/Users/User/Desktop/Vibemind_V1")
     zustand = args.zustand or ws.zustand_standard()
     _log_einrichten(root)
