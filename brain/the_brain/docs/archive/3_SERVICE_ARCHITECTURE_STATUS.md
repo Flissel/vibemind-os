@@ -96,7 +96,7 @@ curl http://localhost:8001/health
 http://localhost:5000
 
 # Or from local network:
-http://192.168.178.117:5000
+http://<VM_HOST>:5000
 ```
 
 ### Dashboard Features:

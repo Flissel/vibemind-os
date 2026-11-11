@@ -96,7 +96,7 @@ def _probe(kind: str) -> Tuple[str, str]:
 
 def _messen(kind: str) -> Tuple[str, str]:
     if kind == "supabase":
-        basis = os.environ.get("SUPABASE_URL", "http://192.168.178.65:54321").rstrip("/")
+        basis = os.environ.get("SUPABASE_URL", f"http://{os.environ.get('VIBEMIND_VM_HOST', 'localhost')}:54321").rstrip("/")
         try:
             antwort = requests.get(basis + "/rest/v1/", headers={"apikey": "anon"}, timeout=5)
         except Exception as exc:

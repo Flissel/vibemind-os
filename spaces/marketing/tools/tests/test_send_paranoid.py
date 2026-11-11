@@ -197,7 +197,7 @@ def test_resolve_campaign_not_found_aborts(fake):
 @with_db
 def test_domain_allowlist_external_aborts(fake):
     """Gate 5: external domain must abort."""
-    recs = _fake_recipients("felix.test@vibemind.space", "leak@gmail.com")
+    recs = _fake_recipients("felix.test@vibemind.space", "leak@example.com")
     try:
         sp._scan_domain_allowlist(recs)
         _check("gate5_external_aborts", False)
@@ -489,7 +489,7 @@ def test_mailq_audit_external_recipient_freezes():
     fake_resp = mock.MagicMock()
     fake_resp.read.return_value = (
         b'[{"recipients": [{"address": "marketing@vibemind.space"},'
-        b' {"address": "evil@gmail.com"}]}]'
+        b' {"address": "evil@example.com"}]}]'
     )
     fake_resp.__enter__ = lambda self: self
     fake_resp.__exit__ = lambda *a: False
@@ -507,7 +507,7 @@ def test_mailq_audit_external_recipient_freezes():
                        "external recipient was not flagged")
             except sp.ParanoidAbort as e:
                 ok = (e.guard == "mailq_audit"
-                      and "evil@gmail.com" in str(e)
+                      and "evil@example.com" in str(e)
                       and fake_freeze.exists())
                 _check("gate11_mailq_external_freezes", ok,
                        f"freeze_written={fake_freeze.exists()} guard={e.guard}")

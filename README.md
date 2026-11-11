@@ -102,7 +102,7 @@ User speaks / types / messages
 
 ## License
 
-MIT License — see each repo for details.
+Root code is MIT. Some directories and submodules carry their own licenses (AGPL-3.0, Apache-2.0, CC BY-NC 4.0, …) — see THIRD_PARTY.md.
 
 ## Author
 

@@ -76,8 +76,8 @@ sync_id: <uuid>
 handle: kennethharris
 supabase_url: http://127.0.0.1:54321/rest/v1/marketing.accounts?handle=eq.kennethharris
 display_name: Kenneth Harris
-emails: [hkenneth@gmail.com]
-primary_email: hkenneth@gmail.com
+emails: [kenneth@example.com]
+primary_email: kenneth@example.com
 niche: US
 source: namegen
 created_at: 2026-03-31T13:10:06Z
@@ -96,7 +96,7 @@ followers: 0
 
 | Email | Confidence | MX | SMTP | Consent |
 |---|---|---|---|---|
-| hkenneth@gmail.com | 0.95 | ✓ | ✓ | _none_ |
+| kenneth@example.com | 0.95 | ✓ | ✓ | _none_ |
 
 ## Tags
 

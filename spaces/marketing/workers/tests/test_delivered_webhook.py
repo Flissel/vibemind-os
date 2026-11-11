@@ -100,10 +100,10 @@ def test_non_allowlist_recipient_refuses_flip():
     campaign_sends, the webhook MUST refuse to flip the lockout."""
     fake = FakeDB()
     fake.row_response = {
-        "id": "send-uuid", "email": "evil@gmail.com", "delivered_at": None,
+        "id": "send-uuid", "email": "evil@example.com", "delivered_at": None,
     }
     with mock.patch.object(wh, "_db", fake):
-        r = wh.mark_delivered("evil@gmail.com", actor="test")
+        r = wh.mark_delivered("evil@example.com", actor="test")
     no_update = not any("UPDATE marketing.campaign_sends" in s for s in fake.executes)
     audit_present = any("audit_log" in s and "non_allowlist" in s for s in fake.executes)
     _check("non_allowlist_refuses_flip",

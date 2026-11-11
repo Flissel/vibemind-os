@@ -4,7 +4,7 @@
 # HISTORIE: Die erste Fassung setzte hier einen Rowboat-Bearer-Schluessel
 # ins Laufzeit-Volume (Muster sales-claw). Das ist Geschichte: Container
 # erreichen im WSL-Mirrored-Modus kein LAN (gemessen 02.09.2026, fetch
-# failed gegen 192.168.178.65:3100), darum liegt der Rowboat-Lesezugriff
+# failed gegen <VM_HOST>:3100), darum liegt der Rowboat-Lesezugriff
 # jetzt als Passthrough im Host-Sidecar (spaces/marketing/claw/werkzeuge.py,
 # _rowboat) — der Schluessel bleibt im Host-Prozess und erreicht das
 # Gateway-Volume NIE. Dieses Skript prueft nur noch: Saat einspielen,

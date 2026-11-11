@@ -20,12 +20,9 @@ Review `SECRETS_REPORT.md`. You should see ~6 files with ~22 secrets.
 **WARNING:** This rewrites the real `.env` files. Back them up first.
 
 ```bash
-cp .env ~/.vibemind-secrets-backup.env
-cp brain/the_brain/.env ~/.vibemind-secrets-backup-brain.env
-cp coding-engine/.env ~/.vibemind-secrets-backup-coding.env
-cp voice/.env ~/.vibemind-secrets-backup-voice.env
-cp openclaw/.env ~/.vibemind-secrets-backup-openclaw.env
-cp openfang/.env ~/.vibemind-secrets-backup-openfang.env
+# Back up every .env file to a location OUTSIDE the repo and outside any synced folder,
+# for example an encrypted archive or your password manager. Do not commit the backup.
+find . -name ".env" -not -path "*/node_modules/*" -print   # list the files to back up
 
 python shared/scripts/sanitize_env.py --root . --in-place
 ```

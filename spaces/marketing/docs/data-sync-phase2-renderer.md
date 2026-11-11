@@ -39,9 +39,9 @@ source: namegen
 followers: 0
 created_at: 2026-03-31T13:10:06+00:00
 
-primary_email: hkenneth@gmail.com
+primary_email: kenneth@example.com
 all_emails:
-  - email: hkenneth@gmail.com
+  - email: kenneth@example.com
     confidence: 0.95
     mx_valid: true
     smtp_valid: 1
@@ -81,7 +81,7 @@ last_inbound_at: null
 
 | Email | Confidence | MX | SMTP | Consent | Last Engagement | Lockout |
 |---|---:|:-:|:-:|---|---|:-:|
-| hkenneth@gmail.com | 0.95 | ✓ | OK | _none_ | — | _open_ |
+| kenneth@example.com | 0.95 | ✓ | OK | _none_ | — | _open_ |
 
 ## Tags
 

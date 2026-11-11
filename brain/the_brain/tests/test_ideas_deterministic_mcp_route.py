@@ -532,7 +532,7 @@ def test_id_truth_observer_does_not_follow_or_leak_redirect(monkeypatch) -> None
 
     import requests
     monkeypatch.setattr(world_observer, "GROUND_TRUTH_ENABLED", True)
-    monkeypatch.setenv("SUPABASE_URL", "http://192.168.178.65:54321")
+    monkeypatch.setenv("SUPABASE_URL", "http://vm.example.test:54321")
     monkeypatch.setenv("SUPABASE_SERVICE_ROLE_KEY", "service-key")
     monkeypatch.setattr(requests, "get", get)
 

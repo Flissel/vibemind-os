@@ -6,7 +6,7 @@ Reaching supabase-db, auto-selected at call time:
      `ssh <host> docker exec -i <container> psql ...` against the container
      as its owner (supabase_admin, trust-auth). Introduced with the Proxmox
      split (2026-07-15) so the host-side marketing workers reach the
-     AUTHORITATIVE Supabase on the offload VM (192.168.178.65) without
+     AUTHORITATIVE Supabase on the offload VM (<VM_HOST>) without
      exposing a network postgres role or granting extra DB privileges. SQL
      always travels on stdin, never a shell command line.
 
