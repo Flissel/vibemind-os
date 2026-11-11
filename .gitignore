@@ -87,3 +87,8 @@ migration_report.json
 migration_coding_engine.json
 
 .worktrees/
+
+# Generated POC reports / raw repo listings (may contain internal data)
+ops/pocs/git_agents/reports/
+security/pocs/offense/red_blue/reports/
+repos_raw.json
