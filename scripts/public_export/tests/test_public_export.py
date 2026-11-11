@@ -26,6 +26,16 @@ def _fake_jwt(role: str) -> str:
     return f"{_b64({'alg': 'HS256', 'typ': 'JWT'})}.{_b64({'role': role, 'iss': 'x'})}.{sig}"
 
 
+@pytest.fixture(autouse=True)
+def _test_terms(tmp_path_factory, monkeypatch):
+    """main verlangt eine Begriffsdatei (fail-closed); Tests nutzen eine zufaellige statt der echten."""
+    import hashlib
+    f = tmp_path_factory.mktemp("terms") / "terms.sha256"
+    f.write_text(hashlib.sha256(secrets.token_hex(8).encode()).hexdigest() + "\n")
+    monkeypatch.setenv(pe.TERMS_ENV, str(f))
+    return f
+
+
 def _git(cwd: Path, *args: str) -> None:
     subprocess.run(
         ["git", "-c", "user.name=t", "-c", "user.email=t@example.test", *args],
@@ -123,8 +133,10 @@ def test_allowlist_pfad_zeile_hash(tmp_path, capsys):
     allow = tmp_path / "allow.txt"
     allow.write_text(f"a.md:{v.line}:{v.h4}  # Grund\n")
     assert main(["--check-only", "--source-dir", str(tmp_path), "--allow", str(allow)]) == 0
-    allow.write_text("a.md # ganze Datei\n")
+    allow.write_text("a.md private_ip  # ganze Datei, nur diese Regel\n")
     assert main(["--check-only", "--source-dir", str(tmp_path), "--allow", str(allow)]) == 0
+    allow.write_text("a.md secret_assignment  # andere Regel deckt den Treffer nicht\n")
+    assert main(["--check-only", "--source-dir", str(tmp_path), "--allow", str(allow)]) == 2
 
 
 def test_sauberer_baum_exit_0(tmp_path):
@@ -210,9 +222,12 @@ def test_private_term_harmloser_text_ist_ok(tmp_path):
     assert scan_tree(root, t) == []
 
 
-def test_klartext_der_echten_namen_steht_in_keiner_gate_datei():
-    import hashlib
-    hashes = pe.load_private_terms()
+def test_klartext_der_echten_namen_steht_in_keiner_gate_datei(monkeypatch):
+    monkeypatch.delenv(pe.TERMS_ENV, raising=False)
+    echt = pe.default_terms_path()
+    if not echt.is_file():
+        pytest.skip("echte Begriffsdatei liegt nur auf dem Maintainer-Rechner")
+    hashes = pe.load_private_terms(echt)
     assert len(hashes) >= 4
     gate_dir = Path(pe.__file__).resolve().parent
     treffer = []
@@ -252,7 +267,7 @@ def test_unscanned_medien_per_endung_freigeben_andere_nicht(tmp_path):
     assert {x.path for x in v} == {"a.png", "b.bin"}
     rest = pe.apply_allow(v, ["*.png", "*.bin"])          # *.bin ist keine erlaubte Medienendung
     assert [x.path for x in rest] == ["b.bin"]
-    assert pe.apply_allow(v, ["b.bin"]) == [x for x in v if x.path == "a.png"]
+    assert pe.apply_allow(v, ["b.bin unscanned"]) == [x for x in v if x.path == "a.png"]
 
 
 def test_allowlist_endung_gilt_nicht_fuer_andere_regeln(tmp_path):
@@ -321,3 +336,91 @@ def test_main_meldet_unscanned_mit_exit_2(tmp_path, capsys):
     (tmp_path / "x.bin").write_bytes(b"\0\xff\xd8\x80" * 10)
     assert main(["--check-only", "--source-dir", str(tmp_path)]) == 2
     assert "unscanned" in capsys.readouterr().out
+
+
+# ----------------------------------------------------------------- Final-Fix F1
+
+def test_default_terms_pfad_env_und_userprofile(monkeypatch, tmp_path):
+    monkeypatch.setenv(pe.TERMS_ENV, str(tmp_path / "t.sha256"))
+    assert pe.default_terms_path() == tmp_path / "t.sha256"
+    monkeypatch.delenv(pe.TERMS_ENV)
+    assert pe.default_terms_path() == Path.home() / ".config" / "vibemind" / "private_terms.sha256"
+
+
+def test_begriffsdatei_im_quellbaum_wird_nicht_exportiert(tmp_path):
+    repo = tmp_path / "repo"
+    (repo / "scripts/public_export").mkdir(parents=True)
+    (repo / "scripts/public_export/private_terms.sha256").write_text("0" * 64 + "\n")
+    (repo / "keep.py").write_text("x = 1\n")
+    _git(repo, "init", "-q")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "init")
+    deny = pe.load_list(pe.HERE / "deny.txt")
+    files = export_tree("HEAD", tmp_path / "out", deny, repo=repo)
+    assert Path("keep.py") in files
+    assert not any(f.name == "private_terms.sha256" for f in files)
+    assert not (tmp_path / "out/scripts/public_export/private_terms.sha256").exists()
+
+
+def test_deny_eintrag_mit_fuehrendem_punkt_greift(tmp_path):
+    assert pe._is_denied(".claude/settings.json", [".claude/"])
+    assert pe._is_denied(".claude", ["./.claude/"])
+    assert not pe._is_denied("claude/x.py", [".claude/"])
+    repo = tmp_path / "repo"
+    (repo / ".claude").mkdir(parents=True)
+    (repo / ".claude/settings.json").write_text("{}\n")
+    (repo / "keep.py").write_text("x = 1\n")
+    _git(repo, "init", "-q")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "init")
+    files = export_tree("HEAD", tmp_path / "out", [".claude/"], repo=repo)
+    assert [f.as_posix() for f in files] == ["keep.py"]
+
+
+@pytest.mark.parametrize("inhalt", [None, "", "# nur Kommentar\n"])
+def test_main_ohne_deny_liste_exit_1(tmp_path, capsys, inhalt):
+    (tmp_path / "src").mkdir()
+    deny = tmp_path / "deny.txt"
+    if inhalt is not None:
+        deny.write_text(inhalt)
+    assert main(["--check-only", "--source-dir", str(tmp_path / "src"), "--deny", str(deny)]) == 1
+    assert "deny-Liste" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("inhalt", [None, "", "# nur Kommentar\nkein-hash\n"])
+def test_main_ohne_begriffsdatei_exit_1(tmp_path, capsys, monkeypatch, inhalt):
+    (tmp_path / "src").mkdir()
+    terms = tmp_path / "terms.sha256"
+    if inhalt is not None:
+        terms.write_text(inhalt)
+    assert main(["--check-only", "--source-dir", str(tmp_path / "src"), "--terms", str(terms)]) == 1
+    assert "Begriffsdatei" in capsys.readouterr().err
+    monkeypatch.setenv(pe.TERMS_ENV, str(terms))           # auch ueber die Env
+    assert main(["--check-only", "--source-dir", str(tmp_path / "src")]) == 1
+
+
+def test_main_ohne_allowlist_ist_ok(tmp_path):
+    (tmp_path / "src").mkdir()
+    assert main(["--check-only", "--source-dir", str(tmp_path / "src"),
+                 "--allow", str(tmp_path / "fehlt.txt")]) == 0
+
+
+@pytest.mark.parametrize("eintrag", ["a.md", "a.md  # ganze Datei", "ordner/", "a.md private_ip extra",
+                                     "a.md unbekannte_regel"])
+def test_allowlist_ohne_gueltige_regel_exit_1(tmp_path, capsys, eintrag):
+    (tmp_path / "src").mkdir()
+    allow = tmp_path / "allow.txt"
+    allow.write_text(eintrag + "\n")
+    assert main(["--check-only", "--source-dir", str(tmp_path / "src"), "--allow", str(allow)]) == 1
+    assert "Allowlist" in capsys.readouterr().err
+    with pytest.raises(pe.AllowError):
+        pe.apply_allow([], pe.load_list(allow))
+
+
+def test_allowlist_pfad_regel_gilt_nur_fuer_diese_regel(tmp_path):
+    (tmp_path / "d").mkdir()
+    (tmp_path / "d/a.py").write_text('ip = "192.168.' + '1.1"\napi_key = "' + _wert() + '"\n')
+    v = scan_tree(tmp_path, frozenset())
+    assert sorted(x.rule for x in v) == ["private_ip", "secret_assignment"]
+    assert [x.rule for x in pe.apply_allow(v, ["d/ private_ip"])] == ["secret_assignment"]
+    assert [x.rule for x in pe.apply_allow(v, ["d/a.py private_ip"])] == ["secret_assignment"]

@@ -1,14 +1,18 @@
-# Bewusste Ausnahmen vom Secret-Gate. Zwei Formen:
+# Bewusste Ausnahmen vom Secret-Gate. Drei Formen:
 #   pfad:zeile:h4         eine einzelne Fundstelle (h4 = sha256[:4] aus der Gate-Ausgabe)
-#   pfad oder prefix/     ganze Datei bzw. Verzeichnis
+#   pfad regel            ganze Datei bzw. Verzeichnis (prefix/), aber nur fuer diese eine Regel
+#   *.ext                 Medien-Endung, nur fuer die Regel unscanned
+# Ein Pfad ohne Regel ist ungueltig und laesst das Gate mit Exit 1 enden.
 # Jede Zeile darf mit "# Grund" enden.
 
-# Ganze Dateien (Guard-Fixtures und Koeder)
-security/pocs/defense/canary/canary.py  # Canary-Koeder (bewusste Fake-Zugangsdaten und Fake-IP)
-spaces/marketing/claw/webseite.py  # SSRF-Guard definiert private Netzbereiche
-spaces/marketing/claw/tests/test_webseite.py  # SSRF-Guard-Test braucht private Adressen als Testeingabe
-spaces/rowboat/rowboat/apps/x/packages/core/src/runtime/tools/channel-fetch.test.ts  # SSRF-Guard-Test (Upstream Rowboat), private Adressen als Testeingabe
-spaces/rowboat/rowboat/apps/x/packages/core/src/runtime/tools/channel-fetch.ts  # SSRF-Guard nennt CGNAT-Bereich
+# Ganze Dateien, je Regel (Guard-Fixtures und Koeder)
+security/pocs/defense/canary/canary.py private_ip  # Canary-Koeder (Fake-IP)
+security/pocs/defense/canary/canary.py provider_key  # Canary-Koeder (Fake-Schluessel)
+security/pocs/defense/canary/canary.py secret_assignment  # Canary-Koeder (Fake-Zugangsdaten)
+spaces/marketing/claw/webseite.py private_ip  # SSRF-Guard definiert private Netzbereiche
+spaces/marketing/claw/tests/test_webseite.py private_ip  # SSRF-Guard-Test braucht private Adressen als Testeingabe
+spaces/rowboat/rowboat/apps/x/packages/core/src/runtime/tools/channel-fetch.test.ts private_ip  # SSRF-Guard-Test (Upstream Rowboat), private Adressen als Testeingabe
+spaces/rowboat/rowboat/apps/x/packages/core/src/runtime/tools/channel-fetch.ts private_ip  # SSRF-Guard nennt CGNAT-Bereich
 
 # Einzelne Fundstellen: pfad:zeile:h4
 brain/the_brain/docs/archive/COMPREHENSIVE_REQUIREMENTS_CHECKLIST.md:799:be07  # Doku-Platzhalter (YOUR_KEY_HERE)
@@ -46,4 +50,4 @@ spaces/rowboat/rowboat/apps/x/apps/mobile/eas.json:33:0640  # Upstream Rowboat: 
 *.ico  # Icons
 *.woff2  # Schriftdateien
 *.mp3  # Audio (Upstream Rowboat Tour)
-spaces/rowboat/rowboat/apps/x/apps/main/icons/icon.icns  # macOS-Icon (Binaer)
+spaces/rowboat/rowboat/apps/x/apps/main/icons/icon.icns unscanned  # macOS-Icon (Binaer)

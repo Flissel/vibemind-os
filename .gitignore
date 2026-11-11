@@ -92,3 +92,6 @@ migration_coding_engine.json
 ops/pocs/git_agents/reports/
 security/pocs/offense/red_blue/reports/
 repos_raw.json
+
+# Private Begriffs-Hashes des Export-Gates (liegen unter %USERPROFILE%/.config/vibemind/, nie im Repo)
+private_terms.sha256

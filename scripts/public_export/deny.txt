@@ -13,3 +13,4 @@ spaces/autogen/config/
 spaces/autogen/farm/minibook/domino_agents.json
 spaces/autogen/planner/_lib/
 spaces/video/vibevideo_deepfake
+scripts/public_export/private_terms.sha256

@@ -5,6 +5,11 @@ Aufruf:
 
 Exit 0 = Snapshot sauber, 2 = Gate-Verstoss, 1 = Aufruf-/Umgebungsfehler.
 Die Ausgabe nennt pro Treffer nur Pfad, Zeile, Regel und sha256[:4], nie Werte.
+
+Fail-closed: deny.txt und die Begriffsdatei muessen existieren und Eintraege haben,
+sonst endet der Lauf mit Exit 1 (allow.txt darf fehlen). Die Begriffsdatei liegt
+ausserhalb des Repos: --terms, sonst Env VIBEMIND_PRIVATE_TERMS_FILE, sonst
+%USERPROFILE%/.config/vibemind/private_terms.sha256.
 """
 from __future__ import annotations
 
@@ -14,6 +19,7 @@ import hashlib
 import io
 import json
 import math
+import os
 import re
 import shutil
 import subprocess
@@ -62,7 +68,7 @@ def load_list(path: Path) -> list[str]:
 
 def _is_denied(name: str, deny: list[str]) -> bool:
     for d in deny:
-        base = d.strip().lstrip("./").rstrip("/")
+        base = d.strip().removeprefix("./").rstrip("/")
         if base and (name == base or name.startswith(base + "/")):
             return True
     return False
@@ -127,7 +133,17 @@ def export_tree(source_rev: str, out_dir: Path, deny: list[str], repo: Path | No
 
 # --------------------------------------------------------------------------- scan
 
-TERMS_FILE = HERE / "private_terms.sha256"
+TERMS_ENV = "VIBEMIND_PRIVATE_TERMS_FILE"
+
+
+def default_terms_path() -> Path:
+    """Env VIBEMIND_PRIVATE_TERMS_FILE, sonst %USERPROFILE%/.config/vibemind/private_terms.sha256."""
+    env = os.environ.get(TERMS_ENV, "").strip()
+    if env:
+        return Path(env)
+    return Path.home() / ".config" / "vibemind" / "private_terms.sha256"
+
+
 BLOCK = 20000
 OVERLAP = 2000
 
@@ -159,7 +175,7 @@ _TOKEN = re.compile(r"[A-Za-z0-9.-]{4,}")
 def load_private_terms(path: Path | None = None) -> frozenset[str]:
     """sha256-Hexwerte (kleingeschrieben) bekannter Infra-Namen; der Klartext steht nirgends im Repo."""
     return frozenset(
-        t.lower() for t in load_list(path or TERMS_FILE) if re.fullmatch(r"[0-9a-fA-F]{64}", t)
+        t.lower() for t in load_list(path or default_terms_path()) if re.fullmatch(r"[0-9a-fA-F]{64}", t)
     )
 
 
@@ -322,26 +338,51 @@ MEDIA_EXT = frozenset({"png", "jpg", "jpeg", "webp", "gif", "ico", "woff", "woff
                        "mp3", "wav", "ogg", "mp4", "pdf"})
 
 
+RULES = frozenset({
+    "private_key", "private_ip", "supabase_service_role", "provider_key", "personal_email", "iban",
+    "internal_host", "secret_assignment", "private_term",
+    "unscanned", "private_submodule",
+})
+
+
+class AllowError(ValueError):
+    """Ungueltiger Allowlist-Eintrag (z. B. Pfad ohne Regel)."""
+
+
 def apply_allow(violations: list[Violation], entries: list[str]) -> list[Violation]:
-    """Allowlist: `pfad:zeile:h4`, Pfad/Praefix, oder `*.ext` (nur Medien, nur fuer `unscanned`)."""
+    """Allowlist-Formen:
+
+    - `pfad:zeile:h4`  eine einzelne Fundstelle
+    - `pfad regel`     Datei oder Verzeichnis-Praefix, aber nur fuer diese eine Regel
+    - `*.ext`          Medien-Endung, nur fuer `unscanned`
+
+    Ein Pfad ohne Regel (Ganzdatei fuer alle Regeln) oder eine unbekannte Regel wirft AllowError.
+    """
     exact: set[tuple[str, int, str]] = set()
-    prefixes: list[str] = []
+    prefixes: list[tuple[str, str]] = []
     media: set[str] = set()
     for e in entries:
         m = _ALLOW_LINE.match(e)
         if m:
             exact.add((m.group(1), int(m.group(2)), m.group(3)))
-        elif e.startswith("*."):
+            continue
+        if e.startswith("*."):
             ext = e[2:].lower()
             if ext in MEDIA_EXT:
                 media.add(ext)
-        else:
-            prefixes.append(e.rstrip("/"))
+            continue
+        teile = e.split()
+        if len(teile) != 2:
+            raise AllowError(f"Allowlist-Eintrag ohne Regel (Form: pfad regel): {e}")
+        pfad, regel = teile
+        if regel not in RULES:
+            raise AllowError(f"Allowlist-Eintrag mit unbekannter Regel {regel!r}: {pfad}")
+        prefixes.append((pfad.rstrip("/"), regel))
     kept = []
     for v in violations:
         if (v.path, v.line, v.h4) in exact:
             continue
-        if any(v.path == p or v.path.startswith(p + "/") for p in prefixes):
+        if any(v.rule == r and (v.path == p or v.path.startswith(p + "/")) for p, r in prefixes):
             continue
         if v.rule == "unscanned" and "." in v.path and v.path.rsplit(".", 1)[-1].lower() in media:
             continue
@@ -387,12 +428,35 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--check-only", action="store_true", help="Snapshot behalten und nur das Gate melden")
     ap.add_argument("--deny", default=str(HERE / "deny.txt"))
     ap.add_argument("--allow", default=str(HERE / "allow.txt"))
-    ap.add_argument("--terms", default=str(TERMS_FILE), help="Datei mit sha256-Hashes privater Begriffe")
+    ap.add_argument("--terms", default=None,
+                    help=f"Datei mit sha256-Hashes privater Begriffe (Vorgabe: Env {TERMS_ENV}, "
+                         "sonst %%USERPROFILE%%/.config/vibemind/private_terms.sha256)")
     ap.add_argument("--repo", default=str(REPO_ROOT))
     args = ap.parse_args(argv)
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(errors="backslashreplace")   # Pfade mit Nicht-cp1252-Zeichen
+
+    # Fail-closed: ohne deny-Liste oder Begriffsdatei kein Export und kein "sauber".
+    deny_path = Path(args.deny)
+    deny = load_list(deny_path)
+    if not deny:
+        grund = "fehlt" if not deny_path.is_file() else "ist leer"
+        print(f"FEHLER: deny-Liste {grund}: {deny_path}", file=sys.stderr)
+        return 1
+    terms_path = Path(args.terms) if args.terms else default_terms_path()
+    terms = load_private_terms(terms_path)
+    if not terms:
+        grund = "fehlt" if not terms_path.is_file() else "enthaelt keine sha256-Eintraege"
+        print(f"FEHLER: Begriffsdatei {grund}: {terms_path} "
+              f"(--terms oder Env {TERMS_ENV} setzen)", file=sys.stderr)
+        return 1
+    allow_entries = load_list(Path(args.allow))       # allow darf fehlen
+    try:
+        apply_allow([], allow_entries)                # Eintraege vor dem Export pruefen
+    except AllowError as e:
+        print(f"FEHLER: {e}", file=sys.stderr)
+        return 1
 
     created_out: Path | None = None
     if args.source_dir:
@@ -404,7 +468,7 @@ def main(argv: list[str] | None = None) -> int:
             return 1
         created_out = root
         try:
-            files = export_tree(args.source, root, load_list(Path(args.deny)), repo=Path(args.repo))
+            files = export_tree(args.source, root, deny, repo=Path(args.repo))
         except RuntimeError as e:
             print(f"FEHLER: {e}", file=sys.stderr)
             return 1
@@ -413,8 +477,8 @@ def main(argv: list[str] | None = None) -> int:
         print("FEHLER: --source und --out oder --source-dir angeben", file=sys.stderr)
         return 1
 
-    violations = scan_tree(root, load_private_terms(Path(args.terms))) + check_submodules(root / ".gitmodules")
-    violations = apply_allow(violations, load_list(Path(args.allow)))
+    violations = scan_tree(root, terms) + check_submodules(root / ".gitmodules")
+    violations = apply_allow(violations, allow_entries)
     for v in violations:
         print(f"{v.path}:{v.line}  {v.rule}  {v.h4}")
     if violations:
