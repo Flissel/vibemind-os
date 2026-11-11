@@ -44,6 +44,12 @@ spaces/rowboat/rowboat/apps/x/apps/mobile/eas.json:33:0640  # Upstream Rowboat: 
 skills/security/ffuf-web-fuzzing/SKILL.md:216:7d78  # Doku-Beispiel: gekuerzter JWT-Header im Bearer, kein Token
 spaces/plugin-setup/tests/test_werkzeuge.py:1104:64a1  # Test-Fake (fake-Bearer in Attrappen-Antwort)
 spaces/rowboat/tests/test_pc_suche.py:329:e3ca  # Redaction-Test: erfundener Bearer-Wert
+spaces/rowboat/rowboat/apps/rowboat/test/plugins/plugins.repository.test.ts:545:f72d  # Upstream Rowboat: Redaction-/Sicherheitstest mit erfundenen URL-Zugangsdaten
+spaces/rowboat/rowboat/apps/rowboat/test/plugins/plugins.repository.test.ts:1219:f72d  # Upstream Rowboat: Redaction-/Sicherheitstest mit erfundenen URL-Zugangsdaten
+spaces/rowboat/rowboat/apps/rowboat/test/plugins/plugins.repository.test.ts:1229:f72d  # Upstream Rowboat: Redaction-/Sicherheitstest mit erfundenen URL-Zugangsdaten
+spaces/rowboat/rowboat/apps/rowboat/test/plugins/plugins.repository.test.ts:1592:f72d  # Upstream Rowboat: Redaction-/Sicherheitstest mit erfundenen URL-Zugangsdaten
+spaces/rowboat/rowboat/packages/openai-plugin-runtime/test/provider-registry.test.ts:372:0376  # Upstream Rowboat: Redaction-/Sicherheitstest mit erfundenen URL-Zugangsdaten
+spaces/rowboat/rowboat/packages/openai-plugin-runtime/test/source-security.test.ts:346:f72d  # Upstream Rowboat: Redaction-/Sicherheitstest mit erfundenen URL-Zugangsdaten
 
 # Binaere Medien (kein Text, nicht scanbar): Endungen und ein Einzelpfad
 *.png  # Bilder

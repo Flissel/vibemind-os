@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import base64
 import json
+import math
 import secrets
 import subprocess
 import sys
@@ -432,7 +433,7 @@ def _alnum(n: int) -> str:
     abc = string.ascii_letters + string.digits
     while True:
         v = "".join(secrets.choice(abc) for _ in range(n))
-        if any(c.isdigit() for c in v) and any(c.isalpha() for c in v) and pe._entropy(v) >= 3.6:
+        if any(c.isdigit() for c in v) and any(c.isalpha() for c in v) and pe._entropy(v) >= min(3.6, math.log2(n) - 0.5):
             return v
 
 
@@ -544,3 +545,69 @@ def test_private_term_mit_unterstrich(tmp_path):
     v = scan_tree(root, t)
     assert [(x.line, x.rule) for x in v] == [(1, "private_term"), (2, "private_term")]
     assert kern not in repr(v)
+
+
+# ----------------------------------------------------------------- F2 (R20): Platzhalter enger
+
+@pytest.mark.parametrize("bau", [
+    lambda: _alnum(10) + "%40" + _alnum(6),             # Prozent-kodiertes @
+    lambda: _alnum(8) + "%2F%3A" + _alnum(6),
+    lambda: _alnum(8) + "%d3" + _alnum(6),              # %d + Hex ist Kodierung, keine Vorlage
+    lambda: "mytoken" + _alnum(14),                     # Wort nur als Teilwort
+    lambda: _alnum(10) + "secret" + _alnum(10),
+    lambda: "your" + _alnum(16),
+    lambda: _alnum(12) + "password",
+    lambda: "geheim" + _alnum(12),
+], ids=["pct40", "pct2f3a", "pctd3", "mytoken", "secret_mitte", "your_praefix", "password_suffix",
+        "geheim_praefix"])
+def test_url_zugangsdaten_trotz_teilwort_oder_prozent(tmp_path, bau):
+    pw = bau()
+    (tmp_path / "a.env").write_text(f"DB=postgresql://app:{pw}@db.example.test/x\n")
+    v = scan_tree(tmp_path, frozenset())
+    assert [x.rule for x in v] == ["url_credentials"]
+    assert pw not in repr(v)
+
+
+@pytest.mark.parametrize("bau", [
+    lambda: "mytoken" + _alnum(20),
+    lambda: _alnum(12) + "secret" + _alnum(12),
+    lambda: "your" + _alnum(24),
+], ids=["mytoken", "secret_mitte", "your_praefix"])
+def test_bearer_trotz_teilwort(tmp_path, bau):
+    t = bau()
+    (tmp_path / "a.sh").write_text(f"Authorization: Bearer {t}\n")
+    assert [x.rule for x in scan_tree(tmp_path, frozenset())] == ["bearer_token"]
+
+
+@pytest.mark.parametrize("bau", [
+    lambda: "your_password",
+    lambda: "YOUR-PASSWORD-HERE",
+    lambda: "my_secret_123",
+    lambda: "token_here",
+    lambda: "changeme",
+    lambda: "${" + _alnum(8).upper() + "}",
+    lambda: "$" + "PG_" + _alnum(6).upper(),
+    lambda: "{{" + "db_pw_" + _alnum(4) + "}}",
+    lambda: "%(" + "pw_" + _alnum(4) + ")s",
+    lambda: "%s" + _alnum(4),
+    lambda: "%{" + "pw" + "}",
+    lambda: "x" * 12,
+    lambda: "*" * 8,
+], ids=["your_password", "YOUR-PASSWORD-HERE", "my_secret_123", "token_here", "changeme", "dollar_brace",
+        "dollar_var", "jinja", "pct_paren", "pct_s", "pct_brace", "xxx", "sterne"])
+def test_url_echte_platzhalter_bleiben_ausgenommen(tmp_path, bau):
+    pw = bau()
+    (tmp_path / "a.env").write_text(f"DB=postgresql://app:{pw}@db.example.test/x\n")
+    assert scan_tree(tmp_path, frozenset()) == []
+
+
+@pytest.mark.parametrize("name", ["admin", "root", "postgres", "guest"])
+def test_url_standardzugang_user_gleich_pass_ist_ok(tmp_path, name):
+    (tmp_path / "a.env").write_text(f"x://{name}:{name}@localhost/db\n")
+    assert scan_tree(tmp_path, frozenset()) == []
+
+
+def test_url_user_gleich_pass_ohne_standardnamen_wird_gemeldet(tmp_path):
+    wert = _alnum(12)
+    (tmp_path / "a.env").write_text(f"x://{wert}:{wert}@db.example.test/db\n")
+    assert [x.rule for x in scan_tree(tmp_path, frozenset())] == ["url_credentials"]

@@ -180,18 +180,33 @@ _TOKEN = re.compile(r"[A-Za-z0-9._-]{4,}")
 _SM = re.compile(r"\bsm_([A-Za-z0-9]{24,})(?![A-Za-z0-9_])")
 _URL_CRED = re.compile(r"\b[A-Za-z][A-Za-z0-9+.\-]*://([^\s:/@\"'<>]+):([^\s@/\"'<>]{6,})@[^\s/@]")
 _BEARER = re.compile(r"\bBearer\s+([A-Za-z0-9._~+/=\-]{20,})", re.IGNORECASE)
-_PLATZHALTER_WORTE = ("password", "passwort", "passwd", "changeme", "example", "placeholder",
-                      "your", "dummy", "redacted", "geheim", "secret", "token", "xxxx")
+# Platzhalter zaehlen nur als ganze Form, nie als Teilwort: "mytoken3f..." oder ein Wert mit
+# "secret" mittendrin wird gemeldet.
+_PH_WORT = (r"(?:pass(?:word|wort|wd)?|pw|secret|token|api[_-]?key|key|geheim|changeme|"
+            r"example|placeholder|dummy|redacted|credentials?)")
+_PLATZHALTER_GANZ = re.compile(
+    r"(?:"
+    + _PH_WORT                                                                   # password, token
+    + r"|(?:your|my|some|example|dummy|test|fake|dein|ihr)[_-]?" + _PH_WORT      # your_password
+    + r"(?:[_-]?(?:here|goes[_-]?here))?(?:[_-]?\d+)?"                            # ..._here, ..._123
+    + r"|" + _PH_WORT + r"[_-]?(?:here|goes[_-]?here|placeholder|example)"       # token_here
+    + r"|\$\{[^}]*\}|\$[A-Za-z_]\w*"                                             # ${VAR}, $VAR
+    + r"|\{\{[^}]*\}\}|\{[A-Za-z_][\w.]*\}"                                      # {{var}}, {pw}
+    + r"|<[^>]*>"                                                                # <passwort>
+    + r"|([xX*.•-])\1*"                                                     # xxxx, ****
+    + r")",
+    re.IGNORECASE,
+)
+# Vorlagen-Syntax irgendwo im Wert (kein Literal): ${, {{, %(, %{, %s, %d.
+# %d nur ohne folgende Hex-Ziffer, sonst waere %d3 (Prozent-Kodierung) ein Platzhalter.
+_VORLAGE = re.compile(r"\$\{|\{\{|%\(|%\{|%s|%d(?![0-9A-Fa-f])")
+# user:pass nur auslassen, wenn beide gleich und ein bekannter Standardname sind (user:user).
+_STANDARD_ZUGANG = frozenset({"user", "admin", "root", "postgres", "guest", "test", "demo"})
 
 
 def _platzhalter(wert: str) -> bool:
-    """Offensichtliche Platzhalter (${X}, <pw>, ****, changeme, xxxx) statt echter Werte."""
-    if any(c in wert for c in "${}<>*%[]"):
-        return True
-    w = wert.lower()
-    if len(set(w)) <= 2:
-        return True
-    return any(x in w for x in _PLATZHALTER_WORTE)
+    """Offensichtliche Platzhalter (${X}, <pw>, ****, changeme, your_password) statt echter Werte."""
+    return bool(_PLATZHALTER_GANZ.fullmatch(wert) or _VORLAGE.search(wert))
 
 
 def _geheimnis_form(wert: str, schwelle: float = 3.3) -> bool:
@@ -289,7 +304,8 @@ def _scan_line(rel: str, no: int, line: str, terms: frozenset[str]) -> list[Viol
             found.append(Violation(rel, no, "provider_key", _h4(m.group(0))))
     for m in _URL_CRED.finditer(line):
         user, pw = m.group(1), m.group(2)
-        if not _platzhalter(pw) and pw.lower() != user.lower():
+        standard = pw.lower() == user.lower() and pw.lower() in _STANDARD_ZUGANG
+        if not _platzhalter(pw) and not standard:
             found.append(Violation(rel, no, "url_credentials", _h4(pw)))
     for m in _BEARER.finditer(line):
         if not _platzhalter(m.group(1)) and _geheimnis_form(m.group(1), 3.0):
