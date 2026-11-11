@@ -1,4 +1,4 @@
-"""Umzug des Rowboat-Arbeitsordners `~/.rowboat` vom PC nach `offload-vm:/home/debian/rowboat-data/`.
+"""Umzug des Rowboat-Arbeitsordners `~/.rowboat` vom PC nach `vm-host:/home/debian/rowboat-data/`.
 
 Aufruf als Datei (nicht per `-m`, `spaces/rowboat/__init__.py` ist kaputt):
 `python spaces/rowboat/scripts/rowboat_umzug.py [--trocken]`.
@@ -465,7 +465,7 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="Rowboat-Arbeitsordner einmalig auf den Mini-PC umziehen.")
     ap.add_argument("--trocken", action="store_true", help="nur lesen: Anzahl, Groessen, Vorbedingungen")
     ap.add_argument("--pc-wurzel", type=Path, default=Path.home() / ".rowboat")
-    ap.add_argument("--ssh-ziel", default="offload-vm")
+    ap.add_argument("--ssh-ziel", default="vm-host")
     ap.add_argument("--vm-wurzel", default="/home/debian/rowboat-data")
     ap.add_argument("--zustand", type=Path, default=None)
     args = ap.parse_args(argv)

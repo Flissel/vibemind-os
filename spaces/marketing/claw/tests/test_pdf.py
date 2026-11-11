@@ -147,7 +147,7 @@ class TestFerneAblageBinaer(unittest.TestCase):
         from spaces.marketing.claw import ablage
         gesehen = {}
         with mock.patch.dict("os.environ", {
-                "MEDIA_ERZEUGT_SSH_HOST": "offload-vm",
+                "MEDIA_ERZEUGT_SSH_HOST": "vm-host",
                 "MEDIA_ERZEUGT_DIR": "/ziel"}):
             with mock.patch.object(ablage, "_ssh_schreiben",
                                    lambda h, p, i: gesehen.update(inhalt=i, pfad=p)):

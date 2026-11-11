@@ -6,8 +6,8 @@ VM, jeder Dienststart und jede Aufgabe braucht das OK des Betreibers. Die Reihen
 eine Abnahme nicht erfuellt, geht es nicht weiter. Dann wird der Fehler behoben oder der Rueckweg
 (Schritt 9) genommen.
 
-Kurzformen: **PC** = Windows-Rechner mit `~/.rowboat`, **VM** = `offload-vm` (Mini-PC, Tailnet
-`100.67.177.45`), **Repo** = vibemind-os, **aeusseres Repo** = Vibemind_V1, **Betrieb** =
+Kurzformen: **PC** = Windows-Rechner mit `~/.rowboat`, **VM** = `vm-host` (Mini-PC, Tailnet
+`198.51.100.11`), **Repo** = vibemind-os, **aeusseres Repo** = Vibemind_V1, **Betrieb** =
 `C:/Users/User/ClaudeWork/vibemind-betrieb`.
 
 ## 0. Vorbedingungen
@@ -57,7 +57,7 @@ Kurzformen: **PC** = Windows-Rechner mit `~/.rowboat`, **VM** = `offload-vm` (Mi
 ## 4. Server und Shim starten
 
 - [ ] Auf der VM: `cd ~/rowboat-headless && docker compose up -d`.
-- [ ] `curl -s -o /dev/null -w '%{http_code}\n' http://100.67.177.45:3220/health` liefert 200.
+- [ ] `curl -s -o /dev/null -w '%{http_code}\n' http://198.51.100.11:3220/health` liefert 200.
 - [ ] Ein Test-Chat per `/rpc` mit Token (`server-key`) bekommt eine Antwort. Der Token wird dabei nie
   angezeigt und nie ins Log geschrieben.
 
@@ -67,12 +67,12 @@ Kurzformen: **PC** = Windows-Rechner mit `~/.rowboat`, **VM** = `offload-vm` (Mi
   nicht angezeigt, z. B.:
 
   ```powershell
-  ssh offload-vm 'cat ~/rowboat-data/server-key' | python -c "import json,os,sys; t=sys.stdin.read().strip(); p=os.path.join(os.environ['LOCALAPPDATA'],'VibeMind','rowboat-fern.json'); os.makedirs(os.path.dirname(p),exist_ok=True); open(p,'w',encoding='utf-8').write(json.dumps({'url':'http://100.67.177.45:3220','token':t}))"
+  ssh vm-host 'cat ~/rowboat-data/server-key' | python -c "import json,os,sys; t=sys.stdin.read().strip(); p=os.path.join(os.environ['LOCALAPPDATA'],'VibeMind','rowboat-fern.json'); os.makedirs(os.path.dirname(p),exist_ok=True); open(p,'w',encoding='utf-8').write(json.dumps({'url':'http://198.51.100.11:3220','token':t}))"
   ```
 
 - [ ] Die Aufgabe „VibeMind Rowboat (Einbettung)“ starten.
 - [ ] Abnahme:
-  - Logzeile `Fern-Modus: http://100.67.177.45:3220`.
+  - Logzeile `Fern-Modus: http://198.51.100.11:3220`.
   - `python scripts/rowboat_embed_probe.py` (aeusseres Repo) endet mit Exit 0.
   - In `~/.rowboat` gibt es kein `server.lock` mit lebender PID, es laeuft also kein lokaler Kern.
 

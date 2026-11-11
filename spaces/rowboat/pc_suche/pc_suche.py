@@ -1,7 +1,7 @@
 """PC-Suche fuer Rowboat auf dem Mini-PC: kleiner, nur lesender Suchdienst am Windows-PC (nur stdlib).
 
-Lauscht nur auf der Tailnet-IP des PCs (``100.84.127.84:8149``) und beantwortet nur Anfragen von der
-VM (``100.67.177.45``) mit passender Kopfzeile ``X-PC-Suche-Key`` (Schluessel aus dem OpenFang-Tresor,
+Lauscht nur auf der Tailnet-IP des PCs (``198.51.100.10:8149``) und beantwortet nur Anfragen von der
+VM (``198.51.100.11``) mit passender Kopfzeile ``X-PC-Suche-Key`` (Schluessel aus dem OpenFang-Tresor,
 ``ROWBOAT_PC_SUCHE_KEY``). Sucht in Desktop und Dokumente (Entscheid D2) nach Dateinamen oder Inhalten;
 Geheimnis-Dateien und -Ordner sind nie Treffer, Inhaltsauszuege mit ``key=``/``token:`` werden
 geschwaerzt. Keine Shell, keine Schreibzugriffe, Symlinks und Junctions werden nicht betreten.
@@ -72,9 +72,9 @@ log = logging.getLogger("pc_suche")
 @dataclass(frozen=True)
 class Einstellungen:
     wurzeln: tuple[Path, ...]
-    host: str = "100.84.127.84"
+    host: str = "198.51.100.10"
     port: int = 8149
-    vm_ip: str = "100.67.177.45"
+    vm_ip: str = "198.51.100.11"
     zeitlimit_s: float = 10.0
     max_treffer: int = 50
 

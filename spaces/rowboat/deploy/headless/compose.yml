@@ -1,10 +1,10 @@
-# Rowboat-Server ohne Oberflaeche auf offload-vm. Liegt dort unter ~/rowboat-headless/ (bauen.ps1).
+# Rowboat-Server ohne Oberflaeche auf vm-host. Liegt dort unter ~/rowboat-headless/ (bauen.ps1).
 services:
   rowboat-server:
     build: .
     image: rowboat-headless:local
     # Host-Netz statt Ports: die Host-Pruefung des Servers laesst nur eigene Schnittstellen-IPs
-    # zu; im Bridge-Netz fehlt die Tailscale-IP 100.67.177.45 -> 403 "unrecognized Host header".
+    # zu; im Bridge-Netz fehlt die Tailscale-IP 198.51.100.11 -> 403 "unrecognized Host header".
     network_mode: host
     restart: unless-stopped
     mem_limit: 3g
@@ -75,7 +75,7 @@ services:
     environment:
       WISSEN_ORDNER: /wissen
       WISSEN_INDEX: /index/wissen.sqlite
-      OLLAMA_URL: http://100.84.127.84:11435
+      OLLAMA_URL: http://198.51.100.10:11435
       EMBED_MODELL: qwen3-embedding:0.6b
       EMBED_DIM: "1024"
       EMBED_NUM_CTX: "2048"
@@ -117,7 +117,7 @@ services:
         required: false
     environment:
       WERKZEUGE_PORT: "8150"
-      PC_SUCHE_URL: http://100.84.127.84:8149
+      PC_SUCHE_URL: http://198.51.100.10:8149
       GITHUB_BESITZER: Flissel=GITHUB_LESEN_FLISSEL,Vibemind-LAB=GITHUB_LESEN_VIBEMIND_LAB
       # Gitea auf derselben VM (debian-coding-gitea-1, :3002); Token GITEA_LESEN in werkzeuge.env
       GITEA_URL: http://127.0.0.1:3002

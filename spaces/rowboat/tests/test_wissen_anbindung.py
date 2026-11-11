@@ -37,7 +37,7 @@ def test_eintragen_ohne_mcpservers_legt_an():
 
 
 def _per_stdin(pfad: Path) -> subprocess.CompletedProcess:
-    # So laeuft es auf der VM: ssh offload-vm 'python3 - <pfad>' < wissen_mcp_eintragen.py
+    # So laeuft es auf der VM: ssh vm-host 'python3 - <pfad>' < wissen_mcp_eintragen.py
     return subprocess.run([sys.executable, "-", str(pfad)], input=SKRIPT.read_bytes(),
                           capture_output=True, timeout=30)
 

@@ -47,7 +47,7 @@ def _pfade(r: dict) -> list[str]:
 def test_vorgaben():
     assert WURZELN_VORGABE == (Path("C:/Users/User/Desktop"), Path("C:/Users/User/Documents"))
     e = Einstellungen(wurzeln=WURZELN_VORGABE)
-    assert (e.host, e.port, e.vm_ip, e.zeitlimit_s, e.max_treffer) == ("100.84.127.84", 8149, "100.67.177.45", 10.0, 50)
+    assert (e.host, e.port, e.vm_ip, e.zeitlimit_s, e.max_treffer) == ("198.51.100.10", 8149, "198.51.100.11", 10.0, 50)
     assert {".git", "node_modules", "AppData", ".rowboat", ".ssh", ".worktrees"} <= ORDNER_AUS
     assert ".env*" in DATEI_AUS and "werkzeuge.env" in DATEI_AUS
 
@@ -227,7 +227,7 @@ def _anfrage(url: str, methode: str = "POST", schluessel: str | None = SCHLUESSE
 
 
 def test_http_falsche_ip_403(dienst):
-    url = dienst(vm_ip="100.67.177.45")
+    url = dienst(vm_ip="198.51.100.11")
     assert _anfrage(url + "/suchen") == (403, b"")
     assert _anfrage(url + "/health", "GET")[0] == 403
 
@@ -288,7 +288,7 @@ def test_main_startet_mit_schluessel(tmp_path):
     versuche = iter([None, "  k\r\n"])
     code = pc_suche.main(["--log", str(tmp_path / "l.log")], tresor=lambda name: next(versuche),
                          schlafen=lambda s: None, server_klasse=FalscherServer)
-    assert code == 0 and gesehen["adresse"] == ("100.84.127.84", 8149) and gesehen["laeuft"]
+    assert code == 0 and gesehen["adresse"] == ("198.51.100.10", 8149) and gesehen["laeuft"]
     assert "k\r" not in (tmp_path / "l.log").read_text(encoding="utf-8").replace("Schlüssel", "")
 
 
@@ -352,7 +352,7 @@ def _fs_zugriffe_zaehlen(monkeypatch) -> list[str]:
 
 
 @pytest.mark.parametrize("ordner", ["//evil/share", r"\\evil\share", r"\\?\C:\Windows", "//evil/share/x",
-                                    r"\\100.67.177.45\c$"])
+                                    r"\\198.51.100.11\c$"])
 def test_unc_ohne_dateisystemzugriff(baum, monkeypatch, ordner):
     zugriffe = _fs_zugriffe_zaehlen(monkeypatch)
     ergebnis_aufloesen = ordner_aufloesen(ordner, (baum,))

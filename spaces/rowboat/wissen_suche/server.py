@@ -38,7 +38,7 @@ STAND_BESCHREIBUNG = ("Stand der Bedeutungssuche: wie viele Notizen eingebettet,
 class Einstellungen:
     wissen_ordner: str = "/wissen"
     index_datei: str = "/index/wissen.sqlite"
-    ollama_url: str = "http://100.84.127.84:11435"
+    ollama_url: str = "http://198.51.100.10:11435"
     modell: str = "qwen3-embedding:0.6b"
     dim: int = 1024
     num_ctx: int = 2048

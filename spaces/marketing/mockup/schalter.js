@@ -1,6 +1,6 @@
 // Schalter Marketing -> Sales (sales-claw Spec 2026-09-25-marketing-
 // schalter-design.md §3.3). Der Rueckweg kommt aus ?zurueck= und gilt nur
-// als https-Adresse im eigenen Tailnet (*.tail6c7d61.ts.net) — sonst waere
+// als https-Adresse im eigenen Tailnet (*.example-tailnet.ts.net) — sonst waere
 // die Seite eine offene Umleitung. Der letzte gueltige Wert wird gemerkt;
 // ein Speicher, der wirft (privates Fenster), darf nichts kaputt machen.
 (function (wurzel) {
@@ -9,7 +9,7 @@
   // Nur das EIGENE Tailnet. Ein beliebiges *.ts.net liesse jede oeffentliche
   // Tailscale-Funnel-Adresse eines Fremden als Rueckweg zu. Wechselt der
   // Tailnet-Name, muss dieser Wert mit.
-  var EIGENES_TAILNET = ".tail6c7d61.ts.net";
+  var EIGENES_TAILNET = ".example-tailnet.ts.net";
 
   function rueckwegPruefen(roh) {
     if (typeof roh !== "string" || roh.indexOf("https://") !== 0) return "";

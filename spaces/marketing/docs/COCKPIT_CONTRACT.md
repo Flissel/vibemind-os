@@ -37,7 +37,7 @@ an agent ran, or that any test suite passed.
 | `API :5510` | historical | Earlier documentation recorded a service endpoint; no current API execution is established here. |
 | `n8n` | configured/static | Repository workflow/configuration artifacts may exist; no current workflow execution is established here. |
 | OpenFang execution | required/not verified | OpenFang execution is required by the MVP but not implemented by this cockpit contract. |
-| Proxmox repoint | not integrated | Proxmox repoint is not an integrated or live claim. |
+| Hypervisor repoint | not integrated | Hypervisor repoint is not an integrated or live claim. |
 
 No entry in this table is `verified_live` without fresh evidence. Fresh evidence
 must identify the exercised operation, time, target, result, and any relevant
@@ -47,7 +47,7 @@ approval boundary.
 
 - This is a documentation and static-drift contract only.
 - It does not authorize migration, database, API, n8n, OpenFang, send,
-  Proxmox, deployment, runtime, network, or external actions.
+  Hypervisor, deployment, runtime, network, or external actions.
 - Marketing sending remains governed by the existing code and its explicit
   operator gates; this contract neither verifies nor changes those paths.
 - A future integration or live claim requires a separately approved task and

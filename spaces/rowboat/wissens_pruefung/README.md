@@ -24,7 +24,7 @@ nie von Hand ändern) wie `ehl_schema.cli map --profile vibemind` auf. Die Karte
 Änderung geschrieben. Fehlende Strukturnotizen werden angelegt, bestehende Notizen nie geändert. Ins Journal
 geht eine Zeile je Lauf. Der VM-Checkout braucht dafür `spaces/rowboat/schema` im Sparse-Checkout.
 
-Auf `offload-vm`: `rowboat-wissens-pruefung.timer` (03:15 Berlin, nach den Geschäftsdaten um 02:30).
+Auf `vm-host`: `rowboat-wissens-pruefung.timer` (03:15 Berlin, nach den Geschäftsdaten um 02:30).
 
 ```bash
 python3 ~/marketing-os/spaces/rowboat/wissens_pruefung/pruefung.py --trocken   # nur ausgeben

@@ -33,14 +33,14 @@ def test_modus_b_ohne_env_sucht_lokal(monkeypatch):
 
 
 def test_modus_a_unveraendert(monkeypatch):
-    monkeypatch.setenv("SUPABASE_SSH_HOST", "offload-vm")
+    monkeypatch.setenv("SUPABASE_SSH_HOST", "vm-host")
     monkeypatch.setenv("SUPABASE_DB_CONTAINER", "debian-supabase-db-1")
     monkeypatch.setattr(_db, "find_supabase_container", _docker_verboten)
     assert _db._resolve_container(None) == "debian-supabase-db-1"
 
 
 def test_modus_a_ohne_container_bleibt_fehler(monkeypatch):
-    monkeypatch.setenv("SUPABASE_SSH_HOST", "offload-vm")
+    monkeypatch.setenv("SUPABASE_SSH_HOST", "vm-host")
     with pytest.raises(RuntimeError, match="SUPABASE_DB_CONTAINER is missing"):
         _db._resolve_container(None)
 

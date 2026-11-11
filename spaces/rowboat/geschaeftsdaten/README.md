@@ -4,7 +4,7 @@ Nächtlicher Lauf (`lauf.py`), der sales-claw und Marketing nur lesend abfragt u
 Newsletter-Archiv und Wochenbild unter `knowledge/companys/<Firma>/` ablegt.
 Plan: `docs/superpowers/plans/2026-10-26-rowboat-zentrale-teil-b-geschaeftsdaten.md`.
 
-Auf `offload-vm` läuft er über `rowboat-geschaeftsdaten.timer` (02:30 Berlin) als
+Auf `vm-host` läuft er über `rowboat-geschaeftsdaten.timer` (02:30 Berlin) als
 `rowboat-geschaeftsdaten.service` (`deploy/`). Status steht in `~/rowboat-geschaeftsdaten/stand.json`
 und im Journal (`journalctl -u rowboat-geschaeftsdaten -n 50`).
 

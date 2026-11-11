@@ -82,8 +82,8 @@ def test_dienst_hoert_lokal_und_nur_auf_genannten_adressen(monkeypatch):
     """Lokal immer; weitere Adressen nur aus TON_DIENST_ADRESSEN (E5: Tailscale-Adresse fuer die VM)."""
     monkeypatch.delenv("TON_DIENST_ADRESSEN", raising=False)
     assert td.lausch_adressen() == ["127.0.0.1"]
-    monkeypatch.setenv("TON_DIENST_ADRESSEN", " 100.84.127.84 , ,127.0.0.1")
-    assert td.lausch_adressen() == ["127.0.0.1", "100.84.127.84"]
+    monkeypatch.setenv("TON_DIENST_ADRESSEN", " 198.51.100.10 , ,127.0.0.1")
+    assert td.lausch_adressen() == ["127.0.0.1", "198.51.100.10"]
     monkeypatch.setenv("TON_DIENST_ADRESSEN", "0.0.0.0")
     with pytest.raises(ValueError, match="0.0.0.0"):
         td.lausch_adressen()
@@ -92,9 +92,9 @@ def test_dienst_hoert_lokal_und_nur_auf_genannten_adressen(monkeypatch):
 @pytest.mark.parametrize("absender, erlaubt, ok", [
     ("127.0.0.1", "", True),
     ("::1", "", True),
-    ("100.67.177.45", "", False),
-    ("100.67.177.45", "100.67.177.45", True),
-    ("100.67.177.46", "100.67.177.45", False),
+    ("198.51.100.11", "", False),
+    ("198.51.100.11", "198.51.100.11", True),
+    ("198.51.100.12", "198.51.100.11", False),
 ])
 def test_absender_pruefung(absender, erlaubt, ok, monkeypatch):
     monkeypatch.setenv("TON_DIENST_ERLAUBT", erlaubt)
@@ -312,8 +312,8 @@ def test_tailnet_adresse_wird_nachgebunden_wenn_tailscale_spaeter_kommt():
             raise OSError(10049, "Die angeforderte Adresse ist in diesem Kontext ungueltig")
         return Server()
 
-    td.nachbinden("100.84.127.84", erzeugen, warten=pausen.append, takt_s=7)
-    assert versuche == ["100.84.127.84"] * 3
+    td.nachbinden("198.51.100.10", erzeugen, warten=pausen.append, takt_s=7)
+    assert versuche == ["198.51.100.10"] * 3
     assert pausen == [7, 7]
     assert gestartet == [True]
 
@@ -323,9 +323,9 @@ def test_nachbinden_gibt_nach_der_frist_auf(caplog):
         raise OSError(10049, "weg")
 
     pausen = []
-    td.nachbinden("100.84.127.84", erzeugen, warten=pausen.append, takt_s=10, frist_s=30)
+    td.nachbinden("198.51.100.10", erzeugen, warten=pausen.append, takt_s=10, frist_s=30)
     assert pausen == [10, 10, 10]
-    assert "100.84.127.84" in caplog.text
+    assert "198.51.100.10" in caplog.text
 
 
 # --- Laden bei Bedarf, Freigeben nach Leerlauf (24.10.2026) -----------------

@@ -85,7 +85,7 @@ def test_marketing_cockpit_contract_is_evidence_classified_and_inventory_backed(
         "`API :5510` | historical",
         "`n8n` | configured/static",
         "OpenFang execution is required by the MVP but not implemented by this cockpit contract",
-        "Proxmox repoint is not an integrated or live claim",
+        "Hypervisor repoint is not an integrated or live claim",
         "never `verified_live` without fresh evidence",
     )
     for term in required_contract_terms:

@@ -2,3 +2,42 @@
 #   pfad:zeile:h4         eine einzelne Fundstelle (h4 = sha256[:4] aus der Gate-Ausgabe)
 #   pfad oder prefix/     ganze Datei bzw. Verzeichnis
 # Jede Zeile darf mit "# Grund" enden.
+
+# Ganze Dateien (Guard-Fixtures und Koeder)
+security/pocs/defense/canary/canary.py  # Canary-Koeder (bewusste Fake-Zugangsdaten und Fake-IP)
+spaces/marketing/claw/webseite.py  # SSRF-Guard definiert private Netzbereiche
+spaces/marketing/claw/tests/test_webseite.py  # SSRF-Guard-Test braucht private Adressen als Testeingabe
+spaces/rowboat/rowboat/apps/x/packages/core/src/runtime/tools/channel-fetch.test.ts  # SSRF-Guard-Test (Upstream Rowboat), private Adressen als Testeingabe
+spaces/rowboat/rowboat/apps/x/packages/core/src/runtime/tools/channel-fetch.ts  # SSRF-Guard nennt CGNAT-Bereich
+
+# Einzelne Fundstellen: pfad:zeile:h4
+brain/the_brain/docs/archive/COMPREHENSIVE_REQUIREMENTS_CHECKLIST.md:799:be07  # Doku-Platzhalter (YOUR_KEY_HERE)
+brain/the_brain/docs/OPENROUTER_SWARM_SETUP.md:314:9a91  # Doku-Platzhalter (YOUR_KEY_HERE)
+brain/the_brain/tests/test_safety_regulation.py:396:106c  # Test-Fake bzw. Redaction-Marker, kein echter Wert
+ops/git_agent/README.md:20:46eb  # Platzhalter xxx... in Beispiel
+ops/mcp/secrets.example.json:3:46eb  # Platzhalter xxx... in Beispiel
+ops/pocs/distributed/legitimate_worker.py:110:4388  # PoC-Demo mit erfundenem Fake-Key
+ops/pocs/docker/setup_db.py:81:4388  # PoC-Demo mit erfundenem Fake-Key
+ops/pocs/docker/silent_attack_demo.py:270:76f9  # PoC-Demo mit erfundenem Fake-Key
+scripts/public_export/public_export.py:147:040d  # Gate-Regex nennt die verbotenen Hostnamen selbst (kein Fund)
+scripts/public_export/public_export.py:147:4d6b  # Gate-Regex nennt die verbotenen Hostnamen selbst (kein Fund)
+scripts/public_export/public_export.py:147:8434  # Gate-Regex nennt die verbotenen Hostnamen selbst (kein Fund)
+scripts/public_export/public_export.py:147:d20d  # Gate-Regex nennt die verbotenen Hostnamen selbst (kein Fund)
+security/pocs/defense/network_monitor/honeypot.py:779:76c0  # Honeypot-Koeder mit Fake-Zugangsdaten
+spaces/mirofish/mirofish/backend/uv.lock:1570:666e  # Paketversion, keine IP
+spaces/mirofish/mirofish/backend/uv.lock:1573:666e  # Paketversion, keine IP
+spaces/rowboat/rowboat/apps/rowboat/test/plugins/live-connector-bridge-e2e.test.ts:371:02ae  # Test-Fake bzw. Redaction-Marker, kein echter Wert
+spaces/rowboat/rowboat/apps/rowboat/test/plugins/live-mongo-runtime.test.ts:357:d7fc  # Test-Fake bzw. Redaction-Marker, kein echter Wert
+spaces/rowboat/rowboat/apps/rowboat/test/plugins/live-mongo-runtime.test.ts:365:d7fc  # Test-Fake bzw. Redaction-Marker, kein echter Wert
+spaces/rowboat/rowboat/apps/rowboat/test/plugins/live-mongo-runtime.test.ts:366:d7fc  # Test-Fake bzw. Redaction-Marker, kein echter Wert
+spaces/rowboat/rowboat/apps/rowboat/test/plugins/plugin-shadow-parity.test.ts:6:1627  # Test-Fake bzw. Redaction-Marker, kein echter Wert
+spaces/rowboat/rowboat/apps/rowboat/test/plugins/plugin-shadow-parity.test.ts:165:1627  # Test-Fake bzw. Redaction-Marker, kein echter Wert
+spaces/rowboat/rowboat/apps/rowboat/test/plugins/plugin-shadow-parity.test.ts:170:1627  # Test-Fake bzw. Redaction-Marker, kein echter Wert
+spaces/rowboat/rowboat/apps/x/packages/core/src/integrations/openfang-integrations.test.ts:187:f504  # SSRF-Test (Upstream Rowboat): private Adresse als Testeingabe
+spaces/rowboat/tests/test_pc_suche.py:314:88ea  # Test-Fake bzw. Redaction-Marker, kein echter Wert
+spaces/rowboat/tests/test_rowboat_umzug.py:25:7c7d  # Test-Fake bzw. Redaction-Marker, kein echter Wert
+spaces/rowboat/tests/test_werkzeuge_gitea.py:23:deb8  # Test-Fake (0123456789abcdef-Muster bzw. GEHEIM-Marker)
+spaces/rowboat/tests/test_werkzeuge_github.py:23:7e7c  # Test-Fake (0123456789abcdef-Muster bzw. GEHEIM-Marker)
+spaces/rowboat/tests/test_werkzeuge_server.py:26:7331  # Test-Fake (0123456789abcdef-Muster bzw. GEHEIM-Marker)
+spaces/rowboat/tests/test_werkzeuge_server.py:193:deb8  # Test-Fake (0123456789abcdef-Muster bzw. GEHEIM-Marker)
+supabase/heal.sh:39:9705  # oeffentlicher Supabase-CLI-Standard-Key fuer lokales Dev (publishable)

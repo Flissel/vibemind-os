@@ -1,4 +1,4 @@
-# MiroFish auf der Proxmox-VM (offload-vm), seit 2026-10-09.
+# MiroFish auf der Hypervisor-VM (vm-host), seit 2026-10-09.
 #
 # Unterschiede zur PC-Datei ../mirofish/docker-compose.yml:
 #   - kein Ollama-Dienst: auf der VM laufen keine Modelle. Embeddings kommen

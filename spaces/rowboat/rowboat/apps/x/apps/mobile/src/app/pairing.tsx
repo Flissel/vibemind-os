@@ -139,7 +139,7 @@ export default function PairingScreen() {
               <TextInput
                 style={inputStyle(colors)}
                 placeholderTextColor={colors.tertiaryLabel}
-                placeholder="Server address (e.g. http://192.168.1.20:3220)"
+                placeholder="Server address (e.g. http://198.51.100.13:3220)"
                 autoCapitalize="none"
                 autoCorrect={false}
                 keyboardType="url"

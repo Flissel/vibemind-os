@@ -5,13 +5,13 @@
 .DESCRIPTION
     Die Aufgabe startet `pythonw spaces\rowboat\pc_suche\pc_suche.py --log <VIBEMIND_ROOT>\logs\rowboat\pc_suche.log`
     im vibemind-os-Checkout, in dem dieses Skript liegt. Als Datei, nicht per `-m`: spaces\rowboat\__init__.py
-    bricht den Paket-Import ab; der Dienst braucht nur stdlib. Der Dienst lauscht nur auf 100.84.127.84:8149
-    und nimmt nur Anfragen der VM (100.67.177.45) mit Schluessel an (Tresor: ROWBOAT_PC_SUCHE_KEY).
+    bricht den Paket-Import ab; der Dienst braucht nur stdlib. Der Dienst lauscht nur auf 198.51.100.10:8149
+    und nimmt nur Anfragen der VM (198.51.100.11) mit Schluessel an (Tresor: ROWBOAT_PC_SUCHE_KEY).
     Log nur Start/Stopp/Fehlertyp, keine Suchbegriffe.
     Ohne Schalter: Vordergrundlauf (python, Log auf der Konsole, Strg+C beendet).
     -Stop beendet die laufende Aufgabe per Stop-ScheduledTask (nie per Prozessmuster: ein Muster traf schon die eigene Shell).
     Anlegen (-Install) nur nach Betreiber-OK (Plan Rowboat-Zentrale Teil D, Global Constraints); dazu gehoert
-    eine Firewall-Regel fuer 8149 nur von 100.67.177.45 (README/Task 8), die dieses Skript NICHT anlegt.
+    eine Firewall-Regel fuer 8149 nur von 198.51.100.11 (README/Task 8), die dieses Skript NICHT anlegt.
 .EXAMPLE
     pwsh -File spaces\rowboat\pc_suche\pc_suche_aufgabe.ps1 -Install
     pwsh -File spaces\rowboat\pc_suche\pc_suche_aufgabe.ps1 -Stop

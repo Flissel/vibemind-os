@@ -100,7 +100,7 @@ class IdeasMcpServerContractTests(unittest.TestCase):
             "additionalProperties": False,
         })
 
-    def test_tool_call_fails_closed_when_proxmox_supabase_credentials_are_missing(self) -> None:
+    def test_tool_call_fails_closed_when_hypervisor_supabase_credentials_are_missing(self) -> None:
         server = load_server()
 
         with mock.patch.dict(os.environ, {}, clear=True):
@@ -141,7 +141,7 @@ class IdeasMcpServerContractTests(unittest.TestCase):
         with mock.patch.dict(
             os.environ,
             {
-                "SUPABASE_URL": "https://supabase.proxmox.example",
+                "SUPABASE_URL": "https://supabase.hypervisor.example",
                 "SUPABASE_SERVICE_ROLE_KEY": "test-service-role-key",
             },
             clear=True,
@@ -158,7 +158,7 @@ class IdeasMcpServerContractTests(unittest.TestCase):
         self.assertFalse(response["result"].get("isError", False))
         self.assertEqual(
             observed["url"],
-            "https://supabase.proxmox.example/rest/v1/ideas?select=id%2Ctitle%2Cparent_id%2Cscore%2Cstatus%2Cmetadata&parent_id=is.null&limit=5",
+            "https://supabase.hypervisor.example/rest/v1/ideas?select=id%2Ctitle%2Cparent_id%2Cscore%2Cstatus%2Cmetadata&parent_id=is.null&limit=5",
         )
         self.assertEqual(observed["headers"]["Apikey"], "test-service-role-key")
         self.assertNotIn("localhost", observed["url"])

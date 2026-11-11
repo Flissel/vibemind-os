@@ -173,7 +173,7 @@ describe('multi-org deployment', () => {
     await http('beta.test', ram).post('/v1/spaces', { name: 'Beta Space' });
     const spaceId = (await http('beta.test', ram).get('/v1/spaces')).body.spaces[0].id;
     const invite = (await http('beta.test', ram).post('/v1/invites', { spaceId })).body;
-    const outsider = await as.mint({ sub: 'sub-x', email: 'x@gmail.com' });
+    const outsider = await as.mint({ sub: 'sub-x', email: 'x@example.test' });
     const refused = await http('beta.test', outsider).post('/v1/invites/accept', { token: invite.token });
     expect(refused.status).toBe(403);
     expect(refused.body.code).toBe('policy_refused');

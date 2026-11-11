@@ -2,7 +2,7 @@
 
 OpenFang starts this server over stdio.  It deliberately has no local
 Supabase defaults and no LLM/provider dependency: every tool call requires
-the Proxmox Supabase endpoint and service-role credential from its process
+the Hypervisor Supabase endpoint and service-role credential from its process
 environment.
 """
 

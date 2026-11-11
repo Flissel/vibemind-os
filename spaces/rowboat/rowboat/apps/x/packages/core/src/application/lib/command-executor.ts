@@ -74,7 +74,7 @@ export interface CommandResult {
 
 /**
  * Executes an arbitrary shell command
- * @param command - The command to execute (e.g., "cat abc.txt | grep 'abc@gmail.com'")
+ * @param command - The command to execute (e.g., "cat abc.txt | grep 'abc@example.test'")
  * @param options - Optional execution options
  * @returns Promise with stdout, stderr, and exit code
  */

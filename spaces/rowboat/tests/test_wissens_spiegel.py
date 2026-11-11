@@ -318,12 +318,12 @@ import subprocess  # noqa: E402
 import shutil  # noqa: E402
 import tarfile  # noqa: E402
 
-ZIEL = "offload-vm"
+ZIEL = "vm-host"
 HEUTE = "2026-10-24"
 
 
 class FakeVm:
-    """Ersetzt `subprocess.run` fuer `ssh offload-vm ...` und fuehrt die Fernbefehle lokal aus.
+    """Ersetzt `subprocess.run` fuer `ssh vm-host ...` und fuehrt die Fernbefehle lokal aus.
 
     Der Fernbefehl wird wie von der entfernten Shell zerlegt (shlex), damit falsches Quoten auffaellt.
     `python3 -` laeuft mit dem lokalen Interpreter; `tar` wird mit `tarfile` nachgebildet
@@ -345,7 +345,7 @@ class FakeVm:
         if self.ausnahme is not None:
             raise self.ausnahme
         if self.fehler_bei is not None and len(self.aufrufe) == self.fehler_bei:
-            raise subprocess.CalledProcessError(255, cmd, b"", b"ssh: connect to host offload-vm: timed out")
+            raise subprocess.CalledProcessError(255, cmd, b"", b"ssh: connect to host vm-host: timed out")
         assert cmd[0] == "ssh" and ZIEL in cmd
         fern = shlex.split(" ".join(cmd[cmd.index(ZIEL) + 1:]))
         daten = kw.get("input") or b""
@@ -641,7 +641,7 @@ def test_main_vorgaben(monkeypatch, tmp_path):
     monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "lad"))
     assert ws.main(["--trocken"]) == 0
     assert gesehen["pc"] == Path.home() / ".rowboat" / "knowledge"
-    assert gesehen["ziel"] == "offload-vm"
+    assert gesehen["ziel"] == "vm-host"
     assert gesehen["vm"] == "/home/debian/rowboat-data/knowledge"
     assert gesehen["zustand"] == tmp_path / "lad" / "VibeMind" / "wissens_spiegel" / "zuletzt.json"
     assert gesehen["trocken"] is True

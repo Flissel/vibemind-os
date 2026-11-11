@@ -261,12 +261,12 @@ def test_hmac_vergleich_nicht_ascii_header_401_nicht_500(db, c):
 
 
 def test_db_verbindungsfehler_wird_503_ohne_rohtext(db, c):
-    db.fehler = [RuntimeError("ssh: connect to host offload-vm.example port 22: Connection refused")]
+    db.fehler = [RuntimeError("ssh: connect to host vm-host.example port 22: Connection refused")]
     r = c.post(f"/api/pult/inhalte/{IID}/fassungen",
                headers=H, json={"felder": FELDER, "layout": "dunkel", "von": "felix"})
     assert r.status_code == 503
     assert r.json()["detail"] == "Marketing-Datenbank nicht erreichbar"
-    assert "offload-vm" not in r.text and "Connection refused" not in r.text
+    assert "vm-host" not in r.text and "Connection refused" not in r.text
 
 
 def test_nul_byte_in_layout_wird_422_ohne_db(db, c):
@@ -707,7 +707,7 @@ def test_in_bloecke_schluessel_id_und_verbindung(db, c, monkeypatch):
     assert c.post(f"/api/pult/inhalte/{IID}/in_bloecke", headers=H, json={"von": 5}).status_code == 422
     assert db.sql == []
     def wirft(*a, **k):
-        raise RuntimeError("ssh: connect to host offload-vm: Connection refused")
+        raise RuntimeError("ssh: connect to host vm-host: Connection refused")
     monkeypatch.setattr(_db, "query_one", wirft)
     r = c.post(f"/api/pult/inhalte/{IID}/in_bloecke", headers=H, json={})
     assert r.status_code == 503 and "offload" not in r.text
@@ -1030,7 +1030,7 @@ def test_loeschen_schluessel_id_und_verbindung(db, c):
     assert c.post("/api/pult/inhalte/kein-uuid/loeschen", headers=H,
                   json={"mandant": "vibemind"}).status_code == 404
     assert db.sql == []
-    db.fehler = [RuntimeError("ssh: connect to host offload-vm")]
+    db.fehler = [RuntimeError("ssh: connect to host vm-host")]
     r = c.post(f"/api/pult/inhalte/{IID}/loeschen", headers=H, json={"mandant": "vibemind"})
     assert r.status_code == 503 and "offload" not in r.text
 

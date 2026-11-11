@@ -92,7 +92,7 @@ def test_pc_aus_antwortet_schnell(idx, wurzel):
         halt.wait(30)
         return io.BytesIO(b"{}")
 
-    e = OllamaEinbetter("http://100.84.127.84:11435", FakeEinbetter.modell, FakeEinbetter.dim,
+    e = OllamaEinbetter("http://198.51.100.10:11435", FakeEinbetter.modell, FakeEinbetter.dim,
                         gesamt_s=0.5, oeffner=schlaeft)
     start = time.monotonic()
     erg = wissen_suchen("Rentenplanung", 5, idx, wurzel, e)

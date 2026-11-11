@@ -14,7 +14,7 @@ describe('Gmail reply body sanitization', () => {
     const body = [
       'Sounds good, thanks. I will send it over today.',
       '',
-      'On Thu, 28 May 2026 at 23:45, PRAKHAR <prakhar9999pandey@gmail.com> wrote:',
+      'On Thu, 28 May 2026 at 23:45, PRAKHAR <prakhar9999pandey@example.test> wrote:',
       '> Can you share the final file?',
       '> Thanks',
     ].join('\n');
@@ -37,7 +37,7 @@ describe('Gmail reply body sanitization', () => {
   it('regenerates html from clean text if only the text boundary is detected', () => {
     const result = sanitizeReplyBodyForGmailReply(
       '<p>Sounds good, thanks.</p><p>Older thread text</p>',
-      'Sounds good, thanks.\n\nOn Thu, 28 May 2026 at 23:45, PRAKHAR <prakhar9999pandey@gmail.com> wrote:\nOlder thread text',
+      'Sounds good, thanks.\n\nOn Thu, 28 May 2026 at 23:45, PRAKHAR <prakhar9999pandey@example.test> wrote:\nOlder thread text',
     );
 
     expect(result.bodyText).toBe('Sounds good, thanks.');

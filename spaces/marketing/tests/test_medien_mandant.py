@@ -418,7 +418,7 @@ def test_platzhalter_db_weg_503(umg):
     f.antworten.append([_sicht_zeile()])
     f.antworten.append([_vw(A, "Mein Entwurf")])
     f.antworten.append([_fassung(_bild_dok())])
-    f.fehler = [None, None, None, RuntimeError("ssh: connect to host offload-vm")]
+    f.fehler = [None, None, None, RuntimeError("ssh: connect to host vm-host")]
     r = c.post("/api/pult/medien/platzhalter", json={"name": "foto.jpg", "mandant": "vibemind"}, headers=H)
     assert r.status_code == 503 and "offload" not in r.text
 
@@ -521,7 +521,7 @@ def test_platzhalter_db_weg_mitten_in_der_schleife_nennt_umgestellte(umg):
     f.antworten.append([_vw(A, "Erster"), _vw(B, "Zweiter")])
     f.antworten.append([_fassung(_bild_dok())])
     f.antworten.append([{"fassung": 4}])
-    f.fehler = [None, None, None, None, RuntimeError("ssh: connect to host offload-vm")]
+    f.fehler = [None, None, None, None, RuntimeError("ssh: connect to host vm-host")]
     r = c.post("/api/pult/medien/platzhalter", json={"name": "foto.jpg", "mandant": "vibemind"}, headers=H)
     assert r.status_code == 503 and "offload" not in r.text
     j = r.json()

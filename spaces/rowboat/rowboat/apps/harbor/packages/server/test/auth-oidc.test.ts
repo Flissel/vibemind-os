@@ -213,7 +213,7 @@ describe('invite-binding ceremony', () => {
     const spaces = await harbor.service.listSpaces({ memberId: 'ramnique' });
     const invite = await harbor.service.createInvite({ memberId: 'ramnique' }, { spaceIds: [spaces[0]!.id] });
 
-    const outsider = restClient(harbor, await as.mint({ sub: 'sub-x', email: 'x@gmail.com' }));
+    const outsider = restClient(harbor, await as.mint({ sub: 'sub-x', email: 'x@example.test' }));
     const refused = await outsider.post('/v1/invites/accept', { token: invite.token });
     expect(refused.status).toBe(403);
     expect(refused.body.code).toBe('policy_refused');

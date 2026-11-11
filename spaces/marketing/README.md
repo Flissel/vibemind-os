@@ -171,7 +171,7 @@ vermerkt, wenn es gemessen wurde.
 ## Zweite Instanz auf der VM
 
 Laut Betriebsnotiz (seit 2026-09-25) laeuft marketing-api zusaetzlich auf der
-Proxmox-VM aus einem Sparse-Checkout `~/marketing-os`, aktualisiert ueber
+Hypervisor-VM aus einem Sparse-Checkout `~/marketing-os`, aktualisiert ueber
 `deploy/marketing-aktualisieren.sh` in sales-claw und betrieben als systemd-Dienst
 `marketing-api.service`. Sie bindet an loopback :5510 und ist im Tailnet
 veroeffentlicht. Der PC-Dienst :5510 bleibt fuer die Agenten. Das Skript liegt im

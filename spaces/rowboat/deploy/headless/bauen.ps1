@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-  Baut den Rowboat-Server ohne Oberflaeche (dist-headless) und uebertraegt ihn auf offload-vm.
+  Baut den Rowboat-Server ohne Oberflaeche (dist-headless) und uebertraegt ihn auf vm-host.
 
 .DESCRIPTION
   1. In -Quelle (apps/x des Betriebs-Checkouts): npm run deps, dann in apps/server npm run build:headless.
@@ -33,7 +33,7 @@ param(
     [switch]$NurBauen,
     [switch]$NurWerkzeuge,
     [string]$Quelle = 'C:/Users/User/ClaudeWork/vibemind-betrieb/spaces/rowboat/rowboat/apps/x',
-    [string]$Ziel = 'offload-vm:~/rowboat-headless/app/',
+    [string]$Ziel = 'vm-host:~/rowboat-headless/app/',
     [string]$ShimQuelle = (Join-Path $HOME '.local/bin'),
     [string]$BudgetRepo = 'C:/Users/User/Desktop/Vibemind_V1'
 )

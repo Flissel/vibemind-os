@@ -4,7 +4,7 @@ Reaching supabase-db, auto-selected at call time:
 
   A) REMOTE docker-exec over SSH — when SUPABASE_SSH_HOST is set: run
      `ssh <host> docker exec -i <container> psql ...` against the container
-     as its owner (supabase_admin, trust-auth). Introduced with the Proxmox
+     as its owner (supabase_admin, trust-auth). Introduced with the Hypervisor
      split (2026-07-15) so the host-side marketing workers reach the
      AUTHORITATIVE Supabase on the offload VM (<VM_HOST>) without
      exposing a network postgres role or granting extra DB privileges. SQL
@@ -16,10 +16,10 @@ Reaching supabase-db, auto-selected at call time:
 Both expose the same query()/execute() surface and IDENTICAL output
 semantics (results shipped as one jsonb_agg(row_to_json()) blob), so callers
 are agnostic to which path is active. Flip between them by (un)setting one
-env var — the re-point to Proxmox is fully reversible.
+env var — the re-point to Hypervisor is fully reversible.
 
 Selection env (read at call time; also honoured from the repo .env):
-  SUPABASE_SSH_HOST      ssh alias/host of the VM (e.g. offload-vm) -> mode A
+  SUPABASE_SSH_HOST      ssh alias/host of the VM (e.g. vm-host) -> mode A
   SUPABASE_DB_CONTAINER  container name (e.g. debian-supabase-db-1); required
                          in mode A, optional override of the local lookup in B
   SUPABASE_DB_USER       psql role (default supabase_admin)
@@ -55,7 +55,7 @@ def _load_config_from_env_file() -> None:
     """One-time: fill any missing SUPABASE_* config keys from the repo .env.
 
     Never overrides values already present in the process env. Mirrors the
-    workers' own .env fallback so `_db` picks up the Proxmox re-point whether
+    workers' own .env fallback so `_db` picks up the Hypervisor re-point whether
     or not the launcher injected the vars into the process environment.
     """
     global _config_loaded

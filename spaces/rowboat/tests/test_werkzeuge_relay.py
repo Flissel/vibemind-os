@@ -15,7 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "deploy" / "headles
 import pc_suche_relay as relay  # noqa: E402
 from pc_suche_relay import PC_AUS_MELDUNG, pc_suchen  # noqa: E402
 
-U = "http://100.84.127.84:8149"
+U = "http://198.51.100.10:8149"
 
 
 class Post:

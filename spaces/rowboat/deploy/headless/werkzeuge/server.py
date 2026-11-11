@@ -34,7 +34,7 @@ log = logging.getLogger("werkzeuge")
 
 HOST = "127.0.0.1"
 PORT_VORGABE = 8150
-PC_SUCHE_URL_VORGABE = "http://100.84.127.84:8149"
+PC_SUCHE_URL_VORGABE = "http://198.51.100.10:8149"
 # Ein "unklar" gepruefter Zugang (z. B. GitHub beim Start nicht erreichbar) wird nach 30 min neu geprueft.
 NACHPRUEFEN_S = 30 * 60
 

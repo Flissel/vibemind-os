@@ -137,7 +137,7 @@ class TestFerneAblage(unittest.TestCase):
 
     Ein Beitrag, der nur auf dem Windows-Rechner landet, erreicht den
     Vertrieb nie — gemessen 04.09.2026: `sales-mcp` und die Versender
-    laufen auf `offload-vm`, ihr `media-erzeugt` liegt unter
+    laufen auf `vm-host`, ihr `media-erzeugt` liegt unter
     `/home/debian/sales-claw/media-erzeugt` und traegt dort schon echte
     Kalenderdateien.
 
@@ -158,7 +158,7 @@ class TestFerneAblage(unittest.TestCase):
 
     def test_mit_variable_geht_es_ueber_ssh(self):
         with mock.patch.dict("os.environ", {
-                "MEDIA_ERZEUGT_SSH_HOST": "offload-vm",
+                "MEDIA_ERZEUGT_SSH_HOST": "vm-host",
                 "MEDIA_ERZEUGT_DIR": "/home/debian/sales-claw/media-erzeugt"}):
             with mock.patch.object(ablage, "_ssh_schreiben",
                                    return_value=None) as fern:
@@ -166,7 +166,7 @@ class TestFerneAblage(unittest.TestCase):
         self.assertTrue(ergebnis["ok"], ergebnis)
         self.assertEqual(
             ergebnis["daten"]["pfad"],
-            "offload-vm:/home/debian/sales-claw/media-erzeugt/early-access.md")
+            "vm-host:/home/debian/sales-claw/media-erzeugt/early-access.md")
         fern.assert_called_once()
 
     def test_inhalt_reist_auf_stdin_nie_in_der_kommandozeile(self):
@@ -177,7 +177,7 @@ class TestFerneAblage(unittest.TestCase):
 
         geheim = "GEHEIMER-INHALT-42"
         with mock.patch.dict("os.environ", {
-                "MEDIA_ERZEUGT_SSH_HOST": "offload-vm",
+                "MEDIA_ERZEUGT_SSH_HOST": "vm-host",
                 "MEDIA_ERZEUGT_DIR": "/ziel"}):
             with mock.patch.object(ablage, "_ssh_schreiben", merken):
                 werkzeuge.post_ablegen("a", geheim)
@@ -188,7 +188,7 @@ class TestFerneAblage(unittest.TestCase):
         def kaputt(host, pfad, inhalt):
             raise OSError("ssh weg")
         with mock.patch.dict("os.environ", {
-                "MEDIA_ERZEUGT_SSH_HOST": "offload-vm",
+                "MEDIA_ERZEUGT_SSH_HOST": "vm-host",
                 "MEDIA_ERZEUGT_DIR": "/ziel"}):
             with mock.patch.object(ablage, "_ssh_schreiben", kaputt):
                 ergebnis = werkzeuge.post_ablegen("a", "x")
@@ -200,7 +200,7 @@ class TestFerneAblage(unittest.TestCase):
         wieder zu einem Pfad machen, auch nicht in der Ferne."""
         gesehen = {}
         with mock.patch.dict("os.environ", {
-                "MEDIA_ERZEUGT_SSH_HOST": "offload-vm",
+                "MEDIA_ERZEUGT_SSH_HOST": "vm-host",
                 "MEDIA_ERZEUGT_DIR": "/ziel"}):
             with mock.patch.object(ablage, "_ssh_schreiben",
                                    lambda h, p, i: gesehen.update(pfad=p)):

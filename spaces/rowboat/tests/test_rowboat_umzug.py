@@ -1,4 +1,4 @@
-"""Tests fuer den Umzug des Rowboat-Arbeitsordners (~/.rowboat -> offload-vm:/home/debian/rowboat-data).
+"""Tests fuer den Umzug des Rowboat-Arbeitsordners (~/.rowboat -> vm-host:/home/debian/rowboat-data).
 
 Die VM wird mit `FakeVm` aus den Spiegel-Tests nachgebildet (ssh -> lokale Ausfuehrung, tar per tarfile).
 """
@@ -416,7 +416,7 @@ def test_main_vorgaben(monkeypatch, tmp_path):
     monkeypatch.setattr(ru, "_log_einrichten", lambda root: None)
     monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
     assert ru.main(["--trocken"]) == 0
-    assert gesehen == {"pc": Path.home() / ".rowboat", "ssh": "offload-vm", "vm": "/home/debian/rowboat-data",
+    assert gesehen == {"pc": Path.home() / ".rowboat", "ssh": "vm-host", "vm": "/home/debian/rowboat-data",
                        "zustand": tmp_path / "VibeMind" / "wissens_spiegel" / "zuletzt.json", "trocken": True}
     assert ws.zustand_standard() == gesehen["zustand"]
 

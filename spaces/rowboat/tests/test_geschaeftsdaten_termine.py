@@ -229,7 +229,7 @@ def test_front_matter_hat_uhrzeit_und_dauer_nur_wenn_vorhanden():
 def test_kalender_ist_ein_markdown_link_und_hinweis_ist_neutral():
     t = Termin("l1", "u1", date(2026, 11, 12), None, None, None, None)
     soll = {s.schluessel: s for s in _soll([t])}
-    assert "](https://vibemind-offload-1.tail6c7d61.ts.net/kalender)" in soll["termine:uebersicht"].inhalt
+    assert "](https://vm-host-1.example-tailnet.ts.net/kalender)" in soll["termine:uebersicht"].inhalt
     assert "`/kalender`" not in soll["termine:uebersicht"].inhalt
     assert "nächtliche" not in soll["termin:l1:u1"].inhalt
     assert "Änderungen hier gehen verloren" in soll["termin:l1:u1"].inhalt

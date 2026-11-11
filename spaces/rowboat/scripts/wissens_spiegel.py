@@ -1221,7 +1221,7 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="Wissens-Spiegel: PC-Kopie und VM von knowledge/ nach Besitzer abgleichen.")
     ap.add_argument("--trocken", action="store_true", help="nur planen, Aktionen ins Log, nichts schreiben")
     ap.add_argument("--pc-wurzel", type=Path, default=Path.home() / ".rowboat" / "knowledge")
-    ap.add_argument("--ssh-ziel", default="offload-vm")
+    ap.add_argument("--ssh-ziel", default="vm-host")
     ap.add_argument("--vm-wurzel", default="/home/debian/rowboat-data/knowledge")
     ap.add_argument("--zustand", type=Path, default=None)
     args = ap.parse_args(argv)
