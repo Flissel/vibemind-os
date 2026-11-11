@@ -34,7 +34,7 @@ spaces/rowboat/tests/test_werkzeuge_server.py:193:deb8  # Test-Fake (0123456789a
 supabase/heal.sh:39:9705  # oeffentlicher Supabase-CLI-Standard-Key fuer lokales Dev (publishable)
 spaces/rowboat/rowboat/apps/rowboat/test/plugins/plugins.repository.test.ts:1233:da52  # Redaction-Test: leerer PEM-Header als Eingabe (Upstream Rowboat)
 spaces/rowboat/tests/test_pc_suche.py:155:9680  # Redaction-Test: leerer PEM-Header, kein Schluessel
-spaces/rowboat/tests/test_pc_suche.py:331:88ea  # Redaction-Test: erfundene Schluesselformen (sk-proj-abcdefghijklmnop)
+spaces/rowboat/tests/test_pc_suche.py:331:88ea  # Redaction-Test: erfundene Schluesselformen
 spaces/rowboat/rowboat/apps/x/apps/mobile/eas.json:33:0640  # Upstream Rowboat: App-Store-Connect Issuer-ID (Kennung, ohne .p8-Schluessel nutzlos)
 
 # Binaere Medien (kein Text, nicht scanbar): Endungen und ein Einzelpfad
