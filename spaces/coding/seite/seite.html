@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Project Space</title>
+<link rel="stylesheet" href="/seite.css">
+</head>
+<body>
+<header>
+  <h1 id="titel">Project Space</h1>
+  <p id="kurz" class="kurz"></p>
+  <p id="verbindung" class="warnung" role="status"></p>
+</header>
+<main>
+  <nav aria-label="Aufträge">
+    <h2>Aufträge</h2>
+    <ul id="liste"></ul>
+    <p id="leer" class="leer" hidden>Noch kein Auftrag. Tippe eine Aufgabe oder übergib einen Entwurf.</p>
+  </nav>
+  <section aria-label="Auftrag">
+    <ol id="stufen" class="stufen" aria-label="Stufen"></ol>
+    <p id="fehler" class="warnung" hidden></p>
+    <ul id="hinweise" class="hinweise"></ul>
+    <h2 id="inhalt-titel">Arbeitspakete</h2>
+    <div id="pakete"></div>
+    <div id="ergebnis" hidden>
+      <h2>Ergebnis</h2>
+      <dl id="ergebnis-werte"></dl>
+    </div>
+  </section>
+</main>
+<script src="/seite.js"></script>
+</body>
+</html>

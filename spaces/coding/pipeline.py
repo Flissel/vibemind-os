@@ -594,6 +594,19 @@ def unterbrochene_schliessen() -> Dict[str, Any]:
     return {"anzahl": len(geschlossen), "auftraege": geschlossen}
 
 
+def als_unterbrochen_markieren(auftrag_id: str, grund: str) -> Dict[str, Any]:
+    """Haelt fest, dass der Erzeuger eines Auftrags der Engine ohne Abschluss geendet hat.
+
+    Nur wer den Prozess des Erzeugers kennt, ruft das auf. Der Auftrag gilt dann als
+    ``fehlgeschlagen`` mit diesem Grund, solange die Engine keinen Abschluss geschrieben hat.
+    """
+    with _SPERRE:
+        auftrag = _laden(auftrag_id)
+        auftrag["unterbrochen"] = f"unterbrochen: {grund}"
+        _speichern(auftrag)
+    return _sicht(_auffrischen(auftrag))
+
+
 def abbrechen(auftrag: Optional[str] = None) -> Dict[str, Any]:
     """Bricht den genannten, sonst den neuesten laufenden oder wartenden Auftrag ab.
 

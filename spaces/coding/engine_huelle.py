@@ -182,9 +182,15 @@ def auffrischen(auftrag: Dict[str, Any]) -> Dict[str, Any]:
     else:
         zustand = WARTET
 
+    # Der Dienst, der den Erzeuger startet, hat festgehalten, dass er ohne Abschluss endete.
+    unterbrochen = auftrag.get("unterbrochen") if abschluss == WARTET and zustand != ABGEBROCHEN else None
+    if unterbrochen:
+        zustand = FEHLGESCHLAGEN
+
     auftrag["zustand"] = zustand
     auftrag["stufe"] = next((name for name in STUFEN if stufen[name] != FERTIG), STUFEN[-1])
-    auftrag["fehler"] = next((p["fehler"] for p in pakete if p["fehler"]), None) if zustand == FEHLGESCHLAGEN else None
+    auftrag["fehler"] = (unterbrochen or next((p["fehler"] for p in pakete if p["fehler"]), None)
+                         ) if zustand == FEHLGESCHLAGEN else None
     auftrag["_stufen"] = stufen
     auftrag["_pakete"] = pakete
     return auftrag
@@ -208,6 +214,13 @@ def sicht(auftrag: Dict[str, Any]) -> Dict[str, Any]:
         "run_id": auftrag.get("run_id") or None,
         "arbeitspaket": auftrag.get("arbeitspaket"),
         "aktuelles_paket": next((p["paket"] for p in pakete if p["zustand"] != FERTIG), None),
+        # Kurzform fuer die Reiterleiste der App: Stufe, Paket i von n, Zustand.
+        "kurz": {
+            "stufe": auftrag["stufe"],
+            "zustand": auftrag["zustand"],
+            "paket_nr": next((i for i, p in enumerate(pakete, start=1) if p["zustand"] != FERTIG), len(pakete)),
+            "pakete_gesamt": len(pakete),
+        },
         "angestossen": bool(auftrag.get("angestossen")),
         "modellaufrufe_erwartet": auftrag.get("modellaufrufe_erwartet"),
         "stufen": [

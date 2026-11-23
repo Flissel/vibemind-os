@@ -1,0 +1,40 @@
+:root {
+  --grund: #10141a; --flaeche: #19202a; --rand: #2b3644; --text: #e6ebf2; --leise: #94a3b8;
+  --laeuft: #4da3ff; --fertig: #44d58a; --fehler: #ff6b6b; --wartet: #6b7788; --abbruch: #d9a441;
+}
+@media (prefers-color-scheme: light) {
+  :root { --grund: #f5f7fa; --flaeche: #ffffff; --rand: #d5dce6; --text: #18212d; --leise: #5b6878;
+          --laeuft: #1668c7; --fertig: #1a8f55; --fehler: #c62828; --wartet: #7b8794; --abbruch: #9a6a00; }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--grund); color: var(--text); font: 15px/1.45 system-ui, "Segoe UI", sans-serif; }
+header { padding: 16px 20px 8px; }
+h1 { margin: 0; font-size: 20px; }
+h2 { margin: 16px 0 8px; font-size: 13px; text-transform: uppercase; letter-spacing: .06em; color: var(--leise); }
+.kurz { margin: 4px 0 0; color: var(--leise); }
+.warnung { margin: 8px 0 0; color: var(--fehler); }
+main { display: grid; grid-template-columns: minmax(200px, 280px) 1fr; gap: 16px; padding: 0 20px 24px; }
+@media (max-width: 720px) { main { grid-template-columns: 1fr; } }
+ul, ol { list-style: none; margin: 0; padding: 0; }
+#liste button { display: block; width: 100%; text-align: left; margin: 0 0 6px; padding: 8px 10px; cursor: pointer;
+  background: var(--flaeche); color: var(--text); border: 1px solid var(--rand); border-radius: 8px; font: inherit; }
+#liste button[aria-current="true"] { border-color: var(--laeuft); }
+#liste small { display: block; color: var(--leise); }
+.leer { color: var(--leise); }
+.stufen { display: flex; flex-wrap: wrap; gap: 6px; }
+.stufen li { flex: 1 1 110px; padding: 8px 10px; background: var(--flaeche); border: 1px solid var(--rand);
+  border-top: 3px solid var(--wartet); border-radius: 8px; }
+.stufen small { display: block; color: var(--leise); }
+[data-zustand="laeuft"] { border-top-color: var(--laeuft) !important; }
+[data-zustand="fertig"] { border-top-color: var(--fertig) !important; }
+[data-zustand="fehlgeschlagen"] { border-top-color: var(--fehler) !important; }
+[data-zustand="abgebrochen"] { border-top-color: var(--abbruch) !important; }
+.paket { margin: 0 0 8px; padding: 10px 12px; background: var(--flaeche); border: 1px solid var(--rand);
+  border-top: 3px solid var(--wartet); border-radius: 8px; }
+.paket h3 { margin: 0 0 4px; font-size: 15px; }
+.paket p { margin: 2px 0; color: var(--leise); overflow-wrap: anywhere; }
+.paket code, dd code { font: 13px ui-monospace, Consolas, monospace; color: var(--text); }
+.hinweise li { color: var(--abbruch); }
+dl { display: grid; grid-template-columns: max-content 1fr; gap: 4px 14px; margin: 0; }
+dt { color: var(--leise); }
+dd { margin: 0; overflow-wrap: anywhere; }
