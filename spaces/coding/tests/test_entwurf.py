@@ -166,7 +166,8 @@ def test_gescheiterte_aufgabe_macht_den_auftrag_gescheitert_mit_grund(tmp_path: 
     _abschluss(projekt, "completed_with_errors")
     ende = pipeline.stand(sicht["auftrag"])
     assert ende["zustand"] == pipeline.FEHLGESCHLAGEN
-    assert ende["fehler"] == "Bau: Paket 2 von 4 (AP-02 Aufgaben auflisten) ist gescheitert."
+    assert ende["fehler"] == ("Bau: Paket 2 von 4 „Aufgaben auflisten“ ist gescheitert. "
+                              "Das Modell hat keine Datei geliefert.")
     assert ende["fehler_grund"] == "no file written: the model reply contained no file block"
     assert ende["aktuelles_paket"] == "AP-02"
     with pytest.raises(pipeline.PipelineFehler, match="fehlgeschlagen"):
@@ -184,13 +185,30 @@ def test_gescheitertes_erstes_paket_beendet_die_kette(tmp_path: Path) -> None:
 
     ende = pipeline.stand(sicht["auftrag"])
     assert ende["zustand"] == pipeline.FEHLGESCHLAGEN and ende["stufe"] == "pruefung"
-    assert ende["fehler"] == ("Prüfung: Paket 1 von 4 (AP-01 Aufgaben anlegen) ist gescheitert. "
+    assert ende["fehler"] == ("Prüfung: Paket 1 von 4 „Aufgaben anlegen“ ist gescheitert. "
+                              "Ein Prüfbefehl ist mit Fehlercode 1 beendet worden. "
                               "Die übrigen 3 Pakete wurden nicht mehr begonnen.")
+    assert [p["name"] for p in ende["pakete"]] == [
+        "Aufgaben anlegen", "Aufgaben auflisten", "Aufgaben erledigen", "Die App starten und prüfen"]
+    assert ende["dauer_s"] is None  # die nachgestellte Abschlussdatei nennt keine Laufzeit
     assert ende["fehler_grund"].startswith("Command failed")
     # Nie begonnen ist nicht "fehlgeschlagen": die Pakete zeigen "abgebrochen".
     assert [(p["paket"], p["zustand"]) for p in ende["pakete"]] == [
         ("AP-01", "fehlgeschlagen"), ("AP-02", "abgebrochen"), ("AP-03", "abgebrochen"), ("APP", "abgebrochen")]
     assert ende["pakete"][1]["bau"] == ende["pakete"][1]["pruefung"] == "abgebrochen"
+
+
+@pytest.mark.parametrize("meldung, satz", [
+    ("openfang unreachable: All connection attempts failed", "Der Modelldienst war nicht erreichbar."),
+    ("Command: npm start (PORT=5)\nThe app did not answer on port 5 within 30 s.",
+     "Die App hat nach dem Start nicht geantwortet."),
+    ("package.json names packages (express), but installing is off. Set ...",
+     "Das Projekt braucht Pakete aus npm, aber Installieren ist für diesen Auftrag aus."),
+    ("etwas ganz anderes", None),
+])
+def test_bekannte_meldungen_der_engine_werden_ein_deutscher_satz(meldung: str, satz: Optional[str]) -> None:
+    from spaces.coding import engine_huelle
+    assert engine_huelle.grund_satz(meldung) == satz
 
 
 def test_abschluss_ohne_erledigte_aufgaben_ist_nicht_fertig(tmp_path: Path) -> None:

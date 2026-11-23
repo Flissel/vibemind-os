@@ -18,6 +18,7 @@ from __future__ import annotations
 import copy
 import json
 import logging
+import re
 import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -150,6 +151,7 @@ def _pakete(auftrag: Dict[str, Any], uebersprungen: Optional[List[str]] = None) 
             "gemeldet": gemeldet,
             "paket": eintrag["paket"],
             "titel": eintrag["titel"],
+            "name": anzeigename(eintrag),
             "zustand": ABGEBROCHEN if bau_zustand == ABGEBROCHEN else _zusammen([bau_zustand, pruef_zustand]),
             "bau": bau_zustand,
             "pruefung": pruef_zustand,
@@ -164,14 +166,58 @@ def _pakete(auftrag: Dict[str, Any], uebersprungen: Optional[List[str]] = None) 
     return lage
 
 
+APP_NAME = "Die App starten und prüfen"
+
+# Bekannte Meldungen der Engine und ihr Satz fuer Menschen. Unbekannte bleiben in ``fehler_grund``.
+GRUENDE = (
+    (re.compile(r"openfang unreachable|connection attempts failed", re.I),
+     "Der Modelldienst war nicht erreichbar."),
+    (re.compile(r"tagesgrenze|daily limit|paused|pausiert|quota", re.I),
+     "Der Modelldienst nimmt gerade keine Aufträge an (Tagesgrenze oder Pause)."),
+    (re.compile(r"OPENFANG_MAX_CALLS|call limit", re.I),
+     "Die Obergrenze der Modellaufrufe für diesen Lauf war erreicht."),
+    (re.compile(r"no file written|contained no file block", re.I),
+     "Das Modell hat keine Datei geliefert."),
+    (re.compile(r"timed out", re.I), "Ein Schritt hat seine Zeitgrenze überschritten."),
+    (re.compile(r"Command failed \(exit (\d+)\)"), "Ein Prüfbefehl ist mit Fehlercode {0} beendet worden."),
+    (re.compile(r"did not answer on port|before it answered on port", re.I),
+     "Die App hat nach dem Start nicht geantwortet."),
+    (re.compile(r"installing is off", re.I),
+     "Das Projekt braucht Pakete aus npm, aber Installieren ist für diesen Auftrag aus."),
+    (re.compile(r"Not enough free memory for npm install", re.I),
+     "Für das Installieren der Pakete war zu wenig Speicher frei."),
+)
+
+
+def anzeigename(paket: Dict[str, Any]) -> str:
+    """Name eines Pakets fuer Menschen: der Titel ohne Kennung; das App-Paket heisst nach seinem Zweck."""
+    if paket.get("paket") == "APP":
+        return APP_NAME
+    titel = str(paket.get("titel") or "").strip()
+    kennung = str(paket.get("paket") or "")
+    return titel[len(kennung):].strip() if kennung and titel.startswith(kennung) else titel or kennung
+
+
+def grund_satz(meldung: Optional[str]) -> Optional[str]:
+    """Die Meldung der Engine als deutscher Satz, wenn sie bekannt ist."""
+    for muster, satz in GRUENDE:
+        treffer = muster.search(meldung or "")
+        if treffer:
+            return satz.format(*treffer.groups())
+    return None
+
+
 def fehlersatz(pakete: List[Dict[str, Any]]) -> Optional[str]:
-    """Ein deutscher Satz: welches Paket in welcher Stufe scheiterte und was danach nicht mehr lief."""
+    """Ein deutscher Satz: welches Paket in welcher Stufe scheiterte, warum, und was danach nicht mehr lief."""
     nr, paket = next(((i, p) for i, p in enumerate(pakete, start=1) if p["zustand"] == FEHLGESCHLAGEN),
                      (0, None))
     if paket is None:
         return None
     stufe = "Bau" if paket["bau"] == FEHLGESCHLAGEN else "Prüfung"
-    satz = f"{stufe}: Paket {nr} von {len(pakete)} ({paket['paket']} {paket['titel']}) ist gescheitert."
+    satz = f"{stufe}: Paket {nr} von {len(pakete)} „{anzeigename(paket)}“ ist gescheitert."
+    grund = grund_satz(paket.get("fehler"))
+    if grund:
+        satz += f" {grund}"
     nicht = sum(1 for p in pakete if p["zustand"] == ABGEBROCHEN)
     if nicht:
         satz += (" Das übrige Paket wurde nicht mehr begonnen." if nicht == 1
@@ -224,6 +270,7 @@ def auffrischen(auftrag: Dict[str, Any]) -> Dict[str, Any]:
         auftrag["fehler"], auftrag["fehler_grund"] = fehlersatz(pakete), grund
     auftrag["_stufen"] = stufen
     auftrag["_pakete"] = pakete
+    auftrag["_dauer_s"] = schluss.get("elapsed_seconds") if isinstance(schluss, dict) else None
     return auftrag
 
 
@@ -240,6 +287,8 @@ def sicht(auftrag: Dict[str, Any]) -> Dict[str, Any]:
         "stufe": auftrag["stufe"],
         "zustand": auftrag["zustand"],
         "angelegt": auftrag["angelegt"],
+        # Laufzeit des Erzeugers laut seiner Abschlussdatei; None, solange er laeuft.
+        "dauer_s": auftrag.get("_dauer_s"),
         "fehler": auftrag.get("fehler"),
         # Die Meldung der Engine zum Fehler, unuebersetzt; ``fehler`` ist der Satz fuer Menschen.
         "fehler_grund": auftrag.get("fehler_grund"),

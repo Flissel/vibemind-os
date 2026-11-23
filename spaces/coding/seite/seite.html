@@ -7,27 +7,43 @@
 <link rel="stylesheet" href="/seite.css">
 </head>
 <body>
-<header>
-  <h1 id="titel">Project Space</h1>
-  <p id="kurz" class="kurz"></p>
-  <p id="verbindung" class="warnung" role="status"></p>
+<header class="kopf">
+  <p class="marke">VibeMind</p>
+  <h1>Project Space</h1>
+  <p id="verbindung" class="verbindung" role="status"></p>
 </header>
 <main>
-  <nav aria-label="Aufträge">
-    <h2>Aufträge</h2>
-    <ul id="liste"></ul>
-    <p id="leer" class="leer" hidden>Noch kein Auftrag. Tippe eine Aufgabe oder übergib einen Entwurf.</p>
+  <nav aria-label="Läufe">
+    <h2>Läufe</h2>
+    <ul id="liste" class="liste"></ul>
+    <p id="leer" class="leer" hidden>Noch kein Lauf. Tippe eine Aufgabe oder übergib einen Entwurf.</p>
   </nav>
-  <section aria-label="Auftrag">
+  <section aria-label="Lauf" id="lauf" hidden>
+    <article class="karte zusammenfassung">
+      <div class="zeile">
+        <h2 id="titel" class="titel"></h2>
+        <span id="zustand" class="pille"></span>
+      </div>
+      <p id="satz" class="satz"></p>
+      <details id="grund" class="grund" hidden>
+        <summary>Meldung der Engine</summary>
+        <pre id="grund-text"></pre>
+      </details>
+      <p id="meta" class="meta"></p>
+      <ul id="hinweise" class="hinweise"></ul>
+    </article>
+
     <ol id="stufen" class="stufen" aria-label="Stufen"></ol>
-    <p id="fehler" class="warnung" hidden></p>
-    <ul id="hinweise" class="hinweise"></ul>
-    <h2 id="inhalt-titel">Arbeitspakete</h2>
-    <div id="pakete"></div>
-    <div id="ergebnis" hidden>
-      <h2>Ergebnis</h2>
-      <dl id="ergebnis-werte"></dl>
-    </div>
+
+    <article id="start" class="karte start" hidden>
+      <h3>So startest du die App</h3>
+      <p class="befehl"><code id="start-befehl"></code></p>
+      <p class="leise">im Ordner <code id="start-ordner"></code></p>
+      <p id="start-pruefung" class="pruefung"></p>
+    </article>
+
+    <h2 id="pakete-titel">Was gebaut wird</h2>
+    <ol id="pakete" class="pakete"></ol>
   </section>
 </main>
 <script src="/seite.js"></script>
