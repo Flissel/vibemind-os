@@ -118,6 +118,24 @@ def test_die_app_startet_mit_einem_befehl_und_wird_aufgerufen() -> None:
     assert "REQ-002" in lauf["description"]
 
 
+def test_mit_oberflaeche_baut_die_app_eine_seite_die_die_schnittstelle_benutzt() -> None:
+    entwurf = _entwurf()
+    entwurf["architektur"]["tech_stack"].append({"bereich": "Oberfläche", "wahl": "eine HTML-Seite ohne Bau-Schritt"})
+    app = list(engine_aufgaben.aufgabendateien(entwurf, ohne_npm=True).values())[-1]["tasks"]
+    assert [a["id"].split("-", 2)[2] for a in app] == ["SERVER", "UI", "TEST", "VERIFY-unit", "VERIFY-run"]
+    server, ui, test, _alle, lauf = app
+
+    assert "public/" in server["description"] and "GET /" in server["description"]
+    assert ui["type"] == "api_service" and ui["output_files"] == ["public/index.html"]
+    for pflicht in ("fetch", "public/index.html", "kein Bau-Schritt", "REQ-001: Aufgabe anlegen"):
+        assert pflicht in ui["description"], pflicht
+    assert ui["dependencies"] == [server["id"]] and test["dependencies"] == [ui["id"]]
+    assert "GET /" in test["description"] and "text/html" in test["description"]
+    assert "GET / -> 200" in lauf["success_criteria"] and "GET /health -> 200" in lauf["success_criteria"]
+    # Ein Modellaufruf mehr als ohne Oberflaeche.
+    assert engine_aufgaben.modellaufrufe_mindestens(engine_aufgaben.aufgabendateien(entwurf, ohne_npm=True)) == 7
+
+
 def test_package_json_startet_und_prueft_alles() -> None:
     inhalt = engine_aufgaben.paket_json(_entwurf())
     assert inhalt["scripts"] == {

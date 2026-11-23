@@ -50,6 +50,14 @@ SERVER_DATEI = "src/server.js"
 APP_TEST = "test/app.test.js"
 LAUF_PRUEFUNG = "GET /health -> 200"
 APP_EPIC_NAME = "APP Start und Laufpruefung"
+SEITE_DATEI = "public/index.html"
+
+
+def mit_oberflaeche(entwurf: Dict[str, Any]) -> bool:
+    """Nennt der Entwurf in ``architektur.tech_stack`` einen Bereich "Oberflaeche", baut die App eine Seite."""
+    architektur = entwurf.get("architektur") if isinstance(entwurf.get("architektur"), dict) else {}
+    return any(isinstance(w, dict) and str(w.get("bereich") or "").strip().lower() in ("oberfläche", "oberflaeche")
+               for w in architektur.get("tech_stack") or [])
 
 # Wie oft eine gescheiterte Pruefung mit ihrer Ausgabe an das Modell zurueckgeht.
 REPARATUREN = 2
@@ -278,6 +286,10 @@ def aufgabendateien(entwurf: Dict[str, Any], ohne_npm: bool = False, mit_app: bo
         alle = [str(a.get("id")) for a in entwurf.get("anforderungen") or [] if isinstance(a, dict)]
         aufgaben, dazu = baukasten(epic, APP_EPIC_NAME, alle)
         app_text = _app_beschreibung(entwurf, regel)
+        seite = mit_oberflaeche(entwurf)
+        seite_regel = (f"- GET / liefert {SEITE_DATEI} als text/html; weitere Dateien unter public/ "
+                       "(.css, .js) mit passendem Content-Type. Kein Pfad darf aus public/ hinausfuehren "
+                       "(.. und absolute Pfade ergeben 404).\n") if seite else ""
         dazu("api_service", "SERVER",
              f"Baue den Startpunkt der App: {SERVER_DATEI}. Ein HTTP-Server, der die Funktionen aus src/ "
              "als JSON-Schnittstelle anbietet: je Anforderung mindestens ein Weg (Route), Eingaben als JSON, "
@@ -286,15 +298,28 @@ def aufgabendateien(entwurf: Dict[str, Any], ohne_npm: bool = False, mit_app: bo
              "- Der Port kommt aus process.env.PORT (Vorgabe 3000), gelauscht wird auf 127.0.0.1.\n"
              "- Exportiere createServer(); sie lauscht nicht selbst. Gelauscht wird nur, wenn "
              "require.main === module.\n"
+             + seite_regel +
              f"- Gestartet wird mit `{START_BEFEHL}` (package.json: node {SERVER_DATEI}). Aendere package.json "
              "nur, wenn du ein Paket brauchst und das erlaubt ist.\n"
              "Nutze die vorhandenen Module unter src/ und aendere sie nicht.\n\n" + app_text,
              "api", "GET /health antwortet 200; jede Anforderung ist ueber die Schnittstelle erreichbar",
              output_files=[SERVER_DATEI])
+        if seite:
+            dazu("api_service", "UI",
+                 f"Baue die Oberflaeche der App: genau eine Datei {SEITE_DATEI} (HTML mit eingebettetem CSS und "
+                 "JavaScript, kein Bau-Schritt, keine Bibliothek aus dem Netz). Sie benutzt die JSON-Schnittstelle "
+                 f"aus {SERVER_DATEI} mit fetch (Pfade relativ zur Seite, z. B. fetch('/...')): sie zeigt die Daten "
+                 "beim Laden an und bietet fuer jede Anforderung eine Bedienung (Formular oder Knopf). Fehler der "
+                 "Schnittstelle zeigt sie als Text. Inhalte aus der Schnittstelle kommen per textContent in die "
+                 "Seite, nie per innerHTML. Lies die Wege aus der vorhandenen Datei src/server.js; aendere sie "
+                 f"nicht.\n\n{app_text}",
+                 "frontend", "Die Seite laedt und zeigt die Daten der Schnittstelle", output_files=[SEITE_DATEI])
         testdateien.append(APP_TEST)
         dazu("test_unit", "TEST",
              f"Schreibe genau eine Testdatei: {APP_TEST}. Sie startet createServer() aus ../src/server.js auf "
              "Port 0, ruft GET /health und je Anforderung mindestens einen Weg der Schnittstelle mit fetch auf "
+             + ("und prueft, dass GET / mit 200 und Content-Type text/html antwortet, "
+                if seite else "") +
              "und schliesst den Server am Ende. Nur node:test, node:assert und fetch. Aendere keine vorhandene "
              f"Datei.\n\n{app_text}",
              "test", "Die Schnittstelle ist mit Tests belegt", output_files=[APP_TEST])
@@ -305,7 +330,8 @@ def aufgabendateien(entwurf: Dict[str, Any], ohne_npm: bool = False, mit_app: bo
              "verification", "Alle Tests bestehen", command=TEST_BEFEHL_APP)
         dazu("verify_run", "VERIFY-run",
              f"Die App startet mit `{START_BEFEHL}` und antwortet. Der Port kommt aus process.env.PORT.\n\n"
-             + app_text, "verification", f"Die App startet und antwortet.\n{LAUF_PRUEFUNG}",
+             + app_text, "verification",
+             f"Die App startet und antwortet.\n{LAUF_PRUEFUNG}" + ("\nGET / -> 200" if seite else ""),
              command=START_BEFEHL)
         epic_datei(epic, APP_EPIC_NAME, aufgaben)
     return dateien
