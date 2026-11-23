@@ -180,6 +180,27 @@ def test_lokale_zahl_als_bubble_kennung_fuehrt_nie_zu_einem_aufruf() -> None:
         assert treffer["rueckfrage"].startswith("Ich weiß nicht, welche Bubble offen ist."), satz
 
 
+def test_bubble_ohne_kennung_wird_ueber_ihren_titel_in_der_uebersicht_gefunden() -> None:
+    """Kennt die App die Kennung nicht, schickt sie bubble = {id: null, title}."""
+    uebersicht = [{"id": "db424a20", "title": "Sheerlay"}, {"id": "b0b1e002", "title": "Urlaub"},
+                  {"id": "550e8400-e29b-41d4-a716-446655440000", "title": "urlaub "}, {"id": "9", "title": "Lokal"}]
+    for kennung in (None, "1", "", 7):
+        kontext = _mit(bubble={"id": kennung, "title": " sheerlay"}, bubbles=uebersicht)
+        assert abk.loese("Halt fest: Test", kontext)["argumente"]["bubble_id"] == "db424a20", kennung
+        assert abk.loese("Befördere diese Bubble", kontext)["argumente"] == {"bubble_id": "db424a20"}
+    for bubble, grund in (
+        ({"id": None, "title": "Urlaub"}, "zwei Bubbles mit diesem Titel"),
+        ({"id": None, "title": "Gibtsnicht"}, "kein Treffer"),
+        ({"id": None, "title": "Lokal"}, "Treffer ohne Kennung der Datenbank"),
+        ({"id": None, "title": ""}, "kein Titel"),
+        ({"id": None}, "nur null"),
+    ):
+        treffer = abk.loese("Halt fest: Test", _mit(bubble=bubble, bubbles=uebersicht))
+        assert set(treffer) == {"rueckfrage"} and "Welche Bubble meinst du?" in treffer["rueckfrage"], grund
+    # Das gemessene Fehlbild, ohne Uebersicht: Rueckfrage, kein Aufruf.
+    assert set(abk.loese("Halt fest: Test", _mit(bubble={"id": "1", "title": "Sheerlay"}))) == {"rueckfrage"}
+
+
 def test_karte_mit_lokaler_kennung_wird_nicht_benutzt_sondern_erklaert() -> None:
     lokal = _mit(cards=[{"id": "7", "title": "Preise"}], last_id="7", selection=["7"])
     assert abk.loese("Bewerte Preise mit 80", lokal) == {

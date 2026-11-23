@@ -106,6 +106,13 @@ def _hauptlauf() -> int:
     plan, frage, antwort = intro._try_ideen_abkuerzung("Bewerte Urlaub mit 80", KONTEXT)
     check("unbekannter Titel -> Rueckfrage, kein Plan", plan is None and bool(frage) and "Urlaub" in frage)
 
+    # ── gemessenes Fehlbild 23.11.2026: lokale Zahl als Bubble-Kennung ──
+    lokal = {**KONTEXT, "bubble": {"id": "1", "title": "Sheerlay"}}
+    for satz in ("Halt fest: Zeitmessung-Test bitte wieder loeschen", "Zeig die Notizen dieser Bubble"):
+        plan, frage, antwort = intro._try_ideen_abkuerzung(satz, lokal)
+        check(f"lokale Kennung: kein Plan, also keine Anfrage an den Ideen-Server ({satz[:12]})",
+              plan is None and bool(frage) and "Welche Bubble meinst du?" in frage)
+
     # ── alles andere bleibt beim bisherigen Weg ──
     for satz, kontext in (("Wie wird das Wetter?", KONTEXT), ("Bewerte Preise mit 80", None),
                           ("Bewerte Preise mit 80", {"space": "sales"}), ("Ordne die Notizen nach Thema", KONTEXT)):

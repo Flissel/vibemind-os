@@ -87,16 +87,36 @@ def _karten(kontext: dict) -> list[dict]:
     return [k for k in karten if isinstance(k, dict) and ist_kennung(k.get("id"))] if isinstance(karten, list) else []
 
 
-_BUBBLE_UNKLAR = "Ich weiß nicht, welche Bubble offen ist. Öffne die Bubble noch einmal und sag es dann erneut."
+_BUBBLE_UNKLAR = "Ich weiß nicht, welche Bubble offen ist. Welche Bubble meinst du? Öffne sie noch einmal."
+
+
+def _offen(kontext: dict) -> Optional[dict]:
+    """Die offene Bubble mit Kennung der Datenbank, oder ``None``, wenn keine offen ist.
+
+    Kennt die App die Kennung nicht (``id`` fehlt, ist ``null`` oder hat nicht die Form
+    der Datenbank), zaehlt nur der Titel: genau eine Bubble mit diesem Titel in
+    ``bubbles`` wird genommen. Kein oder mehrere Treffer: Rueckfrage, nie raten.
+    """
+    bubble = kontext.get("bubble")
+    if not isinstance(bubble, dict) or not bubble:
+        return None
+    if ist_kennung(bubble.get("id")):
+        return bubble
+    titel = _normal(bubble.get("title"))
+    weitere = kontext.get("bubbles")
+    treffer = {}
+    if titel and isinstance(weitere, list):
+        treffer = {b["id"]: b for b in weitere
+                   if isinstance(b, dict) and ist_kennung(b.get("id")) and _normal(b.get("title")) == titel}
+    if len(treffer) == 1:
+        return next(iter(treffer.values()))
+    raise _Rueckfrage(_BUBBLE_UNKLAR)
 
 
 def _offene_bubble(kontext: dict) -> str:
-    bubble = kontext.get("bubble")
-    if isinstance(bubble, dict) and ist_kennung(bubble.get("id")):
+    bubble = _offen(kontext)
+    if bubble is not None:
         return bubble["id"]
-    if isinstance(bubble, dict) and bubble:
-        # Die App nennt eine Bubble, aber ohne Kennung der Datenbank: nie damit aufrufen.
-        raise _Rueckfrage(_BUBBLE_UNKLAR)
     raise _Rueckfrage("Dafür muss eine Bubble offen sein. Öffne eine Bubble und sag es noch einmal.")
 
 
@@ -135,13 +155,12 @@ def _karte(name: str, kontext: dict) -> dict:
 
 def _bubble(name: Optional[str], kontext: dict) -> dict:
     """Die offene Bubble ("diese Bubble") oder genau eine Bubble mit diesem Titel."""
-    offen = kontext.get("bubble") if isinstance(kontext.get("bubble"), dict) else None
     if not name or _normal(name) in ("diese", "dieser", "die", "der", "hier"):
-        if offen and ist_kennung(offen.get("id")):
+        offen = _offen(kontext)
+        if offen is not None:
             return offen
-        if offen:
-            raise _Rueckfrage(_BUBBLE_UNKLAR)
         raise _Rueckfrage("Welche Bubble meinst du? Öffne sie oder nenn ihren Titel.")
+    offen = kontext.get("bubble") if isinstance(kontext.get("bubble"), dict) else None
     alle = [offen] if offen else []
     weitere = kontext.get("bubbles")
     if isinstance(weitere, list):
