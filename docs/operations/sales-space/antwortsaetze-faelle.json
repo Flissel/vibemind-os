@@ -60,7 +60,7 @@
      "satz": "Ich suche (Auftrag 4aef2c02)."},
 
     {"art": "termine_heute", "stand": "fehler", "auftrag_id": "4aef2c02-0000-4000-8000-000000000001", "ergebnis": null,
-     "fehler": "Ausfuehrung bei Sales gescheitert (LookupError)",
+     "fehler": "Ausfuehrung bei Sales gescheitert: LookupError",
      "satz": "Die Termine konnte ich nicht lesen (Auftrag 4aef2c02)."},
     {"art": "freigaben_zaehlen", "stand": "abgelaufen", "auftrag_id": "4aef2c02-0000-4000-8000-000000000001", "ergebnis": null,
      "satz": "Die Freigaben konnte ich nicht lesen (Auftrag 4aef2c02)."},
