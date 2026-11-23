@@ -5,8 +5,10 @@ Serves the stage view (one page) and a small API for it.  Bound to 127.0.0.1.
 - Read (GET): ``/`` (page), ``/health`` (no database), ``/api/laeufe``, ``/api/lauf``.
 - Act (POST): ``/api/freigeben`` (release a run after the clarification) and
   ``/api/uebergeben`` (hand the finished design to the Project Space).  Only from
-  this page: the browser's ``Origin`` must be this service's own address, the body
-  JSON.  Both call the fixed tools of ``mcp_server``; nothing else is writable.
+  this page: the browser's ``Origin`` must be this service's own address, the
+  request must carry the page token (``X-Seite``), the body JSON.  The token is
+  random per process and only ever written into the served page, so a request
+  needs the page itself, not just a forged header.  Both call the fixed tools of ``mcp_server``; nothing else is writable.
 
 The Supabase credential and the coding key stay in this process (taken from the
 environment by ``mcp_server``) and never appear in a response.
@@ -17,9 +19,11 @@ Start:  python spaces/shuttles/ansicht_server.py [--port 8162]
 from __future__ import annotations
 
 import argparse
+import hmac
 import importlib.util
 import json
 import os
+import secrets
 import sys
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -30,6 +34,9 @@ HERE = Path(__file__).resolve().parent
 HOST = "127.0.0.1"
 DEFAULT_PORT = 8162
 PAGE_PATH = HERE / "ansicht.html"
+PAGE_TOKEN = secrets.token_urlsafe(32)
+TOKEN_PLACEHOLDER = b"__SEITEN_TOKEN__"
+TOKEN_HEADER = "X-Seite"
 LIST_LIMIT = 20
 MAX_BODY = 64 * 1024
 
@@ -100,7 +107,7 @@ def respond(path: str) -> tuple[int, str, bytes]:
     route = parsed.path.rstrip("/") or "/"
     if route == "/":
         try:
-            return 200, HTML, PAGE_PATH.read_bytes()
+            return 200, HTML, PAGE_PATH.read_bytes().replace(TOKEN_PLACEHOLDER, PAGE_TOKEN.encode("ascii"))
         except OSError:
             return _json(500, {"error": "seite_fehlt"})
     if route == "/health":
@@ -149,6 +156,11 @@ def origin_allowed(origin: str | None, port: int) -> bool:
     return origin in {f"http://{HOST}:{port}", f"http://localhost:{port}"}
 
 
+def token_ok(token: str | None) -> bool:
+    """The POST carries the token written into the served page (constant-time compare)."""
+    return token is not None and hmac.compare_digest(token.encode("utf-8"), PAGE_TOKEN.encode("ascii"))
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "swedesign-ansicht/2"
 
@@ -174,6 +186,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(*_json(403, {"error": "fremder_host"}))
         if not origin_allowed(self.headers.get("Origin"), port):
             return self._send(*_json(403, {"error": "nur_von_dieser_seite"}))
+        if not token_ok(self.headers.get(TOKEN_HEADER)):
+            return self._send(*_json(403, {"error": "seite_unbekannt"}))
         if "application/json" not in (self.headers.get("Content-Type") or ""):
             return self._send(*_json(415, {"error": "nur_json"}))
         try:

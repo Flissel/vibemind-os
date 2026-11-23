@@ -166,8 +166,15 @@ class AnsichtServerTests(unittest.TestCase):
             self.assertEqual(response.status, 200)
             self.assertEqual(response.headers["Cache-Control"], "no-store")
             self.assertIn("default-src 'none'", response.headers["Content-Security-Policy"])
-        for headers, code in (({}, 403), ({"Origin": "http://boese.example"}, 403),
-                              ({"Origin": f"http://127.0.0.1:{port}"}, 415)):
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/", timeout=5) as response:
+            page = response.read().decode("utf-8")
+        token = self.view.PAGE_TOKEN
+        self.assertIn(f'<meta name="seite" content="{token}">', page)
+        self.assertNotIn("__SEITEN_TOKEN__", page)
+        own = f"http://127.0.0.1:{port}"
+        for headers, code in (({}, 403), ({"Origin": "http://boese.example", "X-Seite": token}, 403),
+                              ({"Origin": own}, 403), ({"Origin": own, "X-Seite": token[:-1] + "x"}, 403),
+                              ({"Origin": own, "X-Seite": token}, 415)):
             request = urllib.request.Request(f"http://127.0.0.1:{port}/api/uebergeben", data=b"{}", method="POST",
                                              headers=headers)
             with self.assertRaises(urllib.error.HTTPError) as caught:
@@ -175,7 +182,7 @@ class AnsichtServerTests(unittest.TestCase):
             self.assertEqual(caught.exception.code, code, headers)
         same_page = urllib.request.Request(
             f"http://127.0.0.1:{port}/api/freigeben", data=b'{"run_id": "fehlt"}', method="POST",
-            headers={"Origin": f"http://127.0.0.1:{port}", "Content-Type": "application/json"})
+            headers={"Origin": own, "X-Seite": token, "Content-Type": "application/json"})
         with self.assertRaises(urllib.error.HTTPError) as caught:
             urllib.request.urlopen(same_page, timeout=5)
         self.assertEqual(caught.exception.code, 404)

@@ -87,7 +87,12 @@ sonst übersprungen.
 | `POST /api/uebergeben` | `{run_id}`: den Bauplan an den Project Space geben |
 
 Der Dienst bindet nur an `127.0.0.1` und nimmt nur diesen Hostnamen an. Die beiden POST-Wege nehmen
-nur JSON von der eigenen Seite an (`Origin` muss die eigene Adresse sein) und rufen nur die festen
+nur JSON von der eigenen Seite an: `Origin` muss die eigene Adresse sein, und die Anfrage muss den
+Seiten-Schlüssel (`X-Seite`) tragen, den der Dienst bei jedem Start neu würfelt und nur in die
+ausgelieferte Seite schreibt. Ein gefälschter Kopf allein reicht also nicht; wer Freigeben oder
+Übergeben auslöst, braucht die Seite. Gegen ein Programm, das selbst die Seite lädt, schützt das
+nicht; das kann auf diesem Rechner aber ohnehin die Schlüssel aus der Umgebung lesen. Beide Wege
+rufen nur die festen
 Werkzeuge. Datenbank- und Coding-Schlüssel bleiben im Prozess; die Seite bekommt sie nie. Die Seite lädt
 alle 2 s nach, lädt nichts von außen und schreibt Inhalte nur als Text.
 

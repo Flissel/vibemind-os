@@ -3,6 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="seite" content="__SEITEN_TOKEN__">
 <title>SWE Design</title>
 <!--
   Stufenansicht des SWE-Design-Space (Entwurf A "Fließband"; im Bauplan die Ansichten
@@ -367,7 +368,7 @@ const FEHLER = {
 async function senden(weg, inhalt, gut) {
   zustand.sendet = true; zustand.meldung = null; zeichne(true);
   try {
-    const r = await fetch(weg, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(inhalt) });
+    const r = await fetch(weg, { method: "POST", headers: { "Content-Type": "application/json", "X-Seite": document.querySelector('meta[name="seite"]').content }, body: JSON.stringify(inhalt) });
     const j = await r.json().catch(() => ({}));
     if (r.ok) { zustand.meldung = ["gut", gut]; zustand.bestaetigen = false; zustand.entwuerfe = null; }
     else { const k = String(j.error || "").split(":")[0]; zustand.meldung = ["fehler", FEHLER[k] || "Das ging nicht. Nichts wurde geändert."]; }

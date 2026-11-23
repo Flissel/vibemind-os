@@ -74,7 +74,8 @@ Ausgabe. Für die neue Ansicht:
 4. Die alten Oberflächen (RE-Dashboard 8086, Wizard, Shuttle-Wizard) bleiben liegen, bis Felix
    entscheidet; der Reiter verlinkt sie nicht mehr.
 
-Die Seite schickt ihre POST-Aufrufe mit `Origin: http://127.0.0.1:8162`. Lädt die Hülle sie unter
+Die Seite schickt ihre POST-Aufrufe mit `Origin: http://127.0.0.1:8162` und dem Seiten-Schlüssel, den
+der Dienst in die ausgelieferte Seite schreibt (bei jedem Start neu; die Hülle muss nichts damit tun). Lädt die Hülle sie unter
 einer anderen Adresse (etwa über einen eigenen Proxy), lehnt der Dienst Freigeben und Übergeben ab.
 
 ## Woher die Daten kommen
