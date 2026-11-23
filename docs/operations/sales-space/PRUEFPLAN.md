@@ -25,6 +25,26 @@ Jeder Punkt ist eine Bedingung. Fehlt einer, bleibt `auftrag.brain_arten` für S
 | A10 | `AUFTRAG_TEST_KONTAKT_ID` gesetzt, `AUFTRAG_ARTEN_FREI` nur mit den freizuschaltenden Arten | ebenda | Startzeile |
 | A11 | Volle Testreihe von sales-claw auf dem Mini-PC grün | Felix, 23.11. | Testausgabe |
 | A12 | Felix' Ja zu Push, Migration, Abbild und Dienst | Felix | sein Wort im Chat |
+| A13 | Die Zählarten sagen dieselbe Zahl wie die Seiten | sales-claw `tests/test_auftrag_zaehlen_wie_seite.py` | grün in der vollen Reihe (A11) |
+| A14 | Der Abholer hat `POST_BESITZER` wie sales-ui | sales-claw `docs/12_AUFTRAG_EMPFANG.md` | Startzeile, sonst enden Kalender und Mails mit `fehler` |
+
+### Schritte für die volle Testreihe auf dem Mini-PC (A11, nur nach Felix' ausdrücklichem Ja)
+
+Die Reihe hat schon einmal echte Dienste getroffen: Mit der Betriebs-Env-Datei schrieb sie Testtermine in den
+echten Kalender. Deshalb nie mit der Env-Datei des Betriebs.
+
+1. Ja von Felix für genau diesen einen Lauf, mit Stand (Commit) und Ort.
+2. Eigener Ordner auf dem Mini-PC mit dem zu prüfenden Stand; der laufende Checkout bleibt unberührt.
+3. Eine eigene Env-Datei nur für den Lauf: Zugang zur Datenbank, `SALES_DB_SCHEMA=sales_test`, sonst nichts.
+   Keine Zugangsdaten für Kalender, Mail, Messenger, Gateway oder Modelle. Vor dem Lauf nur die
+   Variablen-NAMEN dieser Datei ansehen und mit dieser Liste vergleichen.
+4. Abbild aus dem Prüfstand bauen, unter eigenem Namen (nicht das Abbild des Betriebs).
+5. Lauf: `docker run --rm --env-file <Prüf-Env> -e SALES_DB_SCHEMA=sales_test <Prüf-Abbild> python -m pytest -q`.
+   Der Schema-Wächter bricht bei anderem Schema ab.
+6. Ergebnis festhalten: Zahl bestanden, fehlgeschlagen, übersprungen; die neuen Dateien
+   (`test_auftrag_*`) einzeln nennen. Übersprungene Vergleichstests zählen als nicht geprüft.
+7. Danach: Prüf-Env-Datei löschen, Prüfabbild entfernen. Im echten Kalender und in den echten Postfächern darf
+   kein neuer Eintrag sein; Felix sieht dort nach.
 
 ## B. Prüfplan, lesend
 
