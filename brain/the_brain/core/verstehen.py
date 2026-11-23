@@ -43,7 +43,8 @@ SPACES: Dict[str, Space] = {
         "Ordne die Notizen im Raster",
     ), ("idea.", "idea_", "ideen_", "bubble.", "bubble_", "aenderung_zurueck", "bewertung_begruenden")),
     "projects": Space("Project Space", (), ("code_", "coding_")),
-    "desktop": Space("Desktop", (), ("desktop_", "desktop.")),
+    "desktop": Space("Desktop", ("Was steht gerade auf dem Bildschirm?", "Mach einen Screenshot"),
+                     ("desktop_", "desktop.")),
     "swedesign": Space("SWE Design"),
     "roarboot": Space("Rowboat", (), ("rowboat_", "rowboat.")),
     "clawport": Space("Dashboard", ("Welche geplanten Aufgaben gibt es?",), ("schedule_", "schedule.")),
@@ -126,7 +127,9 @@ def _beispielteil(space: Optional[str]) -> str:
         return f" In {eintrag.name} kann ich z. B. {saetze}."
     if space in OHNE_WEG:
         return f" Im Bereich „{eintrag.name}“ gibt es dafür noch keinen Weg."
-    return ""
+    # Lauf 4 der Pruefung: aus Rowboat, Blue Rose, MiroFish und Sales kam nur das nackte
+    # "nicht verstanden". Ohne belegten Beispielsatz: Bereich nennen und ehrlich bleiben.
+    return f" Im Bereich „{eintrag.name}“ kenne ich noch keinen Satz, den ich sicher ausführen kann."
 
 
 def nicht_verstanden(space: Optional[str]) -> str:

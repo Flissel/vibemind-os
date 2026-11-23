@@ -36,7 +36,11 @@ def test_nicht_verstanden_nennt_beispiele_des_space() -> None:
     assert satz.count("„") == 3
     assert v.nicht_verstanden(None) == "Das habe ich nicht verstanden."
     assert v.nicht_verstanden("swedesign").endswith("Im Bereich „SWE Design“ gibt es dafür noch keinen Weg.")
-    assert v.nicht_verstanden("desktop") == "Das habe ich nicht verstanden."  # Weg da, nur kein fester Satz
+    # Punkt 7 (Lauf 4): nie mehr nackt; Desktop mit belegten Beispielen, sonst Bereich + ehrlicher Satz.
+    assert v.nicht_verstanden("desktop").endswith("„Was steht gerade auf dem Bildschirm?“ oder „Mach einen Screenshot“.")
+    for space, name in (("roarboot", "Rowboat"), ("flowzen", "Blue Rose"), ("mirofish", "MiroFish"), ("sales", "Sales")):
+        assert v.nicht_verstanden(space) == (f"Das habe ich nicht verstanden. Im Bereich „{name}“ kenne ich noch "
+                                             "keinen Satz, den ich sicher ausführen kann.")
 
 
 @pytest.mark.parametrize("satz,space", [
@@ -307,23 +311,25 @@ def test_unter_schwelle_ohne_space(monkeypatch) -> None:
 
 NV = "Das habe ich nicht verstanden."
 KEIN = "Im Bereich „{}“ gibt es dafür noch keinen Weg."
+OHNE_SATZ = "Im Bereich „{}“ kenne ich noch keinen Satz, den ich sicher ausführen kann."
 
 # Die 16 Saetze aus dem Rundgang 23.11.2026 (Satz, Space der App -> erwarteter Weg). Der
 # Klassierer liefert wie gemessen einen schwachen Cosinus; der Muster-Router ist der echte.
 RUNDGANG = [
     ("Welche Bubbles gibt es?", "ideas", ("lauf", "bubble_list")),
     ("Wie ist der Code-Status?", "projects", ("nicht-verstanden", NV + " " + KEIN.format("Project Space"))),
-    ("Welche Fenster sind gerade auf dem Desktop offen?", "desktop", ("nicht-verstanden", NV)),
+    ("Welche Fenster sind gerade auf dem Desktop offen?", "desktop",
+     ("nicht-verstanden", NV + " In Desktop kann ich z. B. „Was steht gerade auf dem Bildschirm?“ oder „Mach einen Screenshot“.")),
     ("Wie ist der Stand im SWE Design?", "swedesign", ("kein-weg", "Im Bereich „SWE Design“ kann ich das noch nicht")),
-    ("Welche Agenten gibt es in Rowboat?", "roarboot", ("nicht-verstanden", NV)),
+    ("Welche Agenten gibt es in Rowboat?", "roarboot", ("nicht-verstanden", NV + " " + OHNE_SATZ.format("Rowboat"))),
     ("Welche geplanten Aufgaben gibt es im Dashboard?", "clawport", ("lauf", "schedule_list")),
     ("Welche Videoprojekte gibt es?", "video", ("noch-nicht", "Die Liste der Videoprojekte kann ich noch nicht")),
     ("Welche Teams laufen gerade in der Agent Farm?", "agentfarm",
      ("kein-weg", "Im Bereich „Agent Farm“ kann ich das noch nicht")),
     ("Woran denkt das Gehirn gerade?", "thebrain", ("nicht-verstanden", NV + " " + KEIN.format("The Brain"))),
-    ("Was steht in meinem Journal?", "flowzen", ("nicht-verstanden", NV)),
-    ("Welche Simulationen gibt es in MiroFish?", "mirofish", ("nicht-verstanden", NV)),
-    ("Wie viele Kontakte habe ich im Sales?", "sales", ("nicht-verstanden", NV)),
+    ("Was steht in meinem Journal?", "flowzen", ("nicht-verstanden", NV + " " + OHNE_SATZ.format("Blue Rose"))),
+    ("Welche Simulationen gibt es in MiroFish?", "mirofish", ("nicht-verstanden", NV + " " + OHNE_SATZ.format("MiroFish"))),
+    ("Wie viele Kontakte habe ich im Sales?", "sales", ("nicht-verstanden", NV + " " + OHNE_SATZ.format("Sales"))),
     ("Wie laufen meine Marketing-Kampagnen?", "marketing", ("kein-weg", "Im Bereich „Marketing“ kann ich das noch nicht")),
     ("Welche Kurse gibt es?", "learning", ("nicht-verstanden", NV + " " + KEIN.format("Lernen"))),
     ("Welche Events stehen als nächstes an?", "events", ("nicht-verstanden", NV + " " + KEIN.format("Events"))),
@@ -784,3 +790,15 @@ def test_halt_fest_ohne_bubble_im_satz_bleibt_in_der_offenen_bubble(monkeypatch,
     client, state = _client(monkeypatch, SCHWACH, ausfuehrer=ausfuehrer, muster=echter_muster_router)
     client.post("/api/multihop/execute", json={"intent": "Halt fest: Preise prüfen", "context": IDEEN})
     assert gesucht == [] and json.loads(ausfuehrer.plaene[0].hops[0].arg_template)["bubble_id"] == "b0b1e001"
+
+
+@pytest.mark.parametrize("satz,faehigkeit", [("Was steht gerade auf dem Bildschirm?", "desktop_screen_read"),
+                                            ("Mach einen Screenshot", "desktop_screenshot")])
+def test_beispielsaetze_im_desktop_laufen_wirklich(monkeypatch, echter_muster_router, satz, faehigkeit) -> None:
+    # Punkt 7: angebotene Beispiele muessen im Reiter selbst ohne Planer laufen.
+    assert satz in v.SPACES["desktop"].beispiele
+    ausfuehrer = _Ausfuehrer({"text": "ok"})
+    client, state = _client(monkeypatch, SCHWACH, ausfuehrer=ausfuehrer, muster=echter_muster_router)
+    client.post("/api/multihop/execute", json={"intent": satz, "context": {"space": "desktop"}})
+    assert [h.capability for p in ausfuehrer.plaene for h in p.hops] == [faehigkeit]
+    assert state.multihop_planner.aufrufe == 0
