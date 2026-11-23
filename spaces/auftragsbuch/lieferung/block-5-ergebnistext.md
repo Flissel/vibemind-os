@@ -26,7 +26,7 @@ Ordner `spaces/auftragsbuch/lieferung/ergebnistext/`, nur Standardbibliothek:
   - `fuers_protokoll(ziel, ergebnis) -> object`: für dieselben Ziele ein kleines Wörterbuch
     (`auftrag_id`, `an`, `art`, `stand`, `grund` bei `fehler`, `listen` mit Anzahlen, `zahlen`, `beleg`), ohne jeden Inhalt; nicht lesbar:
     `{"stand": "unlesbar"}`. **Bei jedem anderen Ziel kommt die Eingabe unverändert zurück.**
-- `test_ergebnis_text.py` (88 Tests, darunter die Fälle zu Fehlergrund und Zahlenfeldern). Aufruf von der Repo-Wurzel:
+- `test_ergebnis_text.py` (93 Tests, darunter die Fälle zu Fehlergrund und Zahlenfeldern). Aufruf von der Repo-Wurzel:
   `python -m pytest spaces/auftragsbuch/lieferung/ergebnistext/test_ergebnis_text.py -q -p no:cacheprovider`.
 
 Beide Funktionen werfen nie. Werte aus der Antwort werden nur übernommen, wenn sie einem engen Muster
@@ -59,7 +59,8 @@ Hat ein fertiges Ergebnis die falsche Form, antwortet `auftrag_lesen` mit `stand
 `auftrag_lesen` liefert `fehler` als Feld eines erfolgreichen Aufrufs. Ist der Stand `fehler`, prüft der Ergebnistext
 den Text gegen eine feste Positivliste (`GRUENDE` in `ergebnis_text.py`, mit Quellen kommentiert): Rowboat-Abholer
 (`rowboat/abholer.py`, `rowboat/rpc.py`), Migration 101 (`Bearbeitung bei Sales/Rowboat abgebrochen`,
-`Fehler ohne Angabe`), die sieben `GRUND_*` aus `sales-mcp/auftrag_abholer.py` (Sales, Commit 5223472) und
+`Fehler ohne Angabe`), `Zwei Versuche ohne Ergebnis` (fester Text der Datenbank bei zwei erfolglosen Versuchen:
+`096_auftragsbuch.sql:120`, `098_auftragsbuch_video.sql:97`, `101_auftragsbuch_empfang.sql:194` und `197`), die sieben `GRUND_*` aus `sales-mcp/auftrag_abholer.py` (Sales, Commit 5223472) und
 `Ergebnis in falscher Form` aus `werkzeuge.py`. Verglichen wird ohne Rücksicht auf Groß-/Kleinschreibung: Zuerst muss der
 ganze getrimmte Text (oder der Text vor einem Zusatz, der mit `:` beginnt) auf der Liste stehen; so bleiben Sätze mit
 eigenem `:` (`Abholer: interner Fehler`, `Rowboat: Schlüssel abgelehnt`) heil. Gezeigt wird immer die Schreibweise der
@@ -71,10 +72,10 @@ Grund sichtbar sein soll.
 
 ### Zahlenfelder (Abgleich mit Sales)
 
-Ganze Zahlen ab 0 auf oberster Ebene von `ergebnis` kommen als `zahlen` ins Protokoll und als `name: n` in die Zeile,
+Ganze Zahlen von 0 bis 10^9 auf oberster Ebene von `ergebnis` kommen als `zahlen` ins Protokoll und als `name: n` in die Zeile,
 etwa `Auftrag 4aef2c02 · sales/termine_heute · fertig · anzahl: 3 · anzahl_kunden: 1 · quellen_stumm: 0`. Es gilt dasselbe
 Namensmuster wie bei Listen (klein, höchstens 24 Zeichen, Ziffern und `_`); `bool`, Gleitkommazahlen, negative und
-verschachtelte Zahlen fehlen. Das Format folgt dem der Listen (`name: n`) und ist das Einfachste, aus dem Sales die
+verschachtelte Zahlen fehlen, ebenso Zahlen über 10^9 (so rutscht keine Telefonnummer oder PLZ durch). Das Format folgt dem der Listen (`name: n`) und ist das Einfachste, aus dem Sales die
 Sätze der `ANTWORTSAETZE.md` (Zweig `cc/space-sales`) bauen kann. Die Sätze selbst gehören nicht zu diesem Block; sie
 brauchen die Zahlen je Feldname, und die stehen jetzt in `zahlen`.
 

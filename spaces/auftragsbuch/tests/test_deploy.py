@@ -686,9 +686,14 @@ def test_runbook_stufe_4_freischaltung_erst_nach_der_schwelle() -> None:
 def test_runbook_stufe_4_laden_vergleich_liest_nur_und_gibt_keine_werte_aus() -> None:
     punkte = _stufe_4()
     vergleich = _einer(punkte, "verschieden")
-    assert _LESEND in vergleich and "gleich" in vergleich
+    assert _LESEND in vergleich and "`gleich`" in vergleich and "`verschieden`" in vergleich
+    # Nichts, was Werte zeigen koennte: kein echo, cat, printenv, diff, grep, kein set -x.
+    verboten = re.compile(r"\b(?:echo|cat|printenv|diff|grep)\b|set -x")
+    assert not verboten.search(vergleich)
+    # Folge: Der Rowboat-Abholer startet bei Abweichung nicht (Schritt 17 faengt das ab); Schritt 19 bestaetigt nur frueh.
+    assert "startet" in vergleich and "Schritt 17" in vergleich and "frühe Bestätigung" in vergleich
+    assert "LADEN_PRAEFIX" in vergleich and "Sales" in vergleich   # Sales hat diesen Schutz nicht
     assert "AUFTRAGSBUCH_LADEN" in vergleich and "ABHOLER_LADEN" in vergleich
-    assert "still" in vergleich            # Folge bei Abweichung: Auftraege laufen still ab
     assert _ausnahmen(vergleich) == [_LESEND] and not _BEFEHL.search("\n".join(_befehle(vergleich)))
     # Vor der Freischaltung (INSERT) und nach der Rauchprobe des Abholers.
     stellen = [next(i for i, p in enumerate(punkte) if s in p) for s in ("abholer=start", "verschieden",
@@ -700,7 +705,9 @@ def test_runbook_post_pruefen_bleibt_gesperrt_bis_die_herkunft_im_auftrag_steht(
     text = _flach(RUNBOOK.read_text(encoding="utf-8"))
     regel = "**post_pruefen bleibt gesperrt (keine Zeile in brain_arten), bis die Herkunft im Auftrag steht.**"
     assert text.count(regel) == 1
-    assert "100_auftragsbuch_brain.sql" in text and "von='brain'" in text
+    assert "100_auftragsbuch_brain.sql" in text and "von='brain'" in text and "51 bis 53" in text
+    freischalten = next(p for p in _stufe_4() if "INSERT INTO auftrag.brain_arten" in p)
+    assert "post_pruefen" in freischalten and "gesperrt" in freischalten
     zeilen = _zeilen(RUNBOOK)
     stelle = next(i for i, z in enumerate(zeilen) if regel in z)
     assert zeilen.index(_STUFE_4) < stelle < zeilen.index("## Offene Punkte für Stufe 2")

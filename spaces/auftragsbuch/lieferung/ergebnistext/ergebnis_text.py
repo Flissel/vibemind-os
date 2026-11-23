@@ -46,7 +46,11 @@ GRUENDE = frozenset({
     "Ausfuehrung bei Sales gescheitert",
     # auftrag_lesen selbst: spaces/auftragsbuch/werkzeuge.py (einziger feste fehler)
     "Ergebnis in falscher Form",
+    # Datenbank: spaces/marketing/db/096_auftragsbuch.sql:120, 098_auftragsbuch_video.sql:97,
+    # 101_auftragsbuch_empfang.sql:194 und 197 (Auftrag nach zwei Versuchen ohne Ergebnis; haeufiger echter Zustand)
+    "Zwei Versuche ohne Ergebnis",
 })
+_MAX_ZAHL = 10**9  # groesser: faellt weg (so rutscht keine Telefonnummer oder PLZ als Zahl durch)
 _GRUENDE_FOLD = sorted(((g.casefold(), g) for g in GRUENDE), key=lambda p: -len(p[0]))
 
 
@@ -128,7 +132,7 @@ def _lesen(wert: object) -> dict | None:
                     continue
                 if isinstance(inhalt, list):
                     aus["listen"][name] = len(inhalt)
-                elif isinstance(inhalt, int) and not isinstance(inhalt, bool) and inhalt >= 0:
+                elif isinstance(inhalt, int) and not isinstance(inhalt, bool) and 0 <= inhalt <= _MAX_ZAHL:
                     aus["zahlen"][name] = inhalt
         aus["beleg"] = _beleg(antwort.get("beleg"), ergebnis)
         return aus

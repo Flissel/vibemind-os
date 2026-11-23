@@ -138,7 +138,8 @@ def test_gruende_enthalten_alle_quellen():
                  "Auftragsart ist bei Sales noch nicht ausfuehrbar",
                  "Eingabe passt nicht zur Form der Auftragsart",
                  "Ergebnis passt nicht zur Form der Auftragsart",
-                 "Ausfuehrung bei Sales gescheitert", "Ergebnis in falscher Form"):
+                 "Ausfuehrung bei Sales gescheitert", "Ergebnis in falscher Form",
+                 "Zwei Versuche ohne Ergebnis"):
         assert text in GRUENDE, text
 
 
@@ -214,7 +215,26 @@ def test_zahlenname_folgt_der_regel_der_listennamen():
     erg = {"Anna Beispiel": 5, "A": 1, "x" * 30: 2, "mit-strich": 3, "gut_1": 4}
     a = dict(ANTWORT, ergebnis=erg)
     text = vorschau(ZIEL, a)
-    assert text.endswith("gut_1: 4") or "gut_1: 4" in text
+    assert text == "Auftrag 4aef2c02 · rowboat/vorschlaege_anlegen · fertig · gut_1: 4"
     for nicht in ("Anna", "A:", "xxx", "mit-strich"):
         assert nicht not in text
     assert fuers_protokoll(ZIEL, a)["zahlen"] == {"gut_1": 4}
+
+
+def test_zahlen_haben_eine_obergrenze():
+    erg = {"genau": 10**9, "darueber": 10**9 + 1, "plz_nummer": 491701234567, "klein": 7}
+    a = dict(ANTWORT, ergebnis=erg)
+    text = vorschau(ZIEL, a)
+    assert "genau: 1000000000" in text and "klein: 7" in text
+    assert "darueber" not in text and "plz_nummer" not in text and "491701234567" not in text
+    assert fuers_protokoll(ZIEL, a)["zahlen"] == {"genau": 10**9, "klein": 7}
+
+
+def test_riesige_zahl_wirft_nicht():
+    riesig = 10**5000
+    a = dict(ANTWORT, ergebnis={"riesig": riesig, "klein": 1})
+    assert "riesig" not in vorschau(ZIEL, a)
+    assert fuers_protokoll(ZIEL, a)["zahlen"] == {"klein": 1}
+    text = '{"stand": "fertig", "ergebnis": {"riesig": ' + "9" * 5000 + "}}"  # json.loads scheitert hier (4300 Stellen)
+    assert vorschau(ZIEL, text) is not None
+    assert fuers_protokoll(ZIEL, text) is not None
