@@ -179,7 +179,7 @@ def test_ohne_agent_wird_nur_angelegt_und_nichts_ausgefuehrt(monkeypatch: pytest
     assert sicht["zustand"] == pipeline.WARTET and sicht["art"] == "engine" and sicht["herkunft"] == "getippt"
     assert sicht["stufe"] == "bau" and sicht["angestossen"] is False
     assert [s["zustand"] for s in sicht["stufen"]] == [pipeline.FERTIG] * 2 + [pipeline.WARTET] * 3
-    assert [p["paket"] for p in sicht["pakete"]] == ["AP-01"] and sicht["modellaufrufe_erwartet"] == 2
+    assert [p["paket"] for p in sicht["pakete"]] == ["AP-01", "APP"] and sicht["modellaufrufe_erwartet"] == 4
     entwurf = pipeline._laden(sicht["auftrag"])["entwurf"]
     assert entwurf["format"] == "vibemind.entwurf/1" and entwurf["aufgabe"] == "Schreib hallo.py"
     assert entwurf["run_id"] == f"satz-{sicht['auftrag']}"

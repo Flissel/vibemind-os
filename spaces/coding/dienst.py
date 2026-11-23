@@ -78,6 +78,9 @@ def saubere_umgebung(auftrag: Dict[str, Any]) -> Dict[str, str]:
         "VIBEMIND_CODING_AGENT": os.environ.get("VIBEMIND_CODING_AGENT", "brain-coder"),
         "ENGINE_AUDIT_LOG": str(Path(auftrag["projektordner"]) / "pruefspur.log"),
         "PYTHONIOENCODING": "utf-8",
+        # npm install nur fuer Auftraege mit Paketen, und nur mit genug freiem Speicher.
+        "ENGINE_NPM_INSTALL": "0" if auftrag.get("ohne_npm", True) else "1",
+        "ENGINE_MIN_FREE_COMMIT_GB": str(_zahl("CODING_DIENST_MIN_FREI_GB", 8)),
     })
     return umgebung
 

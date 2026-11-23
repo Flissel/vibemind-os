@@ -48,9 +48,12 @@ def auftrag_anlegen(
             raise PipelineFehler(f"Arbeitspaket {arbeitspaket} ist unbekannt; vorhanden: {vorhanden}")
         entwurf["arbeitspakete"] = pakete
 
-    dateien = engine_aufgaben.aufgabendateien(entwurf, ohne_npm=ohne_npm)
+    # Ein ganzer Entwurf endet in einer App, die mit einem Befehl startet; ein einzelnes Paket nicht.
+    mit_app = arbeitspaket is None
+    dateien = engine_aufgaben.aufgabendateien(entwurf, ohne_npm=ohne_npm, mit_app=mit_app)
     projekt = Path(projektordner) if projektordner else arbeitswurzel() / auftrag_id
-    engine_aufgaben.schreiben(entwurf, str(projekt), ohne_npm=ohne_npm)  # prueft die Arbeitswurzel selbst
+    # prueft die Arbeitswurzel selbst und legt package.json im Zielordner an
+    engine_aufgaben.schreiben(entwurf, str(projekt), ohne_npm=ohne_npm, mit_app=mit_app)
 
     pruefung = entwurf.get("pruefung") if isinstance(entwurf.get("pruefung"), dict) else {}
     offen = pruefung.get("offene_fragen")
@@ -76,6 +79,8 @@ def auftrag_anlegen(
             for inhalt in dateien.values()
         ],
         "modellaufrufe_erwartet": engine_aufgaben.modellaufrufe_mindestens(dateien),
+        "modellaufrufe_hoechstens": engine_aufgaben.modellaufrufe_hoechstens(dateien),
+        "startbefehl": engine_aufgaben.START_BEFEHL if mit_app else None,
         "hinweise": [f"Der Entwurf hat {offen} offene Frage(n)"] if isinstance(offen, int) and offen > 0 else [],
         "angestossen": False,
         "stufe": "plan",
@@ -224,6 +229,8 @@ def sicht(auftrag: Dict[str, Any]) -> Dict[str, Any]:
         },
         "angestossen": bool(auftrag.get("angestossen")),
         "modellaufrufe_erwartet": auftrag.get("modellaufrufe_erwartet"),
+        "modellaufrufe_hoechstens": auftrag.get("modellaufrufe_hoechstens"),
+        "startbefehl": auftrag.get("startbefehl"),
         "stufen": [
             {"stufe": name, "zustand": auftrag["_stufen"][name], "dauer_s": None, "fehler": None} for name in STUFEN
         ],
@@ -254,6 +261,8 @@ def ergebnis(auftrag: Dict[str, Any]) -> Dict[str, Any]:
             "bestanden": bool(pruefungen) and all(x["bestanden"] for x in pruefungen),
             "befehl": pruefungen[-1]["befehl"] if pruefungen else "",
         },
+        # Mit diesem Befehl startet die App im Zielordner (None: kein ganzer Entwurf, keine App).
+        "start": auftrag.get("startbefehl"),
         "pakete": [{k: p[k] for k in ("paket", "titel", "zustand", "dateien", "pruefungen")} for p in pakete],
         "dauer_s": schluss.get("elapsed_seconds"),
         "bericht": f"{len(pakete)} Arbeitspaket(e), {len(dateien)} Datei(en) geschrieben.",

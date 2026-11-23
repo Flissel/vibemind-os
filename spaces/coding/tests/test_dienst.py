@@ -122,7 +122,9 @@ def test_abbrechen_in_der_reihe_startet_den_auftrag_nie() -> None:
     aufsicht.abbrechen(erster["auftrag"])
 
     assert aufsicht.lage() == {"laeuft": None, "reihe": []}
-    assert not Path(pipeline._laden(zweiter["auftrag"])["zielordner"]).exists()
+    # Angelegt ist nur das package.json des Auftrags; der Erzeuger hat dort nie etwas geschrieben.
+    ziel = Path(pipeline._laden(zweiter["auftrag"])["zielordner"])
+    assert [d.name for d in ziel.iterdir()] == ["package.json"]
 
 
 def test_zeitgrenze_haelt_den_erzeuger_an() -> None:
@@ -154,8 +156,18 @@ def test_umgebung_des_erzeugers_kennt_nur_system_und_openfang(tmp_path: Path, mo
     assert umgebung["VIBEMIND_CODING_AGENT"] == "brain-coder" and umgebung["OPENFANG_API_KEY"] == "platzhalter"
     assert umgebung["ENGINE_AUDIT_LOG"] == str(Path(auftrag["projektordner"]) / "pruefspur.log")
     erlaubt = dienst.SYSTEM | {"openfang_url", "openfang_api_key", "llm_backend", "openfang_max_calls",
-                               "vibemind_coding_agent", "engine_audit_log", "pythonioencoding"}
+                               "vibemind_coding_agent", "engine_audit_log", "pythonioencoding",
+                               "engine_npm_install", "engine_min_free_commit_gb"}
     assert {name.lower() for name in umgebung} <= erlaubt
+    # Ein getippter Satz laeuft ohne Pakete: npm install bleibt aus.
+    assert umgebung["ENGINE_NPM_INSTALL"] == "0" and umgebung["ENGINE_MIN_FREE_COMMIT_GB"] == "8"
+
+
+def test_npm_install_nur_fuer_auftraege_mit_paketen() -> None:
+    basis = {"projektordner": "P"}
+    assert dienst.saubere_umgebung({**basis, "ohne_npm": True})["ENGINE_NPM_INSTALL"] == "0"
+    assert dienst.saubere_umgebung({**basis, "ohne_npm": False})["ENGINE_NPM_INSTALL"] == "1"
+    assert dienst.saubere_umgebung(basis)["ENGINE_NPM_INSTALL"] == "0"
 
 
 def test_erzeuger_befehl_ist_der_des_gemessenen_laufs() -> None:
@@ -167,7 +179,7 @@ def test_erzeuger_befehl_ist_der_des_gemessenen_laufs() -> None:
 def test_beim_start_werden_verwaiste_laufende_auftraege_unterbrochen(tmp_path: Path) -> None:
     sicht = pipeline.auftrag_starten(aufgabe="x")
     ziel = Path(pipeline._laden(sicht["auftrag"])["zielordner"])
-    ziel.mkdir(parents=True)
+    ziel.mkdir(parents=True, exist_ok=True)
     (ziel / ".generation_running").write_text("x", encoding="utf-8")
     wartend = pipeline.auftrag_starten(aufgabe="y")
     assert pipeline.stand(sicht["auftrag"])["zustand"] == pipeline.LAEUFT
@@ -254,7 +266,7 @@ def test_lesen_liste_stand_ergebnis(laufend: Tuple[str, dienst.Aufsicht]) -> Non
     status, _, koerper = _frage(url + "/api/liste")
     assert status == 200 and json.loads(koerper)["anzahl"] == 1
     stand = json.loads(_frage(url + f"/api/stand?auftrag={sicht['auftrag']}")[2])
-    assert stand["kurz"] == {"stufe": "bau", "zustand": "wartet", "paket_nr": 1, "pakete_gesamt": 3}
+    assert stand["kurz"] == {"stufe": "bau", "zustand": "wartet", "paket_nr": 1, "pakete_gesamt": 4}
     status, _, koerper = _frage(url + "/api/ergebnis")
     assert status == 404 and "keinen passenden" in json.loads(koerper)["error"]
     assert _frage(url + "/api/stand?auftrag=../x")[0] == 400

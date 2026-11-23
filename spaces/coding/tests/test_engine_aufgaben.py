@@ -49,10 +49,10 @@ def _entwurf() -> Dict[str, Any]:
     }
 
 
-def test_je_arbeitspaket_eine_datei_die_der_erzeuger_findet() -> None:
+def test_je_arbeitspaket_eine_datei_die_der_erzeuger_findet_und_zuletzt_die_app() -> None:
     dateien = engine_aufgaben.aufgabendateien(_entwurf())
 
-    assert list(dateien) == ["epic-001-tasks.json", "epic-002-tasks.json"]
+    assert list(dateien) == ["epic-001-tasks.json", "epic-002-tasks.json", "epic-003-tasks.json"]
     for name, inhalt in dateien.items():
         # run_generation.py sucht mit tasks_dir.glob("epic-*-tasks.json")
         assert fnmatch.fnmatch(name, "epic-*-tasks.json")
@@ -61,52 +61,100 @@ def test_je_arbeitspaket_eine_datei_die_der_erzeuger_findet() -> None:
         assert inhalt["total_tasks"] == len(inhalt["tasks"])
         json.dumps(inhalt)
     assert dateien["epic-001-tasks.json"]["epic_name"] == "AP-01 Speicher"
+    assert dateien["epic-003-tasks.json"]["epic_name"] == engine_aufgaben.APP_EPIC_NAME
+    # Ein einzelnes Paket endet ohne App.
+    assert list(engine_aufgaben.aufgabendateien(_entwurf(), mit_app=False)) == [
+        "epic-001-tasks.json", "epic-002-tasks.json"]
 
 
 def test_aufgaben_haben_nur_felder_und_arten_der_engine() -> None:
-    bekannt = engine_aufgaben.ARTEN_MIT_MODELL | engine_aufgaben.ARTEN_OHNE_MODELL
-    for inhalt in engine_aufgaben.aufgabendateien(_entwurf()).values():
-        kennungen = [a["id"] for a in inhalt["tasks"]]
-        assert len(kennungen) == len(set(kennungen))
-        for stelle, aufgabe in enumerate(inhalt["tasks"]):
-            assert set(aufgabe) <= engine_aufgaben.AUFGABEN_FELDER
-            assert aufgabe["type"] in bekannt
-            assert aufgabe["status"] == "pending"
-            assert aufgabe["epic_id"] == inhalt["epic_id"]
-            # Abhaengigkeiten zeigen nur auf fruehere Aufgaben desselben Epics.
-            assert set(aufgabe["dependencies"]) <= set(kennungen[:stelle])
+    bekannt = engine_aufgaben.ARTEN_MIT_MODELL | set(engine_aufgaben.ARTEN_OHNE_MODELL)
+    for ohne_npm in (True, False):
+        for inhalt in engine_aufgaben.aufgabendateien(_entwurf(), ohne_npm=ohne_npm).values():
+            kennungen = [a["id"] for a in inhalt["tasks"]]
+            assert len(kennungen) == len(set(kennungen))
+            for stelle, aufgabe in enumerate(inhalt["tasks"]):
+                assert set(aufgabe) <= engine_aufgaben.AUFGABEN_FELDER
+                assert aufgabe["type"] in bekannt
+                assert aufgabe["status"] == "pending"
+                assert aufgabe["epic_id"] == inhalt["epic_id"]
+                # Abhaengigkeiten zeigen nur auf fruehere Aufgaben desselben Epics.
+                assert set(aufgabe["dependencies"]) <= set(kennungen[:stelle])
 
 
-def test_reihenfolge_und_inhalt_der_aufgaben() -> None:
+def test_reihenfolge_und_inhalt_der_aufgaben_mit_paketen() -> None:
     dateien = engine_aufgaben.aufgabendateien(_entwurf())
-    erste = [a["type"] for a in dateien["epic-001-tasks.json"]["tasks"]]
-    zweite = [a["type"] for a in dateien["epic-002-tasks.json"]["tasks"]]
+    arten = [[a["type"] for a in d["tasks"]] for d in dateien.values()]
 
-    assert erste == ["setup_project", "setup_deps", "api_service", "test_unit", "verify_build", "verify_unit"]
-    assert zweite == ["api_service", "test_unit", "verify_build", "verify_unit"]
-    code = dateien["epic-001-tasks.json"]["tasks"][2]
+    assert arten[0] == arten[1] == ["api_service", "test_unit", "install_deps", "verify_unit"]
+    assert arten[2] == ["api_service", "test_unit", "install_deps", "verify_unit", "verify_run"]
+    code = dateien["epic-001-tasks.json"]["tasks"][0]
     assert code["related_requirements"] == ["REQ-001"]
     assert code["success_criteria"] == "Anlegen ist getestet."
     for erwartet in ("Baue den Speicher.", "REQ-001: Aufgabe anlegen. Titel und Text.", "Speicher: haelt Aufgaben",
-                     "Sprache: TypeScript", "- Anlegen ist getestet."):
+                     "Sprache: TypeScript", "- Anlegen ist getestet.", "fester Version"):
         assert erwartet in code["description"]
+    # Kein TypeScript-Bau, kein Download ausser dem bewachten install_deps.
+    text = json.dumps(dateien)
+    assert "npx" not in text and "verify_build" not in text and "tsconfig" not in text
 
 
-def test_untergrenze_der_modellaufrufe() -> None:
-    dateien = engine_aufgaben.aufgabendateien(_entwurf())
-    # Epic 1: Projekt, Code, Tests. Epic 2: Code, Tests.
-    assert engine_aufgaben.modellaufrufe_mindestens(dateien) == 5
+def test_die_app_startet_mit_einem_befehl_und_wird_aufgerufen() -> None:
+    app = list(engine_aufgaben.aufgabendateien(_entwurf(), ohne_npm=True).values())[-1]["tasks"]
+    server, test, alle_tests, lauf = app
+
+    assert server["output_files"] == ["src/server.js"]
+    for pflicht in ("GET /health", "process.env.PORT", "createServer()", "require.main === module", "npm start",
+                    "REQ-001: Aufgabe anlegen", "REQ-002: Aufgabe loeschen"):
+        assert pflicht in server["description"], pflicht
+    assert test["output_files"] == ["test/app.test.js"] and "Port 0" in test["description"]
+    assert alle_tests["command"] == "npm test"
+    assert lauf["type"] == "verify_run" and lauf["command"] == "npm start"
+    assert "GET /health -> 200" in lauf["success_criteria"]
+    # Pruefungen gehen bis zu zweimal zur Reparatur zurueck, Modellaufgaben werden einmal wiederholt.
+    assert lauf["max_retries"] == alle_tests["max_retries"] == engine_aufgaben.REPARATUREN
+    assert server["max_retries"] == 1
+    # Die Pruefung traegt die Kriterien, damit eine Reparatur weiss, wofuer sie steht.
+    assert "REQ-002" in lauf["description"]
+
+
+def test_package_json_startet_und_prueft_alles() -> None:
+    inhalt = engine_aufgaben.paket_json(_entwurf())
+    assert inhalt["scripts"] == {
+        "start": "node src/server.js",
+        "test": "node --test test/ap-01.test.js test/ap-02.test.js test/app.test.js",
+    }
+    assert inhalt["name"] == "lauf-42" and "dependencies" not in inhalt
+    ohne_app = engine_aufgaben.paket_json(_entwurf(), mit_app=False)
+    assert "start" not in ohne_app["scripts"] and "app.test.js" not in ohne_app["scripts"]["test"]
+
+
+def test_untergrenze_und_obergrenze_der_modellaufrufe() -> None:
+    dateien = engine_aufgaben.aufgabendateien(_entwurf(), ohne_npm=True)
+    # Je Paket Code und Test, dazu Server und App-Test.
+    assert engine_aufgaben.modellaufrufe_mindestens(dateien) == 6
+    # 6 Modellaufgaben mit je einer Wiederholung; 4 Pruefungen (2 Pakete, alle Tests, Start) mit je zwei Reparaturen.
+    assert engine_aufgaben.modellaufrufe_hoechstens(dateien) == 6 * 2 + 4 * 2
 
 
 def test_schreiben_nur_unter_der_arbeitswurzel(tmp_path: Path) -> None:
     geschrieben = engine_aufgaben.schreiben(_entwurf(), "entwurf-lauf-42")
 
-    assert [Path(p).name for p in geschrieben] == ["epic-001-tasks.json", "epic-002-tasks.json", "user_stories.md"]
+    assert [Path(p).name for p in geschrieben] == [
+        "epic-001-tasks.json", "epic-002-tasks.json", "epic-003-tasks.json", "user_stories.md", "package.json"]
     # Ohne diese Datei startet die Engine nicht; ihr Parser sucht "# EPIC-001: Name".
     stories = (tmp_path / "entwurf-lauf-42" / "user_stories" / "user_stories.md").read_text(encoding="utf-8")
     assert "# EPIC-001: AP-01 Speicher" in stories and "# EPIC-002: AP-02 Loeschen" in stories
+    assert f"# EPIC-003: {engine_aufgaben.APP_EPIC_NAME}" in stories
     assert Path(geschrieben[0]).parent == (tmp_path / "entwurf-lauf-42" / "tasks").resolve()
     assert json.loads(Path(geschrieben[0]).read_text(encoding="utf-8"))["epic_id"] == "EPIC-001"
+    paket = tmp_path / "entwurf-lauf-42" / "out" / "package.json"
+    assert json.loads(paket.read_text(encoding="utf-8"))["scripts"]["start"] == "node src/server.js"
+    assert b"\r\n" not in paket.read_bytes()
+    # Ein vorhandenes package.json bleibt, wie es ist.
+    paket.write_text('{"name": "eigen"}', encoding="utf-8")
+    engine_aufgaben.schreiben(_entwurf(), "entwurf-lauf-42")
+    assert json.loads(paket.read_text(encoding="utf-8")) == {"name": "eigen"}
     with pytest.raises(pipeline.PipelineFehler, match="Arbeitswurzel"):
         engine_aufgaben.schreiben(_entwurf(), "../draussen")
     assert not (tmp_path.parent / "draussen").exists()
@@ -161,38 +209,46 @@ def test_weg_ohne_npm_hat_keinen_download_und_nennt_testdateien_einzeln() -> Non
     entwurf = json.loads(BEISPIEL.read_text(encoding="utf-8"))
     dateien = engine_aufgaben.aufgabendateien(entwurf, ohne_npm=True)
 
-    assert list(dateien) == ["epic-001-tasks.json", "epic-002-tasks.json", "epic-003-tasks.json"]
+    assert list(dateien) == ["epic-001-tasks.json", "epic-002-tasks.json", "epic-003-tasks.json",
+                             "epic-004-tasks.json"]
     befehle = []
-    for inhalt in dateien.values():
+    for inhalt in list(dateien.values())[:3]:
         assert [a["type"] for a in inhalt["tasks"]] == ["api_service", "test_unit", "verify_unit"]
         code, test, pruefung = inhalt["tasks"]
         assert set(code) | set(test) | set(pruefung) <= engine_aufgaben.AUFGABEN_FELDER
-        assert "Kein package.json" in code["description"] and "Kein package.json" in test["description"]
+        assert "keine dependencies" in code["description"] and "keine dependencies" in test["description"]
         assert test["output_files"][0] in test["description"]
         assert test["dependencies"] == [code["id"]] and pruefung["dependencies"] == [test["id"]]
         befehle.append(pruefung["command"])
-        assert "npm" not in json.dumps(inhalt) and "npx" not in json.dumps(inhalt)
     assert befehle == [
         "node --test test/ap-01.test.js",
         "node --test test/ap-01.test.js test/ap-02.test.js",
         "node --test test/ap-01.test.js test/ap-02.test.js test/ap-03.test.js",
     ]
+    app = [a["type"] for a in dateien["epic-004-tasks.json"]["tasks"]]
+    assert app == ["api_service", "test_unit", "verify_unit", "verify_run"]
+    # Ohne npm heisst: nichts wird installiert, kein npx; npm startet nur Skripte aus package.json.
+    text = json.dumps(dateien)
+    assert "install_deps" not in text and "npx" not in text and "npm install" not in text
     # Das Mass der Pruefung sind die Annahmekriterien des Pakets.
     for paket, inhalt in zip(entwurf["arbeitspakete"], dateien.values()):
         for kriterium in paket["annahmekriterien"]:
             assert kriterium in inhalt["tasks"][1]["description"]
-    assert engine_aufgaben.modellaufrufe_mindestens(dateien) == 6
+            assert kriterium in inhalt["tasks"][2]["description"]
+    assert engine_aufgaben.modellaufrufe_mindestens(dateien) == 8
 
 
 def test_schreiben_ohne_npm(tmp_path: Path) -> None:
     entwurf = json.loads(BEISPIEL.read_text(encoding="utf-8"))
     geschrieben = engine_aufgaben.schreiben(entwurf, "probe", ohne_npm=True)
 
-    assert len(geschrieben) == 4
+    assert len(geschrieben) == 6  # vier Epics, user_stories.md, package.json
     erste = json.loads(Path(geschrieben[0]).read_text(encoding="utf-8"))
     assert erste["tasks"][2]["command"] == "node --test test/ap-01.test.js"
     stories = (tmp_path / "probe" / "user_stories" / "user_stories.md").read_text(encoding="utf-8")
     assert "# EPIC-003: AP-03 Aufgaben erledigen" in stories
+    paket = json.loads((tmp_path / "probe" / "out" / "package.json").read_text(encoding="utf-8"))
+    assert paket["scripts"]["test"].endswith("test/ap-03.test.js test/app.test.js")
 
 
 # ── Abgleich mit dem Quelltext der Engine (nur lesend) ─────────────────────
@@ -230,7 +286,7 @@ def test_arten_stehen_in_der_zuordnung_der_engine() -> None:
                         and isinstance(wert.elts[0], ast.Constant) and isinstance(wert.elts[0].value, str)):
                     zuordnung[schluessel.value] = wert.elts[0].value
 
-    for art in engine_aufgaben.ARTEN_OHNE_MODELL:
-        assert zuordnung[art] == "BashExecutor"
+    for art, ausfuehrer in engine_aufgaben.ARTEN_OHNE_MODELL.items():
+        assert zuordnung[art] == ausfuehrer
     for art in engine_aufgaben.ARTEN_MIT_MODELL:
-        assert art in zuordnung and zuordnung[art] != "BashExecutor"
+        assert art in zuordnung and zuordnung[art] not in set(engine_aufgaben.ARTEN_OHNE_MODELL.values())

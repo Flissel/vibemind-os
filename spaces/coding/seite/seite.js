@@ -98,6 +98,7 @@ function zeigeErgebnis(ergebnis) {
   if (!ergebnis) return;
   const zeilen = [
     ["Zielordner", ergebnis.zielordner, true],
+    ["Start", ergebnis.start, true],
     ["Dateien", (ergebnis.dateien || []).join(", "), true],
     ["Prüfung", ergebnis.pruefung && ergebnis.pruefung.bestanden ? "bestanden" : "nicht bestanden", false],
     ["Befehl", ergebnis.pruefung ? ergebnis.pruefung.befehl : "", true],

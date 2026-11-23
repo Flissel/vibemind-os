@@ -43,8 +43,10 @@ def _engine(projekt: Path, epic: int, stand: Dict[str, str], fehler: Optional[st
         aufgabe["status"] = stand.get(name, aufgabe["status"])
         if aufgabe["status"] == "failed":
             aufgabe["error_message"] = fehler
-        if aufgabe["status"] == "completed" and name in ("CODE", "TEST"):
-            pfad = "src/aufgabenliste.js" if name == "CODE" else f"test/ap-{epic:02d}.test.js"
+        if aufgabe["status"] == "completed" and name in ("CODE", "SERVER", "TEST"):
+            # Epic 4 ist die App: Startpunkt und ihr Test.
+            pfad = {"CODE": "src/aufgabenliste.js", "SERVER": "src/server.js"}.get(
+                name, "test/app.test.js" if epic == 4 else f"test/ap-{epic:02d}.test.js")
             aufgabe["output_files"] = [pfad]
             if schreibe:
                 ziel = projekt / "out" / pfad
@@ -59,7 +61,7 @@ def _abschluss(projekt: Path, status: str) -> None:
         json.dumps({"status": status, "elapsed_seconds": 81.6}), encoding="utf-8")
 
 
-ALLES = {"CODE": "completed", "TEST": "completed", "VERIFY-unit": "completed"}
+ALLES = {name: "completed" for name in ("CODE", "SERVER", "TEST", "VERIFY-unit", "VERIFY-run")}
 
 
 def test_entwurf_wird_ein_auftrag_der_engine_und_startet_nichts(tmp_path: Path) -> None:
@@ -68,15 +70,17 @@ def test_entwurf_wird_ein_auftrag_der_engine_und_startet_nichts(tmp_path: Path) 
     assert sicht["art"] == "engine" and sicht["herkunft"] == "entwurf"
     assert sicht["titel"] == "Aufgabenliste im Speicher" and sicht["run_id"] == "beispiel-aufgabenliste"
     assert sicht["zustand"] == pipeline.WARTET and sicht["stufe"] == "bau"
-    assert sicht["angestossen"] is False and sicht["modellaufrufe_erwartet"] == 6
+    assert sicht["angestossen"] is False and sicht["modellaufrufe_erwartet"] == 8
+    assert sicht["startbefehl"] == "npm start" and sicht["modellaufrufe_hoechstens"] == 26
     assert [(p["paket"], p["zustand"]) for p in sicht["pakete"]] == [
-        ("AP-01", "wartet"), ("AP-02", "wartet"), ("AP-03", "wartet")]
+        ("AP-01", "wartet"), ("AP-02", "wartet"), ("AP-03", "wartet"), ("APP", "wartet")]
     assert [s["zustand"] for s in sicht["stufen"]] == ["fertig", "fertig", "wartet", "wartet", "wartet"]
     projekt = _projekt(tmp_path, sicht)
     assert sorted(p.name for p in (projekt / "tasks").iterdir()) == [
-        "epic-001-tasks.json", "epic-002-tasks.json", "epic-003-tasks.json"]
+        "epic-001-tasks.json", "epic-002-tasks.json", "epic-003-tasks.json", "epic-004-tasks.json"]
     assert (projekt / "user_stories" / "user_stories.md").is_file()
-    assert not (projekt / "out").exists()  # nichts gestartet, nichts geschrieben
+    # Nichts gestartet; im Zielordner liegt nur das package.json mit Start- und Testbefehl.
+    assert [p.name for p in (projekt / "out").iterdir()] == ["package.json"]
     # Der ganze Entwurf steht als Kopie im Auftrag.
     assert pipeline._laden(sicht["auftrag"])["entwurf"]["arbeitspakete"][2]["id"] == "AP-03"
 
@@ -111,7 +115,7 @@ def test_stand_zeigt_stufe_paket_und_dateien_aus_den_dateien_der_engine(tmp_path
     _engine(projekt, 2, {"CODE": "completed", "TEST": "completed", "VERIFY-unit": "running"})
     weiter = pipeline.stand()
     assert weiter["aktuelles_paket"] == "AP-02" and weiter["zustand"] == pipeline.LAEUFT
-    assert [p["zustand"] for p in weiter["pakete"]] == ["fertig", "laeuft", "wartet"]
+    assert [p["zustand"] for p in weiter["pakete"]] == ["fertig", "laeuft", "wartet", "wartet"]
     assert weiter["pakete"][0]["pruefungen"] == [
         {"befehl": "node --test test/ap-01.test.js", "bestanden": True, "ausgefuehrt": True}]
     # Eine Pruefung, die noch laeuft oder wartet, ist nicht "nicht bestanden", sondern nicht ausgefuehrt.
@@ -124,7 +128,7 @@ def test_stand_zeigt_stufe_paket_und_dateien_aus_den_dateien_der_engine(tmp_path
 def test_fertig_erst_mit_abschluss_der_engine_und_ergebnis_von_der_platte(tmp_path: Path) -> None:
     sicht = pipeline.auftrag_starten(entwurf=_entwurf())
     projekt = _projekt(tmp_path, sicht)
-    for epic in (1, 2, 3):
+    for epic in (1, 2, 3, 4):
         _engine(projekt, epic, ALLES)
 
     # Alle Aufgaben erledigt, aber die Engine hat ihren Abschluss noch nicht geschrieben.
@@ -139,12 +143,13 @@ def test_fertig_erst_mit_abschluss_der_engine_und_ergebnis_von_der_platte(tmp_pa
     assert [s["zustand"] for s in fertig["stufen"]] == ["fertig"] * 5
 
     ergebnis = pipeline.ergebnis()
-    assert ergebnis["dateien"] == ["src/aufgabenliste.js", "test/ap-01.test.js", "test/ap-02.test.js",
-                                   "test/ap-03.test.js"]
-    assert ergebnis["pruefung"] == {
-        "bestanden": True, "befehl": "node --test test/ap-01.test.js test/ap-02.test.js test/ap-03.test.js"}
+    assert ergebnis["dateien"] == ["src/aufgabenliste.js", "src/server.js", "test/ap-01.test.js",
+                                   "test/ap-02.test.js", "test/ap-03.test.js", "test/app.test.js"]
+    # Die letzte Pruefung ist der Start der App.
+    assert ergebnis["pruefung"] == {"bestanden": True, "befehl": "npm start"}
+    assert ergebnis["start"] == "npm start"
     assert ergebnis["zielordner"] == str(projekt / "out") and ergebnis["dauer_s"] == 81.6
-    assert [p["paket"] for p in ergebnis["pakete"]] == ["AP-01", "AP-02", "AP-03"]
+    assert [p["paket"] for p in ergebnis["pakete"]] == ["AP-01", "AP-02", "AP-03", "APP"]
 
 
 def test_gescheiterte_aufgabe_macht_den_auftrag_gescheitert_mit_grund(tmp_path: Path) -> None:
@@ -180,6 +185,7 @@ def test_gemeldete_datei_die_auf_der_platte_fehlt_gibt_kein_ergebnis(tmp_path: P
     _engine(projekt, 1, ALLES)
     _engine(projekt, 2, ALLES)
     _engine(projekt, 3, ALLES, schreibe=False)
+    _engine(projekt, 4, ALLES)
     _abschluss(projekt, "completed")
 
     with pytest.raises(pipeline.PipelineFehler, match="fehlt auf der Platte: test/ap-03.test.js"):
@@ -189,7 +195,7 @@ def test_gemeldete_datei_die_auf_der_platte_fehlt_gibt_kein_ergebnis(tmp_path: P
 def test_gemeldeter_pfad_ausserhalb_des_zielordners_wird_nie_nachgesehen(tmp_path: Path) -> None:
     sicht = pipeline.auftrag_starten(entwurf=_entwurf())
     projekt = _projekt(tmp_path, sicht)
-    for epic in (1, 2, 3):
+    for epic in (1, 2, 3, 4):
         _engine(projekt, epic, ALLES)
     _abschluss(projekt, "completed")
     draussen = tmp_path / "geheim.txt"
@@ -209,6 +215,7 @@ def test_gemeldeter_pfad_ausserhalb_des_zielordners_wird_nie_nachgesehen(tmp_pat
 def test_einzelnes_arbeitspaket_und_unbekanntes() -> None:
     sicht = pipeline.auftrag_starten(entwurf=_entwurf(), arbeitspaket="AP-02")
     assert [p["paket"] for p in sicht["pakete"]] == ["AP-02"] and sicht["modellaufrufe_erwartet"] == 2
+    assert sicht["startbefehl"] is None  # ein einzelnes Paket ist keine App
     with pytest.raises(pipeline.PipelineFehler, match="AP-99 ist unbekannt; vorhanden: AP-01, AP-02, AP-03"):
         pipeline.auftrag_starten(entwurf=_entwurf(), arbeitspaket="AP-99")
 

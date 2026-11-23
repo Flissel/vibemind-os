@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 from spaces.coding.pipeline import ENTWURF_V1, PipelineFehler, _unter_wurzel, arbeitswurzel
 
@@ -34,9 +34,25 @@ AUFGABEN_FELDER: frozenset[str] = frozenset(
     }
 )
 
-# Arten, die diese Datei erzeugt, und ob die Engine dafuer ein Modell ruft.
-ARTEN_MIT_MODELL: frozenset[str] = frozenset({"setup_project", "api_service", "test_unit"})
-ARTEN_OHNE_MODELL: frozenset[str] = frozenset({"setup_deps", "verify_build", "verify_unit"})
+# Arten, die diese Datei erzeugt, und wer sie in der Engine ausfuehrt
+# (``TASK_SKILL_MAPPING`` in ``task_executor.py``). Nur die ersten beiden rufen ein Modell.
+ARTEN_MIT_MODELL: frozenset[str] = frozenset({"api_service", "test_unit"})
+ARTEN_OHNE_MODELL: Dict[str, str] = {
+    "verify_unit": "BashExecutor",    # Tests ausfuehren
+    "install_deps": "DepsInstaller",  # npm install, nur wenn package.json Pakete nennt
+    "verify_run": "RunCheck",         # App starten, aufrufen, anhalten
+}
+
+# Die App, die am Ende steht: ein Befehl startet sie, die Laufpruefung ruft sie auf.
+START_BEFEHL = "npm start"
+TEST_BEFEHL_APP = "npm test"
+SERVER_DATEI = "src/server.js"
+APP_TEST = "test/app.test.js"
+LAUF_PRUEFUNG = "GET /health -> 200"
+APP_EPIC_NAME = "APP Start und Laufpruefung"
+
+# Wie oft eine gescheiterte Pruefung mit ihrer Ausgabe an das Modell zurueckgeht.
+REPARATUREN = 2
 
 
 def _aufgabe(
@@ -90,7 +106,15 @@ def _beschreibung(entwurf: Dict[str, Any], paket: Dict[str, Any]) -> str:
 
 OHNE_NPM_REGEL = (
     "Technik fuer dieses Projekt: reines JavaScript (CommonJS, require/module.exports), "
-    "nur Bordmittel von Node.js. Kein package.json, keine Abhaengigkeiten, kein TypeScript."
+    "nur Bordmittel von Node.js. Es gibt ein package.json; trage dort keine dependencies ein und "
+    "aendere es nicht. Kein TypeScript, kein Bau-Schritt."
+)
+
+MIT_PAKETEN_REGEL = (
+    "Technik fuer dieses Projekt: JavaScript (CommonJS, require/module.exports) auf Node.js, kein "
+    "TypeScript, kein Bau-Schritt. Ein Paket aus npm ist erlaubt, wenn es wirklich noetig ist: dann gib "
+    "package.json vollstaendig mit zurueck und trage das Paket unter dependencies mit fester Version ein "
+    "(ohne ^ oder ~). Die scripts in package.json bleiben, wie sie sind."
 )
 
 
@@ -140,72 +164,61 @@ def testdatei(paket_id: str) -> str:
     return f"test/{paket_id.lower()}.test.js"
 
 
-def aufgabendateien(entwurf: Dict[str, Any], ohne_npm: bool = False) -> Dict[str, Dict[str, Any]]:
-    """Dateiname -> Inhalt, eine Datei je Arbeitspaket, in der Reihenfolge des Entwurfs.
+def _alle_testdateien(pakete: List[Dict[str, Any]], mit_app: bool) -> List[str]:
+    dateien = [testdatei(str(p.get("id") or f"AP-{n:02d}")) for n, p in enumerate(pakete, start=1)]
+    return dateien + ([APP_TEST] if mit_app else [])
 
-    Standard: (nur im ersten Epic) Projekt anlegen und Abhaengigkeiten holen, dann
-    Code, Tests, Bau pruefen, Tests ausfuehren.
 
-    ``ohne_npm``: kein Projekt-Anlegen, kein ``npm install``, kein Bau. Je Epic
-    Code, eine Testdatei an festem Ort und ein Pruefschritt, der mit
-    ``node --test`` alle bisherigen Testdateien einzeln genannt ausfuehrt. Es wird
-    nichts aus dem Netz geladen.
-    """
+def _pakete(entwurf: Dict[str, Any]) -> List[Dict[str, Any]]:
     if not isinstance(entwurf, dict) or entwurf.get("format") != ENTWURF_V1:
         raise PipelineFehler(f"Erwartet wird ein Entwurf im Format {ENTWURF_V1}")
     pakete = [p for p in entwurf.get("arbeitspakete") or [] if isinstance(p, dict)]
     if not pakete:
         raise PipelineFehler("Der Entwurf hat keine Arbeitspakete")
+    return pakete
 
+
+def _app_beschreibung(entwurf: Dict[str, Any], regel: str) -> str:
+    """Was die App am Ende kann: alle Anforderungen und Annahmekriterien des Entwurfs."""
+    zeilen = [f"- {a.get('id')}: {a.get('titel', '')}. {a.get('beschreibung', '')}".rstrip()
+              for a in entwurf.get("anforderungen") or [] if isinstance(a, dict)]
+    kriterien = [str(k.get("text") if isinstance(k, dict) else k) for k in entwurf.get("annahmekriterien") or []]
+    teile = [str(entwurf.get("aufgabe") or entwurf.get("titel") or "").strip()]
+    if zeilen:
+        teile.append("Anforderungen der App:\n" + "\n".join(zeilen))
+    if kriterien:
+        teile.append("Annahmekriterien:\n" + "\n".join(f"- {k}" for k in kriterien))
+    teile.append(regel)
+    return "\n\n".join(t for t in teile if t)
+
+
+def aufgabendateien(entwurf: Dict[str, Any], ohne_npm: bool = False, mit_app: bool = True
+                    ) -> Dict[str, Dict[str, Any]]:
+    """Dateiname -> Inhalt, eine Datei je Arbeitspaket in der Reihenfolge des Entwurfs, dazu die App.
+
+    Je Arbeitspaket: Code, eine Testdatei an festem Ort und ein Pruefschritt, der
+    mit ``node --test`` alle bisherigen Testdateien einzeln genannt ausfuehrt.
+
+    ``mit_app`` (Vorgabe): ein letztes Epic baut den Startpunkt ``src/server.js``
+    und seinen Test, fuehrt alle Tests mit ``npm test`` aus und prueft mit
+    ``npm start``, ob die App startet und ``GET /health`` beantwortet.
+
+    ``ohne_npm``: keine Pakete aus dem Netz; package.json nennt nur scripts.
+    Sonst darf der Code Pakete nennen; vor jeder Pruefung installiert ein
+    ``install_deps``-Schritt sie (in der Engine nur mit Freigabe und genug Speicher).
+
+    Eine gescheiterte Pruefung geht mit ihrer Ausgabe bis zu ``REPARATUREN`` Mal
+    an das Modell zurueck; deshalb traegt jede Pruefung die Annahmekriterien.
+    """
+    pakete = _pakete(entwurf)
+    regel = OHNE_NPM_REGEL if ohne_npm else MIT_PAKETEN_REGEL
     dateien: Dict[str, Dict[str, Any]] = {}
     testdateien: List[str] = []
-    for nummer, paket in enumerate(pakete, start=1):
-        epic = f"EPIC-{nummer:03d}"
-        paket_id = str(paket.get("id") or f"AP-{nummer:02d}")
-        titel = str(paket.get("titel") or paket_id).strip()
-        anforderungen = [str(x) for x in paket.get("anforderungen") or []]
-        kriterien = "; ".join(str(x) for x in paket.get("annahmekriterien") or [])
-        text = _beschreibung(entwurf, paket)
-        aufgaben: List[Dict[str, Any]] = []
-        vorher: List[str] = []
 
-        def dazu(art: str, name: str, beschreibung: str, phase: str, kriterium: str = "", **weitere: Any) -> None:
-            kennung = f"{epic}-{name}"
-            aufgabe = _aufgabe(kennung, epic, art, f"{paket_id} {titel}: {name}", beschreibung, phase,
-                               list(vorher), anforderungen, kriterium)
-            aufgabe.update(weitere)
-            aufgaben.append(aufgabe)
-            vorher[:] = [kennung]
-
-        if ohne_npm:
-            test = testdatei(paket_id)
-            testdateien.append(test)
-            dazu("api_service", "CODE",
-                 f"{text}\n\n{OHNE_NPM_REGEL}\nSchreibe den Quelltext nach src/. Schreibe hier keine Tests.",
-                 "api", kriterien)
-            dazu("test_unit", "TEST",
-                 f"Schreibe genau eine Testdatei: {test}. Sie belegt die Annahmekriterien dieses Arbeitspakets "
-                 "und benutzt nur node:test und node:assert. Lade den Quelltext mit require aus ../src/. "
-                 f"Aendere keine vorhandene Datei.\n\n{text}\n\n{OHNE_NPM_REGEL}",
-                 "test", kriterien, output_files=[test])
-            # Alle bisherigen Testdateien einzeln genannt: ``node --test test/``
-            # behandelt den Ordner in Node 24 als eine Datei und scheitert.
-            dazu("verify_unit", "VERIFY-unit", "Fuehre die Tests aus.", "verification", "Alle Tests bestehen",
-                 command="node --test " + " ".join(testdateien))
-        else:
-            if nummer == 1:
-                dazu("setup_project", "SETUP-project",
-                     "Lege das Projekt an (package.json, tsconfig.json, Ordner).\n\n" + text, "setup")
-                dazu("setup_deps", "SETUP-deps", "Installiere die Abhaengigkeiten.", "setup")
-            dazu("api_service", "CODE", text, "api", kriterien)
-            dazu("test_unit", "TEST", "Schreibe Tests, die die Annahmekriterien belegen.\n\n" + text, "test",
-                 kriterien)
-            dazu("verify_build", "VERIFY-build", "Baue das Projekt.", "verification", "Der Bau endet ohne Fehler")
-            dazu("verify_unit", "VERIFY-unit", "Fuehre die Tests aus.", "verification", "Alle Tests bestehen")
-
+    def epic_datei(epic: str, name: str, aufgaben: List[Dict[str, Any]]) -> None:
         dateien[f"{epic.lower()}-tasks.json"] = {
             "epic_id": epic,
-            "epic_name": f"{paket_id} {titel}",
+            "epic_name": name,
             "tasks": aufgaben,
             "total_tasks": len(aufgaben),
             "completed_tasks": 0,
@@ -216,10 +229,115 @@ def aufgabendateien(entwurf: Dict[str, Any], ohne_npm: bool = False) -> Dict[str
             "created_at": str(entwurf.get("erstellt_am") or ""),
             "estimated_total_minutes": 0,
         }
+
+    def baukasten(epic: str, kopf: str, anforderungen: List[str]):
+        aufgaben: List[Dict[str, Any]] = []
+        vorher: List[str] = []
+
+        def dazu(art: str, name: str, beschreibung: str, phase: str, kriterium: str = "", **weitere: Any) -> None:
+            kennung = f"{epic}-{name}"
+            aufgabe = _aufgabe(kennung, epic, art, f"{kopf}: {name}", beschreibung, phase,
+                               list(vorher), anforderungen, kriterium)
+            aufgabe["max_retries"] = 1 if art in ARTEN_MIT_MODELL else REPARATUREN
+            aufgabe.update(weitere)
+            aufgaben.append(aufgabe)
+            vorher[:] = [kennung]
+
+        return aufgaben, dazu
+
+    for nummer, paket in enumerate(pakete, start=1):
+        epic = f"EPIC-{nummer:03d}"
+        paket_id = str(paket.get("id") or f"AP-{nummer:02d}")
+        titel = str(paket.get("titel") or paket_id).strip()
+        anforderungen = [str(x) for x in paket.get("anforderungen") or []]
+        kriterien = "; ".join(str(x) for x in paket.get("annahmekriterien") or [])
+        text = _beschreibung(entwurf, paket)
+        aufgaben, dazu = baukasten(epic, f"{paket_id} {titel}", anforderungen)
+
+        test = testdatei(paket_id)
+        testdateien.append(test)
+        dazu("api_service", "CODE",
+             f"{text}\n\n{regel}\nSchreibe den Quelltext nach src/. Schreibe hier keine Tests.",
+             "api", kriterien)
+        dazu("test_unit", "TEST",
+             f"Schreibe genau eine Testdatei: {test}. Sie belegt die Annahmekriterien dieses Arbeitspakets "
+             "und benutzt nur node:test und node:assert. Lade den Quelltext mit require aus ../src/. "
+             f"Aendere keine vorhandene Datei.\n\n{text}\n\n{regel}",
+             "test", kriterien, output_files=[test])
+        if not ohne_npm:
+            dazu("install_deps", "DEPS", "Installiere die Pakete, die package.json nennt.", "setup",
+                 "Alle genannten Pakete sind installiert")
+        # Alle bisherigen Testdateien einzeln genannt: ``node --test test/``
+        # behandelt den Ordner in Node 24 als eine Datei und scheitert.
+        dazu("verify_unit", "VERIFY-unit", f"Die Tests belegen dieses Arbeitspaket.\n\n{text}",
+             "verification", "Alle Tests bestehen", command="node --test " + " ".join(testdateien))
+        epic_datei(epic, f"{paket_id} {titel}", aufgaben)
+
+    if mit_app:
+        epic = f"EPIC-{len(pakete) + 1:03d}"
+        alle = [str(a.get("id")) for a in entwurf.get("anforderungen") or [] if isinstance(a, dict)]
+        aufgaben, dazu = baukasten(epic, APP_EPIC_NAME, alle)
+        app_text = _app_beschreibung(entwurf, regel)
+        dazu("api_service", "SERVER",
+             f"Baue den Startpunkt der App: {SERVER_DATEI}. Ein HTTP-Server, der die Funktionen aus src/ "
+             "als JSON-Schnittstelle anbietet: je Anforderung mindestens ein Weg (Route), Eingaben als JSON, "
+             "Antworten als JSON, Fehler mit passendem Status (400, 404). Pflicht:\n"
+             "- GET /health antwortet 200 mit {\"status\":\"ok\"}.\n"
+             "- Der Port kommt aus process.env.PORT (Vorgabe 3000), gelauscht wird auf 127.0.0.1.\n"
+             "- Exportiere createServer(); sie lauscht nicht selbst. Gelauscht wird nur, wenn "
+             "require.main === module.\n"
+             f"- Gestartet wird mit `{START_BEFEHL}` (package.json: node {SERVER_DATEI}). Aendere package.json "
+             "nur, wenn du ein Paket brauchst und das erlaubt ist.\n"
+             "Nutze die vorhandenen Module unter src/ und aendere sie nicht.\n\n" + app_text,
+             "api", "GET /health antwortet 200; jede Anforderung ist ueber die Schnittstelle erreichbar",
+             output_files=[SERVER_DATEI])
+        testdateien.append(APP_TEST)
+        dazu("test_unit", "TEST",
+             f"Schreibe genau eine Testdatei: {APP_TEST}. Sie startet createServer() aus ../src/server.js auf "
+             "Port 0, ruft GET /health und je Anforderung mindestens einen Weg der Schnittstelle mit fetch auf "
+             "und schliesst den Server am Ende. Nur node:test, node:assert und fetch. Aendere keine vorhandene "
+             f"Datei.\n\n{app_text}",
+             "test", "Die Schnittstelle ist mit Tests belegt", output_files=[APP_TEST])
+        if not ohne_npm:
+            dazu("install_deps", "DEPS", "Installiere die Pakete, die package.json nennt.", "setup",
+                 "Alle genannten Pakete sind installiert")
+        dazu("verify_unit", "VERIFY-unit", f"Alle Tests des Projekts bestehen.\n\n{app_text}",
+             "verification", "Alle Tests bestehen", command=TEST_BEFEHL_APP)
+        dazu("verify_run", "VERIFY-run",
+             f"Die App startet mit `{START_BEFEHL}` und antwortet. Der Port kommt aus process.env.PORT.\n\n"
+             + app_text, "verification", f"Die App startet und antwortet.\n{LAUF_PRUEFUNG}",
+             command=START_BEFEHL)
+        epic_datei(epic, APP_EPIC_NAME, aufgaben)
     return dateien
 
 
-def user_stories_md(entwurf: Dict[str, Any]) -> str:  # unabhaengig von ``ohne_npm``: nur Epic-Namen
+def _kurzname(entwurf: Dict[str, Any]) -> str:
+    roh = str(entwurf.get("run_id") or entwurf.get("titel") or "app").lower()
+    name = "".join(z if z.isascii() and (z.isalnum() or z == "-") else "-" for z in roh).strip("-")
+    while "--" in name:
+        name = name.replace("--", "-")
+    return (name or "app")[:50]
+
+
+def paket_json(entwurf: Dict[str, Any], mit_app: bool = True) -> Dict[str, Any]:
+    """package.json des erzeugten Projekts, festgelegt vor dem Lauf: ein Befehl startet, einer prueft."""
+    pakete = _pakete(entwurf)
+    scripts = {"test": "node --test " + " ".join(_alle_testdateien(pakete, mit_app))}
+    if mit_app:
+        scripts = {"start": f"node {SERVER_DATEI}", **scripts}
+    inhalt: Dict[str, Any] = {
+        "name": _kurzname(entwurf),
+        "version": "0.1.0",
+        "private": True,
+        "description": str(entwurf.get("titel") or ""),
+        "scripts": scripts,
+    }
+    if mit_app:
+        inhalt["main"] = SERVER_DATEI
+    return inhalt
+
+
+def user_stories_md(entwurf: Dict[str, Any], mit_app: bool = True) -> str:
     """Inhalt von ``user_stories/user_stories.md``.
 
     Die Engine startet ohne diese Datei nicht (``epic_parser.py``,
@@ -227,7 +345,7 @@ def user_stories_md(entwurf: Dict[str, Any]) -> str:  # unabhaengig von ``ohne_n
     ihr Parser erwartet: ``# EPIC-001: Name``.
     """
     teile: List[str] = []
-    for datei in aufgabendateien(entwurf).values():
+    for datei in aufgabendateien(entwurf, mit_app=mit_app).values():
         teile.append(f"# {datei['epic_id']}: {datei['epic_name']}\n\n**Status:** planned\n")
     return "\n".join(teile)
 
@@ -237,22 +355,41 @@ def modellaufrufe_mindestens(dateien: Dict[str, Dict[str, Any]]) -> int:
     return sum(1 for d in dateien.values() for a in d["tasks"] if a["type"] in ARTEN_MIT_MODELL)
 
 
-def schreiben(entwurf: Dict[str, Any], projektordner: str, ohne_npm: bool = False) -> List[str]:
-    """Schreibt Aufgabendateien und ``user_stories.md`` in den Projektordner; nur unter der Arbeitswurzel."""
+def modellaufrufe_hoechstens(dateien: Dict[str, Dict[str, Any]]) -> int:
+    """Obergrenze: jede Aufgabe mit Modell plus Wiederholungen, jede Pruefung mit ihren Reparaturen."""
+    return sum(1 + int(a.get("max_retries") or 0) if a["type"] in ARTEN_MIT_MODELL
+               else int(a.get("max_retries") or 0)
+               for d in dateien.values() for a in d["tasks"] if a["type"] != "install_deps")
+
+
+def schreiben(entwurf: Dict[str, Any], projektordner: str, ohne_npm: bool = False, mit_app: bool = True,
+              zielordner: Optional[str] = None) -> List[str]:
+    """Schreibt Aufgabendateien, ``user_stories.md`` und das package.json des Zielordners; nur unter der Arbeitswurzel.
+
+    Zielordner ist ``<projektordner>/out`` (wie in ``engine_huelle``), wenn nicht anders genannt.
+    Ein vorhandenes package.json bleibt unberuehrt.
+    """
     wurzel = arbeitswurzel()
     roh = Path(projektordner)
     projekt = roh if roh.is_absolute() else wurzel / roh
-    if not _unter_wurzel(projekt, wurzel):
+    ziel = Path(zielordner) if zielordner else projekt / "out"
+    if not _unter_wurzel(projekt, wurzel) or not _unter_wurzel(ziel, wurzel):
         raise PipelineFehler("Der Projektordner muss unter der Arbeitswurzel des Project Space liegen")
     ordner = projekt.resolve() / "tasks"
     ordner.mkdir(parents=True, exist_ok=True)
     geschrieben: List[str] = []
-    for name, inhalt in aufgabendateien(entwurf, ohne_npm=ohne_npm).items():
-        ziel = ordner / name
-        ziel.write_text(json.dumps(inhalt, ensure_ascii=False, indent=2), encoding="utf-8")
-        geschrieben.append(str(ziel))
+    for name, inhalt in aufgabendateien(entwurf, ohne_npm=ohne_npm, mit_app=mit_app).items():
+        datei = ordner / name
+        datei.write_text(json.dumps(inhalt, ensure_ascii=False, indent=2), encoding="utf-8")
+        geschrieben.append(str(datei))
     stories = projekt.resolve() / "user_stories" / "user_stories.md"
     stories.parent.mkdir(parents=True, exist_ok=True)
-    stories.write_text(user_stories_md(entwurf), encoding="utf-8")
+    stories.write_text(user_stories_md(entwurf, mit_app=mit_app), encoding="utf-8")
     geschrieben.append(str(stories))
+    paket = ziel.resolve() / "package.json"
+    if not paket.exists():
+        paket.parent.mkdir(parents=True, exist_ok=True)
+        # LF und UTF-8 ohne BOM, wie die Engine schreibt.
+        paket.write_bytes((json.dumps(paket_json(entwurf, mit_app), ensure_ascii=False, indent=2) + "\n").encode("utf-8"))
+        geschrieben.append(str(paket))
     return geschrieben
