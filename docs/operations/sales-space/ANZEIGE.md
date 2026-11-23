@@ -85,4 +85,7 @@ Der Betreiber meldet sich im Fenster der App selbst an. Keine Sitzung und kein A
 - Art und Auftragsnummer haben keine eigenen Felder. Sie stehen in der Schritt-Beschreibung oder kommen
   später als Felder.
 - Einen eigenen Stand „abgelaufen" kennt die App nicht.
-- Läuft die Anmeldung ab, geht ein ausstehender Sprung verloren.
+- Läuft die Anmeldung ab, merkt sich die App den ausstehenden Sprung und lädt ihn einmal neu, sobald die
+  Anmeldeseite verlassen ist. Gebaut, nicht gemessen.
+- Die App nimmt nur Sprungziele an, die in ihrer Startumgebung gelistet sind. Die Liste setzt die
+  Koordination; sie steht nicht in einem Repo.
