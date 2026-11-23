@@ -14,6 +14,7 @@ from spaces.coding import pipeline
 @pytest.fixture(autouse=True)
 def _ablage(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setenv("CODING_PIPELINE_DIR", str(tmp_path / "auftraege"))
+    monkeypatch.setenv("CODING_WORKSPACE_ROOT", str(tmp_path))
     return tmp_path
 
 
@@ -181,3 +182,33 @@ def test_ohne_agent_wird_nur_angelegt_und_nichts_ausgefuehrt(monkeypatch: pytest
     with pytest.raises(pipeline.PipelineFehler, match="noch kein Ergebnis"):
         pipeline.ergebnis(sicht["auftrag"])
     assert pipeline.abbrechen()["zustand"] == pipeline.ABGEBROCHEN
+
+
+@pytest.mark.parametrize("angabe", ["..", "../draussen", "a/../../draussen", "C:/Windows/Temp/x", "//server/freigabe/x"])
+def test_zielordner_ausserhalb_der_wurzel_wird_abgelehnt(tmp_path: Path, angabe: str) -> None:
+    with pytest.raises(pipeline.PipelineFehler, match="Arbeitswurzel"):
+        pipeline.auftrag_starten(aufgabe="x", zielordner=angabe)
+    assert pipeline.liste()["anzahl"] == 0
+    assert not (tmp_path.parent / "draussen").exists()
+
+
+def test_zielordner_relativ_und_vorgabe_liegen_unter_der_wurzel(tmp_path: Path) -> None:
+    pipeline.auftrag_starten(aufgabe="x", zielordner="projekt/eins")
+    assert (tmp_path / "projekt" / "eins").is_dir()
+    sicht = pipeline.auftrag_starten(aufgabe="y")
+    assert (tmp_path / sicht["auftrag"]).is_dir()
+
+
+def test_gemeldete_datei_ausserhalb_des_zielordners_scheitert(tmp_path: Path) -> None:
+    ziel = tmp_path / "ziel"
+    fremd = tmp_path / "fremd.py"
+    fremd.write_text("x = 1", encoding="utf-8")
+
+    def agent(name: str, nachricht: str) -> str:
+        if "Stufe PLAN" in nachricht:
+            return '{"schritte": ["a"], "dateien": []}'
+        return json.dumps({"dateien": [str(fremd)]})
+
+    sicht = pipeline.auftrag_starten(aufgabe="x", zielordner=str(ziel), agent=agent, im_hintergrund=False)
+    assert sicht["zustand"] == pipeline.FEHLGESCHLAGEN
+    assert "ausserhalb des Zielordners" in sicht["fehler"]

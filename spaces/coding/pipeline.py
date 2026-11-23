@@ -65,6 +65,39 @@ def auftragsordner() -> Path:
     return ordner
 
 
+def arbeitswurzel() -> Path:
+    """Einzige Wurzel, unter der Zielordner liegen duerfen (``CODING_WORKSPACE_ROOT``)."""
+    roh = os.environ.get("CODING_WORKSPACE_ROOT")
+    wurzel = Path(roh) if roh else auftragsordner() / "arbeit"
+    wurzel.mkdir(parents=True, exist_ok=True)
+    return wurzel.resolve()
+
+
+def _unter_wurzel(pfad: Path, wurzel: Path) -> bool:
+    """True, wenn der aufgeloeste Pfad (Symlinks gefolgt) unter der Wurzel liegt."""
+    try:
+        return pfad.resolve().is_relative_to(wurzel.resolve())
+    except (OSError, ValueError):
+        return False
+
+
+def _zielordner(angabe: Optional[str], auftrag_id: str) -> Path:
+    """Der Zielordner eines Auftrags; immer unter der Arbeitswurzel.
+
+    Die Angabe kann aus einem getippten Satz stammen. Relative Angaben gelten ab
+    der Wurzel; alles, was aufgeloest ausserhalb liegt (absolut, ``..``, UNC,
+    Symlink nach draussen), wird abgelehnt.
+    """
+    wurzel = arbeitswurzel()
+    if not angabe or not str(angabe).strip():
+        return wurzel / auftrag_id
+    roh = Path(str(angabe).strip())
+    ziel = roh if roh.is_absolute() else wurzel / roh
+    if not _unter_wurzel(ziel, wurzel):
+        raise PipelineFehler("Der Zielordner muss unter der Arbeitswurzel des Project Space liegen")
+    return ziel.resolve()
+
+
 def _pfad(auftrag_id: str) -> Path:
     if not re.fullmatch(r"[a-z0-9-]{6,64}", auftrag_id):
         raise PipelineFehler(f"ungueltige Auftragskennung: {auftrag_id!r}")
@@ -252,6 +285,10 @@ def _stufe_bau(auftrag: Dict[str, Any], agent: AgentAufruf) -> Dict[str, Any]:
 def _stufe_pruefung(auftrag: Dict[str, Any], agent: AgentAufruf) -> Dict[str, Any]:
     dateien: List[str] = auftrag["stufen"]["bau"]["bericht"]["dateien"]
     # Am Zustand pruefen, nicht am Text: jede gemeldete Datei muss es geben.
+    ziel = Path(auftrag["zielordner"])
+    fremd = [d for d in dateien if not _unter_wurzel(Path(d), ziel)]
+    if fremd:
+        raise StufenFehler("Der Bau meldet eine Datei ausserhalb des Zielordners")
     fehlend = [d for d in dateien if not Path(d).is_file()]
     if fehlend:
         raise StufenFehler(f"Gemeldete Datei fehlt auf der Platte: {fehlend[0]}")
@@ -403,7 +440,7 @@ def auftrag_starten(
     eingabe = _eingabe(aufgabe, entwurf)
     auftrag_id = f"c-{time.strftime('%Y%m%d')}-{uuid.uuid4().hex[:8]}"
     jetzt = time.time()
-    ziel = Path(zielordner) if zielordner else auftragsordner() / "arbeit" / auftrag_id
+    ziel = _zielordner(zielordner, auftrag_id)
     ziel.mkdir(parents=True, exist_ok=True)
     auftrag: Dict[str, Any] = {
         "id": auftrag_id,
