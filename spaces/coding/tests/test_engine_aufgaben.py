@@ -101,7 +101,10 @@ def test_untergrenze_der_modellaufrufe() -> None:
 def test_schreiben_nur_unter_der_arbeitswurzel(tmp_path: Path) -> None:
     geschrieben = engine_aufgaben.schreiben(_entwurf(), "entwurf-lauf-42")
 
-    assert [Path(p).name for p in geschrieben] == ["epic-001-tasks.json", "epic-002-tasks.json"]
+    assert [Path(p).name for p in geschrieben] == ["epic-001-tasks.json", "epic-002-tasks.json", "user_stories.md"]
+    # Ohne diese Datei startet die Engine nicht; ihr Parser sucht "# EPIC-001: Name".
+    stories = (tmp_path / "entwurf-lauf-42" / "user_stories" / "user_stories.md").read_text(encoding="utf-8")
+    assert "# EPIC-001: AP-01 Speicher" in stories and "# EPIC-002: AP-02 Loeschen" in stories
     assert Path(geschrieben[0]).parent == (tmp_path / "entwurf-lauf-42" / "tasks").resolve()
     assert json.loads(Path(geschrieben[0]).read_text(encoding="utf-8"))["epic_id"] == "EPIC-001"
     with pytest.raises(pipeline.PipelineFehler, match="Arbeitswurzel"):

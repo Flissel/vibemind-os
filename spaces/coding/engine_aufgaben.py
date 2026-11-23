@@ -145,13 +145,26 @@ def aufgabendateien(entwurf: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
     return dateien
 
 
+def user_stories_md(entwurf: Dict[str, Any]) -> str:
+    """Inhalt von ``user_stories/user_stories.md``.
+
+    Die Engine startet ohne diese Datei nicht (``epic_parser.py``,
+    ``_validate_project_structure``). Je Epic eine Ueberschrift in der Form, die
+    ihr Parser erwartet: ``# EPIC-001: Name``.
+    """
+    teile: List[str] = []
+    for datei in aufgabendateien(entwurf).values():
+        teile.append(f"# {datei['epic_id']}: {datei['epic_name']}\n\n**Status:** planned\n")
+    return "\n".join(teile)
+
+
 def modellaufrufe_mindestens(dateien: Dict[str, Dict[str, Any]]) -> int:
     """Untergrenze der Modellaufrufe: eine je Aufgabe mit Modell, ohne Wiederholung und Reparatur."""
     return sum(1 for d in dateien.values() for a in d["tasks"] if a["type"] in ARTEN_MIT_MODELL)
 
 
 def schreiben(entwurf: Dict[str, Any], projektordner: str) -> List[str]:
-    """Schreibt die Aufgabendateien nach ``<projektordner>/tasks``; nur unter der Arbeitswurzel."""
+    """Schreibt Aufgabendateien und ``user_stories.md`` in den Projektordner; nur unter der Arbeitswurzel."""
     wurzel = arbeitswurzel()
     roh = Path(projektordner)
     projekt = roh if roh.is_absolute() else wurzel / roh
@@ -164,4 +177,8 @@ def schreiben(entwurf: Dict[str, Any], projektordner: str) -> List[str]:
         ziel = ordner / name
         ziel.write_text(json.dumps(inhalt, ensure_ascii=False, indent=2), encoding="utf-8")
         geschrieben.append(str(ziel))
+    stories = projekt.resolve() / "user_stories" / "user_stories.md"
+    stories.parent.mkdir(parents=True, exist_ok=True)
+    stories.write_text(user_stories_md(entwurf), encoding="utf-8")
+    geschrieben.append(str(stories))
     return geschrieben
