@@ -36,7 +36,8 @@ LAUF_DATEI = ".generation_running"
 
 def auftrag_anlegen(
     entwurf: Dict[str, Any], auftrag_id: str, titel: Optional[str] = None,
-    arbeitspaket: Optional[str] = None, ohne_npm: bool = True,
+    arbeitspaket: Optional[str] = None, ohne_npm: bool = True, herkunft: str = "entwurf",
+    projektordner: Optional[Path] = None,
 ) -> Dict[str, Any]:
     """Schreibt die Aufgabendateien unter die Arbeitswurzel und liefert den Auftrag (noch nicht gespeichert)."""
     entwurf = copy.deepcopy(entwurf)
@@ -48,8 +49,8 @@ def auftrag_anlegen(
         entwurf["arbeitspakete"] = pakete
 
     dateien = engine_aufgaben.aufgabendateien(entwurf, ohne_npm=ohne_npm)
-    projekt = arbeitswurzel() / auftrag_id
-    engine_aufgaben.schreiben(entwurf, auftrag_id, ohne_npm=ohne_npm)
+    projekt = Path(projektordner) if projektordner else arbeitswurzel() / auftrag_id
+    engine_aufgaben.schreiben(entwurf, str(projekt), ohne_npm=ohne_npm)  # prueft die Arbeitswurzel selbst
 
     pruefung = entwurf.get("pruefung") if isinstance(entwurf.get("pruefung"), dict) else {}
     offen = pruefung.get("offene_fragen")
@@ -59,7 +60,8 @@ def auftrag_anlegen(
         "space": SPACE,
         "agent": AGENT,
         "art": "engine",
-        "herkunft": "entwurf",
+        "herkunft": herkunft,
+        "aus_satz": engine_aufgaben.AUS_SATZ in ((entwurf.get("kontext") or {}).get("annahmen") or []),
         "titel": (titel or str(entwurf.get("titel") or "") or auftrag_id).strip(),
         "aufgabe": str(entwurf.get("aufgabe") or ""),
         "run_id": str(entwurf.get("run_id") or ""),

@@ -94,6 +94,47 @@ OHNE_NPM_REGEL = (
 )
 
 
+AUS_SATZ = "Dieser Entwurf wurde ohne Software-Design aus einem getippten Satz erzeugt."
+
+
+def entwurf_aus_satz(satz: str, kennung: str, titel: str = "", erstellt_am: str = "") -> Dict[str, Any]:
+    """Ein gueltiger Entwurf ``vibemind.entwurf/1`` mit genau einem Arbeitspaket aus einem getippten Satz.
+
+    Gekennzeichnet in ``kontext.annahmen`` (``AUS_SATZ``) und an der ``run_id``
+    (``satz-…``). Der Satz steht unveraendert in ``aufgabe``; das eine
+    Annahmekriterium ist bewusst allgemein, weil ein Satz kein genaueres hergibt.
+    """
+    satz = (satz or "").strip()
+    if not satz:
+        raise PipelineFehler("Pflichtangabe fehlt: aufgabe oder entwurf")
+    kurz = (titel or satz.splitlines()[0][:60]).strip()
+    kriterium = "Die Aufgabe ist umgesetzt, und mindestens ein Test belegt das beschriebene Verhalten."
+    return {
+        "format": ENTWURF_V1,
+        "run_id": f"satz-{kennung}",
+        "titel": kurz,
+        "aufgabe": satz,
+        "erstellt_am": erstellt_am,
+        "kontext": {"zusammenfassung": satz, "zielnutzer": [], "annahmen": [AUS_SATZ], "nicht_ziele": [],
+                    "offene_fragen": []},
+        "anforderungen": [{"id": "REQ-001", "art": "funktional", "titel": kurz, "beschreibung": satz,
+                           "prioritaet": "muss", "annahmekriterien": [kriterium]}],
+        "annahmekriterien": [{"id": "AK-001", "anforderung": "REQ-001", "text": kriterium}],
+        "architektur": {
+            "tech_stack": [{"bereich": "Sprache", "wahl": "JavaScript (CommonJS) auf Node.js",
+                            "grund": "laeuft ohne Bau und ohne Abhaengigkeiten"},
+                           {"bereich": "Tests", "wahl": "node:test und node:assert", "grund": "Bordmittel"}],
+            "bausteine": [{"id": "BST-01", "name": "Loesung", "aufgabe": "setzt die Aufgabe um"}],
+            "datenmodell": [],
+            "schnittstellen": [],
+        },
+        "arbeitspakete": [{"id": "AP-01", "titel": kurz, "beschreibung": satz, "anforderungen": ["REQ-001"],
+                           "bausteine": ["BST-01"], "haengt_ab_von": [], "annahmekriterien": [kriterium]}],
+        "pruefung": {"muss_gedeckt": True, "anforderungen_ohne_paket": [], "bausteine_ohne_paket": [],
+                     "offene_fragen": 0},
+    }
+
+
 def testdatei(paket_id: str) -> str:
     """Fester Ort der Testdatei eines Arbeitspakets im Weg ohne npm."""
     return f"test/{paket_id.lower()}.test.js"

@@ -32,10 +32,13 @@ def test_vorgabe_liegt_unter_localappdata_nicht_im_repo(tmp_path: Path, monkeypa
 
 def test_unterbrochene_schliessen_trifft_nur_laufende() -> None:
     wartend = pipeline.auftrag_starten(aufgabe="wartet")
-    laufend = pipeline.auftrag_starten(aufgabe="laeuft")
-    # Zustand wie nach einem Absturz mitten in der Stufe bau.
-    roh = pipeline._laden(laufend["auftrag"])
-    roh.update(zustand=pipeline.LAEUFT, stufe="bau")
+    # Ein Auftrag, den dieser Prozess selbst mit einem Agenten ausfuehrt (kein Auftrag der
+    # Engine), im Zustand wie nach einem Absturz mitten in der Stufe bau.
+    laufend = {"auftrag": "c-20261123-0a0a0a0a"}
+    roh = {"id": laufend["auftrag"], "titel": "laeuft", "herkunft": "getippt", "stufe": "bau",
+           "zustand": pipeline.LAEUFT, "angelegt": 1.0, "ergebnis": None,
+           "stufen": {name: {"zustand": pipeline.WARTET} for name in pipeline.STUFEN}}
+    roh["stufen"]["annahme"]["zustand"] = pipeline.FERTIG
     roh["stufen"]["plan"]["zustand"] = pipeline.FERTIG
     roh["stufen"]["bau"]["zustand"] = pipeline.LAEUFT
     pipeline._speichern(roh)

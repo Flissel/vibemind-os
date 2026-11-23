@@ -488,6 +488,17 @@ def auftrag_starten(
     """
     auftrag_id = f"c-{time.strftime('%Y%m%d')}-{uuid.uuid4().hex[:8]}"
     roh = _als_entwurf(entwurf)
+    herkunft = "entwurf"
+    if roh is None and agent is None:
+        # Ein getippter Satz ohne Entwurf wird ein Entwurf mit einem Arbeitspaket.
+        from spaces.coding import engine_aufgaben
+
+        getippt = _eingabe(aufgabe, entwurf, arbeitspaket)
+        herkunft = getippt["herkunft"]
+        roh = engine_aufgaben.entwurf_aus_satz(
+            getippt["aufgabe"], auftrag_id, titel or getippt["titel"],
+            time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime()))
+        arbeitspaket = None
     if roh is not None:
         # Ein Entwurf geht an die Coding-Engine: Aufgabendateien schreiben, dann
         # den Erzeuger ueber genau eine Stelle anstossen. Ohne ``anstoss`` bleibt
@@ -495,7 +506,8 @@ def auftrag_starten(
         from spaces.coding import engine_huelle
 
         neu = engine_huelle.auftrag_anlegen(roh, auftrag_id, titel=titel, arbeitspaket=arbeitspaket,
-                                            ohne_npm=ohne_npm)
+                                            ohne_npm=ohne_npm, herkunft=herkunft,
+                                            projektordner=_zielordner(zielordner, auftrag_id))
         _speichern(neu)
         _melde(melder, neu, "annahme", FERTIG)
         neu["angestossen"] = bool(anstoss(dict(neu))) if anstoss else False
