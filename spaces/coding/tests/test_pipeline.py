@@ -165,3 +165,19 @@ def test_hintergrundlauf_endet_fertig(tmp_path: Path) -> None:
         if faden.name == f"coding-{sicht['auftrag']}":
             faden.join(timeout=10)
     assert pipeline.stand(sicht["auftrag"])["zustand"] == pipeline.FERTIG
+
+
+def test_ohne_agent_wird_nur_angelegt_und_nichts_ausgefuehrt(monkeypatch: pytest.MonkeyPatch) -> None:
+    def verboten(name: str, nachricht: str) -> str:
+        raise AssertionError("ohne uebergebenen Agenten darf kein Agent laufen")
+
+    monkeypatch.setattr(pipeline, "openfang_aufruf", verboten)
+    sicht = pipeline.auftrag_starten(aufgabe="Schreib hallo.py")
+
+    assert sicht["zustand"] == pipeline.WARTET
+    assert sicht["stufe"] == "annahme"
+    assert [s["zustand"] for s in sicht["stufen"]] == [pipeline.FERTIG] + [pipeline.WARTET] * 4
+    assert pipeline.liste()["anzahl"] == 1
+    with pytest.raises(pipeline.PipelineFehler, match="noch kein Ergebnis"):
+        pipeline.ergebnis(sicht["auftrag"])
+    assert pipeline.abbrechen()["zustand"] == pipeline.ABGEBROCHEN

@@ -2,7 +2,8 @@
 
 Stufen: annahme -> plan -> bau -> pruefung -> abschluss (siehe ``ANZEIGE.md``).
 ``annahme`` und ``abschluss`` sind feste Schritte ohne Modell; ``plan``, ``bau`` und
-``pruefung`` sind je ein Lauf des Agenten ueber OpenFang.
+``pruefung`` sind je ein Lauf des Agenten. Der Agentenaufruf wird hineingereicht;
+ohne ihn legt ``auftrag_starten`` nur an (Zustand ``wartet``).
 
 Die fuenf oeffentlichen Werkzeuge (``auftrag_starten``, ``stand``, ``ergebnis``,
 ``liste``, ``abbrechen``) sind als ``direct:spaces.coding.pipeline:<name>`` gedacht.
@@ -305,9 +306,14 @@ def _melde(melder: Optional[Melder], auftrag: Dict[str, Any], stufe: str, zustan
         logger.warning("Ereignis fuer Auftrag %s nicht gemeldet: %s", auftrag["id"], fehler)
 
 
-def ausfuehren(auftrag_id: str, agent: Optional[AgentAufruf] = None, melder: Optional[Melder] = None) -> Dict[str, Any]:
-    """Fuehrt die Stufen ``plan`` bis ``abschluss`` nacheinander aus (blockierend)."""
-    aufruf = agent or openfang_aufruf
+def ausfuehren(auftrag_id: str, agent: AgentAufruf, melder: Optional[Melder] = None) -> Dict[str, Any]:
+    """Fuehrt die Stufen ``plan`` bis ``abschluss`` nacheinander aus (blockierend).
+
+    Der Agentenaufruf wird immer uebergeben. ``openfang_aufruf`` ist absichtlich
+    nirgends als Vorgabe verdrahtet, solange nicht entschieden ist, wohin und mit
+    welchen Rechten ``brain-coder`` schreibt.
+    """
+    aufruf = agent
     for stufe in STUFEN[1:]:
         auftrag = _laden(auftrag_id)
         if auftrag["zustand"] in ENDZUSTAENDE:
@@ -389,7 +395,11 @@ def auftrag_starten(
     melder: Optional[Melder] = None,
     im_hintergrund: bool = True,
 ) -> Dict[str, Any]:
-    """Stufe ``annahme``: prueft die Eingabe, legt den Auftrag an und startet die Stufen."""
+    """Stufe ``annahme``: prueft die Eingabe und legt den Auftrag an.
+
+    Ohne ``agent`` bleibt der Auftrag nach der Annahme auf ``wartet`` stehen; es
+    laeuft kein Agent. Mit ``agent`` laufen die uebrigen Stufen.
+    """
     eingabe = _eingabe(aufgabe, entwurf)
     auftrag_id = f"c-{time.strftime('%Y%m%d')}-{uuid.uuid4().hex[:8]}"
     jetzt = time.time()
@@ -403,7 +413,7 @@ def auftrag_starten(
         "titel": (titel or eingabe["titel"] or eingabe["aufgabe"][:60]).strip(),
         "zielordner": str(ziel.resolve()),
         "stufe": "annahme",
-        "zustand": LAEUFT,
+        "zustand": LAEUFT if agent else WARTET,
         "angelegt": jetzt,
         "ergebnis": None,
         "stufen": {name: {"zustand": WARTET} for name in STUFEN},
@@ -411,6 +421,8 @@ def auftrag_starten(
     auftrag["stufen"]["annahme"] = {"zustand": FERTIG, "beginn": jetzt, "ende": jetzt, "dauer_s": 0.0}
     _speichern(auftrag)
     _melde(melder, auftrag, "annahme", FERTIG)
+    if agent is None:
+        return _sicht(auftrag)
     if im_hintergrund:
         threading.Thread(
             target=ausfuehren, args=(auftrag_id, agent, melder), name=f"coding-{auftrag_id}", daemon=True
@@ -439,12 +451,12 @@ def liste(grenze: int = 20) -> Dict[str, Any]:
 
 
 def abbrechen(auftrag: Optional[str] = None) -> Dict[str, Any]:
-    """Bricht den genannten, sonst den laufenden Auftrag ab.
+    """Bricht den genannten, sonst den neuesten laufenden oder wartenden Auftrag ab.
 
     Ein laufender Agentenlauf wird nicht unterbrochen; nach ihm startet keine Stufe mehr.
     """
     with _SPERRE:
-        gewaehlt = _waehle(auftrag, nur=(LAEUFT,) if not auftrag else None)
+        gewaehlt = _waehle(auftrag, nur=(LAEUFT, WARTET) if not auftrag else None)
         if gewaehlt["zustand"] in ENDZUSTAENDE:
             raise PipelineFehler(f"Auftrag {gewaehlt['id']} ist schon {gewaehlt['zustand']}")
         gewaehlt["zustand"] = ABGEBROCHEN
