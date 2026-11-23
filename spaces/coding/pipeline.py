@@ -274,7 +274,7 @@ def _aus_entwurf_v1(entwurf: Dict[str, Any], arbeitspaket: Optional[str]) -> Dic
         "titel": " / ".join(t for t in (gesamttitel, f"{arbeitspaket} {pakettitel}".strip()) if t),
         "aufgabe": aufgabe,
         "anforderungen": anforderungen,
-        "annahmekriterien": _texte(paket.get("abnahme")),
+        "annahmekriterien": _texte(paket.get("annahmekriterien")),
         "kontext": kontext,
         "hinweise": hinweise,
         "run_id": str(entwurf.get("run_id") or ""),
