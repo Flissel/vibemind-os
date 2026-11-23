@@ -109,5 +109,112 @@ def test_stand_fehler_ohne_inhalt():
     a = {"auftrag_id": KENNUNG, "an": "rowboat", "art": "vorschlaege_anlegen", "stand": "fehler",
          "fehler": "Ergebnis in falscher Form", "ergebnis": None}
     text = vorschau(ZIEL, _mcp(a))
-    assert text == "Auftrag 4aef2c02 \u00b7 rowboat/vorschlaege_anlegen \u00b7 fehler"
-    assert "falscher" not in json.dumps(fuers_protokoll(ZIEL, _mcp(a)))
+    assert text == ("Auftrag 4aef2c02 · rowboat/vorschlaege_anlegen · fehler"
+                    " · Grund: Ergebnis in falscher Form")
+    assert fuers_protokoll(ZIEL, _mcp(a))["grund"] == "Ergebnis in falscher Form"
+
+# --- Sales-Abgleich: Fehlergrund und Zahlenfelder ---
+
+import pytest  # noqa: E402
+
+from ergebnis_text import GRUND_NICHT_ANZEIGBAR, GRUENDE  # noqa: E402
+
+FEHLER_ANTWORT = dict(ANTWORT, stand="fehler", ergebnis=None)
+
+
+def _fehler(text):
+    return dict(FEHLER_ANTWORT, fehler=text)
+
+
+def test_gruende_enthalten_alle_quellen():
+    for text in ("Unbekannte Auftragsart oder Version", "Eingabe passt nicht zum Vertrag",
+                 "Rowboat hat einen Punkt nicht angenommen", "Ergebnis passt nicht zum Vertrag",
+                 "Abholer: interner Fehler", "Rowboat nicht erreichbar", "Rowboat: Schlüssel abgelehnt",
+                 "Rowboat: unerwartete Antwort", "Bearbeitung bei Sales abgebrochen",
+                 "Bearbeitung bei Rowboat abgebrochen", "Fehler ohne Angabe",
+                 "Auftragsart oder Version ist bei Sales nicht bekannt",
+                 "Auftragsart ist bei Sales nicht freigeschaltet",
+                 "Veraendernde Auftragsart ohne festgelegten Testkontakt",
+                 "Auftragsart ist bei Sales noch nicht ausfuehrbar",
+                 "Eingabe passt nicht zur Form der Auftragsart",
+                 "Ergebnis passt nicht zur Form der Auftragsart",
+                 "Ausfuehrung bei Sales gescheitert", "Ergebnis in falscher Form"):
+        assert text in GRUENDE, text
+
+
+@pytest.mark.parametrize("grund", sorted(GRUENDE))
+@pytest.mark.parametrize("zusatz", ["", ": Mail an Anna Beispiel", " : x"])
+def test_fehlergrund_der_liste_erscheint(grund, zusatz):
+    erwartet = f"Auftrag 4aef2c02 · rowboat/vorschlaege_anlegen · fehler · Grund: {grund}"
+    for form in (_fehler(grund + zusatz), _mcp(_fehler(grund.upper() + zusatz))):
+        text = vorschau(ZIEL, form)
+        assert text == erwartet
+        assert "Anna" not in text
+        d = fuers_protokoll(ZIEL, form)
+        assert d["stand"] == "fehler" and d["grund"] == grund
+        assert "Anna" not in json.dumps(d)
+
+
+@pytest.mark.parametrize("fremd", ["Mail an Anna Beispiel", "Anna Beispiel: Rowboat nicht erreichbar",
+                                   "Titel: Angebot für Beispiel GmbH", "x" * 400, "Fehler ohne Angabe!"])
+def test_fremder_grund_nicht_anzeigbar(fremd):
+    text = vorschau(ZIEL, _fehler(fremd))
+    assert text.endswith("fehler · Grund: " + GRUND_NICHT_ANZEIGBAR)
+    assert "Anna" not in text and "Beispiel" not in text and "xxx" not in text
+    d = fuers_protokoll(ZIEL, _fehler(fremd))
+    assert d["grund"] == GRUND_NICHT_ANZEIGBAR
+    assert "Anna" not in json.dumps(d) and "Beispiel" not in json.dumps(d)
+
+
+@pytest.mark.parametrize("leer", [None, "", "   ", ": nur Zusatz", 5, ["Rowboat nicht erreichbar"]])
+def test_leerer_oder_fehlender_grund(leer):
+    a = dict(FEHLER_ANTWORT, fehler=leer)
+    assert vorschau(ZIEL, a).endswith("Grund: Grund nicht anzeigbar")
+    assert fuers_protokoll(ZIEL, a)["grund"] == "Grund nicht anzeigbar"
+    ohne = dict(FEHLER_ANTWORT)
+    assert vorschau(ZIEL, ohne).endswith("Grund: Grund nicht anzeigbar")
+
+
+def test_grund_nur_bei_stand_fehler():
+    a = dict(ANTWORT, fehler="Rowboat nicht erreichbar")
+    assert "Grund" not in vorschau(ZIEL, a)
+    assert "grund" not in fuers_protokoll(ZIEL, a)
+
+
+ZAEHL = {
+    "termine_heute": {"anzahl": 3, "anzahl_kunden": 1, "quellen_stumm": 0},
+    "freigaben_zaehlen": {"wartend": 4, "fehlgeschlagen": 1},
+    "post_offen": {"chats_unbeantwortet": 5, "mails_offen": 2},
+}
+
+
+@pytest.mark.parametrize("art", sorted(ZAEHL))
+def test_zahlenfelder_der_zaehlarten_erscheinen(art):
+    a = dict(ANTWORT, an="sales", art=art, ergebnis=ZAEHL[art])
+    text = vorschau(ZIEL, a)
+    assert text.startswith(f"Auftrag 4aef2c02 · sales/{art} · fertig")
+    for name, n in ZAEHL[art].items():
+        assert f"{name}: {n}" in text
+    d = fuers_protokoll(ZIEL, _mcp(a))
+    assert d["zahlen"] == ZAEHL[art] and d["listen"] == {}
+
+
+def test_nur_ganze_zahlen_ab_null_oben():
+    erg = {"ok": 3, "null": 0, "negativ": -1, "komma": 1.5, "ganz_als_float": 2.0, "wahr": True,
+           "falsch": False, "text": "7", "verschachtelt": {"tief": 9}, "liste": [1, 2]}
+    a = dict(ANTWORT, ergebnis=erg)
+    text = vorschau(ZIEL, a)
+    assert "ok: 3" in text and "null: 0" in text and "liste: 2" in text
+    for nicht in ("negativ", "komma", "ganz_als_float", "wahr", "falsch", "text", "tief", "verschachtelt"):
+        assert nicht not in text, nicht
+    assert fuers_protokoll(ZIEL, a)["zahlen"] == {"ok": 3, "null": 0}
+
+
+def test_zahlenname_folgt_der_regel_der_listennamen():
+    erg = {"Anna Beispiel": 5, "A": 1, "x" * 30: 2, "mit-strich": 3, "gut_1": 4}
+    a = dict(ANTWORT, ergebnis=erg)
+    text = vorschau(ZIEL, a)
+    assert text.endswith("gut_1: 4") or "gut_1: 4" in text
+    for nicht in ("Anna", "A:", "xxx", "mit-strich"):
+        assert nicht not in text
+    assert fuers_protokoll(ZIEL, a)["zahlen"] == {"gut_1": 4}

@@ -434,7 +434,12 @@ Datenbank auf dem Mini-PC lauscht. Die Befehle auf dem Mini-PC laufen wie oben i
     Link); die acht Zeichen sind der Anfang von `art_hash` der Art im Vertrag von `<commit-2>`.
     `printf '%s\n' "SELECT count(*) FROM auftrag.auftraege WHERE an = 'rowboat';" | <psql>` liefert `0`: Ohne Zeile in
     `auftrag.brain_arten` lehnt die Datenbank jeden Auftrag an Rowboat ab. Dieser Schritt liest nur und ändert nichts.
-19. **Eigenes Ja des Betreibers:** Freischaltung, erst hinter der Schwelle: Die Koordination meldet harte Sperre,
+19. **Laden vergleichen:** Der Laden des Dienstes (`AUFTRAGSBUCH_LADEN`) und der des Abholers (`ABHOLER_LADEN`)
+    müssen gleich sein; weichen sie ab, holt der Abholer nichts ab und Aufträge laufen still ab. Auf dem Mini-PC, nur
+    die Namen vergleichen, kein Wert wird ausgegeben, nur das Wort `gleich` oder `verschieden`:
+    `awk -F= '$1=="AUFTRAGSBUCH_LADEN"{a=$2} $1=="ABHOLER_LADEN"{b=$2} END{print (a!="" && a==b) ? "gleich" : "verschieden"}' laufzeit/werte.env`.
+    Bei `verschieden` anhalten und nicht freischalten. Dieser Schritt liest nur und ändert nichts.
+20. **Eigenes Ja des Betreibers:** Freischaltung, erst hinter der Schwelle: Die Koordination meldet harte Sperre,
     Herkunft und Ergebnistext ohne Personendaten als im Betrieb gemessen, und eigene Messung bestätigt es
     (die Prüfung der Werkzeuge je Agent aus Stufe 3, Schritt 9 nennt keinen offenen Zugang mehr; ein Plan ohne
     Eingangs-Kopf mit Ziel
@@ -442,6 +447,10 @@ Datenbank auf dem Mini-PC lauscht. Die Befehle auf dem Mini-PC laufen wie oben i
     `printf '%s\n' "INSERT INTO auftrag.brain_arten (an, art, version) VALUES ('rowboat', 'vorschlaege_anlegen', 2);" | <psql>`.
     Danach liefert `printf '%s\n' 'SELECT an, art, version FROM auftrag.brain_arten ORDER BY 1;' | <psql>` genau
     `brain | probe | 1` und `rowboat | vorschlaege_anlegen | 2`.
+
+**post_pruefen bleibt gesperrt (keine Zeile in brain_arten), bis die Herkunft im Auftrag steht.** Der Auftrag hat
+kein Herkunftsfeld (`100_auftragsbuch_brain.sql`, Zeilen 52 bis 53), und Sales vertraut jedem Auftrag mit
+`von='brain'`. Für lesende Arten ist das tragbar, für Entwürfe nicht. Die Herkunft kommt mit einer späteren Migration.
 
 **Kurzer Rückweg, falls Schritt 16 scheitert:**
 
