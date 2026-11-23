@@ -125,6 +125,7 @@ export type AppView =
   | 'bg-tasks'
   | 'apps'
   | 'integrations'
+  | 'vibemind-spaces'
   | 'spaces'
 
 // Views that count as "using a feature" — first visit sets a person property

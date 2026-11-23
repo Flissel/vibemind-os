@@ -17,6 +17,7 @@ import {
   Pin,
   Trash2,
   Plug,
+  Orbit,
   LoaderIcon,
   Mail,
   MoreHorizontal,
@@ -201,6 +202,7 @@ type SidebarContentPanelProps = {
   onOpenBgTasks?: () => void
   onOpenApps?: () => void
   onOpenIntegrations?: () => void
+  onOpenVibemindSpaces?: () => void
   /** Open a specific app (pinned in the sidebar) inside the Apps view. */
   onOpenApp?: (folder: string) => void
   /** Open one space (org + space) in the Spaces view. */
@@ -226,7 +228,7 @@ type SidebarContentPanelProps = {
   /** Starts the mascot-guided product tour. */
   onStartTour?: () => void
   /** Which primary destination is currently active, for nav highlighting. */
-  activeNav?: 'assistant' | 'home' | 'email' | 'meetings' | 'code' | 'knowledge' | 'agents' | 'apps' | 'integrations' | 'spaces' | 'workspaces' | null
+  activeNav?: 'assistant' | 'home' | 'email' | 'meetings' | 'code' | 'knowledge' | 'agents' | 'apps' | 'integrations' | 'vibemind-spaces' | 'spaces' | 'workspaces' | null
   /** Live meeting recording state, so the recording row can show its indicator/stop. */
   meetingRecordingState?: 'idle' | 'connecting' | 'recording' | 'stopping'
   recordingMeetingSource?: string | null
@@ -456,6 +458,7 @@ export function SidebarContentPanel({
   onOpenBgTasks,
   onOpenApps,
   onOpenIntegrations,
+  onOpenVibemindSpaces,
   onOpenApp,
   onOpenSpace,
   onOpenSpaces,
@@ -1090,6 +1093,15 @@ export function SidebarContentPanel({
                 <span className="flex-1 truncate">Integrationen</span>
               </SidebarMenuButton>
             </SidebarMenuItem>
+            {/* VibeMind: Lese-Ansicht der Spaces des Gehirns (WorkDir/vibemind-spaces), ohne Ausfuehren. */}
+            {onOpenVibemindSpaces && (
+              <SidebarMenuItem>
+                <SidebarMenuButton data-tour-id="nav-vibemind-spaces" isActive={activeNav === 'vibemind-spaces'} onClick={onOpenVibemindSpaces}>
+                  <Orbit />
+                  <span className="flex-1 truncate">VibeMind-Spaces</span>
+                </SidebarMenuButton>
+              </SidebarMenuItem>
+            )}
             {pinnedApps.map(({ folder, name }) => (
               <SidebarMenuItem key={folder}>
                 <ContextMenu>
