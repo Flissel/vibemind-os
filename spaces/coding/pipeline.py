@@ -58,9 +58,18 @@ class StufenFehler(Exception):
 
 
 def auftragsordner() -> Path:
-    """Ordner mit einer JSON-Datei je Auftrag (``CODING_PIPELINE_DIR``)."""
+    """Ordner mit einer JSON-Datei je Auftrag.
+
+    ``CODING_PIPELINE_DIR``, sonst ``%LOCALAPPDATA%/VibeMind/coding_auftraege``
+    (ohne ``LOCALAPPDATA``: im Benutzerordner). Der Stand liegt nie im Repo.
+    """
     roh = os.environ.get("CODING_PIPELINE_DIR")
-    ordner = Path(roh) if roh else Path(__file__).resolve().parents[2] / "data" / "coding_auftraege"
+    if roh:
+        ordner = Path(roh)
+    else:
+        lokal = os.environ.get("LOCALAPPDATA")
+        basis = Path(lokal) if lokal else Path.home() / ".local" / "share"
+        ordner = basis / "VibeMind" / "coding_auftraege"
     ordner.mkdir(parents=True, exist_ok=True)
     return ordner
 
@@ -485,6 +494,31 @@ def liste(grenze: int = 20) -> Dict[str, Any]:
     """Die neuesten Auftraege, neueste zuerst."""
     auftraege = _alle()
     return {"anzahl": len(auftraege), "auftraege": [_sicht(a) for a in auftraege[: max(1, int(grenze))]]}
+
+
+UNTERBROCHEN = "unterbrochen: der Dienst wurde waehrend des Laufs neu gestartet"
+
+
+def unterbrochene_schliessen() -> Dict[str, Any]:
+    """Setzt jeden Auftrag im Zustand ``laeuft`` auf ``fehlgeschlagen`` (Grund: unterbrochen).
+
+    Ein Lauf lebt nur im Prozess, der ihn gestartet hat. Nach dessen Neustart
+    bliebe der Auftrag fuer immer auf ``laeuft``. Nur der Prozess, dem die Laeufe
+    gehoeren, ruft das auf, und nur einmal beim Start - nie ein lesender Aufrufer,
+    sonst beendet er fremde laufende Auftraege. Wartende Auftraege bleiben.
+    """
+    geschlossen: List[str] = []
+    with _SPERRE:
+        for auftrag in _alle():
+            if auftrag.get("zustand") != LAEUFT:
+                continue
+            eintrag = auftrag["stufen"].get(auftrag.get("stufe", ""), {})
+            if eintrag.get("zustand") == LAEUFT:
+                eintrag.update(zustand=FEHLGESCHLAGEN, fehler=UNTERBROCHEN, ende=time.time())
+            auftrag.update(zustand=FEHLGESCHLAGEN, fehler=UNTERBROCHEN)
+            _speichern(auftrag)
+            geschlossen.append(auftrag["id"])
+    return {"anzahl": len(geschlossen), "auftraege": geschlossen}
 
 
 def abbrechen(auftrag: Optional[str] = None) -> Dict[str, Any]:
