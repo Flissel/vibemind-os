@@ -256,6 +256,11 @@ class SweDesignMcpServerTests(unittest.TestCase):
         forward = {"arbeitspakete": [{**ARBEITSPAKETE["arbeitspakete"][0], "haengt_ab_von": ["AP-02"]}]}
         self.assertIn("haengt_ab_von: unbekannter Bezug AP-02", self.refused(
             "design_stufe_abgeben", run_id=run_id, stufe="arbeitspakete", ergebnis=forward))
+        too_many = {"arbeitspakete": [ARBEITSPAKETE["arbeitspakete"][0]] * 9}
+        self.assertEqual(
+            self.refused("design_stufe_abgeben", run_id=run_id, stufe="arbeitspakete", ergebnis=too_many),
+            "ergebnis_ungueltig: arbeitspakete: hoechstens 8 Pakete, groeber schneiden",
+        )
         self.assertEqual(self.call("design_status", run_id=run_id)["zustand"], "laeuft")
         self.assertNotIn((run_id, "entwurf.json"), self.db.artifacts)
 

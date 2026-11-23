@@ -13,7 +13,7 @@ Stand 23.11.2026.
 | `mcp_server.py` | Werkzeug-Dienst `spaces-swedesign`: Stufenlauf, Prüfungen, Entwurf. Kein Modell. | neu, getestet, noch nicht in OpenFang eingetragen |
 | `tests/test_mcp_server.py` | Vertragstests ohne Netz | 11 grün |
 | `ANZEIGE.md` | Was der Space in der App zeigt | Vorlage für Felix |
-| `ENTWURF_FORMAT.md` | Format des fertigen Entwurfs für Coding | Vorschlag, noch nicht abgestimmt |
+| `ENTWURF_FORMAT.md` | Format des fertigen Entwurfs für Coding | von Coding angenommen |
 | `wizard_handler.py` | Schrittfolge des alten Shuttle-Wizards in der App | läuft nur im voice-Backend, siehe unten |
 | `swe_desgine/` | Untermodul `vibemind-software-design-space` (RE-Dienst) | siehe unten |
 

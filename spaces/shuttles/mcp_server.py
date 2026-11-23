@@ -57,6 +57,9 @@ PRIORITIES = ("muss", "soll", "kann")
 RUN_ID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9-]{0,63}$")
 MAX_TEXT = 8000
 MAX_ITEMS = 200
+# One package becomes one coding order; more than this does not fit the
+# coding agent's daily budget (agreed with the Coding space, 2026-11-23).
+MAX_PACKAGES = 8
 
 _RUN_ID = {"type": "string", "minLength": 1, "maxLength": 64, "pattern": RUN_ID_PATTERN.pattern}
 
@@ -361,7 +364,10 @@ def _check_arbeitspakete(
     requirement_ids = {item["id"] for item in requirements}
     block_ids = {item["id"] for item in blocks}
     packages: list[dict[str, Any]] = []
-    for index, raw in enumerate(_objects(result.get("arbeitspakete"), "arbeitspakete", minimum=1)):
+    raw_packages = _objects(result.get("arbeitspakete"), "arbeitspakete", minimum=1)
+    if len(raw_packages) > MAX_PACKAGES:
+        raise _bad("arbeitspakete", f"hoechstens {MAX_PACKAGES} Pakete, groeber schneiden")
+    for index, raw in enumerate(raw_packages):
         path = f"arbeitspakete[{index}]"
         earlier = {package["id"] for package in packages}
         packages.append({

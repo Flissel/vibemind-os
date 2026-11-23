@@ -1,7 +1,6 @@
 # Entwurf: Format `vibemind.entwurf/1`
 
-Stand 23.11.2026. Vorschlag der Software-Design-Sitzung, mit Coding über die Koordination abzustimmen.
-Bis zur Zusage kann sich das Format ändern; danach nur noch mit neuer Versionsnummer.
+Stand 23.11.2026. Von Coding angenommen. Änderungen nur noch mit neuer Versionsnummer.
 
 Der Entwurf ist das Ergebnis eines Laufs im SWE-Design-Space und die Eingabe für den Project Space.
 Er ist ein JSON-Objekt. Der Dienst `spaces-swedesign` baut es ohne Modell aus den vier geprüften
@@ -96,6 +95,7 @@ kann es übergehen.
 - Jede Muss-Anforderung ist von mindestens einem Paket gedeckt (`muss_gedeckt` ist immer `true`;
   sonst wird die Stufe abgelehnt). Soll- und Kann-Anforderungen ohne Paket stehen in
   `anforderungen_ohne_paket`.
+- Höchstens 8 Arbeitspakete.
 - `datenmodell` und `schnittstellen` dürfen leer sein. `tech_stack` und `bausteine` nicht.
 
 ## Was der Dienst nicht zusichert
@@ -104,8 +104,24 @@ kann es übergehen.
 - Ob offene Fragen beantwortet sind. Coding sollte `pruefung.offene_fragen` ansehen.
 - Dateipfade, Repository oder Zielordner. Wohin gebaut wird, entscheidet Coding.
 
-## Fragen an Coding
+## Mit Coding abgestimmt (23.11.2026)
 
-1. Reicht ein Arbeitspaket als Einheit für einen Coding-Auftrag, oder braucht ihr kleinere Schritte?
-2. Braucht ihr im Entwurf ein Feld für das Ziel (neues Projekt oder bestehendes Repository)?
-3. Nehmt ihr den Entwurf über die `run_id` an, oder soll er als Ganzes im Auftrag stehen?
+Coding nimmt `vibemind.entwurf/1` an. Vereinbart ist:
+
+1. **Ein Arbeitspaket ist ein Coding-Auftrag.** Coding arbeitet die Pakete in der Reihenfolge der Liste
+   ab und zerlegt selbst weiter. Pakete werden grob geschnitten (ein Baustein oder eine Funktion mit
+   Test). Der Dienst lehnt mehr als 8 Pakete ab, weil mehr nicht in das Tagesbudget von Coding passt.
+2. **Kein Feld für das Ziel in Version 1.** Coding leitet den Projektordner aus der `run_id` ab. Im
+   Entwurf steht nie ein Pfad. Bauen in ein bestehendes Repository wäre Version 2 mit einem Feld `ziel`
+   (`art`: `neu` oder `bestehend`, dazu ein Name).
+3. **Übergabe als Kopie.** Wer übergibt, liest den Entwurf mit `design_entwurf_lesen {run_id}` und gibt
+   das JSON-Objekt unverändert an `coding.auftrag_starten` (Feld `entwurf`, dazu die Kennung des
+   Arbeitspakets). Coding braucht keinen Zugang zu den Tabellen dieses Space.
+
+Coding liest: `format`, `run_id`, `titel`, `kontext.zusammenfassung`, `architektur.tech_stack`, je Paket
+`titel`, `beschreibung`, `annahmekriterien`, und die Anforderungen, auf die das Paket zeigt. Die
+`annahmekriterien` des Pakets sind das, woran die Stufe `pruefung` von Coding misst.
+`pruefung.offene_fragen` größer als 0 zeigt Coding als Hinweis und lehnt deshalb nicht ab.
+
+Der Dienst prüft Freitext nicht auf Pfade. Dass kein Pfad im Entwurf steht, ist eine Vorgabe an den
+Agenten, keine Zusicherung des Dienstes; Coding lehnt Pfade aus der Eingabe selbst ab.
