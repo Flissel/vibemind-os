@@ -112,7 +112,13 @@ def test_stand_zeigt_stufe_paket_und_dateien_aus_den_dateien_der_engine(tmp_path
     weiter = pipeline.stand()
     assert weiter["aktuelles_paket"] == "AP-02" and weiter["zustand"] == pipeline.LAEUFT
     assert [p["zustand"] for p in weiter["pakete"]] == ["fertig", "laeuft", "wartet"]
-    assert weiter["pakete"][0]["pruefungen"] == [{"befehl": "node --test test/ap-01.test.js", "bestanden": True}]
+    assert weiter["pakete"][0]["pruefungen"] == [
+        {"befehl": "node --test test/ap-01.test.js", "bestanden": True, "ausgefuehrt": True}]
+    # Eine Pruefung, die noch laeuft oder wartet, ist nicht "nicht bestanden", sondern nicht ausgefuehrt.
+    assert weiter["pakete"][1]["pruefungen"][0]["ausgefuehrt"] is False
+    assert weiter["pakete"][2]["pruefungen"][0] == {
+        "befehl": "node --test test/ap-01.test.js test/ap-02.test.js test/ap-03.test.js", "bestanden": False,
+        "ausgefuehrt": False}
 
 
 def test_fertig_erst_mit_abschluss_der_engine_und_ergebnis_von_der_platte(tmp_path: Path) -> None:

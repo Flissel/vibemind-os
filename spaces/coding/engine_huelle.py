@@ -148,7 +148,8 @@ def _pakete(auftrag: Dict[str, Any]) -> List[Dict[str, Any]]:
             # Ein Pfad, der aus dem Zielordner hinausfuehrt, wird nie auf der Platte nachgesehen.
             "dateien": [f for f in gemeldet if _unter_wurzel(aus / f, aus) and (aus / f).is_file()],
             "pruefungen": [
-                {"befehl": str(a.get("command") or ""), "bestanden": a.get("status") == "completed"} for a in pruef
+                {"befehl": str(a.get("command") or ""), "bestanden": a.get("status") == "completed",
+                 "ausgefuehrt": a.get("status") in ("completed", "failed")} for a in pruef
             ],
             "fehler": str(gescheitert.get("error_message") or "") if gescheitert else None,
         })

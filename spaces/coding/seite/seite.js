@@ -78,7 +78,10 @@ function zeigeStand(stand) {
       karte.appendChild(zeile);
     }
     for (const x of p.pruefungen || []) {
-      const zeile = el("p", x.bestanden ? "Bestanden: " : "Nicht bestanden: ");
+      // Eine Prüfung, die noch nicht gelaufen ist, ist nicht "nicht bestanden".
+      const offen = x.ausgefuehrt === false
+        || (x.ausgefuehrt === undefined && p.pruefung !== "fertig" && p.pruefung !== "fehlgeschlagen");
+      const zeile = el("p", offen ? "Noch nicht geprüft: " : x.bestanden ? "Bestanden: " : "Nicht bestanden: ");
       zeile.appendChild(el("code", x.befehl));
       karte.appendChild(zeile);
     }
