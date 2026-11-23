@@ -1,0 +1,137 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SWE Design – Entwurf B: Bauplan als Dokument</title>
+<!-- Entwurf B: Der fertige Bauplan als ruhig lesbares Dokument, die Stufen nur als Randleiste. -->
+<style>
+  :root {
+    --grund: rgb(10, 8, 18); --flaeche: rgb(20, 17, 32); --flaeche-2: rgb(28, 24, 44); --linie: rgba(240, 232, 255, .10);
+    --text: rgb(240, 232, 255); --leise: rgba(200, 192, 222, .72); --akzent: rgb(255, 102, 51);
+    --akzent-zart: rgba(255, 102, 51, .14); --akzent-rand: rgba(255, 102, 51, .45); --gut: rgb(68, 214, 140); --warn: rgb(240, 180, 70);
+  }
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; }
+  body { margin: 0; background: var(--grund); color: var(--text); font: 16px/1.6 "Segoe UI", system-ui, sans-serif; }
+  .rahmen { display: grid; grid-template-columns: 230px minmax(0, 1fr); max-width: 1120px; margin: 0 auto; gap: 36px; padding: 28px; }
+  @media (max-width: 820px) { .rahmen { grid-template-columns: 1fr; gap: 12px; padding: 16px; } }
+
+  nav { position: sticky; top: 20px; align-self: start; font-size: 14px; }
+  @media (max-width: 820px) { nav { position: static; } nav ol { display: flex; flex-wrap: wrap; gap: 6px; } nav li { margin: 0 !important; } }
+  nav .ueber { font-size: 12px; letter-spacing: .08em; text-transform: uppercase; color: var(--akzent); margin-bottom: 10px; }
+  nav ol { list-style: none; margin: 0; padding: 0; }
+  nav li { margin-bottom: 4px; }
+  nav a { display: flex; gap: 10px; align-items: center; padding: 6px 10px; border-radius: 8px; color: var(--text); text-decoration: none; border: 1px solid transparent; }
+  nav a:hover, nav a:focus-visible { background: var(--flaeche); border-color: var(--linie); outline: none; }
+  nav .marke { width: 20px; height: 20px; border-radius: 50%; display: grid; place-items: center; font-size: 11px; background: var(--gut); color: #04140b; flex: none; }
+  nav .stand { margin-top: 16px; padding: 12px; border-radius: 10px; background: var(--flaeche); border: 1px solid var(--linie); color: var(--leise); }
+  nav .stand strong { color: var(--text); display: block; }
+
+  article { max-width: 72ch; }
+  h1 { font-size: 28px; line-height: 1.25; margin: 0 0 6px; }
+  .zeile { color: var(--leise); font-size: 14px; margin-bottom: 20px; }
+  blockquote { margin: 0 0 28px; padding: 14px 18px; border-left: 3px solid var(--akzent); background: var(--flaeche); border-radius: 0 10px 10px 0; color: var(--text); }
+  h2 { font-size: 20px; margin: 40px 0 8px; padding-top: 8px; scroll-margin-top: 16px; }
+  h2 small { font-size: 13px; color: var(--leise); font-weight: 400; margin-left: 8px; }
+  h3 { font-size: 16px; margin: 20px 0 4px; }
+  p { margin: 0 0 12px; }
+  ul { margin: 0 0 12px; padding-left: 20px; }
+  .leise { color: var(--leise); }
+  .prio { display: inline-block; font-size: 12px; padding: 0 8px; border-radius: 999px; border: 1px solid var(--linie); color: var(--leise); margin-left: 6px; vertical-align: 2px; }
+  .prio.muss { color: var(--akzent); border-color: var(--akzent-rand); }
+  .frage { padding: 10px 14px; border-radius: 10px; background: rgba(240, 180, 70, .08); border: 1px solid rgba(240, 180, 70, .35); margin-bottom: 8px; }
+  .frage strong { color: var(--warn); }
+  .paket { padding: 14px 16px; border-radius: 12px; background: var(--flaeche); border: 1px solid var(--linie); margin-bottom: 12px; }
+  .paket h3 { margin-top: 0; }
+  .paket .bezug { font-size: 14px; color: var(--leise); }
+  table { width: 100%; border-collapse: collapse; font-size: 15px; margin-bottom: 12px; }
+  th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--linie); vertical-align: top; }
+  th { color: var(--leise); font-weight: 500; }
+  .schluss { margin-top: 36px; padding: 16px 18px; border-radius: 12px; border: 1px solid var(--akzent-rand); background: var(--akzent-zart); display: flex; flex-wrap: wrap; justify-content: space-between; gap: 12px; align-items: center; }
+  .knopf { font: inherit; font-weight: 600; color: #1b0a03; background: var(--akzent); border: 0; border-radius: 8px; padding: 9px 16px; }
+  .knopf:disabled { opacity: .5; cursor: not-allowed; }
+</style>
+</head>
+<body>
+<div class="rahmen">
+  <nav aria-label="Inhalt">
+    <div class="ueber">SWE Design · Bauplan</div>
+    <ol id="inhalt"></ol>
+    <div class="stand" id="stand"></div>
+  </nav>
+  <article id="doc"></article>
+</div>
+<script src="beispiel-lauf.js"></script>
+<script>
+"use strict";
+const d = window.BEISPIEL.fertig, e = d.entwurf, k = e.kontext;
+const PRIO = { muss: "Muss", soll: "Soll", kann: "Kann" };
+const anf = Object.fromEntries(e.anforderungen.map(r => [r.id, r]));
+const bst = Object.fromEntries(e.architektur.bausteine.map(b => [b.id, b]));
+const pak = Object.fromEntries(e.arbeitspakete.map((p, i) => [p.id, i + 1]));
+const doc = document.getElementById("doc");
+const el = (tag, text, cls) => { const x = document.createElement(tag); if (text != null) x.textContent = text; if (cls) x.className = cls; return x; };
+const liste = (xs) => { const ul = el("ul"); xs.forEach(x => ul.append(el("li", x))); return ul; };
+const abschnitte = [];
+function abschnitt(id, titel, zusatz) {
+  const h = el("h2", titel); h.id = id; if (zusatz) h.append(el("small", zusatz));
+  doc.append(h); abschnitte.push([id, titel]);
+}
+const datum = (s) => new Date(s).toLocaleString("de-DE", { dateStyle: "long", timeStyle: "short" });
+
+doc.append(el("h1", e.titel));
+doc.append(el("div", `Bauplan vom ${datum(e.erstellt_am)} · in 6 Schritten entstanden`, "zeile"));
+doc.append(el("blockquote", e.aufgabe));
+
+abschnitt("worum", "Worum es geht");
+doc.append(el("p", k.zusammenfassung));
+doc.append(el("h3", "Für wen"), liste(k.zielnutzer));
+doc.append(el("h3", "Was wir annehmen"), liste(k.annahmen));
+if (k.nicht_ziele.length) doc.append(el("h3", "Was nicht dazugehört"), liste(k.nicht_ziele));
+
+if (k.offene_fragen.length) {
+  abschnitt("fragen", "Vor dem Bauen klären", `${k.offene_fragen.length} offen`);
+  k.offene_fragen.forEach(f => { const x = el("div", null, "frage"); x.append(el("strong", "Offen: "), document.createTextNode(f)); doc.append(x); });
+}
+
+abschnitt("anforderungen", "Was es können muss", `${e.anforderungen.length} Anforderungen`);
+for (const r of e.anforderungen) {
+  const h = el("h3", r.titel); h.append(el("span", PRIO[r.prioritaet] + (r.art === "nicht_funktional" ? " · Qualität" : ""), "prio " + r.prioritaet));
+  doc.append(h, el("p", r.beschreibung, "leise"));
+  doc.append(el("p", "Fertig, wenn:"), liste(r.annahmekriterien));
+}
+
+abschnitt("bauweise", "Wie es gebaut wird");
+const t = el("table"); const kopf = el("tr"); kopf.append(el("th", "Bereich"), el("th", "Wahl"), el("th", "Warum")); t.append(kopf);
+e.architektur.tech_stack.forEach(x => { const tr = el("tr"); tr.append(el("td", x.bereich), el("td", x.wahl), el("td", x.grund, "leise")); t.append(tr); });
+doc.append(t);
+doc.append(el("h3", "Bausteine"), liste(e.architektur.bausteine.map(b => `${b.name}: ${b.aufgabe}`)));
+doc.append(el("h3", "Was gespeichert wird"), liste(e.architektur.datenmodell.map(m => `${m.name}: ${m.felder.map(f => f.name).join(", ")}`)));
+if (e.architektur.schnittstellen?.length) doc.append(el("h3", "Schnittstellen"), liste(e.architektur.schnittstellen.map(s => `${s.name}: ${s.beschreibung}`)));
+
+abschnitt("pakete", "In welcher Reihenfolge gebaut wird", `${e.arbeitspakete.length} Pakete`);
+e.arbeitspakete.forEach((p, i) => {
+  const box = el("div", null, "paket");
+  box.append(el("h3", `${i + 1}. ${p.titel}`), el("p", p.beschreibung));
+  box.append(el("p", "Fertig, wenn:"), liste(p.annahmekriterien));
+  const nach = p.haengt_ab_von.length ? "Nach Paket " + p.haengt_ab_von.map(x => pak[x]).join(", ") + ". " : "Kann sofort beginnen. ";
+  box.append(el("div", nach + "Deckt: " + p.anforderungen.map(id => anf[id].titel).join(", ") + ". Baustein: " + p.bausteine.map(id => bst[id].name).join(", ") + ".", "bezug"));
+  doc.append(box);
+});
+
+const ohne = e.pruefung.anforderungen_ohne_paket.map(id => anf[id].titel);
+const s = el("div", null, "schluss");
+const sp = el("div");
+sp.append(el("strong", e.pruefung.muss_gedeckt ? "Jede Muss-Anforderung ist von einem Paket gedeckt." : "Nicht jede Muss-Anforderung ist gedeckt."));
+if (ohne.length) sp.append(el("div", "Bewusst nicht im Bau: " + ohne.join(", ") + ".", "leise"));
+const b = el("button", "An den Project Space geben", "knopf"); b.type = "button"; b.disabled = true; b.title = "Entwurf: noch nicht verdrahtet";
+s.append(sp, b); doc.append(s);
+
+const inhalt = document.getElementById("inhalt");
+abschnitte.forEach(([id, titel]) => { const a = el("a"); a.href = "#" + id; a.append(el("span", "✓", "marke"), el("span", titel)); const li = el("li"); li.append(a); inhalt.append(li); });
+const stand = document.getElementById("stand");
+stand.append(el("strong", "Fertig und geprüft"), el("div", `${e.anforderungen.length} Anforderungen · ${e.architektur.bausteine.length} Bausteine · ${e.arbeitspakete.length} Pakete · ${k.offene_fragen.length} offene Fragen`));
+</script>
+</body>
+</html>

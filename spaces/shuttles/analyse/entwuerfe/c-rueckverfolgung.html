@@ -1,0 +1,151 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SWE Design – Entwurf C: Rückverfolgung</title>
+<!-- Entwurf C: Vor der Übergabe sehen, ob jede Anforderung in einem Paket landet – Anforderungen gegen Pakete. -->
+<style>
+  :root {
+    --grund: rgb(10, 8, 18); --flaeche: rgb(20, 17, 32); --flaeche-2: rgb(28, 24, 44); --linie: rgba(240, 232, 255, .10);
+    --text: rgb(240, 232, 255); --leise: rgba(200, 192, 222, .72); --akzent: rgb(255, 102, 51);
+    --akzent-zart: rgba(255, 102, 51, .16); --akzent-rand: rgba(255, 102, 51, .45); --gut: rgb(68, 214, 140); --warn: rgb(240, 180, 70);
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--grund); color: var(--text); font: 15px/1.5 "Segoe UI", system-ui, sans-serif; }
+  .seite { max-width: 1180px; margin: 0 auto; padding: 22px 28px 40px; }
+  @media (max-width: 700px) { .seite { padding: 16px; } }
+  .ueber { font-size: 12px; letter-spacing: .08em; text-transform: uppercase; color: var(--akzent); }
+  h1 { margin: 2px 0 4px; font-size: 22px; }
+  .leise { color: var(--leise); }
+
+  .pruefungen { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin: 18px 0; }
+  @media (max-width: 760px) { .pruefungen { grid-template-columns: 1fr; } }
+  .pruefung { background: var(--flaeche); border: 1px solid var(--linie); border-radius: 10px; padding: 12px 14px; display: flex; gap: 10px; }
+  .pruefung .marke { width: 24px; height: 24px; border-radius: 50%; flex: none; display: grid; place-items: center; font-weight: 700; font-size: 13px; }
+  .pruefung.gut .marke { background: var(--gut); color: #04140b; }
+  .pruefung.offen .marke { background: var(--warn); color: #1c1300; }
+  .pruefung strong { display: block; }
+
+  .tafel { background: var(--flaeche); border: 1px solid var(--linie); border-radius: 12px; padding: 16px 18px; margin-top: 14px; }
+  .tafel h2 { margin: 0 0 2px; font-size: 17px; }
+  .rollen { overflow-x: auto; margin-top: 10px; }
+  table { border-collapse: separate; border-spacing: 0; width: 100%; min-width: 640px; }
+  th, td { padding: 8px 10px; border-bottom: 1px solid var(--linie); text-align: left; vertical-align: middle; }
+  thead th { font-weight: 500; color: var(--leise); font-size: 13px; vertical-align: bottom; }
+  thead th.pk { text-align: center; width: 96px; }
+  thead th.pk span { display: block; color: var(--text); font-weight: 600; }
+  td.zelle { text-align: center; }
+  .punkt { display: inline-block; width: 14px; height: 14px; border-radius: 50%; background: var(--akzent); }
+  .prio { font-size: 12px; color: var(--leise); margin-left: 6px; }
+  .prio.muss { color: var(--akzent); }
+  .zustand { font-size: 13px; white-space: nowrap; }
+  .zustand.gut { color: var(--gut); }
+  .zustand.offen { color: var(--warn); }
+  tbody tr { cursor: pointer; }
+  tbody tr:hover td, tbody tr:focus-visible td { background: var(--flaeche-2); outline: none; }
+  tbody tr[aria-selected="true"] td { background: var(--akzent-zart); }
+  .hell { box-shadow: inset 0 0 0 2px var(--akzent-rand); border-radius: 6px; }
+  .detail { margin-top: 12px; padding: 12px 14px; border-radius: 10px; background: var(--flaeche-2); border: 1px solid var(--linie); min-height: 48px; }
+  .detail ul { margin: 6px 0 0; padding-left: 18px; }
+
+  .uebergabe { margin-top: 18px; padding: 16px 18px; border-radius: 12px; border: 1px solid var(--akzent-rand); background: var(--akzent-zart); display: flex; flex-wrap: wrap; gap: 12px; justify-content: space-between; align-items: center; }
+  .uebergabe ol { margin: 6px 0 0; padding-left: 20px; }
+  .knopf { font: inherit; font-weight: 600; color: #1b0a03; background: var(--akzent); border: 0; border-radius: 8px; padding: 9px 16px; }
+  .knopf:disabled { opacity: .5; cursor: not-allowed; }
+</style>
+</head>
+<body>
+<div class="seite">
+  <div class="ueber">SWE Design · Übergabe prüfen</div>
+  <h1 id="titel"></h1>
+  <div class="leise">Klick auf eine Zeile zeigt, woran das Paket die Anforderung als erfüllt erkennt.</div>
+  <div class="pruefungen" id="pruefungen"></div>
+
+  <section class="tafel">
+    <h2>Anforderungen und Pakete</h2>
+    <div class="leise">Ein Punkt heißt: dieses Paket baut die Anforderung.</div>
+    <div class="rollen"><table id="matrix"></table></div>
+    <div class="detail" id="detail" aria-live="polite"></div>
+  </section>
+
+  <section class="tafel">
+    <h2>Bausteine und Pakete</h2>
+    <div class="rollen"><table id="bausteine"></table></div>
+  </section>
+
+  <div class="uebergabe" id="uebergabe"></div>
+</div>
+<script src="beispiel-lauf.js"></script>
+<script>
+"use strict";
+const e = window.BEISPIEL.fertig.entwurf, p = e.pruefung;
+const PRIO = { muss: "Muss", soll: "Soll", kann: "Kann" };
+const el = (tag, text, cls) => { const x = document.createElement(tag); if (text != null) x.textContent = text; if (cls) x.className = cls; return x; };
+const nr = Object.fromEntries(e.arbeitspakete.map((a, i) => [a.id, i + 1]));
+document.getElementById("titel").textContent = e.titel;
+
+// Drei Prüfungen, die heute schon im Entwurf stehen (pruefung), in Worten.
+const anf = Object.fromEntries(e.anforderungen.map(r => [r.id, r]));
+const ohne = p.anforderungen_ohne_paket.map(id => anf[id]);
+const prf = [
+  [p.muss_gedeckt, "Alle Muss-Anforderungen gedeckt", p.muss_gedeckt ? `${e.anforderungen.filter(r => r.prioritaet === "muss").length} von ${e.anforderungen.filter(r => r.prioritaet === "muss").length}` : "es fehlen welche"],
+  [!p.bausteine_ohne_paket.length, "Jeder Baustein wird gebaut", p.bausteine_ohne_paket.length ? `${p.bausteine_ohne_paket.length} ohne Paket` : `${e.architektur.bausteine.length} Bausteine in ${e.arbeitspakete.length} Paketen`],
+  [!p.offene_fragen, p.offene_fragen ? `${p.offene_fragen} Fragen noch offen` : "Keine offenen Fragen", p.offene_fragen ? "Übergabe geht, Antworten fließen ins Paket" : ""],
+];
+const box = document.getElementById("pruefungen");
+prf.forEach(([ok, titel, text]) => { const x = el("div", null, "pruefung " + (ok ? "gut" : "offen")); const t = el("div"); t.append(el("strong", titel), el("span", text, "leise")); x.append(el("span", ok ? "✓" : "!", "marke"), t); box.append(x); });
+
+// Matrix Anforderung × Paket.
+const m = document.getElementById("matrix");
+const kopf = el("tr"); kopf.append(el("th", "Anforderung"));
+e.arbeitspakete.forEach((a, i) => { const th = el("th", null, "pk"); th.append(el("span", `Paket ${i + 1}`), document.createTextNode(a.titel)); kopf.append(th); });
+kopf.append(el("th", "Stand"));
+const thead = el("thead"); thead.append(kopf); m.append(thead);
+const tbody = el("tbody"); m.append(tbody);
+const detail = document.getElementById("detail");
+function zeige(r, tr) {
+  tbody.querySelectorAll("tr").forEach(x => x.setAttribute("aria-selected", String(x === tr)));
+  m.querySelectorAll(".hell").forEach(x => x.classList.remove("hell"));
+  tr.querySelectorAll("td.zelle .punkt").forEach(x => x.classList.add("hell"));
+  detail.replaceChildren();
+  const pak = e.arbeitspakete.filter(a => a.anforderungen.includes(r.id));
+  detail.append(el("strong", r.titel), el("div", r.beschreibung, "leise"));
+  if (!pak.length) { detail.append(el("div", "Kein Paket baut das. Bei einer Kann-Anforderung ist das erlaubt; sie bleibt im Bauplan stehen.")); return; }
+  pak.forEach(a => { const ul = el("ul"); a.annahmekriterien.forEach(x => ul.append(el("li", x))); detail.append(el("div", `Paket ${nr[a.id]} „${a.titel}“ ist fertig, wenn:`), ul); });
+}
+e.anforderungen.forEach((r, i) => {
+  const tr = el("tr"); tr.tabIndex = 0;
+  const td = el("td"); td.append(document.createTextNode(r.titel), el("span", PRIO[r.prioritaet], "prio " + r.prioritaet)); tr.append(td);
+  e.arbeitspakete.forEach(a => { const c = el("td", null, "zelle"); if (a.anforderungen.includes(r.id)) { const pt = el("span", null, "punkt"); pt.setAttribute("aria-label", "ja"); c.append(pt); } tr.append(c); });
+  const gedeckt = e.arbeitspakete.some(a => a.anforderungen.includes(r.id));
+  tr.append(el("td", gedeckt ? "✓ gedeckt" : "bewusst offen", "zustand " + (gedeckt ? "gut" : "offen")));
+  tr.addEventListener("click", () => zeige(r, tr));
+  tr.addEventListener("keydown", (ev) => { if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); zeige(r, tr); } });
+  tbody.append(tr);
+  if (i === 0) zeige(r, tr);
+});
+
+// Bausteine × Pakete.
+const b = document.getElementById("bausteine");
+const bk = el("tr"); bk.append(el("th", "Baustein"), el("th", "Aufgabe"), el("th", "Gebaut in")); b.append(bk);
+e.architektur.bausteine.forEach(x => {
+  const tr = el("tr");
+  const in_ = e.arbeitspakete.filter(a => a.bausteine.includes(x.id)).map(a => `Paket ${nr[a.id]}`);
+  tr.append(el("td", x.name), el("td", x.aufgabe, "leise"), el("td", in_.join(", ") || "—"));
+  b.append(tr);
+});
+
+// Übergabe: was der Project Space bekommt.
+const u = document.getElementById("uebergabe");
+const links = el("div");
+links.append(el("strong", `Der Project Space bekommt ${e.arbeitspakete.length} Aufträge in dieser Reihenfolge:`));
+const ol = el("ol");
+e.arbeitspakete.forEach(a => ol.append(el("li", a.titel + (a.haengt_ab_von.length ? ` (nach Paket ${a.haengt_ab_von.map(x => nr[x]).join(", ")})` : ""))));
+links.append(ol);
+if (ohne.length) links.append(el("div", "Nicht dabei: " + ohne.map(r => r.titel).join(", ") + " (Kann).", "leise"));
+const k = el("button", "An den Project Space geben", "knopf"); k.type = "button"; k.disabled = true; k.title = "Entwurf: noch nicht verdrahtet";
+u.append(links, k);
+</script>
+</body>
+</html>

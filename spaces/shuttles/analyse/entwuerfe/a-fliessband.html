@@ -1,0 +1,212 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SWE Design – Entwurf A: Fließband</title>
+<!-- Entwurf A: Wo stehe ich, was kam heraus, was passiert als Nächstes – auf einen Blick. -->
+<style>
+  :root {
+    /* Farben der App: Grund und Text aus dem Multiverse, Akzent des Space swedesign (255,102,51). */
+    --grund: rgb(10, 8, 18); --flaeche: rgb(20, 17, 32); --flaeche-2: rgb(28, 24, 44); --linie: rgba(240, 232, 255, .10);
+    --text: rgb(240, 232, 255); --leise: rgba(200, 192, 222, .70); --akzent: rgb(255, 102, 51);
+    --akzent-zart: rgba(255, 102, 51, .16); --akzent-rand: rgba(255, 102, 51, .45);
+    --gut: rgb(68, 214, 140); --warn: rgb(240, 180, 70);
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--grund); color: var(--text); font: 15px/1.5 "Segoe UI", system-ui, sans-serif; }
+  .schalter { position: fixed; top: 8px; right: 12px; font-size: 12px; color: var(--leise); z-index: 2; }
+  .schalter button { font: inherit; color: var(--text); background: var(--flaeche-2); border: 1px solid var(--linie); border-radius: 6px; padding: 3px 8px; cursor: pointer; }
+  @media (max-width: 760px) { .schalter { position: static; padding: 8px 16px 0; text-align: right; } }
+  .schalter button[aria-pressed="true"] { border-color: var(--akzent-rand); background: var(--akzent-zart); }
+
+  header { padding: 22px 28px 6px; max-width: 1180px; margin: 0 auto; }
+  .ueber { font-size: 12px; letter-spacing: .08em; text-transform: uppercase; color: var(--akzent); }
+  h1 { margin: 2px 0 6px; font-size: 22px; font-weight: 600; }
+  .satz { margin: 0; color: var(--leise); max-width: 80ch; }
+
+  .jetzt { max-width: 1180px; margin: 16px auto 0; padding: 0 28px; display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  .jetzt > div { background: var(--flaeche); border: 1px solid var(--linie); border-radius: 10px; padding: 14px 16px; }
+  .jetzt .gerade { border-color: var(--akzent-rand); background: linear-gradient(0deg, var(--flaeche), var(--akzent-zart)); }
+  .jetzt h2 { margin: 0 0 4px; font-size: 12px; text-transform: uppercase; letter-spacing: .07em; color: var(--leise); font-weight: 600; }
+  .jetzt p { margin: 0; font-size: 16px; }
+  .jetzt small { display: block; color: var(--leise); margin-top: 4px; }
+  @media (max-width: 760px) { .jetzt { grid-template-columns: 1fr; } }
+
+  ol.band { list-style: none; max-width: 1180px; margin: 18px auto 0; padding: 0 28px; display: grid; grid-template-columns: repeat(6, 1fr); gap: 8px; }
+  @media (max-width: 980px) { ol.band { grid-template-columns: repeat(3, 1fr); } }
+  @media (max-width: 560px) { ol.band { grid-template-columns: 1fr; } }
+  .band button {
+    width: 100%; height: 100%; text-align: left; cursor: pointer; font: inherit; color: var(--text);
+    background: var(--flaeche); border: 1px solid var(--linie); border-radius: 10px; padding: 10px 12px 12px; position: relative;
+  }
+  .band button:disabled { cursor: default; opacity: .55; }
+  .band button.laeuft:disabled { opacity: 1; }
+  .band .kopf { display: flex; align-items: center; gap: 8px; font-weight: 600; }
+  .band .marke { width: 22px; height: 22px; flex: none; border-radius: 50%; display: grid; place-items: center; font-size: 12px; background: var(--flaeche-2); color: var(--leise); }
+  .band .fertig .marke { background: var(--gut); color: #04140b; }
+  .band .laeuft { border-color: var(--akzent-rand); }
+  .band .laeuft .marke { background: var(--akzent); color: #1b0a03; animation: puls 1.4s ease-in-out infinite; }
+  .band .kurz { margin-top: 6px; font-size: 13px; color: var(--leise); }
+  .band button[aria-pressed="true"] { background: var(--flaeche-2); box-shadow: inset 0 -3px 0 var(--akzent); }
+  @keyframes puls { 50% { opacity: .45; } }
+  @media (prefers-reduced-motion: reduce) { .band .laeuft .marke { animation: none; } }
+  button:focus-visible { outline: 2px solid var(--akzent); outline-offset: 2px; }
+
+  main { max-width: 1180px; margin: 18px auto 32px; padding: 0 28px; }
+  .tafel { background: var(--flaeche); border: 1px solid var(--linie); border-radius: 12px; padding: 18px 20px; }
+  .tafel h2 { margin: 0 0 2px; font-size: 18px; }
+  .tafel .wozu { margin: 0 0 14px; color: var(--leise); }
+  .tafel h3 { margin: 18px 0 6px; font-size: 13px; text-transform: uppercase; letter-spacing: .06em; color: var(--leise); }
+  .tafel p { max-width: 78ch; }
+  .tafel ul { margin: 0; padding-left: 18px; }
+  .gitter { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 10px; }
+  .karte { background: var(--flaeche-2); border: 1px solid var(--linie); border-radius: 10px; padding: 10px 12px; }
+  .karte strong { display: block; }
+  .karte .prio { font-size: 12px; color: var(--leise); }
+  .karte .prio.muss { color: var(--akzent); }
+  .karte ul { color: var(--leise); font-size: 14px; margin-top: 6px; }
+  .frage { display: flex; gap: 10px; align-items: flex-start; background: rgba(240, 180, 70, .08); border: 1px solid rgba(240, 180, 70, .35); border-radius: 10px; padding: 10px 12px; margin-bottom: 8px; }
+  .frage::before { content: "?"; flex: none; width: 22px; height: 22px; border-radius: 50%; display: grid; place-items: center; background: var(--warn); color: #1c1300; font-weight: 700; }
+  .uebergabe { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; justify-content: space-between; margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--linie); }
+  .knopf { font: inherit; font-weight: 600; color: #1b0a03; background: var(--akzent); border: 0; border-radius: 8px; padding: 9px 16px; cursor: pointer; }
+  .knopf:disabled { opacity: .5; cursor: not-allowed; }
+  .leise { color: var(--leise); }
+  table { width: 100%; border-collapse: collapse; }
+  td, th { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--linie); vertical-align: top; }
+  th { color: var(--leise); font-weight: 500; }
+</style>
+</head>
+<body>
+<div class="schalter" role="group" aria-label="Beispiel umschalten">Beispiel:
+  <button type="button" data-fall="laufend">läuft</button>
+  <button type="button" data-fall="fertig">fertig</button>
+</div>
+<header>
+  <div class="ueber">SWE Design · von der Idee zum Bauplan</div>
+  <h1 id="titel"></h1>
+  <p class="satz" id="satz"></p>
+</header>
+<section class="jetzt" aria-live="polite">
+  <div class="gerade"><h2>Gerade</h2><p id="gerade"></p><small id="gerade-wer"></small></div>
+  <div><h2>Als Nächstes</h2><p id="naechstes"></p><small id="naechstes-wer"></small></div>
+</section>
+<ol class="band" id="band" aria-label="Stufen"></ol>
+<main><div class="tafel" id="tafel"></div></main>
+
+<script src="beispiel-lauf.js"></script>
+<script>
+"use strict";
+// Klare Sprache statt Feldnamen. Kennungen (REQ-, BST-, AP-) stehen nur im Hintergrund.
+const STUFEN = {
+  anforderung:   { name: "Idee",          tun: "Dein Satz ist aufgenommen.",                         wer: "sofort" },
+  klaerung:      { name: "Klären",        tun: "Für wen ist es, was gehört nicht dazu?",            wer: "Agent, etwa 1 Minute" },
+  requirements:  { name: "Anforderungen", tun: "Prüfbare Anforderungen schreiben.",                 wer: "Agent, etwa 2 Minuten" },
+  architektur:   { name: "Bauweise",      tun: "Technik wählen und in Bausteine schneiden.",        wer: "Agent, etwa 2 Minuten" },
+  arbeitspakete: { name: "Arbeitspakete", tun: "Die Arbeit in Pakete für den Project Space teilen.", wer: "Agent, etwa 1 Minute" },
+  entwurf:       { name: "Bauplan",       tun: "Alles prüfen und zum Bauplan zusammenfügen.",       wer: "sofort, ohne Agent" },
+};
+const PRIO = { muss: "Muss", soll: "Soll", kann: "Kann" };
+let fall = "laufend", gewaehlt = null;
+
+const el = (tag, text, cls) => { const e = document.createElement(tag); if (text != null) e.textContent = text; if (cls) e.className = cls; return e; };
+const liste = (xs) => { const ul = el("ul"); xs.forEach(x => ul.append(el("li", x))); return ul; };
+const daten = () => window.BEISPIEL[fall];
+const titelVon = (d, id) => (d.ergebnisse.requirements?.anforderungen || []).find(r => r.id === id)?.titel || id;
+
+function kurz(name, d) {
+  const e = d.ergebnisse;
+  switch (name) {
+    case "anforderung": return "aufgenommen";
+    case "klaerung": return e.klaerung && `${e.klaerung.zielnutzer.length} Zielgruppen, ${e.klaerung.offene_fragen.length} offene Fragen`;
+    case "requirements": return e.requirements && `${e.requirements.anforderungen.length} Anforderungen, ${e.requirements.anforderungen.filter(r => r.prioritaet === "muss").length} davon Muss`;
+    case "architektur": return e.architektur && `${e.architektur.tech_stack[0].wahl} · ${e.architektur.bausteine.length} Bausteine`;
+    case "arbeitspakete": return e.arbeitspakete && `${e.arbeitspakete.arbeitspakete.length} Pakete`;
+    case "entwurf": return d.entwurf && "geprüft, bereit";
+  }
+}
+const hat = (name, d) => name === "anforderung" || (name === "entwurf" ? !!d.entwurf : !!d.ergebnisse[name]);
+
+const TAFEL = {
+  anforderung(t, d) { t.append(el("p", d.lauf.titel)); t.append(el("p", "Daraus wird in fünf Schritten ein Bauplan, den der Project Space bauen kann.", "leise")); },
+  klaerung(t, d) {
+    const k = d.ergebnisse.klaerung;
+    t.append(el("p", k.zusammenfassung));
+    if (k.offene_fragen.length) { t.append(el("h3", "Offene Fragen an dich")); k.offene_fragen.forEach(f => t.append(el("div", f, "frage"))); }
+    t.append(el("h3", "Für wen"), liste(k.zielnutzer));
+    t.append(el("h3", "Angenommen"), liste(k.annahmen));
+    if (k.nicht_ziele.length) t.append(el("h3", "Gehört nicht dazu"), liste(k.nicht_ziele));
+  },
+  requirements(t, d) {
+    const g = el("div", null, "gitter");
+    for (const r of d.ergebnisse.requirements.anforderungen) {
+      const k = el("div", null, "karte");
+      k.append(el("span", PRIO[r.prioritaet] + (r.art === "nicht_funktional" ? " · Qualität" : ""), "prio " + r.prioritaet), el("strong", r.titel), el("div", r.beschreibung, "leise"));
+      k.append(el("div", "Fertig, wenn:", "prio"), liste(r.annahmekriterien));
+      g.append(k);
+    }
+    t.append(g);
+  },
+  architektur(t, d) {
+    const a = d.ergebnisse.architektur;
+    t.append(el("h3", "Technik"));
+    const tab = el("table"); a.tech_stack.forEach(x => { const tr = el("tr"); tr.append(el("th", x.bereich), el("td", x.wahl), el("td", x.grund, "leise")); tab.append(tr); }); t.append(tab);
+    t.append(el("h3", "Bausteine"));
+    const g = el("div", null, "gitter"); a.bausteine.forEach(b => { const k = el("div", null, "karte"); k.append(el("strong", b.name), el("div", b.aufgabe, "leise")); g.append(k); }); t.append(g);
+    if (a.datenmodell.length) t.append(el("h3", "Was gespeichert wird"), liste(a.datenmodell.map(m => `${m.name}: ${m.felder.map(f => f.name).join(", ")}`)));
+  },
+  arbeitspakete(t, d) {
+    const g = el("div", null, "gitter");
+    d.ergebnisse.arbeitspakete.arbeitspakete.forEach((p, i) => {
+      const k = el("div", null, "karte");
+      k.append(el("span", `Paket ${i + 1}` + (p.haengt_ab_von.length ? ` · nach Paket ${p.haengt_ab_von.map(x => +x.slice(3)).join(", ")}` : ""), "prio"), el("strong", p.titel), el("div", p.beschreibung, "leise"));
+      k.append(el("div", "Deckt: " + p.anforderungen.map(id => titelVon(d, id)).join(", "), "prio"));
+      g.append(k);
+    });
+    t.append(g);
+  },
+  entwurf(t, d) {
+    const e = d.entwurf, p = e.pruefung;
+    t.append(el("p", `${e.anforderungen.length} Anforderungen, ${e.architektur.bausteine.length} Bausteine, ${e.arbeitspakete.length} Arbeitspakete. Jede Muss-Anforderung ist von einem Paket gedeckt.`));
+    if (p.anforderungen_ohne_paket.length) t.append(el("p", "Bewusst nicht im Bau: " + p.anforderungen_ohne_paket.map(id => titelVon(d, id)).join(", ") + ".", "leise"));
+    if (p.offene_fragen) { t.append(el("h3", "Vor dem Bauen klären")); d.ergebnisse.klaerung.offene_fragen.forEach(f => t.append(el("div", f, "frage"))); }
+    const u = el("div", null, "uebergabe");
+    u.append(el("span", `Der Project Space baut die ${e.arbeitspakete.length} Pakete nacheinander, je Paket ein Auftrag.`, "leise"));
+    const b = el("button", "An den Project Space geben", "knopf"); b.type = "button"; b.disabled = true; b.title = "Entwurf: noch nicht verdrahtet";
+    u.append(b); t.append(u);
+  },
+};
+
+function zeichne() {
+  const d = daten();
+  if (!gewaehlt || !hat(gewaehlt, d)) gewaehlt = [...d.lauf.stufen].reverse().find(s => hat(s.name, d)).name;
+  document.querySelectorAll(".schalter button").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.fall === fall)));
+  document.getElementById("titel").textContent = d.lauf.titel;
+  document.getElementById("satz").textContent = "„" + (d.entwurf ? d.entwurf.aufgabe : window.BEISPIEL.fertig.entwurf.aufgabe) + "“";
+
+  const lauf = d.lauf, aktuell = lauf.aktuelle_stufe;
+  const naechste = aktuell ? lauf.stufen[lauf.stufen.findIndex(s => s.name === aktuell) + 1] : null;
+  document.getElementById("gerade").textContent = aktuell ? STUFEN[aktuell].tun : "Der Bauplan ist fertig und geprüft.";
+  document.getElementById("gerade-wer").textContent = aktuell ? `Schritt ${lauf.stufe_nr + 1} von ${lauf.stufen_gesamt} · ${STUFEN[aktuell].wer}` : "alle 6 Schritte erledigt";
+  document.getElementById("naechstes").textContent = naechste ? STUFEN[naechste.name].name + ": " + STUFEN[naechste.name].tun : (aktuell ? "Bauplan prüfen." : "Du gibst den Bauplan an den Project Space.");
+  document.getElementById("naechstes-wer").textContent = naechste ? STUFEN[naechste.name].wer : (aktuell ? "" : "dein Klick, unten auf dieser Seite");
+
+  const band = document.getElementById("band"); band.replaceChildren();
+  lauf.stufen.forEach((s, i) => {
+    const b = el("button", null, s.zustand); b.type = "button";
+    const kopf = el("div", null, "kopf"); kopf.append(el("span", s.zustand === "fertig" ? "✓" : String(i + 1), "marke"), el("span", STUFEN[s.name].name));
+    b.append(kopf, el("div", kurz(s.name, d) || (s.zustand === "laeuft" ? "läuft …" : "wartet"), "kurz"));
+    b.disabled = !hat(s.name, d); b.setAttribute("aria-pressed", String(gewaehlt === s.name));
+    b.addEventListener("click", () => { gewaehlt = s.name; zeichne(); });
+    const li = el("li"); li.append(b); band.append(li);
+  });
+
+  const t = document.getElementById("tafel"); t.replaceChildren();
+  t.append(el("h2", STUFEN[gewaehlt].name), el("p", STUFEN[gewaehlt].tun, "wozu"));
+  TAFEL[gewaehlt](t, d);
+}
+document.querySelectorAll(".schalter button").forEach(b => b.addEventListener("click", () => { fall = b.dataset.fall; gewaehlt = null; zeichne(); }));
+zeichne();
+</script>
+</body>
+</html>
