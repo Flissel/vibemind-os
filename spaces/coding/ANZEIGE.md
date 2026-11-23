@@ -114,6 +114,23 @@ Die Zielangabe unten ist der geplante Ort.
 Die acht alten `code.*`-Ereignisse zeigen auf die Engine. Vorschlag: abschalten, solange die Engine aus ist,
 damit kein Satz dort hängen bleibt. Das entscheidet die Koordination.
 
+## 5a. Was `coding.stand` und `coding.ergebnis` mit der Engine liefern (Stand 23.11., gebaut)
+
+Ein Entwurf `vibemind.entwurf/1` wird ein Auftrag der Engine. Die Felder kommen bei jeder Abfrage aus den Dateien
+der Engine, nicht aus Meldungen:
+
+| Anzeige | Feld | Quelle |
+|---|---|---|
+| Auftragsliste | `titel`, `herkunft`, `stufe`, `zustand`, `angelegt` | Auftragsbuch der Pipeline, Zustand aus den Aufgabendateien |
+| Stufenleiste | `stufen[]` mit `annahme`, `plan`, `bau`, `pruefung`, `abschluss` | `bau` und `pruefung` aus dem Status der Aufgaben, `abschluss` aus der Abschlussdatei der Engine |
+| Laufendes Paket | `aktuelles_paket`, `pakete[]` mit `zustand`, `bau`, `pruefung`, `fehler` | je Arbeitspaket eine Aufgabendatei |
+| Geschriebene Dateien | `pakete[].dateien` | `output_files` erledigter Aufgaben, nur wenn die Datei auf der Platte liegt |
+| Prüfausgang | `pakete[].pruefungen[]` mit `befehl`, `bestanden` | Prüfaufgaben der Engine |
+| Ergebnis | `zielordner`, `dateien`, `pruefung`, `dauer_s`, `bericht` | Ausgabeordner; fehlt eine gemeldete Datei, gibt es kein Ergebnis |
+
+Fertig ist ein Auftrag erst, wenn die Engine ihren Abschluss geschrieben hat **und** alle Aufgaben erledigt sind.
+`angestossen` sagt, ob der Erzeuger gestartet wurde; ohne Anstoß bleibt der Auftrag auf `wartet`.
+
 ## 6. Offen
 
 - Ob Felix den schlanken Weg (Pipeline über `brain-coder`) statt der Coding-Engine will.

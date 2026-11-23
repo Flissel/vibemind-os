@@ -118,8 +118,19 @@ def _speichern(auftrag: Dict[str, Any]) -> None:
     ziel = _pfad(auftrag["id"])
     vorlaeufig = ziel.with_suffix(".tmp")
     with _SPERRE:
-        vorlaeufig.write_text(json.dumps(auftrag, ensure_ascii=False, indent=2), encoding="utf-8")
+        # Felder mit "_" sind bei jedem Lesen neu berechnet und gehoeren nicht in die Datei.
+        fest = {k: v for k, v in auftrag.items() if not k.startswith("_")}
+        vorlaeufig.write_text(json.dumps(fest, ensure_ascii=False, indent=2), encoding="utf-8")
         os.replace(vorlaeufig, ziel)
+
+
+def _auffrischen(auftrag: Dict[str, Any]) -> Dict[str, Any]:
+    """Auftraege der Engine tragen keinen eigenen Stand: er wird aus ihren Dateien gelesen."""
+    if auftrag.get("art") == "engine":
+        from spaces.coding import engine_huelle
+
+        engine_huelle.auffrischen(auftrag)
+    return auftrag
 
 
 def _laden(auftrag_id: str) -> Dict[str, Any]:
@@ -127,14 +138,14 @@ def _laden(auftrag_id: str) -> Dict[str, Any]:
     if not pfad.exists():
         raise PipelineFehler(f"Auftrag {auftrag_id} gibt es nicht")
     with _SPERRE:
-        return json.loads(pfad.read_text(encoding="utf-8"))
+        return _auffrischen(json.loads(pfad.read_text(encoding="utf-8")))
 
 
 def _alle() -> List[Dict[str, Any]]:
     auftraege: List[Dict[str, Any]] = []
     for pfad in auftragsordner().glob("*.json"):
         try:
-            auftraege.append(json.loads(pfad.read_text(encoding="utf-8")))
+            auftraege.append(_auffrischen(json.loads(pfad.read_text(encoding="utf-8"))))
         except (OSError, ValueError) as fehler:
             logger.warning("Auftragsdatei %s nicht lesbar: %s", pfad.name, fehler)
     auftraege.sort(key=lambda a: a.get("angelegt", 0), reverse=True)
@@ -221,66 +232,18 @@ def _json_aus(text: str) -> Dict[str, Any]:
 ENTWURF_V1 = "vibemind.entwurf/1"
 
 
-def _texte(werte: Any) -> List[str]:
-    return [str(x) for x in werte] if isinstance(werte, list) else []
-
-
-def _aus_entwurf_v1(entwurf: Dict[str, Any], arbeitspaket: Optional[str]) -> Dict[str, Any]:
-    """Ein Arbeitspaket aus ``vibemind.entwurf/1`` (Software-Design) wird ein Auftrag.
-
-    Der ganze Entwurf steht als Kopie im Auftrag. Pfade liest diese Funktion nicht;
-    wohin gebaut wird, entscheidet allein die Pipeline.
-    """
-    pakete = [p for p in (entwurf.get("arbeitspakete") or []) if isinstance(p, dict)]
-    if not pakete:
-        raise PipelineFehler("Der Entwurf hat keine Arbeitspakete")
-    kennungen = [str(p.get("id")) for p in pakete]
-    if arbeitspaket is None and len(pakete) == 1:
-        arbeitspaket = kennungen[0]
-    if arbeitspaket not in kennungen:
-        raise PipelineFehler("Pflichtangabe arbeitspaket fehlt oder ist unbekannt; vorhanden: " + ", ".join(kennungen))
-    paket = pakete[kennungen.index(arbeitspaket)]
-    aufgabe = str(paket.get("beschreibung") or paket.get("titel") or "").strip()
-    if not aufgabe:
-        raise PipelineFehler(f"Arbeitspaket {arbeitspaket} nennt keine Aufgabe")
-
-    bezug = set(_texte(paket.get("anforderungen")))
-    anforderungen: List[str] = []
-    for anforderung in entwurf.get("anforderungen") or []:
-        if isinstance(anforderung, dict) and str(anforderung.get("id")) in bezug:
-            zeile = f"{anforderung.get('id')} ({anforderung.get('prioritaet', '')}): {anforderung.get('titel', '')}"
-            beschreibung = str(anforderung.get("beschreibung") or "").strip()
-            anforderungen.append(f"{zeile} - {beschreibung}" if beschreibung else zeile)
-
-    architektur = entwurf.get("architektur") if isinstance(entwurf.get("architektur"), dict) else {}
-    kontext_roh = entwurf.get("kontext") if isinstance(entwurf.get("kontext"), dict) else {}
-    kontext: List[str] = []
-    if kontext_roh.get("zusammenfassung"):
-        kontext.append(str(kontext_roh["zusammenfassung"]))
-    for wahl in architektur.get("tech_stack") or []:
-        if isinstance(wahl, dict):
-            kontext.append(f"{wahl.get('bereich', '')}: {wahl.get('wahl', '')}")
-
-    pruefung = entwurf.get("pruefung") if isinstance(entwurf.get("pruefung"), dict) else {}
-    hinweise: List[str] = []
-    offen = pruefung.get("offene_fragen")
-    if isinstance(offen, int) and offen > 0:
-        hinweise.append(f"Der Entwurf hat {offen} offene Frage(n)")
-
-    gesamttitel = str(entwurf.get("titel") or "").strip()
-    pakettitel = str(paket.get("titel") or "").strip()
-    return {
-        "herkunft": "entwurf",
-        "titel": " / ".join(t for t in (gesamttitel, f"{arbeitspaket} {pakettitel}".strip()) if t),
-        "aufgabe": aufgabe,
-        "anforderungen": anforderungen,
-        "annahmekriterien": _texte(paket.get("annahmekriterien")),
-        "kontext": kontext,
-        "hinweise": hinweise,
-        "run_id": str(entwurf.get("run_id") or ""),
-        "arbeitspaket": arbeitspaket,
-        "entwurf": entwurf,
-    }
+def _als_entwurf(entwurf: Any) -> Optional[Dict[str, Any]]:
+    """Der Entwurf als Mapping, wenn er das Format ``vibemind.entwurf/…`` traegt; sonst ``None``."""
+    if isinstance(entwurf, str) and entwurf.lstrip().startswith("{"):
+        try:
+            entwurf = json.loads(entwurf)
+        except ValueError:
+            return None
+    if not isinstance(entwurf, dict) or not str(entwurf.get("format") or "").startswith("vibemind.entwurf/"):
+        return None
+    if entwurf["format"] != ENTWURF_V1:
+        raise PipelineFehler(f"Unbekanntes Entwurfsformat {entwurf['format']}; bekannt ist {ENTWURF_V1}")
+    return entwurf
 
 
 def _eingabe(aufgabe: Optional[str], entwurf: Any, arbeitspaket: Optional[str] = None) -> Dict[str, Any]:
@@ -295,10 +258,6 @@ def _eingabe(aufgabe: Optional[str], entwurf: Any, arbeitspaket: Optional[str] =
         except ValueError:
             gelesen = None
         entwurf = gelesen if isinstance(gelesen, dict) else {"aufgabe": entwurf.strip()}
-    if isinstance(entwurf, dict) and str(entwurf.get("format") or "").startswith("vibemind.entwurf/"):
-        if entwurf["format"] != ENTWURF_V1:
-            raise PipelineFehler(f"Unbekanntes Entwurfsformat {entwurf['format']}; bekannt ist {ENTWURF_V1}")
-        return _aus_entwurf_v1(entwurf, arbeitspaket)
     if isinstance(entwurf, dict):
         text = str(entwurf.get("aufgabe") or entwurf.get("beschreibung") or aufgabe or "").strip()
         if not text:
@@ -482,6 +441,10 @@ def ausfuehren(auftrag_id: str, agent: AgentAufruf, melder: Optional[Melder] = N
 
 def _sicht(auftrag: Dict[str, Any]) -> Dict[str, Any]:
     """Was Liste und Stand zeigen."""
+    if auftrag.get("art") == "engine":
+        from spaces.coding import engine_huelle
+
+        return engine_huelle.sicht(auftrag)
     return {
         "auftrag": auftrag["id"],
         "titel": auftrag["titel"],
@@ -511,7 +474,9 @@ def auftrag_starten(
     zielordner: Optional[str] = None,
     titel: Optional[str] = None,
     arbeitspaket: Optional[str] = None,
+    ohne_npm: bool = True,
     *,
+    anstoss: Optional[Callable[[Dict[str, Any]], bool]] = None,
     agent: Optional[AgentAufruf] = None,
     melder: Optional[Melder] = None,
     im_hintergrund: bool = True,
@@ -521,8 +486,22 @@ def auftrag_starten(
     Ohne ``agent`` bleibt der Auftrag nach der Annahme auf ``wartet`` stehen; es
     laeuft kein Agent. Mit ``agent`` laufen die uebrigen Stufen.
     """
-    eingabe = _eingabe(aufgabe, entwurf, arbeitspaket)
     auftrag_id = f"c-{time.strftime('%Y%m%d')}-{uuid.uuid4().hex[:8]}"
+    roh = _als_entwurf(entwurf)
+    if roh is not None:
+        # Ein Entwurf geht an die Coding-Engine: Aufgabendateien schreiben, dann
+        # den Erzeuger ueber genau eine Stelle anstossen. Ohne ``anstoss`` bleibt
+        # der Auftrag auf ``wartet``; es startet nichts.
+        from spaces.coding import engine_huelle
+
+        neu = engine_huelle.auftrag_anlegen(roh, auftrag_id, titel=titel, arbeitspaket=arbeitspaket,
+                                            ohne_npm=ohne_npm)
+        _speichern(neu)
+        _melde(melder, neu, "annahme", FERTIG)
+        neu["angestossen"] = bool(anstoss(dict(neu))) if anstoss else False
+        _speichern(neu)
+        return _sicht(_auffrischen(neu))
+    eingabe = _eingabe(aufgabe, entwurf, arbeitspaket)
     jetzt = time.time()
     if not zielordner and eingabe.get("run_id"):
         # Alle Pakete eines Entwurfs bauen in denselben Projektordner.
@@ -565,6 +544,10 @@ def ergebnis(auftrag: Optional[str] = None) -> Dict[str, Any]:
     gewaehlt = _waehle(auftrag, nur=(FERTIG,) if not auftrag else None)
     if gewaehlt["zustand"] != FERTIG:
         raise PipelineFehler(f"Auftrag {gewaehlt['id']} ist {gewaehlt['zustand']}, es gibt noch kein Ergebnis")
+    if gewaehlt.get("art") == "engine":
+        from spaces.coding import engine_huelle
+
+        return engine_huelle.ergebnis(gewaehlt)
     return {"auftrag": gewaehlt["id"], "titel": gewaehlt["titel"], **gewaehlt["ergebnis"]}
 
 
@@ -588,7 +571,7 @@ def unterbrochene_schliessen() -> Dict[str, Any]:
     geschlossen: List[str] = []
     with _SPERRE:
         for auftrag in _alle():
-            if auftrag.get("zustand") != LAEUFT:
+            if auftrag.get("zustand") != LAEUFT or auftrag.get("art") == "engine":
                 continue
             eintrag = auftrag["stufen"].get(auftrag.get("stufe", ""), {})
             if eintrag.get("zustand") == LAEUFT:

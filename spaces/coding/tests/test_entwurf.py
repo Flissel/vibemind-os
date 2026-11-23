@@ -1,93 +1,215 @@
-"""Tests fuer die Annahme eines Entwurfs im Format ``vibemind.entwurf/1``."""
+"""Tests: ein Entwurf ``vibemind.entwurf/1`` wird ein Auftrag der Engine.
+
+Die Engine laeuft hier nicht. Ihr Fortschritt wird so nachgestellt, wie sie ihn
+selbst festhaelt: in den Aufgabendateien, im Ausgabeordner und in der
+Abschlussdatei.
+"""
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 import pytest
 
 from spaces.coding import pipeline
 
+BEISPIEL = Path(__file__).resolve().parents[1] / "beispiele" / "aufgabenliste.entwurf.json"
+
 
 @pytest.fixture(autouse=True)
 def _ablage(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setenv("CODING_PIPELINE_DIR", str(tmp_path / "auftraege"))
-    monkeypatch.setenv("CODING_WORKSPACE_ROOT", str(tmp_path))
+    monkeypatch.setenv("CODING_WORKSPACE_ROOT", str(tmp_path / "arbeit"))
     return tmp_path
 
 
-def _entwurf(offene_fragen: int = 0) -> Dict[str, Any]:
-    return {
-        "format": "vibemind.entwurf/1",
-        "run_id": "lauf 42/../x",
-        "titel": "Aufgabentafel",
-        "aufgabe": "Bau mir eine Aufgabentafel.",
-        "kontext": {"zusammenfassung": "Eine kleine Tafel fuer Aufgaben."},
-        "anforderungen": [
-            {"id": "REQ-001", "art": "funktional", "titel": "Aufgabe anlegen", "beschreibung": "Titel und Text.",
-             "prioritaet": "muss", "annahmekriterien": ["Eine Aufgabe erscheint in der Liste."]},
-            {"id": "REQ-002", "art": "funktional", "titel": "Aufgabe loeschen", "prioritaet": "soll", "annahmekriterien": ["x"]},
-        ],
-        "architektur": {"tech_stack": [{"bereich": "Sprache", "wahl": "Python", "grund": "einfach"}],
-                        "bausteine": [{"id": "BST-01", "name": "Speicher", "aufgabe": "haelt Aufgaben"}]},
-        "arbeitspakete": [
-            {"id": "AP-01", "titel": "Speicher", "beschreibung": "Baue den Speicher fuer Aufgaben.",
-             "anforderungen": ["REQ-001"], "bausteine": ["BST-01"], "haengt_ab_von": [],
-             "annahmekriterien": ["Anlegen und Lesen sind getestet."]},
-            {"id": "AP-02", "titel": "Loeschen", "beschreibung": "Baue das Loeschen.",
-             "anforderungen": ["REQ-002"], "bausteine": ["BST-01"], "haengt_ab_von": ["AP-01"], "annahmekriterien": ["y"]},
-        ],
-        "pruefung": {"muss_gedeckt": True, "anforderungen_ohne_paket": [], "bausteine_ohne_paket": [],
-                     "offene_fragen": offene_fragen},
-    }
+def _entwurf() -> Dict[str, Any]:
+    return json.loads(BEISPIEL.read_text(encoding="utf-8"))
 
 
-def test_arbeitspaket_wird_ein_auftrag(tmp_path: Path) -> None:
-    sicht = pipeline.auftrag_starten(entwurf=_entwurf(offene_fragen=2), arbeitspaket="AP-01")
-
-    assert sicht["herkunft"] == "entwurf"
-    assert sicht["titel"] == "Aufgabentafel / AP-01 Speicher"
-    assert sicht["arbeitspaket"] == "AP-01"
-    assert sicht["hinweise"] == ["Der Entwurf hat 2 offene Frage(n)"]
-    roh = pipeline._laden(sicht["auftrag"])
-    assert roh["aufgabe"] == "Baue den Speicher fuer Aufgaben."
-    assert roh["anforderungen"] == ["REQ-001 (muss): Aufgabe anlegen - Titel und Text."]
-    assert roh["annahmekriterien"] == ["Anlegen und Lesen sind getestet."]
-    assert roh["entwurf"]["run_id"] == "lauf 42/../x"
-    text = pipeline._auftragstext(roh)
-    assert "- Sprache: Python" in text and "- Eine kleine Tafel fuer Aufgaben." in text
+def _projekt(tmp_path: Path, sicht: Dict[str, Any]) -> Path:
+    return tmp_path / "arbeit" / sicht["auftrag"]
 
 
-def test_pakete_eines_entwurfs_teilen_den_projektordner_unter_der_wurzel(tmp_path: Path) -> None:
-    eins = pipeline.auftrag_starten(entwurf=_entwurf(), arbeitspaket="AP-01")
-    zwei = pipeline.auftrag_starten(entwurf=_entwurf(), arbeitspaket="AP-02")
+def _engine(projekt: Path, epic: int, stand: Dict[str, str], fehler: Optional[str] = None,
+            schreibe: bool = True) -> None:
+    """Stellt nach, was die Engine in ein Epic schreibt: Status je Aufgabe, ``output_files``, Dateien."""
+    datei = projekt / "tasks" / f"epic-{epic:03d}-tasks.json"
+    inhalt = json.loads(datei.read_text(encoding="utf-8"))
+    for aufgabe in inhalt["tasks"]:
+        name = aufgabe["id"].split("-", 2)[2]
+        aufgabe["status"] = stand.get(name, aufgabe["status"])
+        if aufgabe["status"] == "failed":
+            aufgabe["error_message"] = fehler
+        if aufgabe["status"] == "completed" and name in ("CODE", "TEST"):
+            pfad = "src/aufgabenliste.js" if name == "CODE" else f"test/ap-{epic:02d}.test.js"
+            aufgabe["output_files"] = [pfad]
+            if schreibe:
+                ziel = projekt / "out" / pfad
+                ziel.parent.mkdir(parents=True, exist_ok=True)
+                ziel.write_bytes(b"// erzeugt\n")
+    datei.write_text(json.dumps(inhalt), encoding="utf-8")
 
-    ordner: List[str] = [pipeline._laden(s["auftrag"])["zielordner"] for s in (eins, zwei)]
-    assert ordner[0] == ordner[1]
-    assert Path(ordner[0]).parent == tmp_path.resolve()
-    assert Path(ordner[0]).name == "entwurf-lauf_42____x"
+
+def _abschluss(projekt: Path, status: str) -> None:
+    (projekt / "out").mkdir(parents=True, exist_ok=True)
+    (projekt / "out" / ".generation_status.json").write_text(
+        json.dumps({"status": status, "elapsed_seconds": 81.6}), encoding="utf-8")
 
 
-def test_arbeitspaket_fehlt_oder_unbekannt() -> None:
-    with pytest.raises(pipeline.PipelineFehler, match="AP-01, AP-02"):
-        pipeline.auftrag_starten(entwurf=_entwurf())
-    with pytest.raises(pipeline.PipelineFehler, match="unbekannt"):
+ALLES = {"CODE": "completed", "TEST": "completed", "VERIFY-unit": "completed"}
+
+
+def test_entwurf_wird_ein_auftrag_der_engine_und_startet_nichts(tmp_path: Path) -> None:
+    sicht = pipeline.auftrag_starten(entwurf=_entwurf())
+
+    assert sicht["art"] == "engine" and sicht["herkunft"] == "entwurf"
+    assert sicht["titel"] == "Aufgabenliste im Speicher" and sicht["run_id"] == "beispiel-aufgabenliste"
+    assert sicht["zustand"] == pipeline.WARTET and sicht["stufe"] == "bau"
+    assert sicht["angestossen"] is False and sicht["modellaufrufe_erwartet"] == 6
+    assert [(p["paket"], p["zustand"]) for p in sicht["pakete"]] == [
+        ("AP-01", "wartet"), ("AP-02", "wartet"), ("AP-03", "wartet")]
+    assert [s["zustand"] for s in sicht["stufen"]] == ["fertig", "fertig", "wartet", "wartet", "wartet"]
+    projekt = _projekt(tmp_path, sicht)
+    assert sorted(p.name for p in (projekt / "tasks").iterdir()) == [
+        "epic-001-tasks.json", "epic-002-tasks.json", "epic-003-tasks.json"]
+    assert (projekt / "user_stories" / "user_stories.md").is_file()
+    assert not (projekt / "out").exists()  # nichts gestartet, nichts geschrieben
+    # Der ganze Entwurf steht als Kopie im Auftrag.
+    assert pipeline._laden(sicht["auftrag"])["entwurf"]["arbeitspakete"][2]["id"] == "AP-03"
+
+
+def test_der_erzeuger_wird_ueber_genau_eine_stelle_angestossen() -> None:
+    gerufen: List[Dict[str, Any]] = []
+
+    def anstoss(auftrag: Dict[str, Any]) -> bool:
+        gerufen.append(auftrag)
+        return True
+
+    sicht = pipeline.auftrag_starten(entwurf=json.dumps(_entwurf()), anstoss=anstoss)
+
+    assert len(gerufen) == 1
+    assert gerufen[0]["id"] == sicht["auftrag"] and gerufen[0]["projektordner"].endswith(sicht["auftrag"])
+    assert sicht["angestossen"] is True
+    assert pipeline.stand(sicht["auftrag"])["angestossen"] is True
+
+
+def test_stand_zeigt_stufe_paket_und_dateien_aus_den_dateien_der_engine(tmp_path: Path) -> None:
+    sicht = pipeline.auftrag_starten(entwurf=_entwurf())
+    projekt = _projekt(tmp_path, sicht)
+
+    _engine(projekt, 1, {"CODE": "completed", "TEST": "running"})
+    mitten = pipeline.stand(sicht["auftrag"])
+    assert mitten["zustand"] == pipeline.LAEUFT and mitten["stufe"] == "bau"
+    assert mitten["aktuelles_paket"] == "AP-01"
+    assert mitten["pakete"][0]["dateien"] == ["src/aufgabenliste.js"]
+    assert mitten["pakete"][0]["bau"] == "laeuft" and mitten["pakete"][0]["pruefung"] == "wartet"
+
+    _engine(projekt, 1, ALLES)
+    _engine(projekt, 2, {"CODE": "completed", "TEST": "completed", "VERIFY-unit": "running"})
+    weiter = pipeline.stand()
+    assert weiter["aktuelles_paket"] == "AP-02" and weiter["zustand"] == pipeline.LAEUFT
+    assert [p["zustand"] for p in weiter["pakete"]] == ["fertig", "laeuft", "wartet"]
+    assert weiter["pakete"][0]["pruefungen"] == [{"befehl": "node --test test/ap-01.test.js", "bestanden": True}]
+
+
+def test_fertig_erst_mit_abschluss_der_engine_und_ergebnis_von_der_platte(tmp_path: Path) -> None:
+    sicht = pipeline.auftrag_starten(entwurf=_entwurf())
+    projekt = _projekt(tmp_path, sicht)
+    for epic in (1, 2, 3):
+        _engine(projekt, epic, ALLES)
+
+    # Alle Aufgaben erledigt, aber die Engine hat ihren Abschluss noch nicht geschrieben.
+    assert pipeline.stand(sicht["auftrag"])["zustand"] == pipeline.LAEUFT
+    assert pipeline.stand(sicht["auftrag"])["stufe"] == "abschluss"
+    with pytest.raises(pipeline.PipelineFehler, match="noch kein Ergebnis"):
+        pipeline.ergebnis(sicht["auftrag"])
+
+    _abschluss(projekt, "completed")
+    fertig = pipeline.stand(sicht["auftrag"])
+    assert fertig["zustand"] == pipeline.FERTIG
+    assert [s["zustand"] for s in fertig["stufen"]] == ["fertig"] * 5
+
+    ergebnis = pipeline.ergebnis()
+    assert ergebnis["dateien"] == ["src/aufgabenliste.js", "test/ap-01.test.js", "test/ap-02.test.js",
+                                   "test/ap-03.test.js"]
+    assert ergebnis["pruefung"] == {
+        "bestanden": True, "befehl": "node --test test/ap-01.test.js test/ap-02.test.js test/ap-03.test.js"}
+    assert ergebnis["zielordner"] == str(projekt / "out") and ergebnis["dauer_s"] == 81.6
+    assert [p["paket"] for p in ergebnis["pakete"]] == ["AP-01", "AP-02", "AP-03"]
+
+
+def test_gescheiterte_aufgabe_macht_den_auftrag_gescheitert_mit_grund(tmp_path: Path) -> None:
+    sicht = pipeline.auftrag_starten(entwurf=_entwurf())
+    projekt = _projekt(tmp_path, sicht)
+    _engine(projekt, 1, ALLES)
+    _engine(projekt, 2, {"CODE": "completed", "TEST": "failed", "VERIFY-unit": "skipped"},
+            fehler="no file written: the model reply contained no file block")
+
+    # Solange die Engine laeuft, laeuft der Auftrag; der Grund ist am Paket schon sichtbar.
+    mitten = pipeline.stand(sicht["auftrag"])
+    assert mitten["zustand"] == pipeline.LAEUFT and mitten["pakete"][1]["zustand"] == "fehlgeschlagen"
+
+    _abschluss(projekt, "completed_with_errors")
+    ende = pipeline.stand(sicht["auftrag"])
+    assert ende["zustand"] == pipeline.FEHLGESCHLAGEN
+    assert ende["fehler"] == "no file written: the model reply contained no file block"
+    assert ende["aktuelles_paket"] == "AP-02"
+    with pytest.raises(pipeline.PipelineFehler, match="fehlgeschlagen"):
+        pipeline.ergebnis(sicht["auftrag"])
+
+
+def test_abschluss_ohne_erledigte_aufgaben_ist_nicht_fertig(tmp_path: Path) -> None:
+    sicht = pipeline.auftrag_starten(entwurf=_entwurf())
+    _abschluss(_projekt(tmp_path, sicht), "completed")
+    # Die Abschlussdatei allein reicht nicht: die Aufgaben stehen noch auf "pending".
+    assert pipeline.stand(sicht["auftrag"])["zustand"] == pipeline.FEHLGESCHLAGEN
+
+
+def test_gemeldete_datei_die_auf_der_platte_fehlt_gibt_kein_ergebnis(tmp_path: Path) -> None:
+    sicht = pipeline.auftrag_starten(entwurf=_entwurf())
+    projekt = _projekt(tmp_path, sicht)
+    _engine(projekt, 1, ALLES)
+    _engine(projekt, 2, ALLES)
+    _engine(projekt, 3, ALLES, schreibe=False)
+    _abschluss(projekt, "completed")
+
+    with pytest.raises(pipeline.PipelineFehler, match="fehlt auf der Platte: test/ap-03.test.js"):
+        pipeline.ergebnis(sicht["auftrag"])
+
+
+def test_einzelnes_arbeitspaket_und_unbekanntes() -> None:
+    sicht = pipeline.auftrag_starten(entwurf=_entwurf(), arbeitspaket="AP-02")
+    assert [p["paket"] for p in sicht["pakete"]] == ["AP-02"] and sicht["modellaufrufe_erwartet"] == 2
+    with pytest.raises(pipeline.PipelineFehler, match="AP-99 ist unbekannt; vorhanden: AP-01, AP-02, AP-03"):
         pipeline.auftrag_starten(entwurf=_entwurf(), arbeitspaket="AP-99")
-
-
-def test_einziges_paket_braucht_keine_kennung() -> None:
-    entwurf = _entwurf()
-    entwurf["arbeitspakete"] = entwurf["arbeitspakete"][:1]
-    assert pipeline.auftrag_starten(entwurf=entwurf)["arbeitspaket"] == "AP-01"
 
 
 def test_fremde_version_und_leerer_entwurf_werden_abgelehnt() -> None:
     neu = _entwurf()
     neu["format"] = "vibemind.entwurf/2"
     with pytest.raises(pipeline.PipelineFehler, match="Unbekanntes Entwurfsformat"):
-        pipeline.auftrag_starten(entwurf=neu, arbeitspaket="AP-01")
+        pipeline.auftrag_starten(entwurf=neu)
     leer = _entwurf()
     leer["arbeitspakete"] = []
     with pytest.raises(pipeline.PipelineFehler, match="keine Arbeitspakete"):
         pipeline.auftrag_starten(entwurf=leer)
+    assert pipeline.liste()["anzahl"] == 0
+
+
+def test_neustart_der_pipeline_und_abbrechen_bei_einem_auftrag_der_engine(tmp_path: Path) -> None:
+    sicht = pipeline.auftrag_starten(entwurf=_entwurf())
+    _engine(_projekt(tmp_path, sicht), 1, {"CODE": "running"})
+    getippt = pipeline.auftrag_starten(aufgabe="Schreib hallo.py")
+
+    # Ein Neustart dieses Prozesses sagt nichts ueber einen Lauf der Engine.
+    assert pipeline.unterbrochene_schliessen()["anzahl"] == 0
+    assert pipeline.stand(sicht["auftrag"])["zustand"] == pipeline.LAEUFT
+    assert [a["auftrag"] for a in pipeline.liste()["auftraege"]] == [getippt["auftrag"], sicht["auftrag"]]
+
+    assert pipeline.abbrechen(sicht["auftrag"])["zustand"] == pipeline.ABGEBROCHEN
+    assert pipeline.stand(sicht["auftrag"])["zustand"] == pipeline.ABGEBROCHEN
+    gespeichert = json.loads((tmp_path / "auftraege" / f"{sicht['auftrag']}.json").read_text(encoding="utf-8"))
+    assert not [k for k in gespeichert if k.startswith("_")]

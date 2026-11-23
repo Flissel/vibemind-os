@@ -1,0 +1,240 @@
+"""Huelle um die Coding-Engine: ein Entwurf wird ein Auftrag, der Stand kommt aus ihren Dateien.
+
+Die Pipeline (``pipeline.py``) fuehrt das Auftragsbuch. Fuer einen Entwurf im
+Format ``vibemind.entwurf/1`` schreibt diese Huelle die Aufgabendateien der
+Engine. Stufe, Paket, geschriebene Dateien und Pruefausgang liest sie bei jeder
+Abfrage aus dem, was die Engine auf die Platte schreibt:
+
+- ``<projekt>/tasks/epic-NNN-tasks.json``  Stand je Aufgabe, ``output_files``
+- ``<projekt>/out/.generation_running``    der Erzeuger laeuft
+- ``<projekt>/out/.generation_status.json`` der Erzeuger ist fertig
+
+Hier startet nichts. Wer den Erzeuger startet, entscheidet der Aufrufer der
+Pipeline ueber genau eine Stelle (``auftrag_starten(..., anstoss=...)``).
+"""
+
+from __future__ import annotations
+
+import copy
+import json
+import logging
+import time
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+from spaces.coding import engine_aufgaben
+from spaces.coding.pipeline import (
+    ABGEBROCHEN, AGENT, FEHLGESCHLAGEN, FERTIG, LAEUFT, SPACE, STUFEN, WARTET, PipelineFehler, arbeitswurzel,
+)
+
+logger = logging.getLogger(__name__)
+
+STATUS_DATEI = ".generation_status.json"
+LAUF_DATEI = ".generation_running"
+
+
+def auftrag_anlegen(
+    entwurf: Dict[str, Any], auftrag_id: str, titel: Optional[str] = None,
+    arbeitspaket: Optional[str] = None, ohne_npm: bool = True,
+) -> Dict[str, Any]:
+    """Schreibt die Aufgabendateien unter die Arbeitswurzel und liefert den Auftrag (noch nicht gespeichert)."""
+    entwurf = copy.deepcopy(entwurf)
+    if arbeitspaket is not None:
+        pakete = [p for p in entwurf.get("arbeitspakete") or [] if isinstance(p, dict) and p.get("id") == arbeitspaket]
+        if not pakete:
+            vorhanden = ", ".join(str(p.get("id")) for p in entwurf.get("arbeitspakete") or [] if isinstance(p, dict))
+            raise PipelineFehler(f"Arbeitspaket {arbeitspaket} ist unbekannt; vorhanden: {vorhanden}")
+        entwurf["arbeitspakete"] = pakete
+
+    dateien = engine_aufgaben.aufgabendateien(entwurf, ohne_npm=ohne_npm)
+    projekt = arbeitswurzel() / auftrag_id
+    engine_aufgaben.schreiben(entwurf, auftrag_id, ohne_npm=ohne_npm)
+
+    pruefung = entwurf.get("pruefung") if isinstance(entwurf.get("pruefung"), dict) else {}
+    offen = pruefung.get("offene_fragen")
+    jetzt = time.time()
+    return {
+        "id": auftrag_id,
+        "space": SPACE,
+        "agent": AGENT,
+        "art": "engine",
+        "herkunft": "entwurf",
+        "titel": (titel or str(entwurf.get("titel") or "") or auftrag_id).strip(),
+        "aufgabe": str(entwurf.get("aufgabe") or ""),
+        "run_id": str(entwurf.get("run_id") or ""),
+        "arbeitspaket": arbeitspaket,
+        "entwurf": entwurf,
+        "ohne_npm": ohne_npm,
+        "projektordner": str(projekt),
+        "zielordner": str(projekt / "out"),
+        "pakete": [
+            {"paket": inhalt["epic_name"].split(" ", 1)[0], "titel": inhalt["epic_name"].split(" ", 1)[-1],
+             "epic": inhalt["epic_id"]}
+            for inhalt in dateien.values()
+        ],
+        "modellaufrufe_erwartet": engine_aufgaben.modellaufrufe_mindestens(dateien),
+        "hinweise": [f"Der Entwurf hat {offen} offene Frage(n)"] if isinstance(offen, int) and offen > 0 else [],
+        "angestossen": False,
+        "stufe": "plan",
+        "zustand": WARTET,
+        "angelegt": jetzt,
+        "ergebnis": None,
+    }
+
+
+# ── Lesen, was die Engine geschrieben hat ──────────────────────────────────
+
+
+def _json(pfad: Path) -> Any:
+    try:
+        return json.loads(pfad.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+
+
+def _zusammen(zustaende: List[str]) -> str:
+    """Ein Zustand fuer mehrere Teile."""
+    if not zustaende or all(z == WARTET for z in zustaende):
+        return WARTET
+    if any(z == FEHLGESCHLAGEN for z in zustaende):
+        return FEHLGESCHLAGEN
+    if all(z == FERTIG for z in zustaende):
+        return FERTIG
+    return LAEUFT
+
+
+def _aus_aufgaben(aufgaben: List[Dict[str, Any]]) -> str:
+    """Zustand einer Gruppe von Engine-Aufgaben (pending, running, completed, failed, skipped)."""
+    stand = [str(a.get("status") or "pending") for a in aufgaben]
+    if not stand:
+        return FERTIG  # eine Stufe ohne Aufgaben haelt nichts auf
+    if any(s in ("failed", "skipped") for s in stand):
+        return FEHLGESCHLAGEN
+    if all(s == "completed" for s in stand):
+        return FERTIG
+    if any(s in ("running", "completed") for s in stand):
+        return LAEUFT
+    return WARTET
+
+
+def _pakete(auftrag: Dict[str, Any]) -> List[Dict[str, Any]]:
+    projekt = Path(auftrag["projektordner"])
+    lage: List[Dict[str, Any]] = []
+    for eintrag in auftrag.get("pakete") or []:
+        inhalt = _json(projekt / "tasks" / f"{eintrag['epic'].lower()}-tasks.json")
+        aufgaben = [a for a in (inhalt or {}).get("tasks") or [] if isinstance(a, dict)]
+        pruef = [a for a in aufgaben if str(a.get("type") or "").startswith("verify")]
+        bau = [a for a in aufgaben if a not in pruef]
+        bau_zustand = _aus_aufgaben(bau) if aufgaben else WARTET
+        pruef_zustand = _aus_aufgaben(pruef) if aufgaben else WARTET
+        if bau_zustand in (WARTET, LAEUFT) and pruef_zustand == FERTIG and not pruef:
+            pruef_zustand = WARTET  # ohne Pruefaufgaben wartet die Pruefung auf den Bau
+        gescheitert = next((a for a in aufgaben if a.get("status") in ("failed", "skipped")), None)
+        # ``output_files`` kann ein geplantes Ziel nennen. Gemeldet ist nur, was eine
+        # erledigte Aufgabe nennt; gezeigt wird nur, was davon auf der Platte liegt.
+        gemeldet = sorted({str(f) for a in aufgaben if a.get("status") == "completed"
+                           for f in a.get("output_files") or []})
+        aus = Path(auftrag["zielordner"])
+        lage.append({
+            "gemeldet": gemeldet,
+            "paket": eintrag["paket"],
+            "titel": eintrag["titel"],
+            "zustand": _zusammen([bau_zustand, pruef_zustand]),
+            "bau": bau_zustand,
+            "pruefung": pruef_zustand,
+            "dateien": [f for f in gemeldet if (aus / f).is_file()],
+            "pruefungen": [
+                {"befehl": str(a.get("command") or ""), "bestanden": a.get("status") == "completed"} for a in pruef
+            ],
+            "fehler": str(gescheitert.get("error_message") or "") if gescheitert else None,
+        })
+    return lage
+
+
+def auffrischen(auftrag: Dict[str, Any]) -> Dict[str, Any]:
+    """Setzt ``zustand``, ``stufe`` und ``fehler`` des Auftrags aus den Dateien der Engine (ohne zu speichern)."""
+    pakete = _pakete(auftrag)
+    ziel = Path(auftrag["zielordner"])
+    schluss = _json(ziel / STATUS_DATEI)
+    bau = _zusammen([p["bau"] for p in pakete])
+    pruefung = _zusammen([p["pruefung"] for p in pakete])
+
+    if isinstance(schluss, dict):
+        abschluss = FERTIG if schluss.get("status") == "completed" and bau == pruefung == FERTIG else FEHLGESCHLAGEN
+    else:
+        abschluss = WARTET
+    stufen = {"annahme": FERTIG, "plan": FERTIG if pakete else WARTET, "bau": bau, "pruefung": pruefung,
+              "abschluss": abschluss}
+
+    if auftrag.get("zustand") == ABGEBROCHEN:
+        zustand = ABGEBROCHEN
+    elif abschluss in (FERTIG, FEHLGESCHLAGEN):
+        zustand = abschluss
+    elif (ziel / LAUF_DATEI).exists() or LAEUFT in (bau, pruefung) or FERTIG in (bau, pruefung):
+        # Auch ein gescheitertes Paket laesst den Auftrag laufen, bis der Erzeuger seinen Abschluss schreibt.
+        zustand = LAEUFT
+    elif FEHLGESCHLAGEN in (bau, pruefung):
+        zustand = LAEUFT
+    else:
+        zustand = WARTET
+
+    auftrag["zustand"] = zustand
+    auftrag["stufe"] = next((name for name in STUFEN if stufen[name] != FERTIG), STUFEN[-1])
+    auftrag["fehler"] = next((p["fehler"] for p in pakete if p["fehler"]), None) if zustand == FEHLGESCHLAGEN else None
+    auftrag["_stufen"] = stufen
+    auftrag["_pakete"] = pakete
+    return auftrag
+
+
+def sicht(auftrag: Dict[str, Any]) -> Dict[str, Any]:
+    """Was Liste und Stand fuer einen Auftrag der Engine zeigen."""
+    if "_stufen" not in auftrag:
+        auffrischen(auftrag)
+    pakete = auftrag["_pakete"]
+    return {
+        "auftrag": auftrag["id"],
+        "titel": auftrag["titel"],
+        "herkunft": auftrag["herkunft"],
+        "art": "engine",
+        "stufe": auftrag["stufe"],
+        "zustand": auftrag["zustand"],
+        "angelegt": auftrag["angelegt"],
+        "fehler": auftrag.get("fehler"),
+        "hinweise": auftrag.get("hinweise") or [],
+        "run_id": auftrag.get("run_id") or None,
+        "arbeitspaket": auftrag.get("arbeitspaket"),
+        "aktuelles_paket": next((p["paket"] for p in pakete if p["zustand"] != FERTIG), None),
+        "angestossen": bool(auftrag.get("angestossen")),
+        "modellaufrufe_erwartet": auftrag.get("modellaufrufe_erwartet"),
+        "stufen": [
+            {"stufe": name, "zustand": auftrag["_stufen"][name], "dauer_s": None, "fehler": None} for name in STUFEN
+        ],
+        "pakete": pakete,
+    }
+
+
+def ergebnis(auftrag: Dict[str, Any]) -> Dict[str, Any]:
+    """Ergebnis eines fertigen Auftrags: was auf der Platte liegt und wie die Pruefung ausging."""
+    if "_pakete" not in auftrag:
+        auffrischen(auftrag)
+    pakete = auftrag["_pakete"]
+    ziel = Path(auftrag["zielordner"])
+    dateien = sorted({f for p in pakete for f in p["gemeldet"]})
+    fehlend = [f for f in dateien if not (ziel / f).is_file()]
+    if fehlend:
+        raise PipelineFehler(f"Gemeldete Datei fehlt auf der Platte: {fehlend[0]}")
+    pruefungen = [x for p in pakete for x in p["pruefungen"]]
+    schluss = _json(ziel / STATUS_DATEI) or {}
+    return {
+        "auftrag": auftrag["id"],
+        "titel": auftrag["titel"],
+        "zielordner": str(ziel),
+        "dateien": dateien,
+        "pruefung": {
+            "bestanden": bool(pruefungen) and all(x["bestanden"] for x in pruefungen),
+            "befehl": pruefungen[-1]["befehl"] if pruefungen else "",
+        },
+        "pakete": [{k: p[k] for k in ("paket", "titel", "zustand", "dateien", "pruefungen")} for p in pakete],
+        "dauer_s": schluss.get("elapsed_seconds"),
+        "bericht": f"{len(pakete)} Arbeitspaket(e), {len(dateien)} Datei(en) geschrieben.",
+    }
