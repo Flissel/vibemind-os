@@ -1,0 +1,167 @@
+"""Aus einem Entwurf ``vibemind.entwurf/1`` die Aufgabendateien der Coding-Engine bauen.
+
+Der Erzeuger der Engine (``run_generation.py``) liest je Epic eine Datei
+``<projekt>/tasks/epic-NNN-tasks.json``. Hier wird je Arbeitspaket ein Epic.
+Das Format ist am Stand ``3251efa3`` der Engine abgelesen:
+
+- Datei und Kopf: ``mcp_plugins/servers/grpc_host/epic_orchestrator.py``
+  (``_load_or_generate_tasks``, ``_dict_to_task``)
+- Felder einer Aufgabe: ``epic_task_generator.py`` (``class Task``)
+- Aufgabenarten und wer sie ausfuehrt: ``task_executor.py``
+
+Nichts hier startet die Engine oder ein Modell. Annahmen, die erst ein Lauf
+belegen kann, stehen in ``ENGINE_BESTAND.md``.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any, Dict, List
+
+from spaces.coding.pipeline import ENTWURF_V1, PipelineFehler, _unter_wurzel, arbeitswurzel
+
+# Felder, die ``_dict_to_task`` der Engine liest. ``load_epic_tasks`` baut die
+# Aufgabe sogar mit ``Task(**t)``; ein unbekanntes Feld liesse den Lauf dort abstuerzen.
+AUFGABEN_FELDER: frozenset[str] = frozenset(
+    {
+        "id", "epic_id", "type", "title", "description", "status", "dependencies",
+        "estimated_minutes", "actual_minutes", "error_message", "output_files",
+        "related_requirements", "related_user_stories", "requires_user_input",
+        "user_prompt", "user_response", "checkpoint", "auto_retry", "max_retries",
+        "retry_count", "timeout_seconds", "phase", "command", "success_criteria",
+        "tested", "user_fix_instructions", "enrichment_context",
+    }
+)
+
+# Arten, die diese Datei erzeugt, und ob die Engine dafuer ein Modell ruft.
+ARTEN_MIT_MODELL: frozenset[str] = frozenset({"setup_project", "api_service", "test_unit"})
+ARTEN_OHNE_MODELL: frozenset[str] = frozenset({"setup_deps", "verify_build", "verify_unit"})
+
+
+def _aufgabe(
+    kennung: str, epic: str, art: str, titel: str, beschreibung: str, phase: str,
+    abhaengig: List[str], anforderungen: List[str], kriterium: str = "",
+) -> Dict[str, Any]:
+    return {
+        "id": kennung,
+        "epic_id": epic,
+        "type": art,
+        "title": titel,
+        "description": beschreibung,
+        "status": "pending",
+        "dependencies": abhaengig,
+        "related_requirements": anforderungen,
+        "phase": phase,
+        "success_criteria": kriterium or None,
+    }
+
+
+def _beschreibung(entwurf: Dict[str, Any], paket: Dict[str, Any]) -> str:
+    """Alles, was der Erzeuger fuer dieses Paket wissen muss, in einem Text."""
+    nach_id = {str(a.get("id")): a for a in entwurf.get("anforderungen") or [] if isinstance(a, dict)}
+    architektur = entwurf.get("architektur") if isinstance(entwurf.get("architektur"), dict) else {}
+    bausteine = {str(b.get("id")): b for b in architektur.get("bausteine") or [] if isinstance(b, dict)}
+    teile: List[str] = [str(paket.get("beschreibung") or paket.get("titel") or "").strip()]
+
+    zeilen = [
+        f"- {kennung}: {nach_id[kennung].get('titel', '')}. {nach_id[kennung].get('beschreibung', '')}".rstrip()
+        for kennung in paket.get("anforderungen") or [] if kennung in nach_id
+    ]
+    if zeilen:
+        teile.append("Anforderungen:\n" + "\n".join(zeilen))
+    zeilen = [
+        f"- {bausteine[k].get('name', k)}: {bausteine[k].get('aufgabe', '')}"
+        for k in paket.get("bausteine") or [] if k in bausteine
+    ]
+    if zeilen:
+        teile.append("Bausteine:\n" + "\n".join(zeilen))
+    zeilen = [
+        f"- {w.get('bereich', '')}: {w.get('wahl', '')}"
+        for w in architektur.get("tech_stack") or [] if isinstance(w, dict)
+    ]
+    if zeilen:
+        teile.append("Technik:\n" + "\n".join(zeilen))
+    kriterien = [str(x) for x in paket.get("annahmekriterien") or []]
+    if kriterien:
+        teile.append("Annahmekriterien:\n" + "\n".join(f"- {x}" for x in kriterien))
+    return "\n\n".join(t for t in teile if t)
+
+
+def aufgabendateien(entwurf: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
+    """Dateiname -> Inhalt, eine Datei je Arbeitspaket, in der Reihenfolge des Entwurfs.
+
+    Je Epic: (nur im ersten) Projekt anlegen und Abhaengigkeiten holen, dann Code,
+    Tests, Bau pruefen, Tests ausfuehren. Drei Arten rufen ein Modell
+    (``ARTEN_MIT_MODELL``), die uebrigen sind Befehle.
+    """
+    if not isinstance(entwurf, dict) or entwurf.get("format") != ENTWURF_V1:
+        raise PipelineFehler(f"Erwartet wird ein Entwurf im Format {ENTWURF_V1}")
+    pakete = [p for p in entwurf.get("arbeitspakete") or [] if isinstance(p, dict)]
+    if not pakete:
+        raise PipelineFehler("Der Entwurf hat keine Arbeitspakete")
+
+    dateien: Dict[str, Dict[str, Any]] = {}
+    for nummer, paket in enumerate(pakete, start=1):
+        epic = f"EPIC-{nummer:03d}"
+        paket_id = str(paket.get("id") or f"AP-{nummer:02d}")
+        titel = str(paket.get("titel") or paket_id).strip()
+        anforderungen = [str(x) for x in paket.get("anforderungen") or []]
+        kriterien = "; ".join(str(x) for x in paket.get("annahmekriterien") or [])
+        text = _beschreibung(entwurf, paket)
+        aufgaben: List[Dict[str, Any]] = []
+        vorher: List[str] = []
+
+        def dazu(art: str, name: str, beschreibung: str, phase: str, kriterium: str = "") -> None:
+            kennung = f"{epic}-{name}"
+            aufgaben.append(
+                _aufgabe(kennung, epic, art, f"{paket_id} {titel}: {name}", beschreibung, phase,
+                         list(vorher), anforderungen, kriterium)
+            )
+            vorher[:] = [kennung]
+
+        if nummer == 1:
+            dazu("setup_project", "SETUP-project",
+                 "Lege das Projekt an (package.json, tsconfig.json, Ordner).\n\n" + text, "setup")
+            dazu("setup_deps", "SETUP-deps", "Installiere die Abhaengigkeiten.", "setup")
+        dazu("api_service", "CODE", text, "api", kriterien)
+        dazu("test_unit", "TEST", "Schreibe Tests, die die Annahmekriterien belegen.\n\n" + text, "test", kriterien)
+        dazu("verify_build", "VERIFY-build", "Baue das Projekt.", "verification", "Der Bau endet ohne Fehler")
+        dazu("verify_unit", "VERIFY-unit", "Fuehre die Tests aus.", "verification", "Alle Tests bestehen")
+
+        dateien[f"{epic.lower()}-tasks.json"] = {
+            "epic_id": epic,
+            "epic_name": f"{paket_id} {titel}",
+            "tasks": aufgaben,
+            "total_tasks": len(aufgaben),
+            "completed_tasks": 0,
+            "failed_tasks": 0,
+            "progress_percent": 0.0,
+            "run_count": 0,
+            "last_run_at": None,
+            "created_at": str(entwurf.get("erstellt_am") or ""),
+            "estimated_total_minutes": 0,
+        }
+    return dateien
+
+
+def modellaufrufe_mindestens(dateien: Dict[str, Dict[str, Any]]) -> int:
+    """Untergrenze der Modellaufrufe: eine je Aufgabe mit Modell, ohne Wiederholung und Reparatur."""
+    return sum(1 for d in dateien.values() for a in d["tasks"] if a["type"] in ARTEN_MIT_MODELL)
+
+
+def schreiben(entwurf: Dict[str, Any], projektordner: str) -> List[str]:
+    """Schreibt die Aufgabendateien nach ``<projektordner>/tasks``; nur unter der Arbeitswurzel."""
+    wurzel = arbeitswurzel()
+    roh = Path(projektordner)
+    projekt = roh if roh.is_absolute() else wurzel / roh
+    if not _unter_wurzel(projekt, wurzel):
+        raise PipelineFehler("Der Projektordner muss unter der Arbeitswurzel des Project Space liegen")
+    ordner = projekt.resolve() / "tasks"
+    ordner.mkdir(parents=True, exist_ok=True)
+    geschrieben: List[str] = []
+    for name, inhalt in aufgabendateien(entwurf).items():
+        ziel = ordner / name
+        ziel.write_text(json.dumps(inhalt, ensure_ascii=False, indent=2), encoding="utf-8")
+        geschrieben.append(str(ziel))
+    return geschrieben
