@@ -11,7 +11,9 @@ Stand 23.11.2026.
 | Datei | Zweck | Stand |
 |---|---|---|
 | `mcp_server.py` | Werkzeug-Dienst `spaces-swedesign`: Stufenlauf, Prüfungen, Entwurf. Kein Modell. | neu, getestet, noch nicht in OpenFang eingetragen |
-| `tests/test_mcp_server.py` | Vertragstests ohne Netz | 11 grün |
+| `ansicht_server.py` | Lesedienst der Stufenansicht: liefert die Seite und einen lesenden Endpunkt, nur an `127.0.0.1` | neu, getestet, noch nicht im Betrieb |
+| `ansicht.html` | Die Seite im Reiter „SWE Design" | mit Beispieldaten im Browser geprüft |
+| `tests/` | Tests ohne Netz und ohne Datenbank | 19 grün |
 | `ANZEIGE.md` | Was der Space in der App zeigt | Vorlage für Felix |
 | `ENTWURF_FORMAT.md` | Format des fertigen Entwurfs für Coding | von Coding angenommen |
 | `wizard_handler.py` | Schrittfolge des alten Shuttle-Wizards in der App | läuft nur im voice-Backend, siehe unten |
@@ -42,6 +44,22 @@ und mischen sich nicht mit den Läufen der alten Pipeline.
 Umgebung: `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`. Ohne beide lehnt jedes Werkzeug ab.
 
 Tests: `python -m pytest spaces/shuttles/tests`
+
+## Die Stufenansicht
+
+`python spaces/shuttles/ansicht_server.py --port 8162`
+
+| Adresse | Inhalt |
+|---|---|
+| `http://127.0.0.1:8162/` | die Seite |
+| `http://127.0.0.1:8162/health` | Gesundheit, ohne Datenbankzugriff |
+| `/api/laeufe` | die letzten 20 Läufe |
+| `/api/lauf` oder `/api/lauf?run_id=…` | ein Lauf mit Stufen, Ergebnissen und Entwurf; ohne `run_id` der jüngste |
+
+Der Dienst liest nur (`GET`), bindet nur an `127.0.0.1` und nimmt nur diesen Hostnamen an. Der
+Datenbank-Schlüssel bleibt im Prozess; die Seite bekommt ihn nie. Die Seite lädt alle 2 s nach, lädt
+nichts von außen und schreibt Inhalte nur als Text. Umgebung wie beim Werkzeug-Dienst:
+`SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`.
 
 ## Bestandsaufnahme: was läuft, was nicht
 

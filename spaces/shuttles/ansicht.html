@@ -1,0 +1,285 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SWE Design</title>
+<style>
+  :root {
+    --grund: #0f1318; --flaeche: #171d25; --flaeche-2: #1e2630; --linie: #2a3442;
+    --text: #e6ebf2; --leise: #93a0b3; --akzent: #5fb3ff; --gut: #54c98a; --warn: #e2b04a; --aus: #6b7686;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--grund); color: var(--text);
+    font: 14px/1.5 "Segoe UI", system-ui, sans-serif;
+  }
+  header { padding: 16px 20px 0; }
+  h1 { margin: 0; font-size: 18px; font-weight: 600; }
+  #kurz { color: var(--leise); margin-top: 2px; min-height: 21px; }
+  #verbindung { color: var(--warn); margin-top: 4px; }
+  #verbindung:empty { display: none; }
+
+  #leiste { display: flex; gap: 6px; padding: 16px 20px; list-style: none; margin: 0; flex-wrap: wrap; }
+  #leiste button {
+    display: flex; align-items: center; gap: 8px; padding: 8px 12px; cursor: pointer;
+    background: var(--flaeche); color: var(--leise); border: 1px solid var(--linie); border-radius: 8px;
+    font: inherit;
+  }
+  #leiste button:disabled { cursor: default; }
+  #leiste button[aria-pressed="true"] { background: var(--flaeche-2); box-shadow: inset 0 -2px 0 var(--text); }
+  #leiste .nr {
+    width: 22px; height: 22px; border-radius: 50%; display: grid; place-items: center;
+    background: var(--flaeche-2); font-size: 12px; font-variant-numeric: tabular-nums;
+  }
+  #leiste .fertig { color: var(--text); }
+  #leiste .fertig .nr { background: var(--gut); color: #06130c; }
+  #leiste .laeuft { color: var(--text); border-color: var(--akzent); }
+  #leiste .laeuft .nr { background: var(--akzent); color: #04121f; animation: puls 1.4s ease-in-out infinite; }
+  #leiste .abgebrochen .nr, #leiste .fehlgeschlagen .nr { background: var(--warn); color: #1c1300; }
+  @keyframes puls { 50% { opacity: .45; } }
+  @media (prefers-reduced-motion: reduce) { #leiste .laeuft .nr { animation: none; } }
+
+  main { display: grid; grid-template-columns: 240px 1fr; gap: 16px; padding: 0 20px 24px; }
+  @media (max-width: 760px) { main { grid-template-columns: 1fr; } }
+  aside h2, section h2 { font-size: 12px; text-transform: uppercase; letter-spacing: .06em; color: var(--leise); margin: 0 0 8px; }
+  #laeufe { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+  #laeufe button {
+    width: 100%; text-align: left; padding: 8px 10px; cursor: pointer; font: inherit;
+    background: var(--flaeche); color: var(--text); border: 1px solid var(--linie); border-radius: 8px;
+  }
+  #laeufe button[aria-current="true"] { border-color: var(--akzent); }
+  #laeufe small { display: block; color: var(--leise); }
+  button:focus-visible { outline: 2px solid var(--akzent); outline-offset: 2px; }
+
+  #inhalt { background: var(--flaeche); border: 1px solid var(--linie); border-radius: 10px; padding: 16px 18px; min-height: 240px; }
+  #inhalt h3 { margin: 18px 0 6px; font-size: 14px; }
+  #inhalt h3:first-child { margin-top: 0; }
+  #inhalt p { margin: 0 0 8px; max-width: 75ch; }
+  #inhalt ul { margin: 0 0 8px; padding-left: 18px; }
+  .karte { border: 1px solid var(--linie); border-radius: 8px; padding: 10px 12px; margin-bottom: 8px; background: var(--flaeche-2); }
+  .karte .kopf { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; }
+  .kennung { font: 12px ui-monospace, Consolas, monospace; color: var(--akzent); }
+  .marke { font-size: 12px; padding: 1px 7px; border-radius: 999px; border: 1px solid var(--linie); color: var(--leise); }
+  .marke.muss { color: var(--text); border-color: var(--akzent); }
+  .leise { color: var(--leise); }
+  .hinweis { border-left: 3px solid var(--gut); padding: 6px 10px; background: var(--flaeche-2); border-radius: 0 6px 6px 0; }
+  .hinweis.warn { border-left-color: var(--warn); }
+  table { border-collapse: collapse; width: 100%; margin-bottom: 8px; }
+  th, td { text-align: left; padding: 5px 8px; border-bottom: 1px solid var(--linie); vertical-align: top; }
+  th { color: var(--leise); font-weight: 500; }
+</style>
+</head>
+<body>
+<header>
+  <h1 id="titel">SWE Design</h1>
+  <div id="kurz" aria-live="polite"></div>
+  <div id="verbindung" role="status"></div>
+</header>
+<ol id="leiste" aria-label="Stufen des Laufs"></ol>
+<main>
+  <aside>
+    <h2>Läufe</h2>
+    <ul id="laeufe"></ul>
+  </aside>
+  <section>
+    <h2 id="inhalt-titel">Ergebnis</h2>
+    <div id="inhalt"></div>
+  </section>
+</main>
+<script>
+"use strict";
+// Liest nur. Alle Inhalte kommen als Text in die Seite (textContent), nie als HTML.
+const ABSTAND_MS = 2000;
+const ZUSTAND_TEXT = { wartet: "wartet", laeuft: "läuft", fertig: "fertig", fehlgeschlagen: "fehlgeschlagen", abgebrochen: "abgebrochen" };
+const KURZNAME = { anforderung: "Anforderung", klaerung: "Klärung", requirements: "Requirements", architektur: "Architektur", arbeitspakete: "Arbeitspakete", entwurf: "Entwurf" };
+const stand = { runId: null, gewaehlt: null, vonHand: false, daten: null, laeufe: [], gezeichnet: "" };
+
+function el(tag, text, klasse) {
+  const e = document.createElement(tag);
+  if (text !== undefined && text !== null) e.textContent = text;
+  if (klasse) e.className = klasse;
+  return e;
+}
+function liste(eintraege) {
+  const ul = el("ul");
+  for (const e of eintraege || []) ul.append(el("li", e));
+  return ul;
+}
+function abschnitt(ziel, titel, eintraege) {
+  if (!eintraege || !eintraege.length) return;
+  ziel.append(el("h3", titel), liste(eintraege));
+}
+function karte(kennung, titel, marken) {
+  const k = el("div", null, "karte");
+  const kopf = el("div", null, "kopf");
+  kopf.append(el("span", kennung, "kennung"), el("strong", titel));
+  for (const [text, klasse] of marken || []) kopf.append(el("span", text, "marke " + (klasse || "")));
+  k.append(kopf);
+  return k;
+}
+function tabelle(spalten, zeilen) {
+  const t = el("table"), kopf = el("tr");
+  for (const s of spalten) kopf.append(el("th", s));
+  t.append(kopf);
+  for (const z of zeilen) { const tr = el("tr"); for (const zelle of z) tr.append(el("td", zelle)); t.append(tr); }
+  return t;
+}
+
+const ZEICHNER = {
+  anforderung(ziel, d) {
+    ziel.append(el("h3", "Anforderung"), el("p", d.entwurf ? d.entwurf.aufgabe : d.lauf.titel));
+    ziel.append(el("p", "Aufgenommen " + zeit(d.lauf.begonnen_am) + ".", "leise"));
+  },
+  klaerung(ziel, d) {
+    const k = d.ergebnisse.klaerung;
+    ziel.append(el("h3", "Zusammenfassung"), el("p", k.zusammenfassung));
+    abschnitt(ziel, "Zielnutzer", k.zielnutzer);
+    abschnitt(ziel, "Annahmen", k.annahmen);
+    abschnitt(ziel, "Nicht-Ziele", k.nicht_ziele);
+    abschnitt(ziel, "Offene Fragen", k.offene_fragen);
+  },
+  requirements(ziel, d) {
+    for (const r of d.ergebnisse.requirements.anforderungen) {
+      const k = karte(r.id, r.titel, [[r.prioritaet, r.prioritaet], [r.art === "funktional" ? "funktional" : "nicht funktional"]]);
+      k.append(el("p", r.beschreibung), el("div", "Annahmekriterien", "leise"), liste(r.annahmekriterien));
+      ziel.append(k);
+    }
+  },
+  architektur(ziel, d) {
+    const a = d.ergebnisse.architektur;
+    ziel.append(el("h3", "Technik"), tabelle(["Bereich", "Wahl", "Grund"], a.tech_stack.map(t => [t.bereich, t.wahl, t.grund])));
+    ziel.append(el("h3", "Bausteine"));
+    for (const b of a.bausteine) { const k = karte(b.id, b.name); k.append(el("p", b.aufgabe)); ziel.append(k); }
+    if (a.datenmodell.length) {
+      ziel.append(el("h3", "Datenmodell"));
+      ziel.append(tabelle(["Name", "Felder"], a.datenmodell.map(m => [m.name, m.felder.map(f => f.name + ": " + f.typ).join(", ")])));
+    }
+    if (a.schnittstellen.length) {
+      ziel.append(el("h3", "Schnittstellen"));
+      ziel.append(tabelle(["Name", "Art", "Beschreibung"], a.schnittstellen.map(s => [s.name, s.art, s.beschreibung])));
+    }
+  },
+  arbeitspakete(ziel, d) {
+    for (const p of d.ergebnisse.arbeitspakete.arbeitspakete) {
+      const k = karte(p.id, p.titel, p.anforderungen.map(a => [a]));
+      k.append(el("p", p.beschreibung));
+      if (p.haengt_ab_von.length) k.append(el("p", "Hängt ab von: " + p.haengt_ab_von.join(", "), "leise"));
+      k.append(el("div", "Annahmekriterien", "leise"), liste(p.annahmekriterien));
+      ziel.append(k);
+    }
+  },
+  entwurf(ziel, d) {
+    const e = d.entwurf, p = e.pruefung;
+    ziel.append(el("p", "Bereit für den Project Space.", "hinweis"));
+    ziel.append(el("h3", "Prüfung"));
+    ziel.append(liste([
+      "Alle Muss-Anforderungen sind von einem Arbeitspaket gedeckt.",
+      p.anforderungen_ohne_paket.length ? "Ohne Arbeitspaket: " + p.anforderungen_ohne_paket.join(", ") : "Jede Anforderung hat ein Arbeitspaket.",
+      p.bausteine_ohne_paket.length ? "Bausteine ohne Arbeitspaket: " + p.bausteine_ohne_paket.join(", ") : "Jeder Baustein hat ein Arbeitspaket.",
+    ]));
+    if (p.offene_fragen) ziel.append(el("p", p.offene_fragen + " offene Frage(n) aus der Klärung, siehe Stufe 2.", "hinweis warn"));
+    ziel.append(el("h3", "Umfang"));
+    ziel.append(liste([
+      e.anforderungen.length + " Anforderungen, " + e.annahmekriterien.length + " Annahmekriterien",
+      e.architektur.bausteine.length + " Bausteine",
+      e.arbeitspakete.length + " Arbeitspakete",
+    ]));
+    ziel.append(el("p", "Kennung des Laufs: " + e.run_id, "leise"));
+  },
+};
+
+function zeit(iso) {
+  if (!iso) return "";
+  const t = new Date(iso);
+  return isNaN(t) ? "" : t.toLocaleString("de-DE", { dateStyle: "short", timeStyle: "short" });
+}
+function kurzform(lauf) {
+  if (!lauf) return "";
+  if (lauf.zustand === "fertig") return "Entwurf fertig, 6 von 6 Stufen";
+  if (lauf.zustand === "abgebrochen") return "Abgebrochen nach Stufe " + lauf.stufe_nr + " von " + lauf.stufen_gesamt;
+  if (lauf.zustand === "fehlgeschlagen") return "Fehlgeschlagen in Stufe " + (lauf.stufe_nr + 1) + " von " + lauf.stufen_gesamt;
+  return "Stufe " + (lauf.stufe_nr + 1) + " von " + lauf.stufen_gesamt + ": " + (KURZNAME[lauf.aktuelle_stufe] || "");
+}
+function hatErgebnis(name, d) {
+  if (name === "anforderung") return true;
+  if (name === "entwurf") return !!d.entwurf;
+  return !!d.ergebnisse[name];
+}
+
+function zeichne() {
+  const d = stand.daten;
+  const bild = JSON.stringify([d, stand.gewaehlt, stand.laeufe]);
+  if (bild === stand.gezeichnet) return;   // nichts Neues: Seite nicht anfassen (Auswahl, Scrollen bleiben)
+  stand.gezeichnet = bild;
+
+  const laeufe = document.getElementById("laeufe");
+  laeufe.replaceChildren();
+  for (const l of stand.laeufe) {
+    const b = el("button");
+    b.type = "button";
+    b.append(el("span", l.titel || "Ohne Titel"), el("small", kurzform(l)));
+    if (d && d.lauf && l.run_id === d.lauf.run_id) b.setAttribute("aria-current", "true");
+    b.addEventListener("click", () => { stand.runId = l.run_id; stand.vonHand = false; stand.gewaehlt = null; hole(); });
+    const li = el("li"); li.append(b); laeufe.append(li);
+  }
+  if (!stand.laeufe.length) laeufe.append(el("li", "Noch kein Lauf.", "leise"));
+
+  const leiste = document.getElementById("leiste"), inhalt = document.getElementById("inhalt");
+  leiste.replaceChildren(); inhalt.replaceChildren();
+  if (!d || !d.lauf) {
+    document.getElementById("titel").textContent = "SWE Design";
+    document.getElementById("kurz").textContent = "";
+    document.getElementById("inhalt-titel").textContent = "Ergebnis";
+    inhalt.append(el("h3", "Noch kein Entwurf"),
+      el("p", "Tippe eine Anforderung, zum Beispiel: „Entwirf mir eine Aufgabentafel für kleine Teams.“"),
+      el("p", "Der Space führt sie durch sechs Stufen: Anforderung, Klärung, Requirements, Architektur, Arbeitspakete, Entwurf.", "leise"));
+    return;
+  }
+  document.getElementById("titel").textContent = d.lauf.titel || "SWE Design";
+  document.getElementById("kurz").textContent = kurzform(d.lauf);
+
+  d.lauf.stufen.forEach((s, i) => {
+    const b = el("button", null, s.zustand);
+    b.type = "button";
+    b.append(el("span", String(i + 1), "nr"), el("span", KURZNAME[s.name] || s.name));
+    b.title = s.bezeichnung + " (" + (ZUSTAND_TEXT[s.zustand] || s.zustand) + ")";
+    b.setAttribute("aria-label", "Stufe " + (i + 1) + ", " + (KURZNAME[s.name] || s.name) + ", " + (ZUSTAND_TEXT[s.zustand] || s.zustand));
+    b.setAttribute("aria-pressed", String(stand.gewaehlt === s.name));
+    b.disabled = !hatErgebnis(s.name, d);
+    b.addEventListener("click", () => { stand.gewaehlt = s.name; stand.vonHand = true; zeichne(); });
+    const li = el("li"); li.append(b); leiste.append(li);
+  });
+
+  const stufe = d.lauf.stufen.find(s => s.name === stand.gewaehlt);
+  document.getElementById("inhalt-titel").textContent = stufe ? stufe.bezeichnung : "Ergebnis";
+  if (stufe && hatErgebnis(stufe.name, d)) ZEICHNER[stufe.name](inhalt, d);
+}
+
+function waehleStufe(d) {
+  // Ohne Klick des Nutzers folgt die Ansicht dem Lauf: immer das jüngste fertige Ergebnis.
+  if (stand.vonHand && stand.gewaehlt && hatErgebnis(stand.gewaehlt, d)) return;
+  const fertig = d.lauf.stufen.filter(s => hatErgebnis(s.name, d));
+  stand.gewaehlt = fertig.length ? fertig[fertig.length - 1].name : null;
+}
+
+async function hole() {
+  try {
+    const ziel = stand.runId ? "/api/lauf?run_id=" + encodeURIComponent(stand.runId) : "/api/lauf";
+    const [lauf, laeufe] = await Promise.all([fetch(ziel), fetch("/api/laeufe")]);
+    if (!lauf.ok || !laeufe.ok) throw new Error(String(lauf.status));
+    stand.daten = await lauf.json();
+    stand.laeufe = (await laeufe.json()).laeufe;
+    if (stand.daten.lauf) waehleStufe(stand.daten);
+    document.getElementById("verbindung").textContent = "";
+    zeichne();
+  } catch (fehler) {
+    document.getElementById("verbindung").textContent = "Der Stand lässt sich gerade nicht laden. Nächster Versuch läuft.";
+  }
+}
+
+hole();
+setInterval(() => { if (!document.hidden) hole(); }, ABSTAND_MS);
+</script>
+</body>
+</html>

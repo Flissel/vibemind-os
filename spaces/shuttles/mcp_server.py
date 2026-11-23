@@ -37,7 +37,7 @@ SUBMITTABLE_STAGES = STAGES[1:5]
 STAGE_LABELS = {
     "anforderung": "Anforderung aufgenommen",
     "klaerung": "Klärung: Kontext, Zielnutzer, Annahmen",
-    "requirements": "Requirements mit Abnahmekriterien",
+    "requirements": "Requirements mit Annahmekriterien",
     "architektur": "Architektur: Technik, Bausteine, Daten, Schnittstellen",
     "arbeitspakete": "Arbeitspakete mit Bezug zu den Requirements",
     "entwurf": "Entwurf geprüft und übergabebereit",

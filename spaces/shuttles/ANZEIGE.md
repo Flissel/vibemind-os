@@ -1,6 +1,7 @@
 # SWE Design: was der Space anzeigt
 
 Stand 23.11.2026. Vorlage für Felix und Anzeige-Beschreibung für die Hülle. Noch nicht in der App gemessen.
+Die Seite liest über den Lesedienst des Space, nicht direkt aus der Datenbank (Entscheid der Koordination).
 
 ## Worum es geht
 
@@ -78,10 +79,9 @@ führen nach Ideen.
 
 ## Offen
 
-- Die Stufenansicht gibt es noch nicht. Vorschlag: Kurzform (Reiter, Titelzeile) zeichnet die Hülle, die
-  Seite im Reiter liefert der Space aus. Dafür muss feststehen, über welchen Weg eine Seite im Reiter die
-  Tabelle lesen darf (Realtime direkt oder ein lokaler Lesedienst). Das entscheidet die Koordination mit
-  der Hülle.
+- Die Stufenansicht ist gebaut (`ansicht_server.py`, `ansicht.html`) und mit Beispieldaten im Browser
+  geprüft, aber noch nicht im Betrieb und nicht in der App gemessen. Adresse `http://127.0.0.1:8162/`,
+  Gesundheit `/health`. Die Kurzform in Reiter und Titelzeile zeichnet die Hülle.
 - Ob offene Fragen aus der Klärung den Lauf anhalten sollen, bis der Nutzer sie beantwortet. Heute
   laufen sie mit und stehen im Entwurf.
 - Eine fertige Stufe lässt sich noch nicht überarbeiten. Wer etwas ändern will, startet einen neuen Lauf.
