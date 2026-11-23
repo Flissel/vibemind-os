@@ -9,24 +9,33 @@
 
 ## A. Was vor einer Freischaltung im Betrieb stehen muss
 
-Jeder Punkt ist eine Bedingung. Fehlt einer, bleibt `auftrag.brain_arten` für Sales leer.
+Jeder Punkt ist eine Bedingung. Fehlt einer, bleibt `auftrag.brain_arten` für Sales leer. Die Punkte stehen in
+der Reihenfolge, in der sie erfüllt werden. Die Nummern (A1 …) bleiben, weil andere Stellen sich darauf beziehen.
 
-| Nr. | Bedingung | Woher | Nachweis |
+**Was Felix braucht (eine Minute):** vier Entscheidungen, sonst nichts.
+
+1. Den Testkontakt benennen (Schritt 9).
+2. Ja zur vollen Testreihe auf dem Mini-PC, für genau einen Lauf (Schritt 10).
+3. Ja zu Push, Migration, Abbild und Dienst (Schritt 12).
+4. Je Zählart ein eigenes Ja zur Freischaltung (Schritt 15).
+
+| Schritt | Nr. | Erfüllt, wenn … | Wer |
 |---|---|---|---|
-| A1 | Harte Sperre: nur `brain-sales` sieht den Server `auftragsbuch` (`allowed_agents`) | Block 3 | `/mcp` eines anderen Agenten ohne Auftragsbuch-Werkzeuge |
-| A2 | Herkunft: Ereignisse mit `required_origin: betreiber` laufen nur aus getippter Eingabe oder einem Betreiber-Eingang | Block 2 | derselbe Satz über einen fremden Aufrufer wird mit „Nur aus einer Eingabe des Betreibers" abgelehnt |
-| A3 | Ergebnistext: Standzeile und Protokoll zeigen für Auftragsbuch-Ziele nur Nummer, Art, Stand, Zahlen | Block 5 | Protokollzeile eines fertigen `kontakt_finden` ohne Titel |
-| A4 | Antwortsätze je Art nur aus Zahlenfeldern | `ABSICHTEN.md` | Satz enthält keinen Wert aus `titel` |
-| A5 | Rechteträger je Ereignis, Gleichstand-Prüfung grün | Block 1 | `test_gleichstand.py` gegen das eingebaute Verzeichnis |
-| A6 | Eingabe- und Fehlermeldungsregeln | Block 4, Block 6 | deren Tests |
-| A7 | Migration `101_auftragsbuch_empfang.sql` eingespielt, nach Probelauf mit `ROLLBACK` | Auftragsvertrag | die drei Hüllen existieren, nur `sales_app` darf sie ausführen |
-| A8 | Abholer läuft mit Schema `sales`, Laden `sales`; Startzeile nennt die Prüfsummen | sales-claw `docs/12_AUFTRAG_EMPFANG.md` | Prüfsummen gleich dem Vertrag |
-| A9 | `auftrag-bote` läuft (sonst laufen Aufträge nicht ab) | ebenda, „Betrieb" | ein abgelaufener Probe-Auftrag wird `abgelaufen` |
-| A10 | `AUFTRAG_TEST_KONTAKT_ID` gesetzt, `AUFTRAG_ARTEN_FREI` nur mit den freizuschaltenden Arten | ebenda | Startzeile |
-| A11 | Volle Testreihe von sales-claw auf dem Mini-PC grün | Felix, 23.11. | Testausgabe |
-| A12 | Felix' Ja zu Push, Migration, Abbild und Dienst | Felix | sein Wort im Chat |
-| A13 | Die Zählarten sagen dieselbe Zahl wie die Seiten | sales-claw `tests/test_auftrag_zaehlen_wie_seite.py` | grün in der vollen Reihe (A11) |
-| A14 | Der Abholer hat `POST_BESITZER` wie sales-ui | sales-claw `docs/12_AUFTRAG_EMPFANG.md` | Startzeile, sonst enden Kalender und Mails mit `fehler` |
+| 1 | A5 | … `test_gleichstand.py` gegen das eingebaute Verzeichnis grün ist und jedes Sales-Ereignis `brain-sales` als Rechteträger hat (Block 1). | Auftragsvertrag |
+| 2 | A1 | … nur `brain-sales` den Server `auftragsbuch` sieht; ein anderer Agent hat in `/mcp` kein Auftragsbuch-Werkzeug (Block 3). | Auftragsvertrag |
+| 3 | A2 | … derselbe Satz über einen fremden Aufrufer mit „Nur aus einer Eingabe des Betreibers" abgelehnt wird (Block 2). | Auftragsvertrag |
+| 4 | A6 | … die Tests von Block 4 und Block 6 grün sind. | Auftragsvertrag |
+| 5 | A3 | … Standzeile und Protokoll für Auftragsbuch-Ziele nur Nummer, Art, Stand und Zahlen zeigen, auch die Zahlenfelder der Zählarten und den festen Fehlergrund (Block 5, gemeldet). | Auftragsvertrag |
+| 6 | A4 | … das Gehirn die Sätze aus `SAETZE.md` erkennt (alle Testsätze dort) und die Antwortsätze aus `antwortsaetze-faelle.json` wörtlich trifft; kein Satz enthält einen Wert aus `titel`. | Koordination (Routing) |
+| 7 | A8 | … der Abholer mit Schema `sales` und demselben Laden wie das Gehirn startet (`LADEN_PRAEFIX` = `AUFTRAGSBUCH_LADEN`) und seine Startzeile die Prüfsummen des Vertrags nennt. | Sales (Code), Koordination (Start) |
+| 8 | A14 | … die Startzeile des Abholers denselben `POST_BESITZER` nennt wie sales-ui. | Koordination |
+| 9 | A10 | … `AUFTRAG_TEST_KONTAKT_ID` auf den Kontakt zeigt, den Felix benannt hat, und `AUFTRAG_ARTEN_FREI` nur die freizuschaltenden Arten enthält. | Felix (benennt), Koordination (setzt) |
+| 10 | A11 | … die volle Testreihe von sales-claw nach den Schritten unten grün ist. | Felix (Ja), Koordination (Lauf) |
+| 11 | A13 | … `test_auftrag_zaehlen_wie_seite.py` in diesem Lauf bestanden hat und nicht übersprungen wurde. | Sales (prüft die Ausgabe) |
+| 12 | A12 | … Felix im Chat Ja zu Push, Migration, Abbild und Dienst gesagt hat. | Felix |
+| 13 | A7 | … `101_auftragsbuch_empfang.sql` nach einem Probelauf mit `ROLLBACK` eingespielt ist und nur `sales_app` die drei Hüllen ausführen darf. | Koordination |
+| 14 | A9 | … `auftrag-bote` läuft und ein liegengebliebener Probe-Auftrag `abgelaufen` wird. | Koordination |
+| 15 | – | … Felix je Zählart Ja gesagt hat und genau diese Art eine Zeile in `auftrag.brain_arten` hat. | Felix (Ja), Koordination (Zeile) |
 
 ### Schritte für die volle Testreihe auf dem Mini-PC (A11, nur nach Felix' ausdrücklichem Ja)
 

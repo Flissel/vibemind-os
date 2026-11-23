@@ -31,9 +31,9 @@ sales:
       - auftrag_probe
       - auftrag_lesen
       - sales_kontakt_finden
-      - sales_termine_heute      # Vorschlag, Art noch nicht im Vertrag
-      - sales_freigaben_zaehlen  # Vorschlag, Art noch nicht im Vertrag
-      - sales_post_offen         # Vorschlag, Art noch nicht im Vertrag
+      - sales_termine_heute      # im Vertrag (Zweig cc/sales-zaehlarten), nicht freigeschaltet
+      - sales_freigaben_zaehlen  # im Vertrag (Zweig cc/sales-zaehlarten), nicht freigeschaltet
+      - sales_post_offen         # im Vertrag (Zweig cc/sales-zaehlarten), nicht freigeschaltet
   default_context: [current_space]
   events:
     sales.auftrag_probe:      { tool: auftrag_probe,          required_params: [],     required_provenance: [approval_ref, cost_ref], execution: { kind: mcp, server: auftragsbuch } }
@@ -55,16 +55,19 @@ Aufruf an (Ziel `mcp:brain-sales:auftragsbuch:sales_<art>`). Der Abholer in sale
 Abfrage ohne Sprachmodell und schreibt nur Zahlen zurück. Das Gehirn liest den Auftrag nach
 (`auftrag_lesen`) und baut den Antwortsatz aus diesen Zahlen.
 
-| Absicht | Beispielsätze | Art, Eingabe | Ergebnis (Vorschlag) | Modell |
+| Absicht | Beispielsätze | Art, Eingabe | Ergebnis | Modell |
 |---|---|---|---|---|
 | `sales.termine_heute` | „Welche Termine habe ich heute?" / „Was steht heute im Kalender?" / „Wie voll ist mein Tag?" | `termine_heute` v1, `{}` | `anzahl` (Tagesansicht des Kalenders, ganzer Tag), `anzahl_kunden` (Kundentermine des Tages), `quellen_stumm` (Kalender ohne Antwort) | nein |
 | `sales.freigaben_zaehlen` | „Was liegt in den Freigaben?" / „Muss ich was freigeben?" / „Wie viele Entwürfe warten?" | `freigaben_zaehlen` v1, `{}` | `wartend` (nur Stand `pending`), `fehlgeschlagen` | nein |
 | `sales.post_offen` | „Wie viele ungelesene Nachrichten?" / „Hat mir jemand geschrieben?" / „Ist Post offen?" | `post_offen` v1, `{}` | `chats_unbeantwortet`, `mails_offen` | nein |
 | `sales.kontakt_finden` | „Zeig den Kontakt Müller." / „Wen haben wir bei der Bäckerei?" | `kontakt_finden` v1 (im Vertrag), `{suche}` | `treffer` (Kennung, Titel, Link), `anzahl` | nur, um den Suchbegriff aus dem Satz zu ziehen |
 
-Zur Form: Alle drei neuen Arten haben `veraendert: false`, `nachpruefung: form`, `frist_min: 5`, eine leere,
-geschlossene Eingabe und als Ergebnis nur ganze Zahlen ab 0 in einem geschlossenen Objekt. Der Wortlaut für den
-Vertrag samt Prüfsummen liegt bei der Koordination; Ausführer und Tests sind in sales-claw gebaut, nur lokal.
+Zur Form: Alle drei Zählarten haben `veraendert: false`, `nachpruefung: form`, `frist_min: 5`, eine leere,
+geschlossene Eingabe und als Ergebnis nur ganze Zahlen ab 0 in einem geschlossenen Objekt. Sie stehen im Vertrag
+(Zweig `cc/sales-zaehlarten`, Fassung 2, noch nicht auf master). Der Vertragskopf legt fest: Die Zahl ist die, die
+der Ladenbesitzer auf der zugehörigen Seite sieht. Ausführer und Tests sind in sales-claw gebaut und wörtlich
+abgeglichen, nur lokal. Keine der drei hat eine Zeile in `auftrag.brain_arten`; jede braucht ein eigenes Ja des
+Betreibers. Die festen Lesesätze stehen in `SAETZE.md`.
 
 Zu „ungelesen": sales-claw kennt keinen Stand „gelesen". Gezählt werden unbeantwortete Kundennachrichten in den
 Chat-Kanälen und Mails, die noch nicht erledigt sind. Der Antwortsatz sagt deshalb „offen", nicht „ungelesen".
@@ -129,9 +132,15 @@ Bedingungen an den Ausführer in sales-claw, bevor eine dieser Arten freigeschal
 - Die Bedingung endet nur mit einem ausdrücklichen Ja des Betreibers.
 - Auch für den Testkontakt entsteht nur ein wartender Entwurf. Freigegeben wird in der Sales-Oberfläche.
 
-## Offen für die Koordination
+## Offen
 
-1. Die drei neuen Zählarten in den Vertrag aufnehmen oder ablehnen.
-2. Wenn angenommen, baut diese Sitzung ihre Ausführer im Abholer von sales-claw (nur lokal, mit Tests).
-3. Antwortsätze je Art im Gehirn (Ergänzung zu Block 5).
-4. `SALES_UI_PATHS` um die Seiten für Kalender, Posteingang und Kontakte ergänzen.
+| Punkt | Stand | Bei wem |
+|---|---|---|
+| Zählarten im Vertrag | erledigt auf Zweig `cc/sales-zaehlarten` (Fassung 2); Merge nach master offen | Koordination |
+| Ausführer im Abholer von sales-claw | gebaut und wörtlich gegen den Vertrag abgeglichen, nur lokal | Sales |
+| Vergleich der Zahl im Satz mit der Zahl auf der Seite (Test-Datenbank) | geschrieben, läuft erst mit der vollen Testreihe auf dem Mini-PC | Betreiber (Ja zur Testreihe) |
+| Lesesätze und Antwortsätze im Gehirn | Vorlage in `SAETZE.md` und `ANTWORTSAETZE.md` | Koordination (Routing) |
+| `SALES_UI_PATHS` um Kalender, Posteingang, Kontakte | erledigt | Koordination |
+| Block 5 zeigt Fehlergrund und Zahlenfelder | gemeldet | Auftragsvertrag |
+| Herkunft im Auftrag, Eingabe für `kontakt_finden` aus dem Satz | gemeldet | Auftragsvertrag |
+| Freischaltung je Art in `auftrag.brain_arten` | offen, je Art ein eigenes Ja | Betreiber |
