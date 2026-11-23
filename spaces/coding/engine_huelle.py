@@ -24,7 +24,8 @@ from typing import Any, Dict, List, Optional
 
 from spaces.coding import engine_aufgaben
 from spaces.coding.pipeline import (
-    ABGEBROCHEN, AGENT, FEHLGESCHLAGEN, FERTIG, LAEUFT, SPACE, STUFEN, WARTET, PipelineFehler, arbeitswurzel,
+    ABGEBROCHEN, AGENT, FEHLGESCHLAGEN, FERTIG, LAEUFT, SPACE, STUFEN, WARTET, PipelineFehler, _unter_wurzel,
+    arbeitswurzel,
 )
 
 logger = logging.getLogger(__name__)
@@ -142,7 +143,8 @@ def _pakete(auftrag: Dict[str, Any]) -> List[Dict[str, Any]]:
             "zustand": _zusammen([bau_zustand, pruef_zustand]),
             "bau": bau_zustand,
             "pruefung": pruef_zustand,
-            "dateien": [f for f in gemeldet if (aus / f).is_file()],
+            # Ein Pfad, der aus dem Zielordner hinausfuehrt, wird nie auf der Platte nachgesehen.
+            "dateien": [f for f in gemeldet if _unter_wurzel(aus / f, aus) and (aus / f).is_file()],
             "pruefungen": [
                 {"befehl": str(a.get("command") or ""), "bestanden": a.get("status") == "completed"} for a in pruef
             ],
@@ -220,6 +222,8 @@ def ergebnis(auftrag: Dict[str, Any]) -> Dict[str, Any]:
     pakete = auftrag["_pakete"]
     ziel = Path(auftrag["zielordner"])
     dateien = sorted({f for p in pakete for f in p["gemeldet"]})
+    if any(not _unter_wurzel(ziel / f, ziel) for f in dateien):
+        raise PipelineFehler("Die Engine meldet eine Datei ausserhalb des Zielordners")
     fehlend = [f for f in dateien if not (ziel / f).is_file()]
     if fehlend:
         raise PipelineFehler(f"Gemeldete Datei fehlt auf der Platte: {fehlend[0]}")

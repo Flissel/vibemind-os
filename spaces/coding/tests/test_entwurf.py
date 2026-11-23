@@ -180,6 +180,26 @@ def test_gemeldete_datei_die_auf_der_platte_fehlt_gibt_kein_ergebnis(tmp_path: P
         pipeline.ergebnis(sicht["auftrag"])
 
 
+def test_gemeldeter_pfad_ausserhalb_des_zielordners_wird_nie_nachgesehen(tmp_path: Path) -> None:
+    sicht = pipeline.auftrag_starten(entwurf=_entwurf())
+    projekt = _projekt(tmp_path, sicht)
+    for epic in (1, 2, 3):
+        _engine(projekt, epic, ALLES)
+    _abschluss(projekt, "completed")
+    draussen = tmp_path / "geheim.txt"
+    draussen.write_text("x", encoding="utf-8")
+    datei = projekt / "tasks" / "epic-001-tasks.json"
+    inhalt = json.loads(datei.read_text(encoding="utf-8"))
+    inhalt["tasks"][0]["output_files"] = ["../../../geheim.txt", str(draussen)]
+    datei.write_text(json.dumps(inhalt), encoding="utf-8")
+
+    # Beide Pfade liegen auf der Platte, aber ausserhalb: sie erscheinen nicht, und es gibt kein Ergebnis.
+    gezeigt = pipeline.stand(sicht["auftrag"])["pakete"][0]["dateien"]
+    assert gezeigt == ["test/ap-01.test.js"]
+    with pytest.raises(pipeline.PipelineFehler, match="ausserhalb des Zielordners"):
+        pipeline.ergebnis(sicht["auftrag"])
+
+
 def test_einzelnes_arbeitspaket_und_unbekanntes() -> None:
     sicht = pipeline.auftrag_starten(entwurf=_entwurf(), arbeitspaket="AP-02")
     assert [p["paket"] for p in sicht["pakete"]] == ["AP-02"] and sicht["modellaufrufe_erwartet"] == 2
