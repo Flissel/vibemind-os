@@ -174,9 +174,8 @@ function paketzeile(p, nr) {
   li.appendChild(el("span", String(nr), "nr"));
 
   const kopf = el("div", null, "kopfzeile");
-  const h = el("h3", paketname(p));
-  if (p.paket && p.paket !== "APP") h.appendChild(el("span", p.paket, "kennung"));
-  kopf.appendChild(h);
+  // Nur der Name; die Kennung des Pakets (AP-01) steht nicht auf der Seite.
+  kopf.appendChild(el("h3", paketname(p)));
   kopf.appendChild(pille(p.zustand));
   li.appendChild(kopf);
 
@@ -197,7 +196,8 @@ function paketzeile(p, nr) {
     const zeile = el("p", offen ? `○ ${was}: noch nicht geprüft` : x.bestanden ? `✓ ${was}: bestanden`
       : `✕ ${was}: nicht bestanden`, "pruefzeile");
     zeile.dataset.ok = offen ? "offen" : String(Boolean(x.bestanden));
-    zeile.appendChild(el("code", x.befehl));
+    // Der Befehl steht nur im Hinweis beim Darüberfahren, nicht als Text.
+    if (x.befehl) zeile.title = `Befehl: ${x.befehl}`;
     pruefungen.appendChild(zeile);
   }
   if (pruefungen.firstChild) li.appendChild(pruefungen);

@@ -117,7 +117,9 @@ ul, ol { list-style: none; margin: 0; padding: 0; }
 .pakete li[data-zustand="abgebrochen"] { opacity: .62; }
 .pakete .kopfzeile { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
 .pakete h3 { font-size: 15px; font-weight: 600; }
-.pakete .kennung { color: var(--sehr-leise); font-size: 12px; font-weight: 400; margin-left: 6px; }
+.ordner summary { cursor: pointer; }
+.ordner summary:hover { color: var(--orange); }
+.ordner code { display: block; margin-top: 4px; }
 .pakete .text { color: var(--leise); font-size: 14px; }
 .chips { display: flex; flex-wrap: wrap; gap: 6px; }
 .chips code { padding: 1px 8px; border-radius: 6px; background: rgba(168, 85, 247, .12); border: 1px solid rgba(168, 85, 247, .25);
