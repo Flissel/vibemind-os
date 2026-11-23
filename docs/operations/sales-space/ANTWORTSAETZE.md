@@ -22,7 +22,7 @@
 
 | Art | fertig | läuft | fehler / abgelaufen |
 |---|---|---|---|
-| `termine_heute` | „Heute stehen noch N Termine an. K Kundentermine sind für heute eingetragen." Bei `quellen_stumm` > 0 zusätzlich: „S Kalender antworten gerade nicht, es können mehr sein." Ohne Kundentermine fällt der zweite Satz weg. | „Ich schaue in den Kalender (Auftrag …)." | „Die Termine konnte ich nicht lesen (Auftrag …)." |
+| `termine_heute` | „Heute stehen N Termine an. K Kundentermine sind für heute eingetragen." Bei `quellen_stumm` > 0 zusätzlich: „S Kalender antworten gerade nicht, es können mehr sein." Ohne Kundentermine fällt der zweite Satz weg. | „Ich schaue in den Kalender (Auftrag …)." | „Die Termine konnte ich nicht lesen (Auftrag …)." |
 | `freigaben_zaehlen` | „In den Freigaben warten N Entwürfe." Bei `fehlgeschlagen` > 0 zusätzlich: „F Entwürfe sind fehlgeschlagen." Bei 0 wartenden: „In den Freigaben wartet nichts." | „Ich schaue in die Freigaben (Auftrag …)." | „Die Freigaben konnte ich nicht lesen (Auftrag …)." |
 | `post_offen` | „N Chats sind unbeantwortet, M Mails sind offen." Bei beiden 0: „Keine Post ist offen." | „Ich schaue in die Post (Auftrag …)." | „Die Post konnte ich nicht lesen (Auftrag …)." |
 | `kontakt_finden` | „N Kontakte gefunden." / „1 Kontakt gefunden." / „Kein Kontakt gefunden." (Zahl aus `anzahl`) | „Ich suche (Auftrag …)." | „Die Suche ist fehlgeschlagen (Auftrag …)." |

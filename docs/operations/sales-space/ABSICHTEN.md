@@ -57,7 +57,7 @@ Abfrage ohne Sprachmodell und schreibt nur Zahlen zurück. Das Gehirn liest den 
 
 | Absicht | Beispielsätze | Art, Eingabe | Ergebnis (Vorschlag) | Modell |
 |---|---|---|---|---|
-| `sales.termine_heute` | „Welche Termine habe ich heute?" / „Was steht heute im Kalender?" / „Wie voll ist mein Tag?" | `termine_heute` v1, `{}` | `anzahl` (heute noch anstehend, alle Kalender), `anzahl_kunden` (Kundentermine des Tages), `quellen_stumm` (Kalender ohne Antwort) | nein |
+| `sales.termine_heute` | „Welche Termine habe ich heute?" / „Was steht heute im Kalender?" / „Wie voll ist mein Tag?" | `termine_heute` v1, `{}` | `anzahl` (Tagesansicht des Kalenders, ganzer Tag), `anzahl_kunden` (Kundentermine des Tages), `quellen_stumm` (Kalender ohne Antwort) | nein |
 | `sales.freigaben_zaehlen` | „Was liegt in den Freigaben?" / „Muss ich was freigeben?" / „Wie viele Entwürfe warten?" | `freigaben_zaehlen` v1, `{}` | `wartend` (nur Stand `pending`), `fehlgeschlagen` | nein |
 | `sales.post_offen` | „Wie viele ungelesene Nachrichten?" / „Hat mir jemand geschrieben?" / „Ist Post offen?" | `post_offen` v1, `{}` | `chats_unbeantwortet`, `mails_offen` | nein |
 | `sales.kontakt_finden` | „Zeig den Kontakt Müller." / „Wen haben wir bei der Bäckerei?" | `kontakt_finden` v1 (im Vertrag), `{suche}` | `treffer` (Kennung, Titel, Link), `anzahl` | nur, um den Suchbegriff aus dem Satz zu ziehen |
@@ -78,7 +78,7 @@ Regel: Ein Antwortsatz nennt nur die gekürzte Auftragsnummer (8 Zeichen), die A
 nennt nie Namen, Firmen, Adressen, Nummern, Betreffs oder Inhalte, auch nicht aus `titel` eines Treffers.
 
 Die Sätze je Art und Stand stehen in `ANTWORTSAETZE.md`, die Testfälle in `antwortsaetze-faelle.json`.
-Beispiele: „Heute stehen noch 3 Termine an." / „In den Freigaben warten 4 Entwürfe." / „5 Chats sind
+Beispiele: „Heute stehen 3 Termine an." / „In den Freigaben warten 4 Entwürfe." / „5 Chats sind
 unbeantwortet, 2 Mails sind offen." / „1 Kontakt gefunden." „Frist abgelaufen" gilt als `fehler`. Der Grund aus
 dem Auftrag kommt nicht in den Satz.
 
