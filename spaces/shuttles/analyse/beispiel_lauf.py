@@ -201,6 +201,9 @@ def lauf(bis: str | None) -> dict:
             view.core.call_tool("design_stufe_abgeben", {"run_id": run_id, "stufe": name, "ergebnis": copy.deepcopy(ergebnis)})
             if name == bis:
                 break
+            if name == "klaerung":
+                # Offene Fragen: der Mensch gibt frei, hier ohne Antworten.
+                view.core.call_tool("design_stufe_freigeben", {"run_id": run_id, "stufe": "klaerung"})
         _, _, body = view.respond(f"/api/lauf?run_id={run_id}")
     return json.loads(body)
 

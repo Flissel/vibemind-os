@@ -3,7 +3,7 @@
 window.BEISPIEL = {
  "fertig": {
   "lauf": {
-   "run_id": "40a99edd-8745-4d60-8dd1-f7eec79c1133",
+   "run_id": "1ca98218-8abc-4d4a-a19d-cb9e8aadd600",
    "titel": "Helferschichten Sommerfestival",
    "zustand": "fertig",
    "aktuelle_stufe": null,
@@ -14,47 +14,54 @@ window.BEISPIEL = {
      "name": "anforderung",
      "bezeichnung": "Anforderung aufgenommen",
      "zustand": "fertig",
-     "begonnen_am": "2026-11-23T11:28:23+00:00",
-     "beendet_am": "2026-11-23T11:28:23+00:00"
+     "begonnen_am": "2026-11-23T14:19:44+00:00",
+     "beendet_am": "2026-11-23T14:19:44+00:00"
     },
     {
      "name": "klaerung",
      "bezeichnung": "Klärung: Kontext, Zielnutzer, Annahmen",
      "zustand": "fertig",
-     "begonnen_am": "2026-11-23T11:28:23+00:00",
-     "beendet_am": "2026-11-23T11:28:23+00:00"
+     "begonnen_am": "2026-11-23T14:19:44+00:00",
+     "beendet_am": "2026-11-23T14:19:44+00:00"
     },
     {
      "name": "requirements",
      "bezeichnung": "Requirements mit Annahmekriterien",
      "zustand": "fertig",
-     "begonnen_am": "2026-11-23T11:28:23+00:00",
-     "beendet_am": "2026-11-23T11:28:23+00:00"
+     "begonnen_am": "2026-11-23T14:19:44+00:00",
+     "beendet_am": "2026-11-23T14:19:44+00:00"
     },
     {
      "name": "architektur",
      "bezeichnung": "Architektur: Technik, Bausteine, Daten, Schnittstellen",
      "zustand": "fertig",
-     "begonnen_am": "2026-11-23T11:28:23+00:00",
-     "beendet_am": "2026-11-23T11:28:23+00:00"
+     "begonnen_am": "2026-11-23T14:19:44+00:00",
+     "beendet_am": "2026-11-23T14:19:44+00:00"
     },
     {
      "name": "arbeitspakete",
      "bezeichnung": "Arbeitspakete mit Bezug zu den Requirements",
      "zustand": "fertig",
-     "begonnen_am": "2026-11-23T11:28:23+00:00",
-     "beendet_am": "2026-11-23T11:28:23+00:00"
+     "begonnen_am": "2026-11-23T14:19:44+00:00",
+     "beendet_am": "2026-11-23T14:19:44+00:00"
     },
     {
      "name": "entwurf",
      "bezeichnung": "Entwurf geprüft und übergabebereit",
      "zustand": "fertig",
-     "begonnen_am": "2026-11-23T11:28:23+00:00",
-     "beendet_am": "2026-11-23T11:28:23+00:00"
+     "begonnen_am": "2026-11-23T14:19:44+00:00",
+     "beendet_am": "2026-11-23T14:19:44+00:00"
     }
    ],
    "begonnen_am": "2026-01-01T00:00:01+00:00",
-   "beendet_am": "2026-11-23T11:28:23+00:00"
+   "beendet_am": "2026-11-23T14:19:44+00:00",
+   "anforderung": "Für unser Festival im Sommer brauchen wir eine Schichtplanung für die Helfer: Helfer tragen sich selbst in freie Schichten ein, die Orga sieht, wo noch Leute fehlen, und am Festivaltag sieht jeder auf dem Handy seine nächste Schicht.",
+   "antworten": [],
+   "herkunft": {
+    "art": "satz"
+   },
+   "wartet_auf_freigabe": null,
+   "uebergabe": null
   },
   "ergebnisse": {
    "klaerung": {
@@ -383,10 +390,10 @@ window.BEISPIEL = {
   },
   "entwurf": {
    "format": "vibemind.entwurf/1",
-   "run_id": "40a99edd-8745-4d60-8dd1-f7eec79c1133",
+   "run_id": "1ca98218-8abc-4d4a-a19d-cb9e8aadd600",
    "titel": "Helferschichten Sommerfestival",
    "aufgabe": "Für unser Festival im Sommer brauchen wir eine Schichtplanung für die Helfer: Helfer tragen sich selbst in freie Schichten ein, die Orga sieht, wo noch Leute fehlen, und am Festivaltag sieht jeder auf dem Handy seine nächste Schicht.",
-   "erstellt_am": "2026-11-23T11:28:23+00:00",
+   "erstellt_am": "2026-11-23T14:19:44+00:00",
    "kontext": {
     "zusammenfassung": "Eine Web-Anwendung, in der Helferinnen und Helfer eines Festivals sich selbst in Schichten eintragen. Die Orga legt Bereiche und Schichten an und sieht Lücken. Am Festivaltag zeigt das Handy jedem die eigene nächste Schicht mit Ort und Ansprechperson.",
     "zielnutzer": [
@@ -770,7 +777,7 @@ window.BEISPIEL = {
  },
  "laufend": {
   "lauf": {
-   "run_id": "d48abb6f-d515-4b44-ae8b-bf97ea7e7261",
+   "run_id": "9b9039bc-84fb-411c-823b-776f297e46cd",
    "titel": "Helferschichten Sommerfestival",
    "zustand": "laeuft",
    "aktuelle_stufe": "architektur",
@@ -781,28 +788,28 @@ window.BEISPIEL = {
      "name": "anforderung",
      "bezeichnung": "Anforderung aufgenommen",
      "zustand": "fertig",
-     "begonnen_am": "2026-11-23T11:28:23+00:00",
-     "beendet_am": "2026-11-23T11:28:23+00:00"
+     "begonnen_am": "2026-11-23T14:19:44+00:00",
+     "beendet_am": "2026-11-23T14:19:44+00:00"
     },
     {
      "name": "klaerung",
      "bezeichnung": "Klärung: Kontext, Zielnutzer, Annahmen",
      "zustand": "fertig",
-     "begonnen_am": "2026-11-23T11:28:23+00:00",
-     "beendet_am": "2026-11-23T11:28:23+00:00"
+     "begonnen_am": "2026-11-23T14:19:44+00:00",
+     "beendet_am": "2026-11-23T14:19:44+00:00"
     },
     {
      "name": "requirements",
      "bezeichnung": "Requirements mit Annahmekriterien",
      "zustand": "fertig",
-     "begonnen_am": "2026-11-23T11:28:23+00:00",
-     "beendet_am": "2026-11-23T11:28:23+00:00"
+     "begonnen_am": "2026-11-23T14:19:44+00:00",
+     "beendet_am": "2026-11-23T14:19:44+00:00"
     },
     {
      "name": "architektur",
      "bezeichnung": "Architektur: Technik, Bausteine, Daten, Schnittstellen",
      "zustand": "laeuft",
-     "begonnen_am": "2026-11-23T11:28:23+00:00",
+     "begonnen_am": "2026-11-23T14:19:44+00:00",
      "beendet_am": null
     },
     {
@@ -821,7 +828,14 @@ window.BEISPIEL = {
     }
    ],
    "begonnen_am": "2026-01-01T00:00:01+00:00",
-   "beendet_am": null
+   "beendet_am": null,
+   "anforderung": "Für unser Festival im Sommer brauchen wir eine Schichtplanung für die Helfer: Helfer tragen sich selbst in freie Schichten ein, die Orga sieht, wo noch Leute fehlen, und am Festivaltag sieht jeder auf dem Handy seine nächste Schicht.",
+   "antworten": [],
+   "herkunft": {
+    "art": "satz"
+   },
+   "wartet_auf_freigabe": null,
+   "uebergabe": null
   },
   "ergebnisse": {
    "klaerung": {

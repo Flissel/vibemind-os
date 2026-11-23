@@ -2,7 +2,11 @@
 
 OpenFang starts this server over stdio.  It holds the stage machine and the
 checks; it never calls a model.  The agent of the space does the thinking and
-hands each stage result in through ``design_stufe_abgeben``.  State lives in
+hands each stage result in through ``design_stufe_abgeben`` (or the brain does
+it on the agent's behalf, see ``rueckweg.py``).  A run starts from a sentence or
+from a promoted bubble; after the clarification a human releases the run when
+questions are open; the finished design goes to the Project Space through the
+local coding service (``design_uebergeben``).  State lives in
 the existing tables ``swe_design_runs`` (one row per run, stages in
 ``manifest``) and ``swe_design_artifacts`` (one row per stage result and one
 for the finished design).  No local defaults: the Supabase endpoint and the
@@ -24,7 +28,7 @@ from typing import Any, Mapping
 
 
 SERVER_NAME = "spaces-swedesign"
-SERVER_VERSION = "1.0.0"
+SERVER_VERSION = "1.1.0"
 PROTOCOL_VERSION = "2024-11-05"
 REQUEST_TIMEOUT_SECONDS = 15
 
@@ -61,19 +65,29 @@ MAX_ITEMS = 200
 # coding agent's daily budget (agreed with the Coding space, 2026-11-23).
 MAX_PACKAGES = 8
 
+BUBBLE_ID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9:_-]{0,127}$")
+MAX_NOTES = 40
+MAX_ANSWER = 2000
+# The coding service of the Project Space (spaces/coding/dienst.py): local only.
+CODING_URL_DEFAULT = "http://127.0.0.1:8163"
+CODING_KEY_HEADER = "X-Coding-Schluessel"
+
 _RUN_ID = {"type": "string", "minLength": 1, "maxLength": 64, "pattern": RUN_ID_PATTERN.pattern}
 
 TOOLS: list[dict[str, Any]] = [
     {
         "name": "design_start",
-        "description": "Start a design run from one requirement text. Returns the run and its stages.",
+        "description": (
+            "Start a design run from one requirement text or from one promoted bubble (exactly one of "
+            "the two). A bubble that already has an open or finished run returns that run."
+        ),
         "inputSchema": {
             "type": "object",
             "properties": {
                 "anforderung": {"type": "string", "minLength": 10, "maxLength": MAX_TEXT},
+                "bubble_id": {"type": "string", "minLength": 1, "maxLength": 128, "pattern": BUBBLE_ID_PATTERN.pattern},
                 "titel": {"type": "string", "minLength": 1, "maxLength": 120},
             },
-            "required": ["anforderung"],
         },
     },
     {
@@ -114,6 +128,31 @@ TOOLS: list[dict[str, Any]] = [
             },
             "required": ["run_id", "stufe", "ergebnis"],
         },
+    },
+    {
+        "name": "design_stufe_freigeben",
+        "description": (
+            "Release a run that waits for a human after a stage (today: the clarification when it left "
+            "questions open). Optional answers, one per open question in order; empty means unanswered."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "run_id": _RUN_ID,
+                "stufe": {"type": "string", "enum": ["klaerung"]},
+                "antworten": {"type": "array", "maxItems": MAX_ITEMS,
+                              "items": {"type": "string", "maxLength": MAX_ANSWER}},
+            },
+            "required": ["run_id", "stufe"],
+        },
+    },
+    {
+        "name": "design_uebergeben",
+        "description": (
+            "Hand the finished design to the Project Space: one coding order through the local coding "
+            "service, one epic per work package. Only once per run."
+        ),
+        "inputSchema": {"type": "object", "properties": {"run_id": _RUN_ID}, "required": ["run_id"]},
     },
     {
         "name": "design_abbrechen",
@@ -413,16 +452,93 @@ def _view(run: Mapping[str, Any]) -> dict[str, Any]:
         "stufen": manifest.get("stufen"),
         "begonnen_am": run.get("created_at"),
         "beendet_am": run.get("completed_at"),
+        "anforderung": manifest.get("anforderung"),
+        "antworten": manifest.get("antworten") or [],
+        "herkunft": manifest.get("herkunft") or {"art": "satz"},
+        "wartet_auf_freigabe": manifest.get("wartet_auf_freigabe"),
+        "uebergabe": manifest.get("uebergabe"),
     }
 
 
+def _bubble_requirement(bubble_id: str) -> tuple[str, str, dict[str, Any]]:
+    """Requirement text, title and origin from one promoted top-level bubble and its notes."""
+    rows = _request(
+        "GET",
+        "ideas",
+        params={"select": "id,title,description,status,promoted_to_project_id", "id": f"eq.{bubble_id}",
+                "parent_id": "is.null", "limit": "1"},
+    )
+    bubble = rows[0] if isinstance(rows, list) and rows and isinstance(rows[0], dict) else None
+    if bubble is None or bubble.get("id") != bubble_id:
+        raise ToolError("bubble_unbekannt: " + bubble_id)
+    if bubble.get("status") != "promoted":
+        raise ToolError("bubble_nicht_befoerdert: erst befoerdern, dann entwerfen")
+    title = str(bubble.get("title") or "").strip()
+    if not title:
+        raise ToolError("bubble_ungueltig: Titel fehlt")
+    notes = _request(
+        "GET",
+        "canvas_nodes",
+        params={"select": "title,content", "linked_idea_id": f"eq.{bubble_id}", "order": "id.asc",
+                "limit": str(MAX_NOTES)},
+    )
+    note_lines = []
+    for note in notes if isinstance(notes, list) else []:
+        if not isinstance(note, dict):
+            continue
+        head, body = str(note.get("title") or "").strip(), str(note.get("content") or "").strip()
+        if head or body:
+            note_lines.append(f"- {head}: {body}" if head and body else f"- {head or body}")
+    lines = [title]
+    description = str(bubble.get("description") or "").strip()
+    if description:
+        lines.append(description)
+    if note_lines:
+        lines += ["Notizen der Bubble:", *note_lines]
+    text = "\n".join(lines)
+    if len(text) > MAX_TEXT:
+        text = text[:MAX_TEXT].rstrip() + " …"
+    if len(text) < 10:
+        raise ToolError("bubble_ungueltig: zu wenig Text fuer eine Anforderung")
+    origin = {"art": "bubble", "bubble_id": bubble_id, "projekt_id": bubble.get("promoted_to_project_id"),
+              "notizen": len(note_lines)}
+    return text, title[:120], origin
+
+
+def _run_for_bubble(bubble_id: str) -> dict[str, Any] | None:
+    """The newest run of this bubble that was not cancelled, if any."""
+    rows = _request(
+        "GET",
+        "swe_design_runs",
+        params={"manifest->herkunft->>bubble_id": f"eq.{bubble_id}", "status": "neq.cancelled",
+                "order": "created_at.desc", "limit": "1"},
+    )
+    if isinstance(rows, list) and rows and isinstance(rows[0], dict) and isinstance(rows[0].get("manifest"), dict) \
+            and rows[0]["manifest"].get("format") == RUN_FORMAT:
+        return rows[0]
+    return None
+
+
 def _start(arguments: Mapping[str, Any]) -> dict[str, Any]:
-    _only(arguments, {"anforderung", "titel"})
-    requirement = arguments.get("anforderung")
-    if not isinstance(requirement, str) or not 10 <= len(requirement.strip()) <= MAX_TEXT:
-        raise ToolError(f"invalid_arguments: 'anforderung' must be a text of 10 to {MAX_TEXT} characters")
-    requirement = requirement.strip()
-    title = arguments.get("titel", requirement.splitlines()[0][:80])
+    _only(arguments, {"anforderung", "bubble_id", "titel"})
+    if ("anforderung" in arguments) == ("bubble_id" in arguments):
+        raise ToolError("invalid_arguments: exactly one of 'anforderung' or 'bubble_id' is required")
+    origin: dict[str, Any] = {"art": "satz"}
+    if "bubble_id" in arguments:
+        bubble_id = arguments["bubble_id"]
+        if not isinstance(bubble_id, str) or not BUBBLE_ID_PATTERN.match(bubble_id):
+            raise ToolError("invalid_arguments: 'bubble_id' must match " + BUBBLE_ID_PATTERN.pattern)
+        existing = _run_for_bubble(bubble_id)
+        if existing is not None:
+            return {**_view(existing), "schon_vorhanden": True}
+        requirement, default_title, origin = _bubble_requirement(bubble_id)
+    else:
+        requirement = arguments.get("anforderung")
+        if not isinstance(requirement, str) or not 10 <= len(requirement.strip()) <= MAX_TEXT:
+            raise ToolError(f"invalid_arguments: 'anforderung' must be a text of 10 to {MAX_TEXT} characters")
+        requirement = requirement.strip()
+        default_title = requirement.splitlines()[0][:80]
+    title = arguments.get("titel", default_title)
     if not isinstance(title, str) or not 1 <= len(title.strip()) <= 120:
         raise ToolError("invalid_arguments: 'titel' must be a text of 1 to 120 characters")
     title = title.strip()
@@ -448,7 +564,9 @@ def _start(arguments: Mapping[str, Any]) -> dict[str, Any]:
             "manifest": {
                 "format": RUN_FORMAT,
                 "anforderung": requirement,
+                "herkunft": origin,
                 "aktuelle_stufe": STAGES[1],
+                "wartet_auf_freigabe": None,
                 "stufen": stages,
             },
         },
@@ -507,8 +625,25 @@ def _stage_content(run_id: str, stage: str) -> dict[str, Any]:
     return content
 
 
+def _context_with_answers(context: Mapping[str, Any], answers: Any) -> dict[str, Any]:
+    """Answered questions leave ``offene_fragen`` and join ``annahmen`` (format v1 keeps its fields)."""
+    context = dict(context)
+    answers = answers if isinstance(answers, list) else []
+    still_open, settled = [], []
+    for index, question in enumerate(context.get("offene_fragen") or []):
+        answer = answers[index].strip() if index < len(answers) and isinstance(answers[index], str) else ""
+        if answer:
+            settled.append(f"Geklärt: {question} – {answer}")
+        else:
+            still_open.append(question)
+    context["annahmen"] = [*(context.get("annahmen") or []), *settled]
+    context["offene_fragen"] = still_open
+    return context
+
+
 def _build_design(run: Mapping[str, Any], parts: Mapping[str, dict[str, Any]]) -> dict[str, Any]:
     requirements = parts["requirements"]["anforderungen"]
+    context = _context_with_answers(parts["klaerung"], run["manifest"].get("antworten"))
     packages = parts["arbeitspakete"]["arbeitspakete"]
     covered = {ref for package in packages for ref in package["anforderungen"]}
     used_blocks = {ref for package in packages for ref in package["bausteine"]}
@@ -518,7 +653,7 @@ def _build_design(run: Mapping[str, Any], parts: Mapping[str, dict[str, Any]]) -
         "titel": run.get("project_name"),
         "aufgabe": run["manifest"].get("anforderung"),
         "erstellt_am": _now(),
-        "kontext": parts["klaerung"],
+        "kontext": context,
         "anforderungen": requirements,
         # Flat list for consumers that only need "what must be true at the end".
         "annahmekriterien": [
@@ -535,7 +670,7 @@ def _build_design(run: Mapping[str, Any], parts: Mapping[str, dict[str, Any]]) -
             "bausteine_ohne_paket": [
                 item["id"] for item in parts["architektur"]["bausteine"] if item["id"] not in used_blocks
             ],
-            "offene_fragen": len(parts["klaerung"]["offene_fragen"]),
+            "offene_fragen": len(context["offene_fragen"]),
         },
     }
 
@@ -551,6 +686,8 @@ def _submit_stage(arguments: Mapping[str, Any]) -> dict[str, Any]:
     if run.get("status") != "in_progress":
         raise ToolError(f"lauf_beendet: {RUN_STATES.get(run.get('status'), run.get('status'))}")
     current = manifest.get("aktuelle_stufe")
+    if manifest.get("wartet_auf_freigabe"):
+        raise ToolError(f"wartet_auf_freigabe: {manifest['wartet_auf_freigabe']}")
     if stage != current:
         raise ToolError(f"falsche_stufe: erwartet {current}")
 
@@ -584,15 +721,105 @@ def _submit_stage(arguments: Mapping[str, Any]) -> dict[str, Any]:
         patch = {"status": "completed", "completed_stages": len(STAGES), "completed_at": now}
     else:
         following = STAGES[STAGES.index(stage) + 1]
-        by_name[following].update(zustand=STATE_RUNNING, begonnen_am=now)
         manifest["aktuelle_stufe"] = following
         patch = {"completed_stages": STAGES.index(following)}
+        if stage == "klaerung" and clean["offene_fragen"]:
+            # Open questions go to a human first; the next stage starts on release.
+            manifest["wartet_auf_freigabe"] = stage
+        else:
+            by_name[following].update(zustand=STATE_RUNNING, begonnen_am=now)
     manifest["stufen"] = stages
     patch["manifest"] = manifest
     rows = _request("PATCH", "swe_design_runs", params={"id": f"eq.{run_id}"}, body=patch)
     if not isinstance(rows, list) or not rows or not isinstance(rows[0], dict):
         raise ToolError("supabase_invalid_response")
     return {**_view(rows[0]), "abgegeben": {"stufe": stage, "ergebnis": clean}}
+
+
+def _release(arguments: Mapping[str, Any]) -> dict[str, Any]:
+    _only(arguments, {"run_id", "stufe", "antworten"})
+    run_id = _run_id(arguments)
+    stage = arguments.get("stufe")
+    if stage != "klaerung":
+        raise ToolError("invalid_arguments: 'stufe' must be klaerung")
+    answers = arguments.get("antworten", [])
+    if not isinstance(answers, list) or len(answers) > MAX_ITEMS or not all(
+        isinstance(answer, str) and len(answer) <= MAX_ANSWER for answer in answers
+    ):
+        raise ToolError(f"invalid_arguments: 'antworten' must be a list of texts up to {MAX_ANSWER} characters")
+    run = _load_run(run_id)
+    if run.get("status") != "in_progress":
+        raise ToolError(f"lauf_beendet: {RUN_STATES.get(run.get('status'), run.get('status'))}")
+    manifest = dict(run["manifest"])
+    if manifest.get("wartet_auf_freigabe") != stage:
+        raise ToolError(f"keine_freigabe_offen: {stage}")
+    now = _now()
+    stages = [dict(entry) for entry in manifest.get("stufen") or []]
+    for entry in stages:
+        if entry.get("name") == manifest.get("aktuelle_stufe"):
+            entry.update(zustand=STATE_RUNNING, begonnen_am=now)
+    manifest.update(stufen=stages, wartet_auf_freigabe=None,
+                    antworten=[answer.strip() for answer in answers], freigegeben_am=now)
+    rows = _request("PATCH", "swe_design_runs", params={"id": f"eq.{run_id}"}, body={"manifest": manifest})
+    if not isinstance(rows, list) or not rows or not isinstance(rows[0], dict):
+        raise ToolError("supabase_invalid_response")
+    return _view(rows[0])
+
+
+def _coding_order(design: Mapping[str, Any]) -> dict[str, Any]:
+    """POST the design to the local coding service; the key never leaves this process."""
+    base = (os.environ.get("CODING_DIENST_URL") or CODING_URL_DEFAULT).strip().rstrip("/")
+    parsed = urllib.parse.urlsplit(base)
+    if parsed.scheme != "http" or parsed.hostname not in ("127.0.0.1", "localhost"):
+        raise ToolError("configuration_error: CODING_DIENST_URL must be a local http address")
+    key = (os.environ.get("CODING_DIENST_SCHLUESSEL") or "").strip()
+    if not key:
+        raise ToolError("uebergabe_aus: CODING_DIENST_SCHLUESSEL is not set")
+    body = json.dumps({"entwurf": design, "titel": design.get("titel")}, ensure_ascii=False).encode("utf-8")
+    request = urllib.request.Request(
+        f"{base}/api/auftrag", data=body, method="POST",
+        headers={"Content-Type": "application/json", CODING_KEY_HEADER: key},
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=REQUEST_TIMEOUT_SECONDS) as response:
+            answer = json.loads(response.read().decode("utf-8") or "{}")
+    except urllib.error.HTTPError as exc:
+        try:
+            reason = json.loads(exc.read().decode("utf-8")).get("error")
+        except (ValueError, AttributeError, OSError):
+            reason = None
+        suffix = f" {str(reason)[:200]}" if reason else ""
+        raise ToolError(f"uebergabe_abgelehnt: status={exc.code}{suffix}") from exc
+    except (OSError, ValueError) as exc:
+        raise ToolError("coding_dienst_nicht_erreichbar") from exc
+    order = answer.get("auftrag") if isinstance(answer, dict) else None
+    if not isinstance(order, str) or not order:
+        raise ToolError("coding_dienst_antwort_ungueltig")
+    return answer
+
+
+def _handover(arguments: Mapping[str, Any]) -> dict[str, Any]:
+    _only(arguments, {"run_id"})
+    run_id = _run_id(arguments)
+    run = _load_run(run_id)
+    manifest = dict(run["manifest"])
+    if manifest.get("uebergabe"):
+        raise ToolError(f"schon_uebergeben: {manifest['uebergabe'].get('auftrag')}")
+    design = _load_artifact(run_id, "entwurf.json")
+    if run.get("status") != "completed" or not isinstance(design, dict):
+        raise ToolError(f"entwurf_nicht_fertig: aktuelle Stufe {manifest.get('aktuelle_stufe')}")
+    answer = _coding_order(design)
+    manifest["uebergabe"] = {
+        "auftrag": answer["auftrag"],
+        "am": _now(),
+        "pakete": len(design.get("arbeitspakete") or []),
+        "angestossen": answer.get("angestossen") is True,
+    }
+    rows = _request("PATCH", "swe_design_runs", params={"id": f"eq.{run_id}"}, body={"manifest": manifest})
+    if not isinstance(rows, list) or not rows or not isinstance(rows[0], dict):
+        # The order exists; say so instead of inviting a second hand-over.
+        raise ToolError(f"uebergeben_aber_nicht_vermerkt: {answer['auftrag']}")
+    return _view(rows[0])
 
 
 def _cancel(arguments: Mapping[str, Any]) -> dict[str, Any]:
@@ -611,6 +838,7 @@ def _cancel(arguments: Mapping[str, Any]) -> dict[str, Any]:
                 entry["beendet_am"] = now
     manifest["stufen"] = stages
     manifest["aktuelle_stufe"] = None
+    manifest["wartet_auf_freigabe"] = None
     rows = _request(
         "PATCH",
         "swe_design_runs",
@@ -638,6 +866,8 @@ _DISPATCH = {
     "design_liste": _list,
     "design_stufe_lesen": _read_stage,
     "design_stufe_abgeben": _submit_stage,
+    "design_stufe_freigeben": _release,
+    "design_uebergeben": _handover,
     "design_abbrechen": _cancel,
     "design_entwurf_lesen": _read_design,
 }

@@ -127,6 +127,12 @@ class SweDesignMcpServerTests(unittest.TestCase):
     def submit(self, run_id, stage, result):
         return self.call("design_stufe_abgeben", run_id=run_id, stufe=stage, ergebnis=result)
 
+    def klaeren(self, run_id, antworten=None):
+        """Clarification with its open question, then the human release."""
+        self.submit(run_id, "klaerung", KLAERUNG)
+        extra = {} if antworten is None else {"antworten": antworten}
+        return self.call("design_stufe_freigeben", run_id=run_id, stufe="klaerung", **extra)
+
     def refused(self, name, **arguments) -> str:
         with self.assertRaises(self.server.ToolError) as caught:
             self.call(name, **arguments)
@@ -142,6 +148,8 @@ class SweDesignMcpServerTests(unittest.TestCase):
                 "design_liste",
                 "design_stufe_lesen",
                 "design_stufe_abgeben",
+                "design_stufe_freigeben",
+                "design_uebergeben",
                 "design_abbrechen",
                 "design_entwurf_lesen",
             ],
@@ -172,7 +180,15 @@ class SweDesignMcpServerTests(unittest.TestCase):
 
     def test_full_run_ends_in_checked_design(self) -> None:
         run_id = self.start()
-        self.assertEqual(self.submit(run_id, "klaerung", KLAERUNG)["aktuelle_stufe"], "requirements")
+        waiting = self.submit(run_id, "klaerung", KLAERUNG)
+        self.assertEqual((waiting["aktuelle_stufe"], waiting["wartet_auf_freigabe"]), ("requirements", "klaerung"))
+        self.assertEqual(waiting["stufen"][2]["zustand"], "wartet")
+        self.assertEqual(self.refused("design_stufe_abgeben", run_id=run_id, stufe="requirements",
+                                      ergebnis=REQUIREMENTS), "wartet_auf_freigabe: klaerung")
+        released = self.call("design_stufe_freigeben", run_id=run_id, stufe="klaerung")
+        self.assertIsNone(released["wartet_auf_freigabe"])
+        self.assertEqual(released["stufen"][2]["zustand"], "laeuft")
+        self.assertIn("keine_freigabe_offen", self.refused("design_stufe_freigeben", run_id=run_id, stufe="klaerung"))
         after_requirements = self.submit(run_id, "requirements", REQUIREMENTS)
         self.assertEqual(
             [r["id"] for r in after_requirements["abgegeben"]["ergebnis"]["anforderungen"]], ["REQ-001", "REQ-002"]
@@ -231,7 +247,7 @@ class SweDesignMcpServerTests(unittest.TestCase):
             self.refused("design_stufe_abgeben", run_id=run_id, stufe="klaerung", ergebnis={"zusammenfassung": "x"}),
             "ergebnis_ungueltig: zielnutzer: Liste erwartet",
         )
-        self.submit(run_id, "klaerung", KLAERUNG)
+        self.klaeren(run_id)
         broken = {"anforderungen": [{**REQUIREMENTS["anforderungen"][0], "prioritaet": "dringend"}]}
         self.assertEqual(
             self.refused("design_stufe_abgeben", run_id=run_id, stufe="requirements", ergebnis=broken),
@@ -241,7 +257,7 @@ class SweDesignMcpServerTests(unittest.TestCase):
 
     def test_packages_must_cover_every_must_requirement_and_use_known_references(self) -> None:
         run_id = self.start()
-        self.submit(run_id, "klaerung", KLAERUNG)
+        self.klaeren(run_id)
         both_must = {"anforderungen": [{**r, "prioritaet": "muss"} for r in REQUIREMENTS["anforderungen"]]}
         self.submit(run_id, "requirements", both_must)
         self.submit(run_id, "architektur", ARCHITEKTUR)

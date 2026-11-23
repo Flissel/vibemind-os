@@ -59,6 +59,8 @@ class AnsichtServerTests(unittest.TestCase):
             ("architektur", ARCHITEKTUR), ("arbeitspakete", ARBEITSPAKETE),
         ):
             core.call_tool("design_stufe_abgeben", {"run_id": run_id, "stufe": stage, "ergebnis": result})
+            if stage == "klaerung":
+                core.call_tool("design_stufe_freigeben", {"run_id": run_id, "stufe": "klaerung"})
             if stage == last_stage:
                 break
         return run_id
