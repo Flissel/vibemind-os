@@ -303,3 +303,14 @@ def test_schreiben_nur_mit_richtigem_schluessel(laufend: Tuple[str, dienst.Aufsi
     assert aufsicht.lage()["laeuft"] is None
     assert _frage(url + "/api/auftrag", {}, recht)[0] == 400
     assert json.loads(_frage(url + "/health")[2])["schreiben"] is True
+
+
+def test_zweiter_dienst_bekommt_den_belegten_port_nicht() -> None:
+    # Zwei Dienste auf einem Port hiessen zwei Aufsichten, die je einen Erzeuger starten koennen.
+    erster = dienst.server(0, dienst.Aufsicht())
+    try:
+        with pytest.raises(OSError):
+            zweiter = dienst.server(erster.server_address[1], dienst.Aufsicht())
+            zweiter.server_close()
+    finally:
+        erster.server_close()

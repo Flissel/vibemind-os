@@ -24,6 +24,7 @@ import hmac
 import json
 import logging
 import os
+import socket
 import subprocess
 import sys
 import threading
@@ -330,9 +331,24 @@ class Handler(BaseHTTPRequestHandler):
         return  # still: die Seite fragt alle zwei Sekunden
 
 
+class _EinzigerServer(ThreadingHTTPServer):
+    """Belegt den Port allein.
+
+    HTTPServer setzt SO_REUSEADDR; unter Windows darf damit ein zweiter Prozess denselben Port
+    binden. Zwei Dienste hiessen zwei Aufsichten, die je einen Erzeuger starten koennen.
+    """
+
+    allow_reuse_address = sys.platform != "win32"
+
+    def server_bind(self) -> None:
+        if sys.platform == "win32":
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        super().server_bind()
+
+
 def server(port: int, aufsicht: Aufsicht) -> ThreadingHTTPServer:
     behandler = type("CodingHandler", (Handler,), {"aufsicht": aufsicht})
-    return ThreadingHTTPServer((HOST, port), behandler)
+    return _EinzigerServer((HOST, port), behandler)
 
 
 def main(argv: Optional[List[str]] = None) -> int:
