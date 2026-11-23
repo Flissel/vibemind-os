@@ -166,10 +166,31 @@ def test_gescheiterte_aufgabe_macht_den_auftrag_gescheitert_mit_grund(tmp_path: 
     _abschluss(projekt, "completed_with_errors")
     ende = pipeline.stand(sicht["auftrag"])
     assert ende["zustand"] == pipeline.FEHLGESCHLAGEN
-    assert ende["fehler"] == "no file written: the model reply contained no file block"
+    assert ende["fehler"] == "Bau: Paket 2 von 4 (AP-02 Aufgaben auflisten) ist gescheitert."
+    assert ende["fehler_grund"] == "no file written: the model reply contained no file block"
     assert ende["aktuelles_paket"] == "AP-02"
     with pytest.raises(pipeline.PipelineFehler, match="fehlgeschlagen"):
         pipeline.ergebnis(sicht["auftrag"])
+
+
+def test_gescheitertes_erstes_paket_beendet_die_kette(tmp_path: Path) -> None:
+    sicht = pipeline.auftrag_starten(entwurf=_entwurf())
+    projekt = _projekt(tmp_path, sicht)
+    _engine(projekt, 1, {"CODE": "completed", "TEST": "completed", "VERIFY-unit": "failed"},
+            fehler="Command failed (exit 1): node --test test/ap-01.test.js")
+    (projekt / "out" / ".generation_status.json").write_text(json.dumps({
+        "status": "completed_with_errors", "stopped_after": "EPIC-001",
+        "skipped_epics": ["EPIC-002", "EPIC-003", "EPIC-004"]}), encoding="utf-8")
+
+    ende = pipeline.stand(sicht["auftrag"])
+    assert ende["zustand"] == pipeline.FEHLGESCHLAGEN and ende["stufe"] == "pruefung"
+    assert ende["fehler"] == ("Prüfung: Paket 1 von 4 (AP-01 Aufgaben anlegen) ist gescheitert. "
+                              "Die übrigen 3 Pakete wurden nicht mehr begonnen.")
+    assert ende["fehler_grund"].startswith("Command failed")
+    # Nie begonnen ist nicht "fehlgeschlagen": die Pakete zeigen "abgebrochen".
+    assert [(p["paket"], p["zustand"]) for p in ende["pakete"]] == [
+        ("AP-01", "fehlgeschlagen"), ("AP-02", "abgebrochen"), ("AP-03", "abgebrochen"), ("APP", "abgebrochen")]
+    assert ende["pakete"][1]["bau"] == ende["pakete"][1]["pruefung"] == "abgebrochen"
 
 
 def test_abschluss_ohne_erledigte_aufgaben_ist_nicht_fertig(tmp_path: Path) -> None:

@@ -173,7 +173,7 @@ def test_npm_install_nur_fuer_auftraege_mit_paketen() -> None:
 def test_erzeuger_befehl_ist_der_des_gemessenen_laufs() -> None:
     befehl = dienst.erzeuger_befehl({"projektordner": "P", "zielordner": "Z"})
     assert befehl[1:] == ["run_generation.py", "--project-path", "P", "--output-dir", "Z",
-                          "--parallelism", "1", "--no-loop", "--skip-task-gen"]
+                          "--parallelism", "1", "--no-loop", "--skip-task-gen", "--stop-on-failed-epic"]
 
 
 def test_beim_start_werden_verwaiste_laufende_auftraege_unterbrochen(tmp_path: Path) -> None:

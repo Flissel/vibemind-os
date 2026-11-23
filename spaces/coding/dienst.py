@@ -92,6 +92,8 @@ def erzeuger_befehl(auftrag: Dict[str, Any]) -> List[str]:
         sys.executable, "run_generation.py",
         "--project-path", auftrag["projektordner"], "--output-dir", auftrag["zielordner"],
         "--parallelism", "1", "--no-loop", "--skip-task-gen",
+        # Scheitert ein Paket, bauen die spaeteren darauf auf: die Kette endet dort.
+        "--stop-on-failed-epic",
     ]
 
 

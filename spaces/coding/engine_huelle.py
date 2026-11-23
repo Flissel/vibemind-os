@@ -125,7 +125,7 @@ def _aus_aufgaben(aufgaben: List[Dict[str, Any]]) -> str:
     return WARTET
 
 
-def _pakete(auftrag: Dict[str, Any]) -> List[Dict[str, Any]]:
+def _pakete(auftrag: Dict[str, Any], uebersprungen: Optional[List[str]] = None) -> List[Dict[str, Any]]:
     projekt = Path(auftrag["projektordner"])
     lage: List[Dict[str, Any]] = []
     for eintrag in auftrag.get("pakete") or []:
@@ -137,6 +137,9 @@ def _pakete(auftrag: Dict[str, Any]) -> List[Dict[str, Any]]:
         pruef_zustand = _aus_aufgaben(pruef) if aufgaben else WARTET
         if bau_zustand in (WARTET, LAEUFT) and pruef_zustand == FERTIG and not pruef:
             pruef_zustand = WARTET  # ohne Pruefaufgaben wartet die Pruefung auf den Bau
+        if eintrag["epic"] in (uebersprungen or []):
+            # Die Engine hat die Kette vorher beendet: dieses Paket wurde nie begonnen.
+            bau_zustand = pruef_zustand = ABGEBROCHEN
         gescheitert = next((a for a in aufgaben if a.get("status") in ("failed", "skipped")), None)
         # ``output_files`` kann ein geplantes Ziel nennen. Gemeldet ist nur, was eine
         # erledigte Aufgabe nennt; gezeigt wird nur, was davon auf der Platte liegt.
@@ -147,7 +150,7 @@ def _pakete(auftrag: Dict[str, Any]) -> List[Dict[str, Any]]:
             "gemeldet": gemeldet,
             "paket": eintrag["paket"],
             "titel": eintrag["titel"],
-            "zustand": _zusammen([bau_zustand, pruef_zustand]),
+            "zustand": ABGEBROCHEN if bau_zustand == ABGEBROCHEN else _zusammen([bau_zustand, pruef_zustand]),
             "bau": bau_zustand,
             "pruefung": pruef_zustand,
             # Ein Pfad, der aus dem Zielordner hinausfuehrt, wird nie auf der Platte nachgesehen.
@@ -161,13 +164,30 @@ def _pakete(auftrag: Dict[str, Any]) -> List[Dict[str, Any]]:
     return lage
 
 
+def fehlersatz(pakete: List[Dict[str, Any]]) -> Optional[str]:
+    """Ein deutscher Satz: welches Paket in welcher Stufe scheiterte und was danach nicht mehr lief."""
+    nr, paket = next(((i, p) for i, p in enumerate(pakete, start=1) if p["zustand"] == FEHLGESCHLAGEN),
+                     (0, None))
+    if paket is None:
+        return None
+    stufe = "Bau" if paket["bau"] == FEHLGESCHLAGEN else "Prüfung"
+    satz = f"{stufe}: Paket {nr} von {len(pakete)} ({paket['paket']} {paket['titel']}) ist gescheitert."
+    nicht = sum(1 for p in pakete if p["zustand"] == ABGEBROCHEN)
+    if nicht:
+        satz += (" Das übrige Paket wurde nicht mehr begonnen." if nicht == 1
+                 else f" Die übrigen {nicht} Pakete wurden nicht mehr begonnen.")
+    return satz
+
+
 def auffrischen(auftrag: Dict[str, Any]) -> Dict[str, Any]:
     """Setzt ``zustand``, ``stufe`` und ``fehler`` des Auftrags aus den Dateien der Engine (ohne zu speichern)."""
-    pakete = _pakete(auftrag)
     ziel = Path(auftrag["zielordner"])
     schluss = _json(ziel / STATUS_DATEI)
-    bau = _zusammen([p["bau"] for p in pakete])
-    pruefung = _zusammen([p["pruefung"] for p in pakete])
+    uebersprungen = [str(e) for e in (schluss or {}).get("skipped_epics") or []] if isinstance(schluss, dict) else []
+    pakete = _pakete(auftrag, uebersprungen)
+    begonnen = [p for p in pakete if p["zustand"] != ABGEBROCHEN]
+    bau = _zusammen([p["bau"] for p in begonnen])
+    pruefung = _zusammen([p["pruefung"] for p in begonnen])
 
     if isinstance(schluss, dict):
         abschluss = FERTIG if schluss.get("status") == "completed" and bau == pruefung == FERTIG else FEHLGESCHLAGEN
@@ -195,8 +215,13 @@ def auffrischen(auftrag: Dict[str, Any]) -> Dict[str, Any]:
 
     auftrag["zustand"] = zustand
     auftrag["stufe"] = next((name for name in STUFEN if stufen[name] != FERTIG), STUFEN[-1])
-    auftrag["fehler"] = (unterbrochen or next((p["fehler"] for p in pakete if p["fehler"]), None)
-                         ) if zustand == FEHLGESCHLAGEN else None
+    grund = next((p["fehler"] for p in pakete if p["fehler"]), None)
+    if zustand != FEHLGESCHLAGEN:
+        auftrag["fehler"] = auftrag["fehler_grund"] = None
+    elif unterbrochen:
+        auftrag["fehler"], auftrag["fehler_grund"] = unterbrochen, None
+    else:
+        auftrag["fehler"], auftrag["fehler_grund"] = fehlersatz(pakete), grund
     auftrag["_stufen"] = stufen
     auftrag["_pakete"] = pakete
     return auftrag
@@ -216,6 +241,8 @@ def sicht(auftrag: Dict[str, Any]) -> Dict[str, Any]:
         "zustand": auftrag["zustand"],
         "angelegt": auftrag["angelegt"],
         "fehler": auftrag.get("fehler"),
+        # Die Meldung der Engine zum Fehler, unuebersetzt; ``fehler`` ist der Satz fuer Menschen.
+        "fehler_grund": auftrag.get("fehler_grund"),
         "hinweise": auftrag.get("hinweise") or [],
         "run_id": auftrag.get("run_id") or None,
         "arbeitspaket": auftrag.get("arbeitspaket"),
