@@ -218,7 +218,72 @@ def _json_aus(text: str) -> Dict[str, Any]:
 # ── Eingabe ────────────────────────────────────────────────────────────────
 
 
-def _eingabe(aufgabe: Optional[str], entwurf: Any) -> Dict[str, Any]:
+ENTWURF_V1 = "vibemind.entwurf/1"
+
+
+def _texte(werte: Any) -> List[str]:
+    return [str(x) for x in werte] if isinstance(werte, list) else []
+
+
+def _aus_entwurf_v1(entwurf: Dict[str, Any], arbeitspaket: Optional[str]) -> Dict[str, Any]:
+    """Ein Arbeitspaket aus ``vibemind.entwurf/1`` (Software-Design) wird ein Auftrag.
+
+    Der ganze Entwurf steht als Kopie im Auftrag. Pfade liest diese Funktion nicht;
+    wohin gebaut wird, entscheidet allein die Pipeline.
+    """
+    pakete = [p for p in (entwurf.get("arbeitspakete") or []) if isinstance(p, dict)]
+    if not pakete:
+        raise PipelineFehler("Der Entwurf hat keine Arbeitspakete")
+    kennungen = [str(p.get("id")) for p in pakete]
+    if arbeitspaket is None and len(pakete) == 1:
+        arbeitspaket = kennungen[0]
+    if arbeitspaket not in kennungen:
+        raise PipelineFehler("Pflichtangabe arbeitspaket fehlt oder ist unbekannt; vorhanden: " + ", ".join(kennungen))
+    paket = pakete[kennungen.index(arbeitspaket)]
+    aufgabe = str(paket.get("beschreibung") or paket.get("titel") or "").strip()
+    if not aufgabe:
+        raise PipelineFehler(f"Arbeitspaket {arbeitspaket} nennt keine Aufgabe")
+
+    bezug = set(_texte(paket.get("anforderungen")))
+    anforderungen: List[str] = []
+    for anforderung in entwurf.get("anforderungen") or []:
+        if isinstance(anforderung, dict) and str(anforderung.get("id")) in bezug:
+            zeile = f"{anforderung.get('id')} ({anforderung.get('prioritaet', '')}): {anforderung.get('titel', '')}"
+            beschreibung = str(anforderung.get("beschreibung") or "").strip()
+            anforderungen.append(f"{zeile} - {beschreibung}" if beschreibung else zeile)
+
+    architektur = entwurf.get("architektur") if isinstance(entwurf.get("architektur"), dict) else {}
+    kontext_roh = entwurf.get("kontext") if isinstance(entwurf.get("kontext"), dict) else {}
+    kontext: List[str] = []
+    if kontext_roh.get("zusammenfassung"):
+        kontext.append(str(kontext_roh["zusammenfassung"]))
+    for wahl in architektur.get("tech_stack") or []:
+        if isinstance(wahl, dict):
+            kontext.append(f"{wahl.get('bereich', '')}: {wahl.get('wahl', '')}")
+
+    pruefung = entwurf.get("pruefung") if isinstance(entwurf.get("pruefung"), dict) else {}
+    hinweise: List[str] = []
+    offen = pruefung.get("offene_fragen")
+    if isinstance(offen, int) and offen > 0:
+        hinweise.append(f"Der Entwurf hat {offen} offene Frage(n)")
+
+    gesamttitel = str(entwurf.get("titel") or "").strip()
+    pakettitel = str(paket.get("titel") or "").strip()
+    return {
+        "herkunft": "entwurf",
+        "titel": " / ".join(t for t in (gesamttitel, f"{arbeitspaket} {pakettitel}".strip()) if t),
+        "aufgabe": aufgabe,
+        "anforderungen": anforderungen,
+        "annahmekriterien": _texte(paket.get("abnahme")),
+        "kontext": kontext,
+        "hinweise": hinweise,
+        "run_id": str(entwurf.get("run_id") or ""),
+        "arbeitspaket": arbeitspaket,
+        "entwurf": entwurf,
+    }
+
+
+def _eingabe(aufgabe: Optional[str], entwurf: Any, arbeitspaket: Optional[str] = None) -> Dict[str, Any]:
     """Vereinheitlicht getippte Aufgabe und Entwurf.
 
     Das Entwurfsformat ist vorlaeufig (Abstimmung mit Software-Design steht aus):
@@ -230,6 +295,10 @@ def _eingabe(aufgabe: Optional[str], entwurf: Any) -> Dict[str, Any]:
         except ValueError:
             gelesen = None
         entwurf = gelesen if isinstance(gelesen, dict) else {"aufgabe": entwurf.strip()}
+    if isinstance(entwurf, dict) and str(entwurf.get("format") or "").startswith("vibemind.entwurf/"):
+        if entwurf["format"] != ENTWURF_V1:
+            raise PipelineFehler(f"Unbekanntes Entwurfsformat {entwurf['format']}; bekannt ist {ENTWURF_V1}")
+        return _aus_entwurf_v1(entwurf, arbeitspaket)
     if isinstance(entwurf, dict):
         text = str(entwurf.get("aufgabe") or entwurf.get("beschreibung") or aufgabe or "").strip()
         if not text:
@@ -249,6 +318,8 @@ def _eingabe(aufgabe: Optional[str], entwurf: Any) -> Dict[str, Any]:
 
 def _auftragstext(auftrag: Dict[str, Any]) -> str:
     teile = [f"Aufgabe: {auftrag['aufgabe']}", f"Zielordner: {auftrag['zielordner']}"]
+    if auftrag.get("kontext"):
+        teile.append("Kontext:\n" + "\n".join(f"- {x}" for x in auftrag["kontext"]))
     if auftrag["anforderungen"]:
         teile.append("Anforderungen:\n" + "\n".join(f"- {x}" for x in auftrag["anforderungen"]))
     if auftrag["annahmekriterien"]:
@@ -419,6 +490,9 @@ def _sicht(auftrag: Dict[str, Any]) -> Dict[str, Any]:
         "zustand": auftrag["zustand"],
         "angelegt": auftrag["angelegt"],
         "fehler": auftrag.get("fehler"),
+        "hinweise": auftrag.get("hinweise") or [],
+        "run_id": auftrag.get("run_id") or None,
+        "arbeitspaket": auftrag.get("arbeitspaket"),
         "stufen": [
             {
                 "stufe": name,
@@ -436,6 +510,7 @@ def auftrag_starten(
     entwurf: Any = None,
     zielordner: Optional[str] = None,
     titel: Optional[str] = None,
+    arbeitspaket: Optional[str] = None,
     *,
     agent: Optional[AgentAufruf] = None,
     melder: Optional[Melder] = None,
@@ -446,9 +521,12 @@ def auftrag_starten(
     Ohne ``agent`` bleibt der Auftrag nach der Annahme auf ``wartet`` stehen; es
     laeuft kein Agent. Mit ``agent`` laufen die uebrigen Stufen.
     """
-    eingabe = _eingabe(aufgabe, entwurf)
+    eingabe = _eingabe(aufgabe, entwurf, arbeitspaket)
     auftrag_id = f"c-{time.strftime('%Y%m%d')}-{uuid.uuid4().hex[:8]}"
     jetzt = time.time()
+    if not zielordner and eingabe.get("run_id"):
+        # Alle Pakete eines Entwurfs bauen in denselben Projektordner.
+        zielordner = "entwurf-" + re.sub(r"[^A-Za-z0-9_-]", "_", eingabe["run_id"])[:64]
     ziel = _zielordner(zielordner, auftrag_id)
     ziel.mkdir(parents=True, exist_ok=True)
     auftrag: Dict[str, Any] = {

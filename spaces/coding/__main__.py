@@ -23,6 +23,7 @@ def _parser() -> argparse.ArgumentParser:
     starten.add_argument("--entwurf", help="Entwurf als Text oder JSON")
     starten.add_argument("--zielordner")
     starten.add_argument("--titel")
+    starten.add_argument("--arbeitspaket", help="Kennung des Arbeitspakets bei vibemind.entwurf/1")
 
     for name in ("stand", "ergebnis", "abbrechen"):
         befehle.add_parser(name).add_argument("--auftrag")
