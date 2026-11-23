@@ -283,3 +283,9 @@ def test_echtes_verzeichnis_schaltet_keines_der_verbotenen_werkzeuge_frei():
     assert not any(
         any(tool in s for tool in VERBOTEN) for s in gleichstand(ARTEN, registry_echt(), capabilities_echt())
     )
+
+
+def test_harmloses_werkzeug_unter_anderem_server_ist_gleichstand():
+    reg = {"sales": space(tools=["auftrag_lesen"])}
+    reg["sales"]["mcp_tools"]["sales-mcp"] = ["harmlos"]
+    assert gleichstand(ARTEN, reg, []) == []

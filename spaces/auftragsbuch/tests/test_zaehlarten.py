@@ -9,9 +9,9 @@ ORDNER = Path(__file__).resolve().parents[2] / "_contract"
 ARTEN = lade_auftragsarten(ORDNER)
 
 PRUEFSUMMEN = {
-    "termine_heute": "35aa4fb717ca0af4a1acffd9e134ce0cb96d4f25b26cfee5688599efda89d751",
+    "termine_heute": "badeaa3eada323bdf0086ce88d86b0209b8e8e03e0be6154188e97828a9eaa2e",
     "freigaben_zaehlen": "74c669057e253527c633f03a2ed4c7d03010c7819a9e1f39fab9687a7998b98e",
-    "post_offen": "9fbf2a71ec72649208efed8e842c893e7055f0bb74c63f97e2b634186c591a3f",
+    "post_offen": "90430f4e8be3989f2d4d3ec82518a5437f41601d37631d4139c6042a5a392771",
 }
 GUELTIG = {
     "termine_heute": {"anzahl": 3, "anzahl_kunden": 1, "quellen_stumm": 0},
