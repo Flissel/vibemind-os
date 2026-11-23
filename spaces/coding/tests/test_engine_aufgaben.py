@@ -121,6 +121,80 @@ def test_falsches_format_und_leerer_entwurf() -> None:
         engine_aufgaben.aufgabendateien(leer)
 
 
+BEISPIEL = Path(__file__).resolve().parents[1] / "beispiele" / "aufgabenliste.entwurf.json"
+
+
+def test_beispiel_entwurf_haelt_das_format_ein() -> None:
+    entwurf = json.loads(BEISPIEL.read_text(encoding="utf-8"))
+
+    assert entwurf["format"] == "vibemind.entwurf/1"
+    for feld in ("run_id", "titel", "aufgabe", "erstellt_am", "kontext", "anforderungen", "annahmekriterien",
+                 "architektur", "arbeitspakete", "pruefung"):
+        assert entwurf[feld] not in (None, "", [], {}), feld
+    kennungen = [a["id"] for a in entwurf["anforderungen"]]
+    assert kennungen == [f"REQ-{n:03d}" for n in range(1, len(kennungen) + 1)]
+    for anforderung in entwurf["anforderungen"]:
+        assert anforderung["art"] in ("funktional", "nicht_funktional")
+        assert anforderung["prioritaet"] in ("muss", "soll", "kann")
+        assert anforderung["annahmekriterien"]
+    # Die flache Liste traegt genau die Kriterien der Anforderungen, fortlaufend gezaehlt.
+    flach = [(k["anforderung"], k["text"]) for k in entwurf["annahmekriterien"]]
+    assert flach == [(a["id"], t) for a in entwurf["anforderungen"] for t in a["annahmekriterien"]]
+    assert [k["id"] for k in entwurf["annahmekriterien"]] == [f"AK-{n:03d}" for n in range(1, len(flach) + 1)]
+    assert entwurf["architektur"]["tech_stack"] and entwurf["architektur"]["bausteine"]
+    bausteine = {b["id"] for b in entwurf["architektur"]["bausteine"]}
+    pakete = entwurf["arbeitspakete"]
+    assert 1 <= len(pakete) <= 8
+    for stelle, paket in enumerate(pakete):
+        assert paket["id"] == f"AP-{stelle + 1:02d}"
+        assert paket["annahmekriterien"] and paket["anforderungen"]
+        assert set(paket["anforderungen"]) <= set(kennungen)
+        assert set(paket["bausteine"]) <= bausteine
+        assert set(paket["haengt_ab_von"]) <= {p["id"] for p in pakete[:stelle]}
+    gedeckt = {r for p in pakete for r in p["anforderungen"]}
+    assert {a["id"] for a in entwurf["anforderungen"] if a["prioritaet"] == "muss"} <= gedeckt
+    assert entwurf["pruefung"]["muss_gedeckt"] is True
+    assert "/" not in entwurf["run_id"] and ":\\" not in json.dumps(entwurf)  # kein Pfad im Entwurf
+
+
+def test_weg_ohne_npm_hat_keinen_download_und_nennt_testdateien_einzeln() -> None:
+    entwurf = json.loads(BEISPIEL.read_text(encoding="utf-8"))
+    dateien = engine_aufgaben.aufgabendateien(entwurf, ohne_npm=True)
+
+    assert list(dateien) == ["epic-001-tasks.json", "epic-002-tasks.json", "epic-003-tasks.json"]
+    befehle = []
+    for inhalt in dateien.values():
+        assert [a["type"] for a in inhalt["tasks"]] == ["api_service", "test_unit", "verify_unit"]
+        code, test, pruefung = inhalt["tasks"]
+        assert set(code) | set(test) | set(pruefung) <= engine_aufgaben.AUFGABEN_FELDER
+        assert "Kein package.json" in code["description"] and "Kein package.json" in test["description"]
+        assert test["output_files"][0] in test["description"]
+        assert test["dependencies"] == [code["id"]] and pruefung["dependencies"] == [test["id"]]
+        befehle.append(pruefung["command"])
+        assert "npm" not in json.dumps(inhalt) and "npx" not in json.dumps(inhalt)
+    assert befehle == [
+        "node --test test/ap-01.test.js",
+        "node --test test/ap-01.test.js test/ap-02.test.js",
+        "node --test test/ap-01.test.js test/ap-02.test.js test/ap-03.test.js",
+    ]
+    # Das Mass der Pruefung sind die Annahmekriterien des Pakets.
+    for paket, inhalt in zip(entwurf["arbeitspakete"], dateien.values()):
+        for kriterium in paket["annahmekriterien"]:
+            assert kriterium in inhalt["tasks"][1]["description"]
+    assert engine_aufgaben.modellaufrufe_mindestens(dateien) == 6
+
+
+def test_schreiben_ohne_npm(tmp_path: Path) -> None:
+    entwurf = json.loads(BEISPIEL.read_text(encoding="utf-8"))
+    geschrieben = engine_aufgaben.schreiben(entwurf, "probe", ohne_npm=True)
+
+    assert len(geschrieben) == 4
+    erste = json.loads(Path(geschrieben[0]).read_text(encoding="utf-8"))
+    assert erste["tasks"][2]["command"] == "node --test test/ap-01.test.js"
+    stories = (tmp_path / "probe" / "user_stories" / "user_stories.md").read_text(encoding="utf-8")
+    assert "# EPIC-003: AP-03 Aufgaben erledigen" in stories
+
+
 # ── Abgleich mit dem Quelltext der Engine (nur lesend) ─────────────────────
 
 _ENGINE = os.environ.get("CODING_ENGINE_PATH", "")
