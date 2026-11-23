@@ -4,282 +4,464 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>SWE Design</title>
+<!--
+  Stufenansicht des SWE-Design-Space (Entwurf A "Fließband"; im Bauplan die Ansichten
+  "Lesen" = Entwurf B und "Übergabe prüfen" = Entwurf C). Farben der App: Grund und
+  Text aus dem Multiverse, Akzent des Space swedesign rgb(255,102,51).
+  Nur textContent, keine fremden Quellen; Daten von /api/lauf dieses Dienstes.
+-->
 <style>
   :root {
-    --grund: #0f1318; --flaeche: #171d25; --flaeche-2: #1e2630; --linie: #2a3442;
-    --text: #e6ebf2; --leise: #93a0b3; --akzent: #5fb3ff; --gut: #54c98a; --warn: #e2b04a; --aus: #6b7686;
+    --grund: rgb(10, 8, 18); --flaeche: rgb(20, 17, 32); --flaeche-2: rgb(28, 24, 44); --linie: rgba(240, 232, 255, .10);
+    --text: rgb(240, 232, 255); --leise: rgba(200, 192, 222, .72); --akzent: rgb(255, 102, 51);
+    --akzent-zart: rgba(255, 102, 51, .16); --akzent-rand: rgba(255, 102, 51, .45);
+    --gut: rgb(68, 214, 140); --warn: rgb(240, 180, 70); --fehler: rgb(255, 110, 110);
   }
   * { box-sizing: border-box; }
-  body {
-    margin: 0; background: var(--grund); color: var(--text);
-    font: 14px/1.5 "Segoe UI", system-ui, sans-serif;
-  }
-  header { padding: 16px 20px 0; }
-  h1 { margin: 0; font-size: 18px; font-weight: 600; }
-  #kurz { color: var(--leise); margin-top: 2px; min-height: 21px; }
-  #verbindung { color: var(--warn); margin-top: 4px; }
-  #verbindung:empty { display: none; }
-
-  #leiste { display: flex; gap: 6px; padding: 16px 20px; list-style: none; margin: 0; flex-wrap: wrap; }
-  #leiste button {
-    display: flex; align-items: center; gap: 8px; padding: 8px 12px; cursor: pointer;
-    background: var(--flaeche); color: var(--leise); border: 1px solid var(--linie); border-radius: 8px;
-    font: inherit;
-  }
-  #leiste button:disabled { cursor: default; }
-  #leiste button[aria-pressed="true"] { background: var(--flaeche-2); box-shadow: inset 0 -2px 0 var(--text); }
-  #leiste .nr {
-    width: 22px; height: 22px; border-radius: 50%; display: grid; place-items: center;
-    background: var(--flaeche-2); font-size: 12px; font-variant-numeric: tabular-nums;
-  }
-  #leiste .fertig { color: var(--text); }
-  #leiste .fertig .nr { background: var(--gut); color: #06130c; }
-  #leiste .laeuft { color: var(--text); border-color: var(--akzent); }
-  #leiste .laeuft .nr { background: var(--akzent); color: #04121f; animation: puls 1.4s ease-in-out infinite; }
-  #leiste .abgebrochen .nr, #leiste .fehlgeschlagen .nr { background: var(--warn); color: #1c1300; }
-  @keyframes puls { 50% { opacity: .45; } }
-  @media (prefers-reduced-motion: reduce) { #leiste .laeuft .nr { animation: none; } }
-
-  main { display: grid; grid-template-columns: 240px 1fr; gap: 16px; padding: 0 20px 24px; }
-  @media (max-width: 760px) { main { grid-template-columns: 1fr; } }
-  aside h2, section h2 { font-size: 12px; text-transform: uppercase; letter-spacing: .06em; color: var(--leise); margin: 0 0 8px; }
-  #laeufe { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
-  #laeufe button {
-    width: 100%; text-align: left; padding: 8px 10px; cursor: pointer; font: inherit;
-    background: var(--flaeche); color: var(--text); border: 1px solid var(--linie); border-radius: 8px;
-  }
-  #laeufe button[aria-current="true"] { border-color: var(--akzent); }
-  #laeufe small { display: block; color: var(--leise); }
-  button:focus-visible { outline: 2px solid var(--akzent); outline-offset: 2px; }
-
-  #inhalt { background: var(--flaeche); border: 1px solid var(--linie); border-radius: 10px; padding: 16px 18px; min-height: 240px; }
-  #inhalt h3 { margin: 18px 0 6px; font-size: 14px; }
-  #inhalt h3:first-child { margin-top: 0; }
-  #inhalt p { margin: 0 0 8px; max-width: 75ch; }
-  #inhalt ul { margin: 0 0 8px; padding-left: 18px; }
-  .karte { border: 1px solid var(--linie); border-radius: 8px; padding: 10px 12px; margin-bottom: 8px; background: var(--flaeche-2); }
-  .karte .kopf { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; }
-  .kennung { font: 12px ui-monospace, Consolas, monospace; color: var(--akzent); }
-  .marke { font-size: 12px; padding: 1px 7px; border-radius: 999px; border: 1px solid var(--linie); color: var(--leise); }
-  .marke.muss { color: var(--text); border-color: var(--akzent); }
+  body { margin: 0; background: var(--grund); color: var(--text); font: 15px/1.5 "Segoe UI", system-ui, sans-serif; }
+  button { font: inherit; }
+  button:focus-visible, textarea:focus-visible, select:focus-visible { outline: 2px solid var(--akzent); outline-offset: 2px; }
+  .breite { max-width: 1180px; margin: 0 auto; padding: 0 28px; }
+  @media (max-width: 700px) { .breite { padding: 0 16px; } }
   .leise { color: var(--leise); }
-  .hinweis { border-left: 3px solid var(--gut); padding: 6px 10px; background: var(--flaeche-2); border-radius: 0 6px 6px 0; }
-  .hinweis.warn { border-left-color: var(--warn); }
-  table { border-collapse: collapse; width: 100%; margin-bottom: 8px; }
-  th, td { text-align: left; padding: 5px 8px; border-bottom: 1px solid var(--linie); vertical-align: top; }
+  [hidden] { display: none !important; }
+
+  header.breite { padding-top: 20px; }
+  .kopfzeile { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; justify-content: space-between; }
+  .ueber { font-size: 12px; letter-spacing: .08em; text-transform: uppercase; color: var(--akzent); }
+  select { color: var(--text); background: var(--flaeche-2); border: 1px solid var(--linie); border-radius: 8px; padding: 4px 8px; max-width: 100%; }
+  h1 { margin: 4px 0 4px; font-size: 22px; font-weight: 600; }
+  .satz { margin: 0; color: var(--leise); max-width: 84ch; white-space: pre-line; }
+  .herkunft { font-size: 13px; color: var(--leise); margin-top: 4px; }
+
+  .jetzt { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 16px; }
+  @media (max-width: 760px) { .jetzt { grid-template-columns: 1fr; } }
+  .jetzt > div { background: var(--flaeche); border: 1px solid var(--linie); border-radius: 10px; padding: 14px 16px; }
+  .jetzt .gerade { border-color: var(--akzent-rand); background: linear-gradient(0deg, var(--flaeche), var(--akzent-zart)); }
+  .jetzt h2 { margin: 0 0 4px; font-size: 12px; text-transform: uppercase; letter-spacing: .07em; color: var(--leise); font-weight: 600; }
+  .jetzt p { margin: 0; font-size: 16px; }
+  .jetzt small { display: block; color: var(--leise); margin-top: 4px; }
+
+  ol.band { list-style: none; margin: 16px auto 0; display: grid; grid-template-columns: repeat(6, 1fr); gap: 8px; }
+  @media (max-width: 980px) { ol.band { grid-template-columns: repeat(3, 1fr); } }
+  @media (max-width: 560px) { ol.band { grid-template-columns: 1fr; } }
+  .band button { width: 100%; height: 100%; text-align: left; cursor: pointer; color: var(--text); background: var(--flaeche);
+    border: 1px solid var(--linie); border-radius: 10px; padding: 10px 12px 12px; }
+  .band button:disabled { cursor: default; opacity: .55; }
+  .band button.laeuft:disabled, .band button.dich:disabled { opacity: 1; }
+  .band .kopf { display: flex; align-items: center; gap: 8px; font-weight: 600; }
+  .band .marke { width: 22px; height: 22px; flex: none; border-radius: 50%; display: grid; place-items: center; font-size: 12px; background: var(--flaeche-2); color: var(--leise); }
+  .band .fertig .marke { background: var(--gut); color: #04140b; }
+  .band .laeuft { border-color: var(--akzent-rand); }
+  .band .laeuft .marke { background: var(--akzent); color: #1b0a03; animation: puls 1.4s ease-in-out infinite; }
+  .band .dich { border-color: rgba(240, 180, 70, .55); }
+  .band .dich .marke { background: var(--warn); color: #1c1300; }
+  .band .abgebrochen .marke { background: var(--flaeche-2); color: var(--fehler); }
+  .band .kurz { margin-top: 6px; font-size: 13px; color: var(--leise); }
+  .band button[aria-pressed="true"] { background: var(--flaeche-2); box-shadow: inset 0 -3px 0 var(--akzent); }
+  @keyframes puls { 50% { opacity: .45; } }
+  @media (prefers-reduced-motion: reduce) { .band .laeuft .marke { animation: none; } }
+
+  main.breite { margin-top: 16px; margin-bottom: 32px; }
+  .tafel { background: var(--flaeche); border: 1px solid var(--linie); border-radius: 12px; padding: 18px 20px; }
+  @media (max-width: 700px) { .tafel { padding: 14px; } }
+  .tafel h2 { margin: 0 0 2px; font-size: 18px; }
+  .tafel .wozu { margin: 0 0 14px; color: var(--leise); }
+  .tafel h3 { margin: 18px 0 6px; font-size: 13px; text-transform: uppercase; letter-spacing: .06em; color: var(--leise); }
+  .tafel p { max-width: 78ch; margin: 0 0 10px; }
+  .tafel ul { margin: 0 0 8px; padding-left: 18px; }
+  .gitter { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 10px; }
+  .karte { background: var(--flaeche-2); border: 1px solid var(--linie); border-radius: 10px; padding: 10px 12px; }
+  .karte strong { display: block; }
+  .karte ul { color: var(--leise); font-size: 14px; margin-top: 6px; }
+  .prio { font-size: 12px; color: var(--leise); }
+  .prio.muss { color: var(--akzent); }
+  .frage { display: flex; gap: 10px; align-items: flex-start; background: rgba(240, 180, 70, .08); border: 1px solid rgba(240, 180, 70, .35); border-radius: 10px; padding: 10px 12px; margin-bottom: 8px; }
+  .frage::before { content: "?"; flex: none; width: 22px; height: 22px; border-radius: 50%; display: grid; place-items: center; background: var(--warn); color: #1c1300; font-weight: 700; }
+  .frage > div { flex: 1; }
+  textarea { width: 100%; margin-top: 6px; min-height: 48px; resize: vertical; color: var(--text); background: var(--grund); border: 1px solid var(--linie); border-radius: 8px; padding: 6px 8px; font: inherit; }
+  table { width: 100%; border-collapse: collapse; }
+  td, th { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--linie); vertical-align: top; }
   th { color: var(--leise); font-weight: 500; }
+
+  .reiter { display: flex; gap: 6px; margin: 4px 0 16px; flex-wrap: wrap; }
+  .reiter button { color: var(--text); background: var(--flaeche-2); border: 1px solid var(--linie); border-radius: 8px; padding: 5px 12px; cursor: pointer; font-size: 13px; }
+  .reiter button[aria-selected="true"] { background: var(--akzent-zart); border-color: rgba(255, 102, 51, .4); }
+
+  .dokument { max-width: 72ch; }
+  .dokument blockquote { margin: 0 0 18px; padding: 12px 16px; border-left: 3px solid var(--akzent); background: var(--flaeche-2); border-radius: 0 10px 10px 0; white-space: pre-line; }
+  .paket { padding: 12px 14px; border-radius: 10px; background: var(--flaeche-2); border: 1px solid var(--linie); margin-bottom: 10px; }
+  .paket h4 { margin: 0 0 4px; font-size: 15px; }
+  .bezug { font-size: 14px; color: var(--leise); }
+
+  .pruefungen { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin-bottom: 14px; }
+  @media (max-width: 760px) { .pruefungen { grid-template-columns: 1fr; } }
+  .pruefung { background: var(--flaeche-2); border: 1px solid var(--linie); border-radius: 10px; padding: 10px 12px; display: flex; gap: 10px; }
+  .pruefung .marke { width: 24px; height: 24px; border-radius: 50%; flex: none; display: grid; place-items: center; font-weight: 700; font-size: 13px; }
+  .pruefung.gut .marke { background: var(--gut); color: #04140b; }
+  .pruefung.offen .marke { background: var(--warn); color: #1c1300; }
+  .pruefung strong { display: block; }
+  .rollen { overflow-x: auto; }
+  .matrix { min-width: 560px; }
+  .matrix thead th.pk { text-align: center; font-size: 12px; }
+  .matrix td.zelle { text-align: center; }
+  .punkt { display: inline-block; width: 12px; height: 12px; border-radius: 50%; background: var(--akzent); }
+  .zustand.gut { color: var(--gut); }
+  .zustand.offen { color: var(--warn); }
+
+  .handlung { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; justify-content: space-between; margin-top: 18px; padding: 14px 16px;
+    border-radius: 12px; border: 1px solid var(--akzent-rand); background: var(--akzent-zart); }
+  .handlung ol { margin: 6px 0 0; padding-left: 20px; }
+  .knoepfe { display: flex; gap: 8px; flex-wrap: wrap; }
+  .knopf { font-weight: 600; color: #1b0a03; background: var(--akzent); border: 0; border-radius: 8px; padding: 9px 16px; cursor: pointer; }
+  .knopf.zweit { color: var(--text); background: var(--flaeche-2); border: 1px solid var(--linie); font-weight: 500; }
+  .knopf:disabled { opacity: .5; cursor: not-allowed; }
+  .meldung { margin-top: 10px; font-size: 14px; }
+  .meldung.fehler { color: var(--fehler); }
+  .meldung.gut { color: var(--gut); }
+
+  .leer { text-align: center; padding: 48px 20px; }
+  .leer h2 { font-size: 20px; margin: 0 0 8px; }
+  .leer .beispiel { display: inline-block; margin: 6px 0; padding: 8px 14px; border-radius: 10px; background: var(--flaeche-2); border: 1px solid var(--linie); }
 </style>
 </head>
 <body>
-<header>
-  <h1 id="titel">SWE Design</h1>
-  <div id="kurz" aria-live="polite"></div>
-  <div id="verbindung" role="status"></div>
+<header class="breite">
+  <div class="kopfzeile">
+    <div class="ueber">SWE Design · von der Idee zum Bauplan</div>
+    <label class="leise" id="wahl-rahmen" hidden>Entwurf <select id="wahl" aria-label="Entwurf wählen"></select></label>
+  </div>
+  <h1 id="titel"></h1>
+  <p class="satz" id="satz"></p>
+  <div class="herkunft" id="herkunft"></div>
 </header>
-<ol id="leiste" aria-label="Stufen des Laufs"></ol>
-<main>
-  <aside>
-    <h2>Läufe</h2>
-    <ul id="laeufe"></ul>
-  </aside>
-  <section>
-    <h2 id="inhalt-titel">Ergebnis</h2>
-    <div id="inhalt"></div>
-  </section>
-</main>
+<section class="jetzt breite" id="jetzt" aria-live="polite" hidden>
+  <div class="gerade"><h2>Gerade</h2><p id="gerade"></p><small id="gerade-wer"></small></div>
+  <div><h2>Als Nächstes</h2><p id="naechstes"></p><small id="naechstes-wer"></small></div>
+</section>
+<ol class="band breite" id="band" aria-label="Stufen" hidden></ol>
+<main class="breite"><div class="tafel" id="tafel"></div></main>
+
 <script>
 "use strict";
-// Liest nur. Alle Inhalte kommen als Text in die Seite (textContent), nie als HTML.
-const ABSTAND_MS = 2000;
-const ZUSTAND_TEXT = { wartet: "wartet", laeuft: "läuft", fertig: "fertig", fehlgeschlagen: "fehlgeschlagen", abgebrochen: "abgebrochen" };
-const KURZNAME = { anforderung: "Anforderung", klaerung: "Klärung", requirements: "Requirements", architektur: "Architektur", arbeitspakete: "Arbeitspakete", entwurf: "Entwurf" };
-const stand = { runId: null, gewaehlt: null, vonHand: false, daten: null, laeufe: [], gezeichnet: "" };
+// Klare Sprache statt Feldnamen. Kennungen (REQ-, BST-, AP-) und Laufnummern bleiben im Hintergrund.
+const STUFEN = {
+  anforderung:   { name: "Idee",          tun: "Dein Wunsch ist aufgenommen.",                      wer: "sofort" },
+  klaerung:      { name: "Klären",        tun: "Für wen ist es, was gehört dazu, was ist offen?",   wer: "der Design-Agent, etwa 1 Minute" },
+  requirements:  { name: "Anforderungen", tun: "Prüfbare Anforderungen schreiben.",                 wer: "der Design-Agent, etwa 2 Minuten" },
+  architektur:   { name: "Bauweise",      tun: "Technik wählen und in Bausteine schneiden.",        wer: "der Design-Agent, etwa 2 Minuten" },
+  arbeitspakete: { name: "Arbeitspakete", tun: "Die Arbeit in Pakete für den Project Space teilen.", wer: "der Design-Agent, etwa 1 Minute" },
+  entwurf:       { name: "Bauplan",       tun: "Alles prüfen und zum Bauplan zusammenfügen.",       wer: "sofort, ohne Agent" },
+};
+const PRIO = { muss: "Muss", soll: "Soll", kann: "Kann" };
+const zustand = { daten: null, roh: "", gewaehlt: null, ansicht: "lesen", runId: null, fehler: "", sendet: false, bestaetigen: false, meldung: null };
 
-function el(tag, text, klasse) {
-  const e = document.createElement(tag);
-  if (text !== undefined && text !== null) e.textContent = text;
-  if (klasse) e.className = klasse;
-  return e;
-}
-function liste(eintraege) {
-  const ul = el("ul");
-  for (const e of eintraege || []) ul.append(el("li", e));
-  return ul;
-}
-function abschnitt(ziel, titel, eintraege) {
-  if (!eintraege || !eintraege.length) return;
-  ziel.append(el("h3", titel), liste(eintraege));
-}
-function karte(kennung, titel, marken) {
-  const k = el("div", null, "karte");
-  const kopf = el("div", null, "kopf");
-  kopf.append(el("span", kennung, "kennung"), el("strong", titel));
-  for (const [text, klasse] of marken || []) kopf.append(el("span", text, "marke " + (klasse || "")));
-  k.append(kopf);
-  return k;
-}
-function tabelle(spalten, zeilen) {
-  const t = el("table"), kopf = el("tr");
-  for (const s of spalten) kopf.append(el("th", s));
-  t.append(kopf);
-  for (const z of zeilen) { const tr = el("tr"); for (const zelle of z) tr.append(el("td", zelle)); t.append(tr); }
-  return t;
+const el = (tag, text, cls) => { const e = document.createElement(tag); if (text != null) e.textContent = text; if (cls) e.className = cls; return e; };
+const liste = (xs) => { const ul = el("ul"); xs.forEach(x => ul.append(el("li", x))); return ul; };
+const datum = (s) => { try { return new Date(s).toLocaleString("de-DE", { dateStyle: "medium", timeStyle: "short" }); } catch (_) { return ""; } };
+const knopf = (text, cls, wenn) => { const b = el("button", text, cls || "knopf"); b.type = "button"; b.addEventListener("click", wenn); return b; };
+
+// Was je Stufe vorliegt: Ergebnisse aus der Stufe, für den Bauplan der Entwurf.
+const hat = (name, d) => name === "anforderung" || (name === "entwurf" ? !!d.entwurf : !!d.ergebnisse[name]);
+const anforderungen = (d) => (d.entwurf ? d.entwurf.anforderungen : d.ergebnisse.requirements?.anforderungen) || [];
+const titelVon = (d, id) => anforderungen(d).find(r => r.id === id)?.titel || "eine Anforderung";
+const bausteinVon = (d, id) => ((d.entwurf ? d.entwurf.architektur : d.ergebnisse.architektur)?.bausteine || []).find(b => b.id === id)?.name || "ein Baustein";
+const paketNr = (d, id) => { const i = (d.entwurf?.arbeitspakete || d.ergebnisse.arbeitspakete?.arbeitspakete || []).findIndex(p => p.id === id); return i < 0 ? "?" : String(i + 1); };
+
+function kurz(name, d) {
+  const e = d.ergebnisse;
+  switch (name) {
+    case "anforderung": return "aufgenommen";
+    case "klaerung": return e.klaerung && `${e.klaerung.zielnutzer.length} Zielgruppen, ${e.klaerung.offene_fragen.length} offene Fragen`;
+    case "requirements": return e.requirements && `${e.requirements.anforderungen.length} Anforderungen, ${e.requirements.anforderungen.filter(r => r.prioritaet === "muss").length} davon Muss`;
+    case "architektur": return e.architektur && `${e.architektur.tech_stack[0]?.wahl || "Technik"} · ${e.architektur.bausteine.length} Bausteine`;
+    case "arbeitspakete": return e.arbeitspakete && `${e.arbeitspakete.arbeitspakete.length} Pakete`;
+    case "entwurf": return d.entwurf && (d.lauf.uebergabe ? "übergeben" : "geprüft, bereit");
+  }
 }
 
-const ZEICHNER = {
-  anforderung(ziel, d) {
-    ziel.append(el("h3", "Anforderung"), el("p", d.entwurf ? d.entwurf.aufgabe : d.lauf.titel));
-    ziel.append(el("p", "Aufgenommen " + zeit(d.lauf.begonnen_am) + ".", "leise"));
+// ── Gerade / Als Nächstes ────────────────────────────────────────────────
+function lage(d) {
+  const l = d.lauf, akt = l.aktuelle_stufe;
+  if (l.zustand === "abgebrochen") return ["Dieser Entwurf wurde abgebrochen.", "Fertige Stufen bleiben lesbar.", "Nichts.", "Für einen neuen Entwurf: sag es im Chat."];
+  if (l.zustand === "fehlgeschlagen") return ["Dieser Entwurf ist gescheitert.", "", "Nichts.", "Für einen neuen Entwurf: sag es im Chat."];
+  if (l.wartet_auf_freigabe) {
+    const n = d.ergebnisse.klaerung?.offene_fragen.length || 0;
+    return ["Wartet auf dich: die Klärung freigeben.", `${n} ${n === 1 ? "Frage ist" : "Fragen sind"} offen. Antworten sind freiwillig.`,
+            `${STUFEN[akt].name}: ${STUFEN[akt].tun}`, "startet nach deiner Freigabe, " + STUFEN[akt].wer];
+  }
+  if (akt) {
+    const i = l.stufen.findIndex(s => s.name === akt), naechste = l.stufen[i + 1];
+    return [STUFEN[akt].tun, `Schritt ${i + 1} von ${l.stufen_gesamt} · ${STUFEN[akt].wer}`,
+            naechste ? `${STUFEN[naechste.name].name}: ${STUFEN[naechste.name].tun}` : "Bauplan prüfen.",
+            naechste ? STUFEN[naechste.name].wer : ""];
+  }
+  if (l.uebergabe) return [`An den Project Space übergeben, ${datum(l.uebergabe.am)}.`, `${l.uebergabe.pakete} Pakete als ein Auftrag.`,
+                           "Der Project Space baut die Pakete nacheinander.", "den Stand siehst du im Reiter Project Space"];
+  return ["Der Bauplan ist fertig und geprüft.", "alle 6 Schritte erledigt", "Du gibst den Bauplan an den Project Space.", "dein Klick, unter „Übergabe prüfen“"];
+}
+
+// ── Inhalt je Stufe ─────────────────────────────────────────────────────
+const TAFEL = {
+  anforderung(t, d) {
+    t.append(el("p", d.lauf.anforderung || d.lauf.titel));
+    t.append(el("p", "Daraus wird in fünf Schritten ein Bauplan, den der Project Space bauen kann.", "leise"));
   },
-  klaerung(ziel, d) {
+  klaerung(t, d) {
     const k = d.ergebnisse.klaerung;
-    ziel.append(el("h3", "Zusammenfassung"), el("p", k.zusammenfassung));
-    abschnitt(ziel, "Zielnutzer", k.zielnutzer);
-    abschnitt(ziel, "Annahmen", k.annahmen);
-    abschnitt(ziel, "Nicht-Ziele", k.nicht_ziele);
-    abschnitt(ziel, "Offene Fragen", k.offene_fragen);
+    t.append(el("p", k.zusammenfassung));
+    if (d.lauf.wartet_auf_freigabe === "klaerung") freigabe(t, d, k);
+    else if (k.offene_fragen.length) {
+      t.append(el("h3", "Offene Fragen"));
+      k.offene_fragen.forEach((f, i) => { const x = el("div", null, "frage"); const inn = el("div", f); const a = d.lauf.antworten[i]; if (a) inn.append(el("div", "Deine Antwort: " + a, "leise")); x.append(inn); t.append(x); });
+    }
+    t.append(el("h3", "Für wen"), liste(k.zielnutzer));
+    if (k.annahmen.length) t.append(el("h3", "Angenommen"), liste(k.annahmen));
+    if (k.nicht_ziele.length) t.append(el("h3", "Gehört nicht dazu"), liste(k.nicht_ziele));
   },
-  requirements(ziel, d) {
+  requirements(t, d) {
+    const g = el("div", null, "gitter");
     for (const r of d.ergebnisse.requirements.anforderungen) {
-      const k = karte(r.id, r.titel, [[r.prioritaet, r.prioritaet], [r.art === "funktional" ? "funktional" : "nicht funktional"]]);
-      k.append(el("p", r.beschreibung), el("div", "Annahmekriterien", "leise"), liste(r.annahmekriterien));
-      ziel.append(k);
+      const k = el("div", null, "karte");
+      k.append(el("span", PRIO[r.prioritaet] + (r.art === "nicht_funktional" ? " · Qualität" : ""), "prio " + r.prioritaet), el("strong", r.titel), el("div", r.beschreibung, "leise"));
+      k.append(el("div", "Fertig, wenn:", "prio"), liste(r.annahmekriterien));
+      g.append(k);
     }
+    t.append(g);
   },
-  architektur(ziel, d) {
+  architektur(t, d) {
     const a = d.ergebnisse.architektur;
-    ziel.append(el("h3", "Technik"), tabelle(["Bereich", "Wahl", "Grund"], a.tech_stack.map(t => [t.bereich, t.wahl, t.grund])));
-    ziel.append(el("h3", "Bausteine"));
-    for (const b of a.bausteine) { const k = karte(b.id, b.name); k.append(el("p", b.aufgabe)); ziel.append(k); }
-    if (a.datenmodell.length) {
-      ziel.append(el("h3", "Datenmodell"));
-      ziel.append(tabelle(["Name", "Felder"], a.datenmodell.map(m => [m.name, m.felder.map(f => f.name + ": " + f.typ).join(", ")])));
-    }
-    if (a.schnittstellen.length) {
-      ziel.append(el("h3", "Schnittstellen"));
-      ziel.append(tabelle(["Name", "Art", "Beschreibung"], a.schnittstellen.map(s => [s.name, s.art, s.beschreibung])));
-    }
+    t.append(el("h3", "Technik"));
+    const tab = el("table"); a.tech_stack.forEach(x => { const tr = el("tr"); tr.append(el("th", x.bereich), el("td", x.wahl), el("td", x.grund, "leise")); tab.append(tr); }); t.append(tab);
+    t.append(el("h3", "Bausteine"));
+    const g = el("div", null, "gitter"); a.bausteine.forEach(b => { const k = el("div", null, "karte"); k.append(el("strong", b.name), el("div", b.aufgabe, "leise")); g.append(k); }); t.append(g);
+    if (a.datenmodell.length) t.append(el("h3", "Was gespeichert wird"), liste(a.datenmodell.map(m => `${m.name}: ${m.felder.map(f => f.name).join(", ")}`)));
+    if (a.schnittstellen.length) t.append(el("h3", "Schnittstellen"), liste(a.schnittstellen.map(s => `${s.name}: ${s.beschreibung}`)));
   },
-  arbeitspakete(ziel, d) {
-    for (const p of d.ergebnisse.arbeitspakete.arbeitspakete) {
-      const k = karte(p.id, p.titel, p.anforderungen.map(a => [a]));
-      k.append(el("p", p.beschreibung));
-      if (p.haengt_ab_von.length) k.append(el("p", "Hängt ab von: " + p.haengt_ab_von.join(", "), "leise"));
-      k.append(el("div", "Annahmekriterien", "leise"), liste(p.annahmekriterien));
-      ziel.append(k);
-    }
+  arbeitspakete(t, d) {
+    const g = el("div", null, "gitter");
+    d.ergebnisse.arbeitspakete.arbeitspakete.forEach((p, i) => {
+      const k = el("div", null, "karte");
+      k.append(el("span", `Paket ${i + 1}` + (p.haengt_ab_von.length ? ` · nach Paket ${p.haengt_ab_von.map(x => paketNr(d, x)).join(", ")}` : ""), "prio"), el("strong", p.titel), el("div", p.beschreibung, "leise"));
+      k.append(el("div", "Deckt: " + p.anforderungen.map(id => titelVon(d, id)).join(", "), "prio"));
+      g.append(k);
+    });
+    t.append(g);
   },
-  entwurf(ziel, d) {
-    const e = d.entwurf, p = e.pruefung;
-    ziel.append(el("p", "Bereit für den Project Space.", "hinweis"));
-    ziel.append(el("h3", "Prüfung"));
-    ziel.append(liste([
-      "Alle Muss-Anforderungen sind von einem Arbeitspaket gedeckt.",
-      p.anforderungen_ohne_paket.length ? "Ohne Arbeitspaket: " + p.anforderungen_ohne_paket.join(", ") : "Jede Anforderung hat ein Arbeitspaket.",
-      p.bausteine_ohne_paket.length ? "Bausteine ohne Arbeitspaket: " + p.bausteine_ohne_paket.join(", ") : "Jeder Baustein hat ein Arbeitspaket.",
-    ]));
-    if (p.offene_fragen) ziel.append(el("p", p.offene_fragen + " offene Frage(n) aus der Klärung, siehe Stufe 2.", "hinweis warn"));
-    ziel.append(el("h3", "Umfang"));
-    ziel.append(liste([
-      e.anforderungen.length + " Anforderungen, " + e.annahmekriterien.length + " Annahmekriterien",
-      e.architektur.bausteine.length + " Bausteine",
-      e.arbeitspakete.length + " Arbeitspakete",
-    ]));
-    ziel.append(el("p", "Kennung des Laufs: " + e.run_id, "leise"));
+  entwurf(t, d) {
+    const r = el("div", null, "reiter"); r.setAttribute("role", "tablist");
+    [["lesen", "Lesen"], ["uebergabe", d.lauf.uebergabe ? "Übergabe" : "Übergabe prüfen"]].forEach(([k, text]) => {
+      const b = knopf(text, "", () => { zustand.ansicht = k; zeichne(true); });
+      b.setAttribute("role", "tab"); b.setAttribute("aria-selected", String(zustand.ansicht === k)); r.append(b);
+    });
+    t.append(r);
+    (zustand.ansicht === "uebergabe" ? uebergabe : dokument)(t, d);
   },
 };
 
-function zeit(iso) {
-  if (!iso) return "";
-  const t = new Date(iso);
-  return isNaN(t) ? "" : t.toLocaleString("de-DE", { dateStyle: "short", timeStyle: "short" });
+// Entwurf B: der Bauplan als ruhig lesbares Dokument.
+function dokument(t, d) {
+  const e = d.entwurf, k = e.kontext, doc = el("div", null, "dokument");
+  doc.append(el("div", `Bauplan vom ${datum(e.erstellt_am)}`, "leise"), el("blockquote", e.aufgabe));
+  doc.append(el("h3", "Worum es geht"), el("p", k.zusammenfassung), el("h3", "Für wen"), liste(k.zielnutzer));
+  if (k.annahmen.length) doc.append(el("h3", "Was wir annehmen"), liste(k.annahmen));
+  if (k.nicht_ziele.length) doc.append(el("h3", "Was nicht dazugehört"), liste(k.nicht_ziele));
+  if (k.offene_fragen.length) { doc.append(el("h3", "Noch offen")); k.offene_fragen.forEach(f => doc.append(el("div", f, "frage"))); }
+  doc.append(el("h3", `Was es können muss · ${e.anforderungen.length} Anforderungen`));
+  e.anforderungen.forEach(r => {
+    const p = el("p"); p.append(el("strong", r.titel), el("span", " · " + PRIO[r.prioritaet], "prio " + r.prioritaet), document.createElement("br"), document.createTextNode(r.beschreibung));
+    doc.append(p, liste(r.annahmekriterien.map(x => "Fertig, wenn: " + x)));
+  });
+  doc.append(el("h3", "Wie es gebaut wird"));
+  const tab = el("table"); e.architektur.tech_stack.forEach(x => { const tr = el("tr"); tr.append(el("th", x.bereich), el("td", x.wahl), el("td", x.grund, "leise")); tab.append(tr); }); doc.append(tab);
+  doc.append(el("p", "Bausteine: " + e.architektur.bausteine.map(b => b.name).join(", ") + ".", "leise"));
+  doc.append(el("h3", `In welcher Reihenfolge · ${e.arbeitspakete.length} Pakete`));
+  e.arbeitspakete.forEach((p, i) => {
+    const box = el("div", null, "paket");
+    box.append(el("h4", `${i + 1}. ${p.titel}`), el("div", p.beschreibung));
+    const nach = p.haengt_ab_von.length ? "Nach Paket " + p.haengt_ab_von.map(x => paketNr(d, x)).join(", ") + ". " : "Kann sofort beginnen. ";
+    box.append(el("div", nach + "Deckt: " + p.anforderungen.map(id => titelVon(d, id)).join(", ") + ".", "bezug"));
+    doc.append(box);
+  });
+  t.append(doc);
 }
-function kurzform(lauf) {
-  if (!lauf) return "";
-  if (lauf.zustand === "fertig") return "Entwurf fertig, 6 von 6 Stufen";
-  if (lauf.zustand === "abgebrochen") return "Abgebrochen nach Stufe " + lauf.stufe_nr + " von " + lauf.stufen_gesamt;
-  if (lauf.zustand === "fehlgeschlagen") return "Fehlgeschlagen in Stufe " + (lauf.stufe_nr + 1) + " von " + lauf.stufen_gesamt;
-  return "Stufe " + (lauf.stufe_nr + 1) + " von " + lauf.stufen_gesamt + ": " + (KURZNAME[lauf.aktuelle_stufe] || "");
+
+// Entwurf C: vor der Übergabe sehen, ob jede Anforderung in einem Paket landet; dann übergeben.
+function uebergabe(t, d) {
+  const e = d.entwurf, p = e.pruefung, muss = e.anforderungen.filter(r => r.prioritaet === "muss").length;
+  const box = el("div", null, "pruefungen");
+  [[p.muss_gedeckt, "Alle Muss-Anforderungen gedeckt", p.muss_gedeckt ? `${muss} von ${muss}` : "es fehlen welche"],
+   [!p.bausteine_ohne_paket.length, "Jeder Baustein wird gebaut", p.bausteine_ohne_paket.length ? `${p.bausteine_ohne_paket.length} ohne Paket` : `${e.architektur.bausteine.length} Bausteine in ${e.arbeitspakete.length} Paketen`],
+   [!p.offene_fragen, p.offene_fragen ? `${p.offene_fragen} ${p.offene_fragen === 1 ? "Frage" : "Fragen"} noch offen` : "Keine offenen Fragen", p.offene_fragen ? "Übergabe geht; die Fragen stehen im Bauplan" : ""],
+  ].forEach(([ok, titel, text]) => { const x = el("div", null, "pruefung " + (ok ? "gut" : "offen")); const tx = el("div"); tx.append(el("strong", titel), el("span", text, "leise")); x.append(el("span", ok ? "✓" : "!", "marke"), tx); box.append(x); });
+  t.append(box);
+
+  t.append(el("h3", "Anforderungen und Pakete"));
+  const m = el("table", null, "matrix"), kopf = el("tr"); kopf.append(el("th", "Anforderung"));
+  e.arbeitspakete.forEach((a, i) => { const th = el("th", `Paket ${i + 1}`, "pk"); th.title = a.titel; kopf.append(th); });
+  kopf.append(el("th", "Stand")); const thead = el("thead"); thead.append(kopf); m.append(thead);
+  const tbody = el("tbody");
+  e.anforderungen.forEach(r => {
+    const tr = el("tr"), td = el("td"); td.append(document.createTextNode(r.titel + " "), el("span", PRIO[r.prioritaet], "prio " + r.prioritaet)); tr.append(td);
+    e.arbeitspakete.forEach(a => { const c = el("td", null, "zelle"); if (a.anforderungen.includes(r.id)) { const pt = el("span", null, "punkt"); pt.setAttribute("aria-label", "ja"); c.append(pt); } tr.append(c); });
+    const gedeckt = e.arbeitspakete.some(a => a.anforderungen.includes(r.id));
+    tr.append(el("td", gedeckt ? "✓ gedeckt" : "bewusst offen", "zustand " + (gedeckt ? "gut" : "offen")));
+    tbody.append(tr);
+  });
+  m.append(tbody); const rollen = el("div", null, "rollen"); rollen.append(m); t.append(rollen);
+
+  const h = el("div", null, "handlung"), links = el("div");
+  if (d.lauf.uebergabe) {
+    links.append(el("strong", `Übergeben am ${datum(d.lauf.uebergabe.am)}.`), el("div", `Der Project Space hat ${d.lauf.uebergabe.pakete} Pakete als einen Auftrag. Den Stand siehst du im Reiter Project Space.`, "leise"));
+    h.append(links); t.append(h); return;
+  }
+  links.append(el("strong", `Der Project Space bekommt ${e.arbeitspakete.length} Pakete als einen Auftrag, in dieser Reihenfolge:`));
+  const ol = el("ol"); e.arbeitspakete.forEach(a => ol.append(el("li", a.titel))); links.append(ol);
+  const ohne = p.anforderungen_ohne_paket.map(id => titelVon(d, id));
+  if (ohne.length) links.append(el("div", "Nicht dabei: " + ohne.join(", ") + ".", "leise"));
+  const knoepfe = el("div", null, "knoepfe");
+  if (!d.uebergabe_bereit) {
+    knoepfe.append(el("span", "Die Übergabe ist auf diesem Rechner nicht eingerichtet.", "leise"));
+  } else if (zustand.bestaetigen) {
+    knoepfe.append(knopf("Ja, jetzt übergeben", "knopf", () => senden("/api/uebergeben", { run_id: d.lauf.run_id }, "Übergeben. Der Project Space hat den Auftrag.")),
+                   knopf("Noch nicht", "knopf zweit", () => { zustand.bestaetigen = false; zeichne(true); }));
+  } else {
+    knoepfe.append(knopf("An den Project Space geben", "knopf", () => { zustand.bestaetigen = true; zeichne(true); }));
+  }
+  knoepfe.querySelectorAll("button").forEach(b => { b.disabled = zustand.sendet; });
+  h.append(links, knoepfe); t.append(h);
+  meldung(t);
 }
-function hatErgebnis(name, d) {
-  if (name === "anforderung") return true;
-  if (name === "entwurf") return !!d.entwurf;
-  return !!d.ergebnisse[name];
+
+// Freigabe nach der Klärung: offene Fragen beantworten (freiwillig), dann weiter.
+function freigabe(t, d, k) {
+  t.append(el("h3", "Offene Fragen an dich"));
+  const felder = k.offene_fragen.map((f, i) => {
+    const x = el("div", null, "frage"), inn = el("div", f), ta = el("textarea");
+    ta.setAttribute("aria-label", "Antwort auf: " + f); ta.placeholder = "Antwort (freiwillig)"; ta.maxLength = 2000;
+    ta.value = zustand.entwuerfe?.[i] || "";
+    ta.addEventListener("input", () => { zustand.entwuerfe = zustand.entwuerfe || []; zustand.entwuerfe[i] = ta.value; });
+    inn.append(ta); x.append(inn); t.append(x); return ta;
+  });
+  const h = el("div", null, "handlung"), links = el("div");
+  links.append(el("strong", "Gib die Klärung frei, damit der Design-Agent weitermacht."), el("div", "Beantwortete Fragen gehen als geklärt in den Bauplan, offene bleiben als Frage stehen.", "leise"));
+  const b = knopf("Freigeben und weiter", "knopf", () => senden("/api/freigeben", { run_id: d.lauf.run_id, antworten: felder.map(f => f.value.trim()) }, "Freigegeben. Der Design-Agent schreibt jetzt die Anforderungen."));
+  b.disabled = zustand.sendet; h.append(links, b); t.append(h);
+  meldung(t);
+}
+
+function meldung(t) {
+  if (!zustand.meldung) return;
+  t.append(el("div", zustand.meldung[1], "meldung " + zustand.meldung[0]));
+}
+
+const FEHLER = {
+  schon_uebergeben: "Dieser Bauplan ist schon übergeben.",
+  uebergabe_aus: "Die Übergabe ist auf diesem Rechner nicht eingerichtet.",
+  coding_dienst_nicht_erreichbar: "Der Project Space antwortet gerade nicht. Nichts wurde übergeben; versuch es gleich noch einmal.",
+  uebergabe_abgelehnt: "Der Project Space hat den Bauplan abgelehnt. Nichts wurde übergeben.",
+  keine_freigabe_offen: "Hier wartet nichts mehr auf deine Freigabe.",
+  entwurf_nicht_fertig: "Der Bauplan ist noch nicht fertig.",
+  lauf_beendet: "Dieser Entwurf läuft nicht mehr.",
+};
+async function senden(weg, inhalt, gut) {
+  zustand.sendet = true; zustand.meldung = null; zeichne(true);
+  try {
+    const r = await fetch(weg, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(inhalt) });
+    const j = await r.json().catch(() => ({}));
+    if (r.ok) { zustand.meldung = ["gut", gut]; zustand.bestaetigen = false; zustand.entwuerfe = null; }
+    else { const k = String(j.error || "").split(":")[0]; zustand.meldung = ["fehler", FEHLER[k] || "Das ging nicht. Nichts wurde geändert."]; }
+  } catch (_) {
+    zustand.meldung = ["fehler", "Der Dienst antwortet nicht. Nichts wurde geändert."];
+  }
+  zustand.sendet = false; zustand.roh = ""; await laden();
+}
+
+// ── Zeichnen ────────────────────────────────────────────────────────────
+function leer(text, fehler) {
+  ["jetzt", "band"].forEach(id => { document.getElementById(id).hidden = true; });
+  document.getElementById("titel").textContent = ""; document.getElementById("satz").textContent = ""; document.getElementById("herkunft").textContent = "";
+  const t = document.getElementById("tafel"); t.replaceChildren();
+  const box = el("div", null, "leer");
+  if (fehler) { box.append(el("h2", "Die Entwürfe lassen sich gerade nicht lesen."), el("p", text, "leise")); }
+  else {
+    box.append(el("h2", "Noch kein Entwurf."), el("p", "Sag im Chat, was gebaut werden soll, zum Beispiel:", "leise"),
+               el("div", "„Entwirf eine Schichtplanung für unsere Festival-Helfer.“", "beispiel"),
+               el("p", "Oder befördere eine Bubble und sag: „Mach daraus einen Bauplan.“", "leise"),
+               el("p", "Hier siehst du dann jeden Schritt bis zum fertigen Bauplan.", "leise"));
+  }
+  t.append(box);
 }
 
 function zeichne() {
-  const d = stand.daten;
-  const bild = JSON.stringify([d, stand.gewaehlt, stand.laeufe]);
-  if (bild === stand.gezeichnet) return;   // nichts Neues: Seite nicht anfassen (Auswahl, Scrollen bleiben)
-  stand.gezeichnet = bild;
-
-  const laeufe = document.getElementById("laeufe");
-  laeufe.replaceChildren();
-  for (const l of stand.laeufe) {
-    const b = el("button");
-    b.type = "button";
-    b.append(el("span", l.titel || "Ohne Titel"), el("small", kurzform(l)));
-    if (d && d.lauf && l.run_id === d.lauf.run_id) b.setAttribute("aria-current", "true");
-    b.addEventListener("click", () => { stand.runId = l.run_id; stand.vonHand = false; stand.gewaehlt = null; hole(); });
-    const li = el("li"); li.append(b); laeufe.append(li);
+  const d = zustand.daten;
+  if (zustand.fehler) return leer(zustand.fehler, true);
+  if (!d || !d.lauf) return leer();
+  const l = d.lauf;
+  document.getElementById("jetzt").hidden = false; document.getElementById("band").hidden = false;
+  if (!zustand.gewaehlt || !hat(zustand.gewaehlt, d)) {
+    zustand.gewaehlt = l.wartet_auf_freigabe || [...l.stufen].reverse().find(s => hat(s.name, d)).name;
   }
-  if (!stand.laeufe.length) laeufe.append(el("li", "Noch kein Lauf.", "leise"));
+  document.getElementById("titel").textContent = l.titel;
+  document.getElementById("satz").textContent = "„" + (l.anforderung || l.titel) + "“";
+  const herkunft = l.herkunft?.art === "bubble" ? "aus einer beförderten Bubble" : "aus einem Satz im Chat";
+  document.getElementById("herkunft").textContent = `Begonnen ${datum(l.begonnen_am)} · ${herkunft}`;
 
-  const leiste = document.getElementById("leiste"), inhalt = document.getElementById("inhalt");
-  leiste.replaceChildren(); inhalt.replaceChildren();
-  if (!d || !d.lauf) {
-    document.getElementById("titel").textContent = "SWE Design";
-    document.getElementById("kurz").textContent = "";
-    document.getElementById("inhalt-titel").textContent = "Ergebnis";
-    inhalt.append(el("h3", "Noch kein Entwurf"),
-      el("p", "Tippe eine Anforderung, zum Beispiel: „Entwirf mir eine Aufgabentafel für kleine Teams.“"),
-      el("p", "Der Space führt sie durch sechs Stufen: Anforderung, Klärung, Requirements, Architektur, Arbeitspakete, Entwurf.", "leise"));
-    return;
-  }
-  document.getElementById("titel").textContent = d.lauf.titel || "SWE Design";
-  document.getElementById("kurz").textContent = kurzform(d.lauf);
+  const [gerade, geradeWer, naechstes, naechstesWer] = lage(d);
+  document.getElementById("gerade").textContent = gerade; document.getElementById("gerade-wer").textContent = geradeWer;
+  document.getElementById("naechstes").textContent = naechstes; document.getElementById("naechstes-wer").textContent = naechstesWer;
 
-  d.lauf.stufen.forEach((s, i) => {
-    const b = el("button", null, s.zustand);
-    b.type = "button";
-    b.append(el("span", String(i + 1), "nr"), el("span", KURZNAME[s.name] || s.name));
-    b.title = s.bezeichnung + " (" + (ZUSTAND_TEXT[s.zustand] || s.zustand) + ")";
-    b.setAttribute("aria-label", "Stufe " + (i + 1) + ", " + (KURZNAME[s.name] || s.name) + ", " + (ZUSTAND_TEXT[s.zustand] || s.zustand));
-    b.setAttribute("aria-pressed", String(stand.gewaehlt === s.name));
-    b.disabled = !hatErgebnis(s.name, d);
-    b.addEventListener("click", () => { stand.gewaehlt = s.name; stand.vonHand = true; zeichne(); });
-    const li = el("li"); li.append(b); leiste.append(li);
+  const band = document.getElementById("band"); band.replaceChildren();
+  l.stufen.forEach((s, i) => {
+    const dich = l.wartet_auf_freigabe === s.name;
+    const klasse = dich ? "dich" : s.zustand;
+    const b = el("button", null, klasse); b.type = "button";
+    const kopf = el("div", null, "kopf");
+    kopf.append(el("span", s.zustand === "fertig" && !dich ? "✓" : dich ? "!" : s.zustand === "abgebrochen" ? "×" : String(i + 1), "marke"), el("span", STUFEN[s.name].name));
+    b.append(kopf, el("div", dich ? "wartet auf dich" : kurz(s.name, d) || (s.zustand === "laeuft" ? "läuft …" : s.zustand === "abgebrochen" ? "abgebrochen" : "wartet"), "kurz"));
+    b.disabled = !hat(s.name, d); b.setAttribute("aria-pressed", String(zustand.gewaehlt === s.name));
+    b.addEventListener("click", () => { zustand.gewaehlt = s.name; zustand.meldung = null; zeichne(); });
+    const li = el("li"); li.append(b); band.append(li);
   });
 
-  const stufe = d.lauf.stufen.find(s => s.name === stand.gewaehlt);
-  document.getElementById("inhalt-titel").textContent = stufe ? stufe.bezeichnung : "Ergebnis";
-  if (stufe && hatErgebnis(stufe.name, d)) ZEICHNER[stufe.name](inhalt, d);
+  const t = document.getElementById("tafel"); t.replaceChildren();
+  t.append(el("h2", STUFEN[zustand.gewaehlt].name), el("p", STUFEN[zustand.gewaehlt].tun, "wozu"));
+  TAFEL[zustand.gewaehlt](t, d);
 }
 
-function waehleStufe(d) {
-  // Ohne Klick des Nutzers folgt die Ansicht dem Lauf: immer das jüngste fertige Ergebnis.
-  if (stand.vonHand && stand.gewaehlt && hatErgebnis(stand.gewaehlt, d)) return;
-  const fertig = d.lauf.stufen.filter(s => hatErgebnis(s.name, d));
-  stand.gewaehlt = fertig.length ? fertig[fertig.length - 1].name : null;
-}
-
-async function hole() {
+async function wahlLaden() {
   try {
-    const ziel = stand.runId ? "/api/lauf?run_id=" + encodeURIComponent(stand.runId) : "/api/lauf";
-    const [lauf, laeufe] = await Promise.all([fetch(ziel), fetch("/api/laeufe")]);
-    if (!lauf.ok || !laeufe.ok) throw new Error(String(lauf.status));
-    stand.daten = await lauf.json();
-    stand.laeufe = (await laeufe.json()).laeufe;
-    if (stand.daten.lauf) waehleStufe(stand.daten);
-    document.getElementById("verbindung").textContent = "";
-    zeichne();
-  } catch (fehler) {
-    document.getElementById("verbindung").textContent = "Der Stand lässt sich gerade nicht laden. Nächster Versuch läuft.";
+    const r = await fetch("/api/laeufe"); if (!r.ok) return;
+    const laeufe = (await r.json()).laeufe || [];
+    const wahl = document.getElementById("wahl"), vorher = wahl.value;
+    document.getElementById("wahl-rahmen").hidden = laeufe.length < 2;
+    wahl.replaceChildren(...laeufe.map(x => { const o = el("option", `${x.titel} · ${datum(x.begonnen_am)}`); o.value = x.run_id; return o; }));
+    wahl.value = zustand.runId || vorher || (laeufe[0] && laeufe[0].run_id) || "";
+  } catch (_) { /* die Liste ist nur eine Hilfe */ }
+}
+
+async function laden() {
+  try {
+    const r = await fetch("/api/lauf" + (zustand.runId ? "?run_id=" + encodeURIComponent(zustand.runId) : ""));
+    const text = await r.text();
+    if (!r.ok) { zustand.fehler = "Prüf, ob die Datenbank erreichbar ist. Die Seite versucht es weiter."; zustand.roh = ""; zeichne(); return; }
+    zustand.fehler = "";
+    // Nur neu zeichnen, wenn sich etwas geändert hat: Antworten im Eingabefeld bleiben stehen.
+    if (text === zustand.roh) return;
+    const neu = JSON.parse(text), alt = zustand.daten;
+    if (alt?.lauf && neu.lauf && alt.lauf.run_id === neu.lauf.run_id && alt.lauf.aktuelle_stufe !== neu.lauf.aktuelle_stufe) zustand.gewaehlt = null;
+    zustand.roh = text; zustand.daten = neu; zeichne();
+  } catch (_) {
+    zustand.fehler = "Der Dienst antwortet nicht. Die Seite versucht es weiter."; zustand.roh = ""; zeichne();
   }
 }
 
-hole();
-setInterval(() => { if (!document.hidden) hole(); }, ABSTAND_MS);
+document.getElementById("wahl").addEventListener("change", (e) => {
+  zustand.runId = e.target.value; zustand.gewaehlt = null; zustand.roh = ""; zustand.meldung = null; zustand.bestaetigen = false; laden();
+});
+laden(); wahlLaden();
+setInterval(() => { if (!zustand.sendet) laden(); }, 2000);
+setInterval(wahlLaden, 15000);
 </script>
 </body>
 </html>

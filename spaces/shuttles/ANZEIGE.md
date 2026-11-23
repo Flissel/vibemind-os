@@ -23,36 +23,59 @@ Zustand einer Stufe und eines Laufs: `wartet`, `laeuft`, `fertig`, `fehlgeschlag
 `fehlgeschlagen` ist vorgesehen, tritt aber noch nicht auf: Eine abgelehnte Abgabe lässt die Stufe auf `laeuft`.
 Es läuft immer genau eine Stufe. Eine Stufe wird erst `fertig`, wenn ihr Ergebnis die Prüfung besteht.
 
-## Was die App zeigt
+## Was die App zeigt (gebaut: `ansicht.html`)
 
-**1. Stufenleiste (oben, immer sichtbar, auch außerhalb des Space als Kurzform).**
-Titel des Laufs, dann die sechs Stufen in Reihenfolge. Fertige Stufen abgehakt, die laufende hervorgehoben,
-offene blass. Kurzform für Reiter und Titelzeile: „SWE Design: Stufe 3 von 6, Requirements".
+Entschieden von der Koordination am 23.11.: Entwurf A „Fließband" ist die Hauptansicht, B „Dokument"
+zum Lesen des fertigen Plans, C „Rückverfolgung" im Übergabeschritt. Alles auf einer Seite, in den
+Farben der App (Violett-Schwarz, Orange), deutsch, ohne Kennungen oder englische Feldnamen.
 
-**2. Ergebnis je Stufe (Mitte).** Ein Klick auf eine fertige Stufe zeigt ihr Ergebnis:
+**1. Kopf.** Titel des Laufs, die Anforderung als Zitat, „Begonnen … · aus einem Satz im Chat" oder
+„aus einer beförderten Bubble". Bei mehreren Läufen eine Auswahl.
 
-- Klärung: Zusammenfassung, Zielnutzer, Annahmen, Nicht-Ziele, offene Fragen.
-- Requirements: Liste mit Kennung (`REQ-001`), Art, Priorität (muss, soll, kann), Annahmekriterien.
-- Architektur: Technik-Entscheidungen mit Grund, Bausteine (`BST-01`), Datenmodell, Schnittstellen.
-- Arbeitspakete: Liste in Baureihenfolge (`AP-01`), je Paket die gedeckten Requirements und Abhängigkeiten.
+**2. „Gerade" und „Als Nächstes".** Wer arbeitet gerade (der Design-Agent, seit wie vielen Minuten;
+oder „Wartet auf dich: die Klärung freigeben"), und was danach kommt.
 
-**3. Entwurf (nach Stufe 6).** Alles zusammen, dazu die Prüfung: Sind alle Muss-Anforderungen von einem
-Paket gedeckt, welche Anforderungen und Bausteine haben kein Paket, wie viele Fragen sind offen. Darunter
-der Hinweis „Bereit für den Project Space". Die Übergabe selbst löst der Nutzer aus, nicht der Space.
+**3. Das Band.** Die sechs Stufen nebeneinander: fertig, läuft, wartet auf dich, offen. Ein Klick
+öffnet die Stufe darunter.
 
-**4. Liste der Läufe (links oder als Auswahl).** Die letzten Läufe mit Titel, Stufe und Zustand.
+**4. Die Stufe.**
+- Klären: Zusammenfassung, Zielnutzer, Annahmen, Nicht-Ziele, offene Fragen. Wartet der Lauf auf die
+  Freigabe, steht unter jeder Frage ein Antwortfeld und der Knopf „Freigeben und weiter". Leere
+  Antworten lassen die Frage offen; Antworten bleiben beim Nachladen erhalten.
+- Anforderungen, Bauweise, Arbeitspakete: die Ergebnisse in Klartext, Pakete in Baureihenfolge.
+- Bauplan, Reiter „Lesen" (Entwurf B): der fertige Plan als Dokument.
+- Bauplan, Reiter „Übergabe prüfen" (Entwurf C): drei Prüfungen (Muss-Anforderungen gedeckt, nichts
+  ohne Paket, offene Fragen), die Tabelle Anforderung × Paket und der Knopf „An den Project Space
+  geben" mit Rückfrage („Ja, jetzt übergeben" / „Noch nicht"). Danach: übergeben am …, so viele
+  Pakete. Ist der Coding-Schlüssel nicht gesetzt, sagt die Seite: „Die Übergabe ist auf diesem
+  Rechner nicht eingerichtet."
 
-**5. Leerer Zustand.** Ohne Lauf: ein Satz, wie man beginnt („Tippe: Entwirf mir …").
+**5. Leerer Zustand.** „Noch kein Entwurf. Sag im Chat: …" mit zwei Beispielsätzen und dem Hinweis,
+dass auch eine beförderte Bubble ein Entwurf werden kann.
 
-**6. Die heutige Seite wird als Hauptansicht ersetzt.** Der Reiter zeigt heute das „RE System Dashboard"
-(`127.0.0.1:8086`) mit „No Project Loaded / No projects found". Das bleibt so, egal was der neue
-Stufenlauf tut: Die Seite liest ihre Projekte aus dem Ordner `enterprise_output/` der alten Pipeline
-(`/api/projects` meldet `source: filesystem`), und die alte Pipeline läuft nicht mehr. Die Hauptansicht
-des Reiters wird deshalb die Stufenansicht aus den Punkten 1 bis 5, gespeist aus `swe_design_runs`.
+Bilder aller Zustände liegen bei der Koordination (Notizordner, `swe-design-bilder/`), mit
+erfundenen Beispieldaten.
 
-Der Wizard derselben Seite (`/wizard`: Dokumente auslesen, Anforderungen prüfen und verbessern) kann
-als zweite Ansicht bleiben, aber erst, wenn sein zweiter Dienst wieder läuft. Bis dahin wird er nicht
-verlinkt. Er ist kein Teil des Stufenlaufs.
+## Was die Hülle ändern muss
+
+Der Reiter „SWE Design" lädt `http://127.0.0.1:8162/`.
+
+`voice/electron-app/swe-design-manager.js` startet heute `start_dashboard.py` in
+`spaces/shuttles/swe_desgine` auf Port 8086 und erkennt die Bereitschaft an „Running on" in der
+Ausgabe. Für die neue Ansicht:
+
+1. Starten: `python ansicht_server.py --port 8162`, Arbeitsordner `spaces/shuttles`, die Python-Umgebung
+   des Hauptrepos (nur Standardbibliothek). Umgebung: `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`;
+   für die Übergabe `CODING_DIENST_SCHLUESSEL` (wie beim Coding-Dienst), wahlweise `CODING_DIENST_URL`.
+2. Bereit, wenn `GET /health` mit `service: swedesign-ansicht` antwortet, statt die Ausgabe zu lesen.
+   Antwortet schon ein Dienst gesund auf 8162, diesen nutzen und keinen zweiten starten. Kein
+   Ausweichen auf einen anderen Port: ist 8162 von etwas anderem belegt, Fehler zeigen.
+3. Verstecken und Beenden wie heute.
+4. Die alten Oberflächen (RE-Dashboard 8086, Wizard, Shuttle-Wizard) bleiben liegen, bis Felix
+   entscheidet; der Reiter verlinkt sie nicht mehr.
+
+Die Seite schickt ihre POST-Aufrufe mit `Origin: http://127.0.0.1:8162`. Lädt die Hülle sie unter
+einer anderen Adresse (etwa über einen eigenen Proxy), lehnt der Dienst Freigeben und Übergeben ab.
 
 ## Woher die Daten kommen
 
@@ -71,17 +94,9 @@ Im Plan-Strom des Gehirns erscheint jede Abgabe als eigener Schritt mit dem Ziel
 `mcp:<agent>:spaces-swedesign:design_stufe_abgeben`. Daraus leitet das Gehirn den Space ab. Die Stufe
 steht im Aufruf (`stufe`) und im Ergebnis (`aktuelle_stufe`).
 
-## Was heute stattdessen zu sehen ist
-
-Der Reiter „SWE Design" lädt das „RE System Dashboard" und zeigt „No Project Loaded / No projects found"
-(Befund der Prüferin, 23.11.). Eine Stufe aus der App heraus gibt es nicht. Das Gehirn kennt den Space nicht; Requirements-Sätze
-führen nach Ideen.
-
 ## Offen
 
-- Die Stufenansicht ist gebaut (`ansicht_server.py`, `ansicht.html`) und mit Beispieldaten im Browser
-  geprüft, aber noch nicht im Betrieb und nicht in der App gemessen. Adresse `http://127.0.0.1:8162/`,
-  Gesundheit `/health`. Die Kurzform in Reiter und Titelzeile zeichnet die Hülle.
-- Ob offene Fragen aus der Klärung den Lauf anhalten sollen, bis der Nutzer sie beantwortet. Heute
-  laufen sie mit und stehen im Entwurf.
+- In der App noch nicht gemessen; die Hülle ist noch nicht umgestellt (siehe oben).
+- Die Kurzform in Reiter und Titelzeile („SWE Design: Stufe 3 von 6, Anforderungen") zeichnet die
+  Hülle aus `GET /api/lauf`.
 - Eine fertige Stufe lässt sich noch nicht überarbeiten. Wer etwas ändern will, startet einen neuen Lauf.

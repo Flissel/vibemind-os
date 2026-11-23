@@ -1,0 +1,71 @@
+# Vorschlag fuer config/space_agent_registry.yml (Abschnitt "spaces:"), Space swedesign.
+# Nicht automatisch geladen: die Koordination traegt ihn ein. tests/test_verzeichnis.py prueft
+# ihn gegen die Werkzeuge von mcp_server.py und den Rueckweg in rueckweg.py.
+#
+# Feste Absichten (ohne Modell) rufen genau ein Werkzeug von spaces-swedesign. Die Modell-Stufen
+# gehen den Rueckweg (rueckweg.py): brain-design hat dafuer KEIN Werkzeug, antwortet mit einem
+# JSON-Objekt, das Gehirn gibt es ueber design_stufe_abgeben ab und prueft nach.
+# Freigeben und Uebergeben aendern, was der Mensch entschieden hat: nur mit approval_ref,
+# und brain-design bekommt in OpenFang keine Werkzeuge (openfang/brain-design.agent.toml).
+swedesign:
+  agent: brain-design
+  prefixes: [design.]
+  enabled: true
+  description: "Software-Design: aus einer Anforderung oder einer befoerderten Bubble in Stufen zum Bauplan, Uebergabe an den Project Space."
+  mcp_servers: [spaces-swedesign]
+  mcp_tools:
+    spaces-swedesign:
+      - design_start
+      - design_status
+      - design_liste
+      - design_stufe_lesen
+      - design_stufe_abgeben
+      - design_stufe_freigeben
+      - design_uebergeben
+      - design_abbrechen
+      - design_entwurf_lesen
+  default_context: [current_space, current_bubble]
+  events:
+    # Entwurf anlegen: aus einem Satz (anforderung) oder aus einer befoerderten Bubble (bubble_id).
+    # Genau eins von beiden; eine Bubble mit offenem oder fertigem Lauf liefert diesen Lauf zurueck.
+    design.start:
+      tool: design_start
+      required_params: []
+      required_provenance: [approval_ref, cost_ref]
+      execution: { kind: mcp, server: spaces-swedesign }
+    design.status:
+      tool: design_status
+      required_params: []
+      execution: { kind: mcp, server: spaces-swedesign }
+    design.list:
+      tool: design_liste
+      required_params: []
+      execution: { kind: mcp, server: spaces-swedesign }
+    design.stage.show:
+      tool: design_stufe_lesen
+      required_params: [run_id, stufe]
+      execution: { kind: mcp, server: spaces-swedesign }
+    design.show:
+      tool: design_entwurf_lesen
+      required_params: [run_id]
+      execution: { kind: mcp, server: spaces-swedesign }
+    # Stufe freigeben: nach der Klaerung mit offenen Fragen, optional mit Antworten.
+    design.stage.release:
+      tool: design_stufe_freigeben
+      required_params: [run_id, stufe]
+      required_provenance: [approval_ref, cost_ref]
+      execution: { kind: mcp, server: spaces-swedesign }
+    # An den Project Space uebergeben: ein Auftrag beim Coding-Dienst, je Paket ein Epic, nur einmal.
+    design.handover:
+      tool: design_uebergeben
+      required_params: [run_id]
+      required_provenance: [approval_ref, cost_ref]
+      execution: { kind: mcp, server: spaces-swedesign }
+    design.cancel:
+      tool: design_abbrechen
+      required_params: [run_id]
+      required_provenance: [approval_ref, cost_ref]
+      execution: { kind: mcp, server: spaces-swedesign }
+    # Die laufende Modell-Stufe bearbeiten (Klaerung, Anforderungen, Bauweise, Arbeitspakete).
+    # Die Stufe ergibt sich aus dem Lauf; Schreiben nur ueber design_stufe_abgeben durch das Gehirn.
+    design.stage.work: { rueckweg: stufe, required_params: [run_id] }

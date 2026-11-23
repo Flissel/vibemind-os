@@ -46,19 +46,32 @@ class AnsichtServerTests(unittest.TestCase):
         patcher = mock.patch.object(self.view.core, "_request", self.db)
         patcher.start()
         self.addCleanup(patcher.stop)
+        env = mock.patch.dict("os.environ", {"CODING_DIENST_SCHLUESSEL": ""})
+        env.start()
+        self.addCleanup(env.stop)
 
     def get(self, path):
         status, content_type, body = self.view.respond(path)
         return status, content_type, json.loads(body) if "json" in content_type else body
 
-    def run_until(self, last_stage):
+    def post(self, path, payload):
+        status, content_type, body = self.view.act(path, json.dumps(payload).encode("utf-8"))
+        return status, content_type, json.loads(body)
+
+    def run_until(self, last_stage, start=True, run_id=None):
         core = self.view.core
-        run_id = core.call_tool("design_start", {"anforderung": "Ein Team braucht eine Aufgabentafel."})["run_id"]
+        if start:
+            run_id = core.call_tool("design_start", {"anforderung": "Ein Team braucht eine Aufgabentafel."})["run_id"]
+        done = {s["name"] for s in core.call_tool("design_status", {"run_id": run_id})["stufen"] if s["zustand"] == "fertig"}
         for stage, result in (
             ("klaerung", KLAERUNG), ("requirements", REQUIREMENTS),
             ("architektur", ARCHITEKTUR), ("arbeitspakete", ARBEITSPAKETE),
         ):
+            if stage in done:
+                continue
             core.call_tool("design_stufe_abgeben", {"run_id": run_id, "stufe": stage, "ergebnis": result})
+            if stage == last_stage == "klaerung":
+                break
             if stage == "klaerung":
                 core.call_tool("design_stufe_freigeben", {"run_id": run_id, "stufe": "klaerung"})
             if stage == last_stage:
@@ -83,7 +96,7 @@ class AnsichtServerTests(unittest.TestCase):
         self.assertNotIn("SERVICE_ROLE", text)
 
     def test_without_runs_the_page_gets_an_empty_state(self) -> None:
-        self.assertEqual(self.get("/api/lauf"), (200, self.view.JSON, {"lauf": None, "ergebnisse": {}, "entwurf": None}))
+        self.assertEqual(self.get("/api/lauf"), (200, self.view.JSON, {"lauf": None, "ergebnisse": {}, "entwurf": None, "uebergabe_bereit": False}))
         self.assertEqual(self.get("/api/laeufe")[2], {"laeufe": []})
 
     def test_running_run_shows_stage_and_finished_results_only(self) -> None:
@@ -110,6 +123,31 @@ class AnsichtServerTests(unittest.TestCase):
         with mock.patch.object(self.view.core, "_request", side_effect=self.view.core.ToolError("supabase_unreachable")):
             self.assertEqual(self.get("/api/laeufe"), (502, self.view.JSON, {"error": "supabase_unreachable"}))
 
+    def test_page_releases_and_hands_over_through_the_fixed_tools_only(self) -> None:
+        run_id = self.run_until("klaerung")
+        status, _, payload = self.post("/api/freigeben", {"run_id": run_id, "antworten": ["Ja."]})
+        self.assertEqual(status, 200)
+        self.assertIsNone(payload["wartet_auf_freigabe"])
+        self.assertEqual(self.post("/api/freigeben", {"run_id": run_id})[0], 409)
+        self.assertEqual(self.post("/api/uebergeben", {"run_id": run_id}), (409, self.view.JSON, {"error": "entwurf_nicht_fertig: aktuelle Stufe requirements"}))
+        self.assertEqual(self.post("/api/loeschen", {"run_id": run_id})[0], 404)
+        self.assertEqual(self.post("/api/freigeben", [1])[0], 400)
+        with mock.patch.object(self.view.core, "_coding_order", return_value={"auftrag": "c-1", "angestossen": True}) as order:
+            done = self.run_until("arbeitspakete", start=False, run_id=run_id)
+            status, _, payload = self.post("/api/uebergeben", {"run_id": done})
+            self.assertEqual((status, payload["uebergabe"]["auftrag"]), (200, "c-1"))
+            self.assertEqual(self.post("/api/uebergeben", {"run_id": done}), (409, self.view.JSON, {"error": "schon_uebergeben: c-1"}))
+        self.assertEqual(order.call_count, 1)
+
+    def test_detail_says_whether_handover_is_set_up_without_revealing_the_key(self) -> None:
+        with mock.patch.dict("os.environ", {"CODING_DIENST_SCHLUESSEL": "geheim-123"}):
+            self.run_until("klaerung")
+            status, _, payload = self.get("/api/lauf")
+        self.assertTrue(payload["uebergabe_bereit"])
+        self.assertNotIn("geheim-123", json.dumps(payload))
+        with mock.patch.dict("os.environ", {"CODING_DIENST_SCHLUESSEL": ""}):
+            self.assertFalse(self.get("/api/lauf")[2]["uebergabe_bereit"])
+
     def test_only_the_local_host_name_is_accepted(self) -> None:
         self.assertTrue(self.view.host_allowed("127.0.0.1:8162", 8162))
         self.assertTrue(self.view.host_allowed("localhost:8162", 8162))
@@ -128,10 +166,19 @@ class AnsichtServerTests(unittest.TestCase):
             self.assertEqual(response.status, 200)
             self.assertEqual(response.headers["Cache-Control"], "no-store")
             self.assertIn("default-src 'none'", response.headers["Content-Security-Policy"])
-        request = urllib.request.Request(f"http://127.0.0.1:{port}/api/laeufe", data=b"{}", method="POST")
+        for headers, code in (({}, 403), ({"Origin": "http://boese.example"}, 403),
+                              ({"Origin": f"http://127.0.0.1:{port}"}, 415)):
+            request = urllib.request.Request(f"http://127.0.0.1:{port}/api/uebergeben", data=b"{}", method="POST",
+                                             headers=headers)
+            with self.assertRaises(urllib.error.HTTPError) as caught:
+                urllib.request.urlopen(request, timeout=5)
+            self.assertEqual(caught.exception.code, code, headers)
+        same_page = urllib.request.Request(
+            f"http://127.0.0.1:{port}/api/freigeben", data=b'{"run_id": "fehlt"}', method="POST",
+            headers={"Origin": f"http://127.0.0.1:{port}", "Content-Type": "application/json"})
         with self.assertRaises(urllib.error.HTTPError) as caught:
-            urllib.request.urlopen(request, timeout=5)
-        self.assertEqual(caught.exception.code, 501)
+            urllib.request.urlopen(same_page, timeout=5)
+        self.assertEqual(caught.exception.code, 404)
         foreign = urllib.request.Request(f"http://127.0.0.1:{port}/health", headers={"Host": "boese.example"})
         with self.assertRaises(urllib.error.HTTPError) as caught:
             urllib.request.urlopen(foreign, timeout=5)

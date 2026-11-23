@@ -114,9 +114,11 @@ Coding nimmt `vibemind.entwurf/1` an. Vereinbart ist:
 2. **Kein Feld für das Ziel in Version 1.** Coding leitet den Projektordner aus der `run_id` ab. Im
    Entwurf steht nie ein Pfad. Bauen in ein bestehendes Repository wäre Version 2 mit einem Feld `ziel`
    (`art`: `neu` oder `bestehend`, dazu ein Name).
-3. **Übergabe als Kopie.** Wer übergibt, liest den Entwurf mit `design_entwurf_lesen {run_id}` und gibt
-   das JSON-Objekt unverändert an `coding.auftrag_starten` (Feld `entwurf`, dazu die Kennung des
-   Arbeitspakets). Coding braucht keinen Zugang zu den Tabellen dieses Space.
+3. **Übergabe als Kopie, einmal.** `design_uebergeben {run_id}` (auf der Seite: „An den Project Space
+   geben") schickt den Entwurf unverändert an den Coding-Dienst (`POST /api/auftrag`, Feld `entwurf`,
+   Kopfzeile `X-Coding-Schluessel`, nur an `127.0.0.1`) und vermerkt dessen Auftrag unter
+   `manifest.uebergabe` im Lauf. Ein zweites Übergeben lehnt der Dienst ab (`schon_uebergeben`). Coding
+   braucht keinen Zugang zu den Tabellen dieses Space.
 
 Coding liest: `format`, `run_id`, `titel`, `kontext.zusammenfassung`, `architektur.tech_stack`, je Paket
 `titel`, `beschreibung`, `annahmekriterien`, und die Anforderungen, auf die das Paket zeigt. Die
@@ -125,3 +127,31 @@ Coding liest: `format`, `run_id`, `titel`, `kontext.zusammenfassung`, `architekt
 
 Der Dienst prüft Freitext nicht auf Pfade. Dass kein Pfad im Entwurf steht, ist eine Vorgabe an den
 Agenten, keine Zusicherung des Dienstes; Coding lehnt Pfade aus der Eingabe selbst ab.
+
+## Feld für Feld (Abgleich 23.11.2026, gelesen in den Quellen von Coding)
+
+Coding nimmt einen v1-Entwurf über den Engine-Weg an (`pipeline.auftrag_starten(entwurf=…)`, dann
+`engine_aufgaben.aufgabendateien`). Dort liest es:
+
+| Stelle | Felder | Form |
+|---|---|---|
+| Entwurf | `format`, `run_id`, `titel`, `aufgabe`, `erstellt_am`, `kontext`, `anforderungen`, `annahmekriterien`, `architektur`, `arbeitspakete`, `pruefung` | wie oben |
+| `kontext` | `annahmen` | Liste von Texten (auch die „Geklärt: Frage – Antwort") |
+| je Anforderung | `id`, `titel`, `beschreibung` | Texte |
+| `architektur` | `tech_stack` (`bereich`, `wahl`), `bausteine` (`id`, `name`, `aufgabe`) | Listen von Objekten |
+| je Paket | `id`, `titel`, `beschreibung`, `anforderungen`, `bausteine`, `annahmekriterien` | Kennungen müssen auflösbar sein, Kriterien sind Texte |
+| `pruefung` | `offene_fragen` | Zahl |
+
+Ergebnis: je Paket ein Epic, in der Reihenfolge der Liste, benannt „AP-xx Titel". Coding darf eigene
+Epics anhängen (zurzeit „APP Start und Laufpruefung"); sie beginnen nicht mit „AP-".
+`auftrag_starten` legt den Auftrag als `wartet` an und startet nichts.
+
+Zwei Befunde ohne Folge für v1:
+
+- Der alte Weg ohne Engine (`_eingabe`) macht aus `anforderungen` und `annahmekriterien` mit `str()`
+  Text. Dort stünden Python-Objekte im Klartext. Ein v1-Entwurf nimmt diesen Weg nicht.
+- Coding prüft Kennungen nicht gegen die Listen; eine unbekannte Kennung fiele still heraus. Der
+  Dienst hier lehnt solche Pakete schon bei der Abgabe ab.
+
+`tests/test_coding_annahme.py` hält beides fest: die Felder oben für zwei Entwürfe, und einen Lauf
+beider Entwürfe durch den echten Prüfer von Coding (ohne Engine, ohne Netz).
