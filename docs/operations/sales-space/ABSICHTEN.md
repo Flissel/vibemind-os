@@ -57,14 +57,14 @@ Abfrage ohne Sprachmodell und schreibt nur Zahlen zurück. Das Gehirn liest den 
 
 | Absicht | Beispielsätze | Art, Eingabe | Ergebnis (Vorschlag) | Modell |
 |---|---|---|---|---|
-| `sales.termine_heute` | „Welche Termine habe ich heute?" / „Was steht heute im Kalender?" / „Wie voll ist mein Tag?" | `termine_heute` v1, `{}` | `anzahl` (alle Kalenderquellen), `anzahl_kunden` (Termine mit Kontakten) | nein |
+| `sales.termine_heute` | „Welche Termine habe ich heute?" / „Was steht heute im Kalender?" / „Wie voll ist mein Tag?" | `termine_heute` v1, `{}` | `anzahl` (heute noch anstehend, alle Kalender), `anzahl_kunden` (Kundentermine des Tages), `quellen_stumm` (Kalender ohne Antwort) | nein |
 | `sales.freigaben_zaehlen` | „Was liegt in den Freigaben?" / „Muss ich was freigeben?" / „Wie viele Entwürfe warten?" | `freigaben_zaehlen` v1, `{}` | `wartend` (nur Stand `pending`), `fehlgeschlagen` | nein |
 | `sales.post_offen` | „Wie viele ungelesene Nachrichten?" / „Hat mir jemand geschrieben?" / „Ist Post offen?" | `post_offen` v1, `{}` | `chats_unbeantwortet`, `mails_offen` | nein |
 | `sales.kontakt_finden` | „Zeig den Kontakt Müller." / „Wen haben wir bei der Bäckerei?" | `kontakt_finden` v1 (im Vertrag), `{suche}` | `treffer` (Kennung, Titel, Link), `anzahl` | nur, um den Suchbegriff aus dem Satz zu ziehen |
 
 Zur Form: Alle drei neuen Arten haben `veraendert: false`, `nachpruefung: form`, `frist_min: 5`, eine leere,
 geschlossene Eingabe und als Ergebnis nur ganze Zahlen ab 0 in einem geschlossenen Objekt. Der Wortlaut für den
-Vertrag kommt, sobald die Koordination die Arten annimmt.
+Vertrag samt Prüfsummen liegt bei der Koordination; Ausführer und Tests sind in sales-claw gebaut, nur lokal.
 
 Zu „ungelesen": sales-claw kennt keinen Stand „gelesen". Gezählt werden unbeantwortete Kundennachrichten in den
 Chat-Kanälen und Mails, die noch nicht erledigt sind. Der Antwortsatz sagt deshalb „offen", nicht „ungelesen".
@@ -77,14 +77,10 @@ in die die App springt.
 Regel: Ein Antwortsatz nennt nur die gekürzte Auftragsnummer (8 Zeichen), die Art, den Stand und Zahlen. Er
 nennt nie Namen, Firmen, Adressen, Nummern, Betreffs oder Inhalte, auch nicht aus `titel` eines Treffers.
 
-| Art | fertig | fehler | läuft |
-|---|---|---|---|
-| `termine_heute` | „Heute stehen 3 Termine an, 2 davon mit Kunden." / „Heute stehen keine Termine an." | „Die Termine konnte ich nicht lesen (Auftrag 4aef2c02)." | „Ich schaue in den Kalender (Auftrag 4aef2c02)." |
-| `freigaben_zaehlen` | „In den Freigaben warten 4 Entwürfe, 1 ist fehlgeschlagen." / „In den Freigaben wartet nichts." | „Die Freigaben konnte ich nicht lesen (Auftrag 4aef2c02)." | „Ich schaue in die Freigaben (Auftrag 4aef2c02)." |
-| `post_offen` | „5 Chats sind unbeantwortet, 2 Mails sind offen." | „Die Post konnte ich nicht lesen (Auftrag 4aef2c02)." | „Ich schaue in die Post (Auftrag 4aef2c02)." |
-| `kontakt_finden` | „1 Kontakt gefunden." / „3 Kontakte gefunden." / „Kein Kontakt gefunden." | „Die Suche ist fehlgeschlagen (Auftrag 4aef2c02)." | „Ich suche (Auftrag 4aef2c02)." |
-
-„Frist abgelaufen" gilt als `fehler`. Der Grund aus dem Auftrag kommt nicht in den Satz.
+Die Sätze je Art und Stand stehen in `ANTWORTSAETZE.md`, die Testfälle in `antwortsaetze-faelle.json`.
+Beispiele: „Heute stehen noch 3 Termine an." / „In den Freigaben warten 4 Entwürfe." / „5 Chats sind
+unbeantwortet, 2 Mails sind offen." / „1 Kontakt gefunden." „Frist abgelaufen" gilt als `fehler`. Der Grund aus
+dem Auftrag kommt nicht in den Satz.
 
 Die Vorschau aus Lieferung Block 5 zählt nur Listen. Für Arten, deren Ergebnis aus Zahlenfeldern besteht,
 braucht das Gehirn diese Sätze je Art, gebaut nur aus Feldern, die laut Vertrag ganze Zahlen sind.
