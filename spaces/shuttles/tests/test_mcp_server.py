@@ -73,14 +73,14 @@ REQUIREMENTS = {
             "titel": "Aufgabe anlegen",
             "beschreibung": "Ein Teammitglied legt eine Aufgabe mit Titel an.",
             "prioritaet": "muss",
-            "abnahme": ["Die Aufgabe steht danach in der Spalte Offen."],
+            "annahmekriterien": ["Die Aufgabe steht danach in der Spalte Offen."],
         },
         {
             "art": "nicht_funktional",
             "titel": "Antwortzeit",
             "beschreibung": "Die Tafel lädt schnell.",
             "prioritaet": "soll",
-            "abnahme": ["Die Tafel ist nach 2 s sichtbar."],
+            "annahmekriterien": ["Die Tafel ist nach 2 s sichtbar."],
         },
     ]
 }
@@ -97,14 +97,14 @@ ARBEITSPAKETE = {
             "beschreibung": "Tabelle und Schnittstelle zum Anlegen.",
             "anforderungen": ["REQ-001"],
             "bausteine": ["BST-01"],
-            "abnahme": ["POST /aufgaben legt eine Zeile an."],
+            "annahmekriterien": ["POST /aufgaben legt eine Zeile an."],
         },
         {
             "titel": "Tafel anzeigen",
             "beschreibung": "Spalten mit Aufgaben.",
             "anforderungen": ["REQ-001"],
             "haengt_ab_von": ["AP-01"],
-            "abnahme": ["Eine angelegte Aufgabe erscheint in Offen."],
+            "annahmekriterien": ["Eine angelegte Aufgabe erscheint in Offen."],
         },
     ]
 }
@@ -142,17 +142,18 @@ class SweDesignMcpServerTests(unittest.TestCase):
                 "design_liste",
                 "design_stufe_lesen",
                 "design_stufe_abgeben",
+                "design_abbrechen",
                 "design_entwurf_lesen",
             ],
         )
         self.assertNotIn("API_KEY", json.dumps(response))
         init = self.server.handle_message({"jsonrpc": "2.0", "id": 2, "method": "initialize"})
-        self.assertEqual(init["result"]["serverInfo"]["name"], "spaces-swe-design")
+        self.assertEqual(init["result"]["serverInfo"]["name"], "spaces-swedesign")
 
     def test_start_opens_run_with_first_stage_done_and_second_running(self) -> None:
         view = self.call("design_start", anforderung="Ein Team braucht eine Aufgabentafel.", titel="Tafel")
         self.assertEqual(view["titel"], "Tafel")
-        self.assertEqual(view["zustand"], "in_progress")
+        self.assertEqual(view["zustand"], "laeuft")
         self.assertEqual(view["aktuelle_stufe"], "klaerung")
         self.assertEqual((view["stufe_nr"], view["stufen_gesamt"]), (1, 6))
         self.assertEqual(
@@ -160,10 +161,10 @@ class SweDesignMcpServerTests(unittest.TestCase):
             [
                 ("anforderung", "fertig"),
                 ("klaerung", "laeuft"),
-                ("requirements", "offen"),
-                ("architektur", "offen"),
-                ("arbeitspakete", "offen"),
-                ("entwurf", "offen"),
+                ("requirements", "wartet"),
+                ("architektur", "wartet"),
+                ("arbeitspakete", "wartet"),
+                ("entwurf", "wartet"),
             ],
         )
         row = self.db.runs[view["run_id"]]
@@ -180,7 +181,7 @@ class SweDesignMcpServerTests(unittest.TestCase):
         self.assertIn("entwurf_nicht_fertig", self.refused("design_entwurf_lesen", run_id=run_id))
 
         done = self.submit(run_id, "arbeitspakete", ARBEITSPAKETE)
-        self.assertEqual(done["zustand"], "completed")
+        self.assertEqual(done["zustand"], "fertig")
         self.assertIsNone(done["aktuelle_stufe"])
         self.assertEqual(done["stufe_nr"], 6)
         self.assertTrue(all(s["zustand"] == "fertig" for s in done["stufen"]))
@@ -188,7 +189,7 @@ class SweDesignMcpServerTests(unittest.TestCase):
 
         design = self.call("design_entwurf_lesen", run_id=run_id)
         self.assertEqual(design["format"], "vibemind.entwurf/1")
-        self.assertEqual(design["anforderung"], "Ein Team braucht eine Aufgabentafel.")
+        self.assertEqual(design["aufgabe"], "Ein Team braucht eine Aufgabentafel.")
         self.assertEqual(design["kontext"]["nicht_ziele"], [])
         self.assertEqual([p["id"] for p in design["arbeitspakete"]], ["AP-01", "AP-02"])
         self.assertEqual(design["arbeitspakete"][1]["haengt_ab_von"], ["AP-01"])
@@ -201,6 +202,13 @@ class SweDesignMcpServerTests(unittest.TestCase):
                 "bausteine_ohne_paket": [],
                 "offene_fragen": 1,
             },
+        )
+        self.assertEqual(
+            design["annahmekriterien"],
+            [
+                {"id": "AK-001", "anforderung": "REQ-001", "text": "Die Aufgabe steht danach in der Spalte Offen."},
+                {"id": "AK-002", "anforderung": "REQ-002", "text": "Die Tafel ist nach 2 s sichtbar."},
+            ],
         )
         self.assertEqual(self.db.artifacts[(run_id, "entwurf.json")]["artifact_type"], "entwurf")
         self.assertEqual(
@@ -248,8 +256,26 @@ class SweDesignMcpServerTests(unittest.TestCase):
         forward = {"arbeitspakete": [{**ARBEITSPAKETE["arbeitspakete"][0], "haengt_ab_von": ["AP-02"]}]}
         self.assertIn("haengt_ab_von: unbekannter Bezug AP-02", self.refused(
             "design_stufe_abgeben", run_id=run_id, stufe="arbeitspakete", ergebnis=forward))
-        self.assertEqual(self.call("design_status", run_id=run_id)["zustand"], "in_progress")
+        self.assertEqual(self.call("design_status", run_id=run_id)["zustand"], "laeuft")
         self.assertNotIn((run_id, "entwurf.json"), self.db.artifacts)
+
+    def test_cancel_marks_unfinished_stages_and_keeps_finished_results(self) -> None:
+        run_id = self.start()
+        self.submit(run_id, "klaerung", KLAERUNG)
+        view = self.call("design_abbrechen", run_id=run_id)
+        self.assertEqual(view["zustand"], "abgebrochen")
+        self.assertIsNone(view["aktuelle_stufe"])
+        self.assertEqual(
+            [s["zustand"] for s in view["stufen"]],
+            ["fertig", "fertig", "abgebrochen", "abgebrochen", "abgebrochen", "abgebrochen"],
+        )
+        self.assertEqual(self.db.runs[run_id]["status"], "cancelled")
+        self.assertIn("zielnutzer", self.call("design_stufe_lesen", run_id=run_id, stufe="klaerung")["ergebnis"])
+        self.assertEqual(self.refused("design_abbrechen", run_id=run_id), "lauf_beendet: abgebrochen")
+        self.assertEqual(
+            self.refused("design_stufe_abgeben", run_id=run_id, stufe="requirements", ergebnis=REQUIREMENTS),
+            "lauf_beendet: abgebrochen",
+        )
 
     def test_status_without_id_and_list_show_newest_design_runs_only(self) -> None:
         self.assertIn("lauf_unbekannt", self.refused("design_status"))

@@ -13,12 +13,13 @@ sehen: welcher Lauf, welche Stufe läuft, was die fertigen Stufen ergeben haben,
 |---|---|---|---|
 | 1 | `anforderung` | Anforderung aufgenommen | fester Aufruf |
 | 2 | `klaerung` | Klärung: Kontext, Zielnutzer, Annahmen | Agent |
-| 3 | `requirements` | Requirements mit Abnahmekriterien | Agent |
+| 3 | `requirements` | Requirements mit Annahmekriterien | Agent |
 | 4 | `architektur` | Architektur: Technik, Bausteine, Daten, Schnittstellen | Agent |
 | 5 | `arbeitspakete` | Arbeitspakete mit Bezug zu den Requirements | Agent |
 | 6 | `entwurf` | Entwurf geprüft und übergabebereit | fester Aufruf |
 
-Zustand einer Stufe: `offen`, `laeuft`, `fertig`. Zustand eines Laufs: `in_progress`, `completed`.
+Zustand einer Stufe und eines Laufs: `wartet`, `laeuft`, `fertig`, `fehlgeschlagen`, `abgebrochen` (dieselben wie im Project Space).
+`fehlgeschlagen` ist vorgesehen, tritt aber noch nicht auf: Eine abgelehnte Abgabe lässt die Stufe auf `laeuft`.
 Es läuft immer genau eine Stufe. Eine Stufe wird erst `fertig`, wenn ihr Ergebnis die Prüfung besteht.
 
 ## Was die App zeigt
@@ -30,7 +31,7 @@ offene blass. Kurzform für Reiter und Titelzeile: „SWE Design: Stufe 3 von 6,
 **2. Ergebnis je Stufe (Mitte).** Ein Klick auf eine fertige Stufe zeigt ihr Ergebnis:
 
 - Klärung: Zusammenfassung, Zielnutzer, Annahmen, Nicht-Ziele, offene Fragen.
-- Requirements: Liste mit Kennung (`REQ-001`), Art, Priorität (muss, soll, kann), Abnahmekriterien.
+- Requirements: Liste mit Kennung (`REQ-001`), Art, Priorität (muss, soll, kann), Annahmekriterien.
 - Architektur: Technik-Entscheidungen mit Grund, Bausteine (`BST-01`), Datenmodell, Schnittstellen.
 - Arbeitspakete: Liste in Baureihenfolge (`AP-01`), je Paket die gedeckten Requirements und Abhängigkeiten.
 
@@ -42,14 +43,21 @@ der Hinweis „Bereit für den Project Space". Die Übergabe selbst löst der Nu
 
 **5. Leerer Zustand.** Ohne Lauf: ein Satz, wie man beginnt („Tippe: Entwirf mir …").
 
-**6. Der Wizard bleibt.** Die bestehende Seite des Requirements-Dienstes (Dokumente auslesen, Anforderungen
-prüfen und verbessern) bleibt als zweite Ansicht im Space erreichbar. Sie ist kein Teil des Stufenlaufs.
+**6. Die heutige Seite wird als Hauptansicht ersetzt.** Der Reiter zeigt heute das „RE System Dashboard"
+(`127.0.0.1:8086`) mit „No Project Loaded / No projects found". Das bleibt so, egal was der neue
+Stufenlauf tut: Die Seite liest ihre Projekte aus dem Ordner `enterprise_output/` der alten Pipeline
+(`/api/projects` meldet `source: filesystem`), und die alte Pipeline läuft nicht mehr. Die Hauptansicht
+des Reiters wird deshalb die Stufenansicht aus den Punkten 1 bis 5, gespeist aus `swe_design_runs`.
+
+Der Wizard derselben Seite (`/wizard`: Dokumente auslesen, Anforderungen prüfen und verbessern) kann
+als zweite Ansicht bleiben, aber erst, wenn sein zweiter Dienst wieder läuft. Bis dahin wird er nicht
+verlinkt. Er ist kein Teil des Stufenlaufs.
 
 ## Woher die Daten kommen
 
 | Was | Quelle | Feld |
 |---|---|---|
-| Lauf, Stufen, Zustand | Werkzeug `design_status` (Dienst `spaces-swe-design`) oder Tabelle `swe_design_runs`, Zeilen mit `manifest.format = vibemind.entwurfslauf/1` | `stufen[]` mit `name`, `bezeichnung`, `zustand`, `begonnen_am`, `beendet_am`; `aktuelle_stufe`; `stufe_nr`; `stufen_gesamt` |
+| Lauf, Stufen, Zustand | Werkzeug `design_status` (Dienst `spaces-swedesign`) oder Tabelle `swe_design_runs`, Zeilen mit `manifest.format = vibemind.entwurfslauf/1` | `stufen[]` mit `name`, `bezeichnung`, `zustand`, `begonnen_am`, `beendet_am`; `aktuelle_stufe`; `stufe_nr`; `stufen_gesamt` |
 | Ergebnis einer Stufe | `design_stufe_lesen` oder `swe_design_artifacts`, `rel_path = stufen/<kennung>.json` | `content_json` |
 | Entwurf | `design_entwurf_lesen` oder `swe_design_artifacts`, `rel_path = entwurf.json` | `content_json`, Format siehe `ENTWURF_FORMAT.md` |
 | Liste der Läufe | `design_liste` | wie `design_status` |
@@ -59,19 +67,21 @@ prüfen und verbessern) bleibt als zweite Ansicht im Space erreichbar. Sie ist k
 Stufenwechsel reagieren: Jede Abgabe ändert `completed_stages` und `manifest` der Zeile.
 
 Im Plan-Strom des Gehirns erscheint jede Abgabe als eigener Schritt mit dem Ziel
-`mcp:<agent>:spaces-swe-design:design_stufe_abgeben`. Daraus leitet das Gehirn den Space ab. Die Stufe
+`mcp:<agent>:spaces-swedesign:design_stufe_abgeben`. Daraus leitet das Gehirn den Space ab. Die Stufe
 steht im Aufruf (`stufe`) und im Ergebnis (`aktuelle_stufe`).
 
 ## Was heute stattdessen zu sehen ist
 
-Der Reiter „SWE Design" lädt die Seite des Requirements-Dienstes (Wizard und alte Pipeline-Ansicht).
-Eine Stufe aus der App heraus gibt es nicht. Das Gehirn kennt den Space nicht; Requirements-Sätze
+Der Reiter „SWE Design" lädt das „RE System Dashboard" und zeigt „No Project Loaded / No projects found"
+(Befund der Prüferin, 23.11.). Eine Stufe aus der App heraus gibt es nicht. Das Gehirn kennt den Space nicht; Requirements-Sätze
 führen nach Ideen.
 
 ## Offen
 
-- Ob die App die Stufen selbst zeichnet (Hülle) oder der Space eine eigene Seite ausliefert. Vorschlag:
-  Stufenleiste und Kurzform in der Hülle, Ergebnis-Ansicht als Seite des Space.
+- Die Stufenansicht gibt es noch nicht. Vorschlag: Kurzform (Reiter, Titelzeile) zeichnet die Hülle, die
+  Seite im Reiter liefert der Space aus. Dafür muss feststehen, über welchen Weg eine Seite im Reiter die
+  Tabelle lesen darf (Realtime direkt oder ein lokaler Lesedienst). Das entscheidet die Koordination mit
+  der Hülle.
 - Ob offene Fragen aus der Klärung den Lauf anhalten sollen, bis der Nutzer sie beantwortet. Heute
   laufen sie mit und stehen im Entwurf.
 - Eine fertige Stufe lässt sich noch nicht überarbeiten. Wer etwas ändern will, startet einen neuen Lauf.

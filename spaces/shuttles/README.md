@@ -10,8 +10,8 @@ Stand 23.11.2026.
 
 | Datei | Zweck | Stand |
 |---|---|---|
-| `mcp_server.py` | Werkzeug-Dienst `spaces-swe-design`: Stufenlauf, Prüfungen, Entwurf. Kein Modell. | neu, getestet, noch nicht in OpenFang eingetragen |
-| `tests/test_mcp_server.py` | Vertragstests ohne Netz | 10 grün |
+| `mcp_server.py` | Werkzeug-Dienst `spaces-swedesign`: Stufenlauf, Prüfungen, Entwurf. Kein Modell. | neu, getestet, noch nicht in OpenFang eingetragen |
+| `tests/test_mcp_server.py` | Vertragstests ohne Netz | 11 grün |
 | `ANZEIGE.md` | Was der Space in der App zeigt | Vorlage für Felix |
 | `ENTWURF_FORMAT.md` | Format des fertigen Entwurfs für Coding | Vorschlag, noch nicht abgestimmt |
 | `wizard_handler.py` | Schrittfolge des alten Shuttle-Wizards in der App | läuft nur im voice-Backend, siehe unten |
@@ -32,6 +32,7 @@ speichert und schaltet weiter. Nach `arbeitspakete` baut er den Entwurf ohne Mod
 | `design_liste` | keine | nein |
 | `design_stufe_lesen` | `run_id`, `stufe` | nein |
 | `design_stufe_abgeben` | `run_id`, `stufe`, `ergebnis` | ja, für das Ergebnis |
+| `design_abbrechen` | `run_id` | nein |
 | `design_entwurf_lesen` | `run_id` | nein |
 
 Der Zustand liegt in den vorhandenen Tabellen `swe_design_runs` und `swe_design_artifacts`. Eine neue

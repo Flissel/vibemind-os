@@ -23,7 +23,7 @@ from datetime import datetime, timezone
 from typing import Any, Mapping
 
 
-SERVER_NAME = "spaces-swe-design"
+SERVER_NAME = "spaces-swedesign"
 SERVER_VERSION = "1.0.0"
 PROTOCOL_VERSION = "2024-11-05"
 REQUEST_TIMEOUT_SECONDS = 15
@@ -42,9 +42,17 @@ STAGE_LABELS = {
     "arbeitspakete": "Arbeitspakete mit Bezug zu den Requirements",
     "entwurf": "Entwurf geprüft und übergabebereit",
 }
-STATE_OPEN, STATE_RUNNING, STATE_DONE = "offen", "laeuft", "fertig"
+STATE_OPEN, STATE_RUNNING, STATE_DONE, STATE_CANCELLED = "wartet", "laeuft", "fertig", "abgebrochen"
+# Stage and run states are the ones every pipeline space reports to the app.
+# "fehlgeschlagen" is reserved: a refused hand-in leaves the stage running.
+RUN_STATES = {
+    "in_progress": STATE_RUNNING,
+    "completed": STATE_DONE,
+    "failed": "fehlgeschlagen",
+    "cancelled": STATE_CANCELLED,
+}
 
-REQUIREMENT_KINDS = ("funktional", "nicht_funktional")
+REQUIREMENT_KINDS =("funktional", "nicht_funktional")
 PRIORITIES = ("muss", "soll", "kann")
 RUN_ID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9-]{0,63}$")
 MAX_TEXT = 8000
@@ -103,6 +111,11 @@ TOOLS: list[dict[str, Any]] = [
             },
             "required": ["run_id", "stufe", "ergebnis"],
         },
+    },
+    {
+        "name": "design_abbrechen",
+        "description": "Cancel a running design run. Finished stages stay readable.",
+        "inputSchema": {"type": "object", "properties": {"run_id": _RUN_ID}, "required": ["run_id"]},
     },
     {
         "name": "design_entwurf_lesen",
@@ -298,7 +311,7 @@ def _check_requirements(result: Mapping[str, Any]) -> tuple[dict[str, Any], int]
             "titel": _text(raw.get("titel"), f"{path}.titel", limit=200),
             "beschreibung": _text(raw.get("beschreibung"), f"{path}.beschreibung"),
             "prioritaet": _choice(raw.get("prioritaet"), f"{path}.prioritaet", PRIORITIES),
-            "abnahme": _texts(raw.get("abnahme"), f"{path}.abnahme", minimum=1),
+            "annahmekriterien": _texts(raw.get("annahmekriterien"), f"{path}.annahmekriterien", minimum=1),
         })
     return {"anforderungen": items}, len(items)
 
@@ -359,7 +372,7 @@ def _check_arbeitspakete(
             "bausteine": _refs(raw.get("bausteine"), f"{path}.bausteine", block_ids),
             # Only earlier packages: the list order is a valid build order.
             "haengt_ab_von": _refs(raw.get("haengt_ab_von"), f"{path}.haengt_ab_von", earlier),
-            "abnahme": _texts(raw.get("abnahme"), f"{path}.abnahme", minimum=1),
+            "annahmekriterien": _texts(raw.get("annahmekriterien"), f"{path}.annahmekriterien", minimum=1),
         })
     covered = {ref for package in packages for ref in package["anforderungen"]}
     missing = [item["id"] for item in requirements if item["prioritaet"] == "muss" and item["id"] not in covered]
@@ -387,7 +400,7 @@ def _view(run: Mapping[str, Any]) -> dict[str, Any]:
     return {
         "run_id": run["id"],
         "titel": run.get("project_name"),
-        "zustand": run.get("status"),
+        "zustand": RUN_STATES.get(run.get("status"), run.get("status")),
         "aktuelle_stufe": manifest.get("aktuelle_stufe"),
         "stufe_nr": run.get("completed_stages"),
         "stufen_gesamt": len(STAGES),
@@ -497,10 +510,17 @@ def _build_design(run: Mapping[str, Any], parts: Mapping[str, dict[str, Any]]) -
         "format": DESIGN_FORMAT,
         "run_id": run["id"],
         "titel": run.get("project_name"),
-        "anforderung": run["manifest"].get("anforderung"),
+        "aufgabe": run["manifest"].get("anforderung"),
         "erstellt_am": _now(),
         "kontext": parts["klaerung"],
         "anforderungen": requirements,
+        # Flat list for consumers that only need "what must be true at the end".
+        "annahmekriterien": [
+            {"id": f"AK-{number:03d}", "anforderung": requirement_id, "text": text}
+            for number, (requirement_id, text) in enumerate(
+                ((item["id"], text) for item in requirements for text in item["annahmekriterien"]), start=1
+            )
+        ],
         "architektur": parts["architektur"],
         "arbeitspakete": packages,
         "pruefung": {
@@ -523,7 +543,7 @@ def _submit_stage(arguments: Mapping[str, Any]) -> dict[str, Any]:
     run = _load_run(run_id)
     manifest = dict(run["manifest"])
     if run.get("status") != "in_progress":
-        raise ToolError(f"lauf_beendet: {run.get('status')}")
+        raise ToolError(f"lauf_beendet: {RUN_STATES.get(run.get('status'), run.get('status'))}")
     current = manifest.get("aktuelle_stufe")
     if stage != current:
         raise ToolError(f"falsche_stufe: erwartet {current}")
@@ -569,6 +589,33 @@ def _submit_stage(arguments: Mapping[str, Any]) -> dict[str, Any]:
     return {**_view(rows[0]), "abgegeben": {"stufe": stage, "ergebnis": clean}}
 
 
+def _cancel(arguments: Mapping[str, Any]) -> dict[str, Any]:
+    _only(arguments, {"run_id"})
+    run_id = _run_id(arguments)
+    run = _load_run(run_id)
+    if run.get("status") != "in_progress":
+        raise ToolError(f"lauf_beendet: {RUN_STATES.get(run.get('status'), run.get('status'))}")
+    now = _now()
+    manifest = dict(run["manifest"])
+    stages = [dict(entry) for entry in manifest.get("stufen") or []]
+    for entry in stages:
+        if entry.get("zustand") != STATE_DONE:
+            entry["zustand"] = STATE_CANCELLED
+            if entry.get("begonnen_am"):
+                entry["beendet_am"] = now
+    manifest["stufen"] = stages
+    manifest["aktuelle_stufe"] = None
+    rows = _request(
+        "PATCH",
+        "swe_design_runs",
+        params={"id": f"eq.{run_id}"},
+        body={"status": "cancelled", "completed_at": now, "manifest": manifest},
+    )
+    if not isinstance(rows, list) or not rows or not isinstance(rows[0], dict):
+        raise ToolError("supabase_invalid_response")
+    return _view(rows[0])
+
+
 def _read_design(arguments: Mapping[str, Any]) -> dict[str, Any]:
     _only(arguments, {"run_id"})
     run_id = _run_id(arguments)
@@ -585,6 +632,7 @@ _DISPATCH = {
     "design_liste": _list,
     "design_stufe_lesen": _read_stage,
     "design_stufe_abgeben": _submit_stage,
+    "design_abbrechen": _cancel,
     "design_entwurf_lesen": _read_design,
 }
 
