@@ -692,8 +692,14 @@ def test_runbook_stufe_4_laden_vergleich_liest_nur_und_gibt_keine_werte_aus() ->
     assert not verboten.search(vergleich)
     # Folge: Der Rowboat-Abholer startet bei Abweichung nicht (Schritt 17 faengt das ab); Schritt 19 bestaetigt nur frueh.
     assert "startet" in vergleich and "Schritt 17" in vergleich and "frühe Bestätigung" in vergleich
-    assert "LADEN_PRAEFIX" in vergleich and "Sales" in vergleich   # Sales hat diesen Schutz nicht
+    assert "LADEN_PRAEFIX" in vergleich and "Sales" in vergleich
     assert "AUFTRAGSBUCH_LADEN" in vergleich and "ABHOLER_LADEN" in vergleich
+    # Sales ab 7403df3: AUFTRAGSBUCH_LADEN ist Pflicht in der Umgebung von Sales; fehlt er oder weicht er ab,
+    # bleibt der Sales-Abholer stehen. Die Startzeile sagt bei Gleichheit auftragsbuch_laden=gleich.
+    sales = vergleich[vergleich.index("Sales"):]
+    assert "Umgebung von Sales" in sales and "AUFTRAGSBUCH_LADEN" in sales and "bleibt stehen" in sales
+    assert "`auftragsbuch_laden=gleich`" in sales
+    assert "7403df3" in sales and "still ab" in sales   # ältere Sales-Stände: Aufträge laufen still ab
     assert _ausnahmen(vergleich) == [_LESEND] and not _BEFEHL.search("\n".join(_befehle(vergleich)))
     # Vor der Freischaltung (INSERT) und nach der Rauchprobe des Abholers.
     stellen = [next(i for i, p in enumerate(punkte) if s in p) for s in ("abholer=start", "verschieden",

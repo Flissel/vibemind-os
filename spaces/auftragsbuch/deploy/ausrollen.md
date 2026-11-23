@@ -441,9 +441,12 @@ Datenbank auf dem Mini-PC lauscht. Die Befehle auf dem Mini-PC laufen wie oben i
     oder `verschieden`:
     `awk -F= '$1=="AUFTRAGSBUCH_LADEN"{a=$2} $1=="ABHOLER_LADEN"{b=$2} END{print (a!="" && a==b) ? "gleich" : "verschieden"}' laufzeit/werte.env`.
     Bei `verschieden` anhalten und nicht freischalten. Dieser Schritt liest nur und ändert nichts.
-    Für Sales gilt dieser Schutz nicht: Der Sales-Abholer liest `LADEN_PRAEFIX` aus der Umgebung von Sales und
-    vergleicht ihn nur mit dem Schema, nie mit `AUFTRAGSBUCH_LADEN`. Weicht er ab, laufen Aufträge an Sales still ab.
-    Beide Werte also auch auf der Sales-Seite vergleichen (dort Schritt 4 der Sales-Anleitung zum Auftragsempfang).
+    Sales braucht ab Stand 7403df3 `AUFTRAGSBUCH_LADEN` in der Umgebung von Sales (Pflicht), mit demselben Wert wie
+    hier. Fehlt der Wert oder weicht er von `LADEN_PRAEFIX` ab, fasst der Sales-Abholer keinen Auftrag an und bleibt
+    stehen (ohne Neustartschleife); bei Gleichheit sagt seine Startzeile `auftragsbuch_laden=gleich`. Ob der dort
+    eingetragene Wert wirklich der des Gehirns ist, kann der Sales-Abholer nicht prüfen: Den Wert also beim Eintragen
+    von hier übernehmen (dort Schritt 4 der Sales-Anleitung zum Auftragsempfang). Ältere Sales-Stände vergleichen
+    `LADEN_PRAEFIX` nur mit dem Schema; bei Abweichung laufen Aufträge an Sales dort still ab.
 20. **Eigenes Ja des Betreibers:** Freischaltung, erst hinter der Schwelle: Die Koordination meldet harte Sperre,
     Herkunft und Ergebnistext ohne Personendaten als im Betrieb gemessen, und eigene Messung bestätigt es
     (die Prüfung der Werkzeuge je Agent aus Stufe 3, Schritt 9 nennt keinen offenen Zugang mehr; ein Plan ohne
