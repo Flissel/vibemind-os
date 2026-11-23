@@ -2,6 +2,9 @@
 
 - **Stand:** 23.11.2026, Entwurf der Coding-Sitzung. Noch nicht von Felix bestätigt.
 - **Kennungen:** Verzeichnis `coding`, App `projects` („Project Space"), Agent `brain-coder`.
+- **Entscheid von Felix am 23.11.:** Die Coding-Engine ist das Ziel, nicht der schlanke Weg als Ersatz. Die
+  Abschnitte 2 bis 4 (Anzeige, Stufen, Eingabe) gelten weiter. Abschnitt 1 („Welche Dienste") und die Werkzeuge in
+  Abschnitt 5 beschreiben den Stand davor; die Pipeline wird die Hülle um die Engine. Siehe `ENGINE_BESTAND.md`.
 - **Gilt für:** Abnahmepunkt 7 („aufgeschrieben, was der Space anzeigen soll") und die Schnittstellen aus
   Abschnitt 8a des Auftrags.
 
