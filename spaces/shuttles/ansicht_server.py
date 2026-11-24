@@ -151,10 +151,17 @@ def checksum_state(stand: dict[str, Any]) -> str:
 
 def _from_snapshot(stand: dict[str, Any]) -> tuple[list, list, Any, dict | None]:
     """Snapshot format (befoerdern-uebergabe.md) back into card/edge rows for the gate check."""
-    cards = [{"id": str(k.get("id")), "node_type": "dokument" if k.get("art") == "dokument" else "note",
-              "title": _text(k.get("titel")), "content": _text(k.get("text")),
-              "metadata": {}, "gruppe": k.get("gruppe") if isinstance(k.get("gruppe"), str) else None}
-             for k in (stand.get("karten") or []) if isinstance(k, dict) and k.get("id")]
+    cards = []
+    for k in stand.get("karten") or []:
+        if not isinstance(k, dict) or not k.get("id"):
+            continue
+        art = k.get("art")
+        # art: notiz | dokument | white_paper | gruppe (befoerdern-uebergabe.md, "Gebaut").
+        meta: dict[str, Any] = {"gruppen_kopf": True} if art == "gruppe" else {"art": "white_paper"} \
+            if art == "white_paper" else {}
+        cards.append({"id": str(k.get("id")), "node_type": "dokument" if art in ("dokument", "white_paper") else "note",
+                      "title": _text(k.get("titel")), "content": _text(k.get("text")), "metadata": meta,
+                      "gruppe": k.get("gruppe") if isinstance(k.get("gruppe"), str) else None})
     edges = [{"from_node_id": str(e.get("von")), "to_node_id": str(e.get("nach")), "edge_type": _text(e.get("art"))}
              for e in (stand.get("kanten") or []) if isinstance(e, dict)]
     wp = stand.get("white_paper") if isinstance(stand.get("white_paper"), dict) else None
@@ -168,10 +175,24 @@ def _from_snapshot(stand: dict[str, Any]) -> tuple[list, list, Any, dict | None]
     return cards, edges, stand.get("bewertung"), paper
 
 
+def rating_of(bubble: dict[str, Any]) -> dict[str, Any] | None:
+    """The bubble's rating as the promote tool builds it (spaces/ideas/mcp_server.py ``_bewertung``, F2b).
+
+    ``ideas.score`` defaults to 0.0, so a bare 0 without any reason counts as never rated.  Kept word for
+    word with the ideas tool; once that rule moves into spaces/_contract/kartenregeln.py, load it from there.
+    """
+    metadata = bubble.get("metadata") if isinstance(bubble.get("metadata"), dict) else {}
+    reasons = metadata.get("bewertungen") if isinstance(metadata.get("bewertungen"), list) else []
+    score = bubble.get("score")
+    if isinstance(score, bool) or not isinstance(score, (int, float)):
+        score = None
+    if (score is None or score == 0) and not reasons:
+        return None
+    return {"score": score, "begruendungen": len(reasons)}
+
+
 def _from_live(bubble: dict[str, Any], cards: list, edges: list) -> tuple[list, list, Any, dict | None]:
-    meta = bubble.get("metadata") if isinstance(bubble.get("metadata"), dict) else {}
-    # F2: only an empty field means no rating; a score of 0 is one.
-    rating = meta.get("bewertung") or ({"score": bubble["score"]} if bubble.get("score") is not None else None)
+    rating = rating_of(bubble)
     heads = {k.get("id"): _text(k.get("title")) for k in cards if tore.ist_gruppenkopf(k)}
     group_of = {e.get("to_node_id"): heads[e.get("from_node_id")] for e in edges if e.get("from_node_id") in heads}
     for k in cards:

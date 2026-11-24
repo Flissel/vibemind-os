@@ -102,12 +102,12 @@ class ProjekteTests(unittest.TestCase):
         status, d = self.get("/api/projekt?project_id=p-live")
         self.assertEqual(status, 200)
         self.assertEqual(d["quelle"], "lebend")
-        self.assertEqual(d["bewertung"], {"score": 0.0})
+        self.assertIsNone(d["bewertung"])  # F2b: a bare default 0 is no rating
         self.assertEqual(d["white_paper"]["titel"], "White Paper Leihrad")
         self.assertEqual([k["id"] for k in d["karten"]], ["n1", "n2", "n3"])
         self.assertEqual(d["kanten"], [{"von": "n1", "nach": "n2", "art": "related"}])
         self.assertFalse(d["pruefung"]["bestanden"])
-        self.assertEqual(d["pruefung"]["gruende"], ["leere_karten:1", "lose_karten:1"])
+        self.assertEqual(d["pruefung"]["gruende"], ["leere_karten:1", "lose_karten:1", "keine_bewertung"])
 
     def test_fester_stand_wird_neu_geprueft(self) -> None:
         status, d = self.get("/api/projekt?project_id=p-fest")
@@ -144,6 +144,26 @@ class ProjekteTests(unittest.TestCase):
         stand["version"] = 2
         _, d = self.get("/api/projekt?project_id=p-fest")
         self.assertEqual((d["quelle"], d["version"]), ("format_unbekannt", 2))
+
+    def test_kopf_und_weitere_white_paper_im_stand(self) -> None:
+        stand = self.db.projects[1]["metadata"]["uebergabe"]
+        stand["karten"] += [{"id": "g", "titel": "Laden", "text": "", "art": "gruppe"},
+                            {"id": "c", "titel": "Kasse", "text": "Ehrlichkeitskasse aus Holz an der Tuer.", "art": "notiz",
+                             "gruppe": "Laden"},
+                            {"id": "w0", "titel": "Altes White Paper", "text": "# alt", "art": "white_paper"}]
+        stand["kanten"].append({"von": "g", "nach": "c", "art": "parent_child"})
+        _, d = self.get("/api/projekt?project_id=p-fest")
+        self.assertTrue(d["pruefung"]["bestanden"], d["pruefung"])
+        self.assertEqual([k["id"] for k in d["karten"]], ["a", "b", "c"])
+        self.assertEqual(d["pruefung"]["zahlen"]["notizen"], 3)
+
+    def test_bewertung_wie_beim_befoerdern(self) -> None:
+        r = self.view.rating_of
+        self.assertIsNone(r({"score": 0.0, "metadata": {}}))
+        self.assertIsNone(r({"score": None}))
+        self.assertEqual(r({"score": 0, "metadata": {"bewertungen": [{"x": 1}]}}), {"score": 0, "begruendungen": 1})
+        self.assertEqual(r({"score": 7.5, "metadata": {}}), {"score": 7.5, "begruendungen": 0})
+        self.assertIsNone(r({"score": True}))
 
     def test_bubble_fehlt_und_falsche_kennung(self) -> None:
         self.assertEqual(self.get("/api/projekt?project_id=p-weg")[1]["quelle"], "bubble_fehlt")
