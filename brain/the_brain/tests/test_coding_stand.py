@@ -81,6 +81,17 @@ def test_beispiele_laufen_selbst_und_faehigkeiten_gehoeren_zum_project_space() -
     assert v.space_aus_kontext({"space": "coding"}) == "projects"
 
 
+def test_schritte_melden_den_coding_space() -> None:
+    """Die App springt nach dem Space des Schritts (core/step_space.py)."""
+    from core.space_contract import normalize_space_id, load_space_contract
+    from core.step_space import space_for_step
+
+    vertrag = load_space_contract()
+    for ziel in ("stand_lesen", "laeufe_lesen", "ergebnis_lesen"):
+        assert space_for_step("coding_x", f"direct:core.coding_stand:{ziel}", vertrag) == \
+            normalize_space_id("coding", vertrag)
+
+
 def test_faehigkeiten_stehen_im_katalog_und_lesen_nur() -> None:
     import yaml
     daten = Path(__file__).resolve().parents[1] / "data"
