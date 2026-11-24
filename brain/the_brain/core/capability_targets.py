@@ -463,6 +463,10 @@ class CodingEngineExecutor(_BaseRemoteExecutor):
 
 
 
+class WerkzeugaufrufImLauf(RuntimeError):
+    """Ein Agent, der nur Text liefern darf, hat im Stream ein Werkzeug angesetzt."""
+
+
 class OpenFangExecutor(_BaseRemoteExecutor):
     """Single-agent dispatch via OpenFang.
 
@@ -470,10 +474,14 @@ class OpenFangExecutor(_BaseRemoteExecutor):
     OPENFANG_URL/api/agents/<id>/message after resolving id by name.
     """
 
-    def __init__(self, target: str) -> None:
+    def __init__(self, target: str, *, nur_text: bool = False) -> None:
         super().__init__(target)
         name = target.split(":", 1)[1] if target.startswith("openfang:") else target
         self.agent_name = name.strip()
+        # nur_text: fuer Agenten, die keine Werkzeuge benutzen duerfen (brain-desktop in der
+        # Schleife). Nur ueber den Stream, ohne Rueckfall auf /message (dort sind Werkzeugaufrufe
+        # unsichtbar), und Abbruch beim ersten tool_use-Ereignis.
+        self.nur_text = nur_text
         self.base = os.environ.get("OPENFANG_URL", "http://127.0.0.1:4200").rstrip("/")
         self._headers = {"Authorization": f"Bearer {os.environ.get('OPENFANG_API_KEY', '')}"}
         self._agent_id: Optional[str] = None
@@ -582,6 +590,9 @@ class OpenFangExecutor(_BaseRemoteExecutor):
             # or env opts out.  Streaming swallows its own errors and
             # falls through to blocking; blocking raises, so a stale-id
             # 404 always surfaces from the blocking POST below.
+            if self.nur_text:
+                # Kein Rueckfall: Fehler des Streams gelten, ein Werkzeugaufruf bricht ab.
+                return self._call_streaming(agent_id, message, timeout, abbruch_bei_werkzeug=True)
             use_stream = os.environ.get("OPENFANG_STREAM", "1") not in (
                 "0", "false", "False",
             )
@@ -714,7 +725,7 @@ class OpenFangExecutor(_BaseRemoteExecutor):
             return _send(fresh)
 
     def _call_streaming(
-        self, agent_id: str, message: str, timeout: float,
+        self, agent_id: str, message: str, timeout: float, abbruch_bei_werkzeug: bool = False,
     ) -> Dict[str, Any]:
         """Phase 9.0 — Use OpenFang's SSE streaming endpoint to capture
         tool_use events. Returns {response, tool_calls: [...], usage}.
@@ -762,6 +773,14 @@ class OpenFangExecutor(_BaseRemoteExecutor):
                 except Exception:
                     continue
                 kind = current_event or "chunk"
+                if abbruch_bei_werkzeug and kind in ("tool_use", "tool_result"):
+                    # Frueheste Stelle im Gehirn. Ausgefuehrt wird in OpenFang (tool_runner.rs,
+                    # execute_tool); ob das Werkzeug dort schon lief, sieht das Gehirn nicht.
+                    # Abbrechen heisst hier: keine Antwort verwenden, die Schleife endet.
+                    resp.close()
+                    raise WerkzeugaufrufImLauf(
+                        f"agent '{self.agent_name}' hat ein Werkzeug benutzt: {data.get('tool') or '?'}"
+                    )
                 if kind == "chunk":
                     if data.get("content"):
                         response_text_parts.append(str(data["content"]))
@@ -1076,9 +1095,49 @@ class McpExecutor(_BaseRemoteExecutor):
         if self.tool == "aenderung_zurueck":
             # Entscheidet am Inhalt, nicht am Fehlerkennzeichen (siehe dort).
             return self._pruefe_werkzeug_ergebnis(result)
+        if self.server == "spaces-ideas":
+            from .ideen_fest_contract import ALLE_WERKZEUGE, fehler_aus_ergebnis
+            if self.tool in ALLE_WERKZEUGE:
+                # Der Inhalt entscheidet, nicht das Fehlerkennzeichen: ein Fehlertext mit
+                # isError=false darf nie als gelungen gelten, und bei isError=true soll
+                # der Fehlername samt Feld durchkommen (nie Werte, nie freier Text).
+                meldung = fehler_aus_ergebnis(result)
+                if meldung:
+                    raise RuntimeError(meldung)
         if result.get("isError") is True:
+            if self.server == "spaces-desktop":
+                # Die Desktop-Schleife entscheidet am Code (not_aus, aufgabe_beendet, ...);
+                # nur der Code kommt durch, nie freier Text (er kann Bildschirmtext sein).
+                from .desktop_schleife_contract import fehlercode_aus_ergebnis
+                raise RuntimeError(fehlercode_aus_ergebnis(result))
             raise RuntimeError("OpenFang MCP tool returned isError=true")
         return result
+
+    def call_with_arg(
+        self, arg: Any, arg_kwarg: Optional[str] = None,
+        extra_params: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        """Ein Woerterbuch IST die Argumentliste des Werkzeugs.
+
+        Die Basisklasse verpackt ein Argument ohne Namen unter ``value``, sobald
+        Zusatzangaben mitreisen. Hier reist immer der Laufzeit-Kontext mit; das
+        Werkzeug bekam dadurch ``{"value": {...}}`` und lehnte ab (gemessen 23.11.2026,
+        idea_create: invalid_arguments). Zusatzangaben sind nur die internen Felder
+        mit Unterstrich; ``_call`` nimmt sie heraus, bevor das Werkzeug sie saehe.
+        """
+        if arg_kwarg is None and isinstance(arg, dict):
+            intern = {
+                k: v for k, v in (extra_params or {}).items()
+                if isinstance(k, str) and k.startswith("_") and v not in (None, "")
+            }
+            return self.call({**arg, **intern})
+        return super().call_with_arg(arg, arg_kwarg=arg_kwarg, extra_params=extra_params)
+
+    def _compose_payload(self, args, kwargs) -> Dict[str, Any]:
+        if not kwargs and args and isinstance(args[0], dict):
+            # Unveraendert: ein leerer Text ist ein gueltiger Wert (Inhalt leeren).
+            return dict(args[0])
+        return super()._compose_payload(args, kwargs)
 
     # Schreibende Werkzeuge des Ideen-Servers, denen das Gehirn seine Plan-Kennung
     # mitgibt ("zurueck": ein Plan = eine Aenderung). Ohne idea_connect: dessen Vertrag
@@ -1086,6 +1145,9 @@ class McpExecutor(_BaseRemoteExecutor):
     _IDEEN_WERKZEUGE_MIT_KENNUNG = frozenset({
         "bubble_create", "bubble_update", "bubble_delete", "bubble_promote",
         "idea_create", "idea_update", "idea_delete", "idea_disconnect",
+        # feste Aufrufe des Ideen-Space (ideen_fest_contract.SCHREIBENDE_WERKZEUGE)
+        "idea_format", "idea_arrange", "idea_auto_link", "idea_rate", "bubble_rate",
+        "bewertung_begruenden", "bewertung_entfernen", "idea_document", "bubble_wurzel", "idea_group",
     })
 
     def _mit_aenderung_id(self, tool_payload: Any, plan_id: Any) -> Any:
@@ -1315,8 +1377,22 @@ _CANONICAL_SPACE_EVENT_IDS = {
     "idea_add": "idea.create",
     "idea_update": "idea.update",
     "idea_expand": "idea.expand",
+    # Modellauftrag mit Rueckweg (core/ideen_rueckweg). Vorher blieb idea_explain auf
+    # supabase:idea.llm und scheiterte mit "Idea '' not found" (Arbeitslauf 23.11.2026).
+    "idea_explain": "idea.explain",
+    # Zusammenfassung und White Paper: Modellauftraege mit Rueckweg (core/ideen_dokument),
+    # geschrieben ueber den festen Aufruf idea.document.
+    "idea_summarize": "idea.summarize",
+    "idea_whitepaper": "idea.whitepaper",
+    # Nach Thema gruppieren: Modellauftrag mit Rueckweg "gruppieren", geschrieben ueber idea.group_layout.
+    "idea_group": "idea.group",
     "idea_connect": "idea.connect",
     "aenderung_zurueck": "idea.aenderung_zurueck",
+    # Die festen Aufrufe des Ideen-Space (ideen_fest_contract) haben hier bewusst
+    # keine Zweitnamen: ein Schritt nennt das Ereignis selbst ("idea.format",
+    # "bubble.promote"). Die aelteren Faehigkeiten gleichen Namens (bubble_promote,
+    # idea_auto_link, idea_list) arbeiten mit Namen statt Kennungen und behalten
+    # ihren bisherigen Weg.
     "idea_to_project": "idea.to_project",
     "code_generate": "code.generate",
     "code_modify": "code.modify",

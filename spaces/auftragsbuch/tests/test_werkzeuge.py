@@ -53,7 +53,8 @@ def buch() -> FalschesBuch:
 
 def test_katalog_hat_feste_und_vertragswerkzeuge():
     namen = [w["name"] for w in katalog(ARTEN)]
-    assert namen == ["auftrag_probe", "auftrag_lesen", "rowboat_vorschlaege_anlegen", "sales_post_pruefen"]
+    assert namen == ["auftrag_probe", "auftrag_lesen", "rowboat_vorschlaege_anlegen", "sales_kontakt_finden",
+                     "sales_post_pruefen"]
     assert gleichstand(ARTEN, {}, [], dienst_werkzeuge=namen) == []
 
 
@@ -69,8 +70,8 @@ def test_katalog_schema_einer_auftragsart():
 
 def test_auftragsart_legt_mit_werten_aus_dem_vertrag_an(buch):
     r = ausfuehren("sales_post_pruefen", {"eingabe": EINGABE, "plan_id": "plan_1"}, buch, ARTEN)
-    assert buch.angelegt == [("sales", "post_pruefen", 1, EINGABE, "plan_1", 15)]
-    assert r == {"auftrag_id": buch.letzte_id, "an": "sales", "art": "post_pruefen", "version": 1,
+    assert buch.angelegt == [("sales", "post_pruefen", 2, EINGABE, "plan_1", 15)]
+    assert r == {"auftrag_id": buch.letzte_id, "an": "sales", "art": "post_pruefen", "version": 2,
                  "stand": "offen"}
 
 
@@ -117,14 +118,14 @@ def test_probe_nicht_erledigt_ist_interner_fehler(buch):
 def test_lesen_gibt_die_felder_des_vertrags(buch):
     kennung = str(uuid.uuid4())
     buch.zeilen[kennung] = {
-        "id": kennung, "an": "sales", "art": "post_pruefen", "art_version": 1, "stand": "fertig",
+        "id": kennung, "an": "sales", "art": "kontakt_finden", "art_version": 1, "stand": "offen",
         "ergebnis": {"a": 1}, "fehler": None, "plan_id": "p", "frist_bis": "2026-11-22T10:00:00+00:00",
         "eingabe": {"geheim": 1}, "von": "brain",
     }
     r = ausfuehren("auftrag_lesen", {"id": kennung.upper()}, buch, ARTEN)
-    assert r == {"auftrag_id": kennung, "an": "sales", "art": "post_pruefen", "version": 1,
-                 "stand": "fertig", "ergebnis": {"a": 1}, "fehler": None, "plan_id": "p",
-                 "frist_bis": "2026-11-22T10:00:00+00:00"}
+    assert r == {"auftrag_id": kennung, "an": "sales", "art": "kontakt_finden", "version": 1,
+                 "stand": "offen", "ergebnis": {"a": 1}, "fehler": None, "plan_id": "p",
+                 "frist_bis": "2026-11-22T10:00:00+00:00", "beleg": "entfaellt"}
 
 
 def test_lesen_fremd_und_unbekannt_sind_gleich(buch):
@@ -242,3 +243,79 @@ def test_ablehnungstexte_stehen_woertlich_in_der_sql_datei():
     assert len(db.ABLEHNUNGSTEXTE) == 6
     for text in db.ABLEHNUNGSTEXTE:
         assert f"RAISE EXCEPTION '{text}'" in sql
+
+
+# --- Lesen: Form und Beleg ------------------------------------------------------------
+
+PUNKT = "0123456789abcdef"
+
+
+def _eingabe(*ids):
+    return {"punkte": [{"punkt_id": i, "titel": "t", "frist": None, "link": ""} for i in ids]}
+
+
+def _fertig(buch, an, art, version, ergebnis, eingabe=None):
+    kennung = str(uuid.uuid4())
+    buch.zeilen[kennung] = {
+        "id": kennung, "an": an, "art": art, "art_version": version, "stand": "fertig",
+        "ergebnis": ergebnis, "fehler": None, "plan_id": None, "frist_bis": None, "eingabe": eingabe or {},
+    }
+    return kennung
+
+
+def _todo(*texte):
+    return {"list": {"blocks": [{"kind": "item", "item": {"key": "k", "text": t, "checked": False}}
+                                for t in texte]}, "suggestions": []}
+
+
+def test_lesen_falsche_form_ohne_inhalt(buch):
+    kennung = _fertig(buch, "rowboat", "vorschlaege_anlegen", 2,
+                      {"punkte": [{"punkt_id": "x", "stand": "neu", "titel": "geheim"}]})
+    r = ausfuehren("auftrag_lesen", {"id": kennung}, buch, ARTEN)
+    assert (r["stand"], r["fehler"], r["ergebnis"]) == ("fehler", "Ergebnis in falscher Form", None)
+    assert "geheim" not in str(r)
+
+
+def test_lesen_aeltere_version_bleibt_wie_gespeichert(buch):
+    kennung = _fertig(buch, "sales", "post_pruefen", 1, {"alt": 1})
+    r = ausfuehren("auftrag_lesen", {"id": kennung}, buch, ARTEN)
+    assert (r["stand"], r["ergebnis"], r["fehler"], r["beleg"]) == ("fertig", {"alt": 1}, None, "nicht_pruefbar")
+
+
+def _leser_null(todo):
+    def leser(kanal, koerper):
+        assert kanal == "todo:get" and koerper is None  # Rowboat: req ist z.null()
+        return todo
+    return leser
+
+
+def test_lesen_beleg_bestaetigt(buch):
+    kennung = _fertig(buch, "rowboat", "vorschlaege_anlegen", 2,
+                      {"punkte": [{"punkt_id": PUNKT, "stand": "neu"}]}, _eingabe(PUNKT))
+    r = ausfuehren("auftrag_lesen", {"id": kennung}, buch, ARTEN,
+                   _leser_null(_todo(f"Etwas  tun #{PUNKT.upper()}")))
+    assert r["beleg"] == "bestaetigt" and r["stand"] == "fertig"
+
+
+def test_lesen_beleg_nicht_bestaetigt(buch):
+    kennung = _fertig(buch, "rowboat", "vorschlaege_anlegen", 2,
+                      {"punkte": [{"punkt_id": PUNKT, "stand": "neu"}]}, _eingabe(PUNKT))
+    r = ausfuehren("auftrag_lesen", {"id": kennung}, buch, ARTEN,
+                   _leser_null(_todo("Etwas #ffffffffffffffff")))
+    assert r["beleg"] == "nicht_bestaetigt"
+
+
+def test_lesen_beleg_nicht_pruefbar(buch):
+    kennung = _fertig(buch, "rowboat", "vorschlaege_anlegen", 2,
+                      {"punkte": [{"punkt_id": PUNKT, "stand": "neu"}]}, _eingabe(PUNKT))
+
+    def leser(kanal, koerper):
+        raise RuntimeError("kaputt")
+
+    assert ausfuehren("auftrag_lesen", {"id": kennung}, buch, ARTEN, leser)["beleg"] == "nicht_pruefbar"
+    assert ausfuehren("auftrag_lesen", {"id": kennung}, buch, ARTEN)["beleg"] == "nicht_pruefbar"
+
+
+def test_beleg_entfaellt_bei_form():
+    from spaces.auftragsbuch.belege import beleg
+    assert beleg(ARTEN[("sales", "kontakt_finden")], {}, {}, None) == "entfaellt"
