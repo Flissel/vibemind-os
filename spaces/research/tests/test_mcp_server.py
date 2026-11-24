@@ -260,8 +260,18 @@ class StartTests(_StartBase):
         job_id = self.server.brief_mod.job_id_from_brief(brief)
         edited = f"MEIN BEARBEITETER AUFTRAG\nSchreibe nach: /tmp/research_{job_id}.md\n"
         self.confirm(edited)
-        ((_, text), _kw) = self.spawn.call_args
+        ((_, text, lauf1), _kw) = self.spawn.call_args
         self.assertEqual(text, edited)
+        # Lauf 1 bekommt nur Titel und den Auftrag aus den Argumenten, nie den bearbeiteten Brief.
+        self.assertEqual(lauf1, {"titel": BUBBLE["title"], "auftrag": "Aufgabe\nX."})
+
+    def test_first_run_fields_never_carry_the_bubble_notes(self) -> None:
+        brief = self.preview()
+        self.confirm(brief)
+        ((_, _text, lauf1), _kw) = self.spawn.call_args
+        for wert in lauf1.values():
+            self.assertNotIn(NODES[0]["content"], wert)
+            self.assertNotIn(BUBBLE["description"], wert)
 
     def test_ticket_holds_only_the_hash_of_the_token(self) -> None:
         brief = self.preview()
@@ -278,7 +288,7 @@ class BudgetAndLimitTests(_StartBase):
         result = self.server.call_tool("research_start", {"bubble_id": "bub123", "brief": "x"})
         self.assertEqual(result["grenzen"], {"seiten": self.server.lauf_mod.MAX_SEITEN,
                                              "modell_laeufe": self.server.lauf_mod.MAX_MODELL_LAEUFE,
-                                             "seiten_je_wirt": self.server.lauf_mod.MAX_JE_WIRT,
+                                             "seiten_je_domain": self.server.lauf_mod.MAX_JE_DOMAIN,
                                              "nur_https": True,
                                              "modell": "Claude-Abo", "budget_waechter": True})
         self.assertEqual((result["grenzen"]["seiten"], result["grenzen"]["modell_laeufe"]), (5, 2))
@@ -381,6 +391,20 @@ class SpawnAgentCallTests(unittest.TestCase):
             self.assertEqual(request_path.name, f"research_{job_id}.request.json")
             body = _json.loads(request_path.read_text(encoding="utf-8"))
             self.assertEqual(body["message"], brief_text)
+            self.assertNotIn("lauf1", body)    # ohne lauf1 kein Feld; lauf.py verweigert dann Lauf 1
+
+    def test_first_run_fields_are_written_separately(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            tmp = Path(raw)
+            server = load_server()
+            server.ARTIFACT_DIR = tmp
+            job_id = "job_v1_0000000000000000000000000H"
+            with mock.patch.object(server.subprocess, "Popen") as popen:
+                server._spawn_agent_call(job_id, "[Notizen]\nnur fuer Lauf 2",
+                                         {"titel": "Stadtfest", "auftrag": "Preise vergleichen"})
+            body = _json.loads(Path(popen.call_args[0][0][-1]).read_text(encoding="utf-8"))
+            self.assertEqual(body["lauf1"], {"titel": "Stadtfest", "auftrag": "Preise vergleichen"})
+            self.assertEqual(body["message"], "[Notizen]\nnur fuer Lauf 2")
 
     def test_does_not_wait_for_the_child_process(self) -> None:
         with tempfile.TemporaryDirectory() as raw:
@@ -614,7 +638,7 @@ class StatusTests(unittest.TestCase):
 
     def test_preview_limits_name_https_and_per_host(self) -> None:
         server = load_server()
-        self.assertEqual(server.grenzen()["seiten_je_wirt"], 2)
+        self.assertEqual(server.grenzen()["seiten_je_domain"], 2)
         self.assertTrue(server.grenzen()["nur_https"])
 
     def test_report_without_citations_fails_closed(self) -> None:
@@ -954,7 +978,9 @@ class ResearchStartSendsOpenFangKeyTests(unittest.TestCase):
 
                 with mock.patch.dict(os.environ, env), \
                      mock.patch.object(server.subprocess, "Popen", side_effect=spy):
-                    server._spawn_agent_call("job_v1_0000000000000000000000000K", "x")
+                    # Mit [Auftrag]: ohne ihn waehlt Lauf 1 keine Adressen und ruft kein Modell.
+                    server._spawn_agent_call("job_v1_0000000000000000000000000K",
+                                             "[Auftrag]\nTicketpreise anderer Stadtfeste vergleichen.")
                     deadline = time.monotonic() + 20
                     while "auth" not in seen and time.monotonic() < deadline:
                         time.sleep(0.1)

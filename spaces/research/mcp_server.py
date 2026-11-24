@@ -73,7 +73,7 @@ lauf_mod = _load_lauf_module()
 def grenzen() -> dict:
     """Kostengrenze je Recherche, wie sie der Lauf durchsetzt; die Vorschau nennt sie."""
     return {"seiten": lauf_mod.MAX_SEITEN, "modell_laeufe": lauf_mod.MAX_MODELL_LAEUFE,
-            "seiten_je_wirt": lauf_mod.MAX_JE_WIRT, "nur_https": True,
+            "seiten_je_domain": lauf_mod.MAX_JE_DOMAIN, "nur_https": True,
             "modell": "Claude-Abo", "budget_waechter": True}
 
 
@@ -316,7 +316,7 @@ def _openfang_api_key() -> str:
     return ""
 
 
-def _spawn_agent_call(job_id: str, brief_text: str) -> None:
+def _spawn_agent_call(job_id: str, brief_text: str, lauf1: Mapping[str, str] | None = None) -> None:
     """Stoesst den Agentenlauf an, ohne auf ihn zu warten.
 
     Der Aufruf blockiert serverseitig ohne Timeout bis zum Ende der
@@ -347,8 +347,14 @@ def _spawn_agent_call(job_id: str, brief_text: str) -> None:
     Das Kind ist ``lauf.py`` (24.11.2026, Rueckweg-Muster): es fragt den Budget-Waechter, loest
     den Agenten ueber seinen Namen auf, holt die Seiten selbst und schreibt den Bericht. Der
     OpenFang-Schluessel geht ueber die Umgebung ans Kind, nie in argv.
+
+    ``lauf1`` (Titel und Auftrag der Bubble) steht als eigenes Feld in der Anfrage: Lauf 1 waehlt
+    die Adressen nur daraus, nie aus dem Brief mit den Notizen (Sicherheitspruefung 24.11.2026).
     """
-    payload = json.dumps({"message": brief_text}, ensure_ascii=False)
+    anfrage: dict[str, Any] = {"message": brief_text}
+    if lauf1 is not None:
+        anfrage["lauf1"] = {"titel": str(lauf1.get("titel") or ""), "auftrag": str(lauf1.get("auftrag") or "")}
+    payload = json.dumps(anfrage, ensure_ascii=False)
     child_env = dict(os.environ)
     api_key = _openfang_api_key()
     if api_key:
@@ -608,7 +614,8 @@ def call_tool(name: str, arguments: Mapping[str, Any]) -> dict:
             "report_path": str(_job_path(job_id)),
             "started_at": time.time(),
         })
-        _spawn_agent_call(job_id, brief_text)
+        # Lauf 1 bekommt nur Titel und Auftrag (aus den Argumenten, nie aus dem bearbeiteten Brief).
+        _spawn_agent_call(job_id, brief_text, {"titel": bubble.get("title") or "", "auftrag": user_brief})
         return {
             "status": "started",
             "job_id": job_id,

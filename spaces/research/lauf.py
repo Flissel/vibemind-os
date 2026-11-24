@@ -155,9 +155,10 @@ def url_erlaubt(url: str, aufloesen: Callable[..., Any] = socket.getaddrinfo) ->
 
 # Adressen des Modells sind nicht vertrauenswuerdig (Sicherheitspruefung 24.11.2026): Der Auftrag
 # enthaelt die Notizen der Bubble, und das Modell waehlt Wirt und Pfad frei. Jede Adresse koennte
-# Teile der Notizen an einen fremden Server tragen. Darum feste Regeln statt einer zweiten Rueckfrage:
+# Teile der Notizen an einen fremden Server tragen. Erste Sperre: Lauf 1 sieht die Notizen gar nicht
+# (auftrag_aus_brief). Zweite Sperre, feste Regeln statt einer zweiten Rueckfrage:
 URL_MAX_ZEICHEN = 120          # Gesamtlaenge (vorher 200)
-MAX_JE_WIRT = 2                # hoechstens 2 Seiten je Wirt, insgesamt MAX_SEITEN
+MAX_JE_DOMAIN = 2              # hoechstens 2 Seiten je Domain (eTLD+1), insgesamt MAX_SEITEN
 TOKEN_MAX_ZEICHEN = 40         # laengeres Stueck ohne Trenner: undurchsichtig
 ZIFFERN_MAX = 12               # laengere reine Ziffernfolge: koennte kodierter Text sein
 WORTFOLGE = 3                  # so viele Woerter am Stueck aus dem Auftrag: verworfen
@@ -238,6 +239,21 @@ def url_bereinigen(roh: str) -> str | None:
     return url if len(url) <= URL_MAX_ZEICHEN else None
 
 
+# Zweite Ebene unter Laenderendungen (co.uk, com.au, ...): dann zaehlen drei Teile als Domain.
+_ZWEITE_EBENE = frozenset({"co", "com", "org", "net", "gov", "ac", "edu", "or", "ne", "go"})
+
+
+def registrierbare_domain(wirt: str) -> str:
+    """Naeherung an eTLD+1 ohne Liste: a.fremd.example und b.fremd.example zaehlen gemeinsam.
+
+    Sonst umgingen beliebig viele Unterdomains derselben Gegenstelle die Grenze je Domain.
+    """
+    teile = [t for t in (wirt or "").lower().rstrip(".").split(".") if t]
+    if len(teile) >= 3 and len(teile[-1]) == 2 and teile[-2] in _ZWEITE_EBENE:
+        return ".".join(teile[-3:])
+    return ".".join(teile[-2:])
+
+
 def wirt_und_pfad(url: str) -> str:
     """So zeigt der Auftragsstand und der Bericht eine Adresse: ohne Schema, ohne Query."""
     teile = urllib.parse.urlsplit(url)
@@ -246,7 +262,7 @@ def wirt_und_pfad(url: str) -> str:
 
 def quellen_aus_antwort(text: Any, grenze: int = MAX_SEITEN, brief: str = "",
                         verworfen: dict[str, int] | None = None) -> list[str]:
-    """Hoechstens ``grenze`` Adressen, je Wirt ``MAX_JE_WIRT``, in der Reihenfolge der Antwort.
+    """Hoechstens ``grenze`` Adressen, je Domain ``MAX_JE_DOMAIN``, in der Reihenfolge der Antwort.
 
     Jede verworfene Adresse zaehlt unter ihrem Grund in ``verworfen`` (ohne die Adresse selbst:
     sie koennte gerade den Text tragen, der nicht hinaus soll).
@@ -254,20 +270,20 @@ def quellen_aus_antwort(text: Any, grenze: int = MAX_SEITEN, brief: str = "",
     auftrag = _Auftragstext(brief)
     zaehler = verworfen if verworfen is not None else {}
     gefunden: list[str] = []
-    je_wirt: dict[str, int] = {}
+    je_domain: dict[str, int] = {}
     for roh in _URL_RE.findall(text if isinstance(text, str) else ""):
         url = url_bereinigen(roh.rstrip(".,;:!?*_"))
         grund = "form" if url is None else adresse_pruefen(url, auftrag)
         if url is not None and grund is None and url in gefunden:
             continue
-        wirt = urllib.parse.urlsplit(url).hostname if url else ""
-        if grund is None and je_wirt.get(wirt, 0) >= MAX_JE_WIRT:
-            grund = "zu_viele_je_wirt"
+        domain = registrierbare_domain(urllib.parse.urlsplit(url).hostname or "") if url else ""
+        if grund is None and je_domain.get(domain, 0) >= MAX_JE_DOMAIN:
+            grund = "zu_viele_je_domain"
         if grund is not None:
             zaehler[grund] = zaehler.get(grund, 0) + 1
             continue
         gefunden.append(url)
-        je_wirt[wirt] = je_wirt.get(wirt, 0) + 1
+        je_domain[domain] = je_domain.get(domain, 0) + 1
         if len(gefunden) >= grenze:
             break
     return gefunden
@@ -390,14 +406,36 @@ def seite_holen(url: str, *, aufloesen: Callable[..., Any] = socket.getaddrinfo,
 
 # ── Auftraege an das Modell ──────────────────────────────────────────────────
 
-def quellen_auftrag(brief: str) -> str:
+TITEL_MAX_ZEICHEN = 200
+AUFTRAG_MAX_ZEICHEN = 2000
+
+
+def lauf1_pruefen(titel: Any, auftrag: Any) -> tuple[str, str]:
+    """Titel und Auftrag der Bubble fuer Lauf 1, als eigene Felder der Anfrage (nie aus dem Brief).
+
+    Lauf 1 waehlt die Adressen, die der Server danach nach draussen holt. Was dieser Lauf nicht
+    sieht, kann er nicht in eine Adresse schreiben (Sicherheitspruefung 24.11.2026). Die Notizen
+    gehen nur in Lauf 2, der keinen Weg nach draussen hat. Frueher wurde der Abschnitt [Auftrag]
+    aus dem zusammengesetzten Brief gelesen; eine Notiz mit einer Zeile "[Auftrag]" haette sich
+    so in Lauf 1 schmuggeln koennen. Jetzt schreibt der Server beide Felder getrennt.
+    """
+    if not isinstance(titel, str) or not isinstance(auftrag, str) or not auftrag.strip():
+        raise LaufFehler("auftrag_fehlt: die Anfrage hat keinen Auftrag fuer Lauf 1, ohne ihn keine Adresswahl")
+    titel, auftrag = titel.strip(), auftrag.strip()
+    if len(titel) > TITEL_MAX_ZEICHEN or len(auftrag) > AUFTRAG_MAX_ZEICHEN:
+        raise LaufFehler("auftrag_zu_lang: Titel oder Auftrag fuer Lauf 1 ist zu lang")
+    return titel, auftrag
+
+
+def quellen_auftrag(titel: str, auftrag: str) -> str:
+    """Auftrag fuer Lauf 1: nur Titel und Auftrag der Bubble, keine Notizen."""
     return (
         f"Du bereitest eine Recherche vor. Du hast keine Werkzeuge; die Seiten holt der "
         f"Recherche-Server selbst. Nenne hoechstens {MAX_SEITEN} vollstaendige Webadressen "
-        f"(nur https://...), hoechstens {MAX_JE_WIRT} je Website, die fuer diesen Auftrag "
+        f"(nur https://...), hoechstens {MAX_JE_DOMAIN} je Website, die fuer diesen Auftrag "
         f"verlaessliche Quellen sind und die es sicher gibt. Adressen mit Text aus dem Auftrag "
         f"im Pfad werden nicht geholt. Antworte nur mit den Adressen, eine pro Zeile, ohne "
-        f"weiteren Text.\n\n{brief}"
+        f"weiteren Text.\n\nThema: {titel}\nAuftrag: {auftrag}"
     )
 
 
@@ -428,14 +466,18 @@ def adressen_abschnitt(geholt: list[str]) -> str:
     return f"\n\n## Vom Recherche-Server geholte Adressen\n{zeilen}\n"
 
 
-def laufen(brief: str, *, senden: Senden, waechter: Waechter,
+def laufen(brief: str, *, titel: str, auftrag: str, senden: Senden, waechter: Waechter,
            holen: Callable[[str], str | None] | None = None,
            protokoll: dict[str, Any] | None = None) -> tuple[str, list[str]]:
     """Beide Modell-Laeufe und das Holen. Rueckgabe: (Bericht, zitierte Seiten). Wirft ``LaufFehler``.
 
+    Lauf 1 (Adressen waehlen) sieht nur ``titel`` und ``auftrag``; den ganzen ``brief`` mit den
+    Notizen sieht nur Lauf 2. Die Adressen werden zusaetzlich gegen den ganzen Brief geprueft.
+
     ``protokoll`` bekommt die gewaehlten und die geholten Adressen (Wirt und Pfad) und die Zahl
     der verworfenen je Grund, auch wenn der Lauf danach scheitert.
     """
+    titel, auftrag = lauf1_pruefen(titel, auftrag)
     holen = holen or seite_holen
     protokoll = protokoll if protokoll is not None else {}
     laeufe = 0
@@ -452,7 +494,8 @@ def laufen(brief: str, *, senden: Senden, waechter: Waechter,
             raise LaufFehler(f"agent_lauf_fehlgeschlagen: {type(exc).__name__}: {exc}") from exc
 
     verworfen: dict[str, int] = {}
-    adressen = quellen_aus_antwort(modell(quellen_auftrag(brief)), brief=brief, verworfen=verworfen)
+    adressen = quellen_aus_antwort(modell(quellen_auftrag(titel, auftrag)),
+                                   brief=f"{titel}\n{auftrag}\n{brief}", verworfen=verworfen)
     protokoll.update({"gewaehlt": [wirt_und_pfad(u) for u in adressen], "verworfen": verworfen,
                       "geholt": []})
     if not adressen:
@@ -526,13 +569,16 @@ def adressen_pfad(bericht_pfad: Path) -> Path:
 def _main(bericht_pfad: Path, anfrage_pfad: Path, umgebung: Mapping[str, str],
           protokoll: dict[str, Any]) -> int:
     try:
-        brief = json.loads(anfrage_pfad.read_text(encoding="utf-8"))["message"]
+        anfrage = json.loads(anfrage_pfad.read_text(encoding="utf-8"))
+        brief = anfrage["message"]
+        lauf1 = anfrage.get("lauf1") if isinstance(anfrage.get("lauf1"), dict) else {}
+        titel, auftrag = lauf1_pruefen(lauf1.get("titel"), lauf1.get("auftrag"))
         waechter = Waechter.laden(umgebung.get("VIBEMIND_BUDGET_MODUL", ""))
         basis = (umgebung.get("OPENFANG_URL") or "http://127.0.0.1:4200").rstrip("/")
         liste, senden = _openfang(basis, umgebung.get("OPENFANG_API_KEY", "").strip())
         kennung = agent_id_aufloesen(liste("/api/agents"))
-        bericht, _ = laufen(brief, senden=lambda text: senden(kennung, text), waechter=waechter,
-                            protokoll=protokoll)
+        bericht, _ = laufen(brief, titel=titel, auftrag=auftrag, senden=lambda text: senden(kennung, text),
+                            waechter=waechter, protokoll=protokoll)
         zwischen = bericht_pfad.with_suffix(".teil")
         zwischen.write_text(bericht, encoding="utf-8")
         zwischen.replace(bericht_pfad)  # research_status sieht nie einen halben Bericht
