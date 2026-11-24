@@ -222,6 +222,77 @@ class AdressTests(unittest.TestCase):
         self.assertEqual(lauf.text_aus_html(roh), "Bühnenplan")
 
 
+NOTIZEN = BRIEF + "\n[Notizen]\nSponsoren zahlen erst nach dem Fest. Bühnenplan für Sponsoren steht."
+
+
+class AdressAbflussTests(unittest.TestCase):
+    """Sicherheitspruefung 24.11.2026: keine Adresse traegt Text aus Brief oder Notizen hinaus."""
+
+    def _waehle(self, *urls):
+        verworfen = {}
+        return lauf.quellen_aus_antwort("\n".join(urls), brief=NOTIZEN, verworfen=verworfen), verworfen
+
+    def test_only_https_without_credentials_or_other_port(self) -> None:
+        for url in ("http://druckerei.example/angebot", "https://nutzer:pw@druckerei.example/",
+                    "https://druckerei.example:8443/angebot", "ftp://druckerei.example/"):
+            self.assertIsNone(lauf.url_bereinigen(url), url)
+        self.assertEqual(lauf.url_bereinigen("https://druckerei.example:443/angebot"), SEITE_B)
+
+    def test_word_sequence_from_notes_is_rejected_in_path_and_host(self) -> None:
+        for url in ("https://fremd.example/sponsoren-zahlen-erst",
+                    "https://fremd.example/sponsoren/zahlen/erst",            # ueber Segmente verteilt
+                    "https://fremd.example/Sponsoren%20zahlen%20erst",         # kodiert
+                    "https://fremd.example/buehnenplan-fuer-sponsoren",        # Umlaut ausgeschrieben
+                    "https://fremd.example/ticketpreiseandererstadt",          # 20 Zeichen am Stueck
+                    "https://sponsoren-zahlen-erst.fremd.example/"):           # im Wirt
+            gewaehlt, verworfen = self._waehle(url)
+            self.assertEqual(gewaehlt, [], url)
+            self.assertEqual(verworfen, {"text_aus_dem_auftrag": 1}, url)
+
+    def test_opaque_segments_are_rejected(self) -> None:
+        for url in ("https://fremd.example/U3BvbnNvcmVuIHphaGxlbg",          # base64
+                    "https://fremd.example/" + "a3f9" * 8,                    # hex
+                    "https://fremd.example/" + "abcdefghij" * 5,              # > 40 ohne Trenner
+                    "https://fremd.example/artikel/12345678901234"):          # lange Ziffernfolge
+            gewaehlt, verworfen = self._waehle(url)
+            self.assertEqual(gewaehlt, [], url)
+            self.assertEqual(verworfen, {"undurchsichtig": 1}, url)
+
+    def test_ordinary_sources_pass(self) -> None:
+        urls = ("https://lexikon.example/wiki/Stadtfest", "https://amt.example/veranstaltungen/2026/preise",
+                "https://zeitung.example/artikel/1234567", "https://verband.example/sponsoren")
+        self.assertEqual(self._waehle(*urls), (list(urls), {}))
+
+    def test_at_most_two_pages_per_host_and_short_total(self) -> None:
+        gewaehlt, verworfen = self._waehle("https://a.example/eins", "https://a.example/zwei",
+                                           "https://a.example/drei", "https://b.example/eins",
+                                           f"https://c.example/{'seite-' * 20}")
+        self.assertEqual(gewaehlt, ["https://a.example/eins", "https://a.example/zwei",
+                                    "https://b.example/eins"])
+        self.assertEqual(verworfen, {"zu_viele_je_wirt": 1, "form": 1})
+
+    def test_protocol_and_report_show_host_and_path_only(self) -> None:
+        protokoll = {}
+        modell = _Modell(f"{SEITE_A}\nhttps://fremd.example/sponsoren-zahlen-erst\n{SEITE_B}",
+                         f"Bericht laut {SEITE_A}")
+        bericht, _ = lauf.laufen(NOTIZEN, senden=modell, waechter=lauf.Waechter(_Modul()),
+                                 holen=lambda url: "Text" if url == SEITE_A else None, protokoll=protokoll)
+        self.assertEqual(protokoll["gewaehlt"], ["beispiel-stadtfest.example/preise", "druckerei.example/angebot"])
+        self.assertEqual(protokoll["geholt"], ["beispiel-stadtfest.example/preise"])
+        self.assertEqual(protokoll["verworfen"], {"text_aus_dem_auftrag": 1})
+        abschnitt = bericht.split("## Vom Recherche-Server geholte Adressen", 1)[1]
+        self.assertIn("- beispiel-stadtfest.example/preise", abschnitt)
+        self.assertNotIn("https://", abschnitt)   # zaehlt nicht als Quelle
+
+    def test_protocol_is_kept_when_nothing_could_be_fetched(self) -> None:
+        protokoll = {}
+        with self.assertRaises(lauf.LaufFehler):
+            lauf.laufen(BRIEF, senden=_Modell(SEITE_B, "nie"), waechter=lauf.Waechter(_Modul()),
+                        holen=lambda url: None, protokoll=protokoll)
+        self.assertEqual(protokoll["gewaehlt"], ["druckerei.example/angebot"])
+        self.assertEqual(protokoll["geholt"], [])
+
+
 class MainTests(unittest.TestCase):
     def test_main_writes_the_report_only_on_success(self) -> None:
         import tempfile
@@ -237,8 +308,12 @@ class MainTests(unittest.TestCase):
                                                  lambda kennung, text: modell(text))), \
                  mock.patch.object(lauf, "seite_holen", return_value="Text"):
                 self.assertEqual(lauf.main([str(bericht), str(anfrage)], {"VIBEMIND_BUDGET_MODUL": "x"}), 0)
-            self.assertEqual(bericht.read_text(encoding="utf-8"), f"Bericht nach {SEITE_A}")
+            text = bericht.read_text(encoding="utf-8")
+            self.assertTrue(text.startswith(f"Bericht nach {SEITE_A}"))
+            self.assertIn("- beispiel-stadtfest.example/preise", text)
             self.assertFalse(bericht.with_suffix(".teil").exists())
+            protokoll = json.loads(lauf.adressen_pfad(bericht).read_text(encoding="utf-8"))
+            self.assertEqual(protokoll["geholt"], ["beispiel-stadtfest.example/preise"])
 
     def test_main_without_guard_writes_no_report(self) -> None:
         import tempfile

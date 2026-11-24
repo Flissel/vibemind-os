@@ -73,7 +73,24 @@ lauf_mod = _load_lauf_module()
 def grenzen() -> dict:
     """Kostengrenze je Recherche, wie sie der Lauf durchsetzt; die Vorschau nennt sie."""
     return {"seiten": lauf_mod.MAX_SEITEN, "modell_laeufe": lauf_mod.MAX_MODELL_LAEUFE,
+            "seiten_je_wirt": lauf_mod.MAX_JE_WIRT, "nur_https": True,
             "modell": "Claude-Abo", "budget_waechter": True}
+
+
+def _adressen(job_id: str) -> dict | None:
+    """Gewaehlte und geholte Adressen des Laufs (Wirt und Pfad), sobald der Lauf sie kennt."""
+    try:
+        roh = json.loads(lauf_mod.adressen_pfad(_job_path(job_id)).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return roh if isinstance(roh, dict) else None
+
+
+def _mit_adressen(job_id: str, ergebnis: dict) -> dict:
+    adressen = _adressen(job_id)
+    if adressen is not None:
+        ergebnis["adressen"] = adressen
+    return ergebnis
 
 
 TOOLS: list[dict[str, Any]] = [
@@ -614,27 +631,27 @@ def call_tool(name: str, arguments: Mapping[str, Any]) -> dict:
             spawn_log = ARTIFACT_DIR / f"research_{job_id}.spawn.log"
             if spawn_log.is_file() and spawn_log.stat().st_size > 0:
                 detail = spawn_log.read_text(encoding="utf-8", errors="replace")
-                return {
+                return _mit_adressen(job_id, {
                     "status": "failed",
                     "job_id": job_id,
                     "error": "agent call failed before writing a report",
                     "detail": detail[-800:],
-                }
-            return {
+                })
+            return _mit_adressen(job_id, {
                 "status": "pending",
                 "job_id": job_id,
                 "waited_seconds": round(time.time() - float(state.get("started_at") or 0)),
-            }
+            })
 
         text = report_path.read_text(encoding="utf-8", errors="replace")
         citations = brief_mod.count_citations(text)
         if citations < 1:
-            return {
+            return _mit_adressen(job_id, {
                 "status": "failed",
                 "job_id": job_id,
                 "error": "no citation found in report - fail-closed",
-            }
-        return _persist_result(job_id, state, text, citations)
+            })
+        return _mit_adressen(job_id, _persist_result(job_id, state, text, citations))
 
     raise ToolError(f"unknown_tool: {name}")
 

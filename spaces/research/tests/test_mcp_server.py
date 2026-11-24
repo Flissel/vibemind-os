@@ -278,6 +278,8 @@ class BudgetAndLimitTests(_StartBase):
         result = self.server.call_tool("research_start", {"bubble_id": "bub123", "brief": "x"})
         self.assertEqual(result["grenzen"], {"seiten": self.server.lauf_mod.MAX_SEITEN,
                                              "modell_laeufe": self.server.lauf_mod.MAX_MODELL_LAEUFE,
+                                             "seiten_je_wirt": self.server.lauf_mod.MAX_JE_WIRT,
+                                             "nur_https": True,
                                              "modell": "Claude-Abo", "budget_waechter": True})
         self.assertEqual((result["grenzen"]["seiten"], result["grenzen"]["modell_laeufe"]), (5, 2))
 
@@ -592,6 +594,28 @@ class StatusTests(unittest.TestCase):
         self.assertEqual(result["status"], "failed")
         self.assertIn("agent call failed", result["error"])
         self.assertIn("Connection refused", result["detail"])
+
+    def test_status_shows_chosen_and_fetched_addresses(self) -> None:
+        # Sicherheitspruefung 24.11.2026: der Betreiber sieht, was geholt wurde (Wirt und Pfad).
+        with tempfile.TemporaryDirectory() as raw:
+            tmp = Path(raw)
+            server = self._server_with_artifacts(tmp)
+            job_id = "job_v1_0000000000000000000000000F"
+            self._job_state(server, job_id)
+            ohne = server.call_tool("research_status", {"job_id": job_id})
+            adressen = {"gewaehlt": ["druckerei.example/angebot"], "geholt": ["druckerei.example/angebot"],
+                        "verworfen": {"text_aus_dem_auftrag": 1}}
+            server.lauf_mod.adressen_pfad(server._job_path(job_id)).write_text(
+                _json.dumps(adressen), encoding="utf-8")
+            mit = server.call_tool("research_status", {"job_id": job_id})
+        self.assertNotIn("adressen", ohne)
+        self.assertEqual(mit["status"], "pending")
+        self.assertEqual(mit["adressen"], adressen)
+
+    def test_preview_limits_name_https_and_per_host(self) -> None:
+        server = load_server()
+        self.assertEqual(server.grenzen()["seiten_je_wirt"], 2)
+        self.assertTrue(server.grenzen()["nur_https"])
 
     def test_report_without_citations_fails_closed(self) -> None:
         with tempfile.TemporaryDirectory() as raw:

@@ -153,35 +153,121 @@ def url_erlaubt(url: str, aufloesen: Callable[..., Any] = socket.getaddrinfo) ->
     return _adresse_erlaubt(teile.hostname or "", aufloesen)
 
 
-URL_MAX_ZEICHEN = 200
+# Adressen des Modells sind nicht vertrauenswuerdig (Sicherheitspruefung 24.11.2026): Der Auftrag
+# enthaelt die Notizen der Bubble, und das Modell waehlt Wirt und Pfad frei. Jede Adresse koennte
+# Teile der Notizen an einen fremden Server tragen. Darum feste Regeln statt einer zweiten Rueckfrage:
+URL_MAX_ZEICHEN = 120          # Gesamtlaenge (vorher 200)
+MAX_JE_WIRT = 2                # hoechstens 2 Seiten je Wirt, insgesamt MAX_SEITEN
+TOKEN_MAX_ZEICHEN = 40         # laengeres Stueck ohne Trenner: undurchsichtig
+ZIFFERN_MAX = 12               # laengere reine Ziffernfolge: koennte kodierter Text sein
+WORTFOLGE = 3                  # so viele Woerter am Stueck aus dem Auftrag: verworfen
+ZEICHENFOLGE = 20              # so viele Zeichen am Stueck aus dem Auftrag: verworfen
+_TRENNER = re.compile(r"[-_.~+%,;:=@!$&'()*]+")
+_UMLAUTE = str.maketrans({"ä": "ae", "ö": "oe", "ü": "ue", "ß": "ss"})
+
+
+def _woerter(text: str) -> list[str]:
+    """Kleingeschrieben, Umlaute ausgeschrieben, nur Buchstaben und Ziffern."""
+    return re.findall(r"[a-z0-9]+", urllib.parse.unquote(text or "").lower().translate(_UMLAUTE))
+
+
+def _undurchsichtig(token: str) -> bool:
+    """base64-, hex- oder ziffernartige Stuecke, die Text kodiert tragen koennten."""
+    if len(token) > TOKEN_MAX_ZEICHEN:
+        return True
+    if token.isdigit():
+        return len(token) > ZIFFERN_MAX
+    if len(token) < 16:
+        return False
+    ziffern = sum(c.isdigit() for c in token)
+    gross = any(c.isupper() for c in token) and any(c.islower() for c in token)
+    return ziffern >= 3 or (gross and ziffern >= 1) or bool(re.fullmatch(r"[0-9a-fA-F]+", token))
+
+
+class _Auftragstext:
+    """Wortfolgen und Zeichenfolgen des Auftrags (Brief mit Notizen), einmal vorberechnet."""
+
+    def __init__(self, brief: str) -> None:
+        woerter = _woerter(brief)
+        self.folgen = {tuple(woerter[i:i + WORTFOLGE]) for i in range(len(woerter) - WORTFOLGE + 1)}
+        self.zeichen = "".join(woerter)
+
+    def enthaelt(self, stueck: str) -> bool:
+        woerter = _woerter(stueck)
+        if any(tuple(woerter[i:i + WORTFOLGE]) in self.folgen
+               for i in range(len(woerter) - WORTFOLGE + 1)):
+            return True
+        kompakt = "".join(woerter)
+        return any(kompakt[i:i + ZEICHENFOLGE] in self.zeichen
+                   for i in range(len(kompakt) - ZEICHENFOLGE + 1))
+
+
+def adresse_pruefen(url: str, auftrag: "_Auftragstext") -> str | None:
+    """Grund, warum die Adresse nicht geholt wird, oder ``None``.
+
+    Geprueft wird jedes Pfadsegment und jeder Teil des Wirts (ohne Endung): kein Stueck darf eine
+    Wortfolge von ``WORTFOLGE`` Woertern oder ``ZEICHENFOLGE`` Zeichen am Stueck aus dem Auftrag
+    tragen, und kein Stueck darf undurchsichtig sein. Auch der Wirt, denn ein Name wie
+    ``notiztext.fremd.example`` traegt Text genauso wie ein Pfad.
+    """
+    teile = urllib.parse.urlsplit(url)
+    stuecke = [s for s in urllib.parse.unquote(teile.path).split("/") if s]
+    stuecke += (teile.hostname or "").split(".")[:-1]
+    for stueck in stuecke:
+        if any(_undurchsichtig(t) for t in _TRENNER.split(stueck) if t):
+            return "undurchsichtig"
+        if auftrag.enthaelt(stueck):
+            return "text_aus_dem_auftrag"
+    if auftrag.enthaelt(" ".join(stuecke)):
+        return "text_aus_dem_auftrag"  # ueber Segmentgrenzen verteilt
+    return None
 
 
 def url_bereinigen(roh: str) -> str | None:
-    """Adresse des Modells als nicht vertrauenswuerdig behandeln: ohne Query und Fragment, kurz.
-
-    Der Auftrag enthaelt die Notizen der Bubble. Eine frei gewaehlte Adresse koennte Teile davon
-    in Query oder Pfad an einen fremden Server tragen (Sicherheitspruefung 24.11.2026). Darum:
-    Query und Fragment fallen weg, Adressen ueber ``URL_MAX_ZEICHEN`` Zeichen werden verworfen.
-    """
+    """Nur https, ohne Zugangsdaten, Query und Fragment, hoechstens ``URL_MAX_ZEICHEN`` Zeichen."""
     try:
         teile = urllib.parse.urlsplit(roh)
+        port = teile.port
     except ValueError:
         return None
-    if teile.scheme not in ("http", "https") or not teile.hostname:
+    if teile.scheme != "https" or not teile.hostname or teile.username or teile.password:
         return None
-    url = urllib.parse.urlunsplit((teile.scheme, teile.netloc, teile.path or "/", "", ""))
+    if port not in (None, 443):
+        return None
+    url = urllib.parse.urlunsplit(("https", teile.hostname, teile.path or "/", "", ""))
     return url if len(url) <= URL_MAX_ZEICHEN else None
 
 
-def quellen_aus_antwort(text: Any, grenze: int = MAX_SEITEN) -> list[str]:
-    """Hoechstens ``grenze`` verschiedene http(s)-Adressen in der Reihenfolge der Antwort."""
+def wirt_und_pfad(url: str) -> str:
+    """So zeigt der Auftragsstand und der Bericht eine Adresse: ohne Schema, ohne Query."""
+    teile = urllib.parse.urlsplit(url)
+    return f"{teile.hostname}{teile.path or '/'}"
+
+
+def quellen_aus_antwort(text: Any, grenze: int = MAX_SEITEN, brief: str = "",
+                        verworfen: dict[str, int] | None = None) -> list[str]:
+    """Hoechstens ``grenze`` Adressen, je Wirt ``MAX_JE_WIRT``, in der Reihenfolge der Antwort.
+
+    Jede verworfene Adresse zaehlt unter ihrem Grund in ``verworfen`` (ohne die Adresse selbst:
+    sie koennte gerade den Text tragen, der nicht hinaus soll).
+    """
+    auftrag = _Auftragstext(brief)
+    zaehler = verworfen if verworfen is not None else {}
     gefunden: list[str] = []
+    je_wirt: dict[str, int] = {}
     for roh in _URL_RE.findall(text if isinstance(text, str) else ""):
         url = url_bereinigen(roh.rstrip(".,;:!?*_"))
-        if url is None:
+        grund = "form" if url is None else adresse_pruefen(url, auftrag)
+        if url is not None and grund is None and url in gefunden:
             continue
-        if url not in gefunden:
-            gefunden.append(url)
+        wirt = urllib.parse.urlsplit(url).hostname if url else ""
+        if grund is None and je_wirt.get(wirt, 0) >= MAX_JE_WIRT:
+            grund = "zu_viele_je_wirt"
+        if grund is not None:
+            zaehler[grund] = zaehler.get(grund, 0) + 1
+            continue
+        gefunden.append(url)
+        je_wirt[wirt] = je_wirt.get(wirt, 0) + 1
         if len(gefunden) >= grenze:
             break
     return gefunden
@@ -308,8 +394,10 @@ def quellen_auftrag(brief: str) -> str:
     return (
         f"Du bereitest eine Recherche vor. Du hast keine Werkzeuge; die Seiten holt der "
         f"Recherche-Server selbst. Nenne hoechstens {MAX_SEITEN} vollstaendige Webadressen "
-        f"(https://...), die fuer diesen Auftrag verlaessliche Quellen sind und die es sicher "
-        f"gibt. Antworte nur mit den Adressen, eine pro Zeile, ohne weiteren Text.\n\n{brief}"
+        f"(nur https://...), hoechstens {MAX_JE_WIRT} je Website, die fuer diesen Auftrag "
+        f"verlaessliche Quellen sind und die es sicher gibt. Adressen mit Text aus dem Auftrag "
+        f"im Pfad werden nicht geholt. Antworte nur mit den Adressen, eine pro Zeile, ohne "
+        f"weiteren Text.\n\n{brief}"
     )
 
 
@@ -331,10 +419,25 @@ def zitierte_seiten(bericht: str, seiten: Mapping[str, str]) -> list[str]:
 Senden = Callable[[str], str]
 
 
+def adressen_abschnitt(geholt: list[str]) -> str:
+    """Am Ende des Berichts: was der Server wirklich geholt hat, als Wirt und Pfad.
+
+    Ohne Schema, damit die Liste nicht als Quelle zaehlt (count_citations zaehlt https-Adressen).
+    """
+    zeilen = "\n".join(f"- {wirt_und_pfad(url)}" for url in geholt)
+    return f"\n\n## Vom Recherche-Server geholte Adressen\n{zeilen}\n"
+
+
 def laufen(brief: str, *, senden: Senden, waechter: Waechter,
-           holen: Callable[[str], str | None] | None = None) -> tuple[str, list[str]]:
-    """Beide Modell-Laeufe und das Holen. Rueckgabe: (Bericht, zitierte Seiten). Wirft ``LaufFehler``."""
+           holen: Callable[[str], str | None] | None = None,
+           protokoll: dict[str, Any] | None = None) -> tuple[str, list[str]]:
+    """Beide Modell-Laeufe und das Holen. Rueckgabe: (Bericht, zitierte Seiten). Wirft ``LaufFehler``.
+
+    ``protokoll`` bekommt die gewaehlten und die geholten Adressen (Wirt und Pfad) und die Zahl
+    der verworfenen je Grund, auch wenn der Lauf danach scheitert.
+    """
     holen = holen or seite_holen
+    protokoll = protokoll if protokoll is not None else {}
     laeufe = 0
 
     def modell(auftrag: str) -> str:
@@ -348,21 +451,25 @@ def laufen(brief: str, *, senden: Senden, waechter: Waechter,
         except Exception as exc:
             raise LaufFehler(f"agent_lauf_fehlgeschlagen: {type(exc).__name__}: {exc}") from exc
 
-    adressen = quellen_aus_antwort(modell(quellen_auftrag(brief)))
+    verworfen: dict[str, int] = {}
+    adressen = quellen_aus_antwort(modell(quellen_auftrag(brief)), brief=brief, verworfen=verworfen)
+    protokoll.update({"gewaehlt": [wirt_und_pfad(u) for u in adressen], "verworfen": verworfen,
+                      "geholt": []})
     if not adressen:
-        raise LaufFehler("keine_quellen: der Agent nannte keine Webadresse")
+        raise LaufFehler(f"keine_quellen: keine zulaessige Webadresse (verworfen: {verworfen or 'keine'})")
     seiten: dict[str, str] = {}
     for url in adressen[:MAX_SEITEN]:
         text = holen(url)
         if text:
             seiten[url] = text
+            protokoll["geholt"].append(wirt_und_pfad(url))
     if not seiten:
         raise LaufFehler(f"keine_seite_holbar: {len(adressen)} Adressen, keine lesbar")
     bericht = (modell(bericht_auftrag(brief, seiten)) or "").strip()
     zitiert = zitierte_seiten(bericht, seiten)
     if not zitiert:
         raise LaufFehler("no citation found in report: der Bericht nennt keine geholte Seite")
-    return bericht, zitiert
+    return bericht + adressen_abschnitt(list(seiten)), zitiert
 
 
 def _openfang(basis: str, schluessel: str) -> tuple[Callable[[str], Any], Callable[[str, str], str]]:
@@ -398,13 +505,34 @@ def main(argv: list[str], umgebung: Mapping[str, str] | None = None) -> int:
         sys.stderr.write("aufruf: lauf.py <report_pfad> <request_datei>\n")
         return 2
     bericht_pfad, anfrage_pfad = Path(argv[0]), Path(argv[1])
+    protokoll: dict[str, Any] = {}
+    try:
+        return _main(bericht_pfad, anfrage_pfad, umgebung, protokoll)
+    finally:
+        if protokoll:
+            # Auftragsstand: research_status zeigt, welche Adressen gewaehlt und geholt wurden.
+            try:
+                adressen_pfad(bericht_pfad).write_text(
+                    json.dumps(protokoll, ensure_ascii=False, indent=2), encoding="utf-8")
+            except OSError as exc:
+                sys.stderr.write(f"adressen_nicht_geschrieben: {type(exc).__name__}\n")
+
+
+def adressen_pfad(bericht_pfad: Path) -> Path:
+    """research_<job>.md -> research_<job>.adressen.json (liest research_status)."""
+    return bericht_pfad.with_suffix(".adressen.json")
+
+
+def _main(bericht_pfad: Path, anfrage_pfad: Path, umgebung: Mapping[str, str],
+          protokoll: dict[str, Any]) -> int:
     try:
         brief = json.loads(anfrage_pfad.read_text(encoding="utf-8"))["message"]
         waechter = Waechter.laden(umgebung.get("VIBEMIND_BUDGET_MODUL", ""))
         basis = (umgebung.get("OPENFANG_URL") or "http://127.0.0.1:4200").rstrip("/")
         liste, senden = _openfang(basis, umgebung.get("OPENFANG_API_KEY", "").strip())
         kennung = agent_id_aufloesen(liste("/api/agents"))
-        bericht, _ = laufen(brief, senden=lambda text: senden(kennung, text), waechter=waechter)
+        bericht, _ = laufen(brief, senden=lambda text: senden(kennung, text), waechter=waechter,
+                            protokoll=protokoll)
         zwischen = bericht_pfad.with_suffix(".teil")
         zwischen.write_text(bericht, encoding="utf-8")
         zwischen.replace(bericht_pfad)  # research_status sieht nie einen halben Bericht
