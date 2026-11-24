@@ -13,7 +13,8 @@ kann also weder ``fetch`` aufrufen noch eine Datei schreiben. Darum:
 
 Grenzen je Recherche: hoechstens ``MAX_MODELL_LAEUFE`` Modell-Laeufe und ``MAX_SEITEN`` Seiten.
 Vor jedem Modell-Lauf fragt der Prozess den Budget-Waechter (Modul aus
-``VIBEMIND_BUDGET_MODUL``) und bucht danach. Ohne Waechter laeuft nichts (fail-closed).
+``VIBEMIND_BUDGET_MODUL``), bucht aber nicht: das tut der Wrapper des Agenten, durch den
+jeder Lauf geht. Ohne Waechter laeuft nichts (fail-closed).
 
 Den Agenten findet der Prozess ueber seinen Namen (``GET /api/agents``), nie ueber eine feste
 Kennung: ein neu erzeugter Agent bekommt eine neue.
@@ -36,7 +37,6 @@ import re
 import socket
 import ssl
 import sys
-import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -83,7 +83,13 @@ def agent_id_aufloesen(agenten: Any, name: str = AGENT_NAME) -> str:
 # ── Budget-Waechter ──────────────────────────────────────────────────────────
 
 class Waechter:
-    """Budget-Waechter (claude_budget: ``pruefen(agent)``, ``buchen(agent, ergebnis, dauer_s)``)."""
+    """Budget-Waechter (claude_budget: ``pruefen(agent)``), hier nur zum Fragen.
+
+    Gebucht wird nicht hier: Jeder Modell-Lauf geht ueber den Wrapper des Agenten
+    (scripts/agents/<agent>.cmd), der selbst vor dem Lauf prueft und danach bucht.
+    Eine zweite Buchung hier zaehlte jeden Lauf doppelt gegen die Tagesgrenze.
+    Die Frage hier stoppt den Lauf schon vor dem ersten Auftrag an OpenFang.
+    """
 
     def __init__(self, modul: Any, agent: str = AGENT_NAME) -> None:
         self.modul = modul
@@ -113,12 +119,6 @@ class Waechter:
             raise LaufFehler(f"budget_waechter_fehler: {type(exc).__name__}") from exc
         if not getattr(entscheidung, "erlaubt", False):
             raise LaufFehler(f"budget_abgelehnt: {getattr(entscheidung, 'grund', 'unbekannt')}")
-
-    def buchen(self, ergebnis: str, dauer_s: float) -> None:
-        try:
-            self.modul.buchen(self.agent, ergebnis, dauer_s)
-        except Exception as exc:  # noqa: BLE001 - eine Buchung kippt den Lauf nicht
-            sys.stderr.write(f"budget: buchung fehlgeschlagen: {type(exc).__name__}\n")
 
 
 # ── Seiten holen (fester Aufruf, kein Modell) ────────────────────────────────
@@ -341,16 +341,12 @@ def laufen(brief: str, *, senden: Senden, waechter: Waechter,
         nonlocal laeufe
         if laeufe >= MAX_MODELL_LAEUFE:
             raise LaufFehler(f"grenze_modell_laeufe: hoechstens {MAX_MODELL_LAEUFE}")
-        waechter.pruefen()
+        waechter.pruefen()  # nur fragen; gebucht wird im Wrapper des Agenten
         laeufe += 1
-        start = time.monotonic()
         try:
-            antwort = senden(auftrag)
+            return senden(auftrag)
         except Exception as exc:
-            waechter.buchen("fehler", time.monotonic() - start)
             raise LaufFehler(f"agent_lauf_fehlgeschlagen: {type(exc).__name__}: {exc}") from exc
-        waechter.buchen("ok", time.monotonic() - start)
-        return antwort
 
     adressen = quellen_aus_antwort(modell(quellen_auftrag(brief)))
     if not adressen:

@@ -83,7 +83,8 @@ class AblaufTests(unittest.TestCase):
         self.assertEqual(zitiert, [SEITE_A])
         self.assertIn("Preise laut", bericht)
         self.assertEqual(modul.pruefungen, 2)
-        self.assertEqual(modul.buchungen, [("brain-researcher", "ok"), ("brain-researcher", "ok")])
+        # Nur fragen: gebucht wird im Wrapper des Agenten, sonst zaehlte jeder Lauf doppelt
+        self.assertEqual(modul.buchungen, [])
         self.assertIn(f"Text von {SEITE_B}", modell.auftraege[1])   # der Agent liest, was der Server holte
         self.assertIn("keine Werkzeuge", modell.auftraege[0])
 
@@ -115,16 +116,22 @@ class AblaufTests(unittest.TestCase):
         self.assertEqual(len(modell.auftraege), 1)
         self.assertEqual(modul.pruefungen, 1)
 
-    def test_failed_model_run_is_booked_as_error(self) -> None:
+    def test_failed_model_run_stops_without_booking_here(self) -> None:
         def kaputt(text):
             raise OSError("Abo-Grenze")
-        with self.assertRaises(lauf.LaufFehler):
-            _, modul = self._laufen(kaputt, lambda url: "x")
-        # Buchung als Fehler, kein zweiter Lauf
         modul = _Modul()
-        with self.assertRaises(lauf.LaufFehler):
+        with self.assertRaises(lauf.LaufFehler) as ctx:
             lauf.laufen(BRIEF, senden=kaputt, waechter=lauf.Waechter(modul), holen=lambda url: "x")
-        self.assertEqual(modul.buchungen, [("brain-researcher", "fehler")])
+        self.assertIn("agent_lauf_fehlgeschlagen", str(ctx.exception))
+        # kein zweiter Lauf, keine Buchung hier (der Wrapper bucht den Fehlschlag)
+        self.assertEqual(modul.pruefungen, 1)
+        self.assertEqual(modul.buchungen, [])
+
+    def test_guard_without_buchen_is_enough(self) -> None:
+        modul = SimpleNamespace(pruefen=lambda agent: SimpleNamespace(erlaubt=True, grund="ok"))
+        modell = _Modell(SEITE_A, f"Bericht laut {SEITE_A}")
+        bericht, _ = lauf.laufen(BRIEF, senden=modell, waechter=lauf.Waechter(modul), holen=lambda url: "Text")
+        self.assertIn("Bericht", bericht)
 
 
 class WaechterTests(unittest.TestCase):
