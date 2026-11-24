@@ -64,7 +64,7 @@ Server.
   - Die Ansicht liest also den WorkDir **der Zentrale** mit dem Schlüssel des Besitzers, den die App ohnehin
     hat. Eine Kopie am PC unter `~/.rowboat` wäre in diesem Betrieb unsichtbar.
 
-## Ausliefern (machen die Koordination bzw. Felix; hier nichts ausgeführt)
+## Ausliefern (macht die Koordination bzw. der Betreiber; hier nichts ausgeführt)
 
 1. **Karten auf die Zentrale:** die `*.md` dieses Ordners (ohne `README.md`) nach
    `<WorkDir der Zentrale>/vibemind-spaces/` kopieren, auf demselben Weg wie beim Umzug von `agents/` und
@@ -78,7 +78,7 @@ Server.
    (rowboat-headless, `apps/server`) bleibt unverändert und muss nicht neu gebaut werden. Neu gebaut werden
    muss die Electron-App am PC, also die Einbettung, die `spaces/rowboat/scripts/start_desktop.py` startet,
    aus diesem Zweig. Den Bau macht, wer die Einbettung sonst baut.
-3. **Prüfen:** In der App „VibeMind-Spaces“ öffnen; erwartet sind 14 Karten, davon drei mit „läuft“. Fehlt
+3. **Prüfen:** In der App „VibeMind-Spaces“ öffnen; erwartet sind 13 Karten, davon drei mit „läuft“. Fehlt
    der Ordner auf der Zentrale, meldet die Ansicht „Noch keine VibeMind-Spaces ausgeliefert“.
 
 ## Lücken (an die Koordination übergeben)
@@ -90,8 +90,10 @@ Server.
   - marketing (`spaces/marketing`)
   - orders: Das ist der App-Reiter „Aufträge“ (Schedule, Research, Minibook), kein Space des Gehirns.
 - **Ohne Agent:** agentfarm (Captain Cook) und event-management (Event-Bot). Beide bekommen keine Karte.
+- **Rechteträger** (`rights_carrier: true`, nur Ausweis und Rechte für feste Aufrufe, kein Agent, der
+  Nachrichten bearbeitet): sales und recherche. Beide bekommen keine Karte.
 - **Mit Agent, aber ohne festen Weg** (Stand „noch nicht angeschlossen“): coding, research, rowboat,
-  minibook, schedule, n8n, sales, learning, video, flowzen, mirofish.
+  minibook, schedule, n8n, learning, video, flowzen, mirofish.
   - learning: Keine Fähigkeit führt dorthin.
   - minibook, schedule, mirofish: ohne `anchor_phrases`.
   - research: Die Sätze sind Ereignis-Kennungen und werden gefiltert.

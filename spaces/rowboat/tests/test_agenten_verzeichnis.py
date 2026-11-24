@@ -26,7 +26,7 @@ def _kopf(text: str) -> dict:
 
 def test_jeder_aktive_space_mit_agent_hat_genau_eine_karte_und_keine_karte_ohne_space():
     erwartet = {f"{sid}.md" for sid, spec in REGISTRY["spaces"].items()
-                if spec.get("enabled") is True and spec.get("agent")}
+                if spec.get("enabled") is True and spec.get("agent") and spec.get("rights_carrier") is not True}
     assert erwartet, "Registry ohne aktive Spaces?"
     assert set(GESCHRIEBEN) == erwartet
     for name, text in GESCHRIEBEN.items():
@@ -76,6 +76,13 @@ def test_stand_laeuft_nur_mit_festem_weg_und_beispielen_sonst_geplant():
 
 def test_ohne_agent_oder_ausgeschaltet_keine_karte():
     registry = {"spaces": {"a": {"agent": "brain-x", "enabled": False}, "b": {"agent": None, "enabled": True},
+                           "coding": {"agent": "brain-coder", "enabled": True}}}
+    assert list(av.karten(registry, {})) == ["coding.md"]
+
+
+def test_rechtetraeger_bekommt_keine_karte():
+    # Rechtetraeger (Spec 8.3): Ausweis und Rechte fuer feste Aufrufe, kein Agent, der Nachrichten bearbeitet.
+    registry = {"spaces": {"recherche": {"agent": "brain-recherche", "enabled": True, "rights_carrier": True},
                            "coding": {"agent": "brain-coder", "enabled": True}}}
     assert list(av.karten(registry, {})) == ["coding.md"]
 

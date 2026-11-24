@@ -96,11 +96,15 @@ def deutsch(satz: str) -> bool:
 
 
 def aktive_spaces(registry: Mapping[str, Any]) -> dict[str, Mapping[str, Any]]:
-    """Spaces, die eine Karte bekommen: eingeschaltet und mit Agent."""
+    """Spaces, die eine Karte bekommen: eingeschaltet und mit Agent.
+
+    Ohne Rechtetraeger (``rights_carrier: true``, z. B. ``recherche``): die haben nur Ausweis und Rechte
+    fuer feste Aufrufe des Gehirns, keinen Agenten, der Nachrichten bearbeitet (Spec 8.3).
+    """
     return {
         sid: spec for sid, spec in (registry.get("spaces") or {}).items()
         if isinstance(spec, Mapping) and spec.get("enabled") is True and isinstance(spec.get("agent"), str)
-        and spec["agent"].strip()
+        and spec["agent"].strip() and spec.get("rights_carrier") is not True
     }
 
 
