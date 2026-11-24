@@ -412,6 +412,59 @@ def planer_erlaubt(space: Optional[str], satz: Any) -> bool:
     return space in planer_spaces() and not kurztext(satz)
 
 
+# ── Schnelle Absage (24.11.2026) ────────────────────────────────────────────
+# Befund der Pruefung: Ein Unsinnssatz im Ideen-Reiter brauchte 17 s fuer "nicht verstanden".
+# Der Klassifikator stufte ihn als "easy" ein, der Chat-Weg rief brain-writer, dessen Antwort
+# als englisch/roh verworfen wurde. Regel jetzt: Ein Satz ohne festen Treffer geht nur dann
+# weiter (Klassifikator, Chat, Planer), wenn er erkennbar eine Aufgabe ueber mehrere Bereiche
+# ist. Sonst sofort "nicht verstanden" mit Beispielsaetzen, ohne Modell.
+# Schalter SCHNELLE_ABSAGE (Vorgabe an); aus heisst: altes Verhalten.
+
+def schnelle_absage_an() -> bool:
+    return regel_an() and os.environ.get("SCHNELLE_ABSAGE", "1") not in ("0", "false", "False")
+
+
+def genannte_spaces(satz: Any) -> set:
+    """Alle Spaces, die der Satz beim Namen nennt; "Bubble" zaehlt als Ideen. Wirft nie."""
+    try:
+        if not isinstance(satz, str):
+            return set()
+        text = " " + re.sub(r"\s+", " ", satz.lower()) + " "
+        gefunden = set()
+        for kennung, namen in _EIGENE_NAMEN.items():
+            if any(re.search(rf"(?<![a-zäöü]){re.escape(n)}(?![a-zäöü])", text) for n in namen):
+                gefunden.add(kennung)
+        for kennung, namen in _ALLERWELTSNAMEN.items():
+            for name in namen:
+                n = re.escape(name)
+                if (re.search(rf"\b{_VOR}{n}\b", text) or re.search(rf"\b{n}{_NACH}", text)
+                        or re.search(rf"\b{n}-[a-zäöü]", text)):
+                    gefunden.add(kennung)
+        if _BUBBLE.search(satz):
+            gefunden.add("ideas")
+        return gefunden
+    except Exception:  # noqa: BLE001
+        return set()
+
+
+def mehrere_bereiche(satz: Any, space: Optional[str] = None) -> bool:
+    """True, wenn der Satz erkennbar eine Aufgabe ueber mehrere Bereiche ist.
+
+    Zaehlt die genannten Bereiche und den Bereich der App; ab zwei verschiedenen und ohne
+    Kurztext darf der Satz an den Planer. Beispiel: "Mach aus der Bubble Stadtfest einen
+    Auftrag in Rowboat" (Ideen und Rowboat).
+    """
+    try:
+        if kurztext(satz):
+            return False
+        bereiche = genannte_spaces(satz)
+        if space:
+            bereiche.add(_ALIASE.get(space, space))
+        return len(bereiche) >= 2
+    except Exception:  # noqa: BLE001
+        return False
+
+
 _KEINE_FAEHIGKEIT = frozenset({"", "unknown", "none", "null", "?", "unbekannt"})
 
 

@@ -3176,6 +3176,15 @@ async def _multihop_execute(request: Request):
         # Fuer Beispiele im "nicht verstanden"-Satz: der genannte Space vor dem der App.
         _bezug = _genannt or _space
 
+        # Schnelle Absage (24.11.2026): Kein fester Treffer und keine Aufgabe ueber mehrere
+        # Bereiche -> sofort "nicht verstanden" mit Beispielen. Kein Klassifikator, kein Chat-
+        # Weg (brain-writer), kein Planer (Pruefung: 17 s fuer eine Absage). force_planner bleibt.
+        if (plan is None and not skip_shortcut and _verstehen.schnelle_absage_an()
+                and not _verstehen.mehrere_bereiche(intent, _space)):
+            logger.info(f"[verstehen] schnelle Absage: space={_space} bezug={_bezug} intent={intent[:60]!r}")
+            return _ehrlich(pe, trace_id, intent, "nicht-verstanden",
+                            _verstehen.nicht_verstanden(_bezug), _bezug)
+
         # Phase A (2026-06-08): SEMANTISCHES schwierigkeits-basiertes Routing.
         # Ersetzt das fragile Verb-Zählen (_looks_like_multi_action) durch einen
         # Qwen-Cosine-Klassifikator (difficulty_router): easy→Chat, medium→
@@ -3222,10 +3231,16 @@ async def _multihop_execute(request: Request):
                     "final_text": "", "trace_id": trace_id,
                 })
 
+            if level == "easy" and _verstehen.schnelle_absage_an():
+                # Hier kommt nur noch ein Satz ueber mehrere Bereiche an: der geht an den Planer,
+                # nicht an den Chat-Weg (brain-writer, dessen Antwort oft verworfen wurde).
+                level = "medium"
+
             if level not in ("easy", "meta") and _verstehen.planer_nur_mit_weg():
                 # Regel "Planer nur im Space mit Weg" (core/verstehen): der Cosinus entscheidet
-                # nicht, solange er Sinn und Unsinn kaum trennt (Eichung 23.11.2026).
-                if not _verstehen.planer_erlaubt(_space, intent):
+                # nicht, solange er Sinn und Unsinn kaum trennt (Eichung 23.11.2026). Mit der
+                # schnellen Absage ist der Satz schon als Aufgabe ueber mehrere Bereiche erkannt.
+                if not _verstehen.schnelle_absage_an() and not _verstehen.planer_erlaubt(_space, intent):
                     logger.info(f"[verstehen] kein Planer: space={_space} bezug={_bezug} "
                                 f"cos={cls.get('score', 0.0) if isinstance(cls, dict) else 0.0:.2f} "
                                 f"intent={intent[:60]!r}")

@@ -284,6 +284,9 @@ def _client(monkeypatch, cls, ausfuehrer=None, planer=None, synth=None, muster=N
     monkeypatch.setattr(dr, "get_router", lambda: _Klassierer(cls))
     monkeypatch.setenv("SOM_NOPLAN_FALLBACK", "0")
     monkeypatch.setenv("MULTI_VERB_ROUTING", "0")
+    # Diese Tests pruefen die Wege hinter der schnellen Absage (Klassifikator, Chat, Planer);
+    # die Absage selbst steht in tests/test_schnelle_absage.py.
+    monkeypatch.setenv("SCHNELLE_ABSAGE", "0")
     app = FastAPI()
     app.include_router(router)
     app.state.plan_executor = ausfuehrer or _Ausfuehrer()
