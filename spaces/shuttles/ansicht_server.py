@@ -176,19 +176,8 @@ def _from_snapshot(stand: dict[str, Any]) -> tuple[list, list, Any, dict | None]
 
 
 def rating_of(bubble: dict[str, Any]) -> dict[str, Any] | None:
-    """The bubble's rating as the promote tool builds it (spaces/ideas/mcp_server.py ``_bewertung``, F2b).
-
-    ``ideas.score`` defaults to 0.0, so a bare 0 without any reason counts as never rated.  Kept word for
-    word with the ideas tool; once that rule moves into spaces/_contract/kartenregeln.py, load it from there.
-    """
-    metadata = bubble.get("metadata") if isinstance(bubble.get("metadata"), dict) else {}
-    reasons = metadata.get("bewertungen") if isinstance(metadata.get("bewertungen"), list) else []
-    score = bubble.get("score")
-    if isinstance(score, bool) or not isinstance(score, (int, float)):
-        score = None
-    if (score is None or score == 0) and not reasons:
-        return None
-    return {"score": score, "begruendungen": len(reasons)}
+    """The bubble's rating as the promote tool builds it: one rule, in spaces/_contract/kartenregeln.py (F2b)."""
+    return tore.regeln.bewertung_der_bubble(bubble)
 
 
 def _from_live(bubble: dict[str, Any], cards: list, edges: list) -> tuple[list, list, Any, dict | None]:
