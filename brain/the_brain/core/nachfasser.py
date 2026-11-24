@@ -59,13 +59,22 @@ def _zeitstempel(wert: Any) -> Optional[float]:
 
 class Nachfasser:
     def __init__(self, tabelle: Any, *, validator: Any, router: Any, plan_executor: Any,
-                 exec_log: Any = None, jetzt: Callable[[], float] = time.time) -> None:
+                 exec_log: Any = None, jetzt: Callable[[], float] = time.time,
+                 rueckweg_anschluss: Optional[Callable[[dict], dict]] = None,
+                 dokument_anschluss: Optional[Callable[..., dict]] = None,
+                 recherche_anschluss: Optional[Callable[[], dict]] = None) -> None:
         self.tabelle = tabelle
         self._jetzt = jetzt
         self.validator = validator
         self.router = router
         self.plan_executor = plan_executor
         self.exec_log = exec_log
+        # Rueckweg der Ideen-Modellauftraege (core/ideen_rueckweg); in Tests eine Attrappe.
+        self._rueckweg_anschluss = rueckweg_anschluss
+        # Dokument-Auftraege (core/ideen_dokument); in Tests eine Attrappe.
+        self._dokument_anschluss = dokument_anschluss
+        # Recherchen zu einer Bubble (core/recherche_bubble); in Tests eine Attrappe.
+        self._recherche_anschluss = recherche_anschluss
 
     def runde(self) -> Dict[str, int]:
         z = {"geprueft": 0, "bestaetigt": 0, "abgelehnt_pruefung": 0, "fortgesetzt": 0,
@@ -99,12 +108,31 @@ class Nachfasser:
             except Exception:  # noqa: BLE001
                 logger.exception("Meldung fuer Auftrag %s fehlgeschlagen", b.get("id"))
                 z["fehler"] += 1
+        self._recherchen(z)
         try:
             z["abgelaufen"] = int(self.tabelle.abgelaufene_markieren() or 0)
         except Exception:  # noqa: BLE001
             logger.exception("abgelaufene_markieren fehlgeschlagen")
             z["fehler"] += 1
         return z
+
+    def _recherchen(self, z: Dict[str, int]) -> None:
+        """Laufende Recherchen: research_status fragen, Karte am Zustand pruefen, abschliessen.
+
+        Vor ``abgelaufene_markieren``: eine Recherche, die gerade fertig wurde, wird noch
+        abgeschlossen, bevor ihre Frist sie ablaufen laesst. Wirft nie.
+        """
+        if not hasattr(self.tabelle, "recherchen_laufend"):
+            return
+        from core import recherche_bubble
+        try:
+            anschluss = (self._recherche_anschluss or recherche_bubble.anschluss)()
+        except Exception:  # noqa: BLE001
+            logger.exception("Recherche-Anschluss nicht baubar")
+            z["fehler"] += 1
+            return
+        for name, wert in recherche_bubble.runde(self.tabelle, **anschluss).items():
+            z[name] = z.get(name, 0) + wert
 
     def _plan_rest_ausstehend(self, a: dict) -> bool:
         """M1: plan_rest NULL heisst 'noch nicht geschrieben' - bis 60 s nach
@@ -116,7 +144,56 @@ class Nachfasser:
             return False
         return self._jetzt() - beendet < PLAN_REST_WARTEN_S
 
+    def _rueckweg(self, a: dict, z: Dict[str, int]) -> None:
+        """Ideen-Modellauftrag: das Gehirn schreibt das Ergebnis ueber feste Aufrufe.
+
+        Erst die Pruefung beanspruchen (``fortsetzung: laeuft`` haelt die Zustellung an),
+        dann schreiben, dann abschliessen. Wer die Pruefung nicht setzen konnte, schreibt
+        nicht: so wird ein Ergebnis nie zweimal geschrieben.
+        """
+        from core import ideen_dokument, ideen_rueckweg
+
+        # Zusammenfassung und White Paper (core/ideen_dokument) gehen denselben Weg,
+        # nur mit eigener Verarbeitung: Teil pruefen, naechsten Teil anlegen oder schreiben.
+        dokument = ideen_dokument.rueckweg_aus(a) is not None
+        if not self.tabelle.pruefung_setzen(a["id"], {"verified": None, "reason": "rueckweg laeuft",
+                                                       "kind": "ideen_dokument" if dokument else "ideen_rueckweg",
+                                                       "fortsetzung": "laeuft"}):
+            return
+        z["geprueft"] += 1
+        try:
+            if dokument:
+                anschluss = (self._dokument_anschluss or ideen_dokument.anschluss)(a, anlegen=self.tabelle.anlegen)
+                pruefung = ideen_dokument.verarbeiten(a, **anschluss)
+            else:
+                anschluss = (self._rueckweg_anschluss or ideen_rueckweg.anschluss)(a)
+                pruefung = ideen_rueckweg.zurueckschreiben(a, **anschluss)
+        except Exception as e:  # noqa: BLE001 - Anschluss nicht baubar: sichtbar, nichts geschrieben
+            pruefung = {"verified": None, "reason": f"anschluss: {type(e).__name__}", "kind": "ideen_rueckweg",
+                        "rueckweg": "fehler", "meldung": "Der Rückweg ist gerade nicht verfügbar; es wurde nichts geändert."}
+        verified = pruefung.get("verified")
+        if verified is True:
+            z["bestaetigt"] += 1
+        elif verified is False:
+            z["abgelehnt_pruefung"] += 1
+        self._protokollieren(a, a.get("capability") or "", verified, pruefung.get("reason"))
+        # Ein Vorschlag (Karte inzwischen geaendert) ist kein Fehlschlag: die Meldung nennt
+        # "Vorschlag zeigen/übernehmen" (core/ideen_vorschlag), die App liest sie ueber den Stand.
+        abschluss = {**pruefung, "fortsetzung": "fertig"
+                     if pruefung.get("rueckweg") in ("geschrieben", "weiter", "vorschlag") else "fehler"}
+        if abschluss["fortsetzung"] == "fehler":
+            # Der Ausfuehrer haengt das an seine Meldung an; ein deutscher Satz, kein Rohtext.
+            abschluss["fortsetzung_fehler"] = pruefung.get("meldung") or "Rückweg gescheitert"
+        try:
+            self.tabelle.pruefung_ergaenzen(a["id"], abschluss)
+        except Exception:  # noqa: BLE001
+            logger.exception("pruefung_ergaenzen fuer Auftrag %s fehlgeschlagen", a.get("id"))
+
     def _pruefen(self, a: dict, z: Dict[str, int]) -> None:
+        uebergabe = a.get("uebergabe")
+        if isinstance(uebergabe, dict) and "rueckweg" in uebergabe:
+            self._rueckweg(a, z)
+            return
         cap = a.get("capability") or ""
         ergebnis = a.get("ergebnis")
         cfg = (self.router.get_capability(cap) or {}).get("validator")

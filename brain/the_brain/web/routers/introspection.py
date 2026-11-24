@@ -2327,7 +2327,10 @@ def _extract_arg_template(intent: str, capability: str) -> str:
     return tokens[-1]
 
 
-def _try_capability_shortcut(state, intent: str):
+OFFENE_BUBBLE_OHNE_WEG = object()  # Marke: zustandsabhaengig, Bubble offen, kein fester Weg
+
+
+def _try_capability_shortcut(state, intent: str, kontext: Any = None):
     """Phase 11.Q2 — try to short-circuit the LLM planner for trivial
     single-action intents.
 
@@ -2424,6 +2427,16 @@ def _try_capability_shortcut(state, intent: str):
         or any(kw in intent_lower for kw in ("die idee ", "the idea ", "idea "))
     )
     if m.capability in _STATE_DEPENDENT_CAPS and (mentions_bubble or has_named_idea):
+        if _ziel_bubble(kontext):
+            # Prueflauf 24.11.2026: "Loesche die Karte X" bei offener Bubble lief als
+            # "bubble=False ... deferring to LLM" an den Planer und scheiterte nach 15 s.
+            # Die offene Bubble zaehlt als genannt; was die festen Wege davor nicht kennen,
+            # bekommt einen ruhigen Satz statt eines Planer-Laufs.
+            logger.info(
+                f"[shortcut] {m.capability!r} is state-dependent, bubble open in app context — "
+                "no planner, honest answer"
+            )
+            return OFFENE_BUBBLE_OHNE_WEG
         logger.info(
             f"[shortcut] {m.capability!r} is state-dependent and intent mentions "
             f"bubble={mentions_bubble} named_idea={has_named_idea} — deferring to LLM"
@@ -2452,7 +2465,20 @@ def _try_capability_shortcut(state, intent: str):
         logger.debug(f"[shortcut] get_capability failed: {e}")
 
     arg_template = ""
-    if arg_kwarg:
+    if arg_kwarg and m.capability == "bubble_list":
+        # "Welche Bubbles habe ich im Ideenbereich?" nahm das letzte grossgeschriebene
+        # Wort als Suchwort und fand nichts. Eine Liste sucht nur nach dem, was der
+        # Mensch in Anfuehrungszeichen setzt.
+        from core.ideen_abkuerzung import listen_suchwort
+        arg_template = listen_suchwort(intent)
+    elif arg_kwarg and m.capability == "bubble_create":
+        # Lauf 7: das letzte grossgeschriebene Wort wurde zum Titel ("X (Prüfung)" -> "Prüfung").
+        # Der Titel kommt Wort fuer Wort aus dem Satz; ohne erkennbaren Titel entscheidet der Planer.
+        from core.ideen_abkuerzung import bubble_titel
+        arg_template = bubble_titel(intent)
+        if not arg_template:
+            return None
+    elif arg_kwarg:
         try:
             arg_template = _extract_arg_template(intent, m.capability)
         except Exception as e:
@@ -2487,13 +2513,410 @@ def _try_capability_shortcut(state, intent: str):
     return plan
 
 
+def _try_ideen_abkuerzung(intent: str, kontext: Any):
+    """Feste Saetze des Ideen-Space ohne Planer und ohne Modell.
+
+    ``kontext`` ist der Kontext der App aus dem Anfragekoerper (offene Bubble, sichtbare
+    Karten, Auswahl; siehe spaces/ideas/ANZEIGE.md). Rueckgabe:
+      (None, None, "")        kein fester Satz -> der bisherige Weg entscheidet
+      (None, frage, "")       Rueckfrage an den Menschen, kein Aufruf
+      (plan, None, antwort)   Plan mit genau einem festen Aufruf und fertigem Antworttext
+      (None, None, antwort)   im Gehirn erledigt (White Paper abbrechen), nur die Antwort
+    Wirft nie.
+    """
+    try:
+        from core.ideen_abkuerzung import arg_vorlage, loese
+        from core.plan_schema import Plan as _Plan, HopSpec as _HopSpec
+
+        treffer = loese(intent, kontext)
+        if not treffer:
+            return None, None, ""
+        if "rueckfrage" in treffer:
+            logger.info("[ideen-abkuerzung] Rueckfrage statt Aufruf")
+            return None, str(treffer["rueckfrage"]), ""
+        if treffer.get("ereignis") == "idea.whitepaper_abbrechen":
+            # Kein Werkzeug: das Gehirn haelt die eigenen Auftraege an (core/ideen_dokument).
+            from core.agent_auftraege import tabelle_aus_umgebung
+            from core.ideen_dokument import abbrechen
+
+            try:
+                tabelle = tabelle_aus_umgebung()
+            except Exception:  # noqa: BLE001
+                return None, None, "Das Abbrechen geht gerade nicht: die Auftragstabelle ist nicht erreichbar."
+            logger.info("[ideen-abkuerzung] White Paper abbrechen (lokal)")
+            return None, None, abbrechen(treffer["argumente"].get("bubble_id"), tabelle=tabelle)
+        if treffer.get("bestaetigen"):
+            # White Paper: nie direkt. Erst der Umfang als Rueckfrage, "Ja, erstellen" startet.
+            return None, _white_paper_rueckfrage(treffer["argumente"]), ""
+        if isinstance(treffer.get("loeschen"), dict):
+            # Loeschen: nie direkt. Erst die Rueckfrage mit dem Titel, "Ja, loeschen" loest aus
+            # (core/loesch_bestaetigung).
+            from core import loesch_bestaetigung as _lb
+            loeschen = treffer["loeschen"]
+            _lb.fragen(treffer["ereignis"], treffer["argumente"], str(treffer.get("antwort") or ""),
+                       str(loeschen.get("bubble_id") or ""))
+            logger.info(f"[ideen-abkuerzung] {treffer['ereignis']!r}: Rueckfrage vor dem Loeschen")
+            if loeschen.get("art") == "bubble":
+                karten = loeschen.get("karten")
+                return None, _lb.frage_bubble(str(loeschen.get("titel") or ""),
+                                              karten if isinstance(karten, int) else None), ""
+            return None, _lb.frage_karte(str(loeschen.get("titel") or "")), ""
+        if isinstance(treffer.get("recherche"), dict):
+            # Recherche zu einer Bubble: erst die Vorschau (kein Lauf), "Ja, recherchieren" startet.
+            from core import recherche_bubble as _rb
+            return None, _rb.vorschau(treffer["recherche"]), ""
+        if isinstance(treffer.get("lies"), dict) and isinstance(kontext, dict):
+            # "Was steht bei X?": die Antwort zeigt nur diese Karte (antwort_fuer_schritt).
+            kontext["_lies_karte"] = treffer["lies"]
+        if isinstance(treffer.get("kartenfrage"), dict) and isinstance(kontext, dict):
+            # "Wie viele Karten ...?", "Welche Karten handeln von X?": Zahl/Treffer ohne Modell.
+            kontext["_kartenfrage"] = treffer["kartenfrage"]
+        plan = _Plan(
+            plan_id=f"ideen_{int(time.time() * 1000)}",
+            intent=intent,
+            rationale=f"Ideen-Abkuerzung: {treffer['ereignis']} (fester Aufruf)",
+            hops=[_HopSpec(
+                step_id="s1",
+                description=f"{treffer['ereignis']} via Ideen-Abkuerzung",
+                capability=treffer["capability"],
+                arg_template=arg_vorlage(treffer["argumente"]),
+            )],
+            final_synthesis_prompt="",
+            estimated_cost_usd=0.0,
+        )
+        logger.info(f"[ideen-abkuerzung] {treffer['ereignis']!r} (fester Aufruf)")
+        return plan, None, str(treffer.get("antwort") or "")
+    except Exception as e:  # noqa: BLE001 - nie die Anfrage daran scheitern lassen
+        logger.warning(f"[ideen-abkuerzung] uebersprungen: {type(e).__name__}: {e}")
+        return None, None, ""
+
+
+def _recherche_starten(pe, trace_id: str, intent: str, offen: Dict[str, Any]) -> JSONResponse:
+    """"Ja, recherchieren": Zeile anlegen, Lauf starten, als angenommen antworten (core/recherche_bubble)."""
+    from core import recherche_bubble as _rb
+
+    try:
+        from core.agent_auftraege import tabelle_aus_umgebung
+        tabelle = tabelle_aus_umgebung()
+    except Exception:  # noqa: BLE001
+        _trace_lite(pe, trace_id, intent, "recherche-fehler", _rb.TABELLE_FEHLT)
+        return JSONResponse({"ok": False, "space": "ideas", "executed": {}, "final_text": _rb.TABELLE_FEHLT,
+                             "trace_id": trace_id})
+    try:
+        felder = _rb.starten(offen, tabelle=tabelle, trace_id=trace_id)
+    except _rb.RechercheFehler as e:
+        _trace_lite(pe, trace_id, intent, "recherche-fehler", str(e))
+        return JSONResponse({"ok": False, "space": "ideas", "executed": {}, "final_text": str(e),
+                             "trace_id": trace_id})
+    _trace_lite(pe, trace_id, intent, "recherche-gestartet", felder["final_text"])
+    return JSONResponse({**felder, "trace_id": trace_id})
+
+
+def _white_paper_rueckfrage(argumente: Dict[str, Any]) -> str:
+    """Umfang des White Papers als Rueckfrage (nur lesen); merkt sie fuer "Ja, erstellen"."""
+    from core import whitepaper_bestaetigung as _wp
+    from core.ideen_dokument import DatenbankLesen, white_paper_frage
+    from core.ideen_rueckweg import RueckwegFehler
+
+    try:
+        satz, bestaetigbar = white_paper_frage(argumente, lesen=DatenbankLesen())
+    except RueckwegFehler as e:
+        _wp.verwerfen()
+        return str(e)
+    if bestaetigbar:
+        _wp.fragen(argumente)
+    else:
+        _wp.verwerfen()
+    return satz
+
+
+def _loesch_plan(intent: str, bestaetigt: Dict[str, Any]):
+    """Der bestaetigte Loesch-Plan: ein fester Aufruf mit Schluessel (core/loesch_bestaetigung)."""
+    from core.ideen_abkuerzung import arg_vorlage
+    from core.plan_schema import Plan as _Plan, HopSpec as _HopSpec
+
+    ereignis = bestaetigt["ereignis"]
+    return _Plan(
+        plan_id=f"ideen_{int(time.time() * 1000)}",
+        intent=intent,
+        rationale=f"Ideen-Abkuerzung: {ereignis} (bestaetigt)",
+        hops=[_HopSpec(step_id="s1", description=f"{ereignis} via Bestaetigung",
+                       capability=ereignis, arg_template=arg_vorlage(bestaetigt["argumente"]))],
+        final_synthesis_prompt="",
+        estimated_cost_usd=0.0,
+    )
+
+
+def _white_paper_plan(intent: str, argumente: Dict[str, Any]):
+    """Der bestaetigte White-Paper-Plan: ein fester Aufruf mit Schluessel."""
+    from core.ideen_abkuerzung import arg_vorlage
+    from core.plan_schema import Plan as _Plan, HopSpec as _HopSpec
+
+    return _Plan(
+        plan_id=f"ideen_{int(time.time() * 1000)}",
+        intent=intent,
+        rationale="Ideen-Abkuerzung: idea.whitepaper (bestaetigt)",
+        hops=[_HopSpec(step_id="s1", description="idea.whitepaper via Bestaetigung",
+                       capability="idea_whitepaper", arg_template=arg_vorlage(argumente))],
+        final_synthesis_prompt="",
+        estimated_cost_usd=0.0,
+    )
+
+
+def _planer_fehler_ideen(hops, exec_result) -> Optional[Dict[str, Any]]:
+    """Gescheiterter Planer-Plan aus Ideen-Faehigkeiten: fester deutscher Satz statt Rohtext.
+
+    Ohne das stand im Chat "Multi-hop plan: 0/1 steps succeeded ..." oder
+    "RuntimeError ... too_many_ideas" (Arbeitslauf 23.11.2026). Nur wenn alle Schritte
+    Ideen-Faehigkeiten sind und der Plan gescheitert ist; sonst ``None``. Wirft nie.
+    """
+    try:
+        from core.ideen_abkuerzung import fehlersatz, ist_ideen_faehigkeit
+
+        if not hops or exec_result.get("ok") or exec_result.get("pending"):
+            return None
+        if not all(ist_ideen_faehigkeit(getattr(h, "capability", "") or "") for h in hops):
+            return None
+        ausgefuehrt = exec_result.get("executed") or {}
+        for hop in hops:
+            schritt = ausgefuehrt.get(hop.step_id)
+            if isinstance(schritt, dict) and not schritt.get("ok"):
+                fehler = str(schritt.get("error") or "")
+                return {"final_text": fehlersatz(fehler, hop.capability), "space": "ideas", "fehler": fehler}
+        return {"final_text": "Das hat nicht geklappt.", "space": "ideas", "fehler": ""}
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f"[planer-fehler-ideen] uebersprungen: {type(e).__name__}: {e}")
+        return None
+
+
+def _ziel_bubble(kontext: Any) -> str:
+    """Kennung der offenen oder im Satz genannten Bubble aus dem Kontext, sonst ''. Wirft nie."""
+    bubble = kontext.get("bubble") if isinstance(kontext, dict) else None
+    kennung = bubble.get("id") if isinstance(bubble, dict) else None
+    return kennung if isinstance(kennung, str) else ""
+
+
+def _feste_antwort(plan, exec_result, ideen_fest: bool, vorgabe: str, kontext: Any) -> Optional[Dict[str, Any]]:
+    """Antwortfelder fuer einen festen Ein-Schritt-Plan, oder ``None`` (dann Synthese wie bisher).
+
+    Liefert ``final_text`` (deutscher Satz, ohne Kennungen), ``space`` und bei einem
+    Fehler ``fehler`` (technischer Text). Bei einem Fehler nie eine Erfolgsmeldung. Wirft nie.
+    """
+    try:
+        from core.ideen_abkuerzung import antwort_fuer_schritt
+
+        hops = getattr(plan, "hops", None) or []
+        if len(hops) != 1:
+            return _planer_fehler_ideen(hops, exec_result)
+        capability = hops[0].capability or ""
+        if capability.startswith("desktop_"):
+            from core.desktop_antwort import UNLESBAR as DESKTOP_UNLESBAR, antwort_fuer_desktop
+            # Desktop: fester Satz aus dem Werkzeug-Ergebnis, Space "desktop", nie Rohtext.
+            schritt = (exec_result.get("executed") or {}).get(hops[0].step_id) or {}
+            if not isinstance(schritt, dict):
+                schritt = {}
+            ok = bool(exec_result.get("ok"))
+            text = antwort_fuer_desktop(capability, ok, schritt.get("result"), schritt.get("error"))
+            if text is None:
+                return None
+            antwort_desktop: Dict[str, Any] = {"final_text": text, "space": "desktop"}
+            if ok and text == DESKTOP_UNLESBAR:
+                # Rundgang 23.11.2026: "keine lesbare Antwort" stand mit ✓ da. Ohne Ergebnis
+                # kein Erfolg.
+                ok = False
+                antwort_desktop["ok"] = False
+            if not ok:
+                antwort_desktop["fehler"] = str(schritt.get("error") or "")
+            return antwort_desktop
+        alt = (str(getattr(plan, "plan_id", "")).startswith("shortcut_")
+               and capability in ("aenderung_zurueck", "bubble_list", "bubble_create"))
+        if not ideen_fest and not alt:
+            return _planer_fehler_ideen(hops, exec_result)
+        if alt and capability == "bubble_create":
+            # Lauf 7: nach dem Anlegen kam keine Antwort. Der Satz nennt den Titel aus dem Satz.
+            titel = str(hops[0].arg_template or "").strip()
+            vorgabe = f"Bubble „{titel}“ angelegt." if titel else "Die Bubble ist angelegt."
+        schritt = (exec_result.get("executed") or {}).get(hops[0].step_id) or {}
+        if not isinstance(schritt, dict):
+            schritt = {}
+        ok = bool(exec_result.get("ok"))
+        text = antwort_fuer_schritt(
+            capability, ok, schritt.get("result"), schritt.get("error"), vorgabe, kontext)
+        if text is None:
+            return None
+        antwort: Dict[str, Any] = {
+            "final_text": text,
+            "space": "bubbles" if capability in ("bubble_list", "bubble_create") else "ideas",
+        }
+        if not ok:
+            antwort["fehler"] = str(schritt.get("error") or "")
+        elif ideen_fest:
+            # (33) Wohin die App springt: Bubble und Karte, in die der Aufruf geschrieben hat.
+            from core.ideen_abkuerzung import ziel_fuer_schritt
+
+            ziel = ziel_fuer_schritt(capability, ok, schritt.get("rendered_arg") or hops[0].arg_template,
+                                     schritt.get("result"), kontext)
+            if ziel:
+                antwort["ziel"] = ziel
+        return antwort
+    except Exception as e:  # noqa: BLE001 - dann lieber die bisherige Synthese
+        logger.warning(f"[feste-antwort] uebersprungen: {type(e).__name__}: {e}")
+        return None
+
+
+@router.get("/api/agent-auftraege/{auftrag_id}/stand")
+async def agent_auftrag_stand(auftrag_id: str):
+    """Stand eines angenommenen Auftrags fuer die App (core/auftrag_stand), nur lesen.
+
+    Die App fragt das fuer jede Auftrags-Nr. aus ``auftraege`` ab, solange die Standzeile
+    "arbeitet ..." zeigt: ``stand`` (laeuft | fertig | vorschlag | abgebrochen | wartet |
+    fehler | unbekannt), ``meldung`` (deutscher Satz), ``dauer_s`` erst beim Abschluss,
+    ``hinweis`` bei Vorschlag/Abbruch, ``saetze`` (feste Saetze zum Weitermachen).
+    """
+    from core.auftrag_stand import stand
+
+    try:
+        from core.agent_auftraege import tabelle_aus_umgebung
+        tabelle = tabelle_aus_umgebung()
+    except Exception:  # noqa: BLE001
+        return JSONResponse({"stand": "unbekannt", "ok": False, "auftrag_id": auftrag_id,
+                             "meldung": "Die Auftragstabelle ist nicht erreichbar."})
+    return JSONResponse(await asyncio.to_thread(stand, auftrag_id, tabelle.lesen))
+
+
+def _vorschlag_behandeln(art: str, intent: str, kontext: Any):
+    """"Vorschlag zeigen/übernehmen/verwerfen" (core/ideen_vorschlag).
+
+    Rueckgabe (plan, antwort, felder): ``plan`` mit genau einem festen Aufruf beim
+    Uebernehmen, sonst ``None`` und ``antwort`` als fertiger Satz. Wirft nie.
+    """
+    from core import ideen_vorschlag as _vs
+
+    try:
+        from core.agent_auftraege import tabelle_aus_umgebung
+        tabelle = tabelle_aus_umgebung()
+        bubble = kontext.get("bubble") if isinstance(kontext, dict) and isinstance(kontext.get("bubble"), dict) else {}
+        bubble_id = bubble.get("id") if isinstance(bubble.get("id"), str) else None
+        zeile = tabelle.letzter_vorschlag(_vs.seit_iso(), bubble_id)
+        if zeile is None and bubble_id is not None:
+            zeile = tabelle.letzter_vorschlag(_vs.seit_iso())
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f"[vorschlag] nicht lesbar: {type(e).__name__}")
+        return None, _vs.NICHT_LESBAR, {"hinweis": True}
+    def _schon_erledigt():
+        # Lauf 7: kein offener Vorschlag mehr, der letzte ist aber schon uebernommen/verworfen.
+        try:
+            erledigte = tabelle.letzter_erledigter_vorschlag(_vs.seit_iso(), bubble_id)
+            if erledigte is None and bubble_id is not None:
+                erledigte = tabelle.letzter_erledigter_vorschlag(_vs.seit_iso())
+        except Exception:  # noqa: BLE001
+            return None
+        return _vs.schon_erledigt(art, erledigte)
+
+    if zeile is None and art != "zeigen":
+        satz = _schon_erledigt()
+        if satz is not None:
+            return None, satz, {"hinweis": True}
+    if art == "zeigen" or zeile is None:
+        return None, _vs.zeigen(zeile), ({} if zeile is not None else {"hinweis": True})
+    if art == "verwerfen":
+        if tabelle.vorschlag_erledigen(zeile, "verworfen"):
+            return None, _vs.verworfen_satz(zeile), {}
+        return None, (_schon_erledigt() or _vs.KEINER), {"hinweis": True}
+    aufrufe, satz = _vs.uebernehmen(zeile)
+    if not aufrufe:
+        return None, satz, {"hinweis": True}
+    if art == "uebernehmen" and _vs.ueberschreibt(zeile):
+        # Lauf 5: ueberschrieb die Aenderung des Menschen ohne Warnung. Erst warnen, nichts schreiben.
+        return None, _vs.warnung(zeile), {"hinweis": True}
+    # Erst als erledigt markieren (kein doppeltes Uebernehmen), dann der feste Aufruf.
+    if not tabelle.vorschlag_erledigen(zeile, "uebernommen"):
+        return None, _vs.KEINER, {"hinweis": True}
+    from core.ideen_abkuerzung import arg_vorlage
+    from core.plan_schema import Plan as _Plan, HopSpec as _HopSpec
+
+    ereignis, argumente = aufrufe[0]
+    plan = _Plan(plan_id=f"ideen_{int(time.time() * 1000)}", intent=intent,
+                 rationale=f"Vorschlag uebernehmen: {ereignis} (fester Aufruf)",
+                 hops=[_HopSpec(step_id="s1", description=f"{ereignis} via Vorschlag", capability=ereignis,
+                                arg_template=arg_vorlage(argumente))],
+                 final_synthesis_prompt="", estimated_cost_usd=0.0)
+    return plan, satz, {}
+
+
 @router.post("/api/multihop/execute")
 async def multihop_execute(request: Request):
+    """Siehe ``_multihop_execute``. Danach: Hinweise und Rueckfragen tragen ein eigenes Feld
+    (``hinweis``/``rueckfrage``), und der Ausgang des Satzes zaehlt fuer "Zurück"
+    (core/zurueck_vorsicht.satz_merken)."""
+    antwort = await _multihop_execute(request)
+    _spur_je_satz(request, antwort)
+    return _nachbereiten(antwort)
+
+
+def _spur_je_satz(request: Request, antwort: Any) -> None:
+    """Jeder Satz hinterlaesst einen Spur-Eintrag (GET /api/trace, scripts/brain_lage.py).
+
+    Feste Wege ohne ``_trace_lite`` (Hoeflichkeit, Bestaetigungen, Rueckfragen ...) standen
+    bisher nirgends; Lage-Abfrage 24.11.2026. Nur trace_id, Weg, ok und Zeit, nie der Satz
+    oder die Antwort. Hat der Satz schon einen Eintrag, bleibt der. Wirft nie.
+    """
+    try:
+        daten = json.loads(antwort.body) if isinstance(getattr(antwort, "body", None), bytes) else None
+        if not isinstance(daten, dict) or not isinstance(daten.get("trace_id"), str):
+            return
+        pe = getattr(request.app.state, "plan_executor", None)
+        recorder = getattr(pe, "recorder", None)
+        if recorder is None or not hasattr(recorder, "record_spur"):
+            return
+        weg = daten.get("weg")
+        if not isinstance(weg, str) or not weg:
+            weg = ("rueckfrage" if daten.get("rueckfrage") else "hinweis" if daten.get("hinweis")
+                   else "angenommen" if daten.get("pending") else "fehler" if getattr(antwort, "status_code", 200) >= 400
+                   else "ohne-weg")
+        recorder.record_spur(daten["trace_id"], weg[:60], daten.get("ok"))
+    except Exception as e:  # noqa: BLE001
+        logger.debug(f"[spur] uebersprungen: {type(e).__name__}: {e}")
+
+
+def _nachbereiten(antwort):
+    """Antwort eines Satzes kennzeichnen und merken. Wirft nie; im Zweifel unveraendert."""
+    try:
+        if getattr(antwort, "status_code", 200) >= 400 or not isinstance(getattr(antwort, "body", None), bytes):
+            return antwort
+        daten = json.loads(antwort.body)
+        if not isinstance(daten, dict) or "final_text" not in daten:
+            return antwort
+        from core import zurueck_vorsicht as _vorsicht
+        from core.ideen_abkuerzung import fehlerart
+
+        if daten.get("ok") is False and not daten.get("pending") and not daten.get("rueckfrage"):
+            art = fehlerart(daten.get("fehler") or _erster_fehler(daten.get("executed")))
+            if art:
+                daten[art] = True
+        _vorsicht.satz_merken(_vorsicht.art_der_antwort(daten))
+        return JSONResponse(daten, status_code=antwort.status_code)
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f"[nachbereiten] uebersprungen: {type(e).__name__}: {e}")
+        return antwort
+
+
+def _erster_fehler(executed: Any) -> str:
+    if not isinstance(executed, dict):
+        return ""
+    for schritt in executed.values():
+        if isinstance(schritt, dict) and not schritt.get("ok") and schritt.get("error"):
+            return str(schritt["error"])
+    return ""
+
+
+async def _multihop_execute(request: Request):
     """Phase 6 — full intent → plan → execute → synth pipeline. Body:
         {intent}                  produce plan + execute
         {plan: {...}}             execute a hand-built plan (skip planner)
     Returns the executed plan summary plus optional final synthesis."""
     import os  # modulweit nicht importiert in dieser Datei — für SoM-Merge-Routing
+    from core import verstehen as _verstehen
     state = request.app.state
     pe = getattr(state, "plan_executor", None)
     pl = getattr(state, "multihop_planner", None)
@@ -2525,23 +2948,209 @@ async def multihop_execute(request: Request):
 
     from core.plan_schema import Plan as _Plan
     plan = None
+    _ideen_fest = False     # Plan stammt aus der Ideen-Abkuerzung (ein fester Aufruf)
+    _ideen_antwort = ""
+    _fest_lesen = ""        # fester Lesesatz eines Space (core/verstehen), z. B. schedule_list
+    _space = None           # Space der App aus context.space, None wenn nicht gesendet
+    _planer_plan = False    # Plan stammt vom LLM-Planer (nur dort gilt die Mehrdeutigkeits-Pruefung)
+    _planer_versucht = False  # der LLM-Planer wurde gefragt (auch wenn er keinen Plan lieferte)
+    _bezug = None
+    _ideen_kontext = None  # Ideen-Kontext fuer einen festen Ideen-Satz aus einem anderen Reiter
     if plan_dict:
         try:
             plan = _Plan.from_dict(plan_dict)
         except Exception as e:
             return JSONResponse({"error": f"invalid plan: {e}", "trace_id": trace_id}, status_code=400)
     elif intent:
+        # Gruss, Dank, blosses ja/ok (core/hoeflichkeit): ob eine Rueckfrage offen war, vor dem
+        # Verwerfen unten ablesen; die Antwort kommt nach den Bestaetigungen.
+        from core import hoeflichkeit as _hf
+        _hf_satz = _hf.antwort(intent, offen=_hf.etwas_offen()) if not skip_shortcut else None
+        # White Paper: "Ja, erstellen" gilt nur direkt nach der Rueckfrage mit dem Umfang;
+        # jeder andere Satz verwirft sie (core/whitepaper_bestaetigung).
+        from core import whitepaper_bestaetigung as _wp
+        _wp_antwort = _wp.satz_pruefen(intent)
+        # Recherche zu einer Bubble: "Ja, recherchieren" gilt nur direkt nach der Vorschau
+        # (core/recherche_bubble); jeder andere Satz verwirft sie.
+        from core import recherche_bubble as _rb
+        _rb_antwort = _rb.satz_pruefen(intent)
+        if _rb_antwort and _rb_antwort.get("satz"):
+            _trace_lite(pe, trace_id, intent, "recherche-rueckfrage", _rb_antwort["satz"])
+            return JSONResponse({"ok": False, "rueckfrage": True, "space": "ideas", "executed": {},
+                                 "final_text": _rb_antwort["satz"], "trace_id": trace_id})
+        if _rb_antwort and _rb_antwort.get("offen"):
+            return await asyncio.to_thread(_recherche_starten, pe, trace_id, intent, _rb_antwort["offen"])
+        # Antwort auf die Frage nach einer von mehreren gleichnamigen Bubbles (core/verstehen);
+        # jeder andere Satz laesst sie verfallen.
+        _bubble_wahl = _verstehen.bubble_antwort(intent)
+        if _wp_antwort and _wp_antwort.get("satz"):
+            _trace_lite(pe, trace_id, intent, "ideen-rueckfrage", _wp_antwort["satz"])
+            return JSONResponse({"ok": False, "rueckfrage": True, "space": "ideas", "executed": {},
+                                 "final_text": _wp_antwort["satz"], "trace_id": trace_id})
+        if _wp_antwort and _wp_antwort.get("argumente"):
+            plan = _white_paper_plan(intent, _wp_antwort["argumente"])
+            _ideen_fest = True
+        # Loeschen: "Ja, loeschen" gilt nur direkt nach der Rueckfrage mit dem Titel; jeder andere
+        # Satz verwirft sie (core/loesch_bestaetigung).
+        from core import loesch_bestaetigung as _lb
+        _lb_antwort = _lb.satz_pruefen(intent)
+        if _lb_antwort and _lb_antwort.get("satz"):
+            _trace_lite(pe, trace_id, intent, "ideen-rueckfrage", _lb_antwort["satz"])
+            return JSONResponse({"ok": False, "rueckfrage": True, "space": "ideas", "executed": {},
+                                 "final_text": _lb_antwort["satz"], "trace_id": trace_id})
+        if _lb_antwort and _lb_antwort.get("argumente") and plan is None:
+            plan = _loesch_plan(intent, _lb_antwort)
+            plan.ziel_bubble_id = str(_lb_antwort.get("bubble_id") or "")
+            _ideen_fest = True
+            _ideen_antwort = str(_lb_antwort.get("antwort") or "")
+        if _hf_satz and plan is None:
+            # Lauf 22: sonst "Das habe ich nicht verstanden. ..." auf "Danke", "ok", "Hallo".
+            _trace_lite(pe, trace_id, intent, "hoeflichkeit", _hf_satz)
+            _hf_antwort: Dict[str, Any] = {"ok": True, "executed": {}, "final_text": _hf_satz,
+                                           "trace_id": trace_id, "weg": "hoeflichkeit"}
+            _hf_space = _verstehen.space_aus_kontext(body.get("context"))
+            if _hf_space:
+                _hf_antwort["space"] = _hf_space
+            return JSONResponse(_hf_antwort)
+        # Vorschlag bei geaenderter Karte: zeigen, uebernehmen, verwerfen (aus jedem Reiter).
+        from core.ideen_vorschlag import satz_art as _vorschlag_art
+        _vs_art = _vorschlag_art(intent) if plan is None and not skip_shortcut else None
+        if _vs_art:
+            plan, _ideen_antwort, _vs_felder = await asyncio.to_thread(
+                _vorschlag_behandeln, _vs_art, intent, body.get("context"))
+            if plan is None:
+                _trace_lite(pe, trace_id, intent, "ideen-vorschlag", _ideen_antwort)
+                return JSONResponse({"ok": not _vs_felder.get("hinweis"), "space": "ideas", "executed": {},
+                                     "final_text": _ideen_antwort, "trace_id": trace_id, **_vs_felder})
+            _ideen_fest = True
+        # Space der App (context.space) als Signal: feste Lesesaetze aller Spaces zuerst, egal
+        # welcher Reiter (core/verstehen); ehrliche Saetze fuer Spaces ohne laufenden Weg.
+        # Ein fester Satz laeuft ohne Planer.
+        _space = _verstehen.space_aus_kontext(body.get("context"))
+        if not skip_shortcut and plan is None and not _bubble_wahl:
+            _lesen = _verstehen.feste_lesefrage(intent, _space)
+            if _lesen and _lesen.get("antwort"):
+                return _ehrlich(pe, trace_id, intent, "noch-nicht", _lesen["antwort"], _space)
+            if _lesen and _lesen.get("capability"):
+                # Geht der Weg sicher nicht (Rowboat ohne Karten), gleich der genaue Satz:
+                # kein Plan, also kein plan_started und kein Sprung in den Space (Lauf 17).
+                _vorher = _verstehen.FESTE_VORPRUEFUNGEN.get(_lesen["capability"])
+                _vorher_satz = None
+                if _vorher is not None:
+                    try:
+                        _vorher_satz = _vorher()
+                    except Exception:  # noqa: BLE001
+                        _vorher_satz = None
+                if _vorher_satz:
+                    _trace_lite(pe, trace_id, intent, "lesen-fehlt", _vorher_satz)
+                    _vorher_antwort: Dict[str, Any] = {"ok": False, "executed": {}, "final_text": _vorher_satz,
+                                                       "trace_id": trace_id, "weg": "lesen-fehlt"}
+                    if _space:
+                        _vorher_antwort["space"] = _space
+                    return JSONResponse(_vorher_antwort)
+                plan = _fester_leseplan(intent, _lesen["capability"])
+                _fest_lesen = _lesen["capability"] if plan is not None else ""
+        # Ideen-Space: feste Saetze laufen ohne Planer und ohne Modell. Die App gibt
+        # dafuer ihren Kontext mit; Namen werden daraus aufgeloest, nie geraten.
+        # "Halt fest: X in der Bubble Y": die Bubble kommt aus dem Satz, nicht aus mitgeschicktem
+        # (womoeglich altem) Kontext; der Satz laeuft unten ueber die Bubble-Liste.
+        _bubble_im_satz = _verstehen.regel_an() and _verstehen.bubble_aus_dem_satz(intent)
+        if (plan is None and not _bubble_wahl and not skip_shortcut and not _bubble_im_satz
+                and isinstance(body.get("context"), dict)):
+            plan, _ideen_frage, _ideen_antwort = _try_ideen_abkuerzung(intent, body.get("context"))
+            if _ideen_frage:
+                _trace_lite(pe, trace_id, intent, "ideen-rueckfrage", _ideen_frage)
+                return JSONResponse({
+                    "ok": False, "rueckfrage": True, "space": "ideas", "executed": {},
+                    "final_text": _ideen_frage, "trace_id": trace_id,
+                })
+            if plan is None and _ideen_antwort:
+                # Im Gehirn erledigt, ohne Plan und ohne Werkzeug (White Paper abbrechen).
+                # "status: abgebrochen" sagt der App: die Standzeile "arbeitet ..." ist zu Ende.
+                _trace_lite(pe, trace_id, intent, "ideen-lokal", _ideen_antwort)
+                return JSONResponse({
+                    "ok": True, "space": "ideas", "executed": {}, "status": "abgebrochen",
+                    "final_text": _ideen_antwort, "trace_id": trace_id,
+                })
+            _ideen_fest = plan is not None
+            if _ideen_fest:
+                plan.ziel_bubble_id = _ziel_bubble(body.get("context"))
+        # Lesefrage nach einem Bereich ("Was steht in meinem Journal?", "Welche Events stehen
+        # an?"): kein Kartentitel und kein fremder Muster-Treffer (Nachmessung: Events liefen zu
+        # den Auftraegen), sondern ein ehrlicher Satz. Eine Karte genau dieses Namens hat oben
+        # schon gegriffen.
+        if not skip_shortcut and plan is None and not _bubble_wahl and _verstehen.regel_an():
+            _bereich = _verstehen.bereichsfrage(intent)
+            if _bereich:
+                _bereich_space = _bereich["space"] or _space
+                return _ehrlich(pe, trace_id, intent, "nicht-verstanden",
+                                _verstehen.nicht_verstanden(_bereich_space), _bereich_space)
         # Phase 11.Q2 — Capability-Router shortcut. If the router has a
         # high-confidence regex match for a single-action intent, skip
         # the LLM planner and build a 1-hop plan directly. Wrapped in
         # try/except so any bug here falls through to the LLM path
         # instead of 500'ing the whole request.
-        if not skip_shortcut:
+        if not skip_shortcut and plan is None:
             try:
-                plan = _try_capability_shortcut(state, intent)
+                plan = _try_capability_shortcut(state, intent,
+                                                None if _bubble_im_satz else body.get("context"))
             except Exception as e:
                 logger.exception(f"[multihop] shortcut crashed for intent={intent!r}: {e}")
                 plan = None  # fall through to LLM
+            if plan is OFFENE_BUBBLE_OHNE_WEG:
+                return _ehrlich(pe, trace_id, intent, "nicht-verstanden",
+                                _verstehen.nicht_verstanden("ideas"), "ideas")
+
+        # Feste Ideen-Saetze aus einem anderen Reiter (z. B. "Halt fest: ... in der Bubble X" aus
+        # Video): sie gehoeren zum Ideen-Bereich und laufen dort, mit Sprung. Nur wenn der Satz
+        # eine Bubble oder den Ideen-Bereich nennt, damit "Zurück" in Rowboat nicht ins Ideen-
+        # Canvas greift.
+        if not skip_shortcut and plan is None and (_bubble_wahl or _bubble_im_satz or (
+                _space != "ideas" and _verstehen.regel_an() and _verstehen.ideen_satz_von_aussen(intent))):
+            _ideen_kontext = {"space": "ideas"}
+            _ideen_satz = intent
+            _bubble_name, _rest = (None, intent) if _bubble_wahl else _verstehen.bubble_name_im_satz(intent)
+            if _bubble_wahl:
+                # Antwort auf "Es gibt 2 Bubbles mit dem Titel ...": der gemerkte Satz laeuft
+                # in der gewaehlten Bubble.
+                _ideen_kontext["bubble"] = _bubble_wahl["bubble"]
+                _ideen_satz = _bubble_wahl["rest"]
+            elif _bubble_name:
+                # "in der Bubble X": vor dem Aufruf ueber die Bubble-Liste lesen (kein Modell);
+                # genau ein Titel -> diese Bubble gilt als offen, sonst Rueckfrage.
+                _zeilen = await _bubbles_suchen(_bubble_name)
+                _gewaehlt, _frage = _verstehen.bubble_waehlen(_bubble_name, _zeilen)
+                if _gewaehlt is None:
+                    _verstehen.bubble_frage_merken(_rest, _bubble_name, _zeilen)
+                    _trace_lite(pe, trace_id, intent, "ideen-rueckfrage", _frage)
+                    return JSONResponse({"ok": False, "rueckfrage": True, "space": "ideas", "executed": {},
+                                         "final_text": _frage, "trace_id": trace_id, "weg": "ideen"})
+                _ideen_kontext["bubble"] = _gewaehlt
+                _ideen_satz = _rest
+            plan, _ideen_frage, _ideen_antwort = _try_ideen_abkuerzung(_ideen_satz, _ideen_kontext)
+            if _ideen_frage:
+                _trace_lite(pe, trace_id, intent, "ideen-rueckfrage", _ideen_frage)
+                return JSONResponse({"ok": False, "rueckfrage": True, "space": "ideas", "executed": {},
+                                     "final_text": _ideen_frage, "trace_id": trace_id, "weg": "ideen"})
+            if plan is None and _ideen_antwort:
+                _trace_lite(pe, trace_id, intent, "ideen-lokal", _ideen_antwort)
+                return JSONResponse({"ok": True, "space": "ideas", "executed": {}, "status": "abgebrochen",
+                                     "final_text": _ideen_antwort, "trace_id": trace_id})
+            _ideen_fest = plan is not None
+            if _ideen_fest:
+                plan.ziel_bubble_id = _ziel_bubble(_ideen_kontext)
+            if not _ideen_fest:
+                _ideen_kontext = None
+
+        # Space beim Namen: starkes Signal vor dem Planer (feste Saetze und Muster-Treffer haben
+        # schon gegriffen und gelten immer, mit Sprung). Nennt der Satz einen Space ohne
+        # laufenden Weg, kommt "Im Bereich ... kann ich das noch nicht" statt eines fremden
+        # Ergebnisses (Rundgang: "Wie ist der Stand im SWE Design?" -> Ideen-Statistik).
+        _genannt = _verstehen.genannter_space(intent) if plan is None else None
+        if plan is None and _genannt in _verstehen.OHNE_WEG and _verstehen.regel_an():
+            return _ehrlich(pe, trace_id, intent, "kein-weg", _verstehen.kein_weg(_genannt), _genannt)
+        # Fuer Beispiele im "nicht verstanden"-Satz: der genannte Space vor dem der App.
+        _bezug = _genannt or _space
 
         # Phase A (2026-06-08): SEMANTISCHES schwierigkeits-basiertes Routing.
         # Ersetzt das fragile Verb-Zählen (_looks_like_multi_action) durch einen
@@ -2556,6 +3165,8 @@ async def multihop_execute(request: Request):
             use_som = os.environ.get("SOM_AS_PLANNER", "1") not in ("0", "false", "False")
             diff_on = os.environ.get("DIFFICULTY_ROUTING", "1") not in ("0", "false", "False")
             level = None
+            cls = None
+            _unverstanden = False
             if diff_on:
                 try:
                     from core.difficulty_router import get_router, handler_for
@@ -2568,6 +3179,7 @@ async def multihop_execute(request: Request):
                     _loop = _asyncio.get_running_loop()
                     cls = await _loop.run_in_executor(None, get_router().classify, intent)
                     level = cls.get("level")
+                    _unverstanden = _verstehen.unter_schwelle(cls)
                     handler = handler_for(level)
                     logger.info(f"[multihop] difficulty={level} handler={handler} "
                                 f"({cls.get('method')}, {cls.get('reason')}) intent={intent[:60]!r}")
@@ -2585,6 +3197,32 @@ async def multihop_execute(request: Request):
                     "ok": True, "difficulty": "meta", "executed": {}, "skipped": True,
                     "final_text": "", "trace_id": trace_id,
                 })
+
+            if level not in ("easy", "meta") and _verstehen.planer_nur_mit_weg():
+                # Regel "Planer nur im Space mit Weg" (core/verstehen): der Cosinus entscheidet
+                # nicht, solange er Sinn und Unsinn kaum trennt (Eichung 23.11.2026).
+                if not _verstehen.planer_erlaubt(_space, intent):
+                    logger.info(f"[verstehen] kein Planer: space={_space} bezug={_bezug} "
+                                f"cos={cls.get('score', 0.0) if isinstance(cls, dict) else 0.0:.2f} "
+                                f"intent={intent[:60]!r}")
+                    return _ehrlich(pe, trace_id, intent, "nicht-verstanden",
+                                    _verstehen.nicht_verstanden(_bezug), _bezug)
+                _unverstanden = False
+
+            if _unverstanden:
+                # Zu weit vom naechsten Anker: nicht raten, keinen Planer und keinen Agenten
+                # starten (Rundgang 23.11.2026: cos 0,35-0,72 ging an den Planer).
+                logger.info(f"[verstehen] nicht verstanden: cos={cls.get('score', 0.0):.2f} "
+                            f"< {_verstehen.schwelle():.2f} anker={cls.get('anchor')!r} "
+                            f"space={_bezug} intent={intent[:60]!r}")
+                return _ehrlich(pe, trace_id, intent, "nicht-verstanden",
+                                _verstehen.nicht_verstanden(_bezug), _bezug)
+
+            if level == "easy" and _verstehen.regel_an() and _verstehen.kurztext(intent):
+                # Kurztext ("hmm") ist keine Frage: nicht an den Chat-Handler, dessen
+                # Auffangtext englisch zurueckkam (Nachmessung 23.11.2026).
+                return _ehrlich(pe, trace_id, intent, "nicht-verstanden",
+                                _verstehen.nicht_verstanden(_bezug), _bezug)
 
             if level == "easy":
                 # einfache Frage/Smalltalk → direkte Chat-Antwort, KEIN Planer.
@@ -2605,6 +3243,11 @@ async def multihop_execute(request: Request):
                     except Exception as e:  # noqa: BLE001
                         logger.warning(f"[multihop] easy-chat failed ({e})")
                 _final = (reply.strip() if isinstance(reply, str) and reply.strip() else "Alles klar.")
+                if _verstehen.regel_an() and (_verstehen.englisch(_final) or _verstehen.rohtext(_final)):
+                    # Englische oder rohe Auffangtexte des Chat-Handlers verlassen das Gehirn nie.
+                    logger.info(f"[verstehen] Chat-Antwort nicht deutsch/roh verworfen: {_final[:80]!r}")
+                    return _ehrlich(pe, trace_id, intent, "nicht-verstanden",
+                                    _verstehen.nicht_verstanden(_bezug), _bezug)
                 _trace_lite(pe, trace_id, intent, "easy-chat", _final)
                 return JSONResponse({
                     "ok": True, "difficulty": "easy", "executed": {},
@@ -2679,8 +3322,16 @@ async def multihop_execute(request: Request):
                         plan = await loop.run_in_executor(None, lambda: pl.plan(intent, context=_plan_ctx))
                     else:
                         plan = await loop.run_in_executor(None, pl.plan, intent)
+                _planer_plan = plan is not None
+                _planer_versucht = True
     else:
         return JSONResponse({"error": "intent or plan required"}, status_code=400)
+
+    # Nachmessung nach Lauf 19 (55): Unter der Regel "Planer nur im Space mit Weg" ist ein Planer
+    # ohne Plan kein Fall fuer den SoM-Planer (Budget, Telegram), sondern "nicht verstanden".
+    if plan is None and _planer_versucht and _verstehen.planer_nur_mit_weg():
+        logger.info(f"[verstehen] Planer ohne Plan: space={_bezug} intent={intent[:60]!r}")
+        return _ehrlich(pe, trace_id, intent, "nicht-verstanden", _verstehen.nicht_verstanden(_bezug), _bezug)
 
     # SoM-Dispatch: einheitlicher Pfad für (a) mehrstufige Intents (som_route)
     # und (b) Groq-Multihop-Versagen ("no plan", SOM_NOPLAN_FALLBACK=1 default).
@@ -2716,7 +3367,35 @@ async def multihop_execute(request: Request):
 
     if plan is None:
         _trace_lite(pe, trace_id, intent, "no-plan", "")
-        return JSONResponse({"ok": False, "error": "planner returned no plan", "trace_id": trace_id})
+        return JSONResponse({"ok": False, "error": "planner returned no plan", "trace_id": trace_id,
+                             "final_text": _verstehen.nicht_verstanden(_space)})
+
+    # Space der App ist ein Gewicht, keine Grenze: Ein Planer-Plan, der eindeutig in einem
+    # anderen Space liegt, laeuft (mit Sprung). Trifft er mehrere Spaces etwa gleich gut,
+    # ist die Zuordnung unsicher: dann kein Lauf, sondern der ehrliche Satz mit Beispielen
+    # aus dem aktuellen Space. Mitgebrachte, feste und Muster-Plaene sind ausgenommen.
+    if (_planer_plan and _verstehen.regel_an()
+            and _verstehen.gemischter_plan([h.capability for h in (plan.hops or [])])):
+        logger.info(f"[verstehen] Plan trifft mehrere Spaces "
+                    f"{sorted(_verstehen.plan_spaces(h.capability for h in plan.hops))}, "
+                    f"space={_space} intent={intent[:60]!r}")
+        return _ehrlich(pe, trace_id, intent, "mehrdeutig", _verstehen.nicht_verstanden(_space), _space)
+
+    # Nachmessung nach Lauf 19 (55): Ein Planer-Plan mit einem Schritt ohne bekannte Faehigkeit
+    # ("unknown") lief 18 s, buchte eine Pruefung und endete mit dem Fehlersatz. Das ist kein
+    # Auftrag: ruhige Rueckfrage, nichts ausfuehren.
+    if _planer_plan and _verstehen.planer_nur_mit_weg():
+        _register = None
+        try:
+            _cr = getattr(state, "capability_router", None)
+            if _cr is not None:
+                _register = {c["capability"] for c in _cr.list_capabilities()}
+        except Exception:  # noqa: BLE001 - ohne Register zaehlt nur der leere Name
+            _register = None
+        if _verstehen.plan_ohne_faehigkeit([h.capability for h in (plan.hops or [])], _register):
+            logger.info(f"[verstehen] Planer-Plan ohne bekannte Faehigkeit "
+                        f"{[h.capability for h in (plan.hops or [])]}, space={_bezug} intent={intent[:60]!r}")
+            return _ehrlich(pe, trace_id, intent, "nicht-verstanden", _verstehen.nicht_verstanden(_bezug), _bezug)
 
     # Run executor in a thread so FastAPI's main loop is free to handle
     # any nested HTTP calls (brain:GET:/api/X targets recurse into us).
@@ -2736,7 +3415,17 @@ async def multihop_execute(request: Request):
     _kanal_roh = body.get("antwortkanal")
     _art = _kanal_roh.get("art") if isinstance(_kanal_roh, dict) else None
     antwortkanal = {"art": _art if isinstance(_art, str) and _art in ("api", "telegram", "dashboard") else "api"}
-    exec_result = await _asyncio.to_thread(pe.execute, plan, antwortkanal=antwortkanal)
+    # "getippt" behauptet nicht der Aufrufer: Die App belegt es je Satz mit einem Zeichen aus dem
+    # gemeinsamen Schluessel. Ein mitgebrachter Plan gilt nie als getippt.
+    from core.desktop_tagesrest import KOPF_EINGABE as _KOPF_EINGABE, herkunft_pruefen as _herkunft_pruefen
+    exec_result = await _asyncio.to_thread(
+        pe.execute, plan, antwortkanal=antwortkanal,
+        eingabe_herkunft=_herkunft_pruefen(
+            body.get("context"), str(body.get("intent") or body.get("message") or "").strip(),
+            request.headers.get(_KOPF_EINGABE),
+            plan_vom_aufrufer=body.get("plan") is not None,
+        ),
+    )
     # MH-5a (Phase 0) — top-level plan_id: the reward-capable correlate.
     # POST /api/multihop/plan/{plan_id}/reward and /api/decisions/reward both
     # key on plan_id; the voice bridge reads data.get("plan_id") — nested-only
@@ -2747,6 +3436,15 @@ async def multihop_execute(request: Request):
         "plan_id": plan.plan_id,
         **exec_result,
     }
+    # Augen des Desktop-Space: Saetze mit Fenstertitel nur fuer Chat und Standzeile. Sie stehen
+    # nur in dieser Antwort, nie im Plan-Schnappschuss (dort nur Wahrheitswerte).
+    try:
+        from core.desktop_sicht import saetze_fuer_plan
+        _sicht = saetze_fuer_plan(plan.plan_id)
+        if _sicht:
+            out["sicht"] = _sicht
+    except Exception:  # noqa: BLE001
+        pass
 
     # K1: wartet ein Agenten-Auftrag, sofort quittieren - keine LLM-Synthese.
     from core.agent_auftraege import offene_auftraege, quittung
@@ -2754,11 +3452,69 @@ async def multihop_execute(request: Request):
     if _auftraege:
         out["auftraege"] = _auftraege
         out["final_text"] = quittung(_auftraege)
+        # Angenommen ist nicht gescheitert: der Plan steht auf ok=False/pending=True, weil
+        # das Ergebnis noch aussteht. Die App las daraus "✕ fehlgeschlagen" (Arbeitslauf
+        # 23.11.2026). Nach aussen: angenommen, arbeitet.
+        out["ok"] = True
+        out["pending"] = True
+        out["status"] = "angenommen"
+        # Angenommen ist auch nicht fertig: kein "✓ fertig", bis der Abschluss kommt.
+        out["fertig"] = False
+        # Die Dauer bis zur Annahme ist nicht die des Laufs; sie kommt mit dem Abschluss.
+        out.pop("elapsed_s", None)
         try:
             pe.recorder.attach_final(plan.plan_id, out["final_text"])
         except Exception:  # noqa: BLE001
             pass
         return JSONResponse(out)
+
+    # Fester Aufruf: der Antworttext steht fest, ein Modell formuliert nichts. Das gilt
+    # fuer Plaene der Ideen-Abkuerzung und fuer die aelteren Ein-Schritt-Abkuerzungen
+    # "zurueck" und "zeige meine Bubbles" (deren Rohtext stand sonst im Chat).
+    # Ein-Schritt-Plan auf eine Faehigkeit mit festem Lesesatz, der nicht ueber den Satz kam
+    # (alte Abkuerzung, Planer): dieselbe Antwort wie der feste Satz. Sonst stand bei success
+    # True "nicht lesbar" und der Plan auf fehlgeschlagen (Lauf 17, desktop_fenster aus Ideen).
+    if not _fest_lesen and not _ideen_fest:
+        try:
+            _hops = list(getattr(plan, "hops", None) or [])
+            if len(_hops) == 1 and _hops[0].capability in _verstehen.FESTE_ANTWORTEN:
+                _fest_lesen = _hops[0].capability
+        except Exception:  # noqa: BLE001
+            pass
+    if _fest_lesen:
+        _fest = _lese_antwort(plan, exec_result, _fest_lesen, intent)
+    else:
+        _fest = _feste_antwort(plan, exec_result, _ideen_fest, _ideen_antwort,
+                               _ideen_kontext if _ideen_kontext is not None else body.get("context"))
+    if _fest is not None:
+        _protokoll = _fest.pop("_protokoll", None)
+        out.update(_fest)
+        if _verstehen.schritte_ohne_antwort(out.get("executed")):
+            out["ok"] = False
+        try:
+            pe.recorder.attach_final(plan.plan_id, _protokoll or out["final_text"])
+        except Exception:  # noqa: BLE001
+            pass
+        _abschluss_berichtigen(pe, plan, exec_result, out)
+        return JSONResponse(out)
+
+    # Nachmessung (55), 24.11.2026: Ein Planer-Plan (kein fester Satz, keine Bubble im Satz), von
+    # dem kein Schritt gelingt, ist unter der Regel "Planer nur im Space mit Weg" kein Fehlschlag
+    # eines Auftrags, sondern ein nicht verstandener Satz: ruhige Rueckfrage statt Fehlersatz,
+    # keine Synthese. Der technische Grund bleibt im Plan-Schnappschuss. Nur ohne offene Bubble:
+    # Mit offener Bubble hat der Satz einen Gegenstand, ein Scheitern bleibt ein Fehler.
+    _kontext_roh = body.get("context")
+    _ohne_bubble = not (isinstance(_kontext_roh, dict) and _kontext_roh.get("bubble"))
+    if (_planer_plan and _ohne_bubble and _verstehen.planer_nur_mit_weg() and not exec_result.get("ok")
+            and _verstehen.kein_schritt_gelungen(exec_result.get("executed"))):
+        logger.info(f"[verstehen] Planer-Plan ohne gelungenen Schritt "
+                    f"{[h.capability for h in (plan.hops or [])]}, space={_bezug} intent={intent[:60]!r}")
+        _satz = _verstehen.nicht_verstanden(_bezug)
+        try:
+            pe.recorder.attach_final(plan.plan_id, _satz)
+        except Exception:  # noqa: BLE001
+            pass
+        return _ehrlich(pe, trace_id, intent, "nicht-verstanden", _satz, _bezug)
 
     # Optional final synthesis — Phase 11.T.4 uses asynthesize() so the
     # synth LLM call doesn't burn a threadpool worker.
@@ -2792,7 +3548,134 @@ async def multihop_execute(request: Request):
         except Exception as e:
             out["synthesis_error"] = f"{type(e).__name__}: {e}"
 
+    out = _auffangnetz(out)
+    _abschluss_berichtigen(pe, plan, exec_result, out)
     return JSONResponse(out)
+
+
+def _abschluss_berichtigen(pe, plan, exec_result: Dict[str, Any], out: Dict[str, Any]) -> None:
+    """Hat das Gehirn nach dem Lauf auf ok=False gestellt (keine Antwort, nicht lesbar), steht im
+    Strom noch ``plan_completed`` mit ok=True. Dann ein zweites ``plan_completed`` mit ok=False
+    und ``berichtigt``, damit die Standzeile keinen Haken zeigt. Wirft nie."""
+    try:
+        if not exec_result.get("ok") or out.get("ok") or exec_result.get("pending"):
+            return
+        veroeffentlichen = getattr(pe, "_publish", None)
+        if not callable(veroeffentlichen):
+            return
+        nutzlast: Dict[str, Any] = {"plan_id": plan.plan_id, "trace_id": getattr(plan, "trace_id", "") or "",
+                                    "ok": False, "berichtigt": True,
+                                    "hop_count": len(exec_result.get("executed") or {})}
+        if out.get("nicht_lesbar"):
+            nutzlast["nicht_lesbar"] = True
+        veroeffentlichen("plan_completed", nutzlast)
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f"[auffangnetz] Abschluss nicht berichtigt: {type(e).__name__}")
+
+
+def _auffangnetz(out: Dict[str, Any]) -> Dict[str, Any]:
+    """Kein Rohtext im Chat, kein Erfolg ohne Ergebnis - fuer jeden Space. Wirft nie.
+
+    "Multi-hop plan: ...", Python-Dicts, Zeitueberschreitungen verlassen das Gehirn nicht;
+    der technische Text bleibt in ``fehler`` fuer die Spur.
+    """
+    try:
+        from core import verstehen as _verstehen
+
+        if _verstehen.schritte_ohne_antwort(out.get("executed")):
+            out["ok"] = False
+        text = out.get("final_text")
+        if _verstehen.rohtext(text) or _verstehen.englisch(text):
+            if isinstance(text, str) and text.strip():
+                out["fehler"] = text[:2000]
+            out["final_text"] = (_verstehen.FEHLERSATZ if not out.get("ok")
+                                 else _verstehen.ROH_ERFOLG_SATZ)
+            # "Nicht lesbar" ist kein Erfolg: kein Haken in der App (Nachmessung 23.11.2026).
+            # Ohne Text und ohne Synthese (mitgebrachter Plan, der Aufrufer liest executed)
+            # bleibt ok, wie es ist.
+            lesbar_versucht = (isinstance(text, str) and text.strip()) or out.get("synthesis_error")
+            if lesbar_versucht and out.get("ok"):
+                out["nicht_lesbar"] = True
+                out["ok"] = False
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f"[auffangnetz] uebersprungen: {type(e).__name__}: {e}")
+    return out
+
+
+async def _bubbles_suchen(name: str):
+    """Bubbles mit aehnlichem Titel lesen (Supabase, nur lesen); ``None`` wenn nicht lesbar."""
+    try:
+        from core.supabase_ideas_client import SupabaseIdeasClient
+
+        zeilen = await SupabaseIdeasClient().find_bubbles_like(name, limit=10)
+        return [{"id": z.get("id"), "title": z.get("title")} for z in (zeilen or []) if isinstance(z, dict)]
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f"[ideen-von-aussen] Bubble-Liste nicht lesbar: {type(e).__name__}")
+        return None
+
+
+def _ehrlich(pe, trace_id: str, intent: str, weg: str, satz: str, space: Optional[str]) -> JSONResponse:
+    """Ehrlicher Satz statt Planer-Lauf: kein Aufruf, nichts geaendert, als Rueckfrage markiert."""
+    _trace_lite(pe, trace_id, intent, weg, satz)
+    antwort: Dict[str, Any] = {"ok": False, "rueckfrage": True, "verstanden": False, "executed": {},
+                               "final_text": satz, "trace_id": trace_id, "weg": weg}
+    if space:
+        antwort["space"] = space
+    return JSONResponse(antwort)
+
+
+def _fester_leseplan(intent: str, capability: str):
+    """Ein-Schritt-Plan fuer einen festen Lesesatz eines Space; ``None`` bei Fehler."""
+    try:
+        from core.plan_schema import Plan as _Plan, HopSpec as _HopSpec
+        return _Plan(
+            plan_id=f"lesen_{int(time.time() * 1000)}",
+            intent=intent,
+            rationale=f"fester Lesesatz: {capability}",
+            hops=[_HopSpec(step_id="s1", description=f"{capability} via festen Lesesatz",
+                           capability=capability, arg_template="")],
+            final_synthesis_prompt="",
+            estimated_cost_usd=0.0,
+        )
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f"[fester-lesesatz] Plan nicht gebaut: {type(e).__name__}: {e}")
+        return None
+
+
+def _lese_antwort(plan, exec_result, capability: str, frage: str = "") -> Dict[str, Any]:
+    """Deutscher Satz fuer einen festen Lesesatz; nie Rohtext, nie Erfolg ohne Ergebnis."""
+    from core import verstehen as _verstehen
+    schritt: Any = {}
+    try:
+        hops = getattr(plan, "hops", None) or []
+        schritt = (exec_result.get("executed") or {}).get(hops[0].step_id) or {} if hops else {}
+    except Exception:  # noqa: BLE001
+        schritt = {}
+    if not isinstance(schritt, dict):
+        schritt = {}
+    satz = None
+    if exec_result.get("ok") and schritt.get("ok"):
+        formatierer = _verstehen.FESTE_ANTWORTEN.get(capability)
+        satz = formatierer(schritt.get("result")) if formatierer else None
+    if satz:
+        satz += _verstehen.lese_zusatz(frage, capability)
+        # Traegt der Satz Bildschirminhalt (Fenstertitel), bekommt der Plan-Verlauf einen eigenen
+        # Satz ohne ihn (core/feste_lesesaetze.py, protokolle).
+        protokoll = _verstehen.FESTE_PROTOKOLLE.get(capability)
+        if protokoll is not None:
+            return {"final_text": satz, "ok": True,
+                    "_protokoll": protokoll(schritt.get("result")) or "Antwort nur an die App."}
+        return {"final_text": satz, "ok": True}
+    # Genauer Satz, wenn der Weg sagen kann, was fehlt (Dienst aus, Freigabe fehlt, Karten fehlen).
+    genau = None
+    fehlersatz = getattr(_verstehen, "FESTE_FEHLERSAETZE", {}).get(capability)
+    if fehlersatz is not None:
+        try:
+            genau = fehlersatz(schritt.get("result"), schritt.get("error"))
+        except Exception:  # noqa: BLE001
+            genau = None
+    return {"final_text": genau or _verstehen.FEHLERSATZ, "ok": False,
+            "fehler": str(schritt.get("error") or "keine lesbare Antwort")[:2000]}
 
 
 @router.get("/api/multihop/history")

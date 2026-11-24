@@ -46,11 +46,22 @@ class IdeasMcpServerContractTests(unittest.TestCase):
                 "bubble_promote",
                 "idea_list",
                 "idea_get",
+                "idea_read",
                 "idea_create",
                 "idea_update",
                 "idea_delete",
                 "idea_connect",
                 "idea_disconnect",
+                "idea_format",
+                "idea_arrange",
+                "idea_auto_link",
+                "idea_rate",
+                "bewertung_begruenden",
+                "bewertung_entfernen",
+                "bubble_rate",
+                "idea_document",
+                "bubble_wurzel",
+                "idea_group",
                 "aenderung_liste",
                 "aenderung_zurueck",
             ],
@@ -75,7 +86,7 @@ class IdeasMcpServerContractTests(unittest.TestCase):
             "additionalProperties": False,
         })
 
-        connect = response["result"]["tools"][11]
+        connect = response["result"]["tools"][12]
         self.assertEqual(connect["inputSchema"], {
             "type": "object",
             "properties": {
@@ -184,6 +195,44 @@ class IdeasMcpServerContractTests(unittest.TestCase):
             [params.get("parent_id") for _method, _path, params in calls],
             ["is.null", "is.null", "is.null"],
         )
+
+    def test_bubble_delete_mit_karten_deletes_its_cards_then_the_bubble(self) -> None:
+        server = load_server()
+        calls = []
+
+        def request(method, path, **kwargs):
+            calls.append((method, path, kwargs["params"]))
+            if path == "ideas":
+                return [{"id": "bubble-1"}]
+            return [{"id": "karte-1"}, {"id": "karte-2"}]
+
+        with mock.patch.object(server, "_request", side_effect=request):
+            result = server.call_tool("bubble_delete", {"id": "bubble-1", "mit_karten": True})
+        # Die Quittung nennt die mitgeloeschten Karten; die Nachpruefung liest genau sie zurueck.
+        self.assertEqual(result, [{"id": "bubble-1", "karten_geloescht": ["karte-1", "karte-2"]}])
+        self.assertEqual(calls, [
+            ("GET", "ideas", {"select": "id", "id": "eq.bubble-1", "parent_id": "is.null", "limit": "1"}),
+            ("GET", "canvas_nodes", {"select": "id", "linked_idea_id": "eq.bubble-1", "limit": "201"}),
+            ("DELETE", "canvas_nodes", {"linked_idea_id": "eq.bubble-1"}),
+            ("DELETE", "ideas", {"id": "eq.bubble-1", "parent_id": "is.null"}),
+        ])
+
+        # Mehr als 200 Karten: ehrlich ablehnen, nichts loeschen (auch nicht teilweise).
+        calls.clear()
+        zu_viele = [{"id": f"karte-{i}"} for i in range(201)]
+        with mock.patch.object(server, "_request", side_effect=lambda method, path, **kw: (
+                calls.append((method, path)), [{"id": "bubble-1"}] if path == "ideas" else zu_viele)[1]):
+            with self.assertRaisesRegex(server.ToolError, "^too_many_cards"):
+                server.call_tool("bubble_delete", {"id": "bubble-1", "mit_karten": True})
+        self.assertEqual(calls, [("GET", "ideas"), ("GET", "canvas_nodes")])
+
+        calls.clear()
+        with mock.patch.object(server, "_request", side_effect=lambda method, path, **kw: (
+                calls.append((method, path)), [])[1]):
+            self.assertEqual(server.call_tool("bubble_delete", {"id": "fremd", "mit_karten": True}), [])
+        self.assertEqual(calls, [("GET", "ideas")])                     # keine Bubble: keine Karte geloescht
+        with self.assertRaisesRegex(server.ToolError, "^invalid_arguments"):
+            server.call_tool("bubble_delete", {"id": "bubble-1", "mit_karten": "ja"})
 
     def test_bubble_promote_reads_top_level_bubble_creates_project_then_links_it(self) -> None:
         server = load_server()
@@ -1086,6 +1135,67 @@ class IdeasMcpServerContractTests(unittest.TestCase):
         self.assertEqual(calls[1][2]["body"], {"p_gruppe": "hand-41"})
         self.assertTrue(all(k.get("error_detail") is True for _m, _p, k in calls))
 
+    def test_aenderung_zurueck_names_the_kinds_of_an_updated_card(self) -> None:
+        # Lauf 18 (51): "Zurückgenommen: 1 Änderung." sagte nicht, welche.
+        server = load_server()
+        calls = []
+        answer = {"gruppe": "plan-2-r", "anzahl": 1, "eintraege": [
+            {"tabelle": "public.canvas_nodes", "vorgang": "UPDATE", "zeilen_id": "a0000001", "titel": "Sponsoren"}]}
+        rows = [{"tabelle": "public.canvas_nodes", "vorgang": "UPDATE", "vorher_content": "kurz",
+                 "nachher_content": "lang", "vorher_titel": "Sponsoren", "nachher_titel": "Sponsoren",
+                 "vorher_x": "1", "nachher_x": "1", "vorher_y": "2", "nachher_y": "2", "kopf": None}]
+
+        def request(method, path, **kwargs):
+            calls.append((method, path, kwargs))
+            return answer if path == "rpc/ideen_zurueck" else rows
+
+        with mock.patch.object(server, "_request", side_effect=request):
+            result = server.call_tool("aenderung_zurueck", {})
+
+        self.assertEqual(result, {**answer, "arten": {"text": 1}})
+        (_m, _p, first), (method, path, kwargs) = calls
+        self.assertEqual((method, path), ("GET", "ideen_aenderungen"))
+        self.assertEqual(kwargs["params"]["gruppe"], "eq.plan-2-r")
+        # nur einzelne Felder, nie die ganzen Zeilen
+        self.assertNotIn("vorher", kwargs["params"]["select"].split(","))
+        self.assertNotIn("nachher", kwargs["params"]["select"].split(","))
+
+    def test_change_kind_of_each_protocol_row(self) -> None:
+        server = load_server()
+        same = {"vorher_content": "a", "nachher_content": "a", "vorher_titel": "T", "nachher_titel": "T",
+                "vorher_x": "1", "nachher_x": "1", "vorher_y": "1", "nachher_y": "1", "kopf": None}
+        node = {"tabelle": "public.canvas_nodes", "vorgang": "UPDATE", **same}
+        self.assertEqual(server._change_kind({**node, "nachher_x": "5"}), "position")
+        self.assertEqual(server._change_kind({**node, "nachher_titel": "U"}), "titel")
+        self.assertEqual(server._change_kind({**node, "nachher_content": "b", "nachher_x": "5"}), "text")
+        self.assertEqual(server._change_kind({**node, "kopf": "true", "nachher_x": "5"}), "ueberschrift")
+        self.assertEqual(server._change_kind({**node, "vorgang": "INSERT"}), "karte_neu")
+        self.assertEqual(server._change_kind({**node, "vorgang": "DELETE"}), "karte_geloescht")
+        self.assertEqual(server._change_kind(node), "sonst")
+        self.assertEqual(server._change_kind({"tabelle": "public.canvas_edges", "vorgang": "INSERT"}), "verbindung")
+        self.assertEqual(server._change_kind({"tabelle": "public.ideas", "vorgang": "UPDATE"}), "bubble")
+
+    def test_aenderung_zurueck_keeps_the_answer_when_the_protocol_is_unreadable(self) -> None:
+        server = load_server()
+        answer = {"gruppe": "plan-2", "anzahl": 1, "eintraege": [
+            {"tabelle": "public.canvas_nodes", "vorgang": "UPDATE", "zeilen_id": "a0000001", "titel": "T"}]}
+
+        def request(method, path, **kwargs):
+            if path == "rpc/ideen_zurueck":
+                return answer
+            raise server.ToolError("supabase_unavailable")
+
+        with mock.patch.object(server, "_request", side_effect=request):
+            self.assertEqual(server.call_tool("aenderung_zurueck", {}), answer)
+
+    def test_aenderung_zurueck_reads_nothing_more_without_an_updated_card(self) -> None:
+        server = load_server()
+        answer = {"gruppe": "plan-2", "anzahl": 1, "eintraege": [
+            {"tabelle": "public.canvas_nodes", "vorgang": "INSERT", "zeilen_id": "a0000001", "titel": "T"}]}
+        with mock.patch.object(server, "_request", return_value=answer) as request:
+            self.assertEqual(server.call_tool("aenderung_zurueck", {}), answer)
+        self.assertEqual(request.call_count, 1)
+
     def test_aenderung_zurueck_rejects_invalid_arguments_without_requests(self) -> None:
         server = load_server()
         with mock.patch.object(server, "_request") as request:
@@ -1257,6 +1367,8 @@ class IdeasMcpServerContractTests(unittest.TestCase):
         self.assertEqual(with_id, {
             "bubble_create", "bubble_update", "bubble_delete", "bubble_promote",
             "idea_create", "idea_update", "idea_delete", "idea_connect", "idea_disconnect",
+            "idea_format", "idea_arrange", "idea_auto_link", "idea_rate", "bubble_rate",
+            "bewertung_begruenden", "bewertung_entfernen", "idea_document", "bubble_wurzel", "idea_group",
         })
 
     def test_stdio_process_serves_initialize_and_tools_list(self) -> None:

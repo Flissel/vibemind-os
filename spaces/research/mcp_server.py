@@ -8,10 +8,13 @@ des Agenten.
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 import importlib.util
 import json
 import os
 import pathlib
+import re
 import subprocess
 import sys
 import time
@@ -26,7 +29,10 @@ SERVER_VERSION = "1.0.0"
 PROTOCOL_VERSION = "2024-11-05"
 REQUEST_TIMEOUT_SECONDS = 15
 
-RESEARCHER_AGENT_ID = "52a6d4df-6eb0-5c55-a200-b984514886ab"
+# Den Recherche-Agenten loest der Lauf ueber seinen Namen auf (GET /api/agents), nie ueber
+# eine feste Kennung: ein neu erzeugter Agent bekommt eine neue (24.11.2026).
+RESEARCHER_AGENT_NAME = "brain-researcher"
+LAUF = pathlib.Path(__file__).resolve().parent / "lauf.py"
 OPENFANG_URL = os.environ.get("OPENFANG_URL", "http://127.0.0.1:4200")
 ARTIFACT_DIR = pathlib.Path.home() / ".openfang" / "research-artifacts"
 
@@ -52,6 +58,24 @@ def _load_brief_module():
 brief_mod = _load_brief_module()
 
 
+def _load_lauf_module():
+    spec = importlib.util.spec_from_file_location("spaces_research_lauf", LAUF)
+    if spec is None or spec.loader is None:
+        raise ToolError("configuration_error: lauf.py missing")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+lauf_mod = _load_lauf_module()
+
+
+def grenzen() -> dict:
+    """Kostengrenze je Recherche, wie sie der Lauf durchsetzt; die Vorschau nennt sie."""
+    return {"seiten": lauf_mod.MAX_SEITEN, "modell_laeufe": lauf_mod.MAX_MODELL_LAEUFE,
+            "modell": "Claude-Abo", "budget_waechter": True}
+
+
 TOOLS: list[dict[str, Any]] = [
     {
         "name": "research_start",
@@ -70,6 +94,8 @@ TOOLS: list[dict[str, Any]] = [
                 "language": {"type": "string", "default": "german"},
                 "confirm": {"type": "boolean", "default": False},
                 "final_brief": {"type": "string"},
+                # Einmaliges Zeichen des Gehirns: mit der Vorschau hinterlegt, beim Start vorgelegt.
+                "start_token": {"type": "string", "minLength": 32, "maxLength": 128},
             },
             "required": ["bubble_id", "brief"],
             "additionalProperties": False,
@@ -184,6 +210,65 @@ def _request_path(job_id: str) -> pathlib.Path:
     return ARTIFACT_DIR / f"research_{job_id}.request.json"
 
 
+PREVIEW_TTL_SECONDS = 600
+_START_TOKEN = re.compile(r"^[A-Za-z0-9_-]{32,128}$")
+
+
+def _ticket_path(job_id: str) -> pathlib.Path:
+    return ARTIFACT_DIR / f"research_{job_id}.ticket.json"
+
+
+def _start_token(arguments: Mapping[str, Any]) -> str | None:
+    value = arguments.get("start_token")
+    if value is None:
+        return None
+    if not isinstance(value, str) or not _START_TOKEN.fullmatch(value):
+        raise ToolError("invalid_arguments: 'start_token' must be 32 to 128 URL-safe characters")
+    return value
+
+
+def _token_hash(token: str) -> str:
+    return hashlib.sha256(token.encode("ascii")).hexdigest()
+
+
+def _write_ticket(job_id: str, bubble_id: str, token: str) -> None:
+    """Zur Vorschau: nur der Hash des Zeichens, die Bubble und das Ablaufdatum."""
+    ARTIFACT_DIR.mkdir(parents=True, exist_ok=True)
+    _ticket_path(job_id).write_text(json.dumps({
+        "token_sha256": _token_hash(token), "bubble_id": bubble_id,
+        "expires_at": time.time() + PREVIEW_TTL_SECONDS,
+    }), encoding="utf-8")
+
+
+def _redeem_ticket(job_id: str, bubble_id: str, token: str | None) -> None:
+    """Start nur mit dem Zeichen der Vorschau, fuer dieselbe Bubble, rechtzeitig, genau einmal.
+
+    Ein Modell, das research_start selbst mit confirm=true ruft, hat kein Zeichen, das das
+    Gehirn zu dieser Vorschau hinterlegt hat; ein Zeichen gilt nur einmal.
+    """
+    if token is None:
+        raise ToolError("start_not_allowed: confirm needs the start_token of the preview")
+    path = _ticket_path(job_id)
+    try:
+        ticket = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise ToolError("start_not_allowed: no preview for this job") from exc
+    # Erst einloesen (loeschen), dann pruefen: zwei gleichzeitige Starts bekommen nie beide den Lauf.
+    try:
+        path.unlink()
+    except OSError as exc:
+        raise ToolError("start_not_allowed: preview already used") from exc
+    if (not isinstance(ticket, dict) or ticket.get("bubble_id") != bubble_id
+            or not isinstance(ticket.get("token_sha256"), str)
+            or not hmac.compare_digest(ticket["token_sha256"], _token_hash(token))):
+        raise ToolError("start_not_allowed: start_token does not match the preview")
+    expires = ticket.get("expires_at")
+    if not isinstance(expires, (int, float)) or expires < time.time():
+        raise ToolError("start_not_allowed: preview expired")
+    if _job_state_path(job_id).exists():
+        raise ToolError("start_not_allowed: job already started")
+
+
 def _write_job_file(job_id: str, payload: dict) -> None:
     ARTIFACT_DIR.mkdir(parents=True, exist_ok=True)
     _job_state_path(job_id).write_text(
@@ -241,26 +326,12 @@ def _spawn_agent_call(job_id: str, brief_text: str) -> None:
     das Schreiben dieser Logdatei (z.B. weil schon das Anlegen des
     Verzeichnisses gescheitert ist), bleibt der ToolError das einzige
     Signal - eine zweite Exception darf dabei nicht nach aussen dringen.
-    """
-    base = (os.environ.get("OPENFANG_URL") or "http://127.0.0.1:4200").rstrip("/")
-    url = f"{base}/api/agents/{RESEARCHER_AGENT_ID}/message"
-    payload = json.dumps({"message": brief_text}, ensure_ascii=False)
 
-    # D1 Stufe 2: :4200 verlangt den Bearer-Key (seit OpenFang 0.6.9 auch
-    # von Loopback). Der Key geht ueber die Umgebung ans Kind, nie in argv —
-    # die Kommandozeile ist in der Prozessliste fuer jeden lesbar.
-    script = (
-        "import os,sys,urllib.request\n"
-        "with open(sys.argv[2],'r',encoding='utf-8') as fh:\n"
-        "    body=fh.read()\n"
-        "headers={'Content-Type':'application/json'}\n"
-        "key=os.environ.get('OPENFANG_API_KEY','').strip()\n"
-        "if key:\n"
-        "    headers['Authorization']='Bearer '+key\n"
-        "req=urllib.request.Request(sys.argv[1],"
-        "data=body.encode('utf-8'),method='POST',headers=headers)\n"
-        "urllib.request.urlopen(req,timeout=5400).read()\n"
-    )
+    Das Kind ist ``lauf.py`` (24.11.2026, Rueckweg-Muster): es fragt den Budget-Waechter, loest
+    den Agenten ueber seinen Namen auf, holt die Seiten selbst und schreibt den Bericht. Der
+    OpenFang-Schluessel geht ueber die Umgebung ans Kind, nie in argv.
+    """
+    payload = json.dumps({"message": brief_text}, ensure_ascii=False)
     child_env = dict(os.environ)
     api_key = _openfang_api_key()
     if api_key:
@@ -274,7 +345,7 @@ def _spawn_agent_call(job_id: str, brief_text: str) -> None:
         log = open(ARTIFACT_DIR / f"research_{job_id}.spawn.log", "wb")
         try:
             subprocess.Popen(
-                [sys.executable, "-c", script, url, str(request_path)],
+                [sys.executable, str(LAUF), str(_job_path(job_id)), str(request_path)],
                 stdout=log, stderr=log, stdin=subprocess.DEVNULL, env=child_env,
             )
         finally:
@@ -453,6 +524,13 @@ def call_tool(name: str, arguments: Mapping[str, Any]) -> dict:
         if not isinstance(language, str) or not language.strip():
             raise ToolError("invalid_arguments: 'language' must be a non-empty string")
         confirm = _confirm_flag(arguments)
+        start_token = _start_token(arguments)
+        if confirm and (start_token is None or arguments.get("final_brief") is None):
+            # Ohne Zeichen und ohne den Brief der Vorschau startet nichts (24.11.2026).
+            raise ToolError("start_not_allowed: confirm needs the start_token and final_brief of the preview")
+        if confirm and not os.environ.get("VIBEMIND_BUDGET_MODUL", "").strip():
+            # Ohne Budget-Waechter kein Lauf (Vorgabe: nur das Claude-Abo, ueber den Waechter).
+            raise ToolError("start_not_allowed: budget guard missing (VIBEMIND_BUDGET_MODUL)")
 
         bubble = _read_bubble(bubble_id)
         nodes = _read_nodes(bubble_id)
@@ -469,9 +547,12 @@ def call_tool(name: str, arguments: Mapping[str, Any]) -> dict:
         )
 
         if not confirm:
+            if start_token is not None:
+                _write_ticket(job_id, bubble_id, start_token)
             return {
                 "status": "preview",
                 "brief": brief_text,
+                "grenzen": grenzen(),
                 "note": (
                     "Kein Lauf gestartet. Brief pruefen, bei Bedarf bearbeiten, "
                     "dann mit confirm=true erneut aufrufen."
@@ -496,6 +577,7 @@ def call_tool(name: str, arguments: Mapping[str, Any]) -> dict:
                     "ohne die Pfadzeile zu entfernen"
                 )
             job_id = from_brief
+        _redeem_ticket(job_id, bubble_id, start_token)
 
         _write_job_file(job_id, {
             "job_id": job_id,

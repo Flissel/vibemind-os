@@ -65,6 +65,16 @@ SPACES: Dict[str, SpaceMeta] = {
         "capabilities": ["sales.auftrag_probe", "sales.auftrag_lesen"],
         "renderer_id": None,
     },
+    "recherche": {
+        "label": "Recherche-Rechte",
+        "event_prefix": "recherche.",
+        "stream": None,
+        "aliases": [],
+        "description": "Rights only: the identity the Brain uses for its fixed research calls of one bubble. No surface, no agent that reads messages.",
+        "use_when": "Never for navigation: research questions go to the research space; this entry only holds rights",
+        "capabilities": ["recherche.start", "recherche.status"],
+        "renderer_id": None,
+    },
     "brain": {
         "label": "Brain",
         "event_prefix": "brain.",
@@ -178,9 +188,21 @@ SPACES: Dict[str, SpaceMeta] = {
         "aliases": ["roarboot", "kg", "knowledge-graph", "retrieval"],
         "description": "Knowledge graph retrieval, structured-data queries, Rowboat KG.",
         "use_when": "User wants to query a knowledge graph or retrieve structured facts",
-        "capabilities": ["rowboat.query"],
+        "capabilities": ["rowboat.query", "rowboat.spaces"],
         # Explicit external legacy renderer adapter; never use as a Space ID.
         "renderer_id": "roarboot",
+    },
+    # 23.11.2026: Reiter "The Brain" (Kennung thebrain). Nur Lesen ueber die eigene Schnittstelle
+    # des Gehirns; fester Satz "Woran denkt das Gehirn gerade?" (brain/the_brain/core/feste_lesesaetze.py).
+    "thebrain": {
+        "label": "The Brain",
+        "event_prefix": "thebrain.",
+        "stream": None,
+        "aliases": ["the_brain"],
+        "description": "The brain itself: read its latest background thoughts through its own interface.",
+        "use_when": "User asks what the brain is currently thinking about",
+        "capabilities": ["thebrain.gedanken"],
+        "renderer_id": "thebrain",
     },
     "schedule": {
         "label": "Schedule",

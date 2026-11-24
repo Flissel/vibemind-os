@@ -633,6 +633,26 @@ def test_pending_executor_result_does_not_replay_within_hop(monkeypatch):
     assert result.contract_pass is None
     assert result.reward == 0.0
     assert executor.calls == 1
+    assert result.authority_status == "pending_approval"
+    assert result.error == "runtime authority approval pending"
+
+
+def test_angenommener_auftrag_ist_kein_fehler_und_keine_offene_freigabe(monkeypatch):
+    _disable_kg_hits(monkeypatch)
+    executor = _Executor({
+        "ok": False, "pending": True, "invocation_id": "00000000-0000-4000-8000-000000000001",
+        "result": {"auftrag_id": "00000000-0000-4000-8000-000000000001",
+                   "agent": "brain-ideas", "status": "offen"},
+    })
+    monkeypatch.setattr("core.capability_targets.build_executor", lambda _target: executor)
+    hop = HopSpec("step-1", "auftrag", execution_target="direct:test:run", retries=3)
+
+    result = PlanExecutor()._exec_hop(hop, {})
+
+    assert result.pending is True
+    assert result.error is None
+    assert result.authority_status == "auftrag_angenommen"
+    assert executor.calls == 1
 
 
 @pytest.mark.parametrize("plan_revision", [0, False, 1.5])
@@ -950,24 +970,35 @@ def test_deterministic_mcp_agent_scope_drift_fails_before_executor(
     assert built_targets == []
 
 
-def test_cognitive_idea_create_keeps_the_openfang_chat_agent(monkeypatch):
-    """An event without execution.kind=mcp remains a cognitive agent route."""
+def test_cognitive_idea_expand_runs_only_as_auftrag_with_rueckweg(monkeypatch):
+    """idea.expand braucht ein Modell, schreibt aber nur ueber den Rueckweg.
+
+    Bis 23.11.2026 lief idea.expand hier synchron zum OpenFang-Agenten und erwartete
+    ok/openfang:brain-ideas. Das Ergebnis kam so nie an der Karte an (der Agent sollte
+    ein Werkzeug idea_expand benutzen, das es nicht gibt). Seitdem laeuft es nur als
+    Auftrag mit Rueckweg (core/ideen_rueckweg.py); ohne Auftragsweg (kein antwortkanal)
+    wird kein Agent gestartet, sondern ein deutscher Satz gemeldet.
+    """
     built_targets = []
     _disable_kg_hits(monkeypatch)
     _install_handoff_validator(monkeypatch, lambda *_args: None)
     monkeypatch.setattr(
         "core.agent_yaml_registry.get_registry",
-        lambda: _Registry({"idea.create": "brain-ideas"}),
+        lambda: _Registry({"idea.expand": "brain-ideas"}),
     )
     monkeypatch.setattr(
         "core.capability_targets.build_executor",
         lambda target: built_targets.append(target) or _Executor({"ok": True, "result": {}}),
     )
 
-    result = PlanExecutor()._exec_hop(_idea_hop(), {}, plan_ctx=_handoff_bundle())
+    result = PlanExecutor()._exec_hop(
+        _hop(capability="idea_expand", target="supabase:idea.expand"), {},
+        plan_ctx=_handoff_bundle(),
+    )
 
-    assert result.ok is True
-    assert built_targets == ["openfang:brain-ideas"]
+    assert result.ok is False
+    assert (result.error or "").startswith("ideen_rueckweg: ")
+    assert built_targets == []
 
 
 def test_unregistered_direct_hop_does_not_require_the_mcp_registry(

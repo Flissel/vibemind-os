@@ -84,6 +84,23 @@ def _canonical_space_event_agent(event_id: str) -> Optional[str]:
     return agent.strip()
 
 
+def _space_des_plans(plan: Any) -> Optional[str]:
+    """Space des ersten Schritts, der einem Space gehoert; ``None`` = allgemeine Aufgabe.
+
+    Reist schon mit ``plan_started``, damit die App in den Space springen kann, bevor
+    der erste Schritt startet. Wirft nie.
+    """
+    try:
+        for hop in getattr(plan, "hops", None) or []:
+            space = space_for_step(getattr(hop, "capability", "") or "",
+                                   getattr(hop, "execution_target", "") or "")
+            if space:
+                return space
+    except Exception:  # noqa: BLE001 - ein Ereignisfeld darf keinen Plan stoppen
+        pass
+    return None
+
+
 def _self_prior_beobachtungen(plan: Any, hop_results: List[Any]) -> List[Tuple[str, bool]]:
     """Welche (capability, success)-Paare sollen das Selbstbild aktualisieren?
 
@@ -229,6 +246,30 @@ class PlanRecorder:
             except Exception as e:  # noqa: BLE001
                 logger.debug(f"[plan-recorder] attach_final persist failed: {e}")
 
+    def record_spur(self, trace_id: str, weg: str, ok: Any) -> bool:
+        """Spur-Eintrag fuer einen Satz, der noch keinen hat (feste Wege ohne ``record_lite``).
+
+        Ohne Satztext und ohne Antwort: nur trace_id, Weg, ok und Zeit (Lage-Abfrage
+        scripts/brain_lage.py). Kein Training (anders als ``record``). True = geschrieben.
+        """
+        import time as _t
+        if not trace_id:
+            return False
+        with self._lock:
+            if trace_id in self._by_trace:
+                return False
+            snap = {"trace_id": trace_id, "intent": "", "routed_via": weg or "ohne-weg",
+                    "ok": ok if isinstance(ok, bool) else None, "ts": _t.time(), "stages": [], "spur": True}
+            self._recent.append(snap)
+            self._by_trace[trace_id] = snap
+            try:
+                self.path.parent.mkdir(parents=True, exist_ok=True)
+                with self.path.open("a", encoding="utf-8") as f:
+                    f.write(json.dumps(snap, ensure_ascii=False) + "\n")
+            except Exception as e:  # noqa: BLE001
+                logger.debug(f"[plan-recorder] spur persist failed: {e}")
+            return True
+
     def record_lite(self, trace_id: str, intent: str, routed_via: str,
                     final_text: str = "") -> None:
         """Mini-Snapshot fuer plan-lose Zweige (SoM/som-team/meta/easy/no-plan),
@@ -283,6 +324,89 @@ _BUNDLE_SCHLUESSEL = ("channel_intent", "brain_plan", "space_execution_contracts
 # angewandte Aenderung folgen. Bei "zurueck" naehme ein zweiter Versuch die
 # naechstaeltere Aenderung zurueck.
 _EINMAL_EREIGNISSE = frozenset({"bubble.create", "idea.aenderung_zurueck"})
+
+# Ereignisse, die nie als Agenten-Auftrag laufen: der Agent hat kein Werkzeug dafuer.
+_OHNE_AGENTENWEG = {
+    "bubble.evaluate": "bubble.evaluate: kein Agentenweg; eine Urteilsfrage zur Bubble läuft als Einschätzen",
+}
+
+
+def _ereignis_von(capability: Any) -> str:
+    """Kanonisches Ereignis einer Faehigkeit (bubble_evaluate -> bubble.evaluate). Wirft nie."""
+    try:
+        from .capability_targets import canonical_space_event_id
+        return canonical_space_event_id(str(capability or "")) or ""
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def _space_des_ereignisses(ereignis: str) -> Optional[str]:
+    """Space eines Ereignisses aus dem Verzeichnis: eigenes Ereignis, sonst Praefix. Wirft nie."""
+    if not ereignis:
+        return None
+    try:
+        from .space_contract import load_space_contract
+        vertrag = load_space_contract()
+        if ereignis in vertrag.event_space_map:
+            return vertrag.event_space_map[ereignis]
+        for space_id, meta in vertrag.spaces.items():
+            for praefix in (meta or {}).get("prefixes") or []:
+                if isinstance(praefix, str) and praefix and ereignis.startswith(praefix):
+                    return space_id
+    except Exception:  # noqa: BLE001
+        return None
+    return None
+
+
+def _ziel_des_plans(plan: Any, ok: bool, executed: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """(33) ``ziel`` fuer einen festen Ideen-Schreibaufruf (ein Schritt), sonst ``None``. Wirft nie."""
+    try:
+        if not ok or len(executed) != 1:
+            return None
+        from core.ideen_abkuerzung import ziel_fuer_schritt
+
+        (hr,) = executed.values()
+        hop = plan.hops[0] if getattr(plan, "hops", None) else None
+        capability = getattr(hr, "capability", None) or getattr(hop, "capability", None)
+        argumente = getattr(hr, "rendered_arg", None) or getattr(hop, "arg_template", "")
+        bubble = getattr(plan, "ziel_bubble_id", "") or ""
+        return ziel_fuer_schritt(capability, bool(getattr(hr, "ok", False)), argumente,
+                                 getattr(hr, "result", None), {"bubble": {"id": bubble}} if bubble else None)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _abschluss_ereignis(plan_id: str, ok: bool, result: Dict[str, Any], executed: Dict[str, Any],
+                        ziel: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """Nutzlast von ``plan_completed`` fuer die App.
+
+    - Angenommener Auftrag (pending): ``status: "angenommen"`` ohne Dauer. Die Dauer der
+      Annahme ist nicht die des Laufs (Dritter Lauf: "fertig in 2,0 s" bei 165 s).
+    - Hinweis oder Rueckfrage (bewusst nichts geaendert): ``hinweis``/``rueckfrage`` true,
+      damit die App das nicht als ✕ zeigt.
+    """
+    if result.get("pending"):
+        return {"plan_id": plan_id, "ok": True, "pending": True, "status": "angenommen",
+                "fertig": False, "hop_count": len(executed)}
+    nutzlast: Dict[str, Any] = {"plan_id": plan_id, "ok": ok, "elapsed_s": result.get("elapsed_s"),
+                                "hop_count": len(executed)}
+    if ok and ziel:
+        nutzlast["ziel"] = ziel
+    if not ok:
+        try:
+            from core.ideen_abkuerzung import fehlerart
+            fehler = next((hr.error for hr in executed.values() if not hr.ok and not hr.pending and hr.error), "")
+            art = fehlerart(fehler)
+            if art:
+                nutzlast[art] = True
+        except Exception:  # noqa: BLE001
+            pass
+    return nutzlast
+
+
+def _desktop_tagesrest() -> int:
+    from .desktop_tagesrest import tagesrest
+    return tagesrest()
 
 
 def _aenderung_id_fuer(target: Any, plan_ctx: Optional[Dict[str, Any]]) -> str:
@@ -344,6 +468,10 @@ class PlanExecutor:
         self._schritt_waechter = schritt_waechter
         self._subscribers: "weakref.WeakSet[asyncio.Queue]" = weakref.WeakSet()
         self._publish_loop: Optional[asyncio.AbstractEventLoop] = None
+        # Lauf 8 (Punkt 29): Jedes Ereignis traegt plan_id und trace_id SEINES Laufs. Jeder Satz
+        # laeuft in einem eigenen Thread (asyncio.to_thread); hop_started/hop_completed hatten
+        # gar keine plan_id, und die App ordnete Ereignisse ueberlappender Saetze nach Reihenfolge zu.
+        self._lauf = threading.local()
         self._lock = threading.RLock()
         # Phase 11.U.A — multi-plan execution. Replaces the single-plan
         # mutex from Phase 6.14.1 with a bounded semaphore (N concurrent
@@ -673,6 +801,10 @@ class PlanExecutor:
     def _publish(self, kind: str, payload: Dict[str, Any]) -> None:
         if not self._subscribers:
             return
+        ids = getattr(getattr(self, "_lauf", None), "ids", None)
+        if ids and isinstance(payload, dict):
+            # Nie ueberschreiben: ein Ereignis, das seine Kennung selbst nennt, behaelt sie.
+            payload = {**{k: v for k, v in ids.items() if v}, **payload}
         event = {"kind": kind, "payload": payload, "ts": time.time()}
         loop = self._publish_loop
         for q in list(self._subscribers):
@@ -710,6 +842,7 @@ class PlanExecutor:
         openfang_handoff_bundle: Optional[Dict[str, Any]] = None,
         start_state: Optional[Dict[str, Any]] = None,
         antwortkanal: Optional[Dict[str, Any]] = None,
+        eingabe_herkunft: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Walk the DAG. Returns a dict with `executed` (step_id → HopResult),
         `state`, `plan`, `ok`, `elapsed_s`, `replans`.
@@ -754,6 +887,7 @@ class PlanExecutor:
             self._active_plan_started_at = t0
         with self._lock:
             self.stats["plans_executed"] += 1
+        self._lauf.ids = {"plan_id": plan.plan_id, "trace_id": getattr(plan, "trace_id", "") or ""}
 
         # Phase 11.U.A — pause discourse only when *first* concurrent plan
         # arrives. Last-out resumes. With multi-plan execution we can't
@@ -769,7 +903,7 @@ class PlanExecutor:
         except Exception:
             de = None  # broken engine — proceed without pause
 
-        self._publish("plan_started", plan.to_dict())
+        self._publish("plan_started", {**plan.to_dict(), "space": _space_des_plans(plan)})
         self._tappend(plan, "execution", "plan-executor", f"started {len(plan.hops)} hops")
 
         # ── Phase 10 — Self-Reflective pre-execution context ─────────
@@ -822,6 +956,10 @@ class PlanExecutor:
             "trace_id": getattr(plan, "trace_id", "") or "",
             "confirmed_events": set(confirmed_events or ()),
             "antwortkanal": antwortkanal,
+            # Desktop-Schleife: nur der Aufrufer weiss, ob der Satz getippt wurde. Der Tagesrest
+            # wird erst gelesen, wenn die Schleife ihn braucht.
+            "eingabe_herkunft": eingabe_herkunft,
+            "desktop_tagesrest": _desktop_tagesrest,
         }
         if isinstance(openfang_handoff_bundle, dict):
             for key in (
@@ -1094,6 +1232,15 @@ class PlanExecutor:
             with self._lock:
                 self.stats["total_elapsed_s"] += elapsed
             ok = all(hr.ok for hr in executed.values())
+            # Kein Erfolg ohne Ergebnis (Rundgang 23.11.2026: "keine lesbare Antwort" mit ✓):
+            # ein Schritt, dessen Ziel nichts Verwertbares geantwortet hat, ist kein Erfolg.
+            if ok:
+                try:
+                    from core.verstehen import ohne_antwort
+                    ok = not any(ohne_antwort(hr.result) for hr in executed.values()
+                                 if hr.ok and not hr.pending)
+                except Exception:  # noqa: BLE001
+                    pass
             result = {
                 "ok": ok,
                 "plan": plan.to_dict(),
@@ -1111,12 +1258,8 @@ class PlanExecutor:
                     "authority_status": pending_hop.authority_status,
                     "invocation_id": pending_hop.invocation_id,
                 })
-            self._publish("plan_completed", {
-                "plan_id": plan.plan_id,
-                "ok": ok,
-                "elapsed_s": result["elapsed_s"],
-                "hop_count": len(executed),
-            })
+            self._publish("plan_completed", _abschluss_ereignis(plan.plan_id, ok, result, executed,
+                                                                _ziel_des_plans(plan, ok, executed)))
             self._tappend(plan, "execution", "plan-executor",
                          f"completed ok={ok} in {result['elapsed_s']}s")
 
@@ -1336,6 +1479,7 @@ class PlanExecutor:
                     de.resume()
             except Exception:
                 pass
+            self._lauf.ids = None
 
             try:
                 self._exec_semaphore.release()
@@ -1434,6 +1578,7 @@ class PlanExecutor:
         """
         plan_ctx = plan_ctx or {}
         t0 = time.time()
+        _ideen_rueckweg: Optional[Dict[str, Any]] = None  # Rueckweg eines Ideen-Modellauftrags
         repeat_ctx = getattr(hop, "_repeat_ctx", None)
         rendered_arg = _render_template(hop.arg_template, state, repeat_ctx=repeat_ctx)
 
@@ -1481,6 +1626,7 @@ class PlanExecutor:
 
         single_plan_attempt = False
         strict_mcp_arguments = None
+        strict_event_id = "idea.connect"
 
         # A canonical Space event routes through its assigned OpenFang agent.
         # Agent YAMLs remain metadata, while config/space_agent_registry.yml is
@@ -1554,6 +1700,19 @@ class PlanExecutor:
                         contract_pass=False, reward=-1.0,
                     )
                 target = deterministic_target
+            from .recherche_bubble import NUR_GEHIRN as _RECHERCHE_NUR_GEHIRN, ist_recherche_ziel
+            if (event_id in _RECHERCHE_NUR_GEHIRN or ist_recherche_ziel(target)
+                    or ist_recherche_ziel(getattr(hop, "execution_target", None))):
+                # Recherche zu einer Bubble kostet Web-Zugriffe und einen Agentenlauf: nur ueber
+                # Vorschau und "Ja, recherchieren" im Gehirn (core/recherche_bubble), nie per Plan.
+                return HopResult(
+                    step_id=hop.step_id, ok=False,
+                    error="recherche: nur über die Rückfrage im Gehirn, nie per Plan",
+                    capability=hop.capability, target=target,
+                    rendered_arg=rendered_arg, kg_hits=kg_hits,
+                    elapsed_s=time.time() - t0,
+                    contract_pass=False, reward=-1.0,
+                )
             from .idea_connect_contract import is_idea_connect_mcp_target
             if is_idea_connect_mcp_target(target) and event_id != "idea.connect":
                 return HopResult(
@@ -1591,6 +1750,50 @@ class PlanExecutor:
                         contract_pass=False, reward=-1.0,
                     )
                 hop.validator = canonical_idea_connect_validator_config()
+            from .ideen_fest_contract import (
+                EINMAL_EREIGNISSE as _IDEEN_EINMAL, feste_argumente,
+                ist_fester_aufruf, validator_config as _ideen_validator_config,
+            )
+            if ist_fester_aufruf(event_id, deterministic_target):
+                # Feste Aufrufe des Ideen-Space: nur ueber den Ideen-Server, nur mit
+                # Kennungen, und (ausser beim Lesen) nur mit Nachpruefung am Zustand.
+                # Gilt genau dann, wenn das Verzeichnis das Ereignis auf das Werkzeug
+                # des Vertrags bindet; sonst bleibt der bisherige Weg.
+                def _ideen_fehler(meldung: str) -> HopResult:
+                    return HopResult(
+                        step_id=hop.step_id, ok=False, error=meldung,
+                        capability=hop.capability, target=target,
+                        rendered_arg=rendered_arg, kg_hits=kg_hits,
+                        elapsed_s=time.time() - t0,
+                        contract_pass=False, reward=-1.0,
+                    )
+                from . import loesch_bestaetigung as _lb
+                if event_id in _lb.EREIGNISSE:
+                    # Loeschen nur mit dem Schluessel aus "Ja, loeschen", genau einmal und nur fuer
+                    # die Kennung der Rueckfrage; der Schluessel geht nicht an das Werkzeug.
+                    _lb_arg = rendered_arg
+                    if isinstance(_lb_arg, str):
+                        try:
+                            _lb_arg = json.loads(_lb_arg)
+                        except ValueError:
+                            _lb_arg = None
+                    if not isinstance(_lb_arg, dict):
+                        return _ideen_fehler(_lb.OHNE_SCHLUESSEL)
+                    _lb_arg = dict(_lb_arg)
+                    if not _lb.einloesen(_lb_arg.pop("bestaetigung", None), event_id, _lb_arg.get("id")):
+                        return _ideen_fehler(_lb.OHNE_SCHLUESSEL)
+                    rendered_arg = _lb_arg
+                strict_mcp_arguments, clarification = feste_argumente(event_id, rendered_arg)
+                if strict_mcp_arguments is None:
+                    return _ideen_fehler(clarification)
+                rendered_arg = strict_mcp_arguments
+                hop.arg_kwarg = None
+                hop.validator = _ideen_validator_config(event_id)
+                if hop.validator is not None and self.validator is None:
+                    return _ideen_fehler(f"canonical {event_id} validator unavailable")
+                strict_event_id = event_id
+                if event_id in _IDEEN_EINMAL:
+                    single_plan_attempt = True
             if event_id == "bubble.create" and not deterministic_target:
                 return HopResult(
                     step_id=hop.step_id, ok=False,
@@ -1621,7 +1824,29 @@ class PlanExecutor:
                         elapsed_s=time.time() - t0,
                         contract_pass=False, reward=-1.0,
                     )
-                rendered_arg = _gruppe
+                # Ohne genannte Gruppe waehlt das Gehirn das Ziel: nie ein abgelehnter
+                # Plan, und eine aeltere Aenderung erst nach Rueckfrage (zurueck_vorsicht).
+                from . import zurueck_vorsicht as _vorsicht
+
+                def _abgelehnt(gruppe: str) -> bool:
+                    try:
+                        snap = self.recorder.get(gruppe)
+                    except Exception:  # noqa: BLE001
+                        return False
+                    return isinstance(snap, dict) and snap.get("ok") is False
+
+                _wahl = _vorsicht.entscheiden(
+                    _gruppe, plan_ctx.get("plan_intent", ""), ist_abgelehnt=_abgelehnt)
+                if _wahl["aktion"] != "weiter":
+                    return HopResult(
+                        step_id=hop.step_id, ok=False,
+                        error=_vorsicht.FRAGE_MARKE + _wahl["satz"],
+                        capability=hop.capability, target=target,
+                        rendered_arg=rendered_arg, kg_hits=kg_hits,
+                        elapsed_s=time.time() - t0,
+                        contract_pass=False, reward=0.0,
+                    )
+                rendered_arg = _wahl["gruppe"]
             assigned_agent = None
             try:
                 assigned_agent = get_registry().get_event_agent(event_id) if event_id else None
@@ -1645,7 +1870,49 @@ class PlanExecutor:
             authoritative_target = isinstance(target, str) and target.startswith(
                 ("openfang:", "mcp:", "n8n-mcp:", "coding-engine:")
             )
+            from . import ideen_dokument as _dokument_mod
+            from . import ideen_rueckweg as _rueckweg_mod
             if (assigned_agent and not authoritative_target
+                    and (_rueckweg_mod.ist_modell_ereignis(event_id)
+                         or _dokument_mod.ist_dokument_ereignis(event_id))):
+                # Ideen-Modellauftrag mit Rueckweg: der Agent bekommt die Notiz als Daten und
+                # die Antwortform, kein Werkzeug und kein bevorzugtes Werkzeug. Geschrieben
+                # wird spaeter im Gehirn (Nachfasser -> ideen_rueckweg), mit Vertrag und
+                # Nachpruefung. Ohne Auftragsweg gibt es keinen Rueckweg: dann nicht starten.
+                def _rueckweg_fehler(meldung: str) -> HopResult:
+                    return HopResult(
+                        step_id=hop.step_id, ok=False, error=f"ideen_rueckweg: {meldung}",
+                        capability=hop.capability, target=target,
+                        rendered_arg=rendered_arg, kg_hits=kg_hits,
+                        elapsed_s=time.time() - t0,
+                        contract_pass=False, reward=-1.0,
+                    )
+                if not _auftragsweg(plan_ctx):
+                    return _rueckweg_fehler(
+                        "Diese Modellfunktion läuft nur als Auftrag; der Auftragsweg ist hier aus.")
+                if event_id == "idea.whitepaper":
+                    # Nie direkt: nur mit dem Schluessel aus "Ja, erstellen" (einmal einloesbar).
+                    from . import whitepaper_bestaetigung as _wp
+                    if not _wp.einloesen(_dokument_mod._argument(rendered_arg).get("bestaetigung")):
+                        return _rueckweg_fehler(_wp.OHNE_SCHLUESSEL)
+                try:
+                    if _dokument_mod.ist_dokument_ereignis(event_id):
+                        # Zusammenfassung / White Paper: Bubble lesen, Wurzel und Teile planen,
+                        # Budget vor dem Start pruefen (core/ideen_dokument).
+                        rendered_arg, _ideen_rueckweg = _dokument_mod.auftrag_vorbereiten(
+                            event_id, rendered_arg, plan_ctx.get("plan_intent", ""),
+                            lesen=_dokument_mod.DatenbankLesen())
+                    else:
+                        rendered_arg, _ideen_rueckweg = _rueckweg_mod.auftrag_vorbereiten(
+                            event_id, rendered_arg, plan_ctx.get("plan_intent", ""),
+                            lies_karte=_rueckweg_mod.lies_karte, suche_titel=_rueckweg_mod.suche_titel,
+                            lies_nachbarn=_rueckweg_mod.lies_nachbarn)
+                except _rueckweg_mod.RueckwegFehler as e:
+                    return _rueckweg_fehler(str(e))
+                target = f"openfang:{assigned_agent}"
+                hop.arg_kwarg = None
+                logger.info(f"[plan-executor] {event_id}: Modellauftrag mit Rueckweg via openfang:{assigned_agent}")
+            elif (assigned_agent and not authoritative_target
                     and not preserve_structured_target):
                 params = {}
                 if isinstance(rendered_arg, dict):
@@ -1734,6 +2001,19 @@ class PlanExecutor:
         # (autonome Pfade) bleibt alles wie vor K1: OpenFangExecutor, Gate
         # fail-closed, keine Selbstausstellung - bis K4.
         _auftrag_uebergabe: Optional[Dict[str, Any]] = None
+        if (isinstance(target, str) and target.startswith("openfang:")
+                and _ereignis_von(hop.capability) in _OHNE_AGENTENWEG):
+            # Lauf 7: eine Urteilsfrage fiel ueber den Planer auf bubble.evaluate, wurde ein
+            # Auftrag an brain-bubbles (78 s, gebucht) und scheiterte am fehlenden Werkzeug.
+            # Urteilsfragen laufen als Einschaetzen ueber den Rueckweg (core/ideen_abkuerzung).
+            return HopResult(
+                step_id=hop.step_id, ok=False,
+                error=_OHNE_AGENTENWEG[_ereignis_von(hop.capability)],
+                capability=hop.capability, target=target,
+                rendered_arg=rendered_arg, kg_hits=kg_hits,
+                elapsed_s=time.time() - t0,
+                contract_pass=False, reward=-1.0,
+            )
         _k1_auftrag = (isinstance(target, str) and target.startswith("openfang:")
                        and _auftragsweg(plan_ctx))
         if isinstance(target, str) and target.startswith("openfang:"):
@@ -1746,13 +2026,16 @@ class PlanExecutor:
                 if _k1_auftrag and not any(k in plan_ctx for k in _BUNDLE_SCHLUESSEL):
                     # K1: kein Bundle von brain_chat/cortex -> eigenes bauen
                     from core.handoff_bundle import baue_handoff_bundle
-                    _space = "agentfarm"
+                    _space = None
                     try:
                         if self.capability_router is not None and hop.capability:
                             _d = self.capability_router.get_capability(hop.capability) or {}
-                            _space = _d.get("space_id") or _d.get("space") or _space
+                            _space = _d.get("space_id") or _d.get("space") or None
                     except Exception:
                         pass
+                    # Lauf 7: ohne Space an der Faehigkeit stand "agentfarm" am Auftrag (auch an
+                    # bubble.evaluate). Erst der Space des Ereignisses aus dem Verzeichnis.
+                    _space = _space or _space_des_ereignisses(_ereignis_von(hop.capability)) or "agentfarm"
                     _auftrag_uebergabe = baue_handoff_bundle(
                         plan_id=plan_ctx.get("plan_id", ""),
                         trace_id=plan_ctx.get("trace_id", ""),
@@ -1781,6 +2064,53 @@ class PlanExecutor:
                     elapsed_s=time.time() - t0,
                     contract_pass=False, reward=-1.0,
                 )
+
+        if _ideen_rueckweg is not None:
+            # Der Rueckweg reist in der Uebergabe des Auftrags; der Nachfasser liest ihn dort.
+            _auftrag_uebergabe = {**(_auftrag_uebergabe or {}), "rueckweg": _ideen_rueckweg}
+
+        # desktop.task: Der Auftragssatz kommt aus der getippten Absicht ("Desktop-Aufgabe: ..."),
+        # ohne den Vorsatz, nie aus dem gerenderten Argument. Eine Aufgabe wird nie doppelt gestartet.
+        from .desktop_schleife import ist_aufgabenstart as _ist_desktop_start
+        if _ist_desktop_start(target):
+            # Herkunft VOR dem Start: ohne "getippt" kein Aufruf am Werkzeug-Dienst und damit
+            # auch kein Eintrag im Aufgabenbuch.
+            if plan_ctx.get("eingabe_herkunft") != "getippt":
+                return HopResult(
+                    step_id=hop.step_id, ok=False,
+                    error="desktop.task: nur aus getippter Eingabe",
+                    capability=hop.capability, target=target,
+                    rendered_arg=rendered_arg, kg_hits=kg_hits,
+                    elapsed_s=time.time() - t0,
+                    contract_pass=False, reward=-1.0,
+                )
+            from .desktop_schleife_contract import auftrag_aus_absicht
+            _desktop_auftrag = auftrag_aus_absicht(plan_ctx.get("plan_intent", ""))
+            if _desktop_auftrag is None:
+                return HopResult(
+                    step_id=hop.step_id, ok=False,
+                    error='desktop.task: der Satz muss mit "Desktop-Aufgabe:" beginnen',
+                    capability=hop.capability, target=target,
+                    rendered_arg=rendered_arg, kg_hits=kg_hits,
+                    elapsed_s=time.time() - t0,
+                    contract_pass=False, reward=-1.0,
+                )
+            rendered_arg = _desktop_auftrag
+            hop.arg_kwarg = "task"
+            single_plan_attempt = True
+
+        from .recherche_bubble import ist_recherche_ziel as _ist_recherche_ziel
+        if _ist_recherche_ziel(target):
+            # Zweite Wache direkt vor dem Bau: auch ein spaeter umgeschriebenes Ziel erreicht
+            # den Recherche-Server nie per Plan (core/recherche_bubble).
+            return HopResult(
+                step_id=hop.step_id, ok=False,
+                error="recherche: nur über die Rückfrage im Gehirn, nie per Plan",
+                capability=hop.capability, target=target,
+                rendered_arg=rendered_arg, kg_hits=kg_hits,
+                elapsed_s=time.time() - t0,
+                contract_pass=False, reward=-1.0,
+            )
 
         # Build the right executor for the target prefix (Phase 4)
         try:
@@ -1911,13 +2241,36 @@ class PlanExecutor:
         ok = bool(last.get("ok"))
         result_payload = last.get("result")
         err = None if ok else (last.get("error") or "executor returned not ok")
+        if ok:
+            # desktop.task, Schritt 3: Nach dem festen Aufruf desktop_task_start fuehrt das
+            # Gehirn die Schleife (sehen, Agent fragen, pruefen, ein Schritt). Alles Weitere
+            # steht in desktop_schleife; ohne "getippt" und ohne Tagesrest bricht sie ab.
+            from .desktop_schleife import ist_aufgabenstart, nach_aufgabenstart
+            if ist_aufgabenstart(target):
+                # Der Hop antwortet sofort ("Aufgabe laeuft, Kennung ..."); die Schleife laeuft
+                # im Hintergrund weiter, jeder ihrer festen Aufrufe mit eigenem Laufzeit-Kontext.
+                ok, result_payload, err = nach_aufgabenstart(
+                    result_payload,
+                    herkunft=(plan_ctx or {}).get("eingabe_herkunft"),
+                    tagesrest=(plan_ctx or {}).get("desktop_tagesrest"),
+                    laufzeit={
+                        "plan_id": plan_ctx.get("plan_id", "standalone-plan"),
+                        "plan_revision": plan_ctx.get("plan_revision", 1),
+                        "correlation_id": plan_ctx.get("trace_id") or plan_ctx.get("plan_id", "standalone-plan"),
+                        "step_id": hop.step_id,
+                    },
+                    hintergrund=True,
+                )
         if last.get("pending") is True:
+            # Ein angenommener Auftrag (K1) wartet auf den Agenten, nicht auf eine Freigabe:
+            # kein Fehlertext, eigener Status. Nur ohne Auftrag ist es eine offene Freigabe.
+            _angenommen = isinstance(result_payload, dict) and bool(result_payload.get("auftrag_id"))
             return HopResult(
                 step_id=hop.step_id, ok=False, result=result_payload,
-                error="runtime authority approval pending",
+                error=None if _angenommen else "runtime authority approval pending",
                 elapsed_s=round(time.time() - t0, 2), capability=hop.capability,
                 target=target, rendered_arg=rendered_arg, kg_hits=kg_hits,
-                authority_status="pending_approval",
+                authority_status="auftrag_angenommen" if _angenommen else "pending_approval",
                 invocation_id=last.get("invocation_id"), pending=True,
                 contract_pass=None, reward=0.0,
             )
@@ -1935,8 +2288,13 @@ class PlanExecutor:
         verdict = None
         if ok and hop.validator and self.validator is not None:
             try:
+                _validator_cfg = hop.validator
+                if isinstance(_validator_cfg, dict) and _validator_cfg.get("kind") == "truth:desktop_sicht":
+                    # Der Blick braucht einen eigenen Laufzeit-Kontext; dafuer die Plan-Angaben.
+                    from .desktop_sicht import laufzeit_aus_plan
+                    _validator_cfg = {**_validator_cfg, "_laufzeit": laufzeit_aus_plan(plan_ctx, hop.step_id)}
                 verdict = self.validator.validate(
-                    hop.validator,
+                    _validator_cfg,
                     intent=hop.description,
                     arg=rendered_arg,
                     raw_result=result_payload,
@@ -1946,7 +2304,7 @@ class PlanExecutor:
                             or verdict.get("valid") is not True
                             or verdict.get("verified") is not True):
                         ok = False
-                        err = "validator blocked: canonical idea.connect truth unverified"
+                        err = f"validator blocked: canonical {strict_event_id} truth unverified"
                         with self._lock:
                             self.stats["validator_blocks"] += 1
                 # on_fail=block converts to overall fail
@@ -1965,13 +2323,17 @@ class PlanExecutor:
                 verdict = {
                     "valid": False,
                     "reason": "validator error",
-                    "kind": "truth:supabase_edge_ids" if strict_mcp_arguments is not None else "unknown",
+                    "kind": (
+                        "unknown" if strict_mcp_arguments is None
+                        else "truth:supabase_edge_ids" if strict_event_id == "idea.connect"
+                        else "truth:supabase_ideen_fest"
+                    ),
                     "on_fail": "block" if strict_mcp_arguments is not None else "report",
                     "verified": None,
                 }
                 if strict_mcp_arguments is not None:
                     ok = False
-                    err = "validator blocked: canonical idea.connect validator error"
+                    err = f"validator blocked: canonical {strict_event_id} validator error"
                     with self._lock:
                         self.stats["validator_blocks"] += 1
 
@@ -2289,8 +2651,9 @@ class PlanExecutor:
                 auftrag_id, type(e).__name__, e)
 
     def _publish_started(self, hops: List[HopSpec], state: Dict[str, Any]) -> None:
+        from .ideen_standzeile import fuer_app
         for h in hops:
-            self._publish("hop_started", {
+            self._publish("hop_started", fuer_app({
                 "step_id": h.step_id,
                 "description": h.description,
                 "capability": h.capability,
@@ -2302,7 +2665,7 @@ class PlanExecutor:
                     h.arg_template, state,
                     repeat_ctx=getattr(h, "_repeat_ctx", None),
                 ),
-            })
+            }))
 
 
 # ── Helpers ───────────────────────────────────────────────────────────
@@ -2415,13 +2778,14 @@ def _hop_event(h: HopSpec, hr: HopResult) -> Dict[str, Any]:
         result_preview = repr(res)[:500]
     except Exception:
         result_preview = "<unrepr>"
-    return {
+    ereignis = {
         "step_id": hr.step_id,
         "description": h.description,
         "capability": hr.capability,
         "target": hr.target,
         "space": space_for_step(hr.capability, hr.target or h.execution_target),
         "ok": hr.ok,
+        "pending": bool(getattr(hr, "pending", False)),
         "error": hr.error,
         "elapsed_s": hr.elapsed_s,
         "validator": hr.validator_verdict,
@@ -2431,3 +2795,6 @@ def _hop_event(h: HopSpec, hr: HopResult) -> Dict[str, Any]:
         "retried": hr.retried,
         "bridges": hr.bridges,
     }
+    # Standzeile der App: fuer Ideen-Schritte deutsche Saetze statt Rohtext (Arbeitslauf 2).
+    from .ideen_standzeile import fuer_app
+    return fuer_app(ereignis, ergebnis=res)
