@@ -978,9 +978,12 @@ class ResearchStartSendsOpenFangKeyTests(unittest.TestCase):
 
                 with mock.patch.dict(os.environ, env), \
                      mock.patch.object(server.subprocess, "Popen", side_effect=spy):
-                    # Mit [Auftrag]: ohne ihn waehlt Lauf 1 keine Adressen und ruft kein Modell.
+                    # Mit Titel und Auftrag fuer Lauf 1: ohne sie waehlt Lauf 1 keine Adressen
+                    # und ruft kein Modell.
                     server._spawn_agent_call("job_v1_0000000000000000000000000K",
-                                             "[Auftrag]\nTicketpreise anderer Stadtfeste vergleichen.")
+                                             "[Auftrag]\nTicketpreise anderer Stadtfeste vergleichen.",
+                                             {"titel": "Stadtfest",
+                                              "auftrag": "Ticketpreise anderer Stadtfeste vergleichen."})
                     deadline = time.monotonic() + 20
                     while "auth" not in seen and time.monotonic() < deadline:
                         time.sleep(0.1)
