@@ -84,3 +84,34 @@ def test_leer_und_duenn() -> None:
               _karte("c", "Ziel", "Ein Ticket fuer alle Verkehrsmittel der Region, in der App gekauft.")]
     t = tore.tor1(karten, [])
     assert t["leer"] == ["a"] and t["duenn"] == ["b"]
+
+
+def test_sinnpruefung_besteht_und_faellt() -> None:
+    gut = [_karte("k1", "Ziel", "Ein Ticket fuer alle Verkehrsmittel der Region kaufen."),
+           _karte("k2", "Nutzer", "Pendler und Gelegenheitsfahrer mit Smartphone im Alltag."),
+           {"id": "wp", "node_type": "dokument", "title": "White Paper", "content": "# Ziel",
+            "metadata": {"art": "white_paper", "quellen": ["k1"]}}]
+    kante = [{"from_node_id": "k1", "to_node_id": "k2"}]
+    ok = tore.sinnpruefung(gut, kante, {"score": 7})
+    assert ok["bestanden"] and ok["gruende"] == [] and ok["zahlen"]["anteil_im_white_paper"] == 0.5
+    schlecht = tore.sinnpruefung(gut[:2] + [_karte("k3", "API", "")], kante, None)
+    assert not schlecht["bestanden"]
+    assert schlecht["gruende"] == ["leere_karten:1", "lose_karten:1", "keine_bewertung", "kein_white_paper"]
+    assert schlecht["leer"] == ["k3"] and schlecht["lose"] == ["k3"]
+    assert tore.sinnpruefung([], [], {"x": 1}, white_paper_pflicht=False)["gruende"] == ["keine_karten"]
+    assert "kein_white_paper" in tore.sinnpruefung(gut[:2], kante, {"score": 1}, white_paper_pflicht=False)["hinweise"]
+
+
+def test_bewertung_null_ist_eine_bewertung() -> None:
+    assert tore.regeln.hat_bewertung({"score": 0}) and tore.regeln.hat_bewertung(0)
+    assert not tore.regeln.hat_bewertung(None) and not tore.regeln.hat_bewertung({"score": None})
+
+
+def test_gruppenkopf_zaehlt_nicht() -> None:
+    kopf = {"id": "g", "node_type": "note", "title": "Sponsoren", "content": "", "metadata": {"gruppen_kopf": True}}
+    karte = _karte("k1", "Hauptsponsor", "Die Brauerei zahlt das Buehnenzelt und die Getraenke.")
+    s = tore.sinnpruefung([kopf, karte], [{"from_node_id": "g", "to_node_id": "k1"}], {"score": 5},
+                          white_paper_pflicht=False)
+    assert s["bestanden"] and s["zahlen"]["notizen"] == 1
+    t = tore.tor1([kopf, karte], [])
+    assert t["notizen"] == 1 and t["leer"] == [] and t["unverbunden"] == ["k1"]

@@ -2,7 +2,8 @@
 
 Serves the stage view (one page) and a small API for it.  Bound to 127.0.0.1.
 
-- Read (GET): ``/`` (page), ``/health`` (no database), ``/api/laeufe``, ``/api/lauf``.
+- Read (GET): ``/`` (page), ``/health`` (no database), ``/api/laeufe``, ``/api/lauf``,
+  ``/api/projekte`` and ``/api/projekt`` (promoted projects and their starting point).
 - Act (POST): ``/api/freigeben`` (release a run after the clarification) and
   ``/api/uebergeben`` (hand the finished design to the Project Space).  Only from
   this page: the browser's ``Origin`` must be this service's own address, the
@@ -19,10 +20,12 @@ Start:  python spaces/shuttles/ansicht_server.py [--port 8162]
 from __future__ import annotations
 
 import argparse
+import hashlib
 import hmac
 import importlib.util
 import json
 import os
+import re
 import secrets
 import sys
 import urllib.parse
@@ -51,6 +54,20 @@ def _load_core():
 
 
 core = _load_core()
+
+
+def _load_tore():
+    spec = importlib.util.spec_from_file_location("spaces_swedesign_tore", HERE / "tore.py")
+    if spec is None or spec.loader is None:
+        raise RuntimeError("tore.py not found next to ansicht_server.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+tore = _load_tore()
+KENNUNG = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+MAX_KARTEN = 600
 
 JSON = "application/json; charset=utf-8"
 HTML = "text/html; charset=utf-8"
@@ -91,6 +108,128 @@ def _run_detail(run_id: str | None) -> dict[str, Any]:
             "uebergabe_bereit": ready}
 
 
+# ── Promoted projects (read only) ──────────────────────────────────────
+# The starting point of a design: the bubble a project was promoted from, with
+# white paper, cards, connections and rating.  A fixed snapshot in
+# projects.metadata["uebergabe"] wins; without one the live bubble is shown and
+# marked as such.  The gate check is always recomputed here, never taken from
+# the snapshot, so a stored "passed" cannot vouch for itself.
+
+def _get(table: str, params: Any) -> list:
+    rows = core._request("GET", table, params=dict(params))
+    return rows if isinstance(rows, list) else []
+
+
+def _projects() -> dict[str, Any]:
+    # Only the snapshot's version, not the snapshot: a list must not carry up to 600 000 characters per row.
+    rows = _get("projects", {"select": "id,name,status,created_at,from_idea_id,"
+                                       "stand_version:metadata->uebergabe->>version",
+                             "from_idea_id": "not.is.null", "order": "created_at.desc", "limit": str(LIST_LIMIT)})
+    out = []
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        out.append({"project_id": row.get("id"), "name": row.get("name"), "status": row.get("status"),
+                    "angelegt_am": row.get("created_at"), "bubble_id": row.get("from_idea_id"),
+                    "fester_stand": row.get("stand_version") is not None})
+    return {"projekte": out}
+
+
+def _text(value: Any) -> str:
+    return value if isinstance(value, str) else ""
+
+
+def checksum_state(stand: dict[str, Any]) -> str:
+    """'stimmt', 'falsch' or 'fehlt': sha256 over canonical JSON without am/pruefsumme (befoerdern-uebergabe.md)."""
+    stored = stand.get("pruefsumme")
+    if not isinstance(stored, str) or not stored.startswith("sha256:"):
+        return "fehlt"
+    body = {k: v for k, v in stand.items() if k not in ("am", "pruefsumme")}
+    canonical = json.dumps(body, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    return "stimmt" if hmac.compare_digest(stored, "sha256:" + hashlib.sha256(canonical).hexdigest()) else "falsch"
+
+
+def _from_snapshot(stand: dict[str, Any]) -> tuple[list, list, Any, dict | None]:
+    """Snapshot format (befoerdern-uebergabe.md) back into card/edge rows for the gate check."""
+    cards = [{"id": str(k.get("id")), "node_type": "dokument" if k.get("art") == "dokument" else "note",
+              "title": _text(k.get("titel")), "content": _text(k.get("text")),
+              "metadata": {}, "gruppe": k.get("gruppe") if isinstance(k.get("gruppe"), str) else None}
+             for k in (stand.get("karten") or []) if isinstance(k, dict) and k.get("id")]
+    edges = [{"from_node_id": str(e.get("von")), "to_node_id": str(e.get("nach")), "edge_type": _text(e.get("art"))}
+             for e in (stand.get("kanten") or []) if isinstance(e, dict)]
+    wp = stand.get("white_paper") if isinstance(stand.get("white_paper"), dict) else None
+    paper = {"titel": _text(wp.get("titel")), "text": _text(wp.get("text"))} if wp else None
+    cards = cards[:MAX_KARTEN]
+    if wp:
+        # As a document card, so the gate check counts its coverage like for a live bubble.
+        sources = [str(q) for q in (wp.get("quellen") or []) if q]
+        cards.append({"id": str(wp.get("node_id") or "white_paper"), "node_type": "dokument", "title": paper["titel"],
+                      "content": paper["text"], "metadata": {"art": "white_paper", "quellen": sources}})
+    return cards, edges, stand.get("bewertung"), paper
+
+
+def _from_live(bubble: dict[str, Any], cards: list, edges: list) -> tuple[list, list, Any, dict | None]:
+    meta = bubble.get("metadata") if isinstance(bubble.get("metadata"), dict) else {}
+    # F2: only an empty field means no rating; a score of 0 is one.
+    rating = meta.get("bewertung") or ({"score": bubble["score"]} if bubble.get("score") is not None else None)
+    heads = {k.get("id"): _text(k.get("title")) for k in cards if tore.ist_gruppenkopf(k)}
+    group_of = {e.get("to_node_id"): heads[e.get("from_node_id")] for e in edges if e.get("from_node_id") in heads}
+    for k in cards:
+        k["gruppe"] = group_of.get(k.get("id"))
+    papers = [k for k in cards if tore.ist_white_paper(k)]
+    newest = max(papers, key=lambda k: str(k.get("updated_at") or "")) if papers else None
+    paper = {"titel": _text(newest.get("title")), "text": _text(newest.get("content"))} if newest else None
+    return cards[:MAX_KARTEN], edges, rating, paper
+
+
+def _project_detail(project_id: str | None) -> tuple[int, dict[str, Any]]:
+    if not project_id or not KENNUNG.match(project_id):
+        return 400, {"error": "invalid_arguments: project_id"}
+    rows = _get("projects", {"select": "id,name,status,created_at,from_idea_id,metadata",
+                             "id": f"eq.{project_id}", "limit": "1"})
+    if not rows or not isinstance(rows[0], dict):
+        return 404, {"error": "projekt_unbekannt"}
+    row = rows[0]
+    meta = row.get("metadata") if isinstance(row.get("metadata"), dict) else {}
+    bubble_id = row.get("from_idea_id")
+    head = {"project_id": row.get("id"), "name": row.get("name"), "status": row.get("status"),
+            "angelegt_am": row.get("created_at"), "bubble_id": bubble_id}
+    stand = meta.get("uebergabe")
+    checksum = None
+    if isinstance(stand, dict):
+        if stand.get("version") != 1:
+            return 200, {"projekt": head, "quelle": "format_unbekannt", "version": stand.get("version")}
+        cards, edges, rating, paper = _from_snapshot(stand)
+        source, stand_am, bubble_view = "fester_stand", stand.get("am"), None
+        checksum = checksum_state(stand)
+    else:
+        if not isinstance(bubble_id, str) or not KENNUNG.match(bubble_id):
+            return 200, {"projekt": head, "quelle": "bubble_fehlt"}
+        try:
+            bubble, cards, edges = tore.lade_bubble(bubble_id, get=_get)
+        except LookupError:
+            return 200, {"projekt": head, "quelle": "bubble_fehlt"}
+        cards, edges, rating, paper = _from_live(bubble, cards, edges)
+        source, stand_am = "lebend", None
+        bubble_view = {"titel": bubble.get("title"), "status": bubble.get("status")}
+    notes = [k for k in cards if tore.ist_notiz(k)]
+    known = {k.get("id") for k in notes}
+    return 200, {
+        "projekt": head,
+        "quelle": source,
+        "stand_am": stand_am,
+        "pruefsumme": checksum,
+        "bubble": bubble_view,
+        "bewertung": rating,
+        "white_paper": paper,
+        "karten": [{"id": k.get("id"), "titel": _text(k.get("title")), "text": _text(k.get("content")),
+                    "gruppe": k.get("gruppe")} for k in notes],
+        "kanten": [{"von": e.get("from_node_id"), "nach": e.get("to_node_id"), "art": e.get("edge_type")}
+                   for e in edges if e.get("from_node_id") in known and e.get("to_node_id") in known],
+        "pruefung": tore.sinnpruefung(cards, edges, rating),
+    }
+
+
 def _status_for(message: str) -> int:
     if message.startswith("lauf_unbekannt"):
         return 404
@@ -119,6 +258,11 @@ def respond(path: str) -> tuple[int, str, bytes]:
         if route == "/api/lauf":
             run_ids = query.get("run_id")
             return _json(200, _run_detail(run_ids[0] if run_ids else None))
+        if route == "/api/projekte":
+            return _json(200, _projects())
+        if route == "/api/projekt":
+            ids = query.get("project_id")
+            return _json(*_project_detail(ids[0] if ids else None))
     except core.ToolError as exc:
         return _json(_status_for(str(exc)), {"error": str(exc)})
     return _json(404, {"error": "unbekannter_pfad"})

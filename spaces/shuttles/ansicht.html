@@ -123,6 +123,12 @@
 
   .leer { text-align: center; padding: 48px 20px; }
   .leer h2 { font-size: 20px; margin: 0 0 8px; }
+  #bereiche { margin: 0; }
+  .karte.mangel { border-color: rgba(240, 180, 70, .55); }
+  .karte .marken { font-size: 12px; color: var(--warn); }
+  .karte .text { white-space: pre-line; color: var(--leise); font-size: 14px; max-height: 9em; overflow: auto; }
+  .papier { white-space: pre-line; }
+  .hinweis { margin-top: 14px; font-size: 13px; color: var(--leise); }
   .leer .beispiel { display: inline-block; margin: 6px 0; padding: 8px 14px; border-radius: 10px; background: var(--flaeche-2); border: 1px solid var(--linie); }
 </style>
 </head>
@@ -130,7 +136,12 @@
 <header class="breite">
   <div class="kopfzeile">
     <div class="ueber">SWE Design · von der Idee zum Bauplan</div>
+    <div class="reiter" id="bereiche" role="tablist" aria-label="Bereich">
+      <button type="button" role="tab" data-bereich="projekte">Projekte</button>
+      <button type="button" role="tab" data-bereich="entwuerfe">Entwürfe</button>
+    </div>
     <label class="leise" id="wahl-rahmen" hidden>Entwurf <select id="wahl" aria-label="Entwurf wählen"></select></label>
+    <label class="leise" id="projekt-rahmen" hidden>Projekt <select id="projekt-wahl" aria-label="Projekt wählen"></select></label>
   </div>
   <h1 id="titel"></h1>
   <p class="satz" id="satz"></p>
@@ -394,7 +405,114 @@ function leer(text, fehler) {
   t.append(box);
 }
 
+// ── Projekte: der Ausgangspunkt aus einer beförderten Bubble (nur lesen) ──
+const proj = { liste: [], id: new URLSearchParams(location.search).get("projekt"), daten: null, roh: "", fehler: "", ansicht: "karten" };
+const GRUND = { keine_karten: "keine Karten", leere_karten: "leere Karten", lose_karten: "lose Karten", keine_bewertung: "keine Bewertung", kein_white_paper: "kein White Paper" };
+const HINWEIS = { duenne_karten: "dünne Karten", kein_white_paper: "kein White Paper", dubletten: "mögliche Dubletten", widerspruchs_kandidaten: "mögliche Widersprüche" };
+const lesbar = (codes, namen) => codes.map(c => { const [k, n] = c.split(":"); return (namen[k] || k) + (n ? ": " + n : ""); });
+const prozent = (x) => x == null ? "–" : Math.round(x * 100) + " %";
+function bewertungText(b) {
+  if (b == null) return "keine";
+  if (typeof b !== "object") return String(b);
+  if ("score" in b) return String(b.score);
+  if ("wert" in b) return String(b.wert);
+  return Object.entries(b).slice(0, 4).map(([k, v]) => `${k}: ${typeof v === "object" ? "…" : v}`).join(" · ");
+}
+
+function zeichneProjekt() {
+  ["jetzt", "band"].forEach(id => { document.getElementById(id).hidden = true; });
+  const t = document.getElementById("tafel"); t.replaceChildren();
+  const setze = (id, s) => { document.getElementById(id).textContent = s; };
+  if (proj.fehler) { setze("titel", ""); setze("satz", ""); setze("herkunft", ""); const b = el("div", null, "leer"); b.append(el("h2", "Die Projekte lassen sich gerade nicht lesen."), el("p", proj.fehler, "leise")); t.append(b); return; }
+  if (!proj.liste.length) {
+    setze("titel", ""); setze("satz", ""); setze("herkunft", "");
+    const b = el("div", null, "leer");
+    b.append(el("h2", "Noch kein befördertes Projekt."), el("p", "Befördere eine Bubble, die die Sinnprüfung besteht. Sie erscheint dann hier als Ausgangspunkt für die Anforderungen.", "leise"));
+    t.append(b); return;
+  }
+  const d = proj.daten; if (!d) return;
+  const p = d.projekt;
+  setze("titel", p.name || "Projekt");
+  setze("satz", "Ausgangspunkt für die Anforderungen: was aus der Bubble mitkommt.");
+  const stand = d.quelle === "fester_stand" ? `fester Stand vom ${datum(d.stand_am)}` : d.quelle === "lebend" ? "noch kein fester Stand: die Bubble, wie sie gerade ist" : "die Bubble ist nicht mehr da";
+  setze("herkunft", `Befördert ${datum(p.angelegt_am)} · ${stand}`);
+  if (d.quelle === "bubble_fehlt") { t.append(el("p", "Zu diesem Projekt gibt es keine Bubble mehr. Es gibt nichts zu zeigen.", "leise")); return; }
+  if (d.quelle === "format_unbekannt") { setze("herkunft", `Befördert ${datum(p.angelegt_am)}`); t.append(el("p", `Der mitgegebene Stand hat ein Format, das diese Ansicht nicht kennt (Version ${d.version}).`, "meldung fehler")); return; }
+  if (d.pruefsumme === "falsch") t.append(el("div", "Achtung: Der Stand wurde nach dem Befördern verändert. Die Prüfsumme passt nicht mehr.", "meldung fehler"));
+
+  const s = d.pruefung, z = s.zahlen, box = el("div", null, "pruefungen");
+  [[s.bestanden, s.bestanden ? "Sinnprüfung bestanden" : "Sinnprüfung nicht bestanden", s.bestanden ? (s.hinweise.length ? "Hinweise: " + lesbar(s.hinweise, HINWEIS).join(", ") : "keine Hinweise") : lesbar(s.gruende, GRUND).join(", ")],
+   [d.bewertung != null, "Bewertung", bewertungText(d.bewertung)],
+   [!!d.white_paper && (z.anteil_im_white_paper ?? 0) >= 0.8, d.white_paper ? "White Paper" : "Kein White Paper", d.white_paper ? `deckt ${prozent(z.anteil_im_white_paper)} der Karten ab` : "Anforderungen nur aus den Karten"],
+  ].forEach(([ok, titel, text]) => { const x = el("div", null, "pruefung " + (ok ? "gut" : "offen")); const tx = el("div"); tx.append(el("strong", titel), el("span", text, "leise")); x.append(el("span", ok ? "✓" : "!", "marke"), tx); box.append(x); });
+  t.append(box);
+
+  const r = el("div", null, "reiter"); r.setAttribute("role", "tablist");
+  [["karten", `Karten · ${d.karten.length}`], ["verbindungen", `Verbindungen · ${d.kanten.length}`], ["papier", "White Paper"]].forEach(([k, text]) => {
+    const b = knopf(text, "", () => { proj.ansicht = k; zeichneProjekt(); });
+    b.setAttribute("role", "tab"); b.setAttribute("aria-selected", String(proj.ansicht === k)); if (k === "papier" && !d.white_paper) b.disabled = true; r.append(b);
+  });
+  t.append(r);
+  const titel = Object.fromEntries(d.karten.map(k => [k.id, k.titel || "ohne Titel"]));
+  if (proj.ansicht === "papier" && d.white_paper) {
+    const doc = el("div", null, "dokument"); doc.append(el("h3", d.white_paper.titel || "White Paper"), el("div", d.white_paper.text, "papier")); t.append(doc);
+  } else if (proj.ansicht === "verbindungen") {
+    const tab = el("table"); const kopf = el("tr"); kopf.append(el("th", "Von"), el("th", "Nach"), el("th", "Art")); tab.append(kopf);
+    d.kanten.forEach(e => { const tr = el("tr"); tr.append(el("td", titel[e.von]), el("td", titel[e.nach]), el("td", e.art || "", "leise")); tab.append(tr); });
+    t.append(d.kanten.length ? tab : el("p", "Keine Verbindungen.", "leise"));
+  } else {
+    const leer = new Set(s.leer), lose = new Set(s.lose), g = el("div", null, "gitter");
+    [...d.karten].sort((a, b) => (leer.has(b.id) + lose.has(b.id)) - (leer.has(a.id) + lose.has(a.id))).forEach(k => {
+      const mangel = [leer.has(k.id) && "leer", lose.has(k.id) && "lose"].filter(Boolean);
+      const x = el("div", null, "karte" + (mangel.length ? " mangel" : ""));
+      if (mangel.length) x.append(el("div", mangel.join(" · "), "marken"));
+      if (k.gruppe) x.append(el("div", k.gruppe, "prio"));
+      x.append(el("strong", k.titel || "ohne Titel")); if (k.text) x.append(el("div", k.text, "text"));
+      g.append(x);
+    });
+    t.append(g);
+  }
+  t.append(el("p", "Nur lesen. Anforderungen entstehen hier erst, wenn du den Entwurf startest.", "hinweis"));
+}
+
+async function projekteLaden() {
+  try {
+    const r = await fetch("/api/projekte");
+    if (!r.ok) { proj.fehler = "Prüf, ob die Datenbank erreichbar ist. Die Seite versucht es weiter."; return; }
+    proj.fehler = ""; proj.liste = (await r.json()).projekte || [];
+    const wahl = document.getElementById("projekt-wahl");
+    wahl.replaceChildren(...proj.liste.map(x => { const o = el("option", `${x.name} · ${datum(x.angelegt_am)}`); o.value = x.project_id; return o; }));
+    if (!proj.liste.some(x => x.project_id === proj.id)) proj.id = proj.liste[0]?.project_id || null;
+    wahl.value = proj.id || "";
+  } catch (_) { proj.fehler = "Der Dienst antwortet nicht. Die Seite versucht es weiter."; }
+}
+
+async function projektLaden() {
+  if (!proj.id) { proj.daten = null; return; }
+  try {
+    const r = await fetch("/api/projekt?project_id=" + encodeURIComponent(proj.id));
+    const text = await r.text();
+    if (!r.ok) { proj.fehler = "Dieses Projekt lässt sich gerade nicht lesen."; return; }
+    proj.fehler = "";
+    if (text !== proj.roh) { proj.roh = text; proj.daten = JSON.parse(text); }
+  } catch (_) { proj.fehler = "Der Dienst antwortet nicht. Die Seite versucht es weiter."; }
+}
+
+async function projekteZeigen() {
+  await projekteLaden(); await projektLaden();
+  if (zustand.bereich === "projekte") { document.getElementById("projekt-rahmen").hidden = proj.liste.length < 2; zeichneProjekt(); }
+}
+
+function bereich(name) {
+  zustand.bereich = name;
+  document.querySelectorAll("#bereiche button").forEach(b => b.setAttribute("aria-selected", String(b.dataset.bereich === name)));
+  document.getElementById("projekt-rahmen").hidden = name !== "projekte" || proj.liste.length < 2;
+  if (name === "projekte") { document.getElementById("wahl-rahmen").hidden = true; projekteZeigen(); }
+  else { zustand.roh = ""; wahlLaden(); laden(); }
+}
+
 function zeichne() {
+  if (zustand.bereich === "projekte") return;
   const d = zustand.daten;
   if (zustand.fehler) return leer(zustand.fehler, true);
   if (!d || !d.lauf) return leer();
@@ -460,9 +578,14 @@ async function laden() {
 document.getElementById("wahl").addEventListener("change", (e) => {
   zustand.runId = e.target.value; zustand.gewaehlt = null; zustand.roh = ""; zustand.meldung = null; zustand.bestaetigen = false; laden();
 });
-laden(); wahlLaden();
-setInterval(() => { if (!zustand.sendet) laden(); }, 2000);
-setInterval(wahlLaden, 15000);
+document.getElementById("projekt-wahl").addEventListener("change", (e) => {
+  proj.id = e.target.value; proj.roh = ""; proj.daten = null; proj.ansicht = "karten"; projekteZeigen();
+});
+document.querySelectorAll("#bereiche button").forEach(b => b.addEventListener("click", () => bereich(b.dataset.bereich)));
+// Mit ?projekt=<id> (Sprung nach dem Befördern) oder wenn es noch keinen Entwurf gibt: Projekte zuerst.
+bereich(new URLSearchParams(location.search).get("bereich") === "entwuerfe" ? "entwuerfe" : "projekte");
+setInterval(() => { if (zustand.bereich === "entwuerfe" && !zustand.sendet) laden(); }, 2000);
+setInterval(() => { if (zustand.bereich === "entwuerfe") wahlLaden(); else projekteZeigen(); }, 15000);
 </script>
 </body>
 </html>

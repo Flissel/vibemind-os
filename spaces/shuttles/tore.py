@@ -24,13 +24,39 @@ Start:  python spaces/shuttles/tore.py <bubble_id> [--json]
 from __future__ import annotations
 
 import difflib
+import importlib.util
 import json
 import os
 import re
 import sys
 import urllib.parse
 import urllib.request
-from typing import Any, Iterable, Mapping, Sequence
+from pathlib import Path
+from typing import Any, Callable, Iterable, Mapping, Sequence
+
+
+def _lade_kartenregeln():
+    pfad = Path(__file__).resolve().parents[1] / "_contract" / "kartenregeln.py"
+    spec = importlib.util.spec_from_file_location("spaces_contract_kartenregeln", pfad)
+    if spec is None or spec.loader is None:
+        raise RuntimeError("spaces/_contract/kartenregeln.py fehlt")
+    modul = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(modul)
+    return modul
+
+
+# Card rules and the promotion gate live once in spaces/_contract/kartenregeln.py (shared with the ideas space).
+regeln = _lade_kartenregeln()
+LEER_UNTER_WOERTERN = regeln.LEER_UNTER_WOERTERN
+DUENN_UNTER_ZEICHEN = regeln.DUENN_UNTER_ZEICHEN
+woerter = regeln.woerter
+ist_dokument = regeln.ist_dokument
+ist_white_paper = regeln.ist_white_paper
+ist_gruppenkopf = regeln.ist_gruppenkopf
+ist_notiz = regeln.ist_notiz
+ist_leer = regeln.ist_leer
+ist_duenn = regeln.ist_duenn
+sinnpruefung = regeln.sinnpruefung
 
 TITEL_AEHNLICH = 0.88
 TEXT_AEHNLICH = 0.70
@@ -38,8 +64,6 @@ SCHINDEL = 3
 DUENN_AB = 1
 AUSREICHEND_AB = 3
 MAX_KANDIDATEN = 40
-LEER_UNTER_WOERTERN = 3
-DUENN_UNTER_ZEICHEN = 40
 
 # Ten sections a software project needs.  Keywords are lowercase stems, matched on word starts.
 PRUEFLISTE: dict[str, tuple[str, ...]] = {
@@ -77,10 +101,6 @@ def norm(text: Any) -> str:
     return " ".join(_WORT.findall(str(text or "").lower()))
 
 
-def woerter(text: Any) -> list[str]:
-    return _WORT.findall(str(text or "").lower())
-
-
 def schindeln(text: Any, n: int = SCHINDEL) -> set[tuple[str, ...]]:
     w = woerter(text)
     return {tuple(w[i:i + n]) for i in range(max(0, len(w) - n + 1))}
@@ -99,25 +119,6 @@ def zahlen(text: Any) -> set[str]:
 def kurz(text: Any, laenge: int = 60) -> str:
     t = " ".join(str(text or "").split())
     return t if len(t) <= laenge else t[:laenge - 1] + "…"
-
-
-def ist_dokument(karte: Mapping[str, Any]) -> bool:
-    return karte.get("node_type") == "dokument"
-
-
-def ist_white_paper(karte: Mapping[str, Any]) -> bool:
-    meta = karte.get("metadata") if isinstance(karte.get("metadata"), dict) else {}
-    return ist_dokument(karte) and meta.get("art") == "white_paper"
-
-
-def ist_leer(karte: Mapping[str, Any]) -> bool:
-    """A card whose text says next to nothing (the title alone is not content)."""
-    return len(woerter(karte.get("content"))) < LEER_UNTER_WOERTERN
-
-
-def ist_duenn(karte: Mapping[str, Any]) -> bool:
-    """A card with a short text: a heading or a keyword list, not yet a statement."""
-    return len(" ".join(str(karte.get("content") or "").split())) < DUENN_UNTER_ZEICHEN
 
 
 # ----------------------------------------------------------------------
@@ -223,15 +224,9 @@ def tor1(karten: Sequence[Mapping[str, Any]], kanten: Sequence[Mapping[str, Any]
     """Gate 1 for one bubble: everything countable before it is promoted."""
     dokumente = [k for k in karten if ist_dokument(k)]
     white_papers = [k for k in dokumente if ist_white_paper(k)]
-    notizen = [k for k in karten if not ist_dokument(k)]
-    ids = {k.get("id") for k in karten}
+    notizen = [k for k in karten if ist_notiz(k)]
     notiz_ids = [k.get("id") for k in notizen]
-
-    verbunden: set[str] = set()
-    for e in kanten:
-        if e.get("from_node_id") in ids and e.get("to_node_id") in ids:
-            verbunden.update((e.get("from_node_id"), e.get("to_node_id")))
-    unverbunden = [k.get("id") for k in notizen if k.get("id") not in verbunden]
+    unverbunden = regeln.lose_karten(karten, kanten)
     leer = [k.get("id") for k in notizen if ist_leer(k)]
     duenn = [k.get("id") for k in notizen if ist_duenn(k) and k.get("id") not in leer]
 
@@ -286,11 +281,17 @@ def _get(tabelle: str, params: Mapping[str, str]) -> list:
     return daten if isinstance(daten, list) else []
 
 
-def lade_bubble(bubble_id: str) -> tuple[dict, list, list]:
-    bubble = _get("ideas", {"select": "id,title,status,promoted_to_project_id", "id": f"eq.{bubble_id}",
-                            "limit": "1"})
+def lade_bubble(bubble_id: str, get: Callable[[str, Mapping[str, str]], list] | None = None
+                ) -> tuple[dict, list, list]:
+    """Bubble row, its cards and every edge touching them (GET only).
+
+    ``get(tabelle, params)`` defaults to the env-credential reader; the stage view passes its own.
+    """
+    _get = get or globals()["_get"]
+    bubble = _get("ideas", {"select": "id,title,status,promoted_to_project_id,score,metadata",
+                            "id": f"eq.{bubble_id}", "limit": "1"})
     if not bubble:
-        raise SystemExit("bubble_unbekannt")
+        raise LookupError("bubble_unbekannt")
     karten = _get("canvas_nodes", {"select": "id,node_type,title,content,metadata,updated_at",
                                    "linked_idea_id": f"eq.{bubble_id}", "limit": "2000"})
     ids = [k["id"] for k in karten if isinstance(k, dict) and k.get("id")]
@@ -310,7 +311,11 @@ def main(argv: Sequence[str]) -> int:
     if not argv:
         print(__doc__)
         return 2
-    bubble, karten, kanten = lade_bubble(argv[0])
+    try:
+        bubble, karten, kanten = lade_bubble(argv[0])
+    except LookupError as exc:
+        print(exc, file=sys.stderr)
+        return 1
     ergebnis = {"bubble": {k: bubble.get(k) for k in ("id", "status")}, "tor1": tor1(karten, kanten)}
     print(json.dumps(ergebnis, ensure_ascii=False, indent=1))
     return 0
