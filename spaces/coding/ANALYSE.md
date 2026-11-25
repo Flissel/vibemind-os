@@ -1,4 +1,4 @@
-# Coding-Engine: Analyse für das Gespräch mit Felix
+# Coding-Engine: Analyse für das Gespräch mit dem Nutzer
 
 Stand 23.11.2026, Engine-Zweig `cc/space-coding` (Kopf `bc7fd87`). Nur gelesen: nichts gelöscht, nichts umgebaut,
 kein Lauf. Vorlage zum Bereden, keine Entscheidung.
@@ -65,6 +65,11 @@ Wer eines davon von Hand startet, findet es lebendig.
 | Wurzelskripte | `run_generation` (belegt), `run_engine`, `run_pipeline`, `gen_phase`, `gen_agents`, `run_clean`, `check_compile_all` | 8 | 2.479 | 1 von 8 | |
 
 ## 3. Toter Code in drei Klassen
+
+> **Berichtigung 25.11.2026:** Die Einstufung als „tot“ in diesem Abschnitt und in Abschnitt 6 stimmt für
+> `web-app`, `dashboard-app`, `src/api`/`workers`, die SoM-Brücke, `src/mind` und `src/agents` nicht. Diese Teile
+> werden benutzt (VNC-Ansicht beim Bauen, Vibe-Coder, Frontend der Engine). Die Löschung ist zurückgenommen,
+> siehe `TOTER_CODE.md`.
 
 **(a) Nie importiert:** 121 Module, 34.044 Zeilen. Die größten Blöcke:
 
@@ -146,10 +151,10 @@ Aufwand grob: S = Stunden, M = ein bis zwei Tage, L = eine Woche und mehr.
 | `src/services`-Stubs (668 Dateien, ≈200.000 Zeilen) und ihre Tests | **entfernen** | erzeugte Vorlagen ohne Aufrufer | gering; die 8 echten Dienste vorher heraustrennen | S |
 | `web-app/backend-app`-Doppel, `agent.py.backup`, `agent_new.py` | **entfernen** | byteweise Kopien und Sicherungen | sehr gering | S |
 | Society of Mind (`src/agents`, `src/mind`, SoM-Brücke, `src/teams`, `src/engine/hybrid_pipeline`) | **stilllegen** (Archivzweig), später entfernen | Einstiege seit März gelöscht; im Betrieb aus | mittel: enthält Ideen für Glied 5 und 6 (Prüfer, Reparatur) | M |
-| Weitere Modellwege (Kilo, CLI, SDK, Ollama, Anthropic, OpenAI, OpenRouter) | **entfernen**, wenn OpenFang der einzige Zugang bleibt | Abo statt API-Budget; sieben Wege für einen | mittel: Felix-Frage 2 | M |
+| Weitere Modellwege (Kilo, CLI, SDK, Ollama, Anthropic, OpenAI, OpenRouter) | **entfernen**, wenn OpenFang der einzige Zugang bleibt | Abo statt API-Budget; sieben Wege für einen | mittel: Frage 2 | M |
 | MasterOrchestrator mit Minibook/Ollama, „Pipeline v2“, Colony, Job-Queue mit Worker, `cell_cli`, `infra/control_server` | **stilllegen**, dann entfernen | alte Generationen, nicht eingebunden | gering | S–M |
 | Alte Job-API und `code.*`-Einträge im Gehirn-Verzeichnis | **ersetzen** durch `coding.*` auf den Dienst des Space | schreibt nie Dateien; `/api/preview` gibt es nicht | gering; Änderung im Gehirn liegt bei der Koordination | S |
-| `dashboard-app`, `web-app/front` | **stilllegen** | Der Project Space hat seine eigene Seite | gering, wenn niemand sie benutzt (Felix-Frage 4) | S |
+| `dashboard-app`, `web-app/front` | **stilllegen** | Der Project Space hat seine eigene Seite | gering, wenn niemand sie benutzt (Frage 4; berichtigt 25.11.: benutzt, bleibt) | S |
 | Ungeschützte Wege (Fixall-POST, npm/Docker/Dev-Server-Aufgaben, `--db-schema`) | **hinter den OpenFang-Schalter legen** | sonst Fremdzugriffe, sobald eine Aufgabe so heißt | gering | S |
 | Glied 4 bis 6: Bau, Laufprüfung, Reparatur | **neu bauen**, schmal: npm-Bau in einem abgeschotteten Ordner, Start-und-Antwort-Prüfung, Reparatur als zweite OpenFang-Anfrage mit der Fehlermeldung | Ohne das kommt keine fertige App heraus | mittel: npm geht ins Netz, Speicher am Rechner knapp | L |
 | `CLAUDE.md` der Engine | **neu schreiben** | beschreibt einen Weg, den es nicht mehr gibt | keins | S |
@@ -157,7 +162,7 @@ Aufwand grob: S = Stunden, M = ein bis zwei Tage, L = eine Woche und mehr.
 Reihenfolge, falls gewünscht: zuerst die beiden reinen Entfernungen (Stubs, Kopien): risikoarm, etwa 210.000 Zeilen.
 Dann Stilllegen auf einen Archivzweig. Dann die Glieder 4 bis 6.
 
-## 7. Fragen, die nur Felix beantworten kann
+## 7. Fragen, die nur der Nutzer beantworten kann
 
 1. **Was ist die „fertige App“ als erstes Ziel?** Ein Node-Paket mit Tests, eine Web-App mit Oberfläche, oder Frontend,
    Backend und Datenbank? Davon hängt ab, ob npm, Prisma, Docker und Vorschau überhaupt gebraucht werden.
@@ -166,5 +171,7 @@ Dann Stilllegen auf einen Archivzweig. Dann die Glieder 4 bis 6.
 3. **Ist die Society of Mind (Agentenschwarm mit EventBus) noch Ziel**, oder darf sie in ein Archiv? Sie ist mit Abstand
    der größte Block, der nicht läuft.
 4. **Benutzt noch jemand `dashboard-app` oder `web-app`?** Oder ersetzt die Seite des Project Space beide?
+   *Antwort 25.11.: Ja, beide werden benutzt, dazu die VNC-Ansicht. Die Seite des Project Space ersetzt sie nicht, sie
+   kommt hinzu.*
 5. **Wie wird entfernt?** Löschen auf dem Hauptzweig (die Geschichte bleibt in git), oder erst ein Archivzweig oder Tag
    im öffentlichen Repo der Engine?
