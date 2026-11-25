@@ -2281,7 +2281,8 @@ class PlanExecutor:
                 from .herkunft import ABLEHNUNG, tor_mcp
                 _ziel_teile = target.split(":", 3)
                 if not tor_mcp(plan_ctx.get("eingabe_herkunft"), _ziel_teile[2], _ziel_teile[3],
-                               getattr(mcp_authority, "required_origin", "")):
+                               getattr(mcp_authority, "required_origin", ""),
+                               getattr(mcp_authority, "allowed_entries", ())):
                     return HopResult(
                         step_id=hop.step_id, ok=False, error=ABLEHNUNG,
                         capability=hop.capability, target=target,

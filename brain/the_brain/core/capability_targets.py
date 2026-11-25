@@ -1018,7 +1018,8 @@ class McpExecutor(_BaseRemoteExecutor):
         # Aufruf am Planausfuehrer vorbei hierher kommt. Vor jeder Anfrage an OpenFang.
         from .herkunft import ABLEHNUNG, tor_mcp
         if not tor_mcp(runtime_context.eingabe_herkunft, self.server, self.tool,
-                       getattr(authority, "required_origin", "")):
+                       getattr(authority, "required_origin", ""),
+                       getattr(authority, "allowed_entries", ())):
             raise PermissionError(ABLEHNUNG)
         prepared = RuntimeAuthorityClient.from_environment().prepare_invocation(runtime_context)
         if isinstance(prepared, RuntimeAuthorityPending):
@@ -1247,6 +1248,8 @@ class McpAuthority:
     event_id: str = ""
     # "betreiber": nur aus einer Eingabe des Betreibers (core/herkunft.tor_mcp), sonst leer.
     required_origin: str = ""
+    # Eingaenge aus Weg 2, die diese Art zusaetzlich zu "getippt" oeffnen (nur Lesearten, herkunft.NUR_LESEND).
+    allowed_entries: tuple[str, ...] = ()
 
     @property
     def target(self) -> str:
@@ -1296,6 +1299,17 @@ def _mcp_authority(
         raise RuntimeError(
             f"deterministic MCP event '{event_id}' has unknown required_origin"
         )
+    allowed_entries = spec.get("allowed_entries")
+    if allowed_entries is not None:
+        from .herkunft import EINGAENGE_WEG2, NUR_LESEND
+        # Geschlossen scheitern: nur bekannte Eingaenge, nur an einer Leseart, die den Betreiber verlangt.
+        if (not isinstance(allowed_entries, list) or not allowed_entries
+                or not all(isinstance(e, str) and e in EINGAENGE_WEG2 for e in allowed_entries)
+                or required_origin != "betreiber"
+                or not isinstance(values["tool"], str) or values["tool"].strip() not in NUR_LESEND):
+            raise RuntimeError(
+                f"deterministic MCP event '{event_id}' has invalid allowed_entries"
+            )
     allowed_servers = space.get("mcp_servers")
     if not isinstance(allowed_servers, list) or values["server"].strip() not in {
         item.strip() for item in allowed_servers
@@ -1323,6 +1337,7 @@ def _mcp_authority(
         space_id=space_id,
         event_id=event_id,
         required_origin=required_origin or "",
+        allowed_entries=tuple(allowed_entries or ()),
     )
 
 

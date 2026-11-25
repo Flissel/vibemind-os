@@ -3831,13 +3831,21 @@ async def _multihop_execute(request: Request):
     # "getippt" behauptet nicht der Aufrufer: Die App belegt es je Satz mit einem Zeichen aus dem
     # gemeinsamen Schluessel. Ein mitgebrachter Plan gilt nie als getippt.
     from core.desktop_tagesrest import KOPF_EINGABE as _KOPF_EINGABE, herkunft_pruefen as _herkunft_pruefen
+    _eingabe_herkunft = _herkunft_pruefen(
+        body.get("context"), str(body.get("intent") or body.get("message") or "").strip(),
+        request.headers.get(_KOPF_EINGABE),
+        plan_vom_aufrufer=body.get("plan") is not None,
+    )
+    # Weg 2: Telegram-Chat des Betreibers mit Schluessel (nur Lesearten, core/herkunft). Getippt gewinnt;
+    # ein mitgebrachter Plan zaehlt auch hier nie.
+    if _eingabe_herkunft is None and body.get("plan") is None:
+        from core.herkunft import (KOPF_CHAT as _KOPF_CHAT, KOPF_EINGANG as _KOPF_EINGANG,
+                                   KOPF_SCHLUESSEL as _KOPF_SCHLUESSEL, telegram_eingang as _telegram_eingang)
+        _eingabe_herkunft = _telegram_eingang(
+            request.headers.get(_KOPF_EINGANG), request.headers.get(_KOPF_SCHLUESSEL),
+            request.headers.get(_KOPF_CHAT), os.environ)
     exec_result = await _asyncio.to_thread(
-        pe.execute, plan, antwortkanal=antwortkanal,
-        eingabe_herkunft=_herkunft_pruefen(
-            body.get("context"), str(body.get("intent") or body.get("message") or "").strip(),
-            request.headers.get(_KOPF_EINGABE),
-            plan_vom_aufrufer=body.get("plan") is not None,
-        ),
+        pe.execute, plan, antwortkanal=antwortkanal, eingabe_herkunft=_eingabe_herkunft,
     )
     # MH-5a (Phase 0) — top-level plan_id: the reward-capable correlate.
     # POST /api/multihop/plan/{plan_id}/reward and /api/decisions/reward both

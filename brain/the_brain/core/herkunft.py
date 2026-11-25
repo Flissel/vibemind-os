@@ -4,9 +4,11 @@ Eigenstaendiges Modul, nur Standardbibliothek, uebernommen aus
 ``spaces/auftragsbuch/lieferung/herkunft`` (Block 2). Eingebaut ist bisher nur Weg 1: der getippte Satz
 der App (``X-Vibemind-Eingabe``, geprueft in ``desktop_tagesrest.herkunft_pruefen``), der als
 ``plan_ctx["eingabe_herkunft"] == "getippt"`` im Planausfuehrer ankommt (``tor_mcp``). Weg 2 (Eingang mit
-Schluessel) ist noch nicht angeschlossen. Der Eingang weist sich mit einem Schluessel aus; in der
-Umgebung steht nur dessen SHA-256 (``BRAIN_EINGANG_<NAME>_SHA256``). Nichts hier wirft
-eine Ausnahme, und kein Schluessel erscheint in einer Meldung oder einem ``repr``.
+Schluessel) ist nur fuer Telegram angeschlossen (``telegram_eingang``): Schluessel UND Chat des Betreibers
+ergeben ``"eingang:telegram-betreiber"``, und das oeffnet nur Arten, die im Verzeichnis den Eingang nennen
+(``allowed_entries``) und hier in ``NUR_LESEND`` stehen; nie etwas Schreibendes. Der Eingang weist sich mit
+einem Schluessel aus; in der Umgebung steht nur dessen SHA-256 (``BRAIN_EINGANG_<NAME>_SHA256``). Nichts hier
+wirft eine Ausnahme, und kein Schluessel erscheint in einer Meldung oder einem ``repr``.
 """
 from __future__ import annotations
 
@@ -168,14 +170,68 @@ def aus_eingabe_herkunft(eingabe: Any) -> dict[str, Any]:
     return herkunft_bestimmen(eingabe == ART_GETIPPT, lambda: UNBEKANNT)
 
 
-def tor_mcp(eingabe: Any, server: str, tool: str, required_origin: Any) -> bool:
+# --- Weg 2: Telegram-Eingang des Betreibers (nur lesen) ---------------------------------------
+
+EINGANG_TELEGRAM = "telegram-betreiber"
+EINGABE_TELEGRAM = _VORSATZ_EINGANG + EINGANG_TELEGRAM
+KOPF_EINGANG = "X-Brain-Eingang"
+KOPF_SCHLUESSEL = "X-Brain-Eingang-Schluessel"
+KOPF_CHAT = "X-Brain-Eingang-Chat"
+CHAT_VARIABLE = "BRAIN_EINGANG_TELEGRAM_BETREIBER_CHAT"
+# Obergrenze im Code: Weg 2 darf nie mehr als diese Lesearten, egal was im Verzeichnis steht.
+NUR_LESEND: frozenset[str] = frozenset(
+    {"sales_kontakt_finden", "sales_termine_heute", "sales_freigaben_zaehlen", "sales_post_offen"})
+# Eingaenge, die das Verzeichnis an einer Art nennen darf (``allowed_entries``).
+EINGAENGE_WEG2: frozenset[str] = frozenset({EINGANG_TELEGRAM})
+
+
+def telegram_eingang(
+    eingang: Any, schluessel: Any, chat: Any, umgebung: Mapping[str, str]
+) -> str | None:
+    """``"eingang:telegram-betreiber"`` nur, wenn der Eingang so heisst, der Schluessel passt
+    (``eingang_pruefen``) und der Chat genau der des Betreibers ist (``BRAIN_EINGANG_TELEGRAM_BETREIBER_CHAT``).
+    Fehlt eines davon, ``None``: dann zaehlt die Anfrage wie eine ohne Herkunft. Wirft nie."""
+    try:
+        if eingang != EINGANG_TELEGRAM:
+            return None
+        if eingang_pruefen(eingang, schluessel, umgebung) != EINGANG_TELEGRAM:
+            return None
+        erwartet = umgebung.get(CHAT_VARIABLE)
+        if not isinstance(chat, str) or not chat.strip():
+            return None
+        if not isinstance(erwartet, str) or not erwartet.strip():
+            return None
+        if not hmac.compare_digest(chat.strip().encode("utf-8"), erwartet.strip().encode("utf-8")):
+            return None
+        return EINGABE_TELEGRAM
+    except Exception:  # noqa: BLE001 - im Zweifel ohne Herkunft
+        return None
+
+
+def eingang_darf(tool: Any, eingaenge: Any) -> bool:
+    """Darf der Telegram-Eingang diese Art? Nur eine Leseart, die das Verzeichnis fuer ihn freigibt."""
+    try:
+        return (isinstance(tool, str) and tool in NUR_LESEND
+                and isinstance(eingaenge, (tuple, list, frozenset, set))
+                and EINGANG_TELEGRAM in eingaenge)
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def tor_mcp(eingabe: Any, server: str, tool: str, required_origin: Any, eingaenge: Any = ()) -> bool:
     """Tor vor einem MCP-Aufruf eines registrierten Ereignisses (Planausfuehrer und MCP-Ausfuehrer).
 
-    ``required_origin`` steht am Ereignis im Verzeichnis (``config/space_agent_registry.yml``).
+    ``required_origin`` steht am Ereignis im Verzeichnis (``config/space_agent_registry.yml``), ebenso
+    ``eingaenge`` (``allowed_entries``): Nur dort genannte Eingaenge zaehlen, und nur fuer ``NUR_LESEND``.
     Kein Schalter in der Umgebung oeffnet es (anders als ``VIBEMIND_DESKTOP_HERKUNFT``). Wirft nie.
     """
     try:
         ereignis = {"tool": tool, "required_origin": required_origin}
-        return erlaubt_werkzeug(aus_eingabe_herkunft(eingabe), server, tool, ereignis)
+        if eingabe == EINGABE_TELEGRAM:
+            herkunft = (herkunft_bestimmen(False, lambda: EINGANG_TELEGRAM)
+                        if eingang_darf(tool, eingaenge) else {"art": None})
+        else:
+            herkunft = aus_eingabe_herkunft(eingabe)
+        return erlaubt_werkzeug(herkunft, server, tool, ereignis)
     except Exception:  # noqa: BLE001 - im Zweifel ablehnen
         return False
