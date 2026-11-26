@@ -297,3 +297,47 @@ def test_pult_stand_nur_diese_firma_ohne_text(sql):
     assert "left(quelle, 33) = 'marketing-oberflaeche:alpha:reel:'" in befehl
     assert "nachricht" not in befehl and "empfaenger" not in befehl
     assert r["auftraege"][0]["auftrag"] == R_FERTIG and "quelle" not in r["auftraege"][0]
+
+
+# --- S9: Rueckmeldung gesendet / verworfen (102) -------------------------------------------------
+
+def test_stand_zeigt_gesendet_und_verworfen(c, an):
+    an.stand["reel"] = [
+        {"id": VA, "kanal": "linkedin_post", "status": "angenommen", "versand": "gesendet",
+         "versand_am": "2026-11-22 09:00:00+00", "auftrag": R_FERTIG, "angelegt": "2026-11-20 10:00:00+00"},
+        {"id": VA, "kanal": "email", "status": "angenommen", "versand": "verworfen", "auftrag": R_FERTIG,
+         "versand_am": "2026-11-21 09:00:00+00", "angelegt": "2026-11-19 10:00:00+00"},
+        {"id": VA, "kanal": "whatsapp", "status": "abgelehnt", "versand": "gesendet", "grund": "Tor",
+         "auftrag": R_FERTIG, "angelegt": "2026-11-18 10:00:00+00"}]
+    s = c.get("/oberflaeche/reels?reiter=fertig", headers=H).text
+    assert "LinkedIn-Beitrag: gesendet · 22.11.2026" in s
+    assert "E-Mail: in Sales verworfen · 21.11.2026" in s
+    assert "WhatsApp: von Sales abgelehnt" in s      # versand zaehlt nur bei angenommen
+
+
+def test_pult_stand_liest_versand(sql):
+    api_teilen.pult_stand(mandant="alpha", art="reel", x_pult_key="pult-test")
+    assert "versand, versand_am::text AS versand_am" in sql.gelesen[0]
+
+
+def test_pult_stand_ohne_102_liest_weiter(sql, monkeypatch):
+    befehle = []
+
+    def lesen(bauen):
+        befehle.append(bauen())
+        if "versand" in befehle[-1]:
+            raise HTTPException(503, "Marketing-Datenbank nicht erreichbar")
+        return sql.liste
+    monkeypatch.setattr(api_teilen, "_lesen", lesen)
+    r = api_teilen.pult_stand(mandant="alpha", art="reel", x_pult_key="pult-test")
+    assert len(befehle) == 2 and "versand" not in befehle[1] and r["auftraege"][0]["auftrag"] == R_FERTIG
+
+
+def test_migration_102_grenzen():
+    from pathlib import Path
+    db = Path(__file__).resolve().parents[1] / "db"
+    s = (db / "102_versandauftraege_versand.sql").read_text(encoding="utf-8")
+    assert "SECURITY DEFINER" in s and "REVOKE ALL ON FUNCTION marketing.versandauftrag_versand(text, text) FROM PUBLIC" in s
+    assert "GRANT EXECUTE ON FUNCTION marketing.versandauftrag_versand(text, text) TO sales_app" in s
+    assert "GRANT UPDATE" not in s and "GRANT INSERT" not in s and "status = 'angenommen'" in s
+    assert (db / "verify_102.sql").is_file()

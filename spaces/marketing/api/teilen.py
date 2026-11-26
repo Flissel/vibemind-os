@@ -10,7 +10,8 @@ Was diese Schicht dazu tut:
   (nie ein Dateiname vom Aufrufer);
 - die Firma steht in ``quelle`` (``marketing-oberflaeche:<firma>:<art>:<id>``), weil der Versandauftrag
   keine eigene Firmen-Spalte hat; daran liest ``pult_stand`` den Stand je Karte zurueck, nur fuer
-  Quellen dieser Firma, ohne den Text.
+  Quellen dieser Firma, ohne den Text. Seit 102 auch ``versand`` (gesendet | verworfen), das ein Trigger an
+  den Entwuerfen in sales-claw zurueckmeldet (S9).
 Schluessel: X-Pult-Key (MARKETING_PULT_KEY) wie alle Pult-Wege."""
 from __future__ import annotations
 
@@ -112,10 +113,19 @@ def pult_stand(mandant: str = Query(...), art: str = Query(...), x_pult_key: str
     m = _mandant_pflicht(mandant)
     a = _art(art)
     vorsatz = f"{QUELLE}:{m}:{a}:"
-    zeilen = _lesen(lambda:
-        f"SELECT id::text AS id, kanal, status, grund, draft_id, quelle, created_at::text AS angelegt, "
-        f"erledigt_am::text AS erledigt FROM marketing.versandauftraege "
-        f"WHERE left(quelle, {len(vorsatz)}) = {lit(vorsatz)} ORDER BY created_at DESC LIMIT {STAND_MAX}")
+
+    def abfrage(mit_versand: bool) -> str:
+        versand = "versand, versand_am::text AS versand_am, " if mit_versand else ""
+        return (f"SELECT id::text AS id, kanal, status, grund, draft_id, quelle, {versand}"
+                f"created_at::text AS angelegt, erledigt_am::text AS erledigt FROM marketing.versandauftraege "
+                f"WHERE left(quelle, {len(vorsatz)}) = {lit(vorsatz)} ORDER BY created_at DESC LIMIT {STAND_MAX}")
+    try:
+        zeilen = _lesen(lambda: abfrage(True))
+    except HTTPException as f:
+        # Vor 102 (Spalten versand/versand_am) liest der Stand ohne Rueckmeldung weiter statt gar nicht.
+        if f.status_code != 503:
+            raise
+        zeilen = _lesen(lambda: abfrage(False))
     auftraege = []
     for z in zeilen:
         if not isinstance(z, dict):

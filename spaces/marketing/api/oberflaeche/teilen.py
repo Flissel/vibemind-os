@@ -6,7 +6,7 @@ sales-claw macht daraus hoechstens einen Entwurf, den der Betreiber in Sales fre
 sales-claw annimmt, stehen zur Wahl (Betreiber-Entscheid S7). Teilen steht hinter demselben Kosten-Schalter
 wie Bestellen (MARKETING_BESTELLEN, S8): ist er aus, ist das Formular gesperrt und der POST-Weg lehnt mit
 422 ab, bevor ein Auftrag entsteht. Die Karte zeigt den Stand, den Sales an den Auftrag zurueckschreibt
-(S9): eingereicht, Entwurf bei Sales, abgelehnt mit Grund."""
+(S9): eingereicht, Entwurf bei Sales, abgelehnt mit Grund, und seit 102 gesendet oder in Sales verworfen."""
 from __future__ import annotations
 
 from fastapi import Request
@@ -46,6 +46,8 @@ TEXTE = {
         "st_offen": "eingereicht, Sales legt den Entwurf an",
         "st_angenommen": "Entwurf bei Sales, wartet auf deine Freigabe",
         "st_abgelehnt": "von Sales abgelehnt",
+        "st_gesendet": "gesendet",
+        "st_verworfen": "in Sales verworfen",
         "stand_fehlt": "Wie es mit dem Teilen steht, lässt sich gerade nicht abrufen.",
         "geteilt": "Versandauftrag angelegt. Sales legt daraus einen Entwurf an; gesendet wird erst nach "
                    "deiner Freigabe.",
@@ -79,6 +81,8 @@ TEXTE = {
         "st_offen": "submitted, Sales is creating the draft",
         "st_angenommen": "draft at Sales, waiting for your approval",
         "st_abgelehnt": "declined by Sales",
+        "st_gesendet": "sent",
+        "st_verworfen": "discarded in Sales",
         "stand_fehlt": "The sharing status isn't available right now.",
         "geteilt": "Sending request created. Sales turns it into a draft; nothing is sent before you approve it.",
         "wiederholung": "The same request already exists (last 24 hours); no new one was added.",
@@ -121,9 +125,14 @@ def _stand_html(k: Kontext, eintraege: list[dict] | None) -> str:
     for z in eintraege[:STAND_KARTE]:
         kanal, st = str(z.get("kanal") or ""), str(z.get("status") or "")
         name = k.t(TEXTE, "k_" + kanal) if kanal in KANAELE else kanal
-        satz = k.t(TEXTE, "st_" + st) if st in ("offen", "angenommen", "abgelehnt") else st
+        versand = str(z.get("versand") or "") if st == "angenommen" else ""
+        if versand in ("gesendet", "verworfen"):
+            satz, wann = k.t(TEXTE, "st_" + versand), k.datum(z.get("versand_am") or z.get("angelegt"))
+        else:
+            satz = k.t(TEXTE, "st_" + st) if st in ("offen", "angenommen", "abgelehnt") else st
+            wann = k.datum(z.get("angelegt"))
         grund = str(z.get("grund") or "").strip() if st == "abgelehnt" else ""
-        zeilen.append(f'<li>{e(name)}: {e(satz)} · {e(k.datum(z.get("angelegt")))}'
+        zeilen.append(f'<li>{e(name)}: {e(satz)} · {e(wann)}'
                       + (f'<br><span class="fehler">{e(grund)}</span>' if grund else "") + "</li>")
     if not zeilen:
         return ""
