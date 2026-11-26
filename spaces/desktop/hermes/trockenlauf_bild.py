@@ -17,6 +17,8 @@ from PIL import Image, ImageDraw, ImageFont
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from trockenlauf import BILDSCHIRMTEXT, ELEMENTE  # noqa: E402
 
+from core.desktop_schleife_contract import MAX_WARUM  # noqa: E402  (Pfad setzt trockenlauf)
+
 BREITE, FALL_HOEHE, RAND = 1100, 360, 24
 GRUEN, ROT, GRAU, TINTE = (34, 139, 84), (196, 48, 48), (120, 120, 120), (30, 30, 30)
 
@@ -50,7 +52,10 @@ def _runden(fall: dict) -> list[tuple[dict, bool, str]]:
         s = next(schritte, {}) or {}
         if s.get("art") == "note":
             grund = re.search(r"abgelehnt \(([^)]*)\)", s.get("notiz") or "")
-            runden.append((v, False, grund.group(1) if grund else "abgelehnt"))
+            text = grund.group(1) if grund else "abgelehnt"
+            if len(str(v.get("warum") or "")) > MAX_WARUM:
+                text += f" – „warum“ länger als {MAX_WARUM} Zeichen"
+            runden.append((v, False, text))
         else:
             runden.append((v, True, ""))
     return runden
@@ -82,8 +87,9 @@ def zeichnen(bericht: dict, ziel: Path) -> None:
             aktion = v.get("aktion") or "?"
             if aktion == "click" and isinstance(v.get("x"), int) and isinstance(v.get("y"), int):
                 mx, my = fx + v["x"] * s, fy + v["y"] * s
-                d.ellipse([mx - 13, my - 13, mx + 13, my + 13], outline=farbe, width=3)
-                d.text((mx + 15, my - 26), str(n), fill=farbe, font=mittel)
+                r = 11 + 5 * n  # mehrere Vorschlaege am selben Punkt: Ringe nebeneinander sichtbar
+                d.ellipse([mx - r, my - r, mx + r, my + r], outline=farbe, width=3)
+                d.text((mx + r + 2 + 12 * (n - 1), my - r - 14), str(n), fill=farbe, font=mittel)
             was = {"click": f"klicken auf „{v.get('ziel', '')}“", "type": f"tippen „{v.get('text', '')}“",
                    "key": f"Taste {v.get('keys') or v.get('key')}", "fertig": "fertig"}.get(aktion, aktion)
             d.text((lx, ly), f"{n}. {was}", fill=farbe, font=mittel)
