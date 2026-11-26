@@ -52,7 +52,8 @@ _AKTIV = ' class="aktiv"'
 # (Pfad unter PFAD, Textschluessel) in der Reihenfolge des Menues
 MENUE = (("/newsletter", "menue_newsletter"), ("/entwuerfe", "menue_entwuerfe"), ("/vorlagen", "menue_vorlagen"),
          ("/plan", "menue_plan"), ("/marke", "menue_marke"),
-         ("/reels", "menue_reels"), ("/podcast", "menue_podcast"), ("/werkbank", "menue_werkbank"))
+         ("/reels", "menue_reels"), ("/podcast", "menue_podcast"), ("/werkbank", "menue_werkbank"),
+         ("/uebergaben", "menue_uebergaben"))
 
 TEXTE = {
     "de": {
@@ -66,6 +67,7 @@ TEXTE = {
         "menue_reels": "Reels",
         "menue_podcast": "Podcast",
         "menue_werkbank": "Lange Videos",
+        "menue_uebergaben": "Übergaben",
         "sprache": "Sprache",
         "firma": "Firma",
         "nur_ansicht": "Nur Ansicht. Bearbeiten, Bestellen und Einreichen gehen vorerst noch in der Sales-Oberfläche. "
@@ -104,6 +106,7 @@ TEXTE = {
         "menue_reels": "Reels",
         "menue_podcast": "Podcast",
         "menue_werkbank": "Long videos",
+        "menue_uebergaben": "Handovers",
         "sprache": "Language",
         "firma": "Company",
         "nur_ansicht": "View only. Editing, ordering and submitting still happen in the Sales interface for now. "

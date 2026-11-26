@@ -10,7 +10,8 @@ Urteil, Nochmal versuchen, Wieder oeffnen, Nochmal schreiben und Neu zusammenfue
 Kosten-Schalter wie das Bestellen (bestellen.an, MARKETING_BESTELLEN, Vorgabe aus). Nur "Wunsch speichern"
 loest nichts aus und geht immer. Geprueft wird in der Marketing-API (werkbank.py, eine Wahrheit); die Seite
 schickt nur, was sie selbst anzeigen konnte. Clips und Video spielen ueber signierte Adressen (medien.py).
-Die Uebergaben aus Rowboat und der Handy-Sprung (/v/{kennung}) bleiben vorerst in Sales. Versendet wird nichts."""
+Die Uebergaben aus Rowboat stehen auf einer eigenen Seite (uebergaben.py, K13); der Handy-Sprung (/v/{kennung})
+bleibt in Sales. Versendet wird nichts."""
 from __future__ import annotations
 
 import re
