@@ -190,6 +190,8 @@ def main() -> int:
             "brain-planner",
             "brain-researcher",
             "brain-security",
+            # Software-Design wizard agents (role space_swedesign_wizard); not a chat space agent.
+            "brain-swe-wizard",
             "brain-writer",
             "email-assistant",
             "writer",

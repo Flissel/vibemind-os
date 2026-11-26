@@ -111,6 +111,9 @@ roles:
   space_video:             { provider: openfang, model: "openfang:brain-video",        temperature: 0.2 }
   space_flowzen:           { provider: openfang, model: "openfang:brain-wellness",     temperature: 0.2 }
   space_mirofish:          { provider: openfang, model: "openfang:brain-forecaster",   temperature: 0.2 }
+  # Software-Design wizard agents (spaces/shuttles, swe_desgine wizard_agents.py): one folded user
+  # message per call, at most 1/4/6/4 calls per team run, fail-closed. Not a chat space agent.
+  space_swedesign_wizard:  { provider: openfang, model: "openfang:brain-swe-wizard",   temperature: 0.3 }
 
 # Directory overrides are intentionally disabled. A role always resolves to the
 # same OpenFang agent regardless of the caller's filesystem location.
