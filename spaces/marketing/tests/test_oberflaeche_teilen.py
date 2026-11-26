@@ -325,12 +325,12 @@ def test_pult_stand_ohne_102_liest_weiter(sql, monkeypatch):
 
     def lesen(bauen):
         befehle.append(bauen())
-        if "versand" in befehle[-1]:
+        if "versand_am" in befehle[-1]:
             raise HTTPException(503, "Marketing-Datenbank nicht erreichbar")
         return sql.liste
     monkeypatch.setattr(api_teilen, "_lesen", lesen)
     r = api_teilen.pult_stand(mandant="alpha", art="reel", x_pult_key="pult-test")
-    assert len(befehle) == 2 and "versand" not in befehle[1] and r["auftraege"][0]["auftrag"] == R_FERTIG
+    assert len(befehle) == 2 and "versand_am" not in befehle[1] and r["auftraege"][0]["auftrag"] == R_FERTIG
 
 
 def test_migration_102_grenzen():
