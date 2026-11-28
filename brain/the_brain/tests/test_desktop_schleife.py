@@ -2075,7 +2075,7 @@ def test_befund2_schalter_mit_doppelpunkt_im_arbeitsordner_bleiben_erlaubt(befeh
     ("desktop.ini", "pfad_ausfuehrbar"),
     ("autorun.inf", "pfad_ausfuehrbar"),
     (".npmrc", "pfad_ausfuehrbar"),
-    (".envrc", "pfad_ausfuehrbar"),
+    (".envrc", "pfad_geheim"),  # beginnt mit .env: schon als geheim gesperrt
     ("Makefile", "pfad_ausfuehrbar"),
     ("package.json", "pfad_ausfuehrbar"),
     ("projekt\\PACKAGE.JSON", "pfad_ausfuehrbar"),
@@ -2088,7 +2088,7 @@ def test_befund3_geschrieben_werden_nur_textdateien(pfad, code):
     assert fehler.value.code == code
 
 
-@pytest.mark.parametrize("pfad", ["notiz.txt", "Liste.MD", "daten.csv", "ergebnis.json", "a\\b\\c.yaml"])
+@pytest.mark.parametrize("pfad", ["notiz.txt", "Liste.MD", "daten.csv", "protokoll.log", "a\\b\\c.tsv"])
 def test_befund3_textdateien_bleiben_schreibbar(pfad):
     assert pruefe_aktion(j(aktion="schreibe", pfad=pfad, text="x", modus="neu", warum="w"), auftrag="schreib",
                          elemente=[], arbeitsordner=ORDNER)["datei"]["werkzeug"] == "write_file"
@@ -2144,3 +2144,28 @@ def test_befund4_nur_ascii_in_befehlen(befehl):
 def test_befund4_platzhalter_und_vergleiche_bleiben_erlaubt(befehl):
     assert pruefe_aktion(j(aktion="befehl", befehl=befehl, warum="w"), auftrag="tu es", elemente=[],
                          arbeitsordner=ORDNER)["befehl"]["befehl"] == befehl
+
+
+@pytest.mark.parametrize("pfad", ["ergebnis.json", "a\\b\\c.yaml", "x.xml", ".eslintrc.txt", "a\\.config\\x.md",
+                                  "lefthook.yml", "project.json"])
+def test_befund5_konfigurationsformate_und_punktnamen_werden_nicht_geschrieben(pfad):
+    with pytest.raises(AktionAbgelehnt) as fehler:
+        pruefe_aktion(j(aktion="schreibe", pfad=pfad, text="x", modus="neu", warum="w"), auftrag="schreib",
+                      elemente=[], arbeitsordner=ORDNER)
+    assert fehler.value.code in ("pfad_ausfuehrbar", "pfad_geheim")
+
+
+@pytest.mark.parametrize("befehl", [
+    "Get-Item notiz.txt | ForEach-Object { $_.Directory } | Get-ChildItem",
+    "Get-Item a | ForEach-Object { $_.Parent.Parent } | Get-ChildItem",
+    "Get-ChildItem | ForEach-Object { $_.FullName }",
+    "Get-Item a | Select-Object -ExpandProperty PSParentPath",
+    "Get-Item a | ForEach-Object { $_.Root } | Get-ChildItem",
+    "Get-Item j | ForEach-Object { $_.Target }",
+    "Split-Path notiz.txt",
+    "Join-Path a b",
+])
+def test_befund6_pfade_zur_laufzeit_ueber_eigenschaften_sind_gesperrt(befehl):
+    with pytest.raises(AktionAbgelehnt) as fehler:
+        pruefe_aktion(j(aktion="befehl", befehl=befehl, warum="w"), auftrag="tu es", elemente=[], arbeitsordner=ORDNER)
+    assert fehler.value.code == "befehl_gesperrt"
