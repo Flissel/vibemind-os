@@ -1,0 +1,155 @@
+"""Vibe-Coder: Zug, Befehle nur ueber die Sandbox, Commit je Zug, Rueckgaengig, Grenzen.
+
+Kein Abo-Aufruf: der Aufrufer ist hier eine Funktion, die Dateien im Ordner der App schreibt.
+"""
+
+from __future__ import annotations
+
+import json
+import subprocess
+from pathlib import Path
+from typing import Any, Dict, List
+
+import pytest
+
+from spaces.coding import engine_huelle, pipeline, vibe
+
+
+@pytest.fixture(autouse=True)
+def _ablage(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    monkeypatch.setenv("CODING_PIPELINE_DIR", str(tmp_path / "auftraege"))
+    monkeypatch.setenv("CODING_WORKSPACE_ROOT", str(tmp_path / "arbeit"))
+    monkeypatch.setenv("CODING_VIBE_AN", "1")
+    monkeypatch.delenv("CODING_VIBE_TAGESGRENZE", raising=False)
+    monkeypatch.delenv("CODING_VIBE_AUFRUF", raising=False)
+    vibe._zaehler.clear()
+    return tmp_path
+
+
+def _auftrag(auftrag_id: str = "c-test-0001", zustand: str = pipeline.FERTIG, ziel: Path | None = None) -> Path:
+    projekt = pipeline.arbeitswurzel() / auftrag_id
+    out = projekt / "out"
+    out.mkdir(parents=True, exist_ok=True)
+    (out / "index.html").write_bytes(b"<h1>Hallo</h1>\n")
+    # Der Stand eines Engine-Laufs kommt aus seinen Dateien: Abschlussdatei = zu Ende, Laufdatei = baut.
+    if zustand == pipeline.LAEUFT:
+        (out / engine_huelle.LAUF_DATEI).write_bytes(b"{}")
+    else:
+        (out / engine_huelle.STATUS_DATEI).write_bytes(b'{"status": "failed"}')
+    pipeline.auftragsordner().mkdir(parents=True, exist_ok=True)
+    daten = {"id": auftrag_id, "art": "engine", "titel": "Probe", "angelegt": 1.0, "zustand": zustand,
+             "stufe": "abschluss", "projektordner": str(projekt), "zielordner": str(ziel or out), "pakete": []}
+    (pipeline.auftragsordner() / f"{auftrag_id}.json").write_text(json.dumps(daten), encoding="utf-8")
+    return out
+
+
+def _log(out: Path) -> List[str]:
+    return subprocess.run(["git", "-C", str(out), "log", "--format=%s"], capture_output=True, text=True,
+                          check=True).stdout.splitlines()
+
+
+def test_zug_aendert_datei_und_haelt_ihn_als_commit_fest() -> None:
+    out = _auftrag()
+    gesehen: Dict[str, Any] = {}
+
+    def aufrufer(prompt: str, ordner: Path, system: str) -> str:
+        gesehen.update(prompt=prompt, ordner=ordner, system=system)
+        (ordner / "index.html").write_bytes(b"<h1>Hallo Welt</h1>\n")
+        return "Ueberschrift ergaenzt."
+
+    paar = vibe.zug("c-test-0001", "Mach die Ueberschrift laenger", aufrufer, befehl=lambda *_: {})
+    assert gesehen["ordner"] == out.resolve() and "Neuer Satz: Mach die Ueberschrift laenger" in gesehen["prompt"]
+    assert "index.html" in gesehen["prompt"] and gesehen["system"] == vibe.SYSTEM
+    assert paar["dateien"] == ["index.html"] and paar["aufrufe"] == 1 and paar["marke"] == "fertig"
+    assert _log(out) == ["vibe: Mach die Ueberschrift laenger", "vibe: Stand vor dem Nachbessern"]
+    assert vibe.verlauf("c-test-0001")["paare"][-1]["commit"] == paar["commit"]
+
+
+def test_befehle_gehen_an_die_sandbox_und_kommen_in_der_naechsten_runde_zurueck() -> None:
+    _auftrag()
+    prompts: List[str] = []
+    befehle: List[str] = []
+
+    def aufrufer(prompt: str, ordner: Path, system: str) -> str:
+        prompts.append(prompt)
+        return "BEFEHL: npm test\nIch pruefe." if len(prompts) == 1 else "Tests gruen."
+
+    def befehl(auftrag_id: str, text: str) -> Dict[str, Any]:
+        befehle.append(text)
+        return {"befehl": text, "ausgefuehrt": True, "code": 0, "ausgabe": "3 passing"}
+
+    paar = vibe.zug("c-test-0001", "Laufen die Tests?", aufrufer, befehl=befehl)
+    assert befehle == ["npm test"] and paar["aufrufe"] == 2
+    assert "3 passing" in prompts[1] and paar["text"] == "Tests gruen." and paar["commit"] is None
+
+
+def test_hoechstens_drei_runden_je_zug() -> None:
+    _auftrag()
+    paar = vibe.zug("c-test-0001", "x", lambda *_: "BEFEHL: true",
+                    befehl=lambda a, t: {"befehl": t, "ausgefuehrt": True, "code": 1})
+    assert paar["aufrufe"] == vibe.RUNDEN and paar["marke"] == "fehler" and "BEFEHL" not in paar["text"]
+
+
+def test_tagesgrenze_zaehlt_jeden_aufruf(monkeypatch: pytest.MonkeyPatch) -> None:
+    _auftrag()
+    monkeypatch.setenv("CODING_VIBE_TAGESGRENZE", "1")
+    vibe.zug("c-test-0001", "eins", lambda *_: "ok", befehl=lambda *_: {})
+    with pytest.raises(vibe.VibeFehler, match="Tagesgrenze"):
+        vibe.zug("c-test-0001", "zwei", lambda *_: "ok", befehl=lambda *_: {})
+
+
+def test_schalter_aus_ohne_aufrufer_laufender_lauf_und_sperre(monkeypatch: pytest.MonkeyPatch) -> None:
+    _auftrag()
+    with pytest.raises(vibe.VibeFehler, match="nicht angeschlossen"):
+        vibe.zug("c-test-0001", "x", None)
+    monkeypatch.setenv("CODING_VIBE_AN", "0")
+    with pytest.raises(vibe.VibeFehler, match="nicht angeschlossen"):
+        vibe.zug("c-test-0001", "x", lambda *_: "ok")
+    monkeypatch.setenv("CODING_VIBE_AN", "1")
+    _auftrag("c-baut-0002", zustand=pipeline.LAEUFT)
+    with pytest.raises(vibe.VibeFehler, match="baut noch"):
+        vibe.zug("c-baut-0002", "x", lambda *_: "ok")
+    vibe._sperre.acquire()
+    try:
+        with pytest.raises(vibe.VibeFehler, match="schon ein Zug"):
+            vibe.zug("c-test-0001", "x", lambda *_: "ok")
+    finally:
+        vibe._sperre.release()
+
+
+def test_ordner_ausserhalb_der_wurzel_wird_abgelehnt(tmp_path: Path) -> None:
+    draussen = tmp_path / "draussen"
+    draussen.mkdir()
+    (draussen / engine_huelle.STATUS_DATEI).write_bytes(b'{"status": "failed"}')
+    _auftrag(ziel=draussen)
+    with pytest.raises(vibe.VibeFehler, match="Arbeitswurzel"):
+        vibe.zug("c-test-0001", "x", lambda *_: "ok")
+
+
+def test_rueckgaengig_nur_fuer_zuege_des_vibe_coders() -> None:
+    out = _auftrag()
+
+    def aufrufer(prompt: str, ordner: Path, system: str) -> str:
+        (ordner / "neu.txt").write_bytes(b"neu\n")
+        return "angelegt"
+
+    paar = vibe.zug("c-test-0001", "Leg neu.txt an", aufrufer, befehl=lambda *_: {})
+    assert (out / "neu.txt").exists()
+    vibe.rueckgaengig("c-test-0001", paar["commit"])
+    assert not (out / "neu.txt").exists()
+
+    stand = subprocess.run(["git", "-C", str(out), "rev-list", "--max-parents=0", "HEAD"], capture_output=True,
+                           text=True, check=True).stdout.strip()
+    for falsch in (stand, "nicht-hex", "0" * 40):
+        with pytest.raises(vibe.VibeFehler):
+            vibe.rueckgaengig("c-test-0001", falsch)
+
+
+def test_abo_aufrufer_nur_mit_vorhandener_cmd(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    assert vibe.abo_aufrufer() is None
+    monkeypatch.setenv("CODING_VIBE_AUFRUF", str(tmp_path / "fehlt.cmd"))
+    assert vibe.abo_aufrufer() is None
+    andere = tmp_path / "start.ps1"
+    andere.write_bytes(b"")
+    monkeypatch.setenv("CODING_VIBE_AUFRUF", str(andere))
+    assert vibe.abo_aufrufer() is None

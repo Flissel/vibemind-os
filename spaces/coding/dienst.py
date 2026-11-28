@@ -4,6 +4,8 @@ Nur Standardbibliothek. Gebunden an ``127.0.0.1``.
 
 - Lesen (GET): ``/`` (Seite), ``/health`` (ohne Dateizugriff), ``/api/liste``,
   ``/api/stand``, ``/api/ergebnis``, ``/api/protokoll``, ``/api/aufgaben``.
+- Seite (POST): ``/seite/vibe/zug``, ``/seite/vibe/rueckgaengig``. Nur vom eigenen Ursprung mit
+  dem Kopf ``X-Vibemind-Seite: 1`` und nur mit Schalter ``CODING_VIBE_AN`` (Vorgabe aus).
 - Schreiben (POST): ``/api/auftrag``, ``/api/abbrechen``. Nur mit dem Kopf
   ``X-Coding-Schluessel``, dessen Wert der Dienst aus ``CODING_DIENST_SCHLUESSEL``
   liest. Ist die Variable nicht gesetzt, sind die POST-Wege aus.
@@ -36,7 +38,7 @@ from typing import Any, Callable, Deque, Dict, List, Optional, Tuple
 
 from spaces.coding import abnahme as abnahme_modul
 from spaces.coding import vorschau as vorschau_modul
-from spaces.coding import engine_huelle, laufsicht, oberflaechen, pipeline
+from spaces.coding import engine_huelle, laufsicht, oberflaechen, pipeline, vibe
 
 logger = logging.getLogger(__name__)
 
@@ -386,6 +388,8 @@ def lesen(pfad: str) -> Tuple[int, str, bytes]:
             return _json(200, laufsicht.protokoll(frage.get("auftrag"), int(ab) if ab not in (None, "") else None))
         if weg == "/api/aufgaben":
             return _json(200, laufsicht.aufgaben(frage.get("auftrag")))
+        if weg == "/api/vibe/verlauf":
+            return _json(200, vibe.verlauf(frage.get("auftrag")))
         if weg == "/api/oberflaechen":
             return _json(200, oberflaechen.stand())
     except pipeline.PipelineFehler as fehler:
@@ -422,6 +426,35 @@ def schreiben(pfad: str, koerper: bytes, schluessel: Optional[str], aufsicht: Au
     return _json(404, {"error": "unbekannter_pfad"})
 
 
+SEITE_PFAD = "/seite/"
+KOPF_SEITE = "X-Vibemind-Seite"
+
+
+def seite_schreiben(pfad: str, koerper: bytes,
+                    aufrufer: Optional[Callable[[], Optional[vibe.Aufrufer]]] = None) -> Tuple[int, str, bytes]:
+    """Schreibwege der eigenen Seite: nur der Vibe-Coder, nur mit Schalter ``CODING_VIBE_AN``."""
+    try:
+        angaben = json.loads(koerper.decode("utf-8") or "{}")
+    except (ValueError, UnicodeDecodeError):
+        return _json(400, {"error": "kein_json"})
+    if not isinstance(angaben, dict):
+        return _json(400, {"error": "kein_json_objekt"})
+    weg = urllib.parse.urlsplit(pfad).path.rstrip("/")
+    try:
+        if weg == "/seite/vibe/zug":
+            return _json(200, vibe.zug(str(angaben.get("auftrag") or ""), str(angaben.get("satz") or ""),
+                                       (aufrufer or vibe.abo_aufrufer)()))
+        if weg == "/seite/vibe/rueckgaengig":
+            if not vibe.an():
+                raise vibe.VibeFehler("Nachbessern ist noch nicht angeschlossen.")
+            return _json(200, vibe.rueckgaengig(str(angaben.get("auftrag") or ""), str(angaben.get("commit") or "")))
+    except vibe.VibeFehler as fehler:
+        return _json(409, {"error": "vibe", "satz": str(fehler)})
+    except pipeline.PipelineFehler as fehler:
+        return _fehler(fehler)
+    return _json(404, {"error": "unbekannter_pfad"})
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "coding-dienst/1"
     aufsicht: Aufsicht
@@ -443,9 +476,26 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:  # noqa: N802
         self._antwort(*(lesen(self.path) if self._eigener_host() else _json(403, {"error": "fremder_host"})))
 
+    def _von_eigener_seite(self) -> bool:
+        """Ein Aufruf der eigenen Seite: gleicher Ursprung, eigener Kopf (erzwingt bei Fremden eine
+        Vorabfrage, die dieser Dienst nie erlaubt) und, wo der Browser es sagt, same-origin."""
+        port = self.server.server_address[1]
+        ursprung = self.headers.get("Origin") or ""
+        return (ursprung in {f"http://{HOST}:{port}", f"http://localhost:{port}"}
+                and self.headers.get(KOPF_SEITE) == "1"
+                and (self.headers.get("Sec-Fetch-Site") or "same-origin") == "same-origin"
+                and "application/json" in (self.headers.get("Content-Type") or ""))
+
     def do_POST(self) -> None:  # noqa: N802
         if not self._eigener_host():
             return self._antwort(*_json(403, {"error": "fremder_host"}))
+        if urllib.parse.urlsplit(self.path).path.startswith(SEITE_PFAD):
+            if not self._von_eigener_seite():
+                return self._antwort(*_json(403, {"error": "nur_von_der_eigenen_seite"}))
+            laenge = int(self.headers.get("Content-Length") or "0") if (self.headers.get("Content-Length") or "0").isdigit() else -1
+            if laenge < 0 or laenge > GROESSTER_KOERPER:
+                return self._antwort(*_json(413, {"error": "koerper_zu_gross"}))
+            return self._antwort(*seite_schreiben(self.path, self.rfile.read(laenge)))
         # Eine Seite in einem Browser schickt "Origin" mit; dieser Weg ist fuer Dienste, nicht fuer Seiten.
         if self.headers.get("Origin") or "application/json" not in (self.headers.get("Content-Type") or ""):
             return self._antwort(*_json(403, {"error": "nur_json_ohne_origin"}))

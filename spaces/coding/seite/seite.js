@@ -347,11 +347,53 @@ for (const knopf of document.querySelectorAll(".reiter button")) {
   knopf.addEventListener("click", () => zeigeReiter(knopf.dataset.reiter));
 }
 
-// ── Vibe-Coder (Stufe V1): Chat-Gerüst, noch ohne Modell ──
+// ── Vibe-Coder: ein Satz wird ein Zug der Claude-Code-CLI im Ordner der App (V2/V3) ──
+// Der Dienst entscheidet, ob Nachbessern angeschlossen ist (Schalter CODING_VIBE_AN, Vorgabe aus);
+// sonst kommt ehrlich "nicht angeschlossen" zurück. Ein Zug kann Minuten dauern.
 
 const chat = document.getElementById("chat");
 const NICHT_ANGESCHLOSSEN = "Nachbessern ist noch nicht angeschlossen. Ich habe deinen Satz nur angezeigt; "
   + "an der App wurde nichts geändert.";
+
+function alsChat(p, auftrag) {
+  const zeilen = [];
+  if (p.dateien && p.dateien.length) zeilen.push(`Geändert: ${p.dateien.join(", ")}`);
+  for (const b of p.befehle || []) {
+    zeilen.push(b.ausgefuehrt ? `In der Sandbox: ${b.befehl} → ${b.code === 0 ? "ok" : `Code ${b.code}`}`
+      : `Nicht ausgeführt: ${b.befehl} (${b.grund || "unbekannt"})`);
+  }
+  if (p.aufrufe) zeilen.push(`${p.aufrufe} ${p.aufrufe === 1 ? "Aufruf" : "Aufrufe"} über das Abo`);
+  const knopf = p.commit && p.satz !== "Rückgängig"
+    ? { text: "Rückgängig", aktion: () => zuruecknehmen(auftrag, p.commit) } : null;
+  return { satz: p.satz, text: p.text, marke: p.marke, dauer_s: p.dauer_s, zeilen, knopf };
+}
+
+async function sendeSeite(pfad, daten) {
+  const antwort = await fetch(pfad, {
+    method: "POST", cache: "no-store",
+    headers: { "Content-Type": "application/json", "X-Vibemind-Seite": "1" },
+    body: JSON.stringify(daten),
+  });
+  return { ok: antwort.ok, daten: await antwort.json() };
+}
+
+async function ladeVerlauf(auftrag) {
+  try {
+    const antwort = await holen(`/api/vibe/verlauf?auftrag=${encodeURIComponent(auftrag)}`);
+    if (!antwort.ok || auftrag !== gewaehlt) return;
+    verlaeufe.set(auftrag, antwort.daten.paare.map((p) => alsChat(p, auftrag)));
+    chat.verlauf(verlaeufe.get(auftrag));
+    chat.status(antwort.daten.an ? "" : "Nachbessern ist noch nicht angeschlossen.");
+  } catch (fehler) {
+    // Ohne Verlauf bleibt das Fenster leer; die Verbindungszeile sagt, wenn der Dienst fehlt.
+  }
+}
+
+async function zuruecknehmen(auftrag, commit) {
+  const antwort = await sendeSeite("/seite/vibe/rueckgaengig", { auftrag, commit });
+  if (auftrag === gewaehlt) ladeVerlauf(auftrag);
+  if (!antwort.ok) chat.status(antwort.daten.satz || "Rückgängig hat nicht geklappt.");
+}
 
 function zeigeChat() {
   if (!chat || !chat.verlauf) return;
@@ -359,21 +401,23 @@ function zeigeChat() {
   chat.kontext = { auftrag: gewaehlt };
   chat.verlauf(verlaeufe.get(gewaehlt) || []);
   chat.gesperrt = !gewaehlt;
+  if (gewaehlt) ladeVerlauf(gewaehlt);
 }
 
 if (chat) {
   customElements.whenDefined("vm-chat").then(() => {
     chat.connect({
-      // Stufe V1: kein Modell, kein Aufruf an den Dienst. Die Antwort sagt ehrlich, was geschah.
-      send: async () => ({ text: NICHT_ANGESCHLOSSEN, marke: "fehler" }),
+      send: async (satz, kontext) => {
+        const auftrag = kontext.auftrag;
+        const antwort = await sendeSeite("/seite/vibe/zug", { auftrag, satz });
+        if (!antwort.ok) {
+          const text = antwort.daten.satz || NICHT_ANGESCHLOSSEN;
+          return { text, marke: "fehler" };
+        }
+        if (auftrag === gewaehlt) setTimeout(() => ladeVerlauf(auftrag), 0);
+        return alsChat(antwort.daten, auftrag);
+      },
       kontext: { auftrag: gewaehlt },
-    });
-    chat.addEventListener("vm-chat-paar", (e) => {
-      const auftrag = chat.kontext.auftrag;
-      if (!auftrag) return;
-      const liste = verlaeufe.get(auftrag) || [];
-      liste.push(e.detail);
-      verlaeufe.set(auftrag, liste.slice(-50));
     });
     zeigeChat();
   });

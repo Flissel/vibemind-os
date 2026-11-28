@@ -372,3 +372,36 @@ def test_zweiter_dienst_bekommt_den_belegten_port_nicht() -> None:
             zweiter.server_close()
     finally:
         erster.server_close()
+
+
+def _seite(url: str) -> Dict[str, str]:
+    return {"Origin": url, dienst.KOPF_SEITE: "1", "Sec-Fetch-Site": "same-origin"}
+
+
+def test_seiten_schreibweg_nur_von_der_eigenen_seite(laufend: Tuple[str, dienst.Aufsicht],
+                                                     monkeypatch: pytest.MonkeyPatch) -> None:
+    url, _ = laufend
+    monkeypatch.delenv("CODING_VIBE_AN", raising=False)
+    zug = url + "/seite/vibe/zug"
+    daten = {"auftrag": "c-test-0001", "satz": "x"}
+    fremd = {**_seite(url), "Origin": "http://boese.example"}
+    ohne_kopf = {k: v for k, v in _seite(url).items() if k != dienst.KOPF_SEITE}
+    quer = {**_seite(url), "Sec-Fetch-Site": "cross-site"}
+    for kopf in ({}, fremd, ohne_kopf, quer):
+        status, _, koerper = _frage(zug, daten, kopf)
+        assert status == 403 and json.loads(koerper) == {"error": "nur_von_der_eigenen_seite"}, kopf
+    # Von der eigenen Seite, aber der Schalter ist aus: ehrlich 409, nichts passiert.
+    status, _, koerper = _frage(zug, daten, _seite(url))
+    assert status == 409 and "nicht angeschlossen" in json.loads(koerper)["satz"]
+    status, _, koerper = _frage(url + "/seite/vibe/rueckgaengig", {"auftrag": "c-test-0001", "commit": "abc1234"},
+                                _seite(url))
+    assert status == 409
+
+
+def test_vibe_verlauf_sagt_ob_angeschlossen(laufend: Tuple[str, dienst.Aufsicht],
+                                            monkeypatch: pytest.MonkeyPatch) -> None:
+    url, _ = laufend
+    monkeypatch.delenv("CODING_VIBE_AN", raising=False)
+    sicht = pipeline.auftrag_starten(entwurf=json.loads(BEISPIEL.read_text(encoding="utf-8")))
+    status, _, koerper = _frage(url + f"/api/vibe/verlauf?auftrag={sicht['auftrag']}")
+    assert status == 200 and json.loads(koerper) == {"auftrag": sicht["auftrag"], "paare": [], "an": False}

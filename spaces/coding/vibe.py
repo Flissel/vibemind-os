@@ -1,0 +1,258 @@
+"""Vibe-Coder: ein Satz wird ein Zug der Claude-Code-CLI im Ordner der App (Stufen V2/V3).
+
+Entscheid des Betreibers (28.11.): Der Vibe-Coder ist die Claude-Code-CLI ueber das Abo.
+Dieser Teil des Dienstes sorgt fuer alles um den Aufruf herum; den Aufruf selbst macht der
+``aufrufer`` (Abo-Weg, siehe ``abo_aufrufer``). Ohne Aufrufer und ohne Schalter passiert nichts.
+
+Ein Zug:
+1. Schalter ``CODING_VIBE_AN`` muss an sein; es laeuft hoechstens ein Zug zugleich; eine eigene
+   Tagesgrenze (``CODING_VIBE_TAGESGRENZE``, Vorgabe 100) zaehlt jeden Aufruf mit.
+2. Der Ordner ist ``out`` des gewaehlten Auftrags unter der Arbeitswurzel. Er wird hier
+   festgelegt, nie aus dem Satz (P10 a).
+3. Vor dem Zug wird ein unsauberer Stand festgehalten, damit "Rueckgaengig" genau den Zug trifft.
+4. Die CLI darf Befehle vorschlagen (Zeilen ``BEFEHL: …``). Der Dienst fuehrt sie nur in der
+   Sandbox aus (``sandbox.befehl``) und gibt das Ergebnis in einem weiteren Aufruf zurueck,
+   hoechstens ``RUNDEN`` Aufrufe je Zug.
+5. Danach: ein git-Commit ``vibe: <Satz>`` im Ordner der App; der Verlauf liegt in
+   ``<projekt>/vibe.jsonl``.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import subprocess
+import tempfile
+import threading
+import time
+from pathlib import Path
+from typing import Any, Callable, Dict, List, Optional
+
+from spaces.coding import pipeline, sandbox
+
+Aufrufer = Callable[[str, Path, str], str]  # (prompt, ordner, systemtext) -> antworttext
+
+RUNDEN = 3
+BEFEHLE_JE_RUNDE = 3
+SATZ_MAX = 4000
+VERLAUF = "vibe.jsonl"
+_GIT = ["git", "-c", "user.name=VibeMind Vibe-Coder", "-c", "user.email=vibe-coder@localhost",
+        "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null"]
+_BEFEHL = re.compile(r"^\s*BEFEHL:\s*(.+?)\s*$", re.MULTILINE)
+_SHA = re.compile(r"^[0-9a-f]{7,40}$")
+_sperre = threading.Lock()
+_zaehler: Dict[str, int] = {}
+
+SYSTEM = """Du bist der Vibe-Coder von VibeMind. Du bessert eine fertig erzeugte App nach: Fehler und Oberfläche.
+Du arbeitest nur im aktuellen Ordner; er ist die App. Ändere Dateien mit deinen Werkzeugen (Read, Glob, Grep, Edit, Write).
+Du hast keine Shell. Wenn du einen Befehl brauchst (Tests, npm), schreib ihn als eigene Zeile:
+BEFEHL: npm test
+Der Dienst führt ihn in der Sandbox der App aus und schickt dir die Ausgabe. Höchstens drei Befehle je Antwort.
+Antworte auf Deutsch, kurz: was du geändert hast und warum. Erfinde keine Ergebnisse von Befehlen."""
+
+
+class VibeFehler(Exception):
+    """Der Zug kann nicht stattfinden; der Text ist fuer Menschen."""
+
+
+def an() -> bool:
+    return os.environ.get("CODING_VIBE_AN", "").strip().lower() in {"1", "true", "ja", "an"}
+
+
+def tagesgrenze() -> int:
+    try:
+        return max(0, int(os.environ.get("CODING_VIBE_TAGESGRENZE", "100")))
+    except ValueError:
+        return 100
+
+
+def _heute() -> str:
+    return time.strftime("%Y-%m-%d")
+
+
+def _aufruf_buchen() -> None:
+    tag = _heute()
+    for alt in [k for k in _zaehler if k != tag]:
+        del _zaehler[alt]
+    if _zaehler.get(tag, 0) >= tagesgrenze():
+        raise VibeFehler(f"Die Tagesgrenze von {tagesgrenze()} Aufrufen des Vibe-Coders ist erreicht.")
+    _zaehler[tag] = _zaehler.get(tag, 0) + 1
+
+
+def ordner(auftrag: Dict[str, Any]) -> Path:
+    """``out`` des Auftrags, aufgeloest und unter der Arbeitswurzel; sonst Fehler."""
+    roh = auftrag.get("zielordner")
+    if auftrag.get("art") != "engine" or not roh:
+        raise VibeFehler("Dieser Lauf hat keine App, die man nachbessern kann.")
+    pfad = Path(str(roh))
+    wurzel = pipeline.arbeitswurzel()
+    if not pfad.is_dir() or not pipeline._unter_wurzel(pfad, wurzel) or pfad.resolve() == wurzel:
+        raise VibeFehler("Der Ordner der App liegt nicht unter der Arbeitswurzel.")
+    return pfad.resolve()
+
+
+def _git(ordner_: Path, *args: str, ausfuehren: Callable[..., Any] = subprocess.run) -> subprocess.CompletedProcess:
+    return ausfuehren([*_GIT, "-C", str(ordner_), *args], capture_output=True, text=True, timeout=60,
+                      encoding="utf-8", errors="replace")
+
+
+def _sicherstellen(o: Path) -> None:
+    """Ein git-Stand im Ordner der App; ein unsauberer Stand wird vorher festgehalten."""
+    if not (o / ".git").exists():
+        _git(o, "init", "-q")
+    if _git(o, "status", "--porcelain").stdout.strip():
+        _git(o, "add", "-A")
+        _git(o, "commit", "-q", "-m", "vibe: Stand vor dem Nachbessern")
+
+
+def _geaendert(o: Path) -> List[str]:
+    jetzt = _git(o, "status", "--porcelain").stdout.splitlines()
+    return sorted({z[3:].strip().strip('"') for z in jetzt if len(z) > 3})
+
+
+def _kopf(o: Path) -> str:
+    return _git(o, "rev-parse", "HEAD").stdout.strip()
+
+
+def _dateiliste(o: Path, grenze: int = 60) -> str:
+    dateien = [z for z in _git(o, "ls-files").stdout.splitlines() if z]
+    rest = f" … und {len(dateien) - grenze} weitere" if len(dateien) > grenze else ""
+    return ", ".join(dateien[:grenze]) + rest
+
+
+def verlauf(auftrag_id: Optional[str]) -> Dict[str, Any]:
+    auftrag = pipeline._waehle(auftrag_id)
+    datei = Path(str(auftrag.get("projektordner") or "")) / VERLAUF
+    paare: List[Dict[str, Any]] = []
+    if auftrag.get("art") == "engine" and pipeline._unter_wurzel(datei, pipeline.arbeitswurzel()) and datei.is_file():
+        for zeile in datei.read_text(encoding="utf-8").splitlines()[-50:]:
+            try:
+                paare.append(json.loads(zeile))
+            except ValueError:
+                continue
+    return {"auftrag": auftrag["id"], "paare": paare, "an": an()}
+
+
+def _merken(auftrag: Dict[str, Any], paar: Dict[str, Any]) -> None:
+    datei = Path(str(auftrag["projektordner"])) / VERLAUF
+    with open(datei, "a", encoding="utf-8") as f:
+        f.write(json.dumps(paar, ensure_ascii=False) + "\n")
+
+
+def _prompt(satz: str, o: Path, frueher: List[Dict[str, Any]], befehle: List[Dict[str, Any]]) -> str:
+    teile = [f"Dateien der App: {_dateiliste(o) or 'keine'}"]
+    if frueher:
+        teile.append("Bisher in diesem Gespräch:\n" + "\n".join(
+            f"- Satz: {p.get('satz', '')}\n  Antwort: {str(p.get('text', ''))[:400]}" for p in frueher[-5:]))
+    teile.append(f"Neuer Satz: {satz}")
+    for b in befehle:
+        teile.append(f"Ergebnis von `{b['befehl']}` (Code {b.get('code', '–')}):\n"
+                     f"{b.get('ausgabe') or b.get('grund') or ''}"[:6000])
+    return "\n\n".join(teile)
+
+
+def zug(auftrag_id: str, satz: str, aufrufer: Optional[Aufrufer],
+        befehl: Callable[[str, str], Dict[str, Any]] = sandbox.befehl) -> Dict[str, Any]:
+    """Ein Satz, ein Zug. Liefert Antwort, geaenderte Dateien, Commit, Befehle, Aufrufe."""
+    satz = (satz or "").strip()
+    if not satz:
+        raise VibeFehler("Der Satz ist leer.")
+    if len(satz) > SATZ_MAX:
+        raise VibeFehler("Der Satz ist zu lang.")
+    if not an() or aufrufer is None:
+        raise VibeFehler("Nachbessern ist noch nicht angeschlossen. Geändert habe ich nichts.")
+    if not _sperre.acquire(blocking=False):
+        raise VibeFehler("Gerade läuft schon ein Zug des Vibe-Coders. Bitte kurz warten.")
+    try:
+        auftrag = pipeline._laden(auftrag_id)
+        if auftrag.get("zustand") in (pipeline.LAEUFT, pipeline.WARTET):
+            raise VibeFehler("Der Lauf baut noch. Nachbessern geht, wenn er fertig ist.")
+        o = ordner(auftrag)
+        _sicherstellen(o)
+
+        frueher = verlauf(auftrag_id)["paare"]
+        beginn = time.monotonic()
+        befehle: List[Dict[str, Any]] = []
+        text, aufrufe = "", 0
+        for _ in range(RUNDEN):
+            _aufruf_buchen()
+            aufrufe += 1
+            text = aufrufer(_prompt(satz, o, frueher, befehle), o, SYSTEM)
+            neue = _BEFEHL.findall(text or "")[:BEFEHLE_JE_RUNDE]
+            if not neue:
+                break
+            befehle += [befehl(auftrag_id, b) for b in neue]
+        dateien = _geaendert(o)
+        commit = None
+        if dateien:
+            _git(o, "add", "-A")
+            _git(o, "commit", "-q", "-m", f"vibe: {satz[:72]}")
+            commit = _kopf(o)
+        ok = all(b.get("code") == 0 for b in befehle if b.get("ausgefuehrt"))
+        paar = {
+            "satz": satz, "text": _BEFEHL.sub("", text or "").strip(), "dateien": dateien, "commit": commit,
+            "befehle": [{k: b.get(k) for k in ("befehl", "ausgefuehrt", "code", "grund")} for b in befehle],
+            "aufrufe": aufrufe, "dauer_s": round(time.monotonic() - beginn, 1),
+            "marke": "fertig" if ok else "fehler", "zeit": time.time(),
+        }
+        _merken(auftrag, paar)
+        return {"auftrag": auftrag_id, **paar}
+    finally:
+        _sperre.release()
+
+
+def rueckgaengig(auftrag_id: str, commit: str) -> Dict[str, Any]:
+    """Nimmt genau einen Zug des Vibe-Coders zurueck (git revert), nichts anderes."""
+    if not _SHA.match(commit or ""):
+        raise VibeFehler("Unbekannter Zug.")
+    auftrag = pipeline._laden(auftrag_id)
+    o = ordner(auftrag)
+    nachricht = _git(o, "log", "-1", "--format=%s", commit).stdout.strip()
+    if _git(o, "cat-file", "-e", f"{commit}^{{commit}}").returncode != 0 or not nachricht.startswith("vibe: ") \
+            or nachricht == "vibe: Stand vor dem Nachbessern":
+        raise VibeFehler("Das ist kein Zug des Vibe-Coders in dieser App.")
+    r = _git(o, "revert", "--no-edit", commit)
+    if r.returncode != 0:
+        _git(o, "revert", "--abort")
+        raise VibeFehler("Der Zug lässt sich nicht sauber zurücknehmen; spätere Züge hängen von ihm ab.")
+    paar = {"satz": "Rückgängig", "text": f"Zurückgenommen: {nachricht[6:]}", "commit": _kopf(o),
+            "marke": "fertig", "zeit": time.time(), "dateien": [], "befehle": [], "aufrufe": 0}
+    _merken(auftrag, paar)
+    return {"auftrag": auftrag_id, **paar}
+
+
+def abo_aufrufer() -> Optional[Aufrufer]:
+    """Der Abo-Weg (Weg B): die Startdatei des Agenten ``coding-vibe`` direkt, wie OpenFang sie ruft.
+
+    Nur, wenn ``CODING_VIBE_AUFRUF`` auf eine vorhandene ``.cmd`` zeigt. Der Ordner geht als
+    ``VIBEMIND_PROJECT_CWD`` mit, zusammen mit ``VIBEMIND_PROJECT_CWD_FEST=1`` (der Wrapper soll
+    ihn dann nie aus dem Satz waehlen; Vorschlag an den Wrapper). Budget, Pruefung der claude.exe
+    und Werkzeugliste bleiben beim Wrapper.
+    """
+    pfad = os.environ.get("CODING_VIBE_AUFRUF", "").strip()
+    if not pfad or not Path(pfad).is_file() or not pfad.lower().endswith(".cmd"):
+        return None
+    modell = os.environ.get("CODING_VIBE_MODELL", "sonnet")
+    zeit_s = int(os.environ.get("CODING_VIBE_ZEIT_S", "600"))
+
+    def aufrufen(prompt: str, o: Path, systemtext: str) -> str:
+        with tempfile.TemporaryDirectory(prefix="vibe-") as tmp:
+            sysdatei = Path(tmp) / "system.txt"
+            sysdatei.write_text(systemtext, encoding="utf-8")
+            umgebung = {k: v for k, v in os.environ.items() if not k.upper().startswith(("CODING_", "OPENFANG_"))}
+            umgebung.update({"VIBEMIND_PROJECT_CWD": str(o), "VIBEMIND_PROJECT_CWD_FEST": "1"})
+            r = subprocess.run(  # noqa: S603 - feste Startdatei aus der Umgebung des Dienstes
+                [pfad, "-p", "--input-format", "text", "--output-format", "stream-json", "--verbose",
+                 "--system-prompt-file", str(sysdatei), "--model", modell],
+                input=prompt, capture_output=True, text=True, timeout=zeit_s, env=umgebung,
+                encoding="utf-8", errors="replace",
+            )
+        if r.returncode != 0:
+            raise VibeFehler(f"Der Abo-Aufruf ist gescheitert (Code {r.returncode}): {(r.stderr or '').strip()[:200]}")
+        return r.stdout.strip()
+
+    return aufrufen
+
+
+__all__ = ["zug", "rueckgaengig", "verlauf", "an", "abo_aufrufer", "VibeFehler", "SYSTEM"]
