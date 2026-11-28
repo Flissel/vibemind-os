@@ -2169,3 +2169,27 @@ def test_befund6_pfade_zur_laufzeit_ueber_eigenschaften_sind_gesperrt(befehl):
     with pytest.raises(AktionAbgelehnt) as fehler:
         pruefe_aktion(j(aktion="befehl", befehl=befehl, warum="w"), auftrag="tu es", elemente=[], arbeitsordner=ORDNER)
     assert fehler.value.code == "befehl_gesperrt"
+
+
+# ─── Befunde der siebten Sicherheitsdurchsicht 28.11. ─────────────────────────
+
+
+@pytest.mark.parametrize("befehl", [
+    "Get-Item a | Select-Object -ExpandProperty PSP*Path | Get-ChildItem",
+    "Get-Item a | Select-Object -ExpandProperty Par?nt",
+    "Get-Item a | Select-Object P*",
+    "Get-Item a | ForEach-Object { $_.psobject }",
+])
+def test_befund7_eigenschaften_ueber_platzhalter_sind_gesperrt(befehl):
+    with pytest.raises(AktionAbgelehnt) as fehler:
+        pruefe_aktion(j(aktion="befehl", befehl=befehl, warum="w"), auftrag="tu es", elemente=[], arbeitsordner=ORDNER)
+    assert fehler.value.code == "befehl_gesperrt"
+
+
+@pytest.mark.parametrize("pfad", ["CMakeLists.txt", "requirements.txt", "requirements-dev.txt", "unter\CLAUDE.md",
+                                  "AGENTS.md", "llms.txt", "constraints.txt", "copilot-instructions.md"])
+def test_befund7_konfiguration_mit_texteendung_ist_gesperrt(pfad):
+    with pytest.raises(AktionAbgelehnt) as fehler:
+        pruefe_aktion(j(aktion="schreibe", pfad=pfad, text="x", modus="neu", warum="w"), auftrag="schreib",
+                      elemente=[], arbeitsordner=ORDNER)
+    assert fehler.value.code == "pfad_ausfuehrbar"

@@ -678,7 +678,14 @@ BEFEHL_ERLAUBT = frozenset({
 _BEFEHL_PFAD_EIGENSCHAFTEN = re.compile(
     # auch als nacktes Wort (Select-Object -ExpandProperty PSParentPath)
     r"(?:\.\s*|(?<![\w\-.]))(?:parent|directory|directoryname|fullname|pspath|psparentpath|psdrive|psprovider"
-    r"|root|target|linktarget|resolvedtarget)\b", re.IGNORECASE)
+    r"|root|target|linktarget|resolvedtarget|psobject)\b", re.IGNORECASE)
+# Platzhalter (* ?) nur in Cmdlets, die Pfade nehmen. In Select-/Sort-/Group-Object & Co. waeren sie
+# Eigenschaftsnamen (Select-Object -ExpandProperty PSP*Path) und umgingen die Liste oben.
+_PLATZHALTER_ERLAUBT = frozenset({
+    "get-childitem", "gci", "ls", "dir", "get-item", "gi", "test-path", "get-content", "gc", "cat", "type",
+    "copy-item", "cp", "copy", "cpi", "move-item", "mv", "move", "mi", "remove-item", "rm", "del", "erase", "ri",
+    "select-string", "sls", "import-csv", "compress-archive", "get-filehash",
+})
 _BEFEHL_VARIABLEN = frozenset({"_", "psitem", "true", "false", "null"})
 # Zeichen und Formen, die Ausfuehren am Cmdlet vorbei erlauben: Escape-Zeichen (`), Aufruf (&),
 # mehrere Befehle (;), Unterausdruck/Array/Splat ($( @), Typen und statische Aufrufe ([ ::),
@@ -729,7 +736,14 @@ SCHREIB_ENDUNGEN = (".txt", ".md", ".csv", ".tsv", ".log")
 _AUTOSTART_ORDNER = frozenset({".git", ".vscode", ".github", ".idea", ".husky", ".devcontainer", "node_modules",
                                "startup", "autostart"})
 _AUTOSTART_DATEIEN = frozenset({"package.json", "package-lock.json", "composer.json", "tsconfig.json",
-                                "devcontainer.json", "launch.json", "tasks.json", "settings.json"})
+                                "devcontainer.json", "launch.json", "tasks.json", "settings.json",
+                                # Werkzeug- und Agenten-Konfiguration mit erlaubter Endung
+                                "cmakelists.txt", "constraints.txt", "llms.txt", "claude.md", "agents.md",
+                                "gemini.md", "copilot-instructions.md", "conventions.md", "cursorrules.md"})
+
+
+def _autostart_datei(name: str) -> bool:
+    return name in _AUTOSTART_DATEIEN or (name.startswith("requirements") and name.endswith(".txt"))
 
 
 def _ausfuehrbar(teile: Sequence[str], *, datei: bool) -> bool:
@@ -738,7 +752,7 @@ def _ausfuehrbar(teile: Sequence[str], *, datei: bool) -> bool:
         return True
     if any(n.startswith(".") for n in namen):
         return True
-    return datei and bool(namen) and (not namen[-1].endswith(SCHREIB_ENDUNGEN) or namen[-1] in _AUTOSTART_DATEIEN)
+    return datei and bool(namen) and (not namen[-1].endswith(SCHREIB_ENDUNGEN) or _autostart_datei(namen[-1]))
 
 
 def pfad_zum_schreiben(pfad: Any, arbeitsordner: str, *, datei: bool = True) -> str:
@@ -809,6 +823,8 @@ def befehl_pruefen(befehl: Any, arbeitsordner: str) -> dict[str, Any]:
         # ForEach-/Where-Object nur mit Skriptblock, dessen Befehlsstellen selbst geprueft werden.
         if kopf in _NUR_MIT_BLOCK and stelle.strip()[len(kopf):].strip():
             raise AktionAbgelehnt("befehl_gesperrt", f"{kopf} nur mit Skriptblock {{ ... }}")
+        if kopf not in _PLATZHALTER_ERLAUBT and re.search(r"[*?]", stelle.strip()[len(kopf):]):
+            raise AktionAbgelehnt("befehl_gesperrt", f"Platzhalter * ? nur in Pfad-Cmdlets, nicht in {kopf}")
     # "-Path:..\x" wie "-Path ..\x" pruefen (sonst steht vor dem Pfad ein Doppelpunkt).
     eben = re.sub(r"(?:(?<=\s)|^)(-[a-z][a-z0-9_]*):", r"\1 ", text, flags=re.IGNORECASE)
     if _BEFEHL_AUSSEN.search(eben):
