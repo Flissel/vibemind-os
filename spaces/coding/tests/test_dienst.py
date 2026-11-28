@@ -29,6 +29,8 @@ def _ablage(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setenv("CODING_PIPELINE_DIR", str(tmp_path / "auftraege"))
     monkeypatch.setenv("CODING_WORKSPACE_ROOT", str(tmp_path / "arbeit"))
     monkeypatch.delenv("CODING_DIENST_SCHLUESSEL", raising=False)
+    # Keine echte Sandbox aus Tests, auch wenn am Rechner die Schalterdateien liegen.
+    monkeypatch.setenv("CODING_VORSCHAU_AUTOSTART", "0")
     return tmp_path
 
 
@@ -85,6 +87,21 @@ def test_erzeuger_mit_abschluss_wird_nicht_als_unterbrochen_markiert() -> None:
     # Der Abschluss der Engine meldet Fehler, also gescheitert - aber aus ihrem Grund, nicht "unterbrochen".
     assert pipeline.stand(sicht["auftrag"])["zustand"] == pipeline.FEHLGESCHLAGEN
     assert not (Path(pipeline._laden(sicht["auftrag"])["zielordner"]) / ".generation_running").exists()
+
+
+def test_beim_start_des_erzeugers_wird_die_vorschau_gefragt_und_ein_fehler_stoert_nicht() -> None:
+    gefragt: List[str] = []
+
+    def vorschau(auftrag: Dict[str, Any]) -> None:
+        gefragt.append(auftrag["id"])
+        raise RuntimeError("docker weg")
+
+    aufsicht = dienst.Aufsicht(
+        befehl=lambda auftrag: [sys.executable, "-c", MIT_ABSCHLUSS, auftrag["zielordner"]],
+        arbeitsordner=lambda: Path(sys.executable).parent, vorschau_beim_start=vorschau)
+    sicht = pipeline.auftrag_starten(aufgabe="x", anstoss=aufsicht.anstoss)
+    _warte(aufsicht, lambda: aufsicht.lage()["laeuft"] is None)
+    assert gefragt == [sicht["auftrag"]]
 
 
 def test_hoechstens_ein_erzeuger_zugleich_der_zweite_wartet_in_der_reihe() -> None:

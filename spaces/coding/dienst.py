@@ -130,7 +130,10 @@ class Aufsicht:
         uhr: Callable[[], float] = time.time,
         abnahme: Callable[[Dict[str, Any]], Dict[str, Any]] = abnahme_modul.abnehmen,
         vorschau: Callable[[str, Dict[str, Any]], None] = vorschau_modul.nach_abnahme,
+        vorschau_beim_start: Callable[[Dict[str, Any]], Any] = vorschau_modul.beim_start,
     ) -> None:
+        # Beim Start des Erzeugers: Vorschau schon waehrend des Baus (G2, zweiter Schalter, Vorgabe aus).
+        self._vorschau_beim_start = vorschau_beim_start
         # Nach gruener Abnahme: Live-Vorschau auf den Auftrag setzen (Schalter, Vorgabe aus).
         self._vorschau = vorschau
         # Nach dem Abschluss der Engine: die unabhaengige Abnahme (siehe abnahme.py). Sie laeuft
@@ -189,6 +192,10 @@ class Aufsicht:
                 return
         self._laufend = (auftrag_id, prozess, time.time())
         logger.info("Erzeuger gestartet fuer Auftrag %s (pid %s)", auftrag_id, prozess.pid)
+        try:
+            self._vorschau_beim_start(auftrag)
+        except Exception:  # noqa: BLE001 - die Vorschau darf den Lauf nie stoeren
+            logger.exception("Vorschau beim Bau fuer Auftrag %s gescheitert", auftrag_id)
 
     def pruefen(self) -> None:
         """Einmal nachsehen: ist der Erzeuger zu Ende, ueber der Zeit, kann der naechste starten?"""

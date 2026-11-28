@@ -91,3 +91,40 @@ def test_nach_abnahme_nur_bei_fertig(monkeypatch, wurzel: Path) -> None:
 def test_speicher_messung_liefert_zahl() -> None:
     frei = vorschau.freier_speicher_gb()
     assert frei is None or 0 < frei < 1024
+
+
+def test_beim_bau_braucht_beide_schalter(monkeypatch, tmp_path: Path, wurzel: Path) -> None:
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "leer"))
+    gestartet: List[Any] = []
+    auftrag = {"id": "c-1", "zielordner": str(wurzel)}
+    assert vorschau.beim_start(auftrag, starter=gestartet.append, faden=False) is False  # beim Bau: aus
+    monkeypatch.setenv("CODING_VORSCHAU_BEIM_BAU", "1")
+    assert vorschau.beim_start(auftrag, starter=gestartet.append, faden=False) is True
+    assert gestartet == [auftrag]
+    monkeypatch.setenv("CODING_VORSCHAU_AUTOSTART", "0")  # ohne Autostart nie
+    assert vorschau.beim_start(auftrag, starter=gestartet.append, faden=False) is False
+
+
+def test_beim_bau_schalterdatei(monkeypatch, tmp_path: Path) -> None:
+    monkeypatch.delenv("CODING_VORSCHAU_BEIM_BAU", raising=False)
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    assert vorschau.beim_bau_an() is False
+    vorschau.schalterdatei_bau().parent.mkdir(parents=True)
+    vorschau.schalterdatei_bau().touch()
+    assert vorschau.beim_bau_an() is True
+
+
+def test_beim_bau_fehler_wird_geschluckt(monkeypatch, wurzel: Path) -> None:
+    monkeypatch.setenv("CODING_VORSCHAU_BEIM_BAU", "1")
+
+    def kaputt(_: Any) -> Any:
+        raise RuntimeError("docker weg")
+
+    assert vorschau.beim_start({"id": "c-1"}, starter=kaputt, faden=False) is True
+
+
+def test_label_nennt_den_auftrag(wurzel: Path) -> None:
+    docker = _Docker()
+    vorschau.starten({"id": "c-1", "zielordner": str(wurzel)}, ausfuehren=docker, speicher=lambda: 5.0)
+    run = docker.aufrufe[1]
+    assert run[run.index("--label") + 1] == "vibemind.auftrag=c-1"
