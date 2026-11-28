@@ -84,7 +84,8 @@ export interface EmbedBridgeOptions {
   isUnsupported(channel: string): boolean;
   /** Der app://-Handler der App (Task 3). */
   serveApp(request: Request): Promise<Response>;
-  onShowApp(): void;
+  /** `path`: optionaler Dateipfad aus `show-app` (nur Text bis EMBED_MAX_URL_LENGTH); prueft der Host. */
+  onShowApp(path?: string): void;
   /** Gepruefter rowboat://open-Link; liefert die Zahl der erreichten (anderen) Verbindungen. */
   onOpenUrl(url: string, sender: EmbedSender): number;
   port?: number;
@@ -105,7 +106,8 @@ export interface EmbedBridge {
 const ClientMessage = z.discriminatedUnion('type', [
   z.object({ type: z.literal('hello'), v: z.literal(EMBED_PROTOCOL_VERSION), token: z.string() }),
   z.object({ type: z.literal('invoke'), id: z.number().int().nonnegative(), channel: z.string().min(1), args: z.unknown() }),
-  z.object({ type: z.literal('show-app') }),
+  // path ist unknown: ein falscher Typ darf die Verbindung nicht schliessen, er wird nur ignoriert.
+  z.object({ type: z.literal('show-app'), path: z.unknown().optional() }),
   z.object({ type: z.literal('open-url'), id: z.number().int().nonnegative(), url: z.string() }),
 ]);
 
@@ -193,7 +195,9 @@ export async function startEmbedBridge(opts: EmbedBridgeOptions): Promise<EmbedB
       if (msg.type === 'hello') return;
       if (msg.type === 'show-app') {
         try {
-          opts.onShowApp();
+          const p = msg.path;
+          if (typeof p === 'string' && p.length > 0 && p.length <= EMBED_MAX_URL_LENGTH) opts.onShowApp(p);
+          else opts.onShowApp();
         } catch (err) {
           log(`[embed] onShowApp failed: ${errorMessage(err)}`);
         }

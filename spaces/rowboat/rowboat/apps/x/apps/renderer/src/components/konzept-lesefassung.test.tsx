@@ -1,7 +1,7 @@
-import { cleanup, render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it } from 'vitest'
 import { lesefassung, linkText, type LeseKnoten } from '@/lib/konzept-lesefassung'
-import { KonzeptLesefassung } from './konzept-lesefassung'
+import { KonzeptLesefassung, OEFFNEN_HINWEIS } from './konzept-lesefassung'
 
 declare global {
   interface Window {
@@ -150,5 +150,46 @@ describe('KonzeptLesefassung (gezeichnet)', () => {
     }
     expect(screen.getByText(/Folie/)).toBeInTheDocument()
     expect(window.__lesefassungLauf).toBeUndefined()
+  })
+})
+
+describe('Lesefassung: In Rowboat öffnen', () => {
+  const HTML = '<html><body><h1>Quitte</h1></body></html>'
+  const setzeIpc = (invoke: (channel: string, args: unknown) => Promise<unknown>) => {
+    ;(window as unknown as { ipc: { invoke: typeof invoke } }).ipc = { invoke }
+  }
+  afterEach(() => {
+    delete (window as unknown as { ipc?: unknown }).ipc
+  })
+
+  it('ohne Pfad kein Knopf', () => {
+    render(<KonzeptLesefassung html={HTML} />)
+    expect(screen.queryByRole('button', { name: 'In Rowboat öffnen' })).toBeNull()
+  })
+
+  it('der Knopf schickt nur den Pfad über konzept:inRowboatOeffnen', async () => {
+    const calls: Array<[string, unknown]> = []
+    setzeIpc(async (channel, args) => {
+      calls.push([channel, args])
+      return { geoeffnet: true }
+    })
+    render(<KonzeptLesefassung html={HTML} path="knowledge/Konzepte/Quitte.html" />)
+    fireEvent.click(screen.getByRole('button', { name: 'In Rowboat öffnen' }))
+    await waitFor(() => expect(screen.queryByRole('status')).toBeNull())
+    expect(calls).toEqual([['konzept:inRowboatOeffnen', { path: 'knowledge/Konzepte/Quitte.html' }]])
+  })
+
+  it('im eigenen Fenster und bei Fehler ein kurzer Hinweis', async () => {
+    setzeIpc(async () => ({ geoeffnet: false }))
+    render(<KonzeptLesefassung html={HTML} path="knowledge/a.html" />)
+    fireEvent.click(screen.getByRole('button', { name: 'In Rowboat öffnen' }))
+    expect(await screen.findByText(OEFFNEN_HINWEIS.eigenesFenster)).toBeInTheDocument()
+    cleanup()
+    setzeIpc(async () => {
+      throw new Error('weg')
+    })
+    render(<KonzeptLesefassung html={HTML} path="knowledge/a.html" />)
+    fireEvent.click(screen.getByRole('button', { name: 'In Rowboat öffnen' }))
+    expect(await screen.findByText(OEFFNEN_HINWEIS.fehler)).toBeInTheDocument()
   })
 })

@@ -1,4 +1,4 @@
-import { createElement, useMemo, type ReactNode } from 'react'
+import { createElement, useMemo, useState, type ReactNode } from 'react'
 import { konzept } from '@x/shared'
 import { lesefassung, type LeseKnoten, type LeseTag } from '@/lib/konzept-lesefassung'
 
@@ -82,15 +82,41 @@ function VideoDaten({ video }: { video: konzept.VideoKonzept }) {
  * Lesefassung statt Seite, wenn kein Gastbereich eingerichtet ist: Text und Grundformat aus der Datei plus der
  * Datenblock als Text. Kein Rahmen, kein Gast, nichts aus der Datei läuft, Links sind nicht klickbar.
  */
-export function KonzeptLesefassung({ html }: { html: string }) {
+/** Kurzer Satz unter dem Knopf, je Ergebnis von „In Rowboat öffnen". */
+export const OEFFNEN_HINWEIS = {
+  laeuft: 'Öffnet im Rowboat-Fenster …',
+  eigenesFenster: 'Das hier ist schon das Rowboat-Fenster.',
+  fehler: 'Das Rowboat-Fenster ist nicht erreichbar.',
+} as const
+
+export function KonzeptLesefassung({ html, path }: { html: string; path?: string }) {
+  const [hinweis, setHinweis] = useState<string | null>(null)
+  const oeffnen = () => {
+    if (!path) return
+    setHinweis(OEFFNEN_HINWEIS.laeuft)
+    window.ipc
+      .invoke('konzept:inRowboatOeffnen', { path })
+      .then((r) => setHinweis(r.geoeffnet ? null : OEFFNEN_HINWEIS.eigenesFenster))
+      .catch(() => setHinweis(OEFFNEN_HINWEIS.fehler))
+  }
   const knoten = useMemo(() => lesefassung(html), [html])
   const daten = useMemo(() => konzept.readKonzept(html).daten, [html])
   const bezuege = (daten?.bezuege ?? []).filter((b): b is string => typeof b === 'string')
   return (
     <div className="absolute inset-0 overflow-auto bg-background" data-testid="konzept-lesefassung">
-      <p className="sticky top-0 border-b border-border bg-muted px-3 py-1 text-xs text-muted-foreground">
-        Lesefassung: Skripte und Gestaltung des Konzepts sind hier aus, Links nur als Text.
-      </p>
+      <div className="sticky top-0 flex flex-wrap items-center gap-2 border-b border-border bg-muted px-3 py-1 text-xs text-muted-foreground">
+        <span className="flex-1">Lesefassung: Skripte und Gestaltung des Konzepts sind hier aus, Links nur als Text.</span>
+        {path && (
+          <button
+            type="button"
+            onClick={oeffnen}
+            className="rounded border border-border bg-background px-2 py-0.5 text-foreground hover:bg-accent"
+          >
+            In Rowboat öffnen
+          </button>
+        )}
+        {hinweis && <span role="status">{hinweis}</span>}
+      </div>
       <div className="mx-auto max-w-3xl px-4 py-3 text-sm leading-relaxed text-foreground">
         {zeichne(knoten)}
         {daten?.video && <VideoDaten video={daten.video} />}

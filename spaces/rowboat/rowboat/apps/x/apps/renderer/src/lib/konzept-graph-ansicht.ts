@@ -1,7 +1,7 @@
 // Zwei Graphen im Wissensgraphen (Notizen | Konzepte): gemerkte Wahl, Texte und die Umsetzung des Konzepte-Graphen
 // in die Form, die die vorhandene 2D-Ansicht (components/graph-view) zeichnet.
 import type { GraphEdge, GraphNode } from '@/components/graph-view'
-import type { KonzeptKante, KonzeptKnoten } from './graph-html'
+import type { KonzeptEbene, KonzeptKante, KonzeptKnoten } from './graph-html'
 
 export type GraphAnsicht = 'notizen' | 'konzepte'
 
@@ -18,10 +18,7 @@ export const KONZEPT_ART_LEGENDE: Record<KonzeptKnoten['art'], string> = {
   notiz: 'Notiz (Bezug)',
 }
 
-/** Legende eines Konzepts, das im Notizen-Graphen nur als Bezug erscheint. */
-export const KONZEPT_BEZUG_LEGENDE = 'Konzept (Bezug)'
-
-/** Gedämpfte Farbe der Nebenknoten (Notiz im Konzepte-Graphen, Konzept im Notizen-Graphen). */
+/** Gedämpfte Farbe der Nebenknoten (Notiz im Konzepte-Graphen). */
 export const BEZUG_FARBE = { color: 'hsl(220 6% 56%)', stroke: 'hsl(220 6% 40%)' }
 
 const ART_FARBE: Record<KonzeptKnoten['art'], { color: string; stroke: string }> = {
@@ -51,9 +48,26 @@ const hauptRadius = (degree: number) => 6 + Math.min(18, degree * 2)
 /** Höchstens 5: kleiner als jeder Hauptknoten (mindestens 6), gleich wie viele Kanten. */
 const bezugRadius = (degree: number) => 3 + Math.min(2, degree)
 
-/** Ein Konzept als Nebenknoten im Notizen-Graphen: klein, gedämpft, Legende „Konzept (Bezug)". */
-export function konzeptBezugKnoten(id: string, label: string, degree: number): GraphNode {
-  return { id, label, degree, radius: bezugRadius(degree), group: KONZEPT_BEZUG_LEGENDE, ...BEZUG_FARBE }
+/**
+ * Ein Konzept im Notizen-Graphen (2026-11-28, vorher klein und grau als „Konzept (Bezug)"): normal groß, Farbe und
+ * Legende seiner Art wie im Konzepte-Graphen; Ebene und Eltern aus {@link konzepteEinordnen}, sonst keine.
+ */
+export function konzeptNotizKnoten(
+  id: string,
+  label: string,
+  degree: number,
+  art: Exclude<KonzeptKnoten['art'], 'notiz'>,
+  ebene?: KonzeptEbene,
+): GraphNode {
+  return {
+    id,
+    label,
+    degree,
+    radius: hauptRadius(degree),
+    group: KONZEPT_ART_LEGENDE[art],
+    ...ART_FARBE[art],
+    ...(ebene ? { level: ebene.level, parentId: ebene.parentId } : {}),
+  }
 }
 
 /**

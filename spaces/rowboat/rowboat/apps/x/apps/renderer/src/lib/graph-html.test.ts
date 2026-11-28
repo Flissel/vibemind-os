@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { konzept } from '@x/shared'
 import {
   buildKonzeptGraph, canCreateWikiTarget, escapeHtml, graphHtmlData, graphHtmlNode, graphLabelHtml, graphNodeLabel,
-  graphResolver, knowledgeHtmlFiles, konzeptPerName, konzepteMitNotizBezug, namensIndex, notizGraph, notizZiele,
+  graphResolver, knowledgeHtmlFiles, konzeptPerName, konzepteEinordnen, namensIndex, notizZiele,
   resolveWikiTarget, wikiDateiPfad,
 } from './graph-html'
 import { buildHierarchyGraph } from './graph-hierarchy'
@@ -214,8 +214,8 @@ describe('ohne Konzepte bleibt der Notizen-Graph wie vorher', () => {
     const r = graphResolver(nodeSet, [...pfade, 'knowledge/Meetings/m.md'])
     const neu = buildHierarchyGraph(contents, nodeSet, r.body, undefined, r.frontMatter)
     const istKonzept = (p: string) => konzept.isKnowledgeHtmlPath(p)
-    const notizen = notizGraph(pfade, neu.edges, istKonzept)
-    expect(notizen.pfade).toEqual(pfade)
+    const notizen = konzepteEinordnen(neu.edges, istKonzept, (p) => neu.info.get(p)?.level)
+    expect(notizen.ebenen.size).toBe(0)
     expect(notizen.kanten).toEqual(alt.edges)
     expect(neu.info).toEqual(alt.info)
     expect(alt.edges.length).toBeGreaterThan(2)
@@ -371,23 +371,52 @@ describe('Notizen-Graph: Konzepte nur mit Notiz-Bezug', () => {
   const N = 'knowledge/Notiz.md'
   const O = 'knowledge/Other.md'
 
-  it('konzepteMitNotizBezug: nur Konzepte mit einer Kante zu einer Notiz (beide Richtungen)', () => {
-    const kanten = [
-      { source: A, target: N },
-      { source: O, target: B },
-      { source: A, target: C },
-    ]
-    expect([...konzepteMitNotizBezug(kanten, istKonzept)].sort()).toEqual([A, B])
-  })
-
-  it('notizGraph: Konzept ohne Notiz-Bezug fehlt, Konzept-Konzept-Kanten fehlen, Notizen bleiben', () => {
+  it('konzepteEinordnen: Ebene der allgemeinsten bezogenen Notiz + 1, beide Richtungen, Gleichstand nach Pfad', () => {
+    const ebene: Record<string, number> = { [N]: 2, [O]: 1, 'knowledge/Z.md': 1 }
     const kanten = [
       { source: A, target: N, kind: 'link' as const },
+      { source: O, target: A, kind: 'link' as const },
+      { source: B, target: 'knowledge/Z.md', kind: 'link' as const },
+      { source: B, target: O, kind: 'link' as const },
+    ]
+    const g = konzepteEinordnen(kanten, istKonzept, (p) => ebene[p])
+    expect(g.ebenen.get(A)).toEqual({ level: 2, parentId: O })
+    expect(g.ebenen.get(B)).toEqual({ level: 2, parentId: 'knowledge/Other.md' })
+  })
+
+  it('konzepteEinordnen: alle Kanten bleiben, die zum Eltern wird eine parent-Kante Konzept -> Notiz', () => {
+    const kanten = [
+      { source: N, target: A, kind: 'link' as const },
+      { source: A, target: N, kind: 'relation' as const, relation: 'zu' },
       { source: A, target: C, kind: 'link' as const },
       { source: N, target: O, kind: 'parent' as const },
     ]
-    const g = notizGraph([N, O, A, C], kanten, istKonzept)
-    expect(g.pfade).toEqual([N, O, A])
-    expect(g.kanten).toEqual([kanten[0], kanten[2]])
+    const g = konzepteEinordnen(kanten, istKonzept, (p) => (p === N ? 3 : p === O ? 2 : undefined))
+    expect(g.ebenen.get(A)).toEqual({ level: 4, parentId: N })
+    expect(g.kanten).toEqual([kanten[2], kanten[3], { source: A, target: N, kind: 'parent' }])
+  })
+
+  it('konzepteEinordnen: ohne Notiz mit Ebene und mit eigener Ebene bleibt das Konzept, wie es ist', () => {
+    const kanten = [
+      { source: A, target: C, kind: 'link' as const },
+      { source: B, target: O, kind: 'link' as const },
+      { source: C, target: N, kind: 'link' as const },
+    ]
+    const g = konzepteEinordnen(kanten, istKonzept, (p) => (p === N ? 1 : p === C ? 5 : undefined))
+    expect([...g.ebenen.keys()]).toEqual([])
+    expect(g.kanten).toEqual(kanten)
+  })
+
+  it('konzepteEinordnen: 5000 Konzepte an 500 Notizen in einem Durchlauf', () => {
+    const kanten: { source: string; target: string }[] = []
+    for (let i = 0; i < 5000; i++) {
+      kanten.push({ source: `knowledge/K/k${i}.html`, target: `knowledge/n${i % 500}.md` })
+      kanten.push({ source: `knowledge/n${(i + 1) % 500}.md`, target: `knowledge/K/k${i}.html` })
+    }
+    const t0 = performance.now()
+    const g = konzepteEinordnen(kanten, istKonzept, (p) => (p.endsWith('.md') ? 1 : undefined))
+    expect(g.ebenen.size).toBe(5000)
+    expect(g.kanten.length).toBe(10000)
+    expect(performance.now() - t0).toBeLessThan(500)
   })
 })

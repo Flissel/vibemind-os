@@ -54,6 +54,24 @@ export function isKnowledgeHtmlPath(relPath: string): boolean {
   return segs.length >= 2 && segName(segs[0]) === 'knowledge' && isHtmlPath(segs[segs.length - 1])
 }
 
+/** Längster Pfad, den „In Rowboat öffnen" annimmt. */
+export const KONZEPT_OEFFNEN_MAX_PFAD = 1024
+
+/**
+ * „In Rowboat öffnen" (VibeMind-Einbettung): Pfad eines Wissens-HTML außerhalb von `knowledge/Kanal/`, als
+ * `knowledge/...` mit `/` und ohne leere oder `.`-Segmente; sonst `null` (kein Text, zu lang, Steuerzeichen, `..`).
+ */
+export function konzeptOeffnenPfad(relPath: unknown): string | null {
+  if (typeof relPath !== 'string' || relPath.length > KONZEPT_OEFFNEN_MAX_PFAD) return null
+  // eslint-disable-next-line no-control-regex
+  if (/[\u0000-\u001f\u007f]/.test(relPath)) return null
+  // Zeichen, die Windows in Namen nicht erlaubt: `:` öffnet Datenströme (`Kanal::$INDEX_ALLOCATION` ist der Ordner
+  // Kanal selbst), die übrigen haben in einem Wissenspfad nichts zu suchen.
+  if (/[:<>"|?*]/.test(relPath)) return null
+  if (!isKnowledgeHtmlPath(relPath) || isKanalPath(relPath)) return null
+  return segmente(relPath).join('/')
+}
+
 /** Quarantäne-Ordner `knowledge/Kanal/`. Bei `..` im Pfad wird sicherheitshalber `true` geliefert. */
 export function isKanalPath(relPath: string): boolean {
   const segs = segmente(relPath)
