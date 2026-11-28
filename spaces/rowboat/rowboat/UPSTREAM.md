@@ -8,13 +8,14 @@ To re-pin the kernel plugin catalog, change `DESKTOP_PLUGIN_CATALOG_PIN` on bran
 Flissel/rowboat (in `apps/x/apps/renderer/src/lib/rowboat-plugin-api.ts`), then run the sync.
 
 - Fork: https://github.com/Vibemind-LAB/vibemind-business-data-space (branch `vibemind`)
-- Fork commit: `2d47d8a67eefa6e06b3d7104e640ad92568b0fb4`
+- Fork commit: `dba58c6ac1cf2e3c8b0e35e7caf471b41d43bda0`
 - Upstream base: rowboatlabs/rowboat `72e9d8c`
 - EHL repo: https://github.com/Flissel/ehl-munich-2026 (`schema/`)
 - EHL commit: `44c1024c7804c696bc283bd14a9d08bd87a38230`
 
 ## Patches on top of upstream (EHL hierarchy graph, VibeMind)
 
+- dba58c6a feat(konzept): Lesefassung, wenn kein Gastbereich eingerichtet ist
 - 2d47d8a6 feat(main): the embed bridge follows core's EMBED_IS_TRUSTED
 - fc623ff3 test(server): embed forwarding under both trust-switch values; new scoped denials
 - dd2d7cbf fix(runtime): answeredBy is required on every permission answer
