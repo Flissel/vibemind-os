@@ -677,7 +677,10 @@ _BEFEHL_VARIABLEN = frozenset({"_", "psitem", "true", "false", "null"})
 # Zeichen und Formen, die Ausfuehren am Cmdlet vorbei erlauben: Escape-Zeichen (`), Aufruf (&),
 # mehrere Befehle (;), Unterausdruck/Array/Splat ($( @), Typen und statische Aufrufe ([ ::),
 # Methodenaufrufe (.Name( ).
-_BEFEHL_SYNTAX = re.compile(r"[`&;@\[]|\$\(|::|\.\s*[a-z_][a-z0-9_]*\s*\(", re.IGNORECASE)
+# -as/-is: Typumwandlung per Name ('System.X'), auch ohne eckige Klammern.
+_BEFEHL_SYNTAX = re.compile(r"[`&;@\[]|\$\(|::|\.\s*[a-z_][a-z0-9_]*\s*\(|(?<![\w-])-(?:as|is|isnot)\b",
+                            re.IGNORECASE)
+_NUR_MIT_BLOCK = frozenset({"foreach-object", "foreach", "%", "where-object", "where", "?"})
 _BEFEHL_GESPERRT_TEILE = ("junction", "symboliclink", "hardlink", "encodedcommand")
 _BEFEHL_AUSSEN = re.compile(
     r"\\\\|//|(?:^|[\s'\"(,=>])~|\$env:|\$\{|%[a-z_][a-z0-9_]*%|\$(?:home|profile|pshome)\b"
@@ -779,8 +782,26 @@ def befehl_pruefen(befehl: Any, arbeitsordner: str) -> dict[str, Any]:
             continue
         if kopf not in BEFEHL_ERLAUBT:
             raise AktionAbgelehnt("befehl_gesperrt", f"'{kopf[:30]}' steht nicht in der Liste erlaubter Befehle")
-    if _BEFEHL_AUSSEN.search(text):
+        # "% Delete" / "ForEach-Object -MemberName Delete" ruft eine Methode jedes Objekts auf:
+        # ForEach-/Where-Object nur mit Skriptblock, dessen Befehlsstellen selbst geprueft werden.
+        if kopf in _NUR_MIT_BLOCK and stelle.strip()[len(kopf):].strip():
+            raise AktionAbgelehnt("befehl_gesperrt", f"{kopf} nur mit Skriptblock {{ ... }}")
+    # "-Path:..\x" wie "-Path ..\x" pruefen (sonst steht vor dem Pfad ein Doppelpunkt).
+    eben = re.sub(r"(?:(?<=\s)|^)(-[a-z][a-z0-9_]*):", r"\1 ", text, flags=re.IGNORECASE)
+    if _BEFEHL_AUSSEN.search(eben):
         raise AktionAbgelehnt("befehl_ausserhalb", "Variablen, Netzpfade und '..' fuehren aus dem Arbeitsordner")
+    # Jedes Argument, das kein Schalter, keine Variable und kein erlaubtes Cmdlet ist, muss als Pfad
+    # im Arbeitsordner durchgehen (auch Woerter: ein Wort ist ein Name im Arbeitsordner).
+    for wort in re.split(r"[\s|{}(),=<>]+", eben):
+        wort = wort.strip("'\"")
+        if not wort or wort.startswith(("-", "$")) or wort.casefold() in BEFEHL_ERLAUBT:
+            continue
+        try:
+            pfad_im_arbeitsordner(wort, arbeitsordner)
+        except AktionAbgelehnt as fehler:
+            if fehler.code == "pfad_geheim":
+                raise AktionAbgelehnt("befehl_geheim", "Schluessel- und Konfigurationsdateien sind gesperrt") from None
+            raise AktionAbgelehnt("befehl_ausserhalb", f"'{wort[:40]}' ist kein Pfad im Arbeitsordner") from None
     for name in re.findall(r"\$([a-z_][a-z0-9_]*)", klein):
         if name not in _BEFEHL_VARIABLEN:
             raise AktionAbgelehnt("befehl_gesperrt", "nur die Variablen $_ und $PSItem sind erlaubt")

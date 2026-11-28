@@ -2010,3 +2010,54 @@ def test_befund_skripte_lesen_bleibt_erlaubt_und_der_aufruf_prueft_schreibpfade(
         pruefe_arbeitsaufruf("write_file", {"path": ORDNER + "\\x.ps1", "content": "x", "mode": "rewrite"}, ORDNER)
     with pytest.raises(AufrufAbgelehnt):
         pruefe_arbeitsaufruf("create_directory", {"path": ORDNER + "\\.vscode"}, ORDNER)
+
+
+# ─── Befunde der zweiten Sicherheitsdurchsicht 28.11. ─────────────────────────
+
+
+@pytest.mark.parametrize("befehl", [
+    "Get-ChildItem | % Delete",
+    "Get-ChildItem | ForEach-Object Delete",
+    "Get-ChildItem | ForEach-Object -MemberName Delete",
+    "Get-ChildItem | foreach -MemberName Delete",
+    "Get-ChildItem | Where-Object Delete",
+    "'notepad' -as 'System.Diagnostics.Process'",
+    "Get-Item a.txt -is 'System.IO.FileInfo'",
+])
+def test_befund2_methoden_ohne_klammern_und_typumwandlung_sind_gesperrt(befehl):
+    with pytest.raises(AktionAbgelehnt) as fehler:
+        pruefe_aktion(j(aktion="befehl", befehl=befehl, warum="w"), auftrag="tu es", elemente=[], arbeitsordner=ORDNER)
+    assert fehler.value.code == "befehl_gesperrt"
+
+
+@pytest.mark.parametrize("befehl", [
+    "Get-Content -Path:..\\x.txt",
+    "Get-Content -Path:\\Windows\\win.ini",
+    "Get-Content -LiteralPath:C:x.txt",
+    "Get-Content -Path:~\\x",
+    "Get-Content -Path:C:\\Windows\\win.ini",
+    "Copy-Item a.txt -Destination:D:\\kopie.txt",
+    "Get-ChildItem -Path:HKLM:\\Software",
+    "Get-Content x.txt:versteckt",
+])
+def test_befund2_pfade_nach_schalter_mit_doppelpunkt_werden_geprueft(befehl):
+    with pytest.raises(AktionAbgelehnt) as fehler:
+        pruefe_aktion(j(aktion="befehl", befehl=befehl, warum="w"), auftrag="tu es", elemente=[], arbeitsordner=ORDNER)
+    assert fehler.value.code == "befehl_ausserhalb"
+
+
+def test_befund2_geheimes_nach_schalter_mit_doppelpunkt_bleibt_geheim():
+    with pytest.raises(AktionAbgelehnt) as fehler:
+        pruefe_aktion(j(aktion="befehl", befehl="Get-Content -Path:.env", warum="w"), auftrag="tu es", elemente=[],
+                      arbeitsordner=ORDNER)
+    assert fehler.value.code == "befehl_geheim"
+
+
+@pytest.mark.parametrize("befehl", [
+    "Get-Content -Path:notiz.txt",
+    "Copy-Item -Path:a.txt -Destination:b.txt",
+    "Get-ChildItem | ForEach-Object { $_.Name } | Sort-Object",
+])
+def test_befund2_schalter_mit_doppelpunkt_im_arbeitsordner_bleiben_erlaubt(befehl):
+    assert pruefe_aktion(j(aktion="befehl", befehl=befehl, warum="w"), auftrag="tu es", elemente=[],
+                         arbeitsordner=ORDNER)["befehl"]["befehl"] == befehl
