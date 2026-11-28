@@ -249,33 +249,49 @@ export function notizZiele(data: string, frontMatterResolve: (ziel: string) => s
   return [...kopf, ...body]
 }
 
-/** Konzepte, die im Notizen-Graphen als Nebenknoten bleiben: mit mindestens einer Kante zu einer Notiz (Richtung egal). */
-export function konzepteMitNotizBezug(
-  kanten: readonly { source: string; target: string }[],
+/** Ebene eines Konzepts im Notizen-Graphen: eine unter der allgemeinsten bezogenen Notiz, mit ihr als `parentId`. */
+export type KonzeptEbene = { level: number; parentId: string }
+
+/**
+ * Konzepte im Notizen-Graphen einordnen (2026-11-28, ändert die Fork-Entscheidung „Konzepte nur als Nebenknoten";
+ * Grund, Satz des Betreibers: „Die gezeichneten Konzepte in den Graphenansicht der 3D, also da, wo auch die restlichen
+ * Nodes und Knowledge drin liegen"). Alle Konzepte und alle Kanten bleiben. Hat ein Konzept eine Kante (Richtung egal)
+ * zu einer Notiz mit Ebene, bekommt es die Ebene der allgemeinsten solchen Notiz (kleinste Ebene, bei Gleichstand der
+ * kleinere Pfad) plus 1 und sie als Eltern; die Kanten zwischen beiden werden zu einer `parent`-Kante (Konzept ->
+ * Notiz), damit die 3D-Ansicht es neben die Notiz legt. Konzepte ohne solche Notiz oder mit eigener Ebene bleiben, wie
+ * sie sind (ohne Ebene: äußerste Schale). Ein Durchlauf über die Kanten, also auch bei vielen Konzepten billig.
+ */
+export function konzepteEinordnen<K extends { source: string; target: string; kind?: string }>(
+  kanten: readonly K[],
   istKonzept: (pfad: string) => boolean,
-): Set<string> {
-  const out = new Set<string>()
+  ebeneVon: (pfad: string) => number | undefined,
+): { ebenen: Map<string, KonzeptEbene>; kanten: (K | { source: string; target: string; kind: 'parent' })[] } {
+  const ebenen = new Map<string, KonzeptEbene>()
   for (const { source, target } of kanten) {
     const s = istKonzept(source)
     const t = istKonzept(target)
-    if (s && !t) out.add(source)
-    if (t && !s) out.add(target)
+    if (s === t) continue
+    const k = s ? source : target
+    const n = s ? target : source
+    if (ebeneVon(k) !== undefined) continue
+    const l = ebeneVon(n)
+    if (l === undefined) continue
+    const bisher = ebenen.get(k)
+    if (!bisher || l + 1 < bisher.level || (l + 1 === bisher.level && n < bisher.parentId)) {
+      ebenen.set(k, { level: l + 1, parentId: n })
+    }
   }
-  return out
-}
-
-/**
- * Der Notizen-Graph aus dem heutigen Graphen: alle Notizen, Konzepte nur mit Notiz-Bezug ({@link konzepteMitNotizBezug}),
- * ohne Kanten zwischen zwei Konzepten. Reihenfolge der Eingabe bleibt.
- */
-export function notizGraph<K extends { source: string; target: string }>(
-  pfade: readonly string[],
-  kanten: readonly K[],
-  istKonzept: (pfad: string) => boolean,
-): { pfade: string[]; kanten: K[] } {
-  const bleiben = konzepteMitNotizBezug(kanten, istKonzept)
+  if (ebenen.size === 0) return { ebenen, kanten: [...kanten] }
+  const zuEltern = (k: K) => {
+    const a = ebenen.get(k.source)
+    const b = ebenen.get(k.target)
+    return (a !== undefined && a.parentId === k.target) || (b !== undefined && b.parentId === k.source)
+  }
   return {
-    pfade: pfade.filter((p) => !istKonzept(p) || bleiben.has(p)),
-    kanten: kanten.filter((k) => !(istKonzept(k.source) && istKonzept(k.target))),
+    ebenen,
+    kanten: [
+      ...kanten.filter((k) => !zuEltern(k)),
+      ...[...ebenen].map(([k, e]) => ({ source: k, target: e.parentId, kind: 'parent' as const })),
+    ],
   }
 }

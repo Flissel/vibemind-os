@@ -3,7 +3,7 @@ import { request as httpRequest } from 'node:http'
 import { WebSocket } from 'ws'
 import { ipc } from '@x/shared'
 import {
-  EMBED_CLOSE_UNAUTHORIZED, EMBED_TOO_LARGE, EMBED_UNSUPPORTED,
+  EMBED_CLOSE_UNAUTHORIZED, EMBED_MAX_URL_LENGTH, EMBED_TOO_LARGE, EMBED_UNSUPPORTED,
   isEmbedSender, startEmbedBridge, type EmbedBridge, type EmbedBridgeOptions, type EmbedSender,
 } from './embed-bridge.js'
 
@@ -152,6 +152,19 @@ describe('Einbettungszugang: Aufrufe', () => {
     c.send({ type: 'show-app' })
     await new Promise((r) => setTimeout(r, 50))
     expect(shown).toEqual([1])
+  })
+  it('show-app reicht einen Text-Pfad weiter, alles andere nicht, und die Verbindung bleibt offen', async () => {
+    const paths: Array<string | undefined> = []
+    const { b } = await bridge({ onShowApp: (p?: string) => { paths.push(p) } })
+    const c = await loggedIn(b)
+    c.send({ type: 'show-app', path: 'knowledge/Konzepte/Quitte.html' })
+    c.send({ type: 'show-app', path: 42 })
+    c.send({ type: 'show-app', path: '' })
+    c.send({ type: 'show-app', path: 'x'.repeat(EMBED_MAX_URL_LENGTH + 1) })
+    c.send({ type: 'show-app' })
+    c.send({ type: 'invoke', id: 9, channel: 'workspace:exists', args: null })
+    expect((await c.next()).id).toBe(9)
+    expect(paths).toEqual(['knowledge/Konzepte/Quitte.html', undefined, undefined, undefined, undefined])
   })
 })
 

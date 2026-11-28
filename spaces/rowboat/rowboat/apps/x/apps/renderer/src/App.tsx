@@ -98,8 +98,8 @@ import { dispatchCreditExhausted, dispatchCreditReplenished } from "@/lib/credit
 import { rewriteOpenDocumentForRename, renamedFileName } from '@/lib/wiki-rename'
 import { normalizeWikiPath, splitWikiFragment, stripKnowledgePrefix, toKnowledgePath, wikiLabel } from '@/lib/wiki-links'
 import { buildHierarchyGraph, graphFileData, parseVaultMap, vaultMapNodeId, type NodeInfo } from '@/lib/graph-hierarchy'
-import { buildKonzeptGraph, canCreateWikiTarget, graphHtmlNode, graphNodeLabel, graphResolver, knowledgeHtmlFiles, namensIndex, notizGraph, notizZiele, wikiDateiPfad } from '@/lib/graph-html'
-import { konzeptBezugKnoten, konzeptGraphAnsicht } from '@/lib/konzept-graph-ansicht'
+import { buildKonzeptGraph, canCreateWikiTarget, graphHtmlNode, graphNodeLabel, graphResolver, knowledgeHtmlFiles, konzepteEinordnen, namensIndex, notizZiele, wikiDateiPfad } from '@/lib/graph-html'
+import { konzeptGraphAnsicht, konzeptNotizKnoten } from '@/lib/konzept-graph-ansicht'
 import { splitFrontmatter, joinFrontmatter } from '@/lib/frontmatter'
 import { extractConferenceLink } from '@/lib/calendar-event'
 import { OnboardingModal } from '@/components/onboarding'
@@ -7075,16 +7075,19 @@ function App() {
         vaultMap = undefined
       }
       const { edges: typedEdges, info: hierarchyInfo } = buildHierarchyGraph(contents, nodeSet, resolveNode.body, vaultMap, resolveNode.frontMatter)
-      // Notizen graph: concepts only as secondary nodes linked with a note, no concept-concept edges.
+      // Notizen graph (2026-11-28): all concepts, drawn like notes in their kind's colour, one level under the most
+      // general note they link with (lib/graph-html konzepteEinordnen); replaces "concepts only as secondary nodes".
       const istKonzept = (p: string) => konzept.isKnowledgeHtmlPath(p)
-      const notizenGraph = notizGraph(graphFilePaths, typedEdges, istKonzept)
-      edges.push(...notizenGraph.kanten)
-      const konzepteGraph = konzeptGraphAnsicht(buildKonzeptGraph(
+      const eingeordnet = konzepteEinordnen(typedEdges, istKonzept, (p) => hierarchyInfo.get(p)?.level)
+      edges.push(...eingeordnet.kanten)
+      const konzeptRoh = buildKonzeptGraph(
         contents.filter((c) => istKonzept(c.path)).map((c) => ({ pfad: c.path, html: c.raw })),
         contents.filter((c) => !istKonzept(c.path)).map((c) => ({ pfad: c.path, ziele: notizZiele(c.data, resolveNode.frontMatter) })),
         resolveNode.body,
         istKonzept,
-      ))
+      )
+      const konzeptArt = new Map(konzeptRoh.nodes.map((n) => [n.id, n.art]))
+      const konzepteGraph = konzeptGraphAnsicht(konzeptRoh)
 
       const degreeMap = new Map<string, number>()
       edges.forEach((edge) => {
@@ -7122,9 +7125,12 @@ function App() {
       }
 
       const labelByPath = new Map(contents.map((c) => [c.path, c.label]))
-      const nodes = notizenGraph.pfade.map((path) => {
+      const nodes = graphFilePaths.map((path) => {
         const degree = degreeMap.get(path) ?? 0
-        if (istKonzept(path)) return konzeptBezugKnoten(path, labelByPath.get(path) ?? graphNodeLabel(path, ''), degree)
+        const art = istKonzept(path) && hierarchyInfo.get(path)?.level === undefined ? konzeptArt.get(path) : undefined
+        if (art !== undefined && art !== 'notiz') {
+          return konzeptNotizKnoten(path, labelByPath.get(path) ?? graphNodeLabel(path, ''), degree, art, eingeordnet.ebenen.get(path))
+        }
         const radius = 6 + Math.min(18, degree * 2)
         const hierarchy = hierarchyInfo.get(path)
         const folderGroup = getNodeGroup(path)

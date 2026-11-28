@@ -2,9 +2,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   BEZUG_FARBE,
   GRAPH_ANSICHT_SCHLUESSEL,
-  KONZEPT_BEZUG_LEGENDE,
-  konzeptBezugKnoten,
   konzeptGraphAnsicht,
+  konzeptNotizKnoten,
   leseGraphAnsicht,
   merkeGraphAnsicht,
 } from './konzept-graph-ansicht'
@@ -70,13 +69,17 @@ describe('konzept-graph-ansicht', () => {
     ])
   })
 
-  it('Konzept als Bezug im Notizen-Graphen: Legende und gedämpfte Farbe', () => {
-    const n = konzeptBezugKnoten('knowledge/Konzepte/a.html', 'A', 1)
-    expect(n.group).toBe(KONZEPT_BEZUG_LEGENDE)
-    expect(n.group).toBe('Konzept (Bezug)')
-    expect(n.color).toBe(BEZUG_FARBE.color)
-    expect(n.level).toBeUndefined()
-    // kleiner als jeder Notiz-Knoten des Notizen-Graphen (App: 6 + min(18, 2 * Grad))
-    expect(konzeptBezugKnoten('x', 'X', 40).radius).toBeLessThan(6)
+  it('Konzept im Notizen-Graphen: normal groß, Farbe und Legende der Art, Ebene nur mit Einordnung', () => {
+    const v = konzeptNotizKnoten('knowledge/Konzepte/v.html', 'V', 2, 'videokonzept', { level: 3, parentId: 'knowledge/Marke.md' })
+    expect(v.group).toBe('Videokonzept')
+    expect(v.color).not.toBe(BEZUG_FARBE.color)
+    expect(v.radius).toBe(10) // wie eine Notiz: 6 + min(18, 2 * Grad)
+    expect(v.level).toBe(3)
+    expect(v.parentId).toBe('knowledge/Marke.md')
+    const k = konzeptNotizKnoten('knowledge/Konzepte/a.html', 'A', 0, 'konzept')
+    expect(k.group).toBe('Konzept')
+    expect(k.color).not.toBe(v.color)
+    expect(k.level).toBeUndefined()
+    expect('parentId' in k).toBe(false)
   })
 })

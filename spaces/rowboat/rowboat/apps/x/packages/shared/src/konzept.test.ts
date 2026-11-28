@@ -11,6 +11,8 @@ import {
   konzeptBlockTexte,
   isKanalPath,
   isKnowledgeHtmlPath,
+  konzeptOeffnenPfad,
+  KONZEPT_OEFFNEN_MAX_PFAD,
   readKonzept,
   htmlResponseHeaders,
   isHtmlPath,
@@ -693,5 +695,34 @@ describe('konzeptBlockTexte / htmlSearchText (Suche)', () => {
     const t = konzeptBlockTexte(html)
     expect(t[0]).toBe('Quittenprobe')
     expect(t).toContain('Szene 5')
+  })
+})
+
+describe('konzeptOeffnenPfad (In Rowboat öffnen)', () => {
+  it('nimmt Wissens-HTML und gibt die Schreibweise mit / zurück', () => {
+    expect(konzeptOeffnenPfad('knowledge/Konzepte/Quitte.html')).toBe('knowledge/Konzepte/Quitte.html')
+    expect(konzeptOeffnenPfad('knowledge\\Konzepte\\.\\Quitte.htm')).toBe('knowledge/Konzepte/Quitte.htm')
+  })
+  it('lehnt Ausbrüche, Kanal, Nicht-HTML, Steuerzeichen, Überlänge und Nicht-Text ab', () => {
+    for (const p of [
+      'knowledge/../config/x.html',
+      'knowledge/Konzepte/../../x.html',
+      '../knowledge/a.html',
+      'knowledge/Kanal/a.html',
+      'Knowledge\\KANAL \\a.html',
+      'knowledge/Kanal::$INDEX_ALLOCATION/a.html',
+      'knowledge/a.html:strom.html',
+      'knowledge/a?.html',
+      'knowledge\\..\\config\\x.html',
+      'knowledge/a.md',
+      'config/a.html',
+      'knowledge/a\u0000.html',
+      'knowledge/a\n.html',
+      'knowledge/' + 'a'.repeat(KONZEPT_OEFFNEN_MAX_PFAD) + '.html',
+      '',
+    ]) {
+      expect(konzeptOeffnenPfad(p), p).toBeNull()
+    }
+    for (const v of [undefined, null, 1, {}, ['knowledge/a.html']]) expect(konzeptOeffnenPfad(v)).toBeNull()
   })
 })

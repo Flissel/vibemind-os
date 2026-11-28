@@ -918,6 +918,10 @@ export function setupIpcHandlers() {
       // args is null for this channel (no request payload)
       return getVersions();
     },
+    // VibeMind: im eigenen Fenster gibt es nichts weiter zu öffnen; die Einbettung beantwortet den Kanal selbst.
+    'konzept:inRowboatOeffnen': async () => {
+      return { geoeffnet: false };
+    },
     'app:consumePendingDeepLink': async () => {
       return { url: consumePendingDeepLink() };
     },
