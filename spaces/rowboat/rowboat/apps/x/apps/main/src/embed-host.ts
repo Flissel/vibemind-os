@@ -8,16 +8,8 @@ import { WorkDir } from '@x/core/dist/config/config.js';
 import { embedMayServe } from '@x/core/dist/security/restricted-principal.js';
 import { generateEmbedToken, startEmbedBridge, type EmbedBridge } from '@x/server';
 import { isEmbedUnsupportedInvoke } from '@x/shared/dist/embed-channels.js';
-import { konzeptOeffnenPfad } from '@x/shared/dist/konzept.js';
 import { invokeIpcChannel, listInvokeChannels } from './ipc.js';
 import { setEmbedSink } from './embed-sink.js';
-import { dispatchDeepLink } from './deeplink.js';
-
-/** rowboat://open-Link fuer einen geprueften Konzept-Pfad, sonst null. */
-export function konzeptOeffnenLink(requested: unknown): string | null {
-  const p = konzeptOeffnenPfad(requested);
-  return p === null ? null : `rowboat://open?type=file&path=${encodeURIComponent(p)}`;
-}
 
 // VibeMind-Einbettung (Spec vibemind-os 2026-10-17-rowboat-einbettung): startet den lokalen
 // Zugang und schreibt embed.json, ueber die sich die Multiverse-Ansicht der voice-App verbindet.
@@ -52,13 +44,7 @@ export async function startEmbedHost(options: {
     // serves workspace files; a protected entry is not served to a restricted
     // embed (fix round 3: everything is served while the embed is trusted).
     serveApp: async (request) => (await embedMayServe(request.url)) ? options.serveApp(request) : new Response('Forbidden', { status: 403 }),
-    // „In Rowboat öffnen": ein gepruefter Wissens-HTML-Pfad (nie Kanal, nie ..) oeffnet die Datei im eigenen
-    // Fenster ueber den Deep-Link-Weg; jeder andere Pfad zeigt nur das Fenster, wie ohne Pfad.
-    onShowApp: (requested) => {
-      options.showApp();
-      const link = konzeptOeffnenLink(requested);
-      if (link) dispatchDeepLink(link);
-    },
+    onShowApp: options.showApp,
     // app:openUrl ist ein Fenster-Kanal: nur an die anderen Einbettungs-Verbindungen, nie ueber
     // mirrorToEmbed und nie an Rowboats eigenes Fenster.
     onOpenUrl: (url, sender) => live.broadcastExcept('app:openUrl', { url }, sender),

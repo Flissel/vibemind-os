@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it } from 'vitest'
 import { lesefassung, linkText, type LeseKnoten } from '@/lib/konzept-lesefassung'
-import { KonzeptLesefassung, OEFFNEN_HINWEIS } from './konzept-lesefassung'
+import { KonzeptLesefassung, ZEICHNEN_HINWEIS } from './konzept-lesefassung'
 
 declare global {
   interface Window {
@@ -153,7 +153,7 @@ describe('KonzeptLesefassung (gezeichnet)', () => {
   })
 })
 
-describe('Lesefassung: In Rowboat öffnen', () => {
+describe('Lesefassung: Gezeichnet | Lesefassung', () => {
   const HTML = '<html><body><h1>Quitte</h1></body></html>'
   const setzeIpc = (invoke: (channel: string, args: unknown) => Promise<unknown>) => {
     ;(window as unknown as { ipc: { invoke: typeof invoke } }).ipc = { invoke }
@@ -162,34 +162,77 @@ describe('Lesefassung: In Rowboat öffnen', () => {
     delete (window as unknown as { ipc?: unknown }).ipc
   })
 
-  it('ohne Pfad kein Knopf', () => {
-    render(<KonzeptLesefassung html={HTML} />)
+  it('kein Knopf „In Rowboat öffnen" mehr', () => {
+    setzeIpc(async () => ({ gezeigt: true }))
+    render(<KonzeptLesefassung html={HTML} path="knowledge/a.html" />)
     expect(screen.queryByRole('button', { name: 'In Rowboat öffnen' })).toBeNull()
   })
 
-  it('der Knopf schickt nur den Pfad über konzept:inRowboatOeffnen', async () => {
+  it('ohne Pfad kein Umschalter und kein Aufruf', () => {
+    const calls: unknown[] = []
+    setzeIpc(async (...a) => {
+      calls.push(a)
+      return { gezeigt: true }
+    })
+    render(<KonzeptLesefassung html={HTML} />)
+    expect(screen.queryByRole('button', { name: 'Gezeichnet' })).toBeNull()
+    expect(calls).toEqual([])
+  })
+
+  it('beim Öffnen wird einmal gezeichnet, nur der Pfad geht hinaus', async () => {
     const calls: Array<[string, unknown]> = []
     setzeIpc(async (channel, args) => {
       calls.push([channel, args])
-      return { geoeffnet: true }
+      return { gezeigt: true }
     })
-    render(<KonzeptLesefassung html={HTML} path="knowledge/Konzepte/Quitte.html" />)
-    fireEvent.click(screen.getByRole('button', { name: 'In Rowboat öffnen' }))
-    await waitFor(() => expect(screen.queryByRole('status')).toBeNull())
-    expect(calls).toEqual([['konzept:inRowboatOeffnen', { path: 'knowledge/Konzepte/Quitte.html' }]])
+    const { rerender } = render(<KonzeptLesefassung html={HTML} path="knowledge/Konzepte/Quitte.html" />)
+    await waitFor(() => expect(calls.length).toBe(1))
+    rerender(<KonzeptLesefassung html={HTML + '<p>neu</p>'} path="knowledge/Konzepte/Quitte.html" />)
+    expect(calls).toEqual([['konzept:gezeichnetZeigen', { path: 'knowledge/Konzepte/Quitte.html' }]])
+    expect(screen.queryByRole('status')).toBeNull()
   })
 
-  it('im eigenen Fenster und bei Fehler ein kurzer Hinweis', async () => {
-    setzeIpc(async () => ({ geoeffnet: false }))
+  it('der Umschalter: Lesefassung ist gewählt, Gezeichnet zeichnet erneut', async () => {
+    const calls: unknown[] = []
+    setzeIpc(async (...a) => {
+      calls.push(a)
+      return { gezeigt: true }
+    })
     render(<KonzeptLesefassung html={HTML} path="knowledge/a.html" />)
-    fireEvent.click(screen.getByRole('button', { name: 'In Rowboat öffnen' }))
-    expect(await screen.findByText(OEFFNEN_HINWEIS.eigenesFenster)).toBeInTheDocument()
-    cleanup()
+    const gruppe = screen.getByRole('group', { name: 'Ansicht' })
+    expect(gruppe).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Lesefassung' })).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getByRole('button', { name: 'Gezeichnet' })).toHaveAttribute('aria-pressed', 'false')
+    await waitFor(() => expect(calls.length).toBe(1))
+    fireEvent.click(screen.getByRole('button', { name: 'Gezeichnet' }))
+    await waitFor(() => expect(calls.length).toBe(2))
+    await waitFor(() => expect(screen.queryByRole('status')).toBeNull())
+  })
+
+  it('der Umschalter steht direkt hinter dem Text, nicht am rechten Rand', () => {
+    setzeIpc(async () => ({ gezeigt: true }))
+    render(<KonzeptLesefassung html={HTML} path="knowledge/a.html" />)
+    const text = screen.getByText(/Lesefassung: Skripte/)
+    expect(text.className).not.toContain('flex-1')
+    expect(text.nextElementSibling).toBe(screen.getByRole('group', { name: 'Ansicht' }))
+  })
+
+  it('im eigenen Rowboat-Fenster: still beim Öffnen, Hinweis nur von Hand', async () => {
+    setzeIpc(async () => ({ gezeigt: false }))
+    render(<KonzeptLesefassung html={HTML} path="knowledge/a.html" />)
+    await new Promise((r) => setTimeout(r, 0))
+    expect(screen.queryByRole('status')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Gezeichnet' }))
+    expect(await screen.findByText(ZEICHNEN_HINWEIS.eigenesFenster)).toBeInTheDocument()
+  })
+
+  it('Fehler: Rückfall auf die Lesefassung mit einem Satz', async () => {
     setzeIpc(async () => {
       throw new Error('weg')
     })
     render(<KonzeptLesefassung html={HTML} path="knowledge/a.html" />)
-    fireEvent.click(screen.getByRole('button', { name: 'In Rowboat öffnen' }))
-    expect(await screen.findByText(OEFFNEN_HINWEIS.fehler)).toBeInTheDocument()
+    expect(await screen.findByText(ZEICHNEN_HINWEIS.fehler)).toBeInTheDocument()
+    expect(screen.getByTestId('konzept-lesefassung')).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'Quitte' })).toBeInTheDocument()
   })
 })
