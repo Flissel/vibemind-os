@@ -2100,3 +2100,47 @@ def test_befund3_ordner_ohne_endung_bleiben_erlaubt_ausser_autostart():
     with pytest.raises(AktionAbgelehnt, match="pfad_ausfuehrbar"):
         pruefe_aktion(j(aktion="ordner", pfad="node_modules", warum="w"), auftrag="leg an", elemente=[],
                       arbeitsordner=ORDNER)
+
+
+# ─── Befunde der vierten Sicherheitsdurchsicht 28.11. ─────────────────────────
+
+
+@pytest.mark.parametrize("befehl", [
+    "Get-ChildItem | ForEach-Object { $_.Name -replace 'a','..' } | Get-Content",
+    "Get-ChildItem | ForEach-Object { '{0}x' -f '..' }",
+    "Get-ChildItem | ForEach-Object { 'a','b' -join '\\' }",
+    "Get-ChildItem | ForEach-Object { 'a.b' -split '.' }",
+    "Get-ChildItem | ForEach-Object { '.' + '.' }",
+    "Get-ChildItem | ForEach-Object { '.' * 2 }",
+    "Get-ChildItem | ForEach-Object { $_.'Delete'() }",
+    "Get-ChildItem | ForEach-Object { $_.\"Delete\"() }",
+    "Get-ChildItem | ForEach-Object { $_.$m() }",
+    "Get-ChildItem | ForEach-Object { $_.'Delete' }",
+    "Get-Item a.txt | ForEach-Object { ($_)() }",
+])
+def test_befund4_laufzeit_zeichenketten_und_versteckte_methoden_sind_gesperrt(befehl):
+    with pytest.raises(AktionAbgelehnt) as fehler:
+        pruefe_aktion(j(aktion="befehl", befehl=befehl, warum="w"), auftrag="tu es", elemente=[], arbeitsordner=ORDNER)
+    assert fehler.value.code == "befehl_gesperrt"
+
+
+@pytest.mark.parametrize("befehl", [
+    "Get-ChildItem | % –MemberName Delete",
+    "Get-Item a.txt —is 'x'",
+    "Get-Content “notiz.txt”",
+    "Get-Content Notiz-über.txt",
+])
+def test_befund4_nur_ascii_in_befehlen(befehl):
+    with pytest.raises(AktionAbgelehnt) as fehler:
+        pruefe_aktion(j(aktion="befehl", befehl=befehl, warum="w"), auftrag="tu es", elemente=[], arbeitsordner=ORDNER)
+    assert fehler.value.code == "befehl_ungueltig"
+
+
+@pytest.mark.parametrize("befehl", [
+    "Get-ChildItem *.txt",
+    "Get-ChildItem | Where-Object { $_.Length -gt 10 }",
+    "Get-ChildItem -Filter *.md | Sort-Object Name",
+])
+def test_befund4_platzhalter_und_vergleiche_bleiben_erlaubt(befehl):
+    assert pruefe_aktion(j(aktion="befehl", befehl=befehl, warum="w"), auftrag="tu es", elemente=[],
+                         arbeitsordner=ORDNER)["befehl"]["befehl"] == befehl

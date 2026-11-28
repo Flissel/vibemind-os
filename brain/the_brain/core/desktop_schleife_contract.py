@@ -678,8 +678,13 @@ _BEFEHL_VARIABLEN = frozenset({"_", "psitem", "true", "false", "null"})
 # mehrere Befehle (;), Unterausdruck/Array/Splat ($( @), Typen und statische Aufrufe ([ ::),
 # Methodenaufrufe (.Name( ).
 # -as/-is: Typumwandlung per Name ('System.X'), auch ohne eckige Klammern.
-_BEFEHL_SYNTAX = re.compile(r"[`&;@\[]|\$\(|::|\.\s*[a-z_][a-z0-9_]*\s*\(|(?<![\w-])-(?:as|is|isnot)\b",
-                            re.IGNORECASE)
+# Zur Laufzeit gebaute Zeichenketten (-replace, -f, -join, -split, +, *) koennten einen Pfad bauen,
+# den die lexikalische Pruefung nie sieht. Methoden auch mit Namen in Anfuehrungszeichen ($_.'X'())
+# und Aufruf direkt hinter einem Ausdruck (')(', '"(').
+_BEFEHL_SYNTAX = re.compile(
+    r"[`&;@\[+]|\$\(|::|\.\s*(?:[a-z_][a-z0-9_]*|'[^']*'|\"[^\"]*\"|\$\w+)\s*\(|\.\s*['\"$]|['\")]\s*\("
+    r"|(?<![\w-])-(?:as|is|isnot|[ci]?replace|f|join|[ci]?split|format)\b|\s\*\s",
+    re.IGNORECASE)
 _NUR_MIT_BLOCK = frozenset({"foreach-object", "foreach", "%", "where-object", "where", "?"})
 _BEFEHL_GESPERRT_TEILE = ("junction", "symboliclink", "hardlink", "encodedcommand")
 _BEFEHL_AUSSEN = re.compile(
@@ -776,8 +781,10 @@ def befehl_pruefen(befehl: Any, arbeitsordner: str) -> dict[str, Any]:
     Muster ab, keine Absichten; die letzte Sperre ist das Ja des Betreibers.
     """
     text = _text(befehl, "befehl", MAX_BEFEHL)
-    if not ist_tippbar(text):
-        raise AktionAbgelehnt("befehl_ungueltig", "ein Befehl ist eine Zeile ohne Tab und Steuerzeichen")
+    if not ist_tippbar(text) or not text.isascii():
+        # Nur ASCII: PowerShell liest auch Gedankenstriche (– — ―) als Bindestrich und typografische
+        # Anfuehrungszeichen als Anfuehrungszeichen, die Muster hier nicht.
+        raise AktionAbgelehnt("befehl_ungueltig", "ein Befehl ist eine Zeile ASCII ohne Tab und Steuerzeichen")
     klein = text.casefold()
     if _BEFEHL_SYNTAX.search(text) or any(t in klein for t in _BEFEHL_GESPERRT_TEILE):
         raise AktionAbgelehnt("befehl_gesperrt", "Escape, Aufruf, mehrere Befehle, Typen oder Methoden sind gesperrt")
