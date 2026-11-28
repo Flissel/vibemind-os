@@ -2061,3 +2061,42 @@ def test_befund2_geheimes_nach_schalter_mit_doppelpunkt_bleibt_geheim():
 def test_befund2_schalter_mit_doppelpunkt_im_arbeitsordner_bleiben_erlaubt(befehl):
     assert pruefe_aktion(j(aktion="befehl", befehl=befehl, warum="w"), auftrag="tu es", elemente=[],
                          arbeitsordner=ORDNER)["befehl"]["befehl"] == befehl
+
+
+# ─── Befund der dritten Sicherheitsdurchsicht 28.11.: Erlaubnisliste fuer Schreib-Endungen ─
+
+
+@pytest.mark.parametrize("pfad, code", [
+    ("x.ps1.", "pfad_ungueltig"),
+    ("x.ps1 ", "pfad_ungueltig"),
+    ("x.ps1::$DATA", "pfad_ungueltig"),
+    ("skript", "pfad_ausfuehrbar"),
+    ("seite.html", "pfad_ausfuehrbar"),
+    ("desktop.ini", "pfad_ausfuehrbar"),
+    ("autorun.inf", "pfad_ausfuehrbar"),
+    (".npmrc", "pfad_ausfuehrbar"),
+    (".envrc", "pfad_ausfuehrbar"),
+    ("Makefile", "pfad_ausfuehrbar"),
+    ("package.json", "pfad_ausfuehrbar"),
+    ("projekt\\PACKAGE.JSON", "pfad_ausfuehrbar"),
+    (".husky\\notiz.txt", "pfad_ausfuehrbar"),
+])
+def test_befund3_geschrieben_werden_nur_textdateien(pfad, code):
+    with pytest.raises(AktionAbgelehnt) as fehler:
+        pruefe_aktion(j(aktion="schreibe", pfad=pfad, text="x", modus="neu", warum="w"), auftrag="schreib",
+                      elemente=[], arbeitsordner=ORDNER)
+    assert fehler.value.code == code
+
+
+@pytest.mark.parametrize("pfad", ["notiz.txt", "Liste.MD", "daten.csv", "ergebnis.json", "a\\b\\c.yaml"])
+def test_befund3_textdateien_bleiben_schreibbar(pfad):
+    assert pruefe_aktion(j(aktion="schreibe", pfad=pfad, text="x", modus="neu", warum="w"), auftrag="schreib",
+                         elemente=[], arbeitsordner=ORDNER)["datei"]["werkzeug"] == "write_file"
+
+
+def test_befund3_ordner_ohne_endung_bleiben_erlaubt_ausser_autostart():
+    assert pruefe_aktion(j(aktion="ordner", pfad="berichte", warum="w"), auftrag="leg an", elemente=[],
+                         arbeitsordner=ORDNER)["datei"]["werkzeug"] == "create_directory"
+    with pytest.raises(AktionAbgelehnt, match="pfad_ausfuehrbar"):
+        pruefe_aktion(j(aktion="ordner", pfad="node_modules", warum="w"), auftrag="leg an", elemente=[],
+                      arbeitsordner=ORDNER)
