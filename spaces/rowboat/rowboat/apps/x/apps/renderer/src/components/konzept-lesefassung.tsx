@@ -1,4 +1,4 @@
-import { createElement, useMemo, useState, type ReactNode } from 'react'
+import { createElement, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { konzept } from '@x/shared'
 import { lesefassung, type LeseKnoten, type LeseTag } from '@/lib/konzept-lesefassung'
 
@@ -82,38 +82,52 @@ function VideoDaten({ video }: { video: konzept.VideoKonzept }) {
  * Lesefassung statt Seite, wenn kein Gastbereich eingerichtet ist: Text und Grundformat aus der Datei plus der
  * Datenblock als Text. Kein Rahmen, kein Gast, nichts aus der Datei läuft, Links sind nicht klickbar.
  */
-/** Kurzer Satz unter dem Knopf, je Ergebnis von „In Rowboat öffnen". */
-export const OEFFNEN_HINWEIS = {
-  laeuft: 'Öffnet im Rowboat-Fenster …',
-  eigenesFenster: 'Das hier ist schon das Rowboat-Fenster.',
-  fehler: 'Das Rowboat-Fenster ist nicht erreichbar.',
+/** Kurzer Satz neben dem Umschalter, je Ergebnis von „Gezeichnet". */
+export const ZEICHNEN_HINWEIS = {
+  laeuft: 'Wird gezeichnet …',
+  eigenesFenster: 'Gezeichnet gibt es nur in VibeMind.',
+  fehler: 'Konnte nicht gezeichnet werden, hier die Lesefassung.',
 } as const
 
 export function KonzeptLesefassung({ html, path }: { html: string; path?: string }) {
   const [hinweis, setHinweis] = useState<string | null>(null)
-  const oeffnen = () => {
-    if (!path) return
-    setHinweis(OEFFNEN_HINWEIS.laeuft)
+  // Nur der Pfad geht hinaus; die voice-App liest die Datei selbst und zeigt sie abgeschottet über dieser Fläche.
+  const zeichnen = (vonHand: boolean) => {
+    if (!path || !window.ipc) return
+    if (vonHand) setHinweis(ZEICHNEN_HINWEIS.laeuft)
     window.ipc
-      .invoke('konzept:inRowboatOeffnen', { path })
-      .then((r) => setHinweis(r.geoeffnet ? null : OEFFNEN_HINWEIS.eigenesFenster))
-      .catch(() => setHinweis(OEFFNEN_HINWEIS.fehler))
+      .invoke('konzept:gezeichnetZeigen', { path })
+      .then((r) => setHinweis(r.gezeigt || !vonHand ? null : ZEICHNEN_HINWEIS.eigenesFenster))
+      .catch(() => setHinweis(ZEICHNEN_HINWEIS.fehler))
   }
+  // Konzept geöffnet: gleich gezeichnet zeigen (einmal je Pfad; zurück zur Lesefassung bleibt hier).
+  useEffect(() => {
+    setHinweis(null)
+    zeichnen(false)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [path])
   const knoten = useMemo(() => lesefassung(html), [html])
   const daten = useMemo(() => konzept.readKonzept(html).daten, [html])
   const bezuege = (daten?.bezuege ?? []).filter((b): b is string => typeof b === 'string')
   return (
     <div className="absolute inset-0 overflow-auto bg-background" data-testid="konzept-lesefassung">
       <div className="sticky top-0 flex flex-wrap items-center gap-2 border-b border-border bg-muted px-3 py-1 text-xs text-muted-foreground">
-        <span className="flex-1">Lesefassung: Skripte und Gestaltung des Konzepts sind hier aus, Links nur als Text.</span>
+        <span>Lesefassung: Skripte und Gestaltung des Konzepts sind hier aus, Links nur als Text.</span>
         {path && (
-          <button
-            type="button"
-            onClick={oeffnen}
-            className="rounded border border-border bg-background px-2 py-0.5 text-foreground hover:bg-accent"
-          >
-            In Rowboat öffnen
-          </button>
+          <span className="inline-flex shrink-0 overflow-hidden rounded-md border border-border" role="group" aria-label="Ansicht">
+            <button
+              type="button"
+              onClick={() => zeichnen(true)}
+              aria-pressed={false}
+              data-testid="konzept-gezeichnet"
+              className="bg-primary px-3 py-1 text-xs font-semibold text-primary-foreground hover:bg-primary/90"
+            >
+              Gezeichnet
+            </button>
+            <button type="button" aria-pressed={true} disabled className="bg-background px-3 py-1 text-xs font-semibold text-foreground">
+              Lesefassung
+            </button>
+          </span>
         )}
         {hinweis && <span role="status">{hinweis}</span>}
       </div>

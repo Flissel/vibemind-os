@@ -1252,11 +1252,12 @@ export const ipcSchemas = {
     }),
     res: z.null(),
   },
-  // VibeMind: „In Rowboat öffnen" aus der Lesefassung. In der Einbettung beantwortet die voice-App den Kanal
-  // selbst (prüft den Pfad und schickt show-app mit path); im eigenen Fenster ist nichts zu tun (geoeffnet false).
-  'konzept:inRowboatOeffnen': {
+  // VibeMind: „Gezeichnet" aus der Lesefassung. In der Einbettung beantwortet die voice-App den Kanal selbst
+  // (prüft den Pfad, liest die Datei und zeigt sie in ihrer abgeschotteten Ansicht); im eigenen Fenster gibt es
+  // diese Ansicht nicht (gezeigt false).
+  'konzept:gezeichnetZeigen': {
     req: z.object({ path: z.string() }),
-    res: z.object({ geoeffnet: z.boolean() }),
+    res: z.object({ gezeigt: z.boolean() }),
   },
   'app:consumePendingDeepLink': {
     req: z.null(),
