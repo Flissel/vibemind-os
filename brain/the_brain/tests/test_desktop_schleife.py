@@ -1861,7 +1861,7 @@ def test_der_startordner_wird_sicher_in_anfuehrungszeichen_gesetzt():
     ("Get-Content ~\\x", "befehl_ausserhalb"),
     ("Get-Content $env:USERPROFILE\\x", "befehl_ausserhalb"),
     ("Get-Content %APPDATA%\\x", "befehl_ausserhalb"),
-    ("Get-Content ${HOME}\\x", "befehl_ausserhalb"),
+    ("Get-Content ${HOME}\\x", "befehl_gesperrt"),  # Teil "{": keine erlaubte Befehlsstelle
     ("[IO.File]::ReadAllText('a')", "befehl_gesperrt"),
     ("[System.Environment]::GetFolderPath('Desktop')", "befehl_gesperrt"),
     ("[Math] :: Round(2.5)", "befehl_gesperrt"),
@@ -1924,3 +1924,89 @@ def test_die_anweisung_fuer_den_arbeitsordner_nennt_rueckfrage_und_grenzen():
     for teil in ('"aktion":"lies"', '"aktion":"schreibe"', '"aktion":"befehl"', "Rueckfrage", "50 Zeilen",
                  "ARBEITSORDNER"):
         assert teil in ANWEISUNG_ARBEITSORDNER
+
+
+# ─── Befunde der Sicherheitsdurchsicht 28.11. ─────────────────────────────────
+
+
+@pytest.mark.parametrize("befehl", [
+    # Escape, Verkettung, Aufruf: Sperrliste umgangen, Erlaubnisliste nicht
+    "i`ex (Get-Content a.txt)",
+    "& ('i'+'ex') 'dir'",
+    "& .\\skript.ps1",
+    ". .\\skript.ps1",
+    ".\\skript.ps1",
+    "./programm.exe",
+    "Import-Module .\\modul.psm1",
+    "Get-ChildItem; Remove-Item a",
+    "Write-Output $(Get-Date)",
+    "Get-ChildItem | Invoke-Item",
+    "Get-ChildItem | ii",
+    "(Get-Item a.txt).Delete()",
+    "(Get-Item a.txt).CopyTo('b')",
+    "Get-Content a.txt | Out-File @args",
+    "Get-ChildItem | ForEach-Object { & $_ }",
+    "Get-ChildItem | ForEach-Object { notepad $_ }",
+    "Get-Content $datei",
+    "Get-ChildItem | ForEach-Object { $x }",
+    "rundll32 a,b",
+    "Start-Sleep 1",
+])
+def test_befund_umgehung_der_sperrliste_ist_mit_erlaubnisliste_gesperrt(befehl):
+    with pytest.raises(AktionAbgelehnt) as fehler:
+        pruefe_aktion(j(aktion="befehl", befehl=befehl, warum="w"), auftrag="tu es", elemente=[], arbeitsordner=ORDNER)
+    assert fehler.value.code == "befehl_gesperrt"
+
+
+@pytest.mark.parametrize("befehl", [
+    "Get-Content \\Windows\\win.ini",
+    "Get-Content /Windows/win.ini",
+    "Get-ChildItem HKLM:\\Software",
+    "Get-ChildItem Env:",
+    "Get-Content Variable:PWD",
+    "Get-ChildItem Cert:\\CurrentUser",
+    "Get-ChildItem -Path \\Users",
+    "Get-ChildItem > \\aussen.txt",
+])
+def test_befund_wurzelrelative_pfade_und_provider_sind_ausserhalb(befehl):
+    with pytest.raises(AktionAbgelehnt) as fehler:
+        pruefe_aktion(j(aktion="befehl", befehl=befehl, warum="w"), auftrag="tu es", elemente=[], arbeitsordner=ORDNER)
+    assert fehler.value.code == "befehl_ausserhalb"
+
+
+@pytest.mark.parametrize("befehl", [
+    "Get-ChildItem -ErrorAction:SilentlyContinue",
+    "Get-ChildItem | Where-Object { $_.Length -gt 10 } | Sort-Object Name",
+    "Get-Content notiz.txt | Select-String Hallo",
+    "Get-ChildItem | ForEach-Object { $PSItem.Name }",
+    "Get-ChildItem > liste.txt",
+])
+def test_befund_einfache_pipelines_bleiben_erlaubt(befehl):
+    assert pruefe_aktion(j(aktion="befehl", befehl=befehl, warum="w"), auftrag="tu es", elemente=[],
+                         arbeitsordner=ORDNER)["befehl"]["befehl"] == befehl
+
+
+@pytest.mark.parametrize("aktion, felder", [
+    ("schreibe", {"pfad": "x.ps1", "text": "dir", "modus": "neu"}),
+    ("schreibe", {"pfad": "x.bat", "text": "dir", "modus": "neu"}),
+    ("schreibe", {"pfad": "a\\x.EXE", "text": "x", "modus": "neu"}),
+    ("schreibe", {"pfad": "x.lnk", "text": "x", "modus": "neu"}),
+    ("schreibe", {"pfad": ".git\\hooks\\pre-commit", "text": "x", "modus": "neu"}),
+    ("schreibe", {"pfad": ".vscode\\tasks.json", "text": "x", "modus": "neu"}),
+    ("ersetze", {"pfad": "x.psm1", "alt": "a", "neu": "b"}),
+    ("ordner", {"pfad": ".git"}),
+])
+def test_befund_skripte_programme_und_autostart_werden_nicht_geschrieben(aktion, felder):
+    with pytest.raises(AktionAbgelehnt) as fehler:
+        pruefe_aktion(j(aktion=aktion, warum="w", **felder), auftrag="schreib", elemente=[], arbeitsordner=ORDNER)
+    assert fehler.value.code == "pfad_ausfuehrbar"
+
+
+def test_befund_skripte_lesen_bleibt_erlaubt_und_der_aufruf_prueft_schreibpfade():
+    from core.desktop_schleife_contract import AufrufAbgelehnt, pruefe_arbeitsaufruf
+    assert pruefe_aktion(j(aktion="lies", pfad="x.ps1", warum="w"), auftrag="lies", elemente=[],
+                         arbeitsordner=ORDNER)["datei"]["werkzeug"] == "read_file"
+    with pytest.raises(AufrufAbgelehnt):
+        pruefe_arbeitsaufruf("write_file", {"path": ORDNER + "\\x.ps1", "content": "x", "mode": "rewrite"}, ORDNER)
+    with pytest.raises(AufrufAbgelehnt):
+        pruefe_arbeitsaufruf("create_directory", {"path": ORDNER + "\\.vscode"}, ORDNER)
