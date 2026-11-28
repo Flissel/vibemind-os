@@ -58,10 +58,12 @@ it('Wissens-HTML: Gast mit Adresse und Partition statt Rahmen, Kopfzeile ohne "I
   expect(screen.queryByText('In neuem Fenster öffnen')).not.toBeInTheDocument()
 })
 
-it('ohne Gastbereich: Hinweis statt Seite, weder Gast noch Rahmen, Kopfzeile bleibt', async () => {
+it('ohne Gastbereich: Lesefassung statt Seite, weder Gast noch Rahmen, Kopfzeile bleibt', async () => {
   mitGast(undefined)
   const { container } = zeige('knowledge/Konzepte/k.html')
-  expect(await screen.findByText('Konzepte lassen sich hier nicht anzeigen.')).toBeInTheDocument()
+  expect(await screen.findByTestId('konzept-lesefassung')).toBeInTheDocument()
+  expect(screen.getByText('Hallo')).toBeInTheDocument()
+  expect(screen.queryByText('Konzepte lassen sich hier nicht anzeigen.')).not.toBeInTheDocument()
   expect(await screen.findByText('Mein Konzept')).toBeInTheDocument()
   expect(container.querySelector('webview')).toBeNull()
   expect(container.querySelector('iframe')).toBeNull()

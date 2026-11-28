@@ -1,5 +1,6 @@
 import { useFileViewerSource } from './file-viewer-source'
 import { LegacyHtmlFileViewer } from './html-file-viewer-legacy'
+import { KonzeptLesefassung } from './konzept-lesefassung'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { konzept } from '@x/shared'
 import { LOCAL_RUNTIME } from '@/lib/feature-flags'
@@ -455,7 +456,11 @@ function FlaecheViewer({ path, active }: { path: string; active: boolean }) {
             <p className="max-h-24 overflow-y-auto break-all text-muted-foreground">{pending.value}</p>
           </div>
         )}
-        {guestUrl === null ? (
+        {!guestOk && state.kind === 'loaded' && fileText !== null ? (
+          // No guest area (e.g. an embedding host that does not set one up): a reading version from the file
+          // text already read above, as React text -- nothing from the file runs or loads.
+          <KonzeptLesefassung html={fileText} />
+        ) : guestUrl === null ? (
           <GuestNotice text={guestNoticeText('missing')} />
         ) : goneKind !== null ? (
           <GuestNotice
