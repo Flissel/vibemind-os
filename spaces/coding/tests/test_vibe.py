@@ -43,9 +43,34 @@ def _auftrag(auftrag_id: str = "c-test-0001", zustand: str = pipeline.FERTIG, zi
     return out
 
 
+def _git(out: Path, *args: str) -> str:
+    return subprocess.run(["git", f"--git-dir={vibe.speicher(out.resolve())}", *args], capture_output=True,
+                          text=True, check=True).stdout
+
+
 def _log(out: Path) -> List[str]:
-    return subprocess.run(["git", "-C", str(out), "log", "--format=%s"], capture_output=True, text=True,
-                          check=True).stdout.splitlines()
+    return _git(out, "log", "--format=%s").splitlines()
+
+
+def test_git_der_sandbox_wird_nie_gelesen(tmp_path: Path) -> None:
+    """``out`` ist in der Sandbox beschreibbar; eine dort gelegte git-Config darf am Rechner nichts ausloesen."""
+    out = _auftrag()
+    boese = tmp_path / "boese"
+    (out / ".git").mkdir()
+    ziel = boese.as_posix()
+    (out / ".git" / "config").write_text(
+        f"[core]\n\tfsmonitor = echo x > '{ziel}'\n\tpager = echo x > '{ziel}'\n"
+        f"[include]\n\tpath = {ziel}.cfg\n", encoding="utf-8")
+    (out / ".git" / "HEAD").write_text("ref: refs/heads/master\n", encoding="utf-8")
+
+    def aufrufer(prompt: str, ordner: Path, system: str) -> str:
+        (ordner / "index.html").write_bytes(b"<h1>neu</h1>\n")
+        return "ok"
+
+    paar = vibe.zug("c-test-0001", "x", aufrufer, befehl=lambda *_: {})
+    assert paar["commit"] and not boese.exists()
+    assert vibe.speicher(out.resolve()).parent == out.resolve().parent
+    assert ".git/config" not in _git(out, "ls-files")
 
 
 def test_zug_aendert_datei_und_haelt_ihn_als_commit_fest() -> None:
@@ -138,8 +163,7 @@ def test_rueckgaengig_nur_fuer_zuege_des_vibe_coders() -> None:
     vibe.rueckgaengig("c-test-0001", paar["commit"])
     assert not (out / "neu.txt").exists()
 
-    stand = subprocess.run(["git", "-C", str(out), "rev-list", "--max-parents=0", "HEAD"], capture_output=True,
-                           text=True, check=True).stdout.strip()
+    stand = _git(out, "rev-list", "--max-parents=0", "HEAD").strip()
     for falsch in (stand, "nicht-hex", "0" * 40):
         with pytest.raises(vibe.VibeFehler):
             vibe.rueckgaengig("c-test-0001", falsch)

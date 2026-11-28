@@ -37,8 +37,17 @@ RUNDEN = 3
 BEFEHLE_JE_RUNDE = 3
 SATZ_MAX = 4000
 VERLAUF = "vibe.jsonl"
+# Der git-Speicher des Vibe-Coders liegt NICHT im Ordner der App: ``out`` ist in die Sandbox eingehaengt
+# und dort beschreibbar. Ein ``out/.git/config`` mit z. B. core.fsmonitor wuerde sonst am Rechner laufen.
+# Darum: eigener Speicher ``<projekt>/.vibe-git`` (nicht eingehaengt), ``out/.git`` wird nie gelesen,
+# keine System- und Benutzer-Config, gefaehrliche Schalter aus.
+GIT_SPEICHER = ".vibe-git"
 _GIT = ["git", "-c", "user.name=VibeMind Vibe-Coder", "-c", "user.email=vibe-coder@localhost",
-        "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null"]
+        "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false",
+        "-c", "core.pager=cat", "-c", "diff.external=", "-c", "core.sshCommand=", "-c", "protocol.allow=never",
+        "-c", "core.untrackedCache=false"]
+_GIT_UMGEBUNG = {"GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull, "GIT_TERMINAL_PROMPT": "0",
+                 "GIT_OPTIONAL_LOCKS": "0"}
 _BEFEHL = re.compile(r"^\s*BEFEHL:\s*(.+?)\s*$", re.MULTILINE)
 _SHA = re.compile(r"^[0-9a-f]{7,40}$")
 _sperre = threading.Lock()
@@ -87,20 +96,33 @@ def ordner(auftrag: Dict[str, Any]) -> Path:
         raise VibeFehler("Dieser Lauf hat keine App, die man nachbessern kann.")
     pfad = Path(str(roh))
     wurzel = pipeline.arbeitswurzel()
-    if not pfad.is_dir() or not pipeline._unter_wurzel(pfad, wurzel) or pfad.resolve() == wurzel:
+    if not pfad.is_dir() or not pipeline._unter_wurzel(pfad, wurzel) or pfad.resolve() in (wurzel, wurzel.parent) \
+            or pfad.resolve().parent == wurzel:
         raise VibeFehler("Der Ordner der App liegt nicht unter der Arbeitswurzel.")
     return pfad.resolve()
 
 
+def speicher(o: Path) -> Path:
+    """Der git-Speicher des Vibe-Coders: neben ``out``, im Projektordner, nie in der Sandbox."""
+    return o.parent / GIT_SPEICHER
+
+
 def _git(ordner_: Path, *args: str, ausfuehren: Callable[..., Any] = subprocess.run) -> subprocess.CompletedProcess:
-    return ausfuehren([*_GIT, "-C", str(ordner_), *args], capture_output=True, text=True, timeout=60,
+    umgebung = {k: v for k, v in os.environ.items() if not k.upper().startswith("GIT_")}
+    umgebung.update(_GIT_UMGEBUNG)
+    return ausfuehren([*_GIT, f"--git-dir={speicher(ordner_)}", f"--work-tree={ordner_}", *args],
+                      cwd=str(ordner_.parent), env=umgebung, capture_output=True, text=True, timeout=60,
                       encoding="utf-8", errors="replace")
 
 
 def _sicherstellen(o: Path) -> None:
-    """Ein git-Stand im Ordner der App; ein unsauberer Stand wird vorher festgehalten."""
-    if not (o / ".git").exists():
+    """Ein git-Stand fuer den Ordner der App; ein unsauberer Stand wird vorher festgehalten."""
+    if not speicher(o).exists():
         _git(o, "init", "-q")
+        # Der eigene git-Ordner der Engine in ``out`` gehoert nicht in den Stand.
+        ausschluss = speicher(o) / "info" / "exclude"
+        ausschluss.parent.mkdir(parents=True, exist_ok=True)
+        ausschluss.write_text(".git\n", encoding="utf-8")
     if _git(o, "status", "--porcelain").stdout.strip():
         _git(o, "add", "-A")
         _git(o, "commit", "-q", "-m", "vibe: Stand vor dem Nachbessern")
