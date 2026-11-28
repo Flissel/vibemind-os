@@ -1742,3 +1742,185 @@ def test_ohne_budgeteintrag_fuer_hermes_bleibt_der_rest_null(tmp_path):
     umgebung = {"VIBEMIND_BUDGET_CONFIG": str(tmp_path / "budget.yaml"), "VIBEMIND_BUDGET_DIR": str(tmp_path)}
     assert tagesrest("brain-desktop", umgebung=umgebung) == 150
     assert tagesrest("hermes-desktop", umgebung=umgebung) == 0
+
+
+# ─── Arbeitsordner: Datei- und Befehlsschritte (Desktop Commander, Stufe 1) ─────
+# Erfundener Arbeitsordner; die Pruefung ist rein lexikalisch (das Gehirn laeuft nicht auf dem
+# Rechner, auf dem der Ordner liegt). Verknuepfungen faengt erst Desktop Commander selbst ab.
+ORDNER = "C:\\Arbeit\\Desktop"
+
+
+def test_dateischritte_brauchen_einen_arbeitsordner():
+    with pytest.raises(AktionAbgelehnt) as fehler:
+        pruefe_aktion(j(aktion="lies", pfad="notiz.txt", warum="lesen"), auftrag="lies die notiz", elemente=[])
+    assert fehler.value.code == "arbeitsordner_fehlt"
+
+
+@pytest.mark.parametrize("antwort, werkzeug, argumente", [
+    (j(aktion="liste", pfad=".", warum="sehen"), "list_directory", {"path": ORDNER, "depth": 1}),
+    (j(aktion="lies", pfad="notiz.txt", warum="lesen"), "read_file", {"path": ORDNER + "\\notiz.txt", "isUrl": False}),
+    (j(aktion="schreibe", pfad="a/b.txt", text="Hallo", modus="neu", warum="anlegen"),
+     "write_file", {"path": ORDNER + "\\a\\b.txt", "content": "Hallo", "mode": "rewrite"}),
+    (j(aktion="schreibe", pfad="b.txt", text="mehr", modus="anhaengen", warum="anfuegen"),
+     "write_file", {"path": ORDNER + "\\b.txt", "content": "mehr", "mode": "append"}),
+    (j(aktion="ersetze", pfad="b.txt", alt="alt", neu="neu", warum="aendern"),
+     "edit_block", {"file_path": ORDNER + "\\b.txt", "old_string": "alt", "new_string": "neu"}),
+    (j(aktion="ordner", pfad="neu", warum="anlegen"), "create_directory", {"path": ORDNER + "\\neu"}),
+    (j(aktion="lies", pfad=ORDNER.lower() + "\\x.md", warum="lesen"), "read_file",
+     {"path": ORDNER.lower() + "\\x.md", "isUrl": False}),
+])
+def test_dateischritte_werden_zu_festen_aufrufen_im_arbeitsordner(antwort, werkzeug, argumente):
+    ergebnis = pruefe_aktion(antwort, auftrag="arbeite im ordner", elemente=[], arbeitsordner=ORDNER)
+    assert ergebnis == {"datei": {"werkzeug": werkzeug, "argumente": argumente}}
+
+
+@pytest.mark.parametrize("pfad, code", [
+    ("..\\aussen.txt", "pfad_ausserhalb"),
+    ("a/../../aussen.txt", "pfad_ausserhalb"),
+    ("C:\\Windows\\win.ini", "pfad_ausserhalb"),
+    ("C:\\Arbeit\\Desktop-anders\\x.txt", "pfad_ausserhalb"),
+    ("\\x.txt", "pfad_ausserhalb"),
+    ("D:x.txt", "pfad_ausserhalb"),
+    ("\\\\server\\freigabe\\x.txt", "pfad_ausserhalb"),
+    ("\\\\?\\C:\\Arbeit\\Desktop\\x.txt", "pfad_ausserhalb"),
+    ("x.txt:versteckt", "pfad_ungueltig"),
+    ("~\\x.txt", "pfad_ungueltig"),
+    ("%TEMP%\\x.txt", "pfad_ungueltig"),
+    ("$env:TEMP\\x.txt", "pfad_ungueltig"),
+    ("NUL", "pfad_ungueltig"),
+    ("com1.txt", "pfad_ungueltig"),
+    ("x.txt.", "pfad_ungueltig"),
+    ("zeile\nzwei", "pfad_ungueltig"),
+    ("", "antwort_ungueltig"),
+    (".env", "pfad_geheim"),
+    ("a\\.ssh\\id_rsa", "pfad_geheim"),
+    ("server.pem", "pfad_geheim"),
+    ("meine-credentials.json", "pfad_geheim"),
+    (".claude-server-commander\\config.json", "pfad_geheim"),
+])
+def test_pfade_ausserhalb_ungueltig_oder_geheim_werden_abgelehnt(pfad, code):
+    with pytest.raises(AktionAbgelehnt) as fehler:
+        pruefe_aktion(j(aktion="lies", pfad=pfad, warum="lesen"), auftrag="lies", elemente=[], arbeitsordner=ORDNER)
+    assert fehler.value.code == code
+
+
+def test_schreiben_hat_grenzen_fuer_zeilen_und_modus():
+    zu_viele = "\n".join(["x"] * 51)
+    with pytest.raises(AktionAbgelehnt, match="antwort_ungueltig"):
+        pruefe_aktion(j(aktion="schreibe", pfad="a.txt", text=zu_viele, modus="neu", warum="w"),
+                      auftrag="schreibe", elemente=[], arbeitsordner=ORDNER)
+    with pytest.raises(AktionAbgelehnt, match="antwort_ungueltig"):
+        pruefe_aktion(j(aktion="schreibe", pfad="a.txt", text="x", modus="loeschen", warum="w"),
+                      auftrag="schreibe", elemente=[], arbeitsordner=ORDNER)
+    with pytest.raises(AktionAbgelehnt, match="antwort_ungueltig"):
+        pruefe_aktion(j(aktion="lies", pfad="a.txt", warum="w", isUrl=True),
+                      auftrag="lies", elemente=[], arbeitsordner=ORDNER)
+
+
+def test_ein_befehl_wird_nie_direkt_ausgefuehrt_sondern_zur_rueckfrage():
+    ergebnis = pruefe_aktion(j(aktion="befehl", befehl="Get-ChildItem | Select-Object Name", warum="zeigen"),
+                             auftrag="zeig die dateien", elemente=[], arbeitsordner=ORDNER)
+    assert ergebnis == {"befehl": {
+        "befehl": "Get-ChildItem | Select-Object Name",
+        "ordner": ORDNER,
+        "shell": "powershell.exe",
+        "timeout_ms": 60000,
+        "text": "Set-Location -LiteralPath 'C:\\Arbeit\\Desktop'; Get-ChildItem | Select-Object Name",
+    }}
+
+
+def test_der_startordner_wird_sicher_in_anfuehrungszeichen_gesetzt():
+    from core.desktop_schleife_contract import befehl_pruefen
+    assert befehl_pruefen("dir", "C:\\Ar'beit")["text"] == "Set-Location -LiteralPath 'C:\\Ar''beit'; dir"
+
+
+@pytest.mark.parametrize("befehl, code", [
+    ("", "antwort_ungueltig"),
+    ("x" * 501, "antwort_ungueltig"),
+    ("dir\nRemove-Item a", "befehl_ungueltig"),
+    ("dir\tb", "befehl_ungueltig"),
+    ("powershell -enc ZABpAHIA", "befehl_gesperrt"),
+    ("pwsh -c dir", "befehl_gesperrt"),
+    ("cmd /c dir", "befehl_gesperrt"),
+    ("iex (Get-Content a.ps1)", "befehl_gesperrt"),
+    ("Invoke-Expression $x", "befehl_gesperrt"),
+    ("Start-Process notepad", "befehl_gesperrt"),
+    ("Invoke-WebRequest http://beispiel.invalid", "befehl_gesperrt"),
+    ("iwr beispiel.invalid", "befehl_gesperrt"),
+    ("curl beispiel.invalid", "befehl_gesperrt"),
+    ("[Convert]::FromBase64String('eA==')", "befehl_gesperrt"),
+    ("(New-Object Net.WebClient).DownloadString('x')", "befehl_gesperrt"),
+    ("Set-Location ..", "befehl_gesperrt"),
+    ("cd C:\\", "befehl_gesperrt"),
+    ("New-Item -ItemType Junction -Path j -Target C:\\", "befehl_gesperrt"),
+    ("Start-Process x -Verb RunAs", "befehl_gesperrt"),
+    ("Set-ExecutionPolicy Bypass", "befehl_gesperrt"),
+    ("Get-Content ..\\x.txt", "befehl_ausserhalb"),
+    ("Get-Content C:\\Windows\\win.ini", "befehl_ausserhalb"),
+    ("Get-Content \\\\server\\x", "befehl_ausserhalb"),
+    ("Get-Content ~\\x", "befehl_ausserhalb"),
+    ("Get-Content $env:USERPROFILE\\x", "befehl_ausserhalb"),
+    ("Get-Content %APPDATA%\\x", "befehl_ausserhalb"),
+    ("Get-Content ${HOME}\\x", "befehl_ausserhalb"),
+    ("[IO.File]::ReadAllText('a')", "befehl_gesperrt"),
+    ("[System.Environment]::GetFolderPath('Desktop')", "befehl_gesperrt"),
+    ("[Math] :: Round(2.5)", "befehl_gesperrt"),
+    ("Get-Content .env", "befehl_geheim"),
+    ("Get-Content geheim.key", "befehl_geheim"),
+    ("Get-ChildItem .claude", "befehl_geheim"),
+])
+def test_befehle_werden_vor_der_rueckfrage_geprueft(befehl, code):
+    with pytest.raises(AktionAbgelehnt) as fehler:
+        pruefe_aktion(j(aktion="befehl", befehl=befehl, warum="w"), auftrag="tu es", elemente=[], arbeitsordner=ORDNER)
+    assert fehler.value.code == code
+
+
+@pytest.mark.parametrize("befehl", [
+    "Get-ChildItem",
+    "Get-ChildItem -Recurse -ErrorAction SilentlyContinue",
+    "Get-Content notiz.txt | Measure-Object -Line",
+    "Get-ChildItem | ForEach-Object { $_.Name }",
+    "Get-Content C:\\Arbeit\\Desktop\\notiz.txt",
+    "Copy-Item a.txt b.txt",
+])
+def test_harmlose_befehle_im_arbeitsordner_kommen_zur_rueckfrage(befehl):
+    ergebnis = pruefe_aktion(j(aktion="befehl", befehl=befehl, warum="w"), auftrag="tu es", elemente=[],
+                             arbeitsordner=ORDNER)
+    assert ergebnis["befehl"]["befehl"] == befehl
+
+
+def test_die_arbeitsaufrufe_haben_eine_feste_liste_und_feste_felder():
+    from core.desktop_schleife_contract import ARBEITS_WERKZEUGE, AufrufAbgelehnt, pruefe_arbeitsaufruf
+    assert set(ARBEITS_WERKZEUGE) == {
+        "list_directory", "read_file", "write_file", "edit_block", "create_directory",
+        "start_process", "read_process_output", "force_terminate",
+    }
+    for verboten in ("set_config_value", "get_config", "interact_with_process", "kill_process", "write_pdf",
+                     "read_multiple_files", "move_file", "list_processes", "start_search"):
+        with pytest.raises(AufrufAbgelehnt):
+            pruefe_arbeitsaufruf(verboten, {}, ORDNER)
+    assert pruefe_arbeitsaufruf("read_file", {"path": ORDNER + "\\a.txt", "isUrl": False}, ORDNER)
+    with pytest.raises(AufrufAbgelehnt):
+        pruefe_arbeitsaufruf("read_file", {"path": ORDNER + "\\a.txt", "isUrl": True}, ORDNER)
+    with pytest.raises(AufrufAbgelehnt):
+        pruefe_arbeitsaufruf("read_file", {"path": "C:\\Windows\\win.ini", "isUrl": False}, ORDNER)
+    with pytest.raises(AufrufAbgelehnt):
+        pruefe_arbeitsaufruf("write_file", {"path": ORDNER + "\\a", "content": "x", "mode": "rewrite", "x": 1}, ORDNER)
+    gut = {"command": "Set-Location -LiteralPath 'C:\\Arbeit\\Desktop'; dir", "timeout_ms": 60000,
+           "shell": "powershell.exe"}
+    assert pruefe_arbeitsaufruf("start_process", gut, ORDNER)
+    for falsch in ({**gut, "shell": "cmd.exe"}, {**gut, "timeout_ms": 60001},
+                   {**gut, "command": "dir"}, {**gut, "command": "Set-Location -LiteralPath 'C:\\'; dir"}):
+        with pytest.raises(AufrufAbgelehnt):
+            pruefe_arbeitsaufruf("start_process", falsch, ORDNER)
+    assert pruefe_arbeitsaufruf("force_terminate", {"pid": 42}, ORDNER)
+    with pytest.raises(AufrufAbgelehnt):
+        pruefe_arbeitsaufruf("force_terminate", {"pid": True}, ORDNER)
+
+
+def test_die_anweisung_fuer_den_arbeitsordner_nennt_rueckfrage_und_grenzen():
+    from core.desktop_schleife_contract import ANWEISUNG, ANWEISUNG_ARBEITSORDNER
+    assert ANWEISUNG_ARBEITSORDNER not in ANWEISUNG  # nur angehaengt, wenn ein Arbeitsordner gilt
+    for teil in ('"aktion":"lies"', '"aktion":"schreibe"', '"aktion":"befehl"', "Rueckfrage", "50 Zeilen",
+                 "ARBEITSORDNER"):
+        assert teil in ANWEISUNG_ARBEITSORDNER

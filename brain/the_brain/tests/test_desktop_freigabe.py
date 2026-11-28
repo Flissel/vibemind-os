@@ -184,3 +184,89 @@ def test_die_anweisung_reist_mit_jeder_frage():
     assert frage.startswith(ANWEISUNG)
     assert "in EINER Zeile, ohne Codeblock" in ANWEISUNG
     assert frage.rstrip().endswith("in einer Zeile, ohne Codeblock.")
+
+
+# ─── Rueckfrage vor jedem Befehl (Desktop Commander, Betreiber 28.11.2026) ─────
+# Gilt immer, auch wenn der Hauptschalter "frei" steht: Befehle laufen nur nach einem Ja-Knopf,
+# den der Hauptprozess der App zeichnet (echter Mausdruck). Kein gesprochenes oder getipptes Ja.
+SCHLUESSEL = "s" * 40
+UMGEBUNG = {"VIBEMIND_EINGABE_SCHLUESSEL": SCHLUESSEL}
+BEFEHL = {"befehl": "Get-ChildItem", "ordner": "C:\\Arbeit\\Desktop", "shell": "powershell.exe",
+          "timeout_ms": 60000, "text": "Set-Location -LiteralPath 'C:\\Arbeit\\Desktop'; Get-ChildItem"}
+TASK = "dt-20261128-120000-abcdef"
+
+
+def _ja(frage, zeit):
+    from core.desktop_freigabe import befehl_satz
+    from core.desktop_tagesrest import eingabe_zeichen
+    return eingabe_zeichen(SCHLUESSEL, befehl_satz(frage["kennung"], frage["hash"]), zeit)
+
+
+def test_die_rueckfrage_zeigt_den_ganzen_befehl_ordner_shell_und_zeit():
+    from core.desktop_freigabe import BEFEHL_GILT_S, BefehlRueckfragen
+    frage = BefehlRueckfragen().stellen(TASK, BEFEHL, trocken=False, jetzt=1000.0)
+    assert frage["anzeige"] == {"befehl": "Get-ChildItem", "text": BEFEHL["text"], "ordner": BEFEHL["ordner"],
+                                "shell": "powershell.exe", "zeit_s": 60, "trocken": False}
+    assert frage["ablauf"] == 1000.0 + BEFEHL_GILT_S
+    assert len(frage["kennung"]) >= 16 and len(frage["hash"]) == 64
+
+
+def test_nur_ein_gezeichnetes_ja_gibt_genau_diesen_befehl_einmal_frei():
+    from core.desktop_freigabe import BefehlRueckfragen
+    r = BefehlRueckfragen()
+    frage = r.stellen(TASK, BEFEHL, trocken=False, jetzt=1000.0)
+    assert r.freigegeben(TASK, frage["kennung"]) is None
+    assert r.antworten(frage["kennung"], True, "1000.falsch", umgebung=UMGEBUNG, jetzt=1001.0) == "zeichen_ungueltig"
+    assert r.antworten(frage["kennung"], True, _ja(frage, 1001), umgebung=UMGEBUNG, jetzt=1001.0) == "ja"
+    assert r.freigegeben(TASK, frage["kennung"]) == BEFEHL
+    assert r.freigegeben(TASK, frage["kennung"]) is None
+    assert r.antworten(frage["kennung"], True, _ja(frage, 1002), umgebung=UMGEBUNG, jetzt=1002.0) == "unbekannt"
+
+
+def test_ohne_schluessel_zaehlt_kein_ja():
+    from core.desktop_freigabe import BefehlRueckfragen
+    r = BefehlRueckfragen()
+    frage = r.stellen(TASK, BEFEHL, trocken=False, jetzt=1000.0)
+    assert r.antworten(frage["kennung"], True, _ja(frage, 1001), umgebung={}, jetzt=1001.0) == "zeichen_ungueltig"
+
+
+def test_ein_ja_fuer_einen_anderen_befehl_oder_eine_andere_frage_zaehlt_nicht():
+    from core.desktop_freigabe import BefehlRueckfragen
+    r = BefehlRueckfragen()
+    erste = r.stellen(TASK, BEFEHL, trocken=False, jetzt=1000.0)
+    zweite = r.stellen("dt-20261128-120001-abcdef", {**BEFEHL, "befehl": "dir", "text": "x; dir"}, trocken=False,
+                       jetzt=1000.0)
+    assert r.antworten(zweite["kennung"], True, _ja(erste, 1001), umgebung=UMGEBUNG, jetzt=1001.0) == "zeichen_ungueltig"
+
+
+def test_abgelaufen_verworfen_oder_nein_heisst_nichts_laeuft():
+    from core.desktop_freigabe import BEFEHL_GILT_S, BefehlRueckfragen
+    r = BefehlRueckfragen()
+    frage = r.stellen(TASK, BEFEHL, trocken=False, jetzt=1000.0)
+    spaet = 1000 + BEFEHL_GILT_S + 1
+    assert r.antworten(frage["kennung"], True, _ja(frage, spaet), umgebung=UMGEBUNG, jetzt=float(spaet)) == "abgelaufen"
+    frage = r.stellen(TASK, BEFEHL, trocken=False, jetzt=2000.0)
+    neu = r.stellen(TASK, BEFEHL, trocken=False, jetzt=2001.0)  # neue Frage derselben Aufgabe verwirft die alte
+    assert r.antworten(frage["kennung"], True, _ja(frage, 2002), umgebung=UMGEBUNG, jetzt=2002.0) == "unbekannt"
+    r.verwerfen(TASK)
+    assert r.antworten(neu["kennung"], True, _ja(neu, 2003), umgebung=UMGEBUNG, jetzt=2003.0) == "unbekannt"
+    frage = r.stellen(TASK, BEFEHL, trocken=False, jetzt=3000.0)
+    assert r.antworten(frage["kennung"], False, None, umgebung=UMGEBUNG, jetzt=3001.0) == "nein"
+    assert r.freigegeben(TASK, frage["kennung"]) is None
+
+
+def test_im_trockenlauf_gibt_auch_ein_ja_nichts_frei():
+    from core.desktop_freigabe import BefehlRueckfragen
+    r = BefehlRueckfragen()
+    frage = r.stellen(TASK, BEFEHL, trocken=True, jetzt=1000.0)
+    assert frage["anzeige"]["trocken"] is True
+    assert r.antworten(frage["kennung"], True, _ja(frage, 1001), umgebung=UMGEBUNG, jetzt=1001.0) == "trocken"
+    assert r.freigegeben(TASK, frage["kennung"]) is None
+
+
+def test_die_rueckfrage_haengt_nicht_am_hauptschalter():
+    from core import desktop_freigabe
+    quelle = (ROOT / "brain/the_brain/core/desktop_freigabe.py").read_text(encoding="utf-8")
+    teil = quelle.split("class BefehlRueckfragen", 1)[1]
+    assert "rueckfrage_an" not in teil and "RUECKFRAGE" not in teil
+    assert desktop_freigabe.BEFEHL_GILT_S == 120
