@@ -167,6 +167,29 @@ def test_unbekannte_art_wird_vermerkt():
     assert e.eingabe.art == "unbekannt" and e.hinweise == ["eingabe.art"]
 
 
+# ── Beispiele der App (Schritt 2b-4) ──────────────────────────────────────
+
+def _beispiele():
+    datei = se.SCHEMA_DATEI.parent / "kontext_beispiele.v1.json"
+    return json.loads(datei.read_text(encoding="utf-8"))["beispiele"]
+
+
+@pytest.mark.parametrize("beispiel", _beispiele(), ids=lambda b: b["name"])
+def test_kontext_der_app_ergibt_ein_ereignis_ohne_vermerk(beispiel):
+    """Dieselbe Datei liegt in der App (voice: electron-app/vertrag/); dort prueft ein Test, dass
+    die App genau diese Kontexte baut. Hier: Das Gehirn liest jeden davon vollstaendig."""
+    e = SatzEreignis.aus_body({"context": beispiel["context"]})
+    assert e.hinweise == []
+    assert e.gefuellt() == beispiel["gefuellt"]
+    assert e.eingabe.art == beispiel["eingabe_art"]
+    assert e.sitzung == beispiel["context"]["sitzung"]
+
+
+def test_beispiele_decken_getippt_und_gesprochen_ab():
+    arten = {b["eingabe_art"] for b in _beispiele()}
+    assert {"getippt", "gesprochen"} <= arten
+
+
 # ── Was das Gehirn wusste (Schritt 2b-0) ──────────────────────────────────
 
 def test_wusste_aus_dem_ereignis_traegt_nur_feldnamen():
