@@ -236,3 +236,55 @@ describe('Lesefassung: Gezeichnet | Lesefassung', () => {
     expect(screen.getByRole('heading', { name: 'Quitte' })).toBeInTheDocument()
   })
 })
+
+describe('lose Nummern vor Blöcken', () => {
+  /** Erster Text eines Elements mit diesem Tag, irgendwo im Baum. */
+  function ersterText(baum: LeseKnoten[], tag: string): string[] {
+    const aus: string[] = []
+    const gehe = (ks: LeseKnoten[]) => {
+      for (const k of ks) {
+        if (k.k !== 'el') continue
+        if (k.tag === tag) {
+          const t = k.kinder.find((c) => c.k === 'text')
+          aus.push(t && t.k === 'text' ? t.v : '')
+        }
+        gehe(k.kinder)
+      }
+    }
+    gehe(baum)
+    return aus
+  }
+
+  // So zeichnen Konzeptseiten nummerierte Kacheln: das Abzeichen ist ein eigenes Element vor der Überschrift.
+  const KACHELN = `<div class="kacheln">
+<div class="kachel"><span class="nr">1</span><h3>Ahorn</h3><p>Erste Kachel.</p></div>
+<div class="kachel"><span class="nr">2</span>
+  <h3>Birke</h3><p>Zweite Kachel.</p></div>
+<div class="kachel"><span class="nr">3.</span><h3>Eibe</h3><p>Dritte Kachel.</p></div>
+</div>`
+
+  it('zieht die Nummer an den Anfang der folgenden Überschrift', () => {
+    expect(ersterText(lesefassung(KACHELN), 'h3')).toEqual(['1. ', '2. ', '3. '])
+  })
+
+  it('in der Ansicht steht die Nummer in derselben Zeile wie der Titel', () => {
+    render(<KonzeptLesefassung html={KACHELN} />)
+    expect(screen.getByRole('heading', { name: '1. Ahorn' })).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: '3. Eibe' })).toBeInTheDocument()
+    expect(screen.queryByText('2')).toBeNull()
+  })
+
+  it('auch zwischen zwei Blöcken und mit Buchstaben-Marke', () => {
+    const baum = lesefassung('<div><h2>Teil</h2><span>B)</span><p>Absatz</p></div>')
+    expect(ersterText(baum, 'p')).toEqual(['B) '])
+  })
+
+  it('lässt Nummern im Fließtext, Wörter und Nummern vor Inline-Text in Ruhe', () => {
+    expect(ersterText(lesefassung('<p>Seite <span>3</span> lesen</p>'), 'p')).toEqual(['Seite '])
+    expect(ersterText(lesefassung('<div><span>Ok</span><h3>Titel</h3></div>'), 'h3')).toEqual(['Titel'])
+    expect(ersterText(lesefassung('<div><span>1234</span><h3>Titel</h3></div>'), 'h3')).toEqual(['Titel'])
+    const inline = lesefassung('<div><span>1</span><strong>fett</strong></div>')
+    expect(ersterText(inline, 'strong')).toEqual(['fett'])
+    expect(JSON.stringify(inline)).toContain('"v":"1"')
+  })
+})

@@ -428,9 +428,10 @@ function FlaecheViewer({ path, active }: { path: string; active: boolean }) {
         </div>
       ) : (
         <div className="flex h-10 shrink-0 items-center gap-2 border-b border-border bg-background px-3">
-          <p className="min-w-0 flex-1 truncate text-sm font-medium text-foreground">{title}</p>
+          <p className="min-w-0 truncate text-sm font-medium text-foreground">{title}</p>
           {/* No "open in new window": that path (shell.openPath) shows the file in the system browser,
-              outside every protection (R39). */}
+              outside every protection (R39). The button follows the title instead of the right edge: an embedding
+              host may draw this view wider than its visible area, and the edge is then cut off. */}
           <button
             type="button"
             onClick={() => window.dispatchEvent(new CustomEvent('rowboat:show-in-graph', { detail: { path } }))}

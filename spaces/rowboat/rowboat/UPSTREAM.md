@@ -8,13 +8,15 @@ To re-pin the kernel plugin catalog, change `DESKTOP_PLUGIN_CATALOG_PIN` on bran
 Flissel/rowboat (in `apps/x/apps/renderer/src/lib/rowboat-plugin-api.ts`), then run the sync.
 
 - Fork: https://github.com/Vibemind-LAB/vibemind-business-data-space (branch `vibemind`)
-- Fork commit: `9373a4164c20a967a91308accafdad436dd9f4e1`
+- Fork commit: `18e1043db7db6df8628d06cf8c52cbd68009854b`
 - Upstream base: rowboatlabs/rowboat `72e9d8c`
 - EHL repo: https://github.com/Flissel/ehl-munich-2026 (`schema/`)
 - EHL commit: `44c1024c7804c696bc283bd14a9d08bd87a38230`
 
 ## Patches on top of upstream (EHL hierarchy graph, VibeMind)
 
+- 18e1043d fix(konzept): "Im Graphen zeigen" direkt hinter dem Titel
+- 2d8d0fa7 fix(konzept): lose Nummern in der Lesefassung an den folgenden Block
 - 9373a416 refactor(embed): show-app wieder ohne Pfad (Rueckbau)
 - 89f23c50 feat(konzept): Umschalter "Gezeichnet | Lesefassung" statt "In Rowboat oeffnen"
 - 93087f6c merge: Konzepte im 3D-Graphen zum Knopf "In Rowboat oeffnen"

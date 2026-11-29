@@ -58,6 +58,16 @@ it('Wissens-HTML: Gast mit Adresse und Partition statt Rahmen, Kopfzeile ohne "I
   expect(screen.queryByText('In neuem Fenster öffnen')).not.toBeInTheDocument()
 })
 
+it('Kopfzeile: "Im Graphen zeigen" folgt dem Titel statt am rechten Rand zu kleben', async () => {
+  mitGast(true)
+  zeige('knowledge/Konzepte/k.html')
+  const titel = await screen.findByText('Mein Konzept')
+  const knopf = screen.getByText('Im Graphen zeigen')
+  // Der Titel füllt die Zeile nicht mehr auf, der Knopf steht direkt dahinter.
+  expect(titel.className).not.toMatch(/\bflex-1\b/)
+  expect(titel.nextElementSibling).toBe(knopf)
+})
+
 it('ohne Gastbereich: Lesefassung statt Seite, weder Gast noch Rahmen, Kopfzeile bleibt', async () => {
   mitGast(undefined)
   const { container } = zeige('knowledge/Konzepte/k.html')
