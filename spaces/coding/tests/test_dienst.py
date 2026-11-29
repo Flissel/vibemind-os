@@ -375,7 +375,41 @@ def test_zweiter_dienst_bekommt_den_belegten_port_nicht() -> None:
 
 
 def _seite(url: str) -> Dict[str, str]:
-    return {"Origin": url, dienst.KOPF_SEITE: "1", "Sec-Fetch-Site": "same-origin"}
+    return {"Origin": url, dienst.KOPF_SEITE: dienst.SEITEN_ZUFALL, "Sec-Fetch-Site": "same-origin"}
+
+
+def test_seite_traegt_den_zufall_nur_lokal(laufend: Tuple[str, dienst.Aufsicht]) -> None:
+    url, _ = laufend
+    port = url.rsplit(":", 1)[1]
+    status, _, koerper = _frage(url + "/")
+    assert status == 200 and dienst.SEITEN_ZUFALL.encode("ascii") in koerper and b"__VM_SEITE__" not in koerper
+    # Ein Container sieht den Rechner als host.docker.internal: die Seite (und damit der Zufall) bleibt zu,
+    # die Lesewege der API bleiben offen.
+    status, _, koerper = _frage(url + "/", kopf={"Host": f"host.docker.internal:{port}"})
+    assert status == 403 and json.loads(koerper) == {"error": "seite_nur_lokal"}
+    status, _, _ = _frage(url + "/health", kopf={"Host": f"host.docker.internal:{port}"})
+    assert status == 200
+
+
+def test_seiten_post_verlangt_zufall_lokalen_host_und_sec_fetch(laufend: Tuple[str, dienst.Aufsicht],
+                                                                monkeypatch: pytest.MonkeyPatch) -> None:
+    url, _ = laufend
+    monkeypatch.delenv("CODING_VIBE_AN", raising=False)
+    port = url.rsplit(":", 1)[1]
+    zug = url + "/seite/vibe/zug"
+    daten = {"auftrag": "c-test-0001", "satz": "x"}
+    alter_kopf = {**_seite(url), dienst.KOPF_SEITE: "1"}
+    falsch = {**_seite(url), dienst.KOPF_SEITE: dienst.SEITEN_ZUFALL[:-1] + "x"}
+    ohne_sec_fetch = {k: v for k, v in _seite(url).items() if k != "Sec-Fetch-Site"}
+    container = {**_seite(url), "Host": f"host.docker.internal:{port}"}
+    for kopf in (alter_kopf, falsch, ohne_sec_fetch, container):
+        status, _, koerper = _frage(zug, daten, kopf)
+        assert status == 403 and json.loads(koerper) == {"error": "nur_von_der_eigenen_seite"}, kopf
+
+
+def test_loopback_erkennt_nur_den_rechner_selbst() -> None:
+    assert dienst.loopback("127.0.0.1") and dienst.loopback("::1")
+    assert not dienst.loopback("172.17.0.2") and not dienst.loopback("192.168.65.1") and not dienst.loopback("")
 
 
 def test_seiten_schreibweg_nur_von_der_eigenen_seite(laufend: Tuple[str, dienst.Aufsicht],
