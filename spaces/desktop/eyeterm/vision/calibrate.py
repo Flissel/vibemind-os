@@ -121,6 +121,21 @@ class HeadlessCalibrationManager:
             "total": len(self.POINTS_9),
         })
 
+    def cancel(self) -> bool:
+        """Bricht eine laufende Kalibrierung ab (keine neue Matrix) und nimmt die Ansicht weg.
+
+        Gibt zurueck, ob eine lief. Ohne Abbruch blieb die Ansicht "Punkt 1/9" stehen, wenn die
+        Kamera mitten in der Kalibrierung gestoppt wurde: ``tick`` kommt nur mit Kamerabildern.
+        """
+        lief = self._state != "inactive"
+        self._state = "inactive"
+        self._result_matrix = None
+        self._samples = []
+        self._collected = []
+        if lief and self._broadcast:
+            self._broadcast({"type": "calibration_done", "abgebrochen": True})
+        return lief
+
     @property
     def is_active(self) -> bool:
         return self._state != "inactive"

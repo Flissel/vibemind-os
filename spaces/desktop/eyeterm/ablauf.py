@@ -143,6 +143,8 @@ class EyeTermHeadless:
         self._fehler: Optional[str] = None
         self._blick: Optional[Tuple[int, int, float]] = None
         self._punkt_an = False
+        self._hinweis: Optional[str] = None  # klarer Hinweis fuer die Karte (z. B. warum keine Kalibrierung)
+        self._gesicht_zeit = 0.0
 
         self._monitore: List[Monitor] = []
         self._umriss: Monitor = (0, 0, 1920, 1080)
@@ -176,6 +178,7 @@ class EyeTermHeadless:
                 return {"ok": True, "schon_an": True, **self._adressen()}
             self._halt.clear()
             self._fehler = None
+            self._hinweis = None
             self._bausteine_anlegen()
             self._laeuft = True
         self._faden = threading.Thread(target=self._schleife, name="eyeterm-ablauf", daemon=True)
@@ -183,6 +186,9 @@ class EyeTermHeadless:
         return {"ok": True, **self._adressen()}
 
     def stop(self) -> Dict[str, Any]:
+        # Erst die Kalibrierung beenden: ohne Kamerabilder kaeme sie nie zu Ende, und die
+        # Ansicht "Punkt 1/9" bliebe in der App stehen (Lauf 44).
+        self.kalibrierung_abbrechen()
         self._halt.set()
         if self._faden is not None and self._faden is not threading.current_thread():
             self._faden.join(timeout=self.config.kamera_zeitgrenze_s + 2)
@@ -203,6 +209,7 @@ class EyeTermHeadless:
             "korrektur": self._tor.phase if self._tor is not None else None,
             "punkt": self._punkt_an,
             "fehler": self._fehler,
+            "hinweis": self._hinweis,
             **self._adressen(),
         }
 
@@ -227,9 +234,29 @@ class EyeTermHeadless:
         """Startet die 9-Punkte-Kalibrierung (Ziele zeigt der Referenzpunkt und die App)."""
         if not self._laeuft or self._kalibrierung is None:
             return {"ok": False, "grund": "EyeTerm laeuft nicht"}
+        if self._kalibrierung.is_active:
+            # Zweiter Klick auf "Kalibrieren": nicht von vorn beginnen
+            return {"ok": True, "schon_aktiv": True, "punkte": self._kalibrierung.total_points}
+        # Die Kalibrierung zaehlt nur Bilder mit Gesicht: ohne Kamera oder Gesicht stuende sie
+        # bei "Punkt 1/9" still (Lauf 44). Dann lieber gleich ein klarer Hinweis.
+        if not self._kamera_offen:
+            return self._abgelehnt("Kamera ist noch nicht offen")
+        if not self._gesicht:
+            return self._abgelehnt("Kein Gesicht im Bild: bitte vor die Kamera setzen")
+        self._hinweis = None
         _, _, b, h = self._umriss
         self._kalibrierung.start(b, h, old_matrix=self._matrix, broadcast_fn=self._ziel_melden)
         return {"ok": True, "punkte": self._kalibrierung.total_points}
+
+    def _abgelehnt(self, grund: str) -> Dict[str, Any]:
+        self._hinweis = f"Kalibrieren nicht moeglich: {grund}"
+        return {"ok": False, "grund": self._hinweis}
+
+    def kalibrierung_abbrechen(self) -> Dict[str, Any]:
+        """Beendet eine laufende Kalibrierung ohne neue Matrix (Escape, Karte zu, Stopp)."""
+        k = self._kalibrierung
+        lief = bool(k is not None and k.cancel())
+        return {"ok": True, "abgebrochen": lief}
 
     def toggle_punkt(self, an: Optional[bool] = None) -> Dict[str, Any]:
         """Referenzpunkt auf dem Bildschirm ein/aus. Er klickt nicht und faengt keine Klicks ab."""
@@ -314,6 +341,7 @@ class EyeTermHeadless:
                 self._kamera.stop()
             except Exception:  # noqa: BLE001
                 pass
+            logger.info("Kamera geschlossen")
         self._kamera = None
         self._kamera_offen = False
 
@@ -336,6 +364,8 @@ class EyeTermHeadless:
                 break
         self._kamera = kamera
         self._kamera_offen = bool(fertig.is_set() and kamera.is_open)
+        if self._kamera_offen:
+            logger.info("Kamera geoeffnet")
         return self._kamera_offen
 
     # ------------------------------------------------------------------
@@ -376,10 +406,15 @@ class EyeTermHeadless:
         ergebnis = self._schaetzer.estimate(rgb)
         if ergebnis is None:
             self._gesicht = False
+            if (self._kalibrierung is not None and self._kalibrierung.is_active
+                    and time.time() - self._gesicht_zeit > self.config.kalibrierung_ohne_gesicht_s):
+                self.kalibrierung_abbrechen()
+                self._hinweis = "Kalibrierung abgebrochen: kein Gesicht im Bild"
             self._klicks.update_prediction(0, 0, False)
             self._bild_weitergeben(bild, None)
             return
         self._gesicht = True
+        self._gesicht_zeit = time.time()
         fx, fy = self._fusion.fuse(ergebnis)
 
         if self._kalibrierung.is_active:
@@ -433,6 +468,7 @@ class EyeTermHeadless:
             logger.debug("Kalibrierung nicht gespeichert: %s", type(e).__name__)
         if self._punkt is not None:
             self._punkt.ziel(None)
+            self._punkt.sichtbar(self._punkt_an)
 
     def _ziel_melden(self, nachricht: Dict[str, Any]) -> None:
         """Kalibrier-Ziel in Bildschirm-Koordinaten: an den Referenzpunkt und an die App."""
@@ -443,8 +479,10 @@ class EyeTermHeadless:
             n["y"] = oben + int(n["y"])
             if self._punkt is not None:
                 self._punkt.ziel((n["x"], n["y"]))
+                self._punkt.sichtbar(True)
         elif n.get("type") == "calibration_done" and self._punkt is not None:
             self._punkt.ziel(None)
+            self._punkt.sichtbar(self._punkt_an)
         if self._broadcast is not None:
             try:
                 self._broadcast(n)

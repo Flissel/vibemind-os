@@ -63,8 +63,11 @@ class Schaetzer:
         self.punkt = punkt
         self.x, self.y = x, y
         self.geschlossen = False
+        self.weg = False  # True: kein Gesicht im Bild
 
     def estimate(self, rgb):
+        if self.weg:
+            return None
         if self.punkt is not None and self.punkt.letztes_ziel is not None:
             tx, ty = self.punkt.letztes_ziel
             return GazeResult(x=0.3 + 0.4 * tx / BREITE, y=0.3 + 0.4 * ty / HOEHE)
@@ -277,9 +280,10 @@ class EyeTermTest(unittest.TestCase):
         try:
             self.assertTrue(warte(lambda: e.status()["kamera_offen"]))
             self.assertTrue(warte(lambda: e._schaetzer is not None))
+            bild = np.zeros((48, 64, 3), dtype=np.uint8)
+            e._schritt(bild)  # Gesicht erkannt: erst dann darf kalibriert werden
             self.assertTrue(e.calibrate()["ok"])
             self.assertEqual(self.punkt.ziel_jetzt, (int(0.1 * BREITE), int(0.1 * HOEHE)))
-            bild = np.zeros((48, 64, 3), dtype=np.uint8)
             for _ in range(9 * 91 + 5):
                 if not e.status()["kalibrierung_aktiv"]:
                     break
@@ -351,6 +355,134 @@ class EinstellungenUndMonitoreTest(unittest.TestCase):
             self.assertGreater(hoehe, 0)
         l, o, b, h = liste[0]
         self.assertTrue(l <= 0 < l + b and o <= 0 < o + h)  # Hauptmonitor zuerst
+
+
+class KalibrierungEndeTest(unittest.TestCase):
+    """Lauf 44: Nach "Stopp" stand die Ansicht "Punkt 1/9" weiter, nichts beendete sie."""
+
+    setUp = EyeTermTest.setUp
+    tearDown = EyeTermTest.tearDown
+    bauen = EyeTermTest.bauen
+
+    BILD = np.zeros((48, 64, 3), dtype=np.uint8)
+
+    def gestartet(self, cfg=None, kamera=None):
+        self.kamera = kamera or Kamera(bilder=False)
+        self.oeffnungen = 0
+        self.gemeldet = []
+        self.schaetzer = Schaetzer(punkt=self.punkt)
+
+        def kamera_fabrik(c):
+            self.oeffnungen += 1
+            return self.kamera
+
+        e = self.bauen(schaetzer=self.schaetzer, cfg=cfg)
+        e._kamera_fabrik = kamera_fabrik
+        e._broadcast = self.gemeldet.append
+        e.start()
+        return e
+
+    def gestartet_mit_kalibrierung(self, cfg=None):
+        e = self.gestartet(cfg)
+        self.assertTrue(warte(lambda: e.status()["kamera_offen"]))
+        self.assertTrue(warte(lambda: e._schaetzer is not None))
+        e._schritt(self.BILD)
+        self.assertTrue(e.calibrate()["ok"])
+        return e
+
+    def test_ohne_gesicht_klarer_hinweis_statt_stehender_ansicht(self):
+        e = self.gestartet()
+        try:
+            self.assertTrue(warte(lambda: e._schaetzer is not None))
+            self.schaetzer.weg = True
+            e._schritt(self.BILD)
+            antwort = e.calibrate()
+            self.assertFalse(antwort["ok"])
+            self.assertIn("Kein Gesicht", antwort["grund"])
+            self.assertEqual(e.status()["hinweis"], antwort["grund"])
+            self.assertFalse(e.status()["kalibrierung_aktiv"])
+            self.assertNotIn("calibration_target", [n["type"] for n in self.gemeldet])
+        finally:
+            e.stop()
+
+    def test_ohne_offene_kamera_klarer_hinweis(self):
+        e = self.gestartet(kamera=Kamera(start_dauer=1.0))
+        try:
+            antwort = e.calibrate()
+            self.assertFalse(antwort["ok"])
+            self.assertIn("Kamera ist noch nicht offen", antwort["grund"])
+        finally:
+            e.stop()
+
+    def test_gesicht_weg_bricht_nach_zeitgrenze_ab(self):
+        cfg = AppConfig()
+        cfg.kalibrierung_ohne_gesicht_s = 0.2
+        e = self.gestartet_mit_kalibrierung(cfg)
+        try:
+            self.schaetzer.weg = True
+            e._schritt(self.BILD)
+            self.assertTrue(e.status()["kalibrierung_aktiv"])  # kurz weg: weiter warten
+            time.sleep(0.3)
+            e._schritt(self.BILD)
+            s = e.status()
+            self.assertFalse(s["kalibrierung_aktiv"])
+            self.assertEqual(s["hinweis"], "Kalibrierung abgebrochen: kein Gesicht im Bild")
+            self.assertEqual(self.gemeldet[-1]["type"], "calibration_done")
+        finally:
+            e.stop()
+
+    def test_ziel_steht_auf_dem_referenzpunkt_auch_wenn_punkt_aus(self):
+        e = self.gestartet_mit_kalibrierung()
+        try:
+            self.assertFalse(e.status()["punkt"])
+            self.assertTrue(self.punkt.an)  # Ziel sichtbar ueber alle Monitore
+            self.assertIsNotNone(self.punkt.ziel_jetzt)
+            e.kalibrierung_abbrechen()
+            self.assertFalse(self.punkt.an)  # zurueck wie vorher: Punkt aus
+            self.assertIsNone(self.punkt.ziel_jetzt)
+        finally:
+            e.stop()
+
+    def test_stopp_beendet_die_kalibrierung_und_die_kamera_bleibt_zu(self):
+        e = self.gestartet_mit_kalibrierung()
+        # zweiter Klick beginnt nicht von vorn und schickt kein neues Ziel
+        self.assertTrue(e.calibrate().get("schon_aktiv"))
+        self.assertEqual([n["type"] for n in self.gemeldet].count("calibration_target"), 1)
+        e.stop()
+        self.assertEqual(self.gemeldet[-1], {"type": "calibration_done", "abgebrochen": True})
+        s = e.status()
+        self.assertFalse(s["kalibrierung_aktiv"])
+        self.assertFalse(s["laeuft"])
+        self.assertFalse(s["kamera_offen"])
+        self.assertFalse(self.kamera.offen)
+        self.assertIsNone(self.punkt.ziel_jetzt)
+        # ohne Start keine neue Kalibrierung und keine neue Kamera
+        self.assertFalse(e.calibrate()["ok"])
+        self.assertEqual(e.kalibrierung_abbrechen(), {"ok": True, "abgebrochen": False})
+        self.assertEqual(self.oeffnungen, 1)
+        self.assertFalse((self.ordner / "kalibrierung.json").exists())
+
+    def test_abbrechen_ohne_neue_matrix(self):
+        e = self.gestartet_mit_kalibrierung()
+        try:
+            bild = np.zeros((48, 64, 3), dtype=np.uint8)
+            for _ in range(200):  # gut zwei Punkte weit
+                e._schritt(bild)
+            self.assertTrue(e.status()["kalibrierung_aktiv"])
+            self.assertEqual(e.kalibrierung_abbrechen(), {"ok": True, "abgebrochen": True})
+            self.assertEqual(e.kalibrierung_abbrechen()["abgebrochen"], False)
+            self.assertFalse(e.status()["kalibrierung_aktiv"])
+            self.assertFalse(e.status()["kalibriert"])
+            self.assertEqual(self.gemeldet[-1]["type"], "calibration_done")
+            self.assertIsNone(self.punkt.ziel_jetzt)
+            # Blick laeuft danach normal weiter, die Kamera ist noch an
+            self.assertTrue(e.status()["kamera_offen"])
+            for _ in range(5):
+                e._schritt(bild)
+            self.assertTrue(e.letzter_blick()["gueltig"])
+        finally:
+            e.stop()
+        self.assertFalse((self.ordner / "kalibrierung.json").exists())
 
 
 class ServerTest(unittest.TestCase):
