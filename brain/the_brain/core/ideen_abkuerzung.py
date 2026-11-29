@@ -548,6 +548,30 @@ def loese(satz: Any, kontext: Any) -> Optional[dict]:
 
 
 
+def wuerde_greifen(satz: Any, kontext: Any) -> Optional[dict]:
+    """Passt ein fester Ideen-Satz auf diesen Satz? Nur nachsehen (core/muster_mitlauf.py):
+    nichts wird gemerkt, eine offene Rueckfrage bleibt unberuehrt, der Kontext wird nicht
+    veraendert. ``{"capability": ...}``, ``{"rueckfrage": True}`` oder ``None``. Wirft nie."""
+    if not isinstance(satz, str) or not isinstance(kontext, dict) or kontext.get("space") != "ideas":
+        return None
+    text = re.sub(r"\s+", " ", satz).strip().rstrip(".!")
+    if not text or len(text) > 4000:
+        return None
+    try:
+        import copy
+
+        treffer = _loese(text, {**copy.deepcopy(kontext), "_zeilen": zeilen_text(satz)})
+    except _Rueckfrage:
+        return {"rueckfrage": True}
+    except Exception:  # noqa: BLE001
+        return None
+    if not isinstance(treffer, dict) or not treffer:
+        return None
+    if "rueckfrage" in treffer:
+        return {"rueckfrage": True}
+    return {"capability": treffer.get("capability"), "ereignis": treffer.get("ereignis")}
+
+
 def zeilen_text(satz: Any) -> str:
     """Der Satz mit seinen Zeilen: Leerraum je Zeile zusammengezogen, leere Zeilen hoechstens einzeln.
 

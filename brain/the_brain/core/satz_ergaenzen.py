@@ -40,10 +40,17 @@ logger = logging.getLogger("brain.satz_ergaenzen")
 
 VERLAUF_MAX = 3
 AENDERUNGEN_MAX = 5
-KANDIDATEN_MAX = 6
+KANDIDATEN_MAX = 12
+MUSTER_MAX = 6
+WEICHE_MAX = 5
 ERINNERUNG_MAX = 3
 AUFTRAEGE_MAX = 50
 TEILE = ("verlauf", "offen", "zuletzt_geaendert", "kandidaten", "erinnerung")
+# Schritt 4a: die Muster-Treffer sind eine eigene, schnelle Quelle. Ihr Ergebnis steht mit den
+# Kandidaten der Weiche im selben Feld ``kandidaten``, vorn. So gehen sie nicht verloren, wenn die
+# Weiche zu spaet kommt.
+MUSTER = "muster"
+QUELLEN = TEILE + (MUSTER,)
 
 _VORGANG = {"INSERT": "neu", "UPDATE": "geaendert", "DELETE": "geloescht"}
 
@@ -52,7 +59,9 @@ _BELEGT: set = set()
 _SPERRE = threading.Lock()
 # je Teil: wie oft er da war, zu spaet kam, scheiterte oder belegt war, und die letzte Dauer
 zaehler: Dict[str, Dict[str, int]] = {t: {"da": 0, "zeit": 0, "fehler": 0, "belegt": 0, "letzte_ms": -1}
-                                      for t in TEILE}
+                                      for t in QUELLEN}
+# Schritt 4a: bei wie vielen Saetzen mehr als ein Muster passte
+zaehler[MUSTER]["mehrfach"] = 0
 
 
 def an() -> bool:
@@ -161,6 +170,18 @@ def aenderungen_lesen(bubble_id: str, http: Any = None, jetzt: Optional[float] =
     return out[:AENDERUNGEN_MAX]
 
 
+def muster_lesen(satz: str, kontext: Any = None, router: Any = None) -> List[Dict[str, Any]]:
+    """Alle festen Wege, die auf den Satz passen (core/muster_mitlauf.py), in der Reihenfolge der
+    Kette: der erste ist der, den die Kette heute nimmt. Nur befragt, nichts ausgefuehrt."""
+    from core import muster_mitlauf
+
+    out = []
+    for rang, t in enumerate(muster_mitlauf.treffer(satz, kontext, router)[:MUSTER_MAX], start=1):
+        out.append({"quelle": "muster", "bereich": t.get("bereich"), "faehigkeit": t.get("faehigkeit"),
+                    "rang": rang})
+    return out
+
+
 def kandidaten_lesen(satz: str, reiter: Optional[str], weiche: Any = None) -> List[Dict[str, Any]]:
     """Moegliche Ziele: der im Satz genannte Bereich, dann die besten der Weiche mit Punkten.
     Die Weiche rechnet hier dasselbe wie im Schatten, nur vor der Wahl."""
@@ -177,7 +198,7 @@ def kandidaten_lesen(satz: str, reiter: Optional[str], weiche: Any = None) -> Li
             return out
         weiche = weiche_modul.schatten().weiche
     vorschlag = weiche.bewerten(satz, reiter)
-    for rang, k in enumerate((vorschlag.get("kandidaten") or [])[:KANDIDATEN_MAX - len(out)], start=1):
+    for rang, k in enumerate((vorschlag.get("kandidaten") or [])[:WEICHE_MAX], start=1):
         if isinstance(k, Mapping):
             out.append({"quelle": "weiche", "bereich": k.get("bereich"), "faehigkeit": k.get("faehigkeit"),
                         "punkte": k.get("punkte"), "rang": rang})
@@ -201,7 +222,8 @@ def erinnerung_lesen(satz: str, kg: Any) -> List[Dict[str, Any]]:
     return out[:ERINNERUNG_MAX]
 
 
-def quellen_bauen(ereignis: Any, *, graph: Any = None, kg: Any = None) -> Dict[str, Callable[[], Any]]:
+def quellen_bauen(ereignis: Any, *, graph: Any = None, kg: Any = None, kontext: Any = None,
+                  router: Any = None) -> Dict[str, Callable[[], Any]]:
     """Welche Teile fuer diesen Satz nachgeschlagen werden. Was keinen Sinn hat, fehlt ganz
     (kein Hinweis): Verlauf ohne Sitzung, Aenderungen ohne offene Bubble, Kandidaten ohne Satz."""
     quellen: Dict[str, Callable[[], Any]] = {}
@@ -215,6 +237,11 @@ def quellen_bauen(ereignis: Any, *, graph: Any = None, kg: Any = None) -> Dict[s
         if bubble_id and _protokoll_zugang() is not None:
             quellen["zuletzt_geaendert"] = lambda: aenderungen_lesen(bubble_id)
         if satz:
+            # eine Kopie: die Kette veraendert den Kontext der App unterwegs
+            import copy
+
+            eigener = copy.deepcopy(kontext) if isinstance(kontext, dict) else None
+            quellen[MUSTER] = lambda: muster_lesen(satz, eigener, router)
             quellen["kandidaten"] = lambda: kandidaten_lesen(satz, reiter)
             if kg is not None and getattr(kg, "client", None):
                 quellen["erinnerung"] = lambda: erinnerung_lesen(satz, kg)
@@ -238,6 +265,7 @@ def _pruefen(teil: str, wert: Any) -> Any:
                 auftraege[se._kennung(bereich)] = zahl
         return se.Offen.model_validate({"rueckfrage": roh.get("rueckfrage"), "auftraege": auftraege})
     modell, grenze = {"verlauf": (se.VerlaufEintrag, VERLAUF_MAX),
+                      MUSTER: (se.Kandidat, MUSTER_MAX),
                       "zuletzt_geaendert": (se.Aenderung, AENDERUNGEN_MAX),
                       "kandidaten": (se.Kandidat, KANDIDATEN_MAX),
                       "erinnerung": (se.Erinnerung, ERINNERUNG_MAX)}[teil]
@@ -265,7 +293,7 @@ def ergaenzen(ereignis: Any, quellen: Mapping[str, Callable[[], Any]],
         hinweise: List[str] = []
         laeufe = {}
         for teil, quelle in quellen.items():
-            if teil not in TEILE:
+            if teil not in QUELLEN:
                 continue
             with _SPERRE:
                 belegt = teil in _BELEGT
@@ -297,6 +325,13 @@ def ergaenzen(ereignis: Any, quellen: Mapping[str, Callable[[], Any]],
                 zaehler[teil]["fehler"] += 1
                 hinweise.append(f"{teil}.fehler")
                 logger.debug(f"[ergaenzen] {teil}: {type(e).__name__}")
+        # Muster zuerst, dann der genannte Bereich und die Weiche; alles im Feld kandidaten.
+        muster = neu.pop(MUSTER, None)
+        if muster is not None:
+            if len(muster) > 1:
+                zaehler[MUSTER]["mehrfach"] += 1
+            if muster or "kandidaten" in neu:
+                neu["kandidaten"] = (list(muster) + list(neu.get("kandidaten") or []))[:KANDIDATEN_MAX]
         if hinweise:
             neu["hinweise"] = sorted(set(list(ereignis.hinweise) + hinweise))
         return ereignis.model_copy(update=neu) if neu else ereignis

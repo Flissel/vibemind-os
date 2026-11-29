@@ -32,7 +32,9 @@ ERLAUBT = {"trace_id", "ts", "reiter", "laenge", "weg", "stufe", "ok", "dauer_ms
            # Schritt 2b-0: Feldnamen des Ereignisses, siehe test_satz_ereignis.py
            "wusste", "eingabe_art", "kontext_hinweise",
            # Schritt 2c: die Sitzung der App als Kennung, siehe test_satz_ergaenzen.py
-           "sitzung"}
+           "sitzung",
+           # Schritt 4a: passende Muster als "bereich:faehigkeit", siehe test_muster_mitlauf.py
+           "muster"}
 
 
 class Attrappe:

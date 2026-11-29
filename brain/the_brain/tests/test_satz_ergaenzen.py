@@ -245,7 +245,7 @@ def test_kandidaten_aus_name_und_weiche(monkeypatch):
                 {"bereich": "ideas", "faehigkeit": f"f{i}", "punkte": 0.9 - i / 10} for i in range(8)]}
 
     k = se.kandidaten_lesen(SATZ, "ideas", weiche=Weiche())
-    assert aufrufe == [(SATZ, "ideas")] and len(k) == se.KANDIDATEN_MAX
+    assert aufrufe == [(SATZ, "ideas")] and len(k) == 1 + se.WEICHE_MAX
     assert k[0] == {"quelle": "name", "bereich": "sales"}
     assert k[1] == {"quelle": "weiche", "bereich": "ideas", "faehigkeit": "f0", "punkte": 0.9, "rang": 1}
     monkeypatch.setattr(verstehen, "genannter_space", lambda satz: None)
@@ -283,8 +283,8 @@ def test_quellen_nur_wo_sie_sinn_haben(monkeypatch):
     monkeypatch.setattr(se, "_protokoll_zugang", lambda: None)
     assert "zuletzt_geaendert" not in se.quellen_bauen(ereignis(bubble={"id": "b-1"}), graph=dg, kg=kg)
     monkeypatch.setattr(se, "_protokoll_zugang", lambda: ("http://127.0.0.1:1", "erfundener-schluessel"))
-    assert set(se.quellen_bauen(ereignis(bubble={"id": "b-1"}), graph=dg, kg=kg)) == set(se.TEILE)
-    assert set(se.quellen_bauen(ereignis(), graph=dg, kg=None)) == {"verlauf", "offen", "kandidaten"}
+    assert set(se.quellen_bauen(ereignis(bubble={"id": "b-1"}), graph=dg, kg=kg)) == set(se.QUELLEN)
+    assert set(se.quellen_bauen(ereignis(), graph=dg, kg=None)) == {"verlauf", "offen", "kandidaten", "muster"}
     ohne = SatzEreignis.aus_body({"context": {"space": "ideas"}})                  # kein Satz, keine Sitzung
     assert set(se.quellen_bauen(ohne, graph=dg, kg=kg)) == {"offen"}
     assert se.quellen_bauen(None) == {}
@@ -307,13 +307,14 @@ def test_ereignis_entsteht_vor_der_wahl_und_haengt_an_der_anfrage(monkeypatch):
 
     gesehen = {}
 
-    def quellen_bauen(e, *, graph=None, kg=None):
+    def quellen_bauen(e, *, graph=None, kg=None, kontext=None, router=None):
         gesehen.update(graph=graph, kg=kg, sitzung=e.sitzung)
+        assert kontext == {"space": "ideas", "sitzung": "s-1"} and router == "router"
         return {"offen": lambda: {"rueckfrage": "offen"}}
 
     monkeypatch.setattr(se, "quellen_bauen", quellen_bauen)
     anfrage, asyncio = _anfrage({"intent": SATZ, "context": {"space": "ideas", "sitzung": "s-1"}},
-                                SimpleNamespace(decision_graph="graph", qdrant_kg="kg"))
+                                SimpleNamespace(decision_graph="graph", qdrant_kg="kg", capability_router="router"))
     asyncio.run(intro._ereignis_vor_der_wahl(anfrage))
     e = anfrage.state.satz_ereignis
     assert (e.satz, e.offen.rueckfrage) == (SATZ, "offen") and gesehen == {"graph": "graph", "kg": "kg", "sitzung": "s-1"}

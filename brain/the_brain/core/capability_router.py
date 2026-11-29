@@ -517,6 +517,27 @@ class CapabilityRouter:
         self._stats["no_match"] += 1
         return None
 
+    def regex_treffer(self, intent: str, limit: int = 5) -> List[str]:
+        """ALLE Faehigkeiten, deren Muster auf den Satz passt, in der Reihenfolge von ``route``
+        (die erste ist die, die ``route`` waehlt). Nur nachsehen: keine Zaehler, kein
+        Einbettungsmodell (core/muster_mitlauf.py). Wirft nie."""
+        try:
+            if not intent or not intent.strip():
+                return []
+            normalized_intent = re.sub(r"\s+", " ", intent).strip()
+            coding_provider = _coding_provider_intent(normalized_intent)
+            treffer: List[str] = []
+            for cap in self._capabilities:
+                if not self._provider_allows(cap, coding_provider):
+                    continue
+                if any(pat.search(normalized_intent) for pat in cap.patterns):
+                    treffer.append(cap.capability)
+                    if len(treffer) >= limit:
+                        break
+            return treffer
+        except Exception:  # noqa: BLE001
+            return []
+
     @staticmethod
     def _provider_allows(
         capability: _CompiledCapability,

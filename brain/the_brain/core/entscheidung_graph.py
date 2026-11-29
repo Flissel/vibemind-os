@@ -258,6 +258,23 @@ def wusste_aus(ereignis: Any) -> Dict[str, Any]:
         return leer
 
 
+def muster_aus(ereignis: Any) -> list:
+    """Die Muster, die auf den Satz passten (core/muster_mitlauf.py), als "bereich:faehigkeit" in
+    der Reihenfolge der Kette. Nur Kennungen; leer ohne Ereignis oder ohne Treffer. Wirft nie."""
+    try:
+        fest = re.compile(r"^[A-Za-z0-9_.\-]{1,60}:[A-Za-z0-9_.:\-]{1,60}$")
+        out = []
+        for k in getattr(ereignis, "kandidaten", None) or []:
+            if getattr(k, "quelle", None) != "muster":
+                continue
+            name = f"{k.bereich or '-'}:{k.faehigkeit or '-'}"
+            if fest.match(name):
+                out.append(name)
+        return out[:8]
+    except Exception:  # noqa: BLE001
+        return []
+
+
 def eintrag_bauen(daten: Any, *, satz: Any = None, reiter: Any = None, laenge: Any = None,
                   dauer_ms: Any = None, routed_via: Any = None,
                   status_code: int = 200, stufen: Any = None,
@@ -296,6 +313,8 @@ def eintrag_bauen(daten: Any, *, satz: Any = None, reiter: Any = None, laenge: A
             "ts": time.time(),
             # Schritt 2c: die Sitzung der App, damit der Verlauf je Sitzung lesbar ist.
             "sitzung": getattr(ereignis, "sitzung", None) if ereignis is not None else None,
+            # Schritt 4a: alle Muster, die auf den Satz passten, nicht nur das, das gewonnen hat.
+            "muster": muster_aus(ereignis),
             "reiter": reiter_kennung,
             "laenge": int(laenge) if isinstance(laenge, int) and laenge >= 0 else None,
             "weg": weg,

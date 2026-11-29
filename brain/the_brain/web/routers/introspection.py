@@ -3304,9 +3304,16 @@ async def _ereignis_vor_der_wahl(request: Request) -> None:
         if not _se.an():
             return
         pe = getattr(request.app.state, "plan_executor", None)
+        try:
+            body = await request.json()
+            kontext = body.get("context") if isinstance(body, dict) else None
+        except Exception:  # noqa: BLE001
+            kontext = None
         quellen = _se.quellen_bauen(
             ereignis, graph=getattr(request.app.state, "decision_graph", None),
-            kg=getattr(request.app.state, "qdrant_kg", None) or getattr(pe, "kg", None))
+            kg=getattr(request.app.state, "qdrant_kg", None) or getattr(pe, "kg", None),
+            # Schritt 4a: alle Muster, die auf den Satz passen (core/muster_mitlauf.py)
+            kontext=kontext, router=getattr(request.app.state, "capability_router", None))
         request.state.satz_ereignis = await asyncio.to_thread(_se.ergaenzen, ereignis, quellen)
     except Exception as e:  # noqa: BLE001
         logger.debug(f"[ereignis] vor der Wahl uebersprungen: {type(e).__name__}")

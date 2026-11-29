@@ -522,7 +522,7 @@ class DecisionGraph:
             e.stufen_etage = $stufen_etage, e.stufen_station = $stufen_station,
             e.stufen_ms = $stufen_ms,
             e.wusste = $wusste, e.eingabe_art = $eingabe_art,
-            e.kontext_hinweise = $kontext_hinweise
+            e.kontext_hinweise = $kontext_hinweise, e.muster = $muster
         MERGE (s)-[:ENTSCHIEDEN_DURCH]->(e)
         FOREACH (_ IN CASE WHEN $bereich IS NULL THEN [] ELSE [1] END |
             MERGE (b:Bereich {id: $bereich})
@@ -638,6 +638,9 @@ class DecisionGraph:
             "schritte": eintrag.get("schritte"),
             # Schritt 2c: die Sitzung der App (neu mit jedem Start), fuer den Verlauf je Sitzung.
             "sitzung": self._sitzung(eintrag.get("sitzung")),
+            # Schritt 4a: alle passenden Muster als "bereich:faehigkeit" (nur Kennungen).
+            "muster": [m for m in (eintrag.get("muster") or []) if isinstance(m, str)][:8]
+            if isinstance(eintrag.get("muster"), list) else [],
             **self._stufen_listen(eintrag),
             **self._wusste(eintrag),
         }
