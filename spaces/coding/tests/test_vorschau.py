@@ -481,6 +481,13 @@ def test_nachziehen_nur_auf_der_vm_mit_laufender_sandbox_und_gedrosselt(monkeypa
     assert vorschau.tunnel_nachziehen(laeuft, faden=False) is False and len(lagen) == 1  # 30 s Pause
     monkeypatch.setattr(vorschau, "_tunnel_versuch", -vorschau.TUNNEL_PAUSE)
     assert vorschau.tunnel_nachziehen(lambda: {"laeuft": False}, faden=False) is False and vm == ["start"]
+    # Tunnel steht: laeuft die Sandbox, bleibt er (noVNC startet noch); ist sie weg, endet er.
+    monkeypatch.setattr(vorschau, "_tunnel", _Ssh())
+    monkeypatch.setattr(vorschau, "_tunnel_versuch", -vorschau.TUNNEL_PAUSE)
+    assert vorschau.tunnel_nachziehen(laeuft, faden=False) is False and vm == ["start"]
+    monkeypatch.setattr(vorschau, "_tunnel_versuch", -vorschau.TUNNEL_PAUSE)
+    assert vorschau.tunnel_nachziehen(lambda: {"laeuft": False}, faden=False) is False and vm == ["start", "stopp"]
+    monkeypatch.setattr(vorschau, "_tunnel", None)
     monkeypatch.setattr(vorschau, "_tunnel_versuch", -vorschau.TUNNEL_PAUSE)
     monkeypatch.delenv("CODING_VORSCHAU_VM")
     assert vorschau.tunnel_nachziehen(lambda: pytest.fail("lokal kein Blick auf die VM"), faden=False) is False
