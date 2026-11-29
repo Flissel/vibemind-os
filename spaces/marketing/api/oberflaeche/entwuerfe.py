@@ -86,6 +86,8 @@ TEXTE = {
         "flaeche_bild": "Bild {n} der Fläche",
         "flaeche_ohne_bild": "Diese Fläche hat keine Bilder, nur Text und Formen.",
         "umwandeln": "In Blöcke übernehmen",
+        "im_editor": "Im Editor öffnen",
+        "im_editor_hinweis": "mit Live-Vorschau, Gestaltung, Vorlagen, Export und Assistent",
         "umwandeln_hinweis": "Ein Feld-Newsletter lässt sich hier bearbeiten, sobald er in Blöcke übernommen ist. "
                              "Das legt eine neue Fassung an.",
         "umgewandelt": "In Blöcke übernommen.",
@@ -167,6 +169,8 @@ TEXTE = {
         "flaeche_bild": "Image {n} of the area",
         "flaeche_ohne_bild": "This area has no images, only text and shapes.",
         "umwandeln": "Convert to blocks",
+        "im_editor": "Open in editor",
+        "im_editor_hinweis": "with live preview, design, templates, export and assistant",
         "umwandeln_hinweis": "A field newsletter can be edited here once it is converted to blocks. This creates a "
                              "new version.",
         "umgewandelt": "Converted to blocks.",
@@ -623,6 +627,10 @@ async def editor_bauen(k: Kontext) -> tuple[str, str]:
     hat_fassung = isinstance(n, int) and not isinstance(n, bool) and n >= 1
     fmt_inhalt = neueste.get("format") if neueste else None
     ist_bloecke = fmt_inhalt == "bloecke" and isinstance(neueste.get("bloecke"), dict)
+    if status in ("entwurf", "eingereicht") and hat_fassung and (ist_bloecke or ist_collage(neueste)):
+        # M1: der volle Editor (mit Vorschau, Gestaltung und Assistent) - das Formular hier bleibt der Weg ohne Skript
+        rumpf += (f'<p><a class="knopf" href="{huelle.PFAD}/editor/{e(iid)}">{e(k.t(TEXTE, "im_editor"))}</a> '
+                  f'<span class="meta">{e(k.t(TEXTE, "im_editor_hinweis"))}</span></p>')
     if status == "entwurf" and hat_fassung and (ist_bloecke or ist_collage(neueste)):
         felder = neueste.get("felder") if isinstance(neueste.get("felder"), dict) else {}
         namen = await _bilder_oder_nichts(k.firma)

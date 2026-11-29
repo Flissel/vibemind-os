@@ -50,7 +50,8 @@ _FARBE = re.compile(r"^#[0-9A-Fa-f]{6}$")
 _AKTIV = ' class="aktiv"'
 
 # (Pfad unter PFAD, Textschluessel) in der Reihenfolge des Menues
-MENUE = (("/newsletter", "menue_newsletter"), ("/entwuerfe", "menue_entwuerfe"), ("/vorlagen", "menue_vorlagen"),
+MENUE = (("/newsletter", "menue_newsletter"), ("/entwuerfe", "menue_entwuerfe"), ("/editor", "menue_editor"),
+         ("/vorlagen", "menue_vorlagen"),
          ("/plan", "menue_plan"), ("/marke", "menue_marke"),
          ("/reels", "menue_reels"), ("/podcast", "menue_podcast"), ("/werkbank", "menue_werkbank"))
 
@@ -60,6 +61,7 @@ TEXTE = {
         "menue": "Bereiche",
         "menue_newsletter": "Newsletter",
         "menue_entwuerfe": "Entwürfe",
+        "menue_editor": "Editor",
         "menue_vorlagen": "Vorlagen",
         "menue_plan": "Kampagnenplan",
         "menue_marke": "Marke",
@@ -98,6 +100,7 @@ TEXTE = {
         "menue": "Sections",
         "menue_newsletter": "Newsletters",
         "menue_entwuerfe": "Drafts",
+        "menue_editor": "Editor",
         "menue_vorlagen": "Templates",
         "menue_plan": "Campaign plan",
         "menue_marke": "Brand",
