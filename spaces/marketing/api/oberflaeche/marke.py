@@ -326,7 +326,10 @@ async def bauen(k: Kontext) -> tuple[str, str]:
         stand.append(f'<p class="meta">{e(k.t(TEXTE, "uebernahme_laeuft"))}</p>')
     from spaces.marketing.api.oberflaeche import assistent   # im Rumpf wie in entwuerfe
     haupt = _meldung(k) + "".join(stand) + vorschlag_html(k, d) + bearbeiten_html(k, d) + profil_html(k, d)
-    return titel, f'<div class="mit-chat"><div class="haupt">{haupt}</div>{assistent.leiste(k, "marke")}</div>'
+    leiste = assistent.leiste(k, "marke")
+    if not leiste:
+        return titel, haupt
+    return titel, f'<div class="mit-chat"><div class="haupt">{haupt}</div>{leiste}</div>'
 
 
 # --- Formulare ----------------------------------------------------------------------------------

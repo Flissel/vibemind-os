@@ -246,7 +246,10 @@ LEISTE_KOERPER_MAX = 8 * 1024
 
 
 def leiste(k: Kontext, faden: str) -> str:
-    """Leiste mit <vm-chat> fuer einen Faden; setzt k.skript (die Seite erlaubt dann Skript von hier)."""
+    """Leiste mit <vm-chat> fuer einen Faden; setzt k.skript (die Seite erlaubt dann Skript von hier).
+    Fehlt vm-chat.js (schlanker Checkout ohne spaces/coding), bleibt die Seite ohne Leiste und ohne Skript."""
+    if not VM_CHAT.is_file():
+        return ""
     k.skript = True
     titel = k.t(TEXTE, "leiste_" + faden)
     return (f'<aside class="chat-leiste" aria-label="{e(titel)}">'

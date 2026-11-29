@@ -90,6 +90,15 @@ def test_skripte_sind_die_gemeinsame_datei(c, d):
     assert c.get("/oberflaeche/chat/vm-chat.js").status_code == 401
 
 
+
+def test_ohne_gemeinsame_datei_bleibt_die_seite_ohne_leiste(c, d, monkeypatch, tmp_path):
+    # Schlanker Checkout (nur spaces/marketing): keine Leiste, kein Skript, Seite bleibt heil
+    monkeypatch.setattr(assistent, "VM_CHAT", tmp_path / "fehlt.js")
+    r = c.get("/oberflaeche/marke", headers=H)
+    assert r.status_code == 200
+    assert "<vm-chat" not in r.text and "mit-chat" not in r.text and "<script" not in r.text
+    assert "script-src" not in r.headers.get("content-security-policy", "")
+
 def test_stand_zeigt_nur_chat_runden_der_gewaehlten_firma(c, d):
     c.cookies.set(huelle.COOKIE_FIRMA, "beta")
     r = c.get("/oberflaeche/chat/marke.json", headers=H)
