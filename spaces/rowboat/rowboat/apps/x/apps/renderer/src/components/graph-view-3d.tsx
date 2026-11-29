@@ -4,6 +4,7 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import ForceGraph3D, { type ForceGraphMethods, type LinkObject, type NodeObject } from 'react-force-graph-3d'
 import { forceRadial } from 'd3-force-3d'
+import { Group, type Object3D } from 'three'
 import { SHELL_SPACING_3D, graph3dSignature, shellRadius, toGraph3d, type Graph3dLink, type Graph3dNode, type Point3d } from '@/lib/graph-hierarchy'
 import { graphLabelHtml } from '@/lib/graph-html'
 import { NODE_REL_SIZE_3D, leuchtrand } from '@/lib/graph-3d-leuchtrand'
@@ -36,8 +37,9 @@ const LINK_DISTANCE: Record<Graph3dLink['kind'], number> = {
 const nodeLabel = (node: Node3d) => graphLabelHtml(node.name) // the library renders this string as HTML
 const nodeColor = (node: Node3d) => node.color
 const nodeVal = (node: Node3d) => node.val
-// Konzepte bekommen einen Leuchtrand zusätzlich zur Kugel (nodeThreeObjectExtend); alle anderen nur die Kugel.
-const nodeThreeObject = (node: Node3d) => leuchtrand(node) ?? null
+// Konzepte bekommen einen Leuchtrand zusätzlich zur Kugel (nodeThreeObjectExtend); alle anderen eine leere Gruppe,
+// die an der Standardkugel nichts ändert (die Typen der Bibliothek verlangen ein Object3D, kein null).
+const nodeThreeObject = (node: Node3d): Object3D => leuchtrand(node) ?? new Group()
 const linkColor = (link: Link3d) => `rgba(${LINK_RGB[link.kind]}, ${link.opacity})`
 const linkWidth = (link: Link3d) => link.width
 const linkLabel = (link: Link3d) => graphLabelHtml(link.relation ?? '')
