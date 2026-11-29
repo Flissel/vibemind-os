@@ -4,8 +4,9 @@ Nur Standardbibliothek. Gebunden an ``127.0.0.1``.
 
 - Lesen (GET): ``/`` (Seite), ``/health`` (ohne Dateizugriff), ``/api/liste``,
   ``/api/stand``, ``/api/ergebnis``, ``/api/protokoll``, ``/api/aufgaben``.
-- Seite (POST): ``/seite/vibe/zug``, ``/seite/vibe/rueckgaengig``, ``/seite/vorschau``. Nur vom eigenen Ursprung mit
-  dem Kopf ``X-Vibemind-Seite: 1``; der Vibe-Coder nur mit ``CODING_VIBE_AN``, die Vorschau nur mit
+- Seite (POST): ``/seite/vibe/zug``, ``/seite/vibe/rueckgaengig``, ``/seite/vorschau``. Nur vom eigenen Ursprung
+  (Host ``127.0.0.1``/``localhost``, Gegenstelle Loopback, ``Sec-Fetch-Site: same-origin``) und mit dem Kopf
+  ``X-Vibemind-Seite``, dessen Wert ein Zufall je Dienststart ist; nur die Seite ``/`` (lokal) traegt ihn; der Vibe-Coder nur mit ``CODING_VIBE_AN``, die Vorschau nur mit
   ihrem Autostart-Schalter (beide Vorgabe aus).
 - Schreiben (POST): ``/api/auftrag``, ``/api/abbrechen``. Nur mit dem Kopf
   ``X-Coding-Schluessel``, dessen Wert der Dienst aus ``CODING_DIENST_SCHLUESSEL``
@@ -24,9 +25,11 @@ from __future__ import annotations
 import argparse
 import collections
 import hmac
+import ipaddress
 import json
 import logging
 import os
+import secrets
 import socket
 import subprocess
 import sys
@@ -370,7 +373,10 @@ def lesen(pfad: str) -> Tuple[int, str, bytes]:
     if weg in STATISCH:
         name, art = STATISCH[weg]
         try:
-            return 200, art, (ORDNER / "seite" / name).read_bytes()
+            inhalt = (ORDNER / "seite" / name).read_bytes()
+            if weg == "/":
+                inhalt = inhalt.replace(SEITEN_PLATZHALTER, SEITEN_ZUFALL.encode("ascii"))
+            return 200, art, inhalt
         except OSError:
             return _json(500, {"error": "seite_fehlt"})
     if weg == "/health":
@@ -429,6 +435,22 @@ def schreiben(pfad: str, koerper: bytes, schluessel: Optional[str], aufsicht: Au
 
 SEITE_PFAD = "/seite/"
 KOPF_SEITE = "X-Vibemind-Seite"
+# Zufall je Dienststart: steht nur in der ausgelieferten Seite (``/``, lokal) und muss bei jedem Seiten-POST
+# mitkommen. Ein Programm im Vorschau-Container (``host.docker.internal``) kennt ihn nicht.
+SEITEN_ZUFALL = secrets.token_urlsafe(32)
+SEITEN_PLATZHALTER = b"__VM_SEITE__"
+
+
+def lokaler_host(kopf: Optional[str], port: int) -> bool:
+    """Nur die Namen des Rechners selbst, ohne die Namen fuer Container (``CODING_DIENST_HOSTS``)."""
+    return kopf in {f"{HOST}:{port}", f"localhost:{port}"}
+
+
+def loopback(adresse: str) -> bool:
+    try:
+        return ipaddress.ip_address(adresse).is_loopback
+    except ValueError:
+        return False
 
 
 def seite_schreiben(pfad: str, koerper: bytes,
@@ -479,16 +501,28 @@ class Handler(BaseHTTPRequestHandler):
         return host_erlaubt(self.headers.get("Host"), self.server.server_address[1])
 
     def do_GET(self) -> None:  # noqa: N802
-        self._antwort(*(lesen(self.path) if self._eigener_host() else _json(403, {"error": "fremder_host"})))
+        if not self._eigener_host():
+            return self._antwort(*_json(403, {"error": "fremder_host"}))
+        # Die Seite traegt den Zufall der Seiten-POSTs: nur lokal ausliefern, nie an Container.
+        if (urllib.parse.urlsplit(self.path).path.rstrip("/") or "/") == "/" and not self._lokal():
+            return self._antwort(*_json(403, {"error": "seite_nur_lokal"}))
+        self._antwort(*lesen(self.path))
+
+    def _lokal(self) -> bool:
+        return (lokaler_host(self.headers.get("Host"), self.server.server_address[1])
+                and loopback(str(self.client_address[0])))
 
     def _von_eigener_seite(self) -> bool:
-        """Ein Aufruf der eigenen Seite: gleicher Ursprung, eigener Kopf (erzwingt bei Fremden eine
-        Vorabfrage, die dieser Dienst nie erlaubt) und, wo der Browser es sagt, same-origin."""
+        """Ein Aufruf der eigenen Seite: lokaler Host und Loopback-Gegenstelle, gleicher Ursprung,
+        ``Sec-Fetch-Site: same-origin`` (Pflicht, fehlt nie bei einem heutigen Browser) und der Zufall
+        dieses Dienststarts im eigenen Kopf (erzwingt bei Fremden ausserdem eine Vorabfrage, die nie erlaubt wird)."""
         port = self.server.server_address[1]
         ursprung = self.headers.get("Origin") or ""
-        return (ursprung in {f"http://{HOST}:{port}", f"http://localhost:{port}"}
-                and self.headers.get(KOPF_SEITE) == "1"
-                and (self.headers.get("Sec-Fetch-Site") or "same-origin") == "same-origin"
+        zufall = self.headers.get(KOPF_SEITE) or ""
+        return (self._lokal()
+                and ursprung in {f"http://{HOST}:{port}", f"http://localhost:{port}"}
+                and hmac.compare_digest(zufall.encode("utf-8"), SEITEN_ZUFALL.encode("ascii"))
+                and self.headers.get("Sec-Fetch-Site") == "same-origin"
                 and "application/json" in (self.headers.get("Content-Type") or ""))
 
     def do_POST(self) -> None:  # noqa: N802

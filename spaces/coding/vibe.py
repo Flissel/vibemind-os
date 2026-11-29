@@ -40,10 +40,14 @@ VERLAUF = "vibe.jsonl"
 # Der git-Speicher des Vibe-Coders liegt NICHT im Ordner der App: ``out`` ist in die Sandbox eingehaengt
 # und dort beschreibbar. Ein ``out/.git/config`` mit z. B. core.fsmonitor wuerde sonst am Rechner laufen.
 # Darum: eigener Speicher ``<projekt>/.vibe-git`` (nicht eingehaengt), ``out/.git`` wird nie gelesen,
-# keine System- und Benutzer-Config, gefaehrliche Schalter aus.
+# keine System- und Benutzer-Config, gefaehrliche Schalter aus. Ein verschachteltes ``.git`` unter ``out``
+# (Unterordner) wuerde git als eingebettetes Repo/Submodul lesen - samt dessen Config (fsmonitor) in einem
+# Kindprozess, an dem unsere ``-c``-Schalter nicht sicher ankommen. Darum: vor jedem git-Schritt ablehnen,
+# Submodule ganz aus.
 GIT_SPEICHER = ".vibe-git"
 _GIT = ["git", "-c", "user.name=VibeMind Vibe-Coder", "-c", "user.email=vibe-coder@localhost",
-        "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false",
+        "-c", "commit.gpgsign=false", "-c", "core.fsmonitor=false",
+        "-c", "submodule.recurse=false", "-c", "diff.ignoreSubmodules=all", "-c", "status.submoduleSummary=false",
         "-c", "core.pager=cat", "-c", "diff.external=", "-c", "core.sshCommand=", "-c", "protocol.allow=never",
         "-c", "core.untrackedCache=false"]
 _GIT_UMGEBUNG = {"GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull, "GIT_TERMINAL_PROMPT": "0",
@@ -107,10 +111,32 @@ def speicher(o: Path) -> Path:
     return o.parent / GIT_SPEICHER
 
 
+def verschachtelt(o: Path) -> List[str]:
+    """Jedes ``.git`` (Ordner oder Datei) unter ``o`` ausser dem eigenen der Engine direkt in ``o``."""
+    funde: List[str] = []
+    for wurzel, ordner_liste, dateien in os.walk(o):
+        hier = Path(wurzel)
+        if ".git" in ordner_liste:
+            ordner_liste.remove(".git")  # nie hineinsteigen
+            if hier != o:
+                funde.append((hier / ".git").relative_to(o).as_posix())
+        if ".git" in dateien and hier != o:
+            funde.append((hier / ".git").relative_to(o).as_posix())
+    return sorted(funde)
+
+
 def _git(ordner_: Path, *args: str, ausfuehren: Callable[..., Any] = subprocess.run) -> subprocess.CompletedProcess:
+    if args[:1] != ("init",):
+        funde = verschachtelt(ordner_)
+        if funde:
+            raise VibeFehler("In der App liegt ein eingebettetes git-Repository (" + ", ".join(funde[:3])
+                             + "). Aus Sicherheitsgruenden halte ich keinen Stand fest; bitte entfernen.")
     umgebung = {k: v for k, v in os.environ.items() if not k.upper().startswith("GIT_")}
     umgebung.update(_GIT_UMGEBUNG)
-    return ausfuehren([*_GIT, f"--git-dir={speicher(ordner_)}", f"--work-tree={ordner_}", *args],
+    # Hooks aus einem Ordner, den es nie gibt, im eigenen Speicher (ausserhalb von ``out``, absolut; ``/dev/null``
+    # hiesse unter Windows ``C:\dev\null``, ``nul`` waere relativ zum Arbeitsbaum).
+    keine_hooks = f"core.hooksPath={speicher(ordner_) / 'keine-hooks'}"
+    return ausfuehren([*_GIT, "-c", keine_hooks, f"--git-dir={speicher(ordner_)}", f"--work-tree={ordner_}", *args],
                       cwd=str(ordner_.parent), env=umgebung, capture_output=True, text=True, timeout=60,
                       encoding="utf-8", errors="replace")
 
@@ -123,13 +149,13 @@ def _sicherstellen(o: Path) -> None:
         ausschluss = speicher(o) / "info" / "exclude"
         ausschluss.parent.mkdir(parents=True, exist_ok=True)
         ausschluss.write_text(".git\n", encoding="utf-8")
-    if _git(o, "status", "--porcelain").stdout.strip():
+    if _git(o, "status", "--porcelain", "--ignore-submodules=all").stdout.strip():
         _git(o, "add", "-A")
         _git(o, "commit", "-q", "-m", "vibe: Stand vor dem Nachbessern")
 
 
 def _geaendert(o: Path) -> List[str]:
-    jetzt = _git(o, "status", "--porcelain").stdout.splitlines()
+    jetzt = _git(o, "status", "--porcelain", "--ignore-submodules=all").stdout.splitlines()
     return sorted({z[3:].strip().strip('"') for z in jetzt if len(z) > 3})
 
 
@@ -267,7 +293,9 @@ def abo_aufrufer() -> Optional[Aufrufer]:
     und Werkzeugliste bleiben beim Wrapper.
     """
     pfad = os.environ.get("CODING_VIBE_AUFRUF", "").strip()
-    if not pfad or not Path(pfad).is_file() or not pfad.lower().endswith(".cmd"):
+    # Nur die Startdatei des Agenten coding-vibe (Wrapper: --safe-mode, --setting-sources "", --strict-mcp-config),
+    # nie claude.exe oder eine andere Datei direkt.
+    if not pfad or not Path(pfad).is_file() or Path(pfad).name.lower() != "coding-vibe.cmd":
         return None
     modell = os.environ.get("CODING_VIBE_MODELL", "sonnet")
     zeit_s = int(os.environ.get("CODING_VIBE_ZEIT_S", "600"))
@@ -290,4 +318,4 @@ def abo_aufrufer() -> Optional[Aufrufer]:
     return aufrufen
 
 
-__all__ = ["zug", "rueckgaengig", "verlauf", "an", "abo_aufrufer", "abo_umgebung", "VibeFehler", "SYSTEM"]
+__all__ = ["verschachtelt", "zug", "rueckgaengig", "verlauf", "an", "abo_aufrufer", "abo_umgebung", "VibeFehler", "SYSTEM"]

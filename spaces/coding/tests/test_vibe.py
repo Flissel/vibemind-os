@@ -177,6 +177,45 @@ def test_abo_aufrufer_nur_mit_vorhandener_cmd(tmp_path: Path, monkeypatch: pytes
     andere.write_bytes(b"")
     monkeypatch.setenv("CODING_VIBE_AUFRUF", str(andere))
     assert vibe.abo_aufrufer() is None
+    # Eine andere .cmd (etwa ein direkter Starter fuer claude.exe) zaehlt nicht, nur coding-vibe.cmd.
+    fremd = tmp_path / "claude.cmd"
+    fremd.write_bytes(b"")
+    monkeypatch.setenv("CODING_VIBE_AUFRUF", str(fremd))
+    assert vibe.abo_aufrufer() is None
+    richtig = tmp_path / "coding-vibe.cmd"
+    richtig.write_bytes(b"")
+    monkeypatch.setenv("CODING_VIBE_AUFRUF", str(richtig))
+    assert vibe.abo_aufrufer() is not None
+
+
+@pytest.mark.parametrize("art", ["ordner", "datei"])
+def test_eingebettetes_git_unter_out_stoppt_jeden_git_schritt(tmp_path: Path, art: str) -> None:
+    """Ein ``.git`` in einem Unterordner wuerde git als eingebettetes Repo lesen (dessen fsmonitor im Kindprozess)."""
+    out = _auftrag()
+    boese = tmp_path / "boese"
+    teil = out / "teil"
+    teil.mkdir()
+    if art == "ordner":
+        (teil / ".git").mkdir()
+        (teil / ".git" / "config").write_text(f"[core]\n\tfsmonitor = echo x > '{boese.as_posix()}'\n",
+                                              encoding="utf-8")
+        (teil / ".git" / "HEAD").write_text("ref: refs/heads/master\n", encoding="utf-8")
+    else:
+        (teil / ".git").write_text(f"gitdir: {(tmp_path / 'woanders').as_posix()}\n", encoding="utf-8")
+
+    def aufrufer(prompt: str, ordner: Path, system: str) -> str:
+        raise AssertionError("ohne festen Stand kein Abo-Aufruf")
+
+    with pytest.raises(vibe.VibeFehler, match="eingebettetes git-Repository"):
+        vibe.zug("c-test-0001", "x", aufrufer, befehl=lambda *_: {})
+    assert vibe.verschachtelt(out) == ["teil/.git"] and not boese.exists()
+
+
+def test_eigenes_git_der_engine_direkt_in_out_zaehlt_nicht_als_eingebettet() -> None:
+    out = _auftrag()
+    (out / ".git").mkdir()
+    (out / "src").mkdir()
+    assert vibe.verschachtelt(out) == []
 
 
 def test_abo_umgebung_erbt_keine_schluessel_und_keinen_fremden_endpunkt(tmp_path: Path) -> None:
