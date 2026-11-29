@@ -116,7 +116,7 @@ def _wann() -> str:
 def _vorschau(eintrag: Dict[str, Any]) -> Dict[str, Any]:
     aus = {**eintrag, "laeuft": False, "auftrag": None, "hinweis": _wann()}
     if not antwortet(eintrag["url"]):
-        # Auf der VM: fehlt nur der Tunnel, wird er hier nachgezogen (hoechstens alle 30 s).
+        # Auf der VM: fehlt nur der Tunnel, wird er nachgezogen; ist die Sandbox weg, endet er (alle 30 s).
         vorschau.tunnel_nachziehen()
         return aus
     sandbox = vorschau.lage()
