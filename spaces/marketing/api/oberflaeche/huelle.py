@@ -544,6 +544,8 @@ pre { white-space: pre-wrap; font: inherit; margin: 6px 0; }
 .editor select, .editor input[type=date], .anlegen select { font: inherit; font-weight: 400; padding: 6px 10px;
   border: 1px solid var(--linie); border-radius: 10px; background: var(--flaeche2); color: var(--text); }
 .editor .zeile { display: flex; flex-wrap: wrap; gap: 10px; } .editor .zeile label { flex: 1 1 10rem; }
+.einrichtung-schritte { margin: 6px 0 10px 1.2rem; padding: 0; }
+.einrichtung-schritte li { margin: 2px 0; } .einrichtung-schritte li.erledigt { color: var(--leise); }
 details.aufklapp { margin: 8px 0; } details.aufklapp > summary { cursor: pointer; color: var(--akzent);
   font-weight: 600; padding: 4px 0; } details.aufklapp[open] > summary { margin-bottom: 4px; }
 .karte .editor { margin: 4px 0 0; } .karte .anlegen { margin: 6px 0 0; }
