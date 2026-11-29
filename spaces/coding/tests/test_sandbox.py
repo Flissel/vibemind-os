@@ -63,3 +63,23 @@ def test_zeit_wird_begrenzt() -> None:
     docker = Docker()
     sandbox.befehl("c-test-0001", "x", zeit_s=99999, ausfuehren=docker)
     assert docker.aufrufe[-1][8] == "600"
+
+
+def test_auf_der_vm_wird_vor_jedem_befehl_gespiegelt(monkeypatch) -> None:
+    monkeypatch.setenv("CODING_VORSCHAU_VM", "vm-test")
+    monkeypatch.setenv("CODING_VORSCHAU_VM_ADRESSE", "100.100.12.34")
+    gespiegelt: List[str] = []
+    monkeypatch.setattr(vorschau, "spiegeln",
+                        lambda auftrag_id, dateien=None, ausfuehren=None: gespiegelt.append(auftrag_id)
+                        or {"gespiegelt": True})
+    docker = Docker()
+    ergebnis = sandbox.befehl("c-test-0001", "npm test", ausfuehren=docker)
+    assert gespiegelt == ["c-test-0001"] and ergebnis["ausgefuehrt"] is True
+    assert docker.aufrufe[-1][:2] == ["docker", "exec"]
+    # Scheitert das Spiegeln, laeuft der Befehl nicht (sonst liefe er auf einem alten Stand).
+    monkeypatch.setattr(vorschau, "spiegeln",
+                        lambda auftrag_id, dateien=None, ausfuehren=None: {"gespiegelt": False, "grund": "weg"})
+    docker = Docker()
+    ergebnis = sandbox.befehl("c-test-0001", "npm test", ausfuehren=docker)
+    assert ergebnis["ausgefuehrt"] is False and "weg" in ergebnis["grund"]
+    assert all(a[1] != "exec" for a in docker.aufrufe)

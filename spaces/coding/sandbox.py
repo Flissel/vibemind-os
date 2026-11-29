@@ -10,6 +10,8 @@ schreibt er ihn in seine Antwort, und der Dienst fuehrt ihn hier aus:
 - Zeitgrenze im Container (``timeout``), damit nichts weiterlaeuft, wenn der Aufruf endet.
 - Keine Umgebungsvariablen vom Rechner (``docker exec`` ohne ``-e``), Ausgabe gekuerzt.
 - Der Container hat keinen Docker-Socket und eine Speichergrenze (``vorschau.befehl``).
+- Auf der VM (``vorschau.auf_vm``) laeuft ``docker`` dort; vor jedem Befehl wird der Ordner des
+  Auftrags in die Sandbox gespiegelt, sonst laeuft der Befehl nicht.
 """
 
 from __future__ import annotations
@@ -33,9 +35,9 @@ def _kurz(text: str) -> str:
 def bereit(auftrag_id: str, ausfuehren: Callable[..., Any] = subprocess.run) -> Dict[str, Any]:
     """Laeuft die Sandbox, und ist genau dieser Auftrag eingehaengt?"""
     try:
-        r = ausfuehren(["docker", "inspect", "-f",
-                        "{{.State.Running}} {{index .Config.Labels \"" + vorschau.LABEL + "\"}}", vorschau.NAME],
-                       capture_output=True, text=True, timeout=20)
+        r = vorschau._docker(["docker", "inspect", "-f",
+                              "{{.State.Running}} {{index .Config.Labels \"" + vorschau.LABEL + "\"}}", vorschau.NAME],
+                             ausfuehren, capture_output=True, text=True, timeout=20)
     except (OSError, subprocess.SubprocessError) as fehler:
         return {"bereit": False, "grund": f"docker liess sich nicht fragen ({fehler})"}
     if r.returncode != 0:
@@ -57,11 +59,16 @@ def befehl(auftrag_id: str, text: str, zeit_s: int = ZEIT_S,
     lage = bereit(auftrag_id, ausfuehren)
     if not lage["bereit"]:
         return {"befehl": text, "ausgefuehrt": False, "grund": lage["grund"]}
+    if vorschau.auf_vm():
+        spiegel = vorschau.spiegeln(auftrag_id, ausfuehren=ausfuehren)
+        if not spiegel["gespiegelt"]:
+            return {"befehl": text, "ausgefuehrt": False, "grund": f"Nicht gespiegelt: {spiegel['grund']}"}
     zeit_s = max(5, min(int(zeit_s), 600))
     argv = ["docker", "exec", "-w", "/workspace/app", vorschau.NAME,
             "timeout", "-k", "5", str(zeit_s), "sh", "-lc", text]
     try:
-        r = ausfuehren(argv, capture_output=True, text=True, timeout=zeit_s + 30, encoding="utf-8", errors="replace")
+        r = vorschau._docker(argv, ausfuehren, capture_output=True, text=True, timeout=zeit_s + 30, encoding="utf-8",
+                             errors="replace")
     except subprocess.TimeoutExpired:
         return {"befehl": text, "ausgefuehrt": True, "code": 124, "ausgabe": "", "grund": "Zeitgrenze überschritten."}
     except (OSError, subprocess.SubprocessError) as fehler:
@@ -79,7 +86,8 @@ def app_neu_starten(auftrag_id: str, ausfuehren: Callable[..., Any] = subprocess
     if not lage["bereit"]:
         return {"neu_gestartet": False, "grund": lage["grund"]}
     try:
-        r = ausfuehren(["docker", "restart", "-t", "5", vorschau.NAME], capture_output=True, text=True, timeout=90)
+        r = vorschau._docker(["docker", "restart", "-t", "5", vorschau.NAME], ausfuehren, capture_output=True, text=True,
+                             timeout=90)
     except (OSError, subprocess.SubprocessError) as fehler:
         return {"neu_gestartet": False, "grund": f"docker liess sich nicht ausfuehren ({fehler})"}
     return {"neu_gestartet": r.returncode == 0, "grund": None if r.returncode == 0 else (r.stderr or "")[:300]}

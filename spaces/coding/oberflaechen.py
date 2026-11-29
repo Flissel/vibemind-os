@@ -16,6 +16,11 @@ Eingebunden wird ``vnc_lite.html``: nur das Bild, ohne die Bedienleiste von
 Bis 28.11. gab es hier noch "Vibe-Coder" und "Engine" als Rahmen auf :5180, die
 fremde Oberflaeche aus ``coding-engine/web-app/front``. Sie lief nicht und wird
 nicht mehr eingebunden (Entscheid des Betreibers, P6 a).
+
+Laeuft die Sandbox auf der VM (``vorschau.auf_vm``), bleibt die Adresse dieselbe: der Dienst haelt
+einen ssh-Tunnel von 127.0.0.1 am PC zur VM. Fehlt er, obwohl die Sandbox laeuft, zieht ihn der
+naechste Blick der Seite nach. Scheitert ein Start dort (Speicher, Einstellung, Tunnel), nennt die
+Karte den Grund.
 """
 
 from __future__ import annotations
@@ -46,7 +51,7 @@ def _lokal(url: Optional[str]) -> Optional[urllib.parse.SplitResult]:
 
 
 def adressen() -> List[Dict[str, str]]:
-    """Name, Titel, Adresse und Satz je Knopf, Umgebung vor Vorgabe."""
+    """Name, Titel, Adresse und Satz je Knopf, Umgebung vor Vorgabe (auch mit der VM: der Tunnel endet lokal)."""
     ergebnis = []
     for name, titel, variable, vorgabe, satz in VORGABEN:
         eigene = os.environ.get(variable)
@@ -79,6 +84,13 @@ def _auftrag_zu(ordner: str) -> Optional[Dict[str, Any]]:
 
 
 def _wann() -> str:
+    if vorschau.auf_vm():
+        fehler = vorschau.vm_fehler()
+        if fehler:
+            return fehler
+        versuch = vorschau.letzter_versuch
+        if versuch and not versuch.get("gestartet"):
+            return f"Der letzte Start auf der VM ging nicht: {versuch.get('grund')}"
     if vorschau.an():
         return "Sie startet von selbst, sobald ein Lauf die Abnahme besteht."
     return "Der Autostart der Vorschau ist aus; sie startet erst, wenn er eingeschaltet ist."
@@ -87,8 +99,12 @@ def _wann() -> str:
 def _vorschau(eintrag: Dict[str, Any]) -> Dict[str, Any]:
     aus = {**eintrag, "laeuft": False, "auftrag": None, "hinweis": _wann()}
     if not antwortet(eintrag["url"]):
+        # Auf der VM: fehlt nur der Tunnel, wird er hier nachgezogen (hoechstens alle 30 s).
+        vorschau.tunnel_nachziehen()
         return aus
     sandbox = vorschau.lage()
+    if not sandbox["laeuft"] and vorschau.auf_vm() and vorschau.tunnel_laeuft():
+        vorschau.tunnel_stoppen()  # die Sandbox ist weg; kein Tunnel ins Leere
     if not sandbox["laeuft"] or not sandbox["ordner"]:
         return aus
     auftrag = _auftrag_zu(sandbox["ordner"])
@@ -107,7 +123,7 @@ def rahmen_quellen() -> str:
     quellen = []
     for eintrag in adressen():
         teile = urllib.parse.urlsplit(eintrag["url"])
-        ursprung = f"{teile.scheme}://{teile.hostname}:{teile.port}"
+        ursprung = f"{teile.scheme}://{teile.netloc}"
         if ursprung not in quellen:
             quellen.append(ursprung)
     return " ".join(quellen)

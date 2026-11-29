@@ -93,3 +93,31 @@ def test_ohne_laufende_sandbox_karte_mit_hinweis(tmp_path, monkeypatch) -> None:
     assert "Autostart" in eintrag["hinweis"]
     monkeypatch.setenv("CODING_VORSCHAU_AUTOSTART", "1")
     assert "Abnahme besteht" in oberflaechen.stand()[0]["hinweis"]
+
+
+def test_auf_der_vm_bleibt_der_rahmen_lokal_und_der_tunnel_heilt_sich(tmp_path, monkeypatch) -> None:
+    from spaces.coding import vorschau
+
+    monkeypatch.delenv("CODING_OBERFLAECHE_VORSCHAU", raising=False)
+    monkeypatch.delenv("CODING_VORSCHAU_VNC_PORT", raising=False)
+    monkeypatch.setenv("CODING_VORSCHAU_VM", "vm-test")
+    # Der Tunnel endet am PC: Rahmen und CSP bleiben bei localhost, keine Adresse der VM.
+    assert oberflaechen.adressen()[0]["url"] == "http://localhost:6090/vnc_lite.html?scale=true"
+    assert oberflaechen.rahmen_quellen() == "http://localhost:6090"
+    assert oberflaechen._lokal("http://100.100.12.34:6090/") is None  # erfunden; nie ein Rahmen
+    # Antwortet nichts, zieht die Seite den Tunnel nach; ohne Sandbox stoppt sie ihn.
+    gerufen = []
+    monkeypatch.setattr(vorschau, "tunnel_nachziehen", lambda: gerufen.append("nachziehen") or False)
+    monkeypatch.setattr(vorschau, "tunnel_stoppen", lambda: gerufen.append("stopp"))
+    monkeypatch.setattr(vorschau, "tunnel_laeuft", lambda: True)
+    monkeypatch.setattr(oberflaechen, "antwortet", lambda url, warten=0.3: False)
+    assert oberflaechen.stand()[0]["laeuft"] is False and gerufen == ["nachziehen"]
+    _auftrag(tmp_path, monkeypatch)
+    _sandbox(monkeypatch, None, laeuft=False)
+    assert oberflaechen.stand()[0]["laeuft"] is False and gerufen == ["nachziehen", "stopp"]
+    vorschau.letzter_versuch.clear()
+    vorschau.letzter_versuch.update({"gestartet": False, "grund": "Port 6090 am PC ist schon belegt"})
+    try:
+        assert "Port 6090 am PC ist schon belegt" in oberflaechen._wann()
+    finally:
+        vorschau.letzter_versuch.clear()

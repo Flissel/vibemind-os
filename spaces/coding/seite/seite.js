@@ -367,6 +367,7 @@ function alsChat(p, auftrag) {
       : `Nicht ausgeführt: ${b.befehl} (${b.grund || "unbekannt"})`);
   }
   if (p.aufrufe) zeilen.push(`${p.aufrufe} ${p.aufrufe === 1 ? "Aufruf" : "Aufrufe"} über das Abo`);
+  if (p.vorschau) zeilen.push(p.vorschau);
   const knopf = p.commit && p.satz !== "Rückgängig"
     ? { text: "Rückgängig", aktion: () => zuruecknehmen(auftrag, p.commit) } : null;
   return { satz: p.satz, text: p.text, marke: p.marke, dauer_s: p.dauer_s, zeilen, knopf };
