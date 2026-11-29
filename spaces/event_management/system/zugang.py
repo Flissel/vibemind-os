@@ -12,6 +12,7 @@ import logging
 import secrets
 import threading
 import time
+from dataclasses import dataclass
 from email.utils import getaddresses
 from typing import Any
 from uuid import UUID
@@ -300,6 +301,69 @@ def anmelden(
         _fehlversuche.pop(schluessel, None)
     log.info("Anmeldung erfolgreich: person_id=%s", p["id"])
     return p["id"]
+
+
+# --- Dienst-Anmeldung der VibeMind-App ----------------------------------------------
+#
+# Die App am Rechner des Betreibers meldet eine fest eingestellte Person ohne Formular an.
+# Weil das ein Konto mit vollen Rechten sein kann, gilt: Schalter in der Umgebung (Vorgabe
+# aus), Schluessel nur aus einer Datei und mindestens 32 Zeichen, Vergleich in konstanter
+# Zeit, dieselbe Fehlversuch-Sperre wie beim Passwort, jede Nutzung als Protokollzeile
+# (nur person_id, nie der Schluessel).
+
+DIENST_SCHLUESSEL_MIN = 32
+_DIENST_SPERRE = "dienst:vibemind"  # eigener Eintrag der Sperre, kann keine Mail sein
+
+
+@dataclass(frozen=True)
+class DienstAnmeldung:
+    schluessel: bytes
+    person_id: UUID
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.schluessel, bytes) or len(self.schluessel) < DIENST_SCHLUESSEL_MIN:
+            raise ValueError(f"Dienstschluessel braucht mindestens {DIENST_SCHLUESSEL_MIN} Zeichen")
+        if not isinstance(self.person_id, UUID):
+            raise ValueError("person_id muss eine UUID sein")
+
+    def __repr__(self) -> str:  # Schluessel nie ausgeben
+        return f"DienstAnmeldung(person_id={self.person_id})"
+
+
+def _digest(daten: bytes) -> bytes:
+    return hashlib.sha256(daten).digest()
+
+
+def dienst_anmelden(
+    conn: psycopg.Connection[Any], dienst: DienstAnmeldung, geliefert: str | None,
+    jetzt: float | None = None,
+) -> UUID | None:
+    """person_id der eingestellten Person bei passendem Schluessel; sonst None.
+
+    Beide Seiten werden vor dem Vergleich gehasht: so verraet auch die Laenge des
+    gelieferten Werts nichts ueber den richtigen.
+    """
+    jetzt = time.time() if jetzt is None else jetzt
+    if not _versuch_reservieren(_DIENST_SPERRE, jetzt):
+        log.warning("Dienst-Anmeldung gesperrt (zu viele Fehlversuche)")
+        return None
+    try:
+        roh = (geliefert or "").encode("utf-8")
+    except UnicodeError:
+        roh = b""
+    if not hmac.compare_digest(_digest(roh), _digest(dienst.schluessel)) or not roh:
+        log.warning("Dienst-Anmeldung abgelehnt: Schluessel fehlt oder ist falsch")
+        return None
+    with transaktion(conn, Kontext.system()) as cur:
+        cur.execute("select aktiv from event.person where id = %s", (dienst.person_id,))
+        p = cur.fetchone()
+    if p is None or not p["aktiv"]:
+        log.warning("Dienst-Anmeldung abgelehnt: Person fehlt oder ist inaktiv")
+        return None
+    with _sperre_lock:
+        _fehlversuche.pop(_DIENST_SPERRE, None)
+    log.warning("Dienst-Anmeldung: person_id=%s", dienst.person_id)
+    return dienst.person_id
 
 
 def abmelden_ueberall(conn: psycopg.Connection[Any], person_id: UUID) -> None:
