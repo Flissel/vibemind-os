@@ -398,6 +398,18 @@ def test_seiten_schreibweg_nur_von_der_eigenen_seite(laufend: Tuple[str, dienst.
     assert status == 409
 
 
+def test_vorschau_knopf_nur_von_der_eigenen_seite_und_mit_schalter(laufend: Tuple[str, dienst.Aufsicht]) -> None:
+    url, _ = laufend
+    knopf = url + "/seite/vorschau"
+    daten = {"auftrag": "c-test-0001"}
+    status, _, koerper = _frage(knopf, daten, {**_seite(url), "Origin": "http://boese.example"})
+    assert status == 403 and json.loads(koerper) == {"error": "nur_von_der_eigenen_seite"}
+    # conftest.py haelt den Autostart aus: der Knopf sagt das, statt eine Sandbox zu starten.
+    status, _, koerper = _frage(knopf, daten, _seite(url))
+    assert status == 409 and json.loads(koerper)["error"] == "vorschau"
+    assert "Autostart" in json.loads(koerper)["satz"]
+
+
 def test_vibe_verlauf_sagt_ob_angeschlossen(laufend: Tuple[str, dienst.Aufsicht],
                                             monkeypatch: pytest.MonkeyPatch) -> None:
     url, _ = laufend

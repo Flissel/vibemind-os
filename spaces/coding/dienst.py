@@ -4,8 +4,9 @@ Nur Standardbibliothek. Gebunden an ``127.0.0.1``.
 
 - Lesen (GET): ``/`` (Seite), ``/health`` (ohne Dateizugriff), ``/api/liste``,
   ``/api/stand``, ``/api/ergebnis``, ``/api/protokoll``, ``/api/aufgaben``.
-- Seite (POST): ``/seite/vibe/zug``, ``/seite/vibe/rueckgaengig``. Nur vom eigenen Ursprung mit
-  dem Kopf ``X-Vibemind-Seite: 1`` und nur mit Schalter ``CODING_VIBE_AN`` (Vorgabe aus).
+- Seite (POST): ``/seite/vibe/zug``, ``/seite/vibe/rueckgaengig``, ``/seite/vorschau``. Nur vom eigenen Ursprung mit
+  dem Kopf ``X-Vibemind-Seite: 1``; der Vibe-Coder nur mit ``CODING_VIBE_AN``, die Vorschau nur mit
+  ihrem Autostart-Schalter (beide Vorgabe aus).
 - Schreiben (POST): ``/api/auftrag``, ``/api/abbrechen``. Nur mit dem Kopf
   ``X-Coding-Schluessel``, dessen Wert der Dienst aus ``CODING_DIENST_SCHLUESSEL``
   liest. Ist die Variable nicht gesetzt, sind die POST-Wege aus.
@@ -432,7 +433,7 @@ KOPF_SEITE = "X-Vibemind-Seite"
 
 def seite_schreiben(pfad: str, koerper: bytes,
                     aufrufer: Optional[Callable[[], Optional[vibe.Aufrufer]]] = None) -> Tuple[int, str, bytes]:
-    """Schreibwege der eigenen Seite: nur der Vibe-Coder, nur mit Schalter ``CODING_VIBE_AN``."""
+    """Schreibwege der eigenen Seite: Vibe-Coder (Schalter ``CODING_VIBE_AN``) und Vorschau-Knopf."""
     try:
         angaben = json.loads(koerper.decode("utf-8") or "{}")
     except (ValueError, UnicodeDecodeError):
@@ -448,8 +449,12 @@ def seite_schreiben(pfad: str, koerper: bytes,
             if not vibe.an():
                 raise vibe.VibeFehler("Nachbessern ist noch nicht angeschlossen.")
             return _json(200, vibe.rueckgaengig(str(angaben.get("auftrag") or ""), str(angaben.get("commit") or "")))
+        if weg == "/seite/vorschau":
+            return _json(202, vorschau_modul.fuer_lauf(str(angaben.get("auftrag") or "")))
     except vibe.VibeFehler as fehler:
         return _json(409, {"error": "vibe", "satz": str(fehler)})
+    except vorschau_modul.VorschauFehler as fehler:
+        return _json(409, {"error": "vorschau", "satz": str(fehler)})
     except pipeline.PipelineFehler as fehler:
         return _fehler(fehler)
     return _json(404, {"error": "unbekannter_pfad"})

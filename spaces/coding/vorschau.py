@@ -172,6 +172,46 @@ def beim_start(auftrag: Dict[str, Any], starter: Optional[Callable[[Dict[str, An
     return True
 
 
+class VorschauFehler(Exception):
+    """Die Vorschau laesst sich fuer diesen Lauf nicht starten; der Text ist ein Satz fuer die Seite."""
+
+
+def fuer_lauf(auftrag_id: str, starter: Optional[Callable[[Dict[str, Any]], Dict[str, Any]]] = None,
+              speicher: Callable[[], Optional[float]] = freier_speicher_gb, faden: bool = True) -> Dict[str, Any]:
+    """Knopf der Seite: die Vorschau fuer einen schon fertigen Lauf starten.
+
+    Dieselben Bedingungen wie nach gruener Abnahme (Schalter an, Lauf fertig, Ordner unter der
+    Arbeitswurzel, genug Speicher). ``docker run`` laeuft in einem Faden; die Karte zeigt den
+    Stand, sobald die Sandbox antwortet. Wirft ``VorschauFehler`` mit einem Satz, sonst
+    ``pipeline.PipelineFehler``, wenn es den Lauf nicht gibt.
+    """
+    if not an():
+        raise VorschauFehler("Der Autostart der Vorschau ist aus; ohne ihn startet keine Sandbox.")
+    auftrag = pipeline._laden(auftrag_id)
+    if auftrag.get("zustand") != pipeline.FERTIG:
+        raise VorschauFehler("Die Vorschau startet nur für einen Lauf, der die Abnahme bestanden hat.")
+    if _ordner(auftrag) is None:
+        raise VorschauFehler("Der Ordner dieses Laufs fehlt oder liegt nicht unter der Arbeitswurzel.")
+    frei = speicher()
+    if frei is not None and frei < SPEICHER_GRENZE_GB:
+        raise VorschauFehler(f"Nur {frei:.1f} GB Speicher frei; die Sandbox braucht {SPEICHER_GRENZE_GB} GB.")
+    starter = starter or starten
+
+    def _los() -> None:
+        try:
+            logger.info("Vorschau auf Knopfdruck fuer Auftrag %s: %s", auftrag_id, starter(auftrag))
+        except Exception:  # noqa: BLE001 - ein Faden darf den Dienst nie stoeren
+            logger.exception("Vorschau auf Knopfdruck fuer Auftrag %s nicht gestartet", auftrag_id)
+
+    if faden:
+        import threading
+
+        threading.Thread(target=_los, name=f"vorschau-knopf-{auftrag_id}", daemon=True).start()
+    else:
+        _los()
+    return {"angestossen": True, "satz": "Die Vorschau startet. Das dauert etwa eine Minute."}
+
+
 def nach_abnahme(auftrag_id: str, urteil: Dict[str, Any]) -> None:
     """Nur bei gruener Abnahme und eingeschaltetem Schalter."""
     if urteil.get("zustand") != pipeline.FERTIG or not an():

@@ -7,6 +7,8 @@ const ZUSTAND = { wartet: "wartet", laeuft: "läuft", fertig: "fertig", ungeprue
 const GEBAUT = ["fertig", "ungeprueft"];
 const APP_NAME = "Die App starten und prüfen";
 let gewaehlt = null;
+let gewaehltZustand = null;      // Zustand des gewählten Laufs, für den Vorschau-Knopf
+let oberflaechen = {};
 
 function el(art, text, klasse) {
   const e = document.createElement(art);
@@ -125,6 +127,8 @@ function meta(stand) {
 
 function zeigeStand(stand, ergebnis) {
   document.getElementById("lauf").hidden = false;
+  gewaehltZustand = stand.zustand;
+  zeigeStartKnopf();
   const karte = document.querySelector(".zusammenfassung");
   karte.dataset.zustand = stand.zustand;
   document.getElementById("titel").textContent = stand.titel || "Ohne Titel";
@@ -426,7 +430,6 @@ if (chat) {
 // ── Ansichten: Aufträge und Vibe-Coder sind diese Seite, die Live-Vorschau ist rechts immer dabei ──
 // "vorschau" zeigt sie in voller Breite. Die Ansicht steht im Anker (#vibe), damit die App sie direkt öffnen kann.
 
-let oberflaechen = {};
 let ansicht = "auftraege";
 const ANSICHTEN = ["auftraege", "vibe", "vorschau"];
 
@@ -491,6 +494,44 @@ function zeigeAnsicht(name) {
   }
 }
 
+// Knopf "Vorschau für diesen Lauf starten": nur für einen fertigen Lauf, dessen App nicht schon läuft.
+const START_SPERRE_MS = 120000;  // so lange bleibt der Knopf nach dem Drücken gesperrt
+let gedrueckt = { auftrag: null, am: 0 };
+
+function zeigeStartKnopf() {
+  const knopf = document.getElementById("vorschau-starten");
+  const meldung = document.getElementById("vorschau-meldung");
+  const vorschau = oberflaechen.vorschau;
+  const zeigtIhn = Boolean(vorschau && vorschau.laeuft && vorschau.auftrag && vorschau.auftrag.id === gewaehlt);
+  // Die Meldung gehört zu einem Lauf; sie geht, wenn ein anderer gewählt ist oder seine App erscheint.
+  if (gedrueckt.auftrag !== gewaehlt || zeigtIhn) meldung.hidden = true;
+  knopf.hidden = !(gewaehlt && gewaehltZustand === "fertig" && vorschau && !zeigtIhn);
+  knopf.disabled = gedrueckt.auftrag === gewaehlt && Date.now() - gedrueckt.am < START_SPERRE_MS;
+}
+
+async function starteVorschau() {
+  if (!gewaehlt) return;
+  const auftrag = gewaehlt;
+  const meldung = document.getElementById("vorschau-meldung");
+  gedrueckt = { auftrag, am: Date.now() };
+  zeigeStartKnopf();
+  let satz;
+  try {
+    const antwort = await sendeSeite("/seite/vorschau", { auftrag });
+    satz = (antwort.daten && antwort.daten.satz) || "Die Vorschau ließ sich nicht starten.";
+    if (!antwort.ok) gedrueckt.am = 0;  // abgelehnt: gleich wieder drückbar
+  } catch (fehler) {
+    satz = "Der Dienst antwortet nicht.";
+    gedrueckt.am = 0;
+  }
+  if (gewaehlt === auftrag) {
+    meldung.textContent = satz;
+    meldung.hidden = false;
+  }
+  zeigeStartKnopf();
+}
+document.getElementById("vorschau-starten").addEventListener("click", starteVorschau);
+
 async function ladeOberflaechen() {
   try {
     const antwort = await holen("/api/oberflaechen");
@@ -500,6 +541,7 @@ async function ladeOberflaechen() {
     const knopf = document.querySelector('.knoepfe button[data-ansicht="vorschau"]');
     if (oberflaechen.vorschau) knopf.dataset.laeuft = String(oberflaechen.vorschau.laeuft);
     zeigeAnsicht(ansicht);
+    zeigeStartKnopf();
   } catch (fehler) {
     // Die Verbindungszeile von laden() sagt schon, wenn der Dienst fehlt.
   }

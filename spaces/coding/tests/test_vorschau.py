@@ -151,3 +151,28 @@ def test_label_nennt_den_auftrag(wurzel: Path) -> None:
     vorschau.starten({"id": "c-1", "zielordner": str(wurzel)}, ausfuehren=docker, speicher=lambda: 5.0)
     run = docker.aufrufe[1]
     assert run[run.index("--label") + 1] == "vibemind.auftrag=c-1"
+
+
+def test_knopf_startet_nur_fertige_laeufe(monkeypatch, wurzel: Path) -> None:
+    laeufe = {"c-1": {"id": "c-1", "zustand": "fertig", "zielordner": str(wurzel)},
+              "c-2": {"id": "c-2", "zustand": "fehlgeschlagen", "zielordner": str(wurzel)},
+              "c-3": {"id": "c-3", "zustand": "fertig", "zielordner": str(wurzel.parent / "fehlt")}}
+    monkeypatch.setattr(pipeline, "_laden", lambda auftrag_id: laeufe[auftrag_id])
+    gestartet: List[str] = []
+
+    def knopf(auftrag_id: str, frei: float = 5.0):
+        return vorschau.fuer_lauf(auftrag_id, starter=lambda a: gestartet.append(a["id"]) or {},
+                                  speicher=lambda: frei, faden=False)
+
+    assert knopf("c-1")["angestossen"] is True and gestartet == ["c-1"]
+    for auftrag_id, frei, satz in (("c-2", 5.0, "Abnahme"), ("c-3", 5.0, "Ordner"), ("c-1", 2.0, "GB")):
+        with pytest.raises(vorschau.VorschauFehler, match=satz):
+            knopf(auftrag_id, frei)
+    assert gestartet == ["c-1"]
+
+
+def test_knopf_ohne_schalter(monkeypatch, tmp_path: Path, wurzel: Path) -> None:
+    monkeypatch.setenv("CODING_VORSCHAU_AUTOSTART", "0")
+    monkeypatch.setattr(pipeline, "_laden", lambda auftrag_id: pytest.fail("darf nicht laden"))
+    with pytest.raises(vorschau.VorschauFehler, match="Autostart"):
+        vorschau.fuer_lauf("c-1", starter=lambda a: pytest.fail("darf nicht starten"), faden=False)
