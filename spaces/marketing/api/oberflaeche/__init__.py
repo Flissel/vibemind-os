@@ -14,10 +14,10 @@ from __future__ import annotations
 from fastapi import APIRouter
 from fastapi.responses import RedirectResponse
 
-from spaces.marketing.api.oberflaeche import (assistent, bestellen, entwuerfe, huelle, marke, medien, newsletter,
+from spaces.marketing.api.oberflaeche import (assistent, bestellen, editor, entwuerfe, huelle, marke, medien, newsletter,
                                               plan, podcast, reels, teilen, vorlagen, werkbank)
 
-SEITEN = (("/newsletter", newsletter), ("/entwuerfe", entwuerfe), ("/vorlagen", vorlagen), ("/plan", plan), ("/marke", marke), ("/reels", reels),
+SEITEN = (("/newsletter", newsletter), ("/entwuerfe", entwuerfe), ("/editor", editor), ("/vorlagen", vorlagen), ("/plan", plan), ("/marke", marke), ("/reels", reels),
           ("/podcast", podcast), ("/werkbank", werkbank))
 # Module mit eigenem Woerterbuch (der Sprachtest prueft jedes)
 MODULE_MIT_TEXTEN = (huelle, assistent, bestellen, teilen) + tuple(m for _, m in SEITEN)
@@ -86,3 +86,12 @@ router.add_api_route("/podcast/{aid}/teilen", teilen.folge_teilen, methods=["POS
 # F5: KI-Bilder eines Reels pruefen (neu erzeugen, freigeben; beides hinter dem Kosten-Schalter)
 router.add_api_route("/reels/{aid}/ki/{bild}/neu", bestellen.reel_ki_neu, methods=["POST"])
 router.add_api_route("/reels/{aid}/ki/freigeben", bestellen.reel_ki_freigeben, methods=["POST"])
+
+# M1: Newsletter-Editor aus Sales (einzige Seite mit Skript, CSP nur dort; versendet nichts)
+for _pfad, _funktion, _methode in editor.ROUTEN:
+    router.add_api_route(f"/editor{_pfad}", _funktion, methods=[_methode])
+
+# M2: Chat-Leiste mit <vm-chat> (Skript nur auf Seiten mit Leiste; versendet nichts)
+router.add_api_route("/chat/{faden}.json", assistent.leiste_stand, methods=["GET"])   # vor {datei}
+router.add_api_route("/chat/{datei}", assistent.skript, methods=["GET"])
+router.add_api_route("/chat/{faden}", assistent.leiste_senden, methods=["POST"])

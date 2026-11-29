@@ -10,7 +10,8 @@ Seit Stufe B, Tag 3 (25.11.2026) auch bearbeitbar, ohne Skript und wie in Sales 
   uebernehmen.
 - Ein offener Vorschlag steht oben mit seinen Aenderungen (vorher/nachher) und wird hier
   uebernommen oder verworfen. Die Datenbank prueft dabei die Firma noch einmal.
-- Logo, Pflichtangaben, Rueckgaengig und der Marken-Chat bleiben vorerst in Sales."""
+- Logo, Pflichtangaben und Rueckgaengig bleiben vorerst in Sales.
+- Seit M2 (29.11.2026) steht rechts die Chat-Leiste mit dem Marken-Assistenten (assistent.leiste)."""
 from __future__ import annotations
 
 import re
@@ -323,8 +324,12 @@ async def bauen(k: Kontext) -> tuple[str, str]:
         stand.append(f'<p class="meta">{e(k.t(TEXTE, "laeuft"))}</p>')
     if d.get("uebernahme") == "laeuft":
         stand.append(f'<p class="meta">{e(k.t(TEXTE, "uebernahme_laeuft"))}</p>')
-    return titel, (_meldung(k) + "".join(stand) + vorschlag_html(k, d) + bearbeiten_html(k, d)
-                   + profil_html(k, d))
+    from spaces.marketing.api.oberflaeche import assistent   # im Rumpf wie in entwuerfe
+    haupt = _meldung(k) + "".join(stand) + vorschlag_html(k, d) + bearbeiten_html(k, d) + profil_html(k, d)
+    leiste = assistent.leiste(k, "marke")
+    if not leiste:
+        return titel, haupt
+    return titel, f'<div class="mit-chat"><div class="haupt">{haupt}</div>{leiste}</div>'
 
 
 # --- Formulare ----------------------------------------------------------------------------------

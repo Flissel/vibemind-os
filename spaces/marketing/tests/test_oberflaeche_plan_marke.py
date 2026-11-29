@@ -301,7 +301,8 @@ def test_kampagne_status_abgewiesen(c, a, werte, text):
 
 def test_marke_zeigt_vorschlag_und_formular(c, a):
     r = c.get(MARKE, headers=H)
-    assert r.status_code == 200 and "<script" not in r.text
+    # Seit M2 laedt die Seite die Chat-Leiste (zwei Dateien von hier), nie Inline-Skript
+    assert r.status_code == 200 and "<script>" not in r.text and r.text.count("<script") == 2
     assert "Vorschlag des Assistenten" in r.text and "Akzentfarbe" in r.text
     assert "Freundlich &amp; &lt;direkt&gt;" in r.text and "<direkt>" not in r.text
     assert f'name="id" value="{V1}"' in r.text and 'value="uebernehmen">Übernehmen' in r.text

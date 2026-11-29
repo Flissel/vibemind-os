@@ -49,6 +49,7 @@ Dockerfile      text eol=lf
 *.gif   binary
 *.ico   binary
 *.webp  binary
+*.woff2 binary
 *.pdf   binary
 *.zip   binary
 *.tar   binary
@@ -61,3 +62,7 @@ Dockerfile      text eol=lf
 *.pt    binary
 *.onnx  binary
 *.bin   binary
+
+# Gebautes Editor-Paket der Marketing-Oberflaeche: Bytes muessen zu MANIFEST.json passen (keine Zeilenend-Umwandlung)
+spaces/marketing/api/oberflaeche/editor_paket/editor.js -text
+spaces/marketing/api/oberflaeche/editor_paket/editor.css -text
