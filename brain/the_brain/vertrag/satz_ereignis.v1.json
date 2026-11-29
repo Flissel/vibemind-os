@@ -1,0 +1,797 @@
+{
+  "entscheidung": {
+    "description": "Wohin der Satz ging. ``sicherheit``, ``begruendung``, ``agent`` und ``risiko`` bleiben\nleer, bis Schnellspur und Denkspur sie liefern (Schritte 3 bis 5).",
+    "properties": {
+      "agent": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Agent"
+      },
+      "ausgang": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Ausgang"
+      },
+      "bahn": {
+        "default": "schnell",
+        "enum": [
+          "schnell",
+          "gruendlich"
+        ],
+        "title": "Bahn",
+        "type": "string"
+      },
+      "begruendung": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Begruendung"
+      },
+      "bereich": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Bereich"
+      },
+      "dauer_ms": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Dauer Ms"
+      },
+      "etage": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Etage"
+      },
+      "faehigkeit": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Faehigkeit"
+      },
+      "ok": {
+        "anyOf": [
+          {
+            "type": "boolean"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Ok"
+      },
+      "risiko": {
+        "anyOf": [
+          {
+            "enum": [
+              "lesen",
+              "umkehrbar",
+              "heikel"
+            ],
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Risiko"
+      },
+      "sicherheit": {
+        "anyOf": [
+          {
+            "maximum": 1.0,
+            "minimum": 0.0,
+            "type": "number"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Sicherheit"
+      },
+      "spur": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Spur"
+      },
+      "stufe": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Stufe"
+      },
+      "weg": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Weg"
+      }
+    },
+    "title": "Entscheidung",
+    "type": "object"
+  },
+  "ereignis": {
+    "$defs": {
+      "Aenderung": {
+        "description": "Eine der letzten Aenderungen in der offenen Bubble, ohne Inhalt.",
+        "properties": {
+          "art": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Art"
+          },
+          "karte_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Karte Id"
+          },
+          "vor_s": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Vor S"
+          }
+        },
+        "title": "Aenderung",
+        "type": "object"
+      },
+      "Bubble": {
+        "properties": {
+          "id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Id"
+          },
+          "titel": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Titel"
+          }
+        },
+        "title": "Bubble",
+        "type": "object"
+      },
+      "Eingabe": {
+        "description": "Wie der Satz hereinkam. ``beleg_geprueft``: das Gehirn hat das Zeichen der App geprueft\n(nur dann gilt \"getippt\" als belegt). ``abschrift``: bei Sprache die woertliche Abschrift,\nwenn der Satz selbst eine Umformulierung des Sprachmodells ist.",
+        "properties": {
+          "abschrift": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Abschrift"
+          },
+          "art": {
+            "default": "unbekannt",
+            "enum": [
+              "getippt",
+              "gesprochen",
+              "knopf",
+              "agent",
+              "unbekannt"
+            ],
+            "title": "Art",
+            "type": "string"
+          },
+          "beleg_geprueft": {
+            "default": false,
+            "title": "Beleg Geprueft",
+            "type": "boolean"
+          }
+        },
+        "title": "Eingabe",
+        "type": "object"
+      },
+      "Erinnerung": {
+        "description": "Eine aehnliche fruehere Entscheidung mit Ausgang, ohne Text.",
+        "properties": {
+          "ausgang": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Ausgang"
+          },
+          "bereich": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Bereich"
+          },
+          "faehigkeit": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Faehigkeit"
+          },
+          "naehe": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Naehe"
+          }
+        },
+        "title": "Erinnerung",
+        "type": "object"
+      },
+      "ImBlick": {
+        "description": "Was auf dem Schirm liegt: Karten der offenen Bubble (Titel, kein Kartentext), alle Bubbles.",
+        "properties": {
+          "bubbles": {
+            "items": {
+              "$ref": "#/$defs/Bubble"
+            },
+            "title": "Bubbles",
+            "type": "array"
+          },
+          "frage_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Frage Id"
+          },
+          "karten": {
+            "items": {
+              "$ref": "#/$defs/Karte"
+            },
+            "title": "Karten",
+            "type": "array"
+          },
+          "karten_gesamt": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Karten Gesamt"
+          },
+          "neu_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Neu Id"
+          },
+          "zuletzt_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Zuletzt Id"
+          }
+        },
+        "title": "ImBlick",
+        "type": "object"
+      },
+      "Kandidat": {
+        "description": "Ein moegliches Ziel. ``quelle``: woher der Vorschlag kommt.",
+        "properties": {
+          "bereich": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Bereich"
+          },
+          "faehigkeit": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Faehigkeit"
+          },
+          "punkte": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Punkte"
+          },
+          "quelle": {
+            "default": "muster",
+            "enum": [
+              "muster",
+              "weiche",
+              "name",
+              "erinnerung"
+            ],
+            "title": "Quelle",
+            "type": "string"
+          },
+          "rang": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Rang"
+          }
+        },
+        "title": "Kandidat",
+        "type": "object"
+      },
+      "Karte": {
+        "properties": {
+          "format": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Format"
+          },
+          "id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Id"
+          },
+          "punkte": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Punkte"
+          },
+          "titel": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Titel"
+          }
+        },
+        "title": "Karte",
+        "type": "object"
+      },
+      "Offen": {
+        "description": "Was gerade offen ist: eine Rueckfrage, laufende Auftraege je Bereich.",
+        "properties": {
+          "auftraege": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "title": "Auftraege",
+            "type": "object"
+          },
+          "rueckfrage": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Rueckfrage"
+          }
+        },
+        "title": "Offen",
+        "type": "object"
+      },
+      "Ort": {
+        "description": "Wo der Betreiber gerade ist.",
+        "properties": {
+          "ansicht": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Ansicht"
+          },
+          "auswahl": {
+            "items": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "title": "Auswahl",
+            "type": "array"
+          },
+          "bubble": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Bubble"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "reiter": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Reiter"
+          },
+          "vorheriger_reiter": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Vorheriger Reiter"
+          }
+        },
+        "title": "Ort",
+        "type": "object"
+      },
+      "VerlaufEintrag": {
+        "description": "Ein frueherer Satz dieser Sitzung, ohne Text.",
+        "properties": {
+          "ausgang": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Ausgang"
+          },
+          "bereich": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Bereich"
+          },
+          "spur": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Spur"
+          },
+          "vor_s": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Vor S"
+          },
+          "weg": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Weg"
+          }
+        },
+        "title": "VerlaufEintrag",
+        "type": "object"
+      }
+    },
+    "properties": {
+      "eingabe": {
+        "$ref": "#/$defs/Eingabe"
+      },
+      "erinnerung": {
+        "items": {
+          "$ref": "#/$defs/Erinnerung"
+        },
+        "title": "Erinnerung",
+        "type": "array"
+      },
+      "hinweise": {
+        "items": {
+          "type": "string"
+        },
+        "title": "Hinweise",
+        "type": "array"
+      },
+      "im_blick": {
+        "$ref": "#/$defs/ImBlick"
+      },
+      "kandidaten": {
+        "items": {
+          "$ref": "#/$defs/Kandidat"
+        },
+        "title": "Kandidaten",
+        "type": "array"
+      },
+      "offen": {
+        "$ref": "#/$defs/Offen"
+      },
+      "ort": {
+        "$ref": "#/$defs/Ort"
+      },
+      "satz": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Satz"
+      },
+      "schema": {
+        "const": "vibemind.satz.v1",
+        "default": "vibemind.satz.v1",
+        "title": "Schema",
+        "type": "string"
+      },
+      "sitzung": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Sitzung"
+      },
+      "spur": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Spur"
+      },
+      "ts": {
+        "title": "Ts",
+        "type": "number"
+      },
+      "verlauf": {
+        "items": {
+          "$ref": "#/$defs/VerlaufEintrag"
+        },
+        "title": "Verlauf",
+        "type": "array"
+      },
+      "zuletzt_geaendert": {
+        "items": {
+          "$ref": "#/$defs/Aenderung"
+        },
+        "title": "Zuletzt Geaendert",
+        "type": "array"
+      }
+    },
+    "title": "SatzEreignis",
+    "type": "object"
+  },
+  "schema": "vibemind.satz.v1"
+}

@@ -2264,6 +2264,17 @@ def _ohne_text(out: Any) -> Any:
     erlaubt = {k: out[k] for k in ("connected", "neo4j_connected", "abfrage_fehler", "stats") if k in out}
     return {**erlaubt, "nodes": knoten, "edges": kanten, "text_ausgeblendet": True}
 
+# ── Ein Ereignis je Satz (Gehirn-Plan Schritt 2a): der Vertrag ────────────────────────────
+
+@router.get("/api/satz/schema")
+async def satz_schema():
+    """Der Vertrag fuer Ereignis und Entscheidung als JSON-Schema (core/satz_ereignis.py).
+    Dieselbe Fassung liegt als Datei unter vertrag/satz_ereignis.v1.json fuer die App."""
+    from core import satz_ereignis as _se
+
+    return JSONResponse(_se.schema())
+
+
 # ── Messlatte (Gehirn-Plan Schritt 1): Urteil je Satz und die Zahlen dazu ─────────────────
 
 def _messlatte_bereiche() -> list:
