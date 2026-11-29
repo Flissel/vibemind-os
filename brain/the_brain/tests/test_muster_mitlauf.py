@@ -59,7 +59,8 @@ def test_fester_ideen_satz_wird_erkannt_ohne_etwas_zu_merken_oder_zu_aendern():
     ia._OFFEN[schluessel] = dict(offen)
 
     t = ia.wuerde_greifen(BEGRUENDUNG, kontext)
-    assert isinstance(t, dict) and t.get("capability")
+    # ein Treffer ist auch die Rueckfrage, die das Muster stellen wuerde (hier: zu welcher Karte)
+    assert isinstance(t, dict) and (t.get("capability") or t.get("rueckfrage") is True)
     assert kontext == IDEEN                                   # der Kontext der App bleibt, wie er war
     assert ia._OFFEN == {schluessel: offen}                   # die offene Rueckfrage bleibt unberuehrt
 
