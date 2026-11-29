@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import hmac
 import json
+import urllib.parse
 from pathlib import Path
 
 from fastapi import Request
@@ -66,6 +67,10 @@ TEXTE = {
         "f_befehl": "Befehle gehen in der Leiste nicht. Eine neue Marke legst du vorerst in Sales an.",
         "f_faden": "Unbekannter Faden.",
         "f_firma": "Keine Firma gewählt.",
+        "f_einrichtung": "Diese Einrichtung läuft nicht mehr. Bitte die Seite neu laden.",
+        "leiste_einrichtung": "Einrichtungs-Assistent",
+        "leiste_einrichtung_leer": "Der Assistent führt Schritt für Schritt durch die neue Marke: Name, "
+                                   "Rechtsangaben, Farben, Logo, Stimme. Antworte ihm hier.",
         "f_nicht_lesbar": "Der Verlauf ist gerade nicht lesbar.",
     },
     "en": {
@@ -100,6 +105,10 @@ TEXTE = {
         "f_befehl": "Commands do not work in the sidebar. Create a new brand in Sales for now.",
         "f_faden": "Unknown thread.",
         "f_firma": "No company selected.",
+        "f_einrichtung": "This setup is no longer running. Please reload the page.",
+        "leiste_einrichtung": "Setup assistant",
+        "leiste_einrichtung_leer": "The assistant walks you through the new brand step by step: name, legal "
+                                   "details, colours, logo, voice. Answer it here.",
         "f_nicht_lesbar": "The history cannot be read right now.",
     },
 }
@@ -245,17 +254,19 @@ LEISTE_VERLAUF_MAX = 20
 LEISTE_KOERPER_MAX = 8 * 1024
 
 
-def leiste(k: Kontext, faden: str) -> str:
+def leiste(k: Kontext, faden: str, einrichtung: str | None = None) -> str:
     """Leiste mit <vm-chat> fuer einen Faden; setzt k.skript (die Seite erlaubt dann Skript von hier).
     Fehlt vm-chat.js (schlanker Checkout ohne spaces/coding), bleibt die Seite ohne Leiste und ohne Skript."""
     if not VM_CHAT.is_file():
         return ""
     k.skript = True
     titel = k.t(TEXTE, "leiste_" + faden)
+    # M3: in einer Einrichtung spricht die Leiste mit dem Assistenten der neuen Marke
+    frage = "?einrichtung=" + urllib.parse.quote(einrichtung, safe="") if einrichtung else ""
     return (f'<aside class="chat-leiste" aria-label="{e(titel)}">'
             f'<vm-chat titel="{e(titel)}" leer="{e(k.t(TEXTE, "leiste_" + faden + "_leer"))}" '
-            f'platzhalter="{e(k.t(TEXTE, "leiste_platzhalter"))}" data-stand="{LEISTE_PFAD}/{faden}.json" '
-            f'data-senden="{LEISTE_PFAD}/{faden}" data-csrf="{e(huelle.csrf_marke())}"></vm-chat></aside>'
+            f'platzhalter="{e(k.t(TEXTE, "leiste_platzhalter"))}" data-stand="{e(LEISTE_PFAD + "/" + faden + ".json" + frage)}" '
+            f'data-senden="{e(LEISTE_PFAD + "/" + faden + frage)}" data-csrf="{e(huelle.csrf_marke())}"></vm-chat></aside>'
             f'<script src="{LEISTE_PFAD}/vm-chat.js" defer></script>'
             f'<script src="{LEISTE_PFAD}/leiste.js" defer></script>')
 
@@ -281,6 +292,16 @@ async def _firma(request: Request, s: str) -> tuple[str | None, JSONResponse | N
         firmen = await run_in_threadpool(daten.firmen)
     except daten.DatenFehler:
         return None, _json({"grund": tx(s, "f_nicht_lesbar")}, 503)
+    einrichtung = str(request.query_params.get("einrichtung") or "")
+    if einrichtung:
+        # Nur eine laufende Einrichtung; das Cookie bleibt bei den aktiven Firmen
+        try:
+            offen = await run_in_threadpool(daten.einrichtungen)
+        except daten.DatenFehler:
+            return None, _json({"grund": tx(s, "f_nicht_lesbar")}, 503)
+        if any(x["id"] == einrichtung for x in offen):
+            return einrichtung, None
+        return None, _json({"grund": tx(s, "f_einrichtung")}, 422)
     firma = huelle.firma_waehlen(request.cookies.get(huelle.COOKIE_FIRMA), firmen)
     return (firma, None) if firma else (None, _json({"grund": tx(s, "f_firma")}, 422))
 

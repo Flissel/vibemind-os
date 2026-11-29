@@ -11,10 +11,14 @@ Seit Stufe B, Tag 3 (25.11.2026) auch bearbeitbar, ohne Skript und wie in Sales 
 - Ein offener Vorschlag steht oben mit seinen Aenderungen (vorher/nachher) und wird hier
   uebernommen oder verworfen. Die Datenbank prueft dabei die Firma noch einmal.
 - Logo, Pflichtangaben und Rueckgaengig bleiben vorerst in Sales.
-- Seit M2 (29.11.2026) steht rechts die Chat-Leiste mit dem Marken-Assistenten (assistent.leiste)."""
+- Seit M2 (29.11.2026) steht rechts die Chat-Leiste mit dem Marken-Assistenten (assistent.leiste).
+- Seit M3 (29.11.2026) legt "+ Neue Marke" eine Marke an wie /marke_neu in Sales: die Einrichtung
+  (?einrichtung=<id>) zeigt Fortschritt, Profil und die Leiste mit dem Einrichtungs-Assistenten; "Marke
+  anlegen" setzt sie aktiv (die DB prueft die Pflichtangaben), "Einrichtung abbrechen" loescht nichts."""
 from __future__ import annotations
 
 import re
+import urllib.parse
 
 from fastapi import Request
 from fastapi.responses import RedirectResponse, Response
@@ -38,6 +42,9 @@ WERTE = {"akzent": 20, "zweitfarbe": 20, "grund": 20, "text": 20, "schrift_anzei
 FARBEN = ("akzent", "zweitfarbe", "grund", "text")
 ABSCHNITT_MAX = 8000
 FORM_GRENZE = 256 * 1024
+NAME_MAX = 80                       # wie sales-claw ui_marke.NAME_MAX
+WEBSEITE_MAX = 300
+_WEBSEITE = re.compile(r"https?://\S+", re.IGNORECASE)
 
 TEXTE = {
     "de": {
@@ -88,6 +95,30 @@ TEXTE = {
         "verworfen": "Vorschlag verworfen.",
         "f_zu_lang": "Ein Feld ist zu lang ({feld}, höchstens {max} Zeichen).",
         "f_vorschlag_weg": "Diesen Vorschlag gibt es nicht mehr offen. Bitte die Seite neu laden.",
+        # M3: Marke anlegen
+        "neue_marke": "+ Neue Marke",
+        "neue_marke_hinweis": "Der Einrichtungs-Assistent führt danach Schritt für Schritt durch Name, "
+                              "Rechtsangaben, Farben, Logo und Stimme. Aktiv wird die Marke erst, wenn du sie anlegst.",
+        "n_name": "Firmenname",
+        "n_webseite": "Webseite (optional)",
+        "n_starten": "Einrichtung starten",
+        "in_einrichtung": "In Einrichtung:",
+        "e_titel": "Neue Marke",
+        "e_kopf": "{name} – in Einrichtung",
+        "e_zurueck": "Zurück zu {name}",
+        "e_schritt": "Schritt {n} von {gesamt}",
+        "e_fehlt": "fehlt: {was}",
+        "e_hinweis": "Der Assistent rechts fragt nach, was noch fehlt. Was er einträgt, steht unten im Profil.",
+        "e_arbeitet": "Der Assistent arbeitet gerade – anlegen geht, sobald er fertig ist.",
+        "e_noch_nicht": "Anlegen geht, sobald Name und Rechtsangaben vollständig sind.",
+        "e_anlegen": "Marke anlegen",
+        "e_abbrechen": "Einrichtung abbrechen",
+        "angelegt": "Die Marke ist angelegt und jetzt die gewählte Firma.",
+        "abgebrochen": "Die Einrichtung ist abgebrochen. Gelöscht wurde nichts: mit „+ Neue Marke“ und "
+                       "demselben Namen geht es später weiter.",
+        "f_name": "Bitte einen Firmennamen angeben (höchstens {max} Zeichen).",
+        "f_webseite": "Bitte eine Webseite mit https:// angeben oder das Feld leer lassen.",
+        "f_einrichtung": "Diese Einrichtung läuft nicht mehr. Bitte die Seite neu laden.",
     },
     "en": {
         "titel": "Brand",
@@ -136,6 +167,30 @@ TEXTE = {
         "verworfen": "Suggestion discarded.",
         "f_zu_lang": "A field is too long ({feld}, at most {max} characters).",
         "f_vorschlag_weg": "This suggestion is no longer open. Please reload the page.",
+        "neue_marke": "+ New brand",
+        "neue_marke_hinweis": "The setup assistant then walks you through name, legal details, colours, logo and "
+                              "voice step by step. The brand only becomes active when you create it.",
+        "n_name": "Company name",
+        "n_webseite": "Website (optional)",
+        "n_starten": "Start setup",
+        "in_einrichtung": "In setup:",
+        "e_titel": "New brand",
+        "e_kopf": "{name} – in setup",
+        "e_zurueck": "Back to {name}",
+        "e_schritt": "Step {n} of {gesamt}",
+        "e_fehlt": "missing: {was}",
+        "e_hinweis": "The assistant on the right asks for what is still missing. What it fills in shows up in "
+                     "the profile below.",
+        "e_arbeitet": "The assistant is working right now – you can create the brand once it is done.",
+        "e_noch_nicht": "You can create the brand once the name and legal details are complete.",
+        "e_anlegen": "Create brand",
+        "e_abbrechen": "Cancel setup",
+        "angelegt": "The brand has been created and is now the selected company.",
+        "abgebrochen": "The setup has been cancelled. Nothing was deleted: use “+ New brand” with the same name "
+                       "to continue later.",
+        "f_name": "Please enter a company name (at most {max} characters).",
+        "f_webseite": "Please enter a website starting with https:// or leave the field empty.",
+        "f_einrichtung": "This setup is no longer running. Please reload the page.",
     },
 }
 
@@ -277,7 +332,7 @@ def _aenderungen(inhalt: dict) -> list[dict]:
     return [a for a in roh if isinstance(a, dict) and isinstance(a.get("feld"), str)] if isinstance(roh, list) else []
 
 
-def vorschlag_html(k: Kontext, d: dict) -> str:
+def vorschlag_html(k: Kontext, d: dict, einrichtung: str | None = None) -> str:
     v = _dict(d.get("vorschlag"))
     vid = str(v.get("id") or "")
     if not vid:
@@ -298,7 +353,7 @@ def vorschlag_html(k: Kontext, d: dict) -> str:
                      f'<tbody>{zeilen}</tbody></table>')
     else:
         teile.append(f'<p class="meta">{e(k.t(TEXTE, "vorschlag_ohne_liste"))}</p>')
-    kopf = f'{_csrf()}<input type="hidden" name="id" value="{e(vid)}">'
+    kopf = f'{_csrf()}<input type="hidden" name="id" value="{e(vid)}">{_einrichtung_feld(einrichtung)}'
     teile.append(f'<form method="post" action="{SEITE}/vorschlag" class="anlegen">{kopf}'
                  f'<button type="submit" name="wahl" value="uebernehmen">{e(k.t(TEXTE, "uebernehmen"))}</button>'
                  f'<button type="submit" name="wahl" value="verwerfen" class="leise">{e(k.t(TEXTE, "verwerfen"))}'
@@ -306,9 +361,80 @@ def vorschlag_html(k: Kontext, d: dict) -> str:
     return '<section class="karte">' + "".join(teile) + "</section>"
 
 
+def _einrichtung_feld(einrichtung: str | None) -> str:
+    return f'<input type="hidden" name="einrichtung" value="{e(einrichtung)}">' if einrichtung else ""
+
+
+def _adresse(einrichtung: str | None, meldung: str = "") -> str:
+    teile = ([f"einrichtung={urllib.parse.quote(einrichtung, safe='')}"] if einrichtung else []) \
+        + ([f"{meldung}=1"] if meldung else [])
+    return SEITE + ("?" + "&".join(teile) if teile else "")
+
+
+async def einrichtung_finden(wert: object) -> dict | None:
+    """Nur eine laufende Einrichtung (GET /mandanten?einrichtung=1) gilt; das Cookie bleibt unberuehrt."""
+    wert = str(wert or "")
+    if not wert:
+        return None
+    return next((x for x in await run_in_threadpool(daten.einrichtungen) if x["id"] == wert), None)
+
+
+def neue_marke_html(k: Kontext) -> str:
+    return (f'<details class="aufklapp neue-marke"><summary>{e(k.t(TEXTE, "neue_marke"))}</summary>'
+            f'<form method="post" action="{SEITE}/neu" class="anlegen">{_csrf()}'
+            f'<p class="meta">{e(k.t(TEXTE, "neue_marke_hinweis"))}</p>'
+            f'<label><span>{e(k.t(TEXTE, "n_name"))}</span> '
+            f'<input type="text" name="name" maxlength="{NAME_MAX}" required></label>'
+            f'<label><span>{e(k.t(TEXTE, "n_webseite"))}</span> '
+            f'<input type="url" name="webseite" maxlength="{WEBSEITE_MAX}" placeholder="https://…"></label>'
+            f'<p><button type="submit">{e(k.t(TEXTE, "n_starten"))}</button></p></form></details>')
+
+
+def in_einrichtung_html(k: Kontext, offene: list[dict]) -> str:
+    links = " · ".join(f'<a href="{e(_adresse(x["id"]))}">{e(str(x.get("name") or x["id"]))}</a>' for x in offene)
+    return f'<p class="meta">{e(k.t(TEXTE, "in_einrichtung"))} {links}</p>' if links else ""
+
+
+def einrichtung_kopf_html(k: Kontext, d: dict, eintrag: dict) -> str:
+    """Ueber dem Profil einer Einrichtung: Name, Rueckweg, Fortschritt je Schritt, Anlegen nur wenn die API es
+    erlaubt und der Assistent nicht arbeitet, Abbrechen immer (wie sales-claw einrichtung_kopf_html)."""
+    ein = eintrag["id"]
+    name = str(d.get("name") or eintrag.get("name") or ein)
+    bisher = next((str(f.get("name") or f["id"]) for f in k.firmen if f.get("id") == k.firma), k.firma or "")
+    stand = _dict(d.get("einrichtung_stand"))
+    roh = stand.get("schritte")
+    schritte = [s for s in roh if isinstance(s, dict)] if isinstance(roh, list) else []
+    teile = [f'<p><a href="{SEITE}">{e(k.t(TEXTE, "e_zurueck", name=bisher))}</a></p>',
+             f'<h2>{e(k.t(TEXTE, "e_kopf", name=name))}</h2>']
+    if schritte:
+        n = stand.get("naechster") if isinstance(stand.get("naechster"), int) else len(schritte)
+        punkte = []
+        for s in schritte:
+            fertig = s.get("erledigt") is True
+            offen = [x for x in s.get("offen") or [] if isinstance(x, str)] if isinstance(s.get("offen"), list) else []
+            fehlt = (f' <span class="meta">– {e(k.t(TEXTE, "e_fehlt", was=", ".join(offen)))}</span>'
+                     if offen and not fertig else "")
+            punkte.append(f'<li class="{"erledigt" if fertig else "offen"}">{"✓ " if fertig else ""}'
+                          f'{e(str(s.get("titel") or ""))}{fehlt}</li>')
+        teile.append(f'<p class="meta">{e(k.t(TEXTE, "e_schritt", n=min(n, len(schritte)), gesamt=len(schritte)))}</p>'
+                     f'<ol class="einrichtung-schritte">{"".join(punkte)}</ol>')
+    feld = _csrf() + _einrichtung_feld(ein)
+    knoepfe = []
+    if d.get("laeuft") or d.get("uebernahme"):
+        knoepfe.append(f'<p class="meta">{e(k.t(TEXTE, "e_arbeitet"))}</p>')
+    elif stand.get("abschliessbar") is True:
+        knoepfe.append(f'<form method="post" action="{SEITE}/einrichtung/abschliessen" class="anlegen">{feld}'
+                       f'<button type="submit">{e(k.t(TEXTE, "e_anlegen"))}</button></form>')
+    else:
+        knoepfe.append(f'<p class="meta">{e(k.t(TEXTE, "e_noch_nicht"))}</p>')
+    knoepfe.append(f'<form method="post" action="{SEITE}/einrichtung/abbrechen" class="anlegen">{feld}'
+                   f'<button type="submit" class="leise">{e(k.t(TEXTE, "e_abbrechen"))}</button></form>')
+    return '<section class="karte einrichtung">' + "".join(teile) + "".join(knoepfe) + "</section>"
+
+
 def _meldung(k: Kontext) -> str:
     q = k.request.query_params
-    for schluessel in ("gesendet", "unveraendert", "uebernommen", "verworfen"):
+    for schluessel in ("gesendet", "unveraendert", "uebernommen", "verworfen", "angelegt", "abgebrochen"):
         if q.get(schluessel) == "1":
             return f'<p class="erfolg">{e(k.t(TEXTE, schluessel))}</p>'
     return ""
@@ -316,17 +442,30 @@ def _meldung(k: Kontext) -> str:
 
 async def bauen(k: Kontext) -> tuple[str, str]:
     k.hinweis = k.t(TEXTE, "hinweis")
-    d = await run_in_threadpool(daten.marke, k.firma)
-    name = str(d.get("name") or "").strip()
-    titel = k.t(TEXTE, "titel") + (f" · {name}" if name else "")
+    eintrag = await einrichtung_finden(k.request.query_params.get("einrichtung"))
+    ein = eintrag["id"] if eintrag else None
+    if ein:
+        k.hinweis = k.t(TEXTE, "e_hinweis")
+    d = await run_in_threadpool(daten.marke, ein or k.firma)
+    name = str(d.get("name") or (eintrag or {}).get("name") or "").strip()
+    titel = k.t(TEXTE, "e_titel" if ein else "titel") + (f" · {name}" if name else "")
     stand = []
     if d.get("laeuft"):
         stand.append(f'<p class="meta">{e(k.t(TEXTE, "laeuft"))}</p>')
     if d.get("uebernahme") == "laeuft":
         stand.append(f'<p class="meta">{e(k.t(TEXTE, "uebernahme_laeuft"))}</p>')
     from spaces.marketing.api.oberflaeche import assistent   # im Rumpf wie in entwuerfe
-    haupt = _meldung(k) + "".join(stand) + vorschlag_html(k, d) + bearbeiten_html(k, d) + profil_html(k, d)
-    leiste = assistent.leiste(k, "marke")
+    if ein:
+        haupt = (einrichtung_kopf_html(k, d, eintrag) + "".join(stand) + vorschlag_html(k, d, ein)
+                 + profil_html(k, d))
+    else:
+        try:
+            offene = await run_in_threadpool(daten.einrichtungen)
+        except daten.DatenFehler:
+            offene = []                       # die Liste ist Beiwerk: ein Fehler blendet sie nur aus
+        haupt = (_meldung(k) + neue_marke_html(k) + in_einrichtung_html(k, offene) + "".join(stand)
+                 + vorschlag_html(k, d) + bearbeiten_html(k, d) + profil_html(k, d))
+    leiste = assistent.leiste(k, "marke", ein)
     if not leiste:
         return titel, haupt
     return titel, f'<div class="mit-chat"><div class="haupt">{haupt}</div>{leiste}</div>'
@@ -387,7 +526,13 @@ async def vorschlag(request: Request) -> Response:
     vid, wahl = str(form.get("id") or ""), str(form.get("wahl") or "")
     if wahl not in ("uebernehmen", "verwerfen"):
         return huelle.abgelehnt(s, tx(s, "f_vorschlag_weg"))
+    ein = None
     try:
+        if form.get("einrichtung"):
+            eintrag = await einrichtung_finden(form.get("einrichtung"))
+            if eintrag is None:
+                return huelle.abgelehnt(s, tx(s, "f_einrichtung"))
+            ein = firma = eintrag["id"]
         d = await run_in_threadpool(daten.marke, firma)
         offen = str(_dict(d.get("vorschlag")).get("id") or "")
         if not vid or vid != offen:
@@ -399,4 +544,55 @@ async def vorschlag(request: Request) -> Response:
     except daten.DatenFehler as f:
         return huelle.daten_fehlerseite(s, f)
     ziel = "uebernommen" if wahl == "uebernehmen" else "verworfen"
-    return RedirectResponse(f"{SEITE}?{ziel}=1", status_code=303)
+    return RedirectResponse(_adresse(ein, ziel), status_code=303)
+
+
+# --- M3: Marke anlegen --------------------------------------------------------------------------
+
+async def neu(request: Request) -> Response:
+    """+ Neue Marke: derselbe Weg wie /marke_neu in Sales. Legt nur die Einrichtung an (inaktiv) und startet
+    die erste Runde des Assistenten; weiter geht es auf der Einrichtungs-Seite."""
+    fehler, s, form, _firma = await huelle.formular_mit_firma(request)
+    if fehler is not None:
+        return fehler
+    name = " ".join(str(form.get("name") or "").split())
+    if not name or len(name) > NAME_MAX:
+        return huelle.abgelehnt(s, tx(s, "f_name", max=NAME_MAX))
+    webseite = str(form.get("webseite") or "").strip()
+    if webseite and (len(webseite) > WEBSEITE_MAX or not _WEBSEITE.fullmatch(webseite)):
+        return huelle.abgelehnt(s, tx(s, "f_webseite"))
+    try:
+        ein = await run_in_threadpool(daten.marke_neu, name, webseite, VON)
+    except daten.DatenFehler as f:
+        return huelle.daten_fehlerseite(s, f)
+    return RedirectResponse(_adresse(ein), status_code=303)
+
+
+def _einrichtung_aktion(aktion: str):
+    async def endpunkt(request: Request) -> Response:
+        fehler, s, form, _firma = await huelle.formular_mit_firma(request)
+        if fehler is not None:
+            return fehler
+        try:
+            eintrag = await einrichtung_finden(form.get("einrichtung"))
+            if eintrag is None:
+                return huelle.abgelehnt(s, tx(s, "f_einrichtung"))
+            if aktion == "abschliessen":
+                await run_in_threadpool(daten.einrichtung_abschliessen, eintrag["id"], VON)
+            else:
+                await run_in_threadpool(daten.einrichtung_abbrechen, eintrag["id"], VON)
+        except daten.DatenFehler as f:
+            return huelle.daten_fehlerseite(s, f)
+        if aktion == "abbrechen":
+            return RedirectResponse(_adresse(None, "abgebrochen"), status_code=303)
+        # Jetzt aktiv: sie wird die gewaehlte Firma (wie in Sales)
+        antwort = RedirectResponse(_adresse(None, "angelegt"), status_code=303)
+        antwort.set_cookie(huelle.COOKIE_FIRMA, eintrag["id"], max_age=huelle.COOKIE_JAHR, httponly=True,
+                           samesite="lax", path=PFAD)
+        return antwort
+    endpunkt.__name__ = f"oberflaeche_marke_einrichtung_{aktion}"
+    return endpunkt
+
+
+einrichtung_abschliessen = _einrichtung_aktion("abschliessen")
+einrichtung_abbrechen = _einrichtung_aktion("abbrechen")
