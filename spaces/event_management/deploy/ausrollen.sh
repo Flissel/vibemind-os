@@ -296,7 +296,7 @@ phase_pruefen() {
   # laufzeit/-Dateien: da und 0600
   for f in "$ADMIN_DSN_DATEI" "$LZ/event-app-dsn" "$LZ/event-sitzung-geheimnis" \
            "$LZ/event-telegram-token" "$LZ/event-smtp-passwort" "$LZ/event-app.env" \
-           "$LZ/claude-token"; do
+           "$LZ/event-vibemind-schluessel" "$LZ/claude-token"; do
     if [ ! -f "$f" ]; then fehlt "$f fehlt"
     elif [ "$(modus_von "$f")" != 600 ]; then fehlt "$f hat nicht 0600"
     else ok "$f (0600)"; fi

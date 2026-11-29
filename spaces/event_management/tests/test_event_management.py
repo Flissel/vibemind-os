@@ -786,6 +786,22 @@ def test_geheimnisse_nur_als_datei_aus_laufzeit() -> None:
     assert "EVENT_SITZUNG_GEHEIMNIS_FILE" in compose["services"]["event-api"]["environment"]
 
 
+def test_dienstschluessel_der_app_nur_als_datei_und_nur_fuer_event_api() -> None:
+    # Dienst-Anmeldung der VibeMind-App: Schluessel als Secret-Datei; Schalter und Person kommen aus
+    # laufzeit/event-app.env (Vorgabe aus), nie aus der Compose-Datei.
+    compose = _compose()
+    assert compose["secrets"]["event-vibemind-schluessel"] == {"file": "./laufzeit/event-vibemind-schluessel"}
+    api = compose["services"]["event-api"]
+    assert api["environment"]["EVENT_VIBEMIND_SCHLUESSEL_FILE"] == "/run/secrets/event-vibemind-schluessel"
+    assert "event-vibemind-schluessel" in api["secrets"]
+    assert "EVENT_VIBEMIND_ANMELDUNG" not in api["environment"]
+    assert "EVENT_VIBEMIND_PERSON" not in api["environment"]
+    for name, dienst in compose["services"].items():
+        if name != "event-api":
+            assert "event-vibemind-schluessel" not in (dienst.get("secrets") or []), name
+            assert not any("EVENT_VIBEMIND" in v for v in (dienst.get("environment") or {})), name
+
+
 def test_python_dienste_gehaertet() -> None:
     dienste = _compose()["services"]
     for name in NEUE_DIENSTE:

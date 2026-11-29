@@ -230,7 +230,7 @@ class Projekt:
         (self.space / "werte.local.json").write_text(werte, encoding="utf-8")
         self._geheim(self.lz / "admin-dsn", f"host=db.example.org user=supabase_admin password={GEHEIM} dbname=postgres\n")
         for name in ("event-app-dsn", "event-sitzung-geheimnis", "event-telegram-token",
-                     "event-smtp-passwort", "event-app.env"):
+                     "event-smtp-passwort", "event-app.env", "event-vibemind-schluessel"):
             self._geheim(self.lz / name, "platzhalter\n")
         (self.lz / "ausrollen" / "claim").write_text("WORKBOARD Zeile\n", encoding="utf-8")
 
