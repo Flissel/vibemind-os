@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import subprocess
+import sys
 from pathlib import Path
 from typing import Any, Dict, List
 
@@ -224,4 +225,19 @@ def test_abo_umgebung_erbt_keine_schluessel_und_keinen_fremden_endpunkt(tmp_path
               "HTTPS_PROXY": "p", "no_proxy": "p", "VIBEMIND_PROJECT_CWD": "C:/anderswo"}
     umgebung = vibe.abo_umgebung(tmp_path, geerbt)
     assert umgebung == {"PATH": "x", "LOCALAPPDATA": "y", "VIBEMIND_PROJECT_CWD": str(tmp_path),
-                        "VIBEMIND_PROJECT_CWD_FEST": "1"}
+                        "VIBEMIND_PROJECT_CWD_FEST": "1", "PYTHONIOENCODING": "utf-8"}
+    # Ein geerbter anderer Zeichensatz wird ueberschrieben: die Antwort wird als UTF-8 gelesen.
+    assert vibe.abo_umgebung(tmp_path, {"PYTHONIOENCODING": "cp1252"})["PYTHONIOENCODING"] == "utf-8"
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Startdatei .cmd gibt es nur unter Windows")
+def test_umlaute_der_antwort_kommen_heil_an(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Probe 29.11.: die Antwort kam als 'Ã¼ber'. Eine Python-Startdatei wie der Wrapper schreibt in eine Pipe."""
+    start = tmp_path / "coding-vibe.cmd"
+    skript = "import sys; sys.stdout.write(chr(252) + 'ber ' + chr(196) + 'nderung')"
+    start.write_text(f'@"{sys.executable}" -c "{skript}"' + chr(13) + chr(10), encoding="ascii")
+    monkeypatch.setenv("CODING_VIBE_AUFRUF", str(start))
+    monkeypatch.setenv("PYTHONIOENCODING", "cp1252")
+    aufrufer = vibe.abo_aufrufer()
+    assert aufrufer is not None
+    assert aufrufer("Satz", tmp_path, "System") == "über Änderung"

@@ -280,7 +280,9 @@ def abo_umgebung(ordner_: Path, umgebung: Optional[Dict[str, str]] = None) -> Di
     quelle = os.environ if umgebung is None else umgebung
     sauber = {k: v for k, v in quelle.items()
               if not k.upper().startswith(_NICHT_ERBEN) and not k.upper().endswith("_PROXY")}
-    sauber.update({"VIBEMIND_PROJECT_CWD": str(ordner_), "VIBEMIND_PROJECT_CWD_FEST": "1"})
+    # Wir lesen die Antwort als UTF-8; ein Python-Wrapper schreibt in eine Pipe sonst im Windows-Zeichensatz.
+    sauber.update({"VIBEMIND_PROJECT_CWD": str(ordner_), "VIBEMIND_PROJECT_CWD_FEST": "1",
+                   "PYTHONIOENCODING": "utf-8"})
     return sauber
 
 
