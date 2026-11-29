@@ -130,7 +130,12 @@
         weg.push({ etage: 'ergebnis', station: bereich ? bereich : AUSGAENGE[ausgang].name, farbe: AUSGAENGE[ausgang].farbe });
       }
 
+      // Messlatte: Kennung des Satzes (fuer das Urteil) und das Urteil des Betreibers.
+      const spur = typeof satz.trace_id === 'string' && satz.trace_id ? satz.trace_id
+        : (String(id).indexOf('ent_') === 0 ? String(id).slice(4) : '');
       liste.push({
+        spur, urteil: e.urteil === 'richtig' || e.urteil === 'falsch' ? e.urteil : '',
+        sollBereich: String(e.soll_bereich || ''),
         gemessen,
         id, ts: zahl(e.ts) || zahl(satz.ts) || 0, reiter, bereich, art: etage, station, ausgang,
         text: typeof satz.intent === 'string' ? satz.intent : '',
@@ -232,6 +237,13 @@
     return out;
   }
 
+  // Messlatte in einem Satz, aus der Antwort von /api/messlatte.
+  function quoteText(z) {
+    if (!z || typeof z.beurteilt !== 'number') return '';
+    if (!z.beurteilt) return 'noch nichts beurteilt';
+    return z.richtig + ' von ' + z.beurteilt + ' richtig';
+  }
+
   function dauerText(ms) {
     if (typeof ms !== 'number') return '–';
     return ms < 1000 ? Math.round(ms) + ' ms' : (ms / 1000).toFixed(1).replace('.', ',') + ' s';
@@ -246,5 +258,5 @@
   }
 
   return { ETAGEN, ARTEN, AUSGAENGE, OHNE_BEREICH, befehleAus, filtern, buendeln, spuren, bahnen,
-           dauerText, alterText };
+           dauerText, alterText, quoteText };
 });

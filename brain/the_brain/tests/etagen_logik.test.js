@@ -198,6 +198,23 @@ test('Protokoll: gemessene und alte Saetze derselben Stufe sind verschiedene Weg
   assert.equal(L.buendeln(liste).length, 2);
 });
 
+// ── Messlatte ─────────────────────────────────────────────────────────────
+test('Messlatte: Kennung des Satzes und Urteil haengen am Befehl', () => {
+  const a = antwort([{ reiter: 'ideas', bereich: 'ideas', ent: Object.assign({}, MUSTER, { urteil: 'falsch', soll_bereich: 'sales' }) },
+                     { reiter: 'ideas', bereich: 'ideas', ent: Object.assign({}, MUSTER, { urteil: 'irgendwas' }) }]);
+  a.nodes.find(n => n.data.id === 'satz:0').data.trace_id = 'tr_ab12cd';
+  const liste = L.befehleAus(a);
+  const erster = liste.find(b => b.id === 'ent_0'), zweiter = liste.find(b => b.id === 'ent_1');
+  assert.deepEqual([erster.spur, erster.urteil, erster.sollBereich], ['tr_ab12cd', 'falsch', 'sales']);
+  assert.deepEqual([zweiter.spur, zweiter.urteil, zweiter.sollBereich], ['1', '', '']);   // Kennung aus "ent_1"
+});
+
+test('Messlatte: die Quote in einem Satz', () => {
+  assert.equal(L.quoteText({ beurteilt: 12, richtig: 10 }), '10 von 12 richtig');
+  assert.equal(L.quoteText({ beurteilt: 0, richtig: 0 }), 'noch nichts beurteilt');
+  assert.equal(L.quoteText(null), '');
+});
+
 test('Texte fuer Dauer und Alter', () => {
   assert.equal(L.dauerText(850), '850 ms');
   assert.equal(L.dauerText(2500), '2,5 s');

@@ -735,6 +735,9 @@ class DecisionGraph:
                 "ausgang": ausgang_aus(z.get("weg"), z.get("ok")),
                 # Baustufe B: der Weg durch die Etagen mit Dauer je Stufe (leer bei alten Saetzen).
                 **DecisionGraph._stufen_listen(z),
+                # Messlatte: Urteil des Betreibers ("richtig"/"falsch"/"") und Soll-Bereich.
+                "urteil": z.get("urteil") if z.get("urteil") in ("richtig", "falsch") else "",
+                "soll_bereich": z.get("soll_bereich") or "",
                 "reiter": z.get("reiter") or "",
                 "bereich_quelle": z.get("bereich_quelle") or "",
                 "dauer_ms": z.get("dauer_ms"),
@@ -1021,7 +1024,8 @@ class DecisionGraph:
                            s.id AS trace_id, s.text AS text, s.laenge AS laenge,
                            e.faehigkeit AS faehigkeit, e.schritte AS schritte,
                            e.stufen_etage AS stufen_etage, e.stufen_station AS stufen_station,
-                           e.stufen_ms AS stufen_ms
+                           e.stufen_ms AS stufen_ms,
+                           e.urteil AS urteil, e.soll_bereich AS soll_bereich
                     ORDER BY e.ts DESC LIMIT 50
                     """, cutoff=float(cutoff),
                 ).data()
@@ -1182,6 +1186,88 @@ class DecisionGraph:
         except Exception as e:
             out["count_error"] = str(e)
         return out
+
+    # ── Messlatte (core/urteil.py, Gehirn-Plan Schritt 1) ───────────────────────────────
+
+    _LESE_FELDER = ("ts", "weg", "stufe", "ok", "dauer_ms", "bereich", "bereich_quelle", "reiter",
+                    "faehigkeit", "schritte", "text")
+
+    def entscheidung_lesen(self, trace_id: str) -> Optional[Dict[str, Any]]:
+        """Die Entscheidung zu einem Satz (mit Satzanfang) fuer den lokalen Katalog der Messlatte,
+        ``None`` wenn unbekannt. Erst der Spiegel, dann Neo4j. Wirft nie."""
+        eid = f"ent_{trace_id}"
+        for w in reversed(list(self._mem_entscheidungen)):
+            if w.get("eid") == eid:
+                return {k: w.get(k) for k in self._LESE_FELDER}
+        if not self._connected:
+            return None
+        try:
+            with self._driver.session() as s:
+                rec = s.run(
+                    """
+                    MATCH (s:Satz)-[:ENTSCHIEDEN_DURCH]->(e:Entscheidung {id: $eid})
+                    OPTIONAL MATCH (e)-[:WAEHLT]->(b:Bereich)
+                    RETURN e.ts AS ts, e.weg AS weg, e.stufe AS stufe, e.ok AS ok,
+                           e.dauer_ms AS dauer_ms, b.id AS bereich,
+                           e.bereich_quelle AS bereich_quelle, s.reiter AS reiter,
+                           e.faehigkeit AS faehigkeit, e.schritte AS schritte, s.text AS text
+                    LIMIT 1
+                    """, eid=eid,
+                ).single()
+            return dict(rec) if rec else None
+        except Exception as e:
+            self.stats_counters["errors"] += 1
+            logger.debug(f"[decision-graph] entscheidung_lesen failed: {type(e).__name__}")
+            return None
+
+    def urteil_setzen(self, trace_id: str, urteil: str, soll_bereich: Optional[str] = None) -> bool:
+        """Urteil des Betreibers am Entscheidungsknoten, nur zur Anzeige (die Quelle ist die
+        Datei in core/urteil.py). Legt keinen Knoten an. True = Neo4j hat bestaetigt."""
+        eid = f"ent_{trace_id}"
+        for w in self._mem_entscheidungen:
+            if w.get("eid") == eid:
+                w["urteil"], w["soll_bereich"] = urteil or "", soll_bereich
+        if not self._connected:
+            return False
+        try:
+            with self._driver.session() as s:
+                s.run(
+                    "MATCH (e:Entscheidung {id: $eid}) "
+                    "SET e.urteil = $urteil, e.soll_bereich = $soll, e.urteil_ts = $ts",
+                    eid=eid, urteil=urteil or "", soll=soll_bereich, ts=time.time(),
+                ).consume()
+            return True
+        except Exception as e:
+            self.stats_counters["errors"] += 1
+            logger.debug(f"[decision-graph] urteil_setzen failed: {type(e).__name__}")
+            return False
+
+    _MESS_FELDER = ("ts", "weg", "stufe", "ok", "dauer_ms", "bereich", "stufen_etage", "stufen_ms")
+
+    def entscheidungen_messlatte(self, seit_ts: float, limit: int = 5000) -> Dict[str, Any]:
+        """Je Satz eine Zeile fuer die Zahlen der Messlatte, OHNE Satztext und ohne Kennung des
+        Satzes. Ohne Neo4j aus dem Spiegel im Speicher."""
+        if self._connected:
+            try:
+                with self._driver.session() as s:
+                    zeilen = s.run(
+                        """
+                        MATCH (e:Entscheidung)
+                        WHERE e.ts >= $seit
+                        OPTIONAL MATCH (e)-[:WAEHLT]->(b:Bereich)
+                        RETURN e.ts AS ts, e.weg AS weg, e.stufe AS stufe, e.ok AS ok,
+                               e.dauer_ms AS dauer_ms, b.id AS bereich,
+                               e.stufen_etage AS stufen_etage, e.stufen_ms AS stufen_ms
+                        ORDER BY e.ts DESC LIMIT $limit
+                        """, seit=float(seit_ts), limit=int(limit),
+                    ).data()
+                return {"quelle": "neo4j", "zeilen": zeilen}
+            except Exception as e:
+                self.stats_counters["errors"] += 1
+                logger.debug(f"[decision-graph] entscheidungen_messlatte failed: {type(e).__name__}")
+        zeilen = [{k: w.get(k) for k in self._MESS_FELDER}
+                  for w in list(self._mem_entscheidungen) if (w.get("ts") or 0) >= seit_ts]
+        return {"quelle": "spiegel", "zeilen": zeilen}
 
     _ZAHLEN_FELDER = ("ts", "weg", "stufe", "ok", "dauer_ms", "bereich", "reiter", "laenge",
                       "trace_id")
