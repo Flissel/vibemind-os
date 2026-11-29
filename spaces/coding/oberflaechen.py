@@ -16,6 +16,11 @@ Eingebunden wird ``vnc_lite.html``: nur das Bild, ohne die Bedienleiste von
 Bis 28.11. gab es hier noch "Vibe-Coder" und "Engine" als Rahmen auf :5180, die
 fremde Oberflaeche aus ``coding-engine/web-app/front``. Sie lief nicht und wird
 nicht mehr eingebunden (Entscheid des Betreibers, P6 a).
+
+Laeuft die Sandbox auf der VM (``vorschau.auf_vm``), zeigt der Rahmen auf deren Tailnet-Adresse
+(``CODING_VORSCHAU_VM_ADRESSE``, nur aus der Umgebung) und den noVNC-Port; erlaubt ist dann
+genau diese eine Adresse zusaetzlich. Scheitert ein Start dort (Speicher, Einstellung), nennt
+die Karte den Grund.
 """
 
 from __future__ import annotations
@@ -36,21 +41,39 @@ VORGABEN = (
 ERLAUBTE_HOSTS = {"localhost", "127.0.0.1"}
 
 
+def _erlaubte_hosts() -> set:
+    hosts = set(ERLAUBTE_HOSTS)
+    adresse = vorschau.vm_adresse() if vorschau.auf_vm() else None
+    if adresse:
+        hosts.add(adresse)
+    return hosts
+
+
 def _lokal(url: Optional[str]) -> Optional[urllib.parse.SplitResult]:
     if not url:
         return None
     teile = urllib.parse.urlsplit(url.strip())
-    if teile.scheme != "http" or teile.hostname not in ERLAUBTE_HOSTS or not teile.port:
+    if teile.scheme != "http" or teile.hostname not in _erlaubte_hosts() or not teile.port:
         return None
     return teile
 
 
+def _vm_url() -> Optional[str]:
+    adresse = vorschau.vm_adresse()
+    if not vorschau.auf_vm() or adresse is None:
+        return None
+    host = f"[{adresse}]" if ":" in adresse else adresse
+    return f"http://{host}:{vorschau._port('CODING_VORSCHAU_VNC_PORT', 6090)}/vnc_lite.html?scale=true"
+
+
 def adressen() -> List[Dict[str, str]]:
-    """Name, Titel, Adresse und Satz je Knopf, Umgebung vor Vorgabe."""
+    """Name, Titel, Adresse und Satz je Knopf, Umgebung vor Vorgabe; auf der VM deren Adresse."""
     ergebnis = []
     for name, titel, variable, vorgabe, satz in VORGABEN:
         eigene = os.environ.get(variable)
         url = eigene.strip() if _lokal(eigene) else vorgabe
+        if name == "vorschau" and vorschau.auf_vm():
+            url = _vm_url() or vorgabe
         ergebnis.append({"name": name, "titel": titel, "url": url, "satz_aus": satz})
     return ergebnis
 
@@ -79,6 +102,13 @@ def _auftrag_zu(ordner: str) -> Optional[Dict[str, Any]]:
 
 
 def _wann() -> str:
+    if vorschau.auf_vm():
+        fehler = vorschau.vm_fehler()
+        if fehler:
+            return fehler
+        versuch = vorschau.letzter_versuch
+        if versuch and not versuch.get("gestartet"):
+            return f"Der letzte Start auf der VM ging nicht: {versuch.get('grund')}"
     if vorschau.an():
         return "Sie startet von selbst, sobald ein Lauf die Abnahme besteht."
     return "Der Autostart der Vorschau ist aus; sie startet erst, wenn er eingeschaltet ist."
@@ -107,7 +137,7 @@ def rahmen_quellen() -> str:
     quellen = []
     for eintrag in adressen():
         teile = urllib.parse.urlsplit(eintrag["url"])
-        ursprung = f"{teile.scheme}://{teile.hostname}:{teile.port}"
+        ursprung = f"{teile.scheme}://{teile.netloc}"
         if ursprung not in quellen:
             quellen.append(ursprung)
     return " ".join(quellen)

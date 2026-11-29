@@ -93,3 +93,27 @@ def test_ohne_laufende_sandbox_karte_mit_hinweis(tmp_path, monkeypatch) -> None:
     assert "Autostart" in eintrag["hinweis"]
     monkeypatch.setenv("CODING_VORSCHAU_AUTOSTART", "1")
     assert "Abnahme besteht" in oberflaechen.stand()[0]["hinweis"]
+
+
+def test_auf_der_vm_zeigt_der_rahmen_auf_deren_tailnet_adresse(monkeypatch) -> None:
+    from spaces.coding import vorschau
+
+    monkeypatch.delenv("CODING_OBERFLAECHE_VORSCHAU", raising=False)
+    monkeypatch.delenv("CODING_VORSCHAU_VNC_PORT", raising=False)
+    monkeypatch.setenv("CODING_VORSCHAU_VM", "vm-test")
+    monkeypatch.setenv("CODING_VORSCHAU_VM_ADRESSE", "100.100.12.34")  # erfunden
+    assert oberflaechen.adressen()[0]["url"] == "http://100.100.12.34:6090/vnc_lite.html?scale=true"
+    assert oberflaechen.rahmen_quellen() == "http://100.100.12.34:6090"
+    monkeypatch.setenv("CODING_VORSCHAU_VM_ADRESSE", "fd7a:115c:a1e0::5")
+    assert oberflaechen.rahmen_quellen() == "http://[fd7a:115c:a1e0::5]:6090"
+    # Eine Adresse ausserhalb des Tailnets wird nie Rahmen; die Karte nennt den Grund.
+    monkeypatch.setenv("CODING_VORSCHAU_VM_ADRESSE", "192.168.1.5")
+    assert "192.168" not in oberflaechen.rahmen_quellen()
+    assert "Tailnet" in oberflaechen._wann()
+    monkeypatch.setenv("CODING_VORSCHAU_VM_ADRESSE", "100.100.12.34")
+    vorschau.letzter_versuch.clear()
+    vorschau.letzter_versuch.update({"gestartet": False, "grund": "Auf der VM sind nur 2.0 GB verfügbar"})
+    try:
+        assert "Auf der VM sind nur 2.0 GB" in oberflaechen._wann()
+    finally:
+        vorschau.letzter_versuch.clear()
