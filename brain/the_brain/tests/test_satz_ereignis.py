@@ -107,14 +107,68 @@ def test_fenstertitel_als_programm_kommt_nicht_durch():
     assert e.blick.programm is None and e.hinweise == ["blick.programm"]
     assert e.blick.da()                                   # in_vibemind bleibt als Wissen
     assert "Angebot" not in e.model_dump_json()
-    assert set(e.blick.model_dump()) == {"programm", "monitor", "in_vibemind", "alter_ms"}
+    assert set(e.blick.model_dump()) == {"programm", "monitor", "in_vibemind", "alter_ms", "element"}
 
 
 def test_blick_ohne_text_nennt_das_programm_nicht():
     e = _mit_blick({"programm": "editor.exe", "monitor": 0, "in_vibemind": True, "alter_ms": 90})
     kurz = e.ohne_text()
-    assert kurz["blick"] == {"programm": True, "monitor": 0, "in_vibemind": True, "alter_ms": 90}
+    assert kurz["blick"] == {"programm": True, "monitor": 0, "in_vibemind": True, "alter_ms": 90,
+                             "element": False}
     assert "editor" not in json.dumps(kurz)
+
+
+# ── Element unter dem Blick (EyeTerm, Stufe E3b) ──────────────────────────
+
+_ELEMENT = {"art": "button", "x": -1200, "y": 300, "breite": 96, "hoehe": 32, "abstand": 0}
+
+
+def _mit_element(element, **blick):
+    return _mit_blick({"programm": "editor.exe", "in_vibemind": False, "alter_ms": 90,
+                       "element": element, **blick})
+
+
+def test_element_wird_mit_art_und_rechteck_gelesen():
+    e = _mit_element(_ELEMENT)
+    assert e.hinweise == []
+    assert e.blick.element.model_dump() == _ELEMENT          # auch links vom ersten Monitor
+    assert "blick_element" in e.gefuellt() and "blick" in e.gefuellt()
+
+
+def test_name_und_text_des_elements_kennt_der_vertrag_nicht():
+    e = _mit_element({**_ELEMENT, "name": "Angebot Firma A senden", "text": "Sehr geehrte",
+                      "automation_id": "btnSenden"})
+    assert set(e.blick.element.model_dump()) == {"art", "x", "y", "breite", "hoehe", "abstand"}
+    for wort in ("Angebot", "Firma", "geehrte", "btnSenden"):
+        assert wort not in e.model_dump_json()
+
+
+@pytest.mark.parametrize("element", [
+    "button", 7, ["button"],                                  # kein Objekt
+    {"art": "button"},                                        # ohne Rechteck
+    {**_ELEMENT, "art": "Schaltflaeche Senden an Firma A"},   # ein Name statt einer Art
+    {**_ELEMENT, "breite": 0}, {**_ELEMENT, "hoehe": -4}, {**_ELEMENT, "x": "links"},
+])
+def test_unvollstaendiges_element_zaehlt_nicht_der_blick_bleibt(element):
+    e = _mit_element(element)
+    assert e.blick.element is None and e.hinweise == ["blick.element"]
+    assert e.blick.programm == "editor.exe" and "blick_element" not in e.gefuellt()
+    assert "Firma" not in e.model_dump_json()
+
+
+def test_element_ohne_frischen_blick_zaehlt_nicht():
+    e = _mit_element(_ELEMENT, alter_ms=se.MAX_BLICK_ALTER_MS + 1)
+    assert e.blick.element is None and not e.blick.da() and e.hinweise == ["blick.alt"]
+
+
+def test_element_steht_ohne_text_und_am_eintrag_nur_als_ja_oder_wort():
+    from core.entscheidung_graph import wusste_aus
+    e = _mit_element(_ELEMENT)
+    assert e.ohne_text()["blick"]["element"] is True
+    w = wusste_aus(e)
+    assert "blick_element" in w["wusste"]
+    for wort in ("button", "1200", "96"):
+        assert wort not in json.dumps(w) and wort not in json.dumps(e.ohne_text()["blick"])
 
 
 def test_blick_steht_am_eintrag_nur_als_wort():

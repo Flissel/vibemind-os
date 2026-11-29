@@ -141,14 +141,39 @@ def _ja_nein(wert: Any) -> Optional[bool]:
     return wert if isinstance(wert, bool) else None
 
 
+def _lage(wert: Any) -> Optional[int]:
+    """Bildschirm-Koordinate: ganze Zahl, auch negativ (Monitor links oder ueber dem ersten)."""
+    if isinstance(wert, bool) or not isinstance(wert, (int, float)):
+        return None
+    return int(wert) if -10 ** 6 < wert < 10 ** 6 else None
+
+
+class BlickElement(_Basis):
+    """Das Bedienelement unter dem Blick (EyeTerm, Stufe E3b): seine Art als Kennung (z. B.
+    ``button``) und sein Rechteck auf dem Bildschirm. Nie sein Name: der ist Inhalt.
+    ``abstand``: Pixel vom Blickpunkt zum Rechteck, 0 wenn der Punkt darin liegt."""
+    art: Kennung = None
+    x: Annotated[Optional[int], BeforeValidator(_lage)] = None
+    y: Annotated[Optional[int], BeforeValidator(_lage)] = None
+    breite: Annotated[Optional[int], BeforeValidator(_zahl_ab_null)] = None
+    hoehe: Annotated[Optional[int], BeforeValidator(_zahl_ab_null)] = None
+    abstand: Annotated[Optional[int], BeforeValidator(_zahl_ab_null)] = None
+
+    def da(self) -> bool:
+        return (bool(self.art) and self.x is not None and self.y is not None
+                and bool(self.breite) and bool(self.hoehe))
+
+
 class Blick(_Basis):
     """Wohin der Betreiber beim Satz schaute (EyeTerm, Stufe E3a). Nur das Programm unter dem
     Blick als Kennung - nie ein Fenstertitel, kein Punkt, kein Verlauf. ``alter_ms``: wie alt
-    der Wert beim Absenden war; ein aelterer als ``MAX_BLICK_ALTER_MS`` zaehlt nicht."""
+    der Wert beim Absenden war; ein aelterer als ``MAX_BLICK_ALTER_MS`` zaehlt nicht.
+    ``element`` (Stufe E3b): Art und Rechteck des Bedienelements unter dem Blick, ohne Namen."""
     programm: Kennung = None
     monitor: Annotated[Optional[int], BeforeValidator(_zahl_ab_null)] = None
     in_vibemind: Annotated[Optional[bool], BeforeValidator(_ja_nein)] = None
     alter_ms: Annotated[Optional[int], BeforeValidator(_zahl_ab_null)] = None
+    element: Optional[BlickElement] = None
 
     def da(self) -> bool:
         return bool(self.programm) or self.in_vibemind is not None or self.monitor is not None
@@ -312,9 +337,23 @@ class SatzEreignis(_Basis):
                     else:
                         if blick_roh.get("programm") is not None and _kennung(blick_roh.get("programm")) is None:
                             hinweise.append("blick.programm")
+                        # Das Element: nur Art und Rechteck. Unvollstaendig zaehlt es nicht.
+                        element = None
+                        element_roh = blick_roh.get("element")
+                        if element_roh is not None:
+                            if isinstance(element_roh, Mapping):
+                                try:
+                                    element = BlickElement.model_validate(
+                                        {k: element_roh.get(k) for k in BlickElement.model_fields})
+                                except Exception:  # noqa: BLE001
+                                    element = None
+                            if element is None or not element.da():
+                                element = None
+                                hinweise.append("blick.element")
                         blick = teil("blick", Blick, {
                             "programm": blick_roh.get("programm"), "monitor": blick_roh.get("monitor"),
-                            "in_vibemind": blick_roh.get("in_vibemind"), "alter_ms": alter})
+                            "in_vibemind": blick_roh.get("in_vibemind"), "alter_ms": alter,
+                            "element": element})
             # Kennungen, die mitkamen, aber keine sind, werden zu None - und vermerkt.
             for feld, roh in (("spur", body.get("trace_id", kontext.get("trace_id"))),
                               ("sitzung", kontext.get("sitzung")),
@@ -359,6 +398,8 @@ class SatzEreignis(_Basis):
             teile.append("karten")
         if self.blick.da():
             teile.append("blick")
+        if self.blick.element is not None:
+            teile.append("blick_element")
         for name in ("verlauf", "zuletzt_geaendert", "kandidaten", "erinnerung"):
             if getattr(self, name):
                 teile.append(name)
@@ -382,7 +423,8 @@ class SatzEreignis(_Basis):
                          "bubbles": len(self.im_blick.bubbles)},
             # Das Programm bleibt hier ein Ja/Nein: sein Name je Satz waere eine Spur der Arbeit.
             "blick": {"programm": bool(self.blick.programm), "monitor": self.blick.monitor,
-                      "in_vibemind": self.blick.in_vibemind, "alter_ms": self.blick.alter_ms},
+                      "in_vibemind": self.blick.in_vibemind, "alter_ms": self.blick.alter_ms,
+                      "element": self.blick.element is not None},
             "verlauf": [v.model_dump() for v in self.verlauf],
             "offen": self.offen.model_dump(),
             "zuletzt_geaendert": len(self.zuletzt_geaendert),
