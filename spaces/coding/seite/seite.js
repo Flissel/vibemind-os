@@ -372,10 +372,13 @@ function alsChat(p, auftrag) {
   return { satz: p.satz, text: p.text, marke: p.marke, dauer_s: p.dauer_s, zeilen, knopf };
 }
 
+// Zufall dieses Dienststarts; der Dienst setzt ihn in die Seite und prueft ihn bei jedem Seiten-POST.
+const SEITEN_ZUFALL = document.querySelector('meta[name="vm-seite"]')?.content || "";
+
 async function sendeSeite(pfad, daten) {
   const antwort = await fetch(pfad, {
     method: "POST", cache: "no-store",
-    headers: { "Content-Type": "application/json", "X-Vibemind-Seite": "1" },
+    headers: { "Content-Type": "application/json", "X-Vibemind-Seite": SEITEN_ZUFALL },
     body: JSON.stringify(daten),
   });
   return { ok: antwort.ok, daten: await antwort.json() };
