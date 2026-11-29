@@ -391,6 +391,29 @@ def test_seite_traegt_den_zufall_nur_lokal(laufend: Tuple[str, dienst.Aufsicht])
     assert status == 200
 
 
+@pytest.mark.parametrize("pfad,kopf,fehler", [
+    ("/auftrag", {"Origin": "http://127.0.0.1", "Content-Type": "application/json"}, "nur_json_ohne_origin"),
+    ("/seite/vibe/zug", {"Content-Type": "application/json"}, "nur_von_der_eigenen_seite"),
+    ("/auftrag", {"Host": "fremd.example", "Content-Type": "application/json"}, "fremder_host"),
+])
+def test_ablehnung_kommt_auch_mit_ungelesenem_koerper_an(laufend: Tuple[str, dienst.Aufsicht], pfad: str,
+                                                         kopf: Dict[str, str], fehler: str) -> None:
+    """Ohne den Rumpf zu lesen, schickt Windows beim Schliessen ein RST und die 403 geht verloren (10053)."""
+    import http.client
+
+    url, _ = laufend
+    port = int(url.rsplit(":", 1)[1])
+    koerper = b"x" * 400_000  # unter GROESSTER_KOERPER, aber weit ueber jeden Puffer
+    for _ in range(3):
+        verbindung = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+        try:
+            verbindung.request("POST", pfad, body=koerper, headers=kopf)
+            antwort = verbindung.getresponse()
+            assert antwort.status == 403 and json.loads(antwort.read()) == {"error": fehler}
+        finally:
+            verbindung.close()
+
+
 def test_seiten_post_verlangt_zufall_lokalen_host_und_sec_fetch(laufend: Tuple[str, dienst.Aufsicht],
                                                                 monkeypatch: pytest.MonkeyPatch) -> None:
     url, _ = laufend
