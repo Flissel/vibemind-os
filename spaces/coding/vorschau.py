@@ -7,26 +7,30 @@ ersetzt den alten. Eingehaengt wird nur der Ordner ``out`` eines Auftrags
 unterhalb der Arbeitswurzel, die Ports haengen nur an 127.0.0.1. Ist zu wenig
 Speicher frei, startet nichts und das Ergebnis sagt es.
 
-Sandbox auf der VM (Vorgabe aus): Sind ``CODING_VORSCHAU_VM`` (Name des ssh-Ziels aus der
-ssh-Config) und ``CODING_VORSCHAU_VM_ADRESSE`` (Tailnet-Adresse der VM) gesetzt, laeuft die
-Sandbox dort: ``docker`` mit ``DOCKER_HOST=ssh://<ziel>``, harte Grenze 1,5 GiB ohne Swap,
-Start nur bei mindestens 3,5 GB verfuegbar auf der VM. Statt eines Ordners haengt ein
-Docker-Volume als App; der Ordner ``out`` wird per tar hineingespiegelt (``docker cp -``,
-entpackt im Container, nie am Rechner der VM). Die Ports haengen nur an der Tailnet-Adresse.
-Beide Werte kommen nur aus der Umgebung, nie ins Repo.
+Sandbox auf der VM (Vorgabe aus): Ist ``CODING_VORSCHAU_VM`` (Name des ssh-Ziels aus der
+ssh-Config, nur aus der Umgebung) gesetzt, laeuft die Sandbox dort: ``docker`` mit
+``DOCKER_HOST=ssh://<ziel>``, harte Grenze 1,5 GiB ohne Swap, Start nur bei mindestens 3,5 GB
+verfuegbar auf der VM. Statt eines Ordners haengt ein Docker-Volume als App; der Ordner ``out``
+wird per tar hineingespiegelt (``docker cp -``, entpackt im Container, nie am Rechner der VM).
+Die Ports haengen auf der VM nur an 127.0.0.1 (noVNC 6090, App 6091); der Dienst haelt einen
+ssh-Tunnel vom PC (127.0.0.1:6090/3100) dorthin. Die Seite spricht wie lokal 127.0.0.1 an;
+niemand im Tailnet oder Heimnetz erreicht die Sandbox. Der Tunnel haengt an einem Job-Objekt
+des Dienstes: endet der Dienst, endet auch ssh (kein verwaister Prozess).
 """
 
 from __future__ import annotations
 
 import ctypes
 import io
-import ipaddress
+import json
 import logging
 import os
 import re
+import socket
 import subprocess
 import sys
 import tarfile
+import threading
 import time
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
@@ -52,7 +56,6 @@ SPIEGEL_AUSLASSEN = frozenset({"node_modules", ".git", ".next", "dist", "build",
                                ".vite", "__pycache__", ".venv"})
 SPIEGEL_MAX_BYTES = 100 * 1024 ** 2
 SPIEGEL_MAX_DATEIEN = 5000
-_TAILNET = (ipaddress.ip_network("100.64.0.0/10"), ipaddress.ip_network("fd7a:115c:a1e0::/48"))
 _SSH_ZIEL = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 # Letzter Startversuch, fuer die Karte der Seite ("warum laeuft nichts?").
 letzter_versuch: Dict[str, Any] = {}
@@ -72,26 +75,16 @@ def vm_ziel() -> Optional[str]:
     return ziel if _SSH_ZIEL.match(ziel) else None
 
 
-def vm_adresse() -> Optional[str]:
-    """Die Tailnet-Adresse der VM (100.64.0.0/10 oder fd7a:115c:a1e0::/48), sonst None."""
-    roh = os.environ.get("CODING_VORSCHAU_VM_ADRESSE", "").strip()
-    try:
-        adresse = ipaddress.ip_address(roh)
-    except ValueError:
-        return None
-    return str(adresse) if any(adresse in netz for netz in _TAILNET) else None
-
-
 def vm_fehler() -> Optional[str]:
     """Ein Satz, wenn die VM verlangt, aber falsch eingestellt ist."""
     if not auf_vm():
         return None
     if vm_ziel() is None:
         return "Das ssh-Ziel der VM (CODING_VORSCHAU_VM) ist kein gültiger Name."
-    if vm_adresse() is None:
-        return "Die Adresse der VM (CODING_VORSCHAU_VM_ADRESSE) fehlt oder ist keine Tailnet-Adresse."
     if vm_ports() is None:
         return "Die Ports der VM (CODING_VORSCHAU_VM_VNC_PORT, CODING_VORSCHAU_VM_APP_PORT) sind ungültig oder gleich."
+    if pc_ports() is None:
+        return "Die Ports am PC (CODING_VORSCHAU_VNC_PORT, CODING_VORSCHAU_APP_PORT) sind ungültig oder gleich."
     return None
 
 
@@ -326,17 +319,280 @@ def vm_ports() -> Optional[Tuple[int, int]]:
     return vnc, app
 
 
-def befehl_vm(auftrag_id: Optional[str], adresse: str) -> List[str]:
-    """``docker create`` fuer die VM: Volume statt Ordner, harte Grenze ohne Swap, Ports nur am Tailnet."""
+def pc_ports() -> Optional[Tuple[int, int]]:
+    """(noVNC, App) am PC, wie lokal: ``CODING_VORSCHAU_VNC_PORT`` (6090), ``CODING_VORSCHAU_APP_PORT`` (3100)."""
+    vnc = _port("CODING_VORSCHAU_VNC_PORT", 6090)
+    app = _port("CODING_VORSCHAU_APP_PORT", 3100)
+    if vnc == app or not all(1024 <= p <= 65535 for p in (vnc, app)):
+        return None
+    return vnc, app
+
+
+def befehl_vm(auftrag_id: Optional[str]) -> List[str]:
+    """``docker create`` fuer die VM: Volume statt Ordner, harte Grenze ohne Swap, Ports nur an 127.0.0.1 der VM."""
     vnc, app = vm_ports() or (VM_VNC_PORT, VM_APP_PORT)
     label = ["--label", f"{LABEL}={auftrag_id}"] if auftrag_id else []
     return [
         "docker", "create", "--name", NAME, "--memory", VM_SPEICHER, "--memory-swap", VM_SPEICHER, *label,
         "-v", f"{VOLUME}:{APP}", "-w", APP,
-        "-p", _bindung(adresse, vnc, 6090), "-p", _bindung(adresse, app, 3100),
+        "-p", _bindung("127.0.0.1", vnc, 6090), "-p", _bindung("127.0.0.1", app, 3100),
         "-e", "ENABLE_VNC=true", "-e", "NOVNC_PORT=6090", "-e", "PREVIEW_MODE=auto", "-e", "MAX_FIX_ATTEMPTS=1",
         IMAGE,
     ]
+
+
+# --- Tunnel vom PC zur VM ------------------------------------------------------------------------
+# Der Dienst haelt genau einen ssh-Prozess: 127.0.0.1:<pc> am PC -> 127.0.0.1:<vm> auf der VM.
+TUNNEL_FRIST = 15.0
+TUNNEL_PAUSE = 30.0
+_tunnel: Optional[Any] = None
+_tunnel_sperre = threading.Lock()
+_tunnel_versuch = -TUNNEL_PAUSE
+_job: Optional[int] = None
+
+
+def tunnel_datei() -> Path:
+    """Merkt den laufenden ssh-Prozess (pid und Kennzeichen), damit ein neuer Dienst ihn aufraeumen kann."""
+    return schalterdatei().with_name("vorschau-tunnel.json")
+
+
+def _weiterleitungen() -> Optional[List[str]]:
+    vm, pc = vm_ports(), pc_ports()
+    if vm is None or pc is None:
+        return None
+    return [f"127.0.0.1:{pc[0]}:127.0.0.1:{vm[0]}", f"127.0.0.1:{pc[1]}:127.0.0.1:{vm[1]}"]
+
+
+def tunnel_befehl() -> Optional[List[str]]:
+    """ssh ohne Shell, ohne Agent- und X11-Weiterleitung, nie interaktiv; endet, wenn ein Port nicht geht."""
+    ziel, wege = vm_ziel(), _weiterleitungen()
+    if ziel is None or wege is None:
+        return None
+    return ["ssh", "-N", "-T", "-a", "-x",
+            "-o", "BatchMode=yes", "-o", "ExitOnForwardFailure=yes",
+            "-o", "ForwardAgent=no", "-o", "ForwardX11=no",
+            "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=3", "-o", "ConnectTimeout=10",
+            "-L", wege[0], "-L", wege[1], "--", ziel]
+
+
+def _port_offen(port: int) -> bool:
+    try:
+        with socket.create_connection(("127.0.0.1", port), timeout=0.5):
+            return True
+    except OSError:
+        return False
+
+
+def _an_job_haengen(prozess: Any) -> None:
+    """Windows: ssh an ein Job-Objekt mit KILL_ON_JOB_CLOSE haengen. Endet der Dienst, endet ssh mit ihm."""
+    global _job
+    griff = getattr(prozess, "_handle", None)
+    if sys.platform != "win32" or griff is None:
+        return
+    try:
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.CreateJobObjectW.restype = ctypes.c_void_p
+        k32.SetInformationJobObject.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p, ctypes.c_ulong]
+        k32.AssignProcessToJobObject.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+        if _job is None:
+            class _Basis(ctypes.Structure):
+                _fields_ = [("a", ctypes.c_int64), ("b", ctypes.c_int64), ("flags", ctypes.c_ulong),
+                            ("min_ws", ctypes.c_size_t), ("max_ws", ctypes.c_size_t), ("prozesse", ctypes.c_ulong),
+                            ("affinitaet", ctypes.c_size_t), ("prioritaet", ctypes.c_ulong),
+                            ("klasse", ctypes.c_ulong)]
+
+            class _Erweitert(ctypes.Structure):
+                _fields_ = [("basis", _Basis), ("io", ctypes.c_uint64 * 6), ("p1", ctypes.c_size_t),
+                            ("p2", ctypes.c_size_t), ("p3", ctypes.c_size_t), ("p4", ctypes.c_size_t)]
+
+            job = k32.CreateJobObjectW(None, None)
+            info = _Erweitert()
+            info.basis.flags = 0x2000  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+            if not job or not k32.SetInformationJobObject(job, 9, ctypes.byref(info), ctypes.sizeof(info)):
+                logger.warning("Job-Objekt fuer den Tunnel nicht angelegt")
+                return
+            _job = job  # bleibt offen, solange der Dienst lebt
+        if not k32.AssignProcessToJobObject(_job, griff):
+            logger.warning("Tunnel nicht an das Job-Objekt gehaengt")
+    except (OSError, AttributeError):
+        logger.warning("Job-Objekt fuer den Tunnel nicht verfuegbar")
+
+
+def _stderr_lesen(prozess: Any) -> str:
+    try:
+        roh = prozess.stderr.read() if prozess.stderr else b""
+    except (OSError, ValueError):
+        return ""
+    return (roh.decode("utf-8", "replace") if isinstance(roh, bytes) else str(roh)).strip()
+
+
+def _stderr_abfuehren(prozess: Any) -> None:
+    """stderr des laufenden ssh leeren (sonst koennte die Leitung voll laufen) und ins Log schreiben."""
+    def _los() -> None:
+        try:
+            for zeile in prozess.stderr:
+                text = zeile.decode("utf-8", "replace") if isinstance(zeile, bytes) else str(zeile)
+                logger.info("Tunnel: %s", text.rstrip())
+        except (OSError, ValueError):
+            pass
+
+    if getattr(prozess, "stderr", None) is not None:
+        threading.Thread(target=_los, name="vorschau-tunnel-log", daemon=True).start()
+
+
+def _beenden(prozess: Any) -> None:
+    try:
+        prozess.terminate()
+        prozess.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        prozess.kill()
+        try:
+            prozess.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            logger.warning("Tunnel-Prozess endet nicht")
+    except OSError:
+        pass
+
+
+def _stoppen_ohne_sperre() -> None:
+    global _tunnel
+    if _tunnel is not None:
+        _beenden(_tunnel)
+        _tunnel = None
+    try:
+        tunnel_datei().unlink()
+    except OSError:
+        pass
+
+
+def tunnel_laeuft() -> bool:
+    return _tunnel is not None and _tunnel.poll() is None
+
+
+def tunnel_stoppen() -> None:
+    """Den Tunnel des Dienstes beenden. Wirft nie."""
+    with _tunnel_sperre:
+        _stoppen_ohne_sperre()
+
+
+def tunnel_starten(starter: Callable[..., Any] = subprocess.Popen, offen: Callable[[int], bool] = _port_offen,
+                   frist: float = TUNNEL_FRIST) -> Dict[str, Any]:
+    """Startet den Tunnel neu und wartet, bis beide Ports am PC antworten. Wirft nie; sagt, was passiert ist."""
+    global _tunnel, _tunnel_versuch
+    argv, pc = tunnel_befehl(), pc_ports()
+    if argv is None or pc is None:
+        return {"laeuft": False, "grund": vm_fehler() or "Der Tunnel zur VM ist nicht eingestellt."}
+    with _tunnel_sperre:
+        _tunnel_versuch = time.monotonic()
+        _stoppen_ohne_sperre()
+        belegt = [p for p in pc if offen(p)]
+        if belegt:
+            return {"laeuft": False, "grund": f"Port {belegt[0]} am PC ist schon belegt; der Tunnel startet nicht."}
+        flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if sys.platform == "win32" else 0
+        try:
+            prozess = starter(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+                              creationflags=flags)
+        except OSError as fehler:
+            return {"laeuft": False, "grund": f"ssh ließ sich nicht starten ({fehler})."}
+        _an_job_haengen(prozess)
+        ende = time.monotonic() + frist
+        while True:
+            if prozess.poll() is not None:
+                rest = _stderr_lesen(prozess)[:300]
+                return {"laeuft": False, "grund": f"Der Tunnel zur VM endete sofort. {rest}".strip()}
+            if all(offen(p) for p in pc):
+                break
+            if time.monotonic() >= ende:
+                _beenden(prozess)
+                return {"laeuft": False, "grund": "Der Tunnel zur VM kam nicht rechtzeitig zustande."}
+            time.sleep(0.2)
+        _tunnel = prozess
+        _stderr_abfuehren(prozess)
+        try:
+            tunnel_datei().parent.mkdir(parents=True, exist_ok=True)
+            tunnel_datei().write_text(json.dumps({"pid": prozess.pid, "weg": argv[argv.index("-L") + 1], "ziel": argv[-1]}),
+                                      encoding="utf-8")
+        except OSError:
+            logger.warning("Tunnel-Datei nicht geschrieben")
+        return {"laeuft": True}
+
+
+def _befehlszeile(pid: int) -> str:
+    """Kommandozeile eines Prozesses (leer, wenn es ihn nicht gibt oder sie nicht lesbar ist)."""
+    if sys.platform != "win32":
+        try:
+            return Path(f"/proc/{int(pid)}/cmdline").read_bytes().replace(b"\0", b" ").decode("utf-8", "replace")
+        except OSError:
+            return ""
+    try:
+        r = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command",
+                            f"(Get-CimInstance Win32_Process -Filter 'ProcessId={int(pid)}').CommandLine"],
+                           capture_output=True, text=True, timeout=30,
+                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    return (r.stdout or "").strip()
+
+
+def _pid_beenden(pid: int) -> None:
+    import signal
+
+    try:
+        os.kill(int(pid), signal.SIGTERM)
+    except OSError:
+        pass
+
+
+def tunnel_aufraeumen(befehlszeile: Callable[[int], str] = _befehlszeile,
+                      beenden: Callable[[int], None] = _pid_beenden) -> bool:
+    """Beim Dienststart: einen ssh-Tunnel eines frueheren Dienstes beenden, nur wenn die Kommandozeile passt.
+
+    ``True`` heisst: ein alter Tunnel wurde beendet. Wirft nie.
+    """
+    datei = tunnel_datei()
+    try:
+        stand = json.loads(datei.read_text(encoding="utf-8"))
+        pid, weg, ziel = int(stand["pid"]), str(stand["weg"]), str(stand["ziel"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+    finally:
+        try:
+            datei.unlink()
+        except OSError:
+            pass
+    zeile = befehlszeile(pid).strip()
+    if "ssh" not in zeile.lower() or f"-L {weg}" not in zeile or not zeile.endswith(f" {ziel}"):
+        return False
+    beenden(pid)
+    logger.info("Alten Vorschau-Tunnel (pid %s) beendet", pid)
+    return True
+
+
+def tunnel_nachziehen(lage_lesen: Optional[Callable[[], Dict[str, Any]]] = None, faden: bool = True) -> bool:
+    """Selbstheilung, wenn die Seite keine Vorschau sieht: fehlt der Tunnel, laeuft aber die Sandbox, neu starten.
+
+    Hoechstens alle 30 s ein Blick auf die VM (ssh), damit das Abfragen der Seite sie nicht flutet.
+    ``True`` heisst: ein neuer Tunnel wurde angestossen. Wirft nie.
+    """
+    global _tunnel_versuch
+    if not auf_vm() or tunnel_laeuft() or _tunnel_sperre.locked():
+        return False
+    if time.monotonic() - _tunnel_versuch < TUNNEL_PAUSE:
+        return False
+    _tunnel_versuch = time.monotonic()
+    if not (lage_lesen or lage)().get("laeuft"):
+        if _tunnel is not None:
+            tunnel_stoppen()
+        return False
+
+    def _los() -> None:
+        logger.info("Vorschau-Tunnel nachgezogen: %s", tunnel_starten())
+
+    if faden:
+        threading.Thread(target=_los, name="vorschau-tunnel", daemon=True).start()
+    else:
+        _los()
+    return True
 
 
 def lage(ausfuehren: Callable[..., Any] = subprocess.run) -> Dict[str, Any]:
@@ -418,11 +674,12 @@ def _starten_vm(auftrag: Dict[str, Any], ordner: Path, ausfuehren: Callable[...,
         daten, gepackt, _ = archiv(ordner)
     except SpiegelFehler as spiegel:
         return {"gestartet": False, "grund": str(spiegel)}
+    tunnel_stoppen()
     try:
         _docker(["docker", "rm", "-f", NAME], ausfuehren, capture_output=True, text=True, timeout=60)
         _docker(["docker", "volume", "rm", "-f", VOLUME], ausfuehren, capture_output=True, text=True, timeout=60)
         schritte = (
-            (befehl_vm(auftrag.get("id"), vm_adresse() or ""), None),
+            (befehl_vm(auftrag.get("id")), None),
             (["docker", "cp", "-", f"{NAME}:{APP}"], daten),
             (["docker", "start", NAME], None),
         )
@@ -436,6 +693,11 @@ def _starten_vm(auftrag: Dict[str, Any], ordner: Path, ausfuehren: Callable[...,
                 return {"gestartet": False, "grund": (rest or f"{argv[1]} scheiterte").strip()[:300]}
     except (OSError, subprocess.SubprocessError) as fehler_:
         return {"gestartet": False, "grund": f"docker auf der VM liess sich nicht ausfuehren ({fehler_})"}
+    tunnel = tunnel_starten()
+    if not tunnel.get("laeuft"):
+        # Die Sandbox laeuft; der Tunnel wird beim naechsten Blick der Seite erneut versucht.
+        return {"gestartet": False, "auftrag": auftrag.get("id"), "vm": True,
+                "grund": f"Die Sandbox läuft auf der VM, aber der Tunnel zum PC fehlt: {tunnel.get('grund')}"}
     return {"gestartet": True, "auftrag": auftrag.get("id"), "ordner": str(ordner), "vm": True,
             "dateien": len(gepackt)}
 
