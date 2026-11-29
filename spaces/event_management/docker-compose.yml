@@ -217,11 +217,15 @@ services:
       EVENT_SITZUNG_GEHEIMNIS_FILE: /run/secrets/event-sitzung-geheimnis
       TELEGRAM_BOT_TOKEN_FILE: /run/secrets/event-telegram-token
       EVENT_SMTP_PASSWORT_FILE: /run/secrets/event-smtp-passwort
+      # Dienst-Anmeldung der VibeMind-App: der Schluessel als Datei. Die Route gibt es nur mit
+      # EVENT_VIBEMIND_ANMELDUNG=1 und EVENT_VIBEMIND_PERSON in laufzeit/event-app.env (Vorgabe aus).
+      EVENT_VIBEMIND_SCHLUESSEL_FILE: /run/secrets/event-vibemind-schluessel
     secrets:
       - event-app-dsn
       - event-sitzung-geheimnis
       - event-telegram-token
       - event-smtp-passwort
+      - event-vibemind-schluessel
     ports:
       - "127.0.0.1:8170:8170"
     networks:
@@ -391,6 +395,8 @@ secrets:
     file: ./laufzeit/event-telegram-token
   event-smtp-passwort:
     file: ./laufzeit/event-smtp-passwort
+  event-vibemind-schluessel:
+    file: ./laufzeit/event-vibemind-schluessel
 
 volumes:
   event-management-claw-state:
