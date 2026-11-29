@@ -19,6 +19,8 @@ export type GraphNode = {
   level?: number
   parentId?: string
   domain?: string
+  /** Konzept im Notizen-Graphen: die 3D-Ansicht zeichnet es mit Leuchtrand und Mindestgröße. */
+  hervorgehoben?: boolean
 }
 
 export type GraphEdge = {

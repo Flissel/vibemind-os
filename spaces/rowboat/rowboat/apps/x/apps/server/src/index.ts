@@ -11,3 +11,4 @@ export {
   EMBED_CLOSE_UNAUTHORIZED, EMBED_UNSUPPORTED, EMBED_TOO_LARGE, EMBED_MAX_MESSAGE_BYTES,
   type EmbedBridge, type EmbedBridgeOptions, type EmbedSender,
 } from './embed-bridge.js';
+export { embedPfadPruefen, EMBED_PFAD_KANAELE, EMBED_FORBIDDEN_PATH, type EmbedPfadDeps } from './embed-pfad.js';

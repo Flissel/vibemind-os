@@ -6,7 +6,8 @@ import { WorkDir } from '@x/core/dist/config/config.js';
 // VibeMind (#330, Task 17 fix round 3): app:// gate moved into core, where it
 // follows EMBED_IS_TRUSTED and is tested for both values.
 import { embedMayServe } from '@x/core/dist/security/restricted-principal.js';
-import { generateEmbedToken, startEmbedBridge, type EmbedBridge } from '@x/server';
+import { resolveWorkspacePath } from '@x/core/dist/workspace/workspace.js';
+import { embedPfadPruefen, generateEmbedToken, startEmbedBridge, type EmbedBridge, type EmbedPfadDeps } from '@x/server';
 import { isEmbedUnsupportedInvoke } from '@x/shared/dist/embed-channels.js';
 import { invokeIpcChannel, listInvokeChannels } from './ipc.js';
 import { setEmbedSink } from './embed-sink.js';
@@ -32,12 +33,21 @@ export async function startEmbedHost(options: {
 }): Promise<void> {
   if (bridge) return;
   const token = generateEmbedToken();
+  // B5: auf dem Einbettungsweg kein Pfad, der ueber eine Ordner-Verknuepfung aus dem Arbeitsordner fuehrt.
+  const pfadDeps: EmbedPfadDeps = {
+    root: () => resolveWorkspacePath(''),
+    resolve: resolveWorkspacePath,
+    realpath: (p) => fs.realpath(p),
+    log: (message) => console.warn(message),
+  };
   const live = await startEmbedBridge({
     token,
-    invoke: (channel, sender, args) =>
+    invoke: async (channel, sender, args) => {
+      await embedPfadPruefen(channel, args, pfadDeps);
       // VibeMind (#330, Task 17): 'embed'. Fix round 3: restricted only while
       // core's EMBED_IS_TRUSTED is false; trusted, it is treated as the renderer.
-      invokeIpcChannel(channel, { sender } as unknown as IpcMainInvokeEvent, args, 'embed'),
+      return invokeIpcChannel(channel, { sender } as unknown as IpcMainInvokeEvent, args, 'embed');
+    },
     invokeChannels: listInvokeChannels,
     isUnsupported: isEmbedUnsupportedInvoke,
     // VibeMind (#330, Task 17 fix round 1, review I-1): app://workspace/<path>
