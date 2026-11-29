@@ -69,6 +69,12 @@ class AuftragsTabelle:
         return self._req("GET", params={"order": "angelegt.desc", "limit": str(limit),
                                         "select": "capability,agent,status,angelegt,begonnen,beendet"})
 
+    def offene_faehigkeiten(self, limit: int = 50) -> List[dict]:
+        """Nur die Faehigkeit jedes offenen oder laufenden Auftrags (core/satz_ergaenzen): fuer die
+        Zaehlung je Bereich, ohne Auftragstext."""
+        return self._req("GET", params={"status": "in.(offen,laeuft)", "select": "capability",
+                                        "limit": str(limit)})
+
     def recherchen_laufend(self, limit: int = 20) -> List[dict]:
         """Laufende Recherchen des Gehirns (core/recherche_bubble)."""
         return self._req("GET", params={"status": "eq.laeuft", "uebergabe->recherche": "not.is.null",

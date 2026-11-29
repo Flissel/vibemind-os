@@ -2370,6 +2370,11 @@ async def decision_graph_stats(request: Request):
     from core import weiche as _weiche
 
     out["weiche_schatten"] = dict(_weiche._SCHATTEN.zaehler) if _weiche._SCHATTEN is not None else {}
+    # Schritt 2c: je Teil des Ereignisses, wie oft er da war, zu spaet kam oder scheiterte.
+    from core import satz_ergaenzen as _ergaenzen
+
+    out["satz_ergaenzen"] = {"an": _ergaenzen.an(), "zeit_s": _ergaenzen.zeitgrenze_s(),
+                             "teile": {t: dict(z) for t, z in _ergaenzen.zaehler.items()}}
     return JSONResponse(out)
 
 
@@ -3248,6 +3253,10 @@ async def multihop_execute(request: Request):
             return None
 
     _stufen(_sp.beginnen)
+    # Schritt 2c: das Ereignis des Satzes entsteht vor der Wahl und wird ergaenzt
+    # (core/satz_ergaenzen.py). Es haengt an ``request.state.satz_ereignis``; am Zuordnen
+    # aendert es noch nichts. Die Zeit dafuer zaehlt zur Etage "eingang".
+    await _ereignis_vor_der_wahl(request)
     try:
         antwort = await _multihop_execute(request)
     except BaseException:
@@ -3260,6 +3269,47 @@ async def multihop_execute(request: Request):
     await _entscheidung_melden(request, fertig, kontext_space, (time.monotonic() - beginn) * 1000,
                                stufen=_stufen(_sp.abholen))
     return fertig
+
+
+async def _ereignis_bauen(request: Request) -> Any:
+    """Das Ereignis des Satzes aus dem Body (core/satz_ereignis.py), oder ``None``. Der Beleg
+    "getippt" wird wie im Ausfuehrer geprueft (core/desktop_tagesrest.herkunft_pruefen)."""
+    try:
+        from core.desktop_tagesrest import KOPF_EINGABE, herkunft_pruefen
+        from core.satz_ereignis import SatzEreignis
+
+        body = await request.json()
+        intent = body.get("intent") if isinstance(body, dict) else None
+        kontext = body.get("context") if isinstance(body, dict) else None
+        beleg = herkunft_pruefen(kontext, intent if isinstance(intent, str) else "",
+                                 request.headers.get(KOPF_EINGABE),
+                                 plan_vom_aufrufer=isinstance(body, dict) and body.get("plan") is not None)
+        return SatzEreignis.aus_body(body, beleg_geprueft=beleg == "getippt")
+    except Exception as e:  # noqa: BLE001
+        logger.debug(f"[ereignis] nicht gebaut: {type(e).__name__}")
+        return None
+
+
+async def _ereignis_vor_der_wahl(request: Request) -> None:
+    """Baut das Ereignis, laesst das Gehirn es ergaenzen (Verlauf, Offenes, letzte Aenderungen,
+    Kandidaten, Erinnerung) und haengt es an ``request.state.satz_ereignis``. Wartet hoechstens
+    die Zeitgrenze von core/satz_ergaenzen. Wirft nie; ohne Ereignis bleibt alles wie bisher."""
+    try:
+        ereignis = await _ereignis_bauen(request)
+        request.state.satz_ereignis = ereignis
+        if ereignis is None:
+            return
+        from core import satz_ergaenzen as _se
+
+        if not _se.an():
+            return
+        pe = getattr(request.app.state, "plan_executor", None)
+        quellen = _se.quellen_bauen(
+            ereignis, graph=getattr(request.app.state, "decision_graph", None),
+            kg=getattr(request.app.state, "qdrant_kg", None) or getattr(pe, "kg", None))
+        request.state.satz_ereignis = await asyncio.to_thread(_se.ergaenzen, ereignis, quellen)
+    except Exception as e:  # noqa: BLE001
+        logger.debug(f"[ereignis] vor der Wahl uebersprungen: {type(e).__name__}")
 
 
 async def _entscheidung_melden(request: Request, antwort: Any, kontext_space: Optional[str],
@@ -3295,21 +3345,12 @@ async def _entscheidung_melden(request: Request, antwort: Any, kontext_space: Op
         except Exception:  # noqa: BLE001
             body = None
             laenge = None
-        # Schritt 2b-0: das Ereignis des Satzes (core/satz_ereignis.py), hier nur zum Festhalten,
-        # was bekannt war. Am Zuordnen aendert es nichts. Der Beleg "getippt" wird wie im
-        # Ausfuehrer geprueft (core/desktop_tagesrest.herkunft_pruefen).
-        try:
-            from core.desktop_tagesrest import KOPF_EINGABE, herkunft_pruefen
-            from core.satz_ereignis import SatzEreignis
-
-            kontext = body.get("context") if isinstance(body, dict) else None
-            beleg = herkunft_pruefen(kontext, intent if isinstance(intent, str) else "",
-                                     request.headers.get(KOPF_EINGABE),
-                                     plan_vom_aufrufer=isinstance(body, dict) and body.get("plan") is not None)
-            ereignis = SatzEreignis.aus_body(body, beleg_geprueft=beleg == "getippt")
-        except Exception as e:  # noqa: BLE001
-            logger.debug(f"[ereignis] nicht gebaut: {type(e).__name__}")
-            ereignis = None
+        # Schritt 2b-0 und 2c: das Ereignis des Satzes (core/satz_ereignis.py), wie es vor der
+        # Wahl gebaut und ergaenzt wurde (_ereignis_vor_der_wahl). Hier wird festgehalten, was
+        # bekannt war. Fehlt es (Aufruf an der Route vorbei), wird es ohne Ergaenzung gebaut.
+        ereignis = getattr(request.state, "satz_ereignis", None)
+        if ereignis is None:
+            ereignis = await _ereignis_bauen(request)
         routed_via = None
         pe = getattr(request.app.state, "plan_executor", None)
         recorder = getattr(pe, "recorder", None)

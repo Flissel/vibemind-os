@@ -30,7 +30,9 @@ ERLAUBT = {"trace_id", "ts", "reiter", "laenge", "weg", "stufe", "ok", "dauer_ms
            # Stufen-Protokoll (Baustufe B): nur Kennungen und Zahlen, siehe test_stufen_protokoll.py
            "stufen_etage", "stufen_station", "stufen_ms",
            # Schritt 2b-0: Feldnamen des Ereignisses, siehe test_satz_ereignis.py
-           "wusste", "eingabe_art", "kontext_hinweise"}
+           "wusste", "eingabe_art", "kontext_hinweise",
+           # Schritt 2c: die Sitzung der App als Kennung, siehe test_satz_ergaenzen.py
+           "sitzung"}
 
 
 class Attrappe:

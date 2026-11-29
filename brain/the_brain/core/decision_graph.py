@@ -513,7 +513,8 @@ class DecisionGraph:
 
     _ENTSCHEIDUNG_CYPHER = """
         MERGE (s:Satz {id: $trace_id})
-        SET s.ts = coalesce(s.ts, $ts), s.reiter = $reiter, s.laenge = $laenge, s.text = $text
+        SET s.ts = coalesce(s.ts, $ts), s.reiter = $reiter, s.laenge = $laenge, s.text = $text,
+            s.sitzung = $sitzung
         MERGE (e:Entscheidung {id: $eid})
         SET e.weg = $weg, e.stufe = $stufe, e.ok = $ok, e.dauer_ms = $dauer_ms,
             e.bereich_quelle = $bereich_quelle, e.ts = coalesce(e.ts, $ts),
@@ -575,6 +576,39 @@ class DecisionGraph:
         except Exception:  # noqa: BLE001
             return {"wusste": None, "eingabe_art": None, "kontext_hinweise": None}
 
+    @staticmethod
+    def _sitzung(wert: Any) -> Optional[str]:
+        """Die Sitzung als Kennung (Buchstaben, Ziffern, ``_ . : -``, hoechstens 80), sonst None."""
+        import re
+
+        return wert if isinstance(wert, str) and re.match(r"^[A-Za-z0-9][A-Za-z0-9_.:\-]{0,79}$", wert) else None
+
+    _VERLAUF_FELDER = ("spur", "ts", "weg", "ok", "bereich")
+
+    def verlauf_der_sitzung(self, sitzung: Any, limit: int = 3, timeout_s: float = 0.3) -> List[Dict[str, Any]]:
+        """Die letzten Saetze einer Sitzung, juengste zuerst: Kennung, Zeit, Weg, ok, Bereich.
+        OHNE Satztext: die Abfrage holt ``s.text`` gar nicht erst (core/satz_ergaenzen.py).
+        Ohne Neo4j aus dem Spiegel im Speicher. Wirft bei einem Neo4j-Fehler."""
+        sitzung = self._sitzung(sitzung)
+        if sitzung is None:
+            return []
+        limit = max(1, min(int(limit), 20))
+        if self._connected:
+            from neo4j import Query
+
+            with self._driver.session() as s:
+                return s.run(Query(
+                    """
+                    MATCH (s:Satz {sitzung: $sitzung})-[:ENTSCHIEDEN_DURCH]->(e:Entscheidung)
+                    OPTIONAL MATCH (e)-[:WAEHLT]->(b:Bereich)
+                    RETURN s.id AS spur, e.ts AS ts, e.weg AS weg, e.ok AS ok, b.id AS bereich
+                    ORDER BY e.ts DESC LIMIT $limit
+                    """, timeout=float(timeout_s)), sitzung=sitzung, limit=limit).data()
+        zeilen = [{"spur": w.get("trace_id"), "ts": w.get("ts"), "weg": w.get("weg"), "ok": w.get("ok"),
+                   "bereich": w.get("bereich")}
+                  for w in list(self._mem_entscheidungen) if w.get("sitzung") == sitzung]
+        return sorted(zeilen, key=lambda z: -(z.get("ts") or 0))[:limit]
+
     def upsert_entscheidung(self, eintrag: Dict[str, Any], timeout_s: float = 2.0) -> bool:
         """Ein Satz und seine Entscheidung (core/entscheidung_graph.py). Satzanfang wie
         Plan.intent (hoechstens 300 Zeichen), nie die Antwort.
@@ -602,6 +636,8 @@ class DecisionGraph:
             "text": eintrag.get("text") if isinstance(eintrag.get("text"), str) else None,
             "faehigkeit": eintrag.get("faehigkeit"),
             "schritte": eintrag.get("schritte"),
+            # Schritt 2c: die Sitzung der App (neu mit jedem Start), fuer den Verlauf je Sitzung.
+            "sitzung": self._sitzung(eintrag.get("sitzung")),
             **self._stufen_listen(eintrag),
             **self._wusste(eintrag),
         }

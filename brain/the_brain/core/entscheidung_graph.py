@@ -294,6 +294,8 @@ def eintrag_bauen(daten: Any, *, satz: Any = None, reiter: Any = None, laenge: A
             **wusste_aus(ereignis),
             "trace_id": trace_id,
             "ts": time.time(),
+            # Schritt 2c: die Sitzung der App, damit der Verlauf je Sitzung lesbar ist.
+            "sitzung": getattr(ereignis, "sitzung", None) if ereignis is not None else None,
             "reiter": reiter_kennung,
             "laenge": int(laenge) if isinstance(laenge, int) and laenge >= 0 else None,
             "weg": weg,
