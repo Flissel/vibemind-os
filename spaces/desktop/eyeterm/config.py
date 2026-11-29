@@ -59,6 +59,7 @@ class AppConfig:
     camera_index: int = 0
     kamera_zeitgrenze_s: float = 10.0
     blick_haltbar_s: float = 1.0  # aelter = nicht mehr gueltig
+    kalibrierung_ohne_gesicht_s: float = 5.0  # so lange ohne Gesicht: Kalibrierung abbrechen
 
     @classmethod
     def from_env(cls, env: Optional[Mapping[str, str]] = None) -> "AppConfig":
