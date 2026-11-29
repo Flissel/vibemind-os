@@ -86,9 +86,11 @@
       hinweis: wurzel.querySelector('.etg-hinweis'), seite: wurzel.querySelector('.etg-seite'),
       gebuendelt: true, seitS: 0, arten: new Set(Object.keys(L.ARTEN)), ausgang: '',
       gruppeKey: null, befehlId: null, signatur: null,
+      mess: null, tafel: false, falschOffen: false,     // Messlatte: Zahlen, Tafel offen, Soll-Wahl offen
       alle: [], befehle: [], gruppen: [], straenge: [], feste: [], wahl: [], bildOffen: false,
     };
     leiste();
+    messLaden();
     if (letzteAntwort) daten(letzteAntwort);
     const meins = z;
     try {
@@ -206,7 +208,7 @@
     if (!z) return;
     z.alle = L.befehleAus(antwort);
     z.textAus = !!(antwort && antwort.text_ausgeblendet);
-    const signatur = z.alle.map(b => b.id + ':' + b.ok + ':' + b.dauerMs + ':' + b.bereich).join(',');
+    const signatur = z.alle.map(b => b.id + ':' + b.ok + ':' + b.dauerMs + ':' + b.bereich + ':' + b.urteil + ':' + b.sollBereich).join(',');
     if (signatur !== z.signatur || z.seitS) { z.signatur = signatur; neuZeichnen(false); }
   }
 
@@ -353,6 +355,132 @@
       box.appendChild(k);
     });
     const zahl = document.createElement('span'); zahl.className = 'etg-zahl etg-klein'; box.appendChild(zahl);
+
+    const mess = document.createElement('button');
+    mess.className = 'etg-mess';
+    mess.title = 'Messlatte: wie oft das Gehirn richtig lag und wie lange die Etagen brauchen';
+    mess.textContent = 'Messlatte';
+    mess.onclick = () => { z.tafel = !z.tafel; z.befehlId = null; if (z.tafel) messLaden(); hervorheben(); seiteZeigen(); };
+    box.appendChild(mess);
+  }
+
+  // ── Messlatte: Zahlen laden, Urteil speichern ─────────────────────────
+  async function messLaden() {
+    const meins = z;
+    try {
+      const r = await fetch('/api/messlatte');
+      if (!r.ok) throw new Error('Antwort ' + r.status);
+      const daten = await r.json();
+      if (z !== meins) return;
+      z.mess = daten; z.messFehler = '';
+    } catch (e) {
+      if (z !== meins) return;
+      z.messFehler = 'Messlatte nicht erreichbar.';
+    }
+    const knopf = z.wurzel.querySelector('.etg-mess');
+    if (knopf) knopf.textContent = 'Messlatte' + (z.mess && L.quoteText(z.mess) ? ': ' + L.quoteText(z.mess) : '');
+    if (z.tafel) seiteZeigen();
+  }
+
+  async function urteilSpeichern(befehl, urteil, sollBereich) {
+    const meins = z;
+    z.urteilMeldung = 'speichere …'; seiteZeigen();
+    try {
+      const r = await fetch('/api/entscheidung/' + encodeURIComponent(befehl.spur) + '/urteil', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ urteil, soll_bereich: sollBereich || null }),
+      });
+      const antwort = await r.json().catch(() => ({}));
+      if (z !== meins) return;
+      if (!r.ok || !antwort.ok) throw new Error(antwort.error || ('Antwort ' + r.status));
+      befehl.urteil = urteil; befehl.sollBereich = urteil === 'falsch' ? (sollBereich || '') : '';
+      z.falschOffen = false; z.urteilMeldung = '';
+      messLaden();
+    } catch (e) {
+      if (z !== meins) return;
+      z.urteilMeldung = 'Nicht gespeichert: ' + e.message;
+    }
+    seiteZeigen();
+  }
+
+  // Der Block "Was das Gehirn wusste" im Detail eines Befehls: je Teil des Ereignisses, ob er da war.
+  function wissenBlock(befehl) {
+    const liste = L.wissenListe(befehl);
+    const kopf = '<div class="etg-klein" style="margin-top:10px">Was das Gehirn wusste</div>';
+    if (!liste) return kopf + '<div class="etg-klein">Bei diesem Satz noch nicht erfasst.</div>';
+    const art = befehl.eingabeArt && befehl.eingabeArt !== 'unbekannt'
+      ? ' <span class="etg-klein">Eingabe: ' + esc(L.EINGABE_NAMEN[befehl.eingabeArt] || befehl.eingabeArt) + '</span>' : '';
+    return kopf + '<div style="display:flex;flex-wrap:wrap;gap:4px;margin-top:4px">' +
+      liste.map(t => '<span style="padding:1px 6px;border-radius:9px;font-size:11px;border:1px solid ' +
+        (t.da ? '#2e7d4f;color:#a5d6a7' : '#2b3a50;color:#5d6b7d') + '">' + (t.da ? '✓ ' : '– ') + esc(t.name) + '</span>').join('') +
+      '</div>' + (art ? '<div style="margin-top:4px">' + art + '</div>' : '') +
+      (befehl.kontextHinweise.length ? '<div class="etg-klein" style="margin-top:4px">Weggelassen, weil unlesbar: ' +
+        esc(befehl.kontextHinweise.join(', ')) + '</div>' : '');
+  }
+
+  // Der Block "War das richtig?" im Detail eines Befehls.
+  function urteilBlock(befehl) {
+    if (!befehl.spur) return '';
+    const stand = befehl.urteil === 'richtig' ? 'Von dir als <b style="color:#66bb6a">richtig</b> markiert.'
+      : befehl.urteil === 'falsch' ? 'Von dir als <b style="color:#ef5350">falsch</b> markiert' +
+        (befehl.sollBereich ? ', gehört zu <b>' + esc(befehl.sollBereich) + '</b>.' : '.')
+      : 'War das der richtige Weg?';
+    const bereiche = (z.mess && Array.isArray(z.mess.bereiche)) ? z.mess.bereiche : [];
+    const wahl = z.falschOffen
+      ? '<div style="margin-top:6px">Wohin hätte es gehört? <select data-soll><option value="">weiß ich nicht</option>' +
+        bereiche.map(b => '<option value="' + esc(b) + '"' + (b === befehl.sollBereich ? ' selected' : '') + '>' + esc(b) + '</option>').join('') +
+        '</select> <button data-falsch-speichern>speichern</button></div>' : '';
+    return '<div class="etg-urteil" style="margin:10px 0;padding:8px;border:1px solid #223044;border-radius:6px">' +
+      '<div>' + stand + '</div><div style="margin-top:6px;display:flex;gap:6px;flex-wrap:wrap">' +
+      '<button data-urteil="richtig" style="color:#66bb6a">richtig</button>' +
+      '<button data-urteil="falsch" style="color:#ef5350">falsch</button>' +
+      (befehl.urteil ? '<button data-urteil="">zurücknehmen</button>' : '') + '</div>' + wahl +
+      (z.urteilMeldung ? '<div class="etg-klein" style="margin-top:6px">' + esc(z.urteilMeldung) + '</div>' : '') + '</div>';
+  }
+
+  function urteilVerdrahten(befehl) {
+    z.seite.querySelectorAll('[data-urteil]').forEach(el => { el.onclick = () => {
+      const u = el.dataset.urteil;
+      if (u === 'falsch') { z.falschOffen = true; z.urteilMeldung = ''; seiteZeigen(); return; }
+      urteilSpeichern(befehl, u, '');
+    }; });
+    const speichern = z.seite.querySelector('[data-falsch-speichern]');
+    if (speichern) speichern.onclick = () => urteilSpeichern(befehl, 'falsch', z.seite.querySelector('[data-soll]').value);
+  }
+
+  // Die Tafel der Messlatte in der Seitenleiste. Nur Zahlen und Kennungen.
+  function tafelZeigen() {
+    const m = z.mess;
+    const kopf = '<a data-tafel-zu>← zurück zu den Wegen</a><h3 style="margin-top:10px">Messlatte</h3>';
+    if (!m) { z.seite.innerHTML = kopf + '<div class="etg-klein">' + esc(z.messFehler || 'lädt …') + '</div>'; }
+    else {
+      const zeile = (a, b) => '<tr><td>' + a + '</td><td class="r">' + b + '</td></tr>';
+      const paar = c => c.richtig + ' richtig · ' + c.falsch + ' falsch';
+      const etagen = L.ETAGEN.filter(e => m.zeit_je_etage_ms && m.zeit_je_etage_ms[e.id]);
+      z.seite.innerHTML = kopf +
+        '<div class="etg-klein">Die letzten ' + esc(Math.round(m.tage)) + ' Tage · ' + esc(m.saetze) + ' Sätze · ' +
+        esc(m.beurteilt) + ' davon beurteilt</div>' +
+        '<p style="font-size:15px;margin:10px 0">' + esc(L.quoteText(m)) +
+        (m.quote !== null && m.quote !== undefined ? ' (' + Math.round(m.quote * 100) + ' %)' : '') + '</p>' +
+        (m.beurteilt < 20 ? '<p class="etg-klein">Unter 20 beurteilten Sätzen sagt die Quote wenig. Markiere Sätze im Detail eines Befehls.</p>' : '') +
+        (Object.keys(m.je_bereich || {}).length ? '<div class="etg-klein" style="margin-top:8px">Je Bereich</div><table>' +
+          Object.keys(m.je_bereich).map(b => zeile(esc(b), esc(paar(m.je_bereich[b])))).join('') + '</table>' : '') +
+        (Object.keys(m.je_art || {}).length ? '<div class="etg-klein" style="margin-top:8px">Je Art des Wegs</div><table>' +
+          Object.keys(m.je_art).map(a => zeile(esc((L.ARTEN[a] || {}).name || a), esc(paar(m.je_art[a])))).join('') + '</table>' : '') +
+        ((m.verwechslungen || []).length ? '<div class="etg-klein" style="margin-top:8px">Verwechslungen</div><table>' +
+          m.verwechslungen.map(v => zeile(esc(v.ist) + ' → ' + esc(v.soll), esc(v.anzahl) + '×')).join('') + '</table>' : '') +
+        '<div class="etg-klein" style="margin-top:8px">Ausgang aller Sätze</div><table>' +
+        Object.keys(m.ausgaenge || {}).map(a => zeile(esc((L.AUSGAENGE[a] || {}).name || a), esc(m.ausgaenge[a]))).join('') + '</table>' +
+        '<div class="etg-klein" style="margin-top:8px">Mittlere Zeit je Art des Wegs</div><table>' +
+        Object.keys(m.zeit_je_art_ms || {}).map(a => zeile(esc((L.ARTEN[a] || {}).name || a) + ' <span class="etg-klein">(' +
+          esc(m.zeit_je_art_ms[a].anzahl) + ')</span>', esc(L.dauerText(m.zeit_je_art_ms[a].mittel)))).join('') + '</table>' +
+        (etagen.length ? '<div class="etg-klein" style="margin-top:8px">Mittlere Zeit je Etage</div><table>' +
+          etagen.map(e => zeile(esc(e.name) + ' <span class="etg-klein">(' + esc(m.zeit_je_etage_ms[e.id].anzahl) + ')</span>',
+            esc(L.dauerText(m.zeit_je_etage_ms[e.id].mittel)))).join('') + '</table>'
+          : '<p class="etg-klein">Noch keine Zeiten je Etage: Dafür braucht es Sätze mit Stufen-Protokoll.</p>') +
+        '<p class="etg-klein">Quelle der Sätze: ' + esc(m.quelle === 'neo4j' ? 'Graph' : 'Zwischenspeicher') + '.</p>';
+    }
+    z.seite.querySelector('[data-tafel-zu]').onclick = () => { z.tafel = false; seiteZeigen(); };
   }
 
   // ── Liste rechts ──────────────────────────────────────────────────────
@@ -380,18 +508,24 @@
   function seiteZeigen() {
     if (!z) return;
     const jetzt = Date.now() / 1000, befehl = gewaehlterBefehl(), gruppe = gewaehlteGruppe();
+    if (z.letzterBefehl !== (befehl ? befehl.id : null)) {     // anderer Befehl: Soll-Wahl schliessen
+      z.letzterBefehl = befehl ? befehl.id : null; z.falschOffen = false; z.urteilMeldung = '';
+    }
+    if (z.tafel && !befehl) { tafelZeigen(); return; }
     if (befehl) {
       const farbe = L.ARTEN[befehl.art].farbe;
       z.seite.innerHTML = '<a data-zurueck>← zurück</a><h3 style="margin-top:10px">' + satzText(befehl) + '</h3>' +
         '<div class="etg-klein">' + esc(L.alterText(befehl.ts, jetzt)) + ' · ' + vonNach(befehl) + ' · gesamt ' +
         esc(L.dauerText(befehl.dauerMs)) + ' · <span style="color:' + farbe + '">' + esc(L.ARTEN[befehl.art].name) +
-        '</span> · Ausgang: ' + esc(L.AUSGAENGE[befehl.ausgang].name) + '</div>' + wegTabelle(befehl.weg, farbe) +
+        '</span> · Ausgang: ' + esc(L.AUSGAENGE[befehl.ausgang].name) + '</div>' + urteilBlock(befehl) +
+        wegTabelle(befehl.weg, farbe) + wissenBlock(befehl) +
         (befehl.faehigkeit ? '<p class="etg-klein">Fähigkeit: ' + esc(befehl.faehigkeit) + '</p>' : '') +
         (befehl.nurReiter ? '<p class="etg-klein">Der Bereich ist nur der Reiter; die Antwort nannte kein Ziel.</p>' : '') +
         '<p class="etg-klein">' + (befehl.gemessen
           ? 'Dauer je Stufe vom Gehirn gemessen. Die Prüfung läuft innerhalb der Ausführung und hat keine eigene Zeit.'
           : 'Älterer Satz ohne Stufen-Protokoll: nur die entscheidende Etage ist bekannt, ohne Dauer je Stufe.') + '</p>';
       z.seite.querySelector('[data-zurueck]').onclick = () => { z.befehlId = null; hervorheben(); seiteZeigen(); };
+      urteilVerdrahten(befehl);
       return;
     }
     const zeigen = gruppe ? [gruppe] : z.gruppen;

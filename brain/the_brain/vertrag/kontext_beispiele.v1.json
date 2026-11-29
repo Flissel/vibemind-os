@@ -1,0 +1,53 @@
+{
+  "hinweis": "Erfundene Beispiele fuer den Kontext, den die App mit einem Satz an das Gehirn schickt (context von POST /api/multihop/execute). Dieselbe Datei liegt im Gehirn unter brain/the_brain/vertrag/. Wer ein Feld aendert, aendert beide und die Tests auf beiden Seiten.",
+  "beispiele": [
+    {
+      "name": "getippt in einer offenen Bubble",
+      "context": {
+        "space": "ideas",
+        "ansicht": "bubble",
+        "vorheriger_reiter": "sales",
+        "bubble": { "id": "0a1b2c3d", "title": "Thema A" },
+        "cards": [
+          { "id": "0a1b2c3d-0000-4000-8000-000000000001", "title": "Karte 1", "format": "note", "score": 3 },
+          { "id": "0a1b2c3d-0000-4000-8000-000000000002", "title": "Karte 2", "format": "todo", "score": null }
+        ],
+        "cards_total": 2,
+        "selection": ["0a1b2c3d-0000-4000-8000-000000000001"],
+        "last_id": "0a1b2c3d-0000-4000-8000-000000000002",
+        "bubbles": [{ "id": "0a1b2c3d", "title": "Thema A" }, { "id": "1b2c3d4e", "title": "Thema B" }],
+        "eingabe": "getippt",
+        "eingabe_art": "getippt",
+        "sitzung": "0123456789abcdef0123456789abcdef"
+      },
+      "gefuellt": ["sitzung", "eingabe", "reiter", "ansicht", "vorheriger_reiter", "bubble", "auswahl", "karten"],
+      "eingabe_art": "getippt"
+    },
+    {
+      "name": "getippt in einem anderen Bereich",
+      "context": {
+        "space": "sales",
+        "vorheriger_reiter": "ideas",
+        "eingabe": "getippt",
+        "eingabe_art": "getippt",
+        "sitzung": "0123456789abcdef0123456789abcdef"
+      },
+      "gefuellt": ["sitzung", "eingabe", "reiter", "vorheriger_reiter"],
+      "eingabe_art": "getippt"
+    },
+    {
+      "name": "gesprochen in der Ideen-Uebersicht",
+      "context": {
+        "space": "ideas",
+        "ansicht": "uebersicht",
+        "bubble": null,
+        "bubbles": [{ "id": "0a1b2c3d", "title": "Thema A" }],
+        "eingabe_art": "gesprochen",
+        "abschrift": "leg mal eine Notiz an",
+        "sitzung": "0123456789abcdef0123456789abcdef"
+      },
+      "gefuellt": ["sitzung", "eingabe", "abschrift", "reiter", "ansicht"],
+      "eingabe_art": "gesprochen"
+    }
+  ]
+}
