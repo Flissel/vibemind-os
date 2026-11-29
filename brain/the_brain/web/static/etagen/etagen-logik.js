@@ -246,6 +246,7 @@
   const WISSEN = [
     ['reiter', 'Reiter'], ['ansicht', 'Ansicht'], ['vorheriger_reiter', 'vorheriger Reiter'],
     ['bubble', 'Bubble'], ['karten', 'Karten'], ['auswahl', 'Auswahl'], ['blick', 'Blick'],
+    ['blick_element', 'Element im Blick'],
     ['eingabe', 'Eingabeart'], ['abschrift', 'Abschrift'], ['sitzung', 'Sitzung'],
     ['verlauf', 'Verlauf'], ['offen', 'Offenes'], ['zuletzt_geaendert', 'letzte Änderungen'],
     ['kandidaten', 'Kandidaten'], ['erinnerung', 'Erinnerung'],

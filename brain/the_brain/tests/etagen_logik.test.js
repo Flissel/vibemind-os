@@ -233,6 +233,15 @@ test('Wissen: der Blick ist ein eigener Teil', () => {
   assert.deepEqual(L.wissenListe(ohne).find(t => t.id === 'blick'), { id: 'blick', name: 'Blick', da: false });
 });
 
+test('Wissen: das Element im Blick ist ein eigener Teil neben dem Blick', () => {
+  const [mit] = L.befehleAus(antwort([{ ent: Object.assign({}, MUSTER, { wusste: ['satz', 'blick', 'blick_element'] }) }]));
+  const [ohne] = L.befehleAus(antwort([{ ent: Object.assign({}, MUSTER, { wusste: ['satz', 'blick'] }) }]));
+  assert.equal(L.wissenListe(mit).find(t => t.id === 'blick_element').da, true);
+  assert.deepEqual(L.wissenListe(ohne).find(t => t.id === 'blick_element'),
+    { id: 'blick_element', name: 'Element im Blick', da: false });
+  assert.equal(L.wissenListe(ohne).find(t => t.id === 'blick').da, true);
+});
+
 test('Wissen: aelterer Satz ohne Angabe gilt als nicht erfasst', () => {
   const [b] = L.befehleAus(antwort([{ reiter: 'ideas', ent: MUSTER }]));
   assert.equal(b.wusste, null);

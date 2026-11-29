@@ -224,7 +224,7 @@
         "type": "object"
       },
       "Blick": {
-        "description": "Wohin der Betreiber beim Satz schaute (EyeTerm, Stufe E3a). Nur das Programm unter dem\nBlick als Kennung - nie ein Fenstertitel, kein Punkt, kein Verlauf. ``alter_ms``: wie alt\nder Wert beim Absenden war; ein aelterer als ``MAX_BLICK_ALTER_MS`` zaehlt nicht.",
+        "description": "Wohin der Betreiber beim Satz schaute (EyeTerm, Stufe E3a). Nur das Programm unter dem\nBlick als Kennung - nie ein Fenstertitel, kein Punkt, kein Verlauf. ``alter_ms``: wie alt\nder Wert beim Absenden war; ein aelterer als ``MAX_BLICK_ALTER_MS`` zaehlt nicht.\n``element`` (Stufe E3b): Art und Rechteck des Bedienelements unter dem Blick, ohne Namen.",
         "properties": {
           "alter_ms": {
             "anyOf": [
@@ -237,6 +237,17 @@
             ],
             "default": null,
             "title": "Alter Ms"
+          },
+          "element": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/BlickElement"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
           },
           "in_vibemind": {
             "anyOf": [
@@ -276,6 +287,85 @@
           }
         },
         "title": "Blick",
+        "type": "object"
+      },
+      "BlickElement": {
+        "description": "Das Bedienelement unter dem Blick (EyeTerm, Stufe E3b): seine Art als Kennung (z. B.\n``button``) und sein Rechteck auf dem Bildschirm. Nie sein Name: der ist Inhalt.\n``abstand``: Pixel vom Blickpunkt zum Rechteck, 0 wenn der Punkt darin liegt.",
+        "properties": {
+          "abstand": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Abstand"
+          },
+          "art": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Art"
+          },
+          "breite": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Breite"
+          },
+          "hoehe": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Hoehe"
+          },
+          "x": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "X"
+          },
+          "y": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Y"
+          }
+        },
+        "title": "BlickElement",
         "type": "object"
       },
       "Bubble": {
