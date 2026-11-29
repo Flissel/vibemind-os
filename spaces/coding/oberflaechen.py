@@ -25,6 +25,7 @@ Karte den Grund.
 
 from __future__ import annotations
 
+import http.client
 import os
 import socket
 import urllib.parse
@@ -60,15 +61,31 @@ def adressen() -> List[Dict[str, str]]:
     return ergebnis
 
 
-def antwortet(url: str, warten: float = 0.3) -> bool:
+def antwortet(url: str, warten: float = 0.3, lesen: float = 2.0) -> bool:
+    """Liefert die Adresse wirklich eine Seite (HTTP 200 mit Inhalt)? Ein offener Port allein reicht nicht.
+
+    Mit der Sandbox auf der VM lauscht am PC der ssh-Tunnel, sobald er steht, auch wenn noVNC im
+    Container noch startet; ein blosser Verbindungsaufbau gelang dann, der Rahmen lud zu frueh und
+    blieb schwarz (leere Antwort). ``warten`` gilt fuer den Verbindungsaufbau, ``lesen`` fuer die Antwort.
+    """
     teile = _lokal(url)
     if teile is None:
         return False
     try:
-        with socket.create_connection((teile.hostname, teile.port), timeout=warten):
-            return True
+        sock = socket.create_connection((teile.hostname, teile.port), timeout=warten)
     except OSError:
         return False
+    verbindung = http.client.HTTPConnection(teile.hostname, teile.port, timeout=lesen)
+    verbindung.sock = sock
+    try:
+        sock.settimeout(lesen)
+        verbindung.request("GET", urllib.parse.urlunsplit(("", "", teile.path or "/", teile.query, "")))
+        antwort = verbindung.getresponse()
+        return antwort.status == 200 and bool(antwort.read(1))
+    except (OSError, http.client.HTTPException):
+        return False
+    finally:
+        verbindung.close()
 
 
 def _gleich(a: str, b: str) -> bool:
