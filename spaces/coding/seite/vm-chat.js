@@ -127,8 +127,16 @@
       this._verlauf.appendChild(li);
       this._verlauf.scrollTop = this._verlauf.scrollHeight;
       return {
-        antworten: ({ text, marke, dauer_s } = {}) => {
+        antworten: ({ text, marke, dauer_s, zeilen, knopf } = {}) => {
           if (text) antwort.appendChild(el("p", text, "vm-chat-text"));
+          // Weitere ruhige Zeilen (z. B. geänderte Dateien, Befehle) und höchstens ein Knopf.
+          for (const z of zeilen || []) antwort.appendChild(el("p", z, "vm-chat-zeile"));
+          if (knopf && knopf.text && typeof knopf.aktion === "function") {
+            const k = el("button", knopf.text, "vm-chat-knopf");
+            k.type = "button";
+            k.addEventListener("click", () => { k.disabled = true; knopf.aktion(); });
+            antwort.appendChild(k);
+          }
           const [zeichen, name] = MARKEN[marke] || MARKEN.angenommen;
           const zeit = dauer_s !== undefined && dauer_s !== null ? ` · ${Math.max(0, Math.round(dauer_s))} s` : "";
           const m = el("span", `${zeichen} ${name}${zeit}`, "vm-chat-marke");
