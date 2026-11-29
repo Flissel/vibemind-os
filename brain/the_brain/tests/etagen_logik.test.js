@@ -226,6 +226,13 @@ test('Wissen: je Teil des Ereignisses, ob das Gehirn ihn hatte', () => {
   assert.ok(liste.some(t => t.id === 'abschrift' && !t.da) && liste.some(t => t.id === 'kandidaten' && !t.da));
 });
 
+test('Wissen: der Blick ist ein eigener Teil', () => {
+  const [mit] = L.befehleAus(antwort([{ ent: Object.assign({}, MUSTER, { wusste: ['satz', 'blick'] }) }]));
+  const [ohne] = L.befehleAus(antwort([{ ent: Object.assign({}, MUSTER, { wusste: ['satz'] }) }]));
+  assert.equal(L.wissenListe(mit).find(t => t.id === 'blick').da, true);
+  assert.deepEqual(L.wissenListe(ohne).find(t => t.id === 'blick'), { id: 'blick', name: 'Blick', da: false });
+});
+
 test('Wissen: aelterer Satz ohne Angabe gilt als nicht erfasst', () => {
   const [b] = L.befehleAus(antwort([{ reiter: 'ideas', ent: MUSTER }]));
   assert.equal(b.wusste, null);

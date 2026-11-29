@@ -127,6 +127,33 @@ class ImBlick(_Basis):
     frage_id: Kennung = None             # offene Rueckfrage, auf die der Satz antwortet
 
 
+MAX_BLICK_ALTER_MS = 5000
+
+
+def _zahl_ab_null(wert: Any) -> Optional[int]:
+    """Ganze Zahl ab 0, sonst None (auch fuer True/False und Kommazahlen ohne Sinn)."""
+    if isinstance(wert, bool) or not isinstance(wert, (int, float)):
+        return None
+    return int(wert) if 0 <= wert < 10 ** 9 else None
+
+
+def _ja_nein(wert: Any) -> Optional[bool]:
+    return wert if isinstance(wert, bool) else None
+
+
+class Blick(_Basis):
+    """Wohin der Betreiber beim Satz schaute (EyeTerm, Stufe E3a). Nur das Programm unter dem
+    Blick als Kennung - nie ein Fenstertitel, kein Punkt, kein Verlauf. ``alter_ms``: wie alt
+    der Wert beim Absenden war; ein aelterer als ``MAX_BLICK_ALTER_MS`` zaehlt nicht."""
+    programm: Kennung = None
+    monitor: Annotated[Optional[int], BeforeValidator(_zahl_ab_null)] = None
+    in_vibemind: Annotated[Optional[bool], BeforeValidator(_ja_nein)] = None
+    alter_ms: Annotated[Optional[int], BeforeValidator(_zahl_ab_null)] = None
+
+    def da(self) -> bool:
+        return bool(self.programm) or self.in_vibemind is not None or self.monitor is not None
+
+
 # ── Was das Gehirn ergaenzt (ab Schritt 2c) ───────────────────────────────
 
 class VerlaufEintrag(_Basis):
@@ -177,6 +204,7 @@ class SatzEreignis(_Basis):
     eingabe: Eingabe = Field(default_factory=Eingabe)
     ort: Ort = Field(default_factory=Ort)
     im_blick: ImBlick = Field(default_factory=ImBlick)
+    blick: Blick = Field(default_factory=Blick)
     # vom Gehirn ergaenzt
     verlauf: List[VerlaufEintrag] = Field(default_factory=list)
     offen: Offen = Field(default_factory=Offen)
@@ -194,7 +222,7 @@ class SatzEreignis(_Basis):
 
         Liest die heutige Form (``intent``, ``trace_id``, ``context`` mit space, bubble, cards,
         cards_total, selection, last_id, new_id, bubbles, frage_id, eingabe) und die neuen
-        Felder im Kontext (sitzung, ansicht, vorheriger_reiter, eingabe_art, abschrift).
+        Felder im Kontext (sitzung, ansicht, vorheriger_reiter, eingabe_art, abschrift, blick).
         """
         hinweise: List[str] = []
         try:
@@ -271,6 +299,22 @@ class SatzEreignis(_Basis):
                 "neu_id": kontext.get("new_id"),
                 "frage_id": kontext.get("frage_id"),
             })
+            # Der Blick: nur mit frischem Wert. Fehlt das Alter, gilt er als nicht belegt.
+            blick_roh = kontext.get("blick")
+            blick = Blick()
+            if blick_roh is not None:
+                if not isinstance(blick_roh, Mapping):
+                    hinweise.append("blick")
+                else:
+                    alter = _zahl_ab_null(blick_roh.get("alter_ms"))
+                    if alter is None or alter > MAX_BLICK_ALTER_MS:
+                        hinweise.append("blick.alt")
+                    else:
+                        if blick_roh.get("programm") is not None and _kennung(blick_roh.get("programm")) is None:
+                            hinweise.append("blick.programm")
+                        blick = teil("blick", Blick, {
+                            "programm": blick_roh.get("programm"), "monitor": blick_roh.get("monitor"),
+                            "in_vibemind": blick_roh.get("in_vibemind"), "alter_ms": alter})
             # Kennungen, die mitkamen, aber keine sind, werden zu None - und vermerkt.
             for feld, roh in (("spur", body.get("trace_id", kontext.get("trace_id"))),
                               ("sitzung", kontext.get("sitzung")),
@@ -284,7 +328,7 @@ class SatzEreignis(_Basis):
                 hinweise.append("satz")
             return cls(
                 spur=body.get("trace_id", kontext.get("trace_id")), sitzung=kontext.get("sitzung"),
-                satz=satz, eingabe=eingabe, ort=ort, im_blick=im_blick,
+                satz=satz, eingabe=eingabe, ort=ort, im_blick=im_blick, blick=blick,
                 hinweise=sorted(set(hinweise)),
             )
         except Exception:  # noqa: BLE001 - der Satz laeuft immer weiter
@@ -313,6 +357,8 @@ class SatzEreignis(_Basis):
             teile.append("auswahl")
         if self.im_blick.karten:
             teile.append("karten")
+        if self.blick.da():
+            teile.append("blick")
         for name in ("verlauf", "zuletzt_geaendert", "kandidaten", "erinnerung"):
             if getattr(self, name):
                 teile.append(name)
@@ -334,6 +380,9 @@ class SatzEreignis(_Basis):
                     "auswahl": len(self.ort.auswahl)},
             "im_blick": {"karten": len(self.im_blick.karten), "karten_gesamt": self.im_blick.karten_gesamt,
                          "bubbles": len(self.im_blick.bubbles)},
+            # Das Programm bleibt hier ein Ja/Nein: sein Name je Satz waere eine Spur der Arbeit.
+            "blick": {"programm": bool(self.blick.programm), "monitor": self.blick.monitor,
+                      "in_vibemind": self.blick.in_vibemind, "alter_ms": self.blick.alter_ms},
             "verlauf": [v.model_dump() for v in self.verlauf],
             "offen": self.offen.model_dump(),
             "zuletzt_geaendert": len(self.zuletzt_geaendert),

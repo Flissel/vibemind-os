@@ -245,7 +245,7 @@
   // Gehirn ergaenzt. Der Name links ist die Kennung aus dem Vertrag (core/satz_ereignis.py).
   const WISSEN = [
     ['reiter', 'Reiter'], ['ansicht', 'Ansicht'], ['vorheriger_reiter', 'vorheriger Reiter'],
-    ['bubble', 'Bubble'], ['karten', 'Karten'], ['auswahl', 'Auswahl'],
+    ['bubble', 'Bubble'], ['karten', 'Karten'], ['auswahl', 'Auswahl'], ['blick', 'Blick'],
     ['eingabe', 'Eingabeart'], ['abschrift', 'Abschrift'], ['sitzung', 'Sitzung'],
     ['verlauf', 'Verlauf'], ['offen', 'Offenes'], ['zuletzt_geaendert', 'letzte Änderungen'],
     ['kandidaten', 'Kandidaten'], ['erinnerung', 'Erinnerung'],

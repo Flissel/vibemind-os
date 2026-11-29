@@ -64,6 +64,66 @@ def test_sprache_von_heute_kommt_nur_mit_kennung():
     assert e.eingabe.art == "unbekannt" and e.ort.reiter is None
 
 
+# ── Blick (EyeTerm, Stufe E3a) ────────────────────────────────────────────
+
+def _mit_blick(blick):
+    return SatzEreignis.aus_body({"intent": "Mach das hier zu", "context": {"space": "desktop", "blick": blick}})
+
+
+def test_blick_wird_gelesen_und_zaehlt_als_wissen():
+    e = _mit_blick({"programm": "editor.exe", "monitor": 1, "in_vibemind": False, "alter_ms": 240})
+    assert e.hinweise == []
+    assert (e.blick.programm, e.blick.monitor, e.blick.in_vibemind, e.blick.alter_ms) == ("editor.exe", 1, False, 240)
+    assert "blick" in e.gefuellt()
+
+
+def test_ohne_blick_bleibt_alles_wie_bisher():
+    e = SatzEreignis.aus_body(HEUTE, beleg_geprueft=True)
+    assert not e.blick.da() and "blick" not in e.gefuellt() and e.hinweise == []
+
+
+@pytest.mark.parametrize("blick", [
+    {"programm": "editor.exe", "alter_ms": se.MAX_BLICK_ALTER_MS + 1},    # zu alt
+    {"programm": "editor.exe"},                                           # Alter fehlt
+    {"programm": "editor.exe", "alter_ms": -5},
+    {"programm": "editor.exe", "alter_ms": True},
+])
+def test_alter_oder_unbelegter_blick_zaehlt_nicht(blick):
+    e = _mit_blick(blick)
+    assert not e.blick.da() and "blick" not in e.gefuellt()
+    assert e.hinweise == ["blick.alt"]
+
+
+@pytest.mark.parametrize("blick", ["editor", 7, ["editor.exe"]])
+def test_fremder_blick_wird_weggelassen(blick):
+    e = _mit_blick(blick)
+    assert not e.blick.da() and e.hinweise == ["blick"] and e.ort.reiter == "desktop"
+
+
+def test_fenstertitel_als_programm_kommt_nicht_durch():
+    # Ein Titel hat Leerzeichen und ist keine Kennung; ein Feld "titel" kennt der Vertrag nicht.
+    e = _mit_blick({"programm": "Angebot Firma A - Textprogramm", "titel": "Angebot Firma A",
+                    "x": 812, "y": 440, "in_vibemind": False, "alter_ms": 10})
+    assert e.blick.programm is None and e.hinweise == ["blick.programm"]
+    assert e.blick.da()                                   # in_vibemind bleibt als Wissen
+    assert "Angebot" not in e.model_dump_json()
+    assert set(e.blick.model_dump()) == {"programm", "monitor", "in_vibemind", "alter_ms"}
+
+
+def test_blick_ohne_text_nennt_das_programm_nicht():
+    e = _mit_blick({"programm": "editor.exe", "monitor": 0, "in_vibemind": True, "alter_ms": 90})
+    kurz = e.ohne_text()
+    assert kurz["blick"] == {"programm": True, "monitor": 0, "in_vibemind": True, "alter_ms": 90}
+    assert "editor" not in json.dumps(kurz)
+
+
+def test_blick_steht_am_eintrag_nur_als_wort():
+    from core.entscheidung_graph import wusste_aus
+    e = _mit_blick({"programm": "editor.exe", "in_vibemind": False, "alter_ms": 90})
+    w = wusste_aus(e)
+    assert "blick" in w["wusste"] and "editor" not in json.dumps(w)
+
+
 @pytest.mark.parametrize("body", [None, "", 7, [], {}, {"context": None}])
 def test_leerer_oder_fremder_body_wirft_nie(body):
     e = SatzEreignis.aus_body(body)

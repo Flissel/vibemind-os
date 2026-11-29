@@ -223,6 +223,61 @@
         "title": "Aenderung",
         "type": "object"
       },
+      "Blick": {
+        "description": "Wohin der Betreiber beim Satz schaute (EyeTerm, Stufe E3a). Nur das Programm unter dem\nBlick als Kennung - nie ein Fenstertitel, kein Punkt, kein Verlauf. ``alter_ms``: wie alt\nder Wert beim Absenden war; ein aelterer als ``MAX_BLICK_ALTER_MS`` zaehlt nicht.",
+        "properties": {
+          "alter_ms": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Alter Ms"
+          },
+          "in_vibemind": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "In Vibemind"
+          },
+          "monitor": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Monitor"
+          },
+          "programm": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Programm"
+          }
+        },
+        "title": "Blick",
+        "type": "object"
+      },
       "Bubble": {
         "properties": {
           "id": {
@@ -696,6 +751,9 @@
       }
     },
     "properties": {
+      "blick": {
+        "$ref": "#/$defs/Blick"
+      },
       "eingabe": {
         "$ref": "#/$defs/Eingabe"
       },
