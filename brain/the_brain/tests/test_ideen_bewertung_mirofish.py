@@ -460,3 +460,101 @@ def test_kuerzen_an_der_wortgrenze():
     assert kuerzen("eins zwei drei vier", 12) == "eins zwei…"
     assert kuerzen("x" * 20, 8) == "xxxxxxx…"                           # keine Wortgrenze: hart
     assert len(kuerzen("a, b, c, d, e, f", 9)) <= 9
+
+
+# ── Stufe 1 (Betreiber, 29.11.2026): der Fortschritt einer Bewertung in /stand, nur lesen ──
+
+def _gefragt(antworten):
+    gefragt = []
+
+    def lesen(methode, pfad, koerper):
+        gefragt.append((methode, pfad, koerper))
+        return antworten.pop(0)
+    return gefragt, lesen
+
+
+def test_fortschritt_liest_rollen_und_aufrufe_aus_mirofish():
+    _, rueckweg = _vorbereitet()
+    zeile = _zeile(rueckweg)
+    gefragt, lesen = _gefragt([(200, {"success": True, "data": {
+        "status": "processing", "progress": 59, "message": "Rolle 3 von 5 fertig (Research).", "aufrufe": 3}})])
+    assert mf.fortschritt(zeile, stand=lesen) == {
+        "meldung": "MiroFish: Rolle 3 von 5 fertig. Bisher 3 Abo-Aufrufe.",
+        "fortschritt": {"rollen": 3, "von": 5, "aufrufe": 3, "prozent": 59}}
+    assert gefragt == [("GET", f"/api/bubble/evaluate/{TASK}", None)], "nur lesen"
+
+
+@pytest.mark.parametrize("daten, satz, rollen", [
+    ({"status": "pending", "progress": 0, "aufrufe": 0}, "MiroFish: die Bewertung wartet auf den Start.", 0),
+    ({"status": "processing", "progress": 5, "message": "Strukturgraph gebaut; die Rollen urteilen.", "aufrufe": 0},
+     "MiroFish: die fünf Rollen urteilen.", 0),
+    ({"status": "processing", "progress": 23, "message": "Rolle 1 von 5 fertig (Coding).", "aufrufe": 1},
+     "MiroFish: Rolle 1 von 5 fertig. Bisher 1 Abo-Aufruf.", 1),
+    ({"status": "completed", "progress": 100, "aufrufe": 6},
+     "MiroFish ist fertig; das Ergebnis wird geprüft und gespeichert. Bisher 6 Abo-Aufrufe.", 5),
+])
+def test_fortschritt_je_zustand(daten, satz, rollen):
+    _, rueckweg = _vorbereitet()
+    _, lesen = _gefragt([(200, {"success": True, "data": daten})])
+    aus = mf.fortschritt(_zeile(rueckweg), stand=lesen)
+    assert aus["meldung"] == satz and aus["fortschritt"]["rollen"] == rollen
+
+
+@pytest.mark.parametrize("antwort", [
+    (0, None), (404, {"success": False}), (500, None), (200, {"success": True, "data": "x"}),
+    (200, {"success": True, "data": {"status": "failed", "error": "Coding: kein gültiges JSON"}}),
+    (200, {"success": True, "data": {"status": "seltsam"}}),
+])
+def test_fortschritt_ohne_lesbaren_stand_ist_none(antwort):
+    _, rueckweg = _vorbereitet()
+    _, lesen = _gefragt([antwort])
+    assert mf.fortschritt(_zeile(rueckweg), stand=lesen) is None
+
+
+def test_fortschritt_ohne_kennung_fragt_nicht_und_zahlen_ausserhalb_fallen_weg():
+    _, rueckweg = _vorbereitet()
+    gefragt, lesen = _gefragt([])
+    assert mf.fortschritt(_zeile(rueckweg, task_id="../x"), stand=lesen) is None
+    assert mf.fortschritt({"id": "c0ffee0001", "uebergabe": {}}, stand=lesen) is None
+    assert gefragt == []
+    _, lesen = _gefragt([(200, {"success": True, "data": {
+        "status": "processing", "progress": 400, "message": "Rolle 9 von 7 fertig.", "aufrufe": True}})])
+    assert mf.fortschritt(_zeile(rueckweg), stand=lesen) == {
+        "meldung": "MiroFish: die fünf Rollen urteilen.", "fortschritt": {"rollen": 0, "von": 5}}
+
+
+def test_stand_zeigt_fortschritt_einer_laufenden_bewertung_und_den_grund_einer_ablehnung(monkeypatch):
+    from core import auftrag_stand as st
+
+    _, rueckweg = _vorbereitet()
+    kennung = "-".join(["0000c0de", "0000", "4000", "8000", "0000000000aa"])   # Form einer Auftrags-Kennung
+    zeile = {**_zeile(rueckweg), "id": kennung, "status": "laeuft", "angelegt": "2026-11-29T10:00:00+00:00"}
+    monkeypatch.setattr(mf, "http", lambda methode, pfad, koerper=None, timeout=mf.HTTP_S: (
+        200, {"success": True, "data": {"status": "processing", "progress": 41,
+                                        "message": "Rolle 2 von 5 fertig (Coding).", "aufrufe": 2}}))
+    aus = st.stand(kennung, lambda _id: zeile)
+    assert aus["stand"] == "laeuft"
+    assert aus["meldung"] == "MiroFish: Rolle 2 von 5 fertig. Bisher 2 Abo-Aufrufe."
+    assert aus["fortschritt"] == {"rollen": 2, "von": 5, "aufrufe": 2, "prozent": 41}
+
+    abgelehnt = {**zeile, "status": "fehler", "beendet": "2026-11-29T10:01:00+00:00",
+                 "pruefung": {"verified": False, "rueckweg": "fehler", "kind": "mirofish_bewertung",
+                              "meldung": "Bei Coding passen Punkte und Raster nicht zusammen; gespeichert ist nichts.",
+                              "reason": "result rejected: punkte der Sicht coding (12) ungleich Summe des Rasters (13)",
+                              "ablehnung": "punkte der Sicht coding (12) ungleich Summe des Rasters (13)"}}
+    aus = st.stand(kennung, lambda _id: abgelehnt)
+    assert aus["stand"] == "fehler" and aus["ok"] is False
+    assert aus["meldung"].startswith("Bei Coding passen Punkte und Raster nicht zusammen")
+    assert aus["grund"] == "punkte der Sicht coding (12) ungleich Summe des Rasters (13)"
+    assert "fortschritt" not in aus
+
+
+def test_stand_anderer_auftraege_fragt_mirofish_nie(monkeypatch):
+    from core import auftrag_stand as st
+
+    def nie(*_a, **_k):
+        raise AssertionError("MiroFish gefragt")
+    monkeypatch.setattr(mf, "http", nie)
+    kennung = "-".join(["0000c0de", "0000", "4000", "8000", "0000000000bb"])
+    aus = st.stand(kennung, lambda _id: {"id": kennung, "status": "laeuft", "uebergabe": {"rueckweg": {}}})
+    assert aus == {"stand": "laeuft", "auftrag_id": kennung}
