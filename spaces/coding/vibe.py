@@ -244,12 +244,26 @@ def rueckgaengig(auftrag_id: str, commit: str) -> Dict[str, Any]:
     return {"auftrag": auftrag_id, **paar}
 
 
+# Was der Abo-Weg nie erben darf: eigene Schluessel des Dienstes und alles, was der Waechter des
+# Wrappers als fremden Anbieter, eigenen Endpunkt oder Proxy ablehnt (sonst scheitert jeder Zug).
+_NICHT_ERBEN = ("CODING_", "OPENFANG_", "ANTHROPIC_", "CLAUDE_", "OPENAI_", "OPENROUTER_", "AWS_", "AZURE_",
+                "BEDROCK_", "CLOUDSDK_", "GCP_", "GOOGLE_", "VERTEX_")
+
+
+def abo_umgebung(ordner_: Path, umgebung: Optional[Dict[str, str]] = None) -> Dict[str, str]:
+    quelle = os.environ if umgebung is None else umgebung
+    sauber = {k: v for k, v in quelle.items()
+              if not k.upper().startswith(_NICHT_ERBEN) and not k.upper().endswith("_PROXY")}
+    sauber.update({"VIBEMIND_PROJECT_CWD": str(ordner_), "VIBEMIND_PROJECT_CWD_FEST": "1"})
+    return sauber
+
+
 def abo_aufrufer() -> Optional[Aufrufer]:
     """Der Abo-Weg (Weg B): die Startdatei des Agenten ``coding-vibe`` direkt, wie OpenFang sie ruft.
 
     Nur, wenn ``CODING_VIBE_AUFRUF`` auf eine vorhandene ``.cmd`` zeigt. Der Ordner geht als
     ``VIBEMIND_PROJECT_CWD`` mit, zusammen mit ``VIBEMIND_PROJECT_CWD_FEST=1`` (der Wrapper soll
-    ihn dann nie aus dem Satz waehlen; Vorschlag an den Wrapper). Budget, Pruefung der claude.exe
+    ihn dann nie aus dem Satz waehlen; der Wrapper verlangt das fuer coding-vibe). Budget, Pruefung der claude.exe
     und Werkzeugliste bleiben beim Wrapper.
     """
     pfad = os.environ.get("CODING_VIBE_AUFRUF", "").strip()
@@ -262,8 +276,7 @@ def abo_aufrufer() -> Optional[Aufrufer]:
         with tempfile.TemporaryDirectory(prefix="vibe-") as tmp:
             sysdatei = Path(tmp) / "system.txt"
             sysdatei.write_text(systemtext, encoding="utf-8")
-            umgebung = {k: v for k, v in os.environ.items() if not k.upper().startswith(("CODING_", "OPENFANG_"))}
-            umgebung.update({"VIBEMIND_PROJECT_CWD": str(o), "VIBEMIND_PROJECT_CWD_FEST": "1"})
+            umgebung = abo_umgebung(o)
             r = subprocess.run(  # noqa: S603 - feste Startdatei aus der Umgebung des Dienstes
                 [pfad, "-p", "--input-format", "text", "--output-format", "stream-json", "--verbose",
                  "--system-prompt-file", str(sysdatei), "--model", modell],
@@ -277,4 +290,4 @@ def abo_aufrufer() -> Optional[Aufrufer]:
     return aufrufen
 
 
-__all__ = ["zug", "rueckgaengig", "verlauf", "an", "abo_aufrufer", "VibeFehler", "SYSTEM"]
+__all__ = ["zug", "rueckgaengig", "verlauf", "an", "abo_aufrufer", "abo_umgebung", "VibeFehler", "SYSTEM"]

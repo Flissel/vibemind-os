@@ -177,3 +177,12 @@ def test_abo_aufrufer_nur_mit_vorhandener_cmd(tmp_path: Path, monkeypatch: pytes
     andere.write_bytes(b"")
     monkeypatch.setenv("CODING_VIBE_AUFRUF", str(andere))
     assert vibe.abo_aufrufer() is None
+
+
+def test_abo_umgebung_erbt_keine_schluessel_und_keinen_fremden_endpunkt(tmp_path: Path) -> None:
+    geerbt = {"PATH": "x", "LOCALAPPDATA": "y", "CODING_DIENST_SCHLUESSEL": "s", "OPENFANG_API_KEY": "s",
+              "ANTHROPIC_BASE_URL": "u", "CLAUDE_CODE_OAUTH_TOKEN": "t", "GOOGLE_API_KEY": "g",
+              "HTTPS_PROXY": "p", "no_proxy": "p", "VIBEMIND_PROJECT_CWD": "C:/anderswo"}
+    umgebung = vibe.abo_umgebung(tmp_path, geerbt)
+    assert umgebung == {"PATH": "x", "LOCALAPPDATA": "y", "VIBEMIND_PROJECT_CWD": str(tmp_path),
+                        "VIBEMIND_PROJECT_CWD_FEST": "1"}
