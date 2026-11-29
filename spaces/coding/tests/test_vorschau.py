@@ -213,6 +213,8 @@ def vm(monkeypatch) -> None:
     monkeypatch.setenv("CODING_VORSCHAU_VM_ADRESSE", VM_ADRESSE)
     monkeypatch.delenv("CODING_VORSCHAU_VNC_PORT", raising=False)
     monkeypatch.delenv("CODING_VORSCHAU_APP_PORT", raising=False)
+    monkeypatch.delenv("CODING_VORSCHAU_VM_VNC_PORT", raising=False)
+    monkeypatch.delenv("CODING_VORSCHAU_VM_APP_PORT", raising=False)
     vorschau.letzter_versuch.clear()
 
 
@@ -263,9 +265,27 @@ def test_befehl_vm_harte_grenze_volume_und_nur_tailnet_ports(vm) -> None:
     assert "--memory 1536m --memory-swap 1536m" in text
     volumes = [argv[i + 1] for i, a in enumerate(argv) if a == "-v"]
     assert volumes == [f"{vorschau.VOLUME}:/workspace/app"]  # kein Ordner der VM als Mount
-    assert f"{VM_ADRESSE}:6090:6090" in argv and f"{VM_ADRESSE}:3100:3100" in argv
+    # Die App liegt auf der VM auf 6091 (3100 ist dort vergeben); im Container bleibt sie auf 3100.
+    assert f"{VM_ADRESSE}:6090:6090" in argv and f"{VM_ADRESSE}:6091:3100" in argv
+    assert not any(a.endswith(":3100:3100") for a in argv)
     assert "127.0.0.1" not in text and "0.0.0.0" not in text
     assert "[fd7a:115c:a1e0::5]:6090:6090" in vorschau.befehl_vm("c-1", "fd7a:115c:a1e0::5")
+
+
+def test_vm_ports_einstellbar_und_geprueft(monkeypatch, vm, wurzel: Path) -> None:
+    monkeypatch.setenv("CODING_VORSCHAU_APP_PORT", "3100")  # der lokale Wert gilt auf der VM nicht
+    assert vorschau.vm_ports() == (6090, 6091)
+    monkeypatch.setenv("CODING_VORSCHAU_VM_APP_PORT", "6195")
+    assert f"{VM_ADRESSE}:6195:3100" in vorschau.befehl_vm("c-1", VM_ADRESSE)
+    for falsch in ("6090", "80", "70000", "x"):
+        monkeypatch.setenv("CODING_VORSCHAU_VM_APP_PORT", falsch)
+        if falsch == "x":
+            assert vorschau.vm_ports() == (6090, 6091)  # unlesbar: Vorgabe
+            continue
+        assert vorschau.vm_ports() is None and "Ports der VM" in vorschau.vm_fehler()
+        docker = _VmDocker()
+        stand = vorschau.starten({"id": "c-1", "zielordner": str(wurzel)}, ausfuehren=docker)
+        assert stand["gestartet"] is False and docker.aufrufe == []
 
 
 def test_vm_startet_nicht_unter_der_schwelle(vm, wurzel: Path) -> None:

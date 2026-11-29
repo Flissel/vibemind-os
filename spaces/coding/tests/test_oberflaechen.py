@@ -100,6 +100,7 @@ def test_auf_der_vm_zeigt_der_rahmen_auf_deren_tailnet_adresse(monkeypatch) -> N
 
     monkeypatch.delenv("CODING_OBERFLAECHE_VORSCHAU", raising=False)
     monkeypatch.delenv("CODING_VORSCHAU_VNC_PORT", raising=False)
+    monkeypatch.delenv("CODING_VORSCHAU_VM_VNC_PORT", raising=False)
     monkeypatch.setenv("CODING_VORSCHAU_VM", "vm-test")
     monkeypatch.setenv("CODING_VORSCHAU_VM_ADRESSE", "100.100.12.34")  # erfunden
     assert oberflaechen.adressen()[0]["url"] == "http://100.100.12.34:6090/vnc_lite.html?scale=true"

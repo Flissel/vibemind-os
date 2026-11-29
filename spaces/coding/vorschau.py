@@ -42,6 +42,9 @@ SPEICHER_GRENZE_GB = 3.3
 # --- Sandbox auf der VM -------------------------------------------------------------------------
 VM_SCHWELLE_GB = 3.5
 VM_SPEICHER = "1536m"
+# Host-Ports auf der VM: 6090 noVNC wie lokal; die App nicht auf 3100 (dort liegt schon ein anderer Dienst).
+VM_VNC_PORT = 6090
+VM_APP_PORT = 6091
 VOLUME = f"{NAME}-app"
 APP = "/workspace/app"
 # Wird nie gespiegelt: Abhaengigkeiten und Bauergebnisse entstehen im Container.
@@ -87,6 +90,8 @@ def vm_fehler() -> Optional[str]:
         return "Das ssh-Ziel der VM (CODING_VORSCHAU_VM) ist kein gültiger Name."
     if vm_adresse() is None:
         return "Die Adresse der VM (CODING_VORSCHAU_VM_ADRESSE) fehlt oder ist keine Tailnet-Adresse."
+    if vm_ports() is None:
+        return "Die Ports der VM (CODING_VORSCHAU_VM_VNC_PORT, CODING_VORSCHAU_VM_APP_PORT) sind ungültig oder gleich."
     return None
 
 
@@ -309,10 +314,21 @@ def _bindung(adresse: str, port: int, innen: int) -> str:
     return f"{host}:{port}:{innen}"
 
 
+def vm_ports() -> Optional[Tuple[int, int]]:
+    """(noVNC, App) auf der VM: ``CODING_VORSCHAU_VM_VNC_PORT`` (6090) und ``CODING_VORSCHAU_VM_APP_PORT`` (6091).
+
+    Eigene Werte, nicht die lokalen: 3100 ist auf der VM schon vergeben. None, wenn ungueltig oder gleich.
+    """
+    vnc = _port("CODING_VORSCHAU_VM_VNC_PORT", VM_VNC_PORT)
+    app = _port("CODING_VORSCHAU_VM_APP_PORT", VM_APP_PORT)
+    if vnc == app or not all(1024 <= p <= 65535 for p in (vnc, app)):
+        return None
+    return vnc, app
+
+
 def befehl_vm(auftrag_id: Optional[str], adresse: str) -> List[str]:
     """``docker create`` fuer die VM: Volume statt Ordner, harte Grenze ohne Swap, Ports nur am Tailnet."""
-    vnc = _port("CODING_VORSCHAU_VNC_PORT", 6090)
-    app = _port("CODING_VORSCHAU_APP_PORT", 3100)
+    vnc, app = vm_ports() or (VM_VNC_PORT, VM_APP_PORT)
     label = ["--label", f"{LABEL}={auftrag_id}"] if auftrag_id else []
     return [
         "docker", "create", "--name", NAME, "--memory", VM_SPEICHER, "--memory-swap", VM_SPEICHER, *label,

@@ -60,10 +60,11 @@ def _lokal(url: Optional[str]) -> Optional[urllib.parse.SplitResult]:
 
 def _vm_url() -> Optional[str]:
     adresse = vorschau.vm_adresse()
-    if not vorschau.auf_vm() or adresse is None:
+    ports = vorschau.vm_ports()
+    if not vorschau.auf_vm() or adresse is None or ports is None:
         return None
     host = f"[{adresse}]" if ":" in adresse else adresse
-    return f"http://{host}:{vorschau._port('CODING_VORSCHAU_VNC_PORT', 6090)}/vnc_lite.html?scale=true"
+    return f"http://{host}:{ports[0]}/vnc_lite.html?scale=true"
 
 
 def adressen() -> List[Dict[str, str]]:
