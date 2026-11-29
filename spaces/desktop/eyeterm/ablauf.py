@@ -36,15 +36,56 @@ LEERER_BLICK: Dict[str, Any] = {"x": None, "y": None, "gueltig": False, "monitor
 
 
 def monitore_lesen() -> List[Monitor]:
-    """Alle Monitore als (links, oben, breite, hoehe); ohne screeninfo ein Standardbildschirm."""
-    try:
-        from screeninfo import get_monitors
-        liste = [(m.x, m.y, m.width, m.height) for m in get_monitors()]
-        if liste:
-            return liste
-    except Exception as e:  # noqa: BLE001
-        logger.debug("Monitore nicht lesbar: %s", type(e).__name__)
+    """Alle Monitore als (links, oben, breite, hoehe) in echten Pixeln, ueber user32.
+
+    Ohne Zusatzpaket: ``EnumDisplayMonitors``. Gelesen wird in einem Faden-Kontext
+    "pro Monitor DPI-bewusst", damit die Zahlen zu den Klick-Koordinaten (Maus-Haken) und zum
+    Referenzpunkt passen, auch auf Monitoren mit Skalierung. Nicht lesbar: ein Standardbildschirm.
+    """
+    import sys
+    if sys.platform == "win32":
+        try:
+            return _monitore_user32()
+        except Exception as e:  # noqa: BLE001
+            logger.debug("Monitore nicht lesbar: %s", type(e).__name__)
     return [(0, 0, 1920, 1080)]
+
+
+def _monitore_user32() -> List[Monitor]:
+    import ctypes
+    from ctypes import wintypes
+
+    user32 = ctypes.windll.user32
+    liste: List[Monitor] = []
+
+    class _Rect(ctypes.Structure):
+        _fields_ = [("left", wintypes.LONG), ("top", wintypes.LONG),
+                    ("right", wintypes.LONG), ("bottom", wintypes.LONG)]
+
+    rueckruf_typ = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HMONITOR, wintypes.HDC,
+                                      ctypes.POINTER(_Rect), wintypes.LPARAM)
+
+    def rueckruf(_hmon, _hdc, rect, _daten):
+        r = rect.contents
+        liste.append((r.left, r.top, r.right - r.left, r.bottom - r.top))
+        return True
+
+    setzen = getattr(user32, "SetThreadDpiAwarenessContext", None)
+    alt = None
+    if setzen is not None:
+        setzen.restype = ctypes.c_void_p
+        setzen.argtypes = [ctypes.c_void_p]
+        alt = setzen(ctypes.c_void_p(-4))  # PER_MONITOR_AWARE_V2, nur dieser Faden
+    try:
+        user32.EnumDisplayMonitors(None, None, rueckruf_typ(rueckruf), 0)
+    finally:
+        if setzen is not None and alt:
+            setzen(ctypes.c_void_p(alt))
+    if not liste:
+        raise OSError("keine Monitore")
+    # Hauptmonitor (enthaelt 0,0) zuerst, dann von links nach rechts: stabile Nummern
+    liste.sort(key=lambda m: (not (m[0] <= 0 < m[0] + m[2] and m[1] <= 0 < m[1] + m[3]), m[0], m[1]))
+    return liste
 
 
 def _umriss(monitore: Sequence[Monitor]) -> Monitor:

@@ -66,7 +66,9 @@ class AppConfig:
         cfg = cls()
         try:
             cfg.stream.port = int(u.get("EYETERM_STREAM_PORT") or cfg.stream.port)
-            cfg.camera_index = int(u.get("EYETERM_CAMERA") or cfg.camera_index)
+            # EYETERM_CAMERA_INDEX steht so in der Root-.env; EYETERM_CAMERA als Kurzform
+            cfg.camera_index = int(u.get("EYETERM_CAMERA_INDEX") or u.get("EYETERM_CAMERA")
+                                   or cfg.camera_index)
         except ValueError:
             pass
         return cfg

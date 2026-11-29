@@ -334,6 +334,25 @@ class EyeTermTest(unittest.TestCase):
         e.stop()
 
 
+class EinstellungenUndMonitoreTest(unittest.TestCase):
+    def test_kameranummer_aus_der_root_env(self):
+        self.assertEqual(AppConfig.from_env({"EYETERM_CAMERA_INDEX": "2"}).camera_index, 2)
+        self.assertEqual(AppConfig.from_env({"EYETERM_CAMERA": "1"}).camera_index, 1)
+        self.assertEqual(AppConfig.from_env({}).camera_index, 0)
+
+    @unittest.skipUnless(sys.platform == "win32", "nur Windows")
+    def test_monitore_ueber_user32_ohne_zusatzpaket(self):
+        from eyeterm.ablauf import monitore_lesen
+        with mock.patch.dict(sys.modules, {"screeninfo": None}):
+            liste = monitore_lesen()
+        self.assertTrue(liste)
+        for links, oben, breite, hoehe in liste:
+            self.assertGreater(breite, 0)
+            self.assertGreater(hoehe, 0)
+        l, o, b, h = liste[0]
+        self.assertTrue(l <= 0 < l + b and o <= 0 < o + h)  # Hauptmonitor zuerst
+
+
 class ServerTest(unittest.TestCase):
     def setUp(self):
         self.blick = {"x": 5, "y": 6, "gueltig": True, "monitor": 0, "zeit": 1.0}
