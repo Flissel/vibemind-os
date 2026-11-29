@@ -2375,6 +2375,10 @@ async def decision_graph_stats(request: Request):
 
     out["satz_ergaenzen"] = {"an": _ergaenzen.an(), "zeit_s": _ergaenzen.zeitgrenze_s(),
                              "teile": {t: dict(z) for t, z in _ergaenzen.zaehler.items()}}
+    # Schritt 4c: schneller Weg fuer feste Saetze - Schalter und Zaehler des Nachlaufs.
+    from core import schnellweg as _schnellweg
+
+    out["schnellweg"] = _schnellweg.zaehler()
     return JSONResponse(out)
 
 

@@ -481,6 +481,10 @@ def _auftragsweg(plan_ctx: Optional[Dict[str, Any]]) -> bool:
     return _auftraege_an() and bool((plan_ctx or {}).get("antwortkanal"))
 
 
+class _SchnellwegOhneVorlauf(Exception):
+    """Kein Fehler: der feste Satz ueberspringt die Suche vor dem Schritt (core/schnellweg.py)."""
+
+
 class PlanExecutor:
     def __init__(
         self,
@@ -972,6 +976,14 @@ class PlanExecutor:
         with self._lock:
             self.stats["plans_executed"] += 1
         self._lauf.ids = {"plan_id": plan.plan_id, "trace_id": getattr(plan, "trace_id", "") or ""}
+        # Schritt 4c (core/schnellweg.py): ein fester Satz mit genau einem Schritt sucht vorher
+        # nichts und schreibt nachher im Hintergrund. Nur mit SCHNELLWEG=1; sonst alles wie bisher.
+        try:
+            from . import schnellweg as _schnellweg
+            schnell = _schnellweg.gilt(plan)
+        except Exception:  # noqa: BLE001
+            _schnellweg = None
+            schnell = False
 
         # Phase 11.U.A — pause discourse only when *first* concurrent plan
         # arrives. Last-out resumes. With multi-plan execution we can't
@@ -998,6 +1010,9 @@ class PlanExecutor:
         }
         try:
             from . import decision_recall, decision_self_prior, plan_critic
+            if schnell:
+                # Der Weg steht fest: Erinnerung, Selbsteinschaetzung und Kritiker liest hier niemand.
+                raise _SchnellwegOhneVorlauf()
             if self.kg is not None:
                 try:
                     decision_context["recall"] = decision_recall.recall(
@@ -1024,6 +1039,9 @@ class PlanExecutor:
                 "critic_recommend": (decision_context.get("critic") or {}).get("recommend"),
                 "critic_score": (decision_context.get("critic") or {}).get("score", 0.0),
             })
+        except _SchnellwegOhneVorlauf:
+            self._publish("plan_context", {"plan_id": plan.plan_id, "recall_count": 0, "self_prior_best": None,
+                                           "critic_recommend": None, "critic_score": 0.0, "schnellweg": True})
         except Exception as e:
             logger.debug(f"[plan-executor] phase-10 pre-context failed: {e}")
         # End Phase 10 pre-context
@@ -1044,6 +1062,7 @@ class PlanExecutor:
             # wird erst gelesen, wenn die Schleife ihn braucht.
             "eingabe_herkunft": eingabe_herkunft,
             "desktop_tagesrest": _desktop_tagesrest,
+            "schnellweg": schnell,
         }
         if isinstance(openfang_handoff_bundle, dict):
             for key in (
@@ -1355,75 +1374,83 @@ class PlanExecutor:
                     plan, pending_hop, executed, state, plan_ctx)
                 return result
 
-            # Phase 8.B — sync to Neo4j decision graph
-            dg = getattr(self, "_decision_graph", None)
-            if dg is not None and dg.is_connected():
-                try:
-                    dg.upsert_plan(
-                        plan_id=plan.plan_id,
-                        intent=plan.intent,
-                        ok=ok,
-                        hop_count=len(executed),
-                        reward_score=0.0,
-                    )
-                    for sid, hr in executed.items():
-                        dg.upsert_hop(
+            # Schritt 4c: Graph, Gedaechtnis und Selbsteinschaetzung als EIN Stueck Arbeit. Auf dem
+            # schnellen Weg laeuft es im Hintergrund (core/schnellweg.Nachlauf), sonst sofort hier.
+            def _nachbereiten() -> None:
+                # Phase 8.B — sync to Neo4j decision graph
+                dg = getattr(self, "_decision_graph", None)
+                if dg is not None and dg.is_connected():
+                    try:
+                        dg.upsert_plan(
                             plan_id=plan.plan_id,
-                            step_id=sid,
-                            capability=hr.capability or "",
-                            target=hr.target or "",
-                            ok=bool(hr.ok),
-                            elapsed_s=float(hr.elapsed_s or 0.0),
+                            intent=plan.intent,
+                            ok=ok,
+                            hop_count=len(executed),
+                            reward_score=0.0,
                         )
-                        # Phase 9.0.2 — persist captured MCP tool-calls
-                        if hr.tool_calls:
-                            hop_node_id = f"{plan.plan_id}:{sid}"
-                            # Phase 9.0.4 — annotate risk + approval status
-                            try:
-                                from .approval_gate import annotate_tool_calls
-                                annotate_tool_calls(hr.tool_calls)
-                            except Exception as e:
-                                logger.debug(f"[plan-executor] risk-annotate failed: {e}")
-                            try:
-                                dg.upsert_tool_calls(hop_node_id, hr.tool_calls)
-                            except Exception as e:
-                                logger.debug(f"[plan-executor] tool-calls upsert failed: {e}")
-                except Exception as e:
-                    logger.debug(f"[plan-executor] decision-graph sync failed: {e}")
+                        for sid, hr in executed.items():
+                            dg.upsert_hop(
+                                plan_id=plan.plan_id,
+                                step_id=sid,
+                                capability=hr.capability or "",
+                                target=hr.target or "",
+                                ok=bool(hr.ok),
+                                elapsed_s=float(hr.elapsed_s or 0.0),
+                            )
+                            # Phase 9.0.2 — persist captured MCP tool-calls
+                            if hr.tool_calls:
+                                hop_node_id = f"{plan.plan_id}:{sid}"
+                                # Phase 9.0.4 — annotate risk + approval status
+                                try:
+                                    from .approval_gate import annotate_tool_calls
+                                    annotate_tool_calls(hr.tool_calls)
+                                except Exception as e:
+                                    logger.debug(f"[plan-executor] risk-annotate failed: {e}")
+                                try:
+                                    dg.upsert_tool_calls(hop_node_id, hr.tool_calls)
+                                except Exception as e:
+                                    logger.debug(f"[plan-executor] tool-calls upsert failed: {e}")
+                    except Exception as e:
+                        logger.debug(f"[plan-executor] decision-graph sync failed: {e}")
 
-            # ── Phase 10 — persist decision_record + update self-prior ───
-            # Best-effort. Decisions go to brain-decisions for recall, and
-            # each capability used updates the self-model belief.
-            try:
-                from . import decision_recall, decision_self_prior
-                hop_results_list = list(executed.values())
-                outcome = "success" if ok else (
-                    "partial" if any(hr.ok for hr in hop_results_list) else "failure"
-                )
-                if self.kg is not None:
-                    decision_recall.record(
-                        plan_id=plan.plan_id,
-                        intent=plan.intent or "",
-                        plan=plan,
-                        hop_results=hop_results_list,
-                        outcome=outcome,
-                        reward=None,  # explicit reward arrives later via /api/decisions/reward
-                        kg=self.kg,
-                        duration_ms=int(elapsed * 1000),
+                # ── Phase 10 — persist decision_record + update self-prior ───
+                # Best-effort. Decisions go to brain-decisions for recall, and
+                # each capability used updates the self-model belief.
+                try:
+                    from . import decision_recall, decision_self_prior
+                    hop_results_list = list(executed.values())
+                    outcome = "success" if ok else (
+                        "partial" if any(hr.ok for hr in hop_results_list) else "failure"
                     )
-                    # Update self-model: one trait per capability used,
-                    # taught only by verified outcomes (Brain T1).
-                    for cap, success in _self_prior_beobachtungen(plan, hop_results_list):
-                        decision_self_prior.update(
-                            intent_text=plan.intent or "",
-                            capability=cap,
-                            success=success,
-                            reward=None,
+                    if self.kg is not None:
+                        decision_recall.record(
                             plan_id=plan.plan_id,
+                            intent=plan.intent or "",
+                            plan=plan,
+                            hop_results=hop_results_list,
+                            outcome=outcome,
+                            reward=None,  # explicit reward arrives later via /api/decisions/reward
                             kg=self.kg,
+                            duration_ms=int(elapsed * 1000),
                         )
-            except Exception as e:
-                logger.debug(f"[plan-executor] phase-10 persist failed: {e}")
+                        # Update self-model: one trait per capability used,
+                        # taught only by verified outcomes (Brain T1).
+                        for cap, success in _self_prior_beobachtungen(plan, hop_results_list):
+                            decision_self_prior.update(
+                                intent_text=plan.intent or "",
+                                capability=cap,
+                                success=success,
+                                reward=None,
+                                plan_id=plan.plan_id,
+                                kg=self.kg,
+                            )
+                except Exception as e:
+                    logger.debug(f"[plan-executor] phase-10 persist failed: {e}")
+
+            if schnell and _schnellweg is not None:
+                _schnellweg.nachher(_nachbereiten)
+            else:
+                _nachbereiten()
 
             # Phase 7.5 — push meaningful event to ContinuousThinkingEngine
             cte = getattr(self, "_continuous_thinking", None)
@@ -1486,7 +1513,10 @@ class PlanExecutor:
                 hr.pending for hr in executed.values()
             ):
                 try:
-                    self._episodic_write(snapshot)
+                    if schnell and _schnellweg is not None:
+                        _schnellweg.nachher(lambda: self._episodic_write(snapshot))
+                    else:
+                        self._episodic_write(snapshot)
                 except Exception as e:
                     logger.debug(f"[plan-executor] episodic write failed: {e}")
 
@@ -1668,7 +1698,7 @@ class PlanExecutor:
         rendered_arg = _render_template(hop.arg_template, state, repeat_ctx=repeat_ctx)
 
         # KG-hit capture (cheap — top-3 semantic hits for the hop description)
-        kg_hits = self._capture_kg_hits(hop, rendered_arg)
+        kg_hits = [] if plan_ctx.get("schnellweg") else self._capture_kg_hits(hop, rendered_arg)
 
         # Resolve target — prefer explicit, else look up via capability_router
         target = hop.execution_target
