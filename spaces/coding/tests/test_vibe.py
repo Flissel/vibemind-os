@@ -225,3 +225,37 @@ def test_abo_umgebung_erbt_keine_schluessel_und_keinen_fremden_endpunkt(tmp_path
     umgebung = vibe.abo_umgebung(tmp_path, geerbt)
     assert umgebung == {"PATH": "x", "LOCALAPPDATA": "y", "VIBEMIND_PROJECT_CWD": str(tmp_path),
                         "VIBEMIND_PROJECT_CWD_FEST": "1"}
+
+
+def test_zug_und_zuruecknehmen_ziehen_die_sandbox_auf_der_vm_nach(monkeypatch: pytest.MonkeyPatch) -> None:
+    from spaces.coding import vorschau
+
+    _auftrag()
+    monkeypatch.setenv("CODING_VORSCHAU_VM", "vm-test")
+    gespiegelt: List[List[str]] = []
+    antwort: Dict[str, Any] = {"gespiegelt": True}
+    monkeypatch.setattr(vorschau, "spiegeln",
+                        lambda auftrag_id, dateien=None, ausfuehren=None: gespiegelt.append(sorted(dateien)) or antwort)
+
+    def aufrufer(prompt: str, ordner: Path, system: str) -> str:
+        (ordner / "index.html").write_bytes(b"<h1>neu</h1>\n")
+        return "ok"
+
+    paar = vibe.zug("c-test-0001", "x", aufrufer, befehl=lambda *_: {})
+    assert gespiegelt == [["index.html"]] and "vorschau" not in paar
+    vibe.rueckgaengig("c-test-0001", paar["commit"])
+    assert gespiegelt[-1] == ["index.html"]
+    # Scheitert es auf der VM fuer diesen Lauf, sagt der Zug es; ein anderer Lauf dort ist kein Fehler.
+    antwort.update({"gespiegelt": False, "grund": "Spiegeln in die Sandbox scheiterte."})
+    paar = vibe.zug("c-test-0001", "y", _schreibt("a.css"), befehl=lambda *_: {})
+    assert "nicht nachgezogen" in paar["vorschau"]
+    antwort.update({"grund": "In der Sandbox auf der VM ist dieser Lauf nicht eingehängt."})
+    paar = vibe.zug("c-test-0001", "z", _schreibt("b.css"), befehl=lambda *_: {})
+    assert "vorschau" not in paar
+
+
+def _schreibt(name: str) -> Any:
+    def aufrufer(prompt: str, ordner: Path, system: str) -> str:
+        (ordner / name).write_bytes(b"x{}\n")
+        return "ok"
+    return aufrufer

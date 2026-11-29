@@ -29,7 +29,7 @@ import time
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
-from spaces.coding import pipeline, sandbox
+from spaces.coding import pipeline, sandbox, vorschau
 
 Aufrufer = Callable[[str, Path, str], str]  # (prompt, ordner, systemtext) -> antworttext
 
@@ -244,10 +244,26 @@ def zug(auftrag_id: str, satz: str, aufrufer: Optional[Aufrufer],
             "aufrufe": aufrufe, "dauer_s": round(time.monotonic() - beginn, 1),
             "marke": "fertig" if ok else "fehler", "zeit": time.time(),
         }
+        hinweis = _spiegeln(auftrag_id, dateien)
+        if hinweis:
+            paar["vorschau"] = hinweis
         _merken(auftrag, paar)
         return {"auftrag": auftrag_id, **paar}
     finally:
         _sperre.release()
+
+
+def _spiegeln(auftrag_id: str, dateien: List[str]) -> Optional[str]:
+    """Sandbox auf der VM nachziehen; ein Satz nur, wenn es dort fuer diesen Lauf scheiterte."""
+    if not dateien or not vorschau.auf_vm():
+        return None
+    try:
+        ergebnis = vorschau.spiegeln(auftrag_id, dateien)
+    except Exception:  # noqa: BLE001 - die Vorschau darf einen Zug nie scheitern lassen
+        return "Die Vorschau auf der VM ist nicht nachgezogen."
+    if ergebnis["gespiegelt"] or "nicht eingehängt" in str(ergebnis.get("grund")):
+        return None  # laeuft dort gerade ein anderer Lauf (oder keiner), gibt es nichts nachzuziehen
+    return f"Die Vorschau auf der VM ist nicht nachgezogen: {ergebnis['grund']}"
 
 
 def rueckgaengig(auftrag_id: str, commit: str) -> Dict[str, Any]:
@@ -266,6 +282,10 @@ def rueckgaengig(auftrag_id: str, commit: str) -> Dict[str, Any]:
         raise VibeFehler("Der Zug lässt sich nicht sauber zurücknehmen; spätere Züge hängen von ihm ab.")
     paar = {"satz": "Rückgängig", "text": f"Zurückgenommen: {nachricht[6:]}", "commit": _kopf(o),
             "marke": "fertig", "zeit": time.time(), "dateien": [], "befehle": [], "aufrufe": 0}
+    hinweis = _spiegeln(auftrag_id, [z for z in _git(o, "diff", "--name-only", f"{commit}^", commit).stdout.splitlines()
+                                     if z.strip()])
+    if hinweis:
+        paar["vorschau"] = hinweis
     _merken(auftrag, paar)
     return {"auftrag": auftrag_id, **paar}
 
