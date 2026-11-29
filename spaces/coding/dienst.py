@@ -497,6 +497,28 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(koerper)
 
+    def _ablehnen(self, status: int, fehler: str) -> None:
+        """Ablehnung eines POST: erst den Rumpf verwerfen, dann antworten.
+
+        Bleibt ungelesener Rumpf im Puffer, schickt Windows beim Schliessen ein RST, und der Client
+        verliert die schon geschickte Antwort (WinError 10053). Gelesen wird hoechstens
+        ``GROESSTER_KOERPER`` mit kurzer Frist; ist er groesser, schliesst die Verbindung danach.
+        """
+        roh = self.headers.get("Content-Length") or "0"
+        rest = int(roh) if roh.isdigit() else 0
+        if 0 < rest <= GROESSTER_KOERPER:
+            try:
+                self.connection.settimeout(2)
+                while rest > 0:
+                    stueck = self.rfile.read(min(rest, 65536))
+                    if not stueck:
+                        break
+                    rest -= len(stueck)
+            except OSError:
+                pass
+        self.close_connection = True
+        self._antwort(*_json(status, {"error": fehler}))
+
     def _eigener_host(self) -> bool:
         return host_erlaubt(self.headers.get("Host"), self.server.server_address[1])
 
@@ -527,23 +549,23 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:  # noqa: N802
         if not self._eigener_host():
-            return self._antwort(*_json(403, {"error": "fremder_host"}))
+            return self._ablehnen(403, "fremder_host")
         if urllib.parse.urlsplit(self.path).path.startswith(SEITE_PFAD):
             if not self._von_eigener_seite():
-                return self._antwort(*_json(403, {"error": "nur_von_der_eigenen_seite"}))
+                return self._ablehnen(403, "nur_von_der_eigenen_seite")
             laenge = int(self.headers.get("Content-Length") or "0") if (self.headers.get("Content-Length") or "0").isdigit() else -1
             if laenge < 0 or laenge > GROESSTER_KOERPER:
-                return self._antwort(*_json(413, {"error": "koerper_zu_gross"}))
+                return self._ablehnen(413, "koerper_zu_gross")
             return self._antwort(*seite_schreiben(self.path, self.rfile.read(laenge)))
         # Eine Seite in einem Browser schickt "Origin" mit; dieser Weg ist fuer Dienste, nicht fuer Seiten.
         if self.headers.get("Origin") or "application/json" not in (self.headers.get("Content-Type") or ""):
-            return self._antwort(*_json(403, {"error": "nur_json_ohne_origin"}))
+            return self._ablehnen(403, "nur_json_ohne_origin")
         try:
             laenge = int(self.headers.get("Content-Length") or "0")
         except ValueError:
             laenge = -1
         if laenge < 0 or laenge > GROESSTER_KOERPER:
-            return self._antwort(*_json(413, {"error": "koerper_zu_gross"}))
+            return self._ablehnen(413, "koerper_zu_gross")
         self._antwort(*schreiben(self.path, self.rfile.read(laenge), self.headers.get(KOPF_SCHLUESSEL), self.aufsicht))
 
     def log_message(self, format: str, *args: Any) -> None:  # noqa: A002

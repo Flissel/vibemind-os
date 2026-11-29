@@ -569,13 +569,15 @@ def tunnel_aufraeumen(befehlszeile: Callable[[int], str] = _befehlszeile,
 
 
 def tunnel_nachziehen(lage_lesen: Optional[Callable[[], Dict[str, Any]]] = None, faden: bool = True) -> bool:
-    """Selbstheilung, wenn die Seite keine Vorschau sieht: fehlt der Tunnel, laeuft aber die Sandbox, neu starten.
+    """Selbstheilung, wenn die Seite keine Vorschau sieht: Tunnel passend zur Sandbox halten.
 
-    Hoechstens alle 30 s ein Blick auf die VM (ssh), damit das Abfragen der Seite sie nicht flutet.
+    Laeuft die Sandbox nicht mehr, endet der Tunnel (er antwortet dann leer, die Seite sieht also auch
+    hier "keine Vorschau"). Fehlt der Tunnel, laeuft aber die Sandbox, startet er neu. Hoechstens alle
+    30 s ein Blick auf die VM (ssh), damit das Abfragen der Seite sie nicht flutet.
     ``True`` heisst: ein neuer Tunnel wurde angestossen. Wirft nie.
     """
     global _tunnel_versuch
-    if not auf_vm() or tunnel_laeuft() or _tunnel_sperre.locked():
+    if not auf_vm() or _tunnel_sperre.locked():
         return False
     if time.monotonic() - _tunnel_versuch < TUNNEL_PAUSE:
         return False
@@ -584,6 +586,8 @@ def tunnel_nachziehen(lage_lesen: Optional[Callable[[], Dict[str, Any]]] = None,
         if _tunnel is not None:
             tunnel_stoppen()
         return False
+    if tunnel_laeuft():
+        return False  # Tunnel steht, noVNC startet noch
 
     def _los() -> None:
         logger.info("Vorschau-Tunnel nachgezogen: %s", tunnel_starten())

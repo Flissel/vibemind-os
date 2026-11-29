@@ -24,16 +24,50 @@ def test_nur_lokale_adressen(monkeypatch) -> None:
     assert "fremd.example" not in oberflaechen.rahmen_quellen()
 
 
-def test_antwortet_erkennt_offenen_port() -> None:
+def _lauscher(verhalten: str):
+    """Ein lokaler Port, der stumm bleibt, sofort schliesst (wie der Tunnel ohne noVNC) oder HTTP antwortet."""
+    import threading
+
     lauscher = socket.socket()
     lauscher.bind(("127.0.0.1", 0))
-    lauscher.listen(1)
-    port = lauscher.getsockname()[1]
-    try:
-        assert oberflaechen.antwortet(f"http://127.0.0.1:{port}/") is True
-    finally:
-        lauscher.close()
-    assert oberflaechen.antwortet(f"http://127.0.0.1:{port}/") is False
+    lauscher.listen(4)
+    lauscher.settimeout(5)
+    pfade = []
+
+    def _los() -> None:
+        try:
+            while True:
+                verbindung, _ = lauscher.accept()
+                with verbindung:
+                    if verhalten == "schliesst":
+                        continue
+                    anfrage = verbindung.recv(4096).decode("latin-1")
+                    pfade.append(anfrage.split(" ")[1] if " " in anfrage else "")
+                    if verhalten == "stumm":
+                        threading.Event().wait(3)
+                        continue
+                    status, koerper = ("200 OK", b"<html>vnc</html>") if verhalten == "seite" else ("404 Not Found", b"x")
+                    verbindung.sendall(f"HTTP/1.1 {status}\r\nContent-Length: {len(koerper)}\r\n"
+                                       "Connection: close\r\n\r\n".encode("latin-1") + koerper)
+        except OSError:
+            pass
+
+    threading.Thread(target=_los, daemon=True).start()
+    return lauscher, pfade
+
+
+def test_antwortet_erst_wenn_die_seite_wirklich_kommt() -> None:
+    for verhalten, erwartet in (("schliesst", False), ("stumm", False), ("fehlt", False), ("seite", True)):
+        lauscher, pfade = _lauscher(verhalten)
+        port = lauscher.getsockname()[1]
+        try:
+            url = f"http://127.0.0.1:{port}/vnc_lite.html?scale=true"
+            assert oberflaechen.antwortet(url, lesen=0.5) is erwartet, verhalten
+            if verhalten in ("seite", "fehlt"):
+                assert pfade == ["/vnc_lite.html?scale=true"]
+        finally:
+            lauscher.close()
+    assert oberflaechen.antwortet(f"http://127.0.0.1:{port}/") is False  # geschlossen
     assert oberflaechen.antwortet("http://fremd.example:80/") is False
 
 
