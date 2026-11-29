@@ -98,7 +98,7 @@ Die App liest den Stand eines Auftrags mit `GET /api/agent-auftraege/{id}/stand`
 
 | `stand` | `ok` | `hinweis` | Bedeutung |
 |---|---|---|---|
-| `laeuft` | – | – | Der Auftrag läuft noch oder wird gerade geprüft; beim White Paper steht in `meldung`, welcher Abschnitt gerade läuft („White Paper: Abschnitt 2 von 3 läuft.“). |
+| `laeuft` | – | – | Der Auftrag läuft noch oder wird gerade geprüft; beim White Paper steht in `meldung`, welcher Abschnitt gerade läuft („White Paper: Abschnitt 2 von 3 läuft.“). Bei einer Bewertung durch MiroFish fragt das Gehirn MiroFish (nur lesen, kein Abo-Aufruf): `meldung` „MiroFish: Rolle 3 von 5 fertig. Bisher 3 Abo-Aufrufe.“ und `fortschritt` `{rollen, von, aufrufe, prozent}`. |
 | `fertig` | `true` | – | Das Ergebnis ist geschrieben und nachgeprüft; `meldung` sagt, was sich geändert hat. |
 | `vorschlag` | `true` | `true` | Die Notiz hat sich seit dem Auftrag geändert oder fehlt, oder die Prüfung hält ein Ausformulier-Ergebnis zurück (Grund in `meldung`); nichts ist geschrieben, `saetze` nennt die Sätze zum Zeigen, Übernehmen und Verwerfen. |
 | `uebernommen` | `true` | – | Der Vorschlag wurde mit „Vorschlag übernehmen“ geschrieben. |
@@ -106,7 +106,7 @@ Die App liest den Stand eines Auftrags mit `GET /api/agent-auftraege/{id}/stand`
 | `abgebrochen` | `true` | `true` | Das White Paper wurde abgebrochen; es kommt kein weiterer Abschnitt. |
 | `wartet` | `true` | `true` | Das Ergebnis wartet auf eine Freigabe; geändert ist noch nichts. |
 | `ungeprueft` | `false` | `true` | Der Auftrag kam zurück, aber das Ergebnis ließ sich nicht prüfen; ob sich etwas geändert hat, ist offen. |
-| `fehler` | `false` | – | Nichts geschrieben: Der Agent ist gescheitert, das Ergebnis wurde abgelehnt, oder es kam nicht rechtzeitig zurück; `meldung` nennt den Grund. |
+| `fehler` | `false` | – | Nichts geschrieben: Der Agent ist gescheitert, das Ergebnis wurde abgelehnt, oder es kam nicht rechtzeitig zurück; `meldung` nennt den Grund. Lehnt das Gehirn ein Ergebnis von MiroFish ab, steht in `grund` zusätzlich der genaue Grund (Sicht und Feld, nie Karteninhalte). |
 | `unbekannt` | `false` | – | Den Auftrag gibt es nicht, oder sein Stand ist gerade nicht lesbar. |
 
 Einen eigenen Stand `abgelehnt` gibt es nicht. Lehnt das Gehirn ein Ergebnis ab, etwa weil es die Notiz nur beschreibt,

@@ -208,6 +208,49 @@ def marke_bearbeiten(mandant: str, formular: dict) -> str:
     return str(antwort.get("auftrag") or "") if isinstance(antwort, dict) else ""
 
 
+def marke_chat(mandant: str, nachricht: str) -> str:
+    """Bitte an den Marken-Assistenten (Chat-Leiste, M2); gibt die id der Runde zurueck. Befehle filtert der
+    Aufrufer vorher (die Leiste legt keine Marke an)."""
+    from spaces.marketing.api import marke as _marke
+    antwort = _rufen(_marke.marke_chat, payload={"mandant": mandant, "nachricht": nachricht, "kontext": {}})
+    auftrag = antwort.get("auftrag") if isinstance(antwort, dict) else None
+    if not isinstance(auftrag, str) or not auftrag:
+        raise DatenFehler("nicht_erreichbar")
+    return auftrag
+
+
+def einrichtungen() -> list[dict]:
+    """Marken mit laufender Einrichtung (086), nur gegen diese Liste gilt ?einrichtung=<id> (M3)."""
+    from spaces.marketing.api import medien_mandant
+    return [f for f in _liste(_rufen(medien_mandant.mandanten_liste, einrichtung=True), "mandanten")
+            if isinstance(f.get("id"), str)]
+
+
+def marke_neu(name: str, webseite: str, von: str) -> str:
+    """Neue Marke einrichten wie /marke_neu im Sales-Chat (M3): legt die Einrichtung an oder setzt sie fort und
+    startet die erste Runde des Assistenten. Gibt die id der Einrichtung zurueck. Aktiv wird sie erst mit
+    einrichtung_abschliessen."""
+    from spaces.marketing.api import marke as _marke
+    nachricht = "/marke_neu " + name + (" " + webseite if webseite else "")
+    antwort = _rufen(_marke.marke_chat, payload={"nachricht": nachricht, "kontext": {}, "von": von})
+    ein = antwort.get("einrichtung") if isinstance(antwort, dict) else None
+    if not (isinstance(ein, dict) and isinstance(ein.get("id"), str) and ein["id"]):
+        raise DatenFehler("nicht_erreichbar")
+    return ein["id"]
+
+
+def einrichtung_abschliessen(mandant: str, von: str) -> None:
+    """Die DB prueft Name, Impressum, Abmeldehinweis und Vermittler-Regel; Ablehnung kommt mit Grund."""
+    from spaces.marketing.api import marke as _marke
+    _rufen(_marke.marke_einrichtung_abschliessen, payload={"mandant": mandant, "von": von})
+
+
+def einrichtung_abbrechen(mandant: str, von: str) -> None:
+    """laeuft -> abgebrochen; geloescht wird nichts, "+ Neue Marke" mit demselben Namen setzt fort."""
+    from spaces.marketing.api import marke as _marke
+    _rufen(_marke.marke_einrichtung_abbrechen, payload={"mandant": mandant, "von": von})
+
+
 def marke_uebernehmen(mandant: str, vid: str, von: str) -> None:
     from spaces.marketing.api import marke as _marke
     _rufen(_marke.marke_uebernehmen, vid=vid, payload={"von": von, "mandant": mandant})

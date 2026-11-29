@@ -198,6 +198,50 @@ test('Protokoll: gemessene und alte Saetze derselben Stufe sind verschiedene Weg
   assert.equal(L.buendeln(liste).length, 2);
 });
 
+// ── Messlatte ─────────────────────────────────────────────────────────────
+test('Messlatte: Kennung des Satzes und Urteil haengen am Befehl', () => {
+  const a = antwort([{ reiter: 'ideas', bereich: 'ideas', ent: Object.assign({}, MUSTER, { urteil: 'falsch', soll_bereich: 'sales' }) },
+                     { reiter: 'ideas', bereich: 'ideas', ent: Object.assign({}, MUSTER, { urteil: 'irgendwas' }) }]);
+  a.nodes.find(n => n.data.id === 'satz:0').data.trace_id = 'tr_ab12cd';
+  const liste = L.befehleAus(a);
+  const erster = liste.find(b => b.id === 'ent_0'), zweiter = liste.find(b => b.id === 'ent_1');
+  assert.deepEqual([erster.spur, erster.urteil, erster.sollBereich], ['tr_ab12cd', 'falsch', 'sales']);
+  assert.deepEqual([zweiter.spur, zweiter.urteil, zweiter.sollBereich], ['1', '', '']);   // Kennung aus "ent_1"
+});
+
+test('Messlatte: die Quote in einem Satz', () => {
+  assert.equal(L.quoteText({ beurteilt: 12, richtig: 10 }), '10 von 12 richtig');
+  assert.equal(L.quoteText({ beurteilt: 0, richtig: 0 }), 'noch nichts beurteilt');
+  assert.equal(L.quoteText(null), '');
+});
+
+// ── Was das Gehirn wusste (Schritt 2b-0) ──────────────────────────────────
+test('Wissen: je Teil des Ereignisses, ob das Gehirn ihn hatte', () => {
+  const [b] = L.befehleAus(antwort([{ reiter: 'ideas', bereich: 'ideas', ent: Object.assign({}, MUSTER, {
+    wusste: ['satz', 'reiter', 'bubble', 'eingabe', 7], eingabe_art: 'gesprochen', kontext_hinweise: ['ort.ansicht'] }) }]));
+  assert.equal(b.eingabeArt, 'gesprochen');
+  assert.deepEqual(b.kontextHinweise, ['ort.ansicht']);
+  const liste = L.wissenListe(b);
+  assert.deepEqual(liste.filter(t => t.da).map(t => t.id), ['reiter', 'bubble', 'eingabe']);
+  assert.ok(liste.some(t => t.id === 'abschrift' && !t.da) && liste.some(t => t.id === 'kandidaten' && !t.da));
+});
+
+test('Wissen: der Blick ist ein eigener Teil', () => {
+  const [mit] = L.befehleAus(antwort([{ ent: Object.assign({}, MUSTER, { wusste: ['satz', 'blick'] }) }]));
+  const [ohne] = L.befehleAus(antwort([{ ent: Object.assign({}, MUSTER, { wusste: ['satz'] }) }]));
+  assert.equal(L.wissenListe(mit).find(t => t.id === 'blick').da, true);
+  assert.deepEqual(L.wissenListe(ohne).find(t => t.id === 'blick'), { id: 'blick', name: 'Blick', da: false });
+});
+
+test('Wissen: aelterer Satz ohne Angabe gilt als nicht erfasst', () => {
+  const [b] = L.befehleAus(antwort([{ reiter: 'ideas', ent: MUSTER }]));
+  assert.equal(b.wusste, null);
+  assert.equal(L.wissenListe(b), null);
+  // die leere Liste heisst dagegen: erfasst, aber das Gehirn wusste nichts
+  const [leer] = L.befehleAus(antwort([{ ent: Object.assign({}, MUSTER, { wusste: [] }) }]));
+  assert.equal(L.wissenListe(leer).filter(t => t.da).length, 0);
+});
+
 test('Texte fuer Dauer und Alter', () => {
   assert.equal(L.dauerText(850), '850 ms');
   assert.equal(L.dauerText(2500), '2,5 s');

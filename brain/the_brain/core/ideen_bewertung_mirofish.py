@@ -53,6 +53,8 @@ EREIGNIS = "idea.bewerten"
 UEBERGABE = "mirofish_bewertung"
 FRIST_S = 30 * 60
 HTTP_S = 30.0
+FORTSCHRITT_S = 3.0   # /stand fragt MiroFish nach dem Fortschritt; die App wartet hoechstens 4 s
+ROLLEN = 5            # eine Rolle je Sicht
 VERSION = 1
 _TASK = re.compile(r"^[0-9a-fA-F-]{8,64}$")
 _STAND = re.compile(r"^sha256:[0-9a-f]{64}$")
@@ -150,12 +152,13 @@ def rueckweg_gueltig(rueckweg: Any) -> bool:
 Http = Callable[[str, str, Optional[dict]], tuple[int, Optional[dict]]]
 
 
-def http(methode: str, pfad: str, koerper: Optional[dict] = None) -> tuple[int, Optional[dict]]:
+def http(methode: str, pfad: str, koerper: Optional[dict] = None,
+         timeout: float = HTTP_S) -> tuple[int, Optional[dict]]:
     """(HTTP-Status, JSON) von MiroFish; Status 0 bei Transportfehler. Wirft nie."""
     import requests
 
     try:
-        antwort = requests.request(methode, f"{_basis()}{pfad}", json=koerper, timeout=HTTP_S)
+        antwort = requests.request(methode, f"{_basis()}{pfad}", json=koerper, timeout=timeout)
     except Exception as e:  # noqa: BLE001
         logger.warning(f"[mirofish-bewertung] {methode} {pfad}: {type(e).__name__}")
         return 0, None
@@ -429,6 +432,58 @@ def nachfassen(zeile: Mapping[str, Any], *, stand: Http, beanspruchen: Callable[
         return None
     status_aus, verified, grund, meldung, weiter = _schreiben(zeile, rueckweg, lauf, anschluss)
     return status_aus, verified, meldung, grund, {**mehr, **weiter}
+
+
+_ROLLE = re.compile(r"Rolle (\d+) von (\d+)")
+
+
+def _ganzzahl(wert: Any, bis: int) -> Optional[int]:
+    return wert if isinstance(wert, int) and not isinstance(wert, bool) and 0 <= wert <= bis else None
+
+
+def fortschritt(zeile: Mapping[str, Any], *, stand: Optional[Http] = None) -> Optional[dict[str, Any]]:
+    """Wie weit MiroFish mit der Bewertung dieser Zeile ist, fuer ``/stand`` (Stufe 1, 29.11.2026).
+
+    Nur lesen: ``GET /api/bubble/evaluate/{task_id}`` mit kurzer Frist (``FORTSCHRITT_S``); kein
+    Abo-Aufruf, nichts wird geschrieben. Ergebnis ``{"meldung": Satz, "fortschritt": {"rollen", "von",
+    "aufrufe", "prozent"}}`` oder ``None`` (keine MiroFish-Zeile, nicht erreichbar, gescheitert: das
+    schliesst der Nachfasser mit seinem eigenen Satz). Wirft nie.
+    """
+    try:
+        uebergabe = zeile.get("uebergabe") if isinstance(zeile.get("uebergabe"), Mapping) else {}
+        daten = uebergabe.get(UEBERGABE) if isinstance(uebergabe.get(UEBERGABE), Mapping) else {}
+        task_id = daten.get("task_id")
+        if not isinstance(task_id, str) or not _TASK.match(task_id):
+            return None
+        lesen = stand or (lambda methode, pfad, koerper: http(methode, pfad, koerper, timeout=FORTSCHRITT_S))
+        status, antwort = lesen("GET", f"/api/bubble/evaluate/{task_id}", None)
+        sicht = antwort.get("data") if status == 200 and isinstance(antwort, Mapping) else None
+        if not isinstance(sicht, Mapping):
+            return None
+        zustand = sicht.get("status")
+        aufrufe = _ganzzahl(sicht.get("aufrufe"), 50)
+        prozent = _ganzzahl(sicht.get("progress"), 100)
+        if zustand == "pending":
+            rollen, satz = 0, "MiroFish: die Bewertung wartet auf den Start."
+        elif zustand == "processing":
+            treffer = _ROLLE.search(str(sicht.get("message") or "")[:200])
+            rollen = int(treffer.group(1)) if treffer and int(treffer.group(2)) == ROLLEN else 0
+            rollen = min(max(rollen, 0), ROLLEN)
+            satz = f"MiroFish: Rolle {rollen} von {ROLLEN} fertig." if rollen else "MiroFish: die fünf Rollen urteilen."
+        elif zustand == "completed":
+            rollen, satz = ROLLEN, "MiroFish ist fertig; das Ergebnis wird geprüft und gespeichert."
+        else:
+            return None
+        if aufrufe:
+            satz += f" Bisher {aufrufe} Abo-Aufruf{'' if aufrufe == 1 else 'e'}."
+        zahlen: dict[str, Any] = {"rollen": rollen, "von": ROLLEN}
+        if aufrufe is not None:
+            zahlen["aufrufe"] = aufrufe
+        if prozent is not None:
+            zahlen["prozent"] = prozent
+        return {"meldung": satz, "fortschritt": zahlen}
+    except Exception:  # noqa: BLE001 - der Stand wirft nie
+        return None
 
 
 def _anschluss_echt(zeile: Mapping[str, Any]) -> dict[str, Any]:

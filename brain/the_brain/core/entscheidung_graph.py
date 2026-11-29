@@ -30,6 +30,7 @@ from __future__ import annotations
 import logging
 import os
 import queue
+import re
 import threading
 import time
 from typing import Any, Dict, Mapping, Optional, Tuple
@@ -233,9 +234,34 @@ def beschriftung(stufe: Any, faehigkeit: Any, schritte: Any) -> str:
     return stufe
 
 
+def wusste_aus(ereignis: Any) -> Dict[str, Any]:
+    """Was das Gehirn ueber den Satz wusste (core/satz_ereignis.SatzEreignis), fuer die Ansicht:
+
+        wusste            welche Teile des Ereignisses gefuellt waren, z. B. ["satz", "reiter"]
+        eingabe_art       getippt | gesprochen | knopf | agent | unbekannt
+        kontext_hinweise  Felder, die beim Lesen weggelassen wurden
+
+    Nur feste Woerter und Feldnamen, nie Inhalt. Ohne Ereignis: ``wusste`` ist ``None`` ("nicht
+    erfasst"), nicht die leere Liste ("wusste nichts"). Wirft nie.
+    """
+    leer: Dict[str, Any] = {"wusste": None, "eingabe_art": None, "kontext_hinweise": None}
+    try:
+        if ereignis is None:
+            return leer
+        fest = re.compile(r"^[a-z][a-z0-9_.]{0,39}$")
+        return {
+            "wusste": [t for t in ereignis.gefuellt() if isinstance(t, str) and fest.match(t)][:32],
+            "eingabe_art": str(ereignis.eingabe.art),
+            "kontext_hinweise": [h for h in ereignis.hinweise if isinstance(h, str) and fest.match(h)][:32],
+        }
+    except Exception:  # noqa: BLE001
+        return leer
+
+
 def eintrag_bauen(daten: Any, *, satz: Any = None, reiter: Any = None, laenge: Any = None,
                   dauer_ms: Any = None, routed_via: Any = None,
-                  status_code: int = 200, stufen: Any = None) -> Optional[Dict[str, Any]]:
+                  status_code: int = 200, stufen: Any = None,
+                  ereignis: Any = None) -> Optional[Dict[str, Any]]:
     """Der Eintrag fuer einen Satz, oder ``None`` (keine trace_id). Satzanfang ja, Antwort nie.
 
     ``stufen``: das Protokoll des Satzes aus core/stufen_protokoll.abholen(). Daraus entstehen
@@ -265,6 +291,7 @@ def eintrag_bauen(daten: Any, *, satz: Any = None, reiter: Any = None, laenge: A
             stufen_listen = {"stufen_etage": [], "stufen_station": [], "stufen_ms": []}
         return {
             **stufen_listen,
+            **wusste_aus(ereignis),
             "trace_id": trace_id,
             "ts": time.time(),
             "reiter": reiter_kennung,

@@ -2130,7 +2130,11 @@ _SICHERE_FELDER: Dict[str, tuple] = {
     "entscheidung": ("ok", "weg", "stufe", "etage", "ausgang", "faehigkeit", "schritte", "reiter",
                      "bereich_quelle", "dauer_ms", "ts",
                      # Stufen-Protokoll: nur Kennungen und Zahlen (core/stufen_protokoll.kennung).
-                     "stufen_etage", "stufen_station", "stufen_ms"),
+                     "stufen_etage", "stufen_station", "stufen_ms",
+                     # Messlatte: Urteil und Soll-Bereich sind feste Woerter und Kennungen.
+                     "urteil", "soll_bereich",
+                     # Schritt 2b-0: Feldnamen des Ereignisses und die Art der Eingabe.
+                     "wusste", "eingabe_art", "kontext_hinweise"),
     "bereich": (),
 }
 _SICHERE_KANTENFELDER = ("id", "source", "target", "type", "weight", "seq")
@@ -2261,6 +2265,96 @@ def _ohne_text(out: Any) -> Any:
         kanten.append({"data": kante})
     erlaubt = {k: out[k] for k in ("connected", "neo4j_connected", "abfrage_fehler", "stats") if k in out}
     return {**erlaubt, "nodes": knoten, "edges": kanten, "text_ausgeblendet": True}
+
+# ── Ein Ereignis je Satz (Gehirn-Plan Schritt 2a): der Vertrag ────────────────────────────
+
+@router.get("/api/satz/schema")
+async def satz_schema():
+    """Der Vertrag fuer Ereignis und Entscheidung als JSON-Schema (core/satz_ereignis.py).
+    Dieselbe Fassung liegt als Datei unter vertrag/satz_ereignis.v1.json fuer die App."""
+    from core import satz_ereignis as _se
+
+    return JSONResponse(_se.schema())
+
+
+# ── Messlatte (Gehirn-Plan Schritt 1): Urteil je Satz und die Zahlen dazu ─────────────────
+
+def _messlatte_bereiche() -> list:
+    """Die Bereiche, die als Soll waehlbar sind: dieselben, die das Zuordnen kennt."""
+    try:
+        from core.verstehen import SPACES
+
+        return sorted(SPACES)
+    except Exception:  # noqa: BLE001
+        return []
+
+
+@router.post("/api/entscheidung/{trace_id}/urteil")
+async def entscheidung_urteil(trace_id: str, request: Request):
+    """Der Betreiber markiert einen Satz als richtig oder falsch (core/urteil.py).
+
+    Body: {urteil: "richtig" | "falsch" | "", soll_bereich?, soll_faehigkeit?}. Leeres Urteil
+    nimmt es zurueck. Schreibt nur aus der Brain-Ansicht selbst: lokaler Rechnername und
+    gleicher Ursprung, wie beim Satztext (``_host_ist_lokal``) - sonst 403. Die Antwort
+    enthaelt nie Text.
+    """
+    from core import urteil as _urteil
+
+    if not (_host_ist_lokal(request)
+            and request.headers.get("sec-fetch-site", "").lower() == "same-origin"):
+        return JSONResponse({"ok": False, "error": "nur aus der Brain-Ansicht"}, status_code=403)
+    try:
+        body = await request.json()
+    except Exception:
+        return JSONResponse({"ok": False, "error": "invalid JSON body"}, status_code=400)
+    if not isinstance(body, dict):
+        return JSONResponse({"ok": False, "error": "invalid JSON body"}, status_code=400)
+    try:
+        geprueft = _urteil.pruefen(trace_id, body.get("urteil"), body.get("soll_bereich"),
+                                   body.get("soll_faehigkeit"), bereiche=_messlatte_bereiche() or None)
+    except _urteil.Ungueltig as e:
+        return JSONResponse({"ok": False, "error": f"ungueltig: {e}"}, status_code=400)
+    dg = getattr(request.app.state, "decision_graph", None)
+    import asyncio as _asyncio
+
+    def _schreiben() -> Dict[str, Any]:
+        entscheidung = dg.entscheidung_lesen(trace_id) if dg is not None else None
+        _urteil.speichern(geprueft, entscheidung)
+        am_knoten = bool(dg.urteil_setzen(trace_id, geprueft["urteil"], geprueft["soll_bereich"])) \
+            if dg is not None else False
+        return {"ok": True, "urteil": geprueft["urteil"], "soll_bereich": geprueft["soll_bereich"],
+                "entscheidung_bekannt": entscheidung is not None, "am_knoten": am_knoten}
+
+    try:
+        return JSONResponse(await _asyncio.to_thread(_schreiben))
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f"[messlatte] Urteil nicht gespeichert: {type(e).__name__}")
+        return JSONResponse({"ok": False, "error": "nicht gespeichert"}, status_code=500)
+
+
+@router.get("/api/messlatte")
+async def messlatte(request: Request, tage: float = 7.0):
+    """Die Tafel der Messlatte: Trefferquote aus den Urteilen, Ausgaenge und Zeiten je Etage aus
+    den Entscheidungen der letzten ``tage`` Tage. Nur Zaehlungen und Kennungen, kein Text."""
+    from core import urteil as _urteil
+
+    tage = max(0.04, min(float(tage), 90.0))
+    seit = time.time() - tage * 86400
+    dg = getattr(request.app.state, "decision_graph", None)
+    import asyncio as _asyncio
+
+    def _rechnen() -> Dict[str, Any]:
+        quelle = dg.entscheidungen_messlatte(seit) if dg is not None else {"quelle": "keine", "zeilen": []}
+        out = _urteil.zahlen(_urteil.lesen(), quelle.get("zeilen") or [], seit_ts=seit)
+        out.update({"tage": tage, "quelle": quelle.get("quelle"), "bereiche": _messlatte_bereiche()})
+        return out
+
+    try:
+        return JSONResponse(await _asyncio.to_thread(_rechnen))
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f"[messlatte] Zahlen nicht berechnet: {type(e).__name__}")
+        return JSONResponse({"error": "nicht berechnet"}, status_code=500)
+
 
 @router.get("/api/decision_graph/stats")
 async def decision_graph_stats(request: Request):
@@ -3193,12 +3287,29 @@ async def _entscheidung_melden(request: Request, antwort: Any, kontext_space: Op
             return
         laenge = None
         intent = None
+        ereignis = None
         try:
             body = await request.json()
             intent = body.get("intent") if isinstance(body, dict) else None
             laenge = len(intent) if isinstance(intent, str) else None
         except Exception:  # noqa: BLE001
+            body = None
             laenge = None
+        # Schritt 2b-0: das Ereignis des Satzes (core/satz_ereignis.py), hier nur zum Festhalten,
+        # was bekannt war. Am Zuordnen aendert es nichts. Der Beleg "getippt" wird wie im
+        # Ausfuehrer geprueft (core/desktop_tagesrest.herkunft_pruefen).
+        try:
+            from core.desktop_tagesrest import KOPF_EINGABE, herkunft_pruefen
+            from core.satz_ereignis import SatzEreignis
+
+            kontext = body.get("context") if isinstance(body, dict) else None
+            beleg = herkunft_pruefen(kontext, intent if isinstance(intent, str) else "",
+                                     request.headers.get(KOPF_EINGABE),
+                                     plan_vom_aufrufer=isinstance(body, dict) and body.get("plan") is not None)
+            ereignis = SatzEreignis.aus_body(body, beleg_geprueft=beleg == "getippt")
+        except Exception as e:  # noqa: BLE001
+            logger.debug(f"[ereignis] nicht gebaut: {type(e).__name__}")
+            ereignis = None
         routed_via = None
         pe = getattr(request.app.state, "plan_executor", None)
         recorder = getattr(pe, "recorder", None)
@@ -3207,7 +3318,8 @@ async def _entscheidung_melden(request: Request, antwort: Any, kontext_space: Op
             routed_via = snap.get("routed_via") if isinstance(snap, dict) else None
         eintrag = _eg.eintrag_bauen(daten, satz=intent, reiter=kontext_space, laenge=laenge,
                                     dauer_ms=dauer_ms, routed_via=routed_via,
-                                    status_code=getattr(antwort, "status_code", 200), stufen=stufen)
+                                    status_code=getattr(antwort, "status_code", 200), stufen=stufen,
+                                    ereignis=ereignis)
         if graph_an:
             _eg.melden(dg, eintrag)
         if weiche_an:

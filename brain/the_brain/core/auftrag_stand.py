@@ -203,6 +203,28 @@ def _white_paper_teil(zeile: Mapping[str, Any]) -> str:
         return ""
 
 
+def _mirofish_fortschritt(zeile: Mapping[str, Any]) -> dict[str, Any]:
+    """Stufe 1 (29.11.2026): bei einer laufenden MiroFish-Bewertung, wie weit sie ist (``meldung`` und
+    ``fortschritt``, core/ideen_bewertung_mirofish). Nur lesen, kein Abo-Aufruf. Wirft nie."""
+    try:
+        uebergabe = zeile.get("uebergabe")
+        if not isinstance(uebergabe, Mapping) or not isinstance(uebergabe.get("mirofish_bewertung"), Mapping):
+            return {}
+        from .ideen_bewertung_mirofish import fortschritt
+
+        return fortschritt(zeile) or {}
+    except Exception:  # noqa: BLE001
+        return {}
+
+
+def _ablehnung(zeile: Mapping[str, Any]) -> str:
+    """Der genaue Grund einer abgelehnten Bewertung (``pruefung.ablehnung``: Sicht und Feld, nie
+    Karteninhalte), gekuerzt; sonst leer. Wirft nie."""
+    pruefung = zeile.get("pruefung") if isinstance(zeile.get("pruefung"), Mapping) else {}
+    grund = pruefung.get("ablehnung")
+    return grund.strip()[:200] if isinstance(grund, str) else ""
+
+
 def stand(auftrag_id: str, lesen:Callable[[str], Optional[Mapping[str, Any]]]) -> dict[str, Any]:
     """Stand eines Auftrags, beim White Paper über die Kette der Teile. Wirft nie.
 
@@ -234,6 +256,10 @@ def stand(auftrag_id: str, lesen:Callable[[str], Optional[Mapping[str, Any]]]) -
                 teil = _white_paper_teil(zeile)
                 if teil:
                     ergebnis["meldung"] = teil
+                else:
+                    ergebnis.update(_mirofish_fortschritt(zeile))
+            if ergebnis["stand"] == "fehler" and _ablehnung(zeile):
+                ergebnis["grund"] = _ablehnung(zeile)
             if ergebnis["stand"] not in ("laeuft",):
                 dauer = _dauer(erste.get("angelegt"), zeile.get("beendet"))
                 if dauer is not None:
