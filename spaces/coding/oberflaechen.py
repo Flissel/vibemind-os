@@ -17,10 +17,10 @@ Bis 28.11. gab es hier noch "Vibe-Coder" und "Engine" als Rahmen auf :5180, die
 fremde Oberflaeche aus ``coding-engine/web-app/front``. Sie lief nicht und wird
 nicht mehr eingebunden (Entscheid des Betreibers, P6 a).
 
-Laeuft die Sandbox auf der VM (``vorschau.auf_vm``), zeigt der Rahmen auf deren Tailnet-Adresse
-(``CODING_VORSCHAU_VM_ADRESSE``, nur aus der Umgebung) und den noVNC-Port; erlaubt ist dann
-genau diese eine Adresse zusaetzlich. Scheitert ein Start dort (Speicher, Einstellung), nennt
-die Karte den Grund.
+Laeuft die Sandbox auf der VM (``vorschau.auf_vm``), bleibt die Adresse dieselbe: der Dienst haelt
+einen ssh-Tunnel von 127.0.0.1 am PC zur VM. Fehlt er, obwohl die Sandbox laeuft, zieht ihn der
+naechste Blick der Seite nach. Scheitert ein Start dort (Speicher, Einstellung, Tunnel), nennt die
+Karte den Grund.
 """
 
 from __future__ import annotations
@@ -41,39 +41,21 @@ VORGABEN = (
 ERLAUBTE_HOSTS = {"localhost", "127.0.0.1"}
 
 
-def _erlaubte_hosts() -> set:
-    hosts = set(ERLAUBTE_HOSTS)
-    adresse = vorschau.vm_adresse() if vorschau.auf_vm() else None
-    if adresse:
-        hosts.add(adresse)
-    return hosts
-
-
 def _lokal(url: Optional[str]) -> Optional[urllib.parse.SplitResult]:
     if not url:
         return None
     teile = urllib.parse.urlsplit(url.strip())
-    if teile.scheme != "http" or teile.hostname not in _erlaubte_hosts() or not teile.port:
+    if teile.scheme != "http" or teile.hostname not in ERLAUBTE_HOSTS or not teile.port:
         return None
     return teile
 
 
-def _vm_url() -> Optional[str]:
-    adresse = vorschau.vm_adresse()
-    if not vorschau.auf_vm() or adresse is None:
-        return None
-    host = f"[{adresse}]" if ":" in adresse else adresse
-    return f"http://{host}:{vorschau._port('CODING_VORSCHAU_VNC_PORT', 6090)}/vnc_lite.html?scale=true"
-
-
 def adressen() -> List[Dict[str, str]]:
-    """Name, Titel, Adresse und Satz je Knopf, Umgebung vor Vorgabe; auf der VM deren Adresse."""
+    """Name, Titel, Adresse und Satz je Knopf, Umgebung vor Vorgabe (auch mit der VM: der Tunnel endet lokal)."""
     ergebnis = []
     for name, titel, variable, vorgabe, satz in VORGABEN:
         eigene = os.environ.get(variable)
         url = eigene.strip() if _lokal(eigene) else vorgabe
-        if name == "vorschau" and vorschau.auf_vm():
-            url = _vm_url() or vorgabe
         ergebnis.append({"name": name, "titel": titel, "url": url, "satz_aus": satz})
     return ergebnis
 
@@ -117,8 +99,12 @@ def _wann() -> str:
 def _vorschau(eintrag: Dict[str, Any]) -> Dict[str, Any]:
     aus = {**eintrag, "laeuft": False, "auftrag": None, "hinweis": _wann()}
     if not antwortet(eintrag["url"]):
+        # Auf der VM: fehlt nur der Tunnel, wird er hier nachgezogen (hoechstens alle 30 s).
+        vorschau.tunnel_nachziehen()
         return aus
     sandbox = vorschau.lage()
+    if not sandbox["laeuft"] and vorschau.auf_vm() and vorschau.tunnel_laeuft():
+        vorschau.tunnel_stoppen()  # die Sandbox ist weg; kein Tunnel ins Leere
     if not sandbox["laeuft"] or not sandbox["ordner"]:
         return aus
     auftrag = _auftrag_zu(sandbox["ordner"])

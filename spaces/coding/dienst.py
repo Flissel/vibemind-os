@@ -579,6 +579,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     verwaist = aufsicht.verwaiste_schliessen()
     if verwaist:
         logger.info("Beim Start als unterbrochen markiert: %s", ", ".join(verwaist))
+    # Ein ssh-Tunnel der Vorschau aus einem frueheren Dienst (Absturz, harter Abbruch) wird hier beendet.
+    vorschau_modul.tunnel_aufraeumen()
     halt = threading.Event()
     threading.Thread(target=aufsicht.wache, args=(halt,), name="coding-aufsicht", daemon=True).start()
     dienst = server(port, aufsicht)
@@ -589,6 +591,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         pass
     finally:
         halt.set()
+        vorschau_modul.tunnel_stoppen()
         dienst.server_close()
     return 0
 
