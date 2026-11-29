@@ -7,11 +7,22 @@ stellen, den Verlauf lesen, eine laufende Runde stoppen und eine fertige Runde r
   Runde mit einem Hinweis ab.
 - Jede Aenderung des Assistenten ist eine neue Fassung; Sperren (eine laufende Runde, Basis = neueste) setzt
   die Datenbank durch. Versendet wird hier nichts.
-- Ohne Skript: der Verlauf aktualisiert sich beim Neuladen der Seite."""
+- Ohne Skript: der Verlauf aktualisiert sich beim Neuladen der Seite.
+
+Chat-Leiste (M2, 29.11.2026): das gemeinsame Chatfenster <vm-chat> (spaces/coding/seite/vm-chat.js, dieselbe
+Datei, keine Kopie) als Leiste rechts, live, ueber denselben Chat-Arbeiter. Faeden je Platz (FAEDEN): der
+Editor hat seinen Assistenten im Editor selbst (editor.py), die Leiste spricht mit dem Marken-Assistenten.
+Lesen und vorschlagen: die Bitte wird eine Runde des Assistenten, Aenderungen am Profil kommen als Vorschlag
+(uebernehmen oder verwerfen auf der Seite). Befehle (wie das Anlegen einer Marke) nimmt die Leiste nicht an.
+Skript laeuft nur auf Seiten mit Leiste (Kontext.skript)."""
 from __future__ import annotations
 
+import hmac
+import json
+from pathlib import Path
+
 from fastapi import Request
-from fastapi.responses import RedirectResponse, Response
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response
 from starlette.concurrency import run_in_threadpool
 
 from spaces.marketing.api.oberflaeche import daten, huelle
@@ -48,6 +59,14 @@ TEXTE = {
         "f_auftrag": "Unbekannte Runde. Bitte die Seite neu laden.",
         "f_art": "Unbekannte Wahl beim Stoppen.",
         "f_entwurf": "Den Assistenten kannst du nur bei einem Entwurf in Arbeit fragen.",
+        "leiste_marke": "Marken-Assistent",
+        "leiste_marke_leer": "Frag den Marken-Assistenten: Farben, Schriften, Stimme, Abschnitte. Was er ändern "
+                             "will, kommt als Vorschlag oben auf diese Seite.",
+        "leiste_platzhalter": "Deine Bitte …",
+        "f_befehl": "Befehle gehen in der Leiste nicht. Eine neue Marke legst du vorerst in Sales an.",
+        "f_faden": "Unbekannter Faden.",
+        "f_firma": "Keine Firma gewählt.",
+        "f_nicht_lesbar": "Der Verlauf ist gerade nicht lesbar.",
     },
     "en": {
         "titel": "Assistant",
@@ -74,6 +93,14 @@ TEXTE = {
         "f_auftrag": "Unknown round. Please reload the page.",
         "f_art": "Unknown choice when stopping.",
         "f_entwurf": "You can only ask the assistant about a draft in progress.",
+        "leiste_marke": "Brand assistant",
+        "leiste_marke_leer": "Ask the brand assistant: colours, fonts, voice, sections. What it wants to change "
+                             "comes as a proposal at the top of this page.",
+        "leiste_platzhalter": "Your request …",
+        "f_befehl": "Commands do not work in the sidebar. Create a new brand in Sales for now.",
+        "f_faden": "Unknown thread.",
+        "f_firma": "No company selected.",
+        "f_nicht_lesbar": "The history cannot be read right now.",
     },
 }
 
@@ -206,3 +233,112 @@ async def rueckgaengig(request: Request) -> Response:
     except daten.DatenFehler as f:
         return huelle.daten_fehlerseite(s, f)
     return RedirectResponse(f"{hier}?gespeichert={n}", status_code=303)
+
+# --- Chat-Leiste (M2) ---------------------------------------------------------------------------
+
+VM_CHAT = Path(__file__).resolve().parents[3] / "coding" / "seite" / "vm-chat.js"
+LEISTE_JS = Path(__file__).resolve().parent / "chat_leiste.js"
+SKRIPTE = {"vm-chat.js": VM_CHAT, "leiste.js": LEISTE_JS}
+LEISTE_PFAD = f"{huelle.PFAD}/chat"
+FAEDEN = ("marke",)          # Editor: Assistent im Editor selbst; Allgemein braucht erst einen Platz im Arbeiter
+LEISTE_VERLAUF_MAX = 20
+LEISTE_KOERPER_MAX = 8 * 1024
+
+
+def leiste(k: Kontext, faden: str) -> str:
+    """Leiste mit <vm-chat> fuer einen Faden; setzt k.skript (die Seite erlaubt dann Skript von hier)."""
+    k.skript = True
+    titel = k.t(TEXTE, "leiste_" + faden)
+    return (f'<aside class="chat-leiste" aria-label="{e(titel)}">'
+            f'<vm-chat titel="{e(titel)}" leer="{e(k.t(TEXTE, "leiste_" + faden + "_leer"))}" '
+            f'platzhalter="{e(k.t(TEXTE, "leiste_platzhalter"))}" data-stand="{LEISTE_PFAD}/{faden}.json" '
+            f'data-senden="{LEISTE_PFAD}/{faden}" data-csrf="{e(huelle.csrf_marke())}"></vm-chat></aside>'
+            f'<script src="{LEISTE_PFAD}/vm-chat.js" defer></script>'
+            f'<script src="{LEISTE_PFAD}/leiste.js" defer></script>')
+
+
+def _json(werte: dict, status: int = 200) -> JSONResponse:
+    return JSONResponse(werte, status_code=status, headers={"Cache-Control": "no-store",
+                                                           "X-Content-Type-Options": "nosniff"})
+
+
+async def skript(request: Request) -> Response:
+    """vm-chat.js und leiste.js, hinter dem Schluessel; sonst nichts."""
+    if huelle.schluessel_pruefen(request) is not None:
+        return Response("Nicht angemeldet", status_code=401, media_type="text/plain")
+    pfad = SKRIPTE.get(str(request.path_params.get("datei", "")))
+    if pfad is None or not pfad.is_file():
+        return Response("Nicht gefunden", status_code=404, media_type="text/plain")
+    return FileResponse(pfad, media_type="text/javascript; charset=utf-8",
+                        headers={"Cache-Control": "no-cache", "X-Content-Type-Options": "nosniff"})
+
+
+async def _firma(request: Request, s: str) -> tuple[str | None, JSONResponse | None]:
+    try:
+        firmen = await run_in_threadpool(daten.firmen)
+    except daten.DatenFehler:
+        return None, _json({"grund": tx(s, "f_nicht_lesbar")}, 503)
+    firma = huelle.firma_waehlen(request.cookies.get(huelle.COOKIE_FIRMA), firmen)
+    return (firma, None) if firma else (None, _json({"grund": tx(s, "f_firma")}, 422))
+
+
+def _paar(z: dict) -> dict:
+    roh = z.get("hinweise")
+    hinweise = [h for h in roh if isinstance(h, str)] if isinstance(roh, list) else []
+    text = "\n".join([str(z.get("antwort") or "").strip(), *hinweise]).strip()
+    return {"id": str(z.get("id") or ""), "satz": str(z.get("nachricht") or ""), "text": text,
+            "status": str(z.get("status") or "")}
+
+
+async def leiste_stand(request: Request) -> Response:
+    """GET /oberflaeche/chat/{faden}.json: Verlauf des Fadens fuer die gewaehlte Firma (nur lesen)."""
+    s = huelle.sprache_von(request)
+    status = huelle.schluessel_pruefen(request)
+    if status is not None:
+        return _json({"grund": ""}, status)
+    if request.path_params.get("faden") not in FAEDEN:
+        return _json({"grund": tx(s, "f_faden")}, 404)
+    firma, fehler = await _firma(request, s)
+    if fehler is not None:
+        return fehler
+    try:
+        d = await run_in_threadpool(daten.marke, firma)
+    except daten.DatenFehler:
+        return _json({"grund": tx(s, "f_nicht_lesbar")}, 503)
+    runden = [z for z in d.get("auftraege") or [] if isinstance(z, dict) and z.get("art") == "chat"]
+    return _json({"verlauf": [_paar(z) for z in runden[-LEISTE_VERLAUF_MAX:]], "laeuft": bool(d.get("laeuft"))})
+
+
+async def leiste_senden(request: Request) -> Response:
+    """POST /oberflaeche/chat/{faden}: Bitte an den Assistenten (X-CSRF, JSON {nachricht}). Versendet nichts."""
+    s = huelle.sprache_von(request)
+    status = huelle.schluessel_pruefen(request)
+    if status is not None:
+        return _json({"grund": ""}, status)
+    marke, erwartet = request.headers.get("x-csrf", ""), huelle.csrf_marke()
+    if ((request.headers.get("sec-fetch-site") or "").lower() == "cross-site" or not erwartet or not marke
+            or not hmac.compare_digest(marke.encode("utf-8", errors="replace"), erwartet.encode())):
+        return _json({"grund": huelle.t(s, "f_csrf_text")}, 403)
+    if request.path_params.get("faden") not in FAEDEN:
+        return _json({"grund": tx(s, "f_faden")}, 404)
+    roh = await request.body()
+    try:
+        body = json.loads(roh) if len(roh) <= LEISTE_KOERPER_MAX else None
+    except (ValueError, UnicodeDecodeError):
+        body = None
+    nachricht = str(body.get("nachricht") or "").replace("\r\n", "\n").strip() if isinstance(body, dict) else ""
+    if not nachricht:
+        return _json({"grund": tx(s, "f_leer")}, 422)
+    if len(nachricht) > NACHRICHT_MAX:
+        return _json({"grund": tx(s, "f_zu_lang", max=NACHRICHT_MAX)}, 422)
+    if nachricht.startswith("/"):
+        return _json({"grund": tx(s, "f_befehl")}, 422)
+    firma, fehler = await _firma(request, s)
+    if fehler is not None:
+        return fehler
+    try:
+        auftrag = await run_in_threadpool(daten.marke_chat, firma, nachricht)
+    except daten.DatenFehler as f:
+        abgelehnt = f.art == "abgelehnt"
+        return _json({"grund": f.grund if abgelehnt else tx(s, "f_nicht_lesbar")}, 422 if abgelehnt else 503)
+    return _json({"auftrag": auftrag})

@@ -252,6 +252,8 @@ class Kontext:
     # Stufe B: eine Seite mit Vorschau-Rahmen erlaubt frame-src 'self' (nur fuer sie); hinweis ersetzt "nur Ansicht"
     rahmen: bool = False
     hinweis: str | None = None
+    # M2: Seite mit Chat-Leiste (assistent.leiste) - nur sie erlaubt Skript von hier
+    skript: bool = False
 
     def t(self, texte: dict, schluessel: str, **werte) -> str:
         return _sprache.text(texte, self.sprache, schluessel, **werte)
@@ -323,7 +325,10 @@ def seite(k: Kontext, aktiv: str, titel: str, rumpf: str) -> Response:
             f'<div class="unten">{_sprach_umschalter(s, k.hier)}</div></nav>')
     inhalt = (f'<h1>{e(titel)}</h1>{_firmen_umschalter(k)}'
               f'<p class="hinweis">{e(k.hinweis if k.hinweis is not None else t(s, "nur_ansicht"))}</p>{rumpf}')
-    return _koepfe(HTMLResponse(_dokument(s, titel, kopf, inhalt)), s, CSP_RAHMEN if k.rahmen else CSP)
+    csp = CSP_RAHMEN if k.rahmen else CSP
+    if k.skript:
+        csp += "; script-src 'self'; connect-src 'self'"
+    return _koepfe(HTMLResponse(_dokument(s, titel, kopf, inhalt)), s, csp)
 
 
 def fehlerseite(sprache: str, status: int, titel: str, text: str, mit_zurueck: bool = True) -> Response:
@@ -580,6 +585,37 @@ ol.verlauf li { border-left: 3px solid var(--akzent); background: var(--flaeche2
   nav.seite .gruppe { flex-direction: row; flex-wrap: wrap; }
   nav.seite .unten { margin-top: 0; }
   main { padding: 1rem 16px 3rem; }
+}
+/* M2: Chat-Leiste rechts mit dem gemeinsamen Chatfenster <vm-chat> (Klassen aus spaces/coding/seite/vm-chat.js) */
+.mit-chat { display: grid; grid-template-columns: minmax(0, 1fr) 22rem; gap: 1.2rem; align-items: start; }
+.chat-leiste { position: sticky; top: 1rem; }
+.vm-chat { display: flex; flex-direction: column; height: calc(100vh - 2rem); min-height: 360px;
+  background: var(--flaeche); border: 1px solid var(--linie); border-radius: 14px; overflow: hidden; }
+.vm-chat-kopf { padding: 10px 14px; font-size: .85rem; font-weight: 600; color: var(--leise);
+  border-bottom: 1px solid var(--linie-leise); }
+.vm-chat-leer { padding: 14px; color: var(--still); font-size: .9rem; }
+.vm-chat-verlauf { flex: 1; overflow: auto; padding: 6px 14px; margin: 0; list-style: none; }
+.vm-chat-paar { padding: 10px 0; border-bottom: 1px solid var(--linie-leise); }
+.vm-chat-satz { margin: 0; font: .85rem/1.5 ui-monospace, "Cascadia Code", Consolas, monospace; color: var(--text); }
+.vm-chat-antwort { margin: 6px 0 0 6px; padding-left: 12px; border-left: 2px solid var(--linie); }
+.vm-chat-text { margin: 0; color: var(--text); white-space: pre-wrap; overflow-wrap: anywhere; font-size: .92rem; }
+.vm-chat-marke { display: inline-block; margin-top: 4px; font-size: .78rem; color: var(--leise); }
+.vm-chat-marke[data-marke="fertig"] { color: var(--gut); }
+.vm-chat-marke[data-marke="fehler"] { color: var(--schlecht); }
+.vm-chat-marke[data-marke="rueckfrage"], .vm-chat-marke[data-marke="angenommen"] { color: var(--warn); }
+.vm-chat-status { margin: 0; padding: 0 14px 6px; font-size: .8rem; color: var(--warn); }
+.vm-chat-status:empty { display: none; }
+.vm-chat-eingabe { display: flex; gap: 8px; padding: 10px; border-top: 1px solid var(--linie-leise); }
+.vm-chat-eingabe textarea { flex: 1; resize: none; font: inherit; color: var(--text); background: rgba(0,0,0,.35);
+  border: 1px solid var(--linie-leise); border-radius: 10px; padding: 8px 10px; }
+.vm-chat-eingabe textarea:focus { outline: none; border-color: var(--akzent); }
+.vm-chat-eingabe button { font: inherit; color: var(--akzent-auf); background: var(--akzent); cursor: pointer;
+  border: 0; border-radius: 10px; padding: 0 14px; }
+.vm-chat-eingabe :disabled { opacity: .45; cursor: not-allowed; }
+@media (max-width: 1100px) {
+  .mit-chat { grid-template-columns: minmax(0, 1fr); }
+  .chat-leiste { position: static; }
+  .vm-chat { height: 60vh; }
 }
 """
 

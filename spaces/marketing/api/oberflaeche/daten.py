@@ -208,6 +208,17 @@ def marke_bearbeiten(mandant: str, formular: dict) -> str:
     return str(antwort.get("auftrag") or "") if isinstance(antwort, dict) else ""
 
 
+def marke_chat(mandant: str, nachricht: str) -> str:
+    """Bitte an den Marken-Assistenten (Chat-Leiste, M2); gibt die id der Runde zurueck. Befehle filtert der
+    Aufrufer vorher (die Leiste legt keine Marke an)."""
+    from spaces.marketing.api import marke as _marke
+    antwort = _rufen(_marke.marke_chat, payload={"mandant": mandant, "nachricht": nachricht, "kontext": {}})
+    auftrag = antwort.get("auftrag") if isinstance(antwort, dict) else None
+    if not isinstance(auftrag, str) or not auftrag:
+        raise DatenFehler("nicht_erreichbar")
+    return auftrag
+
+
 def marke_uebernehmen(mandant: str, vid: str, von: str) -> None:
     from spaces.marketing.api import marke as _marke
     _rufen(_marke.marke_uebernehmen, vid=vid, payload={"von": von, "mandant": mandant})

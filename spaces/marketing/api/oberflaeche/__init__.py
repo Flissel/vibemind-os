@@ -90,3 +90,8 @@ router.add_api_route("/reels/{aid}/ki/freigeben", bestellen.reel_ki_freigeben, m
 # M1: Newsletter-Editor aus Sales (einzige Seite mit Skript, CSP nur dort; versendet nichts)
 for _pfad, _funktion, _methode in editor.ROUTEN:
     router.add_api_route(f"/editor{_pfad}", _funktion, methods=[_methode])
+
+# M2: Chat-Leiste mit <vm-chat> (Skript nur auf Seiten mit Leiste; versendet nichts)
+router.add_api_route("/chat/{faden}.json", assistent.leiste_stand, methods=["GET"])   # vor {datei}
+router.add_api_route("/chat/{datei}", assistent.skript, methods=["GET"])
+router.add_api_route("/chat/{faden}", assistent.leiste_senden, methods=["POST"])

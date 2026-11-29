@@ -23,6 +23,7 @@ FIRMEN = [{"id": "alpha", "name": "Alpha GmbH", "aktiv": True},
           {"id": "ruhend", "name": "Ruhend KG", "aktiv": False}]
 SEITEN = ("/oberflaeche/newsletter", "/oberflaeche/plan", "/oberflaeche/marke", "/oberflaeche/reels",
           "/oberflaeche/podcast")
+MIT_CHAT_LEISTE = ("/oberflaeche/marke",)
 LOGO = "data:image/png;base64,iVBORw0KGgo="
 
 
@@ -131,12 +132,16 @@ def test_jede_seite_hat_strenge_koepfe_und_kein_skript(c, a, pfad):
     r = c.get(pfad, headers=H)
     assert r.status_code == 200
     csp = r.headers["Content-Security-Policy"]
-    assert "default-src 'none'" in csp and "script-src" not in csp and "unsafe-inline" not in csp
+    assert "default-src 'none'" in csp and "unsafe-inline" not in csp
     assert "frame-ancestors 'none'" in csp
     assert r.headers["X-Frame-Options"] == "DENY"
     assert r.headers["X-Content-Type-Options"] == "nosniff"
     assert "no-store" in r.headers["Cache-Control"]
-    assert "<script" not in r.text.lower()
+    if pfad in MIT_CHAT_LEISTE:   # M2: nur Seiten mit Chat-Leiste laden Skript, und nur Dateien von hier
+        assert "script-src 'self'" in csp and "connect-src 'self'" in csp
+        assert "<script>" not in r.text.lower() and r.text.count('<script src="/oberflaeche/chat/') == 2
+    else:
+        assert "script-src" not in csp and "<script" not in r.text.lower()
     assert " style=" not in r.text and "<style" not in r.text
     assert "<title>Marketing – " in r.text       # die App erkennt den Reiter am Titel (/Marketing/i)
 
