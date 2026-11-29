@@ -194,7 +194,7 @@ class SatzEreignis(_Basis):
 
         Liest die heutige Form (``intent``, ``trace_id``, ``context`` mit space, bubble, cards,
         cards_total, selection, last_id, new_id, bubbles, frage_id, eingabe) und die neuen
-        Felder im Kontext (sitzung, ansicht, vorheriger_reiter, eingabe, abschrift).
+        Felder im Kontext (sitzung, ansicht, vorheriger_reiter, eingabe_art, abschrift).
         """
         hinweise: List[str] = []
         try:
@@ -235,7 +235,10 @@ class SatzEreignis(_Basis):
                                     and not isinstance(punkte, bool) else None})
                 return out
 
-            art = kontext.get("eingabe")
+            # Die Art der Eingabe kommt aus ``eingabe_art`` (nur Auskunft, von der App fuer jede
+            # Eingabe gesetzt). ``eingabe`` ist das geschuetzte Feld der App: es traegt nur
+            # "getippt" und gilt erst mit Beleg. Fehlt ``eingabe_art``, zaehlt ``eingabe``.
+            art = kontext.get("eingabe_art", kontext.get("eingabe"))
             if art is not None and art not in EINGABE_ARTEN:
                 hinweise.append("eingabe.art")
             eingabe = teil("eingabe", Eingabe, {

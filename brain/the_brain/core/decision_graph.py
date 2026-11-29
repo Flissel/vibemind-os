@@ -519,7 +519,9 @@ class DecisionGraph:
             e.bereich_quelle = $bereich_quelle, e.ts = coalesce(e.ts, $ts),
             e.faehigkeit = $faehigkeit, e.schritte = $schritte,
             e.stufen_etage = $stufen_etage, e.stufen_station = $stufen_station,
-            e.stufen_ms = $stufen_ms
+            e.stufen_ms = $stufen_ms,
+            e.wusste = $wusste, e.eingabe_art = $eingabe_art,
+            e.kontext_hinweise = $kontext_hinweise
         MERGE (s)-[:ENTSCHIEDEN_DURCH]->(e)
         FOREACH (_ IN CASE WHEN $bereich IS NULL THEN [] ELSE [1] END |
             MERGE (b:Bereich {id: $bereich})
@@ -556,6 +558,23 @@ class DecisionGraph:
         except Exception:  # noqa: BLE001
             return leer
 
+    @staticmethod
+    def _wusste(quelle: Any) -> Dict[str, Any]:
+        """Was das Gehirn ueber den Satz wusste (entscheidung_graph.wusste_aus): Listen aus
+        Feldnamen und die Art der Eingabe. ``wusste`` None = nicht erfasst (aelterer Satz)."""
+        def namen(wert: Any) -> Optional[List[str]]:
+            if not isinstance(wert, list):
+                return None
+            return [str(x) for x in wert if isinstance(x, str)][:32]
+
+        try:
+            art = quelle.get("eingabe_art")
+            return {"wusste": namen(quelle.get("wusste")),
+                    "eingabe_art": art if isinstance(art, str) and art else None,
+                    "kontext_hinweise": namen(quelle.get("kontext_hinweise"))}
+        except Exception:  # noqa: BLE001
+            return {"wusste": None, "eingabe_art": None, "kontext_hinweise": None}
+
     def upsert_entscheidung(self, eintrag: Dict[str, Any], timeout_s: float = 2.0) -> bool:
         """Ein Satz und seine Entscheidung (core/entscheidung_graph.py). Satzanfang wie
         Plan.intent (hoechstens 300 Zeichen), nie die Antwort.
@@ -584,6 +603,7 @@ class DecisionGraph:
             "faehigkeit": eintrag.get("faehigkeit"),
             "schritte": eintrag.get("schritte"),
             **self._stufen_listen(eintrag),
+            **self._wusste(eintrag),
         }
         self._mem_entscheidungen.append(dict(werte))
         self.stats_counters["writes_entscheidungen"] += 1
@@ -735,6 +755,8 @@ class DecisionGraph:
                 "ausgang": ausgang_aus(z.get("weg"), z.get("ok")),
                 # Baustufe B: der Weg durch die Etagen mit Dauer je Stufe (leer bei alten Saetzen).
                 **DecisionGraph._stufen_listen(z),
+                # Schritt 2b-0: was das Gehirn ueber den Satz wusste (None = nicht erfasst).
+                **DecisionGraph._wusste(z),
                 # Messlatte: Urteil des Betreibers ("richtig"/"falsch"/"") und Soll-Bereich.
                 "urteil": z.get("urteil") if z.get("urteil") in ("richtig", "falsch") else "",
                 "soll_bereich": z.get("soll_bereich") or "",
@@ -1025,7 +1047,9 @@ class DecisionGraph:
                            e.faehigkeit AS faehigkeit, e.schritte AS schritte,
                            e.stufen_etage AS stufen_etage, e.stufen_station AS stufen_station,
                            e.stufen_ms AS stufen_ms,
-                           e.urteil AS urteil, e.soll_bereich AS soll_bereich
+                           e.urteil AS urteil, e.soll_bereich AS soll_bereich,
+                           e.wusste AS wusste, e.eingabe_art AS eingabe_art,
+                           e.kontext_hinweise AS kontext_hinweise
                     ORDER BY e.ts DESC LIMIT 50
                     """, cutoff=float(cutoff),
                 ).data()

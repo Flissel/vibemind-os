@@ -403,6 +403,21 @@
     seiteZeigen();
   }
 
+  // Der Block "Was das Gehirn wusste" im Detail eines Befehls: je Teil des Ereignisses, ob er da war.
+  function wissenBlock(befehl) {
+    const liste = L.wissenListe(befehl);
+    const kopf = '<div class="etg-klein" style="margin-top:10px">Was das Gehirn wusste</div>';
+    if (!liste) return kopf + '<div class="etg-klein">Bei diesem Satz noch nicht erfasst.</div>';
+    const art = befehl.eingabeArt && befehl.eingabeArt !== 'unbekannt'
+      ? ' <span class="etg-klein">Eingabe: ' + esc(L.EINGABE_NAMEN[befehl.eingabeArt] || befehl.eingabeArt) + '</span>' : '';
+    return kopf + '<div style="display:flex;flex-wrap:wrap;gap:4px;margin-top:4px">' +
+      liste.map(t => '<span style="padding:1px 6px;border-radius:9px;font-size:11px;border:1px solid ' +
+        (t.da ? '#2e7d4f;color:#a5d6a7' : '#2b3a50;color:#5d6b7d') + '">' + (t.da ? '✓ ' : '– ') + esc(t.name) + '</span>').join('') +
+      '</div>' + (art ? '<div style="margin-top:4px">' + art + '</div>' : '') +
+      (befehl.kontextHinweise.length ? '<div class="etg-klein" style="margin-top:4px">Weggelassen, weil unlesbar: ' +
+        esc(befehl.kontextHinweise.join(', ')) + '</div>' : '');
+  }
+
   // Der Block "War das richtig?" im Detail eines Befehls.
   function urteilBlock(befehl) {
     if (!befehl.spur) return '';
@@ -503,7 +518,7 @@
         '<div class="etg-klein">' + esc(L.alterText(befehl.ts, jetzt)) + ' · ' + vonNach(befehl) + ' · gesamt ' +
         esc(L.dauerText(befehl.dauerMs)) + ' · <span style="color:' + farbe + '">' + esc(L.ARTEN[befehl.art].name) +
         '</span> · Ausgang: ' + esc(L.AUSGAENGE[befehl.ausgang].name) + '</div>' + urteilBlock(befehl) +
-        wegTabelle(befehl.weg, farbe) +
+        wegTabelle(befehl.weg, farbe) + wissenBlock(befehl) +
         (befehl.faehigkeit ? '<p class="etg-klein">Fähigkeit: ' + esc(befehl.faehigkeit) + '</p>' : '') +
         (befehl.nurReiter ? '<p class="etg-klein">Der Bereich ist nur der Reiter; die Antwort nannte kein Ziel.</p>' : '') +
         '<p class="etg-klein">' + (befehl.gemessen

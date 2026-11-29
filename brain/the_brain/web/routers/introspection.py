@@ -2132,7 +2132,9 @@ _SICHERE_FELDER: Dict[str, tuple] = {
                      # Stufen-Protokoll: nur Kennungen und Zahlen (core/stufen_protokoll.kennung).
                      "stufen_etage", "stufen_station", "stufen_ms",
                      # Messlatte: Urteil und Soll-Bereich sind feste Woerter und Kennungen.
-                     "urteil", "soll_bereich"),
+                     "urteil", "soll_bereich",
+                     # Schritt 2b-0: Feldnamen des Ereignisses und die Art der Eingabe.
+                     "wusste", "eingabe_art", "kontext_hinweise"),
     "bereich": (),
 }
 _SICHERE_KANTENFELDER = ("id", "source", "target", "type", "weight", "seq")
@@ -3285,12 +3287,29 @@ async def _entscheidung_melden(request: Request, antwort: Any, kontext_space: Op
             return
         laenge = None
         intent = None
+        ereignis = None
         try:
             body = await request.json()
             intent = body.get("intent") if isinstance(body, dict) else None
             laenge = len(intent) if isinstance(intent, str) else None
         except Exception:  # noqa: BLE001
+            body = None
             laenge = None
+        # Schritt 2b-0: das Ereignis des Satzes (core/satz_ereignis.py), hier nur zum Festhalten,
+        # was bekannt war. Am Zuordnen aendert es nichts. Der Beleg "getippt" wird wie im
+        # Ausfuehrer geprueft (core/desktop_tagesrest.herkunft_pruefen).
+        try:
+            from core.desktop_tagesrest import KOPF_EINGABE, herkunft_pruefen
+            from core.satz_ereignis import SatzEreignis
+
+            kontext = body.get("context") if isinstance(body, dict) else None
+            beleg = herkunft_pruefen(kontext, intent if isinstance(intent, str) else "",
+                                     request.headers.get(KOPF_EINGABE),
+                                     plan_vom_aufrufer=isinstance(body, dict) and body.get("plan") is not None)
+            ereignis = SatzEreignis.aus_body(body, beleg_geprueft=beleg == "getippt")
+        except Exception as e:  # noqa: BLE001
+            logger.debug(f"[ereignis] nicht gebaut: {type(e).__name__}")
+            ereignis = None
         routed_via = None
         pe = getattr(request.app.state, "plan_executor", None)
         recorder = getattr(pe, "recorder", None)
@@ -3299,7 +3318,8 @@ async def _entscheidung_melden(request: Request, antwort: Any, kontext_space: Op
             routed_via = snap.get("routed_via") if isinstance(snap, dict) else None
         eintrag = _eg.eintrag_bauen(daten, satz=intent, reiter=kontext_space, laenge=laenge,
                                     dauer_ms=dauer_ms, routed_via=routed_via,
-                                    status_code=getattr(antwort, "status_code", 200), stufen=stufen)
+                                    status_code=getattr(antwort, "status_code", 200), stufen=stufen,
+                                    ereignis=ereignis)
         if graph_an:
             _eg.melden(dg, eintrag)
         if weiche_an:

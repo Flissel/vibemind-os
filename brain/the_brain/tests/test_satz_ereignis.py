@@ -147,6 +147,95 @@ def test_ereignis_haelt_was_das_gehirn_ergaenzt():
     assert wieder == e
 
 
+# ── Art der Eingabe (Schritt 2b) ──────────────────────────────────────────
+
+@pytest.mark.parametrize("kontext, art", [
+    ({"eingabe_art": "gesprochen"}, "gesprochen"),
+    ({"eingabe_art": "knopf"}, "knopf"),
+    ({"eingabe_art": "getippt", "eingabe": "getippt"}, "getippt"),
+    ({"eingabe": "getippt"}, "getippt"),                  # App von heute, ohne eingabe_art
+    ({"eingabe_art": "gesprochen", "eingabe": "getippt"}, "gesprochen"),
+    ({}, "unbekannt"),
+])
+def test_art_der_eingabe(kontext, art):
+    e = SatzEreignis.aus_body({"intent": "Mach weiter", "context": {"space": "ideas", **kontext}})
+    assert e.eingabe.art == art and e.hinweise == []
+
+
+def test_unbekannte_art_wird_vermerkt():
+    e = SatzEreignis.aus_body({"intent": "Mach weiter", "context": {"eingabe_art": "geschrien"}})
+    assert e.eingabe.art == "unbekannt" and e.hinweise == ["eingabe.art"]
+
+
+# ── Was das Gehirn wusste (Schritt 2b-0) ──────────────────────────────────
+
+def test_wusste_aus_dem_ereignis_traegt_nur_feldnamen():
+    from core import entscheidung_graph as eg
+
+    body = json.loads(json.dumps(HEUTE))
+    body["context"]["bubble"] = 42                       # kaputtes Feld -> Hinweis
+    w = eg.wusste_aus(SatzEreignis.aus_body(body))
+    assert w == {"wusste": ["satz", "eingabe", "reiter", "auswahl", "karten"], "eingabe_art": "getippt",
+                 "kontext_hinweise": ["ort.bubble"]}
+    assert eg.wusste_aus(None) == {"wusste": None, "eingabe_art": None, "kontext_hinweise": None}
+    assert eg.wusste_aus("kaputt")["wusste"] is None
+
+
+def test_satz_haelt_fest_was_das_gehirn_wusste(monkeypatch, tmp_path):
+    """Ende zu Ende ueber den Satz-Endpunkt: der Eintrag fuer den Graphen traegt die Feldnamen,
+    die Antwort an die App bleibt unveraendert."""
+    from types import SimpleNamespace
+
+    from fastapi.responses import JSONResponse
+
+    from core import decision_graph as dgmod
+    from core import entscheidung_graph as eg
+    from core.plan_executor import PlanRecorder
+
+    monkeypatch.setenv("ENTSCHEIDUNG_GRAPH", "1")
+    monkeypatch.setattr(dgmod, "ENABLED", False)
+    eg._SCHREIBER.clear()
+    dg = dgmod.DecisionGraph()
+
+    async def ablauf(request):
+        return JSONResponse({"ok": True, "trace_id": "tr_ab12cd", "plan_id": "ideen_1764000000000",
+                             "space": "ideas", "final_text": "Notiert.", "executed": {}})
+
+    monkeypatch.setattr(intro, "_multihop_execute", ablauf)
+    app = FastAPI()
+    app.include_router(intro.router)
+    app.state.plan_executor = SimpleNamespace(recorder=PlanRecorder(path=tmp_path / "h.jsonl"))
+    app.state.decision_graph = dg
+    body = json.loads(json.dumps(HEUTE))
+    body["context"].update({"eingabe_art": "gesprochen", "sitzung": "s-0a1b2c", "ansicht": "bubble"})
+    antwort = TestClient(app).post("/api/multihop/execute", json=body)
+    assert antwort.json()["final_text"] == "Notiert."
+    assert "wusste" not in antwort.json()
+    assert eg.schreiber_fuer(dg).warten(2.0)
+    eg._SCHREIBER.clear()
+
+    ent = next(n["data"] for n in dg.query_subgraph(50, 0.05)["nodes"] if n["data"]["type"] == "entscheidung")
+    assert ent["eingabe_art"] == "gesprochen"
+    assert {"satz", "sitzung", "reiter", "ansicht", "bubble", "karten", "auswahl", "eingabe"} <= set(ent["wusste"])
+    assert ent["kontext_hinweise"] == []
+    # auch ohne Text gehen die Feldnamen hinaus, und nichts vom Inhalt
+    sicher = intro._ohne_text(dg.query_subgraph(50, 0.05))
+    kurz = next(n["data"] for n in sicher["nodes"] if n["data"]["type"] == "entscheidung")
+    assert kurz["wusste"] == ent["wusste"] and kurz["eingabe_art"] == "gesprochen"
+    assert SATZ not in str(sicher) and TITEL not in str(sicher)
+
+
+def test_alter_satz_ohne_ereignis_gilt_als_nicht_erfasst():
+    from core import decision_graph as dgmod
+
+    nodes, edges = [], []
+    dgmod.DecisionGraph._entscheidung_teil(
+        [{"eid": "ent_aa11bb22", "trace_id": "aa11bb22", "weg": "hoeflichkeit", "stufe": "hoeflichkeit", "ts": 1.0}],
+        nodes, edges)
+    ent = next(n["data"] for n in nodes if n["data"]["type"] == "entscheidung")
+    assert ent["wusste"] is None and ent["eingabe_art"] is None
+
+
 # ── Entscheidung ──────────────────────────────────────────────────────────
 
 def test_entscheidung_aus_dem_heutigen_eintrag():

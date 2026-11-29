@@ -136,6 +136,10 @@
       liste.push({
         spur, urteil: e.urteil === 'richtig' || e.urteil === 'falsch' ? e.urteil : '',
         sollBereich: String(e.soll_bereich || ''),
+        // Schritt 2b-0: welche Teile des Ereignisses das Gehirn hatte; null = nicht erfasst.
+        wusste: Array.isArray(e.wusste) ? e.wusste.filter(x => typeof x === 'string') : null,
+        eingabeArt: typeof e.eingabe_art === 'string' ? e.eingabe_art : '',
+        kontextHinweise: Array.isArray(e.kontext_hinweise) ? e.kontext_hinweise.filter(x => typeof x === 'string') : [],
         gemessen,
         id, ts: zahl(e.ts) || zahl(satz.ts) || 0, reiter, bereich, art: etage, station, ausgang,
         text: typeof satz.intent === 'string' ? satz.intent : '',
@@ -237,6 +241,25 @@
     return out;
   }
 
+  // Die Teile eines Ereignisses in der Reihenfolge der Anzeige: was die App schickt, dann was das
+  // Gehirn ergaenzt. Der Name links ist die Kennung aus dem Vertrag (core/satz_ereignis.py).
+  const WISSEN = [
+    ['reiter', 'Reiter'], ['ansicht', 'Ansicht'], ['vorheriger_reiter', 'vorheriger Reiter'],
+    ['bubble', 'Bubble'], ['karten', 'Karten'], ['auswahl', 'Auswahl'],
+    ['eingabe', 'Eingabeart'], ['abschrift', 'Abschrift'], ['sitzung', 'Sitzung'],
+    ['verlauf', 'Verlauf'], ['offen', 'Offenes'], ['zuletzt_geaendert', 'letzte Änderungen'],
+    ['kandidaten', 'Kandidaten'], ['erinnerung', 'Erinnerung'],
+  ];
+  const EINGABE_NAMEN = { getippt: 'getippt', gesprochen: 'gesprochen', knopf: 'Knopf', agent: 'Agent',
+                          unbekannt: 'unbekannt' };
+
+  // Fuer einen Befehl: je Teil, ob das Gehirn ihn hatte. null, wenn der Satz aelter ist als 2b-0.
+  function wissenListe(b) {
+    if (!b || !Array.isArray(b.wusste)) return null;
+    const hatte = new Set(b.wusste);
+    return WISSEN.map(([id, name]) => ({ id, name, da: hatte.has(id) }));
+  }
+
   // Messlatte in einem Satz, aus der Antwort von /api/messlatte.
   function quoteText(z) {
     if (!z || typeof z.beurteilt !== 'number') return '';
@@ -258,5 +281,5 @@
   }
 
   return { ETAGEN, ARTEN, AUSGAENGE, OHNE_BEREICH, befehleAus, filtern, buendeln, spuren, bahnen,
-           dauerText, alterText, quoteText };
+           dauerText, alterText, quoteText, wissenListe, EINGABE_NAMEN };
 });
