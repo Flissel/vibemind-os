@@ -126,3 +126,96 @@ def test_leerer_text_und_kaputtes_audio(tmp_path):
         vs.szene_sprechen("  ", "eigene-c", tmp_path, senden=Fake())
     with pytest.raises(vs.StimmeFehler):
         vs.szene_sprechen("Eins.", "eigene-c", tmp_path, senden=lambda p: (200, {"X-Ton-Engine": "chatterbox"}, b"kein wav"))
+
+
+# --- Ohne Sprech-Dienst: direkt ueber ElevenLabs (WERKBANK_STIMME=elevenlabs) -------------------------------
+
+def _wav(sekunden=1.0, rate=44100):
+    import io
+    import wave
+    puffer = io.BytesIO()
+    with wave.open(puffer, "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(rate)
+        w.writeframes(b"\x01\x00" * int(sekunden * rate))
+    return puffer.getvalue()
+
+
+@pytest.fixture
+def direkt(monkeypatch):
+    from spaces.marketing.claw import ton_dienst
+    monkeypatch.setenv("WERKBANK_STIMME", "ElevenLabs")
+    monkeypatch.setenv("ELEVENLABS_API_KEY", "test-schluessel")
+    monkeypatch.setenv("TON_ELEVENLABS_STIMMEN", '{"standard": "abcDEF123456"}')
+    monkeypatch.setattr(ton_dienst, "_stille_gekuerzt", lambda wav: wav)
+    rufe = []
+
+    def sprechen(text, sprache, stimme, oeffnen=None, vorher="", nachher=""):
+        rufe.append({"text": text, "sprache": sprache, "stimme": stimme, "vorher": vorher, "nachher": nachher})
+        return _wav()
+    monkeypatch.setattr(ton_dienst, "sprechen_elevenlabs", sprechen)
+    return rufe
+
+
+def test_direkt_spricht_jeden_satz_ueber_elevenlabs_ohne_dienst(tmp_path, direkt, monkeypatch):
+    monkeypatch.setattr(vs, "_post", lambda *a, **k: (_ for _ in ()).throw(AssertionError("der Sprech-Dienst wurde gerufen")))
+    g = vs.szene_sprechen("Eins. Zwei. Drei.", "standard", tmp_path)
+    assert g.engine == "elevenlabs" and g.rueckfall is False and len(g.saetze) == 3
+    assert [r["text"] for r in direkt] == ["Eins.", "Zwei.", "Drei."]
+    assert direkt[1]["vorher"] == "Eins." and direkt[1]["nachher"] == "Drei." and direkt[0]["stimme"] == "standard"
+    assert abs(g.dauer_s - (3.0 + 2 * vs.PAUSE_S)) < 0.01 and g.wav.is_file()
+
+
+def test_direkt_ausfall_von_elevenlabs_ist_ein_klarer_fehler_ohne_lokale_stimme(tmp_path, direkt, monkeypatch):
+    from spaces.marketing.claw import ton_dienst
+
+    def kaputt(*a, **k):
+        raise ton_dienst.ElevenLabsFehler("ElevenLabs HTTP 401")
+    monkeypatch.setattr(ton_dienst, "sprechen_elevenlabs", kaputt)
+    with pytest.raises(vs.StimmeFehler) as e:
+        vs.szene_sprechen("Eins. Zwei.", "standard", tmp_path)
+    assert "ElevenLabs" in e.value.grund and "lokale Stimme" in e.value.grund and "Eins" not in e.value.grund
+
+
+def test_direkt_ohne_schluessel_scheitert_vor_dem_ersten_aufruf(tmp_path, direkt, monkeypatch):
+    monkeypatch.delenv("ELEVENLABS_API_KEY")
+    monkeypatch.setattr(vs, "_schluessel_laden", lambda: False)
+    with pytest.raises(vs.StimmeFehler) as e:
+        vs.szene_sprechen("Eins.", "standard", tmp_path)
+    assert "Schluessel" in e.value.grund and direkt == []
+
+
+def test_direkt_bereit_nur_mit_schluessel_und_stimme(direkt, monkeypatch):
+    assert vs.stimme_bereit() is True
+    monkeypatch.setenv("TON_ELEVENLABS_STIMMEN", "")
+    assert vs.stimme_bereit() is False
+    monkeypatch.setenv("TON_ELEVENLABS_STIMMEN", '{"standard": "abcDEF123456"}')
+    monkeypatch.delenv("ELEVENLABS_API_KEY")
+    monkeypatch.setattr(vs, "_schluessel_laden", lambda: False)
+    assert vs.stimme_bereit() is False
+
+
+def test_ohne_schalter_bleibt_der_weg_ueber_den_dienst(tmp_path, monkeypatch):
+    monkeypatch.delenv("WERKBANK_STIMME", raising=False)
+    gerufen = []
+
+    def dienst(nutzlast, url=None):
+        gerufen.append(nutzlast["engine"])
+        return 200, {"X-Ton-Engine": "chatterbox"}, _wav(rate=24000)
+    monkeypatch.setattr(vs, "_post", dienst)
+    g = vs.szene_sprechen("Eins. Zwei.", "eigene-c", tmp_path)
+    assert gerufen == ["auto", "auto"] and g.engine == "chatterbox"
+
+
+def test_schluessel_wird_aus_der_env_datei_gelesen_und_nie_gezeigt(tmp_path, monkeypatch, capsys):
+    monkeypatch.delenv("ELEVENLABS_API_KEY", raising=False)
+    wurzel = tmp_path / "a" / "b" / "c" / "d"
+    wurzel.mkdir(parents=True)
+    (tmp_path / ".env").write_text("ANDERES=1\r\nELEVENLABS_API_KEY= 'geheim-123' \r\n", encoding="utf-8")
+    monkeypatch.setattr(vs, "__file__", str(wurzel / "video_stimme.py"))
+    assert vs._schluessel_laden() is True
+    import os
+    assert os.environ["ELEVENLABS_API_KEY"] == "geheim-123"
+    assert "geheim" not in capsys.readouterr().out
+    monkeypatch.delenv("ELEVENLABS_API_KEY")
