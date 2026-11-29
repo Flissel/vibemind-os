@@ -16,6 +16,11 @@ Hier wird nicht gebaut. `anpassen.py` übernimmt das fertige Paket und ersetzt g
 | `/medien/datei/` (Bilder im Editor, zweimal, dazu die feste Länge `slice(14)`) | `/oberflaeche/editor/medien/` (`slice(27)`) |
 | `/marketing/editor/` (Prüfung der Antwort „Neu aus Vorlage“) | `/oberflaeche/editor/` |
 | `/marketing/schrift/schriften.css` | `/oberflaeche/editor/schriften.css` |
+| `\/marketing\/editor\/` (Ausdruck, der die Entwurfs-id aus der Speicher-Adresse liest) | `\/oberflaeche\/editor\/` |
+| `editor.css`: `url(/marketing/schrift/…)` (eigene Schrift DM Sans, zweimal) | `url(/oberflaeche/editor/schrift/…)` |
+
+Die zwei Schriftdateien `dm-sans-400-normal.woff2` und `dm-sans-700-normal.woff2` kommen aus sales-claw
+`sales-mcp/static/schriften/` mit (SIL Open Font License, Text in `OFL-dm-sans.txt`).
 
 Jede Ersetzung muss genau so oft vorkommen wie erwartet, sonst schreibt das Skript nichts. Danach darf keine
 Sales-Adresse mehr im Paket stehen. `MANIFEST.json` nennt die Prüfsummen der Quelle (`sales_claw_sha256`)

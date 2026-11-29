@@ -38,6 +38,8 @@ from spaces.marketing.api.oberflaeche.huelle import Kontext, e
 SEITE = f"{huelle.PFAD}/editor"
 PAKET = Path(__file__).resolve().parent / "editor_paket"
 PAKET_DATEIEN = {"editor.js": "text/javascript; charset=utf-8", "editor.css": "text/css; charset=utf-8"}
+# Eigene Schrift der Editor-Oberflaeche (DM Sans, OFL; editor.css verweist darauf)
+SCHRIFT_DATEIEN = ("dm-sans-400-normal.woff2", "dm-sans-700-normal.woff2")
 VON = "Betreiber (Marketing-Reiter)"
 BASIS_ENV = "MARKETING_UI_BASIS"
 
@@ -337,6 +339,7 @@ def _start(iid: str, d: dict, mandant: dict | None) -> dict:
              for r in (d.get("rueckmeldungen") or [])
              if isinstance(r, dict) and not r.get("erledigt") and _ganze_zahl(r.get("fassung"), 0)]
     return {
+        "iid": iid,
         "status": i.get("status"),
         "marke_geaendert": i.get("status") == "entwurf"
                            and _neuer_als(i.get("marke_geaendert_am"), neueste.get("erstellt_am")),
@@ -452,6 +455,18 @@ async def paket(request: Request) -> Response:
         return Response("Nicht gefunden", status_code=404, media_type="text/plain")
     return FileResponse(PAKET / datei, media_type=typ,
                         headers={"Cache-Control": "no-cache", "X-Content-Type-Options": "nosniff"})
+
+
+async def schrift(request: Request) -> Response:
+    """Die zwei Schriftdateien der Editor-Oberflaeche, hinter dem Schluessel; sonst 404."""
+    zu = _zugang(request)
+    if zu is not None:
+        return zu
+    datei = str(request.path_params.get("datei", ""))
+    if datei not in SCHRIFT_DATEIEN:
+        return Response("Nicht gefunden", status_code=404, media_type="text/plain")
+    return FileResponse(PAKET / datei, media_type="font/woff2",
+                        headers={"Cache-Control": "private, max-age=86400", "X-Content-Type-Options": "nosniff"})
 
 
 async def schriften_css(request: Request) -> Response:
@@ -936,6 +951,7 @@ ROUTEN = (
     ("/medien/loeschen", medien_loeschen, "POST"),
     ("/medien/{name}", medien_bild, "GET"),
     ("/schriften.css", schriften_css, "GET"),
+    ("/schrift/{datei}", schrift, "GET"),
     ("/paket/{datei}", paket, "GET"),
     ("/bild/{token}/{name}", vorschau_bild, "GET"),
     ("/{iid}", seite, "GET"),

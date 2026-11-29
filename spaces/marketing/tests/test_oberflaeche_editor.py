@@ -106,7 +106,11 @@ def test_paket_passt_zum_manifest_ohne_sales_adressen_und_fremde_quellen():
     for datei in ("editor.js", "editor.css"):
         assert hashlib.sha256((editor.PAKET / datei).read_bytes()).hexdigest() == m["sha256"][datei]
     js = (editor.PAKET / "editor.js").read_text(encoding="utf-8")
-    assert "/marketing/" not in js and "/medien/datei/" not in js
+    assert "/marketing/" not in js and "/medien/datei/" not in js and r"\/marketing\/" not in js
+    css = (editor.PAKET / "editor.css").read_text(encoding="utf-8")
+    assert "/marketing/" not in css and css.count("url(/oberflaeche/editor/schrift/") == 2
+    for datei in editor.SCHRIFT_DATEIEN:
+        assert hashlib.sha256((editor.PAKET / datei).read_bytes()).hexdigest() == m["sha256"][datei]
     assert '"/oberflaeche/editor/medien/"' in js and "t.slice(27)" in js
     assert "**Vorname** " in js and ("Fel" + "ix") not in js        # Mustergruss ohne echten Namen
     for fremd in ("fonts.googleapis", "fonts.gstatic", "cdnjs", "unpkg", "jsdelivr", "placehold.co"):
@@ -119,6 +123,9 @@ def test_paket_nur_zwei_dateien_und_nur_mit_schluessel(c, p):
     assert c.get("/oberflaeche/editor/paket/MANIFEST.json", headers=H).status_code == 404
     assert c.get("/oberflaeche/editor/paket/anpassen.py", headers=H).status_code == 404
     assert c.get("/oberflaeche/editor/paket/editor.js").status_code == 401
+    r = c.get("/oberflaeche/editor/schrift/dm-sans-400-normal.woff2", headers=H)
+    assert r.status_code == 200 and r.headers["content-type"] == "font/woff2"
+    assert c.get("/oberflaeche/editor/schrift/OFL-dm-sans.txt", headers=H).status_code == 404
 
 
 # --- Seiten ------------------------------------------------------------------------------------
@@ -136,7 +143,7 @@ def test_editor_seite_mit_skript_und_sicheren_startdaten(c, p):
     assert s["medien_url"] == f"/oberflaeche/editor/medien.json?iid={IID}"
     assert s["zurueck_url"] == f"/oberflaeche/entwuerfe/{IID}"
     assert all(v.startswith("/oberflaeche/") for k, v in s.items() if k.endswith("_url"))
-    assert s["csrf"] == huelle.csrf_marke() and s["basis_fassung"] == 3
+    assert s["csrf"] == huelle.csrf_marke() and s["basis_fassung"] == 3 and s["iid"] == IID
     assert [f["urheber"] for f in s["fassungen"]] == ["agent", "betreiber"]
     assert KEY not in r.text and PULT not in r.text
 
