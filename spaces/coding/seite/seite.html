@@ -86,7 +86,8 @@
 
   <section aria-label="Vibe-Coder" id="vibe" class="spalte-mitte" hidden>
     <p class="vibe-hinweis">Der Vibe-Coder bessert die App des gewählten Laufs nach: Fehler und Oberfläche,
-      Satz für Satz. <strong>Noch nicht angeschlossen</strong>: Sätze werden angezeigt, geändert wird nichts.</p>
+      Satz für Satz. Jeder Zug wird festgehalten und lässt sich rückgängig machen; Befehle laufen nur in der Sandbox.
+      Ob Nachbessern angeschlossen ist, steht über dem Eingabefeld.</p>
     <vm-chat id="chat" titel="Vibe-Coder" platzhalter="Was soll an der App anders werden?"
       leer="Wähle links einen Lauf und schreib, was an seiner App anders werden soll."></vm-chat>
   </section>
@@ -98,6 +99,8 @@
     </div>
     <p id="vorschau-auftrag" class="vorschau-auftrag" hidden></p>
     <p id="vorschau-satz" class="vorschau-satz" hidden></p>
+    <button type="button" id="vorschau-starten" class="vorschau-starten" hidden>Vorschau für diesen Lauf starten</button>
+    <p id="vorschau-meldung" class="vorschau-meldung" role="status" hidden></p>
     <iframe id="vorschau-rahmen" title="Live-Vorschau der App" hidden></iframe>
   </aside>
 </main>

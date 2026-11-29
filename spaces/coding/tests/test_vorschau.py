@@ -114,3 +114,65 @@ def test_lage_liest_zustand_und_eingehaengten_ordner() -> None:
 def test_tests_starten_nie_eine_echte_vorschau() -> None:
     # Die Sperre aus conftest.py gilt, auch wenn am Rechner die Schalterdatei liegt.
     assert vorschau.an() is False
+
+
+def test_beim_bau_braucht_beide_schalter(monkeypatch, tmp_path: Path, wurzel: Path) -> None:
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "leer"))
+    gestartet: List[Any] = []
+    auftrag = {"id": "c-1", "zielordner": str(wurzel)}
+    assert vorschau.beim_start(auftrag, starter=gestartet.append, faden=False) is False  # beim Bau: aus
+    monkeypatch.setenv("CODING_VORSCHAU_BEIM_BAU", "1")
+    assert vorschau.beim_start(auftrag, starter=gestartet.append, faden=False) is True
+    assert gestartet == [auftrag]
+    monkeypatch.setenv("CODING_VORSCHAU_AUTOSTART", "0")  # ohne Autostart nie
+    assert vorschau.beim_start(auftrag, starter=gestartet.append, faden=False) is False
+
+
+def test_beim_bau_schalterdatei(monkeypatch, tmp_path: Path) -> None:
+    monkeypatch.delenv("CODING_VORSCHAU_BEIM_BAU", raising=False)
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    assert vorschau.beim_bau_an() is False
+    vorschau.schalterdatei_bau().parent.mkdir(parents=True)
+    vorschau.schalterdatei_bau().touch()
+    assert vorschau.beim_bau_an() is True
+
+
+def test_beim_bau_fehler_wird_geschluckt(monkeypatch, wurzel: Path) -> None:
+    monkeypatch.setenv("CODING_VORSCHAU_BEIM_BAU", "1")
+
+    def kaputt(_: Any) -> Any:
+        raise RuntimeError("docker weg")
+
+    assert vorschau.beim_start({"id": "c-1"}, starter=kaputt, faden=False) is True
+
+
+def test_label_nennt_den_auftrag(wurzel: Path) -> None:
+    docker = _Docker()
+    vorschau.starten({"id": "c-1", "zielordner": str(wurzel)}, ausfuehren=docker, speicher=lambda: 5.0)
+    run = docker.aufrufe[1]
+    assert run[run.index("--label") + 1] == "vibemind.auftrag=c-1"
+
+
+def test_knopf_startet_nur_fertige_laeufe(monkeypatch, wurzel: Path) -> None:
+    laeufe = {"c-1": {"id": "c-1", "zustand": "fertig", "zielordner": str(wurzel)},
+              "c-2": {"id": "c-2", "zustand": "fehlgeschlagen", "zielordner": str(wurzel)},
+              "c-3": {"id": "c-3", "zustand": "fertig", "zielordner": str(wurzel.parent / "fehlt")}}
+    monkeypatch.setattr(pipeline, "_laden", lambda auftrag_id: laeufe[auftrag_id])
+    gestartet: List[str] = []
+
+    def knopf(auftrag_id: str, frei: float = 5.0):
+        return vorschau.fuer_lauf(auftrag_id, starter=lambda a: gestartet.append(a["id"]) or {},
+                                  speicher=lambda: frei, faden=False)
+
+    assert knopf("c-1")["angestossen"] is True and gestartet == ["c-1"]
+    for auftrag_id, frei, satz in (("c-2", 5.0, "Abnahme"), ("c-3", 5.0, "Ordner"), ("c-1", 2.0, "GB")):
+        with pytest.raises(vorschau.VorschauFehler, match=satz):
+            knopf(auftrag_id, frei)
+    assert gestartet == ["c-1"]
+
+
+def test_knopf_ohne_schalter(monkeypatch, tmp_path: Path, wurzel: Path) -> None:
+    monkeypatch.setenv("CODING_VORSCHAU_AUTOSTART", "0")
+    monkeypatch.setattr(pipeline, "_laden", lambda auftrag_id: pytest.fail("darf nicht laden"))
+    with pytest.raises(vorschau.VorschauFehler, match="Autostart"):
+        vorschau.fuer_lauf("c-1", starter=lambda a: pytest.fail("darf nicht starten"), faden=False)

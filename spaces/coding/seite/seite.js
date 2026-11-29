@@ -7,6 +7,8 @@ const ZUSTAND = { wartet: "wartet", laeuft: "läuft", fertig: "fertig", ungeprue
 const GEBAUT = ["fertig", "ungeprueft"];
 const APP_NAME = "Die App starten und prüfen";
 let gewaehlt = null;
+let gewaehltZustand = null;      // Zustand des gewählten Laufs, für den Vorschau-Knopf
+let oberflaechen = {};
 
 function el(art, text, klasse) {
   const e = document.createElement(art);
@@ -125,6 +127,8 @@ function meta(stand) {
 
 function zeigeStand(stand, ergebnis) {
   document.getElementById("lauf").hidden = false;
+  gewaehltZustand = stand.zustand;
+  zeigeStartKnopf();
   const karte = document.querySelector(".zusammenfassung");
   karte.dataset.zustand = stand.zustand;
   document.getElementById("titel").textContent = stand.titel || "Ohne Titel";
@@ -347,11 +351,53 @@ for (const knopf of document.querySelectorAll(".reiter button")) {
   knopf.addEventListener("click", () => zeigeReiter(knopf.dataset.reiter));
 }
 
-// ── Vibe-Coder (Stufe V1): Chat-Gerüst, noch ohne Modell ──
+// ── Vibe-Coder: ein Satz wird ein Zug der Claude-Code-CLI im Ordner der App (V2/V3) ──
+// Der Dienst entscheidet, ob Nachbessern angeschlossen ist (Schalter CODING_VIBE_AN, Vorgabe aus);
+// sonst kommt ehrlich "nicht angeschlossen" zurück. Ein Zug kann Minuten dauern.
 
 const chat = document.getElementById("chat");
 const NICHT_ANGESCHLOSSEN = "Nachbessern ist noch nicht angeschlossen. Ich habe deinen Satz nur angezeigt; "
   + "an der App wurde nichts geändert.";
+
+function alsChat(p, auftrag) {
+  const zeilen = [];
+  if (p.dateien && p.dateien.length) zeilen.push(`Geändert: ${p.dateien.join(", ")}`);
+  for (const b of p.befehle || []) {
+    zeilen.push(b.ausgefuehrt ? `In der Sandbox: ${b.befehl} → ${b.code === 0 ? "ok" : `Code ${b.code}`}`
+      : `Nicht ausgeführt: ${b.befehl} (${b.grund || "unbekannt"})`);
+  }
+  if (p.aufrufe) zeilen.push(`${p.aufrufe} ${p.aufrufe === 1 ? "Aufruf" : "Aufrufe"} über das Abo`);
+  const knopf = p.commit && p.satz !== "Rückgängig"
+    ? { text: "Rückgängig", aktion: () => zuruecknehmen(auftrag, p.commit) } : null;
+  return { satz: p.satz, text: p.text, marke: p.marke, dauer_s: p.dauer_s, zeilen, knopf };
+}
+
+async function sendeSeite(pfad, daten) {
+  const antwort = await fetch(pfad, {
+    method: "POST", cache: "no-store",
+    headers: { "Content-Type": "application/json", "X-Vibemind-Seite": "1" },
+    body: JSON.stringify(daten),
+  });
+  return { ok: antwort.ok, daten: await antwort.json() };
+}
+
+async function ladeVerlauf(auftrag) {
+  try {
+    const antwort = await holen(`/api/vibe/verlauf?auftrag=${encodeURIComponent(auftrag)}`);
+    if (!antwort.ok || auftrag !== gewaehlt) return;
+    verlaeufe.set(auftrag, antwort.daten.paare.map((p) => alsChat(p, auftrag)));
+    chat.verlauf(verlaeufe.get(auftrag));
+    chat.status(antwort.daten.an ? "" : "Nachbessern ist noch nicht angeschlossen.");
+  } catch (fehler) {
+    // Ohne Verlauf bleibt das Fenster leer; die Verbindungszeile sagt, wenn der Dienst fehlt.
+  }
+}
+
+async function zuruecknehmen(auftrag, commit) {
+  const antwort = await sendeSeite("/seite/vibe/rueckgaengig", { auftrag, commit });
+  if (auftrag === gewaehlt) ladeVerlauf(auftrag);
+  if (!antwort.ok) chat.status(antwort.daten.satz || "Rückgängig hat nicht geklappt.");
+}
 
 function zeigeChat() {
   if (!chat || !chat.verlauf) return;
@@ -359,21 +405,23 @@ function zeigeChat() {
   chat.kontext = { auftrag: gewaehlt };
   chat.verlauf(verlaeufe.get(gewaehlt) || []);
   chat.gesperrt = !gewaehlt;
+  if (gewaehlt) ladeVerlauf(gewaehlt);
 }
 
 if (chat) {
   customElements.whenDefined("vm-chat").then(() => {
     chat.connect({
-      // Stufe V1: kein Modell, kein Aufruf an den Dienst. Die Antwort sagt ehrlich, was geschah.
-      send: async () => ({ text: NICHT_ANGESCHLOSSEN, marke: "fehler" }),
+      send: async (satz, kontext) => {
+        const auftrag = kontext.auftrag;
+        const antwort = await sendeSeite("/seite/vibe/zug", { auftrag, satz });
+        if (!antwort.ok) {
+          const text = antwort.daten.satz || NICHT_ANGESCHLOSSEN;
+          return { text, marke: "fehler" };
+        }
+        if (auftrag === gewaehlt) setTimeout(() => ladeVerlauf(auftrag), 0);
+        return alsChat(antwort.daten, auftrag);
+      },
       kontext: { auftrag: gewaehlt },
-    });
-    chat.addEventListener("vm-chat-paar", (e) => {
-      const auftrag = chat.kontext.auftrag;
-      if (!auftrag) return;
-      const liste = verlaeufe.get(auftrag) || [];
-      liste.push(e.detail);
-      verlaeufe.set(auftrag, liste.slice(-50));
     });
     zeigeChat();
   });
@@ -382,7 +430,6 @@ if (chat) {
 // ── Ansichten: Aufträge und Vibe-Coder sind diese Seite, die Live-Vorschau ist rechts immer dabei ──
 // "vorschau" zeigt sie in voller Breite. Die Ansicht steht im Anker (#vibe), damit die App sie direkt öffnen kann.
 
-let oberflaechen = {};
 let ansicht = "auftraege";
 const ANSICHTEN = ["auftraege", "vibe", "vorschau"];
 
@@ -447,6 +494,44 @@ function zeigeAnsicht(name) {
   }
 }
 
+// Knopf "Vorschau für diesen Lauf starten": nur für einen fertigen Lauf, dessen App nicht schon läuft.
+const START_SPERRE_MS = 120000;  // so lange bleibt der Knopf nach dem Drücken gesperrt
+let gedrueckt = { auftrag: null, am: 0 };
+
+function zeigeStartKnopf() {
+  const knopf = document.getElementById("vorschau-starten");
+  const meldung = document.getElementById("vorschau-meldung");
+  const vorschau = oberflaechen.vorschau;
+  const zeigtIhn = Boolean(vorschau && vorschau.laeuft && vorschau.auftrag && vorschau.auftrag.id === gewaehlt);
+  // Die Meldung gehört zu einem Lauf; sie geht, wenn ein anderer gewählt ist oder seine App erscheint.
+  if (gedrueckt.auftrag !== gewaehlt || zeigtIhn) meldung.hidden = true;
+  knopf.hidden = !(gewaehlt && gewaehltZustand === "fertig" && vorschau && !zeigtIhn);
+  knopf.disabled = gedrueckt.auftrag === gewaehlt && Date.now() - gedrueckt.am < START_SPERRE_MS;
+}
+
+async function starteVorschau() {
+  if (!gewaehlt) return;
+  const auftrag = gewaehlt;
+  const meldung = document.getElementById("vorschau-meldung");
+  gedrueckt = { auftrag, am: Date.now() };
+  zeigeStartKnopf();
+  let satz;
+  try {
+    const antwort = await sendeSeite("/seite/vorschau", { auftrag });
+    satz = (antwort.daten && antwort.daten.satz) || "Die Vorschau ließ sich nicht starten.";
+    if (!antwort.ok) gedrueckt.am = 0;  // abgelehnt: gleich wieder drückbar
+  } catch (fehler) {
+    satz = "Der Dienst antwortet nicht.";
+    gedrueckt.am = 0;
+  }
+  if (gewaehlt === auftrag) {
+    meldung.textContent = satz;
+    meldung.hidden = false;
+  }
+  zeigeStartKnopf();
+}
+document.getElementById("vorschau-starten").addEventListener("click", starteVorschau);
+
 async function ladeOberflaechen() {
   try {
     const antwort = await holen("/api/oberflaechen");
@@ -456,6 +541,7 @@ async function ladeOberflaechen() {
     const knopf = document.querySelector('.knoepfe button[data-ansicht="vorschau"]');
     if (oberflaechen.vorschau) knopf.dataset.laeuft = String(oberflaechen.vorschau.laeuft);
     zeigeAnsicht(ansicht);
+    zeigeStartKnopf();
   } catch (fehler) {
     // Die Verbindungszeile von laden() sagt schon, wenn der Dienst fehlt.
   }
@@ -477,5 +563,4 @@ laden();
 ladeOberflaechen();
 setInterval(laden, 2000);
 // Die Vorschau kann starten oder wechseln, während die Seite offen ist.
-setInterval(ladeOberflaechen, 10000);
 setInterval(ladeOberflaechen, 5000);
