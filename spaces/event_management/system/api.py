@@ -270,9 +270,11 @@ class Sitzung:
 def erstelle_app(
     dsn: str, geheimnis: bytes, mailer: Mailer, basis_url: str,
     kategorien_ordner: Path | None = None, *, cookie_sicher: bool = True,
-    telegram: Telegram | None = None,
+    telegram: Telegram | None = None, dienst: zugang.DienstAnmeldung | None = None,
 ) -> FastAPI:
     """Baut die App. Kategorien werden hier einmal geladen (KategorieFehler bricht ab).
+
+    Ohne `dienst` gibt es die Route ``POST /api/anmelden/vibemind`` gar nicht (404).
 
     `basis_url` (fuer Einladungslinks) kommt nur aus der Konfiguration, nie aus der
     Anfrage. Der Pool oeffnet sich im Lifespan (uvicorn, ``with TestClient(app)``).
@@ -385,6 +387,34 @@ def erstelle_app(
         wert = zugang.cookie_ausstellen(person_id, int(row["sitzungs_version"]), geheimnis)
         cookie_setzen(response, wert)
         return ich_daten(conn, k, person_id, wert)
+
+    if dienst is not None:
+        @app.post("/api/anmelden/vibemind")
+        def dienst_anmelden(
+            request: Request, response: Response, conn: Conn,
+            x_dienst: Annotated[str | None, Header(alias="X-VibeMind-Dienst")] = None,
+        ) -> dict[str, Any]:
+            # Nur fuer die App im Hauptprozess: jede Webseite schickt bei POST einen
+            # Origin-Kopf (auch ueber den Rewrite der Oberflaeche), die App nicht.
+            if "origin" in request.headers or request.headers.get("sec-fetch-site", "none") != "none":
+                log.warning("Dienst-Anmeldung abgelehnt: Aufruf aus einer Webseite")
+                raise HTTPException(403, "Nicht erlaubt")
+            person_id = zugang.dienst_anmelden(conn, dienst, x_dienst)
+            if person_id is None:
+                raise HTTPException(401, _ANMELDUNG_FEHLGESCHLAGEN)
+            try:
+                with transaktion(conn, Kontext.system()) as cur:
+                    cur.execute("select sitzungs_version from event.person where id = %s",
+                                (person_id,))
+                    row = cur.fetchone()
+                if row is None:
+                    raise NichtGefunden("Person nicht gefunden")
+                k = firmen.kontext_fuer_person(conn, person_id)
+            except NichtGefunden:
+                raise HTTPException(401, _ANMELDUNG_FEHLGESCHLAGEN) from None
+            wert = zugang.cookie_ausstellen(person_id, int(row["sitzungs_version"]), geheimnis)
+            cookie_setzen(response, wert)
+            return ich_daten(conn, k, person_id, wert)
 
     @app.post("/api/abmelden")
     def abmelden(response: Response, s: Schreiben) -> dict[str, Any]:
@@ -648,9 +678,11 @@ class Konfiguration:
     basis_url: str
     port: int
     cookie_sicher: bool
+    dienst: zugang.DienstAnmeldung | None = None
 
-    def __repr__(self) -> str:  # DSN und Geheimnis nie ausgeben
-        return f"Konfiguration(basis_url={self.basis_url!r}, port={self.port})"
+    def __repr__(self) -> str:  # DSN, Geheimnis und Dienstschluessel nie ausgeben
+        return (f"Konfiguration(basis_url={self.basis_url!r}, port={self.port}, "
+                f"dienst={'an' if self.dienst else 'aus'})")
 
 
 def _datei_lesen(pfad: str, name: str) -> str:
@@ -688,7 +720,29 @@ def konfiguration(umgebung: Mapping[str, str] | None = None) -> Konfiguration:
     if not 0 < port < 65536:
         raise ValueError("EVENT_API_PORT ungueltig")
     cookie_sicher = env.get("EVENT_COOKIE_UNSICHER", "").strip() != "1"
-    return Konfiguration(dsn, geheimnis, basis_url, port, cookie_sicher)
+    return Konfiguration(dsn, geheimnis, basis_url, port, cookie_sicher, dienst_konfiguration(env))
+
+
+def dienst_konfiguration(env: Mapping[str, str]) -> zugang.DienstAnmeldung | None:
+    """Dienst-Anmeldung der VibeMind-App: nur mit ``EVENT_VIBEMIND_ANMELDUNG=1`` (Vorgabe aus).
+
+    Ist der Schalter an, muessen Schluesseldatei (>= 32 Zeichen) und Person stimmen, sonst
+    startet der Dienst nicht (lieber laut als still offen oder still aus).
+    """
+    if env.get("EVENT_VIBEMIND_ANMELDUNG", "").strip() != "1":
+        return None
+    datei = env.get("EVENT_VIBEMIND_SCHLUESSEL_FILE", "").strip()
+    if not datei:
+        raise ValueError("EVENT_VIBEMIND_SCHLUESSEL_FILE fehlt")
+    schluessel = _datei_lesen(datei, "EVENT_VIBEMIND_SCHLUESSEL_FILE")
+    if len(schluessel) < zugang.DIENST_SCHLUESSEL_MIN:
+        raise ValueError(f"EVENT_VIBEMIND_SCHLUESSEL_FILE: mindestens "
+                         f"{zugang.DIENST_SCHLUESSEL_MIN} Zeichen")
+    try:
+        person = UUID(env.get("EVENT_VIBEMIND_PERSON", "").strip())
+    except ValueError:
+        raise ValueError("EVENT_VIBEMIND_PERSON fehlt oder ist keine UUID") from None
+    return zugang.DienstAnmeldung(schluessel.encode("utf-8"), person)
 
 
 def main() -> None:
@@ -699,8 +753,10 @@ def main() -> None:
     telegram = telegram_aus_umgebung()
     if telegram is None:
         log.warning("Nachrichten an die Gruppe aus: TELEGRAM_BOT_TOKEN_FILE fehlt")
+    if k.dienst is not None:
+        log.warning("Dienst-Anmeldung der VibeMind-App ist AN (person_id=%s)", k.dienst.person_id)
     app = erstelle_app(k.dsn, k.geheimnis, SmtpMailer.aus_umgebung(), k.basis_url,
-                       cookie_sicher=k.cookie_sicher, telegram=telegram)
+                       cookie_sicher=k.cookie_sicher, telegram=telegram, dienst=k.dienst)
     # Kein Access-Log: der Pfad von /api/einladung/{token} enthaelt das Token.
     uvicorn.run(app, host="0.0.0.0", port=k.port, access_log=False)
 
