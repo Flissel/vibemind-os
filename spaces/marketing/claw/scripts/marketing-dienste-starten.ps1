@@ -246,7 +246,12 @@ $Dienste = @(
         # WERKBANK_FIGUR: Figur im Kreis (Ordner video_werkbank\figuren\<name>), Vorgabe tux
         # WERKBANK_CODE_WURZELN: Code-Ordner fuer Code-Folien, 'name=C:\pfad;name2=D:\pfad' (leer = keine Code-Folien)
         # Eingeschaltet am 26.11.2026 (Felix): Rahmen an, Figur Tux, Code aus dem Checkout von la_fungus_search.
+        # Stimme (Felix 29.11.2026): die Werkbank spricht direkt ueber ElevenLabs, der Sprech-Dienst :8138 bleibt aus.
+        # WERKBANK_STIMME = '' stellt auf den Sprech-Dienst zurueck. Schluessel: ELEVENLABS_API_KEY in Vibemind_V1\.env.
+        # Stimme "standard" = Daniel. Tonformat MP3, weil pcm_44100 erst ab dem Pro-Tarif geliefert wird.
         Env  = @{ TON_STIMMEN_ORDNER = 'E:\marketing-stimmen'; WERKBANK_ROWBOAT_QUELLEN = ''; WERKBANK_ERKLAER = '1';
+                  WERKBANK_STIMME = 'elevenlabs'; ELEVENLABS_FORMAT = 'mp3_44100_192'
+                  TON_ELEVENLABS_STIMMEN = '{"standard": "onwK4e9ZLuTAKqWW03F9"}'
                   WERKBANK_FIGUR = 'tux'
                   WERKBANK_CODE_WURZELN = 'la_fungus_search=C:\Users\User\ClaudeWork\wt-fungus-gate1'
                   # Aussehen einer anderen Firma je Konzeptname (Felix 27.11.2026: die Reihe laeuft im Pexon-Aussehen):

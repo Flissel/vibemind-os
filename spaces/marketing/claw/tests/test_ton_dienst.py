@@ -614,3 +614,80 @@ def test_sprechen_und_voiceover_unveraendert(monkeypatch):
     finally:
         server.shutdown()
         server.server_close()
+
+
+# --- Tonformat von ElevenLabs (ELEVENLABS_FORMAT) -----------------------------------------------------------
+
+class _Antwort:
+    def __init__(self, daten):
+        self.daten = daten
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+    def read(self):
+        return self.daten
+
+
+def _el_umgebung(monkeypatch, tonformat=None):
+    monkeypatch.setenv("ELEVENLABS_API_KEY", "k")
+    monkeypatch.setenv("TON_ELEVENLABS_STIMMEN", '{"standard": "Abcdefgh12345678"}')
+    if tonformat is None:
+        monkeypatch.delenv("ELEVENLABS_FORMAT", raising=False)
+    else:
+        monkeypatch.setenv("ELEVENLABS_FORMAT", tonformat)
+
+
+def test_elevenlabs_format_vorgabe_und_unbekannter_wert(monkeypatch):
+    _el_umgebung(monkeypatch)
+    assert td.elevenlabs_format() == "pcm_44100"
+    for wert, soll in (("pcm_24000", "pcm_24000"), (" MP3_44100_192 ", "mp3_44100_192"), ("wav", "pcm_44100"),
+                       ("pcm_48000", "pcm_44100"), ("mp3_44100_192&x=1", "pcm_44100")):
+        monkeypatch.setenv("ELEVENLABS_FORMAT", wert)
+        assert td.elevenlabs_format() == soll, wert
+
+
+def test_elevenlabs_pcm_24000_kommt_als_wav_mit_dieser_rate(monkeypatch):
+    import io
+    import wave
+    _el_umgebung(monkeypatch, "pcm_24000")
+    gesehen = {}
+
+    def oeffnen(anfrage, timeout=0):
+        gesehen["url"], gesehen["accept"] = anfrage.full_url, anfrage.get_header("Accept")
+        return _Antwort(b"\x01\x00" * 24000)
+    wav = td.sprechen_elevenlabs("Hallo.", "de", "standard", oeffnen=oeffnen)
+    assert gesehen["url"].endswith("output_format=pcm_24000") and gesehen["accept"] == "audio/pcm"
+    with wave.open(io.BytesIO(wav)) as w:
+        assert w.getframerate() == 24000 and w.getnframes() == 24000
+
+
+def test_elevenlabs_mp3_wird_zu_wav(monkeypatch):
+    _el_umgebung(monkeypatch, "mp3_44100_192")
+    gesehen = {}
+
+    def oeffnen(anfrage, timeout=0):
+        gesehen["url"], gesehen["accept"] = anfrage.full_url, anfrage.get_header("Accept")
+        return _Antwort(b"mp3-daten")
+    monkeypatch.setattr(td, "_mp3_zu_wav", lambda daten: b"WAV:" + daten)
+    assert td.sprechen_elevenlabs("Hallo.", "de", "standard", oeffnen=oeffnen) == b"WAV:mp3-daten"
+    assert gesehen["url"].endswith("output_format=mp3_44100_192") and gesehen["accept"] == "audio/mpeg"
+
+
+def test_mp3_zu_wav_mit_echtem_ffmpeg(tmp_path):
+    import io
+    import shutil
+    import subprocess
+    import wave
+    if not shutil.which("ffmpeg"):
+        pytest.skip("ffmpeg fehlt")
+    mp3 = tmp_path / "t.mp3"
+    subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "sine=frequency=440:duration=1",
+                    "-c:a", "libmp3lame", "-b:a", "128k", str(mp3)], check=True, stdin=subprocess.DEVNULL)
+    with wave.open(io.BytesIO(td._mp3_zu_wav(mp3.read_bytes()))) as w:
+        assert (w.getframerate(), w.getnchannels(), w.getsampwidth()) == (44100, 1, 2) and 0.9 < w.getnframes() / 44100 < 1.2
+    with pytest.raises(td.ElevenLabsFehler):
+        td._mp3_zu_wav(b"kein mp3")

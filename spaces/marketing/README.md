@@ -84,6 +84,12 @@ Zustandswechsel ist eine SQL-Funktion `marketing.video_*`.
 - Code-Folien (Vorlage `code`): das Modell nennt nur die Stelle (`quelle: {datei, von, bis}`), die Zeilen liest der
   Arbeiter selbst aus der Datei (`claw/video_code.py`). Erlaubt sind nur die Ordner aus `WERKBANK_CODE_WURZELN`
   (`name=pfad;...`, leer = keine Code-Folien). Zahlen im Code brauchen keinen Beleg, die Ueberschrift schon.
+- Stimme ohne Sprech-Dienst (seit 29.11.2026): mit `WERKBANK_STIMME=elevenlabs` am Werkbank-Arbeiter spricht die
+  Werkbank jeden Satz direkt ueber ElevenLabs (`workers/video_stimme.py`), der Sprech-Dienst :8138 und sein lokales
+  Modell bleiben aus. Schluessel `ELEVENLABS_API_KEY` aus der Umgebung oder `Vibemind_V1/.env`, Stimme aus
+  `TON_ELEVENLABS_STIMMEN` (`{"standard": "<voice_id>"}`), Tonformat aus `ELEVENLABS_FORMAT` (`pcm_44100` gibt es
+  erst ab dem Pro-Tarif; `mp3_44100_192` geht im Creator-Tarif). Faellt ElevenLabs aus, scheitert die Szene mit
+  einem klaren Satz; eine lokale Stimme gibt es in diesem Modus nicht.
 - Aussehen einer anderen Firma: `WERKBANK_ERKLAER_MARKEN = "Muster=Firmenordner|Anzeigename|Logo-Datei;..."` am Werkbank-Arbeiter.
   Das Muster (`*`, `?`, Gross-/Kleinschreibung egal) passt auf den Namen des Konzepts aus Rowboat
   (`eingabe.konzept.name`); Farbe, Schriften und Logo kommen dann aus `companys/<Firmenordner>/Marke.md`, der

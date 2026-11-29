@@ -474,8 +474,12 @@ def einstellungen_laden(stimme: str) -> dict[str, float]:
 # der Betreiber Schluessel und Budget hat: TON_ENGINE=elevenlabs UND ELEVENLABS_API_KEY gesetzt. Stimmen
 # je Name aus TON_ELEVENLABS_STIMMEN (JSON {"standard": "<voice_id>", "anna": "<voice_id>"}). Faellt
 # ElevenLabs aus (Netz, Kontingent), spricht Chatterbox - ausser TON_ELEVENLABS_RUECKFALL=0.
-ELEVENLABS_URL = "https://api.elevenlabs.io/v1/text-to-speech/{voice}?output_format=pcm_{rate}"
+ELEVENLABS_URL = "https://api.elevenlabs.io/v1/text-to-speech/{voice}?output_format={format}"
 ELEVENLABS_RATE = 44100
+# Tonformat (29.11.2026): pcm_44100 liefert ElevenLabs erst ab dem Pro-Tarif (403 output_format_not_allowed im
+# Creator-Tarif). ELEVENLABS_FORMAT waehlt ein anderes: pcm_<rate> kommt roh, mp3_44100_<kbit> wird mit ffmpeg zu
+# WAV (mono, 16 Bit, 44,1 kHz). Ein unbekannter Wert gilt wie die Vorgabe.
+ELEVENLABS_FORMATE = re.compile(r"pcm_(16000|22050|24000|44100)|mp3_44100_(64|96|128|192)")
 ELEVENLABS_MODELL = os.environ.get("ELEVENLABS_MODELL", "eleven_multilingual_v2")
 ELEVENLABS_ZEIT_S = 120
 
@@ -503,6 +507,24 @@ def elevenlabs_stimme(stimme: str) -> str:
     return str(voice)
 
 
+def elevenlabs_format() -> str:
+    wert = os.environ.get("ELEVENLABS_FORMAT", "").strip().lower()
+    return wert if ELEVENLABS_FORMATE.fullmatch(wert) else f"pcm_{ELEVENLABS_RATE}"
+
+
+def _mp3_zu_wav(mp3: bytes) -> bytes:
+    """MP3 von ElevenLabs -> WAV (mono, 16 Bit, 44,1 kHz) mit ffmpeg."""
+    with tempfile.TemporaryDirectory(prefix="ton_el_") as tmp:
+        roh, aus = Path(tmp) / "roh.mp3", Path(tmp) / "aus.wav"
+        roh.write_bytes(mp3)
+        lauf = subprocess.run([os.environ.get("TON_FFMPEG") or "ffmpeg", "-hide_banner", "-nostdin", "-loglevel", "error",
+                               "-y", "-i", str(roh), "-ac", "1", "-ar", str(ELEVENLABS_RATE), "-c:a", "pcm_s16le",
+                               str(aus)], capture_output=True, text=True, stdin=subprocess.DEVNULL)  # noqa: S603
+        if lauf.returncode != 0 or not aus.is_file():
+            raise ElevenLabsFehler("ElevenLabs-Audio liess sich nicht lesen (ffmpeg)")
+        return aus.read_bytes()
+
+
 def _pcm_zu_wav(pcm: bytes, rate: int) -> bytes:
     import wave
     puffer = io.BytesIO()
@@ -522,6 +544,7 @@ def sprechen_elevenlabs(text: str, sprache: str, stimme: str, oeffnen=None,
     import urllib.error
     import urllib.request
     voice = elevenlabs_stimme(stimme)
+    tonformat = elevenlabs_format()
     felder = {"text": aussprache_anwenden(text, aussprache_laden()),
               "model_id": ELEVENLABS_MODELL, "language_code": sprache}
     if vorher:
@@ -530,9 +553,10 @@ def sprechen_elevenlabs(text: str, sprache: str, stimme: str, oeffnen=None,
         felder["next_text"] = nachher
     rumpf = json.dumps(felder).encode("utf-8")
     anfrage = urllib.request.Request(
-        ELEVENLABS_URL.format(voice=voice, rate=ELEVENLABS_RATE), data=rumpf, method="POST",
+        ELEVENLABS_URL.format(voice=voice, format=tonformat), data=rumpf, method="POST",
         headers={"xi-api-key": os.environ.get("ELEVENLABS_API_KEY", "").strip(),
-                 "Content-Type": "application/json", "Accept": "audio/pcm"})
+                 "Content-Type": "application/json",
+                 "Accept": "audio/pcm" if tonformat.startswith("pcm_") else "audio/mpeg"})
     try:
         with (oeffnen or urllib.request.urlopen)(anfrage, timeout=ELEVENLABS_ZEIT_S) as antwort:
             pcm = antwort.read()
@@ -542,7 +566,9 @@ def sprechen_elevenlabs(text: str, sprache: str, stimme: str, oeffnen=None,
         raise ElevenLabsFehler(f"ElevenLabs nicht erreichbar ({type(e).__name__})") from None
     if not pcm:
         raise ElevenLabsFehler("ElevenLabs lieferte kein Audio")
-    return _pcm_zu_wav(pcm, ELEVENLABS_RATE)
+    if tonformat.startswith("pcm_"):
+        return _pcm_zu_wav(pcm, int(tonformat[4:]))
+    return _mp3_zu_wav(pcm)
 
 
 def _wav_dauer_s(wav: bytes) -> float:

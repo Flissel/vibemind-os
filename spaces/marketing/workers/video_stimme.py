@@ -8,7 +8,13 @@ tatsaechlich geschriebenen Daten, nicht aus Kopfzeilen des Dienstes.
 Eine Szene hat nie zwei Stimmen: faellt ElevenLabs mitten in der Szene aus (Antwort 502 mit
 X-Ton-Engine-Fehler) - oder melden die Saetze verschiedene Engines -, werden ALLE Saetze der Szene neu mit
 engine="chatterbox" gesprochen und `rueckfall` ist True. Spaetere Schritte warnen damit vor Videos, die
-Szenen mit verschiedenen Stimmen mischen. Fehlertexte: kurze Saetze oder Typnamen, nie der Sprechtext."""
+Szenen mit verschiedenen Stimmen mischen. Fehlertexte: kurze Saetze oder Typnamen, nie der Sprechtext.
+
+Ohne Sprech-Dienst (29.11.2026, Felix: "ElevenLabs einschalten, so dass der Ton-Dienst ausbleiben kann"):
+mit WERKBANK_STIMME=elevenlabs spricht die Werkbank jeden Satz direkt ueber die ElevenLabs-API (dieselbe
+Funktion wie im Sprech-Dienst, claw/ton_dienst.py). Der Schluessel ELEVENLABS_API_KEY kommt aus der Umgebung
+oder aus Vibemind_V1/.env, die Stimme aus TON_ELEVENLABS_STIMMEN ({"standard": "<voice_id>"}). Eine lokale
+Stimme gibt es in diesem Modus nicht: faellt ElevenLabs aus, scheitert die Szene mit einem klaren Satz."""
 from __future__ import annotations
 
 import io
@@ -65,10 +71,62 @@ def _post(nutzlast: dict, url: str | None = None) -> tuple[int, dict, bytes]:
         return e.code, dict(e.headers), b""
 
 
+def direkt_elevenlabs() -> bool:
+    """WERKBANK_STIMME=elevenlabs: direkt ueber ElevenLabs sprechen, der Sprech-Dienst bleibt aus."""
+    return os.environ.get("WERKBANK_STIMME", "").strip().lower() == "elevenlabs"
+
+
+def _schluessel_laden() -> bool:
+    """ELEVENLABS_API_KEY aus Vibemind_V1/.env in die Umgebung holen, wenn er dort fehlt. Der Wert wird nie
+    ausgegeben. True, wenn danach ein Schluessel da ist."""
+    if os.environ.get("ELEVENLABS_API_KEY", "").strip():
+        return True
+    datei = Path(__file__).resolve().parents[4] / ".env"
+    try:
+        zeilen = datei.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return False
+    for zeile in zeilen:
+        if zeile.strip().startswith("ELEVENLABS_API_KEY="):
+            wert = zeile.split("=", 1)[1].strip().strip('"').strip("'").strip()
+            if wert:
+                os.environ["ELEVENLABS_API_KEY"] = wert
+                return True
+    return False
+
+
+def _post_elevenlabs(nutzlast: dict) -> tuple[int, dict, bytes]:
+    """Wie `_post`, aber ohne Sprech-Dienst: ein Satz direkt ueber ElevenLabs. Antwortform wie /satz:
+    200 + X-Ton-Engine, 502 + X-Ton-Engine-Fehler bei einem Ausfall von ElevenLabs, 503 fuer die lokale Stimme
+    (die es in diesem Modus nicht gibt)."""
+    from spaces.marketing.claw import ton_dienst   # erst hier: nur dieser Modus braucht das Modul
+    if nutzlast.get("engine") == "chatterbox" or not _schluessel_laden():
+        return 503, {}, b""
+    try:
+        wav = ton_dienst.sprechen_elevenlabs(str(nutzlast.get("text") or ""), str(nutzlast.get("sprache") or "de"),
+                                             str(nutzlast.get("stimme") or "standard"),
+                                             vorher=str(nutzlast.get("vorher") or ""),
+                                             nachher=str(nutzlast.get("nachher") or ""))
+        wav = ton_dienst._stille_gekuerzt(wav)
+    except ton_dienst.ElevenLabsFehler as e:
+        return 502, {"X-Ton-Engine-Fehler": str(e)[:80]}, b""
+    except (RuntimeError, OSError) as e:            # ffmpeg beim Kuerzen der Stille
+        return 502, {"X-Ton-Engine-Fehler": type(e).__name__}, b""
+    return 200, {"X-Ton-Engine": "elevenlabs"}, wav
+
+
 def stimme_bereit(url: str | None = None) -> bool:
     """Ist der Sprech-Dienst bereit, eine Szene anzunehmen? /healthz mit "modell": "laedt" oder "defekt" = nein
     (die Szene liefe in das 503 nach der Wartezeit); "geladen", "nicht-geladen" (Laden bei Bedarf) und ein alter
-    Dienst mit dem Rumpf "ok" = ja. Dienst nicht erreichbar = nein."""
+    Dienst mit dem Rumpf "ok" = ja. Dienst nicht erreichbar = nein.
+    Im Modus WERKBANK_STIMME=elevenlabs gibt es keinen Dienst: bereit, wenn Schluessel und Stimme da sind."""
+    if direkt_elevenlabs() and url is None:
+        from spaces.marketing.claw import ton_dienst
+        try:
+            ton_dienst.elevenlabs_stimme("standard")
+        except ton_dienst.ElevenLabsFehler:
+            return False
+        return _schluessel_laden()
     try:
         with urllib.request.urlopen((url or DIENST) + "/healthz", timeout=3) as r:
             if r.status != 200:
@@ -141,14 +199,21 @@ def _durchlauf(teile: list[str], stimme: str, sprache: str, engine: str, senden)
     return engines.pop(), wavs
 
 
-def szene_sprechen(text: str, stimme: str, ordner: Path, senden=_post, sprache: str = "de") -> Gesprochen:
+def szene_sprechen(text: str, stimme: str, ordner: Path, senden=None, sprache: str = "de") -> Gesprochen:
     """Szenentext -> eine WAV `ordner/stimme.wav` plus Start und Dauer je Satz. `stimme` nennt der Aufrufer
     (Stimmprobe im Ordner des Dienstes); hier steht kein Stimmname fest."""
+    direkt = senden is None and direkt_elevenlabs()
+    if senden is None:
+        senden = _post_elevenlabs if direkt else _post
     teile = saetze_trennen(text)
     if not teile:
         raise StimmeFehler("Kein Text zum Sprechen.")
+    if direkt and not _schluessel_laden():
+        raise StimmeFehler("Der ElevenLabs-Schluessel fehlt (ELEVENLABS_API_KEY).")
     ergebnis = _durchlauf(teile, stimme, sprache, "auto", senden)
     rueckfall = ergebnis is None
+    if rueckfall and direkt:
+        raise StimmeFehler("ElevenLabs hat die Szene nicht gesprochen; eine lokale Stimme gibt es in diesem Modus nicht.")
     if rueckfall:     # ElevenLabs fiel aus oder die Engines waren gemischt: alles lokal, nichts gemischt
         ergebnis = _durchlauf(teile, stimme, sprache, "chatterbox", senden)
         if ergebnis is None:
