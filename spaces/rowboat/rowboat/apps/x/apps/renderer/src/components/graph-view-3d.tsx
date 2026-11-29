@@ -6,6 +6,7 @@ import ForceGraph3D, { type ForceGraphMethods, type LinkObject, type NodeObject 
 import { forceRadial } from 'd3-force-3d'
 import { SHELL_SPACING_3D, graph3dSignature, shellRadius, toGraph3d, type Graph3dLink, type Graph3dNode, type Point3d } from '@/lib/graph-hierarchy'
 import { graphLabelHtml } from '@/lib/graph-html'
+import { NODE_REL_SIZE_3D, leuchtrand } from '@/lib/graph-3d-leuchtrand'
 import { useSectionVisible } from '@/lib/section-visibility'
 import type { GraphEdge, GraphNode } from './graph-view'
 
@@ -35,6 +36,8 @@ const LINK_DISTANCE: Record<Graph3dLink['kind'], number> = {
 const nodeLabel = (node: Node3d) => graphLabelHtml(node.name) // the library renders this string as HTML
 const nodeColor = (node: Node3d) => node.color
 const nodeVal = (node: Node3d) => node.val
+// Konzepte bekommen einen Leuchtrand zusätzlich zur Kugel (nodeThreeObjectExtend); alle anderen nur die Kugel.
+const nodeThreeObject = (node: Node3d) => leuchtrand(node) ?? null
 const linkColor = (link: Link3d) => `rgba(${LINK_RGB[link.kind]}, ${link.opacity})`
 const linkWidth = (link: Link3d) => link.width
 const linkLabel = (link: Link3d) => graphLabelHtml(link.relation ?? '')
@@ -157,6 +160,9 @@ function Scene({ data, width, height, warmupTicks, onSelectNode }: SceneProps) {
       nodeLabel={nodeLabel}
       nodeColor={nodeColor}
       nodeVal={nodeVal}
+      nodeRelSize={NODE_REL_SIZE_3D}
+      nodeThreeObject={nodeThreeObject}
+      nodeThreeObjectExtend={true}
       nodeOpacity={0.95}
       linkColor={linkColor}
       linkWidth={linkWidth}

@@ -66,6 +66,7 @@ export function konzeptNotizKnoten(
     radius: hauptRadius(degree),
     group: KONZEPT_ART_LEGENDE[art],
     ...ART_FARBE[art],
+    hervorgehoben: true,
     ...(ebene ? { level: ebene.level, parentId: ebene.parentId } : {}),
   }
 }

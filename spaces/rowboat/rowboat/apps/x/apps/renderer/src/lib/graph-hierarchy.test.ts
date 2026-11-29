@@ -1,6 +1,6 @@
 // Modified for VibeMind (Flissel/rowboat vibemind): tests for graphFileData.
 import { describe, expect, it } from 'vitest'
-import { DEFAULT_FORCES, buildHierarchyGraph, graphFileData, hierarchyForces, initialHierarchyPositions, parseHierarchy, parseVaultMap, SHELL_SPACING_3D, graph3dSignature, seedPosition3d, shellRadius, toGraph3d, vaultMapNodeId } from './graph-hierarchy'
+import { DEFAULT_FORCES, buildHierarchyGraph, graphFileData, hierarchyForces, initialHierarchyPositions, parseHierarchy, parseVaultMap, SHELL_SPACING_3D, HERVOR_MIN_VAL, graph3dSignature, seedPosition3d, shellRadius, toGraph3d, vaultMapNodeId } from './graph-hierarchy'
 import { graphHtmlData } from './graph-html'
 import { toKnowledgePath } from './wiki-links'
 
@@ -181,6 +181,22 @@ describe('toGraph3d', () => {
       ['d', 'Sales', 'hsl(2 2% 2%)', 1],
       ['x', 'Loose note', 'hsl(3 3% 3%)', 2],
     ])
+  })
+
+  it('hervorgehobene Knoten (Konzepte): Mindestgröße, Markierung, eigener Fingerabdruck', () => {
+    const k = [
+      { id: 'k0', label: 'K0', color: 'hsl(4 4% 4%)', degree: 0, level: 1, hervorgehoben: true },
+      { id: 'k9', label: 'K9', color: 'hsl(4 4% 4%)', degree: 9, level: 1, hervorgehoben: true },
+      { id: 'n0', label: 'N0', color: 'hsl(4 4% 4%)', degree: 0, level: 1 },
+    ]
+    const [k0, k9, n0] = toGraph3d(k, []).nodes
+    expect(k0.val).toBe(HERVOR_MIN_VAL)
+    expect(k0.hervorgehoben).toBe(true)
+    expect(k9.val).toBe(10) // über der Mindestgröße zählt weiter die Kantenzahl
+    expect(n0.val).toBe(1)
+    expect(n0.hervorgehoben).toBeUndefined()
+    const ohne = k.map(({ hervorgehoben: _h, ...rest }) => rest)
+    expect(graph3dSignature(k, [])).not.toBe(graph3dSignature(ohne, []))
   })
 
   it('styles links by kind', () => {

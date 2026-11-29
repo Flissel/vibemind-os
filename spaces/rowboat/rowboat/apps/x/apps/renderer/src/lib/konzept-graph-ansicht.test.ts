@@ -76,6 +76,7 @@ describe('konzept-graph-ansicht', () => {
     expect(v.radius).toBe(10) // wie eine Notiz: 6 + min(18, 2 * Grad)
     expect(v.level).toBe(3)
     expect(v.parentId).toBe('knowledge/Marke.md')
+    expect(v.hervorgehoben).toBe(true) // 3D: Leuchtrand und Mindestgröße
     const k = konzeptNotizKnoten('knowledge/Konzepte/a.html', 'A', 0, 'konzept')
     expect(k.group).toBe('Konzept')
     expect(k.color).not.toBe(v.color)

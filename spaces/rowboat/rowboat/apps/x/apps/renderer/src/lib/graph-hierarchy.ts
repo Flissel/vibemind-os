@@ -249,7 +249,18 @@ export function splitWikiLinkTargets(data: string): { frontMatter: string[]; bod
 
 // ---- 3D view (react-force-graph-3d): nodes on one sphere shell per level ----
 
-export type Graph3dNode = { id: string; name: string; color: string; level: number; val: number; x?: number; y?: number; z?: number }
+export type Graph3dNode = {
+  id: string
+  name: string
+  color: string
+  level: number
+  val: number
+  /** Konzept: Leuchtrand und Mindestgröße. */
+  hervorgehoben?: boolean
+  x?: number
+  y?: number
+  z?: number
+}
 export type Point3d = { x: number; y: number; z: number }
 export type Graph3dLink = {
   source: string
@@ -259,7 +270,7 @@ export type Graph3dLink = {
   width: number
   opacity: number
 }
-type InNode = { id: string; label: string; color: string; degree: number; level?: number }
+type InNode = { id: string; label: string; color: string; degree: number; level?: number; hervorgehoben?: boolean }
 type InEdge = { source: string; target: string; kind?: EdgeKind; relation?: string }
 
 const LINK_STYLE: Record<EdgeKind, { width: number; opacity: number }> = {
@@ -270,6 +281,12 @@ const LINK_STYLE: Record<EdgeKind, { width: number; opacity: number }> = {
 
 /** Distance between two sphere shells in the 3D view (wider than the 2D rings: shells hold more nodes). */
 export const SHELL_SPACING_3D = 300
+
+/**
+ * Kleinster Wert (Kugelvolumen) eines hervorgehobenen Knotens. Sonst ist die Größe 1 + Kantenzahl (bis 13); ein Konzept mit
+ * wenigen Bezügen soll in der Wolke nicht untergehen und ist mindestens so groß wie ein Knoten mit 6 Kanten.
+ */
+export const HERVOR_MIN_VAL = 7
 
 /** Radius of the sphere shell for a level; level 0 is the centre. */
 export function shellRadius(level: number, spacing: number = SHELL_SPACING_3D): number {
@@ -364,7 +381,10 @@ export function toGraph3d(
       const r = shellRadius(level)
       const dir = directionOf(n.id, new Set())
       const at = known?.get(n.id) ?? (dir && r > 0 ? { x: r * dir.x, y: r * dir.y, z: r * dir.z } : { x: 0, y: 0, z: 0 })
-      return { id: n.id, name: n.label, color: n.color, level, val: 1 + Math.min(12, n.degree), x: at.x, y: at.y, z: at.z }
+      const val = 1 + Math.min(12, n.degree)
+      return n.hervorgehoben
+        ? { id: n.id, name: n.label, color: n.color, level, val: Math.max(HERVOR_MIN_VAL, val), hervorgehoben: true, x: at.x, y: at.y, z: at.z }
+        : { id: n.id, name: n.label, color: n.color, level, val, x: at.x, y: at.y, z: at.z }
     }),
     links: edges.map((e) => {
       const kind = e.kind ?? 'link'
@@ -378,7 +398,7 @@ export function toGraph3d(
  * no note changed; comparing this instead of array identity spares the view a needless relayout.
  */
 export function graph3dSignature(nodes: InNode[], edges: InEdge[]): string {
-  const n = nodes.map((x) => `${x.id}\u0001${x.label}\u0001${x.color}\u0001${x.degree}\u0001${x.level ?? ''}`)
+  const n = nodes.map((x) => `${x.id}\u0001${x.label}\u0001${x.color}\u0001${x.degree}\u0001${x.level ?? ''}\u0001${x.hervorgehoben ? 1 : ''}`)
   const e = edges.map((x) => `${x.source}\u0001${x.target}\u0001${x.kind ?? ''}\u0001${x.relation ?? ''}`)
   return `${n.join('\u0002')}\u0003${e.join('\u0002')}`
 }
