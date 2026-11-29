@@ -46,6 +46,45 @@ export function linkText(href: string | null): string | null {
   return roh.length > 300 ? `${roh.slice(0, 300)}…` : roh
 }
 
+/** Blöcke, vor die eine lose Nummer gezogen wird. */
+const NUMMER_ZIEL = new Set<LeseTag>(['h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'p', 'div'])
+/** Kurze Marke wie „1", „12.", „B)" – das Abzeichen, das die Seite per Stil neben die Überschrift setzt. */
+const NUMMER = /^([0-9]{1,3}|[A-Za-z])[.)]?$/
+
+function istLeer(n: LeseKnoten): boolean {
+  return n.k === 'text' && n.v.trim() === ''
+}
+
+/**
+ * Seiten setzen Nummern gern als eigenes Element vor eine Überschrift (`<span class="nr">1</span><h3>…`); ohne
+ * Stil stünde die Nummer dann allein in einer Zeile. Eine solche lose Nummer zwischen Blöcken wandert an den
+ * Anfang des folgenden Blocks („1. Titel").
+ */
+function nummerAnBlock(kinder: LeseKnoten[]): LeseKnoten[] {
+  const aus: LeseKnoten[] = []
+  let vorher: LeseKnoten | undefined // letzter nicht leerer Knoten in aus
+  for (let i = 0; i < kinder.length; i += 1) {
+    const n = kinder[i]
+    const davorBlock = vorher === undefined || (vorher.k === 'el' && NUMMER_ZIEL.has(vorher.tag))
+    if (n.k === 'text' && davorBlock && NUMMER.test(n.v.trim())) {
+      let j = i + 1
+      while (j < kinder.length && istLeer(kinder[j])) j += 1
+      const ziel = kinder[j]
+      if (ziel !== undefined && ziel.k === 'el' && NUMMER_ZIEL.has(ziel.tag)) {
+        const marke = n.v.trim()
+        const text = /[.)]$/.test(marke) ? `${marke} ` : `${marke}. `
+        vorher = { ...ziel, kinder: [{ k: 'text', v: text }, ...ziel.kinder] }
+        aus.push(vorher)
+        i = j
+        continue
+      }
+    }
+    aus.push(n)
+    if (!istLeer(n)) vorher = n
+  }
+  return aus
+}
+
 export function lesefassung(html: string): LeseKnoten[] {
   let doc: Document
   try {
@@ -61,7 +100,7 @@ export function lesefassung(html: string): LeseKnoten[] {
       if (zaehler >= MAX_KNOTEN) break
       aus.push(...knoten(n, tiefe))
     }
-    return aus
+    return nummerAnBlock(aus)
   }
 
   function knoten(n: Node, tiefe: number): LeseKnoten[] {
