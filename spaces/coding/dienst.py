@@ -312,7 +312,7 @@ class Aufsicht:
             if self._pruefschleife is not None:
                 self._pruefschleife(auftrag_id, urteil)
             else:
-                pruefschleife.ausfuehren(auftrag_id, urteil, melden=self._melder)
+                pruefschleife.ausfuehren(auftrag_id, urteil, melden=self._melder, abnahme=self._abnahme)
         except Exception:  # noqa: BLE001 - die Schleife darf die Abnahme nie stoeren
             logger.exception("Pruefschleife fuer Auftrag %s gescheitert", auftrag_id)
         finally:

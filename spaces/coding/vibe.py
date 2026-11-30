@@ -206,8 +206,9 @@ def zug(auftrag_id: str, satz: str, aufrufer: Optional[Aufrufer],
 
     ``aus_schleife``: der Zug kommt aus der Pruef- und Reparaturschleife des Dienstes (``pruefschleife.py``).
     Dann gilt der Schalter ``an()`` als erfuellt (den Autotest schaltet ``CODING_AUTOTEST_AN``), und der Auftrag
-    darf auf ``laeuft`` stehen, weil die Schleife ihn so zeigt. Tagesgrenze, ``_aufruf_buchen`` und ein
-    fehlender Aufrufer gelten weiter."""
+    darf auf ``laeuft`` stehen, weil die Schleife ihn so zeigt - aber nur, wenn sein Feld ``pruefung`` wirklich
+    auf ``in_reparatur`` steht; ein Auftrag, den die Engine baut, bleibt gesperrt. Tagesgrenze,
+    ``_aufruf_buchen`` und ein fehlender Aufrufer gelten weiter."""
     satz = (satz or "").strip()
     if not satz:
         raise VibeFehler("Der Satz ist leer.")
@@ -219,7 +220,10 @@ def zug(auftrag_id: str, satz: str, aufrufer: Optional[Aufrufer],
         raise VibeFehler("Gerade läuft schon ein Zug des Vibe-Coders. Bitte kurz warten.")
     try:
         auftrag = pipeline._laden(auftrag_id)
-        if not aus_schleife and auftrag.get("zustand") in (pipeline.LAEUFT, pipeline.WARTET):
+        repariert = aus_schleife and (auftrag.get("pruefung") or {}).get("zustand") == "in_reparatur"
+        if aus_schleife and not repariert:
+            raise VibeFehler("Die Pruefschleife repariert diesen Auftrag gerade nicht. Geändert habe ich nichts.")
+        if not repariert and auftrag.get("zustand") in (pipeline.LAEUFT, pipeline.WARTET):
             raise VibeFehler("Der Lauf baut noch. Nachbessern geht, wenn er fertig ist.")
         o = ordner(auftrag)
         _sicherstellen(o)

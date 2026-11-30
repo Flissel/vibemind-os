@@ -275,6 +275,14 @@ def test_zug_aus_schleife_braucht_vibe_schalter_nicht_aber_tagesgrenze(monkeypat
         vibe.zug("c-test-0001", "Behebe es", _schreibt("a.txt"), befehl=lambda *_: {})
     monkeypatch.delenv("CODING_VIBE_AN")
 
+    # Ohne pruefung.zustand "in_reparatur" ist der Auftrag ein echter Bau: auch die Schleife darf nicht.
+    with pytest.raises(vibe.VibeFehler, match="repariert diesen Auftrag gerade nicht"):
+        vibe.zug("c-test-0001", "Behebe es", _schreibt("a.txt"), befehl=lambda *_: {}, aus_schleife=True)
+    datei = pipeline.auftragsordner() / "c-test-0001.json"
+    daten = json.loads(datei.read_text(encoding="utf-8"))
+    daten["pruefung"] = {"zustand": "in_reparatur", "runde": 1, "runden": []}
+    datei.write_text(json.dumps(daten), encoding="utf-8")
+
     paar = vibe.zug("c-test-0001", "Behebe es", _schreibt("a.txt"), befehl=lambda *_: {}, aus_schleife=True)
     assert paar["dateien"] == ["a.txt"] and paar["commit"] and (out / "a.txt").is_file()
     assert vibe._zaehler[vibe._heute()] == 1  # der Aufruf ist gebucht

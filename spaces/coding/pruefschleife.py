@@ -343,6 +343,8 @@ def _lauf(auftrag_id: str, urteil: Dict[str, Any], testen: Testen, reparieren: R
             return ende(GESCHEITERT, f"Der App-Test ist auch nach {REPARATUREN_MAX} Reparaturen nicht bestanden.")
 
         # 5. Reparieren, spiegeln, Abnahme neu.
+        if _abgebrochen(auftrag_id):
+            return ende(NICHT_GEPRUEFT, "Der Auftrag wurde abgebrochen; repariert wurde nicht mehr.")
         reparaturen += 1
         setzen(IN_REPARATUR)
         satz = reparatursatz(rot_abnahme, reparaturen, pruefung.fehlerbericht(urteil if rot_abnahme else None, befund))
