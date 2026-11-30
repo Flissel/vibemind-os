@@ -36,6 +36,11 @@ PROTOCOL_VERSION = "2024-11-05"
 DEFAULT_URL = "http://127.0.0.1:8007"
 LOKALE_HOSTS = ("127.0.0.1", "localhost", "::1")
 LESE_TIMEOUT = 20
+# Die Element-Pruefung des aktiven Fensters darf laenger dauern: Der Desktop-Dienst laeuft den
+# Fensterbaum ohne eigenes Zeitlimit ab, und der erste Zugriff auf ein frisch gestartetes Fenster
+# brauchte gemessen 30,6 s (30.11.2026, nach PC-Neustart; danach 0,6 s). Mit 20 s endete genau
+# dieser erste Blick als "Dienst antwortet nicht". Unter den 60 s, die OpenFang dem Dienst gibt.
+ELEMENTE_PRUEF_TIMEOUT = 45
 SCHRITT_TIMEOUT = 30
 MAX_TEXT_ZEICHEN = 2000
 # Gemessen 30.11.2026: UI-Automation lieferte 7149 Zeichen und 70 Elemente fuer einen Bildschirm;
@@ -330,7 +335,8 @@ def _aktives_fenster() -> Optional[dict[str, Any]]:
     vorn = blick.vordergrund()
     if vorn is not None and blick.gesperrt(vorn.get("programm"), vorn.get("titel")):
         return None
-    antwort = _http("GET", f"/api/mcp/elements?max_elements={BLICK_ELEMENTE_GEPRUEFT}", timeout=LESE_TIMEOUT)
+    antwort = _http("GET", f"/api/mcp/elements?max_elements={BLICK_ELEMENTE_GEPRUEFT}",
+                    timeout=ELEMENTE_PRUEF_TIMEOUT)
     if not isinstance(antwort, Mapping) or antwort.get("success") is not True:
         raise ToolError("dienst_fehler: die Bedienelemente des aktiven Fensters sind nicht lesbar")
     fenster = antwort.get("window") if isinstance(antwort.get("window"), Mapping) else {}

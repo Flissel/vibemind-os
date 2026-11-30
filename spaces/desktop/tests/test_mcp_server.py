@@ -441,6 +441,26 @@ class DesktopMcpServerTests(unittest.TestCase):
         with self.assertRaisesRegex(self.server.ToolError, "^nicht_hingesehen"):
             self.server.call_tool("desktop_task_step", {"task_id": kennung, "action": "key", "key": "enter"})
 
+    def test_the_element_check_may_take_longer_than_other_reads(self) -> None:
+        # Der erste Zugriff auf ein frisch gestartetes Fenster brauchte gemessen rund 30 s.
+        self.http.stop()
+        fristen = {}
+
+        def dienst(method, pfad, body=None, *, timeout):
+            fristen[pfad.split("?")[0]] = timeout
+            if pfad.startswith("/api/mcp/elements"):
+                return {"success": True, "window": {"title": "Notizen"}, "elements": []}
+            return {"success": True, "text": "", "monitors": []}
+
+        try:
+            with mock.patch.object(self.server, "_http", side_effect=dienst):
+                self.server.call_tool("desktop_screen_read", {})
+                self.server.call_tool("desktop_elements", {})
+        finally:
+            self.http.start()
+        self.assertEqual(fristen, {"/api/mcp/elements": 45, "/api/mcp/read-screen": 20})
+        self.assertLess(self.server.ELEMENTE_PRUEF_TIMEOUT, 60)  # OpenFang gibt dem Dienst 60 s
+
     def test_screen_text_comes_after_the_element_check_passed(self) -> None:
         ergebnis, gefragt = self._lesen_mit({"success": True, "window": {"title": "Notizen"}, "elements": self._knoepfe(3)})
         self.assertEqual((ergebnis["text"], ergebnis["gesperrt"]), ("geheimer Text vom Bildschirm", False))
