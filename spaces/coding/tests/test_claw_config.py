@@ -1,0 +1,58 @@
+"""coding-claw: Konfiguration und Compose, nur Dateien lesen (kein Docker, kein Netz)."""
+
+from __future__ import annotations
+
+import json
+import re
+from pathlib import Path
+
+import pytest
+
+yaml = pytest.importorskip("yaml")
+
+CLAW = Path(__file__).resolve().parents[1] / "claw"
+CONFIG = CLAW / "config" / "openclaw.json"
+COMPOSE = CLAW / "docker-compose.yml"
+WERKZEUGE = {"oeffnen", "klicken", "tippen", "text", "warten", "screenshot", "konsole", "netz", "seite",
+             "befund_abgeben"}
+
+
+def test_app_tester_darf_nur_pruefhand() -> None:
+    cfg = json.loads(CONFIG.read_text(encoding="utf-8"))
+    agent = next(a for a in cfg["agents"]["list"] if a["id"] == "app-tester")
+    assert agent["tools"]["deny"] == ["*"] and agent["tools"]["allow"] == ["mcp:pruefhand"]
+    assert agent["model"]["fallbacks"] == []
+    assert cfg["agents"]["defaults"]["model"]["fallbacks"] == []
+    server = cfg["mcp"]["servers"]["pruefhand"]
+    assert server["url"] == "http://pruefhand:8790/mcp" and list(cfg["mcp"]["servers"]) == ["pruefhand"]
+    assert set(server["toolFilter"]["include"]) == WERKZEUGE
+
+
+def test_gateway_nur_loopback_und_speichergrenzen() -> None:
+    compose = yaml.safe_load(COMPOSE.read_text(encoding="utf-8"))
+    claw, hand = compose["services"]["coding-claw"], compose["services"]["pruefhand"]
+    assert claw["ports"] == ["127.0.0.1:18990:18990"] and "ports" not in hand
+    assert claw["mem_limit"] == "1g" and hand["mem_limit"] == "256m"
+    assert compose["networks"]["coding-pruefung"]["external"] is True
+    assert json.loads(CONFIG.read_text(encoding="utf-8"))["gateway"]["port"] == 18990
+    assert hand["volumes"] == ["project-space-pruefung:/pruefung"]
+    assert "PRUEFHAND_CDP=http://project-space-vorschau:9223" in hand["environment"]
+    assert "PRUEFHAND_URSPRUNG=http://localhost:3100" in hand["environment"]
+
+
+def test_keine_werte_im_repo() -> None:
+    text = COMPOSE.read_text(encoding="utf-8") + CONFIG.read_text(encoding="utf-8")
+    assert "${CODING_CLAW_ABO_TOKEN}" in text and "${CODING_CLAW_GATEWAY_TOKEN}" in text
+    # Loopback und Platzhalter sind keine Maschinenadressen; jede andere IP waere ein Fund.
+    ips = [m.group(0) for m in re.finditer(r"\b\d{1,3}(\.\d{1,3}){3}\b", text)]
+    assert not [i for i in ips if i not in {"127.0.0.1", "0.0.0.0"}]
+    assert "sk-ant-" not in text
+    for zeile in (CLAW / ".env.example").read_text(encoding="utf-8").splitlines():
+        if "=" in zeile and not zeile.startswith("#"):
+            assert zeile.split("=", 1)[1] == ""
+
+
+def test_netz_skript_ist_intern_und_idempotent() -> None:
+    text = (CLAW / "deploy" / "netz-anlegen.sh").read_text(encoding="utf-8")
+    assert "docker network create --internal coding-pruefung" in text or 'docker network create --internal "$NETZ"' in text
+    assert "docker network inspect" in text

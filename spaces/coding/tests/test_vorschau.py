@@ -491,3 +491,43 @@ def test_nachziehen_nur_auf_der_vm_mit_laufender_sandbox_und_gedrosselt(monkeypa
     monkeypatch.setattr(vorschau, "_tunnel_versuch", -vorschau.TUNNEL_PAUSE)
     monkeypatch.delenv("CODING_VORSCHAU_VM")
     assert vorschau.tunnel_nachziehen(lambda: pytest.fail("lokal kein Blick auf die VM"), faden=False) is False
+
+
+def test_vm_mit_autotest_bekommt_cdp_netz_und_gateway_tunnel(monkeypatch, vm: List[str], wurzel: Path) -> None:
+    # Ohne Schalter: alles wie bisher.
+    assert "ENABLE_CDP=true" not in vorschau.befehl_vm("c-1") and len(vorschau._weiterleitungen()) == 2
+    monkeypatch.setenv("CODING_AUTOTEST_AN", "1")
+    assert vorschau.autotest_an() is True
+    assert "ENABLE_CDP=true" in vorschau.befehl_vm("c-1")
+    wege = vorschau._weiterleitungen()
+    assert len(wege) == 3 and wege[2] == "127.0.0.1:18990:127.0.0.1:18990"
+    argv = vorschau.tunnel_befehl()
+    assert [argv[i + 1] for i, a in enumerate(argv) if a == "-L"] == wege
+    docker = _VmDocker()
+    stand = vorschau.starten({"id": "c-1", "zielordner": str(wurzel)}, ausfuehren=docker)
+    assert stand["gestartet"] is True and "pruefnetz" not in stand
+    schritte = [a[1] for a, _ in docker.docker()]
+    assert schritte[-2:] == ["start", "network"]
+    assert docker.docker()[-1][0] == ["docker", "network", "connect", "coding-pruefung", vorschau.NAME]
+
+
+def test_autotest_ohne_vm_oder_ohne_schalter_bleibt_aus(monkeypatch, vm: List[str]) -> None:
+    monkeypatch.setenv("CODING_AUTOTEST_AN", "0")
+    assert vorschau.autotest_an() is False
+    monkeypatch.setenv("CODING_AUTOTEST_AN", "1")
+    monkeypatch.delenv("CODING_VORSCHAU_VM")
+    assert vorschau.autotest_an() is False
+
+
+def test_pruefnetz_fehler_stoppt_den_start_nicht(monkeypatch, vm: List[str], wurzel: Path) -> None:
+    monkeypatch.setenv("CODING_AUTOTEST_AN", "1")
+
+    class _OhneNetz(_VmDocker):
+        def __call__(self, argv: List[str], **kw: Any) -> subprocess.CompletedProcess:
+            if argv[:3] == ["docker", "network", "connect"]:
+                self.aufrufe.append((argv, kw))
+                return subprocess.CompletedProcess(argv, 1, "", "network not found")
+            return super().__call__(argv, **kw)
+
+    stand = vorschau.starten({"id": "c-1", "zielordner": str(wurzel)}, ausfuehren=_OhneNetz())
+    assert stand["gestartet"] is True and stand["pruefnetz"] == "network not found"

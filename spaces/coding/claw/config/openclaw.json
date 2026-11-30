@@ -1,0 +1,84 @@
+{
+  "gateway": {
+    "port": 18990,
+    "mode": "local",
+    "bind": "lan",
+    "auth": {
+      "mode": "token"
+    },
+    "http": {
+      "endpoints": {
+        "chatCompletions": { "enabled": true }
+      }
+    }
+  },
+  "_kommentar_app_tester": "Agent app-tester (Kopf der Pruefung): darf NUR die Werkzeuge der pruefhand (Hand). tools.deny ['*'] nimmt alles weg, tools.allow nennt allein den MCP-Server pruefhand; zweiter Riegel ist toolFilter am Server. Eigenes Modell OHNE fallbacks: die Seite einer fremden App darf nie an ein Fremdmodell fallen. Das Gateway lauscht im Container auf 18990, der Host bindet es nur an 127.0.0.1. Das Abo-Token steht nicht hier, nur als Variablenname in der .env des Betreibers.",
+  "agents": {
+    "defaults": {
+      "model": {
+        "primary": "anthropic/claude-sonnet-5-5",
+        "fallbacks": []
+      },
+      "workspace": "/home/node/.openclaw/workspace"
+    },
+    "list": [
+      {
+        "id": "app-tester",
+        "workspace": "/home/node/.openclaw/workspace-app-tester",
+        "tools": {
+          "deny": ["*"],
+          "allow": ["mcp:pruefhand"]
+        },
+        "model": {
+          "primary": "anthropic/claude-sonnet-5-5",
+          "fallbacks": []
+        }
+      }
+    ]
+  },
+  "models": {
+    "providers": {
+      "anthropic": {
+        "models": [
+          {
+            "id": "claude-sonnet-5-5",
+            "name": "claude-sonnet-5-5"
+          }
+        ]
+      }
+    }
+  },
+  "mcp": {
+    "servers": {
+      "pruefhand": {
+        "url": "http://pruefhand:8790/mcp",
+        "transport": "streamable-http",
+        "connectionTimeoutMs": 30000,
+        "requestTimeoutMs": 60000,
+        "toolFilter": {
+          "include": ["oeffnen", "klicken", "tippen", "text", "warten", "screenshot", "konsole", "netz", "seite", "befund_abgeben"]
+        }
+      }
+    }
+  },
+  "plugins": {
+    "allow": [],
+    "entries": {
+      "whatsapp": { "enabled": false },
+      "discord": { "enabled": false },
+      "telegram": { "enabled": false },
+      "voice-call": { "enabled": false },
+      "browser": { "enabled": false },
+      "ollama": { "enabled": false }
+    }
+  },
+  "tools": {
+    "web": {
+      "search": { "enabled": false },
+      "fetch": { "enabled": false }
+    }
+  },
+  "session": {
+    "dmScope": "per-channel-peer"
+  }
+}

@@ -49,6 +49,8 @@ VM_SPEICHER = "1536m"
 # Host-Ports auf der VM: 6090 noVNC wie lokal; die App nicht auf 3100 (dort liegt schon ein anderer Dienst).
 VM_VNC_PORT = 6090
 VM_APP_PORT = 6091
+GATEWAY_PORT = 18990  # Gateway von coding-claw auf der VM (nur mit Autotest im Tunnel)
+PRUEFNETZ = "coding-pruefung"
 VOLUME = f"{NAME}-app"
 APP = "/workspace/app"
 # Wird nie gespiegelt: Abhaengigkeiten und Bauergebnisse entstehen im Container.
@@ -68,6 +70,12 @@ class SpiegelFehler(Exception):
 def auf_vm() -> bool:
     """Soll die Sandbox auf der VM laufen? Schon ein gesetztes ssh-Ziel heisst ja (dann nie still lokal)."""
     return bool(os.environ.get("CODING_VORSCHAU_VM", "").strip())
+
+
+def autotest_an() -> bool:
+    """Autotest (CDP, Pruefnetz, Gateway-Tunnel) nur mit gesetztem ``CODING_AUTOTEST_AN`` und auf der VM."""
+    wert = os.environ.get("CODING_AUTOTEST_AN", "").strip().lower()
+    return wert in {"1", "true", "ja", "an"} and auf_vm()
 
 
 def vm_ziel() -> Optional[str]:
@@ -332,11 +340,13 @@ def befehl_vm(auftrag_id: Optional[str]) -> List[str]:
     """``docker create`` fuer die VM: Volume statt Ordner, harte Grenze ohne Swap, Ports nur an 127.0.0.1 der VM."""
     vnc, app = vm_ports() or (VM_VNC_PORT, VM_APP_PORT)
     label = ["--label", f"{LABEL}={auftrag_id}"] if auftrag_id else []
+    cdp = ["-e", "ENABLE_CDP=true"] if autotest_an() else []
     return [
         "docker", "create", "--name", NAME, "--memory", VM_SPEICHER, "--memory-swap", VM_SPEICHER, *label,
         "-v", f"{VOLUME}:{APP}", "-w", APP,
         "-p", _bindung("127.0.0.1", vnc, 6090), "-p", _bindung("127.0.0.1", app, 3100),
         "-e", "ENABLE_VNC=true", "-e", "NOVNC_PORT=6090", "-e", "PREVIEW_MODE=auto", "-e", "MAX_FIX_ATTEMPTS=1",
+        *cdp,
         IMAGE,
     ]
 
@@ -360,7 +370,10 @@ def _weiterleitungen() -> Optional[List[str]]:
     vm, pc = vm_ports(), pc_ports()
     if vm is None or pc is None:
         return None
-    return [f"127.0.0.1:{pc[0]}:127.0.0.1:{vm[0]}", f"127.0.0.1:{pc[1]}:127.0.0.1:{vm[1]}"]
+    wege = [f"127.0.0.1:{pc[0]}:127.0.0.1:{vm[0]}", f"127.0.0.1:{pc[1]}:127.0.0.1:{vm[1]}"]
+    if autotest_an():
+        wege.append(f"127.0.0.1:{GATEWAY_PORT}:127.0.0.1:{GATEWAY_PORT}")  # Gateway von coding-claw
+    return wege
 
 
 def tunnel_befehl() -> Optional[List[str]]:
@@ -372,7 +385,7 @@ def tunnel_befehl() -> Optional[List[str]]:
             "-o", "BatchMode=yes", "-o", "ExitOnForwardFailure=yes",
             "-o", "ForwardAgent=no", "-o", "ForwardX11=no",
             "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=3", "-o", "ConnectTimeout=10",
-            "-L", wege[0], "-L", wege[1], "--", ziel]
+            *[a for weg in wege for a in ("-L", weg)], "--", ziel]
 
 
 def _port_offen(port: int) -> bool:
@@ -697,13 +710,32 @@ def _starten_vm(auftrag: Dict[str, Any], ordner: Path, ausfuehren: Callable[...,
                 return {"gestartet": False, "grund": (rest or f"{argv[1]} scheiterte").strip()[:300]}
     except (OSError, subprocess.SubprocessError) as fehler_:
         return {"gestartet": False, "grund": f"docker auf der VM liess sich nicht ausfuehren ({fehler_})"}
+    netz: Dict[str, Any] = {}
+    if autotest_an():
+        grund = _pruefnetz_verbinden(ausfuehren)
+        if grund:
+            logger.warning("Pruefnetz nicht verbunden: %s", grund)
+            netz = {"pruefnetz": grund}
     tunnel = tunnel_starten()
     if not tunnel.get("laeuft"):
         # Die Sandbox laeuft; der Tunnel wird beim naechsten Blick der Seite erneut versucht.
-        return {"gestartet": False, "auftrag": auftrag.get("id"), "vm": True,
+        return {"gestartet": False, "auftrag": auftrag.get("id"), "vm": True, **netz,
                 "grund": f"Die Sandbox läuft auf der VM, aber der Tunnel zum PC fehlt: {tunnel.get('grund')}"}
     return {"gestartet": True, "auftrag": auftrag.get("id"), "ordner": str(ordner), "vm": True,
-            "dateien": len(gepackt)}
+            "dateien": len(gepackt), **netz}
+
+
+def _pruefnetz_verbinden(ausfuehren: Callable[..., Any]) -> Optional[str]:
+    """Haengt die laufende Sandbox ans interne Netz der Pruefhand. ``None`` = ok, sonst der Grund."""
+    try:
+        r = _docker(["docker", "network", "connect", PRUEFNETZ, NAME], ausfuehren,
+                    capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.SubprocessError) as fehler:
+        return f"docker liess sich nicht ausfuehren ({fehler})"
+    if r.returncode != 0:
+        rest = r.stderr.decode("utf-8", "replace") if isinstance(r.stderr, bytes) else (r.stderr or "")
+        return (rest or "docker network connect scheiterte").strip()[:300]
+    return None
 
 
 def _eingehaengt(auftrag_id: str, ausfuehren: Callable[..., Any]) -> bool:
