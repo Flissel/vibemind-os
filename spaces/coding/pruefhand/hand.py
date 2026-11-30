@@ -1,0 +1,200 @@
+"""Die Hand des app-tester-Agenten: wenige, begrenzte Browser-Griffe ueber CDP.
+
+Der Browser ist das Chromium der Sandbox (ueber den socat-Weiterleiter erreichbar). Die Hand
+kann nur im Ursprung der generierten App oeffnen, hat kein ``evaluate`` und hoechstens
+``grenze`` Aufrufe je Lauf. Jede Methode gibt ein ``dict`` zurueck; Fehler sind
+``{"fehler": "<kennung>"}``, nie eine Ausnahme.
+
+Die Logik (goto/click/fill/Konsole/Netz) stammt aus dem Playwright-Agenten der Engine, hier
+auf das Noetigste und auf die Pruefung der App zugeschnitten. ``playwright`` wird erst beim
+ersten echten Verbinden importiert.
+"""
+
+from __future__ import annotations
+
+import ipaddress
+import json
+import logging
+import socket
+from pathlib import Path
+from typing import Any, Callable, Dict, List, Optional
+from urllib.parse import urljoin, urlsplit, urlunsplit
+
+logger = logging.getLogger(__name__)
+
+GRENZE = 40
+TEXT_MAX = 2000
+ERGEBNISSE = {"bestanden", "rot", "nicht_gefunden"}
+STANDARDPORT = {"http": 80, "https": 443}
+
+
+def cdp_adresse(cdp_url: str, aufloesen: Callable[[str], str] = socket.gethostbyname) -> str:
+    """Hostnamen in eine IP aufloesen: Chromium lehnt CDP-Anfragen ab, deren Host weder IP noch localhost ist."""
+    teile = urlsplit(cdp_url)
+    host = teile.hostname or ""
+    try:
+        ipaddress.ip_address(host)
+        ip = host
+    except ValueError:
+        ip = aufloesen(host) if host else host
+    netz = f"{ip}:{teile.port}" if teile.port else ip
+    return urlunsplit((teile.scheme, netz, teile.path, teile.query, teile.fragment))
+
+
+def _verbinden_cdp(cdp_url: str) -> Any:
+    """Standard: per CDP an das laufende Chromium, erste Seite des ersten Kontexts."""
+    from playwright.sync_api import sync_playwright  # spaet: Tests brauchen playwright nicht
+
+    browser = sync_playwright().start().chromium.connect_over_cdp(cdp_adresse(cdp_url))
+    kontext = browser.contexts[0] if browser.contexts else browser.new_context()
+    return kontext.pages[0] if kontext.pages else kontext.new_page()
+
+
+def _herkunft(url: str) -> Optional[tuple]:
+    teile = urlsplit(url)
+    if not teile.scheme or not teile.hostname:
+        return None
+    try:
+        port = teile.port or STANDARDPORT.get(teile.scheme)
+    except ValueError:
+        return None
+    return (teile.scheme, teile.hostname.lower(), port)
+
+
+class Hand:
+    def __init__(self, cdp_url: str, ursprung: str, ablage: Path, grenze: int = GRENZE,
+                 verbinden: Callable[[str], Any] = _verbinden_cdp) -> None:
+        self.cdp_url = cdp_url
+        self.ursprung = ursprung.rstrip("/")
+        self.ablage = Path(ablage)
+        self.grenze = grenze
+        self._verbinden = verbinden
+        self._aufrufe = 0
+        self._seite: Any = None
+        self._konsole: List[str] = []
+        self._netz: List[str] = []
+        self._nummer = 0
+
+    # -- Hilfen -------------------------------------------------------------------------
+    def _zaehlen(self) -> bool:
+        if self._aufrufe >= self.grenze:
+            return False
+        self._aufrufe += 1
+        return True
+
+    def _page(self) -> Any:
+        if self._seite is None:
+            seite = self._verbinden(self.cdp_url)
+            seite.on("console", lambda m: self._konsole.append(f"{m.type}: {m.text}"))
+            seite.on("response", self._antwort)
+            seite.on("requestfailed", lambda r: self._netz.append(f"fehlgeschlagen {urlsplit(r.url).path}"))
+            self._seite = seite
+        return self._seite
+
+    def _antwort(self, antwort: Any) -> None:
+        if antwort.status >= 400:
+            teile = urlsplit(antwort.url)
+            self._netz.append(f"{antwort.status} {teile.path}" + (f"?{teile.query}" if teile.query else ""))
+
+    def _lauf(self, f: Callable[[Any], Dict[str, Any]]) -> Dict[str, Any]:
+        """Zaehlt den Aufruf, verbindet bei Bedarf und macht aus jeder Ausnahme einen Fehler."""
+        if not self._zaehlen():
+            return {"fehler": "grenze_erreicht"}
+        try:
+            seite = self._page()
+        except Exception as exc:  # noqa: BLE001 - Verbindungsfehler gehen als Text an den Agenten
+            logger.warning("Verbindung zum Browser fehlgeschlagen: %s", exc)
+            return {"fehler": f"verbindung: {exc}"[:300]}
+        try:
+            return f(seite)
+        except Exception as exc:  # noqa: BLE001 - Zeitueberschreitung, Selektor nicht da usw.
+            return {"fehler": str(exc).splitlines()[0][:300] if str(exc) else type(exc).__name__}
+
+    # -- Werkzeuge ----------------------------------------------------------------------
+    def oeffnen(self, pfad: str) -> Dict[str, Any]:
+        if not self._zaehlen():
+            return {"fehler": "grenze_erreicht"}
+        ziel = urljoin(self.ursprung + "/", pfad) if "\\" not in pfad else ""
+        if not ziel or _herkunft(ziel) != _herkunft(self.ursprung):
+            return {"fehler": "fremder_ursprung"}
+        self._aufrufe -= 1  # _lauf zaehlt selbst
+        return self._lauf(lambda s: (s.goto(ziel, wait_until="load", timeout=15000), {"ok": True, "url": s.url})[1])
+
+    def klicken(self, selektor: str) -> Dict[str, Any]:
+        return self._lauf(lambda s: (s.click(selektor, timeout=5000), {"ok": True})[1])
+
+    def tippen(self, selektor: str, text: str) -> Dict[str, Any]:
+        return self._lauf(lambda s: (s.fill(selektor, text, timeout=5000), {"ok": True})[1])
+
+    def text(self, selektor: str) -> Dict[str, Any]:
+        return self._lauf(lambda s: {"ok": True, "text": s.inner_text(selektor, timeout=5000)[:TEXT_MAX]})
+
+    def warten(self, selektor: str, s: float = 5) -> Dict[str, Any]:
+        ms = int(max(0.0, min(float(s), 30.0)) * 1000)
+        return self._lauf(lambda seite: (seite.wait_for_selector(selektor, timeout=ms), {"ok": True})[1])
+
+    def screenshot(self) -> Dict[str, Any]:
+        def machen(seite: Any) -> Dict[str, Any]:
+            self.ablage.mkdir(parents=True, exist_ok=True)
+            name = f"{self._nummer + 1}.png"
+            seite.screenshot(path=str(self.ablage / name))
+            self._nummer += 1
+            return {"ok": True, "datei": name}
+
+        return self._lauf(machen)
+
+    def konsole(self) -> Any:
+        return self._lauf_liste(self._konsole)
+
+    def netz(self) -> Any:
+        return self._lauf_liste(self._netz)
+
+    def _lauf_liste(self, puffer: List[str]) -> Any:
+        if not self._zaehlen():
+            return {"fehler": "grenze_erreicht"}
+        try:
+            self._page()
+        except Exception as exc:  # noqa: BLE001
+            return {"fehler": f"verbindung: {exc}"[:300]}
+        meldungen = list(puffer)
+        puffer.clear()
+        return meldungen
+
+    def seite(self) -> Dict[str, Any]:
+        return self._lauf(lambda s: {"ok": True, "adresse": s.url, "titel": s.title(),
+                                     "text": s.inner_text("body")[:TEXT_MAX]})
+
+    def befund_abgeben(self, befund: Dict[str, Any]) -> Dict[str, Any]:
+        if not self._zaehlen():
+            return {"fehler": "grenze_erreicht"}
+        fehler = _pruefe_befund(befund)
+        if fehler:
+            return {"fehler": fehler}
+        self.ablage.mkdir(parents=True, exist_ok=True)
+        (self.ablage / "befund.json").write_text(json.dumps(befund, ensure_ascii=False, indent=2),
+                                                 encoding="utf-8")
+        return {"ok": True}
+
+
+def _pruefe_befund(befund: Any) -> str:
+    """Form aus dem Entwurf (Abschnitt 3). Leer = gueltig, sonst die Kennung."""
+    if not isinstance(befund, dict):
+        return "befund_unvollstaendig"
+    funktionen = befund.get("funktionen")
+    if (not isinstance(funktionen, list) or not isinstance(befund.get("konsole"), list)
+            or not isinstance(befund.get("netz"), list) or befund.get("gesamt") not in ("gruen", "rot")):
+        return "befund_unvollstaendig"
+    ohne_beleg = False
+    alle_bestanden = True
+    for f in funktionen:
+        if (not isinstance(f, dict) or not isinstance(f.get("name"), str)
+                or f.get("ergebnis") not in ERGEBNISSE or not isinstance(f.get("schritte"), list)
+                or not isinstance(f.get("screenshot"), str) or not isinstance(f.get("fehler"), str)):
+            return "befund_unvollstaendig"
+        if f["ergebnis"] != "bestanden":
+            alle_bestanden = False
+        elif not f["schritte"] or not f["screenshot"]:
+            ohne_beleg = True
+    if befund["gesamt"] == "gruen" and not alle_bestanden:
+        return "befund_unvollstaendig"
+    return "bestanden_ohne_beleg" if ohne_beleg else ""

@@ -1,0 +1,208 @@
+"""Pruefhand: die Hand des app-tester-Agenten, getestet mit einer nachgemachten Playwright-Seite.
+
+Kein Browser, kein Docker, kein Netz, keine Ports.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any, Callable, Dict, List
+
+import pytest
+
+from spaces.coding.pruefhand.hand import Hand, cdp_adresse
+
+URSPRUNG = "http://localhost:3100"
+
+
+class FalscheSeite:
+    """Nur das, was die Hand von einer Playwright-Seite benutzt."""
+
+    def __init__(self) -> None:
+        self.url = URSPRUNG + "/"
+        self.aufrufe: List[tuple] = []
+        self.texte: Dict[str, str] = {"body": "Hallo Welt " * 300, "h1": "Titel"}
+        self.fehlt: set = set()
+        self._handler: Dict[str, Callable[[Any], None]] = {}
+
+    def on(self, ereignis: str, f: Callable[[Any], None]) -> None:
+        self._handler[ereignis] = f
+
+    def konsole_melden(self, art: str, text: str) -> None:
+        class Meldung:
+            type = art
+
+            def __init__(self, t: str) -> None:
+                self.text = t
+
+        self._handler["console"](Meldung(text))
+
+    def antwort_melden(self, url: str, status: int) -> None:
+        class Antwort:
+            def __init__(self, u: str, s: int) -> None:
+                self.url = u
+                self.status = s
+
+        self._handler["response"](Antwort(url, status))
+
+    def anfrage_scheitert(self, url: str) -> None:
+        class Anfrage:
+            def __init__(self, u: str) -> None:
+                self.url = u
+
+        self._handler["requestfailed"](Anfrage(url))
+
+    def goto(self, url: str, **kw: Any) -> None:
+        self.aufrufe.append(("goto", url))
+        self.url = url
+
+    def click(self, sel: str, **kw: Any) -> None:
+        if sel in self.fehlt:
+            raise TimeoutError("Timeout 5000ms exceeded")
+        self.aufrufe.append(("click", sel))
+
+    def fill(self, sel: str, text: str, **kw: Any) -> None:
+        self.aufrufe.append(("fill", sel, text))
+
+    def inner_text(self, sel: str, **kw: Any) -> str:
+        return self.texte[sel]
+
+    def wait_for_selector(self, sel: str, **kw: Any) -> None:
+        if sel in self.fehlt:
+            raise TimeoutError("Timeout")
+        self.aufrufe.append(("warten", sel, kw.get("timeout")))
+
+    def screenshot(self, path: str, **kw: Any) -> None:
+        Path(path).write_bytes(b"png")
+
+    def title(self) -> str:
+        return "Meine App"
+
+
+@pytest.fixture
+def seite() -> FalscheSeite:
+    return FalscheSeite()
+
+
+@pytest.fixture
+def hand(seite: FalscheSeite, tmp_path: Path) -> Hand:
+    return Hand("http://x:9223", URSPRUNG, tmp_path, verbinden=lambda url: seite)
+
+
+def test_oeffnen_nur_im_ursprung(hand: Hand) -> None:
+    assert hand.oeffnen("/login")["ok"] is True
+    assert hand.oeffnen("http://localhost:3100/a")["ok"] is True
+    for fremd in ("http://fremd.example/", "//fremd.example/x", "https://localhost:3100/",
+                  "http://localhost:3101/", "http://localhost.evil.example:3100/"):
+        assert hand.oeffnen(fremd)["fehler"] == "fremder_ursprung", fremd
+
+
+def test_oeffnen_verbindet_relativen_pfad_mit_ursprung(hand: Hand, seite: FalscheSeite) -> None:
+    hand.oeffnen("/login")
+    assert ("goto", "http://localhost:3100/login") in seite.aufrufe
+
+
+def test_grenze_nach_40_aufrufen(hand: Hand) -> None:
+    for _ in range(40):
+        hand.seite()
+    assert hand.seite() == {"fehler": "grenze_erreicht"}
+
+
+def test_befund_zaehlt_zur_grenze(hand: Hand) -> None:
+    for _ in range(40):
+        hand.konsole()
+    assert hand.befund_abgeben({}) == {"fehler": "grenze_erreicht"}
+
+
+def test_konsole_und_netz_nur_seit_letztem_aufruf(hand: Hand, seite: FalscheSeite) -> None:
+    hand.seite()  # verbindet
+    seite.konsole_melden("error", "TypeError: x is undefined")
+    assert hand.konsole() == ["error: TypeError: x is undefined"]
+    assert hand.konsole() == []
+    seite.antwort_melden("http://localhost:3100/api/todo", 500)
+    seite.antwort_melden("http://localhost:3100/api/ok", 200)
+    assert hand.netz() == ["500 /api/todo"]
+    assert hand.netz() == []
+    seite.anfrage_scheitert("http://localhost:3100/api/weg")
+    assert hand.netz() == ["fehlgeschlagen /api/weg"]
+
+
+def test_klicken_tippen_text_warten(hand: Hand, seite: FalscheSeite) -> None:
+    assert hand.klicken("#a")["ok"] is True
+    assert hand.tippen("#b", "hi")["ok"] is True
+    assert hand.text("h1") == {"ok": True, "text": "Titel"}
+    assert hand.warten("#c", 2)["ok"] is True
+    assert ("warten", "#c", 2000) in seite.aufrufe
+    seite.fehlt.add("#weg")
+    assert "fehler" in hand.klicken("#weg")
+    assert "fehler" in hand.warten("#weg", 1)
+
+
+def test_screenshot_nummeriert(hand: Hand, tmp_path: Path) -> None:
+    assert hand.screenshot() == {"ok": True, "datei": "1.png"}
+    assert hand.screenshot()["datei"] == "2.png"
+    assert (tmp_path / "2.png").read_bytes() == b"png"
+
+
+def test_seite_kuerzt_text(hand: Hand) -> None:
+    r = hand.seite()
+    assert r["titel"] == "Meine App"
+    assert r["adresse"] == URSPRUNG + "/"
+    assert 0 < len(r["text"]) <= 2000
+
+
+def test_befund_wird_gespeichert_und_geprueft(hand: Hand, tmp_path: Path) -> None:
+    gut = {"funktionen": [{"name": "Anlegen", "ergebnis": "bestanden", "schritte": ["klick"],
+                           "screenshot": "1.png", "fehler": ""}], "konsole": [], "netz": [], "gesamt": "gruen"}
+    assert hand.befund_abgeben(gut)["ok"] is True
+    assert json.loads((tmp_path / "befund.json").read_text(encoding="utf-8"))["gesamt"] == "gruen"
+    assert hand.befund_abgeben({"gesamt": "gruen"})["fehler"] == "befund_unvollstaendig"
+
+
+def test_befund_form_streng(hand: Hand) -> None:
+    def mit(**kw: Any) -> Dict[str, Any]:
+        f = {"name": "A", "ergebnis": "rot", "schritte": ["x"], "screenshot": "1.png", "fehler": "kaputt"}
+        f.update(kw)
+        return {"funktionen": [f], "konsole": [], "netz": [], "gesamt": "rot"}
+
+    assert hand.befund_abgeben(mit())["ok"] is True
+    assert hand.befund_abgeben(mit(ergebnis="vielleicht"))["fehler"] == "befund_unvollstaendig"
+    assert hand.befund_abgeben(mit(schritte="x"))["fehler"] == "befund_unvollstaendig"
+    b = mit()
+    b["gesamt"] = "blau"
+    assert hand.befund_abgeben(b)["fehler"] == "befund_unvollstaendig"
+    b = mit()
+    b["gesamt"] = "gruen"  # gruen, aber Funktion rot
+    assert hand.befund_abgeben(b)["fehler"] == "befund_unvollstaendig"
+    assert hand.befund_abgeben("kein dict")["fehler"] == "befund_unvollstaendig"  # type: ignore[arg-type]
+
+
+def test_bestanden_ohne_beleg_ist_ungueltig(hand: Hand) -> None:
+    for schritte, shot in (([], "1.png"), (["x"], "")):
+        ohne = {"funktionen": [{"name": "A", "ergebnis": "bestanden", "schritte": schritte,
+                                "screenshot": shot, "fehler": ""}], "konsole": [], "netz": [], "gesamt": "gruen"}
+        assert hand.befund_abgeben(ohne)["fehler"] == "bestanden_ohne_beleg"
+
+
+def test_verbindungsfehler_wird_gemeldet(tmp_path: Path) -> None:
+    def kaputt(url: str) -> Any:
+        raise ConnectionError("nicht erreichbar")
+
+    h = Hand("http://x:9223", URSPRUNG, tmp_path, verbinden=kaputt)
+    assert h.seite()["fehler"].startswith("verbindung")
+
+
+def test_cdp_adresse_loest_hostnamen_zu_ip_auf() -> None:
+    assert cdp_adresse("http://project-space-vorschau:9223", lambda h: "192.0.2.7") == "http://192.0.2.7:9223"
+    assert cdp_adresse("http://localhost:9223", lambda h: "127.0.0.1") == "http://127.0.0.1:9223"
+    assert cdp_adresse("http://192.0.2.9:9223", lambda h: pytest.fail("kein Aufloesen")) == "http://192.0.2.9:9223"
+
+
+def test_kein_evaluate_werkzeug() -> None:
+    from spaces.coding.pruefhand import server
+    assert "evaluate" not in server.WERKZEUGE
+    assert set(server.WERKZEUGE) == {"oeffnen", "klicken", "tippen", "text", "warten", "screenshot",
+                                     "konsole", "netz", "seite", "befund_abgeben"}
+    for name in server.WERKZEUGE:
+        assert callable(getattr(Hand, name))
