@@ -380,6 +380,72 @@ class DesktopMcpServerTests(unittest.TestCase):
         self.http.start()
         self.assertEqual((len(ergebnis["text"]), ergebnis["gekuerzt"], ergebnis["gesperrt"]), (12000, True, False))
 
+    def _lesen_mit(self, elemente_antwort):
+        """desktop_screen_read gegen einen Dienst, der diese Elemente meldet; merkt, was gefragt wurde."""
+        self.http.stop()
+        gefragt = []
+
+        def dienst(method, pfad, body=None, *, timeout):
+            gefragt.append(pfad)
+            if pfad.startswith("/api/mcp/elements"):
+                if isinstance(elemente_antwort, Exception):
+                    raise elemente_antwort
+                return elemente_antwort
+            return {"success": True, "text": "geheimer Text vom Bildschirm", "monitors": []}
+
+        try:
+            with mock.patch.object(self.server, "_http", side_effect=dienst):
+                return self.server.call_tool("desktop_screen_read", {}), gefragt
+        finally:
+            self.http.start()
+
+    def test_screen_text_is_withheld_when_the_active_window_shows_a_password_field(self) -> None:
+        # Programm und Titel unverfaenglich, kein gesperrtes Fenster sichtbar: Nur das Element verraet es.
+        gesperrt = {"text": "", "gekuerzt": False, "gesperrt": True, "monitore": []}
+        self.sichtbar = [{"programm": "browser.exe", "titel": "Seite"}]
+        feld = {"name": "", "control_type": "EditControl", "is_password": True,
+                "bounds": {"left": 5, "top": 5, "width": 50, "height": 20}}
+        for elemente in ([feld], self._knoepfe(150) + [feld],
+                         [{"name": "Kartennummer", "control_type": "EditControl",
+                           "bounds": {"left": 5, "top": 5, "width": 50, "height": 20}}]):
+            ergebnis, gefragt = self._lesen_mit({"success": True, "window": {"title": "Seite"}, "elements": elemente})
+            self.assertEqual(ergebnis, gesperrt)
+            # 200 Elemente geprueft, der Lese-Dienst gar nicht erst gefragt
+            self.assertEqual(gefragt, ["/api/mcp/elements?max_elements=200"])
+
+    def test_screen_text_is_withheld_when_the_elements_cannot_be_checked(self) -> None:
+        for antwort in ({"success": False}, "unlesbar", self.server.ToolError("dienst_fehler: aus")):
+            self.http.stop()
+            gefragt = []
+
+            def dienst(method, pfad, body=None, *, timeout, antwort=antwort):
+                gefragt.append(pfad)
+                if isinstance(antwort, Exception):
+                    raise antwort
+                return antwort
+
+            try:
+                with mock.patch.object(self.server, "_http", side_effect=dienst):
+                    with self.assertRaises(self.server.ToolError):
+                        self.server.call_tool("desktop_screen_read", {})
+            finally:
+                self.http.start()
+            self.assertEqual(gefragt, ["/api/mcp/elements?max_elements=200"])  # der Lese-Dienst nie
+
+    def test_a_blocked_look_does_not_count_as_looking(self) -> None:
+        kennung = self.server.call_tool("desktop_task_start", {"task": "blind"})["id"]
+        self.sichtbar = [{"programm": "browser.exe", "titel": "Mein Banking"}]
+        self.assertTrue(self.server.call_tool("desktop_screen_read", {})["gesperrt"])
+        self.vorn = {"programm": "keepass.exe", "titel": "Tresor", "hwnd": 7}
+        self.assertTrue(self.server.call_tool("desktop_elements", {})["gesperrt"])
+        with self.assertRaisesRegex(self.server.ToolError, "^nicht_hingesehen"):
+            self.server.call_tool("desktop_task_step", {"task_id": kennung, "action": "key", "key": "enter"})
+
+    def test_screen_text_comes_after_the_element_check_passed(self) -> None:
+        ergebnis, gefragt = self._lesen_mit({"success": True, "window": {"title": "Notizen"}, "elements": self._knoepfe(3)})
+        self.assertEqual((ergebnis["text"], ergebnis["gesperrt"]), ("geheimer Text vom Bildschirm", False))
+        self.assertEqual(gefragt, ["/api/mcp/elements?max_elements=200", "/api/mcp/read-screen"])
+
     def test_stdio_round_trip(self) -> None:
         zeilen = [
             {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}},
