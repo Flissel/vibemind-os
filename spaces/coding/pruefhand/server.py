@@ -21,7 +21,7 @@ from functools import partial
 from pathlib import Path
 from typing import Any, Dict
 
-from spaces.coding.pruefhand.hand import Hand
+from spaces.coding.pruefhand.hand import BEFUND_FORM, Hand
 
 logger = logging.getLogger(__name__)
 
@@ -127,6 +127,8 @@ def erzeuge_server(hand: Hand) -> Any:
 
     async def befund_abgeben(befund: Dict[str, Any]) -> Any:
         return await im_faden("befund_abgeben", befund)
+
+    befund_abgeben.__doc__ = ("Gibt den Befund des Testlaufs ab, genau einmal am Ende. " + BEFUND_FORM)
 
     mcp = FastMCP("pruefhand", host="0.0.0.0", port=PORT)
     for f in (oeffnen, klicken, tippen, text, warten, screenshot, konsole, netz, seite, befund_abgeben):

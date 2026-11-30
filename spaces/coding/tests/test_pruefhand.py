@@ -170,6 +170,7 @@ def test_befund_wird_gespeichert_und_geprueft(hand: Hand, tmp_path: Path) -> Non
     assert hand.befund_abgeben(gut)["ok"] is True
     assert json.loads((tmp_path / "befund.json").read_text(encoding="utf-8"))["gesamt"] == "gruen"
     assert hand.befund_abgeben({"gesamt": "gruen"})["fehler"] == "befund_unvollstaendig"
+    assert "Pflicht" in hand.befund_abgeben({"gesamt": "gruen"})["hinweis"]
 
 
 def test_befund_form_streng(hand: Hand) -> None:
@@ -560,3 +561,12 @@ def test_selektor_mit_verbindungswort_ist_kein_verbindungsfehler() -> None:
     zeit = Exception("Timeout 5000ms exceeded.\nCall log:\n  - waiting for locator('#disconnected')")
     assert _verbindungsfehler(zeit) is False
     assert _verbindungsfehler(Exception("Browser has been closed")) is True
+
+
+def test_ablehnung_nennt_die_erwartete_form(tmp_path: Path) -> None:
+    from spaces.coding.pruefhand.hand import BEFUND_FORM, _pruefe_befund
+
+    befund = {"gesamt": "rot", "funktionen": [{"name": "A", "ergebnis": "rot"}], "konsole": [], "netz": []}
+    assert _pruefe_befund(befund) == "befund_unvollstaendig"
+    for feld in ("gesamt", "funktionen", "konsole", "netz", "ergebnis", "schritte", "screenshot", "fehler"):
+        assert feld in BEFUND_FORM

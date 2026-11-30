@@ -324,11 +324,22 @@ class Hand:
             return {"fehler": "grenze_erreicht"}
         fehler = _pruefe_befund(befund)
         if fehler:
-            return {"fehler": fehler}
+            return {"fehler": fehler, "hinweis": BEFUND_FORM}
         self.ablage.mkdir(parents=True, exist_ok=True)
         (self.ablage / "befund.json").write_text(json.dumps(befund, ensure_ascii=False, indent=2),
                                                  encoding="utf-8")
         return {"ok": True}
+
+
+# Die Form, die _pruefe_befund verlangt - fuer den Agenten (Beschreibung des Werkzeugs und Hinweis bei Ablehnung).
+BEFUND_FORM = (
+    'Befund = {"gesamt": "gruen"|"rot", "funktionen": [Funktion, ...], "konsole": [str, ...], "netz": [str, ...]}. '
+    'Funktion = {"name": str, "ergebnis": "bestanden"|"rot"|"nicht_gefunden", "schritte": [str, ...], '
+    '"screenshot": str (Dateiname aus screenshot, z. B. "3.png"), "fehler": str ("" wenn bestanden)}. '
+    'Alle Felder sind Pflicht. "bestanden" braucht mindestens einen Schritt und einen Screenshot. '
+    '"gesamt" ist nur dann "gruen", wenn jede Funktion "bestanden" ist. "konsole"/"netz": Fehler aus den '
+    'Werkzeugen konsole und netz, sonst [].'
+)
 
 
 def _pruefe_befund(befund: Any) -> str:
