@@ -23,7 +23,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any, Mapping, Optional
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import aufgaben  # noqa: E402  (Geschwisterdatei; der Dienst wird als Skript gestartet)
@@ -320,13 +320,48 @@ def _sichtbare_fenster() -> tuple[list[dict[str, Any]], bool]:
     return liste[:FENSTER_HOECHSTENS], any(f["gesperrt"] for f in liste)
 
 
-def _screen_read() -> dict[str, Any]:
-    """Text des Bildschirms. Der Dienst liest ihn aus ALLEN sichtbaren Fenstern; steht eines davon
-    auf der Sperrliste (Kennwortmanager, Bank, privates Fenster, Anmeldung), geht deshalb gar kein
-    Text hinaus und der Dienst wird nicht gefragt."""
+def _aktives_fenster() -> Optional[dict[str, Any]]:
+    """Das aktive Fenster nach der vollen Sperrliste: Programm, Titel UND Elemente.
+
+    None heisst gesperrt. Geprueft werden bis zu 200 Elemente (ein Kennwortfeld steht oft erst weit
+    hinten). Ist das Fenster schon am Programm oder Titel gesperrt, wird der Dienst nicht gefragt.
+    Wirft ToolError, wenn der Dienst die Elemente nicht liefert.
+    """
     vorn = blick.vordergrund()
+    if vorn is not None and blick.gesperrt(vorn.get("programm"), vorn.get("titel")):
+        return None
+    antwort = _http("GET", f"/api/mcp/elements?max_elements={BLICK_ELEMENTE_GEPRUEFT}", timeout=LESE_TIMEOUT)
+    if not isinstance(antwort, Mapping) or antwort.get("success") is not True:
+        raise ToolError("dienst_fehler: die Bedienelemente des aktiven Fensters sind nicht lesbar")
+    fenster = antwort.get("window") if isinstance(antwort.get("window"), Mapping) else {}
+    titel = str(fenster.get("title") or "")
+    # Hat das Fenster inzwischen gewechselt, gilt das Fenster, das der Dienst gelesen hat.
+    if vorn is None or fenster.get("hwnd") != vorn.get("hwnd"):
+        programm = blick.programm_aus_pid(fenster.get("pid"))
+    else:
+        programm = str(vorn.get("programm") or "")
+    alle = [e for e in (antwort.get("elements") or []) if isinstance(e, Mapping)]
+    if blick.gesperrt(programm, titel, alle):
+        return None
+    return {"titel": titel, "programm": programm, "alle": alle}
+
+
+def _screen_read() -> dict[str, Any]:
+    """Text des Bildschirms. Der Dienst liest ihn aus ALLEN sichtbaren Fenstern. Deshalb geht gar
+    kein Text hinaus (und der Lese-Dienst wird nicht gefragt), wenn
+
+    - ein sichtbares Fenster nach Programm oder Titel auf der Sperrliste steht (Kennwortmanager,
+      Bank, privates Fenster, Anmeldung), oder
+    - das aktive Fenster ein Kennwort- oder Zahlungsfeld zeigt (Element-Pruefung wie bei
+      ``desktop_elements``), auch wenn Programm und Titel unverfaenglich sind, oder
+    Lassen sich die Elemente des aktiven Fensters nicht pruefen, ist das ein Fehler (ToolError):
+    ebenfalls kein Text, und der Blick zaehlt nicht als Hinsehen.
+
+    Grenze: Die Elemente anderer sichtbarer Fenster kann der Dienst nicht liefern; dort prueft nur
+    Programm und Titel.
+    """
     _, eines_gesperrt = _sichtbare_fenster()
-    if eines_gesperrt or (vorn is not None and blick.gesperrt(vorn.get("programm"), vorn.get("titel"))):
+    if eines_gesperrt or _aktives_fenster() is None:
         return {"text": "", "gekuerzt": False, "gesperrt": True, "monitore": []}
     antwort = _http("GET", "/api/mcp/read-screen", timeout=LESE_TIMEOUT)
     text = str(antwort.get("text") or "")
@@ -345,23 +380,10 @@ def _elements() -> dict[str, Any]:
     ``gesperrt``, keine Elemente und keinen Titel. Geprueft werden bis zu 200 Elemente (ein
     Kennwortfeld steht oft erst weit hinten), hinaus gehen hoechstens ``MAX_ELEMENTE``.
     """
-    gesperrt = {"gesperrt": True, "fenster": "", "programm": "", "elemente": [], "sichtbare_fenster": []}
-    vorn = blick.vordergrund()
-    if vorn is not None and blick.gesperrt(vorn.get("programm"), vorn.get("titel")):
-        return gesperrt
-    antwort = _http("GET", f"/api/mcp/elements?max_elements={BLICK_ELEMENTE_GEPRUEFT}", timeout=LESE_TIMEOUT)
-    if not isinstance(antwort, Mapping) or antwort.get("success") is not True:
-        raise ToolError("dienst_fehler: die Bedienelemente des aktiven Fensters sind nicht lesbar")
-    fenster = antwort.get("window") if isinstance(antwort.get("window"), Mapping) else {}
-    titel = str(fenster.get("title") or "")
-    # Hat das Fenster inzwischen gewechselt, gilt das Fenster, das der Dienst gelesen hat.
-    if vorn is None or fenster.get("hwnd") != vorn.get("hwnd"):
-        programm = blick.programm_aus_pid(fenster.get("pid"))
-    else:
-        programm = str(vorn.get("programm") or "")
-    alle = [e for e in (antwort.get("elements") or []) if isinstance(e, Mapping)]
-    if blick.gesperrt(programm, titel, alle):
-        return gesperrt
+    aktiv = _aktives_fenster()
+    if aktiv is None:
+        return {"gesperrt": True, "fenster": "", "programm": "", "elemente": [], "sichtbare_fenster": []}
+    titel, programm, alle = aktiv["titel"], aktiv["programm"], aktiv["alle"]
     elemente = []
     for roh in alle:
         rand = roh.get("bounds") if isinstance(roh, Mapping) else None
@@ -710,7 +732,10 @@ def call_tool(name: str, arguments: Mapping[str, Any]) -> Any:
             else:
                 _nur(arguments, set())
                 ergebnis = _screen_read() if name == "desktop_screen_read" else _elements()
-            aufgaben.hingesehen()  # nur ein gelungener Blick zählt
+            # Nur ein gelungener Blick zählt. Ein gesperrtes Lesen hat nichts gesehen: Danach darf
+            # kein Schritt folgen, als wäre der Bildschirm geprüft worden.
+            if ergebnis.get("gesperrt") is not True:
+                aufgaben.hingesehen()
             return ergebnis
         if name == "desktop_screenshot":
             return _screenshot(arguments)
