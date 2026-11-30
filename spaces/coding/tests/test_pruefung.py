@@ -1,0 +1,188 @@
+"""Testlauf des app-tester: ohne Netz, Docker, VM oder Abo. Gateway und docker sind nachgemacht."""
+
+from __future__ import annotations
+
+import io
+import json
+import subprocess
+import urllib.error
+from pathlib import Path
+from typing import Any, List
+
+import pytest
+
+from spaces.coding import pruefung
+
+AUFTRAG = {"id": "test-0001", "titel": "Notizen", "aufgabe": "Eine Notizliste",
+           "projektordner": "", "zielordner": "",
+           "pakete": [{"paket": "P1", "titel": "Anlegen", "epic": "e1"}]}
+
+GRUENER_BEFUND = {
+    "gesamt": "gruen", "konsole": [], "netz": [],
+    "funktionen": [{"name": "Anlegen", "ergebnis": "bestanden", "schritte": ["klick Neu"],
+                    "screenshot": "1.png", "fehler": ""}],
+}
+ROTER_BEFUND = {
+    "gesamt": "rot", "netz": ["GET /api/notizen 500"], "konsole": ["pageerror: TypeError: x is undefined"],
+    "funktionen": [{"name": "Loeschen", "ergebnis": "rot", "schritte": ["klick Weg"], "screenshot": "2.png",
+                    "fehler": "nichts passiert"}],
+}
+RIESIGER_BEFUND = {
+    "gesamt": "rot", "netz": ["n" * 5000] * 50, "konsole": ["k" * 5000] * 50,
+    "funktionen": [{"name": "f" * 3000, "ergebnis": "rot", "schritte": ["s" * 3000] * 20, "screenshot": "",
+                    "fehler": "e" * 9000}] * 30,
+}
+
+
+def test_kein_befund_ist_rot() -> None:
+    b = pruefung.testen(AUFTRAG, 1, [], rufen=lambda n, s: None, holen=lambda a, r: None)
+    assert b["gesamt"] == "rot" and b["unvollstaendig"] is True
+
+
+def test_kaputter_befund_ist_rot() -> None:
+    b = pruefung.testen(AUFTRAG, 1, [], rufen=lambda n, s: None, holen=lambda a, r: {"gesamt": "gruen"})
+    assert b["gesamt"] == "rot" and "unvollständig" in b["grund"]
+
+
+def test_gueltiger_befund_kommt_durch() -> None:
+    b = pruefung.testen(AUFTRAG, 1, [], rufen=lambda n, s: None, holen=lambda a, r: GRUENER_BEFUND)
+    assert b == GRUENER_BEFUND
+
+
+def test_nachricht_nennt_auftrag_pakete_und_rote() -> None:
+    gesehen: List[Any] = []
+    pruefung.testen(AUFTRAG, 2, ["Anlegen"], rufen=lambda n, s: gesehen.append((n, s)),
+                    holen=lambda a, r: GRUENER_BEFUND)
+    text, sitzung = gesehen[0]
+    assert AUFTRAG["titel"] in text and "Anlegen" in text and sitzung == "c-test-0001-r2"
+    assert "befund_abgeben" in text
+
+
+def test_gateway_fehler_gibt_grund_und_sucht_trotzdem_befund() -> None:
+    def kaputt(n: str, s: str) -> None:
+        raise pruefung.PruefFehler("Gateway nicht erreichbar (URLError)")
+
+    b = pruefung.testen(AUFTRAG, 1, [], rufen=kaputt, holen=lambda a, r: None)
+    assert b["gesamt"] == "rot" and "Gateway" in b["grund"]
+    b = pruefung.testen(AUFTRAG, 1, [], rufen=kaputt, holen=lambda a, r: GRUENER_BEFUND)
+    assert b["gesamt"] == "gruen"
+
+
+def test_fehlerbericht_nur_belegtes_und_kurz() -> None:
+    urteil = {"zustand": "fehlgeschlagen", "gruende": ["npm test endet mit 1"]}
+    bericht = pruefung.fehlerbericht(urteil, ROTER_BEFUND)
+    assert "npm test endet mit 1" in bericht and "TypeError" in bericht and "nichts passiert" in bericht
+    assert len(pruefung.fehlerbericht(urteil, RIESIGER_BEFUND)) <= 4000
+
+
+def test_fehlerbericht_mit_none() -> None:
+    assert pruefung.fehlerbericht(None, None) == ""
+    assert "x" in pruefung.fehlerbericht({"gruende": ["x"]}, None)
+    assert "TypeError" in pruefung.fehlerbericht(None, ROTER_BEFUND)
+
+
+def test_tagesgrenze(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("CODING_AUTOTEST_TAGESGRENZE", raising=False)
+    assert pruefung.tagesgrenze() == 10
+    monkeypatch.setenv("CODING_AUTOTEST_TAGESGRENZE", "3")
+    assert pruefung.tagesgrenze() == 3
+    monkeypatch.setenv("CODING_AUTOTEST_TAGESGRENZE", "viel")
+    assert pruefung.tagesgrenze() == 10
+
+
+class _Antwort(io.BytesIO):
+    def __enter__(self) -> "_Antwort":
+        return self
+
+    def __exit__(self, *a: Any) -> None:
+        return None
+
+
+def _urlopen_falsch(modelle: List[str], aufrufe: List[Any]) -> Any:
+    def urlopen(anfrage: Any, timeout: float = 0) -> _Antwort:
+        aufrufe.append((anfrage.get_method(), anfrage.full_url, dict(anfrage.header_items()), anfrage.data, timeout))
+        if anfrage.get_method() == "GET":
+            return _Antwort(json.dumps({"data": [{"id": m} for m in modelle]}).encode())
+        return _Antwort(b"{}")
+    return urlopen
+
+
+def test_gateway_ohne_agent_ruft_nicht(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("CODING_CLAW_GATEWAY_TOKEN", "geheim-test")
+    aufrufe: List[Any] = []
+    monkeypatch.setattr(pruefung.urllib.request, "urlopen", _urlopen_falsch(["openclaw/main"], aufrufe))
+    with pytest.raises(pruefung.PruefFehler):
+        pruefung._gateway("hallo", "c-1-r1")
+    assert [a[0] for a in aufrufe] == ["GET"]
+
+
+def test_gateway_ohne_token(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("CODING_CLAW_GATEWAY_TOKEN", raising=False)
+    aufrufe: List[Any] = []
+    monkeypatch.setattr(pruefung.urllib.request, "urlopen", _urlopen_falsch([], aufrufe))
+    with pytest.raises(pruefung.PruefFehler):
+        pruefung._gateway("hallo", "c-1-r1")
+    assert aufrufe == []
+
+
+def test_gateway_post_form(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("CODING_CLAW_GATEWAY_TOKEN", "geheim-test")
+    aufrufe: List[Any] = []
+    monkeypatch.setattr(pruefung.urllib.request, "urlopen", _urlopen_falsch(["openclaw/app-tester"], aufrufe))
+    pruefung._gateway("hallo", "c-1-r1")
+    methode, url, kopf, daten, grenze = aufrufe[1]
+    kopf = {k.lower(): v for k, v in kopf.items()}
+    assert methode == "POST" and url == "http://127.0.0.1:18990/v1/chat/completions"
+    assert kopf["x-openclaw-session-key"] == "agent:app-tester:c-1-r1"
+    assert kopf["authorization"] == "Bearer geheim-test" and grenze == pruefung.GRENZE_S
+    koerper = json.loads(daten)
+    assert koerper["model"] == "openclaw/app-tester" and "tool_choice" not in koerper
+
+
+def test_gateway_http_fehler_ohne_token_im_text(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("CODING_CLAW_GATEWAY_TOKEN", "geheim-test")
+
+    def urlopen(anfrage: Any, timeout: float = 0) -> Any:
+        raise urllib.error.URLError("Verbindung abgelehnt")
+
+    monkeypatch.setattr(pruefung.urllib.request, "urlopen", urlopen)
+    with pytest.raises(pruefung.PruefFehler) as e:
+        pruefung._gateway("hallo", "c-1-r1")
+    assert "geheim-test" not in str(e.value)
+
+
+class _Docker:
+    """Nachgemachtes subprocess.run: ``docker cp`` legt den Befund in den Zielordner."""
+
+    def __init__(self, befund: Any = None, code: int = 0) -> None:
+        self.befund, self.code, self.aufrufe = befund, code, []
+
+    def __call__(self, argv: List[str], **opt: Any) -> Any:
+        self.aufrufe.append(argv)
+        kopie = argv[:2] == ["docker", "cp"]
+        if kopie and self.code == 0 and self.befund is not None:
+            (Path(argv[3]) / "befund.json").write_text(json.dumps(self.befund), encoding="utf-8")
+        return subprocess.CompletedProcess(argv, self.code if kopie else 0, "", "")
+
+
+def test_befund_holen_kopiert_liest_und_raeumt_auf(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("CODING_VORSCHAU_VM", raising=False)
+    auftrag = {**AUFTRAG, "projektordner": str(tmp_path)}
+    d = _Docker(GRUENER_BEFUND)
+    assert pruefung._befund_holen(auftrag, 2, ausfuehren=d) == GRUENER_BEFUND
+    assert d.aufrufe[0][:3] == ["docker", "cp", "coding-pruefhand:/pruefung/."]
+    assert Path(d.aufrufe[0][3]) == tmp_path / "pruefung" / "runde-2"
+    assert d.aufrufe[1][:3] == ["docker", "exec", "coding-pruefhand"] and "befund.json" in d.aufrufe[1][-1]
+    assert "-rf" not in d.aufrufe[1][-1]
+
+
+def test_befund_holen_ohne_datei_oder_mit_fehler(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("CODING_VORSCHAU_VM", raising=False)
+    auftrag = {**AUFTRAG, "projektordner": str(tmp_path)}
+    assert pruefung._befund_holen(auftrag, 1, ausfuehren=_Docker(None)) is None
+    assert pruefung._befund_holen(auftrag, 1, ausfuehren=_Docker(GRUENER_BEFUND, code=1)) is None
+
+    def wirft(argv: List[str], **opt: Any) -> Any:
+        raise OSError("kein docker")
+
+    assert pruefung._befund_holen(auftrag, 1, ausfuehren=wirft) is None
