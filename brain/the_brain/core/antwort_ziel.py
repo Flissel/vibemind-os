@@ -58,16 +58,17 @@ def bereich_der_schritte(schritte: Iterable[Any]) -> Optional[str]:
     return bereiche.pop() if len(bereiche) == 1 else None
 
 
-_APP_BEREICH = {"rowboat": "roarboot", "coding": "projects", "bubbles": "ideas", "research": "ideas",
-                "recherche": "ideas", "ideen": "ideas", "project": "projects"}
-
-
 def app_bereich(space: Any) -> Optional[str]:
-    """Der Bereich der App zu einem Namen der Registry oder der App (wie die Tabelle der Hülle)."""
+    """Der Bereich der App zu einem Namen der Registry oder der App. Die Zuordnung steht im
+    Verzeichnis der Bereiche (core/bereiche.py); hier gibt es keine eigene Tabelle mehr."""
     if not isinstance(space, str) or not space.strip():
         return None
-    kennung = space.strip().lower()
-    return _APP_BEREICH.get(kennung, kennung)
+    try:
+        from .bereiche import reiter_fuer
+
+        return reiter_fuer(space)
+    except Exception:  # noqa: BLE001 - ohne Verzeichnis bleibt der Name, wie er kam
+        return space.strip().lower()
 
 
 def ziel_ergaenzen(daten: Dict[str, Any], bereiche: Optional[frozenset] = None,

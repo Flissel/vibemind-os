@@ -32,15 +32,16 @@ from typing import Any, Dict, Optional
 logger = logging.getLogger(__name__)
 
 
-_SPACE_INPUT_ALIASES = {
-    "shuttles": "bubbles",
-}
-
-
 def normalize_space_id(space: str) -> str:
-    """Normalize legacy input spellings before routing or persistence."""
+    """Normalize legacy input spellings before routing or persistence. The spellings come from
+    the field ``aliases`` of the spaces in the registry (core/space_contract.CANONICAL_ALIASES)."""
     normalized = (space or "").strip().lower()
-    return _SPACE_INPUT_ALIASES.get(normalized, normalized)
+    try:
+        from .space_contract import CANONICAL_ALIASES
+
+        return CANONICAL_ALIASES.get(normalized, normalized)
+    except Exception:  # noqa: BLE001
+        return normalized
 
 
 def _truncate(s: str, n: int = 240) -> str:

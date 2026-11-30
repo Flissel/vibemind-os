@@ -20,11 +20,13 @@ CAPABILITIES = ROOT / "brain" / "the_brain" / "data" / "capabilities.yaml"
 def test_aliases_normalize_to_registry_ids():
     contract = load_space_contract(REGISTRY)
 
+    # Seit Schritt 3a kommen die Schreibweisen aus dem Feld ``aliases`` der Gebiete im
+    # Verzeichnis (core/bereiche.py). Die drei frueher fest eingetragenen gelten weiter.
+    spaces = yaml.safe_load(REGISTRY.read_text(encoding="utf-8"))["spaces"]
     assert CANONICAL_ALIASES == {
-        "autogen": "agentfarm",
-        "roarboot": "rowboat",
-        "shuttles": "bubbles",
+        alias: space_id for space_id, meta in spaces.items() for alias in (meta.get("aliases") or [])
     }
+    assert {"autogen": "agentfarm", "roarboot": "rowboat", "shuttles": "bubbles"}.items() <= CANONICAL_ALIASES.items()
     assert normalize_space_id(" AutoGen ", contract) == "agentfarm"
     assert normalize_space_id("roarboot", contract) == "rowboat"
     assert normalize_space_id("rowboat", contract) == "rowboat"

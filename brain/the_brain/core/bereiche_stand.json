@@ -1,0 +1,300 @@
+{
+  "reiter": {
+    "ideas": {
+      "name": "Ideen",
+      "aliases": [
+        "ideen"
+      ],
+      "faehigkeiten": [
+        "idea.",
+        "idea_",
+        "ideen_",
+        "bubble.",
+        "bubble_",
+        "aenderung_zurueck",
+        "bewertung_begruenden",
+        "bewertung_entfernen"
+      ],
+      "beispiele": [
+        "Zeig die Notizen dieser Bubble",
+        "Halt fest: Preise im Januar prüfen",
+        "Ordne die Notizen im Raster"
+      ],
+      "ohne_weg": false
+    },
+    "projects": {
+      "name": "Project Space",
+      "aliases": [
+        "project"
+      ],
+      "faehigkeiten": [
+        "code_",
+        "coding_"
+      ],
+      "beispiele": [
+        "Wie ist der Stand im Project Space?",
+        "Zeig mir die letzten Läufe",
+        "Zeig mir das Ergebnis des letzten Laufs"
+      ],
+      "ohne_weg": true
+    },
+    "desktop": {
+      "name": "Desktop",
+      "aliases": [],
+      "faehigkeiten": [
+        "desktop_",
+        "desktop."
+      ],
+      "beispiele": [
+        "Welche Fenster sind offen?"
+      ],
+      "ohne_weg": false
+    },
+    "swedesign": {
+      "name": "SWE Design",
+      "aliases": [
+        "swe-design",
+        "swe_design"
+      ],
+      "faehigkeiten": [],
+      "beispiele": [],
+      "ohne_weg": true
+    },
+    "roarboot": {
+      "name": "Rowboat",
+      "aliases": [],
+      "faehigkeiten": [
+        "rowboat_",
+        "rowboat."
+      ],
+      "beispiele": [
+        "Welche Agenten gibt es in Rowboat?"
+      ],
+      "ohne_weg": false
+    },
+    "clawport": {
+      "name": "Dashboard",
+      "aliases": [
+        "dashboard"
+      ],
+      "faehigkeiten": [],
+      "beispiele": [
+        "Welche geplanten Aufgaben gibt es?"
+      ],
+      "ohne_weg": false
+    },
+    "video": {
+      "name": "Video Studio",
+      "aliases": [],
+      "faehigkeiten": [
+        "video_",
+        "video."
+      ],
+      "beispiele": [],
+      "ohne_weg": false
+    },
+    "agentfarm": {
+      "name": "Agent Farm",
+      "aliases": [],
+      "faehigkeiten": [
+        "agentfarm_",
+        "agentfarm."
+      ],
+      "beispiele": [],
+      "ohne_weg": true
+    },
+    "thebrain": {
+      "name": "The Brain",
+      "aliases": [],
+      "faehigkeiten": [
+        "thebrain_",
+        "thebrain."
+      ],
+      "beispiele": [
+        "Woran denkt das Gehirn gerade?"
+      ],
+      "ohne_weg": false
+    },
+    "flowzen": {
+      "name": "Blue Rose",
+      "aliases": [
+        "bluerose",
+        "wellness"
+      ],
+      "faehigkeiten": [
+        "rose.",
+        "rose_",
+        "flowzen"
+      ],
+      "beispiele": [],
+      "ohne_weg": false
+    },
+    "mirofish": {
+      "name": "MiroFish",
+      "aliases": [],
+      "faehigkeiten": [
+        "mirofish.",
+        "mirofish_"
+      ],
+      "beispiele": [],
+      "ohne_weg": false
+    },
+    "sales": {
+      "name": "Sales",
+      "aliases": [],
+      "faehigkeiten": [
+        "sales.",
+        "sales_"
+      ],
+      "beispiele": [
+        "Welche Termine habe ich heute?",
+        "Was liegt in den Freigaben?",
+        "Hab ich neue Nachrichten?"
+      ],
+      "ohne_weg": false
+    },
+    "marketing": {
+      "name": "Marketing",
+      "aliases": [],
+      "faehigkeiten": [
+        "marketing.",
+        "marketing_"
+      ],
+      "beispiele": [],
+      "ohne_weg": true
+    },
+    "learning": {
+      "name": "Lernen",
+      "aliases": [
+        "lernen"
+      ],
+      "faehigkeiten": [
+        "learning.",
+        "learning_"
+      ],
+      "beispiele": [],
+      "ohne_weg": true
+    },
+    "events": {
+      "name": "Events",
+      "aliases": [],
+      "faehigkeiten": [
+        "event.",
+        "event_"
+      ],
+      "beispiele": [],
+      "ohne_weg": true
+    },
+    "orders": {
+      "name": "Aufträge",
+      "aliases": [
+        "auftraege",
+        "aufträge"
+      ],
+      "faehigkeiten": [
+        "schedule_",
+        "schedule."
+      ],
+      "beispiele": [
+        "Zeig meine Aufträge",
+        "Welche Aufträge laufen gerade?"
+      ],
+      "ohne_weg": false
+    }
+  },
+  "spaces": {
+    "bubbles": {
+      "reiter": "ideas",
+      "aliases": [
+        "shuttles"
+      ]
+    },
+    "ideas": {
+      "reiter": "ideas",
+      "aliases": []
+    },
+    "coding": {
+      "reiter": "projects",
+      "aliases": []
+    },
+    "desktop": {
+      "reiter": "desktop",
+      "aliases": []
+    },
+    "research": {
+      "reiter": "ideas",
+      "aliases": []
+    },
+    "recherche": {
+      "reiter": "ideas",
+      "aliases": []
+    },
+    "rowboat": {
+      "reiter": "roarboot",
+      "aliases": [
+        "roarboot"
+      ]
+    },
+    "minibook": {
+      "reiter": null,
+      "aliases": []
+    },
+    "schedule": {
+      "reiter": "orders",
+      "aliases": []
+    },
+    "n8n": {
+      "reiter": null,
+      "aliases": []
+    },
+    "thebrain": {
+      "reiter": "thebrain",
+      "aliases": [
+        "the_brain"
+      ]
+    },
+    "agentfarm": {
+      "reiter": "agentfarm",
+      "aliases": [
+        "autogen",
+        "captain_cook"
+      ]
+    },
+    "event-management": {
+      "reiter": "events",
+      "aliases": [
+        "festival",
+        "orga",
+        "veranstaltung"
+      ]
+    },
+    "sales": {
+      "reiter": "sales",
+      "aliases": []
+    },
+    "learning": {
+      "reiter": "learning",
+      "aliases": [
+        "course",
+        "learn",
+        "quiz"
+      ]
+    },
+    "musik": {
+      "reiter": null,
+      "aliases": []
+    },
+    "video": {
+      "reiter": "video",
+      "aliases": []
+    },
+    "flowzen": {
+      "reiter": "flowzen",
+      "aliases": []
+    },
+    "mirofish": {
+      "reiter": "mirofish",
+      "aliases": []
+    }
+  }
+}
