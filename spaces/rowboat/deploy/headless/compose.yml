@@ -81,7 +81,8 @@ services:
       OLLAMA_URL: http://100.84.127.84:11435
       EMBED_MODELL: qwen3-embedding:0.6b
       EMBED_DIM: "1024"
-      EMBED_NUM_CTX: "2048"
+      # 4096 wie der Einbettungsdienst des Gehirns: bei zwei Groessen laedt Ollama das Modell je Aufrufer neu.
+      EMBED_NUM_CTX: "4096"
       INDEX_INTERVALL_S: "600"
       WISSEN_PORT: "3240"
     volumes:

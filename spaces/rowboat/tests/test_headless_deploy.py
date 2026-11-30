@@ -275,7 +275,7 @@ def test_wissen_dienst_vertrag():
     assert env["WISSEN_INDEX"] == "/index/wissen.sqlite"
     assert env["OLLAMA_URL"] == "http://100.84.127.84:11435"
     assert env["EMBED_MODELL"] == "qwen3-embedding:0.6b"
-    assert env["EMBED_DIM"] == "1024" and env["EMBED_NUM_CTX"] == "2048"
+    assert env["EMBED_DIM"] == "1024" and env["EMBED_NUM_CTX"] == "4096"
     assert env["INDEX_INTERVALL_S"] == "600"
     probe = " ".join(svc["healthcheck"]["test"])
     assert "http://127.0.0.1:3240/gesund" in probe
