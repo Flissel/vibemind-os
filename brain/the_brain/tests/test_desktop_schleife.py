@@ -2024,13 +2024,18 @@ def test_spur_nennt_denker_und_den_namen_des_festen_aufrufs(echt):
     assert len(zeilen) == 1
     # der feste Aufruf lief unter brain-desktop, gedacht hat Hermes
     assert " agent=brain-desktop denker=hermes-desktop werkzeug=desktop_task_step " in zeilen[0]
-    andere = []
-    zweite = echt.start()
-    echt.lauf(zweite, echt.agent_mit(
+
+
+def test_spur_ohne_angabe_nennt_brain_desktop_als_denker(echt):
+    # Eigener Test mit eigenem Aufgabenbuch: Zwei Aufgaben direkt hintereinander haengen an der
+    # Sekunde, in der der Werkzeug-Dienst "hingesehen" vermerkt.
+    zeilen = []
+    kennung = echt.start()
+    echt.lauf(kennung, echt.agent_mit(
         j(aktion="click", x=100, y=200, ziel="Editor", warum="öffnen"),
         j(aktion="fertig", ergebnis="Der Editor ist offen."),
-    ), spur=andere.append)
-    assert " agent=brain-desktop denker=brain-desktop " in andere[0]
+    ), spur=zeilen.append)
+    assert len(zeilen) == 1 and " agent=brain-desktop denker=brain-desktop " in zeilen[0]
 
 
 def test_der_anschluss_gibt_den_denker_an_die_schleife_weiter(monkeypatch):
@@ -2039,3 +2044,29 @@ def test_der_anschluss_gibt_den_denker_an_die_schleife_weiter(monkeypatch):
     assert desktop_schleife.anschluss(tagesrest=lambda: 5)["denker"] == "hermes-desktop"
     monkeypatch.delenv("VIBEMIND_DESKTOP_AGENT")
     assert desktop_schleife.anschluss(tagesrest=lambda: 5)["denker"] == "brain-desktop"
+
+
+# ── Lauf 48: Zeichensalat in der Antwort des Agenten ──────────────────────────────────────────────
+
+
+def test_der_agentenstrom_wird_als_utf8_gelesen(monkeypatch):
+    """OpenFang schickt den Strom als "text/event-stream" ohne charset; requests laese ihn als Latin-1."""
+    import io
+
+    import requests
+
+    from core.capability_targets import OpenFangExecutor
+
+    text = "Der Editor „leer.txt – Notepad“ ist nicht aktiv; Größe ändern wäre nötig."
+    koerper = ("event: chunk\ndata: " + json.dumps({"content": text}, ensure_ascii=False)
+               + "\n\nevent: done\ndata: {}\n\n").encode("utf-8")
+    antwort = requests.Response()
+    antwort.status_code = 200
+    antwort.headers["Content-Type"] = "text/event-stream"  # so kommt es von OpenFang
+    antwort.raw = io.BytesIO(koerper)
+    monkeypatch.setenv("OPENFANG_URL", "http://127.0.0.1:4200")
+    monkeypatch.setattr("requests.post", lambda *a, **k: antwort)
+
+    ergebnis = OpenFangExecutor("openfang:hermes-desktop", nur_text=True)._call_streaming("agent-x", "frage", 5)
+    assert ergebnis["response"] == text
+    assert "â" not in ergebnis["response"] and "Ã" not in ergebnis["response"]

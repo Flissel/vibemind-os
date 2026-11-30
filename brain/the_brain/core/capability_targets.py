@@ -742,6 +742,10 @@ class OpenFangExecutor(_BaseRemoteExecutor):
             stream=True, timeout=timeout,
         )
         resp.raise_for_status()
+        # Ein Ereignisstrom (SSE) ist immer UTF-8. OpenFang schickt "text/event-stream" ohne
+        # charset; requests nimmt dann fuer text/* ISO-8859-1, und aus jedem Zeichen ausserhalb von
+        # ASCII wurde Zeichensalat (Lauf 48: ein Gedankenstrich aus einem Fenstertitel, ebenso Umlaute).
+        resp.encoding = "utf-8"
 
         response_text_parts: List[str] = []
         tool_calls: List[Dict[str, Any]] = []
