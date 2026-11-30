@@ -6,7 +6,10 @@ Port 8790, Pfad `/mcp`). Der Agent bedient die erzeugte Web-App in der Sandbox
 
 ## Betrieb (nur mit Claim und Ja des Betreibers)
 
-1. `deploy/netz-anlegen.sh` - legt das interne Netz `coding-pruefung` an (idempotent).
+1. `deploy/netz-anlegen.sh` - legt das interne Netz `coding-pruefung` an (idempotent). Sind die
+   Standard-Adressbereiche von Docker erschoepft, vorher `CODING_PRUEFNETZ_SUBNETZ` auf ein freies kleines
+   Subnetz setzen und dem Compose-Netz `default` per Override-Datei ebenfalls ein freies Subnetz geben
+   (`networks.default.ipam.config[].subnet`).
 2. `.env.example` nach `.env` kopieren und `CODING_CLAW_GATEWAY_TOKEN` sowie `CODING_PRUEFHAND_SCHLUESSEL`
    (Zufallswert, z. B. `openssl rand -hex 32`) setzen. Ohne Schluessel startet die pruefhand nicht.
 3. `docker compose create` in diesem Ordner (legt das Volumen `coding-claw-state` an).

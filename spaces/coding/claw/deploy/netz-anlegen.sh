@@ -11,5 +11,11 @@ if docker network inspect "$NETZ" >/dev/null 2>&1; then
   echo "Netz $NETZ existiert schon - nichts zu tun."
   exit 0
 fi
-docker network create --internal "$NETZ"
+# Hat Docker keine freien Standard-Adressbereiche mehr ("all predefined address pools have been fully
+# subnetted"), nennt der Betreiber ein freies Subnetz, z. B. CODING_PRUEFNETZ_SUBNETZ=10.123.45.0/28.
+if [ -n "${CODING_PRUEFNETZ_SUBNETZ:-}" ]; then
+  docker network create --internal --subnet "$CODING_PRUEFNETZ_SUBNETZ" "$NETZ"
+else
+  docker network create --internal "$NETZ"
+fi
 echo "Netz $NETZ angelegt (intern)."
