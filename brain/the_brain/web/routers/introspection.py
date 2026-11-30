@@ -2379,6 +2379,18 @@ async def decision_graph_stats(request: Request):
     from core import frist as _frist
 
     out["fristen"] = {name: dict(z) for name, z in _frist.zaehler.items()}
+    # Schutzschalter des Einbettungs-Zugangs und Stand der Werkzeug-Matrix. Nur lesen:
+    # es wird hier weder ein Zugang angelegt noch ein Bau angestossen.
+    try:
+        from core import qdrant_kg as _kg_modul
+        from core import tool_scope_selector as _tss
+
+        _zugang = _kg_modul.Embedder._instance
+        out["einbetten"] = _zugang.stand() if _zugang is not None else {}
+        _auswahl = _tss._SELECTOR
+        out["werkzeug_matrix"] = _auswahl.stand() if _auswahl is not None else {}
+    except Exception:  # noqa: BLE001
+        out["einbetten"], out["werkzeug_matrix"] = {}, {}
     return JSONResponse(out)
 
 

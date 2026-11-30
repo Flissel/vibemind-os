@@ -190,8 +190,55 @@ def test_wissenstreffer_im_schritt_haben_ein_eigenes_limit(monkeypatch):
     frei.set()
 
 
+class Protokoll:
+    """Ausfuehrungsprotokoll, dessen Schreiben am Einbettungsdienst haengen kann."""
+
+    enabled = True
+
+    def __init__(self):
+        self.frei = threading.Event()
+        self.frei.set()
+        self.stufen = []
+
+    def record_step(self, **felder):
+        self.frei.wait(8)
+        self.stufen.append(felder["stage"])
+
+
+def test_das_ausfuehrungsprotokoll_schreibt_mit_schnellem_dienst_vor_der_antwort(lauf):
+    lauf.pe._exec_log = Protokoll()
+    lauf.pe.execute(plan())
+    assert lauf.pe._exec_log.stufen == ["finish"]
+
+
+def test_das_ausfuehrungsprotokoll_haelt_den_satz_nicht_auf(lauf, monkeypatch):
+    # Befund 30.11.: die einzige Stelle ohne Frist, 30 s je Satz bei haengendem Dienst.
+    monkeypatch.setenv("PLAN_EXEC_LOG_ZEIT_S", "0.1")
+    protokoll = Protokoll()
+    protokoll.frei.clear()
+    lauf.pe._exec_log = protokoll
+    start = time.monotonic()
+    ergebnis = lauf.pe.execute(plan())
+    assert time.monotonic() - start < 3
+    assert ergebnis["ok"] is True and protokoll.stufen == []
+    assert frist.zaehler["plan_exec_log"]["zeit"] == 1
+    protokoll.frei.set()
+    assert frist.warten(8)
+    assert protokoll.stufen == ["finish"]                      # nachgeholt, nicht verworfen
+
+
+def test_ein_abgeschaltetes_protokoll_wird_nicht_gefragt(lauf):
+    protokoll = Protokoll()
+    protokoll.enabled = False
+    lauf.pe._exec_log = protokoll
+    lauf.pe.execute(plan())
+    assert protokoll.stufen == []
+
+
 def test_die_naht_im_ausfuehrer_ist_da():
     quelle = Path(pemod.__file__).read_text(encoding="utf-8")
     for text in ('name="plan_vorlauf"', 'name="plan_kg_treffer"', 'name="plan_nachlauf", immer=True',
-                 'name="plan_episode", immer=True'):
+                 'name="plan_episode", immer=True', 'name="plan_exec_log", immer=True'):
         assert text in quelle, text
+    # kein direkter Aufruf mehr am Protokoll vorbei
+    assert quelle.count("record_step(") == 1

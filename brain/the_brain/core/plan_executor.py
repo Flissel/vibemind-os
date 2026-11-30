@@ -776,6 +776,24 @@ class PlanExecutor:
             elapsed_s=0.0,
         )
 
+    def _exec_log_schritt(self, **felder: Any) -> None:
+        """Eine Zeile ins Ausfuehrungsprotokoll, ohne den Satz aufzuhalten.
+
+        Befund 30.11.2026: ``record_step`` bettet den Eintrag ein. Hing der Einbettungsdienst,
+        wartete der Satz hier seine vollen 30 s - als einzige Stelle im Ausfuehrer ohne Frist
+        (Leseprobe 27 bis 38 s, obwohl Vorlauf, Treffer und Nachlauf begrenzt waren).
+        Geschrieben wird immer; bei langsamem Dienst nur spaeter im Hintergrund. Wirft nie."""
+        try:
+            protokoll = self._exec_log
+            if protokoll is None or not protokoll.enabled:
+                return
+            from . import frist as _frist
+            _frist.mit_frist(lambda: protokoll.record_step(**felder),
+                             _frist.sekunden("PLAN_EXEC_LOG_ZEIT_S", 1.0),
+                             name="plan_exec_log", immer=True)
+        except Exception:  # noqa: BLE001
+            pass
+
     def _episodic_write(self, snapshot: Dict[str, Any]) -> None:
         """Phase 6.14.4 — push a plan-execution summary into brain-episodic
         as a thought-shaped node so consolidation + cross-session recall
@@ -1467,15 +1485,14 @@ class PlanExecutor:
                     pass
             # Baustein D.2 — plan-level trace stage (finish | plan_aborted).
             try:
-                if self._exec_log is not None and self._exec_log.enabled:
-                    self._exec_log.record_step(
-                        plan_id=plan.plan_id, hop_k=None,
-                        intent=plan.intent or "",
-                        stage=("finish" if ok else "plan_aborted"),
-                        source="executor", claimed_ok=ok, verified=None,
-                        reason=f"{len(executed)} hops, {result.get('replans', 0)} replans",
-                        trace_id=getattr(plan, "trace_id", "") or "",
-                    )
+                self._exec_log_schritt(
+                    plan_id=plan.plan_id, hop_k=None,
+                    intent=plan.intent or "",
+                    stage=("finish" if ok else "plan_aborted"),
+                    source="executor", claimed_ok=ok, verified=None,
+                    reason=f"{len(executed)} hops, {result.get('replans', 0)} replans",
+                    trace_id=getattr(plan, "trace_id", "") or "",
+                )
             except Exception:
                 pass
             return result
@@ -2582,18 +2599,17 @@ class PlanExecutor:
             # Baustein D.2 — mirror the verified step into the execution-log
             # collection (claimed-vs-verified diff is queryable via RAG).
             try:
-                if self._exec_log is not None and self._exec_log.enabled:
-                    pc = plan_ctx or {}
-                    self._exec_log.record_step(
-                        plan_id=pc.get("plan_id", "") or "",
-                        hop_k=getattr(hop, "step_id", None),
-                        intent=hop.description, stage="verify",
-                        capability=hop.capability, source="validator",
-                        claimed_ok=bool(ok), verified=v,
-                        verify_signal=verdict.get("verify_signal") or {},
-                        reason=verdict.get("reason", ""),
-                        trace_id=pc.get("trace_id", "") or "",
-                    )
+                pc = plan_ctx or {}
+                self._exec_log_schritt(
+                    plan_id=pc.get("plan_id", "") or "",
+                    hop_k=getattr(hop, "step_id", None),
+                    intent=hop.description, stage="verify",
+                    capability=hop.capability, source="validator",
+                    claimed_ok=bool(ok), verified=v,
+                    verify_signal=verdict.get("verify_signal") or {},
+                    reason=verdict.get("reason", ""),
+                    trace_id=pc.get("trace_id", "") or "",
+                )
             except Exception:
                 pass
 
@@ -2617,18 +2633,17 @@ class PlanExecutor:
         # its error + source so failures (esp. planner-team) are RAG-queryable.
         if not ok:
             try:
-                if self._exec_log is not None and self._exec_log.enabled:
-                    pc = plan_ctx or {}
-                    src = "planner" if "plan" in (hop.capability or "").lower() else "executor"
-                    self._exec_log.record_step(
-                        plan_id=pc.get("plan_id", "") or "",
-                        hop_k=getattr(hop, "step_id", None),
-                        intent=hop.description, stage="hop_failed",
-                        capability=hop.capability, source=src,
-                        claimed_ok=False, verified=None,
-                        reason=str(err or "hop failed")[:400],
-                        trace_id=pc.get("trace_id", "") or "",
-                    )
+                pc = plan_ctx or {}
+                src = "planner" if "plan" in (hop.capability or "").lower() else "executor"
+                self._exec_log_schritt(
+                    plan_id=pc.get("plan_id", "") or "",
+                    hop_k=getattr(hop, "step_id", None),
+                    intent=hop.description, stage="hop_failed",
+                    capability=hop.capability, source=src,
+                    claimed_ok=False, verified=None,
+                    reason=str(err or "hop failed")[:400],
+                    trace_id=pc.get("trace_id", "") or "",
+                )
             except Exception:
                 pass
 

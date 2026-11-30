@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import logging
 import os
+import threading
 import time
 from typing import Any, Callable, Optional
 
@@ -57,6 +58,29 @@ _DEFAULT_TOP_N = int(os.environ.get("TOOL_SCOPE_TOP_N", "8"))
 _TOOLS_CACHE_TTL_S = int(os.environ.get("TOOL_SCOPE_CACHE_TTL_S", str(365 * 24 * 3600)))
 
 
+def _zahl(name: str, vorgabe: int, mindestens: int, hoechstens: int) -> int:
+    try:
+        return min(hoechstens, max(mindestens, int(os.environ.get(name, str(vorgabe)))))
+    except ValueError:
+        return vorgabe
+
+
+# Befund 30.11.2026: Der Bau schickte ALLE Werkzeugbeschreibungen in EINER Anfrage. Das
+# Einbettungsmodell rechnet nacheinander; der Stapel belegte es minutenlang, die
+# Gesundheitsprobe des Einbettungsdienstes kam nicht durch und der Dienst wurde beendet -
+# nach jedem Start von brain-core. Der Bau scheiterte nach 30 s, die Matrix blieb leer, und
+# jede Anfrage mit einem OpenFang-Schritt haette ihn erneut ausgeloest. Deshalb:
+#   - kleine Stapel, dazwischen kommen andere Aufrufe an die Reihe,
+#   - ein gestoerter Stapel wird nach einer Wartezeit wiederholt,
+#   - eine Anfrage baut nie selbst; fehlt die Matrix, laeuft der Bau daneben und die
+#     Anfrage bekommt nur den Kern (das dokumentierte Verhalten ohne Matrix),
+#   - nach einem gescheiterten Bau fruehestens nach _NEUVERSUCH_S wieder.
+_STAPEL = _zahl("TOOL_SCOPE_STAPEL", 8, 1, 16)
+_STAPEL_VERSUCHE = 3
+_STAPEL_WARTEN_S = 25.0
+_NEUVERSUCH_S = _zahl("TOOL_SCOPE_NEUVERSUCH_S", 300, 30, 24 * 3600)
+
+
 def _now() -> float:
     # Date.now-frei (für Test/Determinismus über time.monotonic-Wrapper).
     return time.monotonic()
@@ -83,6 +107,12 @@ class ToolScopeSelector:
         self._core = core_tools if core_tools is not None else _CORE_TOOLS
         # Cache: (timestamp, [tool dicts], np.ndarray normierte embeddings, [names])
         self._cache: Optional[tuple[float, list[dict], np.ndarray, list[str]]] = None
+        self._bau = threading.Lock()
+        self._bau_faden: Optional[threading.Thread] = None
+        self._letzter_versuch: Optional[float] = None
+        self._schlaf: Callable[[float], None] = time.sleep
+        self._stand: dict[str, Any] = {"versuche": 0, "gebaut": 0, "werkzeuge": 0, "stapel": 0,
+                                       "fehler": "", "dauer_s": -1.0}
 
     # ── Embedder lazy (reuse difficulty_router/qdrant_kg) ─────────────────────
     def _get_embedder(self) -> Any:
@@ -124,13 +154,78 @@ class ToolScopeSelector:
         n = np.linalg.norm(v)
         return v / n if n > 0 else v
 
-    def _tool_matrix(self) -> tuple[list[dict], np.ndarray, list[str]]:
-        """Tool-Defs + normierte Embeddings (gecacht). ([],empty,[]) wenn nichts."""
-        if self._cache is not None and (_now() - self._cache[0]) < _TOOLS_CACHE_TTL_S:
-            return self._cache[1], self._cache[2], self._cache[3]
+    _LEER: tuple[list[dict], np.ndarray, list[str]] = ([], np.zeros((0, 0), dtype=np.float32), [])
+
+    def _gemerkt(self) -> Optional[tuple[list[dict], np.ndarray, list[str]]]:
+        cache = self._cache
+        if cache is not None and (_now() - cache[0]) < _TOOLS_CACHE_TTL_S:
+            return cache[1], cache[2], cache[3]
+        return None
+
+    def stand(self) -> dict[str, Any]:
+        """Zaehler des Baus (fuer die Stats und die Tests)."""
+        return {**self._stand, "bau_laeuft": self._bau.locked(), "gemerkt": self._gemerkt() is not None}
+
+    def warten(self, zeit_s: float = 2.0) -> bool:
+        """Nur fuer Tests: wartet, bis kein Bau mehr laeuft."""
+        ende = time.time() + zeit_s
+        faden = self._bau_faden
+        if faden is not None:
+            faden.join(max(0.0, zeit_s))
+        while time.time() < ende:
+            if not self._bau.locked():
+                return True
+            time.sleep(0.01)
+        return not self._bau.locked()
+
+    def _tool_matrix(self, bauen: bool = True) -> tuple[list[dict], np.ndarray, list[str]]:
+        """Tool-Defs + normierte Embeddings (gecacht). ([],empty,[]) wenn nichts.
+
+        ``bauen=False`` ist der Weg der Anfrage: fehlt die Matrix, wird sie daneben gebaut
+        und die Anfrage bekommt sofort ([],empty,[]). ``bauen=True`` baut im eigenen Faden
+        des Aufrufers (Vorwaermen beim Start); laeuft schon ein Bau, kommt ([],empty,[])."""
+        gemerkt = self._gemerkt()
+        if gemerkt is not None:
+            return gemerkt
+        if not bauen:
+            self._im_hintergrund_bauen()
+            return self._LEER
+        if not self._bau.acquire(blocking=False):
+            return self._LEER
+        try:
+            gemerkt = self._gemerkt()
+            if gemerkt is not None:
+                return gemerkt
+            return self._bauen()
+        finally:
+            self._bau.release()
+
+    def _im_hintergrund_bauen(self) -> None:
+        if self._bau.locked():
+            return
+        letzter = self._letzter_versuch
+        if letzter is not None and (_now() - letzter) < _NEUVERSUCH_S:
+            return
+        self._letzter_versuch = _now()  # gleich setzen, damit nicht zwei Anfragen starten
+
+        def lauf() -> None:
+            try:
+                self._tool_matrix()
+            except Exception as e:  # noqa: BLE001
+                logger.warning(f"[toolscope] Bau im Hintergrund gescheitert ({type(e).__name__})")
+
+        self._bau_faden = threading.Thread(target=lauf, daemon=True, name="toolscope-bau")
+        self._bau_faden.start()
+
+    def _bauen(self) -> tuple[list[dict], np.ndarray, list[str]]:
+        beginn = time.monotonic()
+        self._letzter_versuch = _now()
+        self._stand["versuche"] += 1
+        self._stand["fehler"] = ""
         tools = self._fetch_tools()
+        self._stand["werkzeuge"] = len(tools)
         if not tools:
-            return [], np.zeros((0, 0), dtype=np.float32), []
+            return self._LEER
         embedder = self._get_embedder()
         if embedder is None:
             # Kein Embedder → kein Matrix; select_tools fällt auf Kern-Set + erste-N.
@@ -138,14 +233,41 @@ class ToolScopeSelector:
                            [t["name"] for t in tools])
             return tools, self._cache[2], self._cache[3]
         texts = [f"{t.get('name','')} {t.get('description','')}" for t in tools]
-        mat = np.asarray(embedder.encode_batch(texts), dtype=np.float32)
+        vektoren: list[Any] = []
+        stapel = 0
+        try:
+            for start in range(0, len(texts), _STAPEL):
+                vektoren.extend(self._stapel_einbetten(embedder, texts[start:start + _STAPEL]))
+                stapel += 1
+        except Exception as e:  # noqa: BLE001
+            self._stand["fehler"] = type(e).__name__
+            raise
+        finally:
+            self._stand["stapel"] = stapel
+        mat = np.asarray(vektoren, dtype=np.float32)
         # zeilenweise normieren (Qwen ist normalisiert → Cosine = Dot, aber sicher)
         norms = np.linalg.norm(mat, axis=1, keepdims=True)
         norms[norms == 0] = 1.0
         mat = mat / norms
         names = [t["name"] for t in tools]
         self._cache = (_now(), tools, mat, names)
+        self._stand["gebaut"] += 1
+        self._stand["dauer_s"] = round(time.monotonic() - beginn, 1)
         return tools, mat, names
+
+    def _stapel_einbetten(self, embedder: Any, texte: list[str]) -> list[Any]:
+        """Ein Stapel; ist der Dienst gestoert, nach einer Wartezeit noch einmal."""
+        for versuch in range(1, _STAPEL_VERSUCHE + 1):
+            try:
+                vektoren = list(embedder.encode_batch(texte))
+                if len(vektoren) != len(texte):
+                    raise RuntimeError("Einbettungsdienst lieferte nicht je Text einen Vektor")
+                return vektoren
+            except Exception:  # noqa: BLE001
+                if versuch >= _STAPEL_VERSUCHE:
+                    raise
+                self._schlaf(_STAPEL_WARTEN_S)
+        return []  # unerreichbar
 
     # ── Öffentliche API ────────────────────────────────────────────────────────
     def select_tools(
@@ -159,7 +281,8 @@ class ToolScopeSelector:
         """
         n = top_n or _DEFAULT_TOP_N
         core = list(self._core.get(agent_name, self._core["_default"]))
-        tools, mat, names = self._tool_matrix()
+        # Nie in der Anfrage bauen (bauen=False): fehlt die Matrix, laeuft der Bau daneben.
+        tools, mat, names = self._tool_matrix(bauen=False)
         if not tools:
             return core, ""  # nichts abrufbar → nur Kern-Set, kein Focus
 
