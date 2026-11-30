@@ -42,7 +42,7 @@ from typing import Any, Callable, Deque, Dict, List, Optional, Tuple
 
 from spaces.coding import abnahme as abnahme_modul
 from spaces.coding import vorschau as vorschau_modul
-from spaces.coding import engine_huelle, laufsicht, oberflaechen, pipeline, vibe
+from spaces.coding import engine_huelle, laufsicht, oberflaechen, pipeline, pruefschleife, vibe
 
 logger = logging.getLogger(__name__)
 
@@ -123,6 +123,9 @@ def engine_ordner() -> Path:
     return Path(roh) if roh else ORDNER.parents[1] / "coding-engine"
 
 
+pruefschleife_melden_ins_log = pruefschleife.melden_ins_log
+
+
 class Aufsicht:
     """Startet den Erzeuger, hoechstens einen zugleich, und weiss, wie er geendet hat."""
 
@@ -137,7 +140,15 @@ class Aufsicht:
         abnahme: Callable[[Dict[str, Any]], Dict[str, Any]] = abnahme_modul.abnehmen,
         vorschau: Callable[[str, Dict[str, Any]], None] = vorschau_modul.nach_abnahme,
         vorschau_beim_start: Callable[[Dict[str, Any]], Any] = vorschau_modul.beim_start,
+        pruefschleife: Optional[Callable[[str, Dict[str, Any]], None]] = None,
+        melder: Optional[Callable[[Dict[str, Any]], None]] = None,
     ) -> None:
+        # Mit Autotest (CODING_AUTOTEST_AN, nur VM): nach der Abnahme die Pruef- und Reparaturschleife statt der
+        # Vorschau. Sie laeuft im Abnahme-Faden, also startet solange kein neuer Erzeuger.
+        self._pruefschleife = pruefschleife
+        # Die eine Meldung am Ende der Schleife (und beim Neustart); Vorgabe: nur ins Log.
+        self._melder = melder or pruefschleife_melden_ins_log
+        self._pruefung_laeuft: Optional[str] = None
         # Beim Start des Erzeugers: Vorschau schon waehrend des Baus (G2, zweiter Schalter, Vorgabe aus).
         self._vorschau_beim_start = vorschau_beim_start
         # Nach gruener Abnahme: Live-Vorschau auf den Auftrag setzen (Schalter, Vorgabe aus).
@@ -176,6 +187,8 @@ class Aufsicht:
             if self._abnahme_faden or self._abnahme_reihe:
                 lage["abnahme"] = self._abnahme_faden[0] if self._abnahme_faden else None
                 lage["abnahme_reihe"] = list(self._abnahme_reihe)
+            if self._pruefung_laeuft:
+                lage["pruefung"] = self._pruefung_laeuft
             return lage
 
     # ── Lebenslauf ─────────────────────────────────────────────────────────
@@ -284,10 +297,26 @@ class Aufsicht:
         except Exception:  # noqa: BLE001
             logger.exception("Urteil der Abnahme fuer Auftrag %s nicht gespeichert", auftrag_id)
             return
+        if vorschau_modul.autotest_an():
+            self._schleife(auftrag_id, urteil)
+            return
         try:
             self._vorschau(auftrag_id, urteil)
         except Exception:  # noqa: BLE001 - die Vorschau darf die Abnahme nie stoeren
             logger.exception("Vorschau fuer Auftrag %s gescheitert", auftrag_id)
+
+    def _schleife(self, auftrag_id: str, urteil: Dict[str, Any]) -> None:
+        """Pruef- und Reparaturschleife nach der Abnahme (im Abnahme-Faden). Wirft nie."""
+        self._pruefung_laeuft = auftrag_id
+        try:
+            if self._pruefschleife is not None:
+                self._pruefschleife(auftrag_id, urteil)
+            else:
+                pruefschleife.ausfuehren(auftrag_id, urteil, melden=self._melder)
+        except Exception:  # noqa: BLE001 - die Schleife darf die Abnahme nie stoeren
+            logger.exception("Pruefschleife fuer Auftrag %s gescheitert", auftrag_id)
+        finally:
+            self._pruefung_laeuft = None
 
     def _abschliessen(self, auftrag_id: str, grund: str) -> None:
         auftrag = pipeline._laden(auftrag_id)
@@ -328,6 +357,8 @@ class Aufsicht:
         """Beim Start des Dienstes: was noch auf ``laeuft`` steht, hat keinen Prozess mehr."""
         geschlossen: List[str] = []
         for auftrag in pipeline._alle():
+            if auftrag.get("art") == "engine" and self._haengende_pruefung_schliessen(auftrag):
+                continue  # Bau und Abnahme waren fertig; der Auftrag zeigt jetzt wieder das Urteil der Abnahme
             if auftrag.get("art") == "engine" and auftrag.get("_abnahme_offen"):
                 # Die Engine war fertig, die Abnahme nicht: sie wird nachgeholt.
                 with self._sperre:
@@ -338,6 +369,24 @@ class Aufsicht:
                 pipeline.als_unterbrochen_markieren(auftrag["id"], "der Dienst wurde waehrend des Laufs neu gestartet")
                 geschlossen.append(auftrag["id"])
         return geschlossen
+
+    def _haengende_pruefung_schliessen(self, auftrag: Dict[str, Any]) -> bool:
+        """Eine Pruefung, die beim Start noch aktiv heisst, hat keinen Faden mehr: ``nicht_geprueft``, eine Meldung."""
+        stand = auftrag.get("pruefung")
+        if not isinstance(stand, dict) or stand.get("zustand") not in pruefschleife.AKTIV:
+            return False
+        stand = {**stand, "zustand": pruefschleife.NICHT_GEPRUEFT,
+                 "satz": "Der Dienst wurde während der Prüfung neu gestartet; die App wurde nicht fertig getestet."}
+        try:
+            pipeline.pruefung_eintragen(auftrag["id"], stand)
+        except Exception:  # noqa: BLE001
+            logger.exception("Haengende Pruefung von Auftrag %s nicht geschlossen", auftrag["id"])
+            return False
+        try:
+            self._melder(pruefschleife.ereignis(auftrag["id"], stand, [stand["satz"]]))
+        except Exception:  # noqa: BLE001 - eine Meldung darf den Start nie stoeren
+            logger.warning("Meldung fuer Auftrag %s nicht abgesetzt", auftrag["id"])
+        return True
 
     def wache(self, halt: threading.Event, takt_s: float = 1.0) -> None:
         while not halt.wait(takt_s):

@@ -201,20 +201,25 @@ def _prompt(satz: str, o: Path, frueher: List[Dict[str, Any]], befehle: List[Dic
 
 
 def zug(auftrag_id: str, satz: str, aufrufer: Optional[Aufrufer],
-        befehl: Callable[[str, str], Dict[str, Any]] = sandbox.befehl) -> Dict[str, Any]:
-    """Ein Satz, ein Zug. Liefert Antwort, geaenderte Dateien, Commit, Befehle, Aufrufe."""
+        befehl: Callable[[str, str], Dict[str, Any]] = sandbox.befehl, aus_schleife: bool = False) -> Dict[str, Any]:
+    """Ein Satz, ein Zug. Liefert Antwort, geaenderte Dateien, Commit, Befehle, Aufrufe.
+
+    ``aus_schleife``: der Zug kommt aus der Pruef- und Reparaturschleife des Dienstes (``pruefschleife.py``).
+    Dann gilt der Schalter ``an()`` als erfuellt (den Autotest schaltet ``CODING_AUTOTEST_AN``), und der Auftrag
+    darf auf ``laeuft`` stehen, weil die Schleife ihn so zeigt. Tagesgrenze, ``_aufruf_buchen`` und ein
+    fehlender Aufrufer gelten weiter."""
     satz = (satz or "").strip()
     if not satz:
         raise VibeFehler("Der Satz ist leer.")
     if len(satz) > SATZ_MAX:
         raise VibeFehler("Der Satz ist zu lang.")
-    if not an() or aufrufer is None:
+    if (not an() and not aus_schleife) or aufrufer is None:
         raise VibeFehler("Nachbessern ist noch nicht angeschlossen. Geändert habe ich nichts.")
     if not _sperre.acquire(blocking=False):
         raise VibeFehler("Gerade läuft schon ein Zug des Vibe-Coders. Bitte kurz warten.")
     try:
         auftrag = pipeline._laden(auftrag_id)
-        if auftrag.get("zustand") in (pipeline.LAEUFT, pipeline.WARTET):
+        if not aus_schleife and auftrag.get("zustand") in (pipeline.LAEUFT, pipeline.WARTET):
             raise VibeFehler("Der Lauf baut noch. Nachbessern geht, wenn er fertig ist.")
         o = ordner(auftrag)
         _sicherstellen(o)

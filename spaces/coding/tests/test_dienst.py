@@ -474,3 +474,93 @@ def test_vibe_verlauf_sagt_ob_angeschlossen(laufend: Tuple[str, dienst.Aufsicht]
     sicht = pipeline.auftrag_starten(entwurf=json.loads(BEISPIEL.read_text(encoding="utf-8")))
     status, _, koerper = _frage(url + f"/api/vibe/verlauf?auftrag={sicht['auftrag']}")
     assert status == 200 and json.loads(koerper) == {"auftrag": sicht["auftrag"], "paare": [], "an": False}
+
+
+# ── Pruef- und Reparaturschleife nach der Abnahme ─────────────────────────────────────────────────────────
+
+
+def _engine_auftrag(auftrag_id: str = "c-dienst-0001", **felder: Any) -> str:
+    """Ein Engine-Auftrag, dessen Erzeuger fertig ist (Paket gebaut und geprueft)."""
+    projekt = pipeline.arbeitswurzel() / auftrag_id
+    out = projekt / "out"
+    out.mkdir(parents=True)
+    (out / ".generation_status.json").write_text('{"status": "completed"}', encoding="utf-8")
+    (projekt / "tasks").mkdir()
+    (projekt / "tasks" / "e1-tasks.json").write_text(json.dumps({"tasks": [
+        {"type": "build", "status": "completed"}, {"type": "verify", "status": "completed"}]}), encoding="utf-8")
+    daten = {"id": auftrag_id, "art": "engine", "titel": "Probe", "herkunft": "test", "angelegt": 1.0,
+             "zustand": pipeline.LAEUFT, "stufe": "abschluss", "projektordner": str(projekt), "zielordner": str(out),
+             "pakete": [{"paket": "P1", "titel": "Anlegen", "epic": "E1"}], "abnahme_noetig": True, **felder}
+    pipeline.auftragsordner().mkdir(parents=True, exist_ok=True)
+    (pipeline.auftragsordner() / f"{auftrag_id}.json").write_text(json.dumps(daten), encoding="utf-8")
+    return auftrag_id
+
+
+GRUEN_URTEIL = {"zustand": "fertig", "satz": "bestanden", "gruende": [], "allgemein": "gruen", "pruefer": "x",
+                "pruefer_ausgang": "gruen", "dauer_s": 0.1, "zeit": 1.0}
+
+
+@pytest.mark.parametrize("zustand", ["wartet_auf_sandbox", "in_pruefung", "in_reparatur"])
+def test_neustart_schliesst_haengende_pruefung_und_meldet_einmal(zustand: str) -> None:
+    kennung = _engine_auftrag(abnahme=GRUEN_URTEIL,
+                              pruefung={"zustand": zustand, "runde": 2, "runden": [], "satz": ""})
+    assert pipeline.stand(kennung)["zustand"] == pipeline.LAEUFT  # die Pruefung zeigt sich als laufend
+    gemeldet: List[Dict[str, Any]] = []
+    aufsicht = dienst.Aufsicht(melder=gemeldet.append)
+
+    assert aufsicht.verwaiste_schliessen() == []  # nicht als "unterbrochen" markiert: der Bau war ja fertig
+
+    sicht = pipeline.stand(kennung)
+    assert sicht["pruefung"]["zustand"] == "nicht_geprueft" and sicht["pruefung"]["runde"] == 2
+    assert sicht["zustand"] == pipeline.FERTIG and not sicht["fehler"]
+    assert len(gemeldet) == 1 and gemeldet[0]["zustand"] == "nicht_geprueft" and gemeldet[0]["stufe"] == "pruefung"
+    assert gemeldet[0]["auftrag"] == kennung and gemeldet[0]["runden"] == 2 and len(gemeldet[0]["offen"]) == 1
+
+    assert aufsicht.verwaiste_schliessen() == [] and len(gemeldet) == 1  # ein zweiter Start meldet nichts mehr
+
+
+def test_neustart_laesst_beendete_pruefungen_in_ruhe() -> None:
+    kennung = _engine_auftrag(abnahme=GRUEN_URTEIL, pruefung={"zustand": "gescheitert", "runde": 4, "runden": [],
+                                                              "satz": "Nicht bestanden."})
+    gemeldet: List[Dict[str, Any]] = []
+    dienst.Aufsicht(melder=gemeldet.append).verwaiste_schliessen()
+    assert gemeldet == [] and pipeline.stand(kennung)["pruefung"]["zustand"] == "gescheitert"
+
+
+def _abnehmen_mit(monkeypatch: pytest.MonkeyPatch, autotest: bool) -> Tuple[dienst.Aufsicht, List[str]]:
+    monkeypatch.setattr(dienst.vorschau_modul, "autotest_an", lambda: autotest)
+    aufrufe: List[str] = []
+    kennung = _engine_auftrag()
+    aufsicht = dienst.Aufsicht(
+        abnahme=lambda auftrag: GRUEN_URTEIL,
+        vorschau=lambda i, u: aufrufe.append(f"vorschau:{i}:{u['zustand']}"),
+        pruefschleife=lambda i, u: aufrufe.append(f"schleife:{i}:{u['zustand']}:"
+                                                  f"{pipeline.stand(i)['abnahme']['zustand']}:{aufsicht.lage().get('pruefung')}"))
+    aufsicht._abnehmen(kennung)
+    return aufsicht, aufrufe
+
+
+def test_ohne_autotest_bleibt_abnahme_wie_heute(monkeypatch: pytest.MonkeyPatch) -> None:
+    aufsicht, aufrufe = _abnehmen_mit(monkeypatch, autotest=False)
+    assert aufrufe == ["vorschau:c-dienst-0001:fertig"] and "pruefung" not in aufsicht.lage()
+    assert pipeline.stand("c-dienst-0001")["zustand"] == pipeline.FERTIG
+
+
+def test_mit_autotest_laeuft_die_schleife_nach_der_eingetragenen_abnahme_statt_der_vorschau(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    aufsicht, aufrufe = _abnehmen_mit(monkeypatch, autotest=True)
+    # Beim Aufruf stand das Urteil schon im Auftrag, und die Lage nannte die Schleife; danach nennt sie nichts mehr.
+    assert aufrufe == ["schleife:c-dienst-0001:fertig:fertig:c-dienst-0001"]
+    assert "pruefung" not in aufsicht.lage()
+
+
+def test_schleife_die_wirft_stoert_die_abnahme_nicht(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(dienst.vorschau_modul, "autotest_an", lambda: True)
+    kennung = _engine_auftrag()
+
+    def wirft(i: str, u: Dict[str, Any]) -> None:
+        raise RuntimeError("Beispiel")
+
+    aufsicht = dienst.Aufsicht(abnahme=lambda auftrag: GRUEN_URTEIL, pruefschleife=wirft)
+    aufsicht._abnehmen(kennung)
+    assert pipeline.stand(kennung)["abnahme"]["zustand"] == "fertig" and aufsicht.lage().get("pruefung") is None

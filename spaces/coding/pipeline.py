@@ -660,6 +660,17 @@ def abnahme_eintragen(auftrag_id: str, abnahme: Dict[str, Any]) -> Dict[str, Any
     return _sicht(_auffrischen(auftrag))
 
 
+def pruefung_eintragen(auftrag_id: str, pruefung: Dict[str, Any]) -> Dict[str, Any]:
+    """Haelt den Stand der Pruef- und Reparaturschleife fest (siehe ``pruefschleife.py``); nur die Aufsicht ruft das auf.
+
+    Der Zustand des Auftrags selbst folgt daraus in ``engine_huelle.auffrischen``."""
+    with _SPERRE:
+        auftrag = _laden(auftrag_id)
+        auftrag["pruefung"] = json.loads(json.dumps(pruefung, ensure_ascii=False))  # Abbild, kein geteiltes Objekt
+        _speichern(auftrag)
+    return _sicht(_auffrischen(auftrag))
+
+
 def abbrechen(auftrag: Optional[str] = None) -> Dict[str, Any]:
     """Bricht den genannten, sonst den neuesten laufenden oder wartenden Auftrag ab.
 

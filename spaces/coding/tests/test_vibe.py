@@ -259,3 +259,26 @@ def _schreibt(name: str) -> Any:
         (ordner / name).write_bytes(b"x{}\n")
         return "ok"
     return aufrufer
+
+
+def test_zug_aus_schleife_braucht_vibe_schalter_nicht_aber_tagesgrenze(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Die Pruefschleife darf auch ohne ``CODING_VIBE_AN`` und auf einem Auftrag, der "laeuft" zeigt; Tagesgrenze,
+    Buchung und fehlender Aufrufer gelten weiter."""
+    out = _auftrag(zustand=pipeline.LAEUFT)
+    monkeypatch.delenv("CODING_VIBE_AN", raising=False)
+    with pytest.raises(vibe.VibeFehler, match="noch nicht angeschlossen"):
+        vibe.zug("c-test-0001", "Behebe es", _schreibt("a.txt"), befehl=lambda *_: {})
+    with pytest.raises(vibe.VibeFehler, match="noch nicht angeschlossen"):
+        vibe.zug("c-test-0001", "Behebe es", None, befehl=lambda *_: {}, aus_schleife=True)
+    with pytest.raises(vibe.VibeFehler, match="Der Lauf baut noch"):
+        monkeypatch.setenv("CODING_VIBE_AN", "1")
+        vibe.zug("c-test-0001", "Behebe es", _schreibt("a.txt"), befehl=lambda *_: {})
+    monkeypatch.delenv("CODING_VIBE_AN")
+
+    paar = vibe.zug("c-test-0001", "Behebe es", _schreibt("a.txt"), befehl=lambda *_: {}, aus_schleife=True)
+    assert paar["dateien"] == ["a.txt"] and paar["commit"] and (out / "a.txt").is_file()
+    assert vibe._zaehler[vibe._heute()] == 1  # der Aufruf ist gebucht
+
+    monkeypatch.setenv("CODING_VIBE_TAGESGRENZE", "1")
+    with pytest.raises(vibe.VibeFehler, match="Tagesgrenze"):
+        vibe.zug("c-test-0001", "Nochmal", _schreibt("b.txt"), befehl=lambda *_: {}, aus_schleife=True)
