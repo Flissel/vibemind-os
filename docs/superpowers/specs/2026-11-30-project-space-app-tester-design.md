@@ -1,6 +1,6 @@
 # Project Space: die entstehende App testet und repariert sich selbst
 
-Stand 30.11.2026. Entwurf, noch nicht freigegeben.
+Stand 30.11.2026. Entwurf; alle Fragen an den Betreiber beantwortet, Freigabe steht aus.
 
 ## Absicht
 
@@ -166,7 +166,11 @@ Runde > 3 ─► Meldung „endgültig gescheitert“
   - Den Coding-Teil baut dieses Vorhaben: das Ereignis mit Ergebnis, Runden und offenen Punkten.
   - Die Weiterleitung in der VibeMind-App ist ein Vorschlag an die Koordination. Bis sie steht, ist
     die Meldung auf der Seite und im Ereignisweg sichtbar.
-- **Abo-Zugang von `coding-claw`:** offen, wartet auf den Betreiber.
+- **Abo-Zugang von `coding-claw` (Betreiber, 30.11.):**
+  - Er bekommt einen eigenen Abo-Token, getrennt vom Sales. So lassen sich die Aufrufe getrennt
+    zählen und getrennt sperren.
+  - Der Betreiber legt den Token selbst ab. Code und Sitzungen kennen nur den Namen der Variable,
+    nie den Wert.
 
 ### 6. Seite
 
