@@ -41,6 +41,15 @@ def cdp_adresse(cdp_url: str, aufloesen: Callable[[str], str] = socket.gethostby
     return urlunsplit((teile.scheme, netz, teile.path, teile.query, teile.fragment))
 
 
+def _seitenfehler(fehler: Any) -> str:
+    """Nicht abgefangene Ausnahme der Seite (``pageerror``) als Konsoleneintrag."""
+    name = str(getattr(fehler, "name", "") or "")
+    text = str(getattr(fehler, "message", "") or fehler)
+    if name and not text.startswith(name):
+        text = f"{name}: {text}"
+    return f"pageerror: {text}"
+
+
 def _verbinden_cdp(cdp_url: str) -> Any:
     """Standard: per CDP an das laufende Chromium, erste Seite des ersten Kontexts."""
     from playwright.sync_api import sync_playwright  # spaet: Tests brauchen playwright nicht
@@ -86,6 +95,7 @@ class Hand:
         if self._seite is None:
             seite = self._verbinden(self.cdp_url)
             seite.on("console", lambda m: self._melden(seite, self._konsole, f"{m.type}: {m.text}"))
+            seite.on("pageerror", lambda e: self._melden(seite, self._konsole, _seitenfehler(e)))
             seite.on("response", lambda r: self._antwort(seite, r))
             seite.on("requestfailed", lambda r: self._fehlgeschlagen(seite, r))
             self._seite = seite
@@ -179,7 +189,7 @@ class Hand:
         def machen(seite: Any) -> Dict[str, Any]:
             self.ablage.mkdir(parents=True, exist_ok=True)
             name = f"{self._nummer + 1}.png"
-            seite.screenshot(path=str(self.ablage / name))
+            seite.screenshot(path=str(self.ablage / name), type="png", full_page=False)
             self._nummer += 1
             return {"ok": True, "datei": name}
 

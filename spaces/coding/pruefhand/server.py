@@ -37,7 +37,7 @@ def erzeuge_server(hand: Hand) -> Any:
     """FastMCP-Server. Jeder Aufruf an die (synchrone) ``Hand`` laeuft auf EINEM eigenen Faden:
     FastMCP ruft Werkzeuge in seiner Ereignisschleife auf, wo sync-Playwright nicht laufen darf,
     und Playwright-Objekte muessen auf dem Faden bleiben, der sie erzeugt hat."""
-    from mcp.server.fastmcp import FastMCP
+    from mcp.server.fastmcp import FastMCP, Image
 
     faden = ThreadPoolExecutor(max_workers=1, thread_name_prefix="pruefhand")
 
@@ -60,7 +60,17 @@ def erzeuge_server(hand: Hand) -> Any:
         return await im_faden("warten", selektor, s)
 
     async def screenshot() -> Any:
-        return await im_faden("screenshot")
+        """Speichert den Screenshot und liefert ihn dem Agenten als Bild (damit er Sichtbares prueft)."""
+        ergebnis = await im_faden("screenshot")
+        datei = ergebnis.get("datei") if isinstance(ergebnis, dict) else None
+        if not datei:
+            return ergebnis
+        try:
+            daten = (Path(hand.ablage) / datei).read_bytes()
+        except OSError as exc:
+            logger.warning("Screenshot nicht lesbar: %s", exc)
+            return ergebnis
+        return [ergebnis, Image(data=daten, format="png")]
 
     async def konsole() -> Any:
         return await im_faden("konsole")

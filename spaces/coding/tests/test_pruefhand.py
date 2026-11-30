@@ -39,6 +39,14 @@ class FalscheSeite:
 
         self._handler["console"](Meldung(text))
 
+    def seitenfehler_melden(self, name: str, message: str) -> None:
+        class Fehler:
+            def __init__(self, n: str, m: str) -> None:
+                self.name = n
+                self.message = m
+
+        self._handler["pageerror"](Fehler(name, message))
+
     def antwort_melden(self, url: str, status: int) -> None:
         class Antwort:
             def __init__(self, u: str, s: int) -> None:
@@ -77,6 +85,7 @@ class FalscheSeite:
         self.aufrufe.append(("warten", sel, kw.get("timeout")))
 
     def screenshot(self, path: str, **kw: Any) -> None:
+        assert kw.get("full_page") is False and kw.get("type") == "png"
         Path(path).write_bytes(b"png")
 
     def title(self) -> str:
@@ -310,3 +319,34 @@ def test_server_ruft_hand_auf_einem_eigenen_faden_ausserhalb_der_schleife() -> N
     assert len(faeden) == 3 and len(set(faeden)) == 1
     assert faeden[0] != schleifenfaden
     assert "5" in str(ergebnis)
+
+
+def test_pageerror_landet_in_der_konsole_nur_im_ursprung(hand: Hand, seite: FalscheSeite) -> None:
+    hand.seite()
+    seite.seitenfehler_melden("TypeError", "aufgaben.leeren is not a function")
+    seite.seitenfehler_melden("Error", "Error: schon mit Namen")
+    seite.url = "http://fremd.example/"
+    seite.seitenfehler_melden("TypeError", "fremd")
+    seite.url = URSPRUNG + "/"
+    assert hand.konsole() == ["pageerror: TypeError: aufgaben.leeren is not a function",
+                              "pageerror: Error: schon mit Namen"]
+
+
+def test_screenshot_tool_liefert_bild_und_datei(hand: Hand, tmp_path: Path) -> None:
+    import asyncio
+
+    pytest.importorskip("mcp")
+    from spaces.coding.pruefhand import server
+
+    async def lauf() -> Any:
+        return await server.erzeuge_server(hand).call_tool("screenshot", {})
+
+    inhalt = asyncio.run(lauf())
+    if isinstance(inhalt, tuple):
+        inhalt = inhalt[0]
+    arten = [getattr(c, "type", None) for c in inhalt]
+    assert "image" in arten, inhalt
+    bild = next(c for c in inhalt if c.type == "image")
+    assert bild.mimeType == "image/png"
+    assert (tmp_path / "1.png").exists()
+    assert any("1.png" in getattr(c, "text", "") for c in inhalt)
