@@ -120,6 +120,9 @@ def test_aus_reels_seite_zeigt_gesperrtes_formular(c, a):
     assert r.status_code == 200
     assert "Neues Reel bestellen" in r.text and "Kosten-Schalter" in r.text
     assert re.search(r'action="/oberflaeche/reels/bestellen"[^>]*>.*?<fieldset disabled>', r.text, re.S)
+    # gewollt aus ist kein Fehler: ruhige Karte statt roter Fehlerzeile (das Formular blendet der Stil aus)
+    assert '<p class="gesperrt">Bestellen ist ausgeschaltet' in r.text
+    assert '<p class="fehler">Bestellen ist ausgeschaltet' not in r.text
     assert "bilder" not in a.namen()       # aus: die Bilder werden gar nicht erst gelesen
 
 

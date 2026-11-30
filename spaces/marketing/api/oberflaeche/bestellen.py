@@ -185,7 +185,8 @@ def _gesperrt(k: Kontext) -> tuple[str, str]:
     """(Hinweis, Attribut fuer das fieldset): bei ausgeschaltetem Schalter gesperrt mit Satz."""
     if an():
         return "", ""
-    return f'<p class="fehler">{e(k.t(TEXTE, "aus"))}</p>', " disabled"
+    # Gewollt aus, kein Fehler: ruhige Karte; das gesperrte Formular blendet der Stil aus (.gesperrt ~ form)
+    return f'<p class="gesperrt">{e(k.t(TEXTE, "aus"))}</p>', " disabled"
 
 
 def meldung(k: Kontext) -> str:

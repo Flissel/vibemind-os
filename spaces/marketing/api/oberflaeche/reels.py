@@ -136,4 +136,6 @@ async def bauen(k: Kontext) -> tuple[str, str]:
         material = None
     return k.t(TEXTE, "titel"), (bestellen.meldung(k) + teilen.meldung(k) + bestellen.reel_formular(k, namen)
                                  + bestellen.weitere_formulare(k, material) + nav
-                                 + f'<p class="meta">{e(k.t(TEXTE, "abspielen"))}</p>' + inhalt)
+                                 # der Satz zum Abspielen und Teilen gilt nur fuer fertige Reels
+                                 + (f'<p class="meta">{e(k.t(TEXTE, "abspielen"))}</p>' if gewaehlt == "fertig"
+                                    else "") + inhalt)

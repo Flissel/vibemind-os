@@ -70,8 +70,8 @@ TEXTE = {
         "menue_werkbank": "Lange Videos",
         "sprache": "Sprache",
         "firma": "Firma",
-        "nur_ansicht": "Nur Ansicht. Bearbeiten, Bestellen und Einreichen gehen vorerst noch in der Sales-Oberfläche. "
-                       "Was hinausgeht, gibt Sales frei.",
+        "nur_ansicht": "Überblick über die Newsletter der Firma. Bearbeitet wird im Editor; was hinausgeht, gibt "
+                       "Sales frei.",
         "keine_firma": "Es gibt noch keine aktive Firma im Marketing.",
         "zurueck": "Zur Übersicht",
         "f_zu_titel": "Marketing-Oberfläche nicht eingerichtet",
@@ -109,8 +109,8 @@ TEXTE = {
         "menue_werkbank": "Long videos",
         "sprache": "Language",
         "firma": "Company",
-        "nur_ansicht": "View only. Editing, ordering and submitting still happen in the Sales interface for now. "
-                       "Sales approves everything that goes out.",
+        "nur_ansicht": "Overview of the company's newsletters. Editing happens in the editor; Sales approves "
+                       "everything that goes out.",
         "keine_firma": "There is no active company in Marketing yet.",
         "zurueck": "Back to overview",
         "f_zu_titel": "Marketing interface not set up",
@@ -281,7 +281,7 @@ def _dokument(sprache: str, titel: str, kopf: str, rumpf: str) -> str:
     return (f'<!doctype html><html lang="{sprache}"><head><meta charset="utf-8">'
             '<meta name="viewport" content="width=device-width, initial-scale=1">'
             f'<title>{e(t(sprache, "space"))} – {e(titel)}</title>'
-            f'<link rel="stylesheet" href="{PFAD}/stil.css"></head>'
+            f'<link rel="stylesheet" href="{PFAD}/stil.css?v={stil_fassung()}"></head>'
             f'<body><div class="rahmen">{kopf}<main>{rumpf}</main></div></body></html>')
 
 
@@ -310,6 +310,7 @@ def _firmen_umschalter(k: Kontext) -> str:
         for f in liste)
     return (f'<form method="post" action="{PFAD}/firma" class="umschalter firmen" '
             f'aria-label="{e(t(k.sprache, "firma"))}">'
+            f'<span class="beschriftung" aria-hidden="true">{e(t(k.sprache, "firma"))}</span>'
             f'<input type="hidden" name="csrf" value="{e(csrf_marke())}">'
             f'<input type="hidden" name="zurueck" value="{e(k.hier)}">{knoepfe}</form>')
 
@@ -323,8 +324,10 @@ def seite(k: Kontext, aktiv: str, titel: str, rumpf: str) -> Response:
     kopf = (f'<nav class="seite" aria-label="{e(t(s, "menue"))}">{_marke(s)}'
             f'<div class="gruppe menue">{menue}</div>'
             f'<div class="unten">{_sprach_umschalter(s, k.hier)}</div></nav>')
-    inhalt = (f'<h1>{e(titel)}</h1>{_firmen_umschalter(k)}'
-              f'<p class="hinweis">{e(k.hinweis if k.hinweis is not None else t(s, "nur_ansicht"))}</p>{rumpf}')
+    # Kopfzeile: Titel mit leiser Unterzeile links, Firmenwahl rechts (statt Hinweisbalken auf jeder Seite)
+    hinweis = k.hinweis if k.hinweis is not None else t(s, "nur_ansicht")
+    inhalt = (f'<header class="kopf"><div class="kopf-text"><h1>{e(titel)}</h1>'
+              f'<p class="untertitel">{e(hinweis)}</p></div>{_firmen_umschalter(k)}</header>{rumpf}')
     csp = CSP_RAHMEN if k.rahmen else CSP
     if k.skript:
         csp += "; script-src 'self'; connect-src 'self'"
@@ -481,33 +484,60 @@ nav.seite .punkt { width: 1.1rem; height: 1.1rem; border-radius: 50%; background
 .gruppe { display: flex; flex-direction: column; gap: .15rem; }
 nav.seite a { color: var(--text); text-decoration: none; font-weight: 600; display: flex; align-items: center;
   min-height: 44px; padding: .5rem .7rem; border-radius: 10px; }
-nav.seite a:hover { background: rgba(var(--akzent-rgb), .10); }
-nav.seite a.aktiv { background: var(--akzent); color: var(--akzent-auf); }
+nav.seite a:hover { background: rgba(240,232,255,.06); }
+/* Ruhiger Look (30.11.): Akzent nur fuer Hauptknoepfe und den aktiven Zustand, nicht als Vollflaeche */
+nav.seite a.aktiv { background: rgba(var(--akzent-rgb), .12); color: var(--text);
+  box-shadow: inset 3px 0 0 var(--akzent); }
 nav.seite .unten { margin-top: auto; padding: 0 .5rem; }
-main { flex: 1 1 auto; min-width: 0; max-width: 80rem; padding: 1.2rem 2rem 4rem; }
-h1 { font-size: 1.5rem; margin: .2rem 0 .8rem; } h2 { font-size: 1.1rem; margin: 2rem 0 .6rem; }
-h3 { font-size: 1rem; margin: 0 0 6px; }
-a { color: var(--akzent); }
-.umschalter { display: inline-flex; gap: 4px; margin: 0; }
-.umschalter button { font: inherit; font-size: 12px; padding: 3px 10px; border: 1px solid var(--linie);
-  border-radius: 999px; background: transparent; color: var(--text); cursor: pointer; }
-.umschalter button.aktiv { background: var(--akzent); border-color: var(--akzent); color: var(--akzent-auf); }
-.firmen { margin: 0 0 8px; flex-wrap: wrap; }
+main { flex: 1 1 auto; min-width: 0; max-width: 80rem; padding: 1.4rem 2rem 4rem; }
+h1 { font-size: 1.6rem; line-height: 1.25; letter-spacing: -.01em; margin: 0; }
+h2 { font-size: .78rem; font-weight: 700; text-transform: uppercase; letter-spacing: .08em; color: var(--leise);
+  margin: 2.2rem 0 .7rem; }
+h3 { font-size: .95rem; margin: 0 0 6px; }
+a { color: var(--akzent); text-decoration: none; } a:hover { text-decoration: underline; }
+:focus-visible { outline: 2px solid var(--akzent); outline-offset: 2px; border-radius: 6px; }
+.kopf { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: .8rem 1.5rem;
+  margin: 0 0 1.4rem; padding-bottom: 1rem; border-bottom: 1px solid var(--linie-leise); }
+.kopf-text { min-width: 0; flex: 1 1 20rem; }
+.untertitel { color: var(--leise); font-size: .88rem; margin: .35rem 0 0; max-width: 70ch; }
+.umschalter { display: inline-flex; align-items: center; gap: 4px; margin: 0; }
+.umschalter button { font: inherit; font-size: .8rem; padding: 3px 11px; border: 1px solid var(--linie-leise);
+  border-radius: 999px; background: transparent; color: var(--leise); cursor: pointer; }
+.umschalter button:hover { color: var(--text); border-color: var(--linie); }
+.umschalter button.aktiv { background: rgba(var(--akzent-rgb), .16); border-color: var(--linie); color: var(--text); }
+.firmen { flex-wrap: wrap; } .firmen .beschriftung { font-size: .75rem; color: var(--still); margin-right: 4px;
+  text-transform: uppercase; letter-spacing: .08em; }
 .hinweis { color: var(--leise); font-size: .9rem; margin: 4px 0 16px; padding: .6rem .9rem;
-  border-left: 3px solid var(--akzent); background: var(--flaeche2); border-radius: 0 10px 10px 0; }
-.fehler { color: var(--schlecht); } .leer, .meta { color: var(--leise); }
-.reiter { display: flex; flex-wrap: wrap; gap: 6px 18px; margin: 8px 0 16px; border-bottom: 1px solid var(--linie); }
-.reiter a { text-decoration: none; color: var(--leise); padding: 4px 0; font-weight: 600; }
-.reiter a.aktiv { color: var(--akzent); border-bottom: 2px solid var(--akzent); }
+  border-left: 3px solid var(--linie-leise); background: var(--flaeche2); border-radius: 0 10px 10px 0; }
+.fehler { color: var(--schlecht); } .leer, .meta { color: var(--leise); } .meta { font-size: .88rem; }
+p.leer { margin: 8px 0 16px; padding: 1.6rem 1rem; text-align: center; border: 1px dashed var(--linie-leise);
+  border-radius: 14px; color: var(--still); }
+.gesperrt { display: flex; gap: .6rem; align-items: baseline; margin: 6px 0 10px; padding: .7rem .9rem;
+  max-width: 720px; border: 1px solid var(--linie-leise); border-radius: 12px; background: var(--flaeche2);
+  color: var(--leise); font-size: .88rem; }
+.gesperrt::before { content: "\\1F512"; font-size: .9rem; }
+.bestellen .gesperrt ~ form fieldset[disabled] { display: none; }
+.reiter { display: flex; flex-wrap: wrap; gap: 6px 20px; margin: 1.4rem 0 16px; border-bottom: 1px solid var(--linie-leise); }
+.reiter a { text-decoration: none; color: var(--leise); padding: 6px 0; font-weight: 600; font-size: .92rem;
+  font-variant-numeric: tabular-nums; border-bottom: 2px solid transparent; margin-bottom: -1px; }
+.reiter a:hover { color: var(--text); }
+.reiter a.aktiv { color: var(--text); border-bottom-color: var(--akzent); }
 .karten { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: .9rem; }
-.karte { background: var(--flaeche); border: 1px solid var(--linie); border-radius: 14px; padding: 12px 14px; }
+.karte { background: var(--flaeche); border: 1px solid var(--linie-leise); border-radius: 14px; padding: 14px 16px;
+  transition: border-color .15s, transform .15s; }
+.karte:has(a):hover { border-color: var(--linie); transform: translateY(-1px); }
 .karte p { margin: 4px 0; } .karte .titel { font-weight: 600; } .karte .titel a { color: var(--text); }
+.karte .titel a:hover { color: var(--akzent); text-decoration: none; }
+.karte p:not(.titel):not(.fehler) { font-size: .88rem; color: var(--leise); }
 .karte.gewaehlt { border-color: var(--akzent); box-shadow: 0 0 0 1px var(--akzent); }
-.chip { display: inline-block; font-size: .8rem; font-weight: 700; padding: 1px 10px; border-radius: 999px;
-  border: 1px solid var(--linie-leise); color: var(--leise); }
-.chip.gut { color: var(--gut); border-color: var(--gut); } .chip.warn { color: var(--warn); border-color: var(--warn); }
-.chip.schlecht { color: var(--schlecht); border-color: var(--schlecht); }
-.chip.akzent { color: var(--akzent); border-color: var(--akzent); }
+.chip { display: inline-block; font-size: .72rem; font-weight: 600; line-height: 1.5; padding: 1px 9px;
+  border-radius: 999px; border: 1px solid var(--linie-leise); color: var(--leise); vertical-align: middle;
+  font-variant-numeric: tabular-nums; }
+.chip.gut { color: var(--gut); border-color: rgba(94,255,138,.35); background: rgba(94,255,138,.08); }
+.chip.warn { color: var(--warn); border-color: rgba(255,193,69,.35); background: rgba(255,193,69,.08); }
+.chip.schlecht { color: var(--schlecht); border-color: rgba(255,90,110,.35); background: rgba(255,90,110,.08); }
+.chip.akzent { color: var(--akzent); border-color: var(--linie); background: rgba(var(--akzent-rgb), .08); }
+@media (prefers-reduced-motion: reduce) { .karte { transition: none; } .karte:has(a):hover { transform: none; } }
 .blaettern { display: flex; gap: 12px; margin: 16px 0; }
 .tag { margin: 16px 0; } .tag h3 { color: var(--leise); font-weight: 600; }
 .farben { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; }
@@ -546,8 +576,18 @@ pre { white-space: pre-wrap; font: inherit; margin: 6px 0; }
 .editor .zeile { display: flex; flex-wrap: wrap; gap: 10px; } .editor .zeile label { flex: 1 1 10rem; }
 .einrichtung-schritte { margin: 6px 0 10px 1.2rem; padding: 0; }
 .einrichtung-schritte li { margin: 2px 0; } .einrichtung-schritte li.erledigt { color: var(--leise); }
-details.aufklapp { margin: 8px 0; } details.aufklapp > summary { cursor: pointer; color: var(--akzent);
-  font-weight: 600; padding: 4px 0; } details.aufklapp[open] > summary { margin-bottom: 4px; }
+/* Aufklapper als leiser Knopf mit Plus statt rosa Link mit Dreieck; in Karten bleibt er schlicht */
+details.aufklapp { margin: 8px 0; }
+details.aufklapp > summary { cursor: pointer; list-style: none; display: inline-flex; align-items: center; gap: .5rem;
+  font-weight: 600; font-size: .92rem; color: var(--text); padding: .45rem .9rem; border-radius: 10px;
+  border: 1px solid var(--linie-leise); background: var(--flaeche2); }
+details.aufklapp > summary::-webkit-details-marker { display: none; }
+details.aufklapp > summary::before { content: "+"; color: var(--akzent); font-weight: 700; width: .8em; }
+details.aufklapp[open] > summary::before { content: "\\2212"; }
+details.aufklapp > summary:hover { border-color: var(--linie); }
+details.aufklapp[open] > summary { margin-bottom: 10px; border-color: var(--linie); }
+.karte details.aufklapp > summary { padding: 2px 0; border: 0; background: none; font-size: .88rem; color: var(--leise); }
+.karte details.aufklapp > summary:hover { color: var(--text); }
 .karte .editor { margin: 4px 0 0; } .karte .anlegen { margin: 6px 0 0; }
 .anlegen button.leise, .editor button.leise { background: transparent; color: var(--text); border-color: var(--linie); }
 table.aenderungen { border-collapse: collapse; width: 100%; max-width: 900px; margin: 6px 0 10px; }
@@ -620,6 +660,11 @@ ol.verlauf li { border-left: 3px solid var(--akzent); background: var(--flaeche2
   .vm-chat { height: 60vh; }
 }
 """
+
+
+def stil_fassung() -> str:
+    """Kurze Pruefsumme des Stils fuer die Adresse: neuer Stil = neue Adresse, der Cache (1 h) haelt nichts Altes."""
+    return hashlib.sha256(STIL.encode("utf-8")).hexdigest()[:10]
 
 
 async def stil(request: Request) -> Response:

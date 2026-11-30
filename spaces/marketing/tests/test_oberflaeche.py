@@ -166,6 +166,24 @@ def test_stylesheet_ohne_schluessel(c):
     assert r.headers["content-type"].startswith("text/css")
 
 
+def test_stylesheet_adresse_wechselt_mit_dem_stil(c, a, monkeypatch):
+    """Der Stil wird 1 h gecacht: jede Aenderung am Stil muss eine neue Adresse geben."""
+    alt = huelle.stil_fassung()
+    r = c.get("/oberflaeche/newsletter", headers=H)
+    assert f'href="/oberflaeche/stil.css?v={alt}"' in r.text
+    assert c.get(f"/oberflaeche/stil.css?v={alt}").status_code == 200
+    monkeypatch.setattr(huelle, "STIL", huelle.STIL + "\n/* anders */")
+    assert huelle.stil_fassung() != alt
+    assert f"stil.css?v={huelle.stil_fassung()}" in c.get("/oberflaeche/newsletter", headers=H).text
+
+
+def test_kopfzeile_statt_hinweisbalken(c, a):
+    r = c.get("/oberflaeche/newsletter", headers=H)
+    assert '<header class="kopf">' in r.text and '<p class="untertitel">' in r.text
+    assert 'class="hinweis"' not in r.text.split("</header>")[0]
+    assert "Bearbeitet wird im Editor" in r.text and "vorerst noch" not in r.text
+
+
 def test_menue_markiert_die_aktive_seite(c, a):
     r = c.get("/oberflaeche/plan", headers=H)
     assert '<a href="/oberflaeche/plan" class="aktiv" aria-current="page">' in r.text
@@ -629,6 +647,8 @@ def test_reels_vorgabe_ohne_fertige_und_englisch(c, a):
     r = c.get("/oberflaeche/reels?reiter=unbekannt", headers={**H, "Accept-Language": "en"})
     assert "Im Bau" in r.text and "waiting" in r.text and "21.5 s" in r.text and "Square 1:1" in r.text
     assert 'href="/oberflaeche/reels?reiter=arbeit" class="aktiv"' in r.text
+    # der Satz zum Abspielen und Teilen gilt nur im Reiter "Fertig"
+    assert "Finished reels play right here." not in r.text
 
 
 def test_reels_leer(c, a):
