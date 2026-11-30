@@ -88,6 +88,7 @@ def karte(k: Kontext, a: dict, stand: dict | None = None) -> str:
 
 async def bauen(k: Kontext) -> tuple[str, str]:
     k.hinweis = k.t(TEXTE, "hinweis")
+    k.aktionen = bestellen.folge_aktionen(k)
     folgen = await run_in_threadpool(daten.podcast, k.firma)
     stand = None
     if any(a.get("status") == "fertig" for a in folgen):

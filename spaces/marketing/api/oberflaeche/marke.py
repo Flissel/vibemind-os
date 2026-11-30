@@ -319,7 +319,7 @@ def bearbeiten_html(k: Kontext, d: dict) -> str:
     abschnitte = "".join(
         f'<label>{e(n)} <textarea name="ab{i}" rows="4" maxlength="{ABSCHNITT_MAX}">{e(ab[n])}</textarea></label>'
         for i, n in enumerate(ABSCHNITT_REIHENFOLGE))
-    return (f'<details class="aufklapp"><summary>{e(k.t(TEXTE, "bearbeiten"))}</summary>'
+    return (huelle.neu_bereich(k, "profil") + f'<summary>{e(k.t(TEXTE, "bearbeiten"))}</summary>'
             f'<form method="post" action="{SEITE}/bearbeiten" class="editor">{_csrf()}'
             f'<p class="meta">{e(k.t(TEXTE, "bearbeiten_hinweis"))}</p>'
             f'<div class="zeile">{"".join(felder)}</div>'
@@ -380,7 +380,7 @@ async def einrichtung_finden(wert: object) -> dict | None:
 
 
 def neue_marke_html(k: Kontext) -> str:
-    return (f'<details class="aufklapp neue-marke"><summary>{e(k.t(TEXTE, "neue_marke"))}</summary>'
+    return (huelle.neu_bereich(k, "marke", "neue-marke") + f'<summary>{e(k.t(TEXTE, "neue_marke"))}</summary>'
             f'<form method="post" action="{SEITE}/neu" class="anlegen">{_csrf()}'
             f'<p class="meta">{e(k.t(TEXTE, "neue_marke_hinweis"))}</p>'
             f'<label><span>{e(k.t(TEXTE, "n_name"))}</span> '
@@ -463,8 +463,11 @@ async def bauen(k: Kontext) -> tuple[str, str]:
             offene = await run_in_threadpool(daten.einrichtungen)
         except daten.DatenFehler:
             offene = []                       # die Liste ist Beiwerk: ein Fehler blendet sie nur aus
-        haupt = (_meldung(k) + neue_marke_html(k) + in_einrichtung_html(k, offene) + "".join(stand)
-                 + vorschlag_html(k, d) + bearbeiten_html(k, d) + profil_html(k, d))
+        # Hauptknopf (30.11.): Profil bearbeiten; Neue Marke daneben. Beide Formulare oeffnen sich oben.
+        k.aktionen = [(k.t(TEXTE, "neue_marke"), k.neu_ziel("marke"), False),
+                      (k.t(TEXTE, "bearbeiten"), k.neu_ziel("profil"), True)]
+        haupt = (_meldung(k) + neue_marke_html(k) + bearbeiten_html(k, d) + in_einrichtung_html(k, offene)
+                 + "".join(stand) + vorschlag_html(k, d) + profil_html(k, d))
     leiste = assistent.leiste(k, "marke", ein)
     if not leiste:
         return titel, haupt

@@ -173,15 +173,19 @@ def test_ohne_schluessel_nichts(c, p):
     assert p.aufrufe == []
 
 
-def test_menue_seite_bleibt_skriptfrei_und_listet_entwuerfe(c, p, monkeypatch):
+def test_editor_liste_ist_die_newsletter_seite(c, p, monkeypatch):
+    """Navigation 30.11.: kein eigener Menuepunkt mehr; die Karten der Newsletter-Seite fuehren in den Editor."""
     monkeypatch.setattr(daten, "newsletter", lambda m: [
-        {"id": IID, "art": "newsletter", "status": "entwurf", "titel": "Herbst <b>neu</b>"},
-        {"id": NEU, "art": "newsletter", "status": "freigegeben", "titel": "Alt"}])
-    r = c.get("/oberflaeche/editor", headers=H)
+        {"id": IID, "art": "newsletter", "status": "entwurf", "format": "bloecke", "titel": "Herbst <b>neu</b>"},
+        {"id": NEU, "art": "newsletter", "status": "freigegeben", "format": "bloecke", "titel": "Alt"}])
+    r = c.get("/oberflaeche/editor", headers=H, follow_redirects=False)
+    assert r.status_code == 303 and r.headers["location"] == "/oberflaeche/newsletter"
+    assert c.get("/oberflaeche/editor", follow_redirects=False).status_code == 401
+    r = c.get("/oberflaeche/newsletter", headers=H)
     assert r.status_code == 200 and "script-src" not in r.headers["content-security-policy"]
-    assert f'href="/oberflaeche/editor/{IID}"' in r.text and NEU not in r.text
+    assert f'href="/oberflaeche/editor/{IID}"' in r.text and f"/oberflaeche/editor/{NEU}" not in r.text
     assert "Herbst &lt;b&gt;neu&lt;/b&gt;" in r.text
-    assert ("/editor", "menue_editor") in huelle.MENUE
+    assert all(pfad != "/editor" for pfad, _ in huelle.MENUE) and huelle.MENUE_UNTER["/editor"] == "/newsletter"
     assert set(editor.TEXTE["de"]) == set(editor.TEXTE["en"]) and editor in oberflaeche.MODULE_MIT_TEXTEN
 
 

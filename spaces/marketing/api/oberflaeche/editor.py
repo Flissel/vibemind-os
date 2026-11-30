@@ -33,7 +33,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from starlette.concurrency import run_in_threadpool
 
 from spaces.marketing.api.oberflaeche import daten, huelle, medien
-from spaces.marketing.api.oberflaeche.huelle import Kontext, e
+from spaces.marketing.api.oberflaeche.huelle import e
 
 SEITE = f"{huelle.PFAD}/editor"
 PAKET = Path(__file__).resolve().parent / "editor_paket"
@@ -68,12 +68,6 @@ _BILD_ZWECK = b"marketing-oberflaeche/editor-bild/v1"
 TEXTE = {
     "de": {
         "titel": "Editor",
-        "hinweis": "Newsletter im Editor bearbeiten: Live-Vorschau, Gestaltung, Vorlagen, Export, Prüfung und der "
-                   "Assistent. Jede Änderung wird eine neue Fassung. Versendet wird hier nichts.",
-        "leer": "Keine Newsletter-Entwürfe für diese Firma.",
-        "oeffnen": "Im Editor öffnen",
-        "status_entwurf": "Entwurf",
-        "status_eingereicht": "eingereicht (nur lesen)",
         "nicht_im_editor": "Dieser Entwurf lässt sich nicht im Editor öffnen. Der Editor öffnet nur Newsletter-"
                            "Entwürfe, deren neueste Fassung im Editor-Format (Blöcke oder Collage) ist.",
         "zum_entwurf": "Zurück zum Entwurf",
@@ -81,12 +75,6 @@ TEXTE = {
     },
     "en": {
         "titel": "Editor",
-        "hinweis": "Edit newsletters in the editor: live preview, design, templates, export, check and the "
-                   "assistant. Every change becomes a new version. Nothing is sent from here.",
-        "leer": "No newsletter drafts for this company.",
-        "oeffnen": "Open in editor",
-        "status_entwurf": "Draft",
-        "status_eingereicht": "submitted (read only)",
         "nicht_im_editor": "This draft cannot be opened in the editor. The editor only opens newsletter drafts "
                            "whose latest version is in editor format (blocks or collage).",
         "zum_entwurf": "Back to the draft",
@@ -308,22 +296,6 @@ def bild_basis() -> str:
     if not basis.startswith("https://") or not _bild_geheimnis():
         return ""
     return f"{basis}{SEITE}/bild/{bild_token()}/"
-
-
-# --- Menue: Liste der Newsletter-Entwuerfe ------------------------------------------------------
-
-async def bauen(k: Kontext) -> tuple[str, str]:
-    alle = await run_in_threadpool(daten.newsletter, k.firma)
-    offen = [i for i in alle if i.get("art", "newsletter") == "newsletter"
-             and i.get("status") in ("entwurf", "eingereicht") and _iid(i.get("id"))]
-    karten = "".join(
-        f'<div class="karte"><b>{e(str(i.get("titel") or ""))}</b>'
-        f'<p class="meta">{e(k.t(TEXTE, "status_" + str(i["status"])))} · {e(k.datum(i.get("geaendert_am") or i.get("erstellt_am")))}</p>'
-        f'<p><a class="knopf" href="{SEITE}/{e(_iid(i["id"]) or "")}">{e(k.t(TEXTE, "oeffnen"))}</a></p></div>'
-        for i in offen)
-    k.hinweis = k.t(TEXTE, "hinweis")
-    return k.t(TEXTE, "titel"), (f'<div class="karten">{karten}</div>' if karten
-                                 else f'<p class="leer">{e(k.t(TEXTE, "leer"))}</p>')
 
 
 # --- Editor-Seite -------------------------------------------------------------------------------

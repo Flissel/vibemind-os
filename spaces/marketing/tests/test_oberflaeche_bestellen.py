@@ -313,3 +313,24 @@ def test_daten_folge_und_fehler(monkeypatch):
 def test_aus_sagt_nichts_ueber_bilder(c, a):
     r = c.get("/oberflaeche/reels", headers=H, cookies={"mk_firma": "alpha"})
     assert "noch keine Bilder" not in r.text and "nicht lesbar" not in r.text
+
+
+def test_reels_hauptknopf_und_weitere_auftraege(c, a):
+    r = c.get("/oberflaeche/reels", headers=H, cookies={"mk_firma": "alpha"})
+    kopf = r.text.split("</header>")[0]
+    assert kopf.count('class="knopf primaer"') == 1
+    assert '<a class="knopf primaer" href="/oberflaeche/reels?neu=reel">Neues Reel bestellen</a>' in kopf
+    assert '<details class="mehr"><summary>Weitere</summary>' in kopf
+    for art in ("material", "kurzfassung", "ki"):
+        assert f'href="/oberflaeche/reels?neu={art}"' in kopf
+    assert 'id="neu-reel">' in r.text and " open>" not in r.text.split("</header>")[1].split('class="reiter"')[0]
+    r = c.get("/oberflaeche/reels?reiter=arbeit&neu=ki", headers=H, cookies={"mk_firma": "alpha"})
+    assert 'id="neu-ki" open>' in r.text and 'id="neu-reel">' in r.text
+    assert 'href="/oberflaeche/reels?reiter=arbeit&amp;neu=reel"' in r.text
+
+
+def test_podcast_hauptknopf(c, a):
+    r = c.get("/oberflaeche/podcast?neu=folge", headers=H, cookies={"mk_firma": "alpha"})
+    kopf = r.text.split("</header>")[0]
+    assert '<a class="knopf primaer" href="/oberflaeche/podcast?neu=folge">Neue Folge bestellen</a>' in kopf
+    assert 'id="neu-folge" open>' in r.text and "mehr" not in kopf

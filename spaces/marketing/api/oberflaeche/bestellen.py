@@ -213,7 +213,7 @@ def _bildwahl(k: Kontext, namen: list[str] | None) -> str:
 def reel_formular(k: Kontext, namen: list[str] | None) -> str:
     satz, sperre = _gesperrt(k)
     formate = "".join(f'<option value="{f}">{e(k.t(TEXTE, "fm_" + f))}</option>' for f in FORMATE)
-    return (f'<details class="aufklapp bestellen"><summary>{e(k.t(TEXTE, "reel_neu"))}</summary>{satz}'
+    return (huelle.neu_bereich(k, "reel", "bestellen") + f'<summary>{e(k.t(TEXTE, "reel_neu"))}</summary>{satz}'
             f'<form method="post" action="{REELS}/bestellen" class="editor">{_csrf()}<fieldset{sperre}>'
             f'<p class="meta">{e(k.t(TEXTE, "reel_hinweis"))}</p>'
             f'<label>{e(k.t(TEXTE, "titel"))} <input type="text" name="titel" maxlength="{TITEL_MAX}" required></label>'
@@ -262,7 +262,7 @@ def weitere_formulare(k: Kontext, material: dict | None) -> str:
     satz, sperre = _gesperrt(k)
 
     def formular(art: str, titel: str, inhalt: str) -> str:
-        return (f'<details class="aufklapp bestellen"><summary>{e(k.t(TEXTE, titel))}</summary>{satz}'
+        return (huelle.neu_bereich(k, art, "bestellen") + f'<summary>{e(k.t(TEXTE, titel))}</summary>{satz}'
                 f'<form method="post" action="{REELS}/bestellen" class="editor">{_csrf()}'
                 f'<input type="hidden" name="art" value="{art}"><fieldset{sperre}>{inhalt}'
                 f'<p><button type="submit">{e(k.t(TEXTE, "bestellen"))}</button></p></fieldset></form></details>')
@@ -275,6 +275,17 @@ def weitere_formulare(k: Kontext, material: dict | None) -> str:
                        + _grundfelder(k)
                        + f'<label>{e(k.t(TEXTE, "anzahl", von=KI_MIN, bis=KI_MAX))} <input type="number" name="anzahl" '
                          f'min="{KI_MIN}" max="{KI_MAX}" value="{KI_VORGABE}"></label>'))
+
+
+def reel_aktionen(k: Kontext) -> list[tuple[str, str, bool]]:
+    """Knoepfe im Kopf der Reels-Seite: Neues Reel als Hauptknopf, die anderen Auftragsarten im Menue."""
+    return ([(k.t(TEXTE, titel), k.neu_ziel(art), False)
+             for art, titel in (("material", "neu_material"), ("kurzfassung", "neu_kurzfassung"), ("ki", "neu_ki"))]
+            + [(k.t(TEXTE, "reel_neu"), k.neu_ziel("reel"), True)])
+
+
+def folge_aktionen(k: Kontext) -> list[tuple[str, str, bool]]:
+    return [(k.t(TEXTE, "folge_neu"), k.neu_ziel("folge"), True)]
 
 
 def ki_pruefen(k: Kontext, a: dict) -> str:
@@ -328,7 +339,7 @@ def reel_knoepfe(k: Kontext, a: dict) -> str:
 def folge_formular(k: Kontext) -> str:
     satz, sperre = _gesperrt(k)
     sprache = "en" if k.sprache == "en" else "de"
-    return (f'<details class="aufklapp bestellen"><summary>{e(k.t(TEXTE, "folge_neu"))}</summary>{satz}'
+    return (huelle.neu_bereich(k, "folge", "bestellen") + f'<summary>{e(k.t(TEXTE, "folge_neu"))}</summary>{satz}'
             f'<form method="post" action="{PODCAST}/bestellen" class="editor">{_csrf()}<fieldset{sperre}>'
             f'<label>{e(k.t(TEXTE, "titel"))} <input type="text" name="titel" maxlength="{TITEL_MAX}" required></label>'
             f'<label>{e(k.t(TEXTE, "sprache"))} <input type="text" name="sprache" maxlength="2" value="{sprache}" '

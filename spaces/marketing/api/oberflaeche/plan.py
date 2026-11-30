@@ -246,7 +246,7 @@ def _feld(k: Kontext, beschriftung: str, inhalt: str) -> str:
 def neu_eintrag_html(k: Kontext, erster: date) -> str:
     vorgabe = date.today() if date.today().replace(day=1) == erster else erster
     arten = [(a, k.t(TEXTE, "art_" + a)) for a in ARTEN]
-    return (f'<details class="aufklapp"><summary>{e(k.t(TEXTE, "neu_eintrag"))}</summary>'
+    return (huelle.neu_bereich(k, "eintrag") + f'<summary>{e(k.t(TEXTE, "neu_eintrag"))}</summary>'
             f'<form method="post" action="{SEITE}/anlegen" class="editor">{_csrf()}{_monat_feld(erster)}'
             '<div class="zeile">'
             + _feld(k, "f_datum", f'<input type="date" name="datum" value="{vorgabe.isoformat()}" required>')
@@ -258,7 +258,7 @@ def neu_eintrag_html(k: Kontext, erster: date) -> str:
 
 def neu_kampagne_html(k: Kontext, erster: date) -> str:
     gruppen = [(g, k.t(TEXTE, "z_" + g)) for g in ZIELGRUPPEN]
-    return (f'<details class="aufklapp"><summary>{e(k.t(TEXTE, "neu_kampagne"))}</summary>'
+    return (huelle.neu_bereich(k, "kampagne") + f'<summary>{e(k.t(TEXTE, "neu_kampagne"))}</summary>'
             f'<form method="post" action="{SEITE}/kampagne" class="editor">{_csrf()}{_monat_feld(erster)}'
             f'<p class="meta">{e(k.t(TEXTE, "kampagne_hinweis"))}</p>'
             + _feld(k, "f_name", f'<input type="text" name="name" maxlength="{NAME_MAX}" required>')
@@ -351,6 +351,8 @@ def _meldung(k: Kontext) -> str:
 
 async def bauen(k: Kontext) -> tuple[str, str]:
     k.hinweis = k.t(TEXTE, "hinweis")
+    k.aktionen = [(k.t(TEXTE, "neu_kampagne"), k.neu_ziel("kampagne"), False),
+                  (k.t(TEXTE, "neu_eintrag"), k.neu_ziel("eintrag"), True)]
     q = k.request.query_params
     erster = monat_lesen(q.get("monat"))
     art = q.get("art") if q.get("art") in ARTEN else None
@@ -393,10 +395,11 @@ async def bauen(k: Kontext) -> tuple[str, str]:
     else:
         agenda = f'<p class="leer">{e(k.t(TEXTE, "leer_auswahl" if eintraege else "leer_monat"))}</p>'
 
-    rumpf = (_meldung(k)
-             + f'<h2>{e(k.t(TEXTE, "kampagnen"))}</h2>{neu_kampagne_html(k, erster)}'
+    # die beiden Formulare oeffnen die Knoepfe im Kopf (?neu=eintrag / ?neu=kampagne) als Bereich oben
+    rumpf = (_meldung(k) + neu_eintrag_html(k, erster) + neu_kampagne_html(k, erster)
+             + f'<h2>{e(k.t(TEXTE, "kampagnen"))}</h2>'
              f'{kampagnen_html(k, kampagnen, erster)}'
-             f'<h2>{e(k.t(TEXTE, "kalender"))}</h2><p class="meta">{e(unter)}</p>{neu_eintrag_html(k, erster)}'
+             f'<h2>{e(k.t(TEXTE, "kalender"))}</h2><p class="meta">{e(unter)}</p>'
              f'{nav}<nav class="blaettern">{"".join(leiste)}</nav>{agenda}')
     return k.t(TEXTE, "titel"), rumpf
 

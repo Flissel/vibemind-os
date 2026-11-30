@@ -11,8 +11,8 @@ als Bearer an (bearerEnv). Die API prueft ihn gegen MARKETING_UI_KEY. Gesendet w
 was hinausgeht, gibt Sales in seinen Freigaben frei. Hilfe und Aufbau: huelle.py."""
 from __future__ import annotations
 
-from fastapi import APIRouter
-from fastapi.responses import RedirectResponse
+from fastapi import APIRouter, Request
+from fastapi.responses import RedirectResponse, Response
 
 from spaces.marketing.api.oberflaeche import (assistent, bestellen, editor, entwuerfe, huelle, marke, medien, newsletter,
                                               plan, podcast, reels, teilen, vorlagen, werkbank)
@@ -34,8 +34,20 @@ router.add_api_route("/", _start, methods=["GET"])
 router.add_api_route("/stil.css", huelle.stil, methods=["GET"])
 router.add_api_route("/sprache", huelle.sprache_setzen, methods=["POST"])
 router.add_api_route("/firma", huelle.firma_setzen, methods=["POST"])
+# Navigation (30.11.): die Listen von Entwuerfen und Editor sind in der Newsletter-Seite aufgegangen
+ZUR_NEWSLETTER_SEITE = ("/entwuerfe", "/editor")
+
+
+async def _zur_newsletter_seite(request: Request) -> Response:
+    fehler = huelle.zugang_fehler(request)
+    return fehler or RedirectResponse(newsletter.SEITE, status_code=303)
+
+
 for _pfad, _modul in SEITEN:
-    router.add_api_route(_pfad, huelle.seiten_route(_pfad, _modul.bauen), methods=["GET"])
+    if _pfad in ZUR_NEWSLETTER_SEITE:
+        router.add_api_route(_pfad, _zur_newsletter_seite, methods=["GET"])
+    else:
+        router.add_api_route(_pfad, huelle.seiten_route(_pfad, _modul.bauen), methods=["GET"])
 # Stufe B, Tag 1: Entwurf aus Vorlage anlegen und ansehen; die Vorschau im Rahmen traegt eine Signatur
 router.add_api_route("/vorlagen/anlegen", vorlagen.anlegen, methods=["POST"])
 router.add_api_route("/vorlagen/entwurf/{iid}", huelle.seiten_route("/vorlagen", vorlagen.entwurf_bauen),
