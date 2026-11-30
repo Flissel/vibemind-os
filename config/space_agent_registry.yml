@@ -20,6 +20,8 @@ spaces:
   # ─── Bubbles (canvas CRUD) ─────────────────────────────────────────
   bubbles:
     agent: brain-bubbles
+    # Reiter der App, zu dem dieses Gebiet gehoert (Abschnitt `reiter` unten); null = keiner.
+    reiter: ideas
     # Legacy input spelling only. Persisted/routed identity stays "bubbles".
     aliases: [shuttles]
     # ABSORB-5/6 (Phase 0): routing bindings derive from HERE (registry = SoT)
@@ -79,6 +81,8 @@ spaces:
   # ─── Ideas (notes inside bubbles) ───────────────────────────────────
   ideas:
     agent: brain-ideas
+    # Reiter der App, zu dem dieses Gebiet gehoert (Abschnitt `reiter` unten); null = keiner.
+    reiter: ideas
     # ABSORB-5/6 (Phase 0): routing bindings derive from HERE (registry = SoT)
     prefixes: [idea.]
     enabled: true
@@ -240,6 +244,8 @@ spaces:
   # ─── Coding (code gen + edits) ──────────────────────────────────────
   coding:
     agent: brain-coder
+    # Reiter der App, zu dem dieses Gebiet gehoert (Abschnitt `reiter` unten); null = keiner.
+    reiter: projects
     # ABSORB-5/6 (Phase 0): routing bindings derive from HERE (registry = SoT)
     prefixes: [code.]
     enabled: true
@@ -262,6 +268,8 @@ spaces:
   # ─── Desktop automation ─────────────────────────────────────────────
   desktop:
     agent: brain-desktop
+    # Reiter der App, zu dem dieses Gebiet gehoert (Abschnitt `reiter` unten); null = keiner.
+    reiter: desktop
     # ABSORB-5/6 (Phase 0): routing bindings derive from HERE (registry = SoT)
     prefixes: [desktop., web., messaging., openclaw.]
     keywords: ["screenshot|bildschirm|klick|browser|click"]
@@ -397,6 +405,8 @@ spaces:
   # ─── Research (web + ideas) ─────────────────────────────────────────
   research:
     agent: brain-researcher
+    # Reiter der App, zu dem dieses Gebiet gehoert (Abschnitt `reiter` unten); null = keiner.
+    reiter: ideas
     # ABSORB-5/6 (Phase 0): routing bindings derive from HERE (registry = SoT)
     prefixes: [research.]
     enabled: true
@@ -455,6 +465,8 @@ spaces:
   # einmalige Zeichen, das das Gehirn mit der Vorschau ausgestellt hat (spaces/research).
   recherche:
     agent: brain-recherche
+    # Reiter der App, zu dem dieses Gebiet gehoert (Abschnitt `reiter` unten); null = keiner.
+    reiter: ideas
     # Rechtetraeger: nur Ausweis und Rechte, kein Agent, der Nachrichten bearbeitet (Spec 8.3).
     rights_carrier: true
     prefixes: [recherche.]
@@ -478,6 +490,10 @@ spaces:
   # ─── Rowboat (Knowledge Graph) ──────────────────────────────────────
   rowboat:
     agent: rowboat-chat
+    # Reiter der App, zu dem dieses Gebiet gehoert (Abschnitt `reiter` unten); null = keiner.
+    reiter: roarboot
+    # Aeltere Schreibweise des Reiters; stand bisher fest in core/space_contract.py.
+    aliases: [roarboot]
     # ABSORB-5/6 (Phase 0): routing bindings derive from HERE (registry = SoT)
     prefixes: [rowboat.]
     enabled: true
@@ -505,6 +521,8 @@ spaces:
   # ─── Minibook (collaboration) ───────────────────────────────────────
   minibook:
     agent: brain-knowledge
+    # Reiter der App, zu dem dieses Gebiet gehoert (Abschnitt `reiter` unten); null = keiner.
+    reiter: null
     # ABSORB-5/6 (Phase 0): routing bindings derive from HERE (registry = SoT)
     prefixes: [minibook.]
     enabled: true
@@ -525,6 +543,8 @@ spaces:
   # ─── Schedule (APScheduler tasks) ───────────────────────────────────
   schedule:
     agent: brain-scheduler
+    # Reiter der App, zu dem dieses Gebiet gehoert (Abschnitt `reiter` unten); null = keiner.
+    reiter: orders
     # ABSORB-5/6 (Phase 0): routing bindings derive from HERE (registry = SoT)
     prefixes: [schedule.]
     keywords: ["termin|erinnerung|wecker|timer|schedule|reminder"]
@@ -547,6 +567,8 @@ spaces:
   # ─── n8n (workflow automation) ──────────────────────────────────────
   n8n:
     agent: brain-n8n
+    # Reiter der App, zu dem dieses Gebiet gehoert (Abschnitt `reiter` unten); null = keiner.
+    reiter: null
     # ABSORB-5/6 (Phase 0): routing bindings derive from HERE (registry = SoT)
     prefixes: [n8n.]
     keywords: ["workflow|automatisierung|n8n|automation"]
@@ -570,6 +592,8 @@ spaces:
   # (brain:GET:/api/cortex/thoughts, BrainSelfExecutor) und baut den Satz ohne Modell.
   thebrain:
     agent: null
+    # Reiter der App, zu dem dieses Gebiet gehoert (Abschnitt `reiter` unten); null = keiner.
+    reiter: thebrain
     generate_agent: false
     aliases: [the_brain]
     prefixes: [thebrain.]
@@ -590,6 +614,8 @@ spaces:
     # Rule: delegated work goes through the Captain (audited, ledger);
     # direct Codex sessions are the user's manual channel. No third path.
     agent: null                    # tool-only: no chat agent; `vibemind`
+    # Reiter der App, zu dem dieses Gebiet gehoert (Abschnitt `reiter` unten); null = keiner.
+    reiter: agentfarm
                                    # (openrouter) becomes obsolete, not replaced
     generate_agent: false         # Captain Cook is the runtime; no OpenFang agent.toml
     aliases: [autogen, captain_cook]
@@ -616,6 +642,8 @@ spaces:
     # Weg B (Entscheidung 2026-11-12): der Event-Bot (OpenClaw-Gateway) IST der
     # Agent. Es gibt keinen OpenFang-Agenten und keinen agent.toml.
     agent: null
+    # Reiter der App, zu dem dieses Gebiet gehoert (Abschnitt `reiter` unten); null = keiner.
+    reiter: events
     generate_agent: false
     aliases: [festival, orga, veranstaltung]
     prefixes: [event.]
@@ -641,6 +669,8 @@ spaces:
   # Auftragsbuchs fuer den Rechtetraeger brain-sales erreichbar.
   sales:
     agent: brain-sales
+    # Reiter der App, zu dem dieses Gebiet gehoert (Abschnitt `reiter` unten); null = keiner.
+    reiter: sales
     # Rechtetraeger: nur Ausweis und Rechte, kein Agent, der Nachrichten bearbeitet (Spec 8.3).
     rights_carrier: true
     prefixes: [sales.]
@@ -694,6 +724,8 @@ spaces:
   # ─── Learning (courses, adaptive practice, canvas) ─────────────────
   learning:
     agent: brain-learning
+    # Reiter der App, zu dem dieses Gebiet gehoert (Abschnitt `reiter` unten); null = keiner.
+    reiter: learning
     aliases: [learn, course, quiz]
     prefixes: [learning.]
     enabled: true
@@ -849,6 +881,8 @@ spaces:
   # ─── Musik (Musik-Studio: Sets und Videomusik) ──────────────────────
   musik:
     agent: brain-musik
+    # Reiter der App, zu dem dieses Gebiet gehoert (Abschnitt `reiter` unten); null = keiner.
+    reiter: null
     prefixes: [musik.]
     enabled: true
     description: "Musik-Studio: DJ-Sets und Videomusik aus den eigenen Songs bestellen, Auftraege zeigen, Musik in Laura unterlegen."
@@ -883,6 +917,8 @@ spaces:
   # ─── Video (generation + vision) ────────────────────────────────────
   video:
     agent: brain-video
+    # Reiter der App, zu dem dieses Gebiet gehoert (Abschnitt `reiter` unten); null = keiner.
+    reiter: video
     # ABSORB-5/6 (Phase 0): routing bindings derive from HERE (registry = SoT)
     prefixes: [video.]
     enabled: true
@@ -903,6 +939,8 @@ spaces:
   # ─── Flowzen (wellness, check-ins) ──────────────────────────────────
   flowzen:
     agent: brain-wellness
+    # Reiter der App, zu dem dieses Gebiet gehoert (Abschnitt `reiter` unten); null = keiner.
+    reiter: flowzen
     # ABSORB-5/6 (Phase 0): routing bindings derive from HERE (registry = SoT)
     prefixes: [rose.]
     enabled: true
@@ -917,6 +955,8 @@ spaces:
   # ─── MiroFish (prediction + graphs) ─────────────────────────────────
   mirofish:
     agent: brain-forecaster
+    # Reiter der App, zu dem dieses Gebiet gehoert (Abschnitt `reiter` unten); null = keiner.
+    reiter: mirofish
     # ABSORB-5/6 (Phase 0): routing bindings derive from HERE (registry = SoT)
     prefixes: [mirofish.]
     enabled: true
@@ -931,3 +971,106 @@ spaces:
       mirofish.status:       { tool: 'mirofish:status',       required_params: [job_id] }
       mirofish.evaluate:     { tool: 'mirofish:evaluate',     required_params: [simulation_id] }
       mirofish.interview:    { tool: 'mirofish:interview',    required_params: [simulation_id, agent_id, prompt] }
+
+# ─── Reiter der App (Gehirn-Plan, Schritt 3a) ───────────────────────────────
+# Die Bereiche, wie die App sie als Reiter fuehrt (renderer/index.html, external-spaces.js).
+# Oben stehen die GEBIETE der Agenten; jedes nennt mit `reiter:` den Reiter, zu dem es gehoert.
+# Mehrere Gebiete koennen zu einem Reiter gehoeren (bubbles, ideas, research, recherche -> ideas).
+#
+# Einzige Quelle fuer das Zuordnen im Gehirn (core/bereiche.py). Daraus entstehen:
+#   core/verstehen.SPACES, _ALIASE, OHNE_WEG      core/antwort_ziel.app_bereich
+#   core/space_contract.CANONICAL_ALIASES         core/intent_envelope.normalize_space_id
+#
+#   name          Anzeigename in Saetzen des Gehirns
+#   aliases       andere Schreibweisen des Reiters (Namen von Gebieten stehen oben, nicht hier)
+#   faehigkeiten  Vorsilben oder ganze Namen der Faehigkeiten dieses Reiters; der erste Reiter,
+#                 der passt, gewinnt - die Reihenfolge der Reiter zaehlt
+#   beispiele     Saetze, die in diesem Reiter nachweislich laufen (fester Weg, kein Planer)
+#   ohne_weg      true: es gibt noch keinen Weg; das Gehirn sagt das ehrlich
+#
+# Nach einer Aenderung: python -m core.bereiche  (schreibt core/bereiche_stand.json neu)
+reiter:
+  ideas:
+    name: "Ideen"
+    aliases: [ideen]
+    faehigkeiten: [idea., idea_, ideen_, bubble., bubble_, aenderung_zurueck, bewertung_begruenden, bewertung_entfernen]
+    beispiele:
+      - "Zeig die Notizen dieser Bubble"
+      - "Halt fest: Preise im Januar prüfen"
+      - "Ordne die Notizen im Raster"
+  projects:
+    name: "Project Space"
+    aliases: [project]
+    faehigkeiten: [code_, coding_]
+    ohne_weg: true
+    beispiele:
+      - "Wie ist der Stand im Project Space?"
+      - "Zeig mir die letzten Läufe"
+      - "Zeig mir das Ergebnis des letzten Laufs"
+  desktop:
+    name: "Desktop"
+    faehigkeiten: [desktop_, desktop.]
+    beispiele:
+      - "Welche Fenster sind offen?"
+  swedesign:
+    name: "SWE Design"
+    aliases: [swe_design, swe-design]
+    ohne_weg: true
+  roarboot:
+    name: "Rowboat"
+    faehigkeiten: [rowboat_, rowboat.]
+    beispiele:
+      - "Welche Agenten gibt es in Rowboat?"
+  # Die schedule-Faehigkeiten gehoeren nur den Auftraegen (orders): eine Vorsilbe, ein Bereich
+  # (Routing-Papier 24.11.2026; vorher stand sie bei beiden, und der erste Treffer gewann).
+  clawport:
+    name: "Dashboard"
+    aliases: [dashboard]
+    beispiele:
+      - "Welche geplanten Aufgaben gibt es?"
+  video:
+    name: "Video Studio"
+    faehigkeiten: [video_, video.]
+  agentfarm:
+    name: "Agent Farm"
+    faehigkeiten: [agentfarm_, agentfarm.]
+    ohne_weg: true
+  thebrain:
+    name: "The Brain"
+    faehigkeiten: [thebrain_, thebrain.]
+    beispiele:
+      - "Woran denkt das Gehirn gerade?"
+  flowzen:
+    name: "Blue Rose"
+    aliases: [bluerose, wellness]
+    faehigkeiten: [rose., rose_, flowzen]
+  mirofish:
+    name: "MiroFish"
+    faehigkeiten: [mirofish., mirofish_]
+  sales:
+    name: "Sales"
+    faehigkeiten: [sales., sales_]
+    beispiele:
+      - "Welche Termine habe ich heute?"
+      - "Was liegt in den Freigaben?"
+      - "Hab ich neue Nachrichten?"
+  marketing:
+    name: "Marketing"
+    faehigkeiten: [marketing., marketing_]
+    ohne_weg: true
+  learning:
+    name: "Lernen"
+    aliases: [lernen]
+    faehigkeiten: [learning., learning_]
+    ohne_weg: true
+  events:
+    name: "Events"
+    faehigkeiten: [event., event_]
+    ohne_weg: true
+  orders:
+    name: "Aufträge"
+    aliases: [auftraege, aufträge]
+    faehigkeiten: [schedule_, schedule.]
+    beispiele:
+      - "Zeig meine Aufträge"
+      - "Welche Aufträge laufen gerade?"

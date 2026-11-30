@@ -35,48 +35,22 @@ class Space:
     faehigkeiten: Tuple[str, ...] = field(default=())
 
 
-# Kennungen wie die App sie fuehrt (renderer/index.html, external-spaces.js).
-SPACES: Dict[str, Space] = {
-    "ideas": Space("Ideen", (
-        "Zeig die Notizen dieser Bubble",
-        "Halt fest: Preise im Januar prüfen",
-        "Ordne die Notizen im Raster",
-    ), ("idea.", "idea_", "ideen_", "bubble.", "bubble_", "aenderung_zurueck", "bewertung_begruenden",
-        "bewertung_entfernen")),
-    "projects": Space("Project Space", (
-        "Wie ist der Stand im Project Space?",
-        "Zeig mir die letzten Läufe",
-        "Zeig mir das Ergebnis des letzten Laufs",
-    ), ("code_", "coding_")),
-    "desktop": Space("Desktop", ("Welche Fenster sind offen?",), ("desktop_", "desktop.")),
-    "swedesign": Space("SWE Design"),
-    "roarboot": Space("Rowboat", ("Welche Agenten gibt es in Rowboat?",), ("rowboat_", "rowboat.")),
-    # Die schedule-Faehigkeiten gehoeren nur den Auftraegen (orders): eine Vorsilbe, ein Bereich
-    # (Routing-Papier 24.11.2026; vorher stand sie bei beiden, und der erste Treffer gewann).
-    "clawport": Space("Dashboard", ("Welche geplanten Aufgaben gibt es?",)),
-    "video": Space("Video Studio", (), ("video_", "video.")),
-    "agentfarm": Space("Agent Farm", (), ("agentfarm_", "agentfarm.")),
-    "thebrain": Space("The Brain", ("Woran denkt das Gehirn gerade?",), ("thebrain_", "thebrain.")),
-    "flowzen": Space("Blue Rose", (), ("rose.", "rose_", "flowzen")),
-    "mirofish": Space("MiroFish", (), ("mirofish.", "mirofish_")),
-    "sales": Space("Sales", (
-        "Welche Termine habe ich heute?",
-        "Was liegt in den Freigaben?",
-        "Hab ich neue Nachrichten?",
-    ), ("sales.", "sales_")),
-    "marketing": Space("Marketing", (), ("marketing.", "marketing_")),
-    "learning": Space("Lernen", (), ("learning.", "learning_")),
-    "events": Space("Events", (), ("event.", "event_")),
-    "orders": Space("Aufträge", ("Zeig meine Aufträge", "Welche Aufträge laufen gerade?"), ("schedule_", "schedule.")),
-}
+# Die Reiter der App stehen im Verzeichnis der Bereiche (config/space_agent_registry.yml,
+# Abschnitt ``reiter``); core/bereiche.py liest es. Hier steht keine eigene Tabelle mehr
+# (Gehirn-Plan, Schritt 3a): Name, Beispielsaetze und Faehigkeiten je Reiter, in der
+# Reihenfolge der Datei - der erste Reiter, dessen Vorsilbe passt, gewinnt.
+def _aus_dem_verzeichnis():
+    from . import bereiche
 
-# Andere Schreibweisen (Verzeichnis, aeltere App-Staende) auf die Kennung der App.
-_ALIASE = {
-    "ideen": "ideas", "bubbles": "ideas", "coding": "projects", "project": "projects",
-    "rowboat": "roarboot", "dashboard": "clawport", "bluerose": "flowzen", "wellness": "flowzen",
-    "lernen": "learning", "auftraege": "orders", "aufträge": "orders", "schedule": "orders",
-    "event-management": "events", "swe_design": "swedesign", "swe-design": "swedesign",
-}
+    v = bereiche.verzeichnis()
+    spaces = {kennung: Space(r["name"], tuple(r["beispiele"]), tuple(r["faehigkeiten"]))
+              for kennung, r in v.reiter.items()}
+    return spaces, dict(v.reiter_von), frozenset(v.ohne_weg)
+
+
+# SPACES: Kennungen wie die App sie fuehrt. _ALIASE: jeder andere bekannte Name (Schreibweise,
+# Gebiet eines Agenten) auf die Kennung der App. _OHNE_WEG_REITER: Reiter ohne laufenden Weg.
+SPACES, _ALIASE, _OHNE_WEG_REITER = _aus_dem_verzeichnis()
 
 FEHLERSATZ = "Das hat nicht geklappt. Geändert habe ich nichts, soweit ich sehe."
 ROH_ERFOLG_SATZ = "Der Schritt lief, aber die Antwort kann ich nicht lesbar wiedergeben."
@@ -126,7 +100,7 @@ def space_name(space: Optional[str]) -> str:
 # Spaces ohne laufenden Weg (Rundgang 23.11.2026 und Inventur der Lesewege): kein Dienst,
 # kein Werkzeug oder kein Agent, der eine Lesefrage dort beantworten kann.
 # The Brain hat seit 23.11. den festen Satz "Woran denkt das Gehirn gerade?" (core/feste_lesesaetze.py).
-OHNE_WEG = frozenset({"swedesign", "projects", "learning", "events", "marketing", "agentfarm"})
+OHNE_WEG = _OHNE_WEG_REITER       # aus dem Verzeichnis der Bereiche (ohne_weg: true)
 
 
 def _beispielteil(space: Optional[str]) -> str:

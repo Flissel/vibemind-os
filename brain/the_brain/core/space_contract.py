@@ -14,12 +14,6 @@ from typing import Any, Dict, Mapping, Optional, Tuple
 import yaml
 
 
-CANONICAL_ALIASES: Dict[str, str] = {
-    "autogen": "agentfarm",
-    "roarboot": "rowboat",
-    "shuttles": "bubbles",
-}
-
 _REGISTRY_ENV = "SPACE_AGENT_REGISTRY_PATH"
 _REGISTRY_RELATIVE = Path("config") / "space_agent_registry.yml"
 
@@ -65,6 +59,19 @@ def resolve_registry_path(start: Optional[Path] = None) -> Path:
     )
 
 
+def _kanonische_aliase() -> Dict[str, str]:
+    """Andere Schreibweise -> Gebiet, aus dem Feld ``aliases`` der Gebiete im Verzeichnis
+    (core/bereiche.py). Bis zum 30.11.2026 standen hier drei Eintraege fest im Code."""
+    try:
+        from .bereiche import verzeichnis
+
+        return dict(verzeichnis().gebiet_von)
+    except Exception:  # noqa: BLE001 - der Import dieses Moduls darf nie am Dateisystem scheitern
+        return {"autogen": "agentfarm", "roarboot": "rowboat", "shuttles": "bubbles"}
+
+
+# Steht bewusst unter resolve_registry_path: core/bereiche.py holt den Pfad von hier.
+CANONICAL_ALIASES: Dict[str, str] = _kanonische_aliase()
 
 @dataclass(frozen=True)
 class SpaceContract:

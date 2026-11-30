@@ -626,6 +626,8 @@
 # Reine Lese-Operation, keine DB-Mutation.
 - capability: component_requirements
   risiko: "umkehrbar?"
+  # Gebiet im Verzeichnis der Bereiche (Schritt 3a); der Name der Faehigkeit verraet es nicht.
+  space: ideas
   description: "list the required parts of a component, show what a component needs, was braucht eine Komponente, requirements for Auth or Payment_Layer, list gaps in the E-Ticketing bubble for a component"
   anchor_phrases:
     - "what does Auth need"
@@ -647,6 +649,8 @@
 
 - capability: component_note_write
   risiko: "heikel?"
+  # Gebiet im Verzeichnis der Bereiche (Schritt 3a); der Name der Faehigkeit verraet es nicht.
+  space: ideas
   description: "write a verified note into a named bubble, fill a component note with its spec, persist a component requirement as a canvas note, schreibe eine geprüfte Notiz in eine Bubble, fülle eine Komponenten-Note mit Inhalt"
   anchor_phrases:
     - "write the spec for Auth_Identity into the E-Ticketing bubble"
@@ -1954,6 +1958,8 @@
 
 - capability: browser_automation
   risiko: "heikel?"
+  # Gebiet im Verzeichnis der Bereiche (Schritt 3a); der Name der Faehigkeit verraet es nicht.
+  space: desktop
   description: "browse the web, navigate to a url, scrape a page, fill out a web form, click links in browser, take a screenshot of a website, do web research, login to a website, extract data from a webpage"
   anchor_phrases:
     - "navigate to https://example.com"
@@ -2018,6 +2024,8 @@
 # with rowboat-knowledge/supermemory and are NOT captured here.
 - capability: research_web
   risiko: "heikel?"
+  # Gebiet im Verzeichnis der Bereiche (Schritt 3a); der Name der Faehigkeit verraet es nicht.
+  space: research
   description: "research a topic on the web with cited external sources"
   anchor_phrases:
     - "research.web latest battery technology"
@@ -2032,6 +2040,8 @@
 
 - capability: research_scrape
   risiko: "heikel?"
+  # Gebiet im Verzeichnis der Bereiche (Schritt 3a); der Name der Faehigkeit verraet es nicht.
+  space: research
   description: "scrape a specific URL and return its content with source evidence"
   anchor_phrases:
     - "research.scrape https://example.com"
@@ -2046,6 +2056,8 @@
 
 - capability: research_summarize
   risiko: "heikel?"
+  # Gebiet im Verzeichnis der Bereiche (Schritt 3a); der Name der Faehigkeit verraet es nicht.
+  space: research
   description: "summarize externally retrieved research with source evidence"
   anchor_phrases:
     - "research.summarize this source"
@@ -2060,6 +2072,8 @@
 
 - capability: research_to_idea
   risiko: "heikel?"
+  # Gebiet im Verzeichnis der Bereiche (Schritt 3a); der Name der Faehigkeit verraet es nicht.
+  space: research
   description: "research a topic and persist a sourced result as an idea"
   anchor_phrases:
     - "research.to_idea quantum computing"
@@ -2196,6 +2210,8 @@
 
 - capability: minibook.discuss
   risiko: "heikel?"
+  # Gebiet im Verzeichnis der Bereiche (Schritt 3a); der Name der Faehigkeit verraet es nicht.
+  space: minibook
   description: "Creates a discussion post in a real Minibook project; does not change project lifecycle state."
   match_patterns:
     - "(?:minibook.{0,20})?(?:discuss|discussion|diskussion).+"
@@ -2208,6 +2224,8 @@
 
 - capability: minibook.collaborate
   risiko: "heikel?"
+  # Gebiet im Verzeichnis der Bereiche (Schritt 3a); der Name der Faehigkeit verraet es nicht.
+  space: minibook
   description: "Creates a collaboration task post inside Minibook without mutating authoritative project lifecycle data."
   match_patterns:
     - "(?:minibook.{0,20})?(?:collaborate|collaboration|zusammenarbeit).+"
@@ -2220,6 +2238,8 @@
 
 - capability: minibook.status
   risiko: "lesen?"
+  # Gebiet im Verzeichnis der Bereiche (Schritt 3a); der Name der Faehigkeit verraet es nicht.
+  space: minibook
   description: "Reads the configured Minibook service status through its deterministic MCP tool."
   match_patterns:
     - '(?:minibook\s+status|status\s+(?:of|von)\s+minibook)'
@@ -2233,6 +2253,8 @@
 
 - capability: minibook.list_projects
   risiko: "lesen?"
+  # Gebiet im Verzeichnis der Bereiche (Schritt 3a); der Name der Faehigkeit verraet es nicht.
+  space: minibook
   description: "Lists projects visible through the live Minibook API without changing them."
   match_patterns:
     - '(?:list|show|zeige|liste).{0,20}(?:minibook\s+)?projects|minibook\s+projekte'
