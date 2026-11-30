@@ -161,7 +161,9 @@ def test_bekannte_wege_des_zuordnens_bleiben():
     assert verstehen.faehigkeit_space("rowboat_status") == "roarboot"
     assert verstehen.faehigkeit_space("gibt_es_nicht") is None
     assert verstehen.space_aus_kontext({"space": "coding"}) == "projects"
-    assert verstehen.space_aus_kontext({"space": "ideas"}) == "ideas"
+    assert verstehen.space_aus_kontext({"space": "ideas", "bubble": {"id": "b-1"}}) == "ideas"
+    assert verstehen.space_aus_kontext({"space": "ideas"}) is None          # ohne Beleg gilt Ideen nicht
+    assert verstehen.space_aus_kontext({"space": "research"}) is None       # neuer Name, gleiche Vorsicht
     assert verstehen.space_aus_kontext({"space": "gibt_es_nicht"}) is None
     assert verstehen.space_name("orders") == "Aufträge"
 
