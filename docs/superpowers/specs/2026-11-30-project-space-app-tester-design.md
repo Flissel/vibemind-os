@@ -156,11 +156,16 @@ Runde > 3 ─► Meldung „endgültig gescheitert“
 
 ### 5. Meldung
 
-- **Weg:** wie im Sales eine WhatsApp-Nachricht, höchstens eine je Lauf, am Ende. Freigegeben vom
-  Betreiber am 30.11.
+- **Weg:** eine Nachricht aufs Handy, höchstens eine je Lauf, am Ende. Freigegeben vom Betreiber am
+  30.11.; über welchen Kanal, steht unten.
 - **Inhalt:** Titel des Auftrags, Ergebnis, Zahl der Runden, die offenen Punkte (höchstens 5) und ein
   Hinweis auf die Seite.
-- **Kanal:** offen, wartet auf den Betreiber.
+- **Kanal (Betreiber, 30.11.):** keine eigene WhatsApp-Kopplung und nicht der Kanal des Sales.
+  - Die Meldung geht über den Ereignisweg der App (`pipeline._melde`, heute vorbereitet, aber nicht
+    angeschlossen) an die VibeMind-App. Die leitet sie aufs Handy weiter.
+  - Den Coding-Teil baut dieses Vorhaben: das Ereignis mit Ergebnis, Runden und offenen Punkten.
+  - Die Weiterleitung in der VibeMind-App ist ein Vorschlag an die Koordination. Bis sie steht, ist
+    die Meldung auf der Seite und im Ereignisweg sichtbar.
 - **Abo-Zugang von `coding-claw`:** offen, wartet auf den Betreiber.
 
 ### 6. Seite
