@@ -103,7 +103,9 @@ const PRUEFUNG_ZUSTAND = {
 function pruefsatz(stand) {
   const p = stand.pruefung;
   if (!p || typeof p !== "object") return "";
-  const n = Math.min(REPARATUREN_MAX, Math.max(0, Number(p.runde || 0) - 1));
+  // runde zaehlt die Pruefdurchgaenge; waehrend in_reparatur laeuft die Reparatur dieser Runde schon.
+  const runde = Number(p.runde || 0);
+  const n = Math.min(REPARATUREN_MAX, Math.max(0, p.zustand === "in_reparatur" ? runde : runde - 1));
   const wort = PRUEFUNG_ZUSTAND[p.zustand] || "";
   return `Prüfung, Reparatur ${n} von ${REPARATUREN_MAX}${wort ? `: ${wort}` : ""}.`;
 }
@@ -424,13 +426,14 @@ async function repariereZurueck(auftrag, commit, knopf, meldung) {
   }
 }
 
-function rundenkarte(auftrag, lauf, bericht) {
+function rundenkarte(auftrag, lauf, bericht, beendet) {
   const li = el("li", null, "karte pruefrunde");
   const befund = bericht && bericht.befund;
   const kopf = el("div", null, "zeile");
   kopf.appendChild(el("h3", `Runde ${lauf.runde}`));
-  let ergebnis = "noch offen";
-  let zustand = "laeuft";
+  // Ist die Pruefung vorbei (oder nach einem Neustart geschlossen), ist eine Runde ohne Befund nicht mehr offen.
+  let ergebnis = beendet ? "nicht geprüft" : "noch offen";
+  let zustand = beendet ? "fehlgeschlagen" : "laeuft";
   if (befund) {
     const gruen = befund.gesamt === "gruen" && !befund.unvollstaendig;
     ergebnis = gruen ? "bestanden" : "nicht bestanden";
@@ -483,7 +486,15 @@ function rundenkarte(auftrag, lauf, bericht) {
 
 async function ladePruefung(auftrag) {
   const antwort = await holen(`/api/pruefung?auftrag=${encodeURIComponent(auftrag)}`);
-  if (!antwort.ok || auftrag !== gewaehlt) return;
+  if (auftrag !== gewaehlt) return;
+  if (!antwort.ok) {
+    // Nichts Altes eines anderen Laufs stehen lassen.
+    pruefungFuer = auftrag;
+    pruefungGezeigt = "";
+    document.getElementById("pruefung-satz").textContent = "Die Prüfung ließ sich gerade nicht laden.";
+    leeren(document.getElementById("pruefung-runden"));
+    return;
+  }
   const roh = JSON.stringify(antwort.daten);
   if (pruefungFuer === auftrag && roh === pruefungGezeigt) return;
   pruefungFuer = auftrag;
@@ -498,7 +509,8 @@ async function ladePruefung(auftrag) {
   const berichte = new Map((antwort.daten.runden || []).map((r) => [r.runde, r]));
   const laeufe = stand && Array.isArray(stand.runden) ? stand.runden : [];
   for (const lauf of laeufe) {
-    ziel.appendChild(rundenkarte(auftrag, lauf, berichte.get(lauf.runde) || { befund: null, bilder: [] }));
+    const beendet = !["wartet_auf_sandbox", "in_pruefung", "in_reparatur"].includes(stand.zustand);
+    ziel.appendChild(rundenkarte(auftrag, lauf, berichte.get(lauf.runde) || { befund: null, bilder: [] }, beendet));
   }
 }
 

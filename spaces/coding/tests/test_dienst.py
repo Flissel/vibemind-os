@@ -647,6 +647,22 @@ def test_bild_ausserhalb_des_pruefordners_wird_nicht_geliefert(tmp_path: Path) -
     assert dienst.lesen("/api/pruefung/bild?auftrag=c-test-0001&runde=3&datei=1.png")[0] == 404
 
 
+def test_pruefordner_als_symlink_wird_nicht_gelesen(tmp_path: Path) -> None:
+    import shutil
+
+    projekt = _pruefung_auftrag()
+    fremd = tmp_path / "fremd"
+    (fremd / "runde-1").mkdir(parents=True)
+    (fremd / "runde-1" / "1.png").write_bytes(PNG)
+    shutil.rmtree(projekt / "pruefung")
+    try:
+        (projekt / "pruefung").symlink_to(fremd, target_is_directory=True)
+    except (OSError, NotImplementedError):
+        pytest.skip("Symlinks nicht erlaubt")
+    assert dienst.lesen("/api/pruefung/bild?auftrag=c-test-0001&runde=1&datei=1.png")[0] == 404
+    assert dienst.pruefung_lesen("c-test-0001")["runden"] == []
+
+
 def test_bild_kommt_ueber_http_mit_bildtyp_und_csp(laufend: Tuple[str, dienst.Aufsicht]) -> None:
     url, _ = laufend
     _pruefung_auftrag()

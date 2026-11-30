@@ -450,24 +450,47 @@ def _befund_sicht(roh: Any) -> Optional[Dict[str, Any]]:
         "unvollstaendig": bool(roh.get("unvollstaendig")), "grund": _kurz(roh.get("grund", ""), 300)}
 
 
+def _pruefordner(auftrag: Dict[str, Any]) -> Optional[Path]:
+    """``<projektordner>/pruefung``, nur wenn es ein echtes Verzeichnis im aufgeloesten Projektordner ist (kein Symlink)."""
+    if not auftrag.get("projektordner"):
+        return None
+    try:
+        projekt = Path(str(auftrag["projektordner"])).resolve()
+        wurzel = projekt / "pruefung"
+        if wurzel.is_symlink() or not wurzel.is_dir() or not wurzel.resolve().is_relative_to(projekt):
+            return None
+    except OSError:
+        return None
+    return wurzel
+
+
+def _echte_datei(pfad: Path, wurzel: Path) -> bool:
+    """Datei ohne Symlink auf dem Weg ab ``wurzel`` und aufgeloest innerhalb von ``wurzel``."""
+    try:
+        return (not pfad.is_symlink() and not pfad.parent.is_symlink() and pfad.is_file()
+                and pfad.resolve().is_relative_to(wurzel))
+    except OSError:
+        return False
+
+
 def pruefung_lesen(auftrag_id: str) -> Dict[str, Any]:
     """Das Feld ``pruefung`` des Auftrags und je Runde Befund und Namen der Screenshots (nie Pfade)."""
     auftrag = pipeline._laden(auftrag_id)
     stand = auftrag.get("pruefung") if isinstance(auftrag.get("pruefung"), dict) else None
     runden: List[Dict[str, Any]] = []
-    wurzel = Path(str(auftrag.get("projektordner") or "")) / "pruefung" if auftrag.get("projektordner") else None
+    wurzel = _pruefordner(auftrag)
     for nr in range(1, RUNDEN_MAX + 1):
         ordner = wurzel / f"runde-{nr}" if wurzel else None
-        if ordner is None or not ordner.is_dir():
+        if ordner is None or ordner.is_symlink() or not ordner.is_dir():
             continue
         befund = None
         datei = ordner / "befund.json"
         try:
-            if datei.is_file() and datei.stat().st_size <= BEFUND_MAX:
+            if _echte_datei(datei, wurzel) and datei.stat().st_size <= BEFUND_MAX:
                 befund = _befund_sicht(json.loads(datei.read_text(encoding="utf-8")))
         except (OSError, ValueError):
             befund = None
-        bilder = sorted((p.name for p in ordner.iterdir() if p.is_file() and BILD_NAME.fullmatch(p.name)),
+        bilder = sorted((p.name for p in ordner.iterdir() if BILD_NAME.fullmatch(p.name) and _echte_datei(p, wurzel)),
                         key=lambda name: int(name.split(".")[0]))
         runden.append({"runde": nr, "befund": befund, "bilder": bilder})
     return {"pruefung": stand, "runden": runden}
@@ -477,13 +500,12 @@ def pruefung_bild(auftrag_id: str, runde: str, datei: str) -> Tuple[int, str, by
     """Ein Screenshot: nur ``<n>.png`` aus ``<projektordner>/pruefung/runde-<1..4>/``, nie ausserhalb."""
     if not BILD_RUNDE.fullmatch(runde) or not BILD_NAME.fullmatch(datei):
         return _json(400, {"error": "ungueltige_angabe"})
-    auftrag = pipeline._laden(auftrag_id)
-    if not auftrag.get("projektordner"):
+    wurzel = _pruefordner(pipeline._laden(auftrag_id))
+    if wurzel is None:
         return _json(404, {"error": "kein_bild"})
-    wurzel = (Path(str(auftrag["projektordner"])) / "pruefung").resolve()
-    pfad = (wurzel / f"runde-{runde}" / datei).resolve()
+    pfad = wurzel / f"runde-{runde}" / datei
     try:
-        if not pfad.is_relative_to(wurzel) or not pfad.is_file() or pfad.stat().st_size > BILD_MAX:
+        if not _echte_datei(pfad, wurzel) or pfad.stat().st_size > BILD_MAX:
             return _json(404, {"error": "kein_bild"})
         return 200, "image/png", pfad.read_bytes()
     except OSError:
