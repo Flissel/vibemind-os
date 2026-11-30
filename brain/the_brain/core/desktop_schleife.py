@@ -87,6 +87,18 @@ class FreigabeAusstehend(Exception):
     ``except WerkzeugFehler`` der Schleife darf ihn schlucken; die Schleife haelt an."""
 
 
+# So beginnt der Text, den der Hermes-Dienst statt einer Antwort liefert, wenn sein Modellaufruf
+# scheitert (gemessen 30.11.2026: "API call failed after 3 retries: HTTP 502 ..."), z. B. weil der
+# Budget-Shim den Lauf ablehnt oder die Anmeldung fehlt. Das ist kein Vorschlag des Agenten.
+_DENKER_FEHLER = ("api call failed", "budget: abgelehnt")
+
+
+def denker_fehlertext(text: Any) -> bool:
+    """Ist das eine Fehlermeldung des Modellwegs statt einer Antwort des denkenden Agenten?"""
+    anfang = " ".join(str(text or "").split())[:200].lower()
+    return anfang.startswith(_DENKER_FEHLER)  # nur am Anfang: im Ergebnis eines Agenten darf der Text vorkommen
+
+
 def _fensterliste(roh: Any) -> list[dict[str, str]]:
     """Programm und Titel der sichtbaren, nicht gesperrten Fenster (nur zur Orientierung)."""
     liste = []
@@ -244,6 +256,16 @@ def fuehre_aufgabe(
                                      "Der gewaehlte Eintrag ist danach nicht ausgewaehlt.")
                 vermerk(f"Runde {runde}: Auswahl " + ("bestaetigt" if bestaetigt else "nicht pruefbar"))
 
+            # Budget VOR jedem Agentenlauf neu lesen: Der Waechter bucht je Lauf eine Zeile, und
+            # eine Aufgabe darf die Tagesgrenze auch mittendrin nicht ueberschreiten. Ist der Rest
+            # nicht lesbar, gilt er als 0 (kein Lauf).
+            try:
+                rest_jetzt = int(budget_rest())
+            except Exception:  # noqa: BLE001
+                rest_jetzt = 0
+            if rest_jetzt < 1:
+                return abschluss("fehlgeschlagen", "budget_erschoepft",
+                                 "Das Tagesbudget des Desktop-Agenten ist aufgebraucht.")
             laeufe += 1
             try:
                 antwort = agent(_frage(auftrag, runde, runden, list(stand.get("schritte") or []), text, elemente,
@@ -437,6 +459,10 @@ def anschluss(*, tagesrest: Callable[[], int], laufzeit: Optional[Mapping[str, A
             ergebnis = ergebnis.get("response")
         if not isinstance(ergebnis, str):
             raise RuntimeError(f"{denker} lieferte keinen Text")
+        if denker_fehlertext(ergebnis):
+            # Sonst pruefte der Vertrag die Fehlermeldung als Vorschlag, lehnte sie ab und fragte
+            # ein zweites Mal: ein weiterer Lauf fuer nichts.
+            raise AgentOhneAntwort(f"{denker}: Modellweg meldet einen Fehler")
         return ergebnis
 
     return {"werkzeug": werkzeug, "agent": agent, "budget_rest": tagesrest}

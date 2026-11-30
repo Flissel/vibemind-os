@@ -1211,8 +1211,32 @@ def test_status_und_aufgabe_als_fester_satz(echt):
     satz = antwort_fuer_desktop("desktop_status", True, _umschlag(echt, "desktop_status"), None)
     assert satz.endswith("Letzte Aufgabe: abgebrochen."), satz
     satz = antwort_fuer_desktop("desktop_task_status", True, _umschlag(echt, "desktop_task_status", {"task_id": kennung}), None)
-    assert satz == f"Aufgabe „{AUFTRAG}“ ist abgebrochen, 0 Schritte."
+    assert satz == f"Aufgabe „{AUFTRAG}“ ist abgebrochen, 0 Schritte. Grund: „x“"
     _ohne_interna(satz)
+
+
+def test_aufgabe_nennt_grund_und_ergebnis(echt):
+    """Lauf 47: Die App zeigte nur "abgebrochen, 0 Schritte" bzw. "ist fertig, 0 Schritte"."""
+    from core.desktop_antwort import MAX_ERGEBNIS_ZITAT, antwort_fuer_desktop
+
+    def satz_nach(zustand, ergebnis):
+        kennung = echt.start()
+        echt.werkzeug("desktop_task_finish", {"task_id": kennung, "state": zustand, "result": ergebnis})
+        return antwort_fuer_desktop("desktop_task_status", True,
+                                    _umschlag(echt, "desktop_task_status", {"task_id": kennung}), None)
+
+    fertig = satz_nach("fertig", "Im Fenster stehen vier Knöpfe.")
+    assert fertig == f"Aufgabe „{AUFTRAG}“ ist fertig, 0 Schritte. Ergebnis: „Im Fenster stehen vier Knöpfe.“"
+    abbruch = satz_nach("abgebrochen", "Der Editor ist nicht das aktive Fenster.")
+    assert abbruch.endswith("ist abgebrochen, 0 Schritte. Grund: „Der Editor ist nicht das aktive Fenster.“")
+    fehler = satz_nach("fehlgeschlagen", "Das Tagesbudget des Desktop-Agenten ist aufgebraucht.")
+    assert "ist fehlgeschlagen, 0 Schritte. Grund: „Das Tagesbudget" in fehler
+    lang = satz_nach("fertig", "wort " * 200)
+    assert lang.endswith("…“") and len(lang) < MAX_ERGEBNIS_ZITAT + 120
+    for satz in (fertig, abbruch, fehler, lang):
+        _ohne_interna(satz)
+    # ohne Text bleibt der Satz wie bisher
+    assert satz_nach("fertig", "").endswith("ist fertig, 0 Schritte.")
 
 
 def test_bildschirm_lesen_gekuerzt_und_foto_ohne_pfad():
@@ -1916,3 +1940,49 @@ def test_ein_klick_ausserhalb_der_gelesenen_elemente_bleibt_abgelehnt(echt):
         j(aktion="abbruch", grund="Dort darf ich nicht klicken."),
     ))
     assert ergebnis["zustand"] == "abgebrochen" and echt.dienst_aufrufe == []
+
+
+# ── Budget je Runde (Lauf 47: der Zaehler fuer hermes-desktop blieb 0) ────────────────────────────
+
+
+def test_das_budget_wird_vor_jeder_runde_neu_gelesen(echt):
+    kennung = echt.start()
+    reste = iter([3, 1, 0])  # vor dem Start, vor Runde 1, vor Runde 2
+    ergebnis = echt.lauf(kennung, echt.agent_mit(j(aktion="wait", seconds=0, warum="warten")),
+                         budget_rest=lambda: next(reste))
+    assert (ergebnis["zustand"], ergebnis["grund"], ergebnis["agentenlaeufe"]) == ("fehlgeschlagen", "budget_erschoepft", 1)
+    assert len(echt.fragen) == 1  # in Runde 2 wurde der Agent nicht mehr gefragt
+    assert echt.buch(kennung)["zustand"] == "fehlgeschlagen"
+
+
+def test_unlesbares_budget_mitten_im_lauf_heisst_kein_weiterer_lauf(echt):
+    kennung = echt.start()
+    aufrufe = []
+
+    def rest():
+        aufrufe.append(1)
+        if len(aufrufe) >= 3:
+            raise OSError("Zaehldatei nicht lesbar")
+        return 5
+
+    ergebnis = echt.lauf(kennung, echt.agent_mit(j(aktion="wait", seconds=0, warum="warten")), budget_rest=rest)
+    assert (ergebnis["grund"], ergebnis["agentenlaeufe"]) == ("budget_erschoepft", 1)
+
+
+def test_fehlermeldung_des_modellwegs_ist_kein_vorschlag():
+    from core.desktop_schleife import denker_fehlertext
+    assert denker_fehlertext("API call failed after 1 retries: HTTP 502: budget: abgelehnt (tagesgrenze)")
+    assert denker_fehlertext("  api call failed after 3 retries: HTTP 502")
+    assert denker_fehlertext("budget: abgelehnt (not_aus) fuer hermes-desktop")
+    assert not denker_fehlertext(j(aktion="abbruch", grund="Der Editor ist nicht aktiv."))
+    assert not denker_fehlertext(j(aktion="fertig", ergebnis="Im Fenster steht: API call failed, bitte neu laden."))
+    assert not denker_fehlertext("") and not denker_fehlertext(None)
+
+
+def test_hermes_profil_spricht_den_shim_mit_budget_an_und_wiederholt_nicht():
+    import yaml
+    profil = yaml.safe_load((ROOT / "spaces/desktop/hermes/config.yaml").read_text(encoding="utf-8"))
+    assert profil["model"]["base_url"] == "http://127.0.0.1:8149/v1"  # nicht der Shim ohne Budget (:8114)
+    assert profil["model"]["default"] == "claude-code-sonnet"
+    assert profil["agent"]["api_max_retries"] == 1
+    assert profil["mcp_servers"] == {} and profil["platform_toolsets"] == {"api_server": [], "cli": []}
