@@ -150,7 +150,11 @@ TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "desktop_screenshot",
-        "description": "Read-only: save a picture of one monitor (1 = primary) and return its path, size and checksum.",
+        "description": (
+            "Read-only: save a picture of one monitor (1 = primary) and return its path, size and checksum. "
+            "Refused with gesperrt while a window on the block list is visible or active (password managers, "
+            "banking, private browser windows, login fields): no picture is taken."
+        ),
         "inputSchema": {
             "type": "object",
             "properties": {"monitor": {"type": "integer", "minimum": 1, "maximum": 8, "default": 1}},
@@ -618,6 +622,14 @@ def _find(arguments: Mapping[str, Any]) -> dict[str, Any]:
 def _screenshot(arguments: Mapping[str, Any]) -> dict[str, Any]:
     _nur(arguments, {"monitor"})
     monitor = _ganzzahl({"monitor": arguments.get("monitor", 1)}, "monitor", lo=1, hi=8)
+    # Gleiche Regel wie beim Bildschirmtext: Ein Bild zeigt ALLE sichtbaren Fenster. Kein Bild, wenn
+    # eines nach Programm oder Titel gesperrt ist oder das aktive Fenster die Element-Pruefung nicht
+    # besteht. Lassen sich die Elemente nicht pruefen, wirft _aktives_fenster: ebenfalls kein Bild.
+    # Der Bild-Dienst wird dann gar nicht gefragt, und es entsteht keine Datei.
+    _, eines_gesperrt = _sichtbare_fenster()
+    if eines_gesperrt or _aktives_fenster() is None:
+        raise ToolError("gesperrt: kein Bildschirmfoto, solange ein gesperrtes Fenster "
+                        "(Kennwort, Bank, Anmeldung oder privat) sichtbar ist")
     antwort = _http("GET", f"/api/desktop/screenshot?monitor={monitor}", timeout=LESE_TIMEOUT)
     bild = (antwort.get("screenshot") or {}) if isinstance(antwort, Mapping) else {}
     try:
