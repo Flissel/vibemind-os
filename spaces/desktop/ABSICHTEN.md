@@ -43,20 +43,37 @@ desktop:
 | `desktop.screenshot` | "Mach einen Screenshot." / "Bildschirmfoto vom zweiten Monitor." | `desktop_screenshot`, optional `monitor` | fest |
 | `desktop.task.status` | "Wie weit ist die Desktop-Aufgabe?" / "Was hat der Desktop-Agent zuletzt getan?" | `desktop_task_status`, optional `task_id` | fest |
 | `desktop.task.stop` | "Brich die Desktop-Aufgabe ab." / "Stopp, nicht weiterklicken." | `desktop_task_finish`, `task_id`, `state: abgebrochen` | fest (`task_id` aus `desktop_task_status`) |
-| `desktop.task` | "Öffne den Editor und schreibe Hallo." / "Klick im Browser auf Anmelden." / "Scroll in dem Fenster nach unten und lies mir den letzten Absatz vor." | Schritt 1: `desktop_task_start`, `task`. Schritt 2: Auftrag an `brain-desktop` mit `task_id` und `task` | Schritt 1 fest, Schritt 2 **Modell** |
+| `desktop.task` | "Desktop-Aufgabe: Öffne den Editor und schreibe Hallo." / "Desktop-Aufgabe: Klick im Browser auf Anmelden." / "Desktop-Aufgabe: Scroll in dem Fenster nach unten und lies mir den letzten Absatz vor." | Schritt 1: `desktop_task_start`, `task`. Schritt 2: Auftrag an `brain-desktop` mit `task_id` und `task` | Schritt 1 fest, Schritt 2 **Modell** |
 
 Einzelne Handgriffe ("klick auf X", "tippe Y", "drücke Enter") sind keine eigenen Absichten
 mehr, sondern `desktop.task`. Ein Klick braucht immer erst einen Blick auf den Bildschirm,
 also ein Modell, und soll im Aufgabenbuch stehen.
+
+**Der Vorsatz ist Pflicht.** Eine Desktop-Aufgabe startet nur, wenn der Satz mit
+`Desktop-Aufgabe:` beginnt (auch `Desktop Aufgabe:` oder `Desktopaufgabe:`, Groß- und
+Kleinschreibung egal). So steht es im Code: `match_patterns` von `desktop_task_start` in
+`brain/the_brain/data/capabilities.yaml` und `_VORSATZ` in
+`brain/the_brain/core/desktop_schleife_contract.py`. Ins Aufgabenbuch kommt der Satz ohne den
+Vorsatz.
+
+Ohne Vorsatz gibt es keinen festen Weg zur Schleife (gemessen 30.11.2026, Lauf 46):
+- "Öffne den Editor und schreibe Hallo Welt" hat zwei Kommando-Verben; der Kurzweg gibt solche
+  Sätze an den Planer ab (`_looks_like_multi_action` in `web/routers/introspection.py`), und
+  der kennt keinen Weg: "Das habe ich nicht verstanden", ein Modellaufruf verbraucht.
+- "Lies mir vor, was im Fenster steht" trifft kein Muster; der Planer antwortet ohne Werkzeug.
+- Einzige Ausnahme ist `desktop_skill` mit festen Programmnamen ("Öffne Chrome", dazu excel,
+  word, powerpoint, outlook, firefox); dort ist der ganze Satz der Auftrag.
+Mit Vorsatz zählt das Verb nach dem Doppelpunkt nicht als Kommando-Verb, auch zwei Verben gehen
+dann über den Kurzweg.
 
 ## Wie ein getippter Satz zur Aufgabe wird (Weg 2: das Gehirn führt)
 
 Felix, 23.11.: "Weg 2, Gehirn führt". `brain-desktop` hat keine Werkzeuge. `--safe-mode`
 bleibt für alle Agenten, wie es ist.
 
-Beispiel: "Öffne den Editor und schreibe Hallo Welt."
+Beispiel: "Desktop-Aufgabe: Öffne den Editor und schreibe Hallo Welt."
 
-1. Das Gehirn erkennt `desktop.task`, nur aus getippter Eingabe.
+1. Das Gehirn erkennt `desktop.task` am Vorsatz `Desktop-Aufgabe:`, nur aus getippter Eingabe.
 2. Fester Aufruf `mcp:brain-desktop:spaces-desktop:desktop_task_start` mit `{task: "<Satz>"}`
    → liefert `id`. Ab hier zeigt die App "läuft" (Abnahmepunkt 6).
 3. Die Schleife im Gehirn (`brain/the_brain/core/desktop_schleife.py`), je Runde:
