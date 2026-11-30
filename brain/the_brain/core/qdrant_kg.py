@@ -220,6 +220,17 @@ BRAIN_COLLECTIONS = ("episodic", "semantic", "procedural", "state")
 # Embedder — 3072-dim, embedding-service client, lazy-loaded
 # ──────────────────────────────────────────────────────────────────────
 
+class EinbettenGestoert(RuntimeError):
+    """Der Einbettungsdienst gilt gerade als gestoert. Es wurde nicht gefragt und nicht gewartet."""
+
+
+def _zeit_aus_umgebung(name: str, vorgabe: float, hoechstens: float = 300.0) -> float:
+    try:
+        return min(hoechstens, max(0.05, float(os.environ.get(name, str(vorgabe)))))
+    except ValueError:
+        return vorgabe
+
+
 class Embedder:
     """Singleton HTTP client for the embedding-service (docs/superpowers/specs/
     2026-07-13-brain-embedder-external-api-design.md). Replaces the former
@@ -227,10 +238,24 @@ class Embedder:
     (encode/encode_batch), so callers are unaffected by this swap.
 
     Concurrency: safe for concurrent GET/POST via requests.Session's
-    connection pooling; no additional locking is applied by this class."""
+    connection pooling.
+
+    Schutzschalter (30.11.2026): Hing der Dienst, wartete jeder Aufrufer seine vollen 30 s ab,
+    einer nach dem anderen; ein Satz mit drei Aufrufen brauchte 27 bis 38 s. Jetzt gilt:
+
+        Einzelaufruf      wartet hoechstens ``EMBEDDING_EINZEL_ZEIT_S`` (8 s) auf die Antwort
+        Stapel            wie bisher ``EMBEDDING_HTTP_TIMEOUT`` (30 s) je Anfrage; ein grosser
+                          Stapel geht in Teilen von ``EMBEDDING_STAPEL`` (16) Texten hinaus
+        nach einem Ausfall (Zeit, keine Verbindung, Antwort 5xx) sagt der Zugang fuer
+        ``EMBEDDING_PAUSE_S`` (20 s) sofort ab (``EinbettenGestoert``), ohne zu fragen;
+        danach prueft genau EIN Aufruf, ob der Dienst wieder da ist.
+
+    Der erste Ausfall wirft weiter den urspruenglichen Fehler. Ein abgelehnter Text (4xx) und
+    eine falsche Vektorbreite oeffnen die Pause nicht."""
 
     _instance: Optional["Embedder"] = None
     _lock = threading.Lock()
+    _AUFBAU_S = 3.0
 
     @classmethod
     def get(cls) -> "Embedder":
@@ -245,15 +270,91 @@ class Embedder:
 
         self._base_url = _cfg_embed.embedding_service_url()
         self._session = requests.Session()
-        self._timeout = float(os.environ.get("EMBEDDING_HTTP_TIMEOUT", "30"))
+        self._timeout = _zeit_aus_umgebung("EMBEDDING_HTTP_TIMEOUT", 30.0)
+        self._zeit_einzeln = min(self._timeout, _zeit_aus_umgebung("EMBEDDING_EINZEL_ZEIT_S", 8.0))
+        self._pause_s = _zeit_aus_umgebung("EMBEDDING_PAUSE_S", 20.0)
+        self._stapel = int(_zeit_aus_umgebung("EMBEDDING_STAPEL", 16.0, hoechstens=256.0)) or 1
+        self._uhr = time.monotonic
+        self._schutz = threading.Lock()
+        self._gestoert_bis = 0.0
+        self._pruefung_laeuft = False
+        self._zaehler = {"ok": 0, "fehler": 0, "uebersprungen": 0}
+        self._letzter_fehler = ""
         logger.info(f"[KG] embedding-service client configured: {self._base_url}")
 
+    # -- Schutzschalter ----------------------------------------------------
+
+    def stand(self) -> Dict[str, Any]:
+        """Zaehler und Zustand des Schutzschalters (fuer die Stats)."""
+        with self._schutz:
+            rest = max(0.0, self._gestoert_bis - self._uhr())
+            return {
+                **self._zaehler,
+                "gestoert": self._gestoert_bis > 0.0,
+                "pause_rest_s": round(rest, 1),
+                "letzter_fehler": self._letzter_fehler,
+                "zeit_einzeln_s": self._zeit_einzeln,
+                "zeit_stapel_s": self._timeout,
+                "pause_s": self._pause_s,
+            }
+
+    def _einlass(self) -> bool:
+        """True, wenn dieser Aufruf die Pruefung nach einer Pause ist. Wirft waehrend der Pause."""
+        with self._schutz:
+            if self._gestoert_bis <= 0.0:
+                return False
+            rest = self._gestoert_bis - self._uhr()
+            if rest > 0.0 or self._pruefung_laeuft:
+                self._zaehler["uebersprungen"] += 1
+                raise EinbettenGestoert(
+                    "Einbettungsdienst gestoert, "
+                    + (f"Pause noch {rest:.0f} s" if rest > 0.0 else "Pruefung laeuft")
+                    + (f" ({self._letzter_fehler})" if self._letzter_fehler else "")
+                )
+            self._pruefung_laeuft = True
+            return True
+
+    def _ausgang(self, pruefung: bool, fehler: Optional[BaseException]) -> None:
+        with self._schutz:
+            if pruefung:
+                self._pruefung_laeuft = False
+            if fehler is None:
+                self._zaehler["ok"] += 1
+                self._gestoert_bis = 0.0
+                return
+            self._zaehler["fehler"] += 1
+            if self._ist_ausfall(fehler):
+                self._letzter_fehler = type(fehler).__name__
+                self._gestoert_bis = self._uhr() + self._pause_s
+            elif pruefung:
+                # Der Dienst hat geantwortet, nur nicht brauchbar fuer diesen Text.
+                self._gestoert_bis = 0.0
+
+    @staticmethod
+    def _ist_ausfall(fehler: BaseException) -> bool:
+        import requests
+
+        if isinstance(fehler, requests.exceptions.HTTPError):
+            status = getattr(getattr(fehler, "response", None), "status_code", 0)
+            return isinstance(status, int) and status >= 500
+        return isinstance(fehler, (requests.exceptions.Timeout, requests.exceptions.ConnectionError))
+
+    def _senden(self, pfad: str, koerper: Dict[str, Any], lesen_s: float) -> Any:
+        pruefung = self._einlass()
+        try:
+            resp = self._session.post(
+                f"{self._base_url}{pfad}", json=koerper, timeout=(self._AUFBAU_S, lesen_s),
+            )
+            resp.raise_for_status()
+            daten = resp.json()
+        except BaseException as e:  # noqa: BLE001 - wird unveraendert weitergereicht
+            self._ausgang(pruefung, e)
+            raise
+        self._ausgang(pruefung, None)
+        return daten
+
     def encode(self, text: str) -> List[float]:
-        resp = self._session.post(
-            f"{self._base_url}/embed", json={"text": text}, timeout=self._timeout,
-        )
-        resp.raise_for_status()
-        vec = resp.json()["vector"]
+        vec = self._senden("/embed", {"text": text}, self._zeit_einzeln)["vector"]
         if len(vec) != SEMANTIC_DIM:
             raise RuntimeError(
                 f"embedding-service returned {len(vec)}-dim vector, expected "
@@ -262,11 +363,19 @@ class Embedder:
         return vec
 
     def encode_batch(self, texts: List[str]) -> List[List[float]]:
-        resp = self._session.post(
-            f"{self._base_url}/embed/batch", json={"texts": texts}, timeout=self._timeout,
-        )
-        resp.raise_for_status()
-        vecs = resp.json()["vectors"]
+        # In kleinen Stapeln (30.11.2026): Das Modell rechnet nacheinander. Eine Anfrage mit
+        # Hunderten Texten belegte es minutenlang, lief selbst in die Zeitgrenze und liess
+        # alle anderen Aufrufer und die Gesundheitsprobe des Dienstes warten.
+        texts = list(texts)
+        vecs: List[List[float]] = []
+        for start in range(0, len(texts), self._stapel):
+            teil = texts[start:start + self._stapel]
+            antwort = self._senden("/embed/batch", {"texts": teil}, self._timeout)["vectors"]
+            if len(antwort) != len(teil):
+                raise RuntimeError(
+                    f"embedding-service returned {len(antwort)} vectors for {len(teil)} texts"
+                )
+            vecs.extend(antwort)
         for v in vecs:
             if len(v) != SEMANTIC_DIM:
                 raise RuntimeError(
