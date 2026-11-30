@@ -35,36 +35,36 @@ RIESIGER_BEFUND = {
 
 
 def test_kein_befund_ist_rot() -> None:
-    b = pruefung.testen(AUFTRAG, 1, [], rufen=lambda n, s: None, holen=lambda a, r: None)
+    b = pruefung.testen(AUFTRAG, 1, [], leeren=lambda: True, rufen=lambda n, s: None, holen=lambda a, r: None)
     assert b["gesamt"] == "rot" and b["unvollstaendig"] is True
 
 
 def test_kaputter_befund_ist_rot() -> None:
-    b = pruefung.testen(AUFTRAG, 1, [], rufen=lambda n, s: None, holen=lambda a, r: {"gesamt": "gruen"})
+    b = pruefung.testen(AUFTRAG, 1, [], leeren=lambda: True, rufen=lambda n, s: None, holen=lambda a, r: {"gesamt": "gruen"})
     assert b["gesamt"] == "rot" and "unvollständig" in b["grund"]
 
 
 def test_gueltiger_befund_kommt_durch() -> None:
-    b = pruefung.testen(AUFTRAG, 1, [], rufen=lambda n, s: None, holen=lambda a, r: GRUENER_BEFUND)
+    b = pruefung.testen(AUFTRAG, 1, [], leeren=lambda: True, rufen=lambda n, s: None, holen=lambda a, r: GRUENER_BEFUND)
     assert b == GRUENER_BEFUND
 
 
 def test_nachricht_nennt_auftrag_pakete_und_rote() -> None:
     gesehen: List[Any] = []
-    pruefung.testen(AUFTRAG, 2, ["Anlegen"], rufen=lambda n, s: gesehen.append((n, s)),
+    pruefung.testen(AUFTRAG, 2, ["Anlegen"], leeren=lambda: True, rufen=lambda n, s: gesehen.append((n, s)),
                     holen=lambda a, r: GRUENER_BEFUND)
     text, sitzung = gesehen[0]
     assert AUFTRAG["titel"] in text and "Anlegen" in text and sitzung == "c-test-0001-r2"
     assert "befund_abgeben" in text
 
 
-def test_gateway_fehler_gibt_grund_und_sucht_trotzdem_befund() -> None:
+def test_zeitgrenze_gibt_grund_und_sucht_trotzdem_befund() -> None:
     def kaputt(n: str, s: str) -> None:
-        raise pruefung.PruefFehler("Gateway nicht erreichbar (URLError)")
+        raise pruefung.PruefFehler("Testlauf nicht abgeschlossen (TimeoutError)", gestartet=True)
 
-    b = pruefung.testen(AUFTRAG, 1, [], rufen=kaputt, holen=lambda a, r: None)
-    assert b["gesamt"] == "rot" and "Gateway" in b["grund"]
-    b = pruefung.testen(AUFTRAG, 1, [], rufen=kaputt, holen=lambda a, r: GRUENER_BEFUND)
+    b = pruefung.testen(AUFTRAG, 1, [], leeren=lambda: True, rufen=kaputt, holen=lambda a, r: None)
+    assert b["gesamt"] == "rot" and "Testlauf" in b["grund"]
+    b = pruefung.testen(AUFTRAG, 1, [], leeren=lambda: True, rufen=kaputt, holen=lambda a, r: GRUENER_BEFUND)
     assert b["gesamt"] == "gruen"
 
 
@@ -186,3 +186,62 @@ def test_befund_holen_ohne_datei_oder_mit_fehler(tmp_path: Path, monkeypatch: py
         raise OSError("kein docker")
 
     assert pruefung._befund_holen(auftrag, 1, ausfuehren=wirft) is None
+
+
+def test_fehler_vor_dem_start_nimmt_keinen_befund_an() -> None:
+    def vorher(n: str, s: str) -> None:
+        raise pruefung.PruefFehler("Agent openclaw/app-tester fehlt im Gateway")
+
+    geholt: List[Any] = []
+    b = pruefung.testen(AUFTRAG, 1, [], leeren=lambda: True, rufen=vorher,
+                        holen=lambda a, r: geholt.append(r) or GRUENER_BEFUND)
+    assert b["gesamt"] == "rot" and b["unvollstaendig"] is True and "fehlt" in b["grund"] and geholt == []
+
+
+def test_ohne_geleerte_ablage_kein_lauf() -> None:
+    gerufen: List[Any] = []
+    b = pruefung.testen(AUFTRAG, 1, [], leeren=lambda: False, rufen=lambda n, s: gerufen.append(s),
+                        holen=lambda a, r: GRUENER_BEFUND)
+    assert b["gesamt"] == "rot" and b["unvollstaendig"] is True and gerufen == []
+
+
+def test_kaputter_befund_wird_trotzdem_weggeraeumt(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("CODING_VORSCHAU_VM", raising=False)
+    auftrag = {**AUFTRAG, "projektordner": str(tmp_path)}
+    aufrufe: List[Any] = []
+
+    def kaputt(argv: List[str], **opt: Any) -> Any:
+        aufrufe.append(argv)
+        if argv[:2] == ["docker", "cp"]:
+            (Path(argv[3]) / "befund.json").write_text("{kein json", encoding="utf-8")
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    assert pruefung._befund_holen(auftrag, 1, ausfuehren=kaputt) is None
+    assert aufrufe[-1][:3] == ["docker", "exec", "coding-pruefhand"]
+
+
+def test_alter_lokaler_befund_zaehlt_nicht(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("CODING_VORSCHAU_VM", raising=False)
+    auftrag = {**AUFTRAG, "projektordner": str(tmp_path)}
+    alt = tmp_path / "pruefung" / "runde-1"
+    alt.mkdir(parents=True)
+    (alt / "befund.json").write_text(json.dumps(GRUENER_BEFUND), encoding="utf-8")
+    assert pruefung._befund_holen(auftrag, 1, ausfuehren=_Docker(None)) is None
+
+
+def test_volumen_leeren_meldet_fehler(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("CODING_VORSCHAU_VM", raising=False)
+    assert pruefung._volumen_leeren(lambda argv, **o: subprocess.CompletedProcess(argv, 0, "", "")) is True
+    assert pruefung._volumen_leeren(lambda argv, **o: subprocess.CompletedProcess(argv, 1, "", "")) is False
+
+
+def test_gateway_seltsame_antwort_wird_pruef_fehler(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("CODING_CLAW_GATEWAY_TOKEN", "geheim-test")
+    monkeypatch.setattr(pruefung.urllib.request, "urlopen", lambda a, timeout=0: _Antwort(b'{"data": 5}'))
+    with pytest.raises(pruefung.PruefFehler) as e:
+        pruefung._gateway("hallo", "c-1-r1")
+    assert e.value.gestartet is False
+
+
+def test_fehlerbericht_gruende_als_text() -> None:
+    assert pruefung.fehlerbericht({"gruende": "npm test endet mit 1"}, None) == "- npm test endet mit 1"

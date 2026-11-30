@@ -16,6 +16,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import http.client
 import subprocess
 import urllib.error
 import urllib.request
@@ -44,7 +45,14 @@ TAGESGRENZE_VORGABE = 10
 
 
 class PruefFehler(Exception):
-    """Der Testlauf kam nicht zustande (Gateway, Agent oder Token)."""
+    """Der Testlauf kam nicht zustande (Gateway, Agent oder Token).
+
+    ``gestartet`` sagt, ob der Lauf schon angestossen war (Fehler beim POST, etwa die Zeitgrenze). Nur dann
+    kann ein Befund aus genau diesem Lauf im Volumen liegen."""
+
+    def __init__(self, grund: str, gestartet: bool = False) -> None:
+        super().__init__(grund)
+        self.gestartet = gestartet
 
 
 def tagesgrenze() -> int:
@@ -87,7 +95,7 @@ def _gateway(nachricht: str, sitzung: str) -> None:
         with urllib.request.urlopen(anfrage, timeout=30) as antwort:
             modelle = json.loads(antwort.read().decode("utf-8", "replace"))
         ids = {m.get("id") for m in modelle.get("data") or [] if isinstance(m, dict)}
-    except (urllib.error.URLError, OSError, ValueError, AttributeError) as e:
+    except (urllib.error.URLError, OSError, http.client.HTTPException, ValueError, AttributeError, TypeError) as e:
         raise PruefFehler(f"Gateway nicht erreichbar ({type(e).__name__})") from e
     if MODELL not in ids:
         raise PruefFehler(f"Agent {MODELL} fehlt im Gateway")
@@ -99,34 +107,49 @@ def _gateway(nachricht: str, sitzung: str) -> None:
     try:
         with urllib.request.urlopen(post, timeout=GRENZE_S) as antwort:
             antwort.read()
-    except (urllib.error.URLError, OSError) as e:
-        raise PruefFehler(f"Testlauf nicht abgeschlossen ({type(e).__name__})") from e
+    except (urllib.error.URLError, OSError, http.client.HTTPException) as e:
+        raise PruefFehler(f"Testlauf nicht abgeschlossen ({type(e).__name__})", gestartet=True) from e
+
+
+def _volumen_leeren(ausfuehren: Callable[..., Any] = subprocess.run) -> bool:
+    """Loescht Befund und Screenshots im Volumen (feste Pfade, kein Verzeichnis). True nur bei Erfolg."""
+    try:
+        r = vorschau._docker(["docker", "exec", CONTAINER, "sh", "-c", f"rm -f {ABLAGE}/befund.json {ABLAGE}/*.png"],
+                             ausfuehren, capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.SubprocessError) as e:
+        logger.warning("Aufraeumen im Volumen scheiterte (%s)", type(e).__name__)
+        return False
+    if r.returncode != 0:
+        logger.warning("Aufraeumen im Volumen scheiterte (Code %s)", r.returncode)
+        return False
+    return True
 
 
 def _befund_holen(auftrag: Dict[str, Any], runde: int,
                   ausfuehren: Callable[..., Any] = subprocess.run) -> Optional[Dict[str, Any]]:
-    """Kopiert den Inhalt des Volumens nach ``<projektordner>/pruefung/runde-<n>/``, liest ``befund.json``
-    und raeumt danach im Volumen auf (nur Befund und Screenshots, damit die naechste Runde sauber beginnt).
-    Jeder Fehler gibt None."""
+    """Kopiert den Inhalt des Volumens nach ``<projektordner>/pruefung/runde-<n>/`` und liest ``befund.json``.
+    Ein alter lokaler Befund wird vorher entfernt; nach jeder gelungenen Kopie wird das Volumen geleert, auch
+    wenn der Befund kaputt ist, damit er nie in eine spaetere Runde rutscht. Jeder Fehler gibt None."""
     ziel = Path(str(auftrag["projektordner"])) / "pruefung" / f"runde-{runde}"
+    datei = ziel / "befund.json"
     try:
         ziel.mkdir(parents=True, exist_ok=True)
+        datei.unlink(missing_ok=True)
         kopie = vorschau._docker(["docker", "cp", f"{CONTAINER}:{ABLAGE}/.", str(ziel)], ausfuehren,
                                  capture_output=True, text=True, timeout=120)
-        if kopie.returncode != 0:
-            logger.warning("docker cp aus %s scheiterte (Code %s)", CONTAINER, kopie.returncode)
-            return None
-        datei = ziel / "befund.json"
-        befund = json.loads(datei.read_text(encoding="utf-8")) if datei.is_file() else None
-    except (OSError, subprocess.SubprocessError, ValueError) as e:
-        logger.warning("Befund nicht lesbar (%s)", type(e).__name__)
+    except (OSError, subprocess.SubprocessError) as e:
+        logger.warning("Befund nicht kopierbar (%s)", type(e).__name__)
+        return None
+    if kopie.returncode != 0:
+        logger.warning("docker cp aus %s scheiterte (Code %s)", CONTAINER, kopie.returncode)
         return None
     try:
-        # feste Pfade, kein Verzeichnis geloescht: nur die Dateien, die die Hand dort ablegt
-        vorschau._docker(["docker", "exec", CONTAINER, "sh", "-c", f"rm -f {ABLAGE}/befund.json {ABLAGE}/*.png"],
-                         ausfuehren, capture_output=True, text=True, timeout=60)
-    except (OSError, subprocess.SubprocessError) as e:
-        logger.warning("Aufraeumen im Volumen scheiterte (%s)", type(e).__name__)
+        befund = json.loads(datei.read_text(encoding="utf-8")) if datei.is_file() else None
+    except (OSError, ValueError) as e:
+        logger.warning("Befund nicht lesbar (%s)", type(e).__name__)
+        befund = None
+    finally:
+        _volumen_leeren(ausfuehren)
     return befund if isinstance(befund, dict) else None
 
 
@@ -136,18 +159,25 @@ def _unvollstaendig(grund: str) -> Dict[str, Any]:
 
 def testen(auftrag: Dict[str, Any], runde: int, rote: List[str],
            rufen: Callable[[str, str], Any] = _gateway,
-           holen: Callable[[Dict[str, Any], int], Optional[Dict[str, Any]]] = _befund_holen) -> Dict[str, Any]:
+           holen: Callable[[Dict[str, Any], int], Optional[Dict[str, Any]]] = _befund_holen,
+           leeren: Callable[[], bool] = _volumen_leeren) -> Dict[str, Any]:
     """Eine Testrunde. Liefert den geprueften Befund oder ein rotes, unvollstaendiges Ergebnis mit Grund.
 
-    Scheitert der Aufruf (auch durch Zeitgrenze), wird trotzdem nach einem Befund geschaut: der Agent kann
-    ihn abgelegt haben, bevor die Antwort ausblieb. Gibt es keinen, gilt der Grund des Aufrufs."""
+    Vor dem Lauf wird das Volumen geleert; scheitert das, gibt es keinen Lauf (sonst koennte ein alter Befund
+    als neuer gelten). Scheitert der Aufruf nach dem Anstossen (etwa die Zeitgrenze), wird trotzdem nach einem
+    Befund geschaut: der Agent kann ihn abgelegt haben, bevor die Antwort ausblieb. Scheitert er vorher, wird
+    kein Befund angenommen."""
     sitzung = f"c-{auftrag['id']}-r{runde}"
+    if not leeren():
+        return _unvollstaendig("Ablage der Pruefung liess sich vor dem Lauf nicht leeren")
     aufruf_fehler = ""
     try:
         rufen(_nachricht(auftrag, runde, rote), sitzung)
     except PruefFehler as e:
         aufruf_fehler = str(e)
         logger.warning("Testlauf %s: %s", sitzung, aufruf_fehler)
+        if not e.gestartet:
+            return _unvollstaendig(aufruf_fehler)
     befund = holen(auftrag, runde)
     if befund is None:
         return _unvollstaendig(aufruf_fehler or f"Kein Befund innerhalb der Grenze von {GRENZE_S} s abgegeben")
@@ -166,7 +196,8 @@ def fehlerbericht(urteil: Optional[Dict[str, Any]], befund: Optional[Dict[str, A
     Hoechstens ``BERICHT_MAX`` Zeichen."""
     teile: List[str] = []
     if isinstance(urteil, dict):
-        for g in urteil.get("gruende") or []:
+        gruende = urteil.get("gruende")
+        for g in gruende if isinstance(gruende, list) else ([gruende] if gruende else []):
             teile.append(f"- {_kuerzen(str(g), 400)}")
     if isinstance(befund, dict):
         if befund.get("grund"):
