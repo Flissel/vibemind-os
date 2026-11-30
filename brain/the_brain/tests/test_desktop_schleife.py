@@ -1985,6 +1985,7 @@ def test_hermes_profil_spricht_den_shim_mit_budget_an_und_wiederholt_nicht():
     assert profil["model"]["base_url"] == "http://127.0.0.1:8149/v1"  # nicht der Shim ohne Budget (:8114)
     assert profil["model"]["default"] == "claude-code-sonnet"
     assert profil["agent"]["api_max_retries"] == 1
+    assert profil["agent"]["max_turns"] == 1  # eine Runde ist genau ein Modellaufruf
     assert profil["mcp_servers"] == {} and profil["platform_toolsets"] == {"api_server": [], "cli": []}
 
 
