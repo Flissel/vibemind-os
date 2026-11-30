@@ -1986,3 +1986,56 @@ def test_hermes_profil_spricht_den_shim_mit_budget_an_und_wiederholt_nicht():
     assert profil["model"]["default"] == "claude-code-sonnet"
     assert profil["agent"]["api_max_retries"] == 1
     assert profil["mcp_servers"] == {} and profil["platform_toolsets"] == {"api_server": [], "cli": []}
+
+
+# ── Stufe 1: Meldungen und Spur nennen den Agenten, der wirklich denkt ────────────────────────────
+
+
+def test_meldungen_nennen_den_denkenden_agenten(echt):
+    def faellt_aus(nachricht):
+        raise RuntimeError("nicht erreichbar")
+
+    kennung = echt.start()
+    ergebnis = echt.lauf(kennung, faellt_aus, denker="hermes-desktop")
+    assert ergebnis["ergebnis"] == "hermes-desktop hat nicht geantwortet; es wurde kein Schritt ausgeführt."
+    zweite = echt.start()
+    ergebnis = echt.lauf(zweite, echt.agent_mit(), denker="hermes-desktop", budget_rest=lambda: 0)
+    assert ergebnis["ergebnis"] == "Das Tagesbudget von hermes-desktop reicht fuer keine Runde."
+
+    def benutzt_werkzeug(nachricht):
+        from core.desktop_schleife import AgentBenutzteWerkzeug
+        raise AgentBenutzteWerkzeug("x")
+
+    dritte = echt.start()
+    ergebnis = echt.lauf(dritte, benutzt_werkzeug, denker="hermes-desktop")
+    assert ergebnis["ergebnis"].startswith("hermes-desktop hat ein Werkzeug angesetzt")
+    # ohne Angabe wie bisher
+    vierte = echt.start()
+    assert echt.lauf(vierte, faellt_aus)["ergebnis"].startswith("brain-desktop hat nicht geantwortet")
+
+
+def test_spur_nennt_denker_und_den_namen_des_festen_aufrufs(echt):
+    zeilen = []
+    kennung = echt.start()
+    echt.lauf(kennung, echt.agent_mit(
+        j(aktion="click", x=100, y=200, ziel="Editor", warum="öffnen"),
+        j(aktion="fertig", ergebnis="Der Editor ist offen."),
+    ), denker="hermes-desktop", spur=zeilen.append, herkunft="getippt")
+    assert len(zeilen) == 1
+    # der feste Aufruf lief unter brain-desktop, gedacht hat Hermes
+    assert " agent=brain-desktop denker=hermes-desktop werkzeug=desktop_task_step " in zeilen[0]
+    andere = []
+    zweite = echt.start()
+    echt.lauf(zweite, echt.agent_mit(
+        j(aktion="click", x=100, y=200, ziel="Editor", warum="öffnen"),
+        j(aktion="fertig", ergebnis="Der Editor ist offen."),
+    ), spur=andere.append)
+    assert " agent=brain-desktop denker=brain-desktop " in andere[0]
+
+
+def test_der_anschluss_gibt_den_denker_an_die_schleife_weiter(monkeypatch):
+    from core import desktop_schleife
+    monkeypatch.setenv("VIBEMIND_DESKTOP_AGENT", "hermes")
+    assert desktop_schleife.anschluss(tagesrest=lambda: 5)["denker"] == "hermes-desktop"
+    monkeypatch.delenv("VIBEMIND_DESKTOP_AGENT")
+    assert desktop_schleife.anschluss(tagesrest=lambda: 5)["denker"] == "brain-desktop"

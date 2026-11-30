@@ -149,6 +149,7 @@ def fuehre_aufgabe(
     werkzeug: Werkzeug,
     agent: Agent,
     budget_rest: Callable[[], int],
+    denker: str = AGENT,
     uhr: Callable[[], float] = time.monotonic,
     max_runden: int = MAX_RUNDEN,
     spur: Optional[Callable[[str], None]] = None,
@@ -157,7 +158,9 @@ def fuehre_aufgabe(
     """Fuehrt eine bereits gestartete Aufgabe zu Ende. Liefert immer einen Abschluss.
 
     ``werkzeug(name, argumente)`` ist ein fester Aufruf am Werkzeug-Dienst und wirft
-    WerkzeugFehler. ``agent(nachricht)`` ist EIN Lauf von brain-desktop ohne Werkzeuge.
+    WerkzeugFehler. ``agent(nachricht)`` ist EIN Lauf des denkenden Agenten ohne Werkzeuge;
+    ``denker`` ist dessen Name (``core.desktop_denker``: brain-desktop oder hermes-desktop). Er
+    steht in Meldungen und in der Spur. Die festen Aufrufe laufen immer unter ``AGENT``.
     ``budget_rest()`` sagt, wie viele Laeufe der Agent heute noch hat. ``spur(text)`` bekommt
     je ausgefuehrter Aktion eine Zeile (Zeit, Agent, Werkzeug, Ziel); dieselbe Zeile geht ins Log.
     """
@@ -203,7 +206,7 @@ def fuehre_aufgabe(
         rest = 0
     runden = min(max_runden, MAX_RUNDEN, rest)
     if runden < 1:
-        return abschluss("fehlgeschlagen", "budget_erschoepft", "Das Tagesbudget von brain-desktop reicht fuer keine Runde.")
+        return abschluss("fehlgeschlagen", "budget_erschoepft", f"Das Tagesbudget von {denker} reicht fuer keine Runde.")
 
     try:
         for runde in range(1, runden + 1):
@@ -273,10 +276,10 @@ def fuehre_aufgabe(
                                        text_gesperrt=text_gesperrt, elemente_gekuerzt=elemente_gekuerzt))
             except AgentBenutzteWerkzeug:
                 return abschluss("abgebrochen", "agent_hat_werkzeug_benutzt",
-                                 "brain-desktop hat ein Werkzeug angesetzt; die Schleife wurde beendet.")
+                                 f"{denker} hat ein Werkzeug angesetzt; die Schleife wurde beendet.")
             except Exception:  # noqa: BLE001 - Agent nicht erreichbar, Budget, Zeit, Abo-Lauf gescheitert
                 return abschluss("fehlgeschlagen", "agent_nicht_erreichbar",
-                                 f"{AGENT} hat nicht geantwortet; es wurde kein Schritt ausgeführt.")
+                                 f"{denker} hat nicht geantwortet; es wurde kein Schritt ausgeführt.")
 
             try:
                 # Hat sich das Fenster seit dem letzten Schritt geaendert (ein Dialog ist aufgegangen),
@@ -308,7 +311,7 @@ def fuehre_aufgabe(
                     return abschluss("abgebrochen", "von_aussen_beendet", meldung, schon_beendet=True)
                 return abschluss("fehlgeschlagen", "schritt_abgelehnt", meldung)
             schritt = (ergebnis or {}).get("schritt") or {}
-            _protokolliere(task_id, aktion["schritt"], elemente, schritt.get("ok"), spur, herkunft)
+            _protokolliere(task_id, aktion["schritt"], elemente, schritt.get("ok"), spur, herkunft, denker)
             if trocken is None and str(schritt.get("meldung") or "").startswith("trocken"):
                 trocken = True
             geplant.append(_in_worten(aktion["schritt"], _element_name(aktion["schritt"], elemente)))
@@ -337,14 +340,18 @@ def _element_name(schritt: Mapping[str, Any], elemente: list) -> Any:
 
 
 def _protokolliere(task_id: str, schritt: Mapping[str, Any], elemente: list, ok: Any,
-                   spur: Optional[Callable[[str], None]], herkunft: str) -> str:
-    """Eine Zeile je ausgefuehrter Desktop-Aktion: Zeit, Agent, Werkzeug, Ziel, Ergebnis.
+                   spur: Optional[Callable[[str], None]], herkunft: str, denker: str = AGENT) -> str:
+    """Eine Zeile je ausgefuehrter Desktop-Aktion: Zeit, Agent, Denker, Werkzeug, Ziel, Ergebnis.
 
     Ins Log des Gehirns und, wenn angeschlossen, in die Spur des Satzes. Das Ziel eines Klicks
     ist der Name des gelesenen Elements an genau diesem Punkt, nie Text des Agenten.
+    ``agent`` ist der Name, unter dem der feste Aufruf lief (immer ``AGENT``); ``denker`` ist der
+    Agent, der den Schritt vorgeschlagen hat. Vorher stand auch dann nur brain-desktop da, wenn
+    Hermes gedacht hatte.
     """
     name = _element_name(schritt, elemente)
-    zeile = (f"{time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())} agent={AGENT} werkzeug=desktop_task_step "
+    zeile = (f"{time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())} agent={AGENT} denker={denker or AGENT} "
+             f"werkzeug=desktop_task_step "
              f"aufgabe={task_id} ziel={protokoll_ziel(schritt, name)} "
              f"ok={'ja' if ok is True else 'nein' if ok is False else 'offen'} herkunft={herkunft or '?'}")
     logger.info("[desktop] aktion %s", zeile)
@@ -465,7 +472,7 @@ def anschluss(*, tagesrest: Callable[[], int], laufzeit: Optional[Mapping[str, A
             raise AgentOhneAntwort(f"{denker}: Modellweg meldet einen Fehler")
         return ergebnis
 
-    return {"werkzeug": werkzeug, "agent": agent, "budget_rest": tagesrest}
+    return {"werkzeug": werkzeug, "agent": agent, "budget_rest": tagesrest, "denker": denker}
 
 
 START_ZIEL = f"mcp:{AGENT}:{ZIEL_SERVER}:desktop_task_start"
@@ -549,6 +556,7 @@ def nach_aufgabenstart(
         return ok, ergebnis, None if ok else f"desktop.task: {ergebnis['grund']}"
 
     def lauf() -> None:
+        logger.info("[desktop] Schleife %s beginnt: denker=%s", task_id, gebunden.get("denker") or AGENT)
         abschluss: dict[str, Any] = {"task_id": task_id, "zustand": "fehlgeschlagen", "grund": "schleife_abgebrochen",
                                      "ergebnis": "Die Schleife brach unerwartet ab."}
         try:
