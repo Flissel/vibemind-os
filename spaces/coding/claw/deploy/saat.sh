@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 # deploy/saat.sh - legt config/openclaw.json ins Volumen coding-claw-state (wie sales-claw
 # deploy/gateway-saat.sh). Ohne `_kommentar`-Schluessel und mit gateway.auth.token aus der .env
-# neben docker-compose.yml (Name CODING_CLAW_GATEWAY_TOKEN). Das Token erscheint weder in der
-# Ausgabe noch in einer Befehlszeile: Python liest es aus der .env und schreibt die Datei ueber stdin.
+# neben docker-compose.yml (Name CODING_CLAW_GATEWAY_TOKEN) und dem Bearer-Schluessel fuer den
+# MCP-Server pruefhand (Name CODING_PRUEFHAND_SCHLUESSEL -> mcp.servers.pruefhand.headers.Authorization).
+# Beides erscheint weder in der Ausgabe noch in einer Befehlszeile: Python liest es aus der .env und
+# schreibt die Datei ueber stdin.
 #
 # Aufruf: deploy/saat.sh            Probelauf, schreibt nichts
 #         deploy/saat.sh --wirklich schreibt, bricht ab, wenn im Volumen schon eine Config liegt
@@ -36,15 +38,22 @@ def ohne_kommentare(o):
     return o
 
 saat = ohne_kommentare(json.load(open(sys.argv[1], encoding="utf-8")))
-token = ""
+werte = {}
 for zeile in open(sys.argv[2], encoding="utf-8"):
     zeile = zeile.strip()
-    if zeile.startswith("CODING_CLAW_GATEWAY_TOKEN="):
-        token = zeile.split("=", 1)[1].strip().strip('"').strip("'")
-if not token:
-    sys.exit("ABBRUCH: CODING_CLAW_GATEWAY_TOKEN ist in der .env leer.")
-saat.setdefault("gateway", {}).setdefault("auth", {})["token"] = token
+    for name in ("CODING_CLAW_GATEWAY_TOKEN", "CODING_PRUEFHAND_SCHLUESSEL"):
+        if zeile.startswith(name + "="):
+            werte[name] = zeile.split("=", 1)[1].strip().strip('"').strip("'")
+for name in ("CODING_CLAW_GATEWAY_TOKEN", "CODING_PRUEFHAND_SCHLUESSEL"):
+    if not werte.get(name):
+        sys.exit("ABBRUCH: " + name + " ist in der .env leer.")
+saat.setdefault("gateway", {}).setdefault("auth", {})["token"] = werte["CODING_CLAW_GATEWAY_TOKEN"]
+server = saat.setdefault("mcp", {}).setdefault("servers", {}).get("pruefhand")
+if server is None:
+    sys.exit("ABBRUCH: mcp.servers.pruefhand fehlt in der Saat.")
+server.setdefault("headers", {})["Authorization"] = "Bearer " + werte["CODING_PRUEFHAND_SCHLUESSEL"]
 sys.stderr.write("  gateway.auth.token: aus der .env gesetzt (Wert nicht gezeigt)\n")
+sys.stderr.write("  mcp.servers.pruefhand.headers.Authorization: aus der .env gesetzt (Wert nicht gezeigt)\n")
 print(json.dumps(saat, ensure_ascii=False, indent=2))
 PYEOF
 )"

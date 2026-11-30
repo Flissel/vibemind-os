@@ -1,7 +1,10 @@
 # coding-claw: eigener OpenClaw-Container fuer den Agenten app-tester (der "Kopf") und die
-# pruefhand (die "Hand", MCP-Server). Beide haengen am internen Netz coding-pruefung
-# (deploy/netz-anlegen.sh); die Sandbox project-space-vorschau tritt ihm per
-# `docker network connect` bei (vorschau.py, nur mit CODING_AUTOTEST_AN).
+# pruefhand (die "Hand", MCP-Server). Nur die pruefhand haengt am internen Netz coding-pruefung
+# (deploy/netz-anlegen.sh), weil sie das CDP der Sandbox project-space-vorschau anwaehlt; die Sandbox
+# tritt ihm per `docker network connect` bei (vorschau.py, nur mit CODING_AUTOTEST_AN). coding-claw
+# erreicht die pruefhand ueber das Compose-Netz `default`, NICHT ueber coding-pruefung: dort liefe
+# sonst die App unter Test (und was der Vibe-Coder in der Sandbox startet) im selben Netz wie der
+# MCP-Endpunkt. Zusaetzlich verlangt die pruefhand einen Bearer-Schluessel (CODING_PRUEFHAND_SCHLUESSEL).
 #
 # Betreiber legt neben diese Datei eine .env an (Vorlage: .env.example, nur Namen). Keine Werte im Repo.
 name: coding-claw
@@ -22,7 +25,6 @@ services:
       - coding-claw-state:/home/node/.openclaw
     networks:
       - default
-      - coding-pruefung
     ports:
       # Nur Loopback der VM; der PC erreicht das Gateway ueber den ssh-Tunnel (vorschau.py).
       - "127.0.0.1:18990:18990"
@@ -44,8 +46,9 @@ services:
     container_name: coding-pruefhand
     restart: unless-stopped
     mem_limit: 256m
-    # Keine ports: erreichbar nur im Netz coding-pruefung (und im Compose-Netz fuer coding-claw).
+    # Keine ports. Der MCP-Endpunkt verlangt Authorization: Bearer <Schluessel>; ohne Schluessel startet er nicht.
     environment:
+      - PRUEFHAND_SCHLUESSEL=${CODING_PRUEFHAND_SCHLUESSEL}
       - PRUEFHAND_CDP=http://project-space-vorschau:9223
       - PRUEFHAND_URSPRUNG=http://localhost:3100
       - PRUEFHAND_ABLAGE=/pruefung

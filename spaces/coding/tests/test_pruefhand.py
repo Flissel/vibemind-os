@@ -350,3 +350,205 @@ def test_screenshot_tool_liefert_bild_und_datei(hand: Hand, tmp_path: Path) -> N
     assert bild.mimeType == "image/png"
     assert (tmp_path / "1.png").exists()
     assert any("1.png" in getattr(c, "text", "") for c in inhalt)
+
+
+def test_neue_marke_setzt_grenze_puffer_und_nummern_zurueck(hand: Hand, seite: FalscheSeite, tmp_path: Path) -> None:
+    for _ in range(40):
+        hand.seite()
+    seite.konsole_melden("log", "alt")
+    seite.antwort_melden(URSPRUNG + "/alt", 500)
+    assert hand.seite() == {"fehler": "grenze_erreicht"}
+    (tmp_path / ".neu").write_text("", encoding="utf-8")
+    assert hand.konsole() == []  # Marke gesehen: Puffer leer, Grenze frei
+    assert hand.netz() == []
+    assert not (tmp_path / ".neu").exists()
+    for _ in range(38):
+        hand.seite()
+    assert hand.seite() == {"fehler": "grenze_erreicht"}  # wieder genau 40 je Lauf
+
+
+def test_neue_marke_nummeriert_screenshots_von_vorn(hand: Hand, tmp_path: Path) -> None:
+    assert hand.screenshot()["datei"] == "1.png"
+    assert hand.screenshot()["datei"] == "2.png"
+    (tmp_path / ".neu").write_text("", encoding="utf-8")
+    assert hand.screenshot()["datei"] == "1.png"
+
+
+def test_befund_abgeben_nach_marke_trotz_voller_grenze(hand: Hand, tmp_path: Path) -> None:
+    for _ in range(40):
+        hand.seite()
+    (tmp_path / ".neu").write_text("", encoding="utf-8")
+    gruen = {"funktionen": [], "konsole": [], "netz": [], "gesamt": "gruen"}
+    assert hand.befund_abgeben(gruen) == {"ok": True}
+    assert not (tmp_path / ".neu").exists()
+
+
+def test_neue_marke_stoppt_die_alte_verbindung_und_verbindet_neu(tmp_path: Path) -> None:
+    seiten: List[FalscheSeite] = []
+    gestoppt: List[int] = []
+
+    def verbinden(url: str) -> FalscheSeite:
+        seiten.append(FalscheSeite())
+        return seiten[-1]
+
+    h = Hand("http://x:9223", URSPRUNG, tmp_path, verbinden=verbinden, stoppen=lambda: gestoppt.append(1))
+    h.seite()
+    h.seite()
+    assert len(seiten) == 1 and gestoppt == []
+    (tmp_path / ".neu").write_text("", encoding="utf-8")
+    h.seite()
+    assert len(seiten) == 2 and gestoppt == [1]
+
+
+def test_kein_werkzeug_legt_die_marke_an(hand: Hand, tmp_path: Path) -> None:
+    hand.oeffnen("/.neu")
+    hand.screenshot()
+    hand.befund_abgeben({"funktionen": [], "konsole": [], "netz": [], "gesamt": "gruen"})
+    assert not (tmp_path / ".neu").exists()
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["1.png", "befund.json"]
+
+
+class _TotSeite(FalscheSeite):
+    """Seite, deren Browser weg ist: jede Aktion wirft einen Verbindungsfehler."""
+
+    def __init__(self, fehler: Exception) -> None:
+        super().__init__()
+        self._fehler = fehler
+
+    def click(self, selektor: str, timeout: int = 0) -> None:
+        raise self._fehler
+
+
+def test_verbindungsabbruch_stoppt_verbindet_neu_und_wiederholt_einmal(tmp_path: Path) -> None:
+    class TargetClosedError(Exception):
+        pass
+
+    tote = _TotSeite(TargetClosedError("Target page, context or browser has been closed"))
+    frische = FalscheSeite()
+    folge = [tote, frische]
+    stopps: List[int] = []
+    h = Hand("http://x:9223", URSPRUNG, tmp_path, verbinden=lambda url: folge.pop(0),
+             stoppen=lambda: stopps.append(1))
+    assert h.klicken("#a") == {"ok": True}
+    assert stopps == [1] and not folge
+    assert ("click", "#a") in frische.aufrufe
+    assert h.klicken("#b") == {"ok": True}  # bleibt auf der neuen Verbindung
+    assert stopps == [1]
+
+
+def test_verbindungsabbruch_wird_nur_einmal_wiederholt(tmp_path: Path) -> None:
+    versuche: List[int] = []
+
+    def verbinden(url: str) -> FalscheSeite:
+        versuche.append(1)
+        return _TotSeite(ConnectionResetError("read ECONNRESET"))
+
+    h = Hand("http://x:9223", URSPRUNG, tmp_path, verbinden=verbinden, stoppen=lambda: None)
+    antwort = h.klicken("#a")
+    assert antwort["fehler"].startswith("verbindung") and len(versuche) == 2
+    assert h.klicken("#a")["fehler"].startswith("verbindung") and len(versuche) == 4  # zaehlt 2 Aufrufe
+
+
+def test_normaler_fehler_verbindet_nicht_neu(tmp_path: Path) -> None:
+    versuche: List[int] = []
+
+    def verbinden(url: str) -> FalscheSeite:
+        versuche.append(1)
+        return _TotSeite(RuntimeError("Timeout 5000ms exceeded."))
+
+    h = Hand("http://x:9223", URSPRUNG, tmp_path, verbinden=verbinden, stoppen=lambda: None)
+    assert h.klicken("#a") == {"fehler": "Timeout 5000ms exceeded."}
+    assert len(versuche) == 1
+
+
+def test_geschlossene_seite_wird_vor_dem_aufruf_neu_verbunden(tmp_path: Path) -> None:
+    class Zu(FalscheSeite):
+        geschlossen = False
+
+        def is_closed(self) -> bool:
+            return self.geschlossen
+
+    erste, zweite = Zu(), Zu()
+    folge = [erste, zweite]
+    stopps: List[int] = []
+    h = Hand("http://x:9223", URSPRUNG, tmp_path, verbinden=lambda url: folge.pop(0),
+             stoppen=lambda: stopps.append(1))
+    h.seite()
+    erste.geschlossen = True
+    h.seite()
+    assert stopps == [1] and not folge
+    assert zweite.aufrufe or zweite.url  # zweite Seite ist die aktive
+
+
+def test_verbindungsfehler_erkennung() -> None:
+    from spaces.coding.pruefhand.hand import _verbindungsfehler
+
+    class TargetClosedError(Exception):
+        pass
+
+    assert _verbindungsfehler(TargetClosedError())
+    assert _verbindungsfehler(ConnectionRefusedError("x"))
+    assert _verbindungsfehler(RuntimeError("BrowserType.connect_over_cdp: connect ECONNREFUSED 192.0.2.7:9223"))
+    assert _verbindungsfehler(RuntimeError("Browser has been closed"))
+    assert _verbindungsfehler(RuntimeError("Connection closed while reading from the driver"))
+    assert not _verbindungsfehler(RuntimeError("Timeout 5000ms exceeded."))
+    assert not _verbindungsfehler(RuntimeError("strict mode violation: locator resolved to 2 elements"))
+
+
+def _schluessel_app() -> Any:
+    from starlette.applications import Starlette
+    from starlette.responses import PlainTextResponse
+    from starlette.routing import Route
+
+    from spaces.coding.pruefhand.server import SchluesselPflicht
+
+    async def innen(_anfrage: Any) -> Any:
+        return PlainTextResponse("durch")
+
+    return SchluesselPflicht(Starlette(routes=[Route("/mcp", innen, methods=["GET", "POST"])]), "test-schluessel")
+
+
+def test_schluessel_pflicht_401_ohne_oder_mit_falschem_header() -> None:
+    pytest.importorskip("starlette")
+    from starlette.testclient import TestClient
+
+    client = TestClient(_schluessel_app())
+    assert client.post("/mcp").status_code == 401
+    assert client.post("/mcp", headers={"Authorization": "Bearer falsch"}).status_code == 401
+    assert client.post("/mcp", headers={"Authorization": "test-schluessel"}).status_code == 401
+    assert client.post("/mcp", headers={"Authorization": "Basic test-schluessel"}).status_code == 401
+    antwort = client.post("/mcp")
+    assert "test-schluessel" not in antwort.text and antwort.headers["www-authenticate"] == "Bearer"
+
+
+def test_schluessel_pflicht_laesst_richtigen_header_durch() -> None:
+    pytest.importorskip("starlette")
+    from starlette.testclient import TestClient
+
+    antwort = TestClient(_schluessel_app()).post("/mcp", headers={"Authorization": "Bearer test-schluessel"})
+    assert antwort.status_code == 200 and antwort.text == "durch"
+
+
+def test_echte_mcp_app_verlangt_schluessel(hand: Hand, monkeypatch: pytest.MonkeyPatch) -> None:
+    pytest.importorskip("mcp")
+    from starlette.testclient import TestClient
+
+    from spaces.coding.pruefhand import server
+
+    monkeypatch.delenv(server.UNGESCHUETZT, raising=False)
+    app = server.erzeuge_app(server.erzeuge_server(hand), "test-schluessel")
+    assert TestClient(app).post("/mcp", json={}).status_code == 401
+
+
+def test_ohne_schluessel_startet_der_server_nicht(hand: Hand, monkeypatch: pytest.MonkeyPatch) -> None:
+    pytest.importorskip("mcp")
+    from spaces.coding.pruefhand import server
+
+    mcp = server.erzeuge_server(hand)
+    monkeypatch.delenv(server.UNGESCHUETZT, raising=False)
+    with pytest.raises(RuntimeError):
+        server.erzeuge_app(mcp, "")
+    monkeypatch.setenv(server.UNGESCHUETZT, "1")
+    assert not isinstance(server.erzeuge_app(mcp, ""), server.SchluesselPflicht)
+    monkeypatch.setenv("PRUEFHAND_SCHLUESSEL", "  ")
+    assert server.schluessel_aus_umgebung() == ""

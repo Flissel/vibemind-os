@@ -193,6 +193,11 @@ Runde > 3 ─► Meldung „endgültig gescheitert“
     Image-Änderung aus 1.
   - Der Browser-MCP ist damit ein eigener Container im Netz, nicht `--network container:`.
     `coding-claw` erreicht ihn über seinen Namen.
+  - *Nachtrag nach Gesamtreview 30.11.:* `coding-claw` hängt nicht in `coding-pruefung`, sondern erreicht
+    die Hand über das Compose-Netz. In `coding-pruefung` liegen nur Sandbox und Hand (die Hand muss das CDP
+    der Sandbox anwählen). Zusätzlich verlangt der MCP-Endpunkt der Hand einen Bearer-Schlüssel
+    (`CODING_PRUEFHAND_SCHLUESSEL`, nur in der `.env` der VM, von `saat.sh` in die Config gesät), damit die
+    App unter Test den Befund nicht selbst abgeben kann. Je Lauf setzt die Marke `/pruefung/.neu` die Hand zurück.
   - Kein Port wird an der VM veröffentlicht, außer dem Gateway an 127.0.0.1. Der Dienst am PC ruft
     es über den vorhandenen ssh-Tunnel auf, mit einer weiteren `-L`-Weiterleitung.
 - **Befund:** `befund_abgeben` ist ein Werkzeug des Browser-MCP, kein erzwungener Funktionsaufruf.

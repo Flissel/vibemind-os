@@ -69,3 +69,25 @@ def test_saat_traegt_gateway_token_ohne_ihn_zu_zeigen() -> None:
     assert "--wirklich" in text and "bereits ein openclaw.json" in text
     assert "echo \"$ANGEPASST\"" not in text  # Inhalt mit Token nie ausgeben
     assert "paste-token --provider anthropic" in text
+
+
+def test_pruefhand_schluessel_nur_namen_im_repo_und_kein_gemeinsames_netz() -> None:
+    compose = yaml.safe_load(COMPOSE.read_text(encoding="utf-8"))
+    claw, hand = compose["services"]["coding-claw"], compose["services"]["pruefhand"]
+    # coding-claw ist nicht im Netz der Sandbox; die pruefhand ist in beiden (sie waehlt das CDP der Sandbox an).
+    assert claw["networks"] == ["default"]
+    assert set(hand["networks"]) == {"default", "coding-pruefung"}
+    # Schluessel: nur ueber den Namen aus der .env, nur an die pruefhand, nie als Wert.
+    assert "PRUEFHAND_SCHLUESSEL=${CODING_PRUEFHAND_SCHLUESSEL}" in hand["environment"]
+    assert not [e for e in claw["environment"] if "SCHLUESSEL" in e]
+    server = json.loads(CONFIG.read_text(encoding="utf-8"))["mcp"]["servers"]["pruefhand"]
+    assert "headers" not in server and "Authorization" not in CONFIG.read_text(encoding="utf-8").replace(
+        "headers.Authorization", "")
+    assert "CODING_PRUEFHAND_SCHLUESSEL=" in (CLAW / ".env.example").read_text(encoding="utf-8")
+
+
+def test_saat_traegt_pruefhand_schluessel_ohne_ihn_zu_zeigen() -> None:
+    text = (CLAW / "deploy" / "saat.sh").read_text(encoding="utf-8")
+    assert "CODING_PRUEFHAND_SCHLUESSEL" in text and '["Authorization"] = "Bearer "' in text
+    assert "ist in der .env leer" in text and "Wert nicht gezeigt" in text
+    assert "echo \"$PRUEFHAND" not in text

@@ -2,15 +2,20 @@
 
 Umgebung: ``PRUEFHAND_CDP`` (Chromium der Sandbox), ``PRUEFHAND_URSPRUNG`` (die App, wie das
 Chromium sie sieht), ``PRUEFHAND_ABLAGE`` (Screenshots und ``befund.json``). Lauscht per HTTP
-auf Port 8790, nur im Netz ``coding-pruefung``. ``mcp`` und ``playwright`` werden erst in
-``main()`` bzw. beim Verbinden importiert.
+auf Port 8790. Jede Anfrage muss ``Authorization: Bearer <PRUEFHAND_SCHLUESSEL>`` tragen (die Sandbox,
+also die App unter Test, teilt sich das Netz ``coding-pruefung`` mit der Hand und darf sie nicht
+aufrufen koennen). Ohne Schluessel startet der Server nicht, ausser mit ``PRUEFHAND_OHNE_SCHLUESSEL=1``
+(nur fuer lokale Versuche). ``mcp`` und ``playwright`` werden erst in ``main()`` bzw. beim Verbinden
+importiert.
 """
 
 from __future__ import annotations
 
 import asyncio
+import hmac
 import logging
 import os
+import sys
 from concurrent.futures import ThreadPoolExecutor
 from functools import partial
 from pathlib import Path
@@ -23,6 +28,45 @@ logger = logging.getLogger(__name__)
 WERKZEUGE = ("oeffnen", "klicken", "tippen", "text", "warten", "screenshot",
              "konsole", "netz", "seite", "befund_abgeben")
 PORT = 8790
+UNGESCHUETZT = "PRUEFHAND_OHNE_SCHLUESSEL"  # nur "1" erlaubt den Start ohne Schluessel (lokal)
+
+
+class SchluesselPflicht:
+    """ASGI-Huelle: jede HTTP-Anfrage braucht ``Authorization: Bearer <schluessel>`` (zeitkonstanter
+    Vergleich), sonst 401. Lifespan-Ereignisse laufen durch; alles andere (etwa WebSocket) wird abgewiesen.
+    Der Schluessel wird nie geloggt."""
+
+    def __init__(self, app: Any, schluessel: str) -> None:
+        if not schluessel:
+            raise ValueError("leerer Schluessel")
+        self._app = app
+        self._erwartet = b"Bearer " + schluessel.encode("utf-8")
+
+    async def __call__(self, scope: Dict[str, Any], receive: Any, send: Any) -> None:
+        if scope["type"] == "lifespan":
+            await self._app(scope, receive, send)
+            return
+        if scope["type"] == "http":
+            erhalten = b""
+            for name, wert in scope.get("headers", []):
+                if name.lower() == b"authorization":
+                    erhalten = wert
+                    break
+            if hmac.compare_digest(erhalten, self._erwartet):
+                await self._app(scope, receive, send)
+                return
+            logger.warning("Anfrage ohne gueltigen Schluessel abgewiesen")
+            await send({"type": "http.response.start", "status": 401,
+                        "headers": [(b"content-type", b"application/json"),
+                                    (b"www-authenticate", b"Bearer"), (b"content-length", b"2")]})
+            await send({"type": "http.response.body", "body": b"{}"})
+            return
+        if scope["type"] == "websocket":
+            await send({"type": "websocket.close", "code": 1008})
+
+
+def schluessel_aus_umgebung() -> str:
+    return os.environ.get("PRUEFHAND_SCHLUESSEL", "").strip()
 
 
 def hand_aus_umgebung() -> Hand:
@@ -90,10 +134,30 @@ def erzeuge_server(hand: Hand) -> Any:
     return mcp
 
 
+def erzeuge_app(mcp: Any, schluessel: str) -> Any:
+    """Streamable-HTTP-App des MCP-Servers, mit Schluesselpflicht, wenn ein Schluessel da ist.
+    Ohne Schluessel nur, wenn ``PRUEFHAND_OHNE_SCHLUESSEL=1`` gesetzt ist; sonst ``RuntimeError`` (fail closed)."""
+    app = mcp.streamable_http_app()
+    if schluessel:
+        return SchluesselPflicht(app, schluessel)
+    if os.environ.get(UNGESCHUETZT) == "1":
+        logger.warning("Pruefhand OHNE Schluessel (%s=1) - nur fuer lokale Versuche", UNGESCHUETZT)
+        return app
+    raise RuntimeError("PRUEFHAND_SCHLUESSEL fehlt - Start verweigert")
+
+
 def main() -> None:
+    import uvicorn
+
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
+    mcp = erzeuge_server(hand_aus_umgebung())
+    try:
+        app = erzeuge_app(mcp, schluessel_aus_umgebung())
+    except RuntimeError as exc:
+        logger.error("%s", exc)
+        sys.exit(2)
     logger.info("Pruefhand lauscht auf Port %d", PORT)
-    erzeuge_server(hand_aus_umgebung()).run(transport="streamable-http")
+    uvicorn.run(app, host=mcp.settings.host, port=mcp.settings.port, log_level="info")
 
 
 if __name__ == "__main__":

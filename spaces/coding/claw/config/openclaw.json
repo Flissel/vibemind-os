@@ -12,7 +12,7 @@
       }
     }
   },
-  "_kommentar_app_tester": "Agent app-tester (Kopf der Pruefung): darf NUR die Werkzeuge der pruefhand (Hand). tools.allow ['pruefhand__*'] ist eine Erlaubnisliste in der Schreibweise <server>__<werkzeug>, wie sie event_management im Betrieb nutzt; zweiter Riegel ist toolFilter am Server. Vor dem Ausrollen am laufenden Gateway pruefen, dass der Agent nur diese zehn Werkzeuge sieht (README). Eigenes Modell OHNE fallbacks: die Seite einer fremden App darf nie an ein Fremdmodell fallen. Das Gateway lauscht im Container auf 18990, der Host bindet es nur an 127.0.0.1. gateway.auth.token setzt deploy/saat.sh aus der .env des Betreibers ins Volumen; die Abo-Anmeldung legt der Betreiber per paste-token an. Keine Werte hier.",
+  "_kommentar_app_tester": "Agent app-tester (Kopf der Pruefung): darf NUR die Werkzeuge der pruefhand (Hand). tools.allow ['pruefhand__*'] ist eine Erlaubnisliste in der Schreibweise <server>__<werkzeug>, wie sie event_management im Betrieb nutzt; zweiter Riegel ist toolFilter am Server. Vor dem Ausrollen am laufenden Gateway pruefen, dass der Agent nur diese zehn Werkzeuge sieht (README). Eigenes Modell OHNE fallbacks: die Seite einer fremden App darf nie an ein Fremdmodell fallen. Das Gateway lauscht im Container auf 18990, der Host bindet es nur an 127.0.0.1. gateway.auth.token und mcp.servers.pruefhand.headers.Authorization (Bearer-Schluessel der pruefhand) setzt deploy/saat.sh aus der .env des Betreibers ins Volumen; die Abo-Anmeldung legt der Betreiber per paste-token an. Keine Werte hier.",
   "agents": {
     "defaults": {
       "model": {

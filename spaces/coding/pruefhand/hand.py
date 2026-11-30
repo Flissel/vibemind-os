@@ -23,6 +23,11 @@ from urllib.parse import urljoin, urlsplit, urlunsplit
 logger = logging.getLogger(__name__)
 
 GRENZE = 40
+MARKE = ".neu"  # legt pruefung._volumen_leeren vor jedem Lauf ab; die Hand beginnt dann frisch
+# Teile von Fehlertexten (kleingeschrieben), die auf eine tote oder verlorene CDP-Verbindung deuten
+VERBINDUNGSZEICHEN = ("has been closed", "target closed", "connection closed", "disconnected",
+                      "econnrefused", "econnreset", "econnaborted", "ehostunreach", "enetunreach",
+                      "connection refused", "connection reset", "socket hang up")
 TEXT_MAX = 2000
 ERGEBNISSE = {"bestanden", "rot", "nicht_gefunden"}
 STANDARDPORT = {"http": 80, "https": 443}
@@ -50,13 +55,48 @@ def _seitenfehler(fehler: Any) -> str:
     return f"pageerror: {text}"
 
 
-def _verbinden_cdp(cdp_url: str) -> Any:
-    """Standard: per CDP an das laufende Chromium, erste Seite des ersten Kontexts."""
-    from playwright.sync_api import sync_playwright  # spaet: Tests brauchen playwright nicht
+def _verbindungsfehler(fehler: BaseException) -> bool:
+    """Deutet die Ausnahme auf eine tote CDP-Verbindung (Browser/Ziel zu, getrennt, abgelehnt, zurueckgesetzt)?
+    Playwright meldet das als ``TargetClosedError`` ("Target page, context or browser has been closed"),
+    als "Connection closed"/"Browser has been closed" oder als Node-Fehler wie ``ECONNREFUSED``."""
+    if isinstance(fehler, (ConnectionError, TimeoutError)) and not isinstance(fehler, TimeoutError):
+        return True
+    if type(fehler).__name__ == "TargetClosedError":
+        return True
+    text = str(fehler).lower()
+    return any(z in text for z in VERBINDUNGSZEICHEN)
 
-    browser = sync_playwright().start().chromium.connect_over_cdp(cdp_adresse(cdp_url))
-    kontext = browser.contexts[0] if browser.contexts else browser.new_context()
-    return kontext.pages[0] if kontext.pages else kontext.new_page()
+
+class _Cdp:
+    """Haelt das Playwright-Handle, damit es beim Neuverbinden und beim Lauf-Ende gestoppt werden kann
+    (jedes ``sync_playwright().start()`` startet sonst einen Treiberprozess, der nie endet)."""
+
+    def __init__(self) -> None:
+        self._playwright: Any = None
+
+    def verbinden(self, cdp_url: str) -> Any:
+        """Per CDP an das laufende Chromium, erste Seite des ersten Kontexts. Die IP wird bei jedem
+        Verbinden neu aufgeloest (die Sandbox bekommt je Auftrag einen neuen Container)."""
+        from playwright.sync_api import sync_playwright  # spaet: Tests brauchen playwright nicht
+
+        self.stoppen()
+        self._playwright = sync_playwright().start()
+        try:
+            browser = self._playwright.chromium.connect_over_cdp(cdp_adresse(cdp_url))
+            kontext = browser.contexts[0] if browser.contexts else browser.new_context()
+            return kontext.pages[0] if kontext.pages else kontext.new_page()
+        except Exception:
+            self.stoppen()
+            raise
+
+    def stoppen(self) -> None:
+        handle, self._playwright = self._playwright, None
+        if handle is None:
+            return
+        try:
+            handle.stop()
+        except Exception as exc:  # noqa: BLE001 - ein totes Handle darf das Neuverbinden nicht verhindern
+            logger.warning("Playwright liess sich nicht sauber stoppen: %s", type(exc).__name__)
 
 
 def _herkunft(url: str) -> Optional[tuple]:
@@ -72,12 +112,17 @@ def _herkunft(url: str) -> Optional[tuple]:
 
 class Hand:
     def __init__(self, cdp_url: str, ursprung: str, ablage: Path, grenze: int = GRENZE,
-                 verbinden: Callable[[str], Any] = _verbinden_cdp) -> None:
+                 verbinden: Optional[Callable[[str], Any]] = None,
+                 stoppen: Optional[Callable[[], None]] = None) -> None:
         self.cdp_url = cdp_url
         self.ursprung = ursprung.rstrip("/")
         self.ablage = Path(ablage)
         self.grenze = grenze
+        if verbinden is None:
+            cdp = _Cdp()
+            verbinden, stoppen = cdp.verbinden, cdp.stoppen
         self._verbinden = verbinden
+        self._stoppen = stoppen
         self._aufrufe = 0
         self._seite: Any = None
         self._konsole: List[str] = []
@@ -85,13 +130,48 @@ class Hand:
         self._nummer = 0
 
     # -- Hilfen -------------------------------------------------------------------------
+    def _trennen(self) -> None:
+        """Verbindung sauber beenden und die Seite vergessen; das naechste ``_page`` verbindet neu."""
+        self._seite = None
+        if self._stoppen is not None:
+            try:
+                self._stoppen()
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("Trennen fehlgeschlagen: %s", type(exc).__name__)
+
+    def _neuer_lauf(self) -> None:
+        """Marke ``<ablage>/.neu`` da: neuer Testlauf. Alte Verbindung stoppen, Zaehler, Puffer und
+        Screenshot-Nummer zuruecksetzen, Marke loeschen. Die Werkzeuge des Agenten legen die Marke nie an."""
+        marke = self.ablage / MARKE
+        try:
+            if not marke.exists():
+                return
+        except OSError as exc:
+            logger.warning("Marke nicht pruefbar: %s", type(exc).__name__)
+            return
+        self._trennen()
+        self._aufrufe = 0
+        self._konsole.clear()
+        self._netz.clear()
+        self._nummer = 0
+        try:
+            marke.unlink(missing_ok=True)
+        except OSError as exc:
+            logger.warning("Marke nicht loeschbar: %s", type(exc).__name__)
+        logger.info("Neuer Testlauf: Hand zurueckgesetzt")
+
     def _zaehlen(self) -> bool:
+        """Beginn jedes Werkzeugaufrufs (zentral): erst ein neuer Lauf, dann die Grenze."""
+        self._neuer_lauf()
         if self._aufrufe >= self.grenze:
             return False
         self._aufrufe += 1
         return True
 
     def _page(self) -> Any:
+        if self._seite is not None and self._seite_zu(self._seite):
+            logger.info("Seite ist geschlossen, verbinde neu")
+            self._trennen()
         if self._seite is None:
             seite = self._verbinden(self.cdp_url)
             seite.on("console", lambda m: self._melden(seite, self._konsole, f"{m.type}: {m.text}"))
@@ -100,6 +180,14 @@ class Hand:
             seite.on("requestfailed", lambda r: self._fehlgeschlagen(seite, r))
             self._seite = seite
         return self._seite
+
+    @staticmethod
+    def _seite_zu(seite: Any) -> bool:
+        try:
+            pruefen = getattr(seite, "is_closed", None)
+            return bool(pruefen()) if callable(pruefen) else False
+        except Exception:  # noqa: BLE001 - nicht pruefbar heisst: tot
+            return True
 
     def _melden(self, seite: Any, puffer: List[str], eintrag: str) -> None:
         """Nur Meldungen, solange die Seite im Ursprung der App steht."""
@@ -137,28 +225,44 @@ class Hand:
 
     def _lauf(self, f: Callable[[Any], Any]) -> Any:
         """Zaehlt genau einen Aufruf, verbindet bei Bedarf, haelt die Seite im Ursprung der App
-        (vor und nach der Aktion) und macht aus jeder Ausnahme einen Fehler."""
+        (vor und nach der Aktion) und macht aus jeder Ausnahme einen Fehler. Bricht die Verbindung
+        ab (Sandbox neu gestartet), wird einmal neu verbunden und die Aktion einmal wiederholt."""
         if not self._zaehlen():
             return {"fehler": "grenze_erreicht"}
-        try:
-            seite = self._page()
-        except Exception as exc:  # noqa: BLE001 - Verbindungsfehler gehen als Text an den Agenten
-            logger.warning("Verbindung zum Browser fehlgeschlagen: %s", exc)
-            return {"fehler": f"verbindung: {exc}"[:300]}
+        for versuch in (1, 2):
+            try:
+                seite = self._page()
+            except Exception as exc:  # noqa: BLE001 - Verbindungsfehler gehen als Text an den Agenten
+                logger.warning("Verbindung zum Browser fehlgeschlagen: %s", exc)
+                return {"fehler": f"verbindung: {exc}"[:300]}
+            ergebnis, tot = self._aktion(seite, f)
+            if not tot:
+                return ergebnis
+            if versuch == 2:
+                self._trennen()  # keine tote Verbindung (und keinen Treiber) liegen lassen
+                return ergebnis
+            logger.warning("Verbindung zum Browser verloren, verbinde neu und wiederhole einmal")
+            self._trennen()
+        return {"fehler": "verbindung"}  # unerreichbar
+
+    def _aktion(self, seite: Any, f: Callable[[Any], Any]) -> tuple:
+        """Fuehrt ``f`` aus. Gibt ``(ergebnis, verbindung_tot)`` zurueck."""
         try:
             if not self._im_ursprung(seite.url):
-                return self._zurueck(seite, seite.url)
+                return self._zurueck(seite, seite.url), False
             ergebnis = f(seite)
             if not self._im_ursprung(seite.url):
-                return self._zurueck(seite, seite.url)
-            return ergebnis
+                return self._zurueck(seite, seite.url), False
+            return ergebnis, False
         except Exception as exc:  # noqa: BLE001 - Zeitueberschreitung, Selektor nicht da usw.
+            if _verbindungsfehler(exc) or self._seite_zu(seite):
+                return {"fehler": f"verbindung: {exc}".splitlines()[0][:300]}, True
             try:
                 if not self._im_ursprung(seite.url):
-                    return self._zurueck(seite, seite.url)
+                    return self._zurueck(seite, seite.url), False
             except Exception:  # noqa: BLE001
                 pass
-            return {"fehler": str(exc).splitlines()[0][:300] if str(exc) else type(exc).__name__}
+            return {"fehler": str(exc).splitlines()[0][:300] if str(exc) else type(exc).__name__}, False
 
     # -- Werkzeuge ----------------------------------------------------------------------
     def oeffnen(self, pfad: str) -> Dict[str, Any]:

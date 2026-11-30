@@ -245,3 +245,14 @@ def test_gateway_seltsame_antwort_wird_pruef_fehler(monkeypatch: pytest.MonkeyPa
 
 def test_fehlerbericht_gruende_als_text() -> None:
     assert pruefung.fehlerbericht({"gruende": "npm test endet mit 1"}, None) == "- npm test endet mit 1"
+
+
+def test_volumen_leeren_legt_marke_fuer_frischen_lauf_ab() -> None:
+    befehle: list = []
+
+    def ausfuehren(argv: Any, **o: Any) -> subprocess.CompletedProcess:
+        befehle.append(argv)
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    assert pruefung._volumen_leeren(ausfuehren) is True
+    assert befehle[0][-1] == "rm -f /pruefung/befund.json /pruefung/*.png && touch /pruefung/.neu"

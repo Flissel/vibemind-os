@@ -39,6 +39,7 @@ MODELL = "openclaw/app-tester"
 AGENT = "app-tester"
 CONTAINER = "coding-pruefhand"
 ABLAGE = "/pruefung"
+LEEREN_BEFEHL = "rm -f /pruefung/befund.json /pruefung/*.png && touch /pruefung/.neu"
 TOKEN_VARIABLE = "CODING_CLAW_GATEWAY_TOKEN"
 TAGESGRENZE_VARIABLE = "CODING_AUTOTEST_TAGESGRENZE"
 TAGESGRENZE_VORGABE = 10
@@ -112,9 +113,10 @@ def _gateway(nachricht: str, sitzung: str) -> None:
 
 
 def _volumen_leeren(ausfuehren: Callable[..., Any] = subprocess.run) -> bool:
-    """Loescht Befund und Screenshots im Volumen (feste Pfade, kein Verzeichnis). True nur bei Erfolg."""
+    """Loescht Befund und Screenshots im Volumen (feste Pfade, kein Verzeichnis) und legt die Marke ``.neu`` ab:
+    die Pruefhand beginnt beim naechsten Aufruf einen frischen Lauf (Zaehler, Puffer, Nummern). True nur bei Erfolg."""
     try:
-        r = vorschau._docker(["docker", "exec", CONTAINER, "sh", "-c", f"rm -f {ABLAGE}/befund.json {ABLAGE}/*.png"],
+        r = vorschau._docker(["docker", "exec", CONTAINER, "sh", "-c", LEEREN_BEFEHL],
                              ausfuehren, capture_output=True, text=True, timeout=60)
     except (OSError, subprocess.SubprocessError) as e:
         logger.warning("Aufraeumen im Volumen scheiterte (%s)", type(e).__name__)
