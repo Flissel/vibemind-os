@@ -23,6 +23,9 @@ skills:
   external_dirs: []
 plugins:
   enabled: []
+auxiliary:
+  title_generation:
+    enabled: false      # sonst je neue Sitzung ein zweiter Modellaufruf (Abo) nur fuer einen Titel
 agent:
   max_turns: 3          # ohne Werkzeuge reicht eine Antwort; die Runden zaehlt das Gehirn
   verify_on_stop: false

@@ -48,6 +48,14 @@ class DesktopMcpServerTests(unittest.TestCase):
         self.http = mock.patch.object(self.server, "_http", side_effect=dienst)
         self.http.start()
         self.addCleanup(self.http.stop)
+        # Die Fenster dieses Rechners gehoeren nicht in den Test: erfundene Lage, nichts gesperrt.
+        self.vorn = None
+        self.sichtbar: list = []
+        for name, wert in (("vordergrund", lambda: self.vorn), ("sichtbare_fenster", lambda: self.sichtbar),
+                           ("programm_aus_pid", lambda pid: "editor.exe")):
+            flicken = mock.patch.object(self.server.blick, name, side_effect=wert)
+            flicken.start()
+            self.addCleanup(flicken.stop)
 
     def start(self, text="Editor öffnen") -> str:
         kennung = self.server.call_tool("desktop_task_start", {"task": text})["id"]
@@ -308,8 +316,69 @@ class DesktopMcpServerTests(unittest.TestCase):
         self.http.start()
         self.assertEqual(
             ergebnis,
-            {"fenster": "Editor", "elemente": [{"name": "Speichern", "typ": "Button", "x": 130, "y": 50, "aktiv": True}]},
+            {"gesperrt": False, "fenster": "Editor", "programm": "editor.exe", "elemente_gekuerzt": False,
+             "sichtbare_fenster": [],
+             "elemente": [{"name": "Speichern", "typ": "Button", "x": 130, "y": 50, "aktiv": True}]},
         )
+
+    def _knoepfe(self, anzahl: int) -> list:
+        return [{"name": f"Knopf {i}", "control_type": "ButtonControl", "is_enabled": True,
+                 "bounds": {"left": 10 * i, "top": 40, "width": 8, "height": 20}} for i in range(anzahl)]
+
+    def test_elements_give_the_whole_window_and_the_other_windows(self) -> None:
+        self.http.stop()
+        self.sichtbar = [{"programm": "editor.exe", "titel": "Notizen"},
+                         {"programm": "rechner.exe", "titel": "Rechner"},
+                         {"programm": "keepass.exe", "titel": "Tresor"}]
+        fragen = []
+
+        def dienst(method, pfad, body=None, *, timeout):
+            fragen.append(pfad)
+            return {"success": True, "window": {"title": "Notizen"}, "elements": self._knoepfe(150)}
+
+        with mock.patch.object(self.server, "_http", side_effect=dienst):
+            ergebnis = self.server.call_tool("desktop_elements", {})
+        self.http.start()
+        self.assertEqual(fragen, ["/api/mcp/elements?max_elements=200"])  # 200 pruefen, 120 zeigen
+        self.assertEqual(len(ergebnis["elemente"]), 120)
+        self.assertTrue(ergebnis["elemente_gekuerzt"])
+        self.assertEqual(ergebnis["programm"], "editor.exe")
+        # Das gesperrte Fenster steht ohne Programm und Titel in der Liste.
+        self.assertEqual(ergebnis["sichtbare_fenster"], [
+            {"gesperrt": False, "programm": "editor.exe", "titel": "Notizen"},
+            {"gesperrt": False, "programm": "rechner.exe", "titel": "Rechner"},
+            {"gesperrt": True}])
+
+    def test_a_blocked_active_window_gives_no_elements_and_is_not_even_asked(self) -> None:
+        leer = {"gesperrt": True, "fenster": "", "programm": "", "elemente": [], "sichtbare_fenster": []}
+        self.vorn = {"programm": "keepass.exe", "titel": "Tresor", "hwnd": 7}
+        self.assertEqual(self.server.call_tool("desktop_elements", {}), leer)
+        self.assertEqual(self.aufrufe, [])
+        # Kennwortfeld weit hinten in einem unverfaenglichen Fenster: gesperrt, ohne Titel.
+        self.vorn = None
+        self.http.stop()
+        elemente = self._knoepfe(150) + [{"name": "", "control_type": "EditControl", "is_password": True,
+                                          "bounds": {"left": 5, "top": 5, "width": 50, "height": 20}}]
+        with mock.patch.object(self.server, "_http",
+                               return_value={"success": True, "window": {"title": "Seite"}, "elements": elemente}):
+            self.assertEqual(self.server.call_tool("desktop_elements", {}), leer)
+        self.http.start()
+
+    def test_screen_text_is_withheld_while_a_blocked_window_is_visible(self) -> None:
+        gesperrt = {"text": "", "gekuerzt": False, "gesperrt": True, "monitore": []}
+        self.sichtbar = [{"programm": "editor.exe", "titel": "Notizen"}, {"programm": "browser.exe", "titel": "Mein Banking"}]
+        self.assertEqual(self.server.call_tool("desktop_screen_read", {}), gesperrt)
+        self.assertEqual(self.aufrufe, [])  # der Dienst liest alle Fenster, also gar nicht fragen
+        self.sichtbar = []
+        self.vorn = {"programm": "browser.exe", "titel": "Anmelden", "hwnd": 3}
+        self.assertEqual(self.server.call_tool("desktop_screen_read", {}), gesperrt)
+        self.assertEqual(self.aufrufe, [])
+        self.vorn = None
+        self.http.stop()
+        with mock.patch.object(self.server, "_http", return_value={"success": True, "text": "x" * 13000, "monitors": []}):
+            ergebnis = self.server.call_tool("desktop_screen_read", {})
+        self.http.start()
+        self.assertEqual((len(ergebnis["text"]), ergebnis["gekuerzt"], ergebnis["gesperrt"]), (12000, True, False))
 
     def test_stdio_round_trip(self) -> None:
         zeilen = [
