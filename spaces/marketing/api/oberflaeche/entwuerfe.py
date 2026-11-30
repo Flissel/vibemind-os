@@ -1,5 +1,5 @@
-"""Entwuerfe und Block-Editor (Stufe B, Tag 2, 25.11.2026): Newsletter-Entwuerfe der Firma auflisten,
-die Texte der Bloecke in einem Formular ohne Skript aendern, als neue Fassung speichern und in die
+"""Entwuerfe und Block-Editor (Stufe B, Tag 2, 25.11.2026): Newsletter-Entwuerfe der Firma (die Liste ist
+seit 30.11. die Newsletter-Seite, newsletter.py), die Texte der Bloecke in einem Formular ohne Skript aendern, als neue Fassung speichern und in die
 Freigaben von Sales einreichen (oder zurueckziehen).
 
 - Einreichen setzt nur den Status 'eingereicht' (freigabe.einreichen). Versendet wird hier nichts;
@@ -42,21 +42,14 @@ _ID = re.compile(r"^[A-Za-z0-9_-]{1,80}$")
 _EBENE_ID = re.compile(r"^[A-Za-z0-9_-]{1,32}$")
 EBENEN_ARTEN = ("text", "knopf", "bild")
 ROLLEN = ("ANZEIGE", "TEXT", "HAND")
-ZEIGEN = ("entwurf", "zurueckgegeben", "eingereicht")
 
 TEXTE = {
     "de": {
         "titel": "Entwürfe",
         "hinweis": "Hier bearbeitest du Newsletter-Entwürfe und reichst sie ein. Freigeben und versenden geht "
                    "weiter nur in Sales.",
-        "leer": "Keine Entwürfe. Einen neuen legst du unter „Vorlagen“ an.",
-        "gruppe_entwurf": "In Arbeit",
-        "gruppe_zurueckgegeben": "Zurückgegeben",
-        "gruppe_eingereicht": "Zur Freigabe in Sales",
         "fassung": "Fassung {n}",
         "rueckmeldungen": "Offene Rückmeldungen: {n}",
-        "format_seite": "Collage",
-        "format_felder": "Felder",
         "editor_titel": "Entwurf bearbeiten",
         "status_entwurf": "in Arbeit",
         "status_eingereicht": "liegt zur Freigabe in Sales",
@@ -117,7 +110,7 @@ TEXTE = {
         "keine_bloecke": "Dieser Entwurf hat keine bearbeitbaren Blöcke.",
         "rm_titel": "Rückmeldungen aus Sales",
         "rm_von": "{von}, {datum}",
-        "zur_liste": "Zur Liste",
+        "zur_liste": "Zu den Newslettern",
         "f_fremd": "Dieser Entwurf gehört zu einer anderen Firma.",
         "f_kein_entwurf": "Diesen Entwurf gibt es nicht.",
         "f_status": "Das geht nur bei einem Entwurf in Arbeit.",
@@ -133,14 +126,8 @@ TEXTE = {
         "titel": "Drafts",
         "hinweis": "Edit newsletter drafts and submit them here. Approving and sending still happen only in "
                    "Sales.",
-        "leer": "No drafts. Create a new one under “Templates”.",
-        "gruppe_entwurf": "In progress",
-        "gruppe_zurueckgegeben": "Returned",
-        "gruppe_eingereicht": "Awaiting approval in Sales",
         "fassung": "Version {n}",
         "rueckmeldungen": "Open feedback: {n}",
-        "format_seite": "Collage",
-        "format_felder": "Fields",
         "editor_titel": "Edit draft",
         "status_entwurf": "in progress",
         "status_eingereicht": "awaiting approval in Sales",
@@ -200,7 +187,7 @@ TEXTE = {
         "keine_bloecke": "This draft has no editable blocks.",
         "rm_titel": "Feedback from Sales",
         "rm_von": "{von}, {datum}",
-        "zur_liste": "Back to list",
+        "zur_liste": "Back to newsletters",
         "f_fremd": "This draft belongs to another company.",
         "f_kein_entwurf": "This draft does not exist.",
         "f_status": "This only works for a draft in progress.",
@@ -397,43 +384,13 @@ def _zahl(roh) -> int:
     return newsletter._zahl(roh)
 
 
-def karte(k: Kontext, i: dict) -> str:
-    n = _zahl(i.get("fassungen"))
-    teile = [k.t(TEXTE, "fassung", n=n)] if n >= 1 else []
-    teile.append(k.datum(i.get("erstellt_am")))
-    fmt = str(i.get("format") or "")
-    if fmt in ("seite", "felder"):
-        teile.append(k.t(TEXTE, f"format_{fmt}"))
-    offen = _zahl(i.get("offene_rueckmeldungen"))
-    rueck = f'<p class="meta">{e(k.t(TEXTE, "rueckmeldungen", n=offen))}</p>' if offen else ""
-    iid = str(i.get("id") or "")
-    return (f'<article class="karte"><p class="titel"><a href="{e(SEITE)}/{e(iid)}">'
-            f'{e(str(i.get("titel") or ""))}</a></p><p class="meta">{e(" · ".join(teile))}</p>{rueck}</article>')
-
-
 def neu_formular(k: Kontext) -> str:
-    return (f'<details class="aufklapp"><summary>{e(k.t(TEXTE, "neu_collage"))}</summary>'
+    return (huelle.neu_bereich(k, "collage") + f'<summary>{e(k.t(TEXTE, "neu_collage"))}</summary>'
             f'<form method="post" action="{SEITE}/neu-collage" class="editor">{_formular_csrf()}'
             f'<label>{e(k.t(TEXTE, "neu_titel"))} <input type="text" name="titel" maxlength="200" required></label>'
             f'<label>{e(k.t(TEXTE, "neu_betreff"))} <input type="text" name="betreff" '
             f'maxlength="{GRENZEN["betreff"]}"></label>'
             f'<p><button type="submit">{e(k.t(TEXTE, "neu_anlegen"))}</button></p></form></details>')
-
-
-async def bauen(k: Kontext) -> tuple[str, str]:
-    k.hinweis = k.t(TEXTE, "hinweis")
-    alle = [i for i in await run_in_threadpool(daten.newsletter, k.firma)
-            if i.get("art", "newsletter") == "newsletter" and _gueltige_id(i.get("id"))]
-    gruppen = {g: [i for i in alle if newsletter.reiter_von(i) == g] for g in ZEIGEN}
-    if not any(gruppen.values()):
-        return k.t(TEXTE, "titel"), neu_formular(k) + f'<p class="leer">{e(k.t(TEXTE, "leer"))}</p>'
-    teile = [neu_formular(k)]
-    for g in ZEIGEN:
-        if gruppen[g]:
-            karten = "".join(karte(k, i) for i in gruppen[g])
-            teile.append(f'<h2>{e(k.t(TEXTE, "gruppe_" + g))} ({len(gruppen[g])})</h2>'
-                         f'<div class="karten">{karten}</div>')
-    return k.t(TEXTE, "titel"), "".join(teile)
 
 
 def _gueltige_id(roh) -> bool:
@@ -666,7 +623,7 @@ async def editor_bauen(k: Kontext) -> tuple[str, str]:
         rumpf += ('<section class="vorschau">'
                   + _format_wahl(k, fmt, lambda f: hier + ("?format=handy" if f == "handy" else ""))
                   + _rahmen(k, vorschau_adresse("entwurf", str(k.firma), iid, n, fmt), fmt, titel) + "</section>")
-    rumpf += f'<p><a href="{SEITE}">{e(k.t(TEXTE, "zur_liste"))}</a></p>'
+    rumpf += f'<p><a href="{newsletter.SEITE}">{e(k.t(TEXTE, "zur_liste"))}</a></p>'
     return k.t(TEXTE, "editor_titel"), rumpf
 
 

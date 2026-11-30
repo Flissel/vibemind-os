@@ -109,6 +109,7 @@ def karte(k: Kontext, a: dict, stand: dict | None = None) -> str:
 
 async def bauen(k: Kontext) -> tuple[str, str]:
     k.hinweis = k.t(TEXTE, "hinweis")
+    k.aktionen = bestellen.reel_aktionen(k)
     aktuell = await run_in_threadpool(daten.reels, k.firma, False)
     archiv = await run_in_threadpool(daten.reels, k.firma, True)
     je = {schluessel: [a for a in aktuell if a.get("status") in st] for schluessel, st in REITER if st}

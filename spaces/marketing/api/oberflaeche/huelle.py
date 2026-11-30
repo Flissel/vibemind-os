@@ -50,24 +50,22 @@ _FARBE = re.compile(r"^#[0-9A-Fa-f]{6}$")
 _AKTIV = ' class="aktiv"'
 
 # (Pfad unter PFAD, Textschluessel) in der Reihenfolge des Menues
-MENUE = (("/newsletter", "menue_newsletter"), ("/entwuerfe", "menue_entwuerfe"), ("/editor", "menue_editor"),
-         ("/vorlagen", "menue_vorlagen"),
-         ("/plan", "menue_plan"), ("/marke", "menue_marke"),
+MENUE = (("/newsletter", "menue_newsletter"), ("/plan", "menue_plan"), ("/marke", "menue_marke"),
          ("/reels", "menue_reels"), ("/podcast", "menue_podcast"), ("/werkbank", "menue_werkbank"))
+# Navigation (30.11.): Entwuerfe, Editor und Vorlagen sind Unterseiten des Newsletters, kein eigener Menuepunkt
+MENUE_UNTER = {"/entwuerfe": "/newsletter", "/editor": "/newsletter", "/vorlagen": "/newsletter"}
 
 TEXTE = {
     "de": {
         "space": "Marketing",
         "menue": "Bereiche",
         "menue_newsletter": "Newsletter",
-        "menue_entwuerfe": "Entwürfe",
-        "menue_editor": "Editor",
-        "menue_vorlagen": "Vorlagen",
         "menue_plan": "Kampagnenplan",
         "menue_marke": "Marke",
         "menue_reels": "Reels",
         "menue_podcast": "Podcast",
         "menue_werkbank": "Lange Videos",
+        "weitere": "Weitere",
         "sprache": "Sprache",
         "firma": "Firma",
         "nur_ansicht": "Überblick über die Newsletter der Firma. Bearbeitet wird im Editor; was hinausgeht, gibt "
@@ -99,14 +97,12 @@ TEXTE = {
         "space": "Marketing",
         "menue": "Sections",
         "menue_newsletter": "Newsletters",
-        "menue_entwuerfe": "Drafts",
-        "menue_editor": "Editor",
-        "menue_vorlagen": "Templates",
         "menue_plan": "Campaign plan",
         "menue_marke": "Brand",
         "menue_reels": "Reels",
         "menue_podcast": "Podcast",
         "menue_werkbank": "Long videos",
+        "weitere": "More",
         "sprache": "Language",
         "firma": "Company",
         "nur_ansicht": "Overview of the company's newsletters. Editing happens in the editor; Sales approves "
@@ -254,6 +250,8 @@ class Kontext:
     hinweis: str | None = None
     # M2: Seite mit Chat-Leiste (assistent.leiste) - nur sie erlaubt Skript von hier
     skript: bool = False
+    # Hauptknopf (30.11.): (Text, Adresse, primaer) rechts im Kopf; hoechstens ein primaerer je Seite
+    aktionen: list[tuple[str, str, bool]] = field(default_factory=list)
 
     def t(self, texte: dict, schluessel: str, **werte) -> str:
         return _sprache.text(texte, self.sprache, schluessel, **werte)
@@ -265,6 +263,22 @@ class Kontext:
     def hier(self) -> str:
         url = self.request.url
         return url.path + (f"?{url.query}" if url.query else "")
+
+    def neu_offen(self, schluessel: str) -> str:
+        """' open' fuer den Bereich, den ?neu=<schluessel> oeffnet (Knopf im Kopf, ohne Skript)."""
+        return " open" if self.request.query_params.get("neu") == schluessel else ""
+
+    def neu_ziel(self, schluessel: str) -> str:
+        """Diese Seite mit ?neu=<schluessel>; andere Parameter wie Monat oder Reiter bleiben. Kein Sprungziel:
+        die Bereiche stehen direkt unter dem Kopf, ein Sprung schoebe den Kopf aus dem Bild."""
+        werte = [(n, w) for n, w in self.request.query_params.multi_items() if n not in ("neu", "angelegt")]
+        return f"{self.request.url.path}?{urllib.parse.urlencode(werte + [('neu', schluessel)])}"
+
+
+def neu_bereich(k: Kontext, schluessel: str, klasse: str = "") -> str:
+    """Kopf eines Formular-Bereichs, den ein Knopf im Kopf oeffnet; zu ist er unsichtbar (stil: details.neu)."""
+    return (f'<details class="aufklapp neu{(" " + klasse) if klasse else ""}" id="neu-{schluessel}"'
+            f'{k.neu_offen(schluessel)}>')
 
 
 def _koepfe(antwort: Response, sprache: str, csp: str = CSP) -> Response:
@@ -315,8 +329,22 @@ def _firmen_umschalter(k: Kontext) -> str:
             f'<input type="hidden" name="zurueck" value="{e(k.hier)}">{knoepfe}</form>')
 
 
+def _aktionen(k: Kontext) -> str:
+    """Ein gefuellter Hauptknopf; weitere Wege leise daneben, ab zwei in einem Menue 'Weitere'."""
+    if not k.aktionen:
+        return ""
+    haupt = [(x, z) for x, z, p in k.aktionen if p][:1]
+    neben = [(x, z) for x, z, _ in k.aktionen if (x, z) not in haupt]
+    teile = [f'<a class="knopf" href="{e(z)}">{e(x)}</a>' for x, z in neben] if len(neben) < 2 else [
+        f'<details class="mehr"><summary>{e(t(k.sprache, "weitere"))}</summary><div class="mehr-liste">'
+        + "".join(f'<a href="{e(z)}">{e(x)}</a>' for x, z in neben) + '</div></details>']
+    teile += [f'<a class="knopf primaer" href="{e(z)}">{e(x)}</a>' for x, z in haupt]
+    return f'<div class="aktionen">{"".join(teile)}</div>'
+
+
 def seite(k: Kontext, aktiv: str, titel: str, rumpf: str) -> Response:
     s = k.sprache
+    aktiv = MENUE_UNTER.get(aktiv, aktiv)
     menue = "".join(
         f'<a href="{PFAD}{p}"' + (' class="aktiv" aria-current="page"' if p == aktiv else "")
         + f'>{e(t(s, schluessel))}</a>' for p, schluessel in MENUE)
@@ -327,7 +355,8 @@ def seite(k: Kontext, aktiv: str, titel: str, rumpf: str) -> Response:
     # Kopfzeile: Titel mit leiser Unterzeile links, Firmenwahl rechts (statt Hinweisbalken auf jeder Seite)
     hinweis = k.hinweis if k.hinweis is not None else t(s, "nur_ansicht")
     inhalt = (f'<header class="kopf"><div class="kopf-text"><h1>{e(titel)}</h1>'
-              f'<p class="untertitel">{e(hinweis)}</p></div>{_firmen_umschalter(k)}</header>{rumpf}')
+              f'<p class="untertitel">{e(hinweis)}</p></div>'
+              f'<div class="kopf-rechts">{_aktionen(k)}{_firmen_umschalter(k)}</div></header>{rumpf}')
     csp = CSP_RAHMEN if k.rahmen else CSP
     if k.skript:
         csp += "; script-src 'self'; connect-src 'self'"
@@ -499,6 +528,28 @@ a { color: var(--akzent); text-decoration: none; } a:hover { text-decoration: un
 .kopf { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: .8rem 1.5rem;
   margin: 0 0 1.4rem; padding-bottom: 1rem; border-bottom: 1px solid var(--linie-leise); }
 .kopf-text { min-width: 0; flex: 1 1 20rem; }
+/* Hauptknopf (30.11.): ein gefuellter Knopf je Seite oben rechts, weitere Wege leise daneben */
+.kopf-rechts { display: flex; flex-direction: column; align-items: flex-end; gap: .6rem; }
+.aktionen { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; }
+a.knopf { display: inline-flex; align-items: center; min-height: 40px; padding: 6px 16px; border-radius: 10px;
+  font-weight: 600; font-size: .92rem; border: 1px solid var(--linie); color: var(--text); background: transparent; }
+a.knopf:hover { text-decoration: none; border-color: var(--akzent); }
+a.knopf.primaer { background: var(--akzent); border-color: var(--akzent); color: var(--akzent-auf); }
+details.mehr { position: relative; }
+details.mehr > summary { cursor: pointer; list-style: none; display: inline-flex; align-items: center; min-height: 40px;
+  padding: 6px 14px; border-radius: 10px; font-weight: 600; font-size: .92rem; border: 1px solid var(--linie); }
+details.mehr > summary::-webkit-details-marker { display: none; }
+details.mehr > summary::after { content: "\\25BE"; margin-left: .45rem; color: var(--leise); }
+.mehr-liste { position: absolute; right: 0; top: calc(100% + 6px); z-index: 5; min-width: 15rem; display: flex;
+  flex-direction: column; padding: 6px; border: 1px solid var(--linie); border-radius: 12px; background: var(--flaeche); }
+.mehr-liste a { padding: 8px 10px; border-radius: 8px; color: var(--text); }
+.mehr-liste a:hover { background: var(--flaeche2); text-decoration: none; }
+/* Formular-Bereiche, die ein Knopf im Kopf oeffnet: zu sind sie unsichtbar, offen ein eigener Bereich */
+details.aufklapp.neu:not([open]) { display: none; }
+details.aufklapp.neu[open] { border: 1px solid var(--linie); border-radius: 14px; background: var(--flaeche);
+  padding: 12px 16px; margin: 0 0 1.4rem; }
+details.aufklapp.neu[open] > summary { border: 0; background: none; padding: 0; }
+.karte-titel a { color: var(--text); } .karte-titel a:hover { color: var(--akzent); }
 .untertitel { color: var(--leise); font-size: .88rem; margin: .35rem 0 0; max-width: 70ch; }
 .umschalter { display: inline-flex; align-items: center; gap: 4px; margin: 0; }
 .umschalter button { font: inherit; font-size: .8rem; padding: 3px 11px; border: 1px solid var(--linie-leise);

@@ -2,11 +2,16 @@
 
 Reiter je Status mit Zahl, darunter Karten (Titel, Fassung, Datum, Status). "zurueckgegeben" ist
 kein DB-Status, sondern ein Entwurf mit offener Rueckmeldung. Vorschauen und Bearbeiten folgen in
-Stufe B; die Daten kommen aus /api/pult/inhalte."""
+Stufe B; die Daten kommen aus /api/pult/inhalte.
+
+Navigation (30.11.): die Seite ist die eine Anlaufstelle fuer Newsletter. Eine Karte fuehrt direkt in
+den Editor (Bloecke oder Collage), sonst in die Formular-Ansicht; "Neu aus Vorlage" ist der Hauptknopf,
+"Neue Collage" oeffnet das Formular hier (?neu=collage). Entwuerfe- und Editor-Liste leiten hierher."""
 from __future__ import annotations
 
 import math
 import urllib.parse
+import uuid
 
 from starlette.concurrency import run_in_threadpool
 
@@ -17,6 +22,12 @@ SEITE = f"{PFAD}/newsletter"
 STATUS = ("entwurf", "zurueckgegeben", "eingereicht", "freigegeben", "abgelehnt")
 CHIP = {"entwurf": "", "zurueckgegeben": "warn", "eingereicht": "akzent", "freigegeben": "gut", "abgelehnt": "schlecht"}
 JE_SEITE = 24
+EDITOR = f"{PFAD}/editor"
+FORMULAR = f"{PFAD}/entwuerfe"
+VORLAGEN = f"{PFAD}/vorlagen"
+# Im Editor bearbeitbar: Entwurf (auch zurueckgegeben) und eingereicht (dort nur lesen), Format Bloecke/Collage
+IM_EDITOR = ("entwurf", "eingereicht")
+EDITOR_FORMATE = ("bloecke", "seite")
 
 TEXTE = {
     "de": {
@@ -38,6 +49,11 @@ TEXTE = {
         "zurueck_seite": "‹ Zurück",
         "weiter_seite": "Weiter ›",
         "seite_von": "Seite {seite} von {letzte}",
+        "hinweis": "Alle Newsletter der Firma. Eine Karte öffnet den Entwurf im Editor; freigeben und versenden "
+                   "geht weiter nur in Sales.",
+        "neu_vorlage": "Neu aus Vorlage",
+        "neu_collage": "Neue Collage",
+        "details": "Details und Einreichen",
     },
     "en": {
         "titel": "Newsletters",
@@ -58,6 +74,11 @@ TEXTE = {
         "zurueck_seite": "‹ Previous",
         "weiter_seite": "Next ›",
         "seite_von": "Page {seite} of {letzte}",
+        "hinweis": "All of the company's newsletters. A card opens the draft in the editor; approving and sending "
+                   "still happen only in Sales.",
+        "neu_vorlage": "New from template",
+        "neu_collage": "New collage",
+        "details": "Details and submit",
     },
 }
 
@@ -83,6 +104,21 @@ def verweis(status: str, seite: int = 1) -> str:
     return SEITE + ("?" + urllib.parse.urlencode(q) if q else "")
 
 
+def _iid(roh) -> str | None:
+    try:
+        return str(uuid.UUID(str(roh)))
+    except ValueError:
+        return None
+
+
+def ziel(i: dict) -> str | None:
+    """Wohin die Karte fuehrt: Editor (Bloecke/Collage), sonst Formular-Ansicht; Freigegebenes und Verworfenes nirgends."""
+    iid = _iid(i.get("id"))
+    if not iid or i.get("status") not in IM_EDITOR:
+        return None
+    return f"{EDITOR}/{iid}" if i.get("format") in EDITOR_FORMATE else f"{FORMULAR}/{iid}"
+
+
 def karte(k: Kontext, i: dict) -> str:
     n = _zahl(i.get("fassungen"))
     st = reiter_von(i)
@@ -95,11 +131,21 @@ def karte(k: Kontext, i: dict) -> str:
     rueck = f'<p class="meta">{e(k.t(TEXTE, "rueckmeldungen", n=offen))}</p>' if offen else ""
     chip = (f'<span class="chip {CHIP.get(st, "")}">{e(k.t(TEXTE, "status_" + st))}</span>'
             if st in STATUS else "")
-    return (f'<article class="karte"><p class="titel">{e(str(i.get("titel") or ""))}</p>'
-            f'<p class="meta">{e(" · ".join(teile))}</p>{rueck}<p>{chip}</p></article>')
+    titel = e(str(i.get("titel") or ""))
+    wohin = ziel(i)
+    kopf = f'<a href="{e(wohin)}">{titel}</a>' if wohin else titel
+    # Einreichen und Rueckmeldungen liegen in der Formular-Ansicht: leiser Zweitweg neben dem Editor
+    details = (f'<p class="meta"><a href="{e(FORMULAR)}/{e(_iid(i.get("id")) or "")}">{e(k.t(TEXTE, "details"))}</a></p>'
+               if wohin and wohin.startswith(EDITOR) and i.get("status") == "entwurf" else "")
+    return (f'<article class="karte"><p class="titel karte-titel">{kopf}</p>'
+            f'<p class="meta">{e(" · ".join(teile))}</p>{rueck}<p>{chip}</p>{details}</article>')
 
 
 async def bauen(k: Kontext) -> tuple[str, str]:
+    from spaces.marketing.api.oberflaeche import entwuerfe  # entwuerfe importiert dieses Modul
+    k.hinweis = k.t(TEXTE, "hinweis")
+    k.aktionen = [(k.t(TEXTE, "neu_collage"), k.neu_ziel("collage"), False),
+                  (k.t(TEXTE, "neu_vorlage"), VORLAGEN, True)]
     status = k.request.query_params.get("status", "entwurf")
     if status not in STATUS:
         status = "entwurf"
@@ -125,4 +171,4 @@ async def bauen(k: Kontext) -> tuple[str, str]:
         if seite < letzte:
             teile.append(f'<a href="{e(verweis(status, seite + 1))}">{e(k.t(TEXTE, "weiter_seite"))}</a>')
         blaettern = f'<nav class="blaettern">{"".join(teile)}</nav>'
-    return k.t(TEXTE, "titel"), nav + inhalt + blaettern
+    return k.t(TEXTE, "titel"), entwuerfe.neu_formular(k) + nav + inhalt + blaettern

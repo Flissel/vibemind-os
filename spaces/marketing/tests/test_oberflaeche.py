@@ -181,7 +181,7 @@ def test_kopfzeile_statt_hinweisbalken(c, a):
     r = c.get("/oberflaeche/newsletter", headers=H)
     assert '<header class="kopf">' in r.text and '<p class="untertitel">' in r.text
     assert 'class="hinweis"' not in r.text.split("</header>")[0]
-    assert "Bearbeitet wird im Editor" in r.text and "vorerst noch" not in r.text
+    assert "Eine Karte öffnet den Entwurf im Editor" in r.text and "vorerst noch" not in r.text
 
 
 def test_menue_markiert_die_aktive_seite(c, a):
@@ -195,7 +195,7 @@ def test_formulare_tragen_die_csrf_marke(c, a):
     r = c.get("/oberflaeche/newsletter", headers=H)
     marke = huelle.csrf_marke()
     assert len(marke) == 64
-    assert r.text.count(f'name="csrf" value="{marke}"') == 2   # Sprache und Firma
+    assert r.text.count(f'name="csrf" value="{marke}"') == 3   # Sprache, Firma, Neue Collage
 
 
 def test_csrf_marke_haengt_am_schluessel(monkeypatch):
@@ -687,3 +687,18 @@ def test_server_haengt_die_oberflaeche_ein(monkeypatch, a):
     sc = TestClient(server.app)
     assert sc.get("/oberflaeche/newsletter", headers=H).status_code == 200
     assert sc.get("/oberflaeche/newsletter").status_code == 401
+
+
+# --- Navigation (30.11.): ein Menuepunkt Newsletter, ein Hauptknopf je Seite ---------------------
+
+def test_newsletter_hauptknopf_und_neue_collage(c, a):
+    assert [p for p, _ in huelle.MENUE] == ["/newsletter", "/plan", "/marke", "/reels", "/podcast", "/werkbank"]
+    r = c.get("/oberflaeche/newsletter", headers=H)
+    kopf = r.text.split("</header>")[0]
+    assert kopf.count('class="knopf primaer"') == 1
+    assert '<a class="knopf primaer" href="/oberflaeche/vorlagen">Neu aus Vorlage</a>' in kopf
+    assert '<a class="knopf" href="/oberflaeche/newsletter?neu=collage">Neue Collage</a>' in kopf
+    assert 'id="neu-collage">' in r.text                  # zu, bis der Knopf es oeffnet (Stil blendet es aus)
+    r = c.get("/oberflaeche/newsletter?status=eingereicht&neu=collage", headers=H)
+    assert 'id="neu-collage" open>' in r.text
+    assert 'href="/oberflaeche/newsletter?status=eingereicht&amp;neu=collage"' in r.text
