@@ -38,9 +38,11 @@ LOKALE_HOSTS = ("127.0.0.1", "localhost", "::1")
 LESE_TIMEOUT = 20
 SCHRITT_TIMEOUT = 30
 MAX_TEXT_ZEICHEN = 2000
-MAX_BILDSCHIRMTEXT = 6000
+# Gemessen 30.11.2026: UI-Automation lieferte 7149 Zeichen und 70 Elemente fuer einen Bildschirm;
+# mit 6000/60 (und 3000/40 in der Schleife) sah der denkende Agent davon gut die Haelfte.
+MAX_BILDSCHIRMTEXT = 12000
 MAX_WARTEN_SEKUNDEN = 5
-MAX_ELEMENTE = 60
+MAX_ELEMENTE = 120
 ARTEN = ("click", "type", "key", "hotkey", "scroll", "wait", "note")
 # Bewegen weder Maus noch Tastatur und brauchen deshalb keinen Blick auf den Bildschirm.
 OHNE_HANDLUNG = ("wait", "note")
@@ -300,22 +302,68 @@ def _kurz(aufgabe: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
+def _sichtbare_fenster() -> tuple[list[dict[str, Any]], bool]:
+    """Die sichtbaren Fenster durch die Sperrliste und ob eines davon gesperrt ist.
+
+    Nicht lesbar (anderes System, Fehler): leere Liste, nichts gesperrt; dann prueft der Aufrufer
+    nur das aktive Fenster.
+    """
+    liste: list[dict[str, Any]] = []
+    for f in blick.sichtbare_fenster() or []:
+        if not isinstance(f, Mapping):
+            continue
+        programm, titel = str(f.get("programm") or ""), " ".join(str(f.get("titel") or "").split())
+        if blick.gesperrt(programm, titel):
+            liste.append({"gesperrt": True})
+        else:
+            liste.append({"gesperrt": False, "programm": programm, "titel": titel[:120]})
+    return liste[:FENSTER_HOECHSTENS], any(f["gesperrt"] for f in liste)
+
+
 def _screen_read() -> dict[str, Any]:
+    """Text des Bildschirms. Der Dienst liest ihn aus ALLEN sichtbaren Fenstern; steht eines davon
+    auf der Sperrliste (Kennwortmanager, Bank, privates Fenster, Anmeldung), geht deshalb gar kein
+    Text hinaus und der Dienst wird nicht gefragt."""
+    vorn = blick.vordergrund()
+    _, eines_gesperrt = _sichtbare_fenster()
+    if eines_gesperrt or (vorn is not None and blick.gesperrt(vorn.get("programm"), vorn.get("titel"))):
+        return {"text": "", "gekuerzt": False, "gesperrt": True, "monitore": []}
     antwort = _http("GET", "/api/mcp/read-screen", timeout=LESE_TIMEOUT)
     text = str(antwort.get("text") or "")
     return {
         "text": text[:MAX_BILDSCHIRMTEXT],
         "gekuerzt": len(text) > MAX_BILDSCHIRMTEXT,
+        "gesperrt": False,
         "monitore": antwort.get("monitors", []),
     }
 
 
 def _elements() -> dict[str, Any]:
-    antwort = _http("GET", f"/api/mcp/elements?max_elements={MAX_ELEMENTE}", timeout=LESE_TIMEOUT)
+    """Das aktive Fenster mit Klickpunkten, dazu Programm und die Liste der sichtbaren Fenster.
+
+    Dieselbe Sperrliste wie ``desktop_blick``: Ein gesperrtes aktives Fenster liefert nur
+    ``gesperrt``, keine Elemente und keinen Titel. Geprueft werden bis zu 200 Elemente (ein
+    Kennwortfeld steht oft erst weit hinten), hinaus gehen hoechstens ``MAX_ELEMENTE``.
+    """
+    gesperrt = {"gesperrt": True, "fenster": "", "programm": "", "elemente": [], "sichtbare_fenster": []}
+    vorn = blick.vordergrund()
+    if vorn is not None and blick.gesperrt(vorn.get("programm"), vorn.get("titel")):
+        return gesperrt
+    antwort = _http("GET", f"/api/mcp/elements?max_elements={BLICK_ELEMENTE_GEPRUEFT}", timeout=LESE_TIMEOUT)
     if not isinstance(antwort, Mapping) or antwort.get("success") is not True:
         raise ToolError("dienst_fehler: die Bedienelemente des aktiven Fensters sind nicht lesbar")
+    fenster = antwort.get("window") if isinstance(antwort.get("window"), Mapping) else {}
+    titel = str(fenster.get("title") or "")
+    # Hat das Fenster inzwischen gewechselt, gilt das Fenster, das der Dienst gelesen hat.
+    if vorn is None or fenster.get("hwnd") != vorn.get("hwnd"):
+        programm = blick.programm_aus_pid(fenster.get("pid"))
+    else:
+        programm = str(vorn.get("programm") or "")
+    alle = [e for e in (antwort.get("elements") or []) if isinstance(e, Mapping)]
+    if blick.gesperrt(programm, titel, alle):
+        return gesperrt
     elemente = []
-    for roh in antwort.get("elements") or []:
+    for roh in alle:
         rand = roh.get("bounds") if isinstance(roh, Mapping) else None
         if not isinstance(rand, Mapping) or rand.get("width", 0) <= 0 or rand.get("height", 0) <= 0:
             continue  # ohne sichtbare Fläche gibt es nichts zu klicken
@@ -330,8 +378,15 @@ def _elements() -> dict[str, Any]:
         if isinstance(roh.get("is_selected"), bool):
             eintrag["ausgewaehlt"] = roh["is_selected"]
         elemente.append(eintrag)
-    fenster = antwort.get("window") if isinstance(antwort.get("window"), Mapping) else {}
-    return {"fenster": str(fenster.get("title") or "")[:120], "elemente": elemente[:MAX_ELEMENTE]}
+    sichtbar, _ = _sichtbare_fenster()
+    return {
+        "gesperrt": False,
+        "fenster": titel[:120],
+        "programm": programm,
+        "elemente": elemente[:MAX_ELEMENTE],
+        "elemente_gekuerzt": len(elemente) > MAX_ELEMENTE,
+        "sichtbare_fenster": sichtbar,
+    }
 
 
 def _jetzt() -> str:

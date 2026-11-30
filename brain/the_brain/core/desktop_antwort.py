@@ -109,6 +109,10 @@ def _aufgabe(inhalt: Mapping[str, Any]) -> str:
 
 
 def _bildschirm(inhalt: Mapping[str, Any]) -> str:
+    if inhalt.get("gesperrt") is True:
+        # Nicht "kein Text": Der Werkzeug-Dienst hat bewusst nicht gelesen.
+        return ("Den Bildschirmtext lese ich gerade nicht: Ein gesperrtes Fenster "
+                "(Kennwort, Bank, Anmeldung oder privat) ist sichtbar.")
     text = str(inhalt.get("text") or "")
     zeilen = [" ".join(z.split()) for z in text.splitlines()]
     zeilen = [z for z in zeilen if z]
