@@ -20,7 +20,9 @@ WERKZEUGE = {"oeffnen", "klicken", "tippen", "text", "warten", "screenshot", "ko
 def test_app_tester_darf_nur_pruefhand() -> None:
     cfg = json.loads(CONFIG.read_text(encoding="utf-8"))
     agent = next(a for a in cfg["agents"]["list"] if a["id"] == "app-tester")
-    assert agent["tools"]["deny"] == ["*"] and agent["tools"]["allow"] == ["mcp:pruefhand"]
+    # Schreibweise <server>__<werkzeug> wie event_management im Betrieb; kein deny ['*'] daneben,
+    # das wuerde die erlaubten Werkzeuge wieder wegnehmen.
+    assert agent["tools"] == {"allow": ["pruefhand__*"]}
     assert agent["model"]["fallbacks"] == []
     assert cfg["agents"]["defaults"]["model"]["fallbacks"] == []
     server = cfg["mcp"]["servers"]["pruefhand"]
@@ -42,7 +44,10 @@ def test_gateway_nur_loopback_und_speichergrenzen() -> None:
 
 def test_keine_werte_im_repo() -> None:
     text = COMPOSE.read_text(encoding="utf-8") + CONFIG.read_text(encoding="utf-8")
-    assert "${CODING_CLAW_ABO_TOKEN}" in text and "${CODING_CLAW_GATEWAY_TOKEN}" in text
+    # Kein Geheimnis in der Umgebung des Containers; Config liegt im beschreibbaren Volumen.
+    claw = yaml.safe_load(COMPOSE.read_text(encoding="utf-8"))["services"]["coding-claw"]
+    assert not [e for e in claw["environment"] if "TOKEN" in e]
+    assert claw["volumes"] == ["coding-claw-state:/home/node/.openclaw"]
     # Loopback und Platzhalter sind keine Maschinenadressen; jede andere IP waere ein Fund.
     ips = [m.group(0) for m in re.finditer(r"\b\d{1,3}(\.\d{1,3}){3}\b", text)]
     assert not [i for i in ips if i not in {"127.0.0.1", "0.0.0.0"}]
@@ -56,3 +61,11 @@ def test_netz_skript_ist_intern_und_idempotent() -> None:
     text = (CLAW / "deploy" / "netz-anlegen.sh").read_text(encoding="utf-8")
     assert "docker network create --internal coding-pruefung" in text or 'docker network create --internal "$NETZ"' in text
     assert "docker network inspect" in text
+
+
+def test_saat_traegt_gateway_token_ohne_ihn_zu_zeigen() -> None:
+    text = (CLAW / "deploy" / "saat.sh").read_text(encoding="utf-8")
+    assert "CODING_CLAW_GATEWAY_TOKEN" in text and '"_kommentar"' in text
+    assert "--wirklich" in text and "bereits ein openclaw.json" in text
+    assert "echo \"$ANGEPASST\"" not in text  # Inhalt mit Token nie ausgeben
+    assert "paste-token --provider anthropic" in text

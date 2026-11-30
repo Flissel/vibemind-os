@@ -36,8 +36,9 @@ pytest.
   - Es wird kein Port veröffentlicht außer dem Gateway an 127.0.0.1.
 - **Öffentliche Repos:** keine Rechnernamen, Adressen, Schlüssel oder echten Titel. Beispiele werden
   erfunden. Werte aus `.env` werden nie ausgegeben, nur ihre Namen.
-- **Variablen:** Der Abo-Token von `coding-claw` steht nur als Name `CODING_CLAW_ABO_TOKEN` im Code. Der
-  Gateway-Token heißt `CODING_CLAW_GATEWAY_TOKEN`.
+- **Variablen:** Der Gateway-Token heißt `CODING_CLAW_GATEWAY_TOKEN`. Der Abo-Token von `coding-claw`
+  steht nirgends im Code: der Betreiber legt ihn per `openclaw models auth paste-token` ins Volumen
+  (Nachtrag nach Review Task 3, so macht es auch sales-claw).
 - **Tests:** einzeln je Datei, nach Messung des freien Speichers (mindestens 2,5 GB). Kein Test ruft
   das Abo, die VM oder Docker auf; alles wird mit Fakes geprüft.
 - **Commits:** Conventional Commits mit `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`. Kein

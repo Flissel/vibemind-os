@@ -12,15 +12,14 @@ services:
     container_name: coding-claw
     restart: unless-stopped
     mem_limit: 1g
-    # Ausdrueckliche Liste statt env_file: der Agent bekommt nur, was er braucht.
+    # Kein Geheimnis in der Umgebung: openclaw.json (mit gateway.auth.token) saet deploy/saat.sh
+    # ins Volumen, die Abo-Anmeldung legt der Betreiber per `openclaw models auth paste-token` an
+    # (beides wie bei sales-claw). Das Volumen ist beschreibbar, OpenClaw schreibt selbst hinein.
     environment:
-      - CLAUDE_CODE_OAUTH_TOKEN=${CODING_CLAW_ABO_TOKEN}
-      - OPENCLAW_GATEWAY_TOKEN=${CODING_CLAW_GATEWAY_TOKEN}
       - TZ=${TZ:-Europe/Berlin}
       - OPENCLAW_STATE_DIR=/home/node/.openclaw
     volumes:
       - coding-claw-state:/home/node/.openclaw
-      - ./config/openclaw.json:/home/node/.openclaw/openclaw.json:ro
     networks:
       - default
       - coding-pruefung
