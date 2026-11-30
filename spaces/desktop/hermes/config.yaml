@@ -31,6 +31,9 @@ auxiliary:
   title_generation:
     enabled: false      # sonst je neue Sitzung ein zweiter Modellaufruf (Abo) nur fuer einen Titel
 agent:
-  max_turns: 3          # ohne Werkzeuge reicht eine Antwort; die Runden zaehlt das Gehirn
+  # Genau ein Modellaufruf je Frage: Die Runden zaehlt das Gehirn, und der Budget-Shim bucht je
+  # Aufruf. Mit 3 fragte Hermes in einer von 21 Runden zweimal (Vergleichslauf 30.11.2026:
+  # 22 Buchungen fuer 21 Runden).
+  max_turns: 1
   api_max_retries: 1    # ein Versuch je Runde: sonst bucht ein gescheiterter Aufruf dreimal
   verify_on_stop: false
