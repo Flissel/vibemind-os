@@ -24,6 +24,7 @@ class FalscheSeite:
         self.aufrufe: List[tuple] = []
         self.texte: Dict[str, str] = {"body": "Hallo Welt " * 300, "h1": "Titel"}
         self.fehlt: set = set()
+        self.klick_ziel: Dict[str, str] = {}
         self._handler: Dict[str, Callable[[Any], None]] = {}
 
     def on(self, ereignis: str, f: Callable[[Any], None]) -> None:
@@ -61,6 +62,8 @@ class FalscheSeite:
         if sel in self.fehlt:
             raise TimeoutError("Timeout 5000ms exceeded")
         self.aufrufe.append(("click", sel))
+        if sel in self.klick_ziel:
+            self.url = self.klick_ziel[sel]
 
     def fill(self, sel: str, text: str, **kw: Any) -> None:
         self.aufrufe.append(("fill", sel, text))
@@ -206,3 +209,36 @@ def test_kein_evaluate_werkzeug() -> None:
                                      "konsole", "netz", "seite", "befund_abgeben"}
     for name in server.WERKZEUGE:
         assert callable(getattr(Hand, name))
+
+
+def test_klick_auf_fremden_link_kehrt_zurueck(hand: Hand, seite: FalscheSeite) -> None:
+    hand.seite()
+    seite.klick_ziel["a.extern"] = "http://fremd.example/"
+    r = hand.klicken("a.extern")
+    assert r == {"fehler": "fremder_ursprung", "adresse": "http://fremd.example/"}
+    assert seite.url == URSPRUNG + "/"
+    assert ("goto", URSPRUNG + "/") in seite.aufrufe
+    assert hand.seite()["adresse"] == URSPRUNG + "/"
+
+
+def test_lesen_auf_fremder_seite_gibt_nichts_fremdes_zurueck(hand: Hand, seite: FalscheSeite) -> None:
+    hand.seite()
+    seite.texte["h1"] = "GEHEIM-FREMD"
+    for lesen in (lambda: hand.text("h1"), hand.seite, hand.screenshot):
+        seite.url = "http://fremd.example/x"
+        r = lesen()
+        assert r["fehler"] == "fremder_ursprung"
+        assert "GEHEIM-FREMD" not in json.dumps(r) and "titel" not in r and "datei" not in r
+        assert seite.url == URSPRUNG + "/"
+
+
+def test_about_blank_ist_erlaubt(hand: Hand, seite: FalscheSeite) -> None:
+    seite.url = "about:blank"
+    assert hand.seite()["ok"] is True
+
+
+def test_oeffnen_fremd_zaehlt_genau_einen_aufruf(tmp_path: Path, seite: FalscheSeite) -> None:
+    h = Hand("http://x:9223", URSPRUNG, tmp_path, grenze=2, verbinden=lambda url: seite)
+    assert h.oeffnen("//fremd.example/x")["fehler"] == "fremder_ursprung"
+    assert h.oeffnen("/ok")["ok"] is True
+    assert h.oeffnen("/ok") == {"fehler": "grenze_erreicht"}

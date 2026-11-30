@@ -96,8 +96,21 @@ class Hand:
             teile = urlsplit(antwort.url)
             self._netz.append(f"{antwort.status} {teile.path}" + (f"?{teile.query}" if teile.query else ""))
 
+    def _im_ursprung(self, url: str) -> bool:
+        return url == "about:blank" or _herkunft(url) == _herkunft(self.ursprung)
+
+    def _zurueck(self, seite: Any, fremd: str) -> Dict[str, Any]:
+        """Seite ausserhalb des Ursprungs: zurueck zur Wurzel der App, nichts Fremdes weitergeben."""
+        logger.warning("Seite verliess den Ursprung der App, zurueck zur Wurzel")
+        try:
+            seite.goto(self.ursprung + "/", wait_until="load", timeout=15000)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Rueckkehr zum Ursprung fehlgeschlagen: %s", exc)
+        return {"fehler": "fremder_ursprung", "adresse": fremd}
+
     def _lauf(self, f: Callable[[Any], Dict[str, Any]]) -> Dict[str, Any]:
-        """Zaehlt den Aufruf, verbindet bei Bedarf und macht aus jeder Ausnahme einen Fehler."""
+        """Zaehlt genau einen Aufruf, verbindet bei Bedarf, haelt die Seite im Ursprung der App
+        (vor und nach der Aktion) und macht aus jeder Ausnahme einen Fehler."""
         if not self._zaehlen():
             return {"fehler": "grenze_erreicht"}
         try:
@@ -106,19 +119,31 @@ class Hand:
             logger.warning("Verbindung zum Browser fehlgeschlagen: %s", exc)
             return {"fehler": f"verbindung: {exc}"[:300]}
         try:
-            return f(seite)
+            if not self._im_ursprung(seite.url):
+                return self._zurueck(seite, seite.url)
+            ergebnis = f(seite)
+            if not self._im_ursprung(seite.url):
+                return self._zurueck(seite, seite.url)
+            return ergebnis
         except Exception as exc:  # noqa: BLE001 - Zeitueberschreitung, Selektor nicht da usw.
+            try:
+                if not self._im_ursprung(seite.url):
+                    return self._zurueck(seite, seite.url)
+            except Exception:  # noqa: BLE001
+                pass
             return {"fehler": str(exc).splitlines()[0][:300] if str(exc) else type(exc).__name__}
 
     # -- Werkzeuge ----------------------------------------------------------------------
     def oeffnen(self, pfad: str) -> Dict[str, Any]:
-        if not self._zaehlen():
-            return {"fehler": "grenze_erreicht"}
         ziel = urljoin(self.ursprung + "/", pfad) if "\\" not in pfad else ""
-        if not ziel or _herkunft(ziel) != _herkunft(self.ursprung):
-            return {"fehler": "fremder_ursprung"}
-        self._aufrufe -= 1  # _lauf zaehlt selbst
-        return self._lauf(lambda s: (s.goto(ziel, wait_until="load", timeout=15000), {"ok": True, "url": s.url})[1])
+
+        def gehen(s: Any) -> Dict[str, Any]:
+            if not ziel or _herkunft(ziel) != _herkunft(self.ursprung):
+                return {"fehler": "fremder_ursprung"}
+            s.goto(ziel, wait_until="load", timeout=15000)
+            return {"ok": True, "url": s.url}
+
+        return self._lauf(gehen)
 
     def klicken(self, selektor: str) -> Dict[str, Any]:
         return self._lauf(lambda s: (s.click(selektor, timeout=5000), {"ok": True})[1])
