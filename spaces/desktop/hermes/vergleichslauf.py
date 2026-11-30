@@ -160,6 +160,8 @@ def lauf(denker: str, grenze: int, ordner_server: Path, nur: Optional[set[int]] 
     if denker not in DENKER:
         raise SystemExit(f"unbekannter Denker: {denker}")
     os.environ["VIBEMIND_DESKTOP_AGENT"] = DENKER[denker]  # nur in diesem Prozess
+    if os.getcwd() not in sys.path:
+        sys.path.insert(0, os.getcwd())  # Aufruf aus brain/the_brain: dort liegt das Paket core
 
     from core import desktop_schleife
     from core.desktop_tagesrest import tagesrest
