@@ -85,16 +85,33 @@ class Hand:
     def _page(self) -> Any:
         if self._seite is None:
             seite = self._verbinden(self.cdp_url)
-            seite.on("console", lambda m: self._konsole.append(f"{m.type}: {m.text}"))
-            seite.on("response", self._antwort)
-            seite.on("requestfailed", lambda r: self._netz.append(f"fehlgeschlagen {urlsplit(r.url).path}"))
+            seite.on("console", lambda m: self._melden(seite, self._konsole, f"{m.type}: {m.text}"))
+            seite.on("response", lambda r: self._antwort(seite, r))
+            seite.on("requestfailed", lambda r: self._fehlgeschlagen(seite, r))
             self._seite = seite
         return self._seite
 
-    def _antwort(self, antwort: Any) -> None:
+    def _melden(self, seite: Any, puffer: List[str], eintrag: str) -> None:
+        """Nur Meldungen, solange die Seite im Ursprung der App steht."""
+        try:
+            if self._im_ursprung(seite.url):
+                puffer.append(eintrag)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Meldung verworfen: %s", exc)
+
+    def _pfad(self, url: str, mit_abfrage: bool = False) -> str:
+        """Pfad einer App-Anfrage; Ziele ausserhalb des Ursprungs nur als ``fremd`` (ohne Ort)."""
+        if self._im_ursprung(url):
+            teile = urlsplit(url)
+            return teile.path + (f"?{teile.query}" if mit_abfrage and teile.query else "")
+        return "fremd"
+
+    def _antwort(self, seite: Any, antwort: Any) -> None:
         if antwort.status >= 400:
-            teile = urlsplit(antwort.url)
-            self._netz.append(f"{antwort.status} {teile.path}" + (f"?{teile.query}" if teile.query else ""))
+            self._melden(seite, self._netz, f"{antwort.status} {self._pfad(antwort.url, True)}")
+
+    def _fehlgeschlagen(self, seite: Any, anfrage: Any) -> None:
+        self._melden(seite, self._netz, f"fehlgeschlagen {self._pfad(anfrage.url)}")
 
     def _im_ursprung(self, url: str) -> bool:
         return url == "about:blank" or _herkunft(url) == _herkunft(self.ursprung)
@@ -108,7 +125,7 @@ class Hand:
             logger.warning("Rueckkehr zum Ursprung fehlgeschlagen: %s", exc)
         return {"fehler": "fremder_ursprung", "adresse": fremd}
 
-    def _lauf(self, f: Callable[[Any], Dict[str, Any]]) -> Dict[str, Any]:
+    def _lauf(self, f: Callable[[Any], Any]) -> Any:
         """Zaehlt genau einen Aufruf, verbindet bei Bedarf, haelt die Seite im Ursprung der App
         (vor und nach der Aktion) und macht aus jeder Ausnahme einen Fehler."""
         if not self._zaehlen():
@@ -175,15 +192,12 @@ class Hand:
         return self._lauf_liste(self._netz)
 
     def _lauf_liste(self, puffer: List[str]) -> Any:
-        if not self._zaehlen():
-            return {"fehler": "grenze_erreicht"}
-        try:
-            self._page()
-        except Exception as exc:  # noqa: BLE001
-            return {"fehler": f"verbindung: {exc}"[:300]}
-        meldungen = list(puffer)
-        puffer.clear()
-        return meldungen
+        def holen(_seite: Any) -> Any:
+            meldungen = list(puffer)
+            puffer.clear()
+            return meldungen
+
+        return self._lauf(holen)
 
     def seite(self) -> Dict[str, Any]:
         return self._lauf(lambda s: {"ok": True, "adresse": s.url, "titel": s.title(),

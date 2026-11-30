@@ -242,3 +242,32 @@ def test_oeffnen_fremd_zaehlt_genau_einen_aufruf(tmp_path: Path, seite: FalscheS
     assert h.oeffnen("//fremd.example/x")["fehler"] == "fremder_ursprung"
     assert h.oeffnen("/ok")["ok"] is True
     assert h.oeffnen("/ok") == {"fehler": "grenze_erreicht"}
+
+
+def test_konsole_der_fremden_seite_wird_nicht_gepuffert(hand: Hand, seite: FalscheSeite) -> None:
+    hand.seite()
+    seite.url = "http://fremd.example/"
+    seite.konsole_melden("log", "FREMDER-TEXT")
+    seite.antwort_melden("http://fremd.example/api/x", 500)
+    seite.url = URSPRUNG + "/"
+    assert hand.konsole() == []
+    assert hand.netz() == []
+
+
+def test_fremde_anfrage_der_app_ohne_ort(hand: Hand, seite: FalscheSeite) -> None:
+    hand.seite()
+    seite.antwort_melden("http://fremd.example/geheim/pfad?x=1", 500)
+    seite.anfrage_scheitert("http://fremd.example/noch/ein/pfad")
+    assert hand.netz() == ["500 fremd", "fehlgeschlagen fremd"]
+
+
+def test_konsole_und_netz_auf_fremder_seite_sind_fremder_ursprung(hand: Hand, seite: FalscheSeite) -> None:
+    hand.seite()
+    seite.konsole_melden("log", "app-meldung")
+    seite.url = "http://fremd.example/"
+    r = hand.konsole()
+    assert r == {"fehler": "fremder_ursprung", "adresse": "http://fremd.example/"}
+    assert seite.url == URSPRUNG + "/"
+    seite.url = "http://fremd.example/"
+    assert hand.netz()["fehler"] == "fremder_ursprung"
+    assert hand.konsole() == ["log: app-meldung"]
