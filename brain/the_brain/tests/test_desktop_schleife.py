@@ -1986,3 +1986,87 @@ def test_hermes_profil_spricht_den_shim_mit_budget_an_und_wiederholt_nicht():
     assert profil["model"]["default"] == "claude-code-sonnet"
     assert profil["agent"]["api_max_retries"] == 1
     assert profil["mcp_servers"] == {} and profil["platform_toolsets"] == {"api_server": [], "cli": []}
+
+
+# ── Stufe 1: Meldungen und Spur nennen den Agenten, der wirklich denkt ────────────────────────────
+
+
+def test_meldungen_nennen_den_denkenden_agenten(echt):
+    def faellt_aus(nachricht):
+        raise RuntimeError("nicht erreichbar")
+
+    kennung = echt.start()
+    ergebnis = echt.lauf(kennung, faellt_aus, denker="hermes-desktop")
+    assert ergebnis["ergebnis"] == "hermes-desktop hat nicht geantwortet; es wurde kein Schritt ausgeführt."
+    zweite = echt.start()
+    ergebnis = echt.lauf(zweite, echt.agent_mit(), denker="hermes-desktop", budget_rest=lambda: 0)
+    assert ergebnis["ergebnis"] == "Das Tagesbudget von hermes-desktop reicht fuer keine Runde."
+
+    def benutzt_werkzeug(nachricht):
+        from core.desktop_schleife import AgentBenutzteWerkzeug
+        raise AgentBenutzteWerkzeug("x")
+
+    dritte = echt.start()
+    ergebnis = echt.lauf(dritte, benutzt_werkzeug, denker="hermes-desktop")
+    assert ergebnis["ergebnis"].startswith("hermes-desktop hat ein Werkzeug angesetzt")
+    # ohne Angabe wie bisher
+    vierte = echt.start()
+    assert echt.lauf(vierte, faellt_aus)["ergebnis"].startswith("brain-desktop hat nicht geantwortet")
+
+
+def test_spur_nennt_denker_und_den_namen_des_festen_aufrufs(echt):
+    zeilen = []
+    kennung = echt.start()
+    echt.lauf(kennung, echt.agent_mit(
+        j(aktion="click", x=100, y=200, ziel="Editor", warum="öffnen"),
+        j(aktion="fertig", ergebnis="Der Editor ist offen."),
+    ), denker="hermes-desktop", spur=zeilen.append, herkunft="getippt")
+    assert len(zeilen) == 1
+    # der feste Aufruf lief unter brain-desktop, gedacht hat Hermes
+    assert " agent=brain-desktop denker=hermes-desktop werkzeug=desktop_task_step " in zeilen[0]
+
+
+def test_spur_ohne_angabe_nennt_brain_desktop_als_denker(echt):
+    # Eigener Test mit eigenem Aufgabenbuch: Zwei Aufgaben direkt hintereinander haengen an der
+    # Sekunde, in der der Werkzeug-Dienst "hingesehen" vermerkt.
+    zeilen = []
+    kennung = echt.start()
+    echt.lauf(kennung, echt.agent_mit(
+        j(aktion="click", x=100, y=200, ziel="Editor", warum="öffnen"),
+        j(aktion="fertig", ergebnis="Der Editor ist offen."),
+    ), spur=zeilen.append)
+    assert len(zeilen) == 1 and " agent=brain-desktop denker=brain-desktop " in zeilen[0]
+
+
+def test_der_anschluss_gibt_den_denker_an_die_schleife_weiter(monkeypatch):
+    from core import desktop_schleife
+    monkeypatch.setenv("VIBEMIND_DESKTOP_AGENT", "hermes")
+    assert desktop_schleife.anschluss(tagesrest=lambda: 5)["denker"] == "hermes-desktop"
+    monkeypatch.delenv("VIBEMIND_DESKTOP_AGENT")
+    assert desktop_schleife.anschluss(tagesrest=lambda: 5)["denker"] == "brain-desktop"
+
+
+# ── Lauf 48: Zeichensalat in der Antwort des Agenten ──────────────────────────────────────────────
+
+
+def test_der_agentenstrom_wird_als_utf8_gelesen(monkeypatch):
+    """OpenFang schickt den Strom als "text/event-stream" ohne charset; requests laese ihn als Latin-1."""
+    import io
+
+    import requests
+
+    from core.capability_targets import OpenFangExecutor
+
+    text = "Der Editor „leer.txt – Notepad“ ist nicht aktiv; Größe ändern wäre nötig."
+    koerper = ("event: chunk\ndata: " + json.dumps({"content": text}, ensure_ascii=False)
+               + "\n\nevent: done\ndata: {}\n\n").encode("utf-8")
+    antwort = requests.Response()
+    antwort.status_code = 200
+    antwort.headers["Content-Type"] = "text/event-stream"  # so kommt es von OpenFang
+    antwort.raw = io.BytesIO(koerper)
+    monkeypatch.setenv("OPENFANG_URL", "http://127.0.0.1:4200")
+    monkeypatch.setattr("requests.post", lambda *a, **k: antwort)
+
+    ergebnis = OpenFangExecutor("openfang:hermes-desktop", nur_text=True)._call_streaming("agent-x", "frage", 5)
+    assert ergebnis["response"] == text
+    assert "â" not in ergebnis["response"] and "Ã" not in ergebnis["response"]
