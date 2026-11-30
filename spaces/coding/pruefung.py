@@ -119,6 +119,24 @@ def _gateway(nachricht: str, sitzung: str) -> None:
         raise PruefFehler(f"Testlauf nicht abgeschlossen ({type(e).__name__})", gestartet=True) from e
 
 
+# Erreicht die Hand den Browser der Sandbox (CDP-Weiterleitung 9223) und lauscht ihr MCP-Server? Nur TCP: Chromium
+# lehnt HTTP mit einem Host ausser IP/localhost ab. Feste Zeichenkette, keine Werte von aussen.
+VORPRUEF_BEFEHL = ("import socket; socket.create_connection(('project-space-vorschau', 9223), 5).close(); "
+                   "socket.create_connection(('127.0.0.1', 8790), 5).close()")
+
+
+def _umgebung_pruefen(ausfuehren: Callable[..., Any] = subprocess.run) -> Optional[str]:
+    """None, wenn die Hand Browser und eigenen Server erreicht; sonst der Grund (Fehler der Umgebung, kein App-Fehler)."""
+    try:
+        r = vorschau._docker(["docker", "exec", CONTAINER, "python", "-c", VORPRUEF_BEFEHL],
+                             ausfuehren, capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.SubprocessError) as e:
+        return f"Die Pruefhand ist nicht erreichbar ({type(e).__name__})"
+    if r.returncode != 0:
+        return "Die Pruefhand erreicht den Browser der Sandbox nicht (CDP 9223) oder ihr Server laeuft nicht"
+    return None
+
+
 def _volumen_leeren(ausfuehren: Callable[..., Any] = subprocess.run) -> bool:
     """Loescht Befund und Screenshots im Volumen (feste Pfade, kein Verzeichnis) und legt die Marke ``.neu`` ab:
     die Pruefhand beginnt beim naechsten Aufruf einen frischen Lauf (Zaehler, Puffer, Nummern). True nur bei Erfolg."""
@@ -178,7 +196,8 @@ def _unvollstaendig(grund: str, infrastruktur: bool = False) -> Dict[str, Any]:
 def testen(auftrag: Dict[str, Any], runde: int, rote: List[str],
            rufen: Callable[[str, str], Any] = _gateway,
            holen: Callable[[Dict[str, Any], int], Optional[Dict[str, Any]]] = _befund_holen,
-           leeren: Callable[[], bool] = _volumen_leeren) -> Dict[str, Any]:
+           leeren: Callable[[], bool] = _volumen_leeren,
+           vorpruefen: Callable[[], Optional[str]] = _umgebung_pruefen) -> Dict[str, Any]:
     """Eine Testrunde. Liefert den geprueften Befund oder ein rotes, unvollstaendiges Ergebnis mit Grund.
 
     Vor dem Lauf wird das Volumen geleert; scheitert das, gibt es keinen Lauf (sonst koennte ein alter Befund
@@ -186,12 +205,16 @@ def testen(auftrag: Dict[str, Any], runde: int, rote: List[str],
     Befund geschaut: der Agent kann ihn abgelegt haben, bevor die Antwort ausblieb. Scheitert er vorher, wird
     kein Befund angenommen.
 
-    Fehler der Umgebung (Ablage nicht leerbar, Gateway/Agent/Token fehlen, ``docker cp`` scheitert) kommen mit
+    Fehler der Umgebung (Ablage nicht leerbar, Hand erreicht Browser oder eigenen Server nicht, Gateway/Agent/Token
+    fehlen, ``docker cp`` scheitert) kommen mit
     ``"infrastruktur": True`` zurueck; "Agent hat nichts oder Unbrauchbares abgegeben" ist ein gewoehnliches Rot.
     Der Sitzungsschluessel traegt ein kurzes Zufallsstueck, damit ein erneuter Test nie das alte Gespraech fortsetzt."""
     sitzung = f"c-{auftrag['id']}-r{runde}-{secrets.token_hex(3)}"
     if not leeren():
         return _unvollstaendig("Ablage der Pruefung liess sich vor dem Lauf nicht leeren", infrastruktur=True)
+    grund = vorpruefen()
+    if grund:
+        return _unvollstaendig(grund, infrastruktur=True)
     aufruf_fehler = ""
     try:
         rufen(_nachricht(auftrag, runde, rote), sitzung)

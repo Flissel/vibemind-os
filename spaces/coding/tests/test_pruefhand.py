@@ -552,3 +552,11 @@ def test_ohne_schluessel_startet_der_server_nicht(hand: Hand, monkeypatch: pytes
     assert not isinstance(server.erzeuge_app(mcp, ""), server.SchluesselPflicht)
     monkeypatch.setenv("PRUEFHAND_SCHLUESSEL", "  ")
     assert server.schluessel_aus_umgebung() == ""
+
+
+def test_selektor_mit_verbindungswort_ist_kein_verbindungsfehler() -> None:
+    from spaces.coding.pruefhand.hand import _verbindungsfehler
+
+    zeit = Exception("Timeout 5000ms exceeded.\nCall log:\n  - waiting for locator('#disconnected')")
+    assert _verbindungsfehler(zeit) is False
+    assert _verbindungsfehler(Exception("Browser has been closed")) is True

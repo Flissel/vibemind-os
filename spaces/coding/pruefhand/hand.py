@@ -63,7 +63,9 @@ def _verbindungsfehler(fehler: BaseException) -> bool:
         return True
     if type(fehler).__name__ == "TargetClosedError":
         return True
-    text = str(fehler).lower()
+    # Nur die erste Zeile: darunter zitiert Playwright den Aufruf samt Selektor, und ein Selektor wie
+    # "#disconnected" darf keinen Neuverbindungs-Versuch (und damit keinen doppelten Klick) ausloesen.
+    text = (str(fehler).splitlines() or [""])[0].lower()
     return any(z in text for z in VERBINDUNGSZEICHEN)
 
 

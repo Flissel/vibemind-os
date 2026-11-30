@@ -35,24 +35,24 @@ RIESIGER_BEFUND = {
 
 
 def test_kein_befund_ist_rot() -> None:
-    b = pruefung.testen(AUFTRAG, 1, [], leeren=lambda: True, rufen=lambda n, s: None, holen=lambda a, r: None)
+    b = pruefung.testen(AUFTRAG, 1, [], leeren=lambda: True, vorpruefen=lambda: None, rufen=lambda n, s: None, holen=lambda a, r: None)
     assert b["gesamt"] == "rot" and b["unvollstaendig"] is True
     assert "infrastruktur" not in b  # der Agent hat nichts abgegeben: das ist ein echtes Rot
 
 
 def test_kaputter_befund_ist_rot() -> None:
-    b = pruefung.testen(AUFTRAG, 1, [], leeren=lambda: True, rufen=lambda n, s: None, holen=lambda a, r: {"gesamt": "gruen"})
+    b = pruefung.testen(AUFTRAG, 1, [], leeren=lambda: True, vorpruefen=lambda: None, rufen=lambda n, s: None, holen=lambda a, r: {"gesamt": "gruen"})
     assert b["gesamt"] == "rot" and "unvollständig" in b["grund"] and "infrastruktur" not in b
 
 
 def test_gueltiger_befund_kommt_durch() -> None:
-    b = pruefung.testen(AUFTRAG, 1, [], leeren=lambda: True, rufen=lambda n, s: None, holen=lambda a, r: GRUENER_BEFUND)
+    b = pruefung.testen(AUFTRAG, 1, [], leeren=lambda: True, vorpruefen=lambda: None, rufen=lambda n, s: None, holen=lambda a, r: GRUENER_BEFUND)
     assert b == GRUENER_BEFUND
 
 
 def test_nachricht_nennt_auftrag_pakete_und_rote() -> None:
     gesehen: List[Any] = []
-    pruefung.testen(AUFTRAG, 2, ["Anlegen"], leeren=lambda: True, rufen=lambda n, s: gesehen.append((n, s)),
+    pruefung.testen(AUFTRAG, 2, ["Anlegen"], leeren=lambda: True, vorpruefen=lambda: None, rufen=lambda n, s: gesehen.append((n, s)),
                     holen=lambda a, r: GRUENER_BEFUND)
     text, sitzung = gesehen[0]
     assert AUFTRAG["titel"] in text and "Anlegen" in text and sitzung.startswith("c-test-0001-r2-")
@@ -62,7 +62,7 @@ def test_nachricht_nennt_auftrag_pakete_und_rote() -> None:
 def test_sitzung_ist_je_test_neu() -> None:
     gesehen: List[str] = []
     for _ in range(2):
-        pruefung.testen(AUFTRAG, 2, [], leeren=lambda: True, rufen=lambda n, s: gesehen.append(s),
+        pruefung.testen(AUFTRAG, 2, [], leeren=lambda: True, vorpruefen=lambda: None, rufen=lambda n, s: gesehen.append(s),
                         holen=lambda a, r: GRUENER_BEFUND)
     assert gesehen[0] != gesehen[1] and all(s.startswith("c-test-0001-r2-") for s in gesehen)
 
@@ -71,9 +71,9 @@ def test_zeitgrenze_gibt_grund_und_sucht_trotzdem_befund() -> None:
     def kaputt(n: str, s: str) -> None:
         raise pruefung.PruefFehler("Testlauf nicht abgeschlossen (TimeoutError)", gestartet=True)
 
-    b = pruefung.testen(AUFTRAG, 1, [], leeren=lambda: True, rufen=kaputt, holen=lambda a, r: None)
+    b = pruefung.testen(AUFTRAG, 1, [], leeren=lambda: True, vorpruefen=lambda: None, rufen=kaputt, holen=lambda a, r: None)
     assert b["gesamt"] == "rot" and "Testlauf" in b["grund"]
-    b = pruefung.testen(AUFTRAG, 1, [], leeren=lambda: True, rufen=kaputt, holen=lambda a, r: GRUENER_BEFUND)
+    b = pruefung.testen(AUFTRAG, 1, [], leeren=lambda: True, vorpruefen=lambda: None, rufen=kaputt, holen=lambda a, r: GRUENER_BEFUND)
     assert b["gesamt"] == "gruen"
 
 
@@ -205,7 +205,7 @@ def test_holen_infrastruktur_ist_ein_unvollstaendiges_ergebnis_mit_marke() -> No
     def holen(a: Any, r: int) -> Any:
         raise pruefung.InfrastrukturFehler("docker cp scheiterte")
 
-    b = pruefung.testen(AUFTRAG, 1, [], leeren=lambda: True, rufen=lambda n, s: None, holen=holen)
+    b = pruefung.testen(AUFTRAG, 1, [], leeren=lambda: True, vorpruefen=lambda: None, rufen=lambda n, s: None, holen=holen)
     assert b["gesamt"] == "rot" and b["unvollstaendig"] is True and b["infrastruktur"] is True
     assert "docker cp" in b["grund"]
 
@@ -229,7 +229,7 @@ def test_fehler_vor_dem_start_nimmt_keinen_befund_an() -> None:
         raise pruefung.PruefFehler("Agent openclaw/app-tester fehlt im Gateway")
 
     geholt: List[Any] = []
-    b = pruefung.testen(AUFTRAG, 1, [], leeren=lambda: True, rufen=vorher,
+    b = pruefung.testen(AUFTRAG, 1, [], leeren=lambda: True, vorpruefen=lambda: None, rufen=vorher,
                         holen=lambda a, r: geholt.append(r) or GRUENER_BEFUND)
     assert b["gesamt"] == "rot" and b["unvollstaendig"] is True and "fehlt" in b["grund"] and geholt == []
     assert b["infrastruktur"] is True
@@ -237,7 +237,7 @@ def test_fehler_vor_dem_start_nimmt_keinen_befund_an() -> None:
 
 def test_ohne_geleerte_ablage_kein_lauf() -> None:
     gerufen: List[Any] = []
-    b = pruefung.testen(AUFTRAG, 1, [], leeren=lambda: False, rufen=lambda n, s: gerufen.append(s),
+    b = pruefung.testen(AUFTRAG, 1, [], leeren=lambda: False, vorpruefen=lambda: None, rufen=lambda n, s: gerufen.append(s),
                         holen=lambda a, r: GRUENER_BEFUND)
     assert b["gesamt"] == "rot" and b["unvollstaendig"] is True and gerufen == [] and b["infrastruktur"] is True
 
@@ -293,3 +293,28 @@ def test_volumen_leeren_legt_marke_fuer_frischen_lauf_ab() -> None:
 
     assert pruefung._volumen_leeren(ausfuehren) is True
     assert befehle[0][-1] == "rm -f /pruefung/befund.json /pruefung/*.png && touch /pruefung/.neu"
+
+
+def test_hand_ohne_browser_ist_infrastruktur_ohne_lauf() -> None:
+    gerufen: List[Any] = []
+    b = pruefung.testen(AUFTRAG, 1, [], leeren=lambda: True, vorpruefen=lambda: "CDP 9223 nicht erreichbar",
+                        rufen=lambda n, s: gerufen.append(s), holen=lambda a, r: GRUENER_BEFUND)
+    assert b["infrastruktur"] is True and b["unvollstaendig"] is True and gerufen == []
+
+
+def test_umgebung_pruefen_liest_rueckgabe(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("CODING_VORSCHAU_VM", raising=False)
+    gesehen: List[Any] = []
+
+    def gut(argv: List[str], **o: Any) -> Any:
+        gesehen.append(argv)
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    assert pruefung._umgebung_pruefen(gut) is None
+    assert gesehen[0][:5] == ["docker", "exec", "coding-pruefhand", "python", "-c"]
+    assert pruefung._umgebung_pruefen(lambda argv, **o: subprocess.CompletedProcess(argv, 1, "", "")) is not None
+
+    def wirft(argv: List[str], **o: Any) -> Any:
+        raise OSError("kein docker")
+
+    assert pruefung._umgebung_pruefen(wirft) is not None
