@@ -1,6 +1,6 @@
 # Project Space: die entstehende App testet und repariert sich selbst
 
-Stand 30.11.2026. Entwurf; alle Fragen an den Betreiber beantwortet, Freigabe steht aus.
+Stand 30.11.2026. Vom Betreiber freigegeben am 30.11.2026.
 
 ## Absicht
 
