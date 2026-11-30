@@ -14,11 +14,15 @@
 #   agents.primary — preferred candidates for the dispatch role
 #   agents.supporting — additional voices for the discourse round
 #   execution_target — Phase 1.5 only; not used by Phase 1 router
+#   risiko         — lesen | umkehrbar | heikel (core/risiko.py). Mit Fragezeichen ("lesen?")
+#                    ist es ein Vorschlag, den der Betreiber noch nicht durchgesehen hat:
+#                    dann gilt heikel. Fehlt die Angabe, gilt ebenfalls heikel.
 #
 # Adding a capability: append a new entry, restart Brain. Router validates
 # agent names against OpenFang at startup and warns on registry-rot.
 
 - capability: schedule_openclaw_cron
+  risiko: "heikel?"
   description: "create a persistent OpenClaw cron job with a validated five-field cron expression"
   match_patterns:
     - "openclaw\\s+cron"
@@ -40,6 +44,7 @@
       expect: present
 
 - capability: schedule_create
+  risiko: "heikel?"
   description: "create a persistent scheduled task, reminder, timer, alarm or appointment"
   match_patterns:
     - "(schedule|create|set|plane|erstelle|stell).*(task|reminder|timer|alarm|termin|erinnerung)"
@@ -60,6 +65,7 @@
       expect: present
 
 - capability: schedule_cancel
+  risiko: "umkehrbar?"
   description: "cancel a scheduled task or reminder"
   match_patterns:
     - "(cancel|delete|lösche|storniere).*(schedule|task|reminder|termin|erinnerung)"
@@ -83,6 +89,7 @@
       expect: present
 
 - capability: schedule_modify
+  risiko: "umkehrbar?"
   description: "modify or reschedule a scheduled task"
   match_patterns:
     - "(modify|change|reschedule|ändere|verschiebe).*(schedule|task|reminder|termin|erinnerung)"
@@ -105,6 +112,7 @@
       expect: present
 
 - capability: schedule_snooze
+  risiko: "umkehrbar?"
   description: "snooze a scheduled task or reminder"
   match_patterns:
     - "(snooze|schlummer|später).*(schedule|task|reminder|termin|erinnerung)?"
@@ -125,12 +133,14 @@
       expect: present
 
 - capability: schedule_status
+  risiko: "lesen?"
   description: "show scheduler status and persistent task counts"
   match_patterns:
     - "(schedule|scheduler).*(status|health|zustand)"
   execution_target: "direct:spaces.schedule.execution:status"
 
 - capability: schedule_list
+  risiko: "lesen?"
   description: "list persistent scheduled tasks and reminders"
   match_patterns:
     - "(list|show|zeige).*(scheduled|schedule|reminders|termine|erinnerungen)"
@@ -139,6 +149,7 @@
 # Aufträge an Agenten (24.11.2026): fester Lesesatz "Welche Aufträge laufen gerade?" liest die
 # Tabelle brain_agent_auftraege (nur Faehigkeit, Agent, Stand, Zeiten), ohne Modell.
 - capability: schedule_auftraege
+  risiko: "umkehrbar?"
   space: schedule
   description: "list the brain's running and recently finished jobs for its agents (brain_agent_auftraege): capability, agent, state and times, never the job text"
   match_patterns:
@@ -147,6 +158,7 @@
   execution_target: "direct:core.auftraege_lesen:auftraege_lesen"
 
 - capability: mirofish.simulate
+  risiko: "heikel?"
   description: "start an existing MiroFish simulation as a durable job"
   match_patterns: ["\\bmirofish\\b.*\\b(simulate|simulation starten|simulieren)\\b"]
   agents: { primary: [brain-forecaster], supporting: [] }
@@ -156,6 +168,7 @@
   validator: { kind: "rule:mirofish_evidence", on_fail: "block" }
 
 - capability: mirofish.predict
+  risiko: "heikel?"
   description: "generate a prediction report for an existing MiroFish simulation"
   match_patterns: ["\\bmirofish\\b.*\\b(predict|prediction|forecast|vorhersage)\\b"]
   agents: { primary: [brain-forecaster], supporting: [] }
@@ -165,6 +178,7 @@
   validator: { kind: "rule:mirofish_evidence", on_fail: "block" }
 
 - capability: mirofish.graph.build
+  risiko: "heikel?"
   description: "start a MiroFish graph build job for an existing project"
   match_patterns: ["\\bmirofish\\b.*\\b(graph build|build graph|graph bauen)\\b"]
   agents: { primary: [brain-forecaster], supporting: [] }
@@ -174,6 +188,7 @@
   validator: { kind: "rule:mirofish_evidence", on_fail: "block" }
 
 - capability: mirofish.graph.search
+  risiko: "heikel?"
   description: "search an identified MiroFish knowledge graph"
   match_patterns: ["\\bmirofish\\b.*\\b(graph search|search graph|graph durchsuchen)\\b"]
   agents: { primary: [brain-forecaster], supporting: [] }
@@ -183,6 +198,7 @@
   validator: { kind: "rule:mirofish_evidence", on_fail: "block" }
 
 - capability: mirofish.status
+  risiko: "heikel?"
   description: "query a MiroFish task, simulation, or report job status"
   match_patterns: ["\\bmirofish\\b.*\\b(status|progress|fortschritt)\\b"]
   agents: { primary: [brain-forecaster], supporting: [] }
@@ -192,6 +208,7 @@
   validator: { kind: "rule:mirofish_evidence", on_fail: "block" }
 
 - capability: mirofish.evaluate
+  risiko: "heikel?"
   description: "generate an evidence-backed evaluation report for a MiroFish simulation"
   match_patterns: ["\\bmirofish\\b.*\\b(evaluate|evaluation|bewerten)\\b"]
   agents: { primary: [brain-forecaster], supporting: [] }
@@ -201,6 +218,7 @@
   validator: { kind: "rule:mirofish_evidence", on_fail: "block" }
 
 - capability: mirofish.interview
+  risiko: "heikel?"
   description: "interview an identified agent in a running MiroFish simulation"
   match_patterns: ["\\bmirofish\\b.*\\b(interview|befrage)\\b"]
   agents: { primary: [brain-forecaster], supporting: [] }
@@ -215,6 +233,7 @@
 # Keeping the disabled entries makes the Voice/API -> Brain contract explicit
 # without allowing regex or semantic routing to manufacture a live success.
 - capability: agentfarm_create_team
+  risiko: "heikel?"
   space: agentfarm
   enabled: false
   runtime_blocker: missing_persistent_agentfarm_runtime
@@ -222,6 +241,7 @@
   match_patterns: ["(agentfarm|autogen).*create.*team"]
 
 - capability: agentfarm_run
+  risiko: "heikel?"
   space: agentfarm
   enabled: false
   runtime_blocker: missing_persistent_agentfarm_runtime
@@ -229,6 +249,7 @@
   match_patterns: ["(agentfarm|autogen).*(run|start).*(team|task)"]
 
 - capability: agentfarm_status
+  risiko: "heikel?"
   space: agentfarm
   enabled: false
   runtime_blocker: missing_persistent_agentfarm_runtime
@@ -236,6 +257,7 @@
   match_patterns: ["(agentfarm|autogen).*status"]
 
 - capability: agentfarm_list_teams
+  risiko: "heikel?"
   space: agentfarm
   enabled: false
   runtime_blocker: missing_persistent_agentfarm_runtime
@@ -243,6 +265,7 @@
   match_patterns: ["(agentfarm|autogen).*list.*teams"]
 
 - capability: agentfarm_stop
+  risiko: "heikel?"
   space: agentfarm
   enabled: false
   runtime_blocker: missing_persistent_agentfarm_runtime
@@ -250,6 +273,7 @@
   match_patterns: ["(agentfarm|autogen).*(stop|cancel).*(run|team)"]
 
 - capability: agentfarm_results
+  risiko: "heikel?"
   space: agentfarm
   enabled: false
   runtime_blocker: missing_persistent_agentfarm_runtime
@@ -257,6 +281,7 @@
   match_patterns: ["(agentfarm|autogen).*(results|result|ergebnis)"]
 
 - capability: agentfarm_list_templates
+  risiko: "heikel?"
   space: agentfarm
   enabled: false
   runtime_blocker: missing_persistent_agentfarm_runtime
@@ -264,6 +289,7 @@
   match_patterns: ["(agentfarm|autogen).*list.*templates"]
 
 - capability: agentfarm_collaborate
+  risiko: "heikel?"
   space: agentfarm
   enabled: false
   runtime_blocker: missing_persistent_agentfarm_runtime
@@ -271,6 +297,7 @@
   match_patterns: ["(agentfarm|autogen).*collaborat"]
 
 - capability: bubble_evaluate
+  risiko: "umkehrbar?"
   description: "evaluate a bubble idea readiness for project promotion through 5 expert perspectives, is this idea mature enough is this ready to build, project gate go/no-go assessment, score and missing_items report"
   match_patterns:
     # Use 'evaluate', 'eval', 'assess', 'bewerte' as the lead verbs.
@@ -343,6 +370,7 @@
 
 # 2026-10-06 Teilprojekt A: Fungus-Agent raus (Schein-Routing, nie Ergebnis); Fungus-Weg baut Teilprojekt B.
 - capability: code_search
+  risiko: "heikel?"
   description: "find code locate function class method implementation source file, where is X, find me the X, locate where Y is, get code snippets relevant to a topic, search the codebase for patterns or definitions"
   # Phase 2.5 — extra anchor phrases for semantic match (max-cosine across all)
   anchor_phrases:
@@ -362,6 +390,7 @@
     supporting: [rowboat-knowledge]
 
 - capability: security_scan
+  risiko: "heikel?"
   description: "scan for vulnerabilities, audit secrets, check security posture"
   anchor_phrases:
     - "check for hardcoded api keys in the repo"
@@ -379,6 +408,7 @@
     supporting: [poc-secret-vault, poc-forensics, poc-red-blue]
 
 - capability: incident_response
+  risiko: "heikel?"
   description: "diagnose contain mitigate a security or ops incident, server unreachable api endpoint throwing 500 errors pages loading slowly users impacted, outage triage on-call investigate alert"
   anchor_phrases:
     - "the api endpoint is throwing 500 errors"
@@ -397,6 +427,7 @@
     supporting: [poc-log-analyzer, sensor-monitor, poc-vuln-scanner]
 
 - capability: log_analysis
+  risiko: "heikel?"
   description: "examine log files diagnose failures find error patterns stack traces crashes what happened what went wrong root-cause an incident from log output debug application crashes from traces"
   match_patterns:
     - "(analy[sz]e|parse|search)\\s+(the|my|some)?\\s*\\w*\\.log"
@@ -409,6 +440,7 @@
     supporting: [poc-forensics, sensor-monitor]
 
 - capability: knowledge_query
+  risiko: "heikel?"
   description: "answer factual question from project knowledge, count of agents items registered, list things, breakdown of agents personas bubbles tools, who-what-where-how-many lookup, query the knowledge graph for facts and statistics"
   anchor_phrases:
     - "count of agents currently registered"
@@ -437,6 +469,7 @@
     supporting: [fungus-search]
 
 - capability: site_check
+  risiko: "heikel?"
   description: "verify website service endpoint url is up reachable online responding healthy ping URL availability check"
   match_patterns:
     # Tighten — `.*` was too greedy and caught "check for hardcoded api keys".
@@ -451,6 +484,7 @@
     supporting: [sensor-monitor]
 
 - capability: chitchat
+  risiko: "heikel?"
   description: "casual greetings hi hallo hey hello good morning good evening guten tag, polite small talk how are you how have you been today how is it going, identity questions like who are you what are you tell me about yourself"
   anchor_phrases:
     - "good morning"
@@ -473,6 +507,7 @@
 # tool returns its usual confirmation string.
 
 - capability: bubble_create
+  risiko: "umkehrbar?"
   description: "create a new bubble space topic project with a title (NOT individual ideas/notes — those go via idea_add)"
   match_patterns:
     # Only bubble/space/topic — 'idea/note' is owned by idea_add (defined later
@@ -497,6 +532,7 @@
       expect: present
 
 - capability: bubble_promote
+  risiko: "heikel?"
   description: "promote a bubble to a queryable Supabase project and link the canonical bubble to it - NOT IMPLEMENTED on this path (direct project write without check, confirmation or change id), retired 2026-11-24: promoting goes only through the fixed route Befoerdere diese Bubble (core/befoerdern_bestaetigung, ideen_fest_contract bubble.promote)."
   match_patterns:
     - "promote\\s+(?:the\\s+|this\\s+|my\\s+)?(?:bubble|idea)\\s+\\w+"
@@ -505,6 +541,7 @@
   # execution_target removed 2026-11-24 (was supabase:bubble.promote): no project without the promotion gate.
 
 - capability: bubble_score
+  risiko: "umkehrbar?"
   description: "score or rate a bubble across impact feasibility novelty urgency dimensions, how mature/ready/reif is a bubble, give me the score, wie reif"
   anchor_phrases:
     - "score the bubble"
@@ -523,6 +560,7 @@
   arg_kwarg: bubble_name
 
 - capability: idea_add
+  risiko: "umkehrbar?"
   description: "add a note or idea to the current bubble, capture a thought, write down a thought jot down a memo, append a sub-idea to the active space"
   anchor_phrases:
     - "write down a thought about something"
@@ -560,6 +598,7 @@
       expect: present
 
 - capability: idea_to_project
+  risiko: "heikel?"
   description: "promote an existing idea bubble to a real project, convert an idea into a project - NOT IMPLEMENTED on this path (direct project write without check, confirmation or change id), retired 2026-11-24: promoting goes only through the fixed route Befoerdere diese Bubble (core/befoerdern_bestaetigung, ideen_fest_contract bubble.promote)."
   anchor_phrases:
     - "turn this idea into a project"
@@ -586,6 +625,7 @@
 # Ist-Stand aus der Bubble (welche pro-requirement Notes schon da sind).
 # Reine Lese-Operation, keine DB-Mutation.
 - capability: component_requirements
+  risiko: "umkehrbar?"
   description: "list the required parts of a component, show what a component needs, was braucht eine Komponente, requirements for Auth or Payment_Layer, list gaps in the E-Ticketing bubble for a component"
   anchor_phrases:
     - "what does Auth need"
@@ -606,6 +646,7 @@
     on_fail: report
 
 - capability: component_note_write
+  risiko: "heikel?"
   description: "write a verified note into a named bubble, fill a component note with its spec, persist a component requirement as a canvas note, schreibe eine geprüfte Notiz in eine Bubble, fülle eine Komponenten-Note mit Inhalt"
   anchor_phrases:
     - "write the spec for Auth_Identity into the E-Ticketing bubble"
@@ -634,6 +675,7 @@
 # "expand each idea with sub-ideas" / "classify each idea" actually work.
 
 - capability: idea_expand
+  risiko: "umkehrbar?"
   description: "expand an idea into sub-ideas using AI-Scientist tree-search, generate child ideas from a parent, deepen an idea with sub-points, brainstorm beneath an idea, derive related ideas tree-style"
   anchor_phrases:
     - "expand this idea into sub-ideas"
@@ -653,6 +695,7 @@
     on_fail: report
 
 - capability: idea_classify
+  risiko: "umkehrbar?"
   description: "classify an idea by category, tag it taxonomically, assign a topic class, label the idea, categorize the note"
   anchor_phrases:
     - "classify this idea"
@@ -669,6 +712,7 @@
     on_fail: report
 
 - capability: aenderung_zurueck
+  risiko: "umkehrbar?"
   description: "undo the last change to ideas and bubbles as a whole: take back what the assistant just created, changed or deleted, bring a deleted bubble or idea back (zurück, rückgängig, nimm das zurück, mach die letzte Änderung rückgängig, stell die gelöschte Bubble wieder her). Leave the argument EMPTY to undo the most recent change; pass a group name only if the user named one."
   anchor_phrases:
     - "undo the last change"
@@ -704,6 +748,7 @@
       check: supabase_aenderung_zurueck
 
 - capability: idea_connect
+  risiko: "umkehrbar?"
   description: "connect two ideas via a relation, link related ideas, draw an edge between two notes, create a connection edge in the idea graph"
   anchor_phrases:
     - "connect these two ideas"
@@ -725,6 +770,7 @@
       expect: present
 
 - capability: idea_explain
+  risiko: "lesen?"
   description: "explain an idea in natural language with context, give a written description of the idea, narrate what an idea means, elaborate on a note"
   anchor_phrases:
     - "explain this idea in detail"
@@ -742,6 +788,7 @@
     on_fail: report
 
 - capability: idea_format_table
+  risiko: "umkehrbar?"
   description: "render an idea as a comparison table, format ideas in a table with columns like pros cons specs, create a table view of the bubble"
   anchor_phrases:
     - "format this idea as a table"
@@ -766,6 +813,7 @@
       expect: present
 
 - capability: idea_format_note
+  risiko: "umkehrbar?"
   description: "format an idea as a simple note, revert structured idea back to plain text"
   anchor_phrases:
     - "back to a note"
@@ -789,6 +837,7 @@
       expect: present
 
 - capability: idea_format_action_list
+  risiko: "umkehrbar?"
   description: "format an idea as an action list / task checklist with todos"
   anchor_phrases:
     - "make a task list"
@@ -813,6 +862,7 @@
       expect: present
 
 - capability: idea_format_pros_cons
+  risiko: "umkehrbar?"
   description: "format an idea as a pros and cons list, vor- und nachteile, advantages disadvantages"
   anchor_phrases:
     - "pros and cons"
@@ -837,6 +887,7 @@
       expect: present
 
 - capability: idea_format_hierarchy
+  risiko: "umkehrbar?"
   description: "format an idea as a hierarchy or outline structure"
   anchor_phrases:
     - "as an outline"
@@ -860,6 +911,7 @@
       expect: present
 
 - capability: idea_format_specs
+  risiko: "umkehrbar?"
   description: "format an idea as a technical specification, requirements doc, format the idea as specs, wandle die idee in eine technische spezifikation um, erstelle eine spezifikation aus der idee"
   anchor_phrases:
     - "as a spec"
@@ -888,6 +940,7 @@
       expect: present
 
 - capability: idea_format_kanban
+  risiko: "umkehrbar?"
   description: "format an idea as a kanban board with todo doing done columns"
   anchor_phrases:
     - "as a kanban board"
@@ -911,6 +964,7 @@
       expect: present
 
 - capability: idea_format_mindmap
+  risiko: "umkehrbar?"
   description: "format an idea as a mind map with central topic and branches"
   anchor_phrases:
     - "as a mind map"
@@ -933,6 +987,7 @@
       expect: present
 
 - capability: idea_format_swot
+  risiko: "umkehrbar?"
   description: "format an idea as a SWOT analysis (strengths weaknesses opportunities threats)"
   anchor_phrases:
     - "swot analysis"
@@ -956,6 +1011,7 @@
       expect: present
 
 - capability: idea_format_user_story
+  risiko: "umkehrbar?"
   description: "format an idea as user stories or requirements"
   anchor_phrases:
     - "as user stories"
@@ -979,6 +1035,7 @@
       expect: present
 
 - capability: idea_format_flowchart
+  risiko: "umkehrbar?"
   description: "format an idea as a flowchart or process diagram"
   anchor_phrases:
     - "as a flowchart"
@@ -1003,6 +1060,7 @@
       expect: present
 
 - capability: idea_convert_format
+  risiko: "umkehrbar?"
   description: "convert an idea between any supported formats (table, note, action_list, pros_cons, hierarchy, specs, kanban, mindmap, swot, user_story, flowchart)"
   anchor_phrases:
     - "convert this idea to"
@@ -1028,6 +1086,7 @@
       expect: present
 
 - capability: idea_format_revert
+  risiko: "umkehrbar?"
   description: "undo the last format change on an idea, revert to previous format"
   anchor_phrases:
     - "undo format"
@@ -1044,6 +1103,7 @@
     on_fail: report
 
 - capability: idea_auto_link
+  risiko: "umkehrbar?"
   description: "automatically detect and create connections between ideas in a bubble based on semantic similarity, auto-link related ideas, find connections automatically"
   anchor_phrases:
     - "auto-link the ideas in this bubble"
@@ -1077,6 +1137,7 @@
 
 # 2026-10-06 Teilprojekt A: Fungus-Agent raus (Schein-Routing, nie Ergebnis); Fungus-Weg baut Teilprojekt B.
 - capability: code_review
+  risiko: "heikel?"
   description: "review code diff pull request changes for bugs style security tests quality"
   match_patterns:
     - "(review|check|critique)\\s+(?:my\\s+|the\\s+|this\\s+)?(?:code|diff|pr|pull request|change)"
@@ -1101,6 +1162,7 @@
 
 # 2026-10-06 Teilprojekt A: Fungus-Agent raus (Schein-Routing, nie Ergebnis); Fungus-Weg baut Teilprojekt B.
 - capability: architecture_question
+  risiko: "heikel?"
   description: "explain architecture how does X work understand a system component design decision, walk me through the pipeline routing flow, describe relationship between brain openfang mirofish components, what is the role of, give me an overview"
   anchor_phrases:
     - "walk me through the routing pipeline"
@@ -1123,6 +1185,7 @@
 # Pattern wie bei den Format-Tools: anchor_phrases + match_patterns + direct: target.
 
 - capability: bubble_list
+  risiko: "lesen?"
   description: "list all bubbles in the canvas, show me my bubbles, welche bubbles habe ich, alle blasen anzeigen"
   anchor_phrases:
     - "list all bubbles"
@@ -1141,6 +1204,7 @@
     on_fail: report
 
 - capability: bubble_find
+  risiko: "lesen?"
   description: "find a specific bubble by name or fuzzy match, locate the bubble called X, wo ist die bubble Y"
   anchor_phrases:
     - "find the bubble"
@@ -1157,6 +1221,7 @@
     on_fail: report
 
 - capability: bubble_update
+  risiko: "umkehrbar?"
   description: "rename or update a bubble title or description, benenne die bubble um, ändere die bubble"
   anchor_phrases:
     - "rename the bubble"
@@ -1181,6 +1246,7 @@
       expect: present
 
 - capability: bubble_delete_all
+  risiko: "heikel?"
   description: "delete ALL bubbles (with optional exceptions to keep), wipe all bubbles, lösche alle bubbles, alle blasen entfernen, clear the canvas, leere ideas space, broadcasts a bubble_deleted UI event for each removed bubble so the canvas updates live — NOT IMPLEMENTED (supabase-direct path): the op was a no-op that faked success — disabled 2026-07-14 so the planner routes elsewhere and the gap is reported."
   anchor_phrases:
     - "delete all bubbles"
@@ -1203,6 +1269,7 @@
     on_fail: report
 
 - capability: bubble_delete
+  risiko: "heikel?"
   description: "delete or remove a single bubble by name and its content, lösche die bubble X, entferne die bubble Y"
   anchor_phrases:
     - "delete the bubble"
@@ -1227,6 +1294,7 @@
       expect: absent
 
 - capability: bubble_enter
+  risiko: "umkehrbar?"
   description: "enter a bubble so subsequent idea operations target it, geh in die bubble, betrete die bubble"
   anchor_phrases:
     - "enter the bubble"
@@ -1258,6 +1326,7 @@
       expect: present
 
 - capability: bubble_exit
+  risiko: "umkehrbar?"
   description: "exit the current bubble back to top-level canvas, verlasse die bubble, raus aus der bubble"
   anchor_phrases:
     - "exit the bubble"
@@ -1276,6 +1345,7 @@
     on_fail: report
 
 - capability: bubble_stats
+  risiko: "lesen?"
   description: "get statistics for a bubble (idea count, last update, score), wie viele ideen sind in der bubble, statistik der bubble"
   anchor_phrases:
     - "stats for the bubble"
@@ -1293,6 +1363,7 @@
     on_fail: report
 
 - capability: idea_list
+  risiko: "lesen?"
   description: "list ideas in the current bubble or globally, zeig mir die ideen, alle ideen auflisten"
   anchor_phrases:
     - "list all ideas"
@@ -1310,6 +1381,7 @@
     on_fail: report
 
 - capability: idea_count
+  risiko: "lesen?"
   description: "count ideas in a bubble or globally, wie viele ideen, zähle die ideen"
   anchor_phrases:
     - "count the ideas"
@@ -1330,6 +1402,7 @@
     postcondition: { check: supabase_bubble_node_count, bubble_title: "{result_title}", expect_count: "{result_count}" }
 
 - capability: idea_find
+  risiko: "lesen?"
   description: "find a specific idea by name, suche die idee X, wo ist die idee Y"
   anchor_phrases:
     - "find the idea"
@@ -1346,6 +1419,7 @@
     on_fail: report
 
 - capability: idea_update
+  risiko: "umkehrbar?"
   description: "update an idea title or content, ändere die idee, update the idea content"
   anchor_phrases:
     - "update the idea"
@@ -1371,6 +1445,7 @@
       expect: present
 
 - capability: idea_delete
+  risiko: "heikel?"
   description: "delete an idea, lösche die idee, entferne die idee"
   anchor_phrases:
     - "delete the idea"
@@ -1394,6 +1469,7 @@
       expect: absent
 
 - capability: idea_disconnect
+  risiko: "umkehrbar?"
   description: "disconnect or unlink two ideas, trenne die idee A von B, remove the connection between"
   anchor_phrases:
     - "disconnect the ideas"
@@ -1419,6 +1495,7 @@
       expect: absent
 
 - capability: idea_link_to_root
+  risiko: "umkehrbar?"
   description: "link an idea to the canvas root or back to top-level, verbinde die idee mit dem root"
   anchor_phrases:
     - "link to root"
@@ -1449,6 +1526,7 @@
       expect: present
 
 - capability: idea_move
+  risiko: "umkehrbar?"
   description: "move an idea from one bubble to another, verschiebe die idee, bring die idee in bubble Y"
   anchor_phrases:
     - "move the idea"
@@ -1474,6 +1552,7 @@
 # ─── Phase 11.P: Restliche Ideas-Space utility caps ─────────────────
 
 - capability: bubble_generate_embeddings
+  risiko: "heikel?"
   description: "rebuild or regenerate the semantic embeddings for all ideas inside a bubble, refresh embeddings, re-index the bubble — NOT IMPLEMENTED (supabase-direct path): the op was a no-op that faked success — disabled 2026-07-14 so the planner routes elsewhere and the gap is reported."
   anchor_phrases:
     - "regenerate embeddings for the bubble"
@@ -1493,6 +1572,7 @@
     on_fail: report
 
 - capability: idea_analyze_links
+  risiko: "lesen?"
   description: "analyze existing connections in a bubble and suggest improvements, find missing links, recommend new edges, link analysis report (read-only — does NOT auto-create like idea_auto_link)"
   anchor_phrases:
     - "analyze the connections between ideas"
@@ -1517,6 +1597,7 @@
     on_fail: report
 
 - capability: idea_format_list
+  risiko: "lesen?"
   description: "list all available format types for ideas (table, note, action_list, pros_cons, hierarchy, specs, kanban, mindmap, swot, user_story, flowchart), show available formats, welche formate gibt es"
   anchor_phrases:
     - "list available formats"
@@ -1535,6 +1616,7 @@
     on_fail: report
 
 - capability: idea_format_get
+  risiko: "lesen?"
   description: "query the current format of an idea (note, table, action_list, hierarchy, specs, ...), what format is the idea in, welches format hat die idee"
   anchor_phrases:
     - "what format is the idea"
@@ -1552,6 +1634,7 @@
     on_fail: report
 
 - capability: idea_create_batch
+  risiko: "umkehrbar?"
   description: "create multiple ideas at once with a list of titles or contents, batch idea creation, leg N ideen mit titeln X, Y, Z an"
   anchor_phrases:
     - "create multiple ideas"
@@ -1591,6 +1674,7 @@
 # ──────────────────────────────────────────────────────────────────────────
 
 - capability: code_generate
+  risiko: "heikel?"
   description: "Generate code through the health-checked coding-engine control server."
   match_patterns: ["^code\\.generate$", "^(generate|create|erstelle?|generiere?)\\s+(code|projekt|project)"]
   execution_target: "coding-engine:POST:/api/v1/jobs"
@@ -1607,6 +1691,7 @@
     postcondition: { check: http_ok, url_env: CODING_ENGINE_URL, path: "/api/v1/jobs/{result_int_id}/status" }
 
 - capability: code_modify
+  risiko: "heikel?"
   description: "Modify code through the health-checked coding-engine control server."
   match_patterns: ["^code\\.modify$", "^(modify|edit|ändere?|bearbeite?)\\s+(code|datei|file)"]
   execution_target: "coding-engine:POST:/api/v1/jobs"
@@ -1618,18 +1703,21 @@
     postcondition: { check: http_ok, url_env: CODING_ENGINE_URL, path: "/api/v1/jobs/{result_int_id}/status" }
 
 - capability: code_status
+  risiko: "heikel?"
   description: "Read the current coding-engine execution status."
   match_patterns: ["^code\\.status$", "^(code|coding)[ -]?(status|fortschritt)$"]
   execution_target: "coding-engine:GET:/api/v1/jobs/{job_id}/status"
   validator: {kind: "rule:non_empty_result", on_fail: report}
 
 - capability: code_show
+  risiko: "heikel?"
   description: "Show coding-engine execution logs and visible results."
   match_patterns: ["^code\\.show$", "^(show|zeige?)\\s+(code|coding)[ -]?(result|ergebnis|logs?)"]
   execution_target: "coding-engine:GET:/api/v1/jobs/{job_id}/results"
   validator: {kind: "rule:non_empty_result", on_fail: report}
 
 - capability: code_preview_start
+  risiko: "heikel?"
   # 2026-09-08: disabled - the running engine (src/api/main.py) serves
   # no preview route at all; the /api/preview/* contract came from the
   # orphaned infra/control_server/. Left in place, not deleted, so the
@@ -1646,6 +1734,7 @@
   validator: {kind: "rule:non_empty_result", on_fail: report}
 
 - capability: code_preview_stop
+  risiko: "heikel?"
   # 2026-09-08: disabled - the running engine (src/api/main.py) serves
   # no preview route at all; the /api/preview/* contract came from the
   # orphaned infra/control_server/. Left in place, not deleted, so the
@@ -1659,18 +1748,21 @@
   validator: {kind: "rule:non_empty_result", on_fail: report}
 
 - capability: code_list
+  risiko: "heikel?"
   description: "List coding-engine jobs and their progress."
   match_patterns: ["^code\\.list$", "^(list|liste|zeige?)\\s+(code|coding)[ -]?(projects?|projekte?|previews?)"]
   execution_target: "coding-engine:GET:/api/v1/jobs"
   validator: {kind: "rule:non_empty_result", on_fail: report}
 
 - capability: code_cancel
+  risiko: "heikel?"
   description: "Cancel the active coding-engine execution."
   match_patterns: ["^code\\.cancel$", "^(cancel|abort|brich|breche)\\s+(code|coding)"]
   execution_target: "coding-engine:POST:/api/v1/jobs/{job_id}/cancel"
   validator: {kind: "rule:non_empty_result", on_fail: report}
 
 - capability: coding_task_anthropic
+  risiko: "heikel?"
   description: "EXECUTE CODE TASK with the Claude Pro/Max subscription through official Claude Code. Use only when the user explicitly selects Claude or Anthropic; writes real files to disk, runs them, and returns output."
   coding_provider: anthropic
   anchor_phrases:
@@ -1705,6 +1797,7 @@
       path: "{result_path}"
 
 - capability: coding_task
+  risiko: "heikel?"
   description: "EXECUTE CODE TASK — actually write/edit/run real source code on disk through the ChatGPT subscription via OpenCode. NOT for adding ideas/notes to the knowledge graph (that's idea_add). NOT for searching code (that's code_search). NOT for reviewing code (that's code_review). USE THIS when the user wants the system to actually CREATE OR MODIFY a code file: write a python/js/ts/rust function or script, fix a bug in a specific source file, refactor existing code, implement an API endpoint, run git commit/push, create a github repo, deploy to vercel. This is the deterministic default coding route; it writes real files to disk, runs them, and returns output."
   coding_provider: openai
   anchor_phrases:
@@ -1753,6 +1846,7 @@
 # Desktop-Space, feste Aufrufe ohne Modell (23.11.2026). Stehen vor desktop_skill, weil der erste
 # Treffer gewinnt. Ohne VIBEMIND_DESKTOP_AUSFUEHREN am Werkzeug-Dienst ist alles ein Trockenlauf.
 - capability: desktop_status
+  risiko: "lesen?"
   description: "read whether the desktop automation service is running, how many monitors are attached and whether real clicks are enabled"
   anchor_phrases:
     - "Läuft der Desktop-Dienst?"
@@ -1767,6 +1861,7 @@
     supporting: []
 
 - capability: desktop_task_start
+  risiko: "heikel?"
   description: "start a desktop task typed by a human, beginning with 'Desktop-Aufgabe:'; the brain reads the screen, asks brain-desktop for exactly one action per round, checks it against a contract and executes it"
   anchor_phrases:
     - "Desktop-Aufgabe: Öffne den Editor und schreibe Hallo Welt"
@@ -1789,6 +1884,7 @@
       check: desktop_aufgabenbuch
 
 - capability: desktop_task_status
+  risiko: "lesen?"
   description: "read the state and the steps of the current desktop task from the task journal"
   anchor_phrases:
     - "Wie weit ist die Desktop-Aufgabe?"
@@ -1803,6 +1899,7 @@
     supporting: []
 
 - capability: desktop_screen_read
+  risiko: "lesen?"
   description: "read the text that is currently visible on the screen"
   anchor_phrases:
     - "Was steht gerade auf dem Bildschirm?"
@@ -1816,6 +1913,7 @@
     supporting: []
 
 - capability: desktop_screenshot
+  risiko: "lesen?"
   description: "take a screenshot of the desktop or of one monitor"
   anchor_phrases:
     - "Mach einen Screenshot vom Bildschirm."
@@ -1830,6 +1928,7 @@
     supporting: []
 
 - capability: desktop_skill
+  risiko: "heikel?"
   description: "automate excel word powerpoint outlook chrome desktop apps, fill cells type text click buttons, hr workflows like onboarding offboarding timesheet payroll, anything requiring UI automation on the user's Windows desktop with telegram approval"
   anchor_phrases:
     - "fill excel cell A1 with hello"
@@ -1854,6 +1953,7 @@
   execution_target: "openfang:skill-coordinator"
 
 - capability: browser_automation
+  risiko: "heikel?"
   description: "browse the web, navigate to a url, scrape a page, fill out a web form, click links in browser, take a screenshot of a website, do web research, login to a website, extract data from a webpage"
   anchor_phrases:
     - "navigate to https://example.com"
@@ -1917,6 +2017,7 @@
 # are SYSTEM/meta lookups and fire first (regex before semantics) — so those stay
 # with rowboat-knowledge/supermemory and are NOT captured here.
 - capability: research_web
+  risiko: "heikel?"
   description: "research a topic on the web with cited external sources"
   anchor_phrases:
     - "research.web latest battery technology"
@@ -1930,6 +2031,7 @@
     on_fail: report
 
 - capability: research_scrape
+  risiko: "heikel?"
   description: "scrape a specific URL and return its content with source evidence"
   anchor_phrases:
     - "research.scrape https://example.com"
@@ -1943,6 +2045,7 @@
     on_fail: report
 
 - capability: research_summarize
+  risiko: "heikel?"
   description: "summarize externally retrieved research with source evidence"
   anchor_phrases:
     - "research.summarize this source"
@@ -1956,6 +2059,7 @@
     on_fail: report
 
 - capability: research_to_idea
+  risiko: "heikel?"
   description: "research a topic and persist a sourced result as an idea"
   anchor_phrases:
     - "research.to_idea quantum computing"
@@ -1969,6 +2073,7 @@
     on_fail: report
 
 - capability: rowboat_chat
+  risiko: "heikel?"
   description: "ask the Rowboat knowledge assistant a question via chat, consult the Rowboat knowledge base in dialogue about its stored content (Bewerbung, projects, notes, people, topics, investor programs), frag Rowboat, chatte mit Rowboat, was weiß Rowboat über X, lass dir von Rowboat etwas aus der Wissensbasis erklären"
   anchor_phrases:
     - "frag Rowboat nach X"
@@ -1993,6 +2098,7 @@
 # match patterns. The deployed OpenFang agent retains its rowboat-chat name;
 # execution is always provider-backed and fail-closed.
 - capability: rowboat_status
+  risiko: "lesen?"
   description: "read the configured Rowboat service status without a chat fallback"
   anchor_phrases:
     - "Rowboat Status"
@@ -2009,6 +2115,7 @@
     supporting: []
 
 - capability: rowboat_search
+  risiko: "heikel?"
   description: "search the Rowboat knowledge graph for relevant stored content"
   anchor_phrases:
     - "durchsuche Roarboot nach X"
@@ -2023,6 +2130,7 @@
     supporting: []
 
 - capability: rowboat_query
+  risiko: "heikel?"
   description: "query Rowboat about a person, project, decision, or topic"
   anchor_phrases:
     - "frage Roarboot was wir über X wissen"
@@ -2037,6 +2145,7 @@
     supporting: []
 
 - capability: rowboat_email_draft
+  risiko: "heikel?"
   description: "draft an email with context from the Rowboat knowledge graph"
   anchor_phrases:
     - "entwirf mit Roarboot eine Mail an X über Y"
@@ -2052,6 +2161,7 @@
     supporting: []
 
 - capability: rowboat_meeting_brief
+  risiko: "heikel?"
   description: "prepare a meeting brief grounded in the Rowboat knowledge graph"
   anchor_phrases:
     - "erstelle mit Roarboot ein Meeting-Briefing zu X"
@@ -2066,6 +2176,7 @@
     supporting: []
 
 - capability: rowboat_deck
+  risiko: "heikel?"
   description: "create a presentation deck grounded in the Rowboat knowledge graph"
   anchor_phrases:
     - "erstelle mit Roarboot ein Deck zu X"
@@ -2084,6 +2195,7 @@
 # ============================================================
 
 - capability: minibook.discuss
+  risiko: "heikel?"
   description: "Creates a discussion post in a real Minibook project; does not change project lifecycle state."
   match_patterns:
     - "(?:minibook.{0,20})?(?:discuss|discussion|diskussion).+"
@@ -2095,6 +2207,7 @@
     primary: [brain-knowledge]
 
 - capability: minibook.collaborate
+  risiko: "heikel?"
   description: "Creates a collaboration task post inside Minibook without mutating authoritative project lifecycle data."
   match_patterns:
     - "(?:minibook.{0,20})?(?:collaborate|collaboration|zusammenarbeit).+"
@@ -2106,6 +2219,7 @@
     primary: [brain-knowledge]
 
 - capability: minibook.status
+  risiko: "lesen?"
   description: "Reads the configured Minibook service status through its deterministic MCP tool."
   match_patterns:
     - '(?:minibook\s+status|status\s+(?:of|von)\s+minibook)'
@@ -2118,6 +2232,7 @@
     primary: [brain-knowledge]
 
 - capability: minibook.list_projects
+  risiko: "lesen?"
   description: "Lists projects visible through the live Minibook API without changing them."
   match_patterns:
     - '(?:list|show|zeige|liste).{0,20}(?:minibook\s+)?projects|minibook\s+projekte'
@@ -2136,6 +2251,7 @@
 # Telegram automatisch. Sensible Daten lokal, Pläne stoppen am Approval-Gate.
 
 - capability: rose.recommend
+  risiko: "umkehrbar?"
   description: "Flowzen Blue Rose recommendation from the latest mood and energy check-in; read-only and privacy-minimal"
   anchor_phrases: ["Was empfiehlst du", "Womit soll ich anfangen", "Flowzen Empfehlung"]
   match_patterns:
@@ -2145,6 +2261,7 @@
   validator: { kind: "rule:flowzen_result", on_fail: "block" }
 
 - capability: rose.accept
+  risiko: "umkehrbar?"
   description: "Accept an opaque Flowzen recommendation ID and persist a verified minimal activity marker"
   anchor_phrases: ["Empfehlung annehmen", "Flowzen Empfehlung akzeptieren"]
   match_patterns:
@@ -2167,6 +2284,7 @@
       expect: present
 
 - capability: rose.status
+  risiko: "lesen?"
   description: "Read the latest minimal Flowzen check-in and verified activity status"
   anchor_phrases: ["Flowzen Status", "Status der blauen Rose"]
   match_patterns:
@@ -2175,6 +2293,7 @@
   validator: { kind: "rule:flowzen_result", on_fail: "block" }
 
 - capability: som_plan
+  risiko: "heikel?"
   description: "Society-of-Mind Multi-Agent-Planung für komplexe oder mehrstufige Aufträge: zerlegt einen Auftrag in Schritte, bestimmt Ausführung+Agenten, validiert, baut eine Ausführungs-Matrix. Für 'plane X', 'erstelle einen Plan für Y', 'orchestriere Z', mehrstufige Vorhaben mit mehreren Capabilities."
   anchor_phrases:
     - "plane das für mich"
@@ -2193,6 +2312,7 @@
     supporting: [rowboat-knowledge]
 
 - capability: som_resume
+  risiko: "heikel?"
   description: "Beantwortet eine offene SoM-Plan-Rückfrage und nimmt den wartenden Plan wieder auf (oder bricht ihn ab). Greift wenn der SoM-Planner zuvor nach fehlenden Infos / Freigaben gefragt hat. Die Antwort wird dem jüngsten wartenden Run zugeordnet (kein ID-Tippen nötig), 'x' bricht ab."
   anchor_phrases:
     - "antwort"
@@ -2219,6 +2339,7 @@
 # Reihenfolge: Der erste Regex-Treffer gewinnt; diese Eintraege muessen VOR som_execute
 # stehen, dessen Muster "mach ... aus" sonst "mach mir ein Set aus meinen Songs" abfaengt.
 - capability: musik_set_bestellen
+  risiko: "heikel?"
   space: musik
   description: "order a DJ set from the user's own songs in the Musik-Studio, mix a set, DJ set bestellen"
   anchor_phrases:
@@ -2237,6 +2358,7 @@
     postcondition: {check: http_ok, url_env: MUSIK_STUDIO_URL, path: "/health"}
 
 - capability: musik_video_bestellen
+  risiko: "heikel?"
   space: musik
   description: "order video music of a given length in seconds, e.g. 30 seconds of calm music, Videomusik bestellen"
   anchor_phrases:
@@ -2252,6 +2374,7 @@
     postcondition: {check: http_ok, url_env: MUSIK_STUDIO_URL, path: "/health"}
 
 - capability: musik_auftrag_zeigen
+  risiko: "lesen?"
   space: musik
   description: "show the status of a Musik-Studio order, how far is my music order"
   anchor_phrases:
@@ -2267,6 +2390,7 @@
     postcondition: {check: http_ok, url_env: MUSIK_STUDIO_URL, path: "/health"}
 
 - capability: musik_laura_unterlegen
+  risiko: "heikel?"
   space: musik
   description: "put finished video music under a video in Laura, leg Musik unter das Video"
   anchor_phrases:
@@ -2282,6 +2406,7 @@
     postcondition: {check: http_ok, url_env: MUSIK_STUDIO_URL, path: "/health"}
 
 - capability: som_execute
+  risiko: "heikel?"
   description: "Führt einen fertigen (ready) SoM-Plan tatsächlich aus — Schritt für Schritt über die zuständigen Agenten, mit Approval-Gates die vor sensiblen Aktionen (Speichern/Versand) anhalten. Für 'führe den Plan aus', 'los, mach das', 'starte die Ausführung'. Nimmt den jüngsten ready-Plan."
   anchor_phrases:
     - "führe den plan aus"
@@ -2302,18 +2427,21 @@
 # ============================================================
 
 - capability: video_status
+  risiko: "lesen?"
   description: "show Video Space provider and tool availability or query an asynchronous video job"
   anchor_phrases: ["video status", "status video job"]
   match_patterns: ["video.{0,20}(status|job)"]
   execution_target: "direct:spaces.video.execution_target:execute_video"
 
 - capability: video_team_status
+  risiko: "lesen?"
   description: "show the team video pipeline status"
   anchor_phrases: ["video team status"]
   match_patterns: ["video.{0,10}team.{0,10}status"]
   execution_target: "direct:spaces.video.execution_target:execute_video"
 
 - capability: video_team_run
+  risiko: "heikel?"
   description: "run a real team video pipeline step asynchronously"
   anchor_phrases: ["run video team pipeline"]
   match_patterns: ["(run|starte|führe).{0,20}video.{0,20}(team|pipeline)"]
@@ -2324,12 +2452,14 @@
   # auf den Vor-Task-5-Stand zurueckgesetzt, siehe capability_effects.yaml/restliste.
 
 - capability: video_vision
+  risiko: "umkehrbar?"
   description: "generate a vision video through the Video Space provider"
   anchor_phrases: ["generate vision video"]
   match_patterns: ["(generate|erstelle).{0,20}(vision|sora).{0,10}video"]
   execution_target: "direct:spaces.video.execution_target:execute_video"
 
 - capability: video_demo_build
+  risiko: "umkehrbar?"
   description: "build a demo video through the existing Video Space CLI"
   anchor_phrases: ["build demo video"]
   match_patterns: ["(build|baue|erstelle).{0,20}demo.{0,10}video"]
@@ -2338,6 +2468,7 @@
   # Pfad, truth:file_exists konnte nie feuern.
 
 - capability: video_lipsync
+  risiko: "umkehrbar?"
   description: "run lipsync for video and audio media"
   anchor_phrases: ["lipsync video"]
   match_patterns: ["(lip.?sync|lippensynchron)"]
@@ -2346,6 +2477,7 @@
   # Pfad, truth:file_exists konnte nie feuern.
 
 - capability: video_voice_clone
+  risiko: "heikel?"
   description: "clone a voice from reference audio through the Video Space provider"
   anchor_phrases: ["clone voice from audio"]
   match_patterns: ["(clone|klone).{0,15}(voice|stimme)"]
@@ -2354,6 +2486,7 @@
   # Pfad, truth:file_exists konnte nie feuern.
 
 - capability: video_voice_tts
+  risiko: "umkehrbar?"
   description: "generate TTS audio through the Video Space provider"
   anchor_phrases: ["video voice tts"]
   match_patterns: ["(tts|text.to.speech).{0,15}(video|voice|stimme)?"]
@@ -2386,6 +2519,7 @@
 # Messe") oder als Kompositum ("Sommerfest", "Buchmesse", nicht "Manifest"):
 # nackt waeren sie Verbteil bzw. Verb ("lege ... fest", "ich messe", Ruling T4-a).
 - capability: event_do
+  risiko: "heikel?"
   space: event-management
   description: "hand a write order (create, change or assign tasks, members, timetable) for a festival or event to the Event-Bot"
   match_patterns:
@@ -2414,6 +2548,7 @@
       since_s: 600
 
 - capability: event_ask
+  risiko: "umkehrbar?"
   space: event-management
   description: "ask the Event-Bot a read-only question about a festival or event (tasks, budget, guests, team, helpers)"
   match_patterns:
@@ -2426,6 +2561,7 @@
 # Ohne Modell. Den deutschen Satz baut FESTE_ANTWORTEN; der Planer sieht diese Faehigkeiten nur
 # ueber die engen Muster unten.
 - capability: desktop_fenster
+  risiko: "lesen?"
   space: desktop
   description: "list the visible windows (program and title); blocked windows appear only as 'ein gesperrtes Fenster'. Titles go only into the answer to the app, never into plan history or logs"
   match_patterns:
@@ -2435,6 +2571,7 @@
 # Fester Satz mit Handlung (24.11.2026, core/desktop_app.py): Programm starten oder nach vorn holen.
 # Nur editor, chrome, explorer; aus dem Satz geht nur der feste Schluessel an den Werkzeug-Dienst.
 - capability: desktop_app
+  risiko: "heikel?"
   space: desktop
   description: "open (start) or bring to the front one of a fixed list of programs on the user's Windows desktop: Editor/Notepad, Chrome, Explorer. Started without arguments; blocked windows are never brought to the front. Booked in the desktop task book."
   match_patterns:
@@ -2443,6 +2580,7 @@
   execution_target: "direct:core.desktop_app:app"
 
 - capability: thebrain_gedanken
+  risiko: "heikel?"
   space: thebrain
   description: "read the brain's latest background thoughts from its own interface (/api/cortex/thoughts)"
   match_patterns:
@@ -2450,6 +2588,7 @@
   execution_target: "brain:GET:/api/cortex/thoughts"
 
 - capability: rowboat_spaces
+  risiko: "umkehrbar?"
   space: rowboat
   description: "list the VibeMind spaces shown in Rowboat (read cards in spaces/rowboat/vibemind-spaces) and which of them run today"
   match_patterns:
@@ -2457,6 +2596,7 @@
   execution_target: "direct:core.rowboat_spaces:spaces_lesen"
 
 - capability: desktop_bestaetigen
+  risiko: "heikel?"
   space: desktop
   description: "after an action in any space: confirm read-only that window X is in front and shows control Y ('Bestätige: Fenster X ist vorn und zeigt Y'); never reads password fields, blocked windows are 'nicht prüfbar'. Args fenster, zeigt, programm or the sentence"
   match_patterns:
@@ -2466,6 +2606,7 @@
 # Project Space (Coding), 24.11.2026: liest nur den eigenen Dienst des Project Space (Port 8163,
 # CODING_DIENST_URL, Vorgabe host.docker.internal:8163). Die Saetze stehen in core/feste_lesesaetze.py.
 - capability: coding_stand
+  risiko: "lesen?"
   space: projects
   description: "read the newest Project Space run (stage, package, state, reason of failure) from the Project Space service; read only"
   match_patterns:
@@ -2473,6 +2614,7 @@
   execution_target: "direct:core.coding_stand:stand_lesen"
 
 - capability: coding_laeufe
+  risiko: "umkehrbar?"
   space: projects
   description: "list the newest Project Space runs with their state from the Project Space service; read only"
   match_patterns:
@@ -2480,6 +2622,7 @@
   execution_target: "direct:core.coding_stand:laeufe_lesen"
 
 - capability: coding_ergebnis
+  risiko: "umkehrbar?"
   space: projects
   description: "show the result of the newest Project Space run (packages, checks, start command) from the Project Space service; read only"
   match_patterns:
