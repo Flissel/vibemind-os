@@ -96,7 +96,7 @@ TEXTE = {
         "f_zu_lang": "Ein Feld ist zu lang ({feld}, höchstens {max} Zeichen).",
         "f_vorschlag_weg": "Diesen Vorschlag gibt es nicht mehr offen. Bitte die Seite neu laden.",
         # M3: Marke anlegen
-        "neue_marke": "+ Neue Marke",
+        "neue_marke": "Neue Marke",
         "neue_marke_hinweis": "Der Einrichtungs-Assistent führt danach Schritt für Schritt durch Name, "
                               "Rechtsangaben, Farben, Logo und Stimme. Aktiv wird die Marke erst, wenn du sie anlegst.",
         "n_name": "Firmenname",
@@ -114,7 +114,7 @@ TEXTE = {
         "e_anlegen": "Marke anlegen",
         "e_abbrechen": "Einrichtung abbrechen",
         "angelegt": "Die Marke ist angelegt und jetzt die gewählte Firma.",
-        "abgebrochen": "Die Einrichtung ist abgebrochen. Gelöscht wurde nichts: mit „+ Neue Marke“ und "
+        "abgebrochen": "Die Einrichtung ist abgebrochen. Gelöscht wurde nichts: mit „Neue Marke“ und "
                        "demselben Namen geht es später weiter.",
         "f_name": "Bitte einen Firmennamen angeben (höchstens {max} Zeichen).",
         "f_webseite": "Bitte eine Webseite mit https:// angeben oder das Feld leer lassen.",
@@ -167,7 +167,7 @@ TEXTE = {
         "verworfen": "Suggestion discarded.",
         "f_zu_lang": "A field is too long ({feld}, at most {max} characters).",
         "f_vorschlag_weg": "This suggestion is no longer open. Please reload the page.",
-        "neue_marke": "+ New brand",
+        "neue_marke": "New brand",
         "neue_marke_hinweis": "The setup assistant then walks you through name, legal details, colours, logo and "
                               "voice step by step. The brand only becomes active when you create it.",
         "n_name": "Company name",
@@ -186,7 +186,7 @@ TEXTE = {
         "e_anlegen": "Create brand",
         "e_abbrechen": "Cancel setup",
         "angelegt": "The brand has been created and is now the selected company.",
-        "abgebrochen": "The setup has been cancelled. Nothing was deleted: use “+ New brand” with the same name "
+        "abgebrochen": "The setup has been cancelled. Nothing was deleted: use “New brand” with the same name "
                        "to continue later.",
         "f_name": "Please enter a company name (at most {max} characters).",
         "f_webseite": "Please enter a website starting with https:// or leave the field empty.",
