@@ -73,7 +73,7 @@ Die Wörter des Entwurfs stehen in einem neuen Feld `auftrag["pruefung"]["zustan
 
 ---
 
-### Aufgabe 0: Wegwerf-Versuch (kein Code im Repo, eigene Freigabe)
+### Task 0: Wegwerf-Versuch (kein Code im Repo, eigene Freigabe)
 
 Diese Aufgabe startet erst mit dem Ja des Betreibers zu VM, Claim und Abo-Aufrufen in dieser Sitzung.
 Ergebnis ist eine Notiz im Notizordner der Sitzungsgruppe: was ging, was nicht.
@@ -90,7 +90,7 @@ Ergebnis ist eine Notiz im Notizordner der Sitzungsgruppe: was ging, was nicht.
   sprechen, bevor Aufgabe 3 beginnt.
 - [ ] **Aufräumen:** Wegwerf-Container entfernen, Claim schließen.
 
-### Aufgabe 1: Sandbox-Image mit CDP (Engine-Zweig `cc/sandbox-cdp`)
+### Task 1: Sandbox-Image mit CDP (Engine-Zweig `cc/sandbox-cdp`)
 
 **Dateien:**
 - Ändern: `coding-engine/infra/docker/sandbox-entrypoint.sh`, an allen Stellen, an denen `chromium`
@@ -135,7 +135,7 @@ def test_socat_im_image():
   `feat(sandbox): CDP und Weiterleiter hinter ENABLE_CDP`. Pin nicht verschieben, Koordination
   informieren.
 
-### Aufgabe 2: `pruefhand`, der Playwright-Agent als MCP-Server
+### Task 2: `pruefhand`, der Playwright-Agent als MCP-Server
 
 **Dateien:**
 - Anlegen: `spaces/coding/pruefhand/__init__.py`
@@ -224,7 +224,7 @@ def test_kein_evaluate_werkzeug():
 - [ ] **Schritt 5:** Tests laufen lassen. Erwartet: PASS.
 - [ ] **Schritt 6:** Commit `feat(coding): pruefhand – Playwright-Agent als MCP-Server`.
 
-### Aufgabe 3: `coding-claw` mit Agent `app-tester` und Netz
+### Task 3: `coding-claw` mit Agent `app-tester` und Netz
 
 **Dateien:**
 - Anlegen: `spaces/coding/claw/docker-compose.yml` mit den Diensten `coding-claw` und `pruefhand` und
@@ -285,7 +285,7 @@ def test_vm_mit_autotest_bekommt_cdp_netz_und_gateway_tunnel(monkeypatch): ...
 - [ ] **Schritt 5:** Commit `feat(coding): coding-claw mit app-tester und Pruefnetz`. Ausrollen auf
   der VM ist nicht Teil dieser Aufgabe; es braucht Claim und Ja des Betreibers.
 
-### Aufgabe 4: `pruefung.py`, ein Testlauf und der Fehlerbericht
+### Task 4: `pruefung.py`, ein Testlauf und der Fehlerbericht
 
 **Dateien:**
 - Anlegen: `spaces/coding/pruefung.py`
@@ -343,7 +343,7 @@ def test_gateway_ohne_agent_ruft_nicht(monkeypatch):
 - [ ] **Schritt 4:** Tests laufen lassen. Erwartet: PASS.
 - [ ] **Schritt 5:** Commit `feat(coding): Testlauf des app-tester und Fehlerbericht`.
 
-### Aufgabe 5: Schleife in der Aufsicht
+### Task 5: Schleife in der Aufsicht
 
 **Dateien:**
 - Ändern: `spaces/coding/dienst.py`, Klasse `Aufsicht`. Neuer Parameter
@@ -448,7 +448,7 @@ Prüfungen und 3 Reparaturen. Die Seite zeigt „Reparatur n von 3“.
   `test_dienst`, `test_pipeline`, `test_laufsicht`. Erwartet: PASS.
 - [ ] **Schritt 7:** Commit `feat(coding): Pruef- und Reparaturschleife nach der Abnahme`.
 
-### Aufgabe 6: Meldung und Seite
+### Task 6: Meldung und Seite
 
 **Dateien:**
 - Ändern: `spaces/coding/dienst.py`, `main()` übergibt der Schleife einen Melder.
