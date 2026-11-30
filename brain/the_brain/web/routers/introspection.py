@@ -2375,6 +2375,10 @@ async def decision_graph_stats(request: Request):
 
     out["satz_ergaenzen"] = {"an": _ergaenzen.an(), "zeit_s": _ergaenzen.zeitgrenze_s(),
                              "teile": {t: dict(z) for t, z in _ergaenzen.zaehler.items()}}
+    # Zeitlimits im Plan-Ausfuehrer (core/frist.py): je Stelle fertig, zu spaet, uebersprungen.
+    from core import frist as _frist
+
+    out["fristen"] = {name: dict(z) for name, z in _frist.zaehler.items()}
     return JSONResponse(out)
 
 
