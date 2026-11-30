@@ -294,11 +294,65 @@ class DesktopMcpServerTests(unittest.TestCase):
         bild = b"\xff\xd8\xff\xe0 kein echtes Bild"
         self.http.stop()
         antwort = {"screenshot": {"data": base64.b64encode(bild).decode(), "width": 4, "height": 3}}
-        with mock.patch.object(self.server, "_http", return_value=antwort):
+        gefragt = []
+
+        def dienst(method, pfad, body=None, *, timeout):
+            gefragt.append(pfad)
+            if pfad.startswith("/api/mcp/elements"):
+                return {"success": True, "window": {"title": "Notizen"}, "elements": []}
+            return antwort
+
+        with mock.patch.object(self.server, "_http", side_effect=dienst):
             ergebnis = self.server.call_tool("desktop_screenshot", {"monitor": 2})
         self.http.start()
         self.assertEqual(Path(ergebnis["pfad"]).read_bytes(), bild)
         self.assertEqual((ergebnis["bytes"], ergebnis["breite"], ergebnis["monitor"]), (len(bild), 4, 2))
+        # erst die Element-Pruefung des aktiven Fensters, dann das Bild
+        self.assertEqual(gefragt, ["/api/mcp/elements?max_elements=200", "/api/desktop/screenshot?monitor=2"])
+
+    def _foto_mit(self, elemente_antwort):
+        self.http.stop()
+        gefragt = []
+
+        def dienst(method, pfad, body=None, *, timeout):
+            gefragt.append(pfad)
+            if pfad.startswith("/api/mcp/elements"):
+                return elemente_antwort
+            return {"screenshot": {"data": base64.b64encode(b"bild").decode(), "width": 4, "height": 3}}
+
+        try:
+            with mock.patch.object(self.server, "_http", side_effect=dienst):
+                with self.assertRaises(self.server.ToolError) as fehler:
+                    self.server.call_tool("desktop_screenshot", {})
+        finally:
+            self.http.start()
+        return str(fehler.exception), gefragt
+
+    def test_no_screenshot_while_a_blocked_window_is_visible_or_active(self) -> None:
+        bilder = Path(self.ordner.name) / "bilder"
+        # 1. gesperrtes Fenster irgendwo sichtbar: der Dienst wird gar nicht gefragt
+        self.sichtbar = [{"programm": "editor.exe", "titel": "Notizen"}, {"programm": "browser.exe", "titel": "Mein Banking"}]
+        meldung, gefragt = self._foto_mit({"success": True, "window": {"title": "Notizen"}, "elements": []})
+        self.assertTrue(meldung.startswith("gesperrt:"))
+        self.assertEqual(gefragt, [])
+        # 2. aktives Fenster nach Programm gesperrt
+        self.sichtbar = []
+        self.vorn = {"programm": "keepass.exe", "titel": "Tresor", "hwnd": 7}
+        meldung, gefragt = self._foto_mit({"success": True, "window": {"title": "Tresor"}, "elements": []})
+        self.assertTrue(meldung.startswith("gesperrt:"))
+        self.assertEqual(gefragt, [])
+        # 3. unverfaenglicher Titel, aber ein Kennwortfeld im aktiven Fenster
+        self.vorn = None
+        feld = {"name": "", "control_type": "EditControl", "is_password": True,
+                "bounds": {"left": 5, "top": 5, "width": 50, "height": 20}}
+        meldung, gefragt = self._foto_mit({"success": True, "window": {"title": "Seite"}, "elements": [feld]})
+        self.assertTrue(meldung.startswith("gesperrt:"))
+        self.assertEqual(gefragt, ["/api/mcp/elements?max_elements=200"])  # nie der Bild-Dienst
+        # 4. Elemente nicht pruefbar: Fehler, ebenfalls kein Bild
+        meldung, gefragt = self._foto_mit({"success": False})
+        self.assertTrue(meldung.startswith("dienst_fehler:"))
+        self.assertEqual(gefragt, ["/api/mcp/elements?max_elements=200"])
+        self.assertFalse(bilder.exists() and any(bilder.iterdir()))  # keine Bilddatei entstanden
 
     def test_elements_come_back_as_click_points(self) -> None:
         self.http.stop()
@@ -440,6 +494,26 @@ class DesktopMcpServerTests(unittest.TestCase):
         self.assertTrue(self.server.call_tool("desktop_elements", {})["gesperrt"])
         with self.assertRaisesRegex(self.server.ToolError, "^nicht_hingesehen"):
             self.server.call_tool("desktop_task_step", {"task_id": kennung, "action": "key", "key": "enter"})
+
+    def test_the_element_check_may_take_longer_than_other_reads(self) -> None:
+        # Der erste Zugriff auf ein frisch gestartetes Fenster brauchte gemessen rund 30 s.
+        self.http.stop()
+        fristen = {}
+
+        def dienst(method, pfad, body=None, *, timeout):
+            fristen[pfad.split("?")[0]] = timeout
+            if pfad.startswith("/api/mcp/elements"):
+                return {"success": True, "window": {"title": "Notizen"}, "elements": []}
+            return {"success": True, "text": "", "monitors": []}
+
+        try:
+            with mock.patch.object(self.server, "_http", side_effect=dienst):
+                self.server.call_tool("desktop_screen_read", {})
+                self.server.call_tool("desktop_elements", {})
+        finally:
+            self.http.start()
+        self.assertEqual(fristen, {"/api/mcp/elements": 45, "/api/mcp/read-screen": 20})
+        self.assertLess(self.server.ELEMENTE_PRUEF_TIMEOUT, 60)  # OpenFang gibt dem Dienst 60 s
 
     def test_screen_text_comes_after_the_element_check_passed(self) -> None:
         ergebnis, gefragt = self._lesen_mit({"success": True, "window": {"title": "Notizen"}, "elements": self._knoepfe(3)})
