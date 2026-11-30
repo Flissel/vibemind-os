@@ -356,6 +356,7 @@ def befehl_vm(auftrag_id: Optional[str]) -> List[str]:
 TUNNEL_FRIST = 15.0
 TUNNEL_PAUSE = 30.0
 _tunnel: Optional[Any] = None
+_tunnel_wege: List[str] = []  # die -L-Wege des laufenden Tunnels (ein Tunnel von vor der Umstellung hat 18990 nicht)
 _tunnel_sperre = threading.Lock()
 _tunnel_versuch = -TUNNEL_PAUSE
 _job: Optional[int] = None
@@ -472,6 +473,7 @@ def _stoppen_ohne_sperre() -> None:
     if _tunnel is not None:
         _beenden(_tunnel)
         _tunnel = None
+    _tunnel_wege.clear()
     try:
         tunnel_datei().unlink()
     except OSError:
@@ -520,6 +522,7 @@ def tunnel_starten(starter: Callable[..., Any] = subprocess.Popen, offen: Callab
                 return {"laeuft": False, "grund": "Der Tunnel zur VM kam nicht rechtzeitig zustande."}
             time.sleep(0.2)
         _tunnel = prozess
+        _tunnel_wege[:] = [argv[i + 1] for i, a in enumerate(argv[:-1]) if a == "-L"]
         _stderr_abfuehren(prozess)
         try:
             tunnel_datei().parent.mkdir(parents=True, exist_ok=True)
@@ -735,6 +738,35 @@ def _pruefnetz_verbinden(ausfuehren: Callable[..., Any]) -> Optional[str]:
     if r.returncode != 0:
         rest = r.stderr.decode("utf-8", "replace") if isinstance(r.stderr, bytes) else (r.stderr or "")
         return (rest or "docker network connect scheiterte").strip()[:300]
+    return None
+
+
+def pruefumgebung_sichern(ausfuehren: Callable[..., Any] = subprocess.run,
+                          tunnel_neu: Optional[Callable[[], Dict[str, Any]]] = None) -> Optional[str]:
+    """Fuer eine schon laufende, wiederverwendete Sandbox: hat sie das Pruefnetz, und kennt der Tunnel das Gateway?
+
+    Ohne Autotest: ``None``, nichts zu pruefen. Sonst wird das Pruefnetz bei Bedarf verbunden und ein Tunnel, der
+    fehlt oder von vor der Umstellung stammt (ohne den Weg zum Gateway), neu gestartet. ``None`` = ok, sonst der
+    Grund. Wirft nie."""
+    if not autotest_an():
+        return None
+    try:
+        r = _docker(["docker", "inspect", "-f", "{{json .NetworkSettings.Networks}}", NAME], ausfuehren,
+                    capture_output=True, text=True, timeout=20)
+        netze = json.loads(r.stdout or "null") if r.returncode == 0 else None
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return "Die Netze der Sandbox ließen sich nicht lesen."
+    if not isinstance(netze, dict):
+        return "Die Netze der Sandbox ließen sich nicht lesen."
+    if PRUEFNETZ not in netze:
+        grund = _pruefnetz_verbinden(ausfuehren)
+        if grund:
+            return f"Das Prüfnetz ließ sich nicht verbinden: {grund}"
+    gateway_weg = f"127.0.0.1:{GATEWAY_PORT}:127.0.0.1:{GATEWAY_PORT}"
+    if not tunnel_laeuft() or gateway_weg not in _tunnel_wege:
+        tunnel = (tunnel_neu or tunnel_starten)()
+        if not tunnel.get("laeuft"):
+            return f"Der Tunnel zum Gateway fehlt: {tunnel.get('grund')}"
     return None
 
 

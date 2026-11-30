@@ -37,11 +37,12 @@ RIESIGER_BEFUND = {
 def test_kein_befund_ist_rot() -> None:
     b = pruefung.testen(AUFTRAG, 1, [], leeren=lambda: True, rufen=lambda n, s: None, holen=lambda a, r: None)
     assert b["gesamt"] == "rot" and b["unvollstaendig"] is True
+    assert "infrastruktur" not in b  # der Agent hat nichts abgegeben: das ist ein echtes Rot
 
 
 def test_kaputter_befund_ist_rot() -> None:
     b = pruefung.testen(AUFTRAG, 1, [], leeren=lambda: True, rufen=lambda n, s: None, holen=lambda a, r: {"gesamt": "gruen"})
-    assert b["gesamt"] == "rot" and "unvollständig" in b["grund"]
+    assert b["gesamt"] == "rot" and "unvollständig" in b["grund"] and "infrastruktur" not in b
 
 
 def test_gueltiger_befund_kommt_durch() -> None:
@@ -54,8 +55,16 @@ def test_nachricht_nennt_auftrag_pakete_und_rote() -> None:
     pruefung.testen(AUFTRAG, 2, ["Anlegen"], leeren=lambda: True, rufen=lambda n, s: gesehen.append((n, s)),
                     holen=lambda a, r: GRUENER_BEFUND)
     text, sitzung = gesehen[0]
-    assert AUFTRAG["titel"] in text and "Anlegen" in text and sitzung == "c-test-0001-r2"
+    assert AUFTRAG["titel"] in text and "Anlegen" in text and sitzung.startswith("c-test-0001-r2-")
     assert "befund_abgeben" in text
+
+
+def test_sitzung_ist_je_test_neu() -> None:
+    gesehen: List[str] = []
+    for _ in range(2):
+        pruefung.testen(AUFTRAG, 2, [], leeren=lambda: True, rufen=lambda n, s: gesehen.append(s),
+                        holen=lambda a, r: GRUENER_BEFUND)
+    assert gesehen[0] != gesehen[1] and all(s.startswith("c-test-0001-r2-") for s in gesehen)
 
 
 def test_zeitgrenze_gibt_grund_und_sucht_trotzdem_befund() -> None:
@@ -179,13 +188,40 @@ def test_befund_holen_kopiert_liest_und_raeumt_auf(tmp_path: Path, monkeypatch: 
 def test_befund_holen_ohne_datei_oder_mit_fehler(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("CODING_VORSCHAU_VM", raising=False)
     auftrag = {**AUFTRAG, "projektordner": str(tmp_path)}
+    # Kopie gelungen, aber nichts abgelegt: der Agent hat nichts abgegeben (None, kein Infrastrukturfehler).
     assert pruefung._befund_holen(auftrag, 1, ausfuehren=_Docker(None)) is None
-    assert pruefung._befund_holen(auftrag, 1, ausfuehren=_Docker(GRUENER_BEFUND, code=1)) is None
+    # docker cp scheitert oder docker laesst sich nicht ausfuehren: Infrastruktur.
+    with pytest.raises(pruefung.InfrastrukturFehler):
+        pruefung._befund_holen(auftrag, 1, ausfuehren=_Docker(GRUENER_BEFUND, code=1))
 
     def wirft(argv: List[str], **opt: Any) -> Any:
         raise OSError("kein docker")
 
-    assert pruefung._befund_holen(auftrag, 1, ausfuehren=wirft) is None
+    with pytest.raises(pruefung.InfrastrukturFehler):
+        pruefung._befund_holen(auftrag, 1, ausfuehren=wirft)
+
+
+def test_holen_infrastruktur_ist_ein_unvollstaendiges_ergebnis_mit_marke() -> None:
+    def holen(a: Any, r: int) -> Any:
+        raise pruefung.InfrastrukturFehler("docker cp scheiterte")
+
+    b = pruefung.testen(AUFTRAG, 1, [], leeren=lambda: True, rufen=lambda n, s: None, holen=holen)
+    assert b["gesamt"] == "rot" and b["unvollstaendig"] is True and b["infrastruktur"] is True
+    assert "docker cp" in b["grund"]
+
+
+def test_alte_dateien_im_rundenordner_werden_vor_dem_kopieren_entfernt(tmp_path: Path,
+                                                                       monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("CODING_VORSCHAU_VM", raising=False)
+    auftrag = {**AUFTRAG, "projektordner": str(tmp_path)}
+    ziel = tmp_path / "pruefung" / "runde-1"
+    (ziel / "unterordner").mkdir(parents=True)
+    (ziel / "unterordner" / "bleibt.txt").write_text("x", encoding="utf-8")
+    (ziel / "alt.png").write_bytes(b"png")
+    (ziel / "befund.json").write_text(json.dumps(GRUENER_BEFUND), encoding="utf-8")
+    assert pruefung._befund_holen(auftrag, 1, ausfuehren=_Docker(None)) is None
+    assert not (ziel / "alt.png").exists() and not (ziel / "befund.json").exists()
+    assert (ziel / "unterordner" / "bleibt.txt").is_file()
 
 
 def test_fehler_vor_dem_start_nimmt_keinen_befund_an() -> None:
@@ -196,13 +232,14 @@ def test_fehler_vor_dem_start_nimmt_keinen_befund_an() -> None:
     b = pruefung.testen(AUFTRAG, 1, [], leeren=lambda: True, rufen=vorher,
                         holen=lambda a, r: geholt.append(r) or GRUENER_BEFUND)
     assert b["gesamt"] == "rot" and b["unvollstaendig"] is True and "fehlt" in b["grund"] and geholt == []
+    assert b["infrastruktur"] is True
 
 
 def test_ohne_geleerte_ablage_kein_lauf() -> None:
     gerufen: List[Any] = []
     b = pruefung.testen(AUFTRAG, 1, [], leeren=lambda: False, rufen=lambda n, s: gerufen.append(s),
                         holen=lambda a, r: GRUENER_BEFUND)
-    assert b["gesamt"] == "rot" and b["unvollstaendig"] is True and gerufen == []
+    assert b["gesamt"] == "rot" and b["unvollstaendig"] is True and gerufen == [] and b["infrastruktur"] is True
 
 
 def test_kaputter_befund_wird_trotzdem_weggeraeumt(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

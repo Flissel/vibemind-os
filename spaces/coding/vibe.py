@@ -37,6 +37,8 @@ RUNDEN = 3
 BEFEHLE_JE_RUNDE = 3
 SATZ_MAX = 4000
 VERLAUF = "vibe.jsonl"
+# Aus der Pruefschleife (aus_schleife=True) fuehrt der Dienst nur diese Befehle aus, genau so geschrieben.
+BEFEHLE_SCHLEIFE = ("npm test", "npm run build", "npm run lint")
 # Der git-Speicher des Vibe-Coders liegt NICHT im Ordner der App: ``out`` ist in die Sandbox eingehaengt
 # und dort beschreibbar. Ein ``out/.git/config`` mit z. B. core.fsmonitor wuerde sonst am Rechner laufen.
 # Darum: eigener Speicher ``<projekt>/.vibe-git`` (nicht eingehaengt), ``out/.git`` wird nie gelesen,
@@ -208,7 +210,9 @@ def zug(auftrag_id: str, satz: str, aufrufer: Optional[Aufrufer],
     Dann gilt der Schalter ``an()`` als erfuellt (den Autotest schaltet ``CODING_AUTOTEST_AN``), und der Auftrag
     darf auf ``laeuft`` stehen, weil die Schleife ihn so zeigt - aber nur, wenn sein Feld ``pruefung`` wirklich
     auf ``in_reparatur`` steht; ein Auftrag, den die Engine baut, bleibt gesperrt. Tagesgrenze,
-    ``_aufruf_buchen`` und ein fehlender Aufrufer gelten weiter."""
+    ``_aufruf_buchen`` und ein fehlender Aufrufer gelten weiter. Befehle (``BEFEHL:``) aus der Schleife sind auf
+    ``BEFEHLE_SCHLEIFE`` beschraenkt: der Satz traegt Text aus einer womoeglich feindlichen App; alles andere wird
+    nicht ausgefuehrt und als abgelehnt vermerkt."""
     satz = (satz or "").strip()
     if not satz:
         raise VibeFehler("Der Satz ist leer.")
@@ -239,7 +243,13 @@ def zug(auftrag_id: str, satz: str, aufrufer: Optional[Aufrufer],
             neue = _BEFEHL.findall(text or "")[:BEFEHLE_JE_RUNDE]
             if not neue:
                 break
-            befehle += [befehl(auftrag_id, b) for b in neue]
+            for b in neue:
+                if aus_schleife and " ".join(b.split()) not in BEFEHLE_SCHLEIFE:
+                    # Der Satz der Schleife enthaelt Text aus der getesteten App: nur feste Befehle, nie freie.
+                    befehle.append({"befehl": b[:500], "ausgefuehrt": False, "abgelehnt": True,
+                                    "grund": "In der Prüfschleife erlaubt sind nur: " + ", ".join(BEFEHLE_SCHLEIFE) + "."})
+                else:
+                    befehle.append(befehl(auftrag_id, " ".join(b.split()) if aus_schleife else b))
         dateien = _geaendert(o)
         commit = None
         if dateien:
@@ -249,7 +259,8 @@ def zug(auftrag_id: str, satz: str, aufrufer: Optional[Aufrufer],
         ok = all(b.get("code") == 0 for b in befehle if b.get("ausgefuehrt"))
         paar = {
             "satz": satz, "text": _BEFEHL.sub("", text or "").strip(), "dateien": dateien, "commit": commit,
-            "befehle": [{k: b.get(k) for k in ("befehl", "ausgefuehrt", "code", "grund")} for b in befehle],
+            "befehle": [{k: b.get(k) for k in ("befehl", "ausgefuehrt", "code", "grund")}
+                        | ({"abgelehnt": True} if b.get("abgelehnt") else {}) for b in befehle],
             "aufrufe": aufrufe, "dauer_s": round(time.monotonic() - beginn, 1),
             "marke": "fertig" if ok else "fehler", "zeit": time.time(),
         }

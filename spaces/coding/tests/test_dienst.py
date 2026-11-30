@@ -685,3 +685,37 @@ def test_seite_baut_den_reiter_pruefung_ohne_html_und_ohne_fremde_adressen() -> 
     assert sorted(zuweisungen) == ["bild.src = adresse;",
                                    "if (rahmen.getAttribute(\"src\") !== eintrag.url) rahmen.src = eintrag.url;"]
     assert r"const BILD_NAME = /^[0-9]{1,3}\.png$/;" in skript
+
+
+def test_neustart_in_reparatur_nennt_den_geaenderten_code() -> None:
+    mit = _engine_auftrag(abnahme=GRUEN_URTEIL, pruefung={
+        "zustand": "in_reparatur", "runde": 2, "satz": "",
+        "runden": [{"runde": 1, "commit": "abc1234", "rote": []}, {"runde": 2, "commit": None, "rote": []}]})
+    gemeldet: List[Dict[str, Any]] = []
+    dienst.Aufsicht(melder=gemeldet.append).verwaiste_schliessen()
+    assert "seit der letzten Abnahme durch Reparaturen geändert" in pipeline.stand(mit)["pruefung"]["satz"]
+    # Beim Test selbst (nicht in der Reparatur) steht der Hinweis nicht da.
+    kennung = _engine_auftrag(auftrag_id="c-dienst-0002", abnahme=GRUEN_URTEIL,
+                              pruefung={"zustand": "in_pruefung", "runde": 1, "runden": [], "satz": ""})
+    dienst.Aufsicht(melder=gemeldet.append).verwaiste_schliessen()
+    assert "Reparatur" not in pipeline.stand(kennung)["pruefung"]["satz"]
+
+
+def test_vorschau_knopf_wird_waehrend_einer_pruefung_abgelehnt(laufend: Tuple[str, dienst.Aufsicht],
+                                                              monkeypatch: pytest.MonkeyPatch) -> None:
+    url, _ = laufend
+    _engine_auftrag(abnahme=GRUEN_URTEIL, pruefung={"zustand": "in_pruefung", "runde": 1, "runden": [], "satz": ""})
+    aufgerufen: List[str] = []
+    monkeypatch.setattr(dienst.vorschau_modul, "fuer_lauf", lambda *a, **k: aufgerufen.append("x") or {})
+    status, _, koerper = _frage(url + "/seite/vorschau", {"auftrag": "c-dienst-0009"}, _seite(url))
+    assert status == 409 and json.loads(koerper)["error"] == "vorschau"
+    assert "App-Prüfung" in json.loads(koerper)["satz"] and aufgerufen == []
+
+
+def test_vorschau_knopf_laeuft_wenn_keine_pruefung_aktiv_ist(laufend: Tuple[str, dienst.Aufsicht],
+                                                           monkeypatch: pytest.MonkeyPatch) -> None:
+    url, _ = laufend
+    _engine_auftrag(abnahme=GRUEN_URTEIL, pruefung={"zustand": "gescheitert", "runde": 4, "runden": [], "satz": ""})
+    monkeypatch.setattr(dienst.vorschau_modul, "fuer_lauf", lambda *a, **k: {"angestossen": True})
+    status, _, koerper = _frage(url + "/seite/vorschau", {"auftrag": "c-dienst-0009"}, _seite(url))
+    assert status == 202 and json.loads(koerper) == {"angestossen": True}

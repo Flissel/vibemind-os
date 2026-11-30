@@ -379,8 +379,13 @@ class Aufsicht:
         stand = auftrag.get("pruefung")
         if not isinstance(stand, dict) or stand.get("zustand") not in pruefschleife.AKTIV:
             return False
-        stand = {**stand, "zustand": pruefschleife.NICHT_GEPRUEFT,
-                 "satz": "Der Dienst wurde während der Prüfung neu gestartet; die App wurde nicht fertig getestet."}
+        satz = "Der Dienst wurde während der Prüfung neu gestartet; die App wurde nicht fertig getestet."
+        if stand.get("zustand") == pruefschleife.IN_REPARATUR:
+            if any(isinstance(r, dict) and r.get("commit") for r in stand.get("runden") or []):
+                satz += " Der Code wurde seit der letzten Abnahme durch Reparaturen geändert."
+            else:
+                satz += " Eine Reparatur lief gerade; der Code kann seit der letzten Abnahme geändert sein."
+        stand = {**stand, "zustand": pruefschleife.NICHT_GEPRUEFT, "satz": satz}
         try:
             pipeline.pruefung_eintragen(auftrag["id"], stand)
         except Exception:  # noqa: BLE001
@@ -604,6 +609,12 @@ def loopback(adresse: str) -> bool:
         return False
 
 
+def _pruefung_aktiv() -> bool:
+    """Steht irgendein Auftrag in einer aktiven Pruefung (wartet, prueft, repariert)? Aus den gespeicherten Auftraegen."""
+    return any(isinstance(a.get("pruefung"), dict) and a["pruefung"].get("zustand") in pruefschleife.AKTIV
+               for a in pipeline._alle())
+
+
 def seite_schreiben(pfad: str, koerper: bytes,
                     aufrufer: Optional[Callable[[], Optional[vibe.Aufrufer]]] = None) -> Tuple[int, str, bytes]:
     """Schreibwege der eigenen Seite: Vibe-Coder (Schalter ``CODING_VIBE_AN``) und Vorschau-Knopf."""
@@ -623,6 +634,10 @@ def seite_schreiben(pfad: str, koerper: bytes,
                 raise vibe.VibeFehler("Nachbessern ist noch nicht angeschlossen.")
             return _json(200, vibe.rueckgaengig(str(angaben.get("auftrag") or ""), str(angaben.get("commit") or "")))
         if weg == "/seite/vorschau":
+            if _pruefung_aktiv():
+                # fuer_lauf wuerde die Sandbox mitten im Test fuer einen anderen Lauf neu setzen.
+                raise vorschau_modul.VorschauFehler(
+                    "Gerade läuft eine App-Prüfung; die Sandbox gehört ihr. Bitte danach noch einmal versuchen.")
             return _json(202, vorschau_modul.fuer_lauf(str(angaben.get("auftrag") or "")))
     except vibe.VibeFehler as fehler:
         return _json(409, {"error": "vibe", "satz": str(fehler)})

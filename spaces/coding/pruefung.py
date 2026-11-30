@@ -16,6 +16,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import secrets
 import http.client
 import subprocess
 import urllib.error
@@ -54,6 +55,12 @@ class PruefFehler(Exception):
     def __init__(self, grund: str, gestartet: bool = False) -> None:
         super().__init__(grund)
         self.gestartet = gestartet
+
+
+class InfrastrukturFehler(Exception):
+    """Der Befund liess sich wegen der Umgebung nicht holen (docker cp oder docker selbst scheiterte).
+
+    Anders als "der Agent hat nichts abgelegt": hier sagt der Fehler nichts ueber die App."""
 
 
 def tagesgrenze() -> int:
@@ -130,23 +137,27 @@ def _volumen_leeren(ausfuehren: Callable[..., Any] = subprocess.run) -> bool:
 def _befund_holen(auftrag: Dict[str, Any], runde: int,
                   ausfuehren: Callable[..., Any] = subprocess.run) -> Optional[Dict[str, Any]]:
     """Kopiert den Inhalt des Volumens nach ``<projektordner>/pruefung/runde-<n>/`` und liest ``befund.json``.
-    Ein alter lokaler Befund wird vorher entfernt; nach jeder gelungenen Kopie wird das Volumen geleert, auch
-    wenn der Befund kaputt ist, damit er nie in eine spaetere Runde rutscht. Jeder Fehler gibt None."""
+    Alte Dateien in diesem Rundenordner werden vorher entfernt (nur normale Dateien, nie Verzeichnisse oder
+    Symlinks); nach jeder gelungenen Kopie wird das Volumen geleert, auch wenn der Befund kaputt ist, damit er
+    nie in eine spaetere Runde rutscht. Gibt None, wenn kopiert wurde, aber kein brauchbarer Befund dalag (der
+    Agent hat nichts abgegeben). Scheitert das Kopieren selbst, wirft es ``InfrastrukturFehler``."""
     ziel = Path(str(auftrag["projektordner"])) / "pruefung" / f"runde-{runde}"
     datei = ziel / "befund.json"
     try:
         ziel.mkdir(parents=True, exist_ok=True)
-        datei.unlink(missing_ok=True)
+        for alt in ziel.iterdir():
+            if alt.is_file() and not alt.is_symlink():
+                alt.unlink()
         kopie = vorschau._docker(["docker", "cp", f"{CONTAINER}:{ABLAGE}/.", str(ziel)], ausfuehren,
                                  capture_output=True, text=True, timeout=120)
     except (OSError, subprocess.SubprocessError) as e:
         logger.warning("Befund nicht kopierbar (%s)", type(e).__name__)
-        return None
+        raise InfrastrukturFehler(f"Befund liess sich nicht aus dem Volumen holen ({type(e).__name__})") from e
     if kopie.returncode != 0:
         logger.warning("docker cp aus %s scheiterte (Code %s)", CONTAINER, kopie.returncode)
-        return None
+        raise InfrastrukturFehler(f"Befund liess sich nicht aus dem Volumen holen (docker cp, Code {kopie.returncode})")
     try:
-        befund = json.loads(datei.read_text(encoding="utf-8")) if datei.is_file() else None
+        befund = json.loads(datei.read_text(encoding="utf-8")) if datei.is_file() and not datei.is_symlink() else None
     except (OSError, ValueError) as e:
         logger.warning("Befund nicht lesbar (%s)", type(e).__name__)
         befund = None
@@ -155,8 +166,13 @@ def _befund_holen(auftrag: Dict[str, Any], runde: int,
     return befund if isinstance(befund, dict) else None
 
 
-def _unvollstaendig(grund: str) -> Dict[str, Any]:
-    return {"gesamt": "rot", "unvollstaendig": True, "grund": grund}
+def _unvollstaendig(grund: str, infrastruktur: bool = False) -> Dict[str, Any]:
+    """Rotes, unvollstaendiges Ergebnis. ``infrastruktur``: der Test kam wegen der Umgebung nicht zustande
+    (Volumen, Gateway, Agent, docker); das sagt nichts ueber die App und loest keine Reparatur aus."""
+    ergebnis: Dict[str, Any] = {"gesamt": "rot", "unvollstaendig": True, "grund": grund}
+    if infrastruktur:
+        ergebnis["infrastruktur"] = True
+    return ergebnis
 
 
 def testen(auftrag: Dict[str, Any], runde: int, rote: List[str],
@@ -168,10 +184,14 @@ def testen(auftrag: Dict[str, Any], runde: int, rote: List[str],
     Vor dem Lauf wird das Volumen geleert; scheitert das, gibt es keinen Lauf (sonst koennte ein alter Befund
     als neuer gelten). Scheitert der Aufruf nach dem Anstossen (etwa die Zeitgrenze), wird trotzdem nach einem
     Befund geschaut: der Agent kann ihn abgelegt haben, bevor die Antwort ausblieb. Scheitert er vorher, wird
-    kein Befund angenommen."""
-    sitzung = f"c-{auftrag['id']}-r{runde}"
+    kein Befund angenommen.
+
+    Fehler der Umgebung (Ablage nicht leerbar, Gateway/Agent/Token fehlen, ``docker cp`` scheitert) kommen mit
+    ``"infrastruktur": True`` zurueck; "Agent hat nichts oder Unbrauchbares abgegeben" ist ein gewoehnliches Rot.
+    Der Sitzungsschluessel traegt ein kurzes Zufallsstueck, damit ein erneuter Test nie das alte Gespraech fortsetzt."""
+    sitzung = f"c-{auftrag['id']}-r{runde}-{secrets.token_hex(3)}"
     if not leeren():
-        return _unvollstaendig("Ablage der Pruefung liess sich vor dem Lauf nicht leeren")
+        return _unvollstaendig("Ablage der Pruefung liess sich vor dem Lauf nicht leeren", infrastruktur=True)
     aufruf_fehler = ""
     try:
         rufen(_nachricht(auftrag, runde, rote), sitzung)
@@ -179,8 +199,11 @@ def testen(auftrag: Dict[str, Any], runde: int, rote: List[str],
         aufruf_fehler = str(e)
         logger.warning("Testlauf %s: %s", sitzung, aufruf_fehler)
         if not e.gestartet:
-            return _unvollstaendig(aufruf_fehler)
-    befund = holen(auftrag, runde)
+            return _unvollstaendig(aufruf_fehler, infrastruktur=True)
+    try:
+        befund = holen(auftrag, runde)
+    except InfrastrukturFehler as e:
+        return _unvollstaendig(str(e), infrastruktur=True)
     if befund is None:
         return _unvollstaendig(aufruf_fehler or f"Kein Befund innerhalb der Grenze von {GRENZE_S} s abgegeben")
     kennung = _pruefe_befund(befund)
