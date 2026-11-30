@@ -271,3 +271,42 @@ def test_konsole_und_netz_auf_fremder_seite_sind_fremder_ursprung(hand: Hand, se
     seite.url = "http://fremd.example/"
     assert hand.netz()["fehler"] == "fremder_ursprung"
     assert hand.konsole() == ["log: app-meldung"]
+
+
+def test_server_ruft_hand_auf_einem_eigenen_faden_ausserhalb_der_schleife() -> None:
+    import asyncio
+    import threading
+
+    pytest.importorskip("mcp")
+    from spaces.coding.pruefhand import server
+
+    faeden: List[int] = []
+
+    class FalscheHand:
+        def _mark(self) -> Dict[str, Any]:
+            try:
+                asyncio.get_running_loop()
+            except RuntimeError:
+                faeden.append(threading.get_ident())
+                return {"ok": True}
+            raise AssertionError("Hand wurde in der Ereignisschleife aufgerufen")
+
+        def oeffnen(self, pfad: str) -> Dict[str, Any]:
+            return self._mark()
+
+        def seite(self) -> Dict[str, Any]:
+            return self._mark()
+
+        def warten(self, selektor: str, s: float = 5) -> Dict[str, Any]:
+            return self._mark() | {"s": s}
+
+    async def lauf() -> Any:
+        mcp = server.erzeuge_server(FalscheHand())  # type: ignore[arg-type]
+        await mcp.call_tool("oeffnen", {"pfad": "/"})
+        await mcp.call_tool("seite", {})
+        return await mcp.call_tool("warten", {"selektor": "#a"}), threading.get_ident()
+
+    ergebnis, schleifenfaden = asyncio.run(lauf())
+    assert len(faeden) == 3 and len(set(faeden)) == 1
+    assert faeden[0] != schleifenfaden
+    assert "5" in str(ergebnis)
