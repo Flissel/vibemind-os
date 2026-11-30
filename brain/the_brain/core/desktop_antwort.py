@@ -14,6 +14,7 @@ DESKTOP_FAEHIGKEITEN = (
 )
 MAX_BILDSCHIRM_ZITAT = 300
 MAX_AUFTRAG_ZITAT = 80
+MAX_ERGEBNIS_ZITAT = 300
 
 _ZUSTAND = {
     "laeuft": "läuft", "fertig": "ist fertig", "fehlgeschlagen": "ist fehlgeschlagen",
@@ -105,7 +106,16 @@ def _aufgabe(inhalt: Mapping[str, Any]) -> str:
     schritte = inhalt.get("schritte")
     anzahl = len(schritte) if isinstance(schritte, list) else 0
     auftrag = _zitat(inhalt.get("aufgabe"), MAX_AUFTRAG_ZITAT)
-    return f"Aufgabe „{auftrag}“ {zustand}, {_mehrzahl(anzahl, 'Schritt', 'Schritte')}."
+    satz = f"Aufgabe „{auftrag}“ {zustand}, {_mehrzahl(anzahl, 'Schritt', 'Schritte')}."
+    # Lauf 47: "abgebrochen, 0 Schritte" ohne Grund und "fertig" ohne Ergebnis. Was der Agent am
+    # Ende sagt, steht im Aufgabenbuch (hoechstens 500 Zeichen); hier als gekuerztes Zitat.
+    schluss = _zitat(inhalt.get("ergebnis"), MAX_ERGEBNIS_ZITAT)
+    if schluss:
+        if inhalt.get("zustand") == "fertig":
+            satz += f" Ergebnis: „{schluss}“"
+        elif inhalt.get("zustand") in ("abgebrochen", "fehlgeschlagen", "abgelaufen"):
+            satz += f" Grund: „{schluss}“"
+    return satz
 
 
 def _bildschirm(inhalt: Mapping[str, Any]) -> str:

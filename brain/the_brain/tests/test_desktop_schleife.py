@@ -1211,8 +1211,32 @@ def test_status_und_aufgabe_als_fester_satz(echt):
     satz = antwort_fuer_desktop("desktop_status", True, _umschlag(echt, "desktop_status"), None)
     assert satz.endswith("Letzte Aufgabe: abgebrochen."), satz
     satz = antwort_fuer_desktop("desktop_task_status", True, _umschlag(echt, "desktop_task_status", {"task_id": kennung}), None)
-    assert satz == f"Aufgabe „{AUFTRAG}“ ist abgebrochen, 0 Schritte."
+    assert satz == f"Aufgabe „{AUFTRAG}“ ist abgebrochen, 0 Schritte. Grund: „x“"
     _ohne_interna(satz)
+
+
+def test_aufgabe_nennt_grund_und_ergebnis(echt):
+    """Lauf 47: Die App zeigte nur "abgebrochen, 0 Schritte" bzw. "ist fertig, 0 Schritte"."""
+    from core.desktop_antwort import MAX_ERGEBNIS_ZITAT, antwort_fuer_desktop
+
+    def satz_nach(zustand, ergebnis):
+        kennung = echt.start()
+        echt.werkzeug("desktop_task_finish", {"task_id": kennung, "state": zustand, "result": ergebnis})
+        return antwort_fuer_desktop("desktop_task_status", True,
+                                    _umschlag(echt, "desktop_task_status", {"task_id": kennung}), None)
+
+    fertig = satz_nach("fertig", "Im Fenster stehen vier Knöpfe.")
+    assert fertig == f"Aufgabe „{AUFTRAG}“ ist fertig, 0 Schritte. Ergebnis: „Im Fenster stehen vier Knöpfe.“"
+    abbruch = satz_nach("abgebrochen", "Der Editor ist nicht das aktive Fenster.")
+    assert abbruch.endswith("ist abgebrochen, 0 Schritte. Grund: „Der Editor ist nicht das aktive Fenster.“")
+    fehler = satz_nach("fehlgeschlagen", "Das Tagesbudget des Desktop-Agenten ist aufgebraucht.")
+    assert "ist fehlgeschlagen, 0 Schritte. Grund: „Das Tagesbudget" in fehler
+    lang = satz_nach("fertig", "wort " * 200)
+    assert lang.endswith("…“") and len(lang) < MAX_ERGEBNIS_ZITAT + 120
+    for satz in (fertig, abbruch, fehler, lang):
+        _ohne_interna(satz)
+    # ohne Text bleibt der Satz wie bisher
+    assert satz_nach("fertig", "").endswith("ist fertig, 0 Schritte.")
 
 
 def test_bildschirm_lesen_gekuerzt_und_foto_ohne_pfad():
