@@ -24,10 +24,15 @@ providers:
   # Ollama am Windows-Host. Aus einem Swarm-Dienst heraus am 03.09. gemessen:
   # host.docker.internal:11434 ist erreichbar, die Bridge-IP 172.17.0.1 nicht.
   # Ollama spricht unter /v1 die OpenAI-kompatible API, die der Treiber nutzt.
+  # 30.11.2026: timeout 60 -> 30, max_retries 0. Ohne die Angabe wiederholt der
+  # Client eine Anfrage, die in die Zeitgrenze lief, noch zweimal; ein grosser
+  # Stapel belegte das Modell so drei Minuten statt einer. Das Gehirn wartet selbst
+  # hoechstens 30 s auf einen Stapel, laenger zu rechnen nuetzt niemandem.
   ollama:
     type: openai
     base_url: http://host.docker.internal:11434/v1
-    timeout_seconds: 60
+    timeout_seconds: 30
+    max_retries: 0
   openfang:
     type: openai
     base_url: ${OPENFANG_URL}/v1

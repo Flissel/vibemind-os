@@ -3,6 +3,9 @@ from __future__ import annotations
 
 import logging
 import os
+import threading
+import time
+from contextlib import asynccontextmanager
 from typing import Any, List
 from urllib.parse import urlsplit, urlunsplit
 from urllib.request import urlopen
@@ -21,9 +24,40 @@ from vibemind_shared import (
 # Embedder-Migration nicht mehr in die 1024er-Collections des Brain schreiben.
 EMBEDDING_ROLE = os.environ.get("EMBEDDING_ROLE", "fungus_search")
 
+
+def _zahl(name: str, vorgabe: int, mindestens: int, hoechstens: int) -> int:
+    try:
+        return min(hoechstens, max(mindestens, int(os.environ.get(name, str(vorgabe)))))
+    except ValueError:
+        return vorgabe
+
+
+# Befund 30.11.2026: Ein Stapel mit Hunderten Texten belegte das Modell minutenlang
+# (es rechnet nacheinander). Alle anderen Aufrufe warteten, auch die Probe unter
+# /health, die selbst einbettet; Docker beendete den Dienst daraufhin - viermal an
+# einem Tag, jedes Mal nach einem Start von brain-core. Deshalb:
+#   STAPEL  ein grosser Stapel geht in Teilen an das Modell; dazwischen kommen die
+#           anderen Aufrufe an die Reihe.
+#   /live   Probe ohne Modellaufruf, fuer den Healthcheck des Containers. Ein
+#           Neustart des Dienstes heilt ein beschaeftigtes Modell nicht.
+#   WARM_S  haelt das Modell geladen, wenn laenger niemand einbettet. Bisher tat das
+#           nebenbei die Probe unter /health (alle 15 s). 0 schaltet es ab.
+STAPEL = _zahl("EMBEDDING_STAPEL", 16, 1, 256)
+WARM_S = _zahl("EMBEDDING_WARM_S", 240, 0, 24 * 3600)
+
 logger = logging.getLogger("embedding_service")
 
-app = FastAPI(title="embedding-service")
+@asynccontextmanager
+async def _lebenszeit(_app: FastAPI):
+    if WARM_S > 0:
+        threading.Thread(target=_warmhalter, daemon=True, name="warmhalter").start()
+    yield
+
+
+app = FastAPI(title="embedding-service", lifespan=_lebenszeit)
+
+_uhr = time.monotonic
+_zuletzt_eingebettet: float | None = None
 
 
 class EmbedRequest(BaseModel):
@@ -119,9 +153,49 @@ def health() -> dict[str, Any]:
     return {"status": "ok", "model": config["model"], "dim": int(config["dim"])}
 
 
+@app.get("/live")
+def live() -> dict[str, str]:
+    """Der Prozess antwortet. Fragt weder das Modell noch den Provider."""
+    return {"status": "ok"}
+
+
 def _embed(inputs: List[str]) -> List[List[float]]:
+    global _zuletzt_eingebettet
     config, backend = _embedding_backend()
-    return _vectors(backend.encode(inputs), int(config["dim"]))
+    dimension = int(config["dim"])
+    vectors: List[List[float]] = []
+    for start in range(0, len(inputs), STAPEL):
+        part = inputs[start:start + STAPEL]
+        part_vectors = _vectors(backend.encode(part), dimension)
+        if len(part_vectors) != len(part):
+            raise ValueError(f"expected {len(part)} embeddings, got {len(part_vectors)}")
+        vectors.extend(part_vectors)
+    _zuletzt_eingebettet = _uhr()
+    return vectors
+
+
+def warmhalten_einmal(jetzt: float | None = None) -> bool:
+    """Bettet einen kurzen Text ein, wenn seit WARM_S niemand eingebettet hat.
+    True, wenn eingebettet wurde. Wirft nie."""
+    global _zuletzt_eingebettet
+    if WARM_S <= 0:
+        return False
+    jetzt = _uhr() if jetzt is None else jetzt
+    if _zuletzt_eingebettet is not None and jetzt - _zuletzt_eingebettet < WARM_S:
+        return False
+    try:
+        _embed(["warm"])
+    except Exception as exc:
+        logger.warning("keeping the embedding model loaded failed: %s", exc)
+        return False
+    _zuletzt_eingebettet = jetzt
+    return True
+
+
+def _warmhalter() -> None:
+    while True:
+        time.sleep(min(30, max(5, WARM_S // 4 or 5)))
+        warmhalten_einmal()
 
 
 @app.post("/embed", response_model=EmbedResponse)

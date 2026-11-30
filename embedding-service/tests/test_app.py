@@ -381,3 +381,151 @@ def test_health_of_a_non_openfang_role_proves_the_embedding_itself(
     )
     assert TestClient(module.app).get("/health").status_code == 503
 
+
+# ── 30.11.2026: der Dienst wurde nach jedem Start von brain-core beendet ──────
+#
+# Ein Stapel mit Hunderten Texten belegte das Modell minutenlang (es rechnet
+# nacheinander). Die Gesundheitsprobe bettet selbst ein, kam nicht mehr durch,
+# und Docker beendete den Dienst - mitten in der Arbeit, die er gerade tat.
+
+class _Zaehlend:
+    """Liefert je Text einen Vektor und merkt sich die Stapelgroessen."""
+
+    def __init__(self, dim: int, fehler_bei: int = 0) -> None:
+        self.dim = dim
+        self.calls: list[list[str]] = []
+        self._fehler_bei = fehler_bei
+
+    def encode(self, texts: list[str]) -> list[list[float]]:
+        self.calls.append(list(texts))
+        if self._fehler_bei and len(self.calls) == self._fehler_bei:
+            raise RuntimeError("Modell antwortet nicht")
+        return [[0.1] * self.dim for _ in texts]
+
+
+def _dienst_mit(monkeypatch, backend, **umgebung):
+    shared = types.ModuleType("vibemind_shared")
+    shared.get_embedding_config = lambda r: dict(_BRAIN_KG)
+    shared.get_embedding_model = lambda r: backend
+    shared.get_provider_info = lambda r: {
+        "provider": "ollama",
+        "base_url": "http://ollama.test/v1",
+        "timeout_seconds": 8.0,
+    }
+    monkeypatch.setitem(sys.modules, "vibemind_shared", shared)
+    monkeypatch.setenv("EMBEDDING_ROLE", "brain_kg")
+    for name, wert in umgebung.items():
+        monkeypatch.setenv(name, wert)
+    sys.modules.pop("app", None)
+    return importlib.import_module("app")
+
+
+def test_live_antwortet_ohne_das_modell_zu_fragen(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Die Probe, an der Docker den Dienst misst, darf nicht in der Warteschlange
+    des Modells stehen. /health beweist weiter das Einbetten selbst."""
+    backend = _Zaehlend(1024)
+    module = _dienst_mit(monkeypatch, backend)
+
+    response = TestClient(module.app).get("/live")
+
+    assert response.status_code == 200
+    assert response.json() == {"status": "ok"}
+    assert backend.calls == []
+
+
+def test_live_antwortet_auch_wenn_das_einbetten_scheitert(monkeypatch: pytest.MonkeyPatch) -> None:
+    module = _dienst_mit(monkeypatch, _Zaehlend(1024, fehler_bei=1))
+    client = TestClient(module.app)
+
+    assert client.get("/health").status_code == 503
+    assert client.get("/live").status_code == 200
+
+
+def test_ein_grosser_stapel_geht_in_teilen_an_das_modell(monkeypatch: pytest.MonkeyPatch) -> None:
+    backend = _Zaehlend(1024)
+    module = _dienst_mit(monkeypatch, backend)
+
+    response = TestClient(module.app).post(
+        "/embed/batch", json={"texts": [f"erfundener Text {i}" for i in range(40)]}
+    )
+
+    assert response.status_code == 200
+    assert len(response.json()["vectors"]) == 40
+    assert [len(call) for call in backend.calls] == [16, 16, 8]
+
+
+def test_die_stapelgroesse_kommt_aus_der_umgebung(monkeypatch: pytest.MonkeyPatch) -> None:
+    backend = _Zaehlend(1024)
+    module = _dienst_mit(monkeypatch, backend, EMBEDDING_STAPEL="4")
+
+    response = TestClient(module.app).post(
+        "/embed/batch", json={"texts": [f"erfundener Text {i}" for i in range(10)]}
+    )
+
+    assert response.status_code == 200
+    assert [len(call) for call in backend.calls] == [4, 4, 2]
+
+
+def test_eine_unlesbare_stapelgroesse_faellt_auf_die_vorgabe(monkeypatch: pytest.MonkeyPatch) -> None:
+    module = _dienst_mit(monkeypatch, _Zaehlend(1024), EMBEDDING_STAPEL="viele")
+    assert module.STAPEL == 16
+
+
+def test_scheitert_ein_teil_scheitert_der_stapel_ohne_weitere_teile(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    backend = _Zaehlend(1024, fehler_bei=2)
+    module = _dienst_mit(monkeypatch, backend)
+
+    response = TestClient(module.app).post(
+        "/embed/batch", json={"texts": [f"erfundener Text {i}" for i in range(48)]}
+    )
+
+    assert response.status_code == 502
+    assert len(backend.calls) == 2
+
+
+def test_warmhalten_fragt_nur_nach_einer_ruhezeit(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Ohne die einbettende Probe haelt nichts mehr das Modell geladen; nach
+    fuenf Minuten Ruhe wuerde der naechste Satz das Nachladen bezahlen."""
+    backend = _Zaehlend(1024)
+    module = _dienst_mit(monkeypatch, backend, EMBEDDING_WARM_S="240")
+
+    assert module.warmhalten_einmal(jetzt=1000.0) is True          # noch nie eingebettet
+    assert backend.calls == [["warm"]]
+    assert module.warmhalten_einmal(jetzt=1100.0) is False         # erst 100 s her
+    assert module.warmhalten_einmal(jetzt=1241.0) is True
+    assert len(backend.calls) == 2
+
+
+def test_echte_aufrufe_zaehlen_als_warm(monkeypatch: pytest.MonkeyPatch) -> None:
+    backend = _Zaehlend(1024)
+    module = _dienst_mit(monkeypatch, backend, EMBEDDING_WARM_S="240")
+    monkeypatch.setattr(module, "_uhr", lambda: 5000.0)
+
+    assert TestClient(module.app).post("/embed", json={"text": "erfunden"}).status_code == 200
+    assert module.warmhalten_einmal(jetzt=5100.0) is False
+    assert len(backend.calls) == 1
+
+
+def test_warmhalten_laesst_sich_abschalten_und_wirft_nie(monkeypatch: pytest.MonkeyPatch) -> None:
+    backend = _Zaehlend(1024)
+    module = _dienst_mit(monkeypatch, backend, EMBEDDING_WARM_S="0")
+    assert module.warmhalten_einmal(jetzt=1000.0) is False
+    assert backend.calls == []
+
+    module = _dienst_mit(monkeypatch, _Zaehlend(1024, fehler_bei=1), EMBEDDING_WARM_S="240")
+    assert module.warmhalten_einmal(jetzt=1000.0) is False
+
+
+def test_die_rollen_config_schickt_einen_gescheiterten_aufruf_nicht_dreimal() -> None:
+    """Die Wiederholung gehoert in die Config, nicht in den Dienst. Ohne die Angabe
+    schickt der Client eine Anfrage, die in die Zeitgrenze lief, noch zweimal -
+    der eine grosse Stapel belegte das Modell so drei statt einer Minute."""
+    config = (Path(__file__).resolve().parents[1] / "llm_config.embedding-service.yml").read_text(
+        encoding="utf-8"
+    )
+    ollama = config.split("  ollama:", 1)[1].split("  openfang:", 1)[0]
+    assert "max_retries: 0" in ollama
+    assert "timeout_seconds: 30" in ollama
+
