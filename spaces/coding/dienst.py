@@ -3,7 +3,8 @@
 Nur Standardbibliothek. Gebunden an ``127.0.0.1``.
 
 - Lesen (GET): ``/`` (Seite), ``/health`` (ohne Dateizugriff), ``/api/liste``,
-  ``/api/stand``, ``/api/ergebnis``, ``/api/protokoll``, ``/api/aufgaben``.
+  ``/api/stand``, ``/api/ergebnis``, ``/api/protokoll``, ``/api/aufgaben``, ``/api/pruefung`` (Stand und Befunde
+  der Pruefschleife) und ``/api/pruefung/bild`` (ein Screenshot, nur ``<n>.png`` aus ``pruefung/runde-<1..4>/``).
 - Seite (POST): ``/seite/vibe/zug``, ``/seite/vibe/rueckgaengig``, ``/seite/vorschau``. Nur vom eigenen Ursprung
   (Host ``127.0.0.1``/``localhost``, Gegenstelle Loopback, ``Sec-Fetch-Site: same-origin``) und mit dem Kopf
   ``X-Vibemind-Seite``, dessen Wert ein Zufall je Dienststart ist; nur die Seite ``/`` (lokal) traegt ihn; der Vibe-Coder nur mit ``CODING_VIBE_AN``, die Vorschau nur mit
@@ -29,6 +30,7 @@ import ipaddress
 import json
 import logging
 import os
+import re
 import secrets
 import socket
 import subprocess
@@ -42,7 +44,7 @@ from typing import Any, Callable, Deque, Dict, List, Optional, Tuple
 
 from spaces.coding import abnahme as abnahme_modul
 from spaces.coding import vorschau as vorschau_modul
-from spaces.coding import engine_huelle, laufsicht, oberflaechen, pipeline, pruefschleife, vibe
+from spaces.coding import engine_huelle, laufsicht, melden, oberflaechen, pipeline, pruefschleife, vibe
 
 logger = logging.getLogger(__name__)
 
@@ -56,7 +58,9 @@ STATISCH: Dict[str, Tuple[str, str]] = {
     "/vm-chat.js": ("vm-chat.js", "text/javascript; charset=utf-8"),
 }
 # Kein Inline-Skript, kein fremder Ursprung: die Seite laedt nur ihre eigenen Dateien.
-CSP = "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'"
+# Bilder nur vom eigenen Ursprung (die Screenshots des App-Testers kommen von /api/pruefung/bild).
+CSP = ("default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; "
+       "base-uri 'none'; form-action 'none'")
 KOPF_SCHLUESSEL = "X-Coding-Schluessel"
 GROESSTER_KOERPER = 1_000_000
 
@@ -415,6 +419,77 @@ def _fehler(fehler: pipeline.PipelineFehler) -> Tuple[int, str, bytes]:
     return _json(404 if unbekannt else 400, {"error": text})
 
 
+RUNDEN_MAX = pruefschleife.REPARATUREN_MAX + 1
+BILD_NAME = re.compile(r"[0-9]{1,3}\.png")
+BILD_RUNDE = re.compile(r"[1-{}]".format(RUNDEN_MAX))
+BEFUND_MAX = 200_000
+BILD_MAX = 5_000_000
+
+
+def _kurz(wert: Any, n: int = 300) -> str:
+    text = wert if isinstance(wert, str) else json.dumps(wert, ensure_ascii=False, default=str)
+    return text if len(text) <= n else text[:n - 1] + "…"
+
+
+def _befund_sicht(roh: Any) -> Optional[Dict[str, Any]]:
+    """Der Befund eines Rundenordners, in Form und Laenge begrenzt (sein Inhalt stammt von einer fremden App)."""
+    if not isinstance(roh, dict):
+        return None
+    funktionen = []
+    for f in (roh.get("funktionen") if isinstance(roh.get("funktionen"), list) else [])[:40]:
+        if not isinstance(f, dict):
+            continue
+        funktionen.append({
+            "name": _kurz(f.get("name", ""), 120), "ergebnis": _kurz(f.get("ergebnis", ""), 30),
+            "schritte": [_kurz(s, 200) for s in (f.get("schritte") if isinstance(f.get("schritte"), list) else [])[:30]],
+            "screenshot": _kurz(f.get("screenshot", ""), 20), "fehler": _kurz(f.get("fehler", ""), 400)})
+    return {
+        "gesamt": _kurz(roh.get("gesamt", ""), 20), "funktionen": funktionen,
+        "konsole": [_kurz(k) for k in (roh.get("konsole") if isinstance(roh.get("konsole"), list) else [])[:20]],
+        "netz": [_kurz(k) for k in (roh.get("netz") if isinstance(roh.get("netz"), list) else [])[:20]],
+        "unvollstaendig": bool(roh.get("unvollstaendig")), "grund": _kurz(roh.get("grund", ""), 300)}
+
+
+def pruefung_lesen(auftrag_id: str) -> Dict[str, Any]:
+    """Das Feld ``pruefung`` des Auftrags und je Runde Befund und Namen der Screenshots (nie Pfade)."""
+    auftrag = pipeline._laden(auftrag_id)
+    stand = auftrag.get("pruefung") if isinstance(auftrag.get("pruefung"), dict) else None
+    runden: List[Dict[str, Any]] = []
+    wurzel = Path(str(auftrag.get("projektordner") or "")) / "pruefung" if auftrag.get("projektordner") else None
+    for nr in range(1, RUNDEN_MAX + 1):
+        ordner = wurzel / f"runde-{nr}" if wurzel else None
+        if ordner is None or not ordner.is_dir():
+            continue
+        befund = None
+        datei = ordner / "befund.json"
+        try:
+            if datei.is_file() and datei.stat().st_size <= BEFUND_MAX:
+                befund = _befund_sicht(json.loads(datei.read_text(encoding="utf-8")))
+        except (OSError, ValueError):
+            befund = None
+        bilder = sorted((p.name for p in ordner.iterdir() if p.is_file() and BILD_NAME.fullmatch(p.name)),
+                        key=lambda name: int(name.split(".")[0]))
+        runden.append({"runde": nr, "befund": befund, "bilder": bilder})
+    return {"pruefung": stand, "runden": runden}
+
+
+def pruefung_bild(auftrag_id: str, runde: str, datei: str) -> Tuple[int, str, bytes]:
+    """Ein Screenshot: nur ``<n>.png`` aus ``<projektordner>/pruefung/runde-<1..4>/``, nie ausserhalb."""
+    if not BILD_RUNDE.fullmatch(runde) or not BILD_NAME.fullmatch(datei):
+        return _json(400, {"error": "ungueltige_angabe"})
+    auftrag = pipeline._laden(auftrag_id)
+    if not auftrag.get("projektordner"):
+        return _json(404, {"error": "kein_bild"})
+    wurzel = (Path(str(auftrag["projektordner"])) / "pruefung").resolve()
+    pfad = (wurzel / f"runde-{runde}" / datei).resolve()
+    try:
+        if not pfad.is_relative_to(wurzel) or not pfad.is_file() or pfad.stat().st_size > BILD_MAX:
+            return _json(404, {"error": "kein_bild"})
+        return 200, "image/png", pfad.read_bytes()
+    except OSError:
+        return _json(404, {"error": "kein_bild"})
+
+
 def lesen(pfad: str) -> Tuple[int, str, bytes]:
     teile = urllib.parse.urlsplit(pfad)
     frage = {k: v[0] for k, v in urllib.parse.parse_qs(teile.query).items()}
@@ -444,6 +519,11 @@ def lesen(pfad: str) -> Tuple[int, str, bytes]:
             return _json(200, laufsicht.protokoll(frage.get("auftrag"), int(ab) if ab not in (None, "") else None))
         if weg == "/api/aufgaben":
             return _json(200, laufsicht.aufgaben(frage.get("auftrag")))
+        if weg == "/api/pruefung":
+            return _json(200, pruefung_lesen(str(frage.get("auftrag") or "")))
+        if weg == "/api/pruefung/bild":
+            return pruefung_bild(str(frage.get("auftrag") or ""), str(frage.get("runde") or ""),
+                                 str(frage.get("datei") or ""))
         if weg == "/api/vibe/verlauf":
             return _json(200, vibe.verlauf(frage.get("auftrag")))
         if weg == "/api/oberflaechen":
@@ -646,7 +726,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--port", type=int, default=_zahl("CODING_DIENST_PORT", DEFAULT_PORT))
     port = parser.parse_args(argv).port
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
-    aufsicht = Aufsicht(bereit=modelldienst_bereit)
+    aufsicht = Aufsicht(bereit=modelldienst_bereit, melder=melden.melder())
     verwaist = aufsicht.verwaiste_schliessen()
     if verwaist:
         logger.info("Beim Start als unterbrochen markiert: %s", ", ".join(verwaist))

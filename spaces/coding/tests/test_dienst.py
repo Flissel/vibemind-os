@@ -564,3 +564,108 @@ def test_schleife_die_wirft_stoert_die_abnahme_nicht(monkeypatch: pytest.MonkeyP
     aufsicht = dienst.Aufsicht(abnahme=lambda auftrag: GRUEN_URTEIL, pruefschleife=wirft)
     aufsicht._abnehmen(kennung)
     assert pipeline.stand(kennung)["abnahme"]["zustand"] == "fertig" and aufsicht.lage().get("pruefung") is None
+
+
+# ── Reiter Pruefung: Lesen von Stand, Befund und Screenshots ──────────────────────────────────────────────
+
+PNG = b"\x89PNG\r\n\x1a\n" + b"nicht-wirklich-ein-bild"
+
+
+def _pruefung_auftrag(auftrag_id: str = "c-test-0001") -> Path:
+    kennung = _engine_auftrag(auftrag_id, pruefung={
+        "zustand": "in_reparatur", "runde": 2, "satz": "",
+        "runden": [{"runde": 1, "abnahme": "fertig", "befund_verweis": "pruefung/runde-1/befund.json",
+                    "commit": "a" * 40, "rote": ["Hinzufuegen"]}, {"runde": 2, "abnahme": "fertig",
+                                                                  "befund_verweis": None, "commit": None, "rote": []}]})
+    projekt = pipeline.arbeitswurzel() / kennung
+    runde = projekt / "pruefung" / "runde-1"
+    runde.mkdir(parents=True)
+    (runde / "1.png").write_bytes(PNG)
+    (runde / "2.png").write_bytes(PNG)
+    (runde / "notizen.txt").write_text("kein Bild", encoding="utf-8")
+    (runde / "befund.json").write_text(json.dumps({
+        "gesamt": "rot", "konsole": ["TypeError: x"], "netz": [],
+        "funktionen": [{"name": "Hinzufuegen", "ergebnis": "fehlgeschlagen", "schritte": ["klicke Plus"],
+                        "screenshot": "2.png", "fehler": "<img src=x onerror=alert(1)>"}]}), encoding="utf-8")
+    return projekt
+
+
+def test_api_pruefung_liefert_stand_befund_und_namen_ohne_pfade() -> None:
+    projekt = _pruefung_auftrag()
+    status, art, koerper = dienst.lesen("/api/pruefung?auftrag=c-test-0001")
+    assert status == 200 and art.startswith("application/json")
+    daten = json.loads(koerper)
+    assert daten["pruefung"]["zustand"] == "in_reparatur"
+    assert [r["runde"] for r in daten["runden"]] == [1]
+    runde = daten["runden"][0]
+    assert runde["bilder"] == ["1.png", "2.png"]  # nur Namen nach dem Muster, keine notizen.txt
+    assert runde["befund"]["funktionen"][0]["name"] == "Hinzufuegen" and runde["befund"]["konsole"] == ["TypeError: x"]
+    assert str(projekt) not in koerper.decode("utf-8") and str(projekt.parent) not in koerper.decode("utf-8")
+
+
+def test_api_pruefung_ohne_feld_und_mit_schlechter_kennung() -> None:
+    _engine_auftrag("c-test-0002")
+    status, _, koerper = dienst.lesen("/api/pruefung?auftrag=c-test-0002")
+    assert status == 200 and json.loads(koerper) == {"pruefung": None, "runden": []}
+    assert dienst.lesen("/api/pruefung?auftrag=../x")[0] == 400
+    assert dienst.lesen("/api/pruefung")[0] == 400
+    assert dienst.lesen("/api/pruefung?auftrag=c-gibt-es-nicht")[0] == 404
+
+
+def test_kaputter_befund_gibt_none_statt_fehler() -> None:
+    projekt = _pruefung_auftrag()
+    (projekt / "pruefung" / "runde-1" / "befund.json").write_text("{kein json", encoding="utf-8")
+    status, _, koerper = dienst.lesen("/api/pruefung?auftrag=c-test-0001")
+    assert status == 200 and json.loads(koerper)["runden"][0]["befund"] is None
+
+
+def test_bild_nur_mit_sicherem_namen() -> None:
+    _pruefung_auftrag()
+    basis = "/api/pruefung/bild?auftrag=c-test-0001"
+    for schlecht in ("runde=1&datei=../x.png", "runde=1&datei=..%2Fbefund.json", "runde=1&datei=befund.json",
+                     "runde=1&datei=1.PNG", "runde=1&datei=1234.png", "runde=1&datei=", "runde=1",
+                     "runde=0&datei=1.png", "runde=5&datei=1.png", "runde=..&datei=1.png", "runde=1%2F..&datei=1.png",
+                     "datei=1.png"):
+        assert dienst.lesen(f"{basis}&{schlecht}")[0] == 400, schlecht
+    status, art, koerper = dienst.lesen(f"{basis}&runde=1&datei=1.png")
+    assert status == 200 and art == "image/png" and koerper == PNG
+    assert dienst.lesen(f"{basis}&runde=1&datei=9.png")[0] == 404  # gibt es nicht
+    assert dienst.lesen(f"{basis}&runde=2&datei=1.png")[0] == 404  # Runde ohne Ordner
+    assert dienst.lesen("/api/pruefung/bild?auftrag=../x&runde=1&datei=1.png")[0] == 400
+
+
+def test_bild_ausserhalb_des_pruefordners_wird_nicht_geliefert(tmp_path: Path) -> None:
+    projekt = _pruefung_auftrag()
+    fremd = tmp_path / "fremd"
+    fremd.mkdir()
+    (fremd / "1.png").write_bytes(PNG)
+    ziel = projekt / "pruefung" / "runde-3"
+    try:
+        ziel.symlink_to(fremd, target_is_directory=True)
+    except (OSError, NotImplementedError):
+        pytest.skip("Symlinks nicht erlaubt")
+    assert dienst.lesen("/api/pruefung/bild?auftrag=c-test-0001&runde=3&datei=1.png")[0] == 404
+
+
+def test_bild_kommt_ueber_http_mit_bildtyp_und_csp(laufend: Tuple[str, dienst.Aufsicht]) -> None:
+    url, _ = laufend
+    _pruefung_auftrag()
+    status, koepfe, koerper = _frage(url + "/api/pruefung/bild?auftrag=c-test-0001&runde=1&datei=1.png")
+    assert status == 200 and koepfe["Content-Type"] == "image/png" and koerper == PNG
+    assert "img-src 'self'" in koepfe["Content-Security-Policy"] and koepfe["X-Content-Type-Options"] == "nosniff"
+    status, _, _ = _frage(url + "/api/pruefung/bild?auftrag=c-test-0001&runde=1&datei=../x.png",
+                          kopf={"Host": "fremd.example"})
+    assert status == 403
+
+
+def test_seite_baut_den_reiter_pruefung_ohne_html_und_ohne_fremde_adressen() -> None:
+    ordner = Path(dienst.__file__).parent / "seite"
+    skript = (ordner / "seite.js").read_text(encoding="utf-8")
+    seite = (ordner / "seite.html").read_text(encoding="utf-8")
+    assert 'data-reiter="pruefung"' in seite and 'id="reiter-pruefung"' in seite
+    # Kein Wert des Befunds wird je zu einer Adresse: nur das Rahmen-Ziel der Vorschau und das geprüfte Bild.
+    assert ".href" not in skript and "setAttribute(\"href\"" not in skript and "setAttribute('src'" not in skript
+    zuweisungen = [zeile.strip() for zeile in skript.splitlines() if ".src =" in zeile or ".src=" in zeile]
+    assert sorted(zuweisungen) == ["bild.src = adresse;",
+                                   "if (rahmen.getAttribute(\"src\") !== eintrag.url) rahmen.src = eintrag.url;"]
+    assert r"const BILD_NAME = /^[0-9]{1,3}\.png$/;" in skript

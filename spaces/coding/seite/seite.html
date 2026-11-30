@@ -55,6 +55,7 @@
       <button type="button" role="tab" data-reiter="ueberblick" aria-selected="true">Überblick</button>
       <button type="button" role="tab" data-reiter="aufgaben" aria-selected="false">Aufgaben</button>
       <button type="button" role="tab" data-reiter="protokoll" aria-selected="false">Protokoll</button>
+      <button type="button" role="tab" data-reiter="pruefung" aria-selected="false">Prüfung</button>
     </div>
 
     <div id="reiter-ueberblick" role="tabpanel">
@@ -82,6 +83,12 @@
         <label class="leise"><input type="checkbox" id="protokoll-folgen" checked> ans Ende folgen</label>
       </div>
       <pre id="protokoll" class="protokoll" tabindex="0" aria-label="Protokoll des Laufs"></pre>
+    </div>
+
+    <div id="reiter-pruefung" role="tabpanel" hidden>
+      <p id="pruefung-satz" class="meta"></p>
+      <p id="pruefung-meldung" class="meta" role="status" hidden></p>
+      <ol id="pruefung-runden" class="pruefrunden"></ol>
     </div>
   </section>
 
