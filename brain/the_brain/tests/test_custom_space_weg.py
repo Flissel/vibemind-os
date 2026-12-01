@@ -389,7 +389,9 @@ def test_ein_mitgebrachter_plan_erreicht_keinen_custom_space(client, space_antwo
         {"step_id": "s1", "description": "x", "capability": "custom.belege_kosten.liste"}]}
     r = _frage(client, "x", getippt=True, plan=plan)
     assert r["ok"] is False and space_antwortet.anfragen == []
-    assert cs.NUR_FESTER_WEG in json.dumps(r, ensure_ascii=False)
+    # Seit dem Riegel fuer mitgebrachte Plaene (core/plan_ziele) endet er schon am Eingang.
+    from core import plan_ziele as pz
+    assert r["final_text"] == pz.ABLEHNUNG
 
 
 @pytest.mark.parametrize("satz, text", [

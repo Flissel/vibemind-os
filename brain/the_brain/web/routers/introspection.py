@@ -3834,11 +3834,18 @@ async def _multihop_execute(request: Request):
     _planer_versucht = False  # der LLM-Planer wurde gefragt (auch wenn er keinen Plan lieferte)
     _bezug = None
     _ideen_kontext = None  # Ideen-Kontext fuer einen festen Ideen-Satz aus einem anderen Reiter
+    _mitgebracht = False    # Plan kam im Feld "plan" vom Aufrufer (core/plan_ziele)
     if plan_dict:
-        try:
-            plan = _Plan.from_dict(plan_dict)
-        except Exception as e:
-            return JSONResponse({"error": f"invalid plan: {e}", "trace_id": trace_id}, status_code=400)
+        # Ein mitgebrachter Plan wird aus erlaubten Feldern neu ausgestellt: nur freigegebene
+        # Faehigkeiten, kein eigenes Ziel. Sonst ein fester Satz; der Grund steht nur als Kennwort
+        # im Protokoll, nie ein Inhalt des Plans.
+        from core import plan_ziele as _pz
+        plan, _grund = _pz.mitgebracht_ausstellen(plan_dict)
+        if plan is None:
+            logger.warning("[plan-ziele] mitgebrachter Plan abgelehnt: %s", _grund)
+            return JSONResponse({"ok": False, "error": _pz.ABLEHNUNG, "final_text": _pz.ABLEHNUNG,
+                                 "weg": _pz.WEG_ABGELEHNT, "trace_id": trace_id}, status_code=403)
+        _mitgebracht = True
     elif intent:
         _sp.marke("gespraech")
         # Gruss, Dank, blosses ja/ok (core/hoeflichkeit): ob eine Rueckfrage offen war, vor dem
@@ -4393,7 +4400,8 @@ async def _multihop_execute(request: Request):
     try:
         plan.trace_id = trace_id
         plan._stages.append({"stage": "plan", "component": "multihop_execute",
-                             "ts": __import__("time").time(), "outcome": "plan_ready"})
+                             "ts": __import__("time").time(),
+                             "outcome": "plan_mitgebracht" if _mitgebracht else "plan_ready"})
     except Exception:  # noqa: BLE001
         pass
     # K1: Antwortkanal nur aus der festen Whitelist (nie ein Zustellziel vom Aufrufer

@@ -6,6 +6,10 @@ Run against a live Brain on http://127.0.0.1:5000:
 
 Each check is one row in the output table. PASS/FAIL prints inline so you
 can pipe through grep -c PASS for a quick count.
+
+Hinweis (12/2026): Der Eingang lehnt mitgebrachte Plaene mit eigenem Ziel ab (HTTP 403,
+core/plan_ziele.py). Die Pruefungen hier mit ``brain:``-Zielen im Feld ``plan`` schlagen deshalb
+fehl; ein mitgebrachter Plan darf nur freigegebene Faehigkeiten nennen.
 """
 
 from __future__ import annotations
