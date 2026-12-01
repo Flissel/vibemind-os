@@ -336,3 +336,106 @@ def test_die_ablehnung_des_app_starts_hat_einen_eigenen_satz():
     assert desktop_app.fehlerart(APP_START_ABLEHNUNG) == "nur_getippt"
     satz = desktop_app.fehlersatz(None, APP_START_ABLEHNUNG)
     assert satz == "Programme öffne oder hole ich nur aus einem getippten Satz nach vorn. Ich habe am Desktop nichts angefasst."
+
+
+# ── App-Start: jede Schreibung des Ziels und jeder Aufrufweg (Sicherheitspruefung 01.12.2026) ────
+
+
+@pytest.mark.parametrize("ziel, faehigkeit", [
+    ("direct:core.desktop_app:app", None),
+    ("  Direct:Core.Desktop_App:App ", None),
+    ("direct:the_brain.core.desktop_app:app", None),
+    ("direct:brain.the_brain.core.desktop_app:app", None),
+    ("direct:core.desktop_app:irgendwas", None),
+    ("direct:core.desktop_app", None),
+    ("mcp:brain-desktop:spaces-desktop:desktop_app", None),
+    ("mcp:ein-anderer:spaces-desktop:Desktop_App", None),
+    ("direct:egal.modul:funktion", "desktop_app"),
+    ("openfang:irgendein-agent", " Desktop_App "),
+    (None, "desktop_app"),
+])
+def test_app_start_wird_in_jeder_schreibung_erkannt(ziel, faehigkeit):
+    from core.desktop_freigabe import ist_app_start
+    assert ist_app_start(ziel, faehigkeit) is True
+
+
+@pytest.mark.parametrize("ziel, faehigkeit", [
+    ("direct:core.desktop_fenster:fenster", "desktop_fenster"),
+    ("direct:core.desktop_app_liste:lesen", "andere"),
+    ("mcp:brain-desktop:spaces-desktop:desktop_fenster", None),
+    ("mcp:brain-desktop:spaces-desktop:desktop_task_start", "desktop_skill"),
+    ("openfang:skill-coordinator", "desktop_skill"),
+    ("", ""), (None, None), (7, 7),
+])
+def test_andere_ziele_sind_kein_app_start(ziel, faehigkeit):
+    from core.desktop_freigabe import ist_app_start
+    assert ist_app_start(ziel, faehigkeit) is False
+
+
+def _hop_mit(ziel, faehigkeit="desktop_app", satz="Öffne den Editor"):
+    from core.plan_schema import HopSpec, Plan
+    return Plan(plan_id="desktop-app-weg", intent=satz, rationale="test",
+                hops=[HopSpec(step_id="app", description=satz, capability=faehigkeit, arg_template=satz,
+                              execution_target=ziel)])
+
+
+@pytest.mark.parametrize("ziel, faehigkeit", [
+    ("direct:the_brain.core.desktop_app:app", "etwas_anderes"),   # anders geschriebenes Ziel
+    ("Direct:Core.Desktop_App:App", "etwas_anderes"),
+    ("direct:core.desktop_fenster:fenster", "desktop_app"),       # ueber die Faehigkeit
+    ("mcp:brain-desktop:spaces-desktop:desktop_app", "etwas_anderes"),
+])
+def test_planausfuehrer_sperrt_den_app_start_auf_jedem_weg(monkeypatch, app_aufrufe, ziel, faehigkeit):
+    from core.desktop_freigabe import APP_START_ABLEHNUNG, NUR_GETIPPT
+    from core.plan_executor import PlanExecutor
+    monkeypatch.setenv(NUR_GETIPPT, "1")
+    hop = PlanExecutor().execute(_hop_mit(ziel, faehigkeit))["executed"]["app"]
+    assert (hop["ok"], hop["error"]) == (False, APP_START_ABLEHNUNG)
+    assert app_aufrufe == []
+
+
+def test_direkter_aufruf_ohne_plan_kontext_ist_mit_schalter_zu(monkeypatch, app_aufrufe):
+    """Wer core.desktop_app.app am Planausfuehrer vorbei ruft, traegt keine Herkunft: zu."""
+    from core import desktop_app
+    from core.desktop_freigabe import NUR_GETIPPT
+    monkeypatch.setenv(NUR_GETIPPT, "1")
+    for aufruf in ("Öffne den Editor", {"value": "Öffne den Editor"}, {"value": "Hol Chrome nach vorn", "_intent": "x"},
+                   None, {"value": {"_eingabe_herkunft": "getippt", "value": "Öffne den Editor"}},   # verschachtelt
+                   {"value": "Öffne den Editor", "_eingabe_herkunft": "gesprochen"},
+                   {"value": "Öffne den Editor", "_eingabe_herkunft": "getippt", "_app_start_kanal": {"art": "telegram"}}):
+        assert desktop_app.app(aufruf) == {"success": False, "error": "nur_getippt"}, aufruf
+    assert desktop_app.app("Öffne den Editor", "Öffne den Editor", _eingabe_herkunft="getippt") == {
+        "success": False, "error": "nur_getippt"}  # nur der Aufruf selbst zaehlt, kein Schluesselwort daneben
+    assert app_aufrufe == []
+    assert desktop_app.fehlersatz({"success": False, "error": "nur_getippt"}).startswith("Programme öffne oder hole ich nur")
+
+
+def test_direkter_aufruf_mit_beleg_laeuft_und_ohne_schalter_wie_bisher(monkeypatch, app_aufrufe):
+    from core import desktop_app
+    from core.desktop_freigabe import NUR_GETIPPT
+    monkeypatch.setenv(NUR_GETIPPT, "1")
+    ergebnis = desktop_app.app({"value": "Öffne den Editor", "_eingabe_herkunft": "getippt"})
+    assert ergebnis["success"] is True and len(app_aufrufe) == 1
+    monkeypatch.delenv(NUR_GETIPPT, raising=False)
+    assert desktop_app.app("Öffne den Editor")["success"] is True and len(app_aufrufe) == 2
+
+
+def test_der_planausfuehrer_reicht_die_herkunft_selbst_an_den_app_start(monkeypatch, app_aufrufe):
+    """Der Beleg kommt aus dem Plan-Kontext, nicht aus dem Plan: Ein Argument mit dem Feld zaehlt nicht."""
+    from core import desktop_app
+    from core.desktop_freigabe import APP_START_ABLEHNUNG, NUR_GETIPPT
+    from core.plan_executor import PlanExecutor
+    monkeypatch.setenv(NUR_GETIPPT, "1")
+    gesehen = []
+    echt_app = desktop_app.app
+
+    def app(value=None, _intent=None, **mehr):
+        gesehen.append(dict(value) if isinstance(value, dict) else value)
+        return echt_app(value, _intent, **mehr)
+
+    monkeypatch.setattr(desktop_app, "app", app)
+    hop = PlanExecutor().execute(_hop_mit("direct:core.desktop_app:app"), eingabe_herkunft="getippt")["executed"]["app"]
+    assert hop["ok"] is True, hop
+    assert gesehen and gesehen[0].get("_eingabe_herkunft") == "getippt"
+    ohne = PlanExecutor().execute(_hop_mit("direct:core.desktop_app:app"))["executed"]["app"]
+    assert ohne["error"] == APP_START_ABLEHNUNG and len(gesehen) == 1  # die Funktion wurde gar nicht gerufen

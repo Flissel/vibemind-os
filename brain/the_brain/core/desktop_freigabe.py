@@ -21,7 +21,9 @@ Bestaetigungspflicht bleibt davon unberuehrt, also weiter aus. Seit echte Klicks
 sonst jede Quelle, deren Satz im Gehirn zu einer Desktop-Aufgabe fuehrt, den Rechner bedienen.
 Seit 01.12.2026 gilt der Schalter auch fuer den festen App-Start ("Öffne den Editor", "Hol Chrome
 nach vorn"; ``app_start_erlaubt``): Ein App-Start bedient den Rechner (Lauf 50: der Editor kam mit
-einem wiederhergestellten Reiter voller Zugangsdaten hoch).
+einem wiederhergestellten Reiter voller Zugangsdaten hoch). Geprueft wird an ZWEI Stellen: im
+Planausfuehrer (``ist_app_start``: jede Schreibung des Ziels und die Faehigkeit) und in
+``core.desktop_app.app`` selbst. Dort gilt: ohne Herkunft im Aufruf ist der Start mit Schalter zu.
 Nicht betroffen: die festen Lesesaetze und der Hand-Klick (der traegt sein eigenes Zeichen der App).
 
 Die Werte werden bei jedem Aufruf frisch aus der Umgebung gelesen.
@@ -84,6 +86,31 @@ def desktop_herkunft(eingabe_herkunft: Any, umgebung: Optional[Mapping[str, str]
 
 APP_START_ZIEL = "direct:core.desktop_app:app"
 APP_START_ABLEHNUNG = "desktop.app: nur aus getippter Eingabe"
+APP_START_FAEHIGKEIT = "desktop_app"
+APP_START_MODUL = "desktop_app"
+
+
+def ist_app_start(ziel: Any, faehigkeit: Any = None) -> bool:
+    """Fuehrt dieser Sprung zum festen App-Start, egal wie das Ziel geschrieben ist?
+
+    Die Sperre hing am genauen Zielnamen (Befund der Sicherheitspruefung, 01.12.2026). Erkannt wird:
+    die Faehigkeit ``desktop_app``; jedes ``direct:``-Ziel, dessen Modul ``desktop_app`` heisst
+    (``core.desktop_app``, ``the_brain.core.desktop_app``, andere Schreibung, anderer
+    Funktionsname); jedes ``mcp:``-Ziel, dessen Werkzeug ``desktop_app`` ist. Wirft nie.
+    """
+    try:
+        if isinstance(faehigkeit, str) and faehigkeit.strip().lower() == APP_START_FAEHIGKEIT:
+            return True
+        if not isinstance(ziel, str):
+            return False
+        teile = [t.strip().lower() for t in ziel.strip().split(":")]
+        if teile[0] == "direct" and len(teile) >= 2:
+            return teile[1].replace("/", ".").replace("\\", ".").split(".")[-1] == APP_START_MODUL
+        if teile[0] == "mcp" and len(teile) >= 4:
+            return teile[-1] == APP_START_FAEHIGKEIT
+        return False
+    except Exception:  # noqa: BLE001 - im Zweifel als App-Start behandeln
+        return True
 
 
 def app_start_erlaubt(eingabe_herkunft: Any, umgebung: Optional[Mapping[str, str]] = None,

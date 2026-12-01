@@ -113,7 +113,18 @@ def auftrag(value: Any, intent: Any = None) -> Optional[Tuple[str, str]]:
 
 
 def app(value: Any = None, _intent: Any = None, **_: Any) -> dict:
-    """Ziel ``direct:core.desktop_app:app``."""
+    """Ziel ``direct:core.desktop_app:app``.
+
+    Mit ``VIBEMIND_DESKTOP_NUR_GETIPPT=1`` laeuft der Start nur, wenn der Aufruf die Herkunft
+    "getippt" traegt (``_eingabe_herkunft``, vom Planausfuehrer gesetzt). Ein Aufruf ohne diese
+    Angabe, also jeder Weg am Planausfuehrer vorbei, ist dann zu. Gelesen wird nur die oberste
+    Ebene des Aufrufs, nie ein verschachtelter Wert aus dem Plan.
+    """
+    from .desktop_freigabe import app_start_erlaubt
+    daten = value if isinstance(value, Mapping) else {}
+    if not app_start_erlaubt(daten.get("_eingabe_herkunft"), None, daten.get("_app_start_kanal")):
+        logger.info("desktop_app abgelehnt: nur aus getippter Eingabe")
+        return {"success": False, "error": "nur_getippt"}
     gefunden = auftrag(value, _intent)
     if gefunden is None:
         return {"success": False, "error": "auftrag_unklar"}

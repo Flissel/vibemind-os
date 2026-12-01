@@ -2279,8 +2279,10 @@ class PlanExecutor:
 
         # Fester App-Start ("Öffne den Editor"): mit VIBEMIND_DESKTOP_NUR_GETIPPT=1 nur aus einem
         # belegt getippten Satz. Abgelehnt wird VOR dem Aufruf: nichts geht an den Werkzeug-Dienst.
-        from .desktop_freigabe import APP_START_ABLEHNUNG, APP_START_ZIEL, app_start_erlaubt
-        if target == APP_START_ZIEL and not app_start_erlaubt(
+        # Erkannt wird jede Schreibung des Ziels und die Faehigkeit; die Funktion prueft zusaetzlich selbst.
+        from .desktop_freigabe import APP_START_ABLEHNUNG, app_start_erlaubt, ist_app_start
+        _app_start = ist_app_start(target, getattr(hop, "capability", None))
+        if _app_start and not app_start_erlaubt(
                 plan_ctx.get("eingabe_herkunft"), None, plan_ctx.get("antwortkanal")):
             return HopResult(
                 step_id=hop.step_id, ok=False, error=APP_START_ABLEHNUNG,
@@ -2380,6 +2382,10 @@ class PlanExecutor:
         }
         if _auftrag_uebergabe is not None:
             _extra["_uebergabe"] = _auftrag_uebergabe
+        if _app_start:
+            # core.desktop_app.app prueft die Herkunft selbst; sie kommt nur von hier, nie aus dem Plan.
+            _extra["_eingabe_herkunft"] = plan_ctx.get("eingabe_herkunft")
+            _extra["_app_start_kanal"] = plan_ctx.get("antwortkanal")
         if not _k1_auftrag:
             _aenderung_id = _aenderung_id_fuer(target, plan_ctx)
             if _aenderung_id:
