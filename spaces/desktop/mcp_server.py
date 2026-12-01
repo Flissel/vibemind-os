@@ -365,7 +365,12 @@ def _aktives_fenster() -> Optional[dict[str, Any]]:
     alle = [e for e in (antwort.get("elements") or []) if isinstance(e, Mapping)]
     if blick.gesperrt(programm, titel, alle):
         return None
-    return {"titel": titel, "programm": programm, "alle": alle}
+    # hwnd des Fensters, das der Dienst gelesen und das die Sperrliste geprueft hat (fuer die Pruefung,
+    # ob ein Klick wirklich dieses Fenster trifft). None, wenn weder Dienst noch Windows es nennen.
+    hwnd = fenster.get("hwnd") if isinstance(fenster.get("hwnd"), int) and not isinstance(fenster.get("hwnd"), bool) else None
+    if hwnd is None and vorn is not None and isinstance(vorn.get("hwnd"), int):
+        hwnd = vorn["hwnd"]
+    return {"titel": titel, "programm": programm, "alle": alle, "hwnd": hwnd}
 
 
 def _screen_read() -> dict[str, Any]:
@@ -895,6 +900,32 @@ SCHRITT_GESPERRT = ("Das aktive Fenster steht auf der Sperrliste (Kennwort, Bank
                     "Datei mit Zugangsdaten); dort wird nichts geklickt und nichts getippt.")
 
 
+# Ein Mausklick trifft das OBERSTE Fenster am Punkt, nicht das aktive (am Geraet gesehen, 01.12.2026:
+# Die VibeMind-App lag "immer im Vordergrund" ueber dem Editor; Windows nannte den Editor aktiv, zwei
+# Klicks auf Punkte des Editors landeten in der App). Sperrliste, Elementliste und Vertrag pruefen
+# das aktive Fenster. Darum wird vor einem Klick geprueft, dass genau dieses Fenster unter dem Punkt
+# liegt; vor dem Scrollen dasselbe fuer die Stelle des Mauszeigers (dorthin geht das Mausrad).
+PUNKT_VERDECKT = "punkt_verdeckt: unter dem Punkt liegt ein anderes Fenster als das geprüfte; nichts gesendet"
+PUNKT_UNPRUEFBAR = "punkt_nicht_pruefbar: das Fenster unter dem Punkt ist nicht bestimmbar; nichts gesendet"
+
+
+def _punkt_pruefen(aktiv: Mapping[str, Any], art: str, an_dienst: Mapping[str, Any]) -> Optional[str]:
+    """None, wenn der Klick (oder das Scrollen) das gepruefte aktive Fenster trifft; sonst die Meldung."""
+    if art == "click":
+        punkt: Any = (an_dienst.get("x"), an_dienst.get("y"))
+    elif art == "scroll":
+        punkt = blick.mauszeiger()
+    else:
+        return None
+    hwnd = aktiv.get("hwnd")
+    if punkt is None or not isinstance(hwnd, int) or isinstance(hwnd, bool) or hwnd == 0:
+        return PUNKT_UNPRUEFBAR
+    unter = blick.fenster_unter_punkt(punkt[0], punkt[1])
+    if not isinstance(unter, Mapping) or not isinstance(unter.get("hwnd"), int):
+        return PUNKT_UNPRUEFBAR
+    return None if unter["hwnd"] == hwnd else PUNKT_VERDECKT
+
+
 def _task_step(arguments: Mapping[str, Any]) -> dict[str, Any]:
     # Zuerst der Beleg (nur mit Schalter): ohne ihn wird nichts geprueft, gebucht oder ausgefuehrt.
     arguments = _ohne_beleg("desktop_task_step", arguments)
@@ -912,8 +943,10 @@ def _task_step(arguments: Mapping[str, Any]) -> dict[str, Any]:
     # Vor jedem handelnden Schritt laeuft deshalb dieselbe Pruefung wie vor dem Lesen, auch im
     # Trockenlauf. Der Schritt steht dann als nicht ausgefuehrt im Aufgabenbuch.
     if art not in OHNE_HANDLUNG:
+        aktiv = None
         try:
-            frei = _aktives_fenster() is not None
+            aktiv = _aktives_fenster()
+            frei = aktiv is not None
             pruef_fehler = ""
         except ToolError as exc:
             frei, pruef_fehler = False, str(exc)
@@ -931,6 +964,14 @@ def _task_step(arguments: Mapping[str, Any]) -> dict[str, Any]:
             except aufgaben.AufgabenFehler:
                 pass  # schon beendet: der Schritt bleibt abgelehnt
             raise ToolError("gesperrt: " + SCHRITT_GESPERRT)
+        # Trifft der Klick ueberhaupt das gepruefte Fenster? Sonst kein Schritt; die Aufgabe laeuft
+        # weiter, der Aufrufer entscheidet (die Schleife beendet sie mit Grund).
+        verdeckt = _punkt_pruefen(aktiv, art, an_dienst)
+        if verdeckt:
+            schritt = aufgaben.schritt_abschliessen(
+                kennung, begonnen["nr"], ok=False, echt=False, meldung=verdeckt,
+                dauer_ms=int((time.monotonic() - start) * 1000))
+            return {"task_id": kennung, "schritt": schritt}
 
     ok, echt, meldung = True, False, "ausgeführt"
     try:

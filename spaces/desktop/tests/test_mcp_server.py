@@ -48,6 +48,10 @@ class DesktopMcpServerTests(unittest.TestCase):
         self.http = mock.patch.object(self.server, "_http", side_effect=dienst)
         self.http.start()
         self.addCleanup(self.http.stop)
+        # Unter jedem Punkt liegt hier das gepruefte Fenster; die Pruefung selbst steht in test_punkt.py.
+        punkt = mock.patch.object(self.server, "_punkt_pruefen", lambda aktiv, art, an_dienst: None)
+        punkt.start()
+        self.addCleanup(punkt.stop)
         # Die Fenster dieses Rechners gehoeren nicht in den Test: erfundene Lage, nichts gesperrt.
         self.vorn = None
         self.sichtbar: list = []

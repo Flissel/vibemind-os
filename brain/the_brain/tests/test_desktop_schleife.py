@@ -267,6 +267,9 @@ class Aufbau:
             return {"success": True, "text": self.bildschirmtext, "monitors": []}
 
         monkeypatch.setattr(self.server, "_http", dienst)
+        # Unter jedem Punkt liegt hier das gepruefte Fenster (die Pruefung selbst: spaces/desktop/tests/test_punkt.py).
+        self.punkt = None
+        monkeypatch.setattr(self.server, "_punkt_pruefen", lambda aktiv, art, an_dienst: self.punkt)
 
     def werkzeug(self, name, argumente):
         self.aufrufe.append(name)
@@ -2432,3 +2435,25 @@ def test_nennt_der_auftrag_kein_programm_bleibt_es_beim_bisherigen(echt):
                                                    j(aktion="fertig", ergebnis="Geschrieben.")))
     assert ergebnis["grund"] == "agent_meldet_fertig"
     assert echt.dienst_aufrufe == [("/api/mcp/type", {"text": "Hallo Welt"})]
+
+
+# ── Klick nur ins gepruefte Fenster (am Geraet gesehen: ein Fenster lag immer im Vordergrund darueber) ──
+
+
+def test_liegt_ein_anderes_fenster_ueber_dem_ziel_endet_die_aufgabe_ohne_klick(echt):
+    echt.punkt = echt.server.PUNKT_VERDECKT
+    kennung = echt.start()
+    ergebnis = echt.lauf(kennung, echt.agent_mit(j(aktion="click", x=100, y=200, ziel="Editor", warum="Editor öffnen")))
+    assert (ergebnis["zustand"], ergebnis["grund"], ergebnis["agentenlaeufe"]) == ("fehlgeschlagen", "punkt_verdeckt", 1)
+    assert echt.dienst_aufrufe == []
+    buch = echt.buch(kennung)
+    assert buch["zustand"] == "fehlgeschlagen"
+    assert [(s["art"], s["ok"], s["echt"]) for s in buch["schritte"]] == [("click", False, False)]
+
+
+def test_ist_das_fenster_unter_dem_ziel_nicht_bestimmbar_endet_die_aufgabe_ohne_klick(echt):
+    echt.punkt = echt.server.PUNKT_UNPRUEFBAR
+    kennung = echt.start()
+    ergebnis = echt.lauf(kennung, echt.agent_mit(j(aktion="click", x=100, y=200, ziel="Editor", warum="Editor öffnen")))
+    assert (ergebnis["zustand"], ergebnis["grund"]) == ("fehlgeschlagen", "punkt_nicht_pruefbar")
+    assert echt.dienst_aufrufe == []
