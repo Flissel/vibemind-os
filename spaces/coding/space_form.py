@@ -30,6 +30,10 @@ VERTRAG_DATEI = "space.vertrag.json"
 PRUEFER_NAME = "space-form"
 
 KENNUNG = re.compile(r"^[a-z][a-z0-9_]{2,30}$")
+# Die eine Definition fuer Kennung und Marke eines Custom Space: ohne Anker, immer mit ``fullmatch``
+# (ein Zeilenumbruch am Ende passt so nie).
+KENNUNG_STRENG = re.compile(r"[a-z][a-z0-9_]{2,30}")
+MARKE_STRENG = re.compile(r"v[0-9]{1,4}")
 _VERB = re.compile(r"^[a-z][a-z0-9_]{1,40}$")
 _WEG = re.compile(r"^(GET|POST|PUT|PATCH|DELETE) (/api/[A-Za-z0-9_\-/{}.]*)$")
 _MAX_CAPABILITIES = 30

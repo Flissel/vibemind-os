@@ -17,6 +17,15 @@ def test_kennung_ist_immer_gueltig(titel: str, erwartet: str) -> None:
     assert space_form.KENNUNG.fullmatch(space_form.kennung(titel))
 
 
+def test_strenge_muster_ohne_anker_und_ohne_zeilenumbruch() -> None:
+    assert space_form.KENNUNG_STRENG.fullmatch("notizen") and space_form.MARKE_STRENG.fullmatch("v12")
+    for falsch in ("notizen\n", "Notizen", "no", "1notizen", "n" * 32):
+        assert space_form.KENNUNG_STRENG.fullmatch(falsch) is None, falsch
+    for falsch in ("v1\n", "v12345", "latest", "V1"):
+        assert space_form.MARKE_STRENG.fullmatch(falsch) is None, falsch
+    assert not space_form.KENNUNG_STRENG.pattern.startswith("^") and not space_form.MARKE_STRENG.pattern.endswith("$")
+
+
 def test_guter_vertrag_ist_gueltig() -> None:
     assert space_form.vertrag_pruefen(GUT, "notizen") == []
     assert space_form.lesende_wege(GUT) == ["/api/notizen"]  # der Weg mit {id} wird nicht aufgerufen

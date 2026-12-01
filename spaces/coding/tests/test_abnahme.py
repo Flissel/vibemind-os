@@ -347,3 +347,100 @@ def test_space_form_rot_wenn_ein_weg_weiterleitet(tmp_path: Path) -> None:
     assert server != SERVER_SPACE
     ausgang, gruende = abnahme.space_form_pruefen(_space(tmp_path, server=server), "notizen")
     assert ausgang == "rot" and "302" in " ".join(gruende)
+
+
+SERVER_ORT = """
+const http = require('node:http');
+const fs = require('node:fs');
+const path = require('node:path');
+const ordner = process.env.DATA_DIR;
+if (ordner) {
+  fs.writeFileSync('ort.txt', ordner);
+  fs.writeFileSync(path.join(ordner, 'marke.txt'), 'da');
+}
+http.createServer((req, res) => {
+  if (req.url === '/health') { res.writeHead(200, {'Content-Type': 'application/json'}); return res.end('{"status":"ok"}'); }
+  if (req.url === '/api/ort') { res.writeHead(200, {'Content-Type': 'application/json'}); return res.end(JSON.stringify({ort: ordner}));}
+  res.writeHead(404); res.end();
+}).listen(Number(process.env.PORT) || 3000, process.env.HOST || '127.0.0.1');
+"""
+
+
+def test_app_abfragen_gibt_der_app_einen_datenordner_der_danach_verschwindet(tmp_path: Path) -> None:
+    ziel = tmp_path / "app"
+    (ziel / "src").mkdir(parents=True)
+    (ziel / "src" / "server.js").write_text(SERVER_ORT, encoding="utf-8")
+    grund, antworten = abnahme.app_abfragen(ziel, ["/api/ort"])
+    assert grund is None and antworten["/api/ort"][0] == 200
+    ort = Path((ziel / "ort.txt").read_text(encoding="utf-8"))
+    assert ort.is_absolute() and ziel.resolve() not in [ort.resolve(), *ort.resolve().parents]
+    assert not ort.exists()
+
+
+# ── Gefilterte Umgebung fuer erzeugten Code (F1) ──────────────────────────
+
+SERVER_UMGEBUNG = """
+const http = require('node:http');
+const fs = require('node:fs');
+fs.writeFileSync('umgebung.json', JSON.stringify(Object.keys(process.env)));
+http.createServer((req, res) => {
+  if (req.url === '/health') { res.writeHead(200, {'Content-Type': 'application/json'}); return res.end('{}'); }
+  res.writeHead(404); res.end();
+}).listen(Number(process.env.PORT) || 3000, process.env.HOST || '127.0.0.1');
+"""
+
+TEST_UMGEBUNG = ("const test = require('node:test');\nconst fs = require('node:fs');\n"
+                 "fs.appendFileSync('umgebung.jsonl', JSON.stringify(Object.keys(process.env)) + '\\n');\n"
+                 "test('eins', () => {});\n")
+
+
+def _geheim_setzen(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("CODING_GITEA_TOKEN", "geheim-123")
+    monkeypatch.setenv("CODING_DIENST_SCHLUESSEL", "x")
+
+
+def _gross(namen: list) -> set:
+    return {str(n).upper() for n in namen}
+
+
+def test_umgebung_fuer_app_laesst_geheimnisse_weg(monkeypatch: pytest.MonkeyPatch) -> None:
+    _geheim_setzen(monkeypatch)
+    for name in ("OPENFANG_X", "ANTHROPIC_BASE_URL", "CLAUDE_CODE_OAUTH", "NPM_TOKEN", "my_secret_wert",
+                 "DB_PASSWORD", "DB_PASSWORT", "MEIN_SCHLUESSEL", "GOOGLE_API_KEY", "coding_klein"):
+        monkeypatch.setenv(name, "geheim-123")
+    monkeypatch.setenv("HARMLOS", "ja")
+    umgebung = abnahme.umgebung_fuer_app({"PORT": "1234"})
+    assert "geheim-123" not in umgebung.values()
+    assert umgebung["PORT"] == "1234" and umgebung["HARMLOS"] == "ja" and "PATH" in _gross(list(umgebung))
+
+
+def test_app_sieht_kein_token_des_dienstes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _geheim_setzen(monkeypatch)
+    ziel = tmp_path / "app"
+    (ziel / "src").mkdir(parents=True)
+    (ziel / "src" / "server.js").write_text(SERVER_UMGEBUNG, encoding="utf-8")
+    grund, _ = abnahme.app_abfragen(ziel, [])
+    assert grund is None
+    namen = _gross(json.loads((ziel / "umgebung.json").read_text(encoding="utf-8")))
+    assert "CODING_GITEA_TOKEN" not in namen and "CODING_DIENST_SCHLUESSEL" not in namen
+    assert {"PORT", "HOST", "DATA_DIR", "PATH"} <= namen
+
+
+def test_testdateien_und_npm_test_sehen_kein_token_des_dienstes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _geheim_setzen(monkeypatch)
+    ziel = _projekt(tmp_path / "p", {"a.test.js": TEST_UMGEBUNG})
+    assert abnahme.allgemein(ziel, [], mit_app=False) == []
+    zeilen = (ziel / "umgebung.jsonl").read_text(encoding="utf-8").splitlines()
+    assert len(zeilen) == 2          # einmal die Datei allein, einmal ueber npm test
+    for zeile in zeilen:
+        namen = _gross(json.loads(zeile))
+        assert "CODING_GITEA_TOKEN" not in namen and "CODING_DIENST_SCHLUESSEL" not in namen and "PATH" in namen
+
+
+def test_pruefskript_der_aufgabe_behaelt_seine_umgebung(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _geheim_setzen(monkeypatch)
+    skript = tmp_path / "pruefer.py"
+    skript.write_text("import json, os\nprint(json.dumps({'richtig': os.environ.get('CODING_GITEA_TOKEN') == 'geheim-123'}))\n",
+                      encoding="utf-8")
+    monkeypatch.setenv("CODING_DIENST_PRUEFER", str(skript))
+    assert abnahme.aufgabe("beispiel", tmp_path)[0] == "gruen"

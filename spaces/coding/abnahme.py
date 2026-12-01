@@ -20,7 +20,9 @@ Ausgang:
 - ``fehlgeschlagen``: eine Regel oder der Pruefer ist rot; der Satz nennt den Grund.
 
 Nur Standardbibliothek. Der gebaute Code laeuft in Unterprozessen mit Zeitgrenze; bei
-Zeitgrenze endet der ganze Prozessbaum.
+Zeitgrenze endet der ganze Prozessbaum. Er bekommt nie die Geheimnisse des Dienstes: App,
+Testdateien und ``npm test`` laufen mit ``umgebung_fuer_app`` (ohne ``CODING_*``, Token, Schluessel ...);
+nur das eigene Pruefskript der Aufgabe behaelt die Umgebung des Dienstes.
 """
 
 from __future__ import annotations
@@ -32,6 +34,7 @@ import shutil
 import socket
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.request
@@ -59,6 +62,20 @@ def _zahl(name: str, vorgabe: float) -> float:
         return float(os.environ.get(name, "") or vorgabe)
     except ValueError:
         return vorgabe
+
+
+# Was erzeugter Code nie erben darf: Namen mit diesem Anfang oder mit diesem Teil (Gross/klein egal).
+_GEHEIM_ANFANG = ("CODING_", "OPENFANG_", "ANTHROPIC_", "CLAUDE_")
+_GEHEIM_TEIL = ("TOKEN", "SECRET", "PASSWORD", "PASSWORT", "SCHLUESSEL", "API_KEY")
+
+
+def umgebung_fuer_app(zusatz: Dict[str, str]) -> Dict[str, str]:
+    """Die Umgebung des Dienstes ohne seine Geheimnisse, ergaenzt um ``zusatz`` - fuer erzeugten Code."""
+    umgebung = {name: wert for name, wert in os.environ.items()
+                if not name.upper().startswith(_GEHEIM_ANFANG)
+                and not any(teil in name.upper() for teil in _GEHEIM_TEIL)}
+    umgebung.update(zusatz)
+    return umgebung
 
 
 def ausfuehren(befehl: List[str], ordner: Path, zeitgrenze_s: float,
@@ -131,7 +148,8 @@ def testdatei_laufen(datei: Path, ziel: Path, zeitgrenze_s: float = 60) -> Optio
     """None, wenn die Datei einzeln gruen laeuft; sonst der Grund."""
     name = datei.relative_to(ziel).as_posix()
     try:
-        code, aus = ausfuehren([_node(), "--test", "--test-reporter=tap", str(datei)], ziel, zeitgrenze_s)
+        code, aus = ausfuehren([_node(), "--test", "--test-reporter=tap", str(datei)], ziel, zeitgrenze_s,
+                               umgebung_fuer_app({}))
     except Zeitgrenze as grenze:
         return f"Testdatei {name}: {grenze}"
     zahlen = {k: int(v) for k, v in _TAP.findall(aus)}
@@ -181,27 +199,33 @@ def app_abfragen(ziel: Path, wege: List[str], server: str = "src/server.js",
     if not (ziel / server).is_file():
         return f"Die App-Datei {server} fehlt", {}
     port = _freier_port()
-    umgebung = {**os.environ, "PORT": str(port), "HOST": "127.0.0.1"}
-    prozess = subprocess.Popen(  # noqa: S603 - fester Befehl
-        [_node(), server], cwd=str(ziel), env=umgebung, stdin=subprocess.DEVNULL,
-        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    # Ein frischer Datenordner ausserhalb des Ziels; er wird erst entfernt, wenn der Prozessbaum beendet ist
+    # (unter Windows laesst sich ein Ordner mit offenen Dateien nicht loeschen).
+    daten = tempfile.mkdtemp(prefix="abnahme-daten-")
     try:
-        ende = time.monotonic() + zeitgrenze_s
-        letzter = "keine Antwort"
-        while time.monotonic() < ende:
-            if prozess.poll() is not None:
-                return f"Die App ist beim Start beendet worden (Code {prozess.returncode})", {}
-            try:
-                with _OEFFNER.open(f"http://127.0.0.1:{port}/health", timeout=2) as antwort:  # noqa: S310
-                    if antwort.status == 200:
-                        return None, {weg: _abrufen(port, weg) for weg in wege}
-                    letzter = f"Status {antwort.status}"
-            except Exception as fehler:  # noqa: BLE001 - noch nicht bereit
-                letzter = str(fehler)[:120]
-            time.sleep(0.3)
-        return f"Die App hat GET /health nicht mit 200 beantwortet ({letzter})", {}
+        umgebung = umgebung_fuer_app({"PORT": str(port), "HOST": "127.0.0.1", "DATA_DIR": daten})
+        prozess = subprocess.Popen(  # noqa: S603 - fester Befehl
+            [_node(), server], cwd=str(ziel), env=umgebung, stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        try:
+            ende = time.monotonic() + zeitgrenze_s
+            letzter = "keine Antwort"
+            while time.monotonic() < ende:
+                if prozess.poll() is not None:
+                    return f"Die App ist beim Start beendet worden (Code {prozess.returncode})", {}
+                try:
+                    with _OEFFNER.open(f"http://127.0.0.1:{port}/health", timeout=2) as antwort:  # noqa: S310
+                        if antwort.status == 200:
+                            return None, {weg: _abrufen(port, weg) for weg in wege}
+                        letzter = f"Status {antwort.status}"
+                except Exception as fehler:  # noqa: BLE001 - noch nicht bereit
+                    letzter = str(fehler)[:120]
+                time.sleep(0.3)
+            return f"Die App hat GET /health nicht mit 200 beantwortet ({letzter})", {}
+        finally:
+            _baum_beenden(prozess)
     finally:
-        _baum_beenden(prozess)
+        shutil.rmtree(daten, ignore_errors=True)
 
 
 def app_antwortet(ziel: Path, server: str = "src/server.js", zeitgrenze_s: float = 20) -> Optional[str]:
@@ -237,7 +261,8 @@ def allgemein(ziel: Path, gemeldet: List[str], mit_app: bool) -> List[str]:
 
     if skripte.get("test"):
         try:
-            code, aus = ausfuehren([_npm(), "test", "--silent"], ziel, _zahl("CODING_ABNAHME_NPM_S", 180))
+            code, aus = ausfuehren([_npm(), "test", "--silent"], ziel, _zahl("CODING_ABNAHME_NPM_S", 180),
+                                   umgebung_fuer_app({}))
             if code != 0:
                 gruende.append(f"npm test endet mit Code {code}: {_letzte(aus)}")
         except Zeitgrenze as grenze:
