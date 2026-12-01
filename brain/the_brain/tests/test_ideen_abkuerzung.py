@@ -963,3 +963,77 @@ def test_umbenennen_mit_namen_fuerwort_oder_markierung_wie_bisher() -> None:
     assert abk.loese("Benenne die Notiz in Hauptbühne um", markiert)["argumente"] == {
         "id": "a0000011", "title": "Hauptbühne"}
 
+
+# ── Karte nach Bedeutung finden (core/ideen_dokument.suchen) ──────────────────────
+
+@pytest.mark.parametrize("satz, thema", [
+    ("Ich habe eine Notiz über Sponsoren, weiß aber den Titel nicht mehr", "Sponsoren"),
+    ("Ich hatte mal eine Idee zu einem Laternenlauf", "Laternenlauf"),
+    ("Ich suche eine Karte zu den Sponsoren", "Sponsoren"),
+    ("Ich suche nach einer Notiz über Geldgeber", "Geldgeber"),
+    ("Finde die Notiz über Sponsoren", "Sponsoren"),
+    ("Finde die Karte zu Geld für die Bühne", "Geld für die Bühne"),
+    ("Such mir die Notiz zum Thema Werbung hier", "Werbung"),
+    ("Welche Karten behandeln Sponsoren?", "Sponsoren"),
+    ("Welche Notizen behandeln das Thema Werbung", "Werbung"),
+    ("Welche Karten gibt es zu Sponsoren?", "Sponsoren"),
+])
+def test_bedeutungssatz_ist_suche_ohne_modell(satz, thema) -> None:
+    abk._OFFEN.clear()
+    treffer = abk.loese(satz, KONTEXT)
+    assert treffer["ereignis"] == "idea.suchen" and treffer["argumente"] == {"bubble_id": "b0b1e001", "thema": thema}
+    assert treffer["antwort"] == ""
+
+
+def test_bedeutungssatz_ohne_offene_bubble_sucht_ueberall() -> None:
+    abk._OFFEN.clear()
+    for kontext in ({"space": "ideas"}, {**KONTEXT, "bubble": None}, {**KONTEXT, "bubble": {"title": "Messe"}}):
+        treffer = abk.loese("Ich habe eine Notiz über Sponsoren", kontext)
+        assert treffer["ereignis"] == "idea.suchen" and treffer["argumente"] == {"bubble_id": None, "thema": "Sponsoren"}
+
+
+@pytest.mark.parametrize("satz, wort", [
+    # Zaehl- und Wortfragen bleiben bei der Wortsuche (vollstaendige Liste, ohne Index).
+    ("Welche Karten handeln von Sponsoren?", "Sponsoren"), ("Wie viele Karten gibt es zu Sponsoren?", "Sponsoren"),
+    ("Welche Notizen erwähnen den Druck?", "Druck"), ("Finde alle Notizen zu Sponsoren", "Sponsoren"),
+    ("Suche Marketing", "Marketing"), ("Gibt es eine Karte zu Sponsoren?", "Sponsoren"),
+])
+def test_wortsuche_bleibt_wo_sie_war(satz, wort) -> None:
+    abk._OFFEN.clear()
+    treffer = abk.loese(satz, KONTEXT)
+    assert treffer["ereignis"] == "idea.list" and treffer["kartenfrage"] == {"art": "suche", "wort": wort}
+
+
+@pytest.mark.parametrize("satz", [
+    "Finde die Notiz über das Web", "Ich habe eine Notiz über", "Halt fest: Ich habe eine Notiz über Sponsoren",
+    "Was steht in Preise?", "Ich habe eine Notiz über die Frage, wann wir die Bühne aufbauen und wer den Strom legt "
+    "und was das alles kostet",
+])
+def test_andere_saetze_sind_keine_bedeutungssuche(satz) -> None:
+    abk._OFFEN.clear()
+    assert (abk.loese(satz, KONTEXT) or {}).get("ereignis") != "idea.suchen"
+
+
+def test_die_zweite_nach_der_suche_zeigt_den_inhalt() -> None:
+    abk._OFFEN.clear()
+    abk.merke_suchtreffer(KONTEXT, [{"id": "a0000002", "title": "Druckerei"}, {"id": "a0000001", "title": "Preise"}])
+    treffer = abk.loese("die zweite", KONTEXT)
+    assert treffer["ereignis"] == "idea.list"
+    assert treffer["argumente"] == {"bubble_id": "b0b1e001", "full": True, "limit": 100}
+    assert treffer["lies"] == {"id": "a0000001", "title": "Preise"}
+    assert abk._OFFEN == {}
+    # Danach ist die Liste weg: "2" ist wieder ein neuer Satz.
+    assert abk.loese("2", KONTEXT) is None
+
+
+def test_nach_der_suche_geht_ein_fester_satz_vor_und_nichts_wird_nachgefragt() -> None:
+    abk._OFFEN.clear()
+    treffer = [{"id": "a0000002", "title": "Druckerei"}, {"id": "a0000001", "title": "Preise"}]
+    abk.merke_suchtreffer(KONTEXT, treffer)
+    assert abk.loese("Ordne die Karten", KONTEXT)["ereignis"] == "idea.arrange"
+    abk.merke_suchtreffer(KONTEXT, treffer)
+    assert abk.loese("die fünfte", KONTEXT) is None        # passt zu keiner: keine Rueckfrage, Liste verfaellt
+    assert abk._OFFEN == {}
+    abk.merke_suchtreffer({**KONTEXT, "bubble": None}, treffer)   # ohne offene Bubble wird nichts gemerkt
+    assert abk._OFFEN == {}
+

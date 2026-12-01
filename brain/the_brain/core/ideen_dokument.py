@@ -33,6 +33,7 @@ Kennungen und Ziele kommen nur aus dem Auftrag, nie aus dem Text des Agenten.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -41,7 +42,7 @@ from collections import deque
 from datetime import datetime, timezone
 from typing import Any, Callable, Iterable, Mapping, Optional
 
-from .ideen_abkuerzung import ist_kennung as ist_db_kennung
+from .ideen_abkuerzung import ist_kennung as ist_db_kennung, kartenantwort
 from .ideen_fest_contract import feste_argumente, ist_kennung
 from .ideen_rueckweg import (
     _HTML, _STEUER, _VORREDE, _WERKZEUG, _ZAUN, _ZAUNZEICHEN, VERWEIGERT, FreigabeAusstehend, RueckwegFehler, _sauber,
@@ -2166,6 +2167,194 @@ def white_paper_teil(rendered_arg: Any, *, lesen: Lesen) -> str:
     return f"Teil {nr} von {len(teile)}, „{_sauber(teil['titel'], 80)}“:\n{teil['text']}{weiter}"
 
 
+# ── Karte nach Bedeutung finden (nur lesen, ohne Modell) ─────────────────
+# "Ich habe eine Notiz über Sponsoren, weiß aber den Titel nicht mehr." Die Karten liegen als Punkte
+# im vorhandenen Qdrant (``qdrant_kg``, eingebettet vom lokalen embedding-service). Beim Fragen
+# gleicht das Gehirn den Index der offenen Bubble ab (neu einbetten, was sich geändert hat;
+# entfernen, was gelöscht ist), bettet das Thema ein und nennt bis zu fünf Karten: Titel und erste
+# Zeile, nie Kennungen. Findet es in der offenen Bubble nichts, sucht es im ganzen Index (das sind
+# die Bubbles, in denen schon einmal gesucht wurde). Ist der Index nicht erreichbar, sucht es nach
+# dem Wort wie "Welche Karten erwähnen X?" und sagt das.
+
+SUCHE_TREFFER = 5
+# Kleinste Kosinus-Ähnlichkeit eines Treffers. 0,40 wie die Erinnerungssuche des Plan-Ausführers
+# (plan_executor: score_threshold=0.4) und unter der Schwelle für Kanten zwischen zwei Texten
+# (BRAIN_KG_EDGE_THRESHOLD 0,55): ein kurzes Thema liegt einer passenden Karte weniger nah als zwei
+# ähnliche Karten einander. Am echten Index nicht gemessen; wird nachgestellt, wenn Treffer fehlen
+# oder fremde Karten auftauchen.
+SUCHE_SCHWELLE = 0.40
+SUCHE_EINBETTEN_MAX = 60          # so viele Karten bettet eine Frage höchstens neu ein
+SUCHE_TEXT_ZEICHEN = 2_000        # Titel und lesbarer Text einer Karte im Index
+SUCHE_ZEILE_ZEICHEN = 100         # erste Zeile in der Antwort
+SUCHE_QUELLE = "ideen"            # payload.source der Punkte; trennt sie von den Rowboat-Ideen
+NICHT_ERREICHBAR = "Die Suche nach Bedeutung ist gerade nicht erreichbar"
+
+
+class IndexGestoert(Exception):
+    """Einbetten oder Qdrant gerade nicht erreichbar; die Suche weicht auf die Wortsuche aus."""
+
+
+class KartenIndex:
+    """Der Index der Karten; in Tests eine Attrappe. Jede Methode wirft ``IndexGestoert`` bei Ausfall."""
+
+    def staende(self, bubble_id: str) -> dict[str, str]:  # pragma: no cover - Schnittstelle
+        """Karten-Kennung -> Stand (Fingerabdruck des eingebetteten Texts) der Punkte dieser Bubble."""
+        raise NotImplementedError
+
+    def eintragen(self, karte_id: str, bubble_id: str, text: str, payload: Mapping[str, Any]) -> None:  # pragma: no cover
+        raise NotImplementedError
+
+    def entfernen(self, bubble_id: str, karte_ids: list[str]) -> None:  # pragma: no cover
+        raise NotImplementedError
+
+    def suchen(self, text: str, bubble_id: Optional[str], anzahl: int,
+               schwelle: float) -> list[dict[str, Any]]:  # pragma: no cover
+        """``[{"karte_id", "bubble_id", "score", "title", "bubble_titel"}]``, die besten zuerst."""
+        raise NotImplementedError
+
+
+def suchtext(karte: Mapping[str, Any]) -> str:
+    """Was von einer Karte eingebettet wird: Titel und lesbarer Text, begrenzt."""
+    text = lesbarer_text(karte)
+    return (titel_von(karte) + (f"\n{text}" if text else ""))[:SUCHE_TEXT_ZEICHEN]
+
+
+def suchstand(text: str) -> str:
+    """Fingerabdruck des eingebetteten Texts. Nicht updated_at: Verschieben auf dem Canvas aendert
+    den Vektor nicht und soll die Grenze je Frage nicht verbrauchen."""
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
+
+
+def index_abgleichen(bubble: Mapping[str, Any], karten: list[dict[str, Any]], index: KartenIndex) -> int:
+    """Den Index der Bubble auf den Stand ihrer Karten bringen. Rückgabe: wie viele Karten noch fehlen.
+
+    ``karten`` ohne Dokumente und Gruppen-Überschriften (``_nur_karten``)."""
+    bubble_id = str(bubble["id"])
+    vorhanden = index.staende(bubble_id)
+    soll = {str(k["id"]): (suchtext(k), k) for k in karten}
+    weg = [i for i in vorhanden if i not in soll]
+    if weg:
+        index.entfernen(bubble_id, weg)
+    veraltet = [i for i, (text, _) in soll.items() if vorhanden.get(i) != suchstand(text)]
+    for i in veraltet[:SUCHE_EINBETTEN_MAX]:
+        text, karte = soll[i]
+        index.eintragen(i, bubble_id, text, {
+            "source": SUCHE_QUELLE, "bubble_id": bubble_id, "karte_id": i, "title": titel_von(karte),
+            "bubble_titel": titel_von(bubble), "updated_at": str(karte.get("updated_at") or ""),
+            "stand": suchstand(text), "node_subtype": "karte"})
+    return max(0, len(veraltet) - SUCHE_EINBETTEN_MAX)
+
+
+def _treffer_zeile(karte: Mapping[str, Any], bubble_name: str = "") -> str:
+    """„Titel“ [in „Bubble“] – erste Zeile."""
+    titel = _sauber(titel_von(karte), 60)
+    wo = f" in „{_sauber(bubble_name, 60)}“" if bubble_name else ""
+    zeile = erste_zeile(lesbarer_text(karte), SUCHE_ZEILE_ZEICHEN)
+    if not zeile or zeile.casefold() == titel.casefold():
+        return f"„{titel}“{wo}."
+    return f"„{titel}“{wo} – {zeile}" + ("" if zeile.endswith((".", "!", "?", "…")) else ".")
+
+
+def _liste(eintraege: list[str]) -> str:
+    return eintraege[0] if len(eintraege) == 1 else " ".join(f"{n}. {e}" for n, e in enumerate(eintraege, start=1))
+
+
+def _wortsuche(thema: str, bubble: Optional[Mapping[str, Any]], karten: list[dict[str, Any]]) -> str:
+    """Rueckfall ohne Index: die vorhandene Wortsuche ueber Titel und Text der gelesenen Karten."""
+    if bubble is None:
+        return f"{NICHT_ERREICHBAR}. Öffne die Bubble, in der die Karte liegen könnte; dort suche ich nach dem Wort."
+    ort = f"„{_sauber(titel_von(bubble), 80)}“"
+    return (f"{NICHT_ERREICHBAR}; ich habe nach dem Wort gesucht. "
+            + kartenantwort(karten, {"art": "suche", "wort": thema}, ort, len(karten), False))
+
+
+def _anderswo(treffer: list[dict[str, Any]], bubble: Optional[Mapping[str, Any]],
+              lesen: Lesen) -> list[tuple[dict[str, Any], str]]:
+    """Treffer aus anderen Bubbles, frisch gelesen: (Karte, Name der Bubble). Geloeschte fallen weg."""
+    hier = str(bubble["id"]) if bubble else None
+    titel_im_index = {str(t.get("karte_id")): str(t.get("bubble_titel") or "") for t in treffer}
+    ids = list(dict.fromkeys(str(t.get("karte_id")) for t in treffer
+                             if ist_db_kennung(t.get("karte_id")) and str(t.get("bubble_id")) != hier))
+    if not ids:
+        return []
+    zeilen = lesen.karten(ids[:SUCHE_TREFFER * 2])
+    if zeilen is None:
+        raise RueckwegFehler("Die Karten lassen sich gerade nicht lesen. Versuch es gleich noch einmal.")
+    nach_id = {str(z["id"]): dict(z) for z in zeilen if isinstance(z, Mapping) and ist_db_kennung(z.get("id"))}
+    aus: list[tuple[dict[str, Any], str]] = []
+    namen: dict[str, str] = {}
+    for i in ids:
+        karte = nach_id.get(i)
+        if (karte is None or karte.get("node_type") == "dokument" or ist_gruppen_kopf(karte)
+                or not ist_db_kennung(karte.get("linked_idea_id")) or karte.get("linked_idea_id") == hier):
+            continue
+        b = str(karte["linked_idea_id"])
+        if b not in namen:
+            zeile = lesen.bubble(b)
+            namen[b] = titel_von(zeile) if zeile else (titel_im_index.get(i) or "einer anderen Bubble")
+        aus.append((karte, namen[b]))
+        if len(aus) == SUCHE_TREFFER:
+            break
+    return aus
+
+
+def suchen(rendered_arg: Any, *, lesen: Lesen, index: Optional[KartenIndex]) -> tuple[str, list[dict[str, Any]]]:
+    """(Satz, Karten der offenen Bubble in der Reihenfolge der Antwort) zu "Ich habe eine Notiz über X".
+
+    Liest nur. Lesefehler der Datenbank kommen als ``RueckwegFehler`` (wie beim Überblick); ein
+    Ausfall des Index (``index`` None, Einbetten oder Qdrant nicht erreichbar) wird zur Wortsuche.
+    Die Karten im zweiten Teil merkt sich der Router, damit "die zweite" ihren Inhalt zeigt.
+    """
+    arg = _argument(rendered_arg)
+    thema = " ".join(_STEUER.sub("", str(arg.get("thema") or "")).split())[:200]
+    if len(thema) < 2:
+        return "Wonach soll ich suchen? Nenn das Thema der Notiz.", []
+    bubble: Optional[dict[str, Any]] = None
+    karten: list[dict[str, Any]] = []
+    if ist_db_kennung(arg.get("bubble_id")):
+        bubble = _bubble_finden(arg, lesen)
+        karten = _karten_lesen(str(bubble["id"]), lesen)
+    if index is None:
+        return _wortsuche(thema, bubble, karten), []
+    try:
+        fehlen = index_abgleichen(bubble, karten, index) if bubble else 0
+        hier: list[dict[str, Any]] = []
+        if bubble:
+            nach_id = {str(k["id"]): k for k in karten}
+            for t in index.suchen(thema, str(bubble["id"]), SUCHE_TREFFER, SUCHE_SCHWELLE):
+                karte = nach_id.get(str(t.get("karte_id")))
+                if karte is not None and karte not in hier:
+                    hier.append(karte)
+        weitere = [] if hier else index.suchen(thema, None, SUCHE_TREFFER * 2, SUCHE_SCHWELLE)
+    except Exception:  # noqa: BLE001 - IndexGestoert und alles Unerwartete am Index: Wortsuche
+        return _wortsuche(thema, bubble, karten), []
+
+    gesucht = f"„{_sauber(thema, 80)}“"
+    ort = f"„{_sauber(titel_von(bubble), 80)}“" if bubble else ""
+    aufbau = (f" Der Index für diese Bubble ist noch im Aufbau; {_mz(fehlen, 'Karte fehlt', 'Karten fehlen')} noch."
+              if fehlen else "")
+    if hier:
+        hier = hier[:SUCHE_TREFFER]
+        kopf = (f"Zu {gesucht} passt in {ort} eine Karte: " if len(hier) == 1
+                else f"Zu {gesucht} passen in {ort}: ")
+        hinweis = " Sag die Nummer, dann zeige ich dir den Inhalt." if len(hier) > 1 else ""
+        return (kopf + _liste([_treffer_zeile(k) for k in hier]) + hinweis + aufbau,
+                [{"id": str(k["id"]), "title": str(k.get("title") or "")} for k in hier])
+    gefunden = _anderswo(weitere, bubble, lesen)
+    zeilen = [_treffer_zeile(k, name) for k, name in gefunden]
+    if gefunden and bubble:
+        dort = "In einer anderen Bubble: " if len(gefunden) == 1 else "In anderen Bubbles: "
+        return f"In {ort} passt zu {gesucht} keine Karte. {dort}{_liste(zeilen)}{aufbau}", []
+    if gefunden:
+        kopf = f"Zu {gesucht} passt eine Karte: " if len(gefunden) == 1 else f"Zu {gesucht} passen: "
+        return kopf + _liste(zeilen), []
+    if bubble:
+        return (f"Zu {gesucht} finde ich keine passende Karte, weder in {ort} noch in anderen Bubbles. "
+                f"Nenn das Thema vielleicht mit anderen Worten.{aufbau}"), []
+    return (f"Zu {gesucht} finde ich keine passende Karte. Nenn das Thema mit anderen Worten oder öffne "
+            "die Bubble, in der die Karte liegen könnte."), []
+
+
 # ── Anschluss an Datenbank (nur hier echte Aufrufe) ──────────────────────
 
 class DatenbankLesen(Lesen):
@@ -2223,6 +2412,88 @@ class DatenbankLesen(Lesen):
                     if isinstance(z, dict) and z.get("id") not in gesehen:
                         gesehen.add(z.get("id"))
                         aus.append(z)
+        return aus
+
+
+class QdrantIndex(KartenIndex):
+    """Der Index der Karten im vorhandenen Qdrant, über die laufende ``qdrant_kg``-Instanz
+    (``app.state.qdrant_kg``): Punkte ``karte::<Kennung>`` mit node_type idea (Sammlung der Ideen,
+    neben den Rowboat-Ideen; getrennt durch payload.source "ideen").
+
+    Gesucht wird nicht über ``kg.search``: das schluckt jeden Fehler und liefert eine leere Liste,
+    ein Ausfall sähe dann aus wie "nichts gefunden". Hier wird jeder Fehler zu ``IndexGestoert``.
+    """
+
+    SEITE = 256
+    SEITEN_MAX = 20                   # höchstens 5120 Punkte je Bubble lesen (Karten liest das Gehirn bis 2000)
+
+    def __init__(self, kg: Any) -> None:
+        self._kg = kg
+
+    def _sammlung(self) -> str:
+        from .qdrant_kg import NT_IDEA
+        return self._kg.collection_for(NT_IDEA)
+
+    def _filter(self, bubble_id: Optional[str] = None, karte_ids: Optional[list[str]] = None) -> Any:
+        qm = self._kg._qm
+        muss = [qm.FieldCondition(key="source", match=qm.MatchValue(value=SUCHE_QUELLE))]
+        if bubble_id is not None:
+            muss.append(qm.FieldCondition(key="bubble_id", match=qm.MatchValue(value=bubble_id)))
+        if karte_ids:
+            muss.append(qm.FieldCondition(key="karte_id", match=qm.MatchAny(any=list(karte_ids))))
+        return qm.Filter(must=muss)
+
+    def staende(self, bubble_id: str) -> dict[str, str]:
+        aus: dict[str, str] = {}
+        try:
+            weiter = None
+            for _ in range(self.SEITEN_MAX):
+                punkte, weiter = self._kg.client.scroll(
+                    collection_name=self._sammlung(), scroll_filter=self._filter(bubble_id), limit=self.SEITE,
+                    offset=weiter, with_payload=["karte_id", "stand"], with_vectors=False)
+                for punkt in punkte:
+                    nutzlast = getattr(punkt, "payload", None) or {}
+                    if isinstance(nutzlast.get("karte_id"), str):
+                        aus[nutzlast["karte_id"]] = str(nutzlast.get("stand") or "")
+                if weiter is None:
+                    break
+        except Exception as e:  # noqa: BLE001
+            raise IndexGestoert(type(e).__name__) from e
+        return aus
+
+    def eintragen(self, karte_id: str, bubble_id: str, text: str, payload: Mapping[str, Any]) -> None:
+        from .qdrant_kg import NT_IDEA
+        try:
+            # _upsert_point bettet ein (mit dem Schutzschalter des Embedders) und gibt bei Fehler None.
+            kennung = self._kg._upsert_point(external_id=f"karte::{karte_id}", node_type=NT_IDEA, text=text,
+                                             payload_extra=dict(payload))
+        except Exception as e:  # noqa: BLE001
+            raise IndexGestoert(type(e).__name__) from e
+        if not kennung:
+            raise IndexGestoert("eintragen")
+
+    def entfernen(self, bubble_id: str, karte_ids: list[str]) -> None:
+        try:
+            self._kg.client.delete(collection_name=self._sammlung(),
+                                   points_selector=self._kg._qm.FilterSelector(filter=self._filter(bubble_id, karte_ids)),
+                                   wait=True)
+        except Exception as e:  # noqa: BLE001
+            raise IndexGestoert(type(e).__name__) from e
+
+    def suchen(self, text: str, bubble_id: Optional[str], anzahl: int, schwelle: float) -> list[dict[str, Any]]:
+        try:
+            vektor = self._kg._embedder_ready().encode(text)
+            punkte = self._kg.client.query_points(
+                collection_name=self._sammlung(), query=vektor, using="semantic", limit=anzahl,
+                score_threshold=schwelle, query_filter=self._filter(bubble_id), with_payload=True).points
+        except Exception as e:  # noqa: BLE001
+            raise IndexGestoert(type(e).__name__) from e
+        aus = []
+        for punkt in punkte:
+            nutzlast = getattr(punkt, "payload", None) or {}
+            aus.append({"karte_id": nutzlast.get("karte_id"), "bubble_id": nutzlast.get("bubble_id"),
+                        "score": float(getattr(punkt, "score", 0.0) or 0.0), "title": nutzlast.get("title"),
+                        "bubble_titel": nutzlast.get("bubble_titel")})
         return aus
 
 

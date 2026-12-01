@@ -1499,3 +1499,259 @@ def test_bubble_name_faellt_nur_am_ende_der_ueberschrift_weg() -> None:
     assert f("Zeitplan: Stadtfest", "Stadtfest") == "Zeitplan"
     assert f("Stadtfest im Juni", "Stadtfest") == "Stadtfest im Juni"              # nur am Ende
     assert f("Stadtfest", "Stadtfest") == "Stadtfest" and f("Kasse", "") == "Kasse"
+
+
+# ── Karte nach Bedeutung finden (Index und Einbetten sind Attrappen) ─────
+
+ANDERE_BUBBLE = {"id": "b0b1e002", "title": "Laternenlauf"}
+LATERNEN = {**_karte("a0000031", "Laternen basteln", "Papier und Draht besorgen."), "linked_idea_id": "b0b1e002"}
+# Naehe der Bedeutung statt eines Modells: Thema -> Titel mit Kosinus-Wert.
+NAEHE = {"geldgeber": {"Sponsoren": 0.71, "Bühnenplan": 0.45, "Helferliste": 0.2},
+         "basteln": {"Laternen basteln": 0.66}}
+
+
+class IndexAttrappe(dok.KartenIndex):
+    def __init__(self, gestoert=None, fehler=dok.IndexGestoert):
+        self.punkte: dict = {}
+        self.eingetragen: list = []
+        self.entfernt: list = []
+        self.gestoert, self.fehler = gestoert, fehler
+
+    def _pruefen(self, name):
+        if self.gestoert == name:
+            raise self.fehler(name)
+
+    def staende(self, bubble_id):
+        self._pruefen("staende")
+        return {i: p["stand"] for i, p in self.punkte.items() if p["bubble_id"] == bubble_id}
+
+    def eintragen(self, karte_id, bubble_id, text, payload):
+        self._pruefen("eintragen")
+        self.eingetragen.append(karte_id)
+        self.punkte[karte_id] = {**payload, "text": text}
+
+    def entfernen(self, bubble_id, karte_ids):
+        self._pruefen("entfernen")
+        self.entfernt += list(karte_ids)
+        for i in karte_ids:
+            if self.punkte.get(i, {}).get("bubble_id") == bubble_id:
+                del self.punkte[i]
+
+    def suchen(self, text, bubble_id, anzahl, schwelle):
+        self._pruefen("suchen")
+        naehe = NAEHE.get(text.casefold(), {})
+        aus = [{"karte_id": i, "bubble_id": p["bubble_id"], "score": naehe.get(p["title"], 0.1), "title": p["title"],
+                "bubble_titel": p["bubble_titel"]}
+               for i, p in self.punkte.items() if bubble_id is None or p["bubble_id"] == bubble_id]
+        return sorted((t for t in aus if t["score"] >= schwelle), key=lambda t: -t["score"])[:anzahl]
+
+
+def _beide_bubbles(karten=KARTEN + [LATERNEN]):
+    return LesenAttrappe(karten, KANTEN, (BUBBLE, ANDERE_BUBBLE))
+
+
+def test_suche_baut_den_index_und_nennt_titel_und_erste_zeile() -> None:
+    index = IndexAttrappe()
+    satz, karten = dok.suchen({"bubble_id": BUBBLE["id"], "thema": "Geldgeber"}, lesen=LesenAttrappe(), index=index)
+    assert satz == ("Zu „Geldgeber“ passen in „Stadtfest“: 1. „Sponsoren“ – Drei Zusagen, Frist bis März. "
+                    "2. „Bühnenplan“ – Zwei Bühnen, Programm ab 16 Uhr. Sag die Nummer, dann zeige ich dir den Inhalt.")
+    assert karten == [{"id": "a0000004", "title": "Sponsoren"}, {"id": "a0000002", "title": "Bühnenplan"}]
+    assert "a000000" not in satz and BUBBLE["id"] not in satz                           # nie Kennungen
+    # Dokument-Karten gehoeren nicht in den Index; Recherche und leere Karten schon.
+    assert sorted(index.eingetragen) == [f"a000000{n}" for n in range(1, 8)]
+    punkt = index.punkte["a0000004"]
+    assert punkt["text"] == "Sponsoren\nDrei Zusagen, Frist bis März."
+    assert {k: punkt[k] for k in ("source", "bubble_id", "karte_id", "title", "bubble_titel")} == {
+        "source": "ideen", "bubble_id": BUBBLE["id"], "karte_id": "a0000004", "title": "Sponsoren",
+        "bubble_titel": "Stadtfest"}
+    assert punkt["stand"] == dok.suchstand(punkt["text"]) and "updated_at" in punkt
+    assert index.punkte["a0000006"]["text"] == "Strom Anschluss"                       # nur der Titel
+
+
+def test_suche_ohne_gruppen_ueberschrift_und_mit_langem_text() -> None:
+    kopf = _karte("a0000041", "Finanzen", "", metadata={dok.GRUPPEN_KOPF: True})
+    lang = _karte("a0000042", "Lang", "x" * 5000)
+    index = IndexAttrappe()
+    dok.suchen({"bubble_id": BUBBLE["id"], "thema": "Geldgeber"}, lesen=LesenAttrappe([kopf, lang], []), index=index)
+    assert index.eingetragen == ["a0000042"] and len(index.punkte["a0000042"]["text"]) == dok.SUCHE_TEXT_ZEICHEN
+
+
+def test_abgleich_bettet_nur_geaendertes_neu_ein_und_entfernt_geloeschte() -> None:
+    index = IndexAttrappe()
+    dok.suchen({"bubble_id": BUBBLE["id"], "thema": "Geldgeber"}, lesen=LesenAttrappe(), index=index)
+    index.eingetragen.clear()
+    neu = {**SPONSOREN, "content": "Vier Zusagen, Frist bis April."}
+    verschoben = {**BUEHNE, "x": 999, "updated_at": "2026-11-30T10:00:00+00:00"}    # nur verschoben
+    karten = [WURZEL, verschoben, LICHT, neu, STROM, RECHERCHE, ALTES_DOKUMENT]   # Helferliste geloescht
+    satz, _ = dok.suchen({"bubble_id": BUBBLE["id"], "thema": "Geldgeber"}, lesen=LesenAttrappe(karten), index=index)
+    assert index.eingetragen == ["a0000004"] and index.entfernt == ["a0000005"]
+    assert "a0000005" not in index.punkte and "Vier Zusagen, Frist bis April." in satz
+
+
+def test_hoechstens_sechzig_karten_je_frage_und_ein_ehrlicher_satz() -> None:
+    karten = [_karte(f"c{n:07x}", f"Notiz {n}", "Text") for n in range(dok.SUCHE_EINBETTEN_MAX + 5)]
+    index = IndexAttrappe()
+    satz, karten_genannt = dok.suchen({"bubble_id": BUBBLE["id"], "thema": "Feuerwerk"},
+                                      lesen=LesenAttrappe(karten, []), index=index)
+    assert len(index.eingetragen) == dok.SUCHE_EINBETTEN_MAX and karten_genannt == []
+    assert satz == ("Zu „Feuerwerk“ finde ich keine passende Karte, weder in „Stadtfest“ noch in anderen Bubbles. "
+                    "Nenn das Thema vielleicht mit anderen Worten. Der Index für diese Bubble ist noch im Aufbau; "
+                    "5 Karten fehlen noch.")
+    index.eingetragen.clear()
+    satz, _ = dok.suchen({"bubble_id": BUBBLE["id"], "thema": "Feuerwerk"}, lesen=LesenAttrappe(karten, []), index=index)
+    assert len(index.eingetragen) == 5 and "Aufbau" not in satz
+
+
+def test_ohne_treffer_in_der_bubble_sucht_im_ganzen_index_und_nennt_die_bubble() -> None:
+    index, lesen = IndexAttrappe(), _beide_bubbles()
+    dok.suchen({"bubble_id": "b0b1e002", "thema": "Feuerwerk"}, lesen=lesen, index=index)   # baut deren Index
+    satz, karten = dok.suchen({"bubble_id": BUBBLE["id"], "thema": "Basteln"}, lesen=lesen, index=index)
+    assert satz == ("In „Stadtfest“ passt zu „Basteln“ keine Karte. In einer anderen Bubble: "
+                    "„Laternen basteln“ in „Laternenlauf“ – Papier und Draht besorgen.")
+    assert karten == []                                    # "die zweite" gilt nur in der offenen Bubble
+    satz, _ = dok.suchen({"bubble_id": None, "thema": "Basteln"}, lesen=lesen, index=index)
+    assert satz == "Zu „Basteln“ passt eine Karte: „Laternen basteln“ in „Laternenlauf“ – Papier und Draht besorgen."
+    # Inzwischen geloescht: der Index der anderen Bubble ist alt, die Karte wird nicht genannt.
+    satz, _ = dok.suchen({"bubble_id": None, "thema": "Basteln"}, lesen=_beide_bubbles(KARTEN), index=index)
+    assert satz == ("Zu „Basteln“ finde ich keine passende Karte. Nenn das Thema mit anderen Worten oder öffne "
+                    "die Bubble, in der die Karte liegen könnte.")
+
+
+@pytest.mark.parametrize("index", [
+    None, IndexAttrappe("staende"), IndexAttrappe("eintragen"), IndexAttrappe("suchen"),
+    IndexAttrappe("suchen", fehler=RuntimeError),
+])
+def test_ausfall_faellt_auf_die_wortsuche_zurueck(index) -> None:
+    satz, karten = dok.suchen({"bubble_id": BUBBLE["id"], "thema": "Sponsoren"}, lesen=LesenAttrappe(), index=index)
+    assert satz == (f"{dok.NICHT_ERREICHBAR}; ich habe nach dem Wort gesucht. "
+                    "1 Notiz in „Stadtfest“ erwähnt „Sponsoren“: „Sponsoren“.")
+    assert karten == []
+    if index is None or index.gestoert == "suchen":     # ohne offene Bubble wird nur gesucht, nicht abgeglichen
+        satz, _ = dok.suchen({"bubble_id": None, "thema": "Sponsoren"}, lesen=LesenAttrappe(), index=index)
+        assert satz.startswith(f"{dok.NICHT_ERREICHBAR}. Öffne die Bubble")
+
+
+def test_suche_leeres_thema_und_unlesbare_karten() -> None:
+    assert dok.suchen({"bubble_id": BUBBLE["id"], "thema": " "}, lesen=LesenAttrappe(), index=IndexAttrappe())[0] == (
+        "Wonach soll ich suchen? Nenn das Thema der Notiz.")
+
+    class OhneKarten(LesenAttrappe):
+        def karten_der_bubble(self, kennung):
+            return None
+
+    with pytest.raises(RueckwegFehler, match="Karten"):
+        dok.suchen({"bubble_id": BUBBLE["id"], "thema": "Geldgeber"}, lesen=OhneKarten(), index=IndexAttrappe())
+
+
+class _Punkt:
+    def __init__(self, payload, score=0.0):
+        self.payload, self.score = payload, score
+
+
+class KgAttrappe:
+    """Wie QdrantKG: ``client``, ``_qm``, ``collection_for``, ``_upsert_point``, ``_embedder_ready``."""
+
+    def __init__(self, gestoert=False):
+        from qdrant_client.http import models as qm
+
+        self._qm, self.client, self.gestoert, self.aufrufe = qm, self, gestoert, []
+
+    def collection_for(self, node_type):
+        return f"sammlung-{node_type}"
+
+    def _merken(self, name, **k):
+        self.aufrufe.append((name, k))
+        if self.gestoert:
+            raise ConnectionError(name)
+
+    def scroll(self, **k):
+        self._merken("scroll", **k)
+        return [_Punkt({"karte_id": "a0000001", "stand": "s1"}), _Punkt(None)], None
+
+    def delete(self, **k):
+        self._merken("delete", **k)
+
+    def query_points(self, **k):
+        self._merken("query_points", **k)
+        return type("Antwort", (), {"points": [_Punkt({"karte_id": "a0000004", "bubble_id": "b0b1e001",
+                                                       "title": "Sponsoren", "bubble_titel": "Stadtfest"}, 0.7)]})()
+
+    def _upsert_point(self, **k):
+        self.aufrufe.append(("upsert", k))
+        return None if self.gestoert else "punkt"
+
+    def _embedder_ready(self):
+        return self
+
+    def encode(self, text):
+        if self.gestoert:
+            raise RuntimeError("Einbettungsdienst gestoert")
+        return [0.25, 0.5]
+
+
+def _bedingungen(filter_):
+    return {c.key: getattr(c.match, "value", None) or getattr(c.match, "any", None) for c in filter_.must}
+
+
+def test_qdrant_index_ueber_die_laufende_kg_instanz() -> None:
+    kg = KgAttrappe()
+    index = dok.QdrantIndex(kg)
+    assert index.staende("b0b1e001") == {"a0000001": "s1"}
+    (_, scroll), = kg.aufrufe
+    assert scroll["collection_name"] == "sammlung-idea" and scroll["with_vectors"] is False
+    assert _bedingungen(scroll["scroll_filter"]) == {"source": "ideen", "bubble_id": "b0b1e001"}
+
+    index.eintragen("a0000004", "b0b1e001", "Sponsoren\nDrei Zusagen", {"source": "ideen", "karte_id": "a0000004"})
+    assert kg.aufrufe[-1] == ("upsert", {"external_id": "karte::a0000004", "node_type": "idea",
+                                         "text": "Sponsoren\nDrei Zusagen",
+                                         "payload_extra": {"source": "ideen", "karte_id": "a0000004"}})
+    index.entfernen("b0b1e001", ["a0000005"])
+    name, loeschen = kg.aufrufe[-1]
+    assert name == "delete" and _bedingungen(loeschen["points_selector"].filter) == {
+        "source": "ideen", "bubble_id": "b0b1e001", "karte_id": ["a0000005"]}
+
+    treffer = index.suchen("Geldgeber", None, 5, 0.4)
+    assert treffer == [{"karte_id": "a0000004", "bubble_id": "b0b1e001", "score": 0.7, "title": "Sponsoren",
+                        "bubble_titel": "Stadtfest"}]
+    name, frage = kg.aufrufe[-1]
+    assert frage["query"] == [0.25, 0.5] and frage["using"] == "semantic" and frage["score_threshold"] == 0.4
+    assert frage["limit"] == 5 and _bedingungen(frage["query_filter"]) == {"source": "ideen"}
+
+
+@pytest.mark.parametrize("aufruf", [
+    lambda i: i.staende("b0b1e001"), lambda i: i.eintragen("a0000004", "b0b1e001", "Text", {}),
+    lambda i: i.entfernen("b0b1e001", ["a0000004"]), lambda i: i.suchen("Geldgeber", "b0b1e001", 5, 0.4),
+])
+def test_qdrant_index_meldet_jeden_ausfall(aufruf) -> None:
+    with pytest.raises(dok.IndexGestoert):
+        aufruf(dok.QdrantIndex(KgAttrappe(gestoert=True)))
+
+
+def test_suche_im_router_antwortet_selbst_und_merkt_die_treffer(monkeypatch) -> None:
+    from core import ideen_abkuerzung as abk
+    from web.routers import introspection
+
+    index = IndexAttrappe()
+    monkeypatch.setattr(dok, "DatenbankLesen", lambda: LesenAttrappe())
+    monkeypatch.setattr(dok, "QdrantIndex", lambda kg: index)
+    abk._OFFEN.clear()
+    try:
+        plan, frage, antwort = introspection._try_ideen_abkuerzung("Ich habe eine Notiz über Geldgeber", KONTEXT,
+                                                                   kg=object())
+        assert plan is None and frage is None
+        assert antwort.startswith("Zu „Geldgeber“ passen in „Stadtfest“: 1. „Sponsoren“")
+        treffer = abk.loese("die zweite", KONTEXT)
+        assert treffer["ereignis"] == "idea.list" and treffer["lies"] == {"id": "a0000002", "title": "Bühnenplan"}
+        # Ohne laufende Qdrant-Instanz: die Wortsuche, ehrlich gesagt.
+        _, _, antwort = introspection._try_ideen_abkuerzung("Finde die Notiz über Sponsoren", KONTEXT)
+        assert antwort.startswith(dok.NICHT_ERREICHBAR)
+    finally:
+        abk._OFFEN.clear()
+
+
+def test_suche_im_router_laeuft_im_faden_mit_der_kg_instanz() -> None:
+    quelle = (Path(__file__).resolve().parents[1] / "web" / "routers" / "introspection.py").read_text(encoding="utf-8")
+    assert quelle.count("_try_ideen_abkuerzung, intent, body.get(\"context\"), getattr(state, \"qdrant_kg\", None))") == 1
+    assert quelle.count("_try_ideen_abkuerzung, _ideen_satz, _ideen_kontext, getattr(state, \"qdrant_kg\", None))") == 1
+    block = quelle[quelle.index('treffer.get("ereignis") == "idea.suchen"'):][:1100]
+    assert "except RueckwegFehler" in block and "merke_suchtreffer(kontext, karten)" in block
