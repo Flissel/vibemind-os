@@ -104,6 +104,9 @@ TOOLS: list[dict[str, Any]] = [
             "properties": {
                 "programm": {"type": "string", "enum": list(app_start.PROGRAMME)},
                 "modus": {"type": "string", "enum": list(app_start.MODI)},
+                "beleg": {"type": "string", "maxLength": 100,
+                          "description": "Set by the brain only. With VIBEMIND_DESKTOP_NUR_GETIPPT=1 the call "
+                                         "is refused without a valid one."},
             },
             "required": ["programm", "modus"],
         },
@@ -510,6 +513,59 @@ def _fenster() -> dict[str, Any]:
     }
 
 
+# ─── Beleg fuer den App-Start ────────────────────────────────────────────────
+# Mit VIBEMIND_DESKTOP_NUR_GETIPPT=1 duerfen nur getippte Saetze den Rechner bedienen. Das Gehirn
+# prueft die Herkunft des Satzes; wer das Werkzeug an ihm vorbei ruft (ein anderer Agent ueber
+# OpenFang), kaeme sonst durch. Darum zeichnet das Gehirn jeden App-Start mit dem gemeinsamen
+# Schluessel (derselbe wie fuer getippte Saetze), und hier wird das Zeichen geprueft: genau dieses
+# Programm, genau dieser Modus, hoechstens 60 s alt, nur einmal gueltig. Ohne Schluessel: zu.
+NUR_GETIPPT = "VIBEMIND_DESKTOP_NUR_GETIPPT"
+BELEG_SCHLUESSEL = "VIBEMIND_EINGABE_SCHLUESSEL"
+BELEG_MINDESTLAENGE = 32
+BELEG_FENSTER_S = 60
+_BELEG_VERBRAUCHT: dict[str, float] = {}
+
+
+def beleg_satz(programm: str, modus: str) -> str:
+    """Was gezeichnet wird. Muss mit ``core/desktop_app.py`` im Gehirn uebereinstimmen."""
+    return f"desktop-app {programm} {modus}"
+
+
+def _beleg_schluessel(env: Mapping[str, str]) -> str:
+    pfad = (env.get(BELEG_SCHLUESSEL + "_FILE") or "").strip()
+    if pfad:
+        try:
+            return Path(pfad).read_text(encoding="utf-8").strip()
+        except OSError:
+            return ""  # genannt, aber nicht lesbar: kein Schluessel, nie still auf die Umgebung ausweichen
+    return (env.get(BELEG_SCHLUESSEL) or "").strip()
+
+
+def beleg_gueltig(programm: str, modus: str, zeichen: Any, env: Mapping[str, str], *,
+                  jetzt: Optional[float] = None) -> bool:
+    import hmac
+
+    schluessel = _beleg_schluessel(env)
+    if len(schluessel) < BELEG_MINDESTLAENGE or not isinstance(zeichen, str) or len(zeichen) > 100:
+        return False
+    zeit_text, _, _ = zeichen.partition(".")
+    if not zeit_text.isdigit() or len(zeit_text) > 12:
+        return False
+    jetzt = time.time() if jetzt is None else jetzt
+    if abs(jetzt - int(zeit_text)) > BELEG_FENSTER_S:
+        return False
+    stoff = f"{int(zeit_text)}\n{beleg_satz(programm, modus)}".encode("utf-8")
+    erwartet = f"{int(zeit_text)}." + hmac.new(schluessel.encode("utf-8"), stoff, hashlib.sha256).hexdigest()
+    if not hmac.compare_digest(zeichen, erwartet):
+        return False
+    for alt in [z for z, t in _BELEG_VERBRAUCHT.items() if jetzt - t > 2 * BELEG_FENSTER_S]:
+        del _BELEG_VERBRAUCHT[alt]
+    if zeichen in _BELEG_VERBRAUCHT:
+        return False
+    _BELEG_VERBRAUCHT[zeichen] = jetzt
+    return True
+
+
 def _app(arguments: Mapping[str, Any]) -> dict[str, Any]:
     """Programm starten oder vorholen, gebucht als eigene kurze Aufgabe im Aufgabenbuch.
 
@@ -517,12 +573,16 @@ def _app(arguments: Mapping[str, Any]) -> dict[str, Any]:
     Modus, Ausgang. Not-Aus (STOP) und eine laufende Aufgabe lehnen ab, bevor etwas geschieht.
     Ohne VIBEMIND_DESKTOP_AUSFUEHREN=1 wird nur gebucht. Fenstertitel stehen nirgends.
     """
-    _nur(arguments, {"programm", "modus"})
+    _nur(arguments, {"programm", "modus", "beleg"})
     schluessel, modus = arguments.get("programm"), arguments.get("modus")
     if schluessel not in app_start.PROGRAMME:
         raise ToolError("eingabe_ungueltig: programm muss eines von " + ", ".join(app_start.PROGRAMME) + " sein")
     if modus not in app_start.MODI:
         raise ToolError("eingabe_ungueltig: modus muss oeffnen oder vorholen sein")
+    # Vor jeder Buchung: mit dem Schalter nur mit gueltigem Beleg des Gehirns.
+    if (os.environ.get(NUR_GETIPPT) or "").strip() == "1" and not beleg_gueltig(
+            schluessel, modus, arguments.get("beleg"), os.environ):
+        raise ToolError("nur_getippt: der App-Start laeuft nur mit einem Beleg des Gehirns fuer einen getippten Satz")
     name = app_start.PROGRAMME[schluessel]["name"]
     trocken = not _ausfuehren_erlaubt(os.environ)
     text = f"App: {name} " + ("öffnen" if modus == "oeffnen" else "nach vorn holen")
