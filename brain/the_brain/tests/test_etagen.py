@@ -330,3 +330,11 @@ def test_die_flache_ansicht_beginnt_unter_der_leiste():
     koerper = ansicht.split("function flachOben()")[1].split("\n  }")[0]
     assert "offsetHeight" in koerper and "z.flach.style.top" in koerper
     assert ansicht.count("flachOben();") >= 3            # beim Stufenwechsel, nach dem Zählen, bei neuer Größe
+
+
+def test_die_ansicht_sagt_der_flachen_stufe_ob_der_baum_laedt_oder_fehlt():
+    """Ohne das stand in Stufe 3 "Der Bereich hat nichts zurückgemeldet", solange die Abfrage lief
+    oder nachdem sie gescheitert war."""
+    ansicht = (STATISCH / "etagen-ansicht.js").read_text(encoding="utf-8")
+    assert "baumStand" in ansicht and "baumFehler" in ansicht
+    assert "'laedt'" in ansicht and "'fehler'" in ansicht

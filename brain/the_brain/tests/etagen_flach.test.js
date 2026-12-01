@@ -299,3 +299,31 @@ test('Der Satz-Block zeigt eine Spur auch ohne Zielbereich des Satzes', () => {
   const html = F.satz(befehl(zeile({ bereich: null })), Object.assign({}, BAUM, { bereichs_spur: [SPUR] }), { jetztS: 200 });
   assert.match(html, /Auftrag an coding-agent/);
 });
+
+// ── Nachbesserung nach dem Gegenlesen ───────────────────────────────────────────────────
+test('Stufe 3 behauptet nicht "nichts zurückgemeldet", solange sie es nicht weiß', () => {
+  const laedt = F.satz(befehl(GEMESSEN), null, { jetztS: 200, baumStand: 'laedt' });
+  assert.match(laedt, /Was der Bereich daraus gemacht hat[\s\S]*wird geladen/);
+  assert.ok(!/nichts zurückgemeldet/.test(laedt));
+  const fehler = F.satz(befehl(GEMESSEN), null, { jetztS: 200, baumStand: 'fehler' });
+  assert.match(fehler, /Was der Bereich daraus gemacht hat[\s\S]*gerade nicht abrufbar/);
+  assert.ok(!/nichts zurückgemeldet/.test(fehler));
+  assert.ok(!/nichts zurückgemeldet/.test(F.satz(befehl(GEMESSEN), null, { jetztS: 200 })));
+});
+
+test('Stufe 3 sagt außerhalb der lokalen Ansicht, dass die Spur nur ausgeblendet ist', () => {
+  const baum = Object.assign({}, BAUM, { bereichs_spur: null, spur_hinweis: '', text_ausgeblendet: true });
+  const html = F.satz(befehl(zeile({ bereich_stand: 'fertig' })), baum, { jetztS: 200 });
+  assert.match(html, /Was der Bereich daraus gemacht hat[\s\S]*Außerhalb der lokalen Ansicht/);
+  assert.ok(!/nichts zurückgemeldet/.test(html));
+});
+
+test('Stufe 3 sagt "nichts zurückgemeldet" nur mit geladenem Baum in der lokalen Ansicht', () => {
+  const baum = Object.assign({}, BAUM, { bereichs_spur: null, spur_hinweis: '', text_ausgeblendet: false });
+  assert.match(F.satz(befehl(GEMESSEN), baum, { jetztS: 200 }), /Der Bereich hat nichts zurückgemeldet\./);
+});
+
+test('Ein kaputter Schritt in der Spur wirft nicht', () => {
+  const html = F.spur([spurMit({ schritte: [null, 'kaputt', SPUR.schritte[0]] })], '');
+  assert.match(html, /plan[\s\S]*✓/);
+});

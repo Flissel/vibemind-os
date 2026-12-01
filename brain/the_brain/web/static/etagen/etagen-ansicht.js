@@ -597,7 +597,7 @@
     const befehl = z.befehle.find(b => b.id === befehlId);
     if (key) z.gruppeKey = key;
     z.befehlId = befehlId; z.tafel = false;
-    if (befehl && z.baumSpur !== befehl.spur) { z.baum = null; z.baumSpur = befehl.spur; baumLaden(befehl); }
+    if (befehl && z.baumSpur !== befehl.spur) { z.baum = null; z.baumFehler = null; z.baumSpur = befehl.spur; baumLaden(befehl); }
     stufeSetzen(3);
   }
 
@@ -628,8 +628,9 @@
     } catch (e) { baum = null; }
     if (z !== meins || z.baumSpur !== befehl.spur) return;
     z.baum = baum;
-    // Ein gescheitertes Laden wird nicht gemerkt: erneutes Oeffnen oder "Neu laden" versucht es wieder.
-    if (!baum) z.baumSpur = null;
+    // Ein gescheitertes Laden wird nicht als Baum gemerkt: erneutes Oeffnen oder "Neu laden" versucht
+    // es wieder. Gemerkt wird nur, DASS es scheiterte, damit Stufe 3 das sagt.
+    if (!baum) { z.baumSpur = null; z.baumFehler = befehl.spur; }
     if (z.stufe === 3) flachZeigen();
   }
 
@@ -640,7 +641,9 @@
     if (!window.EtagenFlach) { z.flach.innerHTML = '<p class="etg-klein">Die flache Ansicht ist nicht geladen (etagen-flach.js).</p>'; return; }
     if (z.stufe === 3) {
       const befehl = gewaehlterBefehl();
-      z.flach.innerHTML = window.EtagenFlach.satz(befehl, befehl && z.baumSpur === befehl.spur ? z.baum : null, { jetztS });
+      const baum = befehl && z.baumSpur === befehl.spur ? z.baum : null;
+      const baumStand = baum ? '' : (befehl && z.baumFehler === befehl.spur ? 'fehler' : 'laedt');
+      z.flach.innerHTML = window.EtagenFlach.satz(befehl, baum, { jetztS, baumStand });
     } else {
       z.flach.innerHTML = window.EtagenFlach.weg(gewaehlteGruppe(), { jetztS, fensterName: fensterName(), sichtbar: z.sichtbar });
     }
@@ -655,7 +658,7 @@
     if (!z) return;
     z.signatur = null; laden(true); messLaden();
     const befehl = z.stufe === 3 ? gewaehlterBefehl() : null;
-    if (befehl) { z.baum = null; z.baumSpur = befehl.spur; baumLaden(befehl); }
+    if (befehl) { z.baum = null; z.baumFehler = null; z.baumSpur = befehl.spur; baumLaden(befehl); }
   }
 
   // ── Leiste rechts ─────────────────────────────────────────────────────
