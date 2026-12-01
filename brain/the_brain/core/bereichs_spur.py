@@ -171,6 +171,31 @@ def frisch(spuren: Any, zeilen: Any) -> List[Dict[str, Any]]:
     return out
 
 
+# ── Aus dem Aufgabenbuch des Desktops (spaces/desktop/aufgaben.py) ────────────────────────
+
+def aus_desktop(aufgabe: Any, *, mit_meldung: bool = False) -> Dict[str, Any]:
+    """Die Spur einer Desktop-Aufgabe aus ihrem Eintrag im Aufgabenbuch.
+
+    Gelesen werden nur Kennung, Zustand, Zeiten, Ergebnis und je Schritt Nummer, Zeit, Art,
+    Erfolg und Dauer. NICHT gelesen: der Auftragstext, der Blick und die ``angaben`` der
+    Schritte (was getippt oder wohin geklickt wurde). Die ``meldung`` eines Schritts kann
+    Programmnamen und Fenstertitel enthalten; sie kommt nur mit ``mit_meldung=True`` mit
+    (Vorgabe aus, bis der Betreiber entscheidet). Ohne ``schritte`` im Eintrag: nicht gemeldet."""
+    a = aufgabe if isinstance(aufgabe, dict) else {}
+    zustand = a.get("zustand")
+    stand = ("laeuft" if zustand == "laeuft" else "fertig" if zustand == "fertig"
+             else "gescheitert" if isinstance(zustand, str) and zustand else "offen")
+    roh = a.get("schritte")
+    schritte = None
+    if isinstance(roh, list):
+        schritte = [schritt(s.get("nr"), s.get("art"), zeit=s.get("zeit"), ok=s.get("ok"),
+                            dauer_ms=s.get("dauer_ms"), meldung=s.get("meldung") if mit_meldung else None)
+                    for s in roh if isinstance(s, dict)]
+    return spur(auftrag_id=a.get("id"), bereich="desktop", agent="desktop-schleife", stand=stand,
+                quelle="desktop_aufgabenbuch", begonnen=a.get("begonnen"), beendet=a.get("beendet"),
+                ergebnis=a.get("ergebnis"), schritte=schritte)
+
+
 # ── An den Graphen melden ─────────────────────────────────────────────────────────────────
 
 MELDE_ZEIT_S = 1.0

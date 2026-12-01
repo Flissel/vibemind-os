@@ -331,3 +331,78 @@ def test_nachfasser_versucht_eine_gescheiterte_spur_in_der_naechsten_runde_wiede
 
 def test_zeile_ohne_satz_kennung_wird_uebersprungen(graph):
     assert _nachfasser(Tabelle([{**ZEILE, "trace_id": None}]), graph).runde()["spuren"] == 0
+
+
+# ── Schritte vom Desktop (Aufgabenbuch) ──────────────────────────────────────────────────
+AUFGABE = {"id": "dt-1", "space": "desktop", "aufgabe": "erfundene Aufgabe", "zustand": "fertig", "trocken": False,
+           "begonnen": 100.0, "beendet": 130.0, "ergebnis": "erfundenes Ergebnis", "blick": {"titel": "erfundener Titel"},
+           "schritte": [{"nr": 1, "zeit": 101.0, "art": "fenster_holen", "angaben": {"titel": "erfundener Titel"},
+                         "ok": True, "echt": True, "meldung": "erfundene Meldung mit Titel", "dauer_ms": 320},
+                        {"nr": 2, "zeit": 104.0, "art": "klick", "angaben": {"x": 1, "y": 2}, "ok": False,
+                         "echt": True, "meldung": "erfundene Meldung", "dauer_ms": 90}]}
+
+
+def test_desktop_schritte_ohne_angaben_und_ohne_meldung():
+    s = bs.aus_desktop(AUFGABE)
+    assert (s["auftrag_id"], s["bereich"], s["agent"], s["quelle"], s["stand"]) == (
+        "dt-1", "desktop", "desktop-schleife", "desktop_aufgabenbuch", "fertig")
+    assert [(x["nr"], x["art"], x["ok"], x["dauer_ms"], x["meldung"]) for x in s["schritte"]] == [
+        (1, "fenster_holen", True, 320, None), (2, "klick", False, 90, None)]
+    assert (s["begonnen"], s["beendet"], s["ergebnis"]) == (100.0, 130.0, "erfundenes Ergebnis")
+    text = json.dumps(s, ensure_ascii=False)
+    assert "Titel" not in text and "erfundene Aufgabe" not in text and "angaben" not in text
+
+
+def test_desktop_meldung_nur_mit_ausdruecklichem_schalter():
+    assert bs.aus_desktop(AUFGABE, mit_meldung=True)["schritte"][1]["meldung"] == "erfundene Meldung"
+
+
+@pytest.mark.parametrize("zustand, stand", [("laeuft", "laeuft"), ("fertig", "fertig"), ("fehlgeschlagen", "gescheitert"),
+                                            ("abgebrochen", "gescheitert"), ("abgelaufen", "gescheitert"), (None, "offen")])
+def test_desktop_zustand_wird_zum_stand(zustand, stand):
+    assert bs.aus_desktop({**AUFGABE, "zustand": zustand})["stand"] == stand
+
+
+def test_desktop_ohne_buch_meldet_keine_schritte():
+    s = bs.aus_desktop({"id": "dt-2", "zustand": "fertig", "ergebnis": "erfundenes Ergebnis"})
+    assert s["schritte"] is None and s["stand"] == "fertig"
+    assert bs.aus_desktop(None)["auftrag_id"] == ""
+
+
+def test_desktop_ende_schreibt_die_spur_mit_den_schritten_des_buchs(graph, tmp_path):
+    pe = PlanExecutor(kg=SimpleNamespace(client=object()), recorder=PlanRecorder(path=tmp_path / "plaene.jsonl"))
+    pe.attach_decision_graph(graph)
+    ende = pe._desktop_ende({"plan_id": "fenster-1-1", "trace_id": "a0000004"}, SimpleNamespace(capability="desktop_task"))
+    ende({"task_id": "dt-1", "zustand": "fertig", "ergebnis": "erfundenes Ergebnis", "aufgabe": AUFGABE})
+    assert frist.warten(2)
+    (s,) = graph.bereichs_spuren("a0000004")
+    assert s["auftrag_id"] == "dt-1" and [x["art"] for x in s["schritte"]] == ["fenster_holen", "klick"]
+    assert all(x["meldung"] is None for x in s["schritte"])              # Vorgabe: keine Meldungen
+
+
+def test_desktop_ende_mit_schalter_speichert_die_meldungen(graph, tmp_path, monkeypatch):
+    monkeypatch.setenv("BEREICHS_SPUR_DESKTOP_MELDUNG", "1")
+    pe = PlanExecutor(kg=SimpleNamespace(client=object()), recorder=PlanRecorder(path=tmp_path / "plaene.jsonl"))
+    pe.attach_decision_graph(graph)
+    pe._desktop_ende({"plan_id": "fenster-1-1", "trace_id": "a0000004"}, SimpleNamespace(capability="x"))(
+        {"task_id": "dt-1", "zustand": "fertig", "ergebnis": "e", "aufgabe": AUFGABE})
+    assert frist.warten(2)
+    assert graph.bereichs_spuren("a0000004")[0]["schritte"][1]["meldung"] == "erfundene Meldung"
+
+
+def test_desktop_ende_ohne_buch_schreibt_stand_und_ergebnis(graph, tmp_path):
+    pe = PlanExecutor(kg=SimpleNamespace(client=object()), recorder=PlanRecorder(path=tmp_path / "plaene.jsonl"))
+    pe.attach_decision_graph(graph)
+    pe._desktop_ende({"plan_id": "fenster-1-1", "trace_id": "a0000005"}, SimpleNamespace(capability="x"))(
+        {"task_id": "dt-3", "zustand": "abgebrochen", "grund": "not_aus", "ergebnis": "erfundenes Ergebnis"})
+    assert frist.warten(2)
+    (s,) = graph.bereichs_spuren("a0000005")
+    assert (s["auftrag_id"], s["stand"], s["schritte"]) == ("dt-3", "gescheitert", None)
+
+
+def test_die_schleife_reicht_das_buch_an_das_ende_weiter():
+    """Die Schleife liest das Aufgabenbuch am Ende einmal und gibt es dem Ende mit (Schluessel aufgabe)."""
+    quelle = (Path(__file__).resolve().parents[1] / "core" / "desktop_schleife.py").read_text(encoding="utf-8")
+    lauf = quelle[quelle.index("    def lauf() -> None:"): quelle.index("    # Jeder Eintrag zaehlt als besetzt")]
+    assert '"desktop_task_status"' in lauf and '"aufgabe"' in lauf
+    assert lauf.index('"desktop_task_status"') < lauf.index("ende(abschluss)")

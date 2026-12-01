@@ -898,7 +898,28 @@ class PlanExecutor:
                 **({"error": str(abschluss.get("grund") or "")} if zustand != "fertig" else {}),
                 **({"trocken": True} if abschluss.get("trocken") is True else {}),
             })
+            self._desktop_spur_melden(trace_id, abschluss)
         return ende
+
+    def _desktop_spur_melden(self, trace_id: str, abschluss: Any) -> None:
+        """Baustufe B: was die Desktop-Schleife getan hat, als Bereichs-Spur unter den Satz
+        (core/bereichs_spur.aus_desktop). Die Schleife gibt den Eintrag des Aufgabenbuchs unter
+        ``aufgabe`` mit; fehlt er, bleiben Stand und Ergebnis, ohne Schritte. Meldungen der
+        Schritte nur mit ``BEREICHS_SPUR_DESKTOP_MELDUNG=1``. Wartet nicht und wirft nie."""
+        try:
+            from collections.abc import Mapping
+
+            from core import bereichs_spur as _bs
+
+            buch = abschluss.get("aufgabe")
+            if not isinstance(buch, Mapping):
+                buch = {"id": abschluss.get("task_id"), "zustand": abschluss.get("zustand"),
+                        "ergebnis": abschluss.get("ergebnis")}
+            mit_meldung = os.environ.get("BEREICHS_SPUR_DESKTOP_MELDUNG", "0") not in ("0", "", "false", "False")
+            _bs.melden(getattr(self, "_decision_graph", None), trace_id,
+                       _bs.aus_desktop(dict(buch), mit_meldung=mit_meldung))
+        except Exception as e:  # noqa: BLE001
+            logger.debug(f"[plan-executor] Desktop-Spur nicht gemeldet: {type(e).__name__}")
 
     def _publish(self, kind: str, payload: Dict[str, Any]) -> None:
         if not self._subscribers:

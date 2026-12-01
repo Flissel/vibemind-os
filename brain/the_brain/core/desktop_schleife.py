@@ -850,6 +850,14 @@ def nach_aufgabenstart(
             logger.info("[desktop] Schleife %s endete: zustand=%s grund=%s trocken=%s", task_id,
                         abschluss.get("zustand"), abschluss.get("grund"), abschluss.get("trocken"))
             if ende is not None:
+                # Bereichs-Spur (core/bereichs_spur.py): den Eintrag des Aufgabenbuchs einmal
+                # lesen und dem Ende mitgeben. Nur im Prozess; in kein Ereignis und kein Log.
+                try:
+                    buch = gebunden["werkzeug"]("desktop_task_status", {"task_id": task_id})
+                    if isinstance(buch, Mapping):
+                        abschluss = {**abschluss, "aufgabe": buch}
+                except Exception:  # noqa: BLE001 - ohne Buch meldet das Ende Stand und Ergebnis
+                    pass
                 try:
                     ende(abschluss)
                 except Exception:  # noqa: BLE001 - die Meldung darf den Faden nie stoeren
