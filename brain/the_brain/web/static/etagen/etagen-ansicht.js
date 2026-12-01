@@ -200,7 +200,16 @@
     groesse();
   }
 
+  // Die Leiste bricht bei schmalem Fenster um; die flache Ansicht beginnt immer darunter.
+  function flachOben() {
+    if (!z || !z.flach) return;
+    const leiste = z.wurzel.querySelector('.etg-leiste');
+    const h = leiste ? leiste.offsetHeight : 0;
+    if (h) z.flach.style.top = Math.max(74, h + 16) + 'px';
+  }
+
   function groesse() {
+    flachOben();
     if (!z || !z.drei) return;
     const b = z.buehne.clientWidth, h = z.buehne.clientHeight;
     if (!b || !h) return;
@@ -297,6 +306,7 @@
     if (zahl) zahl.textContent = z.ladeFehler ? ''
       : (z.antwort ? L.zaehlText(z.antwort, z.befehle, z.gruppen, fensterName()) : 'lädt …');
     if (stand) stand.textContent = L.ladeMeldung(z.ladeFehler);
+    flachOben();
   }
 
   function neuZeichnen(erzwingen) {
@@ -602,6 +612,7 @@
     z.stufe = stufe;
     const flach = stufe > 1;
     z.flach.style.display = flach ? 'block' : 'none';
+    flachOben();
     // Die 3D-Szene bleibt im Speicher und wird nur versteckt.
     [z.buehne, z.schilder, z.hinweis, z.fuss].forEach(el => { if (el) el.style.display = flach ? 'none' : ''; });
     if (!flach) groesse();

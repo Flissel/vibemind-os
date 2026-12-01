@@ -321,3 +321,12 @@ def test_die_saetze_zu_den_sammlungen_stehen_in_der_seite():
                  "Das Ausführungsprotokoll: je Schritt, was behauptet und was geprüft wurde."):
         assert satz in tabelle, satz
     assert "noch nicht beschrieben" in seite          # der Platzhalter bleibt fuer neue Sammlungen
+
+
+def test_die_flache_ansicht_beginnt_unter_der_leiste():
+    """Bricht die Leiste bei schmalem Fenster um, darf sie den Kopf von Stufe 2 und 3 nicht verdecken."""
+    ansicht = (STATISCH / "etagen-ansicht.js").read_text(encoding="utf-8")
+    assert "function flachOben()" in ansicht
+    koerper = ansicht.split("function flachOben()")[1].split("\n  }")[0]
+    assert "offsetHeight" in koerper and "z.flach.style.top" in koerper
+    assert ansicht.count("flachOben();") >= 3            # beim Stufenwechsel, nach dem Zählen, bei neuer Größe
