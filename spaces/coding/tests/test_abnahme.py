@@ -347,3 +347,31 @@ def test_space_form_rot_wenn_ein_weg_weiterleitet(tmp_path: Path) -> None:
     assert server != SERVER_SPACE
     ausgang, gruende = abnahme.space_form_pruefen(_space(tmp_path, server=server), "notizen")
     assert ausgang == "rot" and "302" in " ".join(gruende)
+
+
+SERVER_ORT = """
+const http = require('node:http');
+const fs = require('node:fs');
+const path = require('node:path');
+const ordner = process.env.DATA_DIR;
+if (ordner) {
+  fs.writeFileSync('ort.txt', ordner);
+  fs.writeFileSync(path.join(ordner, 'marke.txt'), 'da');
+}
+http.createServer((req, res) => {
+  if (req.url === '/health') { res.writeHead(200, {'Content-Type': 'application/json'}); return res.end('{"status":"ok"}'); }
+  if (req.url === '/api/ort') { res.writeHead(200, {'Content-Type': 'application/json'}); return res.end(JSON.stringify({ort: ordner}));}
+  res.writeHead(404); res.end();
+}).listen(Number(process.env.PORT) || 3000, process.env.HOST || '127.0.0.1');
+"""
+
+
+def test_app_abfragen_gibt_der_app_einen_datenordner_der_danach_verschwindet(tmp_path: Path) -> None:
+    ziel = tmp_path / "app"
+    (ziel / "src").mkdir(parents=True)
+    (ziel / "src" / "server.js").write_text(SERVER_ORT, encoding="utf-8")
+    grund, antworten = abnahme.app_abfragen(ziel, ["/api/ort"])
+    assert grund is None and antworten["/api/ort"][0] == 200
+    ort = Path((ziel / "ort.txt").read_text(encoding="utf-8"))
+    assert ort.is_absolute() and ziel.resolve() not in [ort.resolve(), *ort.resolve().parents]
+    assert not ort.exists()

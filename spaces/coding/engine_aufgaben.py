@@ -307,7 +307,10 @@ def aufgabendateien(entwurf: Dict[str, Any], ohne_npm: bool = False, mit_app: bo
                        "(.css, .js) mit passendem Content-Type. Kein Pfad darf aus public/ hinausfuehren "
                        "(.. und absolute Pfade ergeben 404).\n") if seite else ""
         space_regel = ("- Dies wird ein VibeMind-Space. Alle Wege der Schnittstelle liegen unter /api/.\n"
-                       "- Gelauscht wird auf process.env.HOST (Vorgabe 127.0.0.1).\n") if ist_space else ""
+                       "- Gelauscht wird auf process.env.HOST (Vorgabe 127.0.0.1).\n"
+                       "- Daten, die einen Neustart ueberstehen sollen, liegen als JSON-Dateien im Ordner "
+                       "process.env.DATA_DIR (Vorgabe ./data); lege den Ordner beim Start an. "
+                       "Schreibe nie ausserhalb dieses Ordners.\n") if ist_space else ""
         port_regel = ("- Der Port kommt aus process.env.PORT (Vorgabe 3000).\n" if ist_space else
                       "- Der Port kommt aus process.env.PORT (Vorgabe 3000), gelauscht wird auf 127.0.0.1.\n")
         dazu("api_service", "SERVER",

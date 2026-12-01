@@ -32,6 +32,7 @@ import shutil
 import socket
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.request
@@ -181,27 +182,33 @@ def app_abfragen(ziel: Path, wege: List[str], server: str = "src/server.js",
     if not (ziel / server).is_file():
         return f"Die App-Datei {server} fehlt", {}
     port = _freier_port()
-    umgebung = {**os.environ, "PORT": str(port), "HOST": "127.0.0.1"}
-    prozess = subprocess.Popen(  # noqa: S603 - fester Befehl
-        [_node(), server], cwd=str(ziel), env=umgebung, stdin=subprocess.DEVNULL,
-        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    # Ein frischer Datenordner ausserhalb des Ziels; er wird erst entfernt, wenn der Prozessbaum beendet ist
+    # (unter Windows laesst sich ein Ordner mit offenen Dateien nicht loeschen).
+    daten = tempfile.mkdtemp(prefix="abnahme-daten-")
     try:
-        ende = time.monotonic() + zeitgrenze_s
-        letzter = "keine Antwort"
-        while time.monotonic() < ende:
-            if prozess.poll() is not None:
-                return f"Die App ist beim Start beendet worden (Code {prozess.returncode})", {}
-            try:
-                with _OEFFNER.open(f"http://127.0.0.1:{port}/health", timeout=2) as antwort:  # noqa: S310
-                    if antwort.status == 200:
-                        return None, {weg: _abrufen(port, weg) for weg in wege}
-                    letzter = f"Status {antwort.status}"
-            except Exception as fehler:  # noqa: BLE001 - noch nicht bereit
-                letzter = str(fehler)[:120]
-            time.sleep(0.3)
-        return f"Die App hat GET /health nicht mit 200 beantwortet ({letzter})", {}
+        umgebung = {**os.environ, "PORT": str(port), "HOST": "127.0.0.1", "DATA_DIR": daten}
+        prozess = subprocess.Popen(  # noqa: S603 - fester Befehl
+            [_node(), server], cwd=str(ziel), env=umgebung, stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        try:
+            ende = time.monotonic() + zeitgrenze_s
+            letzter = "keine Antwort"
+            while time.monotonic() < ende:
+                if prozess.poll() is not None:
+                    return f"Die App ist beim Start beendet worden (Code {prozess.returncode})", {}
+                try:
+                    with _OEFFNER.open(f"http://127.0.0.1:{port}/health", timeout=2) as antwort:  # noqa: S310
+                        if antwort.status == 200:
+                            return None, {weg: _abrufen(port, weg) for weg in wege}
+                        letzter = f"Status {antwort.status}"
+                except Exception as fehler:  # noqa: BLE001 - noch nicht bereit
+                    letzter = str(fehler)[:120]
+                time.sleep(0.3)
+            return f"Die App hat GET /health nicht mit 200 beantwortet ({letzter})", {}
+        finally:
+            _baum_beenden(prozess)
     finally:
-        _baum_beenden(prozess)
+        shutil.rmtree(daten, ignore_errors=True)
 
 
 def app_antwortet(ziel: Path, server: str = "src/server.js", zeitgrenze_s: float = 20) -> Optional[str]:

@@ -99,3 +99,61 @@ Die Seitenprüfung ist eine Heuristik, keine Sicherheitsgrenze. Sie sucht `http:
 Was „fertig“ für einen Space-Auftrag heißt: Die Form ist geprüft (Vertrag, Seite, Start, lesende Wege). Ob die App tut, was verlangt war, prüft der App-Test, nicht dieser Prüfer. Bei der Abnahme wird jede App mit `HOST=127.0.0.1` gestartet.
 
 Was Stufe 1 nicht tut: Der Auftrag befördert nichts. Es gibt keinen Eintrag in der Registry oder in der App und keinen Coder-Container. Der Entwurf dazu steht in `spaces/coding/CUSTOM_SPACE_ENTWURF.md` (auf dem Zweig `cc/space-coding`).
+
+## Eigene Spaces befördern
+
+Ein fertiger Auftrag in der Form `space` lässt sich als eigener Space auf der VM laufen lassen. Das ist ausgeschaltet, solange `CODING_CUSTOM_AN` nicht auf `1`, `true`, `ja` oder `an` steht. Ohne den Schalter gibt es keinen Knopf, `GET /api/custom` meldet `an: false`, und die beiden POST-Wege antworten 409 mit dem Satz „Eigene Spaces sind noch nicht eingeschaltet.“
+
+Umgebung (nur Namen):
+
+| Name | Wofür |
+|---|---|
+| `CODING_CUSTOM_AN` | Schalter |
+| `CODING_CUSTOM_ADRESSE` | IPv4-Adresse der VM; an sie wird der Port gebunden, sie steht in der Adresse des Space (Pflicht) |
+| `CODING_CUSTOM_DATEI` | Zusatzdatei mit der Liste der Spaces, Vorgabe `%LOCALAPPDATA%\VibeMind\custom-spaces.json` |
+| `CODING_GITEA_URL`, `CODING_GITEA_ORG`, `CODING_GITEA_TOKEN` | Gitea für den Code |
+| `CODING_VORSCHAU_VM` | ssh-Ziel der VM (dasselbe wie bei der Vorschau) |
+
+Wege (POST wie alle anderen, mit Schlüssel): `/seite/custom/befoerdern` mit `{"auftrag": "<id>"}` und `/seite/custom/entfernen` mit `{"kennung": "<kennung>"}`; beide antworten 202 und arbeiten im Hintergrund. Lesen: `GET /api/custom`.
+
+### Was vorher stimmen muss
+
+Die Prüfungen laufen in dieser Reihenfolge und vor jedem Zugriff auf Gitea oder die VM; die erste, die nicht stimmt, ergibt 409 mit einem Satz:
+1. Der Schalter ist an, und der Auftrag lässt sich lesen und hat einen Zielordner.
+2. Die Form ist `space`, die Kennung ist gültig, die Abnahme steht auf `fertig`.
+3. Der App-Test ist bestanden. Läuft er noch oder steht er aus, wird nicht befördert. Wer den Code von Hand nachbessert, macht den Auftrag wieder „ungeprüft“; erst ein neuer Test erlaubt das Befördern.
+4. `CODING_CUSTOM_ADRESSE` ist eine IPv4-Adresse, und ein Platz ist frei.
+
+Befördert wird der Zielordner des Auftrags; `node_modules`, `.git`, `__pycache__`, `.venv` und im obersten Ordner `coverage` und `data` bleiben draußen.
+
+### Ablauf
+
+Der Eintrag in der Zusatzdatei wechselt auf `wird_befoerdert`, dann zeigt er nacheinander diese Sätze:
+1. „Code wird in Gitea abgelegt.“ Ein privates Repository mit dem Namen der Kennung, ein Commit, dazu eine Marke `v1`, `v2` und so weiter je Beförderung.
+2. „Das Abbild wird gebaut.“ Auf der VM, mit einem festen Dockerfile (`node:20-slim`, Benutzer `node`, `DATA_DIR=/data`).
+3. „Der Space wird gestartet.“ Die Datenbank-Rolle wird angelegt, ein alter Container gleichen Namens entfernt, der neue angelegt, ans interne Netz `custom-spaces` gehängt und gestartet.
+4. „Der Space antwortet.“ Bis zu 40 Sekunden wartet der Dienst auf `GET /health` = 200.
+
+Danach steht der Eintrag auf `laeuft`, mit Adresse `http://<adresse>:<port>/` und Marke. Scheitert ein Schritt, steht er auf `gescheitert` mit dem Grund; der halbe Container wird entfernt, und der Platz ist wieder frei. Befördert man einen laufenden Space erneut, ist das eine neue Fassung auf demselben Platz: der Eintrag bleibt `laeuft` und zeigt nur das Feld `neue_fassung`. Scheitert die neue Fassung, läuft die bisherige weiter (war ihr Container schon ersetzt, wird er mit der alten Marke neu gestartet; gelingt auch das nicht, steht der Eintrag auf `gescheitert`).
+
+Startet der Dienst neu, während etwas in Arbeit war, schließt er diese Einträge beim Start mit einem Satz („Der Dienst wurde während der Beförderung neu gestartet.“ oder „…des Entfernens…“): sie stehen dann auf `gescheitert`, und eine laufende Fassung verliert nur ihr Feld `neue_fassung`.
+
+### Was auf der VM entsteht
+
+- Der Container `custom-<kennung>` aus dem Abbild `custom-space/<kennung>:<marke>`, mit `--restart unless-stopped`, 256 MB ohne Swap, halber CPU, ohne Zusatzrechte und mit schreibgeschütztem Dateisystem. Der Port (6201 bis 6203) ist nur an `CODING_CUSTOM_ADRESSE` gebunden.
+- Das Volume `custom-<kennung>-daten`, unter `/data` eingehängt. Die App findet den Ordner in `DATA_DIR`.
+- Ein Schema und eine Rolle in der gemeinsamen Datenbank; das Hilfsskript `space-db` legt sie an und schreibt eine Umgebungsdatei auf der VM, die der Container einliest. Daraus kommt `DATABASE_URL`. Das Passwort verlässt die VM nie.
+
+### Entfernen
+
+„Space entfernen“ löscht den Container, sperrt die Datenbank-Rolle (`NOLOGIN`) und löscht den Eintrag. Es bleiben das Volume mit den Daten, das Abbild, das Repository mit seinen Marken und das Schema. Scheitert das Entfernen, steht der Eintrag auf `gescheitert` (nie auf `laeuft` mit toter Adresse); ein weiteres Entfernen räumt ihn dann weg. Während einer Beförderung lässt sich der Space nicht entfernen.
+
+### Grenzen
+
+- Genau 3 Plätze. Ist keiner frei, kommt „Es laufen schon 3 eigene Spaces. Entferne zuerst einen.“
+- 256 MB Arbeitsspeicher je Space.
+- Erreichbar nur über die Tailnet-Adresse der VM (zum Beispiel `100.64.0.1`); der Port ist nicht öffentlich.
+- Die Seite eines Space hat keine Anmeldung. Wer die Adresse im Tailnet erreicht, sieht sie.
+- Die App zeigt einen neuen Space erst nach einem Neustart der App.
+- Die gebaute App hat noch keinen Datenbank-Treiber. `DATABASE_URL` liegt bereit, die Daten liegen aber als JSON-Dateien unter `DATA_DIR`. Bei der Abnahme bekommt die App dafür einen temporären Ordner, der danach verschwindet.
+- Ein beförderter Space ist über das Gehirn noch nicht erreichbar.
