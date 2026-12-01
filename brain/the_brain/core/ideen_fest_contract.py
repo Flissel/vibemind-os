@@ -32,6 +32,8 @@ _WERT = ("zahl", 0, 100)
 _LAGE = ("zahl", -1_000_000, 1_000_000)
 GRUPPEN_MAX = 12          # wie GROUP_MAX im Ideen-Server
 GRUPPEN_NAME_ZEICHEN = 60
+WURZELN_MAX = 10          # wie ROOT_MAX im Ideen-Server
+WURZEL_ARTEN = ("setzen", "dazu", "weg")
 
 FESTE_EREIGNISSE: dict[str, dict[str, Any]] = {
     "idea.create": {
@@ -101,12 +103,16 @@ FESTE_EREIGNISSE: dict[str, dict[str, Any]] = {
         "pflicht": {"bubble_id": _K, "nummer": ("zahl", 1, 50)},
         "wahl": {"idea_id": _K},
     },
-    # "Mach X zur Wurzel": metadata.wurzel der Bubble, geht beim White Paper der
-    # berechneten Wurzel vor (core/ideen_dokument). Ohne id: festgelegte Wurzel loeschen.
+    # "Mach X zur Wurzel": festgelegte Wurzeln der Bubble (metadata.wurzeln, hoechstens 10, in der
+    # Reihenfolge des Festlegens; metadata.wurzel ist immer die erste). Sie gehen beim White Paper der
+    # berechneten Wurzel vor, jede mit eigenem White Paper (core/ideen_dokument).
+    # art "setzen" (Vorgabe, wie frueher): mit id genau diese eine, ohne id keine mehr; "dazu": id
+    # anhaengen (schon drin: nichts aendert sich; eine elfte: too_many_roots); "weg": id herausnehmen.
     "idea.root": {
         "werkzeug": "bubble_wurzel",
         "pflicht": {"bubble_id": _K},
-        "wahl": {"id": _K},
+        "wahl": {"id": _K, "art": ("wahl", WURZEL_ARTEN)},
+        "braucht_id": ("dazu", "weg"),
     },
     # "Lösche die Karte X": nur nach Rückfrage und "Ja, löschen" (core/loesch_bestaetigung; der
     # Schlüssel wird im Plan-Ausführer eingelöst und abgelegt). Der Server nimmt die Verbindungen
@@ -289,6 +295,8 @@ def feste_argumente(event_id: str, wert: Any) -> tuple[Optional[dict[str, Any]],
     if paar and any(name in kandidat for name in paar) and not all(name in kandidat for name in paar):
         fehlt = next(name for name in paar if name not in kandidat)
         return None, f"clarification required: {fehlt}"
+    if kandidat.get("art") in spec.get("braucht_id", ()) and "id" not in kandidat:
+        return None, "clarification required: id"
     return dict(kandidat), ""
 
 
@@ -463,11 +471,7 @@ def nachpruefung(event_id: str, argumente: Any, raw_result: Any) -> tuple[Option
     if not isinstance(inhalt, dict):
         return None, ungueltig
     if event_id == "idea.root":
-        soll = argumente.get("id")
-        if inhalt.get("bubble_id") != argumente["bubble_id"] or inhalt.get("wurzel") != soll:
-            return None, ungueltig
-        return {"art": "zeile", "tabelle": "ideas", "id": argumente["bubble_id"],
-                "felder": {"metadata.wurzel": soll}}, ""
+        return _wurzel_erwartung(argumente, inhalt)
     if event_id == "idea.rate_reason":
         eintrag = inhalt.get("bewertung")
         if (inhalt.get("bubble_id") != argumente["bubble_id"] or not isinstance(eintrag, dict)
@@ -562,6 +566,37 @@ def nachpruefung(event_id: str, argumente: Any, raw_result: Any) -> tuple[Option
             return None, ungueltig
         return {"art": "befoerdert", "bubble_id": argumente["bubble_id"], "project_id": inhalt["id"]}, ""
     return None, ungueltig
+
+
+def _wurzel_erwartung(argumente: dict[str, Any], inhalt: dict[str, Any]) -> tuple[Optional[dict[str, Any]], str]:
+    """Erwartung nach ``idea.root``: die Quittung muss zur gewaehlten art passen.
+
+    Die Quittung nennt die ganze Liste danach (``wurzeln``) und ihre erste (``wurzel``); die
+    Nachpruefung liest beide Felder der Bubble zurueck (eine leere Liste: beide fehlen).
+    Eine Quittung ohne ``wurzeln`` stammt von einem aelteren Ideen-Server; sie gilt nur fuer
+    Aufrufe ohne art und wird wie frueher nur an ``metadata.wurzel`` geprueft.
+    """
+    ungueltig = "MCP result receipt is invalid"
+    art, kennung = argumente.get("art", "setzen"), argumente.get("id")
+    if inhalt.get("bubble_id") != argumente["bubble_id"]:
+        return None, ungueltig
+    if "wurzeln" not in inhalt:
+        if "art" in argumente or inhalt.get("wurzel") != kennung:
+            return None, ungueltig
+        return {"art": "zeile", "tabelle": "ideas", "id": argumente["bubble_id"],
+                "felder": {"metadata.wurzel": kennung}}, ""
+    liste = inhalt["wurzeln"]
+    if (not isinstance(liste, list) or len(liste) > WURZELN_MAX or not all(ist_kennung(w) for w in liste)
+            or len(set(liste)) != len(liste) or inhalt.get("wurzel") != (liste[0] if liste else None)):
+        return None, ungueltig
+    passt = (liste == ([kennung] if kennung is not None else []) if art == "setzen"
+             else kennung in liste if art == "dazu"
+             else kennung not in liste)
+    if not passt:
+        return None, ungueltig
+    return {"art": "zeile", "tabelle": "ideas", "id": argumente["bubble_id"],
+            "felder": {"metadata.wurzel": liste[0] if liste else None,
+                       "metadata.wurzeln": list(liste) if liste else None}}, ""
 
 
 def _ohne_kennung_der_aenderung(argumente: Any) -> Any:

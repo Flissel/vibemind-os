@@ -94,6 +94,7 @@ GRUPPEN_KOPF = "gruppen_kopf"     # metadata der Ueberschrift-Karten (idea_group
 GERICHTET = ("parent_child", "expanded_from")
 WHITE_PAPER_AB_KARTEN = 5         # ab so vielen Karten bekommt eine getrennte Gruppe ihr eigenes White Paper
 WURZEL_KANDIDATEN = 2             # so viele andere Wurzeln nennt die Rueckfrage vor dem Start
+WURZELN_MAX = 10                  # so viele festgelegte Wurzeln haelt eine Bubble (metadata.wurzeln)
 SCHLUSS_AB_TEILEN = 2             # ab so vielen Abschnitten gibt es einen Schlusslauf (Kurzfassung)
 SCHLUSS_ZEICHEN = 60_000          # Summe der Kapitelauszuege im Schlusslauf
 SCHLUSS_KAPITEL_ZEICHEN = 3_000
@@ -222,8 +223,9 @@ def struktur(karten: list[Mapping[str, Any]], kanten: list[Mapping[str, Any]],
     """Wurzel, Zweige (Listen von Kennungen in Kantenreihenfolge) und Anhang.
 
     ``wurzel_gesetzt``: die Karte, die der Mensch als Wurzel festgelegt hat
-    ("Mach X zur Wurzel", metadata.wurzel der Bubble). Sie geht der berechneten vor,
-    solange sie in der Bubble liegt.
+    ("Mach X zur Wurzel", eine aus metadata.wurzeln der Bubble; bei mehreren bekommt jede
+    ihre eigene Gruppe, siehe ``gruppen_mit_wurzeln``). Sie geht der berechneten vor,
+    solange sie unter ``karten`` liegt.
 
     Rueckgabe: ``wurzel`` (Kennung oder None), ``zweige`` (Liste von Listen),
     ``anhang`` (Kennungen ohne Weg zur Wurzel), ``regel`` (deutscher Satz, wie die
@@ -323,10 +325,41 @@ def struktur(karten: list[Mapping[str, Any]], kanten: list[Mapping[str, Any]],
 
 
 def gesetzte_wurzel(bubble: Mapping[str, Any]) -> Optional[str]:
-    """metadata.wurzel der Bubble (Kennung), sonst None."""
+    """metadata.wurzel der Bubble (Kennung, die erste festgelegte Wurzel), sonst None."""
     metadata = bubble.get("metadata") if isinstance(bubble.get("metadata"), Mapping) else {}
     wert = metadata.get("wurzel")
     return wert if ist_db_kennung(wert) else None
+
+
+def gesetzte_wurzeln(bubble: Mapping[str, Any]) -> list[str]:
+    """Alle festgelegten Wurzeln der Bubble in der Reihenfolge des Festlegens (hoechstens 10).
+
+    Liest ``metadata.wurzeln``; nur gueltige Kennungen, ohne Doppel. Die Liste gilt nur, wenn sie
+    mit ``metadata.wurzel`` beginnt (so schreibt sie der Ideen-Server); sonst hat ein aelterer
+    Schreiber nur ``wurzel`` geaendert, dann gilt ``[metadata.wurzel]`` (ohne sie: keine).
+    """
+    erste = gesetzte_wurzel(bubble)
+    if erste is None:
+        return []
+    metadata = bubble.get("metadata") if isinstance(bubble.get("metadata"), Mapping) else {}
+    roh = metadata.get("wurzeln")
+    liste = list(dict.fromkeys(w for w in roh if ist_db_kennung(w)))[:WURZELN_MAX] if isinstance(roh, list) else []
+    return liste if liste and liste[0] == erste else [erste]
+
+
+def _wurzel_liste(gesetzt: Any) -> list[str]:
+    """``gesetzt`` als Liste: eine Kennung, eine Liste von Kennungen oder None."""
+    if gesetzt is None:
+        return []
+    roh = [gesetzt] if isinstance(gesetzt, str) else list(gesetzt) if isinstance(gesetzt, (list, tuple)) else []
+    return list(dict.fromkeys(str(w) for w in roh if isinstance(w, str) and w))[:WURZELN_MAX]
+
+
+def _erste_vorhandene(wurzeln: list[str], ids: Iterable[str]) -> Optional[str]:
+    """Fuer ein White Paper ueber alles: die erste festgelegte Wurzel, die in der Bubble liegt;
+    liegt keine darin, die erste (dann sagt der Vorspann, dass sie fehlt)."""
+    da = set(ids)
+    return next((w for w in wurzeln if w in da), wurzeln[0] if wurzeln else None)
 
 
 def wurzel_satz(rueckweg: Mapping[str, Any]) -> str:
@@ -1084,13 +1117,14 @@ def auftrag_vorbereiten(event_id: str, rendered_arg: Any, wunsch: Any, *, lesen:
         return nachricht, rueckweg
     if vertrag == "gruppieren":
         return _gruppieren_vorbereiten(event_id, arg, wunsch, bubble_id, bubble_titel, karten)
-    gesetzt = gesetzte_wurzel(bubble)
-    gruppen, klein = _gruppen_lesen(karten, lesen, gesetzt)
+    gruppen, klein = _gruppen_lesen(karten, lesen, gesetzte_wurzeln(bubble))
+    # Bei einem White Paper ueber alles: die erste festgelegte Wurzel, die in der Bubble liegt.
+    gesetzt = gruppen[0][1]
     if len(gruppen) > 1:
         # Ein White Paper je Wurzel: das erste startet jetzt, die weiteren haengen als Folge am Rueckweg
         # und beginnen, sobald das vorige geschrieben ist.
         paare = _mehrere_vorbereiten(event_id, arg, wunsch, bubble_id, bubble_titel, gruppen, klein, zeilen, lesen,
-                                     neue_kennung, gesetzt)
+                                     neue_kennung)
         grenze = laeufe_grenze(arg.get("max_laeufe"))
         zuviel = _ueber_grenze(sum(laeufe_fuer(len(r["teile"])) for _, r in paare), grenze)
         if zuviel:
@@ -1284,29 +1318,101 @@ def _ueber_grenze(anzahl: int, grenze: int) -> Optional[str]:
             "wenn es so viele sein dürfen.")
 
 
-def gruppen_fuer_white_paper(karten: list[dict[str, Any]], kanten: list[Mapping[str, Any]],
-                             gesetzt: Optional[str] = None) -> tuple[list[list[dict[str, Any]]], list[dict[str, Any]]]:
-    """(Kartenlisten je White Paper, Karten kleiner Gruppen fuer den Anhang des ersten).
+def _nachbarn(nach_id: Mapping[str, Any], kanten: list[Mapping[str, Any]]) -> dict[str, set[str]]:
+    """Ungerichtete Nachbarn ueber alle Verbindungen zwischen den genannten Karten."""
+    nachbarn: dict[str, set[str]] = {i: set() for i in nach_id}
+    for kante in kanten:
+        a, b = str(kante.get("from_node_id")), str(kante.get("to_node_id"))
+        if a in nach_id and b in nach_id and a != b:
+            nachbarn[a].add(b)
+            nachbarn[b].add(a)
+    return nachbarn
 
-    Eine getrennte Gruppe bekommt ihr eigenes White Paper, wenn sie mindestens
-    ``WHITE_PAPER_AB_KARTEN`` Karten hat, davon mindestens zwei lesbare, oder wenn die festgelegte
-    Wurzel in ihr liegt. Gibt es weniger als zwei solche Gruppen, bleibt es bei einem White Paper
-    ueber die ganze Bubble (eine Liste, kein Rest).
+
+def _naechste_wurzel(teil: list[str], wurzeln: list[str], nachbarn: Mapping[str, set[str]],
+                     nach_id: Mapping[str, Mapping[str, Any]]) -> list[list[str]]:
+    """Eine zusammenhaengende Gruppe nach der naechsten festgelegten Wurzel teilen.
+
+    Breitensuche von allen Wurzeln zugleich ueber alle Verbindungen; jede Karte gehoert zu der
+    Wurzel, die sie zuerst erreicht. Die Warteschlange beginnt in der Reihenfolge des Festlegens
+    und bleibt je Abstand so geordnet, darum gewinnt bei Gleichstand die frueher festgelegte.
+    Rueckgabe: je Wurzel ihre Karten (in der Reihenfolge von ``teil``); zusammen jede Karte der
+    Gruppe genau einmal.
     """
-    nach_id = {str(k["id"]): k for k in karten}
-    teile = inseln(karten, kanten)
+    im_teil = set(teil)
+    besitzer = {w: w for w in wurzeln}
+    offen = deque(wurzeln)
+    while offen:
+        knoten = offen.popleft()
+        for n in sorted(nachbarn[knoten], key=lambda i: _lage(nach_id[i])):
+            if n in im_teil and n not in besitzer:
+                besitzer[n] = besitzer[knoten]
+                offen.append(n)
+    return [[i for i in teil if besitzer.get(i) == w] for w in wurzeln]
 
-    def eigen(teil: list[str]) -> bool:
+
+def _insel_teilen(teil: list[str], drin: list[str], nachbarn: Mapping[str, set[str]],
+                  nach_id: Mapping[str, Mapping[str, Any]]) -> list[tuple[list[str], Optional[str]]]:
+    """(Karten, festgelegte Wurzel) je Teil einer zusammenhaengenden Gruppe.
+
+    Ohne oder mit einer festgelegten Wurzel bleibt die Gruppe ganz. Mit mehreren wird sie geteilt
+    (``_naechste_wurzel``). Ein Teil mit weniger als zwei lesbaren Karten gaebe kein White Paper;
+    dann zaehlt die zuletzt festgelegte solche Wurzel hier nicht, und es wird neu geteilt (die
+    erste der Gruppe bleibt immer).
+    """
+    aktiv = list(drin)
+    while len(aktiv) >= 2:
+        stuecke = _naechste_wurzel(teil, aktiv, nachbarn, nach_id)
+        schwach = [w for w, s in zip(aktiv, stuecke)
+                   if w != aktiv[0] and sum(1 for i in s if lesbarer_text(nach_id[i])) < 2]
+        if not schwach:
+            return list(zip(stuecke, aktiv))
+        aktiv.remove(schwach[-1])
+    return [(list(teil), aktiv[0] if aktiv else None)]
+
+
+def gruppen_mit_wurzeln(karten: list[dict[str, Any]], kanten: list[Mapping[str, Any]], gesetzt: Any = None
+                        ) -> tuple[list[tuple[list[dict[str, Any]], Optional[str]]], list[dict[str, Any]]]:
+    """([(Karten, festgelegte Wurzel oder None) je White Paper], Karten kleiner Gruppen).
+
+    ``gesetzt``: die festgelegten Wurzeln (Liste in der Reihenfolge des Festlegens, eine Kennung
+    oder None). Eine getrennte Gruppe bekommt ihr eigenes White Paper, wenn sie mindestens zwei
+    lesbare Karten hat und mindestens ``WHITE_PAPER_AB_KARTEN`` Karten oder eine festgelegte
+    Wurzel. Liegen mehrere festgelegte Wurzeln in einer Gruppe, wird sie geteilt
+    (``_insel_teilen``); jedes Teil ist eine eigene Gruppe mit seiner Wurzel. Gibt es weniger als
+    zwei solche Gruppen, bleibt es bei einem White Paper ueber die ganze Bubble; seine Wurzel ist
+    die erste festgelegte, die in der Bubble liegt (``_erste_vorhandene``).
+    """
+    wurzeln = _wurzel_liste(gesetzt)
+    nach_id = {str(k["id"]): k for k in karten}
+    nachbarn = _nachbarn(nach_id, kanten)
+    teile: list[tuple[list[str], Optional[str]]] = []
+    for insel in inseln(karten, kanten):
+        drin = [w for w in wurzeln if w in set(insel)]
+        teile += _insel_teilen(insel, drin, nachbarn, nach_id)
+
+    def eigen(teil: list[str], wurzel: Optional[str]) -> bool:
         if sum(1 for i in teil if lesbarer_text(nach_id[i])) < 2:
             return False
-        return len(teil) >= WHITE_PAPER_AB_KARTEN or (gesetzt is not None and str(gesetzt) in teil)
+        return len(teil) >= WHITE_PAPER_AB_KARTEN or wurzel is not None
 
-    gross = [t for t in teile if eigen(t)]
+    gross = [(t, w) for t, w in teile if eigen(t, w)]
     if len(gross) < 2:
-        return [list(karten)], []
-    in_gross = {i for t in gross for i in t}
-    return ([[nach_id[i] for i in t] for t in gross],
-            [nach_id[i] for t in teile for i in t if i not in in_gross])
+        return [(list(karten), _erste_vorhandene(wurzeln, nach_id))], []
+    in_gross = {i for t, _w in gross for i in t}
+    return ([([nach_id[i] for i in t], w) for t, w in gross],
+            [nach_id[i] for t, _w in teile for i in t if i not in in_gross])
+
+
+def gruppen_fuer_white_paper(karten: list[dict[str, Any]], kanten: list[Mapping[str, Any]],
+                             gesetzt: Any = None) -> tuple[list[list[dict[str, Any]]], list[dict[str, Any]]]:
+    """(Kartenlisten je White Paper, Karten kleiner Gruppen fuer den Anhang des ersten).
+
+    Wie ``gruppen_mit_wurzeln``, nur ohne die Wurzel je Gruppe. ``gesetzt``: eine Kennung, eine
+    Liste festgelegter Wurzeln oder None.
+    """
+    gruppen, klein = gruppen_mit_wurzeln(karten, kanten, gesetzt)
+    return [g for g, _w in gruppen], klein
 
 
 def _papiere_zuordnen(rueckwege: list[dict[str, Any]], zeilen: list[dict[str, Any]]) -> None:
@@ -1341,17 +1447,18 @@ def _papiere_zuordnen(rueckwege: list[dict[str, Any]], zeilen: list[dict[str, An
 
 
 def _mehrere_vorbereiten(event_id: str, arg: Mapping[str, Any], wunsch: Any, bubble_id: str, bubble_titel: str,
-                         gruppen: list[list[dict[str, Any]]], klein: list[dict[str, Any]],
-                         zeilen: list[dict[str, Any]], lesen: Lesen, neue_kennung: Callable[[], str],
-                         gesetzt: Optional[str]) -> list[tuple[str, dict[str, Any]]]:
-    """Je Gruppe (Nachricht des ersten Abschnitts, Rueckweg); nummeriert, betitelt, zugeordnet. Ohne Budgetpruefung."""
+                         gruppen_wurzeln: list[tuple[list[dict[str, Any]], Optional[str]]],
+                         klein: list[dict[str, Any]], zeilen: list[dict[str, Any]], lesen: Lesen,
+                         neue_kennung: Callable[[], str]) -> list[tuple[str, dict[str, Any]]]:
+    """Je Gruppe (Nachricht des ersten Abschnitts, Rueckweg); nummeriert, betitelt, zugeordnet. Ohne Budgetpruefung.
+
+    Jede Gruppe bekommt ihre eigene festgelegte Wurzel (oder keine, dann wird sie berechnet)."""
     paare = []
-    for n, gruppe in enumerate(gruppen):
-        ids = {str(k["id"]) for k in gruppe}
+    gruppen = [g for g, _w in gruppen_wurzeln]
+    for n, (gruppe, wurzel) in enumerate(gruppen_wurzeln):
         paare.append(_white_paper_vorbereiten(
             event_id, arg, wunsch, bubble_id, bubble_titel, gruppe, lesen, neue_kennung(),
-            gesetzt=gesetzt if gesetzt is not None and str(gesetzt) in ids else None,
-            anhang_karten=klein if n == 0 else (), budget_pruefen=False))
+            gesetzt=wurzel, anhang_karten=klein if n == 0 else (), budget_pruefen=False))
     gesamt = len(paare)
     for n, ((_nachricht, rueckweg), gruppe) in enumerate(zip(paare, gruppen), start=1):
         kopf = rueckweg.get("wurzel_titel") or titel_von(min(gruppe, key=_lage))
@@ -1361,13 +1468,14 @@ def _mehrere_vorbereiten(event_id: str, arg: Mapping[str, Any], wunsch: Any, bub
     return paare
 
 
-def _gruppen_lesen(karten: list[dict[str, Any]], lesen: Lesen, gesetzt: Optional[str]):
+def _gruppen_lesen(karten: list[dict[str, Any]], lesen: Lesen, wurzeln: list[str]):
+    """([(Karten, festgelegte Wurzel)] je White Paper, Karten kleiner Gruppen); siehe ``gruppen_mit_wurzeln``."""
     if not karten:
-        return [karten], []
+        return [(karten, _erste_vorhandene(wurzeln, ()))], []
     kanten = lesen.kanten([k["id"] for k in karten])
     if kanten is None:
         raise RueckwegFehler("Die Verbindungen lassen sich gerade nicht lesen. Versuch es gleich noch einmal.")
-    return gruppen_fuer_white_paper(karten, [k for k in kanten if isinstance(k, Mapping)], gesetzt)
+    return gruppen_mit_wurzeln(karten, [k for k in kanten if isinstance(k, Mapping)], wurzeln)
 
 
 def _mehrere_frage(arg: Mapping[str, Any], bubble: Mapping[str, Any], paare: list[tuple[str, dict[str, Any]]],
@@ -1388,8 +1496,15 @@ def _mehrere_frage(arg: Mapping[str, Any], bubble: Mapping[str, Any], paare: lis
                        f"{weg} {'wird' if weg == 1 else 'werden'} gelöscht" if weg else "") if t]
     alt_satz = f" Von den vorhandenen White Papers: {', '.join(alt)} („Zurück“ holt sie wieder)." if alt else ""
     titel = _sauber(titel_von(bubble), 80) or "Diese Bubble"
-    return (f"„{titel}“ hat {len(rueckwege)} getrennte Gruppen ab {WHITE_PAPER_AB_KARTEN} Karten; je Gruppe entsteht "
-            f"ein White Paper: {stuecke}. Zusammen etwa {laeufe} Läufe.{klein_satz}{alt_satz} "
+    if sum(1 for r in rueckwege if r.get("wurzel_art") == "gesetzt") >= 2:
+        # Mehrere festgelegte Wurzeln machen auch kleine oder verbundene Teile zu eigenen Gruppen;
+        # mit hoechstens einer bleibt der Satz wie zuvor.
+        kopf = (f"„{titel}“ bekommt {len(rueckwege)} White Papers, eines je Wurzel (festgelegte Wurzeln und "
+                f"getrennte Gruppen ab {WHITE_PAPER_AB_KARTEN} Karten): {stuecke}.")
+    else:
+        kopf = (f"„{titel}“ hat {len(rueckwege)} getrennte Gruppen ab {WHITE_PAPER_AB_KARTEN} Karten; je Gruppe "
+                f"entsteht ein White Paper: {stuecke}.")
+    return (f"{kopf} Zusammen etwa {laeufe} Läufe.{klein_satz}{alt_satz} "
             "Sag „Ja, erstellen“, dann beginne ich."), True
 
 
@@ -1403,12 +1518,12 @@ def white_paper_frage(rendered_arg: Any, *, lesen: Lesen) -> tuple[str, bool]:
     bubble = _bubble_finden(arg, lesen)
     zeilen_alle = _zeilen_lesen(str(bubble["id"]), lesen)
     karten = _nur_karten(zeilen_alle)
-    gruppen, klein = _gruppen_lesen(karten, lesen, gesetzte_wurzel(bubble))
+    gruppen, klein = _gruppen_lesen(karten, lesen, gesetzte_wurzeln(bubble))
     if len(gruppen) > 1:
         paare = _mehrere_vorbereiten("idea.whitepaper", arg, "", str(bubble["id"]), titel_von(bubble), gruppen, klein,
-                                     zeilen_alle, lesen, lambda: str(uuid.uuid4()), gesetzte_wurzel(bubble))
+                                     zeilen_alle, lesen, lambda: str(uuid.uuid4()))
         return _mehrere_frage(arg, bubble, paare, klein)
-    nach_id, bau, texte, wurzel, teile = _teile_planen(karten, lesen, gesetzte_wurzel(bubble))
+    nach_id, bau, texte, wurzel, teile = _teile_planen(karten, lesen, gruppen[0][1])
     zuviel = _ueber_grenze(laeufe_fuer(len(teile)), laeufe_grenze(arg.get("max_laeufe")))
     if zuviel:
         return zuviel, False
@@ -2003,34 +2118,46 @@ def ueberblick(rendered_arg: Any, *, lesen: Lesen) -> str:
             raise RueckwegFehler("Die Verbindungen lassen sich gerade nicht lesen. Versuch es gleich noch einmal.")
         kanten = [k for k in kanten if isinstance(k, Mapping)]
         nach_id = {str(k["id"]): k for k in karten}
-        gesetzt = gesetzte_wurzel(bubble)
+        wurzeln = gesetzte_wurzeln(bubble)
         teile = inseln(karten, kanten)
-        gruppen = [t for t in teile if len(t) >= 2]
+        nachbarn = _nachbarn(nach_id, kanten)
+        # Gruppen ab zwei Karten, je mit ihrer festgelegten Wurzel; mehrere festgelegte Wurzeln in einer
+        # Gruppe teilen sie wie beim White Paper (_insel_teilen).
+        gruppen: list[tuple[list[str], Optional[str]]] = []
+        for teil in teile:
+            if len(teil) >= 2:
+                gruppen += _insel_teilen(teil, [w for w in wurzeln if w in set(teil)], nachbarn, nach_id)
+        geteilt = len(gruppen) > sum(1 for t in teile if len(t) >= 2)
         lose = [t[0] for t in teile if len(t) == 1]
-        soll = len(gruppen_fuer_white_paper(karten, kanten, gesetzt)[0])
+        soll = len(gruppen_mit_wurzeln(karten, kanten, wurzeln)[0])
 
-        def wurzel_von(teil: list[str]) -> tuple[str, bool]:
-            fest = gesetzt if gesetzt is not None and str(gesetzt) in teil else None
+        def wurzel_von(teil: list[str], fest: Optional[str]) -> tuple[str, bool]:
             bau = struktur([nach_id[i] for i in teil], kanten, wurzel_gesetzt=fest)
             return titel_von(nach_id[bau["wurzel"] or teil[0]]), bau["art"] == "gesetzt"
 
         if not gruppen:
             saetze.append("Die Karten sind nicht miteinander verbunden; eine Wurzel gibt es nicht.")
         elif len(gruppen) == 1:
-            titel, fest = wurzel_von(gruppen[0])
+            titel, fest = wurzel_von(*gruppen[0])
             saetze.append(f"Wurzel ist „{_sauber(titel, 60)}“ ({'festgelegt' if fest else 'berechnet'}); "
-                          f"an ihr hängen {_mz(len(gruppen[0]) - 1, 'Karte', 'Karten')}.")
+                          f"an ihr hängen {_mz(len(gruppen[0][0]) - 1, 'Karte', 'Karten')}.")
         else:
             stuecke = []
-            for teil in gruppen[:UEBERBLICK_ZEIGE]:
-                titel, fest = wurzel_von(teil)
+            for teil, fest_id in gruppen[:UEBERBLICK_ZEIGE]:
+                titel, fest = wurzel_von(teil, fest_id)
                 stuecke.append(f"„{_sauber(titel, 60)}“ ({_mz(len(teil), 'Karte', 'Karten')}"
                                f"{', festgelegt' if fest else ''})")
             mehr = len(gruppen) - UEBERBLICK_ZEIGE
-            saetze.append(f"Es gibt {len(gruppen)} getrennte Gruppen mit je eigener Wurzel: {', '.join(stuecke)}"
+            art = ("Gruppen mit je eigener Wurzel (festgelegte Wurzeln teilen verbundene Karten)"
+                   if geteilt else "getrennte Gruppen mit je eigener Wurzel")
+            saetze.append(f"Es gibt {len(gruppen)} {art}: {', '.join(stuecke)}"
                           + (f" und {_mz(mehr, 'weitere', 'weitere')}" if mehr > 0 else "") + ".")
-        if gesetzt is not None and str(gesetzt) not in nach_id:
+        fehlen = [w for w in wurzeln if w not in nach_id]
+        if fehlen and len(wurzeln) == 1:
             saetze.append("Die festgelegte Wurzel liegt nicht mehr in der Bubble.")
+        elif fehlen:
+            saetze.append(f"{_mz(len(fehlen), 'festgelegte Wurzel liegt', 'festgelegte Wurzeln liegen')} "
+                          "nicht mehr in der Bubble.")
         if lose and gruppen:
             saetze.append(f"{_mz(len(lose), 'Karte hat', 'Karten haben')} keine Verbindung: "
                           f"{_titel_liste([titel_von(nach_id[i]) for i in lose])}.")

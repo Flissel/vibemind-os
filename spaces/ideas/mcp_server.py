@@ -58,6 +58,8 @@ IDEA_COUNT_CAP = 5000  # bis hierhin zaehlt idea_list die wahre Gesamtzahl (nur 
 IDEA_LIST_SHORT_SELECT ="id,title,content,node_type,x,y,linked_idea_id,metadata,content_json"
 REASON_ENTRY_CAP = 50 # so viele Begruendungen haelt eine Bubble, die aeltesten fallen weg
 GROUP_MAX = 12  # so viele Gruppen nimmt idea_group
+ROOT_MAX = 10  # so viele festgelegte Wurzeln haelt eine Bubble (metadata.wurzeln, bubble_wurzel art "dazu")
+ROOT_ARTS = ("setzen", "dazu", "weg")
 GROUP_NAME_CHARS = 60
 GROUP_ROWS = 10  # so viele Karten untereinander; eine groessere Gruppe bekommt eine weitere Spalte
 GROUP_HEAD_KEY = "gruppen_kopf"  # metadata der Ueberschrift-Karten von idea_group
@@ -412,14 +414,19 @@ TOOLS: list[dict[str, Any]] = [
     {
         "name": "bubble_wurzel",
         "description": (
-            "Set or clear the root card of a bubble (metadata.wurzel). A set root takes precedence over "
-            "the computed one when a white paper is built. Without 'id': clear it. Undoable."
+            "Set the root cards of a bubble (metadata.wurzeln, up to 10, in the order they were set; "
+            "metadata.wurzel is always the first). A set root takes precedence over the computed one when "
+            "a white paper is built; each set root gets its own white paper. 'art': 'setzen' (default) "
+            "replaces all roots by 'id', without 'id' it clears them; 'dazu' adds 'id' (already there: "
+            "nothing changes; an 11th: too_many_roots); 'weg' removes 'id' (not a root: nothing changes). "
+            "Undoable."
         ),
         "inputSchema": {
             "type": "object",
             "properties": {
                 "bubble_id": {"type": "string", "pattern": _ID_SCHEMA_PATTERN},
                 "id": {"type": "string", "pattern": _ID_SCHEMA_PATTERN},
+                "art": {"type": "string", "enum": list(ROOT_ARTS), "default": "setzen"},
             },
             "required": ["bubble_id"],
             "additionalProperties": False,
@@ -1260,6 +1267,90 @@ def _group_layout(groups: list[dict[str, Any]], cards: Mapping[str, Mapping[str,
                            origin_y + (index % GROUP_ROWS + 1) * ARRANGE_CELL_HEIGHT)
         column += span
     return heads, places
+
+
+def _stored_roots(metadata: Mapping[str, Any]) -> list[str]:
+    """Die festgelegten Wurzeln einer Bubble, wie gespeichert.
+
+    ``metadata.wurzel`` bleibt die erste (aeltere Leser und Schreiber kennen nur sie);
+    ``metadata.wurzeln`` gilt nur, wenn sie mit ihr beginnt. Sonst hat ein aelterer
+    Schreiber zuletzt nur ``wurzel`` gesetzt oder geloescht, und die Liste ist veraltet.
+    """
+    first = metadata.get("wurzel")
+    if not isinstance(first, str) or IDEA_ID_PATTERN.fullmatch(first) is None:
+        return []
+    raw = metadata.get("wurzeln")
+    roots = [r for r in raw if isinstance(r, str) and IDEA_ID_PATTERN.fullmatch(r)] if isinstance(raw, list) else []
+    roots = list(dict.fromkeys(roots))[:ROOT_MAX]
+    return roots if roots and roots[0] == first else [first]
+
+
+def _bubble_wurzel(arguments: Mapping[str, Any]) -> dict[str, Any]:
+    """Festgelegte Wurzeln setzen ("setzen", Vorgabe), anhaengen ("dazu") oder herausnehmen ("weg").
+
+    Gespeichert in ``metadata.wurzeln`` (Reihenfolge des Festlegens) und ``metadata.wurzel``
+    (die erste); ohne Wurzel fehlen beide. Ein Schreibvorgang auf die Bubble, darum nimmt
+    "Zurueck" ihn als Ganzes zurueck. "dazu" mit einer schon festgelegten und "weg" mit einer
+    nicht festgelegten Karte schreiben nichts (``geaendert``: false).
+    """
+    _only_arguments(arguments, {"bubble_id", "id", "art"})
+    bubble_id = _durable_id(arguments, "bubble_id")
+    art = arguments.get("art", "setzen")
+    if art not in ROOT_ARTS:
+        raise ToolError("invalid_arguments: 'art' must be one of setzen, dazu, weg")
+    root_id = _durable_id(arguments, "id") if "id" in arguments else None
+    if root_id is None and art != "setzen":
+        raise ToolError("invalid_arguments: 'id' is required for this 'art'")
+    bubble = _first_row(_request(
+        "GET",
+        "ideas",
+        params={"select": "id,metadata", "id": f"eq.{bubble_id}", "parent_id": "is.null", "limit": "1"},
+    ))
+    if bubble is None:
+        raise ToolError("bubble_not_found")
+    if root_id is not None and art != "weg":
+        # "weg" prueft die Karte nicht: eine geloeschte oder verschobene Karte muss herausgehen koennen.
+        card = _first_row(_request(
+            "GET",
+            "canvas_nodes",
+            params={"select": "id", "id": f"eq.{root_id}", "linked_idea_id": f"eq.{bubble_id}", "limit": "1"},
+        ))
+        if card is None:
+            raise ToolError(f"idea_not_in_bubble: {root_id}")
+    metadata = bubble.get("metadata")
+    metadata = dict(metadata) if isinstance(metadata, Mapping) else {}
+    before = _stored_roots(metadata)
+    if art == "setzen":
+        roots = [root_id] if root_id is not None else []
+    elif art == "dazu":
+        if root_id in before:
+            roots = before
+        elif len(before) >= ROOT_MAX:
+            raise ToolError(f"too_many_roots: limit {ROOT_MAX}")
+        else:
+            roots = [*before, root_id]
+    else:
+        roots = [r for r in before if r != root_id]
+    receipt = {"bubble_id": bubble_id, "wurzel": roots[0] if roots else None, "wurzeln": roots}
+    stored = dict(metadata)
+    if roots:
+        metadata["wurzel"] = roots[0]
+        metadata["wurzeln"] = roots
+    else:
+        metadata.pop("wurzel", None)
+        metadata.pop("wurzeln", None)
+    if art != "setzen" and metadata == stored:
+        # Nichts zu tun; ohne Schreiben entsteht auch keine leere Aenderung fuer "Zurueck".
+        return {**receipt, "geaendert": False}
+    updated = _first_row(_request(
+        "PATCH",
+        "ideas",
+        params={"id": f"eq.{bubble_id}", "parent_id": "is.null"},
+        body={"metadata": metadata},
+    ))
+    if updated is None:
+        raise ToolError("bubble_wurzel_unverified")
+    return {**receipt, "geaendert": True}
 
 
 def _group(arguments: Mapping[str, Any]) -> dict[str, Any]:
@@ -2890,39 +2981,7 @@ def _call_tool(name: str, arguments: Mapping[str, Any]) -> Any:
             raise ToolError("bewertung_unverified")
         return {"bubble_id": bubble_id, "entfernt": dict(removed)}
     if name == "bubble_wurzel":
-        _only_arguments(arguments, {"bubble_id", "id"})
-        bubble_id = _durable_id(arguments, "bubble_id")
-        root_id = _durable_id(arguments, "id") if "id" in arguments else None
-        bubble = _first_row(_request(
-            "GET",
-            "ideas",
-            params={"select": "id,metadata", "id": f"eq.{bubble_id}", "parent_id": "is.null", "limit": "1"},
-        ))
-        if bubble is None:
-            raise ToolError("bubble_not_found")
-        if root_id is not None:
-            card = _first_row(_request(
-                "GET",
-                "canvas_nodes",
-                params={"select": "id", "id": f"eq.{root_id}", "linked_idea_id": f"eq.{bubble_id}", "limit": "1"},
-            ))
-            if card is None:
-                raise ToolError(f"idea_not_in_bubble: {root_id}")
-        metadata = bubble.get("metadata")
-        metadata = dict(metadata) if isinstance(metadata, Mapping) else {}
-        if root_id is None:
-            metadata.pop("wurzel", None)
-        else:
-            metadata["wurzel"] = root_id
-        updated = _first_row(_request(
-            "PATCH",
-            "ideas",
-            params={"id": f"eq.{bubble_id}", "parent_id": "is.null"},
-            body={"metadata": metadata},
-        ))
-        if updated is None:
-            raise ToolError("bubble_wurzel_unverified")
-        return {"bubble_id": bubble_id, "wurzel": root_id}
+        return _bubble_wurzel(arguments)
     if name == "idea_group":
         return _group(arguments)
     if name == "bubble_rate":

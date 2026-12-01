@@ -68,6 +68,7 @@ _UEBERBLICK = (
     rf"welche\s+wurzeln?\s+(?:gibt\s+es(?:\s+hier)?|hat\s+{_DIESE_BUBBLE})",
 )
 _KARTE = r"(?:(?:die|der|das)\s+)?(?:notiz|karte|idee)\s+"
+_WURZEL_BUBBLE = r"(?:\s+(?:dieser|der)\s+bubble)?"   # "... zur Wurzel [dieser Bubble]"
 
 
 # Kennungen, wie die Datenbank sie fuehrt: 8 Hex-Zeichen (Bubbles, Karten aus Gehirn und
@@ -958,6 +959,26 @@ def _loese(text: str, kontext: dict) -> Optional[dict]:
                     r"(?:\s+(?:dieser|der)\s+bubble)?|keine\s+feste\s+wurzel(?:\s+mehr)?", text, _I):
         return _treffer("idea.root", {"bubble_id": _offene_bubble(kontext)},
                         "Die festgelegte Wurzel ist weg; das White Paper berechnet sie wieder selbst.")
+    # Mehrere festgelegte Wurzeln (hoechstens 10, je eine mit eigenem White Paper): "auch" haengt
+    # eine an (art "dazu"), "keine Wurzel mehr" nimmt genau eine heraus (art "weg"). Vor "Mach X zur
+    # Wurzel", das sonst "X auch" als Namen laese.
+    m = (re.fullmatch(rf"mach(?:e)?\s+(?P<k>.+?)\s+auch\s+zur\s+wurzel{_WURZEL_BUBBLE}", text, _I)
+         or re.fullmatch(rf"setz(?:e)?\s+(?P<k>.+?)\s+auch\s+als\s+wurzel{_WURZEL_BUBBLE}(?:\s+fest)?", text, _I)
+         or re.fullmatch(rf"(?P<k>.+?)\s+ist\s+auch\s+(?:eine\s+)?wurzel{_WURZEL_BUBBLE}", text, _I))
+    if m:
+        karte = _karte(m.group("k"), kontext)
+        return _treffer("idea.root", {"bubble_id": _offene_bubble(kontext), "id": karte["id"], "art": "dazu"},
+                        f"{_titel(karte)} ist jetzt auch eine Wurzel dieser Bubble.")
+    m = (re.fullmatch(rf"(?P<k>.+?)\s+ist\s+keine\s+(?:feste\s+|festgelegte\s+)?wurzel{_WURZEL_BUBBLE}\s+mehr",
+                      text, _I)
+         or re.fullmatch(r"(?:l(?:ö|oe)sch(?:e)?|entfern(?:e)?)\s+die\s+(?:feste\s+|festgelegte\s+|gesetzte\s+)?"
+                         r"wurzel\s+(?P<k>.+)", text, _I)
+         or re.fullmatch(rf"nimm\s+(?P<k>.+?)\s+als\s+wurzel{_WURZEL_BUBBLE}\s+(?:weg|heraus|raus)", text, _I))
+    if m and not re.fullmatch(r"(?:dieser|der)\s+bubble", m.group("k"), _I):
+        karte = _karte(m.group("k"), kontext)
+        return _treffer("idea.root", {"bubble_id": _offene_bubble(kontext), "id": karte["id"], "art": "weg"},
+                        f"{_titel(karte)} ist keine festgelegte Wurzel mehr. Bleibt keine übrig, berechnet "
+                        "das White Paper die Wurzel wieder selbst.")
     m = (re.fullmatch(r"mach(?:e)?\s+(?P<k>.+?)\s+zur\s+wurzel(?:\s+(?:dieser|der)\s+bubble)?", text, _I)
          or re.fullmatch(r"setz(?:e)?\s+(?P<k>.+?)\s+als\s+wurzel(?:\s+(?:dieser|der)\s+bubble)?(?:\s+fest)?",
                          text, _I))
@@ -1349,6 +1370,7 @@ _FELDNAMEN = {
     "title": "der Titel", "content": "der Inhalt", "text": "der Text", "score": "die Zahl",
     "format": "das Format", "idea_ids": "die verlinkten Karten", "order": "die Reihenfolge",
     "columns": "die Spaltenzahl", "limit": "die Anzahl", "aenderung_id": "die Kennung der Änderung",
+    "art": "die Art",
 }
 _WERKZEUGFEHLER = {
     "idea_not_found": "Diese Karte gibt es nicht mehr.",
@@ -1361,6 +1383,9 @@ _WERKZEUGFEHLER = {
     "too_many_cards": (f"Diese Bubble hat mehr als {BUBBLE_LOESCHEN_MAX_KARTEN} Karten. So viele lösche ich "
                        "nicht in einem Zug; gelöscht ist nichts."),
     "idea_not_in_bubble": "Eine der Karten gehört nicht zu dieser Bubble.",
+    # "Mach X auch zur Wurzel" (bubble_wurzel art "dazu"): hoechstens 10 festgelegte Wurzeln.
+    "too_many_roots": ("Diese Bubble hat schon 10 festgelegte Wurzeln; mehr gehen nicht. Nimm erst eine weg, "
+                       "zum Beispiel mit „… ist keine Wurzel mehr“. Geändert ist nichts."),
     # Befoerdern (spaces/ideas/mcp_server._uebergabe_bauen): das Werkzeug prueft beim Schreiben noch einmal.
     "befoerdern_nicht_bereit": ("Die Bubble hat sich seit der Rückfrage geändert und besteht die Prüfung nicht "
                                 "mehr; befördert ist nichts. Sag noch einmal „Befördere diese Bubble“."),
@@ -1390,7 +1415,7 @@ _HINWEISE = ("idea_format_table_no_columns", "idea_format_no_content", "Läufe; 
              "(text_not_found", "(text_ambiguous",
              "mehr als 30 starte ich nicht", "starte ich nur nach Rückfrage",
              "Gelöscht wird nur nach Rückfrage", "Befördert wird nur nach Rückfrage",
-             "befoerdern_nicht_bereit", "bubble_already_promoted")
+             "befoerdern_nicht_bereit", "bubble_already_promoted", "(too_many_roots")
 _RUECKFRAGEN = ("aenderung_zurueck_frage: ", "mehrere Kennungen")
 # Eine fehlende Angabe ("Mir fehlt eine Angabe: der Titel") ist eine Rueckfrage, kein Fehler
 # (Befund der Huelle 25.11.2026); geaendert ist trotzdem nichts (ok bleibt false). Eine falsche

@@ -215,7 +215,8 @@ spaces:
         required_params: [id, bubble_id, title, art, content]
         required_provenance: [approval_ref, cost_ref]
         execution: { kind: mcp, server: spaces-ideas }
-      # "Mach X zur Wurzel": festgelegte Wurzel der Bubble fuer das White Paper (metadata.wurzel).
+      # "Mach X zur Wurzel": festgelegte Wurzeln der Bubble fuer das White Paper (metadata.wurzeln, bis zu 10;
+      # metadata.wurzel ist die erste). Wahl art: setzen (Vorgabe) | dazu ("Mach X auch zur Wurzel") | weg.
       idea.root:
         tool: bubble_wurzel
         required_params: [bubble_id]
