@@ -73,9 +73,13 @@ def test_muster_und_plaetze_kommen_von_einer_stelle() -> None:
 
 
 def test_jede_befehlsfunktion_prueft_selbst(vm) -> None:
-    for fn in (custom_laufzeit.befehl_netz, custom_laufzeit.befehl_starten, custom_laufzeit.befehl_weg):
+    for fn in (custom_laufzeit.befehl_starten, custom_laufzeit.befehl_weg):
         with pytest.raises(custom_laufzeit.LaufzeitFehler):
             fn("x; id")
+    with pytest.raises(custom_laufzeit.LaufzeitFehler):
+        custom_laufzeit.befehl_netz("x; id", 6201)
+    with pytest.raises(custom_laufzeit.LaufzeitFehler):
+        custom_laufzeit.befehl_netz("notizen", 22)
     with pytest.raises(custom_laufzeit.LaufzeitFehler):
         custom_laufzeit.befehl_bauen("notizen", "v1 && id")
     with pytest.raises(custom_laufzeit.LaufzeitFehler):
@@ -85,7 +89,9 @@ def test_jede_befehlsfunktion_prueft_selbst(vm) -> None:
 
 
 def test_feste_befehle(vm) -> None:
-    assert custom_laufzeit.befehl_netz("notizen")[-1] == "docker network connect custom-spaces custom-notizen"
+    # Je Platz ein eigenes internes Netz zur Datenbank: ueber ein gemeinsames saehen die Spaces einander.
+    assert custom_laufzeit.befehl_netz("notizen", 6202)[-1] == "docker network connect custom-db-6202 custom-notizen"
+    assert "custom-spaces " not in custom_laufzeit.befehl_netz("notizen", 6201)[-1]
     assert custom_laufzeit.befehl_starten("notizen")[-1] == "docker start custom-notizen"
     assert custom_laufzeit.befehl_weg("notizen")[-1] == "docker rm -f custom-notizen"
     assert custom_laufzeit.befehl_db("anlegen", "notizen")[-1] == "/home/debian/custom-spaces/bin/space-db anlegen notizen"
