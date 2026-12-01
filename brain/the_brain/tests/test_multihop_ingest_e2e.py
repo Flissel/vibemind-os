@@ -27,8 +27,17 @@ import os
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+import pytest
+
 from core.plan_executor import PlanExecutor
 from core.plan_schema import HopSpec, Plan
+from verzeichnis_attrappe import Verzeichnis, fuer_jeden_ausfuehrer  # noqa: E402  (derselbe Ordner)
+
+
+@pytest.fixture(autouse=True)
+def _verzeichnis(monkeypatch):
+    # Riegel core/plan_ziele: das Ziel der Schritte steht im Verzeichnis, wie im Betrieb.
+    return fuer_jeden_ausfuehrer(monkeypatch, Verzeichnis({"testziel_xy": "direct:x:y"}))
 
 
 class _StubExecutorOk:
@@ -38,9 +47,11 @@ class _StubExecutorOk:
 
 def make_plan(plan_id: str = "plan_e2e") -> Plan:
     hops = [
-        HopSpec(step_id="s1", description="hop one", execution_target="direct:x:y"),
-        HopSpec(step_id="s2", description="hop two", execution_target="direct:x:y", depends_on=["s1"]),
-        HopSpec(step_id="s3", description="hop three", execution_target="direct:x:y", depends_on=["s2"]),
+        HopSpec(step_id="s1", description="hop one", capability="testziel_xy", execution_target="direct:x:y"),
+        HopSpec(step_id="s2", description="hop two", capability="testziel_xy", execution_target="direct:x:y",
+                depends_on=["s1"]),
+        HopSpec(step_id="s3", description="hop three", capability="testziel_xy", execution_target="direct:x:y",
+                depends_on=["s2"]),
     ]
     return Plan(plan_id=plan_id, intent="do the e2e thing", rationale="", hops=hops)
 

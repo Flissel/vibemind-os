@@ -206,7 +206,10 @@ def test_plan_executor_runs_structured_schedule_target(schedule_execution, tmp_p
             arg_template='{"title":"Review","action_text":"Review alerts","trigger_config":{"cron":"0 9 * * *"}}',
         )],
     )
-    executor = PlanExecutor(recorder=PlanRecorder(path=tmp_path / "plans.jsonl"))
+    # Riegel core/plan_ziele: das Ziel des Schritts steht im Verzeichnis, wie im Betrieb.
+    from verzeichnis_attrappe import Verzeichnis
+    executor = PlanExecutor(recorder=PlanRecorder(path=tmp_path / "plans.jsonl"),
+                            capability_router=Verzeichnis({"schedule_create": "direct:spaces.schedule.execution:create"}))
 
     result = executor.execute(plan)
 

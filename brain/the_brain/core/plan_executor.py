@@ -1819,6 +1819,26 @@ class PlanExecutor:
 
         # Resolve target — prefer explicit, else look up via capability_router
         target = hop.execution_target
+        # Riegel (core/plan_ziele): Ein Ziel, das der Plan selbst nennt, gilt nur fuer Zielarten
+        # ohne freie Angaben oder wenn es genau das Ziel der Faehigkeit im Verzeichnis ist. Sonst
+        # wird kein Ausfuehrer gebaut; die Antwort nennt das Ziel nicht. Kein Schalter oeffnet ihn.
+        if target:
+            from .plan_ziele import NUR_VERZEICHNIS, ziel_aus_plan_erlaubt
+            im_verzeichnis = None
+            if hop.capability and self.capability_router is not None:
+                try:
+                    im_verzeichnis = (self.capability_router.get_capability(hop.capability)
+                                      or {}).get("execution_target")
+                except Exception:  # noqa: BLE001 - ein kaputtes Verzeichnis oeffnet nichts
+                    im_verzeichnis = None
+            if not ziel_aus_plan_erlaubt(target, im_verzeichnis):
+                return HopResult(
+                    step_id=hop.step_id, ok=False, error=NUR_VERZEICHNIS,
+                    capability=hop.capability, target=None,
+                    rendered_arg=rendered_arg, kg_hits=kg_hits,
+                    elapsed_s=time.time() - t0,
+                    contract_pass=False, reward=-1.0,
+                )
         if not target and hop.capability and self.capability_router is not None:
             try:
                 detail = self.capability_router.get_capability(hop.capability)

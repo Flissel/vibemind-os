@@ -511,10 +511,30 @@ def test_das_allgemeine_http_ziel_erreicht_keinen_custom_space(pe, datei, monkey
     gerufen = []
     monkeypatch.setattr(requests, "request", lambda *a, **k: gerufen.append(a) or (_ for _ in ()).throw(AssertionError("gerufen")))
     monkeypatch.setattr(PlanExecutor, "_capture_kg_hits", lambda *a, **k: [])
-    plan = Plan("plan_abcdef12", "x", "", [HopSpec("s1", "x", execution_target=ziel, arg_template="{}")])
+    # Seit dem Riegel core/plan_ziele endet ein http:-Ziel nur aus dem Plan schon davor. Damit hier
+    # weiter die Sperre im HTTP-Ziel geprueft wird, steht das Ziel im Verzeichnis (wie aus capabilities.yaml).
+    from verzeichnis_attrappe import Verzeichnis
+    pe.capability_router = Verzeichnis({"testziel_http": ziel}, darunter=pe.capability_router)
+    plan = Plan("plan_abcdef12", "x", "", [HopSpec("s1", "x", capability="testziel_http", execution_target=ziel,
+                                                   arg_template="{}")])
     ergebnis = pe.execute(plan, eingabe_herkunft="getippt")
     assert ergebnis["ok"] is False and gerufen == []
     assert cs.NUR_FESTER_WEG in json.dumps(ergebnis, ensure_ascii=False)
+
+
+@pytest.mark.parametrize("ziel", ["http:GET:http://198.51.100.7:6201/api/belege",
+                                  "http:GET:198.51.100.7:6202/api/x"])
+def test_ein_http_ziel_nur_aus_dem_plan_endet_am_riegel(pe, datei, monkeypatch, ziel):  # noqa: F811
+    import requests
+    from core import plan_ziele as pz
+
+    gerufen = []
+    monkeypatch.setattr(requests, "request", lambda *a, **k: gerufen.append(a) or (_ for _ in ()).throw(AssertionError("gerufen")))
+    monkeypatch.setattr(PlanExecutor, "_capture_kg_hits", lambda *a, **k: [])
+    plan = Plan("plan_abcdef12", "x", "", [HopSpec("s1", "x", execution_target=ziel, arg_template="{}")])
+    ergebnis = pe.execute(plan, eingabe_herkunft="getippt")
+    assert ergebnis["ok"] is False and gerufen == []
+    assert ergebnis["executed"]["s1"]["error"] == pz.NUR_VERZEICHNIS
 
 
 def test_ohne_zusatzdatei_bleibt_das_allgemeine_http_ziel_wie_es_war(monkeypatch):

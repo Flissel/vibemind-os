@@ -20,6 +20,10 @@ import pytest
 
 from core.plan_schema import HopResult, contract_pass_from, HopSpec
 from core.plan_executor import PlanExecutor
+from verzeichnis_attrappe import Verzeichnis  # noqa: E402  (derselbe Ordner)
+
+# Riegel core/plan_ziele: das Ziel der Schritte steht im Verzeichnis, wie im Betrieb.
+_VERZEICHNIS = Verzeichnis({"testziel_stub": "stub:test"})
 
 
 # ── 1. contract_pass_from truth table ──────────────────────────────────
@@ -72,8 +76,8 @@ def test_exec_hop_ok_without_validator_is_unverified(monkeypatch):
         "core.capability_targets.build_executor",
         lambda target: _StubExecutorOkNoVerdict(),
     )
-    pe = PlanExecutor()
-    hop = HopSpec(step_id="s1", description="do a thing", execution_target="stub:test")
+    pe = PlanExecutor(capability_router=_VERZEICHNIS)
+    hop = HopSpec(step_id="s1", description="do a thing", capability="testziel_stub", execution_target="stub:test")
     result = pe._exec_hop(hop, state={})
     assert result.ok is True
     assert result.contract_pass is None
@@ -85,10 +89,10 @@ def test_exec_hop_failing_executor_is_contract_fail(monkeypatch):
         "core.capability_targets.build_executor",
         lambda target: _StubExecutorFails(),
     )
-    pe = PlanExecutor()
+    pe = PlanExecutor(capability_router=_VERZEICHNIS)
     hop = HopSpec(
         step_id="s2", description="do a thing that fails",
-        execution_target="stub:test", retries=1,
+        capability="testziel_stub", execution_target="stub:test", retries=1,
     )
     result = pe._exec_hop(hop, state={})
     assert result.ok is False
@@ -100,7 +104,7 @@ def test_exec_hop_no_execution_target_is_contract_fail():
     # No execution_target and no capability router -> _exec_hop's early
     # "no execution target" return. A hard failure must gate False/-1.0,
     # not fall back to the neutral defaults (None/0.0).
-    pe = PlanExecutor()
+    pe = PlanExecutor(capability_router=_VERZEICHNIS)
     hop = HopSpec(step_id="s4", description="unresolvable hop")
     result = pe._exec_hop(hop, state={})
     assert result.ok is False
@@ -113,10 +117,10 @@ def test_exec_hop_verified_truth_validator_is_contract_pass(monkeypatch):
         "core.capability_targets.build_executor",
         lambda target: _StubExecutorOkNoVerdict(),
     )
-    pe = PlanExecutor(validator=_StubValidator())
+    pe = PlanExecutor(validator=_StubValidator(), capability_router=_VERZEICHNIS)
     hop = HopSpec(
         step_id="s3", description="do a verified thing",
-        execution_target="stub:test",
+        capability="testziel_stub", execution_target="stub:test",
     )
     hop.validator = "truth:whatever"
     result = pe._exec_hop(hop, state={})

@@ -11,6 +11,18 @@ from core.desktop_freigabe import (
 
 ROOT = Path(__file__).resolve().parents[3]
 
+from verzeichnis_attrappe import Verzeichnis, fuer_jeden_ausfuehrer  # noqa: E402  (derselbe Ordner)
+
+# Riegel core/plan_ziele: ein Ziel aus dem Plan gilt nur, wenn es das Ziel der Faehigkeit im
+# Verzeichnis ist. Die Schritte unten tragen ihr Ziel dort ein, wie es im Betrieb stuende.
+_VERZEICHNIS = Verzeichnis()
+
+
+@pytest.fixture(autouse=True)
+def _verzeichnis(monkeypatch):
+    _VERZEICHNIS.eintraege.clear()
+    return fuer_jeden_ausfuehrer(monkeypatch, _VERZEICHNIS)
+
 
 def test_standard_ist_frei():
     assert rueckfrage_an({}) is False
@@ -99,6 +111,7 @@ def test_der_plan_ausfuehrer_nutzt_den_hauptschalter():
 
 def _klick_hop():
     from core.plan_schema import HopSpec, Plan
+    _VERZEICHNIS.eintragen("desktop_skill", "openfang:skill-coordinator")
     return Plan(plan_id="desktop-freigabe-test", intent="click the OK button", rationale="test",
                 hops=[HopSpec(step_id="click", description="click the OK button", capability="desktop_skill",
                               execution_target="openfang:skill-coordinator")])
@@ -269,6 +282,7 @@ def test_app_start_mit_schalter_nur_mit_beleg(herkunft):
 
 def _app_hop(satz="Öffne den Editor"):
     from core.plan_schema import HopSpec, Plan
+    _VERZEICHNIS.eintragen("desktop_app", "direct:core.desktop_app:app")
     return Plan(plan_id="desktop-app-test", intent=satz, rationale="test",
                 hops=[HopSpec(step_id="app", description=satz, capability="desktop_app", arg_template=satz,
                               execution_target="direct:core.desktop_app:app")])
@@ -374,6 +388,7 @@ def test_andere_ziele_sind_kein_app_start(ziel, faehigkeit):
 
 def _hop_mit(ziel, faehigkeit="desktop_app", satz="Öffne den Editor"):
     from core.plan_schema import HopSpec, Plan
+    _VERZEICHNIS.eintragen(faehigkeit, ziel)
     return Plan(plan_id="desktop-app-weg", intent=satz, rationale="test",
                 hops=[HopSpec(step_id="app", description=satz, capability=faehigkeit, arg_template=satz,
                               execution_target=ziel)])

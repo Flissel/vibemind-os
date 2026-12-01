@@ -16,6 +16,7 @@ sys.path.insert(0, str(ROOT / "brain" / "the_brain"))
 
 from core.capability_targets import McpExecutor, resolve_registry_execution_target
 from core.capability_router import CapabilityMatch
+from verzeichnis_attrappe import Verzeichnis, fuer_jeden_ausfuehrer  # noqa: E402  (derselbe Ordner)
 from core.capability_validator import CapabilityValidator
 from core.discourse_engine import DiscourseEngine
 from core.idea_connect_contract import (
@@ -50,7 +51,20 @@ class _Executor:
         return True
 
 
+# Riegel core/plan_ziele: ein veraltetes Ziel mit freien Angaben (direct:, openfang:) gilt nur, wenn es so
+# im Verzeichnis steht. Die Tests unten pruefen, dass der kanonische Weg ein solches Ziel ersetzt; das
+# veraltete Ziel steht deshalb im Verzeichnis, wie in einer alten capabilities.yaml.
+_VERZEICHNIS = Verzeichnis()
+
+
+@pytest.fixture(autouse=True)
+def _verzeichnis(monkeypatch):
+    _VERZEICHNIS.eintraege.clear()
+    return fuer_jeden_ausfuehrer(monkeypatch, _VERZEICHNIS)
+
+
 def _idea_connect_hop(target: str) -> HopSpec:
+    _VERZEICHNIS.eintragen("idea_connect", target)
     return HopSpec(
         step_id="edge-1",
         description="connect durable idea IDs",
