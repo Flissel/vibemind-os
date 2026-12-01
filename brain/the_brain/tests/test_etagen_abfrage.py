@@ -195,3 +195,86 @@ def _quelltext_messlatte() -> str:
     import inspect
 
     return inspect.getsource(dgmod.DecisionGraph.entscheidungen_messlatte)
+
+
+# ── Ein Satz mit seinem Baum ─────────────────────────────────────────────────────────────
+
+def _dg_mit_plan() -> dgmod.DecisionGraph:
+    dg = _dg_mit(_eintrag("a0000001", time.time(), plan_id="plan_abcdef12"))
+    dg.upsert_plan("plan_abcdef12", "erfundener Satz", ok=False, hop_count=2)
+    dg.upsert_hop("plan_abcdef12", "s2", capability="mail_entwurf", target="mcp:x", ok=False, elapsed_s=0.9)
+    dg.upsert_hop("plan_abcdef12", "s1", capability="kontakt_suchen", target="mcp:x", ok=True, elapsed_s=0.4)
+    dg.upsert_tool_calls("plan_abcdef12:s2", [
+        {"seq": 0, "tool": "entwurf_schreiben", "elapsed_ms": 700, "incomplete": True,
+         "approval_status": "requested", "risk_level": "heikel",
+         "input": {"an": "erfundener Empfaenger"}, "result": {"text": "erfundener Entwurf"}}])
+    return dg
+
+
+def test_baum_eines_satzes_mit_plan_und_schritten_in_reihenfolge():
+    baum = _dg_mit_plan().satz_baum("a0000001")
+    assert set(baum) == {"zeile", "plan", "schritte", "bereichs_spur"}
+    assert baum["zeile"]["trace_id"] == "a0000001" and set(baum["zeile"]) == SCHLUESSEL
+    assert baum["plan"] == {"id": "plan_abcdef12", "ok": False, "hop_count": 2, "ts": baum["plan"]["ts"]}
+    assert [(s["step_id"], s["capability"], s["ok"]) for s in baum["schritte"]] == [
+        ("s1", "kontakt_suchen", True), ("s2", "mail_entwurf", False)]
+    assert baum["schritte"][0]["elapsed_s"] == 0.4 and baum["schritte"][0]["werkzeuge"] == []
+    assert baum["bereichs_spur"] is None
+
+
+def test_werkzeuge_nur_mit_gespeicherten_kennzahlen_nie_mit_eingabe_oder_ergebnis():
+    (werkzeug,) = _dg_mit_plan().satz_baum("a0000001")["schritte"][1]["werkzeuge"]
+    assert set(werkzeug) == {"tool", "kind", "mcp_server", "elapsed_ms", "incomplete", "approval_status",
+                             "risk_level"}
+    assert (werkzeug["tool"], werkzeug["incomplete"], werkzeug["approval_status"], werkzeug["risk_level"]) == (
+        "entwurf_schreiben", True, "requested", "heikel")
+    assert "erfunden" not in json.dumps(werkzeug, ensure_ascii=False)
+
+
+def test_baum_ohne_plan_hat_keine_schritte():
+    baum = _dg_mit(_eintrag("a0000002", time.time())).satz_baum("a0000002")
+    assert baum["plan"] is None and baum["schritte"] == []
+
+
+def test_unbekannter_satz():
+    assert dgmod.DecisionGraph().satz_baum("a0000009") is None
+
+
+@pytest.mark.parametrize("kennung, status", [
+    ("a0000001", 200), ("a0000009", 404), ("x" * 80, 400), ("Kunde%20Mustermann", 400), ("a..b0001", 400),
+    # Ein Schraegstrich in der Kennung trifft gar keine Route: 404 vom Rahmenwerk, ohne Inhalt.
+    ("..%2F..", 404),
+])
+def test_route_satz_status(kennung, status):
+    r = _client(_dg_mit_plan()).get(f"/api/decision_graph/satz/{kennung}", headers=ANSICHT)
+    assert r.status_code == status
+
+
+def test_route_satz_mit_ansicht_kopf_zeigt_text_und_rueckmeldung():
+    daten = _client(_dg_mit_plan()).get("/api/decision_graph/satz/a0000001", headers=ANSICHT).json()
+    assert daten["text_ausgeblendet"] is False
+    assert daten["zeile"]["text"] == "erfundener Satz a0000001"
+    assert daten["zeile"]["rueckmeldung"] == "erfundene Antwort"
+    assert [s["capability"] for s in daten["schritte"]] == ["kontakt_suchen", "mail_entwurf"]
+
+
+def test_route_satz_ohne_ansicht_kopf_hat_keinen_text():
+    r = _client(_dg_mit_plan()).get("/api/decision_graph/satz/a0000001")
+    assert r.status_code == 200 and r.json()["text_ausgeblendet"] is True
+    assert "erfunden" not in r.text
+
+
+def test_route_satz_meldet_einen_fehler_ohne_inhalt(monkeypatch):
+    def kaputt(*_a, **_k):
+        raise RuntimeError("erfundener Satz im Fehlertext")
+
+    monkeypatch.setattr(dgmod.DecisionGraph, "satz_baum", kaputt)
+    r = _client(_dg_mit_plan()).get("/api/decision_graph/satz/a0000001", headers=ANSICHT)
+    assert r.status_code == 503 and "erfunden" not in r.text
+
+
+def test_route_satz_ohne_graph():
+    app = FastAPI()
+    app.include_router(intro.router)
+    r = TestClient(app, base_url="http://localhost:5000").get("/api/decision_graph/satz/a0000001", headers=ANSICHT)
+    assert r.status_code == 404

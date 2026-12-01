@@ -2341,6 +2341,46 @@ async def decision_graph_etagen(request: Request, seit_s: str = "86400", limit: 
                                        verbunden=bool(getattr(dg, "_connected", False))))
 
 
+_SCHRITT_KENNUNG = re.compile(r"^[A-Za-z0-9_-]{1,24}$")
+
+
+def satz_antwort(baum: Dict[str, Any], *, darf_text: bool) -> Dict[str, Any]:
+    """Die Antwort von /api/decision_graph/satz/{trace_id} aus ``DecisionGraph.satz_baum``.
+    Ohne Texterlaubnis: Zeile ohne Satzanfang und Rueckmeldung, Kennungen undurchsichtig."""
+    out = dict(baum)
+    out["text_ausgeblendet"] = not darf_text
+    if darf_text:
+        return out
+    out["zeile"] = _zeile_ohne_text(baum.get("zeile") or {})
+    plan = baum.get("plan")
+    out["plan"] = dict(plan, id=_undurchsichtig(plan.get("id"))) if isinstance(plan, dict) else None
+    out["schritte"] = [
+        dict(s, step_id=s["step_id"] if _SCHRITT_KENNUNG.match(str(s.get("step_id") or "")) else f"s{nr}")
+        for nr, s in enumerate(baum.get("schritte") or [], start=1) if isinstance(s, dict)]
+    return out
+
+
+@router.get("/api/decision_graph/satz/{trace_id}")
+async def decision_graph_satz(request: Request, trace_id: str):
+    """Ein Satz mit seinem Baum (Entscheidung, Plan, Schritte, Werkzeugaufrufe) fuer die flache
+    Ansicht. 400 bei einer Kennung in falscher Form, 404 wenn unbekannt, 503 bei einem Fehler."""
+    if not _SPUR_FORM.match(trace_id or ""):
+        return JSONResponse({"error": "Kennung in falscher Form"}, status_code=400)
+    dg = getattr(request.app.state, "decision_graph", None)
+    if dg is None:
+        return JSONResponse({"error": "unbekannt"}, status_code=404)
+    import asyncio as _asyncio
+
+    try:
+        baum = await _asyncio.get_running_loop().run_in_executor(None, dg.satz_baum, trace_id)
+    except Exception as e:  # noqa: BLE001 - der Fehlertext kann Inhalt tragen und geht nicht hinaus
+        logger.warning(f"[etagen] Satz-Abfrage gescheitert: {type(e).__name__}")
+        return JSONResponse({"error": "Abfrage gescheitert"}, status_code=503)
+    if baum is None:
+        return JSONResponse({"error": "unbekannt"}, status_code=404)
+    return JSONResponse(satz_antwort(baum, darf_text=_ansicht_darf_text(request)))
+
+
 @router.get("/api/satz/schema")
 async def satz_schema():
     """Der Vertrag fuer Ereignis und Entscheidung als JSON-Schema (core/satz_ereignis.py).

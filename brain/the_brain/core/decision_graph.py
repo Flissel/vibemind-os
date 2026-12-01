@@ -1422,6 +1422,124 @@ class DecisionGraph:
         zeilen.sort(key=lambda z: z["ts"], reverse=True)
         return {"quelle": "spiegel", "gesamt": None, "zeilen": zeilen[:limit]}
 
+    _SATZ_CYPHER = """
+        MATCH (s:Satz {id: $trace_id})-[:ENTSCHIEDEN_DURCH]->(e:Entscheidung)
+        OPTIONAL MATCH (e)-[:WAEHLT]->(b:Bereich)
+        WITH s, e, head(collect(b.id)) AS bereich
+        OPTIONAL MATCH (e)-[:FUEHRT_ZU]->(p:Plan)
+        WITH s, e, bereich, head(collect(p)) AS p
+        RETURN s.id AS trace_id, e.ts AS ts, s.reiter AS reiter, s.laenge AS laenge, s.text AS text,
+               e.weg AS weg, e.stufe AS stufe, e.ok AS ok, e.dauer_ms AS dauer_ms,
+               bereich, e.bereich_quelle AS bereich_quelle,
+               e.faehigkeit AS faehigkeit, e.schritte AS schritte,
+               e.stufen_etage AS stufen_etage, e.stufen_station AS stufen_station,
+               e.stufen_ms AS stufen_ms,
+               e.urteil AS urteil, e.soll_bereich AS soll_bereich,
+               e.wusste AS wusste, e.eingabe_art AS eingabe_art,
+               e.kontext_hinweise AS kontext_hinweise,
+               e.rueckmeldung AS rueckmeldung, e.rueckmeldung_laenge AS rueckmeldung_laenge,
+               p.id AS plan_id, p.ok AS plan_ok, p.hop_count AS plan_hop_count, p.ts AS plan_ts
+        LIMIT 1
+        """
+    # Eingabe und Ergebnis der Werkzeugaufrufe (input_json, result_json) werden nie gelesen.
+    _SATZ_SCHRITTE_CYPHER = """
+        MATCH (p:Plan {id: $plan_id})-[:HAS_HOP]->(h:Hop)
+        OPTIONAL MATCH (h)-[r:USED_TOOL]->(tc:ToolCall)
+        WITH h, r, tc ORDER BY r.seq
+        RETURN h.step_id AS step_id, h.capability AS capability, h.target AS target, h.ok AS ok,
+               h.elapsed_s AS elapsed_s,
+               collect(CASE WHEN tc IS NULL THEN null ELSE {
+                   tool: tc.tool, kind: tc.tool_kind, mcp_server: tc.mcp_server,
+                   elapsed_ms: tc.elapsed_ms, incomplete: tc.incomplete,
+                   approval_status: tc.approval_status, risk_level: tc.risk_level} END) AS werkzeuge
+        """
+
+    @staticmethod
+    def _schritt_rang(step_id: Any) -> tuple:
+        """Reihenfolge der Schritte: nach der Zahl in der Kennung (s2 vor s10), dann nach Namen."""
+        text = str(step_id or "")
+        ziffern = "".join(c for c in text if c.isdigit())
+        return (int(ziffern) if ziffern else 10 ** 9, text)
+
+    @staticmethod
+    def _werkzeug(w: Dict[str, Any]) -> Dict[str, Any]:
+        dauer = w.get("elapsed_ms")
+        return {
+            "tool": str(w.get("tool") or ""),
+            "kind": str(w.get("kind") or w.get("tool_kind") or ""),
+            "mcp_server": str(w.get("mcp_server") or ""),
+            "elapsed_ms": float(dauer) if isinstance(dauer, (int, float)) and not isinstance(dauer, bool) else None,
+            "incomplete": bool(w.get("incomplete") or False),
+            "approval_status": str(w.get("approval_status") or "none"),
+            "risk_level": str(w.get("risk_level") or "none"),
+        }
+
+    @classmethod
+    def _schritt(cls, h: Dict[str, Any], werkzeuge: List[Dict[str, Any]]) -> Dict[str, Any]:
+        dauer = h.get("elapsed_s")
+        return {
+            "step_id": str(h.get("step_id") or ""),
+            "capability": str(h.get("capability") or ""),
+            "target": str(h.get("target") or ""),
+            "ok": h.get("ok") if isinstance(h.get("ok"), bool) else None,
+            "elapsed_s": float(dauer) if isinstance(dauer, (int, float)) and not isinstance(dauer, bool) else None,
+            "werkzeuge": [cls._werkzeug(w) for w in werkzeuge if isinstance(w, dict)],
+        }
+
+    @classmethod
+    def _baum(cls, zeile_roh: Dict[str, Any], plan: Optional[Dict[str, Any]],
+              schritte: List[Dict[str, Any]]) -> Dict[str, Any]:
+        schritte = sorted(schritte, key=lambda s: cls._schritt_rang(s.get("step_id")))
+        dauern = [s["elapsed_s"] for s in schritte if isinstance(s.get("elapsed_s"), float)]
+        return {
+            "zeile": cls._etagen_zeile(zeile_roh, len(schritte), sum(dauern) if dauern else None),
+            "plan": plan,
+            "schritte": schritte,
+            # Baustufe B (Bereichs-Spur): was der Agent des Bereichs getan hat. Bis dahin leer.
+            "bereichs_spur": None,
+        }
+
+    def satz_baum(self, trace_id: str) -> Optional[Dict[str, Any]]:
+        """Ein Satz mit Entscheidung, Plan, Schritten und Werkzeugaufrufen, ``None`` wenn
+        unbekannt. Erst der Spiegel, dann Neo4j. Wirft bei einem Neo4j-Fehler."""
+        trace_id = str(trace_id or "")
+        if not trace_id:
+            return None
+        eid = f"ent_{trace_id}"
+        for w in reversed(list(self._mem_entscheidungen)):
+            if w.get("eid") != eid:
+                continue
+            plan_id = w.get("plan_id")
+            mem_plan = self._mem_plans.get(plan_id) if plan_id else None
+            plan = ({"id": plan_id, "ok": mem_plan.get("ok"), "hop_count": mem_plan.get("hop_count"),
+                     "ts": mem_plan.get("ts")} if mem_plan else None)
+            zu_hop: Dict[str, List[Dict[str, Any]]] = {}
+            for kante in sorted(list(self._mem_used_tool), key=lambda k: int(k.get("seq") or 0)):
+                aufruf = self._mem_tool_calls.get(kante.get("target"))
+                if aufruf:
+                    zu_hop.setdefault(str(kante.get("source")), []).append(aufruf)
+            schritte = [self._schritt(h, zu_hop.get(str(h.get("id")), []))
+                        for h in list(self._mem_hops.values()) if plan_id and h.get("plan_id") == plan_id]
+            return self._baum(w, plan, schritte)
+        if not self._connected:
+            return None
+        try:
+            with self._driver.session() as s:
+                rec = s.run(self._SATZ_CYPHER, trace_id=trace_id).single()
+                if not rec:
+                    return None
+                zeile = dict(rec)
+                plan, schritte = None, []
+                if zeile.get("plan_id"):
+                    plan = {"id": zeile["plan_id"], "ok": zeile.get("plan_ok"),
+                            "hop_count": zeile.get("plan_hop_count"), "ts": zeile.get("plan_ts")}
+                    schritte = [self._schritt(h, h.get("werkzeuge") or [])
+                                for h in s.run(self._SATZ_SCHRITTE_CYPHER, plan_id=zeile["plan_id"]).data()]
+            return self._baum(zeile, plan, schritte)
+        except Exception:
+            self.stats_counters["errors"] += 1
+            raise
+
     _MESS_FELDER = ("ts", "weg", "stufe", "ok", "dauer_ms", "bereich", "stufen_etage", "stufen_ms")
 
     def entscheidungen_messlatte(self, seit_ts: float, limit: int = 5000) -> Dict[str, Any]:
