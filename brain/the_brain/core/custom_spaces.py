@@ -333,3 +333,106 @@ def sieht_aus_wie_custom(text: Any) -> bool:
     """Beginnt der Satz mit ``custom.``? Nur wahr, wenn ueberhaupt ein Custom Space geladen ist:
     ohne Zusatzdatei kennt das Gehirn das Wort nicht und behandelt den Satz wie jeden anderen."""
     return bool(laden()) and isinstance(text, str) and text.strip().startswith("custom.")
+
+
+# ── Den Satz erkennen und die Angaben pruefen ─────────────────────────────────────────────
+
+MAX_SATZ = 4000
+MAX_PFADWERT = 100
+KEIN_OBJEKT = "Die Angaben sind kein JSON-Objekt."
+
+
+class AngabeFehler(ValueError):
+    """Die Angaben passen nicht zur Faehigkeit. ``grund`` ist ein fester Satz ohne den Wert."""
+
+    def __init__(self, grund: str) -> None:
+        super().__init__(grund)
+        self.grund = grund
+
+
+@dataclass(frozen=True)
+class Aufruf:
+    methode: str
+    adresse: str
+    abfrage: Dict[str, str]
+    koerper: Optional[Dict[str, Any]]
+
+
+def aus_satz(satz: Any) -> Optional[Tuple[str, Any]]:
+    """Ist der Satz genau der Name einer Faehigkeit, allein oder gefolgt von einem JSON-Objekt?
+
+    ``(name, angaben)`` mit einem Objekt (leer, wenn nichts folgt); ``(name, None)``, wenn etwas
+    anderes als ein JSON-Objekt folgt; ``None`` fuer jeden anderen Satz. Gross- und Kleinschreibung
+    zaehlt. Keine Muster, keine Aehnlichkeit: das Gehirn raet hier nichts. Wirft nie."""
+    if not isinstance(satz, str):
+        return None
+    text = satz.strip()
+    if not text:
+        return None
+    teile = text.split(None, 1)
+    name = teile[0]
+    if faehigkeit(name) is None:
+        return None
+    if len(teile) == 1:
+        return name, {}
+    if len(text) > MAX_SATZ:
+        return name, None
+    try:
+        angaben = json.loads(teile[1])
+    except Exception:  # noqa: BLE001 - kein JSON, zu tief verschachtelt
+        return name, None
+    return name, (angaben if isinstance(angaben, dict) else None)
+
+
+def _wert(p: Parameter, wert: Any) -> Any:
+    """Der gepruefte Wert eines Parameters; wirft AngabeFehler bei falscher Form."""
+    falsch = AngabeFehler(f"Angabe hat die falsche Form: {p.name}.")
+    if p.typ == "string":
+        if not isinstance(wert, str) or len(wert) > MAX_TEXT:
+            raise falsch
+    elif p.typ == "boolean":
+        if not isinstance(wert, bool):
+            raise falsch
+    elif p.typ == "integer":
+        if not isinstance(wert, int) or isinstance(wert, bool):
+            raise falsch
+    else:                                               # number
+        if isinstance(wert, bool) or not isinstance(wert, (int, float)):
+            raise falsch
+        if isinstance(wert, float) and (wert != wert or wert in (float("inf"), float("-inf"))):
+            raise falsch
+    return wert
+
+
+def _als_text(wert: Any) -> str:
+    if isinstance(wert, bool):
+        return "true" if wert else "false"
+    return str(wert)
+
+
+def aufruf(f: Faehigkeit, basis: str, angaben: Any) -> Aufruf:
+    """Der eine HTTP-Aufruf zu einer Faehigkeit: Adresse nur aus der geprueften Basis und dem
+    geprueften Pfad, Angaben nur aus der Liste der Parameter. Was dort nicht steht, faellt weg.
+    Platzhalter im Pfad werden kodiert und koennen die Route nicht aendern. Wirft AngabeFehler."""
+    if not isinstance(angaben, dict):
+        raise AngabeFehler(KEIN_OBJEKT)
+    werte: Dict[str, Any] = {}
+    for p in f.parameter:
+        roh = angaben.get(p.name)
+        if roh is None:
+            if p.pflicht:
+                raise AngabeFehler(f"Angabe fehlt: {p.name}.")
+            continue
+        werte[p.name] = _wert(p, roh)
+
+    pfad = f.pfad
+    for platz in _PLATZHALTER.findall(f.pfad):
+        text = _als_text(werte.pop(platz))
+        if not text or len(text) > MAX_PFADWERT or not text.strip(".") or text != text.strip():
+            raise AngabeFehler(f"Angabe hat die falsche Form: {platz}.")
+        kodiert = urllib.parse.quote(text, safe="").replace(".", "%2E")
+        pfad = pfad.replace("{" + platz + "}", kodiert)
+
+    if f.methode in ("GET", "DELETE"):
+        return Aufruf(f.methode, basis + pfad, {k: _als_text(v) for k, v in werte.items()}, None)
+    return Aufruf(f.methode, basis + pfad, {}, dict(werte))

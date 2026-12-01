@@ -212,3 +212,84 @@ def test_die_registry_bleibt_unberuehrt(datei):
     assert not any(k.startswith("custom") for k in vertrag.spaces)
     assert not any(e.startswith("custom.") for e in vertrag.event_space_map)
     assert not any(n.startswith("custom") for n in space_routing_head.SPACE_NAMES)
+
+
+# ── Aufgabe 3: Satz erkennen und Angaben pruefen ────────────────────────────────────────
+
+def test_der_satz_ist_genau_der_name(datei):
+    assert cs.aus_satz("custom.belege_kosten.liste") == ("custom.belege_kosten.liste", {})
+    assert cs.aus_satz("  custom.belege_kosten.liste  ") == ("custom.belege_kosten.liste", {})
+    assert cs.aus_satz('custom.belege_kosten.anlegen {"betrag": 12.5}') == ("custom.belege_kosten.anlegen", {"betrag": 12.5})
+
+
+@pytest.mark.parametrize("satz", ["Custom.belege_kosten.liste", "zeig custom.belege_kosten.liste", "custom.belege_kosten.list",
+                                  "custom.belege_kosten.gibts_nicht", "custom.belege_kosten.liste bitte", "", None, 7,
+                                  "custom.belege_kosten.liste " + "x" * 5000])
+
+def test_alles_andere_ist_kein_custom_satz_oder_traegt_keine_angaben(datei, satz):
+    ergebnis = cs.aus_satz(satz)
+    assert ergebnis is None or ergebnis[1] is None
+
+
+@pytest.mark.parametrize("rest", ['[1, 2]', '"text"', '7', '{"a": ', 'bitte'])
+
+def test_angaben_die_kein_objekt_sind(datei, rest):
+    assert cs.aus_satz("custom.belege_kosten.anlegen " + rest) == ("custom.belege_kosten.anlegen", None)
+
+def _f(name): return cs.faehigkeit("custom.belege_kosten." + name)
+BASIS = "http://198.51.100.7:6201"
+
+
+def test_lesen_geht_in_die_abfrage_schreiben_in_den_koerper(datei):
+    a = cs.aufruf(_f("liste"), BASIS, {"monat": "2026-11", "fremd": "weg", "_intent": "erfunden"})
+    assert (a.methode, a.adresse, a.abfrage, a.koerper) == ("GET", BASIS + "/api/belege", {"monat": "2026-11"}, None)
+    b = cs.aufruf(_f("anlegen"), BASIS, {"betrag": 12, "text": "erfundener Text", "fremd": {"x": 1}})
+    assert (b.methode, b.adresse, b.abfrage, b.koerper) == ("POST", BASIS + "/api/belege", {}, {"betrag": 12, "text": "erfundener Text"})
+
+
+def test_platzhalter_im_pfad(datei):
+    assert cs.aufruf(_f("zeigen"), BASIS, {"id": 42}).adresse == BASIS + "/api/belege/42"
+
+
+@pytest.mark.parametrize("wert", ["../../admin", "a/b", "x?y=1", "x#y", "a b", "%2e%2e", "a.b"])
+
+def test_ein_wert_im_pfad_kann_die_route_nicht_aendern(datei, wert):
+    f = dataclasses.replace(_f("zeigen"), parameter=(cs.Parameter("id", "string", True),))
+    adresse = cs.aufruf(f, BASIS, {"id": wert}).adresse
+    abschnitte = adresse[len(BASIS):].split("/")
+    assert abschnitte[:3] == ["", "api", "belege"] and len(abschnitte) == 4
+    assert abschnitte[3] == urllib.parse.quote(wert, safe="").replace(".", "%2E") and "." not in abschnitte[3]
+    assert "?" not in adresse[len(BASIS):] and "#" not in adresse[len(BASIS):]
+
+
+@pytest.mark.parametrize("wert", ["", "x" * 101, ".", "..", "..."])
+
+def test_leerer_zu_langer_oder_reiner_punkt_wert_im_pfad_ist_falsche_form(datei, wert):
+    f = dataclasses.replace(_f("zeigen"), parameter=(cs.Parameter("id", "string", True),))
+    with pytest.raises(cs.AngabeFehler):
+        cs.aufruf(f, BASIS, {"id": wert})
+
+
+@pytest.mark.parametrize("angaben, grund", [
+    ({}, "Angabe fehlt: betrag."), ({"betrag": "12"}, "Angabe hat die falsche Form: betrag."),
+    ({"betrag": True}, "Angabe hat die falsche Form: betrag."), ({"betrag": float("nan")}, "Angabe hat die falsche Form: betrag."),
+    ({"betrag": 1, "text": 5}, "Angabe hat die falsche Form: text."), ({"betrag": 1, "text": "x" * 501}, "Angabe hat die falsche Form: text."),
+    ({"betrag": {"x": 1}}, "Angabe hat die falsche Form: betrag."), (None, "Die Angaben sind kein JSON-Objekt."),
+    ("text", "Die Angaben sind kein JSON-Objekt."),
+])
+
+def test_falsche_angaben_werden_mit_einem_klaren_satz_abgelehnt(datei, angaben, grund):
+    with pytest.raises(cs.AngabeFehler) as fehler:
+        cs.aufruf(_f("anlegen"), BASIS, angaben)
+    assert fehler.value.grund == grund
+
+
+def test_ganze_zahl_ist_keine_kommazahl_und_kein_wahrheitswert(datei):
+    for falsch in (4.5, True, "4", ""):
+        with pytest.raises(cs.AngabeFehler):
+            cs.aufruf(_f("zeigen"), BASIS, {"id": falsch})
+
+
+def test_wahrheitswerte_in_der_abfrage(datei):
+    f = dataclasses.replace(_f("liste"), parameter=(cs.Parameter("offen", "boolean", False),))
+    assert cs.aufruf(f, BASIS, {"offen": True}).abfrage == {"offen": "true"}
