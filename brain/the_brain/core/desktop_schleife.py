@@ -307,6 +307,12 @@ def fuehre_aufgabe(
                 meldung = str(fehler)
                 if meldung.startswith("not_aus"):
                     return abschluss("abgebrochen", "not_aus", "Angehalten ueber die Datei STOP.")
+                if meldung.startswith("gesperrt"):
+                    # Der Werkzeug-Dienst hat im Moment des Schritts ein gesperrtes Fenster gefunden
+                    # und die Aufgabe selbst beendet.
+                    return abschluss("abgebrochen", "fenster_gesperrt",
+                                     "Das aktive Fenster steht auf der Sperrliste; dort arbeitet die Schleife nicht.",
+                                     schon_beendet=True)
                 if meldung.startswith("aufgabe_beendet") or meldung.startswith("schritte_erschoepft"):
                     return abschluss("abgebrochen", "von_aussen_beendet", meldung, schon_beendet=True)
                 return abschluss("fehlgeschlagen", "schritt_abgelehnt", meldung)

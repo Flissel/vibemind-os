@@ -2071,3 +2071,46 @@ def test_der_agentenstrom_wird_als_utf8_gelesen(monkeypatch):
     ergebnis = OpenFangExecutor("openfang:hermes-desktop", nur_text=True)._call_streaming("agent-x", "frage", 5)
     assert ergebnis["response"] == text
     assert "â" not in ergebnis["response"] and "Ã" not in ergebnis["response"]
+
+
+# ── Sperrliste im Moment des Schritts (Lauf 50, 01.12.2026) ──────────────────────────────────────
+
+
+def test_fenster_wird_nach_dem_blick_gesperrt_kein_schritt_und_ende_mit_grund(echt):
+    kennung = echt.start()
+
+    def agent(nachricht):
+        # Waehrend der Agent ueberlegt, liegt ein Fenster der Sperrliste vorn.
+        echt.vorn = {"programm": "keepass.exe", "titel": "Tresor", "hwnd": 7}
+        return j(aktion="click", x=100, y=200, ziel="Editor", warum="öffnen")
+
+    ergebnis = echt.lauf(kennung, agent)
+    assert (ergebnis["zustand"], ergebnis["grund"], ergebnis["agentenlaeufe"]) == ("abgebrochen", "fenster_gesperrt", 1)
+    assert echt.dienst_aufrufe == []
+    buch = echt.buch(kennung)
+    assert (buch["zustand"], buch["ergebnis"]) == ("abgebrochen", echt.server.SCHRITT_GESPERRT)
+    assert [(s["ok"], s["echt"]) for s in buch["schritte"]] == [(False, False)]
+
+
+def test_reiter_mit_zugangsdaten_taucht_nach_dem_blick_auf_kein_schritt(echt):
+    kennung = echt.start()
+
+    def agent(nachricht):
+        # Erfundener Name. Das Programm stellt gerade einen alten Reiter wieder her.
+        echt.eintraege = [{"name": ".env.beispiel-credentials", "control_type": "TabItemControl",
+                           "bounds": {"left": 300, "top": 5, "width": 80, "height": 20}}]
+        return j(aktion="click", x=100, y=200, ziel="Editor", warum="öffnen")
+
+    ergebnis = echt.lauf(kennung, agent)
+    assert (ergebnis["zustand"], ergebnis["grund"]) == ("abgebrochen", "fenster_gesperrt")
+    assert echt.dienst_aufrufe == []
+    assert echt.buch(kennung)["zustand"] == "abgebrochen"
+
+
+def test_reiter_mit_zugangsdaten_schon_beim_blick_der_agent_wird_nicht_gefragt(echt):
+    echt.eintraege = [{"name": "zugang.kdbx", "control_type": "TabItemControl",
+                       "bounds": {"left": 300, "top": 5, "width": 80, "height": 20}}]
+    kennung = echt.start()
+    ergebnis = echt.lauf(kennung, echt.agent_mit())
+    assert (ergebnis["zustand"], ergebnis["grund"], ergebnis["agentenlaeufe"]) == ("abgebrochen", "fenster_gesperrt", 0)
+    assert echt.fragen == [] and echt.dienst_aufrufe == []

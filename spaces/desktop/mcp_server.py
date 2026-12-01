@@ -696,6 +696,10 @@ def _schritt_auftrag(arguments: Mapping[str, Any]) -> tuple[str, dict[str, Any],
     raise ToolError("eingabe_ungueltig: action muss eine von " + ", ".join(ARTEN) + " sein")
 
 
+SCHRITT_GESPERRT = ("Das aktive Fenster steht auf der Sperrliste (Kennwort, Bank, Anmeldung, privat oder eine "
+                    "Datei mit Zugangsdaten); dort wird nichts geklickt und nichts getippt.")
+
+
 def _task_step(arguments: Mapping[str, Any]) -> dict[str, Any]:
     art, ins_buch, an_dienst, pfad = _schritt_auftrag(arguments)
     kennung = arguments.get("task_id")
@@ -706,6 +710,31 @@ def _task_step(arguments: Mapping[str, Any]) -> dict[str, Any]:
     aufgabe, begonnen = aufgaben.schritt_beginnen(kennung, art=art, angaben=ins_buch, braucht_blick=art not in OHNE_HANDLUNG)
 
     start = time.monotonic()
+    # Sperrliste im Moment des Schritts (Lauf 50): Geprueft wurde bisher nur beim Lesen. Wechselt
+    # danach das aktive Fenster oder der Reiter, traefe der Schritt etwas, das niemand gesehen hat.
+    # Vor jedem handelnden Schritt laeuft deshalb dieselbe Pruefung wie vor dem Lesen, auch im
+    # Trockenlauf. Der Schritt steht dann als nicht ausgefuehrt im Aufgabenbuch.
+    if art not in OHNE_HANDLUNG:
+        try:
+            frei = _aktives_fenster() is not None
+            pruef_fehler = ""
+        except ToolError as exc:
+            frei, pruef_fehler = False, str(exc)
+        if not frei:
+            gesperrt = not pruef_fehler
+            schritt = aufgaben.schritt_abschliessen(
+                kennung, begonnen["nr"], ok=False, echt=False,
+                meldung="gesperrt: aktives Fenster auf der Sperrliste" if gesperrt else pruef_fehler,
+                dauer_ms=int((time.monotonic() - start) * 1000))
+            if not gesperrt:
+                # Elemente nicht pruefbar: kein Schritt, die Aufgabe laeuft weiter (wie ein Dienstfehler).
+                return {"task_id": kennung, "schritt": schritt}
+            try:
+                aufgaben.beenden(kennung, zustand="abgebrochen", ergebnis=SCHRITT_GESPERRT)
+            except aufgaben.AufgabenFehler:
+                pass  # schon beendet: der Schritt bleibt abgelehnt
+            raise ToolError("gesperrt: " + SCHRITT_GESPERRT)
+
     ok, echt, meldung = True, False, "ausgeführt"
     try:
         if art == "wait":

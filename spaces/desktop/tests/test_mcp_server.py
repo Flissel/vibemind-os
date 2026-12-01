@@ -131,7 +131,8 @@ class DesktopMcpServerTests(unittest.TestCase):
         antwort = self.server.call_tool(
             "desktop_task_step", {"task_id": kennung, "action": "click", "x": 10, "y": 20, "why": "Startknopf"}
         )
-        self.assertEqual(self.aufrufe, [])
+        # Gefragt wird nur nach den Elementen (Sperrliste im Moment des Schritts); gesendet wird nichts.
+        self.assertEqual(self.aufrufe, [("GET", "/api/mcp/elements?max_elements=200", None)])
         self.assertTrue(antwort["schritt"]["meldung"].startswith("trocken"))
         self.assertEqual(antwort["schritt"]["angaben"], {"x": 10, "y": 20, "warum": "Startknopf"})
 
@@ -256,7 +257,9 @@ class DesktopMcpServerTests(unittest.TestCase):
         Path(self.ordner.name, "STOP").write_text("", encoding="utf-8")
         with self.assertRaisesRegex(self.server.ToolError, "^not_aus"):
             self.server.call_tool("desktop_task_step", {"task_id": kennung, "action": "click", "x": 2, "y": 2})
-        self.assertEqual(len(self.aufrufe), 1)
+        # ein Schritt: einmal die Sperrliste geprueft, einmal gesendet; der angehaltene fragt gar nichts
+        self.assertEqual([a[:2] for a in self.aufrufe],
+                         [("GET", "/api/mcp/elements?max_elements=200"), ("POST", "/api/mcp/click")])
         self.assertEqual(len(self.server.call_tool("desktop_task_status", {"task_id": kennung})["schritte"]), 1)
 
     def test_dry_steps_are_marked_as_not_real(self) -> None:
@@ -494,6 +497,120 @@ class DesktopMcpServerTests(unittest.TestCase):
         self.assertTrue(self.server.call_tool("desktop_elements", {})["gesperrt"])
         with self.assertRaisesRegex(self.server.ToolError, "^nicht_hingesehen"):
             self.server.call_tool("desktop_task_step", {"task_id": kennung, "action": "key", "key": "enter"})
+
+    # ── Sperrliste im Moment des Schritts (Lauf 50) ──────────────────────────────────────────────
+
+    def _schritt_mit(self, kennung, elemente_antwort, schritt=None):
+        """Ein Schritt gegen einen Dienst, der diese Elemente meldet; gibt (Fehler|Antwort, Aufrufe)."""
+        self.http.stop()
+        gefragt = []
+
+        def dienst(method, pfad, body=None, *, timeout):
+            gefragt.append((method, pfad.split("?")[0]))
+            if pfad.startswith("/api/mcp/elements"):
+                if isinstance(elemente_antwort, Exception):
+                    raise elemente_antwort
+                return elemente_antwort
+            return {"success": True}
+
+        try:
+            with mock.patch.object(self.server, "_http", side_effect=dienst):
+                try:
+                    return self.server.call_tool(
+                        "desktop_task_step", {"task_id": kennung, **(schritt or {"action": "type", "text": "hallo"})}), gefragt
+                except self.server.ToolError as exc:
+                    return exc, gefragt
+        finally:
+            self.http.start()
+
+    def _gesperrt_geprueft(self, kennung, ergebnis, gefragt):
+        self.assertIsInstance(ergebnis, self.server.ToolError)
+        self.assertTrue(str(ergebnis).startswith("gesperrt: "), str(ergebnis))
+        self.assertNotIn("POST", [g[0] for g in gefragt])
+        stand = self.server.call_tool("desktop_task_status", {"task_id": kennung})
+        self.assertEqual(stand["zustand"], "abgebrochen")
+        self.assertEqual(stand["ergebnis"], self.server.SCHRITT_GESPERRT)
+        letzter = stand["schritte"][-1]
+        self.assertEqual((letzter["ok"], letzter["echt"]), (False, False))
+        self.assertTrue(letzter["meldung"].startswith("gesperrt"))
+
+    def test_a_step_is_refused_when_the_active_window_became_blocked_after_the_look(self) -> None:
+        # Hingesehen wurde auf ein freies Fenster; danach liegt ein Fenster der Sperrliste vorn.
+        os.environ["VIBEMIND_DESKTOP_AUSFUEHREN"] = "1"
+        kennung = self.start()
+        self.vorn = {"programm": "keepass.exe", "titel": "Tresor", "hwnd": 7}
+        with self.assertRaisesRegex(self.server.ToolError, "^gesperrt: "):
+            self.server.call_tool("desktop_task_step", {"task_id": kennung, "action": "type", "text": "hallo"})
+        self.assertEqual(self.aufrufe, [])  # am Programm gesperrt: der Dienst wird nicht einmal gefragt
+        stand = self.server.call_tool("desktop_task_status", {"task_id": kennung})
+        self.assertEqual((stand["zustand"], stand["ergebnis"]), ("abgebrochen", self.server.SCHRITT_GESPERRT))
+
+    def test_a_step_is_refused_when_a_tab_with_a_credentials_file_is_open(self) -> None:
+        # Titel und Programm unverfaenglich; ein nicht aktiver Reiter traegt die Datei mit Zugangsdaten.
+        os.environ["VIBEMIND_DESKTOP_AUSFUEHREN"] = "1"
+        kennung = self.start()
+        reiter = [{"name": "notiz.txt", "control_type": "TabItemControl"},
+                  {"name": ".env.beispiel-credentials", "control_type": "TabItemControl"}]
+        ergebnis, gefragt = self._schritt_mit(
+            kennung, {"success": True, "window": {"title": "notiz.txt – Editor"}, "elements": reiter})
+        self.assertEqual(gefragt, [("GET", "/api/mcp/elements")])
+        self._gesperrt_geprueft(kennung, ergebnis, gefragt)
+
+    def _kennwortfeld_nach_dem_blick(self, schritt) -> None:
+        # Je Test eine Aufgabe: Kennungen sortieren nur sekundengenau.
+        os.environ["VIBEMIND_DESKTOP_AUSFUEHREN"] = "1"
+        kennung = self.start()
+        feld = {"name": "", "control_type": "EditControl", "is_password": True,
+                "bounds": {"left": 5, "top": 5, "width": 50, "height": 20}}
+        ergebnis, gefragt = self._schritt_mit(
+            kennung, {"success": True, "window": {"title": "Seite"}, "elements": self._knoepfe(150) + [feld]}, schritt)
+        self._gesperrt_geprueft(kennung, ergebnis, gefragt)
+
+    def test_a_click_is_refused_when_a_password_field_appeared_after_the_look(self) -> None:
+        self._kennwortfeld_nach_dem_blick({"action": "click", "x": 3, "y": 4})
+
+    def test_a_key_is_refused_when_a_password_field_appeared_after_the_look(self) -> None:
+        self._kennwortfeld_nach_dem_blick({"action": "key", "key": "enter"})
+
+    def test_a_hotkey_is_refused_when_a_password_field_appeared_after_the_look(self) -> None:
+        self._kennwortfeld_nach_dem_blick({"action": "hotkey", "keys": ["ctrl", "v"]})
+
+    def test_a_scroll_is_refused_when_a_password_field_appeared_after_the_look(self) -> None:
+        self._kennwortfeld_nach_dem_blick({"action": "scroll", "direction": "down", "amount": 1})
+
+    def test_the_block_check_also_runs_in_a_dry_run(self) -> None:
+        kennung = self.start()  # ohne VIBEMIND_DESKTOP_AUSFUEHREN
+        ergebnis, gefragt = self._schritt_mit(
+            kennung, {"success": True, "window": {"title": "zugang.kdbx – Tresor"}, "elements": []})
+        self._gesperrt_geprueft(kennung, ergebnis, gefragt)
+
+    def test_a_step_is_not_sent_when_the_elements_cannot_be_checked(self) -> None:
+        # Lieber kein Schritt als ein Schritt ins Ungewisse. Die Aufgabe laeuft weiter.
+        os.environ["VIBEMIND_DESKTOP_AUSFUEHREN"] = "1"
+        kennung = self.start()
+        for antwort in ({"success": False}, self.server.ToolError("dienst_fehler: aus")):
+            ergebnis, gefragt = self._schritt_mit(kennung, antwort)
+            self.assertEqual(gefragt, [("GET", "/api/mcp/elements")])
+            self.assertEqual((ergebnis["schritt"]["ok"], ergebnis["schritt"]["echt"]), (False, False))
+            self.assertTrue(ergebnis["schritt"]["meldung"].startswith("dienst_fehler"))
+            self.blick()
+        self.assertEqual(self.server.call_tool("desktop_task_status", {"task_id": kennung})["zustand"], "laeuft")
+
+    def test_waiting_needs_no_block_check(self) -> None:
+        kennung = self.start()
+        self.vorn = {"programm": "keepass.exe", "titel": "Tresor", "hwnd": 7}
+        self.server.call_tool("desktop_task_step", {"task_id": kennung, "action": "wait", "seconds": 0})
+        self.assertEqual(self.aufrufe, [])
+        self.assertEqual(self.server.call_tool("desktop_task_status", {"task_id": kennung})["zustand"], "laeuft")
+
+    def test_the_task_book_checks_still_come_first(self) -> None:
+        # Not-Aus und fehlender Blick werden gemeldet, bevor irgendein Dienst gefragt wird.
+        kennung = self.server.call_tool("desktop_task_start", {"task": "Reihenfolge"})["id"]
+        self.vorn = {"programm": "keepass.exe", "titel": "Tresor", "hwnd": 7}
+        with self.assertRaisesRegex(self.server.ToolError, "^nicht_hingesehen"):
+            self.server.call_tool("desktop_task_step", {"task_id": kennung, "action": "key", "key": "enter"})
+        self.assertEqual(self.aufrufe, [])
+        self.assertEqual(self.server.call_tool("desktop_task_status", {"task_id": kennung})["zustand"], "laeuft")
 
     def test_the_element_check_may_take_longer_than_other_reads(self) -> None:
         # Der erste Zugriff auf ein frisch gestartetes Fenster brauchte gemessen rund 30 s.
