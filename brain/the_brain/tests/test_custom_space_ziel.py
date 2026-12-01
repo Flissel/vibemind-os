@@ -468,3 +468,110 @@ def test_nach_jedem_ausgang_ist_die_verbindung_zu(space, server, monkeypatch):
     server.troepfeln(sekunden=3); rufen("liste")
     server.kopf_troepfeln(sekunden=3); rufen("liste")
     assert len(offen) == 5 and all(s.fileno() == -1 for s in offen)
+
+
+# ── Der Riegel im allgemeinen HTTP-Ziel (Befund der Sicherheitspruefung nach dem Zusammenfuehren) ──
+# Der erste Riegel verglich den Hostnamen der genannten Adresse. Zwei Wege fuehrten daran vorbei:
+# eine Umleitung von einer erlaubten Adresse auf einen Custom Space, und ein anderer Name fuer
+# denselben Rechner. Jetzt gilt: Sobald Custom Spaces geladen sind, erreicht das allgemeine Ziel
+# ihre Ports auf KEINEM Host, und jede Umleitung wird vor dem naechsten Sprung geprueft.
+
+@pytest.fixture
+def space_auf_eigenem_port(server, zweiter_server, tmp_path, monkeypatch):
+    """``server`` ist der Custom Space, ``zweiter_server`` irgendein anderer Dienst. Nur der Port des
+    Custom Space gilt als Custom-Port."""
+    pfad = tmp_path / "custom-spaces.json"
+    pfad.write_text(json.dumps({"gehirn": [{**EINTRAG, "basis": server.adresse}]}), encoding="utf-8")
+    monkeypatch.setenv(cs.DATEI_ENV, str(pfad))
+    monkeypatch.delenv(cs.HOST_ENV, raising=False)
+    monkeypatch.setattr(cs, "_im_container", lambda: False)
+    monkeypatch.setattr(cs, "PORTS", (server.port,))
+    for name in ("HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("NO_PROXY", "127.0.0.1,localhost")
+    assert len(cs.laden(neu=True)) == 1
+    yield server
+    monkeypatch.delenv(cs.DATEI_ENV, raising=False)
+    cs.laden(neu=True)
+
+
+def _allgemein(adresse: str, methode: str = "GET"):
+    from core import capability_targets as ct
+    return ct.build_executor(f"http:{methode}:{adresse}").call_with_arg({})
+
+
+def test_eine_umleitung_auf_einen_custom_space_wird_nicht_verfolgt(space_auf_eigenem_port, zweiter_server):
+    space = space_auf_eigenem_port
+    space.antwort(200, {"geheim": "erfundener Inhalt"})
+    zweiter_server.weiterleitung(302, space.adresse + "/api/belege")
+    r = _allgemein(zweiter_server.adresse + "/irgendwas")
+    assert r["ok"] is False and cs.NUR_FESTER_WEG in r["error"]
+    assert len(zweiter_server.anfragen) == 1 and space.anfragen == []
+    assert "erfunden" not in json.dumps(r, ensure_ascii=False)
+
+
+@pytest.mark.parametrize("status", [301, 302, 303, 307, 308])
+def test_jede_art_von_umleitung_wird_geprueft(space_auf_eigenem_port, zweiter_server, status):
+    space = space_auf_eigenem_port
+    zweiter_server.weiterleitung(status, space.adresse + "/api/belege")
+    r = _allgemein(zweiter_server.adresse + "/x", "POST")
+    assert r["ok"] is False and space.anfragen == []
+
+
+def test_eine_umleitung_mit_relativem_ziel_auf_denselben_dienst_laeuft_weiter(space_auf_eigenem_port, zweiter_server):
+    """Der Riegel soll nur die Custom Spaces schuetzen, nicht jede Umleitung verbieten."""
+    zweiter_server.weiterleitung(302, "/zweite")
+
+    class _ErstUmleitenDannAntworten(list):
+        """Die erste Anfrage bekommt die Umleitung, jede weitere die Antwort."""
+        def append(self, wert):
+            list.append(self, wert)
+            if len(self) == 2:
+                zweiter_server.antwort(200, {"ok": True})
+
+    zweiter_server.anfragen = _ErstUmleitenDannAntworten()
+    r = _allgemein(zweiter_server.adresse + "/erste")
+    assert r["ok"] is True and r["result"] == {"ok": True}
+    assert [a.pfad for a in zweiter_server.anfragen] == ["/erste", "/zweite"]
+    assert space_auf_eigenem_port.anfragen == []
+
+
+@pytest.mark.parametrize("host", ["127.0.0.1", "localhost", "LOCALHOST", "127.1", "2130706433", "0x7f.0.0.1",
+                                  "[::1]", "[::ffff:127.0.0.1]", "beispiel.invalid", "nutzer:wort@127.0.0.1"])
+def test_die_ports_der_custom_spaces_sind_auf_jedem_host_gesperrt(space_auf_eigenem_port, host):
+    """Ein anderer Name oder eine andere Schreibweise fuer denselben Rechner oeffnet nichts."""
+    space = space_auf_eigenem_port
+    r = _allgemein(f"http://{host}:{space.port}/api/belege")
+    assert r["ok"] is False and cs.NUR_FESTER_WEG in r["error"] and space.anfragen == []
+
+
+def test_geprueft_wird_die_adresse_die_wirklich_gerufen_wird(space_auf_eigenem_port):
+    """Dieselbe Zerlegung wie die Bibliothek, die sendet: kein Unterschied zwischen Pruefen und Rufen."""
+    port = space_auf_eigenem_port.port
+    for adresse in (f"http://127.0.0.1:{port}", f"http://127.0.0.1:{port}/", f"HTTP://127.0.0.1:{port}/x?y=1#z",
+                    f"http://127.0.0.1:{port}?x=1", f"http://a@127.0.0.1:{port}/", f"http://a:b@127.0.0.1:{port}",
+                    f"http://127.0.0.1:0{port}/"):
+        assert cs.ist_adresse_eines_custom_space(adresse) is True, adresse
+    for adresse in ("http://127.0.0.1/", "https://127.0.0.1/", f"http://127.0.0.1:{port + 1}/",
+                    f"http://127.0.0.1/pfad:{port}/", f"http://127.0.0.1/?p={port}", f"http://127.0.0.1/#:{port}"):
+        assert cs.ist_adresse_eines_custom_space(adresse) is False, adresse
+    for kaputt in ("http://[::1", "http://127.0.0.1:99999999/", "http://127.0.0.1:port/", "", None, 7):
+        assert cs.ist_adresse_eines_custom_space(kaputt) in (True, False)       # wirft nie
+
+
+def test_ein_anderer_dienst_bleibt_ueber_das_allgemeine_ziel_erreichbar(space_auf_eigenem_port, zweiter_server):
+    zweiter_server.antwort(200, {"ok": True})
+    r = _allgemein(zweiter_server.adresse + "/x")
+    assert r["ok"] is True and len(zweiter_server.anfragen) == 1 and space_auf_eigenem_port.anfragen == []
+
+
+def test_ohne_zusatzdatei_folgt_das_allgemeine_ziel_umleitungen_wie_bisher(server, zweiter_server, monkeypatch):
+    monkeypatch.delenv(cs.DATEI_ENV, raising=False)
+    cs.laden(neu=True)
+    for name in ("HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("NO_PROXY", "127.0.0.1,localhost")
+    server.antwort(200, {"ok": True})
+    zweiter_server.weiterleitung(302, server.adresse + "/api/belege")
+    r = _allgemein(zweiter_server.adresse + "/x")
+    assert r["ok"] is True and len(server.anfragen) == 1

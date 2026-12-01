@@ -226,19 +226,19 @@ class HttpExecutor(_BaseRemoteExecutor):
         self.url = url
 
     def _call(self, payload: Dict[str, Any]) -> Any:
+        timeout = float(os.environ.get("CAPABILITY_HTTP_TIMEOUT_S", "30"))
         # Ein Custom Space (core/custom_spaces.py) ist nur ueber seinen festen Weg erreichbar. Dieses
-        # allgemeine Ziel nimmt jede Adresse; ohne den Riegel riefe ein mitgebrachter Plan einen
-        # Custom Space ohne Beleg, und dessen Antwort ginge in Protokoll und Synthese. Ohne
-        # geladene Custom Spaces greift er nie.
+        # allgemeine Ziel nimmt jede Adresse; ohne Riegel riefe ein mitgebrachter Plan einen Custom
+        # Space ohne Beleg, und dessen Antwort ginge in Protokoll und Synthese. Ohne geladene
+        # Custom Spaces bleibt alles, wie es war.
         try:
             from . import custom_spaces as _custom_spaces
-            _gesperrt = _custom_spaces.ist_adresse_eines_custom_space(self.url)
+            _riegel = bool(_custom_spaces.laden())
         except Exception:  # noqa: BLE001
-            _gesperrt = False
-        if _gesperrt:
-            raise PermissionError(_custom_spaces.NUR_FESTER_WEG)
-        timeout = float(os.environ.get("CAPABILITY_HTTP_TIMEOUT_S", "30"))
-        if self.method in ("GET", "DELETE"):
+            _riegel = False
+        if _riegel:
+            resp = self._senden_mit_riegel(payload, timeout, _custom_spaces)
+        elif self.method in ("GET", "DELETE"):
             resp = requests.request(self.method, self.url, params=payload, timeout=timeout)
         else:
             resp = requests.request(self.method, self.url, json=payload, timeout=timeout)
@@ -247,6 +247,37 @@ class HttpExecutor(_BaseRemoteExecutor):
         if ct.startswith("application/json"):
             return resp.json()
         return resp.text
+
+
+    def _senden_mit_riegel(self, payload: Dict[str, Any], timeout: float, custom_spaces: Any) -> Any:
+        """Wie ``requests.request``, aber kein Sprung fuehrt auf einen Port der Custom Spaces.
+
+        Geprueft wird die Adresse, die wirklich gerufen wird: erst die fertig vorbereitete Anfrage
+        (nach dem Anhaengen der Abfrage), dann vor JEDEM weiteren Sprung das Ziel der Umleitung.
+        Die Pruefung der Umleitung laeuft als Haken an der Antwort, bevor die Bibliothek ihr folgt.
+        Verglichen wird der Port, nicht der Name (``custom_spaces.ist_adresse_eines_custom_space``)."""
+        def umleitung_pruefen(antwort: Any, *_a: Any, **_k: Any) -> Any:
+            if antwort.is_redirect or antwort.is_permanent_redirect:
+                ziel = requests.compat.urljoin(antwort.url, antwort.headers.get("location") or "")
+                if custom_spaces.ist_adresse_eines_custom_space(ziel):
+                    raise PermissionError(custom_spaces.NUR_FESTER_WEG)
+            return antwort
+
+        sitzung = requests.Session()
+        try:
+            if self.method in ("GET", "DELETE"):
+                anfrage = requests.Request(self.method, self.url, params=payload,
+                                           hooks={"response": [umleitung_pruefen]})
+            else:
+                anfrage = requests.Request(self.method, self.url, json=payload,
+                                           hooks={"response": [umleitung_pruefen]})
+            vorbereitet = sitzung.prepare_request(anfrage)
+            if custom_spaces.ist_adresse_eines_custom_space(vorbereitet.url):
+                raise PermissionError(custom_spaces.NUR_FESTER_WEG)
+            umgebung = sitzung.merge_environment_settings(vorbereitet.url, {}, None, None, None)
+            return sitzung.send(vorbereitet, timeout=timeout, **umgebung)
+        finally:
+            sitzung.close()
 
 
 class N8nExecutor(_BaseRemoteExecutor):

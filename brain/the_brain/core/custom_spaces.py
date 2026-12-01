@@ -335,28 +335,35 @@ def basis_von(f: Faehigkeit) -> Optional[str]:
 
 
 def ist_adresse_eines_custom_space(adresse: Any) -> bool:
-    """Zeigt diese Adresse auf einen Custom Space (sein Host, Port 6201 bis 6203)? Das allgemeine
-    HTTP-Ziel des Gehirns (``http:<METHODE>:<adresse>``) lehnt solche Adressen ab: sonst erreichte
-    ein mitgebrachter Plan einen Custom Space ohne Beleg, und dessen Antwort ginge in Protokoll und
-    Synthese. Ohne geladene Custom Spaces immer ``False``. Ein anderer Name fuer denselben Rechner
-    wird nicht erkannt; das ist ein Riegel fuer den geraden Weg, kein Ersatz fuer das Tor."""
+    """Zeigt diese Adresse auf einen Port der Custom Spaces (6201 bis 6203), gleich auf welchem Host?
+
+    Das allgemeine HTTP-Ziel des Gehirns (``http:<METHODE>:<adresse>``) ruft solche Adressen nicht,
+    sobald Custom Spaces geladen sind, und folgt keiner Umleitung dorthin
+    (core/capability_targets.HttpExecutor). Sonst erreichte ein mitgebrachter Plan einen Custom
+    Space ohne Beleg, und dessen Antwort ginge in Protokoll und Synthese.
+
+    Gezaehlt wird der Port, nicht der Name: Ein anderer Name, eine andere Schreibweise der Adresse
+    oder eine umgebogene Namensaufloesung fuer denselben Rechner oeffnet so nichts. Zerlegt wird
+    mit demselben Werkzeug wie beim Senden (urllib3), damit Pruefen und Rufen dieselbe Adresse
+    sehen. Eine Adresse, die sich nicht zerlegen laesst, gilt als gesperrt; die Bibliothek koennte
+    sie ohnehin nicht rufen. Ohne geladene Custom Spaces immer ``False``."""
     try:
-        spaces = laden()
-        if not spaces or not isinstance(adresse, str) or not adresse.strip():
+        if not laden() or not isinstance(adresse, str) or not adresse.strip():
             return False
         text = adresse.strip()
         if "://" not in text:
             text = "http://" + text.lstrip("/")
-        teile = urllib.parse.urlsplit(text)
-        host = (teile.hostname or "").lower()
-        port = teile.port if teile.port is not None else (443 if teile.scheme.lower() == "https" else 80)
-        hosts = {(urllib.parse.urlsplit(s.basis).hostname or "").lower() for s in spaces}
-        eigener = os.environ.get(HOST_ENV, "").strip().lower()
-        if eigener:
-            hosts.add(eigener)
-        if LOKAL in hosts or not _im_container():
-            hosts |= {LOKAL, "localhost", "::1", "0.0.0.0"}
-        return bool(host) and host in hosts and port in PORTS
+        try:
+            from urllib3.util import parse_url
+
+            teile = parse_url(text)
+            port = teile.port
+            schema = (teile.scheme or "http").lower()
+        except Exception:  # noqa: BLE001 - nicht zerlegbar: geschlossen
+            return True
+        if port is None:
+            port = 443 if schema == "https" else 80
+        return int(port) in PORTS
     except Exception:  # noqa: BLE001
         return False
 
