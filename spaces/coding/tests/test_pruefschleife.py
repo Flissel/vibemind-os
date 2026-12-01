@@ -424,6 +424,31 @@ def test_ohne_ersetzte_vorschau_kein_hinweis(fakes: Callable[..., Fakes]) -> Non
     assert "vorschau_ersetzt" not in r and "ersetzt" not in r["satz"] and "hinweis" not in f.gemeldet[0]
 
 
+def test_spiegeln_startet_die_app_neu_und_wartet_bis_sie_gesund_ist(monkeypatch: pytest.MonkeyPatch) -> None:
+    neu: List[str] = []
+    lagen = [{"laeuft": True, "gesund": "starting"}, {"laeuft": True, "gesund": "healthy"}]
+    monkeypatch.setattr(pruefschleife.vorschau, "spiegeln", lambda *a, **k: {"gespiegelt": True})
+    monkeypatch.setattr(pruefschleife.sandbox_modul, "app_neu_starten",
+                        lambda kennung: neu.append(kennung) or {"neu_gestartet": True})
+    monkeypatch.setattr(pruefschleife.vorschau, "lage", lambda *a, **k: lagen.pop(0))
+    monkeypatch.setattr(pruefschleife.time, "sleep", lambda s: None)
+    pruefschleife.Sandbox().spiegeln(ID)
+    assert neu == [ID] and lagen == []
+
+
+def test_spiegeln_ohne_erfolg_startet_nichts_neu_und_neustartfehler_stoert_nicht(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(pruefschleife.vorschau, "spiegeln", lambda *a, **k: {"gespiegelt": False, "grund": "x"})
+    monkeypatch.setattr(pruefschleife.sandbox_modul, "app_neu_starten", lambda k: pytest.fail("kein Neustart"))
+    pruefschleife.Sandbox().spiegeln(ID)
+    monkeypatch.setattr(pruefschleife.vorschau, "spiegeln", lambda *a, **k: {"gespiegelt": True})
+
+    def wirft(kennung: str) -> Dict[str, Any]:
+        raise OSError("docker fehlt")
+
+    monkeypatch.setattr(pruefschleife.sandbox_modul, "app_neu_starten", wirft)
+    pruefschleife.Sandbox().spiegeln(ID)  # wirft nicht
+
+
 def test_offen_hat_hoechstens_fuenf_kurze_eintraege(fakes: Callable[..., Fakes]) -> None:
     viele = {**ROT, "funktionen": [{**ROT["funktionen"][0], "name": f"Funktion {i} " + "x" * 300} for i in range(9)]}
     f = fakes(befunde=[viele] * 5)
