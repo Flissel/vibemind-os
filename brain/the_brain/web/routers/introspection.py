@@ -2210,7 +2210,11 @@ def _ansicht_darf_text(request: Request) -> bool:
 #   Bereich:  bereich:<App-Kennung> (entscheidung_graph._kennung, Registry-Kennungen)
 # Cluster, Hops (<plan>:<step_id>), Werkzeugaufrufe (<hop>::<seq>::<tool>) und alle
 # Kanten-Kennungen werden immer ersetzt.
-_SPUR = r"[0-9a-f][0-9a-f-]{5,63}"
+# Die Kennung eines Satzes hat zwei Formen, beide inhaltsfrei: die UUID, die die App mitschickt,
+# und "tr_" mit zwoelf Hex-Zeichen, die multihop_execute selbst vergibt, wenn keine mitkommt.
+# Bis 01.12.2026 stand hier nur die erste; die Satz-Route antwortete dann fuer zwei von drei
+# Saetzen mit 400, und ausserhalb der Ansicht wurden deren Kennungen ersetzt.
+_SPUR = r"(?:tr_[0-9a-f]{12}|[0-9a-f][0-9a-f-]{5,63})"
 _INHALTSFREIE_KENNUNG = re.compile(
     r"^(?:"
     r"plan_[0-9a-f]{8,32}"
