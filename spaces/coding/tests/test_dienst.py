@@ -803,3 +803,17 @@ def test_seite_hat_den_knopf_und_setzt_keine_fremde_adresse() -> None:
     assert "Als eigenen Space übernehmen" in skript and "/seite/custom/befoerdern" in skript
     assert "/seite/custom/entfernen" in skript and "confirm(" in skript
     assert ".href" not in skript            # die Adresse des Space erscheint als Text, nie als Link aus Daten
+    assert skript.count(".src") == 2        # nur Vorschaubild und Vorschaurahmen, keine neue Quelle aus Daten
+    # F5: laufender Eintrag zeigt Marke und Satz, die letzte Meldung eines Klicks bleibt sichtbar,
+    # "Space entfernen" auch fuer gescheiterte Eintraege, beide Werte von neue_fassung gelten als in Arbeit.
+    assert '"Dein Space läuft. Nach einem Neustart der App erscheint er dort."' in skript
+    assert '"Fassung " + eintrag.marke' in skript
+    assert 'const NEUE_FASSUNG_IN_ARBEIT = ["wird_befoerdert", "wird_gestartet"];' in skript
+    assert 'entfernen.hidden = !((zustand === "laeuft" && !neu) || zustand === "gescheitert");' in skript
+    assert "if (customMeldung.auftrag === stand.auftrag && customMeldung.satz)" in skript
+    assert "textContent" in skript and "createTextNode" in skript
+    # F6: eine neue Fassung ersetzt den laufenden Space erst nach einem ausdruecklichen Ja.
+    assert '"Neue Fassung übernehmen"' in skript and '"Als eigenen Space übernehmen"' in skript
+    assert ('"„" + titel + "“ läuft schon als eigener Space (Fassung " + marke + "). Durch die neue Fassung '
+            'ersetzen? Seine Daten bleiben erhalten."') in skript
+    assert '"Achtung: Der laufende Space stammt aus einem anderen Auftrag. "' in skript

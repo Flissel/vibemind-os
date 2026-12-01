@@ -262,7 +262,7 @@ def _ablauf(kennung: str, titel: str, auftrag_id: str, ziel: Path, adresse: str,
         if problem:
             raise custom_laufzeit.LaufzeitFehler(problem)
         custom_ablage.setzen(kennung, zustand="laeuft", url=f"http://{adresse}:{port}/", marke=marke, zeit=time.time(),
-                             auftrag=auftrag_id, titel=titel, neue_fassung=None, aufraeumen_offen=False)
+                             auftrag=auftrag_id, titel=titel, neue_fassung=None, aufraeumen_offen=False, satz="")
     except Exception as fehler:  # noqa: BLE001 - jede Ausnahme beendet den Ablauf
         grund = _grund(fehler, "Beförderung")
         _log.warning("Beförderung von %s gescheitert: %s", kennung, type(fehler).__name__)

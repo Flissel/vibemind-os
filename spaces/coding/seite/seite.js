@@ -720,6 +720,7 @@ document.getElementById("vorschau-starten").addEventListener("click", starteVors
 // Die Adresse eines laufenden Space steht als Text da, nie als Link und nie als Rahmen.
 
 const IN_ARBEIT = ["wird_befoerdert", "wird_entfernt"];
+const NEUE_FASSUNG_IN_ARBEIT = ["wird_befoerdert", "wird_gestartet"];
 let customStand = { an: false, spaces: [] };
 let customGeladenFuer = null;    // für welchen Lauf /api/custom zuletzt gelesen wurde
 let customStandAuftrag = null;   // der Stand des gewählten Auftrags, an dem der Knopf hängt
@@ -730,7 +731,16 @@ function customEintrag(stand) {
 }
 
 function customInArbeit() {
-  return (customStand.spaces || []).some((e) => IN_ARBEIT.includes(e.zustand) || e.neue_fassung === "wird_befoerdert");
+  return (customStand.spaces || []).some((e) => IN_ARBEIT.includes(e.zustand) || NEUE_FASSUNG_IN_ARBEIT.includes(e.neue_fassung));
+}
+
+// Mehrere Zeilen nur als Textknoten mit Umbruch dazwischen: Daten erreichen das DOM nie als HTML.
+function zeilenSetzen(element, zeilen) {
+  element.textContent = "";
+  zeilen.forEach((zeile, i) => {
+    if (i > 0) element.appendChild(document.createElement("br"));
+    element.appendChild(document.createTextNode(zeile));
+  });
 }
 
 async function ladeCustom(stand) {
@@ -763,19 +773,28 @@ function zeigeCustom(stand) {
   if (!sichtbar) return;
   const eintrag = customEintrag(stand);
   const zustand = eintrag ? eintrag.zustand : null;
-  const neu = Boolean(eintrag && eintrag.neue_fassung === "wird_befoerdert");
+  const neu = Boolean(eintrag && NEUE_FASSUNG_IN_ARBEIT.includes(eintrag.neue_fassung));
   const inArbeit = IN_ARBEIT.includes(zustand) || neu;
-  let text = "";
-  if (zustand === "laeuft" && !neu) text = "Dein Space läuft. Nach einem Neustart der App erscheint er dort.";
-  else if (eintrag && (inArbeit || zustand === "gescheitert")) text = eintrag.satz || "";
-  else if (customMeldung.auftrag === stand.auftrag) text = customMeldung.satz;
-  satz.textContent = text;
-  satz.hidden = !text;
+  const zeilen = [];
+  if (zustand === "laeuft" && !neu) {
+    zeilen.push("Dein Space läuft. Nach einem Neustart der App erscheint er dort.");
+    if (eintrag.marke) zeilen.push("Fassung " + eintrag.marke);
+    if (eintrag.satz) zeilen.push(eintrag.satz);   // z. B. warum eine neue Fassung nicht übernommen wurde
+  } else if (eintrag && (inArbeit || zustand === "gescheitert") && eintrag.satz) {
+    zeilen.push(eintrag.satz);
+  }
+  // Die letzte Meldung eines Klicks (etwa ein 409-Satz) bleibt sichtbar, auch wenn es einen Eintrag gibt.
+  if (customMeldung.auftrag === stand.auftrag && customMeldung.satz) {
+    if (!zeilen.includes(customMeldung.satz)) zeilen.push(customMeldung.satz);
+  }
+  zeilenSetzen(satz, zeilen);
+  satz.hidden = zeilen.length === 0;
   const zeigtAdresse = Boolean(eintrag && eintrag.url && (zustand === "laeuft" || neu));
   adresse.textContent = zeigtAdresse ? eintrag.url : "";
   adresse.hidden = !zeigtAdresse;
+  befoerdern.textContent = zustand === "laeuft" ? "Neue Fassung übernehmen" : "Als eigenen Space übernehmen";
   befoerdern.hidden = !(stand.befoerderbar.ja && !inArbeit);
-  entfernen.hidden = !(zustand === "laeuft" && !neu);
+  entfernen.hidden = !((zustand === "laeuft" && !neu) || zustand === "gescheitert");
 }
 
 async function customSenden(pfad, daten) {
@@ -796,7 +815,18 @@ async function customSenden(pfad, daten) {
 }
 
 document.getElementById("custom-befoerdern").addEventListener("click", () => {
-  if (gewaehlt) customSenden("/seite/custom/befoerdern", { auftrag: gewaehlt });
+  if (!gewaehlt) return;
+  const stand = customStandAuftrag;
+  const eintrag = stand && customEintrag(stand);
+  if (eintrag && eintrag.zustand === "laeuft") {
+    // Eine neue Fassung ersetzt den laufenden Space: nur nach einem ausdrücklichen Ja.
+    const titel = eintrag.titel || stand.titel || eintrag.kennung;
+    const marke = eintrag.marke || "unbekannt";
+    let frage = "„" + titel + "“ läuft schon als eigener Space (Fassung " + marke + "). Durch die neue Fassung ersetzen? Seine Daten bleiben erhalten.";
+    if (eintrag.auftrag !== gewaehlt) frage = "Achtung: Der laufende Space stammt aus einem anderen Auftrag. " + frage;
+    if (!confirm(frage)) return;
+  }
+  customSenden("/seite/custom/befoerdern", { auftrag: gewaehlt });
 });
 
 document.getElementById("custom-entfernen").addEventListener("click", () => {

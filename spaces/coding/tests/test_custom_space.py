@@ -385,6 +385,14 @@ def test_neue_fassung_scheitert_vor_starten_die_alte_laeuft_weiter(auftrag, schr
     assert len(custom_ablage.fuer_app(custom_ablage.lesen())) == 1
 
 
+def test_gelungene_befoerderung_leert_den_satz(auftrag, schritte) -> None:
+    _laufend()
+    custom_ablage.setzen("notizen", satz="Die neue Fassung ließ sich nicht befördern: x Die bisherige Fassung läuft weiter.")
+    schritte.marke = "v2"
+    eintrag = custom_space.befoerdern(auftrag, im_hintergrund=False, schritte=schritte)
+    assert eintrag["zustand"] == "laeuft" and eintrag["marke"] == "v2" and eintrag["satz"] == ""
+
+
 def test_neue_fassung_scheitert_beim_satz_schreiben_vor_starten(auftrag, schritte, monkeypatch) -> None:
     _laufend()
     echt = custom_ablage.setzen
