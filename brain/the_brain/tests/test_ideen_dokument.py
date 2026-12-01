@@ -164,10 +164,13 @@ def test_budget_grenze_aus_umgebung_wunsch_und_obergrenze(monkeypatch) -> None:
 def test_budget_ueber_der_grenze_startet_nichts(monkeypatch) -> None:
     monkeypatch.setattr(dok, "KARTEN_JE_TEIL", 1)
     monkeypatch.setenv("IDEEN_WHITEPAPER_MAX_LAEUFE", "2")
-    with pytest.raises(RueckwegFehler, match=r"bräuchte 4 Läufe; die Grenze ist 2.*mit bis zu 4 Läufen"):
+    # vier Abschnitte und der Schlusslauf (Kurzfassung)
+    with pytest.raises(RueckwegFehler, match=r"bräuchte 5 Läufe; die Grenze ist 2.*mit bis zu 5 Läufen"):
         _vorbereiten()
-    _, rueckweg = _vorbereiten(arg={"bubble_id": BUBBLE["id"], "max_laeufe": 4})
-    assert len(rueckweg["teile"]) == 4 and rueckweg["budget"] == 4
+    with pytest.raises(RueckwegFehler, match=r"bräuchte 5 Läufe; die Grenze ist 4"):
+        _vorbereiten(arg={"bubble_id": BUBBLE["id"], "max_laeufe": 4})
+    _, rueckweg = _vorbereiten(arg={"bubble_id": BUBBLE["id"], "max_laeufe": 5})
+    assert len(rueckweg["teile"]) == 4 and rueckweg["budget"] == 5
 
 
 # ── Anlegen ──────────────────────────────────────────────────────────────
@@ -319,19 +322,37 @@ def test_white_paper_kette_legt_teil_fuer_teil_an_und_schreibt_am_ende_einmal(mo
     assert weiter["index"] == 1 and weiter["fertig"][0]["text"] == "Text zu „Bühnenplan“ im Teil 1."
 
     p2 = dok.verarbeiten(_auftrag(weiter, _abschnitt(2), "f0000002", "s1/teil2"), **bauen(None), jetzt=jetzt)
+    assert p2["rueckweg"] == "weiter" and p2["verified"] is True
+    assert p2["meldung"] == "White Paper: Abschnitt 2 von 2 fertig; jetzt die Kurzfassung."
+    assert ideen.aufrufe == []                                                # noch immer nichts geschrieben
+    dritter = angelegt[1]
+    assert dritter["hop_id"] == "s1/schluss" and dritter["agent"] == "brain-ideas"
+    assert "Vertrag: abschnitt, Schluss" in dritter["auftrag"] and "genau 2 Ueberschriften" in dritter["auftrag"]
+    assert "[Kapitel 2] bisherige Ueberschrift: Teil 2" in dritter["auftrag"]
+    assert "a000000" not in dritter["auftrag"]                                # nie Kennungen an das Modell
+    schluss = dritter["uebergabe"]["rueckweg"]
+    assert schluss["schluss"] is True and len(schluss["fertig"]) == 2 and schluss["index"] == 1
+    assert dok.rueckweg_aus({"uebergabe": {"rueckweg": schluss}}).get("ungueltig") is None
+
+    ergebnis = json.dumps({"kurzfassung": ["Worum es geht.", "Was offen ist."],
+                           "ueberschriften": ["Bühne und Licht", "Geld und Recherche"]})
+    p2 = dok.verarbeiten(_auftrag(schluss, ergebnis, "f0000003", "s1/schluss"), **bauen(None), jetzt=jetzt)
     assert p2["rueckweg"] == "geschrieben" and p2["verified"] is True
-    assert "2 Abschnitte, 1 Karte ohne Inhalt genannt" in p2["meldung"]
+    assert "2 Abschnitte, 1 Karte ohne Inhalt genannt, mit Kurzfassung" in p2["meldung"]
     ((ereignis, argumente),) = ideen.aufrufe
     assert ereignis == "idea.document" and argumente["id"] == DOK_ID and argumente["art"] == "white_paper"
     assert argumente["quellen"][0] == "a0000001"
     text = argumente["content"]
-    for teil in ("# White Paper: Stadtfest", "## Inhalt", "1. Einleitung\n2. Teil 1\n", "## Einleitung",
-                 "## Teil 1", "## Teil 2", "*Grundlage: „Sponsoren“.*", "## Anhang", "**Helferliste**",
+    for teil in ("# White Paper: Stadtfest", "## Inhalt", "1. Kurzfassung\n2. Einleitung\n3. Bühne und Licht\n",
+                 "## Kurzfassung\n\nWorum es geht.\n\nWas offen ist.\n\n## Einleitung",
+                 "## Bühne und Licht", "## Geld und Recherche", "*Grundlage: „Sponsoren“.*", "## Anhang",
+                 "**Helferliste**",
                  "## Karten ohne Inhalt", "- „Strom Anschluss“", "## Quellen",
                  "1. Stadtanzeiger – https://example.org/fest", "Erstellt am 23.11.2026"):
         assert teil in text, teil
-    assert text.index("## Teil 1") < text.index("## Teil 2") < text.index("## Anhang")
-    assert len(angelegt) == 1                                                 # kein dritter Auftrag
+    assert "## Teil 1" not in text                                            # der Schlusslauf benennt die Kapitel
+    assert text.index("## Bühne und Licht") < text.index("## Geld und Recherche") < text.index("## Anhang")
+    assert len(angelegt) == 2                                                 # zwei Folgeauftraege, kein weiterer
 
 
 def test_ungueltiger_teil_haelt_das_white_paper_nach_dem_zweiten_versuch_an() -> None:
@@ -722,7 +743,7 @@ def test_plan_ausfuehrer_meldet_budget_als_satz(monkeypatch) -> None:
     ergebnis = PlanExecutor()._exec_hop(hop, {}, plan_ctx={"plan_id": "p", "plan_intent": "x",
                                                            "antwortkanal": {"art": "api"}})
     assert ergebnis.ok is False
-    assert fehlersatz(ergebnis.error, "idea_whitepaper").startswith("Das White Paper bräuchte 4 Läufe")
+    assert fehlersatz(ergebnis.error, "idea_whitepaper").startswith("Das White Paper bräuchte 5 Läufe")
 
 
 # ── Punkt 9 (Lauf 5): Urteil ueber die Bubble als Auftrag ueber den Rueckweg ──
@@ -1105,3 +1126,136 @@ def test_white_paper_lesen_im_router_ohne_werkzeug() -> None:
     block = quelle[quelle.index('treffer.get("ereignis") == "idea.whitepaper_lesen"'):][:800]
     assert 'white_paper_teil if "teil" in treffer["argumente"] else white_paper_gliederung' in block
     assert "lesen=DatenbankLesen()" in block and "except RueckwegFehler" in block
+
+
+# ── White Paper: Unterbaeume, Schlusslauf, Wurzel-Kandidaten ─────────────
+
+def _kette_bis_schluss(monkeypatch):
+    monkeypatch.setattr(dok, "KARTEN_JE_TEIL", 2)
+    _, rueckweg = _vorbereiten()
+    ideen, angelegt = Ideen(), []
+    bauen = _anschluss(ideen, angelegt=angelegt)
+    dok.verarbeiten(_auftrag(rueckweg, _abschnitt(1)), **bauen(None))
+    dok.verarbeiten(_auftrag(angelegt[0]["uebergabe"]["rueckweg"], _abschnitt(2), "f0000002", "s1/teil2"), **bauen(None))
+    return ideen, bauen, angelegt[1]["uebergabe"]["rueckweg"]
+
+
+@pytest.mark.parametrize("ergebnis, grund", [
+    ("kein JSON, nur Text", "vereinbarten Form"),
+    (json.dumps({"kurzfassung": ["a"], "ueberschriften": ["nur eine"]}), "vereinbarten Form"),
+    (json.dumps({"kurzfassung": ["a"], "ueberschriften": ["Gleich", "gleich"]}), "dieselbe Überschrift"),
+    (json.dumps({"kurzfassung": [], "ueberschriften": ["A", "B"]}), "vereinbarten Form"),
+    (json.dumps({"kurzfassung": ["a"], "ueberschriften": ["A", "B"], "mehr": 1}), "vereinbarten Form"),
+])
+def test_schlusslauf_in_falscher_form_schreibt_das_dokument_trotzdem(monkeypatch, ergebnis, grund) -> None:
+    ideen, bauen, schluss = _kette_bis_schluss(monkeypatch)
+    p = dok.verarbeiten(_auftrag(schluss, ergebnis, "f0000003", "s1/schluss"), **bauen(None))
+    assert p["rueckweg"] == "geschrieben" and p["verified"] is True
+    assert "Die Kurzfassung fehlt:" in p["meldung"] and grund in p["meldung"]
+    ((_, argumente),) = ideen.aufrufe
+    assert "## Kurzfassung" not in argumente["content"]
+    assert "## Teil 1" in argumente["content"] and "## Teil 2" in argumente["content"]   # Kapitel bleiben
+
+
+def test_schluss_pruefen_und_rueckweg_grenzen() -> None:
+    gut, satz = dok.schluss_pruefen('```json\n{"kurzfassung": ["x"], "ueberschriften": ["## Eins", "Zwei"]}\n```', 2)
+    assert satz == "" and gut == {"kurzfassung": ["x"], "ueberschriften": ["Eins", "Zwei"]}
+    assert dok.schluss_pruefen("", 2)[0] is None and dok.schluss_pruefen(None, 2)[0] is None
+    assert dok.schluss_pruefen(json.dumps({"kurzfassung": ["x"], "ueberschriften": ["Eins\nzwei", "Drei"]}), 2)[0] is None
+    assert dok.laeufe_fuer(1) == 1 and dok.laeufe_fuer(2) == 3 and dok.laeufe_fuer(7) == 8
+    # Ein Schlusslauf mit unfertigen Abschnitten ist ungueltig; ebenso ein fremder Wert im Feld.
+    _, rueckweg = _vorbereiten()
+    teil = {**rueckweg, "schluss": True}
+    assert dok.rueckweg_aus({"uebergabe": {"rueckweg": teil}}) == {"ungueltig": True, "vertrag": "abschnitt"}
+    assert dok.rueckweg_aus({"uebergabe": {"rueckweg": {**rueckweg, "schluss": "ja"}}})["ungueltig"] is True
+
+
+def test_ein_abschnitt_braucht_keinen_schlusslauf() -> None:
+    _, rueckweg = _vorbereiten()
+    ideen, angelegt = Ideen(), []
+    p = dok.verarbeiten(_auftrag(rueckweg, _abschnitt(1)), **_anschluss(ideen, angelegt=angelegt)(None))
+    assert p["rueckweg"] == "geschrieben" and angelegt == [] and "Kurzfassung" not in p["meldung"]
+
+
+def test_stand_nennt_die_kurzfassung(monkeypatch) -> None:
+    from core import auftrag_stand
+
+    _ideen, _bauen, schluss = _kette_bis_schluss(monkeypatch)
+    assert auftrag_stand._white_paper_teil({"uebergabe": {"rueckweg": schluss}}) == "White Paper: die Kurzfassung läuft."
+    assert auftrag_stand._white_paper_teil({"uebergabe": {"rueckweg": {**schluss, "schluss": None}}}) == \
+        "White Paper: Abschnitt 2 von 2 läuft."
+
+
+def _baum_karten():
+    """Wurzel W mit zwei Aesten: A (A1, A2, A3) und B (B1, B2)."""
+    namen = {"a0000101": "W", "a0000102": "A", "a0000103": "A1", "a0000104": "A2", "a0000105": "A3",
+             "a0000106": "B", "a0000107": "B1", "a0000108": "B2"}
+    karten = [_karte(i, n, f"Text {n}.", x=100 * k, y=0) for k, (i, n) in enumerate(namen.items())]
+    paare = [("a0000101", "a0000102"), ("a0000101", "a0000106"), ("a0000102", "a0000103"), ("a0000102", "a0000104"),
+             ("a0000102", "a0000105"), ("a0000106", "a0000107"), ("a0000106", "a0000108")]
+    kanten = [{"id": f"k{n}", "from_node_id": a, "to_node_id": b, "edge_type": "parent_child"}
+              for n, (a, b) in enumerate(paare)]
+    return karten, kanten, namen
+
+
+def test_teile_folgen_den_unterbaeumen_statt_der_stueckzahl() -> None:
+    karten, kanten, namen = _baum_karten()
+    bau = dok.struktur(karten, kanten)
+    assert bau["wurzel"] == "a0000101" and bau["eltern"]["a0000103"] == "a0000102"
+    laenge = {i: 10 for i in namen if i != "a0000101"}
+    neu = dok.teile_bilden(bau["zweige"], laenge, karten_je_teil=4, zeichen_je_teil=1000, eltern=bau["eltern"])
+    assert [[namen[i] for i in t] for t in neu] == [["A", "A1", "A2", "A3"], ["B", "B1", "B2"]]
+    # Ein Ast, der nicht in einen Teil passt: seine oberste Karte, dann die Unterpunkte; kleine Reste ruecken zusammen.
+    eng = dok.teile_bilden(bau["zweige"], laenge, karten_je_teil=3, zeichen_je_teil=1000, eltern=bau["eltern"])
+    assert [[namen[i] for i in t] for t in eng] == [["A", "A1", "A2"], ["A3"], ["B", "B1", "B2"]]
+    assert sorted(i for t in eng for i in t) == sorted(laenge)             # jede lesbare Karte genau einmal
+    # Leere Karten fallen weg, auch als oberste Karte eines Asts.
+    ohne_a = {i: 10 for i in laenge if i != "a0000102"}
+    teile = dok.teile_bilden(bau["zweige"], ohne_a, karten_je_teil=4, zeichen_je_teil=1000, eltern=bau["eltern"])
+    assert [[namen[i] for i in t] for t in teile] == [["A1", "A2", "A3"], ["B", "B1", "B2"]]
+
+
+def test_wurzel_ist_die_karte_mit_den_meisten_unterpunkten_nicht_die_oben_links() -> None:
+    # Zwei Karten ohne Oberpunkt in einer Insel: "Rand" liegt oben links und hat einen Unterpunkt,
+    # "Plan" hat drei. Ueber alle Verbindungen erreichen beide gleich viele Karten.
+    karten = [_karte("a0000201", "Rand", "r", x=0, y=0), _karte("a0000202", "Plan", "p", x=500, y=500),
+              _karte("a0000203", "Eins", "1", x=600, y=600), _karte("a0000204", "Zwei", "2", x=700, y=600),
+              _karte("a0000205", "Drei", "3", x=800, y=600)]
+    kanten = [{"id": "k1", "from_node_id": "a0000201", "to_node_id": "a0000203", "edge_type": "parent_child"},
+              {"id": "k2", "from_node_id": "a0000202", "to_node_id": "a0000203", "edge_type": "parent_child"},
+              {"id": "k3", "from_node_id": "a0000202", "to_node_id": "a0000204", "edge_type": "parent_child"},
+              {"id": "k4", "from_node_id": "a0000202", "to_node_id": "a0000205", "edge_type": "parent_child"}]
+    bau = dok.struktur(karten, kanten)
+    assert bau["wurzel"] == "a0000202" and bau["kandidaten"] == ["a0000201"]
+    assert dok.struktur(karten, kanten, wurzel_gesetzt="a0000201")["kandidaten"] == []
+
+    satz, ok = dok.white_paper_frage({"bubble_id": BUBBLE["id"]}, lesen=LesenAttrappe(karten, kanten))
+    assert ok and (" Es beginnt bei „Plan“ (berechnet). Auch möglich: „Rand“; "
+                   "mit „Mach Rand zur Wurzel“ legst du sie fest.") in satz
+    bubble = {**BUBBLE, "metadata": {"wurzel": "a0000201"}}
+    satz, _ = dok.white_paper_frage({"bubble_id": BUBBLE["id"]}, lesen=LesenAttrappe(karten, kanten, (bubble,)))
+    assert " Es beginnt bei „Rand“, deiner festgelegten Wurzel." in satz and "Auch möglich" not in satz
+
+
+def test_rueckfrage_zaehlt_den_schlusslauf(monkeypatch) -> None:
+    monkeypatch.setattr(dok, "KARTEN_JE_TEIL", 2)
+    satz, ok = dok.white_paper_frage({"bubble_id": BUBBLE["id"]}, lesen=LesenAttrappe())
+    assert ok and "braucht etwa 3 Läufe (" in satz and "in 2 Abschnitten, dazu ein Lauf für die Kurzfassung" in satz
+
+
+def test_grosser_ast_wird_an_seinen_unteraesten_geteilt_nicht_quer() -> None:
+    # Ast A mit den Unteraesten A1 (A1a, A1b) und A2 (A2a, A2b): die Breitensuche liefert
+    # A, A1, A2, A1a, A1b, A2a, A2b; nach Stueckzahl geschnitten mischt das die Unteraeste.
+    namen = {"a0000301": "W", "a0000302": "A", "a0000303": "A1", "a0000304": "A2", "a0000305": "A1a",
+             "a0000306": "A1b", "a0000307": "A2a", "a0000308": "A2b"}
+    karten = [_karte(i, n, f"Text {n}.", x=100 * k, y=0) for k, (i, n) in enumerate(namen.items())]
+    paare = [("a0000301", "a0000302"), ("a0000302", "a0000303"), ("a0000302", "a0000304"), ("a0000303", "a0000305"),
+             ("a0000303", "a0000306"), ("a0000304", "a0000307"), ("a0000304", "a0000308")]
+    kanten = [{"id": f"k{n}", "from_node_id": a, "to_node_id": b, "edge_type": "parent_child"}
+              for n, (a, b) in enumerate(paare)]
+    bau = dok.struktur(karten, kanten)
+    laenge = {i: 10 for i in namen if i != "a0000301"}
+    quer = dok.teile_bilden(bau["zweige"], laenge, karten_je_teil=4, zeichen_je_teil=1000)
+    assert [[namen[i] for i in t] for t in quer] == [["A", "A1", "A2", "A1a"], ["A1b", "A2a", "A2b"]]
+    neu = dok.teile_bilden(bau["zweige"], laenge, karten_je_teil=4, zeichen_je_teil=1000, eltern=bau["eltern"])
+    assert [[namen[i] for i in t] for t in neu] == [["A", "A1", "A1a", "A1b"], ["A2", "A2a", "A2b"]]
