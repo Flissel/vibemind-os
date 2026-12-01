@@ -259,6 +259,25 @@
     return out;
   }
 
+  // Stufe 2 der Ansicht: ein Weg flach. Je Satz acht Zellen in der Reihenfolge der Etagen, dazu im
+  // Kopf die Mittelwerte des Buendels. `anteil` = Dauer im Verhaeltnis zur laengsten gemessenen
+  // Stufe des ganzen Wegs, damit die Balken der Saetze untereinander vergleichbar sind.
+  function wegZeilen(gruppe) {
+    const befehle = (gruppe && gruppe.befehle) || [];
+    let max = 0;
+    befehle.forEach(b => b.weg.forEach(p => { if (typeof p.ms === 'number' && p.ms > max) max = p.ms; }));
+    const zellen = weg => ETAGEN.map(e => {
+      const p = (weg || []).find(x => x.etage === e.id);
+      if (!p) return { etage: e.id, da: false, station: '', ms: null, anteil: 0, ohneTreffer: false };
+      const ms = typeof p.ms === 'number' ? p.ms : null;
+      const zelle = { etage: e.id, da: true, station: String(p.station || ''), ms,
+                      anteil: ms !== null && max > 0 ? ms / max : 0, ohneTreffer: !!p.ohneTreffer };
+      if (p.farbe) zelle.farbe = p.farbe;
+      return zelle;
+    });
+    return { kopf: zellen(gruppe && gruppe.weg), zeilen: befehle.map(b => ({ befehl: b, zellen: zellen(b.weg) })) };
+  }
+
   // Spuren (Breite): je entscheidender Station ein Platz zwischen -0.5 und 0.5, nach Art gruppiert.
   function spuren(befehle) {
     const jeArt = {};
@@ -332,7 +351,7 @@
     return 'vor ' + Math.floor(s / 86400) + ' T';
   }
 
-  return { ETAGEN, ARTEN, AUSGAENGE, OHNE_BEREICH, FENSTER, befehleAus, befehleAusZeilen, zaehlText, urteilZahlen,
+  return { ETAGEN, ARTEN, AUSGAENGE, OHNE_BEREICH, FENSTER, befehleAus, befehleAusZeilen, zaehlText, urteilZahlen, wegZeilen,
            filtern, buendeln, spuren, bahnen,
            dauerText, alterText, quoteText, wissenListe, EINGABE_NAMEN };
 });

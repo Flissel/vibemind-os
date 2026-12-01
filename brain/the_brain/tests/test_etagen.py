@@ -107,7 +107,7 @@ def test_etage_und_ausgang_gehen_auch_ohne_text_hinaus():
 
 
 def test_dateien_der_ansicht_sind_da():
-    for name in ("etagen-logik.js", "etagen-ansicht.js", "three.min.js", "OrbitControls.js"):
+    for name in ("etagen-logik.js", "etagen-flach.js", "etagen-ansicht.js", "three.min.js", "OrbitControls.js"):
         assert (STATISCH / name).is_file(), name
     assert "SPDX-License-Identifier: MIT" in (STATISCH / "three.min.js").read_text(encoding="utf-8")[:300]
 
@@ -137,7 +137,8 @@ def test_logik_der_seite_unter_node():
     if node is None:
         pytest.skip("node nicht installiert")
     lauf = subprocess.run(  # noqa: S603
-        [node, "--test", str(Path(__file__).with_name("etagen_logik.test.js"))],
+        [node, "--test", str(Path(__file__).with_name("etagen_logik.test.js")),
+         str(Path(__file__).with_name("etagen_flach.test.js"))],
         stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=120,
         text=True, encoding="utf-8", errors="replace",
     )
