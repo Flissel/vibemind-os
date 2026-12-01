@@ -184,3 +184,63 @@ def test_die_anweisung_reist_mit_jeder_frage():
     assert frage.startswith(ANWEISUNG)
     assert "in EINER Zeile, ohne Codeblock" in ANWEISUNG
     assert frage.rstrip().endswith("in einer Zeile, ohne Codeblock.")
+
+
+# ── Eigener Schalter nur fuer die Herkunft (Betreiber 01.12.2026: "Ja, nur getippte") ─────────────
+
+
+@pytest.mark.parametrize("wert", ["", "0", "nein", "true", "an", " 2 "])
+def test_nur_getippt_schaltet_nur_bei_1(wert):
+    from core.desktop_freigabe import NUR_GETIPPT, nur_getippt_an
+    assert nur_getippt_an({}) is False
+    assert nur_getippt_an({NUR_GETIPPT: wert}) is False
+    assert nur_getippt_an({NUR_GETIPPT: " 1 "}) is True
+
+
+@pytest.mark.parametrize("herkunft", [None, "", "autonom", "gesprochen", "frei", "Getippt"])
+def test_nur_getippt_laesst_nur_belegte_saetze_eine_aufgabe_starten(herkunft):
+    from core.desktop_freigabe import NUR_GETIPPT
+    umgebung = {NUR_GETIPPT: "1"}
+    assert desktop_herkunft(herkunft, umgebung) is None
+    assert desktop_herkunft("getippt", umgebung) == GETIPPT
+    # von aussen bleibt ausgeschlossen, auch mit Beleg
+    assert desktop_herkunft("getippt", umgebung, kanal={"art": "telegram"}) is None
+
+
+@pytest.mark.parametrize("herkunft", [None, "getippt", "gesprochen"])
+def test_nur_getippt_beruehrt_die_bestaetigungspflicht_nicht(herkunft):
+    from core.desktop_freigabe import NUR_GETIPPT
+    umgebung = {NUR_GETIPPT: "1"}
+    assert rueckfrage_an(umgebung) is False
+    assert bestaetigung_noetig(True, False, herkunft, umgebung) is False
+    # der Hauptschalter behaelt seine Bedeutung: beides
+    beides = {RUECKFRAGE: "1"}
+    assert bestaetigung_noetig(True, False, herkunft, beides) is True
+    assert desktop_herkunft("gesprochen", beides) is None
+
+
+def test_ohne_beide_schalter_bleibt_es_frei():
+    from core.desktop_freigabe import NUR_GETIPPT
+    assert desktop_herkunft(None, {NUR_GETIPPT: "0", RUECKFRAGE: "0"}) == FREI
+
+
+def test_nur_getippt_haelt_im_plan_ausfuehrer_die_aufgabe_an_ohne_bestaetigung_zu_verlangen(monkeypatch):
+    """Ein nicht belegter Satz startet keine Desktop-Aufgabe; nach einer Bestaetigung wird nicht gefragt."""
+    from core.desktop_freigabe import NUR_GETIPPT
+    from core.plan_executor import PlanExecutor
+    monkeypatch.delenv(RUECKFRAGE, raising=False)
+    monkeypatch.setenv(NUR_GETIPPT, "1")
+    hop = PlanExecutor().execute(_klick_hop())["executed"]["click"]
+    assert hop["ok"] is False
+    assert hop["error"] == "desktop.task: nur aus getippter Eingabe"
+    # mit Beleg geht es an dieser Sperre vorbei (der Lauf endet spaeter, ohne OpenFang, an anderer Stelle)
+    mit = PlanExecutor().execute(_klick_hop(), eingabe_herkunft="getippt")["executed"]["click"]
+    assert mit["error"] != "desktop.task: nur aus getippter Eingabe"
+    assert "confirmation required" not in str(mit["error"])
+
+
+def test_feste_lesesaetze_und_app_start_fragen_die_herkunft_nicht():
+    """Der Schalter gilt fuer Desktop-Aufgaben. Lesen und der feste App-Start bleiben frei (Stand 01.12.2026)."""
+    for datei in ("desktop_fenster.py", "desktop_app.py", "desktop_antwort.py", "desktop_sicht.py"):
+        quelle = (ROOT / "brain/the_brain/core" / datei).read_text(encoding="utf-8")
+        assert "desktop_herkunft" not in quelle and "nur_getippt_an" not in quelle, datei
