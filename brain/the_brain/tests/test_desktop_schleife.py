@@ -2441,10 +2441,11 @@ def test_nennt_der_auftrag_kein_programm_bleibt_es_beim_bisherigen(echt):
 
 
 def test_liegt_ein_anderes_fenster_ueber_dem_ziel_endet_die_aufgabe_ohne_klick(echt):
-    echt.punkt = echt.server.PUNKT_VERDECKT
+    echt.punkt = echt.server.punkt_verdeckt_meldung("Electron.exe")
     kennung = echt.start()
     ergebnis = echt.lauf(kennung, echt.agent_mit(j(aktion="click", x=100, y=200, ziel="Editor", warum="Editor öffnen")))
     assert (ergebnis["zustand"], ergebnis["grund"], ergebnis["agentenlaeufe"]) == ("fehlgeschlagen", "punkt_verdeckt", 1)
+    assert ergebnis["ergebnis"] == "Über dem Ziel liegt ein Fenster von electron; geklickt wurde nichts."
     assert echt.dienst_aufrufe == []
     buch = echt.buch(kennung)
     assert buch["zustand"] == "fehlgeschlagen"
@@ -2457,3 +2458,36 @@ def test_ist_das_fenster_unter_dem_ziel_nicht_bestimmbar_endet_die_aufgabe_ohne_
     ergebnis = echt.lauf(kennung, echt.agent_mit(j(aktion="click", x=100, y=200, ziel="Editor", warum="Editor öffnen")))
     assert (ergebnis["zustand"], ergebnis["grund"]) == ("fehlgeschlagen", "punkt_nicht_pruefbar")
     assert echt.dienst_aufrufe == []
+
+
+def test_ein_unbekanntes_programm_ueber_dem_ziel_wird_neutral_genannt(echt):
+    echt.punkt = echt.server.punkt_verdeckt_meldung("Geheimer Titel – Bank")
+    kennung = echt.start()
+    ergebnis = echt.lauf(kennung, echt.agent_mit(j(aktion="click", x=100, y=200, ziel="Editor", warum="Editor öffnen")))
+    assert ergebnis["ergebnis"] == "Über dem Ziel liegt ein Fenster von einem anderen Programm; geklickt wurde nichts."
+    assert "Geheim" not in json.dumps(echt.buch(kennung), ensure_ascii=False)
+
+
+def test_liegt_beim_tippen_ein_fenster_ueber_dem_ziel_steht_es_im_ergebnis_und_im_buch(echt, monkeypatch):
+    monkeypatch.setattr(echt.server.blick, "verdeckt_von", lambda hwnd: "electron")
+    monkeypatch.setattr(echt.server.blick, "vordergrund",
+                        lambda: {"hwnd": 4711, "titel": "Start", "programm": "notepad", "pid": 1})
+    kennung = echt.start()
+    ergebnis = echt.lauf(kennung, echt.agent_mit(
+        j(aktion="type", text="Hallo Welt", warum="Text schreiben"),
+        j(aktion="fertig", ergebnis="Geschrieben."),
+    ))
+    assert (ergebnis["zustand"], ergebnis["grund"]) == ("fertig", "agent_meldet_fertig")
+    assert ergebnis["ergebnis"] == ("Geschrieben. Hinweis: Beim Tippen lag ein Fenster von electron über dem Ziel; "
+                                    "zu sehen war es nicht.")
+    assert echt.dienst_aufrufe == [("/api/mcp/type", {"text": "Hallo Welt"})]   # getippt wurde trotzdem
+    buch = echt.buch(kennung)
+    assert buch["schritte"][0]["meldung"].endswith("; Ziel verdeckt von electron")
+    assert [s["art"] for s in buch["schritte"]] == ["type", "note"]
+
+
+def test_ohne_fenster_darueber_gibt_es_keinen_hinweis(echt):
+    kennung = echt.start()
+    ergebnis = echt.lauf(kennung, echt.agent_mit(
+        j(aktion="type", text="Hallo Welt", warum="Text schreiben"), j(aktion="fertig", ergebnis="Geschrieben.")))
+    assert ergebnis["ergebnis"] == "Geschrieben."

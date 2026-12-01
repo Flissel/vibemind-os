@@ -141,6 +141,12 @@ def _akkusativ(schluessel: str) -> str:
     return ANZEIGE.get(schluessel, "das Programm")
 
 
+def _programm_aus(meldung: str, muster: str) -> Optional[str]:
+    """Programmname aus einer Meldung des Werkzeug-Dienstes; nur das feste Muster, sonst None."""
+    treffer = re.search(muster, meldung)
+    return treffer.group(1) if treffer else None
+
+
 def gemeintes_programm(auftrag: str) -> Optional[str]:
     """Schluessel des einen festen Programms, das der AUFTRAG nennt; None bei keinem oder mehreren."""
     try:
@@ -243,12 +249,15 @@ def fuehre_aufgabe(
     vorher_fenster = ""  # Fenster, in dem dieser Schritt geprueft wurde
     offene_auswahl: Optional[Mapping[str, Any]] = None  # Auswahl, deren Zustand noch zu pruefen ist
     gemeint = gemeintes_programm(auftrag)  # festes Programm, das der AUFTRAG nennt (oder None)
+    verdeckt_von: Optional[str] = None  # Programm eines Fensters, das beim Tippen ueber dem Ziel lag
     tipp_davor: Optional[tuple] = None  # gelesener Bildschirm vor dem letzten echten Tipp-Schritt
     tippen_ohne_wirkung = False  # der Bildschirm ist seit diesem Tipp-Schritt unveraendert
     trocken: Optional[bool] = None  # aus dem Aufgabenbuch (der Werkzeug-Dienst entscheidet)
     geplant: list[str] = []  # gebuchte Schritte in Worten
 
     def abschluss(zustand: str, grund: str, text: str, *, schon_beendet: bool = False) -> dict[str, Any]:
+        if verdeckt_von:
+            text = text.rstrip() + f" Hinweis: Beim Tippen lag ein Fenster von {verdeckt_von} über dem Ziel; zu sehen war es nicht."
         if trocken is True:
             text = trocken_abschluss(text, geplant)
         if not schon_beendet:
@@ -441,13 +450,20 @@ def fuehre_aufgabe(
             if trocken is None and str(schritt.get("meldung") or "").startswith("trocken"):
                 trocken = True
             geplant.append(_in_worten(aktion["schritt"], _element_name(aktion["schritt"], elemente)))
+            darueber = _programm_aus(str(schritt.get("meldung") or ""),
+                                     r"; Ziel verdeckt von ([a-z0-9._-]{1,40}|einem anderen Programm)$")
+            if darueber and not verdeckt_von:
+                verdeckt_von = darueber
+                vermerk(f"Runde {runde}: Ziel verdeckt von {darueber}")
             if schritt.get("ok") is False:
                 meldung = str(schritt.get("meldung") or "")
                 if meldung.startswith("punkt_verdeckt"):
                     # Ueber dem Ziel liegt ein anderes Fenster (etwa eines, das immer im Vordergrund
-                    # bleibt). Der Agent kann es nicht wegraeumen: Die Aufgabe endet mit Grund.
+                    # bleibt). Der Agent kann es nicht wegraeumen: Die Aufgabe endet mit Grund und
+                    # nennt das Programm darueber (nur den Namen, nie einen Titel).
+                    darueber = _programm_aus(meldung, r"ein Fenster von ([a-z0-9._-]{1,40}|einem anderen Programm),")
                     return abschluss("fehlgeschlagen", "punkt_verdeckt",
-                                     "Über dem Ziel liegt ein anderes Fenster als das geprüfte; "
+                                     f"Über dem Ziel liegt ein Fenster von {darueber or 'einem anderen Programm'}; "
                                      "geklickt wurde nichts.")
                 if meldung.startswith("punkt_nicht_pruefbar"):
                     return abschluss("fehlgeschlagen", "punkt_nicht_pruefbar",

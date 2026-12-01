@@ -705,6 +705,8 @@ def _app(arguments: Mapping[str, Any]) -> dict[str, Any]:
                 meldung = ergebnis["getan"] + ("" if ergebnis.get("fenster_da") is not False else ", kein Fenster erschienen")
                 if ergebnis["getan"] == "gestartet" and ergebnis.get("fenster_da") and ergebnis.get("vorn") is False:
                     meldung += ", Fenster nicht vorn"
+                if ergebnis.get("verdeckt_von"):
+                    meldung += ", verdeckt von " + str(ergebnis["verdeckt_von"])
         except app_start.AppFehler as exc:
             meldung = str(exc)
         except OSError:
@@ -718,6 +720,8 @@ def _app(arguments: Mapping[str, Any]) -> dict[str, Any]:
         "task_id": kennung, "programm": schluessel, "modus": modus, "trocken": trocken, "ok": ok, "echt": echt,
         "getan": ergebnis["getan"], "fenster_da": ergebnis.get("fenster_da"),
         "vorn": ergebnis.get("vorn") if isinstance(ergebnis.get("vorn"), bool) else None,
+        # Programm eines Fensters, das ueber dem Fenster liegt (etwa "immer im Vordergrund"); sonst None.
+        "verdeckt_von": blick.programm_kurz(ergebnis["verdeckt_von"]) if ergebnis.get("verdeckt_von") else None,
         "gesperrt_uebersprungen": int(ergebnis.get("gesperrt_uebersprungen") or 0),
         "meldung": meldung[:200], "dauer_ms": int((time.monotonic() - start) * 1000),
     }
@@ -905,7 +909,14 @@ SCHRITT_GESPERRT = ("Das aktive Fenster steht auf der Sperrliste (Kennwort, Bank
 # Klicks auf Punkte des Editors landeten in der App). Sperrliste, Elementliste und Vertrag pruefen
 # das aktive Fenster. Darum wird vor einem Klick geprueft, dass genau dieses Fenster unter dem Punkt
 # liegt; vor dem Scrollen dasselbe fuer die Stelle des Mauszeigers (dorthin geht das Mausrad).
-PUNKT_VERDECKT = "punkt_verdeckt: unter dem Punkt liegt ein anderes Fenster als das geprüfte; nichts gesendet"
+PUNKT_VERDECKT = "punkt_verdeckt: "
+VERDECKT_HINWEIS = "; Ziel verdeckt von "
+
+
+def punkt_verdeckt_meldung(programm: Any) -> str:
+    """Nur der Programmname des Fensters darueber, nie sein Titel."""
+    return (PUNKT_VERDECKT + f"unter dem Punkt liegt ein Fenster von {blick.programm_kurz(programm)}, "
+            "nicht das geprüfte; nichts gesendet")
 PUNKT_UNPRUEFBAR = "punkt_nicht_pruefbar: das Fenster unter dem Punkt ist nicht bestimmbar; nichts gesendet"
 
 
@@ -923,7 +934,7 @@ def _punkt_pruefen(aktiv: Mapping[str, Any], art: str, an_dienst: Mapping[str, A
     unter = blick.fenster_unter_punkt(punkt[0], punkt[1])
     if not isinstance(unter, Mapping) or not isinstance(unter.get("hwnd"), int):
         return PUNKT_UNPRUEFBAR
-    return None if unter["hwnd"] == hwnd else PUNKT_VERDECKT
+    return None if unter["hwnd"] == hwnd else punkt_verdeckt_meldung(unter.get("programm"))
 
 
 def _task_step(arguments: Mapping[str, Any]) -> dict[str, Any]:
@@ -974,6 +985,8 @@ def _task_step(arguments: Mapping[str, Any]) -> dict[str, Any]:
             return {"task_id": kennung, "schritt": schritt}
 
     ok, echt, meldung = True, False, "ausgeführt"
+    if art in OHNE_HANDLUNG:
+        aktiv = None
     try:
         if art == "wait":
             time.sleep(float(ins_buch["seconds"]))
@@ -990,6 +1003,12 @@ def _task_step(arguments: Mapping[str, Any]) -> dict[str, Any]:
                 meldung = "der Desktop-Dienst meldet keinen Erfolg"
             if art == "type" and isinstance(antwort, Mapping):
                 echt, meldung = _tipp_ausgang(antwort, ok, meldung)
+            # Tasten gehen an das aktive Fenster, auch wenn ein anderes darueber liegt. Dann sieht
+            # niemand, was getippt wurde: Das steht beim Schritt dabei (nur der Programmname).
+            if ok and echt and art in ("type", "key", "hotkey") and aktiv is not None:
+                darueber = blick.verdeckt_von(aktiv.get("hwnd"))
+                if darueber:
+                    meldung = meldung + VERDECKT_HINWEIS + darueber
     except ToolError as exc:
         ok, meldung = False, str(exc)
     schritt = aufgaben.schritt_abschliessen(

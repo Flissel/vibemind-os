@@ -42,6 +42,7 @@ class AppTests(unittest.TestCase):
         self.vorgeholt: list[int] = []
         self.gestartet: list[str] = []
         self.vorn_klappt = True
+        self.darueber = None   # Programm eines Fensters, das ueber dem gestarteten liegt
         self.klassen = {13: "Shell_TrayWnd"}
         ersatz = {
             (self.server.blick, "sichtbare_fenster"): lambda: list(self.liste),
@@ -50,6 +51,7 @@ class AppTests(unittest.TestCase):
             (self.app, "fensterklasse"): lambda hwnd: self.klassen.get(hwnd, ""),
             (self.app, "vordergrund_hwnd"): lambda: self.vorgeholt[-1] if self.vorgeholt else 0,
             (self.app, "programmdatei"): lambda s: Path(f"C:/fest/{self.app.PROGRAMME[s]['programm']}.exe"),
+            (self.server.blick, "verdeckt_von"): lambda hwnd: self.darueber,
             (self.server, "_http"): mock.Mock(side_effect=AssertionError("kein Dienst")),
         }
         for (ziel, name), wert in ersatz.items():
@@ -267,6 +269,21 @@ class AppTests(unittest.TestCase):
         self.liste = [f for f in self.liste if f["hwnd"] != 99]
         Path(self.ordner.name).joinpath(self.server.aufgaben.letzte()["id"] + ".json").unlink()
         self.assertEqual(self.app_aufruf(programm="editor", modus="oeffnen", beleg="egal")["getan"], "gestartet")
+
+    def test_liegt_ein_fenster_ueber_dem_gestarteten_steht_das_programm_dabei(self) -> None:
+        self.assertIsNone(self.app_aufruf(programm="chrome", modus="vorholen")["verdeckt_von"])
+        self.darueber = "electron"
+        stand = self.app_aufruf(programm="chrome", modus="vorholen")
+        self.assertEqual((stand["ok"], stand["getan"], stand["vorn"], stand["verdeckt_von"]),
+                         (True, "vorgeholt", True, "electron"))
+        self.assertEqual(stand["meldung"], "vorgeholt, verdeckt von electron")
+        self.liste = [f for f in self.liste if f["programm"] != "notepad"]
+        stand = self.app_aufruf(programm="editor", modus="oeffnen")
+        self.assertEqual((stand["getan"], stand["verdeckt_von"], stand["meldung"]),
+                         ("gestartet", "electron", "gestartet, verdeckt von electron"))
+        # ein Titel kaeme nie durch: nur einfache Programmnamen
+        self.darueber = "Geheimer Titel – Bank"
+        self.assertEqual(self.app_aufruf(programm="chrome", modus="vorholen")["verdeckt_von"], "einem anderen Programm")
 
     def test_taskleiste_zaehlt_nicht_als_explorer_fenster(self) -> None:
         stand = self.app_aufruf(programm="explorer", modus="oeffnen")

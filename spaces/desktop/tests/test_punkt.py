@@ -42,6 +42,8 @@ class PunktTests(unittest.TestCase):
         self.vorn: object = None              # was Windows als Vordergrund nennt
         self.unter: object = {"hwnd": AKTIV, "titel": "Notizen", "programm": "editor"}
         self.maus: object = (50, 60)
+        self.mitte: object = (700, 400)       # Mitte des aktiven Fensters
+        self.verdeckt = self.server.punkt_verdeckt_meldung("anderes")
         self.gefragt: list = []
 
         def dienst(method, pfad, body=None, *, timeout):
@@ -62,7 +64,8 @@ class PunktTests(unittest.TestCase):
                                  (self.server.blick, "sichtbare_fenster", lambda: []),
                                  (self.server.blick, "programm_aus_pid", lambda pid: "editor"),
                                  (self.server.blick, "fenster_unter_punkt", unter_punkt),
-                                 (self.server.blick, "mauszeiger", lambda: self.maus)):
+                                 (self.server.blick, "mauszeiger", lambda: self.maus),
+                                 (self.server.blick, "fenster_mitte", lambda hwnd: self.mitte)):
             p = mock.patch.object(ziel, name, wert)
             p.start()
             self.addCleanup(p.stop)
@@ -86,13 +89,24 @@ class PunktTests(unittest.TestCase):
     def test_liegt_ein_anderes_fenster_ueber_dem_punkt_wird_nicht_geklickt(self) -> None:
         self.unter = {"hwnd": DARUEBER, "titel": "Immer vorn", "programm": "anderes"}
         s = self.schritt(action="click", x=100, y=200)
-        self.assertEqual((s["ok"], s["echt"], s["meldung"]), (False, False, self.server.PUNKT_VERDECKT))
+        self.assertEqual((s["ok"], s["echt"], s["meldung"]), (False, False, self.verdeckt))
+        self.assertEqual(s["meldung"], "punkt_verdeckt: unter dem Punkt liegt ein Fenster von anderes, "
+                                       "nicht das geprüfte; nichts gesendet")
         self.assertEqual(self.posts, [])
         self.assertEqual(self.stand()["zustand"], "laeuft")   # der Aufrufer entscheidet, wie es weitergeht
-        # weder Titel noch Programm des Fensters darueber stehen im Buch oder in der Antwort
+        # der Programmname des Fensters darueber steht dabei, sein Titel nie
         alles = json.dumps(self.stand(), ensure_ascii=False) + json.dumps(s, ensure_ascii=False)
         self.assertNotIn("Immer vorn", alles)
-        self.assertNotIn("anderes", alles.replace("ein anderes Fenster", ""))
+
+    def test_der_programmname_im_grund_ist_nie_ein_titel_oder_freier_text(self) -> None:
+        for roh, erwartet in (("Electron.EXE", "electron"), ("chrome", "chrome"), ("mein-programm_2.x", "mein-programm_2.x"),
+                              ("Geheimer Titel – Bank", "einem anderen Programm"), ("", "einem anderen Programm"),
+                              (None, "einem anderen Programm"), ("a" * 41, "einem anderen Programm"),
+                              ("böse\nzeile", "einem anderen Programm")):
+            self.unter = {"hwnd": DARUEBER, "titel": "Immer vorn", "programm": roh}
+            s = self.schritt(action="click", x=1, y=2)
+            self.assertEqual(s["meldung"], self.server.punkt_verdeckt_meldung(erwartet), roh)
+            self.assertIn(f"ein Fenster von {erwartet},", s["meldung"])
 
     def test_ist_das_fenster_unter_dem_punkt_nicht_lesbar_wird_nicht_geklickt(self) -> None:
         for unter in (None, {}, {"hwnd": None}, {"hwnd": "4711"}):
@@ -115,7 +129,7 @@ class PunktTests(unittest.TestCase):
         self.vorn = {"hwnd": DARUEBER, "titel": "Neu", "programm": "editor", "pid": 2}
         self.unter = {"hwnd": DARUEBER, "titel": "Neu", "programm": "editor"}
         s = self.schritt(action="click", x=1, y=2)
-        self.assertEqual((s["ok"], s["meldung"]), (False, self.server.PUNKT_VERDECKT))
+        self.assertEqual((s["ok"], s["meldung"]), (False, self.server.punkt_verdeckt_meldung("editor")))
 
     def test_auch_im_trockenlauf_wird_der_punkt_geprueft(self) -> None:
         del os.environ["VIBEMIND_DESKTOP_AUSFUEHREN"]
@@ -125,7 +139,7 @@ class PunktTests(unittest.TestCase):
         self.kennung = self.server.call_tool("desktop_task_start", {"task": "Punktprobe trocken"})["id"]
         self.unter = {"hwnd": DARUEBER, "titel": "Immer vorn", "programm": "anderes"}
         s = self.schritt(action="click", x=100, y=200)
-        self.assertEqual((s["ok"], s["meldung"]), (False, self.server.PUNKT_VERDECKT))
+        self.assertEqual((s["ok"], s["meldung"]), (False, self.verdeckt))
 
     # ── Scrollen geht an das Fenster unter dem Mauszeiger ───────────────────
 
@@ -135,7 +149,7 @@ class PunktTests(unittest.TestCase):
         self.assertEqual(self.gefragt, [(50, 60)])
         self.unter = {"hwnd": DARUEBER, "titel": "Immer vorn", "programm": "anderes"}
         s = self.schritt(action="scroll", direction="down", amount=2)
-        self.assertEqual((s["ok"], s["echt"], s["meldung"]), (False, False, self.server.PUNKT_VERDECKT))
+        self.assertEqual((s["ok"], s["echt"], s["meldung"]), (False, False, self.verdeckt))
         self.maus = None
         s = self.schritt(action="scroll", direction="up", amount=1)
         self.assertEqual(s["meldung"], self.server.PUNKT_UNPRUEFBAR)
@@ -143,13 +157,33 @@ class PunktTests(unittest.TestCase):
 
     # ── Tasten und Tippen gehen an das aktive Fenster: keine Punktpruefung ──
 
-    def test_tippen_tasten_warten_und_vermerk_brauchen_keine_punktpruefung(self) -> None:
+    def test_tippen_und_tasten_laufen_auch_unter_einem_fenster_darueber_und_sagen_es(self) -> None:
+        # Tasten gehen an das aktive Fenster. Liegt ein anderes darueber, sieht niemand, was getippt wird:
+        # Der Schritt laeuft, und beim Schritt steht das Programm darueber (nie sein Titel).
+        self.unter = {"hwnd": DARUEBER, "titel": "Immer vorn", "programm": "Anderes.exe"}
+        for angaben in ({"action": "type", "text": "hallo"}, {"action": "key", "key": "enter"},
+                        {"action": "hotkey", "keys": ["ctrl", "s"]}):
+            s = self.schritt(**angaben)
+            self.assertTrue(s["ok"], angaben)
+            self.assertTrue(s["meldung"].endswith("; Ziel verdeckt von anderes"), s["meldung"])
+            self.assertNotIn("Immer vorn", s["meldung"])
+        self.assertEqual(self.gefragt, [(700, 400)] * 3)   # geprueft wird die Mitte des aktiven Fensters
+        self.assertEqual(len(self.posts), 3)
+
+    def test_ohne_fenster_darueber_bleibt_die_meldung_wie_bisher(self) -> None:
+        s = self.schritt(action="key", key="enter")
+        self.assertEqual(s["meldung"], "ausgeführt")
+        self.mitte = None   # Mitte nicht lesbar (z. B. minimiert): keine Aussage
+        self.unter = {"hwnd": DARUEBER, "titel": "Immer vorn", "programm": "anderes"}
+        self.assertEqual(self.schritt(action="key", key="enter")["meldung"], "ausgeführt")
+
+    def test_warten_und_vermerk_fragen_nicht_nach_dem_punkt(self) -> None:
         self.unter = {"hwnd": DARUEBER, "titel": "Immer vorn", "programm": "anderes"}
         with mock.patch.object(self.server.time, "sleep", lambda s: None):
-            for angaben in ({"action": "type", "text": "hallo"}, {"action": "key", "key": "enter"},
-                            {"action": "hotkey", "keys": ["ctrl", "s"]}, {"action": "wait", "seconds": 0},
-                            {"action": "note", "text": "Vermerk"}):
-                self.assertTrue(self.schritt(**angaben)["ok"], angaben)
+            for angaben in ({"action": "wait", "seconds": 0}, {"action": "note", "text": "Vermerk"}):
+                s = self.schritt(**angaben)
+                self.assertTrue(s["ok"], angaben)
+                self.assertNotIn("verdeckt", s["meldung"])
         self.assertEqual(self.gefragt, [])
 
     def test_die_sperrliste_kommt_weiter_zuerst(self) -> None:

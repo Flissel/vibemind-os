@@ -254,6 +254,53 @@ def _echte_pixel(user32: Any) -> None:
         pass
 
 
+def fenster_mitte(hwnd: Any) -> Optional[tuple[int, int]]:
+    """Die Mitte eines Fensters in echten Bildschirmpixeln. None, wenn nicht lesbar oder minimiert."""
+    if sys.platform != "win32" or not isinstance(hwnd, int) or isinstance(hwnd, bool) or hwnd == 0:
+        return None
+    try:
+        from ctypes import wintypes
+
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        _echte_pixel(user32)
+        if user32.IsIconic(wintypes.HWND(hwnd)):
+            return None
+        rand = wintypes.RECT()
+        if not user32.GetWindowRect(wintypes.HWND(hwnd), ctypes.byref(rand)):
+            return None
+        if rand.right - rand.left < 2 or rand.bottom - rand.top < 2:
+            return None
+        return int((rand.left + rand.right) // 2), int((rand.top + rand.bottom) // 2)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def verdeckt_von(hwnd: Any) -> Optional[str]:
+    """Programm des Fensters, das ueber der Mitte dieses Fensters liegt; None, wenn keines oder nicht lesbar.
+
+    Ein Fenster, das "immer im Vordergrund" bleibt, kann ueber dem aktiven Fenster liegen: Tasten
+    gehen dann trotzdem an das aktive Fenster, aber niemand sieht, was dort geschieht.
+    Nur der Programmname, nie ein Titel.
+    """
+    mitte = fenster_mitte(hwnd)
+    if mitte is None:
+        return None
+    unter = fenster_unter_punkt(mitte[0], mitte[1])
+    if not isinstance(unter, Mapping) or not isinstance(unter.get("hwnd"), int) or unter["hwnd"] == hwnd:
+        return None
+    return programm_kurz(unter.get("programm"))
+
+
+def programm_kurz(programm: Any) -> str:
+    """Programmname fuer Meldungen: nur einfache Zeichen, hoechstens 40; sonst eine neutrale Angabe."""
+    name = str(programm or "").strip().lower()
+    if name.endswith(".exe"):
+        name = name[:-4]
+    if name and len(name) <= 40 and all(z.isalnum() or z in "._-" for z in name) and name.isascii():
+        return name
+    return "einem anderen Programm"
+
+
 def mauszeiger() -> Optional[tuple[int, int]]:
     """Wo die Maus gerade steht (dorthin geht ein Scrollen). None, wenn nicht lesbar."""
     if sys.platform != "win32":
