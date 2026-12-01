@@ -939,3 +939,98 @@ def test_inhaltsverzeichnis_ohne_anker_links() -> None:
     dok.verarbeiten(_auftrag(rueckweg, _abschnitt(1)), **_anschluss(ideen, angelegt=[])(None))
     ((_, argumente),) = ideen.aufrufe
     assert "](#" not in argumente["content"] and "1. Einleitung" in argumente["content"]
+
+# ── Ueberblick ueber eine Bubble (nur lesen, ohne Modell) ────────────────
+
+def _papier(i, titel, tag, quellen=()):
+    return _karte(i, titel, "# Text", 900, 900, node_type="dokument", updated_at=f"2026-11-{tag}T10:00:00+00:00",
+                  metadata={"art": "white_paper", "quellen": list(quellen)})
+
+
+def test_ueberblick_eine_wurzel_lose_und_leere_karten() -> None:
+    text = dok.ueberblick({"bubble_id": BUBBLE["id"]}, lesen=LesenAttrappe())
+    assert text.startswith("„Stadtfest“ hat 8 Karten: 6 Notizen, 1 Recherche, 1 Dokument ohne Art.")
+    assert "Wurzel ist „Stadtfest Überblick“ (berechnet); an ihr hängen 5 Karten." in text
+    assert "1 Karte hat keine Verbindung: „Helferliste“." in text
+    assert "1 Karte hat keinen Inhalt: „Strom Anschluss“." in text
+    assert "1 Dokument trägt keine Art" in text and "„White Paper: Stadtfest“" in text
+    assert "Ein White Paper gibt es noch nicht" not in text
+    assert "a000000" not in text and BUBBLE["id"] not in text          # nie Kennungen
+    assert "Zwei Bühnen" not in text                                    # nie Kartentext
+
+
+def test_ueberblick_mehrere_wurzeln_und_mehrere_white_papers() -> None:
+    zelt = _karte("a0000011", "Zeltlager", "Drei Zelte am Fluss.", 2000, 0)
+    kueche = _karte("a0000012", "Küche", "Kochen in zwei Gruppen.", 2000, 200)
+    karten = [k for k in KARTEN if k is not ALTES_DOKUMENT] + [
+        zelt, kueche,
+        _papier("a0000021", "White Paper: Stadtfest", "20", ["a0000001", "a0000002"]),
+        _papier("a0000022", "White Paper: Stadtfest neu", "24", ["a0000001"]),
+        _papier("a0000023", "White Paper: Zeltlager", "22"),
+        _karte("a0000024", "Zusammenfassung: Stadtfest", "kurz", 900, 0, node_type="dokument",
+               metadata={"art": "zusammenfassung"}),
+    ]
+    kanten = KANTEN + [{"id": "e9", "from_node_id": "a0000011", "to_node_id": "a0000012", "edge_type": "parent_child"}]
+    bubble = {**BUBBLE, "metadata": {"wurzel": "a0000004"}}
+    text = dok.ueberblick({"bubble_id": BUBBLE["id"]}, lesen=LesenAttrappe(karten, kanten, (bubble,)))
+    assert "hat 13 Karten: 8 Notizen, 1 Recherche, 1 Zusammenfassung, 3 White Papers." in text
+    assert ("Es gibt 2 getrennte Gruppen mit je eigener Wurzel: „Sponsoren“ (6 Karten, festgelegt), "
+            "„Zeltlager“ (2 Karten).") in text
+    # neuestes zuerst, mit Datum und Zahl der Quellen
+    assert ("Es gibt 3 White Papers, vorgesehen ist eines: „White Paper: Stadtfest neu“ (vom 24.11.2026, aus 1 Karte); "
+            "„White Paper: Zeltlager“ (vom 22.11.2026); „White Paper: Stadtfest“ (vom 20.11.2026, aus 2 Karten). "
+            "Ein neues ersetzt das neueste und löscht die älteren.") in text
+
+
+def test_ueberblick_genau_ein_white_paper_und_ohne_verbindungen() -> None:
+    karten = [WURZEL, HELFER, _papier("a0000021", "White Paper: Stadtfest", "20")]
+    text = dok.ueberblick({"bubble_id": BUBBLE["id"]}, lesen=LesenAttrappe(karten, []))
+    assert "Die Karten sind nicht miteinander verbunden; eine Wurzel gibt es nicht." in text
+    assert "Das White Paper ist „White Paper: Stadtfest“ (vom 20.11.2026)." in text
+    assert "keine Verbindung" not in text          # ohne Gruppen ist jede Karte lose; der Satz davor sagt es
+
+
+def test_ueberblick_leere_bubble_fremde_bubble_und_unlesbare_kanten() -> None:
+    assert dok.ueberblick({"bubble_id": BUBBLE["id"]}, lesen=LesenAttrappe([], [])) == "„Stadtfest“ hat noch keine Karten."
+    with pytest.raises(RueckwegFehler):
+        dok.ueberblick({"bubble_id": "b0b1e099"}, lesen=LesenAttrappe())
+
+    class OhneKanten(LesenAttrappe):
+        def kanten(self, kennungen):
+            return None
+
+    with pytest.raises(RueckwegFehler, match="Verbindungen"):
+        dok.ueberblick({"bubble_id": BUBBLE["id"]}, lesen=OhneKanten())
+
+
+def test_inseln_groesste_zuerst_dann_oben_links() -> None:
+    teile = dok.inseln([k for k in KARTEN if k["node_type"] != "dokument"], KANTEN)
+    assert [len(t) for t in teile] == [6, 1]
+    assert teile[0][0] == "a0000001" and teile[1] == ["a0000005"]
+
+
+@pytest.mark.parametrize("satz", [
+    "Wie ist diese Bubble aufgebaut?", "Gib mir einen Überblick", "Überblick über diese Bubble",
+    "Wie viele White Papers gibt es hier?", "Wie viele Whitepaper hat diese Bubble", "Was ist die Wurzel?",
+    "Welche Wurzeln gibt es",
+])
+def test_ueberblick_feste_saetze(satz) -> None:
+    from core.ideen_abkuerzung import loese
+
+    treffer = loese(satz, KONTEXT)
+    assert treffer["ereignis"] == "idea.ueberblick" and treffer["argumente"] == {"bubble_id": "b0b1e001"}
+
+
+def test_ueberblick_laesst_andere_saetze_in_ruhe() -> None:
+    from core.ideen_abkuerzung import loese
+
+    assert loese("Wie viele Karten gibt es?", KONTEXT)["ereignis"] == "idea.list"
+    assert loese("Erstelle ein White Paper", KONTEXT)["ereignis"] == "idea.whitepaper"
+    assert "rueckfrage" in loese("Gib mir einen Überblick", {**KONTEXT, "bubble": None})
+
+
+def test_ueberblick_im_router_ohne_werkzeug() -> None:
+    quelle = (Path(__file__).resolve().parents[1] / "web" / "routers" / "introspection.py").read_text(encoding="utf-8")
+    block = quelle[quelle.index('treffer.get("ereignis") == "idea.ueberblick"'):][:700]
+    assert "ueberblick(treffer[\"argumente\"], lesen=DatenbankLesen())" in block
+    assert "except RueckwegFehler" in block and "return None, None, str(e)" in block
