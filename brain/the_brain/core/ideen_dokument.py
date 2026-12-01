@@ -35,8 +35,10 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import re
+import threading
 import uuid
 from collections import deque
 from datetime import datetime, timezone
@@ -2302,14 +2304,28 @@ def white_paper_teil(rendered_arg: Any, *, lesen: Lesen) -> str:
 # Zeile, nie Kennungen. Findet es in der offenen Bubble nichts, sucht es im ganzen Index (das sind
 # die Bubbles, in denen schon einmal gesucht wurde). Ist der Index nicht erreichbar, sucht es nach
 # dem Wort wie "Welche Karten erwähnen X?" und sagt das.
+#
+# Gezählt wird nicht die rohe Kosinus-Ähnlichkeit, sondern der korrigierte Wert: Rohwert minus
+# Allerweltsnähe der Karte (mittlere Ähnlichkeit ihres Vektors zu ``SUCHE_HINTERGRUND``). Gemessen
+# an einer echten, großen Bubble (nur lesend): Richtige Treffer hatten Rohwerte von
+# knapp 0,6 bis gut 0,7, der beste Treffer zu einem fremden Thema (Kochen, Garten) lag aber auch
+# bei 0,5 bis 0,6. Das machen Karten, die zu jedem Thema nah liegen; eine feste Schwelle auf dem
+# Rohwert trennt das nicht. Nach Abzug lag der beste Wert fremder Themen bei höchstens 0,064, der
+# beste echter Themen bei mindestens 0,15, und die passenden Karten standen oben.
 
 SUCHE_TREFFER = 5
-# Kleinste Kosinus-Ähnlichkeit eines Treffers. 0,40 wie die Erinnerungssuche des Plan-Ausführers
-# (plan_executor: score_threshold=0.4) und unter der Schwelle für Kanten zwischen zwei Texten
-# (BRAIN_KG_EDGE_THRESHOLD 0,55): ein kurzes Thema liegt einer passenden Karte weniger nah als zwei
-# ähnliche Karten einander. Am echten Index nicht gemessen; wird nachgestellt, wenn Treffer fehlen
-# oder fremde Karten auftauchen.
-SUCHE_SCHWELLE = 0.40
+# Kurze Allerweltstexte. Wie nah eine Karte ihnen im Mittel liegt, ist ihre Allerweltsnähe.
+SUCHE_HINTERGRUND = ("Notiz", "Idee", "Projekt", "Information", "Beschreibung", "Thema", "Dokument", "Inhalt",
+                     "Aufgabe", "Übersicht", "Allgemeines", "Text")
+# So viele Karten holt Qdrant nach Rohwert, bevor korrigiert wird. Gemessen reichten die besten 30;
+# passende Karten standen nach Rohwert teils erst auf Platz 4 und lagen roh ab etwa 0,40.
+SUCHE_KANDIDATEN = 40
+# Kleinster Rohwert eines Kandidaten. Unter den gemessenen 0,40 passender Karten, damit die
+# Vorauswahl keine von ihnen abschneidet.
+SUCHE_VORSCHWELLE = 0.30
+# Kleinster korrigierter Wert eines Treffers: zwischen fremden Themen (gemessen höchstens 0,064)
+# und dem besten Treffer echter Themen (mindestens 0,15).
+SUCHE_SCHWELLE = 0.10
 SUCHE_EINBETTEN_MAX = 60          # so viele Karten bettet eine Frage höchstens neu ein
 SUCHE_TEXT_ZEICHEN = 2_000        # Titel und lesbarer Text einer Karte im Index
 SUCHE_ZEILE_ZEICHEN = 100         # erste Zeile in der Antwort
@@ -2336,7 +2352,10 @@ class KartenIndex:
 
     def suchen(self, text: str, bubble_id: Optional[str], anzahl: int,
                schwelle: float) -> list[dict[str, Any]]:  # pragma: no cover
-        """``[{"karte_id", "bubble_id", "score", "title", "bubble_titel"}]``, die besten zuerst."""
+        """``[{"karte_id", "bubble_id", "score", "title", "bubble_titel"}]``, die besten zuerst.
+
+        ``score`` ist der korrigierte Wert (Rohwert minus Allerweltsnähe, siehe ``SUCHE_HINTERGRUND``);
+        ``schwelle`` ist sein Mindestwert. ``roh`` darf den Rohwert mitgeben."""
         raise NotImplementedError
 
 
@@ -2611,20 +2630,78 @@ class QdrantIndex(KartenIndex):
             raise IndexGestoert(type(e).__name__) from e
 
     def suchen(self, text: str, bubble_id: Optional[str], anzahl: int, schwelle: float) -> list[dict[str, Any]]:
+        """Die besten ``SUCHE_KANDIDATEN`` nach Rohwert holen, je Karte die Allerweltsnähe abziehen,
+        nach dem korrigierten Wert ordnen; ``schwelle`` gilt für ihn. Jeder Fehler, auch beim
+        Einbetten des Hintergrunds oder ein Punkt ohne Vektor, wird zu ``IndexGestoert``."""
         try:
-            vektor = self._kg._embedder_ready().encode(text)
+            einbetter = self._kg._embedder_ready()
+            vektor = einbetter.encode(text)
+            mitte = _hintergrund_mitte(einbetter)
             punkte = self._kg.client.query_points(
-                collection_name=self._sammlung(), query=vektor, using="semantic", limit=anzahl,
-                score_threshold=schwelle, query_filter=self._filter(bubble_id), with_payload=True).points
+                collection_name=self._sammlung(), query=vektor, using="semantic",
+                limit=max(SUCHE_KANDIDATEN, anzahl), score_threshold=SUCHE_VORSCHWELLE,
+                query_filter=self._filter(bubble_id), with_payload=True, with_vectors=["semantic"]).points
+            bewertet = []
+            for punkt in punkte:
+                roh = float(getattr(punkt, "score", 0.0) or 0.0)
+                naehe = _skalar(_einheit(_punkt_vektor(punkt)), mitte)
+                bewertet.append((roh - naehe, roh, getattr(punkt, "payload", None) or {}))
         except Exception as e:  # noqa: BLE001
             raise IndexGestoert(type(e).__name__) from e
-        aus = []
-        for punkt in punkte:
-            nutzlast = getattr(punkt, "payload", None) or {}
-            aus.append({"karte_id": nutzlast.get("karte_id"), "bubble_id": nutzlast.get("bubble_id"),
-                        "score": float(getattr(punkt, "score", 0.0) or 0.0), "title": nutzlast.get("title"),
-                        "bubble_titel": nutzlast.get("bubble_titel")})
-        return aus
+        bewertet.sort(key=lambda b: -b[0])
+        return [{"karte_id": nutzlast.get("karte_id"), "bubble_id": nutzlast.get("bubble_id"), "score": wert,
+                 "roh": roh, "title": nutzlast.get("title"), "bubble_titel": nutzlast.get("bubble_titel")}
+                for wert, roh, nutzlast in bewertet if wert >= schwelle][:anzahl]
+
+
+# Hintergrund je Einbetter (das ist je Prozess der eine ``Embedder``): Mittelwert der normierten
+# Vektoren von ``SUCHE_HINTERGRUND``. Das Skalarprodukt mit diesem Mittel ist dasselbe wie das Mittel
+# der zwölf Skalarprodukte, nur einmal statt zwölfmal gerechnet. Ein Fehlschlag wird nicht gemerkt.
+_HINTERGRUND: dict[str, Any] = {"einbetter": None, "mitte": None}
+_HINTERGRUND_SPERRE = threading.Lock()
+
+
+def _einheit(vektor: Any) -> list[float]:
+    """Der Vektor auf Länge 1. Leer, Länge 0 oder nicht endlich: ``ValueError``."""
+    werte = [float(x) for x in vektor]
+    laenge = math.sqrt(sum(x * x for x in werte))
+    if not werte or not math.isfinite(laenge) or laenge <= 0.0:
+        raise ValueError("Vektor leer oder ohne Länge")
+    return [x / laenge for x in werte]
+
+
+def _skalar(a: list[float], b: list[float]) -> float:
+    if len(a) != len(b):
+        raise ValueError(f"Vektorbreite {len(a)} statt {len(b)}")
+    return math.fsum(x * y for x, y in zip(a, b))
+
+
+def _punkt_vektor(punkt: Any) -> Any:
+    """Der semantische Vektor eines Treffers: bei benannten Vektoren ``{"semantic": [...]}``, sonst die Liste."""
+    vektor = getattr(punkt, "vector", None)
+    if isinstance(vektor, Mapping):
+        vektor = vektor.get("semantic")
+    if vektor is None or isinstance(vektor, (str, bytes)) or len(vektor) == 0:
+        raise ValueError("Punkt ohne Vektor")
+    return vektor
+
+
+def _hintergrund_mitte(einbetter: Any) -> list[float]:
+    with _HINTERGRUND_SPERRE:
+        if _HINTERGRUND["einbetter"] is einbetter and _HINTERGRUND["mitte"] is not None:
+            return _HINTERGRUND["mitte"]
+    # Ausserhalb der Sperre einbetten: zwei gleichzeitige erste Fragen rechnen hoechstens doppelt.
+    vektoren = einbetter.encode_batch(list(SUCHE_HINTERGRUND))
+    if len(vektoren) != len(SUCHE_HINTERGRUND):
+        raise ValueError("Hintergrund unvollständig eingebettet")
+    einheiten = [_einheit(v) for v in vektoren]
+    breite = len(einheiten[0])
+    if any(len(v) != breite for v in einheiten):
+        raise ValueError("Hintergrund mit verschiedenen Vektorbreiten")
+    mitte = [math.fsum(spalte) / len(einheiten) for spalte in zip(*einheiten)]
+    with _HINTERGRUND_SPERRE:
+        _HINTERGRUND["einbetter"], _HINTERGRUND["mitte"] = einbetter, mitte
+    return mitte
 
 
 def anschluss(auftrag: Mapping[str, Any], *, anlegen: Callable[..., str]) -> dict[str, Any]:
