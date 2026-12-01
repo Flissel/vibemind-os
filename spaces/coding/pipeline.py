@@ -25,6 +25,8 @@ import uuid
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
+from spaces.coding import space_form
+
 logger = logging.getLogger(__name__)
 
 SPACE = "coding"
@@ -525,10 +527,12 @@ def auftrag_starten(
     laeuft kein Agent. Mit ``agent`` laufen die uebrigen Stufen.
     """
     # Die Form wird zuerst geprueft, bevor etwas gelesen oder geschrieben wird.
-    if form is not None and form != "space":
+    if form is not None and form != space_form.FORM:
         raise PipelineFehler(f"Unbekannte Form des Auftrags: {form}")
     if form is not None and (arbeitspaket is not None or bestehend is not None or agent is not None):
         raise PipelineFehler("Die Form Space gibt es nur für eine ganze App")
+    if form == space_form.FORM and pruefer is not None:
+        raise PipelineFehler("Die Form Space hat einen festen Prüfer; ein eigener Prüfer ist nicht möglich")
     auftrag_id = f"c-{time.strftime('%Y%m%d')}-{uuid.uuid4().hex[:8]}"
     if pruefer is not None and not re.fullmatch(r"[A-Za-z0-9_.-]{1,40}", str(pruefer)):
         raise PipelineFehler("Der Name des Pruefers ist ungueltig")

@@ -150,10 +150,21 @@ def _freier_port() -> int:
         return int(s.getsockname()[1])
 
 
+class _OhneWeiterleitung(urllib.request.HTTPRedirectHandler):
+    """Folgt keiner Weiterleitung: ein 3xx bleibt als Status sichtbar (und fuehrt nie zu fremden Adressen)."""
+
+    def redirect_request(self, *args: Any, **kwargs: Any) -> None:  # type: ignore[override]
+        return None
+
+
+# Ohne System-Proxy, ohne Weiterleitungen: die Abnahme spricht nur mit der eigenen App auf 127.0.0.1.
+_OEFFNER = urllib.request.build_opener(urllib.request.ProxyHandler({}), _OhneWeiterleitung())
+
+
 def _abrufen(port: int, weg: str) -> Tuple[int, str]:
     """``GET weg`` auf der eigenen App; (Status, Content-Type) - bei Verbindungsfehler (0, "")."""
     try:
-        with urllib.request.urlopen(f"http://127.0.0.1:{port}{weg}", timeout=5) as antwort:  # noqa: S310
+        with _OEFFNER.open(f"http://127.0.0.1:{port}{weg}", timeout=5) as antwort:  # noqa: S310
             return int(antwort.status), str(antwort.headers.get("Content-Type") or "")
     except urllib.error.HTTPError as fehler:
         return int(fehler.code), ""
@@ -181,7 +192,7 @@ def app_abfragen(ziel: Path, wege: List[str], server: str = "src/server.js",
             if prozess.poll() is not None:
                 return f"Die App ist beim Start beendet worden (Code {prozess.returncode})", {}
             try:
-                with urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=2) as antwort:  # noqa: S310
+                with _OEFFNER.open(f"http://127.0.0.1:{port}/health", timeout=2) as antwort:  # noqa: S310
                     if antwort.status == 200:
                         return None, {weg: _abrufen(port, weg) for weg in wege}
                     letzter = f"Status {antwort.status}"

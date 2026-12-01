@@ -308,12 +308,14 @@ def aufgabendateien(entwurf: Dict[str, Any], ohne_npm: bool = False, mit_app: bo
                        "(.. und absolute Pfade ergeben 404).\n") if seite else ""
         space_regel = ("- Dies wird ein VibeMind-Space. Alle Wege der Schnittstelle liegen unter /api/.\n"
                        "- Gelauscht wird auf process.env.HOST (Vorgabe 127.0.0.1).\n") if ist_space else ""
+        port_regel = ("- Der Port kommt aus process.env.PORT (Vorgabe 3000).\n" if ist_space else
+                      "- Der Port kommt aus process.env.PORT (Vorgabe 3000), gelauscht wird auf 127.0.0.1.\n")
         dazu("api_service", "SERVER",
              f"Baue den Startpunkt der App: {SERVER_DATEI}. Ein HTTP-Server, der die Funktionen aus src/ "
              "als JSON-Schnittstelle anbietet: je Anforderung mindestens ein Weg (Route), Eingaben als JSON, "
              "Antworten als JSON, Fehler mit passendem Status (400, 404). Pflicht:\n"
              "- GET /health antwortet 200 mit {\"status\":\"ok\"}.\n"
-             "- Der Port kommt aus process.env.PORT (Vorgabe 3000), gelauscht wird auf 127.0.0.1.\n"
+             + port_regel
              + space_regel +
              "- Exportiere createServer(); sie lauscht nicht selbst. Gelauscht wird nur, wenn "
              "require.main === module.\n"
@@ -347,6 +349,9 @@ def aufgabendateien(entwurf: Dict[str, Any], ohne_npm: bool = False, mit_app: bo
                  "false bei GET und true bei\n"
                  "jeder anderen Methode. <verb> besteht aus Kleinbuchstaben, Ziffern und _. Platzhalter im Weg "
                  "schreibst du als {name}.\n"
+                 "Jeder Weg steht genau einmal in der Liste. \"description\" hat hoechstens 200 Zeichen. "
+                 "Jeder Weg mit GET ohne Platzhalter antwortet ohne weitere Angaben (keine Pflicht-Parameter) "
+                 "mit Status 200 und Content-Type application/json; die Abnahme ruft ihn so auf.\n"
                  "Lies die Wege aus der vorhandenen Datei src/server.js; aendere sie nicht.",
                  "api", "Die Datei beschreibt jeden Weg unter /api/ genau einmal",
                  output_files=[space_form.VERTRAG_DATEI])

@@ -8,7 +8,10 @@ Ein Space dieser Form besteht aus einer Seite (``public/index.html``), einem kle
 - ``vertrag_pruefen`` / ``vertrag_lesen``: der Vertrag ist ein JSON-Objekt mit Kennung,
   Beschreibung, genau einem Prefix ``custom.<kennung>.`` und 1 bis 30 Capabilities;
 - ``seite_pruefen``: die Seite hat einen Titel, ruft keine fremde Adresse auf, und der Server
-  bindet an ``process.env.HOST``;
+  bindet an ``process.env.HOST``. Die Suche nach fremden Adressen ist eine Heuristik, keine
+  Sicherheitsgrenze: sie sucht http://, https:// und // in src, href, action, fetch und url();
+  ein gewoehnlicher Link nach aussen zaehlt als fremde Adresse, zur Laufzeit gebaute Adressen
+  findet sie nicht;
 - ``lesende_wege``: Pfade der lesenden Capabilities, die ohne Platzhalter aufrufbar sind.
 
 Reines Modul: keine Prozesse, kein Netz, nur Standardbibliothek. Jede Pruefung liefert eine
@@ -112,6 +115,7 @@ def vertrag_pruefen(daten: Any, kennung_: str) -> List[str]:
         if len(capabilities) > _MAX_CAPABILITIES:
             gruende.append(f"Der Vertrag darf höchstens {_MAX_CAPABILITIES} Capabilities haben.")
         gesehen: set = set()
+        wege: set = set()
         for nr, eintrag in enumerate(capabilities, start=1):
             gruende.extend(_capability_pruefen(eintrag, nr, pre))
             name = eintrag.get("name") if isinstance(eintrag, dict) else None
@@ -119,6 +123,11 @@ def vertrag_pruefen(daten: Any, kennung_: str) -> List[str]:
                 if name in gesehen:
                     gruende.append(f"Die Capability {name} steht doppelt im Vertrag.")
                 gesehen.add(name)
+            weg = eintrag.get("weg") if isinstance(eintrag, dict) else None
+            if isinstance(weg, str) and _WEG.fullmatch(weg):
+                if weg in wege:
+                    gruende.append(f"Der Weg {weg} steht doppelt im Vertrag.")
+                wege.add(weg)
     return gruende
 
 
@@ -137,30 +146,48 @@ def vertrag_lesen(ziel: Path) -> Tuple[Optional[Dict[str, Any]], List[str]]:
 
 
 def seite_pruefen(ziel: Path) -> List[str]:
-    """Prueft Seite und Server im Zielordner; wirft nie, fehlende Dateien werden Gruende."""
+    """Prueft Seite und Server im Zielordner; wirft nie, fehlende oder unlesbare Dateien werden Gruende."""
     ziel = Path(ziel)
     gruende: List[str] = []
+    unlesbar: set = set()
+
+    def lesen(datei: Path) -> Optional[str]:
+        try:
+            return datei.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            rel = datei.relative_to(ziel).as_posix()
+            if rel not in unlesbar:
+                unlesbar.add(rel)
+                gruende.append(f"{rel} ist nicht lesbar")
+            return None
+
     index = ziel / "public" / "index.html"
     if not index.is_file():
         gruende.append("public/index.html fehlt.")
     else:
-        titel = _TITEL.search(index.read_text(encoding="utf-8", errors="replace"))
-        if titel is None or not titel.group(1).strip():
-            gruende.append("public/index.html hat keinen Titel (title ist nötig und darf nicht leer sein).")
+        text = lesen(index)
+        if text is not None:
+            titel = _TITEL.search(text)
+            if titel is None or not titel.group(1).strip():
+                gruende.append("public/index.html hat keinen Titel (title ist nötig und darf nicht leer sein).")
     oeffentlich = ziel / "public"
     if oeffentlich.is_dir():
         for datei in sorted(oeffentlich.rglob("*")):
             if not datei.is_file() or datei.suffix.lower() not in _ENDUNGEN:
                 continue
-            inhalt = datei.read_text(encoding="utf-8", errors="replace")
+            inhalt = lesen(datei)
+            if inhalt is None:
+                continue
             if _FREMD_ATTRIBUT.search(inhalt) or _FREMD_AUFRUF.search(inhalt):
                 rel = datei.relative_to(ziel).as_posix()
                 gruende.append(f"{rel} ruft eine fremde Adresse auf; die Seite darf nur den eigenen Server nutzen.")
     server = ziel / "src" / "server.js"
     if not server.is_file():
         gruende.append("src/server.js fehlt.")
-    elif "process.env.HOST" not in server.read_text(encoding="utf-8", errors="replace"):
-        gruende.append("src/server.js muss an process.env.HOST binden.")
+    else:
+        quelltext = lesen(server)
+        if quelltext is not None and "process.env.HOST" not in quelltext:
+            gruende.append("src/server.js muss an process.env.HOST binden.")
     return gruende
 
 

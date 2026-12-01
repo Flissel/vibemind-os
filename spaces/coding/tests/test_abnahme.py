@@ -338,3 +338,12 @@ def test_abnehmen_ohne_form_bleibt_ungeprueft(tmp_path: Path, monkeypatch: pytes
     monkeypatch.setattr(abnahme, "allgemein", lambda *a, **k: [])
     urteil = abnahme.abnehmen({"zielordner": str(tmp_path), "startbefehl": None, "pruefer": None})
     assert urteil["zustand"] == "ungeprueft"
+
+
+def test_space_form_rot_wenn_ein_weg_weiterleitet(tmp_path: Path) -> None:
+    server = SERVER_SPACE.replace(
+        "if (req.url === '/api/notizen') { res.writeHead(200, {'Content-Type': 'application/json'}); return res.end('[]'); }",
+        "if (req.url === '/api/notizen') { res.writeHead(302, {'Location': 'http://beispiel.invalid/'}); return res.end(); }")
+    assert server != SERVER_SPACE
+    ausgang, gruende = abnahme.space_form_pruefen(_space(tmp_path, server=server), "notizen")
+    assert ausgang == "rot" and "302" in " ".join(gruende)

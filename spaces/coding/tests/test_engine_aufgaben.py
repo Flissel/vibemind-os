@@ -330,8 +330,23 @@ def test_form_space_ergaenzt_vertrag_seite_und_host() -> None:
     assert "/api/" in texte
     vertrag = [a for d in mit.values() for a in d["tasks"] if a.get("output_files") == ["space.vertrag.json"]]
     assert len(vertrag) == 1 and vertrag[0]["type"] == "api_service"
+    assert "200 Zeichen" in vertrag[0]["description"] and "application/json" in vertrag[0]["description"]
     assert "space.vertrag.json" not in " ".join(a["description"] for d in ohne.values() for a in d["tasks"])
     assert all(set(a) <= engine_aufgaben.AUFGABEN_FELDER for d in mit.values() for a in d["tasks"])
+
+
+def test_form_space_server_widerspricht_sich_nicht_beim_lauschen() -> None:
+    entwurf = engine_aufgaben.entwurf_aus_satz("Notizen anlegen und lesen.", "x1", titel="Notizen")
+
+    def server(**kw) -> str:
+        dateien = engine_aufgaben.aufgabendateien(entwurf, ohne_npm=True, **kw)
+        return " ".join(a["description"] for d in dateien.values() for a in d["tasks"]
+                        if a.get("output_files") == ["src/server.js"])
+
+    mit, ohne = server(form="space"), server()
+    assert "gelauscht wird auf 127.0.0.1" not in mit and "process.env.HOST" in mit
+    assert "Der Port kommt aus process.env.PORT (Vorgabe 3000).\n" in mit
+    assert "gelauscht wird auf 127.0.0.1" in ohne
 
 
 def test_form_space_zaehlt_einen_modellaufruf_mehr_als_mit_seite() -> None:

@@ -236,7 +236,8 @@ def test_auftrag_ohne_form_hat_keine() -> None:
 @pytest.mark.parametrize("angaben,teil", [
     ({"form": "plugin"}, "Form"),
     ({"form": "space", "arbeitspaket": "AP-01"}, "ganze App"),
-    ({"form": "space", "bestehend": "vorlage"}, "ganze App")])
+    ({"form": "space", "bestehend": "vorlage"}, "ganze App"),
+    ({"form": "space", "pruefer": "beispiel"}, "festen Prüfer")])
 def test_form_space_wird_klar_abgelehnt(angaben: dict, teil: str) -> None:
     vorher = len(pipeline._alle())
     with pytest.raises(pipeline.PipelineFehler, match=teil):

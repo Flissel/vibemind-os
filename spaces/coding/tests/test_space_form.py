@@ -28,6 +28,8 @@ def test_guter_vertrag_ist_gueltig() -> None:
     ({"prefixes": ["notizen."]}, "custom.notizen."),
     ({"capabilities": []}, "mindestens eine"),
     ({"capabilities": [{"name": "custom.notizen.a", "writes": False, "weg": "GET /api/a"}] * 2}, "doppelt"),
+    ({"capabilities": [{"name": "custom.notizen.a", "writes": False, "weg": "GET /api/a"},
+                       {"name": "custom.notizen.b", "writes": False, "weg": "GET /api/a"}]}, "Weg GET /api/a steht doppelt"),
     ({"capabilities": [{"name": "andere.liste", "writes": False, "weg": "GET /api/a"}]}, "beginnt nicht"),
     ({"capabilities": [{"name": "custom.notizen.liste", "writes": "nein", "weg": "GET /api/a"}]}, "writes"),
     ({"capabilities": [{"name": "custom.notizen.liste", "writes": False, "weg": "POST /api/a"}]}, "lesend"),
@@ -53,6 +55,8 @@ def test_vertrag_lesen_fehlt_kaputt_und_gut(tmp_path: Path) -> None:
     assert space_form.vertrag_lesen(tmp_path) == (None, ["Die Datei space.vertrag.json fehlt"])
     (tmp_path / "space.vertrag.json").write_text("{kaputt", encoding="utf-8")
     assert space_form.vertrag_lesen(tmp_path) == (None, ["space.vertrag.json ist kein gültiges JSON"])
+    (tmp_path / "space.vertrag.json").write_text("[]", encoding="utf-8")
+    assert space_form.vertrag_lesen(tmp_path) == (None, ["Der Vertrag ist kein JSON-Objekt"])
     (tmp_path / "space.vertrag.json").write_text(json.dumps(GUT), encoding="utf-8")
     assert space_form.vertrag_lesen(tmp_path) == (GUT, [])
 
@@ -63,6 +67,20 @@ def _seite(tmp_path: Path, html: str, server: str = "listen(port, process.env.HO
     (tmp_path / "public" / "index.html").write_text(html, encoding="utf-8")
     (tmp_path / "src" / "server.js").write_text(server, encoding="utf-8")
     return tmp_path
+
+
+def test_unlesbare_datei_wird_ein_grund_und_wirft_nicht(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _seite(tmp_path, "<title>Notizen</title>")
+    (tmp_path / "public" / "app.js").write_text("var a = 1;", encoding="utf-8")
+    echt = Path.read_text
+
+    def lesen(self: Path, *args, **kwargs) -> str:
+        if self.name == "app.js":
+            raise OSError("gesperrt")
+        return echt(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", lesen)
+    assert space_form.seite_pruefen(tmp_path) == ["public/app.js ist nicht lesbar"]
 
 
 def test_gute_seite(tmp_path: Path) -> None:
