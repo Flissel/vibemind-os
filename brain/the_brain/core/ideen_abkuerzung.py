@@ -51,6 +51,14 @@ _WP_SATZ = (rf"(?:erstell(?:e)?|mach(?:e)?|schreib(?:e)?)\s+(?:mir\s+)?(?:ein|da
             r"|der\s+bubble\s+(?P<b>.+?)|(?P<n>.+?)))?"
             r"(?:\s+mit\s+bis\s+zu\s+(?P<z>\d{1,3})\s+l(?:ä|ae)ufen)?")
 _WP_ABBRUCH = rf"(?:brich|breche)\s+das\s+{_WP}\s+ab|stopp(?:e)?\s+das\s+{_WP}"
+_DIESE_BUBBLE = r"(?:diese|die|der|dieser)\s+bubble"
+_UEBERBLICK = (
+    rf"wie\s+ist\s+{_DIESE_BUBBLE}\s+aufgebaut",
+    rf"(?:(?:gib|zeig(?:e)?)\s+mir\s+(?:einen|den)\s+)?(?:ü|ue)berblick(?:\s+(?:ü|ue)ber\s+{_DIESE_BUBBLE})?",
+    rf"wie\s+viele\s+{_WP}s?\s+(?:gibt\s+es(?:\s+hier)?|hat\s+{_DIESE_BUBBLE})",
+    rf"(?:was|welche\s+karte)\s+ist\s+die\s+wurzel(?:\s+{_DIESE_BUBBLE})?",
+    rf"welche\s+wurzeln?\s+(?:gibt\s+es(?:\s+hier)?|hat\s+{_DIESE_BUBBLE})",
+)
 _KARTE = r"(?:(?:die|der|das)\s+)?(?:notiz|karte|idee)\s+"
 
 
@@ -847,6 +855,10 @@ def _loese(text: str, kontext: dict) -> Optional[dict]:
 
     # ── Zusammenfassung und White Paper (core/ideen_dokument): Bubble hier aufloesen,
     #    Karten, Wurzel, Teile und Budget prueft das Gehirn beim Anlegen des Auftrags.
+    # Ueberblick ueber die offene Bubble: nur lesen, ohne Modell, ohne Werkzeug
+    # (core/ideen_dokument.ueberblick; der Router antwortet selbst).
+    if any(re.fullmatch(muster + r"\s*\??", text, _I) for muster in _UEBERBLICK):
+        return _treffer("idea.ueberblick", {"bubble_id": _offene_bubble(kontext)}, "")
     if re.fullmatch(_WP_ABBRUCH, text, _I):
         offen = kontext.get("bubble") if isinstance(kontext.get("bubble"), dict) else None
         bubble_id = offen.get("id") if offen and ist_kennung(offen.get("id")) else None

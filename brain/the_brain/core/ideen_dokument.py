@@ -1460,6 +1460,165 @@ def verarbeiten(auftrag: Mapping[str, Any], *, lies_karten: Callable[[list[str]]
         return aus("fehler", None, f"{type(e).__name__}", "Beim Dokument ist ein Fehler aufgetreten.")
 
 
+# ── Ueberblick ueber eine Bubble (nur lesen, ohne Modell) ────────────────
+# "Wie ist diese Bubble aufgebaut?": Karten nach Art, Wurzeln, White Papers, lose und leere
+# Karten. Nur Titel und Zahlen, nie Kennungen, nie Kartentext.
+
+UEBERBLICK_ZEIGE = 3
+
+
+def inseln(karten: list[Mapping[str, Any]], kanten: list[Mapping[str, Any]]) -> list[list[str]]:
+    """Zusammenhaengende Teile der Bubble (Kennungen): groesste zuerst, sonst oben links zuerst."""
+    nach_id = {str(k["id"]): k for k in karten}
+    nachbarn: dict[str, set[str]] = {i: set() for i in nach_id}
+    for kante in kanten:
+        a, b = str(kante.get("from_node_id")), str(kante.get("to_node_id"))
+        if a in nach_id and b in nach_id and a != b:
+            nachbarn[a].add(b)
+            nachbarn[b].add(a)
+    gesehen: set[str] = set()
+    aus: list[list[str]] = []
+    for start in sorted(nach_id, key=lambda i: _lage(nach_id[i])):
+        if start in gesehen:
+            continue
+        teil, offen = [start], deque([start])
+        gesehen.add(start)
+        while offen:
+            for n in sorted(nachbarn[offen.popleft()], key=lambda i: _lage(nach_id[i])):
+                if n not in gesehen:
+                    gesehen.add(n)
+                    teil.append(n)
+                    offen.append(n)
+        aus.append(teil)
+    aus.sort(key=lambda t: -len(t))   # stabil: bei gleicher Groesse bleibt oben links vorn
+    return aus
+
+
+def _mz(anzahl: int, eins: str, viele: str) -> str:
+    return f"{anzahl} {eins if anzahl == 1 else viele}"
+
+
+def _titel_liste(titel: list[str], zeige: int = UEBERBLICK_ZEIGE) -> str:
+    sauber = [_sauber(t, 60) or "Ohne Titel" for t in titel]
+    kopf = ", ".join(f"„{t}“" for t in sauber[:zeige])
+    mehr = len(sauber) - zeige
+    return kopf if mehr <= 0 else f"{kopf} und {_mz(mehr, 'weitere', 'weitere')}"
+
+
+def _tag(zeile: Mapping[str, Any]) -> str:
+    """updated_at als 24.11.2026, sonst leer."""
+    m = re.match(r"(\d{4})-(\d{2})-(\d{2})", str(zeile.get("updated_at") or ""))
+    return f"{m.group(3)}.{m.group(2)}.{m.group(1)}" if m else ""
+
+
+def _dokument_art(zeile: Mapping[str, Any]) -> Optional[str]:
+    metadata = zeile.get("metadata")
+    return metadata.get("art") if isinstance(metadata, Mapping) else None
+
+
+def _hat_format(zeile: Mapping[str, Any]) -> bool:
+    struktur_feld = zeile.get("content_json")
+    art = struktur_feld.get("type") if isinstance(struktur_feld, Mapping) else None
+    return isinstance(art, str) and art not in ("", "note")
+
+
+def _papier_satz(zeile: Mapping[str, Any]) -> str:
+    metadata = zeile.get("metadata") if isinstance(zeile.get("metadata"), Mapping) else {}
+    quellen = metadata.get("quellen")
+    teile = [t for t in (f"vom {_tag(zeile)}" if _tag(zeile) else "",
+                         f"aus {_mz(len(quellen), 'Karte', 'Karten')}" if isinstance(quellen, list) and quellen else "")
+             if t]
+    return f"„{_sauber(titel_von(zeile), 60)}“" + (f" ({', '.join(teile)})" if teile else "")
+
+
+def ueberblick(rendered_arg: Any, *, lesen: Lesen) -> str:
+    """Aufbau einer Bubble als kurzer deutscher Text. Liest nur; ``RueckwegFehler`` wie beim White Paper."""
+    arg = _argument(rendered_arg)
+    bubble = _bubble_finden(arg, lesen)
+    name = _sauber(titel_von(bubble), 80) or "Diese Bubble"
+    zeilen = _zeilen_lesen(str(bubble["id"]), lesen)
+    if not zeilen:
+        return f"„{name}“ hat noch keine Karten."
+    dokumente = [z for z in zeilen if z.get("node_type") == "dokument"]
+    papiere = [z for z in dokumente if _dokument_art(z) == ART["abschnitt"]]
+    zusammen = [z for z in dokumente if _dokument_art(z) == ART["zusammenfassen"]]
+    ohne_art = [z for z in dokumente if _dokument_art(z) not in ART.values()]
+    koepfe = [z for z in zeilen if z.get("node_type") != "dokument" and ist_gruppen_kopf(z)]
+    karten = _nur_karten(zeilen)
+    recherchen = [k for k in karten if ist_recherche(k)]
+    notizen = [k for k in karten if not ist_recherche(k)]
+    mit_format = sum(1 for k in notizen if _hat_format(k))
+
+    arten = [_mz(len(notizen), "Notiz", "Notizen") + (f" (davon {mit_format} mit Format)" if mit_format else "")]
+    for liste, eins, viele in ((recherchen, "Recherche", "Recherchen"), (zusammen, "Zusammenfassung", "Zusammenfassungen"),
+                               (papiere, "White Paper", "White Papers"),
+                               (ohne_art, "Dokument ohne Art", "Dokumente ohne Art"),
+                               (koepfe, "Gruppen-Überschrift", "Gruppen-Überschriften")):
+        if liste:
+            arten.append(_mz(len(liste), eins, viele))
+    saetze = [f"„{name}“ hat {_mz(len(zeilen), 'Karte', 'Karten')}: {', '.join(arten)}."]
+
+    # Aufbau: Inseln und ihre Wurzeln (Regel wie beim White Paper, je Insel).
+    if karten:
+        kanten = lesen.kanten([k["id"] for k in karten])
+        if kanten is None:
+            raise RueckwegFehler("Die Verbindungen lassen sich gerade nicht lesen. Versuch es gleich noch einmal.")
+        kanten = [k for k in kanten if isinstance(k, Mapping)]
+        nach_id = {str(k["id"]): k for k in karten}
+        gesetzt = gesetzte_wurzel(bubble)
+        teile = inseln(karten, kanten)
+        gruppen = [t for t in teile if len(t) >= 2]
+        lose = [t[0] for t in teile if len(t) == 1]
+
+        def wurzel_von(teil: list[str]) -> tuple[str, bool]:
+            fest = gesetzt if gesetzt is not None and str(gesetzt) in teil else None
+            bau = struktur([nach_id[i] for i in teil], kanten, wurzel_gesetzt=fest)
+            return titel_von(nach_id[bau["wurzel"] or teil[0]]), bau["art"] == "gesetzt"
+
+        if not gruppen:
+            saetze.append("Die Karten sind nicht miteinander verbunden; eine Wurzel gibt es nicht.")
+        elif len(gruppen) == 1:
+            titel, fest = wurzel_von(gruppen[0])
+            saetze.append(f"Wurzel ist „{_sauber(titel, 60)}“ ({'festgelegt' if fest else 'berechnet'}); "
+                          f"an ihr hängen {_mz(len(gruppen[0]) - 1, 'Karte', 'Karten')}.")
+        else:
+            stuecke = []
+            for teil in gruppen[:UEBERBLICK_ZEIGE]:
+                titel, fest = wurzel_von(teil)
+                stuecke.append(f"„{_sauber(titel, 60)}“ ({_mz(len(teil), 'Karte', 'Karten')}"
+                               f"{', festgelegt' if fest else ''})")
+            mehr = len(gruppen) - UEBERBLICK_ZEIGE
+            saetze.append(f"Es gibt {len(gruppen)} getrennte Gruppen mit je eigener Wurzel: {', '.join(stuecke)}"
+                          + (f" und {_mz(mehr, 'weitere', 'weitere')}" if mehr > 0 else "") + ".")
+        if gesetzt is not None and str(gesetzt) not in nach_id:
+            saetze.append("Die festgelegte Wurzel liegt nicht mehr in der Bubble.")
+        if lose and gruppen:
+            saetze.append(f"{_mz(len(lose), 'Karte hat', 'Karten haben')} keine Verbindung: "
+                          f"{_titel_liste([titel_von(nach_id[i]) for i in lose])}.")
+        leer = [k for k in karten if not lesbarer_text(k)]
+        if leer:
+            saetze.append(f"{_mz(len(leer), 'Karte hat', 'Karten haben')} keinen Inhalt: "
+                          f"{_titel_liste([titel_von(k) for k in leer])}.")
+
+    # White Papers: vorgesehen ist eines je Bubble (vorhandene_white_paper).
+    papiere.sort(key=lambda z: (str(z.get("updated_at") or ""), str(z.get("id"))), reverse=True)
+    if len(papiere) == 1:
+        saetze.append(f"Das White Paper ist {_papier_satz(papiere[0])}.")
+    elif papiere:
+        gezeigt = "; ".join(_papier_satz(z) for z in papiere[:UEBERBLICK_ZEIGE])
+        mehr = len(papiere) - UEBERBLICK_ZEIGE
+        saetze.append(f"Es gibt {len(papiere)} White Papers, vorgesehen ist eines: {gezeigt}"
+                      + (f" und {_mz(mehr, 'weiteres', 'weitere')}" if mehr > 0 else "")
+                      + ". Ein neues ersetzt das neueste und löscht die älteren.")
+    elif not ohne_art:
+        saetze.append("Ein White Paper gibt es noch nicht.")
+    if ohne_art:
+        saetze.append(f"{_mz(len(ohne_art), 'Dokument trägt', 'Dokumente tragen')} keine Art "
+                      f"(weder Zusammenfassung noch White Paper): {_titel_liste([titel_von(z) for z in ohne_art])}. "
+                      "Ein neues White Paper ersetzt sie nicht.")
+    return " ".join(saetze)
+
+
 # ── Anschluss an Datenbank (nur hier echte Aufrufe) ──────────────────────
 
 class DatenbankLesen(Lesen):

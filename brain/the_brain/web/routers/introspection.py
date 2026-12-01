@@ -2831,6 +2831,16 @@ def _try_ideen_abkuerzung(intent: str, kontext: Any):
                 return None, None, "Das Abbrechen geht gerade nicht: die Auftragstabelle ist nicht erreichbar."
             logger.info("[ideen-abkuerzung] White Paper abbrechen (lokal)")
             return None, None, abbrechen(treffer["argumente"].get("bubble_id"), tabelle=tabelle)
+        if treffer.get("ereignis") == "idea.ueberblick":
+            # Kein Werkzeug, kein Modell: das Gehirn liest und antwortet selbst (core/ideen_dokument).
+            from core.ideen_dokument import DatenbankLesen, ueberblick
+            from core.ideen_rueckweg import RueckwegFehler
+
+            logger.info("[ideen-abkuerzung] Ueberblick (lokal, nur lesen)")
+            try:
+                return None, None, ueberblick(treffer["argumente"], lesen=DatenbankLesen())
+            except RueckwegFehler as e:
+                return None, None, str(e)
         if treffer.get("bestaetigen"):
             # White Paper: nie direkt. Erst der Umfang als Rueckfrage, "Ja, erstellen" startet.
             return None, _white_paper_rueckfrage(treffer["argumente"]), ""
