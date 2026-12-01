@@ -893,8 +893,8 @@ process.stdout.write(JSON.stringify(faelle));
         assert satz.startswith("Die Vorschau zeigt gerade „Alte App“, nicht den gewählten Lauf.")
     assert "„Neue App“ wird noch gebaut und geprüft" in baut and "App-Test" in baut
     assert "Der Knopf darunter holt „Neue App“ in die Vorschau." in fertig
-    assert "Der gewählte Lauf hat keine bestandene Abnahme" in gescheitert
-    assert gleicher_titel.startswith("Die Vorschau zeigt gerade einen früheren Lauf von „Alte App“, nicht den gewählten Lauf.")
+    assert "Der gewählte Lauf ist nicht als fertig abgeschlossen" in gescheitert
+    assert gleicher_titel.startswith("Die Vorschau zeigt gerade einen anderen Lauf von „Alte App“, nicht den gewählten Lauf.")
     # Der Rahmen neben dem Lauf zeigt nie die App eines anderen Laufs; er folgt Wahl und Vorschau.
     seiten = skript[skript.index("function zeigeSeitenRahmen()"):skript.index("function zeigeAnsicht(")]
     assert 'ansicht !== "vorschau" && !fremd' in seiten

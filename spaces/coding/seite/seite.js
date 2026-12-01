@@ -699,14 +699,14 @@ let gedrueckt = { auftrag: null, am: 0 };
 function fremdHinweis(vorschau, auftrag, zustand, titel) {
   if (!auftrag || !vorschau || !vorschau.laeuft || !vorschau.auftrag || vorschau.auftrag.id === auftrag) return "";
   const dieser = titel ? `„${titel}“` : "Der gewählte Lauf";
-  const anderer = titel && vorschau.auftrag.titel === titel ? `einen früheren Lauf von „${titel}“`
+  const anderer = titel && vorschau.auftrag.titel === titel ? `einen anderen Lauf von „${titel}“`
     : `„${vorschau.auftrag.titel}“`;
   const kopf = `Die Vorschau zeigt gerade ${anderer}, nicht den gewählten Lauf.`;
   if (zustand === "laeuft" || zustand === "wartet") {
     return `${kopf} ${dieser} wird noch gebaut und geprüft; die App erscheint hier von selbst, sobald der App-Test beginnt.`;
   }
   if (zustand === "fertig") return `${kopf} Der Knopf darunter holt ${dieser} in die Vorschau.`;
-  return `${kopf} ${dieser} hat keine bestandene Abnahme und bekommt deshalb keine Vorschau.`;
+  return `${kopf} ${dieser} ist nicht als fertig abgeschlossen; seine App lässt sich hier deshalb nicht starten.`;
 }
 
 function zeigeStartKnopf() {
