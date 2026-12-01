@@ -178,7 +178,27 @@ class Nachfasser:
                 del self._spur_geschrieben[kennung]
 
     def _spur_aus(self, a: dict, bereichs_spur: Any) -> dict:
-        """Die Spur eines beendeten Auftrags. Schritte nur, wo der Bereich sie hat."""
+        """Die Spur eines beendeten Auftrags. Schritte nur, wo der Bereich sie hat: ein Bauauftrag
+        bekommt die Stufen und die Zahlen der Aufgaben vom Coding-Dienst. Ist der Dienst nicht
+        erreichbar, bleibt es bei Stand und Ergebnis ("Schritte nicht gemeldet")."""
+        try:
+            from core import coding_auftrag
+
+            uebergabe = a.get("uebergabe") if isinstance(a.get("uebergabe"), dict) else {}
+            daten = uebergabe.get("coding") if isinstance(uebergabe.get("coding"), dict) else {}
+            kennung = daten.get("auftrag")
+            if a.get("capability") == coding_auftrag.EREIGNIS_START and isinstance(kennung, str) \
+                    and coding_auftrag._KENNUNG.match(kennung):
+                status, stand = coding_auftrag.stand_abfragen(kennung)
+                if status == 200 and isinstance(stand, dict):
+                    try:
+                        status_a, aufgaben = coding_auftrag.aufgaben_abfragen(kennung)
+                    except Exception:  # noqa: BLE001 - die Stufen reichen auch ohne die Zahlen
+                        status_a, aufgaben = 0, None
+                    schritte = bereichs_spur.coding_schritte(stand, aufgaben if status_a == 200 else None)
+                    return bereichs_spur.aus_auftrag(a, schritte=schritte, quelle="coding_dienst")
+        except Exception as e:  # noqa: BLE001
+            logger.warning("Stufen des Coding-Auftrags %s nicht gelesen: %s", a.get("id"), type(e).__name__)
         return bereichs_spur.aus_auftrag(a)
 
     def _recherchen(self, z: Dict[str, int]) -> None:

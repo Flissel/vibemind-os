@@ -196,6 +196,55 @@ def aus_desktop(aufgabe: Any, *, mit_meldung: bool = False) -> Dict[str, Any]:
                 ergebnis=a.get("ergebnis"), schritte=schritte)
 
 
+# ── Aus dem Coding-Dienst (spaces/coding/dienst.py: /api/stand, /api/aufgaben) ────────────
+
+def coding_schritte(stand: Any, aufgaben: Any) -> Optional[List[Dict[str, Any]]]:
+    """Je Stufe des Baus ein Schritt (Name, Erfolg, Dauer, Fehler). Aus den Aufgaben kommt genau
+    eine Zeile mit Zahlen dazu. Dateinamen und Befehle der Aufgaben werden nicht gelesen.
+    ``None``, wenn der Dienst keinen Stand geliefert hat (nicht gemeldet)."""
+    if not isinstance(stand, dict):
+        return None
+    schritte = []
+    for s in stand.get("stufen") if isinstance(stand.get("stufen"), list) else []:
+        if not isinstance(s, dict):
+            continue
+        zustand = s.get("zustand")
+        dauer = _zahl(s.get("dauer_s"))
+        schritte.append(schritt(len(schritte) + 1, s.get("stufe"),
+                                ok=True if zustand == "fertig" else False if zustand == "fehler" else None,
+                                dauer_ms=dauer * 1000 if dauer is not None else None, meldung=s.get("fehler")))
+    if isinstance(aufgaben, dict) and _zahl(aufgaben.get("gesamt")) is not None:
+        fehl = int(_zahl(aufgaben.get("fehlgeschlagen")) or 0)
+        schritte.append(schritt(len(schritte) + 1, "aufgaben", ok=False if fehl else None,
+                                meldung=f"{int(_zahl(aufgaben.get('fertig')) or 0)} von {int(aufgaben['gesamt'])} "
+                                        f"Aufgaben fertig, {fehl} fehlgeschlagen"))
+    return schritte
+
+
+# ── Aus dem Aenderungsprotokoll der Ideen (Tabelle ideen_aenderungen) ─────────────────────
+
+def aus_ideen(plan_id: Any, aenderungen: Any) -> Optional[Dict[str, Any]]:
+    """Was ein Satz an den Ideen geaendert hat: je Aenderung an der Datenbank ein Schritt
+    (Vorgang und Tabelle). Der Inhalt (``vorher``, ``nachher``) wird nicht gelesen.
+    ``None`` ohne Plan-Kennung oder ohne Aenderungen - eine leere Spur gibt es nicht."""
+    if not isinstance(plan_id, str) or not plan_id or not isinstance(aenderungen, list):
+        return None
+    schritte = []
+    for a in aenderungen:
+        if not isinstance(a, dict):
+            continue
+        art = " ".join(x for x in (_kennung(a.get("vorgang")), _kennung(a.get("tabelle"))) if x)
+        schritte.append(schritt(len(schritte) + 1, art, zeit=a.get("erstellt_am"), ok=True,
+                                meldung="zurückgenommen" if a.get("zurueckgenommen_am") else None))
+    schritte = [s for s in schritte if s["art"]]
+    if not schritte:
+        return None
+    zeiten = [s["zeit"] for s in schritte if s["zeit"] is not None]
+    return spur(auftrag_id="ideen:" + plan_id, bereich="ideas", agent="ideen-werkzeuge", stand="fertig",
+                quelle="ideen_aenderungen", begonnen=min(zeiten) if zeiten else None,
+                beendet=max(zeiten) if zeiten else None, schritte=schritte)
+
+
 # ── An den Graphen melden ─────────────────────────────────────────────────────────────────
 
 MELDE_ZEIT_S = 1.0

@@ -406,3 +406,85 @@ def test_die_schleife_reicht_das_buch_an_das_ende_weiter():
     lauf = quelle[quelle.index("    def lauf() -> None:"): quelle.index("    # Jeder Eintrag zaehlt als besetzt")]
     assert '"desktop_task_status"' in lauf and '"aufgabe"' in lauf
     assert lauf.index('"desktop_task_status"') < lauf.index("ende(abschluss)")
+
+
+# ── Stufen des Coding-Dienstes und Aenderungen der Ideen ─────────────────────────────────
+STAND = {"auftrag": "c-20261201-0123abcd", "zustand": "fehler", "stufen": [
+    {"stufe": "plan", "zustand": "fertig", "dauer_s": 41.0, "fehler": None},
+    {"stufe": "bauen", "zustand": "fertig", "dauer_s": 192.0, "fehler": None},
+    {"stufe": "pruefen", "zustand": "fehler", "dauer_s": 66.0, "fehler": "erfundener Fehler"},
+    {"stufe": "abnahme", "zustand": "offen", "dauer_s": None, "fehler": None}]}
+AUFGABEN = {"gesamt": 12, "fertig": 10, "laeuft": 0, "fehlgeschlagen": 1,
+            "pakete": [{"name": "p", "aufgaben": [{"art": "datei", "zustand": "fertig",
+                                                    "dateien": ["erfundene_datei.py"], "befehl": "erfundener befehl"}]}]}
+CODING_ZEILE = {**ZEILE, "id": "a-7", "capability": "coding.auftrag", "agent": "brain-coder", "status": "fehler",
+                "ergebnis": None, "fehler": "erfundener Fehler",
+                "uebergabe": {"coding": {"satz": "erfundener Satz", "auftrag": "c-20261201-0123abcd"}}}
+
+
+def test_coding_stufen_werden_schritte_und_die_aufgaben_eine_zeile():
+    schritte = bs.coding_schritte(STAND, AUFGABEN)
+    assert [(s["nr"], s["art"], s["ok"], s["dauer_ms"]) for s in schritte[:4]] == [
+        (1, "plan", True, 41000), (2, "bauen", True, 192000), (3, "pruefen", False, 66000), (4, "abnahme", None, None)]
+    assert schritte[2]["meldung"] == "erfundener Fehler"
+    assert (schritte[4]["art"], schritte[4]["meldung"]) == ("aufgaben", "10 von 12 Aufgaben fertig, 1 fehlgeschlagen")
+    text = json.dumps(schritte, ensure_ascii=False)
+    assert "erfundene_datei" not in text and "erfundener befehl" not in text
+
+
+def test_coding_ohne_aufgaben_oder_ohne_stufen():
+    assert len(bs.coding_schritte(STAND, None)) == 4
+    assert bs.coding_schritte({"zustand": "fertig"}, None) == [] and bs.coding_schritte(None, None) is None
+
+
+def test_nachfasser_holt_die_stufen_eines_coding_auftrags(graph, monkeypatch):
+    from core import coding_auftrag as ca
+
+    monkeypatch.setattr(ca, "stand_abfragen", lambda kennung: (200, STAND))
+    monkeypatch.setattr(ca, "aufgaben_abfragen", lambda kennung: (200, AUFGABEN))
+    _nachfasser(Tabelle([CODING_ZEILE]), graph).runde()
+    (s,) = graph.bereichs_spuren("a0000001")
+    assert s["quelle"] == "coding_dienst" and s["stand"] == "gescheitert" and len(s["schritte"]) == 5
+    assert "erfundener Satz" not in json.dumps(s, ensure_ascii=False)
+
+
+def test_ist_der_coding_dienst_nicht_erreichbar_bleiben_die_schritte_nicht_gemeldet(graph, monkeypatch):
+    from core import coding_auftrag as ca
+
+    def weg(kennung):
+        raise ca.CodingFehler("erfundener Fehler")
+
+    monkeypatch.setattr(ca, "stand_abfragen", weg)
+    _nachfasser(Tabelle([CODING_ZEILE]), graph).runde()
+    (s,) = graph.bereichs_spuren("a0000001")
+    assert s["schritte"] is None and s["quelle"] == "auftragstabelle" and s["stand"] == "gescheitert"
+
+
+def test_coding_aufgaben_abfragen_fragt_den_dienst_nach_dem_auftrag(monkeypatch):
+    from core import coding_auftrag as ca
+
+    gefragt = []
+    monkeypatch.setattr(ca, "_anfrage", lambda methode, pfad, *a, **k: gefragt.append((methode, pfad)) or (200, {}))
+    ca.aufgaben_abfragen("c-20261201-0123abcd")
+    assert gefragt == [("GET", "/api/aufgaben?auftrag=c-20261201-0123abcd")]
+
+
+AENDERUNGEN = [
+    {"id": 1, "erstellt_am": "2026-12-01T12:00:00+00:00", "tabelle": "ideas", "vorgang": "insert",
+     "zurueckgenommen_am": None, "vorher": None, "nachher": {"title": "erfundener Titel"}},
+    {"id": 2, "erstellt_am": "2026-12-01T12:00:01+00:00", "tabelle": "edges", "vorgang": "insert",
+     "zurueckgenommen_am": "2026-12-01T12:05:00+00:00"}]
+
+
+def test_ideen_aenderungen_werden_schritte_ohne_inhalt():
+    s = bs.aus_ideen("ideen_1700000000000", AENDERUNGEN)
+    assert (s["auftrag_id"], s["bereich"], s["agent"], s["quelle"], s["stand"]) == (
+        "ideen:ideen_1700000000000", "ideas", "ideen-werkzeuge", "ideen_aenderungen", "fertig")
+    assert [(x["nr"], x["art"], x["ok"], x["meldung"]) for x in s["schritte"]] == [
+        (1, "insert ideas", True, None), (2, "insert edges", True, "zurückgenommen")]
+    assert s["begonnen"] == bs.sekunden("2026-12-01T12:00:00+00:00")
+    assert "Titel" not in json.dumps(s, ensure_ascii=False)
+
+
+def test_ohne_aenderungen_entsteht_keine_spur():
+    assert bs.aus_ideen("ideen_1", []) is None and bs.aus_ideen("ideen_1", None) is None and bs.aus_ideen("", AENDERUNGEN) is None

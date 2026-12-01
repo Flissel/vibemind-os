@@ -2404,6 +2404,50 @@ def _spur_frisch(baum: Dict[str, Any], trace_id: str) -> str:
         return _SPUR_NICHT_FRISCH
 
 
+_SPUR_IDEEN_FEHLEN = "Änderungen der Ideen nicht abrufbar"
+
+
+def _spur_ideen(baum: Dict[str, Any]) -> str:
+    """Baustufe B: Hat der Satz ueber die Werkzeuge der Ideen gearbeitet, die Aenderungen an der
+    Datenbank lesen (Tabelle ideen_aenderungen, Gruppe = Plan-Kennung) und als Spur zeigen. Nur
+    Vorgang und Tabelle, kein Inhalt. Gespeichert wird nichts. Ohne Aenderungen keine Spur."""
+    zeile = baum.get("zeile") or {}
+    plan_id = zeile.get("plan_id")
+    if not isinstance(plan_id, str) or not plan_id:
+        return ""
+    if not (plan_id.startswith(("ideen_", "shortcut_")) or zeile.get("bereich") == "ideas"):
+        return ""
+    spuren = baum.get("bereichs_spur") or []
+    if any(isinstance(s, dict) and s.get("quelle") == "ideen_aenderungen" for s in spuren):
+        return ""
+    try:
+        from core import bereichs_spur, zurueck_vorsicht
+        from core import frist as _frist
+        from core.supabase_ideas_client import SupabaseIdeasClient
+
+        gruppe = SupabaseIdeasClient._aenderung_id_sauber(plan_id)
+        if not gruppe:
+            return ""
+        zeilen, fertig = _frist.mit_frist(lambda: zurueck_vorsicht.aenderungen_der_gruppe(gruppe),
+                                          _SPUR_FRISCH_ZEIT_S, vorgabe=None, name="spur_ideen")
+        if not fertig or zeilen is None:
+            return _SPUR_IDEEN_FEHLEN
+        neu = bereichs_spur.aus_ideen(plan_id, zeilen)
+        if neu is not None:
+            alle = [s for s in spuren if isinstance(s, dict)] + [neu]
+            alle.sort(key=lambda s: s.get("begonnen") if isinstance(s.get("begonnen"), (int, float)) else 0.0)
+            baum["bereichs_spur"] = alle
+        return ""
+    except Exception as e:  # noqa: BLE001
+        logger.debug(f"[etagen] Aenderungen der Ideen nicht gelesen: {type(e).__name__}")
+        return _SPUR_IDEEN_FEHLEN
+
+
+def _spur_ergaenzen(baum: Dict[str, Any], trace_id: str) -> str:
+    """Laufende Staende frisch und die Aenderungen der Ideen; die Hinweise beider, mit " · "."""
+    return " · ".join(h for h in (_spur_frisch(baum, trace_id), _spur_ideen(baum)) if h)
+
+
 def satz_antwort(baum: Dict[str, Any], *, darf_text: bool, spur_hinweis: str = "") -> Dict[str, Any]:
     """Die Antwort von /api/decision_graph/satz/{trace_id} aus ``DecisionGraph.satz_baum``.
     Ohne Texterlaubnis: Zeile ohne Satzanfang und Rueckmeldung, Kennungen undurchsichtig."""
@@ -2454,7 +2498,7 @@ async def decision_graph_satz(request: Request, trace_id: str):
     darf_text = _ansicht_darf_text(request)
     hinweis = ""
     if darf_text:       # ausserhalb der Ansicht geht die Spur nicht hinaus, also wird auch nicht gelesen
-        hinweis = await _asyncio.get_running_loop().run_in_executor(None, _spur_frisch, baum, trace_id)
+        hinweis = await _asyncio.get_running_loop().run_in_executor(None, _spur_ergaenzen, baum, trace_id)
     return JSONResponse(satz_antwort(baum, darf_text=darf_text, spur_hinweis=hinweis))
 
 

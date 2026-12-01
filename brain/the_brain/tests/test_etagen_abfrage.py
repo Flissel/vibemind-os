@@ -526,3 +526,51 @@ def test_satz_route_liest_die_tabelle_ausserhalb_der_ansicht_nicht(monkeypatch):
     tabelle = _mit_tabelle(monkeypatch, _Tabelle([_AUFTRAG]))
     daten = _client(_offener_satz()).get("/api/decision_graph/satz/a0000001").json()
     assert tabelle.aufrufe == 0 and daten["bereichs_spur"] is None and daten["spur_hinweis"] == ""
+
+
+# ── Baustufe B: Aenderungen der Ideen an der Datenbank, beim Oeffnen gelesen ─────────────
+
+def _ideen_satz():
+    return _dg_mit(_eintrag("a0000001", time.time(), plan_id="ideen_1700000000000", bereich="ideas"))
+
+
+_AENDERUNGEN = [{"id": 1, "erstellt_am": "2026-12-01T12:00:00+00:00", "tabelle": "ideas", "vorgang": "insert",
+                 "zurueckgenommen_am": None}]
+
+
+def test_satz_route_zeigt_die_aenderungen_der_ideen(monkeypatch):
+    from core import zurueck_vorsicht
+
+    gefragt = []
+    monkeypatch.setattr(zurueck_vorsicht, "aenderungen_der_gruppe", lambda g, limit=60: gefragt.append(g) or _AENDERUNGEN)
+    daten = _client(_ideen_satz()).get("/api/decision_graph/satz/a0000001", headers=ANSICHT).json()
+    assert [s["quelle"] for s in daten["bereichs_spur"]] == ["ideen_aenderungen"]
+    assert daten["bereichs_spur"][0]["schritte"][0]["art"] == "insert ideas" and daten["spur_hinweis"] == ""
+    assert gefragt == ["ideen_1700000000000"]
+
+
+def test_satz_ohne_aenderungen_bekommt_keine_leere_spur(monkeypatch):
+    from core import zurueck_vorsicht
+
+    monkeypatch.setattr(zurueck_vorsicht, "aenderungen_der_gruppe", lambda g, limit=60: [])
+    daten = _client(_ideen_satz()).get("/api/decision_graph/satz/a0000001", headers=ANSICHT).json()
+    assert daten["bereichs_spur"] is None and daten["spur_hinweis"] == ""
+
+
+def test_nicht_lesbares_aenderungsprotokoll_wird_gesagt(monkeypatch):
+    from core import zurueck_vorsicht
+
+    monkeypatch.setattr(zurueck_vorsicht, "aenderungen_der_gruppe", lambda g, limit=60: None)
+    daten = _client(_ideen_satz()).get("/api/decision_graph/satz/a0000001", headers=ANSICHT).json()
+    assert daten["bereichs_spur"] is None and daten["spur_hinweis"] == "Änderungen der Ideen nicht abrufbar"
+
+
+def test_saetze_anderer_bereiche_fragen_das_aenderungsprotokoll_nicht(monkeypatch):
+    from core import zurueck_vorsicht
+
+    gefragt = []
+    monkeypatch.setattr(zurueck_vorsicht, "aenderungen_der_gruppe", lambda g, limit=60: gefragt.append(g) or [])
+    dg = _dg_mit(_eintrag("a0000001", time.time(), plan_id="sales_1700000000000", bereich="sales"))
+    _client(dg).get("/api/decision_graph/satz/a0000001", headers=ANSICHT)
+    _client(_ideen_satz()).get("/api/decision_graph/satz/a0000001")          # ausserhalb der Ansicht
+    assert gefragt == []
