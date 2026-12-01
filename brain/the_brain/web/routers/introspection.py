@@ -3807,6 +3807,7 @@ async def _multihop_execute(request: Request):
     _sales_fest = False     # Plan stammt aus den festen Sales-Saetzen (core/sales_saetze)
     _ideen_antwort = ""
     _fest_lesen = ""        # fester Lesesatz eines Space (core/verstehen), z. B. schedule_list
+    _custom_fest = False    # Plan fuer einen Custom Space, am Eingang ausgestellt (core/custom_spaces)
     _space = None           # Space der App aus context.space, None wenn nicht gesendet
     _planer_plan = False    # Plan stammt vom LLM-Planer (nur dort gilt die Mehrdeutigkeits-Pruefung)
     _planer_versucht = False  # der LLM-Planer wurde gefragt (auch wenn er keinen Plan lieferte)
@@ -3915,6 +3916,22 @@ async def _multihop_execute(request: Request):
             if _hf_space:
                 _hf_antwort["space"] = _hf_space
             return JSONResponse(_hf_antwort)
+        # Custom Spaces (core/custom_spaces.py): Der Satz ist genau der Name einer Faehigkeit,
+        # allein oder mit einem JSON-Objekt dahinter. Dann ein Ein-Schritt-Plan ohne Planer, ohne
+        # Agent und ohne Modell. Jeder andere Satz, der mit "custom." beginnt, bekommt einen festen
+        # Satz: so erreicht er nie den Planer, auch nicht mit force_planner. Ohne Zusatzdatei
+        # trifft nichts davon zu, und der Satz laeuft wie bisher.
+        if plan is None:
+            from core import custom_spaces as _cs
+            _cs_satz = _cs.aus_satz(intent)
+            if _cs_satz is not None and _cs_satz[1] is None:
+                return await _ehrlich(pe, trace_id, intent, "custom-angaben", _cs.KEINE_ANGABEN,
+                                      _cs.space_von(_cs_satz[0]), chat=False)
+            if _cs_satz is not None:
+                plan = _cs.plan_ausstellen(intent, _cs_satz[0], _cs_satz[1])
+                _custom_fest = True
+            elif _cs.sieht_aus_wie_custom(intent):
+                return await _ehrlich(pe, trace_id, intent, "custom-unbekannt", _cs.UNBEKANNT, None, chat=False)
         # Vorschlag bei geaenderter Karte: zeigen, uebernehmen, verwerfen (aus jedem Reiter).
         from core.ideen_vorschlag import satz_art as _vorschlag_art
         _vs_art = _vorschlag_art(intent) if plan is None and not skip_shortcut else None
@@ -4382,6 +4399,17 @@ async def _multihop_execute(request: Request):
             out["sicht"] = _sicht
     except Exception:  # noqa: BLE001
         pass
+
+    # Custom Space: der Satz steht fest, die Daten des Space stehen daneben im Feld "daten".
+    # Keine Synthese, kein Auffangnetz, kein Modell; im Plan-Verlauf steht nur der feste Satz.
+    if _custom_fest:
+        from core import custom_spaces as _cs
+        out.update(_cs.antwort(plan, exec_result))
+        try:
+            pe.recorder.attach_final(plan.plan_id, out["final_text"])
+        except Exception:  # noqa: BLE001
+            pass
+        return JSONResponse(out)
 
     # K1: wartet ein Agenten-Auftrag, sofort quittieren - keine LLM-Synthese.
     from core.agent_auftraege import offene_auftraege, quittung

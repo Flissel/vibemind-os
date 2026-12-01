@@ -480,3 +480,56 @@ def ausgestellt(plan_id: Any) -> bool:
     with _AUSGESTELLT_SPERRE:
         wann = _AUSGESTELLT.pop(plan_id, None)
     return wann is not None and time.monotonic() - wann <= AUSGESTELLT_S
+
+
+# ── Die feste Antwort: ein Satz des Gehirns, die Daten des Space daneben ──────────────────
+
+UNBEKANNT = "Diesen Custom Space oder diese Fähigkeit kenne ich nicht."
+KEINE_ANGABEN = "Die Angaben hinter dem Namen müssen ein JSON-Objekt sein."
+WEG = "custom"
+
+
+def _feld(schritt: Any, name: str) -> Any:
+    return schritt.get(name) if isinstance(schritt, dict) else getattr(schritt, name, None)
+
+
+def antwort(plan: Any, exec_result: Any) -> Dict[str, Any]:
+    """Die Antwort an den Aufrufer fuer einen ausgestellten Plan: ein fester Satz, den das Gehirn
+    selbst bildet, und bei Erfolg die Daten des Space im Feld ``daten``. Nichts, was der Space
+    geantwortet hat, steht im Satz. Ein Schreiben gilt nie als bestaetigt. Wirft nie."""
+    name = ""
+    try:
+        name = str(plan.hops[0].capability or "")
+        schritt = (exec_result.get("executed") or {}).get(plan.hops[0].step_id)
+    except Exception:  # noqa: BLE001
+        schritt = None
+    teile = name.split(".")
+    kennung, kurz = (teile[1], teile[2]) if len(teile) == 3 else ("", name)
+    kopf = f"Custom Space {kennung}: {kurz}"
+    out: Dict[str, Any] = {"weg": WEG, "space": f"custom.{kennung}" if kennung else None,
+                           "unabhaengig_bestaetigt": False}
+    if schritt is not None and _feld(schritt, "ok") is True:
+        ergebnis = _feld(schritt, "result")
+        ergebnis = ergebnis if isinstance(ergebnis, dict) else {}
+        from . import custom_space_ziel
+
+        out["daten"] = custom_space_ziel.daten_abholen(getattr(plan, "plan_id", None))
+        if ergebnis.get("writes") is True:
+            satz = f"{kopf} ausgeführt, nicht unabhängig bestätigt."
+        elif ergebnis.get("form") == "liste" and isinstance(ergebnis.get("anzahl"), int):
+            n = ergebnis["anzahl"]
+            satz = f"{kopf} gelesen ({n} {'Eintrag' if n == 1 else 'Einträge'})."
+        elif ergebnis.get("form") == "objekt":
+            satz = f"{kopf} gelesen (ein Objekt)."
+        else:
+            satz = f"{kopf} gelesen."
+        return {**out, "final_text": satz, "ok": True}
+    grund = _feld(schritt, "error") if schritt is not None else None
+    grund = grund if isinstance(grund, str) and grund else "nicht erreichbar"
+    try:
+        from .herkunft import ABLEHNUNG
+    except Exception:  # noqa: BLE001
+        ABLEHNUNG = ""
+    if grund in (ABLEHNUNG, NUR_FESTER_WEG):
+        return {**out, "final_text": grund, "ok": False}
+    return {**out, "final_text": f"{kopf} ist gescheitert ({grund}).", "ok": False}

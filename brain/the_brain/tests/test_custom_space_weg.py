@@ -113,3 +113,216 @@ def test_ohne_zusatzdatei_bleibt_der_space_eines_schritts_wie_bisher(monkeypatch
     from core.step_space import space_for_step
     assert space_for_step("custom.belege_kosten.liste", "") is None
     assert space_for_step("code.status", "") == "coding"
+
+
+# ── Aufgabe 6: der feste Weg am Eingang und die feste Antwort ────────────────────────────
+import time  # noqa: E402
+
+from fastapi import FastAPI  # noqa: E402
+from fastapi.testclient import TestClient  # noqa: E402
+
+from core import custom_space_ziel as zm  # noqa: E402
+from core.desktop_tagesrest import KOPF_EINGABE, SCHLUESSEL_NAME, eingabe_zeichen  # noqa: E402
+from core.herkunft import ABLEHNUNG  # noqa: E402
+from web.routers.introspection import router  # noqa: E402
+
+SCHWACH = {"level": "medium", "score": 0.44, "method": "qwen-cosine", "reason": "x"}
+_SCHLUESSEL = "erfundener-testschluessel-mit-genug-zeichen-0123456789"
+
+
+class _Planer:
+    """Zaehlt, ob der Planer (ein Modell) gefragt wurde; liefert nie einen Plan."""
+
+    def __init__(self):
+        self.aufrufe = 0
+
+    async def aplan(self, intent, context=None):
+        self.aufrufe += 1
+        return None
+
+
+class _Klassierer:
+    def classify(self, intent):
+        return dict(SCHWACH)
+
+
+class _Leitung:
+    """Steht fuer das Netz zum Custom Space: der echte Ausfuehrer laeuft, nur der HTTP-Aufruf nicht."""
+
+    def __init__(self):
+        self.anfragen, self.inhalt, self.status = [], [], 200
+
+    def __call__(self, inhalt, status=200):
+        self.inhalt, self.status = inhalt, status
+
+    def holen(self, aufruf):
+        self.anfragen.append(aufruf)
+        if self.status >= 400:
+            raise zm._Gescheitert(f"Status {self.status}", self.status)
+        return self.status, json.dumps(self.inhalt).encode("utf-8")
+
+
+@pytest.fixture
+def space_antwortet(monkeypatch):
+    leitung = _Leitung()
+    monkeypatch.setattr(zm, "_mit_zeitgrenze", leitung.holen)
+    return leitung
+
+
+@pytest.fixture
+def modell(monkeypatch):
+    """Alles, was ein Modell ist: der Planer und das Chat-Modell. ``aufrufe`` zaehlt beide."""
+    from core import chat_ereignis
+
+    zaehler = SimpleNamespace(aufrufe=0, planer=_Planer())
+
+    async def chat(*a, **k):
+        zaehler.aufrufe += 1
+        return None
+
+    monkeypatch.setattr(chat_ereignis, "antwort", chat)
+    return zaehler
+
+
+def _client_bauen(monkeypatch, tmp_path, modell):
+    import core.difficulty_router as dr
+
+    monkeypatch.setattr(dr, "get_router", lambda: _Klassierer())
+    monkeypatch.setenv("SOM_NOPLAN_FALLBACK", "0")
+    monkeypatch.setenv("MULTI_VERB_ROUTING", "0")
+    monkeypatch.setenv(SCHLUESSEL_NAME, _SCHLUESSEL)
+    app = FastAPI()
+    app.include_router(router)
+    app.state.plan_executor = PlanExecutor(kg=SimpleNamespace(client=object()),
+                                           recorder=PlanRecorder(path=tmp_path / "plaene.jsonl"))
+    app.state.multihop_planner = modell.planer
+    app.state.final_synthesizer = None
+    return TestClient(app)
+
+
+@pytest.fixture
+def recorder_datei(tmp_path):
+    return tmp_path / "plaene.jsonl"
+
+
+@pytest.fixture
+def client(monkeypatch, tmp_path, modell, datei):  # noqa: F811
+    return _client_bauen(monkeypatch, tmp_path, modell)
+
+
+@pytest.fixture
+def client_ohne_datei(monkeypatch, tmp_path, modell):
+    monkeypatch.delenv(cs.DATEI_ENV, raising=False)
+    cs.laden(neu=True)
+    return _client_bauen(monkeypatch, tmp_path, modell)
+
+
+def _frage(client, satz, *, getippt=False, **mehr):
+    """Ein Satz an den Eingang. ``getippt``: mit dem Beleg der App fuer genau diesen Satz."""
+    koerper = {"intent": satz, **mehr}
+    koepfe = {}
+    if getippt:
+        koerper["context"] = {"eingabe": "getippt"}
+        koepfe[KOPF_EINGABE] = eingabe_zeichen(_SCHLUESSEL, satz, int(time.time()))
+    return client.post("/api/multihop/execute", json=koerper, headers=koepfe).json()
+
+
+def _alle_modelle(modell) -> int:
+    return modell.aufrufe + modell.planer.aufrufe
+
+
+def test_lesen_ueber_den_festen_weg(client, space_antwortet, modell):
+    space_antwortet([{"a": 1}, {"a": 2}])
+    r = _frage(client, "custom.belege_kosten.liste")
+    assert r["ok"] is True and r["final_text"] == "Custom Space belege_kosten: liste gelesen (2 Einträge)."
+    assert r["daten"] == [{"a": 1}, {"a": 2}] and r["weg"] == "custom" and r["space"] == "custom.belege_kosten"
+    assert r["unabhaengig_bestaetigt"] is False and _alle_modelle(modell) == 0
+    (aufruf,) = space_antwortet.anfragen
+    assert (aufruf.methode, aufruf.adresse) == ("GET", "http://198.51.100.7:6201/api/belege")
+
+
+@pytest.mark.parametrize("inhalt, satz", [
+    ({"a": 1}, "Custom Space belege_kosten: liste gelesen (ein Objekt)."),
+    (7, "Custom Space belege_kosten: liste gelesen."),
+    ([{"a": 1}], "Custom Space belege_kosten: liste gelesen (1 Eintrag)."),
+])
+def test_der_lesesatz_nennt_die_form_nie_den_inhalt(client, space_antwortet, inhalt, satz):
+    space_antwortet(inhalt)
+    assert _frage(client, "custom.belege_kosten.liste")["final_text"] == satz
+
+
+def test_lesen_mit_angaben_aus_dem_satz(client, space_antwortet):
+    space_antwortet({"id": 42})
+    r = _frage(client, 'custom.belege_kosten.zeigen {"id": 42}')
+    assert r["ok"] is True and space_antwortet.anfragen[0].adresse.endswith("/api/belege/42")
+
+
+def test_die_daten_stehen_nur_im_feld_daten(client, space_antwortet, recorder_datei):
+    space_antwortet({"notiz": "erfundener Inhalt"})
+    r = _frage(client, "custom.belege_kosten.liste")
+    assert r["daten"] == {"notiz": "erfundener Inhalt"}
+    ohne = {k: v for k, v in r.items() if k != "daten"}
+    assert "erfunden" not in json.dumps(ohne, ensure_ascii=False)
+    assert "erfunden" not in recorder_datei.read_text(encoding="utf-8")       # nicht im Plan-Protokoll
+
+
+def test_schreiben_getippt_laeuft_und_ist_nicht_bestaetigt(client, space_antwortet, modell):
+    space_antwortet({"id": 7})
+    r = _frage(client, 'custom.belege_kosten.anlegen {"betrag": 12}', getippt=True)
+    assert r["ok"] is True and r["unabhaengig_bestaetigt"] is False and r["daten"] == {"id": 7}
+    assert r["final_text"] == "Custom Space belege_kosten: anlegen ausgeführt, nicht unabhängig bestätigt."
+    assert space_antwortet.anfragen[0].koerper == {"betrag": 12} and _alle_modelle(modell) == 0
+
+
+def test_schreiben_ohne_getippt_wird_abgelehnt_und_ruft_den_space_nicht(client, space_antwortet):
+    r = _frage(client, 'custom.belege_kosten.anlegen {"betrag": 12}')
+    assert r["ok"] is False and r["final_text"] == ABLEHNUNG and space_antwortet.anfragen == []
+    assert "daten" not in r
+
+
+def test_ein_mitgebrachter_plan_erreicht_keinen_custom_space(client, space_antwortet):
+    plan = {"plan_id": "plan_abcdef12", "intent": "x", "rationale": "", "hops": [
+        {"step_id": "s1", "description": "x", "capability": "custom.belege_kosten.liste"}]}
+    r = _frage(client, "x", getippt=True, plan=plan)
+    assert r["ok"] is False and space_antwortet.anfragen == []
+    assert cs.NUR_FESTER_WEG in json.dumps(r, ensure_ascii=False)
+
+
+@pytest.mark.parametrize("satz, text", [
+    ("custom.belege_kosten.gibts_nicht", cs.UNBEKANNT), ("custom.anderer.liste", cs.UNBEKANNT),
+    ("custom.belege_kosten.liste bitte", cs.KEINE_ANGABEN), ("custom.belege_kosten.anlegen [1]", cs.KEINE_ANGABEN)])
+def test_unbekanntes_und_kaputtes_erreicht_nie_ein_modell(client, space_antwortet, modell, satz, text):
+    r = _frage(client, satz, getippt=True)
+    assert r["ok"] is False and r["final_text"] == text and _alle_modelle(modell) == 0
+    assert space_antwortet.anfragen == []
+
+
+def test_auch_mit_erzwungenem_planer_erreicht_ein_custom_satz_kein_modell(client, space_antwortet, modell):
+    r = _frage(client, "custom.belege_kosten.gibts_nicht", force_planner=True)
+    assert r["final_text"] == cs.UNBEKANNT and _alle_modelle(modell) == 0
+
+
+def test_falsche_angaben_ergeben_den_festen_satz(client, space_antwortet):
+    r = _frage(client, 'custom.belege_kosten.anlegen {"betrag": "zwoelf"}', getippt=True)
+    assert r["ok"] is False and space_antwortet.anfragen == []
+    assert r["final_text"] == "Custom Space belege_kosten: anlegen ist gescheitert (Angabe hat die falsche Form: betrag.)."
+
+
+def test_ein_fehlerstatus_ergibt_den_festen_satz_ohne_text_des_space(client, space_antwortet):
+    space_antwortet({"fehler": "erfundener Fehlertext"}, status=500)
+    r = _frage(client, "custom.belege_kosten.liste")
+    assert r["ok"] is False and r["final_text"] == "Custom Space belege_kosten: liste ist gescheitert (Status 500)."
+    assert "erfunden" not in json.dumps(r, ensure_ascii=False) and "daten" not in r
+
+
+def test_ohne_zusatzdatei_geht_ein_custom_satz_den_bisherigen_weg(client_ohne_datei):
+    """Ohne Datei gibt es das Wort 'custom' im Gehirn nicht: der Satz laeuft wie jeder unbekannte Satz."""
+    r = _frage(client_ohne_datei, "custom.belege_kosten.liste")
+    assert r.get("weg") not in ("custom", "custom-unbekannt", "custom-angaben") and "daten" not in r
+
+
+def test_ein_gewoehnlicher_satz_bleibt_unberuehrt(client, monkeypatch):
+    gerufen = []
+    monkeypatch.setattr(cs, "plan_ausstellen", lambda *a, **k: gerufen.append(a))
+    _frage(client, "erfundener gewöhnlicher Satz")
+    assert gerufen == []
