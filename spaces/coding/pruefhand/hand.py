@@ -22,7 +22,7 @@ from urllib.parse import urljoin, urlsplit, urlunsplit
 
 logger = logging.getLogger(__name__)
 
-GRENZE = 40
+GRENZE = 60
 BEFUND_VERSUCHE = 5  # eigener kleiner Vorrat: der Befund laesst sich auch nach der Grenze noch abgeben
 GRENZE_ANTWORT = {"fehler": "grenze_erreicht",
                   "hinweis": "Keine weiteren Aufrufe in diesem Lauf. Gib jetzt den Befund mit befund_abgeben ab; "
