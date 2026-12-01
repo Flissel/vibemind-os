@@ -977,7 +977,7 @@
                 <span class="seed-icon">&#127793;</span>
                 <span id="seedLabel">Seed Rowboat</span>
             </div>
-            <a class="seed-btn" href="/klotski3d" target="_blank" style="text-decoration:none">
+            <a class="seed-btn" hidden data-ausgeblendet="2026-12-01" href="/klotski3d" target="_blank" style="text-decoration:none">
                 <span class="seed-icon">&#129513;</span>
                 <span>3D Clusters</span>
             </a>
@@ -1001,11 +1001,11 @@
         <button class="ws-tab active" data-ws="brain"     onclick="wsSwitchTab('brain')">
             <span class="ws-tab-icon">&#129504;</span>Brain
         </button>
-        <button class="ws-tab" data-ws="chat"      onclick="wsSwitchTab('chat')">
+        <button class="ws-tab" hidden data-ausgeblendet="2026-12-01" data-ws="chat"      onclick="wsSwitchTab('chat')">
             <span class="ws-tab-icon">&#128488;</span>Chat
         </button>
         <button class="ws-tab" data-ws="routing"   onclick="wsSwitchTab('routing')">
-            <span class="ws-tab-icon">&#128260;</span>Routing
+            <span class="ws-tab-icon">&#128260;</span>Satz testen
         </button>
         <button class="ws-tab" data-ws="kg"        onclick="wsSwitchTab('kg')">
             <span class="ws-tab-icon">&#127760;</span>Knowledge Graph
@@ -1016,14 +1016,14 @@
             <span class="ws-tab-badge" id="wsBadgeDec">0</span>
         </button>
         <button class="ws-tab" data-ws="self"      onclick="wsSwitchTab('self')">
-            <span class="ws-tab-icon">&#129504;</span>Self-Model
+            <span class="ws-tab-icon">&#129504;</span>Selbstbild
             <span class="ws-tab-badge" id="wsBadgeSelf">0</span>
         </button>
-        <button class="ws-tab" data-ws="events"    onclick="wsSwitchTab('events')">
+        <button class="ws-tab" hidden data-ausgeblendet="2026-12-01" data-ws="events"    onclick="wsSwitchTab('events')">
             <span class="ws-tab-icon">&#9889;</span>Events
             <span class="ws-tab-badge" id="wsBadgeEvents">0</span>
         </button>
-        <button class="ws-tab" data-ws="thoughts"  onclick="wsSwitchTab('thoughts')">
+        <button class="ws-tab" hidden data-ausgeblendet="2026-12-01" data-ws="thoughts"  onclick="wsSwitchTab('thoughts')">
             <span class="ws-tab-icon">&#128161;</span>Thoughts
             <span class="ws-tab-badge" id="wsBadgeThoughts">0</span>
         </button>
@@ -1208,7 +1208,7 @@
     <!-- Routing pane (mounts the existing routingPanel content) -->
     <div class="ws-pane" id="wsPaneRouting" data-pane="routing">
         <div class="ws-pane-header">
-            <h2>&#128260; Multi-Hop Routing</h2>
+            <h2>&#128260; Satz testen <span style="font-size:11px; color:#78909c; font-weight:400; margin-left:8px;">Schickt einen Satz durch denselben Eingang wie die App und zeigt, was das Gehirn damit macht. Der Satz wird wirklich ausgeführt.</span></h2>
             <div class="ws-pane-actions">
                 <span class="badge" id="wsRoutingStatus">--</span>
             </div>
@@ -1336,7 +1336,7 @@
     <!-- Self-Model pane -->
     <div class="ws-pane" id="wsPaneSelf" data-pane="self">
         <div class="ws-pane-header">
-            <h2>&#129504; Self-Model — what Brain believes about itself</h2>
+            <h2>&#129504; Selbstbild <span style="font-size:11px; color:#78909c; font-weight:400; margin-left:8px;">Was das Gehirn über sich gelernt hat: je Art von Satz und Fähigkeit, wie oft sie gelang. Daraus wählt es beim nächsten ähnlichen Satz.</span></h2>
             <div class="ws-pane-actions">
                 <button onclick="wsLoadSelf()"
                         style="padding:6px 14px; background:#1e2d3d; color:#4fc3f7;
@@ -1527,6 +1527,7 @@
 
     <!-- Stats tab -->
     <div class="routing-tab-content" id="routingStats" style="display:none;">
+        <div style="font-size:11px; color:#78909c; margin:4px 0 8px;">Diese Zähler laufen seit dem letzten Neustart des Gehirns. Für alle Sätze der letzten Tage: Reiter Decisions.</div>
         <div class="stats-grid" id="statsGrid"></div>
     </div>
 </div>
@@ -4359,11 +4360,11 @@ async function wsLoadSelf() {
         <div class="self-trait-line" style="font-weight:700;color:#78909c;font-size:10px;
              text-transform:uppercase;letter-spacing:0.5px;border-bottom:2px solid #2a3f54;
              background:transparent;">
-            <span>Capability / Intent</span>
-            <span style="text-align:right">Confidence</span>
-            <span style="text-align:right">N</span>
-            <span style="text-align:right">Reward</span>
-            <span style="text-align:right">Updated</span>
+            <span>Art des Satzes / Fähigkeit</span>
+            <span style="text-align:right">Zutrauen</span>
+            <span style="text-align:right">Anzahl</span>
+            <span style="text-align:right">Lohn im Mittel</span>
+            <span style="text-align:right">zuletzt</span>
         </div>`;
         html += traits.map(t => {
             const conf = (t.confidence || 0);
@@ -4859,7 +4860,7 @@ setTimeout(_wsRefreshBadges, 1500);
 // On boot: if URL hash is a known tab (#decisions, #kg, etc.), open it.
 window.addEventListener('DOMContentLoaded', () => {
     const h = (location.hash || '').replace(/^#/, '').trim();
-    const known = ['brain','chat','routing','kg','decisions','self','events','thoughts'];
+    const known = ['brain','routing','kg','decisions','self'];
     if (known.includes(h)) {
         setTimeout(() => wsSwitchTab(h), 600);
     }
@@ -4912,7 +4913,7 @@ function _wsHeroSwap() {
 }
 window.addEventListener('hashchange', () => {
     const h = (location.hash || '').replace(/^#/, '').trim();
-    const known = ['brain','chat','routing','kg','decisions','self','events','thoughts'];
+    const known = ['brain','routing','kg','decisions','self'];
     if (known.includes(h)) wsSwitchTab(h);
 });
 </script>

@@ -227,3 +227,44 @@ def test_der_zaehler_am_reiter_zaehlt_die_saetze_der_letzten_24_stunden():
     assert "/api/decision_graph/etagen?seit_s=86400&limit=1" in seite
     # Die alte Abfrage (hoechstens 50 Saetze) schreibt den Zaehler nicht mehr.
     assert "decBadge.textContent = stats.entscheidungen" not in seite
+
+
+# ── Die anderen Reiter: in Worten beschriftet, drei leere oder kaputte ausgeblendet ───────
+
+@pytest.mark.parametrize("reiter", ["chat", "events", "thoughts"])
+def test_drei_reiter_sind_ausgeblendet_und_ihr_bereich_bleibt(reiter):
+    seite = SEITE.read_text(encoding="utf-8")
+    stelle = seite.index(f'data-ws="{reiter}"')
+    kopf = seite[seite.rindex("<button", 0, stelle): seite.index(">", stelle) + 1]
+    assert " hidden" in kopf and 'data-ausgeblendet="2026-12-01"' in kopf
+    assert f'data-pane="{reiter}"' in seite
+
+
+@pytest.mark.parametrize("reiter", ["brain", "routing", "kg", "decisions", "self"])
+def test_die_anderen_reiter_bleiben_sichtbar(reiter):
+    seite = SEITE.read_text(encoding="utf-8")
+    stelle = seite.index(f'data-ws="{reiter}"')
+    kopf = seite[seite.rindex("<button", 0, stelle): seite.index(">", stelle) + 1]
+    assert " hidden" not in kopf
+
+
+def test_beschriftungen_in_worten():
+    seite = SEITE.read_text(encoding="utf-8")
+    for text in ("Satz testen", "Der Satz wird wirklich ausgeführt.", "seit dem letzten Neustart des Gehirns",
+                 "Selbstbild", "Was das Gehirn über sich gelernt hat",
+                 "Art des Satzes / Fähigkeit", "Zutrauen", "Anzahl"):
+        assert text in seite, text
+
+
+def test_der_verweis_auf_die_leere_cluster_seite_ist_ausgeblendet():
+    seite = SEITE.read_text(encoding="utf-8")
+    stelle = seite.index('href="/klotski3d"')
+    verweis = seite[seite.rindex("<a", 0, stelle): seite.index(">", stelle) + 1]
+    assert " hidden" in verweis and 'data-ausgeblendet="2026-12-01"' in verweis
+    assert 'id="seedRowboatBtn"' in seite and 'id="cteToggle"' in seite        # unveraendert da
+
+
+def test_ausgeblendete_reiter_oeffnen_sich_nicht_ueber_die_adresse():
+    seite = SEITE.read_text(encoding="utf-8")
+    assert "const known = ['brain','routing','kg','decisions','self'];" in seite
+    assert "'chat','routing'" not in seite
