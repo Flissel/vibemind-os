@@ -183,7 +183,8 @@ def ausfuehren(schluessel: str, modus: str, *, schlafen: Callable[[float], None]
     """Fuehrt die Aktion wirklich aus. Ergebnis ohne Fenstertitel.
 
     ``getan``: "vorgeholt" (Fenster war offen und ist jetzt vorn), "gestartet" (neu gestartet,
-    ``fenster_da`` sagt, ob binnen weniger Sekunden ein Fenster erschien), "nicht_offen" (nur
+    ``fenster_da`` sagt, ob binnen weniger Sekunden ein Fenster erschien, ``vorn``, ob es danach
+    nachweislich das Vordergrundfenster ist), "nicht_offen" (nur
     vorholen verlangt, kein freies Fenster), "nicht_vorn" (Windows hat das Fenster nicht nach
     vorn gelassen).
     """
@@ -192,10 +193,10 @@ def ausfuehren(schluessel: str, modus: str, *, schlafen: Callable[[float], None]
     hwnd, gesperrt = fenster_von(schluessel)
     if hwnd is not None:
         if nach_vorn(hwnd):
-            return {"getan": "vorgeholt", "fenster_da": True, "gesperrt_uebersprungen": gesperrt}
-        return {"getan": "nicht_vorn", "fenster_da": True, "gesperrt_uebersprungen": gesperrt}
+            return {"getan": "vorgeholt", "fenster_da": True, "vorn": True, "gesperrt_uebersprungen": gesperrt}
+        return {"getan": "nicht_vorn", "fenster_da": True, "vorn": False, "gesperrt_uebersprungen": gesperrt}
     if modus == "vorholen":
-        return {"getan": "nicht_offen", "fenster_da": False, "gesperrt_uebersprungen": gesperrt}
+        return {"getan": "nicht_offen", "fenster_da": False, "vorn": False, "gesperrt_uebersprungen": gesperrt}
     pfad = programmdatei(schluessel)
     if pfad is None:
         raise AppFehler(f"programm_fehlt: {PROGRAMME[schluessel]['name']} ist auf diesem Rechner nicht installiert")
@@ -205,8 +206,12 @@ def ausfuehren(schluessel: str, modus: str, *, schlafen: Callable[[float], None]
         schlafen(WARTEN_TAKT_SEKUNDEN)
         neu, _ = fenster_von(schluessel)
         if neu is not None:
-            # Ein frisch gestartetes Programm kommt meist selbst nach vorn; sonst nachhelfen.
-            if vordergrund_hwnd() != neu:
-                nach_vorn(neu)
-            return {"getan": "gestartet", "fenster_da": True, "gesperrt_uebersprungen": gesperrt}
-    return {"getan": "gestartet", "fenster_da": False, "gesperrt_uebersprungen": gesperrt}
+            # Ein aus dem Hintergrund gestartetes Programm kommt NICHT von selbst nach vorn (am
+            # Geraet gesehen, 01.12.2026). Nachhelfen und ehrlich melden, ob es geklappt hat: Ein
+            # Tipp-Schritt danach traefe sonst das Fenster, das gerade vorn liegt.
+            vorn = vordergrund_hwnd() == neu or nach_vorn(neu)
+            if not vorn:
+                schlafen(WARTEN_TAKT_SEKUNDEN)
+                vorn = vordergrund_hwnd() == neu or nach_vorn(neu)
+            return {"getan": "gestartet", "fenster_da": True, "vorn": bool(vorn), "gesperrt_uebersprungen": gesperrt}
+    return {"getan": "gestartet", "fenster_da": False, "vorn": False, "gesperrt_uebersprungen": gesperrt}

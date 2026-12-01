@@ -113,6 +113,26 @@ class AppTests(unittest.TestCase):
         self.assertEqual((stand["ok"], stand["getan"], stand["fenster_da"]), (True, "gestartet", True))
         self.assertEqual(self.gestartet, ["C:\\fest\\notepad.exe" if os.sep == "\\" else "C:/fest/notepad.exe"])
 
+    def test_nach_dem_start_steht_dabei_ob_das_fenster_vorn_ist(self) -> None:
+        stand = self.app_aufruf(programm="editor", modus="oeffnen")
+        self.assertEqual((stand["getan"], stand["fenster_da"], stand["vorn"]), ("gestartet", True, True))
+        self.assertEqual(stand["meldung"], "gestartet")
+
+    def test_gestartet_aber_windows_laesst_das_fenster_nicht_nach_vorn(self) -> None:
+        self.vorn_klappt = False
+        with mock.patch.object(self.app, "vordergrund_hwnd", lambda: 0):  # vorn bleibt ein anderes Fenster
+            stand = self.app_aufruf(programm="editor", modus="oeffnen")
+        self.assertEqual((stand["ok"], stand["getan"], stand["fenster_da"], stand["vorn"]), (True, "gestartet", True, False))
+        self.assertEqual(self.vorgeholt, [99, 99])  # zweimal versucht
+        self.assertEqual(stand["meldung"], "gestartet, Fenster nicht vorn")
+        schritt = self.buch(stand["task_id"])["schritte"][0]
+        self.assertEqual(schritt["meldung"], "gestartet, Fenster nicht vorn")
+
+    def test_vorholen_meldet_vorn(self) -> None:
+        self.assertIs(self.app_aufruf(programm="chrome", modus="vorholen")["vorn"], True)
+        self.vorn_klappt = False
+        self.assertIs(self.app_aufruf(programm="chrome", modus="vorholen")["vorn"], False)
+
     def test_taskleiste_zaehlt_nicht_als_explorer_fenster(self) -> None:
         stand = self.app_aufruf(programm="explorer", modus="oeffnen")
         self.assertEqual(stand["getan"], "gestartet")

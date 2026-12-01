@@ -17,6 +17,7 @@ from __future__ import annotations
 import itertools
 import json
 import logging
+import re
 import threading
 import time
 from typing import Any, Callable, Mapping, Optional
@@ -119,6 +120,46 @@ TIPPEN_OHNE_WIRKUNG_TEXT = ("Der getippte Text ist am Bildschirm nicht angekomme
                             "ohne sichtbare Wirkung wird nicht weiter getippt.")
 KEIN_TEXTZIEL_HINWEIS = ("Getippt wurde nichts: Kein Textfeld hatte den Fokus. "
                          "Klicke zuerst das Textfeld aus der Liste ELEMENTE an")
+# Am Geraet gesehen (01.12.2026): Ein aus dem Hintergrund gestartetes Fenster kommt nicht nach vorn.
+# Nennt der AUFTRAG eines der festen Programme (Editor, Chrome, Explorer), wird deshalb nur getippt
+# und nur eine Taste gedrueckt, wenn dieses Programm nachweislich das aktive Fenster ist.
+PROGRAMM_DATEI = {"editor": "notepad", "chrome": "chrome", "explorer": "explorer"}
+
+
+FALSCHES_FENSTER_TEXT = ("{nom} ist nicht das aktive Fenster; getippt wurde nichts. "
+                         "„Hol {akk} nach vorn“ holt das Fenster, dann geht es weiter.")
+
+
+def _nominativ(schluessel: str) -> str:
+    from .desktop_app import NOMINATIV
+    text = NOMINATIV.get(schluessel, "Das Programm")
+    return text[0].upper() + text[1:]
+
+
+def _akkusativ(schluessel: str) -> str:
+    from .desktop_app import ANZEIGE
+    return ANZEIGE.get(schluessel, "das Programm")
+
+
+def gemeintes_programm(auftrag: str) -> Optional[str]:
+    """Schluessel des einen festen Programms, das der AUFTRAG nennt; None bei keinem oder mehreren."""
+    try:
+        from .desktop_app import NAMEN
+    except Exception:  # noqa: BLE001
+        return None
+    text = " " + re.sub(r"[^0-9a-zäöüß-]+", " ", str(auftrag or "").lower()) + " "
+    gefunden = {schluessel for schluessel, namen in NAMEN.items()
+                if any(" " + " ".join(n.split()) + " " in text for n in namen)}
+    return next(iter(gefunden)) if len(gefunden) == 1 else None
+
+
+def _programm_passt(schluessel: str, programm: Any) -> bool:
+    name = str(programm or "").strip().lower()
+    if name.endswith(".exe"):
+        name = name[:-4]
+    return bool(name) and name == PROGRAMM_DATEI.get(schluessel)
+
+
 BLIND_NACH_TIPPEN = ("type", "key", "hotkey")
 
 
@@ -201,6 +242,7 @@ def fuehre_aufgabe(
     vorher: Optional[str] = None  # Aktion des unmittelbar vorher ausgefuehrten Schritts
     vorher_fenster = ""  # Fenster, in dem dieser Schritt geprueft wurde
     offene_auswahl: Optional[Mapping[str, Any]] = None  # Auswahl, deren Zustand noch zu pruefen ist
+    gemeint = gemeintes_programm(auftrag)  # festes Programm, das der AUFTRAG nennt (oder None)
     tipp_davor: Optional[tuple] = None  # gelesener Bildschirm vor dem letzten echten Tipp-Schritt
     tippen_ohne_wirkung = False  # der Bildschirm ist seit diesem Tipp-Schritt unveraendert
     trocken: Optional[bool] = None  # aus dem Aufgabenbuch (der Werkzeug-Dienst entscheidet)
@@ -354,6 +396,23 @@ def fuehre_aufgabe(
 
             if tippen_ohne_wirkung and aktion["schritt"].get("action") in BLIND_NACH_TIPPEN:
                 return abschluss("fehlgeschlagen", "tippen_ohne_wirkung", TIPPEN_OHNE_WIRKUNG_TEXT)
+
+            # Tippen und Tasten gehen an das Fenster, das im Moment des Schritts vorn liegt. Nennt der
+            # AUFTRAG ein festes Programm, wird jetzt (nach dem Ueberlegen des Agenten) frisch gelesen,
+            # welches Programm vorn ist. Ist es ein anderes oder nicht bestimmbar: kein Schritt.
+            if gemeint and aktion["schritt"].get("action") in BLIND_NACH_TIPPEN:
+                try:
+                    jetzt = werkzeug("desktop_elements", {})
+                except WerkzeugFehler:
+                    return abschluss("fehlgeschlagen", "falsches_fenster", FALSCHES_FENSTER_TEXT.format(
+                        nom=_nominativ(gemeint), akk=_akkusativ(gemeint)))
+                if isinstance(jetzt, Mapping) and jetzt.get("gesperrt") is True:
+                    return abschluss("abgebrochen", "fenster_gesperrt",
+                                     "Das aktive Fenster steht auf der Sperrliste; dort arbeitet die Schleife nicht.")
+                if not isinstance(jetzt, Mapping) or not _programm_passt(gemeint, jetzt.get("programm")):
+                    vermerk(f"Runde {runde}: {aktion['schritt'].get('action')} nicht gesendet, falsches Fenster vorn")
+                    return abschluss("fehlgeschlagen", "falsches_fenster", FALSCHES_FENSTER_TEXT.format(
+                        nom=_nominativ(gemeint), akk=_akkusativ(gemeint)))
 
             try:
                 ergebnis = werkzeug("desktop_task_step", {"task_id": task_id, **aktion["schritt"]})

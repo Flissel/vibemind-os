@@ -101,3 +101,15 @@ def test_faehigkeit_wirkklasse_und_verzeichnis():
     from core.capability_targets import find_registered_mcp_authority
     raum = find_registered_mcp_authority("brain-desktop", "spaces-desktop", "desktop_app")
     assert raum is not None and raum.event_id == "desktop.app"
+
+
+# ── Nach dem Start: liegt das Fenster vorn? (am Geraet gesehen, 01.12.2026) ──────────────────────
+
+
+def test_gestartet_aber_nicht_vorn_wird_gesagt():
+    basis = {"success": True, "programm": "editor", "modus": "oeffnen", "getan": "gestartet", "fenster_da": True}
+    assert d.antwort({**basis, "vorn": False}) == (
+        "Ich habe den Editor gestartet, aber das Fenster liegt nicht vorn. „Hol den Editor nach vorn“ holt es.")
+    assert d.antwort({**basis, "vorn": True}) == "Ich habe den Editor geöffnet."
+    assert d.antwort({**basis, "vorn": None}) == "Ich habe den Editor geöffnet."   # alter Werkzeug-Dienst
+    assert d.antwort(basis) == "Ich habe den Editor geöffnet."
