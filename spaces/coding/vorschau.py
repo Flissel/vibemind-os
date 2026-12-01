@@ -306,6 +306,9 @@ def befehl(ordner: Path, auftrag_id: Optional[str] = None) -> List[str]:
         "-v", f"{ordner}:/workspace/app", "-w", "/workspace/app",
         "-p", f"127.0.0.1:{vnc}:6090", "-p", f"127.0.0.1:{app}:3100",
         "-e", "ENABLE_VNC=true", "-e", "NOVNC_PORT=6090", "-e", "PREVIEW_MODE=auto", "-e", "MAX_FIX_ATTEMPTS=1",
+        # Die Engine-Aufgabe laesst die App auf process.env.PORT lauschen (Vorgabe 3000); Vorschau und App-Tester
+        # erwarten sie auf 3100.
+        "-e", "PORT=3100",
         IMAGE,
     ]
 
@@ -346,6 +349,9 @@ def befehl_vm(auftrag_id: Optional[str]) -> List[str]:
         "-v", f"{VOLUME}:{APP}", "-w", APP,
         "-p", _bindung("127.0.0.1", vnc, 6090), "-p", _bindung("127.0.0.1", app, 3100),
         "-e", "ENABLE_VNC=true", "-e", "NOVNC_PORT=6090", "-e", "PREVIEW_MODE=auto", "-e", "MAX_FIX_ATTEMPTS=1",
+        # Die Engine-Aufgabe laesst die App auf process.env.PORT lauschen (Vorgabe 3000); Vorschau und App-Tester
+        # erwarten sie auf 3100.
+        "-e", "PORT=3100",
         *cdp,
         IMAGE,
     ]
@@ -620,7 +626,7 @@ def lage(ausfuehren: Callable[..., Any] = subprocess.run) -> Dict[str, Any]:
 
     Auf der VM haengt ein Volume; der Ordner ist dann der des Auftrags aus dem Label.
     """
-    leer: Dict[str, Any] = {"laeuft": False, "ordner": None, "gesund": None}
+    leer: Dict[str, Any] = {"laeuft": False, "ordner": None, "gesund": None, "auftrag": None}
     try:
         r = _docker(["docker", "inspect", "-f",
                      "{{.State.Running}}|{{if .State.Health}}{{.State.Health.Status}}{{end}}|"
@@ -642,7 +648,7 @@ def lage(ausfuehren: Callable[..., Any] = subprocess.run) -> Dict[str, Any]:
         except pipeline.PipelineFehler:
             ziel = None
         ordner = str(ziel) if ziel else None
-    return {"laeuft": True, "gesund": teile[1] or None, "ordner": ordner}
+    return {"laeuft": True, "gesund": teile[1] or None, "ordner": ordner, "auftrag": teile[2] or None}
 
 
 def _ordner(auftrag: Dict[str, Any]) -> Optional[Path]:

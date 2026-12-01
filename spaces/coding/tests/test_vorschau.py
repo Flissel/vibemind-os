@@ -102,8 +102,8 @@ def test_lage_liest_zustand_und_eingehaengten_ordner() -> None:
 
     # Zustand|Gesundheit|Label des Auftrags|Quelle des Mounts
     assert vorschau.lage(docker("true|healthy|c-1|C:/arbeit/c-1/out\n")) == {
-        "laeuft": True, "gesund": "healthy", "ordner": "C:/arbeit/c-1/out"}
-    assert vorschau.lage(docker("true|||\n")) == {"laeuft": True, "gesund": None, "ordner": None}
+        "laeuft": True, "gesund": "healthy", "ordner": "C:/arbeit/c-1/out", "auftrag": "c-1"}
+    assert vorschau.lage(docker("true|||\n")) == {"laeuft": True, "gesund": None, "ordner": None, "auftrag": None}
     assert vorschau.lage(docker("false|||x\n"))["laeuft"] is False
     assert vorschau.lage(docker("", code=1))["laeuft"] is False
 
@@ -262,6 +262,7 @@ def test_docker_umgebung_zeigt_auf_die_vm(monkeypatch, vm) -> None:
 
 def test_befehl_vm_harte_grenze_volume_und_ports_nur_an_loopback(vm) -> None:
     argv = vorschau.befehl_vm("c-1")
+    assert "PORT=3100" in argv and "PORT=3100" in vorschau.befehl("c:/x", "c-1")  # App lauscht, wo Vorschau und Tester suchen
     text = " ".join(argv)
     assert argv[:2] == ["docker", "create"]
     assert "--memory 1536m --memory-swap 1536m" in text

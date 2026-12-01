@@ -373,6 +373,82 @@ def test_belegen_prueft_wiederverwendete_sandbox(tmp_path: Path, monkeypatch: py
     assert grund and "Der Tunnel fehlt" in grund
 
 
+def _anderer_auftrag(pruefung_: Optional[Dict[str, Any]]) -> str:
+    andere = "c-schleife-0002"
+    daten = json.loads((pipeline.auftragsordner() / f"{ID}.json").read_text(encoding="utf-8"))
+    daten.update(id=andere, pruefung=pruefung_)
+    (pipeline.auftragsordner() / f"{andere}.json").write_text(json.dumps(daten), encoding="utf-8")
+    return andere
+
+
+@pytest.mark.parametrize("zustand", ["fertig_zum_testen", "gescheitert", "nicht_geprueft", None])
+def test_fremde_vorschau_ohne_aktive_pruefung_gilt_als_frei_und_wird_gemerkt(
+        zustand: Optional[str], monkeypatch: pytest.MonkeyPatch) -> None:
+    andere = _anderer_auftrag({"zustand": zustand, "runde": 1, "runden": [], "satz": ""} if zustand else None)
+    monkeypatch.setattr(pruefschleife.vorschau, "lage",
+                        lambda *a, **k: {"laeuft": True, "ordner": "/woanders", "auftrag": andere})
+    monkeypatch.setattr(pruefschleife.vorschau, "vm_speicher_gb", lambda *a, **k: pytest.fail("keine Speicherprobe"))
+    sandbox = pruefschleife.Sandbox()
+    assert sandbox.frei({"id": ID, "zielordner": "/hier"}) is True and sandbox.ersetzt == andere
+
+
+@pytest.mark.parametrize("zustand", ["wartet_auf_sandbox", "in_pruefung", "in_reparatur"])
+def test_fremde_vorschau_mit_aktiver_pruefung_bleibt_belegt(zustand: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    andere = _anderer_auftrag({"zustand": zustand, "runde": 1, "runden": [], "satz": ""})
+    monkeypatch.setattr(pruefschleife.vorschau, "lage",
+                        lambda *a, **k: {"laeuft": True, "ordner": "/woanders", "auftrag": andere})
+    sandbox = pruefschleife.Sandbox()
+    assert sandbox.frei({"id": ID, "zielordner": "/hier"}) is False and sandbox.ersetzt is None
+
+
+def test_vorschau_ohne_kennung_oder_mit_unbekanntem_auftrag_wird_uebernommen(monkeypatch: pytest.MonkeyPatch) -> None:
+    for kennung in (None, "c-gibt-es-nicht"):
+        monkeypatch.setattr(pruefschleife.vorschau, "lage",
+                            lambda *a, k=kennung, **kw: {"laeuft": True, "ordner": None, "auftrag": k})
+        sandbox = pruefschleife.Sandbox()
+        assert sandbox.frei({"id": ID, "zielordner": "/hier"}) is True and sandbox.ersetzt == (kennung or "unbekannt")
+
+
+def test_ersetzte_vorschau_steht_im_satz_und_in_der_meldung(fakes: Callable[..., Fakes]) -> None:
+    f = fakes(befunde=[GRUEN])
+    f.sandbox.ersetzt = "c-schleife-0002"
+    r = pruefschleife.ausfuehren(ID, GRUENES_URTEIL, **f)
+    assert r["zustand"] == "fertig_zum_testen" and r["vorschau_ersetzt"] == "c-schleife-0002"
+    assert "Vorschau von Auftrag c-schleife-0002 wurde für den Test ersetzt" in r["satz"]
+    assert "c-schleife-0002" in f.gemeldet[0]["hinweis"]
+
+
+def test_ohne_ersetzte_vorschau_kein_hinweis(fakes: Callable[..., Fakes]) -> None:
+    f = fakes(befunde=[GRUEN])
+    r = pruefschleife.ausfuehren(ID, GRUENES_URTEIL, **f)
+    assert "vorschau_ersetzt" not in r and "ersetzt" not in r["satz"] and "hinweis" not in f.gemeldet[0]
+
+
+def test_spiegeln_startet_die_app_neu_und_wartet_bis_sie_gesund_ist(monkeypatch: pytest.MonkeyPatch) -> None:
+    neu: List[str] = []
+    lagen = [{"laeuft": True, "gesund": "starting"}, {"laeuft": True, "gesund": "healthy"}]
+    monkeypatch.setattr(pruefschleife.vorschau, "spiegeln", lambda *a, **k: {"gespiegelt": True})
+    monkeypatch.setattr(pruefschleife.sandbox_modul, "app_neu_starten",
+                        lambda kennung: neu.append(kennung) or {"neu_gestartet": True})
+    monkeypatch.setattr(pruefschleife.vorschau, "lage", lambda *a, **k: lagen.pop(0))
+    monkeypatch.setattr(pruefschleife.time, "sleep", lambda s: None)
+    pruefschleife.Sandbox().spiegeln(ID)
+    assert neu == [ID] and lagen == []
+
+
+def test_spiegeln_ohne_erfolg_startet_nichts_neu_und_neustartfehler_stoert_nicht(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(pruefschleife.vorschau, "spiegeln", lambda *a, **k: {"gespiegelt": False, "grund": "x"})
+    monkeypatch.setattr(pruefschleife.sandbox_modul, "app_neu_starten", lambda k: pytest.fail("kein Neustart"))
+    pruefschleife.Sandbox().spiegeln(ID)
+    monkeypatch.setattr(pruefschleife.vorschau, "spiegeln", lambda *a, **k: {"gespiegelt": True})
+
+    def wirft(kennung: str) -> Dict[str, Any]:
+        raise OSError("docker fehlt")
+
+    monkeypatch.setattr(pruefschleife.sandbox_modul, "app_neu_starten", wirft)
+    pruefschleife.Sandbox().spiegeln(ID)  # wirft nicht
+
+
 def test_offen_hat_hoechstens_fuenf_kurze_eintraege(fakes: Callable[..., Fakes]) -> None:
     viele = {**ROT, "funktionen": [{**ROT["funktionen"][0], "name": f"Funktion {i} " + "x" * 300} for i in range(9)]}
     f = fakes(befunde=[viele] * 5)
