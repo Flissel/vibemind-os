@@ -198,6 +198,8 @@ def _white_paper_teil(zeile: Mapping[str, Any]) -> str:
         if not isinstance(teile, list) or not isinstance(index, int) or isinstance(index, bool) \
                 or not 0 <= index < len(teile):
             return ""
+        if rueckweg.get("schluss") is True:
+            return "White Paper: die Kurzfassung läuft."
         return f"White Paper: Abschnitt {index + 1} von {len(teile)} läuft."
     except Exception:  # noqa: BLE001
         return ""

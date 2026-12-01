@@ -76,21 +76,23 @@ def test_frage_nennt_laeufe_karten_abschnitte_und_leere() -> None:
     satz, ok = dok.white_paper_frage({"bubble_id": BUBBLE["id"]}, lesen=Lesen())
     assert ok is True
     assert satz == ("Das White Paper für „Stadtfest“ braucht einen Lauf (4 lesbare Karten in einem Abschnitt, "
-                    "1 Karte ohne Inhalt wird nur genannt). Sag „Ja, erstellen“, dann beginne ich.")
+                    "1 Karte ohne Inhalt wird nur genannt). Es beginnt bei „Überblick“ (berechnet). "
+                    "Sag „Ja, erstellen“, dann beginne ich.")
 
 
 def test_frage_mit_mehreren_laeufen(monkeypatch) -> None:
     monkeypatch.setattr(dok, "KARTEN_JE_TEIL", 1)
     satz, ok = dok.white_paper_frage({"bubble_id": BUBBLE["id"], "max_laeufe": 5}, lesen=Lesen())
-    assert ok is True and satz.startswith("Das White Paper für „Stadtfest“ braucht etwa 3 Läufe "
-                                          "(4 lesbare Karten in 3 Abschnitten, 1 Karte ohne Inhalt")
+    assert ok is True and satz.startswith("Das White Paper für „Stadtfest“ braucht etwa 4 Läufe "
+                                          "(4 lesbare Karten in 3 Abschnitten, dazu ein Lauf für die "
+                                          "Kurzfassung, 1 Karte ohne Inhalt")
 
 
 def test_ueber_der_grenze_nur_mit_bis_zu(monkeypatch) -> None:
     monkeypatch.setattr(dok, "KARTEN_JE_TEIL", 1)
     monkeypatch.setenv("IDEEN_WHITEPAPER_MAX_LAEUFE", "2")
     satz, ok = dok.white_paper_frage({"bubble_id": BUBBLE["id"]}, lesen=Lesen())
-    assert ok is False and "mit bis zu 3 Läufen" in satz
+    assert ok is False and "mit bis zu 4 Läufen" in satz
 
 
 # ── Bestätigung ───────────────────────────────────────────────────────────
@@ -221,11 +223,11 @@ def test_router_ueber_der_grenze_kein_ja(monkeypatch) -> None:
     monkeypatch.setenv("IDEEN_WHITEPAPER_MAX_LAEUFE", "2")
     client, ausfuehrer = _client(monkeypatch)
     body = _satz(client, "Erstelle ein White Paper aus dieser Bubble")
-    assert "mit bis zu 3 Läufen" in body["final_text"]
+    assert "mit bis zu 4 Läufen" in body["final_text"]
     _satz(client, "Ja, erstellen")
     assert ausfuehrer.plaene == []
-    body = _satz(client, "Erstelle ein White Paper aus dieser Bubble mit bis zu 3 Läufen")
+    body = _satz(client, "Erstelle ein White Paper aus dieser Bubble mit bis zu 4 Läufen")
     assert "Sag „Ja, erstellen“" in body["final_text"]
     _satz(client, "Ja, erstellen")
     (plan,) = ausfuehrer.plaene
-    assert json.loads(plan.hops[0].arg_template)["max_laeufe"] == 3
+    assert json.loads(plan.hops[0].arg_template)["max_laeufe"] == 4
