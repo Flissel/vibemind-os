@@ -186,3 +186,148 @@ def test_ein_gescheiterter_start_meldet_keine_uebergabe(graph, monkeypatch):
     monkeypatch.setattr(intro, "_trace_lite", lambda *a, **k: None)
     intro._coding_starten(SimpleNamespace(_decision_graph=graph), "a0000003", "erfundener Satz", {})
     assert frist.warten(2) and graph.bereichs_spuren("a0000003") is None
+
+
+# ── Spur aus der Auftragstabelle: am Ende gespeichert, laufend frisch ────────────────────
+ZEILE = {"id": "a-1", "trace_id": "a0000001", "capability": "rowboat_chat", "agent": "rowboat-chat",
+         "status": "fertig", "angelegt": "2026-12-01T12:00:00+00:00", "begonnen": "2026-12-01T12:00:05+00:00",
+         "beendet": "2026-12-01T12:01:05+00:00", "ergebnis": "erfundenes Ergebnis", "fehler": None, "grund": None,
+         "pruefung": None, "uebergabe": None}
+
+
+def test_spur_aus_einer_auftragszeile():
+    s = bs.aus_auftrag(ZEILE, bereich="rowboat")
+    assert (s["auftrag_id"], s["stand"], s["agent"], s["bereich"], s["ergebnis"], s["schritte"], s["quelle"]) == (
+        "a-1", "fertig", "rowboat-chat", "rowboat", "erfundenes Ergebnis", None, "auftragstabelle")
+    assert s["beendet"] - s["begonnen"] == 60.0
+
+
+def test_ohne_beginn_zaehlt_das_anlegen():
+    s = bs.aus_auftrag({**ZEILE, "begonnen": None, "status": "offen", "beendet": None}, bereich="rowboat")
+    assert s["begonnen"] == bs.sekunden(ZEILE["angelegt"]) and s["beendet"] is None
+
+
+@pytest.mark.parametrize("status, feld", [("fehler", "fehler"), ("abgelehnt", "grund"), ("abgelaufen", "grund")])
+def test_gescheiterte_auftraege_nennen_den_grund(status, feld):
+    s = bs.aus_auftrag({**ZEILE, "status": status, "ergebnis": None, feld: "erfundener Grund"}, bereich="x")
+    assert s["stand"] == "gescheitert" and s["ergebnis"] == "erfundener Grund"
+
+
+def test_die_meldung_der_pruefung_ist_das_ergebnis_wenn_keines_da_ist():
+    s = bs.aus_auftrag({**ZEILE, "ergebnis": None, "pruefung": {"meldung": "erfundene Meldung"}}, bereich="x")
+    assert s["ergebnis"] == "erfundene Meldung"
+
+
+def test_schritte_aus_dem_feld_pruefung_der_zeile():
+    s = bs.aus_auftrag({**ZEILE, "pruefung": {"schritte": [{"nr": 1, "art": "kontakt_suchen", "ok": True,
+                                                            "dauer_ms": 800}]}}, bereich="x")
+    assert [(x["nr"], x["art"], x["ok"]) for x in s["schritte"]] == [(1, "kontakt_suchen", True)]
+    assert bs.aus_auftrag({**ZEILE, "pruefung": {"schritte": "kaputt"}}, bereich="x")["schritte"] is None
+
+
+def test_uebergebene_schritte_gehen_vor():
+    s = bs.aus_auftrag({**ZEILE, "pruefung": {"schritte": [{"nr": 1, "art": "alt"}]}}, bereich="x",
+                       schritte=[bs.schritt(1, "neu")], quelle="coding_dienst")
+    assert [x["art"] for x in s["schritte"]] == ["neu"] and s["quelle"] == "coding_dienst"
+
+
+def test_der_bereich_kommt_sonst_aus_der_faehigkeit():
+    assert isinstance(bs.aus_auftrag(ZEILE)["bereich"], str)             # wirft nicht, auch ohne Verzeichnis
+    assert bs.aus_auftrag({"id": "a-9"})["stand"] == "offen"
+
+
+def test_frischer_stand_ueberschreibt_den_gespeicherten():
+    alt = [bs.spur(auftrag_id="a-1", bereich="rowboat", agent="rowboat-chat", stand="offen", quelle="auftragstabelle")]
+    (s,) = bs.frisch(alt, [ZEILE])
+    assert s["stand"] == "fertig" and s["ergebnis"] == "erfundenes Ergebnis" and s["bereich"] == "rowboat"
+
+
+def test_frisch_behaelt_gespeicherte_schritte_und_ergaenzt_unbekannte_auftraege():
+    alt = [bs.spur(auftrag_id="a-1", bereich="coding", agent="x", stand="laeuft", quelle="coding_dienst",
+                   begonnen=100.0, schritte=[bs.schritt(1, "plan_schreiben", ok=True)])]
+    spuren = bs.frisch(alt, [{**ZEILE, "status": "laeuft"}, {**ZEILE, "id": "a-2", "status": "offen",
+                                                             "angelegt": "2026-12-01T13:00:00+00:00",
+                                                             "begonnen": None}])
+    assert [s["auftrag_id"] for s in spuren] == ["a-1", "a-2"]
+    assert len(spuren[0]["schritte"]) == 1 and spuren[0]["quelle"] == "coding_dienst"
+
+
+def test_frisch_laesst_spuren_ohne_zeile_stehen_und_vertraegt_nichts():
+    desktop = bs.spur(auftrag_id="dt-1", bereich="desktop", agent="desktop-schleife", stand="fertig",
+                      quelle="desktop_aufgabenbuch", begonnen=50.0, schritte=[])
+    assert [s["auftrag_id"] for s in bs.frisch([desktop], [ZEILE])] == ["dt-1", "a-1"]
+    assert bs.frisch(None, []) == [] and bs.frisch(None, None) == [] and bs.frisch([desktop], "kaputt") == [desktop]
+
+
+# Nachfasser: Spuren am Ende eines Auftrags
+from core.nachfasser import Nachfasser  # noqa: E402
+
+
+class Tabelle:
+    def __init__(self, beendete=(), wirft=False):
+        self.beendete, self.wirft, self.seit = list(beendete), wirft, []
+
+    def zu_pruefen(self, limit=20): return []
+    def beendete_ohne_meldung(self, limit=20): return []
+    def abgelaufene_markieren(self, jetzt_iso=None): return 0
+
+    def beendete_seit(self, seit_iso, limit=50):
+        self.seit.append(seit_iso)
+        if self.wirft:
+            raise RuntimeError("erfundener Fehler")
+        return list(self.beendete)
+
+
+def _nachfasser(tabelle, graph, uhr=None):
+    return Nachfasser(tabelle, validator=None, router=None,
+                      plan_executor=SimpleNamespace(_decision_graph=graph), jetzt=uhr or time.time)
+
+
+def test_nachfasser_schreibt_die_spur_am_ende(graph):
+    z = _nachfasser(Tabelle([ZEILE]), graph).runde()
+    (s,) = graph.bereichs_spuren("a0000001")
+    assert s["stand"] == "fertig" and s["ergebnis"] == "erfundenes Ergebnis" and z["spuren"] == 1
+
+
+def test_nachfasser_schreibt_dieselbe_zeile_nicht_in_jeder_runde(graph):
+    n = _nachfasser(Tabelle([ZEILE]), graph)
+    assert (n.runde()["spuren"], n.runde()["spuren"]) == (1, 0)
+    assert graph.stats_counters["writes_spuren"] == 1
+
+
+def test_nachfasser_fragt_ab_der_letzten_runde_mit_ueberlappung(graph):
+    uhr = {"t": 1796126400.0}
+    t = Tabelle([])
+    n = _nachfasser(t, graph, uhr=lambda: uhr["t"])
+    n.runde()
+    uhr["t"] += 30
+    n.runde()
+    erste, zweite = (bs.sekunden(x) for x in t.seit)
+    assert erste == 1796126400.0 - 3600 and zweite == 1796126400.0 - 60     # beim Start eine Stunde zurueck
+
+
+def test_nachfasser_ohne_graph_ohne_leser_und_bei_fehlern_laeuft_weiter(graph):
+    assert "spuren" in _nachfasser(Tabelle([ZEILE]), None).runde()
+    alt = SimpleNamespace(zu_pruefen=lambda limit=20: [], beendete_ohne_meldung=lambda limit=20: [],
+                          abgelaufene_markieren=lambda jetzt_iso=None: 0)
+    assert _nachfasser(alt, graph).runde()["spuren"] == 0
+    assert _nachfasser(Tabelle([ZEILE], wirft=True), graph).runde()["fehler"] == 1
+
+
+def test_nachfasser_versucht_eine_gescheiterte_spur_in_der_naechsten_runde_wieder():
+    class Graph:
+        def __init__(self): self.n = 0
+        def upsert_bereichs_spur(self, trace_id, spur, timeout_s=2.0):
+            self.n += 1
+            if self.n == 1:
+                raise RuntimeError("erfundener Fehler")
+            return True
+
+    g = Graph()
+    n = _nachfasser(Tabelle([ZEILE]), g)
+    erste, zweite = n.runde(), n.runde()
+    assert (erste["spuren"], erste["fehler"], zweite["spuren"]) == (0, 1, 1)
+
+
+def test_zeile_ohne_satz_kennung_wird_uebersprungen(graph):
+    assert _nachfasser(Tabelle([{**ZEILE, "trace_id": None}]), graph).runde()["spuren"] == 0

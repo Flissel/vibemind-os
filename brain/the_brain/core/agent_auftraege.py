@@ -145,6 +145,23 @@ class AuftragsTabelle:
                             json={"pruefung": pruefung})
         return len(offen or []) + len(laufend or [])
 
+    # Baustufe B (core/bereichs_spur.py): was die Bereichs-Spur aus einer Zeile braucht.
+    # Der Auftragstext selbst (Spalte ``auftrag``) wird dafuer nicht gelesen.
+    _SPUR_FELDER = ("id,trace_id,capability,agent,status,angelegt,begonnen,beendet,ergebnis,fehler,grund,"
+                    "pruefung,uebergabe")
+
+    def zu_satz(self, trace_id: str, limit: int = 8) -> List[dict]:
+        """Die Auftraege eines Satzes, aelteste zuerst (fuer den frischen Stand in der Ansicht)."""
+        return self._req("GET", params={"trace_id": f"eq.{trace_id}", "order": "angelegt.asc",
+                                        "limit": str(limit), "select": self._SPUR_FELDER}) or []
+
+    def beendete_seit(self, seit_iso: str, limit: int = 50) -> List[dict]:
+        """Auftraege, die seit ``seit_iso`` einen Endzustand bekommen haben - gleich auf welchem Weg
+        (fertig, Fehler, abgelehnt, abgelaufen). Der Nachfasser schreibt ihre Bereichs-Spur."""
+        return self._req("GET", params={"status": "in.(fertig,fehler,abgelehnt,abgelaufen)",
+                                        "beendet": f"gte.{seit_iso}", "order": "beendet.asc",
+                                        "limit": str(limit), "select": self._SPUR_FELDER}) or []
+
     def lesen(self, auftrag_id: str) -> Optional[dict]:
         """Eine Zeile fuer den Stand (core/auftrag_stand); ``None``, wenn es sie nicht gibt."""
         zeilen = self._req("GET", params={"id": f"eq.{auftrag_id}", "limit": "1",

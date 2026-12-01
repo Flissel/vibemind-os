@@ -324,7 +324,7 @@ def test_baum_ausserhalb_hat_nur_bekannte_schluessel_und_keine_bereichs_spur():
     baum["bereichs_spur"] = {"schritte": [{"meldung": "erfundene Meldung des Agenten"}]}
     baum["spaeter_dazugekommen"] = "erfundener Inhalt"
     out = intro.satz_antwort(baum, darf_text=False)
-    assert set(out) == {"zeile", "plan", "schritte", "bereichs_spur", "text_ausgeblendet"}
+    assert set(out) == {"zeile", "plan", "schritte", "bereichs_spur", "spur_hinweis", "text_ausgeblendet"}
     assert out["bereichs_spur"] is None and "erfunden" not in json.dumps(out, ensure_ascii=False)
     assert set(out["schritte"][0]) == {"step_id", "capability", "target", "ok", "elapsed_s", "werkzeuge"}
     assert set(out["schritte"][1]["werkzeuge"][0]) == {"tool", "kind", "mcp_server", "elapsed_ms", "incomplete",
@@ -439,3 +439,90 @@ def test_die_abfragetexte_der_spur_sind_da_und_lesen_keine_werkzeug_inhalte():
     assert "UEBERGIBT" in lesen and "LIMIT 8" in lesen
     assert "input_json" not in schreiben + lesen and "result_json" not in schreiben + lesen
     assert "bereich_stand" in dgmod.DecisionGraph._ETAGEN_CYPHER and "bereich_stand" in dgmod.DecisionGraph._SATZ_CYPHER
+
+
+# ── Baustufe B: laufende Staende frisch aus der Auftragstabelle ──────────────────────────
+
+class _Tabelle:
+    def __init__(self, zeilen=(), haengt=False):
+        self.zeilen, self.haengt, self.aufrufe = list(zeilen), haengt, 0
+
+    def zu_satz(self, trace_id, limit=8):
+        self.aufrufe += 1
+        if self.haengt:
+            time.sleep(5)
+        return [z for z in self.zeilen if z.get("trace_id") == trace_id]
+
+
+_AUFTRAG = {"id": "a-1", "trace_id": "a0000001", "capability": "rowboat_chat", "agent": "rowboat-chat",
+            "status": "fertig", "angelegt": "2026-12-01T12:00:00+00:00", "begonnen": "2026-12-01T12:00:05+00:00",
+            "beendet": "2026-12-01T12:01:05+00:00", "ergebnis": "erfundenes Ergebnis"}
+
+
+def _offener_satz():
+    dg = _dg_mit(_eintrag("a0000001", time.time()))
+    dg.upsert_bereichs_spur("a0000001", bs.spur(auftrag_id="a-1", bereich="rowboat", agent="rowboat-chat",
+                                                stand="offen", quelle="auftragstabelle", begonnen=100.0))
+    return dg
+
+
+def _mit_tabelle(monkeypatch, tabelle):
+    from core import agent_auftraege
+
+    monkeypatch.setattr(agent_auftraege, "tabelle_aus_umgebung", lambda: tabelle)
+    return tabelle
+
+
+def test_satz_route_holt_einen_laufenden_stand_frisch(monkeypatch):
+    _mit_tabelle(monkeypatch, _Tabelle([_AUFTRAG]))
+    daten = _client(_offener_satz()).get("/api/decision_graph/satz/a0000001", headers=ANSICHT).json()
+    assert daten["bereichs_spur"][0]["stand"] == "fertig" and daten["spur_hinweis"] == ""
+    assert daten["bereichs_spur"][0]["ergebnis"] == "erfundenes Ergebnis"
+    assert daten["zeile"]["bereich_stand"] == "fertig"
+
+
+def test_satz_route_speichert_den_frischen_stand_nicht(monkeypatch):
+    _mit_tabelle(monkeypatch, _Tabelle([_AUFTRAG]))
+    dg = _offener_satz()
+    _client(dg).get("/api/decision_graph/satz/a0000001", headers=ANSICHT)
+    assert dg.bereichs_spuren("a0000001")[0]["stand"] == "offen"
+
+
+def test_satz_route_ohne_erreichbare_tabelle_sagt_es(monkeypatch):
+    monkeypatch.setattr(intro, "_SPUR_FRISCH_ZEIT_S", 0.2)
+    _mit_tabelle(monkeypatch, _Tabelle([_AUFTRAG], haengt=True))
+    r = _client(_offener_satz()).get("/api/decision_graph/satz/a0000001", headers=ANSICHT)
+    assert r.status_code == 200 and r.json()["spur_hinweis"] == "Stand nicht frisch abrufbar"
+    assert r.json()["bereichs_spur"][0]["stand"] == "offen"
+
+
+def test_satz_route_ohne_eingerichtete_tabelle_sagt_es(monkeypatch):
+    from core import agent_auftraege
+
+    def fehlt():
+        raise RuntimeError("erfundener Fehler")
+
+    monkeypatch.setattr(agent_auftraege, "tabelle_aus_umgebung", fehlt)
+    daten = _client(_offener_satz()).get("/api/decision_graph/satz/a0000001", headers=ANSICHT).json()
+    assert daten["spur_hinweis"] == "Stand nicht frisch abrufbar" and "erfunden" not in daten["spur_hinweis"]
+
+
+def test_satz_route_fragt_die_tabelle_nicht_wenn_alles_beendet_ist(monkeypatch):
+    tabelle = _mit_tabelle(monkeypatch, _Tabelle([_AUFTRAG]))
+    dg = _dg_mit(_eintrag("a0000001", time.time()))
+    dg.upsert_bereichs_spur("a0000001", _spur())                    # Stand fertig
+    daten = _client(dg).get("/api/decision_graph/satz/a0000001", headers=ANSICHT).json()
+    assert tabelle.aufrufe == 0 and daten["spur_hinweis"] == ""
+
+
+def test_angenommener_satz_ohne_spur_wird_in_der_tabelle_gesucht(monkeypatch):
+    tabelle = _mit_tabelle(monkeypatch, _Tabelle([_AUFTRAG]))
+    dg = _dg_mit(_eintrag("a0000001", time.time(), weg="angenommen", ok=None))
+    daten = _client(dg).get("/api/decision_graph/satz/a0000001", headers=ANSICHT).json()
+    assert tabelle.aufrufe == 1 and daten["bereichs_spur"][0]["auftrag_id"] == "a-1"
+
+
+def test_satz_route_liest_die_tabelle_ausserhalb_der_ansicht_nicht(monkeypatch):
+    tabelle = _mit_tabelle(monkeypatch, _Tabelle([_AUFTRAG]))
+    daten = _client(_offener_satz()).get("/api/decision_graph/satz/a0000001").json()
+    assert tabelle.aufrufe == 0 and daten["bereichs_spur"] is None and daten["spur_hinweis"] == ""

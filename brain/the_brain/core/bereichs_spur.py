@@ -116,6 +116,61 @@ def spur(*, auftrag_id: Any, bereich: Any, agent: Any, stand: Any, quelle: Any, 
     }
 
 
+# ── Aus der Auftragstabelle (brain_agent_auftraege) ───────────────────────────────────────
+
+def _bereich_der_faehigkeit(faehigkeit: Any) -> str:
+    """Der Bereich der App zu einer Faehigkeit, ueber das Verzeichnis der Bereiche. "" ohne Treffer."""
+    try:
+        from core.antwort_ziel import _space_des_schritts, app_bereich
+
+        space = _space_des_schritts({"capability": faehigkeit or "", "target": ""})
+        return app_bereich(space) or space or ""
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def aus_auftrag(zeile: Any, *, bereich: Any = None, schritte: Any = None,
+                quelle: str = "auftragstabelle") -> Dict[str, Any]:
+    """Die Spur aus einer Zeile der Auftragstabelle. Ergebnis: ``ergebnis``, sonst die Meldung der
+    Pruefung, sonst Fehler oder Grund. Schritte: die uebergebenen; sonst ``pruefung.schritte``,
+    wenn ein Bereich sie dort als Liste abgelegt hat; sonst nicht gemeldet."""
+    z = zeile if isinstance(zeile, dict) else {}
+    pruefung = z.get("pruefung") if isinstance(z.get("pruefung"), dict) else {}
+    if schritte is None and isinstance(pruefung.get("schritte"), list):
+        schritte = pruefung["schritte"]
+    ergebnis = next((w for w in (z.get("ergebnis"), pruefung.get("meldung"), z.get("fehler"), z.get("grund"))
+                     if _text(w)), None)
+    return spur(auftrag_id=z.get("id"),
+                bereich=bereich if bereich is not None else _bereich_der_faehigkeit(z.get("capability")),
+                agent=z.get("agent"), stand=stand_aus_auftrag(z.get("status")), quelle=quelle,
+                begonnen=z.get("begonnen") or z.get("angelegt"), beendet=z.get("beendet"),
+                ergebnis=ergebnis, schritte=schritte)
+
+
+def frisch(spuren: Any, zeilen: Any) -> List[Dict[str, Any]]:
+    """Gespeicherte Spuren mit dem Stand der Tabelle von jetzt: Stand, Zeiten und Ergebnis kommen
+    aus der Zeile, Bereich, Quelle und gespeicherte Schritte bleiben. Auftraege, die noch keine
+    Spur haben, kommen dazu; Spuren ohne Zeile (Desktop, Ideen) bleiben stehen. Nach Beginn."""
+    out = [dict(s) for s in spuren if isinstance(s, dict)] if isinstance(spuren, list) else []
+    je_id = {s.get("auftrag_id"): s for s in out}
+    for z in zeilen if isinstance(zeilen, list) else []:
+        if not isinstance(z, dict) or not z.get("id"):
+            continue
+        alt = je_id.get(str(z["id"]))
+        neu = aus_auftrag(z, bereich=alt.get("bereich") if alt else None)
+        if alt is None:
+            out.append(neu)
+            je_id[neu["auftrag_id"]] = neu
+            continue
+        for feld in ("stand", "begonnen", "beendet", "ergebnis", "ergebnis_laenge"):
+            if neu[feld] is not None or feld in ("stand", "beendet"):
+                alt[feld] = neu[feld]
+        if neu["schritte"] is not None:
+            alt["schritte"], alt["schritte_gesamt"] = neu["schritte"], neu["schritte_gesamt"]
+    out.sort(key=lambda s: s.get("begonnen") if isinstance(s.get("begonnen"), (int, float)) else 0.0)
+    return out
+
+
 # ── An den Graphen melden ─────────────────────────────────────────────────────────────────
 
 MELDE_ZEIT_S = 1.0

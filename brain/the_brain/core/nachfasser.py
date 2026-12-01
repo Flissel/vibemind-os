@@ -21,7 +21,7 @@ from __future__ import annotations
 import logging
 import os
 import time
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any, Callable, Dict, Optional
 
 from core.agent_auftraege import AGENT_AUFTRAEGE_ENABLED
@@ -81,10 +81,14 @@ class Nachfasser:
         self._coding_anschluss = coding_anschluss
         # Bewertungen durch MiroFish (core/ideen_bewertung_mirofish); in Tests eine Attrappe.
         self._mirofish_anschluss = mirofish_anschluss
+        # Baustufe B: Bereichs-Spuren beendeter Auftraege (core/bereichs_spur). Zeit der letzten
+        # gelungenen Abfrage und was schon geschrieben ist (Kennung, Status) -> Zeit.
+        self._spur_seit: Optional[float] = None
+        self._spur_geschrieben: Dict[tuple, float] = {}
 
     def runde(self) -> Dict[str, int]:
         z = {"geprueft": 0, "bestaetigt": 0, "abgelehnt_pruefung": 0, "fortgesetzt": 0,
-             "abgelaufen": 0, "gemeldet": 0, "fehler": 0, "wartet": 0}
+             "abgelaufen": 0, "gemeldet": 0, "fehler": 0, "wartet": 0, "spuren": 0}
         try:
             fertige = self.tabelle.zu_pruefen()
         except Exception:  # noqa: BLE001
@@ -122,7 +126,60 @@ class Nachfasser:
         except Exception:  # noqa: BLE001
             logger.exception("abgelaufene_markieren fehlgeschlagen")
             z["fehler"] += 1
+        self._spuren(z)
         return z
+
+    SPUR_START_ZURUECK_S = 3600      # beim Start des Prozesses: eine Stunde nachholen
+    SPUR_UEBERLAPPUNG_S = 60
+
+    def _spuren(self, z: Dict[str, int]) -> None:
+        """Baustufe B: fuer jeden Auftrag, der seit der letzten Runde einen Endzustand bekam, die
+        Bereichs-Spur unter die Entscheidung seines Satzes schreiben (core/bereichs_spur.py).
+
+        EIN Durchgang am Ende der Runde statt je einer Stelle pro Weg: Auftraege enden hier, beim
+        Ausfuehrer am PC, durch Ablauf der Frist oder in den Modulen fuer Recherche und Coding.
+        Die Tabelle kennt sie alle. Nach ``abgelaufene_markieren``, damit eben Abgelaufene dabei
+        sind. Ein Fehler beim Schreiben wird gezaehlt und in der naechsten Runde wieder versucht.
+        Wirft nie.
+        """
+        if not hasattr(self.tabelle, "beendete_seit"):
+            return
+        graph = getattr(self.plan_executor, "_decision_graph", None)
+        if graph is None or not hasattr(graph, "upsert_bereichs_spur"):
+            return
+        from core import bereichs_spur
+
+        jetzt = float(self._jetzt())
+        seit = (self._spur_seit - self.SPUR_UEBERLAPPUNG_S if self._spur_seit is not None
+                else jetzt - self.SPUR_START_ZURUECK_S)
+        try:
+            zeilen = self.tabelle.beendete_seit(datetime.fromtimestamp(seit, timezone.utc).isoformat())
+        except Exception:  # noqa: BLE001
+            logger.exception("beendete_seit fehlgeschlagen")
+            z["fehler"] += 1
+            return
+        for a in zeilen or []:
+            kennung = (a.get("id"), a.get("status"))
+            trace_id = a.get("trace_id")
+            if not a.get("id") or not isinstance(trace_id, str) or not trace_id:
+                continue
+            if kennung in self._spur_geschrieben:
+                continue
+            try:
+                graph.upsert_bereichs_spur(trace_id, self._spur_aus(a, bereichs_spur))
+                self._spur_geschrieben[kennung] = jetzt
+                z["spuren"] += 1
+            except Exception:  # noqa: BLE001 - bleibt offen und wird wieder versucht
+                logger.exception("Bereichs-Spur von Auftrag %s nicht geschrieben", a.get("id"))
+                z["fehler"] += 1
+        self._spur_seit = jetzt
+        for kennung, wann in list(self._spur_geschrieben.items()):
+            if jetzt - wann > 2 * self.SPUR_START_ZURUECK_S:
+                del self._spur_geschrieben[kennung]
+
+    def _spur_aus(self, a: dict, bereichs_spur: Any) -> dict:
+        """Die Spur eines beendeten Auftrags. Schritte nur, wo der Bereich sie hat."""
+        return bereichs_spur.aus_auftrag(a)
 
     def _recherchen(self, z: Dict[str, int]) -> None:
         """Laufende Recherchen: research_status fragen, Karte am Zustand pruefen, abschliessen.

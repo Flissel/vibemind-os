@@ -2363,12 +2363,54 @@ async def decision_graph_etagen(request: Request, seit_s: str = "86400", limit: 
                                        verbunden=bool(getattr(dg, "_connected", False))))
 
 
-def satz_antwort(baum: Dict[str, Any], *, darf_text: bool) -> Dict[str, Any]:
+_SPUR_FRISCH_ZEIT_S = 2.0
+_SPUR_NICHT_FRISCH = "Stand nicht frisch abrufbar"
+
+
+def _spur_frisch(baum: Dict[str, Any], trace_id: str) -> str:
+    """Baustufe B: Laeuft ein Auftrag des Satzes noch (oder wurde der Satz angenommen und hat noch
+    keine Spur), den Stand jetzt aus der Auftragstabelle holen und in ``baum`` zeigen. Gespeichert
+    wird hier nichts; das tut der Nachfasser am Ende des Auftrags. Wartet hoechstens
+    ``_SPUR_FRISCH_ZEIT_S``. Gibt den Hinweis fuer die Ansicht zurueck ("" = frisch oder nicht noetig)."""
+    spuren = baum.get("bereichs_spur")
+    zeile = baum.get("zeile") or {}
+    laeuft = any(s.get("stand") in ("offen", "laeuft") for s in spuren or [] if isinstance(s, dict))
+    if not laeuft and not (spuren is None and zeile.get("ausgang") == "angenommen"):
+        return ""
+    try:
+        from core import agent_auftraege, bereichs_spur
+        from core import frist as _frist
+
+        tabelle = agent_auftraege.tabelle_aus_umgebung()
+        if tabelle is None or not hasattr(tabelle, "zu_satz"):
+            return _SPUR_NICHT_FRISCH
+
+        def lesen():
+            try:
+                return tabelle.zu_satz(trace_id)
+            except Exception:  # noqa: BLE001 - der Fehlertext geht nicht hinaus
+                return None
+
+        zeilen, fertig = _frist.mit_frist(lesen, _SPUR_FRISCH_ZEIT_S, vorgabe=None, name="spur_frisch")
+        if not fertig or not isinstance(zeilen, list):
+            return _SPUR_NICHT_FRISCH
+        frische = bereichs_spur.frisch(spuren, zeilen)
+        baum["bereichs_spur"] = frische or None
+        if frische:
+            zeile["bereich_stand"] = frische[-1]["stand"]
+        return ""
+    except Exception as e:  # noqa: BLE001
+        logger.debug(f"[etagen] frischer Stand nicht gelesen: {type(e).__name__}")
+        return _SPUR_NICHT_FRISCH
+
+
+def satz_antwort(baum: Dict[str, Any], *, darf_text: bool, spur_hinweis: str = "") -> Dict[str, Any]:
     """Die Antwort von /api/decision_graph/satz/{trace_id} aus ``DecisionGraph.satz_baum``.
     Ohne Texterlaubnis: Zeile ohne Satzanfang und Rueckmeldung, Kennungen undurchsichtig."""
     if darf_text:
         out = dict(baum)
         out["text_ausgeblendet"] = False
+        out["spur_hinweis"] = spur_hinweis
         return out
     # Ausserhalb der Ansicht wird die Antwort aus Erlaubtem neu gebaut; unbekannte Schluessel des
     # Baums fallen weg. Die Kennung eines Schritts waehlt das Planer-Modell und kann Inhalt tragen,
@@ -2386,6 +2428,7 @@ def satz_antwort(baum: Dict[str, Any], *, darf_text: bool) -> Dict[str, Any]:
                            for w in (s.get("werkzeuge") or []) if isinstance(w, dict)]}
             for nr, s in enumerate((x for x in (baum.get("schritte") or []) if isinstance(x, dict)), start=1)],
         "bereichs_spur": None,
+        "spur_hinweis": "",
         "text_ausgeblendet": True,
     }
 
@@ -2408,7 +2451,11 @@ async def decision_graph_satz(request: Request, trace_id: str):
         return JSONResponse({"error": "Abfrage gescheitert"}, status_code=503)
     if baum is None:
         return JSONResponse({"error": "unbekannt"}, status_code=404)
-    return JSONResponse(satz_antwort(baum, darf_text=_ansicht_darf_text(request)))
+    darf_text = _ansicht_darf_text(request)
+    hinweis = ""
+    if darf_text:       # ausserhalb der Ansicht geht die Spur nicht hinaus, also wird auch nicht gelesen
+        hinweis = await _asyncio.get_running_loop().run_in_executor(None, _spur_frisch, baum, trace_id)
+    return JSONResponse(satz_antwort(baum, darf_text=darf_text, spur_hinweis=hinweis))
 
 
 @router.get("/api/satz/schema")
