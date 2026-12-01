@@ -36,6 +36,7 @@ import hashlib
 import logging
 import os
 import queue
+import re
 import requests
 import threading
 import time
@@ -237,8 +238,11 @@ def ist_abgeschirmt(name_oder_node_type: Any) -> bool:
     Erkannt werden der logische Name ("ideen_karten"), der Qdrant-Name bzw. Alias
     ("ideen-karten"), jeder physische Name dahinter (Alias plus Versions-Suffix, z. B.
     "ideen-karten-3072-v1") und jeder node_type, der dorthin gehoert ("ideen_karte").
-    Gross-/Kleinschreibung und Leerraum am Rand zaehlen nicht. Alle allgemeinen Lese- und
-    Schreibwege fragen hier; nur core/ideen_dokument.QdrantIndex greift direkt zu.
+    Gross-/Kleinschreibung und Leerraum am Rand zaehlen nicht. Nur core/ideen_dokument.QdrantIndex
+    greift direkt zu.
+
+    Nur eine Auskunft, keine Erlaubnis: Nicht-Text ergibt False. Ob gesucht werden darf,
+    entscheiden erlaubte_sammlung() und erlaubte_sammlung_fuer_node_type() (Positivliste).
     """
     if not isinstance(name_oder_node_type, str):
         return False
@@ -250,6 +254,53 @@ def ist_abgeschirmt(name_oder_node_type: Any) -> bool:
         if name == logisch.lower() or name.startswith(alias):
             return True
     return NODE_TYPE_TO_COLLECTION.get(name) in ABGESCHIRMTE_COLLECTIONS
+
+
+# Positivliste der Wissenssuche (search() und die Routen /api/kg/search, /api/kg/related).
+# Erlaubt ist nur ein logischer Name, der Schluessel in COLLECTIONS ist, nur aus
+# [A-Za-z0-9_-] besteht und nicht abgeschirmt ist. Rohe Qdrant-Namen ("brain-semantic"),
+# Aliasse, physische Namen, Nicht-Text und leerer Text sind nicht erlaubt.
+_LOGISCHER_NAME = re.compile(r"[A-Za-z0-9_-]+")
+
+
+def erlaubte_sammlung(logischer_name: Any) -> Optional[str]:
+    """Qdrant-Name der Sammlung, wenn `logischer_name` ausdruecklich erlaubt ist, sonst None."""
+    if not isinstance(logischer_name, str) or not _LOGISCHER_NAME.fullmatch(logischer_name):
+        return None
+    if logischer_name in ABGESCHIRMTE_COLLECTIONS:
+        return None
+    return COLLECTIONS.get(logischer_name)
+
+
+def erlaubte_sammlung_fuer_node_type(node_type: Any) -> Optional[str]:
+    """Qdrant-Name der Sammlung, in die `node_type` gehoert, wenn sie erlaubt ist, sonst None.
+
+    Nur Text. Unbekannte node_types landen wie in collection_for() in "episodic".
+    """
+    if not isinstance(node_type, str) or ist_abgeschirmt(node_type):
+        return None
+    return erlaubte_sammlung(NODE_TYPE_TO_COLLECTION.get(node_type, "episodic"))
+
+
+def erlaubte_qdrant_namen(mit_archiv: bool) -> frozenset:
+    """Qdrant-Namen, die die Suche ueberhaupt fragen darf (zweite Sicherung).
+
+    Die Werte von COLLECTIONS ohne die der abgeschirmten Sammlungen; die Archive nur,
+    wenn sie ausdruecklich per collection= verlangt wurden (Archiv-Regel)."""
+    return frozenset(
+        name for logisch, name in COLLECTIONS.items()
+        if logisch not in ABGESCHIRMTE_COLLECTIONS
+        and (mit_archiv or logisch not in ARCHIVE_COLLECTIONS)
+    )
+
+
+def _typ_und_laenge(wert: Any) -> str:
+    """Beschreibung eines abgelehnten Werts fuers Protokoll, ohne den Wert selbst."""
+    try:
+        laenge: Any = len(wert)
+    except Exception:
+        laenge = "-"
+    return f"Typ {type(wert).__name__}, Laenge {laenge}"
 
 
 # ──────────────────────────────────────────────────────────────────────
@@ -1145,8 +1196,10 @@ class QdrantKG:
                 If set, implicitly narrows the collection to that type's
                 home (e.g. node_type='space' → only procedural).
             collection: Optional logical collection name
-                ('episodic', 'semantic', 'procedural', 'state', 'artifacts').
-                If None: searches all cognitive collections and merges by score.
+                ('episodic', 'semantic', 'procedural', 'state', 'artifacts', ...).
+                Only names allowed by erlaubte_sammlung(); anything else (raw Qdrant
+                names, aliases, non-text) returns []. If None: searches all cognitive
+                collections and merges by score.
             limit: Max hits per collection (merged result may exceed if no collection specified).
             score_threshold: Min cosine score.
 
@@ -1154,25 +1207,24 @@ class QdrantKG:
             List of {id, score, payload, collection} dicts, sorted by score desc.
         """
         qm = self._qm
-        # Abgeschirmte Sammlungen (Karten der Suche nach Bedeutung) sind auch bei
-        # ausdruecklicher Nennung zu. Nur core/ideen_dokument.QdrantIndex liest sie,
-        # und zwar nicht ueber search(). Der Anfragetext kommt nicht ins Protokoll.
-        for feld, wert in (("collection", collection), ("node_type", node_type)):
-            if ist_abgeschirmt(wert):
-                logger.warning(f"[KG] search: abgeschirmte Sammlung per {feld}= angefragt, leere Antwort")
+        # Erste Pruefung, Positivliste: collection= nur erlaubte logische Namen,
+        # node_type= nur Text, dessen Sammlung erlaubt ist. Abgeschirmte Sammlungen
+        # (Karten der Suche nach Bedeutung) sind damit auch bei ausdruecklicher Nennung
+        # zu; nur core/ideen_dokument.QdrantIndex liest sie, und nicht ueber search().
+        # Ins Protokoll kommen weder der Anfragetext noch der Wert, nur Typ und Laenge.
+        for feld, wert, pruefung in (("collection", collection, erlaubte_sammlung),
+                                     ("node_type", node_type, erlaubte_sammlung_fuer_node_type)):
+            if wert is not None and pruefung(wert) is None:
+                grund = "abgeschirmte Sammlung" if ist_abgeschirmt(wert) else "nicht erlaubter Name"
+                logger.warning(f"[KG] search: {grund} per {feld}= angefragt "
+                               f"({_typ_und_laenge(wert)}), leere Antwort")
                 return []
         try:
-            vec = self._embedder_ready().encode(query)
-
             # Determine which collections to hit
             if node_type is not None:
                 colls_to_query = [self.collection_for(node_type)]
             elif collection is not None:
-                qdrant_name = COLLECTIONS.get(collection)
-                if qdrant_name is None:
-                    # User passed a raw qdrant collection name? Try directly.
-                    qdrant_name = collection
-                colls_to_query = [qdrant_name]
+                colls_to_query = [erlaubte_sammlung(collection)]
             else:
                 # Fix-Runde 1, Finding 3: Archiv-Collections nicht im
                 # Default-Recall durchsuchen — nur ueber explizites
@@ -1180,6 +1232,19 @@ class QdrantKG:
                 # abgeschirmten Sammlungen (Karten der Suche nach Bedeutung).
                 colls_to_query = [COLLECTIONS[c] for c in COLLECTIONS
                                   if c not in NICHT_IM_RECALL]
+
+            # Zweite Pruefung, unabhaengig von der ersten: jeder aufgeloeste Name muss
+            # genau einer der erlaubten Qdrant-Namen sein, sonst wird er verworfen.
+            erlaubt = erlaubte_qdrant_namen(mit_archiv=node_type is None and collection is not None)
+            geprueft = [c for c in colls_to_query if isinstance(c, str) and c in erlaubt]
+            if len(geprueft) != len(colls_to_query):
+                logger.warning(f"[KG] search: {len(colls_to_query) - len(geprueft)} aufgeloeste "
+                               f"Sammlung(en) nicht in der Positivliste, verworfen")
+            colls_to_query = geprueft
+            if not colls_to_query:
+                return []
+
+            vec = self._embedder_ready().encode(query)
 
             # Optional node_type + payload filters (must-conditions)
             must = []

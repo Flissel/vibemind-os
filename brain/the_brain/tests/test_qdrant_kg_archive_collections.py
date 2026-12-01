@@ -325,3 +325,178 @@ def test_route_kg_stats_zeigt_die_anzahl_der_karten():
     antwort = asyncio.run(introspection.kg_stats(_anfrage(kg)))
     daten = json.loads(antwort.body)
     assert daten["collections"]["ideen_karten"]["points_count"] == 7
+
+
+# ── Positivliste: collection= nimmt nur erlaubte logische Namen ──
+
+import pytest  # noqa: E402
+
+ABGELEHNTE_SAMMLUNGEN = [
+    pytest.param(kgmod.COLLECTIONS["semantic"], id="roher-qdrant-name-einer-erlaubten-sammlung"),
+    pytest.param(kgmod.COLLECTIONS["episodic_archive"], id="roher-qdrant-name-des-archivs"),
+    pytest.param(KARTEN, id="alias-der-karten"),
+    pytest.param(PHYSISCH, id="physischer-name-der-karten"),
+    pytest.param("ideen_karten", id="abgeschirmter-logischer-name"),
+    pytest.param("IDEEN_KARTEN", id="abgeschirmt-gross"),
+    pytest.param("Semantic", id="andere-schreibweise"),
+    pytest.param("semantic ", id="leerraum"),
+    pytest.param("semantic\n", id="zeilenende"),
+    pytest.param("../semantic", id="sonderzeichen-pfad"),
+    pytest.param("sem antic", id="sonderzeichen-leer"),
+    pytest.param("semantic*", id="sonderzeichen-stern"),
+    pytest.param("", id="leerer-text"),
+    pytest.param("all", id="unbekannter-name"),
+    pytest.param(["semantic"], id="liste"),
+    pytest.param(3, id="zahl"),
+    pytest.param({"semantic": 1}, id="dict"),
+    pytest.param(b"semantic", id="bytes"),
+]
+
+
+@pytest.mark.parametrize("wert", ABGELEHNTE_SAMMLUNGEN)
+def test_erlaubte_sammlung_lehnt_ab(wert):
+    assert kgmod.erlaubte_sammlung(wert) is None
+
+
+@pytest.mark.parametrize("wert", ABGELEHNTE_SAMMLUNGEN)
+def test_search_mit_nicht_erlaubter_collection_fragt_nichts(wert, caplog):
+    kg = _make_kg()
+    with caplog.at_level("WARNING"):
+        assert kg.search("Stadtfest geheim", collection=wert) == []
+    assert not kg.client.query_points.called and not kg._embedder.encode.called
+    assert "Stadtfest geheim" not in caplog.text and "leere Antwort" in caplog.text
+    if isinstance(wert, str) and len(wert.strip()) >= 3:
+        assert wert.strip() not in caplog.text          # nur Typ und Laenge, nie der Wert
+
+
+@pytest.mark.parametrize("wert", [
+    pytest.param(kgmod.NT_IDEEN_KARTE, id="node-type-der-karten"),
+    pytest.param("IDEEN_KARTE", id="node-type-der-karten-gross"),
+    pytest.param(KARTEN, id="alias-als-node-type"),
+    pytest.param(5, id="zahl"),
+    pytest.param(["thought"], id="liste"),
+    pytest.param(b"thought", id="bytes"),
+])
+def test_search_mit_nicht_erlaubtem_node_type_fragt_nichts(wert):
+    kg = _make_kg()
+    assert kg.search("Stadtfest", node_type=wert) == []
+    assert not kg.client.query_points.called and not kg._embedder.encode.called
+
+
+def test_unbekannter_node_type_sucht_wie_bisher_in_episodic():
+    for nt in ("plan_execution", "noch_unbekannt"):
+        kg = _make_kg()
+        kg.search("Stadtfest", node_type=nt)
+        aufgerufen = [c.kwargs["collection_name"] for c in kg.client.query_points.call_args_list]
+        assert aufgerufen == [kgmod.COLLECTIONS["episodic"]], nt
+
+
+# ── Zweite Sicherung: die aufgeloeste Liste wird vor der Abfrage geprueft ──
+
+@pytest.mark.parametrize("aufgeloest", [KARTEN, PHYSISCH, "IDEEN-KARTEN",
+                                        kgmod.COLLECTIONS["episodic_archive"], "", None])
+def test_zweite_sicherung_ueber_node_type(aufgeloest, monkeypatch):
+    kg = _make_kg()
+    monkeypatch.setattr(kg, "collection_for", lambda node_type: aufgeloest)
+    assert kg.search("Stadtfest", node_type=kgmod.NT_THOUGHT) == []
+    assert not kg.client.query_points.called and not kg._embedder.encode.called
+
+
+def test_zweite_sicherung_ueber_collection(monkeypatch):
+    # Die erste Pruefung wird per Attrappe ausgehebelt: sie laesst durch und loest auf die Karten auf.
+    for aufgeloest in (KARTEN, PHYSISCH):
+        kg = _make_kg()
+        monkeypatch.setattr(kgmod, "erlaubte_sammlung", lambda name, _a=aufgeloest: _a)
+        assert kg.search("Stadtfest", collection="semantic") == []
+        assert not kg.client.query_points.called and not kg._embedder.encode.called
+
+
+def test_zweite_sicherung_kennt_nur_genaue_namen():
+    ohne_archiv = kgmod.erlaubte_qdrant_namen(mit_archiv=False)
+    mit_archiv = kgmod.erlaubte_qdrant_namen(mit_archiv=True)
+    assert KARTEN not in mit_archiv and PHYSISCH not in mit_archiv
+    assert kgmod.COLLECTIONS["episodic_archive"] in mit_archiv
+    assert kgmod.COLLECTIONS["episodic_archive"] not in ohne_archiv
+    assert mit_archiv - ohne_archiv == {kgmod.COLLECTIONS[c] for c in kgmod.ARCHIVE_COLLECTIONS}
+    assert ohne_archiv == {v for k, v in kgmod.COLLECTIONS.items() if k not in kgmod.NICHT_IM_RECALL}
+
+
+# ── Jeder heutige Aufrufer bekommt weiter seine Abfrage ──
+
+def _aufrufer_faelle():
+    from core import discourse_engine
+
+    faelle = [
+        ({"node_type": "space", "collection": "procedural"}, "procedural"),      # brain_chat
+        ({"node_type": "event", "collection": "procedural"}, "procedural"),      # brain_chat
+        ({"node_type": "concept", "collection": "semantic"}, "semantic"),        # brain_chat
+        ({"node_type": "decision_record", "collection": "decisions"}, "decisions"),  # decision_recall
+        ({"node_type": "self_trait", "collection": "self"}, "self"),             # decision_self_prior
+        ({"collection": "aggregated"}, "aggregated"),                            # Konsolidierer
+        ({"node_type": "space"}, "procedural"),                                  # /api/kg/route
+        ({"node_type": "event"}, "procedural"),                                  # /api/kg/route
+        ({"collection": "episodic_archive"}, "episodic_archive"),                # Archiv ausdruecklich
+        ({"collection": "semantic_archive"}, "semantic_archive"),
+    ]
+    for logisch, node_type, _filter in discourse_engine.SLICE_SOURCES:     # Diskurs-Maschine
+        faelle.append(({"collection": logisch, "node_type": node_type}, logisch))
+    for logisch in ("episodic", "semantic", "procedural", "state", "artifacts",
+                    "aggregated", "mirofish", "decisions", "self"):         # Auswahl der Oberflaeche
+        faelle.append(({"collection": logisch}, logisch))
+    if "execlog" in kgmod.COLLECTIONS:                                      # execution_log, nur mit Schalter
+        faelle.append(({"node_type": kgmod.NT_EXEC_STEP}, "execlog"))
+    return faelle
+
+
+@pytest.mark.parametrize("kwargs,logisch", _aufrufer_faelle())
+def test_heutige_aufrufer_fragen_weiter(kwargs, logisch):
+    kg = _make_kg()
+    kg.search("Stadtfest", **kwargs)
+    aufgerufen = [c.kwargs["collection_name"] for c in kg.client.query_points.call_args_list]
+    assert aufgerufen == [kgmod.COLLECTIONS[logisch]]
+
+
+# ── Routen ──
+
+def test_route_kg_search_lehnt_rohe_und_kaputte_namen_mit_leerer_antwort_ab():
+    import asyncio
+    import json
+
+    from web.routers import introspection
+
+    kg = _make_kg()
+    gut = json.loads(asyncio.run(introspection.kg_search(_anfrage(kg), q="Stadtfest", collection="semantic")).body)
+    assert [c.kwargs["collection_name"] for c in kg.client.query_points.call_args_list] == [
+        kgmod.COLLECTIONS["semantic"]]
+    for kwargs in ({"collection": kgmod.COLLECTIONS["semantic"]}, {"collection": "semantic;x"},
+                   {"collection": "all"}, {"collection": KARTEN}, {"node_type": "IDEEN_KARTE"}):
+        kg = _make_kg()
+        antwort = asyncio.run(introspection.kg_search(_anfrage(kg), q="Stadtfest", **kwargs))
+        daten = json.loads(antwort.body)
+        assert antwort.status_code == 200 and daten["count"] == 0 and daten["hits"] == [], kwargs
+        assert set(daten) == set(gut), kwargs                     # gleiche Form wie "keine Treffer"
+        assert not kg.client.query_points.called and not kg._embedder.encode.called, kwargs
+
+
+def test_route_kg_related_fragt_nur_die_positivliste():
+    import asyncio
+
+    from web.routers import introspection
+
+    kg = MagicMock()
+    kg.client.retrieve.return_value = []
+    asyncio.run(introspection.kg_related(_anfrage(kg), point_id="p"))
+    gefragt = {c.kwargs["collection_name"] for c in kg.client.retrieve.call_args_list}
+    assert gefragt == kgmod.erlaubte_qdrant_namen(mit_archiv=True)
+
+
+def test_route_kg_related_zweite_sicherung(monkeypatch):
+    import asyncio
+
+    from web.routers import introspection
+
+    kg = MagicMock()
+    kg.client.retrieve.return_value = []
+    monkeypatch.setattr(kgmod, "erlaubte_sammlung", lambda name: KARTEN)
+    asyncio.run(introspection.kg_related(_anfrage(kg), point_id="p"))
+    assert not kg.client.retrieve.called

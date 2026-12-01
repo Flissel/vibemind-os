@@ -770,14 +770,21 @@ async def kg_search(
             status_code=503,
         )
     try:
+        from core.qdrant_kg import erlaubte_sammlung, erlaubte_sammlung_fuer_node_type
         nt = node_type or None
         coll = collection or None
-        # Phase 11.U.B — kg.search hits a sync embedder + sync Qdrant client.
-        # Run in a thread so the FastAPI event loop stays responsive.
-        hits = await asyncio.to_thread(
-            kg.search, q, node_type=nt, collection=coll,
-            limit=int(limit), score_threshold=float(threshold),
-        )
+        # Positivliste wie in QdrantKG.search(): ein nicht erlaubter Name ergibt die
+        # Antwort "keine Treffer" (gleiche Form), ohne dass gesucht wird.
+        if ((coll is not None and erlaubte_sammlung(coll) is None)
+                or (nt is not None and erlaubte_sammlung_fuer_node_type(nt) is None)):
+            hits = []
+        else:
+            # Phase 11.U.B — kg.search hits a sync embedder + sync Qdrant client.
+            # Run in a thread so the FastAPI event loop stays responsive.
+            hits = await asyncio.to_thread(
+                kg.search, q, node_type=nt, collection=coll,
+                limit=int(limit), score_threshold=float(threshold),
+            )
         return JSONResponse({
             "query": q, "node_type": nt, "collection": coll,
             "count": len(hits),
@@ -907,14 +914,17 @@ async def kg_related(request: Request, point_id: str):
             status_code=503,
         )
     try:
-        from core.qdrant_kg import COLLECTIONS, ist_abgeschirmt
+        from core.qdrant_kg import COLLECTIONS, erlaubte_qdrant_namen, erlaubte_sammlung
         # Scan all cognitive collections until we find the point.
-        # Abgeschirmte Sammlungen (Karten der Suche nach Bedeutung) nicht: ihr Inhalt
-        # geht nur an core/ideen_dokument.QdrantIndex.
+        # Nur Sammlungen aus der Positivliste (Archive wie bisher eingeschlossen);
+        # abgeschirmte (Karten der Suche nach Bedeutung) nicht: ihr Inhalt geht nur an
+        # core/ideen_dokument.QdrantIndex.
+        erlaubt = erlaubte_qdrant_namen(mit_archiv=True)
         rec = None
         found_coll = None
-        for logical, name in COLLECTIONS.items():
-            if ist_abgeschirmt(logical):
+        for logical in list(COLLECTIONS):
+            name = erlaubte_sammlung(logical)
+            if name is None or name not in erlaubt:
                 continue
             try:
                 r = kg.client.retrieve(
