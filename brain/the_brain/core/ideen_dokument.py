@@ -91,6 +91,7 @@ GRUPPEN_KARTE_MIN = 150
 GRUPPEN_REST = "Weitere Karten"   # Karten, die der Agent keiner Gruppe gegeben hat
 GRUPPEN_KOPF = "gruppen_kopf"     # metadata der Ueberschrift-Karten (idea_group)
 GERICHTET = ("parent_child", "expanded_from")
+WHITE_PAPER_AB_KARTEN = 5         # ab so vielen Karten bekommt eine getrennte Gruppe ihr eigenes White Paper
 WURZEL_KANDIDATEN = 2             # so viele andere Wurzeln nennt die Rueckfrage vor dem Start
 SCHLUSS_AB_TEILEN = 2             # ab so vielen Abschnitten gibt es einen Schlusslauf (Kurzfassung)
 SCHLUSS_ZEICHEN = 60_000          # Summe der Kapitelauszuege im Schlusslauf
@@ -1034,8 +1035,22 @@ def auftrag_vorbereiten(event_id: str, rendered_arg: Any, wunsch: Any, *, lesen:
         return nachricht, rueckweg
     if vertrag == "gruppieren":
         return _gruppieren_vorbereiten(event_id, arg, wunsch, bubble_id, bubble_titel, karten)
+    gesetzt = gesetzte_wurzel(bubble)
+    gruppen, klein = _gruppen_lesen(karten, lesen, gesetzt)
+    if len(gruppen) > 1:
+        # Ein White Paper je Wurzel: das erste startet jetzt, die weiteren haengen als Folge am Rueckweg
+        # und beginnen, sobald das vorige geschrieben ist.
+        paare = _mehrere_vorbereiten(event_id, arg, wunsch, bubble_id, bubble_titel, gruppen, klein, zeilen, lesen,
+                                     neue_kennung, gesetzt)
+        grenze = laeufe_grenze(arg.get("max_laeufe"))
+        zuviel = _ueber_grenze(sum(laeufe_fuer(len(r["teile"])) for _, r in paare), grenze)
+        if zuviel:
+            raise RueckwegFehler(zuviel)
+        nachricht, rueckweg = paare[0]
+        rueckweg["folge"] = [r for _, r in paare[1:]]
+        return nachricht, rueckweg
     nachricht, rueckweg = _white_paper_vorbereiten(event_id, arg, wunsch, bubble_id, bubble_titel, karten, lesen,
-                                                   neue_kennung(), gesetzt=gesetzte_wurzel(bubble))
+                                                   neue_kennung(), gesetzt=gesetzt)
     neuestes, doppel = vorhandene_white_paper(zeilen)
     if neuestes is not None:
         rueckweg.update(dokument_id=neuestes, ersetzt=True, doppel=doppel)
@@ -1220,6 +1235,115 @@ def _ueber_grenze(anzahl: int, grenze: int) -> Optional[str]:
             "wenn es so viele sein dürfen.")
 
 
+def gruppen_fuer_white_paper(karten: list[dict[str, Any]], kanten: list[Mapping[str, Any]],
+                             gesetzt: Optional[str] = None) -> tuple[list[list[dict[str, Any]]], list[dict[str, Any]]]:
+    """(Kartenlisten je White Paper, Karten kleiner Gruppen fuer den Anhang des ersten).
+
+    Eine getrennte Gruppe bekommt ihr eigenes White Paper, wenn sie mindestens
+    ``WHITE_PAPER_AB_KARTEN`` Karten hat, davon mindestens zwei lesbare, oder wenn die festgelegte
+    Wurzel in ihr liegt. Gibt es weniger als zwei solche Gruppen, bleibt es bei einem White Paper
+    ueber die ganze Bubble (eine Liste, kein Rest).
+    """
+    nach_id = {str(k["id"]): k for k in karten}
+    teile = inseln(karten, kanten)
+
+    def eigen(teil: list[str]) -> bool:
+        if sum(1 for i in teil if lesbarer_text(nach_id[i])) < 2:
+            return False
+        return len(teil) >= WHITE_PAPER_AB_KARTEN or (gesetzt is not None and str(gesetzt) in teil)
+
+    gross = [t for t in teile if eigen(t)]
+    if len(gross) < 2:
+        return [list(karten)], []
+    in_gross = {i for t in gross for i in t}
+    return ([[nach_id[i] for i in t] for t in gross],
+            [nach_id[i] for t in teile for i in t if i not in in_gross])
+
+
+def _papiere_zuordnen(rueckwege: list[dict[str, Any]], zeilen: list[dict[str, Any]]) -> None:
+    """Vorhandene White Papers den neuen zuordnen: hoechstens eines je Wurzel.
+
+    Ein vorhandenes gehoert zu der Gruppe, in der seine erste Quelle liegt (das ist seine Wurzel),
+    sonst zu der mit den meisten gemeinsamen Quellen. Das neueste je Gruppe wird ueberschrieben,
+    die uebrigen geloescht; White Papers ohne Gruppe loescht das erste.
+    """
+    papiere = [z for z in zeilen if z.get("node_type") == "dokument" and ist_kennung(z.get("id"))
+               and _dokument_art(z) == ART["abschnitt"]]
+    papiere.sort(key=lambda z: (str(z.get("updated_at") or ""), str(z.get("id"))), reverse=True)
+    mengen = [{i for t in r["teile"] for i in t["karten"]} | ({r["wurzel_id"]} if r.get("wurzel_id") else set())
+              for r in rueckwege]
+    je: list[list[str]] = [[] for _ in rueckwege]
+    rest: list[str] = []
+    for papier in papiere:
+        metadata = papier.get("metadata") if isinstance(papier.get("metadata"), Mapping) else {}
+        quellen = [q for q in metadata.get("quellen") or [] if isinstance(q, str)] \
+            if isinstance(metadata.get("quellen"), list) else []
+        ziel = next((n for n, menge in enumerate(mengen) if quellen and quellen[0] in menge), None)
+        if ziel is None and quellen:
+            treffer = [sum(1 for q in quellen if q in menge) for menge in mengen]
+            ziel = treffer.index(max(treffer)) if max(treffer) > 0 else None
+        (je[ziel] if ziel is not None else rest).append(str(papier["id"]))
+    for n, rueckweg in enumerate(rueckwege):
+        if je[n]:
+            rueckweg.update(dokument_id=je[n][0], ersetzt=True)
+        doppel = je[n][1:] + (rest if n == 0 else [])
+        if doppel:
+            rueckweg["doppel"] = doppel[:20]
+
+
+def _mehrere_vorbereiten(event_id: str, arg: Mapping[str, Any], wunsch: Any, bubble_id: str, bubble_titel: str,
+                         gruppen: list[list[dict[str, Any]]], klein: list[dict[str, Any]],
+                         zeilen: list[dict[str, Any]], lesen: Lesen, neue_kennung: Callable[[], str],
+                         gesetzt: Optional[str]) -> list[tuple[str, dict[str, Any]]]:
+    """Je Gruppe (Nachricht des ersten Abschnitts, Rueckweg); nummeriert, betitelt, zugeordnet. Ohne Budgetpruefung."""
+    paare = []
+    for n, gruppe in enumerate(gruppen):
+        ids = {str(k["id"]) for k in gruppe}
+        paare.append(_white_paper_vorbereiten(
+            event_id, arg, wunsch, bubble_id, bubble_titel, gruppe, lesen, neue_kennung(),
+            gesetzt=gesetzt if gesetzt is not None and str(gesetzt) in ids else None,
+            anhang_karten=klein if n == 0 else (), budget_pruefen=False))
+    gesamt = len(paare)
+    for n, ((_nachricht, rueckweg), gruppe) in enumerate(zip(paare, gruppen), start=1):
+        kopf = rueckweg.get("wurzel_titel") or titel_von(min(gruppe, key=_lage))
+        rueckweg.update(titel=_sauber(f"White Paper {n} von {gesamt}: {kopf}", 200), papier_nr=n, papier_von=gesamt,
+                        papier_kopf=_sauber(kopf, 80), papier_karten=len(gruppe))
+    _papiere_zuordnen([r for _, r in paare], zeilen)
+    return paare
+
+
+def _gruppen_lesen(karten: list[dict[str, Any]], lesen: Lesen, gesetzt: Optional[str]):
+    if not karten:
+        return [karten], []
+    kanten = lesen.kanten([k["id"] for k in karten])
+    if kanten is None:
+        raise RueckwegFehler("Die Verbindungen lassen sich gerade nicht lesen. Versuch es gleich noch einmal.")
+    return gruppen_fuer_white_paper(karten, [k for k in kanten if isinstance(k, Mapping)], gesetzt)
+
+
+def _mehrere_frage(arg: Mapping[str, Any], bubble: Mapping[str, Any], paare: list[tuple[str, dict[str, Any]]],
+                   klein: list[dict[str, Any]]) -> tuple[str, bool]:
+    rueckwege = [r for _, r in paare]
+    laeufe = sum(laeufe_fuer(len(r["teile"])) for r in rueckwege)
+    zuviel = _ueber_grenze(laeufe, laeufe_grenze(arg.get("max_laeufe")))
+    if zuviel:
+        return zuviel, False
+    stuecke = "; ".join(
+        f"„{r['papier_kopf']}“ ({_mz(r['papier_karten'], 'Karte', 'Karten')}, "
+        f"{_mz(laeufe_fuer(len(r['teile'])), 'Lauf', 'Läufe')})" for r in rueckwege)
+    klein_satz = (f" {_mz(len(klein), 'Karte aus kleinen Gruppen steht', 'Karten aus kleinen Gruppen stehen')} "
+                  "im Anhang des ersten." if klein else "")
+    ersetzt = sum(1 for r in rueckwege if r.get("ersetzt") is True)
+    weg = sum(len(r.get("doppel") or []) for r in rueckwege)
+    alt = [t for t in (f"{ersetzt} {'wird' if ersetzt == 1 else 'werden'} ersetzt" if ersetzt else "",
+                       f"{weg} {'wird' if weg == 1 else 'werden'} gelöscht" if weg else "") if t]
+    alt_satz = f" Von den vorhandenen White Papers: {', '.join(alt)} („Zurück“ holt sie wieder)." if alt else ""
+    titel = _sauber(titel_von(bubble), 80) or "Diese Bubble"
+    return (f"„{titel}“ hat {len(rueckwege)} getrennte Gruppen ab {WHITE_PAPER_AB_KARTEN} Karten; je Gruppe entsteht "
+            f"ein White Paper: {stuecke}. Zusammen etwa {laeufe} Läufe.{klein_satz}{alt_satz} "
+            "Sag „Ja, erstellen“, dann beginne ich."), True
+
+
 def white_paper_frage(rendered_arg: Any, *, lesen: Lesen) -> tuple[str, bool]:
     """Die Rückfrage vor dem Start: (Satz, darf bestätigt werden). Liest nur, legt nichts an.
 
@@ -1228,7 +1352,13 @@ def white_paper_frage(rendered_arg: Any, *, lesen: Lesen) -> tuple[str, bool]:
     """
     arg = _argument(rendered_arg)
     bubble = _bubble_finden(arg, lesen)
-    karten = _karten_lesen(str(bubble["id"]), lesen)
+    zeilen_alle = _zeilen_lesen(str(bubble["id"]), lesen)
+    karten = _nur_karten(zeilen_alle)
+    gruppen, klein = _gruppen_lesen(karten, lesen, gesetzte_wurzel(bubble))
+    if len(gruppen) > 1:
+        paare = _mehrere_vorbereiten("idea.whitepaper", arg, "", str(bubble["id"]), titel_von(bubble), gruppen, klein,
+                                     zeilen_alle, lesen, lambda: str(uuid.uuid4()), gesetzte_wurzel(bubble))
+        return _mehrere_frage(arg, bubble, paare, klein)
     nach_id, bau, texte, wurzel, teile = _teile_planen(karten, lesen, gesetzte_wurzel(bubble))
     zuviel = _ueber_grenze(laeufe_fuer(len(teile)), laeufe_grenze(arg.get("max_laeufe")))
     if zuviel:
@@ -1266,10 +1396,14 @@ def white_paper_frage(rendered_arg: Any, *, lesen: Lesen) -> tuple[str, bool]:
 
 def _white_paper_vorbereiten(event_id: str, arg: Mapping[str, Any], wunsch: Any, bubble_id: str,
                              bubble_titel: str, karten: list[dict[str, Any]], lesen: Lesen, dokument_id: str,
-                             gesetzt: Optional[str] = None):
+                             gesetzt: Optional[str] = None, anhang_karten: Iterable[Mapping[str, Any]] = (),
+                             budget_pruefen: bool = True):
+    """``anhang_karten``: Karten kleiner Gruppen, die kein eigenes White Paper bekommen; sie stehen
+    im Anhang (mit Text) oder unter den Karten ohne Inhalt. ``budget_pruefen``: bei mehreren
+    White Papers prueft der Aufrufer die Summe."""
     nach_id, bau, texte, wurzel, teile = _teile_planen(karten, lesen, gesetzt)
     grenze = laeufe_grenze(arg.get("max_laeufe"))
-    zuviel = _ueber_grenze(laeufe_fuer(len(teile)), grenze)
+    zuviel = _ueber_grenze(laeufe_fuer(len(teile)), grenze) if budget_pruefen else None
     if zuviel:
         raise RueckwegFehler(zuviel)
     in_teilen = {i for teil in teile for i in teil}
@@ -1277,6 +1411,12 @@ def _white_paper_vorbereiten(event_id: str, arg: Mapping[str, Any], wunsch: Any,
             if not texte[i] and i != wurzel]
     anhang = [{"titel": titel_von(nach_id[i]), "zeile": erste_zeile(texte[i])}
               for i in bau["anhang"] if texte[i]]
+    for karte in anhang_karten:
+        text = lesbarer_text(karte)
+        if text:
+            anhang.append({"titel": titel_von(karte), "zeile": erste_zeile(text)})
+        else:
+            leer.append(titel_von(karte))
     quellen: list[str] = []
     for i in sorted(in_teilen | ({wurzel} if wurzel else set()), key=lambda i: _lage(nach_id[i])):
         if ist_recherche(nach_id[i]):
@@ -1322,6 +1462,21 @@ def _abschnitt_nachricht(rueckweg: Mapping[str, Any], karten: Mapping[str, Mappi
 
 # ── Rueckweg aus der Uebergabe ───────────────────────────────────────────
 
+def _folge_gueltig(folge: Any, erster: Mapping[str, Any]) -> bool:
+    """Ein weiteres White Paper derselben Bubble, das nach dem laufenden beginnt (noch nicht gestartet)."""
+    if not isinstance(folge, Mapping) or "folge" in folge:
+        return False
+    teile, doppel = folge.get("teile"), folge.get("doppel", [])
+    return (folge.get("version") == VERSION and folge.get("vertrag") == "abschnitt"
+            and folge.get("ereignis") == erster.get("ereignis") and folge.get("bubble_id") == erster.get("bubble_id")
+            and ist_kennung(folge.get("dokument_id")) and folge.get("dokument_id") != erster.get("dokument_id")
+            and isinstance(folge.get("titel"), str) and bool(folge["titel"].strip())
+            and isinstance(teile, list) and 0 < len(teile) <= LAEUFE_OBERGRENZE
+            and all(isinstance(t, Mapping) and isinstance(t.get("karten"), list) and t["karten"]
+                    and all(ist_kennung(i) for i in t["karten"]) for t in teile)
+            and isinstance(doppel, list) and all(ist_kennung(i) for i in doppel))
+
+
 def rueckweg_aus(auftrag: Mapping[str, Any]) -> Optional[dict[str, Any]]:
     """Der Dokument-Rueckweg aus der Uebergabe, streng geprueft; ``None`` = kein Dokument-Auftrag."""
     uebergabe = auftrag.get("uebergabe")
@@ -1353,6 +1508,10 @@ def rueckweg_aus(auftrag: Mapping[str, Any]) -> Optional[dict[str, Any]]:
                        and all(ist_kennung(i) for i in t["karten"]) for t in teile)
                and isinstance(rueckweg.get("fertig"), list)
                and isinstance(teile[index].get("kuerzel_titel"), Mapping))
+        if gut and rueckweg.get("folge") is not None:
+            folge = rueckweg["folge"]
+            gut = (isinstance(folge, list) and len(folge) <= LAEUFE_OBERGRENZE
+                   and all(_folge_gueltig(f, rueckweg) for f in folge))
         if gut and rueckweg.get("schluss") is True:
             # Schlusslauf: alle Abschnitte sind fertig, index steht auf dem letzten.
             gut = index == len(teile) - 1 and len(rueckweg["fertig"]) == len(teile)
@@ -1541,6 +1700,7 @@ def verarbeiten(auftrag: Mapping[str, Any], *, lies_karten: Callable[[list[str]]
                        dokument_id=rueckweg["dokument_id"])
 
         index, teile = rueckweg["index"], rueckweg["teile"]
+        hop = re.sub(r"/(?:teil\d+(?:/neu)?|schluss)$", "", str(auftrag.get("hop_id") or "s"))
 
         def abschliessen(fertig: list[dict[str, Any]], kurzfassung: list[str], schluss_satz: str) -> dict:
             """Das Dokument zusammensetzen, schreiben, aeltere Fassungen loeschen."""
@@ -1565,10 +1725,35 @@ def verarbeiten(auftrag: Mapping[str, Any], *, lies_karten: Callable[[list[str]]
                 doppel_satz += f" {offen} ältere {'Fassung ließ' if offen == 1 else 'Fassungen ließen'} sich nicht löschen."
             if rueckweg.get("ersetzt") is True:
                 doppel_satz += " „Zurück“ holt die alte Fassung wieder."
-            return aus("geschrieben", True, reason,
-                       f"Das White Paper „{rueckweg['titel']}“ {wo} ({len(teile)} Abschnitte{zusatz}).{doppel_satz}"
-                       f"{schluss_satz}",
-                       dokument_id=rueckweg["dokument_id"], ersetzt=rueckweg.get("ersetzt") is True)
+            meldung = (f"Das White Paper „{rueckweg['titel']}“ {wo} ({len(teile)} Abschnitte{zusatz}).{doppel_satz}"
+                       f"{schluss_satz}")
+            fest = {"dokument_id": rueckweg["dokument_id"], "ersetzt": rueckweg.get("ersetzt") is True}
+            folge = [dict(f) for f in rueckweg.get("folge") or [] if isinstance(f, Mapping)]
+            if not folge:
+                return aus("geschrieben", True, reason, meldung, **fest)
+            # Ein White Paper je Wurzel: das naechste beginnt mit seinem ersten Abschnitt.
+            naechstes = {**folge[0], "folge": folge[1:], "index": 0, "fertig": [],
+                         "teile": [dict(t) for t in folge[0]["teile"]]}
+            naechstes.pop("schluss", None)
+            naechstes.pop("neuversuche", None)
+            ids = naechstes["teile"][0]["karten"]
+            gelesen = lies_karten(ids)
+            karten = {k["id"]: k for k in gelesen or [] if isinstance(k, Mapping) and k.get("id") in ids
+                      and k.get("linked_idea_id") == rueckweg["bubble_id"]}
+            nachricht, neue_titel = _abschnitt_nachricht(naechstes, karten)
+            if not neue_titel:
+                return aus("geschrieben", True, reason,
+                           meldung + " Das nächste White Paper konnte nicht beginnen: seine Karten sind leer, "
+                           "gelöscht oder gerade nicht lesbar.", **fest)
+            naechstes["teile"][0]["kuerzel_titel"] = neue_titel
+            nr, von = naechstes.get("papier_nr"), naechstes.get("papier_von")
+            basis = re.sub(r"/papier\d+$", "", hop)
+            neu = anlegen(capability=str(auftrag.get("capability") or ""), agent=str(auftrag.get("agent") or ""),
+                          auftrag=nachricht, trace_id=str(auftrag.get("trace_id") or ""),
+                          plan_id=str(auftrag.get("plan_id") or ""), hop_id=f"{basis}/papier{nr}",
+                          uebergabe={"rueckweg": naechstes}, antwortkanal=auftrag.get("antwortkanal"))
+            return aus("weiter", True, "document written, next document ordered",
+                       f"{meldung} Jetzt White Paper {nr} von {von}.", naechster_auftrag=str(neu), **fest)
 
         if rueckweg.get("schluss") is True:
             fertig = [dict(k) for k in rueckweg["fertig"] if isinstance(k, Mapping)]
@@ -1582,7 +1767,6 @@ def verarbeiten(auftrag: Mapping[str, Any], *, lies_karten: Callable[[list[str]]
         # Ohne eigene Ueberschrift im Fliesstext: der Titel der ersten Karte des Teils.
         titel_teil = next((kuerzel_titel[k] for k in sorted(kuerzel_titel, key=lambda k: int(k[1:]))), "")
         werte, satz = ergebnis_pruefen("abschnitt", auftrag.get("ergebnis"), kuerzel_titel, titel_teil)
-        hop = re.sub(r"/(?:teil\d+(?:/neu)?|schluss)$", "", str(auftrag.get("hop_id") or "s"))
         if werte is None:
             befund = form_befund("abschnitt", auftrag.get("ergebnis"), satz)
             hinweis = form_hinweis(befund)
@@ -1755,6 +1939,7 @@ def ueberblick(rendered_arg: Any, *, lesen: Lesen) -> str:
         if liste:
             arten.append(_mz(len(liste), eins, viele))
     saetze = [f"„{name}“ hat {_mz(len(zeilen), 'Karte', 'Karten')}: {', '.join(arten)}."]
+    soll = 1
 
     # Aufbau: Inseln und ihre Wurzeln (Regel wie beim White Paper, je Insel).
     if karten:
@@ -1767,6 +1952,7 @@ def ueberblick(rendered_arg: Any, *, lesen: Lesen) -> str:
         teile = inseln(karten, kanten)
         gruppen = [t for t in teile if len(t) >= 2]
         lose = [t[0] for t in teile if len(t) == 1]
+        soll = len(gruppen_fuer_white_paper(karten, kanten, gesetzt)[0])
 
         def wurzel_von(teil: list[str]) -> tuple[str, bool]:
             fest = gesetzt if gesetzt is not None and str(gesetzt) in teil else None
@@ -1805,9 +1991,15 @@ def ueberblick(rendered_arg: Any, *, lesen: Lesen) -> str:
     elif papiere:
         gezeigt = "; ".join(_papier_satz(z) for z in papiere[:UEBERBLICK_ZEIGE])
         mehr = len(papiere) - UEBERBLICK_ZEIGE
-        saetze.append(f"Es gibt {len(papiere)} White Papers, vorgesehen ist eines: {gezeigt}"
-                      + (f" und {_mz(mehr, 'weiteres', 'weitere')}" if mehr > 0 else "")
-                      + ". Ein neues ersetzt das neueste und löscht die älteren.")
+        rest = f" und {_mz(mehr, 'weiteres', 'weitere')}" if mehr > 0 else ""
+        if soll == 1:
+            saetze.append(f"Es gibt {len(papiere)} White Papers, vorgesehen ist eines: {gezeigt}{rest}"
+                          ". Ein neues ersetzt das neueste und löscht die älteren.")
+        elif len(papiere) <= soll:
+            saetze.append(f"Es gibt {len(papiere)} White Papers, vorgesehen ist eines je Wurzel ({soll}): {gezeigt}{rest}.")
+        else:
+            saetze.append(f"Es gibt {len(papiere)} White Papers, vorgesehen sind {soll}, eines je Wurzel: {gezeigt}{rest}"
+                          ". Ein neuer Lauf ersetzt je Wurzel das neueste und löscht die übrigen.")
     elif not ohne_art:
         saetze.append("Ein White Paper gibt es noch nicht.")
     if ohne_art:
@@ -1856,13 +2048,34 @@ def lese_teile(text: str, grenze: int = DOKUMENT_TEIL_ZEICHEN) -> list[dict[str,
     return teile
 
 
-def _neuestes_white_paper(arg: Mapping[str, Any], lesen: Lesen) -> dict[str, Any]:
+_PAPIER_NUMMER = re.compile(r"^White Paper (\d{1,2}) von \d{1,2}:")
+
+
+def _white_paper_waehlen(arg: Mapping[str, Any], lesen: Lesen) -> tuple[dict[str, Any], str]:
+    """(White Paper, Zusatz fuer die Hinweis-Saetze). Ohne Nummer das neueste; hat die Bubble mehrere
+    verschiedene (eines je Wurzel), braucht es die Nummer, und der Fehler nennt sie."""
     bubble = _bubble_finden(arg, lesen)
     zeilen = _zeilen_lesen(str(bubble["id"]), lesen)
-    neuestes, _doppel = vorhandene_white_paper(zeilen)
-    if neuestes is None:
+    papiere = [z for z in zeilen if z.get("node_type") == "dokument" and ist_kennung(z.get("id"))
+               and _dokument_art(z) == ART["abschnitt"]]
+    if not papiere:
         raise RueckwegFehler("Diese Bubble hat noch kein White Paper.")
-    return next(z for z in zeilen if str(z.get("id")) == neuestes)
+    papiere.sort(key=lambda z: (str(z.get("updated_at") or ""), str(z.get("id"))), reverse=True)
+
+    def nummer(z: Mapping[str, Any]) -> int:
+        m = _PAPIER_NUMMER.match(str(z.get("title") or ""))
+        return int(m.group(1)) if m else 99
+
+    geordnet = sorted(papiere, key=nummer)          # stabil: bei gleicher Nummer das neueste zuerst
+    mehrere = len({str(z.get("title") or "") for z in papiere}) > 1
+    wahl = arg.get("papier")
+    if wahl is None and not mehrere:
+        return papiere[0], ""
+    liste = "; ".join(f"{n}. „{_sauber(titel_von(z), 60)}“" for n, z in enumerate(geordnet, start=1))
+    if isinstance(wahl, bool) or not isinstance(wahl, int) or not 1 <= wahl <= len(geordnet):
+        raise RueckwegFehler(f"Diese Bubble hat {len(geordnet)} White Papers: {liste}. "
+                             "Sag z. B. „Wie ist das White Paper 2 aufgebaut?“ oder „Lies Teil 1 des White Papers 2“.")
+    return geordnet[wahl - 1], f" {wahl}"
 
 
 def _woerter(text: str) -> int:
@@ -1871,7 +2084,7 @@ def _woerter(text: str) -> int:
 
 def white_paper_gliederung(rendered_arg: Any, *, lesen: Lesen) -> str:
     """Titel, Umfang und Teile des neuesten White Papers als Text."""
-    papier = _neuestes_white_paper(_argument(rendered_arg), lesen)
+    papier, zusatz = _white_paper_waehlen(_argument(rendered_arg), lesen)
     teile = lese_teile(papier.get("content") if isinstance(papier.get("content"), str) else "")
     if not teile:
         return f"Das White Paper {_papier_satz(papier)} hat keinen Text."
@@ -1880,13 +2093,13 @@ def white_paper_gliederung(rendered_arg: Any, *, lesen: Lesen) -> str:
     gesamt = sum(_woerter(t["text"]) for t in teile)
     return (f"Das White Paper {_papier_satz(papier)} hat {_mz(gesamt, 'Wort', 'Wörter')} in "
             f"{_mz(len(teile), 'Teil', 'Teilen')}:\n" + "\n".join(zeilen)
-            + "\nSag „Lies Teil 1 des White Papers“.")
+            + f"\nSag „Lies Teil 1 des White Papers{zusatz}“.")
 
 
 def white_paper_teil(rendered_arg: Any, *, lesen: Lesen) -> str:
     """Ein Teil des neuesten White Papers im Wortlaut (``teil`` ab 1)."""
     arg = _argument(rendered_arg)
-    papier = _neuestes_white_paper(arg, lesen)
+    papier, zusatz = _white_paper_waehlen(arg, lesen)
     teile = lese_teile(papier.get("content") if isinstance(papier.get("content"), str) else "")
     if not teile:
         return f"Das White Paper {_papier_satz(papier)} hat keinen Text."
@@ -1894,7 +2107,8 @@ def white_paper_teil(rendered_arg: Any, *, lesen: Lesen) -> str:
     if isinstance(nr, bool) or not isinstance(nr, int) or not 1 <= nr <= len(teile):
         return f"Das White Paper hat {_mz(len(teile), 'Teil', 'Teile')}. Nenn eine Nummer von 1 bis {len(teile)}."
     teil = teile[nr - 1]
-    weiter = f"\nWeiter mit „Lies Teil {nr + 1} des White Papers“." if nr < len(teile) else "\nDas war der letzte Teil."
+    weiter = (f"\nWeiter mit „Lies Teil {nr + 1} des White Papers{zusatz}“." if nr < len(teile)
+              else "\nDas war der letzte Teil.")
     return f"Teil {nr} von {len(teile)}, „{_sauber(teil['titel'], 80)}“:\n{teil['text']}{weiter}"
 
 
