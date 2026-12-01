@@ -3,10 +3,14 @@
 Die Datei (``CODING_CUSTOM_DATEI``, Vorgabe ``%LOCALAPPDATA%\\VibeMind\\custom-spaces.json``) ist ein
 JSON-Objekt ``{"version": 1, "spaces": [...], "app": [...]}``: ``spaces`` haelt die vollen Eintraege des
 Dienstes, ``app`` die Liste fuer die Huelle (``fuer_app``: nur laufende Spaces mit Adresse). Ein Eintrag
-hat ``kennung``, ``titel``, ``auftrag``, ``port``, ``url``, ``marke``, ``zustand``, ``satz``, ``zeit``.
-Ein Geheimnis steht nie in der Datei; ``setzen`` lehnt solche Feldnamen ab.
+hat ``kennung``, ``titel``, ``auftrag``, ``port``, ``url``, ``marke``, ``zustand``, ``satz``, ``zeit``,
+``neue_fassung`` (``wird_befoerdert`` oder ``wird_gestartet``, solange eine neue Fassung eines laufenden
+Space in Arbeit ist; sonst leer) und ``aufraeumen_offen`` (True, solange ein Container noch stehen kann,
+obwohl der Eintrag nicht ``laeuft``). Ein Geheimnis steht nie in der Datei; ``setzen`` lehnt solche
+Feldnamen ab.
 
-Es gibt genau drei Plaetze (Ports 6201 bis 6203). Ein gescheiterter Eintrag belegt keinen Platz.
+Es gibt genau drei Plaetze (Ports 6201 bis 6203). Ein gescheiterter Eintrag belegt keinen Platz, ausser
+mit ``aufraeumen_offen``; "Space entfernen" auf ihm raeumt auf und gibt den Platz frei.
 Jedes Lesen-Aendern-Schreiben laeuft unter einer Modul-Sperre; geschrieben wird atomar ueber eine
 ``.tmp``-Datei und ``os.replace``. Die Zeit setzt der Aufrufer (Feld ``zeit``), nicht dieses Modul.
 """
@@ -107,8 +111,10 @@ def eintrag(kennung: str) -> Optional[Dict[str, Any]]:
 
 
 def freier_port(eintraege: List[Dict[str, Any]]) -> Optional[int]:
-    """Der erste freie Platz; ein gescheiterter Eintrag belegt keinen."""
-    belegt = {e.get("port") for e in eintraege if e.get("zustand") != "gescheitert"}
+    """Der erste freie Platz; ein gescheiterter Eintrag belegt keinen, ausser sein Container kann noch
+    stehen (``aufraeumen_offen``)."""
+    belegt = {e.get("port") for e in eintraege
+              if e.get("zustand") != "gescheitert" or e.get("aufraeumen_offen")}
     for port in PORTS:
         if port not in belegt:
             return port

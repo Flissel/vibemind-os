@@ -316,7 +316,9 @@ def test_verwaiste_befoerderung_wird_geschlossen(auftrag) -> None:
     assert a["zustand"] == "gescheitert" and a["satz"] == "Der Dienst wurde während der Beförderung neu gestartet."
     assert b["zustand"] == "gescheitert" and b["satz"] == "Der Dienst wurde während des Entfernens neu gestartet."
     assert not a.get("url") and not b.get("url")
-    assert custom_ablage.freier_port(custom_ablage.lesen()) == 6201
+    # Ein Container kann noch stehen: beide Plaetze bleiben belegt, bis "Space entfernen" es bestaetigt (F3).
+    assert a["aufraeumen_offen"] is True and b["aufraeumen_offen"] is True
+    assert custom_ablage.freier_port(custom_ablage.lesen()) == 6203
 
 
 def test_lebender_faden_wird_nicht_geschlossen(auftrag) -> None:
@@ -598,3 +600,93 @@ def test_waehrend_eines_zugs_des_vibe_coders_wird_nicht_befoerdert(auftrag, schr
         vibe._sperre.release()
     assert str(fehler.value) == "Gerade bessert der Vibe-Coder nach. Bitte danach noch einmal versuchen."
     assert schritte.gesehen == [] and custom_ablage.eintrag("notizen") is None
+
+
+# --- Kein Ergebnis behaupten, das nicht geprueft ist (F3) -----------------------------------------
+
+def test_aufraeumen_gelingt_der_platz_ist_frei(auftrag, schritte) -> None:
+    schritte.scheitert = "starten"
+    eintrag = custom_space.befoerdern(auftrag, im_hintergrund=False, schritte=schritte)
+    assert eintrag["zustand"] == "gescheitert" and eintrag["aufraeumen_offen"] is False
+    assert custom_ablage.freier_port(custom_ablage.lesen()) == 6201
+
+
+def test_aufraeumen_scheitert_der_platz_bleibt_belegt(auftrag, schritte) -> None:
+    schritte.scheitert, schritte.entfernen_scheitert = "starten", True
+    eintrag = custom_space.befoerdern(auftrag, im_hintergrund=False, schritte=schritte)
+    assert eintrag["zustand"] == "gescheitert" and eintrag["aufraeumen_offen"] is True and not eintrag.get("url")
+    assert custom_ablage.freier_port(custom_ablage.lesen()) == 6202
+    schritte.entfernen_scheitert = False      # "Space entfernen" auf dem gescheiterten Eintrag raeumt auf
+    custom_space.entfernen("notizen", im_hintergrund=False, schritte=schritte)
+    assert custom_ablage.eintrag("notizen") is None and custom_ablage.freier_port(custom_ablage.lesen()) == 6201
+
+
+def test_entfernen_scheitert_der_platz_bleibt_belegt(auftrag, schritte) -> None:
+    custom_space.befoerdern(auftrag, im_hintergrund=False, schritte=schritte)
+    schritte.entfernen_scheitert = True
+    with pytest.raises(custom_space.CustomFehler):
+        custom_space.entfernen("notizen", im_hintergrund=False, schritte=schritte)
+    assert custom_ablage.eintrag("notizen")["aufraeumen_offen"] is True
+    assert custom_ablage.freier_port(custom_ablage.lesen()) == 6202
+
+
+def test_container_weg_aber_eintrag_nicht_loeschbar_gibt_den_platz_frei(auftrag, schritte, monkeypatch) -> None:
+    custom_space.befoerdern(auftrag, im_hintergrund=False, schritte=schritte)
+
+    def loeschen(kennung: str) -> bool:
+        raise OSError("gesperrt")
+
+    monkeypatch.setattr(custom_ablage, "loeschen", loeschen)
+    with pytest.raises(custom_space.CustomFehler):
+        custom_space.entfernen("notizen", im_hintergrund=False, schritte=schritte)
+    e = custom_ablage.eintrag("notizen")
+    assert e["zustand"] == "gescheitert" and e["aufraeumen_offen"] is False
+    assert custom_ablage.freier_port(custom_ablage.lesen()) == 6201
+
+
+def test_neue_fassung_steht_vor_starten_auf_wird_gestartet(auftrag, schritte) -> None:
+    _laufend()
+    schritte.marke = "v2"
+    zwischen: List[Dict[str, Any]] = []
+    echt = schritte.starten
+    schritte.starten = lambda *a: (zwischen.append(dict(custom_ablage.eintrag("notizen"))), echt(*a))[1]  # type: ignore[method-assign]
+    eintrag = custom_space.befoerdern(auftrag, im_hintergrund=False, schritte=schritte)
+    assert zwischen[0]["neue_fassung"] == "wird_gestartet" and zwischen[0]["zustand"] == "laeuft"
+    assert eintrag["zustand"] == "laeuft" and not eintrag.get("neue_fassung") and eintrag["aufraeumen_offen"] is False
+
+
+def test_verwaiste_neue_fassung_beim_start_wird_gescheitert(auftrag) -> None:
+    _laufend()
+    custom_ablage.setzen("notizen", neue_fassung="wird_gestartet")
+    assert custom_space.verwaiste_schliessen() == ["notizen"]
+    e = custom_ablage.eintrag("notizen")
+    assert e["zustand"] == "gescheitert" and e["aufraeumen_offen"] is True and e["url"] == ""
+    assert not e.get("neue_fassung")
+    assert e["satz"] == "Der Dienst wurde beim Start der neuen Fassung neu gestartet. Bitte neu befördern."
+    assert custom_ablage.fuer_app(custom_ablage.lesen()) == []
+    assert custom_ablage.freier_port(custom_ablage.lesen()) == 6201   # 6202 bleibt belegt
+
+
+def test_wird_gestartet_zaehlt_als_in_arbeit(auftrag, schritte) -> None:
+    _laufend()
+    custom_ablage.setzen("notizen", neue_fassung="wird_gestartet")
+    with custom_space.als_laufend("notizen"):
+        eintrag = custom_space.befoerdern(auftrag, im_hintergrund=False, schritte=schritte)
+        with pytest.raises(custom_space.CustomFehler, match="wird gerade befördert"):
+            custom_space.entfernen("notizen", im_hintergrund=False, schritte=schritte)
+    assert schritte.gesehen == [] and eintrag["neue_fassung"] == "wird_gestartet"
+
+
+def test_nach_dem_sweep_nimmt_eine_neue_befoerderung_den_eigenen_platz(auftrag, schritte) -> None:
+    custom_ablage.setzen("notizen", titel="Notizen", port=6202, zustand="wird_befoerdert", auftrag=auftrag)
+    assert custom_space.verwaiste_schliessen() == ["notizen"]
+    eintrag = custom_space.befoerdern(auftrag, im_hintergrund=False, schritte=schritte)
+    assert eintrag["zustand"] == "laeuft" and eintrag["port"] == 6202 and eintrag["aufraeumen_offen"] is False
+
+
+def test_neue_fassung_alte_startet_nicht_und_aufraeumen_scheitert(auftrag, schritte) -> None:
+    _laufend()
+    schritte.entfernen_scheitert = True
+    schritte.starten = lambda *a: (_ for _ in ()).throw(custom_laufzeit.LaufzeitFehler("Der Container ging nicht."))  # type: ignore[method-assign]
+    eintrag = custom_space.befoerdern(auftrag, im_hintergrund=False, schritte=schritte)
+    assert eintrag["zustand"] == "gescheitert" and eintrag["aufraeumen_offen"] is True and not eintrag.get("url")

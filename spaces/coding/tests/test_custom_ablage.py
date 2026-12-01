@@ -41,6 +41,14 @@ def test_plaetze(_datei: Path) -> None:
     assert ablage.loeschen("a_space") is True and ablage.loeschen("a_space") is False
 
 
+def test_gescheitert_mit_offenem_aufraeumen_belegt_seinen_platz(_datei: Path) -> None:
+    ablage.setzen("a_space", titel="A", port=6201, zustand="gescheitert", aufraeumen_offen=True)
+    ablage.setzen("b_space", titel="B", port=6202, zustand="gescheitert", aufraeumen_offen=False)
+    assert ablage.freier_port(ablage.lesen()) == 6202
+    ablage.setzen("a_space", aufraeumen_offen=False)
+    assert ablage.freier_port(ablage.lesen()) == 6201
+
+
 @pytest.mark.parametrize("feld", ["token", "passwort", "password", "secret", "schluessel"])
 def test_kein_geheimnis_in_der_datei(feld: str) -> None:
     with pytest.raises(ValueError, match="Geheimnis"):

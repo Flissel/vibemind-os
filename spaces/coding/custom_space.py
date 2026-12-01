@@ -46,7 +46,10 @@ SATZ_STARTEN = "Der Space wird gestartet."
 SATZ_ANTWORT = "Der Space antwortet."
 SATZ_VERWAIST_BEFOERDERN = "Der Dienst wurde während der Beförderung neu gestartet."
 SATZ_VERWAIST_ENTFERNEN = "Der Dienst wurde während des Entfernens neu gestartet."
+SATZ_VERWAIST_NEU_GESTARTET = "Der Dienst wurde beim Start der neuen Fassung neu gestartet. Bitte neu befördern."
 IN_ARBEIT = ("wird_befoerdert", "wird_entfernt")
+# Feld ``neue_fassung`` eines laufenden Eintrags: vor ``starten`` noch unberuehrt, ab ``starten`` angefasst.
+NEUE_FASSUNG_IN_ARBEIT = ("wird_befoerdert", "wird_gestartet")
 
 _sperre = threading.Lock()
 _faeden: Dict[str, threading.Thread] = {}
@@ -136,13 +139,19 @@ def _schliessen(eintraege: List[Dict[str, Any]], nur: Optional[str] = None) -> L
             continue
         zustand = e.get("zustand")
         try:
+            # Ein Container kann noch stehen: aufraeumen_offen haelt den Platz, bis "Space entfernen" es klaert.
             if zustand == "wird_befoerdert":
                 custom_ablage.setzen(kennung, zustand="gescheitert", url="", neue_fassung=None,
-                                     satz=SATZ_VERWAIST_BEFOERDERN)
+                                     aufraeumen_offen=True, satz=SATZ_VERWAIST_BEFOERDERN)
             elif zustand == "wird_entfernt":
-                custom_ablage.setzen(kennung, zustand="gescheitert", url="", satz=SATZ_VERWAIST_ENTFERNEN)
+                custom_ablage.setzen(kennung, zustand="gescheitert", url="", aufraeumen_offen=True,
+                                     satz=SATZ_VERWAIST_ENTFERNEN)
             elif zustand == "laeuft" and e.get("neue_fassung") == "wird_befoerdert":
                 custom_ablage.setzen(kennung, neue_fassung=None, satz=SATZ_VERWAIST_BEFOERDERN)
+            elif zustand == "laeuft" and e.get("neue_fassung") == "wird_gestartet":
+                # Der alte Container war schon angefasst: ob einer laeuft und welcher, ist nicht bekannt.
+                custom_ablage.setzen(kennung, zustand="gescheitert", url="", neue_fassung=None,
+                                     aufraeumen_offen=True, satz=SATZ_VERWAIST_NEU_GESTARTET)
             else:
                 continue
         except (OSError, ValueError) as fehler:
@@ -217,11 +226,14 @@ def _melden(kennung: str, **felder: Any) -> None:
         _log.warning("Eintrag %s ließ sich nicht schreiben: %s", kennung, type(fehler).__name__)
 
 
-def _aufraeumen(kennung: str, schritte: Schritte) -> None:
+def _aufraeumen(kennung: str, schritte: Schritte) -> bool:
+    """Entfernt den Container; True, wenn das gelang (dann steht sicher keiner mehr)."""
     try:
         schritte.entfernen(kennung)
+        return True
     except Exception as weg:  # noqa: BLE001 - Aufraeumen darf den Grund nicht verdecken
         _log.warning("Aufräumen von %s gescheitert: %s", kennung, type(weg).__name__)
+        return False
 
 
 def _ablauf(kennung: str, titel: str, auftrag_id: str, ziel: Path, adresse: str, port: int, schritte: Schritte,
@@ -239,7 +251,10 @@ def _ablauf(kennung: str, titel: str, auftrag_id: str, ziel: Path, adresse: str,
         schritte.hochladen(stand, kennung, marke, auftrag_id)
         custom_ablage.setzen(kennung, satz=SATZ_BAUEN)
         schritte.bauen(stand, kennung, marke)
-        custom_ablage.setzen(kennung, satz=SATZ_STARTEN)
+        if neue_fassung:   # ab hier ist der alte Container nicht mehr sicher unberuehrt
+            custom_ablage.setzen(kennung, satz=SATZ_STARTEN, neue_fassung="wird_gestartet")
+        else:
+            custom_ablage.setzen(kennung, satz=SATZ_STARTEN)
         angefasst = True
         schritte.starten(kennung, marke, adresse, port)
         custom_ablage.setzen(kennung, satz=SATZ_ANTWORT)
@@ -247,7 +262,7 @@ def _ablauf(kennung: str, titel: str, auftrag_id: str, ziel: Path, adresse: str,
         if problem:
             raise custom_laufzeit.LaufzeitFehler(problem)
         custom_ablage.setzen(kennung, zustand="laeuft", url=f"http://{adresse}:{port}/", marke=marke, zeit=time.time(),
-                             auftrag=auftrag_id, titel=titel, neue_fassung=None)
+                             auftrag=auftrag_id, titel=titel, neue_fassung=None, aufraeumen_offen=False)
     except Exception as fehler:  # noqa: BLE001 - jede Ausnahme beendet den Ablauf
         grund = _grund(fehler, "Beförderung")
         _log.warning("Beförderung von %s gescheitert: %s", kennung, type(fehler).__name__)
@@ -262,14 +277,14 @@ def _ablauf(kennung: str, titel: str, auftrag_id: str, ziel: Path, adresse: str,
                 except Exception as zurueck:  # noqa: BLE001
                     _log.warning("Die bisherige Fassung von %s ließ sich nicht wieder starten: %s", kennung,
                                  type(zurueck).__name__)
-                    _aufraeumen(kennung, schritte)
-                    _melden(kennung, zustand="gescheitert", url="", neue_fassung=None,
+                    weg = _aufraeumen(kennung, schritte)
+                    _melden(kennung, zustand="gescheitert", url="", neue_fassung=None, aufraeumen_offen=not weg,
                             satz=f"{grund} Die bisherige Fassung ließ sich nicht wieder starten.")
                     return
             _melden(kennung, neue_fassung=None, satz=weiter)
             return
-        _aufraeumen(kennung, schritte)
-        _melden(kennung, zustand="gescheitert", url="", neue_fassung=None, satz=grund)
+        weg = _aufraeumen(kennung, schritte)
+        _melden(kennung, zustand="gescheitert", url="", neue_fassung=None, aufraeumen_offen=not weg, satz=grund)
     finally:
         if stand is not None:
             shutil.rmtree(stand, ignore_errors=True)
@@ -330,7 +345,7 @@ def befoerdern(auftrag_id: str, *, im_hintergrund: bool = True, schritte: Option
         eintraege = _lesen_geschlossen(kennung)
         vorhanden = next((e for e in eintraege if e.get("kennung") == kennung), None)
         if vorhanden is not None and (vorhanden.get("zustand") in IN_ARBEIT
-                                      or vorhanden.get("neue_fassung") == "wird_befoerdert"):
+                                      or vorhanden.get("neue_fassung") in NEUE_FASSUNG_IN_ARBEIT):
             return dict(vorhanden)
         alte_marke: Optional[str] = None
         neue_fassung = False
@@ -342,7 +357,12 @@ def befoerdern(auftrag_id: str, *, im_hintergrund: bool = True, schritte: Option
                 alte_marke = str(vorhanden["marke"]) if vorhanden.get("marke") else None
                 eintrag = custom_ablage.setzen(kennung, neue_fassung="wird_befoerdert", satz="Die Beförderung beginnt.")
             else:
-                frei = custom_ablage.freier_port(eintraege)
+                if (vorhanden is not None and vorhanden.get("aufraeumen_offen")
+                        and vorhanden.get("port") in custom_ablage.PORTS):
+                    # Der alte Container dieser Kennung haelt den Platz noch; ``starten`` ersetzt ihn (gleicher Name).
+                    frei: Optional[int] = int(vorhanden["port"])
+                else:
+                    frei = custom_ablage.freier_port(eintraege)
                 if frei is None:
                     raise CustomFehler(GRUND_VOLL)
                 port = frei
@@ -366,13 +386,17 @@ def befoerdern(auftrag_id: str, *, im_hintergrund: bool = True, schritte: Option
 # --- Entfernen -------------------------------------------------------------------------------
 
 def _entfernen_ablauf(kennung: str, schritte: Schritte, fehler_ausgeben: bool) -> None:
+    """Scheitert das Entfernen des Containers, bleibt ``aufraeumen_offen``; ist er sicher weg und nur der
+    Eintrag nicht loeschbar, ist der Platz frei (``aufraeumen_offen`` False)."""
+    container_weg = False
     try:
         schritte.entfernen(kennung)
+        container_weg = True
         custom_ablage.loeschen(kennung)
     except Exception as fehler:  # noqa: BLE001
         satz = _grund(fehler, "Entfernung")
         _log.warning("Entfernen von %s gescheitert: %s", kennung, type(fehler).__name__)
-        _melden(kennung, zustand="gescheitert", url="", satz=satz)
+        _melden(kennung, zustand="gescheitert", url="", aufraeumen_offen=not container_weg, satz=satz)
         if fehler_ausgeben:
             raise CustomFehler(satz) from None
 
@@ -380,8 +404,9 @@ def _entfernen_ablauf(kennung: str, schritte: Schritte, fehler_ausgeben: bool) -
 def entfernen(kennung: str, *, im_hintergrund: bool = True, schritte: Optional[Schritte] = None) -> Dict[str, Any]:
     """Container weg, Datenbank-Rolle gesperrt, Eintrag geloescht; Volume und Abbild bleiben.
 
-    Scheitert der Schritt, wird der Eintrag ``gescheitert`` (nie wieder ``laeuft`` mit toter Adresse); ein
-    neuer Versuch auf diesem Eintrag loescht ihn nach einem weiteren Entfernen."""
+    Scheitert der Schritt, wird der Eintrag ``gescheitert`` mit ``aufraeumen_offen`` (nie wieder ``laeuft``
+    mit toter Adresse); ein neuer Versuch auf diesem Eintrag loescht ihn nach einem weiteren Entfernen. Das
+    ist auch der Weg, einen gescheiterten Eintrag mit ``aufraeumen_offen`` zu klaeren."""
     schritte = schritte or Schritte()
     if not custom_ablage.an():
         raise CustomFehler(GRUND_AUS)
@@ -392,7 +417,7 @@ def entfernen(kennung: str, *, im_hintergrund: bool = True, schritte: Optional[S
             raise CustomFehler(f"Den Space {kennung} gibt es nicht.")
         if vorhanden.get("zustand") == "wird_entfernt":
             return dict(vorhanden)
-        if vorhanden.get("zustand") == "wird_befoerdert" or vorhanden.get("neue_fassung") == "wird_befoerdert":
+        if vorhanden.get("zustand") == "wird_befoerdert" or vorhanden.get("neue_fassung") in NEUE_FASSUNG_IN_ARBEIT:
             raise CustomFehler(f"Der Space {kennung} wird gerade befördert.")
         try:
             eintrag = custom_ablage.setzen(kennung, zustand="wird_entfernt", satz="Der Space wird entfernt.")
