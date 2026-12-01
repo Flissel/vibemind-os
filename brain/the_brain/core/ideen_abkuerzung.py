@@ -51,13 +51,14 @@ _WP_SATZ = (rf"(?:erstell(?:e)?|mach(?:e)?|schreib(?:e)?)\s+(?:mir\s+)?(?:ein|da
             r"|der\s+bubble\s+(?P<b>.+?)|(?P<n>.+?)))?"
             r"(?:\s+mit\s+bis\s+zu\s+(?P<z>\d{1,3})\s+l(?:ä|ae)ufen)?")
 _WP_ABBRUCH = rf"(?:brich|breche)\s+das\s+{_WP}\s+ab|stopp(?:e)?\s+das\s+{_WP}"
+_WP_NR = r"(?:\s+(?:nr\.?\s*|nummer\s+)?(?P<p>\d{1,2}))?"      # "White Paper 2" bei einem je Wurzel
 _WP_GLIEDERUNG = (
-    rf"wie\s+ist\s+das\s+{_WP}\s+aufgebaut",
-    rf"(?:zeig(?:e)?|gib)\s+(?:mir\s+)?die\s+gliederung\s+(?:des|vom)\s+{_WP}s?",
-    rf"was\s+steht\s+im\s+{_WP}",
+    rf"wie\s+ist\s+das\s+{_WP}{_WP_NR}\s+aufgebaut",
+    rf"(?:zeig(?:e)?|gib)\s+(?:mir\s+)?die\s+gliederung\s+(?:des|vom)\s+{_WP}s?{_WP_NR}",
+    rf"was\s+steht\s+im\s+{_WP}{_WP_NR}",
 )
 _WP_TEIL = (rf"lies\s+(?:mir\s+)?(?:(?:teil|abschnitt)\s+(?P<n>\d{{1,3}})\s+(?:des|vom)\s+{_WP}s?|das\s+{_WP})"
-            r"(?:\s+vor)?")
+            + _WP_NR + r"(?:\s+vor)?")
 _DIESE_BUBBLE = r"(?:diese|die|der|dieser)\s+bubble"
 _UEBERBLICK = (
     rf"wie\s+ist\s+{_DIESE_BUBBLE}\s+aufgebaut",
@@ -867,12 +868,15 @@ def _loese(text: str, kontext: dict) -> Optional[dict]:
     if any(re.fullmatch(muster + r"\s*\??", text, _I) for muster in _UEBERBLICK):
         return _treffer("idea.ueberblick", {"bubble_id": _offene_bubble(kontext)}, "")
     # White Paper lesen: Gliederung oder ein Teil im Wortlaut (core/ideen_dokument, ohne Modell).
-    if any(re.fullmatch(muster + r"\s*\??", text, _I) for muster in _WP_GLIEDERUNG):
-        return _treffer("idea.whitepaper_lesen", {"bubble_id": _offene_bubble(kontext)}, "")
+    m = next((t for t in (re.fullmatch(muster + r"\s*\??", text, _I) for muster in _WP_GLIEDERUNG) if t), None)
+    if m:
+        return _treffer("idea.whitepaper_lesen", {"bubble_id": _offene_bubble(kontext),
+                                                  **({"papier": int(m.group("p"))} if m.group("p") else {})}, "")
     m = re.fullmatch(_WP_TEIL, text, _I)
     if m:
         return _treffer("idea.whitepaper_lesen",
-                        {"bubble_id": _offene_bubble(kontext), "teil": int(m.group("n") or 1)}, "")
+                        {"bubble_id": _offene_bubble(kontext), "teil": int(m.group("n") or 1),
+                         **({"papier": int(m.group("p"))} if m.group("p") else {})}, "")
     if re.fullmatch(_WP_ABBRUCH, text, _I):
         offen = kontext.get("bubble") if isinstance(kontext.get("bubble"), dict) else None
         bubble_id = offen.get("id") if offen and ist_kennung(offen.get("id")) else None

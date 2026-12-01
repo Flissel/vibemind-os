@@ -1259,3 +1259,184 @@ def test_grosser_ast_wird_an_seinen_unteraesten_geteilt_nicht_quer() -> None:
     assert [[namen[i] for i in t] for t in quer] == [["A", "A1", "A2", "A1a"], ["A1b", "A2a", "A2b"]]
     neu = dok.teile_bilden(bau["zweige"], laenge, karten_je_teil=4, zeichen_je_teil=1000, eltern=bau["eltern"])
     assert [[namen[i] for i in t] for t in neu] == [["A", "A1", "A1a", "A1b"], ["A2", "A2a", "A2b"]]
+
+
+# ── Ein White Paper je Wurzel ────────────────────────────────────────────
+
+def _kennung(n):
+    return "-".join(["00000000", "0000", "4000", "8000", f"{n:012d}"])
+
+
+def _zwei_wurzeln(mit_klein=True):
+    """Zwei getrennte Gruppen (Fest mit 6 Karten, Lager mit 5) und eine kleine (2 Karten)."""
+    fest = {"a0000401": "Fest", "a0000402": "Bühne", "a0000403": "Licht", "a0000404": "Ton", "a0000405": "Helfer",
+            "a0000406": "Kasse"}
+    lager = {"a0000411": "Lager", "a0000412": "Zelte", "a0000413": "Küche", "a0000414": "Anreise", "a0000415": "Regen"}
+    klein = {"a0000421": "Fundsachen", "a0000422": "Garderobe"} if mit_klein else {}
+    karten = []
+    for spalte, gruppe in enumerate((fest, lager, klein)):
+        for zeile, (i, n) in enumerate(gruppe.items()):
+            karten.append(_karte(i, n, f"Text zu {n}.", x=1000 * spalte, y=100 * zeile))
+    kanten = []
+    for gruppe in (fest, lager, klein):
+        ids = list(gruppe)
+        kanten += [{"id": f"k{ids[0]}{b}", "from_node_id": ids[0], "to_node_id": b, "edge_type": "parent_child"}
+                   for b in ids[1:]]
+    return karten, kanten
+
+
+def _vorbereiten_mehrere(karten, kanten, arg=None):
+    zaehler = iter(range(1, 50))
+    return dok.auftrag_vorbereiten("idea.whitepaper", json.dumps(arg or {"bubble_id": BUBBLE["id"]}), "Mach ein White Paper",
+                                   lesen=LesenAttrappe(karten, kanten), neue_kennung=lambda: _kennung(next(zaehler)))
+
+
+def test_gruppen_fuer_white_paper_ab_fuenf_karten() -> None:
+    karten, kanten = _zwei_wurzeln()
+    gruppen, klein = dok.gruppen_fuer_white_paper(karten, kanten)
+    assert [len(g) for g in gruppen] == [6, 5] and [k["title"] for k in klein] == ["Fundsachen", "Garderobe"]
+    # Nur eine Gruppe ab der Schwelle: ein White Paper ueber die ganze Bubble, wie bisher.
+    eine = [k for k in karten if not k["id"].startswith("a000041")]
+    assert dok.gruppen_fuer_white_paper(eine, kanten) == ([eine], [])
+    # Die festgelegte Wurzel macht auch eine kleine Gruppe eigenstaendig.
+    gruppen, klein = dok.gruppen_fuer_white_paper(eine, kanten, gesetzt="a0000421")
+    assert [len(g) for g in gruppen] == [6, 2] and klein == []
+    # Eine Gruppe ohne zwei lesbare Karten bekommt kein eigenes.
+    leer = [{**k, "content": ""} if k["id"].startswith("a000041") else k for k in karten]
+    assert len(dok.gruppen_fuer_white_paper(leer, kanten)[0]) == 1
+
+
+def test_mehrere_wurzeln_ein_white_paper_je_gruppe_mit_nummer_und_titel() -> None:
+    karten, kanten = _zwei_wurzeln()
+    nachricht, rueckweg = _vorbereiten_mehrere(karten, kanten)
+    assert rueckweg["titel"] == "White Paper 1 von 2: Fest" and rueckweg["wurzel_id"] == "a0000401"
+    assert (rueckweg["papier_nr"], rueckweg["papier_von"]) == (1, 2)
+    assert [a["titel"] for a in rueckweg["anhang"]] == ["Fundsachen", "Garderobe"]      # kleine Gruppe im Anhang
+    (zweites,) = rueckweg["folge"]
+    assert zweites["titel"] == "White Paper 2 von 2: Lager" and zweites["wurzel_id"] == "a0000411"
+    assert zweites["anhang"] == [] and zweites["dokument_id"] != rueckweg["dokument_id"]
+    assert "[K1] Bühne" in nachricht and "Zelte" not in nachricht                       # nur die eigene Gruppe
+    assert dok.rueckweg_aus({"uebergabe": {"rueckweg": rueckweg}}).get("ungueltig") is None
+    kaputt = {**rueckweg, "folge": [{**zweites, "dokument_id": rueckweg["dokument_id"]}]}
+    assert dok.rueckweg_aus({"uebergabe": {"rueckweg": kaputt}})["ungueltig"] is True
+    assert dok.rueckweg_aus({"uebergabe": {"rueckweg": {**rueckweg, "folge": [{**zweites, "folge": []}]}}})["ungueltig"]
+
+
+def test_mehrere_wurzeln_budget_zaehlt_alle_zusammen(monkeypatch) -> None:
+    karten, kanten = _zwei_wurzeln()
+    monkeypatch.setenv("IDEEN_WHITEPAPER_MAX_LAEUFE", "1")
+    with pytest.raises(RueckwegFehler, match=r"bräuchte 2 Läufe; die Grenze ist 1"):
+        _vorbereiten_mehrere(karten, kanten)
+    satz, ok = dok.white_paper_frage({"bubble_id": BUBBLE["id"]}, lesen=LesenAttrappe(karten, kanten))
+    assert ok is False and "bräuchte 2 Läufe" in satz
+    _, rueckweg = _vorbereiten_mehrere(karten, kanten, {"bubble_id": BUBBLE["id"], "max_laeufe": 2})
+    assert len(rueckweg["folge"]) == 1
+
+
+def test_mehrere_wurzeln_rueckfrage_nennt_jedes_white_paper() -> None:
+    karten, kanten = _zwei_wurzeln()
+    alt = [_papier("a0000431", "White Paper: Stadtfest", "20", ["a0000411", "a0000412"]),
+           _papier("a0000432", "White Paper: Stadtfest", "22", ["a0000411"]),
+           _papier("a0000433", "White Paper: irgendwas", "21", ["a0000499"])]
+    satz, ok = dok.white_paper_frage({"bubble_id": BUBBLE["id"]}, lesen=LesenAttrappe(karten + alt, kanten))
+    assert ok is True
+    assert satz == ("„Stadtfest“ hat 2 getrennte Gruppen ab 5 Karten; je Gruppe entsteht ein White Paper: "
+                    "„Fest“ (6 Karten, 1 Lauf); „Lager“ (5 Karten, 1 Lauf). Zusammen etwa 2 Läufe. "
+                    "2 Karten aus kleinen Gruppen stehen im Anhang des ersten. "
+                    "Von den vorhandenen White Papers: 1 wird ersetzt, 2 werden gelöscht („Zurück“ holt sie wieder). "
+                    "Sag „Ja, erstellen“, dann beginne ich.")
+
+
+def test_vorhandene_white_papers_werden_je_wurzel_zugeordnet() -> None:
+    karten, kanten = _zwei_wurzeln()
+    alt = [_papier("a0000431", "White Paper: Stadtfest", "20", ["a0000411", "a0000412"]),   # Lager, aelter
+           _papier("a0000432", "White Paper: Stadtfest", "22", ["a0000411"]),               # Lager, neuer
+           _papier("a0000433", "White Paper: irgendwas", "21", ["a0000499"]),               # ohne Gruppe
+           _papier("a0000434", "White Paper: gemischt", "19", ["a0000499", "a0000402", "a0000403"])]  # Mehrheit Fest
+    _, rueckweg = _vorbereiten_mehrere(karten + alt, kanten)
+    assert rueckweg["dokument_id"] == "a0000434" and rueckweg["ersetzt"] is True
+    assert rueckweg["doppel"] == ["a0000433"]                                  # ohne Gruppe: loescht das erste
+    (zweites,) = rueckweg["folge"]
+    assert zweites["dokument_id"] == "a0000432" and zweites["doppel"] == ["a0000431"]
+
+
+def test_kette_schreibt_ein_white_paper_nach_dem_anderen() -> None:
+    karten, kanten = _zwei_wurzeln()
+    _, rueckweg = _vorbereiten_mehrere(karten, kanten)
+    ideen, angelegt = Ideen(), []
+    bauen = _anschluss(ideen, LesenAttrappe(karten, kanten), angelegt)
+    p1 = dok.verarbeiten(_auftrag(rueckweg, _abschnitt(1)), **bauen(None))
+    assert p1["rueckweg"] == "weiter" and p1["verified"] is True and p1["dokument_id"] == rueckweg["dokument_id"]
+    assert p1["meldung"].startswith("Das White Paper „White Paper 1 von 2: Fest“ steht als Karte in der Bubble")
+    assert p1["meldung"].endswith("Jetzt White Paper 2 von 2.")
+    (naechster,) = angelegt
+    assert naechster["hop_id"] == "s1/papier2" and "[K1] Zelte" in naechster["auftrag"]
+    zweites = naechster["uebergabe"]["rueckweg"]
+    assert zweites["folge"] == [] and zweites["index"] == 0 and zweites["fertig"] == []
+    assert dok.rueckweg_aus({"uebergabe": {"rueckweg": zweites}}).get("ungueltig") is None
+
+    from core import auftrag_stand
+    assert auftrag_stand._white_paper_teil({"uebergabe": {"rueckweg": zweites}}) == \
+        "White Paper 2 von 2: Abschnitt 1 von 1 läuft."
+
+    p2 = dok.verarbeiten(_auftrag(zweites, _abschnitt(2), "f0000002", "s1/papier2"), **bauen(None))
+    assert p2["rueckweg"] == "geschrieben" and len(angelegt) == 1
+    (_, erstes_dok), (_, zweites_dok) = ideen.aufrufe
+    assert erstes_dok["title"] == "White Paper 1 von 2: Fest" and zweites_dok["title"] == "White Paper 2 von 2: Lager"
+    assert erstes_dok["id"] != zweites_dok["id"]
+    assert erstes_dok["quellen"][0] == "a0000401" and zweites_dok["quellen"][0] == "a0000411"   # die Wurzel zuerst
+    assert "**Fundsachen**" in erstes_dok["content"] and "Fundsachen" not in zweites_dok["content"]
+
+
+def test_kette_haelt_ehrlich_an_wenn_das_naechste_nicht_beginnen_kann() -> None:
+    karten, kanten = _zwei_wurzeln()
+    _, rueckweg = _vorbereiten_mehrere(karten, kanten)
+    ideen, angelegt = Ideen(), []
+    weg = [k for k in karten if not k["id"].startswith("a000041")]             # die zweite Gruppe ist geloescht
+    p = dok.verarbeiten(_auftrag(rueckweg, _abschnitt(1)), **_anschluss(ideen, LesenAttrappe(weg, kanten), angelegt)(None))
+    assert p["rueckweg"] == "geschrieben" and angelegt == []
+    assert "Das nächste White Paper konnte nicht beginnen" in p["meldung"]
+
+
+def test_ueberblick_kennt_ein_white_paper_je_wurzel() -> None:
+    karten, kanten = _zwei_wurzeln()
+    zwei = [_papier("a0000431", "White Paper 1 von 2: Fest", "24", ["a0000401"]),
+            _papier("a0000432", "White Paper 2 von 2: Lager", "24", ["a0000411"])]
+    text = dok.ueberblick({"bubble_id": BUBBLE["id"]}, lesen=LesenAttrappe(karten + zwei, kanten))
+    assert "Es gibt 2 White Papers, vorgesehen ist eines je Wurzel (2):" in text and "löscht" not in text
+    drei = zwei + [_papier("a0000433", "White Paper: Stadtfest", "20", ["a0000401"])]
+    text = dok.ueberblick({"bubble_id": BUBBLE["id"]}, lesen=LesenAttrappe(karten + drei, kanten))
+    assert "Es gibt 3 White Papers, vorgesehen sind 2, eines je Wurzel:" in text
+    assert "Ein neuer Lauf ersetzt je Wurzel das neueste und löscht die übrigen." in text
+
+
+def test_lesen_waehlt_bei_mehreren_white_papers_ueber_die_nummer() -> None:
+    zwei = [{**_papier("a0000432", "White Paper 2 von 2: Lager", "24"), "content": "## Zelte\n\nDrei Zelte."},
+            {**_papier("a0000431", "White Paper 1 von 2: Fest", "23"), "content": "## Bühne\n\nZwei Bühnen."}]
+    lesen = LesenAttrappe([WURZEL, *zwei], [])
+    with pytest.raises(RueckwegFehler) as fehler:
+        dok.white_paper_gliederung({"bubble_id": BUBBLE["id"]}, lesen=lesen)
+    assert "hat 2 White Papers: 1. „White Paper 1 von 2: Fest“; 2. „White Paper 2 von 2: Lager“." in str(fehler.value)
+    text = dok.white_paper_gliederung({"bubble_id": BUBBLE["id"], "papier": 2}, lesen=lesen)
+    assert "„White Paper 2 von 2: Lager“" in text and text.endswith("Sag „Lies Teil 1 des White Papers 2“.")
+    assert "Zwei Bühnen." in dok.white_paper_teil({"bubble_id": BUBBLE["id"], "papier": 1, "teil": 1}, lesen=lesen)
+    with pytest.raises(RueckwegFehler, match="hat 2 White Papers"):
+        dok.white_paper_teil({"bubble_id": BUBBLE["id"], "papier": 3, "teil": 1}, lesen=lesen)
+    # Zwei Fassungen desselben Titels sind kein "mehrere": ohne Nummer das neueste, wie bisher.
+    doppelt = [{**_papier("a0000431", "White Paper: Stadtfest", "20"), "content": "## Alt\n\nalt"},
+               {**_papier("a0000432", "White Paper: Stadtfest", "24"), "content": "## Neu\n\nneu"}]
+    assert "1. Neu" in dok.white_paper_gliederung({"bubble_id": BUBBLE["id"]}, lesen=LesenAttrappe([WURZEL, *doppelt], []))
+
+
+@pytest.mark.parametrize("satz, argumente", [
+    ("Wie ist das White Paper 2 aufgebaut?", {"bubble_id": "b0b1e001", "papier": 2}),
+    ("Was steht im White Paper Nr. 3?", {"bubble_id": "b0b1e001", "papier": 3}),
+    ("Lies Teil 4 des White Papers 2", {"bubble_id": "b0b1e001", "teil": 4, "papier": 2}),
+    ("Lies das White Paper 2 vor", {"bubble_id": "b0b1e001", "teil": 1, "papier": 2}),
+    ("Lies Teil 4 des White Papers", {"bubble_id": "b0b1e001", "teil": 4}),
+])
+def test_white_paper_lesen_mit_nummer(satz, argumente) -> None:
+    from core.ideen_abkuerzung import loese
+
+    treffer = loese(satz, KONTEXT)
+    assert treffer["ereignis"] == "idea.whitepaper_lesen" and treffer["argumente"] == argumente
