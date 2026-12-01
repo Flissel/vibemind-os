@@ -126,10 +126,20 @@ def test_ansicht_schreibt_nur_maskierten_text_in_die_seite():
     """Der Satztext kommt nur an einer Stelle in die Seite, und dort maskiert."""
     import re
 
-    js = (STATISCH / "etagen-ansicht.js").read_text(encoding="utf-8")
+    # Seit Baustufe A (01.12.2026) zeichnet etagen-flach.js den Satz; die Ansicht selbst fasst
+    # weder Satztext noch Rueckmeldung an.
+    ansicht = (STATISCH / "etagen-ansicht.js").read_text(encoding="utf-8")
+    assert re.findall(r"[^\n]*\b\w+\.text\b(?!Content)[^\n]*", ansicht) == []
+    assert ".rueckmeldung" not in ansicht
+    js = (STATISCH / "etagen-flach.js").read_text(encoding="utf-8")
     stellen = re.findall(r"[^\n]*\b\w+\.text\b(?!Content)[^\n]*", js)
     assert len(stellen) == 1, stellen
     assert "b.text ? '„' + esc(b.text) + '“'" in stellen[0]
+    # Die Rueckmeldung wird nur in der einen Funktion gelesen und dort maskiert ausgegeben.
+    rueck = js[js.index("function rueckmeldung(b, kurz)"): js.index("function balken(")]
+    assert "esc(text)" in rueck
+    rest = js.replace(rueck, "")
+    assert re.findall(r"[^\n]*\+\s*\w+\.rueckmeldung\b(?!Laenge|\.length)[^\n]*", rest) == []
 
 
 def test_logik_der_seite_unter_node():
@@ -143,3 +153,33 @@ def test_logik_der_seite_unter_node():
         text=True, encoding="utf-8", errors="replace",
     )
     assert lauf.returncode == 0, lauf.stdout[-3000:]
+
+
+# ── Baustufe A (Entwurf 01.12.2026): die Ansicht laedt selbst und hat drei Stufen ─────────
+
+def test_die_ansicht_laedt_ihre_daten_selbst_und_kennt_drei_stufen():
+    ansicht = (STATISCH / "etagen-ansicht.js").read_text(encoding="utf-8")
+    assert "/api/decision_graph/etagen?seit_s=" in ansicht and "/api/decision_graph/satz/" in ansicht
+    assert "EtagenFlach.weg(" in ansicht and "EtagenFlach.satz(" in ansicht
+    assert "visibilityState" in ansicht and "zaehlText(" in ansicht and "befehleAusZeilen(" in ansicht
+    assert "http://" not in ansicht and "https://" not in ansicht        # nur relative Pfade (Text-Regel)
+    assert "L.FENSTER" in ansicht and "alle geladenen" not in ansicht
+    assert "seitS: 86400" in ansicht
+    assert "15000" in ansicht and "60000" in ansicht                     # Auffrischen 15 s und 60 s
+    assert "neuLaden" in ansicht
+
+
+def test_die_flache_datei_ist_da_und_vor_der_ansicht_eingebunden():
+    assert (STATISCH / "etagen-flach.js").is_file()
+    seite = SEITE.read_text(encoding="utf-8")
+    assert '/static/etagen/etagen-flach.js' in seite
+    assert (seite.index('/static/etagen/etagen-logik.js') < seite.index('/static/etagen/etagen-flach.js')
+            < seite.index('/static/etagen/etagen-ansicht.js'))
+
+
+def test_die_ansicht_entschaerft_nicht_doppelt_und_kennt_den_text_der_stufen():
+    ansicht = (STATISCH / "etagen-ansicht.js").read_text(encoding="utf-8")
+    assert "Abfrage gescheitert" in ansicht and "Zuletzt geladen" in ansicht
+    assert "data-zurueck" in ansicht and "data-mehr" in ansicht
+    liesmich = (STATISCH / "LIESMICH.md").read_text(encoding="utf-8")
+    assert "etagen-flach.js" in liesmich and "/api/decision_graph/etagen" in liesmich

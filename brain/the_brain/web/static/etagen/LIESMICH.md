@@ -15,3 +15,19 @@ Die Etage, die entschieden hat, und der Ausgang kommen fertig vom Gehirn
 Seit Baustufe B liefert das Gehirn je Satz den ganzen Weg mit Dauer je Stufe als drei gleich
 lange Listen (`stufen_etage`, `stufen_station`, `stufen_ms`; `core/stufen_protokoll.py`).
 Die Ansicht nimmt diesen Weg, wenn er passt. Ältere Sätze ohne Protokoll zeigt sie wie zuvor.
+
+## Drei Stufen (Entwurf 01.12.2026, Baustufe A)
+
+1. **Etagen in 3D** – der Einstieg. Ein Klick auf einen Strang oder einen Weg in der Leiste öffnet
+2. **den ganzen Weg flach** – alle Sätze, die ihn genommen haben, mit Dauer je Etage, Ausgang,
+   Urteil und der Rückmeldung an den Nutzer. Ein Klick auf eine Zeile öffnet
+3. **den einzelnen Satz flach** – die Kette von Eingang über Plan und Schritte bis zum Ergebnis.
+
+- `etagen-flach.js` – die Stufen 2 und 3 als HTML-Text, ohne Seite. Tests: `tests/etagen_flach.test.js`.
+- Daten: `GET /api/decision_graph/etagen?seit_s=&limit=` (je Satz eine Zeile, bis sieben Tage, mit
+  `gesamt` und `geliefert`) und `GET /api/decision_graph/satz/<trace_id>` (Plan, Schritte, Werkzeuge).
+  Die Ansicht lädt selbst; `/api/decision_graph/query` braucht sie nicht mehr.
+- Auffrischen nur in Stufe 1 und nur bei sichtbarer Seite: alle 15 s bis sechs Stunden, sonst alle 60 s.
+- Die Zeile in der Leiste sagt, wie viele Sätze gezeigt werden und wie viele fehlen
+  (`EtagenLogik.zaehlText`). Scheitert die Abfrage, steht das dort; alte Daten bleiben sichtbar.
+- Satzanfang und Rückmeldung kommen nur in die lokale Ansicht (`_ansicht_darf_text`).
