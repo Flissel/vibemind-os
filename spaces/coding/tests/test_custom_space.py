@@ -127,7 +127,9 @@ def test_gruener_weg_endet_laufend_mit_url_und_marke(auftrag, schritte) -> None:
     assert eintrag["zeit"] > 0 and eintrag["auftrag"] == auftrag and eintrag["titel"] == "Notizen"
     assert schritte.argumente["starten"] == ("notizen", "v1", "100.64.0.1", 6201)
     assert schritte.argumente["hochladen"][3] == auftrag
-    assert Path(schritte.argumente["bauen"][0]) == Path(pipeline._laden(auftrag)["zielordner"])
+    # Hochladen und Bauen sehen denselben Schnappschuss, nicht den Zielordner selbst (F2b).
+    assert Path(schritte.argumente["bauen"][0]) == Path(schritte.argumente["hochladen"][0])
+    assert Path(schritte.argumente["bauen"][0]) != Path(pipeline._laden(auftrag)["zielordner"])
 
 
 @pytest.mark.parametrize("schritt", ["repo_sichern", "naechste_marke", "hochladen", "bauen", "starten", "antwortet"])
@@ -202,9 +204,10 @@ def test_nicht_befoerderbar(auftrag_mit, schritte, aenderung, teil) -> None:
     assert schritte.gesehen == []
 
 
-def test_auftrag_ohne_pruefung_ist_befoerderbar(auftrag_mit, schritte) -> None:
-    eintrag = custom_space.befoerdern(auftrag_mit(pruefung=None), im_hintergrund=False, schritte=schritte)
-    assert eintrag["zustand"] == "laeuft"
+def test_auftrag_ohne_pruefung_ist_nicht_befoerderbar(auftrag_mit, schritte) -> None:
+    with pytest.raises(custom_space.CustomFehler, match="App-Test"):
+        custom_space.befoerdern(auftrag_mit(pruefung=None), im_hintergrund=False, schritte=schritte)
+    assert schritte.gesehen == [] and custom_ablage.eintrag("notizen") is None
 
 
 def test_unbekannter_auftrag(schritte) -> None:
@@ -507,3 +510,91 @@ def test_dauerhafter_schreibfehler_wird_vom_sweep_geschlossen(auftrag, schritte,
     assert custom_ablage.eintrag("notizen")["zustand"] == "wird_befoerdert"
     assert custom_space.verwaiste_schliessen() == ["notizen"]
     assert custom_ablage.eintrag("notizen")["zustand"] == "gescheitert"
+
+
+# --- "Geprueft" gehoert zum befoerderten Code (F2) ------------------------------------------------
+
+def _ziel(auftrag: str) -> Path:
+    return Path(pipeline._laden(auftrag)["zielordner"])
+
+
+def _pruefung_setzen(auftrag: str, pruefung: Dict[str, Any]) -> None:
+    pfad = pipeline.auftragsordner() / f"{auftrag}.json"
+    daten = json.loads(pfad.read_text(encoding="utf-8"))
+    daten["pruefung"] = pruefung
+    pfad.write_text(json.dumps(daten), encoding="utf-8")
+
+
+def test_hochladen_und_bauen_sehen_denselben_schnappschuss(auftrag, schritte) -> None:
+    ziel = _ziel(auftrag)
+    (ziel / "src" / "data").mkdir(parents=True)
+    (ziel / "src" / "server.js").write_text("// alt\n", encoding="utf-8")
+    (ziel / "src" / "data" / "x.json").write_text("{}", encoding="utf-8")
+    (ziel / "node_modules").mkdir()
+    (ziel / "node_modules" / "m.js").write_text("x", encoding="utf-8")
+    erwartet = sorted(p.relative_to(ziel).as_posix() for p in custom_gitea.dateien(ziel))
+    gesehen: Dict[str, Any] = {}
+
+    def hochladen(stand: Path, kennung: str, marke: str, auftrag_id: str) -> str:
+        gesehen["hochladen"] = Path(stand)
+        gesehen["dateien"] = sorted(p.relative_to(stand).as_posix() for p in custom_gitea.dateien(Path(stand)))
+        (ziel / "src" / "server.js").write_text("// mitten im Ablauf geaendert\n", encoding="utf-8")
+        return "abc123"
+
+    def bauen(stand: Path, kennung: str, marke: str) -> None:
+        gesehen["bauen"] = Path(stand)
+        gesehen["server"] = (Path(stand) / "src" / "server.js").read_text(encoding="utf-8")
+        gesehen["node_modules"] = (Path(stand) / "node_modules").exists()
+
+    schritte.hochladen, schritte.bauen = hochladen, bauen  # type: ignore[method-assign]
+    eintrag = custom_space.befoerdern(auftrag, im_hintergrund=False, schritte=schritte)
+    assert eintrag["zustand"] == "laeuft"
+    assert gesehen["hochladen"] == gesehen["bauen"] and gesehen["bauen"] != ziel
+    assert gesehen["dateien"] == erwartet and gesehen["server"] == "// alt\n" and gesehen["node_modules"] is False
+    assert not gesehen["bauen"].exists()   # nach dem Ablauf weg
+
+
+def test_schnappschuss_ist_auch_nach_einem_fehler_weg(auftrag, schritte) -> None:
+    schritte.scheitert = "bauen"
+    custom_space.befoerdern(auftrag, im_hintergrund=False, schritte=schritte)
+    assert not Path(schritte.argumente["bauen"][0]).exists()
+
+
+def test_wird_der_auftrag_vor_dem_schnappschuss_ungeprueft_scheitert_der_ablauf(auftrag, schritte, monkeypatch) -> None:
+    echt = custom_space._schnappschuss
+
+    def schnappschuss(ziel: Path) -> Path:
+        _pruefung_setzen(auftrag, {"zustand": "nicht_geprueft", "code_geaendert": True})
+        return echt(ziel)
+
+    monkeypatch.setattr(custom_space, "_schnappschuss", schnappschuss)
+    eintrag = custom_space.befoerdern(auftrag, im_hintergrund=False, schritte=schritte)
+    assert eintrag["zustand"] == "gescheitert" and "App-Test" in eintrag["satz"]
+    assert not any(s in schritte.gesehen for s in ("repo_sichern", "hochladen", "bauen", "starten"))
+
+
+def test_neue_fassung_wird_ungeprueft_die_alte_laeuft_weiter(auftrag, schritte, monkeypatch) -> None:
+    _laufend()
+    echt = custom_space._schnappschuss
+
+    def schnappschuss(ziel: Path) -> Path:
+        _pruefung_setzen(auftrag, {"zustand": "nicht_geprueft", "code_geaendert": True})
+        return echt(ziel)
+
+    monkeypatch.setattr(custom_space, "_schnappschuss", schnappschuss)
+    eintrag = custom_space.befoerdern(auftrag, im_hintergrund=False, schritte=schritte)
+    assert eintrag["zustand"] == "laeuft" and eintrag["marke"] == "v1" and not eintrag.get("neue_fassung")
+    assert eintrag["satz"].startswith("Die neue Fassung ließ sich nicht befördern: ") and "App-Test" in eintrag["satz"]
+    assert schritte.gesehen == []
+
+
+def test_waehrend_eines_zugs_des_vibe_coders_wird_nicht_befoerdert(auftrag, schritte) -> None:
+    from spaces.coding import vibe
+    vibe._sperre.acquire()
+    try:
+        with pytest.raises(custom_space.CustomFehler) as fehler:
+            custom_space.befoerdern(auftrag, im_hintergrund=False, schritte=schritte)
+    finally:
+        vibe._sperre.release()
+    assert str(fehler.value) == "Gerade bessert der Vibe-Coder nach. Bitte danach noch einmal versuchen."
+    assert schritte.gesehen == [] and custom_ablage.eintrag("notizen") is None

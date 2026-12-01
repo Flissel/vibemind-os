@@ -228,6 +228,9 @@ def zug(auftrag_id: str, satz: str, aufrufer: Optional[Aufrufer],
         raise VibeFehler("Nachbessern ist noch nicht angeschlossen. Geändert habe ich nichts.")
     if not _sperre.acquire(blocking=False):
         raise VibeFehler("Gerade läuft schon ein Zug des Vibe-Coders. Bitte kurz warten.")
+    bereit: Optional[Path] = None   # der Ordner, sobald sein Stand vor dem Zug festgehalten ist
+    commit: Optional[str] = None
+    veraendert = False              # der Zug hat Dateien geaendert (auch wenn der Commit danach scheitert)
     try:
         auftrag = pipeline._laden(auftrag_id)
         repariert = aus_schleife and (auftrag.get("pruefung") or {}).get("zustand") == "in_reparatur"
@@ -237,6 +240,7 @@ def zug(auftrag_id: str, satz: str, aufrufer: Optional[Aufrufer],
             raise VibeFehler("Der Lauf baut noch. Nachbessern geht, wenn er fertig ist.")
         o = ordner(auftrag)
         _sicherstellen(o)
+        bereit = o
 
         frueher = verlauf(auftrag_id)["paare"]
         beginn = time.monotonic()
@@ -257,7 +261,7 @@ def zug(auftrag_id: str, satz: str, aufrufer: Optional[Aufrufer],
                 else:
                     befehle.append(befehl(auftrag_id, " ".join(b.split()) if aus_schleife else b))
         dateien = _geaendert(o)
-        commit = None
+        veraendert = bool(dateien)
         if dateien:
             _git(o, "add", "-A")
             _git(o, "commit", "-q", "-m", f"vibe: {satz[:72]}")
@@ -274,11 +278,21 @@ def zug(auftrag_id: str, satz: str, aufrufer: Optional[Aufrufer],
         if hinweis:
             paar["vorschau"] = hinweis
         _merken(auftrag, paar)
-        if commit is not None and not aus_schleife:
-            _als_ungeprueft_merken(auftrag_id)
         return {"auftrag": auftrag_id, **paar}
     finally:
+        # Auch ein Zug, der nach einer Aenderung scheitert, macht den letzten App-Test ungueltig.
+        if not aus_schleife and bereit is not None and (commit is not None or veraendert or _noch_geaendert(bereit)):
+            _als_ungeprueft_merken(auftrag_id)
         _sperre.release()
+
+
+def _noch_geaendert(o: Path) -> bool:
+    """Ist der Arbeitsbaum nach dem Zug unsauber? Laesst es sich nicht feststellen, gilt er als geaendert."""
+    try:
+        return bool(_geaendert(o))
+    except Exception:  # noqa: BLE001 - im Zweifel lieber ungeprueft als faelschlich geprueft
+        logger.warning("Stand der App von %s nach dem Zug nicht lesbar", o.name)
+        return True
 
 
 def _als_ungeprueft_merken(auftrag_id: str) -> None:

@@ -411,6 +411,39 @@ def test_rueckgaengig_macht_die_pruefung_ungeprueft() -> None:
     assert pipeline.stand("c-test-0001")["zustand"] == pipeline.UNGEPRUEFT
 
 
+def test_zug_scheitert_nach_einer_aenderung_die_pruefung_wird_trotzdem_ungeprueft() -> None:
+    _geprueft_fertig()
+
+    def aufrufer(prompt: str, ordner: Path, system: str) -> str:
+        (ordner / "a.txt").write_bytes(b"halb fertig\n")
+        raise RuntimeError("Abbruch mitten im Zug")
+
+    with pytest.raises(RuntimeError, match="mitten im Zug"):
+        vibe.zug("c-test-0001", "Aendere", aufrufer, befehl=lambda *_: {})
+    pruefung = _gespeichert()["pruefung"]
+    assert pruefung["zustand"] == "nicht_geprueft" and pruefung["code_geaendert"] is True
+    assert pipeline.stand("c-test-0001")["zustand"] == pipeline.UNGEPRUEFT
+    assert not vibe._sperre.locked()
+
+
+def test_zug_scheitert_ohne_aenderung_laesst_die_pruefung() -> None:
+    _geprueft_fertig()
+
+    def aufrufer(prompt: str, ordner: Path, system: str) -> str:
+        raise RuntimeError("Abbruch ohne Aenderung")
+
+    with pytest.raises(RuntimeError):
+        vibe.zug("c-test-0001", "Aendere", aufrufer, befehl=lambda *_: {})
+    assert _gespeichert()["pruefung"] == GEPRUEFT
+
+
+def test_vermerk_laesst_die_laufende_schleife_in_ruhe() -> None:
+    laufend = {"zustand": "in_pruefung", "runde": 2, "runden": [], "satz": "Die Prüfung läuft."}
+    _geprueft_fertig(laufend)
+    vibe._als_ungeprueft_merken("c-test-0001")
+    assert _gespeichert()["pruefung"] == laufend
+
+
 def test_merken_scheitert_still(monkeypatch: pytest.MonkeyPatch) -> None:
     _auftrag()
 

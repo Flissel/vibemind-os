@@ -5,8 +5,11 @@ antwortet, und den Eintrag in der Zusatzdatei auf ``laeuft`` setzen. Die einzeln
 ``custom_gitea`` und ``custom_laufzeit``; dieses Modul ist nur die Reihenfolge, die Vorbedingungen, die
 Fehlerbehandlung und der Zustand. Die Schritte sind ueber ``Schritte`` austauschbar (Tests).
 
-Die Vorbedingungen werden geprueft, **bevor** Gitea oder die VM angefasst werden. Pruefen und Platz
-belegen laufen unter einer Modul-Sperre, damit zwei gleichzeitige Aufrufe nicht denselben Platz nehmen.
+Die Vorbedingungen werden geprueft, **bevor** Gitea oder die VM angefasst werden; waehrend eines Zugs des
+Vibe-Coders wird nicht befoerdert. Pruefen und Platz belegen laufen unter einer Modul-Sperre, damit zwei
+gleichzeitige Aufrufe nicht denselben Platz nehmen. Der Ablauf nimmt zuerst einen Schnappschuss des
+Zielordners und prueft danach noch einmal, ob der Auftrag geprueft ist; Hochladen und Bauen sehen nur
+diesen Schnappschuss, so gehoert "geprueft" zum befoerderten Code.
 Im Hintergrund laeuft der Ablauf in einem Daemon-Faden ``custom-<kennung>``.
 
 Nur Standardbibliothek.
@@ -18,6 +21,8 @@ import ipaddress
 import json
 import logging
 import os
+import shutil
+import tempfile
 import threading
 import time
 from contextlib import contextmanager
@@ -33,6 +38,7 @@ GRUND_ADRESSE = "Die Adresse der VM für eigene Spaces ist nicht eingestellt."
 GRUND_LESEN = "Die Liste der eigenen Spaces ist gerade nicht lesbar."
 GRUND_ZIEL = "Der Auftrag hat keinen Zielordner."
 GRUND_VOLL = "Es laufen schon 3 eigene Spaces. Entferne zuerst einen."
+GRUND_VIBE = "Gerade bessert der Vibe-Coder nach. Bitte danach noch einmal versuchen."
 
 SATZ_GITEA = "Code wird in Gitea abgelegt."
 SATZ_BAUEN = "Das Abbild wird gebaut."
@@ -78,13 +84,12 @@ def befoerderbar(sicht: Dict[str, Any]) -> Optional[str]:
     abnahme = sicht.get("abnahme")
     if not isinstance(abnahme, dict) or abnahme.get("zustand") != "fertig":
         return "Die Abnahme des Auftrags ist nicht bestanden."
-    pruefung = sicht.get("pruefung")
-    if pruefung is not None:
-        zustand = pruefung.get("zustand") if isinstance(pruefung, dict) else None
-        if zustand in ("wartet_auf_sandbox", "in_pruefung", "in_reparatur"):
-            return "Der App-Test läuft noch."
-        if zustand != "fertig_zum_testen":
-            return "Der App-Test ist nicht bestanden oder steht noch aus."
+    pruefung = sicht.get("pruefung")   # Pflicht: ohne bestandenen App-Test keine Befoerderung
+    zustand = pruefung.get("zustand") if isinstance(pruefung, dict) else None
+    if zustand in ("wartet_auf_sandbox", "in_pruefung", "in_reparatur"):
+        return "Der App-Test läuft noch."
+    if zustand != "fertig_zum_testen":
+        return "Der App-Test ist nicht bestanden oder steht noch aus."
     if sicht.get("zustand") != "fertig":
         return "Der Auftrag ist noch nicht fertig."
     return None
@@ -173,9 +178,36 @@ def _lesen_geschlossen(kennung: str) -> List[Dict[str, Any]]:
 # --- Befoerdern ------------------------------------------------------------------------------
 
 def _grund(fehler: BaseException, art: str) -> str:
-    if isinstance(fehler, (custom_gitea.GiteaFehler, custom_laufzeit.LaufzeitFehler)):
+    if isinstance(fehler, (custom_gitea.GiteaFehler, custom_laufzeit.LaufzeitFehler, CustomFehler)):
         return str(fehler)
     return f"Die {art} brach ab ({type(fehler).__name__})."
+
+
+def _schnappschuss(ziel: Path) -> Path:
+    """Kopiert ``custom_gitea.dateien(ziel)`` einmal in einen frischen Temp-Ordner (relative Pfade bleiben).
+
+    Hochladen und Bauen sehen nur diesen Stand; eine spaetere Aenderung im Zielordner erreicht sie nicht."""
+    quellen = custom_gitea.dateien(ziel)
+    ordner = Path(tempfile.mkdtemp(prefix="custom-stand-"))
+    try:
+        for quelle in quellen:
+            stelle = ordner / quelle.relative_to(ziel)
+            stelle.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(quelle, stelle)
+    except BaseException:
+        shutil.rmtree(ordner, ignore_errors=True)
+        raise
+    return ordner
+
+
+def _noch_befoerderbar(auftrag_id: str) -> None:
+    """Nach dem Schnappschuss: gilt der Auftrag noch als geprueft? Sonst ``CustomFehler`` mit dem Grund."""
+    try:
+        grund = befoerderbar(pipeline.stand(auftrag_id))
+    except pipeline.PipelineFehler as fehler:
+        grund = str(fehler)
+    if grund:
+        raise CustomFehler(grund)
 
 
 def _melden(kennung: str, **felder: Any) -> None:
@@ -197,13 +229,16 @@ def _ablauf(kennung: str, titel: str, auftrag_id: str, ziel: Path, adresse: str,
     """Die Schritte nach den Pruefungen; endet mit ``laeuft`` oder ``gescheitert``. Eine neue Fassung eines
     laufenden Space laesst die bisherige stehen, solange deren Container noch nicht angefasst ist."""
     angefasst = False   # ab ``starten`` ist der alte Container weg
+    stand: Optional[Path] = None
     try:
+        stand = _schnappschuss(ziel)
+        _noch_befoerderbar(auftrag_id)
         custom_ablage.setzen(kennung, satz=SATZ_GITEA)
         schritte.repo_sichern(kennung, titel)
         marke = schritte.naechste_marke(kennung)
-        schritte.hochladen(ziel, kennung, marke, auftrag_id)
+        schritte.hochladen(stand, kennung, marke, auftrag_id)
         custom_ablage.setzen(kennung, satz=SATZ_BAUEN)
-        schritte.bauen(ziel, kennung, marke)
+        schritte.bauen(stand, kennung, marke)
         custom_ablage.setzen(kennung, satz=SATZ_STARTEN)
         angefasst = True
         schritte.starten(kennung, marke, adresse, port)
@@ -235,6 +270,9 @@ def _ablauf(kennung: str, titel: str, auftrag_id: str, ziel: Path, adresse: str,
             return
         _aufraeumen(kennung, schritte)
         _melden(kennung, zustand="gescheitert", url="", neue_fassung=None, satz=grund)
+    finally:
+        if stand is not None:
+            shutil.rmtree(stand, ignore_errors=True)
 
 
 def _lauf(kennung: str, arbeit: Callable[[], None]) -> None:
@@ -278,6 +316,9 @@ def befoerdern(auftrag_id: str, *, im_hintergrund: bool = True, schritte: Option
             raise CustomFehler(grund)
     except pipeline.PipelineFehler as fehler:
         raise CustomFehler(str(fehler)) from None
+    from spaces.coding import vibe   # erst hier: vibe zieht Sandbox und Vorschau nach
+    if vibe._sperre.locked():
+        raise CustomFehler(GRUND_VIBE)
     ziel_roh = roh["zielordner"]
     ziel = Path(ziel_roh)
     adresse = _adresse()
