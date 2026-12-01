@@ -17,6 +17,10 @@
     <script src="/static/etagen/etagen-flach.js" defer></script>
     <script src="/static/etagen/etagen-ansicht.js" defer></script>
     <style>
+        /* Ausgeblendet, nicht geloescht (Entwurf 01.12.2026): der Code dahinter bleibt.
+           !important, weil manche dieser Elemente eine eigene display-Angabe tragen. */
+        [data-ausgeblendet] { display: none !important; }
+
         * { margin: 0; padding: 0; box-sizing: border-box; }
 
         body {
@@ -1258,28 +1262,31 @@
     <!-- Decisions pane: live Neo4j graph + history list side by side -->
     <div class="ws-pane" id="wsPaneDecisions" data-pane="decisions">
         <div class="ws-pane-header">
-            <h2>&#127914; Decision Theatre <span style="font-size:11px; color:#78909c; font-weight:400; margin-left:8px;" id="wsDtConn">— Graph: wird geprüft</span></h2>
+            <h2>&#127914; Entscheidungen <span style="font-size:11px; color:#78909c; font-weight:400; margin-left:8px;" id="wsDtConn" hidden data-ausgeblendet="2026-12-01">— Graph: wird geprüft</span>
+                <span style="font-size:11px; color:#78909c; font-weight:400; margin-left:8px;">Jeder Satz, den das Gehirn bekommen hat, mit seinem Weg durch die acht Etagen. Klick auf einen Weg öffnet alle Sätze, die ihn genommen haben.</span></h2>
+            <!-- Der alte flache Graph (Cytoscape) mit seinen Knoepfen ist ausgeblendet, nicht geloescht:
+                 die flache Ansicht oeffnet sich jetzt als Zoom aus den Etagen (static/etagen/). -->
             <div class="ws-pane-actions">
-                <span class="badge" id="wsDtCounts">--</span>
-                <input type="text" id="wsDecisionsQuery" placeholder="filter past plans..."
+                <span class="badge" id="wsDtCounts" hidden data-ausgeblendet="2026-12-01">--</span>
+                <input type="text" id="wsDecisionsQuery" hidden data-ausgeblendet="2026-12-01" placeholder="filter past plans..."
                        style="padding:6px 10px; background:#0a0e17;
                               border:1px solid #1e2d3d; color:#e8f0fe;
                               border-radius:4px; font-size:12px; font-family:inherit;"
                        onkeydown="if(event.key==='Enter') wsLoadDecisions()">
-                <button onclick="_wsDtAnsicht = 'neueste'; _wsDtZoomNoetig = true; wsLoadDecisions(); wsDtPoll();"
+                <button id="wsDtRefreshKnopf" hidden data-ausgeblendet="2026-12-01" onclick="_wsDtAnsicht = 'neueste'; _wsDtZoomNoetig = true; wsLoadDecisions(); wsDtPoll();"
                         style="padding:6px 14px; background:#1e2d3d; color:#4fc3f7;
                                border:1px solid #2a3f54; border-radius:4px;
                                cursor:pointer; font-size:12px; font-family:inherit;">
                     Refresh
                 </button>
-                <button id="wsDtAllesKnopf" onclick="_wsDtUmschalten()"
+                <button id="wsDtAllesKnopf" hidden data-ausgeblendet="2026-12-01" onclick="_wsDtUmschalten()"
                         title="Zwischen den neuesten Sätzen und dem ganzen Graphen wechseln"
                         style="padding:6px 14px; background:#1e2d3d; color:#4fc3f7;
                                border:1px solid #2a3f54; border-radius:4px;
                                cursor:pointer; font-size:12px; font-family:inherit;">
                     Alles zeigen
                 </button>
-                <button id="wsEtagenKnopf" onclick="_wsEtagenUmschalten()"
+                <button id="wsEtagenKnopf" hidden data-ausgeblendet="2026-12-01" onclick="_wsEtagenUmschalten()"
                         title="Dieselben Sätze als Etagen in 3D: Höhe = Stufe, Breite = Art des Wegs, Tiefe = Bereich"
                         style="padding:6px 14px; background:#1e2d3d; color:#4fc3f7;
                                border:1px solid #2a3f54; border-radius:4px;
@@ -1289,20 +1296,20 @@
             </div>
         </div>
         <div class="ws-pane-body" id="wsDecisionsBody"
-             style="display:grid; grid-template-columns: 1fr 420px; gap:12px; padding:0;">
+             style="display:grid; grid-template-columns: 1fr; gap:0; padding:0;">
             <!-- Left: Live Cytoscape graph -->
             <div style="display:flex; flex-direction:column; min-height:0;
                         background:radial-gradient(circle, #0d1420 0%, #060a14 100%);
                         border-right:1px solid #1e2d3d; position:relative;">
-                <div id="wsDtGraph" style="flex:1; min-height:0;"></div>
+                <div id="wsDtGraph" hidden data-ausgeblendet="2026-12-01" style="flex:1; min-height:0;"></div>
                 <!-- Etagen-Ansicht (static/etagen/): entsteht erst beim Oeffnen, wird beim Schliessen freigegeben -->
-                <div id="wsEtagen" style="display:none; flex:1; min-height:0; position:relative;"></div>
-                <div id="wsDtEmpty" class="ws-empty" style="position:absolute;
+                <div id="wsEtagen" style="flex:1; min-height:0; position:relative;"></div>
+                <div id="wsDtEmpty" hidden data-ausgeblendet="2026-12-01" class="ws-empty" style="position:absolute;
                      top:50%; left:50%; transform:translate(-50%,-50%);
                      pointer-events:none;">
                     Decision graph populates as plans run.
                 </div>
-                <div id="wsDtLegende" style="font-size:9px; color:#546e7a; padding:6px 12px;
+                <div id="wsDtLegende" hidden data-ausgeblendet="2026-12-01" style="font-size:9px; color:#546e7a; padding:6px 12px;
                             border-top:1px solid #1e2d3d; font-family:monospace;
                             display:flex; gap:14px; justify-content:flex-start;">
                     <span><span style="color:#4fc3f7;">●</span> cluster</span>
@@ -1316,7 +1323,7 @@
                 </div>
             </div>
             <!-- Right: neueste Saetze (aus der Graph-Abfrage), darunter alte Plaene -->
-            <div id="wsDecisionsList" style="overflow-y:auto; padding:18px 18px 18px 0; min-height:0;">
+            <div id="wsDecisionsList" hidden data-ausgeblendet="2026-12-01" style="overflow-y:auto; padding:18px 18px 18px 0; min-height:0;">
                 <div id="wsSatzListe"><div class="ws-empty">Noch keine Sätze.</div></div>
                 <details id="wsAltePlaene" style="margin-top:14px;">
                     <summary style="cursor:pointer; color:#78909c; font-size:11px;">Ältere Pläne (Gedächtnis)</summary>
@@ -3711,8 +3718,8 @@ function _galaxyTick() {
                 `${stats.clusters || 0}c/${stats.plans || 0}p/${stats.dispatches || 0}d/${stats.entscheidungen || 0}e`
                 + (data.neo4j_connected === true ? '' : ' ⚡');
             document.getElementById('galaxyClusterCount').title = _graphZustand(data).text;
-            const decBadge = document.getElementById('wsBadgeDec');
-            if (decBadge) decBadge.textContent = stats.entscheidungen || 0;
+            // Den Zaehler am Reiter Decisions schreibt _wsBadgeEntscheidungen (alle Saetze der
+            // letzten 24 Stunden); diese Abfrage kennt hoechstens 50.
             // Always show when nodes are present, hide only when truly empty
             const sec = document.getElementById('galaxySection');
             if (sec) {
@@ -4011,11 +4018,11 @@ function wsSwitchTab(name) {
         if (name === 'routing')   wsMountRouting();
         if (name === 'kg')        wsKgInit();
         if (name === 'decisions') {
-            wsLoadDecisions();
-            // Beim Oeffnen auf die neuesten Saetze heranzoomen (Freigabe 24.11.2026).
-            _wsDtAnsicht = 'neueste'; _wsDtZoomNoetig = true;
-            if (_wsEtagenAn) _wsEtagenZeigen(true);
-            if (_wsDtPollHandle) wsDtPoll(); else _wsDtPollStart();
+            // Entwurf 01.12.2026: der Reiter oeffnet mit den Etagen. Die Ansicht laedt ihre Daten
+            // selbst (bis sieben Tage); der alte flache Graph und sein 4-Sekunden-Takt gegen die
+            // Abfrage mit hoechstens 50 Saetzen werden nicht mehr gestartet.
+            if (window.EtagenAnsicht) window.EtagenAnsicht.oeffnen(document.getElementById('wsEtagen'));
+            _wsBadgeEntscheidungen();
         }
         if (name === 'self')      wsLoadSelf();
         if (name === 'events')    { wsLoadEvents(); _wsLiveStartSse(); }
@@ -4805,7 +4812,21 @@ function _wsEsc(s) {
 }
 
 // Periodic badge refresh (low-frequency)
+// Zaehler am Reiter Decisions: Saetze der letzten 24 Stunden. Unbekannt (Graph nicht verbunden): Strich.
+async function _wsBadgeEntscheidungen() {
+    const el = document.getElementById('wsBadgeDec');
+    if (!el) return;
+    try {
+        const r = await fetch('/api/decision_graph/etagen?seit_s=86400&limit=1');
+        const d = await r.json();
+        el.textContent = (r.ok && typeof d.gesamt === 'number') ? d.gesamt : '–';
+        el.title = 'Sätze der letzten 24 Stunden';
+    } catch (e) { el.textContent = '–'; }
+}
+setInterval(() => { if (document.visibilityState === 'visible') _wsBadgeEntscheidungen(); }, 60000);
+
 async function _wsRefreshBadges() {
+    _wsBadgeEntscheidungen();
     try {
         const r = await fetch('/api/kg/stats');
         const d = await r.json();

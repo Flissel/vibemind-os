@@ -183,3 +183,47 @@ def test_die_ansicht_entschaerft_nicht_doppelt_und_kennt_den_text_der_stufen():
     assert "data-zurueck" in ansicht and "data-mehr" in ansicht
     liesmich = (STATISCH / "LIESMICH.md").read_text(encoding="utf-8")
     assert "etagen-flach.js" in liesmich and "/api/decision_graph/etagen" in liesmich
+
+
+# ── Reiter "Decisions": Etagen als Einstieg, der alte flache Graph ausgeblendet ───────────
+
+def _element(seite: str, kennung: str) -> str:
+    stelle = seite.index(f'id="{kennung}"')
+    return seite[seite.rindex("<", 0, stelle): seite.index(">", stelle) + 1]
+
+
+@pytest.mark.parametrize("kennung", [
+    "wsDecisionsQuery", "wsDtRefreshKnopf", "wsDtAllesKnopf", "wsEtagenKnopf", "wsDtGraph", "wsDtEmpty",
+    "wsDtLegende", "wsDecisionsList", "wsDtConn", "wsDtCounts",
+])
+def test_der_alte_flache_graph_ist_ausgeblendet_nicht_geloescht(kennung):
+    kopf = _element(SEITE.read_text(encoding="utf-8"), kennung)
+    assert " hidden" in kopf and 'data-ausgeblendet="2026-12-01"' in kopf
+
+
+def test_ausgeblendetes_bleibt_auch_mit_eigener_display_angabe_unsichtbar():
+    seite = SEITE.read_text(encoding="utf-8")
+    assert "[data-ausgeblendet] { display: none !important; }" in seite
+
+
+def test_die_etagen_sind_sichtbar_und_die_buehne_hat_eine_spalte():
+    seite = SEITE.read_text(encoding="utf-8")
+    etagen = _element(seite, "wsEtagen")
+    assert "display:none" not in etagen and " hidden" not in etagen
+    assert "grid-template-columns: 1fr;" in _element(seite, "wsDecisionsBody")
+    assert "Klick auf einen Weg öffnet alle Sätze, die ihn genommen haben." in seite
+
+
+def test_decisions_oeffnet_die_etagen_und_fragt_den_alten_graphen_nicht_mehr_ab():
+    seite = SEITE.read_text(encoding="utf-8")
+    zweig = seite[seite.index("if (name === 'decisions')"): seite.index("if (name === 'self')")]
+    assert "EtagenAnsicht.oeffnen" in zweig and "_wsDtPollStart" not in zweig and "wsLoadDecisions" not in zweig
+    assert "function wsLoadDecisions" in seite and "function _wsDtPollStart" in seite      # Code bleibt
+    assert "function _wsEtagenUmschalten" in seite
+
+
+def test_der_zaehler_am_reiter_zaehlt_die_saetze_der_letzten_24_stunden():
+    seite = SEITE.read_text(encoding="utf-8")
+    assert "/api/decision_graph/etagen?seit_s=86400&limit=1" in seite
+    # Die alte Abfrage (hoechstens 50 Saetze) schreibt den Zaehler nicht mehr.
+    assert "decBadge.textContent = stats.entscheidungen" not in seite
