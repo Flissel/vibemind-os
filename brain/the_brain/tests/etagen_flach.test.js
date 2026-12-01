@@ -122,3 +122,111 @@ test('Stufe 2: mehr als 200 Saetze zeigen 200 und den Rest als Knopf', () => {
 test('Stufe 2: ohne Gruppe ein ehrlicher Hinweis', () => {
   assert.match(F.weg(null, { jetztS: 200 }), /Dieser Weg ist in der Auswahl nicht mehr enthalten/);
 });
+
+// ── Stufe 3: ein Satz als Kette ──────────────────────────────────────────────────────────
+const befehl = z => L.befehleAusZeilen({ zeilen: [z] })[0];
+const BAUM = { zeile: GEMESSEN, plan: { id: 'plan_abcdef12', ok: false, hop_count: 2 }, bereichs_spur: null, schritte: [
+  { step_id: 's1', capability: 'kontakt_suchen', target: 'mcp:x', ok: true, elapsed_s: 0.4, werkzeuge: [] },
+  { step_id: 's2', capability: 'mail_entwurf', target: 'mcp:x', ok: false, elapsed_s: 0.9,
+    werkzeuge: [{ tool: 'entwurf_schreiben', kind: 'mcp', mcp_server: 'x', elapsed_ms: 700, incomplete: true,
+                  approval_status: 'requested', risk_level: 'heikel' }] }] };
+const EINORDNUNG_FEHLER = zeile({ trace_id: 'a0000004', etage: 'einordnung', stufe: 'no-plan', weg: 'no-plan',
+  plan_id: null, hop_anzahl: 0, hop_ms: null, faehigkeit: '', schritte: 0,
+  stufen_etage: ['eingang', 'muster', 'einordnung', 'ergebnis'],
+  stufen_station: ['ideas', 'kein-treffer', 'no-plan', 'fehler'], stufen_ms: [3, 1, 240, -1] });
+
+test('Kette: Schritte stehen an der Stelle der Ausfuehrung, der erste gescheiterte ist die Fehlerstelle', () => {
+  const k = L.satzKette(befehl(GEMESSEN), BAUM);
+  assert.deepEqual(k.kaesten.map(x => x.art), ['etage', 'etage', 'etage', 'etage', 'schritt', 'schritt', 'etage', 'ergebnis']);
+  assert.equal(k.kaesten[k.fehlerStelle].titel, 'mail_entwurf'); assert.equal(k.hinweis, '');
+  assert.equal(k.kaesten[4].ms, 400); assert.equal(k.kaesten[4].unter, 'mcp:x'); assert.equal(k.kaesten[4].ok, true);
+});
+
+test('Kette: Etagen tragen Namen, Station und Dauer aus dem Weg', () => {
+  const k = L.satzKette(befehl(GEMESSEN), BAUM).kaesten;
+  assert.deepEqual([k[2].titel, k[2].unter, k[2].ms], ['4 Einordnung', 'sales_kontakt', 240]);
+  assert.equal(k[1].ohneTreffer, true); assert.equal(k[7].titel, '8 Ergebnis');
+});
+
+test('Kette: Werkzeuge zeigen nur Gespeichertes, kein Erfolgszeichen', () => {
+  const w = L.satzKette(befehl(GEMESSEN), BAUM).kaesten[5].werkzeuge[0];
+  assert.equal(w.name, 'entwurf_schreiben'); assert.equal(w.ms, 700);
+  assert.equal(w.zusatz, 'unvollständig · Freigabe: requested · Risiko: heikel'); assert.ok(!('ok' in w));
+  const ohne = JSON.parse(JSON.stringify(BAUM));
+  ohne.schritte[1].werkzeuge[0] = { tool: 't', elapsed_ms: null, incomplete: false, approval_status: 'none', risk_level: 'none' };
+  assert.equal(L.satzKette(befehl(GEMESSEN), ohne).kaesten[5].werkzeuge[0].zusatz, '');
+});
+
+test('Kette: ohne Schritte im Baum bleibt der Kasten der Etage Ausfuehrung', () => {
+  const k = L.satzKette(befehl(GEMESSEN), Object.assign({}, BAUM, { schritte: [] }));
+  assert.deepEqual(k.kaesten.map(x => x.art), ['etage', 'etage', 'etage', 'etage', 'etage', 'etage', 'ergebnis']);
+  assert.equal(k.kaesten[4].titel, '6 Ausführung');
+});
+
+test('Kette: Fehler ohne Schritte zeigt auf die entscheidende Etage', () => {
+  const k = L.satzKette(befehl(EINORDNUNG_FEHLER), { zeile: EINORDNUNG_FEHLER, plan: null, schritte: [], bereichs_spur: null });
+  assert.equal(k.kaesten[k.fehlerStelle].titel, '4 Einordnung');
+});
+
+test('Kette: Fehler ohne erkennbare Stelle sagt es', () => {
+  const alleOk = Object.assign({}, BAUM, { schritte: BAUM.schritte.map(s => Object.assign({}, s, { ok: true })) });
+  const k = L.satzKette(befehl(GEMESSEN), alleOk);
+  assert.equal(k.fehlerStelle, null); assert.equal(k.hinweis, 'Stelle des Fehlers nicht gespeichert');
+});
+
+test('Kette: kein Fehler, keine Fehlerstelle und kein Hinweis', () => {
+  const k = L.satzKette(befehl(zeile({ ausgang: 'erledigt', ok: true })), Object.assign({}, BAUM, { schritte: [] }));
+  assert.equal(k.fehlerStelle, null); assert.equal(k.hinweis, '');
+});
+
+test('Kette: ohne Baum nur die Etagen und der Hinweis, keine geratene Fehlerstelle', () => {
+  const k = L.satzKette(befehl(EINORDNUNG_FEHLER), null);
+  assert.equal(k.hinweis, 'Schritte nicht geladen'); assert.equal(k.fehlerStelle, null);
+  assert.ok(k.kaesten.every(x => x.art !== 'schritt'));
+});
+
+test('Stufe 3: Kopf, rote Stelle, Rueckmeldung im Wortlaut, Platz fuer den Bereich', () => {
+  const html = F.satz(befehl(GEMESSEN), BAUM, { jetztS: 200 });
+  assert.match(html, /data-zurueck[^>]*>← Weg/); assert.match(html, /„erfundener Satz eins“/);
+  assert.match(html, /von ideas nach sales/); assert.match(html, /Ausgang: <span[^>]*>Fehler<\/span>/);
+  assert.equal((html.match(/etg-rot/g) || []).length, 1);
+  assert.match(html, /Rückmeldung an den Nutzer/); assert.match(html, /„erfundene Rückmeldung an den Nutzer“/);
+  assert.match(html, /Was der Bereich daraus gemacht hat/); assert.match(html, /Der Bereich hat nichts zurückgemeldet\./);
+});
+
+test('Stufe 3: Schritte mit Erfolg und Dauer, Werkzeuge ohne Erfolgszeichen', () => {
+  const html = F.satz(befehl(GEMESSEN), BAUM, { jetztS: 200 });
+  assert.match(html, /kontakt_suchen[\s\S]*?✓/); assert.match(html, /mail_entwurf[\s\S]*?✗/);
+  assert.match(html, /entwurf_schreiben · 700 ms · unvollständig · Freigabe: requested · Risiko: heikel/);
+});
+
+test('Stufe 3: gekuerzte Rueckmeldung nennt die echte Laenge', () => {
+  const html = F.satz(befehl(zeile({ rueckmeldung: 'a'.repeat(600), rueckmeldung_laenge: 1500 })), BAUM, { jetztS: 200 });
+  assert.match(html, /gekürzt, 1500 Zeichen insgesamt/); assert.ok(html.includes('a'.repeat(600)));
+});
+
+test('Stufe 3: fehlende Rueckmeldung steht als Wort da', () => {
+  assert.match(F.satz(befehl(zeile({ rueckmeldung: null, rueckmeldung_laenge: null })), BAUM, { jetztS: 200 }), /nicht gespeichert/);
+});
+
+test('Stufe 3: ein Satz ohne Bereich hat keinen Bereichs-Block', () => {
+  const html = F.satz(befehl(zeile({ bereich: null })), BAUM, { jetztS: 200 });
+  assert.ok(!/Was der Bereich daraus gemacht hat/.test(html));
+});
+
+test('Stufe 3: ohne Baum nur die Etagen und der Hinweis', () => {
+  const html = F.satz(befehl(GEMESSEN), null, { jetztS: 200 });
+  assert.match(html, /Schritte nicht geladen/); assert.ok(!/etg-rot/.test(html));
+});
+
+test('Stufe 3: Fehler ohne erkennbare Stelle steht als Satz da', () => {
+  const alleOk = Object.assign({}, BAUM, { schritte: BAUM.schritte.map(s => Object.assign({}, s, { ok: true })) });
+  assert.match(F.satz(befehl(GEMESSEN), alleOk, { jetztS: 200 }), /Stelle des Fehlers nicht gespeichert/);
+});
+
+test('Stufe 3: HTML in Faehigkeit, Ziel, Werkzeugname und Rueckmeldung wird nicht ausgefuehrt', () => {
+  const boese = JSON.parse(JSON.stringify(BAUM));
+  boese.schritte[0].capability = '<b>x</b>'; boese.schritte[0].target = '<u>z</u>'; boese.schritte[1].werkzeuge[0].tool = '<i>y</i>';
+  const html = F.satz(befehl(zeile({ rueckmeldung: '<script>r</script>' })), boese, { jetztS: 200 });
+  ['<b>x</b>', '<u>z</u>', '<i>y</i>', '<script>'].forEach(x => assert.ok(!html.includes(x), x));
+});

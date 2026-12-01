@@ -278,6 +278,55 @@
     return { kopf: zellen(gruppe && gruppe.weg), zeilen: befehle.map(b => ({ befehl: b, zellen: zellen(b.weg) })) };
   }
 
+  // Stufe 3 der Ansicht: ein Satz als Kette von Kaesten. `baum` = Antwort von
+  // /api/decision_graph/satz/<spur> oder null (noch nicht geladen, Abfrage gescheitert).
+  //   Kasten 'etage'    Name der Etage, Station, Dauer
+  //   Kasten 'schritt'  Faehigkeit, Ziel, Dauer, ok, darunter die Werkzeugaufrufe
+  //   Kasten 'ergebnis' am Ende
+  // Werkzeuge bekommen kein Zeichen fuer Erfolg: der Graph speichert ihn nicht.
+  // fehlerStelle: Index des ersten gescheiterten Schritts; ohne Schritte die Etage, die entschied,
+  // wenn der Ausgang Fehler ist. Sonst null - geraten wird nicht.
+  function satzKette(befehl, baum) {
+    const namen = id => (ETAGEN.find(e => e.id === id) || { name: id }).name;
+    const schritte = baum && Array.isArray(baum.schritte) ? baum.schritte.filter(s => s && typeof s === 'object') : [];
+    const schrittKaesten = schritte.map((s, i) => ({
+      art: 'schritt', titel: String(s.capability || 'Schritt ' + (i + 1)), unter: String(s.target || ''),
+      ms: zahl(s.elapsed_s) !== null ? Math.round(s.elapsed_s * 1000) : null,
+      ok: typeof s.ok === 'boolean' ? s.ok : null,
+      werkzeuge: (Array.isArray(s.werkzeuge) ? s.werkzeuge : []).filter(w => w && typeof w === 'object').map(w => {
+        const zusatz = [];
+        if (w.incomplete) zusatz.push('unvollständig');
+        if (w.approval_status && w.approval_status !== 'none') zusatz.push('Freigabe: ' + w.approval_status);
+        if (w.risk_level && w.risk_level !== 'none') zusatz.push('Risiko: ' + w.risk_level);
+        return { name: String(w.tool || '?'), ms: zahl(w.elapsed_ms), zusatz: zusatz.join(' · ') };
+      }),
+    }));
+    const kaesten = [];
+    let gesetzt = !schrittKaesten.length;
+    const setzen = () => { if (!gesetzt) { schrittKaesten.forEach(k => kaesten.push(k)); gesetzt = true; } };
+    ((befehl && befehl.weg) || []).forEach(p => {
+      if (p.etage === 'ausfuehrung' && schrittKaesten.length) { setzen(); return; }
+      if (p.etage === 'pruefung' || p.etage === 'ergebnis') setzen();     // Weg ohne Etage Ausfuehrung
+      const kasten = { art: p.etage === 'ergebnis' ? 'ergebnis' : 'etage', etage: p.etage, titel: namen(p.etage),
+                       unter: p.ohneTreffer ? 'kein Treffer' : String(p.station || ''),
+                       ms: typeof p.ms === 'number' ? p.ms : null, ok: null };
+      if (p.ohneTreffer) kasten.ohneTreffer = true;
+      if (p.farbe) kasten.farbe = p.farbe;
+      kaesten.push(kasten);
+    });
+    setzen();
+    if (!baum) return { kaesten, fehlerStelle: null, hinweis: 'Schritte nicht geladen' };
+    let fehlerStelle = kaesten.findIndex(k => k.art === 'schritt' && k.ok === false);
+    if (fehlerStelle < 0) fehlerStelle = null;
+    const fehler = befehl && befehl.ausgang === 'fehler';
+    if (fehlerStelle === null && fehler && !schrittKaesten.length) {
+      const entschied = befehl.art === 'unbekannt' ? 'einordnung' : befehl.art;
+      const stelle = kaesten.findIndex(k => k.art === 'etage' && k.etage === entschied);
+      if (stelle >= 0) fehlerStelle = stelle;
+    }
+    return { kaesten, fehlerStelle, hinweis: fehler && fehlerStelle === null ? 'Stelle des Fehlers nicht gespeichert' : '' };
+  }
+
   // Spuren (Breite): je entscheidender Station ein Platz zwischen -0.5 und 0.5, nach Art gruppiert.
   function spuren(befehle) {
     const jeArt = {};
@@ -351,7 +400,7 @@
     return 'vor ' + Math.floor(s / 86400) + ' T';
   }
 
-  return { ETAGEN, ARTEN, AUSGAENGE, OHNE_BEREICH, FENSTER, befehleAus, befehleAusZeilen, zaehlText, urteilZahlen, wegZeilen,
+  return { ETAGEN, ARTEN, AUSGAENGE, OHNE_BEREICH, FENSTER, befehleAus, befehleAusZeilen, zaehlText, urteilZahlen, wegZeilen, satzKette,
            filtern, buendeln, spuren, bahnen,
            dauerText, alterText, quoteText, wissenListe, EINGABE_NAMEN };
 });

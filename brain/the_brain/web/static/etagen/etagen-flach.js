@@ -98,5 +98,49 @@
       '</tbody></table>' + (rest > 0 ? '<a class="etg-mehr" data-mehr>weitere ' + rest + ' zeigen</a>' : '');
   }
 
-  return { esc, satzText, vonNach, rueckmeldung, weg };
+  function kastenHtml(k, rot, farbe) {
+    const zeichen = k.ok === true ? ' ✓' : k.ok === false ? ' ✗' : '';
+    const dauer = typeof k.ms === 'number' ? esc(L.dauerText(k.ms)) : '';
+    const werkzeuge = (k.werkzeuge || []).map(w => '<div class="etg-werkzeug">└ ' + esc(w.name) +
+      (typeof w.ms === 'number' ? ' · ' + esc(L.dauerText(w.ms)) : '') + (w.zusatz ? ' · ' + esc(w.zusatz) : '') + '</div>').join('');
+    return '<div class="etg-kasten' + (rot ? ' etg-rot' : '') + (k.ohneTreffer ? ' etg-gedaempft' : '') + '"' +
+      (rot ? '' : ' style="border-color:' + esc(k.farbe || farbe) + '"') + '><b>' + esc(k.titel) + '</b>' +
+      (k.unter ? '<div class="etg-klein">' + esc(k.unter) + '</div>' : '') +
+      (dauer || zeichen ? '<div class="etg-klein">' + dauer + zeichen + '</div>' : '') + werkzeuge + '</div>';
+  }
+
+  // Stufe 3: ein Satz flach. baum = Antwort von /api/decision_graph/satz/<spur> oder null. opt = { jetztS }.
+  function satz(befehl, baum, opt) {
+    const o = opt || {};
+    if (!befehl) {
+      return '<div class="etg-flach-kopf"><a data-zurueck>← Weg</a>' +
+        '<p class="etg-klein">Dieser Satz ist in der Auswahl nicht mehr enthalten.</p></div>';
+    }
+    const jetzt = o.jetztS || Date.now() / 1000;
+    const art = L.ARTEN[befehl.art] || L.ARTEN.unbekannt;
+    const ausgang = L.AUSGAENGE[befehl.ausgang] || { name: befehl.ausgang, farbe: '#b0bec5' };
+    const kette = L.satzKette(befehl, baum);
+    const kopf = '<div class="etg-flach-kopf"><a data-zurueck>← Weg</a><h3>' + satzText(befehl) + '</h3>' +
+      '<div class="etg-klein">' + esc(L.alterText(befehl.ts, jetzt)) + ' · ' + vonNach(befehl) + ' · gesamt ' +
+      esc(L.dauerText(befehl.dauerMs)) + ' · <span style="color:' + art.farbe + '">' + esc(art.name) +
+      '</span> · Ausgang: <span style="color:' + ausgang.farbe + '">' + esc(ausgang.name) + '</span></div></div>';
+    const kaesten = '<div class="etg-kaesten">' + kette.kaesten.map((k, i) =>
+      kastenHtml(k, i === kette.fehlerStelle, art.farbe)).join('<span class="etg-pfeil">→</span>') + '</div>' +
+      (kette.hinweis ? '<p class="etg-klein">' + esc(kette.hinweis) + '</p>' : '');
+
+    const gekuerzt = befehl.rueckmeldung && typeof befehl.rueckmeldungLaenge === 'number' &&
+      befehl.rueckmeldungLaenge > befehl.rueckmeldung.length
+      ? '<div class="etg-klein">gekürzt, ' + befehl.rueckmeldungLaenge + ' Zeichen insgesamt</div>' : '';
+    const rueck = '<div class="etg-block"><h4>Rückmeldung an den Nutzer</h4><div class="etg-rueck">' +
+      rueckmeldung(befehl, false) + '</div>' + gekuerzt + '</div>';
+    // Baustufe B fuellt baum.bereichs_spur; bis dahin steht hier ehrlich, dass nichts gemeldet ist.
+    const bereich = befehl.bereich ? '<div class="etg-block"><h4>Was der Bereich daraus gemacht hat</h4>' +
+      '<div class="etg-klein">Der Bereich hat nichts zurückgemeldet.</div></div>' : '';
+    const messung = '<p class="etg-klein">' + (befehl.gemessen
+      ? 'Dauer je Stufe vom Gehirn gemessen. Die Prüfung läuft innerhalb der Ausführung und hat keine eigene Zeit.'
+      : 'Älterer Satz ohne Stufen-Protokoll: nur die entscheidende Etage ist bekannt, ohne Dauer je Stufe.') + '</p>';
+    return kopf + kaesten + rueck + bereich + messung;
+  }
+
+  return { esc, satzText, vonNach, rueckmeldung, weg, satz };
 });
