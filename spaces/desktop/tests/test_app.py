@@ -285,6 +285,68 @@ class AppTests(unittest.TestCase):
         self.darueber = "Geheimer Titel – Bank"
         self.assertEqual(self.app_aufruf(programm="chrome", modus="vorholen")["verdeckt_von"], "einem anderen Programm")
 
+    # ─── "vorholen" als Schritt einer laufenden Aufgabe (die Schleife holt ihr Zielprogramm nach vorn) ──
+
+    def _aufgabe(self) -> str:
+        return self.server.call_tool("desktop_task_start", {"task": "Zielprogramm"})["id"]
+
+    def _vorholen(self, kennung, programm="chrome", **mehr):
+        return self.server.call_tool(
+            "desktop_task_step", {"task_id": kennung, "action": "vorholen", "programm": programm, **mehr})["schritt"]
+
+    def test_schritt_vorholen_holt_ein_offenes_fenster_nach_vorn_ohne_blick(self) -> None:
+        kennung = self._aufgabe()
+        s = self._vorholen(kennung, why="Zielprogramm nach vorn holen")
+        self.assertEqual((s["art"], s["ok"], s["echt"], s["meldung"]), ("vorholen", True, True, "vorgeholt"))
+        self.assertEqual(s["angaben"], {"programm": "chrome", "warum": "Zielprogramm nach vorn holen"})
+        self.assertEqual((self.vorgeholt, self.gestartet), ([12], []))   # das freie Fenster, nicht das gesperrte
+        self.assertEqual(self.buch(kennung)["zustand"], "laeuft")
+
+    def test_schritt_vorholen_startet_nie(self) -> None:
+        kennung = self._aufgabe()
+        s = self._vorholen(kennung, programm="editor")   # kein Editor-Fenster offen
+        self.assertEqual((s["ok"], s["echt"], s["meldung"]), (False, True, "nicht_offen"))
+        self.assertEqual((self.vorgeholt, self.gestartet), ([], []))
+
+    def test_schritt_vorholen_holt_kein_gesperrtes_fenster_nach_vorn(self) -> None:
+        self.liste = [{"hwnd": 11, "titel": "Bei Beispielbank anmelden", "programm": "chrome"}]
+        kennung = self._aufgabe()
+        s = self._vorholen(kennung)
+        self.assertEqual((s["ok"], s["meldung"]), (False, "nicht_offen"))
+        self.assertEqual(self.vorgeholt, [])
+
+    def test_schritt_vorholen_meldet_wenn_windows_es_nicht_laesst_und_wenn_etwas_darueber_liegt(self) -> None:
+        kennung = self._aufgabe()
+        self.vorn_klappt = False
+        s = self._vorholen(kennung)
+        self.assertEqual((s["ok"], s["meldung"]), (False, "nicht_vorn"))
+        self.vorn_klappt, self.darueber = True, "electron"
+        s = self._vorholen(kennung)
+        self.assertEqual((s["ok"], s["meldung"]), (True, "vorgeholt, verdeckt von electron"))
+
+    def test_schritt_vorholen_im_trockenlauf_und_mit_falschen_angaben(self) -> None:
+        kennung = self._aufgabe()
+        for angaben in ({"programm": "rechner"}, {"programm": None}, {}, {"programm": "chrome", "x": 1}):
+            with self.assertRaisesRegex(self.server.ToolError, "^eingabe_ungueltig"):
+                self.server.call_tool("desktop_task_step", {"task_id": kennung, "action": "vorholen", **angaben})
+        self.assertEqual(self.buch(kennung)["schritte"], [])
+        del os.environ["VIBEMIND_DESKTOP_AUSFUEHREN"]
+        s = self._vorholen(kennung)
+        self.assertEqual((s["ok"], s["echt"]), (True, False))
+        self.assertTrue(s["meldung"].startswith("trocken"))
+        self.assertEqual(self.vorgeholt, [])
+
+    def test_schritt_vorholen_braucht_mit_schalter_einen_beleg_und_haelt_bei_not_aus(self) -> None:
+        kennung = self._aufgabe()
+        Path(self.ordner.name, "STOP").write_text("", encoding="utf-8")
+        with self.assertRaisesRegex(self.server.ToolError, "^not_aus"):
+            self._vorholen(kennung)
+        Path(self.ordner.name, "STOP").unlink()
+        self._mit_schalter()
+        with self.assertRaisesRegex(self.server.ToolError, "^nur_getippt: "):
+            self._vorholen(kennung)
+        self.assertEqual(self.vorgeholt, [])
+
     def test_taskleiste_zaehlt_nicht_als_explorer_fenster(self) -> None:
         stand = self.app_aufruf(programm="explorer", modus="oeffnen")
         self.assertEqual(stand["getan"], "gestartet")
