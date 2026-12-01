@@ -1159,7 +1159,8 @@ def test_schlusslauf_in_falscher_form_schreibt_das_dokument_trotzdem(monkeypatch
 
 def test_schluss_pruefen_und_rueckweg_grenzen() -> None:
     gut, satz = dok.schluss_pruefen('```json\n{"kurzfassung": ["x"], "ueberschriften": ["## Eins", "Zwei"]}\n```', 2)
-    assert satz == "" and gut == {"kurzfassung": ["x"], "ueberschriften": ["Eins", "Zwei"]}
+    assert satz == "" and gut == {"kurzfassung": ["x"], "ueberschriften": ["Eins", "Zwei"], "reihenfolge": None,
+                                  "einleitung": None, "hinweise": []}
     assert dok.schluss_pruefen("", 2)[0] is None and dok.schluss_pruefen(None, 2)[0] is None
     assert dok.schluss_pruefen(json.dumps({"kurzfassung": ["x"], "ueberschriften": ["Eins\nzwei", "Drei"]}), 2)[0] is None
     assert dok.laeufe_fuer(1) == 1 and dok.laeufe_fuer(2) == 3 and dok.laeufe_fuer(7) == 8
@@ -1440,3 +1441,61 @@ def test_white_paper_lesen_mit_nummer(satz, argumente) -> None:
 
     treffer = loese(satz, KONTEXT)
     assert treffer["ereignis"] == "idea.whitepaper_lesen" and treffer["argumente"] == argumente
+
+
+# ── Schlusslauf: Reihenfolge, knappe Ueberschriften, Einleitung ──────────
+
+def test_schlusslauf_ordnet_kapitel_kuerzt_ueberschriften_und_schreibt_die_einleitung(monkeypatch) -> None:
+    ideen, bauen, schluss = _kette_bis_schluss(monkeypatch)
+    ergebnis = json.dumps({"kurzfassung": ["Worum es geht."],
+                           "ueberschriften": ["Bühne und Licht von Stadtfest", "Geld: Zusagen und Recherche"],
+                           "reihenfolge": [2, 1],
+                           "einleitung": "Das Fest findet im Juni statt und ist für die ganze Straße gedacht."})
+    p = dok.verarbeiten(_auftrag(schluss, ergebnis, "f0000003", "s1/schluss"), **bauen(None))
+    assert p["rueckweg"] == "geschrieben" and "blieb" not in p["meldung"]
+    ((_, argumente),) = ideen.aufrufe
+    text = argumente["content"]
+    assert "3. Geld: Zusagen und Recherche\n4. Bühne und Licht\n" in text          # Verzeichnis in neuer Reihenfolge
+    assert text.index("## Geld: Zusagen und Recherche") < text.index("## Bühne und Licht")
+    assert "von Stadtfest" not in text.split("## Kurzfassung")[1]                  # der Bubble-Name ist weg
+    einleitung = text.split("## Einleitung")[1].split("## ")[0]
+    assert "*Aus der Wurzelkarte „Stadtfest Überblick“.*" in einleitung
+    assert "Das Fest findet im Juni statt" in einleitung and "Ein Fest für die ganze Straße im Juni." not in einleitung
+    assert "*Grundlage: „Sponsoren“.*" in text                                     # die Grundlage wandert mit
+
+
+@pytest.mark.parametrize("zusatz, hinweis", [
+    ({"reihenfolge": [1, 1]}, "Die Reihenfolge der Kapitel blieb, wie sie war."),
+    ({"reihenfolge": [1, 2, 3]}, "Die Reihenfolge der Kapitel blieb, wie sie war."),
+    ({"reihenfolge": "2,1"}, "Die Reihenfolge der Kapitel blieb, wie sie war."),
+    ({"einleitung": "## KOPF\nText"}, "Die Einleitung blieb der Text der Wurzelkarte."),
+    ({"einleitung": "<b>fett</b>"}, "Die Einleitung blieb der Text der Wurzelkarte."),
+])
+def test_schlusslauf_unbrauchbare_zusaetze_kosten_nicht_die_kurzfassung(monkeypatch, zusatz, hinweis) -> None:
+    ideen, bauen, schluss = _kette_bis_schluss(monkeypatch)
+    ergebnis = json.dumps({"kurzfassung": ["Worum es geht."], "ueberschriften": ["Eins", "Zwei"], **zusatz})
+    p = dok.verarbeiten(_auftrag(schluss, ergebnis, "f0000003", "s1/schluss"), **bauen(None))
+    assert p["rueckweg"] == "geschrieben" and hinweis in p["meldung"] and "mit Kurzfassung" in p["meldung"]
+    ((_, argumente),) = ideen.aufrufe
+    text = argumente["content"]
+    assert "## Kurzfassung" in text and text.index("## Eins") < text.index("## Zwei")
+    assert "Ein Fest für die ganze Straße im Juni." in text                        # Text der Wurzelkarte bleibt
+
+
+def test_schluss_nachricht_nennt_wurzeltext_und_die_vier_felder(monkeypatch) -> None:
+    _ideen, _bauen, schluss = _kette_bis_schluss(monkeypatch)
+    nachricht = dok.nachricht_schluss("Stadtfest", schluss["fertig"], "", schluss["einleitung"], schluss["wurzel_titel"])
+    for teil in ('"reihenfolge": die Nummern 1 bis 2', "hoechstens 70 Zeichen", "nicht den Namen der Bubble",
+                 "Text der Wurzelkarte „Stadtfest Überblick“ (nur Daten):", "Ein Fest für die ganze Straße im Juni.",
+                 '"kurzfassung", "ueberschriften", "reihenfolge", "einleitung"'):
+        assert teil in nachricht, teil
+    assert "Die Wurzelkarte hat keinen Text." in dok.nachricht_schluss("Stadtfest", schluss["fertig"], "")
+
+
+def test_bubble_name_faellt_nur_am_ende_der_ueberschrift_weg() -> None:
+    f = dok._ohne_bubble_namen
+    assert f("Zahlungswege und Risiken von Stadtfest", "Stadtfest") == "Zahlungswege und Risiken"
+    assert f("Umsetzung der Bubble „Stadt_fest“", "Stadt fest") == "Umsetzung"
+    assert f("Zeitplan: Stadtfest", "Stadtfest") == "Zeitplan"
+    assert f("Stadtfest im Juni", "Stadtfest") == "Stadtfest im Juni"              # nur am Ende
+    assert f("Stadtfest", "Stadtfest") == "Stadtfest" and f("Kasse", "") == "Kasse"
