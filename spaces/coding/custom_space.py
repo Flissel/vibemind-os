@@ -371,6 +371,8 @@ def befoerdern(auftrag_id: str, *, im_hintergrund: bool = True, schritte: Option
                                                satz="Die Beförderung beginnt.")
         except OSError:
             raise CustomFehler("Die Zusatzdatei der eigenen Spaces ließ sich nicht schreiben.") from None
+        except ValueError as fehler:   # z. B. die Liste waere zu gross
+            raise CustomFehler(str(fehler)) from None
         _aktiv.add(kennung)
 
     def ablauf() -> None:
@@ -423,6 +425,8 @@ def entfernen(kennung: str, *, im_hintergrund: bool = True, schritte: Optional[S
             eintrag = custom_ablage.setzen(kennung, zustand="wird_entfernt", satz="Der Space wird entfernt.")
         except OSError:
             raise CustomFehler("Die Zusatzdatei der eigenen Spaces ließ sich nicht schreiben.") from None
+        except ValueError as fehler:
+            raise CustomFehler(str(fehler)) from None
         _aktiv.add(kennung)
     if im_hintergrund:
         _faden_starten(kennung, lambda: _entfernen_ablauf(kennung, schritte, False))

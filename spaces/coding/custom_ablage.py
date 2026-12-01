@@ -12,16 +12,19 @@ Feldnamen ab.
 Es gibt genau drei Plaetze (Ports 6201 bis 6203). Ein gescheiterter Eintrag belegt keinen Platz, ausser
 mit ``aufraeumen_offen``; "Space entfernen" auf ihm raeumt auf und gibt den Platz frei.
 Jedes Lesen-Aendern-Schreiben laeuft unter einer Modul-Sperre; geschrieben wird atomar ueber eine
-``.tmp``-Datei und ``os.replace``. Die Zeit setzt der Aufrufer (Feld ``zeit``), nicht dieses Modul.
+``.tmp``-Datei und ``os.replace``. ``satz`` und ``titel`` werden gekuerzt; eine Datei ueber 60 000 Bytes wird
+nicht geschrieben (``ValueError``). Die Zeit setzt der Aufrufer (Feld ``zeit``), nicht dieses Modul.
 """
 
 from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import threading
 import time
+import unicodedata
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -36,6 +39,14 @@ PLATZ_AUSSEHEN = {
     6203: ("▲", "#c2410c"),
 }
 _WAHR = ("1", "true", "ja", "an")
+# Regeln der App fuer ihre Liste; ohne Anker, immer mit ``fullmatch``.
+APP_ID = re.compile(r"custom-[a-z0-9]+(-[a-z0-9]+)*")
+APP_ID_MAX = 40
+APP_URL = re.compile(r"http://[0-9.]+:(6201|6202|6203)/")
+LABEL_MAX = 40
+SATZ_MAX = 300
+TITEL_MAX = 80
+MAX_BYTES = 60_000
 
 ERSETZEN_VERSUCHE = 5
 ERSETZEN_PAUSE_S = 0.1
@@ -121,30 +132,45 @@ def freier_port(eintraege: List[Dict[str, Any]]) -> Optional[int]:
     return None
 
 
+def _label(titel: Any, kennung: str) -> str:
+    """Ohne Steuer- und Formatzeichen (Cc, Cf), Leerraum zusammengefasst, hoechstens ``LABEL_MAX`` Zeichen."""
+    text = "".join(z for z in str(titel or "") if unicodedata.category(z) not in ("Cc", "Cf"))
+    text = " ".join(text.split())[:LABEL_MAX].strip()
+    return text or kennung
+
+
 def fuer_app(eintraege: List[Dict[str, Any]]) -> List[Dict[str, str]]:
-    """Liste fuer die Huelle: nur laufende Eintraege mit Adresse."""
+    """Liste fuer die Huelle: nur laufende Eintraege mit Adresse, die die Regeln der App erfuellen
+    (Kennung ``custom-...`` mit hoechstens 40 Zeichen, Adresse ``http://<IPv4>:<Platz>/``)."""
     liste: List[Dict[str, str]] = []
     for e in eintraege:
         if e.get("zustand") != "laeuft" or not e.get("url"):
             continue
         kennung = str(e.get("kennung", ""))
+        kennung_app = app_id(kennung)
+        url = str(e["url"])
+        if len(kennung_app) > APP_ID_MAX or not APP_ID.fullmatch(kennung_app) or not APP_URL.fullmatch(url):
+            continue
         icon, farbe = PLATZ_AUSSEHEN.get(e.get("port"), ("◆", "#7c3aed"))  # type: ignore[arg-type]
         liste.append({
-            "id": app_id(kennung),
-            "label": str(e.get("titel") or kennung),
+            "id": kennung_app,
+            "label": _label(e.get("titel"), kennung),
             "icon": icon,
             "color": farbe,
-            "url": str(e["url"]),
+            "url": url,
         })
     return liste
 
 
 def _schreiben(eintraege: List[Dict[str, Any]]) -> None:
     pfad = datei()
-    pfad.parent.mkdir(parents=True, exist_ok=True)
     inhalt = {"version": VERSION, "spaces": eintraege, "app": fuer_app(eintraege)}
+    text = json.dumps(inhalt, ensure_ascii=False, indent=2)
+    if len(text.encode("utf-8")) > MAX_BYTES:
+        raise ValueError("Die Liste der eigenen Spaces ist zu groß.")
+    pfad.parent.mkdir(parents=True, exist_ok=True)
     tmp = pfad.with_name(pfad.name + ".tmp")
-    tmp.write_text(json.dumps(inhalt, ensure_ascii=False, indent=2), encoding="utf-8")
+    tmp.write_text(text, encoding="utf-8")
     try:
         for versuch in range(ERSETZEN_VERSUCHE):
             try:
@@ -192,6 +218,9 @@ def setzen(kennung: str, **felder: Any) -> Dict[str, Any]:
     zustand = felder.get("zustand")
     if zustand is not None and zustand not in ZUSTAENDE:
         raise ValueError("Unbekannter Zustand %r." % (zustand,))
+    for name, grenze in (("satz", SATZ_MAX), ("titel", TITEL_MAX)):
+        if isinstance(felder.get(name), str):
+            felder[name] = felder[name][:grenze]
     with _sperre:
         eintraege = _aenderbar()
         vorhanden = next((e for e in eintraege if e.get("kennung") == kennung), None)

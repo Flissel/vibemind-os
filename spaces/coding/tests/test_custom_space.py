@@ -690,3 +690,10 @@ def test_neue_fassung_alte_startet_nicht_und_aufraeumen_scheitert(auftrag, schri
     schritte.starten = lambda *a: (_ for _ in ()).throw(custom_laufzeit.LaufzeitFehler("Der Container ging nicht."))  # type: ignore[method-assign]
     eintrag = custom_space.befoerdern(auftrag, im_hintergrund=False, schritte=schritte)
     assert eintrag["zustand"] == "gescheitert" and eintrag["aufraeumen_offen"] is True and not eintrag.get("url")
+
+
+def test_zu_grosse_liste_wird_ein_satz(auftrag, schritte, monkeypatch) -> None:
+    monkeypatch.setattr(custom_ablage, "MAX_BYTES", 10)
+    with pytest.raises(custom_space.CustomFehler, match="^Die Liste der eigenen Spaces ist zu groß.$"):
+        custom_space.befoerdern(auftrag, im_hintergrund=False, schritte=schritte)
+    assert schritte.gesehen == []

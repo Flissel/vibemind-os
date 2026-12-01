@@ -41,6 +41,46 @@ def test_plaetze(_datei: Path) -> None:
     assert ablage.loeschen("a_space") is True and ablage.loeschen("a_space") is False
 
 
+def _laeuft(kennung: str = "notizen", **felder: object) -> dict:
+    eintrag = {"kennung": kennung, "titel": "Notizen", "port": 6201, "zustand": "laeuft",
+               "url": "http://100.64.0.1:6201/"}
+    eintrag.update(felder)
+    return eintrag
+
+
+def test_label_ohne_steuerzeichen_gekuerzt_und_sonst_die_kennung() -> None:
+    titel = "Notizen​" + "a" * 20 + "  \t\n b" + "c" * 26          # 60 Zeichen mit Null-Breite-Leerzeichen
+    assert len(titel) == 60
+    label = ablage.fuer_app([_laeuft(titel=titel)])[0]["label"]
+    assert label == ("Notizen" + "a" * 20 + " b" + "c" * 26)[:40] and len(label) == 40 and "​" not in label
+    for leer in ("‎‏­", "  \x07 ", ""):
+        assert ablage.fuer_app([_laeuft(titel=leer)])[0]["label"] == "notizen"
+
+
+def test_app_liste_laesst_ungueltige_kennung_und_adresse_weg() -> None:
+    assert ablage.fuer_app([_laeuft("a__b")]) == []
+    assert ablage.fuer_app([_laeuft("n" * 34)]) == []                      # custom- plus 34 Zeichen sind 41
+    assert [e["id"] for e in ablage.fuer_app([_laeuft("n" * 33)])] == ["custom-" + "n" * 33]
+    for url in ("http://beispiel.invalid:6201/", "http://100.64.0.1:6204/", "https://100.64.0.1:6201/",
+                "http://100.64.0.1:6201/x", "http://100.64.0.1:6201/\n", "javascript:alert(1)"):
+        assert ablage.fuer_app([_laeuft(url=url)]) == [], url
+
+
+def test_setzen_kuerzt_satz_und_titel(_datei: Path) -> None:
+    e = ablage.setzen("notizen", titel="T" * 200, satz="S" * 500)
+    assert e["titel"] == "T" * 80 and e["satz"] == "S" * 300
+    gespeichert = ablage.eintrag("notizen")
+    assert gespeichert["titel"] == "T" * 80 and gespeichert["satz"] == "S" * 300
+
+
+def test_zu_grosse_liste_wird_nicht_geschrieben(_datei: Path) -> None:
+    ablage.setzen("notizen", titel="Notizen", port=6201, zustand="laeuft")
+    alt = _datei.read_bytes()
+    with pytest.raises(ValueError, match="^Die Liste der eigenen Spaces ist zu groß.$"):
+        ablage.setzen("notizen", notiz="x" * 60_000)
+    assert _datei.read_bytes() == alt and not list(_datei.parent.glob("*.tmp"))
+
+
 def test_gescheitert_mit_offenem_aufraeumen_belegt_seinen_platz(_datei: Path) -> None:
     ablage.setzen("a_space", titel="A", port=6201, zustand="gescheitert", aufraeumen_offen=True)
     ablage.setzen("b_space", titel="B", port=6202, zustand="gescheitert", aufraeumen_offen=False)
