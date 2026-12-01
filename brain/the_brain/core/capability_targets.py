@@ -486,6 +486,31 @@ class OpenFangExecutor(_BaseRemoteExecutor):
         self._headers = {"Authorization": f"Bearer {os.environ.get('OPENFANG_API_KEY', '')}"}
         self._agent_id: Optional[str] = None
 
+    def verlauf_leeren(self) -> bool:
+        """Leert den Verlauf dieses Agenten in OpenFang (DELETE /api/agents/<id>/history). True nur bei 200.
+
+        OpenFang fuehrt je Agent EINE dauerhafte Sitzung; die Nachrichten-Schnittstelle kennt keine
+        frische Sitzung je Aufruf. Wer einem Agenten Dinge zeigt, die nicht in den naechsten Auftrag
+        gehoeren (die Desktop-Schleife: gelesener Bildschirm), leert vorher. Geloescht werden die
+        Sitzungen und die Zusammenfassung des Agenten, nicht sein Gedaechtnis (Tabelle memories).
+        Wirft nie.
+        """
+        try:
+            for neu in (False, True):   # einmal mit frisch aufgeloester Kennung (OpenFang vergibt sie neu)
+                agent_id = self._resolve_id(force=neu)
+                if not agent_id:
+                    return False
+                resp = requests.delete(f"{self.base}/api/agents/{agent_id}/history",
+                                       headers=self._headers, timeout=(3.05, 10))
+                if resp.status_code == 200:
+                    return True
+                if resp.status_code != 404:
+                    return False
+            return False
+        except Exception as e:  # noqa: BLE001 - der Aufrufer entscheidet, was ohne Leeren geschieht
+            logger.warning(f"[targets:openfang] Verlauf von {self.agent_name} nicht geleert: {type(e).__name__}")
+            return False
+
     def _resolve_id(self, force: bool = False) -> Optional[str]:
         """Resolve agent_name -> id via GET /api/agents.
 
