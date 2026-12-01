@@ -130,7 +130,7 @@ def test_gruener_weg_endet_laufend_mit_url_und_marke(auftrag, schritte) -> None:
     assert Path(schritte.argumente["bauen"][0]) == Path(pipeline._laden(auftrag)["zielordner"])
 
 
-@pytest.mark.parametrize("schritt", ["hochladen", "bauen", "starten", "antwortet"])
+@pytest.mark.parametrize("schritt", ["repo_sichern", "naechste_marke", "hochladen", "bauen", "starten", "antwortet"])
 def test_scheitert_ein_schritt_ist_der_platz_wieder_frei_und_der_container_weg(auftrag, schritte, schritt) -> None:
     schritte.scheitert = schritt
     eintrag = custom_space.befoerdern(auftrag, im_hintergrund=False, schritte=schritte)
@@ -171,13 +171,15 @@ def test_gescheiterter_eintrag_behaelt_den_port_zur_anzeige(auftrag, schritte) -
 
 def test_zwei_klicks_starten_nur_eine_befoerderung(auftrag, schritte) -> None:
     custom_ablage.setzen("notizen", titel="Notizen", port=6201, zustand="wird_befoerdert", auftrag=auftrag)
-    eintrag = custom_space.befoerdern(auftrag, im_hintergrund=False, schritte=schritte)
+    with custom_space.als_laufend("notizen"):   # ohne Faden-Marke gaelte der Eintrag als verwaist
+        eintrag = custom_space.befoerdern(auftrag, im_hintergrund=False, schritte=schritte)
     assert eintrag["zustand"] == "wird_befoerdert" and schritte.gesehen == []
 
 
 def test_waehrend_des_entfernens_startet_keine_befoerderung(auftrag, schritte) -> None:
     custom_ablage.setzen("notizen", titel="Notizen", port=6201, zustand="wird_entfernt")
-    eintrag = custom_space.befoerdern(auftrag, im_hintergrund=False, schritte=schritte)
+    with custom_space.als_laufend("notizen"):
+        eintrag = custom_space.befoerdern(auftrag, im_hintergrund=False, schritte=schritte)
     assert eintrag["zustand"] == "wird_entfernt" and schritte.gesehen == []
 
 
@@ -254,13 +256,17 @@ def test_entfernen_unbekannt_hat_den_satz(schritte) -> None:
         custom_space.entfernen("notizen", im_hintergrund=False, schritte=schritte)
 
 
-def test_entfernen_scheitert_der_eintrag_geht_zurueck(auftrag, schritte) -> None:
+def test_entfernen_scheitert_der_eintrag_ist_gescheitert_ohne_url(auftrag, schritte) -> None:
     custom_space.befoerdern(auftrag, im_hintergrund=False, schritte=schritte)
     schritte.entfernen_scheitert = True
     with pytest.raises(custom_space.CustomFehler, match="Das Entfernen des Containers ging nicht."):
         custom_space.entfernen("notizen", im_hintergrund=False, schritte=schritte)
     e = custom_ablage.eintrag("notizen")
-    assert e is not None and e["zustand"] == "laeuft" and e["satz"] == "Das Entfernen des Containers ging nicht."
+    assert e is not None and e["zustand"] == "gescheitert" and e["satz"] == "Das Entfernen des Containers ging nicht."
+    assert not e.get("url") and custom_ablage.fuer_app(custom_ablage.lesen()) == []
+    schritte.entfernen_scheitert = False   # noch einmal versuchen loescht den Eintrag
+    custom_space.entfernen("notizen", im_hintergrund=False, schritte=schritte)
+    assert custom_ablage.eintrag("notizen") is None
 
 
 def test_entfernen_im_hintergrund(auftrag, schritte) -> None:
@@ -290,3 +296,214 @@ def test_schalter_aus_gilt_auch_fuer_entfernen(schritte, monkeypatch) -> None:
     monkeypatch.delenv("CODING_CUSTOM_AN")
     with pytest.raises(custom_space.CustomFehler, match="noch nicht eingeschaltet"):
         custom_space.entfernen("notizen", im_hintergrund=False, schritte=schritte)
+
+
+# --- Nachbesserung nach der Pruefung ------------------------------------------------------------
+
+def _laufend(port: int = 6202, marke: str = "v1") -> None:
+    custom_ablage.setzen("notizen", titel="Notizen", port=port, zustand="laeuft", marke=marke, auftrag="c-alt",
+                         url=f"http://100.64.0.1:{port}/")
+
+
+def test_verwaiste_befoerderung_wird_geschlossen(auftrag) -> None:
+    custom_ablage.setzen("notizen", titel="Notizen", port=6201, zustand="wird_befoerdert", url="http://x/")
+    custom_ablage.setzen("zweiter", titel="Z", port=6202, zustand="wird_entfernt", url="http://y/")
+    assert sorted(custom_space.verwaiste_schliessen()) == ["notizen", "zweiter"]
+    a, b = custom_ablage.eintrag("notizen"), custom_ablage.eintrag("zweiter")
+    assert a["zustand"] == "gescheitert" and a["satz"] == "Der Dienst wurde während der Beförderung neu gestartet."
+    assert b["zustand"] == "gescheitert" and b["satz"] == "Der Dienst wurde während des Entfernens neu gestartet."
+    assert not a.get("url") and not b.get("url")
+    assert custom_ablage.freier_port(custom_ablage.lesen()) == 6201
+
+
+def test_lebender_faden_wird_nicht_geschlossen(auftrag) -> None:
+    custom_ablage.setzen("notizen", titel="Notizen", port=6201, zustand="wird_befoerdert")
+    with custom_space.als_laufend("notizen"):
+        assert custom_space.verwaiste_schliessen() == []
+    assert custom_ablage.eintrag("notizen")["zustand"] == "wird_befoerdert"
+
+
+def test_verwaiste_neue_fassung_laesst_laeuft_stehen(auftrag) -> None:
+    _laufend()
+    custom_ablage.setzen("notizen", neue_fassung="wird_befoerdert")
+    assert custom_space.verwaiste_schliessen() == ["notizen"]
+    e = custom_ablage.eintrag("notizen")
+    assert e["zustand"] == "laeuft" and not e.get("neue_fassung") and e["url"] == "http://100.64.0.1:6202/"
+    assert e["satz"] == "Der Dienst wurde während der Beförderung neu gestartet."
+
+
+def test_befoerdern_schliesst_den_verwaisten_eintrag_zuerst(auftrag, schritte) -> None:
+    custom_ablage.setzen("notizen", titel="Notizen", port=6201, zustand="wird_befoerdert")
+    eintrag = custom_space.befoerdern(auftrag, im_hintergrund=False, schritte=schritte)
+    assert eintrag["zustand"] == "laeuft" and schritte.gesehen[0] == "repo_sichern"
+
+
+def test_entfernen_schliesst_den_verwaisten_eintrag_und_entfernt(auftrag, schritte) -> None:
+    custom_ablage.setzen("notizen", titel="Notizen", port=6201, zustand="wird_entfernt")
+    custom_space.entfernen("notizen", im_hintergrund=False, schritte=schritte)
+    assert custom_ablage.eintrag("notizen") is None and schritte.gesehen == ["entfernen"]
+
+
+def test_neue_fassung_haelt_laeuft_und_alte_marke_waehrend_des_laufs(auftrag, schritte) -> None:
+    _laufend()
+    schritte.marke = "v2"
+    zwischen: List[Dict[str, Any]] = []
+    echt = schritte.bauen
+    schritte.bauen = lambda *a: (zwischen.append(dict(custom_ablage.eintrag("notizen"))), echt(*a))[1]  # type: ignore[method-assign]
+    eintrag = custom_space.befoerdern(auftrag, im_hintergrund=False, schritte=schritte)
+    assert zwischen[0]["zustand"] == "laeuft" and zwischen[0]["neue_fassung"] == "wird_befoerdert"
+    assert zwischen[0]["marke"] == "v1" and zwischen[0]["url"] == "http://100.64.0.1:6202/"
+    assert eintrag["marke"] == "v2" and eintrag["zustand"] == "laeuft" and not eintrag.get("neue_fassung")
+    assert "entfernen" not in schritte.gesehen
+
+
+def test_neue_fassung_in_arbeit_zaehlt_als_in_arbeit(auftrag, schritte) -> None:
+    _laufend()
+    custom_ablage.setzen("notizen", neue_fassung="wird_befoerdert")
+    with custom_space.als_laufend("notizen"):
+        eintrag = custom_space.befoerdern(auftrag, im_hintergrund=False, schritte=schritte)
+        with pytest.raises(custom_space.CustomFehler, match="wird gerade befördert"):
+            custom_space.entfernen("notizen", im_hintergrund=False, schritte=schritte)
+    assert schritte.gesehen == [] and eintrag["neue_fassung"] == "wird_befoerdert"
+
+
+@pytest.mark.parametrize("schritt", ["repo_sichern", "naechste_marke", "hochladen", "bauen"])
+def test_neue_fassung_scheitert_vor_starten_die_alte_laeuft_weiter(auftrag, schritte, schritt) -> None:
+    _laufend()
+    schritte.scheitert = schritt
+    eintrag = custom_space.befoerdern(auftrag, im_hintergrund=False, schritte=schritte)
+    assert eintrag["zustand"] == "laeuft" and eintrag["marke"] == "v1" and eintrag["url"] == "http://100.64.0.1:6202/"
+    assert not eintrag.get("neue_fassung")
+    assert eintrag["satz"].startswith("Die neue Fassung ließ sich nicht befördern: ")
+    assert eintrag["satz"].endswith(" Die bisherige Fassung läuft weiter.")
+    assert "entfernen" not in schritte.gesehen and "starten" not in schritte.gesehen
+    assert len(custom_ablage.fuer_app(custom_ablage.lesen())) == 1
+
+
+def test_neue_fassung_scheitert_beim_satz_schreiben_vor_starten(auftrag, schritte, monkeypatch) -> None:
+    _laufend()
+    echt = custom_ablage.setzen
+
+    def setzen(kennung: str, **felder: Any) -> Dict[str, Any]:
+        if felder.get("satz") == custom_space.SATZ_BAUEN:
+            raise OSError("voll")
+        return echt(kennung, **felder)
+
+    monkeypatch.setattr(custom_ablage, "setzen", setzen)
+    eintrag = custom_space.befoerdern(auftrag, im_hintergrund=False, schritte=schritte)
+    assert eintrag["zustand"] == "laeuft" and eintrag["marke"] == "v1" and "entfernen" not in schritte.gesehen
+    assert eintrag["satz"].endswith("(OSError). Die bisherige Fassung läuft weiter.")
+
+
+def test_neue_fassung_scheitert_in_starten_die_alte_wird_wieder_gestartet(auftrag, schritte) -> None:
+    _laufend()
+    schritte.marke = "v2"
+    aufrufe: List[tuple] = []
+
+    def starten(kennung: str, marke: str, adresse: str, port: int) -> None:
+        aufrufe.append((marke, adresse, port))
+        schritte.gesehen.append("starten")
+        if len(aufrufe) == 1:
+            raise custom_laufzeit.LaufzeitFehler("Der Container ging nicht.")
+
+    schritte.starten = starten  # type: ignore[method-assign]
+    eintrag = custom_space.befoerdern(auftrag, im_hintergrund=False, schritte=schritte)
+    assert aufrufe == [("v2", "100.64.0.1", 6202), ("v1", "100.64.0.1", 6202)]
+    assert schritte.gesehen.count("antwortet") == 1 and "entfernen" not in schritte.gesehen
+    assert eintrag["zustand"] == "laeuft" and eintrag["marke"] == "v1" and not eintrag.get("neue_fassung")
+    assert eintrag["satz"] == ("Die neue Fassung ließ sich nicht befördern: Der Container ging nicht."
+                               " Die bisherige Fassung läuft weiter.")
+
+
+def test_neue_fassung_antwortet_nicht_die_alte_wird_wieder_gestartet(auftrag, schritte) -> None:
+    _laufend()
+    schritte.marke = "v2"
+    antworten = iter(["Keine Antwort.", None])
+    schritte.antwortet = lambda a, p: (schritte.gesehen.append("antwortet"), next(antworten))[1]  # type: ignore[method-assign]
+    eintrag = custom_space.befoerdern(auftrag, im_hintergrund=False, schritte=schritte)
+    assert schritte.gesehen.count("starten") == 2 and schritte.gesehen.count("antwortet") == 2
+    assert schritte.argumente["starten"][1] == "v1" and "entfernen" not in schritte.gesehen
+    assert eintrag["zustand"] == "laeuft" and eintrag["marke"] == "v1"
+    assert eintrag["satz"].endswith("Keine Antwort. Die bisherige Fassung läuft weiter.")
+
+
+def test_neue_fassung_scheitert_und_die_alte_laesst_sich_nicht_starten(auftrag, schritte) -> None:
+    _laufend()
+    schritte.starten = lambda *a: (_ for _ in ()).throw(custom_laufzeit.LaufzeitFehler("Der Container ging nicht."))  # type: ignore[method-assign]
+    eintrag = custom_space.befoerdern(auftrag, im_hintergrund=False, schritte=schritte)
+    assert eintrag["zustand"] == "gescheitert" and schritte.gesehen[-1] == "entfernen" and not eintrag.get("url")
+    assert not eintrag.get("neue_fassung") and custom_ablage.fuer_app(custom_ablage.lesen()) == []
+
+
+def test_erste_befoerderung_scheitert_ohne_url(auftrag, schritte) -> None:
+    custom_ablage.setzen("notizen", titel="Notizen", port=6201, zustand="gescheitert", url="http://alt/")
+    schritte.scheitert = "bauen"
+    eintrag = custom_space.befoerdern(auftrag, im_hintergrund=False, schritte=schritte)
+    assert eintrag["zustand"] == "gescheitert" and not eintrag.get("url")
+
+
+def test_unlesbare_liste_verhindert_befoerdern_und_entfernen(auftrag, schritte, monkeypatch) -> None:
+    def kaputt() -> List[Dict[str, Any]]:
+        raise OSError("gesperrt")
+
+    monkeypatch.setattr(custom_ablage, "lesen_streng", kaputt)
+    with pytest.raises(custom_space.CustomFehler, match="^Die Liste der eigenen Spaces ist gerade nicht lesbar.$"):
+        custom_space.befoerdern(auftrag, im_hintergrund=False, schritte=schritte)
+    with pytest.raises(custom_space.CustomFehler, match="^Die Liste der eigenen Spaces ist gerade nicht lesbar.$"):
+        custom_space.entfernen("notizen", im_hintergrund=False, schritte=schritte)
+    assert schritte.gesehen == []
+
+
+def test_ungueltige_liste_ist_ebenfalls_nicht_lesbar(auftrag, schritte, tmp_path) -> None:
+    (tmp_path / "custom-spaces.json").write_text("{kaputt", encoding="utf-8")
+    with pytest.raises(custom_space.CustomFehler, match="nicht lesbar"):
+        custom_space.befoerdern(auftrag, im_hintergrund=False, schritte=schritte)
+    assert schritte.gesehen == []
+
+
+@pytest.mark.parametrize("aenderung", [{"zielordner": ""}, {"zielordner": None}, {"del": "zielordner"}])
+def test_auftrag_ohne_zielordner(tmp_path, schritte, aenderung) -> None:
+    _auftrag_schreiben(tmp_path)
+    pfad = pipeline.auftragsordner() / f"{ID}.json"
+    daten = json.loads(pfad.read_text(encoding="utf-8"))
+    if "del" in aenderung:
+        del daten["zielordner"]
+    else:
+        daten.update(aenderung)
+    pfad.write_text(json.dumps(daten), encoding="utf-8")
+    with pytest.raises(custom_space.CustomFehler, match="^Der Auftrag hat keinen Zielordner.$"):
+        custom_space.befoerdern(ID, im_hintergrund=False, schritte=schritte)
+    assert schritte.gesehen == []
+
+
+def test_schreibfehler_in_der_folge_laesst_den_eintrag_nicht_haengen(auftrag, schritte, monkeypatch) -> None:
+    echt = custom_ablage.setzen
+    n = [0]
+
+    def setzen(kennung: str, **felder: Any) -> Dict[str, Any]:
+        if felder.get("satz") == custom_space.SATZ_BAUEN and n[0] == 0:
+            n[0] += 1
+            raise OSError("voll")
+        return echt(kennung, **felder)
+
+    monkeypatch.setattr(custom_ablage, "setzen", setzen)
+    eintrag = custom_space.befoerdern(auftrag, im_hintergrund=False, schritte=schritte)
+    assert eintrag["zustand"] == "gescheitert" and eintrag["satz"] == "Die Beförderung brach ab (OSError)."
+
+
+def test_dauerhafter_schreibfehler_wird_vom_sweep_geschlossen(auftrag, schritte, monkeypatch) -> None:
+    echt = custom_ablage.setzen
+    gesperrt = [False]
+
+    def setzen(kennung: str, **felder: Any) -> Dict[str, Any]:
+        if gesperrt[0]:
+            raise OSError("voll")
+        return echt(kennung, **felder)
+
+    monkeypatch.setattr(custom_ablage, "setzen", setzen)
+    schritte.hochladen = lambda *a: gesperrt.__setitem__(0, True)  # type: ignore[method-assign]
+    custom_space.befoerdern(auftrag, im_hintergrund=False, schritte=schritte)
+    gesperrt[0] = False
+    assert custom_ablage.eintrag("notizen")["zustand"] == "wird_befoerdert"
+    assert custom_space.verwaiste_schliessen() == ["notizen"]
+    assert custom_ablage.eintrag("notizen")["zustand"] == "gescheitert"

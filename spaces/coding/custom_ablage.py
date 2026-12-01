@@ -88,6 +88,17 @@ def lesen() -> List[Dict[str, Any]]:
         return []
 
 
+def lesen_streng() -> List[Dict[str, Any]]:
+    """Alle Eintraege wie ``lesen``, aber ein Lesefehler (``OSError``) oder ungueltiger Inhalt
+    (``ValueError``) wird nicht zu ``[]``; eine fehlende oder leere Datei ist eine leere Liste."""
+    eintraege = _lesen_roh()
+    if eintraege is None:
+        if not datei().read_bytes().strip():
+            return []
+        raise ValueError("Die Zusatzdatei der Custom Spaces hat keinen gueltigen Inhalt.")
+    return eintraege
+
+
 def eintrag(kennung: str) -> Optional[Dict[str, Any]]:
     for e in lesen():
         if e.get("kennung") == kennung:

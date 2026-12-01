@@ -119,3 +119,35 @@ def test_ersetzen_scheitert_ohne_tmp_zu_hinterlassen(_datei: Path, monkeypatch: 
     with pytest.raises(PermissionError):
         ablage.setzen("notizen", titel="Notizen")
     assert not list(_datei.parent.glob("*.tmp"))
+
+
+def test_lesen_streng_fehlend_leer_und_gueltig(_datei: Path) -> None:
+    assert ablage.lesen_streng() == []
+    _datei.write_text("", encoding="utf-8")
+    assert ablage.lesen_streng() == []
+    ablage.setzen("notizen", titel="Notizen", port=6201, zustand="laeuft")
+    assert [e["kennung"] for e in ablage.lesen_streng()] == ["notizen"]
+
+
+def test_lesen_streng_kaputter_inhalt_ist_valueerror(_datei: Path) -> None:
+    _datei.write_text("{kaputt", encoding="utf-8")
+    with pytest.raises(ValueError):
+        ablage.lesen_streng()
+    _datei.write_text(json.dumps({"version": 1, "spaces": "nein"}), encoding="utf-8")
+    with pytest.raises(ValueError):
+        ablage.lesen_streng()
+
+
+def test_lesen_streng_lesefehler_ist_oserror(_datei: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    ablage.setzen("notizen", titel="Notizen", port=6201, zustand="laeuft")
+    echt = Path.read_text
+
+    def gesperrt(self: Path, *a: object, **k: object) -> str:
+        if self == _datei:
+            raise PermissionError("geteilt")
+        return echt(self, *a, **k)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(Path, "read_text", gesperrt)
+    assert ablage.lesen() == []
+    with pytest.raises(OSError):
+        ablage.lesen_streng()

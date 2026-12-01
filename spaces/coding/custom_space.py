@@ -15,12 +15,14 @@ Nur Standardbibliothek.
 from __future__ import annotations
 
 import ipaddress
+import json
 import logging
 import os
 import threading
 import time
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, Iterator, List, Optional, Set
 
 from spaces.coding import custom_ablage, custom_gitea, custom_laufzeit, pipeline, space_form
 
@@ -28,15 +30,21 @@ _log = logging.getLogger(__name__)
 
 GRUND_AUS = "Eigene Spaces sind noch nicht eingeschaltet."
 GRUND_ADRESSE = "Die Adresse der VM für eigene Spaces ist nicht eingestellt."
+GRUND_LESEN = "Die Liste der eigenen Spaces ist gerade nicht lesbar."
+GRUND_ZIEL = "Der Auftrag hat keinen Zielordner."
 GRUND_VOLL = "Es laufen schon 3 eigene Spaces. Entferne zuerst einen."
 
 SATZ_GITEA = "Code wird in Gitea abgelegt."
 SATZ_BAUEN = "Das Abbild wird gebaut."
 SATZ_STARTEN = "Der Space wird gestartet."
 SATZ_ANTWORT = "Der Space antwortet."
+SATZ_VERWAIST_BEFOERDERN = "Der Dienst wurde während der Beförderung neu gestartet."
+SATZ_VERWAIST_ENTFERNEN = "Der Dienst wurde während des Entfernens neu gestartet."
+IN_ARBEIT = ("wird_befoerdert", "wird_entfernt")
 
 _sperre = threading.Lock()
 _faeden: Dict[str, threading.Thread] = {}
+_aktiv: Set[str] = set()   # Kennungen mit einem Ablauf in diesem Prozess (Faden oder synchron)
 
 
 class CustomFehler(Exception):
@@ -100,6 +108,68 @@ def faden(kennung: str) -> Optional[threading.Thread]:
     return _faeden.get(kennung)
 
 
+@contextmanager
+def als_laufend(kennung: str) -> Iterator[None]:
+    """Markiert eine Kennung als in Arbeit in diesem Prozess (fuer Tests, die einen Eintrag ohne Faden anlegen)."""
+    with _sperre:
+        _aktiv.add(kennung)
+    try:
+        yield
+    finally:
+        with _sperre:
+            _aktiv.discard(kennung)
+
+
+# --- Haengende Zustaende ---------------------------------------------------------------------
+
+def _schliessen(eintraege: List[Dict[str, Any]], nur: Optional[str] = None) -> List[str]:
+    """Schliesst verwaiste Eintraege (ohne lebenden Ablauf). Der Aufrufer haelt die Sperre."""
+    betroffen: List[str] = []
+    for e in eintraege:
+        kennung = str(e.get("kennung", ""))
+        if (nur is not None and kennung != nur) or kennung in _aktiv:
+            continue
+        zustand = e.get("zustand")
+        try:
+            if zustand == "wird_befoerdert":
+                custom_ablage.setzen(kennung, zustand="gescheitert", url="", neue_fassung=None,
+                                     satz=SATZ_VERWAIST_BEFOERDERN)
+            elif zustand == "wird_entfernt":
+                custom_ablage.setzen(kennung, zustand="gescheitert", url="", satz=SATZ_VERWAIST_ENTFERNEN)
+            elif zustand == "laeuft" and e.get("neue_fassung") == "wird_befoerdert":
+                custom_ablage.setzen(kennung, neue_fassung=None, satz=SATZ_VERWAIST_BEFOERDERN)
+            else:
+                continue
+        except (OSError, ValueError) as fehler:
+            _log.warning("Verwaister Eintrag %s ließ sich nicht schließen: %s", kennung, type(fehler).__name__)
+            continue
+        betroffen.append(kennung)
+    return betroffen
+
+
+def verwaiste_schliessen() -> List[str]:
+    """Schliesst jeden Eintrag, der in Arbeit steht, ohne dass in diesem Prozess ein Ablauf dafuer laeuft
+    (Neustart des Dienstes mitten im Ablauf). Gibt die betroffenen Kennungen zurueck."""
+    with _sperre:
+        try:
+            eintraege = custom_ablage.lesen_streng()
+        except (OSError, ValueError) as fehler:
+            _log.warning("Die Liste der eigenen Spaces ist nicht lesbar: %s", type(fehler).__name__)
+            return []
+        return _schliessen(eintraege)
+
+
+def _lesen_geschlossen(kennung: str) -> List[Dict[str, Any]]:
+    """Unter der Sperre: streng lesen, den verwaisten Eintrag dieser Kennung schliessen, Liste liefern."""
+    try:
+        eintraege = custom_ablage.lesen_streng()
+        if _schliessen(eintraege, kennung):
+            eintraege = custom_ablage.lesen_streng()
+    except (OSError, ValueError):
+        raise CustomFehler(GRUND_LESEN) from None
+    return eintraege
+
+
 # --- Befoerdern ------------------------------------------------------------------------------
 
 def _grund(fehler: BaseException, art: str) -> str:
@@ -115,8 +185,18 @@ def _melden(kennung: str, **felder: Any) -> None:
         _log.warning("Eintrag %s ließ sich nicht schreiben: %s", kennung, type(fehler).__name__)
 
 
-def _ablauf(kennung: str, titel: str, auftrag_id: str, ziel: Path, adresse: str, port: int, schritte: Schritte) -> None:
-    """Die Schritte nach den Pruefungen; endet immer mit ``laeuft`` oder ``gescheitert``."""
+def _aufraeumen(kennung: str, schritte: Schritte) -> None:
+    try:
+        schritte.entfernen(kennung)
+    except Exception as weg:  # noqa: BLE001 - Aufraeumen darf den Grund nicht verdecken
+        _log.warning("Aufräumen von %s gescheitert: %s", kennung, type(weg).__name__)
+
+
+def _ablauf(kennung: str, titel: str, auftrag_id: str, ziel: Path, adresse: str, port: int, schritte: Schritte,
+            alte_marke: Optional[str] = None, neue_fassung: bool = False) -> None:
+    """Die Schritte nach den Pruefungen; endet mit ``laeuft`` oder ``gescheitert``. Eine neue Fassung eines
+    laufenden Space laesst die bisherige stehen, solange deren Container noch nicht angefasst ist."""
+    angefasst = False   # ab ``starten`` ist der alte Container weg
     try:
         custom_ablage.setzen(kennung, satz=SATZ_GITEA)
         schritte.repo_sichern(kennung, titel)
@@ -125,106 +205,161 @@ def _ablauf(kennung: str, titel: str, auftrag_id: str, ziel: Path, adresse: str,
         custom_ablage.setzen(kennung, satz=SATZ_BAUEN)
         schritte.bauen(ziel, kennung, marke)
         custom_ablage.setzen(kennung, satz=SATZ_STARTEN)
+        angefasst = True
         schritte.starten(kennung, marke, adresse, port)
         custom_ablage.setzen(kennung, satz=SATZ_ANTWORT)
         problem = schritte.antwortet(adresse, port)
         if problem:
             raise custom_laufzeit.LaufzeitFehler(problem)
-        custom_ablage.setzen(kennung, zustand="laeuft", url=f"http://{adresse}:{port}/", marke=marke, zeit=time.time())
-    except Exception as fehler:  # noqa: BLE001 - jede Ausnahme beendet den Ablauf als gescheitert
-        satz = _grund(fehler, "Beförderung")
+        custom_ablage.setzen(kennung, zustand="laeuft", url=f"http://{adresse}:{port}/", marke=marke, zeit=time.time(),
+                             auftrag=auftrag_id, titel=titel, neue_fassung=None)
+    except Exception as fehler:  # noqa: BLE001 - jede Ausnahme beendet den Ablauf
+        grund = _grund(fehler, "Beförderung")
         _log.warning("Beförderung von %s gescheitert: %s", kennung, type(fehler).__name__)
-        try:
-            schritte.entfernen(kennung)
-        except Exception as weg:  # noqa: BLE001 - Aufraeumen darf den Grund nicht verdecken
-            _log.warning("Aufräumen von %s gescheitert: %s", kennung, type(weg).__name__)
-        _melden(kennung, zustand="gescheitert", satz=satz)
+        if neue_fassung and alte_marke:
+            weiter = f"Die neue Fassung ließ sich nicht befördern: {grund} Die bisherige Fassung läuft weiter."
+            if angefasst:
+                try:
+                    schritte.starten(kennung, alte_marke, adresse, port)
+                    problem = schritte.antwortet(adresse, port)
+                    if problem:
+                        raise custom_laufzeit.LaufzeitFehler(problem)
+                except Exception as zurueck:  # noqa: BLE001
+                    _log.warning("Die bisherige Fassung von %s ließ sich nicht wieder starten: %s", kennung,
+                                 type(zurueck).__name__)
+                    _aufraeumen(kennung, schritte)
+                    _melden(kennung, zustand="gescheitert", url="", neue_fassung=None,
+                            satz=f"{grund} Die bisherige Fassung ließ sich nicht wieder starten.")
+                    return
+            _melden(kennung, neue_fassung=None, satz=weiter)
+            return
+        _aufraeumen(kennung, schritte)
+        _melden(kennung, zustand="gescheitert", url="", neue_fassung=None, satz=grund)
+
+
+def _lauf(kennung: str, arbeit: Callable[[], None]) -> None:
+    """Fuehrt den Ablauf aus und nimmt danach die Marke ``_aktiv`` weg (sie wurde unter der Sperre gesetzt)."""
+    try:
+        arbeit()
+    finally:
+        with _sperre:
+            _aktiv.discard(kennung)
 
 
 def _faden_starten(kennung: str, ziel: Callable[[], None]) -> threading.Thread:
-    faden_ = threading.Thread(target=ziel, name=f"custom-{kennung}", daemon=True)
+    faden_ = threading.Thread(target=_lauf, args=(kennung, ziel), name=f"custom-{kennung}", daemon=True)
     _faeden[kennung] = faden_
     faden_.start()
     return faden_
 
 
 def befoerdern(auftrag_id: str, *, im_hintergrund: bool = True, schritte: Optional[Schritte] = None) -> Dict[str, Any]:
-    """Prueft alles, belegt den Platz (``wird_befoerdert``), startet den Ablauf und liefert den Eintrag."""
+    """Prueft alles, belegt den Platz (``wird_befoerdert``), startet den Ablauf und liefert den Eintrag.
+
+    Laeuft die Kennung schon, ist es eine neue Fassung: der Eintrag bleibt ``laeuft`` (mit der alten Marke und
+    Adresse), nur das Feld ``neue_fassung`` zeigt die Arbeit."""
     schritte = schritte or Schritte()
     if not custom_ablage.an():
         raise CustomFehler(GRUND_AUS)
+    try:
+        pfad = pipeline._pfad(auftrag_id)
+        roh = json.loads(pfad.read_text(encoding="utf-8")) if pfad.exists() else None
+    except (pipeline.PipelineFehler, OSError, ValueError) as fehler:
+        raise CustomFehler(str(fehler) if isinstance(fehler, pipeline.PipelineFehler)
+                           else f"Auftrag {auftrag_id} ist nicht lesbar") from None
+    if isinstance(roh, dict) and roh.get("form") == space_form.FORM:
+        ziel_roh = roh.get("zielordner")
+        if not isinstance(ziel_roh, str) or not ziel_roh.strip():
+            raise CustomFehler(GRUND_ZIEL)   # vor ``stand``: ohne Zielordner liesse sich der Auftrag nicht auswerten
     try:
         sicht = pipeline.stand(auftrag_id)
         grund = befoerderbar(sicht)
         if grund:
             raise CustomFehler(grund)
-        ziel = Path(str(pipeline._laden(auftrag_id)["zielordner"]))
     except pipeline.PipelineFehler as fehler:
         raise CustomFehler(str(fehler)) from None
+    ziel_roh = roh["zielordner"]
+    ziel = Path(ziel_roh)
     adresse = _adresse()
     if adresse is None:
         raise CustomFehler(GRUND_ADRESSE)
     kennung = str(sicht["space_kennung"])
     titel = str(sicht.get("titel") or kennung)
     with _sperre:
+        eintraege = _lesen_geschlossen(kennung)
+        vorhanden = next((e for e in eintraege if e.get("kennung") == kennung), None)
+        if vorhanden is not None and (vorhanden.get("zustand") in IN_ARBEIT
+                                      or vorhanden.get("neue_fassung") == "wird_befoerdert"):
+            return dict(vorhanden)
+        alte_marke: Optional[str] = None
+        neue_fassung = False
         try:
-            eintraege = custom_ablage.lesen()
-            vorhanden = next((e for e in eintraege if e.get("kennung") == kennung), None)
-            if vorhanden is not None and vorhanden.get("zustand") in ("wird_befoerdert", "wird_entfernt"):
-                return dict(vorhanden)
-            if vorhanden is not None and vorhanden.get("zustand") != "gescheitert" and vorhanden.get("port") in custom_ablage.PORTS:
-                port = int(vorhanden["port"])   # neue Fassung: gleicher Platz
+            if (vorhanden is not None and vorhanden.get("zustand") == "laeuft"
+                    and vorhanden.get("port") in custom_ablage.PORTS):
+                port = int(vorhanden["port"])   # neue Fassung: gleicher Platz, die laufende bleibt stehen
+                neue_fassung = True
+                alte_marke = str(vorhanden["marke"]) if vorhanden.get("marke") else None
+                eintrag = custom_ablage.setzen(kennung, neue_fassung="wird_befoerdert", satz="Die Beförderung beginnt.")
             else:
                 frei = custom_ablage.freier_port(eintraege)
                 if frei is None:
                     raise CustomFehler(GRUND_VOLL)
                 port = frei
-            eintrag = custom_ablage.setzen(kennung, titel=titel, port=port, zustand="wird_befoerdert",
-                                           auftrag=auftrag_id, satz="Die Beförderung beginnt.")
+                eintrag = custom_ablage.setzen(kennung, titel=titel, port=port, zustand="wird_befoerdert",
+                                               auftrag=auftrag_id, url="", neue_fassung=None,
+                                               satz="Die Beförderung beginnt.")
         except OSError:
             raise CustomFehler("Die Zusatzdatei der eigenen Spaces ließ sich nicht schreiben.") from None
-    ablauf = lambda: _ablauf(kennung, titel, auftrag_id, ziel, adresse, port, schritte)  # noqa: E731
+        _aktiv.add(kennung)
+
+    def ablauf() -> None:
+        _ablauf(kennung, titel, auftrag_id, ziel, adresse, port, schritte, alte_marke, neue_fassung)
+
     if im_hintergrund:
         _faden_starten(kennung, ablauf)
         return eintrag
-    ablauf()
+    _lauf(kennung, ablauf)
     return custom_ablage.eintrag(kennung) or eintrag
 
 
 # --- Entfernen -------------------------------------------------------------------------------
 
-def _entfernen_ablauf(kennung: str, vorher: str, schritte: Schritte, fehler_ausgeben: bool) -> None:
+def _entfernen_ablauf(kennung: str, schritte: Schritte, fehler_ausgeben: bool) -> None:
     try:
         schritte.entfernen(kennung)
         custom_ablage.loeschen(kennung)
     except Exception as fehler:  # noqa: BLE001
         satz = _grund(fehler, "Entfernung")
         _log.warning("Entfernen von %s gescheitert: %s", kennung, type(fehler).__name__)
-        _melden(kennung, zustand=vorher, satz=satz)
+        _melden(kennung, zustand="gescheitert", url="", satz=satz)
         if fehler_ausgeben:
             raise CustomFehler(satz) from None
 
 
 def entfernen(kennung: str, *, im_hintergrund: bool = True, schritte: Optional[Schritte] = None) -> Dict[str, Any]:
-    """Container weg, Datenbank-Rolle gesperrt, Eintrag geloescht; Volume und Abbild bleiben."""
+    """Container weg, Datenbank-Rolle gesperrt, Eintrag geloescht; Volume und Abbild bleiben.
+
+    Scheitert der Schritt, wird der Eintrag ``gescheitert`` (nie wieder ``laeuft`` mit toter Adresse); ein
+    neuer Versuch auf diesem Eintrag loescht ihn nach einem weiteren Entfernen."""
     schritte = schritte or Schritte()
     if not custom_ablage.an():
         raise CustomFehler(GRUND_AUS)
     with _sperre:
+        eintraege = _lesen_geschlossen(kennung)
+        vorhanden = next((e for e in eintraege if e.get("kennung") == kennung), None)
+        if vorhanden is None:
+            raise CustomFehler(f"Den Space {kennung} gibt es nicht.")
+        if vorhanden.get("zustand") == "wird_entfernt":
+            return dict(vorhanden)
+        if vorhanden.get("zustand") == "wird_befoerdert" or vorhanden.get("neue_fassung") == "wird_befoerdert":
+            raise CustomFehler(f"Der Space {kennung} wird gerade befördert.")
         try:
-            vorhanden = custom_ablage.eintrag(kennung)
-            if vorhanden is None:
-                raise CustomFehler(f"Den Space {kennung} gibt es nicht.")
-            if vorhanden.get("zustand") == "wird_entfernt":
-                return dict(vorhanden)
-            if vorhanden.get("zustand") == "wird_befoerdert":
-                raise CustomFehler(f"Der Space {kennung} wird gerade befördert.")
-            vorher = str(vorhanden.get("zustand") or "gescheitert")
             eintrag = custom_ablage.setzen(kennung, zustand="wird_entfernt", satz="Der Space wird entfernt.")
         except OSError:
             raise CustomFehler("Die Zusatzdatei der eigenen Spaces ließ sich nicht schreiben.") from None
+        _aktiv.add(kennung)
     if im_hintergrund:
-        _faden_starten(kennung, lambda: _entfernen_ablauf(kennung, vorher, schritte, False))
+        _faden_starten(kennung, lambda: _entfernen_ablauf(kennung, schritte, False))
         return eintrag
-    _entfernen_ablauf(kennung, vorher, schritte, True)
+    _lauf(kennung, lambda: _entfernen_ablauf(kennung, schritte, True))
     return eintrag
