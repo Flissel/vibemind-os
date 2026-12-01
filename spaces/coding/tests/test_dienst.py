@@ -733,3 +733,15 @@ def test_vorschau_knopf_laeuft_wenn_keine_pruefung_aktiv_ist(laufend: Tuple[str,
     monkeypatch.setattr(dienst.vorschau_modul, "fuer_lauf", lambda *a, **k: {"angestossen": True})
     status, _, koerper = _frage(url + "/seite/vorschau", {"auftrag": "c-dienst-0009"}, _seite(url))
     assert status == 202 and json.loads(koerper) == {"angestossen": True}
+
+
+def test_api_auftrag_nimmt_form_space_an_und_lehnt_unbekannte_ab(laufend: Tuple[str, dienst.Aufsicht],
+                                                                 monkeypatch: pytest.MonkeyPatch) -> None:
+    url, _ = laufend
+    monkeypatch.setenv("CODING_DIENST_SCHLUESSEL", SCHLUESSEL)
+    recht = {dienst.KOPF_SCHLUESSEL: SCHLUESSEL}
+    status, _, roh = _frage(url + "/api/auftrag", {"aufgabe": "Notizen anlegen.", "titel": "Notizen", "form": "space"}, recht)
+    koerper = json.loads(roh)
+    assert status == 200 and koerper["form"] == "space" and koerper["space_kennung"] == "notizen"
+    status, _, _ = _frage(url + "/api/auftrag", {"aufgabe": "Notizen.", "form": "plugin"}, recht)
+    assert status == 400

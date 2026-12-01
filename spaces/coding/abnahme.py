@@ -33,10 +33,12 @@ import socket
 import subprocess
 import sys
 import time
+import urllib.error
 import urllib.request
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+from spaces.coding import space_form
 from spaces.coding.pipeline import FEHLGESCHLAGEN, FERTIG, UNGEPRUEFT
 
 AUSLASSEN = {".git", "node_modules", "__pycache__", "coverage", ".venv"}
@@ -148,12 +150,38 @@ def _freier_port() -> int:
         return int(s.getsockname()[1])
 
 
-def app_antwortet(ziel: Path, server: str = "src/server.js", zeitgrenze_s: float = 20) -> Optional[str]:
-    """Startet die App mit eigenem Port; None, wenn ``GET /health`` mit 200 antwortet."""
+class _OhneWeiterleitung(urllib.request.HTTPRedirectHandler):
+    """Folgt keiner Weiterleitung: ein 3xx bleibt als Status sichtbar (und fuehrt nie zu fremden Adressen)."""
+
+    def redirect_request(self, *args: Any, **kwargs: Any) -> None:  # type: ignore[override]
+        return None
+
+
+# Ohne System-Proxy, ohne Weiterleitungen: die Abnahme spricht nur mit der eigenen App auf 127.0.0.1.
+_OEFFNER = urllib.request.build_opener(urllib.request.ProxyHandler({}), _OhneWeiterleitung())
+
+
+def _abrufen(port: int, weg: str) -> Tuple[int, str]:
+    """``GET weg`` auf der eigenen App; (Status, Content-Type) - bei Verbindungsfehler (0, "")."""
+    try:
+        with _OEFFNER.open(f"http://127.0.0.1:{port}{weg}", timeout=5) as antwort:  # noqa: S310
+            return int(antwort.status), str(antwort.headers.get("Content-Type") or "")
+    except urllib.error.HTTPError as fehler:
+        return int(fehler.code), ""
+    except Exception:  # noqa: BLE001 - keine Verbindung
+        return 0, ""
+
+
+def app_abfragen(ziel: Path, wege: List[str], server: str = "src/server.js",
+                 zeitgrenze_s: float = 20) -> Tuple[Optional[str], Dict[str, Tuple[int, str]]]:
+    """Startet die App einmal mit eigenem Port, wartet auf ``GET /health`` 200 und ruft dann jeden Weg ab.
+
+    Liefert ``(Grund oder None, {weg: (status, content_type)})``; bei einem Grund ist die Antwort leer.
+    """
     if not (ziel / server).is_file():
-        return f"Die App-Datei {server} fehlt"
+        return f"Die App-Datei {server} fehlt", {}
     port = _freier_port()
-    umgebung = {**os.environ, "PORT": str(port)}
+    umgebung = {**os.environ, "PORT": str(port), "HOST": "127.0.0.1"}
     prozess = subprocess.Popen(  # noqa: S603 - fester Befehl
         [_node(), server], cwd=str(ziel), env=umgebung, stdin=subprocess.DEVNULL,
         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -162,18 +190,23 @@ def app_antwortet(ziel: Path, server: str = "src/server.js", zeitgrenze_s: float
         letzter = "keine Antwort"
         while time.monotonic() < ende:
             if prozess.poll() is not None:
-                return f"Die App ist beim Start beendet worden (Code {prozess.returncode})"
+                return f"Die App ist beim Start beendet worden (Code {prozess.returncode})", {}
             try:
-                with urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=2) as antwort:  # noqa: S310
+                with _OEFFNER.open(f"http://127.0.0.1:{port}/health", timeout=2) as antwort:  # noqa: S310
                     if antwort.status == 200:
-                        return None
+                        return None, {weg: _abrufen(port, weg) for weg in wege}
                     letzter = f"Status {antwort.status}"
             except Exception as fehler:  # noqa: BLE001 - noch nicht bereit
                 letzter = str(fehler)[:120]
             time.sleep(0.3)
-        return f"Die App hat GET /health nicht mit 200 beantwortet ({letzter})"
+        return f"Die App hat GET /health nicht mit 200 beantwortet ({letzter})", {}
     finally:
         _baum_beenden(prozess)
+
+
+def app_antwortet(ziel: Path, server: str = "src/server.js", zeitgrenze_s: float = 20) -> Optional[str]:
+    """Startet die App mit eigenem Port; None, wenn ``GET /health`` mit 200 antwortet."""
+    return app_abfragen(ziel, [], server, zeitgrenze_s)[0]
 
 
 def allgemein(ziel: Path, gemeldet: List[str], mit_app: bool) -> List[str]:
@@ -252,6 +285,30 @@ def aufgabe(name: Optional[str], ziel: Path) -> Tuple[str, List[str]]:
     return "rot", gruende or ["ohne Grund"]
 
 
+# ── Fester Pruefer der Space-Form ─────────────────────────────────────────
+
+
+def space_form_pruefen(ziel: Path, kennung: str) -> Tuple[str, List[str]]:
+    """('gruen' | 'rot', Gruende) fuer einen Auftrag der Form "space"; die App startet nur bei gueltigen Dateien."""
+    vertrag, gruende = space_form.vertrag_lesen(ziel)
+    if vertrag is None:
+        return "rot", gruende
+    gruende = space_form.vertrag_pruefen(vertrag, kennung) + space_form.seite_pruefen(ziel)
+    if gruende:
+        return "rot", gruende
+    wege = ["/"] + space_form.lesende_wege(vertrag)
+    grund, antworten = app_abfragen(ziel, wege)
+    if grund:
+        return "rot", [grund]
+    for weg in wege:
+        status, art = antworten.get(weg, (0, ""))
+        erwartet = "text/html" if weg == "/" else "application/json"
+        if status != 200 or art.split(";")[0].strip().lower() != erwartet:
+            gruende.append(f"GET {weg} antwortet mit {status} ({art or 'ohne Content-Type'}), "
+                           f"erwartet 200 mit {erwartet}")
+    return ("rot", gruende) if gruende else ("gruen", [])
+
+
 # ── Zusammen ──────────────────────────────────────────────────────────────
 
 
@@ -261,8 +318,15 @@ def abnehmen(auftrag: Dict[str, Any]) -> Dict[str, Any]:
     ziel = Path(auftrag["zielordner"])
     gemeldet = sorted({f for p in auftrag.get("_pakete") or [] for f in p.get("gemeldet") or []})
     regeln = allgemein(ziel, gemeldet, mit_app=bool(auftrag.get("startbefehl")))
-    name = auftrag.get("pruefer")
-    pruefer, pruefer_gruende = aufgabe(name, ziel)
+    if auftrag.get("form") == space_form.FORM:
+        name = space_form.PRUEFER_NAME
+        if regeln:
+            pruefer, pruefer_gruende = "fehlt", []
+        else:
+            pruefer, pruefer_gruende = space_form_pruefen(ziel, str(auftrag.get("space_kennung") or ""))
+    else:
+        name = auftrag.get("pruefer")
+        pruefer, pruefer_gruende = aufgabe(name, ziel)
     return urteil(regeln, pruefer, pruefer_gruende, name, round(time.monotonic() - beginn, 2))
 
 

@@ -584,7 +584,7 @@ def schreiben(pfad: str, koerper: bytes, schluessel: Optional[str], aufsicht: Au
                 aufgabe=angaben.get("aufgabe"), entwurf=angaben.get("entwurf"), titel=angaben.get("titel"),
                 arbeitspaket=angaben.get("arbeitspaket"), ohne_npm=angaben.get("ohne_npm", True) is not False,
                 bestehend=angaben.get("bestehend"), pruefer=angaben.get("pruefer"),
-                anstoss=aufsicht.anstoss))
+                form=angaben.get("form"), anstoss=aufsicht.anstoss))
         if weg == "/api/abbrechen":
             return _json(200, aufsicht.abbrechen(angaben.get("auftrag")))
     except pipeline.PipelineFehler as fehler:
