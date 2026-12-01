@@ -631,6 +631,55 @@ def test_plan_ohne_kampagnen_bleibt_sichtbar(c, a):
     assert r.status_code == 200 and "In diesem Monat ist noch nichts geplant." in r.text
 
 
+def test_plan_raster_legende_und_reihenfolge(c, a):
+    a.plan = [{"id": "p1", "datum": "2026-12-03", "art": "newsletter", "titel": "Adventsmail", "status": "vorschlag"},
+              {"id": "p2", "datum": "2026-12-03", "art": "post", "titel": "Teamfoto", "status": "geplant"},
+              {"id": "p3", "datum": "2026-12-20", "art": "post", "titel": "Rückblick", "status": "geplant"}]
+    a.kampagnen = [{"id": "k1", "name": "Winteraktion", "von": "2026-12-01", "bis": "2026-12-24",
+                    "status": "laeuft", "beitraege": []}]
+    r = c.get("/oberflaeche/plan?monat=2026-12", headers=H)
+    raster = r.text.split('<div class="monatsraster">', 1)[1].split('<h2>', 1)[0]
+    # Dezember 2026 beginnt an einem Dienstag: eine leere Zelle vorn, 31 Tage, aufgefuellt bis Sonntag
+    assert raster.count('<div class="zelle aussen"') == 1 + 3 and raster.count('class="tagzahl"') == 31
+    assert '<a class="marke art-newsletter st-vorschlag" href="#e-p1"' in raster and 'href="#e-p3"' in raster
+    assert '<div class="zelle we"><span class="tagzahl">5</span>' in raster
+    assert 'id="e-p1"' in r.text and 'id="e-p3"' in r.text
+    assert 'class="art-post"><span class="farbpunkt"></span>Post <span class="anzahl">2</span>' in r.text
+    assert "art-podcast" not in r.text.split('<nav class="legende"', 1)[1].split("</nav>", 1)[0]
+    assert r.text.index("monatsraster") < r.text.index("Winteraktion")      # Kalender vor Kampagnen
+    r = c.get("/oberflaeche/plan?monat=2026-12&art=post", headers=H)
+    assert 'href="#e-p1"' not in r.text and 'href="#e-p2"' in r.text and 'aktiv" aria-current="true">' in r.text
+
+
+def test_plan_raster_markiert_heute():
+    k = huelle.Kontext(request=None, sprache="de")
+    teil = oberflaeche.plan.raster_html(k, date(2026, 12, 1), [], heute=date(2026, 12, 9))
+    assert '<div class="zelle heute" aria-current="date"><span class="tagzahl">9</span>' in teil
+    teil = oberflaeche.plan.raster_html(k, date(2027, 2, 1), [], heute=date(2026, 12, 9))
+    assert "heute" not in teil and teil.count('class="tagzahl"') == 28 and 'class="zelle aussen"' not in teil
+
+
+def test_plan_fertige_kampagnen_eingeklappt(c, a):
+    a.kampagnen = [{"id": "k1", "name": "Laufend", "status": "laeuft", "beitraege": []},
+                   {"id": "k2", "name": "Vorbei", "status": "abgeschlossen", "beitraege": []},
+                   {"id": "k3", "name": "Gestrichen", "status": "abgesagt", "beitraege": []}]
+    r = c.get("/oberflaeche/plan?monat=2026-12", headers=H)
+    zu = r.text.split('<details class="aufklapp fertige">', 1)[1].split("</details>", 1)[0]
+    assert "Abgesagte und abgeschlossene zeigen (2)" in zu and "Vorbei" in zu and "Gestrichen" in zu
+    assert "Laufend" not in zu and "Laufend" in r.text
+    a.kampagnen = a.kampagnen[1:]
+    r = c.get("/oberflaeche/plan?monat=2026-12", headers=H)
+    assert "aufklapp fertige" in r.text and "Noch keine Kampagne" not in r.text
+
+
+def test_plan_leerer_monat_mit_knopf(c, a):
+    r = c.get("/oberflaeche/plan?monat=2027-03", headers=H)
+    assert '<a class="knopf primaer" href="/oberflaeche/plan?monat=2027-03&amp;neu=eintrag">' in r.text
+    assert "Eintrag im März anlegen" in r.text and r.text.count('class="tagzahl"') == 31
+    r = c.get("/oberflaeche/plan?monat=2027-03&neu=eintrag", headers=H)
+    assert 'id="neu-eintrag" open>' in r.text and 'name="datum" value="2027-03-01"' in r.text
+
+
 @pytest.mark.parametrize("roh, erwartet", [("2026-02", date(2026, 2, 1)), ("2026-13", None), ("kaputt", None),
                                            ("1999-01", None), (None, None)])
 def test_plan_monat_lesen(roh, erwartet):

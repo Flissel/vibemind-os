@@ -1,7 +1,9 @@
 """Kampagnenplan. Vorbild: sales-claw ui_plan.plan.
 
-Oben die Kampagnen der Firma mit ihren Beitraegen, darunter der Kalender eines Monats als Liste
-nach Tagen, mit Reitern je Art und Monatsleiste. Daten: /api/pult/plan und /api/pult/kampagnen.
+Oben der Kalender eines Monats als Raster (Mo bis So, Eintraege als farbige Marken je Art, eine Legende
+mit Zahlen filtert nach Art), darunter die Eintraege im Einzelnen nach Tagen, dann die Kampagnen der
+Firma; abgesagte und abgeschlossene Kampagnen sind eingeklappt (seit 01.12.2026).
+Daten: /api/pult/plan und /api/pult/kampagnen.
 
 Seit Stufe B, Tag 3 (25.11.2026) auch schreibend, ohne Skript:
 - Eintrag anlegen (als Betreiber 'geplant'), aendern, verschieben, Vorschlaege des Agenten bestaetigen
@@ -22,7 +24,7 @@ from fastapi.responses import RedirectResponse, Response
 from starlette.concurrency import run_in_threadpool
 
 from spaces.marketing.api.oberflaeche import daten, huelle
-from spaces.marketing.api.oberflaeche.huelle import PFAD, Kontext, e, reiter, tag
+from spaces.marketing.api.oberflaeche.huelle import PFAD, Kontext, e, tag
 
 SEITE = f"{PFAD}/plan"
 ARTEN = ("newsletter", "post", "podcast", "video", "aktion", "sonstiges")
@@ -30,6 +32,7 @@ STATUS = ("vorschlag", "geplant", "verschoben", "erledigt", "abgesagt")
 STATUS_BETREIBER = ("geplant", "verschoben", "erledigt", "abgesagt")
 STATUS_CHIP = {"vorschlag": "akzent", "geplant": "", "verschoben": "warn", "erledigt": "gut", "abgesagt": "schlecht"}
 K_STATUS = ("in_planung", "geplant", "laeuft", "abgeschlossen", "abgesagt")
+K_FERTIG = ("abgeschlossen", "abgesagt")
 ZIELGRUPPEN = ("sales", "oeffentlich", "verteiler")
 VON = "Betreiber (Marketing-Reiter)"
 TITEL_MAX, NOTIZ_MAX, NAME_MAX, ZIEL_MAX = 120, 1000, 120, 2000
@@ -66,6 +69,9 @@ TEXTE = {
         "ohne_datum": "Ohne Datum",
         "leer_monat": "In diesem Monat ist noch nichts geplant.",
         "leer_auswahl": "Keine passenden Einträge in diesem Monat.",
+        "leer_anlegen": "Eintrag im {monat} anlegen",
+        "fertige_zeigen": "Abgesagte und abgeschlossene zeigen ({n})",
+        "eintraege": "Einträge im Einzelnen",
         "m_1": "Januar", "m_2": "Februar", "m_3": "März", "m_4": "April", "m_5": "Mai", "m_6": "Juni",
         "m_7": "Juli", "m_8": "August", "m_9": "September", "m_10": "Oktober", "m_11": "November",
         "m_12": "Dezember",
@@ -133,6 +139,9 @@ TEXTE = {
         "ohne_datum": "No date",
         "leer_monat": "Nothing is planned for this month yet.",
         "leer_auswahl": "No matching entries this month.",
+        "leer_anlegen": "Create an entry in {monat}",
+        "fertige_zeigen": "Show cancelled and finished ({n})",
+        "eintraege": "Entries in detail",
         "m_1": "January", "m_2": "February", "m_3": "March", "m_4": "April", "m_5": "May", "m_6": "June",
         "m_7": "July", "m_8": "August", "m_9": "September", "m_10": "October", "m_11": "November",
         "m_12": "December",
@@ -327,16 +336,74 @@ def kampagnen_html(k: Kontext, kampagnen: list[dict], erster: date | None = None
         chip = f'<span class="chip">{e(k.t(TEXTE, "k_" + st))}</span>' if st in K_STATUS else ""
         ziel = str(kp.get("ziel") or "").strip()
         form = _kampagne_status_form(k, kp, erster) if erster is not None else ""
-        karten.append(f'<article class="karte"><p class="titel">{e(str(kp.get("name") or ""))} {chip}</p>'
-                      f'<p class="meta">{e(" · ".join(meta))}</p>'
-                      + (f'<p>{e(ziel)}</p>' if ziel else "") + liste + form + '</article>')
-    return f'<div class="karten">{"".join(karten)}</div>'
+        karten.append((st in K_FERTIG,
+                       f'<article class="karte"><p class="titel">{e(str(kp.get("name") or ""))} {chip}</p>'
+                       f'<p class="meta">{e(" · ".join(meta))}</p>'
+                       + (f'<p>{e(ziel)}</p>' if ziel else "") + liste + form + '</article>'))
+    offen = "".join(h for fertig, h in karten if not fertig)
+    fertige = [h for fertig, h in karten if fertig]
+    rumpf = f'<div class="karten">{offen}</div>' if offen else ""
+    if fertige:     # abgesagte und abgeschlossene stoeren beim Planen: eingeklappt, aber einen Klick entfernt
+        rumpf += (f'<details class="aufklapp fertige"><summary>{e(k.t(TEXTE, "fertige_zeigen", n=len(fertige)))}'
+                  f'</summary><div class="karten">{"".join(fertige)}</div></details>')
+    return rumpf
+
+
+def _anker(p: dict) -> str:
+    """Sprungziel eines Eintrags (Marke im Raster -> Karte darunter); leer ohne brauchbare Kennung."""
+    pid = str(p.get("id") or "")
+    return "e-" + pid if pid and all(z.isalnum() or z == "-" for z in pid) else ""
+
+
+def raster_html(k: Kontext, erster: date, eintraege: list[dict], heute: date | None = None) -> str:
+    """Monat als Raster Mo bis So, ohne Skript. Jede Marke springt zu ihrer Karte unter dem Raster."""
+    heute = heute or date.today()
+    je_tag: dict[date, list[dict]] = {}
+    for p in eintraege:
+        d = _tag(p.get("datum"))
+        if d is not None and d.year == erster.year and d.month == erster.month:
+            je_tag.setdefault(d, []).append(p)
+    kopf = "".join(f'<div class="wt{" we" if i >= 5 else ""}">{e(k.t(TEXTE, f"w_{i}"))}</div>' for i in range(7))
+    zellen = ['<div class="zelle aussen" aria-hidden="true"></div>'] * erster.weekday()
+    letzter = monat_ende(erster)
+    d = erster
+    while d <= letzter:
+        klassen = "zelle" + (" we" if d.weekday() >= 5 else "") + (" heute" if d == heute else "")
+        marken = ""
+        for p in je_tag.get(d, []):
+            st = str(p.get("status") or "")
+            anker = _anker(p)
+            titel = e(str(p.get("titel") or ""))
+            klasse = f'marke art-{_art(p)}' + (f' st-{st}' if st in STATUS else "")
+            hilfe = e(k.t(TEXTE, "art_" + _art(p)) + (" · " + k.t(TEXTE, "st_" + st) if st in STATUS else ""))
+            marken += (f'<a class="{klasse}" href="#{anker}" title="{hilfe}">{titel}</a>' if anker
+                       else f'<span class="{klasse}" title="{hilfe}">{titel}</span>')
+        aktuell = ' aria-current="date"' if d == heute else ""
+        zellen.append(f'<div class="{klassen}"{aktuell}><span class="tagzahl">{d.day}</span>{marken}</div>')
+        d += timedelta(days=1)
+    zellen += ['<div class="zelle aussen" aria-hidden="true"></div>'] * ((7 - len(zellen) % 7) % 7)
+    return f'<div class="monatsraster">{kopf}{"".join(zellen)}</div>'
+
+
+def legende_html(k: Kontext, zahlen: dict[str, int], gewaehlt: str | None, link) -> str:
+    """Legende der Farben, zugleich Filter nach Art (ersetzt die Reiter); Arten ohne Eintrag fallen weg."""
+    alle_aktiv = ' class="aktiv" aria-current="true"' if gewaehlt is None else ""
+    teile = [f'<a href="{e(link(None))}"{alle_aktiv}>'
+             f'{e(k.t(TEXTE, "alle"))} <span class="anzahl">{sum(zahlen.values())}</span></a>']
+    for a in ARTEN:
+        if zahlen.get(a) or a == gewaehlt:
+            aktiv = ' aktiv" aria-current="true' if a == gewaehlt else ""
+            teile.append(f'<a href="{e(link(a))}" class="art-{a}{aktiv}"><span class="farbpunkt"></span>'
+                         f'{e(k.t(TEXTE, "art_" + a))} <span class="anzahl">{zahlen.get(a, 0)}</span></a>')
+    return f'<nav class="legende" aria-label="{e(k.t(TEXTE, "art"))}">{"".join(teile)}</nav>'
 
 
 def eintrag_html(k: Kontext, p: dict, erster: date | None = None) -> str:
     notiz = str(p.get("notiz") or "").strip()
     form = _eintrag_formulare(k, p, erster) if erster is not None else ""
-    return (f'<article class="karte"><p class="titel">{e(str(p.get("titel") or ""))}</p>'
+    anker = _anker(p)
+    kennung = f' id="{anker}"' if anker else ""
+    return (f'<article class="karte art-{_art(p)}"{kennung}><p class="titel">{e(str(p.get("titel") or ""))}</p>'
             f'<p>{_chip(k, str(p.get("status") or ""))} <span class="meta">{e(k.t(TEXTE, "art_" + _art(p)))}</span></p>'
             + (f'<p class="meta">{e(notiz)}</p>' if notiz else "") + form + '</article>')
 
@@ -370,9 +437,7 @@ async def bauen(k: Kontext) -> tuple[str, str]:
     monat_name = k.t(TEXTE, "monat", name=k.t(TEXTE, f"m_{erster.month}"), jahr=erster.year)
 
     unter = (k.t(TEXTE, "vorschlaege", n=vorschlaege) if vorschlaege else k.t(TEXTE, "nichts_wartet"))
-    nav = reiter([("", k.t(TEXTE, "alle"), len(sichtbar))]
-                 + [(a, k.t(TEXTE, "art_" + a), zahlen[a]) for a in ARTEN],
-                 art or "", lambda a: pfad(erster, a or None, abgesagte), k.t(TEXTE, "art"))
+    legende = legende_html(k, zahlen, art, lambda a: pfad(erster, a, abgesagte))
     heute = date.today()
     leiste = [f'<a href="{e(pfad(nachbar(erster, -1), art, abgesagte))}">{e(k.t(TEXTE, "vormonat"))}</a>',
               f'<strong>{e(monat_name)}</strong>',
@@ -392,15 +457,23 @@ async def bauen(k: Kontext) -> tuple[str, str]:
                     else f'{k.t(TEXTE, f"w_{d.weekday()}")} {tag(k.sprache, d)}')
             agenda += (f'<section class="tag"><h3>{e(kopf)}</h3><div class="karten">'
                        + "".join(eintrag_html(k, p, erster) for p in gruppen[d]) + '</div></section>')
-    else:
-        agenda = f'<p class="leer">{e(k.t(TEXTE, "leer_auswahl" if eintraege else "leer_monat"))}</p>'
+        agenda = f'<h2>{e(k.t(TEXTE, "eintraege"))}</h2>{agenda}'
+    elif eintraege:
+        agenda = f'<p class="leer">{e(k.t(TEXTE, "leer_auswahl"))}</p>'
+    else:       # leerer Monat: gleich der Weg zum ersten Eintrag, das Formular steht schon auf diesem Monat
+        neu = pfad(erster, art, abgesagte) + "&neu=eintrag"
+        agenda = (f'<p class="leer">{e(k.t(TEXTE, "leer_monat"))}</p>'
+                  f'<p><a class="knopf primaer" href="{e(neu)}">'
+                  f'{e(k.t(TEXTE, "leer_anlegen", monat=k.t(TEXTE, f"m_{erster.month}")))}</a></p>')
 
-    # die beiden Formulare oeffnen die Knoepfe im Kopf (?neu=eintrag / ?neu=kampagne) als Bereich oben
+    # die beiden Formulare oeffnen die Knoepfe im Kopf (?neu=eintrag / ?neu=kampagne) als Bereich oben;
+    # der Kalender steht vorn (das, was man taeglich braucht), die Kampagnen darunter
     rumpf = (_meldung(k) + neu_eintrag_html(k, erster) + neu_kampagne_html(k, erster)
-             + f'<h2>{e(k.t(TEXTE, "kampagnen"))}</h2>'
-             f'{kampagnen_html(k, kampagnen, erster)}'
-             f'<h2>{e(k.t(TEXTE, "kalender"))}</h2><p class="meta">{e(unter)}</p>'
-             f'{nav}<nav class="blaettern">{"".join(leiste)}</nav>{agenda}')
+             + f'<h2>{e(k.t(TEXTE, "kalender"))}</h2><p class="meta">{e(unter)}</p>'
+             f'<nav class="blaettern">{"".join(leiste)}</nav>{legende}'
+             f'{raster_html(k, erster, gewaehlt, heute)}{agenda}'
+             f'<h2>{e(k.t(TEXTE, "kampagnen"))}</h2>'
+             f'{kampagnen_html(k, kampagnen, erster)}')
     return k.t(TEXTE, "titel"), rumpf
 
 

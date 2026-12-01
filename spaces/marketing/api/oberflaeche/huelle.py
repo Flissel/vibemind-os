@@ -520,7 +520,8 @@ STIL = """
   --linie: rgba(var(--akzent-rgb), .22); --linie-leise: rgba(240,232,255,.10);
   --gut: #5eff8a; --warn: #ffc145; --schlecht: #ff5a6e; --info: #6eb8ff; }
 * { box-sizing: border-box; }
-html, body { overflow-x: hidden; }
+/* clip statt hidden (01.12.): hidden machte body zum Scrollbehaelter, dann klebte die Seitenleiste nicht */
+html, body { overflow-x: clip; }
 body { margin: 0; font: 16px/1.5 "Segoe UI", Tahoma, system-ui, sans-serif; color: var(--text);
   background: linear-gradient(180deg, var(--grund2), var(--grund)) fixed; overflow-wrap: anywhere; }
 .rahmen { display: flex; align-items: flex-start; min-height: 100vh; }
@@ -639,7 +640,39 @@ a.knopf.klein { position: relative; z-index: 1; min-height: 30px; padding: 3px 1
 .chip.schlecht { color: var(--schlecht); border-color: rgba(255,90,110,.35); background: rgba(255,90,110,.08); }
 .chip.akzent { color: var(--akzent); border-color: var(--linie); background: rgba(var(--akzent-rgb), .08); }
 @media (prefers-reduced-motion: reduce) { .karte { transition: none; } .karte:has(a):hover { transform: none; } }
-.blaettern { display: flex; gap: 12px; margin: 16px 0; }
+.blaettern { display: flex; flex-wrap: wrap; gap: 12px; margin: 16px 0; }
+/* Kampagnenplan als Monatsraster (01.12.): Farbe je Art, Vorschlag gestrichelt, Abgesagtes durchgestrichen */
+.art-newsletter { --art: #ff7eb6; } .art-post { --art: #6eb8ff; } .art-podcast { --art: #b48cff; }
+.art-video { --art: #ffa45e; } .art-aktion { --art: #5eff8a; } .art-sonstiges { --art: #a8a3b8; }
+.legende { display: flex; flex-wrap: wrap; gap: 6px 8px; margin: 0 0 12px; }
+.legende a { display: inline-flex; align-items: center; gap: 6px; min-height: 32px; padding: 3px 12px;
+  border: 1px solid var(--linie-leise); border-radius: 999px; color: var(--leise); font-size: .85rem; font-weight: 600; }
+.legende a:hover { color: var(--text); text-decoration: none; border-color: var(--linie); }
+.legende a.aktiv { color: var(--text); border-color: var(--akzent); background: rgba(var(--akzent-rgb), .10); }
+.legende .farbpunkt { width: .6rem; height: .6rem; border-radius: 50%; background: var(--art); }
+.legende .anzahl { font-variant-numeric: tabular-nums; opacity: .8; }
+.monatsraster { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 4px; margin: 0 0 1.4rem; }
+.monatsraster .wt { font-size: .75rem; font-weight: 700; color: var(--leise); text-transform: uppercase;
+  letter-spacing: .06em; padding: 2px 6px; }
+.monatsraster .wt.we { opacity: .6; }
+.monatsraster .zelle { min-height: 6.2rem; min-width: 0; background: var(--flaeche); border: 1px solid var(--linie-leise);
+  border-radius: 10px; padding: 4px 5px 6px; display: flex; flex-direction: column; gap: 3px; }
+.monatsraster .zelle.we { background: var(--flaeche2); }
+.monatsraster .zelle.aussen { background: transparent; border-style: dashed; opacity: .35; }
+.monatsraster .zelle.heute { border-color: var(--akzent); box-shadow: inset 0 0 0 1px var(--akzent); }
+.monatsraster .tagzahl { font-size: .78rem; font-weight: 700; color: var(--leise); font-variant-numeric: tabular-nums; }
+.monatsraster .zelle.heute .tagzahl { color: var(--akzent); }
+.monatsraster .marke { display: block; font-size: .74rem; font-weight: 600; line-height: 1.3; color: var(--text);
+  padding: 2px 6px; border-radius: 6px; border-left: 3px solid var(--art);
+  background: color-mix(in srgb, var(--art) 16%, transparent); white-space: nowrap; overflow: hidden;
+  text-overflow: ellipsis; }
+.monatsraster a.marke:hover { text-decoration: none; background: color-mix(in srgb, var(--art) 30%, transparent); }
+.monatsraster .marke.st-vorschlag { border: 1px dashed var(--art); border-left-width: 3px; background: transparent; }
+.monatsraster .marke.st-abgesagt { text-decoration: line-through; opacity: .55; }
+.monatsraster .marke.st-erledigt { opacity: .7; }
+.karte[id] { scroll-margin-top: 3rem; } .karte:target { border-color: var(--akzent); box-shadow: 0 0 0 1px var(--akzent); }
+.tag .karte[class*="art-"] { border-left: 3px solid var(--art); }
+details.fertige { margin-top: 12px; }
 .tag { margin: 16px 0; } .tag h3 { color: var(--leise); font-weight: 600; }
 .farben { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; }
 .farbe { display: inline-flex; gap: 6px; align-items: center; }
@@ -728,6 +761,10 @@ ol.verlauf li { border-left: 3px solid var(--akzent); background: var(--flaeche2
   nav.seite .gruppe { flex-direction: row; flex-wrap: wrap; }
   nav.seite .unten { margin-top: 0; }
   main { padding: 1rem 16px 3rem; }
+  /* schmal: im Raster nur Farbbalken, die Titel stehen in der Liste darunter */
+  .monatsraster { gap: 2px; } .monatsraster .zelle { min-height: 3.4rem; padding: 3px; border-radius: 6px; }
+  .monatsraster .marke { font-size: 0; height: 6px; padding: 0; border-left-width: 0; background: var(--art); }
+  .monatsraster .marke.st-vorschlag { border-width: 1px; }
 }
 /* M2: Chat-Leiste rechts mit dem gemeinsamen Chatfenster <vm-chat> (Klassen aus spaces/coding/seite/vm-chat.js) */
 .mit-chat { display: grid; grid-template-columns: minmax(0, 1fr) 22rem; gap: 1.2rem; align-items: start; }
