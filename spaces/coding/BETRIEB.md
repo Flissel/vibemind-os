@@ -135,7 +135,7 @@ Läuft der Space schon, heißt der Knopf „Neue Fassung übernehmen“ und frag
 Der Eintrag in der Zusatzdatei wechselt auf `wird_befoerdert`, dann zeigt er nacheinander diese Sätze:
 1. „Code wird in Gitea abgelegt.“ Ein privates Repository mit dem Namen der Kennung, ein Commit, dazu eine Marke `v1`, `v2` und so weiter je Beförderung (die höchste vorhandene Marke plus eins).
 2. „Das Abbild wird gebaut.“ Auf der VM, mit einem festen Dockerfile (`node:20-slim`, Benutzer `node`, `DATA_DIR=/data`).
-3. „Der Space wird gestartet.“ Die Datenbank-Rolle wird angelegt, ein alter Container gleichen Namens entfernt, der neue angelegt, ans interne Netz `custom-spaces` gehängt und gestartet.
+3. „Der Space wird gestartet.“ Die Datenbank-Rolle wird angelegt, ein alter Container gleichen Namens entfernt, der neue angelegt, ans interne Datenbank-Netz seines Platzes (`custom-db-<port>`) gehängt und gestartet.
 4. „Der Space antwortet.“ Bis zu 40 Sekunden wartet der Dienst auf `GET /health` = 200.
 
 Danach steht der Eintrag auf `laeuft`, mit Adresse `http://<adresse>:<port>/` und Marke; die Seite zeigt „Fassung <Marke>“. Scheitert ein Schritt, steht er auf `gescheitert` mit dem Grund, und der halbe Container wird entfernt. Den Platz gibt ein gescheiterter Eintrag nur frei, wenn sein Container sicher weg ist: gelingt das Aufräumen nicht, trägt der Eintrag `aufraeumen_offen` und hält seinen Platz. „Space entfernen“ (die Seite zeigt den Knopf auch bei gescheiterten Einträgen) räumt dann auf und gibt den Platz frei.
@@ -147,7 +147,7 @@ Startet der Dienst neu, während etwas in Arbeit war, schließt er diese Einträ
 ### Was auf der VM entsteht
 
 - Der Container `custom-<kennung>` aus dem Abbild `custom-space/<kennung>:<marke>`, mit `--restart unless-stopped`, 256 MB ohne Swap, halber CPU, höchstens 200 Prozessen, begrenztem Log (10 MB, 3 Dateien), ohne Zusatzrechte und mit schreibgeschütztem Dateisystem. Der Port (6201 bis 6203) ist nur an `CODING_CUSTOM_ADRESSE` gebunden.
-- Jeder Platz hat sein eigenes Netz `custom-platz-<port>` (legt der Betreiber mit einer Firewall-Regel an); der Container kommt dort hinein, nie ins Standardnetz von Docker, und zusätzlich ins interne Netz `custom-spaces` zur Datenbank.
+- Jeder Platz hat sein eigenes Netz `custom-platz-<port>` (legt der Betreiber mit einer Firewall-Regel an); der Container kommt dort hinein, nie ins Standardnetz von Docker, und zusätzlich ins interne Datenbank-Netz seines Platzes `custom-db-<port>`. In diesem Netz sitzen nur der eine Space und die Datenbank; ein gemeinsames Netz gibt es nicht, damit die Spaces einander nicht erreichen.
 - Das Volume `custom-<kennung>-daten`, unter `/data` eingehängt. Die App findet den Ordner in `DATA_DIR`.
 - Ein Schema und eine Rolle in der eigenen Datenbank der Custom Spaces; das Hilfsskript `space-db` legt sie an und schreibt eine Umgebungsdatei auf der VM, die der Container einliest. Daraus kommt `DATABASE_URL`. Das Passwort verlässt die VM nie.
 

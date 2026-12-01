@@ -111,7 +111,7 @@ def befehl_bauen(kennung: str, marke: str) -> List[str]:
 
 def befehl_anlegen(kennung: str, marke: str, adresse: str, port: int) -> List[str]:
     """Gehaerteter Container im eigenen Netz seines Platzes (``custom-platz-<port>``, legt der Betreiber mit
-    Firewall-Regel an), nie im Standardnetz von Docker; danach kommt er zusaetzlich ins Netz ``custom-spaces``."""
+    Firewall-Regel an), nie im Standardnetz von Docker; danach kommt er zusaetzlich ins Datenbank-Netz seines Platzes (``befehl_netz``)."""
     k, m, a, p = _kennung(kennung), _marke(marke), _adresse(adresse), _port(port)
     return _ssh(
         f"docker create --name custom-{k} --restart unless-stopped --memory 256m --memory-swap 256m --cpus 0.5 "
@@ -121,8 +121,12 @@ def befehl_anlegen(kennung: str, marke: str, adresse: str, port: int) -> List[st
         f"--label vibemind.custom={k} --label vibemind.marke={m} custom-space/{k}:{m}")
 
 
-def befehl_netz(kennung: str) -> List[str]:
-    return _ssh(f"docker network connect custom-spaces custom-{_kennung(kennung)}")
+def befehl_netz(kennung: str, port: int) -> List[str]:
+    """Haengt den Container ins interne Datenbank-Netz seines Platzes (``custom-db-<port>``).
+
+    Je Platz ein eigenes Netz, in dem nur dieser Space und die Datenbank sitzen: ueber ein gemeinsames Netz
+    erreichten die Spaces einander, und die Trennung der Platz-Netze waere umgangen."""
+    return _ssh(f"docker network connect custom-db-{_port(port)} custom-{_kennung(kennung)}")
 
 
 def befehl_starten(kennung: str) -> List[str]:
@@ -226,7 +230,7 @@ def starten(kennung: str, marke: str, adresse: str, port: int,
     _db_pruefen(_lauf(ausfuehren, befehl_db("anlegen", kennung), ZEIT_BEFEHL_S), "anlegen")
     _rm_pruefen(_lauf(ausfuehren, befehl_weg(kennung), ZEIT_BEFEHL_S))   # noch nicht vorhanden ist kein Fehler
     for argv, was in ((befehl_anlegen(kennung, marke, adresse, port), "Das Anlegen des Containers"),
-                      (befehl_netz(kennung), "Das Verbinden mit dem Datennetz"),
+                      (befehl_netz(kennung, port), "Das Verbinden mit dem Datennetz"),
                       (befehl_starten(kennung), "Das Starten des Containers")):
         _pruefen(_lauf(ausfuehren, argv, ZEIT_BEFEHL_S), was)
 
