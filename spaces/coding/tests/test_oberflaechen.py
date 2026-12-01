@@ -155,3 +155,26 @@ def test_auf_der_vm_bleibt_der_rahmen_lokal_und_der_tunnel_heilt_sich(tmp_path, 
         assert "Port 6090 am PC ist schon belegt" in oberflaechen._wann()
     finally:
         vorschau.letzter_versuch.clear()
+
+
+def test_karte_warnt_waehrend_pruefung(tmp_path, monkeypatch) -> None:
+    import json
+
+    from spaces.coding import pipeline
+
+    out = _auftrag(tmp_path, monkeypatch)
+    _sandbox(monkeypatch, out)
+    pfad = pipeline.auftragsordner() / "c-test-0001.json"
+    daten = json.loads(pfad.read_text(encoding="utf-8"))
+
+    assert oberflaechen.stand()[0]["hinweis"] is None  # ohne Pruefung: unveraendert
+    for zustand, warnt in (("in_pruefung", True), ("wartet_auf_sandbox", False), ("in_reparatur", False),
+                           ("fertig_zum_testen", False)):
+        pfad.write_text(json.dumps({**daten, "pruefung": {"zustand": zustand, "runde": 1, "runden": [], "satz": ""}}),
+                        encoding="utf-8")
+        eintrag = oberflaechen.stand()[0]
+        assert eintrag["laeuft"] is True, zustand
+        assert ("Bitte nicht klicken" in (eintrag["hinweis"] or "")) is warnt, zustand
+    pfad.write_text(json.dumps({**daten, "pruefung": {"zustand": "in_pruefung", "runde": 1, "runden": [], "satz": ""}}),
+                    encoding="utf-8")
+    assert oberflaechen.stand()[0]["hinweis"] == "Der App-Tester bedient die App gerade. Bitte nicht klicken."

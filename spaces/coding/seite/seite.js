@@ -90,6 +90,34 @@ function zeigeListe(daten) {
   }
 }
 
+// ── Prüfung durch den App-Tester: Zustand in Worten und die Zusammenfassung im Kopf ──
+
+const REPARATUREN_MAX = 3;
+const PRUEFUNG_AKTIV = ["wartet_auf_sandbox", "in_pruefung", "in_reparatur"];
+const PRUEFUNG_ZUSTAND = {
+  wartet_auf_sandbox: "wartet auf die Sandbox", in_pruefung: "der App-Tester prüft die App",
+  in_reparatur: "die App wird repariert", fertig_zum_testen: "fertig zum Testen",
+  gescheitert: "nicht bestanden", nicht_geprueft: "nicht geprüft",
+};
+
+function pruefsatz(stand) {
+  const p = stand.pruefung;
+  if (!p || typeof p !== "object") return "";
+  // runde zaehlt die Pruefdurchgaenge; waehrend in_reparatur laeuft die Reparatur dieser Runde schon.
+  const runde = Number(p.runde || 0);
+  const n = Math.min(REPARATUREN_MAX, Math.max(0, p.zustand === "in_reparatur" ? runde : runde - 1));
+  const wort = PRUEFUNG_ZUSTAND[p.zustand] || "";
+  return `Prüfung, Reparatur ${n} von ${REPARATUREN_MAX}${wort ? `: ${wort}` : ""}.`;
+}
+
+function gesamtsatz(stand, ergebnis) {
+  const p = stand.pruefung;
+  const pruef = pruefsatz(stand);
+  if (!pruef) return satz(stand, ergebnis);
+  if (PRUEFUNG_AKTIV.includes(p.zustand)) return pruef;
+  return `${satz(stand, ergebnis)} ${pruef}`;
+}
+
 function satz(stand, ergebnis) {
   const pakete = stand.pakete || [];
   const k = stand.kurz || {};
@@ -135,7 +163,7 @@ function zeigeStand(stand, ergebnis) {
   const z = document.getElementById("zustand");
   z.textContent = ZUSTAND[stand.zustand] || stand.zustand;
   z.dataset.zustand = stand.zustand;
-  document.getElementById("satz").textContent = satz(stand, ergebnis);
+  document.getElementById("satz").textContent = gesamtsatz(stand, ergebnis);
   document.getElementById("meta").textContent = meta(stand);
 
   const grund = document.getElementById("grund");
@@ -335,6 +363,155 @@ async function ladeLaufsicht(stand) {
     }
   }
   if (reiter === "protokoll" && (laeuft || protokollFuer !== auftrag)) await ladeProtokoll(auftrag);
+  if (reiter === "pruefung") await ladePruefung(auftrag);
+}
+
+// ── Reiter Prüfung: Runden des App-Testers, je Funktion ✓ oder ✗, Screenshot, Konsole, Netz, Reparatur ──
+// Alles, was hier ankommt, stammt von einem Agenten, der eine fremde App angesehen hat: nur als Text
+// (textContent) in die Seite, nie als HTML. Die einzige Adresse ist das Bild, aus geprüften Zahlen und Namen.
+
+const BILD_NAME = /^[0-9]{1,3}\.png$/;
+let pruefungGezeigt = "";          // letzter gezeigter Stand (JSON); nur bei Änderung neu zeichnen
+let pruefungFuer = null;           // für welchen Lauf er gilt
+const zurueckgenommen = new Set(); // Reparaturen, die schon zurückgenommen wurden (nur in dieser Sitzung)
+
+function bildAdresse(auftrag, runde, name) {
+  const nr = Number(runde);
+  if (!Number.isInteger(nr) || nr < 1 || nr > REPARATUREN_MAX + 1 || !BILD_NAME.test(String(name))) return null;
+  return `/api/pruefung/bild?auftrag=${encodeURIComponent(auftrag)}&runde=${nr}&datei=${encodeURIComponent(name)}`;
+}
+
+function bildDetails(auftrag, runde, name) {
+  const adresse = bildAdresse(auftrag, runde, name);
+  if (!adresse) return null;
+  const d = el("details", null, "pruefbild");
+  d.appendChild(el("summary", "Screenshot ansehen"));
+  // Das Bild wird erst beim Aufklappen geladen.
+  d.addEventListener("toggle", () => {
+    if (!d.open || d.querySelector("img")) return;
+    const bild = document.createElement("img");
+    bild.alt = "Screenshot der geprüften App";
+    bild.loading = "lazy";
+    bild.src = adresse;
+    d.appendChild(bild);
+  });
+  return d;
+}
+
+function listeAus(titel, eintraege) {
+  const d = el("details", null, "pruefliste");
+  d.appendChild(el("summary", `${titel} (${eintraege.length})`));
+  const ul = el("ul");
+  for (const e of eintraege) ul.appendChild(el("li", String(e)));
+  d.appendChild(ul);
+  return d;
+}
+
+async function repariereZurueck(auftrag, commit, knopf, meldung) {
+  knopf.disabled = true;
+  meldung.hidden = false;
+  try {
+    // Dieselbe Rücknahme wie beim Vibe-Coder; der Dienst prüft Schalter und Zug.
+    const antwort = await sendeSeite("/seite/vibe/rueckgaengig", { auftrag, commit });
+    if (antwort.ok) {
+      zurueckgenommen.add(commit);
+      meldung.textContent = antwort.daten.text || "Die Reparatur wurde zurückgenommen.";
+    } else {
+      knopf.disabled = false;
+      meldung.textContent = antwort.daten.satz || "Rückgängig hat nicht geklappt.";
+    }
+  } catch (fehler) {
+    knopf.disabled = false;
+    meldung.textContent = "Der Dienst antwortet nicht.";
+  }
+}
+
+function rundenkarte(auftrag, lauf, bericht, beendet) {
+  const li = el("li", null, "karte pruefrunde");
+  const befund = bericht && bericht.befund;
+  const kopf = el("div", null, "zeile");
+  kopf.appendChild(el("h3", `Runde ${lauf.runde}`));
+  // Ist die Pruefung vorbei (oder nach einem Neustart geschlossen), ist eine Runde ohne Befund nicht mehr offen.
+  let ergebnis = beendet ? "nicht geprüft" : "noch offen";
+  let zustand = beendet ? "fehlgeschlagen" : "laeuft";
+  if (befund) {
+    const gruen = befund.gesamt === "gruen" && !befund.unvollstaendig;
+    ergebnis = gruen ? "bestanden" : "nicht bestanden";
+    zustand = gruen ? "fertig" : "fehlgeschlagen";
+  } else if (lauf.befund_verweis === null && lauf.abnahme === "fehlgeschlagen") {
+    ergebnis = "die Abnahme war rot; getestet wurde nicht";
+    zustand = "fehlgeschlagen";
+  }
+  const p = el("span", ergebnis, "pille");
+  p.dataset.zustand = zustand;
+  kopf.appendChild(p);
+  li.appendChild(kopf);
+
+  if (befund) {
+    if (befund.unvollstaendig) li.appendChild(el("p", befund.grund || "Der Befund ist unvollständig.", "aufgabe-fehler"));
+    const liste = el("ul", null, "funktionen");
+    for (const f of befund.funktionen) {
+      const ok = f.ergebnis === "bestanden";
+      const zeile = el("li");
+      zeile.dataset.ok = String(ok);
+      zeile.appendChild(el("span", `${ok ? "✓" : "✗"} ${f.name}`, "pruefzeile"));
+      if (!ok && f.fehler) zeile.appendChild(el("p", f.fehler, "aufgabe-fehler"));
+      if (f.schritte.length) zeile.appendChild(listeAus("Schritte", f.schritte));
+      if (bericht.bilder.includes(f.screenshot)) {
+        const bild = bildDetails(auftrag, lauf.runde, f.screenshot);
+        if (bild) zeile.appendChild(bild);
+      }
+      liste.appendChild(zeile);
+    }
+    li.appendChild(liste);
+    if (befund.konsole.length) li.appendChild(listeAus("Fehler der Konsole", befund.konsole));
+    if (befund.netz.length) li.appendChild(listeAus("Fehler im Netz", befund.netz));
+  }
+
+  if (lauf.commit) {
+    const rep = el("div", null, "reparatur");
+    rep.appendChild(el("p", `Danach repariert (Reparatur ${lauf.runde} von ${REPARATUREN_MAX}).`, "meta"));
+    const meldung = el("p", null, "meta");
+    meldung.hidden = true;
+    const knopf = el("button", "Rückgängig", "leise-knopf");
+    knopf.type = "button";
+    knopf.disabled = zurueckgenommen.has(lauf.commit);
+    knopf.addEventListener("click", () => repariereZurueck(auftrag, lauf.commit, knopf, meldung));
+    rep.appendChild(knopf);
+    rep.appendChild(meldung);
+    li.appendChild(rep);
+  }
+  return li;
+}
+
+async function ladePruefung(auftrag) {
+  const antwort = await holen(`/api/pruefung?auftrag=${encodeURIComponent(auftrag)}`);
+  if (auftrag !== gewaehlt) return;
+  if (!antwort.ok) {
+    // Nichts Altes eines anderen Laufs stehen lassen.
+    pruefungFuer = auftrag;
+    pruefungGezeigt = "";
+    document.getElementById("pruefung-satz").textContent = "Die Prüfung ließ sich gerade nicht laden.";
+    leeren(document.getElementById("pruefung-runden"));
+    return;
+  }
+  const roh = JSON.stringify(antwort.daten);
+  if (pruefungFuer === auftrag && roh === pruefungGezeigt) return;
+  pruefungFuer = auftrag;
+  pruefungGezeigt = roh;
+  const stand = antwort.daten.pruefung;
+  const satzKnoten = document.getElementById("pruefung-satz");
+  satzKnoten.textContent = stand
+    ? [pruefsatz({ pruefung: stand }), stand.satz].filter(Boolean).join(" ")
+    : "Für diesen Lauf gibt es noch keine Prüfung durch den App-Tester.";
+  const ziel = document.getElementById("pruefung-runden");
+  leeren(ziel);
+  const berichte = new Map((antwort.daten.runden || []).map((r) => [r.runde, r]));
+  const laeufe = stand && Array.isArray(stand.runden) ? stand.runden : [];
+  for (const lauf of laeufe) {
+    const beendet = !["wartet_auf_sandbox", "in_pruefung", "in_reparatur"].includes(stand.zustand);
+    ziel.appendChild(rundenkarte(auftrag, lauf, berichte.get(lauf.runde) || { befund: null, bilder: [] }, beendet));
+  }
 }
 
 function zeigeReiter(name) {
@@ -342,10 +519,11 @@ function zeigeReiter(name) {
   for (const knopf of document.querySelectorAll(".reiter button")) {
     knopf.setAttribute("aria-selected", String(knopf.dataset.reiter === name));
   }
-  for (const teil of ["ueberblick", "aufgaben", "protokoll"]) {
+  for (const teil of ["ueberblick", "aufgaben", "protokoll", "pruefung"]) {
     document.getElementById(`reiter-${teil}`).hidden = teil !== name;
   }
   if (name === "protokoll" && gewaehlt) ladeProtokoll(gewaehlt);
+  if (name === "pruefung" && gewaehlt) ladePruefung(gewaehlt);
 }
 for (const knopf of document.querySelectorAll(".reiter button")) {
   knopf.addEventListener("click", () => zeigeReiter(knopf.dataset.reiter));
@@ -464,7 +642,7 @@ function setzeRahmen(rahmen, satz, zeile, eintrag, an) {
   rahmen.title = eintrag.titel;
   if (eintrag.laeuft && eintrag.auftrag) {
     satz.hidden = true;
-    zeile.textContent = `Zeigt die App von: ${eintrag.auftrag.titel}`;
+    zeile.textContent = `Zeigt die App von: ${eintrag.auftrag.titel}${eintrag.hinweis ? ` – ${eintrag.hinweis}` : ""}`;
     zeile.hidden = false;
     if (rahmen.getAttribute("src") !== eintrag.url) rahmen.src = eintrag.url;
     rahmen.hidden = false;

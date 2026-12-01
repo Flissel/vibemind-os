@@ -491,3 +491,110 @@ def test_nachziehen_nur_auf_der_vm_mit_laufender_sandbox_und_gedrosselt(monkeypa
     monkeypatch.setattr(vorschau, "_tunnel_versuch", -vorschau.TUNNEL_PAUSE)
     monkeypatch.delenv("CODING_VORSCHAU_VM")
     assert vorschau.tunnel_nachziehen(lambda: pytest.fail("lokal kein Blick auf die VM"), faden=False) is False
+
+
+def test_vm_mit_autotest_bekommt_cdp_netz_und_gateway_tunnel(monkeypatch, vm: List[str], wurzel: Path) -> None:
+    # Ohne Schalter: alles wie bisher.
+    assert "ENABLE_CDP=true" not in vorschau.befehl_vm("c-1") and len(vorschau._weiterleitungen()) == 2
+    monkeypatch.setenv("CODING_AUTOTEST_AN", "1")
+    assert vorschau.autotest_an() is True
+    assert "ENABLE_CDP=true" in vorschau.befehl_vm("c-1")
+    wege = vorschau._weiterleitungen()
+    assert len(wege) == 3 and wege[2] == "127.0.0.1:18990:127.0.0.1:18990"
+    argv = vorschau.tunnel_befehl()
+    assert [argv[i + 1] for i, a in enumerate(argv) if a == "-L"] == wege
+    docker = _VmDocker()
+    stand = vorschau.starten({"id": "c-1", "zielordner": str(wurzel)}, ausfuehren=docker)
+    assert stand["gestartet"] is True and "pruefnetz" not in stand
+    schritte = [a[1] for a, _ in docker.docker()]
+    assert schritte[-2:] == ["start", "network"]
+    assert docker.docker()[-1][0] == ["docker", "network", "connect", "coding-pruefung", vorschau.NAME]
+
+
+def test_autotest_ohne_vm_oder_ohne_schalter_bleibt_aus(monkeypatch, vm: List[str]) -> None:
+    monkeypatch.setenv("CODING_AUTOTEST_AN", "0")
+    assert vorschau.autotest_an() is False
+    monkeypatch.setenv("CODING_AUTOTEST_AN", "1")
+    monkeypatch.delenv("CODING_VORSCHAU_VM")
+    assert vorschau.autotest_an() is False
+
+
+def test_pruefnetz_fehler_stoppt_den_start_nicht(monkeypatch, vm: List[str], wurzel: Path) -> None:
+    monkeypatch.setenv("CODING_AUTOTEST_AN", "1")
+
+    class _OhneNetz(_VmDocker):
+        def __call__(self, argv: List[str], **kw: Any) -> subprocess.CompletedProcess:
+            if argv[:3] == ["docker", "network", "connect"]:
+                self.aufrufe.append((argv, kw))
+                return subprocess.CompletedProcess(argv, 1, "", "network not found")
+            return super().__call__(argv, **kw)
+
+    stand = vorschau.starten({"id": "c-1", "zielordner": str(wurzel)}, ausfuehren=_OhneNetz())
+    assert stand["gestartet"] is True and stand["pruefnetz"] == "network not found"
+
+
+# ── Pruefumgebung einer wiederverwendeten Sandbox ──────────────────────────────────────────────────────────
+
+
+class _NetzDocker:
+    def __init__(self, netze: Any, connect_code: int = 0) -> None:
+        self.netze, self.connect_code, self.aufrufe = netze, connect_code, []
+
+    def __call__(self, argv: List[str], **kw: Any) -> subprocess.CompletedProcess:
+        self.aufrufe.append(argv)
+        if argv[1] == "inspect":
+            return subprocess.CompletedProcess(argv, 0, json.dumps(self.netze), "")
+        return subprocess.CompletedProcess(argv, self.connect_code, "", "network not found" if self.connect_code else "")
+
+
+def test_pruefumgebung_ohne_autotest_tut_nichts(vm: List[str]) -> None:
+    assert vorschau.pruefumgebung_sichern(ausfuehren=lambda *a, **k: pytest.fail("nichts zu pruefen")) is None
+
+
+def test_pruefumgebung_verbindet_fehlendes_pruefnetz_und_prueft_den_tunnel(monkeypatch, vm: List[str]) -> None:
+    monkeypatch.setenv("CODING_AUTOTEST_AN", "1")
+    gateway = "127.0.0.1:18990:127.0.0.1:18990"
+    monkeypatch.setattr(vorschau, "_tunnel", _Ssh())
+    monkeypatch.setattr(vorschau, "_tunnel_wege", ["127.0.0.1:6090:127.0.0.1:6090", gateway])
+    docker = _NetzDocker({"bridge": {}})
+    assert vorschau.pruefumgebung_sichern(ausfuehren=docker, tunnel_neu=lambda: pytest.fail("Tunnel ist ok")) is None
+    assert docker.aufrufe[-1] == ["docker", "network", "connect", "coding-pruefung", vorschau.NAME]
+    # Schon im Pruefnetz: nichts zu verbinden.
+    docker = _NetzDocker({"bridge": {}, "coding-pruefung": {}})
+    assert vorschau.pruefumgebung_sichern(ausfuehren=docker, tunnel_neu=lambda: pytest.fail("Tunnel ist ok")) is None
+    assert [a[1] for a in docker.aufrufe] == ["inspect"]
+    # Verbinden scheitert: ein Grund.
+    grund = vorschau.pruefumgebung_sichern(ausfuehren=_NetzDocker({"bridge": {}}, connect_code=1),
+                                           tunnel_neu=lambda: pytest.fail("vorher Schluss"))
+    assert grund and "network not found" in grund
+    # Netze nicht lesbar: ein Grund.
+    assert vorschau.pruefumgebung_sichern(ausfuehren=_NetzDocker(None)) is not None
+
+
+def test_pruefumgebung_erneuert_einen_tunnel_von_vor_der_umstellung(monkeypatch, vm: List[str]) -> None:
+    monkeypatch.setenv("CODING_AUTOTEST_AN", "1")
+    docker = _NetzDocker({"coding-pruefung": {}})
+    # Tunnel laeuft, kennt aber den Weg zum Gateway nicht.
+    monkeypatch.setattr(vorschau, "_tunnel", _Ssh())
+    monkeypatch.setattr(vorschau, "_tunnel_wege", ["127.0.0.1:6090:127.0.0.1:6090"])
+    neu: List[str] = []
+    assert vorschau.pruefumgebung_sichern(ausfuehren=docker, tunnel_neu=lambda: neu.append("x") or {"laeuft": True}) is None
+    assert neu == ["x"]
+    # Der Neustart gelingt nicht: ein klarer Grund.
+    grund = vorschau.pruefumgebung_sichern(ausfuehren=docker,
+                                           tunnel_neu=lambda: {"laeuft": False, "grund": "Port 18990 belegt"})
+    assert grund and "Port 18990 belegt" in grund
+    # Ganz ohne Tunnel gilt dasselbe.
+    monkeypatch.setattr(vorschau, "_tunnel", None)
+    assert vorschau.pruefumgebung_sichern(ausfuehren=docker, tunnel_neu=lambda: {"laeuft": True}) is None
+
+
+def test_tunnel_merkt_sich_seine_wege(vm) -> None:
+    prozess = _Ssh()
+    offen_ab = []
+    _ECHT_TUNNEL_STARTEN(starter=lambda argv, **kw: offen_ab.append(1) or prozess,
+                         offen=lambda port: bool(offen_ab), frist=2)
+    assert vorschau._tunnel_wege == ["127.0.0.1:6090:127.0.0.1:6090", "127.0.0.1:3100:127.0.0.1:6091"]
+    with vorschau._tunnel_sperre:
+        vorschau._stoppen_ohne_sperre()
+    assert vorschau._tunnel_wege == []

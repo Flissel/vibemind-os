@@ -35,6 +35,7 @@ from typing import Any, Dict, List, Optional
 from spaces.coding import pipeline, vorschau
 
 KEINE = "Gerade läuft keine Vorschau."
+PRUEFUNG_HINWEIS = "Der App-Tester bedient die App gerade. Bitte nicht klicken."
 VORGABEN = (
     ("vorschau", "Live-Vorschau", "CODING_OBERFLAECHE_VORSCHAU",
      "http://localhost:6090/vnc_lite.html?scale=true", KEINE),
@@ -127,7 +128,9 @@ def _vorschau(eintrag: Dict[str, Any]) -> Dict[str, Any]:
     auftrag = _auftrag_zu(sandbox["ordner"])
     if auftrag is None:
         return {**aus, "hinweis": "In der Sandbox liegt keine App eines Laufs aus der Liste. " + _wann()}
-    return {**eintrag, "laeuft": True, "hinweis": None,
+    pruefung = auftrag.get("pruefung") if isinstance(auftrag.get("pruefung"), dict) else {}
+    hinweis = PRUEFUNG_HINWEIS if pruefung.get("zustand") == "in_pruefung" else None
+    return {**eintrag, "laeuft": True, "hinweis": hinweis,
             "auftrag": {"id": auftrag.get("id"), "titel": auftrag.get("titel") or auftrag.get("id")}}
 
 

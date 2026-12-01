@@ -3,7 +3,8 @@
 Nur Standardbibliothek. Gebunden an ``127.0.0.1``.
 
 - Lesen (GET): ``/`` (Seite), ``/health`` (ohne Dateizugriff), ``/api/liste``,
-  ``/api/stand``, ``/api/ergebnis``, ``/api/protokoll``, ``/api/aufgaben``.
+  ``/api/stand``, ``/api/ergebnis``, ``/api/protokoll``, ``/api/aufgaben``, ``/api/pruefung`` (Stand und Befunde
+  der Pruefschleife) und ``/api/pruefung/bild`` (ein Screenshot, nur ``<n>.png`` aus ``pruefung/runde-<1..4>/``).
 - Seite (POST): ``/seite/vibe/zug``, ``/seite/vibe/rueckgaengig``, ``/seite/vorschau``. Nur vom eigenen Ursprung
   (Host ``127.0.0.1``/``localhost``, Gegenstelle Loopback, ``Sec-Fetch-Site: same-origin``) und mit dem Kopf
   ``X-Vibemind-Seite``, dessen Wert ein Zufall je Dienststart ist; nur die Seite ``/`` (lokal) traegt ihn; der Vibe-Coder nur mit ``CODING_VIBE_AN``, die Vorschau nur mit
@@ -29,6 +30,7 @@ import ipaddress
 import json
 import logging
 import os
+import re
 import secrets
 import socket
 import subprocess
@@ -42,7 +44,7 @@ from typing import Any, Callable, Deque, Dict, List, Optional, Tuple
 
 from spaces.coding import abnahme as abnahme_modul
 from spaces.coding import vorschau as vorschau_modul
-from spaces.coding import engine_huelle, laufsicht, oberflaechen, pipeline, vibe
+from spaces.coding import engine_huelle, laufsicht, melden, oberflaechen, pipeline, pruefschleife, vibe
 
 logger = logging.getLogger(__name__)
 
@@ -56,7 +58,9 @@ STATISCH: Dict[str, Tuple[str, str]] = {
     "/vm-chat.js": ("vm-chat.js", "text/javascript; charset=utf-8"),
 }
 # Kein Inline-Skript, kein fremder Ursprung: die Seite laedt nur ihre eigenen Dateien.
-CSP = "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'"
+# Bilder nur vom eigenen Ursprung (die Screenshots des App-Testers kommen von /api/pruefung/bild).
+CSP = ("default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; "
+       "base-uri 'none'; form-action 'none'")
 KOPF_SCHLUESSEL = "X-Coding-Schluessel"
 GROESSTER_KOERPER = 1_000_000
 
@@ -123,6 +127,9 @@ def engine_ordner() -> Path:
     return Path(roh) if roh else ORDNER.parents[1] / "coding-engine"
 
 
+pruefschleife_melden_ins_log = pruefschleife.melden_ins_log
+
+
 class Aufsicht:
     """Startet den Erzeuger, hoechstens einen zugleich, und weiss, wie er geendet hat."""
 
@@ -137,7 +144,15 @@ class Aufsicht:
         abnahme: Callable[[Dict[str, Any]], Dict[str, Any]] = abnahme_modul.abnehmen,
         vorschau: Callable[[str, Dict[str, Any]], None] = vorschau_modul.nach_abnahme,
         vorschau_beim_start: Callable[[Dict[str, Any]], Any] = vorschau_modul.beim_start,
+        pruefschleife: Optional[Callable[[str, Dict[str, Any]], None]] = None,
+        melder: Optional[Callable[[Dict[str, Any]], None]] = None,
     ) -> None:
+        # Mit Autotest (CODING_AUTOTEST_AN, nur VM): nach der Abnahme die Pruef- und Reparaturschleife statt der
+        # Vorschau. Sie laeuft im Abnahme-Faden, also startet solange kein neuer Erzeuger.
+        self._pruefschleife = pruefschleife
+        # Die eine Meldung am Ende der Schleife (und beim Neustart); Vorgabe: nur ins Log.
+        self._melder = melder or pruefschleife_melden_ins_log
+        self._pruefung_laeuft: Optional[str] = None
         # Beim Start des Erzeugers: Vorschau schon waehrend des Baus (G2, zweiter Schalter, Vorgabe aus).
         self._vorschau_beim_start = vorschau_beim_start
         # Nach gruener Abnahme: Live-Vorschau auf den Auftrag setzen (Schalter, Vorgabe aus).
@@ -176,6 +191,8 @@ class Aufsicht:
             if self._abnahme_faden or self._abnahme_reihe:
                 lage["abnahme"] = self._abnahme_faden[0] if self._abnahme_faden else None
                 lage["abnahme_reihe"] = list(self._abnahme_reihe)
+            if self._pruefung_laeuft:
+                lage["pruefung"] = self._pruefung_laeuft
             return lage
 
     # ── Lebenslauf ─────────────────────────────────────────────────────────
@@ -284,10 +301,26 @@ class Aufsicht:
         except Exception:  # noqa: BLE001
             logger.exception("Urteil der Abnahme fuer Auftrag %s nicht gespeichert", auftrag_id)
             return
+        if vorschau_modul.autotest_an():
+            self._schleife(auftrag_id, urteil)
+            return
         try:
             self._vorschau(auftrag_id, urteil)
         except Exception:  # noqa: BLE001 - die Vorschau darf die Abnahme nie stoeren
             logger.exception("Vorschau fuer Auftrag %s gescheitert", auftrag_id)
+
+    def _schleife(self, auftrag_id: str, urteil: Dict[str, Any]) -> None:
+        """Pruef- und Reparaturschleife nach der Abnahme (im Abnahme-Faden). Wirft nie."""
+        self._pruefung_laeuft = auftrag_id
+        try:
+            if self._pruefschleife is not None:
+                self._pruefschleife(auftrag_id, urteil)
+            else:
+                pruefschleife.ausfuehren(auftrag_id, urteil, melden=self._melder, abnahme=self._abnahme)
+        except Exception:  # noqa: BLE001 - die Schleife darf die Abnahme nie stoeren
+            logger.exception("Pruefschleife fuer Auftrag %s gescheitert", auftrag_id)
+        finally:
+            self._pruefung_laeuft = None
 
     def _abschliessen(self, auftrag_id: str, grund: str) -> None:
         auftrag = pipeline._laden(auftrag_id)
@@ -328,6 +361,8 @@ class Aufsicht:
         """Beim Start des Dienstes: was noch auf ``laeuft`` steht, hat keinen Prozess mehr."""
         geschlossen: List[str] = []
         for auftrag in pipeline._alle():
+            if auftrag.get("art") == "engine" and self._haengende_pruefung_schliessen(auftrag):
+                continue  # Bau und Abnahme waren fertig; der Auftrag zeigt jetzt wieder das Urteil der Abnahme
             if auftrag.get("art") == "engine" and auftrag.get("_abnahme_offen"):
                 # Die Engine war fertig, die Abnahme nicht: sie wird nachgeholt.
                 with self._sperre:
@@ -338,6 +373,29 @@ class Aufsicht:
                 pipeline.als_unterbrochen_markieren(auftrag["id"], "der Dienst wurde waehrend des Laufs neu gestartet")
                 geschlossen.append(auftrag["id"])
         return geschlossen
+
+    def _haengende_pruefung_schliessen(self, auftrag: Dict[str, Any]) -> bool:
+        """Eine Pruefung, die beim Start noch aktiv heisst, hat keinen Faden mehr: ``nicht_geprueft``, eine Meldung."""
+        stand = auftrag.get("pruefung")
+        if not isinstance(stand, dict) or stand.get("zustand") not in pruefschleife.AKTIV:
+            return False
+        satz = "Der Dienst wurde während der Prüfung neu gestartet; die App wurde nicht fertig getestet."
+        if stand.get("zustand") == pruefschleife.IN_REPARATUR:
+            if any(isinstance(r, dict) and r.get("commit") for r in stand.get("runden") or []):
+                satz += " Der Code wurde seit der letzten Abnahme durch Reparaturen geändert."
+            else:
+                satz += " Eine Reparatur lief gerade; der Code kann seit der letzten Abnahme geändert sein."
+        stand = {**stand, "zustand": pruefschleife.NICHT_GEPRUEFT, "satz": satz}
+        try:
+            pipeline.pruefung_eintragen(auftrag["id"], stand)
+        except Exception:  # noqa: BLE001
+            logger.exception("Haengende Pruefung von Auftrag %s nicht geschlossen", auftrag["id"])
+            return False
+        try:
+            self._melder(pruefschleife.ereignis(auftrag["id"], stand, [stand["satz"]]))
+        except Exception:  # noqa: BLE001 - eine Meldung darf den Start nie stoeren
+            logger.warning("Meldung fuer Auftrag %s nicht abgesetzt", auftrag["id"])
+        return True
 
     def wache(self, halt: threading.Event, takt_s: float = 1.0) -> None:
         while not halt.wait(takt_s):
@@ -364,6 +422,99 @@ def _fehler(fehler: pipeline.PipelineFehler) -> Tuple[int, str, bytes]:
     text = str(fehler)
     unbekannt = "gibt es nicht" in text or "keinen passenden" in text
     return _json(404 if unbekannt else 400, {"error": text})
+
+
+RUNDEN_MAX = pruefschleife.REPARATUREN_MAX + 1
+BILD_NAME = re.compile(r"[0-9]{1,3}\.png")
+BILD_RUNDE = re.compile(r"[1-{}]".format(RUNDEN_MAX))
+BEFUND_MAX = 200_000
+BILD_MAX = 5_000_000
+
+
+def _kurz(wert: Any, n: int = 300) -> str:
+    text = wert if isinstance(wert, str) else json.dumps(wert, ensure_ascii=False, default=str)
+    return text if len(text) <= n else text[:n - 1] + "…"
+
+
+def _befund_sicht(roh: Any) -> Optional[Dict[str, Any]]:
+    """Der Befund eines Rundenordners, in Form und Laenge begrenzt (sein Inhalt stammt von einer fremden App)."""
+    if not isinstance(roh, dict):
+        return None
+    funktionen = []
+    for f in (roh.get("funktionen") if isinstance(roh.get("funktionen"), list) else [])[:40]:
+        if not isinstance(f, dict):
+            continue
+        funktionen.append({
+            "name": _kurz(f.get("name", ""), 120), "ergebnis": _kurz(f.get("ergebnis", ""), 30),
+            "schritte": [_kurz(s, 200) for s in (f.get("schritte") if isinstance(f.get("schritte"), list) else [])[:30]],
+            "screenshot": _kurz(f.get("screenshot", ""), 20), "fehler": _kurz(f.get("fehler", ""), 400)})
+    return {
+        "gesamt": _kurz(roh.get("gesamt", ""), 20), "funktionen": funktionen,
+        "konsole": [_kurz(k) for k in (roh.get("konsole") if isinstance(roh.get("konsole"), list) else [])[:20]],
+        "netz": [_kurz(k) for k in (roh.get("netz") if isinstance(roh.get("netz"), list) else [])[:20]],
+        "unvollstaendig": bool(roh.get("unvollstaendig")), "grund": _kurz(roh.get("grund", ""), 300)}
+
+
+def _pruefordner(auftrag: Dict[str, Any]) -> Optional[Path]:
+    """``<projektordner>/pruefung``, nur wenn es ein echtes Verzeichnis im aufgeloesten Projektordner ist (kein Symlink)."""
+    if not auftrag.get("projektordner"):
+        return None
+    try:
+        projekt = Path(str(auftrag["projektordner"])).resolve()
+        wurzel = projekt / "pruefung"
+        if wurzel.is_symlink() or not wurzel.is_dir() or not wurzel.resolve().is_relative_to(projekt):
+            return None
+    except OSError:
+        return None
+    return wurzel
+
+
+def _echte_datei(pfad: Path, wurzel: Path) -> bool:
+    """Datei ohne Symlink auf dem Weg ab ``wurzel`` und aufgeloest innerhalb von ``wurzel``."""
+    try:
+        return (not pfad.is_symlink() and not pfad.parent.is_symlink() and pfad.is_file()
+                and pfad.resolve().is_relative_to(wurzel))
+    except OSError:
+        return False
+
+
+def pruefung_lesen(auftrag_id: str) -> Dict[str, Any]:
+    """Das Feld ``pruefung`` des Auftrags und je Runde Befund und Namen der Screenshots (nie Pfade)."""
+    auftrag = pipeline._laden(auftrag_id)
+    stand = auftrag.get("pruefung") if isinstance(auftrag.get("pruefung"), dict) else None
+    runden: List[Dict[str, Any]] = []
+    wurzel = _pruefordner(auftrag)
+    for nr in range(1, RUNDEN_MAX + 1):
+        ordner = wurzel / f"runde-{nr}" if wurzel else None
+        if ordner is None or ordner.is_symlink() or not ordner.is_dir():
+            continue
+        befund = None
+        datei = ordner / "befund.json"
+        try:
+            if _echte_datei(datei, wurzel) and datei.stat().st_size <= BEFUND_MAX:
+                befund = _befund_sicht(json.loads(datei.read_text(encoding="utf-8")))
+        except (OSError, ValueError):
+            befund = None
+        bilder = sorted((p.name for p in ordner.iterdir() if BILD_NAME.fullmatch(p.name) and _echte_datei(p, wurzel)),
+                        key=lambda name: int(name.split(".")[0]))
+        runden.append({"runde": nr, "befund": befund, "bilder": bilder})
+    return {"pruefung": stand, "runden": runden}
+
+
+def pruefung_bild(auftrag_id: str, runde: str, datei: str) -> Tuple[int, str, bytes]:
+    """Ein Screenshot: nur ``<n>.png`` aus ``<projektordner>/pruefung/runde-<1..4>/``, nie ausserhalb."""
+    if not BILD_RUNDE.fullmatch(runde) or not BILD_NAME.fullmatch(datei):
+        return _json(400, {"error": "ungueltige_angabe"})
+    wurzel = _pruefordner(pipeline._laden(auftrag_id))
+    if wurzel is None:
+        return _json(404, {"error": "kein_bild"})
+    pfad = wurzel / f"runde-{runde}" / datei
+    try:
+        if not _echte_datei(pfad, wurzel) or pfad.stat().st_size > BILD_MAX:
+            return _json(404, {"error": "kein_bild"})
+        return 200, "image/png", pfad.read_bytes()
+    except OSError:
+        return _json(404, {"error": "kein_bild"})
 
 
 def lesen(pfad: str) -> Tuple[int, str, bytes]:
@@ -395,6 +546,11 @@ def lesen(pfad: str) -> Tuple[int, str, bytes]:
             return _json(200, laufsicht.protokoll(frage.get("auftrag"), int(ab) if ab not in (None, "") else None))
         if weg == "/api/aufgaben":
             return _json(200, laufsicht.aufgaben(frage.get("auftrag")))
+        if weg == "/api/pruefung":
+            return _json(200, pruefung_lesen(str(frage.get("auftrag") or "")))
+        if weg == "/api/pruefung/bild":
+            return pruefung_bild(str(frage.get("auftrag") or ""), str(frage.get("runde") or ""),
+                                 str(frage.get("datei") or ""))
         if weg == "/api/vibe/verlauf":
             return _json(200, vibe.verlauf(frage.get("auftrag")))
         if weg == "/api/oberflaechen":
@@ -453,6 +609,12 @@ def loopback(adresse: str) -> bool:
         return False
 
 
+def _pruefung_aktiv() -> bool:
+    """Steht irgendein Auftrag in einer aktiven Pruefung (wartet, prueft, repariert)? Aus den gespeicherten Auftraegen."""
+    return any(isinstance(a.get("pruefung"), dict) and a["pruefung"].get("zustand") in pruefschleife.AKTIV
+               for a in pipeline._alle())
+
+
 def seite_schreiben(pfad: str, koerper: bytes,
                     aufrufer: Optional[Callable[[], Optional[vibe.Aufrufer]]] = None) -> Tuple[int, str, bytes]:
     """Schreibwege der eigenen Seite: Vibe-Coder (Schalter ``CODING_VIBE_AN``) und Vorschau-Knopf."""
@@ -472,6 +634,10 @@ def seite_schreiben(pfad: str, koerper: bytes,
                 raise vibe.VibeFehler("Nachbessern ist noch nicht angeschlossen.")
             return _json(200, vibe.rueckgaengig(str(angaben.get("auftrag") or ""), str(angaben.get("commit") or "")))
         if weg == "/seite/vorschau":
+            if _pruefung_aktiv():
+                # fuer_lauf wuerde die Sandbox mitten im Test fuer einen anderen Lauf neu setzen.
+                raise vorschau_modul.VorschauFehler(
+                    "Gerade läuft eine App-Prüfung; die Sandbox gehört ihr. Bitte danach noch einmal versuchen.")
             return _json(202, vorschau_modul.fuer_lauf(str(angaben.get("auftrag") or "")))
     except vibe.VibeFehler as fehler:
         return _json(409, {"error": "vibe", "satz": str(fehler)})
@@ -597,7 +763,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--port", type=int, default=_zahl("CODING_DIENST_PORT", DEFAULT_PORT))
     port = parser.parse_args(argv).port
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
-    aufsicht = Aufsicht(bereit=modelldienst_bereit)
+    aufsicht = Aufsicht(bereit=modelldienst_bereit, melder=melden.melder())
     verwaist = aufsicht.verwaiste_schliessen()
     if verwaist:
         logger.info("Beim Start als unterbrochen markiert: %s", ", ".join(verwaist))
