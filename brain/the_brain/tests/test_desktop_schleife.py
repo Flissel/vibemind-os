@@ -2777,3 +2777,71 @@ def test_ist_der_waechter_am_ende_nicht_lesbar_fehlt_nur_die_zahl(echt):
 
     ergebnis = echt.lauf(kennung, echt.agent_mit(j(aktion="fertig", ergebnis="Fertig.")), budget_rest=rest)
     assert ergebnis["grund"] == "agent_meldet_fertig" and ergebnis["aufrufe"] is None
+
+
+# ─── Bereichs-Spur: das Aufgabenbuch am Ende der Schleife ─────────────────────
+
+
+def _hintergrund_bis_zum_ende(echt, werkzeug):
+    """Eine Aufgabe im Hintergrund bis zum Ende fahren; liefert, was ``ende`` bekam, und die Dauer."""
+    import time as _time
+    from core.desktop_schleife import laufende_schleife
+
+    bekommen = []
+    bindungen = lambda tagesrest: {"werkzeug": werkzeug, "budget_rest": tagesrest,  # noqa: E731
+                                   "agent": echt.agent_mit(j(aktion="fertig", ergebnis="offen"))}
+    ok, _, _ = nach_aufgabenstart(_start_umschlag(echt), herkunft="getippt", tagesrest=5, laufzeit=LAUFZEIT,
+                                  hintergrund=True, bindungen=bindungen, ende=bekommen.append)
+    assert ok is True
+    beginn = _time.monotonic()
+    faden = laufende_schleife()
+    if faden is not None:
+        faden.join(10)
+    return bekommen, _time.monotonic() - beginn
+
+
+def test_die_schleife_gibt_dem_ende_den_eintrag_des_aufgabenbuchs_mit(echt):
+    bekommen, _ = _hintergrund_bis_zum_ende(echt, echt.werkzeug)
+    (abschluss,) = bekommen
+    assert abschluss["zustand"] == "fertig" and abschluss["aufgabe"]["id"] == abschluss["task_id"]
+    assert isinstance(abschluss["aufgabe"].get("schritte"), list)
+
+
+def test_ein_haengendes_aufgabenbuch_haelt_die_schlussmeldung_nicht_auf(echt, monkeypatch):
+    """Die Schlussmeldung an den Nutzer geht ueber ``ende``. Das Buch wird nur fuer die Spur gelesen
+    und darf sie hoechstens ``BUCH_ZEIT_S`` aufhalten."""
+    import time as _time
+    import core.desktop_schleife as schleife
+
+    monkeypatch.setattr(schleife, "BUCH_ZEIT_S", 0.3)
+    beendet = []
+
+    def werkzeug(name, argumente):
+        if name == "desktop_task_status" and beendet:
+            _time.sleep(4)                                   # der Desktop-Dienst haengt nach dem Ende
+        antwort = echt.werkzeug(name, argumente)
+        if name == "desktop_task_finish":
+            beendet.append(1)
+        return antwort
+
+    bekommen, dauer = _hintergrund_bis_zum_ende(echt, werkzeug)
+    (abschluss,) = bekommen
+    assert abschluss["zustand"] == "fertig" and "aufgabe" not in abschluss
+    assert dauer < 3.0
+
+
+def test_ein_kaputtes_aufgabenbuch_haelt_die_schlussmeldung_nicht_auf(echt):
+    from core.desktop_schleife import WerkzeugFehler
+
+    beendet = []
+
+    def werkzeug(name, argumente):
+        if name == "desktop_task_status" and beendet:
+            raise WerkzeugFehler("erfundener Fehler")
+        antwort = echt.werkzeug(name, argumente)
+        if name == "desktop_task_finish":
+            beendet.append(1)
+        return antwort
+
+    bekommen, _ = _hintergrund_bis_zum_ende(echt, werkzeug)
+    assert bekommen[0]["zustand"] == "fertig" and "aufgabe" not in bekommen[0]
