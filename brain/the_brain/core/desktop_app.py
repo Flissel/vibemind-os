@@ -112,6 +112,9 @@ def auftrag(value: Any, intent: Any = None) -> Optional[Tuple[str, str]]:
     return None
 
 
+BELEG_ZWECK = "desktop-app-beleg-v1"  # wie in spaces/desktop/mcp_server.py
+
+
 def beleg_satz(programm: str, modus: str) -> str:
     """Was gezeichnet wird. Muss mit ``spaces/desktop/mcp_server.py`` uebereinstimmen."""
     return f"desktop-app {programm} {modus}"
@@ -125,8 +128,11 @@ def beleg_fuer(programm: str, modus: str, *, umgebung: Any = None, jetzt_ts: Any
     Ohne Schalter verlangt der Werkzeug-Dienst keinen Beleg, und ein Werkzeug-Dienst aelteren
     Stands kennt die Angabe nicht. Fehlt mit Schalter der Schluessel, lehnt der Werkzeug-Dienst ab.
     """
+    import hashlib
+    import hmac
+
     from .desktop_freigabe import nur_getippt_an
-    from .desktop_tagesrest import SCHLUESSEL_MINDESTLAENGE, SCHLUESSEL_NAME, eingabe_zeichen
+    from .desktop_tagesrest import SCHLUESSEL_MINDESTLAENGE, SCHLUESSEL_NAME
     from .geheimnis import geheimnis
 
     if not nur_getippt_an(umgebung):
@@ -135,7 +141,11 @@ def beleg_fuer(programm: str, modus: str, *, umgebung: Any = None, jetzt_ts: Any
     if len(schluessel) < SCHLUESSEL_MINDESTLAENGE:
         return None
     zeit = int(time.time() if jetzt_ts is None else jetzt_ts)
-    return eingabe_zeichen(schluessel, beleg_satz(programm, modus), zeit)
+    # Nicht mit dem Schluessel selbst (damit zeichnet die App getippte Saetze), sondern mit einem
+    # daraus abgeleiteten: Ein getippter Satz mit dem Wortlaut des Belegs ergibt so kein gueltiges Zeichen.
+    unter = hmac.new(schluessel.encode("utf-8"), BELEG_ZWECK.encode("utf-8"), hashlib.sha256).digest()
+    stoff = f"{zeit}\n{beleg_satz(programm, modus)}".encode("utf-8")
+    return f"{zeit}." + hmac.new(unter, stoff, hashlib.sha256).hexdigest()
 
 
 def app(value: Any = None, _intent: Any = None, **_: Any) -> dict:

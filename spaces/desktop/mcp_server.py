@@ -519,11 +519,45 @@ def _fenster() -> dict[str, Any]:
 # OpenFang), kaeme sonst durch. Darum zeichnet das Gehirn jeden App-Start mit dem gemeinsamen
 # Schluessel (derselbe wie fuer getippte Saetze), und hier wird das Zeichen geprueft: genau dieses
 # Programm, genau dieser Modus, hoechstens 60 s alt, nur einmal gueltig. Ohne Schluessel: zu.
+# Der Beleg steht in keiner Meldung, keinem Fehlertext und nicht im Aufgabenbuch.
 NUR_GETIPPT = "VIBEMIND_DESKTOP_NUR_GETIPPT"
 BELEG_SCHLUESSEL = "VIBEMIND_EINGABE_SCHLUESSEL"
 BELEG_MINDESTLAENGE = 32
 BELEG_FENSTER_S = 60
-_BELEG_VERBRAUCHT: dict[str, float] = {}
+# Eigener Zweck, eigener Schluessel: Gezeichnet wird nicht mit dem Schluessel selbst, sondern mit
+# einem daraus abgeleiteten. Die App belegt mit dem Schluessel getippte Saetze; ein getippter Satz,
+# der wie ein Beleg-Satz lautet, ergaebe sonst ein gueltiges Zeichen fuer einen App-Start.
+BELEG_ZWECK = "desktop-app-beleg-v1"
+BELEG_ORDNER = "belege"
+
+
+def beleg_unterschluessel(schluessel: str) -> bytes:
+    import hmac
+
+    return hmac.new(schluessel.encode("utf-8"), BELEG_ZWECK.encode("utf-8"), hashlib.sha256).digest()
+
+
+def _beleg_einmal(zeichen: str, env: Mapping[str, str], jetzt: float) -> bool:
+    """Verbraucht das Zeichen. True nur beim ersten Mal, auch ueber Prozesse und Neustarts hinweg.
+
+    Je Zeichen eine leere Datei neben dem Aufgabenbuch (Name: Pruefsumme des Zeichens, nie das
+    Zeichen selbst), exklusiv angelegt: Zwei Prozesse koennen nicht beide gewinnen. Laesst sich die
+    Datei nicht anlegen, gilt der Beleg nicht (lieber zu als doppelt).
+    """
+    try:
+        ordner = aufgaben.ordner(env) / BELEG_ORDNER
+        ordner.mkdir(parents=True, exist_ok=True)
+        for alt in ordner.iterdir():
+            try:
+                if jetzt - alt.stat().st_mtime > 2 * BELEG_FENSTER_S and time.time() - alt.stat().st_mtime > 2 * BELEG_FENSTER_S:
+                    alt.unlink()
+            except OSError:
+                pass
+        marke = ordner / hashlib.sha256(zeichen.encode("utf-8")).hexdigest()[:40]
+        os.close(os.open(str(marke), os.O_CREAT | os.O_EXCL | os.O_WRONLY))
+        return True
+    except (OSError, aufgaben.AufgabenFehler):
+        return False
 
 
 def beleg_satz(programm: str, modus: str) -> str:
@@ -555,15 +589,10 @@ def beleg_gueltig(programm: str, modus: str, zeichen: Any, env: Mapping[str, str
     if abs(jetzt - int(zeit_text)) > BELEG_FENSTER_S:
         return False
     stoff = f"{int(zeit_text)}\n{beleg_satz(programm, modus)}".encode("utf-8")
-    erwartet = f"{int(zeit_text)}." + hmac.new(schluessel.encode("utf-8"), stoff, hashlib.sha256).hexdigest()
+    erwartet = f"{int(zeit_text)}." + hmac.new(beleg_unterschluessel(schluessel), stoff, hashlib.sha256).hexdigest()
     if not hmac.compare_digest(zeichen, erwartet):
         return False
-    for alt in [z for z, t in _BELEG_VERBRAUCHT.items() if jetzt - t > 2 * BELEG_FENSTER_S]:
-        del _BELEG_VERBRAUCHT[alt]
-    if zeichen in _BELEG_VERBRAUCHT:
-        return False
-    _BELEG_VERBRAUCHT[zeichen] = jetzt
-    return True
+    return _beleg_einmal(zeichen, env, jetzt)
 
 
 def _app(arguments: Mapping[str, Any]) -> dict[str, Any]:
