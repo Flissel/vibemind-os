@@ -1,0 +1,11 @@
+# Zusatz zu docker-compose.yml: schaltet die Wege `/tafel...` fuer den Reiter "Aufträge" der App ein
+# (spaces/auftragsbuch/tafel.py, Migration 103). Nur zusammen mit der Hauptdatei benutzen, z. B.:
+#   AUFTRAGSBUCH_TAG=<git-kurz-sha> docker compose -f docker-compose.yml -f docker-compose.tafel.yml up -d --no-deps auftragsbuch
+# Die Hash-Datei muss vorher in ./laufzeit/ liegen (Modus 0600; Anleitung deploy/tafel-ausrollen.md),
+# sonst legt Docker an ihrer Stelle einen Ordner an und der Dienst startet nicht.
+services:
+  auftragsbuch:
+    environment:
+      AUFTRAGSBUCH_TAFEL_SCHLUESSEL_HASH_FILE: /run/secrets/auftragsbuch-tafel-schluessel-hash
+    volumes:
+      - ./laufzeit/tafel-schluessel-hash:/run/secrets/auftragsbuch-tafel-schluessel-hash:ro

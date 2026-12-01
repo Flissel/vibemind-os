@@ -14,7 +14,9 @@ Argumente oder Ergebnisse.
 CLI: ``python -m spaces.auftragsbuch.mcp_server``. Umgebung: AUFTRAGSBUCH_DSN_FILE,
 AUFTRAGSBUCH_SCHLUESSEL_HASH_FILE, AUFTRAGSBUCH_LADEN, AUFTRAGSBUCH_MANDANT,
 AUFTRAGSBUCH_VERTRAG_ORDNER (alle Pflicht), AUFTRAGSBUCH_PORT (Vorgabe 8172),
-AUFTRAGSBUCH_HOST (Vorgabe 127.0.0.1), AUFTRAGSBUCH_ZUSATZ_HOSTS (weitere erlaubte Hosts).
+AUFTRAGSBUCH_HOST (Vorgabe 127.0.0.1), AUFTRAGSBUCH_ZUSATZ_HOSTS (weitere erlaubte Hosts),
+AUFTRAGSBUCH_TAFEL_SCHLUESSEL_HASH_FILE (freiwillig: eigener Schluessel der Wege `/tafel...` fuer die App,
+spaces/auftragsbuch/tafel.py; ohne die Datei gibt es diese Wege nicht).
 """
 from __future__ import annotations
 
@@ -46,6 +48,8 @@ from spaces.auftragsbuch import werkzeuge
 from spaces.auftragsbuch.db import Abgelehnt, Buch, PgBuch
 from spaces.auftragsbuch.protokoll import log_einrichten
 from spaces.auftragsbuch.rowboat.rpc import RowboatRpc
+from spaces.auftragsbuch.tafel import PgTafel, TafelBuch
+from spaces.auftragsbuch.tafel import routen as tafel_routen
 from spaces.auftragsbuch.vertrag import FormFehler, lade_auftragsarten
 
 log = logging.getLogger("auftragsbuch")
@@ -127,8 +131,13 @@ class _AsgiRoute:
 
 
 def app_bauen(buch: Buch, arten: dict, schluessel_hash: str, zusatz_hosts: Sequence[str],
-              leser: Callable[[str, object], object] | None = None) -> Starlette:
-    """Baut die App. `schluessel_hash` ist der sha256-Hex des erlaubten Bearer-Schluessels."""
+              leser: Callable[[str, object], object] | None = None,
+              tafel: tuple[TafelBuch, str] | None = None) -> Starlette:
+    """Baut die App. `schluessel_hash` ist der sha256-Hex des erlaubten Bearer-Schluessels.
+
+    `tafel` = (Tafelbuch, sha256-Hex des eigenen Schluessels der Tafel): dann kommen die Wege `/tafel...`
+    fuer die App dazu (spaces/auftragsbuch/tafel.py). Ohne `tafel` gibt es sie nicht (404).
+    """
     soll_hash = schluessel_hash.strip().lower()
     if _HASH.fullmatch(soll_hash) is None:
         raise ValueError("Schluesselhash ungueltig")
@@ -200,10 +209,14 @@ def app_bauen(buch: Buch, arten: dict, schluessel_hash: str, zusatz_hosts: Seque
         async with manager.run():
             yield
 
-    return Starlette(
-        routes=[Route("/gesund", gesund, methods=["GET"]), Route("/mcp", _AsgiRoute(mcp_eingang))],
-        lifespan=lebenszyklus,
-    )
+    wege = [Route("/gesund", gesund, methods=["GET"]), Route("/mcp", _AsgiRoute(mcp_eingang))]
+    if tafel is not None:
+        tafel_buch, tafel_hash = tafel
+        tafel_wege = tafel_routen(tafel_buch, tafel_hash, erlaubte_hosts)  # prueft die Form des Hashes
+        if hmac.compare_digest(tafel_hash.strip().lower().encode("ascii"), soll):
+            raise ValueError("Die Tafel braucht einen eigenen Schluessel")
+        wege += tafel_wege
+    return Starlette(routes=wege, lifespan=lebenszyklus)
 
 
 # --- Kommandozeile -------------------------------------------------------------------
@@ -221,6 +234,7 @@ class Konfiguration:
     zusatz_hosts: tuple[str, ...] = ()
     rowboat_url: str = ""
     rowboat_schluessel_datei: str = ""
+    tafel_schluessel_hash: str = ""
 
     def __repr__(self) -> str:  # DSN und Hash nie ausgeben
         return (f"Konfiguration(laden={self.laden!r}, mandant={self.mandant!r},"
@@ -264,9 +278,17 @@ def konfiguration(umgebung: Mapping[str, str] | None = None) -> Konfiguration:
     host = env.get("AUFTRAGSBUCH_HOST", "").strip() or HOST_VORGABE
     zusatz_roh = env.get("AUFTRAGSBUCH_ZUSATZ_HOSTS", "").strip()
     zusatz = zusatz_hosts_pruefen(zusatz_roh.split(",")) if zusatz_roh else ()
+    # Freiwillig: ohne diese Datei gibt es die Wege der Tafel nicht.
+    tafel_hash = ""
+    tafel_datei = env.get("AUFTRAGSBUCH_TAFEL_SCHLUESSEL_HASH_FILE", "").strip()
+    if tafel_datei:
+        tafel_hash = _datei_lesen(tafel_datei, "AUFTRAGSBUCH_TAFEL_SCHLUESSEL_HASH_FILE").lower()
+        if _HASH.fullmatch(tafel_hash) is None or tafel_hash == hash_wert:
+            raise ValueError("AUFTRAGSBUCH_TAFEL_SCHLUESSEL_HASH_FILE ungueltig")
     return Konfiguration(dsn, hash_wert, laden, mandant, ordner, host, port, zusatz,
                          env.get("AUFTRAGSBUCH_ROWBOAT_URL", "").strip(),
-                         env.get("AUFTRAGSBUCH_ROWBOAT_SCHLUESSEL_DATEI", "").strip())
+                         env.get("AUFTRAGSBUCH_ROWBOAT_SCHLUESSEL_DATEI", "").strip(),
+                         tafel_hash)
 
 
 def rowboat_leser(k: Konfiguration) -> Callable[[str, object], object] | None:
@@ -304,8 +326,9 @@ def main(umgebung: Mapping[str, str] | None = None) -> None:
     except Exception as e:  # noqa: BLE001 - die Meldung der Bibliothek kann die DSN nennen
         raise SystemExit(f"auftragsbuch: Datenbank nicht erreichbar ({type(e).__name__})") from None
     try:
+        tafel = (PgTafel(pool, k.laden, k.mandant), k.tafel_schluessel_hash) if k.tafel_schluessel_hash else None
         app = app_bauen(PgBuch(pool, k.laden, k.mandant), arten, k.schluessel_hash, k.zusatz_hosts,
-                        rowboat_leser(k))
+                        rowboat_leser(k), tafel)
     except ValueError as e:
         raise SystemExit(f"auftragsbuch: {e}") from None
     import uvicorn
