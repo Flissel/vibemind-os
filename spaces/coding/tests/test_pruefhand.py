@@ -120,14 +120,14 @@ def test_oeffnen_verbindet_relativen_pfad_mit_ursprung(hand: Hand, seite: Falsch
     assert ("goto", "http://localhost:3100/login") in seite.aufrufe
 
 
-def test_grenze_nach_40_aufrufen(hand: Hand) -> None:
-    for _ in range(40):
+def test_grenze_nach_60_aufrufen(hand: Hand) -> None:
+    for _ in range(60):
         hand.seite()
     assert hand.seite()["fehler"] == "grenze_erreicht"
 
 
 def test_befund_geht_auch_nach_der_grenze_aber_nur_fuenfmal(hand: Hand, tmp_path: Path) -> None:
-    for _ in range(40):
+    for _ in range(60):
         hand.konsole()
     voll = hand.seite()
     assert voll["fehler"] == "grenze_erreicht" and "befund_abgeben" in voll["hinweis"]
@@ -383,7 +383,7 @@ def test_screenshot_tool_liefert_bild_und_datei(hand: Hand, tmp_path: Path) -> N
 
 
 def test_neue_marke_setzt_grenze_puffer_und_nummern_zurueck(hand: Hand, seite: FalscheSeite, tmp_path: Path) -> None:
-    for _ in range(40):
+    for _ in range(60):
         hand.seite()
     seite.konsole_melden("log", "alt")
     seite.antwort_melden(URSPRUNG + "/alt", 500)
@@ -392,9 +392,9 @@ def test_neue_marke_setzt_grenze_puffer_und_nummern_zurueck(hand: Hand, seite: F
     assert hand.konsole() == []  # Marke gesehen: Puffer leer, Grenze frei
     assert hand.netz() == []
     assert not (tmp_path / ".neu").exists()
-    for _ in range(38):
+    for _ in range(58):
         hand.seite()
-    assert hand.seite()["fehler"] == "grenze_erreicht"  # wieder genau 40 je Lauf
+    assert hand.seite()["fehler"] == "grenze_erreicht"  # wieder genau 60 je Lauf
 
 
 def test_neue_marke_nummeriert_screenshots_von_vorn(hand: Hand, tmp_path: Path) -> None:
@@ -405,7 +405,7 @@ def test_neue_marke_nummeriert_screenshots_von_vorn(hand: Hand, tmp_path: Path) 
 
 
 def test_befund_abgeben_nach_marke_trotz_voller_grenze(hand: Hand, tmp_path: Path) -> None:
-    for _ in range(40):
+    for _ in range(60):
         hand.seite()
     (tmp_path / ".neu").write_text("", encoding="utf-8")
     gruen = {"funktionen": [], "konsole": [], "netz": [], "gesamt": "gruen"}

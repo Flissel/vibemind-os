@@ -46,6 +46,6 @@ wiederverwenden (getrennte Nutzung, einzeln widerrufbar). Werte stehen nie im Re
 - Nur `pruefhand` haengt im Netz `coding-pruefung` (dort sind auch die Sandbox und damit die App unter Test);
   `coding-claw` erreicht sie ueber das Compose-Netz. Der MCP-Endpunkt verlangt zusaetzlich den Bearer-Schluessel.
 - Je Testlauf beginnt die pruefhand frisch: `pruefung.py` legt beim Leeren des Volumens die Marke
-  `/pruefung/.neu` ab; beim naechsten Aufruf setzt sie Zaehler (40), Puffer und Screenshot-Nummern zurueck.
+  `/pruefung/.neu` ab; beim naechsten Aufruf setzt sie Zaehler (60), Puffer und Screenshot-Nummern zurueck.
 - Speicher: `coding-claw` 1 GB, `pruefhand` 256 MB.
 - Vor dem Einschalten von `CODING_AUTOTEST_AN` pruefen, dass Port 18990 am PC frei ist: ist er belegt, scheitert `ExitOnForwardFailure` und der ganze Vorschau-Tunnel (auch noVNC und App) kommt nicht zustande.

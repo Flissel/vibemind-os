@@ -322,6 +322,6 @@ def test_umgebung_pruefen_liest_rueckgabe(monkeypatch: pytest.MonkeyPatch) -> No
 
 def test_nachricht_nennt_die_grenze_und_das_werkzeug_fuer_auswahllisten() -> None:
     text = pruefung._nachricht({"titel": "App"}, 1, [])
-    assert "hoechstens 40 Werkzeugaufrufe" in text and "auswaehlen" in text
+    assert "hoechstens 60 Werkzeugaufrufe" in text and "auswaehlen" in text
     assert "Den Befund kannst du auch danach noch abgeben" in text
     assert "Den Server kannst du nicht neu starten" in text and "Neuladen der Seite" in text
