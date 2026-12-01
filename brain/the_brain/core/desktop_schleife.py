@@ -52,6 +52,13 @@ class AgentBenutzteWerkzeug(RuntimeError):
     """brain-desktop hat im Lauf ein Werkzeug angesetzt; er darf nur Text liefern."""
 
 
+class VerlaufNichtLeerbar(RuntimeError):
+    """Der Verlauf des Denkers liess sich vor der ersten Frage der Aufgabe nicht leeren.
+
+    Dann wird nicht gefragt: Sonst reiste gelesener Bildschirm frueherer Aufgaben in diese mit.
+    """
+
+
 class AgentOhneAntwort(RuntimeError):
     """Der Lauf von brain-desktop brach ab (Strom mit Fehler oder ohne Abschluss), z. B. weil der
     Abo-Wrapper mit Code 2 endete. Keine leere Antwort: kein zweiter Versuch, kein Vertragsfehler."""
@@ -431,6 +438,11 @@ def fuehre_aufgabe(
                                        fenster, abgelehnt, programm=programm, sichtbar=sichtbar,
                                        text_gesperrt=text_gesperrt, elemente_gekuerzt=elemente_gekuerzt,
                                        tippen_ohne_wirkung=tippen_ohne_wirkung))
+            except VerlaufNichtLeerbar:
+                laeufe -= 1  # es wurde nicht gefragt
+                return abschluss("fehlgeschlagen", "verlauf_nicht_leerbar",
+                                 f"Der Verlauf von {denker} ließ sich vor der Aufgabe nicht leeren; "
+                                 "es wurde nichts gefragt und kein Schritt ausgeführt.")
             except AgentBenutzteWerkzeug:
                 return abschluss("abgebrochen", "agent_hat_werkzeug_benutzt",
                                  f"{denker} hat ein Werkzeug angesetzt; die Schleife wurde beendet.")
@@ -671,8 +683,17 @@ def anschluss(*, tagesrest: Callable[[], int], laufzeit: Optional[Mapping[str, A
     from .desktop_denker import denkender_agent
 
     denker = denkender_agent()
+    # Diese Bindungen gelten fuer EINE Aufgabe. Vor ihrer ersten Frage wird der Verlauf des Denkers in
+    # OpenFang geleert (01.12.2026 gemessen: Der Agent hat eine dauerhafte Sitzung; die Fragen frueherer
+    # Aufgaben samt gelesenem Bildschirm reisten mit, und ab 30 Nachrichten liess OpenFang sie vom Modell
+    # zusammenfassen, ein Abo-Aufruf fuer nichts). Innerhalb der Aufgabe bleibt der Verlauf.
+    verlauf = {"geleert": False}
 
     def agent(nachricht: str) -> str:
+        if not verlauf["geleert"]:
+            if not OpenFangExecutor(f"openfang:{denker}", nur_text=True).verlauf_leeren():
+                raise VerlaufNichtLeerbar(f"{denker}: Verlauf nicht geleert")
+            verlauf["geleert"] = True
         # nur_text: nur ueber den Stream (sonst sind Werkzeugaufrufe unsichtbar) und Abbruch beim
         # ersten tool_use. Die Stelle VOR der Ausfuehrung liegt in OpenFang, nicht hier.
         antwort = OpenFangExecutor(f"openfang:{denker}", nur_text=True).call_with_arg(nachricht)

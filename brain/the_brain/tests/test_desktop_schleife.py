@@ -806,9 +806,9 @@ LAUFZEIT = {"plan_id": "plan-desk-1", "plan_revision": 1, "correlation_id": "tra
 
 
 class _Antwort:
-    def __init__(self, daten):
+    def __init__(self, daten, status=200):
         self._daten = daten
-        self.status_code = 200
+        self.status_code = status
         self.headers = {"content-type": "application/json"}
         self.text = json.dumps(daten)
 
@@ -838,6 +838,23 @@ class _Strom:
         self.geschlossen = True
 
 
+from core import capability_targets as _ziele_echt  # noqa: E402
+
+_VERLAUF_LEEREN_ECHT = _ziele_echt.OpenFangExecutor.verlauf_leeren
+
+
+@pytest.fixture(autouse=True)
+def _kein_test_leert_einen_echten_verlauf(monkeypatch):
+    """Kein Test dieser Datei erreicht ein laufendes OpenFang: Das Leeren ist hier eine Attrappe, und
+    ein DELETE ueber requests schlaegt fehl. Tests, die das Leeren selbst pruefen, setzen
+    ``_VERLAUF_LEEREN_ECHT`` zusammen mit dem nachgebauten OpenFang wieder ein."""
+    def kein_loeschen(*a, **k):
+        raise AssertionError("ein Test wollte ueber requests.delete loeschen")
+
+    monkeypatch.setattr("requests.delete", kein_loeschen)
+    monkeypatch.setattr(_ziele_echt.OpenFangExecutor, "verlauf_leeren", lambda self: True)
+
+
 class NachgebautesOpenFang:
     """Antwortet wie OpenFang auf /api/agents, Zulassung, Kostenreservierung, /mcp und /message(/stream).
 
@@ -854,6 +871,8 @@ class NachgebautesOpenFang:
         self.blockierend = []  # Aufrufe von /message ohne Stream
         self.agent_werkzeuge = []  # was der Agent selbst ausgefuehrt hat
         self.zulassungen, self.reservierungen, self.werkzeuge, self.mcp_koepfe, self.nachrichten = [], [], [], [], []
+        self.geloescht = []        # DELETE-Aufrufe (Verlauf leeren)
+        self.loeschen_status = 200
 
     def _agent_strom(self, nachricht):
         self.nachrichten.append(nachricht)
@@ -866,6 +885,11 @@ class NachgebautesOpenFang:
             return _Strom([("tool_use", {"tool": name}), ("tool_result", {"tool": name, "input": antwort["argumente"]}),
                            ("chunk", {"content": "erledigt"}), ("done", {})])
         return _Strom([("chunk", {"content": antwort}), ("done", {})])
+
+    def delete(self, url, headers=None, timeout=None, **_):
+        pfad = url.split("4200", 1)[1]
+        self.geloescht.append((pfad, len(self.nachrichten)))   # und wie viele Fragen davor schon gestellt waren
+        return _Antwort({"status": "ok"}, status=self.loeschen_status)
 
     def get(self, url, headers=None, timeout=None, **_):
         assert url.endswith("/api/agents")
@@ -908,6 +932,7 @@ def _nachgebautes_openfang(aufbau, monkeypatch):
     nachbau = NachgebautesOpenFang(aufbau)
     monkeypatch.setattr("requests.get", nachbau.get)
     monkeypatch.setattr("requests.post", nachbau.post)
+    monkeypatch.setattr("requests.delete", nachbau.delete)
     return nachbau
 
 
@@ -2615,3 +2640,63 @@ def test_ein_gesperrtes_fenster_im_weg_wird_nicht_betippt_auch_wenn_vorholen_sch
     kennung = echt.start()
     ergebnis = echt.lauf(kennung, echt.agent_mit())
     assert ergebnis["grund"] == "fenster_gesperrt" and echt.fragen == [] and echt.dienst_aufrufe == []
+
+
+# ── Je Aufgabe ein frischer Verlauf des Denkers (01.12.2026: gelesener Bildschirm reiste in die naechste Aufgabe) ──
+
+
+def test_vor_der_ersten_frage_einer_aufgabe_wird_der_verlauf_des_denkers_geleert(echt, openfang, monkeypatch):
+    monkeypatch.setattr(_ziele_echt.OpenFangExecutor, "verlauf_leeren", _VERLAUF_LEEREN_ECHT)
+    openfang.agent_antworten = [j(aktion="click", x=100, y=200, ziel="Editor", warum="öffnen"),
+                                j(aktion="fertig", ergebnis="Editor ist offen.")]
+    ok, ergebnis, fehler = nach_aufgabenstart(_start_umschlag(echt), herkunft="getippt", tagesrest=5, laufzeit=LAUFZEIT)
+    assert ok is True and ergebnis["zustand"] == "fertig", (ergebnis, fehler)
+    # genau einmal, am Agenten des Denkers, bevor die erste Frage hinausging; danach bleibt der Verlauf der Aufgabe
+    assert openfang.geloescht == [("/api/agents/agent-desk/history", 0)]
+    assert len(openfang.nachrichten) == 2
+
+
+def test_laesst_sich_der_verlauf_nicht_leeren_wird_nicht_gefragt_und_die_aufgabe_endet_mit_grund(echt, openfang, monkeypatch):
+    monkeypatch.setattr(_ziele_echt.OpenFangExecutor, "verlauf_leeren", _VERLAUF_LEEREN_ECHT)
+    openfang.loeschen_status = 500
+    openfang.agent_antworten = [j(aktion="fertig", ergebnis="x")]
+    ok, ergebnis, fehler = nach_aufgabenstart(_start_umschlag(echt), herkunft="getippt", tagesrest=5, laufzeit=LAUFZEIT)
+    assert (ergebnis["zustand"], ergebnis["grund"], ergebnis["agentenlaeufe"]) == ("fehlgeschlagen", "verlauf_nicht_leerbar", 0)
+    assert openfang.nachrichten == [] and echt.dienst_aufrufe == []
+    assert "nicht leeren" in ergebnis["ergebnis"]
+
+
+def test_verlauf_leeren_meldet_nur_bei_200_erfolg_und_wirft_nie(echt, openfang, monkeypatch):
+    from core.capability_targets import OpenFangExecutor
+    monkeypatch.setattr(OpenFangExecutor, "verlauf_leeren", _VERLAUF_LEEREN_ECHT)
+    denker = OpenFangExecutor("openfang:brain-desktop", nur_text=True)
+    assert denker.verlauf_leeren() is True
+    for status in (401, 403, 500):
+        openfang.loeschen_status = status
+        assert denker.verlauf_leeren() is False
+    openfang.loeschen_status = 404   # Kennung veraltet: einmal neu aufloesen, dann aufgeben
+    davor = len(openfang.geloescht)
+    assert denker.verlauf_leeren() is False and len(openfang.geloescht) == davor + 2
+    assert OpenFangExecutor("openfang:gibt-es-nicht", nur_text=True).verlauf_leeren() is False
+
+    def kaputt(*a, **k):
+        raise ConnectionError("weg")
+
+    monkeypatch.setattr("requests.delete", kaputt)
+    assert denker.verlauf_leeren() is False
+
+
+def test_innerhalb_einer_aufgabe_wird_nur_einmal_geleert(monkeypatch):
+    from core import capability_targets as ziele
+    from core.desktop_schleife import anschluss
+    geleert = []
+    monkeypatch.setattr(ziele.OpenFangExecutor, "verlauf_leeren", lambda self: geleert.append(self.agent_name) or True)
+    antworten = [{"ok": True, "result": {"response": "eins", "tool_calls": [], "stream": True}},
+                 {"ok": True, "result": {"response": "zwei", "tool_calls": [], "stream": True}}]
+    monkeypatch.setattr(ziele.OpenFangExecutor, "call_with_arg", lambda self, nachricht: antworten.pop(0))
+    agent = anschluss(tagesrest=lambda: 5, laufzeit=None)["agent"]
+    assert (agent("a"), agent("b")) == ("eins", "zwei")
+    assert len(geleert) == 1
+    # eine neue Aufgabe bekommt neue Bindungen und leert wieder
+    antworten.append({"ok": True, "result": {"response": "drei", "tool_calls": [], "stream": True}})
+    assert anschluss(tagesrest=lambda: 5, laufzeit=None)["agent"]("c") == "drei" and len(geleert) == 2
