@@ -218,3 +218,28 @@ def test_gemeldete_datei_ausserhalb_des_zielordners_scheitert(tmp_path: Path) ->
     sicht = pipeline.auftrag_starten(aufgabe="x", zielordner=str(ziel), agent=agent, im_hintergrund=False)
     assert sicht["zustand"] == pipeline.FEHLGESCHLAGEN
     assert "ausserhalb des Zielordners" in sicht["fehler"]
+
+
+def test_auftrag_mit_form_space_traegt_form_und_kennung() -> None:
+    sicht = pipeline.auftrag_starten(aufgabe="Notizen anlegen und lesen.", titel="Meine Notizen", form="space")
+    assert sicht["form"] == "space" and sicht["space_kennung"] == "meine_notizen"
+    roh = pipeline._laden(sicht["auftrag"])
+    aufgaben = (Path(roh["projektordner"]) / "tasks").glob("*.json")
+    assert any("space.vertrag.json" in d.read_text(encoding="utf-8") for d in aufgaben)
+
+
+def test_auftrag_ohne_form_hat_keine() -> None:
+    sicht = pipeline.auftrag_starten(aufgabe="Schreib eine Funktion summe(a, b).")
+    assert sicht["form"] is None and sicht["space_kennung"] is None
+
+
+@pytest.mark.parametrize("angaben,teil", [
+    ({"form": "plugin"}, "Form"),
+    ({"form": "space", "arbeitspaket": "AP-01"}, "ganze App"),
+    ({"form": "space", "bestehend": "vorlage"}, "ganze App"),
+    ({"form": "space", "pruefer": "beispiel"}, "festen Prüfer")])
+def test_form_space_wird_klar_abgelehnt(angaben: dict, teil: str) -> None:
+    vorher = len(pipeline._alle())
+    with pytest.raises(pipeline.PipelineFehler, match=teil):
+        pipeline.auftrag_starten(aufgabe="Notizen.", **angaben)
+    assert len(pipeline._alle()) == vorher  # kein halb angelegter Auftrag

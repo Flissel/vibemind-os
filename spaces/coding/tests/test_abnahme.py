@@ -258,3 +258,92 @@ def test_nach_neustart_wird_die_offene_abnahme_nachgeholt() -> None:
     assert neu.verwaiste_schliessen() == []
     assert _bis_ende(neu, sicht["auftrag"])["zustand"] == pipeline.UNGEPRUEFT
     assert not erste_abnahme
+
+
+# ── Fester Pruefer der Space-Form ─────────────────────────────────────────
+
+SERVER_SPACE = """
+const http = require('node:http');
+const fs = require('node:fs');
+function createServer() {
+  return http.createServer((req, res) => {
+    if (req.url === '/health') { res.writeHead(200, {'Content-Type': 'application/json'}); return res.end('{"status":"ok"}'); }
+    if (req.url === '/api/notizen') { res.writeHead(200, {'Content-Type': 'application/json'}); return res.end('[]'); }
+    if (req.url === '/') { res.writeHead(200, {'Content-Type': 'text/html'}); return res.end(fs.readFileSync('public/index.html')); }
+    res.writeHead(404); res.end();
+  });
+}
+module.exports = { createServer };
+if (require.main === module) createServer().listen(Number(process.env.PORT) || 3000, process.env.HOST || '127.0.0.1');
+"""
+VERTRAG_GUT = {"id": "notizen", "description": "Notizen", "prefixes": ["custom.notizen."],
+               "capabilities": [{"name": "custom.notizen.liste", "writes": False, "weg": "GET /api/notizen"},
+                                {"name": "custom.notizen.zeigen", "writes": False, "weg": "GET /api/notizen/{id}"},
+                                {"name": "custom.notizen.anlegen", "writes": True, "weg": "POST /api/notizen"}]}
+
+
+def _space(ziel: Path, vertrag=VERTRAG_GUT, html: str = "<title>Notizen</title>", server: str = SERVER_SPACE) -> Path:
+    (ziel / "src").mkdir(parents=True, exist_ok=True)
+    (ziel / "public").mkdir(exist_ok=True)
+    (ziel / "src" / "server.js").write_text(server, encoding="utf-8")
+    (ziel / "public" / "index.html").write_text(html, encoding="utf-8")
+    if vertrag is not None:
+        (ziel / "space.vertrag.json").write_text(json.dumps(vertrag), encoding="utf-8")
+    return ziel
+
+
+def test_space_form_gruen_und_platzhalter_wird_nicht_aufgerufen(tmp_path: Path) -> None:
+    assert abnahme.space_form_pruefen(_space(tmp_path), "notizen") == ("gruen", [])
+
+
+def test_space_form_rot_ohne_vertrag_und_ohne_start_der_app(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(abnahme, "app_abfragen", lambda *a, **k: pytest.fail("App darf nicht starten"))
+    ausgang, gruende = abnahme.space_form_pruefen(_space(tmp_path, vertrag=None), "notizen")
+    assert ausgang == "rot" and gruende == ["Die Datei space.vertrag.json fehlt"]
+
+
+def test_space_form_rot_wenn_ein_lesender_weg_nicht_antwortet(tmp_path: Path) -> None:
+    kaputt = {**VERTRAG_GUT, "capabilities": [{"name": "custom.notizen.unbekannt", "writes": False, "weg": "GET /api/gibtsnicht"}]}
+    ausgang, gruende = abnahme.space_form_pruefen(_space(tmp_path, vertrag=kaputt), "notizen")
+    assert ausgang == "rot" and "GET /api/gibtsnicht" in gruende[0] and "404" in gruende[0]
+
+
+def test_space_form_rot_wenn_die_seite_kein_html_liefert(tmp_path: Path) -> None:
+    server = SERVER_SPACE.replace("'Content-Type': 'text/html'", "'Content-Type': 'text/plain'")
+    ausgang, gruende = abnahme.space_form_pruefen(_space(tmp_path, server=server), "notizen")
+    assert ausgang == "rot" and "GET /" in " ".join(gruende) and "text/html" in " ".join(gruende)
+
+
+def test_space_form_rot_wenn_die_app_nicht_startet(tmp_path: Path) -> None:
+    ausgang, gruende = abnahme.space_form_pruefen(_space(tmp_path, server="process.exit(3)\n// process.env.HOST"), "notizen")
+    assert ausgang == "rot" and "beim Start beendet" in gruende[0]
+
+
+def test_abnehmen_mit_form_space_ist_fertig_und_nennt_den_pruefer(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(abnahme, "allgemein", lambda *a, **k: [])
+    urteil = abnahme.abnehmen({"zielordner": str(_space(tmp_path)), "startbefehl": "npm start",
+                               "form": "space", "space_kennung": "notizen", "pruefer": None})
+    assert urteil["zustand"] == "fertig" and urteil["pruefer"] == "space-form" and urteil["pruefer_ausgang"] == "gruen"
+
+
+def test_abnehmen_mit_form_space_und_fremder_adresse_ist_fehlgeschlagen(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(abnahme, "allgemein", lambda *a, **k: [])
+    html = "<title>N</title><script src='https://beispiel.invalid/x.js'></script>"
+    urteil = abnahme.abnehmen({"zielordner": str(_space(tmp_path, html=html)), "startbefehl": "npm start",
+                               "form": "space", "space_kennung": "notizen", "pruefer": None})
+    assert urteil["zustand"] == "fehlgeschlagen" and "fremde Adresse" in urteil["satz"]
+
+
+def test_abnehmen_ohne_form_bleibt_ungeprueft(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(abnahme, "allgemein", lambda *a, **k: [])
+    urteil = abnahme.abnehmen({"zielordner": str(tmp_path), "startbefehl": None, "pruefer": None})
+    assert urteil["zustand"] == "ungeprueft"
+
+
+def test_space_form_rot_wenn_ein_weg_weiterleitet(tmp_path: Path) -> None:
+    server = SERVER_SPACE.replace(
+        "if (req.url === '/api/notizen') { res.writeHead(200, {'Content-Type': 'application/json'}); return res.end('[]'); }",
+        "if (req.url === '/api/notizen') { res.writeHead(302, {'Location': 'http://beispiel.invalid/'}); return res.end(); }")
+    assert server != SERVER_SPACE
+    ausgang, gruende = abnahme.space_form_pruefen(_space(tmp_path, server=server), "notizen")
+    assert ausgang == "rot" and "302" in " ".join(gruende)
