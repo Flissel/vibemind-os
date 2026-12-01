@@ -29,12 +29,12 @@ def _projekt(tmp_path: Path) -> Path:
 
 @pytest.fixture
 def vm(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("CODING_VORSCHAU_VM", "offload")
+    monkeypatch.setenv("CODING_VORSCHAU_VM", "beispiel-vm")
 
 
 def test_befehl_anlegen_ist_gehaertet_und_bindet_nur_an_die_genannte_adresse(vm) -> None:
     argv = custom_laufzeit.befehl_anlegen("notizen", "v1", "100.64.0.1", 6201)
-    assert argv[:7] == ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "--", "offload"]
+    assert argv[:7] == ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "--", "beispiel-vm"]
     assert len(argv) == 8
     text = argv[-1]
     for teil in ("--memory 256m", "--memory-swap 256m", "--cap-drop ALL", "--security-opt no-new-privileges",
@@ -126,7 +126,7 @@ def test_starten_ignoriert_fehler_beim_alten_container_und_laeuft_durch(vm) -> N
 def test_fehlertext_ist_letzte_zeile_und_gekuerzt(vm) -> None:
     lang = "erste\n" + "x" * 500 + "\n"
     with pytest.raises(custom_laufzeit.LaufzeitFehler) as fehler:
-        custom_laufzeit.starten("notizen", "v1", "100.64.0.1", 6201, ausfuehren=lambda a, **k: _ok(code=1, stderr=lang))
+        custom_laufzeit.starten("notizen", "v1", "100.64.0.1", 6201, ausfuehren=lambda a, **k: _ok(code=1 if "create" in a[-1] else 0, stderr=lang))
     assert "erste" not in str(fehler.value) and "x" * 300 in str(fehler.value) and "x" * 301 not in str(fehler.value)
 
 
@@ -174,3 +174,58 @@ def test_antwortet_ruft_die_geprueften_werte_ab_und_versucht_einmal_bei_null() -
         custom_laufzeit.antwortet("100.64.0.1 evil", 6201, abrufen=lambda u: 200, schlafen=lambda s: None)
     with pytest.raises(custom_laufzeit.LaufzeitFehler):
         custom_laufzeit.antwortet("100.64.0.1", 80, abrufen=lambda u: 200, schlafen=lambda s: None)
+
+
+def test_anlegen_ist_wortgleich_der_text_aus_dem_brief(vm) -> None:
+    assert custom_laufzeit.befehl_anlegen("notizen", "v1", "100.64.0.1", 6201)[-1] == (
+        "docker create --name custom-notizen --restart unless-stopped --memory 256m --memory-swap 256m --cpus 0.5 "
+        "--cap-drop ALL --security-opt no-new-privileges --read-only --tmpfs /tmp --network bridge "
+        "-p 100.64.0.1:6201:3100 -v custom-notizen-daten:/data --env-file /home/debian/custom-spaces/notizen.env "
+        "--label vibemind.custom=notizen --label vibemind.marke=v1 custom-space/notizen:v1")
+
+
+def test_entfernen_bricht_bei_anderem_rm_fehler_ab_und_sperrt_nicht(vm) -> None:
+    for code, text in ((1, "Platte kaputt"), (255, "ssh: connect refused")):
+        gesehen = []
+        def ausfuehren(argv, **k):
+            gesehen.append(argv[-1]); return _ok(code=code, stderr=text)
+        with pytest.raises(custom_laufzeit.LaufzeitFehler, match=text.split(":")[0]):
+            custom_laufzeit.entfernen("notizen", ausfuehren=ausfuehren)
+        assert gesehen == ["docker rm -f custom-notizen"]
+
+
+def test_starten_bricht_bei_anderem_rm_fehler_ab(vm) -> None:
+    gesehen = []
+    def ausfuehren(argv, **k):
+        gesehen.append(argv[-1]); return _ok(code=1 if " rm " in argv[-1] else 0, stderr="Daemon antwortet nicht")
+    with pytest.raises(custom_laufzeit.LaufzeitFehler, match="Daemon antwortet nicht"):
+        custom_laufzeit.starten("notizen", "v1", "100.64.0.1", 6201, ausfuehren=ausfuehren)
+    assert [g.split()[1] for g in gesehen] == ["anlegen", "rm"]
+
+
+def test_paket_laesst_dockerignore_des_projekts_weg(tmp_path) -> None:
+    ziel = _projekt(tmp_path); (ziel / ".dockerignore").write_text("*\n", encoding="utf-8")
+    assert ".dockerignore" not in tarfile.open(fileobj=io.BytesIO(custom_laufzeit.paket(ziel))).getnames()
+
+
+def test_paketfehler_wird_ein_satz(vm, tmp_path, monkeypatch) -> None:
+    ziel = _projekt(tmp_path)
+    def kaputt(self):
+        raise PermissionError("verboten")
+    monkeypatch.setattr(Path, "read_bytes", kaputt)
+    with pytest.raises(custom_laufzeit.LaufzeitFehler, match="Paket"):
+        custom_laufzeit.paket(ziel)
+    with pytest.raises(custom_laufzeit.LaufzeitFehler, match="Paket"):
+        custom_laufzeit.bauen(ziel, "notizen", "v1", ausfuehren=lambda a, **k: _ok())
+
+
+def test_db_fehler_traegt_keine_ausgabe_des_skripts(vm) -> None:
+    geheim = "ALTER ROLE x PASSWORD 'geheim-123'"
+    with pytest.raises(custom_laufzeit.LaufzeitFehler) as f:
+        custom_laufzeit.starten("notizen", "v1", "100.64.0.1", 6201, ausfuehren=lambda a, **k: _ok(code=3, stderr=geheim))
+    assert str(f.value) == "Die Datenbank des Space ließ sich nicht anlegen (Code 3)." and "geheim" not in str(f.value)
+    def ausfuehren(argv, **k):
+        return _ok(code=4, stderr=geheim) if "space-db" in argv[-1] else _ok()
+    with pytest.raises(custom_laufzeit.LaufzeitFehler) as f:
+        custom_laufzeit.entfernen("notizen", ausfuehren=ausfuehren)
+    assert str(f.value) == "Die Datenbank-Rolle des Space ließ sich nicht sperren (Code 4)." and "geheim" not in str(f.value)

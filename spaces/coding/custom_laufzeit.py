@@ -147,10 +147,13 @@ def paket(ziel: Path) -> bytes:
     except custom_gitea.GiteaFehler as fehler:
         raise LaufzeitFehler(str(fehler)) from None
     eintraege = {"Dockerfile": DOCKERFILE.encode("utf-8")}   # das feste Dockerfile gewinnt immer
-    for pfad in pfade:
-        name = pfad.relative_to(ziel).as_posix()
-        if name != "Dockerfile":
-            eintraege[name] = pfad.read_bytes()
+    try:
+        for pfad in pfade:
+            name = pfad.relative_to(ziel).as_posix()
+            if name not in ("Dockerfile", ".dockerignore"):      # beides darf der Bau nicht aus dem Projekt bekommen
+                eintraege[name] = pfad.read_bytes()
+    except (OSError, ValueError) as fehler:
+        raise LaufzeitFehler(f"Das Paket für die VM ließ sich nicht zusammenstellen ({type(fehler).__name__}).") from None
     puffer = io.BytesIO()
     with tarfile.open(fileobj=puffer, mode="w", format=tarfile.GNU_FORMAT) as tar:
         for name in sorted(eintraege):
@@ -193,6 +196,24 @@ def _pruefen(ergebnis: Any, was: str) -> None:
         raise LaufzeitFehler(f"{was} ist gescheitert" + (f": {grund}" if grund else "."))
 
 
+def _rm_harmlos(ergebnis: Any) -> bool:
+    """Ein ``docker rm -f`` ist nur dann unbedenklich, wenn es klappte oder es den Container nicht gab."""
+    return ergebnis.returncode == 0 or "No such container" in _text(ergebnis.stderr)
+
+
+def _rm_pruefen(ergebnis: Any) -> None:
+    if not _rm_harmlos(ergebnis):
+        _pruefen(ergebnis, "Das Entfernen des Containers")
+
+
+def _db_pruefen(ergebnis: Any, aktion: str) -> None:
+    """Ohne Ausgabe des Skripts: sein stderr koennte Zugangsdaten enthalten."""
+    if ergebnis.returncode != 0:
+        satz = ("Die Datenbank des Space ließ sich nicht anlegen" if aktion == "anlegen"
+                else "Die Datenbank-Rolle des Space ließ sich nicht sperren")
+        raise LaufzeitFehler(f"{satz} (Code {ergebnis.returncode}).")
+
+
 def bauen(ziel: Path, kennung: str, marke: str, ausfuehren: Callable[..., Any] = subprocess.run) -> None:
     argv = befehl_bauen(kennung, marke)
     _pruefen(_lauf(ausfuehren, argv, ZEIT_BAUEN_S, paket(ziel)), "Das Bauen des Abbilds")
@@ -201,17 +222,12 @@ def bauen(ziel: Path, kennung: str, marke: str, ausfuehren: Callable[..., Any] =
 def starten(kennung: str, marke: str, adresse: str, port: int,
             ausfuehren: Callable[..., Any] = subprocess.run) -> None:
     """Datenbank anlegen, alten Container entfernen, anlegen, ans Netz haengen, starten."""
-    schritte = [
-        (befehl_db("anlegen", kennung), "Das Anlegen der Datenbank", False),
-        (befehl_weg(kennung), "Das Entfernen des alten Containers", True),
-        (befehl_anlegen(kennung, marke, adresse, port), "Das Anlegen des Containers", False),
-        (befehl_netz(kennung), "Das Verbinden mit dem Datennetz", False),
-        (befehl_starten(kennung), "Das Starten des Containers", False),
-    ]
-    for argv, was, ignorieren in schritte:
-        ergebnis = _lauf(ausfuehren, argv, ZEIT_BEFEHL_S)
-        if not ignorieren:
-            _pruefen(ergebnis, was)
+    _db_pruefen(_lauf(ausfuehren, befehl_db("anlegen", kennung), ZEIT_BEFEHL_S), "anlegen")
+    _rm_pruefen(_lauf(ausfuehren, befehl_weg(kennung), ZEIT_BEFEHL_S))   # noch nicht vorhanden ist kein Fehler
+    for argv, was in ((befehl_anlegen(kennung, marke, adresse, port), "Das Anlegen des Containers"),
+                      (befehl_netz(kennung), "Das Verbinden mit dem Datennetz"),
+                      (befehl_starten(kennung), "Das Starten des Containers")):
+        _pruefen(_lauf(ausfuehren, argv, ZEIT_BEFEHL_S), was)
 
 
 def antwortet(adresse: str, port: int, zeitgrenze_s: float = 40,
@@ -235,8 +251,8 @@ def antwortet(adresse: str, port: int, zeitgrenze_s: float = 40,
 
 def entfernen(kennung: str, ausfuehren: Callable[..., Any] = subprocess.run) -> None:
     """Container weg, Datenbank-Rolle sperren; Volume und Abbild bleiben."""
-    _lauf(ausfuehren, befehl_weg(kennung), ZEIT_BEFEHL_S)   # schon weg ist kein Fehler
-    _pruefen(_lauf(ausfuehren, befehl_db("sperren", kennung), ZEIT_BEFEHL_S), "Das Sperren der Datenbank-Rolle")
+    _rm_pruefen(_lauf(ausfuehren, befehl_weg(kennung), ZEIT_BEFEHL_S))   # schon weg ist kein Fehler
+    _db_pruefen(_lauf(ausfuehren, befehl_db("sperren", kennung), ZEIT_BEFEHL_S), "sperren")
 
 
 # --- Abruf ohne Proxy und ohne Weiterleitung -----------------------------------------------------
