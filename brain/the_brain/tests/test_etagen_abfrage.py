@@ -19,6 +19,7 @@ from fastapi.testclient import TestClient
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from core import bereichs_spur as bs  # noqa: E402
 from core import decision_graph as dgmod  # noqa: E402
 from core import entscheidung_graph as eg  # noqa: E402
 from web.routers import introspection as intro  # noqa: E402
@@ -29,6 +30,8 @@ SCHLUESSEL = {
     "bereich", "bereich_quelle", "faehigkeit", "schritte", "stufen_etage", "stufen_station", "stufen_ms",
     "urteil", "soll_bereich", "wusste", "eingabe_art", "kontext_hinweise", "rueckmeldung",
     "rueckmeldung_laenge", "plan_id", "hop_anzahl", "hop_ms",
+    # Baustufe B: Stand des Bereichs (festes Wort) aus der Bereichs-Spur
+    "bereich_stand",
 }
 
 
@@ -337,3 +340,102 @@ def test_baum_in_der_ansicht_bleibt_vollstaendig():
 
 def test_kennung_mit_zeilenende_ist_keine_gueltige_form():
     assert intro._SPUR_FORM.fullmatch("a0000001\n") is None
+
+
+# ── Baustufe B: die Bereichs-Spur unter der Entscheidung ─────────────────────────────────
+
+def _spur(auftrag_id="a-1", stand="fertig", begonnen=100.0):
+    return bs.spur(auftrag_id=auftrag_id, bereich="coding", agent="coding-agent", stand=stand,
+                   quelle="coding_dienst", begonnen=begonnen, beendet=begonnen + 60, ergebnis="erfundenes Ergebnis",
+                   schritte=[bs.schritt(1, "plan_schreiben", ok=True, dauer_ms=41000),
+                             bs.schritt(2, "tests_laufen", ok=False, dauer_ms=66000, meldung="erfundene Meldung")])
+
+
+def test_spur_haengt_am_satz_und_kommt_im_baum_zurueck():
+    dg = _dg_mit(_eintrag("a0000001", time.time()))
+    assert dg.upsert_bereichs_spur("a0000001", _spur()) is False          # nicht verbunden: nur Spiegel
+    (spur,) = dg.satz_baum("a0000001")["bereichs_spur"]
+    assert spur["stand"] == "fertig" and spur["agent"] == "coding-agent"
+    assert [s["art"] for s in spur["schritte"]] == ["plan_schreiben", "tests_laufen"]
+    assert spur["schritte"][1]["meldung"] == "erfundene Meldung"
+    assert set(spur) == {"auftrag_id", "bereich", "agent", "stand", "quelle", "begonnen", "beendet", "ergebnis",
+                         "ergebnis_laenge", "schritte", "schritte_gesamt"}
+
+
+def test_ohne_spur_bleibt_der_platz_leer():
+    dg = _dg_mit(_eintrag("a0000001", time.time()))
+    assert dg.satz_baum("a0000001")["bereichs_spur"] is None and dg.bereichs_spuren("a0000001") is None
+
+
+def test_erneutes_schreiben_ersetzt_stand_und_schritte():
+    dg = _dg_mit(_eintrag("a0000001", time.time()))
+    dg.upsert_bereichs_spur("a0000001", _spur(stand="laeuft"))
+    dg.upsert_bereichs_spur("a0000001", bs.spur(auftrag_id="a-1", bereich="coding", agent="coding-agent",
+                                                stand="gescheitert", quelle="coding_dienst", schritte=[]))
+    (spur,) = dg.bereichs_spuren("a0000001")
+    assert spur["stand"] == "gescheitert" and spur["schritte"] == []
+
+
+def test_nicht_gemeldete_schritte_bleiben_nicht_gemeldet():
+    dg = _dg_mit(_eintrag("a0000001", time.time()))
+    dg.upsert_bereichs_spur("a0000001", bs.spur(auftrag_id="a-1", bereich="rowboat", agent="rowboat-chat",
+                                                stand="offen", quelle="auftragstabelle"))
+    (spur,) = dg.bereichs_spuren("a0000001")
+    assert spur["schritte"] is None and spur["schritte_gesamt"] is None
+
+
+def test_zwei_auftraege_an_einem_satz_in_der_reihenfolge_des_beginns():
+    dg = _dg_mit(_eintrag("a0000001", time.time()))
+    dg.upsert_bereichs_spur("a0000001", _spur("a-2", begonnen=300.0))
+    dg.upsert_bereichs_spur("a0000001", _spur("a-1", begonnen=100.0))
+    assert [s["auftrag_id"] for s in dg.bereichs_spuren("a0000001")] == ["a-1", "a-2"]
+
+
+def test_hoechstens_acht_spuren_je_satz():
+    dg = _dg_mit(_eintrag("a0000001", time.time()))
+    for i in range(12):
+        dg.upsert_bereichs_spur("a0000001", _spur(f"a-{i}", begonnen=100.0 + i))
+    assert len(dg.bereichs_spuren("a0000001")) == 8
+
+
+def test_die_zeile_traegt_den_stand_der_zuletzt_begonnenen_spur():
+    dg = _dg_mit(_eintrag("a0000001", time.time()), _eintrag("a0000002", time.time() - 5))
+    dg.upsert_bereichs_spur("a0000001", _spur("a-1", stand="fertig", begonnen=100.0))
+    dg.upsert_bereichs_spur("a0000001", _spur("a-2", stand="laeuft", begonnen=300.0))
+    zeilen = {z["trace_id"]: z for z in dg.etagen_zeilen(0.0)["zeilen"]}
+    assert zeilen["a0000001"]["bereich_stand"] == "laeuft" and zeilen["a0000002"]["bereich_stand"] == ""
+    assert dg.satz_baum("a0000001")["zeile"]["bereich_stand"] == "laeuft"
+
+
+def test_ausserhalb_der_ansicht_geht_nur_der_stand_hinaus():
+    dg = _dg_mit(_eintrag("a0000001", time.time()))
+    dg.upsert_bereichs_spur("a0000001", _spur())
+    zeile = intro.etagen_antwort(dg.etagen_zeilen(0.0), darf_text=False, fenster_s=86400, verbunden=False)["zeilen"][0]
+    assert zeile["bereich_stand"] == "fertig"
+    out = intro.satz_antwort(dg.satz_baum("a0000001"), darf_text=False)
+    assert out["bereichs_spur"] is None and "erfunden" not in json.dumps(out, ensure_ascii=False)
+    assert out["zeile"]["bereich_stand"] == "fertig"
+
+
+def test_spur_ohne_satz_und_kaputte_spur_schaden_nicht():
+    dg = dgmod.DecisionGraph()
+    assert dg.upsert_bereichs_spur("", _spur()) is False
+    assert dg.upsert_bereichs_spur("a0000001", None) is False
+    assert dg.upsert_bereichs_spur("a0000001", {"auftrag_id": ""}) is False
+    assert dg.bereichs_spuren("a0000009") is None
+
+
+def test_der_spiegel_haelt_hoechstens_200_saetze():
+    dg = dgmod.DecisionGraph()
+    for i in range(205):
+        dg.upsert_bereichs_spur(f"a{1000000 + i}", _spur())
+    assert len(dg._mem_spuren) == 200 and dg.bereichs_spuren("a1000000") is None
+    assert dg.bereichs_spuren("a1000204") is not None
+
+
+def test_die_abfragetexte_der_spur_sind_da_und_lesen_keine_werkzeug_inhalte():
+    schreiben, lesen = dgmod.DecisionGraph._SPUR_SCHREIBEN_CYPHER, dgmod.DecisionGraph._SPUR_LESEN_CYPHER
+    assert "UEBERGIBT" in schreiben and "HAT_SCHRITT" in schreiben and "bereich_stand" in schreiben
+    assert "UEBERGIBT" in lesen and "LIMIT 8" in lesen
+    assert "input_json" not in schreiben + lesen and "result_json" not in schreiben + lesen
+    assert "bereich_stand" in dgmod.DecisionGraph._ETAGEN_CYPHER and "bereich_stand" in dgmod.DecisionGraph._SATZ_CYPHER

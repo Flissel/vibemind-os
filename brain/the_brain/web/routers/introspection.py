@@ -2288,7 +2288,9 @@ def _ganze_zahl(wert: Any, vorgabe: int, grenzen: tuple) -> int:
 # Alles andere faellt weg, auch Felder, die spaeter dazukommen.
 _ZEILE_SICHER = ("ts", "laenge", "weg", "stufe", "etage", "ausgang", "ok", "dauer_ms", "bereich_quelle",
                  "faehigkeit", "schritte", "stufen_etage", "stufen_station", "stufen_ms", "urteil",
-                 "wusste", "eingabe_art", "kontext_hinweise", "rueckmeldung_laenge", "hop_anzahl", "hop_ms")
+                 "wusste", "eingabe_art", "kontext_hinweise", "rueckmeldung_laenge", "hop_anzahl", "hop_ms",
+                 # Baustufe B: Stand des Bereichs, ein festes Wort (offen, laeuft, fertig, gescheitert).
+                 "bereich_stand")
 # Bereich und Reiter koennen ein Name sein, den der Aufrufer mitgeschickt hat (unbekannte Namen
 # reicht core/bereiche.py durch). Hinaus gehen sie nur in der Form einer Kennung.
 _KENNUNG_FORM = re.compile(r"[a-z][a-z0-9_-]{0,31}")

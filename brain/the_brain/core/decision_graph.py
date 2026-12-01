@@ -51,7 +51,7 @@ import logging
 import os
 import time
 import uuid
-from collections import deque
+from collections import OrderedDict, deque
 from typing import Any, Deque, Dict, List, Optional
 
 logger = logging.getLogger(__name__)
@@ -61,6 +61,7 @@ NEO4J_USER = os.environ.get("DECISION_GRAPH_NEO4J_USER", "neo4j")
 NEO4J_PASS = os.environ.get("DECISION_GRAPH_NEO4J_PASS", "mirofish")
 ENABLED = os.environ.get("DECISION_GRAPH_ENABLED", "1") not in ("0", "false", "False")
 NODE_TTL_S = float(os.environ.get("DECISION_GRAPH_TTL_S", "604800"))  # 7 days
+_SPUR_STAENDE = ("offen", "laeuft", "fertig", "gescheitert")           # wie core/bereichs_spur.STAENDE
 
 
 class DecisionGraph:
@@ -84,6 +85,8 @@ class DecisionGraph:
         self._mem_entscheidungen: Deque[Dict[str, Any]] = deque(maxlen=200)
         # Schritt 2: Vorschlaege der Weiche im Schattenbetrieb (begrenzt).
         self._mem_weiche: Deque[Dict[str, Any]] = deque(maxlen=200)
+        # Baustufe B: Bereichs-Spuren je Satz (trace_id -> auftrag_id -> Spur), hoechstens 200 Saetze.
+        self._mem_spuren: "OrderedDict[str, Dict[str, Dict[str, Any]]]" = OrderedDict()
         self.stats_counters: Dict[str, int] = {
             "writes_clusters": 0,
             "writes_thoughts": 0,
@@ -94,6 +97,7 @@ class DecisionGraph:
             "writes_tool_calls": 0,
             "writes_entscheidungen": 0,
             "writes_weiche": 0,
+            "writes_spuren": 0,
             "errors": 0,
         }
         self._connect()
@@ -133,6 +137,8 @@ class DecisionGraph:
                     ("Entscheidung", "id"),
                     ("Bereich", "id"),
                     ("Weichenvorschlag", "id"),
+                    ("Auftrag", "id"),
+                    ("Agentenschritt", "id"),
                 ]:
                     s.run(
                         f"CREATE CONSTRAINT IF NOT EXISTS "
@@ -1340,6 +1346,7 @@ class DecisionGraph:
                e.wusste AS wusste, e.eingabe_art AS eingabe_art,
                e.kontext_hinweise AS kontext_hinweise,
                e.rueckmeldung AS rueckmeldung, e.rueckmeldung_laenge AS rueckmeldung_laenge,
+               e.bereich_stand AS bereich_stand,
                p.id AS plan_id, hop_anzahl, hop_s
         ORDER BY ts DESC
         """
@@ -1386,6 +1393,8 @@ class DecisionGraph:
                              if isinstance(z.get("rueckmeldung"), str) and z.get("rueckmeldung") else None),
             "rueckmeldung_laenge": ganze(z.get("rueckmeldung_laenge")),
             "plan_id": z.get("plan_id") or None,
+            # Baustufe B: Stand des Bereichs aus der zuletzt begonnenen Bereichs-Spur ("" = keine).
+            "bereich_stand": z.get("bereich_stand") if z.get("bereich_stand") in _SPUR_STAENDE else "",
             "hop_anzahl": anzahl,
             "hop_ms": (int(round(float(hop_s) * 1000))
                        if anzahl and isinstance(hop_s, (int, float)) and not isinstance(hop_s, bool) else None),
@@ -1418,7 +1427,8 @@ class DecisionGraph:
             if (w.get("ts") or 0) < seit_ts:
                 continue
             dauern = hops.get(str(w.get("plan_id")), []) if w.get("plan_id") else []
-            zeilen.append(self._etagen_zeile(w, len(dauern), sum(dauern) if dauern else None))
+            mit_stand = dict(w, bereich_stand=self._stand_im_spiegel(str(w.get("trace_id") or "")))
+            zeilen.append(self._etagen_zeile(mit_stand, len(dauern), sum(dauern) if dauern else None))
         zeilen.sort(key=lambda z: z["ts"], reverse=True)
         return {"quelle": "spiegel", "gesamt": None, "zeilen": zeilen[:limit]}
 
@@ -1438,6 +1448,7 @@ class DecisionGraph:
                e.wusste AS wusste, e.eingabe_art AS eingabe_art,
                e.kontext_hinweise AS kontext_hinweise,
                e.rueckmeldung AS rueckmeldung, e.rueckmeldung_laenge AS rueckmeldung_laenge,
+               e.bereich_stand AS bereich_stand,
                p.id AS plan_id, p.ok AS plan_ok, p.hop_count AS plan_hop_count, p.ts AS plan_ts
         LIMIT 1
         """
@@ -1488,15 +1499,19 @@ class DecisionGraph:
 
     @classmethod
     def _baum(cls, zeile_roh: Dict[str, Any], plan: Optional[Dict[str, Any]],
-              schritte: List[Dict[str, Any]]) -> Dict[str, Any]:
+              schritte: List[Dict[str, Any]], spuren: Optional[List[Dict[str, Any]]] = None) -> Dict[str, Any]:
         schritte = sorted(schritte, key=lambda s: cls._schritt_rang(s.get("step_id")))
         dauern = [s["elapsed_s"] for s in schritte if isinstance(s.get("elapsed_s"), float)]
+        zeile = cls._etagen_zeile(zeile_roh, len(schritte), sum(dauern) if dauern else None)
+        if spuren:
+            zeile["bereich_stand"] = spuren[-1]["stand"]     # die zuletzt begonnene
         return {
-            "zeile": cls._etagen_zeile(zeile_roh, len(schritte), sum(dauern) if dauern else None),
+            "zeile": zeile,
             "plan": plan,
             "schritte": schritte,
-            # Baustufe B (Bereichs-Spur): was der Agent des Bereichs getan hat. Bis dahin leer.
-            "bereichs_spur": None,
+            # Baustufe B: was der Agent des Bereichs getan hat (core/bereichs_spur.py).
+            # None = der Bereich hat nichts zurueckgemeldet; sonst die Spuren nach Beginn.
+            "bereichs_spur": spuren or None,
         }
 
     def satz_baum(self, trace_id: str) -> Optional[Dict[str, Any]]:
@@ -1520,7 +1535,7 @@ class DecisionGraph:
                     zu_hop.setdefault(str(kante.get("source")), []).append(aufruf)
             schritte = [self._schritt(h, zu_hop.get(str(h.get("id")), []))
                         for h in list(self._mem_hops.values()) if plan_id and h.get("plan_id") == plan_id]
-            return self._baum(w, plan, schritte)
+            return self._baum(w, plan, schritte, self.bereichs_spuren(trace_id))
         if not self._connected:
             return None
         try:
@@ -1535,10 +1550,131 @@ class DecisionGraph:
                             "hop_count": zeile.get("plan_hop_count"), "ts": zeile.get("plan_ts")}
                     schritte = [self._schritt(h, h.get("werkzeuge") or [])
                                 for h in s.run(self._SATZ_SCHRITTE_CYPHER, plan_id=zeile["plan_id"]).data()]
-            return self._baum(zeile, plan, schritte)
+            return self._baum(zeile, plan, schritte, self.bereichs_spuren(trace_id))
         except Exception:
             self.stats_counters["errors"] += 1
             raise
+
+    # ── Bereichs-Spur (Entwurf 01.12.2026, Abschnitt 5.5): was der Agent des Bereichs tat ──
+    #   (Entscheidung)-[:UEBERGIBT]->(Auftrag)-[:HAT_SCHRITT]->(Agentenschritt)
+    # Geschrieben wird bei der Uebergabe (brain-core) und am Ende eines Auftrags (Nachfasser,
+    # brain-loops). Deshalb liest brain-core die Spur aus Neo4j, nicht aus seinem Spiegel:
+    # der kennt die Spuren des anderen Prozesses nicht.
+    SPUREN_JE_SATZ = 8
+    _SPUR_SCHREIBEN_CYPHER = """
+        MERGE (e:Entscheidung {id: $eid})
+        ON CREATE SET e.ts = $ts
+        MERGE (a:Auftrag {id: $aid})
+        SET a.trace_id = $trace_id, a.bereich = $bereich, a.agent = $agent, a.stand = $stand,
+            a.quelle = $quelle, a.begonnen = $begonnen, a.beendet = $beendet,
+            a.ergebnis = $ergebnis, a.ergebnis_laenge = $ergebnis_laenge,
+            a.schritte_gemeldet = $gemeldet, a.schritte_gesamt = $schritte_gesamt, a.ts = $ts
+        MERGE (e)-[:UEBERGIBT]->(a)
+        WITH e, a
+        OPTIONAL MATCH (a)-[:HAT_SCHRITT]->(alt:Agentenschritt)
+        DETACH DELETE alt
+        WITH DISTINCT e, a
+        FOREACH (s IN $schritte |
+            MERGE (n:Agentenschritt {id: a.id + '::' + toString(s.nr)})
+            SET n.nr = s.nr, n.zeit = s.zeit, n.art = s.art, n.ok = s.ok,
+                n.dauer_ms = s.dauer_ms, n.meldung = s.meldung
+            MERGE (a)-[:HAT_SCHRITT]->(n))
+        WITH e
+        MATCH (e)-[:UEBERGIBT]->(x:Auftrag)
+        WITH e, x ORDER BY coalesce(x.begonnen, x.ts) DESC
+        WITH e, head(collect(x.stand)) AS letzter
+        SET e.bereich_stand = letzter, e.bereich_stand_ts = $ts
+        """
+    _SPUR_LESEN_CYPHER = """
+        MATCH (e:Entscheidung {id: $eid})-[:UEBERGIBT]->(a:Auftrag)
+        OPTIONAL MATCH (a)-[:HAT_SCHRITT]->(s:Agentenschritt)
+        WITH a, s ORDER BY s.nr
+        WITH a, collect(CASE WHEN s IS NULL THEN null ELSE {
+            nr: s.nr, zeit: s.zeit, art: s.art, ok: s.ok, dauer_ms: s.dauer_ms, meldung: s.meldung} END) AS schritte
+        RETURN a.id AS auftrag_id, a.bereich AS bereich, a.agent AS agent, a.stand AS stand,
+               a.quelle AS quelle, a.begonnen AS begonnen, a.beendet AS beendet,
+               a.ergebnis AS ergebnis, a.ergebnis_laenge AS ergebnis_laenge,
+               a.schritte_gemeldet AS gemeldet, a.schritte_gesamt AS schritte_gesamt, a.ts AS ts, schritte
+        ORDER BY coalesce(a.begonnen, a.ts) ASC LIMIT 8
+        """
+    _SPUR_FELDER = ("auftrag_id", "bereich", "agent", "stand", "quelle", "begonnen", "beendet", "ergebnis",
+                    "ergebnis_laenge", "schritte", "schritte_gesamt")
+
+    @staticmethod
+    def _spur_rang(spur: Dict[str, Any]) -> float:
+        wert = spur.get("begonnen") if spur.get("begonnen") is not None else spur.get("ts")
+        return float(wert) if isinstance(wert, (int, float)) and not isinstance(wert, bool) else 0.0
+
+    def _spuren_im_spiegel(self, trace_id: str) -> Optional[List[Dict[str, Any]]]:
+        je_auftrag = self._mem_spuren.get(trace_id)
+        if not je_auftrag:
+            return None
+        spuren = sorted(je_auftrag.values(), key=self._spur_rang)[: self.SPUREN_JE_SATZ]
+        return [{k: s.get(k) for k in self._SPUR_FELDER} for s in spuren]
+
+    def _stand_im_spiegel(self, trace_id: str) -> str:
+        spuren = self._spuren_im_spiegel(trace_id)
+        return spuren[-1]["stand"] if spuren else ""
+
+    def upsert_bereichs_spur(self, trace_id: str, spur: Any, timeout_s: float = 2.0) -> bool:
+        """Haengt eine Bereichs-Spur (core/bereichs_spur.spur) unter die Entscheidung des Satzes.
+        Dieselbe ``auftrag_id`` noch einmal: Stand, Zeiten, Ergebnis und alle Schritte werden
+        ersetzt. True = Neo4j hat bestaetigt; False = nur im Spiegel oder nichts geschrieben.
+        Wirft bei einem Neo4j-Fehler, damit der Aufrufer zaehlen kann."""
+        trace_id = str(trace_id or "")
+        if not trace_id or not isinstance(spur, dict) or not spur.get("auftrag_id"):
+            return False
+        jetzt = time.time()
+        schritte = spur.get("schritte")
+        je_auftrag = self._mem_spuren.setdefault(trace_id, {})
+        je_auftrag[str(spur["auftrag_id"])] = dict({k: spur.get(k) for k in self._SPUR_FELDER}, ts=jetzt)
+        self._mem_spuren.move_to_end(trace_id)
+        while len(self._mem_spuren) > 200:
+            self._mem_spuren.popitem(last=False)
+        self.stats_counters["writes_spuren"] += 1
+        if not self._connected:
+            return False
+        try:
+            from neo4j import Query
+
+            werte = {
+                "eid": f"ent_{trace_id}", "trace_id": trace_id, "ts": jetzt,
+                "aid": str(spur["auftrag_id"]), "bereich": spur.get("bereich") or "",
+                "agent": spur.get("agent") or "", "stand": spur.get("stand") or "offen",
+                "quelle": spur.get("quelle") or "", "begonnen": spur.get("begonnen"),
+                "beendet": spur.get("beendet"), "ergebnis": spur.get("ergebnis"),
+                "ergebnis_laenge": spur.get("ergebnis_laenge"),
+                "gemeldet": isinstance(schritte, list), "schritte_gesamt": spur.get("schritte_gesamt"),
+                "schritte": [s for s in (schritte or []) if isinstance(s, dict) and s.get("nr") is not None],
+            }
+            with self._driver.session() as s:
+                s.run(Query(self._SPUR_SCHREIBEN_CYPHER, timeout=float(timeout_s)), **werte).consume()
+            return True
+        except Exception:
+            self.stats_counters["errors"] += 1
+            raise
+
+    def bereichs_spuren(self, trace_id: str) -> Optional[List[Dict[str, Any]]]:
+        """Die Bereichs-Spuren eines Satzes nach Beginn (hoechstens 8), ``None`` wenn es keine gibt.
+        Verbunden: aus Neo4j (auch die Spuren des Nachfassers); sonst aus dem Spiegel. Wirft nie:
+        ein Neo4j-Fehler wird gezaehlt und der Spiegel gefragt."""
+        trace_id = str(trace_id or "")
+        if not trace_id:
+            return None
+        if self._connected:
+            try:
+                with self._driver.session() as s:
+                    zeilen = s.run(self._SPUR_LESEN_CYPHER, eid=f"ent_{trace_id}").data()
+                spuren = []
+                for z in zeilen:
+                    spur = {k: z.get(k) for k in self._SPUR_FELDER}
+                    spur["schritte"] = list(z.get("schritte") or []) if z.get("gemeldet") else None
+                    spuren.append(spur)
+                return spuren or None
+            except Exception as e:
+                self.stats_counters["errors"] += 1
+                logger.debug(f"[decision-graph] bereichs_spuren failed: {type(e).__name__}")
+        return self._spuren_im_spiegel(trace_id)
 
     _MESS_FELDER = ("ts", "weg", "stufe", "ok", "dauer_ms", "bereich", "stufen_etage", "stufen_ms")
 
