@@ -275,6 +275,7 @@ def fuehre_aufgabe(
     max_runden: int = MAX_RUNDEN,
     spur: Optional[Callable[[str], None]] = None,
     herkunft: str = "",
+    max_aufrufe: Optional[int] = None,
 ) -> dict[str, Any]:
     """Fuehrt eine bereits gestartete Aufgabe zu Ende. Liefert immer einen Abschluss.
 
@@ -319,6 +320,7 @@ def fuehre_aufgabe(
             except (WerkzeugFehler, FreigabeAusstehend):
                 pass  # z. B. inzwischen von aussen beendet; der Stand im Buch gilt
         return {"task_id": task_id, "zustand": zustand, "grund": grund, "ergebnis": text, "agentenlaeufe": laeufe,
+                "aufrufe": _aufrufe_seit_start(),
                 "trocken": trocken, "geplant": list(geplant)}
 
     def vermerk(text: str) -> None:
@@ -326,6 +328,21 @@ def fuehre_aufgabe(
             werkzeug("desktop_task_step", {"task_id": task_id, "action": "note", "text": text[:120]})
         except (WerkzeugFehler, FreigabeAusstehend):
             pass
+
+    # Aufrufe statt Runden (gemessen 01.12.2026: drei Buchungen bei zwei Runden). Der Tagesrest sinkt
+    # mit jedem einzelnen Modellaufruf am Waechter, auch mit denen, die OpenFang innerhalb EINES
+    # Agentenlaufs zusaetzlich macht (Zusammenfassung des Verlaufs, ein Neuversuch nach leerer Antwort).
+    # "Rest am Start minus Rest jetzt" ist deshalb die Zahl der Aufrufe dieser Aufgabe.
+    rest_am_start: Optional[int] = None
+
+    def _aufrufe_seit_start() -> Optional[int]:
+        """Modellaufrufe des Denkers seit dem Start der Aufgabe; None, wenn der Waechter nicht lesbar ist."""
+        if rest_am_start is None:
+            return None
+        try:
+            return max(0, rest_am_start - int(budget_rest()))
+        except Exception:  # noqa: BLE001
+            return None
 
     # Ein Agentenlauf je Runde: die Rundenzahl wird VOR dem Start gegen das Tagesbudget geprueft.
     try:
@@ -335,6 +352,10 @@ def fuehre_aufgabe(
     runden = min(max_runden, MAX_RUNDEN, rest)
     if runden < 1:
         return abschluss("fehlgeschlagen", "budget_erschoepft", f"Das Tagesbudget von {denker} reicht fuer keine Runde.")
+    rest_am_start = rest
+    # Obergrenze in Aufrufen: ohne eigene Angabe so viele, wie Runden erlaubt sind. Die Tagesgrenze
+    # am Waechter bleibt daneben die harte Grenze fuer jeden einzelnen Aufruf.
+    grenze_aufrufe = runden if max_aufrufe is None else max(1, min(int(max_aufrufe), rest))
 
     try:
         for runde in range(1, runden + 1):
@@ -419,6 +440,11 @@ def fuehre_aufgabe(
             if rest_jetzt < 1:
                 return abschluss("fehlgeschlagen", "budget_erschoepft",
                                  "Das Tagesbudget des Desktop-Agenten ist aufgebraucht.")
+            verbraucht = max(0, rest_am_start - rest_jetzt)
+            if verbraucht >= grenze_aufrufe:
+                return abschluss("fehlgeschlagen", "aufrufgrenze",
+                                 f"Die Aufrufgrenze dieser Aufgabe ist erreicht ({verbraucht} von {grenze_aufrufe} "
+                                 f"Modellaufrufen in {laeufe} Runden); es wurde nicht weiter gefragt.")
             # Not-Aus und Stopp von aussen unmittelbar VOR dem Modellaufruf (Lauf 51: STOP lag schon,
             # das Lesen des Bildschirms war vorbei, und es lief noch eine bezahlte Runde an). Ist das
             # Buch hier nicht lesbar, wird nicht gefragt.
