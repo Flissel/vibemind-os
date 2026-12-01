@@ -489,6 +489,8 @@ def _sicht(auftrag: Dict[str, Any]) -> Dict[str, Any]:
         "hinweise": auftrag.get("hinweise") or [],
         "run_id": auftrag.get("run_id") or None,
         "arbeitspaket": auftrag.get("arbeitspaket"),
+        "form": None,
+        "space_kennung": None,
         "stufen": [
             {
                 "stufe": name,
@@ -510,6 +512,7 @@ def auftrag_starten(
     ohne_npm: bool = True,
     bestehend: Optional[str] = None,
     pruefer: Optional[str] = None,
+    form: Optional[str] = None,
     *,
     anstoss: Optional[Callable[[Dict[str, Any]], bool]] = None,
     agent: Optional[AgentAufruf] = None,
@@ -521,6 +524,11 @@ def auftrag_starten(
     Ohne ``agent`` bleibt der Auftrag nach der Annahme auf ``wartet`` stehen; es
     laeuft kein Agent. Mit ``agent`` laufen die uebrigen Stufen.
     """
+    # Die Form wird zuerst geprueft, bevor etwas gelesen oder geschrieben wird.
+    if form is not None and form != "space":
+        raise PipelineFehler(f"Unbekannte Form des Auftrags: {form}")
+    if form is not None and (arbeitspaket is not None or bestehend is not None or agent is not None):
+        raise PipelineFehler("Die Form Space gibt es nur für eine ganze App")
     auftrag_id = f"c-{time.strftime('%Y%m%d')}-{uuid.uuid4().hex[:8]}"
     if pruefer is not None and not re.fullmatch(r"[A-Za-z0-9_.-]{1,40}", str(pruefer)):
         raise PipelineFehler("Der Name des Pruefers ist ungueltig")
@@ -551,7 +559,7 @@ def auftrag_starten(
         neu = engine_huelle.auftrag_anlegen(roh, auftrag_id, titel=titel, arbeitspaket=arbeitspaket,
                                             ohne_npm=ohne_npm, herkunft=herkunft,
                                             projektordner=_zielordner(zielordner, auftrag_id),
-                                            bestehend=quelle, pruefer=pruefer)
+                                            bestehend=quelle, pruefer=pruefer, form=form)
         _speichern(neu)
         _melde(melder, neu, "annahme", FERTIG)
         neu["angestossen"] = bool(anstoss(dict(neu))) if anstoss else False

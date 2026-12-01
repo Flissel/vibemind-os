@@ -24,7 +24,7 @@ import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from spaces.coding import engine_aufgaben
+from spaces.coding import engine_aufgaben, space_form
 from spaces.coding.pipeline import (
     ABGEBROCHEN, AGENT, FEHLGESCHLAGEN, FERTIG, LAEUFT, SPACE, STUFEN, UNGEPRUEFT, WARTET, PipelineFehler,
     _unter_wurzel, arbeitswurzel,
@@ -40,6 +40,7 @@ def auftrag_anlegen(
     entwurf: Dict[str, Any], auftrag_id: str, titel: Optional[str] = None,
     arbeitspaket: Optional[str] = None, ohne_npm: bool = True, herkunft: str = "entwurf",
     projektordner: Optional[Path] = None, bestehend: Optional[Path] = None, pruefer: Optional[str] = None,
+    form: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Schreibt die Aufgabendateien unter die Arbeitswurzel und liefert den Auftrag (noch nicht gespeichert).
 
@@ -59,7 +60,7 @@ def auftrag_anlegen(
     # Ein ganzer Entwurf endet in einer App, die mit einem Befehl startet; ein einzelnes Paket nicht.
     # Eine Aenderung an vorhandenem Code bekommt kein App-Paket.
     mit_app = arbeitspaket is None and bestehend is None
-    dateien = engine_aufgaben.aufgabendateien(entwurf, ohne_npm=ohne_npm, mit_app=mit_app)
+    dateien = engine_aufgaben.aufgabendateien(entwurf, ohne_npm=ohne_npm, mit_app=mit_app, form=form)
     projekt = Path(projektordner) if projektordner else arbeitswurzel() / auftrag_id
     if bestehend is not None:
         ziel = projekt / "out"
@@ -67,7 +68,7 @@ def auftrag_anlegen(
             raise PipelineFehler("Der Zielordner des Auftrags ist nicht leer")
         shutil.copytree(bestehend, ziel, dirs_exist_ok=True, ignore=shutil.ignore_patterns("node_modules"))
     # prueft die Arbeitswurzel selbst und legt package.json im Zielordner an
-    engine_aufgaben.schreiben(entwurf, str(projekt), ohne_npm=ohne_npm, mit_app=mit_app)
+    engine_aufgaben.schreiben(entwurf, str(projekt), ohne_npm=ohne_npm, mit_app=mit_app, form=form)
 
     pruefung = entwurf.get("pruefung") if isinstance(entwurf.get("pruefung"), dict) else {}
     offen = pruefung.get("offene_fragen")
@@ -98,6 +99,8 @@ def auftrag_anlegen(
         "startbefehl": engine_aufgaben.START_BEFEHL if mit_app else None,
         # Name des Pruefers der Aufgabe (siehe abnahme.py); ohne ihn endet ein Bau hoechstens "ungeprueft".
         "pruefer": pruefer,
+        "form": form,
+        "space_kennung": space_form.kennung(str(entwurf.get("titel") or "")) if form else None,
         # "fertig" meldet nie die Engine selbst, sondern erst die Abnahme nach ihrem Abschluss.
         "abnahme_noetig": True,
         "hinweise": [f"Der Entwurf hat {offen} offene Frage(n)"] if isinstance(offen, int) and offen > 0 else [],
@@ -391,6 +394,8 @@ def sicht(auftrag: Dict[str, Any]) -> Dict[str, Any]:
         # Was die Engine ueber sich selbst sagt; nie der Stand.
         "notiz_engine": auftrag.get("_notiz_engine"),
         "pruefer": auftrag.get("pruefer"),
+        "form": auftrag.get("form"),
+        "space_kennung": auftrag.get("space_kennung"),
         "run_id": auftrag.get("run_id") or None,
         "arbeitspaket": auftrag.get("arbeitspaket"),
         "aktuelles_paket": next((p["paket"] for p in pakete if p["zustand"] != FERTIG), None),
