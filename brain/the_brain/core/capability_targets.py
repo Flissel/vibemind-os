@@ -1423,16 +1423,6 @@ def resolve_registry_execution_target(capability: str) -> Optional[str]:
     if not isinstance(capability, str) or not capability:
         return None
 
-    # Custom Spaces stehen neben dem Verzeichnis (core/custom_spaces.py). Ohne Zusatzdatei ist
-    # die Antwort immer None und alles Weitere wie bisher.
-    try:
-        from . import custom_spaces as _custom_spaces
-        _custom_ziel = _custom_spaces.ziel(capability)
-    except Exception:  # noqa: BLE001
-        _custom_ziel = None
-    if _custom_ziel:
-        return _custom_ziel
-
     if capability.startswith("n8n."):
         return f"n8n-mcp:{capability}" if capability in _n8n_event_specs() else None
 
@@ -2014,7 +2004,8 @@ def build_executor(target: str):
         return ResearchTarget(target)
     if kind == "custom":
         # Custom Spaces (core/custom_spaces.py): ein HTTP-Aufruf an die gepruefte Schnittstelle des
-        # Space, ohne Agent. Spaeter Import: das Modul liest die Zusatzdatei erst beim ersten Bedarf.
+        # Space, ohne Agent. Der Ausfuehrer ruft nur mit einem Beleg, den der Eingang fuer genau
+        # diesen Satz ausgestellt hat; wer ihn sonst baut, bekommt eine Ablehnung.
         from .custom_space_ziel import CustomSpaceZiel
         return CustomSpaceZiel(target)
     cls = _EXECUTOR_KINDS.get(kind)

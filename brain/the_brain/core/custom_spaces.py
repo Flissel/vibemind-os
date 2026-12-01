@@ -135,7 +135,10 @@ def _faehigkeit(roh: Any, kennung: str, space_id: str, prefix: str) -> Optional[
     if parameter is None:
         return None
     je_name = {p.name: p for p in parameter}
-    for platz in _PLATZHALTER.findall(pfad):
+    plaetze = _PLATZHALTER.findall(pfad)
+    if len(plaetze) != len(set(plaetze)):          # derselbe Platzhalter zweimal im Pfad
+        return None
+    for platz in plaetze:
         p = je_name.get(platz)
         if p is None or not p.pflicht or p.typ not in ("string", "integer"):
             return None
@@ -432,7 +435,10 @@ def aufruf(f: Faehigkeit, basis: str, angaben: Any) -> Aufruf:
         text = _als_text(werte.pop(platz))
         if not text or len(text) > MAX_PFADWERT or not text.strip(".") or text != text.strip():
             raise AngabeFehler(f"Angabe hat die falsche Form: {platz}.")
-        kodiert = urllib.parse.quote(text, safe="").replace(".", "%2E")
+        try:
+            kodiert = urllib.parse.quote(text, safe="").replace(".", "%2E")
+        except UnicodeError:                       # ein halbes Ersatzzeichen laesst sich nicht kodieren
+            raise AngabeFehler(f"Angabe hat die falsche Form: {platz}.") from None
         pfad = pfad.replace("{" + platz + "}", kodiert)
 
     if f.methode in ("GET", "DELETE"):
@@ -440,52 +446,78 @@ def aufruf(f: Faehigkeit, basis: str, angaben: Any) -> Aufruf:
     return Aufruf(f.methode, basis + pfad, {}, dict(werte))
 
 
-# ── Der feste Weg: Plaene, die nur der Eingang ausstellt ──────────────────────────────────
+# ── Der feste Weg: Plaene und Belege, die nur der Eingang ausstellt ───────────────────────
+#
+# Der Eingang stellt je Satz einen geheimen, einmaligen Beleg aus und haengt ihn an den Schritt
+# (ein Attribut des Objekts, das Plan.to_dict nicht schreibt und Plan.from_dict nicht liest).
+# Der Ausfuehrer selbst loest ihn ein (core/custom_space_ziel.py) und nimmt Faehigkeit, Angaben
+# und Herkunft aus dem Beleg, nie vom Aufrufer. So ist der Ausfuehrer das Tor, gleich wer ihn
+# baut: der Plan-Ausfuehrer, das Register der Faehigkeiten, eine Hintergrundschleife. Die
+# Kennung eines Plans steht in der Antwort an den Aufrufer und oeffnet deshalb nichts.
 
 NUR_FESTER_WEG = "custom: nur über den festen Weg im Gehirn, nie per Plan"
 AUSGESTELLT_MAX = 64
 AUSGESTELLT_S = 120.0
+BELEG_FELD = "_custom_beleg"
 
-_AUSGESTELLT: "OrderedDict[str, float]" = OrderedDict()
+
+@dataclass(frozen=True)
+class Beleg:
+    name: str
+    angaben: Dict[str, Any]
+    getippt: bool
+    zeit: float
+
+
+_AUSGESTELLT: "OrderedDict[str, Beleg]" = OrderedDict()
 _AUSGESTELLT_SPERRE = threading.Lock()
 
 
-def plan_ausstellen(satz: str, name: str, angaben: Dict[str, Any]) -> Any:
-    """Ein-Schritt-Plan fuer genau diesen Satz und diese Faehigkeit. Seine Kennung wird im Prozess
-    gemerkt; der Plan-Ausfuehrer fuehrt einen Custom-Schritt nur aus, wenn er sie einloesen kann
-    (``ausgestellt``). So erreicht kein Plan des Planers oder eines Aufrufers einen Custom Space."""
+def plan_ausstellen(satz: str, name: str, angaben: Dict[str, Any], *, getippt: bool) -> Any:
+    """Ein-Schritt-Plan fuer genau diesen Satz und diese Faehigkeit, mit einem Beleg am Schritt.
+    ``getippt``: Die App hat fuer genau diesen Satz belegt, dass der Betreiber ihn getippt hat."""
+    import secrets
+
     from .plan_schema import HopSpec, Plan
 
+    beleg = secrets.token_hex(16)
     with _AUSGESTELLT_SPERRE:
-        nummer = int(time.time() * 1000)
-        while f"custom_{nummer}" in _AUSGESTELLT:
-            nummer += 1
-        plan_id = f"custom_{nummer}"
-        _AUSGESTELLT[plan_id] = time.monotonic()
+        _AUSGESTELLT[beleg] = Beleg(name, dict(angaben or {}), getippt is True, time.monotonic())
         while len(_AUSGESTELLT) > AUSGESTELLT_MAX:
             _AUSGESTELLT.popitem(last=False)
+    schritt = HopSpec(step_id="s1", description=f"{name} über den festen Weg", capability=name,
+                      execution_target=ziel(name), arg_template="", retries=1)
+    setattr(schritt, BELEG_FELD, beleg)
     return Plan(
-        plan_id=plan_id, intent=satz, rationale=f"Custom Space: {name}",
-        hops=[HopSpec(step_id="s1", description=f"{name} über den festen Weg", capability=name,
-                      execution_target=ziel(name), arg_template=json.dumps(angaben, ensure_ascii=False),
-                      retries=1)],
+        plan_id=f"custom_{int(time.time() * 1000)}_{secrets.token_hex(4)}", intent=satz,
+        rationale=f"Custom Space: {name}", hops=[schritt],
         final_synthesis_prompt="", estimated_cost_usd=0.0,
     )
 
 
-def ausgestellt(plan_id: Any) -> bool:
-    """Loest die Kennung eines ausgestellten Plans ein: genau einmal, hoechstens ``AUSGESTELLT_S`` alt."""
-    if not isinstance(plan_id, str) or not plan_id:
-        return False
+def beleg_von(schritt: Any) -> Optional[str]:
+    """Der Beleg am Schritt eines ausgestellten Plans, sonst ``None``."""
+    wert = getattr(schritt, BELEG_FELD, None)
+    return wert if isinstance(wert, str) and wert else None
+
+
+def einloesen(beleg: Any, name: Any) -> Optional[Beleg]:
+    """Loest einen Beleg ein: genau einmal, hoechstens ``AUSGESTELLT_S`` alt, nur fuer die
+    Faehigkeit, fuer die er ausgestellt wurde. Auch ein gescheiterter Versuch verbraucht ihn."""
+    if not isinstance(beleg, str) or not beleg:
+        return None
     with _AUSGESTELLT_SPERRE:
-        wann = _AUSGESTELLT.pop(plan_id, None)
-    return wann is not None and time.monotonic() - wann <= AUSGESTELLT_S
+        eintrag = _AUSGESTELLT.pop(beleg, None)
+    if eintrag is None or eintrag.name != name or time.monotonic() - eintrag.zeit > AUSGESTELLT_S:
+        return None
+    return eintrag
 
 
 # ── Die feste Antwort: ein Satz des Gehirns, die Daten des Space daneben ──────────────────
 
 UNBEKANNT = "Diesen Custom Space oder diese Fähigkeit kenne ich nicht."
 KEINE_ANGABEN = "Die Angaben hinter dem Namen müssen ein JSON-Objekt sein."
+BELEGT = "Das Gehirn ist gerade belegt. Es wurde nichts ausgeführt; bitte gleich noch einmal."
 WEG = "custom"
 
 
@@ -496,11 +528,14 @@ def _feld(schritt: Any, name: str) -> Any:
 def antwort(plan: Any, exec_result: Any) -> Dict[str, Any]:
     """Die Antwort an den Aufrufer fuer einen ausgestellten Plan: ein fester Satz, den das Gehirn
     selbst bildet, und bei Erfolg die Daten des Space im Feld ``daten``. Nichts, was der Space
-    geantwortet hat, steht im Satz. Ein Schreiben gilt nie als bestaetigt. Wirft nie."""
-    name = ""
+    geantwortet hat, steht im Satz. Ein Schreiben gilt nie als bestaetigt; ging es hinaus und die
+    Antwort war nicht lesbar, sagt der Satz, dass der Ausgang unbekannt ist. Wirft nie."""
+    name, schritt, hop = "", None, None
     try:
-        name = str(plan.hops[0].capability or "")
-        schritt = (exec_result.get("executed") or {}).get(plan.hops[0].step_id)
+        hop = plan.hops[0]
+        name = str(hop.capability or "")
+        ausgefuehrt = exec_result.get("executed") if isinstance(exec_result, dict) else None
+        schritt = (ausgefuehrt or {}).get(hop.step_id)
     except Exception:  # noqa: BLE001
         schritt = None
     teile = name.split(".")
@@ -508,12 +543,14 @@ def antwort(plan: Any, exec_result: Any) -> Dict[str, Any]:
     kopf = f"Custom Space {kennung}: {kurz}"
     out: Dict[str, Any] = {"weg": WEG, "space": f"custom.{kennung}" if kennung else None,
                            "unabhaengig_bestaetigt": False}
+    if isinstance(exec_result, dict) and exec_result.get("busy") is True:
+        return {**out, "final_text": BELEGT, "ok": False}
+    ergebnis = _feld(schritt, "result") if schritt is not None else None
+    ergebnis = ergebnis if isinstance(ergebnis, dict) else {}
     if schritt is not None and _feld(schritt, "ok") is True:
-        ergebnis = _feld(schritt, "result")
-        ergebnis = ergebnis if isinstance(ergebnis, dict) else {}
         from . import custom_space_ziel
 
-        out["daten"] = custom_space_ziel.daten_abholen(getattr(plan, "plan_id", None))
+        out["daten"] = custom_space_ziel.daten_abholen(beleg_von(hop))
         if ergebnis.get("writes") is True:
             satz = f"{kopf} ausgeführt, nicht unabhängig bestätigt."
         elif ergebnis.get("form") == "liste" and isinstance(ergebnis.get("anzahl"), int):
@@ -532,4 +569,8 @@ def antwort(plan: Any, exec_result: Any) -> Dict[str, Any]:
         ABLEHNUNG = ""
     if grund in (ABLEHNUNG, NUR_FESTER_WEG):
         return {**out, "final_text": grund, "ok": False}
+    if ergebnis.get("writes") is True and ergebnis.get("gesendet") is True:
+        return {**out, "ok": False, "final_text": (
+            f"{kopf} gesendet, Ausgang unbekannt ({grund}). "
+            "Bitte im Space nachsehen, bevor du es wiederholst.")}
     return {**out, "final_text": f"{kopf} ist gescheitert ({grund}).", "ok": False}

@@ -134,7 +134,7 @@ def datei(tmp_path, monkeypatch):
     monkeypatch.setattr(cs, "_im_container", lambda: True)
     cs.laden(neu=True)
     yield pfad
-    monkeypatch.delenv(cs.DATEI_ENV); cs.laden(neu=True)
+    monkeypatch.delenv(cs.DATEI_ENV, raising=False); cs.laden(neu=True)
 
 
 def test_ohne_variable_gibt_es_keine_custom_spaces(monkeypatch):
@@ -293,3 +293,18 @@ def test_ganze_zahl_ist_keine_kommazahl_und_kein_wahrheitswert(datei):
 def test_wahrheitswerte_in_der_abfrage(datei):
     f = dataclasses.replace(_f("liste"), parameter=(cs.Parameter("offen", "boolean", False),))
     assert cs.aufruf(f, BASIS, {"offen": True}).abfrage == {"offen": "true"}
+
+
+# ── Nachbesserung nach dem Gegenlesen ────────────────────────────────────────────────────
+
+def test_derselbe_platzhalter_zweimal_im_pfad_verwirft_den_eintrag():
+    f = {"name": "custom.belege_kosten.zeigen", "writes": False, "methode": "GET", "pfad": "/api/a/{id}/b/{id}",
+         "parameter": [{"name": "id", "typ": "integer", "pflicht": True}]}
+    assert cs.pruefen({"gehirn": [{**EINTRAG, "capabilities": [f]}]}, host=HOST, lokal_erlaubt=False) == ()
+
+
+def test_ein_halbes_ersatzzeichen_im_pfadwert_ist_falsche_form(datei):
+    f = dataclasses.replace(_f("zeigen"), parameter=(cs.Parameter("id", "string", True),))
+    with pytest.raises(cs.AngabeFehler) as fehler:
+        cs.aufruf(f, BASIS, {"id": "a\ud800b"})
+    assert fehler.value.grund == "Angabe hat die falsche Form: id."

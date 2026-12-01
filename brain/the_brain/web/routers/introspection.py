@@ -3921,17 +3921,27 @@ async def _multihop_execute(request: Request):
         # Agent und ohne Modell. Jeder andere Satz, der mit "custom." beginnt, bekommt einen festen
         # Satz: so erreicht er nie den Planer, auch nicht mit force_planner. Ohne Zusatzdatei
         # trifft nichts davon zu, und der Satz laeuft wie bisher.
+        #
+        # Nur mit dem Beleg der App fuer genau diesen Satz ("getippt"), auch beim Lesen: Was ein
+        # Custom Space antwortet, geht im Feld "daten" an den Aufrufer zurueck. Ohne den Beleg
+        # koennte ein Agent (MCP-Werkzeug multihop_execute) oder eine Webseite es lesen. Die
+        # Ablehnung ist fuer bekannte und unbekannte Namen dieselbe.
         if plan is None:
             from core import custom_spaces as _cs
-            _cs_satz = _cs.aus_satz(intent)
-            if _cs_satz is not None and _cs_satz[1] is None:
-                return await _ehrlich(pe, trace_id, intent, "custom-angaben", _cs.KEINE_ANGABEN,
-                                      _cs.space_von(_cs_satz[0]), chat=False)
-            if _cs_satz is not None:
-                plan = _cs.plan_ausstellen(intent, _cs_satz[0], _cs_satz[1])
+            if _cs.sieht_aus_wie_custom(intent):
+                from core.desktop_tagesrest import KOPF_EINGABE as _cs_kopf, herkunft_pruefen as _cs_herkunft
+                from core.herkunft import ABLEHNUNG as _cs_ablehnung
+                if _cs_herkunft(body.get("context"), intent, request.headers.get(_cs_kopf),
+                                plan_vom_aufrufer=False) != "getippt":
+                    return await _ehrlich(pe, trace_id, intent, "custom-abgelehnt", _cs_ablehnung, None, chat=False)
+                _cs_satz = _cs.aus_satz(intent)
+                if _cs_satz is None:
+                    return await _ehrlich(pe, trace_id, intent, "custom-unbekannt", _cs.UNBEKANNT, None, chat=False)
+                if _cs_satz[1] is None:
+                    return await _ehrlich(pe, trace_id, intent, "custom-angaben", _cs.KEINE_ANGABEN,
+                                          _cs.space_von(_cs_satz[0]), chat=False)
+                plan = _cs.plan_ausstellen(intent, _cs_satz[0], _cs_satz[1], getippt=True)
                 _custom_fest = True
-            elif _cs.sieht_aus_wie_custom(intent):
-                return await _ehrlich(pe, trace_id, intent, "custom-unbekannt", _cs.UNBEKANNT, None, chat=False)
         # Vorschlag bei geaenderter Karte: zeigen, uebernehmen, verwerfen (aus jedem Reiter).
         from core.ideen_vorschlag import satz_art as _vorschlag_art
         _vs_art = _vorschlag_art(intent) if plan is None and not skip_shortcut else None

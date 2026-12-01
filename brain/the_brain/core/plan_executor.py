@@ -22,7 +22,6 @@ Public surface:
 from __future__ import annotations
 
 import asyncio
-import dataclasses
 import json
 import logging
 import os
@@ -905,15 +904,14 @@ class PlanExecutor:
     def _custom_schritt(self, hop: HopSpec, plan_ctx: Dict[str, Any], t0: float) -> Optional[HopResult]:
         """Ein Schritt an einen Custom Space, oder ``None``, wenn der Schritt keiner ist.
 
-        Zwei Tore, dann genau ein Aufruf:
-        1. Nur ueber den festen Weg: Der Plan muss am Eingang fuer genau diesen Satz ausgestellt
-           worden sein (``custom_spaces.plan_ausstellen``), und das Ziel ist das, was das Gehirn
-           selbst fuer den Namen bildet. Ein Plan des Planers oder des Aufrufers erreicht einen
-           Custom Space nie; sonst floesse dessen Antwort in eine Synthese und damit in ein Modell.
-        2. Schreiben nur aus einer getippten Eingabe des Betreibers.
-        Die Angaben kommen als JSON aus ``arg_template`` und werden NICHT durch die Vorlagen-Ersetzung
-        geschickt. Das Ergebnis ist nie "bestaetigt" (``contract_pass`` bleibt ``None``): einen
-        unabhaengigen Pruefer fuer Custom Spaces gibt es nicht.
+        Hier wird nur aussortiert und weitergereicht. Das Tor selbst steht im Ausfuehrer
+        (core/custom_space_ziel.py): Er ruft nur mit dem Beleg, den der Eingang fuer genau diesen
+        Satz ausgestellt und an den Schritt gehaengt hat, und nimmt Angaben und Herkunft aus dem
+        Beleg. Ein Plan des Planers oder eines Aufrufers hat keinen Beleg und erreicht deshalb nie
+        einen Custom Space; sonst floesse dessen Antwort in eine Synthese und damit in ein Modell.
+        Zusaetzlich hier: nur aus einer getippten Eingabe des Betreibers, auch beim Lesen.
+        Das Ergebnis ist nie "bestaetigt" (``contract_pass`` bleibt ``None``): einen unabhaengigen
+        Pruefer fuer Custom Spaces gibt es nicht.
         """
         try:
             from . import custom_spaces as _cs
@@ -925,40 +923,31 @@ class PlanExecutor:
         except Exception:  # noqa: BLE001 - ein Fehler hier darf keinen anderen Schritt stoeren
             return None
 
-        def _fehler(meldung: str) -> HopResult:
+        def _fehler(meldung: str, ergebnis: Any = None) -> HopResult:
             return HopResult(
-                step_id=hop.step_id, ok=False, error=meldung,
+                step_id=hop.step_id, ok=False, error=meldung, result=ergebnis,
                 capability=hop.capability, target=ziel_text or None,
                 rendered_arg=None, kg_hits=[], elapsed_s=time.time() - t0,
                 contract_pass=False, reward=-1.0,
             )
 
         erwartet = _cs.ziel(hop.capability)
-        if faehigkeit is None or erwartet is None or (ziel_text and ziel_text != erwartet):
+        beleg = _cs.beleg_von(hop)
+        if faehigkeit is None or erwartet is None or ziel_text != erwartet or beleg is None:
             return _fehler(_cs.NUR_FESTER_WEG)
-        if not _cs.ausgestellt(plan_ctx.get("plan_id")):
-            return _fehler(_cs.NUR_FESTER_WEG)
-        if faehigkeit.writes and plan_ctx.get("eingabe_herkunft") != "getippt":
+        if plan_ctx.get("eingabe_herkunft") != "getippt":
             from .herkunft import ABLEHNUNG
             return _fehler(ABLEHNUNG)
         try:
-            vorlage = hop.arg_template if isinstance(hop.arg_template, str) else ""
-            angaben: Any = json.loads(vorlage) if vorlage.strip() else {}
-        except ValueError:
-            angaben = None
-        try:
             from .capability_targets import build_executor
-            antwort = build_executor(erwartet).call_with_arg(
-                angaben, extra_params={"_plan_id": plan_ctx.get("plan_id")})
+            antwort = build_executor(erwartet).call_with_arg(None, extra_params={_cs.BELEG_FELD: beleg})
         except Exception as e:  # noqa: BLE001
             logger.warning(f"[plan-executor] Custom Space {hop.capability}: {type(e).__name__}")
             return _fehler("nicht erreichbar")
-        ok = isinstance(antwort, dict) and antwort.get("ok") is True
-        if not ok:
+        if not isinstance(antwort, dict) or antwort.get("ok") is not True:
             grund = antwort.get("error") if isinstance(antwort, dict) else None
-            return dataclasses.replace(
-                _fehler(str(grund or "nicht erreichbar")), target=erwartet,
-                result=antwort.get("result") if isinstance(antwort, dict) else None)
+            return _fehler(str(grund or "nicht erreichbar"),
+                           antwort.get("result") if isinstance(antwort, dict) else None)
         return HopResult(
             step_id=hop.step_id, ok=True, result=antwort.get("result"),
             capability=hop.capability, target=erwartet, rendered_arg=None, kg_hits=[],
@@ -1863,6 +1852,17 @@ class PlanExecutor:
                         elapsed_s=time.time() - t0,
                         contract_pass=False, reward=-1.0,
                     )
+
+        # Ein custom:-Ziel, das erst hier entsteht (aus dem Register der Faehigkeiten oder aus dem
+        # Verzeichnis), ist nie der feste Weg: _custom_schritt oben haette den Schritt erkannt.
+        if isinstance(target, str) and target.split(":", 1)[0].strip().lower() == "custom":
+            from . import custom_spaces as _cs_spaet
+            return HopResult(
+                step_id=hop.step_id, ok=False, error=_cs_spaet.NUR_FESTER_WEG,
+                capability=hop.capability, target=target,
+                rendered_arg=None, kg_hits=kg_hits, elapsed_s=time.time() - t0,
+                contract_pass=False, reward=-1.0,
+            )
 
         single_plan_attempt = False
         strict_mcp_arguments = None
