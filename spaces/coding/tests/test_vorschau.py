@@ -102,8 +102,8 @@ def test_lage_liest_zustand_und_eingehaengten_ordner() -> None:
 
     # Zustand|Gesundheit|Label des Auftrags|Quelle des Mounts
     assert vorschau.lage(docker("true|healthy|c-1|C:/arbeit/c-1/out\n")) == {
-        "laeuft": True, "gesund": "healthy", "ordner": "C:/arbeit/c-1/out"}
-    assert vorschau.lage(docker("true|||\n")) == {"laeuft": True, "gesund": None, "ordner": None}
+        "laeuft": True, "gesund": "healthy", "ordner": "C:/arbeit/c-1/out", "auftrag": "c-1"}
+    assert vorschau.lage(docker("true|||\n")) == {"laeuft": True, "gesund": None, "ordner": None, "auftrag": None}
     assert vorschau.lage(docker("false|||x\n"))["laeuft"] is False
     assert vorschau.lage(docker("", code=1))["laeuft"] is False
 

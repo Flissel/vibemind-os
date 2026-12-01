@@ -626,7 +626,7 @@ def lage(ausfuehren: Callable[..., Any] = subprocess.run) -> Dict[str, Any]:
 
     Auf der VM haengt ein Volume; der Ordner ist dann der des Auftrags aus dem Label.
     """
-    leer: Dict[str, Any] = {"laeuft": False, "ordner": None, "gesund": None}
+    leer: Dict[str, Any] = {"laeuft": False, "ordner": None, "gesund": None, "auftrag": None}
     try:
         r = _docker(["docker", "inspect", "-f",
                      "{{.State.Running}}|{{if .State.Health}}{{.State.Health.Status}}{{end}}|"
@@ -648,7 +648,7 @@ def lage(ausfuehren: Callable[..., Any] = subprocess.run) -> Dict[str, Any]:
         except pipeline.PipelineFehler:
             ziel = None
         ordner = str(ziel) if ziel else None
-    return {"laeuft": True, "gesund": teile[1] or None, "ordner": ordner}
+    return {"laeuft": True, "gesund": teile[1] or None, "ordner": ordner, "auftrag": teile[2] or None}
 
 
 def _ordner(auftrag: Dict[str, Any]) -> Optional[Path]:
