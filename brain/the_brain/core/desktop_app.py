@@ -128,24 +128,11 @@ def beleg_fuer(programm: str, modus: str, *, umgebung: Any = None, jetzt_ts: Any
     Ohne Schalter verlangt der Werkzeug-Dienst keinen Beleg, und ein Werkzeug-Dienst aelteren
     Stands kennt die Angabe nicht. Fehlt mit Schalter der Schluessel, lehnt der Werkzeug-Dienst ab.
     """
-    import hashlib
-    import hmac
+    # Gerechnet wird in core/desktop_beleg (ein Ort fuer alle handelnden Werkzeuge): abgeleiteter
+    # Schluessel je Werkzeug, nie der Schluessel selbst, mit dem die App getippte Saetze zeichnet.
+    from .desktop_beleg import beleg_fuer as _beleg
 
-    from .desktop_freigabe import nur_getippt_an
-    from .desktop_tagesrest import SCHLUESSEL_MINDESTLAENGE, SCHLUESSEL_NAME
-    from .geheimnis import geheimnis
-
-    if not nur_getippt_an(umgebung):
-        return None
-    schluessel = geheimnis(SCHLUESSEL_NAME, umgebung)
-    if len(schluessel) < SCHLUESSEL_MINDESTLAENGE:
-        return None
-    zeit = int(time.time() if jetzt_ts is None else jetzt_ts)
-    # Nicht mit dem Schluessel selbst (damit zeichnet die App getippte Saetze), sondern mit einem
-    # daraus abgeleiteten: Ein getippter Satz mit dem Wortlaut des Belegs ergibt so kein gueltiges Zeichen.
-    unter = hmac.new(schluessel.encode("utf-8"), BELEG_ZWECK.encode("utf-8"), hashlib.sha256).digest()
-    stoff = f"{zeit}\n{beleg_satz(programm, modus)}".encode("utf-8")
-    return f"{zeit}." + hmac.new(unter, stoff, hashlib.sha256).hexdigest()
+    return _beleg(WERKZEUG, {"programm": programm, "modus": modus}, umgebung=umgebung, jetzt_ts=jetzt_ts)
 
 
 def app(value: Any = None, _intent: Any = None, **_: Any) -> dict:
