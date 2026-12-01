@@ -1,0 +1,71 @@
+# coding-claw: eigener OpenClaw-Container fuer den Agenten app-tester (der "Kopf") und die
+# pruefhand (die "Hand", MCP-Server). Nur die pruefhand haengt am internen Netz coding-pruefung
+# (deploy/netz-anlegen.sh), weil sie das CDP der Sandbox project-space-vorschau anwaehlt; die Sandbox
+# tritt ihm per `docker network connect` bei (vorschau.py, nur mit CODING_AUTOTEST_AN). coding-claw
+# erreicht die pruefhand ueber das Compose-Netz `default`, NICHT ueber coding-pruefung: dort liefe
+# sonst die App unter Test (und was der Vibe-Coder in der Sandbox startet) im selben Netz wie der
+# MCP-Endpunkt. Zusaetzlich verlangt die pruefhand einen Bearer-Schluessel (CODING_PRUEFHAND_SCHLUESSEL).
+#
+# Betreiber legt neben diese Datei eine .env an (Vorlage: .env.example, nur Namen). Keine Werte im Repo.
+name: coding-claw
+
+services:
+  coding-claw:
+    image: ghcr.io/openclaw/openclaw:2026.7.1-slim
+    container_name: coding-claw
+    restart: unless-stopped
+    mem_limit: 1g
+    # Kein Geheimnis in der Umgebung: openclaw.json (mit gateway.auth.token) saet deploy/saat.sh
+    # ins Volumen, die Abo-Anmeldung legt der Betreiber per `openclaw models auth paste-token` an
+    # (beides wie bei sales-claw). Das Volumen ist beschreibbar, OpenClaw schreibt selbst hinein.
+    environment:
+      - TZ=${TZ:-Europe/Berlin}
+      - OPENCLAW_STATE_DIR=/home/node/.openclaw
+    volumes:
+      - coding-claw-state:/home/node/.openclaw
+    networks:
+      - default
+    ports:
+      # Nur Loopback der VM; der PC erreicht das Gateway ueber den ssh-Tunnel (vorschau.py).
+      - "127.0.0.1:18990:18990"
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    healthcheck:
+      test: ["CMD", "openclaw", "health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+
+  pruefhand:
+    build: ../pruefhand
+    image: coding-pruefhand:local
+    container_name: coding-pruefhand
+    restart: unless-stopped
+    mem_limit: 256m
+    # Keine ports. Der MCP-Endpunkt verlangt Authorization: Bearer <Schluessel>; ohne Schluessel startet er nicht.
+    environment:
+      - PRUEFHAND_SCHLUESSEL=${CODING_PRUEFHAND_SCHLUESSEL}
+      - PRUEFHAND_CDP=http://project-space-vorschau:9223
+      - PRUEFHAND_URSPRUNG=http://localhost:3100
+      - PRUEFHAND_ABLAGE=/pruefung
+    volumes:
+      - project-space-pruefung:/pruefung
+    networks:
+      - default
+      - coding-pruefung
+
+networks:
+  # Intern (kein Weg nach draussen); angelegt von deploy/netz-anlegen.sh.
+  coding-pruefung:
+    external: true
+    name: coding-pruefung
+
+volumes:
+  coding-claw-state:
+    name: coding-claw-state
+  project-space-pruefung:
+    name: project-space-pruefung

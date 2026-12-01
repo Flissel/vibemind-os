@@ -201,6 +201,20 @@ ul, ol { list-style: none; margin: 0; padding: 0; }
   border-radius: 12px; color: #d6d1e6; font-size: 12px; }
 .protokoll:focus-visible { outline: 2px solid var(--violett); }
 
+/* Prüfung durch den App-Tester */
+.pruefrunden li.karte + li.karte { margin-top: 10px; }
+.pruefrunde h3 { font-size: 15px; }
+.pruefrunde .zeile { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 8px; }
+.funktionen > li { padding: 6px 0; border-top: 1px solid var(--rand); }
+.funktionen > li:first-child { border-top: 0; }
+.funktionen > li[data-ok="false"] > .pruefzeile { color: var(--fehler); }
+.funktionen > li[data-ok="true"] > .pruefzeile { color: #d8b4fe; }
+.pruefbild, .pruefliste { margin: 4px 0 0 16px; font-size: 13px; color: var(--leise); }
+.pruefbild summary, .pruefliste summary { cursor: pointer; }
+.pruefbild img { display: block; max-width: 100%; margin-top: 6px; border: 1px solid var(--rand); border-radius: 10px; }
+.pruefliste li { overflow-wrap: anywhere; padding: 2px 0; }
+.reparatur { margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--rand); }
+
 /* Vibe-Coder und das gemeinsame Chatfenster <vm-chat> */
 .vibe-hinweis { color: var(--leise); font-size: 14px; margin: 6px 0 12px; }
 .vibe-hinweis strong { color: var(--orange); font-weight: 600; }

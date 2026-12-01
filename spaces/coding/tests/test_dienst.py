@@ -474,3 +474,262 @@ def test_vibe_verlauf_sagt_ob_angeschlossen(laufend: Tuple[str, dienst.Aufsicht]
     sicht = pipeline.auftrag_starten(entwurf=json.loads(BEISPIEL.read_text(encoding="utf-8")))
     status, _, koerper = _frage(url + f"/api/vibe/verlauf?auftrag={sicht['auftrag']}")
     assert status == 200 and json.loads(koerper) == {"auftrag": sicht["auftrag"], "paare": [], "an": False}
+
+
+# ── Pruef- und Reparaturschleife nach der Abnahme ─────────────────────────────────────────────────────────
+
+
+def _engine_auftrag(auftrag_id: str = "c-dienst-0001", **felder: Any) -> str:
+    """Ein Engine-Auftrag, dessen Erzeuger fertig ist (Paket gebaut und geprueft)."""
+    projekt = pipeline.arbeitswurzel() / auftrag_id
+    out = projekt / "out"
+    out.mkdir(parents=True)
+    (out / ".generation_status.json").write_text('{"status": "completed"}', encoding="utf-8")
+    (projekt / "tasks").mkdir()
+    (projekt / "tasks" / "e1-tasks.json").write_text(json.dumps({"tasks": [
+        {"type": "build", "status": "completed"}, {"type": "verify", "status": "completed"}]}), encoding="utf-8")
+    daten = {"id": auftrag_id, "art": "engine", "titel": "Probe", "herkunft": "test", "angelegt": 1.0,
+             "zustand": pipeline.LAEUFT, "stufe": "abschluss", "projektordner": str(projekt), "zielordner": str(out),
+             "pakete": [{"paket": "P1", "titel": "Anlegen", "epic": "E1"}], "abnahme_noetig": True, **felder}
+    pipeline.auftragsordner().mkdir(parents=True, exist_ok=True)
+    (pipeline.auftragsordner() / f"{auftrag_id}.json").write_text(json.dumps(daten), encoding="utf-8")
+    return auftrag_id
+
+
+GRUEN_URTEIL = {"zustand": "fertig", "satz": "bestanden", "gruende": [], "allgemein": "gruen", "pruefer": "x",
+                "pruefer_ausgang": "gruen", "dauer_s": 0.1, "zeit": 1.0}
+
+
+@pytest.mark.parametrize("zustand", ["wartet_auf_sandbox", "in_pruefung", "in_reparatur"])
+def test_neustart_schliesst_haengende_pruefung_und_meldet_einmal(zustand: str) -> None:
+    kennung = _engine_auftrag(abnahme=GRUEN_URTEIL,
+                              pruefung={"zustand": zustand, "runde": 1, "runden": [], "satz": ""})
+    assert pipeline.stand(kennung)["zustand"] == pipeline.LAEUFT  # die Pruefung zeigt sich als laufend
+    gemeldet: List[Dict[str, Any]] = []
+    aufsicht = dienst.Aufsicht(melder=gemeldet.append)
+
+    assert aufsicht.verwaiste_schliessen() == []  # nicht als "unterbrochen" markiert: der Bau war ja fertig
+
+    sicht = pipeline.stand(kennung)
+    assert sicht["pruefung"]["zustand"] == "nicht_geprueft" and sicht["pruefung"]["runde"] == 1
+    # Mitten in einer Reparatur kann der Code geändert sein: dann gilt die alte Abnahme nicht mehr.
+    erwartet = pipeline.UNGEPRUEFT if zustand == "in_reparatur" else pipeline.FERTIG
+    assert sicht["zustand"] == erwartet and not sicht["fehler"]
+    assert len(gemeldet) == 1 and gemeldet[0]["zustand"] == "nicht_geprueft" and gemeldet[0]["stufe"] == "pruefung"
+    assert gemeldet[0]["auftrag"] == kennung and gemeldet[0]["runden"] == 1 and len(gemeldet[0]["offen"]) == 1
+
+    assert aufsicht.verwaiste_schliessen() == [] and len(gemeldet) == 1  # ein zweiter Start meldet nichts mehr
+
+
+def test_neustart_laesst_beendete_pruefungen_in_ruhe() -> None:
+    kennung = _engine_auftrag(abnahme=GRUEN_URTEIL, pruefung={"zustand": "gescheitert", "runde": 4, "runden": [],
+                                                              "satz": "Nicht bestanden."})
+    gemeldet: List[Dict[str, Any]] = []
+    dienst.Aufsicht(melder=gemeldet.append).verwaiste_schliessen()
+    assert gemeldet == [] and pipeline.stand(kennung)["pruefung"]["zustand"] == "gescheitert"
+
+
+def _abnehmen_mit(monkeypatch: pytest.MonkeyPatch, autotest: bool) -> Tuple[dienst.Aufsicht, List[str]]:
+    monkeypatch.setattr(dienst.vorschau_modul, "autotest_an", lambda: autotest)
+    aufrufe: List[str] = []
+    kennung = _engine_auftrag()
+    aufsicht = dienst.Aufsicht(
+        abnahme=lambda auftrag: GRUEN_URTEIL,
+        vorschau=lambda i, u: aufrufe.append(f"vorschau:{i}:{u['zustand']}"),
+        pruefschleife=lambda i, u: aufrufe.append(f"schleife:{i}:{u['zustand']}:"
+                                                  f"{pipeline.stand(i)['abnahme']['zustand']}:{aufsicht.lage().get('pruefung')}"))
+    aufsicht._abnehmen(kennung)
+    return aufsicht, aufrufe
+
+
+def test_ohne_autotest_bleibt_abnahme_wie_heute(monkeypatch: pytest.MonkeyPatch) -> None:
+    aufsicht, aufrufe = _abnehmen_mit(monkeypatch, autotest=False)
+    assert aufrufe == ["vorschau:c-dienst-0001:fertig"] and "pruefung" not in aufsicht.lage()
+    assert pipeline.stand("c-dienst-0001")["zustand"] == pipeline.FERTIG
+
+
+def test_mit_autotest_laeuft_die_schleife_nach_der_eingetragenen_abnahme_statt_der_vorschau(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    aufsicht, aufrufe = _abnehmen_mit(monkeypatch, autotest=True)
+    # Beim Aufruf stand das Urteil schon im Auftrag, und die Lage nannte die Schleife; danach nennt sie nichts mehr.
+    assert aufrufe == ["schleife:c-dienst-0001:fertig:fertig:c-dienst-0001"]
+    assert "pruefung" not in aufsicht.lage()
+
+
+def test_schleife_die_wirft_stoert_die_abnahme_nicht(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(dienst.vorschau_modul, "autotest_an", lambda: True)
+    kennung = _engine_auftrag()
+
+    def wirft(i: str, u: Dict[str, Any]) -> None:
+        raise RuntimeError("Beispiel")
+
+    aufsicht = dienst.Aufsicht(abnahme=lambda auftrag: GRUEN_URTEIL, pruefschleife=wirft)
+    aufsicht._abnehmen(kennung)
+    assert pipeline.stand(kennung)["abnahme"]["zustand"] == "fertig" and aufsicht.lage().get("pruefung") is None
+
+
+# ── Reiter Pruefung: Lesen von Stand, Befund und Screenshots ──────────────────────────────────────────────
+
+PNG = b"\x89PNG\r\n\x1a\n" + b"nicht-wirklich-ein-bild"
+
+
+def _pruefung_auftrag(auftrag_id: str = "c-test-0001") -> Path:
+    kennung = _engine_auftrag(auftrag_id, pruefung={
+        "zustand": "in_reparatur", "runde": 2, "satz": "",
+        "runden": [{"runde": 1, "abnahme": "fertig", "befund_verweis": "pruefung/runde-1/befund.json",
+                    "commit": "a" * 40, "rote": ["Hinzufuegen"]}, {"runde": 2, "abnahme": "fertig",
+                                                                  "befund_verweis": None, "commit": None, "rote": []}]})
+    projekt = pipeline.arbeitswurzel() / kennung
+    runde = projekt / "pruefung" / "runde-1"
+    runde.mkdir(parents=True)
+    (runde / "1.png").write_bytes(PNG)
+    (runde / "2.png").write_bytes(PNG)
+    (runde / "notizen.txt").write_text("kein Bild", encoding="utf-8")
+    (runde / "befund.json").write_text(json.dumps({
+        "gesamt": "rot", "konsole": ["TypeError: x"], "netz": [],
+        "funktionen": [{"name": "Hinzufuegen", "ergebnis": "fehlgeschlagen", "schritte": ["klicke Plus"],
+                        "screenshot": "2.png", "fehler": "<img src=x onerror=alert(1)>"}]}), encoding="utf-8")
+    return projekt
+
+
+def test_api_pruefung_liefert_stand_befund_und_namen_ohne_pfade() -> None:
+    projekt = _pruefung_auftrag()
+    status, art, koerper = dienst.lesen("/api/pruefung?auftrag=c-test-0001")
+    assert status == 200 and art.startswith("application/json")
+    daten = json.loads(koerper)
+    assert daten["pruefung"]["zustand"] == "in_reparatur"
+    assert [r["runde"] for r in daten["runden"]] == [1]
+    runde = daten["runden"][0]
+    assert runde["bilder"] == ["1.png", "2.png"]  # nur Namen nach dem Muster, keine notizen.txt
+    assert runde["befund"]["funktionen"][0]["name"] == "Hinzufuegen" and runde["befund"]["konsole"] == ["TypeError: x"]
+    assert str(projekt) not in koerper.decode("utf-8") and str(projekt.parent) not in koerper.decode("utf-8")
+
+
+def test_api_pruefung_ohne_feld_und_mit_schlechter_kennung() -> None:
+    _engine_auftrag("c-test-0002")
+    status, _, koerper = dienst.lesen("/api/pruefung?auftrag=c-test-0002")
+    assert status == 200 and json.loads(koerper) == {"pruefung": None, "runden": []}
+    assert dienst.lesen("/api/pruefung?auftrag=../x")[0] == 400
+    assert dienst.lesen("/api/pruefung")[0] == 400
+    assert dienst.lesen("/api/pruefung?auftrag=c-gibt-es-nicht")[0] == 404
+
+
+def test_kaputter_befund_gibt_none_statt_fehler() -> None:
+    projekt = _pruefung_auftrag()
+    (projekt / "pruefung" / "runde-1" / "befund.json").write_text("{kein json", encoding="utf-8")
+    status, _, koerper = dienst.lesen("/api/pruefung?auftrag=c-test-0001")
+    assert status == 200 and json.loads(koerper)["runden"][0]["befund"] is None
+
+
+def test_bild_nur_mit_sicherem_namen() -> None:
+    _pruefung_auftrag()
+    basis = "/api/pruefung/bild?auftrag=c-test-0001"
+    for schlecht in ("runde=1&datei=../x.png", "runde=1&datei=..%2Fbefund.json", "runde=1&datei=befund.json",
+                     "runde=1&datei=1.PNG", "runde=1&datei=1234.png", "runde=1&datei=", "runde=1",
+                     "runde=0&datei=1.png", "runde=5&datei=1.png", "runde=..&datei=1.png", "runde=1%2F..&datei=1.png",
+                     "datei=1.png"):
+        assert dienst.lesen(f"{basis}&{schlecht}")[0] == 400, schlecht
+    status, art, koerper = dienst.lesen(f"{basis}&runde=1&datei=1.png")
+    assert status == 200 and art == "image/png" and koerper == PNG
+    assert dienst.lesen(f"{basis}&runde=1&datei=9.png")[0] == 404  # gibt es nicht
+    assert dienst.lesen(f"{basis}&runde=2&datei=1.png")[0] == 404  # Runde ohne Ordner
+    assert dienst.lesen("/api/pruefung/bild?auftrag=../x&runde=1&datei=1.png")[0] == 400
+
+
+def test_bild_ausserhalb_des_pruefordners_wird_nicht_geliefert(tmp_path: Path) -> None:
+    projekt = _pruefung_auftrag()
+    fremd = tmp_path / "fremd"
+    fremd.mkdir()
+    (fremd / "1.png").write_bytes(PNG)
+    ziel = projekt / "pruefung" / "runde-3"
+    try:
+        ziel.symlink_to(fremd, target_is_directory=True)
+    except (OSError, NotImplementedError):
+        pytest.skip("Symlinks nicht erlaubt")
+    assert dienst.lesen("/api/pruefung/bild?auftrag=c-test-0001&runde=3&datei=1.png")[0] == 404
+
+
+def test_pruefordner_als_symlink_wird_nicht_gelesen(tmp_path: Path) -> None:
+    import shutil
+
+    projekt = _pruefung_auftrag()
+    fremd = tmp_path / "fremd"
+    (fremd / "runde-1").mkdir(parents=True)
+    (fremd / "runde-1" / "1.png").write_bytes(PNG)
+    shutil.rmtree(projekt / "pruefung")
+    try:
+        (projekt / "pruefung").symlink_to(fremd, target_is_directory=True)
+    except (OSError, NotImplementedError):
+        pytest.skip("Symlinks nicht erlaubt")
+    assert dienst.lesen("/api/pruefung/bild?auftrag=c-test-0001&runde=1&datei=1.png")[0] == 404
+    assert dienst.pruefung_lesen("c-test-0001")["runden"] == []
+
+
+def test_bild_kommt_ueber_http_mit_bildtyp_und_csp(laufend: Tuple[str, dienst.Aufsicht]) -> None:
+    url, _ = laufend
+    _pruefung_auftrag()
+    status, koepfe, koerper = _frage(url + "/api/pruefung/bild?auftrag=c-test-0001&runde=1&datei=1.png")
+    assert status == 200 and koepfe["Content-Type"] == "image/png" and koerper == PNG
+    assert "img-src 'self'" in koepfe["Content-Security-Policy"] and koepfe["X-Content-Type-Options"] == "nosniff"
+    status, _, _ = _frage(url + "/api/pruefung/bild?auftrag=c-test-0001&runde=1&datei=../x.png",
+                          kopf={"Host": "fremd.example"})
+    assert status == 403
+
+
+def test_seite_baut_den_reiter_pruefung_ohne_html_und_ohne_fremde_adressen() -> None:
+    ordner = Path(dienst.__file__).parent / "seite"
+    skript = (ordner / "seite.js").read_text(encoding="utf-8")
+    seite = (ordner / "seite.html").read_text(encoding="utf-8")
+    assert 'data-reiter="pruefung"' in seite and 'id="reiter-pruefung"' in seite
+    # Kein Wert des Befunds wird je zu einer Adresse: nur das Rahmen-Ziel der Vorschau und das geprüfte Bild.
+    assert ".href" not in skript and "setAttribute(\"href\"" not in skript and "setAttribute('src'" not in skript
+    zuweisungen = [zeile.strip() for zeile in skript.splitlines() if ".src =" in zeile or ".src=" in zeile]
+    assert sorted(zuweisungen) == ["bild.src = adresse;",
+                                   "if (rahmen.getAttribute(\"src\") !== eintrag.url) rahmen.src = eintrag.url;"]
+    assert r"const BILD_NAME = /^[0-9]{1,3}\.png$/;" in skript
+
+
+def test_neustart_in_reparatur_nennt_den_geaenderten_code() -> None:
+    mit = _engine_auftrag(abnahme=GRUEN_URTEIL, pruefung={
+        "zustand": "in_reparatur", "runde": 2, "satz": "",
+        "runden": [{"runde": 1, "commit": "abc1234", "rote": []}, {"runde": 2, "commit": None, "rote": []}]})
+    gemeldet: List[Dict[str, Any]] = []
+    dienst.Aufsicht(melder=gemeldet.append).verwaiste_schliessen()
+    assert "seit der letzten Abnahme durch Reparaturen geändert" in pipeline.stand(mit)["pruefung"]["satz"]
+    # Die alte Abnahme gilt nicht für den reparierten Code: der Auftrag ist ungeprüft, nicht fertig.
+    sicht = pipeline.stand(mit)
+    assert sicht["zustand"] == pipeline.UNGEPRUEFT and sicht["pruefung"]["code_geaendert"] is True
+    # Beim Test selbst (nicht in der Reparatur) steht der Hinweis nicht da.
+    kennung = _engine_auftrag(auftrag_id="c-dienst-0002", abnahme=GRUEN_URTEIL,
+                              pruefung={"zustand": "in_pruefung", "runde": 1, "runden": [], "satz": ""})
+    dienst.Aufsicht(melder=gemeldet.append).verwaiste_schliessen()
+    assert "Reparatur" not in pipeline.stand(kennung)["pruefung"]["satz"]
+    assert pipeline.stand(kennung)["zustand"] == pipeline.FERTIG
+
+
+def test_neustart_in_reparatur_ohne_commit_ist_trotzdem_ungeprueft() -> None:
+    kennung = _engine_auftrag(abnahme=GRUEN_URTEIL, pruefung={
+        "zustand": "in_reparatur", "runde": 1, "satz": "", "runden": [{"runde": 1, "commit": None, "rote": []}]})
+    dienst.Aufsicht(melder=lambda e: None).verwaiste_schliessen()
+    sicht = pipeline.stand(kennung)
+    assert sicht["pruefung"]["zustand"] == "nicht_geprueft" and sicht["zustand"] == pipeline.UNGEPRUEFT
+
+
+def test_vorschau_knopf_wird_waehrend_einer_pruefung_abgelehnt(laufend: Tuple[str, dienst.Aufsicht],
+                                                              monkeypatch: pytest.MonkeyPatch) -> None:
+    url, _ = laufend
+    _engine_auftrag(abnahme=GRUEN_URTEIL, pruefung={"zustand": "in_pruefung", "runde": 1, "runden": [], "satz": ""})
+    aufgerufen: List[str] = []
+    monkeypatch.setattr(dienst.vorschau_modul, "fuer_lauf", lambda *a, **k: aufgerufen.append("x") or {})
+    status, _, koerper = _frage(url + "/seite/vorschau", {"auftrag": "c-dienst-0009"}, _seite(url))
+    assert status == 409 and json.loads(koerper)["error"] == "vorschau"
+    assert "App-Prüfung" in json.loads(koerper)["satz"] and aufgerufen == []
+
+
+def test_vorschau_knopf_laeuft_wenn_keine_pruefung_aktiv_ist(laufend: Tuple[str, dienst.Aufsicht],
+                                                           monkeypatch: pytest.MonkeyPatch) -> None:
+    url, _ = laufend
+    _engine_auftrag(abnahme=GRUEN_URTEIL, pruefung={"zustand": "gescheitert", "runde": 4, "runden": [], "satz": ""})
+    monkeypatch.setattr(dienst.vorschau_modul, "fuer_lauf", lambda *a, **k: {"angestossen": True})
+    status, _, koerper = _frage(url + "/seite/vorschau", {"auftrag": "c-dienst-0009"}, _seite(url))
+    assert status == 202 and json.loads(koerper) == {"angestossen": True}
