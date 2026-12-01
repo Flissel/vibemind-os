@@ -37,7 +37,7 @@ def test_search_default_ueberspringt_archiv_collections():
     aufgerufen = {c.kwargs["collection_name"] for c in kg.client.query_points.call_args_list}
     archiv_namen = {kgmod.COLLECTIONS[c] for c in kgmod.ARCHIVE_COLLECTIONS}
     assert not (aufgerufen & archiv_namen)
-    erwartet = {v for k, v in kgmod.COLLECTIONS.items() if k not in kgmod.ARCHIVE_COLLECTIONS}
+    erwartet = {v for k, v in kgmod.COLLECTIONS.items() if k not in kgmod.NICHT_IM_RECALL}
     assert aufgerufen == erwartet
 
 
@@ -63,8 +63,8 @@ def test_gardener_locate_ueberspringt_archiv_collections():
     aufgerufen = {c.kwargs["collection_name"] for c in kg.client.retrieve.call_args_list}
     archiv_namen = {kgmod.COLLECTIONS[c] for c in kgmod.ARCHIVE_COLLECTIONS}
     assert not (aufgerufen & archiv_namen)
-    # alle nicht-archivierten Collections wurden weiterhin durchsucht
-    erwartet = {v for k, v in kgmod.COLLECTIONS.items() if k not in kgmod.ARCHIVE_COLLECTIONS}
+    # alle nicht-archivierten (und nicht abgeschirmten) Collections wurden weiterhin durchsucht
+    erwartet = {v for k, v in kgmod.COLLECTIONS.items() if k not in kgmod.NICHT_IM_RECALL}
     assert erwartet <= aufgerufen
 
 
@@ -148,3 +148,93 @@ def test_gardener_seeds_leer_ab_offset_dann_von_vorne():
     assert [s[1] for s in seeds] == ["p1"]
     offsets = [c.kwargs.get("offset") for c in kg.client.scroll.call_args_list]
     assert offsets[0] and offsets[1] is None
+
+
+# ── Karten der Suche nach Bedeutung: eigene, abgeschirmte Sammlung ──
+
+KARTEN = "ideen-karten"
+
+
+def test_karten_haben_eigenen_node_type_und_eigene_sammlung():
+    assert kgmod.NT_IDEEN_KARTE == "ideen_karte" and kgmod.NT_IDEEN_KARTE in kgmod.ALL_NODE_TYPES
+    assert kgmod.NODE_TYPE_TO_COLLECTION[kgmod.NT_IDEEN_KARTE] == "ideen_karten"
+    assert kgmod.COLLECTIONS["ideen_karten"] == KARTEN
+    assert kgmod.QdrantKG.collection_for(kgmod.NT_IDEEN_KARTE) == KARTEN
+    assert kgmod.QdrantKG.collection_for(kgmod.NT_IDEA) == kgmod.COLLECTIONS["artifacts"]   # unveraendert
+    assert kgmod.ABGESCHIRMTE_COLLECTIONS == {"ideen_karten"}
+    assert kgmod.NICHT_IM_RECALL == kgmod.ARCHIVE_COLLECTIONS | {"ideen_karten"}
+
+
+def test_karten_nicht_in_standardsuche_gardener_und_diskurs():
+    from core import discourse_engine, mcmp_gardener
+
+    assert "ideen_karten" not in kgmod.BRAIN_COLLECTIONS
+    assert KARTEN not in mcmp_gardener.GARDEN_COLLECTIONS
+    assert KARTEN not in mcmp_gardener.MUTABLE_COLLECTIONS
+    assert KARTEN not in mcmp_gardener.ACTIVATION_ONLY_COLLECTIONS
+    logisch = {quelle[0] for quelle in discourse_engine.SLICE_SOURCES}
+    arten = {quelle[1] for quelle in discourse_engine.SLICE_SOURCES}
+    assert "ideen_karten" not in logisch and kgmod.NT_IDEEN_KARTE not in arten
+
+
+def test_search_default_ueberspringt_die_karten():
+    kg = _make_kg()
+    kg.search("Stadtfest")
+    aufgerufen = {c.kwargs["collection_name"] for c in kg.client.query_points.call_args_list}
+    assert KARTEN not in aufgerufen and kgmod.COLLECTIONS["artifacts"] in aufgerufen
+
+
+def test_build_edges_fasst_die_karten_nicht_an():
+    kg = _make_kg()
+    treffer = MagicMock()
+    treffer.id, treffer.payload = "p-karte", {"node_type": kgmod.NT_IDEEN_KARTE, "linked": {}}
+    kg.client.query_points.return_value = MagicMock(points=[treffer])
+    kg._build_edges("pid-1", "Bühnenplan", kgmod.NT_THOUGHT, vector=[0.1, 0.2])
+    gefragt = {c.kwargs["collection_name"] for c in kg.client.query_points.call_args_list}
+    beschrieben = {c.kwargs["collection_name"] for c in kg.client.set_payload.call_args_list}
+    assert gefragt and KARTEN not in gefragt and KARTEN not in beschrieben
+
+
+def test_build_edges_von_einer_karte_aus_tut_nichts():
+    kg = _make_kg()
+    kg._build_edges("pid-1", "Bühnenplan", kgmod.NT_IDEEN_KARTE, vector=[0.1, 0.2])
+    assert not kg.client.query_points.called and not kg.client.set_payload.called
+
+
+def test_gardener_locate_ueberspringt_die_karten():
+    kg = MagicMock()
+    kg.client.retrieve.return_value = []
+    MCMPGardener(kg)._locate("karte::a0000001")
+    aufgerufen = {c.kwargs["collection_name"] for c in kg.client.retrieve.call_args_list}
+    assert aufgerufen and KARTEN not in aufgerufen
+
+
+def test_upsert_einer_karte_landet_in_der_eigenen_sammlung_ohne_kanten():
+    kg = _make_kg()
+    kg.stats = {"errors": 0, "last_error": None}
+    kg._embedder.encode.return_value = [0.1, 0.2]
+    kg.client.retrieve.return_value = []
+    pid = kg._upsert_point(external_id="karte::a0000001", node_type=kgmod.NT_IDEEN_KARTE,
+                           text="Bühnenplan\nZwei Bühnen", payload_extra={"source": "ideen", "karte_id": "a0000001"})
+    assert pid == kgmod._point_id("karte::a0000001")
+    assert kg.client.upsert.call_args.kwargs["collection_name"] == KARTEN
+    payload = kg.client.upsert.call_args.kwargs["points"][0].payload
+    assert payload["node_type"] == kgmod.NT_IDEEN_KARTE and payload["source"] == "ideen"
+    assert not kg.client.query_points.called and not kg.client.set_payload.called   # keine Kanten
+
+
+def test_ensure_collections_legt_die_karten_bei_frischer_installation_an():
+    from types import SimpleNamespace
+
+    kg = _make_kg()
+    kg.client.get_collections.return_value = SimpleNamespace(collections=[])
+    kg.client.get_aliases.return_value = SimpleNamespace(aliases=[])
+    kg._ensure_payload_indexes = MagicMock()
+    kg.ensure_collections()
+    physisch = f"{KARTEN}{kgmod.PHYSICAL_VERSION_SUFFIX}"
+    angelegt = [c.kwargs["collection_name"] for c in kg.client.create_collection.call_args_list]
+    assert physisch in angelegt
+    aliase = [op.create_alias for c in kg.client.update_collection_aliases.call_args_list
+              for op in c.kwargs["change_aliases_operations"]]
+    assert any(a.alias_name == KARTEN and a.collection_name == physisch for a in aliase)
+    assert any(c.args == (KARTEN,) for c in kg._ensure_payload_indexes.call_args_list)

@@ -1657,7 +1657,9 @@ class KgAttrappe:
         self._qm, self.client, self.gestoert, self.aufrufe = qm, self, gestoert, []
 
     def collection_for(self, node_type):
-        return f"sammlung-{node_type}"
+        from core.qdrant_kg import QdrantKG
+
+        return QdrantKG.collection_for(node_type)     # das echte Routing: node_type -> Sammlung
 
     def _merken(self, name, **k):
         self.aufrufe.append((name, k))
@@ -1698,24 +1700,29 @@ def test_qdrant_index_ueber_die_laufende_kg_instanz() -> None:
     index = dok.QdrantIndex(kg)
     assert index.staende("b0b1e001") == {"a0000001": "s1"}
     (_, scroll), = kg.aufrufe
-    assert scroll["collection_name"] == "sammlung-idea" and scroll["with_vectors"] is False
+    assert scroll["collection_name"] == "ideen-karten" and scroll["with_vectors"] is False
     assert _bedingungen(scroll["scroll_filter"]) == {"source": "ideen", "bubble_id": "b0b1e001"}
 
     index.eintragen("a0000004", "b0b1e001", "Sponsoren\nDrei Zusagen", {"source": "ideen", "karte_id": "a0000004"})
-    assert kg.aufrufe[-1] == ("upsert", {"external_id": "karte::a0000004", "node_type": "idea",
+    assert kg.aufrufe[-1] == ("upsert", {"external_id": "karte::a0000004", "node_type": "ideen_karte",
                                          "text": "Sponsoren\nDrei Zusagen",
                                          "payload_extra": {"source": "ideen", "karte_id": "a0000004"}})
+    assert kg.collection_for("ideen_karte") == "ideen-karten"
     index.entfernen("b0b1e001", ["a0000005"])
     name, loeschen = kg.aufrufe[-1]
-    assert name == "delete" and _bedingungen(loeschen["points_selector"].filter) == {
+    assert name == "delete" and loeschen["collection_name"] == "ideen-karten"
+    assert _bedingungen(loeschen["points_selector"].filter) == {
         "source": "ideen", "bubble_id": "b0b1e001", "karte_id": ["a0000005"]}
 
     treffer = index.suchen("Geldgeber", None, 5, 0.4)
     assert treffer == [{"karte_id": "a0000004", "bubble_id": "b0b1e001", "score": 0.7, "title": "Sponsoren",
                         "bubble_titel": "Stadtfest"}]
     name, frage = kg.aufrufe[-1]
+    assert name == "query_points" and frage["collection_name"] == "ideen-karten"
     assert frage["query"] == [0.25, 0.5] and frage["using"] == "semantic" and frage["score_threshold"] == 0.4
     assert frage["limit"] == 5 and _bedingungen(frage["query_filter"]) == {"source": "ideen"}
+    # Nie die Sammlung der Rowboat-Ideen, aus der Diskurs-Maschine und Gardener lesen.
+    assert all(k.get("collection_name") != "rowboat-artifacts" for _, k in kg.aufrufe)
 
 
 @pytest.mark.parametrize("aufruf", [
@@ -1725,6 +1732,53 @@ def test_qdrant_index_ueber_die_laufende_kg_instanz() -> None:
 def test_qdrant_index_meldet_jeden_ausfall(aufruf) -> None:
     with pytest.raises(dok.IndexGestoert):
         aufruf(dok.QdrantIndex(KgAttrappe(gestoert=True)))
+
+
+def _kg_ohne_karten_sammlung():
+    """Eine echte QdrantKG ohne Verbindung: die Sammlung der Karten fehlt (ensure_collections lief nicht),
+    jede Anfrage an Qdrant antwortet wie Qdrant mit 404."""
+    import threading
+    from unittest.mock import MagicMock
+
+    import httpx
+    from qdrant_client.http import models as qm
+    from qdrant_client.http.exceptions import UnexpectedResponse
+
+    from core import qdrant_kg as kgmod
+
+    def fehlt(**_):
+        raise UnexpectedResponse(404, "Not Found", b'{"status":{"error":"Collection not found"}}', httpx.Headers())
+
+    kg = kgmod.QdrantKG.__new__(kgmod.QdrantKG)
+    kg._qm, kg.client, kg._embed_lock = qm, MagicMock(), threading.Lock()
+    kg._embedder = MagicMock()
+    kg._embedder.encode.return_value = [0.25, 0.5]
+    kg.stats = {"errors": 0, "last_error": None}
+    for name in ("scroll", "query_points", "delete", "retrieve", "upsert"):
+        getattr(kg.client, name).side_effect = fehlt
+    return kg
+
+
+@pytest.mark.parametrize("aufruf", [
+    lambda i: i.staende("b0b1e001"), lambda i: i.eintragen("a0000004", "b0b1e001", "Text", {}),
+    lambda i: i.entfernen("b0b1e001", ["a0000004"]), lambda i: i.suchen("Geldgeber", "b0b1e001", 5, 0.4),
+])
+def test_fehlende_sammlung_wird_zum_indexausfall(aufruf) -> None:
+    with pytest.raises(dok.IndexGestoert):
+        aufruf(dok.QdrantIndex(_kg_ohne_karten_sammlung()))
+
+
+def test_fehlende_sammlung_faellt_auf_die_wortsuche_zurueck() -> None:
+    kg = _kg_ohne_karten_sammlung()
+    satz, karten = dok.suchen({"bubble_id": BUBBLE["id"], "thema": "Sponsoren"}, lesen=LesenAttrappe(),
+                              index=dok.QdrantIndex(kg))
+    assert satz == (f"{dok.NICHT_ERREICHBAR}; ich habe nach dem Wort gesucht. "
+                    "1 Notiz in „Stadtfest“ erwähnt „Sponsoren“: „Sponsoren“.")
+    assert karten == []
+    assert {c.kwargs["collection_name"] for c in kg.client.scroll.call_args_list} == {"ideen-karten"}
+    assert not kg.client.create_collection.called                 # legt nichts an, faellt nur zurueck
+    satz, _ = dok.suchen({"bubble_id": None, "thema": "Sponsoren"}, lesen=LesenAttrappe(), index=dok.QdrantIndex(kg))
+    assert satz.startswith(f"{dok.NICHT_ERREICHBAR}. Öffne die Bubble")
 
 
 def test_suche_im_router_antwortet_selbst_und_merkt_die_treffer(monkeypatch) -> None:
