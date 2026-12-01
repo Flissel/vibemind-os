@@ -1411,6 +1411,133 @@ def test_ueberblick_kennt_ein_white_paper_je_wurzel() -> None:
     assert "Ein neuer Lauf ersetzt je Wurzel das neueste und löscht die übrigen." in text
 
 
+# ── Mehrere festgelegte Wurzeln (metadata.wurzeln) ───────────────────────
+
+def _kette():
+    """Eine Gruppe als Kette: Anfahrt - Bühnenplan - Licht - Kasse - Zeltlager - Küche, alle mit Text."""
+    namen = ["Anfahrt", "Bühnenplan", "Licht", "Kasse", "Zeltlager", "Küche"]
+    karten = [_karte(f"a00005{n:02d}", name, f"Text zu {name}.", x=0, y=100 * n) for n, name in enumerate(namen, 1)]
+    kanten = [{"id": f"k5{n}", "from_node_id": f"a00005{n:02d}", "to_node_id": f"a00005{n + 1:02d}",
+               "edge_type": "parent_child"} for n in range(1, 6)]
+    return karten, kanten
+
+
+def _mit_wurzeln(*wurzeln):
+    return {**BUBBLE, "metadata": {"wurzel": wurzeln[0], "wurzeln": list(wurzeln)}} if wurzeln else dict(BUBBLE)
+
+
+def _ids(gruppe):
+    return [k["id"] for k in gruppe]
+
+
+def test_gruppen_mehrere_wurzeln_in_getrennten_gruppen() -> None:
+    karten, kanten = _zwei_wurzeln()
+    gruppen, klein = dok.gruppen_mit_wurzeln(karten, kanten, ["a0000421", "a0000411"])
+    assert [(len(g), w) for g, w in gruppen] == [(6, None), (5, "a0000411"), (2, "a0000421")] and klein == []
+    # Eine Kennung oder None wie bisher; gruppen_fuer_white_paper nimmt auch die Liste.
+    assert [len(g) for g in dok.gruppen_fuer_white_paper(karten, kanten, ["a0000421", "a0000411"])[0]] == [6, 5, 2]
+    assert dok.gruppen_mit_wurzeln(karten, kanten, "a0000421")[0][2][1] == "a0000421"
+    assert [w for _g, w in dok.gruppen_mit_wurzeln(karten, kanten, None)[0]] == [None, None]
+
+
+def test_zwei_wurzeln_in_einer_gruppe_teilen_sie_nach_der_naechsten() -> None:
+    karten, kanten = _kette()
+    gruppen, klein = dok.gruppen_mit_wurzeln(karten, kanten, ["a0000502", "a0000505"])
+    assert klein == [] and [w for _g, w in gruppen] == ["a0000502", "a0000505"]
+    assert [_ids(g) for g, _w in gruppen] == [["a0000501", "a0000502", "a0000503"],
+                                             ["a0000504", "a0000505", "a0000506"]]
+    alle = [i for g, _w in gruppen for i in _ids(g)]
+    assert sorted(alle) == sorted(_ids(karten)) and len(alle) == len(set(alle))      # jede Karte genau einmal
+
+
+@pytest.mark.parametrize("wurzeln, erste", [(["a0000505", "a0000501"], ["a0000503", "a0000504", "a0000505"]),
+                                            (["a0000501", "a0000505"], ["a0000501", "a0000502", "a0000503"])])
+def test_gleichstand_gewinnt_die_frueher_festgelegte(wurzeln, erste) -> None:
+    karten, kanten = _kette()
+    karten = karten[:5]                                  # Licht liegt von beiden Enden zwei Schritte weit
+    gruppen, _ = dok.gruppen_mit_wurzeln(karten, kanten, wurzeln)
+    assert [w for _g, w in gruppen] == wurzeln and _ids(gruppen[0][0]) == erste
+    assert sorted(i for g, _w in gruppen for i in _ids(g)) == sorted(_ids(karten))
+
+
+def test_teil_ohne_zwei_lesbare_karten_teilt_nicht() -> None:
+    karten, kanten = _kette()
+    karten[0] = {**karten[0], "content": ""}             # Anfahrt leer: ihr Teil haette nur eine lesbare Karte
+    gruppen, klein = dok.gruppen_mit_wurzeln(karten, kanten, ["a0000504", "a0000501"])
+    assert [(len(g), w) for g, w in gruppen] == [(6, "a0000504")] and klein == []
+
+
+def test_white_paper_mit_zwei_festgelegten_wurzeln_in_einer_gruppe() -> None:
+    karten, kanten = _kette()
+    zaehler = iter(range(1, 50))
+    lesen = LesenAttrappe(karten, kanten, (_mit_wurzeln("a0000502", "a0000505"),))
+    nachricht, rueckweg = dok.auftrag_vorbereiten("idea.whitepaper", json.dumps({"bubble_id": BUBBLE["id"]}),
+                                                  "Mach ein White Paper", lesen=lesen,
+                                                  neue_kennung=lambda: _kennung(next(zaehler)))
+    (zweites,) = rueckweg["folge"]
+    assert rueckweg["titel"] == "White Paper 1 von 2: Bühnenplan" and zweites["titel"] == "White Paper 2 von 2: Zeltlager"
+    assert (rueckweg["wurzel_id"], rueckweg["wurzel_art"]) == ("a0000502", "gesetzt")
+    assert (zweites["wurzel_id"], zweites["wurzel_art"]) == ("a0000505", "gesetzt")
+    assert rueckweg["wurzel_fehlt"] is False and zweites["wurzel_fehlt"] is False
+    erstes_teil = {i for t in rueckweg["teile"] for i in t["karten"]} | {rueckweg["wurzel_id"]}
+    zweites_teil = {i for t in zweites["teile"] for i in t["karten"]} | {zweites["wurzel_id"]}
+    assert erstes_teil == {"a0000501", "a0000502", "a0000503"} and zweites_teil == {"a0000504", "a0000505", "a0000506"}
+    assert "Licht" in nachricht and "Kasse" not in nachricht and "Küche" not in nachricht
+    assert dok.rueckweg_aus({"uebergabe": {"rueckweg": rueckweg}}).get("ungueltig") is None
+    satz, ok = dok.white_paper_frage({"bubble_id": BUBBLE["id"]}, lesen=lesen)
+    assert ok is True and satz.startswith(
+        "„Stadtfest“ bekommt 2 White Papers, eines je Wurzel (festgelegte Wurzeln und getrennte Gruppen ab 5 Karten): "
+        "„Bühnenplan“ (3 Karten, 1 Lauf); „Zeltlager“ (3 Karten, 1 Lauf). Zusammen etwa 2 Läufe.")
+
+
+def test_zwei_festgelegte_wurzeln_in_getrennten_gruppen_mit_kleiner_gruppe() -> None:
+    karten, kanten = _zwei_wurzeln()
+    zaehler = iter(range(1, 50))
+    lesen = LesenAttrappe(karten, kanten, (_mit_wurzeln("a0000421", "a0000402"),))
+    _, rueckweg = dok.auftrag_vorbereiten("idea.whitepaper", json.dumps({"bubble_id": BUBBLE["id"]}), "",
+                                          lesen=lesen, neue_kennung=lambda: _kennung(next(zaehler)))
+    titel = [rueckweg["titel"]] + [f["titel"] for f in rueckweg["folge"]]
+    assert titel == ["White Paper 1 von 3: Bühne", "White Paper 2 von 3: Lager", "White Paper 3 von 3: Fundsachen"]
+    assert [rueckweg["wurzel_art"]] + [f["wurzel_art"] for f in rueckweg["folge"]] == [
+        "gesetzt", "berechnet", "gesetzt"]
+
+
+def test_ein_white_paper_nimmt_die_erste_vorhandene_wurzel() -> None:
+    # Nur eine Gruppe: wie bisher ein White Paper; die erste festgelegte fehlt, die zweite gilt.
+    lesen = LesenAttrappe(bubbles=(_mit_wurzeln("a0000599", "a0000004"),))
+    _, rueckweg = _vorbereiten(lesen=lesen)
+    assert "folge" not in rueckweg
+    assert (rueckweg["wurzel_id"], rueckweg["wurzel_art"], rueckweg["wurzel_fehlt"]) == ("a0000004", "gesetzt", False)
+    # Liegt keine darin, sagt der Vorspann es wie bisher.
+    _, rueckweg = _vorbereiten(lesen=LesenAttrappe(bubbles=(_mit_wurzeln("a0000599"),)))
+    assert rueckweg["wurzel_art"] == "berechnet" and rueckweg["wurzel_fehlt"] is True
+
+
+def test_ueberblick_mit_zwei_festgelegten_wurzeln_in_einer_gruppe() -> None:
+    karten, kanten = _kette()
+    text = dok.ueberblick({"bubble_id": BUBBLE["id"]}, lesen=LesenAttrappe(
+        karten, kanten, (_mit_wurzeln("a0000502", "a0000505", "a0000599"),)))
+    assert ("Es gibt 2 Gruppen mit je eigener Wurzel (festgelegte Wurzeln teilen verbundene Karten): "
+            "„Bühnenplan“ (3 Karten, festgelegt), „Zeltlager“ (3 Karten, festgelegt).") in text
+    assert "1 festgelegte Wurzel liegt nicht mehr in der Bubble." in text
+    assert "Ein White Paper gibt es noch nicht." in text and "a0000" not in text
+
+
+def test_ueberblick_mit_festgelegten_wurzeln_in_getrennten_gruppen() -> None:
+    karten, kanten = _zwei_wurzeln()
+    zwei = [_papier("a0000431", "White Paper 1 von 3: Fest", "24", ["a0000401"]),
+            _papier("a0000432", "White Paper 2 von 3: Lager", "24", ["a0000411"])]
+    text = dok.ueberblick({"bubble_id": BUBBLE["id"]}, lesen=LesenAttrappe(
+        karten + zwei, kanten, (_mit_wurzeln("a0000411", "a0000421"),)))
+    assert ("Es gibt 3 getrennte Gruppen mit je eigener Wurzel: „Fest“ (6 Karten), „Lager“ (5 Karten, festgelegt), "
+            "„Fundsachen“ (2 Karten, festgelegt).") in text
+    assert "Es gibt 2 White Papers, vorgesehen ist eines je Wurzel (3):" in text
+    assert "liegt nicht mehr" not in text
+    # Eine einzige festgelegte Wurzel, die fehlt: der Satz wie bisher.
+    text = dok.ueberblick({"bubble_id": BUBBLE["id"]}, lesen=LesenAttrappe(karten, kanten, (_mit_wurzeln("a0000599"),)))
+    assert "Die festgelegte Wurzel liegt nicht mehr in der Bubble." in text
+
+
 def test_lesen_waehlt_bei_mehreren_white_papers_ueber_die_nummer() -> None:
     zwei = [{**_papier("a0000432", "White Paper 2 von 2: Lager", "24"), "content": "## Zelte\n\nDrei Zelte."},
             {**_papier("a0000431", "White Paper 1 von 2: Fest", "23"), "content": "## Bühne\n\nZwei Bühnen."}]

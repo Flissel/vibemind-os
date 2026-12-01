@@ -481,6 +481,9 @@ def _hauptlauf() -> int:
                                "gruppen": [{"name": "Druckerei", "ids": ["a0000001", "a0000002"]}]}),
         # Wurzel festlegen und wieder loeschen (metadata.wurzel der Bubble).
         ("idea.root", abk.loese("Mach Preise Druckerei zur Wurzel", app)["argumente"]),
+        # Mehrere Wurzeln (metadata.wurzeln): eine dazu, die erste wieder weg, dann alle loeschen.
+        ("idea.root", abk.loese("Mach Druckerei Preise auch zur Wurzel", app)["argumente"]),
+        ("idea.root", abk.loese("Preise Druckerei ist keine Wurzel mehr", app)["argumente"]),
         ("idea.root", abk.loese("Lösche die festgelegte Wurzel", app)["argumente"]),
         ("bubble.promote", abk.loese("Befördere diese Bubble",
                                      {**app, "bubble": {"id": "b0b1e004", "title": "Stadtfest"}})["argumente"]),
