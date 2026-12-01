@@ -279,12 +279,13 @@ def test_rote_funktionen_gehen_in_die_naechste_runde(fakes: Callable[..., Fakes]
     assert f.rote_je_test == [[], ["Loeschen"]]
 
 
-def test_unvollstaendiger_befund_ist_rot_und_sein_grund_wird_gemeldet(fakes: Callable[..., Fakes]) -> None:
+def test_ohne_befund_keine_blinde_reparatur_sondern_nicht_geprueft(fakes: Callable[..., Fakes]) -> None:
     kaputt = {"gesamt": "rot", "unvollstaendig": True, "grund": "Kein Befund abgegeben"}
     f = fakes(befunde=[kaputt] * 5)
     r = pruefschleife.ausfuehren(ID, GRUENES_URTEIL, **f)
-    assert r["zustand"] == "gescheitert" and "Kein Befund abgegeben" in f.reparaturen[0]
-    assert f.gemeldet[0]["offen"] == ["Kein Befund abgegeben"]
+    assert r["zustand"] == "nicht_geprueft" and "Kein Befund abgegeben" in r["satz"]
+    assert f.reparaturen == [] and not r.get("code_geaendert")
+    assert len(r["runden"]) == 1
 
 
 def test_infrastrukturfehler_endet_ohne_reparatur_als_nicht_geprueft(fakes: Callable[..., Fakes]) -> None:

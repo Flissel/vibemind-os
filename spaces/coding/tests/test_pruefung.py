@@ -318,3 +318,9 @@ def test_umgebung_pruefen_liest_rueckgabe(monkeypatch: pytest.MonkeyPatch) -> No
         raise OSError("kein docker")
 
     assert pruefung._umgebung_pruefen(wirft) is not None
+
+
+def test_nachricht_nennt_die_grenze_und_das_werkzeug_fuer_auswahllisten() -> None:
+    text = pruefung._nachricht({"titel": "App"}, 1, [])
+    assert "hoechstens 40 Werkzeugaufrufe" in text and "auswaehlen" in text
+    assert "Den Befund kannst du auch danach noch abgeben" in text

@@ -73,6 +73,11 @@ class FalscheSeite:
         if sel in self.klick_ziel:
             self.url = self.klick_ziel[sel]
 
+    def select_option(self, sel: str, wert: str, **kw: Any) -> None:
+        if sel in self.fehlt:
+            raise TimeoutError("Timeout 5000ms exceeded")
+        self.aufrufe.append(("select", sel, wert))
+
     def fill(self, sel: str, text: str, **kw: Any) -> None:
         self.aufrufe.append(("fill", sel, text))
 
@@ -118,13 +123,33 @@ def test_oeffnen_verbindet_relativen_pfad_mit_ursprung(hand: Hand, seite: Falsch
 def test_grenze_nach_40_aufrufen(hand: Hand) -> None:
     for _ in range(40):
         hand.seite()
-    assert hand.seite() == {"fehler": "grenze_erreicht"}
+    assert hand.seite()["fehler"] == "grenze_erreicht"
 
 
-def test_befund_zaehlt_zur_grenze(hand: Hand) -> None:
+def test_befund_geht_auch_nach_der_grenze_aber_nur_fuenfmal(hand: Hand, tmp_path: Path) -> None:
     for _ in range(40):
         hand.konsole()
-    assert hand.befund_abgeben({}) == {"fehler": "grenze_erreicht"}
+    voll = hand.seite()
+    assert voll["fehler"] == "grenze_erreicht" and "befund_abgeben" in voll["hinweis"]
+    for _ in range(4):
+        assert hand.befund_abgeben({})["fehler"] == "befund_unvollstaendig"
+    gruen = {"funktionen": [], "konsole": [], "netz": [], "gesamt": "gruen"}
+    assert hand.befund_abgeben(gruen) == {"ok": True}
+    assert (tmp_path / "befund.json").exists()
+    assert hand.befund_abgeben(gruen) == {"fehler": "grenze_erreicht"}  # der sechste Versuch
+
+
+def test_befund_verbraucht_keinen_werkzeugaufruf(tmp_path: Path, seite: FalscheSeite) -> None:
+    h = Hand("http://x:9223", URSPRUNG, tmp_path, grenze=1, verbinden=lambda url: seite)
+    assert "fehler" in h.befund_abgeben({})
+    assert h.seite()["ok"] is True
+
+
+def test_auswaehlen_in_einer_auswahlliste(hand: Hand, seite: FalscheSeite) -> None:
+    assert hand.auswaehlen("#steuer", "7") == {"ok": True}
+    assert ("select", "#steuer", "7") in seite.aufrufe
+    seite.fehlt.add("#weg")
+    assert "fehler" in hand.auswaehlen("#weg", "x")
 
 
 def test_konsole_und_netz_nur_seit_letztem_aufruf(hand: Hand, seite: FalscheSeite) -> None:
@@ -176,7 +201,8 @@ def test_befund_wird_gespeichert_und_geprueft(hand: Hand, tmp_path: Path) -> Non
     assert "Pflicht" in hand.befund_abgeben({"gesamt": "gruen"})["hinweis"]
 
 
-def test_befund_form_streng(hand: Hand) -> None:
+def test_befund_form_streng(hand: Hand, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("spaces.coding.pruefhand.hand.BEFUND_VERSUCHE", 99)  # hier geht es um die Form
     def mit(**kw: Any) -> Dict[str, Any]:
         f = {"name": "A", "ergebnis": "rot", "schritte": ["x"], "screenshot": "1.png", "fehler": "kaputt"}
         f.update(kw)
@@ -218,7 +244,7 @@ def test_cdp_adresse_loest_hostnamen_zu_ip_auf() -> None:
 def test_kein_evaluate_werkzeug() -> None:
     from spaces.coding.pruefhand import server
     assert "evaluate" not in server.WERKZEUGE
-    assert set(server.WERKZEUGE) == {"oeffnen", "klicken", "tippen", "text", "warten", "screenshot",
+    assert set(server.WERKZEUGE) == {"oeffnen", "klicken", "tippen", "auswaehlen", "text", "warten", "screenshot",
                                      "konsole", "netz", "seite", "befund_abgeben"}
     for name in server.WERKZEUGE:
         assert callable(getattr(Hand, name))
@@ -254,7 +280,7 @@ def test_oeffnen_fremd_zaehlt_genau_einen_aufruf(tmp_path: Path, seite: FalscheS
     h = Hand("http://x:9223", URSPRUNG, tmp_path, grenze=2, verbinden=lambda url: seite)
     assert h.oeffnen("//fremd.example/x")["fehler"] == "fremder_ursprung"
     assert h.oeffnen("/ok")["ok"] is True
-    assert h.oeffnen("/ok") == {"fehler": "grenze_erreicht"}
+    assert h.oeffnen("/ok")["fehler"] == "grenze_erreicht"
 
 
 def test_konsole_der_fremden_seite_wird_nicht_gepuffert(hand: Hand, seite: FalscheSeite) -> None:
@@ -361,14 +387,14 @@ def test_neue_marke_setzt_grenze_puffer_und_nummern_zurueck(hand: Hand, seite: F
         hand.seite()
     seite.konsole_melden("log", "alt")
     seite.antwort_melden(URSPRUNG + "/alt", 500)
-    assert hand.seite() == {"fehler": "grenze_erreicht"}
+    assert hand.seite()["fehler"] == "grenze_erreicht"
     (tmp_path / ".neu").write_text("", encoding="utf-8")
     assert hand.konsole() == []  # Marke gesehen: Puffer leer, Grenze frei
     assert hand.netz() == []
     assert not (tmp_path / ".neu").exists()
     for _ in range(38):
         hand.seite()
-    assert hand.seite() == {"fehler": "grenze_erreicht"}  # wieder genau 40 je Lauf
+    assert hand.seite()["fehler"] == "grenze_erreicht"  # wieder genau 40 je Lauf
 
 
 def test_neue_marke_nummeriert_screenshots_von_vorn(hand: Hand, tmp_path: Path) -> None:
