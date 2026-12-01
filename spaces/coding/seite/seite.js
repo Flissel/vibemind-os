@@ -656,6 +656,16 @@ function setzeRahmen(rahmen, satz, zeile, eintrag, an) {
   }
 }
 
+// Der Rahmen neben dem Lauf folgt dem gewählten Lauf: zeigt die Sandbox die App eines anderen, bleibt er leer
+// (der Hinweis darüber sagt, warum). Die Ansicht "Live-Vorschau" zeigt weiter, was die Sandbox gerade trägt.
+function zeigeSeitenRahmen() {
+  const vorschau = oberflaechen.vorschau;
+  if (!vorschau) return;  // noch unbekannt: die Karte "wird gesucht" aus zeigeAnsicht bleibt stehen
+  const fremd = fremdHinweis(vorschau, gewaehlt, gewaehltZustand, gewaehltTitel) !== "";
+  setzeRahmen(document.getElementById("vorschau-rahmen"), document.getElementById("vorschau-satz"),
+    document.getElementById("vorschau-auftrag"), vorschau, ansicht !== "vorschau" && !fremd);
+}
+
 function zeigeAnsicht(name) {
   ansicht = ANSICHTEN.includes(name) ? name : "auftraege";
   for (const knopf of document.querySelectorAll(".knoepfe button")) {
@@ -671,8 +681,11 @@ function zeigeAnsicht(name) {
   const vorschau = oberflaechen.vorschau;
   setzeRahmen(document.getElementById("fremd-rahmen"), document.getElementById("fremd-satz"),
     document.getElementById("fremd-auftrag"), vorschau, voll);
-  setzeRahmen(document.getElementById("vorschau-rahmen"), document.getElementById("vorschau-satz"),
-    document.getElementById("vorschau-auftrag"), vorschau, !voll);
+  if (!vorschau) {
+    setzeRahmen(document.getElementById("vorschau-rahmen"), document.getElementById("vorschau-satz"),
+      document.getElementById("vorschau-auftrag"), vorschau, !voll);
+  }
+  zeigeSeitenRahmen();
   if (!vorschau) {
     zeigeKarte(document.getElementById(voll ? "fremd-satz" : "vorschau-satz"), "Die Live-Vorschau wird gesucht …", "");
   }
@@ -686,9 +699,11 @@ let gedrueckt = { auftrag: null, am: 0 };
 function fremdHinweis(vorschau, auftrag, zustand, titel) {
   if (!auftrag || !vorschau || !vorschau.laeuft || !vorschau.auftrag || vorschau.auftrag.id === auftrag) return "";
   const dieser = titel ? `„${titel}“` : "Der gewählte Lauf";
-  const kopf = `Die Vorschau zeigt gerade „${vorschau.auftrag.titel}“, nicht den gewählten Lauf.`;
+  const anderer = titel && vorschau.auftrag.titel === titel ? `einen früheren Lauf von „${titel}“`
+    : `„${vorschau.auftrag.titel}“`;
+  const kopf = `Die Vorschau zeigt gerade ${anderer}, nicht den gewählten Lauf.`;
   if (zustand === "laeuft" || zustand === "wartet") {
-    return `${kopf} ${dieser} wird noch gebaut und geprüft; die App erscheint hier, sobald der App-Test beginnt.`;
+    return `${kopf} ${dieser} wird noch gebaut und geprüft; die App erscheint hier von selbst, sobald der App-Test beginnt.`;
   }
   if (zustand === "fertig") return `${kopf} Der Knopf darunter holt ${dieser} in die Vorschau.`;
   return `${kopf} ${dieser} hat keine bestandene Abnahme und bekommt deshalb keine Vorschau.`;
@@ -702,6 +717,7 @@ function zeigeStartKnopf() {
   const fremd = document.getElementById("vorschau-fremd");
   fremd.textContent = fremdHinweis(vorschau, gewaehlt, gewaehltZustand, gewaehltTitel);
   fremd.hidden = !fremd.textContent;
+  zeigeSeitenRahmen();
   // Die Meldung gehört zu einem Lauf; sie geht, wenn ein anderer gewählt ist oder seine App erscheint.
   if (gedrueckt.auftrag !== gewaehlt || zeigtIhn) meldung.hidden = true;
   knopf.hidden = !(gewaehlt && gewaehltZustand === "fertig" && vorschau && !zeigtIhn);

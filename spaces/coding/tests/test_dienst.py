@@ -881,15 +881,21 @@ const faelle = [
   fremdHinweis(v, "c-2", "laeuft", "Neue App"),
   fremdHinweis(v, "c-2", "fertig", "Neue App"),
   fremdHinweis(v, "c-2", "fehlgeschlagen", ""),
+  fremdHinweis(v, "c-2", "laeuft", "Alte App"),
 ];
 process.stdout.write(JSON.stringify(faelle));
 """
     lauf = subprocess.run([node, "-e", probe], capture_output=True, timeout=30)
     assert lauf.returncode == 0, lauf.stderr.decode("utf-8", "replace")
-    gleich, ohne_wahl, vorschau_aus, vorschau_fehlt, baut, fertig, gescheitert = json.loads(lauf.stdout.decode("utf-8"))
+    gleich, ohne_wahl, vorschau_aus, vorschau_fehlt, baut, fertig, gescheitert, gleicher_titel = json.loads(lauf.stdout.decode("utf-8"))
     assert gleich == ohne_wahl == vorschau_aus == vorschau_fehlt == ""
     for satz in (baut, fertig, gescheitert):
         assert satz.startswith("Die Vorschau zeigt gerade „Alte App“, nicht den gewählten Lauf.")
     assert "„Neue App“ wird noch gebaut und geprüft" in baut and "App-Test" in baut
     assert "Der Knopf darunter holt „Neue App“ in die Vorschau." in fertig
     assert "Der gewählte Lauf hat keine bestandene Abnahme" in gescheitert
+    assert gleicher_titel.startswith("Die Vorschau zeigt gerade einen früheren Lauf von „Alte App“, nicht den gewählten Lauf.")
+    # Der Rahmen neben dem Lauf zeigt nie die App eines anderen Laufs; er folgt Wahl und Vorschau.
+    seiten = skript[skript.index("function zeigeSeitenRahmen()"):skript.index("function zeigeAnsicht(")]
+    assert 'ansicht !== "vorschau" && !fremd' in seiten
+    assert skript.count("zeigeSeitenRahmen();") == 2  # beim Wechsel der Ansicht und bei jedem neuen Stand
