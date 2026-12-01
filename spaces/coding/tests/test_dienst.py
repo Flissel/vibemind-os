@@ -745,3 +745,114 @@ def test_api_auftrag_nimmt_form_space_an_und_lehnt_unbekannte_ab(laufend: Tuple[
     assert status == 200 and koerper["form"] == "space" and koerper["space_kennung"] == "notizen"
     status, _, _ = _frage(url + "/api/auftrag", {"aufgabe": "Notizen.", "form": "plugin"}, recht)
     assert status == 400
+
+
+def test_custom_wege_sind_ohne_schalter_zu(laufend: Tuple[str, dienst.Aufsicht], monkeypatch: pytest.MonkeyPatch) -> None:
+    url, _ = laufend
+    monkeypatch.delenv("CODING_CUSTOM_AN", raising=False)
+    assert json.loads(_frage(url + "/api/custom")[2]) == {"an": False, "spaces": [], "plaetze": 3}
+    status, _, koerper = _frage(url + "/seite/custom/befoerdern", {"auftrag": "c-dienst-0009"}, _seite(url))
+    assert status == 409 and "noch nicht eingeschaltet" in json.loads(koerper)["satz"]
+
+
+def test_befoerdern_ueber_die_seite_gibt_202_und_ruft_den_ablauf(laufend: Tuple[str, dienst.Aufsicht],
+                                                                  monkeypatch: pytest.MonkeyPatch) -> None:
+    url, _ = laufend
+    monkeypatch.setenv("CODING_CUSTOM_AN", "1")
+    gerufen: List[str] = []
+    monkeypatch.setattr(dienst.custom_space, "befoerdern",
+                        lambda auftrag: gerufen.append(auftrag) or {"kennung": "notizen", "zustand": "wird_befoerdert"})
+    status, _, koerper = _frage(url + "/seite/custom/befoerdern", {"auftrag": "c-dienst-0009"}, _seite(url))
+    assert status == 202 and gerufen == ["c-dienst-0009"] and json.loads(koerper)["zustand"] == "wird_befoerdert"
+
+
+def test_entfernen_ueber_die_seite_gibt_202_und_ruft_den_ablauf(laufend: Tuple[str, dienst.Aufsicht],
+                                                                 monkeypatch: pytest.MonkeyPatch) -> None:
+    url, _ = laufend
+    gerufen: List[str] = []
+    monkeypatch.setattr(dienst.custom_space, "entfernen",
+                        lambda kennung: gerufen.append(kennung) or {"kennung": kennung, "zustand": "wird_entfernt"})
+    status, _, koerper = _frage(url + "/seite/custom/entfernen", {"kennung": "notizen"}, _seite(url))
+    assert status == 202 and gerufen == ["notizen"] and json.loads(koerper)["zustand"] == "wird_entfernt"
+
+
+def test_befoerdern_ohne_seitenkopf_wird_abgelehnt(laufend: Tuple[str, dienst.Aufsicht],
+                                                    monkeypatch: pytest.MonkeyPatch) -> None:
+    url, _ = laufend
+    monkeypatch.setattr(dienst.custom_space, "befoerdern", lambda auftrag: pytest.fail("darf nicht laufen"))
+    assert _frage(url + "/seite/custom/befoerdern", {"auftrag": "c-dienst-0009"})[0] == 403
+
+
+@pytest.mark.parametrize("weg,angaben,name", [("/seite/custom/befoerdern", {"auftrag": "c-dienst-0009"}, "befoerdern"),
+                                               ("/seite/custom/entfernen", {"kennung": "notizen"}, "entfernen")])
+def test_unerwarteter_fehler_auf_den_custom_wegen_ist_ein_satz(laufend: Tuple[str, dienst.Aufsicht],
+                                                               monkeypatch: pytest.MonkeyPatch,
+                                                               caplog: pytest.LogCaptureFixture,
+                                                               weg: str, angaben: Dict[str, Any], name: str) -> None:
+    url, _ = laufend
+
+    def kaputt(_wert: str) -> Dict[str, Any]:
+        raise KeyError("geheim-123")
+
+    monkeypatch.setattr(dienst.custom_space, name, kaputt)
+    with caplog.at_level("WARNING"):
+        status, _, koerper = _frage(url + weg, angaben, _seite(url))
+    assert status == 500
+    assert json.loads(koerper) == {"error": "custom", "satz": "Das hat nicht geklappt. Bitte noch einmal versuchen."}
+    assert "KeyError" in caplog.text and "geheim-123" not in caplog.text
+
+
+def test_entfernen_ohne_seitenkopf_wird_abgelehnt(laufend: Tuple[str, dienst.Aufsicht],
+                                                   monkeypatch: pytest.MonkeyPatch) -> None:
+    url, _ = laufend
+    monkeypatch.setattr(dienst.custom_space, "entfernen", lambda kennung: pytest.fail("darf nicht laufen"))
+    assert _frage(url + "/seite/custom/entfernen", {"kennung": "notizen"})[0] == 403
+
+
+def test_api_custom_mit_schalter_zeigt_die_eintraege(laufend: Tuple[str, dienst.Aufsicht], tmp_path: Path,
+                                                     monkeypatch: pytest.MonkeyPatch) -> None:
+    url, _ = laufend
+    monkeypatch.setenv("CODING_CUSTOM_AN", "1")
+    monkeypatch.setenv("CODING_CUSTOM_DATEI", str(tmp_path / "custom-spaces.json"))
+    dienst.custom_ablage.setzen("notizen", titel="Notizen", port=6201, zustand="laeuft", marke="v1",
+                                url="http://100.64.0.1:6201/")
+    status, _, koerper = _frage(url + "/api/custom")
+    antwort = json.loads(koerper)
+    assert status == 200 and antwort["an"] is True and antwort["plaetze"] == 3
+    assert [(e["kennung"], e["zustand"], e["marke"]) for e in antwort["spaces"]] == [("notizen", "laeuft", "v1")]
+
+
+def test_sicht_zeigt_befoerderbar_nur_fuer_space_auftraege(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("CODING_CUSTOM_AN", "1")
+    ohne = _engine_auftrag(abnahme=GRUEN_URTEIL)
+    mit = _engine_auftrag(auftrag_id="c-dienst-0010", abnahme=GRUEN_URTEIL, form="space", space_kennung="notizen",
+                          pruefung={"zustand": "fertig_zum_testen", "runde": 1, "runden": [], "satz": ""})
+    assert pipeline.stand(ohne)["befoerderbar"] is None
+    assert pipeline.stand(mit)["befoerderbar"] == {"ja": True, "satz": None}
+
+
+def test_sicht_ohne_schalter_hat_kein_befoerderbar(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("CODING_CUSTOM_AN", raising=False)
+    mit = _engine_auftrag(auftrag_id="c-dienst-0011", abnahme=GRUEN_URTEIL, form="space", space_kennung="notizen")
+    assert pipeline.stand(mit)["befoerderbar"] is None
+
+
+def test_seite_hat_den_knopf_und_setzt_keine_fremde_adresse() -> None:
+    skript = (Path(dienst.__file__).parent / "seite" / "seite.js").read_text(encoding="utf-8")
+    assert "Als eigenen Space übernehmen" in skript and "/seite/custom/befoerdern" in skript
+    assert "/seite/custom/entfernen" in skript and "confirm(" in skript
+    assert ".href" not in skript            # die Adresse des Space erscheint als Text, nie als Link aus Daten
+    assert skript.count(".src") == 2        # nur Vorschaubild und Vorschaurahmen, keine neue Quelle aus Daten
+    # F5: laufender Eintrag zeigt Marke und Satz, die letzte Meldung eines Klicks bleibt sichtbar,
+    # "Space entfernen" auch fuer gescheiterte Eintraege, beide Werte von neue_fassung gelten als in Arbeit.
+    assert '"Dein Space läuft. Nach einem Neustart der App erscheint er dort."' in skript
+    assert '"Fassung " + eintrag.marke' in skript
+    assert 'const NEUE_FASSUNG_IN_ARBEIT = ["wird_befoerdert", "wird_gestartet"];' in skript
+    assert 'entfernen.hidden = !((zustand === "laeuft" && !neu) || zustand === "gescheitert");' in skript
+    assert "if (customMeldung.auftrag === stand.auftrag && customMeldung.satz)" in skript
+    assert "textContent" in skript and "createTextNode" in skript
+    # F6: eine neue Fassung ersetzt den laufenden Space erst nach einem ausdruecklichen Ja.
+    assert '"Neue Fassung übernehmen"' in skript and '"Als eigenen Space übernehmen"' in skript
+    assert ('"„" + titel + "“ läuft schon als eigener Space (Fassung " + marke + "). Durch die neue Fassung '
+            'ersetzen? Seine Daten bleiben erhalten."') in skript
+    assert '"Achtung: Der laufende Space stammt aus einem anderen Auftrag. "' in skript

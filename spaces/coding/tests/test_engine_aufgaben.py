@@ -362,3 +362,10 @@ def test_unbekannte_form_wird_abgelehnt() -> None:
         engine_aufgaben.aufgabendateien(entwurf, form="plugin")
     with pytest.raises(engine_aufgaben.PipelineFehler, match="ganze App"):
         engine_aufgaben.aufgabendateien(entwurf, mit_app=False, form="space")
+
+
+def test_form_space_nennt_den_datenordner() -> None:
+    entwurf = engine_aufgaben.entwurf_aus_satz("Notizen anlegen und lesen.", "x1", titel="Notizen")
+    mit = " ".join(a["description"] for d in engine_aufgaben.aufgabendateien(entwurf, ohne_npm=True, form="space").values() for a in d["tasks"])
+    ohne = " ".join(a["description"] for d in engine_aufgaben.aufgabendateien(entwurf, ohne_npm=True).values() for a in d["tasks"])
+    assert "process.env.DATA_DIR" in mit and "process.env.DATA_DIR" not in ohne
