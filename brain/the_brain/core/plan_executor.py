@@ -1822,18 +1822,27 @@ class PlanExecutor:
         # Riegel (core/plan_ziele): Ein Ziel, das der Plan selbst nennt, gilt nur fuer Zielarten
         # ohne freie Angaben oder wenn es genau das Ziel der Faehigkeit im Verzeichnis ist. Sonst
         # wird kein Ausfuehrer gebaut; die Antwort nennt das Ziel nicht. Kein Schalter oeffnet ihn.
-        if target:
-            from .plan_ziele import NUR_VERZEICHNIS, ziel_aus_plan_erlaubt
-            im_verzeichnis = None
+        # Dasselbe gilt fuer eine Pruefregel (validator), die der Plan selbst nennt: ``agent:`` oder
+        # ``truth:`` mit eigener Abfrage gelten nur aus dem Verzeichnis.
+        if target or hop.validator:
+            from .plan_ziele import (NUR_VERZEICHNIS, PRUEFREGEL_NUR_VERZEICHNIS,
+                                     pruefregel_aus_plan_erlaubt, ziel_aus_plan_erlaubt)
+            im_verzeichnis: Dict[str, Any] = {}
             if hop.capability and self.capability_router is not None:
                 try:
-                    im_verzeichnis = (self.capability_router.get_capability(hop.capability)
-                                      or {}).get("execution_target")
+                    im_verzeichnis = self.capability_router.get_capability(hop.capability) or {}
+                    if not isinstance(im_verzeichnis, dict):
+                        im_verzeichnis = {}
                 except Exception:  # noqa: BLE001 - ein kaputtes Verzeichnis oeffnet nichts
-                    im_verzeichnis = None
-            if not ziel_aus_plan_erlaubt(target, im_verzeichnis):
+                    im_verzeichnis = {}
+            abgelehnt = None
+            if target and not ziel_aus_plan_erlaubt(target, im_verzeichnis.get("execution_target")):
+                abgelehnt = NUR_VERZEICHNIS
+            elif not pruefregel_aus_plan_erlaubt(hop.validator, im_verzeichnis.get("validator")):
+                abgelehnt = PRUEFREGEL_NUR_VERZEICHNIS
+            if abgelehnt:
                 return HopResult(
-                    step_id=hop.step_id, ok=False, error=NUR_VERZEICHNIS,
+                    step_id=hop.step_id, ok=False, error=abgelehnt,
                     capability=hop.capability, target=None,
                     rendered_arg=rendered_arg, kg_hits=kg_hits,
                     elapsed_s=time.time() - t0,

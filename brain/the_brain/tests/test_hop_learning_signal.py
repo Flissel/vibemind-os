@@ -117,12 +117,16 @@ def test_exec_hop_verified_truth_validator_is_contract_pass(monkeypatch):
         "core.capability_targets.build_executor",
         lambda target: _StubExecutorOkNoVerdict(),
     )
-    pe = PlanExecutor(validator=_StubValidator(), capability_router=_VERZEICHNIS)
+    # Riegel core/plan_ziele: die Pruefregel steht im Verzeichnis, der Plan nennt nur dieselbe.
+    regel = {"kind": "truth:whatever"}
+    pe = PlanExecutor(validator=_StubValidator(),
+                      capability_router=Verzeichnis({"testziel_stub": "stub:test"},
+                                                    regeln={"testziel_stub": regel}))
     hop = HopSpec(
         step_id="s3", description="do a verified thing",
         capability="testziel_stub", execution_target="stub:test",
     )
-    hop.validator = "truth:whatever"
+    hop.validator = dict(regel)
     result = pe._exec_hop(hop, state={})
     assert result.ok is True
     assert result.contract_pass is True

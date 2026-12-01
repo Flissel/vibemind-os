@@ -97,6 +97,18 @@ def test_ein_satz_im_mitgebrachten_plan_geht_an_kein_modell(client, attrappe):
     assert gerufen == [] and attrappe.plaene[0].intent == ""
 
 
+def test_ein_auftrag_neben_einem_mitgebrachten_plan_geht_an_kein_modell(client, attrappe):
+    # Zwei Schritte (kein fester Lesesatz) und ein Satz im Koerper: trotzdem keine Synthese.
+    gerufen = []
+    client.app.state.final_synthesizer = SimpleNamespace(synthesize=lambda **k: gerufen.append(k) or "x",
+                                                         asynthesize=None)
+    zwei = {"plan_id": "auftraege-0a1b2c", "hops": [{"step_id": "s1", "capability": "schedule_list"},
+                                                    {"step_id": "s2", "capability": "schedule_list"}]}
+    r = client.post("/api/multihop/execute", json={"intent": "erfundener Satz", "plan": zwei})
+    assert r.status_code == 200 and len(attrappe.plaene) == 1
+    assert gerufen == []
+
+
 def test_die_spur_kennzeichnet_den_mitgebrachten_plan(client, attrappe):
     client.post("/api/multihop/execute", json={"plan": APP_PLAN})
     assert {"plan_mitgebracht"} == {s["outcome"] for s in attrappe.plaene[0]._stages if s["stage"] == "plan"}

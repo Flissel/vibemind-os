@@ -1709,6 +1709,7 @@ def test_der_plan_ausfuehrer_gibt_dem_blick_die_plan_angaben_mit(monkeypatch, ve
     monkeypatch.setattr("core.capability_targets.build_executor", lambda target: Ausfuehrer())
     pruefer = Pruefer()
     validator = {"kind": "truth:desktop_sicht", "on_fail": "report", "postcondition": {"fenstertitel_enthaelt": "x"}}
+    verzeichnis.regel_eintragen("irgendwas", dict(validator))  # Riegel core/plan_ziele: Regel aus dem Verzeichnis
     hop = HopSpec(step_id="s7", description="x", capability="irgendwas", arg_template="a",
                   execution_target="direct:egal", validator=validator)
     PlanExecutor(validator=pruefer)._exec_hop(hop, {}, {"plan_id": "plan-9", "plan_revision": 2, "trace_id": "t-9"})
@@ -1741,6 +1742,7 @@ def test_der_fenstertitel_steht_nie_im_gespeicherten_plan_schnappschuss(sicht, o
     monkeypatch.setattr("core.capability_targets.build_executor", lambda target: Ausfuehrer())
     validator = {"kind": "truth:desktop_sicht", "on_fail": "report",
                  "postcondition": {"fenstertitel_enthaelt": "Quartalszahlen", "element_enthaelt": "Wetter"}}
+    verzeichnis.regel_eintragen("irgendwas", dict(validator))  # Riegel core/plan_ziele: Regel aus dem Verzeichnis
     hop = HopSpec(step_id="s1", description="Datei oeffnen", capability="irgendwas", arg_template="a",
                   execution_target="direct:egal", validator=validator)
     datei = tmp_path / "verlauf.jsonl"

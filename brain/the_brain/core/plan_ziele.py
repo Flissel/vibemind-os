@@ -13,6 +13,8 @@ Zwei Pruefungen, beide ohne Schalter:
   ``ERLAUBTE_FAEHIGKEITEN`` nennen und kein eigenes Ziel.
 - ``ziel_aus_plan_erlaubt``: Im Ausfuehrer gilt ein Ziel aus einem Plan nur fuer Zielarten ohne
   freie Angaben, oder wenn es genau das Ziel der Faehigkeit im Verzeichnis ist.
+- ``pruefregel_aus_plan_erlaubt``: Ebenso gilt eine Pruefregel (``validator``) aus einem Plan nur,
+  wenn sie keine eigene Abfrage und keinen Agenten nennt, oder genau die Regel im Verzeichnis ist.
 
 Die Art eines Ziels wird nur hier bestimmt (``zielart``), so, wie ``build_executor`` sie liest.
 Nur Standardbibliothek; wirft nie.
@@ -32,11 +34,18 @@ MAX_SCHRITTE = 3
 # Zielarten, deren Ziel keine freie Adresse, kein Modul und keine Route ist: Sie gehen ueber ein
 # eigenes Verzeichnis oder eine feste Liste und haben ihr eigenes Tor. ``custom`` steht hier, weil
 # der feste Weg der Custom Spaces sein Ziel selbst in den Schritt schreibt; sein Tor ist der
-# Beleg im Ausfuehrer.
-OHNE_FREIE_ANGABEN: frozenset = frozenset({"mcp", "n8n-mcp", "supabase", "mirofish", "research", "custom"})
+# Beleg im Ausfuehrer. ``research`` steht nicht hier: es schickt den freien Text des Schritts an
+# einen Agenten mit Netz und Dateien, also gilt es nur aus dem Verzeichnis.
+OHNE_FREIE_ANGABEN: frozenset = frozenset({"mcp", "n8n-mcp", "supabase", "mirofish", "custom"})
+# Pruefregeln (``validator``), die ein Plan selbst nennen darf: Regeln aus der festen Liste
+# (``rule:``) und Nachpruefungen, deren Erwartung nur aus Quittung oder fester Vorgabe kommt.
+# Jede andere Regel (``agent:``, ``truth:`` mit eigener Abfrage) gilt nur aus dem Verzeichnis.
+FESTE_PRUEFREGELN: frozenset = frozenset({"truth:supabase_edge_ids", "truth:supabase_aenderung_zurueck",
+                                          "truth:supabase_ideen_fest", "truth:desktop_aufgabenbuch"})
 
 ABLEHNUNG = "Ein mitgebrachter Plan darf nur freigegebene Fähigkeiten nennen und kein eigenes Ziel."
 NUR_VERZEICHNIS = "Dieses Ziel gilt nur aus dem Verzeichnis der Fähigkeiten, nie aus einem Plan."
+PRUEFREGEL_NUR_VERZEICHNIS = "Diese Prüfregel gilt nur aus dem Verzeichnis der Fähigkeiten, nie aus einem Plan."
 WEG_ABGELEHNT = "plan-abgelehnt"
 
 _ART = re.compile(r"^[a-z][a-z0-9-]{0,30}$")
@@ -117,19 +126,42 @@ def ziel_aus_plan_erlaubt(ziel_im_plan: Any, ziel_im_verzeichnis: Any) -> bool:
         return False
 
 
+def pruefregel_aus_plan_erlaubt(regel_im_plan: Any, regel_im_verzeichnis: Any) -> bool:
+    """Darf ein Schritt die Pruefregel aus seinem Plan benutzen? Ja ohne Regel, fuer ``rule:``,
+    fuer die festen Nachpruefungen und fuer genau die Regel der Faehigkeit im Verzeichnis (so
+    auch nach einem Nachschlagen im selben Schritt). Sonst nein. Wirft nie."""
+    try:
+        if _leer(regel_im_plan):
+            return True
+        if not isinstance(regel_im_plan, dict):
+            return False
+        if isinstance(regel_im_verzeichnis, dict) and regel_im_plan == regel_im_verzeichnis:
+            return True
+        art = regel_im_plan.get("kind")
+        if not isinstance(art, str):
+            return False
+        return (art.startswith("rule:") and len(art) > len("rule:")) or art in FESTE_PRUEFREGELN
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def planer_fehler(plan: Plan) -> List[str]:
-    """Je Schritt des Planers mit einem eigenen Ziel freier Angaben ein Satz fuer den zweiten
-    Versuch. Der Satz nennt Schritt und Art, nie das Ziel selbst. Wirft nie."""
+    """Je Schritt des Planers mit einem eigenen Ziel freier Angaben oder einer Pruefregel, die nur
+    aus dem Verzeichnis gilt, ein Satz fuer den zweiten Versuch. Der Satz nennt den Schritt und
+    hoechstens die Art des Ziels, nie Ziel oder Regel selbst. Wirft nie."""
     fehler: List[str] = []
     try:
         for schritt in plan.hops or []:
+            kennung = getattr(schritt, "step_id", "?")
             ziel = getattr(schritt, "execution_target", None)
-            if _leer(ziel) or ziel_aus_plan_erlaubt(ziel, None):
-                continue
-            art = zielart(ziel) or "ohne gueltige Art"
-            fehler.append(f"Schritt {getattr(schritt, 'step_id', '?')}: ein eigenes Ziel der Art '{art}' "
-                          "gilt nur aus dem Verzeichnis der Faehigkeiten; nenne nur die Faehigkeit "
-                          "und kein execution_target.")
+            if not (_leer(ziel) or ziel_aus_plan_erlaubt(ziel, None)):
+                art = zielart(ziel) or "ohne gueltige Art"
+                fehler.append(f"Schritt {kennung}: ein eigenes Ziel der Art '{art}' "
+                              "gilt nur aus dem Verzeichnis der Faehigkeiten; nenne nur die Faehigkeit "
+                              "und kein execution_target.")
+            if not pruefregel_aus_plan_erlaubt(getattr(schritt, "validator", None), None):
+                fehler.append(f"Schritt {kennung}: diese Pruefregel gilt nur aus dem Verzeichnis der "
+                              "Faehigkeiten; nenne keinen validator.")
     except Exception:  # noqa: BLE001
         return fehler
     return fehler

@@ -40,11 +40,12 @@ class _KaputterRouter:
 
 
 class _Verzeichnis:
-    """Riegel core/plan_ziele: das Ziel jedes Schritts steht im Verzeichnis, wie im Betrieb."""
+    """Riegel core/plan_ziele: Ziel und Pruefregel jedes Schritts stehen im Verzeichnis, wie im Betrieb."""
 
     def get_capability(self, name):
         if isinstance(name, str) and name.startswith("testziel_"):
-            return {"execution_target": "direct:stub:" + name[len("testziel_"):]}
+            return {"execution_target": "direct:stub:" + name[len("testziel_"):],
+                    "validator": {"kind": "stub"}}
         return None
 
 
@@ -272,8 +273,10 @@ def test_fruehe_rueckgabe_bekommt_eine_zeile(tmp_path, monkeypatch):
 
     def plan():
         return _plan("plan_frueh", [
+            # Ohne eigene Pruefregel: die gilt seit dem Riegel core/plan_ziele nur aus dem
+            # Verzeichnis, und hier soll der Nachschlag selbst scheitern.
             HopSpec(step_id="s1", description="Schritt s1", capability="gibt.es.nicht",
-                    arg_template="X", validator={"kind": "stub"}),
+                    arg_template="X"),
             _hop("s2", "erstellt", depends_on=["s1"]),
         ])
 

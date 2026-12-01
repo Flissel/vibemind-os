@@ -106,9 +106,16 @@ def test_ein_ziel_mit_freien_angaben_gilt_nicht_aus_dem_plan(ziel):
 
 
 @pytest.mark.parametrize("ziel", ["mcp:a:b:c", "n8n-mcp:n8n.list", "supabase:idea.list", "mirofish:status",
-                                  "research:web", "custom:x:custom.x.y"])
+                                  "custom:x:custom.x.y"])
 def test_zielarten_ohne_freie_angaben_gelten_aus_dem_plan(ziel):
     assert pz.ziel_aus_plan_erlaubt(ziel, None) is True
+
+
+def test_ein_recherche_ziel_gilt_nur_aus_dem_verzeichnis():
+    # research: schickt den freien Text des Schritts an einen Agenten mit Netz und Dateien.
+    assert pz.ziel_aus_plan_erlaubt("research:web", None) is False
+    assert pz.ziel_aus_plan_erlaubt("research:web", "research:scrape") is False
+    assert pz.ziel_aus_plan_erlaubt("research:web", "research:web") is True
 
 
 def test_dasselbe_ziel_wie_im_verzeichnis_gilt():

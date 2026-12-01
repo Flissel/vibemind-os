@@ -4551,7 +4551,9 @@ async def _multihop_execute(request: Request):
 
     # Optional final synthesis — Phase 11.T.4 uses asynthesize() so the
     # synth LLM call doesn't burn a threadpool worker.
-    if syn is not None and (intent or plan.intent):
+    # Riegel (core/plan_ziele): Ein mitgebrachter Plan geht an kein Modell, auch nicht mit einem
+    # Satz im Koerper daneben; der Aufrufer liest ``executed``.
+    if syn is not None and not _mitgebracht and (intent or plan.intent):
         try:
             asynth = getattr(syn, "asynthesize", None)
             if asynth is not None:

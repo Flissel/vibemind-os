@@ -51,7 +51,7 @@ class _Attrappe:
 
     def __call__(self, ziel):
         self.ziele.append(ziel)
-        return SimpleNamespace(call_with_arg=lambda *a, **k: {"success": True, "tasks": []})
+        return SimpleNamespace(call_with_arg=lambda *a, **k: {"ok": True, "result": {"success": True, "tasks": []}})
 
 
 @pytest.fixture
@@ -123,3 +123,69 @@ def test_der_plan_rest_des_nachfassers_laeuft_durch_denselben_riegel(pe, attrapp
                                "execution_target": "http:GET:http://198.51.100.7/x"}]}}
     ergebnis = pe.execute(Plan.from_dict(rest["plan"]), start_state={}, antwortkanal={"art": "api"})
     assert ergebnis["ok"] is False and attrappe.ziele == []
+    assert ergebnis["executed"]["s2"]["error"] == pz.NUR_VERZEICHNIS
+
+
+# --- Pruefregel eines Schritts: auch sie gilt nur aus dem Verzeichnis ------------------------
+
+ABFRAGE = {"kind": "truth:erfunden", "postcondition": {"check": "http_ok", "url": "http://198.51.100.7/"}}
+GESPERRTE_REGELN = [ABFRAGE, {"kind": "agent:erfunden", "prompt_template": "erfundener Auftrag"},
+                    {"kind": "truth:http_ok", "url": "http://198.51.100.7/"},
+                    {"kind": "truth:desktop_sicht", "postcondition": {"programm": "x"}}, {"kind": 7}, "rule:x"]
+
+
+class _Pruefer:
+    def __init__(self):
+        self.regeln = []
+
+    def validate(self, cfg, **kw):
+        self.regeln.append(cfg)
+        return {"valid": True, "reason": "", "kind": cfg.get("kind"), "on_fail": "report"}
+
+
+def _mit_regel(regel, ziel="direct:spaces.schedule.execution:list_tasks"):
+    return SimpleNamespace(get_capability=lambda name: {"execution_target": ziel, "validator": regel})
+
+
+@pytest.mark.parametrize("regel", GESPERRTE_REGELN)
+def test_eine_pruefregel_aus_dem_plan_laeuft_nie(pe, attrappe, regel):
+    pe.validator = _Pruefer()
+    pe.capability_router = _mit_regel(None)
+    plan = Plan("plan_0123456789", "s", "", [HopSpec("s1", "x", capability="schedule_list", validator=regel)])
+    ergebnis = pe.execute(plan)
+    assert ergebnis["ok"] is False and attrappe.ziele == [] and pe.validator.regeln == []
+    schritt = ergebnis["executed"]["s1"]
+    assert schritt["error"] == pz.PRUEFREGEL_NUR_VERZEICHNIS
+    assert "198.51" not in json.dumps({k: v for k, v in schritt.items() if k != "rendered_arg"}, default=str)
+
+
+@pytest.mark.parametrize("regel", [{"kind": "rule:non_empty_result", "on_fail": "report"},
+                                   {"kind": "truth:supabase_ideen_fest", "postcondition": {"ereignis": "x"}}])
+def test_eine_regel_ohne_freie_angaben_gilt_aus_dem_plan(pe, attrappe, regel):
+    pe.validator = _Pruefer()
+    pe.capability_router = _mit_regel(None)
+    pe.execute(Plan("plan_0123456789", "s", "", [HopSpec("s1", "x", capability="schedule_list", validator=regel)]))
+    assert pe.validator.regeln == [regel]
+
+
+def test_dieselbe_regel_wie_im_verzeichnis_gilt(pe, attrappe):
+    pe.validator = _Pruefer()
+    pe.capability_router = _mit_regel(dict(ABFRAGE))
+    pe.execute(Plan("plan_0123456789", "s", "", [HopSpec("s1", "x", capability="schedule_list",
+                                                         validator=dict(ABFRAGE))]))
+    assert pe.validator.regeln == [ABFRAGE]
+
+
+def test_die_regel_aus_dem_verzeichnis_laeuft_wie_bisher(pe, attrappe):
+    pe.validator = _Pruefer()
+    pe.capability_router = _mit_regel(dict(ABFRAGE))
+    pe.execute(Plan("plan_0123456789", "s", "", [HopSpec("s1", "x", capability="schedule_list")]))
+    assert pe.validator.regeln == [ABFRAGE]
+
+
+@pytest.mark.parametrize("regel", GESPERRTE_REGELN)
+def test_der_planer_bekommt_bei_einer_gesperrten_regel_einen_satz(regel):
+    plan = Plan("plan_0123456789", "erfundener Satz", "", [HopSpec("s1", "x", capability="bubble_list",
+                                                                   validator=regel)])
+    (fehler,) = pz.planer_fehler(plan)
+    assert "s1" in fehler and "198.51" not in fehler and "erfunden" not in fehler

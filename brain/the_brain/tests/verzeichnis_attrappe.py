@@ -16,17 +16,27 @@ from core.plan_executor import PlanExecutor
 class Verzeichnis:
     """Antwortet wie ``CapabilityRouter.get_capability`` fuer die eingetragenen Faehigkeiten."""
 
-    def __init__(self, eintraege: Optional[Dict[str, str]] = None, darunter: Any = None):
+    def __init__(self, eintraege: Optional[Dict[str, str]] = None, darunter: Any = None,
+                 regeln: Optional[Dict[str, Dict[str, Any]]] = None):
         self.eintraege: Dict[str, str] = dict(eintraege or {})
+        self.regeln: Dict[str, Dict[str, Any]] = dict(regeln or {})
         self.darunter = darunter
 
     def eintragen(self, faehigkeit: str, ziel: str) -> str:
         self.eintraege[faehigkeit] = ziel
         return faehigkeit
 
+    def regel_eintragen(self, faehigkeit: str, regel: Dict[str, Any]) -> Dict[str, Any]:
+        """Pruefregel (validator) der Faehigkeit, wie sie in ``capabilities.yaml`` stuende."""
+        self.regeln[faehigkeit] = regel
+        return regel
+
     def get_capability(self, name: str) -> Optional[Dict[str, Any]]:
         if name in self.eintraege:
-            return {"capability": name, "execution_target": self.eintraege[name]}
+            eintrag: Dict[str, Any] = {"capability": name, "execution_target": self.eintraege[name]}
+            if name in self.regeln:
+                eintrag["validator"] = self.regeln[name]
+            return eintrag
         if self.darunter is not None:
             return self.darunter.get_capability(name)
         return None
