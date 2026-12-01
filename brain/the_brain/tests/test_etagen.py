@@ -107,7 +107,7 @@ def test_etage_und_ausgang_gehen_auch_ohne_text_hinaus():
 
 
 def test_dateien_der_ansicht_sind_da():
-    for name in ("etagen-logik.js", "etagen-ansicht.js", "three.min.js", "OrbitControls.js"):
+    for name in ("etagen-logik.js", "etagen-flach.js", "etagen-ansicht.js", "three.min.js", "OrbitControls.js"):
         assert (STATISCH / name).is_file(), name
     assert "SPDX-License-Identifier: MIT" in (STATISCH / "three.min.js").read_text(encoding="utf-8")[:300]
 
@@ -126,10 +126,20 @@ def test_ansicht_schreibt_nur_maskierten_text_in_die_seite():
     """Der Satztext kommt nur an einer Stelle in die Seite, und dort maskiert."""
     import re
 
-    js = (STATISCH / "etagen-ansicht.js").read_text(encoding="utf-8")
+    # Seit Baustufe A (01.12.2026) zeichnet etagen-flach.js den Satz; die Ansicht selbst fasst
+    # weder Satztext noch Rueckmeldung an.
+    ansicht = (STATISCH / "etagen-ansicht.js").read_text(encoding="utf-8")
+    assert re.findall(r"[^\n]*\b\w+\.text\b(?!Content)[^\n]*", ansicht) == []
+    assert ".rueckmeldung" not in ansicht
+    js = (STATISCH / "etagen-flach.js").read_text(encoding="utf-8")
     stellen = re.findall(r"[^\n]*\b\w+\.text\b(?!Content)[^\n]*", js)
     assert len(stellen) == 1, stellen
     assert "b.text ? '„' + esc(b.text) + '“'" in stellen[0]
+    # Die Rueckmeldung wird nur in der einen Funktion gelesen und dort maskiert ausgegeben.
+    rueck = js[js.index("function rueckmeldung(b, kurz)"): js.index("function balken(")]
+    assert "esc(text)" in rueck
+    rest = js.replace(rueck, "")
+    assert re.findall(r"[^\n]*\+\s*\w+\.rueckmeldung\b(?!Laenge|\.length)[^\n]*", rest) == []
 
 
 def test_logik_der_seite_unter_node():
@@ -137,8 +147,177 @@ def test_logik_der_seite_unter_node():
     if node is None:
         pytest.skip("node nicht installiert")
     lauf = subprocess.run(  # noqa: S603
-        [node, "--test", str(Path(__file__).with_name("etagen_logik.test.js"))],
+        [node, "--test", str(Path(__file__).with_name("etagen_logik.test.js")),
+         str(Path(__file__).with_name("etagen_flach.test.js"))],
         stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=120,
         text=True, encoding="utf-8", errors="replace",
     )
     assert lauf.returncode == 0, lauf.stdout[-3000:]
+
+
+# ── Baustufe A (Entwurf 01.12.2026): die Ansicht laedt selbst und hat drei Stufen ─────────
+
+def test_die_ansicht_laedt_ihre_daten_selbst_und_kennt_drei_stufen():
+    ansicht = (STATISCH / "etagen-ansicht.js").read_text(encoding="utf-8")
+    assert "/api/decision_graph/etagen?seit_s=" in ansicht and "/api/decision_graph/satz/" in ansicht
+    assert "EtagenFlach.weg(" in ansicht and "EtagenFlach.satz(" in ansicht
+    assert "visibilityState" in ansicht and "zaehlText(" in ansicht and "befehleAusZeilen(" in ansicht
+    assert "http://" not in ansicht and "https://" not in ansicht        # nur relative Pfade (Text-Regel)
+    assert "L.FENSTER" in ansicht and "alle geladenen" not in ansicht
+    assert "seitS: 86400" in ansicht
+    assert "15000" in ansicht and "60000" in ansicht                     # Auffrischen 15 s und 60 s
+    assert "neuLaden" in ansicht
+
+
+def test_die_flache_datei_ist_da_und_vor_der_ansicht_eingebunden():
+    assert (STATISCH / "etagen-flach.js").is_file()
+    seite = SEITE.read_text(encoding="utf-8")
+    assert '/static/etagen/etagen-flach.js' in seite
+    assert (seite.index('/static/etagen/etagen-logik.js') < seite.index('/static/etagen/etagen-flach.js')
+            < seite.index('/static/etagen/etagen-ansicht.js'))
+
+
+def test_die_ansicht_entschaerft_nicht_doppelt_und_kennt_den_text_der_stufen():
+    ansicht = (STATISCH / "etagen-ansicht.js").read_text(encoding="utf-8")
+    assert "L.ladeMeldung(" in ansicht
+    assert "Abfrage gescheitert" in (STATISCH / "etagen-logik.js").read_text(encoding="utf-8")
+    assert "data-zurueck" in ansicht and "data-mehr" in ansicht
+    liesmich = (STATISCH / "LIESMICH.md").read_text(encoding="utf-8")
+    assert "etagen-flach.js" in liesmich and "/api/decision_graph/etagen" in liesmich
+
+
+# ── Reiter "Decisions": Etagen als Einstieg, der alte flache Graph ausgeblendet ───────────
+
+def _element(seite: str, kennung: str) -> str:
+    stelle = seite.index(f'id="{kennung}"')
+    return seite[seite.rindex("<", 0, stelle): seite.index(">", stelle) + 1]
+
+
+@pytest.mark.parametrize("kennung", [
+    "wsDecisionsQuery", "wsDtRefreshKnopf", "wsDtAllesKnopf", "wsEtagenKnopf", "wsDtGraph", "wsDtEmpty",
+    "wsDtLegende", "wsDecisionsList", "wsDtConn", "wsDtCounts",
+])
+def test_der_alte_flache_graph_ist_ausgeblendet_nicht_geloescht(kennung):
+    kopf = _element(SEITE.read_text(encoding="utf-8"), kennung)
+    assert " hidden" in kopf and 'data-ausgeblendet="2026-12-01"' in kopf
+
+
+def test_ausgeblendetes_bleibt_auch_mit_eigener_display_angabe_unsichtbar():
+    seite = SEITE.read_text(encoding="utf-8")
+    assert "[data-ausgeblendet] { display: none !important; }" in seite
+
+
+def test_die_etagen_sind_sichtbar_und_die_buehne_hat_eine_spalte():
+    seite = SEITE.read_text(encoding="utf-8")
+    etagen = _element(seite, "wsEtagen")
+    assert "display:none" not in etagen and " hidden" not in etagen
+    assert "grid-template-columns: 1fr;" in _element(seite, "wsDecisionsBody")
+    assert "Klick auf einen Weg öffnet alle Sätze, die ihn genommen haben." in seite
+
+
+def test_decisions_oeffnet_die_etagen_und_fragt_den_alten_graphen_nicht_mehr_ab():
+    seite = SEITE.read_text(encoding="utf-8")
+    zweig = seite[seite.index("if (name === 'decisions')"): seite.index("if (name === 'self')")]
+    assert "EtagenAnsicht.oeffnen" in zweig and "_wsDtPollStart" not in zweig and "wsLoadDecisions" not in zweig
+    assert "function wsLoadDecisions" in seite and "function _wsDtPollStart" in seite      # Code bleibt
+    assert "function _wsEtagenUmschalten" in seite
+
+
+def test_der_zaehler_am_reiter_zaehlt_die_saetze_der_letzten_24_stunden():
+    seite = SEITE.read_text(encoding="utf-8")
+    assert "/api/decision_graph/etagen?seit_s=86400&limit=1" in seite
+    # Die alte Abfrage (hoechstens 50 Saetze) schreibt den Zaehler nicht mehr.
+    assert "decBadge.textContent = stats.entscheidungen" not in seite
+
+
+# ── Die anderen Reiter: in Worten beschriftet, drei leere oder kaputte ausgeblendet ───────
+
+@pytest.mark.parametrize("reiter", ["chat", "events", "thoughts"])
+def test_drei_reiter_sind_ausgeblendet_und_ihr_bereich_bleibt(reiter):
+    seite = SEITE.read_text(encoding="utf-8")
+    stelle = seite.index(f'data-ws="{reiter}"')
+    kopf = seite[seite.rindex("<button", 0, stelle): seite.index(">", stelle) + 1]
+    assert " hidden" in kopf and 'data-ausgeblendet="2026-12-01"' in kopf
+    assert f'data-pane="{reiter}"' in seite
+
+
+@pytest.mark.parametrize("reiter", ["brain", "routing", "kg", "decisions", "self"])
+def test_die_anderen_reiter_bleiben_sichtbar(reiter):
+    seite = SEITE.read_text(encoding="utf-8")
+    stelle = seite.index(f'data-ws="{reiter}"')
+    kopf = seite[seite.rindex("<button", 0, stelle): seite.index(">", stelle) + 1]
+    assert " hidden" not in kopf
+
+
+def test_beschriftungen_in_worten():
+    seite = SEITE.read_text(encoding="utf-8")
+    for text in ("Satz testen", "Der Satz wird wirklich ausgeführt.", "seit dem letzten Neustart des Gehirns",
+                 "Selbstbild", "Was das Gehirn über sich gelernt hat",
+                 "Art des Satzes / Fähigkeit", "Zutrauen", "Anzahl"):
+        assert text in seite, text
+
+
+def test_der_verweis_auf_die_leere_cluster_seite_ist_ausgeblendet():
+    seite = SEITE.read_text(encoding="utf-8")
+    stelle = seite.index('href="/klotski3d"')
+    verweis = seite[seite.rindex("<a", 0, stelle): seite.index(">", stelle) + 1]
+    assert " hidden" in verweis and 'data-ausgeblendet="2026-12-01"' in verweis
+    assert 'id="seedRowboatBtn"' in seite and 'id="cteToggle"' in seite        # unveraendert da
+
+
+def test_ausgeblendete_reiter_oeffnen_sich_nicht_ueber_die_adresse():
+    seite = SEITE.read_text(encoding="utf-8")
+    assert "const known = ['brain','routing','kg','decisions','self'];" in seite
+    assert "'chat','routing'" not in seite
+
+
+# ── Wissens-Sammlungen: eine Tabelle, die sagt, was es gibt ───────────────────────────────
+
+def test_die_sammlungen_haben_eine_tabelle_und_einen_ehrlichen_platzhalter():
+    seite = SEITE.read_text(encoding="utf-8")
+    assert 'id="wsKgSammlungen"' in seite and "WS_SAMMLUNGEN" in seite and "/api/kg/stats" in seite
+    assert "noch nicht beschrieben" in seite
+    # Keine Zahl raten: scheitert eine Sammlung, steht ein Strich da, keine Null.
+    assert "nicht erreichbar" in seite
+    tabelle = seite[seite.index("async function wsKgSammlungenLaden"): seite.index("// Ende wsKgSammlungenLaden")]
+    assert "_wsEsc(" in tabelle and "/api/kg/search" not in tabelle          # keine Inhalte, nur Zahlen
+    assert "wsKgSammlungenLaden()" in seite[seite.index("function wsKgInit"):][:900]
+
+
+# ── Nachbesserung nach dem Gegenlesen (01.12.2026) ────────────────────────────────────────
+
+def test_wechsel_auf_brain_schliesst_die_etagen_vor_der_fruehen_rueckkehr():
+    seite = SEITE.read_text(encoding="utf-8")
+    funktion = seite[seite.index("function wsSwitchTab(name)"):][:2500]
+    assert "EtagenAnsicht.schliessen()" in funktion
+    # Der Reiter Brain kehrt frueh zurueck; das Schliessen muss davor stehen, sonst laufen
+    # Grafikkontext und Abfragetakt im Hintergrund weiter.
+    assert funktion.index("EtagenAnsicht.schliessen()") < funktion.index("if (name === 'brain')")
+
+
+def test_die_ansicht_verwirft_veraltete_antworten_und_zeigt_bei_fehlern_keine_alten_daten():
+    ansicht = (STATISCH / "etagen-ansicht.js").read_text(encoding="utf-8")
+    assert "L.antwortPasst(antwort, meins.seitS)" in ansicht       # Antwort fuer ein altes Fenster faellt weg
+    assert "L.fensterNameAus(z.antwort.fenster_s)" in ansicht       # Beschriftung aus der Antwort, nicht aus der Auswahl
+    assert "L.ladeMeldung(" in ansicht
+    laden = ansicht[ansicht.index("async function laden("): ansicht.index("function takten()")]
+    assert "z.antwort = null" in laden and "z.alle = []" in laden   # Fehler: keine alte Ansicht
+    assert "z.stufe > 1" in laden                                    # in Stufe 2 und 3 nicht unter den Haenden neu zeichnen
+    baum = ansicht[ansicht.index("async function baumLaden"): ansicht.index("function flachZeigen()")]
+    assert "z.baumSpur = null" in baum                               # gescheitertes Laden wird nicht gemerkt
+
+
+def test_die_saetze_zu_den_sammlungen_stehen_in_der_seite():
+    """Vom Betreiber am 01.12.2026 freigegeben. Jede Sammlung des Gedaechtnisses hat einen Satz."""
+    from core.qdrant_kg import COLLECTIONS
+
+    seite = SEITE.read_text(encoding="utf-8")
+    tabelle = seite[seite.index("const WS_SAMMLUNGEN = {"): seite.index("async function wsKgSammlungenLaden")]
+    for name in list(COLLECTIONS) + ["execlog"]:
+        assert f"    {name}: '" in tabelle, name
+    for satz in ("Was das Gehirn erlebt hat: Gedanken, Antworten und je ausgeführtem Plan eine Zusammenfassung.",
+                 "Das Selbstbild: je Art von Satz und Fähigkeit, wie oft sie gelang.",
+                 "Ältere Erlebnisse, aus der normalen Suche herausgenommen, nicht gelöscht.",
+                 "Das Ausführungsprotokoll: je Schritt, was behauptet und was geprüft wurde."):
+        assert satz in tabelle, satz
+    assert "noch nicht beschrieben" in seite          # der Platzhalter bleibt fuer neue Sammlungen

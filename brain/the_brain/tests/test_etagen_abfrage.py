@@ -1,0 +1,339 @@
+"""Die zwei Abfragen der Etagen-Ansicht (Entwurf 01.12.2026, Baustufe A).
+
+    GET /api/decision_graph/etagen            je Satz eine Zeile, Zeitfenster bis sieben Tage
+    GET /api/decision_graph/satz/{trace_id}   ein Satz mit Plan, Schritten und Werkzeugaufrufen
+
+Gegen den Spiegel im Speicher, ohne Neo4j. Der Abfragetext fuer Neo4j ist nur gegen den echten
+Graphen pruefbar; das steht in der Uebergabe. Alle Saetze und Namen sind erfunden.
+"""
+from __future__ import annotations
+
+import json
+import sys
+import time
+from pathlib import Path
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from core import decision_graph as dgmod  # noqa: E402
+from core import entscheidung_graph as eg  # noqa: E402
+from web.routers import introspection as intro  # noqa: E402
+
+ANSICHT = {"Sec-Fetch-Site": "same-origin"}
+SCHLUESSEL = {
+    "trace_id", "ts", "reiter", "laenge", "text", "weg", "stufe", "etage", "ausgang", "ok", "dauer_ms",
+    "bereich", "bereich_quelle", "faehigkeit", "schritte", "stufen_etage", "stufen_station", "stufen_ms",
+    "urteil", "soll_bereich", "wusste", "eingabe_art", "kontext_hinweise", "rueckmeldung",
+    "rueckmeldung_laenge", "plan_id", "hop_anzahl", "hop_ms",
+}
+
+
+@pytest.fixture(autouse=True)
+def _ohne_neo4j(monkeypatch):
+    monkeypatch.delenv("DECISION_GRAPH_TEXT", raising=False)
+    monkeypatch.delenv("DECISION_GRAPH_HOSTS", raising=False)
+    monkeypatch.setattr(dgmod, "ENABLED", False)
+
+
+def _eintrag(spur: str, ts: float, **mehr):
+    e = eg.eintrag_bauen({"trace_id": spur, "final_text": "erfundene Antwort", "ok": True, "weg": "ideen"},
+                         satz="erfundener Satz " + spur, reiter="ideas", laenge=24, dauer_ms=800)
+    e["ts"] = ts
+    e.update(mehr)
+    return e
+
+
+def _dg_mit(*eintraege) -> dgmod.DecisionGraph:
+    dg = dgmod.DecisionGraph()
+    for e in eintraege:
+        dg.upsert_entscheidung(e)
+    return dg
+
+
+def _client(dg, host: str = "localhost:5000") -> TestClient:
+    app = FastAPI()
+    app.include_router(intro.router)
+    app.state.decision_graph = dg
+    return TestClient(app, base_url=f"http://{host}")
+
+
+# ── Zeilen aus dem Graphen ───────────────────────────────────────────────────────────────
+
+def test_zeilen_haben_genau_die_vereinbarten_schluessel():
+    zeile = _dg_mit(_eintrag("a0000001", time.time())).etagen_zeilen(0.0)["zeilen"][0]
+    assert set(zeile) == SCHLUESSEL
+
+
+def test_zeile_traegt_etage_ausgang_bereich_ohne_vorsatz_und_rueckmeldung():
+    zeile = _dg_mit(_eintrag("a0000001", time.time(), bereich="ideas")).etagen_zeilen(0.0)["zeilen"][0]
+    assert zeile["trace_id"] == "a0000001" and zeile["bereich"] == "ideas"
+    assert zeile["etage"] == eg.etage_aus(zeile["stufe"], zeile["weg"])
+    assert zeile["ausgang"] == eg.ausgang_aus(zeile["weg"], zeile["ok"])
+    assert (zeile["rueckmeldung"], zeile["rueckmeldung_laenge"]) == ("erfundene Antwort", 17)
+    assert zeile["text"] == "erfundener Satz a0000001"
+
+
+def test_fenster_und_reihenfolge():
+    jetzt = time.time()
+    dg = _dg_mit(_eintrag("a0000001", jetzt - 7200), _eintrag("a0000002", jetzt - 60),
+                 _eintrag("a0000003", jetzt - 600))
+    assert [z["trace_id"] for z in dg.etagen_zeilen(jetzt - 3600)["zeilen"]] == ["a0000002", "a0000003"]
+
+
+def test_spiegel_nennt_keine_gesamtzahl():
+    out = _dg_mit(_eintrag("a0000001", time.time())).etagen_zeilen(0.0)
+    assert out["quelle"] == "spiegel" and out["gesamt"] is None
+
+
+def test_limit_behaelt_die_neuesten():
+    jetzt = time.time()
+    dg = _dg_mit(*[_eintrag(f"a000001{i}", jetzt - i) for i in range(5)])
+    assert [z["trace_id"] for z in dg.etagen_zeilen(0.0, limit=2)["zeilen"]] == ["a0000010", "a0000011"]
+
+
+def test_schritte_eines_alten_satzes_kommen_als_summe():
+    dg = _dg_mit(_eintrag("a0000001", time.time(), plan_id="plan_abcdef12"))
+    dg.upsert_plan("plan_abcdef12", "erfundener Satz", ok=True, hop_count=2)
+    dg.upsert_hop("plan_abcdef12", "s1", capability="kontakt_suchen", target="mcp:x", ok=True, elapsed_s=0.4)
+    dg.upsert_hop("plan_abcdef12", "s2", capability="mail_entwurf", target="mcp:x", ok=True, elapsed_s=0.9)
+    zeile = dg.etagen_zeilen(0.0)["zeilen"][0]
+    assert (zeile["hop_anzahl"], zeile["hop_ms"]) == (2, 1300)
+
+
+def test_ohne_plan_gibt_es_keine_schritt_summe():
+    zeile = _dg_mit(_eintrag("a0000001", time.time())).etagen_zeilen(0.0)["zeilen"][0]
+    assert (zeile["hop_anzahl"], zeile["hop_ms"]) == (0, None)
+
+
+# ── Antwort der Route ────────────────────────────────────────────────────────────────────
+
+def test_antwort_ohne_texterlaubnis_hat_weder_satz_noch_rueckmeldung():
+    daten = _dg_mit(_eintrag("a0000001", time.time())).etagen_zeilen(0.0)
+    out = intro.etagen_antwort(daten, darf_text=False, fenster_s=86400, verbunden=False)
+    assert out["text_ausgeblendet"] is True
+    assert "erfunden" not in json.dumps(out, ensure_ascii=False)
+    assert out["zeilen"][0]["rueckmeldung_laenge"] == 17 and out["zeilen"][0]["laenge"] == 24
+    assert set(out["zeilen"][0]) == SCHLUESSEL
+
+
+def test_antwort_mit_texterlaubnis_zeigt_beides_und_zaehlt_ehrlich():
+    zeilen = _dg_mit(_eintrag("a0000001", time.time())).etagen_zeilen(0.0)["zeilen"]
+    out = intro.etagen_antwort({"quelle": "neo4j", "gesamt": 6120, "zeilen": zeilen},
+                               darf_text=True, fenster_s=604800, verbunden=True)
+    assert (out["gesamt"], out["geliefert"], out["connected"], out["quelle"]) == (6120, 1, True, "neo4j")
+    assert out["text_ausgeblendet"] is False and out["fenster_s"] == 604800
+    assert out["zeilen"][0]["text"].startswith("erfundener Satz")
+    assert out["zeilen"][0]["rueckmeldung"] == "erfundene Antwort"
+
+
+def test_kennung_mit_inhalt_wird_ausserhalb_undurchsichtig():
+    daten = _dg_mit(_eintrag("Kunde Mustermann", time.time())).etagen_zeilen(0.0)
+    out = intro.etagen_antwort(daten, darf_text=False, fenster_s=86400, verbunden=False)
+    assert "Mustermann" not in json.dumps(out, ensure_ascii=False)
+
+
+def test_antwort_vertraegt_kaputte_daten():
+    out = intro.etagen_antwort(None, darf_text=True, fenster_s=3600, verbunden=False)
+    assert out["zeilen"] == [] and out["geliefert"] == 0 and out["gesamt"] is None
+
+
+def test_route_liefert_mit_ansicht_kopf_den_text():
+    r = _client(_dg_mit(_eintrag("a0000001", time.time()))).get("/api/decision_graph/etagen", headers=ANSICHT)
+    assert r.status_code == 200
+    daten = r.json()
+    assert daten["fenster_s"] == 86400 and daten["geliefert"] == 1 and daten["connected"] is False
+    assert daten["zeilen"][0]["text"] == "erfundener Satz a0000001"
+
+
+@pytest.mark.parametrize("anfrage, fenster", [
+    ("seit_s=99999999&limit=999999", 604800), ("seit_s=1", 60), ("seit_s=3600", 3600), ("seit_s=unsinn", 86400),
+])
+def test_route_begrenzt_fenster_und_limit(anfrage, fenster):
+    r = _client(_dg_mit(_eintrag("a0000001", time.time()))).get(f"/api/decision_graph/etagen?{anfrage}",
+                                                                headers=ANSICHT)
+    assert r.status_code == 200 and r.json()["fenster_s"] == fenster
+
+
+def test_route_ohne_ansicht_kopf_blendet_text_aus():
+    r = _client(_dg_mit(_eintrag("a0000001", time.time()))).get("/api/decision_graph/etagen")
+    assert r.json()["text_ausgeblendet"] is True and "erfunden" not in r.text
+
+
+def test_route_von_fremdem_host_blendet_text_aus():
+    r = _client(_dg_mit(_eintrag("a0000001", time.time())), host="fremd.example:5000").get(
+        "/api/decision_graph/etagen", headers=ANSICHT)
+    assert "erfunden" not in r.text
+
+
+def test_route_meldet_einen_fehler_ohne_inhalt(monkeypatch):
+    def kaputt(*_a, **_k):
+        raise RuntimeError("erfundener Satz im Fehlertext")
+
+    monkeypatch.setattr(dgmod.DecisionGraph, "etagen_zeilen", kaputt)
+    r = _client(_dg_mit(_eintrag("a0000001", time.time()))).get("/api/decision_graph/etagen", headers=ANSICHT)
+    assert r.status_code == 503 and "erfunden" not in r.text
+
+
+def test_route_ohne_graph():
+    app = FastAPI()
+    app.include_router(intro.router)
+    r = TestClient(app, base_url="http://localhost:5000").get("/api/decision_graph/etagen", headers=ANSICHT)
+    assert r.status_code == 200 and r.json()["zeilen"] == [] and r.json()["connected"] is False
+
+
+def test_messlatte_zaehlt_saetze_mit_entscheidung():
+    dg = _dg_mit(_eintrag("a0000001", time.time()))
+    assert len(dg.entscheidungen_messlatte(0.0)["zeilen"]) == 1
+    assert "(s:Satz)-[:ENTSCHIEDEN_DURCH]->(e:Entscheidung)" in _quelltext_messlatte()
+
+
+def _quelltext_messlatte() -> str:
+    import inspect
+
+    return inspect.getsource(dgmod.DecisionGraph.entscheidungen_messlatte)
+
+
+# ── Ein Satz mit seinem Baum ─────────────────────────────────────────────────────────────
+
+def _dg_mit_plan() -> dgmod.DecisionGraph:
+    dg = _dg_mit(_eintrag("a0000001", time.time(), plan_id="plan_abcdef12"))
+    dg.upsert_plan("plan_abcdef12", "erfundener Satz", ok=False, hop_count=2)
+    dg.upsert_hop("plan_abcdef12", "s2", capability="mail_entwurf", target="mcp:x", ok=False, elapsed_s=0.9)
+    dg.upsert_hop("plan_abcdef12", "s1", capability="kontakt_suchen", target="mcp:x", ok=True, elapsed_s=0.4)
+    dg.upsert_tool_calls("plan_abcdef12:s2", [
+        {"seq": 0, "tool": "entwurf_schreiben", "elapsed_ms": 700, "incomplete": True,
+         "approval_status": "requested", "risk_level": "heikel",
+         "input": {"an": "erfundener Empfaenger"}, "result": {"text": "erfundener Entwurf"}}])
+    return dg
+
+
+def test_baum_eines_satzes_mit_plan_und_schritten_in_reihenfolge():
+    baum = _dg_mit_plan().satz_baum("a0000001")
+    assert set(baum) == {"zeile", "plan", "schritte", "bereichs_spur"}
+    assert baum["zeile"]["trace_id"] == "a0000001" and set(baum["zeile"]) == SCHLUESSEL
+    assert baum["plan"] == {"id": "plan_abcdef12", "ok": False, "hop_count": 2, "ts": baum["plan"]["ts"]}
+    assert [(s["step_id"], s["capability"], s["ok"]) for s in baum["schritte"]] == [
+        ("s1", "kontakt_suchen", True), ("s2", "mail_entwurf", False)]
+    assert baum["schritte"][0]["elapsed_s"] == 0.4 and baum["schritte"][0]["werkzeuge"] == []
+    assert baum["bereichs_spur"] is None
+
+
+def test_werkzeuge_nur_mit_gespeicherten_kennzahlen_nie_mit_eingabe_oder_ergebnis():
+    (werkzeug,) = _dg_mit_plan().satz_baum("a0000001")["schritte"][1]["werkzeuge"]
+    assert set(werkzeug) == {"tool", "kind", "mcp_server", "elapsed_ms", "incomplete", "approval_status",
+                             "risk_level"}
+    assert (werkzeug["tool"], werkzeug["incomplete"], werkzeug["approval_status"], werkzeug["risk_level"]) == (
+        "entwurf_schreiben", True, "requested", "heikel")
+    assert "erfunden" not in json.dumps(werkzeug, ensure_ascii=False)
+
+
+def test_baum_ohne_plan_hat_keine_schritte():
+    baum = _dg_mit(_eintrag("a0000002", time.time())).satz_baum("a0000002")
+    assert baum["plan"] is None and baum["schritte"] == []
+
+
+def test_unbekannter_satz():
+    assert dgmod.DecisionGraph().satz_baum("a0000009") is None
+
+
+@pytest.mark.parametrize("kennung, status", [
+    ("a0000001", 200), ("a0000009", 404), ("x" * 80, 400), ("Kunde%20Mustermann", 400), ("a..b0001", 400),
+    # Ein Schraegstrich in der Kennung trifft gar keine Route: 404 vom Rahmenwerk, ohne Inhalt.
+    ("..%2F..", 404),
+])
+def test_route_satz_status(kennung, status):
+    r = _client(_dg_mit_plan()).get(f"/api/decision_graph/satz/{kennung}", headers=ANSICHT)
+    assert r.status_code == status
+
+
+def test_route_satz_mit_ansicht_kopf_zeigt_text_und_rueckmeldung():
+    daten = _client(_dg_mit_plan()).get("/api/decision_graph/satz/a0000001", headers=ANSICHT).json()
+    assert daten["text_ausgeblendet"] is False
+    assert daten["zeile"]["text"] == "erfundener Satz a0000001"
+    assert daten["zeile"]["rueckmeldung"] == "erfundene Antwort"
+    assert [s["capability"] for s in daten["schritte"]] == ["kontakt_suchen", "mail_entwurf"]
+
+
+def test_route_satz_ohne_ansicht_kopf_hat_keinen_text():
+    r = _client(_dg_mit_plan()).get("/api/decision_graph/satz/a0000001")
+    assert r.status_code == 200 and r.json()["text_ausgeblendet"] is True
+    assert "erfunden" not in r.text
+
+
+def test_route_satz_meldet_einen_fehler_ohne_inhalt(monkeypatch):
+    def kaputt(*_a, **_k):
+        raise RuntimeError("erfundener Satz im Fehlertext")
+
+    monkeypatch.setattr(dgmod.DecisionGraph, "satz_baum", kaputt)
+    r = _client(_dg_mit_plan()).get("/api/decision_graph/satz/a0000001", headers=ANSICHT)
+    assert r.status_code == 503 and "erfunden" not in r.text
+
+
+def test_route_satz_ohne_graph():
+    app = FastAPI()
+    app.include_router(intro.router)
+    r = TestClient(app, base_url="http://localhost:5000").get("/api/decision_graph/satz/a0000001", headers=ANSICHT)
+    assert r.status_code == 404
+
+
+# ── Nachbesserung nach dem Gegenlesen (01.12.2026): ausserhalb der Ansicht nur Erlaubtes ──
+
+def test_bereich_reiter_und_soll_mit_inhalt_gehen_ausserhalb_nicht_hinaus():
+    daten = _dg_mit(_eintrag("a0000001", time.time(), bereich="Erfundener Name GmbH",
+                             reiter="Kunde Mustermann")).etagen_zeilen(0.0)
+    daten["zeilen"][0]["soll_bereich"] = "Noch ein Name"
+    out = intro.etagen_antwort(daten, darf_text=False, fenster_s=86400, verbunden=False)
+    zeile = out["zeilen"][0]
+    assert (zeile["bereich"], zeile["reiter"], zeile["soll_bereich"]) == (None, None, "")
+    assert "Name" not in json.dumps(out, ensure_ascii=False) and "Mustermann" not in json.dumps(out, ensure_ascii=False)
+    assert set(zeile) == SCHLUESSEL
+
+
+def test_kennungen_in_der_ueblichen_form_bleiben_ausserhalb_erhalten():
+    daten = _dg_mit(_eintrag("a0000001", time.time(), bereich="ideas")).etagen_zeilen(0.0)
+    zeile = intro.etagen_antwort(daten, darf_text=False, fenster_s=86400, verbunden=False)["zeilen"][0]
+    assert (zeile["bereich"], zeile["reiter"]) == ("ideas", "ideas")
+
+
+def test_unbekannte_felder_einer_zeile_gehen_ausserhalb_nicht_hinaus():
+    daten = _dg_mit(_eintrag("a0000001", time.time())).etagen_zeilen(0.0)
+    daten["zeilen"][0]["spaeter_dazugekommen"] = "erfundener Inhalt"
+    zeile = intro.etagen_antwort(daten, darf_text=False, fenster_s=86400, verbunden=False)["zeilen"][0]
+    assert set(zeile) == SCHLUESSEL
+
+
+def test_schritt_kennungen_werden_ausserhalb_immer_ersetzt():
+    dg = _dg_mit(_eintrag("a0000001", time.time(), plan_id="plan_abcdef12"))
+    dg.upsert_plan("plan_abcdef12", "erfundener Satz", ok=True, hop_count=2)
+    dg.upsert_hop("plan_abcdef12", "mail_an_mustermann", capability="mail_entwurf", target="mcp:x", ok=True, elapsed_s=0.4)
+    dg.upsert_hop("plan_abcdef12", "s2", capability="kontakt_suchen", target="mcp:x", ok=True, elapsed_s=0.2)
+    out = intro.satz_antwort(dg.satz_baum("a0000001"), darf_text=False)
+    assert sorted(s["step_id"] for s in out["schritte"]) == ["s1", "s2"]
+    assert "mustermann" not in json.dumps(out, ensure_ascii=False)
+
+
+def test_baum_ausserhalb_hat_nur_bekannte_schluessel_und_keine_bereichs_spur():
+    baum = _dg_mit_plan().satz_baum("a0000001")
+    baum["bereichs_spur"] = {"schritte": [{"meldung": "erfundene Meldung des Agenten"}]}
+    baum["spaeter_dazugekommen"] = "erfundener Inhalt"
+    out = intro.satz_antwort(baum, darf_text=False)
+    assert set(out) == {"zeile", "plan", "schritte", "bereichs_spur", "text_ausgeblendet"}
+    assert out["bereichs_spur"] is None and "erfunden" not in json.dumps(out, ensure_ascii=False)
+    assert set(out["schritte"][0]) == {"step_id", "capability", "target", "ok", "elapsed_s", "werkzeuge"}
+    assert set(out["schritte"][1]["werkzeuge"][0]) == {"tool", "kind", "mcp_server", "elapsed_ms", "incomplete",
+                                                       "approval_status", "risk_level"}
+
+
+def test_baum_in_der_ansicht_bleibt_vollstaendig():
+    baum = _dg_mit_plan().satz_baum("a0000001")
+    baum["bereichs_spur"] = {"stand": "fertig"}
+    out = intro.satz_antwort(baum, darf_text=True)
+    assert out["bereichs_spur"] == {"stand": "fertig"} and out["schritte"][0]["step_id"] == "s1"
+
+
+def test_kennung_mit_zeilenende_ist_keine_gueltige_form():
+    assert intro._SPUR_FORM.fullmatch("a0000001\n") is None

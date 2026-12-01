@@ -1,5 +1,10 @@
 // Etagen-Ansicht der Entscheidungen (Plan 28.11.2026, Baustufe A): die Seite.
 //   Hoehe = Stufe (Etage), Breite = Art des Wegs (Spur), Tiefe = Bereich (Bahn).
+// Seit dem Entwurf vom 01.12.2026 drei Stufen auf einer Buehne:
+//   1 Etagen in 3D  ->  2 ein Weg flach (alle Saetze, die ihn nahmen)  ->  3 ein Satz flach.
+// Die Ansicht laedt ihre Daten selbst (/api/decision_graph/etagen, bis sieben Tage) und sagt in
+// der Leiste, wie viele Saetze sie zeigt und wie viele fehlen. Die flachen Stufen zeichnet
+// etagen-flach.js als HTML-Text.
 // three.js wird erst beim ersten Oeffnen geladen und beim Schliessen wieder freigegeben.
 // Gezeichnet wird nur bei Aenderung (Drehen, neue Daten, Auswahl), nie dauernd.
 // Ohne three.js oder ohne WebGL bleibt die Liste rechts benutzbar.
@@ -8,12 +13,10 @@
   const L = window.EtagenLogik;
   const BASIS = '/static/etagen/';
   const BREITE = 760, TIEFE = 330, ABSTAND = 74, MAX_STRAENGE = 150;
-  const FENSTER = [[900, 'letzte 15 min'], [3600, 'letzte Stunde'], [21600, 'letzte 6 Stunden'],
-                   [0, 'alle geladenen']];
+  const TAKT_KURZ_MS = 15000, TAKT_LANG_MS = 60000;   // Auffrischen: bis 6 Stunden / ab 24 Stunden
   const BLICKE = { schraeg: [620, 420, 1250], vorn: [0, 0, 1650], seite: [1650, 0, 0.1], oben: [0, 1650, 0.1] };
 
   let z = null;          // Zustand der offenen Ansicht
-  let letzteAntwort = null;
   let stilDa = false;
 
   function esc(s) {
@@ -51,6 +54,29 @@
       .etg-seite a { color:#7fb7ff; cursor:pointer; }
       .etg-fuss { position:absolute; left:10px; bottom:6px; color:#6f7b8c; font-size:10px; }
       .etg-hinweis { position:absolute; top:50%; left:50%; transform:translate(-50%,-50%); color:#8894a6; text-align:center; }
+      .etg-stand { color:#ffb74d; }
+      .etg-flach { position:absolute; inset:74px 0 0 0; overflow:auto; padding:6px 16px 20px; display:none; background:#0b0f17; }
+      .etg-flach a { color:#7fb7ff; cursor:pointer; }
+      .etg-flach h3 { margin:8px 0 4px; font-size:14px; }
+      .etg-flach h4 { margin:0 0 4px; font-size:12px; color:#b7c2d0; }
+      .etg-kette { margin:6px 0 10px; color:#b7c2d0; }
+      .etg-gedaempft { opacity:.55; }
+      .etg-flach-tabelle { width:100%; border-collapse:collapse; }
+      .etg-flach-tabelle th { text-align:left; font-weight:600; font-size:11px; color:#9fb0c4; padding:4px 6px; border-bottom:1px solid #223044; position:sticky; top:0; background:#0b0f17; }
+      .etg-flach-tabelle td { padding:6px; border-top:1px solid #1f2b3b; vertical-align:top; min-width:64px; }
+      .etg-flach-tabelle td.etg-satz { min-width:260px; max-width:420px; }
+      .etg-flach-tabelle tr[data-b] { cursor:pointer; }
+      .etg-flach-tabelle tr[data-b]:hover { background:#141d2a; }
+      .etg-mittel td { color:#9fb0c4; background:#0f1622; }
+      .etg-balken { height:5px; border-radius:2px; margin-bottom:3px; }
+      .etg-rueck { color:#c9d3df; margin-top:3px; }
+      .etg-mehr { display:inline-block; margin-top:10px; }
+      .etg-kaesten { display:flex; flex-wrap:wrap; align-items:flex-start; gap:6px; margin:12px 0; }
+      .etg-kasten { border:1px solid #2b3a50; border-radius:6px; padding:6px 9px; background:#111824; max-width:240px; }
+      .etg-kasten.etg-rot { border:2px solid #ef5350; background:#2a1516; }
+      .etg-pfeil { color:#5d6b7d; padding-top:8px; }
+      .etg-werkzeug { color:#9fb0c4; font-size:11px; margin-top:3px; }
+      .etg-block { margin:12px 0; padding:8px 10px; border:1px solid #223044; border-radius:6px; max-width:760px; }
     `;
     document.head.appendChild(el);
   }
@@ -76,7 +102,7 @@
     wurzel.className = 'etg';
     wurzel.innerHTML =
       '<div class="etg-links"><div class="etg-buehne"></div><div class="etg-schilder"></div>' +
-      '<div class="etg-hinweis"></div><div class="etg-leiste"></div>' +
+      '<div class="etg-hinweis"></div><div class="etg-flach"></div><div class="etg-leiste"></div>' +
       '<div class="etg-fuss">Höhe = Stufe · Breite = Art des Wegs · Tiefe = Bereich · Ziehen dreht, Rad zoomt, Klick wählt</div></div>' +
       '<div class="etg-seite"></div>';
     behaelter.appendChild(wurzel);
@@ -84,14 +110,18 @@
       behaelter, wurzel, drei: null,
       buehne: wurzel.querySelector('.etg-buehne'), schilder: wurzel.querySelector('.etg-schilder'),
       hinweis: wurzel.querySelector('.etg-hinweis'), seite: wurzel.querySelector('.etg-seite'),
-      gebuendelt: true, seitS: 0, arten: new Set(Object.keys(L.ARTEN)), ausgang: '',
+      flach: wurzel.querySelector('.etg-flach'), fuss: wurzel.querySelector('.etg-fuss'),
+      gebuendelt: true, seitS: 86400, arten: new Set(Object.keys(L.ARTEN)), ausgang: '',
       gruppeKey: null, befehlId: null, signatur: null,
+      stufe: 1, sichtbar: 200, baum: null, baumSpur: null,      // 1 Etagen, 2 Weg flach, 3 Satz flach
+      antwort: null, ladeFehler: '', zeitgeber: null,
       mess: null, tafel: false, falschOffen: false,     // Messlatte: Zahlen, Tafel offen, Soll-Wahl offen
       alle: [], befehle: [], gruppen: [], straenge: [], feste: [], wahl: [], bildOffen: false,
     };
     leiste();
     messLaden();
-    if (letzteAntwort) daten(letzteAntwort);
+    laden();
+    takten();
     const meins = z;
     try {
       await skript('three.min.js');
@@ -106,6 +136,7 @@
 
   function schliessen() {
     if (!z) return;
+    if (z.zeitgeber) clearInterval(z.zeitgeber);
     const d = z.drei;
     if (d) {
       d.beobachter.disconnect();
@@ -155,9 +186,10 @@
       d.maus.set((e.clientX - r.left) / r.width * 2 - 1, -(e.clientY - r.top) / r.height * 2 + 1);
       d.strahl.setFromCamera(d.maus, d.kamera);
       const treffer = d.strahl.intersectObjects(d.strangGruppe.children.filter(m => m.material.opacity > 0.1))[0];
-      z.gruppeKey = treffer ? treffer.object.userData.gruppe.key : null;
-      z.befehlId = treffer && treffer.object.userData.befehl ? treffer.object.userData.befehl.id : null;
-      hervorheben(); seiteZeigen();
+      if (!treffer) { z.gruppeKey = null; z.befehlId = null; hervorheben(); seiteZeigen(); return; }
+      const einzeln = treffer.object.userData.befehl;
+      if (einzeln) satzOeffnen(einzeln.id, treffer.object.userData.gruppe.key);
+      else wegOeffnen(treffer.object.userData.gruppe.key);
     });
     groesse();
   }
@@ -203,25 +235,76 @@
   const hoehe = id => ((L.ETAGEN.length - 1) / 2 - L.ETAGEN.findIndex(e => e.id === id)) * ABSTAND;
 
   // ── Daten ─────────────────────────────────────────────────────────────
-  function daten(antwort) {
-    letzteAntwort = antwort;
+  // Die Seite reichte frueher die Antwort von /api/decision_graph/query herein (hoechstens die 50
+  // neuesten Saetze von heute). Die Ansicht laedt jetzt selbst; der Aufruf bleibt ohne Wirkung.
+  function daten() {}
+
+  // Der Name gilt fuer das Fenster der geladenen Antwort, nicht fuer das gerade ausgewaehlte.
+  const fensterName = () => (z.antwort ? L.fensterNameAus(z.antwort.fenster_s) : L.fensterNameAus(z.seitS));
+
+  // erzwungen: der Betreiber hat es ausgeloest (Fenster gewechselt, "Neu laden", "Zurueck").
+  // Sonst ist es der Takt; dessen Antwort wird in Stufe 2 und 3 verworfen.
+  async function laden(erzwungen) {
+    const meins = z;
+    if (!meins) return;
+    const seit = meins.seitS;
+    let antwort = null, fehler = '';
+    try {
+      const r = await fetch('/api/decision_graph/etagen?seit_s=' + seit + '&limit=2000');
+      if (!r.ok) throw new Error(String(r.status));
+      antwort = await r.json();
+    } catch (e) {
+      fehler = /^\d+$/.test(e.message) ? e.message : 'keine Verbindung';
+    }
+    if (z !== meins) return;                                         // inzwischen geschlossen
+    // Antwort oder Fehler einer Anfrage fuer ein inzwischen abgewaehltes Fenster: verwerfen.
+    if (antwort ? !L.antwortPasst(antwort, meins.seitS) : seit !== meins.seitS) return;
+    if (z.stufe > 1 && !erzwungen) return;                           // nicht unter den Haenden neu zeichnen
+    if (antwort) {
+      z.antwort = antwort; z.ladeFehler = '';
+      z.alle = L.befehleAusZeilen(antwort);
+      z.textAus = !!antwort.text_ausgeblendet;
+    } else {
+      // Die Meldung steht anstelle der Ansicht: keine alten Daten unter einer neuen Beschriftung.
+      z.ladeFehler = fehler; z.antwort = null; z.alle = [];
+    }
+    const signatur = z.seitS + '|' + z.ladeFehler + '|' +
+      (z.antwort ? z.antwort.gesamt + '/' + z.antwort.geliefert + '/' + z.antwort.connected : '') + '|' +
+      z.alle.map(b => b.id + ':' + b.ok + ':' + b.dauerMs + ':' + b.bereich + ':' + b.urteil + ':' + b.sollBereich).join(',');
+    if (signatur !== z.signatur) { z.signatur = signatur; neuZeichnen(false); } else zaehlen();
+  }
+
+  // Auffrischen nur in Stufe 1 und nur, wenn die Seite sichtbar ist. In Stufe 2 und 3 wird nicht
+  // unter den Haenden neu sortiert; neue Saetze erscheinen nach "Zurueck".
+  function takten() {
     if (!z) return;
-    z.alle = L.befehleAus(antwort);
-    z.textAus = !!(antwort && antwort.text_ausgeblendet);
-    const signatur = z.alle.map(b => b.id + ':' + b.ok + ':' + b.dauerMs + ':' + b.bereich + ':' + b.urteil + ':' + b.sollBereich).join(',');
-    if (signatur !== z.signatur || z.seitS) { z.signatur = signatur; neuZeichnen(false); }
+    if (z.zeitgeber) clearInterval(z.zeitgeber);
+    z.zeitgeber = setInterval(() => {
+      if (z && z.stufe === 1 && document.visibilityState === 'visible') laden();
+    }, z.seitS <= 21600 ? TAKT_KURZ_MS : TAKT_LANG_MS);
+  }
+
+  // Die Zeile in der Leiste: was gezeigt wird und was fehlt.
+  function zaehlen() {
+    if (!z) return;
+    const zahl = z.wurzel.querySelector('.etg-zahl'), stand = z.wurzel.querySelector('.etg-stand');
+    if (zahl) zahl.textContent = z.ladeFehler ? ''
+      : (z.antwort ? L.zaehlText(z.antwort, z.befehle, z.gruppen, fensterName()) : 'lädt …');
+    if (stand) stand.textContent = L.ladeMeldung(z.ladeFehler);
   }
 
   function neuZeichnen(erzwingen) {
     if (!z) return;
-    z.befehle = L.filtern(z.alle, { seitS: z.seitS, arten: z.arten, ausgang: z.ausgang });
+    // Das Zeitfenster kommt aus der Abfrage; hier wird nur noch nach Art und Ausgang gefiltert.
+    z.befehle = L.filtern(z.alle, { arten: z.arten, ausgang: z.ausgang });
     z.gruppen = L.buendeln(z.befehle);
     if (z.gruppeKey && !z.gruppen.some(g => g.key === z.gruppeKey)) z.gruppeKey = null;
     if (z.befehlId && !z.befehle.some(b => b.id === z.befehlId)) z.befehlId = null;
-    const zahl = z.wurzel.querySelector('.etg-zahl');
-    if (zahl) zahl.textContent = z.befehle.length + ' Befehle · ' + z.gruppen.length + ' verschiedene Wege';
-    z.hinweis.textContent = z.drei && !z.befehle.length ? 'Keine Befehle in dieser Auswahl.' : (z.drei ? '' : z.hinweis.textContent);
+    zaehlen();
+    z.hinweis.textContent = z.ladeFehler ? L.ladeMeldung(z.ladeFehler)
+      : (z.drei && !z.befehle.length ? (z.antwort ? 'Keine Sätze in dieser Auswahl.' : 'lädt …') : (z.drei ? '' : z.hinweis.textContent));
     if (z.drei) szeneBauen();
+    flachZeigen();
     seiteZeigen();
   }
 
@@ -340,7 +423,7 @@
       s.innerHTML = eintraege.map(e => '<option value="' + esc(e[0]) + '">' + esc(e[1]) + '</option>').join('');
       s.value = String(wert); s.onchange = () => beiWechsel(s.value); box.appendChild(s);
     };
-    wahl(FENSTER, 0, v => { z.seitS = Number(v); neuZeichnen(true); }, 'Zeitfenster');
+    wahl(L.FENSTER, z.seitS, v => { z.seitS = Number(v); takten(); laden(true); }, 'Zeitfenster');
     wahl([['schraeg', 'Blick: schräg'], ['vorn', 'Blick: von vorn (Stufen)'], ['seite', 'Blick: von der Seite (Bereiche)'],
           ['oben', 'Blick: von oben (Grundriss)']], 'schraeg', blick, 'Fester Blick');
     wahl([['', 'Ausgang: alle']].concat(Object.keys(L.AUSGAENGE).map(k => [k, 'Ausgang: ' + L.AUSGAENGE[k].name])), '',
@@ -354,13 +437,17 @@
         k.className = z.arten.has(id) ? 'an' : 'aus'; neuZeichnen(true); };
       box.appendChild(k);
     });
+    const neu = document.createElement('button');
+    neu.textContent = 'Neu laden'; neu.title = 'Die Sätze des Zeitfensters jetzt neu holen';
+    neu.onclick = neuLaden; box.appendChild(neu);
     const zahl = document.createElement('span'); zahl.className = 'etg-zahl etg-klein'; box.appendChild(zahl);
+    const stand = document.createElement('span'); stand.className = 'etg-stand etg-klein'; box.appendChild(stand);
 
     const mess = document.createElement('button');
     mess.className = 'etg-mess';
     mess.title = 'Messlatte: wie oft das Gehirn richtig lag und wie lange die Etagen brauchen';
     mess.textContent = 'Messlatte';
-    mess.onclick = () => { z.tafel = !z.tafel; z.befehlId = null; if (z.tafel) messLaden(); hervorheben(); seiteZeigen(); };
+    mess.onclick = () => { z.tafel = !z.tafel; if (z.tafel) messLaden(); seiteZeigen(); };
     box.appendChild(mess);
   }
 
@@ -395,6 +482,7 @@
       if (!r.ok || !antwort.ok) throw new Error(antwort.error || ('Antwort ' + r.status));
       befehl.urteil = urteil; befehl.sollBereich = urteil === 'falsch' ? (sollBereich || '') : '';
       z.falschOffen = false; z.urteilMeldung = '';
+      z.signatur = null;                               // beim naechsten Laden neu zeichnen
       messLaden();
     } catch (e) {
       if (z !== meins) return;
@@ -483,8 +571,77 @@
     z.seite.querySelector('[data-tafel-zu]').onclick = () => { z.tafel = false; seiteZeigen(); };
   }
 
-  // ── Liste rechts ──────────────────────────────────────────────────────
-  function satzText(b) { return b.text ? '„' + esc(b.text) + '“' : '<span class="etg-klein">(Satztext ausgeblendet)</span>'; }
+  // ── Drei Stufen ───────────────────────────────────────────────────────
+  function wegOeffnen(key) {
+    z.gruppeKey = key; z.befehlId = null; z.tafel = false; z.sichtbar = 200;
+    stufeSetzen(2);
+  }
+
+  function satzOeffnen(befehlId, key) {
+    const befehl = z.befehle.find(b => b.id === befehlId);
+    if (key) z.gruppeKey = key;
+    z.befehlId = befehlId; z.tafel = false;
+    if (befehl && z.baumSpur !== befehl.spur) { z.baum = null; z.baumSpur = befehl.spur; baumLaden(befehl); }
+    stufeSetzen(3);
+  }
+
+  function zurueck() {
+    if (z.stufe === 3 && z.gruppeKey) { z.befehlId = null; stufeSetzen(2); return; }
+    z.befehlId = null; z.gruppeKey = null;
+    stufeSetzen(1);
+    laden(true);                                       // neue Saetze erscheinen nach "Zurueck"
+  }
+
+  function stufeSetzen(stufe) {
+    z.stufe = stufe;
+    const flach = stufe > 1;
+    z.flach.style.display = flach ? 'block' : 'none';
+    // Die 3D-Szene bleibt im Speicher und wird nur versteckt.
+    [z.buehne, z.schilder, z.hinweis, z.fuss].forEach(el => { if (el) el.style.display = flach ? 'none' : ''; });
+    if (!flach) groesse();
+    hervorheben(); flachZeigen(); seiteZeigen();
+  }
+
+  async function baumLaden(befehl) {
+    const meins = z;
+    let baum = null;
+    try {
+      const r = await fetch('/api/decision_graph/satz/' + encodeURIComponent(befehl.spur));
+      if (r.ok) baum = await r.json();
+    } catch (e) { baum = null; }
+    if (z !== meins || z.baumSpur !== befehl.spur) return;
+    z.baum = baum;
+    // Ein gescheitertes Laden wird nicht gemerkt: erneutes Oeffnen oder "Neu laden" versucht es wieder.
+    if (!baum) z.baumSpur = null;
+    if (z.stufe === 3) flachZeigen();
+  }
+
+  // Der flache Teil der Buehne: Stufe 2 oder 3 als HTML-Text aus etagen-flach.js.
+  function flachZeigen() {
+    if (!z || z.stufe === 1) return;
+    const jetztS = Date.now() / 1000;
+    if (!window.EtagenFlach) { z.flach.innerHTML = '<p class="etg-klein">Die flache Ansicht ist nicht geladen (etagen-flach.js).</p>'; return; }
+    if (z.stufe === 3) {
+      const befehl = gewaehlterBefehl();
+      z.flach.innerHTML = window.EtagenFlach.satz(befehl, befehl && z.baumSpur === befehl.spur ? z.baum : null, { jetztS });
+    } else {
+      z.flach.innerHTML = window.EtagenFlach.weg(gewaehlteGruppe(), { jetztS, fensterName: fensterName(), sichtbar: z.sichtbar });
+    }
+    const zu = z.flach.querySelector('[data-zurueck]');
+    if (zu) zu.onclick = zurueck;
+    z.flach.querySelectorAll('[data-b]').forEach(el => { el.onclick = () => satzOeffnen(el.dataset.b, null); });
+    const mehr = z.flach.querySelector('[data-mehr]');
+    if (mehr) mehr.onclick = () => { z.sichtbar += 200; flachZeigen(); };
+  }
+
+  function neuLaden() {
+    if (!z) return;
+    z.signatur = null; laden(true); messLaden();
+    const befehl = z.stufe === 3 ? gewaehlterBefehl() : null;
+    if (befehl) { z.baum = null; z.baumSpur = befehl.spur; baumLaden(befehl); }
+  }
+
+  // ── Leiste rechts ─────────────────────────────────────────────────────
   function vonNach(x) {
     const ziel = x.bereich || '';
     if (!ziel) return x.reiter ? 'aus ' + esc(x.reiter) : 'ohne Bereich';
@@ -511,44 +668,45 @@
     if (z.letzterBefehl !== (befehl ? befehl.id : null)) {     // anderer Befehl: Soll-Wahl schliessen
       z.letzterBefehl = befehl ? befehl.id : null; z.falschOffen = false; z.urteilMeldung = '';
     }
-    if (z.tafel && !befehl) { tafelZeigen(); return; }
-    if (befehl) {
-      const farbe = L.ARTEN[befehl.art].farbe;
-      z.seite.innerHTML = '<a data-zurueck>← zurück</a><h3 style="margin-top:10px">' + satzText(befehl) + '</h3>' +
-        '<div class="etg-klein">' + esc(L.alterText(befehl.ts, jetzt)) + ' · ' + vonNach(befehl) + ' · gesamt ' +
-        esc(L.dauerText(befehl.dauerMs)) + ' · <span style="color:' + farbe + '">' + esc(L.ARTEN[befehl.art].name) +
-        '</span> · Ausgang: ' + esc(L.AUSGAENGE[befehl.ausgang].name) + '</div>' + urteilBlock(befehl) +
-        wegTabelle(befehl.weg, farbe) + wissenBlock(befehl) +
+    if (z.tafel) { tafelZeigen(); return; }
+    // Stufe 3: das Urteil und was das Gehirn wusste; die Kette steht links auf der Buehne.
+    if (z.stufe === 3 && befehl) {
+      z.seite.innerHTML = '<h3>Zu diesem Satz</h3>' + urteilBlock(befehl) + wissenBlock(befehl) +
         (befehl.faehigkeit ? '<p class="etg-klein">Fähigkeit: ' + esc(befehl.faehigkeit) + '</p>' : '') +
-        (befehl.nurReiter ? '<p class="etg-klein">Der Bereich ist nur der Reiter; die Antwort nannte kein Ziel.</p>' : '') +
-        '<p class="etg-klein">' + (befehl.gemessen
-          ? 'Dauer je Stufe vom Gehirn gemessen. Die Prüfung läuft innerhalb der Ausführung und hat keine eigene Zeit.'
-          : 'Älterer Satz ohne Stufen-Protokoll: nur die entscheidende Etage ist bekannt, ohne Dauer je Stufe.') + '</p>';
-      z.seite.querySelector('[data-zurueck]').onclick = () => { z.befehlId = null; hervorheben(); seiteZeigen(); };
+        (befehl.nurReiter ? '<p class="etg-klein">Der Bereich ist nur der Reiter; die Antwort nannte kein Ziel.</p>' : '');
       urteilVerdrahten(befehl);
       return;
     }
-    const zeigen = gruppe ? [gruppe] : z.gruppen;
-    const mehr = !gruppe && z.gruppen.length > MAX_STRAENGE
+    // Stufe 2: Zahlen dieses Wegs; die Saetze stehen links auf der Buehne.
+    if (z.stufe === 2 && gruppe) {
+      const zeiten = gruppe.befehle.map(b => b.ts).filter(Boolean);
+      const u = L.urteilZahlen(gruppe);
+      z.seite.innerHTML = '<h3>Dieser Weg</h3><div class="etg-zeile" style="cursor:default"><span class="etg-punkt" style="background:' +
+        L.ARTEN[gruppe.art].farbe + '"></span><b>' + gruppe.befehle.length + '×</b> ' +
+        gruppe.weg.slice(1).filter(p => !p.ohneTreffer).map(p => esc(p.station)).join(' → ') +
+        '<div class="etg-klein">' + esc(L.ARTEN[gruppe.art].name) + ' · ' + vonNach(gruppe) + ' · ' +
+        esc(L.AUSGAENGE[gruppe.ausgang].name) + ' · im Mittel ' + esc(L.dauerText(gruppe.mittelMs)) + '</div></div>' +
+        (zeiten.length ? '<p class="etg-klein">Ältester Satz ' + esc(L.alterText(Math.min(...zeiten), jetzt)) +
+          ', neuester ' + esc(L.alterText(Math.max(...zeiten), jetzt)) + '.</p>' : '') +
+        '<p class="etg-klein">Deine Urteile: richtig ' + u.richtig + ' · falsch ' + u.falsch + ' · offen ' + u.offen + '</p>' +
+        (gruppe.befehle.some(b => b.gemessen)
+          ? '<div class="etg-klein" style="margin-top:8px">Mittlere Dauer je Stufe</div>' + wegTabelle(gruppe.weg, L.ARTEN[gruppe.art].farbe)
+          : '<p class="etg-klein">Ältere Sätze ohne Stufen-Protokoll: keine Dauer je Stufe.</p>');
+      return;
+    }
+    if (z.stufe > 1) { z.seite.innerHTML = '<p class="etg-klein">Nicht mehr in der Auswahl.</p>'; return; }
+    // Stufe 1: die Wege, haeufigste zuerst. Ein Klick oeffnet den ganzen Weg flach.
+    const mehr = z.gruppen.length > MAX_STRAENGE
       ? '<p class="etg-klein">Im Bild stehen die häufigsten ' + MAX_STRAENGE + ' Wege.</p>' : '';
-    z.seite.innerHTML = (gruppe ? '<a data-alle>← alle Wege</a>' : '<h3>Wege, häufigste zuerst</h3>') + mehr +
-      (zeigen.length ? '' : '<div class="etg-klein">Keine Befehle in dieser Auswahl.</div>') +
-      zeigen.map(g => '<div class="etg-zeile" data-g="' + z.gruppen.indexOf(g) + '"><span class="etg-punkt" style="background:' +
+    z.seite.innerHTML = '<h3>Wege, häufigste zuerst</h3><p class="etg-klein">Klick öffnet alle Sätze, die diesen Weg genommen haben.</p>' + mehr +
+      (z.gruppen.length ? '' : '<div class="etg-klein">' + esc(z.ladeFehler ? L.ladeMeldung(z.ladeFehler)
+        : (z.antwort ? 'Keine Sätze in dieser Auswahl.' : 'lädt …')) + '</div>') +
+      z.gruppen.map((g, i) => '<div class="etg-zeile" data-g="' + i + '"><span class="etg-punkt" style="background:' +
         L.ARTEN[g.art].farbe + '"></span><b>' + g.befehle.length + '×</b> ' + g.weg.slice(1).filter(p => !p.ohneTreffer).map(p => esc(p.station)).join(' → ') +
         '<div class="etg-klein">' + esc(L.ARTEN[g.art].name) + ' · ' + vonNach(g) + ' · ' + esc(L.AUSGAENGE[g.ausgang].name) +
-        ' · im Mittel ' + esc(L.dauerText(g.mittelMs)) + '</div></div>' +
-        (gruppe && g.befehle.some(b => b.gemessen)
-          ? '<div class="etg-klein" style="margin-top:8px">Mittlere Dauer je Stufe</div>' + wegTabelle(g.weg, L.ARTEN[g.art].farbe) +
-            '<div class="etg-klein" style="margin:10px 0 4px">Befehle in diesem Weg</div>' : '') +
-        (gruppe ? g.befehle.map(b => '<div class="etg-zeile" data-b="' + esc(b.id) + '">' + satzText(b) + '<div class="etg-klein">' +
-          esc(L.alterText(b.ts, jetzt)) + ' · ' + esc(L.dauerText(b.dauerMs)) + (b.faehigkeit ? ' · ' + esc(b.faehigkeit) : '') +
-          '</div></div>').join('') : '')).join('');
-    z.seite.querySelectorAll('[data-g]').forEach(el => { el.onclick = () => {
-      z.gruppeKey = z.gruppen[Number(el.dataset.g)].key; hervorheben(); seiteZeigen(); }; });
-    z.seite.querySelectorAll('[data-b]').forEach(el => { el.onclick = () => { z.befehlId = el.dataset.b; hervorheben(); seiteZeigen(); }; });
-    const alle = z.seite.querySelector('[data-alle]');
-    if (alle) alle.onclick = () => { z.gruppeKey = null; hervorheben(); seiteZeigen(); };
+        ' · im Mittel ' + esc(L.dauerText(g.mittelMs)) + '</div></div>').join('');
+    z.seite.querySelectorAll('[data-g]').forEach(el => { el.onclick = () => wegOeffnen(z.gruppen[Number(el.dataset.g)].key); });
   }
 
-  window.EtagenAnsicht = { oeffnen, schliessen, daten, offen: () => !!z };
+  window.EtagenAnsicht = { oeffnen, schliessen, daten, neuLaden, offen: () => !!z };
 })();

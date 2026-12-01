@@ -80,7 +80,53 @@
     return weg;
   }
 
-  // Befehle aus der Graph-Antwort. Jeder Befehl: Kopf-Daten und `weg` = Liste {etage, station, ms?, farbe?}.
+  // Ein Befehl aus Entscheidung, Satz und Bereich. Kopf-Daten und `weg` = Liste {etage, station, ms?, farbe?}.
+  // hopAnzahl/hopMs: Schritte des Plans (nur fuer aeltere Saetze ohne Stufen-Protokoll gebraucht).
+  function befehlBauen(id, e, satz, bereich, hopAnzahl, hopMs, freigabe) {
+    const reiter = String(e.reiter || satz.reiter || '');
+    const etage = ARTEN[e.etage] ? e.etage : 'unbekannt';
+    const station = String(e.stufe || e.weg || 'unbekannt');
+    const ausgang = AUSGAENGE[e.ausgang] ? e.ausgang : (e.ok === false ? 'fehler' : e.ok === true ? 'erledigt' : 'antwort');
+    const schritte = zahl(e.schritte) || 0;
+    const faehigkeit = String(e.faehigkeit || '');
+
+    // Baustufe B: das Gehirn liefert den Weg mit Dauer je Stufe. Aeltere Saetze haben ihn nicht;
+    // fuer sie wird der Weg wie in Baustufe A aus Stufe, Faehigkeit und Schritten gebaut.
+    let weg = wegAusProtokoll(e, ausgang), gemessen = !!weg;
+    if (!weg) {
+      weg = [{ etage: 'eingang', station: reiter || 'ohne Reiter' }];
+      weg.push({ etage: etage === 'unbekannt' ? 'einordnung' : etage, station });
+      if (faehigkeit || schritte > 0) {
+        weg.push({ etage: 'ausfuehrung', station: schritte > 1 ? schritte + ' Schritte' : (faehigkeit || '1 Schritt'),
+                   ms: hopAnzahl > 0 ? Math.round(hopMs || 0) : null });
+      }
+      if (freigabe) weg.push({ etage: 'pruefung', station: 'freigabe: ' + freigabe, farbe: FREIGABE_FARBE[freigabe] || '#ffd54f' });
+      weg.push({ etage: 'ergebnis', station: bereich ? bereich : AUSGAENGE[ausgang].name, farbe: AUSGAENGE[ausgang].farbe });
+    }
+
+    // Messlatte: Kennung des Satzes (fuer das Urteil) und das Urteil des Betreibers.
+    const spur = typeof satz.trace_id === 'string' && satz.trace_id ? satz.trace_id
+      : (String(id).indexOf('ent_') === 0 ? String(id).slice(4) : '');
+    return {
+      spur, urteil: e.urteil === 'richtig' || e.urteil === 'falsch' ? e.urteil : '',
+      sollBereich: String(e.soll_bereich || ''),
+      // Schritt 2b-0: welche Teile des Ereignisses das Gehirn hatte; null = nicht erfasst.
+      wusste: Array.isArray(e.wusste) ? e.wusste.filter(x => typeof x === 'string') : null,
+      eingabeArt: typeof e.eingabe_art === 'string' ? e.eingabe_art : '',
+      kontextHinweise: Array.isArray(e.kontext_hinweise) ? e.kontext_hinweise.filter(x => typeof x === 'string') : [],
+      gemessen,
+      id, ts: zahl(e.ts) || zahl(satz.ts) || 0, reiter, bereich, art: etage, station, ausgang,
+      text: typeof satz.intent === 'string' ? satz.intent : '',
+      // Rueckmeldung an den Nutzer (01.12.2026): Wortlaut nur in der lokalen Ansicht, sonst leer.
+      rueckmeldung: typeof e.rueckmeldung === 'string' ? e.rueckmeldung : '',
+      rueckmeldungLaenge: zahl(e.rueckmeldung_laenge),
+      faehigkeit, schritte, ok: typeof e.ok === 'boolean' ? e.ok : null,
+      dauerMs: zahl(e.dauer_ms), nurReiter: e.bereich_quelle === 'reiter' || e.bereich_quelle === 'keiner',
+      freigabe, weg,
+    };
+  }
+
+  // Befehle aus der Graph-Antwort (/api/decision_graph/query, hoechstens die 50 neuesten von heute).
   function befehleAus(antwort) {
     const knoten = {};
     ((antwort && antwort.nodes) || []).forEach(n => { if (n && n.data) knoten[n.data.id] = n.data; });
@@ -100,13 +146,6 @@
       const satz = knoten[satzZu[id]] || {};
       const bereichKnoten = knoten[bereichZu[id]];
       const bereich = bereichKnoten ? String(bereichKnoten.label || bereichKnoten.id || '') : '';
-      const reiter = String(e.reiter || satz.reiter || '');
-      const etage = ARTEN[e.etage] ? e.etage : 'unbekannt';
-      const station = String(e.stufe || e.weg || 'unbekannt');
-      const ausgang = AUSGAENGE[e.ausgang] ? e.ausgang : (e.ok === false ? 'fehler' : e.ok === true ? 'erledigt' : 'antwort');
-      const schritte = zahl(e.schritte) || 0;
-      const faehigkeit = String(e.faehigkeit || '');
-
       // Schritte und Freigaben des Plans, soweit die Antwort sie mitbringt.
       const hops = (hopsZu[planZu[id]] || []).map(h => knoten[h]).filter(Boolean);
       const hopMs = hops.reduce((s, h) => s + (zahl(h.elapsed_s) || 0) * 1000, 0);
@@ -115,41 +154,67 @@
         const status = knoten[w] && String(knoten[w].approval_status || '');
         if (status && status !== 'none' && (!freigabe || status === 'denied' || status === 'deny')) freigabe = status;
       }));
-
-      // Baustufe B: das Gehirn liefert den Weg mit Dauer je Stufe. Aeltere Saetze haben ihn nicht;
-      // fuer sie wird der Weg wie in Baustufe A aus Stufe, Faehigkeit und Schritten gebaut.
-      let weg = wegAusProtokoll(e, ausgang), gemessen = !!weg;
-      if (!weg) {
-        weg = [{ etage: 'eingang', station: reiter || 'ohne Reiter' }];
-        weg.push({ etage: etage === 'unbekannt' ? 'einordnung' : etage, station });
-        if (faehigkeit || schritte > 0) {
-          weg.push({ etage: 'ausfuehrung', station: schritte > 1 ? schritte + ' Schritte' : (faehigkeit || '1 Schritt'),
-                     ms: hops.length ? Math.round(hopMs) : null });
-        }
-        if (freigabe) weg.push({ etage: 'pruefung', station: 'freigabe: ' + freigabe, farbe: FREIGABE_FARBE[freigabe] || '#ffd54f' });
-        weg.push({ etage: 'ergebnis', station: bereich ? bereich : AUSGAENGE[ausgang].name, farbe: AUSGAENGE[ausgang].farbe });
-      }
-
-      // Messlatte: Kennung des Satzes (fuer das Urteil) und das Urteil des Betreibers.
-      const spur = typeof satz.trace_id === 'string' && satz.trace_id ? satz.trace_id
-        : (String(id).indexOf('ent_') === 0 ? String(id).slice(4) : '');
-      liste.push({
-        spur, urteil: e.urteil === 'richtig' || e.urteil === 'falsch' ? e.urteil : '',
-        sollBereich: String(e.soll_bereich || ''),
-        // Schritt 2b-0: welche Teile des Ereignisses das Gehirn hatte; null = nicht erfasst.
-        wusste: Array.isArray(e.wusste) ? e.wusste.filter(x => typeof x === 'string') : null,
-        eingabeArt: typeof e.eingabe_art === 'string' ? e.eingabe_art : '',
-        kontextHinweise: Array.isArray(e.kontext_hinweise) ? e.kontext_hinweise.filter(x => typeof x === 'string') : [],
-        gemessen,
-        id, ts: zahl(e.ts) || zahl(satz.ts) || 0, reiter, bereich, art: etage, station, ausgang,
-        text: typeof satz.intent === 'string' ? satz.intent : '',
-        faehigkeit, schritte, ok: typeof e.ok === 'boolean' ? e.ok : null,
-        dauerMs: zahl(e.dauer_ms), nurReiter: e.bereich_quelle === 'reiter' || e.bereich_quelle === 'keiner',
-        freigabe, weg,
-      });
+      liste.push(befehlBauen(id, e, satz, bereich, hops.length, hopMs, freigabe));
     });
     liste.sort((a, b) => b.ts - a.ts);
     return liste;
+  }
+
+  // Befehle aus den Zeilen von /api/decision_graph/etagen (bis sieben Tage, je Satz eine Zeile).
+  // Dieselbe Form wie aus der Graph-Antwort. Freigabe-Staende gibt es hier nicht: im Graph steht
+  // kein einziger Werkzeugaufruf (gezaehlt am 01.12.2026).
+  function befehleAusZeilen(antwort) {
+    const zeilen = antwort && Array.isArray(antwort.zeilen) ? antwort.zeilen : [];
+    const liste = [];
+    zeilen.forEach(z => {
+      if (!z || typeof z !== 'object' || !z.trace_id) return;
+      const satz = { trace_id: String(z.trace_id), intent: typeof z.text === 'string' ? z.text : '',
+                     reiter: z.reiter || '', ts: z.ts };
+      const hopAnzahl = zahl(z.hop_anzahl) || 0;
+      liste.push(befehlBauen('ent_' + z.trace_id, z, satz, z.bereich ? String(z.bereich) : '',
+                             hopAnzahl, hopAnzahl > 0 ? zahl(z.hop_ms) : null, ''));
+    });
+    liste.sort((a, b) => b.ts - a.ts);
+    return liste;
+  }
+
+  // Zeitfenster der Ansicht in Sekunden. Laenger als sieben Tage lebt kein Knoten im Graphen.
+  const FENSTER = [[3600, 'letzte Stunde'], [21600, 'letzte 6 Stunden'], [86400, 'letzte 24 Stunden'],
+                   [604800, 'letzte 7 Tage']];
+
+  // Name des Fensters, fuer das die Antwort gilt (nicht fuer das, was gerade ausgewaehlt ist).
+  function fensterNameAus(sekunden) {
+    if (zahl(sekunden) === null) return '';
+    const f = FENSTER.find(x => x[0] === sekunden);
+    return f ? f[1] : 'letzte ' + sekunden + ' s';
+  }
+  // Eine Antwort gilt nur fuer das Fenster, fuer das sie gefragt wurde. Kommt sie nach einem
+  // Wechsel des Fensters an, ist sie veraltet und wird verworfen.
+  function antwortPasst(antwort, seitS) { return !!antwort && antwort.fenster_s === seitS; }
+  // Scheitert die Abfrage, steht diese Meldung anstelle der Ansicht (Entwurf 5.4).
+  function ladeMeldung(fehler) {
+    return fehler ? 'Abfrage gescheitert (' + fehler + '). „Neu laden“ versucht es erneut.' : '';
+  }
+
+  // Die Zeile ueber der Ansicht: was gezeigt wird und was fehlt. `befehle`/`gruppen` nach dem Filter.
+  function zaehlText(antwort, befehle, gruppen, fensterName) {
+    const a = antwort || {}, n = befehle.length, w = gruppen.length;
+    const saetze = n === 1 ? '1 Satz' : n + ' Sätze';
+    const wege = w === 1 ? '1 Weg' : w === 0 ? '0 Wege' : w + ' verschiedene Wege';
+    const geliefert = zahl(a.geliefert) !== null ? a.geliefert : n;
+    const gefiltert = n !== geliefert ? ' · gefiltert' : '';
+    if (!a.connected) return 'Graph nicht verbunden: höchstens die letzten 200 Sätze aus dem Speicher · ' + wege + gefiltert;
+    const begrenzt = zahl(a.gesamt) !== null && a.gesamt > geliefert;
+    if (begrenzt && !gefiltert) return 'die neuesten ' + geliefert + ' von ' + a.gesamt + ' Sätzen · ' + fensterName + ' · ' + wege;
+    return saetze + (begrenzt ? ' · aus den neuesten ' + geliefert + ' von ' + a.gesamt : '') + ' · ' + fensterName +
+      ' · ' + wege + gefiltert;
+  }
+
+  // Urteile des Betreibers ueber die Saetze eines Wegs.
+  function urteilZahlen(gruppe) {
+    const out = { richtig: 0, falsch: 0, offen: 0 };
+    ((gruppe && gruppe.befehle) || []).forEach(b => { out[b.urteil === 'richtig' || b.urteil === 'falsch' ? b.urteil : 'offen']++; });
+    return out;
   }
 
   // filter: { seitS: Sekunden oder 0 fuer alle, jetztS, arten: Set oder null, ausgang: Kennung oder '' }
@@ -206,6 +271,74 @@
     });
     out.sort((a, b) => b.befehle.length - a.befehle.length || (a.key < b.key ? -1 : 1));
     return out;
+  }
+
+  // Stufe 2 der Ansicht: ein Weg flach. Je Satz acht Zellen in der Reihenfolge der Etagen, dazu im
+  // Kopf die Mittelwerte des Buendels. `anteil` = Dauer im Verhaeltnis zur laengsten gemessenen
+  // Stufe des ganzen Wegs, damit die Balken der Saetze untereinander vergleichbar sind.
+  function wegZeilen(gruppe) {
+    const befehle = (gruppe && gruppe.befehle) || [];
+    let max = 0;
+    befehle.forEach(b => b.weg.forEach(p => { if (typeof p.ms === 'number' && p.ms > max) max = p.ms; }));
+    const zellen = weg => ETAGEN.map(e => {
+      const p = (weg || []).find(x => x.etage === e.id);
+      if (!p) return { etage: e.id, da: false, station: '', ms: null, anteil: 0, ohneTreffer: false };
+      const ms = typeof p.ms === 'number' ? p.ms : null;
+      const zelle = { etage: e.id, da: true, station: String(p.station || ''), ms,
+                      anteil: ms !== null && max > 0 ? ms / max : 0, ohneTreffer: !!p.ohneTreffer };
+      if (p.farbe) zelle.farbe = p.farbe;
+      return zelle;
+    });
+    return { kopf: zellen(gruppe && gruppe.weg), zeilen: befehle.map(b => ({ befehl: b, zellen: zellen(b.weg) })) };
+  }
+
+  // Stufe 3 der Ansicht: ein Satz als Kette von Kaesten. `baum` = Antwort von
+  // /api/decision_graph/satz/<spur> oder null (noch nicht geladen, Abfrage gescheitert).
+  //   Kasten 'etage'    Name der Etage, Station, Dauer
+  //   Kasten 'schritt'  Faehigkeit, Ziel, Dauer, ok, darunter die Werkzeugaufrufe
+  //   Kasten 'ergebnis' am Ende
+  // Werkzeuge bekommen kein Zeichen fuer Erfolg: der Graph speichert ihn nicht.
+  // fehlerStelle: Index des ersten gescheiterten Schritts; ohne Schritte die Etage, die entschied,
+  // wenn der Ausgang Fehler ist. Sonst null - geraten wird nicht.
+  function satzKette(befehl, baum) {
+    const namen = id => (ETAGEN.find(e => e.id === id) || { name: id }).name;
+    const schritte = baum && Array.isArray(baum.schritte) ? baum.schritte.filter(s => s && typeof s === 'object') : [];
+    const schrittKaesten = schritte.map((s, i) => ({
+      art: 'schritt', titel: String(s.capability || 'Schritt ' + (i + 1)), unter: String(s.target || ''),
+      ms: zahl(s.elapsed_s) !== null ? Math.round(s.elapsed_s * 1000) : null,
+      ok: typeof s.ok === 'boolean' ? s.ok : null,
+      werkzeuge: (Array.isArray(s.werkzeuge) ? s.werkzeuge : []).filter(w => w && typeof w === 'object').map(w => {
+        const zusatz = [];
+        if (w.incomplete) zusatz.push('unvollständig');
+        if (w.approval_status && w.approval_status !== 'none') zusatz.push('Freigabe: ' + w.approval_status);
+        if (w.risk_level && w.risk_level !== 'none') zusatz.push('Risiko: ' + w.risk_level);
+        return { name: String(w.tool || '?'), ms: zahl(w.elapsed_ms), zusatz: zusatz.join(' · ') };
+      }),
+    }));
+    const kaesten = [];
+    let gesetzt = !schrittKaesten.length;
+    const setzen = () => { if (!gesetzt) { schrittKaesten.forEach(k => kaesten.push(k)); gesetzt = true; } };
+    ((befehl && befehl.weg) || []).forEach(p => {
+      if (p.etage === 'ausfuehrung' && schrittKaesten.length) { setzen(); return; }
+      if (p.etage === 'pruefung' || p.etage === 'ergebnis') setzen();     // Weg ohne Etage Ausfuehrung
+      const kasten = { art: p.etage === 'ergebnis' ? 'ergebnis' : 'etage', etage: p.etage, titel: namen(p.etage),
+                       unter: p.ohneTreffer ? 'kein Treffer' : String(p.station || ''),
+                       ms: typeof p.ms === 'number' ? p.ms : null, ok: null };
+      if (p.ohneTreffer) kasten.ohneTreffer = true;
+      if (p.farbe) kasten.farbe = p.farbe;
+      kaesten.push(kasten);
+    });
+    setzen();
+    if (!baum) return { kaesten, fehlerStelle: null, hinweis: 'Schritte nicht geladen' };
+    let fehlerStelle = kaesten.findIndex(k => k.art === 'schritt' && k.ok === false);
+    if (fehlerStelle < 0) fehlerStelle = null;
+    const fehler = befehl && befehl.ausgang === 'fehler';
+    if (fehlerStelle === null && fehler && !schrittKaesten.length) {
+      const entschied = befehl.art === 'unbekannt' ? 'einordnung' : befehl.art;
+      const stelle = kaesten.findIndex(k => k.art === 'etage' && k.etage === entschied);
+      if (stelle >= 0) fehlerStelle = stelle;
+    }
+    return { kaesten, fehlerStelle, hinweis: fehler && fehlerStelle === null ? 'Stelle des Fehlers nicht gespeichert' : '' };
   }
 
   // Spuren (Breite): je entscheidender Station ein Platz zwischen -0.5 und 0.5, nach Art gruppiert.
@@ -281,6 +414,8 @@
     return 'vor ' + Math.floor(s / 86400) + ' T';
   }
 
-  return { ETAGEN, ARTEN, AUSGAENGE, OHNE_BEREICH, befehleAus, filtern, buendeln, spuren, bahnen,
+  return { ETAGEN, ARTEN, AUSGAENGE, OHNE_BEREICH, FENSTER, befehleAus, befehleAusZeilen, zaehlText, urteilZahlen, wegZeilen, satzKette,
+           fensterNameAus, antwortPasst, ladeMeldung,
+           filtern, buendeln, spuren, bahnen,
            dauerText, alterText, quoteText, wissenListe, EINGABE_NAMEN };
 });

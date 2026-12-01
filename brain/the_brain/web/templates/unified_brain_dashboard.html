@@ -14,8 +14,13 @@
     <script src="https://cdn.jsdelivr.net/npm/[email protected]/cytoscape-fcose.js"></script>
     <!-- Etagen-Ansicht der Entscheidungen: Logik und Seite; three.js laedt erst beim Oeffnen -->
     <script src="/static/etagen/etagen-logik.js" defer></script>
+    <script src="/static/etagen/etagen-flach.js" defer></script>
     <script src="/static/etagen/etagen-ansicht.js" defer></script>
     <style>
+        /* Ausgeblendet, nicht geloescht (Entwurf 01.12.2026): der Code dahinter bleibt.
+           !important, weil manche dieser Elemente eine eigene display-Angabe tragen. */
+        [data-ausgeblendet] { display: none !important; }
+
         * { margin: 0; padding: 0; box-sizing: border-box; }
 
         body {
@@ -972,7 +977,7 @@
                 <span class="seed-icon">&#127793;</span>
                 <span id="seedLabel">Seed Rowboat</span>
             </div>
-            <a class="seed-btn" href="/klotski3d" target="_blank" style="text-decoration:none">
+            <a class="seed-btn" hidden data-ausgeblendet="2026-12-01" href="/klotski3d" target="_blank" style="text-decoration:none">
                 <span class="seed-icon">&#129513;</span>
                 <span>3D Clusters</span>
             </a>
@@ -996,11 +1001,11 @@
         <button class="ws-tab active" data-ws="brain"     onclick="wsSwitchTab('brain')">
             <span class="ws-tab-icon">&#129504;</span>Brain
         </button>
-        <button class="ws-tab" data-ws="chat"      onclick="wsSwitchTab('chat')">
+        <button class="ws-tab" hidden data-ausgeblendet="2026-12-01" data-ws="chat"      onclick="wsSwitchTab('chat')">
             <span class="ws-tab-icon">&#128488;</span>Chat
         </button>
         <button class="ws-tab" data-ws="routing"   onclick="wsSwitchTab('routing')">
-            <span class="ws-tab-icon">&#128260;</span>Routing
+            <span class="ws-tab-icon">&#128260;</span>Satz testen
         </button>
         <button class="ws-tab" data-ws="kg"        onclick="wsSwitchTab('kg')">
             <span class="ws-tab-icon">&#127760;</span>Knowledge Graph
@@ -1011,14 +1016,14 @@
             <span class="ws-tab-badge" id="wsBadgeDec">0</span>
         </button>
         <button class="ws-tab" data-ws="self"      onclick="wsSwitchTab('self')">
-            <span class="ws-tab-icon">&#129504;</span>Self-Model
+            <span class="ws-tab-icon">&#129504;</span>Selbstbild
             <span class="ws-tab-badge" id="wsBadgeSelf">0</span>
         </button>
-        <button class="ws-tab" data-ws="events"    onclick="wsSwitchTab('events')">
+        <button class="ws-tab" hidden data-ausgeblendet="2026-12-01" data-ws="events"    onclick="wsSwitchTab('events')">
             <span class="ws-tab-icon">&#9889;</span>Events
             <span class="ws-tab-badge" id="wsBadgeEvents">0</span>
         </button>
-        <button class="ws-tab" data-ws="thoughts"  onclick="wsSwitchTab('thoughts')">
+        <button class="ws-tab" hidden data-ausgeblendet="2026-12-01" data-ws="thoughts"  onclick="wsSwitchTab('thoughts')">
             <span class="ws-tab-icon">&#128161;</span>Thoughts
             <span class="ws-tab-badge" id="wsBadgeThoughts">0</span>
         </button>
@@ -1203,7 +1208,7 @@
     <!-- Routing pane (mounts the existing routingPanel content) -->
     <div class="ws-pane" id="wsPaneRouting" data-pane="routing">
         <div class="ws-pane-header">
-            <h2>&#128260; Multi-Hop Routing</h2>
+            <h2>&#128260; Satz testen <span style="font-size:11px; color:#78909c; font-weight:400; margin-left:8px;">Schickt einen Satz durch denselben Eingang wie die App und zeigt, was das Gehirn damit macht. Der Satz wird wirklich ausgeführt.</span></h2>
             <div class="ws-pane-actions">
                 <span class="badge" id="wsRoutingStatus">--</span>
             </div>
@@ -1222,6 +1227,8 @@
             </div>
         </div>
         <div class="ws-pane-body" id="wsKgBody">
+            <!-- Was es gibt: je Sammlung ein Satz und die Anzahl. Keine Inhalte (Entwurf 01.12.2026). -->
+            <div id="wsKgSammlungen" style="margin-bottom:16px;"></div>
             <div style="display:flex; gap:10px; margin-bottom:14px;">
                 <input type="text" id="wsKgInput"
                        placeholder="Search across episodic / semantic / procedural / artifacts / aggregated / mirofish..."
@@ -1257,28 +1264,31 @@
     <!-- Decisions pane: live Neo4j graph + history list side by side -->
     <div class="ws-pane" id="wsPaneDecisions" data-pane="decisions">
         <div class="ws-pane-header">
-            <h2>&#127914; Decision Theatre <span style="font-size:11px; color:#78909c; font-weight:400; margin-left:8px;" id="wsDtConn">— Graph: wird geprüft</span></h2>
+            <h2>&#127914; Entscheidungen <span style="font-size:11px; color:#78909c; font-weight:400; margin-left:8px;" id="wsDtConn" hidden data-ausgeblendet="2026-12-01">— Graph: wird geprüft</span>
+                <span style="font-size:11px; color:#78909c; font-weight:400; margin-left:8px;">Jeder Satz, den das Gehirn bekommen hat, mit seinem Weg durch die acht Etagen. Klick auf einen Weg öffnet alle Sätze, die ihn genommen haben.</span></h2>
+            <!-- Der alte flache Graph (Cytoscape) mit seinen Knoepfen ist ausgeblendet, nicht geloescht:
+                 die flache Ansicht oeffnet sich jetzt als Zoom aus den Etagen (static/etagen/). -->
             <div class="ws-pane-actions">
-                <span class="badge" id="wsDtCounts">--</span>
-                <input type="text" id="wsDecisionsQuery" placeholder="filter past plans..."
+                <span class="badge" id="wsDtCounts" hidden data-ausgeblendet="2026-12-01">--</span>
+                <input type="text" id="wsDecisionsQuery" hidden data-ausgeblendet="2026-12-01" placeholder="filter past plans..."
                        style="padding:6px 10px; background:#0a0e17;
                               border:1px solid #1e2d3d; color:#e8f0fe;
                               border-radius:4px; font-size:12px; font-family:inherit;"
                        onkeydown="if(event.key==='Enter') wsLoadDecisions()">
-                <button onclick="_wsDtAnsicht = 'neueste'; _wsDtZoomNoetig = true; wsLoadDecisions(); wsDtPoll();"
+                <button id="wsDtRefreshKnopf" hidden data-ausgeblendet="2026-12-01" onclick="_wsDtAnsicht = 'neueste'; _wsDtZoomNoetig = true; wsLoadDecisions(); wsDtPoll();"
                         style="padding:6px 14px; background:#1e2d3d; color:#4fc3f7;
                                border:1px solid #2a3f54; border-radius:4px;
                                cursor:pointer; font-size:12px; font-family:inherit;">
                     Refresh
                 </button>
-                <button id="wsDtAllesKnopf" onclick="_wsDtUmschalten()"
+                <button id="wsDtAllesKnopf" hidden data-ausgeblendet="2026-12-01" onclick="_wsDtUmschalten()"
                         title="Zwischen den neuesten Sätzen und dem ganzen Graphen wechseln"
                         style="padding:6px 14px; background:#1e2d3d; color:#4fc3f7;
                                border:1px solid #2a3f54; border-radius:4px;
                                cursor:pointer; font-size:12px; font-family:inherit;">
                     Alles zeigen
                 </button>
-                <button id="wsEtagenKnopf" onclick="_wsEtagenUmschalten()"
+                <button id="wsEtagenKnopf" hidden data-ausgeblendet="2026-12-01" onclick="_wsEtagenUmschalten()"
                         title="Dieselben Sätze als Etagen in 3D: Höhe = Stufe, Breite = Art des Wegs, Tiefe = Bereich"
                         style="padding:6px 14px; background:#1e2d3d; color:#4fc3f7;
                                border:1px solid #2a3f54; border-radius:4px;
@@ -1288,20 +1298,20 @@
             </div>
         </div>
         <div class="ws-pane-body" id="wsDecisionsBody"
-             style="display:grid; grid-template-columns: 1fr 420px; gap:12px; padding:0;">
+             style="display:grid; grid-template-columns: 1fr; gap:0; padding:0;">
             <!-- Left: Live Cytoscape graph -->
             <div style="display:flex; flex-direction:column; min-height:0;
                         background:radial-gradient(circle, #0d1420 0%, #060a14 100%);
                         border-right:1px solid #1e2d3d; position:relative;">
-                <div id="wsDtGraph" style="flex:1; min-height:0;"></div>
+                <div id="wsDtGraph" hidden data-ausgeblendet="2026-12-01" style="flex:1; min-height:0;"></div>
                 <!-- Etagen-Ansicht (static/etagen/): entsteht erst beim Oeffnen, wird beim Schliessen freigegeben -->
-                <div id="wsEtagen" style="display:none; flex:1; min-height:0; position:relative;"></div>
-                <div id="wsDtEmpty" class="ws-empty" style="position:absolute;
+                <div id="wsEtagen" style="flex:1; min-height:0; position:relative;"></div>
+                <div id="wsDtEmpty" hidden data-ausgeblendet="2026-12-01" class="ws-empty" style="position:absolute;
                      top:50%; left:50%; transform:translate(-50%,-50%);
                      pointer-events:none;">
                     Decision graph populates as plans run.
                 </div>
-                <div id="wsDtLegende" style="font-size:9px; color:#546e7a; padding:6px 12px;
+                <div id="wsDtLegende" hidden data-ausgeblendet="2026-12-01" style="font-size:9px; color:#546e7a; padding:6px 12px;
                             border-top:1px solid #1e2d3d; font-family:monospace;
                             display:flex; gap:14px; justify-content:flex-start;">
                     <span><span style="color:#4fc3f7;">●</span> cluster</span>
@@ -1315,7 +1325,7 @@
                 </div>
             </div>
             <!-- Right: neueste Saetze (aus der Graph-Abfrage), darunter alte Plaene -->
-            <div id="wsDecisionsList" style="overflow-y:auto; padding:18px 18px 18px 0; min-height:0;">
+            <div id="wsDecisionsList" hidden data-ausgeblendet="2026-12-01" style="overflow-y:auto; padding:18px 18px 18px 0; min-height:0;">
                 <div id="wsSatzListe"><div class="ws-empty">Noch keine Sätze.</div></div>
                 <details id="wsAltePlaene" style="margin-top:14px;">
                     <summary style="cursor:pointer; color:#78909c; font-size:11px;">Ältere Pläne (Gedächtnis)</summary>
@@ -1328,7 +1338,7 @@
     <!-- Self-Model pane -->
     <div class="ws-pane" id="wsPaneSelf" data-pane="self">
         <div class="ws-pane-header">
-            <h2>&#129504; Self-Model — what Brain believes about itself</h2>
+            <h2>&#129504; Selbstbild <span style="font-size:11px; color:#78909c; font-weight:400; margin-left:8px;">Was das Gehirn über sich gelernt hat: je Art von Satz und Fähigkeit, wie oft sie gelang. Daraus wählt es beim nächsten ähnlichen Satz.</span></h2>
             <div class="ws-pane-actions">
                 <button onclick="wsLoadSelf()"
                         style="padding:6px 14px; background:#1e2d3d; color:#4fc3f7;
@@ -1519,6 +1529,7 @@
 
     <!-- Stats tab -->
     <div class="routing-tab-content" id="routingStats" style="display:none;">
+        <div style="font-size:11px; color:#78909c; margin:4px 0 8px;">Diese Zähler laufen seit dem letzten Neustart des Gehirns. Für alle Sätze der letzten Tage: Reiter Decisions.</div>
         <div class="stats-grid" id="statsGrid"></div>
     </div>
 </div>
@@ -3710,8 +3721,8 @@ function _galaxyTick() {
                 `${stats.clusters || 0}c/${stats.plans || 0}p/${stats.dispatches || 0}d/${stats.entscheidungen || 0}e`
                 + (data.neo4j_connected === true ? '' : ' ⚡');
             document.getElementById('galaxyClusterCount').title = _graphZustand(data).text;
-            const decBadge = document.getElementById('wsBadgeDec');
-            if (decBadge) decBadge.textContent = stats.entscheidungen || 0;
+            // Den Zaehler am Reiter Decisions schreibt _wsBadgeEntscheidungen (alle Saetze der
+            // letzten 24 Stunden); diese Abfrage kennt hoechstens 50.
             // Always show when nodes are present, hide only when truly empty
             const sec = document.getElementById('galaxySection');
             if (sec) {
@@ -3989,6 +4000,9 @@ function wsSwitchTab(name) {
     document.querySelectorAll('.ws-tab').forEach(b => {
         b.classList.toggle('active', b.dataset.ws === name);
     });
+    // Die Etagen-Ansicht gehoert nur zum Reiter Decisions. Sie wird VOR der fruehen Rueckkehr fuer
+    // 'brain' geschlossen, sonst laufen ihr Grafikkontext und ihr Abfragetakt im Hintergrund weiter.
+    try { if (name !== 'decisions' && window.EtagenAnsicht) window.EtagenAnsicht.schliessen(); } catch (_) {}
     // 'brain' = legacy view (no overlay). Anything else = overlay active.
     const ov = document.getElementById('wsOverlay');
     if (name === 'brain') {
@@ -4004,17 +4018,16 @@ function wsSwitchTab(name) {
     });
     // Stop pollers from previous tab
     try { if (name !== 'decisions') _wsDtPollStop(); } catch (_) {}
-    try { if (name !== 'decisions' && window.EtagenAnsicht) window.EtagenAnsicht.schliessen(); } catch (_) {}
     // Lazy-load per-tab
     try {
         if (name === 'routing')   wsMountRouting();
         if (name === 'kg')        wsKgInit();
         if (name === 'decisions') {
-            wsLoadDecisions();
-            // Beim Oeffnen auf die neuesten Saetze heranzoomen (Freigabe 24.11.2026).
-            _wsDtAnsicht = 'neueste'; _wsDtZoomNoetig = true;
-            if (_wsEtagenAn) _wsEtagenZeigen(true);
-            if (_wsDtPollHandle) wsDtPoll(); else _wsDtPollStart();
+            // Entwurf 01.12.2026: der Reiter oeffnet mit den Etagen. Die Ansicht laedt ihre Daten
+            // selbst (bis sieben Tage); der alte flache Graph und sein 4-Sekunden-Takt gegen die
+            // Abfrage mit hoechstens 50 Saetzen werden nicht mehr gestartet.
+            if (window.EtagenAnsicht) window.EtagenAnsicht.oeffnen(document.getElementById('wsEtagen'));
+            _wsBadgeEntscheidungen();
         }
         if (name === 'self')      wsLoadSelf();
         if (name === 'events')    { wsLoadEvents(); _wsLiveStartSse(); }
@@ -4046,7 +4059,63 @@ function wsMountRouting() {
 }
 
 // ── KG Explorer ────────────────────────────────────────────────────
+// Je Sammlung des Gedaechtnisses ein Satz, was drin ist (vom Betreiber am 01.12.2026 freigegeben).
+// Die Saetze stammen aus dem Code, der die Sammlungen fuellt (core/qdrant_kg.py: COLLECTIONS,
+// NODE_TYPE_TO_COLLECTION). Eine Sammlung, die hier fehlt, zeigt "noch nicht beschrieben".
+const WS_SAMMLUNGEN = {
+    episodic: 'Was das Gehirn erlebt hat: Gedanken, Antworten und je ausgeführtem Plan eine Zusammenfassung.',
+    semantic: 'Was das Gehirn weiß: einzelne Fakten und Begriffe.',
+    procedural: 'Was das Gehirn tun kann: die Bereiche und die Arten von Ereignissen.',
+    state: 'Momentaufnahmen des inneren Zustands des Gehirns.',
+    artifacts: 'Dinge von außen, auf die es verweist: Bubbles, Ideen und Wissensdokumente.',
+    aggregated: 'Themen, Befunde und Entscheidungen, die aus Gesprächen verdichtet wurden.',
+    mirofish: 'Spiegel der Einträge aus MiroFish, nur zum Lesen.',
+    decisions: 'Frühere Pläne mit ihrem Ausgang, um ähnliche Fälle wiederzufinden.',
+    self: 'Das Selbstbild: je Art von Satz und Fähigkeit, wie oft sie gelang.',
+    episodic_archive: 'Ältere Erlebnisse, aus der normalen Suche herausgenommen, nicht gelöscht.',
+    semantic_archive: 'Älteres Wissen, aus der normalen Suche herausgenommen, nicht gelöscht.',
+    execlog: 'Das Ausführungsprotokoll: je Schritt, was behauptet und was geprüft wurde.',
+};
+
+async function wsKgSammlungenLaden() {
+    const box = document.getElementById('wsKgSammlungen');
+    if (!box) return;
+    let sammlungen = null;
+    try {
+        const r = await fetch('/api/kg/stats');
+        const d = await r.json();
+        if (r.ok && d && d.collections) sammlungen = d.collections;
+    } catch (e) {}
+    if (!sammlungen) {
+        box.innerHTML = '<div class="ws-empty">Die Sammlungen sind gerade nicht abrufbar.</div>';
+        return;
+    }
+    const waehlbar = new Set(Array.from(document.querySelectorAll('#wsKgCollection option')).map(o => o.value));
+    const zeilen = Object.keys(sammlungen).map(name => {
+        const s = sammlungen[name] || {};
+        const zahl = s.error ? '– <span style="color:#78909c">(nicht erreichbar)</span>'
+            : (typeof s.points_count === 'number' ? s.points_count.toLocaleString('de-DE') : '–');
+        const satz = WS_SAMMLUNGEN[name] || 'noch nicht beschrieben';
+        return `<tr>
+            <td style="padding:5px 10px 5px 0; white-space:nowrap;"><b>${_wsEsc(name)}</b></td>
+            <td style="padding:5px 10px; color:${WS_SAMMLUNGEN[name] ? '#cfd8dc' : '#78909c'};">${_wsEsc(satz)}</td>
+            <td style="padding:5px 10px; text-align:right; white-space:nowrap;">${zahl}</td>
+            <td style="padding:5px 0 5px 10px; color:#78909c; white-space:nowrap;">${waehlbar.has(name) ? 'durchsuchbar' : 'nicht in der Suche'}</td>
+        </tr>`;
+    }).join('');
+    box.innerHTML = `<div style="font-size:11px; color:#78909c; margin-bottom:6px;">
+            Das Gedächtnis des Gehirns besteht aus diesen Sammlungen. Die Zahl ist die Anzahl der Einträge; Inhalte zeigt nur die Suche darunter.</div>
+        <table style="border-collapse:collapse; font-size:12px; width:100%;">
+            <tr style="color:#78909c; font-size:10px; text-transform:uppercase; letter-spacing:0.5px;">
+                <th style="text-align:left; padding:0 10px 4px 0;">Sammlung</th><th style="text-align:left; padding:0 10px 4px;">Was drin ist</th>
+                <th style="text-align:right; padding:0 10px 4px;">Einträge</th><th style="text-align:left; padding:0 0 4px 10px;">Suche</th></tr>
+            ${zeilen}
+        </table>`;
+}
+// Ende wsKgSammlungenLaden
+
 async function wsKgInit() {
+    wsKgSammlungenLaden();
     try {
         const r = await fetch('/api/kg/stats');
         const d = await r.json();
@@ -4351,11 +4420,11 @@ async function wsLoadSelf() {
         <div class="self-trait-line" style="font-weight:700;color:#78909c;font-size:10px;
              text-transform:uppercase;letter-spacing:0.5px;border-bottom:2px solid #2a3f54;
              background:transparent;">
-            <span>Capability / Intent</span>
-            <span style="text-align:right">Confidence</span>
-            <span style="text-align:right">N</span>
-            <span style="text-align:right">Reward</span>
-            <span style="text-align:right">Updated</span>
+            <span>Art des Satzes / Fähigkeit</span>
+            <span style="text-align:right">Zutrauen</span>
+            <span style="text-align:right">Anzahl</span>
+            <span style="text-align:right">Lohn im Mittel</span>
+            <span style="text-align:right">zuletzt</span>
         </div>`;
         html += traits.map(t => {
             const conf = (t.confidence || 0);
@@ -4804,7 +4873,21 @@ function _wsEsc(s) {
 }
 
 // Periodic badge refresh (low-frequency)
+// Zaehler am Reiter Decisions: Saetze der letzten 24 Stunden. Unbekannt (Graph nicht verbunden): Strich.
+async function _wsBadgeEntscheidungen() {
+    const el = document.getElementById('wsBadgeDec');
+    if (!el) return;
+    try {
+        const r = await fetch('/api/decision_graph/etagen?seit_s=86400&limit=1');
+        const d = await r.json();
+        el.textContent = (r.ok && typeof d.gesamt === 'number') ? d.gesamt : '–';
+        el.title = 'Sätze der letzten 24 Stunden';
+    } catch (e) { el.textContent = '–'; }
+}
+setInterval(() => { if (document.visibilityState === 'visible') _wsBadgeEntscheidungen(); }, 60000);
+
 async function _wsRefreshBadges() {
+    _wsBadgeEntscheidungen();
     try {
         const r = await fetch('/api/kg/stats');
         const d = await r.json();
@@ -4837,7 +4920,7 @@ setTimeout(_wsRefreshBadges, 1500);
 // On boot: if URL hash is a known tab (#decisions, #kg, etc.), open it.
 window.addEventListener('DOMContentLoaded', () => {
     const h = (location.hash || '').replace(/^#/, '').trim();
-    const known = ['brain','chat','routing','kg','decisions','self','events','thoughts'];
+    const known = ['brain','routing','kg','decisions','self'];
     if (known.includes(h)) {
         setTimeout(() => wsSwitchTab(h), 600);
     }
@@ -4890,7 +4973,7 @@ function _wsHeroSwap() {
 }
 window.addEventListener('hashchange', () => {
     const h = (location.hash || '').replace(/^#/, '').trim();
-    const known = ['brain','chat','routing','kg','decisions','self','events','thoughts'];
+    const known = ['brain','routing','kg','decisions','self'];
     if (known.includes(h)) wsSwitchTab(h);
 });
 </script>

@@ -2134,7 +2134,9 @@ _SICHERE_FELDER: Dict[str, tuple] = {
                      # Messlatte: Urteil und Soll-Bereich sind feste Woerter und Kennungen.
                      "urteil", "soll_bereich",
                      # Schritt 2b-0: Feldnamen des Ereignisses und die Art der Eingabe.
-                     "wusste", "eingabe_art", "kontext_hinweise"),
+                     "wusste", "eingabe_art", "kontext_hinweise",
+                     # Rueckmeldung an den Nutzer (01.12.2026): hinaus geht nur ihre Laenge.
+                     "rueckmeldung_laenge"),
     "bereich": (),
 }
 _SICHERE_KANTENFELDER = ("id", "source", "target", "type", "weight", "seq")
@@ -2267,6 +2269,145 @@ def _ohne_text(out: Any) -> Any:
     return {**erlaubt, "nodes": knoten, "edges": kanten, "text_ausgeblendet": True}
 
 # ── Ein Ereignis je Satz (Gehirn-Plan Schritt 2a): der Vertrag ────────────────────────────
+
+# ── Etagen-Ansicht: Zeilen je Satz (Entwurf 01.12.2026, Baustufe A) ───────────────────────
+_SPUR_FORM = re.compile(_SPUR)       # immer mit fullmatch: "$" liesse ein Zeilenende am Schluss durch
+_ETAGEN_FENSTER_S = (60, 604800)      # eine Minute bis sieben Tage (so lange lebt ein Knoten)
+_ETAGEN_LIMIT = (1, 5000)
+
+
+def _ganze_zahl(wert: Any, vorgabe: int, grenzen: tuple) -> int:
+    try:
+        return max(grenzen[0], min(int(float(wert)), grenzen[1]))
+    except (TypeError, ValueError):
+        return vorgabe
+
+
+# Erlaubnisliste fuer eine Zeile ausserhalb der Ansicht: nur diese Felder gehen unveraendert
+# hinaus (Zahlen, feste Woerter, Kennungen des Gehirns - dieselben wie in _SICHERE_FELDER).
+# Alles andere faellt weg, auch Felder, die spaeter dazukommen.
+_ZEILE_SICHER = ("ts", "laenge", "weg", "stufe", "etage", "ausgang", "ok", "dauer_ms", "bereich_quelle",
+                 "faehigkeit", "schritte", "stufen_etage", "stufen_station", "stufen_ms", "urteil",
+                 "wusste", "eingabe_art", "kontext_hinweise", "rueckmeldung_laenge", "hop_anzahl", "hop_ms")
+# Bereich und Reiter koennen ein Name sein, den der Aufrufer mitgeschickt hat (unbekannte Namen
+# reicht core/bereiche.py durch). Hinaus gehen sie nur in der Form einer Kennung.
+_KENNUNG_FORM = re.compile(r"[a-z][a-z0-9_-]{0,31}")
+_WERKZEUG_SICHER = ("tool", "kind", "mcp_server", "elapsed_ms", "incomplete", "approval_status", "risk_level")
+
+
+def _nur_kennung(wert: Any) -> Optional[str]:
+    return wert if isinstance(wert, str) and _KENNUNG_FORM.fullmatch(wert) else None
+
+
+def _zeile_ohne_text(zeile: Dict[str, Any]) -> Dict[str, Any]:
+    """Dieselben Schluessel, aber nur Erlaubtes: ohne Satzanfang und Rueckmeldung; Bereich, Reiter
+    und Soll-Bereich nur in der Form einer Kennung; die Kennung des Satzes und des Plans
+    undurchsichtig, wenn ihre Form Inhalt tragen koennte."""
+    sicher: Dict[str, Any] = {k: zeile.get(k) for k in _ZEILE_SICHER}
+    sicher["text"] = None
+    sicher["rueckmeldung"] = None
+    sicher["reiter"] = _nur_kennung(zeile.get("reiter"))
+    sicher["bereich"] = _nur_kennung(zeile.get("bereich"))
+    sicher["soll_bereich"] = _nur_kennung(zeile.get("soll_bereich")) or ""
+    spur = str(zeile.get("trace_id") or "")
+    sicher["trace_id"] = spur if _SPUR_FORM.fullmatch(spur) else _undurchsichtig(spur)
+    plan = zeile.get("plan_id")
+    sicher["plan_id"] = _undurchsichtig(plan) if plan else None
+    return sicher
+
+
+def etagen_antwort(daten: Any, *, darf_text: bool, fenster_s: int, verbunden: bool) -> Dict[str, Any]:
+    """Die Antwort von /api/decision_graph/etagen aus ``DecisionGraph.etagen_zeilen``.
+
+    ``gesamt`` = Saetze im Fenster (None, wenn unbekannt), ``geliefert`` = Zeilen in der Antwort.
+    Ohne Texterlaubnis gehen weder Satzanfang noch Rueckmeldung hinaus, nur ihre Laengen."""
+    roh = daten.get("zeilen") if isinstance(daten, dict) and isinstance(daten.get("zeilen"), list) else []
+    zeilen = [z for z in roh if isinstance(z, dict)]
+    if not darf_text:
+        zeilen = [_zeile_ohne_text(z) for z in zeilen]
+    gesamt = daten.get("gesamt") if isinstance(daten, dict) else None
+    return {
+        "connected": bool(verbunden),
+        "quelle": (daten.get("quelle") if isinstance(daten, dict) else None) or "keine",
+        "gesamt": gesamt if isinstance(gesamt, int) and not isinstance(gesamt, bool) else None,
+        "geliefert": len(zeilen),
+        "fenster_s": int(fenster_s),
+        "text_ausgeblendet": not darf_text,
+        "zeilen": zeilen,
+    }
+
+
+@router.get("/api/decision_graph/etagen")
+async def decision_graph_etagen(request: Request, seit_s: str = "86400", limit: str = "2000"):
+    """Je Satz eine Zeile fuer die Etagen-Ansicht, bis sieben Tage zurueck.
+
+    Anders als /api/decision_graph/query (hoechstens die 50 neuesten Saetze von heute) nennt
+    die Antwort, wie viele Saetze das Fenster hat und wie viele geliefert sind."""
+    fenster = _ganze_zahl(seit_s, 86400, _ETAGEN_FENSTER_S)
+    grenze = _ganze_zahl(limit, 2000, _ETAGEN_LIMIT)
+    darf_text = _ansicht_darf_text(request)
+    dg = getattr(request.app.state, "decision_graph", None)
+    if dg is None:
+        return JSONResponse(etagen_antwort(None, darf_text=darf_text, fenster_s=fenster, verbunden=False))
+    import asyncio as _asyncio
+
+    try:
+        daten = await _asyncio.get_running_loop().run_in_executor(
+            None, dg.etagen_zeilen, time.time() - fenster, grenze)
+    except Exception as e:  # noqa: BLE001 - der Fehlertext kann Inhalt tragen und geht nicht hinaus
+        logger.warning(f"[etagen] Abfrage gescheitert: {type(e).__name__}")
+        return JSONResponse({"error": "Abfrage gescheitert"}, status_code=503)
+    return JSONResponse(etagen_antwort(daten, darf_text=darf_text, fenster_s=fenster,
+                                       verbunden=bool(getattr(dg, "_connected", False))))
+
+
+def satz_antwort(baum: Dict[str, Any], *, darf_text: bool) -> Dict[str, Any]:
+    """Die Antwort von /api/decision_graph/satz/{trace_id} aus ``DecisionGraph.satz_baum``.
+    Ohne Texterlaubnis: Zeile ohne Satzanfang und Rueckmeldung, Kennungen undurchsichtig."""
+    if darf_text:
+        out = dict(baum)
+        out["text_ausgeblendet"] = False
+        return out
+    # Ausserhalb der Ansicht wird die Antwort aus Erlaubtem neu gebaut; unbekannte Schluessel des
+    # Baums fallen weg. Die Kennung eines Schritts waehlt das Planer-Modell und kann Inhalt tragen,
+    # sie wird immer durch die Nummer ersetzt. Die Spur des Bereichs (Baustufe B) traegt Meldungen
+    # des Agenten und geht ausserhalb nie hinaus.
+    plan = baum.get("plan")
+    return {
+        "zeile": _zeile_ohne_text(baum.get("zeile") or {}),
+        "plan": ({"id": _undurchsichtig(plan.get("id")), "ok": plan.get("ok"),
+                  "hop_count": plan.get("hop_count"), "ts": plan.get("ts")} if isinstance(plan, dict) else None),
+        "schritte": [
+            {"step_id": f"s{nr}", "capability": s.get("capability"), "target": s.get("target"),
+             "ok": s.get("ok"), "elapsed_s": s.get("elapsed_s"),
+             "werkzeuge": [{k: w.get(k) for k in _WERKZEUG_SICHER}
+                           for w in (s.get("werkzeuge") or []) if isinstance(w, dict)]}
+            for nr, s in enumerate((x for x in (baum.get("schritte") or []) if isinstance(x, dict)), start=1)],
+        "bereichs_spur": None,
+        "text_ausgeblendet": True,
+    }
+
+
+@router.get("/api/decision_graph/satz/{trace_id}")
+async def decision_graph_satz(request: Request, trace_id: str):
+    """Ein Satz mit seinem Baum (Entscheidung, Plan, Schritte, Werkzeugaufrufe) fuer die flache
+    Ansicht. 400 bei einer Kennung in falscher Form, 404 wenn unbekannt, 503 bei einem Fehler."""
+    if not _SPUR_FORM.fullmatch(trace_id or ""):
+        return JSONResponse({"error": "Kennung in falscher Form"}, status_code=400)
+    dg = getattr(request.app.state, "decision_graph", None)
+    if dg is None:
+        return JSONResponse({"error": "unbekannt"}, status_code=404)
+    import asyncio as _asyncio
+
+    try:
+        baum = await _asyncio.get_running_loop().run_in_executor(None, dg.satz_baum, trace_id)
+    except Exception as e:  # noqa: BLE001 - der Fehlertext kann Inhalt tragen und geht nicht hinaus
+        logger.warning(f"[etagen] Satz-Abfrage gescheitert: {type(e).__name__}")
+        return JSONResponse({"error": "Abfrage gescheitert"}, status_code=503)
+    if baum is None:
+        return JSONResponse({"error": "unbekannt"}, status_code=404)
+    return JSONResponse(satz_antwort(baum, darf_text=_ansicht_darf_text(request)))
+
 
 @router.get("/api/satz/schema")
 async def satz_schema():
