@@ -193,7 +193,8 @@ def ausfuehren(schluessel: str, modus: str, *, schlafen: Callable[[float], None]
     hwnd, gesperrt = fenster_von(schluessel)
     if hwnd is not None:
         if nach_vorn(hwnd):
-            return {"getan": "vorgeholt", "fenster_da": True, "vorn": True, "gesperrt_uebersprungen": gesperrt}
+            return {"getan": "vorgeholt", "fenster_da": True, "vorn": True, "verdeckt_von": blick.verdeckt_von(hwnd),
+                    "gesperrt_uebersprungen": gesperrt}
         return {"getan": "nicht_vorn", "fenster_da": True, "vorn": False, "gesperrt_uebersprungen": gesperrt}
     if modus == "vorholen":
         return {"getan": "nicht_offen", "fenster_da": False, "vorn": False, "gesperrt_uebersprungen": gesperrt}
@@ -213,5 +214,6 @@ def ausfuehren(schluessel: str, modus: str, *, schlafen: Callable[[float], None]
             if not vorn:
                 schlafen(WARTEN_TAKT_SEKUNDEN)
                 vorn = vordergrund_hwnd() == neu or nach_vorn(neu)
-            return {"getan": "gestartet", "fenster_da": True, "vorn": bool(vorn), "gesperrt_uebersprungen": gesperrt}
+            return {"getan": "gestartet", "fenster_da": True, "vorn": bool(vorn),
+                    "verdeckt_von": blick.verdeckt_von(neu) if vorn else None, "gesperrt_uebersprungen": gesperrt}
     return {"getan": "gestartet", "fenster_da": False, "vorn": False, "gesperrt_uebersprungen": gesperrt}

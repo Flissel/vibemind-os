@@ -207,3 +207,30 @@ def test_ablehnung_des_werkzeug_dienstes_hat_einen_satz():
     assert d.fehlerart("eingabe_ungueltig: unbekannte Angabe beleg") == "werkzeug_veraltet"
     satz = d.fehlersatz({"success": False, "error": "werkzeug_veraltet", "programm": "editor"})
     assert satz.startswith("Das kann ich gerade nicht: Der Werkzeug-Dienst des Desktop ist älter")
+
+
+# ── Fenster darueber (am Geraet gesehen: ein Fenster lag "immer im Vordergrund" ueber dem Editor) ──
+
+
+def test_liegt_ein_fenster_ueber_dem_programm_sagt_die_antwort_welches_programm():
+    basis = {"success": True, "programm": "editor", "modus": "oeffnen", "getan": "gestartet", "fenster_da": True, "vorn": True}
+    satz = d.antwort({**basis, "verdeckt_von": "electron"})
+    assert satz == ("Ich habe den Editor geöffnet. Darüber liegt aber ein Fenster von electron: Tasten gehen trotzdem "
+                    "an das Programm darunter, du siehst es nur nicht, und Klicks landen im Fenster darüber.")
+    vor = d.antwort({**basis, "getan": "vorgeholt", "modus": "vorholen", "verdeckt_von": "electron"})
+    assert vor.startswith("Ich habe den Editor nach vorn geholt. Darüber liegt aber ein Fenster von electron")
+    assert d.antwort({**basis, "verdeckt_von": None}) == "Ich habe den Editor geöffnet."
+    # ein Titel statt eines Programmnamens kommt nie in die Antwort
+    assert d.antwort({**basis, "verdeckt_von": "Geheimer Titel – Bank"}) == "Ich habe den Editor geöffnet."
+    assert "einem anderen Programm" in d.antwort({**basis, "verdeckt_von": "einem anderen Programm"})
+
+
+def test_der_feste_aufruf_reicht_nur_einen_programmnamen_durch(monkeypatch):
+    from types import SimpleNamespace
+    antworten = [{"ok": True, "getan": "gestartet", "fenster_da": True, "vorn": True, "verdeckt_von": "electron", "task_id": "dt-1"},
+                 {"ok": True, "getan": "gestartet", "fenster_da": True, "vorn": True, "verdeckt_von": "Titel mit Leerzeichen", "task_id": "dt-2"}]
+    monkeypatch.setattr(d, "fester_aufruf", lambda w, a, k: antworten.pop(0))
+    monkeypatch.setattr(d, "kontext", lambda: SimpleNamespace(plan_id="plan-test"))
+    monkeypatch.delenv("VIBEMIND_DESKTOP_NUR_GETIPPT", raising=False)
+    assert d.app("Öffne den Editor")["verdeckt_von"] == "electron"
+    assert d.app("Öffne den Editor")["verdeckt_von"] is None

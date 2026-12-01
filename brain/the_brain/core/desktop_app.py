@@ -115,6 +115,24 @@ def auftrag(value: Any, intent: Any = None) -> Optional[Tuple[str, str]]:
 BELEG_ZWECK = "desktop-app-beleg-v1"  # wie in spaces/desktop/mcp_server.py
 
 
+def _programm(wert: Any) -> Optional[str]:
+    """Programmname aus dem Werkzeug-Dienst, nur einfache Zeichen; sonst None (nie ein Titel)."""
+    name = str(wert or "").strip()
+    if name == "einem anderen Programm":
+        return name
+    if name and len(name) <= 40 and name.isascii() and all(z.isalnum() or z in "._-" for z in name):
+        return name
+    return None
+
+
+def _verdeckt_satz(ergebnis: Mapping[str, Any]) -> str:
+    darueber = _programm(ergebnis.get("verdeckt_von"))
+    if not darueber:
+        return ""
+    return (f" Darüber liegt aber ein Fenster von {darueber}: Tasten gehen trotzdem an das Programm darunter, "
+            "du siehst es nur nicht, und Klicks landen im Fenster darüber.")
+
+
 def beleg_satz(programm: str, modus: str) -> str:
     """Was gezeichnet wird. Muss mit ``spaces/desktop/mcp_server.py`` uebereinstimmen."""
     return f"desktop-app {programm} {modus}"
@@ -173,6 +191,7 @@ def app(value: Any = None, _intent: Any = None, **_: Any) -> dict:
         "fenster_da": antwort.get("fenster_da") if isinstance(antwort.get("fenster_da"), bool) else None,
         # Nur ein neuer Werkzeug-Dienst sagt das; None heisst: nicht gemeldet.
         "vorn": antwort.get("vorn") if isinstance(antwort.get("vorn"), bool) else None,
+        "verdeckt_von": _programm(antwort.get("verdeckt_von")),
         "task_id": str(antwort.get("task_id") or "")[:40], "plan_id": kontext_.plan_id,
     }
     if not ergebnis["success"]:
@@ -230,14 +249,14 @@ def antwort(ergebnis: Any) -> Optional[str]:
             return (f"Gebucht, aber nicht ausgeführt: {name} habe ich nicht angefasst, weil die Desktop-Steuerung "
                     "im Trockenlauf ist.")
         if getan == "vorgeholt":
-            return f"Ich habe {name} nach vorn geholt."
+            return f"Ich habe {name} nach vorn geholt." + _verdeckt_satz(ergebnis)
         if getan == "gestartet":
             if ergebnis.get("fenster_da") is False:
                 return f"Ich habe {name} gestartet, aber noch kein Fenster gesehen."
             if ergebnis.get("vorn") is False:
                 return (f"Ich habe {name} gestartet, aber das Fenster liegt nicht vorn. "
                         f"„Hol {name} nach vorn“ holt es.")
-            return f"Ich habe {name} geöffnet."
+            return f"Ich habe {name} geöffnet." + _verdeckt_satz(ergebnis)
         return None
     except Exception:  # noqa: BLE001
         return None
