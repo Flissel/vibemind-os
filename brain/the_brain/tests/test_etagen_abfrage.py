@@ -751,3 +751,52 @@ def test_wieder_verbinden_wirft_nicht_und_tut_ausgeschaltet_nichts(monkeypatch):
     assert dg.wieder_verbinden(jetzt=1.0) is False
     monkeypatch.setattr(dgmod, "ENABLED", True)
     assert dg.wieder_verbinden(jetzt=2.0) is False
+
+
+# ── Die Kennungen, die das Gehirn selbst vergibt (Befund nach dem Ausrollen, 01.12.2026) ──
+# Gezaehlt im echten Graph: 416 von 668 Saetzen der Woche (98 von 108 des Tages) tragen die
+# Kennung, die das Gehirn selbst erzeugt: "tr_" und zwoelf Hex-Zeichen (web/routers/
+# introspection.py, multihop_execute). Die Satz-Route liess nur die UUID der App durch und
+# antwortete fuer alle anderen mit 400; Stufe 3 konnte ihren Baum nicht laden.
+EIGENE = "tr_0123456789ab"
+
+
+def test_die_satz_route_kennt_die_kennungen_des_gehirns():
+    dg = _dg_mit(_eintrag(EIGENE, time.time()))
+    dg.upsert_bereichs_spur(EIGENE, _spur())
+    r = _client(dg).get(f"/api/decision_graph/satz/{EIGENE}", headers=ANSICHT)
+    assert r.status_code == 200
+    assert r.json()["zeile"]["trace_id"] == EIGENE and r.json()["bereichs_spur"][0]["auftrag_id"] == "a-1"
+
+
+def test_die_kennung_des_gehirns_bleibt_ausserhalb_der_ansicht_erhalten():
+    """Sie ist nach ihrer Form inhaltsfrei. Wuerde sie ersetzt, koennte niemand ausserhalb der
+    Ansicht den Satz zu einer Zeile abfragen (die Ersatzkennung kennt die Satz-Route nicht)."""
+    dg = _dg_mit(_eintrag(EIGENE, time.time()))
+    zeile = intro.etagen_antwort(dg.etagen_zeilen(0.0), darf_text=False, fenster_s=86400, verbunden=False)["zeilen"][0]
+    assert zeile["trace_id"] == EIGENE
+    r = _client(dg).get(f"/api/decision_graph/satz/{zeile['trace_id']}")
+    assert r.status_code == 200 and r.json()["zeile"]["trace_id"] == EIGENE and r.json()["text_ausgeblendet"] is True
+
+
+@pytest.mark.parametrize("kennung", ["tr_0123456789ab\n", "tr_0123456789abc", "tr_0123456789a", "tr_0123456789ag",
+                                     "TR_0123456789ab", "tr_", "xx_0123456789ab", "tr_0123-56789ab",
+                                     "tr_erfundenerNam"])
+def test_nur_die_genaue_form_gilt_als_kennung_des_gehirns(kennung):
+    assert intro._SPUR_FORM.fullmatch(kennung) is None
+
+
+def test_eine_kennung_mit_inhalt_wird_ausserhalb_weiter_ersetzt():
+    dg = _dg_mit(_eintrag("tr_erfundenerNam", time.time()))
+    zeile = intro.etagen_antwort(dg.etagen_zeilen(0.0), darf_text=False, fenster_s=86400, verbunden=False)["zeilen"][0]
+    assert "erfunden" not in zeile["trace_id"] and zeile["trace_id"] != "tr_erfundenerNam"
+
+
+def test_die_form_der_kennung_ist_dieselbe_wie_beim_erzeugen():
+    """Aendert jemand das Erzeugen der Kennung, soll dieser Test es merken, nicht erst die Ansicht."""
+    quelle = Path(intro.__file__).read_text(encoding="utf-8")
+    assert '"tr_" + _uuid.uuid4().hex[:12]' in quelle
+    import uuid
+
+    assert intro._SPUR_FORM.fullmatch("tr_" + uuid.uuid4().hex[:12])
+    assert intro._SPUR_FORM.fullmatch(str(uuid.uuid4()))            # die Kennung, die die App mitschickt
