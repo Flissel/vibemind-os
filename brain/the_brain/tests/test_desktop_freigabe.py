@@ -239,8 +239,100 @@ def test_nur_getippt_haelt_im_plan_ausfuehrer_die_aufgabe_an_ohne_bestaetigung_z
     assert "confirmation required" not in str(mit["error"])
 
 
-def test_feste_lesesaetze_und_app_start_fragen_die_herkunft_nicht():
-    """Der Schalter gilt fuer Desktop-Aufgaben. Lesen und der feste App-Start bleiben frei (Stand 01.12.2026)."""
-    for datei in ("desktop_fenster.py", "desktop_app.py", "desktop_antwort.py", "desktop_sicht.py"):
+def test_feste_lesesaetze_fragen_die_herkunft_nicht():
+    """Der Schalter gilt fuer Desktop-Aufgaben und den App-Start (Planausfuehrer). Die Lese-Wege bleiben frei."""
+    for datei in ("desktop_fenster.py", "desktop_antwort.py", "desktop_sicht.py", "desktop_augen.py"):
         quelle = (ROOT / "brain/the_brain/core" / datei).read_text(encoding="utf-8")
         assert "desktop_herkunft" not in quelle and "nur_getippt_an" not in quelle, datei
+
+
+# ── Fester App-Start nur aus getippter Eingabe (Koordination 01.12.2026) ─────────────────────────
+
+
+@pytest.mark.parametrize("herkunft", [None, "", "gesprochen", "autonom", "frei", "Getippt"])
+def test_app_start_ohne_schalter_bleibt_wie_bisher_frei(herkunft):
+    from core.desktop_freigabe import NUR_GETIPPT, app_start_erlaubt
+    assert app_start_erlaubt(herkunft, {}) is True
+    assert app_start_erlaubt(herkunft, {NUR_GETIPPT: "0"}) is True
+    # der Hauptschalter (Bestaetigungspflicht) aendert am App-Start nichts
+    assert app_start_erlaubt(herkunft, {RUECKFRAGE: "1"}) is True
+
+
+@pytest.mark.parametrize("herkunft", [None, "", "gesprochen", "autonom", "frei", "Getippt"])
+def test_app_start_mit_schalter_nur_mit_beleg(herkunft):
+    from core.desktop_freigabe import NUR_GETIPPT, app_start_erlaubt
+    umgebung = {NUR_GETIPPT: "1"}
+    assert app_start_erlaubt(herkunft, umgebung) is False
+    assert app_start_erlaubt("getippt", umgebung) is True
+    assert app_start_erlaubt("getippt", umgebung, {"art": "telegram"}) is False
+
+
+def _app_hop(satz="Öffne den Editor"):
+    from core.plan_schema import HopSpec, Plan
+    return Plan(plan_id="desktop-app-test", intent=satz, rationale="test",
+                hops=[HopSpec(step_id="app", description=satz, capability="desktop_app", arg_template=satz,
+                              execution_target="direct:core.desktop_app:app")])
+
+
+@pytest.fixture
+def app_aufrufe(monkeypatch):
+    """Der Werkzeug-Aufruf des App-Starts als Attrappe: merkt nur, womit er gerufen wurde."""
+    from types import SimpleNamespace
+    from core import desktop_app
+    aufrufe = []
+
+    def fester_aufruf(werkzeug, argumente, kontext):
+        aufrufe.append((werkzeug, dict(argumente)))
+        return {"ok": True, "getan": "gestartet", "trocken": False, "fenster_da": True, "task_id": "dt-test"}
+
+    monkeypatch.setattr(desktop_app, "fester_aufruf", fester_aufruf)
+    monkeypatch.setattr(desktop_app, "kontext", lambda: SimpleNamespace(plan_id="plan-test"))
+    monkeypatch.delenv(RUECKFRAGE, raising=False)
+    return aufrufe
+
+
+@pytest.mark.parametrize("satz", ["Öffne den Editor", "Hol Chrome nach vorn"])
+def test_app_start_mit_schalter_ohne_beleg_ruft_kein_werkzeug(monkeypatch, app_aufrufe, satz):
+    from core.desktop_freigabe import APP_START_ABLEHNUNG, NUR_GETIPPT
+    from core.plan_executor import PlanExecutor
+    monkeypatch.setenv(NUR_GETIPPT, "1")
+    hop = PlanExecutor().execute(_app_hop(satz))["executed"]["app"]
+    assert (hop["ok"], hop["error"]) == (False, APP_START_ABLEHNUNG)
+    assert app_aufrufe == []
+    gesprochen = PlanExecutor().execute(_app_hop(satz), eingabe_herkunft="gesprochen")["executed"]["app"]
+    assert gesprochen["error"] == APP_START_ABLEHNUNG and app_aufrufe == []
+
+
+def test_app_start_mit_schalter_und_beleg_laeuft(monkeypatch, app_aufrufe):
+    from core.desktop_freigabe import NUR_GETIPPT
+    from core.plan_executor import PlanExecutor
+    monkeypatch.setenv(NUR_GETIPPT, "1")
+    hop = PlanExecutor().execute(_app_hop(), eingabe_herkunft="getippt")["executed"]["app"]
+    assert hop["ok"] is True, hop
+    assert app_aufrufe == [("desktop_app", {"programm": "editor", "modus": "oeffnen"})]
+
+
+def test_app_start_mit_schalter_und_beleg_aber_von_aussen_laeuft_nicht(monkeypatch, app_aufrufe):
+    from core.desktop_freigabe import APP_START_ABLEHNUNG, NUR_GETIPPT
+    from core.plan_executor import PlanExecutor
+    monkeypatch.setenv(NUR_GETIPPT, "1")
+    hop = PlanExecutor().execute(_app_hop(), eingabe_herkunft="getippt",
+                                 antwortkanal={"art": "telegram"})["executed"]["app"]
+    assert hop["error"] == APP_START_ABLEHNUNG and app_aufrufe == []
+
+
+def test_app_start_ohne_schalter_laeuft_auch_ohne_beleg(monkeypatch, app_aufrufe):
+    from core.desktop_freigabe import NUR_GETIPPT
+    from core.plan_executor import PlanExecutor
+    monkeypatch.delenv(NUR_GETIPPT, raising=False)
+    hop = PlanExecutor().execute(_app_hop())["executed"]["app"]
+    assert hop["ok"] is True, hop
+    assert len(app_aufrufe) == 1
+
+
+def test_die_ablehnung_des_app_starts_hat_einen_eigenen_satz():
+    from core import desktop_app
+    from core.desktop_freigabe import APP_START_ABLEHNUNG
+    assert desktop_app.fehlerart(APP_START_ABLEHNUNG) == "nur_getippt"
+    satz = desktop_app.fehlersatz(None, APP_START_ABLEHNUNG)
+    assert satz == "Programme öffne oder hole ich nur aus einem getippten Satz nach vorn. Ich habe am Desktop nichts angefasst."

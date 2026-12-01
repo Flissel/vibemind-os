@@ -650,7 +650,9 @@ Antworte mit genau einem JSON-Objekt und sonst nichts, in EINER Zeile, ohne Code
 Regeln, die das Gehirn prueft: Klicke nur ein Element aus der Liste ELEMENTE, mit dessen
 Namen und Punkt. "auswahl" nur, wenn der AUFTRAG eine Stelle nennt ("den zweiten Eintrag",
 "den letzten Reiter"): Nenne den Eintrag (ListItem, TreeItem, TabItem, DataItem), der in
-Lesereihenfolge an dieser Stelle steht; das Gehirn zaehlt nach. Tippe nur Text, der woertlich im AUFTRAG steht. Enter und Leertaste nur
+Lesereihenfolge an dieser Stelle steht; das Gehirn zaehlt nach. Tippe nur Text, der woertlich im AUFTRAG steht.
+Getippt wird in das Element mit "fokus":true. Ist das kein Textfeld (Edit, Document, ComboBox) oder
+traegt keines "fokus", klicke zuerst das Textfeld an; sonst wird nichts gesendet. Enter und Leertaste nur
 direkt nach deinem Klick oder Tippen und nur, wenn der AUFTRAG Suchen, Senden, Bestaetigen,
 Speichern, Oeffnen o. ae. verlangt. Tastenkombinationen nur, wenn der AUFTRAG ihren Zweck
 nennt (Kopieren, Einfuegen, Speichern, ...). Kein Senden, Kaufen,

@@ -409,6 +409,9 @@ def _elements() -> dict[str, Any]:
         # Nur wo der Dienst den Auswahlzustand kennt (SelectionItemPattern); sonst fehlt das Feld.
         if isinstance(roh.get("is_selected"), bool):
             eintrag["ausgewaehlt"] = roh["is_selected"]
+        # Wohin Tippen gerade ginge. Nur am Element mit Fokus, damit die Liste klein bleibt.
+        if roh.get("has_keyboard_focus") is True:
+            eintrag["fokus"] = True
         elemente.append(eintrag)
     sichtbar, _ = _sichtbare_fenster()
     return {
@@ -696,6 +699,41 @@ def _schritt_auftrag(arguments: Mapping[str, Any]) -> tuple[str, dict[str, Any],
     raise ToolError("eingabe_ungueltig: action muss eine von " + ", ".join(ARTEN) + " sein")
 
 
+# Ausgang eines Tipp-Schritts (Lauf 51: zwei Schritte "ok/ausgefuehrt", nichts kam an). Der
+# Desktop-Dienst tippt nur noch in ein geprueftes Textfeld und sagt, ob der Text angekommen ist.
+TIPP_FEHLER = {
+    "kein_textziel": "kein_textziel: kein Textfeld hat den Fokus; nichts gesendet",
+    "kennwortfeld": "kennwortfeld: der Fokus liegt in einem Kennwortfeld; nichts gesendet",
+    "ziel_nicht_pruefbar": "ziel_nicht_pruefbar: der Fokus ist nicht lesbar; nichts gesendet",
+    "zwischenablage_nicht_gesetzt": ("zwischenablage_nicht_gesetzt: der Dienst konnte den Text nicht in die "
+                                     "Zwischenablage legen; nichts gesendet"),
+    "nicht_angekommen": "nicht_angekommen: gesendet, aber der Text des Feldes ist unverändert",
+}
+TIPP_UNGEPRUEFT = "ausgeführt, Wirkung ungeprüft: der Desktop-Dienst prüft das Ziel nicht"
+TIPP_NICHT_LESBAR = "ausgeführt, Wirkung nicht lesbar: das Feld zeigt seinen Text nicht"
+TIPP_ANGEKOMMEN = "ausgeführt: Text im Feld angekommen"
+
+
+def _tipp_ausgang(antwort: Mapping[str, Any], ok: bool, meldung: str) -> tuple[bool, str]:
+    """(echt, meldung) eines Tipp-Schritts aus der Antwort des Desktop-Dienstes.
+
+    ``echt`` ist False, wenn der Dienst ausdruecklich nichts gesendet hat. Ein aelterer Dienst
+    ohne das Feld ``arrived`` hat blind getippt: Das steht dann in der Meldung.
+    """
+    echt = antwort.get("sent") is not False
+    if not ok:
+        return echt, TIPP_FEHLER.get(str(antwort.get("error")), meldung)
+    if "arrived" not in antwort:
+        return echt, TIPP_UNGEPRUEFT
+    if antwort.get("arrived") is True:
+        return echt, TIPP_ANGEKOMMEN
+    return echt, TIPP_NICHT_LESBAR
+
+
+SCHRITT_GESPERRT = ("Das aktive Fenster steht auf der Sperrliste (Kennwort, Bank, Anmeldung, privat oder eine "
+                    "Datei mit Zugangsdaten); dort wird nichts geklickt und nichts getippt.")
+
+
 def _task_step(arguments: Mapping[str, Any]) -> dict[str, Any]:
     art, ins_buch, an_dienst, pfad = _schritt_auftrag(arguments)
     kennung = arguments.get("task_id")
@@ -706,6 +744,31 @@ def _task_step(arguments: Mapping[str, Any]) -> dict[str, Any]:
     aufgabe, begonnen = aufgaben.schritt_beginnen(kennung, art=art, angaben=ins_buch, braucht_blick=art not in OHNE_HANDLUNG)
 
     start = time.monotonic()
+    # Sperrliste im Moment des Schritts (Lauf 50): Geprueft wurde bisher nur beim Lesen. Wechselt
+    # danach das aktive Fenster oder der Reiter, traefe der Schritt etwas, das niemand gesehen hat.
+    # Vor jedem handelnden Schritt laeuft deshalb dieselbe Pruefung wie vor dem Lesen, auch im
+    # Trockenlauf. Der Schritt steht dann als nicht ausgefuehrt im Aufgabenbuch.
+    if art not in OHNE_HANDLUNG:
+        try:
+            frei = _aktives_fenster() is not None
+            pruef_fehler = ""
+        except ToolError as exc:
+            frei, pruef_fehler = False, str(exc)
+        if not frei:
+            gesperrt = not pruef_fehler
+            schritt = aufgaben.schritt_abschliessen(
+                kennung, begonnen["nr"], ok=False, echt=False,
+                meldung="gesperrt: aktives Fenster auf der Sperrliste" if gesperrt else pruef_fehler,
+                dauer_ms=int((time.monotonic() - start) * 1000))
+            if not gesperrt:
+                # Elemente nicht pruefbar: kein Schritt, die Aufgabe laeuft weiter (wie ein Dienstfehler).
+                return {"task_id": kennung, "schritt": schritt}
+            try:
+                aufgaben.beenden(kennung, zustand="abgebrochen", ergebnis=SCHRITT_GESPERRT)
+            except aufgaben.AufgabenFehler:
+                pass  # schon beendet: der Schritt bleibt abgelehnt
+            raise ToolError("gesperrt: " + SCHRITT_GESPERRT)
+
     ok, echt, meldung = True, False, "ausgeführt"
     try:
         if art == "wait":
@@ -721,6 +784,8 @@ def _task_step(arguments: Mapping[str, Any]) -> dict[str, Any]:
             ok = isinstance(antwort, Mapping) and antwort.get("success") is True
             if not ok:
                 meldung = "der Desktop-Dienst meldet keinen Erfolg"
+            if art == "type" and isinstance(antwort, Mapping):
+                echt, meldung = _tipp_ausgang(antwort, ok, meldung)
     except ToolError as exc:
         ok, meldung = False, str(exc)
     schritt = aufgaben.schritt_abschliessen(
@@ -771,7 +836,9 @@ def call_tool(name: str, arguments: Mapping[str, Any]) -> Any:
         if name == "desktop_task_status":
             _nur(arguments, {"task_id"})
             if arguments.get("task_id"):
-                return aufgaben.lesen(arguments["task_id"])
+                # not_aus steht dabei, damit die Schleife den Not-Aus VOR einem Modellaufruf sieht
+                # (Lauf 51: nach STOP lief noch eine Runde an). Nur gemeldet, nicht ins Buch geschrieben.
+                return {**aufgaben.lesen(arguments["task_id"]), "not_aus": aufgaben.not_aus()}
             return aufgaben.letzte() or {"aufgabe": None}
     except aufgaben.AufgabenFehler as exc:
         raise ToolError(str(exc)) from None

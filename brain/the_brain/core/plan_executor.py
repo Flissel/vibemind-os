@@ -2277,6 +2277,19 @@ class PlanExecutor:
             # Der Rueckweg reist in der Uebergabe des Auftrags; der Nachfasser liest ihn dort.
             _auftrag_uebergabe = {**(_auftrag_uebergabe or {}), "rueckweg": _ideen_rueckweg}
 
+        # Fester App-Start ("Öffne den Editor"): mit VIBEMIND_DESKTOP_NUR_GETIPPT=1 nur aus einem
+        # belegt getippten Satz. Abgelehnt wird VOR dem Aufruf: nichts geht an den Werkzeug-Dienst.
+        from .desktop_freigabe import APP_START_ABLEHNUNG, APP_START_ZIEL, app_start_erlaubt
+        if target == APP_START_ZIEL and not app_start_erlaubt(
+                plan_ctx.get("eingabe_herkunft"), None, plan_ctx.get("antwortkanal")):
+            return HopResult(
+                step_id=hop.step_id, ok=False, error=APP_START_ABLEHNUNG,
+                capability=hop.capability, target=target,
+                rendered_arg=rendered_arg, kg_hits=kg_hits,
+                elapsed_s=time.time() - t0,
+                contract_pass=False, reward=-1.0,
+            )
+
         # desktop.task: Der Auftragssatz kommt aus der getippten Absicht ("Desktop-Aufgabe: ..."),
         # ohne den Vorsatz, nie aus dem gerenderten Argument. Eine Aufgabe wird nie doppelt gestartet.
         from .desktop_schleife import ist_aufgabenstart as _ist_desktop_start

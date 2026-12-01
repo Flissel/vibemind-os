@@ -143,6 +143,7 @@ def app(value: Any = None, _intent: Any = None, **_: Any) -> dict:
 
 
 _FEHLERARTEN = (
+    ("nur_getippt", ("nur aus getippter eingabe",)),
     ("nicht_freigegeben", ("not permitted", "nicht freigegeben", "not allowed")),
     ("freigabe_ausstehend", ("approval was not approved", "pending", "ausstehend")),
     ("nicht_gebunden", ("nicht_gebunden",)),
@@ -210,6 +211,8 @@ FEHLERSAETZE = {
     "freigabe_ausstehend": "Das kann ich gerade nicht: die Freigabe für den Aufruf fehlt.",
     "nicht_gebunden": "Das kann ich noch nicht: das Werkzeug desktop_app ist im Verzeichnis nicht gebunden.",
     "dienst_aus": "Das kann ich gerade nicht: der Werkzeug-Dienst des Desktop antwortet nicht.",
+    "nur_getippt": ("Programme öffne oder hole ich nur aus einem getippten Satz nach vorn. "
+                    "Ich habe am Desktop nichts angefasst."),
     "auftrag_unklar": "Welches Programm? Ich kann den Editor, Chrome und den Explorer öffnen oder nach vorn holen.",
 }
 ALLGEMEIN = "Das hat nicht geklappt. Am Desktop habe ich nichts geändert."

@@ -49,6 +49,37 @@ GESPERRTE_TITELTEILE = (
     "windows-sicherheit", "windows security",
 )
 
+# Dateien mit Zugangsdaten (Lauf 50, 01.12.2026: Der Windows-Editor stellte beim Start einen Reiter
+# ".env…credentials" wieder her; die Schleife haette dort gelesen und getippt). Gilt fuer den
+# Fenstertitel UND fuer Namen von Bedienelementen: So sperrt auch ein nicht aktiver Reiter das
+# ganze Fenster. Lieber zu weit als zu eng.
+GESPERRTE_DATEITEILE = (
+    "credential", "zugangsdaten", "secret", "token", "apikey", "api-key", "api_key", "api key",
+    "schluessel", "schlüssel", "private key", "privatekey", "privater schl", "passwd", "htpasswd",
+    "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519", "authorized_keys", "known_hosts",
+    ".netrc", ".npmrc", ".pypirc", ".pgpass", ".git-credentials", "kubeconfig", "wallet",
+    "seed phrase", "recovery code", "wiederherstellungscode", "tresor", "vault",
+)
+# Dateiendungen und ".env": nur als Endung bzw. Namensteil, nicht mitten im Wort
+# (".environment" ist keine .env-Datei, ".keyboard" keine Schluesseldatei).
+_ZUGANGSDATEI = re.compile(
+    r"(?:^|[\\/\s\"'(\[*])\.env(?![a-z0-9])"
+    r"|\.(?:env|pem|key|kdbx|kdb|pfx|p12|ppk|jks|keystore|asc|gpg|ovpn)(?![a-z0-9])"
+)
+
+
+# Arten von Bedienelementen, deren Name eine Datei oder ein Dokument nennt (Reiter, Listen, Baum, Titel).
+DATEI_ELEMENTE = ("tabitem", "listitem", "treeitem", "dataitem", "document", "titlebar", "window")
+
+
+def zugangsdatei(text: Any) -> bool:
+    """Deutet dieser Titel oder Name auf eine Datei mit Zugangsdaten?"""
+    klein = _klein(text)
+    if not klein:
+        return False
+    return any(teil in klein for teil in GESPERRTE_DATEITEILE) or _ZUGANGSDATEI.search(klein) is not None
+
+
 # In Namen oder Kennungen von Bedienelementen: ein Anmeldefeld. Kurze Wörter nur als ganzes Wort.
 GESPERRTE_ELEMENTTEILE = (
     "passwort", "password", "kennwort", "passphrase", "sicherheitscode", "einmalcode", "one-time",
@@ -73,7 +104,7 @@ def programm_gesperrt(programm: Any) -> bool:
 
 def titel_gesperrt(titel: Any) -> bool:
     text = _klein(titel)
-    return any(teil in text for teil in GESPERRTE_TITELTEILE)
+    return any(teil in text for teil in GESPERRTE_TITELTEILE) or zugangsdatei(text)
 
 
 def element_gesperrt(element: Mapping[str, Any]) -> bool:
@@ -81,12 +112,18 @@ def element_gesperrt(element: Mapping[str, Any]) -> bool:
     # Kennwortfeld laut Bedienhilfe (UIA IsPassword): auch ohne Namen oder Kennung.
     if element.get("is_password") is True:
         return True
-    eingabe = _klein(element.get("control_type") or element.get("typ")).removesuffix("control") in ("edit", "combobox")
+    art = _klein(element.get("control_type") or element.get("typ")).removesuffix("control")
+    eingabe = art in ("edit", "combobox")
     for feld in ("name", "automation_id", "class_name"):
         text = _klein(element.get(feld))
         if not text:
             continue
         if any(teil in text for teil in GESPERRTE_ELEMENTTEILE):
+            return True
+        # Name eines Reiters, Listeneintrags oder Dokuments: eine Datei mit Zugangsdaten im Fenster.
+        # Nur an Elementen, die Dateien oder Dokumente benennen: Ein Knopf "Token" in irgendeiner
+        # Oberflaeche soll nicht jedes Fenster sperren.
+        if feld == "name" and art in DATEI_ELEMENTE and zugangsdatei(text):
             return True
         if eingabe and any(teil in text for teil in GESPERRTE_EINGABETEILE):
             return True
