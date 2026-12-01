@@ -249,6 +249,21 @@ NOTIZ_GESCHEITERT = "Selbstauskunft der Engine: nicht alles gebaut oder ihre eig
 ALT_SATZ = "Der Auftrag stammt aus der Zeit vor der Abnahme; geprüft hat nur die Engine selbst"
 SCHLEIFE_AKTIV = ("wartet_auf_sandbox", "in_pruefung", "in_reparatur")  # Woerter aus pruefschleife.py
 SCHLEIFE_GESCHEITERT = "gescheitert"
+SCHLEIFE_NICHT_GEPRUEFT = "nicht_geprueft"
+
+
+def code_nach_reparatur_geaendert(schleife: Dict[str, Any]) -> bool:
+    """Hat die Reparaturschleife den Code angefasst? Dann gilt eine fruehere Abnahme nicht fuer ihn.
+
+    Ja, wenn die Schleife es vermerkt hat (``code_geaendert``), eine Runde einen Reparatur-Commit hat oder es
+    mehr als eine Runde gab (jede weitere Runde folgt auf eine Reparatur)."""
+    runden = schleife.get("runden") if isinstance(schleife.get("runden"), list) else []
+    try:
+        runde = int(schleife.get("runde") or 0)
+    except (TypeError, ValueError):
+        runde = 0
+    return bool(schleife.get("code_geaendert")) or runde > 1 or len(runden) > 1 \
+        or any(isinstance(r, dict) and r.get("commit") for r in runden)
 ABNAHME_LAEUFT = "Die Engine ist fertig; die unabhängige Abnahme läuft."
 
 
@@ -314,7 +329,8 @@ def auffrischen(auftrag: Dict[str, Any]) -> Dict[str, Any]:
         zustand = FEHLGESCHLAGEN
 
     # Pruef- und Reparaturschleife nach der Abnahme (Feld ``pruefung``): solange sie laeuft, "laeuft" der Auftrag;
-    # gescheitert heisst "fehlgeschlagen"; sonst bleibt der Zustand aus der Abnahme unveraendert.
+    # gescheitert heisst "fehlgeschlagen"; "nicht geprueft" nach einer Reparatur heisst "ungeprueft" (die Abnahme
+    # galt dem Code vor der Reparatur); sonst bleibt der Zustand aus der Abnahme unveraendert.
     schleife = auftrag.get("pruefung") if isinstance(auftrag.get("pruefung"), dict) else {}
     schleife_zustand = schleife.get("zustand")
     if isinstance(schluss, dict) and zustand != ABGEBROCHEN:
@@ -322,6 +338,9 @@ def auffrischen(auftrag: Dict[str, Any]) -> Dict[str, Any]:
             zustand = LAEUFT
         elif schleife_zustand == SCHLEIFE_GESCHEITERT:
             zustand = FEHLGESCHLAGEN
+        elif schleife_zustand == SCHLEIFE_NICHT_GEPRUEFT and zustand == FERTIG \
+                and code_nach_reparatur_geaendert(schleife):
+            zustand = UNGEPRUEFT
 
     auftrag["zustand"] = zustand
     auftrag["stufe"] = next((name for name in STUFEN if stufen[name] != FERTIG), STUFEN[-1])

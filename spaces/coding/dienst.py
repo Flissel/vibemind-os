@@ -386,6 +386,9 @@ class Aufsicht:
             else:
                 satz += " Eine Reparatur lief gerade; der Code kann seit der letzten Abnahme geändert sein."
         stand = {**stand, "zustand": pruefschleife.NICHT_GEPRUEFT, "satz": satz}
+        if auftrag["pruefung"].get("zustand") == pruefschleife.IN_REPARATUR:
+            # Die alte Abnahme gilt nicht fuer reparierten Code: der Auftrag zeigt sich danach als ungeprueft.
+            stand["code_geaendert"] = True
         try:
             pipeline.pruefung_eintragen(auftrag["id"], stand)
         except Exception:  # noqa: BLE001

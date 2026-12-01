@@ -503,7 +503,7 @@ GRUEN_URTEIL = {"zustand": "fertig", "satz": "bestanden", "gruende": [], "allgem
 @pytest.mark.parametrize("zustand", ["wartet_auf_sandbox", "in_pruefung", "in_reparatur"])
 def test_neustart_schliesst_haengende_pruefung_und_meldet_einmal(zustand: str) -> None:
     kennung = _engine_auftrag(abnahme=GRUEN_URTEIL,
-                              pruefung={"zustand": zustand, "runde": 2, "runden": [], "satz": ""})
+                              pruefung={"zustand": zustand, "runde": 1, "runden": [], "satz": ""})
     assert pipeline.stand(kennung)["zustand"] == pipeline.LAEUFT  # die Pruefung zeigt sich als laufend
     gemeldet: List[Dict[str, Any]] = []
     aufsicht = dienst.Aufsicht(melder=gemeldet.append)
@@ -511,10 +511,12 @@ def test_neustart_schliesst_haengende_pruefung_und_meldet_einmal(zustand: str) -
     assert aufsicht.verwaiste_schliessen() == []  # nicht als "unterbrochen" markiert: der Bau war ja fertig
 
     sicht = pipeline.stand(kennung)
-    assert sicht["pruefung"]["zustand"] == "nicht_geprueft" and sicht["pruefung"]["runde"] == 2
-    assert sicht["zustand"] == pipeline.FERTIG and not sicht["fehler"]
+    assert sicht["pruefung"]["zustand"] == "nicht_geprueft" and sicht["pruefung"]["runde"] == 1
+    # Mitten in einer Reparatur kann der Code geändert sein: dann gilt die alte Abnahme nicht mehr.
+    erwartet = pipeline.UNGEPRUEFT if zustand == "in_reparatur" else pipeline.FERTIG
+    assert sicht["zustand"] == erwartet and not sicht["fehler"]
     assert len(gemeldet) == 1 and gemeldet[0]["zustand"] == "nicht_geprueft" and gemeldet[0]["stufe"] == "pruefung"
-    assert gemeldet[0]["auftrag"] == kennung and gemeldet[0]["runden"] == 2 and len(gemeldet[0]["offen"]) == 1
+    assert gemeldet[0]["auftrag"] == kennung and gemeldet[0]["runden"] == 1 and len(gemeldet[0]["offen"]) == 1
 
     assert aufsicht.verwaiste_schliessen() == [] and len(gemeldet) == 1  # ein zweiter Start meldet nichts mehr
 
@@ -694,11 +696,23 @@ def test_neustart_in_reparatur_nennt_den_geaenderten_code() -> None:
     gemeldet: List[Dict[str, Any]] = []
     dienst.Aufsicht(melder=gemeldet.append).verwaiste_schliessen()
     assert "seit der letzten Abnahme durch Reparaturen geändert" in pipeline.stand(mit)["pruefung"]["satz"]
+    # Die alte Abnahme gilt nicht für den reparierten Code: der Auftrag ist ungeprüft, nicht fertig.
+    sicht = pipeline.stand(mit)
+    assert sicht["zustand"] == pipeline.UNGEPRUEFT and sicht["pruefung"]["code_geaendert"] is True
     # Beim Test selbst (nicht in der Reparatur) steht der Hinweis nicht da.
     kennung = _engine_auftrag(auftrag_id="c-dienst-0002", abnahme=GRUEN_URTEIL,
                               pruefung={"zustand": "in_pruefung", "runde": 1, "runden": [], "satz": ""})
     dienst.Aufsicht(melder=gemeldet.append).verwaiste_schliessen()
     assert "Reparatur" not in pipeline.stand(kennung)["pruefung"]["satz"]
+    assert pipeline.stand(kennung)["zustand"] == pipeline.FERTIG
+
+
+def test_neustart_in_reparatur_ohne_commit_ist_trotzdem_ungeprueft() -> None:
+    kennung = _engine_auftrag(abnahme=GRUEN_URTEIL, pruefung={
+        "zustand": "in_reparatur", "runde": 1, "satz": "", "runden": [{"runde": 1, "commit": None, "rote": []}]})
+    dienst.Aufsicht(melder=lambda e: None).verwaiste_schliessen()
+    sicht = pipeline.stand(kennung)
+    assert sicht["pruefung"]["zustand"] == "nicht_geprueft" and sicht["zustand"] == pipeline.UNGEPRUEFT
 
 
 def test_vorschau_knopf_wird_waehrend_einer_pruefung_abgelehnt(laufend: Tuple[str, dienst.Aufsicht],

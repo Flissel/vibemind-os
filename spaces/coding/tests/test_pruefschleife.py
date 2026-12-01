@@ -425,5 +425,58 @@ def test_auffrischen_rechnet_den_zustand_aus_der_pruefung(pz: str, erwartet: str
     assert sicht["zustand"] == erwartet and sicht["pruefung"]["zustand"] == pz
 
 
+@pytest.mark.parametrize("stand", [
+    {"zustand": "nicht_geprueft", "runde": 1, "satz": "Satz", "code_geaendert": True,
+     "runden": [{"runde": 1, "commit": None, "rote": []}]},
+    {"zustand": "nicht_geprueft", "runde": 1, "satz": "Satz", "runden": [{"runde": 1, "commit": "abc1", "rote": []}]},
+    {"zustand": "nicht_geprueft", "runde": 2, "satz": "Satz", "runden": []}])
+def test_nicht_geprueft_nach_reparatur_faellt_nicht_auf_die_alte_abnahme_zurueck(stand: Dict[str, Any]) -> None:
+    pipeline.pruefung_eintragen(ID, stand)
+    assert pipeline.stand(ID)["zustand"] == pipeline.UNGEPRUEFT
+
+
+def test_nicht_geprueft_nach_reparatur_laesst_eine_rote_abnahme_rot() -> None:
+    roh = json.loads((pipeline.auftragsordner() / f"{ID}.json").read_text(encoding="utf-8"))
+    roh["abnahme"] = ROTES_URTEIL
+    (pipeline.auftragsordner() / f"{ID}.json").write_text(json.dumps(roh), encoding="utf-8")
+    pipeline.pruefung_eintragen(ID, {"zustand": "nicht_geprueft", "runde": 2, "satz": "Satz", "runden": [],
+                                     "code_geaendert": True})
+    assert pipeline.stand(ID)["zustand"] == pipeline.FEHLGESCHLAGEN
+
+
+def test_abbruch_nach_der_reparatur_endet_ungeprueft_und_sagt_es(fakes: Callable[..., Fakes]) -> None:
+    f = fakes(befunde=[ROT, GRUEN])
+
+    def reparieren(auftrag_id: str, satz: str) -> Optional[str]:
+        roh = json.loads((pipeline.auftragsordner() / f"{ID}.json").read_text(encoding="utf-8"))
+        roh["zustand"] = pipeline.ABGEBROCHEN
+        (pipeline.auftragsordner() / f"{ID}.json").write_text(json.dumps(roh), encoding="utf-8")
+        return "abc1"
+
+    f["reparieren"] = reparieren
+    r = pruefschleife.ausfuehren(ID, GRUENES_URTEIL, **f)
+    assert r["zustand"] == "nicht_geprueft" and r["code_geaendert"] is True
+    assert "ungeprüft" in r["satz"] and len(f.gemeldet) == 1 and "ungeprüft" in f.gemeldet[0]["offen"][0]
+
+
+def test_ausnahme_nach_der_reparatur_endet_ungeprueft(fakes: Callable[..., Fakes]) -> None:
+    f = fakes(befunde=[ROT])
+
+    def spiegeln_wirft(auftrag_id: str) -> None:
+        raise RuntimeError("Beispiel")
+
+    f.sandbox.spiegeln = spiegeln_wirft
+    r = pruefschleife.ausfuehren(ID, GRUENES_URTEIL, **f)
+    assert r["zustand"] == "nicht_geprueft" and r["code_geaendert"] is True and len(f.reparaturen) == 1
+    assert pipeline.stand(ID)["zustand"] == pipeline.UNGEPRUEFT and "ungeprüft" in r["satz"]
+
+
+def test_nicht_geprueft_ohne_reparatur_behaelt_die_abnahme(fakes: Callable[..., Fakes]) -> None:
+    f = fakes(sandbox_frei=False)
+    r = pruefschleife.ausfuehren(ID, GRUENES_URTEIL, **f)
+    assert r["zustand"] == "nicht_geprueft" and not r.get("code_geaendert") and "ungeprüft" not in r["satz"]
+    assert pipeline.stand(ID)["zustand"] == pipeline.FERTIG
+
+
 def test_sicht_ohne_pruefung_hat_none() -> None:
     assert pipeline.stand(ID)["pruefung"] is None
