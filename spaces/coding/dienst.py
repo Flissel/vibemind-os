@@ -5,7 +5,8 @@ Nur Standardbibliothek. Gebunden an ``127.0.0.1``.
 - Lesen (GET): ``/`` (Seite), ``/health`` (ohne Dateizugriff), ``/api/liste``,
   ``/api/stand``, ``/api/ergebnis``, ``/api/protokoll``, ``/api/aufgaben``, ``/api/pruefung`` (Stand und Befunde
   der Pruefschleife) und ``/api/pruefung/bild`` (ein Screenshot, nur ``<n>.png`` aus ``pruefung/runde-<1..4>/``).
-- Seite (POST): ``/seite/vibe/zug``, ``/seite/vibe/rueckgaengig``, ``/seite/vorschau``. Nur vom eigenen Ursprung
+  ``/api/custom`` (eigene Spaces; ohne Schalter ``CODING_CUSTOM_AN`` leer).
+- Seite (POST): ``/seite/vibe/zug``, ``/seite/vibe/rueckgaengig``, ``/seite/vorschau``, ``/seite/custom/befoerdern``, ``/seite/custom/entfernen``. Nur vom eigenen Ursprung
   (Host ``127.0.0.1``/``localhost``, Gegenstelle Loopback, ``Sec-Fetch-Site: same-origin``) und mit dem Kopf
   ``X-Vibemind-Seite``, dessen Wert ein Zufall je Dienststart ist; nur die Seite ``/`` (lokal) traegt ihn; der Vibe-Coder nur mit ``CODING_VIBE_AN``, die Vorschau nur mit
   ihrem Autostart-Schalter (beide Vorgabe aus).
@@ -44,6 +45,7 @@ from typing import Any, Callable, Deque, Dict, List, Optional, Tuple
 
 from spaces.coding import abnahme as abnahme_modul
 from spaces.coding import vorschau as vorschau_modul
+from spaces.coding import custom_ablage, custom_space
 from spaces.coding import engine_huelle, laufsicht, melden, oberflaechen, pipeline, pruefschleife, vibe
 
 logger = logging.getLogger(__name__)
@@ -558,6 +560,10 @@ def lesen(pfad: str) -> Tuple[int, str, bytes]:
             return _json(200, vibe.verlauf(frage.get("auftrag")))
         if weg == "/api/oberflaechen":
             return _json(200, oberflaechen.stand())
+        if weg == "/api/custom":
+            if not custom_ablage.an():
+                return _json(200, {"an": False, "spaces": [], "plaetze": len(custom_ablage.PORTS)})
+            return _json(200, {"an": True, "spaces": custom_space.liste(), "plaetze": len(custom_ablage.PORTS)})
     except pipeline.PipelineFehler as fehler:
         return _fehler(fehler)
     except ValueError:
@@ -642,6 +648,12 @@ def seite_schreiben(pfad: str, koerper: bytes,
                 raise vorschau_modul.VorschauFehler(
                     "Gerade läuft eine App-Prüfung; die Sandbox gehört ihr. Bitte danach noch einmal versuchen.")
             return _json(202, vorschau_modul.fuer_lauf(str(angaben.get("auftrag") or "")))
+        if weg == "/seite/custom/befoerdern":
+            return _json(202, custom_space.befoerdern(str(angaben.get("auftrag") or "")))
+        if weg == "/seite/custom/entfernen":
+            return _json(202, custom_space.entfernen(str(angaben.get("kennung") or "")))
+    except custom_space.CustomFehler as fehler:
+        return _json(409, {"error": "custom", "satz": str(fehler)})
     except vibe.VibeFehler as fehler:
         return _json(409, {"error": "vibe", "satz": str(fehler)})
     except vorschau_modul.VorschauFehler as fehler:
@@ -770,6 +782,13 @@ def main(argv: Optional[List[str]] = None) -> int:
     verwaist = aufsicht.verwaiste_schliessen()
     if verwaist:
         logger.info("Beim Start als unterbrochen markiert: %s", ", ".join(verwaist))
+    if custom_ablage.an():
+        try:
+            geschlossen = custom_space.verwaiste_schliessen()
+            if geschlossen:
+                logger.info("Beim Start als unterbrochen geschlossen (eigene Spaces): %s", ", ".join(geschlossen))
+        except Exception as fehler:  # noqa: BLE001 - der Dienst muss trotzdem starten
+            logger.warning("Verwaiste eigene Spaces ließen sich nicht schließen: %s", type(fehler).__name__)
     # Ein ssh-Tunnel der Vorschau aus einem frueheren Dienst (Absturz, harter Abbruch) wird hier beendet.
     vorschau_modul.tunnel_aufraeumen()
     halt = threading.Event()

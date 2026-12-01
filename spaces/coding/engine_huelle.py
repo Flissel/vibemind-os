@@ -368,11 +368,33 @@ def auffrischen(auftrag: Dict[str, Any]) -> Dict[str, Any]:
     return auftrag
 
 
+def _befoerderbar(ansicht: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """Das Feld ``befoerderbar`` der Sicht: None ohne Schalter oder ausserhalb der Space-Form, sonst ja und Satz.
+
+    ``custom_space`` wird erst hier geladen (Kreis mit ``pipeline``); ein Fehler stoert die Sicht nie."""
+    try:
+        from spaces.coding import custom_ablage, custom_space
+        if not custom_ablage.an() or ansicht.get("form") != "space":
+            return None
+        grund = custom_space.befoerderbar({k: ansicht.get(k) for k in
+                                           ("form", "space_kennung", "zustand", "abnahme", "pruefung")})
+        return {"ja": grund is None, "satz": grund}
+    except Exception as fehler:  # noqa: BLE001 - die Sicht des Auftrags darf daran nie scheitern
+        logger.warning("Befoerderbarkeit nicht pruefbar: %s", type(fehler).__name__)
+        return {"ja": False, "satz": "Der Stand ließ sich nicht prüfen."}
+
+
 def sicht(auftrag: Dict[str, Any]) -> Dict[str, Any]:
     """Was Liste und Stand fuer einen Auftrag der Engine zeigen."""
     if "_stufen" not in auftrag:
         auffrischen(auftrag)
     pakete = auftrag["_pakete"]
+    ansicht = _sicht(auftrag, pakete)
+    ansicht["befoerderbar"] = _befoerderbar(ansicht)
+    return ansicht
+
+
+def _sicht(auftrag: Dict[str, Any], pakete: List[Dict[str, Any]]) -> Dict[str, Any]:
     return {
         "auftrag": auftrag["id"],
         "titel": auftrag["titel"],
