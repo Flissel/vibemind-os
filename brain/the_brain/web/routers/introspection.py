@@ -2841,6 +2841,17 @@ def _try_ideen_abkuerzung(intent: str, kontext: Any):
                 return None, None, ueberblick(treffer["argumente"], lesen=DatenbankLesen())
             except RueckwegFehler as e:
                 return None, None, str(e)
+        if treffer.get("ereignis") == "idea.whitepaper_lesen":
+            # Kein Werkzeug, kein Modell: Gliederung oder ein Teil des neuesten White Papers.
+            from core.ideen_dokument import DatenbankLesen, white_paper_gliederung, white_paper_teil
+            from core.ideen_rueckweg import RueckwegFehler
+
+            logger.info("[ideen-abkuerzung] White Paper lesen (lokal, nur lesen)")
+            lies = white_paper_teil if "teil" in treffer["argumente"] else white_paper_gliederung
+            try:
+                return None, None, lies(treffer["argumente"], lesen=DatenbankLesen())
+            except RueckwegFehler as e:
+                return None, None, str(e)
         if treffer.get("bestaetigen"):
             # White Paper: nie direkt. Erst der Umfang als Rueckfrage, "Ja, erstellen" startet.
             return None, _white_paper_rueckfrage(treffer["argumente"]), ""

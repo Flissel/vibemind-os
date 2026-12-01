@@ -1619,6 +1619,87 @@ def ueberblick(rendered_arg: Any, *, lesen: Lesen) -> str:
     return " ".join(saetze)
 
 
+# ── White Paper lesen (nur lesen, ohne Modell) ───────────────────────────
+# "Wie ist das White Paper aufgebaut?" nennt die Teile, "Lies Teil 3 des White Papers" gibt
+# einen Teil ganz aus. Gelesen wird das neueste White Paper der Bubble.
+
+DOKUMENT_TEIL_ZEICHEN = 6000
+_KAPITEL = re.compile(r"^#{1,2}\s+(.*\S)\s*$")
+
+
+def lese_teile(text: str, grenze: int = DOKUMENT_TEIL_ZEICHEN) -> list[dict[str, str]]:
+    """Das Dokument in Teilen zum Lesen: je Ueberschrift (# oder ##) einer, lange an Absaetzen geteilt."""
+    kapitel: list[tuple[str, list[str]]] = []
+    for zeile in str(text or "").replace("\r\n", "\n").split("\n"):
+        kopf = _KAPITEL.match(zeile)
+        if kopf or not kapitel:
+            kapitel.append((kopf.group(1) if kopf else "Anfang", []))
+            if kopf:
+                continue
+        kapitel[-1][1].append(zeile)
+    teile: list[dict[str, str]] = []
+    for titel, zeilen in kapitel:
+        inhalt = "\n".join(zeilen).strip()
+        if not inhalt:
+            continue
+        stuecke: list[str] = []
+        for absatz in re.split(r"\n\s*\n", inhalt):
+            absatz = absatz.strip()
+            while len(absatz) > grenze:          # ein einzelner Absatz ueber der Grenze: hart teilen
+                stuecke.append(absatz[:grenze])
+                absatz = absatz[grenze:].lstrip()
+            if stuecke and len(stuecke[-1]) + len(absatz) + 2 <= grenze:
+                stuecke[-1] += "\n\n" + absatz
+            elif absatz:
+                stuecke.append(absatz)
+        for n, stueck in enumerate(stuecke, start=1):
+            teile.append({"titel": titel if len(stuecke) == 1 else f"{titel} ({n} von {len(stuecke)})",
+                          "text": stueck})
+    return teile
+
+
+def _neuestes_white_paper(arg: Mapping[str, Any], lesen: Lesen) -> dict[str, Any]:
+    bubble = _bubble_finden(arg, lesen)
+    zeilen = _zeilen_lesen(str(bubble["id"]), lesen)
+    neuestes, _doppel = vorhandene_white_paper(zeilen)
+    if neuestes is None:
+        raise RueckwegFehler("Diese Bubble hat noch kein White Paper.")
+    return next(z for z in zeilen if str(z.get("id")) == neuestes)
+
+
+def _woerter(text: str) -> int:
+    return len(re.findall(r"\w+", text))
+
+
+def white_paper_gliederung(rendered_arg: Any, *, lesen: Lesen) -> str:
+    """Titel, Umfang und Teile des neuesten White Papers als Text."""
+    papier = _neuestes_white_paper(_argument(rendered_arg), lesen)
+    teile = lese_teile(papier.get("content") if isinstance(papier.get("content"), str) else "")
+    if not teile:
+        return f"Das White Paper {_papier_satz(papier)} hat keinen Text."
+    zeilen = [f"{n}. {_sauber(t['titel'], 80)} ({_mz(_woerter(t['text']), 'Wort', 'Wörter')})"
+              for n, t in enumerate(teile, start=1)]
+    gesamt = sum(_woerter(t["text"]) for t in teile)
+    return (f"Das White Paper {_papier_satz(papier)} hat {_mz(gesamt, 'Wort', 'Wörter')} in "
+            f"{_mz(len(teile), 'Teil', 'Teilen')}:\n" + "\n".join(zeilen)
+            + "\nSag „Lies Teil 1 des White Papers“.")
+
+
+def white_paper_teil(rendered_arg: Any, *, lesen: Lesen) -> str:
+    """Ein Teil des neuesten White Papers im Wortlaut (``teil`` ab 1)."""
+    arg = _argument(rendered_arg)
+    papier = _neuestes_white_paper(arg, lesen)
+    teile = lese_teile(papier.get("content") if isinstance(papier.get("content"), str) else "")
+    if not teile:
+        return f"Das White Paper {_papier_satz(papier)} hat keinen Text."
+    nr = arg.get("teil")
+    if isinstance(nr, bool) or not isinstance(nr, int) or not 1 <= nr <= len(teile):
+        return f"Das White Paper hat {_mz(len(teile), 'Teil', 'Teile')}. Nenn eine Nummer von 1 bis {len(teile)}."
+    teil = teile[nr - 1]
+    weiter = f"\nWeiter mit „Lies Teil {nr + 1} des White Papers“." if nr < len(teile) else "\nDas war der letzte Teil."
+    return f"Teil {nr} von {len(teile)}, „{_sauber(teil['titel'], 80)}“:\n{teil['text']}{weiter}"
+
+
 # ── Anschluss an Datenbank (nur hier echte Aufrufe) ──────────────────────
 
 class DatenbankLesen(Lesen):
