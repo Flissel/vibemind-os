@@ -109,3 +109,51 @@ def test_ein_satz_ohne_plan_bleibt_unberuehrt(client, monkeypatch):
     client.post("/api/multihop/execute", json={"intent": "erfundener Satz", "plan": None})
     client.post("/api/multihop/execute", json={"intent": "erfundener Satz", "plan": {}})
     assert gerufen == []
+
+
+# --- Aufgabe 5: der Kurator uebernimmt kein Ziel aus der Anfrage -----------------------------
+
+class _Kurator:
+    def __init__(self):
+        self.aufrufe = []
+
+    def accept(self, suggestion_id, **kw):
+        self.aufrufe.append((suggestion_id, kw))
+        return {"ok": True}
+
+
+@pytest.fixture
+def kurator():
+    return _Kurator()
+
+
+@pytest.fixture
+def kurator_client(kurator):
+    app = FastAPI()
+    app.include_router(router)
+    app.state.capability_curator = kurator
+    return TestClient(app)
+
+
+@pytest.mark.parametrize("ziel", ["http:GET:http://198.51.100.7/x", "direct:os:getcwd", "mcp:a:b:c", 7])
+def test_der_kurator_nimmt_kein_ziel_aus_der_anfrage(kurator_client, kurator, ziel):
+    r = kurator_client.post("/api/capabilities/curator/suggestions/sug_1/accept", json={"execution_target": ziel})
+    assert r.status_code == 400 and kurator.aufrufe == []
+    assert "198.51" not in r.text
+
+
+def test_annehmen_ohne_ziel_geht_wie_bisher(kurator_client, kurator):
+    r = kurator_client.post("/api/capabilities/curator/suggestions/sug_1/accept", json={"reason": "erfunden"})
+    assert r.status_code == 200
+    assert kurator.aufrufe == [("sug_1", {"agents_primary": None, "agents_supporting": None, "reason": "erfunden"})]
+
+
+@pytest.mark.parametrize("koerper", [{"execution_target": None}, {"execution_target": ""}, {}])
+def test_ein_leeres_ziel_ist_kein_ziel(kurator_client, kurator, koerper):
+    r = kurator_client.post("/api/capabilities/curator/suggestions/sug_1/accept", json=koerper)
+    assert r.status_code == 200 and len(kurator.aufrufe) == 1 and "execution_target" not in kurator.aufrufe[0][1]
+
+
+def test_ein_koerper_ohne_woerterbuch_wirft_nicht(kurator_client, kurator):
+    r = kurator_client.post("/api/capabilities/curator/suggestions/sug_1/accept", json=["x"])
+    assert r.status_code == 200 and kurator.aufrufe[0][1]["reason"] is None

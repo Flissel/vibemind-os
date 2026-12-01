@@ -1977,11 +1977,17 @@ async def curator_accept(suggestion_id: str, request: Request):
         body = await request.json()
     except Exception:
         body = {}
+    if not isinstance(body, dict):
+        body = {}
+    # Riegel (core/plan_ziele): Ein Ziel kommt nie aus der Anfrage ins Verzeichnis. Sonst koennte
+    # jeder, der den Eingang erreicht, eine Adresse oder ein Modul als Ziel einer Faehigkeit setzen.
+    if body.get("execution_target") not in (None, ""):
+        return JSONResponse({"ok": False, "error": "execution_target wird nicht aus der Anfrage übernommen"},
+                            status_code=400)
     out = cur.accept(
         suggestion_id,
         agents_primary=body.get("agents_primary"),
         agents_supporting=body.get("agents_supporting"),
-        execution_target=body.get("execution_target"),
         reason=body.get("reason"),
     )
     code = 200 if out.get("ok") else 400
