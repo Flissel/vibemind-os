@@ -36,6 +36,10 @@
     fehler:     { name: 'Fehler',     farbe: '#ef5350' },
   };
 
+  // Baustufe B: Stand des Bereichs (core/bereichs_spur.py) in Worten und Farben.
+  const STAND_NAMEN = { offen: 'offen', laeuft: 'läuft', fertig: 'fertig', gescheitert: 'gescheitert' };
+  const STAND_FARBE = { offen: '#ffd54f', laeuft: '#ffd54f', fertig: '#66bb6a', gescheitert: '#ef5350' };
+
   const FREIGABE_FARBE = { approved: '#66bb6a', approve: '#66bb6a', requested: '#ffd54f',
                            denied: '#ef5350', deny: '#ef5350' };
   const OHNE_BEREICH = '–';
@@ -120,6 +124,8 @@
       // Rueckmeldung an den Nutzer (01.12.2026): Wortlaut nur in der lokalen Ansicht, sonst leer.
       rueckmeldung: typeof e.rueckmeldung === 'string' ? e.rueckmeldung : '',
       rueckmeldungLaenge: zahl(e.rueckmeldung_laenge),
+      // Baustufe B: Stand des Bereichs aus der Bereichs-Spur ('' = keine Spur).
+      bereichStand: STAND_NAMEN[e.bereich_stand] ? e.bereich_stand : '',
       faehigkeit, schritte, ok: typeof e.ok === 'boolean' ? e.ok : null,
       dauerMs: zahl(e.dauer_ms), nurReiter: e.bereich_quelle === 'reiter' || e.bereich_quelle === 'keiner',
       freigabe, weg,
@@ -208,6 +214,15 @@
     if (begrenzt && !gefiltert) return 'die neuesten ' + geliefert + ' von ' + a.gesamt + ' Sätzen · ' + fensterName + ' · ' + wege;
     return saetze + (begrenzt ? ' · aus den neuesten ' + geliefert + ' von ' + a.gesamt : '') + ' · ' + fensterName +
       ' · ' + wege + gefiltert;
+  }
+
+  // Was die Ansicht ueber den Bereich sagt: den Stand der Spur; "nicht gemeldet", wenn der Satz
+  // an einen Bereich uebergeben wurde und keine Spur hat; sonst nichts (der Satz ist im Gehirn
+  // selbst erledigt worden, da gibt es nichts zu melden).
+  function bereichStandText(befehl) {
+    if (!befehl) return '';
+    if (befehl.bereichStand) return STAND_NAMEN[befehl.bereichStand];
+    return befehl.ausgang === 'angenommen' ? 'nicht gemeldet' : '';
   }
 
   // Urteile des Betreibers ueber die Saetze eines Wegs.
@@ -403,7 +418,9 @@
 
   function dauerText(ms) {
     if (typeof ms !== 'number') return '–';
-    return ms < 1000 ? Math.round(ms) + ' ms' : (ms / 1000).toFixed(1).replace('.', ',') + ' s';
+    if (ms < 1000) return Math.round(ms) + ' ms';
+    // Ab einer Minute in Minuten: ein Schritt eines Agenten dauert oft laenger als ein Satz.
+    return ms < 60000 ? (ms / 1000).toFixed(1).replace('.', ',') + ' s' : (ms / 60000).toFixed(1).replace('.', ',') + ' min';
   }
   function alterText(ts, jetztS) {
     if (!ts) return '';
@@ -415,7 +432,7 @@
   }
 
   return { ETAGEN, ARTEN, AUSGAENGE, OHNE_BEREICH, FENSTER, befehleAus, befehleAusZeilen, zaehlText, urteilZahlen, wegZeilen, satzKette,
-           fensterNameAus, antwortPasst, ladeMeldung,
+           fensterNameAus, antwortPasst, ladeMeldung, STAND_NAMEN, STAND_FARBE, bereichStandText,
            filtern, buendeln, spuren, bahnen,
            dauerText, alterText, quoteText, wissenListe, EINGABE_NAMEN };
 });

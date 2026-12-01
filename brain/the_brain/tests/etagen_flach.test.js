@@ -230,3 +230,72 @@ test('Stufe 3: HTML in Faehigkeit, Ziel, Werkzeugname und Rueckmeldung wird nich
   const html = F.satz(befehl(zeile({ rueckmeldung: '<script>r</script>' })), boese, { jetztS: 200 });
   ['<b>x</b>', '<u>z</u>', '<i>y</i>', '<script>'].forEach(x => assert.ok(!html.includes(x), x));
 });
+
+// ── Baustufe B: was der Bereich aus dem Satz gemacht hat ────────────────────────────────
+const SPUR = { auftrag_id: 'a-1', bereich: 'coding', agent: 'coding-agent', stand: 'gescheitert', quelle: 'coding_dienst',
+  begonnen: 100, beendet: 580, ergebnis: 'erfundenes Ergebnis', ergebnis_laenge: 19, schritte_gesamt: 3, schritte: [
+    { nr: 1, zeit: 101, art: 'plan', ok: true, dauer_ms: 41000, meldung: null },
+    { nr: 2, zeit: 150, art: 'bauen', ok: true, dauer_ms: 192000, meldung: null },
+    { nr: 3, zeit: 400, art: 'pruefen', ok: false, dauer_ms: 66000, meldung: 'erfundener Fehler' }] };
+const spurMit = mehr => Object.assign({}, SPUR, mehr);
+
+test('Stufe 2 nennt den Stand des Bereichs nur, wenn es etwas zu sagen gibt', () => {
+  assert.match(F.weg(gruppe([zeile({ bereich_stand: 'gescheitert' })]), { jetztS: 200 }), /Bereich: <span[^>]*>gescheitert<\/span>/);
+  assert.match(F.weg(gruppe([zeile({ bereich_stand: '', ausgang: 'angenommen', ok: null })]), { jetztS: 200 }), /Bereich: <span[^>]*>nicht gemeldet<\/span>/);
+  assert.ok(!/Bereich:/.test(F.weg(gruppe([zeile({ bereich_stand: '' })]), { jetztS: 200 })));
+});
+
+test('Stufe 3 zeigt die Spur mit Schritten, roter Stelle und Ergebnis', () => {
+  const html = F.spur([SPUR], '', {});
+  assert.match(html, /Was der Bereich daraus gemacht hat/);
+  assert.match(html, /Auftrag an coding-agent<\/b> · coding · Stand: <span[^>]*>gescheitert<\/span>/);
+  assert.equal((html.match(/etg-rot/g) || []).length, 1);
+  assert.match(html, /pruefen[\s\S]*✗[\s\S]*1,1 min[\s\S]*„erfundener Fehler“/);
+  assert.match(html, /plan[\s\S]*✓[\s\S]*41,0 s/); assert.match(html, /Ergebnis: „erfundenes Ergebnis“/);
+});
+
+test('Stufe 3 sagt ehrlich, was fehlt', () => {
+  assert.match(F.spur([spurMit({ schritte: null, schritte_gesamt: null })], '', {}), /Schritte vom Bereich nicht gemeldet/);
+  assert.match(F.spur([spurMit({ schritte: [], schritte_gesamt: 0 })], '', {}), /keine Schritte/);
+  assert.match(F.spur([spurMit({ schritte_gesamt: 100 })], '', {}), /die ersten 3 von 100 Schritten/);
+  assert.match(F.spur(null, '', {}), /Der Bereich hat nichts zurückgemeldet\./);
+  assert.match(F.spur([], '', {}), /Der Bereich hat nichts zurückgemeldet\./);
+  assert.match(F.spur([SPUR], 'Stand nicht frisch abrufbar', {}), /Stand nicht frisch abrufbar/);
+  assert.match(F.spur(null, 'Änderungen der Ideen nicht abrufbar', {}), /Änderungen der Ideen nicht abrufbar/);
+  assert.ok(!/Ergebnis:/.test(F.spur([spurMit({ ergebnis: null, ergebnis_laenge: null })], '', {})));
+});
+
+test('Stufe 3 nennt die echte Laenge eines gekuerzten Ergebnisses', () => {
+  assert.match(F.spur([spurMit({ ergebnis: 'e'.repeat(600), ergebnis_laenge: 2000 })], '', {}), /gekürzt, 2000 Zeichen insgesamt/);
+});
+
+test('Stufe 3 zeigt zwei Auftraege nacheinander und benennt die Quelle in Worten', () => {
+  const html = F.spur([SPUR, spurMit({ auftrag_id: 'a-2', agent: 'zweiter-agent' })], '', {});
+  assert.equal((html.match(/Auftrag an /g) || []).length, 2);
+  assert.match(F.spur([spurMit({ quelle: 'ideen_aenderungen', agent: 'ideen-werkzeuge', bereich: 'ideas', stand: 'fertig' })], '', {}),
+    /Änderungen an der Datenbank der Ideen/);
+  assert.match(F.spur([spurMit({ quelle: 'desktop_aufgabenbuch', agent: 'desktop-schleife', bereich: 'desktop' })], '', {}), /Desktop-Schleife/);
+});
+
+test('Stufe 3: laufender Auftrag ohne Ende nennt den Beginn', () => {
+  const html = F.spur([spurMit({ stand: 'laeuft', beendet: null })], '', {});
+  assert.match(html, /Stand: <span[^>]*>läuft<\/span>/); assert.match(html, /seit \d\d:\d\d/);
+});
+
+test('HTML in Agent, Bereich, Art, Meldung, Ergebnis und Hinweis wird nicht ausgefuehrt', () => {
+  const boese = spurMit({ agent: '<b>a</b>', bereich: '<em>b</em>', ergebnis: '<script>e</script>',
+    schritte: [{ nr: 1, art: '<i>x</i>', ok: false, dauer_ms: 1, meldung: '<u>m</u>' }] });
+  const html = F.spur([boese], '<s>h</s>', {});
+  ['<b>a</b>', '<em>b</em>', '<script>', '<i>x</i>', '<u>m</u>', '<s>h</s>'].forEach(x => assert.ok(!html.includes(x), x));
+});
+
+test('Der Satz-Block benutzt die Spur aus dem Baum', () => {
+  const html = F.satz(befehl(GEMESSEN), Object.assign({}, BAUM, { bereichs_spur: [SPUR], spur_hinweis: '' }), { jetztS: 200 });
+  assert.match(html, /Auftrag an coding-agent/); assert.ok(!/nichts zurückgemeldet/.test(html));
+  assert.equal((html.match(/Was der Bereich daraus gemacht hat/g) || []).length, 1);
+});
+
+test('Der Satz-Block zeigt eine Spur auch ohne Zielbereich des Satzes', () => {
+  const html = F.satz(befehl(zeile({ bereich: null })), Object.assign({}, BAUM, { bereichs_spur: [SPUR] }), { jetztS: 200 });
+  assert.match(html, /Auftrag an coding-agent/);
+});

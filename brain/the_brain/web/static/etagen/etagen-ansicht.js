@@ -77,6 +77,12 @@
       .etg-pfeil { color:#5d6b7d; padding-top:8px; }
       .etg-werkzeug { color:#9fb0c4; font-size:11px; margin-top:3px; }
       .etg-block { margin:12px 0; padding:8px 10px; border:1px solid #223044; border-radius:6px; max-width:760px; }
+      .etg-spur { margin-top:8px; padding-top:8px; border-top:1px solid #1f2b3b; }
+      .etg-spur:first-of-type { border-top:0; padding-top:0; }
+      .etg-spur-schritte { border-collapse:collapse; margin:6px 0; }
+      .etg-spur-schritte td { padding:2px 8px 2px 0; vertical-align:top; }
+      .etg-spur-schritte td.r { text-align:right; color:#b7c2d0; white-space:nowrap; }
+      .etg-spur-schritte tr.etg-rot td { color:#ff8a80; }
     `;
     document.head.appendChild(el);
   }
@@ -270,7 +276,7 @@
     }
     const signatur = z.seitS + '|' + z.ladeFehler + '|' +
       (z.antwort ? z.antwort.gesamt + '/' + z.antwort.geliefert + '/' + z.antwort.connected : '') + '|' +
-      z.alle.map(b => b.id + ':' + b.ok + ':' + b.dauerMs + ':' + b.bereich + ':' + b.urteil + ':' + b.sollBereich).join(',');
+      z.alle.map(b => b.id + ':' + b.ok + ':' + b.dauerMs + ':' + b.bereich + ':' + b.urteil + ':' + b.sollBereich + ':' + b.bereichStand).join(',');
     if (signatur !== z.signatur) { z.signatur = signatur; neuZeichnen(false); } else zaehlen();
   }
 
