@@ -1387,6 +1387,10 @@ class PlanExecutor:
             if pending_hop is not None:
                 self._auftrag_plan_rest_speichern(
                     plan, pending_hop, executed, state, plan_ctx)
+                # Baustufe B: die Uebergabe an den Bereich im Graph festhalten. Hier kehrt der
+                # Ausfuehrer zurueck, bevor Plan und Schritte geschrieben werden; ohne diesen
+                # Aufruf stand von einem angenommenen Auftrag nichts im Graph.
+                self._uebergaben_melden(plan, executed)
                 return result
 
             # Graph, Gedaechtnis und Selbsteinschaetzung als EIN Stueck Arbeit. Jeder Eintrag
@@ -2830,6 +2834,27 @@ class PlanExecutor:
             except Exception:
                 target = None
         return isinstance(target, str) and target.startswith("openfang:")
+
+    def _uebergaben_melden(self, plan: Plan, executed: Dict[str, "HopResult"]) -> None:
+        """Je wartendem Schritt mit Auftragskennung eine offene Bereichs-Spur melden
+        (core/bereichs_spur.py). Wartet nicht und wirft nie."""
+        try:
+            from core import bereichs_spur as _bs
+            from core.antwort_ziel import _space_des_schritts, app_bereich
+
+            graph = getattr(self, "_decision_graph", None)
+            trace_id = getattr(plan, "trace_id", "") or ""
+            for hr in executed.values():
+                res = hr.result if isinstance(hr.result, dict) else None
+                if not (hr.pending and res and res.get("auftrag_id")):
+                    continue
+                space = _space_des_schritts({"capability": hr.capability, "target": hr.target})
+                _bs.uebergabe_melden(graph, trace_id, auftrag_id=str(res["auftrag_id"]),
+                                     bereich=app_bereich(space) or space or "",
+                                     agent=res.get("agent") or "",
+                                     stand=_bs.stand_aus_auftrag(res.get("status")))
+        except Exception as e:  # noqa: BLE001
+            logger.debug(f"[plan-executor] Uebergabe nicht gemeldet: {type(e).__name__}")
 
     def _auftrag_plan_rest_speichern(
         self, plan: Plan, pending_hop: "HopResult",

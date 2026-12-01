@@ -3116,6 +3116,26 @@ def _sales_antwort(plan, exec_result: Dict[str, Any]) -> Optional[Dict[str, Any]
         return None
 
 
+def _uebergaben_melden(pe, trace_id: str, felder: Dict[str, Any]) -> None:
+    """Baustufe B: Recherche- und Coding-Starts laufen nicht ueber den Plan-Ausfuehrer und tragen
+    keine Plan-Kennung; von ihnen stand bisher nichts im Graph. Je angelegtem Auftrag wird die
+    Uebergabe als Bereichs-Spur gemeldet (Stand ``laeuft``: beide Zeilen werden so angelegt).
+    Wartet nicht und wirft nie."""
+    try:
+        from core import bereichs_spur as _bs
+        from core.antwort_ziel import app_bereich
+
+        graph = getattr(pe, "_decision_graph", None)
+        space = felder.get("space")
+        for auftrag in felder.get("auftraege") or []:
+            if isinstance(auftrag, dict) and auftrag.get("auftrag_id"):
+                _bs.uebergabe_melden(graph, trace_id, auftrag_id=str(auftrag["auftrag_id"]),
+                                     bereich=app_bereich(space) or space or "",
+                                     agent=auftrag.get("agent") or "", stand="laeuft")
+    except Exception as e:  # noqa: BLE001
+        logger.debug(f"[bereichs-spur] Uebergabe nicht gemeldet: {type(e).__name__}")
+
+
 def _recherche_starten(pe, trace_id: str, intent: str, offen: Dict[str, Any]) -> JSONResponse:
     """"Ja, recherchieren": Zeile anlegen, Lauf starten, als angenommen antworten (core/recherche_bubble)."""
     from core import recherche_bubble as _rb
@@ -3134,6 +3154,7 @@ def _recherche_starten(pe, trace_id: str, intent: str, offen: Dict[str, Any]) ->
         return JSONResponse({"ok": False, "space": "ideas", "executed": {}, "final_text": str(e),
                              "trace_id": trace_id})
     _trace_lite(pe, trace_id, intent, "recherche-gestartet", felder["final_text"])
+    _uebergaben_melden(pe, trace_id, felder)
     return JSONResponse({**felder, "trace_id": trace_id})
 
 
@@ -3155,6 +3176,7 @@ def _coding_starten(pe, trace_id: str, intent: str, offen: Dict[str, Any]) -> JS
         return JSONResponse({"ok": False, "space": _ca.SPACE, "executed": {}, "final_text": str(e),
                              "trace_id": trace_id})
     _trace_lite(pe, trace_id, intent, "coding-gestartet", felder["final_text"])
+    _uebergaben_melden(pe, trace_id, felder)
     return JSONResponse({**felder, "trace_id": trace_id})
 
 

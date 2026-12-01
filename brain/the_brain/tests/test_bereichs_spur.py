@@ -97,3 +97,92 @@ def test_spur_wirft_nie():
     s = bs.spur(auftrag_id=object(), bereich=3, agent=[], stand=None, quelle=None, begonnen="x", beendet={},
                 ergebnis=5, schritte="kaputt")
     assert set(s) == SCHLUESSEL and s["schritte"] is None and s["ergebnis"] is None
+
+
+# ── Die Uebergabe wird immer geschrieben ─────────────────────────────────────────────────
+import time  # noqa: E402
+from types import SimpleNamespace  # noqa: E402
+
+from core import decision_graph as dgmod  # noqa: E402
+from core import frist  # noqa: E402
+from core.plan_executor import PlanExecutor, PlanRecorder  # noqa: E402
+from core.plan_schema import HopResult, HopSpec, Plan  # noqa: E402
+from web.routers import introspection as intro  # noqa: E402
+
+
+@pytest.fixture
+def graph(monkeypatch):
+    monkeypatch.setattr(dgmod, "ENABLED", False)
+    return dgmod.DecisionGraph()
+
+
+def test_uebergabe_melden_schreibt_eine_offene_spur(graph):
+    bs.uebergabe_melden(graph, "a0000001", auftrag_id="a-1", bereich="rowboat", agent="rowboat-chat")
+    assert frist.warten(2)
+    (s,) = graph.bereichs_spuren("a0000001")
+    assert (s["stand"], s["agent"], s["bereich"], s["quelle"], s["schritte"]) == (
+        "offen", "rowboat-chat", "rowboat", "auftragstabelle", None)
+    assert abs(s["begonnen"] - time.time()) < 5
+
+
+def test_uebergabe_melden_ohne_graph_satz_oder_auftrag_tut_nichts_und_wirft_nicht(graph):
+    bs.uebergabe_melden(None, "a0000001", auftrag_id="a-1", bereich="x", agent="y")
+    bs.uebergabe_melden(graph, "", auftrag_id="a-1", bereich="x", agent="y")
+    bs.uebergabe_melden(graph, "a0000001", auftrag_id="", bereich="x", agent="y")
+    bs.uebergabe_melden(object(), "a0000001", auftrag_id="a-1", bereich="x", agent="y")
+    assert frist.warten(2) and graph.bereichs_spuren("a0000001") is None
+
+
+def test_ein_kaputter_graph_haelt_die_uebergabe_nicht_auf():
+    class Kaputt:
+        def upsert_bereichs_spur(self, *a, **k):
+            raise RuntimeError("erfundener Fehler")
+
+    bs.uebergabe_melden(Kaputt(), "a0000001", auftrag_id="a-1", bereich="x", agent="y")
+    assert frist.warten(2)
+
+
+def test_ein_wartender_schritt_hinterlaesst_die_uebergabe_im_graph(graph, monkeypatch, tmp_path):
+    monkeypatch.setattr(PlanExecutor, "_exec_hop_kern", lambda self, hop, state, plan_ctx=None: HopResult(
+        hop.step_id, False, result={"auftrag_id": "a-77", "agent": "rowboat-chat", "status": "offen"},
+        capability=hop.capability, target="openfang:rowboat-chat", pending=True))
+    pe = PlanExecutor(kg=SimpleNamespace(client=object()), recorder=PlanRecorder(path=tmp_path / "plaene.jsonl"))
+    pe.attach_decision_graph(graph)
+    plan = Plan("plan_abcdef12", "erfundener Satz", "", [HopSpec("s1", "x", capability="rowboat_chat")],
+                trace_id="a0000009")
+    ergebnis = pe.execute(plan)
+    assert ergebnis["pending"] is True and frist.warten(3)
+    (s,) = graph.bereichs_spuren("a0000009")
+    assert (s["auftrag_id"], s["stand"], s["agent"]) == ("a-77", "offen", "rowboat-chat")
+
+
+@pytest.mark.parametrize("helfer, modul", [("_coding_starten", "coding_auftrag"), ("_recherche_starten", "recherche_bubble")])
+def test_coding_und_recherche_start_melden_die_uebergabe(graph, monkeypatch, helfer, modul):
+    import importlib
+
+    from core import agent_auftraege
+
+    m = importlib.import_module(f"core.{modul}")
+    monkeypatch.setattr(agent_auftraege, "tabelle_aus_umgebung", lambda: object())
+    monkeypatch.setattr(m, "starten", lambda offen, **k: {
+        "ok": True, "pending": True, "status": "angenommen", "fertig": False, "space": "coding", "executed": {},
+        "auftraege": [{"auftrag_id": "a-5", "agent": "erfundener-agent", "capability": "x"}], "final_text": "ok"})
+    monkeypatch.setattr(intro, "_trace_lite", lambda *a, **k: None)
+    antwort = getattr(intro, helfer)(SimpleNamespace(_decision_graph=graph), "a0000002", "erfundener Satz", {})
+    assert antwort.status_code == 200 and frist.warten(2)
+    (s,) = graph.bereichs_spuren("a0000002")
+    assert (s["auftrag_id"], s["agent"], s["stand"]) == ("a-5", "erfundener-agent", "laeuft")
+
+
+def test_ein_gescheiterter_start_meldet_keine_uebergabe(graph, monkeypatch):
+    from core import agent_auftraege
+    from core import coding_auftrag as ca
+
+    def scheitert(offen, **k):
+        raise ca.CodingFehler("erfundener Fehler")
+
+    monkeypatch.setattr(agent_auftraege, "tabelle_aus_umgebung", lambda: object())
+    monkeypatch.setattr(ca, "starten", scheitert)
+    monkeypatch.setattr(intro, "_trace_lite", lambda *a, **k: None)
+    intro._coding_starten(SimpleNamespace(_decision_graph=graph), "a0000003", "erfundener Satz", {})
+    assert frist.warten(2) and graph.bereichs_spuren("a0000003") is None

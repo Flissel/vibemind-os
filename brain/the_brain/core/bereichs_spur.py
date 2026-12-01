@@ -16,10 +16,12 @@ Nie in die Spur gehoeren: Eingaben und Ergebnisse einzelner Werkzeugaufrufe, was
 getippt oder angeklickt wurde, der Inhalt geaenderter Ideen, Dateinamen und Befehle aus Coding.
 Die Bauer unten lesen diese Felder gar nicht erst.
 
-Rein: kein Netz, kein Graph. Wirft nie.
+Die Bauer sind rein: kein Netz, kein Graph. ``melden`` und ``uebergabe_melden`` reichen eine
+fertige Spur an den Entscheidungsgraphen weiter, ohne den Aufrufer aufzuhalten. Nichts hier wirft.
 """
 from __future__ import annotations
 
+import time
 from datetime import datetime
 from typing import Any, Dict, List, Optional
 
@@ -112,3 +114,35 @@ def spur(*, auftrag_id: Any, bereich: Any, agent: Any, stand: Any, quelle: Any, 
         "schritte": alle[:MAX_SCHRITTE] if alle is not None else None,
         "schritte_gesamt": len(alle) if alle is not None else None,
     }
+
+
+# ── An den Graphen melden ─────────────────────────────────────────────────────────────────
+
+MELDE_ZEIT_S = 1.0
+
+
+def melden(graph: Any, trace_id: Any, eine_spur: Any) -> None:
+    """Haengt eine Spur unter die Entscheidung des Satzes (DecisionGraph.upsert_bereichs_spur).
+    Wartet hoechstens ``MELDE_ZEIT_S``; geschrieben wird immer, notfalls spaeter im Hintergrund.
+    Ohne Graph, Satz-Kennung oder Auftragskennung passiert nichts. Wirft nie."""
+    try:
+        if graph is None or not hasattr(graph, "upsert_bereichs_spur"):
+            return
+        if not isinstance(trace_id, str) or not trace_id:
+            return
+        if not isinstance(eine_spur, dict) or not eine_spur.get("auftrag_id"):
+            return
+        from core import frist
+
+        frist.mit_frist(lambda: graph.upsert_bereichs_spur(trace_id, eine_spur), MELDE_ZEIT_S,
+                        name="bereichs_spur", immer=True)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def uebergabe_melden(graph: Any, trace_id: Any, *, auftrag_id: Any, bereich: Any, agent: Any,
+                     stand: str = "offen") -> None:
+    """Die Uebergabe an einen Bereich festhalten: eine Spur ohne Schritte und ohne Ergebnis.
+    Bis hierher stand von einem angenommenen Auftrag gar nichts im Graph."""
+    melden(graph, trace_id, spur(auftrag_id=auftrag_id, bereich=bereich, agent=agent, stand=stand,
+                                 quelle="auftragstabelle", begonnen=time.time()))
