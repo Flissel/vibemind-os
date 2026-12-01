@@ -15,6 +15,7 @@ Nur Standardbibliothek.
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 import shutil
@@ -27,7 +28,12 @@ import urllib.request
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-AUSLASSEN = {"node_modules", ".git", "coverage", "__pycache__", ".venv", "data"}
+_log = logging.getLogger(__name__)
+
+# Ueberall ausgelassen / nur im obersten Ordner des Projekts (dort liegen Testbericht und Laufzeitdaten).
+AUSLASSEN = {"node_modules", ".git", "__pycache__", ".venv"}
+AUSLASSEN_OBEN = {"coverage", "data"}
+MAX_SEITEN = 100
 MAX_DATEIEN = 5000
 MAX_BYTES = 100 * 1024 * 1024
 ZEIT_API_S = 20
@@ -51,6 +57,8 @@ def einstellung() -> Tuple[str, str, str]:
         wert = (os.environ.get(name) or "").strip()
         if not wert:
             raise GiteaFehler(f"Gitea ist nicht eingerichtet: {name} fehlt")
+        if name == "CODING_GITEA_URL" and "@" in urllib.parse.urlsplit(wert).netloc:
+            raise GiteaFehler(f"{name} darf keine Zugangsdaten enthalten.")
         werte.append(wert)
     return werte[0].rstrip("/"), werte[1], werte[2]
 
@@ -121,7 +129,9 @@ def dateien(ziel: Path) -> List[Path]:
     gefunden: List[Path] = []
     gesamt = 0
     for ordner, unterordner, namen in os.walk(ziel):
-        unterordner[:] = sorted(u for u in unterordner if u not in AUSLASSEN)
+        oben = Path(ordner) == Path(ziel)
+        unterordner[:] = sorted(u for u in unterordner
+                                if u not in AUSLASSEN and not (oben and u in AUSLASSEN_OBEN))
         for name in sorted(namen):
             pfad = Path(ordner) / name
             if pfad.is_symlink():
@@ -154,16 +164,33 @@ def naechste_marke(kennung: str, abrufen: Callable[..., Tuple[int, Any]] = _api)
     """``v<Zahl der vorhandenen Marken + 1>``."""
     _pruefen(kennung)
     _url, org, _token = einstellung()
-    anzahl, seite, je_seite = 0, 1, 50
-    while True:
+    anzahl, je_seite = 0, 50
+    for seite in range(1, MAX_SEITEN + 1):
         status, liste = abrufen(
             "GET", f"/api/v1/repos/{urllib.parse.quote(org)}/{kennung}/tags?page={seite}&limit={je_seite}", None)
         if status != 200 or not isinstance(liste, list):
             raise GiteaFehler(f"Gitea antwortet beim Lesen der Marken mit Status {status}.")
         anzahl += len(liste)
-        if len(liste) < je_seite:
+        if len(liste) < je_seite:   # leere oder kurze Seite: das war die letzte
             return f"v{anzahl + 1}"
-        seite += 1
+    raise GiteaFehler(f"Gitea liefert mehr als {MAX_SEITEN} Seiten Marken; das ist nicht plausibel.")
+
+
+_KLON_LEER_ODER_FEHLT = ("remote branch", "empty repository", "not found", "returned error: 404",
+                         "does not appear to be a git repository")
+
+
+def _klon_leer_oder_fehlt(code: int, fehlertext: str) -> bool:
+    """True, wenn ein gescheiterter Klon nur heisst: das Repository ist leer oder noch nicht da.
+
+    Ein erfolgreicher Klon (Code 0, auch der eines leeren Repositorys mit Warnung) ist kein Fall dafuer.
+    Erkannt werden die git-Texte: ``Remote branch ... not found``, ``repository ... not found``,
+    ``returned error: 404``, ``does not appear to be a git repository``, ``empty repository``.
+    """
+    if code == 0:
+        return False
+    klein = (fehlertext or "").lower()
+    return any(text in klein for text in _KLON_LEER_ODER_FEHLT)
 
 
 def _loeschen(pfad: Path) -> None:
@@ -193,7 +220,7 @@ def hochladen(ziel: Path, kennung: str, marke: str, auftrag_id: str,
     arbeit = wurzel / "arbeit"
 
     def git(schritt: str, *args: str, cwd: Path, pflicht: bool = True) -> Any:
-        befehl = ["git", "-c", f"user.name={_GIT_NAME}", "-c", f"user.email={_GIT_MAIL}", *args]
+        befehl = ["git", "-c", "credential.helper=", "-c", f"user.name={_GIT_NAME}", "-c", f"user.email={_GIT_MAIL}", *args]
         try:
             ergebnis = ausfuehren(befehl, cwd=str(cwd), env=umgebung, capture_output=True, text=True,
                                   encoding="utf-8", errors="replace", timeout=ZEIT_GIT_S, stdin=subprocess.DEVNULL)
@@ -213,9 +240,12 @@ def hochladen(ziel: Path, kennung: str, marke: str, auftrag_id: str,
         if geklont.returncode == 0:
             # Ein leeres Repository klont ohne Zweig; der Zweig heisst immer main.
             git("checkout", "checkout", "-B", "main", cwd=arbeit)
-        else:
+        elif _klon_leer_oder_fehlt(geklont.returncode, str(geklont.stderr or "")):
             git("init", "init", "-b", "main", cwd=arbeit)
             git("remote", "remote", "add", "origin", adresse, cwd=arbeit)
+        else:
+            ausgabe = " ".join(_verdecken(str(geklont.stderr or ""), token).split())[:300]
+            raise GiteaFehler(f"git clone ist fehlgeschlagen (Code {geklont.returncode}): {ausgabe}")
         for eintrag in arbeit.iterdir():
             if eintrag.name != ".git":
                 _loeschen(eintrag)
@@ -231,4 +261,8 @@ def hochladen(ziel: Path, kennung: str, marke: str, auftrag_id: str,
         kopf = git("rev-parse", "rev-parse", "--short", "HEAD", cwd=arbeit)
         return str(kopf.stdout or "").strip()
     finally:
-        _loeschen(wurzel) if wurzel.exists() else None
+        try:
+            if wurzel.exists():
+                _loeschen(wurzel)
+        except OSError as fehler:
+            _log.warning("Temp-Ordner %s blieb stehen: %s", wurzel, _verdecken(str(fehler), token))

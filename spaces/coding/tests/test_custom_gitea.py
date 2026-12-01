@@ -151,3 +151,73 @@ def test_leeres_repo_faellt_auf_init_zurueck_und_der_ordner_verschwindet(tmp_pat
     custom_gitea.hochladen(_projekt(tmp_path), "notizen", "v1", "c-1", ausfuehren=ausfuehren)
     assert any("init" in a for a in aufrufe) and any("remote" in a and "add" in a for a in aufrufe)
     assert not any(p.exists() for p in ordner)
+
+
+def test_ausschluesse_data_und_coverage_nur_oben(tmp_path) -> None:
+    ziel = _projekt(tmp_path)
+    for rel in ("src/data/x.json", "public/coverage/y.css", "data/z.json", "coverage/a.html",
+                "src/node_modules/m/i.js", "src/__pycache__/p.pyc", "lib/.venv/v", "lib/.git/g"):
+        (ziel / rel).parent.mkdir(parents=True, exist_ok=True)
+        (ziel / rel).write_text("x", encoding="utf-8")
+    namen = {p.relative_to(ziel).as_posix() for p in custom_gitea.dateien(ziel)}
+    assert "src/data/x.json" in namen and "public/coverage/y.css" in namen
+    assert not any(n.startswith(("data/", "coverage/")) for n in namen)
+    assert not any(("node_modules" in n or "__pycache__" in n or ".venv" in n or ".git" in n) for n in namen)
+
+
+def test_marken_paging_geht_bis_zur_leeren_seite_und_hat_einen_deckel(monkeypatch) -> None:
+    _einstellen(monkeypatch)
+    seiten = {1: [{"name": f"v{i}"} for i in range(50)], 2: [{"name": "a"}, {"name": "b"}, {"name": "c"}]}
+    def abrufen(methode, pfad, daten=None):
+        seite = int(pfad.split("page=")[1].split("&")[0])
+        return 200, seiten.get(seite, [])
+    assert custom_gitea.naechste_marke("notizen", abrufen=abrufen) == "v54"
+    with pytest.raises(custom_gitea.GiteaFehler):
+        custom_gitea.naechste_marke("notizen", abrufen=lambda *a, **k: (200, [{"name": "x"}] * 50))
+
+
+def test_klon_entscheidung_leer_oder_fehlt() -> None:
+    f = custom_gitea._klon_leer_oder_fehlt
+    assert f(128, "fatal: Remote branch main not found in upstream origin")
+    assert f(128, "fatal: repository 'http://x/o/r.git/' not found")
+    assert f(128, "fatal: unable to access: The requested URL returned error: 404")
+    assert f(128, "fatal: 'x' does not appear to be a git repository")
+    assert not f(128, "fatal: Authentication failed")
+    assert not f(128, "fatal: unable to access: Could not resolve host")
+
+
+def test_anderer_klon_fehler_wird_sichtbar_und_ohne_token(tmp_path, monkeypatch) -> None:
+    _einstellen(monkeypatch)
+    aufrufe: List[List[str]] = []
+    def ausfuehren(argv, **k):
+        aufrufe.append(argv)
+        return _ok(code=128 if "clone" in argv else 0, stderr="fatal: Authentication failed geheim-123")
+    with pytest.raises(custom_gitea.GiteaFehler) as fehler:
+        custom_gitea.hochladen(_projekt(tmp_path), "notizen", "v1", "c-1", ausfuehren=ausfuehren)
+    assert "clone" in str(fehler.value) and "geheim-123" not in str(fehler.value)
+    assert not any("init" in a for a in aufrufe)
+
+
+def test_aufraeumfehler_verdeckt_den_urspruenglichen_fehler_nicht(tmp_path, monkeypatch) -> None:
+    _einstellen(monkeypatch)
+    def ausfuehren(argv, **k):
+        return _ok(code=128 if "push" in argv else 0, stderr="fatal: abgelehnt")
+    def kaputt(*a, **k):
+        raise OSError("gesperrt")
+    monkeypatch.setattr(custom_gitea.shutil, "rmtree", kaputt)
+    with pytest.raises(custom_gitea.GiteaFehler, match="push"):
+        custom_gitea.hochladen(_projekt(tmp_path), "notizen", "v1", "c-1", ausfuehren=ausfuehren)
+
+
+def test_credential_helper_ist_aus_und_url_mit_benutzerteil_wird_abgelehnt(tmp_path, monkeypatch) -> None:
+    _einstellen(monkeypatch)
+    aufrufe: List[List[str]] = []
+    def ausfuehren(argv, **k):
+        aufrufe.append(argv)
+        return _ok(stdout="abc1234\n")
+    custom_gitea.hochladen(_projekt(tmp_path), "notizen", "v1", "c-1", ausfuehren=ausfuehren)
+    assert aufrufe and all("credential.helper=" in a for a in aufrufe)
+    monkeypatch.setenv("CODING_GITEA_URL", "http://benutzer:pw-xyz@beispiel.invalid:3002")
+    with pytest.raises(custom_gitea.GiteaFehler, match="CODING_GITEA_URL") as fehler:
+        custom_gitea.einstellung()
+    assert "pw-xyz" not in str(fehler.value)
