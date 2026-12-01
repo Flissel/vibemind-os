@@ -14,10 +14,14 @@ MCP-Server, Werkzeug-Erlaubnisse, Systemtexte, Schluessel, Beschreibungen.
 """
 from __future__ import annotations
 
+import json
 import logging
+import os
 import re
+import threading
 import urllib.parse
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Collection, Dict, List, Optional, Tuple
 
 logger = logging.getLogger(__name__)
@@ -195,3 +199,137 @@ def pruefen(roh: Any, *, host: str, lokal_erlaubt: bool,
     except Exception as e:  # noqa: BLE001 - eine kaputte Datei darf das Gehirn nie stoeren
         logger.warning("[custom-spaces] Pruefung abgebrochen: %s", type(e).__name__)
         return ()
+
+
+# ── Laden (einmal je Prozess) und nachschlagen ────────────────────────────────────────────
+
+DATEI_ENV = "CUSTOM_SPACES_DATEI"      # Pfad der Zusatzdatei; ohne die Variable gibt es keine Custom Spaces
+HOST_ENV = "CUSTOM_SPACES_HOST"        # der eine Host, unter dem das Gehirn die Custom Spaces erreicht
+MAX_DATEI = 256 * 1024
+ZIEL_ART = "custom"
+
+_HOST_FORM = re.compile(r"[A-Za-z0-9.-]{1,253}")
+_SPERRE = threading.Lock()
+_GELADEN: Optional[Tuple[CustomSpace, ...]] = None
+_JE_NAME: Dict[str, Faehigkeit] = {}
+
+
+def _im_container() -> bool:
+    """Im Container ist 127.0.0.1 der Container selbst; dort zaehlt nur der Host aus ``HOST_ENV``."""
+    return Path("/.dockerenv").exists()
+
+
+def _vergebene_namen() -> Optional[set]:
+    """Was es im Verzeichnis der Bereiche schon gibt: Kennungen, andere Schreibweisen, Vorsilben,
+    Ereignisse. ``None``, wenn das Verzeichnis nicht lesbar ist - dann gilt kein Custom Space."""
+    try:
+        from . import space_contract
+
+        vertrag = space_contract.load_space_contract()
+        namen = set(vertrag.spaces) | set(vertrag.event_space_map)
+        namen |= set(getattr(space_contract, "CANONICAL_ALIASES", {}) or {})
+        for meta in vertrag.spaces.values():
+            if not isinstance(meta, dict):
+                continue
+            for feld in ("aliases", "prefixes"):
+                namen |= {x for x in (meta.get(feld) or ()) if isinstance(x, str)}
+        return {n for n in namen if isinstance(n, str) and n}
+    except Exception as e:  # noqa: BLE001
+        logger.warning("[custom-spaces] Verzeichnis der Bereiche nicht lesbar (%s): kein Custom Space gilt",
+                       type(e).__name__)
+        return None
+
+
+def _lesen() -> Tuple[CustomSpace, ...]:
+    pfad = os.environ.get(DATEI_ENV, "").strip()
+    if not pfad:
+        return ()
+    try:
+        datei = Path(pfad)
+        if not datei.is_file() or datei.stat().st_size > MAX_DATEI:
+            logger.warning("[custom-spaces] Zusatzdatei fehlt oder ist zu gross: kein Custom Space gilt")
+            return ()
+        roh = json.loads(datei.read_bytes().decode("utf-8"))
+    except Exception as e:  # noqa: BLE001 - halb geschrieben, kein JSON, nicht lesbar
+        logger.warning("[custom-spaces] Zusatzdatei nicht lesbar (%s): kein Custom Space gilt", type(e).__name__)
+        return ()
+    host = os.environ.get(HOST_ENV, "").strip()
+    if host and not _HOST_FORM.fullmatch(host):
+        logger.warning("[custom-spaces] %s hat die falsche Form und gilt nicht", HOST_ENV)
+        host = ""
+    vergeben = _vergebene_namen()
+    if vergeben is None:
+        return ()
+    spaces = pruefen(roh, host=host, lokal_erlaubt=not _im_container(), vergeben=vergeben)
+    eintraege = roh.get("gehirn") if isinstance(roh, dict) else None
+    genannt = len(eintraege) if isinstance(eintraege, list) else 0
+    if genannt != len(spaces):
+        logger.warning("[custom-spaces] %d von %d Eintraegen gelten; die uebrigen verletzen eine Regel",
+                       len(spaces), genannt)
+    else:
+        logger.info("[custom-spaces] %d Custom Spaces geladen", len(spaces))
+    return spaces
+
+
+def laden(*, neu: bool = False) -> Tuple[CustomSpace, ...]:
+    """Die gueltigen Custom Spaces, gelesen einmal je Prozess: ein neuer Custom Space ist nach einem
+    Neustart des Gehirns sichtbar. ``neu=True`` liest noch einmal (nur fuer Tests). Wirft nie."""
+    global _GELADEN, _JE_NAME
+    with _SPERRE:
+        if _GELADEN is None or neu:
+            try:
+                spaces = _lesen()
+            except Exception as e:  # noqa: BLE001
+                logger.warning("[custom-spaces] Laden abgebrochen: %s", type(e).__name__)
+                spaces = ()
+            _GELADEN = spaces
+            _JE_NAME = {f.name: f for s in spaces for f in s.faehigkeiten}
+        return _GELADEN
+
+
+def faehigkeit(name: Any) -> Optional[Faehigkeit]:
+    """Die Faehigkeit mit genau diesem Namen, sonst ``None``."""
+    if not isinstance(name, str) or not name:
+        return None
+    laden()
+    return _JE_NAME.get(name)
+
+
+def ziel(name: Any) -> Optional[str]:
+    """Das Ausfuehrungsziel ``custom:<kennung>:<name>``. Das Ziel traegt keine Adresse.
+
+    Das ist die EINE Stelle, die einem Namen sein Ziel gibt (ein Space Agent, Stufe 6, knuepft hier an).
+    """
+    f = faehigkeit(name)
+    return f"{ZIEL_ART}:{f.kennung}:{f.name}" if f is not None else None
+
+
+def aus_ziel(ziel_text: Any) -> Optional[Faehigkeit]:
+    """Die Faehigkeit zu einem Ziel, das genau die Form von ``ziel()`` hat; sonst ``None``."""
+    if not isinstance(ziel_text, str):
+        return None
+    teile = ziel_text.split(":")
+    if len(teile) != 3 or teile[0] != ZIEL_ART:
+        return None
+    f = faehigkeit(teile[2])
+    return f if f is not None and f.kennung == teile[1] else None
+
+
+def space_von(name_oder_ziel: Any) -> Optional[str]:
+    """``custom.<kennung>`` zu einem Namen oder einem Ziel, sonst ``None``."""
+    f = faehigkeit(name_oder_ziel) or aus_ziel(name_oder_ziel)
+    return f.space_id if f is not None else None
+
+
+def basis_von(f: Faehigkeit) -> Optional[str]:
+    """Die gepruefte Basis des Space dieser Faehigkeit."""
+    for s in laden():
+        if s.kennung == f.kennung:
+            return s.basis
+    return None
+
+
+def sieht_aus_wie_custom(text: Any) -> bool:
+    """Beginnt der Satz mit ``custom.``? Nur wahr, wenn ueberhaupt ein Custom Space geladen ist:
+    ohne Zusatzdatei kennt das Gehirn das Wort nicht und behandelt den Satz wie jeden anderen."""
+    return bool(laden()) and isinstance(text, str) and text.strip().startswith("custom.")

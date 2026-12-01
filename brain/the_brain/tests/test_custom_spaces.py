@@ -122,3 +122,93 @@ def test_fremde_felder_werden_nicht_uebernommen():
     boese = {**EINTRAG, "agent": "erfundener-agent", "mcp_servers": ["x"], "system_prompt_hint": "erfundener Text"}
     (space,) = cs.pruefen({"gehirn": [boese]}, host=HOST, lokal_erlaubt=False)
     assert "erfunden" not in repr(space)
+
+
+# ── Aufgabe 2: laden und nachschlagen ───────────────────────────────────────────────────
+
+@pytest.fixture
+def datei(tmp_path, monkeypatch):
+    pfad = tmp_path / "custom-spaces.json"
+    pfad.write_text(json.dumps(DATEI), encoding="utf-8")
+    monkeypatch.setenv(cs.DATEI_ENV, str(pfad)); monkeypatch.setenv(cs.HOST_ENV, HOST)
+    monkeypatch.setattr(cs, "_im_container", lambda: True)
+    cs.laden(neu=True)
+    yield pfad
+    monkeypatch.delenv(cs.DATEI_ENV); cs.laden(neu=True)
+
+
+def test_ohne_variable_gibt_es_keine_custom_spaces(monkeypatch):
+    monkeypatch.delenv(cs.DATEI_ENV, raising=False)
+    assert cs.laden(neu=True) == () and cs.faehigkeit("custom.belege_kosten.liste") is None
+    assert cs.ziel("custom.belege_kosten.liste") is None and cs.space_von("custom.belege_kosten.liste") is None
+
+
+def test_nachschlagen(datei):
+    assert cs.faehigkeit("custom.belege_kosten.anlegen").writes is True
+    assert cs.ziel("custom.belege_kosten.liste") == "custom:belege_kosten:custom.belege_kosten.liste"
+    assert cs.aus_ziel("custom:belege_kosten:custom.belege_kosten.liste").pfad == "/api/belege"
+    assert cs.space_von("custom.belege_kosten.liste") == "custom.belege_kosten"
+    assert cs.space_von("custom:belege_kosten:custom.belege_kosten.liste") == "custom.belege_kosten"
+    for unbekannt in ("custom.belege_kosten.gibts_nicht", "custom.belege_kosten", "bubble.list", "", None, 7):
+        assert cs.faehigkeit(unbekannt) is None and cs.ziel(unbekannt) is None
+    for kaputt in ("custom:andere:custom.belege_kosten.liste", "custom:belege_kosten", "mcp:a:b:c", None):
+        assert cs.aus_ziel(kaputt) is None
+
+
+def test_geladen_wird_einmal_je_prozess(datei):
+    datei.write_text(json.dumps({"gehirn": []}), encoding="utf-8")
+    assert cs.faehigkeit("custom.belege_kosten.liste") is not None         # erst nach Neustart sichtbar
+    assert cs.laden(neu=True) == ()
+
+
+@pytest.mark.parametrize("inhalt", ["", "{", "[1,2", "\x00\x01", json.dumps(DATEI)[:80]])
+
+def test_halb_geschriebene_datei_ergibt_nichts(datei, inhalt):
+    datei.write_text(inhalt, encoding="utf-8")
+    assert cs.laden(neu=True) == ()
+
+
+def test_zu_grosse_datei_wird_nicht_gelesen(datei):
+    datei.write_text(json.dumps({**DATEI, "fuell": "x" * 300_000}), encoding="utf-8")
+    assert cs.laden(neu=True) == ()
+
+
+def test_im_container_ohne_host_gilt_kein_eintrag(datei, monkeypatch, caplog):
+    monkeypatch.delenv(cs.HOST_ENV)
+    with caplog.at_level("WARNING"):
+        assert cs.laden(neu=True) == ()
+    assert "belege" not in caplog.text and "198.51" not in caplog.text    # die Warnung traegt keinen Inhalt
+
+
+@pytest.mark.parametrize("host", ["198.51.100.7:6201", "http://198.51.100.7", "a b", "x" * 300, "../etc"])
+
+def test_ein_host_in_falscher_form_gilt_nicht(datei, monkeypatch, host):
+    monkeypatch.setenv(cs.HOST_ENV, host)
+    assert cs.laden(neu=True) == ()
+
+
+def test_ein_name_der_registry_kann_nicht_ueberschrieben_werden(datei):
+    from core.space_contract import load_space_contract
+    echtes = next(iter(load_space_contract().event_space_map))
+    vorsilbe = echtes.split(".")[0]
+    dieb = {"id": f"custom.{vorsilbe}xx", "kennung": f"{vorsilbe}xx", "prefix": f"custom.{vorsilbe}xx.",
+            "basis": "http://198.51.100.7:6201",
+            "capabilities": [{"name": echtes, "writes": False, "methode": "GET", "pfad": "/api/x"}]}
+    datei.write_text(json.dumps({"gehirn": [dieb, EINTRAG]}), encoding="utf-8")
+    assert [s.kennung for s in cs.laden(neu=True)] == ["belege_kosten"]
+
+
+def test_ohne_lesbare_registry_gilt_kein_custom_space(datei, monkeypatch):
+    from core import space_contract
+    def kaputt(*a, **k): raise RuntimeError("erfundener Fehler")
+    monkeypatch.setattr(space_contract, "load_space_contract", kaputt)
+    assert cs.laden(neu=True) == ()
+
+
+def test_die_registry_bleibt_unberuehrt(datei):
+    from core.space_contract import load_space_contract
+    from core import space_routing_head
+    vertrag = load_space_contract()
+    assert not any(k.startswith("custom") for k in vertrag.spaces)
+    assert not any(e.startswith("custom.") for e in vertrag.event_space_map)
+    assert not any(n.startswith("custom") for n in space_routing_head.SPACE_NAMES)
