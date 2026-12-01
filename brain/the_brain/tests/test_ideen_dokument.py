@@ -1034,3 +1034,74 @@ def test_ueberblick_im_router_ohne_werkzeug() -> None:
     block = quelle[quelle.index('treffer.get("ereignis") == "idea.ueberblick"'):][:700]
     assert "ueberblick(treffer[\"argumente\"], lesen=DatenbankLesen())" in block
     assert "except RueckwegFehler" in block and "return None, None, str(e)" in block
+
+
+# ── White Paper lesen (nur lesen, ohne Modell) ───────────────────────────
+
+PAPIER_TEXT = ("# White Paper: Stadtfest\n\nStand heute.\n\n## Einleitung\n\nEin Fest für die ganze Straße.\n\n"
+               "## Bühne\n\n" + "Erster Absatz zur Bühne. " * 20 + "\n\n" + "Zweiter Absatz zur Bühne. " * 20
+               + "\n\n## Leer\n\n## Anhang\n\n- Helferliste\n")
+
+
+def _lesbares_papier(tag="24", text=PAPIER_TEXT, i="a0000031"):
+    return {**_papier(i, "White Paper: Stadtfest", tag, ["a0000001"]), "content": text}
+
+
+def test_lese_teile_je_ueberschrift_und_lange_an_absaetzen_geteilt() -> None:
+    teile = dok.lese_teile(PAPIER_TEXT, grenze=600)
+    assert [t["titel"] for t in teile] == ["White Paper: Stadtfest", "Einleitung", "Bühne (1 von 2)", "Bühne (2 von 2)",
+                                           "Anhang"]
+    assert all(len(t["text"]) <= 600 for t in teile)
+    assert teile[2]["text"].startswith("Erster Absatz") and teile[3]["text"].startswith("Zweiter Absatz")
+    assert dok.lese_teile("ohne Überschrift")[0] == {"titel": "Anfang", "text": "ohne Überschrift"}
+    assert dok.lese_teile("") == [] and [len(t["text"]) for t in dok.lese_teile("x" * 25, grenze=10)] == [10, 10, 5]
+
+
+def test_white_paper_gliederung_nimmt_das_neueste() -> None:
+    alt = _lesbares_papier("20", "# Alt\n\nalter Text", "a0000030")
+    text = dok.white_paper_gliederung({"bubble_id": BUBBLE["id"]},
+                                      lesen=LesenAttrappe([WURZEL, alt, _lesbares_papier()], []))
+    assert text.startswith("Das White Paper „White Paper: Stadtfest“ (vom 24.11.2026, aus 1 Karte) hat ")
+    assert "in 4 Teilen:" in text and "\n2. Einleitung (6 Wörter)" in text and "\n4. Anhang (1 Wort)" in text
+    assert text.endswith("Sag „Lies Teil 1 des White Papers“.") and "a00000" not in text
+
+
+def test_white_paper_teil_im_wortlaut_mit_weiter_und_grenzen() -> None:
+    lesen = LesenAttrappe([WURZEL, _lesbares_papier()], [])
+    text = dok.white_paper_teil({"bubble_id": BUBBLE["id"], "teil": 2}, lesen=lesen)
+    assert text == ("Teil 2 von 4, „Einleitung“:\nEin Fest für die ganze Straße.\n"
+                    "Weiter mit „Lies Teil 3 des White Papers“.")
+    assert dok.white_paper_teil({"bubble_id": BUBBLE["id"], "teil": 4}, lesen=lesen).endswith("Das war der letzte Teil.")
+    for falsch in (0, 5, True, "2", None):
+        assert "Nenn eine Nummer von 1 bis 4" in dok.white_paper_teil({"bubble_id": BUBBLE["id"], "teil": falsch},
+                                                                      lesen=lesen)
+    with pytest.raises(RueckwegFehler, match="noch kein White Paper"):
+        dok.white_paper_teil({"bubble_id": BUBBLE["id"], "teil": 1}, lesen=LesenAttrappe())   # Dokument ohne Art
+    assert "hat keinen Text" in dok.white_paper_gliederung(
+        {"bubble_id": BUBBLE["id"]}, lesen=LesenAttrappe([_lesbares_papier(text="")], []))
+
+
+@pytest.mark.parametrize("satz, argumente", [
+    ("Wie ist das White Paper aufgebaut?", {"bubble_id": "b0b1e001"}),
+    ("Zeig mir die Gliederung des White Papers", {"bubble_id": "b0b1e001"}),
+    ("Was steht im Whitepaper?", {"bubble_id": "b0b1e001"}),
+    ("Lies das White Paper", {"bubble_id": "b0b1e001", "teil": 1}),
+    ("Lies mir Teil 3 des White Papers vor", {"bubble_id": "b0b1e001", "teil": 3}),
+    ("Lies Abschnitt 12 vom White Paper", {"bubble_id": "b0b1e001", "teil": 12}),
+])
+def test_white_paper_lesen_feste_saetze(satz, argumente) -> None:
+    from core.ideen_abkuerzung import loese
+
+    treffer = loese(satz, KONTEXT)
+    assert treffer["ereignis"] == "idea.whitepaper_lesen" and treffer["argumente"] == argumente
+
+
+def test_white_paper_lesen_im_router_ohne_werkzeug() -> None:
+    from core.ideen_abkuerzung import loese
+
+    assert loese("Erstelle ein White Paper", KONTEXT)["ereignis"] == "idea.whitepaper"
+    assert loese("Brich das White Paper ab", KONTEXT)["ereignis"] == "idea.whitepaper_abbrechen"
+    quelle = (Path(__file__).resolve().parents[1] / "web" / "routers" / "introspection.py").read_text(encoding="utf-8")
+    block = quelle[quelle.index('treffer.get("ereignis") == "idea.whitepaper_lesen"'):][:800]
+    assert 'white_paper_teil if "teil" in treffer["argumente"] else white_paper_gliederung' in block
+    assert "lesen=DatenbankLesen()" in block and "except RueckwegFehler" in block
