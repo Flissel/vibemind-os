@@ -507,12 +507,53 @@ def test_satz_route_ohne_eingerichtete_tabelle_sagt_es(monkeypatch):
     assert daten["spur_hinweis"] == "Stand nicht frisch abrufbar" and "erfunden" not in daten["spur_hinweis"]
 
 
-def test_satz_route_fragt_die_tabelle_nicht_wenn_alles_beendet_ist(monkeypatch):
+def test_satz_route_fragt_die_tabelle_nicht_fuer_spuren_die_nicht_aus_ihr_kommen(monkeypatch):
     tabelle = _mit_tabelle(monkeypatch, _Tabelle([_AUFTRAG]))
     dg = _dg_mit(_eintrag("a0000001", time.time()))
-    dg.upsert_bereichs_spur("a0000001", _spur())                    # Stand fertig
+    dg.upsert_bereichs_spur("a0000001", bs.spur(auftrag_id="dt-1", bereich="desktop", agent="desktop-schleife",
+                                                stand="fertig", quelle="desktop_aufgabenbuch", schritte=[]))
     daten = _client(dg).get("/api/decision_graph/satz/a0000001", headers=ANSICHT).json()
     assert tabelle.aufrufe == 0 and daten["spur_hinweis"] == ""
+
+
+def test_satz_route_findet_folgeauftraege_auch_wenn_der_erste_fertig_ist(monkeypatch):
+    """Teile eines White Papers laufen unter demselben Satz weiter, wenn der erste Auftrag fertig ist."""
+    folge = {**_AUFTRAG, "id": "a-2", "status": "laeuft", "angelegt": "2026-12-01T12:02:00+00:00",
+             "begonnen": "2026-12-01T12:02:05+00:00", "beendet": None, "ergebnis": None}
+    tabelle = _mit_tabelle(monkeypatch, _Tabelle([_AUFTRAG, folge]))
+    dg = _dg_mit(_eintrag("a0000001", time.time()))
+    dg.upsert_bereichs_spur("a0000001", bs.aus_auftrag(_AUFTRAG, bereich="rowboat"))     # gespeichert: fertig
+    daten = _client(dg).get("/api/decision_graph/satz/a0000001", headers=ANSICHT).json()
+    assert tabelle.aufrufe == 1
+    assert [(s["auftrag_id"], s["stand"]) for s in daten["bereichs_spur"]] == [("a-1", "fertig"), ("a-2", "laeuft")]
+    assert daten["zeile"]["bereich_stand"] == "laeuft" and daten["bereichs_spur_gesamt"] == 2
+
+
+def test_bei_mehr_als_acht_auftraegen_zeigt_die_route_die_juengsten_und_sagt_wie_viele(monkeypatch):
+    zeilen = [{**_AUFTRAG, "id": f"a-{i:02d}", "begonnen": f"2026-12-01T12:{i:02d}:05+00:00",
+               "beendet": f"2026-12-01T12:{i:02d}:45+00:00"} for i in range(10)]
+    _mit_tabelle(monkeypatch, _Tabelle(zeilen))
+    dg = _dg_mit(_eintrag("a0000001", time.time(), weg="angenommen", ok=None))
+    daten = _client(dg).get("/api/decision_graph/satz/a0000001", headers=ANSICHT).json()
+    assert [s["auftrag_id"] for s in daten["bereichs_spur"]] == [f"a-{i:02d}" for i in range(2, 10)]
+    assert daten["spur_hinweis"] == "Nur die jüngsten 8 von 10 Aufträgen" and daten["bereichs_spur_gesamt"] == 10
+
+
+def test_die_gesamtzahl_aus_dem_graph_reicht_fuer_den_hinweis(monkeypatch):
+    _mit_tabelle(monkeypatch, _Tabelle([]))
+    dg = _dg_mit(_eintrag("a0000001", time.time()))
+    for i in range(12):
+        dg.upsert_bereichs_spur("a0000001", _spur(f"a-{i}", begonnen=100.0 + i))
+    daten = _client(dg).get("/api/decision_graph/satz/a0000001", headers=ANSICHT).json()
+    assert len(daten["bereichs_spur"]) == 8 and daten["spur_hinweis"] == "Nur die jüngsten 8 von 12 Aufträgen"
+
+
+def test_ausserhalb_der_ansicht_geht_auch_die_zahl_der_auftraege_nicht_hinaus(monkeypatch):
+    dg = _dg_mit(_eintrag("a0000001", time.time()))
+    for i in range(12):
+        dg.upsert_bereichs_spur("a0000001", _spur(f"a-{i}", begonnen=100.0 + i))
+    daten = _client(dg).get("/api/decision_graph/satz/a0000001").json()
+    assert "bereichs_spur_gesamt" not in daten and daten["spur_hinweis"] == "" and daten["bereichs_spur"] is None
 
 
 def test_angenommener_satz_ohne_spur_wird_in_der_tabelle_gesucht(monkeypatch):

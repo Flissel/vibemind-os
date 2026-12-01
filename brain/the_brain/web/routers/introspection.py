@@ -2368,14 +2368,16 @@ _SPUR_NICHT_FRISCH = "Stand nicht frisch abrufbar"
 
 
 def _spur_frisch(baum: Dict[str, Any], trace_id: str) -> str:
-    """Baustufe B: Laeuft ein Auftrag des Satzes noch (oder wurde der Satz angenommen und hat noch
-    keine Spur), den Stand jetzt aus der Auftragstabelle holen und in ``baum`` zeigen. Gespeichert
-    wird hier nichts; das tut der Nachfasser am Ende des Auftrags. Wartet hoechstens
+    """Baustufe B: Hat der Satz Auftraege in der Auftragstabelle (oder wurde er angenommen und hat
+    noch keine Spur), ihren Stand jetzt aus der Tabelle holen und in ``baum`` zeigen - auch wenn
+    alle gespeicherten Spuren fertig sind: ein White Paper legt unter demselben Satz weitere
+    Auftraege an. Gespeichert wird hier nichts; das tut der Nachfasser. Wartet hoechstens
     ``_SPUR_FRISCH_ZEIT_S``. Gibt den Hinweis fuer die Ansicht zurueck ("" = frisch oder nicht noetig)."""
     spuren = baum.get("bereichs_spur")
     zeile = baum.get("zeile") or {}
-    laeuft = any(s.get("stand") in ("offen", "laeuft") for s in spuren or [] if isinstance(s, dict))
-    if not laeuft and not (spuren is None and zeile.get("ausgang") == "angenommen"):
+    aus_tabelle = any(s.get("quelle") in ("auftragstabelle", "coding_dienst")
+                      for s in spuren or [] if isinstance(s, dict))
+    if not aus_tabelle and not (spuren is None and zeile.get("ausgang") == "angenommen"):
         return ""
     try:
         from core import agent_auftraege, bereichs_spur
@@ -2397,7 +2399,8 @@ def _spur_frisch(baum: Dict[str, Any], trace_id: str) -> str:
         frische = bereichs_spur.frisch(spuren, zeilen)
         baum["bereichs_spur"] = frische or None
         if frische:
-            zeile["bereich_stand"] = frische[-1]["stand"]
+            letzter = frische[-1].get("stand")
+            zeile["bereich_stand"] = letzter if letzter in bereichs_spur.STAENDE else ""
         return ""
     except Exception as e:  # noqa: BLE001
         logger.debug(f"[etagen] frischer Stand nicht gelesen: {type(e).__name__}")
@@ -2443,9 +2446,31 @@ def _spur_ideen(baum: Dict[str, Any]) -> str:
         return _SPUR_IDEEN_FEHLEN
 
 
+_SPUREN_GEZEIGT = 8
+
+
+def _spur_kappen(baum: Dict[str, Any]) -> str:
+    """Gezeigt werden die juengsten ``_SPUREN_GEZEIGT`` Spuren. Hat der Satz mehr Auftraege, sagt
+    der Hinweis, wie viele es sind (nur Zahlen)."""
+    spuren = [s for s in baum.get("bereichs_spur") or [] if isinstance(s, dict)]
+    bekannt = baum.get("bereichs_spur_gesamt")
+    gesamt = max(bekannt if isinstance(bekannt, int) and not isinstance(bekannt, bool) else 0, len(spuren))
+    baum["bereichs_spur_gesamt"] = gesamt
+    if len(spuren) > _SPUREN_GEZEIGT:
+        baum["bereichs_spur"] = spuren[-_SPUREN_GEZEIGT:]
+    gezeigt = min(len(spuren), _SPUREN_GEZEIGT)
+    return f"Nur die jüngsten {gezeigt} von {gesamt} Aufträgen" if gesamt > gezeigt else ""
+
+
 def _spur_ergaenzen(baum: Dict[str, Any], trace_id: str) -> str:
-    """Laufende Staende frisch und die Aenderungen der Ideen; die Hinweise beider, mit " · "."""
-    return " · ".join(h for h in (_spur_frisch(baum, trace_id), _spur_ideen(baum)) if h)
+    """Staende frisch aus der Tabelle, die Aenderungen der Ideen und die Zahl der Auftraege; die
+    Hinweise aller drei, mit " · "."""
+    hinweise = [_spur_frisch(baum, trace_id), _spur_ideen(baum)]
+    try:
+        hinweise.append(_spur_kappen(baum))
+    except Exception as e:  # noqa: BLE001
+        logger.debug(f"[etagen] Spuren nicht gezaehlt: {type(e).__name__}")
+    return " · ".join(h for h in hinweise if h)
 
 
 def satz_antwort(baum: Dict[str, Any], *, darf_text: bool, spur_hinweis: str = "") -> Dict[str, Any]:
