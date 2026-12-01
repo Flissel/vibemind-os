@@ -1227,6 +1227,8 @@
             </div>
         </div>
         <div class="ws-pane-body" id="wsKgBody">
+            <!-- Was es gibt: je Sammlung ein Satz und die Anzahl. Keine Inhalte (Entwurf 01.12.2026). -->
+            <div id="wsKgSammlungen" style="margin-bottom:16px;"></div>
             <div style="display:flex; gap:10px; margin-bottom:14px;">
                 <input type="text" id="wsKgInput"
                        placeholder="Search across episodic / semantic / procedural / artifacts / aggregated / mirofish..."
@@ -4055,7 +4057,50 @@ function wsMountRouting() {
 }
 
 // ── KG Explorer ────────────────────────────────────────────────────
+// Je Sammlung des Gedaechtnisses ein Satz, was drin ist. Die Saetze kommen erst hinein, wenn der
+// Betreiber sie gesehen hat (Vorschlag: Notiz gehirn-dashboard-sammlungen.md); bis dahin steht
+// bei jeder Sammlung "noch nicht beschrieben".
+const WS_SAMMLUNGEN = {};
+
+async function wsKgSammlungenLaden() {
+    const box = document.getElementById('wsKgSammlungen');
+    if (!box) return;
+    let sammlungen = null;
+    try {
+        const r = await fetch('/api/kg/stats');
+        const d = await r.json();
+        if (r.ok && d && d.collections) sammlungen = d.collections;
+    } catch (e) {}
+    if (!sammlungen) {
+        box.innerHTML = '<div class="ws-empty">Die Sammlungen sind gerade nicht abrufbar.</div>';
+        return;
+    }
+    const waehlbar = new Set(Array.from(document.querySelectorAll('#wsKgCollection option')).map(o => o.value));
+    const zeilen = Object.keys(sammlungen).map(name => {
+        const s = sammlungen[name] || {};
+        const zahl = s.error ? '– <span style="color:#78909c">(nicht erreichbar)</span>'
+            : (typeof s.points_count === 'number' ? s.points_count.toLocaleString('de-DE') : '–');
+        const satz = WS_SAMMLUNGEN[name] || 'noch nicht beschrieben';
+        return `<tr>
+            <td style="padding:5px 10px 5px 0; white-space:nowrap;"><b>${_wsEsc(name)}</b></td>
+            <td style="padding:5px 10px; color:${WS_SAMMLUNGEN[name] ? '#cfd8dc' : '#78909c'};">${_wsEsc(satz)}</td>
+            <td style="padding:5px 10px; text-align:right; white-space:nowrap;">${zahl}</td>
+            <td style="padding:5px 0 5px 10px; color:#78909c; white-space:nowrap;">${waehlbar.has(name) ? 'durchsuchbar' : 'nicht in der Suche'}</td>
+        </tr>`;
+    }).join('');
+    box.innerHTML = `<div style="font-size:11px; color:#78909c; margin-bottom:6px;">
+            Das Gedächtnis des Gehirns besteht aus diesen Sammlungen. Die Zahl ist die Anzahl der Einträge; Inhalte zeigt nur die Suche darunter.</div>
+        <table style="border-collapse:collapse; font-size:12px; width:100%;">
+            <tr style="color:#78909c; font-size:10px; text-transform:uppercase; letter-spacing:0.5px;">
+                <th style="text-align:left; padding:0 10px 4px 0;">Sammlung</th><th style="text-align:left; padding:0 10px 4px;">Was drin ist</th>
+                <th style="text-align:right; padding:0 10px 4px;">Einträge</th><th style="text-align:left; padding:0 0 4px 10px;">Suche</th></tr>
+            ${zeilen}
+        </table>`;
+}
+// Ende wsKgSammlungenLaden
+
 async function wsKgInit() {
+    wsKgSammlungenLaden();
     try {
         const r = await fetch('/api/kg/stats');
         const d = await r.json();

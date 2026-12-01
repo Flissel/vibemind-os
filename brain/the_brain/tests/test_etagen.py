@@ -268,3 +268,16 @@ def test_ausgeblendete_reiter_oeffnen_sich_nicht_ueber_die_adresse():
     seite = SEITE.read_text(encoding="utf-8")
     assert "const known = ['brain','routing','kg','decisions','self'];" in seite
     assert "'chat','routing'" not in seite
+
+
+# ── Wissens-Sammlungen: eine Tabelle, die sagt, was es gibt ───────────────────────────────
+
+def test_die_sammlungen_haben_eine_tabelle_und_einen_ehrlichen_platzhalter():
+    seite = SEITE.read_text(encoding="utf-8")
+    assert 'id="wsKgSammlungen"' in seite and "WS_SAMMLUNGEN" in seite and "/api/kg/stats" in seite
+    assert "noch nicht beschrieben" in seite
+    # Keine Zahl raten: scheitert eine Sammlung, steht ein Strich da, keine Null.
+    assert "nicht erreichbar" in seite
+    tabelle = seite[seite.index("async function wsKgSammlungenLaden"): seite.index("// Ende wsKgSammlungenLaden")]
+    assert "_wsEsc(" in tabelle and "/api/kg/search" not in tabelle          # keine Inhalte, nur Zahlen
+    assert "wsKgSammlungenLaden()" in seite[seite.index("function wsKgInit"):][:900]
