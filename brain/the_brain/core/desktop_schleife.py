@@ -428,6 +428,13 @@ def fuehre_aufgabe(
                                      schon_beendet=True)
                 if meldung.startswith("aufgabe_beendet") or meldung.startswith("schritte_erschoepft"):
                     return abschluss("abgebrochen", "von_aussen_beendet", meldung, schon_beendet=True)
+                if meldung.startswith("nur_getippt"):
+                    # Der Werkzeug-Dienst hat den Beleg dieses Schritts nicht angenommen (abgelaufen,
+                    # weil der Aufruf auf eine Freigabe wartete; Schluessel fehlt; Staende verschieden).
+                    # Nichts wurde ausgefuehrt. Die Aufgabe endet hier, sie haengt nicht.
+                    return abschluss("fehlgeschlagen", "beleg_abgelehnt",
+                                     "Der Werkzeug-Dienst hat den Beleg für diesen Schritt nicht angenommen; "
+                                     "es wurde nichts ausgeführt.")
                 return abschluss("fehlgeschlagen", "schritt_abgelehnt", meldung)
             schritt = (ergebnis or {}).get("schritt") or {}
             _protokolliere(task_id, aktion["schritt"], elemente, schritt.get("ok"), spur, herkunft, denker)
@@ -544,9 +551,12 @@ def laufzeit_kontext(name: str, laufzeit: Mapping[str, Any], nummer: Any) -> Any
 def fester_aufruf(name: str, argumente: dict, kontext: Any) -> Any:
     """Ein fester Aufruf ueber die echte McpExecutor-Klasse, mit Laufzeit-Kontext."""
     from .capability_targets import McpExecutor
+    from .desktop_beleg import mit_beleg
 
+    # Handelnde Werkzeuge tragen einen frischen Beleg des Gehirns (nur mit VIBEMIND_DESKTOP_NUR_GETIPPT=1);
+    # er entsteht hier, unmittelbar vor dem Aufruf, und steht in keinem Protokoll.
     antwort = McpExecutor(f"mcp:{AGENT}:{ZIEL_SERVER}:{name}").call_with_arg(
-        dict(argumente), extra_params={"_runtime_authority": kontext})
+        mit_beleg(name, argumente), extra_params={"_runtime_authority": kontext})
     if antwort.get("pending") is True:
         raise FreigabeAusstehend(f"{name}: Freigabe ausstehend")
     if not antwort.get("ok"):

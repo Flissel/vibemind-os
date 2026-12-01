@@ -125,6 +125,9 @@ TOOLS: list[dict[str, Any]] = [
             "properties": {
                 "x": {"type": "integer", "minimum": -20000, "maximum": 20000},
                 "y": {"type": "integer", "minimum": -20000, "maximum": 20000},
+                "beleg": {"type": "string", "maxLength": 100,
+                          "description": "Set by the brain only. With VIBEMIND_DESKTOP_NUR_GETIPPT=1 the call "
+                                         "is refused without a valid one."},
             },
             "required": ["x", "y"],
         },
@@ -168,7 +171,10 @@ TOOLS: list[dict[str, Any]] = [
         "description": "Open a desktop task. Returns its id at once; the app shows the task as running. Only one task runs at a time.",
         "inputSchema": {
             "type": "object",
-            "properties": {"task": {"type": "string", "minLength": 1, "maxLength": aufgaben.MAX_AUFGABE_ZEICHEN}},
+            "properties": {"task": {"type": "string", "minLength": 1, "maxLength": aufgaben.MAX_AUFGABE_ZEICHEN},
+                           "beleg": {"type": "string", "maxLength": 100,
+                          "description": "Set by the brain only. With VIBEMIND_DESKTOP_NUR_GETIPPT=1 the call "
+                                         "is refused without a valid one."}},
             "required": ["task"],
         },
     },
@@ -195,6 +201,9 @@ TOOLS: list[dict[str, Any]] = [
                 "amount": {"type": "integer", "minimum": 1, "maximum": 20},
                 "seconds": {"type": "number", "minimum": 0, "maximum": MAX_WARTEN_SEKUNDEN},
                 "why": {"type": "string", "maxLength": 120, "description": "One short line for the person watching."},
+                "beleg": {"type": "string", "maxLength": 100,
+                          "description": "Set by the brain only. With VIBEMIND_DESKTOP_NUR_GETIPPT=1 the call "
+                                         "is refused without a valid one."},
             },
             "required": ["task_id", "action"],
         },
@@ -527,14 +536,46 @@ BELEG_FENSTER_S = 60
 # Eigener Zweck, eigener Schluessel: Gezeichnet wird nicht mit dem Schluessel selbst, sondern mit
 # einem daraus abgeleiteten. Die App belegt mit dem Schluessel getippte Saetze; ein getippter Satz,
 # der wie ein Beleg-Satz lautet, ergaebe sonst ein gueltiges Zeichen fuer einen App-Start.
-BELEG_ZWECK = "desktop-app-beleg-v1"
+# Je handelndem Werkzeug ein eigener Zweck und damit ein eigener Schluessel: Ein Beleg fuer das eine
+# Werkzeug gilt nie fuer ein anderes. Wortgleich mit ``core/desktop_beleg.py`` im Gehirn.
+BELEG_ZWECKE = {
+    "desktop_app": "desktop-app-beleg-v1",
+    "desktop_hand_klick": "desktop-hand-klick-beleg-v1",
+    "desktop_task_start": "desktop-task-start-beleg-v1",
+    "desktop_task_step": "desktop-task-step-beleg-v1",
+}
+BELEG_ZWECK = BELEG_ZWECKE["desktop_app"]
 BELEG_ORDNER = "belege"
+BELEG_FELD = "beleg"
+BELEG_ABGELEHNT = "nur_getippt: dieser Aufruf laeuft nur mit einem Beleg des Gehirns fuer einen getippten Satz"
 
 
-def beleg_unterschluessel(schluessel: str) -> bytes:
+def beleg_unterschluessel(schluessel: str, zweck: str = BELEG_ZWECK) -> bytes:
     import hmac
 
-    return hmac.new(schluessel.encode("utf-8"), BELEG_ZWECK.encode("utf-8"), hashlib.sha256).digest()
+    return hmac.new(schluessel.encode("utf-8"), zweck.encode("utf-8"), hashlib.sha256).digest()
+
+
+def beleg_text(werkzeug: str, argumente: Mapping[str, Any]) -> str:
+    """Der gezeichnete Text: die Angaben, auf die es ankommt. Wortgleich mit dem Gehirn.
+
+    App-Start: Programm und Modus. Hand-Klick: der Punkt. Aufgabenstart: Pruefsumme des Auftragstexts
+    (nie der Text). Schritt: Aufgaben-Kennung, Art und die Pruefsumme aller uebrigen Angaben.
+    """
+    a = argumente
+    summe = lambda text: hashlib.sha256(text.encode("utf-8")).hexdigest()  # noqa: E731
+    if werkzeug == "desktop_app":
+        return f"desktop-app {a.get('programm')} {a.get('modus')}"
+    if werkzeug == "desktop_hand_klick":
+        return f"hand-klick {a.get('x')} {a.get('y')}"
+    if werkzeug == "desktop_task_start":
+        return "task-start " + summe(str(a.get("task")))
+    if werkzeug == "desktop_task_step":
+        rest = {k: v for k, v in a.items()
+                if isinstance(k, str) and k not in ("task_id", BELEG_FELD) and not k.startswith("_")}
+        kanon = json.dumps(rest, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+        return f"task-step {a.get('task_id')} {a.get('action')} " + summe(kanon)
+    raise ValueError(f"kein Beleg fuer {werkzeug}")
 
 
 def _beleg_einmal(zeichen: str, env: Mapping[str, str], jetzt: float) -> bool:
@@ -577,8 +618,38 @@ def _beleg_schluessel(env: Mapping[str, str]) -> str:
 
 def beleg_gueltig(programm: str, modus: str, zeichen: Any, env: Mapping[str, str], *,
                   jetzt: Optional[float] = None) -> bool:
+    """Beleg fuer den App-Start (siehe ``beleg_pruefen``)."""
+    return beleg_pruefen("desktop_app", {"programm": programm, "modus": modus}, zeichen, env, jetzt=jetzt)
+
+
+def beleg_verlangt(env: Mapping[str, str]) -> bool:
+    return (env.get(NUR_GETIPPT) or "").strip() == "1"
+
+
+def _ohne_beleg(werkzeug: str, arguments: Mapping[str, Any]) -> dict[str, Any]:
+    """Prueft den Beleg (nur mit Schalter) und gibt die Angaben ohne ihn zurueck.
+
+    Laeuft vor jeder Buchung und vor jeder Pruefung der uebrigen Angaben: Ohne gueltigen Beleg
+    erfaehrt der Aufrufer nichts ausser der Ablehnung. Der Beleg erreicht danach keine weitere Stelle.
+    """
+    rest = {k: v for k, v in arguments.items() if k != BELEG_FELD}
+    if beleg_verlangt(os.environ):
+        try:
+            gueltig = beleg_pruefen(werkzeug, rest, arguments.get(BELEG_FELD), os.environ)
+        except Exception:  # noqa: BLE001 - z. B. nicht in Text wandelbare Angaben: zu
+            gueltig = False
+        if not gueltig:
+            raise ToolError(BELEG_ABGELEHNT)
+    return rest
+
+
+def beleg_pruefen(werkzeug: str, argumente: Mapping[str, Any], zeichen: Any, env: Mapping[str, str], *,
+                  jetzt: Optional[float] = None) -> bool:
     import hmac
 
+    zweck = BELEG_ZWECKE.get(werkzeug)
+    if zweck is None:
+        return False
     schluessel = _beleg_schluessel(env)
     if len(schluessel) < BELEG_MINDESTLAENGE or not isinstance(zeichen, str) or len(zeichen) > 100:
         return False
@@ -588,8 +659,8 @@ def beleg_gueltig(programm: str, modus: str, zeichen: Any, env: Mapping[str, str
     jetzt = time.time() if jetzt is None else jetzt
     if abs(jetzt - int(zeit_text)) > BELEG_FENSTER_S:
         return False
-    stoff = f"{int(zeit_text)}\n{beleg_satz(programm, modus)}".encode("utf-8")
-    erwartet = f"{int(zeit_text)}." + hmac.new(beleg_unterschluessel(schluessel), stoff, hashlib.sha256).hexdigest()
+    stoff = f"{int(zeit_text)}\n{beleg_text(werkzeug, argumente)}".encode("utf-8")
+    erwartet = f"{int(zeit_text)}." + hmac.new(beleg_unterschluessel(schluessel, zweck), stoff, hashlib.sha256).hexdigest()
     if not hmac.compare_digest(zeichen, erwartet):
         return False
     return _beleg_einmal(zeichen, env, jetzt)
@@ -603,15 +674,12 @@ def _app(arguments: Mapping[str, Any]) -> dict[str, Any]:
     Ohne VIBEMIND_DESKTOP_AUSFUEHREN=1 wird nur gebucht. Fenstertitel stehen nirgends.
     """
     _nur(arguments, {"programm", "modus", "beleg"})
+    arguments = _ohne_beleg("desktop_app", arguments)
     schluessel, modus = arguments.get("programm"), arguments.get("modus")
     if schluessel not in app_start.PROGRAMME:
         raise ToolError("eingabe_ungueltig: programm muss eines von " + ", ".join(app_start.PROGRAMME) + " sein")
     if modus not in app_start.MODI:
         raise ToolError("eingabe_ungueltig: modus muss oeffnen oder vorholen sein")
-    # Vor jeder Buchung: mit dem Schalter nur mit gueltigem Beleg des Gehirns.
-    if (os.environ.get(NUR_GETIPPT) or "").strip() == "1" and not beleg_gueltig(
-            schluessel, modus, arguments.get("beleg"), os.environ):
-        raise ToolError("nur_getippt: der App-Start laeuft nur mit einem Beleg des Gehirns fuer einen getippten Satz")
     name = app_start.PROGRAMME[schluessel]["name"]
     trocken = not _ausfuehren_erlaubt(os.environ)
     text = f"App: {name} " + ("öffnen" if modus == "oeffnen" else "nach vorn holen")
@@ -659,7 +727,8 @@ def _hand_klick(arguments: Mapping[str, Any]) -> dict[str, Any]:
     Not-Aus und laufende Aufgabe lassen sich nicht buchen (das Buch lehnt dann selbst ab);
     sie kommen nur in der Antwort zurueck. Gesperrte Fenster werden mit Punkt gebucht.
     """
-    _nur(arguments, {"x", "y"})
+    _nur(arguments, {"x", "y", "beleg"})
+    arguments = _ohne_beleg("desktop_hand_klick", arguments)
     punkt = {"x": _ganzzahl(arguments, "x", lo=-20000, hi=20000), "y": _ganzzahl(arguments, "y", lo=-20000, hi=20000)}
     trocken = not _ausfuehren_erlaubt(os.environ)
     antwort = {**punkt, "trocken": trocken, "ok": False, "echt": False, "task_id": None, "grund": None}
@@ -827,6 +896,8 @@ SCHRITT_GESPERRT = ("Das aktive Fenster steht auf der Sperrliste (Kennwort, Bank
 
 
 def _task_step(arguments: Mapping[str, Any]) -> dict[str, Any]:
+    # Zuerst der Beleg (nur mit Schalter): ohne ihn wird nichts geprueft, gebucht oder ausgefuehrt.
+    arguments = _ohne_beleg("desktop_task_step", arguments)
     art, ins_buch, an_dienst, pfad = _schritt_auftrag(arguments)
     kennung = arguments.get("task_id")
     warum = arguments.get("why")
@@ -915,7 +986,8 @@ def call_tool(name: str, arguments: Mapping[str, Any]) -> Any:
         if name == "desktop_screenshot":
             return _screenshot(arguments)
         if name == "desktop_task_start":
-            _nur(arguments, {"task"})
+            _nur(arguments, {"task", "beleg"})
+            arguments = _ohne_beleg("desktop_task_start", arguments)
             trocken = not _ausfuehren_erlaubt(os.environ)
             return aufgaben.beginnen(arguments.get("task"), trocken=trocken)
         if name == "desktop_task_step":

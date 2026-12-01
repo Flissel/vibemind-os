@@ -2432,6 +2432,14 @@ class PlanExecutor:
                     ),
                     eingabe_herkunft=plan_ctx.get("eingabe_herkunft"),
                 )}
+                # desktop.task: Der Aufgabenstart traegt einen frischen Beleg des Gehirns fuer genau
+                # diesen Auftragstext (nur mit VIBEMIND_DESKTOP_NUR_GETIPPT=1; die Herkunft ist oben
+                # geprueft). Er reist als Angabe "beleg" zum Werkzeug und steht in keinem Protokoll.
+                if _ist_desktop_start(target):
+                    from .desktop_beleg import FELD as _beleg_feld, beleg_fuer as _beleg_fuer
+                    _start_beleg = _beleg_fuer("desktop_task_start", {"task": rendered_arg})
+                    if _start_beleg:
+                        _extra[_beleg_feld] = _start_beleg
             except Exception as e:
                 return HopResult(
                     step_id=hop.step_id, ok=False,
