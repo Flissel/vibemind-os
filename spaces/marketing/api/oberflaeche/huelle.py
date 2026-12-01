@@ -317,19 +317,27 @@ def _sprach_umschalter(sprache: str, zurueck: str) -> str:
 
 
 def _firmen_umschalter(k: Kontext) -> str:
+    """Firmenwahl oben in der Seitenleiste (01.12.): gilt fuer alle Seiten. Ab zwei Firmen ein Aufklapper
+    ohne Skript (details) mit einem Knopf je Firma; bei einer Firma nur ihr Name."""
     liste = aktive(k.firmen)
-    if len(liste) < 2:
+    if not liste:
         return ""
+    s = k.sprache
+    name_von = {f["id"]: str(f.get("name") or f["id"]) for f in liste}
+    aktuell = name_von.get(k.firma or "", "")
+    beschriftung = (f'<span class="beschriftung">{e(t(s, "firma"))}'
+                    + (f' <span class="anzahl">{len(liste)}</span>' if len(liste) > 1 else "") + '</span>')
+    if len(liste) < 2:
+        return f'<div class="firmenwahl einzeln">{beschriftung}<span class="firma-name">{e(aktuell)}</span></div>'
     knoepfe = "".join(
         f'<button type="submit" name="firma" value="{e(f["id"])}" '
         f'aria-pressed="{"true" if f["id"] == k.firma else "false"}"'
-        f'{_AKTIV if f["id"] == k.firma else ""}>{e(str(f.get("name") or f["id"]))}</button>'
+        f'{_AKTIV if f["id"] == k.firma else ""}>{e(name_von[f["id"]])}</button>'
         for f in liste)
-    return (f'<form method="post" action="{PFAD}/firma" class="umschalter firmen" '
-            f'aria-label="{e(t(k.sprache, "firma"))}">'
-            f'<span class="beschriftung" aria-hidden="true">{e(t(k.sprache, "firma"))}</span>'
+    return (f'<details class="firmenwahl"><summary>{beschriftung}<span class="firma-name">{e(aktuell)}</span></summary>'
+            f'<form method="post" action="{PFAD}/firma" class="firmen-liste" aria-label="{e(t(s, "firma"))}">'
             f'<input type="hidden" name="csrf" value="{e(csrf_marke())}">'
-            f'<input type="hidden" name="zurueck" value="{e(k.hier)}">{knoepfe}</form>')
+            f'<input type="hidden" name="zurueck" value="{e(k.hier)}">{knoepfe}</form></details>')
 
 
 def _aktionen(k: Kontext) -> str:
@@ -352,14 +360,14 @@ def seite(k: Kontext, aktiv: str, titel: str, rumpf: str) -> Response:
         f'<a href="{PFAD}{p}"' + (' class="aktiv" aria-current="page"' if p == aktiv else "")
         + f'>{e(t(s, schluessel))}</a>' for p, schluessel in MENUE)
     # Aufbau wie die Sales-Oberflaeche (Seitenleiste links, Inhalt rechts), Farben aus VibeMind (STIL)
-    kopf = (f'<nav class="seite" aria-label="{e(t(s, "menue"))}">{_marke(s)}'
+    kopf = (f'<nav class="seite" aria-label="{e(t(s, "menue"))}">{_marke(s)}{_firmen_umschalter(k)}'
             f'<div class="gruppe menue">{menue}</div>'
             f'<div class="unten">{_sprach_umschalter(s, k.hier)}</div></nav>')
-    # Kopfzeile: Titel mit leiser Unterzeile links, Firmenwahl rechts (statt Hinweisbalken auf jeder Seite)
+    # Kopfzeile: Titel mit leiser Unterzeile links, Knoepfe rechts; die Firmenwahl steht in der Seitenleiste
     hinweis = k.hinweis if k.hinweis is not None else t(s, "nur_ansicht")
     inhalt = (f'<header class="kopf"><div class="kopf-text"><h1>{e(titel)}</h1>'
               f'<p class="untertitel">{e(hinweis)}</p></div>'
-              f'<div class="kopf-rechts">{_aktionen(k)}{_firmen_umschalter(k)}</div></header>{rumpf}')
+              f'<div class="kopf-rechts">{_aktionen(k)}</div></header>{rumpf}')
     csp = CSP_RAHMEN if k.rahmen else CSP
     if k.skript:
         csp += "; script-src 'self'; connect-src 'self'"
@@ -568,8 +576,24 @@ details.aufklapp.neu[open] > summary { border: 0; background: none; padding: 0; 
   border-radius: 999px; background: transparent; color: var(--leise); cursor: pointer; }
 .umschalter button:hover { color: var(--text); border-color: var(--linie); }
 .umschalter button.aktiv { background: rgba(var(--akzent-rgb), .16); border-color: var(--linie); color: var(--text); }
-.firmen { flex-wrap: wrap; } .firmen .beschriftung { font-size: .75rem; color: var(--still); margin-right: 4px;
-  text-transform: uppercase; letter-spacing: .08em; }
+/* Firmenwahl in der Seitenleiste (01.12.): Aufklapper ohne Skript, aktive Firma gut sichtbar */
+.firmenwahl { border: 1px solid var(--linie); border-radius: 12px; background: var(--flaeche2); }
+.firmenwahl > summary, .firmenwahl.einzeln { display: flex; flex-direction: column; gap: 1px; padding: .5rem .7rem; }
+.firmenwahl > summary { cursor: pointer; list-style: none; position: relative; padding-right: 1.8rem; }
+.firmenwahl > summary::-webkit-details-marker { display: none; }
+.firmenwahl > summary::after { content: "\\25BE"; position: absolute; right: .7rem; top: 50%; transform: translateY(-50%);
+  color: var(--leise); }
+.firmenwahl[open] > summary::after { content: "\\25B4"; }
+.firmenwahl > summary:hover { background: rgba(240,232,255,.04); border-radius: 12px; }
+.firmenwahl .beschriftung { font-size: .72rem; color: var(--still); text-transform: uppercase; letter-spacing: .08em; }
+.firmenwahl .anzahl { display: inline-block; margin-left: 4px; padding: 0 6px; border-radius: 999px; font-size: .68rem;
+  background: rgba(var(--akzent-rgb), .16); color: var(--text); letter-spacing: 0; }
+.firmenwahl .firma-name { font-weight: 700; color: var(--text); }
+.firmen-liste { display: flex; flex-direction: column; gap: 2px; padding: 0 .4rem .5rem; margin: 0; }
+.firmen-liste button { font: inherit; font-size: .9rem; text-align: left; padding: .45rem .6rem; border: 0; border-radius: 8px;
+  background: transparent; color: var(--leise); cursor: pointer; }
+.firmen-liste button:hover { background: rgba(240,232,255,.06); color: var(--text); }
+.firmen-liste button.aktiv { background: rgba(var(--akzent-rgb), .14); color: var(--text); font-weight: 600; }
 .hinweis { color: var(--leise); font-size: .9rem; margin: 4px 0 16px; padding: .6rem .9rem;
   border-left: 3px solid var(--linie-leise); background: var(--flaeche2); border-radius: 0 10px 10px 0; }
 .fehler { color: var(--schlecht); } .leer, .meta { color: var(--leise); } .meta { font-size: .88rem; }
@@ -593,6 +617,20 @@ p.leer { margin: 8px 0 16px; padding: 1.6rem 1rem; text-align: center; border: 1
 .karte .titel a:hover { color: var(--akzent); text-decoration: none; }
 .karte p:not(.titel):not(.fehler) { font-size: .88rem; color: var(--leise); }
 .karte.gewaehlt { border-color: var(--akzent); box-shadow: 0 0 0 1px var(--akzent); }
+/* Newsletter-Karten (01.12.): Vorschaubild oben, ganze Karte klickbar, Einreichen als eigener kleiner Knopf */
+.karte.mit-bild { position: relative; padding: 0; overflow: hidden; display: flex; flex-direction: column; }
+.karte.mit-bild .karte-rumpf { padding: 12px 16px 14px; display: flex; flex-direction: column; flex: 1; }
+.karte-bild { height: 150px; background: #fff; overflow: hidden; display: flex; justify-content: center;
+  border-bottom: 1px solid var(--linie-leise); }
+.karte-bild.leer { background: var(--flaeche2); }
+/* Die Vorschau setzt ihren Koerper auf 980px und die 600px-Seite mittig hinein: Rahmen so breit, mittig verkleinert */
+.karte-bild iframe { flex: none; width: 980px; height: 380px; border: 0; transform: scale(.4); transform-origin: top center;
+  pointer-events: none; }
+a.karte-ganz::after { content: ""; position: absolute; inset: 0; border-radius: 14px; }
+.karte.klickbar:hover { border-color: var(--akzent); }
+.karte-fuss { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: auto !important;
+  padding-top: 6px; }
+a.knopf.klein { position: relative; z-index: 1; min-height: 30px; padding: 3px 12px; font-size: .82rem; color: var(--akzent); }
 .chip { display: inline-block; font-size: .72rem; font-weight: 600; line-height: 1.5; padding: 1px 9px;
   border-radius: 999px; border: 1px solid var(--linie-leise); color: var(--leise); vertical-align: middle;
   font-variant-numeric: tabular-nums; }

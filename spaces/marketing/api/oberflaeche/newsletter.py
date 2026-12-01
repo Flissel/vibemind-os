@@ -6,12 +6,18 @@ Stufe B; die Daten kommen aus /api/pult/inhalte.
 
 Navigation (30.11.): die Seite ist die eine Anlaufstelle fuer Newsletter. Eine Karte fuehrt direkt in
 den Editor (Bloecke oder Collage), sonst in die Formular-Ansicht; "Neu aus Vorlage" ist der Hauptknopf,
-"Neue Collage" oeffnet das Formular hier (?neu=collage). Entwuerfe- und Editor-Liste leiten hierher."""
+"Neue Collage" oeffnet das Formular hier (?neu=collage). Entwuerfe- und Editor-Liste leiten hierher.
+
+Karten (01.12.): die ganze Karte oeffnet den Editor (Titel-Verweis deckt die Karte ab, ohne Skript); "Einreichen"
+ist ein eigener kleiner Knopf. Oben ein Vorschaubild der neuesten Fassung (abgeschotteter Rahmen, verkleinert).
+Statt "erstellt am" steht "geaendert vor ..." (neueste Fassung); zuletzt Geaendertes steht vorn."""
 from __future__ import annotations
 
 import math
+import re
 import urllib.parse
 import uuid
+from datetime import datetime, timezone
 
 from starlette.concurrency import run_in_threadpool
 
@@ -53,7 +59,15 @@ TEXTE = {
                    "geht weiter nur in Sales.",
         "neu_vorlage": "Neu aus Vorlage",
         "neu_collage": "Neue Collage",
-        "details": "Details und Einreichen",
+        "einreichen": "Einreichen",
+        "einreichen_hilfe": "Rückmeldungen ansehen und zur Freigabe einreichen",
+        "geaendert_eben": "gerade geändert",
+        "geaendert_min": "geändert vor {n} Min.",
+        "geaendert_std": "geändert vor {n} Std.",
+        "geaendert_tag": "geändert vor 1 Tag",
+        "geaendert_tage": "geändert vor {n} Tagen",
+        "geaendert_datum": "geändert {datum}",
+        "vorschaubild": "Vorschau von {titel}",
     },
     "en": {
         "titel": "Newsletters",
@@ -78,7 +92,15 @@ TEXTE = {
                    "still happen only in Sales.",
         "neu_vorlage": "New from template",
         "neu_collage": "New collage",
-        "details": "Details and submit",
+        "einreichen": "Submit",
+        "einreichen_hilfe": "See feedback and submit for approval",
+        "geaendert_eben": "changed just now",
+        "geaendert_min": "changed {n} min ago",
+        "geaendert_std": "changed {n} h ago",
+        "geaendert_tag": "changed 1 day ago",
+        "geaendert_tage": "changed {n} days ago",
+        "geaendert_datum": "changed {datum}",
+        "vorschaubild": "Preview of {titel}",
     },
 }
 
@@ -119,12 +141,65 @@ def ziel(i: dict) -> str | None:
     return f"{EDITOR}/{iid}" if i.get("format") in EDITOR_FORMATE else f"{FORMULAR}/{iid}"
 
 
+_ZONE_KURZ = re.compile(r"([+-]\d{2})$")
+
+
+def _zeitpunkt(roh) -> datetime | None:
+    """Zeitstempel aus Postgres-Text ('2026-11-28 10:00:00.123+00') oder ISO; ohne Zone gilt UTC."""
+    text = str(roh or "").strip().replace(" ", "T", 1)
+    if not text:
+        return None
+    text = _ZONE_KURZ.sub(r"\1:00", text)
+    try:
+        d = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    return d if d.tzinfo else d.replace(tzinfo=timezone.utc)
+
+
+def stand_von(i: dict) -> str:
+    """Letzte Aenderung (neueste Fassung), sonst Anlage - fuer Sortierung und Anzeige."""
+    return str(i.get("geaendert_am") or i.get("erstellt_am") or "")
+
+
+def geaendert(k: Kontext, roh, jetzt: datetime | None = None) -> str:
+    d = _zeitpunkt(roh)
+    if d is None:
+        return ""
+    jetzt = jetzt or datetime.now(timezone.utc)
+    s = max(0, int((jetzt - d).total_seconds()))
+    if s < 60:
+        return k.t(TEXTE, "geaendert_eben")
+    if s < 3600:
+        return k.t(TEXTE, "geaendert_min", n=s // 60)
+    if s < 86400:
+        return k.t(TEXTE, "geaendert_std", n=s // 3600)
+    tage = s // 86400
+    if tage == 1:
+        return k.t(TEXTE, "geaendert_tag")
+    if tage < 30:
+        return k.t(TEXTE, "geaendert_tage", n=tage)
+    return k.t(TEXTE, "geaendert_datum", datum=k.datum(roh))
+
+
+def vorschaubild(k: Kontext, i: dict) -> str:
+    """Neueste Fassung verkleinert im abgeschotteten Rahmen (Editor-Vorschau, ohne Skript, ohne Klick)."""
+    iid, n = _iid(i.get("id")), _zahl(i.get("fassungen"))
+    if not iid or n < 1:
+        return '<div class="karte-bild leer" aria-hidden="true"></div>'
+    fmt = "seite" if i.get("format") == "seite" else "mail"
+    q = urllib.parse.urlencode({"fassung": n, "format": fmt})
+    name = k.t(TEXTE, "vorschaubild", titel=str(i.get("titel") or ""))
+    return (f'<div class="karte-bild" aria-hidden="true"><iframe src="{e(EDITOR)}/{iid}/vorschau?{e(q)}" '
+            f'sandbox="" loading="lazy" tabindex="-1" referrerpolicy="no-referrer" title="{e(name)}"></iframe></div>')
+
+
 def karte(k: Kontext, i: dict) -> str:
     n = _zahl(i.get("fassungen"))
     st = reiter_von(i)
     fmt = str(i.get("format") or "")
-    teile = [k.t(TEXTE, "fassung", n=n) if n >= 1 else k.t(TEXTE, "keine_fassung"),
-             k.t(TEXTE, "erstellt", datum=k.datum(i.get("erstellt_am")))]
+    teile = [geaendert(k, i.get("geaendert_am")) or k.t(TEXTE, "erstellt", datum=k.datum(i.get("erstellt_am"))),
+             k.t(TEXTE, "fassung", n=n) if n >= 1 else k.t(TEXTE, "keine_fassung")]
     if fmt in ("seite", "bloecke", "felder"):
         teile.append(k.t(TEXTE, f"format_{fmt}"))
     offen = _zahl(i.get("offene_rueckmeldungen"))
@@ -133,17 +208,23 @@ def karte(k: Kontext, i: dict) -> str:
             if st in STATUS else "")
     titel = e(str(i.get("titel") or ""))
     wohin = ziel(i)
-    kopf = f'<a href="{e(wohin)}">{titel}</a>' if wohin else titel
-    # Einreichen und Rueckmeldungen liegen in der Formular-Ansicht: leiser Zweitweg neben dem Editor
-    details = (f'<p class="meta"><a href="{e(FORMULAR)}/{e(_iid(i.get("id")) or "")}">{e(k.t(TEXTE, "details"))}</a></p>'
-               if wohin and wohin.startswith(EDITOR) and i.get("status") == "entwurf" else "")
-    return (f'<article class="karte"><p class="titel karte-titel">{kopf}</p>'
-            f'<p class="meta">{e(" · ".join(teile))}</p>{rueck}<p>{chip}</p>{details}</article>')
+    # Der Titel-Verweis deckt die ganze Karte ab (stil: a.karte-ganz::after); nur "Einreichen" liegt darueber
+    kopf = f'<a class="karte-ganz" href="{e(wohin)}">{titel}</a>' if wohin else titel
+    # Einreichen und Rueckmeldungen liegen in der Formular-Ansicht: eigener kleiner Knopf neben dem Status
+    einreichen = (f'<a class="knopf klein" href="{e(FORMULAR)}/{e(_iid(i.get("id")) or "")}" '
+                  f'title="{e(k.t(TEXTE, "einreichen_hilfe"))}">{e(k.t(TEXTE, "einreichen"))}</a>'
+                  if wohin and wohin.startswith(EDITOR) and i.get("status") == "entwurf" else "")
+    klasse = "karte mit-bild" + (" klickbar" if wohin else "")
+    return (f'<article class="{klasse}">{vorschaubild(k, i)}<div class="karte-rumpf">'
+            f'<p class="titel karte-titel">{kopf}</p>'
+            f'<p class="meta">{e(" · ".join(teile))}</p>{rueck}'
+            f'<p class="karte-fuss">{chip}{einreichen}</p></div></article>')
 
 
 async def bauen(k: Kontext) -> tuple[str, str]:
     from spaces.marketing.api.oberflaeche import entwuerfe  # entwuerfe importiert dieses Modul
     k.hinweis = k.t(TEXTE, "hinweis")
+    k.rahmen = True  # Vorschaubilder auf den Karten (frame-src 'self')
     k.aktionen = [(k.t(TEXTE, "neu_collage"), k.neu_ziel("collage"), False),
                   (k.t(TEXTE, "neu_vorlage"), VORLAGEN, True)]
     status = k.request.query_params.get("status", "entwurf")
@@ -151,7 +232,7 @@ async def bauen(k: Kontext) -> tuple[str, str]:
         status = "entwurf"
     alle = [i for i in await run_in_threadpool(daten.newsletter, k.firma) if i.get("art", "newsletter") == "newsletter"]
     zahlen = {s: sum(1 for i in alle if reiter_von(i) == s) for s in STATUS}
-    gewaehlt = [i for i in alle if reiter_von(i) == status]
+    gewaehlt = sorted((i for i in alle if reiter_von(i) == status), key=stand_von, reverse=True)
     letzte = max(1, math.ceil(len(gewaehlt) / JE_SEITE))
     try:
         seite = int(k.request.query_params.get("seite", "1"))

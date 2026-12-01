@@ -99,12 +99,13 @@ def test_vorlagen_seite_listet_und_bleibt_streng(c, a):
     assert "Versendet wird nichts" in r.text
 
 
-def test_andere_seiten_erlauben_keinen_rahmen(c, a, monkeypatch):
+def test_rahmen_nur_von_hier(c, a, monkeypatch):
+    """Die Newsletter-Seite zeigt Vorschaubilder (01.12.): Rahmen nur von hier, sonst bleibt die CSP gleich."""
     monkeypatch.setattr(daten, "newsletter", lambda m: [])
     r = c.get("/oberflaeche/newsletter", headers=H)
-    # CM1: Skript nur fuer die Leiste, Rahmen weiter nicht
-    assert r.headers["Content-Security-Policy"] == huelle.CSP + "; script-src 'self'; connect-src 'self'"
-    assert "frame-src" not in r.headers["Content-Security-Policy"]
+    # Rahmen nur von hier (Vorschaubilder); CM1: Skript nur fuer die Chat-Leiste
+    assert r.headers["Content-Security-Policy"] == huelle.CSP + "; frame-src 'self'; script-src 'self'; connect-src 'self'"
+    assert "frame-src" not in huelle.CSP
     assert 'href="/oberflaeche/vorlagen"' in r.text        # im Menue
 
 

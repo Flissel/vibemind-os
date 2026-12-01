@@ -491,7 +491,7 @@ def test_newsletter_reiter_und_karten(c, a):
     assert ("newsletter", "alpha") in a.aufrufe
     assert "in Arbeit (1)" in r.text and "zurückgegeben (1)" in r.text and "zur Freigabe (1)" in r.text
     assert "Herbstgruss" in r.text and "Rueckfrage" not in r.text      # Vorgabe-Reiter: in Arbeit
-    assert "Fassung 1 · erstellt 02.11.2026 · Collage" in r.text
+    assert "erstellt 02.11.2026 · Fassung 1 · Collage" in r.text   # ohne geaendert_am: Anlagedatum
     r = c.get("/oberflaeche/newsletter?status=zurueckgegeben", headers=H)
     assert "Rueckfrage" in r.text and "Offene Rückmeldungen: 2" in r.text
     r = c.get("/oberflaeche/newsletter?status=freigegeben", headers=H)
@@ -501,8 +501,75 @@ def test_newsletter_reiter_und_karten(c, a):
 def test_newsletter_englisch(c, a):
     a.newsletter = [_nl("Herbstgruss", "entwurf")]
     r = c.get("/oberflaeche/newsletter", headers={**H, "Accept-Language": "en"})
-    assert "in progress (1)" in r.text and "Version 1 · created 2 Nov 2026 · Collage" in r.text
+    assert "in progress (1)" in r.text and "created 2 Nov 2026 · Version 1 · Collage" in r.text
     assert "<h1>Newsletters</h1>" in r.text
+
+
+def test_newsletter_karte_ganz_klickbar_mit_bild_und_einreichen(c, a):
+    iid = "11111111-2222-3333-4444-555555555555"
+    a.newsletter = [{**_nl("Herbstgruss", "entwurf", fassungen=3), "id": iid}]
+    r = c.get("/oberflaeche/newsletter", headers=H)
+    # Die ganze Karte fuehrt in den Editor; Einreichen ist ein eigener Knopf zur Formular-Ansicht
+    assert f'<a class="karte-ganz" href="/oberflaeche/editor/{iid}">Herbstgruss</a>' in r.text
+    assert f'class="knopf klein" href="/oberflaeche/entwuerfe/{iid}"' in r.text and ">Einreichen</a>" in r.text
+    assert "Details und Einreichen" not in r.text
+    # Vorschaubild: neueste Fassung im abgeschotteten Rahmen; die Seite erlaubt nur eigene Rahmen
+    assert f'<iframe src="/oberflaeche/editor/{iid}/vorschau?fassung=3&amp;format=seite" sandbox=""' in r.text
+    assert r.headers["Content-Security-Policy"] == huelle.CSP_RAHMEN + "; script-src 'self'; connect-src 'self'"
+
+
+def test_newsletter_ohne_fassung_hat_kein_vorschaubild(c, a):
+    a.newsletter = [_nl("Leer", "entwurf", fassungen=0)]
+    r = c.get("/oberflaeche/newsletter", headers=H)
+    assert '<div class="karte-bild leer"' in r.text and "<iframe" not in r.text
+
+
+def test_newsletter_geaendert_vor_und_neueste_zuerst(c, a):
+    from datetime import datetime, timedelta, timezone
+    jetzt = datetime.now(timezone.utc)
+    alt = {**_nl("Alt", "entwurf"), "geaendert_am": (jetzt - timedelta(days=3)).isoformat()}
+    neu = {**_nl("Neu", "entwurf"), "geaendert_am": (jetzt - timedelta(hours=2, minutes=5)).isoformat()}
+    a.newsletter = [alt, neu]
+    r = c.get("/oberflaeche/newsletter", headers=H)
+    assert "geändert vor 2 Std." in r.text and "geändert vor 3 Tagen" in r.text
+    assert r.text.index(">Neu<") < r.text.index(">Alt<")
+
+
+def test_geaendert_liest_postgres_zeit_und_sprachen():
+    from datetime import datetime, timezone
+    from spaces.marketing.api.oberflaeche import newsletter
+
+    class K:
+        def __init__(self, s):
+            self.sprache = s
+
+        def t(self, texte, schluessel, **w):
+            return texte[self.sprache][schluessel].format(**w)
+
+        def datum(self, roh):
+            return str(roh)[:10]
+
+    jetzt = datetime(2026, 12, 1, 12, 0, tzinfo=timezone.utc)
+    assert newsletter.geaendert(K("de"), "2026-12-01 11:59:30.5+00", jetzt) == "gerade geändert"
+    assert newsletter.geaendert(K("de"), "2026-12-01 11:15:00+00", jetzt) == "geändert vor 45 Min."
+    assert newsletter.geaendert(K("en"), "2026-11-30 11:00:00+00", jetzt) == "changed 1 day ago"
+    assert newsletter.geaendert(K("de"), "2026-09-01 10:00:00+00", jetzt) == "geändert 2026-09-01"
+    assert newsletter.geaendert(K("de"), "kaputt", jetzt) == ""
+
+
+def test_firmenwahl_steht_in_der_seitenleiste(c, a):
+    r = c.get("/oberflaeche/newsletter", headers=H)
+    nav = r.text[r.text.index('<nav class="seite"'):r.text.index("</nav>")]
+    assert '<details class="firmenwahl">' in nav and '<span class="firma-name">Alpha GmbH</span>' in nav
+    assert 'action="/oberflaeche/firma"' in nav
+    kopf = r.text[r.text.index('<header class="kopf"'):r.text.index("</header>")]
+    assert "firma" not in kopf
+
+
+def test_eine_firma_zeigt_nur_ihren_namen(c, a):
+    a.firmen = [FIRMEN[0]]
+    r = c.get("/oberflaeche/newsletter", headers=H)
+    assert '<div class="firmenwahl einzeln">' in r.text and "Alpha GmbH" in r.text
 
 
 def test_newsletter_unbekannter_status_und_leer(c, a):

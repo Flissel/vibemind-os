@@ -270,6 +270,7 @@ def inhalte(mandant: str | None = None, art: str | None = None, status: str | No
     zeilen = _lesen(lambda:
         "SELECT i.id, i.art, i.titel, i.status, i.erstellt_am::text AS erstellt_am, "
         "  (SELECT count(*) FROM marketing.inhalt_fassungen f WHERE f.inhalt = i.id)::int AS fassungen, "
+        "  (SELECT max(f.erstellt_am) FROM marketing.inhalt_fassungen f WHERE f.inhalt = i.id)::text AS geaendert_am, "
         "  (SELECT f.layout FROM marketing.inhalt_fassungen f WHERE f.inhalt = i.id "
         "     ORDER BY f.fassung DESC LIMIT 1) AS layout, "
         "  (SELECT f.format FROM marketing.inhalt_fassungen f WHERE f.inhalt = i.id "
