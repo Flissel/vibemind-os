@@ -1632,9 +1632,10 @@ def test_bubble_name_faellt_nur_am_ende_der_ueberschrift_weg() -> None:
 
 ANDERE_BUBBLE = {"id": "b0b1e002", "title": "Laternenlauf"}
 LATERNEN = {**_karte("a0000031", "Laternen basteln", "Papier und Draht besorgen."), "linked_idea_id": "b0b1e002"}
-# Naehe der Bedeutung statt eines Modells: Thema -> Titel mit Kosinus-Wert.
-NAEHE = {"geldgeber": {"Sponsoren": 0.71, "Bühnenplan": 0.45, "Helferliste": 0.2},
-         "basteln": {"Laternen basteln": 0.66}}
+# Naehe der Bedeutung statt eines Modells: Thema -> Titel mit korrigiertem Wert (Rohwert minus
+# Allerweltsnaehe, wie ihn QdrantIndex liefert); alle anderen Karten 0.
+NAEHE = {"geldgeber": {"Sponsoren": 0.25, "Bühnenplan": 0.14, "Helferliste": 0.05},
+         "basteln": {"Laternen basteln": 0.2}}
 
 
 class IndexAttrappe(dok.KartenIndex):
@@ -1667,7 +1668,7 @@ class IndexAttrappe(dok.KartenIndex):
     def suchen(self, text, bubble_id, anzahl, schwelle):
         self._pruefen("suchen")
         naehe = NAEHE.get(text.casefold(), {})
-        aus = [{"karte_id": i, "bubble_id": p["bubble_id"], "score": naehe.get(p["title"], 0.1), "title": p["title"],
+        aus = [{"karte_id": i, "bubble_id": p["bubble_id"], "score": naehe.get(p["title"], 0.0), "title": p["title"],
                 "bubble_titel": p["bubble_titel"]}
                for i, p in self.punkte.items() if bubble_id is None or p["bubble_id"] == bubble_id]
         return sorted((t for t in aus if t["score"] >= schwelle), key=lambda t: -t["score"])[:anzahl]
@@ -1771,17 +1772,32 @@ def test_suche_leeres_thema_und_unlesbare_karten() -> None:
 
 
 class _Punkt:
-    def __init__(self, payload, score=0.0):
-        self.payload, self.score = payload, score
+    def __init__(self, payload, score=0.0, vector=None):
+        self.payload, self.score, self.vector = payload, score, vector
+
+
+# Erfundene Treffer: (Titel, Rohwert, Vektor). Der Hintergrund zeigt in Richtung der ersten Achse,
+# die Allerweltsnaehe einer Karte ist also der erste Wert ihres normierten Vektors.
+HINTERGRUND = [[1.0, 0.0, 0.0]] * len(dok.SUCHE_HINTERGRUND)
+SPONSOREN_PUNKT = ("Sponsoren", 0.7, {"semantic": [0.0, 0.6, 0.8]})          # Naehe 0, korrigiert 0,7
+
+
+def _punkte(*treffer):
+    return [_Punkt({"karte_id": f"karte-{n}", "bubble_id": "b0b1e001", "title": titel, "bubble_titel": "Stadtfest"},
+                   roh, vektor) for n, (titel, roh, vektor) in enumerate(treffer, start=1)]
 
 
 class KgAttrappe:
-    """Wie QdrantKG: ``client``, ``_qm``, ``collection_for``, ``_upsert_point``, ``_embedder_ready``."""
+    """Wie QdrantKG: ``client``, ``_qm``, ``collection_for``, ``_upsert_point``, ``_embedder_ready``.
 
-    def __init__(self, gestoert=False):
+    ``hintergrund_fehler``: so oft schlaegt das Einbetten des Hintergrunds zuerst fehl."""
+
+    def __init__(self, gestoert=False, punkte=None, hintergrund=HINTERGRUND, hintergrund_fehler=0):
         from qdrant_client.http import models as qm
 
         self._qm, self.client, self.gestoert, self.aufrufe = qm, self, gestoert, []
+        self.punkte = _punkte(SPONSOREN_PUNKT) if punkte is None else punkte
+        self.hintergrund, self.hintergrund_fehler, self.hintergrund_aufrufe = hintergrund, hintergrund_fehler, []
 
     def collection_for(self, node_type):
         from core.qdrant_kg import QdrantKG
@@ -1802,8 +1818,7 @@ class KgAttrappe:
 
     def query_points(self, **k):
         self._merken("query_points", **k)
-        return type("Antwort", (), {"points": [_Punkt({"karte_id": "a0000004", "bubble_id": "b0b1e001",
-                                                       "title": "Sponsoren", "bubble_titel": "Stadtfest"}, 0.7)]})()
+        return type("Antwort", (), {"points": list(self.punkte)})()
 
     def _upsert_point(self, **k):
         self.aufrufe.append(("upsert", k))
@@ -1815,7 +1830,13 @@ class KgAttrappe:
     def encode(self, text):
         if self.gestoert:
             raise RuntimeError("Einbettungsdienst gestoert")
-        return [0.25, 0.5]
+        return [0.25, 0.5, 0.0]
+
+    def encode_batch(self, texte):
+        self.hintergrund_aufrufe.append(list(texte))
+        if len(self.hintergrund_aufrufe) <= self.hintergrund_fehler:
+            raise ConnectionError("Einbettungsdienst gestoert")
+        return [list(v) for v in self.hintergrund]
 
 
 def _bedingungen(filter_):
@@ -1841,13 +1862,16 @@ def test_qdrant_index_ueber_die_laufende_kg_instanz() -> None:
     assert _bedingungen(loeschen["points_selector"].filter) == {
         "source": "ideen", "bubble_id": "b0b1e001", "karte_id": ["a0000005"]}
 
-    treffer = index.suchen("Geldgeber", None, 5, 0.4)
-    assert treffer == [{"karte_id": "a0000004", "bubble_id": "b0b1e001", "score": 0.7, "title": "Sponsoren",
-                        "bubble_titel": "Stadtfest"}]
+    treffer = index.suchen("Geldgeber", None, 5, dok.SUCHE_SCHWELLE)
+    assert treffer == [{"karte_id": "karte-1", "bubble_id": "b0b1e001", "score": pytest.approx(0.7), "roh": 0.7,
+                        "title": "Sponsoren", "bubble_titel": "Stadtfest"}]
     name, frage = kg.aufrufe[-1]
     assert name == "query_points" and frage["collection_name"] == "ideen-karten"
-    assert frage["query"] == [0.25, 0.5] and frage["using"] == "semantic" and frage["score_threshold"] == 0.4
-    assert frage["limit"] == 5 and _bedingungen(frage["query_filter"]) == {"source": "ideen"}
+    assert frage["query"] == [0.25, 0.5, 0.0] and frage["using"] == "semantic"
+    # Erst die Kandidaten nach Rohwert, mit ihren Vektoren; die Schwelle gilt danach dem korrigierten Wert.
+    assert frage["limit"] == dok.SUCHE_KANDIDATEN and frage["score_threshold"] == dok.SUCHE_VORSCHWELLE
+    assert frage["with_vectors"] == ["semantic"] and frage["with_payload"] is True
+    assert _bedingungen(frage["query_filter"]) == {"source": "ideen"}
     # Nie die Sammlung der Rowboat-Ideen, aus der Diskurs-Maschine und Gardener lesen.
     assert all(k.get("collection_name") != "rowboat-artifacts" for _, k in kg.aufrufe)
 
@@ -1879,7 +1903,8 @@ def _kg_ohne_karten_sammlung():
     kg = kgmod.QdrantKG.__new__(kgmod.QdrantKG)
     kg._qm, kg.client, kg._embed_lock = qm, MagicMock(), threading.Lock()
     kg._embedder = MagicMock()
-    kg._embedder.encode.return_value = [0.25, 0.5]
+    kg._embedder.encode.return_value = [0.25, 0.5, 0.0]
+    kg._embedder.encode_batch.return_value = HINTERGRUND       # bis zu query_points, dort die 404
     kg.stats = {"errors": 0, "last_error": None}
     for name in ("scroll", "query_points", "delete", "retrieve", "upsert"):
         getattr(kg.client, name).side_effect = fehlt
@@ -1906,6 +1931,74 @@ def test_fehlende_sammlung_faellt_auf_die_wortsuche_zurueck() -> None:
     assert not kg.client.create_collection.called                 # legt nichts an, faellt nur zurueck
     satz, _ = dok.suchen({"bubble_id": None, "thema": "Sponsoren"}, lesen=LesenAttrappe(), index=dok.QdrantIndex(kg))
     assert satz.startswith(f"{dok.NICHT_ERREICHBAR}. Öffne die Bubble")
+    assert kg.client.query_points.called                         # bis zu Qdrant gekommen, nicht vorher gescheitert
+
+
+def test_qdrant_suche_zieht_die_allerweltsnaehe_ab() -> None:
+    kg = KgAttrappe(punkte=_punkte(
+        ("Bühnenplan", 0.66, {"semantic": [0.6, 0.8, 0.0]}),          # Allerwelt: Naehe 0,6 -> 0,06, faellt weg
+        ("Zeltlager", 0.61, {"semantic": [0.48, 0.64, 0.6]}),         # Naehe 0,48 -> 0,13
+        ("Sponsoren", 0.58, {"semantic": [0.72, 0.96, 1.6]}),         # nicht normiert; Naehe 0,36 -> 0,22
+        ("Helferliste", 0.31, [0.9, 0.0, 0.43589]),                   # unbenannter Vektor; Naehe 0,9 -> weg
+    ))
+    treffer = dok.QdrantIndex(kg).suchen("Geldgeber", "b0b1e001", 5, dok.SUCHE_SCHWELLE)
+    assert [(t["title"], t["score"], t["roh"]) for t in treffer] == [
+        ("Sponsoren", pytest.approx(0.22), 0.58), ("Zeltlager", pytest.approx(0.13), 0.61)]
+    assert [t["karte_id"] for t in treffer] == ["karte-3", "karte-2"]
+    # Die Zahl gilt nach dem Ordnen nach dem korrigierten Wert.
+    assert [t["title"] for t in dok.QdrantIndex(kg).suchen("Geldgeber", "b0b1e001", 1, dok.SUCHE_SCHWELLE)] == [
+        "Sponsoren"]
+
+
+def test_fremdes_thema_findet_keine_karte() -> None:
+    # Hohe Rohwerte, aber alle Karten liegen dem Hintergrund fast so nah wie dem Thema.
+    kg = KgAttrappe(punkte=_punkte(("Bühnenplan", 0.61, {"semantic": [0.6, 0.8, 0.0]}),
+                                   ("Sponsoren", 0.55, {"semantic": [0.5, 0.0, 0.866]})))
+    assert dok.QdrantIndex(kg).suchen("Kuchenrezepte", None, 10, dok.SUCHE_SCHWELLE) == []
+    satz, karten = dok.suchen({"bubble_id": None, "thema": "Kuchenrezepte"}, lesen=LesenAttrappe(),
+                              index=dok.QdrantIndex(kg))
+    assert satz == ("Zu „Kuchenrezepte“ finde ich keine passende Karte. Nenn das Thema mit anderen Worten oder öffne "
+                    "die Bubble, in der die Karte liegen könnte.") and karten == []
+    satz, karten = dok.suchen({"bubble_id": BUBBLE["id"], "thema": "Kuchenrezepte"}, lesen=LesenAttrappe(),
+                              index=dok.QdrantIndex(kg))
+    assert satz == ("Zu „Kuchenrezepte“ finde ich keine passende Karte, weder in „Stadtfest“ noch in anderen "
+                    "Bubbles. Nenn das Thema vielleicht mit anderen Worten.") and karten == []
+
+
+def test_hintergrund_wird_einmal_eingebettet_und_nach_fehlschlag_neu_versucht() -> None:
+    kg = KgAttrappe()
+    for _ in range(3):                                            # je Frage ein neuer QdrantIndex, wie im Router
+        assert len(dok.QdrantIndex(kg).suchen("Geldgeber", None, 5, dok.SUCHE_SCHWELLE)) == 1
+    assert kg.hintergrund_aufrufe == [list(dok.SUCHE_HINTERGRUND)]
+
+    kg = KgAttrappe(hintergrund_fehler=1)
+    with pytest.raises(dok.IndexGestoert):
+        dok.QdrantIndex(kg).suchen("Geldgeber", None, 5, dok.SUCHE_SCHWELLE)
+    assert not any(name == "query_points" for name, _ in kg.aufrufe)
+    for _ in range(2):                                            # der Fehlschlag wurde nicht gemerkt
+        assert len(dok.QdrantIndex(kg).suchen("Geldgeber", None, 5, dok.SUCHE_SCHWELLE)) == 1
+    assert len(kg.hintergrund_aufrufe) == 2
+
+
+@pytest.mark.parametrize("kg", [
+    KgAttrappe(hintergrund_fehler=99),                                          # Hintergrund nicht einzubetten
+    KgAttrappe(hintergrund=HINTERGRUND[:3]),                                    # unvollstaendig
+    KgAttrappe(hintergrund=[[0.0, 0.0, 0.0]] * len(dok.SUCHE_HINTERGRUND)),     # ohne Laenge
+    KgAttrappe(punkte=_punkte(("Sponsoren", 0.7, None))),                       # Punkt ohne Vektor
+    KgAttrappe(punkte=_punkte(("Sponsoren", 0.7, {}))),
+    KgAttrappe(punkte=_punkte(("Sponsoren", 0.7, {"semantic": []}))),
+    KgAttrappe(punkte=_punkte(("Sponsoren", 0.7, {"neural": [0.0, 1.0, 0.0]}))),
+    KgAttrappe(punkte=_punkte(("Sponsoren", 0.7, {"semantic": [0.0, 0.0, 0.0]}))),
+    KgAttrappe(punkte=_punkte(("Sponsoren", 0.7, {"semantic": [0.6, 0.8]}))),   # andere Vektorbreite
+])
+def test_hintergrund_oder_vektor_kaputt_wird_zur_wortsuche(kg) -> None:
+    with pytest.raises(dok.IndexGestoert):
+        dok.QdrantIndex(kg).suchen("Geldgeber", "b0b1e001", 5, dok.SUCHE_SCHWELLE)
+    satz, karten = dok.suchen({"bubble_id": BUBBLE["id"], "thema": "Sponsoren"}, lesen=LesenAttrappe(),
+                              index=dok.QdrantIndex(kg))
+    assert satz == (f"{dok.NICHT_ERREICHBAR}; ich habe nach dem Wort gesucht. "
+                    "1 Notiz in „Stadtfest“ erwähnt „Sponsoren“: „Sponsoren“.")
+    assert karten == []
 
 
 def test_suche_im_router_antwortet_selbst_und_merkt_die_treffer(monkeypatch) -> None:
