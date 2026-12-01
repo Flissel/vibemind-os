@@ -242,6 +242,35 @@ def sichtbare_fenster() -> Optional[list[dict[str, Any]]]:
         return None
 
 
+def _echte_pixel(user32: Any) -> None:
+    """Punkte in echten Bildschirmpixeln lesen, wie der Desktop-Dienst sie liefert und klickt.
+
+    Ohne das rechnet Windows fuer einen Prozess ohne DPI-Angabe bei skalierter Anzeige um, und der
+    gepruefte Punkt waere ein anderer als der geklickte. Schlaegt das fehl, bleibt es beim Stand.
+    """
+    try:
+        user32.SetThreadDpiAwarenessContext(ctypes.c_void_p(-4))  # PER_MONITOR_AWARE_V2
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def mauszeiger() -> Optional[tuple[int, int]]:
+    """Wo die Maus gerade steht (dorthin geht ein Scrollen). None, wenn nicht lesbar."""
+    if sys.platform != "win32":
+        return None
+    try:
+        from ctypes import wintypes
+
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        _echte_pixel(user32)
+        punkt = wintypes.POINT()
+        if not user32.GetCursorPos(ctypes.byref(punkt)):
+            return None
+        return int(punkt.x), int(punkt.y)
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def fenster_unter_punkt(x: int, y: int) -> Optional[dict[str, Any]]:
     """Das Hauptfenster unter einem Bildschirmpunkt: hwnd, titel, programm. None, wenn nicht lesbar.
 
@@ -254,6 +283,7 @@ def fenster_unter_punkt(x: int, y: int) -> Optional[dict[str, Any]]:
         from ctypes import wintypes
 
         user32 = ctypes.WinDLL("user32", use_last_error=True)
+        _echte_pixel(user32)
         user32.WindowFromPoint.restype = wintypes.HWND
         user32.WindowFromPoint.argtypes = [wintypes.POINT]
         user32.GetAncestor.restype = wintypes.HWND

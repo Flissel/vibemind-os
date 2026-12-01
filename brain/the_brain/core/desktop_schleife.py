@@ -443,6 +443,16 @@ def fuehre_aufgabe(
             geplant.append(_in_worten(aktion["schritt"], _element_name(aktion["schritt"], elemente)))
             if schritt.get("ok") is False:
                 meldung = str(schritt.get("meldung") or "")
+                if meldung.startswith("punkt_verdeckt"):
+                    # Ueber dem Ziel liegt ein anderes Fenster (etwa eines, das immer im Vordergrund
+                    # bleibt). Der Agent kann es nicht wegraeumen: Die Aufgabe endet mit Grund.
+                    return abschluss("fehlgeschlagen", "punkt_verdeckt",
+                                     "Über dem Ziel liegt ein anderes Fenster als das geprüfte; "
+                                     "geklickt wurde nichts.")
+                if meldung.startswith("punkt_nicht_pruefbar"):
+                    return abschluss("fehlgeschlagen", "punkt_nicht_pruefbar",
+                                     "Welches Fenster unter dem Ziel liegt, war nicht bestimmbar; "
+                                     "geklickt wurde nichts.")
                 if meldung.startswith("nicht_angekommen"):
                     # Gesendet, aber der Text des Feldes ist unveraendert: nicht noch einmal versuchen.
                     return abschluss("fehlgeschlagen", "tippen_ohne_wirkung", TIPPEN_OHNE_WIRKUNG_TEXT)
