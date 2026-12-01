@@ -99,6 +99,14 @@ def space_for_step(
     Wirft nie: Eine fehlende Registry oder ein unbekannter Name darf keinen Plan stoppen.
     """
     try:
+        # Custom Spaces stehen neben der Registry (core/custom_spaces.py); ohne Zusatzdatei None.
+        from . import custom_spaces
+        custom = custom_spaces.space_von(capability) or custom_spaces.space_von(execution_target)
+        if custom:
+            return custom
+    except Exception:  # noqa: BLE001
+        pass
+    try:
         vertrag = contract or _lade_vertrag()
         if vertrag is None:
             return None
