@@ -96,7 +96,7 @@ Was der Prüfer `space-form` prüft, nach den allgemeinen Regeln der Abnahme:
 
 Die Seitenprüfung ist eine Heuristik, keine Sicherheitsgrenze. Sie sucht `http://`, `https://` und `//` in `src`, `href`, `action`, `fetch` und `url()`. Ein gewöhnlicher Link nach außen zählt als fremde Adresse; Adressen, die erst zur Laufzeit gebaut werden, findet sie nicht.
 
-Was „fertig“ für einen Space-Auftrag heißt: Die Form ist geprüft (Vertrag, Seite, Start, lesende Wege). Ob die App tut, was verlangt war, prüft der App-Test, nicht dieser Prüfer. Bei der Abnahme wird jede App mit `HOST=127.0.0.1` gestartet.
+Was „fertig“ für einen Space-Auftrag heißt: Die Form ist geprüft (Vertrag, Seite, Start, lesende Wege). Ob die App tut, was verlangt war, prüft der App-Test, nicht dieser Prüfer. Bei der Abnahme wird jede App mit `HOST=127.0.0.1` gestartet. App, Testdateien und `npm test` bekommen dabei die Umgebung des Dienstes ohne seine Geheimnisse: Namen, die mit `CODING_`, `OPENFANG_`, `ANTHROPIC_` oder `CLAUDE_` beginnen oder `TOKEN`, `SECRET`, `PASSWORD`, `PASSWORT`, `SCHLUESSEL` oder `API_KEY` enthalten, fehlen (das gilt für jeden Auftrag, auch ohne `CODING_CUSTOM_AN`). Nur das eigene Prüfskript der Aufgabe behält die volle Umgebung.
 
 Was Stufe 1 nicht tut: Der Auftrag befördert nichts. Es gibt keinen Eintrag in der Registry oder in der App und keinen Coder-Container. Der Entwurf dazu steht in `spaces/coding/CUSTOM_SPACE_ENTWURF.md` (auf dem Zweig `cc/space-coding`).
 
@@ -114,39 +114,50 @@ Umgebung (nur Namen):
 | `CODING_GITEA_URL`, `CODING_GITEA_ORG`, `CODING_GITEA_TOKEN` | Gitea für den Code |
 | `CODING_VORSCHAU_VM` | ssh-Ziel der VM (dasselbe wie bei der Vorschau) |
 
-Wege (POST wie alle anderen, mit Schlüssel): `/seite/custom/befoerdern` mit `{"auftrag": "<id>"}` und `/seite/custom/entfernen` mit `{"kennung": "<kennung>"}`; beide antworten 202 und arbeiten im Hintergrund. Lesen: `GET /api/custom`.
+Wege: `/seite/custom/befoerdern` mit `{"auftrag": "<id>"}` und `/seite/custom/entfernen` mit `{"kennung": "<kennung>"}`. Das sind Seitenwege wie die des Vibe-Coders, keine Wege mit Schlüssel: sie gelten nur für die eigene Seite (gleicher Ursprung, Loopback, Kopf `X-Vibemind-Seite` mit dem Zufall dieses Dienststarts); ohne das antworten sie 403. Beide antworten 202 und arbeiten im Hintergrund; ein Grund dagegen ergibt 409 mit einem Satz, ein unerwarteter Fehler 500 mit „Das hat nicht geklappt. Bitte noch einmal versuchen.“ Lesen: `GET /api/custom`.
 
 ### Was vorher stimmen muss
 
 Die Prüfungen laufen in dieser Reihenfolge und vor jedem Zugriff auf Gitea oder die VM; die erste, die nicht stimmt, ergibt 409 mit einem Satz:
 1. Der Schalter ist an, und der Auftrag lässt sich lesen und hat einen Zielordner.
 2. Die Form ist `space`, die Kennung ist gültig, die Abnahme steht auf `fertig`.
-3. Der App-Test ist bestanden. Läuft er noch oder steht er aus, wird nicht befördert. Wer den Code von Hand nachbessert, macht den Auftrag wieder „ungeprüft“; erst ein neuer Test erlaubt das Befördern.
-4. `CODING_CUSTOM_ADRESSE` ist eine IPv4-Adresse, und ein Platz ist frei.
+3. Der App-Test ist bestanden (`pruefung` steht auf `fertig_zum_testen`). Läuft er noch, steht er aus oder fehlt das Feld ganz, wird nicht befördert. Ohne den Autotest (`CODING_AUTOTEST_AN`) gibt es also keinen bestandenen App-Test, und nichts lässt sich befördern. Wer den Code von Hand nachbessert (Vibe-Coder, auch ein Zug, der nach einer Änderung scheitert, oder „Rückgängig“), macht den Auftrag wieder „ungeprüft“; erst ein neuer Test erlaubt das Befördern.
+4. Der Auftrag selbst steht auf `fertig`.
+5. Gerade läuft kein Zug des Vibe-Coders („Gerade bessert der Vibe-Coder nach. Bitte danach noch einmal versuchen.“).
+6. `CODING_CUSTOM_ADRESSE` ist eine IPv4-Adresse, und ein Platz ist frei.
 
-Befördert wird der Zielordner des Auftrags; `node_modules`, `.git`, `__pycache__`, `.venv` und im obersten Ordner `coverage` und `data` bleiben draußen.
+Befördert wird der Zielordner des Auftrags; `node_modules`, `.git`, `__pycache__`, `.venv` und im obersten Ordner `coverage` und `data` bleiben draußen. Der Ablauf kopiert diese Dateien zuerst in einen Schnappschuss (Temp-Ordner auf dem Rechner) und prüft danach noch einmal, ob der Auftrag geprüft ist; Gitea und das Abbild bekommen genau diesen Schnappschuss. Eine Änderung im Zielordner während des Ablaufs erreicht sie nicht.
+
+Läuft der Space schon, heißt der Knopf „Neue Fassung übernehmen“ und fragt vorher: „„<Titel>“ läuft schon als eigener Space (Fassung <Marke>). Durch die neue Fassung ersetzen? Seine Daten bleiben erhalten.“ Stammt der laufende Space aus einem anderen Auftrag, beginnt die Frage mit „Achtung: Der laufende Space stammt aus einem anderen Auftrag.“ Die erste Beförderung fragt nicht.
 
 ### Ablauf
 
 Der Eintrag in der Zusatzdatei wechselt auf `wird_befoerdert`, dann zeigt er nacheinander diese Sätze:
-1. „Code wird in Gitea abgelegt.“ Ein privates Repository mit dem Namen der Kennung, ein Commit, dazu eine Marke `v1`, `v2` und so weiter je Beförderung.
+1. „Code wird in Gitea abgelegt.“ Ein privates Repository mit dem Namen der Kennung, ein Commit, dazu eine Marke `v1`, `v2` und so weiter je Beförderung (die höchste vorhandene Marke plus eins).
 2. „Das Abbild wird gebaut.“ Auf der VM, mit einem festen Dockerfile (`node:20-slim`, Benutzer `node`, `DATA_DIR=/data`).
 3. „Der Space wird gestartet.“ Die Datenbank-Rolle wird angelegt, ein alter Container gleichen Namens entfernt, der neue angelegt, ans interne Netz `custom-spaces` gehängt und gestartet.
 4. „Der Space antwortet.“ Bis zu 40 Sekunden wartet der Dienst auf `GET /health` = 200.
 
-Danach steht der Eintrag auf `laeuft`, mit Adresse `http://<adresse>:<port>/` und Marke. Scheitert ein Schritt, steht er auf `gescheitert` mit dem Grund; der halbe Container wird entfernt, und der Platz ist wieder frei. Befördert man einen laufenden Space erneut, ist das eine neue Fassung auf demselben Platz: der Eintrag bleibt `laeuft` und zeigt nur das Feld `neue_fassung`. Scheitert die neue Fassung, läuft die bisherige weiter (war ihr Container schon ersetzt, wird er mit der alten Marke neu gestartet; gelingt auch das nicht, steht der Eintrag auf `gescheitert`).
+Danach steht der Eintrag auf `laeuft`, mit Adresse `http://<adresse>:<port>/` und Marke; die Seite zeigt „Fassung <Marke>“. Scheitert ein Schritt, steht er auf `gescheitert` mit dem Grund, und der halbe Container wird entfernt. Den Platz gibt ein gescheiterter Eintrag nur frei, wenn sein Container sicher weg ist: gelingt das Aufräumen nicht, trägt der Eintrag `aufraeumen_offen` und hält seinen Platz. „Space entfernen“ (die Seite zeigt den Knopf auch bei gescheiterten Einträgen) räumt dann auf und gibt den Platz frei.
 
-Startet der Dienst neu, während etwas in Arbeit war, schließt er diese Einträge beim Start mit einem Satz („Der Dienst wurde während der Beförderung neu gestartet.“ oder „…des Entfernens…“): sie stehen dann auf `gescheitert`, und eine laufende Fassung verliert nur ihr Feld `neue_fassung`.
+Befördert man einen laufenden Space erneut, ist das eine neue Fassung auf demselben Platz: der Eintrag bleibt `laeuft` und zeigt nur das Feld `neue_fassung` (`wird_befoerdert`, ab dem Start des neuen Containers `wird_gestartet`). Scheitert die neue Fassung, läuft die bisherige weiter, und die Seite zeigt den Grund unter „Dein Space läuft…“ (war ihr Container schon ersetzt, wird er mit der alten Marke neu gestartet; gelingt auch das nicht oder hat sie keine Marke, steht der Eintrag auf `gescheitert`).
+
+Startet der Dienst neu, während etwas in Arbeit war, schließt er diese Einträge beim Start mit einem Satz („Der Dienst wurde während der Beförderung neu gestartet.“ oder „…des Entfernens…“): sie stehen dann auf `gescheitert` mit `aufraeumen_offen`. Eine laufende Fassung, deren neue Fassung noch nicht gestartet wurde, verliert nur ihr Feld `neue_fassung`; stand sie schon auf `wird_gestartet`, wird sie `gescheitert` mit `aufraeumen_offen` und dem Satz „Der Dienst wurde beim Start der neuen Fassung neu gestartet. Bitte neu befördern.“
 
 ### Was auf der VM entsteht
 
-- Der Container `custom-<kennung>` aus dem Abbild `custom-space/<kennung>:<marke>`, mit `--restart unless-stopped`, 256 MB ohne Swap, halber CPU, ohne Zusatzrechte und mit schreibgeschütztem Dateisystem. Der Port (6201 bis 6203) ist nur an `CODING_CUSTOM_ADRESSE` gebunden.
+- Der Container `custom-<kennung>` aus dem Abbild `custom-space/<kennung>:<marke>`, mit `--restart unless-stopped`, 256 MB ohne Swap, halber CPU, höchstens 200 Prozessen, begrenztem Log (10 MB, 3 Dateien), ohne Zusatzrechte und mit schreibgeschütztem Dateisystem. Der Port (6201 bis 6203) ist nur an `CODING_CUSTOM_ADRESSE` gebunden.
+- Jeder Platz hat sein eigenes Netz `custom-platz-<port>` (legt der Betreiber mit einer Firewall-Regel an); der Container kommt dort hinein, nie ins Standardnetz von Docker, und zusätzlich ins interne Netz `custom-spaces` zur Datenbank.
 - Das Volume `custom-<kennung>-daten`, unter `/data` eingehängt. Die App findet den Ordner in `DATA_DIR`.
-- Ein Schema und eine Rolle in der gemeinsamen Datenbank; das Hilfsskript `space-db` legt sie an und schreibt eine Umgebungsdatei auf der VM, die der Container einliest. Daraus kommt `DATABASE_URL`. Das Passwort verlässt die VM nie.
+- Ein Schema und eine Rolle in der eigenen Datenbank der Custom Spaces; das Hilfsskript `space-db` legt sie an und schreibt eine Umgebungsdatei auf der VM, die der Container einliest. Daraus kommt `DATABASE_URL`. Das Passwort verlässt die VM nie.
 
 ### Entfernen
 
-„Space entfernen“ löscht den Container, sperrt die Datenbank-Rolle (`NOLOGIN`) und löscht den Eintrag. Es bleiben das Volume mit den Daten, das Abbild, das Repository mit seinen Marken und das Schema. Scheitert das Entfernen, steht der Eintrag auf `gescheitert` (nie auf `laeuft` mit toter Adresse); ein weiteres Entfernen räumt ihn dann weg. Während einer Beförderung lässt sich der Space nicht entfernen.
+„Space entfernen“ löscht den Container, sperrt die Datenbank-Rolle (`NOLOGIN`) und löscht den Eintrag. Es bleiben das Volume mit den Daten, das Abbild, das Repository mit seinen Marken und das Schema. Scheitert das Entfernen, steht der Eintrag auf `gescheitert` mit `aufraeumen_offen` (nie auf `laeuft` mit toter Adresse) und hält seinen Platz; ein weiteres Entfernen räumt ihn dann weg. Das ist auch der Weg für jeden anderen gescheiterten Eintrag mit `aufraeumen_offen`. Während einer Beförderung lässt sich der Space nicht entfernen.
+
+### Nach einem Neustart der VM
+
+Ein Space kommt mit dem Wellen-Start der VM wieder (`--restart unless-stopped`). Antwortet er danach nicht, startet man ihn neu, indem man den Auftrag noch einmal befördert (eine neue Fassung auf demselben Platz), oder man fragt den Betreiber. Die Netze `custom-platz-<port>` müssen dafür auf der VM vorhanden sein.
 
 ### Grenzen
 
