@@ -57,6 +57,21 @@ def test_keine_einschleusung_ueber_die_werte(vm, kennung, marke, adresse, port) 
         custom_laufzeit.befehl_anlegen(kennung, marke, adresse, port)
 
 
+def test_zeilenumbruch_am_ende_wird_abgelehnt(vm) -> None:
+    for kennung, marke in (("notizen\n", "v1"), ("notizen", "v1\n")):
+        with pytest.raises(custom_laufzeit.LaufzeitFehler):
+            custom_laufzeit.befehl_anlegen(kennung, marke, "100.64.0.1", 6201)
+    with pytest.raises(custom_laufzeit.LaufzeitFehler):
+        custom_laufzeit.befehl_weg("notizen\n")
+
+
+def test_muster_und_plaetze_kommen_von_einer_stelle() -> None:
+    from spaces.coding import custom_ablage, space_form
+    assert custom_laufzeit.PORTS is custom_ablage.PORTS
+    assert custom_laufzeit.KENNUNG_STRENG is space_form.KENNUNG_STRENG
+    assert custom_laufzeit.MARKE_STRENG is space_form.MARKE_STRENG
+
+
 def test_jede_befehlsfunktion_prueft_selbst(vm) -> None:
     for fn in (custom_laufzeit.befehl_netz, custom_laufzeit.befehl_starten, custom_laufzeit.befehl_weg):
         with pytest.raises(custom_laufzeit.LaufzeitFehler):

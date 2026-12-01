@@ -79,6 +79,34 @@ def test_naechste_marke_zaehlt_die_vorhandenen(monkeypatch) -> None:
     assert custom_gitea.naechste_marke("notizen", abrufen=lambda *a, **k: (200, [{"name": "v1"}, {"name": "v2"}])) == "v3"
 
 
+def test_naechste_marke_ist_die_hoechste_plus_eins(monkeypatch) -> None:
+    _einstellen(monkeypatch)
+    marken = [{"name": "v1"}, {"name": "v3"}]
+    assert custom_gitea.naechste_marke("notizen", abrufen=lambda *a, **k: (200, marken)) == "v4"
+    fremd = [{"name": "v2"}, {"name": "latest"}, {"name": "v12345"}, {"name": "v9\n"}, {"name": "V7"}, {}, "v8"]
+    assert custom_gitea.naechste_marke("notizen", abrufen=lambda *a, **k: (200, fremd)) == "v3"
+
+
+def test_kennung_und_marke_mit_zeilenumbruch_werden_abgelehnt(tmp_path, monkeypatch) -> None:
+    _einstellen(monkeypatch)
+    aufrufe: List[Any] = []
+    projekt = _projekt(tmp_path)
+    for kennung, marke in (("notizen\n", "v1"), ("notizen", "v1\n")):
+        with pytest.raises(custom_gitea.GiteaFehler):
+            custom_gitea.hochladen(projekt, kennung, marke, "c-1", ausfuehren=lambda a, **k: aufrufe.append(a) or _ok())
+    for aufruf in (lambda: custom_gitea.repo_sichern("notizen\n", "t", abrufen=lambda *a, **k: aufrufe.append(a) or (200, {})),
+                   lambda: custom_gitea.naechste_marke("notizen\n", abrufen=lambda *a, **k: aufrufe.append(a) or (200, []))):
+        with pytest.raises(custom_gitea.GiteaFehler):
+            aufruf()
+    assert aufrufe == []
+
+
+def test_muster_kommen_aus_space_form() -> None:
+    from spaces.coding import space_form
+    assert custom_gitea.KENNUNG_STRENG is space_form.KENNUNG_STRENG
+    assert custom_gitea.MARKE_STRENG is space_form.MARKE_STRENG
+
+
 def test_dateien_laesst_abhaengigkeiten_und_daten_aus(tmp_path) -> None:
     ziel = _projekt(tmp_path)
     for ordner in ("node_modules/x", ".git", "data"):
@@ -171,7 +199,7 @@ def test_marken_paging_geht_bis_zur_leeren_seite_und_hat_einen_deckel(monkeypatc
     def abrufen(methode, pfad, daten=None):
         seite = int(pfad.split("page=")[1].split("&")[0])
         return 200, seiten.get(seite, [])
-    assert custom_gitea.naechste_marke("notizen", abrufen=abrufen) == "v54"
+    assert custom_gitea.naechste_marke("notizen", abrufen=abrufen) == "v50"   # hoechste v49 plus eins
     with pytest.raises(custom_gitea.GiteaFehler):
         custom_gitea.naechste_marke("notizen", abrufen=lambda *a, **k: (200, [{"name": "x"}] * 50))
 

@@ -783,6 +783,45 @@ def test_befoerdern_ohne_seitenkopf_wird_abgelehnt(laufend: Tuple[str, dienst.Au
     assert _frage(url + "/seite/custom/befoerdern", {"auftrag": "c-dienst-0009"})[0] == 403
 
 
+@pytest.mark.parametrize("weg,angaben,name", [("/seite/custom/befoerdern", {"auftrag": "c-dienst-0009"}, "befoerdern"),
+                                               ("/seite/custom/entfernen", {"kennung": "notizen"}, "entfernen")])
+def test_unerwarteter_fehler_auf_den_custom_wegen_ist_ein_satz(laufend: Tuple[str, dienst.Aufsicht],
+                                                               monkeypatch: pytest.MonkeyPatch,
+                                                               caplog: pytest.LogCaptureFixture,
+                                                               weg: str, angaben: Dict[str, Any], name: str) -> None:
+    url, _ = laufend
+
+    def kaputt(_wert: str) -> Dict[str, Any]:
+        raise KeyError("geheim-123")
+
+    monkeypatch.setattr(dienst.custom_space, name, kaputt)
+    with caplog.at_level("WARNING"):
+        status, _, koerper = _frage(url + weg, angaben, _seite(url))
+    assert status == 500
+    assert json.loads(koerper) == {"error": "custom", "satz": "Das hat nicht geklappt. Bitte noch einmal versuchen."}
+    assert "KeyError" in caplog.text and "geheim-123" not in caplog.text
+
+
+def test_entfernen_ohne_seitenkopf_wird_abgelehnt(laufend: Tuple[str, dienst.Aufsicht],
+                                                   monkeypatch: pytest.MonkeyPatch) -> None:
+    url, _ = laufend
+    monkeypatch.setattr(dienst.custom_space, "entfernen", lambda kennung: pytest.fail("darf nicht laufen"))
+    assert _frage(url + "/seite/custom/entfernen", {"kennung": "notizen"})[0] == 403
+
+
+def test_api_custom_mit_schalter_zeigt_die_eintraege(laufend: Tuple[str, dienst.Aufsicht], tmp_path: Path,
+                                                     monkeypatch: pytest.MonkeyPatch) -> None:
+    url, _ = laufend
+    monkeypatch.setenv("CODING_CUSTOM_AN", "1")
+    monkeypatch.setenv("CODING_CUSTOM_DATEI", str(tmp_path / "custom-spaces.json"))
+    dienst.custom_ablage.setzen("notizen", titel="Notizen", port=6201, zustand="laeuft", marke="v1",
+                                url="http://100.64.0.1:6201/")
+    status, _, koerper = _frage(url + "/api/custom")
+    antwort = json.loads(koerper)
+    assert status == 200 and antwort["an"] is True and antwort["plaetze"] == 3
+    assert [(e["kennung"], e["zustand"], e["marke"]) for e in antwort["spaces"]] == [("notizen", "laeuft", "v1")]
+
+
 def test_sicht_zeigt_befoerderbar_nur_fuer_space_auftraege(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("CODING_CUSTOM_AN", "1")
     ohne = _engine_auftrag(abnahme=GRUEN_URTEIL)

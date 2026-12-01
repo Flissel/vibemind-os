@@ -17,7 +17,6 @@ from __future__ import annotations
 import json
 import logging
 import os
-import re
 import shutil
 import stat
 import subprocess
@@ -27,6 +26,8 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
+
+from spaces.coding.space_form import KENNUNG_STRENG, MARKE_STRENG
 
 _log = logging.getLogger(__name__)
 
@@ -38,9 +39,6 @@ MAX_DATEIEN = 5000
 MAX_BYTES = 100 * 1024 * 1024
 ZEIT_API_S = 20
 ZEIT_GIT_S = 120
-
-KENNUNG = re.compile(r"^[a-z][a-z0-9_]{2,30}$")
-MARKE = re.compile(r"^v[0-9]{1,4}$")
 
 _GIT_NAME = "VibeMind Project Space"
 _GIT_MAIL = "project-space@beispiel.invalid"
@@ -69,9 +67,9 @@ def _verdecken(text: str, token: str) -> str:
 
 
 def _pruefen(kennung: str, marke: Optional[str] = None) -> None:
-    if not KENNUNG.match(kennung or ""):
+    if not isinstance(kennung, str) or not KENNUNG_STRENG.fullmatch(kennung):
         raise GiteaFehler("Die Kennung des Space ist ungültig.")
-    if marke is not None and not MARKE.match(marke or ""):
+    if marke is not None and (not isinstance(marke, str) or not MARKE_STRENG.fullmatch(marke)):
         raise GiteaFehler("Die Marke ist ungültig.")
 
 
@@ -161,18 +159,21 @@ def repo_sichern(kennung: str, titel: str, abrufen: Callable[..., Tuple[int, Any
 
 
 def naechste_marke(kennung: str, abrufen: Callable[..., Tuple[int, Any]] = _api) -> str:
-    """``v<Zahl der vorhandenen Marken + 1>``."""
+    """``v<hoechste vorhandene Zahl + 1>``; Marken, die nicht ``v<1-4 Ziffern>`` sind, zaehlen nicht."""
     _pruefen(kennung)
     _url, org, _token = einstellung()
-    anzahl, je_seite = 0, 50
+    hoechste, je_seite = 0, 50
     for seite in range(1, MAX_SEITEN + 1):
         status, liste = abrufen(
             "GET", f"/api/v1/repos/{urllib.parse.quote(org)}/{kennung}/tags?page={seite}&limit={je_seite}", None)
         if status != 200 or not isinstance(liste, list):
             raise GiteaFehler(f"Gitea antwortet beim Lesen der Marken mit Status {status}.")
-        anzahl += len(liste)
+        for eintrag in liste:
+            name = eintrag.get("name") if isinstance(eintrag, dict) else None
+            if isinstance(name, str) and MARKE_STRENG.fullmatch(name):
+                hoechste = max(hoechste, int(name[1:]))
         if len(liste) < je_seite:   # leere oder kurze Seite: das war die letzte
-            return f"v{anzahl + 1}"
+            return f"v{hoechste + 1}"
     raise GiteaFehler(f"Gitea liefert mehr als {MAX_SEITEN} Seiten Marken; das ist nicht plausibel.")
 
 

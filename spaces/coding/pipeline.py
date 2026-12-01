@@ -673,7 +673,8 @@ def abnahme_eintragen(auftrag_id: str, abnahme: Dict[str, Any]) -> Dict[str, Any
 
 
 def pruefung_eintragen(auftrag_id: str, pruefung: Dict[str, Any]) -> Dict[str, Any]:
-    """Haelt den Stand der Pruef- und Reparaturschleife fest (siehe ``pruefschleife.py``); nur die Aufsicht ruft das auf.
+    """Haelt den Stand der Pruef- und Reparaturschleife fest (siehe ``pruefschleife.py``). Die Aufsicht ruft das
+    auf, und der Vibe-Coder (``vibe._als_ungeprueft_merken``), wenn Code von Hand geaendert wurde.
 
     Der Zustand des Auftrags selbst folgt daraus in ``engine_huelle.auffrischen``."""
     with _SPERRE:

@@ -624,6 +624,23 @@ def _pruefung_aktiv() -> bool:
                for a in pipeline._alle())
 
 
+SATZ_CUSTOM_FEHLER = "Das hat nicht geklappt. Bitte noch einmal versuchen."
+
+
+def _custom_weg(weg: str, angaben: Dict[str, Any]) -> Tuple[int, str, bytes]:
+    """Die zwei Seitenwege der eigenen Spaces: 202 mit dem Eintrag, 409 mit dem Satz, sonst 500 mit einem
+    festen Satz (ins Log nur der Typ der Ausnahme, nie ihr Text)."""
+    try:
+        if weg == "/seite/custom/befoerdern":
+            return _json(202, custom_space.befoerdern(str(angaben.get("auftrag") or "")))
+        return _json(202, custom_space.entfernen(str(angaben.get("kennung") or "")))
+    except custom_space.CustomFehler as fehler:
+        return _json(409, {"error": "custom", "satz": str(fehler)})
+    except Exception as fehler:  # noqa: BLE001 - die Seite bekommt immer eine Antwort mit Satz
+        logger.warning("Weg %s gescheitert: %s", weg, type(fehler).__name__)
+        return _json(500, {"error": "custom", "satz": SATZ_CUSTOM_FEHLER})
+
+
 def seite_schreiben(pfad: str, koerper: bytes,
                     aufrufer: Optional[Callable[[], Optional[vibe.Aufrufer]]] = None) -> Tuple[int, str, bytes]:
     """Schreibwege der eigenen Seite: Vibe-Coder (Schalter ``CODING_VIBE_AN``) und Vorschau-Knopf."""
@@ -648,12 +665,8 @@ def seite_schreiben(pfad: str, koerper: bytes,
                 raise vorschau_modul.VorschauFehler(
                     "Gerade läuft eine App-Prüfung; die Sandbox gehört ihr. Bitte danach noch einmal versuchen.")
             return _json(202, vorschau_modul.fuer_lauf(str(angaben.get("auftrag") or "")))
-        if weg == "/seite/custom/befoerdern":
-            return _json(202, custom_space.befoerdern(str(angaben.get("auftrag") or "")))
-        if weg == "/seite/custom/entfernen":
-            return _json(202, custom_space.entfernen(str(angaben.get("kennung") or "")))
-    except custom_space.CustomFehler as fehler:
-        return _json(409, {"error": "custom", "satz": str(fehler)})
+        if weg in ("/seite/custom/befoerdern", "/seite/custom/entfernen"):
+            return _custom_weg(weg, angaben)
     except vibe.VibeFehler as fehler:
         return _json(409, {"error": "vibe", "satz": str(fehler)})
     except vorschau_modul.VorschauFehler as fehler:

@@ -16,7 +16,6 @@ from __future__ import annotations
 
 import io
 import ipaddress
-import re
 import subprocess
 import tarfile
 import time
@@ -26,10 +25,9 @@ from pathlib import Path
 from typing import Any, Callable, List, Optional
 
 from spaces.coding import custom_gitea, vorschau
+from spaces.coding.custom_ablage import PORTS
+from spaces.coding.space_form import KENNUNG_STRENG, MARKE_STRENG
 
-KENNUNG = re.compile(r"^[a-z][a-z0-9_]{2,30}$")
-MARKE = re.compile(r"^v[0-9]{1,4}$")
-PORTS = (6201, 6202, 6203)
 AKTIONEN = ("anlegen", "sperren")
 
 ZEIT_BAUEN_S = 600
@@ -57,13 +55,13 @@ class LaufzeitFehler(Exception):
 # --- Pruefungen -------------------------------------------------------------------------------
 
 def _kennung(kennung: str) -> str:
-    if not isinstance(kennung, str) or not KENNUNG.fullmatch(kennung):
+    if not isinstance(kennung, str) or not KENNUNG_STRENG.fullmatch(kennung):
         raise LaufzeitFehler("Die Kennung des Space ist ungültig.")
     return kennung
 
 
 def _marke(marke: str) -> str:
-    if not isinstance(marke, str) or not MARKE.fullmatch(marke):
+    if not isinstance(marke, str) or not MARKE_STRENG.fullmatch(marke):
         raise LaufzeitFehler("Die Marke des Space ist ungültig.")
     return marke
 

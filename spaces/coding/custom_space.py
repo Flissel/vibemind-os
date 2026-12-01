@@ -27,7 +27,7 @@ import threading
 import time
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Callable, Dict, Iterator, List, Optional, Set
+from typing import Any, Callable, Dict, Iterator, List, Optional
 
 from spaces.coding import custom_ablage, custom_gitea, custom_laufzeit, pipeline, space_form
 
@@ -53,7 +53,10 @@ NEUE_FASSUNG_IN_ARBEIT = ("wird_befoerdert", "wird_gestartet")
 
 _sperre = threading.Lock()
 _faeden: Dict[str, threading.Thread] = {}
-_aktiv: Set[str] = set()   # Kennungen mit einem Ablauf in diesem Prozess (Faden oder synchron)
+# Kennung -> Marke des Laufs, der gerade in diesem Prozess arbeitet (Faden oder synchron). Ein Lauf nimmt
+# die Marke nur weg, wenn sie noch seine eigene ist.
+_aktiv: Dict[str, object] = {}
+GRUND_FADEN = "Der Ablauf ließ sich nicht starten. Bitte noch einmal versuchen."
 
 
 class CustomFehler(Exception):
@@ -82,7 +85,7 @@ def befoerderbar(sicht: Dict[str, Any]) -> Optional[str]:
     if sicht.get("form") != space_form.FORM:
         return "Nur ein Auftrag in der Space-Form lässt sich befördern."
     kennung = sicht.get("space_kennung")
-    if not isinstance(kennung, str) or not custom_laufzeit.KENNUNG.fullmatch(kennung):
+    if not isinstance(kennung, str) or not space_form.KENNUNG_STRENG.fullmatch(kennung):
         return "Der Auftrag hat keine gültige Kennung für den Space."
     abnahme = sicht.get("abnahme")
     if not isinstance(abnahme, dict) or abnahme.get("zustand") != "fertig":
@@ -119,13 +122,20 @@ def faden(kennung: str) -> Optional[threading.Thread]:
 @contextmanager
 def als_laufend(kennung: str) -> Iterator[None]:
     """Markiert eine Kennung als in Arbeit in diesem Prozess (fuer Tests, die einen Eintrag ohne Faden anlegen)."""
+    marke = object()
     with _sperre:
-        _aktiv.add(kennung)
+        _aktiv[kennung] = marke
     try:
         yield
     finally:
-        with _sperre:
-            _aktiv.discard(kennung)
+        _freigeben(kennung, marke)
+
+
+def _freigeben(kennung: str, marke: object) -> None:
+    """Nimmt die Marke ``_aktiv`` dieser Kennung weg, aber nur, wenn sie noch ``marke`` ist."""
+    with _sperre:
+        if _aktiv.get(kennung) is marke:
+            del _aktiv[kennung]
 
 
 # --- Haengende Zustaende ---------------------------------------------------------------------
@@ -266,10 +276,12 @@ def _ablauf(kennung: str, titel: str, auftrag_id: str, ziel: Path, adresse: str,
     except Exception as fehler:  # noqa: BLE001 - jede Ausnahme beendet den Ablauf
         grund = _grund(fehler, "Beförderung")
         _log.warning("Beförderung von %s gescheitert: %s", kennung, type(fehler).__name__)
-        if neue_fassung and alte_marke:
+        if neue_fassung:   # vor ``starten`` laeuft die bisherige Fassung unberuehrt weiter, mit oder ohne Marke
             weiter = f"Die neue Fassung ließ sich nicht befördern: {grund} Die bisherige Fassung läuft weiter."
             if angefasst:
                 try:
+                    if not alte_marke:   # ohne Marke gibt es kein Abbild, das sich wieder starten liesse
+                        raise custom_laufzeit.LaufzeitFehler("Die bisherige Fassung hat keine Marke.")
                     schritte.starten(kennung, alte_marke, adresse, port)
                     problem = schritte.antwortet(adresse, port)
                     if problem:
@@ -290,20 +302,27 @@ def _ablauf(kennung: str, titel: str, auftrag_id: str, ziel: Path, adresse: str,
             shutil.rmtree(stand, ignore_errors=True)
 
 
-def _lauf(kennung: str, arbeit: Callable[[], None]) -> None:
-    """Fuehrt den Ablauf aus und nimmt danach die Marke ``_aktiv`` weg (sie wurde unter der Sperre gesetzt)."""
+def _lauf(kennung: str, marke: object, arbeit: Callable[[], None]) -> None:
+    """Fuehrt den Ablauf aus und nimmt danach seine Marke ``_aktiv`` weg (unter der Sperre gesetzt), aber nur,
+    wenn sie noch seine eigene ist."""
     try:
         arbeit()
     finally:
-        with _sperre:
-            _aktiv.discard(kennung)
+        _freigeben(kennung, marke)
 
 
-def _faden_starten(kennung: str, ziel: Callable[[], None]) -> threading.Thread:
-    faden_ = threading.Thread(target=_lauf, args=(kennung, ziel), name=f"custom-{kennung}", daemon=True)
+def _faden_starten(kennung: str, marke: object, ziel: Callable[[], None], schliessen: Callable[[], None]) -> None:
+    """Startet den Ablauf im Hintergrund. Laesst sich der Faden nicht starten, verschwindet die Marke, der
+    Eintrag wird mit ``schliessen`` als gescheitert geschlossen und der Aufrufer bekommt einen Satz."""
+    faden_ = threading.Thread(target=_lauf, args=(kennung, marke, ziel), name=f"custom-{kennung}", daemon=True)
+    try:
+        faden_.start()
+    except Exception as fehler:  # noqa: BLE001 - z. B. RuntimeError: kein Faden mehr frei
+        _log.warning("Ablauf für %s ließ sich nicht starten: %s", kennung, type(fehler).__name__)
+        _freigeben(kennung, marke)
+        schliessen()
+        raise CustomFehler(GRUND_FADEN) from None
     _faeden[kennung] = faden_
-    faden_.start()
-    return faden_
 
 
 def befoerdern(auftrag_id: str, *, im_hintergrund: bool = True, schritte: Optional[Schritte] = None) -> Dict[str, Any]:
@@ -373,15 +392,23 @@ def befoerdern(auftrag_id: str, *, im_hintergrund: bool = True, schritte: Option
             raise CustomFehler("Die Zusatzdatei der eigenen Spaces ließ sich nicht schreiben.") from None
         except ValueError as fehler:   # z. B. die Liste waere zu gross
             raise CustomFehler(str(fehler)) from None
-        _aktiv.add(kennung)
+        marke = object()
+        _aktiv[kennung] = marke
 
     def ablauf() -> None:
         _ablauf(kennung, titel, auftrag_id, ziel, adresse, port, schritte, alte_marke, neue_fassung)
 
+    def schliessen() -> None:   # nichts ist angefasst: die bisherige Fassung laeuft, sonst ist nichts entstanden
+        if neue_fassung:
+            _melden(kennung, neue_fassung=None,
+                    satz=f"Die neue Fassung ließ sich nicht befördern: {GRUND_FADEN} Die bisherige Fassung läuft weiter.")
+        else:
+            _melden(kennung, zustand="gescheitert", url="", neue_fassung=None, satz=GRUND_FADEN)
+
     if im_hintergrund:
-        _faden_starten(kennung, ablauf)
+        _faden_starten(kennung, marke, ablauf, schliessen)
         return eintrag
-    _lauf(kennung, ablauf)
+    _lauf(kennung, marke, ablauf)
     return custom_ablage.eintrag(kennung) or eintrag
 
 
@@ -427,9 +454,12 @@ def entfernen(kennung: str, *, im_hintergrund: bool = True, schritte: Optional[S
             raise CustomFehler("Die Zusatzdatei der eigenen Spaces ließ sich nicht schreiben.") from None
         except ValueError as fehler:
             raise CustomFehler(str(fehler)) from None
-        _aktiv.add(kennung)
+        marke = object()
+        _aktiv[kennung] = marke
     if im_hintergrund:
-        _faden_starten(kennung, lambda: _entfernen_ablauf(kennung, schritte, False))
+        # Ohne Faden steht der Container noch: gescheitert mit offenem Aufraeumen, "Space entfernen" geht wieder.
+        _faden_starten(kennung, marke, lambda: _entfernen_ablauf(kennung, schritte, False),
+                       lambda: _melden(kennung, zustand="gescheitert", url="", aufraeumen_offen=True, satz=GRUND_FADEN))
         return eintrag
-    _lauf(kennung, lambda: _entfernen_ablauf(kennung, schritte, True))
+    _lauf(kennung, marke, lambda: _entfernen_ablauf(kennung, schritte, True))
     return eintrag

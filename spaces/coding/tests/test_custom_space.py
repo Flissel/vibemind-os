@@ -119,6 +119,11 @@ def test_befoerderbar_wirft_bei_fehlenden_schluesseln_nicht() -> None:
     assert isinstance(custom_space.befoerderbar({}), str)
 
 
+def test_kennung_mit_zeilenumbruch_ist_nicht_befoerderbar(auftrag) -> None:
+    sicht = dict(pipeline.stand(auftrag), space_kennung="notizen\n")
+    assert "Kennung" in str(custom_space.befoerderbar(sicht))
+
+
 def test_gruener_weg_endet_laufend_mit_url_und_marke(auftrag, schritte) -> None:
     eintrag = custom_space.befoerdern(auftrag, im_hintergrund=False, schritte=schritte)
     assert eintrag["zustand"] == "laeuft" and eintrag["url"] == "http://100.64.0.1:6201/" and eintrag["marke"] == "v1"
@@ -705,3 +710,85 @@ def test_zu_grosse_liste_wird_ein_satz(auftrag, schritte, monkeypatch) -> None:
     with pytest.raises(custom_space.CustomFehler, match="^Die Liste der eigenen Spaces ist zu groß.$"):
         custom_space.befoerdern(auftrag, im_hintergrund=False, schritte=schritte)
     assert schritte.gesehen == []
+
+
+# --- Marke je Lauf in _aktiv, laufender Eintrag ohne Marke (F8) -------------------------------------
+
+def test_wartender_hintergrundlauf_wird_nicht_geschlossen_und_zaehlt_als_in_arbeit(auftrag, schritte) -> None:
+    import threading
+    weiter, angekommen = threading.Event(), threading.Event()
+    echt = schritte.repo_sichern
+
+    def repo_sichern(kennung: str, titel: str) -> None:
+        angekommen.set()
+        assert weiter.wait(timeout=10)
+        echt(kennung, titel)
+
+    schritte.repo_sichern = repo_sichern  # type: ignore[method-assign]
+    erster = custom_space.befoerdern(auftrag, im_hintergrund=True, schritte=schritte)
+    faden = custom_space.faden("notizen")
+    try:
+        assert angekommen.wait(timeout=10) and erster["zustand"] == "wird_befoerdert"
+        assert custom_space.verwaiste_schliessen() == []
+        assert custom_ablage.eintrag("notizen")["zustand"] == "wird_befoerdert"
+        zweiter = custom_space.befoerdern(auftrag, im_hintergrund=True, schritte=schritte)
+        assert zweiter["zustand"] == "wird_befoerdert" and custom_space.faden("notizen") is faden
+    finally:
+        weiter.set()
+        faden.join(timeout=10)
+    assert custom_ablage.eintrag("notizen")["zustand"] == "laeuft"
+    assert schritte.gesehen.count("starten") == 1 and "notizen" not in custom_space._aktiv
+
+
+def test_lauf_nimmt_nur_die_eigene_marke_weg() -> None:
+    fremd = object()
+    custom_space._lauf("notizen", object(), lambda: custom_space._aktiv.__setitem__("notizen", fremd))
+    try:
+        assert custom_space._aktiv.get("notizen") is fremd
+    finally:
+        custom_space._aktiv.pop("notizen", None)
+
+
+def test_faden_laesst_sich_nicht_starten(auftrag, schritte, monkeypatch) -> None:
+    import threading
+
+    def start(self: threading.Thread) -> None:
+        raise RuntimeError("can't start new thread")
+
+    monkeypatch.setattr(threading.Thread, "start", start)
+    with pytest.raises(custom_space.CustomFehler, match="nicht starten"):
+        custom_space.befoerdern(auftrag, im_hintergrund=True, schritte=schritte)
+    e = custom_ablage.eintrag("notizen")
+    assert e["zustand"] == "gescheitert" and not e.get("url") and "notizen" not in custom_space._aktiv
+    assert custom_ablage.freier_port(custom_ablage.lesen()) == 6201 and schritte.gesehen == []
+
+
+def test_faden_fuer_neue_fassung_laesst_sich_nicht_starten_die_alte_laeuft(auftrag, schritte, monkeypatch) -> None:
+    import threading
+    _laufend()
+    monkeypatch.setattr(threading.Thread, "start", lambda self: (_ for _ in ()).throw(RuntimeError("voll")))
+    with pytest.raises(custom_space.CustomFehler):
+        custom_space.befoerdern(auftrag, im_hintergrund=True, schritte=schritte)
+    e = custom_ablage.eintrag("notizen")
+    assert e["zustand"] == "laeuft" and not e.get("neue_fassung") and e["url"] == "http://100.64.0.1:6202/"
+    assert "notizen" not in custom_space._aktiv
+
+
+@pytest.mark.parametrize("schritt", ["repo_sichern", "hochladen", "bauen"])
+def test_laufender_ohne_marke_scheitert_vor_starten_und_laeuft_weiter(auftrag, schritte, schritt) -> None:
+    custom_ablage.setzen("notizen", titel="Notizen", port=6202, zustand="laeuft", auftrag="c-alt",
+                         url="http://100.64.0.1:6202/")
+    schritte.scheitert = schritt
+    eintrag = custom_space.befoerdern(auftrag, im_hintergrund=False, schritte=schritte)
+    assert eintrag["zustand"] == "laeuft" and eintrag["url"] == "http://100.64.0.1:6202/"
+    assert eintrag["satz"].endswith(" Die bisherige Fassung läuft weiter.")
+    assert "entfernen" not in schritte.gesehen
+
+
+def test_laufender_ohne_marke_scheitert_in_starten_wird_aufgeraeumt(auftrag, schritte) -> None:
+    custom_ablage.setzen("notizen", titel="Notizen", port=6202, zustand="laeuft", auftrag="c-alt",
+                         url="http://100.64.0.1:6202/")
+    schritte.scheitert = "starten"
+    eintrag = custom_space.befoerdern(auftrag, im_hintergrund=False, schritte=schritte)
+    assert schritte.gesehen.count("starten") == 1 and schritte.gesehen[-1] == "entfernen"
+    assert eintrag["zustand"] == "gescheitert" and not eintrag.get("url") and eintrag["aufraeumen_offen"] is False
