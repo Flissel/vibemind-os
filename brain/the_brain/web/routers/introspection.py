@@ -3062,11 +3062,13 @@ def _try_capability_shortcut(state, intent: str, kontext: Any = None):
     return plan
 
 
-def _try_ideen_abkuerzung(intent: str, kontext: Any):
+def _try_ideen_abkuerzung(intent: str, kontext: Any, kg: Any = None):
     """Feste Saetze des Ideen-Space ohne Planer und ohne Modell.
 
     ``kontext`` ist der Kontext der App aus dem Anfragekoerper (offene Bubble, sichtbare
-    Karten, Auswahl; siehe spaces/ideas/ANZEIGE.md). Rueckgabe:
+    Karten, Auswahl; siehe spaces/ideas/ANZEIGE.md). ``kg`` ist die laufende Qdrant-Instanz
+    (``app.state.qdrant_kg``) fuer die Suche nach Bedeutung; ohne sie sucht das Gehirn nach dem
+    Wort. Rueckgabe:
       (None, None, "")        kein fester Satz -> der bisherige Weg entscheidet
       (None, frage, "")       Rueckfrage an den Menschen, kein Aufruf
       (plan, None, antwort)   Plan mit genau einem festen Aufruf und fertigem Antworttext
@@ -3115,6 +3117,21 @@ def _try_ideen_abkuerzung(intent: str, kontext: Any):
                 return None, None, lies(treffer["argumente"], lesen=DatenbankLesen())
             except RueckwegFehler as e:
                 return None, None, str(e)
+        if treffer.get("ereignis") == "idea.suchen":
+            # Kein Werkzeug, kein Modell: Karte nach Bedeutung, Index im vorhandenen Qdrant, ohne ihn
+            # die Wortsuche (core/ideen_dokument.suchen). "die zweite" zeigt danach den Inhalt.
+            from core.ideen_abkuerzung import merke_suchtreffer
+            from core.ideen_dokument import DatenbankLesen, QdrantIndex, suchen
+            from core.ideen_rueckweg import RueckwegFehler
+
+            logger.info("[ideen-abkuerzung] Suche nach Bedeutung (lokal, nur lesen)")
+            try:
+                satz, karten = suchen(treffer["argumente"], lesen=DatenbankLesen(),
+                                      index=QdrantIndex(kg) if kg is not None else None)
+            except RueckwegFehler as e:
+                return None, None, str(e)
+            merke_suchtreffer(kontext, karten)
+            return None, None, satz
         if treffer.get("bestaetigen"):
             # White Paper: nie direkt. Erst der Umfang als Rueckfrage, "Ja, erstellen" startet.
             return None, _white_paper_rueckfrage(treffer["argumente"]), ""
@@ -3985,7 +4002,9 @@ async def _multihop_execute(request: Request):
         _bubble_im_satz = _verstehen.regel_an() and _verstehen.bubble_aus_dem_satz(intent)
         if (plan is None and not _bubble_wahl and not skip_shortcut and not _bubble_im_satz
                 and isinstance(body.get("context"), dict)):
-            plan, _ideen_frage, _ideen_antwort = _try_ideen_abkuerzung(intent, body.get("context"))
+            # In einem Faden: die Suche nach Bedeutung bettet bis zu 60 Karten ein (blockiert sonst die Schleife).
+            plan, _ideen_frage, _ideen_antwort = await asyncio.to_thread(
+                _try_ideen_abkuerzung, intent, body.get("context"), getattr(state, "qdrant_kg", None))
             if _ideen_frage:
                 _trace_lite(pe, trace_id, intent, "ideen-rueckfrage", _ideen_frage)
                 return JSONResponse({
@@ -4055,7 +4074,8 @@ async def _multihop_execute(request: Request):
                                          "final_text": _frage, "trace_id": trace_id, "weg": "ideen"})
                 _ideen_kontext["bubble"] = _gewaehlt
                 _ideen_satz = _rest
-            plan, _ideen_frage, _ideen_antwort = _try_ideen_abkuerzung(_ideen_satz, _ideen_kontext)
+            plan, _ideen_frage, _ideen_antwort = await asyncio.to_thread(
+                _try_ideen_abkuerzung, _ideen_satz, _ideen_kontext, getattr(state, "qdrant_kg", None))
             if _ideen_frage:
                 _trace_lite(pe, trace_id, intent, "ideen-rueckfrage", _ideen_frage)
                 return JSONResponse({"ok": False, "rueckfrage": True, "space": "ideas", "executed": {},

@@ -626,10 +626,45 @@ def _auf_wahl(text: str, offen: dict, kontext: dict) -> Optional[dict]:
     return None
 
 
+def merke_suchtreffer(kontext: Any, karten: Any) -> None:
+    """Nach der Suche nach Bedeutung (core/ideen_dokument.suchen): "die zweite" zeigt den Inhalt
+    dieser Karte wie "Was steht in X?". Nur Karten der offenen Bubble; gemerkt wie eine Rueckfrage."""
+    if not isinstance(kontext, dict) or not isinstance(karten, list):
+        return
+    schluessel = _offen_schluessel(kontext)
+    kandidaten = [{"id": k["id"], "title": str(k.get("title") or "")} for k in karten
+                  if isinstance(k, dict) and ist_kennung(k.get("id"))]
+    if schluessel == "-" or not kandidaten:
+        return
+    _OFFEN[schluessel] = {"lies": True, "kandidaten": kandidaten, "zeit": _jetzt()}
+
+
+def _auf_suchtreffer(text: str, offen: dict, kontext: dict) -> Optional[dict]:
+    """Antwort auf eine Trefferliste der Suche: die gewaehlte Karte lesen; ``None`` = ein neuer Satz.
+
+    Anders als bei einer Rueckfrage war nichts gefragt: ein fester Satz geht vor, und was nicht
+    eindeutig eine Wahl ist, laesst die Liste fallen statt nachzufragen."""
+    try:
+        if _loese(text, kontext) is not None:
+            return None
+    except _Rueckfrage:
+        return None
+    wahl = _wahl(text, offen["kandidaten"])
+    if wahl is None or wahl < 0:
+        return None
+    _OFFEN.pop(_offen_schluessel(kontext), None)
+    karte = offen["kandidaten"][wahl]
+    treffer = _treffer("idea.list", {"bubble_id": _offene_bubble(kontext), "full": True, "limit": 100}, "")
+    treffer["lies"] = {"id": karte["id"], "title": str(karte.get("title") or "")}
+    return treffer
+
+
 def _auf_rueckfrage(text: str, offen: dict, kontext: dict) -> Optional[dict]:
     """Antwort auf die offene Rueckfrage: ``None`` = keine Antwort (neuer Satz, offen verfaellt)."""
     if offen.get("wahl"):
         return _auf_wahl(text, offen, kontext)
+    if offen.get("lies"):
+        return _auf_suchtreffer(text, offen, kontext)
     wahl = _wahl(text, offen["kandidaten"])
     if wahl is None:
         return None
@@ -1024,6 +1059,14 @@ def _loese(text: str, kontext: dict) -> Optional[dict]:
         if m.group("was").lower() in ("verbindungen", "kanten"):
             argumente["kanten"] = True
         return _treffer("idea.list", argumente, "")
+    # Eine Karte nach ihrer Bedeutung finden ("Ich habe eine Notiz über X"): nur lesen, ohne Modell
+    # und ohne Werkzeug (core/ideen_dokument.suchen; der Router antwortet selbst). Ohne offene Bubble
+    # wird im ganzen Index gesucht, darum keine Rueckfrage nach der Bubble.
+    thema = bedeutungsfrage(text)
+    if thema is not None:
+        offen = kontext.get("bubble") if isinstance(kontext.get("bubble"), dict) else {}
+        bubble_id = offen.get("id") if ist_kennung(offen.get("id")) else None
+        return _treffer("idea.suchen", {"bubble_id": bubble_id, "thema": thema}, "")
     # Zaehl- und Suchfragen ueber die Karten der offenen Bubble (Lauf 5: gingen an den Planer).
     # Fester Leseweg ueber die ganze Liste; Zahl und Treffer entstehen ohne Modell.
     frage = kartenfrage(text)
@@ -1180,6 +1223,45 @@ def kartenfrage(text: Any) -> Optional[dict]:
     m = re.fullmatch(rf"wie\s+viele\s+{_K}(?P<rest>(?:\s+\w+)*)", text, _I)
     if m and all(w.casefold() in _ZAEHL_FUELLWORTE for w in m.group("rest").split()):
         return {"art": "zahl"}
+    return None
+
+
+# ── Karte nach Bedeutung finden (core/ideen_dokument.suchen, der Router antwortet selbst) ──
+# "Ich habe eine Notiz über Sponsoren, weiß aber den Titel nicht mehr": gesucht ist EINE Karte zu
+# einem Thema. Diese Saetze gehen vor der Wortsuche; Zaehl- und Wortfragen ("Welche Karten erwähnen
+# X?", "Wie viele Karten handeln von X?", "Suche X", "Finde alle Notizen zu X") bleiben bei ihr.
+_UEBER = r"(?:(?:(?:ü|ue)ber\s+das|zum)\s+thema|(?:ü|ue)ber|zu|zum|zur)"
+_EINE_KARTE = r"(?:notiz|karte|idee)"
+# Ein Nachsatz wie ", weiß aber den Titel nicht mehr" gehoert nicht zum Thema; ein anderer Nachsatz
+# (", wann wir die Bühne aufbauen") schon, dann ist es kein fester Satz.
+_NACHSATZ = (r"(?:\s*[,;]\s*(?:aber|nur|doch|ich|wei(?:ß|ss)|kenne|finde|hab(?:e)?|erinnere|"
+             r"wie\s+hie(?:ß|ss)|wo\s+(?:ist|steht))\b.*)?")
+_THEMA = r"(?P<w>[^,;]+?)(?:\s+(?:hier|in\s+(?:dieser|der)\s+bubble))?" + _NACHSATZ
+_BEDEUTUNG = (
+    rf"ich\s+ha(?:be|tte)\s+(?:(?:da|mal|irgendwo|doch|schon|noch)\s+)*(?:eine|so\s+eine|irgendeine)\s+"
+    rf"{_EINE_KARTE}\s+{_UEBER}\s+{_THEMA}",
+    rf"ich\s+such(?:e)?\s+(?:nach\s+)?(?:eine[rm]?|die|der|meine[rm]?)\s+{_EINE_KARTE}\s+{_UEBER}\s+{_THEMA}",
+    rf"(?:finde?|such(?:e)?)\s+(?:mir\s+)?(?:die|eine|meine)\s+{_EINE_KARTE}\s+{_UEBER}\s+{_THEMA}",
+    rf"welche\s+{_K}\s+behandeln\s+(?:das\s+thema\s+)?{_THEMA}",
+    rf"welche\s+{_K}\s+gibt\s+es\s+(?:zu|zum|zur|(?:ü|ue)ber)\s+{_THEMA}",
+)
+BEDEUTUNG_THEMA_ZEICHEN = 120
+BEDEUTUNG_THEMA_WOERTER = 8
+
+
+def bedeutungsfrage(text: Any) -> Optional[str]:
+    """Das Thema aus "Ich habe eine Notiz über X", "Finde die Karte zu X", ... sonst ``None``."""
+    if not isinstance(text, str):
+        return None
+    text = re.sub(r"\s+", " ", text).strip().rstrip(".!?").strip()
+    for muster in _BEDEUTUNG:
+        m = re.fullmatch(muster, text, _I)
+        if m:
+            thema = _stichwort(m.group("w"))
+            if (2 <= len(thema) <= BEDEUTUNG_THEMA_ZEICHEN and len(thema.split()) <= BEDEUTUNG_THEMA_WOERTER
+                    and not re.search(r"\b(?:web|netz|internet|google)\b", thema, _I)):
+                return thema
+            return None
     return None
 
 
