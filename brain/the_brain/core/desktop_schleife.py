@@ -141,6 +141,51 @@ def _akkusativ(schluessel: str) -> str:
     return ANZEIGE.get(schluessel, "das Programm")
 
 
+def _zielprogramm_vorholen(task_id: str, gemeint: str, werkzeug: Callable[[str, dict], Any],
+                           abschluss: Callable[..., dict[str, Any]]) -> Optional[dict[str, Any]]:
+    """Holt das im AUFTRAG genannte Programm nach vorn. None: weiter in der Runde; sonst das Ende.
+
+    Weiter geht es, wenn es vorn ist, wenn kein Fenster offen ist (siehe unten) und im Trockenlauf.
+    Zu Ende ist die Aufgabe, wenn Windows das offene Fenster nicht nach vorn laesst.
+
+    Ein Schritt "vorholen" der laufenden Aufgabe (mit Beleg, wie jeder Schritt). Der Werkzeug-Dienst
+    holt nur ein offenes, nicht gesperrtes Fenster nach vorn und startet nichts.
+    """
+    try:
+        antwort = werkzeug("desktop_task_step", {"task_id": task_id, "action": "vorholen", "programm": gemeint,
+                                                 "why": "Zielprogramm nach vorn holen"})
+    except WerkzeugFehler as fehler:
+        meldung = str(fehler)
+        if meldung.startswith("not_aus"):
+            return abschluss("abgebrochen", "not_aus", "Angehalten ueber die Datei STOP.")
+        if meldung.startswith("nur_getippt"):
+            return abschluss("fehlgeschlagen", "beleg_abgelehnt",
+                             "Der Werkzeug-Dienst hat den Beleg für diesen Schritt nicht angenommen; "
+                             "es wurde nichts ausgeführt.")
+        if meldung.startswith("aufgabe_beendet") or meldung.startswith("schritte_erschoepft"):
+            return abschluss("abgebrochen", "von_aussen_beendet", meldung, schon_beendet=True)
+        # Werkzeug-Dienst aelteren Stands kennt den Schritt nicht: weiter wie bisher. Vor dem Tippen
+        # prueft die Schleife ohnehin, welches Programm vorn ist.
+        logger.info("[desktop] Zielprogramm %s nicht vorgeholt: %s", gemeint, meldung.split(":", 1)[0][:40])
+        return None
+    schritt = (antwort or {}).get("schritt") if isinstance(antwort, Mapping) else None
+    schritt = schritt if isinstance(schritt, Mapping) else {}
+    meldung = str(schritt.get("meldung") or "")
+    if schritt.get("ok") is True:
+        return None  # vorgeholt, oder im Trockenlauf gebucht
+    nom, akk = _nominativ(gemeint), _akkusativ(gemeint)
+    if meldung.startswith("nicht_offen"):
+        # Kein offenes (freies) Fenster des Programms. Gestartet wird hier nie. Die Aufgabe laeuft weiter
+        # wie bisher: Der Auftrag kann gerade das Oeffnen verlangen ("Öffne den Editor und …"), und das
+        # geht ueber gepruefte Klicks. Vor jedem Tippen prueft die Schleife ohnehin, welches Programm
+        # vorn ist; dann endet die Aufgabe mit Grund. Der gescheiterte Schritt steht im Aufgabenbuch.
+        return None
+    if meldung.startswith("nicht_vorn"):
+        return abschluss("fehlgeschlagen", "falsches_fenster",
+                         f"Windows hat {akk} nicht nach vorn gelassen; getippt wurde nichts.")
+    return abschluss("fehlgeschlagen", "falsches_fenster", FALSCHES_FENSTER_TEXT.format(nom=nom, akk=akk))
+
+
 def _programm_aus(meldung: str, muster: str) -> Optional[str]:
     """Programmname aus einer Meldung des Werkzeug-Dienstes; nur das feste Muster, sonst None."""
     treffer = re.search(muster, meldung)
@@ -249,6 +294,7 @@ def fuehre_aufgabe(
     vorher_fenster = ""  # Fenster, in dem dieser Schritt geprueft wurde
     offene_auswahl: Optional[Mapping[str, Any]] = None  # Auswahl, deren Zustand noch zu pruefen ist
     gemeint = gemeintes_programm(auftrag)  # festes Programm, das der AUFTRAG nennt (oder None)
+    vorgeholt = False  # das Zielprogramm wird je Aufgabe hoechstens einmal nach vorn geholt
     verdeckt_von: Optional[str] = None  # Programm eines Fensters, das beim Tippen ueber dem Ziel lag
     tipp_davor: Optional[tuple] = None  # gelesener Bildschirm vor dem letzten echten Tipp-Schritt
     tippen_ohne_wirkung = False  # der Bildschirm ist seit diesem Tipp-Schritt unveraendert
@@ -304,6 +350,15 @@ def fuehre_aufgabe(
             programm, sichtbar, text_gesperrt, elemente_gekuerzt = "", [], False, False
             try:
                 gelesen = werkzeug("desktop_elements", {})
+                # Zielprogramm einmal selbst nach vorn holen (am Geraet gesehen, 01.12.2026): Der Satz
+                # wird in der App getippt, also ist die App das aktive Fenster; ein Auftrag "… in den
+                # Editor" erreichte den Editor sonst nie. Nur vorholen, nie starten, kein Agentenlauf.
+                if gemeint and not vorgeholt and not _programm_passt(gemeint, gelesen.get("programm")):
+                    vorgeholt = True
+                    ende = _zielprogramm_vorholen(task_id, gemeint, werkzeug, abschluss)
+                    if ende is not None:
+                        return ende
+                    gelesen = werkzeug("desktop_elements", {})
                 if gelesen.get("gesperrt") is True:
                     # Kennwortmanager, Bank, privates Fenster, Anmeldung: Der Agent wird nicht gefragt.
                     return abschluss("abgebrochen", "fenster_gesperrt",

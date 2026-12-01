@@ -48,9 +48,13 @@ MAX_TEXT_ZEICHEN = 2000
 MAX_BILDSCHIRMTEXT = 12000
 MAX_WARTEN_SEKUNDEN = 5
 MAX_ELEMENTE = 120
-ARTEN = ("click", "type", "key", "hotkey", "scroll", "wait", "note")
+ARTEN = ("click", "type", "key", "hotkey", "scroll", "wait", "note", "vorholen")
 # Bewegen weder Maus noch Tastatur und brauchen deshalb keinen Blick auf den Bildschirm.
 OHNE_HANDLUNG = ("wait", "note")
+# "vorholen" holt ein offenes Fenster eines der festen Programme nach vorn (nie starten). Dafuer
+# braucht es keinen Blick, und geprueft wird nicht das gerade aktive Fenster, sondern das Fenster,
+# das nach vorn kaeme: Gesperrte Fenster holt app_start nie nach vorn.
+OHNE_BLICK = OHNE_HANDLUNG + ("vorholen",)
 MAX_NOTIZ_ZEICHEN = 120
 # Nur was der Agent wirklich zu lesen bekommt, zählt als Blick; ein gespeichertes Bild nicht.
 # desktop_blick zählt nicht: Er zeigt keine Klickpunkte und ist für das Mitsehen gedacht.
@@ -201,6 +205,8 @@ TOOLS: list[dict[str, Any]] = [
                 "amount": {"type": "integer", "minimum": 1, "maximum": 20},
                 "seconds": {"type": "number", "minimum": 0, "maximum": MAX_WARTEN_SEKUNDEN},
                 "why": {"type": "string", "maxLength": 120, "description": "One short line for the person watching."},
+                "programm": {"type": "string", "enum": list(app_start.PROGRAMME),
+                             "description": "Only for action vorholen: bring an open window of this program to the front. Never starts it."},
                 "beleg": {"type": "string", "maxLength": 100,
                           "description": "Set by the brain only. With VIBEMIND_DESKTOP_NUR_GETIPPT=1 the call "
                                          "is refused without a valid one."},
@@ -866,6 +872,12 @@ def _schritt_auftrag(arguments: Mapping[str, Any]) -> tuple[str, dict[str, Any],
     if art == "note":
         _nur(arguments, {"task_id", "action", "text"})
         return art, {"notiz": _text(arguments, "text", hoechstens=MAX_NOTIZ_ZEICHEN)}, {}, ""
+    if art == "vorholen":
+        _nur(arguments, {"task_id", "action", "programm", "why"})
+        programm = arguments.get("programm")
+        if programm not in app_start.PROGRAMME:
+            raise ToolError("eingabe_ungueltig: programm muss eines von " + ", ".join(app_start.PROGRAMME) + " sein")
+        return art, {"programm": programm}, {}, ""
     raise ToolError("eingabe_ungueltig: action muss eine von " + ", ".join(ARTEN) + " sein")
 
 
@@ -946,14 +958,14 @@ def _task_step(arguments: Mapping[str, Any]) -> dict[str, Any]:
     if isinstance(warum, str) and warum.strip():
         ins_buch = {**ins_buch, "warum": warum.strip()[:120]}
     # Not-Aus, Laufzeit und Obergrenze werden hier vor jedem einzelnen Schritt geprüft.
-    aufgabe, begonnen = aufgaben.schritt_beginnen(kennung, art=art, angaben=ins_buch, braucht_blick=art not in OHNE_HANDLUNG)
+    aufgabe, begonnen = aufgaben.schritt_beginnen(kennung, art=art, angaben=ins_buch, braucht_blick=art not in OHNE_BLICK)
 
     start = time.monotonic()
     # Sperrliste im Moment des Schritts (Lauf 50): Geprueft wurde bisher nur beim Lesen. Wechselt
     # danach das aktive Fenster oder der Reiter, traefe der Schritt etwas, das niemand gesehen hat.
     # Vor jedem handelnden Schritt laeuft deshalb dieselbe Pruefung wie vor dem Lesen, auch im
     # Trockenlauf. Der Schritt steht dann als nicht ausgefuehrt im Aufgabenbuch.
-    if art not in OHNE_HANDLUNG:
+    if art not in OHNE_BLICK:
         aktiv = None
         try:
             aktiv = _aktives_fenster()
@@ -985,10 +997,22 @@ def _task_step(arguments: Mapping[str, Any]) -> dict[str, Any]:
             return {"task_id": kennung, "schritt": schritt}
 
     ok, echt, meldung = True, False, "ausgeführt"
-    if art in OHNE_HANDLUNG:
+    if art in OHNE_BLICK:
         aktiv = None
     try:
-        if art == "wait":
+        if art == "vorholen":
+            # Ein Schritt der laufenden Aufgabe (das Werkzeug desktop_app braeuchte eine eigene Aufgabe,
+            # und es laeuft nur eine). Nur nach vorn holen, nie starten.
+            if aufgabe["trocken"] or not _ausfuehren_erlaubt(os.environ):
+                meldung = "trocken: gebucht, nicht ausgeführt"
+            else:
+                echt = True
+                ausgang = app_start.ausfuehren(ins_buch["programm"], "vorholen")
+                ok = ausgang["getan"] == "vorgeholt"
+                meldung = str(ausgang["getan"])
+                if ok and ausgang.get("verdeckt_von"):
+                    meldung += ", verdeckt von " + blick.programm_kurz(ausgang["verdeckt_von"])
+        elif art == "wait":
             time.sleep(float(ins_buch["seconds"]))
             meldung = "gewartet"
         elif art == "note":
@@ -1010,6 +1034,8 @@ def _task_step(arguments: Mapping[str, Any]) -> dict[str, Any]:
                 if darueber:
                     meldung = meldung + VERDECKT_HINWEIS + darueber
     except ToolError as exc:
+        ok, meldung = False, str(exc)
+    except app_start.AppFehler as exc:
         ok, meldung = False, str(exc)
     schritt = aufgaben.schritt_abschliessen(
         kennung, begonnen["nr"], ok=ok, echt=echt, meldung=meldung, dauer_ms=int((time.monotonic() - start) * 1000)

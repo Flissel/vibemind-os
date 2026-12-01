@@ -2376,7 +2376,8 @@ def test_tippen_wenn_ein_anderes_programm_vorn_ist_wird_nicht_gesendet(echt):
     assert ergebnis["ergebnis"] == FALSCHES_FENSTER_TEXT.format(nom="Der Editor", akk="den Editor")
     assert echt.dienst_aufrufe == []
     buch = echt.buch(kennung)
-    assert buch["zustand"] == "fehlgeschlagen" and [s["art"] for s in buch["schritte"]] == ["note"]
+    # zuerst der Versuch, den Editor nach vorn zu holen (kein Fenster offen), dann der Vermerk zum Tippen
+    assert buch["zustand"] == "fehlgeschlagen" and [s["art"] for s in buch["schritte"]] == ["vorholen", "note"]
 
 
 def test_das_fenster_wechselt_waehrend_der_agent_ueberlegt_kein_tippen(echt):
@@ -2491,3 +2492,126 @@ def test_ohne_fenster_darueber_gibt_es_keinen_hinweis(echt):
     ergebnis = echt.lauf(kennung, echt.agent_mit(
         j(aktion="type", text="Hallo Welt", warum="Text schreiben"), j(aktion="fertig", ergebnis="Geschrieben.")))
     assert ergebnis["ergebnis"] == "Geschrieben."
+
+
+# ── Die Schleife holt das Zielprogramm einmal selbst nach vorn (Betreiber 01.12.2026: "Ja, bauen") ──
+
+
+def _mit_vorholen(echt, monkeypatch, ausgang="vorgeholt", danach="notepad"):
+    """Der Werkzeug-Dienst holt ueber app_start nach vorn; hier eine Attrappe, die die Lage umstellt."""
+    gerufen = []
+
+    def ausfuehren(schluessel, modus, **_):
+        gerufen.append((schluessel, modus))
+        if ausgang == "vorgeholt":
+            echt.programm = danach
+        return {"getan": ausgang, "fenster_da": ausgang != "nicht_offen", "vorn": ausgang == "vorgeholt",
+                "verdeckt_von": None, "gesperrt_uebersprungen": 0}
+
+    monkeypatch.setattr(echt.server.app_start, "ausfuehren", ausfuehren)
+    return gerufen
+
+
+def test_ist_das_zielprogramm_nicht_vorn_holt_die_schleife_es_nach_vorn_und_tippt_dann(echt, monkeypatch):
+    echt.programm = "electron"   # der Satz wurde in der App getippt: sie ist das aktive Fenster
+    gerufen = _mit_vorholen(echt, monkeypatch)
+    kennung = echt.start()
+    ergebnis = echt.lauf(kennung, echt.agent_mit(
+        j(aktion="type", text="Hallo Welt", warum="Text schreiben"), j(aktion="fertig", ergebnis="Geschrieben.")))
+    assert (ergebnis["zustand"], ergebnis["grund"], ergebnis["agentenlaeufe"]) == ("fertig", "agent_meldet_fertig", 2)
+    assert gerufen == [("editor", "vorholen")]                       # genau einmal, nur vorholen
+    assert echt.dienst_aufrufe == [("/api/mcp/type", {"text": "Hallo Welt"})]
+    buch = echt.buch(kennung)
+    assert [(s["art"], s["ok"]) for s in buch["schritte"]] == [("vorholen", True), ("type", True)]
+    assert buch["schritte"][0]["angaben"]["programm"] == "editor"
+    # Der Agent sieht schon in der ersten Frage das Zielprogramm, nicht die App.
+    assert 'PROGRAMM: "notepad"' in echt.fragen[0]
+
+
+def test_das_vorholen_kostet_keinen_agentenlauf_und_geschieht_vor_der_ersten_frage(echt, monkeypatch):
+    echt.programm = "electron"
+    _mit_vorholen(echt, monkeypatch)
+    kennung = echt.start()
+    ergebnis = echt.lauf(kennung, echt.agent_mit(j(aktion="fertig", ergebnis="Nichts zu tun.")))
+    assert ergebnis["agentenlaeufe"] == 1
+    assert echt.aufrufe[1:5] == ["desktop_task_status", "desktop_elements", "desktop_task_step", "desktop_elements"]
+
+
+def test_ist_das_zielprogramm_nicht_offen_wird_nichts_gestartet_und_nicht_getippt(echt, monkeypatch):
+    """Nicht offen: kein Start. Die Aufgabe laeuft weiter (der Auftrag kann das Oeffnen ueber Klicks verlangen);
+    ein Tipp-Schritt endet dann wie bisher mit Grund."""
+    echt.programm = "electron"
+    gerufen = _mit_vorholen(echt, monkeypatch, ausgang="nicht_offen")
+    kennung = echt.start()
+    ergebnis = echt.lauf(kennung, echt.agent_mit(j(aktion="type", text="Hallo Welt", warum="Text schreiben")))
+    assert (ergebnis["zustand"], ergebnis["grund"], ergebnis["agentenlaeufe"]) == ("fehlgeschlagen", "falsches_fenster", 1)
+    assert gerufen == [("editor", "vorholen")] and echt.dienst_aufrufe == []
+    schritte = echt.buch(kennung)["schritte"]
+    assert (schritte[0]["art"], schritte[0]["ok"], schritte[0]["meldung"]) == ("vorholen", False, "nicht_offen")
+
+
+def test_ist_das_zielprogramm_nicht_offen_bleibt_der_weg_ueber_klicks(echt, monkeypatch):
+    echt.programm = "start"
+    _mit_vorholen(echt, monkeypatch, ausgang="nicht_offen")
+    kennung = echt.start()
+    ergebnis = echt.lauf(kennung, echt.agent_mit(
+        j(aktion="click", x=100, y=200, ziel="Editor", warum="Editor öffnen"), j(aktion="fertig", ergebnis="Geöffnet.")))
+    assert ergebnis["grund"] == "agent_meldet_fertig"
+    assert echt.dienst_aufrufe == [("/api/mcp/click", {"x": 100, "y": 200})]
+
+
+def test_laesst_windows_das_zielprogramm_nicht_nach_vorn_endet_die_aufgabe_mit_grund(echt, monkeypatch):
+    echt.programm = "electron"
+    _mit_vorholen(echt, monkeypatch, ausgang="nicht_vorn")
+    kennung = echt.start()
+    ergebnis = echt.lauf(kennung, echt.agent_mit())
+    assert (ergebnis["grund"], ergebnis["agentenlaeufe"]) == ("falsches_fenster", 0)
+    assert ergebnis["ergebnis"] == "Windows hat den Editor nicht nach vorn gelassen; getippt wurde nichts."
+
+
+def test_es_wird_je_aufgabe_nur_einmal_vorgeholt(echt, monkeypatch):
+    echt.programm = "electron"
+    gerufen = _mit_vorholen(echt, monkeypatch)
+    kennung = echt.start()
+
+    def agent(nachricht):
+        echt.fragen.append(nachricht)
+        echt.programm = "chrome"   # danach liegt wieder etwas anderes vorn
+        return j(aktion="wait", seconds=0, warum="kurz")
+
+    ergebnis = echt.lauf(kennung, agent, max_runden=3)
+    assert gerufen == [("editor", "vorholen")]
+    assert ergebnis["grund"] == "rundengrenze"
+
+
+def test_ist_das_zielprogramm_schon_vorn_wird_nichts_vorgeholt(echt, monkeypatch):
+    gerufen = _mit_vorholen(echt, monkeypatch)
+    kennung = echt.start()
+    echt.lauf(kennung, echt.agent_mit(j(aktion="fertig", ergebnis="Fertig.")))
+    assert gerufen == [] and [s["art"] for s in echt.buch(kennung)["schritte"]] == []
+
+
+def test_ein_aelterer_werkzeug_dienst_ohne_vorholen_laesst_die_schleife_wie_bisher_laufen(echt):
+    """Der Werkzeug-Dienst wird getrennt ausgerollt: Kennt er den Schritt nicht, endet das Tippen wie bisher."""
+    echt.programm = "electron"
+    echt_werkzeug = echt.werkzeug
+
+    def werkzeug(name, argumente):
+        if name == "desktop_task_step" and argumente.get("action") == "vorholen":
+            from core.desktop_schleife import WerkzeugFehler
+            raise WerkzeugFehler("eingabe_ungueltig: action muss eine von click, type, key, hotkey, scroll, wait, note sein")
+        return echt_werkzeug(name, argumente)
+
+    from core.desktop_schleife import fuehre_aufgabe
+    kennung = echt.start()
+    ergebnis = fuehre_aufgabe(kennung, AUFTRAG, werkzeug=werkzeug, uhr=lambda: 0.0, budget_rest=lambda: 30,
+                              agent=echt.agent_mit(j(aktion="type", text="Hallo Welt", warum="Text schreiben")))
+    assert ergebnis["grund"] == "falsches_fenster" and echt.dienst_aufrufe == []
+
+
+def test_ein_gesperrtes_fenster_im_weg_wird_nicht_betippt_auch_wenn_vorholen_scheitert(echt, monkeypatch):
+    echt.vorn = {"programm": "keepass.exe", "titel": "Tresor", "hwnd": 7}
+    _mit_vorholen(echt, monkeypatch, ausgang="nicht_offen")
+    kennung = echt.start()
+    ergebnis = echt.lauf(kennung, echt.agent_mit())
+    assert ergebnis["grund"] == "fenster_gesperrt" and echt.fragen == [] and echt.dienst_aufrufe == []

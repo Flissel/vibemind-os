@@ -466,7 +466,11 @@ SCHRITT_FELDER: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
     "scroll": (("direction", "amount", "why"), ()),
     "wait": (("seconds", "why"), ()),
     "note": (("text",), ()),
+    # Nur von der Schleife selbst (nie aus einer Antwort des Agenten, pruefe_aktion kennt die Aktion
+    # nicht): das im AUFTRAG genannte feste Programm nach vorn holen.
+    "vorholen": (("programm", "why"), ()),
 }
+VORHOL_PROGRAMME = ("editor", "chrome", "explorer")
 SCHLEIFEN_WERKZEUGE = (
     "desktop_task_status", "desktop_elements", "desktop_screen_read", "desktop_task_step", "desktop_task_finish",
 )
@@ -615,6 +619,9 @@ def pruefe_aufruf(werkzeug: Any, argumente: Any) -> dict[str, Any]:
     elif aktion == "hotkey":
         if not isinstance(argumente["keys"], list) or tuple(argumente["keys"]) not in TASTENKOMBINATIONEN:
             raise AufrufAbgelehnt("keys steht nicht in der festen Liste")
+    elif aktion == "vorholen":
+        if argumente["programm"] not in VORHOL_PROGRAMME:
+            raise AufrufAbgelehnt("programm steht nicht in der festen Liste")
     elif aktion == "scroll":
         menge = argumente["amount"]
         if argumente["direction"] not in ("up", "down") or isinstance(menge, bool) or not isinstance(menge, int) \
