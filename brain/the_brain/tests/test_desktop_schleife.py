@@ -312,8 +312,8 @@ def test_drei_runden_bis_fertig_jeder_schritt_nach_einem_blick(echt):
     buch = echt.buch(kennung)
     assert (buch["zustand"], buch["ergebnis"]) == ("fertig", "Im Editor steht Hallo Welt.")
     assert [(s["art"], s["ok"], s["echt"]) for s in buch["schritte"]] == [("click", True, True), ("type", True, True)]
-    # Je Runde: Stand, sehen (zwei feste Aufrufe), dann erst der Schritt.
-    runde = ["desktop_task_status", "desktop_elements", "desktop_screen_read"]
+    # Je Runde: Stand, sehen (zwei feste Aufrufe), Stand direkt vor dem Agenten (Not-Aus), dann erst der Schritt.
+    runde = ["desktop_task_status", "desktop_elements", "desktop_screen_read", "desktop_task_status"]
     assert echt.aufrufe[1:] == runde + ["desktop_task_step"] + runde + ["desktop_task_step"] + runde + ["desktop_task_finish"]
     # Der Agent sieht den Bildschirm als Daten, mit dem Auftrag davor.
     assert _ohne_anweisung(echt.fragen[0]).startswith("AUFTRAG (von einem Menschen getippt): " + AUFTRAG)
@@ -919,7 +919,7 @@ def test_die_schleife_laeuft_ueber_den_echten_mcp_executor_mit_kontext_je_aufruf
                                 j(aktion="fertig", ergebnis="Editor ist offen.")]
     ok, ergebnis, fehler = nach_aufgabenstart(_start_umschlag(echt), herkunft="getippt", tagesrest=5, laufzeit=LAUFZEIT)
     assert (ok, fehler, ergebnis["zustand"]) == (True, None, "fertig"), ergebnis
-    runde = ["desktop_task_status", "desktop_elements", "desktop_screen_read"]
+    runde = ["desktop_task_status", "desktop_elements", "desktop_screen_read", "desktop_task_status"]
     assert openfang.werkzeuge == runde + ["desktop_task_step"] + runde + ["desktop_task_finish"]
     # Je fester Aufruf eine eigene Zulassung und Reservierung, im Raum des Verzeichnisses.
     raum = find_registered_mcp_authority("brain-desktop", "spaces-desktop", "desktop_task_step").space_id
@@ -2114,3 +2114,75 @@ def test_reiter_mit_zugangsdaten_schon_beim_blick_der_agent_wird_nicht_gefragt(e
     ergebnis = echt.lauf(kennung, echt.agent_mit())
     assert (ergebnis["zustand"], ergebnis["grund"], ergebnis["agentenlaeufe"]) == ("abgebrochen", "fenster_gesperrt", 0)
     assert echt.fragen == [] and echt.dienst_aufrufe == []
+
+
+# ── Not-Aus vor dem Modellaufruf (Lauf 51, 01.12.2026) ───────────────────────────────────────────
+
+
+def test_not_aus_vor_der_ersten_runde_fragt_den_agenten_nicht(echt):
+    kennung = echt.start()
+    (echt.ordner / "STOP").write_text("", encoding="utf-8")
+    ergebnis = echt.lauf(kennung, echt.agent_mit())
+    assert (ergebnis["zustand"], ergebnis["grund"], ergebnis["agentenlaeufe"]) == ("abgebrochen", "not_aus", 0)
+    assert echt.fragen == [] and echt.dienst_aufrufe == []
+    assert echt.buch(kennung)["zustand"] == "abgebrochen"
+
+
+def test_not_aus_waehrend_des_lesens_fragt_den_agenten_nicht(echt, monkeypatch):
+    """STOP faellt, nachdem die Runde begonnen hat und waehrend der Bildschirm gelesen wird."""
+    kennung = echt.start()
+    dienst = echt.server._http
+
+    def lesen_und_stop(method, pfad, body=None, *, timeout):
+        if pfad.startswith("/api/mcp/read-screen"):
+            (echt.ordner / "STOP").write_text("", encoding="utf-8")
+        return dienst(method, pfad, body, timeout=timeout)
+
+    monkeypatch.setattr(echt.server, "_http", lesen_und_stop)
+    ergebnis = echt.lauf(kennung, echt.agent_mit())
+    assert (ergebnis["zustand"], ergebnis["grund"], ergebnis["agentenlaeufe"]) == ("abgebrochen", "not_aus", 0)
+    assert echt.fragen == [] and echt.dienst_aufrufe == []
+
+
+def test_not_aus_nach_einem_schritt_startet_keine_weitere_runde(echt):
+    kennung = echt.start()
+    fragen = []
+
+    def agent(nachricht):
+        fragen.append(nachricht)
+        return j(aktion="wait", seconds=0, warum="kurz warten")
+
+    # Nach dem ersten (wartenden) Schritt liegt STOP; eine zweite Frage darf es nicht geben.
+    echt_werkzeug = echt.werkzeug
+
+    def werkzeug(name, argumente):
+        antwort = echt_werkzeug(name, argumente)
+        if name == "desktop_task_step" and argumente.get("action") == "wait":
+            (echt.ordner / "STOP").write_text("", encoding="utf-8")
+        return antwort
+
+    from core.desktop_schleife import fuehre_aufgabe
+    ergebnis = fuehre_aufgabe(kennung, AUFTRAG, werkzeug=werkzeug, agent=agent, uhr=lambda: 0.0, budget_rest=lambda: 30)
+    assert (ergebnis["zustand"], ergebnis["grund"], ergebnis["agentenlaeufe"]) == ("abgebrochen", "not_aus", 1)
+    assert len(fragen) == 1
+
+
+def test_ein_alter_werkzeug_dienst_ohne_not_aus_im_stand_laeuft_wie_bisher(echt):
+    """Der Dienst wird getrennt ausgerollt: Fehlt das Feld, haelt weiter der Schritt selbst an."""
+    kennung = echt.start()
+    echt_werkzeug = echt.werkzeug
+
+    def werkzeug(name, argumente):
+        antwort = echt_werkzeug(name, argumente)
+        if name == "desktop_task_status":
+            antwort = {k: v for k, v in antwort.items() if k != "not_aus"}
+        return antwort
+
+    def agent(nachricht):
+        (echt.ordner / "STOP").write_text("", encoding="utf-8")
+        return j(aktion="click", x=100, y=200, ziel="Editor", warum="öffnen")
+
+    from core.desktop_schleife import fuehre_aufgabe
+    ergebnis = fuehre_aufgabe(kennung, AUFTRAG, werkzeug=werkzeug, agent=agent, uhr=lambda: 0.0, budget_rest=lambda: 30)
+    assert (ergebnis["zustand"], ergebnis["grund"]) == ("abgebrochen", "not_aus")
+    assert echt.dienst_aufrufe == []

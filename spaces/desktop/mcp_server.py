@@ -800,7 +800,9 @@ def call_tool(name: str, arguments: Mapping[str, Any]) -> Any:
         if name == "desktop_task_status":
             _nur(arguments, {"task_id"})
             if arguments.get("task_id"):
-                return aufgaben.lesen(arguments["task_id"])
+                # not_aus steht dabei, damit die Schleife den Not-Aus VOR einem Modellaufruf sieht
+                # (Lauf 51: nach STOP lief noch eine Runde an). Nur gemeldet, nicht ins Buch geschrieben.
+                return {**aufgaben.lesen(arguments["task_id"]), "not_aus": aufgaben.not_aus()}
             return aufgaben.letzte() or {"aufgabe": None}
     except aufgaben.AufgabenFehler as exc:
         raise ToolError(str(exc)) from None

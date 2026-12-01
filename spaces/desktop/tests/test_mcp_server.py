@@ -262,6 +262,16 @@ class DesktopMcpServerTests(unittest.TestCase):
                          [("GET", "/api/mcp/elements?max_elements=200"), ("POST", "/api/mcp/click")])
         self.assertEqual(len(self.server.call_tool("desktop_task_status", {"task_id": kennung})["schritte"]), 1)
 
+    def test_the_task_status_reports_the_stop_file(self) -> None:
+        kennung = self.start()
+        self.assertIs(self.server.call_tool("desktop_task_status", {"task_id": kennung})["not_aus"], False)
+        Path(self.ordner.name, "STOP").write_text("", encoding="utf-8")
+        stand = self.server.call_tool("desktop_task_status", {"task_id": kennung})
+        self.assertEqual((stand["not_aus"], stand["zustand"]), (True, "laeuft"))
+        # nur gemeldet, nicht ins Aufgabenbuch geschrieben
+        buch = json.loads(Path(self.ordner.name, f"{kennung}.json").read_text(encoding="utf-8"))
+        self.assertNotIn("not_aus", buch)
+
     def test_dry_steps_are_marked_as_not_real(self) -> None:
         kennung = self.start()
         schritt = self.server.call_tool("desktop_task_step", {"task_id": kennung, "action": "key", "key": "enter"})["schritt"]

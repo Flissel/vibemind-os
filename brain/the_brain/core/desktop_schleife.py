@@ -220,6 +220,8 @@ def fuehre_aufgabe(
                                  schon_beendet=True)
             if isinstance(stand.get("trocken"), bool):
                 trocken = stand["trocken"]
+            if stand.get("not_aus") is True:
+                return abschluss("abgebrochen", "not_aus", "Angehalten ueber die Datei STOP.")
             if uhr() - start > ZEITGRENZE_SEKUNDEN:
                 return abschluss("fehlgeschlagen", "zeitgrenze", f"Zeitgrenze von {ZEITGRENZE_SEKUNDEN} s erreicht.")
 
@@ -269,6 +271,19 @@ def fuehre_aufgabe(
             if rest_jetzt < 1:
                 return abschluss("fehlgeschlagen", "budget_erschoepft",
                                  "Das Tagesbudget des Desktop-Agenten ist aufgebraucht.")
+            # Not-Aus und Stopp von aussen unmittelbar VOR dem Modellaufruf (Lauf 51: STOP lag schon,
+            # das Lesen des Bildschirms war vorbei, und es lief noch eine bezahlte Runde an). Ist das
+            # Buch hier nicht lesbar, wird nicht gefragt.
+            try:
+                davor = werkzeug("desktop_task_status", {"task_id": task_id})
+            except WerkzeugFehler as fehler:
+                return abschluss("fehlgeschlagen", "aufgabenbuch_nicht_lesbar", str(fehler))
+            if isinstance(davor, Mapping) and davor.get("not_aus") is True:
+                return abschluss("abgebrochen", "not_aus", "Angehalten ueber die Datei STOP.")
+            if not isinstance(davor, Mapping) or davor.get("zustand") != "laeuft":
+                zustand = str(davor.get("zustand") or "unbekannt") if isinstance(davor, Mapping) else "unbekannt"
+                return abschluss(zustand, "von_aussen_beendet", "Die Aufgabe wurde außerhalb der Schleife beendet.",
+                                 schon_beendet=True)
             laeufe += 1
             try:
                 antwort = agent(_frage(auftrag, runde, runden, list(stand.get("schritte") or []), text, elemente,
