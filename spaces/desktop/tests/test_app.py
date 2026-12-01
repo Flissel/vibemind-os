@@ -143,7 +143,17 @@ class AppTests(unittest.TestCase):
         import time
         zeit = int(time.time()) if zeit is None else int(zeit)
         stoff = f"{zeit}\n{self.server.beleg_satz(programm, modus)}".encode("utf-8")
-        return f"{zeit}." + hmac.new((schluessel or self.SCHLUESSEL).encode("utf-8"), stoff, hashlib.sha256).hexdigest()
+        unter = hmac.new((schluessel or self.SCHLUESSEL).encode("utf-8"), b"desktop-app-beleg-v1", hashlib.sha256).digest()
+        return f"{zeit}." + hmac.new(unter, stoff, hashlib.sha256).hexdigest()
+
+    def _app_zeichen(self, satz, zeit=None):
+        """So zeichnet die App einen getippten Satz: mit dem Schluessel selbst."""
+        import hashlib
+        import hmac
+        import time
+        zeit = int(time.time()) if zeit is None else int(zeit)
+        return f"{zeit}." + hmac.new(self.SCHLUESSEL.encode("utf-8"), f"{zeit}\n{satz}".encode("utf-8"),
+                                     hashlib.sha256).hexdigest()
 
     def _mit_schalter(self, schluessel=True):
         werte = {"VIBEMIND_DESKTOP_NUR_GETIPPT": "1"}
@@ -192,6 +202,53 @@ class AppTests(unittest.TestCase):
         self._abgelehnt(programm="editor", modus="oeffnen", beleg=self._zeichen(schluessel="ein-anderer-schluessel-mit-mehr-als-32-zeichen"))
         self._abgelehnt(programm="editor", modus="oeffnen", beleg=f"{jetzt}." + "0" * 64)
         self._abgelehnt(programm="editor", modus="oeffnen", beleg="kein-zeichen")
+
+    def test_ein_zeichen_der_app_ueber_denselben_wortlaut_ist_kein_beleg(self) -> None:
+        # Tippt jemand woertlich den Beleg-Satz, zeichnet die App ihn mit dem Schluessel selbst.
+        self._mit_schalter()
+        self._abgelehnt(programm="editor", modus="oeffnen",
+                        beleg=self._app_zeichen(self.server.beleg_satz("editor", "oeffnen")))
+        self._abgelehnt(programm="editor", modus="oeffnen", beleg=self._app_zeichen("desktop-app editor oeffnen"))
+
+    def test_ein_beleg_gilt_auch_in_einem_zweiten_prozess_und_nach_neustart_nur_einmal(self) -> None:
+        self._mit_schalter()
+        zeichen = self._zeichen("chrome", "vorholen")
+        self.assertEqual(self.app_aufruf(programm="chrome", modus="vorholen", beleg=zeichen)["getan"], "vorgeholt")
+        zweiter = load_server()   # frisch geladenes Modul: eigener Speicher, wie ein zweiter Prozess
+        self.assertIs(zweiter.beleg_gueltig("chrome", "vorholen", zeichen, os.environ), False)
+        frisch = self._zeichen("chrome", "vorholen", zeit=__import__("time").time() - 1)
+        self.assertIs(zweiter.beleg_gueltig("chrome", "vorholen", frisch, os.environ), True)
+        self.assertIs(self.server.beleg_gueltig("chrome", "vorholen", frisch, os.environ), False)
+
+    def test_der_beleg_steht_nicht_im_aufgabenbuch_und_nicht_im_dateinamen(self) -> None:
+        self._mit_schalter()
+        zeichen = self._zeichen()
+        stand = self.app_aufruf(programm="editor", modus="oeffnen", beleg=zeichen)
+        self.assertNotIn(zeichen, json.dumps(stand))
+        geheim = zeichen.split(".", 1)[1]
+        for datei in Path(self.ordner.name).rglob("*"):
+            self.assertNotIn(geheim, datei.name)
+            if datei.is_file():
+                self.assertNotIn(geheim, datei.read_text(encoding="utf-8"))
+        self.assertEqual(len(list((Path(self.ordner.name) / "belege").iterdir())), 1)
+
+    def test_alte_verbrauchsmarken_werden_aufgeraeumt(self) -> None:
+        self._mit_schalter()
+        ordner = Path(self.ordner.name) / "belege"
+        ordner.mkdir()
+        alt = ordner / "alt"
+        alt.write_text("", encoding="utf-8")
+        frueher = __import__("time").time() - 600
+        os.utime(alt, (frueher, frueher))
+        self.app_aufruf(programm="editor", modus="oeffnen", beleg=self._zeichen())
+        self.assertFalse(alt.exists())
+
+    def test_ist_der_ordner_fuer_verbrauchte_belege_nicht_anlegbar_ist_der_start_zu(self) -> None:
+        self._mit_schalter()
+        (Path(self.ordner.name) / "belege").write_text("keine Mappe", encoding="utf-8")
+        with self.assertRaisesRegex(self.server.ToolError, "^nur_getippt: "):
+            self.app_aufruf(programm="editor", modus="oeffnen", beleg=self._zeichen())
+        self.assertEqual(self.gestartet, [])
 
     def test_mit_schalter_aber_ohne_schluessel_ist_der_start_zu(self) -> None:
         self._mit_schalter(schluessel=False)

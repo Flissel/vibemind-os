@@ -138,10 +138,12 @@ def test_ohne_schalter_oder_ohne_schluessel_gibt_es_keinen_beleg():
                                                        "VIBEMIND_EINGABE_SCHLUESSEL": "zu-kurz"}) is None
 
 
-def test_der_beleg_des_gehirns_gilt_im_werkzeug_dienst_und_nur_fuer_diesen_start():
+def test_der_beleg_des_gehirns_gilt_im_werkzeug_dienst_und_nur_fuer_diesen_start(tmp_path):
     """Beide Seiten rechnen getrennt: Das Zeichen aus dem Gehirn muss der Werkzeug-Dienst annehmen."""
     server = _server_laden()
-    umgebung = {"VIBEMIND_DESKTOP_NUR_GETIPPT": "1", "VIBEMIND_EINGABE_SCHLUESSEL": _TESTSCHLUESSEL}
+    umgebung = {"VIBEMIND_DESKTOP_NUR_GETIPPT": "1", "VIBEMIND_EINGABE_SCHLUESSEL": _TESTSCHLUESSEL,
+                "VIBEMIND_DESKTOP_AUFGABEN_DIR": str(tmp_path)}
+    assert d.BELEG_ZWECK == server.BELEG_ZWECK
     assert d.beleg_satz("editor", "oeffnen") == server.beleg_satz("editor", "oeffnen")
     zeichen = d.beleg_fuer("editor", "oeffnen", umgebung=umgebung, jetzt_ts=1_800_000_000)
     assert isinstance(zeichen, str) and zeichen.startswith("1800000000.") and _TESTSCHLUESSEL not in zeichen
@@ -153,7 +155,29 @@ def test_der_beleg_des_gehirns_gilt_im_werkzeug_dienst_und_nur_fuer_diesen_start
     assert server.beleg_gueltig("editor", "oeffnen", spaet, umgebung, jetzt=1_800_000_000 + 62) is False  # zu alt
 
 
-def test_der_feste_aufruf_traegt_den_beleg_nur_mit_schalter(monkeypatch):
+def test_ein_zeichen_der_app_ueber_den_wortlaut_des_belegs_gilt_nicht(tmp_path):
+    """Schluessel-Trennung: Die App zeichnet getippte Saetze mit dem Schluessel selbst, der Beleg mit einem abgeleiteten."""
+    from core.desktop_tagesrest import eingabe_zeichen
+    server = _server_laden()
+    umgebung = {"VIBEMIND_DESKTOP_NUR_GETIPPT": "1", "VIBEMIND_EINGABE_SCHLUESSEL": _TESTSCHLUESSEL,
+                "VIBEMIND_DESKTOP_AUFGABEN_DIR": str(tmp_path)}
+    zeit = 1_800_000_000
+    app_zeichen = eingabe_zeichen(_TESTSCHLUESSEL, d.beleg_satz("editor", "oeffnen"), zeit)
+    beleg = d.beleg_fuer("editor", "oeffnen", umgebung=umgebung, jetzt_ts=zeit)
+    assert app_zeichen != beleg
+    assert server.beleg_gueltig("editor", "oeffnen", app_zeichen, umgebung, jetzt=zeit + 1) is False
+    assert server.beleg_gueltig("editor", "oeffnen", beleg, umgebung, jetzt=zeit + 1) is True
+    # und umgekehrt: Der Beleg ist kein Zeichen fuer einen getippten Satz
+    from core.desktop_tagesrest import herkunft_pruefen
+    getippt = {"eingabe": "getippt"}
+    satz = d.beleg_satz("editor", "oeffnen")
+    assert herkunft_pruefen(getippt, satz, beleg, plan_vom_aufrufer=False, umgebung=umgebung, jetzt_ts=zeit + 1) is None
+    assert herkunft_pruefen(getippt, satz, app_zeichen, plan_vom_aufrufer=False, umgebung=umgebung,
+                            jetzt_ts=zeit + 1) == "getippt"   # Gegenprobe: das App-Zeichen ist echt
+
+
+def test_der_feste_aufruf_traegt_den_beleg_nur_mit_schalter(monkeypatch, tmp_path):
+    monkeypatch.setenv("VIBEMIND_DESKTOP_AUFGABEN_DIR", str(tmp_path))
     from types import SimpleNamespace
     aufrufe = []
 
