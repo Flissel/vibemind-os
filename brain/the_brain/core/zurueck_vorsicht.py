@@ -80,6 +80,47 @@ def _voriger_unsicher() -> Optional[str]:
     return art if art in UNSICHER else None
 
 
+def aenderungen_der_gruppe(gruppe: str, limit: int = 500) -> Optional[List[Dict[str, Any]]]:
+    """Die Aenderungen einer Gruppe (= Plan-Kennung des Satzes), aelteste zuerst, fuer die
+    Bereichs-Spur (core/bereichs_spur.aus_ideen). Nur Vorgang, Tabelle und Zeiten; der Inhalt
+    (``vorher``, ``nachher``) wird nicht gelesen. ``None``, wenn nicht lesbar. Die Spur zeigt
+    60 Schritte; geholt werden bis 500, damit "die ersten 60 von N" stimmt."""
+    if not isinstance(gruppe, str) or not gruppe:
+        return None
+    raw_base = os.environ.get("SUPABASE_URL", "")
+    try:
+        from core.config import get_secret
+        key = get_secret("SUPABASE_SERVICE_ROLE_KEY")
+    except Exception:  # noqa: BLE001
+        key = os.environ.get("SUPABASE_SERVICE_ROLE_KEY")
+    key = (key or "").strip()
+    try:
+        teile = urlsplit(raw_base)
+        if teile.scheme not in {"http", "https"} or not teile.hostname or teile.username or teile.query:
+            return None
+    except (TypeError, ValueError):
+        return None
+    if not key:
+        return None
+    try:
+        import requests
+        antwort = requests.get(
+            f"{raw_base.rstrip('/')}/rest/v1/ideen_aenderungen",
+            params={"select": "id,erstellt_am,tabelle,vorgang,zurueckgenommen_am",
+                    "gruppe": f"eq.{gruppe}", "order": "id.asc", "limit": str(int(limit))},
+            headers={"apikey": key, "Authorization": f"Bearer {key}"},
+            timeout=5, allow_redirects=False,
+        )
+        if antwort.status_code >= 300:
+            return None
+        zeilen = antwort.json()
+    except Exception:  # noqa: BLE001
+        return None
+    if not isinstance(zeilen, list) or not all(isinstance(z, dict) for z in zeilen):
+        return None
+    return zeilen
+
+
 def protokoll_lesen() -> Optional[List[Dict[str, Any]]]:
     """Offene Änderungen von Agenten, jüngste zuerst; ``None``, wenn nicht lesbar."""
     raw_base = os.environ.get("SUPABASE_URL", "")

@@ -19,6 +19,7 @@ from fastapi.testclient import TestClient
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from core import bereichs_spur as bs  # noqa: E402
 from core import decision_graph as dgmod  # noqa: E402
 from core import entscheidung_graph as eg  # noqa: E402
 from web.routers import introspection as intro  # noqa: E402
@@ -29,6 +30,8 @@ SCHLUESSEL = {
     "bereich", "bereich_quelle", "faehigkeit", "schritte", "stufen_etage", "stufen_station", "stufen_ms",
     "urteil", "soll_bereich", "wusste", "eingabe_art", "kontext_hinweise", "rueckmeldung",
     "rueckmeldung_laenge", "plan_id", "hop_anzahl", "hop_ms",
+    # Baustufe B: Stand des Bereichs (festes Wort) aus der Bereichs-Spur
+    "bereich_stand",
 }
 
 
@@ -213,7 +216,7 @@ def _dg_mit_plan() -> dgmod.DecisionGraph:
 
 def test_baum_eines_satzes_mit_plan_und_schritten_in_reihenfolge():
     baum = _dg_mit_plan().satz_baum("a0000001")
-    assert set(baum) == {"zeile", "plan", "schritte", "bereichs_spur"}
+    assert set(baum) == {"zeile", "plan", "schritte", "bereichs_spur", "bereichs_spur_gesamt"}
     assert baum["zeile"]["trace_id"] == "a0000001" and set(baum["zeile"]) == SCHLUESSEL
     assert baum["plan"] == {"id": "plan_abcdef12", "ok": False, "hop_count": 2, "ts": baum["plan"]["ts"]}
     assert [(s["step_id"], s["capability"], s["ok"]) for s in baum["schritte"]] == [
@@ -321,7 +324,7 @@ def test_baum_ausserhalb_hat_nur_bekannte_schluessel_und_keine_bereichs_spur():
     baum["bereichs_spur"] = {"schritte": [{"meldung": "erfundene Meldung des Agenten"}]}
     baum["spaeter_dazugekommen"] = "erfundener Inhalt"
     out = intro.satz_antwort(baum, darf_text=False)
-    assert set(out) == {"zeile", "plan", "schritte", "bereichs_spur", "text_ausgeblendet"}
+    assert set(out) == {"zeile", "plan", "schritte", "bereichs_spur", "spur_hinweis", "text_ausgeblendet"}
     assert out["bereichs_spur"] is None and "erfunden" not in json.dumps(out, ensure_ascii=False)
     assert set(out["schritte"][0]) == {"step_id", "capability", "target", "ok", "elapsed_s", "werkzeuge"}
     assert set(out["schritte"][1]["werkzeuge"][0]) == {"tool", "kind", "mcp_server", "elapsed_ms", "incomplete",
@@ -337,3 +340,414 @@ def test_baum_in_der_ansicht_bleibt_vollstaendig():
 
 def test_kennung_mit_zeilenende_ist_keine_gueltige_form():
     assert intro._SPUR_FORM.fullmatch("a0000001\n") is None
+
+
+# ── Baustufe B: die Bereichs-Spur unter der Entscheidung ─────────────────────────────────
+
+def _spur(auftrag_id="a-1", stand="fertig", begonnen=100.0):
+    return bs.spur(auftrag_id=auftrag_id, bereich="coding", agent="coding-agent", stand=stand,
+                   quelle="coding_dienst", begonnen=begonnen, beendet=begonnen + 60, ergebnis="erfundenes Ergebnis",
+                   schritte=[bs.schritt(1, "plan_schreiben", ok=True, dauer_ms=41000),
+                             bs.schritt(2, "tests_laufen", ok=False, dauer_ms=66000, meldung="erfundene Meldung")])
+
+
+def test_spur_haengt_am_satz_und_kommt_im_baum_zurueck():
+    dg = _dg_mit(_eintrag("a0000001", time.time()))
+    assert dg.upsert_bereichs_spur("a0000001", _spur()) is False          # nicht verbunden: nur Spiegel
+    (spur,) = dg.satz_baum("a0000001")["bereichs_spur"]
+    assert spur["stand"] == "fertig" and spur["agent"] == "coding-agent"
+    assert [s["art"] for s in spur["schritte"]] == ["plan_schreiben", "tests_laufen"]
+    assert spur["schritte"][1]["meldung"] == "erfundene Meldung"
+    assert set(spur) == {"auftrag_id", "bereich", "agent", "stand", "quelle", "begonnen", "beendet", "ergebnis",
+                         "ergebnis_laenge", "schritte", "schritte_gesamt"}
+
+
+def test_ohne_spur_bleibt_der_platz_leer():
+    dg = _dg_mit(_eintrag("a0000001", time.time()))
+    assert dg.satz_baum("a0000001")["bereichs_spur"] is None and dg.bereichs_spuren("a0000001") is None
+
+
+def test_erneutes_schreiben_ersetzt_stand_und_schritte():
+    dg = _dg_mit(_eintrag("a0000001", time.time()))
+    dg.upsert_bereichs_spur("a0000001", _spur(stand="laeuft"))
+    dg.upsert_bereichs_spur("a0000001", bs.spur(auftrag_id="a-1", bereich="coding", agent="coding-agent",
+                                                stand="gescheitert", quelle="coding_dienst", schritte=[]))
+    (spur,) = dg.bereichs_spuren("a0000001")
+    assert spur["stand"] == "gescheitert" and spur["schritte"] == []
+
+
+def test_nicht_gemeldete_schritte_bleiben_nicht_gemeldet():
+    dg = _dg_mit(_eintrag("a0000001", time.time()))
+    dg.upsert_bereichs_spur("a0000001", bs.spur(auftrag_id="a-1", bereich="rowboat", agent="rowboat-chat",
+                                                stand="offen", quelle="auftragstabelle"))
+    (spur,) = dg.bereichs_spuren("a0000001")
+    assert spur["schritte"] is None and spur["schritte_gesamt"] is None
+
+
+def test_zwei_auftraege_an_einem_satz_in_der_reihenfolge_des_beginns():
+    dg = _dg_mit(_eintrag("a0000001", time.time()))
+    dg.upsert_bereichs_spur("a0000001", _spur("a-2", begonnen=300.0))
+    dg.upsert_bereichs_spur("a0000001", _spur("a-1", begonnen=100.0))
+    assert [s["auftrag_id"] for s in dg.bereichs_spuren("a0000001")] == ["a-1", "a-2"]
+
+
+def test_hoechstens_acht_spuren_je_satz():
+    dg = _dg_mit(_eintrag("a0000001", time.time()))
+    for i in range(12):
+        dg.upsert_bereichs_spur("a0000001", _spur(f"a-{i}", begonnen=100.0 + i))
+    assert len(dg.bereichs_spuren("a0000001")) == 8
+
+
+def test_die_zeile_traegt_den_stand_der_zuletzt_begonnenen_spur():
+    dg = _dg_mit(_eintrag("a0000001", time.time()), _eintrag("a0000002", time.time() - 5))
+    dg.upsert_bereichs_spur("a0000001", _spur("a-1", stand="fertig", begonnen=100.0))
+    dg.upsert_bereichs_spur("a0000001", _spur("a-2", stand="laeuft", begonnen=300.0))
+    zeilen = {z["trace_id"]: z for z in dg.etagen_zeilen(0.0)["zeilen"]}
+    assert zeilen["a0000001"]["bereich_stand"] == "laeuft" and zeilen["a0000002"]["bereich_stand"] == ""
+    assert dg.satz_baum("a0000001")["zeile"]["bereich_stand"] == "laeuft"
+
+
+def test_ausserhalb_der_ansicht_geht_nur_der_stand_hinaus():
+    dg = _dg_mit(_eintrag("a0000001", time.time()))
+    dg.upsert_bereichs_spur("a0000001", _spur())
+    zeile = intro.etagen_antwort(dg.etagen_zeilen(0.0), darf_text=False, fenster_s=86400, verbunden=False)["zeilen"][0]
+    assert zeile["bereich_stand"] == "fertig"
+    out = intro.satz_antwort(dg.satz_baum("a0000001"), darf_text=False)
+    assert out["bereichs_spur"] is None and "erfunden" not in json.dumps(out, ensure_ascii=False)
+    assert out["zeile"]["bereich_stand"] == "fertig"
+
+
+def test_spur_ohne_satz_und_kaputte_spur_schaden_nicht():
+    dg = dgmod.DecisionGraph()
+    assert dg.upsert_bereichs_spur("", _spur()) is False
+    assert dg.upsert_bereichs_spur("a0000001", None) is False
+    assert dg.upsert_bereichs_spur("a0000001", {"auftrag_id": ""}) is False
+    assert dg.bereichs_spuren("a0000009") is None
+
+
+def test_der_spiegel_haelt_hoechstens_200_saetze():
+    dg = dgmod.DecisionGraph()
+    for i in range(205):
+        dg.upsert_bereichs_spur(f"a{1000000 + i}", _spur())
+    assert len(dg._mem_spuren) == 200 and dg.bereichs_spuren("a1000000") is None
+    assert dg.bereichs_spuren("a1000204") is not None
+
+
+def test_die_abfragetexte_der_spur_sind_da_und_lesen_keine_werkzeug_inhalte():
+    schreiben, lesen = dgmod.DecisionGraph._SPUR_SCHREIBEN_CYPHER, dgmod.DecisionGraph._SPUR_LESEN_CYPHER
+    assert "UEBERGIBT" in schreiben and "HAT_SCHRITT" in schreiben and "bereich_stand" in schreiben
+    assert "UEBERGIBT" in lesen and "LIMIT 8" in lesen
+    assert "input_json" not in schreiben + lesen and "result_json" not in schreiben + lesen
+    assert "bereich_stand" in dgmod.DecisionGraph._ETAGEN_CYPHER and "bereich_stand" in dgmod.DecisionGraph._SATZ_CYPHER
+
+
+# ── Baustufe B: laufende Staende frisch aus der Auftragstabelle ──────────────────────────
+
+class _Tabelle:
+    def __init__(self, zeilen=(), haengt=False):
+        self.zeilen, self.haengt, self.aufrufe = list(zeilen), haengt, 0
+
+    def zu_satz(self, trace_id, limit=8):
+        self.aufrufe += 1
+        if self.haengt:
+            time.sleep(5)
+        return [z for z in self.zeilen if z.get("trace_id") == trace_id]
+
+
+_AUFTRAG = {"id": "a-1", "trace_id": "a0000001", "capability": "rowboat_chat", "agent": "rowboat-chat",
+            "status": "fertig", "angelegt": "2026-12-01T12:00:00+00:00", "begonnen": "2026-12-01T12:00:05+00:00",
+            "beendet": "2026-12-01T12:01:05+00:00", "ergebnis": "erfundenes Ergebnis"}
+
+
+def _offener_satz():
+    dg = _dg_mit(_eintrag("a0000001", time.time()))
+    dg.upsert_bereichs_spur("a0000001", bs.spur(auftrag_id="a-1", bereich="rowboat", agent="rowboat-chat",
+                                                stand="offen", quelle="auftragstabelle", begonnen=100.0))
+    return dg
+
+
+def _mit_tabelle(monkeypatch, tabelle):
+    from core import agent_auftraege
+
+    monkeypatch.setattr(agent_auftraege, "tabelle_aus_umgebung", lambda: tabelle)
+    return tabelle
+
+
+def test_satz_route_holt_einen_laufenden_stand_frisch(monkeypatch):
+    _mit_tabelle(monkeypatch, _Tabelle([_AUFTRAG]))
+    daten = _client(_offener_satz()).get("/api/decision_graph/satz/a0000001", headers=ANSICHT).json()
+    assert daten["bereichs_spur"][0]["stand"] == "fertig" and daten["spur_hinweis"] == ""
+    assert daten["bereichs_spur"][0]["ergebnis"] == "erfundenes Ergebnis"
+    assert daten["zeile"]["bereich_stand"] == "fertig"
+
+
+def test_satz_route_speichert_den_frischen_stand_nicht(monkeypatch):
+    _mit_tabelle(monkeypatch, _Tabelle([_AUFTRAG]))
+    dg = _offener_satz()
+    _client(dg).get("/api/decision_graph/satz/a0000001", headers=ANSICHT)
+    assert dg.bereichs_spuren("a0000001")[0]["stand"] == "offen"
+
+
+def test_satz_route_ohne_erreichbare_tabelle_sagt_es(monkeypatch):
+    monkeypatch.setattr(intro, "_SPUR_FRISCH_ZEIT_S", 0.2)
+    _mit_tabelle(monkeypatch, _Tabelle([_AUFTRAG], haengt=True))
+    r = _client(_offener_satz()).get("/api/decision_graph/satz/a0000001", headers=ANSICHT)
+    assert r.status_code == 200 and r.json()["spur_hinweis"] == "Stand nicht frisch abrufbar"
+    assert r.json()["bereichs_spur"][0]["stand"] == "offen"
+
+
+def test_satz_route_ohne_eingerichtete_tabelle_sagt_es(monkeypatch):
+    from core import agent_auftraege
+
+    def fehlt():
+        raise RuntimeError("erfundener Fehler")
+
+    monkeypatch.setattr(agent_auftraege, "tabelle_aus_umgebung", fehlt)
+    daten = _client(_offener_satz()).get("/api/decision_graph/satz/a0000001", headers=ANSICHT).json()
+    assert daten["spur_hinweis"] == "Stand nicht frisch abrufbar" and "erfunden" not in daten["spur_hinweis"]
+
+
+def test_satz_route_fragt_die_tabelle_nicht_fuer_spuren_die_nicht_aus_ihr_kommen(monkeypatch):
+    tabelle = _mit_tabelle(monkeypatch, _Tabelle([_AUFTRAG]))
+    dg = _dg_mit(_eintrag("a0000001", time.time()))
+    dg.upsert_bereichs_spur("a0000001", bs.spur(auftrag_id="dt-1", bereich="desktop", agent="desktop-schleife",
+                                                stand="fertig", quelle="desktop_aufgabenbuch", schritte=[]))
+    daten = _client(dg).get("/api/decision_graph/satz/a0000001", headers=ANSICHT).json()
+    assert tabelle.aufrufe == 0 and daten["spur_hinweis"] == ""
+
+
+def test_satz_route_findet_folgeauftraege_auch_wenn_der_erste_fertig_ist(monkeypatch):
+    """Teile eines White Papers laufen unter demselben Satz weiter, wenn der erste Auftrag fertig ist."""
+    folge = {**_AUFTRAG, "id": "a-2", "status": "laeuft", "angelegt": "2026-12-01T12:02:00+00:00",
+             "begonnen": "2026-12-01T12:02:05+00:00", "beendet": None, "ergebnis": None}
+    tabelle = _mit_tabelle(monkeypatch, _Tabelle([_AUFTRAG, folge]))
+    dg = _dg_mit(_eintrag("a0000001", time.time()))
+    dg.upsert_bereichs_spur("a0000001", bs.aus_auftrag(_AUFTRAG, bereich="rowboat"))     # gespeichert: fertig
+    daten = _client(dg).get("/api/decision_graph/satz/a0000001", headers=ANSICHT).json()
+    assert tabelle.aufrufe == 1
+    assert [(s["auftrag_id"], s["stand"]) for s in daten["bereichs_spur"]] == [("a-1", "fertig"), ("a-2", "laeuft")]
+    assert daten["zeile"]["bereich_stand"] == "laeuft" and daten["bereichs_spur_gesamt"] == 2
+
+
+def test_bei_mehr_als_acht_auftraegen_zeigt_die_route_die_juengsten_und_sagt_wie_viele(monkeypatch):
+    zeilen = [{**_AUFTRAG, "id": f"a-{i:02d}", "begonnen": f"2026-12-01T12:{i:02d}:05+00:00",
+               "beendet": f"2026-12-01T12:{i:02d}:45+00:00"} for i in range(10)]
+    _mit_tabelle(monkeypatch, _Tabelle(zeilen))
+    dg = _dg_mit(_eintrag("a0000001", time.time(), weg="angenommen", ok=None))
+    daten = _client(dg).get("/api/decision_graph/satz/a0000001", headers=ANSICHT).json()
+    assert [s["auftrag_id"] for s in daten["bereichs_spur"]] == [f"a-{i:02d}" for i in range(2, 10)]
+    assert daten["spur_hinweis"] == "Nur die jüngsten 8 von 10 Aufträgen" and daten["bereichs_spur_gesamt"] == 10
+
+
+def test_die_gesamtzahl_aus_dem_graph_reicht_fuer_den_hinweis(monkeypatch):
+    _mit_tabelle(monkeypatch, _Tabelle([]))
+    dg = _dg_mit(_eintrag("a0000001", time.time()))
+    for i in range(12):
+        dg.upsert_bereichs_spur("a0000001", _spur(f"a-{i}", begonnen=100.0 + i))
+    daten = _client(dg).get("/api/decision_graph/satz/a0000001", headers=ANSICHT).json()
+    assert len(daten["bereichs_spur"]) == 8 and daten["spur_hinweis"] == "Nur die jüngsten 8 von 12 Aufträgen"
+
+
+def test_ausserhalb_der_ansicht_geht_auch_die_zahl_der_auftraege_nicht_hinaus(monkeypatch):
+    dg = _dg_mit(_eintrag("a0000001", time.time()))
+    for i in range(12):
+        dg.upsert_bereichs_spur("a0000001", _spur(f"a-{i}", begonnen=100.0 + i))
+    daten = _client(dg).get("/api/decision_graph/satz/a0000001").json()
+    assert "bereichs_spur_gesamt" not in daten and daten["spur_hinweis"] == "" and daten["bereichs_spur"] is None
+
+
+def test_angenommener_satz_ohne_spur_wird_in_der_tabelle_gesucht(monkeypatch):
+    tabelle = _mit_tabelle(monkeypatch, _Tabelle([_AUFTRAG]))
+    dg = _dg_mit(_eintrag("a0000001", time.time(), weg="angenommen", ok=None))
+    daten = _client(dg).get("/api/decision_graph/satz/a0000001", headers=ANSICHT).json()
+    assert tabelle.aufrufe == 1 and daten["bereichs_spur"][0]["auftrag_id"] == "a-1"
+
+
+def test_satz_route_liest_die_tabelle_ausserhalb_der_ansicht_nicht(monkeypatch):
+    tabelle = _mit_tabelle(monkeypatch, _Tabelle([_AUFTRAG]))
+    daten = _client(_offener_satz()).get("/api/decision_graph/satz/a0000001").json()
+    assert tabelle.aufrufe == 0 and daten["bereichs_spur"] is None and daten["spur_hinweis"] == ""
+
+
+# ── Baustufe B: Aenderungen der Ideen an der Datenbank, beim Oeffnen gelesen ─────────────
+
+def _ideen_satz():
+    return _dg_mit(_eintrag("a0000001", time.time(), plan_id="ideen_1700000000000", bereich="ideas"))
+
+
+_AENDERUNGEN = [{"id": 1, "erstellt_am": "2026-12-01T12:00:00+00:00", "tabelle": "ideas", "vorgang": "insert",
+                 "zurueckgenommen_am": None}]
+
+
+def test_satz_route_zeigt_die_aenderungen_der_ideen(monkeypatch):
+    from core import zurueck_vorsicht
+
+    gefragt = []
+    monkeypatch.setattr(zurueck_vorsicht, "aenderungen_der_gruppe", lambda g, limit=60: gefragt.append(g) or _AENDERUNGEN)
+    daten = _client(_ideen_satz()).get("/api/decision_graph/satz/a0000001", headers=ANSICHT).json()
+    assert [s["quelle"] for s in daten["bereichs_spur"]] == ["ideen_aenderungen"]
+    assert daten["bereichs_spur"][0]["schritte"][0]["art"] == "insert ideas" and daten["spur_hinweis"] == ""
+    assert gefragt == ["ideen_1700000000000"]
+
+
+def test_satz_ohne_aenderungen_bekommt_keine_leere_spur(monkeypatch):
+    from core import zurueck_vorsicht
+
+    monkeypatch.setattr(zurueck_vorsicht, "aenderungen_der_gruppe", lambda g, limit=60: [])
+    daten = _client(_ideen_satz()).get("/api/decision_graph/satz/a0000001", headers=ANSICHT).json()
+    assert daten["bereichs_spur"] is None and daten["spur_hinweis"] == ""
+
+
+def test_nicht_lesbares_aenderungsprotokoll_wird_gesagt(monkeypatch):
+    from core import zurueck_vorsicht
+
+    monkeypatch.setattr(zurueck_vorsicht, "aenderungen_der_gruppe", lambda g, limit=60: None)
+    daten = _client(_ideen_satz()).get("/api/decision_graph/satz/a0000001", headers=ANSICHT).json()
+    assert daten["bereichs_spur"] is None and daten["spur_hinweis"] == "Änderungen der Ideen nicht abrufbar"
+
+
+def test_saetze_anderer_bereiche_fragen_das_aenderungsprotokoll_nicht(monkeypatch):
+    from core import zurueck_vorsicht
+
+    gefragt = []
+    monkeypatch.setattr(zurueck_vorsicht, "aenderungen_der_gruppe", lambda g, limit=60: gefragt.append(g) or [])
+    dg = _dg_mit(_eintrag("a0000001", time.time(), plan_id="sales_1700000000000", bereich="sales"))
+    _client(dg).get("/api/decision_graph/satz/a0000001", headers=ANSICHT)
+    _client(_ideen_satz()).get("/api/decision_graph/satz/a0000001")          # ausserhalb der Ansicht
+    assert gefragt == []
+
+
+# ── Baustufe B, Nachbesserung nach dem Gegenlesen ────────────────────────────────────────
+
+class _Ergebnis:
+    def single(self):
+        return {"n": 0}
+
+    def consume(self):
+        return None
+
+    def data(self):
+        return []
+
+
+class _Sitzung:
+    def __init__(self, texte):
+        self.texte = texte
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_a):
+        return False
+
+    def run(self, abfrage, **werte):
+        self.texte.append((getattr(abfrage, "text", abfrage), werte))
+        return _Ergebnis()
+
+
+class _Treiber:
+    """Attrappe des Neo4j-Treibers: merkt sich Abfragetext und Werte, liefert nichts."""
+    def __init__(self):
+        self.texte = []
+
+    def session(self):
+        return _Sitzung(self.texte)
+
+
+def _verbunden() -> tuple:
+    dg = dgmod.DecisionGraph()
+    treiber = _Treiber()
+    dg._driver, dg._connected = treiber, True
+    return dg, treiber
+
+
+def test_aufraeumen_nimmt_auftraege_und_ihre_schritte_mit():
+    """Ergebnis und Meldungen tragen Wortlaut; sie duerfen die Entscheidung nicht ueberleben."""
+    dg, treiber = _verbunden()
+    dg.prune(older_than_s=3600)
+    texte = [t for t, _w in treiber.texte]
+    alte = [t for t in texte if "(a:Auftrag)" in t and "a.ts < $cutoff" in t]
+    assert alte and all("Agentenschritt" in t and "DELETE" in t for t in alte)
+    verwaist = [t for t in texte if "(a:Auftrag)" in t and "NOT (:Entscheidung)-[:UEBERGIBT]->(a)" in t]
+    assert verwaist and all("Agentenschritt" in t and "DELETE" in t for t in verwaist)
+    assert any("(s:Agentenschritt)" in t and "NOT (:Auftrag)-[:HAT_SCHRITT]->(s)" in t for t in texte)
+    # Erst die Entscheidungen, dann die verwaisten Auftraege: sonst bleiben sie eine Runde laenger.
+    assert texte.index(verwaist[0]) > max(i for i, t in enumerate(texte) if "(n:Entscheidung)" in t)
+
+
+def test_uebergabe_ueberschreibt_keine_vorhandene_spur():
+    """Die Uebergabe laeuft im Hintergrund und kann nach dem Ende ankommen."""
+    dg = _dg_mit(_eintrag("a0000001", time.time()))
+    dg.upsert_bereichs_spur("a0000001", _spur(stand="fertig"))
+    dg.upsert_bereichs_spur("a0000001", bs.spur(auftrag_id="a-1", bereich="coding", agent="coding-agent",
+                                                stand="offen", quelle="auftragstabelle"), nur_neu=True)
+    (spur,) = dg.bereichs_spuren("a0000001")
+    assert spur["stand"] == "fertig" and len(spur["schritte"]) == 2
+    assert "$nur_neu" in dgmod.DecisionGraph._SPUR_SCHREIBEN_CYPHER
+
+
+def test_uebergabe_legt_eine_neue_spur_an():
+    dg = _dg_mit(_eintrag("a0000001", time.time()))
+    dg.upsert_bereichs_spur("a0000001", bs.spur(auftrag_id="a-1", bereich="coding", agent="coding-agent",
+                                                stand="offen", quelle="auftragstabelle"), nur_neu=True)
+    assert dg.bereichs_spuren("a0000001")[0]["stand"] == "offen"
+
+
+def test_leerer_bereich_und_agent_ueberschreiben_keinen_bekannten():
+    dg = _dg_mit(_eintrag("a0000001", time.time()))
+    dg.upsert_bereichs_spur("a0000001", _spur(stand="laeuft"))
+    dg.upsert_bereichs_spur("a0000001", bs.spur(auftrag_id="a-1", bereich="", agent="", stand="fertig",
+                                                quelle="coding_dienst"))
+    (spur,) = dg.bereichs_spuren("a0000001")
+    assert spur["stand"] == "fertig" and spur["bereich"] == "coding" and spur["agent"] == "coding-agent"
+    schreiben = dgmod.DecisionGraph._SPUR_SCHREIBEN_CYPHER
+    assert "CASE WHEN $bereich = ''" in schreiben and "CASE WHEN $agent = ''" in schreiben
+
+
+def test_bei_mehr_als_acht_spuren_die_neuesten_und_die_gesamtzahl():
+    dg = _dg_mit(_eintrag("a0000001", time.time()))
+    for i in range(12):
+        dg.upsert_bereichs_spur("a0000001", _spur(f"a-{i}", begonnen=100.0 + i))
+    assert [s["auftrag_id"] for s in dg.bereichs_spuren("a0000001")] == [f"a-{i}" for i in range(4, 12)]
+    baum = dg.satz_baum("a0000001")
+    assert baum["bereichs_spur_gesamt"] == 12 and len(baum["bereichs_spur"]) == 8
+    assert dg.satz_baum("a0000001")["zeile"]["bereich_stand"] == "fertig"
+    lesen = dgmod.DecisionGraph._SPUR_LESEN_CYPHER
+    assert "DESC LIMIT 8" in lesen and "gesamt" in lesen
+
+
+def test_ohne_spur_ist_die_gesamtzahl_null():
+    dg = _dg_mit(_eintrag("a0000001", time.time()))
+    assert dg.satz_baum("a0000001")["bereichs_spur_gesamt"] == 0
+
+
+def test_ein_unbekannter_stand_wird_beim_schreiben_offen():
+    dg = _dg_mit(_eintrag("a0000001", time.time()))
+    dg.upsert_bereichs_spur("a0000001", {"auftrag_id": "a-1", "stand": "<b>erfunden</b>"})
+    assert dg.bereichs_spuren("a0000001")[0]["stand"] == "offen"
+    assert dg.satz_baum("a0000001")["zeile"]["bereich_stand"] == "offen"
+
+
+def test_wieder_verbinden_versucht_es_hoechstens_alle_paar_minuten(monkeypatch):
+    dg = dgmod.DecisionGraph()
+    versuche = []
+    monkeypatch.setattr(dgmod, "ENABLED", True)
+    monkeypatch.setattr(dg, "_connect", lambda: versuche.append(1))
+    assert dg.wieder_verbinden(jetzt=1000.0) is False and len(versuche) == 1
+    assert dg.wieder_verbinden(jetzt=1100.0) is False and len(versuche) == 1      # zu frueh
+    assert dg.wieder_verbinden(jetzt=1000.0 + dg.WIEDER_VERBINDEN_S) is False and len(versuche) == 2
+    dg._connected = True
+    assert dg.wieder_verbinden(jetzt=9999.0) is True and len(versuche) == 2       # verbunden: kein Versuch
+
+
+def test_wieder_verbinden_wirft_nicht_und_tut_ausgeschaltet_nichts(monkeypatch):
+    dg = dgmod.DecisionGraph()
+
+    def kaputt():
+        raise RuntimeError("erfundener Fehler")
+
+    monkeypatch.setattr(dg, "_connect", kaputt)
+    monkeypatch.setattr(dgmod, "ENABLED", False)
+    assert dg.wieder_verbinden(jetzt=1.0) is False
+    monkeypatch.setattr(dgmod, "ENABLED", True)
+    assert dg.wieder_verbinden(jetzt=2.0) is False

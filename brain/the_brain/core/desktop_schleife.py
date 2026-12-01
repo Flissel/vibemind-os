@@ -771,6 +771,10 @@ def laufende_schleife() -> Optional[threading.Thread]:
         return next(iter(_LAUFEND.values()), None)
 
 
+# So lange wartet das Ende einer Aufgabe auf den Eintrag des Aufgabenbuchs (fuer die Bereichs-Spur).
+BUCH_ZEIT_S = 2.0
+
+
 def nach_aufgabenstart(
     start_ergebnis: Any,
     *,
@@ -850,6 +854,20 @@ def nach_aufgabenstart(
             logger.info("[desktop] Schleife %s endete: zustand=%s grund=%s trocken=%s", task_id,
                         abschluss.get("zustand"), abschluss.get("grund"), abschluss.get("trocken"))
             if ende is not None:
+                # Bereichs-Spur (core/bereichs_spur.py): den Eintrag des Aufgabenbuchs einmal
+                # lesen und dem Ende mitgeben. Nur im Prozess; in kein Ereignis und kein Log.
+                # Ueber ``ende`` geht auch die Schlussmeldung an den Nutzer: haengt der
+                # Desktop-Dienst, wartet sie hoechstens BUCH_ZEIT_S und kommt dann ohne Buch.
+                try:
+                    from . import frist as _frist
+
+                    buch, _ = _frist.mit_frist(
+                        lambda: gebunden["werkzeug"]("desktop_task_status", {"task_id": task_id}),
+                        BUCH_ZEIT_S, vorgabe=None, name="desktop_buch", immer=True)
+                    if isinstance(buch, Mapping):
+                        abschluss = {**abschluss, "aufgabe": buch}
+                except Exception:  # noqa: BLE001 - ohne Buch meldet das Ende Stand und Ergebnis
+                    pass
                 try:
                     ende(abschluss)
                 except Exception:  # noqa: BLE001 - die Meldung darf den Faden nie stoeren

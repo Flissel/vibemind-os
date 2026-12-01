@@ -898,7 +898,34 @@ class PlanExecutor:
                 **({"error": str(abschluss.get("grund") or "")} if zustand != "fertig" else {}),
                 **({"trocken": True} if abschluss.get("trocken") is True else {}),
             })
+            self._desktop_spur_melden(trace_id, abschluss)
         return ende
+
+    def _desktop_spur_melden(self, trace_id: str, abschluss: Any) -> None:
+        """Baustufe B: was die Desktop-Schleife getan hat, als Bereichs-Spur unter den Satz
+        (core/bereichs_spur.aus_desktop). Die Schleife gibt den Eintrag des Aufgabenbuchs unter
+        ``aufgabe`` mit; fehlt er, bleiben Stand und Ergebnis, ohne Schritte. Meldungen der
+        Schritte werden mitgespeichert (Entscheidung des Betreibers, 01.12.2026; sie koennen
+        Programmnamen und Fenstertitel tragen und gehen nur in die lokale Ansicht).
+        ``BEREICHS_SPUR_DESKTOP_MELDUNG=0`` schaltet das aus. Wartet hoechstens die Frist von
+        ``bereichs_spur.melden`` und wirft nie."""
+        try:
+            from collections.abc import Mapping
+
+            from core import bereichs_spur as _bs
+
+            buch = abschluss.get("aufgabe")
+            if not isinstance(buch, Mapping):
+                buch = {"id": abschluss.get("task_id"), "zustand": abschluss.get("zustand"),
+                        "ergebnis": abschluss.get("ergebnis")}
+            # Ohne Einstellung an. Gesetzt gilt nur ein klares Ja; alles andere (auch "off", "aus",
+            # ein Tippfehler) schaltet aus.
+            schalter = os.environ.get("BEREICHS_SPUR_DESKTOP_MELDUNG", "").strip().lower()
+            mit_meldung = schalter in ("", "1", "true", "ja", "an", "on", "yes")
+            _bs.melden(getattr(self, "_decision_graph", None), trace_id,
+                       _bs.aus_desktop(dict(buch), mit_meldung=mit_meldung))
+        except Exception as e:  # noqa: BLE001
+            logger.debug(f"[plan-executor] Desktop-Spur nicht gemeldet: {type(e).__name__}")
 
     def _publish(self, kind: str, payload: Dict[str, Any]) -> None:
         if not self._subscribers:
@@ -1387,6 +1414,10 @@ class PlanExecutor:
             if pending_hop is not None:
                 self._auftrag_plan_rest_speichern(
                     plan, pending_hop, executed, state, plan_ctx)
+                # Baustufe B: die Uebergabe an den Bereich im Graph festhalten. Hier kehrt der
+                # Ausfuehrer zurueck, bevor Plan und Schritte geschrieben werden; ohne diesen
+                # Aufruf stand von einem angenommenen Auftrag nichts im Graph.
+                self._uebergaben_melden(plan, executed)
                 return result
 
             # Graph, Gedaechtnis und Selbsteinschaetzung als EIN Stueck Arbeit. Jeder Eintrag
@@ -2830,6 +2861,27 @@ class PlanExecutor:
             except Exception:
                 target = None
         return isinstance(target, str) and target.startswith("openfang:")
+
+    def _uebergaben_melden(self, plan: Plan, executed: Dict[str, "HopResult"]) -> None:
+        """Je wartendem Schritt mit Auftragskennung eine offene Bereichs-Spur melden
+        (core/bereichs_spur.py). Wartet nicht und wirft nie."""
+        try:
+            from core import bereichs_spur as _bs
+            from core.antwort_ziel import _space_des_schritts, app_bereich
+
+            graph = getattr(self, "_decision_graph", None)
+            trace_id = getattr(plan, "trace_id", "") or ""
+            for hr in executed.values():
+                res = hr.result if isinstance(hr.result, dict) else None
+                if not (hr.pending and res and res.get("auftrag_id")):
+                    continue
+                space = _space_des_schritts({"capability": hr.capability, "target": hr.target})
+                _bs.uebergabe_melden(graph, trace_id, auftrag_id=str(res["auftrag_id"]),
+                                     bereich=app_bereich(space) or space or "",
+                                     agent=res.get("agent") or "",
+                                     stand=_bs.stand_aus_auftrag(res.get("status")))
+        except Exception as e:  # noqa: BLE001
+            logger.debug(f"[plan-executor] Uebergabe nicht gemeldet: {type(e).__name__}")
 
     def _auftrag_plan_rest_speichern(
         self, plan: Plan, pending_hop: "HopResult",

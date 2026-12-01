@@ -151,6 +151,11 @@ def stand_abfragen(kennung: str) -> Tuple[int, Optional[Dict[str, Any]]]:
     return _anfrage("GET", "/api/stand?" + urllib.parse.urlencode({"auftrag": kennung}))
 
 
+def aufgaben_abfragen(kennung: str) -> Tuple[int, Optional[Dict[str, Any]]]:
+    """Die Aufgaben des Baus mit ihren Zahlen (fuer die Bereichs-Spur, core/bereichs_spur.py)."""
+    return _anfrage("GET", "/api/aufgaben?" + urllib.parse.urlencode({"auftrag": kennung}))
+
+
 def ergebnis_abfragen(kennung: str) -> Tuple[int, Optional[Dict[str, Any]]]:
     return _anfrage("GET", "/api/ergebnis?" + urllib.parse.urlencode({"auftrag": kennung}))
 

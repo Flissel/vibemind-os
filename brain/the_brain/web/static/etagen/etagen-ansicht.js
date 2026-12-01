@@ -77,6 +77,12 @@
       .etg-pfeil { color:#5d6b7d; padding-top:8px; }
       .etg-werkzeug { color:#9fb0c4; font-size:11px; margin-top:3px; }
       .etg-block { margin:12px 0; padding:8px 10px; border:1px solid #223044; border-radius:6px; max-width:760px; }
+      .etg-spur { margin-top:8px; padding-top:8px; border-top:1px solid #1f2b3b; }
+      .etg-spur:first-of-type { border-top:0; padding-top:0; }
+      .etg-spur-schritte { border-collapse:collapse; margin:6px 0; }
+      .etg-spur-schritte td { padding:2px 8px 2px 0; vertical-align:top; }
+      .etg-spur-schritte td.r { text-align:right; color:#b7c2d0; white-space:nowrap; }
+      .etg-spur-schritte tr.etg-rot td { color:#ff8a80; }
     `;
     document.head.appendChild(el);
   }
@@ -194,7 +200,16 @@
     groesse();
   }
 
+  // Die Leiste bricht bei schmalem Fenster um; die flache Ansicht beginnt immer darunter.
+  function flachOben() {
+    if (!z || !z.flach) return;
+    const leiste = z.wurzel.querySelector('.etg-leiste');
+    const h = leiste ? leiste.offsetHeight : 0;
+    if (h) z.flach.style.top = Math.max(74, h + 16) + 'px';
+  }
+
   function groesse() {
+    flachOben();
     if (!z || !z.drei) return;
     const b = z.buehne.clientWidth, h = z.buehne.clientHeight;
     if (!b || !h) return;
@@ -270,7 +285,7 @@
     }
     const signatur = z.seitS + '|' + z.ladeFehler + '|' +
       (z.antwort ? z.antwort.gesamt + '/' + z.antwort.geliefert + '/' + z.antwort.connected : '') + '|' +
-      z.alle.map(b => b.id + ':' + b.ok + ':' + b.dauerMs + ':' + b.bereich + ':' + b.urteil + ':' + b.sollBereich).join(',');
+      z.alle.map(b => b.id + ':' + b.ok + ':' + b.dauerMs + ':' + b.bereich + ':' + b.urteil + ':' + b.sollBereich + ':' + b.bereichStand).join(',');
     if (signatur !== z.signatur) { z.signatur = signatur; neuZeichnen(false); } else zaehlen();
   }
 
@@ -291,6 +306,7 @@
     if (zahl) zahl.textContent = z.ladeFehler ? ''
       : (z.antwort ? L.zaehlText(z.antwort, z.befehle, z.gruppen, fensterName()) : 'lädt …');
     if (stand) stand.textContent = L.ladeMeldung(z.ladeFehler);
+    flachOben();
   }
 
   function neuZeichnen(erzwingen) {
@@ -581,7 +597,7 @@
     const befehl = z.befehle.find(b => b.id === befehlId);
     if (key) z.gruppeKey = key;
     z.befehlId = befehlId; z.tafel = false;
-    if (befehl && z.baumSpur !== befehl.spur) { z.baum = null; z.baumSpur = befehl.spur; baumLaden(befehl); }
+    if (befehl && z.baumSpur !== befehl.spur) { z.baum = null; z.baumFehler = null; z.baumSpur = befehl.spur; baumLaden(befehl); }
     stufeSetzen(3);
   }
 
@@ -596,6 +612,7 @@
     z.stufe = stufe;
     const flach = stufe > 1;
     z.flach.style.display = flach ? 'block' : 'none';
+    flachOben();
     // Die 3D-Szene bleibt im Speicher und wird nur versteckt.
     [z.buehne, z.schilder, z.hinweis, z.fuss].forEach(el => { if (el) el.style.display = flach ? 'none' : ''; });
     if (!flach) groesse();
@@ -611,8 +628,9 @@
     } catch (e) { baum = null; }
     if (z !== meins || z.baumSpur !== befehl.spur) return;
     z.baum = baum;
-    // Ein gescheitertes Laden wird nicht gemerkt: erneutes Oeffnen oder "Neu laden" versucht es wieder.
-    if (!baum) z.baumSpur = null;
+    // Ein gescheitertes Laden wird nicht als Baum gemerkt: erneutes Oeffnen oder "Neu laden" versucht
+    // es wieder. Gemerkt wird nur, DASS es scheiterte, damit Stufe 3 das sagt.
+    if (!baum) { z.baumSpur = null; z.baumFehler = befehl.spur; }
     if (z.stufe === 3) flachZeigen();
   }
 
@@ -623,7 +641,9 @@
     if (!window.EtagenFlach) { z.flach.innerHTML = '<p class="etg-klein">Die flache Ansicht ist nicht geladen (etagen-flach.js).</p>'; return; }
     if (z.stufe === 3) {
       const befehl = gewaehlterBefehl();
-      z.flach.innerHTML = window.EtagenFlach.satz(befehl, befehl && z.baumSpur === befehl.spur ? z.baum : null, { jetztS });
+      const baum = befehl && z.baumSpur === befehl.spur ? z.baum : null;
+      const baumStand = baum ? '' : (befehl && z.baumFehler === befehl.spur ? 'fehler' : 'laedt');
+      z.flach.innerHTML = window.EtagenFlach.satz(befehl, baum, { jetztS, baumStand });
     } else {
       z.flach.innerHTML = window.EtagenFlach.weg(gewaehlteGruppe(), { jetztS, fensterName: fensterName(), sichtbar: z.sichtbar });
     }
@@ -638,7 +658,7 @@
     if (!z) return;
     z.signatur = null; laden(true); messLaden();
     const befehl = z.stufe === 3 ? gewaehlterBefehl() : null;
-    if (befehl) { z.baum = null; z.baumSpur = befehl.spur; baumLaden(befehl); }
+    if (befehl) { z.baum = null; z.baumFehler = null; z.baumSpur = befehl.spur; baumLaden(befehl); }
   }
 
   // ── Leiste rechts ─────────────────────────────────────────────────────

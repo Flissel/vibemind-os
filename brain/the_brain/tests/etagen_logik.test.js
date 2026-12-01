@@ -360,3 +360,25 @@ test('Eine Antwort fuer ein anderes Fenster ist veraltet', () => {
   assert.equal(L.antwortPasst({ fenster_s: 86400 }, 3600), false);
   assert.equal(L.antwortPasst(null, 3600), false); assert.equal(L.antwortPasst({}, 3600), false);
 });
+
+// ── Baustufe B: Stand des Bereichs aus der Bereichs-Spur ────────────────────────────────
+test('Stand des Bereichs am Befehl und als Text', () => {
+  const b = z => L.befehleAusZeilen({ zeilen: [z] })[0];
+  assert.equal(b(Object.assign({}, ZEILE, { bereich_stand: 'laeuft' })).bereichStand, 'laeuft');
+  assert.equal(L.bereichStandText(b(Object.assign({}, ZEILE, { bereich_stand: 'laeuft' }))), 'läuft');
+  assert.equal(L.bereichStandText(b(Object.assign({}, ZEILE, { bereich_stand: 'gescheitert' }))), 'gescheitert');
+  assert.equal(L.bereichStandText(b(Object.assign({}, ZEILE, { bereich_stand: '', ausgang: 'angenommen' }))), 'nicht gemeldet');
+  assert.equal(L.bereichStandText(b(Object.assign({}, ZEILE, { bereich_stand: '' }))), '');
+  assert.equal(b(Object.assign({}, ZEILE, { bereich_stand: 'unsinn' })).bereichStand, '');
+  assert.equal(L.bereichStandText(null), '');
+});
+
+test('Der Stand des Bereichs aendert den Strang nicht', () => {
+  const k = z => L.buendeln(L.befehleAusZeilen({ zeilen: [z] }))[0].key;
+  assert.equal(k(Object.assign({}, ZEILE, { bereich_stand: 'fertig' })), k(ZEILE));
+});
+
+test('Dauer ab einer Minute in Minuten', () => {
+  assert.equal(L.dauerText(66000), '1,1 min'); assert.equal(L.dauerText(59900), '59,9 s');
+  assert.equal(L.dauerText(192000), '3,2 min'); assert.equal(L.dauerText(950), '950 ms');
+});

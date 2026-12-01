@@ -145,6 +145,27 @@ class AuftragsTabelle:
                             json={"pruefung": pruefung})
         return len(offen or []) + len(laufend or [])
 
+    # Baustufe B (core/bereichs_spur.py): was die Bereichs-Spur aus einer Zeile braucht.
+    # Der Auftragstext selbst (Spalte ``auftrag``) wird dafuer nicht gelesen.
+    _SPUR_FELDER = ("id,trace_id,capability,agent,status,angelegt,begonnen,beendet,ergebnis,fehler,grund,"
+                    "pruefung,uebergabe")
+
+    def zu_satz(self, trace_id: str, limit: int = 20) -> List[dict]:
+        """Die juengsten Auftraege eines Satzes (fuer den frischen Stand in der Ansicht). Ein
+        White Paper legt viele Teile unter einem Satz an; die Ansicht zeigt die juengsten."""
+        return self._req("GET", params={"trace_id": f"eq.{trace_id}", "order": "angelegt.desc",
+                                        "limit": str(limit), "select": self._SPUR_FELDER}) or []
+
+    def geaenderte_seit(self, seit_iso: str, limit: int = 100) -> List[dict]:
+        """Auftraege mit Satz-Kennung, die seit ``seit_iso`` angelegt, begonnen oder beendet wurden,
+        juengste zuerst. Der Nachfasser schreibt daraus ihre Bereichs-Spur: offene Folgeauftraege
+        ebenso wie das Ende, gleich auf welchem Weg es kam. ``seit_iso`` ohne Bruchteile und mit Z
+        (im Filter ``or`` trennen Punkt und Komma)."""
+        return self._req("GET", params={
+            "trace_id": "not.is.null",
+            "or": f"(angelegt.gte.{seit_iso},begonnen.gte.{seit_iso},beendet.gte.{seit_iso})",
+            "order": "angelegt.desc", "limit": str(limit), "select": self._SPUR_FELDER}) or []
+
     def lesen(self, auftrag_id: str) -> Optional[dict]:
         """Eine Zeile fuer den Stand (core/auftrag_stand); ``None``, wenn es sie nicht gibt."""
         zeilen = self._req("GET", params={"id": f"eq.{auftrag_id}", "limit": "1",

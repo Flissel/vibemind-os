@@ -2288,7 +2288,9 @@ def _ganze_zahl(wert: Any, vorgabe: int, grenzen: tuple) -> int:
 # Alles andere faellt weg, auch Felder, die spaeter dazukommen.
 _ZEILE_SICHER = ("ts", "laenge", "weg", "stufe", "etage", "ausgang", "ok", "dauer_ms", "bereich_quelle",
                  "faehigkeit", "schritte", "stufen_etage", "stufen_station", "stufen_ms", "urteil",
-                 "wusste", "eingabe_art", "kontext_hinweise", "rueckmeldung_laenge", "hop_anzahl", "hop_ms")
+                 "wusste", "eingabe_art", "kontext_hinweise", "rueckmeldung_laenge", "hop_anzahl", "hop_ms",
+                 # Baustufe B: Stand des Bereichs, ein festes Wort (offen, laeuft, fertig, gescheitert).
+                 "bereich_stand")
 # Bereich und Reiter koennen ein Name sein, den der Aufrufer mitgeschickt hat (unbekannte Namen
 # reicht core/bereiche.py durch). Hinaus gehen sie nur in der Form einer Kennung.
 _KENNUNG_FORM = re.compile(r"[a-z][a-z0-9_-]{0,31}")
@@ -2361,12 +2363,123 @@ async def decision_graph_etagen(request: Request, seit_s: str = "86400", limit: 
                                        verbunden=bool(getattr(dg, "_connected", False))))
 
 
-def satz_antwort(baum: Dict[str, Any], *, darf_text: bool) -> Dict[str, Any]:
+_SPUR_FRISCH_ZEIT_S = 2.0
+_SPUR_NICHT_FRISCH = "Stand nicht frisch abrufbar"
+
+
+def _spur_frisch(baum: Dict[str, Any], trace_id: str) -> str:
+    """Baustufe B: Hat der Satz Auftraege in der Auftragstabelle (oder wurde er angenommen und hat
+    noch keine Spur), ihren Stand jetzt aus der Tabelle holen und in ``baum`` zeigen - auch wenn
+    alle gespeicherten Spuren fertig sind: ein White Paper legt unter demselben Satz weitere
+    Auftraege an. Gespeichert wird hier nichts; das tut der Nachfasser. Wartet hoechstens
+    ``_SPUR_FRISCH_ZEIT_S``. Gibt den Hinweis fuer die Ansicht zurueck ("" = frisch oder nicht noetig)."""
+    spuren = baum.get("bereichs_spur")
+    zeile = baum.get("zeile") or {}
+    aus_tabelle = any(s.get("quelle") in ("auftragstabelle", "coding_dienst")
+                      for s in spuren or [] if isinstance(s, dict))
+    if not aus_tabelle and not (spuren is None and zeile.get("ausgang") == "angenommen"):
+        return ""
+    try:
+        from core import agent_auftraege, bereichs_spur
+        from core import frist as _frist
+
+        tabelle = agent_auftraege.tabelle_aus_umgebung()
+        if tabelle is None or not hasattr(tabelle, "zu_satz"):
+            return _SPUR_NICHT_FRISCH
+
+        def lesen():
+            try:
+                return tabelle.zu_satz(trace_id)
+            except Exception:  # noqa: BLE001 - der Fehlertext geht nicht hinaus
+                return None
+
+        zeilen, fertig = _frist.mit_frist(lesen, _SPUR_FRISCH_ZEIT_S, vorgabe=None, name="spur_frisch")
+        if not fertig or not isinstance(zeilen, list):
+            return _SPUR_NICHT_FRISCH
+        frische = bereichs_spur.frisch(spuren, zeilen)
+        baum["bereichs_spur"] = frische or None
+        if frische:
+            letzter = frische[-1].get("stand")
+            zeile["bereich_stand"] = letzter if letzter in bereichs_spur.STAENDE else ""
+        return ""
+    except Exception as e:  # noqa: BLE001
+        logger.debug(f"[etagen] frischer Stand nicht gelesen: {type(e).__name__}")
+        return _SPUR_NICHT_FRISCH
+
+
+_SPUR_IDEEN_FEHLEN = "Änderungen der Ideen nicht abrufbar"
+
+
+def _spur_ideen(baum: Dict[str, Any]) -> str:
+    """Baustufe B: Hat der Satz ueber die Werkzeuge der Ideen gearbeitet, die Aenderungen an der
+    Datenbank lesen (Tabelle ideen_aenderungen, Gruppe = Plan-Kennung) und als Spur zeigen. Nur
+    Vorgang und Tabelle, kein Inhalt. Gespeichert wird nichts. Ohne Aenderungen keine Spur."""
+    zeile = baum.get("zeile") or {}
+    plan_id = zeile.get("plan_id")
+    if not isinstance(plan_id, str) or not plan_id:
+        return ""
+    if not (plan_id.startswith(("ideen_", "shortcut_")) or zeile.get("bereich") == "ideas"):
+        return ""
+    spuren = baum.get("bereichs_spur") or []
+    if any(isinstance(s, dict) and s.get("quelle") == "ideen_aenderungen" for s in spuren):
+        return ""
+    try:
+        from core import bereichs_spur, zurueck_vorsicht
+        from core import frist as _frist
+        from core.supabase_ideas_client import SupabaseIdeasClient
+
+        gruppe = SupabaseIdeasClient._aenderung_id_sauber(plan_id)
+        if not gruppe:
+            return ""
+        zeilen, fertig = _frist.mit_frist(lambda: zurueck_vorsicht.aenderungen_der_gruppe(gruppe),
+                                          _SPUR_FRISCH_ZEIT_S, vorgabe=None, name="spur_ideen")
+        if not fertig or zeilen is None:
+            return _SPUR_IDEEN_FEHLEN
+        neu = bereichs_spur.aus_ideen(plan_id, zeilen)
+        if neu is not None:
+            alle = [s for s in spuren if isinstance(s, dict)] + [neu]
+            alle.sort(key=lambda s: s.get("begonnen") if isinstance(s.get("begonnen"), (int, float)) else 0.0)
+            baum["bereichs_spur"] = alle
+        return ""
+    except Exception as e:  # noqa: BLE001
+        logger.debug(f"[etagen] Aenderungen der Ideen nicht gelesen: {type(e).__name__}")
+        return _SPUR_IDEEN_FEHLEN
+
+
+_SPUREN_GEZEIGT = 8
+
+
+def _spur_kappen(baum: Dict[str, Any]) -> str:
+    """Gezeigt werden die juengsten ``_SPUREN_GEZEIGT`` Spuren. Hat der Satz mehr Auftraege, sagt
+    der Hinweis, wie viele es sind (nur Zahlen)."""
+    spuren = [s for s in baum.get("bereichs_spur") or [] if isinstance(s, dict)]
+    bekannt = baum.get("bereichs_spur_gesamt")
+    gesamt = max(bekannt if isinstance(bekannt, int) and not isinstance(bekannt, bool) else 0, len(spuren))
+    baum["bereichs_spur_gesamt"] = gesamt
+    if len(spuren) > _SPUREN_GEZEIGT:
+        baum["bereichs_spur"] = spuren[-_SPUREN_GEZEIGT:]
+    gezeigt = min(len(spuren), _SPUREN_GEZEIGT)
+    return f"Nur die jüngsten {gezeigt} von {gesamt} Aufträgen" if gesamt > gezeigt else ""
+
+
+def _spur_ergaenzen(baum: Dict[str, Any], trace_id: str) -> str:
+    """Staende frisch aus der Tabelle, die Aenderungen der Ideen und die Zahl der Auftraege; die
+    Hinweise aller drei, mit " · "."""
+    hinweise = [_spur_frisch(baum, trace_id), _spur_ideen(baum)]
+    try:
+        hinweise.append(_spur_kappen(baum))
+    except Exception as e:  # noqa: BLE001
+        logger.debug(f"[etagen] Spuren nicht gezaehlt: {type(e).__name__}")
+    return " · ".join(h for h in hinweise if h)
+
+
+def satz_antwort(baum: Dict[str, Any], *, darf_text: bool, spur_hinweis: str = "") -> Dict[str, Any]:
     """Die Antwort von /api/decision_graph/satz/{trace_id} aus ``DecisionGraph.satz_baum``.
     Ohne Texterlaubnis: Zeile ohne Satzanfang und Rueckmeldung, Kennungen undurchsichtig."""
     if darf_text:
         out = dict(baum)
         out["text_ausgeblendet"] = False
+        out["spur_hinweis"] = spur_hinweis
         return out
     # Ausserhalb der Ansicht wird die Antwort aus Erlaubtem neu gebaut; unbekannte Schluessel des
     # Baums fallen weg. Die Kennung eines Schritts waehlt das Planer-Modell und kann Inhalt tragen,
@@ -2384,6 +2497,7 @@ def satz_antwort(baum: Dict[str, Any], *, darf_text: bool) -> Dict[str, Any]:
                            for w in (s.get("werkzeuge") or []) if isinstance(w, dict)]}
             for nr, s in enumerate((x for x in (baum.get("schritte") or []) if isinstance(x, dict)), start=1)],
         "bereichs_spur": None,
+        "spur_hinweis": "",
         "text_ausgeblendet": True,
     }
 
@@ -2406,7 +2520,11 @@ async def decision_graph_satz(request: Request, trace_id: str):
         return JSONResponse({"error": "Abfrage gescheitert"}, status_code=503)
     if baum is None:
         return JSONResponse({"error": "unbekannt"}, status_code=404)
-    return JSONResponse(satz_antwort(baum, darf_text=_ansicht_darf_text(request)))
+    darf_text = _ansicht_darf_text(request)
+    hinweis = ""
+    if darf_text:       # ausserhalb der Ansicht geht die Spur nicht hinaus, also wird auch nicht gelesen
+        hinweis = await _asyncio.get_running_loop().run_in_executor(None, _spur_ergaenzen, baum, trace_id)
+    return JSONResponse(satz_antwort(baum, darf_text=darf_text, spur_hinweis=hinweis))
 
 
 @router.get("/api/satz/schema")
@@ -3114,6 +3232,26 @@ def _sales_antwort(plan, exec_result: Dict[str, Any]) -> Optional[Dict[str, Any]
         return None
 
 
+def _uebergaben_melden(pe, trace_id: str, felder: Dict[str, Any]) -> None:
+    """Baustufe B: Recherche- und Coding-Starts laufen nicht ueber den Plan-Ausfuehrer und tragen
+    keine Plan-Kennung; von ihnen stand bisher nichts im Graph. Je angelegtem Auftrag wird die
+    Uebergabe als Bereichs-Spur gemeldet (Stand ``laeuft``: beide Zeilen werden so angelegt).
+    Wartet nicht und wirft nie."""
+    try:
+        from core import bereichs_spur as _bs
+        from core.antwort_ziel import app_bereich
+
+        graph = getattr(pe, "_decision_graph", None)
+        space = felder.get("space")
+        for auftrag in felder.get("auftraege") or []:
+            if isinstance(auftrag, dict) and auftrag.get("auftrag_id"):
+                _bs.uebergabe_melden(graph, trace_id, auftrag_id=str(auftrag["auftrag_id"]),
+                                     bereich=app_bereich(space) or space or "",
+                                     agent=auftrag.get("agent") or "", stand="laeuft")
+    except Exception as e:  # noqa: BLE001
+        logger.debug(f"[bereichs-spur] Uebergabe nicht gemeldet: {type(e).__name__}")
+
+
 def _recherche_starten(pe, trace_id: str, intent: str, offen: Dict[str, Any]) -> JSONResponse:
     """"Ja, recherchieren": Zeile anlegen, Lauf starten, als angenommen antworten (core/recherche_bubble)."""
     from core import recherche_bubble as _rb
@@ -3132,6 +3270,7 @@ def _recherche_starten(pe, trace_id: str, intent: str, offen: Dict[str, Any]) ->
         return JSONResponse({"ok": False, "space": "ideas", "executed": {}, "final_text": str(e),
                              "trace_id": trace_id})
     _trace_lite(pe, trace_id, intent, "recherche-gestartet", felder["final_text"])
+    _uebergaben_melden(pe, trace_id, felder)
     return JSONResponse({**felder, "trace_id": trace_id})
 
 
@@ -3153,6 +3292,7 @@ def _coding_starten(pe, trace_id: str, intent: str, offen: Dict[str, Any]) -> JS
         return JSONResponse({"ok": False, "space": _ca.SPACE, "executed": {}, "final_text": str(e),
                              "trace_id": trace_id})
     _trace_lite(pe, trace_id, intent, "coding-gestartet", felder["final_text"])
+    _uebergaben_melden(pe, trace_id, felder)
     return JSONResponse({**felder, "trace_id": trace_id})
 
 

@@ -21,7 +21,7 @@ from __future__ import annotations
 import logging
 import os
 import time
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any, Callable, Dict, Optional
 
 from core.agent_auftraege import AGENT_AUFTRAEGE_ENABLED
@@ -81,10 +81,15 @@ class Nachfasser:
         self._coding_anschluss = coding_anschluss
         # Bewertungen durch MiroFish (core/ideen_bewertung_mirofish); in Tests eine Attrappe.
         self._mirofish_anschluss = mirofish_anschluss
+        # Baustufe B: Bereichs-Spuren beendeter Auftraege (core/bereichs_spur). Zeit der letzten
+        # gelungenen Abfrage und was schon geschrieben ist (Kennung, Status) -> Zeit.
+        self._spur_lief = False
+        self._spur_offen_seit: Optional[float] = None
+        self._spur_geschrieben: Dict[tuple, float] = {}
 
     def runde(self) -> Dict[str, int]:
         z = {"geprueft": 0, "bestaetigt": 0, "abgelehnt_pruefung": 0, "fortgesetzt": 0,
-             "abgelaufen": 0, "gemeldet": 0, "fehler": 0, "wartet": 0}
+             "abgelaufen": 0, "gemeldet": 0, "fehler": 0, "wartet": 0, "spuren": 0, "spuren_offen": 0}
         try:
             fertige = self.tabelle.zu_pruefen()
         except Exception:  # noqa: BLE001
@@ -122,7 +127,121 @@ class Nachfasser:
         except Exception:  # noqa: BLE001
             logger.exception("abgelaufene_markieren fehlgeschlagen")
             z["fehler"] += 1
+        self._spuren(z)
         return z
+
+    SPUR_START_ZURUECK_S = 3600      # beim Start des Prozesses: eine Stunde nachholen
+    SPUR_ZURUECK_S = 900             # jede Runde: die letzten 15 Minuten
+    SPUR_MAX_ZURUECK_S = 6 * 3600    # so weit reicht das Fenster nach einem langen Ausfall hoechstens
+    SPUR_LIMIT = 100
+
+    @staticmethod
+    def _spur_marke(a: dict) -> tuple:
+        """Woran der Nachfasser erkennt, dass eine Zeile schon als Spur geschrieben ist: Kennung,
+        Status und das Urteil der Pruefung. Kommt die Pruefung spaeter, aendert sich die Marke."""
+        p = a.get("pruefung") if isinstance(a.get("pruefung"), dict) else None
+        urteil = None if p is None else repr((p.get("verified"), p.get("rueckweg"), p.get("fortsetzung")))
+        return (a.get("id"), a.get("status"), urteil)
+
+    def _spuren(self, z: Dict[str, int]) -> None:
+        """Baustufe B: fuer jeden Auftrag mit Satz-Kennung, der sich zuletzt geaendert hat, die
+        Bereichs-Spur unter die Entscheidung seines Satzes schreiben (core/bereichs_spur.py).
+
+        EIN Durchgang am Ende der Runde statt je einer Stelle pro Weg: Auftraege entstehen und
+        enden hier, beim Ausfuehrer am PC, durch Ablauf der Frist oder in den Modulen fuer
+        Recherche, Coding und White Paper. Die Tabelle kennt sie alle. Nach
+        ``abgelaufene_markieren``, damit eben Abgelaufene dabei sind.
+
+        Das Fenster: jede Runde die letzten ``SPUR_ZURUECK_S``. Was schon geschrieben ist, erkennt
+        ``_spur_marke`` und wird uebersprungen. Scheitert das Lesen oder ein Schreiben, bleibt der
+        Anfang des Fensters stehen, bis eine Runde ganz gelingt (hoechstens ``SPUR_MAX_ZURUECK_S``).
+        Nach dem ersten Fehler hoert die Runde auf zu schreiben: haengt Neo4j, soll nicht jede
+        Zeile ihre eigene Zeitgrenze abwarten. Wirft nie.
+        """
+        if not hasattr(self.tabelle, "geaenderte_seit"):
+            return
+        graph = getattr(self.plan_executor, "_decision_graph", None)
+        if graph is None or not hasattr(graph, "upsert_bereichs_spur"):
+            return
+        from core import bereichs_spur
+
+        jetzt = float(self._jetzt())
+        seit = jetzt - (self.SPUR_ZURUECK_S if self._spur_lief else self.SPUR_START_ZURUECK_S)
+        if self._spur_offen_seit is not None:
+            seit = min(seit, self._spur_offen_seit)
+        seit = max(seit, jetzt - self.SPUR_MAX_ZURUECK_S)
+        self._spur_lief = True
+        try:
+            zeilen = self.tabelle.geaenderte_seit(
+                datetime.fromtimestamp(seit, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), limit=self.SPUR_LIMIT)
+        except Exception:  # noqa: BLE001
+            logger.exception("geaenderte_seit fehlgeschlagen")
+            z["fehler"] += 1
+            self._spur_offen_seit = seit
+            return
+        zeilen = [a for a in zeilen or [] if isinstance(a, dict)]
+        if len(zeilen) >= self.SPUR_LIMIT:
+            logger.warning("Bereichs-Spur: %d geaenderte Auftraege im Fenster, aeltere fehlen", len(zeilen))
+        try:
+            verbinden = getattr(graph, "wieder_verbinden", None)
+            if callable(verbinden):
+                verbinden()
+        except Exception:  # noqa: BLE001
+            pass
+        offen = False
+        for a in zeilen:
+            marke = self._spur_marke(a)
+            trace_id = a.get("trace_id")
+            if not a.get("id") or not isinstance(trace_id, str) or not trace_id:
+                continue
+            if marke in self._spur_geschrieben:
+                continue
+            try:
+                bestaetigt = graph.upsert_bereichs_spur(trace_id, self._spur_aus(a, bereichs_spur))
+                wartet = getattr(graph, "wartet_auf_neo4j", None)
+                if bestaetigt is False and callable(wartet) and wartet():
+                    # Nur im Spiegel dieses Prozesses, den niemand liest: gilt nicht als geschrieben.
+                    z["spuren_offen"] += 1
+                    offen = True
+                    break
+                self._spur_geschrieben[marke] = jetzt
+                z["spuren"] += 1
+            except Exception:  # noqa: BLE001 - bleibt offen und wird wieder versucht
+                logger.exception("Bereichs-Spur von Auftrag %s nicht geschrieben", a.get("id"))
+                z["fehler"] += 1
+                offen = True
+                break
+        self._spur_offen_seit = seit if offen else None
+        for marke, wann in list(self._spur_geschrieben.items()):
+            if jetzt - wann > self.SPUR_MAX_ZURUECK_S + self.SPUR_START_ZURUECK_S:
+                del self._spur_geschrieben[marke]
+
+    def _spur_aus(self, a: dict, bereichs_spur: Any) -> dict:
+        """Die Spur eines Auftrags. Schritte nur, wo der Bereich sie hat: ein Bauauftrag bekommt
+        die Stufen und die Zahlen der Aufgaben vom Coding-Dienst. Ist der Dienst nicht erreichbar,
+        bleibt es bei Stand und Ergebnis ("Schritte nicht gemeldet"). Der Bereich eines
+        Bauauftrags steht fest: seine Faehigkeit steht nicht im Verzeichnis der Bereiche."""
+        bereich = None
+        try:
+            from core import coding_auftrag
+
+            if a.get("capability") == coding_auftrag.EREIGNIS_START:
+                bereich = "coding"
+            uebergabe = a.get("uebergabe") if isinstance(a.get("uebergabe"), dict) else {}
+            daten = uebergabe.get("coding") if isinstance(uebergabe.get("coding"), dict) else {}
+            kennung = daten.get("auftrag")
+            if bereich == "coding" and isinstance(kennung, str) and coding_auftrag._KENNUNG.match(kennung):
+                status, stand = coding_auftrag.stand_abfragen(kennung)
+                if status == 200 and isinstance(stand, dict):
+                    try:
+                        status_a, aufgaben = coding_auftrag.aufgaben_abfragen(kennung)
+                    except Exception:  # noqa: BLE001 - die Stufen reichen auch ohne die Zahlen
+                        status_a, aufgaben = 0, None
+                    schritte = bereichs_spur.coding_schritte(stand, aufgaben if status_a == 200 else None)
+                    return bereichs_spur.aus_auftrag(a, bereich=bereich, schritte=schritte, quelle="coding_dienst")
+        except Exception as e:  # noqa: BLE001
+            logger.warning("Stufen des Coding-Auftrags %s nicht gelesen: %s", a.get("id"), type(e).__name__)
+        return bereichs_spur.aus_auftrag(a, bereich=bereich)
 
     def _recherchen(self, z: Dict[str, int]) -> None:
         """Laufende Recherchen: research_status fragen, Karte am Zustand pruefen, abschliessen.
