@@ -192,7 +192,8 @@ def aus_desktop(aufgabe: Any, *, mit_meldung: bool = False) -> Dict[str, Any]:
     Erfolg und Dauer. NICHT gelesen: der Auftragstext, der Blick und die ``angaben`` der
     Schritte (was getippt oder wohin geklickt wurde). Die ``meldung`` eines Schritts kann
     Programmnamen und Fenstertitel enthalten; sie kommt nur mit ``mit_meldung=True`` mit
-    (Vorgabe aus, bis der Betreiber entscheidet). Ohne ``schritte`` im Eintrag: nicht gemeldet."""
+    (der Plan-Ausfuehrer setzt es, solange ``BEREICHS_SPUR_DESKTOP_MELDUNG`` nicht ausschaltet;
+    Entscheidung des Betreibers, 01.12.2026). Ohne ``schritte`` im Eintrag: nicht gemeldet."""
     a = aufgabe if isinstance(aufgabe, dict) else {}
     zustand = a.get("zustand")
     stand = ("laeuft" if zustand == "laeuft" else "fertig" if zustand == "fertig"

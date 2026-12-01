@@ -905,7 +905,9 @@ class PlanExecutor:
         """Baustufe B: was die Desktop-Schleife getan hat, als Bereichs-Spur unter den Satz
         (core/bereichs_spur.aus_desktop). Die Schleife gibt den Eintrag des Aufgabenbuchs unter
         ``aufgabe`` mit; fehlt er, bleiben Stand und Ergebnis, ohne Schritte. Meldungen der
-        Schritte nur mit ``BEREICHS_SPUR_DESKTOP_MELDUNG=1``. Wartet hoechstens die Frist von
+        Schritte werden mitgespeichert (Entscheidung des Betreibers, 01.12.2026; sie koennen
+        Programmnamen und Fenstertitel tragen und gehen nur in die lokale Ansicht).
+        ``BEREICHS_SPUR_DESKTOP_MELDUNG=0`` schaltet das aus. Wartet hoechstens die Frist von
         ``bereichs_spur.melden`` und wirft nie."""
         try:
             from collections.abc import Mapping
@@ -916,9 +918,10 @@ class PlanExecutor:
             if not isinstance(buch, Mapping):
                 buch = {"id": abschluss.get("task_id"), "zustand": abschluss.get("zustand"),
                         "ergebnis": abschluss.get("ergebnis")}
-            # Nur ein klares Ja schaltet ein; alles andere (auch "off", "aus", ein Tippfehler) bleibt aus.
-            mit_meldung = os.environ.get("BEREICHS_SPUR_DESKTOP_MELDUNG", "").strip().lower() in (
-                "1", "true", "ja", "an", "on", "yes")
+            # Ohne Einstellung an. Gesetzt gilt nur ein klares Ja; alles andere (auch "off", "aus",
+            # ein Tippfehler) schaltet aus.
+            schalter = os.environ.get("BEREICHS_SPUR_DESKTOP_MELDUNG", "").strip().lower()
+            mit_meldung = schalter in ("", "1", "true", "ja", "an", "on", "yes")
             _bs.melden(getattr(self, "_decision_graph", None), trace_id,
                        _bs.aus_desktop(dict(buch), mit_meldung=mit_meldung))
         except Exception as e:  # noqa: BLE001

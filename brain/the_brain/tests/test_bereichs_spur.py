@@ -535,7 +535,9 @@ def test_desktop_ende_schreibt_die_spur_mit_den_schritten_des_buchs(graph, tmp_p
     assert frist.warten(2)
     (s,) = graph.bereichs_spuren("a0000004")
     assert s["auftrag_id"] == "dt-1" and [x["art"] for x in s["schritte"]] == ["fenster_holen", "klick"]
-    assert all(x["meldung"] is None for x in s["schritte"])              # Vorgabe: keine Meldungen
+    # Vorgabe seit der Entscheidung des Betreibers vom 01.12.2026: die Meldungen werden gespeichert.
+    assert [x["meldung"] for x in s["schritte"]] == ["erfundene Meldung mit Titel", "erfundene Meldung"]
+    assert "angaben" not in json.dumps(s, ensure_ascii=False) and "erfundene Aufgabe" not in json.dumps(s, ensure_ascii=False)
 
 
 def test_desktop_ende_mit_schalter_speichert_die_meldungen(graph, tmp_path, monkeypatch):
@@ -548,12 +550,18 @@ def test_desktop_ende_mit_schalter_speichert_die_meldungen(graph, tmp_path, monk
     assert graph.bereichs_spuren("a0000004")[0]["schritte"][1]["meldung"] == "erfundene Meldung"
 
 
-@pytest.mark.parametrize("wert, an", [("1", True), ("true", True), ("ja", True), ("AN", True), ("on", True),
-                                      ("0", False), ("", False), ("FALSE", False), ("off", False), ("aus", False),
+@pytest.mark.parametrize("wert, an", [(None, True), ("", True), ("  ", True),
+                                      ("1", True), ("true", True), ("ja", True), ("AN", True), ("on", True),
+                                      ("0", False), ("FALSE", False), ("off", False), ("aus", False),
                                       ("no", False), ("nein", False), ("irgendwas", False)])
-def test_der_schalter_fuer_desktop_meldungen_geht_nur_mit_einem_klaren_ja_an(graph, tmp_path, monkeypatch, wert, an):
-    """Vorher schalteten "off", "aus", "no" und "FALSE" die Meldungen EIN. Sie koennen Fenstertitel tragen."""
-    monkeypatch.setenv("BEREICHS_SPUR_DESKTOP_MELDUNG", wert)
+def test_der_schalter_fuer_desktop_meldungen(graph, tmp_path, monkeypatch, wert, an):
+    """Ohne Einstellung werden die Meldungen gespeichert (Entscheidung des Betreibers, 01.12.2026).
+    Gesetzt gilt nur ein klares Ja; "off", "aus", "no", "FALSE" und jeder Tippfehler schalten aus -
+    die Meldungen koennen Fenstertitel tragen."""
+    if wert is None:
+        monkeypatch.delenv("BEREICHS_SPUR_DESKTOP_MELDUNG", raising=False)
+    else:
+        monkeypatch.setenv("BEREICHS_SPUR_DESKTOP_MELDUNG", wert)
     pe = PlanExecutor(kg=SimpleNamespace(client=object()), recorder=PlanRecorder(path=tmp_path / "plaene.jsonl"))
     pe.attach_decision_graph(graph)
     pe._desktop_ende({"plan_id": "fenster-1-1", "trace_id": "a0000004"}, SimpleNamespace(capability="x"))(
