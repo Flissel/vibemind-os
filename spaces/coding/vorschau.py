@@ -306,6 +306,9 @@ def befehl(ordner: Path, auftrag_id: Optional[str] = None) -> List[str]:
         "-v", f"{ordner}:/workspace/app", "-w", "/workspace/app",
         "-p", f"127.0.0.1:{vnc}:6090", "-p", f"127.0.0.1:{app}:3100",
         "-e", "ENABLE_VNC=true", "-e", "NOVNC_PORT=6090", "-e", "PREVIEW_MODE=auto", "-e", "MAX_FIX_ATTEMPTS=1",
+        # Die Engine-Aufgabe laesst die App auf process.env.PORT lauschen (Vorgabe 3000); Vorschau und App-Tester
+        # erwarten sie auf 3100.
+        "-e", "PORT=3100",
         IMAGE,
     ]
 
@@ -346,6 +349,9 @@ def befehl_vm(auftrag_id: Optional[str]) -> List[str]:
         "-v", f"{VOLUME}:{APP}", "-w", APP,
         "-p", _bindung("127.0.0.1", vnc, 6090), "-p", _bindung("127.0.0.1", app, 3100),
         "-e", "ENABLE_VNC=true", "-e", "NOVNC_PORT=6090", "-e", "PREVIEW_MODE=auto", "-e", "MAX_FIX_ATTEMPTS=1",
+        # Die Engine-Aufgabe laesst die App auf process.env.PORT lauschen (Vorgabe 3000); Vorschau und App-Tester
+        # erwarten sie auf 3100.
+        "-e", "PORT=3100",
         *cdp,
         IMAGE,
     ]
