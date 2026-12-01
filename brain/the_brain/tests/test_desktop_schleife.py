@@ -2700,3 +2700,80 @@ def test_innerhalb_einer_aufgabe_wird_nur_einmal_geleert(monkeypatch):
     # eine neue Aufgabe bekommt neue Bindungen und leert wieder
     antworten.append({"ok": True, "result": {"response": "drei", "tool_calls": [], "stream": True}})
     assert anschluss(tagesrest=lambda: 5, laufzeit=None)["agent"]("c") == "drei" and len(geleert) == 2
+
+
+# ── Obergrenze in Modellaufrufen statt in Runden (gemessen 01.12.2026: 3 Buchungen bei 2 Runden) ──
+
+
+class _Waechter:
+    """Tagesrest wie am Budget-Waechter: sinkt mit jedem Modellaufruf, auch mit zusaetzlichen."""
+
+    def __init__(self, rest=30, je_lauf=1):
+        self.rest, self.je_lauf = rest, je_lauf
+
+    def __call__(self):
+        return self.rest
+
+    def agent(self, antworten):
+        folge = list(antworten)
+
+        def frage(nachricht):
+            self.rest -= self.je_lauf   # OpenFang hat fuer diesen einen Lauf je_lauf Aufrufe gebucht
+            return folge.pop(0)
+
+        return frage
+
+
+def test_ein_aufruf_je_runde_laeuft_wie_bisher_bis_zur_rundengrenze(echt):
+    waechter = _Waechter()
+    kennung = echt.start()
+    warten = [j(aktion="wait", seconds=0, warum="x")] * 6
+    ergebnis = echt.lauf(kennung, waechter.agent(warten), budget_rest=waechter, max_runden=3)
+    assert (ergebnis["grund"], ergebnis["agentenlaeufe"], ergebnis["aufrufe"]) == ("rundengrenze", 3, 3)
+
+
+def test_bucht_openfang_je_lauf_zwei_aufrufe_endet_die_aufgabe_an_der_aufrufgrenze(echt):
+    """Runden zaehlen reicht nicht: Mit einem Neuversuch je Lauf waeren es sonst doppelt so viele Aufrufe."""
+    waechter = _Waechter(je_lauf=2)
+    kennung = echt.start()
+    warten = [j(aktion="wait", seconds=0, warum="x")] * 6
+    ergebnis = echt.lauf(kennung, waechter.agent(warten), budget_rest=waechter, max_runden=4)
+    assert (ergebnis["zustand"], ergebnis["grund"]) == ("fehlgeschlagen", "aufrufgrenze")
+    assert (ergebnis["agentenlaeufe"], ergebnis["aufrufe"]) == (2, 4)      # nach 2 Runden sind die 4 Aufrufe verbraucht
+    assert ergebnis["ergebnis"] == ("Die Aufrufgrenze dieser Aufgabe ist erreicht (4 von 4 Modellaufrufen in 2 Runden); "
+                                    "es wurde nicht weiter gefragt.")
+    assert echt.buch(kennung)["zustand"] == "fehlgeschlagen"
+
+
+def test_eine_eigene_aufrufgrenze_gilt_unabhaengig_von_der_rundenzahl(echt):
+    waechter = _Waechter()
+    kennung = echt.start()
+    warten = [j(aktion="wait", seconds=0, warum="x")] * 8
+    ergebnis = echt.lauf(kennung, waechter.agent(warten), budget_rest=waechter, max_runden=8, max_aufrufe=2)
+    assert (ergebnis["grund"], ergebnis["agentenlaeufe"], ergebnis["aufrufe"]) == ("aufrufgrenze", 2, 2)
+    # hoechstens um die zusaetzlichen Aufrufe EINES Laufs darueber: mit Grenze 3 und zwei Aufrufen je Lauf sind es 4
+    waechter = _Waechter(je_lauf=2)
+    zweite = echt.start()
+    ergebnis = echt.lauf(zweite, waechter.agent(warten), budget_rest=waechter, max_runden=8, max_aufrufe=3)
+    assert (ergebnis["grund"], ergebnis["aufrufe"]) == ("aufrufgrenze", 4)
+
+
+def test_das_ergebnis_nennt_die_aufrufe_auch_bei_gewoehnlichem_ende(echt):
+    waechter = _Waechter(je_lauf=2)
+    kennung = echt.start()
+    ergebnis = echt.lauf(kennung, waechter.agent([j(aktion="fertig", ergebnis="Fertig.")]), budget_rest=waechter)
+    assert (ergebnis["grund"], ergebnis["agentenlaeufe"], ergebnis["aufrufe"]) == ("agent_meldet_fertig", 1, 2)
+
+
+def test_ist_der_waechter_am_ende_nicht_lesbar_fehlt_nur_die_zahl(echt):
+    kennung = echt.start()
+    zustand = {"n": 0}
+
+    def rest():
+        zustand["n"] += 1
+        if zustand["n"] > 2:
+            raise RuntimeError("Waechter weg")
+        return 30
+
+    ergebnis = echt.lauf(kennung, echt.agent_mit(j(aktion="fertig", ergebnis="Fertig.")), budget_rest=rest)
+    assert ergebnis["grund"] == "agent_meldet_fertig" and ergebnis["aufrufe"] is None
