@@ -95,6 +95,9 @@ def _nachricht(auftrag: Dict[str, Any], runde: int, rote: List[str]) -> str:
     zeilen.append(f"Du hast hoechstens {hand_grenze()} Werkzeugaufrufe; teile sie auf alle Funktionen auf. Auswahllisten "
                   "bedienst du mit auswaehlen. Den Befund kannst du auch danach noch abgeben; was du nicht pruefen "
                   "konntest, ist rot.")
+    zeilen.append("Den Server kannst du nicht neu starten. Verlangt die Aufgabe, dass Daten einen Neustart ueberstehen, "
+                  "pruefe, dass sie ein Neuladen der Seite ueberstehen, und werte die Funktion danach. Fuer einen Download "
+                  "genuegt, dass die Schnittstelle dahinter die verlangten Daten liefert (oeffnen und Text lesen).")
     zeilen.append("Gib am Ende genau einmal den Befund mit befund_abgeben ab, mit Beleg (Schritte und Screenshot) "
                   "fuer jede bestandene Funktion.")
     return "\n".join(zeilen)
