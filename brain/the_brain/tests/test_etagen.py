@@ -7,6 +7,7 @@ Was nur in der laufenden App pruefbar ist (Bild, Speicher des Grafikkontexts), s
 """
 from __future__ import annotations
 
+import re
 import shutil
 import subprocess
 import sys
@@ -307,20 +308,55 @@ def test_die_ansicht_verwirft_veraltete_antworten_und_zeigt_bei_fehlern_keine_al
     assert "z.baumSpur = null" in baum                               # gescheitertes Laden wird nicht gemerkt
 
 
-def test_die_saetze_zu_den_sammlungen_stehen_in_der_seite():
-    """Vom Betreiber am 01.12.2026 freigegeben. Jede Sammlung des Gedaechtnisses hat einen Satz."""
+# Die Saetze, die der Betreiber fuer die Tabelle der Wissens-Sammlungen freigegeben hat (01.12.2026,
+# zwoelf auf einmal, ideen_karten einzeln am selben Tag). Ein neuer Satz kommt erst hierher, wenn er
+# freigegeben ist; bis dahin zeigt die Seite fuer die Sammlung "noch nicht beschrieben".
+FREIGEGEBENE_SAETZE = {
+    "episodic": "Was das Gehirn erlebt hat: Gedanken, Antworten und je ausgeführtem Plan eine Zusammenfassung.",
+    "semantic": "Was das Gehirn weiß: einzelne Fakten und Begriffe.",
+    "procedural": "Was das Gehirn tun kann: die Bereiche und die Arten von Ereignissen.",
+    "state": "Momentaufnahmen des inneren Zustands des Gehirns.",
+    "artifacts": "Dinge von außen, auf die es verweist: Bubbles, Ideen und Wissensdokumente.",
+    "aggregated": "Themen, Befunde und Entscheidungen, die aus Gesprächen verdichtet wurden.",
+    "mirofish": "Spiegel der Einträge aus MiroFish, nur zum Lesen.",
+    "decisions": "Frühere Pläne mit ihrem Ausgang, um ähnliche Fälle wiederzufinden.",
+    "self": "Das Selbstbild: je Art von Satz und Fähigkeit, wie oft sie gelang.",
+    "episodic_archive": "Ältere Erlebnisse, aus der normalen Suche herausgenommen, nicht gelöscht.",
+    "semantic_archive": "Älteres Wissen, aus der normalen Suche herausgenommen, nicht gelöscht.",
+    "execlog": "Das Ausführungsprotokoll: je Schritt, was behauptet und was geprüft wurde.",
+    "ideen_karten": "Die Texte der Ideen-Karten für die Suche nach Bedeutung. Nur diese Suche liest sie.",
+}
+
+
+def _tabelle_der_sammlungen() -> str:
+    seite = SEITE.read_text(encoding="utf-8")
+    return seite[seite.index("const WS_SAMMLUNGEN = {"): seite.index("async function wsKgSammlungenLaden")]
+
+
+def test_die_freigegebenen_saetze_stehen_woertlich_in_der_seite():
+    tabelle = _tabelle_der_sammlungen()
+    for name, satz in FREIGEGEBENE_SAETZE.items():
+        assert f"    {name}: '{satz}'," in tabelle, name
+
+
+def test_in_der_tabelle_steht_kein_satz_der_nicht_freigegeben_ist():
+    """Wer einen Satz in die Seite schreibt, muss ihn auch hier eintragen. Das ist der Moment, in dem
+    die Freigabe des Betreibers gefragt ist."""
+    eintraege = re.findall(r"^    (\w+): '", _tabelle_der_sammlungen(), flags=re.MULTILINE)
+    assert sorted(eintraege) == sorted(FREIGEGEBENE_SAETZE)
+    assert "nicht vom Betreiber freigegeben" not in _tabelle_der_sammlungen()
+
+
+def test_eine_neue_sammlung_braucht_keinen_satz():
+    """Bis 01.12.2026 verlangte dieser Test fuer JEDE Sammlung einen Eintrag. Eine neue Sammlung
+    (ideen_karten) erzwang so einen Satz, den der Betreiber nicht gesehen hatte. Die Seite hat dafuer
+    den Platzhalter; der Test verlangt nur noch, dass es ihn gibt."""
     from core.qdrant_kg import COLLECTIONS
 
     seite = SEITE.read_text(encoding="utf-8")
-    tabelle = seite[seite.index("const WS_SAMMLUNGEN = {"): seite.index("async function wsKgSammlungenLaden")]
-    for name in list(COLLECTIONS) + ["execlog"]:
-        assert f"    {name}: '" in tabelle, name
-    for satz in ("Was das Gehirn erlebt hat: Gedanken, Antworten und je ausgeführtem Plan eine Zusammenfassung.",
-                 "Das Selbstbild: je Art von Satz und Fähigkeit, wie oft sie gelang.",
-                 "Ältere Erlebnisse, aus der normalen Suche herausgenommen, nicht gelöscht.",
-                 "Das Ausführungsprotokoll: je Schritt, was behauptet und was geprüft wurde."):
-        assert satz in tabelle, satz
-    assert "noch nicht beschrieben" in seite          # der Platzhalter bleibt fuer neue Sammlungen
+    assert "WS_SAMMLUNGEN[name] || 'noch nicht beschrieben'" in seite
+    # Jeder freigegebene Name ist eine echte Sammlung (oder das Ausfuehrungsprotokoll); kein Satz haengt in der Luft.
+    assert set(FREIGEGEBENE_SAETZE) <= set(COLLECTIONS) | {"execlog"}
 
 
 def test_die_flache_ansicht_beginnt_unter_der_leiste():
