@@ -112,10 +112,13 @@ def befehl_bauen(kennung: str, marke: str) -> List[str]:
 
 
 def befehl_anlegen(kennung: str, marke: str, adresse: str, port: int) -> List[str]:
+    """Gehaerteter Container im eigenen Netz seines Platzes (``custom-platz-<port>``, legt der Betreiber mit
+    Firewall-Regel an), nie im Standardnetz von Docker; danach kommt er zusaetzlich ins Netz ``custom-spaces``."""
     k, m, a, p = _kennung(kennung), _marke(marke), _adresse(adresse), _port(port)
     return _ssh(
         f"docker create --name custom-{k} --restart unless-stopped --memory 256m --memory-swap 256m --cpus 0.5 "
-        f"--cap-drop ALL --security-opt no-new-privileges --read-only --tmpfs /tmp --network bridge "
+        f"--pids-limit 200 --cap-drop ALL --security-opt no-new-privileges --read-only --tmpfs /tmp "
+        f"--log-opt max-size=10m --log-opt max-file=3 --network custom-platz-{p} "
         f"-p {a}:{p}:3100 -v custom-{k}-daten:/data --env-file {_ENV_ORDNER}/{k}.env "
         f"--label vibemind.custom={k} --label vibemind.marke={m} custom-space/{k}:{m}")
 

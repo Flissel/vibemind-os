@@ -38,11 +38,14 @@ def test_befehl_anlegen_ist_gehaertet_und_bindet_nur_an_die_genannte_adresse(vm)
     assert len(argv) == 8
     text = argv[-1]
     for teil in ("--memory 256m", "--memory-swap 256m", "--cap-drop ALL", "--security-opt no-new-privileges",
-                 "--read-only", "--tmpfs /tmp", "--network bridge", "-p 100.64.0.1:6201:3100",
+                 "--read-only", "--tmpfs /tmp", "--network custom-platz-6201", "-p 100.64.0.1:6201:3100",
+                 "--pids-limit 200", "--log-opt max-size=10m", "--log-opt max-file=3",
                  "-v custom-notizen-daten:/data", "--env-file /home/debian/custom-spaces/notizen.env",
                  "--restart unless-stopped", "custom-space/notizen:v1"):
         assert teil in text
     assert "0.0.0.0" not in text and "--privileged" not in text and " -e " not in text
+    assert "bridge" not in text      # nie das Standardnetz von Docker: jeder Platz hat sein eigenes Netz
+    assert "--network custom-platz-6203" in custom_laufzeit.befehl_anlegen("notizen", "v1", "100.64.0.1", 6203)[-1]
 
 
 @pytest.mark.parametrize("kennung,marke,adresse,port", [
@@ -179,7 +182,8 @@ def test_antwortet_ruft_die_geprueften_werte_ab_und_versucht_einmal_bei_null() -
 def test_anlegen_ist_wortgleich_der_text_aus_dem_brief(vm) -> None:
     assert custom_laufzeit.befehl_anlegen("notizen", "v1", "100.64.0.1", 6201)[-1] == (
         "docker create --name custom-notizen --restart unless-stopped --memory 256m --memory-swap 256m --cpus 0.5 "
-        "--cap-drop ALL --security-opt no-new-privileges --read-only --tmpfs /tmp --network bridge "
+        "--pids-limit 200 --cap-drop ALL --security-opt no-new-privileges --read-only --tmpfs /tmp "
+        "--log-opt max-size=10m --log-opt max-file=3 --network custom-platz-6201 "
         "-p 100.64.0.1:6201:3100 -v custom-notizen-daten:/data --env-file /home/debian/custom-spaces/notizen.env "
         "--label vibemind.custom=notizen --label vibemind.marke=v1 custom-space/notizen:v1")
 
