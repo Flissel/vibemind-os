@@ -272,6 +272,59 @@ class DesktopMcpServerTests(unittest.TestCase):
         buch = json.loads(Path(self.ordner.name, f"{kennung}.json").read_text(encoding="utf-8"))
         self.assertNotIn("not_aus", buch)
 
+    # ── Ausgang eines Tipp-Schritts (Lauf 51) ────────────────────────────────────────────────────
+
+    def _tippen_mit(self, antwort):
+        os.environ["VIBEMIND_DESKTOP_AUSFUEHREN"] = "1"
+        kennung = self.start()
+        self.http.stop()
+
+        def dienst(method, pfad, body=None, *, timeout):
+            return antwort if method == "POST" else {"success": True}
+
+        try:
+            with mock.patch.object(self.server, "_http", side_effect=dienst):
+                return self.server.call_tool(
+                    "desktop_task_step", {"task_id": kennung, "action": "type", "text": "hallo"})["schritt"]
+        finally:
+            self.http.start()
+
+    def test_a_type_step_says_that_the_text_arrived(self) -> None:
+        schritt = self._tippen_mit({"success": True, "sent": True, "arrived": True})
+        self.assertEqual((schritt["ok"], schritt["echt"], schritt["meldung"]), (True, True, self.server.TIPP_ANGEKOMMEN))
+
+    def test_a_type_step_without_a_text_field_is_failed_and_not_real(self) -> None:
+        for fehler in ("kein_textziel", "kennwortfeld", "ziel_nicht_pruefbar"):
+            schritt = self._tippen_mit({"success": False, "sent": False, "error": fehler})
+            self.assertEqual((schritt["ok"], schritt["echt"]), (False, False), fehler)
+            self.assertTrue(schritt["meldung"].startswith(fehler + ": "), schritt["meldung"])
+            Path(self.ordner.name).joinpath(self.server.aufgaben.letzte()["id"] + ".json").unlink()
+
+    def test_a_type_step_that_did_not_arrive_is_failed_but_real(self) -> None:
+        schritt = self._tippen_mit({"success": False, "sent": True, "arrived": False, "error": "nicht_angekommen"})
+        self.assertEqual((schritt["ok"], schritt["echt"]), (False, True))
+        self.assertTrue(schritt["meldung"].startswith("nicht_angekommen: "))
+
+    def test_a_type_step_on_a_field_that_hides_its_text_is_marked(self) -> None:
+        schritt = self._tippen_mit({"success": True, "sent": True, "arrived": None})
+        self.assertEqual((schritt["ok"], schritt["meldung"]), (True, self.server.TIPP_NICHT_LESBAR))
+
+    def test_a_type_step_against_an_old_service_is_marked_as_unchecked(self) -> None:
+        # Der Desktop-Dienst wird getrennt ausgerollt: ohne "arrived" hat er blind getippt.
+        schritt = self._tippen_mit({"success": True})
+        self.assertEqual((schritt["ok"], schritt["echt"], schritt["meldung"]), (True, True, self.server.TIPP_UNGEPRUEFT))
+
+    def test_the_element_with_the_keyboard_focus_is_marked(self) -> None:
+        self.http.stop()
+        rand = {"left": 0, "top": 0, "width": 40, "height": 20}
+        elemente = [{"name": "Reiter", "control_type": "TabItemControl", "bounds": rand, "has_keyboard_focus": False},
+                    {"name": "Textbereich", "control_type": "DocumentControl", "bounds": rand, "has_keyboard_focus": True}]
+        with mock.patch.object(self.server, "_http",
+                               return_value={"success": True, "window": {"title": "Notizen"}, "elements": elemente}):
+            ergebnis = self.server.call_tool("desktop_elements", {})
+        self.http.start()
+        self.assertEqual([(e["typ"], e.get("fokus")) for e in ergebnis["elemente"]], [("TabItem", None), ("Document", True)])
+
     def test_dry_steps_are_marked_as_not_real(self) -> None:
         kennung = self.start()
         schritt = self.server.call_tool("desktop_task_step", {"task_id": kennung, "action": "key", "key": "enter"})["schritt"]

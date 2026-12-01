@@ -117,6 +117,8 @@ TIPPEN_OHNE_WIRKUNG_HINWEIS = (
     "Ziel angeklickt hast, oder brich ab.")
 TIPPEN_OHNE_WIRKUNG_TEXT = ("Der getippte Text ist am Bildschirm nicht angekommen; "
                             "ohne sichtbare Wirkung wird nicht weiter getippt.")
+KEIN_TEXTZIEL_HINWEIS = ("Getippt wurde nichts: Kein Textfeld hatte den Fokus. "
+                         "Klicke zuerst das Textfeld aus der Liste ELEMENTE an")
 BLIND_NACH_TIPPEN = ("type", "key", "hotkey")
 
 
@@ -374,7 +376,21 @@ def fuehre_aufgabe(
                 trocken = True
             geplant.append(_in_worten(aktion["schritt"], _element_name(aktion["schritt"], elemente)))
             if schritt.get("ok") is False:
-                return abschluss("fehlgeschlagen", "schritt_fehlgeschlagen", str(schritt.get("meldung") or ""))
+                meldung = str(schritt.get("meldung") or "")
+                if meldung.startswith("nicht_angekommen"):
+                    # Gesendet, aber der Text des Feldes ist unveraendert: nicht noch einmal versuchen.
+                    return abschluss("fehlgeschlagen", "tippen_ohne_wirkung", TIPPEN_OHNE_WIRKUNG_TEXT)
+                if meldung.startswith("kein_textziel"):
+                    # Nichts wurde gesendet. Der Agent darf das Textfeld anklicken und es dann noch
+                    # einmal versuchen; das zaehlt wie ein abgelehnter Vorschlag.
+                    ablehnungen += 1
+                    vorher = None
+                    abgelehnt = KEIN_TEXTZIEL_HINWEIS
+                    if ablehnungen >= MAX_ABLEHNUNGEN:
+                        return abschluss("fehlgeschlagen", "kein_textziel",
+                                         "Kein Textfeld hatte den Fokus; es wurde nichts getippt.")
+                    continue
+                return abschluss("fehlgeschlagen", "schritt_fehlgeschlagen", meldung)
             # Eine Auswahl ist kein Vorlauf fuer Enter/Leertaste: sonst oeffnete Enter, was nur
             # ausgewaehlt werden sollte, ohne dass der Satz ein Ausloesen pruefbar verlangt.
             vorher = "auswahl" if aktion.get("auswahl") else aktion["schritt"]["action"]

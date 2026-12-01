@@ -2276,3 +2276,66 @@ def test_ohne_gelesenen_text_wird_die_wirkung_nicht_beurteilt(echt):
         j(aktion="fertig", ergebnis="Geschrieben."),
     ))
     assert ergebnis["grund"] == "agent_meldet_fertig" and len(echt.dienst_aufrufe) == 2
+
+
+# ── Tippen nur mit gesichertem Ziel (Koordination nach Lauf 51) ──────────────────────────────────
+
+
+def _dienst_mit_tipp_antwort(echt, monkeypatch, antworten):
+    """Der Desktop-Dienst beantwortet /api/mcp/type der Reihe nach mit diesen Antworten."""
+    dienst = echt.server._http
+    folge = list(antworten)
+
+    def mit_antwort(method, pfad, body=None, *, timeout):
+        ergebnis = dienst(method, pfad, body, timeout=timeout)
+        if method == "POST" and pfad == "/api/mcp/type":
+            return folge.pop(0)
+        return ergebnis
+
+    monkeypatch.setattr(echt.server, "_http", mit_antwort)
+
+
+def test_tippen_ohne_textfeld_im_fokus_der_agent_darf_klicken_und_es_neu_versuchen(echt, monkeypatch):
+    from core.desktop_schleife import KEIN_TEXTZIEL_HINWEIS
+    _dienst_mit_tipp_antwort(echt, monkeypatch, [
+        {"success": False, "sent": False, "error": "kein_textziel"},
+        {"success": True, "sent": True, "arrived": True},
+    ])
+    kennung = echt.start()
+    ergebnis = echt.lauf(kennung, echt.agent_mit(
+        j(aktion="type", text="Hallo Welt", warum="Text schreiben"),
+        j(aktion="click", x=100, y=200, ziel="Editor", warum="Textfeld anklicken"),
+        j(aktion="type", text="Hallo Welt", warum="Text schreiben"),
+        j(aktion="fertig", ergebnis="Geschrieben."),
+    ))
+    assert (ergebnis["zustand"], ergebnis["grund"]) == ("fertig", "agent_meldet_fertig")
+    assert KEIN_TEXTZIEL_HINWEIS in echt.fragen[1] and KEIN_TEXTZIEL_HINWEIS not in echt.fragen[2]
+    schritte = echt.buch(kennung)["schritte"]
+    assert [(s["art"], s["ok"], s["echt"]) for s in schritte] == [
+        ("type", False, False), ("click", True, True), ("type", True, True)]
+    assert schritte[0]["meldung"].startswith("kein_textziel") and schritte[2]["meldung"] == echt.server.TIPP_ANGEKOMMEN
+
+
+def test_zweimal_kein_textfeld_beendet_die_aufgabe(echt, monkeypatch):
+    _dienst_mit_tipp_antwort(echt, monkeypatch, [{"success": False, "sent": False, "error": "kein_textziel"}] * 2)
+    kennung = echt.start()
+    ergebnis = echt.lauf(kennung, echt.agent_mit(
+        j(aktion="type", text="Hallo Welt", warum="Text schreiben"),
+        j(aktion="type", text="Hallo Welt", warum="noch einmal"),
+    ))
+    assert (ergebnis["zustand"], ergebnis["grund"], ergebnis["agentenlaeufe"]) == ("fehlgeschlagen", "kein_textziel", 2)
+
+
+def test_gesendet_aber_nicht_angekommen_beendet_die_aufgabe_sofort(echt, monkeypatch):
+    _dienst_mit_tipp_antwort(echt, monkeypatch, [{"success": False, "sent": True, "arrived": False, "error": "nicht_angekommen"}])
+    kennung = echt.start()
+    ergebnis = echt.lauf(kennung, echt.agent_mit(j(aktion="type", text="Hallo Welt", warum="Text schreiben")))
+    assert (ergebnis["zustand"], ergebnis["grund"], ergebnis["agentenlaeufe"]) == ("fehlgeschlagen", "tippen_ohne_wirkung", 1)
+    schritt = echt.buch(kennung)["schritte"][0]
+    assert (schritt["ok"], schritt["echt"]) == (False, True) and schritt["meldung"].startswith("nicht_angekommen")
+
+
+def test_die_anweisung_sagt_wohin_getippt_wird():
+    from core.desktop_schleife_contract import ANWEISUNG
+    assert 'Getippt wird in das Element mit "fokus":true' in ANWEISUNG
+    assert "klicke zuerst das Textfeld an" in ANWEISUNG

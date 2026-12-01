@@ -409,6 +409,9 @@ def _elements() -> dict[str, Any]:
         # Nur wo der Dienst den Auswahlzustand kennt (SelectionItemPattern); sonst fehlt das Feld.
         if isinstance(roh.get("is_selected"), bool):
             eintrag["ausgewaehlt"] = roh["is_selected"]
+        # Wohin Tippen gerade ginge. Nur am Element mit Fokus, damit die Liste klein bleibt.
+        if roh.get("has_keyboard_focus") is True:
+            eintrag["fokus"] = True
         elemente.append(eintrag)
     sichtbar, _ = _sichtbare_fenster()
     return {
@@ -696,6 +699,35 @@ def _schritt_auftrag(arguments: Mapping[str, Any]) -> tuple[str, dict[str, Any],
     raise ToolError("eingabe_ungueltig: action muss eine von " + ", ".join(ARTEN) + " sein")
 
 
+# Ausgang eines Tipp-Schritts (Lauf 51: zwei Schritte "ok/ausgefuehrt", nichts kam an). Der
+# Desktop-Dienst tippt nur noch in ein geprueftes Textfeld und sagt, ob der Text angekommen ist.
+TIPP_FEHLER = {
+    "kein_textziel": "kein_textziel: kein Textfeld hat den Fokus; nichts gesendet",
+    "kennwortfeld": "kennwortfeld: der Fokus liegt in einem Kennwortfeld; nichts gesendet",
+    "ziel_nicht_pruefbar": "ziel_nicht_pruefbar: der Fokus ist nicht lesbar; nichts gesendet",
+    "nicht_angekommen": "nicht_angekommen: gesendet, aber der Text des Feldes ist unverändert",
+}
+TIPP_UNGEPRUEFT = "ausgeführt, Wirkung ungeprüft: der Desktop-Dienst prüft das Ziel nicht"
+TIPP_NICHT_LESBAR = "ausgeführt, Wirkung nicht lesbar: das Feld zeigt seinen Text nicht"
+TIPP_ANGEKOMMEN = "ausgeführt: Text im Feld angekommen"
+
+
+def _tipp_ausgang(antwort: Mapping[str, Any], ok: bool, meldung: str) -> tuple[bool, str]:
+    """(echt, meldung) eines Tipp-Schritts aus der Antwort des Desktop-Dienstes.
+
+    ``echt`` ist False, wenn der Dienst ausdruecklich nichts gesendet hat. Ein aelterer Dienst
+    ohne das Feld ``arrived`` hat blind getippt: Das steht dann in der Meldung.
+    """
+    echt = antwort.get("sent") is not False
+    if not ok:
+        return echt, TIPP_FEHLER.get(str(antwort.get("error")), meldung)
+    if "arrived" not in antwort:
+        return echt, TIPP_UNGEPRUEFT
+    if antwort.get("arrived") is True:
+        return echt, TIPP_ANGEKOMMEN
+    return echt, TIPP_NICHT_LESBAR
+
+
 SCHRITT_GESPERRT = ("Das aktive Fenster steht auf der Sperrliste (Kennwort, Bank, Anmeldung, privat oder eine "
                     "Datei mit Zugangsdaten); dort wird nichts geklickt und nichts getippt.")
 
@@ -750,6 +782,8 @@ def _task_step(arguments: Mapping[str, Any]) -> dict[str, Any]:
             ok = isinstance(antwort, Mapping) and antwort.get("success") is True
             if not ok:
                 meldung = "der Desktop-Dienst meldet keinen Erfolg"
+            if art == "type" and isinstance(antwort, Mapping):
+                echt, meldung = _tipp_ausgang(antwort, ok, meldung)
     except ToolError as exc:
         ok, meldung = False, str(exc)
     schritt = aufgaben.schritt_abschliessen(
