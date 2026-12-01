@@ -918,7 +918,10 @@ class PlanExecutor:
 
             ziel_text = hop.execution_target if isinstance(hop.execution_target, str) else ""
             faehigkeit = _cs.faehigkeit(hop.capability)
-            if faehigkeit is None and not ziel_text.startswith(_cs.ZIEL_ART + ":"):
+            # Auch ein unbekannter Name, der mit "custom." beginnt, bekommt die Ablehnung unten:
+            # sonst liesse sich an der Fehlermeldung ablesen, welche Custom Spaces es gibt.
+            if (faehigkeit is None and not ziel_text.startswith(_cs.ZIEL_ART + ":")
+                    and not _cs.sieht_aus_wie_custom(hop.capability)):
                 return None
         except Exception:  # noqa: BLE001 - ein Fehler hier darf keinen anderen Schritt stoeren
             return None

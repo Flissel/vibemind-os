@@ -39,6 +39,13 @@ class _Attrappe:
                 "elapsed_s": 0.0, "target": self.ziele[-1], "retryable": False}
 
 
+@pytest.fixture(autouse=True)
+def _eigene_ablagen(tmp_path, monkeypatch):
+    """Die Tests fuehren echte Plaene aus. Tagebuch und Schatten-Weiche gehoeren nicht in data/."""
+    monkeypatch.setenv("MULTIHOP_DIARY_QUEUE", str(tmp_path / "tagebuch.jsonl"))
+    monkeypatch.setenv("WEICHE_SCHATTEN", "0")
+
+
 @pytest.fixture
 def attrappe(monkeypatch):
     a = _Attrappe()
@@ -487,3 +494,66 @@ def test_schreiben_mit_fehlerstatus_sagt_auch_dass_der_ausgang_unbekannt_ist(cli
     assert r["final_text"] == ("Custom Space belege_kosten: anlegen gesendet, Ausgang unbekannt "
                                "(Status 500). Bitte im Space nachsehen, bevor du es wiederholst.")
     assert "erfunden" not in json.dumps(r, ensure_ascii=False)
+
+
+# ── Zweites Gegenlesen (Endstand 16f85bbe) ───────────────────────────────────────────────
+
+@pytest.mark.parametrize("ziel", ["http:GET:http://198.51.100.7:6201/api/belege",
+                                  "http:POST:http://198.51.100.7:6201/api/belege",
+                                  "http:GET:198.51.100.7:6202/api/x"])
+def test_das_allgemeine_http_ziel_erreicht_keinen_custom_space(pe, datei, monkeypatch, ziel):  # noqa: F811
+    """Befund K-B: Ein mitgebrachter Plan mit http:-Ziel rief den Custom Space ohne Beleg und ohne
+    "getippt"; die Antwort stand im Plan-Protokoll und waere in eine Synthese gegangen."""
+    import requests
+
+    gerufen = []
+    monkeypatch.setattr(requests, "request", lambda *a, **k: gerufen.append(a) or (_ for _ in ()).throw(AssertionError("gerufen")))
+    monkeypatch.setattr(PlanExecutor, "_capture_kg_hits", lambda *a, **k: [])
+    plan = Plan("plan_abcdef12", "x", "", [HopSpec("s1", "x", execution_target=ziel, arg_template="{}")])
+    ergebnis = pe.execute(plan, eingabe_herkunft="getippt")
+    assert ergebnis["ok"] is False and gerufen == []
+    assert cs.NUR_FESTER_WEG in json.dumps(ergebnis, ensure_ascii=False)
+
+
+def test_ohne_zusatzdatei_bleibt_das_allgemeine_http_ziel_wie_es_war(monkeypatch):
+    monkeypatch.delenv(cs.DATEI_ENV, raising=False)
+    cs.laden(neu=True)
+    import requests
+
+    gerufen = []
+
+    class _Antwort:
+        headers = {"content-type": "application/json"}
+
+        def raise_for_status(self): pass
+        def json(self): return {"ok": True}
+
+    monkeypatch.setattr(requests, "request", lambda *a, **k: gerufen.append(a) or _Antwort())
+    r = capability_targets.build_executor("http:GET:http://198.51.100.7:6201/api/belege").call_with_arg({})
+    assert r["ok"] is True and len(gerufen) == 1
+
+
+@pytest.mark.parametrize("name", ["custom.belege_kosten.liste", "custom.belege_kosten.gibts_nicht",
+                                  "custom.anderer.liste", "custom."])
+def test_ein_fremder_plan_erfaehrt_nicht_welche_custom_namen_es_gibt(pe, space_antwortet, datei, monkeypatch, name):  # noqa: F811
+    """Befund W-1: bekannter Name gab "nur ueber den festen Weg", unbekannter "no execution target"."""
+    monkeypatch.setattr(PlanExecutor, "_capture_kg_hits", lambda *a, **k: [])
+    plan = Plan("plan_abcdef12", "x", "", [HopSpec("s1", "x", capability=name)])
+    ergebnis = pe.execute(plan, eingabe_herkunft=None)
+    schritt = ergebnis["executed"]["s1"]
+    fehler = schritt.get("error") if isinstance(schritt, dict) else schritt.error
+    assert ergebnis["ok"] is False and fehler == cs.NUR_FESTER_WEG and space_antwortet.anfragen == []
+
+
+def test_laesst_sich_die_antwort_nicht_weitergeben_kommt_ein_fester_satz_kein_fehler(client, space_antwortet, monkeypatch):
+    """Befund K-A, zweites Netz: Was auch immer der Ausfuehrer durchlaesst, die Route antwortet."""
+    tief = []
+    for _ in range(5000):
+        tief = [tief]
+    monkeypatch.setattr(zm, "_lesbar", lambda roh: tief)
+    antwort = client.post("/api/multihop/execute", headers={
+        KOPF_EINGABE: eingabe_zeichen(_SCHLUESSEL, 'custom.belege_kosten.anlegen {"betrag": 12}', int(time.time()))},
+        json={"intent": 'custom.belege_kosten.anlegen {"betrag": 12}', "context": {"eingabe": "getippt"}})
+    assert antwort.status_code == 200
+    r = antwort.json()
+    assert r["ok"] is False and "daten" not in r and r["final_text"] == cs.NICHT_WEITERGEBBAR

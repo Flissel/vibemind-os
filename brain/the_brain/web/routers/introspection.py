@@ -4416,10 +4416,20 @@ async def _multihop_execute(request: Request):
         from core import custom_spaces as _cs
         out.update(_cs.antwort(plan, exec_result))
         try:
+            _cs_antwort = JSONResponse(out)
+        except Exception as e:  # noqa: BLE001
+            # Zweites Netz: Der Ausfuehrer laesst nur Daten durch, die sich weitergeben lassen.
+            # Tut er es doch nicht, gibt es einen festen Satz statt eines Fehlers, ohne die Daten.
+            logger.warning(f"[custom-space] Antwort nicht weitergebbar: {type(e).__name__}")
+            out.pop("daten", None)
+            out["ok"] = False
+            out["final_text"] = _cs.NICHT_WEITERGEBBAR
+            _cs_antwort = JSONResponse(out)
+        try:
             pe.recorder.attach_final(plan.plan_id, out["final_text"])
         except Exception:  # noqa: BLE001
             pass
-        return JSONResponse(out)
+        return _cs_antwort
 
     # K1: wartet ein Agenten-Auftrag, sofort quittieren - keine LLM-Synthese.
     from core.agent_auftraege import offene_auftraege, quittung

@@ -226,6 +226,17 @@ class HttpExecutor(_BaseRemoteExecutor):
         self.url = url
 
     def _call(self, payload: Dict[str, Any]) -> Any:
+        # Ein Custom Space (core/custom_spaces.py) ist nur ueber seinen festen Weg erreichbar. Dieses
+        # allgemeine Ziel nimmt jede Adresse; ohne den Riegel riefe ein mitgebrachter Plan einen
+        # Custom Space ohne Beleg, und dessen Antwort ginge in Protokoll und Synthese. Ohne
+        # geladene Custom Spaces greift er nie.
+        try:
+            from . import custom_spaces as _custom_spaces
+            _gesperrt = _custom_spaces.ist_adresse_eines_custom_space(self.url)
+        except Exception:  # noqa: BLE001
+            _gesperrt = False
+        if _gesperrt:
+            raise PermissionError(_custom_spaces.NUR_FESTER_WEG)
         timeout = float(os.environ.get("CAPABILITY_HTTP_TIMEOUT_S", "30"))
         if self.method in ("GET", "DELETE"):
             resp = requests.request(self.method, self.url, params=payload, timeout=timeout)

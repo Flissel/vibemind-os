@@ -63,7 +63,9 @@ class _Server:
                     self.send_response(200); self.send_header("Content-Type", "application/json")
                     self.send_header("Transfer-Encoding", "chunked"); self.end_headers()
                     for stueck in aussen._plan[1]:
-                        self.wfile.write(b"%x\r\n" % len(stueck) + stueck + b"\r\n")
+                        self.wfile.write(b"%x\r\n" % len(stueck) + stueck + b"\r\n"); self.wfile.flush()
+                        if aussen._plan[2]:
+                            time.sleep(aussen._plan[2])
                     self.wfile.write(b"0\r\n\r\n"); self.wfile.flush()
                     return
                 _art, status, typ, koerper = aussen._plan[:4]
@@ -71,7 +73,8 @@ class _Server:
                 self.send_response(status); self.send_header("Content-Type", typ)
                 for name, wert in (aussen._plan[4] if len(aussen._plan) > 4 else {}).items():
                     self.send_header(name, wert)
-                self.send_header("Content-Length", str(len(koerper))); self.end_headers()
+                angekuendigt = aussen._plan[5] if len(aussen._plan) > 5 and aussen._plan[5] is not None else len(koerper)
+                self.send_header("Content-Length", str(angekuendigt)); self.end_headers()
                 try:
                     self.wfile.write(koerper)
                 except OSError:
@@ -88,13 +91,13 @@ class _Server:
         self._faden.start()
 
     def antwort(self, status, inhalt):
-        self._plan = ("roh", status, "application/json", json.dumps(inhalt).encode("utf-8"))
+        self._plan = ("roh", status, "application/json", json.dumps(inhalt).encode("utf-8"), {}, None)
 
-    def roh(self, status, typ, koerper, koepfe=None):
-        self._plan = ("roh", status, typ, koerper, dict(koepfe or {}))
+    def roh(self, status, typ, koerper, koepfe=None, laenge=None):
+        self._plan = ("roh", status, typ, koerper, dict(koepfe or {}), laenge)
 
-    def gestueckelt(self, stuecke):
-        self._plan = ("gestueckelt", list(stuecke))
+    def gestueckelt(self, stuecke, pause_s=0.0):
+        self._plan = ("gestueckelt", list(stuecke), pause_s)
 
     def kopf_troepfeln(self, sekunden):
         self._plan = ("kopftropfen", sekunden)
@@ -289,14 +292,10 @@ def test_troepfelnde_antwort_endet_an_der_zeitgrenze_und_laesst_nichts_liegen(sp
     Jetzt gibt es nur den einen Faden des Aufrufers und eine Zeitgrenze fuer alles zusammen."""
     monkeypatch.setattr(zm, "ZEIT_S", 0.5)
     getattr(server, art)(sekunden=5)
-    faeden_vorher = {f.ident for f in threading.enumerate()}
     beginn = time.monotonic()
     r, _ = rufen("liste")
     dauer = time.monotonic() - beginn
     assert (r["ok"], r["error"]) == (False, "Zeitgrenze") and dauer < 2.0
-    neue = [f for f in threading.enumerate() if f.ident not in faeden_vorher and "custom" in f.name.lower()]
-    assert neue == []
-    assert not hasattr(zm, "_mit_zeitgrenze")            # kein zweiter Faden mehr im Modul
 
 
 def test_schreiben_das_an_der_zeitgrenze_endet_gilt_als_gesendet(space, server, monkeypatch):
@@ -401,8 +400,71 @@ def test_punkte_im_pfadwert_gehen_kodiert_ueber_die_leitung(server, tmp_path, mo
     assert len(cs.laden(neu=True)) == 1
     try:
         server.antwort(200, {})
-        r, _ = rufen("zeigen", {"id": "a.b/c d"})
-        assert r["ok"] is True and server.anfragen[0].pfad == "/api/belege/a%2Eb%2Fc%20d"
+        r, _ = rufen("zeigen", {"id": "a.b c?d"})
+        assert r["ok"] is True and server.anfragen[0].pfad == "/api/belege/a%2Eb%20c%3Fd"
+        assert rufen("zeigen", {"id": "a/b"})[0]["error"] == "Angabe hat die falsche Form: id."
+        assert len(server.anfragen) == 1
     finally:
         monkeypatch.delenv(cs.DATEI_ENV, raising=False)
         cs.laden(neu=True)
+
+
+# ── Zweites Gegenlesen (Endstand 16f85bbe) ───────────────────────────────────────────────
+
+@pytest.mark.parametrize("tiefe, gilt", [(1, True), (16, True), (zm.TIEFE_MAX, True), (zm.TIEFE_MAX + 1, False),
+                                         (200, False), (970, False), (5000, False)])
+@pytest.mark.parametrize("auf, zu", [(b"[", b"]"), (b'{"a":', b"}")])
+def test_die_schachtelung_hat_eine_feste_grenze(space, server, tiefe, gilt, auf, zu):
+    """Befund K-A: Die Tiefe war nur durch die Rekursionsgrenze des Ausfuehrers begrenzt. Zwischen
+    964 und 984 nahm er die Antwort an, und die Route scheiterte beim Weitergeben mit HTTP 500."""
+    server.roh(200, "application/json", auf * tiefe + b"1" + zu * tiefe)
+    r, beleg = rufen("liste")
+    assert r["ok"] is gilt
+    if not gilt:
+        assert r["error"] == "Antwort ist kein JSON" and zm.daten_abholen(beleg) is None
+
+
+def test_das_ende_einer_gestueckelten_antwort_wird_gelesen_nicht_geraten(space, server):
+    """Befund W-2: Ein Stueck, das zufaellig auf 0 CR LF CR LF endet, galt als Ende der Antwort."""
+    server.gestueckelt([b'[1, 0\r\n\r\n', b', 2, 0\r\n\r\n', b']'], pause_s=0.3)
+    r, beleg = rufen("liste")
+    assert r["ok"] is True and zm.daten_abholen(beleg) == [1, 0, 2, 0]
+
+
+def test_viele_winzige_stuecke_sind_keine_zu_grosse_antwort(space, server):
+    inhalt = json.dumps(list(range(3000))).encode("utf-8")          # rund 17 KB in 1-Byte-Stuecken
+    server.gestueckelt([inhalt[i:i + 1] for i in range(len(inhalt))])
+    r, beleg = rufen("liste")
+    assert r["ok"] is True and zm.daten_abholen(beleg) == list(range(3000))
+
+
+def test_gestueckelt_gilt_dieselbe_grenze_fuer_den_inhalt(space, server):
+    server.gestueckelt([b"[" + b"1," * 40_000 + b"1]"])
+    assert rufen("liste")[0]["error"] == "Antwort zu groß"
+
+
+def test_eine_abgeschnittene_antwort_ist_kein_json(space, server):
+    """Laenge 100 angekuendigt, 5 Bytes geschickt, Verbindung zu: das ist keine vollstaendige Antwort."""
+    server.roh(200, "application/json", b"[1,2]", koepfe={}, laenge=100)
+    r, beleg = rufen("liste")
+    assert (r["ok"], r["error"]) == (False, "Antwort ist kein JSON") and zm.daten_abholen(beleg) is None
+
+
+def test_nach_jedem_ausgang_ist_die_verbindung_zu(space, server, monkeypatch):
+    """Ersetzt den schwachen Test auf liegengebliebene Faeden: die Verbindung selbst wird geprueft."""
+    offen = []
+    echt = zm.socket.create_connection
+
+    def merken(*a, **k):
+        s = echt(*a, **k)
+        offen.append(s)
+        return s
+
+    monkeypatch.setattr(zm.socket, "create_connection", merken)
+    monkeypatch.setattr(zm, "ZEIT_S", 0.5)
+    server.antwort(200, [1]); rufen("liste")
+    server.antwort(500, {}); rufen("liste")
+    server.roh(200, "application/json", b"[" + b"1," * 200_000 + b"1]"); rufen("liste")
+    server.troepfeln(sekunden=3); rufen("liste")
+    server.kopf_troepfeln(sekunden=3); rufen("liste")
+    assert len(offen) == 5 and all(s.fileno() == -1 for s in offen)

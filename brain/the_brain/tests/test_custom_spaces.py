@@ -251,7 +251,7 @@ def test_platzhalter_im_pfad(datei):
     assert cs.aufruf(_f("zeigen"), BASIS, {"id": 42}).adresse == BASIS + "/api/belege/42"
 
 
-@pytest.mark.parametrize("wert", ["../../admin", "a/b", "x?y=1", "x#y", "a b", "%2e%2e", "a.b"])
+@pytest.mark.parametrize("wert", ["x?y=1", "x#y", "a b", "%2e%2e", "a.b", "ä€", "a:b@c"])
 
 def test_ein_wert_im_pfad_kann_die_route_nicht_aendern(datei, wert):
     f = dataclasses.replace(_f("zeigen"), parameter=(cs.Parameter("id", "string", True),))
@@ -308,3 +308,39 @@ def test_ein_halbes_ersatzzeichen_im_pfadwert_ist_falsche_form(datei):
     with pytest.raises(cs.AngabeFehler) as fehler:
         cs.aufruf(f, BASIS, {"id": "a\ud800b"})
     assert fehler.value.grund == "Angabe hat die falsche Form: id."
+
+
+# ── Zweites Gegenlesen ───────────────────────────────────────────────────────────────────
+
+@pytest.mark.parametrize("wert", ["a/b", "..%2f", "a\\b", "x/../admin"])
+def test_ein_schraegstrich_im_pfadwert_ist_falsche_form(datei, wert):
+    """Kodiert kaeme er als %2F an; ein Space, der vor dem Zuordnen dekodiert, saehe einen anderen Pfad."""
+    f = dataclasses.replace(_f("zeigen"), parameter=(cs.Parameter("id", "string", True),))
+    if "/" in wert or "\\" in wert:
+        with pytest.raises(cs.AngabeFehler) as fehler:
+            cs.aufruf(f, BASIS, {"id": wert})
+        assert fehler.value.grund == "Angabe hat die falsche Form: id."
+    else:
+        assert cs.aufruf(f, BASIS, {"id": wert}).adresse.count("/") == 5
+
+
+@pytest.mark.parametrize("name, angaben", [("liste", {"monat": "a\ud800b"}), ("anlegen", {"betrag": 1, "text": "a\ud800b"})])
+def test_ein_halbes_ersatzzeichen_ist_ueberall_falsche_form(datei, name, angaben):
+    """Im Pfad war das behoben, in Abfrage und Koerper nicht: dort hiess es 'nicht erreichbar'."""
+    with pytest.raises(cs.AngabeFehler):
+        cs.aufruf(_f(name), BASIS, angaben)
+
+
+def test_adressen_der_custom_spaces_werden_erkannt(datei):
+    for ja in ("http://198.51.100.7:6201/api/belege", "http://198.51.100.7:6203/x", "HTTP://198.51.100.7:6202",
+               "198.51.100.7:6201/api", "http://nutzer@198.51.100.7:6201/"):
+        assert cs.ist_adresse_eines_custom_space(ja) is True, ja
+    for nein in ("http://198.51.100.7:6200/", "http://198.51.100.7/", "http://203.0.113.9:6201/", "", None, 7,
+                 "http://198.51.100.7:80/api"):
+        assert cs.ist_adresse_eines_custom_space(nein) is False, nein
+
+
+def test_ohne_zusatzdatei_ist_keine_adresse_die_eines_custom_space(monkeypatch):
+    monkeypatch.delenv(cs.DATEI_ENV, raising=False)
+    cs.laden(neu=True)
+    assert cs.ist_adresse_eines_custom_space("http://198.51.100.7:6201/api/belege") is False

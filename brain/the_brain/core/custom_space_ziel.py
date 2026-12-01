@@ -44,7 +44,8 @@ ZEIT_S = 10.0                  # alles zusammen: verbinden, senden, Koepfe, Koer
 VERBINDEN_S = 3.0
 ANTWORT_MAX = 64 * 1024        # Koerper
 KOPF_MAX = 16 * 1024           # Statuszeile und Koepfe
-STUECK_ZUSCHLAG = 8 * 1024     # Rahmen einer gestueckelten Antwort (chunked)
+ROH_MAX_GESTUECKELT = 4 * ANTWORT_MAX   # gestueckelt (chunked): Inhalt plus Rahmen, auch bei winzigen Stuecken
+TIEFE_MAX = 32                 # Schachtelung der Antwort
 LAGER_MAX = 16
 LAGER_S = 120.0
 
@@ -104,6 +105,46 @@ def daten_abholen(beleg: Any) -> Any:
 
 # ── Der Aufruf ────────────────────────────────────────────────────────────────────────────
 
+class _Stuecke:
+    """Liest die Rahmen einer gestueckelten Antwort mit, waehrend sie eintrifft. So steht das Ende
+    fest, sobald das Null-Stueck und die leere Zeile da sind, und nicht, wenn die Bytes zufaellig
+    so enden. ``inhalt`` zaehlt die Bytes des Inhalts ohne Rahmen."""
+
+    _GROESSE = re.compile(rb"[0-9a-fA-F]{1,8}")
+
+    def __init__(self, anfang: int) -> None:
+        self.pos, self.inhalt = anfang, 0
+        self.fertig = self.kaputt = self._am_ende = False
+
+    def weiter(self, roh: bytearray) -> None:
+        while not self.fertig and not self.kaputt:
+            zeilenende = roh.find(b"\r\n", self.pos)
+            if zeilenende < 0:
+                if len(roh) - self.pos > 256:           # keine Groessenzeile ist so lang
+                    self.kaputt = True
+                return
+            if self._am_ende:                           # Nachzeilen bis zur leeren Zeile
+                if zeilenende == self.pos:
+                    self.fertig = True
+                    return
+                self.pos = zeilenende + 2
+                continue
+            zeile = bytes(roh[self.pos:zeilenende]).split(b";", 1)[0].strip()
+            if not self._GROESSE.fullmatch(zeile):
+                self.kaputt = True
+                return
+            groesse = int(zeile, 16)
+            if groesse == 0:
+                self.pos, self._am_ende = zeilenende + 2, True
+                continue
+            if self.inhalt + groesse > ANTWORT_MAX:
+                raise _Gescheitert(ZU_GROSS, gesendet=True)
+            if len(roh) < zeilenende + 2 + groesse + 2:
+                return                                  # das Stueck ist noch nicht ganz da
+            self.inhalt += groesse
+            self.pos = zeilenende + 2 + groesse + 2
+
+
 class _Gelesen:
     """Reicht fertig gelesene Bytes an http.client.HTTPResponse, das daraus Status, Koepfe und
     (auch gestueckelten) Koerper liest."""
@@ -136,7 +177,8 @@ def _anfrage(aufruf: "custom_spaces.Aufruf") -> Tuple[str, int, bytes]:
 def _roh_lesen(sock: socket.socket, ende: float) -> bytes:
     """Liest die Antwort bis zu ihrem Ende, hoechstens bis ``ende`` und bis zu den Grenzen."""
     roh = bytearray()
-    kopf_ende, soll, gestueckelt = -1, None, False
+    kopf_ende, soll = -1, None
+    stuecke: Optional[_Stuecke] = None
     while True:
         rest = ende - _jetzt()
         if rest <= 0:
@@ -161,20 +203,26 @@ def _roh_lesen(sock: socket.socket, ende: float) -> bytes:
                 raise _Gescheitert(ZU_GROSS, gesendet=True)
             kopf = bytes(roh[: kopf_ende + 2])
             laenge = _LAENGE.search(kopf)
-            gestueckelt = bool(_GESTUECKELT.search(kopf))
-            if laenge and not gestueckelt:
+            if _GESTUECKELT.search(kopf):
+                stuecke = _Stuecke(kopf_ende + 4)
+            elif laenge:
                 if int(laenge.group(1)) > ANTWORT_MAX:
                     raise _Gescheitert(ZU_GROSS, gesendet=True)
                 soll = kopf_ende + 4 + int(laenge.group(1))
         gelesen = len(roh) - (kopf_ende + 4)
-        if gelesen > ANTWORT_MAX + (STUECK_ZUSCHLAG if gestueckelt else 0):
+        if gelesen > (ROH_MAX_GESTUECKELT if stuecke is not None else ANTWORT_MAX):
             raise _Gescheitert(ZU_GROSS, gesendet=True)
         if soll is not None and len(roh) >= soll:
             break
-        if gestueckelt and roh.endswith(b"0\r\n\r\n"):
-            break
+        if stuecke is not None:
+            stuecke.weiter(roh)
+            if stuecke.fertig or stuecke.kaputt:
+                break
     if kopf_ende < 0:
         raise _Gescheitert(NICHT_ERREICHBAR, gesendet=True)
+    if soll is not None and len(roh) < soll:
+        # Weniger Bytes als angekuendigt, dann Verbindung zu: abgeschnitten, nicht vollstaendig.
+        raise _Gescheitert(KEIN_JSON, gesendet=True)
     return bytes(roh)
 
 
@@ -235,10 +283,27 @@ def _nie(text: str) -> Any:
     raise ValueError("NaN und Infinity sind kein JSON")
 
 
+def _flach_genug(daten: Any) -> bool:
+    """Hoechstens ``TIEFE_MAX`` Ebenen, ohne Rekursion gezaehlt. Die Rekursionsgrenze taugt als
+    Grenze nicht: sie haengt davon ab, wie tief der Aufrufer selbst schon steckt, und die Route
+    steckt tiefer als der Ausfuehrer."""
+    stapel = [(daten, 1)]
+    while stapel:
+        wert, tiefe = stapel.pop()
+        if isinstance(wert, (list, dict)):
+            if tiefe > TIEFE_MAX:
+                return False
+            kinder = wert.values() if isinstance(wert, dict) else wert
+            stapel.extend((k, tiefe + 1) for k in kinder if isinstance(k, (list, dict)))
+    return True
+
+
 def _lesbar(roh: bytes) -> Any:
     """Die Antwort als Daten, die sich unveraendert als JSON weitergeben lassen. Sonst ValueError."""
     try:
         daten = json.loads(roh.decode("utf-8"), parse_constant=_nie, parse_float=_endliche_zahl)
+        if not _flach_genug(daten):
+            raise ValueError("zu tief geschachtelt")
         json.dumps(daten, ensure_ascii=False, allow_nan=False).encode("utf-8")
     except Exception as e:  # noqa: BLE001 - auch RecursionError und halbe Ersatzzeichen
         raise ValueError(type(e).__name__) from None

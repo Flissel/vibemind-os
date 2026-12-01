@@ -334,6 +334,33 @@ def basis_von(f: Faehigkeit) -> Optional[str]:
     return None
 
 
+def ist_adresse_eines_custom_space(adresse: Any) -> bool:
+    """Zeigt diese Adresse auf einen Custom Space (sein Host, Port 6201 bis 6203)? Das allgemeine
+    HTTP-Ziel des Gehirns (``http:<METHODE>:<adresse>``) lehnt solche Adressen ab: sonst erreichte
+    ein mitgebrachter Plan einen Custom Space ohne Beleg, und dessen Antwort ginge in Protokoll und
+    Synthese. Ohne geladene Custom Spaces immer ``False``. Ein anderer Name fuer denselben Rechner
+    wird nicht erkannt; das ist ein Riegel fuer den geraden Weg, kein Ersatz fuer das Tor."""
+    try:
+        spaces = laden()
+        if not spaces or not isinstance(adresse, str) or not adresse.strip():
+            return False
+        text = adresse.strip()
+        if "://" not in text:
+            text = "http://" + text.lstrip("/")
+        teile = urllib.parse.urlsplit(text)
+        host = (teile.hostname or "").lower()
+        port = teile.port if teile.port is not None else (443 if teile.scheme.lower() == "https" else 80)
+        hosts = {(urllib.parse.urlsplit(s.basis).hostname or "").lower() for s in spaces}
+        eigener = os.environ.get(HOST_ENV, "").strip().lower()
+        if eigener:
+            hosts.add(eigener)
+        if LOKAL in hosts or not _im_container():
+            hosts |= {LOKAL, "localhost", "::1", "0.0.0.0"}
+        return bool(host) and host in hosts and port in PORTS
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def sieht_aus_wie_custom(text: Any) -> bool:
     """Beginnt der Satz mit ``custom.``? Nur wahr, wenn ueberhaupt ein Custom Space geladen ist:
     ohne Zusatzdatei kennt das Gehirn das Wort nicht und behandelt den Satz wie jeden anderen."""
@@ -395,6 +422,10 @@ def _wert(p: Parameter, wert: Any) -> Any:
     if p.typ == "string":
         if not isinstance(wert, str) or len(wert) > MAX_TEXT:
             raise falsch
+        try:
+            wert.encode("utf-8")                       # ein halbes Ersatzzeichen laesst sich nicht senden
+        except UnicodeError:
+            raise falsch from None
     elif p.typ == "boolean":
         if not isinstance(wert, bool):
             raise falsch
@@ -434,6 +465,10 @@ def aufruf(f: Faehigkeit, basis: str, angaben: Any) -> Aufruf:
     for platz in _PLATZHALTER.findall(f.pfad):
         text = _als_text(werte.pop(platz))
         if not text or len(text) > MAX_PFADWERT or not text.strip(".") or text != text.strip():
+            raise AngabeFehler(f"Angabe hat die falsche Form: {platz}.")
+        if "/" in text or "\\" in text:
+            # Kodiert kaeme er als %2F an. Ein Space, der vor dem Zuordnen dekodiert, saehe dann
+            # einen anderen Pfad; deshalb gar nicht erst.
             raise AngabeFehler(f"Angabe hat die falsche Form: {platz}.")
         try:
             kodiert = urllib.parse.quote(text, safe="").replace(".", "%2E")
@@ -518,6 +553,8 @@ def einloesen(beleg: Any, name: Any) -> Optional[Beleg]:
 UNBEKANNT = "Diesen Custom Space oder diese Fähigkeit kenne ich nicht."
 KEINE_ANGABEN = "Die Angaben hinter dem Namen müssen ein JSON-Objekt sein."
 BELEGT = "Das Gehirn ist gerade belegt. Es wurde nichts ausgeführt; bitte gleich noch einmal."
+NICHT_WEITERGEBBAR = ("Custom Space: Die Antwort ließ sich nicht weitergeben. "
+                      "Bitte im Space nachsehen, bevor du etwas wiederholst.")
 WEG = "custom"
 
 
