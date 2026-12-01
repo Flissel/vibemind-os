@@ -905,7 +905,8 @@ class PlanExecutor:
         """Baustufe B: was die Desktop-Schleife getan hat, als Bereichs-Spur unter den Satz
         (core/bereichs_spur.aus_desktop). Die Schleife gibt den Eintrag des Aufgabenbuchs unter
         ``aufgabe`` mit; fehlt er, bleiben Stand und Ergebnis, ohne Schritte. Meldungen der
-        Schritte nur mit ``BEREICHS_SPUR_DESKTOP_MELDUNG=1``. Wartet nicht und wirft nie."""
+        Schritte nur mit ``BEREICHS_SPUR_DESKTOP_MELDUNG=1``. Wartet hoechstens die Frist von
+        ``bereichs_spur.melden`` und wirft nie."""
         try:
             from collections.abc import Mapping
 
@@ -915,7 +916,9 @@ class PlanExecutor:
             if not isinstance(buch, Mapping):
                 buch = {"id": abschluss.get("task_id"), "zustand": abschluss.get("zustand"),
                         "ergebnis": abschluss.get("ergebnis")}
-            mit_meldung = os.environ.get("BEREICHS_SPUR_DESKTOP_MELDUNG", "0") not in ("0", "", "false", "False")
+            # Nur ein klares Ja schaltet ein; alles andere (auch "off", "aus", ein Tippfehler) bleibt aus.
+            mit_meldung = os.environ.get("BEREICHS_SPUR_DESKTOP_MELDUNG", "").strip().lower() in (
+                "1", "true", "ja", "an", "on", "yes")
             _bs.melden(getattr(self, "_decision_graph", None), trace_id,
                        _bs.aus_desktop(dict(buch), mit_meldung=mit_meldung))
         except Exception as e:  # noqa: BLE001

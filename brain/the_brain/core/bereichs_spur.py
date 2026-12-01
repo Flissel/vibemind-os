@@ -62,8 +62,18 @@ def sekunden(wert: Any) -> Optional[float]:
         return None
 
 
-def stand_aus_auftrag(status: Any) -> str:
-    return _STAND_AUS_STATUS.get(status if isinstance(status, str) else "", "offen")
+def _pruefung_abgelehnt(pruefung: Any) -> bool:
+    """Hat der Nachfasser das Ergebnis abgelehnt, den Rueckweg nicht geschafft oder wurde der
+    Auftrag abgebrochen? Dann ist "fertig" in der Tabelle nicht fertig."""
+    return isinstance(pruefung, dict) and (pruefung.get("verified") is False
+                                           or pruefung.get("rueckweg") in ("fehler", "abgebrochen"))
+
+
+def stand_aus_auftrag(status: Any, pruefung: Any = None) -> str:
+    """Der Stand der Spur aus Status und Pruefung der Zeile. Der Status "fertig" setzt der
+    Ausfuehrer, bevor der Nachfasser prueft; eine abgelehnte Pruefung macht daraus "gescheitert"."""
+    stand = _STAND_AUS_STATUS.get(status if isinstance(status, str) else "", "offen")
+    return "gescheitert" if stand == "fertig" and _pruefung_abgelehnt(pruefung) else stand
 
 
 def schritt(nr: Any, art: Any, *, zeit: Any = None, ok: Any = None, dauer_ms: Any = None,
@@ -132,17 +142,19 @@ def _bereich_der_faehigkeit(faehigkeit: Any) -> str:
 def aus_auftrag(zeile: Any, *, bereich: Any = None, schritte: Any = None,
                 quelle: str = "auftragstabelle") -> Dict[str, Any]:
     """Die Spur aus einer Zeile der Auftragstabelle. Ergebnis: ``ergebnis``, sonst die Meldung der
-    Pruefung, sonst Fehler oder Grund. Schritte: die uebergebenen; sonst ``pruefung.schritte``,
-    wenn ein Bereich sie dort als Liste abgelegt hat; sonst nicht gemeldet."""
+    Pruefung, sonst Fehler oder Grund; hat die Pruefung abgelehnt, geht ihre Meldung vor.
+    Schritte: nur die uebergebenen, sonst nicht gemeldet. Die Tabelle hat keinen Ort fuer
+    Schritte: ein nicht leeres ``pruefung`` heisst dort "schon geprueft" (zu_pruefen,
+    beendete_ohne_meldung), deshalb wird es nicht als Ablage gelesen."""
     z = zeile if isinstance(zeile, dict) else {}
     pruefung = z.get("pruefung") if isinstance(z.get("pruefung"), dict) else {}
-    if schritte is None and isinstance(pruefung.get("schritte"), list):
-        schritte = pruefung["schritte"]
-    ergebnis = next((w for w in (z.get("ergebnis"), pruefung.get("meldung"), z.get("fehler"), z.get("grund"))
-                     if _text(w)), None)
+    kandidaten = (z.get("ergebnis"), pruefung.get("meldung"), z.get("fehler"), z.get("grund"))
+    if _pruefung_abgelehnt(pruefung):
+        kandidaten = (pruefung.get("meldung"),) + kandidaten
+    ergebnis = next((w for w in kandidaten if _text(w)), None)
     return spur(auftrag_id=z.get("id"),
                 bereich=bereich if bereich is not None else _bereich_der_faehigkeit(z.get("capability")),
-                agent=z.get("agent"), stand=stand_aus_auftrag(z.get("status")), quelle=quelle,
+                agent=z.get("agent"), stand=stand_aus_auftrag(z.get("status"), pruefung), quelle=quelle,
                 begonnen=z.get("begonnen") or z.get("angelegt"), beendet=z.get("beendet"),
                 ergebnis=ergebnis, schritte=schritte)
 
@@ -199,9 +211,11 @@ def aus_desktop(aufgabe: Any, *, mit_meldung: bool = False) -> Dict[str, Any]:
 # ── Aus dem Coding-Dienst (spaces/coding/dienst.py: /api/stand, /api/aufgaben) ────────────
 
 def coding_schritte(stand: Any, aufgaben: Any) -> Optional[List[Dict[str, Any]]]:
-    """Je Stufe des Baus ein Schritt (Name, Erfolg, Dauer, Fehler). Aus den Aufgaben kommt genau
-    eine Zeile mit Zahlen dazu. Dateinamen und Befehle der Aufgaben werden nicht gelesen.
-    ``None``, wenn der Dienst keinen Stand geliefert hat (nicht gemeldet)."""
+    """Je Stufe des Baus ein Schritt (Name, Erfolg, Dauer). Aus den Aufgaben kommt genau eine
+    Zeile mit Zahlen dazu. Dateinamen und Befehle der Aufgaben werden nicht gelesen, auch nicht
+    der Fehlertext einer Stufe (er kann Pfade tragen); der Grund des Scheiterns steht als
+    Ergebnis am Auftrag. Zustaende wie in spaces/coding/pipeline.py: fertig, fehlgeschlagen,
+    abgebrochen, sonst unentschieden. ``None``, wenn der Dienst keinen Stand geliefert hat."""
     if not isinstance(stand, dict):
         return None
     schritte = []
@@ -211,8 +225,9 @@ def coding_schritte(stand: Any, aufgaben: Any) -> Optional[List[Dict[str, Any]]]
         zustand = s.get("zustand")
         dauer = _zahl(s.get("dauer_s"))
         schritte.append(schritt(len(schritte) + 1, s.get("stufe"),
-                                ok=True if zustand == "fertig" else False if zustand == "fehler" else None,
-                                dauer_ms=dauer * 1000 if dauer is not None else None, meldung=s.get("fehler")))
+                                ok=(True if zustand == "fertig"
+                                    else False if zustand in ("fehlgeschlagen", "abgebrochen", "fehler") else None),
+                                dauer_ms=dauer * 1000 if dauer is not None else None))
     if isinstance(aufgaben, dict) and _zahl(aufgaben.get("gesamt")) is not None:
         fehl = int(_zahl(aufgaben.get("fehlgeschlagen")) or 0)
         schritte.append(schritt(len(schritte) + 1, "aufgaben", ok=False if fehl else None,
@@ -250,9 +265,10 @@ def aus_ideen(plan_id: Any, aenderungen: Any) -> Optional[Dict[str, Any]]:
 MELDE_ZEIT_S = 1.0
 
 
-def melden(graph: Any, trace_id: Any, eine_spur: Any) -> None:
+def melden(graph: Any, trace_id: Any, eine_spur: Any, *, nur_neu: bool = False) -> None:
     """Haengt eine Spur unter die Entscheidung des Satzes (DecisionGraph.upsert_bereichs_spur).
-    Wartet hoechstens ``MELDE_ZEIT_S``; geschrieben wird immer, notfalls spaeter im Hintergrund.
+    Wartet hoechstens ``MELDE_ZEIT_S`` (je Auftrag); geschrieben wird immer, notfalls spaeter im
+    Hintergrund. ``nur_neu``: nur anlegen, eine vorhandene Spur bleibt (fuer die Uebergabe).
     Ohne Graph, Satz-Kennung oder Auftragskennung passiert nichts. Wirft nie."""
     try:
         if graph is None or not hasattr(graph, "upsert_bereichs_spur"):
@@ -263,8 +279,8 @@ def melden(graph: Any, trace_id: Any, eine_spur: Any) -> None:
             return
         from core import frist
 
-        frist.mit_frist(lambda: graph.upsert_bereichs_spur(trace_id, eine_spur), MELDE_ZEIT_S,
-                        name="bereichs_spur", immer=True)
+        frist.mit_frist(lambda: graph.upsert_bereichs_spur(trace_id, eine_spur, nur_neu=nur_neu),
+                        MELDE_ZEIT_S, name="bereichs_spur", immer=True)
     except Exception:  # noqa: BLE001
         pass
 
@@ -272,6 +288,7 @@ def melden(graph: Any, trace_id: Any, eine_spur: Any) -> None:
 def uebergabe_melden(graph: Any, trace_id: Any, *, auftrag_id: Any, bereich: Any, agent: Any,
                      stand: str = "offen") -> None:
     """Die Uebergabe an einen Bereich festhalten: eine Spur ohne Schritte und ohne Ergebnis.
-    Bis hierher stand von einem angenommenen Auftrag gar nichts im Graph."""
+    Bis hierher stand von einem angenommenen Auftrag gar nichts im Graph. Sie legt nur an: kommt
+    sie verspaetet an, ueberschreibt sie das Ende des Auftrags nicht."""
     melden(graph, trace_id, spur(auftrag_id=auftrag_id, bereich=bereich, agent=agent, stand=stand,
-                                 quelle="auftragstabelle", begonnen=time.time()))
+                                 quelle="auftragstabelle", begonnen=time.time()), nur_neu=True)

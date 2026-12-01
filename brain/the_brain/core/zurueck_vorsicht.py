@@ -80,10 +80,11 @@ def _voriger_unsicher() -> Optional[str]:
     return art if art in UNSICHER else None
 
 
-def aenderungen_der_gruppe(gruppe: str, limit: int = 60) -> Optional[List[Dict[str, Any]]]:
+def aenderungen_der_gruppe(gruppe: str, limit: int = 500) -> Optional[List[Dict[str, Any]]]:
     """Die Aenderungen einer Gruppe (= Plan-Kennung des Satzes), aelteste zuerst, fuer die
     Bereichs-Spur (core/bereichs_spur.aus_ideen). Nur Vorgang, Tabelle und Zeiten; der Inhalt
-    (``vorher``, ``nachher``) wird nicht gelesen. ``None``, wenn nicht lesbar."""
+    (``vorher``, ``nachher``) wird nicht gelesen. ``None``, wenn nicht lesbar. Die Spur zeigt
+    60 Schritte; geholt werden bis 500, damit "die ersten 60 von N" stimmt."""
     if not isinstance(gruppe, str) or not gruppe:
         return None
     raw_base = os.environ.get("SUPABASE_URL", "")

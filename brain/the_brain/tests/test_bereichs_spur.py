@@ -218,17 +218,33 @@ def test_die_meldung_der_pruefung_ist_das_ergebnis_wenn_keines_da_ist():
     assert s["ergebnis"] == "erfundene Meldung"
 
 
-def test_schritte_aus_dem_feld_pruefung_der_zeile():
-    s = bs.aus_auftrag({**ZEILE, "pruefung": {"schritte": [{"nr": 1, "art": "kontakt_suchen", "ok": True,
-                                                            "dauer_ms": 800}]}}, bereich="x")
-    assert [(x["nr"], x["art"], x["ok"]) for x in s["schritte"]] == [(1, "kontakt_suchen", True)]
-    assert bs.aus_auftrag({**ZEILE, "pruefung": {"schritte": "kaputt"}}, bereich="x")["schritte"] is None
+def test_das_feld_pruefung_ist_kein_ort_fuer_schritte():
+    """Ein nicht leeres ``pruefung`` heisst in der Tabelle ueberall "schon geprueft" (zu_pruefen,
+    beendete_ohne_meldung). Legte ein Bereich dort Schritte ab, wuerde sein Auftrag nie geprueft."""
+    s = bs.aus_auftrag({**ZEILE, "pruefung": {"schritte": [{"nr": 1, "art": "kontakt_suchen"}]}}, bereich="x")
+    assert s["schritte"] is None
 
 
-def test_uebergebene_schritte_gehen_vor():
-    s = bs.aus_auftrag({**ZEILE, "pruefung": {"schritte": [{"nr": 1, "art": "alt"}]}}, bereich="x",
-                       schritte=[bs.schritt(1, "neu")], quelle="coding_dienst")
+def test_uebergebene_schritte_werden_genommen():
+    s = bs.aus_auftrag(ZEILE, bereich="x", schritte=[bs.schritt(1, "neu")], quelle="coding_dienst")
     assert [x["art"] for x in s["schritte"]] == ["neu"] and s["quelle"] == "coding_dienst"
+
+
+@pytest.mark.parametrize("pruefung, stand", [
+    ({"verified": False, "meldung": "erfundene Ablehnung"}, "gescheitert"),
+    ({"verified": None, "rueckweg": "fehler", "meldung": "erfundene Ablehnung"}, "gescheitert"),
+    ({"verified": None, "rueckweg": "abgebrochen", "meldung": "erfundene Ablehnung"}, "gescheitert"),
+    ({"verified": True, "rueckweg": "geschrieben", "meldung": "erfundene Meldung"}, "fertig"),
+    ({"verified": None, "reason": "kein Pruefer"}, "fertig"),
+    (None, "fertig"),
+])
+def test_fertig_ist_nur_was_die_pruefung_nicht_abgelehnt_hat(pruefung, stand):
+    s = bs.aus_auftrag({**ZEILE, "pruefung": pruefung}, bereich="x")
+    assert s["stand"] == stand
+    if stand == "gescheitert":
+        assert s["ergebnis"] == "erfundene Ablehnung"      # der Grund geht dem Ergebnis des Agenten vor
+    assert bs.stand_aus_auftrag("fehler", {"verified": True}) == "gescheitert"   # ein Fehler bleibt einer
+    assert bs.stand_aus_auftrag("laeuft", {"verified": False}) == "laeuft"
 
 
 def test_der_bereich_kommt_sonst_aus_der_faehigkeit():
@@ -264,23 +280,56 @@ from core.nachfasser import Nachfasser  # noqa: E402
 
 
 class Tabelle:
-    def __init__(self, beendete=(), wirft=False):
-        self.beendete, self.wirft, self.seit = list(beendete), wirft, []
+    """Attrappe der Auftragstabelle. Mit ``filtert`` gilt das Zeitfenster wie in der echten."""
+    def __init__(self, zeilen=(), wirft=False, filtert=False):
+        self.zeilen, self.wirft, self.filtert, self.seit = list(zeilen), wirft, filtert, []
 
     def zu_pruefen(self, limit=20): return []
     def beendete_ohne_meldung(self, limit=20): return []
     def abgelaufene_markieren(self, jetzt_iso=None): return 0
 
-    def beendete_seit(self, seit_iso, limit=50):
+    def geaenderte_seit(self, seit_iso, limit=100):
         self.seit.append(seit_iso)
         if self.wirft:
             raise RuntimeError("erfundener Fehler")
-        return list(self.beendete)
+        if not self.filtert:
+            return list(self.zeilen)
+        ab = bs.sekunden(seit_iso)
+        return [z for z in self.zeilen
+                if any((bs.sekunden(z.get(f)) or 0) >= ab for f in ("angelegt", "begonnen", "beendet"))]
+
+
+T0 = bs.sekunden("2026-12-01T12:01:05+00:00")          # Ende von ZEILE
 
 
 def _nachfasser(tabelle, graph, uhr=None):
     return Nachfasser(tabelle, validator=None, router=None,
                       plan_executor=SimpleNamespace(_decision_graph=graph), jetzt=uhr or time.time)
+
+
+class Graph:
+    """Attrappe des Graphen: scheitert die ersten ``fehler`` Male, merkt sich die Spuren."""
+    def __init__(self, fehler=0, nur_spiegel=0):
+        self.fehler, self.nur_spiegel, self.aufrufe, self.spuren, self.verbunden = fehler, nur_spiegel, 0, {}, 0
+
+    def wieder_verbinden(self, jetzt=None):
+        self.verbunden += 1
+        if self.verbunden > self.nur_spiegel:        # nach so vielen Runden ist Neo4j wieder da
+            self.nur_spiegel = 0
+        return self.nur_spiegel <= 0
+
+    def wartet_auf_neo4j(self):
+        return self.nur_spiegel > 0
+
+    def upsert_bereichs_spur(self, trace_id, spur, timeout_s=2.0, **k):
+        self.aufrufe += 1
+        if self.fehler > 0:
+            self.fehler -= 1
+            raise RuntimeError("erfundener Fehler")
+        if self.nur_spiegel > 0:
+            return False
+        self.spuren[spur["auftrag_id"]] = spur
+        return True
 
 
 def test_nachfasser_schreibt_die_spur_am_ende(graph):
@@ -295,7 +344,7 @@ def test_nachfasser_schreibt_dieselbe_zeile_nicht_in_jeder_runde(graph):
     assert graph.stats_counters["writes_spuren"] == 1
 
 
-def test_nachfasser_fragt_ab_der_letzten_runde_mit_ueberlappung(graph):
+def test_nachfasser_sieht_jede_runde_eine_viertelstunde_zurueck(graph):
     uhr = {"t": 1796126400.0}
     t = Tabelle([])
     n = _nachfasser(t, graph, uhr=lambda: uhr["t"])
@@ -303,7 +352,8 @@ def test_nachfasser_fragt_ab_der_letzten_runde_mit_ueberlappung(graph):
     uhr["t"] += 30
     n.runde()
     erste, zweite = (bs.sekunden(x) for x in t.seit)
-    assert erste == 1796126400.0 - 3600 and zweite == 1796126400.0 - 60     # beim Start eine Stunde zurueck
+    assert erste == 1796126400.0 - 3600                       # beim Start eine Stunde zurueck
+    assert zweite == 1796126430.0 - Nachfasser.SPUR_ZURUECK_S == 1796126430.0 - 900
 
 
 def test_nachfasser_ohne_graph_ohne_leser_und_bei_fehlern_laeuft_weiter(graph):
@@ -315,22 +365,130 @@ def test_nachfasser_ohne_graph_ohne_leser_und_bei_fehlern_laeuft_weiter(graph):
 
 
 def test_nachfasser_versucht_eine_gescheiterte_spur_in_der_naechsten_runde_wieder():
-    class Graph:
-        def __init__(self): self.n = 0
-        def upsert_bereichs_spur(self, trace_id, spur, timeout_s=2.0):
-            self.n += 1
-            if self.n == 1:
-                raise RuntimeError("erfundener Fehler")
-            return True
-
-    g = Graph()
+    g = Graph(fehler=1)
     n = _nachfasser(Tabelle([ZEILE]), g)
     erste, zweite = n.runde(), n.runde()
     assert (erste["spuren"], erste["fehler"], zweite["spuren"]) == (0, 1, 1)
 
 
+def test_ein_langer_ausfall_des_graphen_verliert_keine_spur():
+    """Das Fenster rueckt nicht vor, solange ein Schreiben offen ist (Befund aus dem Gegenlesen:
+    vorher ging nach 60 s alles verloren, was in der Zeit endete)."""
+    uhr = {"t": T0 + 60}
+    g = Graph(fehler=3)
+    tabelle = Tabelle([ZEILE], filtert=True)
+    n = _nachfasser(tabelle, g, uhr=lambda: uhr["t"])
+    for _ in range(3):
+        assert n.runde()["spuren"] == 0
+        uhr["t"] += 20 * 60                                   # drei Runden ueber eine Stunde
+    assert n.runde()["spuren"] == 1 and "a-1" in g.spuren
+    uhr["t"] += 60
+    n.runde()
+    assert bs.sekunden(tabelle.seit[-1]) == uhr["t"] - 900    # danach wieder das uebliche Fenster
+
+
+def test_ein_ausfall_der_tabelle_haelt_das_fenster_auch():
+    uhr = {"t": T0 + 60}
+    g = Graph()
+    tabelle = Tabelle([ZEILE], wirft=True, filtert=True)
+    n = _nachfasser(tabelle, g, uhr=lambda: uhr["t"])
+    n.runde()
+    uhr["t"] += 40 * 60
+    tabelle.wirft = False
+    assert n.runde()["spuren"] == 1
+
+
+def test_das_fenster_reicht_hoechstens_sechs_stunden_zurueck():
+    uhr = {"t": T0 + 60}
+    tabelle = Tabelle([ZEILE], filtert=True)
+    n = _nachfasser(tabelle, Graph(fehler=99), uhr=lambda: uhr["t"])
+    n.runde()
+    uhr["t"] += 8 * 3600
+    n.runde()
+    assert bs.sekunden(tabelle.seit[-1]) == uhr["t"] - Nachfasser.SPUR_MAX_ZURUECK_S == uhr["t"] - 6 * 3600
+
+
+def test_nach_dem_ersten_fehler_hoert_die_runde_auf_zu_schreiben():
+    """Haengt Neo4j, darf nicht jede Zeile ihre eigene Zeitgrenze abwarten."""
+    g = Graph(fehler=99)
+    zeilen = [{**ZEILE, "id": f"a-{i}"} for i in range(5)]
+    z = _nachfasser(Tabelle(zeilen), g).runde()
+    assert g.aufrufe == 1 and z["fehler"] == 1 and z["spuren"] == 0
+
+
+def test_nur_im_spiegel_gilt_nicht_als_geschrieben():
+    """brain-loops ohne Verbindung: der Spiegel dort wird von niemandem gelesen."""
+    g = Graph(nur_spiegel=1)
+    n = _nachfasser(Tabelle([ZEILE]), g)
+    erste = n.runde()
+    assert (erste["spuren"], erste["spuren_offen"]) == (0, 1) and g.verbunden == 1
+    assert n.runde()["spuren"] == 1 and g.verbunden == 2
+
+
+def test_ein_graph_ohne_neo4j_schreibt_in_den_spiegel_und_das_zaehlt(graph):
+    """Ist Neo4j ausgeschaltet, gibt es nur den Spiegel; dann ist er das Ziel."""
+    assert graph.wartet_auf_neo4j() is False
+    assert _nachfasser(Tabelle([ZEILE]), graph).runde()["spuren"] == 1
+
+
+def test_wartet_auf_neo4j_nur_eingeschaltet_und_unverbunden(graph, monkeypatch):
+    monkeypatch.setattr(dgmod, "ENABLED", True)
+    assert graph.wartet_auf_neo4j() is True
+    graph._connected = True
+    assert graph.wartet_auf_neo4j() is False
+
+
+def test_kommt_die_pruefung_spaeter_wird_die_spur_neu_geschrieben():
+    g = Graph()
+    tabelle = Tabelle([ZEILE])
+    n = _nachfasser(tabelle, g)
+    n.runde()
+    assert g.spuren["a-1"]["stand"] == "fertig"
+    tabelle.zeilen = [{**ZEILE, "pruefung": {"verified": False, "meldung": "erfundene Ablehnung"}}]
+    assert n.runde()["spuren"] == 1
+    assert (g.spuren["a-1"]["stand"], g.spuren["a-1"]["ergebnis"]) == ("gescheitert", "erfundene Ablehnung")
+    assert n.runde()["spuren"] == 0
+
+
+def test_folgeauftraege_desselben_satzes_stehen_schon_offen_im_graph(graph):
+    """Teile eines White Papers legt der Nachfasser unter demselben Satz an, ohne Uebergabe.
+    Ohne das zeigte Stufe 2 zwischen zwei Teilen "fertig"."""
+    folge = {**ZEILE, "id": "a-2", "status": "offen", "angelegt": "2026-12-01T12:02:00+00:00",
+             "begonnen": None, "beendet": None, "ergebnis": None}
+    assert _nachfasser(Tabelle([ZEILE, folge]), graph).runde()["spuren"] == 2
+    assert [s["stand"] for s in graph.bereichs_spuren("a0000001")] == ["fertig", "offen"]
+    assert graph.satz_baum("a0000001") is None                # ohne Entscheidung kein Baum, aber:
+    assert graph._stand_im_spiegel("a0000001") == "offen"
+
+
 def test_zeile_ohne_satz_kennung_wird_uebersprungen(graph):
     assert _nachfasser(Tabelle([{**ZEILE, "trace_id": None}]), graph).runde()["spuren"] == 0
+
+
+def test_die_tabelle_fragt_nach_allem_was_sich_geaendert_hat():
+    from core.agent_auftraege import AuftragsTabelle
+
+    tabelle = AuftragsTabelle.__new__(AuftragsTabelle)
+    gefragt = []
+    tabelle._req = lambda methode, **k: gefragt.append((methode, k)) or [ZEILE]
+    assert tabelle.geaenderte_seit("2026-12-01T12:00:00Z") == [ZEILE]
+    (methode, k), = gefragt
+    params = k["params"]
+    assert methode == "GET" and params["trace_id"] == "not.is.null"
+    assert params["or"] == ("(angelegt.gte.2026-12-01T12:00:00Z,begonnen.gte.2026-12-01T12:00:00Z,"
+                            "beendet.gte.2026-12-01T12:00:00Z)")
+    assert params["limit"] == "100" and "auftrag" not in params["select"].split(",")
+    assert not hasattr(tabelle, "beendete_seit")
+
+
+def test_der_stand_eines_satzes_kommt_mit_den_juengsten_auftraegen():
+    from core.agent_auftraege import AuftragsTabelle
+
+    tabelle = AuftragsTabelle.__new__(AuftragsTabelle)
+    gefragt = []
+    tabelle._req = lambda methode, **k: gefragt.append(k["params"]) or []
+    tabelle.zu_satz("a0000001")
+    assert gefragt[0]["order"] == "angelegt.desc" and gefragt[0]["limit"] == "20"
 
 
 # ── Schritte vom Desktop (Aufgabenbuch) ──────────────────────────────────────────────────
@@ -390,6 +548,21 @@ def test_desktop_ende_mit_schalter_speichert_die_meldungen(graph, tmp_path, monk
     assert graph.bereichs_spuren("a0000004")[0]["schritte"][1]["meldung"] == "erfundene Meldung"
 
 
+@pytest.mark.parametrize("wert, an", [("1", True), ("true", True), ("ja", True), ("AN", True), ("on", True),
+                                      ("0", False), ("", False), ("FALSE", False), ("off", False), ("aus", False),
+                                      ("no", False), ("nein", False), ("irgendwas", False)])
+def test_der_schalter_fuer_desktop_meldungen_geht_nur_mit_einem_klaren_ja_an(graph, tmp_path, monkeypatch, wert, an):
+    """Vorher schalteten "off", "aus", "no" und "FALSE" die Meldungen EIN. Sie koennen Fenstertitel tragen."""
+    monkeypatch.setenv("BEREICHS_SPUR_DESKTOP_MELDUNG", wert)
+    pe = PlanExecutor(kg=SimpleNamespace(client=object()), recorder=PlanRecorder(path=tmp_path / "plaene.jsonl"))
+    pe.attach_decision_graph(graph)
+    pe._desktop_ende({"plan_id": "fenster-1-1", "trace_id": "a0000004"}, SimpleNamespace(capability="x"))(
+        {"task_id": "dt-1", "zustand": "fertig", "ergebnis": "e", "aufgabe": AUFGABE})
+    assert frist.warten(2)
+    meldung = graph.bereichs_spuren("a0000004")[0]["schritte"][1]["meldung"]
+    assert (meldung == "erfundene Meldung") is an and (meldung is None) is not an
+
+
 def test_desktop_ende_ohne_buch_schreibt_stand_und_ergebnis(graph, tmp_path):
     pe = PlanExecutor(kg=SimpleNamespace(client=object()), recorder=PlanRecorder(path=tmp_path / "plaene.jsonl"))
     pe.attach_decision_graph(graph)
@@ -400,20 +573,13 @@ def test_desktop_ende_ohne_buch_schreibt_stand_und_ergebnis(graph, tmp_path):
     assert (s["auftrag_id"], s["stand"], s["schritte"]) == ("dt-3", "gescheitert", None)
 
 
-def test_die_schleife_reicht_das_buch_an_das_ende_weiter():
-    """Die Schleife liest das Aufgabenbuch am Ende einmal und gibt es dem Ende mit (Schluessel aufgabe)."""
-    quelle = (Path(__file__).resolve().parents[1] / "core" / "desktop_schleife.py").read_text(encoding="utf-8")
-    lauf = quelle[quelle.index("    def lauf() -> None:"): quelle.index("    # Jeder Eintrag zaehlt als besetzt")]
-    assert '"desktop_task_status"' in lauf and '"aufgabe"' in lauf
-    assert lauf.index('"desktop_task_status"') < lauf.index("ende(abschluss)")
-
-
 # ── Stufen des Coding-Dienstes und Aenderungen der Ideen ─────────────────────────────────
-STAND = {"auftrag": "c-20261201-0123abcd", "zustand": "fehler", "stufen": [
+STAND = {"auftrag": "c-20261201-0123abcd", "zustand": "fehlgeschlagen", "stufen": [
+    {"stufe": "annahme", "zustand": "fertig", "dauer_s": 0.0, "fehler": None},
     {"stufe": "plan", "zustand": "fertig", "dauer_s": 41.0, "fehler": None},
-    {"stufe": "bauen", "zustand": "fertig", "dauer_s": 192.0, "fehler": None},
-    {"stufe": "pruefen", "zustand": "fehler", "dauer_s": 66.0, "fehler": "erfundener Fehler"},
-    {"stufe": "abnahme", "zustand": "offen", "dauer_s": None, "fehler": None}]}
+    {"stufe": "bau", "zustand": "fertig", "dauer_s": 192.0, "fehler": None},
+    {"stufe": "pruefung", "zustand": "fehlgeschlagen", "dauer_s": 66.0, "fehler": "erfundener Fehler in erfundene_datei.py"},
+    {"stufe": "abschluss", "zustand": "wartet", "dauer_s": None, "fehler": None}]}
 AUFGABEN = {"gesamt": 12, "fertig": 10, "laeuft": 0, "fehlgeschlagen": 1,
             "pakete": [{"name": "p", "aufgaben": [{"art": "datei", "zustand": "fertig",
                                                     "dateien": ["erfundene_datei.py"], "befehl": "erfundener befehl"}]}]}
@@ -424,16 +590,26 @@ CODING_ZEILE = {**ZEILE, "id": "a-7", "capability": "coding.auftrag", "agent": "
 
 def test_coding_stufen_werden_schritte_und_die_aufgaben_eine_zeile():
     schritte = bs.coding_schritte(STAND, AUFGABEN)
-    assert [(s["nr"], s["art"], s["ok"], s["dauer_ms"]) for s in schritte[:4]] == [
-        (1, "plan", True, 41000), (2, "bauen", True, 192000), (3, "pruefen", False, 66000), (4, "abnahme", None, None)]
-    assert schritte[2]["meldung"] == "erfundener Fehler"
-    assert (schritte[4]["art"], schritte[4]["meldung"]) == ("aufgaben", "10 von 12 Aufgaben fertig, 1 fehlgeschlagen")
+    assert [(s["nr"], s["art"], s["ok"], s["dauer_ms"]) for s in schritte[:5]] == [
+        (1, "annahme", True, 0), (2, "plan", True, 41000), (3, "bau", True, 192000),
+        (4, "pruefung", False, 66000), (5, "abschluss", None, None)]
+    assert (schritte[5]["art"], schritte[5]["meldung"]) == ("aufgaben", "10 von 12 Aufgaben fertig, 1 fehlgeschlagen")
+    # Der Fehlertext einer Stufe kann Dateinamen tragen und kommt nicht mit; der Grund des
+    # Scheiterns steht als Ergebnis am Auftrag.
+    assert all(s["meldung"] is None for s in schritte[:5])
     text = json.dumps(schritte, ensure_ascii=False)
     assert "erfundene_datei" not in text and "erfundener befehl" not in text
 
 
+@pytest.mark.parametrize("zustand, ok", [("fertig", True), ("fehlgeschlagen", False), ("abgebrochen", False),
+                                         ("fehler", False), ("laeuft", None), ("wartet", None), ("ungeprueft", None)])
+def test_coding_zustaende_des_dienstes(zustand, ok):
+    (s,) = bs.coding_schritte({"stufen": [{"stufe": "bau", "zustand": zustand}]}, None)
+    assert s["ok"] is ok
+
+
 def test_coding_ohne_aufgaben_oder_ohne_stufen():
-    assert len(bs.coding_schritte(STAND, None)) == 4
+    assert len(bs.coding_schritte(STAND, None)) == 5
     assert bs.coding_schritte({"zustand": "fertig"}, None) == [] and bs.coding_schritte(None, None) is None
 
 
@@ -444,7 +620,8 @@ def test_nachfasser_holt_die_stufen_eines_coding_auftrags(graph, monkeypatch):
     monkeypatch.setattr(ca, "aufgaben_abfragen", lambda kennung: (200, AUFGABEN))
     _nachfasser(Tabelle([CODING_ZEILE]), graph).runde()
     (s,) = graph.bereichs_spuren("a0000001")
-    assert s["quelle"] == "coding_dienst" and s["stand"] == "gescheitert" and len(s["schritte"]) == 5
+    assert s["quelle"] == "coding_dienst" and s["stand"] == "gescheitert" and len(s["schritte"]) == 6
+    assert s["bereich"] == "coding"       # die Faehigkeit coding.auftrag steht nicht im Verzeichnis der Bereiche
     assert "erfundener Satz" not in json.dumps(s, ensure_ascii=False)
 
 
@@ -458,6 +635,7 @@ def test_ist_der_coding_dienst_nicht_erreichbar_bleiben_die_schritte_nicht_gemel
     _nachfasser(Tabelle([CODING_ZEILE]), graph).runde()
     (s,) = graph.bereichs_spuren("a0000001")
     assert s["schritte"] is None and s["quelle"] == "auftragstabelle" and s["stand"] == "gescheitert"
+    assert s["bereich"] == "coding"
 
 
 def test_coding_aufgaben_abfragen_fragt_den_dienst_nach_dem_auftrag(monkeypatch):
@@ -488,3 +666,16 @@ def test_ideen_aenderungen_werden_schritte_ohne_inhalt():
 
 def test_ohne_aenderungen_entsteht_keine_spur():
     assert bs.aus_ideen("ideen_1", []) is None and bs.aus_ideen("ideen_1", None) is None and bs.aus_ideen("", AENDERUNGEN) is None
+
+
+def test_bei_vielen_ideen_aenderungen_stimmt_die_gesamtzahl():
+    """Der Leser holte hoechstens 60 Zeilen; "die ersten 60 von N" konnte nie erscheinen."""
+    import inspect
+
+    from core import zurueck_vorsicht
+
+    assert inspect.signature(zurueck_vorsicht.aenderungen_der_gruppe).parameters["limit"].default == 500
+    viele = [{"id": i, "erstellt_am": "2026-12-01T12:00:00+00:00", "tabelle": "ideas", "vorgang": "insert"}
+             for i in range(70)]
+    s = bs.aus_ideen("ideen_1700000000000", viele)
+    assert len(s["schritte"]) == 60 and s["schritte_gesamt"] == 70

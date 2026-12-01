@@ -143,6 +143,11 @@ class DecisionGraph:
             logger.debug(f"[decision-graph] wieder_verbinden failed: {type(e).__name__}")
         return bool(self._connected)
 
+    def wartet_auf_neo4j(self) -> bool:
+        """Neo4j ist eingeschaltet, aber nicht verbunden: was jetzt geschrieben wird, landet nur
+        im Spiegel dieses Prozesses. Ist Neo4j ausgeschaltet, ist der Spiegel das Ziel (False)."""
+        return bool(ENABLED and not self._connected)
+
     def _ensure_constraints(self) -> None:
         """Create unique-constraints once on init. Idempotent."""
         if not self._connected:
