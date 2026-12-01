@@ -238,3 +238,90 @@ def test_ensure_collections_legt_die_karten_bei_frischer_installation_an():
               for op in c.kwargs["change_aliases_operations"]]
     assert any(a.alias_name == KARTEN and a.collection_name == physisch for a in aliase)
     assert any(c.args == (KARTEN,) for c in kg._ensure_payload_indexes.call_args_list)
+
+
+# ── Abschirmung auch bei ausdruecklicher Nennung ──
+
+PHYSISCH = f"{KARTEN}{kgmod.PHYSICAL_VERSION_SUFFIX}"
+
+
+def test_ist_abgeschirmt_kennt_logisch_alias_physisch_und_node_type():
+    for name in ("ideen_karten", KARTEN, PHYSISCH, kgmod.NT_IDEEN_KARTE, " Ideen-Karten ", "IDEEN_KARTE"):
+        assert kgmod.ist_abgeschirmt(name), name
+    for name in ("episodic", "episodic_archive", kgmod.COLLECTIONS["artifacts"], kgmod.NT_IDEA,
+                 kgmod.NT_THOUGHT, "", None, 3):
+        assert not kgmod.ist_abgeschirmt(name), name
+
+
+def test_search_ausdruecklich_auf_die_karten_liefert_nichts(caplog):
+    for kwargs in ({"collection": "ideen_karten"}, {"collection": KARTEN}, {"collection": PHYSISCH},
+                   {"node_type": kgmod.NT_IDEEN_KARTE},
+                   {"collection": "semantic", "node_type": kgmod.NT_IDEEN_KARTE}):
+        kg = _make_kg()
+        kg.client.query_points.return_value = MagicMock(points=[MagicMock(id="p", score=0.9, payload={
+            "content": "Bühnenplan", "node_type": kgmod.NT_IDEEN_KARTE})])
+        with caplog.at_level("WARNING"):
+            assert kg.search("Stadtfest geheim", **kwargs) == [], kwargs
+        assert not kg.client.query_points.called and not kg._embedder.encode.called, kwargs
+    assert "abgeschirmte Sammlung" in caplog.text and "Stadtfest geheim" not in caplog.text
+
+
+def test_search_andere_ausdrueckliche_wege_bleiben_offen():
+    kg = _make_kg()
+    kg.search("Stadtfest", node_type=kgmod.NT_IDEA)
+    kg.search("Stadtfest", collection="episodic_archive")
+    aufgerufen = [c.kwargs["collection_name"] for c in kg.client.query_points.call_args_list]
+    assert aufgerufen == [kgmod.COLLECTIONS["artifacts"], kgmod.COLLECTIONS["episodic_archive"]]
+
+
+def _anfrage(kg):
+    from types import SimpleNamespace
+    return SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(qdrant_kg=kg)))
+
+
+def test_route_kg_search_gibt_fuer_die_karten_nichts_heraus():
+    import asyncio
+    import json
+
+    from web.routers import introspection
+
+    for kwargs in ({"collection": "ideen_karten"}, {"collection": PHYSISCH}, {"node_type": kgmod.NT_IDEEN_KARTE}):
+        kg = _make_kg()
+        kg.client.query_points.return_value = MagicMock(points=[MagicMock(id="p", score=0.9, payload={
+            "content": "Bühnenplan", "node_type": kgmod.NT_IDEEN_KARTE})])
+        antwort = asyncio.run(introspection.kg_search(_anfrage(kg), q="Stadtfest", **kwargs))
+        daten = json.loads(antwort.body)
+        assert antwort.status_code == 200 and daten["count"] == 0 and daten["hits"] == [], kwargs
+        assert "Bühnenplan" not in antwort.body.decode("utf-8")
+
+
+def test_route_kg_related_findet_keinen_karten_punkt():
+    import asyncio
+    import json
+
+    from web.routers import introspection
+
+    kg = MagicMock()
+    karte = MagicMock(payload={"content": "Bühnenplan", "node_type": kgmod.NT_IDEEN_KARTE, "linked": {}})
+    kg.client.retrieve.side_effect = lambda **kw: [karte] if kw["collection_name"] == KARTEN else []
+    kennung = kgmod._point_id("karte::b0b1e001")
+    antwort = asyncio.run(introspection.kg_related(_anfrage(kg), point_id=kennung))
+    daten = json.loads(antwort.body)
+    assert daten["found"] is False and "Bühnenplan" not in antwort.body.decode("utf-8")
+    gefragt = {c.kwargs["collection_name"] for c in kg.client.retrieve.call_args_list}
+    assert gefragt and KARTEN not in gefragt
+    assert kgmod.COLLECTIONS["episodic_archive"] in gefragt          # Archiv bleibt wie bisher
+
+
+def test_route_kg_stats_zeigt_die_anzahl_der_karten():
+    import asyncio
+    import json
+
+    from web.routers import introspection
+
+    kg = MagicMock()
+    kg.stats = {}
+    kg.client.get_collection.return_value = MagicMock(points_count=7)
+    antwort = asyncio.run(introspection.kg_stats(_anfrage(kg)))
+    daten = json.loads(antwort.body)
+    assert daten["collections"]["ideen_karten"]["points_count"] == 7

@@ -907,11 +907,15 @@ async def kg_related(request: Request, point_id: str):
             status_code=503,
         )
     try:
-        from core.qdrant_kg import COLLECTIONS
+        from core.qdrant_kg import COLLECTIONS, ist_abgeschirmt
         # Scan all cognitive collections until we find the point.
+        # Abgeschirmte Sammlungen (Karten der Suche nach Bedeutung) nicht: ihr Inhalt
+        # geht nur an core/ideen_dokument.QdrantIndex.
         rec = None
         found_coll = None
         for logical, name in COLLECTIONS.items():
+            if ist_abgeschirmt(logical):
+                continue
             try:
                 r = kg.client.retrieve(
                     collection_name=name, ids=[point_id], with_payload=True,

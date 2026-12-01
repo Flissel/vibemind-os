@@ -231,6 +231,27 @@ NODE_TYPE_TO_COLLECTION: Dict[str, str] = {
 BRAIN_COLLECTIONS = ("episodic", "semantic", "procedural", "state")
 
 
+def ist_abgeschirmt(name_oder_node_type: Any) -> bool:
+    """True, wenn ein vom Aufrufer genannter Name auf eine abgeschirmte Sammlung zeigt.
+
+    Erkannt werden der logische Name ("ideen_karten"), der Qdrant-Name bzw. Alias
+    ("ideen-karten"), jeder physische Name dahinter (Alias plus Versions-Suffix, z. B.
+    "ideen-karten-3072-v1") und jeder node_type, der dorthin gehoert ("ideen_karte").
+    Gross-/Kleinschreibung und Leerraum am Rand zaehlen nicht. Alle allgemeinen Lese- und
+    Schreibwege fragen hier; nur core/ideen_dokument.QdrantIndex greift direkt zu.
+    """
+    if not isinstance(name_oder_node_type, str):
+        return False
+    name = name_oder_node_type.strip().lower()
+    if not name:
+        return False
+    for logisch in ABGESCHIRMTE_COLLECTIONS:
+        alias = COLLECTIONS[logisch].lower()
+        if name == logisch.lower() or name.startswith(alias):
+            return True
+    return NODE_TYPE_TO_COLLECTION.get(name) in ABGESCHIRMTE_COLLECTIONS
+
+
 # ──────────────────────────────────────────────────────────────────────
 # Embedder — 3072-dim, embedding-service client, lazy-loaded
 # ──────────────────────────────────────────────────────────────────────
@@ -1133,6 +1154,13 @@ class QdrantKG:
             List of {id, score, payload, collection} dicts, sorted by score desc.
         """
         qm = self._qm
+        # Abgeschirmte Sammlungen (Karten der Suche nach Bedeutung) sind auch bei
+        # ausdruecklicher Nennung zu. Nur core/ideen_dokument.QdrantIndex liest sie,
+        # und zwar nicht ueber search(). Der Anfragetext kommt nicht ins Protokoll.
+        for feld, wert in (("collection", collection), ("node_type", node_type)):
+            if ist_abgeschirmt(wert):
+                logger.warning(f"[KG] search: abgeschirmte Sammlung per {feld}= angefragt, leere Antwort")
+                return []
         try:
             vec = self._embedder_ready().encode(query)
 
