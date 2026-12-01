@@ -107,17 +107,40 @@ def _gleicher_ordner(stand_ordner: Optional[str], auftrag: Dict[str, Any]) -> bo
         return False
 
 
+def _pruefung_aktiv(auftrag_id: Optional[str]) -> bool:
+    """Laeuft die Pruefschleife dieses (anderen) Auftrags gerade? Unbekannt oder ohne Kennung: nein."""
+    if not auftrag_id:
+        return False
+    try:
+        stand = pipeline._laden(str(auftrag_id)).get("pruefung")
+    except pipeline.PipelineFehler:
+        return False
+    return isinstance(stand, dict) and stand.get("zustand") in AKTIV
+
+
 class Sandbox:
     """Die eine Sandbox der VM, wie ``vorschau`` sie kennt. Jede Methode wirft nie."""
+
+    def __init__(self) -> None:
+        # Kennung des Auftrags, dessen Vorschau fuer diesen Test ersetzt wird (None: keine fremde Vorschau).
+        self.ersetzt: Optional[str] = None
 
     def frei(self, auftrag: Dict[str, Any]) -> bool:
         """Frei heisst: sie laeuft nicht oder tragt diesen Auftrag, und die VM hat genug Speicher.
 
-        Traegt sie schon diesen Auftrag, braucht es keinen neuen Start und keine Speicherprobe."""
+        Traegt sie schon diesen Auftrag, braucht es keinen neuen Start und keine Speicherprobe. Traegt sie einen
+        ANDEREN Auftrag, dessen Pruefung nicht (mehr) laeuft, darf der Test sie uebernehmen: sonst bliebe die
+        Vorschau des letzten Auftrags stehen, und jeder naechste Test wartete vergeblich. ``ersetzt`` merkt sich,
+        wessen Vorschau weicht (die Meldung sagt es). Auch dann keine Speicherprobe: der Start ersetzt den Container."""
         try:
             stand = vorschau.lage()
             if stand.get("laeuft"):
-                return _gleicher_ordner(stand.get("ordner"), auftrag)
+                if _gleicher_ordner(stand.get("ordner"), auftrag) or                         (stand.get("auftrag") and stand.get("auftrag") == auftrag.get("id")):
+                    return True
+                if _pruefung_aktiv(stand.get("auftrag")):
+                    return False
+                self.ersetzt = str(stand.get("auftrag") or "unbekannt")
+                return True
             gb = vorschau.vm_speicher_gb()
         except Exception:  # noqa: BLE001 - nicht lesbar heisst nicht frei
             logger.warning("Lage der Sandbox nicht lesbar")
@@ -203,7 +226,7 @@ def reparatursatz(rot_abnahme: bool, n: int, bericht: str) -> str:
 
 def ereignis(auftrag_id: str, stand: Dict[str, Any], offen: Optional[List[str]] = None) -> Dict[str, Any]:
     """Die eine Meldung am Ende: Felder des Ereigniswegs (siehe ``pipeline._melde``) plus Runden und Offenes."""
-    return {
+    meldung = {
         "space": pipeline.SPACE,
         "auftrag": auftrag_id,
         "stufe": "pruefung",
@@ -212,6 +235,14 @@ def ereignis(auftrag_id: str, stand: Dict[str, Any], offen: Optional[List[str]] 
         "offen": [_kuerzen(str(o), 160) for o in (offen or [])][:OFFEN_MAX],
         "ergebnis_verweis": auftrag_id,
     }
+    if stand.get("vorschau_ersetzt"):
+        meldung["hinweis"] = ersetzt_satz(stand["vorschau_ersetzt"])
+    return meldung
+
+
+def ersetzt_satz(kennung: Any) -> str:
+    wer = "eines anderen Auftrags" if str(kennung) == "unbekannt" else f"von Auftrag {_kuerzen(str(kennung), 60)}"
+    return f"Die Vorschau {wer} wurde für den Test ersetzt."
 
 
 def melden_ins_log(ereignis_: Dict[str, Any]) -> None:
@@ -279,6 +310,8 @@ def ausfuehren(auftrag_id: str, urteil: Dict[str, Any], *,
         nach_reparatur = zustand == NICHT_GEPRUEFT and stand.get("code_geaendert")
         if nach_reparatur:
             satz = f"{satz} {UNGEPRUEFT_SATZ}"
+        if stand.get("vorschau_ersetzt"):
+            satz = f"{satz} {ersetzt_satz(stand['vorschau_ersetzt'])}"
         setzen(zustand, satz)
         if not gemeldet:
             gemeldet = True
@@ -339,6 +372,8 @@ def _lauf(auftrag_id: str, urteil: Dict[str, Any], testen: Testen, reparieren: R
             grund = sandbox.belegen(auftrag)
             if grund:
                 return ende(NICHT_GEPRUEFT, grund)
+            if getattr(sandbox, "ersetzt", None):
+                stand["vorschau_ersetzt"] = str(sandbox.ersetzt)
         setzen(IN_PRUEFUNG)
 
         if rot_abnahme:
