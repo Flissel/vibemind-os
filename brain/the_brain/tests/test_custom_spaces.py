@@ -332,12 +332,16 @@ def test_ein_halbes_ersatzzeichen_ist_ueberall_falsche_form(datei, name, angaben
 
 
 def test_adressen_der_custom_spaces_werden_erkannt(datei):
+    """Seit der Sicherheitspruefung zaehlt der Port, nicht der Name: 6201 bis 6203 auf jedem Host."""
     for ja in ("http://198.51.100.7:6201/api/belege", "http://198.51.100.7:6203/x", "HTTP://198.51.100.7:6202",
-               "198.51.100.7:6201/api", "http://nutzer@198.51.100.7:6201/"):
+               "198.51.100.7:6201/api", "http://nutzer@198.51.100.7:6201/", "http://203.0.113.9:6201/",
+               "http://beispiel.invalid:6202/", "http://[::1]:6203/", "http://2130706433:6201/"):
         assert cs.ist_adresse_eines_custom_space(ja) is True, ja
-    for nein in ("http://198.51.100.7:6200/", "http://198.51.100.7/", "http://203.0.113.9:6201/", "", None, 7,
-                 "http://198.51.100.7:80/api"):
+    for nein in ("http://198.51.100.7:6200/", "http://198.51.100.7:6204/", "http://198.51.100.7/",
+                 "https://198.51.100.7/", "http://198.51.100.7:80/api", "http://198.51.100.7/api:6201/"):
         assert cs.ist_adresse_eines_custom_space(nein) is False, nein
+    for unsinn in ("", None, 7):
+        assert cs.ist_adresse_eines_custom_space(unsinn) is False
 
 
 def test_ohne_zusatzdatei_ist_keine_adresse_die_eines_custom_space(monkeypatch):
