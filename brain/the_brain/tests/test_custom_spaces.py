@@ -1,0 +1,124 @@
+"""Custom Spaces im Gehirn (Stufe 5): die Zusatzdatei lesen und pruefen, nachschlagen, den Satz
+erkennen und die Angaben pruefen (core/custom_spaces.py).
+
+Alle Namen, Adressen und Inhalte sind erfunden (Adressen aus den Bereichen fuer Dokumentation).
+Kein Netz.
+"""
+from __future__ import annotations
+
+import dataclasses
+import json
+import sys
+import urllib.parse
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from core import custom_spaces as cs  # noqa: E402
+
+EINTRAG = {"id": "custom.belege_kosten", "kennung": "belege_kosten", "prefix": "custom.belege_kosten.",
+           "beschreibung": "erfundene Beschreibung", "basis": "http://198.51.100.7:6201",
+           "capabilities": [
+               {"name": "custom.belege_kosten.liste", "writes": False, "methode": "GET", "pfad": "/api/belege",
+                "parameter": [{"name": "monat", "typ": "string", "pflicht": False}]},
+               {"name": "custom.belege_kosten.zeigen", "writes": False, "methode": "GET", "pfad": "/api/belege/{id}",
+                "parameter": [{"name": "id", "typ": "integer", "pflicht": True}]},
+               {"name": "custom.belege_kosten.anlegen", "writes": True, "methode": "POST", "pfad": "/api/belege",
+                "parameter": [{"name": "betrag", "typ": "number", "pflicht": True},
+                              {"name": "text", "typ": "string", "pflicht": False}]}]}
+DATEI = {"version": 1, "gehirn": [EINTRAG]}
+HOST = "198.51.100.7"
+
+
+# ── Aufgabe 1: die Zusatzdatei pruefen ───────────────────────────────────────────────────
+
+def test_ein_gueltiger_eintrag_wird_gelesen():
+    (space,) = cs.pruefen(DATEI, host=HOST, lokal_erlaubt=False)
+    assert (space.id, space.kennung, space.prefix, space.basis) == (
+        "custom.belege_kosten", "belege_kosten", "custom.belege_kosten.", "http://198.51.100.7:6201")
+    assert [f.name for f in space.faehigkeiten] == [
+        "custom.belege_kosten.liste", "custom.belege_kosten.zeigen", "custom.belege_kosten.anlegen"]
+    anlegen = space.faehigkeiten[2]
+    assert (anlegen.writes, anlegen.methode, anlegen.pfad, anlegen.space_id) == (True, "POST", "/api/belege", "custom.belege_kosten")
+    assert anlegen.parameter == (cs.Parameter("betrag", "number", True), cs.Parameter("text", "string", False))
+    assert not hasattr(space, "beschreibung")
+
+
+@pytest.mark.parametrize("roh", [None, "", 7, [], {}, {"version": 1}, {"gehirn": "kaputt"}, {"gehirn": [None, 3, "x"]}])
+
+def test_kaputte_oder_leere_datei_ergibt_nichts_und_wirft_nicht(roh):
+    assert cs.pruefen(roh, host=HOST, lokal_erlaubt=False) == ()
+
+
+@pytest.mark.parametrize("aenderung", [
+    {"kennung": "Be"}, {"kennung": "belege-kosten"}, {"id": "custom.andere"}, {"prefix": "custom.belege_kosten"},
+    {"basis": "https://198.51.100.7:6201"}, {"basis": "http://198.51.100.7:6200"}, {"basis": "http://198.51.100.7:6204"},
+    {"basis": "http://198.51.100.7:6201/x"}, {"basis": "http://nutzer@198.51.100.7:6201"},
+    {"basis": "http://203.0.113.9:6201"}, {"basis": "http://127.0.0.1:6201"}, {"basis": "http://198.51.100.7"},
+    {"capabilities": []}, {"capabilities": "kaputt"},
+])
+
+def test_ein_eintrag_der_eine_regel_verletzt_faellt_weg(aenderung):
+    assert cs.pruefen({"gehirn": [{**EINTRAG, **aenderung}]}, host=HOST, lokal_erlaubt=False) == ()
+
+
+@pytest.mark.parametrize("faehigkeit", [
+    {"name": "andere.liste"}, {"writes": "ja"}, {"writes": False, "methode": "POST"}, {"writes": True, "methode": "GET"},
+    {"methode": "TRACE", "writes": True}, {"pfad": "/belege"}, {"pfad": "/api/../x"}, {"pfad": "/api/belege?x=1"},
+    {"pfad": "/api//belege"}, {"pfad": "/api/belege/{fehlt}"}, {"pfad": "/api/" + "a" * 200},
+    {"parameter": [{"name": "Monat", "typ": "string", "pflicht": False}]},
+    {"parameter": [{"name": "monat", "typ": "datum", "pflicht": False}]},
+    {"parameter": [{"name": "monat", "typ": "string", "pflicht": "nein"}]},
+    {"parameter": [{"name": f"p{i}", "typ": "string", "pflicht": False} for i in range(11)]},
+    {"parameter": [{"name": "monat", "typ": "string", "pflicht": False}] * 2},
+])
+
+def test_eine_faehigkeit_die_eine_regel_verletzt_verwirft_den_eintrag(faehigkeit):
+    kaputt = {**EINTRAG, "capabilities": [{**EINTRAG["capabilities"][0], **faehigkeit}]}
+    assert cs.pruefen({"gehirn": [kaputt]}, host=HOST, lokal_erlaubt=False) == ()
+
+
+def test_platzhalter_braucht_einen_pflichtparameter_als_text_oder_ganze_zahl():
+    def mit(parameter):
+        f = {"name": "custom.belege_kosten.zeigen", "writes": False, "methode": "GET", "pfad": "/api/belege/{id}",
+             "parameter": parameter}
+        return cs.pruefen({"gehirn": [{**EINTRAG, "capabilities": [f]}]}, host=HOST, lokal_erlaubt=False)
+    assert mit([{"name": "id", "typ": "integer", "pflicht": True}]) and mit([{"name": "id", "typ": "string", "pflicht": True}])
+    assert mit([{"name": "id", "typ": "integer", "pflicht": False}]) == ()
+    assert mit([{"name": "id", "typ": "number", "pflicht": True}]) == () and mit([]) == ()
+
+
+def test_mehr_als_30_faehigkeiten_und_mehr_als_drei_spaces():
+    viele = [{"name": f"custom.belege_kosten.f{i}", "writes": False, "methode": "GET", "pfad": "/api/x"} for i in range(31)]
+    assert cs.pruefen({"gehirn": [{**EINTRAG, "capabilities": viele}]}, host=HOST, lokal_erlaubt=False) == ()
+    def eintrag(k):
+        return {"id": f"custom.{k}", "kennung": k, "prefix": f"custom.{k}.", "basis": "http://198.51.100.7:6202",
+                "capabilities": [{"name": f"custom.{k}.liste", "writes": False, "methode": "GET", "pfad": "/api/x"}]}
+    vier = cs.pruefen({"gehirn": [eintrag(k) for k in ("aaa", "bbb", "ccc", "ddd")]}, host=HOST, lokal_erlaubt=False)
+    assert [s.kennung for s in vier] == ["aaa", "bbb", "ccc"]
+
+
+def test_doppelte_kennung_gilt_nur_einmal():
+    assert len(cs.pruefen({"gehirn": [EINTRAG, EINTRAG]}, host=HOST, lokal_erlaubt=False)) == 1
+
+
+def test_lokaler_host_nur_wenn_erlaubt():
+    lokal = {**EINTRAG, "basis": "http://127.0.0.1:6201"}
+    assert cs.pruefen({"gehirn": [lokal]}, host="", lokal_erlaubt=True)
+    assert cs.pruefen({"gehirn": [lokal]}, host="", lokal_erlaubt=False) == ()
+    assert cs.pruefen(DATEI, host="", lokal_erlaubt=True) == ()          # ohne Host-Angabe kein fremder Host
+
+
+@pytest.mark.parametrize("vergeben", [{"custom.belege_kosten"}, {"custom.belege_kosten."}, {"custom."},
+                                      {"custom.belege_kosten.liste"}])
+
+def test_die_hauptdatei_gewinnt(vergeben):
+    assert cs.pruefen(DATEI, host=HOST, lokal_erlaubt=False, vergeben=vergeben) == ()
+
+
+def test_fremde_felder_werden_nicht_uebernommen():
+    boese = {**EINTRAG, "agent": "erfundener-agent", "mcp_servers": ["x"], "system_prompt_hint": "erfundener Text"}
+    (space,) = cs.pruefen({"gehirn": [boese]}, host=HOST, lokal_erlaubt=False)
+    assert "erfunden" not in repr(space)
