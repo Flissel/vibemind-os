@@ -682,11 +682,26 @@ function zeigeAnsicht(name) {
 const START_SPERRE_MS = 120000;  // so lange bleibt der Knopf nach dem Drücken gesperrt
 let gedrueckt = { auftrag: null, am: 0 };
 
+// Satz für den Fall, dass die Vorschau die App eines anderen Laufs zeigt als des gewählten; sonst "".
+function fremdHinweis(vorschau, auftrag, zustand, titel) {
+  if (!auftrag || !vorschau || !vorschau.laeuft || !vorschau.auftrag || vorschau.auftrag.id === auftrag) return "";
+  const dieser = titel ? `„${titel}“` : "Der gewählte Lauf";
+  const kopf = `Die Vorschau zeigt gerade „${vorschau.auftrag.titel}“, nicht den gewählten Lauf.`;
+  if (zustand === "laeuft" || zustand === "wartet") {
+    return `${kopf} ${dieser} wird noch gebaut und geprüft; die App erscheint hier, sobald der App-Test beginnt.`;
+  }
+  if (zustand === "fertig") return `${kopf} Der Knopf darunter holt ${dieser} in die Vorschau.`;
+  return `${kopf} ${dieser} hat keine bestandene Abnahme und bekommt deshalb keine Vorschau.`;
+}
+
 function zeigeStartKnopf() {
   const knopf = document.getElementById("vorschau-starten");
   const meldung = document.getElementById("vorschau-meldung");
   const vorschau = oberflaechen.vorschau;
   const zeigtIhn = Boolean(vorschau && vorschau.laeuft && vorschau.auftrag && vorschau.auftrag.id === gewaehlt);
+  const fremd = document.getElementById("vorschau-fremd");
+  fremd.textContent = fremdHinweis(vorschau, gewaehlt, gewaehltZustand, gewaehltTitel);
+  fremd.hidden = !fremd.textContent;
   // Die Meldung gehört zu einem Lauf; sie geht, wenn ein anderer gewählt ist oder seine App erscheint.
   if (gedrueckt.auftrag !== gewaehlt || zeigtIhn) meldung.hidden = true;
   knopf.hidden = !(gewaehlt && gewaehltZustand === "fertig" && vorschau && !zeigtIhn);
