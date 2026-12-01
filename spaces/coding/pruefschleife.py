@@ -418,6 +418,11 @@ def _lauf(auftrag_id: str, urteil: Dict[str, Any], testen: Testen, reparieren: R
             return ende(NICHT_GEPRUEFT, f"Der App-Test ließ sich nicht ausführen: "
                                         f"{_kuerzen(str(befund.get('grund') or 'unbekannter Grund'), 200)}")
 
+        # 2c. Der Tester hat keinen brauchbaren Befund abgegeben: nichts ist belegt, also keine blinde Reparatur.
+        if isinstance(befund, dict) and befund.get("unvollstaendig") and not rote:
+            return ende(NICHT_GEPRUEFT, f"Der App-Tester hat keinen brauchbaren Befund abgegeben: "
+                                        f"{_kuerzen(str(befund.get('grund') or 'unbekannter Grund'), 200)}")
+
         # 3. Alles gruen: fertig.
         if gruen:
             nach = f" nach {reparaturen} Reparatur(en)" if reparaturen else ""

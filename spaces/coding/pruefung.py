@@ -72,6 +72,12 @@ def tagesgrenze() -> int:
     return wert if wert >= 0 else TAGESGRENZE_VORGABE
 
 
+def hand_grenze() -> int:
+    """Grenze der Werkzeugaufrufe je Testlauf, wie die Hand sie zaehlt."""
+    from spaces.coding.pruefhand.hand import GRENZE
+    return GRENZE
+
+
 def _nachricht(auftrag: Dict[str, Any], runde: int, rote: List[str]) -> str:
     pakete = [str(p.get("titel") or p.get("paket") or "") for p in auftrag.get("pakete") or [] if isinstance(p, dict)]
     zeilen = [
@@ -86,6 +92,9 @@ def _nachricht(auftrag: Dict[str, Any], runde: int, rote: List[str]) -> str:
         zeilen.append("Arbeitspakete: " + "; ".join(p for p in pakete if p))
     if rote:
         zeilen.append("In der vorigen Runde waren diese Funktionen rot, teste sie zuerst erneut: " + "; ".join(rote))
+    zeilen.append(f"Du hast hoechstens {hand_grenze()} Werkzeugaufrufe; teile sie auf alle Funktionen auf. Auswahllisten "
+                  "bedienst du mit auswaehlen. Den Befund kannst du auch danach noch abgeben; was du nicht pruefen "
+                  "konntest, ist rot.")
     zeilen.append("Gib am Ende genau einmal den Befund mit befund_abgeben ab, mit Beleg (Schritte und Screenshot) "
                   "fuer jede bestandene Funktion.")
     return "\n".join(zeilen)

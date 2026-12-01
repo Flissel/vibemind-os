@@ -25,7 +25,7 @@ from spaces.coding.pruefhand.hand import BEFUND_FORM, Hand
 
 logger = logging.getLogger(__name__)
 
-WERKZEUGE = ("oeffnen", "klicken", "tippen", "text", "warten", "screenshot",
+WERKZEUGE = ("oeffnen", "klicken", "tippen", "auswaehlen", "text", "warten", "screenshot",
              "konsole", "netz", "seite", "befund_abgeben")
 PORT = 8790
 UNGESCHUETZT = "PRUEFHAND_OHNE_SCHLUESSEL"  # nur "1" erlaubt den Start ohne Schluessel (lokal)
@@ -97,6 +97,10 @@ def erzeuge_server(hand: Hand) -> Any:
     async def tippen(selektor: str, text: str) -> Any:
         return await im_faden("tippen", selektor, text)
 
+    async def auswaehlen(selektor: str, wert: str) -> Any:
+        """Waehlt in einer Auswahlliste (select) den Eintrag mit diesem Wert oder dieser Beschriftung."""
+        return await im_faden("auswaehlen", selektor, wert)
+
     async def text(selektor: str) -> Any:
         return await im_faden("text", selektor)
 
@@ -131,7 +135,7 @@ def erzeuge_server(hand: Hand) -> Any:
     befund_abgeben.__doc__ = ("Gibt den Befund des Testlaufs ab, genau einmal am Ende. " + BEFUND_FORM)
 
     mcp = FastMCP("pruefhand", host="0.0.0.0", port=PORT)
-    for f in (oeffnen, klicken, tippen, text, warten, screenshot, konsole, netz, seite, befund_abgeben):
+    for f in (oeffnen, klicken, tippen, auswaehlen, text, warten, screenshot, konsole, netz, seite, befund_abgeben):
         mcp.tool(name=f.__name__)(f)
     return mcp
 

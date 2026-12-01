@@ -13,7 +13,7 @@ yaml = pytest.importorskip("yaml")
 CLAW = Path(__file__).resolve().parents[1] / "claw"
 CONFIG = CLAW / "config" / "openclaw.json"
 COMPOSE = CLAW / "docker-compose.yml"
-WERKZEUGE = {"oeffnen", "klicken", "tippen", "text", "warten", "screenshot", "konsole", "netz", "seite",
+WERKZEUGE = {"oeffnen", "klicken", "tippen", "auswaehlen", "text", "warten", "screenshot", "konsole", "netz", "seite",
              "befund_abgeben"}
 
 
