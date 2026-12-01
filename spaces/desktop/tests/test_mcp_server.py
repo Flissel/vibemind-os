@@ -294,7 +294,7 @@ class DesktopMcpServerTests(unittest.TestCase):
         self.assertEqual((schritt["ok"], schritt["echt"], schritt["meldung"]), (True, True, self.server.TIPP_ANGEKOMMEN))
 
     def test_a_type_step_without_a_text_field_is_failed_and_not_real(self) -> None:
-        for fehler in ("kein_textziel", "kennwortfeld", "ziel_nicht_pruefbar"):
+        for fehler in ("kein_textziel", "kennwortfeld", "ziel_nicht_pruefbar", "zwischenablage_nicht_gesetzt"):
             schritt = self._tippen_mit({"success": False, "sent": False, "error": fehler})
             self.assertEqual((schritt["ok"], schritt["echt"]), (False, False), fehler)
             self.assertTrue(schritt["meldung"].startswith(fehler + ": "), schritt["meldung"])

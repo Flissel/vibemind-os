@@ -705,6 +705,8 @@ TIPP_FEHLER = {
     "kein_textziel": "kein_textziel: kein Textfeld hat den Fokus; nichts gesendet",
     "kennwortfeld": "kennwortfeld: der Fokus liegt in einem Kennwortfeld; nichts gesendet",
     "ziel_nicht_pruefbar": "ziel_nicht_pruefbar: der Fokus ist nicht lesbar; nichts gesendet",
+    "zwischenablage_nicht_gesetzt": ("zwischenablage_nicht_gesetzt: der Dienst konnte den Text nicht in die "
+                                     "Zwischenablage legen; nichts gesendet"),
     "nicht_angekommen": "nicht_angekommen: gesendet, aber der Text des Feldes ist unverändert",
 }
 TIPP_UNGEPRUEFT = "ausgeführt, Wirkung ungeprüft: der Desktop-Dienst prüft das Ziel nicht"
