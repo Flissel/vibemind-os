@@ -216,7 +216,7 @@ def _dg_mit_plan() -> dgmod.DecisionGraph:
 
 def test_baum_eines_satzes_mit_plan_und_schritten_in_reihenfolge():
     baum = _dg_mit_plan().satz_baum("a0000001")
-    assert set(baum) == {"zeile", "plan", "schritte", "bereichs_spur"}
+    assert set(baum) == {"zeile", "plan", "schritte", "bereichs_spur", "bereichs_spur_gesamt"}
     assert baum["zeile"]["trace_id"] == "a0000001" and set(baum["zeile"]) == SCHLUESSEL
     assert baum["plan"] == {"id": "plan_abcdef12", "ok": False, "hop_count": 2, "ts": baum["plan"]["ts"]}
     assert [(s["step_id"], s["capability"], s["ok"]) for s in baum["schritte"]] == [
@@ -574,3 +574,139 @@ def test_saetze_anderer_bereiche_fragen_das_aenderungsprotokoll_nicht(monkeypatc
     _client(dg).get("/api/decision_graph/satz/a0000001", headers=ANSICHT)
     _client(_ideen_satz()).get("/api/decision_graph/satz/a0000001")          # ausserhalb der Ansicht
     assert gefragt == []
+
+
+# ── Baustufe B, Nachbesserung nach dem Gegenlesen ────────────────────────────────────────
+
+class _Ergebnis:
+    def single(self):
+        return {"n": 0}
+
+    def consume(self):
+        return None
+
+    def data(self):
+        return []
+
+
+class _Sitzung:
+    def __init__(self, texte):
+        self.texte = texte
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_a):
+        return False
+
+    def run(self, abfrage, **werte):
+        self.texte.append((getattr(abfrage, "text", abfrage), werte))
+        return _Ergebnis()
+
+
+class _Treiber:
+    """Attrappe des Neo4j-Treibers: merkt sich Abfragetext und Werte, liefert nichts."""
+    def __init__(self):
+        self.texte = []
+
+    def session(self):
+        return _Sitzung(self.texte)
+
+
+def _verbunden() -> tuple:
+    dg = dgmod.DecisionGraph()
+    treiber = _Treiber()
+    dg._driver, dg._connected = treiber, True
+    return dg, treiber
+
+
+def test_aufraeumen_nimmt_auftraege_und_ihre_schritte_mit():
+    """Ergebnis und Meldungen tragen Wortlaut; sie duerfen die Entscheidung nicht ueberleben."""
+    dg, treiber = _verbunden()
+    dg.prune(older_than_s=3600)
+    texte = [t for t, _w in treiber.texte]
+    alte = [t for t in texte if "(a:Auftrag)" in t and "a.ts < $cutoff" in t]
+    assert alte and all("Agentenschritt" in t and "DELETE" in t for t in alte)
+    verwaist = [t for t in texte if "(a:Auftrag)" in t and "NOT (:Entscheidung)-[:UEBERGIBT]->(a)" in t]
+    assert verwaist and all("Agentenschritt" in t and "DELETE" in t for t in verwaist)
+    assert any("(s:Agentenschritt)" in t and "NOT (:Auftrag)-[:HAT_SCHRITT]->(s)" in t for t in texte)
+    # Erst die Entscheidungen, dann die verwaisten Auftraege: sonst bleiben sie eine Runde laenger.
+    assert texte.index(verwaist[0]) > max(i for i, t in enumerate(texte) if "(n:Entscheidung)" in t)
+
+
+def test_uebergabe_ueberschreibt_keine_vorhandene_spur():
+    """Die Uebergabe laeuft im Hintergrund und kann nach dem Ende ankommen."""
+    dg = _dg_mit(_eintrag("a0000001", time.time()))
+    dg.upsert_bereichs_spur("a0000001", _spur(stand="fertig"))
+    dg.upsert_bereichs_spur("a0000001", bs.spur(auftrag_id="a-1", bereich="coding", agent="coding-agent",
+                                                stand="offen", quelle="auftragstabelle"), nur_neu=True)
+    (spur,) = dg.bereichs_spuren("a0000001")
+    assert spur["stand"] == "fertig" and len(spur["schritte"]) == 2
+    assert "$nur_neu" in dgmod.DecisionGraph._SPUR_SCHREIBEN_CYPHER
+
+
+def test_uebergabe_legt_eine_neue_spur_an():
+    dg = _dg_mit(_eintrag("a0000001", time.time()))
+    dg.upsert_bereichs_spur("a0000001", bs.spur(auftrag_id="a-1", bereich="coding", agent="coding-agent",
+                                                stand="offen", quelle="auftragstabelle"), nur_neu=True)
+    assert dg.bereichs_spuren("a0000001")[0]["stand"] == "offen"
+
+
+def test_leerer_bereich_und_agent_ueberschreiben_keinen_bekannten():
+    dg = _dg_mit(_eintrag("a0000001", time.time()))
+    dg.upsert_bereichs_spur("a0000001", _spur(stand="laeuft"))
+    dg.upsert_bereichs_spur("a0000001", bs.spur(auftrag_id="a-1", bereich="", agent="", stand="fertig",
+                                                quelle="coding_dienst"))
+    (spur,) = dg.bereichs_spuren("a0000001")
+    assert spur["stand"] == "fertig" and spur["bereich"] == "coding" and spur["agent"] == "coding-agent"
+    schreiben = dgmod.DecisionGraph._SPUR_SCHREIBEN_CYPHER
+    assert "CASE WHEN $bereich = ''" in schreiben and "CASE WHEN $agent = ''" in schreiben
+
+
+def test_bei_mehr_als_acht_spuren_die_neuesten_und_die_gesamtzahl():
+    dg = _dg_mit(_eintrag("a0000001", time.time()))
+    for i in range(12):
+        dg.upsert_bereichs_spur("a0000001", _spur(f"a-{i}", begonnen=100.0 + i))
+    assert [s["auftrag_id"] for s in dg.bereichs_spuren("a0000001")] == [f"a-{i}" for i in range(4, 12)]
+    baum = dg.satz_baum("a0000001")
+    assert baum["bereichs_spur_gesamt"] == 12 and len(baum["bereichs_spur"]) == 8
+    assert dg.satz_baum("a0000001")["zeile"]["bereich_stand"] == "fertig"
+    lesen = dgmod.DecisionGraph._SPUR_LESEN_CYPHER
+    assert "DESC LIMIT 8" in lesen and "gesamt" in lesen
+
+
+def test_ohne_spur_ist_die_gesamtzahl_null():
+    dg = _dg_mit(_eintrag("a0000001", time.time()))
+    assert dg.satz_baum("a0000001")["bereichs_spur_gesamt"] == 0
+
+
+def test_ein_unbekannter_stand_wird_beim_schreiben_offen():
+    dg = _dg_mit(_eintrag("a0000001", time.time()))
+    dg.upsert_bereichs_spur("a0000001", {"auftrag_id": "a-1", "stand": "<b>erfunden</b>"})
+    assert dg.bereichs_spuren("a0000001")[0]["stand"] == "offen"
+    assert dg.satz_baum("a0000001")["zeile"]["bereich_stand"] == "offen"
+
+
+def test_wieder_verbinden_versucht_es_hoechstens_alle_paar_minuten(monkeypatch):
+    dg = dgmod.DecisionGraph()
+    versuche = []
+    monkeypatch.setattr(dgmod, "ENABLED", True)
+    monkeypatch.setattr(dg, "_connect", lambda: versuche.append(1))
+    assert dg.wieder_verbinden(jetzt=1000.0) is False and len(versuche) == 1
+    assert dg.wieder_verbinden(jetzt=1100.0) is False and len(versuche) == 1      # zu frueh
+    assert dg.wieder_verbinden(jetzt=1000.0 + dg.WIEDER_VERBINDEN_S) is False and len(versuche) == 2
+    dg._connected = True
+    assert dg.wieder_verbinden(jetzt=9999.0) is True and len(versuche) == 2       # verbunden: kein Versuch
+
+
+def test_wieder_verbinden_wirft_nicht_und_tut_ausgeschaltet_nichts(monkeypatch):
+    dg = dgmod.DecisionGraph()
+
+    def kaputt():
+        raise RuntimeError("erfundener Fehler")
+
+    monkeypatch.setattr(dg, "_connect", kaputt)
+    monkeypatch.setattr(dgmod, "ENABLED", False)
+    assert dg.wieder_verbinden(jetzt=1.0) is False
+    monkeypatch.setattr(dgmod, "ENABLED", True)
+    assert dg.wieder_verbinden(jetzt=2.0) is False
