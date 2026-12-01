@@ -69,3 +69,29 @@ Der Erzeuger bekommt eine saubere Umgebung: die Systemvariablen von Windows, Ope
 1. Nach dem Start bis zu 10 s auf `GET /health` = 200 warten. Die erste Antwort kam in der Messung nach 61 ms.
 2. Danach genügt `GET /health` als Lebenszeichen. Die Seite fragt alle 2 s `/api/liste` und `/api/stand`.
 3. Vor dem Start nichts auf 8163 laufen lassen. Der Dienst startet nicht, wenn der Port belegt ist.
+
+## Auftragsform Space
+
+Ein Auftrag kann die Form `space` tragen. Er baut dann eine ganze App, die als Space taugt. Die Form gibt es nur für eine ganze App, nicht zusammen mit `arbeitspaket`, `bestehend` oder `agent`.
+
+Anlegen, mit erfundenem Titel:
+
+```
+POST /api/auftrag
+{"aufgabe": "Eine Seite für eine Leseliste", "titel": "Leseliste Beispiel", "form": "space"}
+```
+
+Im Stand (`/api/stand`) und in der Liste (`/api/liste`) zeigt der Auftrag dann `form` und `space_kennung`.
+
+Was die Engine zusätzlich baut:
+- die Datei `space.vertrag.json` neben `package.json`: Kennung, Beschreibung und je Weg der Schnittstelle eine Capability, mit der Angabe, ob sie schreibt
+- die Seite `public/index.html` mit einem `<title>`, ohne fremde Adressen
+- alle Wege der Schnittstelle unter `/api/`
+- Lauschen auf `process.env.HOST`
+
+Was der Prüfer `space-form` prüft, nach den allgemeinen Regeln der Abnahme:
+1. Die Vertragsdatei ist lesbar.
+2. Vertrag und Seite sind gültig.
+3. Die gestartete App antwortet auf `GET /` mit 200 und `text/html`, und jede lesende Capability ohne Platzhalter im Weg mit 200 und `application/json`.
+
+Was Stufe 1 nicht tut: Der Auftrag befördert nichts. Es gibt keinen Eintrag in der Registry oder in der App und keinen Coder-Container. Der Entwurf dazu steht in `spaces/coding/CUSTOM_SPACE_ENTWURF.md` (auf dem Zweig `cc/space-coding`).
