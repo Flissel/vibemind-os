@@ -23,6 +23,10 @@ from urllib.parse import urljoin, urlsplit, urlunsplit
 logger = logging.getLogger(__name__)
 
 GRENZE = 40
+BEFUND_VERSUCHE = 5  # eigener kleiner Vorrat: der Befund laesst sich auch nach der Grenze noch abgeben
+GRENZE_ANTWORT = {"fehler": "grenze_erreicht",
+                  "hinweis": "Keine weiteren Aufrufe in diesem Lauf. Gib jetzt den Befund mit befund_abgeben ab; "
+                             "das geht weiterhin. Was du nicht pruefen konntest, ist rot."}
 MARKE = ".neu"  # legt pruefung._volumen_leeren vor jedem Lauf ab; die Hand beginnt dann frisch
 # Teile von Fehlertexten (kleingeschrieben), die auf eine tote oder verlorene CDP-Verbindung deuten
 VERBINDUNGSZEICHEN = ("has been closed", "target closed", "connection closed", "disconnected",
@@ -126,6 +130,7 @@ class Hand:
         self._verbinden = verbinden
         self._stoppen = stoppen
         self._aufrufe = 0
+        self._befunde = 0
         self._seite: Any = None
         self._konsole: List[str] = []
         self._netz: List[str] = []
@@ -153,6 +158,7 @@ class Hand:
             return
         self._trennen()
         self._aufrufe = 0
+        self._befunde = 0
         self._konsole.clear()
         self._netz.clear()
         self._nummer = 0
@@ -230,7 +236,7 @@ class Hand:
         (vor und nach der Aktion) und macht aus jeder Ausnahme einen Fehler. Bricht die Verbindung
         ab (Sandbox neu gestartet), wird einmal neu verbunden und die Aktion einmal wiederholt."""
         if not self._zaehlen():
-            return {"fehler": "grenze_erreicht"}
+            return dict(GRENZE_ANTWORT)
         for versuch in (1, 2):
             try:
                 seite = self._page()
@@ -284,6 +290,10 @@ class Hand:
     def tippen(self, selektor: str, text: str) -> Dict[str, Any]:
         return self._lauf(lambda s: (s.fill(selektor, text, timeout=5000), {"ok": True})[1])
 
+    def auswaehlen(self, selektor: str, wert: str) -> Dict[str, Any]:
+        """Waehlt in einer Auswahlliste (select) den Eintrag mit diesem Wert oder dieser Beschriftung."""
+        return self._lauf(lambda s: (s.select_option(selektor, wert, timeout=5000), {"ok": True})[1])
+
     def text(self, selektor: str) -> Dict[str, Any]:
         return self._lauf(lambda s: {"ok": True, "text": s.inner_text(selektor, timeout=5000)[:TEXT_MAX]})
 
@@ -320,8 +330,11 @@ class Hand:
                                      "text": s.inner_text("body")[:TEXT_MAX]})
 
     def befund_abgeben(self, befund: Dict[str, Any]) -> Dict[str, Any]:
-        if not self._zaehlen():
+        # Zaehlt nicht gegen die Grenze der Werkzeuge: sonst geht ein Lauf, der sie ausschoepft, ohne Befund aus.
+        self._neuer_lauf()
+        if self._befunde >= BEFUND_VERSUCHE:
             return {"fehler": "grenze_erreicht"}
+        self._befunde += 1
         fehler = _pruefe_befund(befund)
         if fehler:
             return {"fehler": fehler, "hinweis": BEFUND_FORM}

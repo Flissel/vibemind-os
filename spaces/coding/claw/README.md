@@ -20,7 +20,7 @@ Port 8790, Pfad `/mcp`). Der Agent bedient die erzeugte Web-App in der Sandbox
 5. `docker compose up -d --build`, dann einmal die Abo-Anmeldung (Betreiber, Wert nie ins Repo):
    `docker exec -it coding-claw openclaw models auth paste-token --provider anthropic`.
 6. Vor dem ersten Lauf pruefen: `GET http://127.0.0.1:18990/v1/models` nennt `openclaw/app-tester`,
-   und der Agent sieht nur die zehn `pruefhand__*`-Werkzeuge (eine Frage nach seinen Werkzeugen).
+   und der Agent sieht nur die elf `pruefhand__*`-Werkzeuge (eine Frage nach seinen Werkzeugen).
    Sieht er mehr: nicht freischalten, Befund melden.
 7. Am PC: `CODING_AUTOTEST_AN=1` (zusammen mit `CODING_VORSCHAU_VM`). Dann startet die Sandbox mit
    `ENABLE_CDP=true`, tritt dem Netz `coding-pruefung` bei, und der ssh-Tunnel leitet
@@ -41,7 +41,7 @@ wiederverwenden (getrennte Nutzung, einzeln widerrufbar). Werte stehen nie im Re
 
 ## Grenzen
 
-- `app-tester` darf nur die zehn Werkzeuge der pruefhand; kein Fallback-Modell.
+- `app-tester` darf nur die elf Werkzeuge der pruefhand; kein Fallback-Modell.
 - Das Gateway ist nur an `127.0.0.1` der VM gebunden; `pruefhand` hat keine veroeffentlichten Ports.
 - Nur `pruefhand` haengt im Netz `coding-pruefung` (dort sind auch die Sandbox und damit die App unter Test);
   `coding-claw` erreicht sie ueber das Compose-Netz. Der MCP-Endpunkt verlangt zusaetzlich den Bearer-Schluessel.

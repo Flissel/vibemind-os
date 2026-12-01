@@ -856,3 +856,40 @@ def test_seite_hat_den_knopf_und_setzt_keine_fremde_adresse() -> None:
     assert ('"„" + titel + "“ läuft schon als eigener Space (Fassung " + marke + "). Durch die neue Fassung '
             'ersetzen? Seine Daten bleiben erhalten."') in skript
     assert '"Achtung: Der laufende Space stammt aus einem anderen Auftrag. "' in skript
+
+
+def test_seite_sagt_wenn_die_vorschau_einen_anderen_lauf_zeigt() -> None:
+    import shutil
+    import subprocess
+
+    ordner = Path(dienst.__file__).parent / "seite"
+    skript = (ordner / "seite.js").read_text(encoding="utf-8")
+    assert 'id="vorschau-fremd"' in (ordner / "seite.html").read_text(encoding="utf-8")
+    assert 'fremdHinweis(vorschau, gewaehlt, gewaehltZustand, gewaehltTitel)' in skript
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node fehlt; die Funktion laesst sich nicht ausfuehren")
+    anfang = skript.index("function fremdHinweis(")
+    funktion = skript[anfang:skript.index("\nfunction zeigeStartKnopf()", anfang)]
+    probe = funktion + """
+const v = { laeuft: true, auftrag: { id: "c-1", titel: "Alte App" } };
+const faelle = [
+  fremdHinweis(v, "c-1", "fertig", "Alte App"),
+  fremdHinweis(v, null, null, ""),
+  fremdHinweis({ laeuft: false, auftrag: null }, "c-2", "laeuft", "Neue App"),
+  fremdHinweis(null, "c-2", "laeuft", "Neue App"),
+  fremdHinweis(v, "c-2", "laeuft", "Neue App"),
+  fremdHinweis(v, "c-2", "fertig", "Neue App"),
+  fremdHinweis(v, "c-2", "fehlgeschlagen", ""),
+];
+process.stdout.write(JSON.stringify(faelle));
+"""
+    lauf = subprocess.run([node, "-e", probe], capture_output=True, timeout=30)
+    assert lauf.returncode == 0, lauf.stderr.decode("utf-8", "replace")
+    gleich, ohne_wahl, vorschau_aus, vorschau_fehlt, baut, fertig, gescheitert = json.loads(lauf.stdout.decode("utf-8"))
+    assert gleich == ohne_wahl == vorschau_aus == vorschau_fehlt == ""
+    for satz in (baut, fertig, gescheitert):
+        assert satz.startswith("Die Vorschau zeigt gerade „Alte App“, nicht den gewählten Lauf.")
+    assert "„Neue App“ wird noch gebaut und geprüft" in baut and "App-Test" in baut
+    assert "Der Knopf darunter holt „Neue App“ in die Vorschau." in fertig
+    assert "Der gewählte Lauf hat keine bestandene Abnahme" in gescheitert
