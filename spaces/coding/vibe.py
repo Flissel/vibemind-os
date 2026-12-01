@@ -20,6 +20,7 @@ Ein Zug:
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 import subprocess
@@ -31,11 +32,16 @@ from typing import Any, Callable, Dict, List, Optional
 
 from spaces.coding import pipeline, sandbox, vorschau
 
+logger = logging.getLogger(__name__)
+
 Aufrufer = Callable[[str, Path, str], str]  # (prompt, ordner, systemtext) -> antworttext
 
 RUNDEN = 3
 BEFEHLE_JE_RUNDE = 3
 SATZ_MAX = 4000
+HAND_SATZ = "Der Code wurde von Hand nachgebessert und ist seitdem nicht getestet; eine neue Abnahme ist nötig."
+# Zustaende der Pruefschleife, in denen sie selbst arbeitet (Woerter aus pruefschleife.py; kein Import: Zirkel).
+_SCHLEIFE_LAEUFT = ("wartet_auf_sandbox", "in_pruefung", "in_reparatur")
 VERLAUF = "vibe.jsonl"
 # Aus der Pruefschleife (aus_schleife=True) fuehrt der Dienst nur diese Befehle aus, genau so geschrieben.
 BEFEHLE_SCHLEIFE = ("npm test", "npm run build", "npm run lint")
@@ -268,9 +274,28 @@ def zug(auftrag_id: str, satz: str, aufrufer: Optional[Aufrufer],
         if hinweis:
             paar["vorschau"] = hinweis
         _merken(auftrag, paar)
+        if commit is not None and not aus_schleife:
+            _als_ungeprueft_merken(auftrag_id)
         return {"auftrag": auftrag_id, **paar}
     finally:
         _sperre.release()
+
+
+def _als_ungeprueft_merken(auftrag_id: str) -> None:
+    """Nach einer Aenderung von Hand gilt der letzte App-Test nicht mehr. Wirft nie."""
+    try:
+        auftrag = pipeline._laden(auftrag_id)
+        alt = auftrag.get("pruefung")
+        if isinstance(alt, dict):
+            if alt.get("zustand") in _SCHLEIFE_LAEUFT:
+                return  # die Schleife arbeitet gerade und setzt ihren Stand selbst
+            stand = {**alt, "zustand": "nicht_geprueft", "code_geaendert": True, "satz": HAND_SATZ}
+        else:
+            stand = {"zustand": "nicht_geprueft", "runde": 0, "runden": [], "code_geaendert": True,
+                     "satz": HAND_SATZ}
+        pipeline.pruefung_eintragen(auftrag_id, stand)
+    except Exception:  # noqa: BLE001 - der Zug selbst ist gelungen
+        logger.exception("Pruefung von Auftrag %s nicht als ungeprueft vermerkt", auftrag_id)
 
 
 def _spiegeln(auftrag_id: str, dateien: List[str]) -> Optional[str]:
@@ -307,6 +332,7 @@ def rueckgaengig(auftrag_id: str, commit: str) -> Dict[str, Any]:
     if hinweis:
         paar["vorschau"] = hinweis
     _merken(auftrag, paar)
+    _als_ungeprueft_merken(auftrag_id)
     return {"auftrag": auftrag_id, **paar}
 
 

@@ -12,7 +12,7 @@ from typing import Any, Dict, List
 
 import pytest
 
-from spaces.coding import engine_huelle, pipeline, vibe
+from spaces.coding import abnahme, engine_huelle, pipeline, vibe
 
 
 @pytest.fixture(autouse=True)
@@ -332,3 +332,92 @@ def test_zug_vom_nutzer_fuehrt_weiter_jeden_befehl_aus() -> None:
     paar = vibe.zug("c-test-0001", "Zeig", aufrufer,
                     befehl=lambda a, t: ausgefuehrt.append(t) or {"befehl": t, "ausgefuehrt": True, "code": 0})
     assert ausgefuehrt == ["ls -la"] and not any(b.get("abgelehnt") for b in paar["befehle"])
+
+
+# --- Von Hand nachgebessert: der letzte App-Test gilt nicht mehr (Task 4b) ---
+
+GEPRUEFT = {"zustand": "fertig_zum_testen", "runde": 1, "runden": [], "satz": "Der App-Test ist bestanden."}
+
+
+def _geprueft_fertig(pruefung: Dict[str, Any] | None = GEPRUEFT) -> Path:
+    """Ein fertiger Engine-Auftrag mit gruener Abnahme (wie in test_pruefschleife) und dem Feld ``pruefung``."""
+    out = _auftrag()
+    projekt = out.parent
+    (out / engine_huelle.STATUS_DATEI).write_bytes(b'{"status": "completed"}')
+    (projekt / "tasks").mkdir(exist_ok=True)
+    (projekt / "tasks" / "e1-tasks.json").write_text(json.dumps({"tasks": [
+        {"type": "build", "status": "completed"}, {"type": "verify", "status": "completed"}]}), encoding="utf-8")
+    datei = pipeline.auftragsordner() / "c-test-0001.json"
+    daten = json.loads(datei.read_text(encoding="utf-8"))
+    daten.update({"herkunft": "test", "pakete": [{"paket": "P1", "titel": "Anlegen", "epic": "E1"}], "abnahme_noetig": True,
+                  "abnahme": abnahme.urteil([], "gruen", [], "beispiel")})
+    if pruefung is not None:
+        daten["pruefung"] = dict(pruefung)
+    datei.write_text(json.dumps(daten), encoding="utf-8")
+    return out
+
+
+def _gespeichert() -> Dict[str, Any]:
+    return pipeline._laden("c-test-0001")
+
+
+def test_zug_von_hand_mit_commit_macht_die_pruefung_ungeprueft() -> None:
+    _geprueft_fertig()
+    assert pipeline.stand("c-test-0001")["zustand"] == pipeline.FERTIG
+    paar = vibe.zug("c-test-0001", "Aendere", _schreibt("a.txt"), befehl=lambda *_: {})
+    assert paar["commit"]
+    pruefung = _gespeichert()["pruefung"]
+    assert pruefung["zustand"] == "nicht_geprueft" and pruefung["code_geaendert"] is True
+    assert pruefung["satz"] == vibe.HAND_SATZ and pruefung["runde"] == 1
+    assert pipeline.stand("c-test-0001")["zustand"] == pipeline.UNGEPRUEFT
+
+
+def test_zug_von_hand_ohne_aenderung_laesst_die_pruefung() -> None:
+    _geprueft_fertig()
+    paar = vibe.zug("c-test-0001", "Nur schauen", lambda *_: "nichts zu tun", befehl=lambda *_: {})
+    assert paar["commit"] is None
+    assert _gespeichert()["pruefung"] == GEPRUEFT
+    assert pipeline.stand("c-test-0001")["zustand"] == pipeline.FERTIG
+
+
+def test_zug_von_hand_ohne_pruefungsfeld_legt_es_an() -> None:
+    _auftrag()
+    assert "pruefung" not in _gespeichert()
+    vibe.zug("c-test-0001", "Aendere", _schreibt("a.txt"), befehl=lambda *_: {})
+    assert _gespeichert()["pruefung"] == {"zustand": "nicht_geprueft", "runde": 0, "runden": [],
+                                          "code_geaendert": True, "satz": vibe.HAND_SATZ}
+
+
+def test_zug_aus_der_schleife_fasst_die_pruefung_nicht_an() -> None:
+    _auftrag()
+    _in_reparatur()
+    vibe.zug("c-test-0001", "Behebe es", _schreibt("a.txt"), befehl=lambda *_: {}, aus_schleife=True)
+    pruefung = _gespeichert()["pruefung"]
+    assert pruefung["zustand"] == "in_reparatur" and pruefung.get("satz") != vibe.HAND_SATZ
+
+
+def test_rueckgaengig_macht_die_pruefung_ungeprueft() -> None:
+    _geprueft_fertig()
+    paar = vibe.zug("c-test-0001", "Aendere", _schreibt("a.txt"), befehl=lambda *_: {})
+    datei = pipeline.auftragsordner() / "c-test-0001.json"
+    daten = json.loads(datei.read_text(encoding="utf-8"))
+    daten["pruefung"] = dict(GEPRUEFT)
+    datei.write_text(json.dumps(daten), encoding="utf-8")
+    assert pipeline.stand("c-test-0001")["zustand"] == pipeline.FERTIG
+
+    vibe.rueckgaengig("c-test-0001", paar["commit"])
+    pruefung = _gespeichert()["pruefung"]
+    assert pruefung["zustand"] == "nicht_geprueft" and pruefung["code_geaendert"] is True
+    assert pipeline.stand("c-test-0001")["zustand"] == pipeline.UNGEPRUEFT
+
+
+def test_merken_scheitert_still(monkeypatch: pytest.MonkeyPatch) -> None:
+    _auftrag()
+
+    def kaputt(auftrag_id: str, pruefung: Dict[str, Any]) -> Dict[str, Any]:
+        raise OSError("Platte voll")
+
+    monkeypatch.setattr(pipeline, "pruefung_eintragen", kaputt)
+    paar = vibe.zug("c-test-0001", "Aendere", _schreibt("a.txt"), befehl=lambda *_: {})
+    assert paar["commit"] and paar["dateien"] == ["a.txt"]
+    assert "pruefung" not in _gespeichert()
