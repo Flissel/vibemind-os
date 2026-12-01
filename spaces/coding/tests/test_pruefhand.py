@@ -167,7 +167,10 @@ def test_seite_kuerzt_text(hand: Hand) -> None:
 def test_befund_wird_gespeichert_und_geprueft(hand: Hand, tmp_path: Path) -> None:
     gut = {"funktionen": [{"name": "Anlegen", "ergebnis": "bestanden", "schritte": ["klick"],
                            "screenshot": "1.png", "fehler": ""}], "konsole": [], "netz": [], "gesamt": "gruen"}
+    hand.oeffnen("/favicon.ico")
     assert hand.befund_abgeben(gut)["ok"] is True
+    # Danach zeigt der Browser (den der Mensch in der Vorschau sieht) wieder die Startseite der App.
+    assert hand._page().url == URSPRUNG + "/"
     assert json.loads((tmp_path / "befund.json").read_text(encoding="utf-8"))["gesamt"] == "gruen"
     assert hand.befund_abgeben({"gesamt": "gruen"})["fehler"] == "befund_unvollstaendig"
     assert "Pflicht" in hand.befund_abgeben({"gesamt": "gruen"})["hinweis"]

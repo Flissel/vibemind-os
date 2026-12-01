@@ -328,7 +328,16 @@ class Hand:
         self.ablage.mkdir(parents=True, exist_ok=True)
         (self.ablage / "befund.json").write_text(json.dumps(befund, ensure_ascii=False, indent=2),
                                                  encoding="utf-8")
+        self._zur_startseite()
         return {"ok": True}
+
+    def _zur_startseite(self) -> None:
+        """Nach dem Befund: die App wieder auf ihrer Startseite zeigen. Der Browser ist derselbe, den der Mensch
+        in der Vorschau sieht; ohne das bliebe dort die letzte Seite des Tests stehen (oft eine Fehlerseite)."""
+        try:
+            self._page().goto(self.ursprung + "/", wait_until="load", timeout=15000)
+        except Exception as exc:  # noqa: BLE001 - der Befund ist abgegeben; das hier ist nur Aufraeumen
+            logger.warning("Rueckkehr zur Startseite nach dem Befund fehlgeschlagen: %s", exc)
 
 
 # Die Form, die _pruefe_befund verlangt - fuer den Agenten (Beschreibung des Werkzeugs und Hinweis bei Ablehnung).
