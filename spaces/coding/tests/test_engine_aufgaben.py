@@ -318,3 +318,32 @@ def test_jede_modellaufgabe_und_jede_pruefung_nennt_die_klammer_regel(ohne_npm: 
         for aufgabe in datei["tasks"]:
             if aufgabe["type"] in ("api_service", "test_unit", "verify_unit"):
                 assert engine_aufgaben.KLAMMER_REGEL in aufgabe["description"], aufgabe["id"]
+
+
+def test_form_space_ergaenzt_vertrag_seite_und_host() -> None:
+    entwurf = engine_aufgaben.entwurf_aus_satz("Notizen anlegen und lesen.", "x1", titel="Notizen")
+    ohne = engine_aufgaben.aufgabendateien(entwurf, ohne_npm=True)
+    mit = engine_aufgaben.aufgabendateien(entwurf, ohne_npm=True, form="space")
+    texte = " ".join(a["description"] for d in mit.values() for a in d["tasks"])
+    assert "space.vertrag.json" in texte and "custom.notizen." in texte and "process.env.HOST" in texte
+    assert "public/index.html" in texte and "<title>" in texte          # Seite auch ohne Oberflaeche im Entwurf
+    assert "/api/" in texte
+    vertrag = [a for d in mit.values() for a in d["tasks"] if a.get("output_files") == ["space.vertrag.json"]]
+    assert len(vertrag) == 1 and vertrag[0]["type"] == "api_service"
+    assert "space.vertrag.json" not in " ".join(a["description"] for d in ohne.values() for a in d["tasks"])
+    assert all(set(a) <= engine_aufgaben.AUFGABEN_FELDER for d in mit.values() for a in d["tasks"])
+
+
+def test_form_space_zaehlt_einen_modellaufruf_mehr_als_mit_seite() -> None:
+    entwurf = engine_aufgaben.entwurf_aus_satz("Notizen anlegen und lesen.", "x1", titel="Notizen")
+    mit = engine_aufgaben.aufgabendateien(entwurf, ohne_npm=True, form="space")
+    arten = [a["type"] for a in list(mit.values())[-1]["tasks"]]
+    assert arten.count("api_service") == 3  # SERVER, UI, VERTRAG
+
+
+def test_unbekannte_form_wird_abgelehnt() -> None:
+    entwurf = engine_aufgaben.entwurf_aus_satz("Notizen.", "x1")
+    with pytest.raises(engine_aufgaben.PipelineFehler, match="Form"):
+        engine_aufgaben.aufgabendateien(entwurf, form="plugin")
+    with pytest.raises(engine_aufgaben.PipelineFehler, match="ganze App"):
+        engine_aufgaben.aufgabendateien(entwurf, mit_app=False, form="space")

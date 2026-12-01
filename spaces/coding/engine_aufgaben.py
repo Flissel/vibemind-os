@@ -18,6 +18,7 @@ import json
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+from spaces.coding import space_form
 from spaces.coding.pipeline import ENTWURF_V1, PipelineFehler, _unter_wurzel, arbeitswurzel
 
 # Felder, die ``_dict_to_task`` der Engine liest. ``load_epic_tasks`` baut die
@@ -206,8 +207,8 @@ def _app_beschreibung(entwurf: Dict[str, Any], regel: str) -> str:
     return "\n\n".join(t for t in teile if t)
 
 
-def aufgabendateien(entwurf: Dict[str, Any], ohne_npm: bool = False, mit_app: bool = True
-                    ) -> Dict[str, Dict[str, Any]]:
+def aufgabendateien(entwurf: Dict[str, Any], ohne_npm: bool = False, mit_app: bool = True,
+                    form: Optional[str] = None) -> Dict[str, Dict[str, Any]]:
     """Dateiname -> Inhalt, eine Datei je Arbeitspaket in der Reihenfolge des Entwurfs, dazu die App.
 
     Je Arbeitspaket: Code, eine Testdatei an festem Ort und ein Pruefschritt, der
@@ -223,7 +224,16 @@ def aufgabendateien(entwurf: Dict[str, Any], ohne_npm: bool = False, mit_app: bo
 
     Eine gescheiterte Pruefung geht mit ihrer Ausgabe bis zu ``REPARATUREN`` Mal
     an das Modell zurueck; deshalb traegt jede Pruefung die Annahmekriterien.
+
+    ``form``: ``None`` (Vorgabe) oder ``space_form.FORM``. Die Form Space baut die Seite immer,
+    legt alle Wege unter /api/, lauscht auf process.env.HOST und fuegt die Aufgabe VERTRAG
+    (``space.vertrag.json``) hinzu; sie gibt es nur fuer eine ganze App.
     """
+    if form is not None and form != space_form.FORM:
+        raise PipelineFehler(f"Unbekannte Form des Auftrags: {form}")
+    if form == space_form.FORM and not mit_app:
+        raise PipelineFehler("Die Form Space gibt es nur für eine ganze App")
+    ist_space = form == space_form.FORM
     pakete = _pakete(entwurf)
     regel = OHNE_NPM_REGEL if ohne_npm else MIT_PAKETEN_REGEL
     dateien: Dict[str, Dict[str, Any]] = {}
@@ -292,16 +302,19 @@ def aufgabendateien(entwurf: Dict[str, Any], ohne_npm: bool = False, mit_app: bo
         alle = [str(a.get("id")) for a in entwurf.get("anforderungen") or [] if isinstance(a, dict)]
         aufgaben, dazu = baukasten(epic, APP_EPIC_NAME, alle)
         app_text = _app_beschreibung(entwurf, regel)
-        seite = mit_oberflaeche(entwurf)
+        seite = True if ist_space else mit_oberflaeche(entwurf)
         seite_regel = (f"- GET / liefert {SEITE_DATEI} als text/html; weitere Dateien unter public/ "
                        "(.css, .js) mit passendem Content-Type. Kein Pfad darf aus public/ hinausfuehren "
                        "(.. und absolute Pfade ergeben 404).\n") if seite else ""
+        space_regel = ("- Dies wird ein VibeMind-Space. Alle Wege der Schnittstelle liegen unter /api/.\n"
+                       "- Gelauscht wird auf process.env.HOST (Vorgabe 127.0.0.1).\n") if ist_space else ""
         dazu("api_service", "SERVER",
              f"Baue den Startpunkt der App: {SERVER_DATEI}. Ein HTTP-Server, der die Funktionen aus src/ "
              "als JSON-Schnittstelle anbietet: je Anforderung mindestens ein Weg (Route), Eingaben als JSON, "
              "Antworten als JSON, Fehler mit passendem Status (400, 404). Pflicht:\n"
              "- GET /health antwortet 200 mit {\"status\":\"ok\"}.\n"
              "- Der Port kommt aus process.env.PORT (Vorgabe 3000), gelauscht wird auf 127.0.0.1.\n"
+             + space_regel +
              "- Exportiere createServer(); sie lauscht nicht selbst. Gelauscht wird nur, wenn "
              "require.main === module.\n"
              + seite_regel +
@@ -318,8 +331,25 @@ def aufgabendateien(entwurf: Dict[str, Any], ohne_npm: bool = False, mit_app: bo
                  "beim Laden an und bietet fuer jede Anforderung eine Bedienung (Formular oder Knopf). Fehler der "
                  "Schnittstelle zeigt sie als Text. Inhalte aus der Schnittstelle kommen per textContent in die "
                  "Seite, nie per innerHTML. Lies die Wege aus der vorhandenen Datei src/server.js; aendere sie "
-                 f"nicht.\n\n{app_text}",
+                 "nicht." + (" Die Seite hat einen <title> mit dem Namen des Space und laedt nichts von fremden "
+                             "Adressen (kein http://, https:// oder // in src, href, fetch)." if ist_space else "")
+                 + f"\n\n{app_text}",
                  "frontend", "Die Seite laedt und zeigt die Daten der Schnittstelle", output_files=[SEITE_DATEI])
+        if ist_space:
+            k = space_form.kennung(str(entwurf.get("titel") or ""))
+            dazu("api_service", "VERTRAG",
+                 f"Schreibe genau eine Datei: {space_form.VERTRAG_DATEI} im Projektordner (neben package.json). "
+                 "Sie beschreibt den Space als JSON:\n"
+                 f'{{"id": "{k}", "description": "<ein Satz, was der Space kann>", "prefixes": ["custom.{k}."],\n'
+                 f' "capabilities": [{{"name": "custom.{k}.<verb>", "writes": true|false, '
+                 '"weg": "<METHODE> /api/..."}]}\n'
+                 'Regeln: Je Weg der Schnittstelle in src/server.js unter /api/ genau ein Eintrag. "writes" ist '
+                 "false bei GET und true bei\n"
+                 "jeder anderen Methode. <verb> besteht aus Kleinbuchstaben, Ziffern und _. Platzhalter im Weg "
+                 "schreibst du als {name}.\n"
+                 "Lies die Wege aus der vorhandenen Datei src/server.js; aendere sie nicht.",
+                 "api", "Die Datei beschreibt jeden Weg unter /api/ genau einmal",
+                 output_files=[space_form.VERTRAG_DATEI])
         testdateien.append(APP_TEST)
         dazu("test_unit", "TEST",
              f"Schreibe genau eine Testdatei: {APP_TEST}. Sie startet createServer() aus ../src/server.js auf "
@@ -395,7 +425,7 @@ def modellaufrufe_hoechstens(dateien: Dict[str, Dict[str, Any]]) -> int:
 
 
 def schreiben(entwurf: Dict[str, Any], projektordner: str, ohne_npm: bool = False, mit_app: bool = True,
-              zielordner: Optional[str] = None) -> List[str]:
+              zielordner: Optional[str] = None, form: Optional[str] = None) -> List[str]:
     """Schreibt Aufgabendateien, ``user_stories.md`` und das package.json des Zielordners; nur unter der Arbeitswurzel.
 
     Zielordner ist ``<projektordner>/out`` (wie in ``engine_huelle``), wenn nicht anders genannt.
@@ -410,7 +440,7 @@ def schreiben(entwurf: Dict[str, Any], projektordner: str, ohne_npm: bool = Fals
     ordner = projekt.resolve() / "tasks"
     ordner.mkdir(parents=True, exist_ok=True)
     geschrieben: List[str] = []
-    for name, inhalt in aufgabendateien(entwurf, ohne_npm=ohne_npm, mit_app=mit_app).items():
+    for name, inhalt in aufgabendateien(entwurf, ohne_npm=ohne_npm, mit_app=mit_app, form=form).items():
         datei = ordner / name
         datei.write_text(json.dumps(inhalt, ensure_ascii=False, indent=2), encoding="utf-8")
         geschrieben.append(str(datei))
