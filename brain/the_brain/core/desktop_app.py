@@ -112,6 +112,32 @@ def auftrag(value: Any, intent: Any = None) -> Optional[Tuple[str, str]]:
     return None
 
 
+def beleg_satz(programm: str, modus: str) -> str:
+    """Was gezeichnet wird. Muss mit ``spaces/desktop/mcp_server.py`` uebereinstimmen."""
+    return f"desktop-app {programm} {modus}"
+
+
+def beleg_fuer(programm: str, modus: str, *, umgebung: Any = None, jetzt_ts: Any = None) -> Optional[str]:
+    """Zeichen des Gehirns fuer genau diesen App-Start, das der Werkzeug-Dienst prueft.
+
+    Nur mit ``VIBEMIND_DESKTOP_NUR_GETIPPT=1`` (dann hat ``app`` die Herkunft "getippt" schon
+    geprueft) und nur mit dem gemeinsamen Schluessel ``VIBEMIND_EINGABE_SCHLUESSEL``. Sonst ``None``:
+    Ohne Schalter verlangt der Werkzeug-Dienst keinen Beleg, und ein Werkzeug-Dienst aelteren
+    Stands kennt die Angabe nicht. Fehlt mit Schalter der Schluessel, lehnt der Werkzeug-Dienst ab.
+    """
+    from .desktop_freigabe import nur_getippt_an
+    from .desktop_tagesrest import SCHLUESSEL_MINDESTLAENGE, SCHLUESSEL_NAME, eingabe_zeichen
+    from .geheimnis import geheimnis
+
+    if not nur_getippt_an(umgebung):
+        return None
+    schluessel = geheimnis(SCHLUESSEL_NAME, umgebung)
+    if len(schluessel) < SCHLUESSEL_MINDESTLAENGE:
+        return None
+    zeit = int(time.time() if jetzt_ts is None else jetzt_ts)
+    return eingabe_zeichen(schluessel, beleg_satz(programm, modus), zeit)
+
+
 def app(value: Any = None, _intent: Any = None, **_: Any) -> dict:
     """Ziel ``direct:core.desktop_app:app``.
 
@@ -131,7 +157,11 @@ def app(value: Any = None, _intent: Any = None, **_: Any) -> dict:
     schluessel, modus = gefunden
     try:
         kontext_ = kontext()
-        antwort = fester_aufruf(WERKZEUG, {"programm": schluessel, "modus": modus}, kontext_)
+        argumente = {"programm": schluessel, "modus": modus}
+        beleg = beleg_fuer(schluessel, modus)
+        if beleg:
+            argumente["beleg"] = beleg
+        antwort = fester_aufruf(WERKZEUG, argumente, kontext_)
     except FreigabeAusstehend:
         return {"success": False, "error": "freigabe_ausstehend", "programm": schluessel, "modus": modus}
     except WerkzeugFehler as fehler:
@@ -156,7 +186,9 @@ def app(value: Any = None, _intent: Any = None, **_: Any) -> dict:
 
 
 _FEHLERARTEN = (
-    ("nur_getippt", ("nur aus getippter eingabe",)),
+    ("nur_getippt", ("nur aus getippter eingabe", "nur_getippt")),
+    # Werkzeug-Dienst aelteren Stands: kennt den Beleg nicht (erst den Werkzeug-Dienst ausrollen).
+    ("werkzeug_veraltet", ("unbekannte angabe beleg",)),
     ("nicht_freigegeben", ("not permitted", "nicht freigegeben", "not allowed")),
     ("freigabe_ausstehend", ("approval was not approved", "pending", "ausstehend")),
     ("nicht_gebunden", ("nicht_gebunden",)),
@@ -229,6 +261,8 @@ FEHLERSAETZE = {
     "dienst_aus": "Das kann ich gerade nicht: der Werkzeug-Dienst des Desktop antwortet nicht.",
     "nur_getippt": ("Programme öffne oder hole ich nur aus einem getippten Satz nach vorn. "
                     "Ich habe am Desktop nichts angefasst."),
+    "werkzeug_veraltet": ("Das kann ich gerade nicht: Der Werkzeug-Dienst des Desktop ist älter als das Gehirn "
+                          "und kennt den Beleg für getippte Sätze nicht. Ich habe {name} nicht angefasst."),
     "auftrag_unklar": "Welches Programm? Ich kann den Editor, Chrome und den Explorer öffnen oder nach vorn holen.",
 }
 ALLGEMEIN = "Das hat nicht geklappt. Am Desktop habe ich nichts geändert."

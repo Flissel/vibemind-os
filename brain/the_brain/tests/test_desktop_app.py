@@ -113,3 +113,73 @@ def test_gestartet_aber_nicht_vorn_wird_gesagt():
     assert d.antwort({**basis, "vorn": True}) == "Ich habe den Editor geöffnet."
     assert d.antwort({**basis, "vorn": None}) == "Ich habe den Editor geöffnet."   # alter Werkzeug-Dienst
     assert d.antwort(basis) == "Ich habe den Editor geöffnet."
+
+
+# ── Beleg fuer den Werkzeug-Dienst (nur getippte Saetze bedienen den Rechner) ────────────────────
+
+_TESTSCHLUESSEL = "erfundener-testschluessel-mit-mehr-als-32-zeichen"
+
+
+def _server_laden():
+    import importlib.util
+    from pathlib import Path
+    wurzel = Path(__file__).resolve().parents[3]
+    spec = importlib.util.spec_from_file_location("spaces_desktop_mcp_server_beleg", wurzel / "spaces/desktop/mcp_server.py")
+    modul = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(modul)
+    return modul
+
+
+def test_ohne_schalter_oder_ohne_schluessel_gibt_es_keinen_beleg():
+    assert d.beleg_fuer("editor", "oeffnen", umgebung={}) is None
+    assert d.beleg_fuer("editor", "oeffnen", umgebung={"VIBEMIND_EINGABE_SCHLUESSEL": _TESTSCHLUESSEL}) is None
+    assert d.beleg_fuer("editor", "oeffnen", umgebung={"VIBEMIND_DESKTOP_NUR_GETIPPT": "1"}) is None
+    assert d.beleg_fuer("editor", "oeffnen", umgebung={"VIBEMIND_DESKTOP_NUR_GETIPPT": "1",
+                                                       "VIBEMIND_EINGABE_SCHLUESSEL": "zu-kurz"}) is None
+
+
+def test_der_beleg_des_gehirns_gilt_im_werkzeug_dienst_und_nur_fuer_diesen_start():
+    """Beide Seiten rechnen getrennt: Das Zeichen aus dem Gehirn muss der Werkzeug-Dienst annehmen."""
+    server = _server_laden()
+    umgebung = {"VIBEMIND_DESKTOP_NUR_GETIPPT": "1", "VIBEMIND_EINGABE_SCHLUESSEL": _TESTSCHLUESSEL}
+    assert d.beleg_satz("editor", "oeffnen") == server.beleg_satz("editor", "oeffnen")
+    zeichen = d.beleg_fuer("editor", "oeffnen", umgebung=umgebung, jetzt_ts=1_800_000_000)
+    assert isinstance(zeichen, str) and zeichen.startswith("1800000000.") and _TESTSCHLUESSEL not in zeichen
+    assert server.beleg_gueltig("chrome", "oeffnen", zeichen, umgebung, jetzt=1_800_000_010) is False
+    assert server.beleg_gueltig("editor", "vorholen", zeichen, umgebung, jetzt=1_800_000_010) is False
+    assert server.beleg_gueltig("editor", "oeffnen", zeichen, umgebung, jetzt=1_800_000_010) is True
+    assert server.beleg_gueltig("editor", "oeffnen", zeichen, umgebung, jetzt=1_800_000_011) is False   # nur einmal
+    spaet = d.beleg_fuer("editor", "oeffnen", umgebung=umgebung, jetzt_ts=1_800_000_000 + 1)
+    assert server.beleg_gueltig("editor", "oeffnen", spaet, umgebung, jetzt=1_800_000_000 + 62) is False  # zu alt
+
+
+def test_der_feste_aufruf_traegt_den_beleg_nur_mit_schalter(monkeypatch):
+    from types import SimpleNamespace
+    aufrufe = []
+
+    def fester_aufruf(werkzeug, argumente, kontext):
+        aufrufe.append(dict(argumente))
+        return {"ok": True, "getan": "gestartet", "trocken": False, "fenster_da": True, "vorn": True, "task_id": "dt-test"}
+
+    monkeypatch.setattr(d, "fester_aufruf", fester_aufruf)
+    monkeypatch.setattr(d, "kontext", lambda: SimpleNamespace(plan_id="plan-test"))
+    monkeypatch.setenv("VIBEMIND_EINGABE_SCHLUESSEL", _TESTSCHLUESSEL)
+    monkeypatch.delenv("VIBEMIND_EINGABE_SCHLUESSEL_FILE", raising=False)
+    monkeypatch.delenv("VIBEMIND_DESKTOP_NUR_GETIPPT", raising=False)
+    assert d.app("Öffne den Editor")["success"] is True
+    assert aufrufe[-1] == {"programm": "editor", "modus": "oeffnen"}
+    monkeypatch.setenv("VIBEMIND_DESKTOP_NUR_GETIPPT", "1")
+    assert d.app({"value": "Öffne den Editor", "_eingabe_herkunft": "getippt"})["success"] is True
+    assert set(aufrufe[-1]) == {"programm", "modus", "beleg"}
+    server = _server_laden()
+    assert server.beleg_gueltig("editor", "oeffnen", aufrufe[-1]["beleg"], dict(__import__("os").environ)) is True
+    # ohne Herkunft kommt es gar nicht zum Aufruf, also auch zu keinem Beleg
+    davor = len(aufrufe)
+    assert d.app("Öffne den Editor") == {"success": False, "error": "nur_getippt"} and len(aufrufe) == davor
+
+
+def test_ablehnung_des_werkzeug_dienstes_hat_einen_satz():
+    assert d.fehlerart("nur_getippt: der App-Start laeuft nur mit einem Beleg des Gehirns") == "nur_getippt"
+    assert d.fehlerart("eingabe_ungueltig: unbekannte Angabe beleg") == "werkzeug_veraltet"
+    satz = d.fehlersatz({"success": False, "error": "werkzeug_veraltet", "programm": "editor"})
+    assert satz.startswith("Das kann ich gerade nicht: Der Werkzeug-Dienst des Desktop ist älter")

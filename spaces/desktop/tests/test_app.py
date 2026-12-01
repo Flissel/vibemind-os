@@ -133,6 +133,84 @@ class AppTests(unittest.TestCase):
         self.vorn_klappt = False
         self.assertIs(self.app_aufruf(programm="chrome", modus="vorholen")["vorn"], False)
 
+    # ─── Beleg des Gehirns (nur getippte Saetze bedienen den Rechner) ────────
+
+    SCHLUESSEL = "erfundener-testschluessel-mit-mehr-als-32-zeichen"
+
+    def _zeichen(self, programm="editor", modus="oeffnen", zeit=None, schluessel=None):
+        import hashlib
+        import hmac
+        import time
+        zeit = int(time.time()) if zeit is None else int(zeit)
+        stoff = f"{zeit}\n{self.server.beleg_satz(programm, modus)}".encode("utf-8")
+        return f"{zeit}." + hmac.new((schluessel or self.SCHLUESSEL).encode("utf-8"), stoff, hashlib.sha256).hexdigest()
+
+    def _mit_schalter(self, schluessel=True):
+        werte = {"VIBEMIND_DESKTOP_NUR_GETIPPT": "1"}
+        if schluessel:
+            werte["VIBEMIND_EINGABE_SCHLUESSEL"] = self.SCHLUESSEL
+        p = mock.patch.dict(os.environ, werte, clear=False)
+        p.start()
+        self.addCleanup(p.stop)
+        if not schluessel:
+            os.environ.pop("VIBEMIND_EINGABE_SCHLUESSEL", None)
+        os.environ.pop("VIBEMIND_EINGABE_SCHLUESSEL_FILE", None)
+
+    def _abgelehnt(self, **argumente):
+        with self.assertRaisesRegex(self.server.ToolError, "^nur_getippt: "):
+            self.app_aufruf(**argumente)
+        self.assertEqual((self.gestartet, self.vorgeholt), ([], []))
+        self.assertEqual(list(Path(self.ordner.name).glob("dt-*.json")), [])  # nichts gebucht
+
+    def test_mit_schalter_ohne_beleg_ist_der_start_zu(self) -> None:
+        self._mit_schalter()
+        self._abgelehnt(programm="editor", modus="oeffnen")
+        self._abgelehnt(programm="chrome", modus="vorholen")
+        self._abgelehnt(programm="editor", modus="oeffnen", beleg="")
+        self._abgelehnt(programm="editor", modus="oeffnen", beleg=7)
+
+    def test_mit_schalter_und_gueltigem_beleg_laeuft_der_start(self) -> None:
+        self._mit_schalter()
+        stand = self.app_aufruf(programm="editor", modus="oeffnen", beleg=self._zeichen())
+        self.assertEqual((stand["ok"], stand["getan"]), (True, "gestartet"))
+
+    def test_ein_beleg_gilt_nur_fuer_sein_programm_seinen_modus_und_einmal(self) -> None:
+        self._mit_schalter()
+        self._abgelehnt(programm="chrome", modus="oeffnen", beleg=self._zeichen("editor", "oeffnen"))
+        self._abgelehnt(programm="editor", modus="vorholen", beleg=self._zeichen("editor", "oeffnen"))
+        zeichen = self._zeichen("chrome", "vorholen")
+        self.assertEqual(self.app_aufruf(programm="chrome", modus="vorholen", beleg=zeichen)["getan"], "vorgeholt")
+        with self.assertRaisesRegex(self.server.ToolError, "^nur_getippt: "):
+            self.app_aufruf(programm="chrome", modus="vorholen", beleg=zeichen)  # zweites Mal
+
+    def test_alter_gefaelschter_oder_fremd_gezeichneter_beleg_ist_ungueltig(self) -> None:
+        import time
+        self._mit_schalter()
+        jetzt = int(time.time())
+        self._abgelehnt(programm="editor", modus="oeffnen", beleg=self._zeichen(zeit=jetzt - 61))
+        self._abgelehnt(programm="editor", modus="oeffnen", beleg=self._zeichen(zeit=jetzt + 61))
+        self._abgelehnt(programm="editor", modus="oeffnen", beleg=self._zeichen(schluessel="ein-anderer-schluessel-mit-mehr-als-32-zeichen"))
+        self._abgelehnt(programm="editor", modus="oeffnen", beleg=f"{jetzt}." + "0" * 64)
+        self._abgelehnt(programm="editor", modus="oeffnen", beleg="kein-zeichen")
+
+    def test_mit_schalter_aber_ohne_schluessel_ist_der_start_zu(self) -> None:
+        self._mit_schalter(schluessel=False)
+        self._abgelehnt(programm="editor", modus="oeffnen", beleg=self._zeichen())
+        os.environ["VIBEMIND_EINGABE_SCHLUESSEL"] = "zu-kurz"
+        self._abgelehnt(programm="editor", modus="oeffnen", beleg=self._zeichen(schluessel="zu-kurz"))
+        # genannte, aber nicht lesbare Schluesseldatei: nie still auf die Umgebung ausweichen
+        os.environ["VIBEMIND_EINGABE_SCHLUESSEL"] = self.SCHLUESSEL
+        os.environ["VIBEMIND_EINGABE_SCHLUESSEL_FILE"] = str(Path(self.ordner.name) / "gibt-es-nicht")
+        self._abgelehnt(programm="editor", modus="oeffnen", beleg=self._zeichen())
+        os.environ.pop("VIBEMIND_EINGABE_SCHLUESSEL_FILE", None)
+
+    def test_ohne_schalter_wird_kein_beleg_verlangt_und_einer_stoert_nicht(self) -> None:
+        os.environ.pop("VIBEMIND_DESKTOP_NUR_GETIPPT", None)
+        self.assertEqual(self.app_aufruf(programm="editor", modus="oeffnen")["getan"], "gestartet")
+        self.liste = [f for f in self.liste if f["hwnd"] != 99]
+        Path(self.ordner.name).joinpath(self.server.aufgaben.letzte()["id"] + ".json").unlink()
+        self.assertEqual(self.app_aufruf(programm="editor", modus="oeffnen", beleg="egal")["getan"], "gestartet")
+
     def test_taskleiste_zaehlt_nicht_als_explorer_fenster(self) -> None:
         stand = self.app_aufruf(programm="explorer", modus="oeffnen")
         self.assertEqual(stand["getan"], "gestartet")
