@@ -529,7 +529,7 @@ def _app(arguments: Mapping[str, Any]) -> dict[str, Any]:
     aufgabe = aufgaben.beginnen(text, trocken=trocken)
     kennung = aufgabe["id"]
     start = time.monotonic()
-    ok, echt, ergebnis = False, False, {"getan": "trocken", "fenster_da": None, "gesperrt_uebersprungen": 0}
+    ok, echt, ergebnis = False, False, {"getan": "trocken", "fenster_da": None, "vorn": None, "gesperrt_uebersprungen": 0}
     try:
         _, schritt = aufgaben.schritt_beginnen(
             kennung, art="app", angaben={"programm": schluessel, "modus": modus}, braucht_blick=False)
@@ -541,6 +541,8 @@ def _app(arguments: Mapping[str, Any]) -> dict[str, Any]:
                 ergebnis = app_start.ausfuehren(schluessel, modus)
                 ok = ergebnis["getan"] in ("vorgeholt", "gestartet")
                 meldung = ergebnis["getan"] + ("" if ergebnis.get("fenster_da") is not False else ", kein Fenster erschienen")
+                if ergebnis["getan"] == "gestartet" and ergebnis.get("fenster_da") and ergebnis.get("vorn") is False:
+                    meldung += ", Fenster nicht vorn"
         except app_start.AppFehler as exc:
             meldung = str(exc)
         except OSError:
@@ -553,6 +555,7 @@ def _app(arguments: Mapping[str, Any]) -> dict[str, Any]:
     return {
         "task_id": kennung, "programm": schluessel, "modus": modus, "trocken": trocken, "ok": ok, "echt": echt,
         "getan": ergebnis["getan"], "fenster_da": ergebnis.get("fenster_da"),
+        "vorn": ergebnis.get("vorn") if isinstance(ergebnis.get("vorn"), bool) else None,
         "gesperrt_uebersprungen": int(ergebnis.get("gesperrt_uebersprungen") or 0),
         "meldung": meldung[:200], "dauer_ms": int((time.monotonic() - start) * 1000),
     }

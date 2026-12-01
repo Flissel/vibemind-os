@@ -144,6 +144,8 @@ def app(value: Any = None, _intent: Any = None, **_: Any) -> dict:
         "success": bool(antwort.get("ok")), "programm": schluessel, "modus": modus,
         "getan": str(antwort.get("getan") or ""), "trocken": bool(antwort.get("trocken")),
         "fenster_da": antwort.get("fenster_da") if isinstance(antwort.get("fenster_da"), bool) else None,
+        # Nur ein neuer Werkzeug-Dienst sagt das; None heisst: nicht gemeldet.
+        "vorn": antwort.get("vorn") if isinstance(antwort.get("vorn"), bool) else None,
         "task_id": str(antwort.get("task_id") or "")[:40], "plan_id": kontext_.plan_id,
     }
     if not ergebnis["success"]:
@@ -203,6 +205,9 @@ def antwort(ergebnis: Any) -> Optional[str]:
         if getan == "gestartet":
             if ergebnis.get("fenster_da") is False:
                 return f"Ich habe {name} gestartet, aber noch kein Fenster gesehen."
+            if ergebnis.get("vorn") is False:
+                return (f"Ich habe {name} gestartet, aber das Fenster liegt nicht vorn. "
+                        f"„Hol {name} nach vorn“ holt es.")
             return f"Ich habe {name} geöffnet."
         return None
     except Exception:  # noqa: BLE001
