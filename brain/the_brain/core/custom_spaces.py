@@ -19,7 +19,9 @@ import logging
 import os
 import re
 import threading
+import time
 import urllib.parse
+from collections import OrderedDict
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Collection, Dict, List, Optional, Tuple
@@ -436,3 +438,45 @@ def aufruf(f: Faehigkeit, basis: str, angaben: Any) -> Aufruf:
     if f.methode in ("GET", "DELETE"):
         return Aufruf(f.methode, basis + pfad, {k: _als_text(v) for k, v in werte.items()}, None)
     return Aufruf(f.methode, basis + pfad, {}, dict(werte))
+
+
+# ── Der feste Weg: Plaene, die nur der Eingang ausstellt ──────────────────────────────────
+
+NUR_FESTER_WEG = "custom: nur über den festen Weg im Gehirn, nie per Plan"
+AUSGESTELLT_MAX = 64
+AUSGESTELLT_S = 120.0
+
+_AUSGESTELLT: "OrderedDict[str, float]" = OrderedDict()
+_AUSGESTELLT_SPERRE = threading.Lock()
+
+
+def plan_ausstellen(satz: str, name: str, angaben: Dict[str, Any]) -> Any:
+    """Ein-Schritt-Plan fuer genau diesen Satz und diese Faehigkeit. Seine Kennung wird im Prozess
+    gemerkt; der Plan-Ausfuehrer fuehrt einen Custom-Schritt nur aus, wenn er sie einloesen kann
+    (``ausgestellt``). So erreicht kein Plan des Planers oder eines Aufrufers einen Custom Space."""
+    from .plan_schema import HopSpec, Plan
+
+    with _AUSGESTELLT_SPERRE:
+        nummer = int(time.time() * 1000)
+        while f"custom_{nummer}" in _AUSGESTELLT:
+            nummer += 1
+        plan_id = f"custom_{nummer}"
+        _AUSGESTELLT[plan_id] = time.monotonic()
+        while len(_AUSGESTELLT) > AUSGESTELLT_MAX:
+            _AUSGESTELLT.popitem(last=False)
+    return Plan(
+        plan_id=plan_id, intent=satz, rationale=f"Custom Space: {name}",
+        hops=[HopSpec(step_id="s1", description=f"{name} über den festen Weg", capability=name,
+                      execution_target=ziel(name), arg_template=json.dumps(angaben, ensure_ascii=False),
+                      retries=1)],
+        final_synthesis_prompt="", estimated_cost_usd=0.0,
+    )
+
+
+def ausgestellt(plan_id: Any) -> bool:
+    """Loest die Kennung eines ausgestellten Plans ein: genau einmal, hoechstens ``AUSGESTELLT_S`` alt."""
+    if not isinstance(plan_id, str) or not plan_id:
+        return False
+    with _AUSGESTELLT_SPERRE:
+        wann = _AUSGESTELLT.pop(plan_id, None)
+    return wann is not None and time.monotonic() - wann <= AUSGESTELLT_S

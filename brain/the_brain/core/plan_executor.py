@@ -22,6 +22,7 @@ Public surface:
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import json
 import logging
 import os
@@ -901,6 +902,69 @@ class PlanExecutor:
             self._desktop_spur_melden(trace_id, abschluss)
         return ende
 
+    def _custom_schritt(self, hop: HopSpec, plan_ctx: Dict[str, Any], t0: float) -> Optional[HopResult]:
+        """Ein Schritt an einen Custom Space, oder ``None``, wenn der Schritt keiner ist.
+
+        Zwei Tore, dann genau ein Aufruf:
+        1. Nur ueber den festen Weg: Der Plan muss am Eingang fuer genau diesen Satz ausgestellt
+           worden sein (``custom_spaces.plan_ausstellen``), und das Ziel ist das, was das Gehirn
+           selbst fuer den Namen bildet. Ein Plan des Planers oder des Aufrufers erreicht einen
+           Custom Space nie; sonst floesse dessen Antwort in eine Synthese und damit in ein Modell.
+        2. Schreiben nur aus einer getippten Eingabe des Betreibers.
+        Die Angaben kommen als JSON aus ``arg_template`` und werden NICHT durch die Vorlagen-Ersetzung
+        geschickt. Das Ergebnis ist nie "bestaetigt" (``contract_pass`` bleibt ``None``): einen
+        unabhaengigen Pruefer fuer Custom Spaces gibt es nicht.
+        """
+        try:
+            from . import custom_spaces as _cs
+
+            ziel_text = hop.execution_target if isinstance(hop.execution_target, str) else ""
+            faehigkeit = _cs.faehigkeit(hop.capability)
+            if faehigkeit is None and not ziel_text.startswith(_cs.ZIEL_ART + ":"):
+                return None
+        except Exception:  # noqa: BLE001 - ein Fehler hier darf keinen anderen Schritt stoeren
+            return None
+
+        def _fehler(meldung: str) -> HopResult:
+            return HopResult(
+                step_id=hop.step_id, ok=False, error=meldung,
+                capability=hop.capability, target=ziel_text or None,
+                rendered_arg=None, kg_hits=[], elapsed_s=time.time() - t0,
+                contract_pass=False, reward=-1.0,
+            )
+
+        erwartet = _cs.ziel(hop.capability)
+        if faehigkeit is None or erwartet is None or (ziel_text and ziel_text != erwartet):
+            return _fehler(_cs.NUR_FESTER_WEG)
+        if not _cs.ausgestellt(plan_ctx.get("plan_id")):
+            return _fehler(_cs.NUR_FESTER_WEG)
+        if faehigkeit.writes and plan_ctx.get("eingabe_herkunft") != "getippt":
+            from .herkunft import ABLEHNUNG
+            return _fehler(ABLEHNUNG)
+        try:
+            vorlage = hop.arg_template if isinstance(hop.arg_template, str) else ""
+            angaben: Any = json.loads(vorlage) if vorlage.strip() else {}
+        except ValueError:
+            angaben = None
+        try:
+            from .capability_targets import build_executor
+            antwort = build_executor(erwartet).call_with_arg(
+                angaben, extra_params={"_plan_id": plan_ctx.get("plan_id")})
+        except Exception as e:  # noqa: BLE001
+            logger.warning(f"[plan-executor] Custom Space {hop.capability}: {type(e).__name__}")
+            return _fehler("nicht erreichbar")
+        ok = isinstance(antwort, dict) and antwort.get("ok") is True
+        if not ok:
+            grund = antwort.get("error") if isinstance(antwort, dict) else None
+            return dataclasses.replace(
+                _fehler(str(grund or "nicht erreichbar")), target=erwartet,
+                result=antwort.get("result") if isinstance(antwort, dict) else None)
+        return HopResult(
+            step_id=hop.step_id, ok=True, result=antwort.get("result"),
+            capability=hop.capability, target=erwartet, rendered_arg=None, kg_hits=[],
+            elapsed_s=time.time() - t0, contract_pass=None, reward=0.0,
+        )
+
     def _desktop_spur_melden(self, trace_id: str, abschluss: Any) -> None:
         """Baustufe B: was die Desktop-Schleife getan hat, als Bereichs-Spur unter den Satz
         (core/bereichs_spur.aus_desktop). Die Schleife gibt den Eintrag des Aufgabenbuchs unter
@@ -1740,6 +1804,11 @@ class PlanExecutor:
         """
         plan_ctx = plan_ctx or {}
         t0 = time.time()
+        # Custom Spaces (core/custom_spaces.py) haben ihren eigenen, kurzen Weg: kein Agent, kein
+        # Umschlag, kein Vektor, kein Validator. Ohne Zusatzdatei ist das immer None.
+        _custom = self._custom_schritt(hop, plan_ctx, t0)
+        if _custom is not None:
+            return _custom
         _ideen_rueckweg: Optional[Dict[str, Any]] = None  # Rueckweg eines Ideen-Modellauftrags
         _mirofish_exe: Any = None  # Bewertung durch MiroFish (core/ideen_bewertung_mirofish)
         repeat_ctx = getattr(hop, "_repeat_ctx", None)
