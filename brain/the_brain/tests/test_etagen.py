@@ -305,3 +305,19 @@ def test_die_ansicht_verwirft_veraltete_antworten_und_zeigt_bei_fehlern_keine_al
     assert "z.stufe > 1" in laden                                    # in Stufe 2 und 3 nicht unter den Haenden neu zeichnen
     baum = ansicht[ansicht.index("async function baumLaden"): ansicht.index("function flachZeigen()")]
     assert "z.baumSpur = null" in baum                               # gescheitertes Laden wird nicht gemerkt
+
+
+def test_die_saetze_zu_den_sammlungen_stehen_in_der_seite():
+    """Vom Betreiber am 01.12.2026 freigegeben. Jede Sammlung des Gedaechtnisses hat einen Satz."""
+    from core.qdrant_kg import COLLECTIONS
+
+    seite = SEITE.read_text(encoding="utf-8")
+    tabelle = seite[seite.index("const WS_SAMMLUNGEN = {"): seite.index("async function wsKgSammlungenLaden")]
+    for name in list(COLLECTIONS) + ["execlog"]:
+        assert f"    {name}: '" in tabelle, name
+    for satz in ("Was das Gehirn erlebt hat: Gedanken, Antworten und je ausgeführtem Plan eine Zusammenfassung.",
+                 "Das Selbstbild: je Art von Satz und Fähigkeit, wie oft sie gelang.",
+                 "Ältere Erlebnisse, aus der normalen Suche herausgenommen, nicht gelöscht.",
+                 "Das Ausführungsprotokoll: je Schritt, was behauptet und was geprüft wurde."):
+        assert satz in tabelle, satz
+    assert "noch nicht beschrieben" in seite          # der Platzhalter bleibt fuer neue Sammlungen
