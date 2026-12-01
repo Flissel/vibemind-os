@@ -19,8 +19,10 @@ zurueck: Eine Desktop-Aufgabe (``desktop_task_start`` und damit die Schleife, au
 ``desktop_skill``) startet nur aus einem Satz, den die App als getippt belegt. Die
 Bestaetigungspflicht bleibt davon unberuehrt, also weiter aus. Seit echte Klicks an sind, konnte
 sonst jede Quelle, deren Satz im Gehirn zu einer Desktop-Aufgabe fuehrt, den Rechner bedienen.
-Nicht betroffen: die festen Lesesaetze, der feste App-Start und der Hand-Klick (der traegt sein
-eigenes Zeichen der App).
+Seit 01.12.2026 gilt der Schalter auch fuer den festen App-Start ("Öffne den Editor", "Hol Chrome
+nach vorn"; ``app_start_erlaubt``): Ein App-Start bedient den Rechner (Lauf 50: der Editor kam mit
+einem wiederhergestellten Reiter voller Zugangsdaten hoch).
+Nicht betroffen: die festen Lesesaetze und der Hand-Klick (der traegt sein eigenes Zeichen der App).
 
 Die Werte werden bei jedem Aufruf frisch aus der Umgebung gelesen.
 """
@@ -78,6 +80,22 @@ def desktop_herkunft(eingabe_herkunft: Any, umgebung: Optional[Mapping[str, str]
     if eingabe_herkunft == GETIPPT:
         return GETIPPT
     return None if (rueckfrage_an(umgebung) or nur_getippt_an(umgebung)) else FREI
+
+
+APP_START_ZIEL = "direct:core.desktop_app:app"
+APP_START_ABLEHNUNG = "desktop.app: nur aus getippter Eingabe"
+
+
+def app_start_erlaubt(eingabe_herkunft: Any, umgebung: Optional[Mapping[str, str]] = None,
+                      kanal: Any = None) -> bool:
+    """Darf der feste App-Start laufen? Ohne ``VIBEMIND_DESKTOP_NUR_GETIPPT=1`` wie bisher immer.
+
+    Mit Schalter nur aus einem Satz, den die App als getippt belegt, und nie aus einem Kanal von aussen.
+    Der Hauptschalter (Bestaetigungspflicht) aendert am App-Start nichts.
+    """
+    if not nur_getippt_an(umgebung):
+        return True
+    return eingabe_herkunft == GETIPPT and not von_aussen(kanal)
 
 
 def bestaetigung_noetig(requires_confirmation: bool, bestaetigt: bool, eingabe_herkunft: Any,
