@@ -1674,9 +1674,9 @@ def test_main_startet_editor_plaetze_marke_und_wissen(monkeypatch):
         gestartet["marke"] = (api, ein, stopp, Faden("marke"))
         return gestartet["marke"][3]
 
-    def wissen(api, ein, stopp, takt_s=cw.TAKT_S):
-        gestartet["wissen"] = (api, ein, stopp, Faden("wissen"))
-        return gestartet["wissen"][3]
+    def wissen(api, ein, stopp, takt_s=cw.TAKT_S, name="wissen"):
+        gestartet[name] = (api, ein, stopp, Faden(name))     # CM1: dieselbe Schleife traegt den Faden allgemein
+        return gestartet[name][3]
 
     def editor(api, ein, stopp, plaetze=cw.EDITOR_PLAETZE, takt_s=cw.TAKT_S):
         gestartet["editor"] = (api, ein, stopp, plaetze, [Faden(f"editor-{n}") for n in range(1, plaetze + 1)])
@@ -1698,6 +1698,9 @@ def test_main_startet_editor_plaetze_marke_und_wissen(monkeypatch):
     assert gestartet["marke"][2].is_set() and gestartet["marke"][2] is gestartet["wissen"][2] is gestartet["editor"][2]
     assert gestartet["marke"][3].gejoint and gestartet["wissen"][3].gejoint
     assert all(f.gejoint for f in gestartet["editor"][4])
+    assert gestartet["allgemein"][1] is marken_arbeiter.allgemein_durchlauf               # CM1: eigener Platz
+    assert isinstance(gestartet["allgemein"][0], marken_arbeiter.MarkenApi)
+    assert gestartet["allgemein"][2] is gestartet["marke"][2] and gestartet["allgemein"][3].gejoint
 
 
 def test_drei_editor_plaetze_laufen_gleichzeitig(monkeypatch):

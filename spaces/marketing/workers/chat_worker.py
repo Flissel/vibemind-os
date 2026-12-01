@@ -2,7 +2,8 @@
 Holt Chat-Auftraege von der Marketing-API der VM (Tailnet, X-Bild-Key), fragt Claude
 ueber den lokalen OpenAI-kompatiblen Shim :8117, prueft und wendet die JSON-Aenderungen
 an und meldet zurueck. Gestartet von marketing-dienste-starten.ps1; Gesundheits-Port 8134.
-Drei Editor-Plaetze (Spec 2026-10-09-editor-parallele-runden) neben Marken- und Wissens-Faden."""
+Drei Editor-Plaetze (Spec 2026-10-09-editor-parallele-runden) neben Marken-, Wissens- und Allgemein-Faden
+(CM1: Marketing-Assistent ohne Entwurf und Markenprofil, nur lesend)."""
 from __future__ import annotations
 
 import base64
@@ -1506,6 +1507,8 @@ def main() -> None:
     stopp = threading.Event()
     faeden = [marken_starten(marke, abgleich, marken_arbeiter.ein_durchlauf, stopp),
               wissen_starten(marken_arbeiter.MarkenApi(basis, schluessel), wissen_arbeiter.ein_durchlauf, stopp),
+              wissen_starten(marken_arbeiter.MarkenApi(basis, schluessel), marken_arbeiter.allgemein_durchlauf,
+                             stopp, name="allgemein"),
               *editor_starten(api, ein_durchlauf, stopp)]
     try:
         _warten(stopp)
@@ -1569,18 +1572,21 @@ def marken_starten(marke_api, abgleich, marke_ein, stopp: threading.Event,
     return faden
 
 
-def wissen_schleife(wissen_api, wissen_ein, stopp: threading.Event, takt_s: float = TAKT_S) -> None:
+def wissen_schleife(wissen_api, wissen_ein, stopp: threading.Event, takt_s: float = TAKT_S,
+                    feld: str = "wissen") -> None:
     """Eigener Faden fuer Wissens-Laeufe (Ruling R7): ein Rowboat-Lauf dauert Minuten und belegt so nie den
-    Marken-Faden - Chats und Formular-Bearbeitungen, die waehrenddessen kommen, laufen sofort."""
+    Marken-Faden - Chats und Formular-Bearbeitungen, die waehrenddessen kommen, laufen sofort. Dieselbe Schleife
+    traegt den Faden Allgemein (CM1, feld "allgemein"): eigener Platz, damit er nie hinter einer Marken-Runde wartet."""
     while not stopp.is_set():
-        schleifenschritt(wissen_api, wissen_ein, "wissen")
+        schleifenschritt(wissen_api, wissen_ein, feld)
         stopp.wait(takt_s)
 
 
-def wissen_starten(wissen_api, wissen_ein, stopp: threading.Event, takt_s: float = TAKT_S) -> threading.Thread:
-    """Startet wissen_schleife als Daemon-Faden und gibt ihn zurueck."""
-    faden = threading.Thread(target=wissen_schleife, args=(wissen_api, wissen_ein, stopp, takt_s),
-                             name="wissen", daemon=True)
+def wissen_starten(wissen_api, wissen_ein, stopp: threading.Event, takt_s: float = TAKT_S,
+                   name: str = "wissen") -> threading.Thread:
+    """Startet wissen_schleife als Daemon-Faden und gibt ihn zurueck (name = Faden und Feld im Stand)."""
+    faden = threading.Thread(target=wissen_schleife, args=(wissen_api, wissen_ein, stopp, takt_s, name),
+                             name=name, daemon=True)
     faden.start()
     return faden
 

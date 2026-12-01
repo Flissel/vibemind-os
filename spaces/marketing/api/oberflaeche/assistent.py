@@ -14,7 +14,12 @@ Datei, keine Kopie) als Leiste rechts, live, ueber denselben Chat-Arbeiter. Faed
 Editor hat seinen Assistenten im Editor selbst (editor.py), die Leiste spricht mit dem Marken-Assistenten.
 Lesen und vorschlagen: die Bitte wird eine Runde des Assistenten, Aenderungen am Profil kommen als Vorschlag
 (uebernehmen oder verwerfen auf der Seite). Befehle (wie das Anlegen einer Marke) nimmt die Leiste nicht an.
-Skript laeuft nur auf Seiten mit Leiste (Kontext.skript)."""
+Skript laeuft nur auf Seiten mit Leiste (Kontext.skript).
+
+Faden Allgemein (CM1, 01.12.2026): auf jeder Seite ohne eigene Leiste (huelle.mit_leiste) spricht die Leiste mit
+dem Marketing-Assistenten ohne Entwurf und ohne Markenprofil. Er liest Kampagnenplan, Reels, Podcast-Folgen und
+Werkbank der gewaehlten Firma, antwortet und schlaegt vor; er aendert nichts. Derselbe Chat-Arbeiter (eigener Faden,
+Abo), dieselbe Datenbank (Art 'allgemein' der Marken-Auftraege, Migration 103)."""
 from __future__ import annotations
 
 import hmac
@@ -72,6 +77,10 @@ TEXTE = {
         "leiste_einrichtung_leer": "Der Assistent führt Schritt für Schritt durch die neue Marke: Name, "
                                    "Rechtsangaben, Farben, Logo, Stimme. Antworte ihm hier.",
         "f_nicht_lesbar": "Der Verlauf ist gerade nicht lesbar.",
+        "leiste_allgemein": "Marketing-Assistent",
+        "leiste_allgemein_leer": "Frag den Assistenten nach Plan, Reels, Podcast und langen Videos: was ansteht, "
+                                 "was fehlt, was als Nächstes passt. Er liest und schlägt vor, ändern tut er nichts.",
+        "f_befehl_allgemein": "Befehle gehen hier nicht. Der Assistent liest und schlägt vor, er ändert nichts.",
     },
     "en": {
         "titel": "Assistant",
@@ -110,6 +119,10 @@ TEXTE = {
         "leiste_einrichtung_leer": "The assistant walks you through the new brand step by step: name, legal "
                                    "details, colours, logo, voice. Answer it here.",
         "f_nicht_lesbar": "The history cannot be read right now.",
+        "leiste_allgemein": "Marketing assistant",
+        "leiste_allgemein_leer": "Ask the assistant about the plan, reels, podcast and long videos: what is due, "
+                                 "what is missing, what fits next. It reads and suggests; it changes nothing.",
+        "f_befehl_allgemein": "Commands do not work here. The assistant reads and suggests; it changes nothing.",
     },
 }
 
@@ -249,24 +262,27 @@ VM_CHAT = Path(__file__).resolve().parents[3] / "coding" / "seite" / "vm-chat.js
 LEISTE_JS = Path(__file__).resolve().parent / "chat_leiste.js"
 SKRIPTE = {"vm-chat.js": VM_CHAT, "leiste.js": LEISTE_JS}
 LEISTE_PFAD = f"{huelle.PFAD}/chat"
-FAEDEN = ("marke",)          # Editor: Assistent im Editor selbst; Allgemein braucht erst einen Platz im Arbeiter
+FAEDEN = ("marke", "allgemein")   # Editor: Assistent im Editor selbst; allgemein: CM1 (eigener Platz im Arbeiter)
+SEITEN = ("newsletter", "entwuerfe", "vorlagen", "plan", "reels", "podcast", "werkbank")   # Hinweis fuer allgemein
 LEISTE_VERLAUF_MAX = 20
 LEISTE_KOERPER_MAX = 8 * 1024
 
 
-def leiste(k: Kontext, faden: str, einrichtung: str | None = None) -> str:
+def leiste(k: Kontext, faden: str, einrichtung: str | None = None, seite: str | None = None) -> str:
     """Leiste mit <vm-chat> fuer einen Faden; setzt k.skript (die Seite erlaubt dann Skript von hier).
-    Fehlt vm-chat.js (schlanker Checkout ohne spaces/coding), bleibt die Seite ohne Leiste und ohne Skript."""
+    Fehlt vm-chat.js (schlanker Checkout ohne spaces/coding), bleibt die Seite ohne Leiste und ohne Skript.
+    seite (nur allgemein): Menuepunkt, auf dem die Leiste steht - geht als Hinweis mit jeder Bitte."""
     if not VM_CHAT.is_file():
         return ""
     k.skript = True
     titel = k.t(TEXTE, "leiste_" + faden)
     # M3: in einer Einrichtung spricht die Leiste mit dem Assistenten der neuen Marke
     frage = "?einrichtung=" + urllib.parse.quote(einrichtung, safe="") if einrichtung else ""
+    senden = frage or ("?seite=" + seite if faden == "allgemein" and seite in SEITEN else "")
     return (f'<aside class="chat-leiste" aria-label="{e(titel)}">'
             f'<vm-chat titel="{e(titel)}" leer="{e(k.t(TEXTE, "leiste_" + faden + "_leer"))}" '
             f'platzhalter="{e(k.t(TEXTE, "leiste_platzhalter"))}" data-stand="{e(LEISTE_PFAD + "/" + faden + ".json" + frage)}" '
-            f'data-senden="{e(LEISTE_PFAD + "/" + faden + frage)}" data-csrf="{e(huelle.csrf_marke())}"></vm-chat></aside>'
+            f'data-senden="{e(LEISTE_PFAD + "/" + faden + senden)}" data-csrf="{e(huelle.csrf_marke())}"></vm-chat></aside>'
             f'<script src="{LEISTE_PFAD}/vm-chat.js" defer></script>'
             f'<script src="{LEISTE_PFAD}/leiste.js" defer></script>')
 
@@ -287,12 +303,14 @@ async def skript(request: Request) -> Response:
                         headers={"Cache-Control": "no-cache", "X-Content-Type-Options": "nosniff"})
 
 
-async def _firma(request: Request, s: str) -> tuple[str | None, JSONResponse | None]:
+async def _firma(request: Request, s: str, einrichtung_erlaubt: bool = True
+                 ) -> tuple[str | None, JSONResponse | None]:
     try:
         firmen = await run_in_threadpool(daten.firmen)
     except daten.DatenFehler:
         return None, _json({"grund": tx(s, "f_nicht_lesbar")}, 503)
-    einrichtung = str(request.query_params.get("einrichtung") or "")
+    # allgemein: nur aktive Firmen, nie eine laufende Einrichtung
+    einrichtung = str(request.query_params.get("einrichtung") or "") if einrichtung_erlaubt else ""
     if einrichtung:
         # Nur eine laufende Einrichtung; das Cookie bleibt bei den aktiven Firmen
         try:
@@ -320,16 +338,20 @@ async def leiste_stand(request: Request) -> Response:
     status = huelle.schluessel_pruefen(request)
     if status is not None:
         return _json({"grund": ""}, status)
-    if request.path_params.get("faden") not in FAEDEN:
+    faden = request.path_params.get("faden")
+    if faden not in FAEDEN:
         return _json({"grund": tx(s, "f_faden")}, 404)
-    firma, fehler = await _firma(request, s)
+    firma, fehler = await _firma(request, s, einrichtung_erlaubt=faden == "marke")
     if fehler is not None:
         return fehler
     try:
-        d = await run_in_threadpool(daten.marke, firma)
+        d = await run_in_threadpool(daten.allgemein if faden == "allgemein" else daten.marke, firma)
     except daten.DatenFehler:
         return _json({"grund": tx(s, "f_nicht_lesbar")}, 503)
-    runden = [z for z in d.get("auftraege") or [] if isinstance(z, dict) and z.get("art") == "chat"]
+    if faden == "allgemein":
+        runden = [z for z in d.get("verlauf") or [] if isinstance(z, dict)]
+    else:
+        runden = [z for z in d.get("auftraege") or [] if isinstance(z, dict) and z.get("art") == "chat"]
     return _json({"verlauf": [_paar(z) for z in runden[-LEISTE_VERLAUF_MAX:]], "laeuft": bool(d.get("laeuft"))})
 
 
@@ -343,7 +365,8 @@ async def leiste_senden(request: Request) -> Response:
     if ((request.headers.get("sec-fetch-site") or "").lower() == "cross-site" or not erwartet or not marke
             or not hmac.compare_digest(marke.encode("utf-8", errors="replace"), erwartet.encode())):
         return _json({"grund": huelle.t(s, "f_csrf_text")}, 403)
-    if request.path_params.get("faden") not in FAEDEN:
+    faden = request.path_params.get("faden")
+    if faden not in FAEDEN:
         return _json({"grund": tx(s, "f_faden")}, 404)
     roh = await request.body()
     try:
@@ -356,12 +379,17 @@ async def leiste_senden(request: Request) -> Response:
     if len(nachricht) > NACHRICHT_MAX:
         return _json({"grund": tx(s, "f_zu_lang", max=NACHRICHT_MAX)}, 422)
     if nachricht.startswith("/"):
-        return _json({"grund": tx(s, "f_befehl")}, 422)
-    firma, fehler = await _firma(request, s)
+        return _json({"grund": tx(s, "f_befehl_allgemein" if faden == "allgemein" else "f_befehl")}, 422)
+    firma, fehler = await _firma(request, s, einrichtung_erlaubt=faden == "marke")
     if fehler is not None:
         return fehler
+    seite = str(request.query_params.get("seite") or "")
     try:
-        auftrag = await run_in_threadpool(daten.marke_chat, firma, nachricht)
+        if faden == "allgemein":
+            auftrag = await run_in_threadpool(daten.allgemein_chat, firma, nachricht,
+                                              seite if seite in SEITEN else "")
+        else:
+            auftrag = await run_in_threadpool(daten.marke_chat, firma, nachricht)
     except daten.DatenFehler as f:
         abgelehnt = f.art == "abgelehnt"
         return _json({"grund": f.grund if abgelehnt else tx(s, "f_nicht_lesbar")}, 422 if abgelehnt else 503)

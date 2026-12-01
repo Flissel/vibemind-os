@@ -7,6 +7,9 @@ Laeuft im Prozess des Chat-Arbeiters (Ruling R1) und holt Auftraege von /api/mar
   geschrieben und der Auftrag mit Grund zurueckgegeben.
 - wissen: Rowboat-Lauf nach der Übernahme (workers/wissen_arbeiter). Laeuft in einem EIGENEN Faden
   (Ruling R7: naechster mit arten=wissen); der Marken-Faden holt ohne arten und bekommt nie wissen.
+- allgemein (CM1): Faden ohne Entwurf und ohne Markenprofil, ebenfalls in einem EIGENEN Faden
+  (naechster mit arten=allgemein). Liest Plan, Reels, Folgen und Werkbank ueber lesende Werkzeuge der VM,
+  antwortet und schlaegt vor; aendert nichts (kein Vorschlag, kein Entwurf, keine Bestellung).
 - Abgleich (Start + alle 10 min): Kopfteil jeder Marke.md gegen den Spiegel; gueltige Werte, die
   abweichen, werden gespiegelt, ungueltige nie (Rowboat bleibt Wahrheit). Die Lese-Hinweise
   ("Marke.md: akzent ungültig") gehen an die VM, damit die Profilseite sie zeigt, und das echte Profil
@@ -81,6 +84,10 @@ class MarkenApi(cw.ChatApi):
     def pflichtteil(self, aid, daten: dict) -> dict:
         """Einrichtung: {"pflichtteil"?: {...}, "stand"?: {"uebersprungen", "vermittler"}} an die Marke."""
         return self._post(f"/{aid}/pflichtteil", daten)
+
+    def lesen(self, aid, was: str) -> dict:
+        """Lesendes Werkzeug des Fadens Allgemein (CM1): Daten der Firma des Auftrags, nur lesen."""
+        return json.loads(self._anfrage("GET", f"/{aid}/lesen/{urllib.parse.quote(was)}") or b"{}")
 
 
 def _spur_ende(spur) -> None:
@@ -920,6 +927,84 @@ def _uebernehmen_mit_spur(api, auftrag: dict, aid: str, spur, wurzel: str, jetzt
     return "fertig"
 
 
+# --- Faden Allgemein (CM1, Migration 103) --------------------------------------------
+# Eigener Faden im Chat-Arbeiter (chat_worker.main, naechster mit arten=allgemein), sonst derselbe Weg wie der
+# Marken-Chat: Shim :8117 ohne Werkzeuge (Abo). Die lesenden Werkzeuge fuehrt der Arbeiter selbst aus (GET
+# /api/marke/arbeiter/{aid}/lesen/{was}, nur die Firma des Auftrags); geschrieben wird nur die Antwort (fertig).
+
+ALLGEMEIN_ARTEN = ("allgemein",)
+ALLGEMEIN_NICHT_LESBAR = "{was} gerade nicht lesbar"
+
+
+def allgemein_durchlauf(api, **kw) -> str:
+    """Ein Schritt des Fadens Allgemein: holt nur Allgemein-Runden (die VM filtert)."""
+    return ein_durchlauf(api, arten=ALLGEMEIN_ARTEN, **kw)
+
+
+def _allgemein_lesen(api, aid, namen: list[str], spur, hinweise: list[str]) -> tuple[dict, list[str]]:
+    """Fuehrt die lesenden Werkzeuge aus -> (gelesene Daten je Werkzeug, nicht lesbare). Eine Ablehnung, weil die
+    Runde nicht mehr unsere ist (404/409/422), bricht die Runde ab (cw._Verloren)."""
+    gelesen: dict = {}
+    fehlt: list[str] = []
+    for was in namen:
+        spur.schritt(f"Lesen: {was}")
+        try:
+            gelesen[was] = api.lesen(aid, was)
+        except ApiFehler as e:
+            if e.code in cw.FREMD:
+                raise cw._Verloren from None
+            fehlt.append(was)
+        except (OSError, ValueError):
+            fehlt.append(was)
+    hinweise += [ALLGEMEIN_NICHT_LESBAR.format(was=w) for w in fehlt]
+    return gelesen, fehlt
+
+
+def allgemein_bearbeiten(api, auftrag: dict, fragen_strom, uhr, schlafen, halten_takt_s, *,
+                         jetzt=datetime.datetime.now) -> str:
+    aid = str(auftrag["id"])
+    spur = denkspur.Spur(cw.spur_senden(api, aid), uhr=uhr)
+    try:
+        return _allgemein_mit_spur(api, auftrag, aid, spur, fragen_strom, uhr, schlafen, halten_takt_s, jetzt)
+    except (_Aufgeben, cw._Verloren, ApiFehler, OSError, ValueError):
+        _spur_ende(spur)
+        raise
+
+
+def _allgemein_mit_spur(api, auftrag: dict, aid: str, spur, fragen_strom, uhr, schlafen, halten_takt_s,
+                        jetzt) -> str:
+    text_nutzer = marken_prompt.allgemein_text(auftrag, heute=jetzt().date().isoformat())
+    nachrichten: list[dict] = [{"role": "user", "content": text_nutzer}]
+    zustand = {"mit_bildern": False, "text_nutzer": text_nutzer, "hinweise": []}
+    hinweise: list[str] = zustand["hinweise"]
+    gelesen_schon, korrigiert = False, False
+    while True:
+        text = _text_holen(api, aid, fragen_strom, nachrichten, zustand, uhr, schlafen, halten_takt_s, spur,
+                           system=marken_prompt.SYSTEM_ALLGEMEIN)
+        try:
+            erg = marken_prompt.allgemein_antwort_lesen(text, lesen_erlaubt=not gelesen_schon)
+        except marken_prompt.AntwortFehler as e:
+            if korrigiert:
+                raise _Aufgeben(cw.NICHT_UMGESETZT + str(e)) from None
+            korrigiert = True
+            spur.korrektur()
+            nachrichten += [{"role": "assistant", "content": text},
+                            {"role": "user", "content": marken_prompt.allgemein_korrektur_text(str(e))}]
+            continue
+        if not erg["lesen"]:
+            break
+        gelesen_schon = True
+        gelesen, fehlt = _allgemein_lesen(api, aid, erg["lesen"], spur, hinweise)
+        nachrichten += [{"role": "assistant", "content": text},
+                        {"role": "user", "content": marken_prompt.allgemein_gelesen_text(gelesen, fehlt)}]
+    if not api.weiter(aid):
+        raise cw._Verloren
+    spur.schritt("Antwort gespeichert")
+    spur.ende()
+    api.fertig(aid, {"antwort": marken_prompt.allgemein_ergebnis(erg), "hinweise": _hinweise(hinweise)})
+    return "fertig"
+
+
 # --- Durchlauf -----------------------------------------------------------------------
 
 def ein_durchlauf(api, fragen_strom=cw.frage_strom, webseite_lesen=webseite.lesen,
@@ -945,6 +1030,8 @@ def ein_durchlauf(api, fragen_strom=cw.frage_strom, webseite_lesen=webseite.lese
         if auftrag.get("art") == "wissen":
             from spaces.marketing.workers import wissen_arbeiter   # importiert dieses Modul selbst
             return wissen_arbeiter.wissen_bearbeiten(api, auftrag, fragen_strom, jetzt, uhr, schlafen, halten_takt_s)
+        if auftrag.get("art") == "allgemein":
+            return allgemein_bearbeiten(api, auftrag, fragen_strom, uhr, schlafen, halten_takt_s, jetzt=jetzt)
         raise _Aufgeben(UNBEKANNT)
     except _Aufgeben as e:
         try:

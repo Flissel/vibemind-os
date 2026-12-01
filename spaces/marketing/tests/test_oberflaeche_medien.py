@@ -230,7 +230,7 @@ def test_abrufen_abgewiesen(c, a, ordner):
 
 def test_reels_spielen_in_der_karte(c, a, ordner):
     r = c.get("/oberflaeche/reels", headers=H)
-    assert r.status_code == 200 and "<script" not in r.text
+    assert r.status_code == 200 and r.text.lower().count("<script") == r.text.count('<script src="/oberflaeche/chat/') == 2
     assert "media-src 'self'" in r.headers["content-security-policy"]
     videos = re.findall(r"<video [^>]*>", r.text)
     assert len(videos) == 1                                    # nur das fertige mit gueltigem Namen

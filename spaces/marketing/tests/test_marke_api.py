@@ -84,6 +84,8 @@ PULT_ROUTEN = [
     ("post", "/api/pult/marke/einrichtung/abschliessen"),
     ("post", "/api/pult/marke/einrichtung/abbrechen"),
     ("post", "/api/pult/marke/loeschen"),
+    ("get", "/api/pult/marke/allgemein?mandant=radhaus"),   # CM1
+    ("post", "/api/pult/marke/allgemein"),
 ]
 ARBEITER_ROUTEN = [
     ("post", "/api/marke/arbeiter/naechster"),
@@ -98,6 +100,7 @@ ARBEITER_ROUTEN = [
     ("post", "/api/marke/arbeiter/spiegeln"),
     ("post", "/api/marke/arbeiter/markieren"),
     ("get", "/api/marke/arbeiter/firmen"),
+    ("get", f"/api/marke/arbeiter/{AID}/lesen/plan"),       # CM1
     ("post", "/api/marke/arbeiter/hinweise"),
     ("post", "/api/marke/arbeiter/profil"),
     ("post", f"/api/marke/arbeiter/{AID}/pflichtteil"),
@@ -1807,3 +1810,100 @@ def test_vorschlag_direkt_text_mit_unveraenderten_werten(umg):
     f.antworten += [[{"id": VID}], [{"mandant": "radhaus", "einrichtung": None}]]
     r = c.post(f"/api/marke/arbeiter/{AID}/vorschlag", headers=HB, json={"vorschlag": v2, "antwort": "a", "direkt": True})
     assert r.json() == {"vorschlag": VID, "direkt": False}
+
+
+# ─── Faden Allgemein (CM1, Migration 103) ───────────────────────────────
+
+def test_allgemein_stand_liest_nur_allgemein_runden(umg):
+    f, _, c = umg
+    runde = {"id": AID, "nachricht": "Was steht an?", "antwort": "Zwei Reels.", "status": "fertig", "hinweise": [],
+             "denken": "", "schritte": [], "erstellt_am": "2026-12-01", "sortiert_am": "x"}
+    f.antworten += [[{"ok": True}], [runde], [{"art": "allgemein"}]]
+    r = c.get("/api/pult/marke/allgemein?mandant=radhaus", headers=H)
+    assert r.status_code == 200, r.text
+    d = r.json()
+    assert d["laeuft"] is True and d["belegt"] == "allgemein" and d["verlauf"][0]["nachricht"] == "Was steht an?"
+    assert "sortiert_am" not in d["verlauf"][0]
+    assert "marketing._marke_aufraeumen('radhaus')" in f.sql[0]
+    assert "art = 'allgemein'" in f.sql[1] and "mandant = 'radhaus'" in f.sql[1]
+    # eine laufende Marken-Runde belegt den Platz, laeuft aber nicht im Faden Allgemein
+    f.antworten += [[{"ok": True}], [], [{"art": "chat"}]]
+    d = c.get("/api/pult/marke/allgemein?mandant=radhaus", headers=H).json()
+    assert d == {"mandant": "radhaus", "verlauf": [], "laeuft": False, "belegt": "chat"}
+
+
+def test_allgemein_chat_legt_runde_an_und_lehnt_befehle_ab(umg):
+    f, _, c = umg
+    f.antworten.append([{"id": AID}])
+    r = c.post("/api/pult/marke/allgemein", headers=H,
+               json={"mandant": "radhaus", "nachricht": "Was ist im Plan?", "kontext": {"seite": "plan"}})
+    assert r.status_code == 200 and r.json() == {"auftrag": AID}
+    assert ("marketing.pult_marke_allgemein_anlegen('radhaus', 'Was ist im Plan?', "
+            "'{\"seite\": \"plan\"}'::jsonb)") in f.sql[0]
+    n = len(f.sql)
+    for body in ({"mandant": "radhaus", "nachricht": "/marke_neu X"}, {"mandant": "radhaus", "nachricht": " "},
+                 {"nachricht": "x"}, {"mandant": "radhaus", "nachricht": "x" * 2001}):
+        assert c.post("/api/pult/marke/allgemein", headers=H, json=body).status_code == 422, body
+    assert len(f.sql) == n
+    f.fehler += [_db_fehler("Der Assistent arbeitet gerade")]
+    r = c.post("/api/pult/marke/allgemein", headers=H, json={"mandant": "radhaus", "nachricht": "x"})
+    assert r.status_code == 422 and r.json()["detail"] == "Der Assistent arbeitet gerade"
+
+
+def test_naechster_kennt_allgemein(umg):
+    f, _, c = umg
+    f.antworten.append([{"a": None}])
+    r = c.post("/api/marke/arbeiter/naechster?arten=allgemein", headers=HB)
+    assert r.status_code == 200 and r.json() == {"auftrag": None}
+    assert "ARRAY['allgemein']::text[]" in f.sql[0]
+
+
+def test_arbeiter_lesen_nur_allgemein_in_arbeit(umg, monkeypatch):
+    from spaces.marketing.api import marke as api_marke
+    from spaces.marketing.api.oberflaeche import daten
+    f, _, c = umg
+    gerufen = []
+    monkeypatch.setattr(daten, "reels", lambda m, archiv: gerufen.append((m, archiv)) or [
+        {"titel": "Frühling", "status": "fertig", "format": "hoch", "datei": "/geheim/pfad.mp4",
+         "briefing": {"x": 1}, "befund_text": "b" * 500}])
+    f.antworten.append([{**JOB, "art": "allgemein", "mandant": "probe_gmbh"}])
+    r = c.get(f"/api/marke/arbeiter/{AID}/lesen/reels", headers=HB)
+    assert r.status_code == 200, r.text
+    reel = r.json()["reels"][0]
+    assert gerufen == [("probe_gmbh", False)]
+    assert reel["titel"] == "Frühling" and "datei" not in reel and "briefing" not in reel
+    assert len(reel["befund_text"]) == api_marke.LESEN_TEXT_MAX
+    # unbekanntes Werkzeug: 404 ohne DB
+    n = len(f.sql)
+    assert c.get(f"/api/marke/arbeiter/{AID}/lesen/kontakte", headers=HB).status_code == 404 and len(f.sql) == n
+    # andere Art: 422 (der Marken-Chat liest so nie)
+    f.antworten.append([{**JOB, "art": "chat"}])
+    assert c.get(f"/api/marke/arbeiter/{AID}/lesen/reels", headers=HB).status_code == 422
+    # nicht mehr in Arbeit: 409
+    f.antworten.append([{**JOB, "art": "allgemein", "status": "fertig"}])
+    assert c.get(f"/api/marke/arbeiter/{AID}/lesen/reels", headers=HB).status_code == 409
+    # Pult-Funktion nicht lesbar: 503
+    def _weg(m, archiv):
+        raise daten.DatenFehler("nicht_erreichbar")
+    monkeypatch.setattr(daten, "reels", _weg)
+    f.antworten.append([{**JOB, "art": "allgemein"}])
+    assert c.get(f"/api/marke/arbeiter/{AID}/lesen/reels", headers=HB).status_code == 503
+
+
+def test_allgemein_lesen_plan_mit_zeitraum(monkeypatch):
+    import datetime
+
+    from spaces.marketing.api import marke as api_marke
+    from spaces.marketing.api.oberflaeche import daten
+    gesehen = {}
+    monkeypatch.setattr(daten, "kampagnen", lambda m: [{"name": "Herbst", "status": "aktiv", "id": "k1"}])
+    monkeypatch.setattr(daten, "plan", lambda m, von, bis: gesehen.update(von=von, bis=bis) or [
+        {"datum": "2026-12-05", "titel": "Newsletter", "art": "newsletter", "id": "p1", "notiz": None}])
+    d = api_marke.allgemein_lesen("plan", "probe_gmbh", heute=datetime.date(2026, 12, 1))
+    assert d["zeitraum"] == {"von": "2026-11-17", "bis": "2027-03-01"} == gesehen
+    assert d["kampagnen"] == [{"name": "Herbst", "status": "aktiv"}]
+    assert d["plan"] == [{"datum": "2026-12-05", "art": "newsletter", "titel": "Newsletter"}]
+    monkeypatch.setattr(daten, "podcast", lambda m: [{"titel": "Folge 1", "skript": [{"text": "lang"}]}])
+    monkeypatch.setattr(daten, "werke", lambda m: [{"titel": "Video", "stand": "skript"}] * 60)
+    assert api_marke.allgemein_lesen("folgen", "probe_gmbh") == {"folgen": [{"titel": "Folge 1"}]}
+    assert len(api_marke.allgemein_lesen("werkbank", "probe_gmbh")["werkbank"]) == api_marke.LESEN_EINTRAEGE_MAX

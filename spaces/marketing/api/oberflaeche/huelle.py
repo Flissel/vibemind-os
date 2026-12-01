@@ -250,6 +250,9 @@ class Kontext:
     hinweis: str | None = None
     # M2: Seite mit Chat-Leiste (assistent.leiste) - nur sie erlaubt Skript von hier
     skript: bool = False
+    # CM1: die Leiste des Fadens Allgemein kommt auf jede Seite ohne eigene Leiste; aus nur dort, wo ein eigener
+    # Assistent steht (Entwurf mit Assistent zum Entwurf)
+    leiste: bool = True
     # Hauptknopf (30.11.): (Text, Adresse, primaer) rechts im Kopf; hoechstens ein primaerer je Seite
     aktionen: list[tuple[str, str, bool]] = field(default_factory=list)
 
@@ -398,6 +401,15 @@ def daten_fehlerseite(sprache: str, f: daten.DatenFehler) -> Response:
 Bauer = Callable[[Kontext], Awaitable[tuple[str, str]]]
 
 
+def mit_leiste(k: Kontext, aktiv: str, rumpf: str) -> str:
+    """CM1: Chat-Leiste des Fadens Allgemein rechts neben den Inhalt, wenn die Seite keine eigene hat."""
+    if k.skript or not k.leiste:
+        return rumpf
+    from spaces.marketing.api.oberflaeche import assistent   # assistent bindet huelle ein
+    leiste = assistent.leiste(k, "allgemein", seite=aktiv.strip("/"))
+    return f'<div class="mit-chat"><div class="haupt">{rumpf}</div>{leiste}</div>' if leiste else rumpf
+
+
 def seiten_route(aktiv: str, bauen: Bauer):
     """Eine lesende Seite: Schluessel, Sprache, Firmenliste, dann der Inhalt des Moduls im Rahmen.
     `bauen` liefert (Titel, HTML-Rumpf) und darf DatenFehler werfen."""
@@ -414,7 +426,7 @@ def seiten_route(aktiv: str, bauen: Bauer):
             titel, rumpf = await bauen(k)
         except daten.DatenFehler as f:
             return daten_fehlerseite(k.sprache, f)
-        return seite(k, aktiv, titel, rumpf)
+        return seite(k, aktiv, titel, mit_leiste(k, aktiv, rumpf))
     endpunkt.__name__ = f"oberflaeche_{aktiv.strip('/') or 'start'}"
     return endpunkt
 

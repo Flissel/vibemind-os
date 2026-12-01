@@ -219,6 +219,25 @@ def marke_chat(mandant: str, nachricht: str) -> str:
     return auftrag
 
 
+def allgemein(mandant: str) -> dict:
+    """Verlauf des Fadens Allgemein (CM1) der Firma: {verlauf: [...], laeuft, belegt}."""
+    from spaces.marketing.api import marke as _marke
+    antwort = _rufen(_marke.allgemein_stand, mandant=mandant)
+    return antwort if isinstance(antwort, dict) else {}
+
+
+def allgemein_chat(mandant: str, nachricht: str, seite: str = "") -> str:
+    """Bitte an den Faden Allgemein (CM1); gibt die id der Runde zurueck. Liest und schlaegt vor, aendert nichts.
+    seite = Menuepunkt, auf dem der Betreiber gerade ist (Hinweis fuer den Assistenten)."""
+    from spaces.marketing.api import marke as _marke
+    kontext = {"seite": seite} if seite else {}
+    antwort = _rufen(_marke.allgemein_chat, payload={"mandant": mandant, "nachricht": nachricht, "kontext": kontext})
+    auftrag = antwort.get("auftrag") if isinstance(antwort, dict) else None
+    if not isinstance(auftrag, str) or not auftrag:
+        raise DatenFehler("nicht_erreichbar")
+    return auftrag
+
+
 def einrichtungen() -> list[dict]:
     """Marken mit laufender Einrichtung (086), nur gegen diese Liste gilt ?einrichtung=<id> (M3)."""
     from spaces.marketing.api import medien_mandant

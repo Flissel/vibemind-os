@@ -618,6 +618,7 @@ async def editor_bauen(k: Kontext) -> tuple[str, str]:
         rumpf += f'<p class="meta">{e(k.t(TEXTE, "nur_vorschau"))}</p>'
     if status == "entwurf" and hat_fassung and (ist_bloecke or ist_collage(neueste)):
         rumpf += await assistent.abschnitt(k, iid, hier)
+        k.leiste = False         # CM1: hier spricht der Assistent zum Entwurf, keine zweite Leiste daneben
     if hat_fassung and fmt_inhalt != "seite":
         fmt = _fmt(k)
         rumpf += ('<section class="vorschau">'

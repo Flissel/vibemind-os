@@ -1958,3 +1958,98 @@ def test_markenapi_pflichtteil_route(monkeypatch):
     assert ma.MarkenApi("https://vm/", "K").pflichtteil("a1", daten) == {"pflichtteil": {}, "stand": {}}
     assert gesehen[-1][:2] == ("https://vm/api/marke/arbeiter/a1/pflichtteil", "POST")
     assert json.loads(gesehen[-1][2]) == daten
+
+# ─── Faden Allgemein (CM1): lesen, antworten, vorschlagen - nie aendern ──────────────────────────
+
+ALLG = {"id": "g1", "art": "allgemein", "mandant": "radhaus", "firma": "Radhaus", "nachricht": "Was steht an?",
+        "kontext": {"seite": "plan"}, "verlauf": [{"nachricht": "Hallo", "antwort": "Hallo zurück."}]}
+
+
+class LeseApi(Api):
+    def __init__(self, *a, daten=None, fehler=None, **kw):
+        super().__init__(*a, **kw)
+        self.daten, self.fehler = daten or {}, fehler or {}
+
+    def lesen(self, aid, was):
+        self.log.append(("lesen", aid, was))
+        if was in self.fehler:
+            raise self.fehler[was]
+        return self.daten.get(was, {})
+
+
+def test_allgemein_liest_und_antwortet_ohne_aenderung():
+    api = LeseApi(auftrag=dict(ALLG), daten={"plan": {"plan": [{"datum": "2026-12-05", "titel": "Adventsbrief"}]},
+                                             "reels": {"reels": []}})
+    fragen = Fragen(json.dumps({"antwort": "", "lesen": ["plan", "reels", "plan"]}),
+                    json.dumps({"antwort": "Am 5.12. kommt der Adventsbrief.",
+                                "vorschlaege": ["Ein Reel zum Adventsbrief bestellen", "  "]}))
+    assert ma.allgemein_durchlauf(api, fragen_strom=fragen, jetzt=lambda: JETZT, schlafen=lambda s: None) == "fertig"
+    assert api.aufrufe("naechster") == [("naechster", ("allgemein",))]
+    assert [e[2] for e in api.aufrufe("lesen")] == ["plan", "reels"]
+    assert api.aufrufe("vorschlag") == [] and api.aufrufe("pflichtteil") == [] and api.aufrufe("logo") == []
+    (_, aid, daten), = api.aufrufe("fertig")
+    assert aid == "g1" and daten["hinweise"] == []
+    assert daten["antwort"] == "Am 5.12. kommt der Adventsbrief.\n\nVorschläge:\n- Ein Reel zum Adventsbrief bestellen"
+    system, erste = fragen.gesehen[0]
+    assert system == ma.marken_prompt.SYSTEM_ALLGEMEIN and "Du änderst nichts" in system
+    text = erste[0]["content"]
+    assert "FIRMA: Radhaus" in text and "„Kampagnenplan“" in text and "Betreiber: Hallo" in text
+    assert "Was steht an?" in text and JETZT.date().isoformat() in text
+    zweite = fragen.gesehen[1][1][-1]["content"]
+    assert "GELESENE DATEN" in zweite and "Adventsbrief" in zweite and "NICHT LESBAR" not in zweite
+
+
+def test_allgemein_nicht_lesbar_wird_hinweis_fremd_bricht_ab():
+    api = LeseApi(auftrag=dict(ALLG), fehler={"folgen": OSError("weg")})
+    fragen = Fragen(json.dumps({"antwort": "", "lesen": ["folgen"]}), json.dumps({"antwort": "Folgen gerade nicht lesbar."}))
+    assert ma.allgemein_durchlauf(api, fragen_strom=fragen, jetzt=lambda: JETZT, schlafen=lambda s: None) == "fertig"
+    assert "NICHT LESBAR: folgen" in fragen.gesehen[1][1][-1]["content"]
+    assert api.aufrufe("fertig")[0][2]["hinweise"] == ["folgen gerade nicht lesbar"]
+    # die Runde gehoert uns nicht mehr (409): kein fertig, kein zurueck
+    api = LeseApi(auftrag=dict(ALLG), fehler={"plan": cw.ApiFehler(409, "nicht in Arbeit")})
+    fragen = Fragen(json.dumps({"antwort": "", "lesen": ["plan"]}))
+    assert ma.allgemein_durchlauf(api, fragen_strom=fragen, jetzt=lambda: JETZT, schlafen=lambda s: None) == "fehler"
+    assert api.aufrufe("fertig") == [] and api.aufrufe("zurueck") == []
+
+
+def test_allgemein_korrigiert_einmal_dann_zurueck():
+    # Aenderung statt Antwort, dann ein zweites Lesen: beides ungueltig -> eine Korrektur, dann zurueck
+    api = LeseApi(auftrag=dict(ALLG))
+    fragen = Fragen(json.dumps({"antwort": "Neue Farbe.", "vorschlag": {"akzent": "#000000"}}),
+                    json.dumps({"antwort": "", "lesen": ["kontakte"]}))
+    assert ma.allgemein_durchlauf(api, fragen_strom=fragen, jetzt=lambda: JETZT, schlafen=lambda s: None) == "fehler"
+    assert "keine Änderungen" in fragen.gesehen[1][1][-1]["content"]
+    (_, _, grund), = api.aufrufe("zurueck")
+    assert grund.startswith(cw.NICHT_UMGESETZT) and "Unbekannte Werkzeuge: kontakte" in grund
+    assert api.aufrufe("fertig") == [] and api.aufrufe("lesen") == []
+    # lesen nur einmal je Auftrag
+    api = LeseApi(auftrag=dict(ALLG))
+    fragen = Fragen(json.dumps({"antwort": "", "lesen": ["plan"]}), json.dumps({"antwort": "", "lesen": ["reels"]}),
+                    json.dumps({"antwort": "Im Plan steht nichts."}))
+    assert ma.allgemein_durchlauf(api, fragen_strom=fragen, jetzt=lambda: JETZT, schlafen=lambda s: None) == "fertig"
+    assert [e[2] for e in api.aufrufe("lesen")] == ["plan"] and "nur einmal" in fragen.gesehen[2][1][-1]["content"]
+
+
+def test_marken_faden_gibt_allgemein_nie_weg_ohne_arten():
+    # Eine alte VM ohne Filter gibt dem Marken-Faden eine Allgemein-Runde: sie wird trotzdem richtig bearbeitet
+    api = LeseApi(auftrag=dict(ALLG))
+    fragen = Fragen(json.dumps({"antwort": "Gern."}))
+    assert _lauf(api, fragen) == "fertig" and api.aufrufe("vorschlag") == []
+    assert api.aufrufe("fertig")[0][2]["antwort"] == "Gern."
+
+
+@pytest.mark.parametrize("roh,teil", [
+    ("kein json", "Kein einzelnes JSON-Objekt"),
+    ('{"antwort": ""}', "leer"),
+    ('{"antwort": "x", "lesen": "plan"}', "Liste"),
+    ('{"antwort": "x", "vorschlaege": "mehr reels"}', "Liste von Sätzen"),
+    ('{"antwort": "x", "aenderungen": []}', "keine Änderungen"),
+])
+def test_allgemein_antwortleser_lehnt_ab(roh, teil):
+    with pytest.raises(ma.marken_prompt.AntwortFehler, match=teil):
+        ma.marken_prompt.allgemein_antwort_lesen(roh, lesen_erlaubt=True)
+
+
+def test_allgemein_gelesen_text_kappt():
+    text = ma.marken_prompt.allgemein_gelesen_text({"reels": ["x" * 30_000]}, [])
+    assert len(text) < ma.marken_prompt.ALLGEMEIN_GELESEN_MAX + 300 and "(gekürzt)" in text

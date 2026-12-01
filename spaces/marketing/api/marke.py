@@ -49,7 +49,7 @@ SPIEGEL_SCHLUESSEL = ("akzent", "flaeche", "logo", "logo_dunkel", "schriften")
 PROFIL_WERTE = ("akzent", "zweitfarbe", "grund", "text", "schrift_anzeige", "schrift_text", "stimme", "webseite")
 PROFIL_WERT_MAX = 300
 PROFIL_MAX = 60 * 1024                    # die DB nimmt hoechstens 64 KB (jsonb-Text, 066)
-ARBEITER_ARTEN = ("chat", "uebernehmen", "bearbeitung", "wissen")
+ARBEITER_ARTEN = ("chat", "uebernehmen", "bearbeitung", "wissen", "allgemein")   # allgemein: CM1, Migration 103
 _PNG, _JPEG = b"\x89PNG\r\n\x1a\n", b"\xff\xd8\xff"
 _LOGO_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,119}\.(png|jpe?g)")
 MUSTER_MAX = {"betreff": 200, "ueberschrift": 200, "absatz": 1000}
@@ -420,6 +420,49 @@ def marke_chat(payload: dict = Body(...), x_pult_key: str | None = Header(None))
     nachricht, kontext = _nachricht_und_kontext(payload)
     zeile = _schreiben(lambda:
         f"SELECT marketing.pult_marke_anlegen({lit(m)}, {lit(nachricht)}, "
+        f"{lit(json.dumps(kontext, ensure_ascii=False))}::jsonb) AS id")
+    return {"auftrag": str(zeile["id"])}
+
+
+# --- Faden Allgemein (CM1, Migration 103): weder Entwurf noch Markenprofil; liest, antwortet, schlaegt vor ------
+
+ALLGEMEIN_VERLAUF_MAX = 20
+ALLGEMEIN_BEFEHL = "Befehle gehen im Faden Allgemein nicht – er liest und schlägt vor, er ändert nichts."
+
+
+@pult_router.get("/marke/allgemein")
+def allgemein_stand(mandant: str | None = None, x_pult_key: str | None = Header(None)):
+    """Verlauf des Fadens Allgemein der Firma (die letzten Runden, aelteste zuerst) und ob eine Runde laeuft."""
+    _schluessel(x_pult_key)
+    m = _mandant_pflicht(mandant)
+    _schreiben(lambda: f"SELECT marketing._marke_aufraeumen({lit(m)}) IS NULL AS ok")
+    runden = _lesen(lambda:
+        "SELECT * FROM (SELECT id, nachricht, antwort, status, hinweise, coalesce(denken, '') AS denken, "
+        "coalesce(schritte, '[]'::jsonb) AS schritte, erstellt_am::text AS erstellt_am, "
+        "erstellt_am AS sortiert_am FROM marketing.marken_auftraege "
+        f"WHERE mandant = {lit(m)} AND art = 'allgemein' "
+        f"ORDER BY erstellt_am DESC LIMIT {ALLGEMEIN_VERLAUF_MAX}) q ORDER BY sortiert_am")
+    for z in runden:
+        z.pop("sortiert_am", None)
+    offen = _lesen_einer(lambda:
+        "SELECT art FROM marketing.marken_auftraege "
+        f"WHERE mandant = {lit(m)} AND status IN ('offen', 'in_arbeit') AND art <> 'wissen' LIMIT 1")
+    return {"mandant": m, "verlauf": runden,
+            "laeuft": bool(offen and offen.get("art") == "allgemein"),
+            "belegt": offen.get("art") if offen else None}
+
+
+@pult_router.post("/marke/allgemein")
+def allgemein_chat(payload: dict = Body(...), x_pult_key: str | None = Header(None)):
+    """Bitte an den Faden Allgemein: legt nur eine Runde an (der Chat-Arbeiter am PC beantwortet sie ueber das
+    Abo). Befehle nimmt der Faden nicht an; je Firma laeuft hoechstens eine Runde des Assistenten (DB)."""
+    _schluessel(x_pult_key)
+    m = _mandant_pflicht(payload.get("mandant"))
+    nachricht, kontext = _nachricht_und_kontext(payload)
+    if nachricht.lstrip().startswith("/"):
+        raise HTTPException(422, ALLGEMEIN_BEFEHL)
+    zeile = _schreiben(lambda:
+        f"SELECT marketing.pult_marke_allgemein_anlegen({lit(m)}, {lit(nachricht)}, "
         f"{lit(json.dumps(kontext, ensure_ascii=False))}::jsonb) AS id")
     return {"auftrag": str(zeile["id"])}
 
@@ -866,6 +909,77 @@ def arbeiter_zurueck(aid: str, payload: dict = Body(...), x_bild_key: str | None
     antwort = _antwort(payload)
     zeile = _schreiben(lambda: f"SELECT marketing.pult_marke_zurueck({lit(a)}::uuid, {lit(antwort)}) AS s")
     return {"status": zeile.get("s")}
+
+
+# Lesende Werkzeuge des Fadens Allgemein (CM1): je Werkzeug eine knappe Liste der Firma des laufenden Auftrags.
+# Nur lesen (dieselben Pult-Funktionen wie die Oberflaeche), nur fuer Allgemein-Runden in Arbeit, nur die Firma
+# des Auftrags. Felder nach Liste, Texte gekuerzt - nie Dateipfade, Skripte oder Medien.
+ALLGEMEIN_WERKZEUGE = ("plan", "reels", "folgen", "werkbank")
+LESEN_EINTRAEGE_MAX = 40
+LESEN_TEXT_MAX = 300
+PLAN_TAGE_ZURUECK, PLAN_TAGE_VOR = 14, 90
+LESEN_FELDER = {
+    "kampagnen": ("name", "ziel", "zielgruppe", "von", "bis", "status"),
+    "plan": ("datum", "art", "titel", "notiz", "status", "abgesagt"),
+    "reels": ("titel", "art", "format", "status", "erstellt_am", "dauer_s", "befund_text", "aenderungswunsch"),
+    "folgen": ("titel", "sprache", "status", "erstellt_am", "dauer_s"),
+    "werkbank": ("titel", "video_titel", "thema", "stand", "stufe", "erstellt_am"),
+}
+
+
+def _knapp(zeilen: list, felder: tuple[str, ...]) -> list[dict]:
+    aus = []
+    for z in zeilen[:LESEN_EINTRAEGE_MAX]:
+        if not isinstance(z, dict):
+            continue
+        eintrag = {}
+        for f in felder:
+            w = z.get(f)
+            if isinstance(w, str):
+                w = w.strip()[:LESEN_TEXT_MAX]
+            elif not (isinstance(w, (int, float, bool)) or w is None):
+                continue
+            if w not in (None, ""):
+                eintrag[f] = w
+        aus.append(eintrag)
+    return aus
+
+
+def allgemein_lesen(was: str, mandant: str, heute=None) -> dict:
+    """Daten eines lesenden Werkzeugs fuer eine Firma ({was: [...]}, beim Plan dazu die Kampagnen und der
+    Zeitraum). Wirft oberflaeche.daten.DatenFehler, wenn eine Pult-Funktion nicht lesbar ist."""
+    import datetime
+
+    from spaces.marketing.api.oberflaeche import daten
+    if was == "plan":
+        tag = heute or datetime.date.today()
+        von = (tag - datetime.timedelta(days=PLAN_TAGE_ZURUECK)).isoformat()
+        bis = (tag + datetime.timedelta(days=PLAN_TAGE_VOR)).isoformat()
+        return {"zeitraum": {"von": von, "bis": bis},
+                "kampagnen": _knapp(daten.kampagnen(mandant), LESEN_FELDER["kampagnen"]),
+                "plan": _knapp(daten.plan(mandant, von, bis), LESEN_FELDER["plan"])}
+    if was == "reels":
+        return {"reels": _knapp(daten.reels(mandant, False), LESEN_FELDER["reels"])}
+    if was == "folgen":
+        return {"folgen": _knapp(daten.podcast(mandant), LESEN_FELDER["folgen"])}
+    return {"werkbank": _knapp(daten.werke(mandant), LESEN_FELDER["werkbank"])}
+
+
+@arbeiter_router.get("/{aid}/lesen/{was}")
+def arbeiter_lesen(aid: str, was: str, x_bild_key: str | None = Header(None)):
+    """Lesendes Werkzeug fuer eine Allgemein-Runde in Arbeit (sonst 404/409/422)."""
+    _bild_schluessel(x_bild_key)
+    a = _auftrag_id(aid)
+    if was not in ALLGEMEIN_WERKZEUGE:
+        raise HTTPException(404, f"Werkzeuge: {', '.join(ALLGEMEIN_WERKZEUGE)}")
+    job = _in_arbeit(a)
+    if job.get("art") != "allgemein":
+        raise HTTPException(422, "Lesende Werkzeuge gibt es nur im Faden Allgemein")
+    from spaces.marketing.api.oberflaeche import daten
+    try:
+        return allgemein_lesen(was, str(job["mandant"]))
+    except daten.DatenFehler as f:
+        raise HTTPException(503, f"{was} gerade nicht lesbar ({f.art})") from None
 
 
 @arbeiter_router.get("/{aid}/medien/{name}")

@@ -182,7 +182,9 @@ def test_editor_liste_ist_die_newsletter_seite(c, p, monkeypatch):
     assert r.status_code == 303 and r.headers["location"] == "/oberflaeche/newsletter"
     assert c.get("/oberflaeche/editor", follow_redirects=False).status_code == 401
     r = c.get("/oberflaeche/newsletter", headers=H)
-    assert r.status_code == 200 and "script-src" not in r.headers["content-security-policy"]
+    # CM1: Skript nur fuer die Leiste des Fadens Allgemein (keine Editor-Skripte auf der Liste)
+    assert r.status_code == 200 and r.headers["content-security-policy"] == huelle.CSP + "; script-src 'self'; connect-src 'self'"
+    assert r.text.lower().count("<script") == r.text.count('<script src="/oberflaeche/chat/') == 2
     assert f'href="/oberflaeche/editor/{IID}"' in r.text and f"/oberflaeche/editor/{NEU}" not in r.text
     assert "Herbst &lt;b&gt;neu&lt;/b&gt;" in r.text
     assert all(pfad != "/editor" for pfad, _ in huelle.MENUE) and huelle.MENUE_UNTER["/editor"] == "/newsletter"

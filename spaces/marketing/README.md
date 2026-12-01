@@ -162,6 +162,11 @@ Der Gateway-Agent hat keine Kanaele; seine Persona sagt "Du versendest NICHTS".
   (Migrationen 056-059).
 - **Chat-Agent** (`api/chat.py`, `workers/chat_worker.py`): Zwischenstand,
   Vormerken und Stopp (Migration 061).
+- **Marketing-Assistent, Faden Allgemein** (`api/marke.py`, `claw/marken_prompt.py`,
+  `workers/marken_arbeiter.py`): an keinen Entwurf und keine Marke gebunden, liest
+  Kampagnenplan, Reels, Podcast-Folgen und Werkbank und schlaegt vor, aendert aber
+  nichts. Seitenleiste auf allen Marketing-Seiten (Migration 103,
+  `docs/2026-12-01-assistent-allgemein-ausrollen.md`).
 - **Mandanten**: `vibemind` und `fin2gether` (Migrationen 050, 062).
   Markenwissen wird aus `~/.rowboat/knowledge/companys/<Firma>/` gelesen
   (`claw/markenwissen.py`, Ordner per `ROWBOAT_WISSEN_ORDNER` aenderbar),

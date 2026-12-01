@@ -23,7 +23,8 @@ FIRMEN = [{"id": "alpha", "name": "Alpha GmbH", "aktiv": True},
           {"id": "ruhend", "name": "Ruhend KG", "aktiv": False}]
 SEITEN = ("/oberflaeche/newsletter", "/oberflaeche/plan", "/oberflaeche/marke", "/oberflaeche/reels",
           "/oberflaeche/podcast")
-MIT_CHAT_LEISTE = ("/oberflaeche/marke",)
+# CM1: jede Seite traegt eine Chat-Leiste - die Marke ihren Marken-Assistenten, alle anderen den Faden Allgemein
+MIT_CHAT_LEISTE = SEITEN
 LOGO = "data:image/png;base64,iVBORw0KGgo="
 
 
@@ -140,6 +141,8 @@ def test_jede_seite_hat_strenge_koepfe_und_kein_skript(c, a, pfad):
     if pfad in MIT_CHAT_LEISTE:   # M2: nur Seiten mit Chat-Leiste laden Skript, und nur Dateien von hier
         assert "script-src 'self'" in csp and "connect-src 'self'" in csp
         assert "<script>" not in r.text.lower() and r.text.count('<script src="/oberflaeche/chat/') == 2
+        faden = "marke" if pfad.endswith("/marke") else "allgemein"
+        assert r.text.count("<vm-chat ") == 1 and f'data-stand="/oberflaeche/chat/{faden}.json"' in r.text
     else:
         assert "script-src" not in csp and "<script" not in r.text.lower()
     assert " style=" not in r.text and "<style" not in r.text

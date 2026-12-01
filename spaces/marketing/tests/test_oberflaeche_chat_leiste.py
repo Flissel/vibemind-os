@@ -3,7 +3,8 @@ Modell: daten.* sind Attrappen, Firmen und Saetze sind erfunden; es entsteht kei
 
 WELCHE KAPUTTE FASSUNG FAENGT DAS?
 -------------------------------------------------------------------------
-Skript auf einer Seite ohne Leiste; eine Kopie von vm-chat.js statt der gemeinsamen Datei; eine Bitte ohne
+Skript auf einer Seite ohne Leiste; zwei Leisten auf einer Seite (CM1); der Faden Allgemein mit laufender Einrichtung
+oder ungeprueftem Seitennamen; eine Kopie von vm-chat.js statt der gemeinsamen Datei; eine Bitte ohne
 CSRF oder ohne Schluessel; ein Befehl (Marke anlegen), der ueber die Leiste durchgeht; ein Verlauf, der
 Bearbeitungs-Auftraege oder fremde Firmen zeigt; ein Schluessel in der Seite.
 """
@@ -76,8 +77,7 @@ def test_marke_seite_hat_leiste_und_nur_sie_skript(c, d):
     assert '<script src="/oberflaeche/chat/vm-chat.js" defer></script>' in r.text
     assert f'data-csrf="{huelle.csrf_marke()}"' in r.text and KEY not in r.text
     assert "<script>" not in r.text                                    # kein Inline-Skript
-    andere = c.get("/oberflaeche/plan", headers=H)
-    assert "script-src" not in andere.headers.get("content-security-policy", "")
+    assert r.text.count("<vm-chat ") == 1 and "chat/allgemein" not in r.text   # CM1: Marke behaelt ihren Faden
 
 
 def test_skripte_sind_die_gemeinsame_datei(c, d):
@@ -153,3 +153,75 @@ def test_daten_marke_chat_ruft_den_pult_weg(monkeypatch):
 
 def test_texte_beider_sprachen():
     assert set(assistent.TEXTE["de"]) == set(assistent.TEXTE["en"])
+
+
+# --- Faden Allgemein (CM1) ----------------------------------------------------------------------
+
+ALLGEMEIN = {"verlauf": [{"id": R1, "nachricht": "Was steht an?", "antwort": "Zwei Reels.", "hinweise": [],
+                          "status": "fertig"}], "laeuft": False, "belegt": None}
+
+
+@pytest.fixture
+def g(d, monkeypatch):
+    gerufen = {"stand": [], "chat": []}
+    monkeypatch.setattr(daten, "allgemein", lambda m: gerufen["stand"].append(m) or ALLGEMEIN)
+    monkeypatch.setattr(daten, "allgemein_chat", lambda m, n, seite="": gerufen["chat"].append((m, n, seite))
+                        or "cccccccc-3333-4333-8333-333333333333")
+    monkeypatch.setattr(daten, "plan", lambda m, von, bis: [])
+    monkeypatch.setattr(daten, "kampagnen", lambda m: [])
+    return gerufen
+
+
+def test_plan_seite_hat_die_leiste_allgemein(c, g):
+    r = c.get("/oberflaeche/plan", headers=H)
+    assert r.status_code == 200
+    assert "script-src 'self'" in r.headers["content-security-policy"]
+    assert r.text.count("<vm-chat ") == 1 and '<vm-chat titel="Marketing-Assistent"' in r.text
+    assert 'data-stand="/oberflaeche/chat/allgemein.json"' in r.text
+    assert 'data-senden="/oberflaeche/chat/allgemein?seite=plan"' in r.text
+    assert '<div class="mit-chat"><div class="haupt">' in r.text and "<script>" not in r.text and KEY not in r.text
+
+
+def test_mit_leiste_bleibt_aus_wo_ein_eigener_assistent_steht():
+    from starlette.requests import Request
+    k = huelle.Kontext(request=Request({"type": "http", "path": "/", "query_string": b"", "headers": []}),
+                       sprache="de")
+    k.leiste = False                                     # Entwurf mit Assistent zum Entwurf
+    assert huelle.mit_leiste(k, "/entwuerfe", "<p>x</p>") == "<p>x</p>" and not k.skript
+    k.leiste, k.skript = True, True                      # Seite mit eigener Leiste (Marke)
+    assert huelle.mit_leiste(k, "/marke", "<p>x</p>") == "<p>x</p>"
+    k.skript = False
+    aus = huelle.mit_leiste(k, "/unbekannt", "<p>x</p>")
+    assert 'data-senden="/oberflaeche/chat/allgemein"' in aus and k.skript        # unbekannte Seite: kein Hinweis
+
+
+def test_stand_allgemein_ohne_einrichtung(c, g):
+    c.cookies.set(huelle.COOKIE_FIRMA, "beta")
+    r = c.get("/oberflaeche/chat/allgemein.json?einrichtung=fremd", headers=H)   # Einrichtung zaehlt hier nicht
+    assert r.status_code == 200 and g["stand"] == ["beta"]
+    assert r.json() == {"verlauf": [{"id": R1, "satz": "Was steht an?", "text": "Zwei Reels.", "status": "fertig"}],
+                        "laeuft": False}
+
+
+def test_senden_allgemein_mit_geprueftem_seitennamen(c, g):
+    kopf = {**H, "X-CSRF": huelle.csrf_marke()}
+    c.cookies.set(huelle.COOKIE_FIRMA, "beta")
+    r = c.post("/oberflaeche/chat/allgemein?seite=reels", headers=kopf,
+               content=json.dumps({"nachricht": " Was fehlt? "}))
+    assert r.status_code == 200 and r.json() == {"auftrag": "cccccccc-3333-4333-8333-333333333333"}
+    c.post("/oberflaeche/chat/allgemein?seite=../x", headers=kopf, content=json.dumps({"nachricht": "Und?"}))
+    assert g["chat"] == [("beta", "Was fehlt?", "reels"), ("beta", "Und?", "")]
+    r = c.post("/oberflaeche/chat/allgemein", headers=kopf, content=json.dumps({"nachricht": "/plan_neu"}))
+    assert r.status_code == 422 and "ändert nichts" in r.json()["grund"] and len(g["chat"]) == 2
+    assert c.post("/oberflaeche/chat/allgemein", headers=H, content='{"nachricht": "x"}').status_code == 403
+
+
+def test_daten_allgemein_chat_ruft_den_pult_weg(monkeypatch):
+    from spaces.marketing.api import marke as api_marke
+    gesehen = []
+    monkeypatch.setattr(api_marke, "allgemein_chat",
+                        lambda payload, x_pult_key=None: gesehen.append(payload) or {"auftrag": R1})
+    assert daten.allgemein_chat("alpha", "Plan?", "plan") == R1
+    assert daten.allgemein_chat("alpha", "Plan?") == R1
+    assert gesehen == [{"mandant": "alpha", "nachricht": "Plan?", "kontext": {"seite": "plan"}},
+                       {"mandant": "alpha", "nachricht": "Plan?", "kontext": {}}]
