@@ -210,6 +210,29 @@ def _weg_der_antwort(daten: Mapping[str, Any], status_code: int, routed_via: Any
 
 TEXT_MAX = 300  # wie Plan.intent im Graphen (DecisionGraph.upsert_plan)
 
+# Entscheidung des Betreibers 01.12.2026: Was das Gehirn dem Nutzer zurueckgemeldet hat, wird an der
+# Entscheidung festgehalten, fuer alle Bereiche. Bis dahin galt "Satzanfang ja, Antwort nie".
+# Hinaus geht der Wortlaut nur in die lokale Ansicht (introspection._ansicht_darf_text), sonst nur
+# die Laenge. Ergebnisse der einzelnen Schritte gehoeren weiterhin nicht dazu.
+RUECKMELDUNG_MAX = 600
+_RUECKMELDUNG_FELDER = ("final_text", "rueckfrage", "hinweis", "error")
+
+
+def rueckmeldung_aus(daten: Any) -> Optional[str]:
+    """Der Wortlaut, den der Nutzer zurueckbekommt: das erste Feld der Antwort, das ein nicht
+    leerer Text ist (``final_text``, ``rueckfrage``, ``hinweis``, ``error``). Ungekuerzt.
+    ``None``, wenn es keinen gibt. Wirft nie."""
+    try:
+        if not isinstance(daten, Mapping):
+            return None
+        for feld in _RUECKMELDUNG_FELDER:
+            wert = daten.get(feld)
+            if isinstance(wert, str) and wert.strip():
+                return wert.strip()
+        return None
+    except Exception:  # noqa: BLE001
+        return None
+
 
 def _schritte(executed: Any) -> Tuple[Optional[str], int]:
     """(erste Faehigkeit, Anzahl Schritte) der ausgefuehrten Schritte."""
@@ -262,7 +285,9 @@ def eintrag_bauen(daten: Any, *, satz: Any = None, reiter: Any = None, laenge: A
                   dauer_ms: Any = None, routed_via: Any = None,
                   status_code: int = 200, stufen: Any = None,
                   ereignis: Any = None) -> Optional[Dict[str, Any]]:
-    """Der Eintrag fuer einen Satz, oder ``None`` (keine trace_id). Satzanfang ja, Antwort nie.
+    """Der Eintrag fuer einen Satz, oder ``None`` (keine trace_id). Satzanfang und, seit
+    01.12.2026, die Rueckmeldung an den Nutzer (hoechstens ``RUECKMELDUNG_MAX`` Zeichen, dazu
+    ihre echte Laenge). Ergebnisse der Schritte nie.
 
     ``stufen``: das Protokoll des Satzes aus core/stufen_protokoll.abholen(). Daraus entstehen
     die drei Listen stufen_etage/stufen_station/stufen_ms (leer ohne Protokoll)."""
@@ -279,6 +304,7 @@ def eintrag_bauen(daten: Any, *, satz: Any = None, reiter: Any = None, laenge: A
         ok = daten.get("ok")
         faehigkeit, schritte = _schritte(daten.get("executed"))
         stufe = stufe_aus_plan(plan_id) or weg
+        rueckmeldung = rueckmeldung_aus(daten)
         # Das Protokoll darf die Entscheidung nie kosten: geht es schief, bleiben die Listen leer.
         try:
             from core import stufen_protokoll as _sp
@@ -308,6 +334,8 @@ def eintrag_bauen(daten: Any, *, satz: Any = None, reiter: Any = None, laenge: A
             "text": satz[:TEXT_MAX] if isinstance(satz, str) and satz.strip() else None,
             "faehigkeit": faehigkeit,
             "schritte": schritte,
+            "rueckmeldung": rueckmeldung[:RUECKMELDUNG_MAX] if rueckmeldung else None,
+            "rueckmeldung_laenge": len(rueckmeldung) if rueckmeldung else None,
         }
     except Exception as e:  # noqa: BLE001
         logger.debug(f"[entscheidung] Eintrag nicht gebaut: {type(e).__name__}: {e}")

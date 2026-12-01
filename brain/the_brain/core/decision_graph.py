@@ -522,7 +522,8 @@ class DecisionGraph:
             e.stufen_etage = $stufen_etage, e.stufen_station = $stufen_station,
             e.stufen_ms = $stufen_ms,
             e.wusste = $wusste, e.eingabe_art = $eingabe_art,
-            e.kontext_hinweise = $kontext_hinweise
+            e.kontext_hinweise = $kontext_hinweise,
+            e.rueckmeldung = $rueckmeldung, e.rueckmeldung_laenge = $rueckmeldung_laenge
         MERGE (s)-[:ENTSCHIEDEN_DURCH]->(e)
         FOREACH (_ IN CASE WHEN $bereich IS NULL THEN [] ELSE [1] END |
             MERGE (b:Bereich {id: $bereich})
@@ -611,7 +612,9 @@ class DecisionGraph:
 
     def upsert_entscheidung(self, eintrag: Dict[str, Any], timeout_s: float = 2.0) -> bool:
         """Ein Satz und seine Entscheidung (core/entscheidung_graph.py). Satzanfang wie
-        Plan.intent (hoechstens 300 Zeichen), nie die Antwort.
+        Plan.intent (hoechstens 300 Zeichen). Seit 01.12.2026 (Entscheidung des Betreibers) auch
+        die Rueckmeldung an den Nutzer, aber nur das Feld ``rueckmeldung`` des Eintrags - kein
+        anderes Feld der Antwort.
 
         Wirft bei einem Neo4j-Fehler, damit der Schreiber zaehlen kann; der Spiegel im
         Speicher ist dann schon geschrieben. Zeitgrenze je Transaktion: ``timeout_s``.
@@ -636,6 +639,12 @@ class DecisionGraph:
             "text": eintrag.get("text") if isinstance(eintrag.get("text"), str) else None,
             "faehigkeit": eintrag.get("faehigkeit"),
             "schritte": eintrag.get("schritte"),
+            "rueckmeldung": (eintrag.get("rueckmeldung")
+                             if isinstance(eintrag.get("rueckmeldung"), str) else None),
+            "rueckmeldung_laenge": (eintrag.get("rueckmeldung_laenge")
+                                    if isinstance(eintrag.get("rueckmeldung_laenge"), int)
+                                    and not isinstance(eintrag.get("rueckmeldung_laenge"), bool)
+                                    and eintrag.get("rueckmeldung_laenge") >= 0 else None),
             # Schritt 2c: die Sitzung der App (neu mit jedem Start), fuer den Verlauf je Sitzung.
             "sitzung": self._sitzung(eintrag.get("sitzung")),
             **self._stufen_listen(eintrag),
@@ -796,6 +805,9 @@ class DecisionGraph:
                 # Messlatte: Urteil des Betreibers ("richtig"/"falsch"/"") und Soll-Bereich.
                 "urteil": z.get("urteil") if z.get("urteil") in ("richtig", "falsch") else "",
                 "soll_bereich": z.get("soll_bereich") or "",
+                # Rueckmeldung an den Nutzer (01.12.2026); ausserhalb der Ansicht nur die Laenge.
+                "rueckmeldung": z.get("rueckmeldung") if isinstance(z.get("rueckmeldung"), str) else "",
+                "rueckmeldung_laenge": z.get("rueckmeldung_laenge"),
                 "reiter": z.get("reiter") or "",
                 "bereich_quelle": z.get("bereich_quelle") or "",
                 "dauer_ms": z.get("dauer_ms"),
@@ -1085,7 +1097,9 @@ class DecisionGraph:
                            e.stufen_ms AS stufen_ms,
                            e.urteil AS urteil, e.soll_bereich AS soll_bereich,
                            e.wusste AS wusste, e.eingabe_art AS eingabe_art,
-                           e.kontext_hinweise AS kontext_hinweise
+                           e.kontext_hinweise AS kontext_hinweise,
+                           e.rueckmeldung AS rueckmeldung,
+                           e.rueckmeldung_laenge AS rueckmeldung_laenge
                     ORDER BY e.ts DESC LIMIT 50
                     """, cutoff=float(cutoff),
                 ).data()

@@ -2134,7 +2134,9 @@ _SICHERE_FELDER: Dict[str, tuple] = {
                      # Messlatte: Urteil und Soll-Bereich sind feste Woerter und Kennungen.
                      "urteil", "soll_bereich",
                      # Schritt 2b-0: Feldnamen des Ereignisses und die Art der Eingabe.
-                     "wusste", "eingabe_art", "kontext_hinweise"),
+                     "wusste", "eingabe_art", "kontext_hinweise",
+                     # Rueckmeldung an den Nutzer (01.12.2026): hinaus geht nur ihre Laenge.
+                     "rueckmeldung_laenge"),
     "bereich": (),
 }
 _SICHERE_KANTENFELDER = ("id", "source", "target", "type", "weight", "seq")

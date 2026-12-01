@@ -32,7 +32,9 @@ ERLAUBT = {"trace_id", "ts", "reiter", "laenge", "weg", "stufe", "ok", "dauer_ms
            # Schritt 2b-0: Feldnamen des Ereignisses, siehe test_satz_ereignis.py
            "wusste", "eingabe_art", "kontext_hinweise",
            # Schritt 2c: die Sitzung der App als Kennung, siehe test_satz_ergaenzen.py
-           "sitzung"}
+           "sitzung",
+           # Entscheidung des Betreibers 01.12.2026: die Rueckmeldung an den Nutzer wird festgehalten
+           "rueckmeldung", "rueckmeldung_laenge"}
 
 
 class Attrappe:
@@ -116,14 +118,15 @@ def test_bereich_aus_den_schritten_auch_wenn_sie_misslangen() -> None:
     assert (e["bereich"], e["bereich_quelle"]) == ("orders", "schritte")
 
 
-def test_eintrag_mit_satzanfang_aber_ohne_antwort() -> None:
+def test_eintrag_mit_satzanfang_und_rueckmeldung_aber_ohne_schritt_ergebnisse() -> None:
     daten = {"trace_id": "t", "ok": True, "final_text": "Antwort zur Druckerei", "intent": SATZ,
              "weg": "ideen", "executed": {"s1": {"ok": True, "result": {"text": "Sponsoren"}}}}
     e = eg.eintrag_bauen(daten, satz=SATZ, reiter="ideas", laenge=len(SATZ), dauer_ms=12.7)
     assert set(e) == ERLAUBT
     assert e["text"] == SATZ
     text = json.dumps(e, ensure_ascii=False)
-    assert "Antwort zur" not in text and "Sponsoren" not in text
+    # Seit 01.12.2026 gehoert die Rueckmeldung an den Nutzer dazu, Ergebnisse der Schritte nie.
+    assert e["rueckmeldung"] == "Antwort zur Druckerei" and "Sponsoren" not in text
     assert (e["laenge"], e["dauer_ms"]) == (len(SATZ), 12)
 
 
@@ -287,7 +290,10 @@ def test_cypher_mit_zeitgrenze_satzanfang_ohne_antwort(monkeypatch) -> None:
                            timeout_s=0.7)
     ((query, werte),) = aufrufe
     assert isinstance(query, neo4j.Query) and query.timeout == 0.7
+    # Nur was eintrag_bauen als Rueckmeldung ausweist, wird geschrieben - kein Feld der Antwort.
     assert "intent" not in werte and "final_text" not in werte
+    assert werte["rueckmeldung"] is None and werte["rueckmeldung_laenge"] is None
+    assert "e.rueckmeldung = $rueckmeldung" in query.text
     assert (werte["text"], werte["faehigkeit"], werte["schritte"]) == (SATZ, "idea_list", 2)
     assert "s.text = $text" in query.text and "e.faehigkeit = $faehigkeit" in query.text
     for teil in ("ENTSCHIEDEN_DURCH", "WAEHLT", "IM_REITER", "FUEHRT_ZU"):
@@ -341,7 +347,7 @@ def test_jeder_satz_wird_gemeldet(monkeypatch, tmp_path, antwort, weg) -> None:
     assert e["trace_id"] == "tr_e1" and e["weg"] == weg and e["reiter"] == "desktop"
     assert e["laenge"] == len(SATZ) and isinstance(e["dauer_ms"], int)
     assert e["text"] == SATZ
-    assert daten["final_text"] not in json.dumps(e, ensure_ascii=False)
+    assert e["rueckmeldung"] == daten["final_text"]
 
 
 def test_plan_weg_bekommt_stufe_und_plan(monkeypatch, tmp_path) -> None:
@@ -399,3 +405,50 @@ def test_geschrieben_zaehlt_nur_was_neo4j_bestaetigt(monkeypatch) -> None:
     assert schreiber.einen_schreiben({"trace_id": "t3"}) is False
     assert (schreiber.zaehler["geschrieben"], schreiber.zaehler["nur_spiegel"]) == (1, 1)
     assert eg.zaehler(dg)["zustand"] == "nicht_verbunden"
+
+
+# ── Rueckmeldung an den Nutzer (Entscheidung des Betreibers 01.12.2026) ───────────────────
+
+def test_rueckmeldung_kommt_aus_final_text() -> None:
+    assert eg.rueckmeldung_aus({"final_text": "  Die Notiz ist angelegt.  "}) == "Die Notiz ist angelegt."
+
+
+@pytest.mark.parametrize("daten, erwartet", [
+    ({"final_text": "", "rueckfrage": "Welche Bubble meinst du?"}, "Welche Bubble meinst du?"),
+    ({"hinweis": "Dafür gibt es noch keinen Weg."}, "Dafür gibt es noch keinen Weg."),
+    ({"error": "Dienst nicht erreichbar"}, "Dienst nicht erreichbar"),
+    ({"final_text": {"kein": "text"}}, None),
+    ({"rueckfrage": True}, None),
+    ({}, None),
+])
+def test_rueckmeldung_reihenfolge_und_nur_text(daten, erwartet) -> None:
+    assert eg.rueckmeldung_aus(daten) == erwartet
+
+
+def test_rueckmeldung_wirft_nie() -> None:
+    assert eg.rueckmeldung_aus(None) is None and eg.rueckmeldung_aus("kein Mapping") is None
+
+
+def test_rueckmeldung_wird_gekuerzt_und_die_laenge_bleibt_die_echte() -> None:
+    eintrag = eg.eintrag_bauen({"trace_id": "a0000001", "final_text": "x" * 1500}, satz="erfundener Satz")
+    assert len(eintrag["rueckmeldung"]) == eg.RUECKMELDUNG_MAX == 600
+    assert eintrag["rueckmeldung_laenge"] == 1500
+
+
+def test_ohne_rueckmeldung_sind_beide_felder_leer() -> None:
+    eintrag = eg.eintrag_bauen({"trace_id": "a0000002"}, satz="erfundener Satz")
+    assert eintrag["rueckmeldung"] is None and eintrag["rueckmeldung_laenge"] is None
+
+
+def test_rueckmeldung_steht_im_spiegel_und_geht_ausserhalb_nicht_hinaus(monkeypatch) -> None:
+    dg = _graph_offline(monkeypatch)
+    dg.upsert_entscheidung(eg.eintrag_bauen({"trace_id": "a0000003", "final_text": "erfundene Antwort"},
+                                            satz="erfundener Satz"))
+    assert dg._mem_entscheidungen[-1]["rueckmeldung"] == "erfundene Antwort"
+    drinnen = dg.query_subgraph(50, 0.0)
+    ent = next(n["data"] for n in drinnen["nodes"] if n["data"]["type"] == "entscheidung")
+    assert ent["rueckmeldung"] == "erfundene Antwort"
+    sicher = intro._ohne_text(drinnen)
+    ent = next(n["data"] for n in sicher["nodes"] if n["data"]["type"] == "entscheidung")
+    assert "rueckmeldung" not in ent and ent["rueckmeldung_laenge"] == 17
+    assert "erfundene Antwort" not in json.dumps(sicher, ensure_ascii=False)
