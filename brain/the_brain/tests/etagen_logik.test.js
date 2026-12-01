@@ -257,3 +257,88 @@ test('Texte fuer Dauer und Alter', () => {
   assert.equal(L.dauerText(null), '–');
   assert.equal(L.alterText(940, 1000), 'vor 1 min');
 });
+
+// ── Zeilen aus /api/decision_graph/etagen (Entwurf 01.12.2026, Baustufe A) ─────────────
+const ZEILE = { trace_id: 'a0000001', ts: 100, reiter: 'ideas', text: 'erfundener Satz', weg: 'plan-executor',
+  stufe: 'ideen-fest', etage: 'muster', ausgang: 'erledigt', ok: true, dauer_ms: 800, bereich: 'ideas',
+  bereich_quelle: 'schritte', faehigkeit: 'notiz_anlegen', schritte: 1,
+  stufen_etage: [], stufen_station: [], stufen_ms: [], urteil: '', soll_bereich: '',
+  wusste: null, eingabe_art: null, kontext_hinweise: null,
+  rueckmeldung: 'erfundene Antwort', rueckmeldung_laenge: 17, plan_id: 'plan_abcdef12', hop_anzahl: 1, hop_ms: 420 };
+
+test('Zeilen: ein Befehl sieht aus wie aus der Graph-Antwort', () => {
+  const [b] = L.befehleAusZeilen({ zeilen: [ZEILE] });
+  assert.equal(b.id, 'ent_a0000001'); assert.equal(b.spur, 'a0000001');
+  assert.deepEqual(b.weg.map(p => p.etage), ['eingang', 'muster', 'ausfuehrung', 'ergebnis']);
+  assert.equal(b.weg[2].ms, 420); assert.equal(b.bereich, 'ideas'); assert.equal(b.text, 'erfundener Satz');
+  assert.equal(b.rueckmeldung, 'erfundene Antwort'); assert.equal(b.rueckmeldungLaenge, 17);
+});
+
+test('Zeilen: derselbe Satz landet im selben Strang wie aus der Graph-Antwort', () => {
+  const alt = L.buendeln(L.befehleAus(antwort([{ text: 'erfundener Satz', reiter: 'ideas', bereich: 'ideas',
+    ent: MUSTER, hops: [{ s: 0.42 }] }])));
+  const neu = L.buendeln(L.befehleAusZeilen({ zeilen: [ZEILE] }));
+  assert.equal(neu[0].key, alt[0].key);
+  assert.deepEqual(neu[0].weg.map(p => [p.etage, p.station, p.ms]), alt[0].weg.map(p => [p.etage, p.station, p.ms]));
+});
+
+test('Zeilen: mit Stufen-Protokoll kommt der Weg mit Dauer je Stufe', () => {
+  const [b] = L.befehleAusZeilen({ zeilen: [Object.assign({}, ZEILE, {
+    stufen_etage: ['eingang', 'muster', 'ausfuehrung', 'ergebnis'],
+    stufen_station: ['ideas', 'ideen-fest', 'notiz_anlegen', 'ideas'], stufen_ms: [2, 1, 640, -1] })] });
+  assert.equal(b.gemessen, true); assert.equal(b.weg[2].ms, 640); assert.equal(b.weg[3].ms, null);
+});
+
+test('Zeilen: ohne Schritte keine Ausfuehrungszeit, auch wenn hop_ms gesetzt waere', () => {
+  const [b] = L.befehleAusZeilen({ zeilen: [Object.assign({}, ZEILE, { hop_anzahl: 0, hop_ms: 999 })] });
+  assert.equal(b.weg.find(p => p.etage === 'ausfuehrung').ms, null);
+});
+
+test('Zeilen: ohne Text und ohne Rueckmeldung bleiben beide leer', () => {
+  const [b] = L.befehleAusZeilen({ zeilen: [Object.assign({}, ZEILE, { text: null, rueckmeldung: null, rueckmeldung_laenge: null })] });
+  assert.equal(b.text, ''); assert.equal(b.rueckmeldung, ''); assert.equal(b.rueckmeldungLaenge, null);
+});
+
+test('Zeilen: Urteil, Soll-Bereich und Wissen haengen am Befehl', () => {
+  const [b] = L.befehleAusZeilen({ zeilen: [Object.assign({}, ZEILE, { urteil: 'falsch', soll_bereich: 'sales',
+    wusste: ['satz', 'reiter'], eingabe_art: 'getippt', kontext_hinweise: [] })] });
+  assert.equal(b.urteil, 'falsch'); assert.equal(b.sollBereich, 'sales');
+  assert.deepEqual(b.wusste, ['satz', 'reiter']); assert.equal(b.eingabeArt, 'getippt');
+});
+
+test('Zeilen: neueste zuerst, kaputte Antwort ergibt eine leere Liste', () => {
+  const b = L.befehleAusZeilen({ zeilen: [ZEILE, Object.assign({}, ZEILE, { trace_id: 'a0000002', ts: 900 }), null, 'x'] });
+  assert.deepEqual(b.map(x => x.spur), ['a0000002', 'a0000001']);
+  assert.deepEqual(L.befehleAusZeilen(null), []); assert.deepEqual(L.befehleAusZeilen({ zeilen: 'x' }), []);
+});
+
+test('Zaehltext: vollstaendig, begrenzt, nicht verbunden, Einzahl, gefiltert', () => {
+  const g = n => new Array(n).fill({}), f = 'letzte 7 Tage';
+  assert.equal(L.zaehlText({ connected: true, gesamt: 412, geliefert: 412 }, g(412), g(23), f),
+    '412 Sätze · letzte 7 Tage · 23 verschiedene Wege');
+  assert.equal(L.zaehlText({ connected: true, gesamt: 6120, geliefert: 2000 }, g(2000), g(23), f),
+    'die neuesten 2000 von 6120 Sätzen · letzte 7 Tage · 23 verschiedene Wege');
+  assert.equal(L.zaehlText({ connected: false, gesamt: null, geliefert: 180 }, g(180), g(23), f),
+    'Graph nicht verbunden: höchstens die letzten 200 Sätze aus dem Speicher · 23 verschiedene Wege');
+  assert.equal(L.zaehlText({ connected: true, gesamt: 1, geliefert: 1 }, g(1), g(1), f), '1 Satz · letzte 7 Tage · 1 Weg');
+  assert.equal(L.zaehlText({ connected: true, gesamt: 412, geliefert: 412 }, g(30), g(4), f),
+    '30 Sätze · letzte 7 Tage · 4 verschiedene Wege · gefiltert');
+  assert.equal(L.zaehlText({ connected: true, gesamt: 0, geliefert: 0 }, g(0), g(0), f), '0 Sätze · letzte 7 Tage · 0 Wege');
+});
+
+test('Zaehltext: begrenzt und gefiltert nennt beides', () => {
+  const g = n => new Array(n).fill({});
+  assert.equal(L.zaehlText({ connected: true, gesamt: 6120, geliefert: 2000 }, g(300), g(9), 'letzte 7 Tage'),
+    '300 Sätze · aus den neuesten 2000 von 6120 · letzte 7 Tage · 9 verschiedene Wege · gefiltert');
+});
+
+test('Zeitfenster: eine Stunde bis sieben Tage', () => {
+  assert.deepEqual(L.FENSTER.map(f => f[0]), [3600, 21600, 86400, 604800]);
+  assert.equal(L.FENSTER[2][1], 'letzte 24 Stunden');
+});
+
+test('Urteile eines Wegs werden gezaehlt', () => {
+  assert.deepEqual(L.urteilZahlen({ befehle: [{ urteil: 'richtig' }, { urteil: 'falsch' }, { urteil: '' }, { urteil: '' }] }),
+    { richtig: 1, falsch: 1, offen: 2 });
+  assert.deepEqual(L.urteilZahlen(null), { richtig: 0, falsch: 0, offen: 0 });
+});
