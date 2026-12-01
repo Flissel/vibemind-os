@@ -1316,17 +1316,124 @@ class DecisionGraph:
             logger.debug(f"[decision-graph] urteil_setzen failed: {type(e).__name__}")
             return False
 
+    # ── Etagen-Ansicht: Zeilen je Satz und der Baum eines Satzes (Entwurf 01.12.2026) ─────
+    # Die alte Abfrage (query_subgraph) liefert hoechstens die 50 neuesten Saetze der letzten
+    # 24 Stunden. Ein Weg, an dem viele Saetze scheitern, sah dadurch kleiner aus, als er ist.
+
+    _ETAGEN_CYPHER = """
+        MATCH (s:Satz)-[:ENTSCHIEDEN_DURCH]->(e:Entscheidung)
+        WHERE e.ts >= $seit
+        WITH s, e ORDER BY e.ts DESC LIMIT $limit
+        OPTIONAL MATCH (e)-[:WAEHLT]->(b:Bereich)
+        WITH s, e, head(collect(b.id)) AS bereich
+        OPTIONAL MATCH (e)-[:FUEHRT_ZU]->(p:Plan)
+        WITH s, e, bereich, head(collect(p)) AS p
+        OPTIONAL MATCH (p)-[:HAS_HOP]->(h:Hop)
+        WITH s, e, bereich, p, count(h) AS hop_anzahl, sum(h.elapsed_s) AS hop_s
+        RETURN s.id AS trace_id, e.ts AS ts, s.reiter AS reiter, s.laenge AS laenge, s.text AS text,
+               e.weg AS weg, e.stufe AS stufe, e.ok AS ok, e.dauer_ms AS dauer_ms,
+               bereich, e.bereich_quelle AS bereich_quelle,
+               e.faehigkeit AS faehigkeit, e.schritte AS schritte,
+               e.stufen_etage AS stufen_etage, e.stufen_station AS stufen_station,
+               e.stufen_ms AS stufen_ms,
+               e.urteil AS urteil, e.soll_bereich AS soll_bereich,
+               e.wusste AS wusste, e.eingabe_art AS eingabe_art,
+               e.kontext_hinweise AS kontext_hinweise,
+               e.rueckmeldung AS rueckmeldung, e.rueckmeldung_laenge AS rueckmeldung_laenge,
+               p.id AS plan_id, hop_anzahl, hop_s
+        ORDER BY ts DESC
+        """
+    # Freigabe-Staende der Werkzeugaufrufe werden hier nicht geholt: im Graph gibt es keinen
+    # einzigen Werkzeugaufruf (gezaehlt am 01.12.2026, die Kante USED_TOOL existiert nicht).
+    _ETAGEN_ZAHL_CYPHER = """
+        MATCH (s:Satz)-[:ENTSCHIEDEN_DURCH]->(e:Entscheidung)
+        WHERE e.ts >= $seit
+        RETURN count(e) AS n
+        """
+
+    @staticmethod
+    def _etagen_zeile(z: Dict[str, Any], hop_anzahl: Any, hop_s: Any) -> Dict[str, Any]:
+        """Eine Zeile der Etagen-Ansicht, immer mit denselben Schluesseln."""
+        from core.entscheidung_graph import ausgang_aus, etage_aus
+
+        def ganze(wert: Any) -> Optional[int]:
+            return int(wert) if isinstance(wert, (int, float)) and not isinstance(wert, bool) else None
+
+        ok = z.get("ok") if isinstance(z.get("ok"), bool) else None
+        weg, stufe = str(z.get("weg") or ""), str(z.get("stufe") or "")
+        anzahl = ganze(hop_anzahl) or 0
+        return {
+            "trace_id": str(z.get("trace_id") or ""),
+            "ts": float(z.get("ts") or 0),
+            "reiter": z.get("reiter") or None,
+            "laenge": ganze(z.get("laenge")),
+            "text": z.get("text") if isinstance(z.get("text"), str) and z.get("text") else None,
+            "weg": weg,
+            "stufe": stufe,
+            "etage": etage_aus(stufe, weg),
+            "ausgang": ausgang_aus(weg, ok),
+            "ok": ok,
+            "dauer_ms": ganze(z.get("dauer_ms")),
+            "bereich": z.get("bereich") or None,
+            "bereich_quelle": str(z.get("bereich_quelle") or ""),
+            "faehigkeit": str(z.get("faehigkeit") or ""),
+            "schritte": ganze(z.get("schritte")) or 0,
+            **DecisionGraph._stufen_listen(z),
+            "urteil": z.get("urteil") if z.get("urteil") in ("richtig", "falsch") else "",
+            "soll_bereich": str(z.get("soll_bereich") or ""),
+            **DecisionGraph._wusste(z),
+            "rueckmeldung": (z.get("rueckmeldung")
+                             if isinstance(z.get("rueckmeldung"), str) and z.get("rueckmeldung") else None),
+            "rueckmeldung_laenge": ganze(z.get("rueckmeldung_laenge")),
+            "plan_id": z.get("plan_id") or None,
+            "hop_anzahl": anzahl,
+            "hop_ms": (int(round(float(hop_s) * 1000))
+                       if anzahl and isinstance(hop_s, (int, float)) and not isinstance(hop_s, bool) else None),
+        }
+
+    def etagen_zeilen(self, seit_ts: float, limit: int = 2000) -> Dict[str, Any]:
+        """Je Satz mit Entscheidung eine Zeile, neueste zuerst, mit Satzanfang und Rueckmeldung
+        (die Route blendet beides ausserhalb der Ansicht aus).
+
+        ``{"quelle": "neo4j" | "spiegel", "gesamt": Anzahl im Fenster oder None, "zeilen": [...]}``.
+        Verbunden und die Abfrage scheitert: wirft - die Ansicht soll den Fehler zeigen und nicht
+        still die hoechstens 200 Saetze des Spiegels fuer alles halten. Nicht verbunden: Spiegel,
+        ``gesamt`` ist dann unbekannt."""
+        limit = max(1, min(int(limit), 5000))
+        if self._connected:
+            try:
+                with self._driver.session() as s:
+                    roh = s.run(self._ETAGEN_CYPHER, seit=float(seit_ts), limit=limit).data()
+                    gesamt = s.run(self._ETAGEN_ZAHL_CYPHER, seit=float(seit_ts)).single()["n"]
+            except Exception:
+                self.stats_counters["errors"] += 1
+                raise
+            zeilen = [self._etagen_zeile(z, z.get("hop_anzahl"), z.get("hop_s")) for z in roh]
+            return {"quelle": "neo4j", "gesamt": int(gesamt), "zeilen": zeilen}
+        hops: Dict[str, List[float]] = {}
+        for h in list(self._mem_hops.values()):
+            hops.setdefault(str(h.get("plan_id")), []).append(float(h.get("elapsed_s") or 0.0))
+        zeilen = []
+        for w in list(self._mem_entscheidungen):
+            if (w.get("ts") or 0) < seit_ts:
+                continue
+            dauern = hops.get(str(w.get("plan_id")), []) if w.get("plan_id") else []
+            zeilen.append(self._etagen_zeile(w, len(dauern), sum(dauern) if dauern else None))
+        zeilen.sort(key=lambda z: z["ts"], reverse=True)
+        return {"quelle": "spiegel", "gesamt": None, "zeilen": zeilen[:limit]}
+
     _MESS_FELDER = ("ts", "weg", "stufe", "ok", "dauer_ms", "bereich", "stufen_etage", "stufen_ms")
 
     def entscheidungen_messlatte(self, seit_ts: float, limit: int = 5000) -> Dict[str, Any]:
         """Je Satz eine Zeile fuer die Zahlen der Messlatte, OHNE Satztext und ohne Kennung des
-        Satzes. Ohne Neo4j aus dem Spiegel im Speicher."""
+        Satzes. Ohne Neo4j aus dem Spiegel im Speicher. Gezaehlt werden Saetze mit Entscheidung,
+        dieselbe Menge wie in ``etagen_zeilen`` (seit 01.12.2026; vorher alle Entscheidungen)."""
         if self._connected:
             try:
                 with self._driver.session() as s:
                     zeilen = s.run(
                         """
-                        MATCH (e:Entscheidung)
+                        MATCH (s:Satz)-[:ENTSCHIEDEN_DURCH]->(e:Entscheidung)
                         WHERE e.ts >= $seit
                         OPTIONAL MATCH (e)-[:WAEHLT]->(b:Bereich)
                         RETURN e.ts AS ts, e.weg AS weg, e.stufe AS stufe, e.ok AS ok,

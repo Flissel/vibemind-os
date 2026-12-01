@@ -2270,6 +2270,77 @@ def _ohne_text(out: Any) -> Any:
 
 # ── Ein Ereignis je Satz (Gehirn-Plan Schritt 2a): der Vertrag ────────────────────────────
 
+# ── Etagen-Ansicht: Zeilen je Satz (Entwurf 01.12.2026, Baustufe A) ───────────────────────
+_SPUR_FORM = re.compile(r"^" + _SPUR + r"$")
+_ETAGEN_FENSTER_S = (60, 604800)      # eine Minute bis sieben Tage (so lange lebt ein Knoten)
+_ETAGEN_LIMIT = (1, 5000)
+
+
+def _ganze_zahl(wert: Any, vorgabe: int, grenzen: tuple) -> int:
+    try:
+        return max(grenzen[0], min(int(float(wert)), grenzen[1]))
+    except (TypeError, ValueError):
+        return vorgabe
+
+
+def _zeile_ohne_text(zeile: Dict[str, Any]) -> Dict[str, Any]:
+    """Dieselben Schluessel, aber ohne Satzanfang und ohne Rueckmeldung; eine Kennung, deren
+    Form Inhalt tragen koennte, wird undurchsichtig."""
+    sicher = dict(zeile)
+    sicher["text"] = None
+    sicher["rueckmeldung"] = None
+    spur = str(sicher.get("trace_id") or "")
+    sicher["trace_id"] = spur if _SPUR_FORM.match(spur) else _undurchsichtig(spur)
+    plan = sicher.get("plan_id")
+    sicher["plan_id"] = _undurchsichtig(plan) if plan else None
+    return sicher
+
+
+def etagen_antwort(daten: Any, *, darf_text: bool, fenster_s: int, verbunden: bool) -> Dict[str, Any]:
+    """Die Antwort von /api/decision_graph/etagen aus ``DecisionGraph.etagen_zeilen``.
+
+    ``gesamt`` = Saetze im Fenster (None, wenn unbekannt), ``geliefert`` = Zeilen in der Antwort.
+    Ohne Texterlaubnis gehen weder Satzanfang noch Rueckmeldung hinaus, nur ihre Laengen."""
+    roh = daten.get("zeilen") if isinstance(daten, dict) and isinstance(daten.get("zeilen"), list) else []
+    zeilen = [z for z in roh if isinstance(z, dict)]
+    if not darf_text:
+        zeilen = [_zeile_ohne_text(z) for z in zeilen]
+    gesamt = daten.get("gesamt") if isinstance(daten, dict) else None
+    return {
+        "connected": bool(verbunden),
+        "quelle": (daten.get("quelle") if isinstance(daten, dict) else None) or "keine",
+        "gesamt": gesamt if isinstance(gesamt, int) and not isinstance(gesamt, bool) else None,
+        "geliefert": len(zeilen),
+        "fenster_s": int(fenster_s),
+        "text_ausgeblendet": not darf_text,
+        "zeilen": zeilen,
+    }
+
+
+@router.get("/api/decision_graph/etagen")
+async def decision_graph_etagen(request: Request, seit_s: str = "86400", limit: str = "2000"):
+    """Je Satz eine Zeile fuer die Etagen-Ansicht, bis sieben Tage zurueck.
+
+    Anders als /api/decision_graph/query (hoechstens die 50 neuesten Saetze von heute) nennt
+    die Antwort, wie viele Saetze das Fenster hat und wie viele geliefert sind."""
+    fenster = _ganze_zahl(seit_s, 86400, _ETAGEN_FENSTER_S)
+    grenze = _ganze_zahl(limit, 2000, _ETAGEN_LIMIT)
+    darf_text = _ansicht_darf_text(request)
+    dg = getattr(request.app.state, "decision_graph", None)
+    if dg is None:
+        return JSONResponse(etagen_antwort(None, darf_text=darf_text, fenster_s=fenster, verbunden=False))
+    import asyncio as _asyncio
+
+    try:
+        daten = await _asyncio.get_running_loop().run_in_executor(
+            None, dg.etagen_zeilen, time.time() - fenster, grenze)
+    except Exception as e:  # noqa: BLE001 - der Fehlertext kann Inhalt tragen und geht nicht hinaus
+        logger.warning(f"[etagen] Abfrage gescheitert: {type(e).__name__}")
+        return JSONResponse({"error": "Abfrage gescheitert"}, status_code=503)
+    return JSONResponse(etagen_antwort(daten, darf_text=darf_text, fenster_s=fenster,
+                                       verbunden=bool(getattr(dg, "_connected", False))))
+
+
 @router.get("/api/satz/schema")
 async def satz_schema():
     """Der Vertrag fuer Ereignis und Entscheidung als JSON-Schema (core/satz_ereignis.py).
