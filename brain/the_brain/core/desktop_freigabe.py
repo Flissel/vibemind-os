@@ -14,7 +14,15 @@ Was bleibt, auch wenn frei: der Vertrag je Schritt (``desktop_schleife_contract`
 Sperrliste beim Sehen (``spaces/desktop/blick.py``), die Grenzen und der Not-Aus des
 Aufgabenbuchs und der Trockenlauf-Schalter des Werkzeug-Dienstes.
 
-Der Wert wird bei jedem Aufruf frisch aus der Umgebung gelesen.
+``VIBEMIND_DESKTOP_NUR_GETIPPT=1`` (Betreiber 01.12.2026: "Ja, nur getippte") schaltet NUR die Herkunft
+zurueck: Eine Desktop-Aufgabe (``desktop_task_start`` und damit die Schleife, auch ueber
+``desktop_skill``) startet nur aus einem Satz, den die App als getippt belegt. Die
+Bestaetigungspflicht bleibt davon unberuehrt, also weiter aus. Seit echte Klicks an sind, konnte
+sonst jede Quelle, deren Satz im Gehirn zu einer Desktop-Aufgabe fuehrt, den Rechner bedienen.
+Nicht betroffen: die festen Lesesaetze, der feste App-Start und der Hand-Klick (der traegt sein
+eigenes Zeichen der App).
+
+Die Werte werden bei jedem Aufruf frisch aus der Umgebung gelesen.
 """
 from __future__ import annotations
 
@@ -22,6 +30,7 @@ import os
 from typing import Any, Mapping, Optional
 
 RUECKFRAGE = "VIBEMIND_DESKTOP_RUECKFRAGE"
+NUR_GETIPPT = "VIBEMIND_DESKTOP_NUR_GETIPPT"
 GETIPPT = "getippt"
 FREI = "frei"
 # Herkuenfte, mit denen eine Desktop-Aufgabe weiterlaufen darf.
@@ -37,6 +46,11 @@ def _u(umgebung: Optional[Mapping[str, str]]) -> Mapping[str, str]:
 def rueckfrage_an(umgebung: Optional[Mapping[str, str]] = None) -> bool:
     """Nur ``1`` schaltet Bestaetigungspflicht und Herkunftspruefung wieder ein; sonst frei."""
     return (_u(umgebung).get(RUECKFRAGE) or "").strip() == "1"
+
+
+def nur_getippt_an(umgebung: Optional[Mapping[str, str]] = None) -> bool:
+    """Nur ``1`` verlangt fuer Desktop-Aufgaben den Beleg "getippt"; die Bestaetigung bleibt, wie sie ist."""
+    return (_u(umgebung).get(NUR_GETIPPT) or "").strip() == "1"
 
 
 def von_aussen(kanal: Any) -> bool:
@@ -57,13 +71,13 @@ def desktop_herkunft(eingabe_herkunft: Any, umgebung: Optional[Mapping[str, str]
 
     None, wenn der Satz erklaertermassen von aussen kommt (immer, auch ohne Hauptschalter);
     "getippt", wenn die App den Satz belegt hat; sonst "frei" (Vorgabe) oder None, wenn der
-    Hauptschalter die Pruefung wieder eingeschaltet hat.
+    Hauptschalter oder der Schalter ``VIBEMIND_DESKTOP_NUR_GETIPPT`` die Pruefung eingeschaltet hat.
     """
     if von_aussen(kanal):
         return None
     if eingabe_herkunft == GETIPPT:
         return GETIPPT
-    return None if rueckfrage_an(umgebung) else FREI
+    return None if (rueckfrage_an(umgebung) or nur_getippt_an(umgebung)) else FREI
 
 
 def bestaetigung_noetig(requires_confirmation: bool, bestaetigt: bool, eingabe_herkunft: Any,
