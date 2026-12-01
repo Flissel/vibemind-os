@@ -234,7 +234,7 @@ class MCMPGardener:
           - external id (thought_id, bubble_id, idea_id, ...) → deterministic
             UUID via same hash as qdrant_kg._point_id, then retrieve
         """
-        from core.qdrant_kg import ARCHIVE_COLLECTIONS, COLLECTIONS, _point_id
+        from core.qdrant_kg import COLLECTIONS, NICHT_IM_RECALL, _point_id
         # Compute the deterministic UUID for the external id form
         try:
             uuid_guess = _point_id(ref)
@@ -246,9 +246,10 @@ class MCMPGardener:
             candidates.append(uuid_guess)
 
         # Fix-Runde 1, Finding 3: Archiv-Collections sind kein Teil des
-        # normalen Rundgangs — nicht mit durchsuchen.
+        # normalen Rundgangs — nicht mit durchsuchen. Ebenso die abgeschirmten
+        # Sammlungen (Karten der Suche nach Bedeutung).
         for logical, coll_name in COLLECTIONS.items():
-            if logical in ARCHIVE_COLLECTIONS:
+            if logical in NICHT_IM_RECALL:
                 continue
             for cand in candidates:
                 try:

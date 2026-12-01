@@ -130,6 +130,18 @@ COLLECTIONS["semantic_archive"] = "brain-semantic-archive"
 # collection="episodic_archive"/"semantic_archive" funktioniert weiterhin.
 ARCHIVE_COLLECTIONS = {"episodic_archive", "semantic_archive"}
 
+# Karten des Ideen-Space fuer die Suche nach Bedeutung (core/ideen_dokument.QdrantIndex).
+# Eigene Sammlung, damit kein anderer Leser die Kartentexte bekommt: nicht im
+# Default-Recall von search(), keine Kanten in/aus _build_edges, nicht im Rundgang
+# des Gardeners (_locate), nicht in den Scheiben der Diskurs-Maschine. Angelegt
+# wird sie von ensure_collections() wie jede andere Sammlung.
+ABGESCHIRMTE_COLLECTIONS = {"ideen_karten"}
+COLLECTIONS["ideen_karten"] = "ideen-karten"
+
+# Logische Namen, die weder die Standardsuche noch die Kantenbildung noch der
+# Gardener-Rundgang anfassen.
+NICHT_IM_RECALL = ARCHIVE_COLLECTIONS | ABGESCHIRMTE_COLLECTIONS
+
 # Baustein D.2 — execution-log collection (RAG-index over multihop history).
 # Only registered when EXECUTION_LOG_ENABLED, so existing deployments don't get
 # a new collection unless they opt in. Stores one embedded summary per step with
@@ -180,6 +192,7 @@ NT_DECISION_RECORD = "decision_record"  # Phase 10.1 — past plan with outcome
 NT_SELF_TRAIT = "self_trait"            # Phase 10.2 — capability-confidence belief
 NT_EXEC_STEP = "exec_step"              # Baustein D.2 — one execution-trace step
 NT_KNOWLEDGE_DOC = "knowledge_doc"      # Brain T2 — Wissensdokument aus dem Tresor
+NT_IDEEN_KARTE = "ideen_karte"          # Karte des Ideen-Space im Index der Suche (abgeschirmt)
 
 ALL_NODE_TYPES = (
     NT_THOUGHT, NT_RESPONSE, NT_FACT, NT_CONCEPT,
@@ -187,6 +200,7 @@ ALL_NODE_TYPES = (
     NT_TOPIC, NT_FINDING, NT_DECISION, NT_META_TOPIC,
     NT_MIROFISH_ENTITY,
     NT_DECISION_RECORD, NT_SELF_TRAIT, NT_EXEC_STEP,
+    NT_IDEEN_KARTE,
 )
 
 NODE_TYPE_TO_COLLECTION: Dict[str, str] = {
@@ -209,6 +223,7 @@ NODE_TYPE_TO_COLLECTION: Dict[str, str] = {
     NT_SELF_TRAIT:      "self",        # Phase 10.2
     NT_EXEC_STEP:       "execlog",     # Baustein D.2
     NT_KNOWLEDGE_DOC:   "artifacts",   # Brain T2
+    NT_IDEEN_KARTE:     "ideen_karten",  # Suche nach Bedeutung, abgeschirmt
 }
 
 # Brain-owned collections (not rowboat-artifacts / fungus-code).
@@ -939,7 +954,8 @@ class QdrantKG:
 
             self_coll = self.collection_for(self_node_type)
             # Brain T2 Schlusspruefung M1: keine Kanten in/aus dem Archiv.
-            archiv = {COLLECTIONS[c] for c in ARCHIVE_COLLECTIONS}
+            # Ebenso keine in/aus den abgeschirmten Sammlungen (Karten der Suche).
+            archiv = {COLLECTIONS[c] for c in NICHT_IM_RECALL}
             if self_coll in archiv:
                 return
             self_links: Dict[str, List[str]] = _empty_linked()
@@ -947,7 +963,7 @@ class QdrantKG:
 
             # Search across every cognitive collection (Brain + Rowboat artifacts)
             for logical_name, coll_name in COLLECTIONS.items():
-                if logical_name in ARCHIVE_COLLECTIONS:
+                if logical_name in NICHT_IM_RECALL:
                     continue
                 try:
                     hits = self.client.query_points(
@@ -1132,9 +1148,10 @@ class QdrantKG:
             else:
                 # Fix-Runde 1, Finding 3: Archiv-Collections nicht im
                 # Default-Recall durchsuchen — nur ueber explizites
-                # collection=<logischer Name> erreichbar.
+                # collection=<logischer Name> erreichbar. Ebenso die
+                # abgeschirmten Sammlungen (Karten der Suche nach Bedeutung).
                 colls_to_query = [COLLECTIONS[c] for c in COLLECTIONS
-                                  if c not in ARCHIVE_COLLECTIONS]
+                                  if c not in NICHT_IM_RECALL]
 
             # Optional node_type + payload filters (must-conditions)
             must = []

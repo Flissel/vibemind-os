@@ -2417,11 +2417,13 @@ class DatenbankLesen(Lesen):
 
 class QdrantIndex(KartenIndex):
     """Der Index der Karten im vorhandenen Qdrant, über die laufende ``qdrant_kg``-Instanz
-    (``app.state.qdrant_kg``): Punkte ``karte::<Kennung>`` mit node_type idea (Sammlung der Ideen,
-    neben den Rowboat-Ideen; getrennt durch payload.source "ideen").
+    (``app.state.qdrant_kg``): Punkte ``karte::<Kennung>`` mit node_type ``ideen_karte`` in der
+    eigenen, abgeschirmten Sammlung ``ideen-karten``. Diskurs-Maschine, Gardener, Kantenbildung und
+    die Standardsuche ``kg.search`` lesen sie nicht; payload.source "ideen" bleibt zweite Sicherung.
 
     Gesucht wird nicht über ``kg.search``: das schluckt jeden Fehler und liefert eine leere Liste,
-    ein Ausfall sähe dann aus wie "nichts gefunden". Hier wird jeder Fehler zu ``IndexGestoert``.
+    ein Ausfall sähe dann aus wie "nichts gefunden". Hier wird jeder Fehler zu ``IndexGestoert``;
+    das gilt auch, wenn die Sammlung fehlt (``ensure_collections`` lief nicht): dann Wortsuche.
     """
 
     SEITE = 256
@@ -2431,8 +2433,8 @@ class QdrantIndex(KartenIndex):
         self._kg = kg
 
     def _sammlung(self) -> str:
-        from .qdrant_kg import NT_IDEA
-        return self._kg.collection_for(NT_IDEA)
+        from .qdrant_kg import NT_IDEEN_KARTE
+        return self._kg.collection_for(NT_IDEEN_KARTE)
 
     def _filter(self, bubble_id: Optional[str] = None, karte_ids: Optional[list[str]] = None) -> Any:
         qm = self._kg._qm
@@ -2462,11 +2464,12 @@ class QdrantIndex(KartenIndex):
         return aus
 
     def eintragen(self, karte_id: str, bubble_id: str, text: str, payload: Mapping[str, Any]) -> None:
-        from .qdrant_kg import NT_IDEA
+        from .qdrant_kg import NT_IDEEN_KARTE
         try:
-            # _upsert_point bettet ein (mit dem Schutzschalter des Embedders) und gibt bei Fehler None.
-            kennung = self._kg._upsert_point(external_id=f"karte::{karte_id}", node_type=NT_IDEA, text=text,
-                                             payload_extra=dict(payload))
+            # _upsert_point bettet ein (mit dem Schutzschalter des Embedders) und gibt bei Fehler None,
+            # auch bei fehlender Sammlung. Es baut keine Kanten.
+            kennung = self._kg._upsert_point(external_id=f"karte::{karte_id}", node_type=NT_IDEEN_KARTE,
+                                             text=text, payload_extra=dict(payload))
         except Exception as e:  # noqa: BLE001
             raise IndexGestoert(type(e).__name__) from e
         if not kennung:
