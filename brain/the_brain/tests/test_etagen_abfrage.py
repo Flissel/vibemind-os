@@ -278,3 +278,62 @@ def test_route_satz_ohne_graph():
     app.include_router(intro.router)
     r = TestClient(app, base_url="http://localhost:5000").get("/api/decision_graph/satz/a0000001", headers=ANSICHT)
     assert r.status_code == 404
+
+
+# ── Nachbesserung nach dem Gegenlesen (01.12.2026): ausserhalb der Ansicht nur Erlaubtes ──
+
+def test_bereich_reiter_und_soll_mit_inhalt_gehen_ausserhalb_nicht_hinaus():
+    daten = _dg_mit(_eintrag("a0000001", time.time(), bereich="Erfundener Name GmbH",
+                             reiter="Kunde Mustermann")).etagen_zeilen(0.0)
+    daten["zeilen"][0]["soll_bereich"] = "Noch ein Name"
+    out = intro.etagen_antwort(daten, darf_text=False, fenster_s=86400, verbunden=False)
+    zeile = out["zeilen"][0]
+    assert (zeile["bereich"], zeile["reiter"], zeile["soll_bereich"]) == (None, None, "")
+    assert "Name" not in json.dumps(out, ensure_ascii=False) and "Mustermann" not in json.dumps(out, ensure_ascii=False)
+    assert set(zeile) == SCHLUESSEL
+
+
+def test_kennungen_in_der_ueblichen_form_bleiben_ausserhalb_erhalten():
+    daten = _dg_mit(_eintrag("a0000001", time.time(), bereich="ideas")).etagen_zeilen(0.0)
+    zeile = intro.etagen_antwort(daten, darf_text=False, fenster_s=86400, verbunden=False)["zeilen"][0]
+    assert (zeile["bereich"], zeile["reiter"]) == ("ideas", "ideas")
+
+
+def test_unbekannte_felder_einer_zeile_gehen_ausserhalb_nicht_hinaus():
+    daten = _dg_mit(_eintrag("a0000001", time.time())).etagen_zeilen(0.0)
+    daten["zeilen"][0]["spaeter_dazugekommen"] = "erfundener Inhalt"
+    zeile = intro.etagen_antwort(daten, darf_text=False, fenster_s=86400, verbunden=False)["zeilen"][0]
+    assert set(zeile) == SCHLUESSEL
+
+
+def test_schritt_kennungen_werden_ausserhalb_immer_ersetzt():
+    dg = _dg_mit(_eintrag("a0000001", time.time(), plan_id="plan_abcdef12"))
+    dg.upsert_plan("plan_abcdef12", "erfundener Satz", ok=True, hop_count=2)
+    dg.upsert_hop("plan_abcdef12", "mail_an_mustermann", capability="mail_entwurf", target="mcp:x", ok=True, elapsed_s=0.4)
+    dg.upsert_hop("plan_abcdef12", "s2", capability="kontakt_suchen", target="mcp:x", ok=True, elapsed_s=0.2)
+    out = intro.satz_antwort(dg.satz_baum("a0000001"), darf_text=False)
+    assert sorted(s["step_id"] for s in out["schritte"]) == ["s1", "s2"]
+    assert "mustermann" not in json.dumps(out, ensure_ascii=False)
+
+
+def test_baum_ausserhalb_hat_nur_bekannte_schluessel_und_keine_bereichs_spur():
+    baum = _dg_mit_plan().satz_baum("a0000001")
+    baum["bereichs_spur"] = {"schritte": [{"meldung": "erfundene Meldung des Agenten"}]}
+    baum["spaeter_dazugekommen"] = "erfundener Inhalt"
+    out = intro.satz_antwort(baum, darf_text=False)
+    assert set(out) == {"zeile", "plan", "schritte", "bereichs_spur", "text_ausgeblendet"}
+    assert out["bereichs_spur"] is None and "erfunden" not in json.dumps(out, ensure_ascii=False)
+    assert set(out["schritte"][0]) == {"step_id", "capability", "target", "ok", "elapsed_s", "werkzeuge"}
+    assert set(out["schritte"][1]["werkzeuge"][0]) == {"tool", "kind", "mcp_server", "elapsed_ms", "incomplete",
+                                                       "approval_status", "risk_level"}
+
+
+def test_baum_in_der_ansicht_bleibt_vollstaendig():
+    baum = _dg_mit_plan().satz_baum("a0000001")
+    baum["bereichs_spur"] = {"stand": "fertig"}
+    out = intro.satz_antwort(baum, darf_text=True)
+    assert out["bereichs_spur"] == {"stand": "fertig"} and out["schritte"][0]["step_id"] == "s1"
+
+
+def test_kennung_mit_zeilenende_ist_keine_gueltige_form():
+    assert intro._SPUR_FORM.fullmatch("a0000001\n") is None

@@ -342,3 +342,21 @@ test('Urteile eines Wegs werden gezaehlt', () => {
     { richtig: 1, falsch: 1, offen: 2 });
   assert.deepEqual(L.urteilZahlen(null), { richtig: 0, falsch: 0, offen: 0 });
 });
+
+// ── Nachbesserung nach dem Gegenlesen: Fenster aus der Antwort, Meldung statt alter Ansicht ──
+test('Fenstername kommt aus den Sekunden der Antwort', () => {
+  assert.equal(L.fensterNameAus(3600), 'letzte Stunde'); assert.equal(L.fensterNameAus(604800), 'letzte 7 Tage');
+  assert.equal(L.fensterNameAus(7200), 'letzte 7200 s'); assert.equal(L.fensterNameAus(null), '');
+});
+
+test('Lade-Meldung nennt den Grund und den Ausweg', () => {
+  assert.equal(L.ladeMeldung('503'), 'Abfrage gescheitert (503). „Neu laden“ versucht es erneut.');
+  assert.equal(L.ladeMeldung('keine Verbindung'), 'Abfrage gescheitert (keine Verbindung). „Neu laden“ versucht es erneut.');
+  assert.equal(L.ladeMeldung(''), '');
+});
+
+test('Eine Antwort fuer ein anderes Fenster ist veraltet', () => {
+  assert.equal(L.antwortPasst({ fenster_s: 86400 }, 86400), true);
+  assert.equal(L.antwortPasst({ fenster_s: 86400 }, 3600), false);
+  assert.equal(L.antwortPasst(null, 3600), false); assert.equal(L.antwortPasst({}, 3600), false);
+});

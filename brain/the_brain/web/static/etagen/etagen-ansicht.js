@@ -114,7 +114,7 @@
       gebuendelt: true, seitS: 86400, arten: new Set(Object.keys(L.ARTEN)), ausgang: '',
       gruppeKey: null, befehlId: null, signatur: null,
       stufe: 1, sichtbar: 200, baum: null, baumSpur: null,      // 1 Etagen, 2 Weg flach, 3 Satz flach
-      antwort: null, geladenUm: 0, ladeFehler: '', zeitgeber: null,
+      antwort: null, ladeFehler: '', zeitgeber: null,
       mess: null, tafel: false, falschOffen: false,     // Messlatte: Zahlen, Tafel offen, Soll-Wahl offen
       alle: [], befehle: [], gruppen: [], straenge: [], feste: [], wahl: [], bildOffen: false,
     };
@@ -239,26 +239,37 @@
   // neuesten Saetze von heute). Die Ansicht laedt jetzt selbst; der Aufruf bleibt ohne Wirkung.
   function daten() {}
 
-  const fensterName = () => (L.FENSTER.find(f => f[0] === z.seitS) || L.FENSTER[2])[1];
+  // Der Name gilt fuer das Fenster der geladenen Antwort, nicht fuer das gerade ausgewaehlte.
+  const fensterName = () => (z.antwort ? L.fensterNameAus(z.antwort.fenster_s) : L.fensterNameAus(z.seitS));
 
-  async function laden() {
+  // erzwungen: der Betreiber hat es ausgeloest (Fenster gewechselt, "Neu laden", "Zurueck").
+  // Sonst ist es der Takt; dessen Antwort wird in Stufe 2 und 3 verworfen.
+  async function laden(erzwungen) {
     const meins = z;
     if (!meins) return;
-    let fehler = '';
+    const seit = meins.seitS;
+    let antwort = null, fehler = '';
     try {
-      const r = await fetch('/api/decision_graph/etagen?seit_s=' + meins.seitS + '&limit=2000');
+      const r = await fetch('/api/decision_graph/etagen?seit_s=' + seit + '&limit=2000');
       if (!r.ok) throw new Error(String(r.status));
-      const antwort = await r.json();
-      if (z !== meins) return;
-      z.antwort = antwort; z.geladenUm = Date.now() / 1000;
-      z.alle = L.befehleAusZeilen(antwort);
-      z.textAus = !!antwort.text_ausgeblendet;
+      antwort = await r.json();
     } catch (e) {
-      if (z !== meins) return;
       fehler = /^\d+$/.test(e.message) ? e.message : 'keine Verbindung';
     }
-    z.ladeFehler = fehler;
-    const signatur = z.seitS + '|' + (z.antwort ? z.antwort.gesamt + '/' + z.antwort.geliefert + '/' + z.antwort.connected : '') + '|' +
+    if (z !== meins) return;                                         // inzwischen geschlossen
+    // Antwort oder Fehler einer Anfrage fuer ein inzwischen abgewaehltes Fenster: verwerfen.
+    if (antwort ? !L.antwortPasst(antwort, meins.seitS) : seit !== meins.seitS) return;
+    if (z.stufe > 1 && !erzwungen) return;                           // nicht unter den Haenden neu zeichnen
+    if (antwort) {
+      z.antwort = antwort; z.ladeFehler = '';
+      z.alle = L.befehleAusZeilen(antwort);
+      z.textAus = !!antwort.text_ausgeblendet;
+    } else {
+      // Die Meldung steht anstelle der Ansicht: keine alten Daten unter einer neuen Beschriftung.
+      z.ladeFehler = fehler; z.antwort = null; z.alle = [];
+    }
+    const signatur = z.seitS + '|' + z.ladeFehler + '|' +
+      (z.antwort ? z.antwort.gesamt + '/' + z.antwort.geliefert + '/' + z.antwort.connected : '') + '|' +
       z.alle.map(b => b.id + ':' + b.ok + ':' + b.dauerMs + ':' + b.bereich + ':' + b.urteil + ':' + b.sollBereich).join(',');
     if (signatur !== z.signatur) { z.signatur = signatur; neuZeichnen(false); } else zaehlen();
   }
@@ -277,11 +288,9 @@
   function zaehlen() {
     if (!z) return;
     const zahl = z.wurzel.querySelector('.etg-zahl'), stand = z.wurzel.querySelector('.etg-stand');
-    if (zahl) zahl.textContent = z.antwort ? L.zaehlText(z.antwort, z.befehle, z.gruppen, fensterName()) : 'lädt …';
-    if (stand) stand.textContent = z.ladeFehler
-      ? 'Abfrage gescheitert (' + z.ladeFehler + '). ' + (z.geladenUm
-        ? 'Zuletzt geladen ' + L.alterText(z.geladenUm) + '.' : 'Noch nichts geladen.')
-      : '';
+    if (zahl) zahl.textContent = z.ladeFehler ? ''
+      : (z.antwort ? L.zaehlText(z.antwort, z.befehle, z.gruppen, fensterName()) : 'lädt …');
+    if (stand) stand.textContent = L.ladeMeldung(z.ladeFehler);
   }
 
   function neuZeichnen(erzwingen) {
@@ -292,7 +301,8 @@
     if (z.gruppeKey && !z.gruppen.some(g => g.key === z.gruppeKey)) z.gruppeKey = null;
     if (z.befehlId && !z.befehle.some(b => b.id === z.befehlId)) z.befehlId = null;
     zaehlen();
-    z.hinweis.textContent = z.drei && !z.befehle.length ? 'Keine Sätze in dieser Auswahl.' : (z.drei ? '' : z.hinweis.textContent);
+    z.hinweis.textContent = z.ladeFehler ? L.ladeMeldung(z.ladeFehler)
+      : (z.drei && !z.befehle.length ? (z.antwort ? 'Keine Sätze in dieser Auswahl.' : 'lädt …') : (z.drei ? '' : z.hinweis.textContent));
     if (z.drei) szeneBauen();
     flachZeigen();
     seiteZeigen();
@@ -413,7 +423,7 @@
       s.innerHTML = eintraege.map(e => '<option value="' + esc(e[0]) + '">' + esc(e[1]) + '</option>').join('');
       s.value = String(wert); s.onchange = () => beiWechsel(s.value); box.appendChild(s);
     };
-    wahl(L.FENSTER, z.seitS, v => { z.seitS = Number(v); takten(); laden(); }, 'Zeitfenster');
+    wahl(L.FENSTER, z.seitS, v => { z.seitS = Number(v); takten(); laden(true); }, 'Zeitfenster');
     wahl([['schraeg', 'Blick: schräg'], ['vorn', 'Blick: von vorn (Stufen)'], ['seite', 'Blick: von der Seite (Bereiche)'],
           ['oben', 'Blick: von oben (Grundriss)']], 'schraeg', blick, 'Fester Blick');
     wahl([['', 'Ausgang: alle']].concat(Object.keys(L.AUSGAENGE).map(k => [k, 'Ausgang: ' + L.AUSGAENGE[k].name])), '',
@@ -579,7 +589,7 @@
     if (z.stufe === 3 && z.gruppeKey) { z.befehlId = null; stufeSetzen(2); return; }
     z.befehlId = null; z.gruppeKey = null;
     stufeSetzen(1);
-    laden();                                           // neue Saetze erscheinen nach "Zurueck"
+    laden(true);                                       // neue Saetze erscheinen nach "Zurueck"
   }
 
   function stufeSetzen(stufe) {
@@ -601,6 +611,8 @@
     } catch (e) { baum = null; }
     if (z !== meins || z.baumSpur !== befehl.spur) return;
     z.baum = baum;
+    // Ein gescheitertes Laden wird nicht gemerkt: erneutes Oeffnen oder "Neu laden" versucht es wieder.
+    if (!baum) z.baumSpur = null;
     if (z.stufe === 3) flachZeigen();
   }
 
@@ -622,7 +634,12 @@
     if (mehr) mehr.onclick = () => { z.sichtbar += 200; flachZeigen(); };
   }
 
-  function neuLaden() { if (z) { z.signatur = null; laden(); messLaden(); } }
+  function neuLaden() {
+    if (!z) return;
+    z.signatur = null; laden(true); messLaden();
+    const befehl = z.stufe === 3 ? gewaehlterBefehl() : null;
+    if (befehl) { z.baum = null; z.baumSpur = befehl.spur; baumLaden(befehl); }
+  }
 
   // ── Leiste rechts ─────────────────────────────────────────────────────
   function vonNach(x) {
@@ -682,7 +699,8 @@
     const mehr = z.gruppen.length > MAX_STRAENGE
       ? '<p class="etg-klein">Im Bild stehen die häufigsten ' + MAX_STRAENGE + ' Wege.</p>' : '';
     z.seite.innerHTML = '<h3>Wege, häufigste zuerst</h3><p class="etg-klein">Klick öffnet alle Sätze, die diesen Weg genommen haben.</p>' + mehr +
-      (z.gruppen.length ? '' : '<div class="etg-klein">Keine Sätze in dieser Auswahl.</div>') +
+      (z.gruppen.length ? '' : '<div class="etg-klein">' + esc(z.ladeFehler ? L.ladeMeldung(z.ladeFehler)
+        : (z.antwort ? 'Keine Sätze in dieser Auswahl.' : 'lädt …')) + '</div>') +
       z.gruppen.map((g, i) => '<div class="etg-zeile" data-g="' + i + '"><span class="etg-punkt" style="background:' +
         L.ARTEN[g.art].farbe + '"></span><b>' + g.befehle.length + '×</b> ' + g.weg.slice(1).filter(p => !p.ohneTreffer).map(p => esc(p.station)).join(' → ') +
         '<div class="etg-klein">' + esc(L.ARTEN[g.art].name) + ' · ' + vonNach(g) + ' · ' + esc(L.AUSGAENGE[g.ausgang].name) +

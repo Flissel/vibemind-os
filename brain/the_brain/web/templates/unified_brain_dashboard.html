@@ -4000,6 +4000,9 @@ function wsSwitchTab(name) {
     document.querySelectorAll('.ws-tab').forEach(b => {
         b.classList.toggle('active', b.dataset.ws === name);
     });
+    // Die Etagen-Ansicht gehoert nur zum Reiter Decisions. Sie wird VOR der fruehen Rueckkehr fuer
+    // 'brain' geschlossen, sonst laufen ihr Grafikkontext und ihr Abfragetakt im Hintergrund weiter.
+    try { if (name !== 'decisions' && window.EtagenAnsicht) window.EtagenAnsicht.schliessen(); } catch (_) {}
     // 'brain' = legacy view (no overlay). Anything else = overlay active.
     const ov = document.getElementById('wsOverlay');
     if (name === 'brain') {
@@ -4015,7 +4018,6 @@ function wsSwitchTab(name) {
     });
     // Stop pollers from previous tab
     try { if (name !== 'decisions') _wsDtPollStop(); } catch (_) {}
-    try { if (name !== 'decisions' && window.EtagenAnsicht) window.EtagenAnsicht.schliessen(); } catch (_) {}
     // Lazy-load per-tab
     try {
         if (name === 'routing')   wsMountRouting();

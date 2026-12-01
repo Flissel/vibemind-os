@@ -182,6 +182,20 @@
   const FENSTER = [[3600, 'letzte Stunde'], [21600, 'letzte 6 Stunden'], [86400, 'letzte 24 Stunden'],
                    [604800, 'letzte 7 Tage']];
 
+  // Name des Fensters, fuer das die Antwort gilt (nicht fuer das, was gerade ausgewaehlt ist).
+  function fensterNameAus(sekunden) {
+    if (zahl(sekunden) === null) return '';
+    const f = FENSTER.find(x => x[0] === sekunden);
+    return f ? f[1] : 'letzte ' + sekunden + ' s';
+  }
+  // Eine Antwort gilt nur fuer das Fenster, fuer das sie gefragt wurde. Kommt sie nach einem
+  // Wechsel des Fensters an, ist sie veraltet und wird verworfen.
+  function antwortPasst(antwort, seitS) { return !!antwort && antwort.fenster_s === seitS; }
+  // Scheitert die Abfrage, steht diese Meldung anstelle der Ansicht (Entwurf 5.4).
+  function ladeMeldung(fehler) {
+    return fehler ? 'Abfrage gescheitert (' + fehler + '). „Neu laden“ versucht es erneut.' : '';
+  }
+
   // Die Zeile ueber der Ansicht: was gezeigt wird und was fehlt. `befehle`/`gruppen` nach dem Filter.
   function zaehlText(antwort, befehle, gruppen, fensterName) {
     const a = antwort || {}, n = befehle.length, w = gruppen.length;
@@ -401,6 +415,7 @@
   }
 
   return { ETAGEN, ARTEN, AUSGAENGE, OHNE_BEREICH, FENSTER, befehleAus, befehleAusZeilen, zaehlText, urteilZahlen, wegZeilen, satzKette,
+           fensterNameAus, antwortPasst, ladeMeldung,
            filtern, buendeln, spuren, bahnen,
            dauerText, alterText, quoteText, wissenListe, EINGABE_NAMEN };
 });

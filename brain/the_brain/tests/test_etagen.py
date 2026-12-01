@@ -179,7 +179,8 @@ def test_die_flache_datei_ist_da_und_vor_der_ansicht_eingebunden():
 
 def test_die_ansicht_entschaerft_nicht_doppelt_und_kennt_den_text_der_stufen():
     ansicht = (STATISCH / "etagen-ansicht.js").read_text(encoding="utf-8")
-    assert "Abfrage gescheitert" in ansicht and "Zuletzt geladen" in ansicht
+    assert "L.ladeMeldung(" in ansicht
+    assert "Abfrage gescheitert" in (STATISCH / "etagen-logik.js").read_text(encoding="utf-8")
     assert "data-zurueck" in ansicht and "data-mehr" in ansicht
     liesmich = (STATISCH / "LIESMICH.md").read_text(encoding="utf-8")
     assert "etagen-flach.js" in liesmich and "/api/decision_graph/etagen" in liesmich
@@ -281,3 +282,26 @@ def test_die_sammlungen_haben_eine_tabelle_und_einen_ehrlichen_platzhalter():
     tabelle = seite[seite.index("async function wsKgSammlungenLaden"): seite.index("// Ende wsKgSammlungenLaden")]
     assert "_wsEsc(" in tabelle and "/api/kg/search" not in tabelle          # keine Inhalte, nur Zahlen
     assert "wsKgSammlungenLaden()" in seite[seite.index("function wsKgInit"):][:900]
+
+
+# ── Nachbesserung nach dem Gegenlesen (01.12.2026) ────────────────────────────────────────
+
+def test_wechsel_auf_brain_schliesst_die_etagen_vor_der_fruehen_rueckkehr():
+    seite = SEITE.read_text(encoding="utf-8")
+    funktion = seite[seite.index("function wsSwitchTab(name)"):][:2500]
+    assert "EtagenAnsicht.schliessen()" in funktion
+    # Der Reiter Brain kehrt frueh zurueck; das Schliessen muss davor stehen, sonst laufen
+    # Grafikkontext und Abfragetakt im Hintergrund weiter.
+    assert funktion.index("EtagenAnsicht.schliessen()") < funktion.index("if (name === 'brain')")
+
+
+def test_die_ansicht_verwirft_veraltete_antworten_und_zeigt_bei_fehlern_keine_alten_daten():
+    ansicht = (STATISCH / "etagen-ansicht.js").read_text(encoding="utf-8")
+    assert "L.antwortPasst(antwort, meins.seitS)" in ansicht       # Antwort fuer ein altes Fenster faellt weg
+    assert "L.fensterNameAus(z.antwort.fenster_s)" in ansicht       # Beschriftung aus der Antwort, nicht aus der Auswahl
+    assert "L.ladeMeldung(" in ansicht
+    laden = ansicht[ansicht.index("async function laden("): ansicht.index("function takten()")]
+    assert "z.antwort = null" in laden and "z.alle = []" in laden   # Fehler: keine alte Ansicht
+    assert "z.stufe > 1" in laden                                    # in Stufe 2 und 3 nicht unter den Haenden neu zeichnen
+    baum = ansicht[ansicht.index("async function baumLaden"): ansicht.index("function flachZeigen()")]
+    assert "z.baumSpur = null" in baum                               # gescheitertes Laden wird nicht gemerkt

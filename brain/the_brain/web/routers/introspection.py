@@ -2271,7 +2271,7 @@ def _ohne_text(out: Any) -> Any:
 # ── Ein Ereignis je Satz (Gehirn-Plan Schritt 2a): der Vertrag ────────────────────────────
 
 # ── Etagen-Ansicht: Zeilen je Satz (Entwurf 01.12.2026, Baustufe A) ───────────────────────
-_SPUR_FORM = re.compile(r"^" + _SPUR + r"$")
+_SPUR_FORM = re.compile(_SPUR)       # immer mit fullmatch: "$" liesse ein Zeilenende am Schluss durch
 _ETAGEN_FENSTER_S = (60, 604800)      # eine Minute bis sieben Tage (so lange lebt ein Knoten)
 _ETAGEN_LIMIT = (1, 5000)
 
@@ -2283,15 +2283,35 @@ def _ganze_zahl(wert: Any, vorgabe: int, grenzen: tuple) -> int:
         return vorgabe
 
 
+# Erlaubnisliste fuer eine Zeile ausserhalb der Ansicht: nur diese Felder gehen unveraendert
+# hinaus (Zahlen, feste Woerter, Kennungen des Gehirns - dieselben wie in _SICHERE_FELDER).
+# Alles andere faellt weg, auch Felder, die spaeter dazukommen.
+_ZEILE_SICHER = ("ts", "laenge", "weg", "stufe", "etage", "ausgang", "ok", "dauer_ms", "bereich_quelle",
+                 "faehigkeit", "schritte", "stufen_etage", "stufen_station", "stufen_ms", "urteil",
+                 "wusste", "eingabe_art", "kontext_hinweise", "rueckmeldung_laenge", "hop_anzahl", "hop_ms")
+# Bereich und Reiter koennen ein Name sein, den der Aufrufer mitgeschickt hat (unbekannte Namen
+# reicht core/bereiche.py durch). Hinaus gehen sie nur in der Form einer Kennung.
+_KENNUNG_FORM = re.compile(r"[a-z][a-z0-9_-]{0,31}")
+_WERKZEUG_SICHER = ("tool", "kind", "mcp_server", "elapsed_ms", "incomplete", "approval_status", "risk_level")
+
+
+def _nur_kennung(wert: Any) -> Optional[str]:
+    return wert if isinstance(wert, str) and _KENNUNG_FORM.fullmatch(wert) else None
+
+
 def _zeile_ohne_text(zeile: Dict[str, Any]) -> Dict[str, Any]:
-    """Dieselben Schluessel, aber ohne Satzanfang und ohne Rueckmeldung; eine Kennung, deren
-    Form Inhalt tragen koennte, wird undurchsichtig."""
-    sicher = dict(zeile)
+    """Dieselben Schluessel, aber nur Erlaubtes: ohne Satzanfang und Rueckmeldung; Bereich, Reiter
+    und Soll-Bereich nur in der Form einer Kennung; die Kennung des Satzes und des Plans
+    undurchsichtig, wenn ihre Form Inhalt tragen koennte."""
+    sicher: Dict[str, Any] = {k: zeile.get(k) for k in _ZEILE_SICHER}
     sicher["text"] = None
     sicher["rueckmeldung"] = None
-    spur = str(sicher.get("trace_id") or "")
-    sicher["trace_id"] = spur if _SPUR_FORM.match(spur) else _undurchsichtig(spur)
-    plan = sicher.get("plan_id")
+    sicher["reiter"] = _nur_kennung(zeile.get("reiter"))
+    sicher["bereich"] = _nur_kennung(zeile.get("bereich"))
+    sicher["soll_bereich"] = _nur_kennung(zeile.get("soll_bereich")) or ""
+    spur = str(zeile.get("trace_id") or "")
+    sicher["trace_id"] = spur if _SPUR_FORM.fullmatch(spur) else _undurchsichtig(spur)
+    plan = zeile.get("plan_id")
     sicher["plan_id"] = _undurchsichtig(plan) if plan else None
     return sicher
 
@@ -2341,30 +2361,38 @@ async def decision_graph_etagen(request: Request, seit_s: str = "86400", limit: 
                                        verbunden=bool(getattr(dg, "_connected", False))))
 
 
-_SCHRITT_KENNUNG = re.compile(r"^[A-Za-z0-9_-]{1,24}$")
-
-
 def satz_antwort(baum: Dict[str, Any], *, darf_text: bool) -> Dict[str, Any]:
     """Die Antwort von /api/decision_graph/satz/{trace_id} aus ``DecisionGraph.satz_baum``.
     Ohne Texterlaubnis: Zeile ohne Satzanfang und Rueckmeldung, Kennungen undurchsichtig."""
-    out = dict(baum)
-    out["text_ausgeblendet"] = not darf_text
     if darf_text:
+        out = dict(baum)
+        out["text_ausgeblendet"] = False
         return out
-    out["zeile"] = _zeile_ohne_text(baum.get("zeile") or {})
+    # Ausserhalb der Ansicht wird die Antwort aus Erlaubtem neu gebaut; unbekannte Schluessel des
+    # Baums fallen weg. Die Kennung eines Schritts waehlt das Planer-Modell und kann Inhalt tragen,
+    # sie wird immer durch die Nummer ersetzt. Die Spur des Bereichs (Baustufe B) traegt Meldungen
+    # des Agenten und geht ausserhalb nie hinaus.
     plan = baum.get("plan")
-    out["plan"] = dict(plan, id=_undurchsichtig(plan.get("id"))) if isinstance(plan, dict) else None
-    out["schritte"] = [
-        dict(s, step_id=s["step_id"] if _SCHRITT_KENNUNG.match(str(s.get("step_id") or "")) else f"s{nr}")
-        for nr, s in enumerate(baum.get("schritte") or [], start=1) if isinstance(s, dict)]
-    return out
+    return {
+        "zeile": _zeile_ohne_text(baum.get("zeile") or {}),
+        "plan": ({"id": _undurchsichtig(plan.get("id")), "ok": plan.get("ok"),
+                  "hop_count": plan.get("hop_count"), "ts": plan.get("ts")} if isinstance(plan, dict) else None),
+        "schritte": [
+            {"step_id": f"s{nr}", "capability": s.get("capability"), "target": s.get("target"),
+             "ok": s.get("ok"), "elapsed_s": s.get("elapsed_s"),
+             "werkzeuge": [{k: w.get(k) for k in _WERKZEUG_SICHER}
+                           for w in (s.get("werkzeuge") or []) if isinstance(w, dict)]}
+            for nr, s in enumerate((x for x in (baum.get("schritte") or []) if isinstance(x, dict)), start=1)],
+        "bereichs_spur": None,
+        "text_ausgeblendet": True,
+    }
 
 
 @router.get("/api/decision_graph/satz/{trace_id}")
 async def decision_graph_satz(request: Request, trace_id: str):
     """Ein Satz mit seinem Baum (Entscheidung, Plan, Schritte, Werkzeugaufrufe) fuer die flache
     Ansicht. 400 bei einer Kennung in falscher Form, 404 wenn unbekannt, 503 bei einem Fehler."""
-    if not _SPUR_FORM.match(trace_id or ""):
+    if not _SPUR_FORM.fullmatch(trace_id or ""):
         return JSONResponse({"error": "Kennung in falscher Form"}, status_code=400)
     dg = getattr(request.app.state, "decision_graph", None)
     if dg is None:

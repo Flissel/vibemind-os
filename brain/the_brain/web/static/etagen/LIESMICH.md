@@ -29,5 +29,7 @@ Die Ansicht nimmt diesen Weg, wenn er passt. Ältere Sätze ohne Protokoll zeigt
   Die Ansicht lädt selbst; `/api/decision_graph/query` braucht sie nicht mehr.
 - Auffrischen nur in Stufe 1 und nur bei sichtbarer Seite: alle 15 s bis sechs Stunden, sonst alle 60 s.
 - Die Zeile in der Leiste sagt, wie viele Sätze gezeigt werden und wie viele fehlen
-  (`EtagenLogik.zaehlText`). Scheitert die Abfrage, steht das dort; alte Daten bleiben sichtbar.
+  (`EtagenLogik.zaehlText`). Scheitert die Abfrage, steht die Meldung anstelle der Ansicht; alte
+  Daten bleiben nicht unter einer neuen Beschriftung stehen. Eine Antwort für ein inzwischen
+  abgewähltes Zeitfenster wird verworfen.
 - Satzanfang und Rückmeldung kommen nur in die lokale Ansicht (`_ansicht_darf_text`).
