@@ -54,3 +54,68 @@ def test_unbekannter_zustand_und_schalter(monkeypatch: pytest.MonkeyPatch) -> No
     assert ablage.an() is False
     monkeypatch.setenv("CODING_CUSTOM_AN", "ja")
     assert ablage.an() is True
+
+
+def test_lesefehler_bricht_das_aendern_ab_und_laesst_die_datei(_datei: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    ablage.setzen("notizen", titel="Notizen", port=6201, zustand="laeuft")
+    alt = _datei.read_text(encoding="utf-8")
+    echt = Path.read_text
+
+    def gesperrt(self: Path, *a: object, **k: object) -> str:
+        if self == _datei:
+            raise PermissionError("geteilt")
+        return echt(self, *a, **k)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(Path, "read_text", gesperrt)
+    assert ablage.lesen() == []
+    with pytest.raises(OSError):
+        ablage.setzen("zweiter", titel="Zwei")
+    with pytest.raises(OSError):
+        ablage.loeschen("notizen")
+    monkeypatch.setattr(Path, "read_text", echt)
+    assert _datei.read_text(encoding="utf-8") == alt
+    assert not list(_datei.parent.glob("*.kaputt*"))
+
+
+def test_sicherung_wird_nie_ueberschrieben(_datei: Path) -> None:
+    _datei.write_text("{eins", encoding="utf-8")
+    ablage.setzen("a_space", titel="A")
+    _datei.write_text("{zwei", encoding="utf-8")
+    ablage.setzen("b_space", titel="B")
+    _datei.write_text("[3]", encoding="utf-8")
+    ablage.setzen("c_space", titel="C")
+    ordner = _datei.parent
+    assert (ordner / "custom-spaces.json.kaputt").read_text(encoding="utf-8") == "{eins"
+    assert (ordner / "custom-spaces.json.kaputt.1").read_text(encoding="utf-8") == "{zwei"
+    assert (ordner / "custom-spaces.json.kaputt.2").read_text(encoding="utf-8") == "[3]"
+
+
+def test_ersetzen_wiederholt_bei_permissionerror(_datei: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import os
+    monkeypatch.setattr(ablage, "_pause", lambda: None)
+    echt = os.replace
+    aufrufe = []
+
+    def zweimal_fehl(a: object, b: object) -> None:
+        aufrufe.append(1)
+        if len(aufrufe) <= 2:
+            raise PermissionError("offen")
+        echt(a, b)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(ablage.os, "replace", zweimal_fehl)
+    ablage.setzen("notizen", titel="Notizen")
+    assert len(aufrufe) == 3
+    assert [e["kennung"] for e in ablage.lesen()] == ["notizen"]
+    assert not list(_datei.parent.glob("*.tmp"))
+
+
+def test_ersetzen_scheitert_ohne_tmp_zu_hinterlassen(_datei: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(ablage, "_pause", lambda: None)
+
+    def immer_fehl(a: object, b: object) -> None:
+        raise PermissionError("offen")
+
+    monkeypatch.setattr(ablage.os, "replace", immer_fehl)
+    with pytest.raises(PermissionError):
+        ablage.setzen("notizen", titel="Notizen")
+    assert not list(_datei.parent.glob("*.tmp"))

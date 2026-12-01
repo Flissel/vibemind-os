@@ -17,6 +17,7 @@ import json
 import os
 import shutil
 import threading
+import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -32,7 +33,14 @@ PLATZ_AUSSEHEN = {
 }
 _WAHR = ("1", "true", "ja", "an")
 
+ERSETZEN_VERSUCHE = 5
+ERSETZEN_PAUSE_S = 0.1
+
 _sperre = threading.Lock()
+
+
+def _pause() -> None:
+    time.sleep(ERSETZEN_PAUSE_S)
 
 
 def an() -> bool:
@@ -54,13 +62,14 @@ def app_id(kennung: str) -> str:
 
 
 def _lesen_roh() -> Optional[List[Dict[str, Any]]]:
-    """Liste unter ``spaces``; ``None`` heisst: Datei fehlt nicht, ist aber kaputt. Fehlt sie, ``[]``."""
-    pfad = datei()
+    """Liste unter ``spaces``; fehlt die Datei, ``[]``; ist der gelesene Inhalt ungueltig, ``None``.
+
+    Ein Lesefehler (``OSError``, z. B. gesperrte Datei) wird nicht verschluckt, sondern weitergereicht."""
     try:
-        text = pfad.read_text(encoding="utf-8")
+        text = datei().read_text(encoding="utf-8")
     except FileNotFoundError:
         return []
-    except (OSError, ValueError):
+    except UnicodeDecodeError:
         return None
     try:
         roh = json.loads(text)
@@ -72,8 +81,11 @@ def _lesen_roh() -> Optional[List[Dict[str, Any]]]:
 
 
 def lesen() -> List[Dict[str, Any]]:
-    """Alle Eintraege; fehlende oder kaputte Datei ergibt ``[]``."""
-    return _lesen_roh() or []
+    """Alle Eintraege; fehlende, kaputte oder nicht lesbare Datei ergibt ``[]`` (nur zur Anzeige)."""
+    try:
+        return _lesen_roh() or []
+    except OSError:
+        return []
 
 
 def eintrag(kennung: str) -> Optional[Dict[str, Any]]:
@@ -116,20 +128,42 @@ def _schreiben(eintraege: List[Dict[str, Any]]) -> None:
     inhalt = {"version": VERSION, "spaces": eintraege, "app": fuer_app(eintraege)}
     tmp = pfad.with_name(pfad.name + ".tmp")
     tmp.write_text(json.dumps(inhalt, ensure_ascii=False, indent=2), encoding="utf-8")
-    os.replace(tmp, pfad)
+    try:
+        for versuch in range(ERSETZEN_VERSUCHE):
+            try:
+                os.replace(tmp, pfad)
+                return
+            except PermissionError:
+                if versuch == ERSETZEN_VERSUCHE - 1:
+                    raise
+                _pause()
+    except BaseException:
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+        raise
+
+
+def _sicherung_pfad(pfad: Path) -> Path:
+    """Erster freier Name: ``.kaputt``, ``.kaputt.1``, ``.kaputt.2`` ... (nie eine vorhandene Sicherung)."""
+    ziel = pfad.with_name(pfad.name + ".kaputt")
+    n = 0
+    while ziel.exists():
+        n += 1
+        ziel = pfad.with_name("%s.kaputt.%d" % (pfad.name, n))
+    return ziel
 
 
 def _aenderbar() -> List[Dict[str, Any]]:
-    """Eintraege fuer ein Aendern; eine vorhandene kaputte Datei wird vorher nach ``.kaputt`` kopiert."""
+    """Eintraege fuer ein Aendern. Ein Lesefehler bricht ab (``OSError``). Nur gelesener, ungueltiger
+    Inhalt wird vorher gesichert; scheitert die Sicherung, bricht das Aendern ebenfalls ab."""
     eintraege = _lesen_roh()
     if eintraege is not None:
         return eintraege
     pfad = datei()
-    try:
-        if pfad.read_text(encoding="utf-8").strip():
-            shutil.copyfile(pfad, pfad.with_name(pfad.name + ".kaputt"))
-    except (OSError, ValueError):
-        pass
+    if pfad.read_bytes().strip():
+        shutil.copyfile(pfad, _sicherung_pfad(pfad))
     return []
 
 
