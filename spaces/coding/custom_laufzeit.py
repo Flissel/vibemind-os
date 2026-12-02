@@ -57,6 +57,8 @@ class LaufzeitFehler(Exception):
 def _kennung(kennung: str) -> str:
     if not isinstance(kennung, str) or not KENNUNG_STRENG.fullmatch(kennung):
         raise LaufzeitFehler("Die Kennung des Space ist ungültig.")
+    if kennung.endswith("_") or "__" in kennung:   # kein gueltiger Abbildname (``kennung()`` macht solche nie)
+        raise LaufzeitFehler("Die Kennung des Space ist ungültig: kein Unterstrich am Ende und kein doppelter.")
     return kennung
 
 
