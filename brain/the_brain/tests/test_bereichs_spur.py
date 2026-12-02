@@ -687,3 +687,56 @@ def test_bei_vielen_ideen_aenderungen_stimmt_die_gesamtzahl():
              for i in range(70)]
     s = bs.aus_ideen("ideen_1700000000000", viele)
     assert len(s["schritte"]) == 60 and s["schritte_gesamt"] == 70
+
+
+# ── Herkunft und MiroFish-Schritte ───────────────────────────────────────────────────────
+
+def test_herkunft_je_quelle():
+    s = lambda q, schritte: bs.spur(auftrag_id="a-1", bereich="x", agent="y", stand="fertig", quelle=q, schritte=schritte)
+    assert bs.herkunft(s("coding_dienst", [])) == "beobachtet"
+    assert bs.herkunft(s("mirofish_dienst", [{"nr": 1, "art": "rolle 1"}])) == "beobachtet"
+    assert bs.herkunft(s("desktop_aufgabenbuch", [])) == "aufgezeichnet"
+    assert bs.herkunft(s("ideen_aenderungen", [])) == "aufgezeichnet"
+    assert bs.herkunft(s("coding_dienst", None)) == "nicht_gemeldet"
+    assert bs.herkunft(None) == "nicht_gemeldet"
+    assert bs.herkunft_aus("coding_dienst", None) == "nicht_gemeldet"
+    assert bs.herkunft_aus(None, True) == "aufgezeichnet"
+
+
+def test_mirofish_rollen_wie_im_modul():
+    from core import ideen_bewertung_mirofish as m
+    assert bs.MIROFISH_ROLLEN == m.ROLLEN
+
+
+@pytest.mark.parametrize("sicht, arten, oks", [
+    ({"status": "pending"}, [], []),
+    ({"status": "processing", "message": "Rolle 2 von 5 fertig"}, ["rolle 1", "rolle 2", "rolle 3"], [True, True, None]),
+    ({"status": "completed"}, ["rolle 1", "rolle 2", "rolle 3", "rolle 4", "rolle 5"], [True] * 5),
+    ({"status": "failed", "message": "Rolle 1 von 5"}, ["rolle 1", "rolle 2"], [True, False]),
+    ({"status": "failed", "error": "erfundener Fehler"}, ["rolle 1"], [False]),
+])
+def test_mirofish_schritte(sicht, arten, oks):
+    schritte = bs.mirofish_schritte(sicht)
+    assert [s["art"] for s in schritte] == arten and [s["ok"] for s in schritte] == oks
+    assert [s["nr"] for s in schritte] == list(range(1, len(arten) + 1))
+
+
+def test_mirofish_aufrufe_als_letzter_schritt_nur_als_zahl():
+    schritte = bs.mirofish_schritte({"status": "completed", "aufrufe": 7})
+    assert schritte[-1] == bs.schritt(6, "aufrufe", meldung="7 Abo-Aufrufe")
+
+
+def test_mirofish_text_landet_nie_in_der_spur():
+    sicht = {"status": "processing", "message": "Rolle 9 von 5 GEHEIMER-INHALT", "error": "GEHEIMER-INHALT"}
+    schritte = bs.mirofish_schritte(sicht)
+    assert "GEHEIMER" not in repr(schritte)
+    assert len([s for s in schritte if s["art"].startswith("rolle")]) <= bs.MIROFISH_ROLLEN
+
+
+@pytest.mark.parametrize("sicht", [None, "x", {}, {"status": "unbekannt"}])
+def test_mirofish_schritte_ohne_brauchbaren_stand(sicht):
+    assert bs.mirofish_schritte(sicht) is None
+
+
+def test_mirofish_processing_mit_unlesbarer_meldung_beginnt_bei_rolle_1():
+    assert bs.mirofish_schritte({"status": "processing", "message": 5}) == [bs.schritt(1, "rolle 1")]

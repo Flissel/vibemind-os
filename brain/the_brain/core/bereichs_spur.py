@@ -12,6 +12,9 @@ dafuer sein eigenes Format oder gar keines. Dieses Modul ist das eine gemeinsame
 ``schritte`` ist ``None``, wenn der Bereich keine gemeldet hat ("nicht gemeldet"), und eine
 leere Liste, wenn es keine gab. Das ist nicht dasselbe, und die Ansicht sagt es verschieden.
 
+Die Herkunft der Schritte hat drei Werte: "beobachtet" (wir haben sie am laufenden Dienst gesehen:
+Coding, MiroFish), "aufgezeichnet" (der Bereich hat sie selbst mitgeschrieben) und "nicht_gemeldet".
+
 Nie in die Spur gehoeren: Eingaben und Ergebnisse einzelner Werkzeugaufrufe, was am Desktop
 getippt oder angeklickt wurde, der Inhalt geaenderter Ideen, Dateinamen und Befehle aus Coding.
 Die Bauer unten lesen diese Felder gar nicht erst.
@@ -21,12 +24,17 @@ fertige Spur an den Entscheidungsgraphen weiter, ohne den Aufrufer aufzuhalten. 
 """
 from __future__ import annotations
 
+import re
 import time
 from datetime import datetime
 from typing import Any, Dict, List, Optional
 
 STAENDE = ("offen", "laeuft", "fertig", "gescheitert")
-QUELLEN = ("auftragstabelle", "desktop_aufgabenbuch", "coding_dienst", "ideen_aenderungen")
+QUELLEN = ("auftragstabelle", "desktop_aufgabenbuch", "coding_dienst", "ideen_aenderungen",
+           "mirofish_dienst")
+HERKUNFT = ("beobachtet", "aufgezeichnet", "nicht_gemeldet")
+_BEOBACHTET = ("coding_dienst", "mirofish_dienst")
+MIROFISH_ROLLEN = 5   # wie ROLLEN in core/ideen_bewertung_mirofish.py (ein Test haelt beide gleich)
 MAX_SCHRITTE = 60
 MAX_MELDUNG = 200
 MAX_ERGEBNIS = 600
@@ -236,6 +244,54 @@ def coding_schritte(stand: Any, aufgaben: Any) -> Optional[List[Dict[str, Any]]]
                                         f"Aufgaben fertig, {fehl} fehlgeschlagen"))
     return schritte
 
+
+# ── Aus der Bewertung durch MiroFish (GET /api/bubble/evaluate/<id>, Feld data) ───────────
+
+_ROLLE_VON = re.compile(r"Rolle (\d+) von (\d+)")
+MAX_AUFRUFE = 50
+
+
+def mirofish_schritte(sicht: Any) -> Optional[List[Dict[str, Any]]]:
+    """Je Rolle der Bewertung ein Schritt (``rolle 1`` ... ``rolle 5``). Gelesen werden nur der
+    Status und die Rollenzahl aus der Meldung ("Rolle k von 5"); Text aus ``message`` oder
+    ``error`` wird nie uebernommen. Eine ganze Zahl ``aufrufe`` (0 bis 50) kommt als letzter
+    Schritt dazu, nur als Zahl. ``None`` ohne brauchbaren Stand, ``[]`` bei "pending"."""
+    if not isinstance(sicht, dict):
+        return None
+    status = sicht.get("status")
+    if status not in ("pending", "processing", "completed", "failed"):
+        return None
+    schritte: List[Dict[str, Any]] = []
+    if status != "pending":
+        k = 0
+        treffer = _ROLLE_VON.search(sicht["message"]) if isinstance(sicht.get("message"), str) else None
+        if treffer and int(treffer.group(2)) == MIROFISH_ROLLEN:
+            k = max(0, min(MIROFISH_ROLLEN, int(treffer.group(1))))
+        if status == "completed":
+            k = MIROFISH_ROLLEN
+        for nr in range(1, k + 1):
+            schritte.append(schritt(nr, f"rolle {nr}", ok=True))
+        if k < MIROFISH_ROLLEN and status != "completed":
+            schritte.append(schritt(k + 1, f"rolle {k + 1}", ok=False if status == "failed" else None))
+    n = sicht.get("aufrufe")
+    if isinstance(n, int) and not isinstance(n, bool) and 0 <= n <= MAX_AUFRUFE:
+        schritte.append(schritt(len(schritte) + 1, "aufrufe", meldung=f"{n} Abo-Aufrufe"))
+    return schritte
+
+
+def herkunft_aus(quelle: Any, gemeldet: Any) -> str:
+    """Die Herkunft der Schritte aus Quelle und "schritte gemeldet" (einer Graphzeile)."""
+    if gemeldet is not True:
+        return "nicht_gemeldet"
+    return "beobachtet" if quelle in _BEOBACHTET else "aufgezeichnet"
+
+
+def herkunft(spur: Any) -> str:
+    """Die Herkunft der Schritte einer Spur: beobachtet, aufgezeichnet oder nicht_gemeldet.
+    Wirft nie (kein dict heisst nicht gemeldet)."""
+    if not isinstance(spur, dict):
+        return "nicht_gemeldet"
+    return herkunft_aus(spur.get("quelle"), isinstance(spur.get("schritte"), list))
 
 # ── Aus dem Aenderungsprotokoll der Ideen (Tabelle ideen_aenderungen) ─────────────────────
 
