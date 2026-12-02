@@ -6,13 +6,15 @@ Ein Space dieser Form besteht aus einer Seite (``public/index.html``), einem kle
 
 - ``kennung``: macht aus einem Titel eine gueltige Kennung des Spaces;
 - ``vertrag_pruefen`` / ``vertrag_lesen``: der Vertrag ist ein JSON-Objekt mit Kennung,
-  Beschreibung, genau einem Prefix ``custom.<kennung>.`` und 1 bis 30 Capabilities;
+  Beschreibung, genau einem Prefix ``custom.<kennung>.`` und 1 bis 30 Capabilities; jede Capability
+  hat ``methode``, ``pfad`` und optional ``parameter`` (das Format, das das Gehirn liest; die Regeln
+  hier sind mindestens so streng wie dort);
 - ``seite_pruefen``: die Seite hat einen Titel, ruft keine fremde Adresse auf, und der Server
   bindet an ``process.env.HOST``. Die Suche nach fremden Adressen ist eine Heuristik, keine
   Sicherheitsgrenze: sie sucht http://, https:// und // in src, href, action, fetch und url();
   ein gewoehnlicher Link nach aussen zaehlt als fremde Adresse, zur Laufzeit gebaute Adressen
   findet sie nicht;
-- ``lesende_wege``: Pfade der lesenden Capabilities, die ohne Platzhalter aufrufbar sind.
+- ``lesende_wege``: Pfade (``pfad``) der lesenden Capabilities, die ohne Platzhalter aufrufbar sind.
 
 Reines Modul: keine Prozesse, kein Netz, nur Standardbibliothek. Jede Pruefung liefert eine
 Liste deutscher Saetze; leer heisst gueltig.
@@ -34,9 +36,16 @@ KENNUNG = re.compile(r"^[a-z][a-z0-9_]{2,30}$")
 # (ein Zeilenumbruch am Ende passt so nie).
 KENNUNG_STRENG = re.compile(r"[a-z][a-z0-9_]{2,30}")
 MARKE_STRENG = re.compile(r"v[0-9]{1,4}")
-_VERB = re.compile(r"^[a-z][a-z0-9_]{1,40}$")
-_WEG = re.compile(r"^(GET|POST|PUT|PATCH|DELETE) (/api/[A-Za-z0-9_\-/{}.]*)$")
+# Spiegel der Regeln des Gehirns (brain/the_brain/core/custom_spaces.py); beim Wort eine Spur strenger.
+_VERB = re.compile(r"[a-z][a-z0-9_]{1,30}")
+_PARAMETER_NAME = re.compile(r"[a-z][a-z0-9_]{0,30}")
+_PFAD = re.compile(r"/api(?:/[a-z0-9_-]+|/\{[a-z][a-z0-9_]{0,30}\})+")
+_PLATZHALTER = re.compile(r"\{([a-z][a-z0-9_]{0,30})\}")
+METHODEN = ("GET", "POST", "PUT", "PATCH", "DELETE")
+TYPEN = ("string", "integer", "number", "boolean")
 _MAX_CAPABILITIES = 30
+_MAX_PARAMETER = 10
+_MAX_PFAD = 200
 _MAX_BESCHREIBUNG = 200
 
 _UMLAUTE = {"ä": "ae", "ö": "oe", "ü": "ue", "ß": "ss"}
@@ -68,6 +77,37 @@ def prefix(kennung_: str) -> str:
     return f"custom.{kennung_}."
 
 
+def _parameter_pruefen(eintrag: Dict[str, Any], bezeichnung: str) -> Tuple[List[str], Dict[str, Dict[str, Any]]]:
+    """Gruende und die Parameter nach Namen (nur die benannten) einer Capability."""
+    roh = eintrag.get("parameter")
+    if roh is None:
+        return [], {}
+    if not isinstance(roh, list):
+        return [f"{bezeichnung}: parameter muss eine Liste sein."], {}
+    gruende: List[str] = []
+    if len(roh) > _MAX_PARAMETER:
+        gruende.append(f"{bezeichnung}: höchstens {_MAX_PARAMETER} Parameter erlaubt.")
+    je_name: Dict[str, Dict[str, Any]] = {}
+    for p in roh:
+        if not isinstance(p, dict):
+            gruende.append(f"{bezeichnung}: Ein Parameter ist kein Objekt.")
+            continue
+        name = p.get("name")
+        if not isinstance(name, str) or not _PARAMETER_NAME.fullmatch(name):
+            gruende.append(f"{bezeichnung}: Ein Parametername ist ungültig (Kleinbuchstaben, Ziffern, Unterstrich, "
+                           "beginnt mit einem Buchstaben, höchstens 31 Zeichen).")
+            continue
+        if name in je_name:
+            gruende.append(f"{bezeichnung}: Der Parameter {name} steht doppelt.")
+            continue
+        if p.get("typ") not in TYPEN:
+            gruende.append(f"{bezeichnung}: Der Parameter {name} braucht einen typ aus {', '.join(TYPEN)}.")
+        if not isinstance(p.get("pflicht"), bool):
+            gruende.append(f"{bezeichnung}: pflicht des Parameters {name} muss true oder false sein.")
+        je_name[name] = p
+    return gruende, je_name
+
+
 def _capability_pruefen(eintrag: Any, nr: int, pre: str) -> List[str]:
     gruende: List[str] = []
     if not isinstance(eintrag, dict):
@@ -79,20 +119,39 @@ def _capability_pruefen(eintrag: Any, nr: int, pre: str) -> List[str]:
     elif not name.startswith(pre):
         gruende.append(f"Der Name {name} beginnt nicht mit {pre}")
     elif not _VERB.fullmatch(name[len(pre):]):
-        gruende.append(f"Der Name {name} hat kein gueltiges Verb nach {pre} (Kleinbuchstaben, Ziffern, Unterstrich).")
+        gruende.append(f"Der Name {name} hat kein gültiges Wort nach {pre} "
+                       "(2 bis 31 Zeichen: Kleinbuchstaben, Ziffern, Unterstrich, beginnt mit einem Buchstaben).")
     writes = eintrag.get("writes")
     if not isinstance(writes, bool):
         gruende.append(f"{bezeichnung}: writes muss true oder false sein.")
-    weg = eintrag.get("weg")
-    treffer = _WEG.fullmatch(weg) if isinstance(weg, str) else None
-    if treffer is None:
-        gruende.append(f"{bezeichnung}: Der Weg muss die Form 'GET /api/...' haben (Methode und Pfad unter /api/).")
+    methode, pfad = eintrag.get("methode"), eintrag.get("pfad")
+    if "weg" in eintrag and methode is None and pfad is None:
+        gruende.append(f"{bezeichnung}: Der Vertrag muss methode und pfad statt weg benutzen "
+                       '(z. B. "methode": "GET", "pfad": "/api/notizen").')
+        return gruende
+    if methode not in METHODEN:
+        gruende.append(f"{bezeichnung}: methode muss eine von {', '.join(METHODEN)} sein.")
     elif isinstance(writes, bool):
-        methode = treffer.group(1)
         if not writes and methode != "GET":
             gruende.append(f"{bezeichnung} ist lesend (writes false) und braucht die Methode GET, nicht {methode}.")
         if writes and methode == "GET":
             gruende.append(f"{bezeichnung} ist schreibend (writes true) und darf nicht die Methode GET haben.")
+    parameter_gruende, je_name = _parameter_pruefen(eintrag, bezeichnung)
+    gruende.extend(parameter_gruende)
+    if not isinstance(pfad, str) or len(pfad) > _MAX_PFAD or not _PFAD.fullmatch(pfad):
+        gruende.append(f"{bezeichnung}: pfad muss die Form /api/... haben (Kleinbuchstaben, Ziffern, _ und -, "
+                       f"Platzhalter als {{name}}, höchstens {_MAX_PFAD} Zeichen).")
+        return gruende
+    plaetze = _PLATZHALTER.findall(pfad)
+    for platz in sorted(set(plaetze)):
+        if plaetze.count(platz) > 1:
+            gruende.append(f"{bezeichnung}: Der Platzhalter {{{platz}}} steht mehrfach im pfad.")
+        p = je_name.get(platz)
+        if p is None:
+            gruende.append(f"{bezeichnung}: Zum Platzhalter {{{platz}}} fehlt ein Parameter mit demselben Namen.")
+        elif p.get("pflicht") is not True or p.get("typ") not in ("string", "integer"):
+            gruende.append(f"{bezeichnung}: Der Parameter {platz} zum Platzhalter muss pflicht true und "
+                           "typ string oder integer haben.")
     return gruende
 
 
@@ -127,12 +186,26 @@ def vertrag_pruefen(daten: Any, kennung_: str) -> List[str]:
                 if name in gesehen:
                     gruende.append(f"Die Capability {name} steht doppelt im Vertrag.")
                 gesehen.add(name)
-            weg = eintrag.get("weg") if isinstance(eintrag, dict) else None
-            if isinstance(weg, str) and _WEG.fullmatch(weg):
-                if weg in wege:
-                    gruende.append(f"Der Weg {weg} steht doppelt im Vertrag.")
-                wege.add(weg)
+            methode = eintrag.get("methode") if isinstance(eintrag, dict) else None
+            pfad = eintrag.get("pfad") if isinstance(eintrag, dict) else None
+            if methode in METHODEN and isinstance(pfad, str) and len(pfad) <= _MAX_PFAD and _PFAD.fullmatch(pfad):
+                if (methode, pfad) in wege:
+                    gruende.append(f"Der Weg {methode} {pfad} steht doppelt im Vertrag.")
+                wege.add((methode, pfad))
     return gruende
+
+
+def faehigkeiten_normalisiert(vertrag: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """Die Capabilities eines gueltigen Vertrags in der Form der Liste fuer das Gehirn: je Eintrag nur
+    name, writes, methode, pfad und parameter (name, typ, pflicht). Nie die Beschreibung."""
+    out: List[Dict[str, Any]] = []
+    for e in vertrag.get("capabilities") or []:
+        out.append({
+            "name": e["name"], "writes": e["writes"], "methode": e["methode"], "pfad": e["pfad"],
+            "parameter": [{"name": p["name"], "typ": p["typ"], "pflicht": p["pflicht"]}
+                          for p in e.get("parameter") or []],
+        })
+    return out
 
 
 def vertrag_lesen(ziel: Path) -> Tuple[Optional[Dict[str, Any]], List[str]]:
@@ -196,15 +269,12 @@ def seite_pruefen(ziel: Path) -> List[str]:
 
 
 def lesende_wege(vertrag: Dict[str, Any]) -> List[str]:
-    """Pfade der lesenden Capabilities, die ohne Platzhalter (``{``, ``:``) aufrufbar sind."""
+    """Pfade der lesenden Capabilities (GET), die ohne Platzhalter aufrufbar sind."""
     wege: List[str] = []
     for eintrag in vertrag.get("capabilities", []):
-        if not isinstance(eintrag, dict) or eintrag.get("writes") is not False:
+        if not isinstance(eintrag, dict) or eintrag.get("writes") is not False or eintrag.get("methode") != "GET":
             continue
-        weg = eintrag.get("weg")
-        if not isinstance(weg, str) or "{" in weg or ":" in weg:
-            continue
-        teile = weg.split(" ", 1)
-        if len(teile) == 2:
-            wege.append(teile[1])
+        pfad = eintrag.get("pfad")
+        if isinstance(pfad, str) and "{" not in pfad:
+            wege.append(pfad)
     return wege
