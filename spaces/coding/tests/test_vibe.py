@@ -522,3 +522,46 @@ def test_rueckgaengig_vermerkt_ungeprueft_auch_wenn_der_verlauf_nicht_schreibbar
     with pytest.raises(OSError):
         vibe.rueckgaengig("c-test-0001", paar["commit"])
     assert _gespeichert()["pruefung"]["zustand"] == "nicht_geprueft" and not vibe._sperre.locked()
+
+
+def _rueckgaengig_vorbereiten(monkeypatch: pytest.MonkeyPatch) -> tuple[Path, Dict[str, Any], List[Any]]:
+    """Ein fertiger Zug, danach wird jedes Spiegeln auf die VM mitgeschrieben."""
+    from spaces.coding import vorschau
+
+    out = _geprueft_fertig()
+    paar = vibe.zug("c-test-0001", "Leg neu.txt an", _schreibt("neu.txt"), befehl=lambda *_: {})
+    monkeypatch.setenv("CODING_VORSCHAU_VM", "vm-test")
+    gespiegelt: List[Any] = []
+    monkeypatch.setattr(vorschau, "spiegeln",
+                        lambda auftrag_id, dateien=None, ausfuehren=None: gespiegelt.append(dateien) or {"gespiegelt": True})
+    return out, paar, gespiegelt
+
+
+def test_rueckgaengig_lehnt_ab_solange_der_lauf_baut(monkeypatch: pytest.MonkeyPatch) -> None:
+    out, paar, gespiegelt = _rueckgaengig_vorbereiten(monkeypatch)
+    (out / engine_huelle.STATUS_DATEI).unlink()
+    (out / engine_huelle.LAUF_DATEI).write_bytes(b"{}")
+    assert _gespeichert()["zustand"] == pipeline.LAEUFT
+    vorher = _gespeichert()["pruefung"]
+    log = _log(out)
+
+    with pytest.raises(vibe.VibeFehler, match="Der Lauf baut noch. Rückgängig geht, wenn er fertig ist."):
+        vibe.rueckgaengig("c-test-0001", paar["commit"])
+    assert (out / "neu.txt").exists() and _log(out) == log and gespiegelt == []
+    assert _gespeichert()["pruefung"] == vorher and not vibe._sperre.locked()
+
+
+@pytest.mark.parametrize("zustand", ["wartet_auf_sandbox", "in_pruefung", "in_reparatur"])
+def test_rueckgaengig_lehnt_ab_solange_die_pruefschleife_laeuft(monkeypatch: pytest.MonkeyPatch, zustand: str) -> None:
+    out, paar, gespiegelt = _rueckgaengig_vorbereiten(monkeypatch)
+    laeuft = {"zustand": zustand, "runde": 1, "runden": [], "satz": ""}
+    datei = pipeline.auftragsordner() / "c-test-0001.json"
+    daten = json.loads(datei.read_text(encoding="utf-8"))
+    daten["pruefung"] = dict(laeuft)
+    datei.write_text(json.dumps(daten), encoding="utf-8")
+    log = _log(out)
+
+    with pytest.raises(vibe.VibeFehler, match="Die Prüfschleife läuft noch. Rückgängig geht, wenn sie fertig ist."):
+        vibe.rueckgaengig("c-test-0001", paar["commit"])
+    assert (out / "neu.txt").exists() and _log(out) == log and gespiegelt == []
+    assert _gespeichert()["pruefung"] == laeuft and not vibe._sperre.locked()

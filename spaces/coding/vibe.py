@@ -349,6 +349,13 @@ def rueckgaengig(auftrag_id: str, commit: str) -> Dict[str, Any]:
 
 def _rueckgaengig(auftrag_id: str, commit: str) -> Dict[str, Any]:
     auftrag = pipeline._laden(auftrag_id)
+    # Wie beim Zug: waehrend Lauf oder Pruefschleife darf sich der Code nicht aendern, sonst wird
+    # ungetesteter Code spaeter befoerdert (der Vermerk "ungeprueft" schweigt, solange die Schleife laeuft).
+    # Die Schleife zuerst: bei Engine-Auftraegen steht der Auftrag waehrenddessen ohnehin auf "laeuft".
+    if (auftrag.get("pruefung") or {}).get("zustand") in _SCHLEIFE_LAEUFT:
+        raise VibeFehler("Die Prüfschleife läuft noch. Rückgängig geht, wenn sie fertig ist.")
+    if auftrag.get("zustand") in (pipeline.LAEUFT, pipeline.WARTET):
+        raise VibeFehler("Der Lauf baut noch. Rückgängig geht, wenn er fertig ist.")
     o = ordner(auftrag)
     log = _git(o, "log", "-1", "--format=%s", commit)
     nachricht = log.stdout.strip() if log.returncode == 0 else ""
