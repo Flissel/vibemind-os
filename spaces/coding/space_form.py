@@ -72,6 +72,14 @@ def kennung(titel: str) -> str:
     return text[:31].rstrip("_")
 
 
+def kennung_fuer_abbild(kennung_: Any) -> bool:
+    """Taugt die Kennung als Name eines Custom Space auf der VM? ``KENNUNG_STRENG`` und dazu kein Unterstrich am
+    Ende und kein doppelter (sonst kein gueltiger Abbildname; ``kennung()`` macht solche nie). Die eine Regel fuer
+    die Befoerderung und die Laufzeit."""
+    return (isinstance(kennung_, str) and KENNUNG_STRENG.fullmatch(kennung_) is not None
+            and not kennung_.endswith("_") and "__" not in kennung_)
+
+
 def prefix(kennung_: str) -> str:
     """Der eine erlaubte Prefix des Spaces."""
     return f"custom.{kennung_}."

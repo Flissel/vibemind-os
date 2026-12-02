@@ -85,7 +85,7 @@ def befoerderbar(sicht: Dict[str, Any]) -> Optional[str]:
     if sicht.get("form") != space_form.FORM:
         return "Nur ein Auftrag in der Space-Form lässt sich befördern."
     kennung = sicht.get("space_kennung")
-    if not isinstance(kennung, str) or not space_form.KENNUNG_STRENG.fullmatch(kennung):
+    if not space_form.kennung_fuer_abbild(kennung):   # dieselbe Regel wie die Laufzeit, vor dem Belegen eines Platzes
         return "Der Auftrag hat keine gültige Kennung für den Space."
     abnahme = sicht.get("abnahme")
     if not isinstance(abnahme, dict) or abnahme.get("zustand") != "fertig":

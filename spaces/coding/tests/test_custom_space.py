@@ -8,7 +8,7 @@ from typing import Any, Callable, Dict, List, Optional
 
 import pytest
 
-from spaces.coding import abnahme, custom_ablage, custom_gitea, custom_laufzeit, custom_space, engine_huelle, pipeline
+from spaces.coding import abnahme, custom_ablage, custom_gitea, custom_laufzeit, custom_space, engine_huelle, pipeline, space_form
 
 ID = "c-custom-0001"
 
@@ -122,6 +122,18 @@ def test_befoerderbar_wirft_bei_fehlenden_schluesseln_nicht() -> None:
 def test_kennung_mit_zeilenumbruch_ist_nicht_befoerderbar(auftrag) -> None:
     sicht = dict(pipeline.stand(auftrag), space_kennung="notizen\n")
     assert "Kennung" in str(custom_space.befoerderbar(sicht))
+
+
+@pytest.mark.parametrize("kennung", ["notizen_", "meine__notizen", "a__"])
+def test_kennung_ohne_gueltigen_abbildnamen_wird_vor_dem_platz_abgelehnt(auftrag_mit, schritte, kennung) -> None:
+    """Wie ``custom_laufzeit._kennung``: kein Unterstrich am Ende und kein doppelter, sonst scheitert es erst auf
+    der VM - nachdem schon ein Platz belegt ist."""
+    with pytest.raises(custom_space.CustomFehler, match="Kennung"):
+        custom_space.befoerdern(auftrag_mit(space_kennung=kennung), im_hintergrund=False, schritte=schritte)
+    assert schritte.gesehen == [] and custom_ablage.lesen() == []
+    assert space_form.kennung_fuer_abbild(kennung) is False
+    with pytest.raises(custom_laufzeit.LaufzeitFehler):
+        custom_laufzeit._kennung(kennung)
 
 
 def test_gruener_weg_endet_laufend_mit_url_und_marke(auftrag, schritte) -> None:
