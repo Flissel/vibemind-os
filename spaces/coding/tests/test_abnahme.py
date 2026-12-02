@@ -277,9 +277,12 @@ module.exports = { createServer };
 if (require.main === module) createServer().listen(Number(process.env.PORT) || 3000, process.env.HOST || '127.0.0.1');
 """
 VERTRAG_GUT = {"id": "notizen", "description": "Notizen", "prefixes": ["custom.notizen."],
-               "capabilities": [{"name": "custom.notizen.liste", "writes": False, "weg": "GET /api/notizen"},
-                                {"name": "custom.notizen.zeigen", "writes": False, "weg": "GET /api/notizen/{id}"},
-                                {"name": "custom.notizen.anlegen", "writes": True, "weg": "POST /api/notizen"}]}
+               "capabilities": [
+                   {"name": "custom.notizen.liste", "writes": False, "methode": "GET", "pfad": "/api/notizen"},
+                   {"name": "custom.notizen.zeigen", "writes": False, "methode": "GET", "pfad": "/api/notizen/{id}",
+                    "parameter": [{"name": "id", "typ": "integer", "pflicht": True}]},
+                   {"name": "custom.notizen.anlegen", "writes": True, "methode": "POST", "pfad": "/api/notizen",
+                    "parameter": [{"name": "text", "typ": "string", "pflicht": True}]}]}
 
 
 def _space(ziel: Path, vertrag=VERTRAG_GUT, html: str = "<title>Notizen</title>", server: str = SERVER_SPACE) -> Path:
@@ -303,9 +306,79 @@ def test_space_form_rot_ohne_vertrag_und_ohne_start_der_app(tmp_path: Path, monk
 
 
 def test_space_form_rot_wenn_ein_lesender_weg_nicht_antwortet(tmp_path: Path) -> None:
-    kaputt = {**VERTRAG_GUT, "capabilities": [{"name": "custom.notizen.unbekannt", "writes": False, "weg": "GET /api/gibtsnicht"}]}
+    kaputt = {**VERTRAG_GUT, "capabilities": [{"name": "custom.notizen.unbekannt", "writes": False, "methode": "GET",
+                                                    "pfad": "/api/gibtsnicht"}]}
     ausgang, gruende = abnahme.space_form_pruefen(_space(tmp_path, vertrag=kaputt), "notizen")
     assert ausgang == "rot" and "GET /api/gibtsnicht" in gruende[0] and "404" in gruende[0]
+
+
+_ROUTE = "if (req.url === '/api/notizen') { res.writeHead(200, {'Content-Type': 'application/json'}); return res.end('[]'); }"
+
+
+def _mit_antwort(tmp_path: Path, js: str) -> tuple:
+    """Space, dessen Weg /api/notizen die Zeilen ``js`` (JavaScript im Handler) ausfuehrt."""
+    server = SERVER_SPACE.replace(_ROUTE, "if (req.url === '/api/notizen') { " + js + " }")
+    assert server != SERVER_SPACE
+    return abnahme.space_form_pruefen(_space(tmp_path, server=server), "notizen")
+
+
+def test_antwort_201_mit_leerem_objekt_ist_gruen(tmp_path: Path) -> None:
+    js = "res.writeHead(201, {'Content-Type': 'application/json; charset=utf-8'}); return res.end('{}');"
+    assert _mit_antwort(tmp_path, js) == ("gruen", [])
+
+
+@pytest.mark.parametrize("js,teil", [
+    ("res.writeHead(204); return res.end();", "204"),
+    ("res.writeHead(200, {'Content-Type': 'text/plain'}); return res.end('[]');", "text/plain"),
+    ("res.writeHead(200, {'Content-Type': 'application/json', 'Content-Encoding': 'gzip'}); return res.end('[]');",
+     "Content-Encoding"),
+    ("res.writeHead(200, {'Content-Type': 'application/json'}); return res.end('[1, NaN]');", "gueltigem JSON"),
+    ("res.writeHead(200, {'Content-Type': 'application/json'}); return res.end('[Infinity]');", "gueltigem JSON"),
+    ("res.writeHead(200, {'Content-Type': 'application/json'}); return res.end('[-Infinity]');", "gueltigem JSON"),
+    ("res.writeHead(200, {'Content-Type': 'application/json'}); return res.end('nicht json');", "gueltigem JSON"),
+    ("res.writeHead(200, {'Content-Type': 'application/json'}); return res.end('');", "gueltigem JSON"),
+    ("res.writeHead(200, {'Content-Type': 'application/json'}); return res.end(JSON.stringify('x'.repeat(70000)));",
+     "64 KB"),
+    ("res.writeHead(200, {'Content-Type': 'application/json'}); return res.end('['.repeat(33) + ']'.repeat(33));",
+     "verschachtelt"),
+    ("res.writeHead(200, {'Content-Type': 'application/json'}); return res.end('['.repeat(30000) + ']'.repeat(30000));",
+     "verschachtelt")])
+def test_antwort_wird_vom_gehirn_abgelehnt(tmp_path: Path, js: str, teil: str) -> None:
+    ausgang, gruende = _mit_antwort(tmp_path, js)
+    assert ausgang == "rot" and "GET /api/notizen" in gruende[0] and teil in " ".join(gruende)
+
+
+def test_antwort_mit_32_ebenen_und_gut_unter_64_kb_geht(tmp_path: Path) -> None:
+    js = ("res.writeHead(200, {'Content-Type': 'application/json'}); "
+          "return res.end('['.repeat(32) + ']'.repeat(32));")
+    assert _mit_antwort(tmp_path, js) == ("gruen", [])
+
+
+def _antwort(**felder) -> abnahme.Antwort:
+    basis = {"status": 200, "art": "application/json", "kodierung": "", "koerper": b"[]"}
+    basis.update(felder)
+    return abnahme.Antwort(**basis)
+
+
+def test_json_tiefe() -> None:
+    assert [abnahme.json_tiefe(w) for w in (1, "a", None, [], {}, [1], {"a": 1}, [[]], {"a": [{"b": 1}]})] ==         [0, 0, 0, 1, 1, 1, 1, 2, 3]
+    tief = 1
+    for _ in range(100000):
+        tief = [tief]
+    assert abnahme.json_tiefe(tief) == 100000          # ohne Rekursion
+
+
+def test_api_antwort_pruefen_einzeln() -> None:
+    assert abnahme.api_antwort_pruefen("/api/a", _antwort()) == []
+    assert abnahme.api_antwort_pruefen("/api/a", _antwort(status=201, art="Application/JSON; charset=utf-8")) == []
+    gross = b'"' + b"x" * (abnahme.MAX_ANTWORT - 2) + b'"'
+    assert abnahme.api_antwort_pruefen("/api/a", _antwort(koerper=gross)) == []
+    for falsch in (_antwort(status=0, art=""), _antwort(status=204), _antwort(status=302), _antwort(art="text/html"),
+                   _antwort(kodierung="gzip"), _antwort(kodierung="identity"),
+                   _antwort(koerper=b"x" * (abnahme.MAX_ANTWORT + 1)), _antwort(koerper=bytes([0xFF, 0xFE])),
+                   _antwort(koerper=b"NaN"), _antwort(koerper=b"[" * 33 + b"]" * 33)):
+        gruende = abnahme.api_antwort_pruefen("/api/a", falsch)
+        assert gruende and all("/api/a" in g for g in gruende), falsch
 
 
 def test_space_form_rot_wenn_die_seite_kein_html_liefert(tmp_path: Path) -> None:
