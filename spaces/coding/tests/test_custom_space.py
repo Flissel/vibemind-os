@@ -864,3 +864,21 @@ def test_vertrag_kommt_aus_dem_schnappschuss_nicht_aus_dem_zielordner(auftrag, s
     monkeypatch.setattr(custom_space, "_schnappschuss", schnappschuss)
     eintrag = custom_space.befoerdern(auftrag, im_hintergrund=False, schritte=schritte)
     assert [c["name"] for c in eintrag["vertrag"]] == ["custom.notizen.liste", "custom.notizen.anlegen"]
+
+
+def test_zu_grosse_liste_mit_vertrag_laesst_den_space_laufen_ohne_gehirn(auftrag, schritte, tmp_path, monkeypatch, caplog) -> None:
+    _vertrag_schreiben(VERTRAG)
+    echt = custom_ablage._schreiben
+
+    def schreiben(eintraege) -> None:
+        if any(e.get("vertrag") for e in eintraege):
+            raise ValueError("Die Liste der eigenen Spaces ist zu groß.")
+        echt(eintraege)
+
+    monkeypatch.setattr(custom_ablage, "_schreiben", schreiben)
+    with caplog.at_level("WARNING", logger=custom_space._log.name):
+        eintrag = custom_space.befoerdern(auftrag, im_hintergrund=False, schritte=schritte)
+    assert eintrag["zustand"] == "laeuft" and "vertrag" not in eintrag and eintrag["marke"] == "v1"
+    assert "entfernen" not in schritte.gesehen
+    assert any("zu groß" in r.getMessage() for r in caplog.records)
+    assert json.loads((tmp_path / "custom-spaces.json").read_text(encoding="utf-8"))["gehirn"] == []

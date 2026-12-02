@@ -288,9 +288,17 @@ def _ablauf(kennung: str, titel: str, auftrag_id: str, ziel: Path, adresse: str,
         problem = schritte.antwortet(adresse, port)
         if problem:
             raise custom_laufzeit.LaufzeitFehler(problem)
-        custom_ablage.setzen(kennung, zustand="laeuft", url=f"http://{adresse}:{port}/", marke=marke, zeit=time.time(),
-                             auftrag=auftrag_id, titel=titel, neue_fassung=None, aufraeumen_offen=False, satz="",
-                             vertrag=vertrag)
+        felder = dict(zustand="laeuft", url=f"http://{adresse}:{port}/", marke=marke, zeit=time.time(),
+                      auftrag=auftrag_id, titel=titel, neue_fassung=None, aufraeumen_offen=False, satz="")
+        try:
+            custom_ablage.setzen(kennung, vertrag=vertrag, **felder)
+        except ValueError as zu_gross:
+            if vertrag is None or "zu groß" not in str(zu_gross):
+                raise
+            # Der Space laeuft; nur seine Liste fuers Gehirn ist zu gross. Ohne Vertrag melden, nicht scheitern.
+            _log.warning("Die Liste ist mit dem Vertrag von %s zu groß: der Space läuft ohne Eintrag für das Gehirn",
+                         kennung)
+            custom_ablage.setzen(kennung, vertrag=None, **felder)
     except Exception as fehler:  # noqa: BLE001 - jede Ausnahme beendet den Ablauf
         grund = _grund(fehler, "Beförderung")
         _log.warning("Beförderung von %s gescheitert: %s", kennung, type(fehler).__name__)

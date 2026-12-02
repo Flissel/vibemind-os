@@ -2,7 +2,7 @@ import json
 import sys
 from pathlib import Path
 import pytest
-from spaces.coding import custom_ablage as ablage
+from spaces.coding import custom_ablage as ablage, space_form
 
 
 @pytest.fixture(autouse=True)
@@ -255,20 +255,52 @@ def test_gehirn_liste_hat_die_form_des_gehirns(_datei: Path) -> None:
 
 def test_gehirn_liste_besteht_die_echte_pruefung_des_gehirns(_datei: Path) -> None:
     brain = _brain_modul()
+    vertrag = {"id": "notizen", "description": "Notizen anlegen und lesen", "prefixes": ["custom.notizen."],
+               "capabilities": [
+                   {"name": "custom.notizen.liste", "writes": False, "methode": "GET", "pfad": "/api/notizen",
+                    "parameter": [{"name": "limit", "typ": "integer", "pflicht": False}]},
+                   {"name": "custom.notizen.zeigen", "writes": False, "methode": "GET", "pfad": "/api/notizen/{id}",
+                    "parameter": [{"name": "id", "typ": "integer", "pflicht": True}]},
+                   {"name": "custom.notizen.anlegen", "writes": True, "methode": "POST", "pfad": "/api/notizen",
+                    "parameter": [{"name": "text", "typ": "string", "pflicht": True},
+                                  {"name": "gewicht", "typ": "number", "pflicht": False}], "extra": "faellt weg"}]}
+    assert space_form.vertrag_pruefen(vertrag, "notizen") == []
+    faehigkeiten = space_form.faehigkeiten_normalisiert(vertrag)
     ablage.setzen("notizen", titel="Notizen", port=6201, zustand="laeuft", url=f"http://{HOST}:6201/",
-                  vertrag=FAEHIGKEITEN)
+                  vertrag=faehigkeiten)
     ablage.setzen("zweiter", titel="Zwei", port=6202, zustand="laeuft", url=f"http://{HOST}:6202/",
-                  vertrag=[FAEHIGKEITEN[0] | {"name": "custom.zweiter.liste"}])
+                  vertrag=[faehigkeiten[0] | {"name": "custom.zweiter.liste"}])
     roh = json.loads(_datei.read_text(encoding="utf-8"))
     spaces = brain.pruefen(roh, host=HOST, lokal_erlaubt=False)
     assert [s.kennung for s in spaces] == ["notizen", "zweiter"]
     notizen = spaces[0]
     assert notizen.id == "custom.notizen" and notizen.prefix == "custom.notizen." and notizen.basis == f"http://{HOST}:6201"
-    assert [f.name for f in notizen.faehigkeiten] == [c["name"] for c in FAEHIGKEITEN]
-    for f, c in zip(notizen.faehigkeiten, FAEHIGKEITEN):
+    assert [f.name for f in notizen.faehigkeiten] == [c["name"] for c in vertrag["capabilities"]]
+    for f, c in zip(notizen.faehigkeiten, vertrag["capabilities"]):
         assert (f.writes, f.methode, f.pfad) == (c["writes"], c["methode"], c["pfad"])
         assert [(p.name, p.typ, p.pflicht) for p in f.parameter] == [(p["name"], p["typ"], p["pflicht"]) for p in c["parameter"]]
     assert len(brain.pruefen(roh, host="anders.beispiel", lokal_erlaubt=False)) == 0   # der Host zaehlt
+
+
+def _grosser_vertrag(kennung: str) -> list:
+    """30 Capabilities mit je 10 Parametern, so lang wie erlaubt."""
+    return [{"name": f"custom.{kennung}.{'c' + str(n) + 'x' * 20}"[:120], "writes": True, "methode": "POST",
+             "pfad": "/api/" + "p" * 150 + str(n),
+             "parameter": [{"name": "p" + str(i) + "q" * 28, "typ": "string", "pflicht": False} for i in range(10)]}
+            for n in range(30)]
+
+
+def test_drei_grosse_vertraege_passen_in_die_datei_und_ins_gehirn(_datei: Path) -> None:
+    brain = _brain_modul()
+    for n, k in enumerate(("a_space", "b_space", "c_space")):
+        vertrag = {"id": k, "description": "x", "prefixes": [f"custom.{k}."], "capabilities": _grosser_vertrag(k)}
+        assert space_form.vertrag_pruefen(vertrag, k) == []
+        ablage.setzen(k, titel=k, port=ablage.PORTS[n], zustand="laeuft", url=f"http://{HOST}:{ablage.PORTS[n]}/",
+                      vertrag=space_form.faehigkeiten_normalisiert(vertrag))
+    groesse = _datei.stat().st_size
+    assert groesse <= ablage.MAX_BYTES and b"\n  " not in _datei.read_bytes()      # kompakt
+    spaces = brain.pruefen(json.loads(_datei.read_text(encoding="utf-8")), host=HOST, lokal_erlaubt=False)
+    assert [len(s.faehigkeiten) for s in spaces] == [30, 30, 30]
 
 
 def test_nur_laufende_mit_vertrag_stehen_im_gehirn() -> None:

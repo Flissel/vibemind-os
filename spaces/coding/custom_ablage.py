@@ -211,7 +211,7 @@ def _schreiben(eintraege: List[Dict[str, Any]]) -> None:
     pfad = datei()
     inhalt = {"version": VERSION, "spaces": eintraege, "app": fuer_app(eintraege),
               "gehirn": fuer_gehirn(eintraege)}
-    text = json.dumps(inhalt, ensure_ascii=False, indent=2)
+    text = json.dumps(inhalt, ensure_ascii=False, separators=(",", ":"))
     if len(text.encode("utf-8")) > MAX_BYTES:
         raise ValueError("Die Liste der eigenen Spaces ist zu groß.")
     pfad.parent.mkdir(parents=True, exist_ok=True)
