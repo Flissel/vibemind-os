@@ -2303,7 +2303,7 @@ _ETAGEN_LIMIT = (1, 5000)
 def _ganze_zahl(wert: Any, vorgabe: int, grenzen: tuple) -> int:
     try:
         return max(grenzen[0], min(int(float(wert)), grenzen[1]))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return vorgabe
 
 
@@ -2420,7 +2420,7 @@ def _spur_frisch(baum: Dict[str, Any], trace_id: str) -> str:
     ``_SPUR_FRISCH_ZEIT_S``. Gibt den Hinweis fuer die Ansicht zurueck ("" = frisch oder nicht noetig)."""
     spuren = baum.get("bereichs_spur")
     zeile = baum.get("zeile") or {}
-    aus_tabelle = any(s.get("quelle") in ("auftragstabelle", "coding_dienst")
+    aus_tabelle = any(s.get("quelle") in ("auftragstabelle", "coding_dienst", "mirofish_dienst")
                       for s in spuren or [] if isinstance(s, dict))
     if not aus_tabelle and not (spuren is None and zeile.get("ausgang") == "angenommen"):
         return ""
@@ -2515,6 +2515,16 @@ def _spur_ergaenzen(baum: Dict[str, Any], trace_id: str) -> str:
         hinweise.append(_spur_kappen(baum))
     except Exception as e:  # noqa: BLE001
         logger.debug(f"[etagen] Spuren nicht gezaehlt: {type(e).__name__}")
+    # Spuren, die erst hier gebaut wurden (Ideen, frische Tabellenzeilen), haben noch keine
+    # Herkunft; eine aus gespeicherten Daten berechnete bleibt, wie sie ist.
+    try:
+        from core import bereichs_spur
+
+        for s in baum.get("bereichs_spur") or []:
+            if isinstance(s, dict) and "herkunft" not in s:
+                s["herkunft"] = bereichs_spur.herkunft(s)
+    except Exception as e:  # noqa: BLE001
+        logger.debug(f"[etagen] Herkunft nicht gesetzt: {type(e).__name__}")
     return " · ".join(h for h in hinweise if h)
 
 

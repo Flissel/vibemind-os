@@ -1761,7 +1761,9 @@ class DecisionGraph:
         beobachtet, aufgezeichnet oder nicht gemeldet haben (core/bereichs_spur.herkunft_aus).
         ``{"quelle": "neo4j" | "spiegel", "bereiche": [{bereich, auftraege, beobachtet,
         aufgezeichnet, nicht_gemeldet}]}``, nach Bereich sortiert; ein leerer Bereich heisst
-        "unbekannt". Wirft nie: ein Neo4j-Fehler wird gezaehlt und der Spiegel gefragt."""
+        "unbekannt". Verbunden und die Abfrage scheitert: zaehlt den Fehler und wirft (wie
+        ``etagen_zeilen``) - der Spiegel kennt die Spuren der Nachfass-Schleife nicht, seine Zahlen
+        saehen plausibel aus und waeren falsch. Nicht verbunden: Spiegel."""
         from core import bereichs_spur
 
         seit = float(seit_ts)
@@ -1776,16 +1778,18 @@ class DecisionGraph:
 
         quelle_der_zahlen = "spiegel"
         if self._connected:
+            from neo4j import Query
+
             try:
                 with self._driver.session() as s:
-                    zeilen = s.run(self._ABDECKUNG_CYPHER, seit=seit).data()
+                    zeilen = s.run(Query(self._ABDECKUNG_CYPHER, timeout=2.0), seit=seit).data()
                 for z in zeilen:
                     zaehlen(z.get("bereich"), z.get("quelle"), z.get("gemeldet"), int(z.get("n") or 0))
                 quelle_der_zahlen = "neo4j"
             except Exception as e:
                 self.stats_counters["errors"] += 1
                 logger.debug(f"[decision-graph] spur_abdeckung failed: {type(e).__name__}")
-                je_bereich.clear()
+                raise
         if quelle_der_zahlen == "spiegel":
             for je_auftrag in list(self._mem_spuren.values()):
                 for spur in list(je_auftrag.values()):

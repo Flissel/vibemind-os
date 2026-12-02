@@ -202,7 +202,8 @@ class Nachfasser:
             if not a.get("id") or not isinstance(trace_id, str) or not trace_id:
                 continue
             spur = None
-            if mirofish_ereignis is not None and a.get("capability") == mirofish_ereignis                     and a.get("status") == "laeuft":
+            if (mirofish_ereignis is not None and a.get("capability") == mirofish_ereignis
+                    and a.get("status") == "laeuft"):
                 # Eine laufende Bewertung aendert ihren Status nicht, wohl aber ihre Rollen: die Spur
                 # wird VOR der Markenpruefung gebaut (ein Abruf je Runde) und ihre Schritte gehen in
                 # die Marke. Die fertige Spur wird ohne zweiten Abruf geschrieben.

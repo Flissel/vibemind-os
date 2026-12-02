@@ -334,6 +334,13 @@ test('Spur zeigt ihre Herkunft', () => {
   assert.match(html, /vom Gehirn beobachtet/);
   assert.match(html, /MiroFish-Bewertung/);
 });
+test('Unbekannte oder feindliche Herkunft erzeugt kein Zeichen', () => {
+  for (const h of ['x"><script>', '__proto__', 'constructor', '']) {
+    const html = F.spur([{ auftrag_id: 'a-1', stand: 'fertig', herkunft: h, schritte: null }], '');
+    assert.doesNotMatch(html, /etg-herkunft/);
+    assert.doesNotMatch(html, /<script>/);
+  }
+});
 test('Spur ohne Herkunftsfeld (alter Stand) zeigt kein Zeichen und wirft nicht', () => {
   assert.doesNotMatch(F.spur([{ auftrag_id: 'a-1', stand: 'fertig', schritte: null }], ''), /etg-herkunft/);
 });

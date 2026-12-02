@@ -263,10 +263,24 @@
 
   // erzwungen: der Betreiber hat es ausgeloest (Fenster gewechselt, "Neu laden", "Zurueck").
   // Sonst ist es der Takt; dessen Antwort wird in Stufe 2 und 3 verworfen.
+  const ABDECKUNG_MAX_MS = 4000;
   async function laden(erzwungen) {
     const meins = z;
     if (!meins) return;
     const seit = meins.seitS;
+    // Die Abdeckung ist eine eigene, nachrangige Abfrage: sie startet zugleich mit der Hauptabfrage,
+    // wartet nur hoechstens ABDECKUNG_MAX_MS und leert bei Fehler oder Abbruch nur ihre Zeile (nie
+    // ladeFehler). Im Takt ausserhalb von Stufe 1 wird ihre Antwort ohnehin verworfen: gar nicht fragen.
+    const abdeckungFrage = (z.stufe > 1 && !erzwungen) ? Promise.resolve(null) : (async () => {
+      const abbruch = new AbortController();
+      const frist = setTimeout(() => abbruch.abort(), ABDECKUNG_MAX_MS);
+      try {
+        const r2 = await fetch('/api/decision_graph/abdeckung?seit_s=' + seit, { signal: abbruch.signal });
+        if (!r2.ok) return null;
+        const a2 = await r2.json();
+        return L.antwortPasst(a2, seit) ? a2 : null;
+      } catch (e) { return null; } finally { clearTimeout(frist); }
+    })();
     let antwort = null, fehler = '';
     try {
       const r = await fetch('/api/decision_graph/etagen?seit_s=' + seit + '&limit=2000');
@@ -275,17 +289,12 @@
     } catch (e) {
       fehler = /^\d+$/.test(e.message) ? e.message : 'keine Verbindung';
     }
-    // Die Abdeckung ist eine eigene, nachrangige Abfrage: ein Fehler leert nur ihre Zeile.
-    let abdeckung = null;
-    try {
-      const r2 = await fetch('/api/decision_graph/abdeckung?seit_s=' + seit);
-      if (r2.ok) { const a2 = await r2.json(); if (L.antwortPasst(a2, seit)) abdeckung = a2; }
-    } catch (e) { abdeckung = null; }
+    const abdeckung = await abdeckungFrage;
     if (z !== meins) return;                                         // inzwischen geschlossen
     // Antwort oder Fehler einer Anfrage fuer ein inzwischen abgewaehltes Fenster: verwerfen.
     if (antwort ? !L.antwortPasst(antwort, meins.seitS) : seit !== meins.seitS) return;
     if (z.stufe > 1 && !erzwungen) return;                           // nicht unter den Haenden neu zeichnen
-    z.abdeckung = seit === meins.seitS ? abdeckung : null;
+    z.abdeckung = abdeckung;
     if (antwort) {
       z.antwort = antwort; z.ladeFehler = '';
       z.alle = L.befehleAusZeilen(antwort);

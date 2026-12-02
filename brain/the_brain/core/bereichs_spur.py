@@ -293,6 +293,7 @@ def herkunft(spur: Any) -> str:
         return "nicht_gemeldet"
     return herkunft_aus(spur.get("quelle"), isinstance(spur.get("schritte"), list))
 
+
 # ── Aus dem Aenderungsprotokoll der Ideen (Tabelle ideen_aenderungen) ─────────────────────
 
 def aus_ideen(plan_id: Any, aenderungen: Any) -> Optional[Dict[str, Any]]:

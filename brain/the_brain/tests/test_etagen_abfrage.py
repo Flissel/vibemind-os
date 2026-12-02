@@ -879,19 +879,63 @@ def test_abdeckung_cypher_zaehlt_nur_im_fenster():
     assert "$seit" in c and "schritte_gemeldet" in c and "ergebnis" not in c
 
 
-def test_abdeckung_bei_neo4j_fehler_zaehlt_und_fragt_den_spiegel():
-    class _Kaputt:
-        def session(self):
-            raise RuntimeError("erfundener Fehlertext")
+class _KaputteSitzung:
+    def session(self):
+        raise RuntimeError("erfundener Fehlertext")
 
+
+def test_abdeckung_bei_neo4j_fehler_wirft_statt_den_spiegel_zu_zeigen():
     jetzt = time.time()
     dg = _dg_mit_abdeckung(jetzt)
-    dg._driver, dg._connected = _Kaputt(), True
+    dg._driver, dg._connected = _KaputteSitzung(), True
     vorher = dg.stats_counters["errors"]
-    a = dg.spur_abdeckung(seit_ts=jetzt - 1000)
-    assert a["quelle"] == "spiegel" and len(a["bereiche"]) == 3
+    with pytest.raises(RuntimeError):
+        dg.spur_abdeckung(seit_ts=jetzt - 1000)
     assert dg.stats_counters["errors"] == vorher + 1
 
+
+def test_route_abdeckung_verbunden_aber_abfrage_scheitert_gibt_503():
+    dg = _dg_mit_abdeckung(time.time())
+    dg._driver, dg._connected = _KaputteSitzung(), True
+    r = _client(dg).get("/api/decision_graph/abdeckung", headers=ANSICHT)
+    assert r.status_code == 503 and r.json() == {"error": "Abfrage gescheitert"} and "erfunden" not in r.text
+
+
+def test_abdeckung_cypher_laeuft_mit_zeitgrenze():
+    gesehen = []
+
+    class _Sitzung:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_a):
+            return False
+
+        def run(self, abfrage, **werte):
+            gesehen.append((abfrage, werte))
+
+            class _Ergebnis:
+                def data(self):
+                    return [{"bereich": "coding", "quelle": "coding_dienst", "gemeldet": True, "n": 2}]
+
+            return _Ergebnis()
+
+    class _Treiber:
+        def session(self):
+            return _Sitzung()
+
+    dg = dgmod.DecisionGraph()
+    dg._driver, dg._connected = _Treiber(), True
+    a = dg.spur_abdeckung(seit_ts=123.0)
+    (abfrage, werte), = gesehen
+    assert getattr(abfrage, "text", None) == dgmod.DecisionGraph._ABDECKUNG_CYPHER
+    assert getattr(abfrage, "timeout", None) == 2.0 and werte == {"seit": 123.0}
+    assert a["quelle"] == "neo4j" and a["bereiche"][0]["beobachtet"] == 2
+
+
+def test_route_abdeckung_unendliches_fenster_ist_kein_500():
+    r = _client(_dg_mit_abdeckung(time.time())).get("/api/decision_graph/abdeckung?seit_s=inf", headers=ANSICHT)
+    assert r.status_code == 200 and r.json()["fenster_s"] == 604800
 
 def test_route_abdeckung_hat_nur_namen_und_zahlen():
     r = _client(_dg_mit_abdeckung(time.time())).get("/api/decision_graph/abdeckung", headers=ANSICHT)
@@ -925,3 +969,45 @@ def test_route_abdeckung_fehler_ohne_inhalt(monkeypatch):
     monkeypatch.setattr(dgmod.DecisionGraph, "spur_abdeckung", kaputt)
     r = _client(_dg_mit_abdeckung(time.time())).get("/api/decision_graph/abdeckung", headers=ANSICHT)
     assert r.status_code == 503 and r.json() == {"error": "Abfrage gescheitert"} and "erfunden" not in r.text
+
+
+def test_satz_route_haelt_mirofish_spuren_frisch(monkeypatch):
+    tabelle = _mit_tabelle(monkeypatch, _Tabelle([_AUFTRAG]))
+    dg = _dg_mit(_eintrag("a0000001", time.time()))
+    dg.upsert_bereichs_spur("a0000001", bs.spur(auftrag_id="a-1", bereich="ideas", agent="mirofish",
+        stand="laeuft", quelle="mirofish_dienst", schritte=[{"nr": 1, "art": "rolle 1", "ok": True}]))
+    daten = _client(dg).get("/api/decision_graph/satz/a0000001", headers=ANSICHT).json()
+    assert tabelle.aufrufe == 1 and daten["bereichs_spur"][0]["stand"] == "fertig"
+    assert daten["bereichs_spur"][0]["quelle"] == "mirofish_dienst"
+
+
+def test_satz_route_sagt_bei_mirofish_spur_ohne_tabelle_nicht_frisch(monkeypatch):
+    monkeypatch.setattr(intro, "_SPUR_FRISCH_ZEIT_S", 0.2)
+    _mit_tabelle(monkeypatch, _Tabelle([_AUFTRAG], haengt=True))
+    dg = _dg_mit(_eintrag("a0000001", time.time()))
+    dg.upsert_bereichs_spur("a0000001", bs.spur(auftrag_id="a-1", bereich="ideas", agent="mirofish",
+        stand="laeuft", quelle="mirofish_dienst", schritte=[{"nr": 1, "art": "rolle 1", "ok": True}]))
+    daten = _client(dg).get("/api/decision_graph/satz/a0000001", headers=ANSICHT).json()
+    assert daten["spur_hinweis"] == "Stand nicht frisch abrufbar"
+
+
+def test_in_der_route_gebaute_spuren_tragen_die_herkunft(monkeypatch):
+    from core import zurueck_vorsicht
+
+    monkeypatch.setattr(zurueck_vorsicht, "aenderungen_der_gruppe", lambda g, limit=60: _AENDERUNGEN)
+    ideen = _client(_ideen_satz()).get("/api/decision_graph/satz/a0000001", headers=ANSICHT).json()
+    assert ideen["bereichs_spur"][0]["quelle"] == "ideen_aenderungen"
+    assert ideen["bereichs_spur"][0]["herkunft"] == bs.herkunft(ideen["bereichs_spur"][0])
+
+
+def test_frische_zeile_ohne_gespeicherte_spur_traegt_die_herkunft(monkeypatch):
+    _mit_tabelle(monkeypatch, _Tabelle([_AUFTRAG]))
+    dg = _dg_mit(_eintrag("a0000001", time.time(), weg="angenommen", ok=None))
+    daten = _client(dg).get("/api/decision_graph/satz/a0000001", headers=ANSICHT).json()
+    assert daten["bereichs_spur"][0]["herkunft"] == "nicht_gemeldet"
+
+
+def test_gespeicherte_herkunft_wird_in_der_route_nicht_ueberschrieben(monkeypatch):
+    _mit_tabelle(monkeypatch, _Tabelle([_AUFTRAG]))
+    daten = _client(_offener_satz()).get("/api/decision_graph/satz/a0000001", headers=ANSICHT).json()
+    assert daten["bereichs_spur"][0]["herkunft"] == "nicht_gemeldet"
