@@ -8,7 +8,9 @@ from __future__ import annotations
 
 import json
 import os
+from collections.abc import Mapping
 from pathlib import Path
+from typing import NoReturn
 
 import pytest
 
@@ -19,8 +21,8 @@ SCHEMA_AUSZUG = HIER / "schema_auszug.sql"
 MIGRATION = HIER.parents[1] / "migrations" / "20261120_ideen_aenderungen.sql"
 RUECKWEG = HIER.parents[1] / "migrations" / "rueckweg" / "20261120_ideen_aenderungen_rueckweg.sql"
 
-# Adressen und Ports des Betriebs. Ein DSN, der dorthin zeigt, ist ein Bedienfehler.
-_BETRIEB = ("100.67.177.45", "192.168.178.65", "offload-vm", ":54322", "port=54322", ":5432/", "port=5432 ")
+# Erlaubte Ziele: nur ein Wegwerf-Postgres auf diesem Rechner. Der Port ist frei.
+_LOKAL = frozenset({"127.0.0.1", "localhost", "::1"})
 
 UEBERWACHT = (
     "public.ideas",
@@ -38,12 +40,48 @@ UEBERWACHT = (
 )
 
 
+def _abbruch(grund: str) -> NoReturn:
+    # Den DSN selbst nie ausgeben, er kann ein Passwort enthalten.
+    pytest.exit(f"ZURUECK_TEST_DSN abgewiesen, Abbruch: {grund}", returncode=2)
+
+
+def _ziele_pruefen(herkunft: str, wert: str) -> None:
+    for ziel in wert.split(","):
+        if ziel.strip().lower() not in _LOKAL:
+            _abbruch(f"{herkunft} zeigt nicht auf localhost; erlaubt sind nur {', '.join(sorted(_LOKAL))}")
+
+
+def _dsn_pruefen(dsn: str, umgebung: Mapping[str, str] = os.environ) -> None:
+    """Weist jeden DSN ab, der nicht ausschliesslich auf localhost zeigt.
+
+    Prueft auch PGHOSTADDR und PGSERVICE aus ``umgebung``, denn libpq nimmt sie,
+    wenn der DSN hostaddr oder service nicht selbst setzt.
+    """
+    try:
+        teile = psycopg.conninfo.conninfo_to_dict(dsn)
+    except psycopg.ProgrammingError:
+        _abbruch("DSN nicht lesbar")
+    if "service" in teile:
+        _abbruch("'service' ist nicht erlaubt, Ziel waere nicht pruefbar; host=127.0.0.1 setzen")
+    if umgebung.get("PGSERVICE", "").strip():
+        _abbruch("PGSERVICE ist gesetzt, Ziel waere nicht pruefbar; PGSERVICE leeren")
+    host = str(teile.get("host") or "").strip()
+    if not host:
+        _abbruch("kein Host angegeben (libpq nimmt dann Socket oder Umgebung); host=127.0.0.1 setzen")
+    for schluessel in ("host", "hostaddr"):
+        wert = teile.get(schluessel)
+        if wert is not None:
+            _ziele_pruefen(schluessel, str(wert))
+    umgebungs_adresse = umgebung.get("PGHOSTADDR", "").strip()
+    if umgebungs_adresse:
+        _ziele_pruefen("PGHOSTADDR", umgebungs_adresse)
+
+
 def _dsn() -> str:
     dsn = os.environ.get("ZURUECK_TEST_DSN", "").strip()
     if not dsn:
         pytest.skip("ZURUECK_TEST_DSN fehlt: kein Wegwerf-Postgres, Tests nicht gelaufen")
-    if any(marke in dsn + " " for marke in _BETRIEB):
-        pytest.exit(f"ZURUECK_TEST_DSN zeigt auf den Betrieb, Abbruch: {dsn!r}", returncode=2)
+    _dsn_pruefen(dsn)
     return dsn
 
 
