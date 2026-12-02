@@ -441,13 +441,12 @@ def _ganzzahl(wert: Any, bis: int) -> Optional[int]:
     return wert if isinstance(wert, int) and not isinstance(wert, bool) and 0 <= wert <= bis else None
 
 
-def fortschritt(zeile: Mapping[str, Any], *, stand: Optional[Http] = None) -> Optional[dict[str, Any]]:
-    """Wie weit MiroFish mit der Bewertung dieser Zeile ist, fuer ``/stand`` (Stufe 1, 29.11.2026).
+def sicht_lesen(zeile: Mapping[str, Any], *, stand: Optional[Http] = None) -> Optional[Mapping[str, Any]]:
+    """Das ``data``-Objekt von ``GET /api/bubble/evaluate/{task_id}`` fuer diese Zeile, sonst ``None``.
 
-    Nur lesen: ``GET /api/bubble/evaluate/{task_id}`` mit kurzer Frist (``FORTSCHRITT_S``); kein
-    Abo-Aufruf, nichts wird geschrieben. Ergebnis ``{"meldung": Satz, "fortschritt": {"rollen", "von",
-    "aufrufe", "prozent"}}`` oder ``None`` (keine MiroFish-Zeile, nicht erreichbar, gescheitert: das
-    schliesst der Nachfasser mit seinem eigenen Satz). Wirft nie.
+    ``None`` heisst: keine Kennung in der Zeile, kein 200 oder nicht erreichbar. Nur lesen, Frist
+    ``FORTSCHRITT_S``, kein Abo-Aufruf. Wirft nie. Gemeinsam fuer ``fortschritt`` (``/stand``) und
+    die Schritte der Bereichs-Spur im Nachfasser.
     """
     try:
         uebergabe = zeile.get("uebergabe") if isinstance(zeile.get("uebergabe"), Mapping) else {}
@@ -458,7 +457,22 @@ def fortschritt(zeile: Mapping[str, Any], *, stand: Optional[Http] = None) -> Op
         lesen = stand or (lambda methode, pfad, koerper: http(methode, pfad, koerper, timeout=FORTSCHRITT_S))
         status, antwort = lesen("GET", f"/api/bubble/evaluate/{task_id}", None)
         sicht = antwort.get("data") if status == 200 and isinstance(antwort, Mapping) else None
-        if not isinstance(sicht, Mapping):
+        return sicht if isinstance(sicht, Mapping) else None
+    except Exception:  # noqa: BLE001 - nie die Runde stoeren
+        return None
+
+
+def fortschritt(zeile: Mapping[str, Any], *, stand: Optional[Http] = None) -> Optional[dict[str, Any]]:
+    """Wie weit MiroFish mit der Bewertung dieser Zeile ist, fuer ``/stand`` (Stufe 1, 29.11.2026).
+
+    Nur lesen: ``GET /api/bubble/evaluate/{task_id}`` mit kurzer Frist (``FORTSCHRITT_S``); kein
+    Abo-Aufruf, nichts wird geschrieben. Ergebnis ``{"meldung": Satz, "fortschritt": {"rollen", "von",
+    "aufrufe", "prozent"}}`` oder ``None`` (keine MiroFish-Zeile, nicht erreichbar, gescheitert: das
+    schliesst der Nachfasser mit seinem eigenen Satz). Wirft nie.
+    """
+    try:
+        sicht = sicht_lesen(zeile, stand=stand)
+        if sicht is None:
             return None
         zustand = sicht.get("status")
         aufrufe = _ganzzahl(sicht.get("aufrufe"), 50)

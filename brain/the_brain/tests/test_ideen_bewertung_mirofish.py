@@ -558,3 +558,21 @@ def test_stand_anderer_auftraege_fragt_mirofish_nie(monkeypatch):
     kennung = "-".join(["0000c0de", "0000", "4000", "8000", "0000000000bb"])
     aus = st.stand(kennung, lambda _id: {"id": kennung, "status": "laeuft", "uebergabe": {"rueckweg": {}}})
     assert aus == {"stand": "laeuft", "auftrag_id": kennung}
+
+
+# ── sicht_lesen: nur der Lese-Teil, ohne Auswertung ─────────────────────────────────────
+
+def test_sicht_lesen_gibt_nur_data_zurueck():
+    zeile = {"uebergabe": {mf.UEBERGABE: {"task_id": "abcdef12"}}}
+    assert mf.sicht_lesen(zeile, stand=lambda *a: (200, {"data": {"status": "processing"}})) == {"status": "processing"}
+
+
+@pytest.mark.parametrize("antwort", [(404, None), (0, None), (200, {"data": "x"}), (500, {"data": {}})])
+def test_sicht_lesen_ohne_stand(antwort):
+    zeile = {"uebergabe": {mf.UEBERGABE: {"task_id": "abcdef12"}}}
+    assert mf.sicht_lesen(zeile, stand=lambda *a: antwort) is None
+
+
+def test_sicht_lesen_ohne_kennung_fragt_nicht():
+    gefragt = []
+    assert mf.sicht_lesen({"uebergabe": {}}, stand=lambda *a: gefragt.append(a)) is None and not gefragt
