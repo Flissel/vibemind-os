@@ -12,10 +12,10 @@
 ### 1. Environment-config (`.env`)
 
 ```bash
-MARKETING_PROPOSAL_API_KEY=xtVcv32a...  # 64 chars  — Layer 1, full power
-MARKETING_N8N_API_KEY=Lu5WT6pD...        # 64 chars  — Layer 2, low-priv n8n
-MARKETING_TRACKING_SECRET=-uA4jT9H...    # 64 chars  — Layer 3, URL-signing
-MARKETING_UNSUB_SECRET=L8AHDFHF...        # 64 chars  — RFC 8058 one-click
+MARKETING_PROPOSAL_API_KEY=<set-in-.env>  # 64 chars  — Layer 1, full power
+MARKETING_N8N_API_KEY=<set-in-.env>        # 64 chars  — Layer 2, low-priv n8n
+MARKETING_TRACKING_SECRET=<set-in-.env>    # 64 chars  — Layer 3, URL-signing
+MARKETING_UNSUB_SECRET=<set-in-.env>        # 64 chars  — RFC 8058 one-click
 MARKETING_TRACKING_BASE_URL=http://127.0.0.1:5510    # change to https://track.vibemind.space prod
 MARKETING_CLASSIFIER_ALLOW_OLLAMA=true   # ✅ DSGVO local-only gate OPEN
 MARKETING_CLASSIFIER_MODEL=phi3:mini      # 2.2GB, loaded
@@ -399,7 +399,7 @@ LinkedIn cred: id `MIapzKkYtKBBKPyr` (60-day refresh-tokens via n8n)
 
 ```text
 proposal: 28055504-b544-4546-88ba-778b229da6a8
-draft → request_approval → approve (token=z-yrkLeUAZct...)
+draft → request_approval → approve (token=<redacted>)
 → webhook delivered → n8n exec 13 success
 → LinkedIn share: urn:li:share:7472907761669001217
 → marketing.broadcast_proposals.status='sent', sent_external_id recorded
