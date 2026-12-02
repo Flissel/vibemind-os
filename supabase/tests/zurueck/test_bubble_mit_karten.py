@@ -126,8 +126,11 @@ def test_bubble_mit_karten_loeschen_pruefen_und_zurueck(db, rest):
     assert [z["id"] for z in alle(db, "SELECT id FROM public.canvas_nodes ORDER BY id")] == ["n3"]
     assert alle(db, "SELECT id FROM public.canvas_edges") == []
 
-    # Nachpruefung des Gehirns gegen die echte Datenbank.
-    erwartung, grund = vertrag.nachpruefung("bubble.delete", argumente, ergebnis)
+    # Nachpruefung des Gehirns gegen die echte Datenbank. Beim Gehirn kommt nicht die rohe
+    # Liste an, sondern die MCP-Huelle, die der Server in handle_message um das Ergebnis legt
+    # (_tool_result) und die OpenFang als JSON-RPC-"result" durchreicht.
+    quittung = server._tool_result(ergebnis)
+    erwartung, grund = vertrag.nachpruefung("bubble.delete", argumente, quittung)
     assert erwartung is not None, grund
     assert (erwartung["art"], erwartung["id"], sorted(erwartung["karten"])) == ("bubble_geloescht", "b1", ["n1", "n2"])
     ok, _signal, warum = vertrag.pruefe_zustand(erwartung, _lies(db))
