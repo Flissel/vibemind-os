@@ -687,3 +687,144 @@ def test_bei_vielen_ideen_aenderungen_stimmt_die_gesamtzahl():
              for i in range(70)]
     s = bs.aus_ideen("ideen_1700000000000", viele)
     assert len(s["schritte"]) == 60 and s["schritte_gesamt"] == 70
+
+
+# ── Herkunft und MiroFish-Schritte ───────────────────────────────────────────────────────
+
+def test_herkunft_je_quelle():
+    s = lambda q, schritte: bs.spur(auftrag_id="a-1", bereich="x", agent="y", stand="fertig", quelle=q, schritte=schritte)
+    assert bs.herkunft(s("coding_dienst", [])) == "beobachtet"
+    assert bs.herkunft(s("mirofish_dienst", [{"nr": 1, "art": "rolle 1"}])) == "beobachtet"
+    assert bs.herkunft(s("desktop_aufgabenbuch", [])) == "aufgezeichnet"
+    assert bs.herkunft(s("ideen_aenderungen", [])) == "aufgezeichnet"
+    assert bs.herkunft(s("coding_dienst", None)) == "nicht_gemeldet"
+    assert bs.herkunft(None) == "nicht_gemeldet"
+    assert bs.herkunft_aus("coding_dienst", None) == "nicht_gemeldet"
+    assert bs.herkunft_aus(None, True) == "aufgezeichnet"
+
+
+def test_mirofish_rollen_wie_im_modul():
+    from core import ideen_bewertung_mirofish as m
+    assert bs.MIROFISH_ROLLEN == m.ROLLEN
+
+
+@pytest.mark.parametrize("sicht, arten, oks", [
+    ({"status": "pending"}, [], []),
+    ({"status": "processing", "message": "Rolle 2 von 5 fertig"}, ["rolle 1", "rolle 2", "rolle 3"], [True, True, None]),
+    ({"status": "completed"}, ["rolle 1", "rolle 2", "rolle 3", "rolle 4", "rolle 5"], [True] * 5),
+    ({"status": "failed", "message": "Rolle 1 von 5"}, ["rolle 1", "rolle 2"], [True, False]),
+    ({"status": "failed", "error": "erfundener Fehler"}, ["rolle 1"], [False]),
+])
+def test_mirofish_schritte(sicht, arten, oks):
+    schritte = bs.mirofish_schritte(sicht)
+    assert [s["art"] for s in schritte] == arten and [s["ok"] for s in schritte] == oks
+    assert [s["nr"] for s in schritte] == list(range(1, len(arten) + 1))
+
+
+def test_mirofish_aufrufe_als_letzter_schritt_nur_als_zahl():
+    schritte = bs.mirofish_schritte({"status": "completed", "aufrufe": 7})
+    assert schritte[-1] == bs.schritt(6, "aufrufe", meldung="7 Abo-Aufrufe")
+
+
+def test_mirofish_text_landet_nie_in_der_spur():
+    sicht = {"status": "processing", "message": "Rolle 9 von 5 GEHEIMER-INHALT", "error": "GEHEIMER-INHALT"}
+    schritte = bs.mirofish_schritte(sicht)
+    assert "GEHEIMER" not in repr(schritte)
+    assert len([s for s in schritte if s["art"].startswith("rolle")]) <= bs.MIROFISH_ROLLEN
+
+
+@pytest.mark.parametrize("sicht", [None, "x", {}, {"status": "unbekannt"}])
+def test_mirofish_schritte_ohne_brauchbaren_stand(sicht):
+    assert bs.mirofish_schritte(sicht) is None
+
+
+def test_mirofish_processing_mit_unlesbarer_meldung_beginnt_bei_rolle_1():
+    assert bs.mirofish_schritte({"status": "processing", "message": 5}) == [bs.schritt(1, "rolle 1")]
+
+
+# ── MiroFish-Bewertung: Rollen als Schritte ──────────────────────────────────────────────
+
+MIROFISH_ZEILE = {**ZEILE, "id": "a-8", "capability": "idea.bewerten", "agent": "mirofish-bewertung",
+                  "status": "laeuft", "beendet": None, "ergebnis": None,
+                  "uebergabe": {"mirofish_bewertung": {"task_id": "abcdef12"}}}
+
+
+def _sicht_patchen(monkeypatch, antworten):
+    """Gepatchtes ``sicht_lesen``: gibt nacheinander die ``antworten`` zurueck (der Rest wiederholt die letzte)."""
+    from core import ideen_bewertung_mirofish as mfb
+
+    aufrufe = []
+
+    def lesen(zeile, *, stand=None):
+        aufrufe.append(zeile.get("id"))
+        return antworten[min(len(aufrufe) - 1, len(antworten) - 1)]
+
+    monkeypatch.setattr(mfb, "sicht_lesen", lesen)
+    return aufrufe
+
+
+def test_mirofish_auftrag_bekommt_schritte_vom_dienst(graph, monkeypatch):
+    _sicht_patchen(monkeypatch, [{"status": "processing", "message": "Rolle 2 von 5"}])
+    _nachfasser(Tabelle([MIROFISH_ZEILE]), graph).runde()
+    (s,) = graph.bereichs_spuren("a0000001")
+    assert s["quelle"] == "mirofish_dienst" and s["stand"] == "laeuft" and len(s["schritte"]) == 3
+
+
+def test_mirofish_fortschritt_wird_neu_geschrieben_obwohl_der_status_gleich_bleibt(graph, monkeypatch):
+    aufrufe = _sicht_patchen(monkeypatch, [{"status": "processing", "message": "Rolle 1 von 5"},
+                                           {"status": "processing", "message": "Rolle 2 von 5"}])
+    n = _nachfasser(Tabelle([MIROFISH_ZEILE]), graph)
+    assert (n.runde()["spuren"], n.runde()["spuren"]) == (1, 1)
+    assert graph.stats_counters["writes_spuren"] == 2 and len(aufrufe) == 2
+
+
+def test_gleicher_mirofish_stand_wird_nicht_doppelt_geschrieben(graph, monkeypatch):
+    aufrufe = _sicht_patchen(monkeypatch, [{"status": "processing", "message": "Rolle 1 von 5"}])
+    n = _nachfasser(Tabelle([MIROFISH_ZEILE]), graph)
+    assert (n.runde()["spuren"], n.runde()["spuren"]) == (1, 0)
+    assert graph.stats_counters["writes_spuren"] == 1 and len(aufrufe) == 2   # gelesen jede Runde, nicht geschrieben
+
+
+def test_mirofish_nicht_erreichbar_gibt_spur_ohne_schritte(graph, monkeypatch):
+    _sicht_patchen(monkeypatch, [None])
+    _nachfasser(Tabelle([MIROFISH_ZEILE]), graph).runde()
+    (s,) = graph.bereichs_spuren("a0000001")
+    assert s["quelle"] == "auftragstabelle" and s["schritte"] is None
+
+
+def test_beendeter_mirofish_auftrag_liest_den_stand_einmal(graph, monkeypatch):
+    aufrufe = _sicht_patchen(monkeypatch, [{"status": "completed"}])
+    n = _nachfasser(Tabelle([{**MIROFISH_ZEILE, "status": "fertig"}]), graph)
+    n.runde()
+    n.runde()
+    (s,) = graph.bereichs_spuren("a0000001")
+    assert s["quelle"] == "mirofish_dienst" and len(s["schritte"]) == 5 and len(aufrufe) == 1
+
+
+def test_andere_auftraege_fragen_mirofish_nicht(graph, monkeypatch):
+    aufrufe = _sicht_patchen(monkeypatch, [{"status": "processing"}])
+    _nachfasser(Tabelle([{**MIROFISH_ZEILE, "capability": "rowboat_chat"}]), graph).runde()
+    assert aufrufe == []
+
+
+@pytest.mark.parametrize("wo", ["sicht_lesen", "aus_auftrag"])
+def test_wirft_der_bau_einer_laufenden_mirofish_spur_laeuft_die_runde_weiter(graph, monkeypatch, wo):
+    from core import ideen_bewertung_mirofish as mfb
+
+    kaputt = {**MIROFISH_ZEILE, "id": "a-9", "trace_id": "a0000009"}
+    heil = {**ZEILE, "id": "a-10", "trace_id": "a0000010"}
+    if wo == "sicht_lesen":
+        def lesen(zeile, *, stand=None):
+            raise RuntimeError("erfundener Fehler")
+        monkeypatch.setattr(mfb, "sicht_lesen", lesen)
+        monkeypatch.setattr(bs, "aus_auftrag", lambda a, **k: (_ for _ in ()).throw(RuntimeError("erfunden"))
+                            if a["id"] == "a-9" else bs.spur(auftrag_id=a["id"], bereich="x", agent="y",
+                                                              stand="fertig", quelle="auftragstabelle"))
+    else:
+        monkeypatch.setattr(mfb, "sicht_lesen", lambda zeile, *, stand=None: None)
+        orig = bs.aus_auftrag
+        monkeypatch.setattr(bs, "aus_auftrag", lambda a, **k: (_ for _ in ()).throw(RuntimeError("erfunden"))
+                            if a["id"] == "a-9" else orig(a, **k))
+    z = _nachfasser(Tabelle([kaputt, heil]), graph).runde()         # wirft nicht
+    assert z["fehler"] == 1 and z["spuren"] == 1
+    assert graph.bereichs_spuren("a0000010") and not graph.bereichs_spuren("a0000009")

@@ -2303,7 +2303,7 @@ _ETAGEN_LIMIT = (1, 5000)
 def _ganze_zahl(wert: Any, vorgabe: int, grenzen: tuple) -> int:
     try:
         return max(grenzen[0], min(int(float(wert)), grenzen[1]))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return vorgabe
 
 
@@ -2387,6 +2387,27 @@ async def decision_graph_etagen(request: Request, seit_s: str = "86400", limit: 
                                        verbunden=bool(getattr(dg, "_connected", False))))
 
 
+@router.get("/api/decision_graph/abdeckung")
+async def decision_graph_abdeckung(request: Request, seit_s: str = "604800"):
+    """Stufe 1: je Bereich, wie viele Auftraege im Fenster Schritte gemeldet haben (beobachtet,
+    aufgezeichnet, nicht gemeldet). Nur Bereichsnamen und Zahlen - kein Text, deshalb keine
+    Text-Regel."""
+    fenster = _ganze_zahl(seit_s, 604800, _ETAGEN_FENSTER_S)
+    dg = getattr(request.app.state, "decision_graph", None)
+    if dg is None:
+        return JSONResponse({"connected": False, "quelle": "keine", "fenster_s": fenster, "bereiche": []})
+    import asyncio as _asyncio
+
+    try:
+        daten = await _asyncio.get_running_loop().run_in_executor(None, dg.spur_abdeckung, time.time() - fenster)
+    except Exception as e:  # noqa: BLE001 - der Fehlertext kann Inhalt tragen und geht nicht hinaus
+        logger.warning(f"[abdeckung] Abfrage gescheitert: {type(e).__name__}")
+        return JSONResponse({"error": "Abfrage gescheitert"}, status_code=503)
+    return JSONResponse({"connected": bool(getattr(dg, "_connected", False)),
+                         "quelle": daten.get("quelle") or "keine", "fenster_s": fenster,
+                         "bereiche": daten.get("bereiche") or []})
+
+
 _SPUR_FRISCH_ZEIT_S = 2.0
 _SPUR_NICHT_FRISCH = "Stand nicht frisch abrufbar"
 
@@ -2399,7 +2420,7 @@ def _spur_frisch(baum: Dict[str, Any], trace_id: str) -> str:
     ``_SPUR_FRISCH_ZEIT_S``. Gibt den Hinweis fuer die Ansicht zurueck ("" = frisch oder nicht noetig)."""
     spuren = baum.get("bereichs_spur")
     zeile = baum.get("zeile") or {}
-    aus_tabelle = any(s.get("quelle") in ("auftragstabelle", "coding_dienst")
+    aus_tabelle = any(s.get("quelle") in ("auftragstabelle", "coding_dienst", "mirofish_dienst")
                       for s in spuren or [] if isinstance(s, dict))
     if not aus_tabelle and not (spuren is None and zeile.get("ausgang") == "angenommen"):
         return ""
@@ -2494,6 +2515,16 @@ def _spur_ergaenzen(baum: Dict[str, Any], trace_id: str) -> str:
         hinweise.append(_spur_kappen(baum))
     except Exception as e:  # noqa: BLE001
         logger.debug(f"[etagen] Spuren nicht gezaehlt: {type(e).__name__}")
+    # Spuren, die erst hier gebaut wurden (Ideen, frische Tabellenzeilen), haben noch keine
+    # Herkunft; eine aus gespeicherten Daten berechnete bleibt, wie sie ist.
+    try:
+        from core import bereichs_spur
+
+        for s in baum.get("bereichs_spur") or []:
+            if isinstance(s, dict) and "herkunft" not in s:
+                s["herkunft"] = bereichs_spur.herkunft(s)
+    except Exception as e:  # noqa: BLE001
+        logger.debug(f"[etagen] Herkunft nicht gesetzt: {type(e).__name__}")
     return " · ".join(h for h in hinweise if h)
 
 

@@ -136,12 +136,14 @@ class Nachfasser:
     SPUR_LIMIT = 100
 
     @staticmethod
-    def _spur_marke(a: dict) -> tuple:
+    def _spur_marke(a: dict, schritte_zahl: Optional[int] = None) -> tuple:
         """Woran der Nachfasser erkennt, dass eine Zeile schon als Spur geschrieben ist: Kennung,
-        Status und das Urteil der Pruefung. Kommt die Pruefung spaeter, aendert sich die Marke."""
+        Status, das Urteil der Pruefung und die Zahl der Schritte. Kommt die Pruefung spaeter oder
+        waechst die Zahl der Schritte (eine laufende MiroFish-Bewertung ist bei der naechsten
+        Rolle), aendert sich die Marke."""
         p = a.get("pruefung") if isinstance(a.get("pruefung"), dict) else None
         urteil = None if p is None else repr((p.get("verified"), p.get("rueckweg"), p.get("fortsetzung")))
-        return (a.get("id"), a.get("status"), urteil)
+        return (a.get("id"), a.get("status"), urteil, schritte_zahl)
 
     def _spuren(self, z: Dict[str, int]) -> None:
         """Baustufe B: fuer jeden Auftrag mit Satz-Kennung, der sich zuletzt geaendert hat, die
@@ -188,16 +190,39 @@ class Nachfasser:
                 verbinden()
         except Exception:  # noqa: BLE001
             pass
+        try:
+            from core import ideen_bewertung_mirofish
+            mirofish_ereignis: Any = ideen_bewertung_mirofish.EREIGNIS
+        except Exception:  # noqa: BLE001 - ohne das Modul gibt es keine MiroFish-Schritte
+            mirofish_ereignis = None
+
         offen = False
         for a in zeilen:
-            marke = self._spur_marke(a)
             trace_id = a.get("trace_id")
             if not a.get("id") or not isinstance(trace_id, str) or not trace_id:
                 continue
+            spur = None
+            if (mirofish_ereignis is not None and a.get("capability") == mirofish_ereignis
+                    and a.get("status") == "laeuft"):
+                # Eine laufende Bewertung aendert ihren Status nicht, wohl aber ihre Rollen: die Spur
+                # wird VOR der Markenpruefung gebaut (ein Abruf je Runde) und ihre Schritte gehen in
+                # die Marke. Die fertige Spur wird ohne zweiten Abruf geschrieben.
+                try:
+                    spur = self._spur_aus(a, bereichs_spur)
+                    schritte = spur.get("schritte")
+                    marke = self._spur_marke(a, len(schritte) if isinstance(schritte, list) else None)
+                except Exception:  # noqa: BLE001 - nur diese Zeile bleibt offen, die Runde geht weiter
+                    logger.exception("Bereichs-Spur von Auftrag %s nicht gebaut", a.get("id"))
+                    z["fehler"] += 1
+                    offen = True
+                    continue
+            else:
+                marke = self._spur_marke(a)
             if marke in self._spur_geschrieben:
                 continue
             try:
-                bestaetigt = graph.upsert_bereichs_spur(trace_id, self._spur_aus(a, bereichs_spur))
+                bestaetigt = graph.upsert_bereichs_spur(
+                    trace_id, spur if spur is not None else self._spur_aus(a, bereichs_spur))
                 wartet = getattr(graph, "wartet_auf_neo4j", None)
                 if bestaetigt is False and callable(wartet) and wartet():
                     # Nur im Spiegel dieses Prozesses, den niemand liest: gilt nicht als geschrieben.
@@ -220,8 +245,24 @@ class Nachfasser:
         """Die Spur eines Auftrags. Schritte nur, wo der Bereich sie hat: ein Bauauftrag bekommt
         die Stufen und die Zahlen der Aufgaben vom Coding-Dienst. Ist der Dienst nicht erreichbar,
         bleibt es bei Stand und Ergebnis ("Schritte nicht gemeldet"). Der Bereich eines
-        Bauauftrags steht fest: seine Faehigkeit steht nicht im Verzeichnis der Bereiche."""
+        Bauauftrags steht fest: seine Faehigkeit steht nicht im Verzeichnis der Bereiche.
+
+        Eine MiroFish-Bewertung (``idea.bewerten``) bekommt je Rolle einen Schritt, gelesen mit
+        ``sicht_lesen`` beim Status-Endpunkt von MiroFish (Quelle ``mirofish_dienst``). Ist MiroFish
+        nicht erreichbar, bleibt es bei Stand und Ergebnis. Bekannte Grenze: das Fenster
+        ``SPUR_ZURUECK_S`` gilt weiter; laeuft eine Bewertung laenger, kommt der Zwischenstand erst
+        mit ihrem Ende wieder."""
         bereich = None
+        try:
+            from core import ideen_bewertung_mirofish
+
+            if a.get("capability") == ideen_bewertung_mirofish.EREIGNIS:
+                sicht = ideen_bewertung_mirofish.sicht_lesen(a)
+                schritte = bereichs_spur.mirofish_schritte(sicht) if sicht is not None else None
+                if schritte is not None:
+                    return bereichs_spur.aus_auftrag(a, schritte=schritte, quelle="mirofish_dienst")
+        except Exception as e:  # noqa: BLE001
+            logger.warning("Rollen der MiroFish-Bewertung %s nicht gelesen: %s", a.get("id"), type(e).__name__)
         try:
             from core import coding_auftrag
 

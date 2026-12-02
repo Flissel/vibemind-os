@@ -1602,15 +1602,18 @@ class DecisionGraph:
             SET a.trace_id = $trace_id, a.stand = $stand,
                 a.bereich = CASE WHEN $bereich = '' THEN coalesce(a.bereich, '') ELSE $bereich END,
                 a.agent = CASE WHEN $agent = '' THEN coalesce(a.agent, '') ELSE $agent END,
-                a.quelle = $quelle, a.begonnen = $begonnen, a.beendet = $beendet,
+                a.quelle = CASE WHEN $gemeldet OR coalesce(a.quelle, '') = '' THEN $quelle ELSE a.quelle END,
+                a.begonnen = $begonnen, a.beendet = $beendet,
                 a.ergebnis = $ergebnis, a.ergebnis_laenge = $ergebnis_laenge,
-                a.schritte_gemeldet = $gemeldet, a.schritte_gesamt = $schritte_gesamt, a.ts = $ts)
+                a.schritte_gemeldet = CASE WHEN $gemeldet THEN true ELSE coalesce(a.schritte_gemeldet, false) END,
+                a.schritte_gesamt = CASE WHEN $gemeldet THEN $schritte_gesamt ELSE a.schritte_gesamt END,
+                a.ts = $ts)
         MERGE (e)-[:UEBERGIBT]->(a)
         WITH e, a, schreiben
-        OPTIONAL MATCH (a)-[:HAT_SCHRITT]->(alt:Agentenschritt) WHERE schreiben
+        OPTIONAL MATCH (a)-[:HAT_SCHRITT]->(alt:Agentenschritt) WHERE schreiben AND $gemeldet
         DETACH DELETE alt
         WITH DISTINCT e, a, schreiben
-        FOREACH (s IN CASE WHEN schreiben THEN $schritte ELSE [] END |
+        FOREACH (s IN CASE WHEN schreiben AND $gemeldet THEN $schritte ELSE [] END |
             MERGE (n:Agentenschritt {id: a.id + '::' + toString(s.nr)})
             SET n.nr = s.nr, n.zeit = s.zeit, n.art = s.art, n.ok = s.ok,
                 n.dauer_ms = s.dauer_ms, n.meldung = s.meldung
@@ -1649,7 +1652,15 @@ class DecisionGraph:
         if not je_auftrag:
             return None
         spuren = sorted(list(je_auftrag.values()), key=self._spur_rang)[-self.SPUREN_JE_SATZ:]
-        return [{k: s.get(k) for k in self._SPUR_FELDER} for s in spuren]
+        return [self._mit_herkunft({k: s.get(k) for k in self._SPUR_FELDER}) for s in spuren]
+
+    @staticmethod
+    def _mit_herkunft(spur: Dict[str, Any]) -> Dict[str, Any]:
+        # Herkunft wird beim Lesen berechnet (core/bereichs_spur.herkunft), nie gespeichert.
+        from core import bereichs_spur
+
+        spur["herkunft"] = bereichs_spur.herkunft(spur)
+        return spur
 
     def _stand_im_spiegel(self, trace_id: str) -> str:
         spuren = self._spuren_im_spiegel(trace_id)
@@ -1659,7 +1670,10 @@ class DecisionGraph:
                              nur_neu: bool = False) -> bool:
         """Haengt eine Bereichs-Spur (core/bereichs_spur.spur) unter die Entscheidung des Satzes.
         Dieselbe ``auftrag_id`` noch einmal: Stand, Zeiten, Ergebnis und alle Schritte werden
-        ersetzt; ein leerer Bereich oder Agent ersetzt keinen bekannten. ``nur_neu`` (die
+        ersetzt; ein leerer Bereich oder Agent ersetzt keinen bekannten. Eine Spur ohne Liste
+        (``schritte=None``, "nicht gemeldet") ersetzt keine schon gemeldeten Schritte: Schritte,
+        ``schritte_gesamt`` und ``quelle`` der frueheren Meldung bleiben (Stand und Zeiten gelten
+        trotzdem neu); nur eine Liste (auch eine leere) ersetzt sie. ``nur_neu`` (die
         Uebergabe): nur anlegen, nie ueberschreiben - sie laeuft im Hintergrund und kann nach dem
         Ende des Auftrags ankommen. True = Neo4j hat bestaetigt; False = nur im Spiegel oder
         nichts geschrieben. Wirft bei einem Neo4j-Fehler, damit der Aufrufer zaehlen kann."""
@@ -1675,6 +1689,9 @@ class DecisionGraph:
             neu = dict({k: spur.get(k) for k in self._SPUR_FELDER}, ts=jetzt, stand=stand)
             for feld in ("bereich", "agent"):
                 if not neu.get(feld) and alt:
+                    neu[feld] = alt.get(feld)
+            if alt and not isinstance(schritte, list) and isinstance(alt.get("schritte"), list):
+                for feld in ("schritte", "schritte_gesamt", "quelle"):
                     neu[feld] = alt.get(feld)
             je_auftrag[str(spur["auftrag_id"])] = neu
         self._mem_spuren.move_to_end(trace_id)
@@ -1722,7 +1739,7 @@ class DecisionGraph:
                 for z in zeilen:
                     spur = {k: z.get(k) for k in self._SPUR_FELDER}
                     spur["schritte"] = list(z.get("schritte") or []) if z.get("gemeldet") else None
-                    spuren.append(spur)
+                    spuren.append(self._mit_herkunft(spur))
                     if isinstance(z.get("gesamt"), int):
                         gesamt = max(gesamt, z["gesamt"])
                 return spuren or None, max(gesamt, len(spuren))
@@ -1730,6 +1747,56 @@ class DecisionGraph:
                 self.stats_counters["errors"] += 1
                 logger.debug(f"[decision-graph] bereichs_spuren failed: {type(e).__name__}")
         return self._spuren_im_spiegel(trace_id), len(self._mem_spuren.get(trace_id) or {})
+
+    # Stufe 1: wie viele Auftraege im Fenster Schritte gemeldet haben - nur Bereich, Quelle und
+    # Zahlen, kein Ergebnis und kein Text.
+    _ABDECKUNG_CYPHER = """
+        MATCH (a:Auftrag) WHERE coalesce(a.begonnen, a.ts) >= $seit
+        RETURN coalesce(a.bereich, '') AS bereich, a.quelle AS quelle,
+               a.schritte_gemeldet AS gemeldet, count(a) AS n
+        """
+
+    def spur_abdeckung(self, seit_ts: float) -> Dict[str, Any]:
+        """Je Bereich: wie viele Auftraege (Beginn, sonst Schreibzeit >= ``seit_ts``) ihre Schritte
+        beobachtet, aufgezeichnet oder nicht gemeldet haben (core/bereichs_spur.herkunft_aus).
+        ``{"quelle": "neo4j" | "spiegel", "bereiche": [{bereich, auftraege, beobachtet,
+        aufgezeichnet, nicht_gemeldet}]}``, nach Bereich sortiert; ein leerer Bereich heisst
+        "unbekannt". Verbunden und die Abfrage scheitert: zaehlt den Fehler und wirft (wie
+        ``etagen_zeilen``) - der Spiegel kennt die Spuren der Nachfass-Schleife nicht, seine Zahlen
+        saehen plausibel aus und waeren falsch. Nicht verbunden: Spiegel."""
+        from core import bereichs_spur
+
+        seit = float(seit_ts)
+        je_bereich: Dict[str, Dict[str, Any]] = {}
+
+        def zaehlen(bereich: Any, quelle: Any, gemeldet: Any, n: int) -> None:
+            name = bereich if isinstance(bereich, str) and bereich else "unbekannt"
+            z = je_bereich.setdefault(name, {"bereich": name, "auftraege": 0, "beobachtet": 0,
+                                             "aufgezeichnet": 0, "nicht_gemeldet": 0})
+            z["auftraege"] += n
+            z[bereichs_spur.herkunft_aus(quelle, gemeldet)] += n
+
+        quelle_der_zahlen = "spiegel"
+        if self._connected:
+            from neo4j import Query
+
+            try:
+                with self._driver.session() as s:
+                    zeilen = s.run(Query(self._ABDECKUNG_CYPHER, timeout=2.0), seit=seit).data()
+                for z in zeilen:
+                    zaehlen(z.get("bereich"), z.get("quelle"), z.get("gemeldet"), int(z.get("n") or 0))
+                quelle_der_zahlen = "neo4j"
+            except Exception as e:
+                self.stats_counters["errors"] += 1
+                logger.debug(f"[decision-graph] spur_abdeckung failed: {type(e).__name__}")
+                raise
+        if quelle_der_zahlen == "spiegel":
+            for je_auftrag in list(self._mem_spuren.values()):
+                for spur in list(je_auftrag.values()):
+                    if self._spur_rang(spur) >= seit:
+                        zaehlen(spur.get("bereich"), spur.get("quelle"),
+                                isinstance(spur.get("schritte"), list), 1)
+        return {"quelle": quelle_der_zahlen, "bereiche": [je_bereich[k] for k in sorted(je_bereich)]}
 
     _MESS_FELDER = ("ts", "weg", "stufe", "ok", "dauer_ms", "bereich", "stufen_etage", "stufen_ms")
 

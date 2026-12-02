@@ -77,6 +77,10 @@
       .etg-pfeil { color:#5d6b7d; padding-top:8px; }
       .etg-werkzeug { color:#9fb0c4; font-size:11px; margin-top:3px; }
       .etg-block { margin:12px 0; padding:8px 10px; border:1px solid #223044; border-radius:6px; max-width:760px; }
+      .etg-herkunft { font-size:11px; }
+      .etg-herkunft-beobachtet { color:#7fb7ff; }
+      .etg-herkunft-aufgezeichnet { color:#b7c2d0; }
+      .etg-herkunft-nicht_gemeldet { color:#ffb74d; }
       .etg-spur { margin-top:8px; padding-top:8px; border-top:1px solid #1f2b3b; }
       .etg-spur:first-of-type { border-top:0; padding-top:0; }
       .etg-spur-schritte { border-collapse:collapse; margin:6px 0; }
@@ -120,7 +124,7 @@
       gebuendelt: true, seitS: 86400, arten: new Set(Object.keys(L.ARTEN)), ausgang: '',
       gruppeKey: null, befehlId: null, signatur: null,
       stufe: 1, sichtbar: 200, baum: null, baumSpur: null,      // 1 Etagen, 2 Weg flach, 3 Satz flach
-      antwort: null, ladeFehler: '', zeitgeber: null,
+      antwort: null, abdeckung: null, ladeFehler: '', zeitgeber: null,
       mess: null, tafel: false, falschOffen: false,     // Messlatte: Zahlen, Tafel offen, Soll-Wahl offen
       alle: [], befehle: [], gruppen: [], straenge: [], feste: [], wahl: [], bildOffen: false,
     };
@@ -259,10 +263,24 @@
 
   // erzwungen: der Betreiber hat es ausgeloest (Fenster gewechselt, "Neu laden", "Zurueck").
   // Sonst ist es der Takt; dessen Antwort wird in Stufe 2 und 3 verworfen.
+  const ABDECKUNG_MAX_MS = 4000;
   async function laden(erzwungen) {
     const meins = z;
     if (!meins) return;
     const seit = meins.seitS;
+    // Die Abdeckung ist eine eigene, nachrangige Abfrage: sie startet zugleich mit der Hauptabfrage,
+    // wartet nur hoechstens ABDECKUNG_MAX_MS und leert bei Fehler oder Abbruch nur ihre Zeile (nie
+    // ladeFehler). Im Takt ausserhalb von Stufe 1 wird ihre Antwort ohnehin verworfen: gar nicht fragen.
+    const abdeckungFrage = (z.stufe > 1 && !erzwungen) ? Promise.resolve(null) : (async () => {
+      const abbruch = new AbortController();
+      const frist = setTimeout(() => abbruch.abort(), ABDECKUNG_MAX_MS);
+      try {
+        const r2 = await fetch('/api/decision_graph/abdeckung?seit_s=' + seit, { signal: abbruch.signal });
+        if (!r2.ok) return null;
+        const a2 = await r2.json();
+        return L.antwortPasst(a2, seit) ? a2 : null;
+      } catch (e) { return null; } finally { clearTimeout(frist); }
+    })();
     let antwort = null, fehler = '';
     try {
       const r = await fetch('/api/decision_graph/etagen?seit_s=' + seit + '&limit=2000');
@@ -271,10 +289,12 @@
     } catch (e) {
       fehler = /^\d+$/.test(e.message) ? e.message : 'keine Verbindung';
     }
+    const abdeckung = await abdeckungFrage;
     if (z !== meins) return;                                         // inzwischen geschlossen
     // Antwort oder Fehler einer Anfrage fuer ein inzwischen abgewaehltes Fenster: verwerfen.
     if (antwort ? !L.antwortPasst(antwort, meins.seitS) : seit !== meins.seitS) return;
     if (z.stufe > 1 && !erzwungen) return;                           // nicht unter den Haenden neu zeichnen
+    z.abdeckung = abdeckung;
     if (antwort) {
       z.antwort = antwort; z.ladeFehler = '';
       z.alle = L.befehleAusZeilen(antwort);
@@ -306,6 +326,8 @@
     if (zahl) zahl.textContent = z.ladeFehler ? ''
       : (z.antwort ? L.zaehlText(z.antwort, z.befehle, z.gruppen, fensterName()) : 'lädt …');
     if (stand) stand.textContent = L.ladeMeldung(z.ladeFehler);
+    const abd = z.wurzel.querySelector('.etg-abdeckung');
+    if (abd) abd.textContent = z.ladeFehler ? '' : L.abdeckungText(z.abdeckung);
     flachOben();
   }
 
@@ -457,6 +479,8 @@
     neu.textContent = 'Neu laden'; neu.title = 'Die Sätze des Zeitfensters jetzt neu holen';
     neu.onclick = neuLaden; box.appendChild(neu);
     const zahl = document.createElement('span'); zahl.className = 'etg-zahl etg-klein'; box.appendChild(zahl);
+    const abd = document.createElement('span'); abd.className = 'etg-abdeckung etg-klein';
+    abd.title = 'Aufträge im Zeitfenster, bei denen der Bereich Schritte geliefert hat'; box.appendChild(abd);
     const stand = document.createElement('span'); stand.className = 'etg-stand etg-klein'; box.appendChild(stand);
 
     const mess = document.createElement('button');

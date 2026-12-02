@@ -382,3 +382,13 @@ test('Dauer ab einer Minute in Minuten', () => {
   assert.equal(L.dauerText(66000), '1,1 min'); assert.equal(L.dauerText(59900), '59,9 s');
   assert.equal(L.dauerText(192000), '3,2 min'); assert.equal(L.dauerText(950), '950 ms');
 });
+
+test('abdeckungText zeigt je Bereich mit Schritten von allen', () => {
+  assert.equal(L.abdeckungText({ bereiche: [
+    { bereich: 'coding', auftraege: 12, beobachtet: 12, aufgezeichnet: 0, nicht_gemeldet: 0 },
+    { bereich: 'ideas', auftraege: 4, beobachtet: 0, aufgezeichnet: 1, nicht_gemeldet: 3 }] }),
+    'Schritte: coding 12/12 · ideas 1/4');
+  assert.equal(L.abdeckungText({ bereiche: [] }), 'Schritte: keine Aufträge im Zeitfenster');
+  assert.equal(L.abdeckungText(null), '');
+  assert.equal(L.abdeckungText({ bereiche: 'x' }), '');
+});
