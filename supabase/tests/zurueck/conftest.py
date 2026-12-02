@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+from collections.abc import Mapping
 from pathlib import Path
 from typing import NoReturn
 
@@ -44,25 +45,36 @@ def _abbruch(grund: str) -> NoReturn:
     pytest.exit(f"ZURUECK_TEST_DSN abgewiesen, Abbruch: {grund}", returncode=2)
 
 
-def _dsn_pruefen(dsn: str) -> None:
-    """Weist jeden DSN ab, der nicht ausschliesslich auf localhost zeigt."""
+def _ziele_pruefen(herkunft: str, wert: str) -> None:
+    for ziel in wert.split(","):
+        if ziel.strip().lower() not in _LOKAL:
+            _abbruch(f"{herkunft} zeigt nicht auf localhost; erlaubt sind nur {', '.join(sorted(_LOKAL))}")
+
+
+def _dsn_pruefen(dsn: str, umgebung: Mapping[str, str] = os.environ) -> None:
+    """Weist jeden DSN ab, der nicht ausschliesslich auf localhost zeigt.
+
+    Prueft auch PGHOSTADDR und PGSERVICE aus ``umgebung``, denn libpq nimmt sie,
+    wenn der DSN hostaddr oder service nicht selbst setzt.
+    """
     try:
         teile = psycopg.conninfo.conninfo_to_dict(dsn)
     except psycopg.ProgrammingError:
         _abbruch("DSN nicht lesbar")
     if "service" in teile:
         _abbruch("'service' ist nicht erlaubt, Ziel waere nicht pruefbar; host=127.0.0.1 setzen")
+    if umgebung.get("PGSERVICE", "").strip():
+        _abbruch("PGSERVICE ist gesetzt, Ziel waere nicht pruefbar; PGSERVICE leeren")
     host = str(teile.get("host") or "").strip()
     if not host:
         _abbruch("kein Host angegeben (libpq nimmt dann Socket oder Umgebung); host=127.0.0.1 setzen")
     for schluessel in ("host", "hostaddr"):
         wert = teile.get(schluessel)
-        if wert is None:
-            continue
-        for ziel in str(wert).split(","):
-            ziel = ziel.strip().lower()
-            if ziel not in _LOKAL:
-                _abbruch(f"{schluessel} zeigt nicht auf localhost; erlaubt sind nur {', '.join(sorted(_LOKAL))}")
+        if wert is not None:
+            _ziele_pruefen(schluessel, str(wert))
+    umgebungs_adresse = umgebung.get("PGHOSTADDR", "").strip()
+    if umgebungs_adresse:
+        _ziele_pruefen("PGHOSTADDR", umgebungs_adresse)
 
 
 def _dsn() -> str:

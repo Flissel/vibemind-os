@@ -7,14 +7,58 @@ from __future__ import annotations
 
 import pytest
 
-from conftest import _dsn
+from conftest import _dsn, _dsn_pruefen
 
 GEHEIM = "streng-geheim-xyz"
 
 
 def _pruefen(monkeypatch: pytest.MonkeyPatch, dsn: str) -> str:
     monkeypatch.setenv("ZURUECK_TEST_DSN", dsn)
+    monkeypatch.delenv("PGHOSTADDR", raising=False)
+    monkeypatch.delenv("PGSERVICE", raising=False)
     return _dsn()
+
+
+LOKAL_DSN = "host=127.0.0.1 port=55432 dbname=x user=postgres"
+
+
+@pytest.mark.parametrize(
+    "umgebung",
+    [
+        {},
+        {"PGHOSTADDR": "", "PGSERVICE": ""},
+        {"PGHOSTADDR": "127.0.0.1"},
+        {"PGHOSTADDR": "::1"},
+    ],
+)
+def test_umgebung_lokal_erlaubt(umgebung: dict[str, str]) -> None:
+    _dsn_pruefen(LOKAL_DSN, umgebung)
+
+
+@pytest.mark.parametrize(
+    "umgebung",
+    [
+        {"PGHOSTADDR": "203.0.113.7"},
+        {"PGHOSTADDR": "2001:db8::5"},
+        {"PGHOSTADDR": "127.0.0.1,198.51.100.20"},
+        {"PGSERVICE": "irgendwas"},
+    ],
+)
+def test_umgebung_fremd_abgewiesen(umgebung: dict[str, str]) -> None:
+    with pytest.raises(pytest.exit.Exception) as fehler:
+        _dsn_pruefen(LOKAL_DSN, umgebung)
+    assert fehler.value.returncode == 2
+    for wert in umgebung.values():
+        assert wert not in str(fehler.value.msg)
+
+
+def test_umgebung_ueber_dsn_wirkt(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("ZURUECK_TEST_DSN", LOKAL_DSN)
+    monkeypatch.setenv("PGHOSTADDR", "203.0.113.7")
+    monkeypatch.delenv("PGSERVICE", raising=False)
+    with pytest.raises(pytest.exit.Exception) as fehler:
+        _dsn()
+    assert fehler.value.returncode == 2
 
 
 @pytest.mark.parametrize(
