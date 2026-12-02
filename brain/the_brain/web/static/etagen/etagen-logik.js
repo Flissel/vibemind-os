@@ -431,7 +431,19 @@
     return 'vor ' + Math.floor(s / 86400) + ' T';
   }
 
-  return { ETAGEN, ARTEN, AUSGAENGE, OHNE_BEREICH, FENSTER, befehleAus, befehleAusZeilen, zaehlText, urteilZahlen, wegZeilen, satzKette,
+  // Woher die Schritte einer Bereichs-Spur stammen (Feld herkunft der Spur).
+  const HERKUNFT_TEXT = { beobachtet: 'vom Gehirn beobachtet', aufgezeichnet: 'vom Bereich aufgezeichnet', nicht_gemeldet: 'nicht gemeldet' };
+
+  // Die Abdeckungs-Zeile der Leiste: je Bereich Auftraege mit Schritten / alle Auftraege.
+  function abdeckungText(antwort) {
+    if (!antwort || typeof antwort !== 'object' || !Array.isArray(antwort.bereiche)) return '';
+    if (!antwort.bereiche.length) return 'Schritte: keine Aufträge im Zeitfenster';
+    const zahl = n => (typeof n === 'number' ? n : 0);
+    return 'Schritte: ' + antwort.bereiche.filter(b => b && typeof b === 'object')
+      .map(b => b.bereich + ' ' + (zahl(b.beobachtet) + zahl(b.aufgezeichnet)) + '/' + zahl(b.auftraege)).join(' · ');
+  }
+
+  return { ETAGEN, ARTEN, HERKUNFT_TEXT, abdeckungText, AUSGAENGE, OHNE_BEREICH, FENSTER, befehleAus, befehleAusZeilen, zaehlText, urteilZahlen, wegZeilen, satzKette,
            fensterNameAus, antwortPasst, ladeMeldung, STAND_NAMEN, STAND_FARBE, bereichStandText,
            filtern, buendeln, spuren, bahnen,
            dauerText, alterText, quoteText, wissenListe, EINGABE_NAMEN };

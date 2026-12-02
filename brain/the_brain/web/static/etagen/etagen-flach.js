@@ -106,7 +106,8 @@
       '</tbody></table>' + (rest > 0 ? '<a class="etg-mehr" data-mehr>weitere ' + rest + ' zeigen</a>' : '');
   }
 
-  const QUELLEN_KOPF = { ideen_aenderungen: 'Änderungen an der Datenbank der Ideen', desktop_aufgabenbuch: 'Desktop-Schleife' };
+  const QUELLEN_KOPF = { ideen_aenderungen: 'Änderungen an der Datenbank der Ideen', desktop_aufgabenbuch: 'Desktop-Schleife',
+    mirofish_dienst: 'MiroFish-Bewertung' };
   function uhrzeit(sekunden) {
     if (typeof sekunden !== 'number') return '';
     const d = new Date(sekunden * 1000), zwei = n => String(n).padStart(2, '0');
@@ -119,8 +120,10 @@
     const wer = QUELLEN_KOPF[s.quelle] || ('Auftrag an ' + esc(s.agent || 'den Bereich'));
     const zeit = typeof s.begonnen === 'number'
       ? (typeof s.beendet === 'number' ? uhrzeit(s.begonnen) + ' bis ' + uhrzeit(s.beendet) : 'seit ' + uhrzeit(s.begonnen)) : '';
+    const herkunft = Object.prototype.hasOwnProperty.call(L.HERKUNFT_TEXT, s.herkunft)
+      ? ' · <span class="etg-herkunft etg-herkunft-' + s.herkunft + '">' + esc(L.HERKUNFT_TEXT[s.herkunft]) + '</span>' : '';
     const kopf = '<div><b>' + wer + '</b>' + (s.bereich ? ' · ' + esc(s.bereich) : '') + ' · Stand: <span style="color:' +
-      L.STAND_FARBE[stand] + '">' + esc(L.STAND_NAMEN[stand]) + '</span>' +
+      L.STAND_FARBE[stand] + '">' + esc(L.STAND_NAMEN[stand]) + '</span>' + herkunft +
       (zeit ? ' <span class="etg-klein">· ' + esc(zeit) + '</span>' : '') + '</div>';
     let schritte;
     if (!Array.isArray(s.schritte)) schritte = '<div class="etg-klein">Schritte vom Bereich nicht gemeldet</div>';

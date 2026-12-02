@@ -327,3 +327,13 @@ test('Ein kaputter Schritt in der Spur wirft nicht', () => {
   const html = F.spur([spurMit({ schritte: [null, 'kaputt', SPUR.schritte[0]] })], '');
   assert.match(html, /plan[\s\S]*✓/);
 });
+
+test('Spur zeigt ihre Herkunft', () => {
+  const html = F.spur([{ auftrag_id: 'a-1', bereich: 'ideas', agent: 'mirofish', stand: 'laeuft',
+    quelle: 'mirofish_dienst', herkunft: 'beobachtet', schritte: [{ nr: 1, art: 'rolle 1', ok: true }] }], '');
+  assert.match(html, /vom Gehirn beobachtet/);
+  assert.match(html, /MiroFish-Bewertung/);
+});
+test('Spur ohne Herkunftsfeld (alter Stand) zeigt kein Zeichen und wirft nicht', () => {
+  assert.doesNotMatch(F.spur([{ auftrag_id: 'a-1', stand: 'fertig', schritte: null }], ''), /etg-herkunft/);
+});
