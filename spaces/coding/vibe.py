@@ -306,16 +306,17 @@ def _noch_geaendert(o: Path) -> bool:
 def _als_ungeprueft_merken(auftrag_id: str) -> None:
     """Nach einer Aenderung von Hand gilt der letzte App-Test nicht mehr. Wirft nie."""
     try:
-        auftrag = pipeline._laden(auftrag_id)
-        alt = auftrag.get("pruefung")
-        if isinstance(alt, dict):
-            if alt.get("zustand") in _SCHLEIFE_LAEUFT:
-                return  # die Schleife arbeitet gerade und setzt ihren Stand selbst
-            stand = {**alt, "zustand": "nicht_geprueft", "code_geaendert": True, "satz": HAND_SATZ}
-        else:
-            stand = {"zustand": "nicht_geprueft", "runde": 0, "runden": [], "code_geaendert": True,
-                     "satz": HAND_SATZ}
-        pipeline.pruefung_eintragen(auftrag_id, stand)
+        with pipeline._SPERRE:   # Lesen und Schreiben des Vermerks in einem Stueck (die Sperre ist wiedereintrittsfaehig)
+            auftrag = pipeline._laden(auftrag_id)
+            alt = auftrag.get("pruefung")
+            if isinstance(alt, dict):
+                if alt.get("zustand") in _SCHLEIFE_LAEUFT:
+                    return  # die Schleife arbeitet gerade und setzt ihren Stand selbst
+                stand = {**alt, "zustand": "nicht_geprueft", "code_geaendert": True, "satz": HAND_SATZ}
+            else:
+                stand = {"zustand": "nicht_geprueft", "runde": 0, "runden": [], "code_geaendert": True,
+                         "satz": HAND_SATZ}
+            pipeline.pruefung_eintragen(auftrag_id, stand)
     except Exception:  # noqa: BLE001 - der Zug selbst ist gelungen
         logger.exception("Pruefung von Auftrag %s nicht als ungeprueft vermerkt", auftrag_id)
 
@@ -357,6 +358,9 @@ def _rueckgaengig(auftrag_id: str, commit: str) -> Dict[str, Any]:
     if r.returncode != 0:
         _git(o, "revert", "--abort")
         raise VibeFehler("Der Zug lässt sich nicht sauber zurücknehmen; spätere Züge hängen von ihm ab.")
+    # Der Code hat sich geaendert: zuerst den App-Test ungueltig machen, damit ein Fehler danach (Spiegeln,
+    # Verlauf) den Auftrag nicht auf "fertig" stehen laesst.
+    _als_ungeprueft_merken(auftrag_id)
     paar = {"satz": "Rückgängig", "text": f"Zurückgenommen: {nachricht[6:]}", "commit": _kopf(o),
             "marke": "fertig", "zeit": time.time(), "dateien": [], "befehle": [], "aufrufe": 0}
     geaendert = _git_pflicht(o, "diff", "--name-only", f"{commit}^", commit).stdout.splitlines()
@@ -364,7 +368,6 @@ def _rueckgaengig(auftrag_id: str, commit: str) -> Dict[str, Any]:
     if hinweis:
         paar["vorschau"] = hinweis
     _merken(auftrag, paar)
-    _als_ungeprueft_merken(auftrag_id)
     return {"auftrag": auftrag_id, **paar}
 
 

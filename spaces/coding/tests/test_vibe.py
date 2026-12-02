@@ -496,3 +496,29 @@ def test_scheitert_ein_git_schritt_ist_es_ein_vibe_fehler_und_der_stand_ungeprue
         vibe.zug("c-test-0001", "Leg neu.txt an", aufrufer, befehl=lambda *_: {})
     assert "geheime" not in str(fehler.value) and not vibe._sperre.locked()
     assert _gespeichert()["pruefung"]["zustand"] == "nicht_geprueft"
+
+
+@pytest.mark.parametrize("zustand", ["wartet_auf_sandbox", "in_pruefung", "in_reparatur"])
+def test_laeuft_die_schleife_wird_der_vermerk_nicht_angefasst(monkeypatch: pytest.MonkeyPatch, zustand: str) -> None:
+    laeuft = {"zustand": zustand, "runde": 1, "runden": [], "satz": ""}
+    _geprueft_fertig(laeuft)
+    monkeypatch.setattr(pipeline, "pruefung_eintragen", lambda *a, **k: pytest.fail("darf nichts schreiben"))
+    vibe._als_ungeprueft_merken("c-test-0001")
+    assert _gespeichert()["pruefung"] == laeuft
+
+
+def test_rueckgaengig_vermerkt_ungeprueft_auch_wenn_der_verlauf_nicht_schreibbar_ist(monkeypatch: pytest.MonkeyPatch) -> None:
+    _geprueft_fertig()
+    paar = vibe.zug("c-test-0001", "Aendere", _schreibt("a.txt"), befehl=lambda *_: {})
+    datei = pipeline.auftragsordner() / "c-test-0001.json"
+    daten = json.loads(datei.read_text(encoding="utf-8"))
+    daten["pruefung"] = dict(GEPRUEFT)
+    datei.write_text(json.dumps(daten), encoding="utf-8")
+
+    def gesperrt(*a: Any, **k: Any) -> None:
+        raise OSError("gesperrt")
+
+    monkeypatch.setattr(vibe, "_merken", gesperrt)
+    with pytest.raises(OSError):
+        vibe.rueckgaengig("c-test-0001", paar["commit"])
+    assert _gespeichert()["pruefung"]["zustand"] == "nicht_geprueft" and not vibe._sperre.locked()
