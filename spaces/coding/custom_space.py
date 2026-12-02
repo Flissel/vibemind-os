@@ -246,6 +246,22 @@ def _aufraeumen(kennung: str, schritte: Schritte) -> bool:
         return False
 
 
+def _vertrag_fuer_gehirn(stand: Path, kennung: str) -> Optional[List[Dict[str, Any]]]:
+    """Die geprueften Capabilities aus dem Vertrag im Schnappschuss, oder ``None``, wenn der Vertrag fehlt oder
+    nicht gilt (dann steht der Space nicht in der Liste des Gehirns; die Befoerderung laeuft trotzdem)."""
+    try:
+        daten, gruende = space_form.vertrag_lesen(stand)
+        if daten is not None:
+            gruende = space_form.vertrag_pruefen(daten, kennung)
+        if not gruende and daten is not None:
+            return space_form.faehigkeiten_normalisiert(daten)
+    except Exception as fehler:  # noqa: BLE001 - die Beförderung darf daran nicht scheitern
+        gruende = [type(fehler).__name__]
+    _log.warning("Der Vertrag von %s gilt nicht fuer das Gehirn (%d Gruende, erster: %s)", kennung, len(gruende),
+                 str(gruende[0])[:200] if gruende else "?")
+    return None
+
+
 def _ablauf(kennung: str, titel: str, auftrag_id: str, ziel: Path, adresse: str, port: int, schritte: Schritte,
             alte_marke: Optional[str] = None, neue_fassung: bool = False) -> None:
     """Die Schritte nach den Pruefungen; endet mit ``laeuft`` oder ``gescheitert``. Eine neue Fassung eines
@@ -254,6 +270,7 @@ def _ablauf(kennung: str, titel: str, auftrag_id: str, ziel: Path, adresse: str,
     stand: Optional[Path] = None
     try:
         stand = _schnappschuss(ziel)
+        vertrag = _vertrag_fuer_gehirn(stand, kennung)
         _noch_befoerderbar(auftrag_id)
         custom_ablage.setzen(kennung, satz=SATZ_GITEA)
         schritte.repo_sichern(kennung, titel)
@@ -272,7 +289,8 @@ def _ablauf(kennung: str, titel: str, auftrag_id: str, ziel: Path, adresse: str,
         if problem:
             raise custom_laufzeit.LaufzeitFehler(problem)
         custom_ablage.setzen(kennung, zustand="laeuft", url=f"http://{adresse}:{port}/", marke=marke, zeit=time.time(),
-                             auftrag=auftrag_id, titel=titel, neue_fassung=None, aufraeumen_offen=False, satz="")
+                             auftrag=auftrag_id, titel=titel, neue_fassung=None, aufraeumen_offen=False, satz="",
+                             vertrag=vertrag)
     except Exception as fehler:  # noqa: BLE001 - jede Ausnahme beendet den Ablauf
         grund = _grund(fehler, "Beförderung")
         _log.warning("Beförderung von %s gescheitert: %s", kennung, type(fehler).__name__)

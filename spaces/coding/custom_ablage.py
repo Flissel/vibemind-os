@@ -1,9 +1,12 @@
 """Zusatzdatei der Custom Spaces und ihre drei festen Plaetze.
 
 Die Datei (``CODING_CUSTOM_DATEI``, Vorgabe ``%LOCALAPPDATA%\\VibeMind\\custom-spaces.json``) ist ein
-JSON-Objekt ``{"version": 1, "spaces": [...], "app": [...]}``: ``spaces`` haelt die vollen Eintraege des
-Dienstes, ``app`` die Liste fuer die Huelle (``fuer_app``: nur laufende Spaces mit Adresse). Ein Eintrag
+JSON-Objekt ``{"version": 1, "spaces": [...], "app": [...], "gehirn": [...]}``: ``spaces`` haelt die vollen
+Eintraege des Dienstes, ``app`` die Liste fuer die Huelle (``fuer_app``: nur laufende Spaces mit Adresse),
+``gehirn`` die Liste fuer das Gehirn (``fuer_gehirn``: nur laufende Spaces mit gepruefter Vertragsliste
+``vertrag``, in der Form, die ``brain/the_brain/core/custom_spaces.pruefen`` liest). Ein Eintrag
 hat ``kennung``, ``titel``, ``auftrag``, ``port``, ``url``, ``marke``, ``zustand``, ``satz``, ``zeit``,
+``vertrag`` (die geprueften Capabilities des Space, solange sie gueltig waren; sonst fehlt das Feld),
 ``neue_fassung`` (``wird_befoerdert`` oder ``wird_gestartet``, solange eine neue Fassung eines laufenden
 Space in Arbeit ist; sonst leer) und ``aufraeumen_offen`` (True, solange ein Container noch stehen kann,
 obwohl der Eintrag nicht ``laeuft``). Ein Geheimnis steht nie in der Datei; ``setzen`` lehnt solche
@@ -25,8 +28,11 @@ import shutil
 import threading
 import time
 import unicodedata
+import urllib.parse
 from pathlib import Path
 from typing import Any, Dict, List, Optional
+
+from spaces.coding import space_form
 
 PORTS = (6201, 6202, 6203)
 ZUSTAENDE = ("wird_befoerdert", "laeuft", "gescheitert", "wird_entfernt")
@@ -44,6 +50,9 @@ APP_ID = re.compile(r"custom-[a-z0-9]+(-[a-z0-9]+)*")
 APP_ID_MAX = 40
 APP_URL = re.compile(r"http://[0-9.]+:(6201|6202|6203)/")
 LABEL_MAX = 40
+# Regeln des Gehirns fuer seine Liste (brain/the_brain/core/custom_spaces.py): hoechstens 3 Spaces.
+GEHIRN_MAX = 3
+GEHIRN_HOST = re.compile(r"[A-Za-z0-9.-]{1,253}")
 SATZ_MAX = 300
 TITEL_MAX = 80
 MAX_BYTES = 60_000
@@ -162,9 +171,46 @@ def fuer_app(eintraege: List[Dict[str, Any]]) -> List[Dict[str, str]]:
     return liste
 
 
+def _basis(e: Dict[str, Any]) -> Optional[str]:
+    """``http://<host>:<port>`` aus Adresse und Platz des Eintrags, oder ``None`` bei fehlenden oder
+    ungueltigen Angaben."""
+    port = e.get("port")
+    if isinstance(port, bool) or port not in PORTS or not isinstance(e.get("url"), str):
+        return None
+    try:
+        host = urllib.parse.urlsplit(e["url"]).hostname
+    except ValueError:
+        return None
+    if not host or not GEHIRN_HOST.fullmatch(host):
+        return None
+    return f"http://{host}:{port}"
+
+
+def fuer_gehirn(eintraege: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Liste fuer das Gehirn: nur laufende Eintraege mit gueltiger Kennung, Adresse, Platz und Vertragsliste,
+    hoechstens ``GEHIRN_MAX``. Je Eintrag nur Kennung, id, prefix, basis und capabilities."""
+    liste: List[Dict[str, Any]] = []
+    for e in eintraege:
+        kennung = e.get("kennung")
+        vertrag = e.get("vertrag")
+        if e.get("zustand") != "laeuft" or not isinstance(kennung, str) or not space_form.KENNUNG_STRENG.fullmatch(kennung):
+            continue
+        if not isinstance(vertrag, list) or not vertrag:
+            continue
+        basis = _basis(e)
+        if basis is None:
+            continue
+        liste.append({"kennung": kennung, "id": "custom." + kennung, "prefix": "custom." + kennung + ".",
+                      "basis": basis, "capabilities": [dict(c) for c in vertrag if isinstance(c, dict)]})
+        if len(liste) >= GEHIRN_MAX:
+            break
+    return liste
+
+
 def _schreiben(eintraege: List[Dict[str, Any]]) -> None:
     pfad = datei()
-    inhalt = {"version": VERSION, "spaces": eintraege, "app": fuer_app(eintraege)}
+    inhalt = {"version": VERSION, "spaces": eintraege, "app": fuer_app(eintraege),
+              "gehirn": fuer_gehirn(eintraege)}
     text = json.dumps(inhalt, ensure_ascii=False, indent=2)
     if len(text.encode("utf-8")) > MAX_BYTES:
         raise ValueError("Die Liste der eigenen Spaces ist zu groß.")
@@ -228,6 +274,8 @@ def setzen(kennung: str, **felder: Any) -> Dict[str, Any]:
             vorhanden = {"kennung": kennung}
             eintraege.append(vorhanden)
         vorhanden.update(felder)
+        if "vertrag" in felder and felder["vertrag"] is None:
+            vorhanden.pop("vertrag", None)     # ungueltig oder fehlend: kein Feld, auch kein altes
         _schreiben(eintraege)
         return dict(vorhanden)
 
