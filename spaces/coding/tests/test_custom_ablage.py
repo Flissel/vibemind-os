@@ -78,7 +78,7 @@ def test_zu_grosse_liste_wird_nicht_geschrieben(_datei: Path) -> None:
     ablage.setzen("notizen", titel="Notizen", port=6201, zustand="laeuft")
     alt = _datei.read_bytes()
     with pytest.raises(ValueError, match="^Die Liste der eigenen Spaces ist zu groß.$"):
-        ablage.setzen("notizen", notiz="x" * 60_000)
+        ablage.setzen("notizen", notiz="x" * 200_000)
     assert _datei.read_bytes() == alt and not list(_datei.parent.glob("*.tmp"))
 
 

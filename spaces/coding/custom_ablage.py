@@ -15,7 +15,7 @@ Feldnamen ab.
 Es gibt genau drei Plaetze (Ports 6201 bis 6203). Ein gescheiterter Eintrag belegt keinen Platz, ausser
 mit ``aufraeumen_offen``; "Space entfernen" auf ihm raeumt auf und gibt den Platz frei.
 Jedes Lesen-Aendern-Schreiben laeuft unter einer Modul-Sperre; geschrieben wird atomar ueber eine
-``.tmp``-Datei und ``os.replace``. ``satz`` und ``titel`` werden gekuerzt; eine Datei ueber 60 000 Bytes wird
+``.tmp``-Datei und ``os.replace``. ``satz`` und ``titel`` werden gekuerzt; eine Datei ueber 200 000 Bytes wird
 nicht geschrieben (``ValueError``). Die Zeit setzt der Aufrufer (Feld ``zeit``), nicht dieses Modul.
 """
 
@@ -55,7 +55,7 @@ GEHIRN_MAX = 3
 GEHIRN_HOST = re.compile(r"[A-Za-z0-9.-]{1,253}")
 SATZ_MAX = 300
 TITEL_MAX = 80
-MAX_BYTES = 60_000
+MAX_BYTES = 200_000   # unter der Grenze des Gehirns (256 KB); der Vertrag steht in spaces und gehirn
 
 ERSETZEN_VERSUCHE = 5
 ERSETZEN_PAUSE_S = 0.1

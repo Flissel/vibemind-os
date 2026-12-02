@@ -335,6 +335,7 @@ def test_antwort_201_mit_leerem_objekt_ist_gruen(tmp_path: Path) -> None:
     ("res.writeHead(200, {'Content-Type': 'application/json'}); return res.end('[1, NaN]');", "gueltigem JSON"),
     ("res.writeHead(200, {'Content-Type': 'application/json'}); return res.end('[Infinity]');", "gueltigem JSON"),
     ("res.writeHead(200, {'Content-Type': 'application/json'}); return res.end('[-Infinity]');", "gueltigem JSON"),
+    ("res.writeHead(200, {'Content-Type': 'application/json'}); return res.end('[1e999]');", "gueltigem JSON"),
     ("res.writeHead(200, {'Content-Type': 'application/json'}); return res.end('nicht json');", "gueltigem JSON"),
     ("res.writeHead(200, {'Content-Type': 'application/json'}); return res.end('');", "gueltigem JSON"),
     ("res.writeHead(200, {'Content-Type': 'application/json'}); return res.end(JSON.stringify('x'.repeat(70000)));",

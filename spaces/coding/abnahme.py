@@ -225,6 +225,14 @@ def _keine_konstante(name: str) -> Any:
     raise ValueError(f"{name} ist kein gueltiges JSON")
 
 
+def _endliche_zahl(text: str) -> float:
+    """Wie das Gehirn: eine Zahl, die als float ueberlaeuft (etwa 1e999), gilt nicht als JSON."""
+    wert = float(text)
+    if wert != wert or wert in (float("inf"), float("-inf")):
+        raise ValueError("keine endliche Zahl")
+    return wert
+
+
 def api_antwort_pruefen(weg: str, antwort: Antwort) -> List[str]:
     """Gruende gegen die Antwort einer lesenden API: Status 200 oder 201, Content-Type application/json, keine
     Kompression, hoechstens 64 KB, gueltiges JSON ohne NaN und Infinity, Tiefe hoechstens 32."""
@@ -241,12 +249,13 @@ def api_antwort_pruefen(weg: str, antwort: Antwort) -> List[str]:
         gruende.append(f"GET {weg} antwortet mit mehr als {MAX_ANTWORT // 1024} KB")
         return gruende
     try:
-        wert = json.loads(antwort.koerper.decode("utf-8"), parse_constant=_keine_konstante)
+        wert = json.loads(antwort.koerper.decode("utf-8"), parse_constant=_keine_konstante,
+                          parse_float=_endliche_zahl)
     except RecursionError:
         gruende.append(f"GET {weg} antwortet mit zu tief verschachteltem JSON (mehr als {MAX_TIEFE} Ebenen)")
         return gruende
     except ValueError:      # auch UnicodeDecodeError; NaN, Infinity und -Infinity landen hier
-        gruende.append(f"GET {weg} antwortet nicht mit gueltigem JSON (kein JSON, NaN oder Infinity)")
+        gruende.append(f"GET {weg} antwortet nicht mit gueltigem JSON (kein JSON, NaN, Infinity oder eine ueberlaufende Zahl)")
         return gruende
     if json_tiefe(wert) > MAX_TIEFE:
         gruende.append(f"GET {weg} antwortet mit zu tief verschachteltem JSON (mehr als {MAX_TIEFE} Ebenen)")
