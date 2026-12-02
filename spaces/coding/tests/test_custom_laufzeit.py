@@ -254,3 +254,14 @@ def test_db_fehler_traegt_keine_ausgabe_des_skripts(vm) -> None:
     with pytest.raises(custom_laufzeit.LaufzeitFehler) as f:
         custom_laufzeit.entfernen("notizen", ausfuehren=ausfuehren)
     assert str(f.value) == "Die Datenbank-Rolle des Space ließ sich nicht sperren (Code 4)." and "geheim" not in str(f.value)
+
+
+@pytest.mark.parametrize("kennung", ["notizen_", "meine__notizen", "abc__", "a_b__c"])
+def test_kennung_die_kein_abbildname_ist_wird_frueh_abgelehnt(vm, kennung) -> None:
+    with pytest.raises(custom_laufzeit.LaufzeitFehler, match="Unterstrich"):
+        custom_laufzeit.befehl_anlegen(kennung, "v1", "100.64.0.1", 6201)
+    with pytest.raises(custom_laufzeit.LaufzeitFehler, match="Unterstrich"):
+        custom_laufzeit.abbild(kennung, "v1")
+    with pytest.raises(custom_laufzeit.LaufzeitFehler, match="Unterstrich"):
+        custom_laufzeit.befehl_weg(kennung)
+    assert custom_laufzeit.abbild("meine_notizen", "v1") == "custom-space/meine_notizen:v1"

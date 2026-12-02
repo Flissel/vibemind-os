@@ -1,7 +1,8 @@
 import json
+import sys
 from pathlib import Path
 import pytest
-from spaces.coding import custom_ablage as ablage
+from spaces.coding import custom_ablage as ablage, space_form
 
 
 @pytest.fixture(autouse=True)
@@ -77,7 +78,7 @@ def test_zu_grosse_liste_wird_nicht_geschrieben(_datei: Path) -> None:
     ablage.setzen("notizen", titel="Notizen", port=6201, zustand="laeuft")
     alt = _datei.read_bytes()
     with pytest.raises(ValueError, match="^Die Liste der eigenen Spaces ist zu groß.$"):
-        ablage.setzen("notizen", notiz="x" * 60_000)
+        ablage.setzen("notizen", notiz="x" * 200_000)
     assert _datei.read_bytes() == alt and not list(_datei.parent.glob("*.tmp"))
 
 
@@ -199,3 +200,307 @@ def test_lesen_streng_lesefehler_ist_oserror(_datei: Path, monkeypatch: pytest.M
     assert ablage.lesen() == []
     with pytest.raises(OSError):
         ablage.lesen_streng()
+
+
+# ── Liste fuer das Gehirn (Schluessel ``gehirn``) ─────────────────────────
+
+HOST = "spaces.beispiel"
+FAEHIGKEITEN = [
+    {"name": "custom.notizen.liste", "writes": False, "methode": "GET", "pfad": "/api/notizen",
+     "parameter": [{"name": "limit", "typ": "integer", "pflicht": False}]},
+    {"name": "custom.notizen.zeigen", "writes": False, "methode": "GET", "pfad": "/api/notizen/{id}",
+     "parameter": [{"name": "id", "typ": "integer", "pflicht": True}]},
+    {"name": "custom.notizen.anlegen", "writes": True, "methode": "POST", "pfad": "/api/notizen",
+     "parameter": [{"name": "text", "typ": "string", "pflicht": True},
+                   {"name": "fertig", "typ": "boolean", "pflicht": False},
+                   {"name": "gewicht", "typ": "number", "pflicht": False}]},
+    {"name": "custom.notizen.weg", "writes": True, "methode": "DELETE", "pfad": "/api/notizen/{id}",
+     "parameter": [{"name": "id", "typ": "string", "pflicht": True}]},
+    {"name": "custom.notizen.ohne", "writes": True, "methode": "PUT", "pfad": "/api/ohne", "parameter": []},
+]
+
+
+def _gehirn_eintrag(kennung: str = "notizen", port: int = 6201, **felder: object) -> dict:
+    eintrag = {"kennung": kennung, "titel": kennung, "port": port, "zustand": "laeuft",
+               "url": f"http://{HOST}:{port}/", "vertrag": FAEHIGKEITEN}
+    eintrag.update(felder)
+    return eintrag
+
+
+def _brain_modul():
+    """Das echte Pruefmodul des Gehirns. Das Paket ``brain.the_brain.core`` laesst sich hier nicht
+    importieren (sein ``__init__`` holt Module aus dem Gehirn-Prozess); das Modul selbst ist rein und wird
+    deshalb aus seiner Datei geladen."""
+    import importlib
+    import importlib.util
+    try:
+        return importlib.import_module("brain.the_brain.core.custom_spaces")
+    except Exception:  # noqa: BLE001
+        datei = Path(__file__).resolve().parents[3] / "brain" / "the_brain" / "core" / "custom_spaces.py"
+        spec = importlib.util.spec_from_file_location("brain_custom_spaces_fuer_test", datei)
+        modul = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = modul          # noetig fuer die Dataclasses des Moduls
+        spec.loader.exec_module(modul)
+        return modul
+
+
+def test_gehirn_liste_hat_die_form_des_gehirns(_datei: Path) -> None:
+    ablage.setzen("notizen", titel="Notizen", port=6201, zustand="laeuft", url=f"http://{HOST}:6201/",
+                  vertrag=FAEHIGKEITEN)
+    roh = json.loads(_datei.read_text(encoding="utf-8"))
+    assert roh["version"] == 1 and roh["spaces"][0]["vertrag"] == FAEHIGKEITEN and len(roh["app"]) == 0
+    assert roh["gehirn"] == [{"kennung": "notizen", "id": "custom.notizen", "prefix": "custom.notizen.",
+                              "basis": f"http://{HOST}:6201", "capabilities": FAEHIGKEITEN}]
+
+
+def test_gehirn_liste_besteht_die_echte_pruefung_des_gehirns(_datei: Path) -> None:
+    brain = _brain_modul()
+    vertrag = {"id": "notizen", "description": "Notizen anlegen und lesen", "prefixes": ["custom.notizen."],
+               "capabilities": [
+                   {"name": "custom.notizen.liste", "writes": False, "methode": "GET", "pfad": "/api/notizen",
+                    "parameter": [{"name": "limit", "typ": "integer", "pflicht": False}]},
+                   {"name": "custom.notizen.zeigen", "writes": False, "methode": "GET", "pfad": "/api/notizen/{id}",
+                    "parameter": [{"name": "id", "typ": "integer", "pflicht": True}]},
+                   {"name": "custom.notizen.anlegen", "writes": True, "methode": "POST", "pfad": "/api/notizen",
+                    "parameter": [{"name": "text", "typ": "string", "pflicht": True},
+                                  {"name": "gewicht", "typ": "number", "pflicht": False}], "extra": "faellt weg"}]}
+    assert space_form.vertrag_pruefen(vertrag, "notizen") == []
+    faehigkeiten = space_form.faehigkeiten_normalisiert(vertrag)
+    ablage.setzen("notizen", titel="Notizen", port=6201, zustand="laeuft", url=f"http://{HOST}:6201/",
+                  vertrag=faehigkeiten)
+    ablage.setzen("zweiter", titel="Zwei", port=6202, zustand="laeuft", url=f"http://{HOST}:6202/",
+                  vertrag=[faehigkeiten[0] | {"name": "custom.zweiter.liste"}])
+    roh = json.loads(_datei.read_text(encoding="utf-8"))
+    spaces = brain.pruefen(roh, host=HOST, lokal_erlaubt=False)
+    assert [s.kennung for s in spaces] == ["notizen", "zweiter"]
+    notizen = spaces[0]
+    assert notizen.id == "custom.notizen" and notizen.prefix == "custom.notizen." and notizen.basis == f"http://{HOST}:6201"
+    assert [f.name for f in notizen.faehigkeiten] == [c["name"] for c in vertrag["capabilities"]]
+    for f, c in zip(notizen.faehigkeiten, vertrag["capabilities"]):
+        assert (f.writes, f.methode, f.pfad) == (c["writes"], c["methode"], c["pfad"])
+        assert [(p.name, p.typ, p.pflicht) for p in f.parameter] == [(p["name"], p["typ"], p["pflicht"]) for p in c["parameter"]]
+    assert len(brain.pruefen(roh, host="anders.beispiel", lokal_erlaubt=False)) == 0   # der Host zaehlt
+
+
+def _grosser_vertrag(kennung: str) -> list:
+    """Wirklich das Hoechste, was space_form durchlaesst: 30 Capabilities, Wort nach dem Prefix 31 Zeichen,
+    pfad 200 Zeichen, die laengste Methode, je 10 Parameter mit 31 Zeichen langem Namen und typ integer."""
+    return [{"name": f"custom.{kennung}.c{n:02d}" + "x" * 28, "writes": True, "methode": "DELETE",
+             "pfad": f"/api/p{n:02d}" + "p" * 192,
+             "parameter": [{"name": f"p{i}" + "q" * 29, "typ": "integer", "pflicht": False} for i in range(10)]}
+            for n in range(30)]
+
+
+GROSSE_KENNUNGEN = tuple(b * 30 + "1" for b in "abc")   # je 31 Zeichen, die laengste erlaubte Kennung
+
+
+def test_drei_grosse_vertraege_passen_in_die_datei_und_ins_gehirn(_datei: Path) -> None:
+    brain = _brain_modul()
+    for n, k in enumerate(GROSSE_KENNUNGEN):
+        assert len(k) == 31 and space_form.KENNUNG_STRENG.fullmatch(k)
+        faehigkeiten = _grosser_vertrag(k)
+        for c in faehigkeiten:
+            assert len(c["name"]) - len(f"custom.{k}.") == 31 and len(c["pfad"]) == 200
+            assert space_form._PFAD.fullmatch(c["pfad"]) and all(len(p["name"]) == 31 for p in c["parameter"])
+        vertrag = {"id": k, "description": "x", "prefixes": [f"custom.{k}."], "capabilities": faehigkeiten}
+        assert space_form.vertrag_pruefen(vertrag, k) == []
+        ablage.setzen(k, titel="T" * ablage.TITEL_MAX, port=ablage.PORTS[n], zustand="laeuft",
+                      url=f"http://{HOST}:{ablage.PORTS[n]}/", vertrag=space_form.faehigkeiten_normalisiert(vertrag))
+    roh = json.loads(_datei.read_text(encoding="utf-8"))
+    assert [e["kennung"] for e in roh["gehirn"]] == list(GROSSE_KENNUNGEN)   # mit ihren Eintraegen fuers Gehirn
+    groesse = _datei.stat().st_size
+    assert groesse <= ablage.MAX_BYTES and b"\n  " not in _datei.read_bytes()      # kompakt
+    spaces = brain.pruefen(json.loads(_datei.read_text(encoding="utf-8")), host=HOST, lokal_erlaubt=False)
+    assert [len(s.faehigkeiten) for s in spaces] == [30, 30, 30]
+
+
+def test_nur_laufende_mit_vertrag_stehen_im_gehirn() -> None:
+    liste = ablage.fuer_gehirn([
+        _gehirn_eintrag("a_space"),
+        _gehirn_eintrag("b_space", 6202, zustand="gescheitert"),
+        _gehirn_eintrag("c_space", 6203, zustand="wird_befoerdert"),
+        _gehirn_eintrag("d_space", 6201, vertrag=None),
+        _gehirn_eintrag("e_space", 6201, vertrag=[]),
+        {"kennung": "f_space", "port": 6201, "zustand": "laeuft", "url": f"http://{HOST}:6201/"}])
+    assert [e["kennung"] for e in liste] == ["a_space"]
+
+
+@pytest.mark.parametrize("felder", [
+    {"url": ""}, {"url": None}, {"url": "nicht-eine-adresse"}, {"url": "http://:6201/"}, {"url": "http://[::1]:6201/"},
+    {"url": "http://[kaputt/"}, {"url": "http://bei spiel:6201/"},
+    {"port": None}, {"port": 6204}, {"port": 6200}, {"port": "6201"}, {"port": True}])
+def test_ohne_gueltige_adresse_oder_platz_kein_eintrag_im_gehirn(felder: dict) -> None:
+    assert ablage.fuer_gehirn([_gehirn_eintrag(**felder)]) == []
+
+
+def test_gehirn_nimmt_host_aus_der_url_und_port_aus_dem_eintrag() -> None:
+    liste = ablage.fuer_gehirn([_gehirn_eintrag(url="http://Spaces.Beispiel:9999/x")])
+    assert liste[0]["basis"] == "http://spaces.beispiel:6201"
+
+
+def test_hoechstens_drei_eintraege_im_gehirn() -> None:
+    eintraege = [_gehirn_eintrag(k, p) for k, p in (("a_space", 6201), ("b_space", 6202), ("c_space", 6203),
+                                                    ("d_space", 6201))]
+    assert [e["kennung"] for e in ablage.fuer_gehirn(eintraege)] == ["a_space", "b_space", "c_space"]
+
+
+def test_ungueltige_kennung_kommt_nicht_ins_gehirn() -> None:
+    assert ablage.fuer_gehirn([_gehirn_eintrag("Notizen"), _gehirn_eintrag("no"), _gehirn_eintrag("n" * 32)]) == []
+
+
+def test_leser_nehmen_die_datei_mit_dem_neuen_schluessel(_datei: Path) -> None:
+    ablage.setzen("notizen", titel="Notizen", port=6201, zustand="laeuft", url="http://100.64.0.1:6201/",
+                  marke="v1", vertrag=FAEHIGKEITEN)
+    assert "gehirn" in json.loads(_datei.read_text(encoding="utf-8"))
+    for leser in (ablage.lesen, ablage.lesen_streng, ablage._lesen_roh):
+        assert [e["kennung"] for e in leser()] == ["notizen"]
+    assert ablage.eintrag("notizen")["vertrag"] == FAEHIGKEITEN
+    assert ablage.fuer_app(ablage.lesen())[0]["id"] == "custom-notizen"
+    # nichts geht beim Umschreiben verloren: ein weiteres Aendern behaelt Vertrag und Liste
+    ablage.setzen("notizen", satz="x")
+    roh = json.loads(_datei.read_text(encoding="utf-8"))
+    assert roh["spaces"][0]["vertrag"] == FAEHIGKEITEN and roh["spaces"][0]["marke"] == "v1"
+    assert roh["gehirn"][0]["capabilities"] == FAEHIGKEITEN and len(roh["app"]) == 1
+
+
+def test_altdatei_ohne_gehirn_wird_gelesen_und_ergaenzt(_datei: Path) -> None:
+    _datei.write_text(json.dumps({"version": 1, "spaces": [_gehirn_eintrag()], "app": []}), encoding="utf-8")
+    assert [e["kennung"] for e in ablage.lesen_streng()] == ["notizen"]
+    ablage.setzen("notizen", satz="y")
+    assert json.loads(_datei.read_text(encoding="utf-8"))["gehirn"][0]["kennung"] == "notizen"
+
+
+def test_vertrag_none_entfernt_das_feld(_datei: Path) -> None:
+    ablage.setzen("notizen", titel="N", port=6201, zustand="laeuft", url=f"http://{HOST}:6201/", vertrag=FAEHIGKEITEN)
+    ablage.setzen("notizen", vertrag=None)
+    assert "vertrag" not in ablage.eintrag("notizen")
+    assert json.loads(_datei.read_text(encoding="utf-8"))["gehirn"] == []
+
+
+@pytest.mark.parametrize("feld", ["api_key", "GitToken", "mein_Passwort", "client_secret", "SchluesselWert", "KEY"])
+def test_geheimnis_gilt_auch_fuer_teile_des_feldnamens(feld: str) -> None:
+    with pytest.raises(ValueError, match="Geheimnis"):
+        ablage.setzen("notizen", **{feld: "x"})
+
+
+@pytest.mark.parametrize("url", ["http://nutzer:pass@100.64.0.1:6201/", "http://nutzer@100.64.0.1:6201/", "http://[::1/"])
+def test_adresse_mit_zugangsdaten_wird_abgelehnt(_datei: Path, url: str) -> None:
+    with pytest.raises(ValueError, match="Geheimnis"):
+        ablage.setzen("notizen", url=url)
+    assert not _datei.exists()
+    ablage.setzen("notizen", url="http://100.64.0.1:6201/")
+    ablage.setzen("notizen", url="")
+    assert ablage.eintrag("notizen")["url"] == ""
+
+
+def test_unbekannte_schluessel_der_obersten_ebene_bleiben_stehen(_datei: Path) -> None:
+    ablage.setzen("notizen", titel="Notizen", port=6201, zustand="laeuft")
+    roh = json.loads(_datei.read_text(encoding="utf-8"))
+    roh["zusatz"] = {"a": 1}
+    roh["version"] = 99
+    _datei.write_text(json.dumps(roh), encoding="utf-8")
+    ablage.setzen("notizen", satz="ok")
+    ablage.loeschen("notizen")
+    neu = json.loads(_datei.read_text(encoding="utf-8"))
+    assert neu["zusatz"] == {"a": 1}
+    assert neu["version"] == 1 and neu["spaces"] == [] and neu["app"] == [] and neu["gehirn"] == []
+
+
+def test_tmp_wird_vor_dem_ersetzen_auf_den_datentraeger_geschrieben(_datei: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    ereignisse = []
+    echt_fsync, echt_replace = ablage.os.fsync, ablage.os.replace
+    monkeypatch.setattr(ablage.os, "fsync", lambda fd: (ereignisse.append("fsync"), echt_fsync(fd))[1])
+    monkeypatch.setattr(ablage.os, "replace", lambda a, b: (ereignisse.append("replace"), echt_replace(a, b))[1])
+    ablage.setzen("notizen", titel="Notizen")
+    assert ereignisse == ["fsync", "replace"]
+
+
+def test_schreibfehler_der_tmp_datei_raeumt_auf_und_laesst_die_datei(_datei: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    ablage.setzen("notizen", titel="Notizen")
+    alt = _datei.read_bytes()
+
+    def voll(fd: int) -> None:
+        raise OSError("Datentraeger voll")
+
+    monkeypatch.setattr(ablage.os, "fsync", voll)
+    with pytest.raises(OSError):
+        ablage.setzen("zweiter", titel="Zwei")
+    assert _datei.read_bytes() == alt and not list(_datei.parent.glob("*.tmp"))
+
+
+def test_scheitert_die_sicherung_wird_nichts_geschrieben(_datei: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _datei.write_text("{kaputt", encoding="utf-8")
+
+    def keine_sicherung(*a: object, **k: object) -> None:
+        raise OSError("kein Platz")
+
+    monkeypatch.setattr(ablage.shutil, "copyfile", keine_sicherung)
+    with pytest.raises(OSError):
+        ablage.setzen("notizen", titel="Notizen")
+    assert _datei.read_text(encoding="utf-8") == "{kaputt"
+    assert not list(_datei.parent.glob("*.tmp")) and not list(_datei.parent.glob("*.kaputt*"))
+
+
+def test_freier_port_vergibt_keinen_platz_den_ein_anderer_eintrag_noch_haelt(_datei: Path) -> None:
+    ablage.setzen("a_space", port=6201, zustand="gescheitert", aufraeumen_offen=True)   # Entfernen scheiterte
+    ablage.setzen("b_space", port=6202, zustand="wird_entfernt")
+    ablage.setzen("c_space", port=6203, zustand="gescheitert", aufraeumen_offen=False)   # Container sicher weg
+    assert ablage.freier_port(ablage.lesen()) == 6203
+    ablage.setzen("c_space", aufraeumen_offen=True)
+    assert ablage.freier_port(ablage.lesen()) is None
+    assert ablage.freier_port([{"kennung": "x", "port": [6201], "zustand": "laeuft"}]) == 6201   # kaputter Port stoert nicht
+
+
+def test_gescheiterte_eintraege_sind_nach_oben_begrenzt(_datei: Path) -> None:
+    ablage.setzen("laufend", port=6201, zustand="laeuft", zeit=1.0)
+    ablage.setzen("offen", port=6202, zustand="gescheitert", aufraeumen_offen=True, zeit=2.0)
+    ablage.setzen("in_arbeit", port=6203, zustand="wird_befoerdert", zeit=3.0)
+    for n in range(ablage.MAX_GESCHEITERT + 5):
+        ablage.setzen("fehl_%02d" % n, zustand="gescheitert", zeit=100.0 + n)
+    kennungen = [e["kennung"] for e in ablage.lesen()]
+    gescheitert = [e["kennung"] for e in ablage.lesen() if e["zustand"] == "gescheitert"]
+    assert len(gescheitert) == ablage.MAX_GESCHEITERT
+    assert {"laufend", "offen", "in_arbeit"} <= set(kennungen)
+    assert "fehl_00" not in kennungen and "fehl_%02d" % (ablage.MAX_GESCHEITERT + 4) in kennungen
+
+
+def _laufend_mit_vertrag(kennung: str = "notizen", port: int = 6201) -> None:
+    ablage.setzen(kennung, titel=kennung, port=port, zustand="laeuft", url=f"http://{HOST}:{port}/",
+                  vertrag=FAEHIGKEITEN)
+    assert ablage.eintrag(kennung)["vertrag"] == FAEHIGKEITEN
+
+
+@pytest.mark.parametrize("zustand", ["gescheitert", "wird_entfernt", "wird_befoerdert"])
+def test_ohne_laeuft_faellt_der_vertrag_weg(_datei: Path, zustand: str) -> None:
+    _laufend_mit_vertrag()
+    ablage.setzen("notizen", zustand=zustand, url="", satz="Weg.")
+    assert "vertrag" not in ablage.eintrag("notizen")
+    roh = json.loads(_datei.read_text(encoding="utf-8"))
+    assert all("vertrag" not in e for e in roh["spaces"]) and roh["gehirn"] == []
+
+
+def test_vertrag_bleibt_nur_mit_laeuft(_datei: Path) -> None:
+    _laufend_mit_vertrag()
+    ablage.setzen("notizen", satz="Eine neue Fassung wird befördert.", neue_fassung="wird_befoerdert")
+    assert ablage.eintrag("notizen")["vertrag"] == FAEHIGKEITEN          # laeuft weiter: der Vertrag gilt
+    ablage.setzen("zweiter", titel="Z", port=6202, zustand="wird_befoerdert", vertrag=FAEHIGKEITEN)
+    assert "vertrag" not in ablage.eintrag("zweiter")                    # nur zusammen mit laeuft
+
+
+def test_alter_vertrag_eines_gescheiterten_eintrags_wird_beim_naechsten_setzen_entfernt(_datei: Path) -> None:
+    eintraege = [_gehirn_eintrag("alt_space", zustand="gescheitert", url="")]
+    _datei.write_text(json.dumps({"version": 1, "spaces": eintraege, "app": [], "gehirn": []}), encoding="utf-8")
+    ablage.setzen("notizen", titel="N", port=6202, zustand="wird_befoerdert")
+    assert "vertrag" not in ablage.eintrag("alt_space")
+
+
+def test_gescheiterte_mit_grossem_vertrag_fressen_das_budget_nicht(_datei: Path) -> None:
+    for runde in range(3):   # dreimal drei grosse Spaces, die danach scheitern
+        for n, k in enumerate(("a_space", "b_space", "c_space")):
+            kennung = f"{k}{runde}"
+            vertrag = {"id": kennung, "description": "x", "prefixes": [f"custom.{kennung}."],
+                       "capabilities": _grosser_vertrag(kennung)}
+            ablage.setzen(kennung, titel=kennung, port=ablage.PORTS[n], zustand="laeuft",
+                          url=f"http://{HOST}:{ablage.PORTS[n]}/", vertrag=space_form.faehigkeiten_normalisiert(vertrag))
+            ablage.setzen(kennung, zustand="gescheitert", url="", satz="Gescheitert.")
+    assert _datei.stat().st_size < ablage.MAX_BYTES // 10

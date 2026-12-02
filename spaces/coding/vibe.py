@@ -149,26 +149,34 @@ def _git(ordner_: Path, *args: str, ausfuehren: Callable[..., Any] = subprocess.
                       encoding="utf-8", errors="replace")
 
 
+def _git_pflicht(o: Path, *args: str) -> subprocess.CompletedProcess:
+    """Wie ``_git``, aber ein Rueckgabecode ungleich 0 ist ein ``VibeFehler`` mit einem Satz (ohne git-Ausgabe)."""
+    ergebnis = _git(o, *args)
+    if ergebnis.returncode != 0:
+        raise VibeFehler(f"git {args[0]} ist im Ordner der App fehlgeschlagen. Bitte noch einmal versuchen.")
+    return ergebnis
+
+
 def _sicherstellen(o: Path) -> None:
     """Ein git-Stand fuer den Ordner der App; ein unsauberer Stand wird vorher festgehalten."""
     if not speicher(o).exists():
-        _git(o, "init", "-q")
+        _git_pflicht(o, "init", "-q")
         # Der eigene git-Ordner der Engine in ``out`` gehoert nicht in den Stand.
         ausschluss = speicher(o) / "info" / "exclude"
         ausschluss.parent.mkdir(parents=True, exist_ok=True)
         ausschluss.write_text(".git\n", encoding="utf-8")
-    if _git(o, "status", "--porcelain", "--ignore-submodules=all").stdout.strip():
-        _git(o, "add", "-A")
-        _git(o, "commit", "-q", "-m", "vibe: Stand vor dem Nachbessern")
+    if _git_pflicht(o, "status", "--porcelain", "--ignore-submodules=all").stdout.strip():
+        _git_pflicht(o, "add", "-A")
+        _git_pflicht(o, "commit", "-q", "-m", "vibe: Stand vor dem Nachbessern")
 
 
 def _geaendert(o: Path) -> List[str]:
-    jetzt = _git(o, "status", "--porcelain", "--ignore-submodules=all").stdout.splitlines()
+    jetzt = _git_pflicht(o, "status", "--porcelain", "--ignore-submodules=all").stdout.splitlines()
     return sorted({z[3:].strip().strip('"') for z in jetzt if len(z) > 3})
 
 
 def _kopf(o: Path) -> str:
-    return _git(o, "rev-parse", "HEAD").stdout.strip()
+    return _git_pflicht(o, "rev-parse", "HEAD").stdout.strip()
 
 
 def _dateiliste(o: Path, grenze: int = 60) -> str:
@@ -263,8 +271,8 @@ def zug(auftrag_id: str, satz: str, aufrufer: Optional[Aufrufer],
         dateien = _geaendert(o)
         veraendert = bool(dateien)
         if dateien:
-            _git(o, "add", "-A")
-            _git(o, "commit", "-q", "-m", f"vibe: {satz[:72]}")
+            _git_pflicht(o, "add", "-A")
+            _git_pflicht(o, "commit", "-q", "-m", f"vibe: {satz[:72]}")
             commit = _kopf(o)
         ok = all(b.get("code") == 0 for b in befehle if b.get("ausgefuehrt"))
         paar = {
@@ -298,16 +306,17 @@ def _noch_geaendert(o: Path) -> bool:
 def _als_ungeprueft_merken(auftrag_id: str) -> None:
     """Nach einer Aenderung von Hand gilt der letzte App-Test nicht mehr. Wirft nie."""
     try:
-        auftrag = pipeline._laden(auftrag_id)
-        alt = auftrag.get("pruefung")
-        if isinstance(alt, dict):
-            if alt.get("zustand") in _SCHLEIFE_LAEUFT:
-                return  # die Schleife arbeitet gerade und setzt ihren Stand selbst
-            stand = {**alt, "zustand": "nicht_geprueft", "code_geaendert": True, "satz": HAND_SATZ}
-        else:
-            stand = {"zustand": "nicht_geprueft", "runde": 0, "runden": [], "code_geaendert": True,
-                     "satz": HAND_SATZ}
-        pipeline.pruefung_eintragen(auftrag_id, stand)
+        with pipeline._SPERRE:   # Lesen und Schreiben des Vermerks in einem Stueck (die Sperre ist wiedereintrittsfaehig)
+            auftrag = pipeline._laden(auftrag_id)
+            alt = auftrag.get("pruefung")
+            if isinstance(alt, dict):
+                if alt.get("zustand") in _SCHLEIFE_LAEUFT:
+                    return  # die Schleife arbeitet gerade und setzt ihren Stand selbst
+                stand = {**alt, "zustand": "nicht_geprueft", "code_geaendert": True, "satz": HAND_SATZ}
+            else:
+                stand = {"zustand": "nicht_geprueft", "runde": 0, "runden": [], "code_geaendert": True,
+                         "satz": HAND_SATZ}
+            pipeline.pruefung_eintragen(auftrag_id, stand)
     except Exception:  # noqa: BLE001 - der Zug selbst ist gelungen
         logger.exception("Pruefung von Auftrag %s nicht als ungeprueft vermerkt", auftrag_id)
 
@@ -326,27 +335,46 @@ def _spiegeln(auftrag_id: str, dateien: List[str]) -> Optional[str]:
 
 
 def rueckgaengig(auftrag_id: str, commit: str) -> Dict[str, Any]:
-    """Nimmt genau einen Zug des Vibe-Coders zurueck (git revert), nichts anderes."""
+    """Nimmt genau einen Zug des Vibe-Coders zurueck (git revert), nichts anderes. Haelt dabei die Sperre des
+    Vibe-Coders: waehrend eines Zugs (oder einer Beförderung, die den Stand liest) geht es nicht."""
     if not _SHA.match(commit or ""):
         raise VibeFehler("Unbekannter Zug.")
+    if not _sperre.acquire(blocking=False):
+        raise VibeFehler("Gerade läuft schon ein Zug des Vibe-Coders. Bitte kurz warten.")
+    try:
+        return _rueckgaengig(auftrag_id, commit)
+    finally:
+        _sperre.release()
+
+
+def _rueckgaengig(auftrag_id: str, commit: str) -> Dict[str, Any]:
     auftrag = pipeline._laden(auftrag_id)
+    # Wie beim Zug: waehrend Lauf oder Pruefschleife darf sich der Code nicht aendern, sonst wird
+    # ungetesteter Code spaeter befoerdert (der Vermerk "ungeprueft" schweigt, solange die Schleife laeuft).
+    # Die Schleife zuerst: bei Engine-Auftraegen steht der Auftrag waehrenddessen ohnehin auf "laeuft".
+    if (auftrag.get("pruefung") or {}).get("zustand") in _SCHLEIFE_LAEUFT:
+        raise VibeFehler("Die Prüfschleife läuft noch. Rückgängig geht, wenn sie fertig ist.")
+    if auftrag.get("zustand") in (pipeline.LAEUFT, pipeline.WARTET):
+        raise VibeFehler("Der Lauf baut noch. Rückgängig geht, wenn er fertig ist.")
     o = ordner(auftrag)
-    nachricht = _git(o, "log", "-1", "--format=%s", commit).stdout.strip()
-    if _git(o, "cat-file", "-e", f"{commit}^{{commit}}").returncode != 0 or not nachricht.startswith("vibe: ") \
-            or nachricht == "vibe: Stand vor dem Nachbessern":
+    log = _git(o, "log", "-1", "--format=%s", commit)
+    nachricht = log.stdout.strip() if log.returncode == 0 else ""
+    if _git(o, "cat-file", "-e", f"{commit}^{{commit}}").returncode != 0 or not nachricht.startswith("vibe: ")             or nachricht == "vibe: Stand vor dem Nachbessern":
         raise VibeFehler("Das ist kein Zug des Vibe-Coders in dieser App.")
     r = _git(o, "revert", "--no-edit", commit)
     if r.returncode != 0:
         _git(o, "revert", "--abort")
         raise VibeFehler("Der Zug lässt sich nicht sauber zurücknehmen; spätere Züge hängen von ihm ab.")
+    # Der Code hat sich geaendert: zuerst den App-Test ungueltig machen, damit ein Fehler danach (Spiegeln,
+    # Verlauf) den Auftrag nicht auf "fertig" stehen laesst.
+    _als_ungeprueft_merken(auftrag_id)
     paar = {"satz": "Rückgängig", "text": f"Zurückgenommen: {nachricht[6:]}", "commit": _kopf(o),
             "marke": "fertig", "zeit": time.time(), "dateien": [], "befehle": [], "aufrufe": 0}
-    hinweis = _spiegeln(auftrag_id, [z for z in _git(o, "diff", "--name-only", f"{commit}^", commit).stdout.splitlines()
-                                     if z.strip()])
+    geaendert = _git_pflicht(o, "diff", "--name-only", f"{commit}^", commit).stdout.splitlines()
+    hinweis = _spiegeln(auftrag_id, [z for z in geaendert if z.strip()])
     if hinweis:
         paar["vorschau"] = hinweis
     _merken(auftrag, paar)
-    _als_ungeprueft_merken(auftrag_id)
     return {"auftrag": auftrag_id, **paar}
 
 

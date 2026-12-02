@@ -899,3 +899,19 @@ process.stdout.write(JSON.stringify(faelle));
     seiten = skript[skript.index("function zeigeSeitenRahmen()"):skript.index("function zeigeAnsicht(")]
     assert 'ansicht !== "vorschau" && !fremd' in seiten
     assert skript.count("zeigeSeitenRahmen();") == 2  # beim Wechsel der Ansicht und bei jedem neuen Stand
+
+
+@pytest.mark.parametrize("weg,angaben,name", [("/seite/custom/befoerdern", {"auftrag": "c-dienst-0009"}, "befoerdern"),
+                                               ("/seite/custom/entfernen", {"kennung": "notizen"}, "entfernen")])
+def test_oserror_auf_den_custom_wegen_ist_ein_satz_ohne_pfad(laufend: Tuple[str, dienst.Aufsicht],
+                                                             monkeypatch: pytest.MonkeyPatch,
+                                                             weg: str, angaben: Dict[str, Any], name: str) -> None:
+    url, _ = laufend
+
+    def gesperrt(_wert: str) -> Dict[str, Any]:
+        raise PermissionError(13, "gesperrt", "C:/geheimer/pfad/custom-spaces.json")
+
+    monkeypatch.setattr(dienst.custom_space, name, gesperrt)
+    status, _, koerper = _frage(url + weg, angaben, _seite(url))
+    assert status == 500 and "geheimer" not in koerper.decode("utf-8")
+    assert json.loads(koerper)["satz"] == dienst.SATZ_CUSTOM_FEHLER

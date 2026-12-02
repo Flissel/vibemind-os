@@ -26,7 +26,7 @@ from typing import Any, Callable, List, Optional
 
 from spaces.coding import custom_gitea, vorschau
 from spaces.coding.custom_ablage import PORTS
-from spaces.coding.space_form import KENNUNG_STRENG, MARKE_STRENG
+from spaces.coding.space_form import KENNUNG_STRENG, MARKE_STRENG, kennung_fuer_abbild
 
 AKTIONEN = ("anlegen", "sperren")
 
@@ -57,6 +57,8 @@ class LaufzeitFehler(Exception):
 def _kennung(kennung: str) -> str:
     if not isinstance(kennung, str) or not KENNUNG_STRENG.fullmatch(kennung):
         raise LaufzeitFehler("Die Kennung des Space ist ungültig.")
+    if not kennung_fuer_abbild(kennung):   # kein gueltiger Abbildname (``kennung()`` macht solche nie)
+        raise LaufzeitFehler("Die Kennung des Space ist ungültig: kein Unterstrich am Ende und kein doppelter.")
     return kennung
 
 

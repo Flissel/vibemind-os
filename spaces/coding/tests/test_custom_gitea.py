@@ -249,3 +249,85 @@ def test_credential_helper_ist_aus_und_url_mit_benutzerteil_wird_abgelehnt(tmp_p
     with pytest.raises(custom_gitea.GiteaFehler, match="CODING_GITEA_URL") as fehler:
         custom_gitea.einstellung()
     assert "pw-xyz" not in str(fehler.value)
+
+
+def test_dateien_bricht_ueber_der_groessengrenze_ab(tmp_path, monkeypatch) -> None:
+    ziel = _projekt(tmp_path)
+    (ziel / "gross.bin").write_bytes(b"x" * 100)
+    monkeypatch.setattr(custom_gitea, "MAX_BYTES", 50)
+    with pytest.raises(custom_gitea.GiteaFehler, match="größer"):
+        custom_gitea.dateien(ziel)
+    monkeypatch.setattr(custom_gitea, "MAX_BYTES", 10_000)
+    assert len(custom_gitea.dateien(ziel)) == 5
+
+
+def test_api_folgt_keiner_weiterleitung_und_schickt_das_token_nirgends_hin(monkeypatch) -> None:
+    import io
+    import urllib.request
+    import urllib.response
+
+    _einstellen(monkeypatch)
+    angefragt: List[str] = []
+
+    class Falsch(urllib.request.BaseHandler):
+        def http_open(self, anfrage):
+            angefragt.append(anfrage.full_url)
+            kopf = __import__("email.message").message.Message()
+            kopf["Location"] = "http://anderswo.invalid/"
+            antwort = urllib.response.addinfourl(io.BytesIO(b""), kopf, anfrage.full_url, 302)
+            antwort.msg = "Found"
+            return antwort
+
+    opener = urllib.request.OpenerDirector()
+    for handler in (custom_gitea._OhneWeiterleitung(), urllib.request.HTTPErrorProcessor(),
+                    urllib.request.HTTPDefaultErrorHandler(), Falsch()):
+        opener.add_handler(handler)
+    monkeypatch.setattr(custom_gitea, "_OEFFNER", opener)
+    status, daten = custom_gitea._api("GET", "/api/v1/version")
+    assert status == 302 and daten == {}
+    assert angefragt == ["http://beispiel.invalid:3002/api/v1/version"]
+
+
+def test_api_http_fehler_und_keine_verbindung(monkeypatch) -> None:
+    import urllib.error
+    _einstellen(monkeypatch)
+
+    class Oeffner:
+        def __init__(self, fehler: Exception) -> None:
+            self.fehler = fehler
+
+        def open(self, *a: Any, **k: Any) -> Any:
+            raise self.fehler
+
+    monkeypatch.setattr(custom_gitea, "_OEFFNER", Oeffner(urllib.error.HTTPError("u", 404, "x", {}, None)))
+    assert custom_gitea._api("GET", "/x") == (404, {})
+    monkeypatch.setattr(custom_gitea, "_OEFFNER", Oeffner(OSError("Verbindung " + TOKEN)))
+    with pytest.raises(custom_gitea.GiteaFehler, match="nicht erreichbar") as fehler:
+        custom_gitea._api("GET", "/x")
+    assert TOKEN not in str(fehler.value)
+
+
+def test_kaputte_adresse_ist_ein_gitea_fehler(monkeypatch) -> None:
+    _einstellen(monkeypatch)
+    monkeypatch.setenv("CODING_GITEA_URL", "http://[::1/")
+    with pytest.raises(custom_gitea.GiteaFehler, match="CODING_GITEA_URL"):
+        custom_gitea.einstellung()
+
+
+def test_klon_fehler_mit_blossem_not_found_gilt_nicht_als_leer() -> None:
+    f = custom_gitea._klon_leer_oder_fehlt
+    assert not f(128, "fatal: cannot run ssh: No such file or directory; git-remote-https not found")
+    assert not f(128, "error: pathspec 'x' not found")
+    assert f(128, "warning: You appear to have cloned an empty repository.")
+
+
+def test_loeschen_raeumt_auch_schreibgeschuetztes(tmp_path) -> None:
+    import os
+    import stat
+    ordner = tmp_path / "x"
+    (ordner / "unter").mkdir(parents=True)
+    datei = ordner / "unter" / "objekt"
+    datei.write_text("a", encoding="utf-8")
+    os.chmod(datei, stat.S_IREAD)
+    custom_gitea._loeschen(ordner)
+    assert not ordner.exists()

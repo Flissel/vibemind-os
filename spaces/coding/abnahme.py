@@ -39,7 +39,7 @@ import time
 import urllib.error
 import urllib.request
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, NamedTuple, Optional, Tuple
 
 from spaces.coding import space_form
 from spaces.coding.pipeline import FEHLGESCHLAGEN, FERTIG, UNGEPRUEFT
@@ -179,29 +179,106 @@ class _OhneWeiterleitung(urllib.request.HTTPRedirectHandler):
 _OEFFNER = urllib.request.build_opener(urllib.request.ProxyHandler({}), _OhneWeiterleitung())
 
 
-def _abrufen(port: int, weg: str) -> Tuple[int, str]:
-    """``GET weg`` auf der eigenen App; (Status, Content-Type) - bei Verbindungsfehler (0, "")."""
+# Was das Gehirn von einer Antwort der Custom Spaces verlangt (brain/the_brain/core/custom_spaces.py).
+MAX_ANTWORT = 64 * 1024
+MAX_TIEFE = 32
+ANTWORT_STATUS = (200, 201)
+
+
+class Antwort(NamedTuple):
+    """Was ein ``GET`` auf der eigenen App ergab. Die ersten beiden Felder sind Status und Content-Type;
+    ``koerper`` ist auf ``MAX_ANTWORT + 1`` Bytes begrenzt (mehr heisst: zu gross)."""
+    status: int
+    art: str
+    kodierung: str = ""
+    koerper: bytes = b""
+
+
+def _abrufen(port: int, weg: str) -> Antwort:
+    """``GET weg`` auf der eigenen App; bei Verbindungsfehler ``Antwort(0, "")``."""
     try:
         with _OEFFNER.open(f"http://127.0.0.1:{port}{weg}", timeout=5) as antwort:  # noqa: S310
-            return int(antwort.status), str(antwort.headers.get("Content-Type") or "")
+            return Antwort(int(antwort.status), str(antwort.headers.get("Content-Type") or ""),
+                           str(antwort.headers.get("Content-Encoding") or ""), antwort.read(MAX_ANTWORT + 1))
     except urllib.error.HTTPError as fehler:
-        return int(fehler.code), ""
-    except Exception:  # noqa: BLE001 - keine Verbindung
-        return 0, ""
+        return Antwort(int(fehler.code), "")
+    except Exception:  # noqa: BLE001 - keine Verbindung, abgebrochene Antwort
+        return Antwort(0, "")
+
+
+def json_tiefe(wert: Any) -> int:
+    """Verschachtelungstiefe eines geparsten JSON-Werts: ein Wert ohne Liste und Objekt hat Tiefe 0, eine
+    flache Liste oder ein flaches Objekt Tiefe 1. Ohne Rekursion, damit auch tiefe Werte nichts sprengen."""
+    tiefe = 0
+    ebene = [wert] if isinstance(wert, (dict, list)) else []
+    while ebene:
+        tiefe += 1
+        folge: List[Any] = []
+        for w in ebene:
+            kinder = w.values() if isinstance(w, dict) else w
+            folge.extend(k for k in kinder if isinstance(k, (dict, list)))
+        ebene = folge
+    return tiefe
+
+
+def _keine_konstante(name: str) -> Any:
+    raise ValueError(f"{name} ist kein gueltiges JSON")
+
+
+def _endliche_zahl(text: str) -> float:
+    """Wie das Gehirn: eine Zahl, die als float ueberlaeuft (etwa 1e999), gilt nicht als JSON."""
+    wert = float(text)
+    if wert != wert or wert in (float("inf"), float("-inf")):
+        raise ValueError("keine endliche Zahl")
+    return wert
+
+
+def api_antwort_pruefen(weg: str, antwort: Antwort) -> List[str]:
+    """Gruende gegen die Antwort einer lesenden API: Status 200 oder 201, Content-Type application/json, keine
+    Kompression, hoechstens 64 KB, gueltiges JSON ohne NaN und Infinity, Tiefe hoechstens 32."""
+    gruende: List[str] = []
+    art = antwort.art.split(";")[0].strip().lower()
+    if antwort.status not in ANTWORT_STATUS or art != "application/json":
+        gruende.append(f"GET {weg} antwortet mit {antwort.status} ({antwort.art or 'ohne Content-Type'}), "
+                       "erwartet 200 oder 201 mit application/json")
+        return gruende
+    if antwort.kodierung.strip():
+        gruende.append(f"GET {weg} antwortet mit Content-Encoding {antwort.kodierung.strip()[:40]}; "
+                       "die Antwort darf nicht komprimiert sein")
+    if len(antwort.koerper) > MAX_ANTWORT:
+        gruende.append(f"GET {weg} antwortet mit mehr als {MAX_ANTWORT // 1024} KB")
+        return gruende
+    try:
+        wert = json.loads(antwort.koerper.decode("utf-8"), parse_constant=_keine_konstante,
+                          parse_float=_endliche_zahl)
+        json.dumps(wert, ensure_ascii=False, allow_nan=False).encode("utf-8")   # wie das Gehirn: keine Ersatzzeichen
+    except RecursionError:
+        gruende.append(f"GET {weg} antwortet mit zu tief verschachteltem JSON (mehr als {MAX_TIEFE} Ebenen)")
+        return gruende
+    except ValueError:      # auch UnicodeDecodeError und UnicodeEncodeError; NaN, Infinity und -Infinity landen hier
+        gruende.append(f"GET {weg} antwortet nicht mit gueltigem JSON (kein JSON, NaN, Infinity oder eine ueberlaufende Zahl)")
+        return gruende
+    if json_tiefe(wert) > MAX_TIEFE:
+        gruende.append(f"GET {weg} antwortet mit zu tief verschachteltem JSON (mehr als {MAX_TIEFE} Ebenen)")
+    return gruende
 
 
 def app_abfragen(ziel: Path, wege: List[str], server: str = "src/server.js",
-                 zeitgrenze_s: float = 20) -> Tuple[Optional[str], Dict[str, Tuple[int, str]]]:
+                 zeitgrenze_s: float = 20) -> Tuple[Optional[str], Dict[str, Antwort]]:
     """Startet die App einmal mit eigenem Port, wartet auf ``GET /health`` 200 und ruft dann jeden Weg ab.
 
-    Liefert ``(Grund oder None, {weg: (status, content_type)})``; bei einem Grund ist die Antwort leer.
+    Liefert ``(Grund oder None, {weg: Antwort})``; ``Antwort`` ist ein Tupel (status, content_type, ...), bei einem
+    Grund ist die Antwort leer.
     """
     if not (ziel / server).is_file():
         return f"Die App-Datei {server} fehlt", {}
     port = _freier_port()
     # Ein frischer Datenordner ausserhalb des Ziels; er wird erst entfernt, wenn der Prozessbaum beendet ist
     # (unter Windows laesst sich ein Ordner mit offenen Dateien nicht loeschen).
-    daten = tempfile.mkdtemp(prefix="abnahme-daten-")
+    try:
+        daten = tempfile.mkdtemp(prefix="abnahme-daten-")
+    except OSError:   # kein Platz oder gesperrter Temp-Ordner: ein Grund, kein Absturz der Abnahme
+        return "Der Datenordner für die App ließ sich nicht anlegen", {}
     try:
         umgebung = umgebung_fuer_app({"PORT": str(port), "HOST": "127.0.0.1", "DATA_DIR": daten})
         prozess = subprocess.Popen(  # noqa: S603 - fester Befehl
@@ -326,11 +403,13 @@ def space_form_pruefen(ziel: Path, kennung: str) -> Tuple[str, List[str]]:
     if grund:
         return "rot", [grund]
     for weg in wege:
-        status, art = antworten.get(weg, (0, ""))
-        erwartet = "text/html" if weg == "/" else "application/json"
-        if status != 200 or art.split(";")[0].strip().lower() != erwartet:
-            gruende.append(f"GET {weg} antwortet mit {status} ({art or 'ohne Content-Type'}), "
-                           f"erwartet 200 mit {erwartet}")
+        antwort = antworten.get(weg, Antwort(0, ""))
+        if weg == "/":
+            if antwort.status != 200 or antwort.art.split(";")[0].strip().lower() != "text/html":
+                gruende.append(f"GET / antwortet mit {antwort.status} ({antwort.art or 'ohne Content-Type'}), "
+                               "erwartet 200 mit text/html")
+        else:
+            gruende.extend(api_antwort_pruefen(weg, antwort))
     return ("rot", gruende) if gruende else ("gruen", [])
 
 
