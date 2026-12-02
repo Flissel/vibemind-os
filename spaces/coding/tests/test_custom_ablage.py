@@ -1,4 +1,5 @@
 import json
+import sys
 from pathlib import Path
 import pytest
 from spaces.coding import custom_ablage as ablage
@@ -199,3 +200,135 @@ def test_lesen_streng_lesefehler_ist_oserror(_datei: Path, monkeypatch: pytest.M
     assert ablage.lesen() == []
     with pytest.raises(OSError):
         ablage.lesen_streng()
+
+
+# ── Liste fuer das Gehirn (Schluessel ``gehirn``) ─────────────────────────
+
+HOST = "spaces.beispiel"
+FAEHIGKEITEN = [
+    {"name": "custom.notizen.liste", "writes": False, "methode": "GET", "pfad": "/api/notizen",
+     "parameter": [{"name": "limit", "typ": "integer", "pflicht": False}]},
+    {"name": "custom.notizen.zeigen", "writes": False, "methode": "GET", "pfad": "/api/notizen/{id}",
+     "parameter": [{"name": "id", "typ": "integer", "pflicht": True}]},
+    {"name": "custom.notizen.anlegen", "writes": True, "methode": "POST", "pfad": "/api/notizen",
+     "parameter": [{"name": "text", "typ": "string", "pflicht": True},
+                   {"name": "fertig", "typ": "boolean", "pflicht": False},
+                   {"name": "gewicht", "typ": "number", "pflicht": False}]},
+    {"name": "custom.notizen.weg", "writes": True, "methode": "DELETE", "pfad": "/api/notizen/{id}",
+     "parameter": [{"name": "id", "typ": "string", "pflicht": True}]},
+    {"name": "custom.notizen.ohne", "writes": True, "methode": "PUT", "pfad": "/api/ohne", "parameter": []},
+]
+
+
+def _gehirn_eintrag(kennung: str = "notizen", port: int = 6201, **felder: object) -> dict:
+    eintrag = {"kennung": kennung, "titel": kennung, "port": port, "zustand": "laeuft",
+               "url": f"http://{HOST}:{port}/", "vertrag": FAEHIGKEITEN}
+    eintrag.update(felder)
+    return eintrag
+
+
+def _brain_modul():
+    """Das echte Pruefmodul des Gehirns. Das Paket ``brain.the_brain.core`` laesst sich hier nicht
+    importieren (sein ``__init__`` holt Module aus dem Gehirn-Prozess); das Modul selbst ist rein und wird
+    deshalb aus seiner Datei geladen."""
+    import importlib
+    import importlib.util
+    try:
+        return importlib.import_module("brain.the_brain.core.custom_spaces")
+    except Exception:  # noqa: BLE001
+        datei = Path(__file__).resolve().parents[3] / "brain" / "the_brain" / "core" / "custom_spaces.py"
+        spec = importlib.util.spec_from_file_location("brain_custom_spaces_fuer_test", datei)
+        modul = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = modul          # noetig fuer die Dataclasses des Moduls
+        spec.loader.exec_module(modul)
+        return modul
+
+
+def test_gehirn_liste_hat_die_form_des_gehirns(_datei: Path) -> None:
+    ablage.setzen("notizen", titel="Notizen", port=6201, zustand="laeuft", url=f"http://{HOST}:6201/",
+                  vertrag=FAEHIGKEITEN)
+    roh = json.loads(_datei.read_text(encoding="utf-8"))
+    assert roh["version"] == 1 and roh["spaces"][0]["vertrag"] == FAEHIGKEITEN and len(roh["app"]) == 0
+    assert roh["gehirn"] == [{"kennung": "notizen", "id": "custom.notizen", "prefix": "custom.notizen.",
+                              "basis": f"http://{HOST}:6201", "capabilities": FAEHIGKEITEN}]
+
+
+def test_gehirn_liste_besteht_die_echte_pruefung_des_gehirns(_datei: Path) -> None:
+    brain = _brain_modul()
+    ablage.setzen("notizen", titel="Notizen", port=6201, zustand="laeuft", url=f"http://{HOST}:6201/",
+                  vertrag=FAEHIGKEITEN)
+    ablage.setzen("zweiter", titel="Zwei", port=6202, zustand="laeuft", url=f"http://{HOST}:6202/",
+                  vertrag=[FAEHIGKEITEN[0] | {"name": "custom.zweiter.liste"}])
+    roh = json.loads(_datei.read_text(encoding="utf-8"))
+    spaces = brain.pruefen(roh, host=HOST, lokal_erlaubt=False)
+    assert [s.kennung for s in spaces] == ["notizen", "zweiter"]
+    notizen = spaces[0]
+    assert notizen.id == "custom.notizen" and notizen.prefix == "custom.notizen." and notizen.basis == f"http://{HOST}:6201"
+    assert [f.name for f in notizen.faehigkeiten] == [c["name"] for c in FAEHIGKEITEN]
+    for f, c in zip(notizen.faehigkeiten, FAEHIGKEITEN):
+        assert (f.writes, f.methode, f.pfad) == (c["writes"], c["methode"], c["pfad"])
+        assert [(p.name, p.typ, p.pflicht) for p in f.parameter] == [(p["name"], p["typ"], p["pflicht"]) for p in c["parameter"]]
+    assert len(brain.pruefen(roh, host="anders.beispiel", lokal_erlaubt=False)) == 0   # der Host zaehlt
+
+
+def test_nur_laufende_mit_vertrag_stehen_im_gehirn() -> None:
+    liste = ablage.fuer_gehirn([
+        _gehirn_eintrag("a_space"),
+        _gehirn_eintrag("b_space", 6202, zustand="gescheitert"),
+        _gehirn_eintrag("c_space", 6203, zustand="wird_befoerdert"),
+        _gehirn_eintrag("d_space", 6201, vertrag=None),
+        _gehirn_eintrag("e_space", 6201, vertrag=[]),
+        {"kennung": "f_space", "port": 6201, "zustand": "laeuft", "url": f"http://{HOST}:6201/"}])
+    assert [e["kennung"] for e in liste] == ["a_space"]
+
+
+@pytest.mark.parametrize("felder", [
+    {"url": ""}, {"url": None}, {"url": "nicht-eine-adresse"}, {"url": "http://:6201/"}, {"url": "http://[::1]:6201/"},
+    {"url": "http://[kaputt/"}, {"url": "http://bei spiel:6201/"},
+    {"port": None}, {"port": 6204}, {"port": 6200}, {"port": "6201"}, {"port": True}])
+def test_ohne_gueltige_adresse_oder_platz_kein_eintrag_im_gehirn(felder: dict) -> None:
+    assert ablage.fuer_gehirn([_gehirn_eintrag(**felder)]) == []
+
+
+def test_gehirn_nimmt_host_aus_der_url_und_port_aus_dem_eintrag() -> None:
+    liste = ablage.fuer_gehirn([_gehirn_eintrag(url="http://Spaces.Beispiel:9999/x")])
+    assert liste[0]["basis"] == "http://spaces.beispiel:6201"
+
+
+def test_hoechstens_drei_eintraege_im_gehirn() -> None:
+    eintraege = [_gehirn_eintrag(k, p) for k, p in (("a_space", 6201), ("b_space", 6202), ("c_space", 6203),
+                                                    ("d_space", 6201))]
+    assert [e["kennung"] for e in ablage.fuer_gehirn(eintraege)] == ["a_space", "b_space", "c_space"]
+
+
+def test_ungueltige_kennung_kommt_nicht_ins_gehirn() -> None:
+    assert ablage.fuer_gehirn([_gehirn_eintrag("Notizen"), _gehirn_eintrag("no"), _gehirn_eintrag("n" * 32)]) == []
+
+
+def test_leser_nehmen_die_datei_mit_dem_neuen_schluessel(_datei: Path) -> None:
+    ablage.setzen("notizen", titel="Notizen", port=6201, zustand="laeuft", url="http://100.64.0.1:6201/",
+                  marke="v1", vertrag=FAEHIGKEITEN)
+    assert "gehirn" in json.loads(_datei.read_text(encoding="utf-8"))
+    for leser in (ablage.lesen, ablage.lesen_streng, ablage._lesen_roh):
+        assert [e["kennung"] for e in leser()] == ["notizen"]
+    assert ablage.eintrag("notizen")["vertrag"] == FAEHIGKEITEN
+    assert ablage.fuer_app(ablage.lesen())[0]["id"] == "custom-notizen"
+    # nichts geht beim Umschreiben verloren: ein weiteres Aendern behaelt Vertrag und Liste
+    ablage.setzen("notizen", satz="x")
+    roh = json.loads(_datei.read_text(encoding="utf-8"))
+    assert roh["spaces"][0]["vertrag"] == FAEHIGKEITEN and roh["spaces"][0]["marke"] == "v1"
+    assert roh["gehirn"][0]["capabilities"] == FAEHIGKEITEN and len(roh["app"]) == 1
+
+
+def test_altdatei_ohne_gehirn_wird_gelesen_und_ergaenzt(_datei: Path) -> None:
+    _datei.write_text(json.dumps({"version": 1, "spaces": [_gehirn_eintrag()], "app": []}), encoding="utf-8")
+    assert [e["kennung"] for e in ablage.lesen_streng()] == ["notizen"]
+    ablage.setzen("notizen", satz="y")
+    assert json.loads(_datei.read_text(encoding="utf-8"))["gehirn"][0]["kennung"] == "notizen"
+
+
+def test_vertrag_none_entfernt_das_feld(_datei: Path) -> None:
+    ablage.setzen("notizen", titel="N", port=6201, zustand="laeuft", url=f"http://{HOST}:6201/", vertrag=FAEHIGKEITEN)
+    ablage.setzen("notizen", vertrag=None)
+    assert "vertrag" not in ablage.eintrag("notizen")
+    assert json.loads(_datei.read_text(encoding="utf-8"))["gehirn"] == []

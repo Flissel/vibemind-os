@@ -792,3 +792,75 @@ def test_laufender_ohne_marke_scheitert_in_starten_wird_aufgeraeumt(auftrag, sch
     eintrag = custom_space.befoerdern(auftrag, im_hintergrund=False, schritte=schritte)
     assert schritte.gesehen.count("starten") == 1 and schritte.gesehen[-1] == "entfernen"
     assert eintrag["zustand"] == "gescheitert" and not eintrag.get("url") and eintrag["aufraeumen_offen"] is False
+
+
+# ── Vertrag fuer das Gehirn ───────────────────────────────────────────────
+
+VERTRAG = {"id": "notizen", "description": "Notizen anlegen und lesen", "prefixes": ["custom.notizen."],
+           "capabilities": [
+               {"name": "custom.notizen.liste", "writes": False, "methode": "GET", "pfad": "/api/notizen",
+                "extra": "faellt weg"},
+               {"name": "custom.notizen.anlegen", "writes": True, "methode": "POST", "pfad": "/api/notizen",
+                "parameter": [{"name": "text", "typ": "string", "pflicht": True, "notiz": "faellt weg"}]}]}
+
+
+def _vertrag_schreiben(inhalt: Any) -> None:
+    out = pipeline.arbeitswurzel() / ID / "out"
+    out.mkdir(parents=True, exist_ok=True)
+    (out / "space.vertrag.json").write_text(inhalt if isinstance(inhalt, str) else json.dumps(inhalt), encoding="utf-8")
+
+
+def test_befoerdern_speichert_den_normalisierten_vertrag_und_schreibt_die_liste_des_gehirns(
+        auftrag, schritte, tmp_path) -> None:
+    _vertrag_schreiben(VERTRAG)
+    eintrag = custom_space.befoerdern(auftrag, im_hintergrund=False, schritte=schritte)
+    erwartet = [
+        {"name": "custom.notizen.liste", "writes": False, "methode": "GET", "pfad": "/api/notizen", "parameter": []},
+        {"name": "custom.notizen.anlegen", "writes": True, "methode": "POST", "pfad": "/api/notizen",
+         "parameter": [{"name": "text", "typ": "string", "pflicht": True}]}]
+    assert eintrag["zustand"] == "laeuft" and eintrag["vertrag"] == erwartet
+    roh = json.loads((tmp_path / "custom-spaces.json").read_text(encoding="utf-8"))
+    assert roh["gehirn"] == [{"kennung": "notizen", "id": "custom.notizen", "prefix": "custom.notizen.",
+                              "basis": "http://100.64.0.1:6201", "capabilities": erwartet}]
+    assert "description" not in json.dumps(roh["gehirn"])
+
+
+@pytest.mark.parametrize("vertrag", [
+    None,
+    "{kaputt",
+    {**VERTRAG, "capabilities": [{"name": "custom.notizen.liste", "writes": False, "weg": "GET /api/notizen"}]},
+    {**VERTRAG, "id": "andere"},
+    {**VERTRAG, "capabilities": [{"name": "custom.notizen.liste", "writes": False, "methode": "GET",
+                                  "pfad": "/api/n/{id}"}]}])
+def test_ungueltiger_vertrag_haelt_die_befoerderung_nicht_auf_und_bleibt_aus_der_liste(
+        auftrag, schritte, tmp_path, caplog, vertrag) -> None:
+    if vertrag is not None:
+        _vertrag_schreiben(vertrag)
+    with caplog.at_level("WARNING", logger=custom_space._log.name):
+        eintrag = custom_space.befoerdern(auftrag, im_hintergrund=False, schritte=schritte)
+    assert eintrag["zustand"] == "laeuft" and "vertrag" not in eintrag
+    assert any("Vertrag" in r.getMessage() and "notizen" in r.getMessage() for r in caplog.records)
+    assert json.loads((tmp_path / "custom-spaces.json").read_text(encoding="utf-8"))["gehirn"] == []
+    assert schritte.gesehen == ["repo_sichern", "naechste_marke", "hochladen", "bauen", "starten", "antwortet"]
+
+
+def test_gescheiterte_befoerderung_traegt_keinen_vertrag_im_gehirn_ein(auftrag, schritte, tmp_path) -> None:
+    _vertrag_schreiben(VERTRAG)
+    schritte.scheitert = "bauen"
+    eintrag = custom_space.befoerdern(auftrag, im_hintergrund=False, schritte=schritte)
+    assert eintrag["zustand"] == "gescheitert" and "vertrag" not in eintrag
+    assert json.loads((tmp_path / "custom-spaces.json").read_text(encoding="utf-8"))["gehirn"] == []
+
+
+def test_vertrag_kommt_aus_dem_schnappschuss_nicht_aus_dem_zielordner(auftrag, schritte, monkeypatch) -> None:
+    _vertrag_schreiben(VERTRAG)
+    echt = custom_space._schnappschuss
+
+    def schnappschuss(ziel: Path) -> Path:
+        stand = echt(ziel)
+        (ziel / "space.vertrag.json").unlink()            # spaetere Aenderung im Zielordner
+        return stand
+
+    monkeypatch.setattr(custom_space, "_schnappschuss", schnappschuss)
+    eintrag = custom_space.befoerdern(auftrag, im_hintergrund=False, schritte=schritte)
+    assert [c["name"] for c in eintrag["vertrag"]] == ["custom.notizen.liste", "custom.notizen.anlegen"]
