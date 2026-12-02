@@ -149,26 +149,34 @@ def _git(ordner_: Path, *args: str, ausfuehren: Callable[..., Any] = subprocess.
                       encoding="utf-8", errors="replace")
 
 
+def _git_pflicht(o: Path, *args: str) -> subprocess.CompletedProcess:
+    """Wie ``_git``, aber ein Rueckgabecode ungleich 0 ist ein ``VibeFehler`` mit einem Satz (ohne git-Ausgabe)."""
+    ergebnis = _git(o, *args)
+    if ergebnis.returncode != 0:
+        raise VibeFehler(f"git {args[0]} ist im Ordner der App fehlgeschlagen. Bitte noch einmal versuchen.")
+    return ergebnis
+
+
 def _sicherstellen(o: Path) -> None:
     """Ein git-Stand fuer den Ordner der App; ein unsauberer Stand wird vorher festgehalten."""
     if not speicher(o).exists():
-        _git(o, "init", "-q")
+        _git_pflicht(o, "init", "-q")
         # Der eigene git-Ordner der Engine in ``out`` gehoert nicht in den Stand.
         ausschluss = speicher(o) / "info" / "exclude"
         ausschluss.parent.mkdir(parents=True, exist_ok=True)
         ausschluss.write_text(".git\n", encoding="utf-8")
-    if _git(o, "status", "--porcelain", "--ignore-submodules=all").stdout.strip():
-        _git(o, "add", "-A")
-        _git(o, "commit", "-q", "-m", "vibe: Stand vor dem Nachbessern")
+    if _git_pflicht(o, "status", "--porcelain", "--ignore-submodules=all").stdout.strip():
+        _git_pflicht(o, "add", "-A")
+        _git_pflicht(o, "commit", "-q", "-m", "vibe: Stand vor dem Nachbessern")
 
 
 def _geaendert(o: Path) -> List[str]:
-    jetzt = _git(o, "status", "--porcelain", "--ignore-submodules=all").stdout.splitlines()
+    jetzt = _git_pflicht(o, "status", "--porcelain", "--ignore-submodules=all").stdout.splitlines()
     return sorted({z[3:].strip().strip('"') for z in jetzt if len(z) > 3})
 
 
 def _kopf(o: Path) -> str:
-    return _git(o, "rev-parse", "HEAD").stdout.strip()
+    return _git_pflicht(o, "rev-parse", "HEAD").stdout.strip()
 
 
 def _dateiliste(o: Path, grenze: int = 60) -> str:
@@ -263,8 +271,8 @@ def zug(auftrag_id: str, satz: str, aufrufer: Optional[Aufrufer],
         dateien = _geaendert(o)
         veraendert = bool(dateien)
         if dateien:
-            _git(o, "add", "-A")
-            _git(o, "commit", "-q", "-m", f"vibe: {satz[:72]}")
+            _git_pflicht(o, "add", "-A")
+            _git_pflicht(o, "commit", "-q", "-m", f"vibe: {satz[:72]}")
             commit = _kopf(o)
         ok = all(b.get("code") == 0 for b in befehle if b.get("ausgefuehrt"))
         paar = {
@@ -326,14 +334,24 @@ def _spiegeln(auftrag_id: str, dateien: List[str]) -> Optional[str]:
 
 
 def rueckgaengig(auftrag_id: str, commit: str) -> Dict[str, Any]:
-    """Nimmt genau einen Zug des Vibe-Coders zurueck (git revert), nichts anderes."""
+    """Nimmt genau einen Zug des Vibe-Coders zurueck (git revert), nichts anderes. Haelt dabei die Sperre des
+    Vibe-Coders: waehrend eines Zugs (oder einer Beförderung, die den Stand liest) geht es nicht."""
     if not _SHA.match(commit or ""):
         raise VibeFehler("Unbekannter Zug.")
+    if not _sperre.acquire(blocking=False):
+        raise VibeFehler("Gerade läuft schon ein Zug des Vibe-Coders. Bitte kurz warten.")
+    try:
+        return _rueckgaengig(auftrag_id, commit)
+    finally:
+        _sperre.release()
+
+
+def _rueckgaengig(auftrag_id: str, commit: str) -> Dict[str, Any]:
     auftrag = pipeline._laden(auftrag_id)
     o = ordner(auftrag)
-    nachricht = _git(o, "log", "-1", "--format=%s", commit).stdout.strip()
-    if _git(o, "cat-file", "-e", f"{commit}^{{commit}}").returncode != 0 or not nachricht.startswith("vibe: ") \
-            or nachricht == "vibe: Stand vor dem Nachbessern":
+    log = _git(o, "log", "-1", "--format=%s", commit)
+    nachricht = log.stdout.strip() if log.returncode == 0 else ""
+    if _git(o, "cat-file", "-e", f"{commit}^{{commit}}").returncode != 0 or not nachricht.startswith("vibe: ")             or nachricht == "vibe: Stand vor dem Nachbessern":
         raise VibeFehler("Das ist kein Zug des Vibe-Coders in dieser App.")
     r = _git(o, "revert", "--no-edit", commit)
     if r.returncode != 0:
@@ -341,8 +359,8 @@ def rueckgaengig(auftrag_id: str, commit: str) -> Dict[str, Any]:
         raise VibeFehler("Der Zug lässt sich nicht sauber zurücknehmen; spätere Züge hängen von ihm ab.")
     paar = {"satz": "Rückgängig", "text": f"Zurückgenommen: {nachricht[6:]}", "commit": _kopf(o),
             "marke": "fertig", "zeit": time.time(), "dateien": [], "befehle": [], "aufrufe": 0}
-    hinweis = _spiegeln(auftrag_id, [z for z in _git(o, "diff", "--name-only", f"{commit}^", commit).stdout.splitlines()
-                                     if z.strip()])
+    geaendert = _git_pflicht(o, "diff", "--name-only", f"{commit}^", commit).stdout.splitlines()
+    hinweis = _spiegeln(auftrag_id, [z for z in geaendert if z.strip()])
     if hinweis:
         paar["vorschau"] = hinweis
     _merken(auftrag, paar)

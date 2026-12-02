@@ -454,3 +454,45 @@ def test_merken_scheitert_still(monkeypatch: pytest.MonkeyPatch) -> None:
     paar = vibe.zug("c-test-0001", "Aendere", _schreibt("a.txt"), befehl=lambda *_: {})
     assert paar["commit"] and paar["dateien"] == ["a.txt"]
     assert "pruefung" not in _gespeichert()
+
+
+def test_rueckgaengig_nimmt_die_sperre_des_vibe_coders() -> None:
+    out = _auftrag()
+
+    def aufrufer(prompt: str, ordner: Path, system: str) -> str:
+        (ordner / "neu.txt").write_bytes(b"neu\n")
+        return "angelegt"
+
+    paar = vibe.zug("c-test-0001", "Leg neu.txt an", aufrufer, befehl=lambda *_: {})
+    vibe._sperre.acquire()
+    try:
+        with pytest.raises(vibe.VibeFehler, match="schon ein Zug"):
+            vibe.rueckgaengig("c-test-0001", paar["commit"])
+    finally:
+        vibe._sperre.release()
+    assert (out / "neu.txt").exists()
+    vibe.rueckgaengig("c-test-0001", paar["commit"])   # danach frei, und die Sperre ist wieder frei
+    assert not (out / "neu.txt").exists() and not vibe._sperre.locked()
+
+
+@pytest.mark.parametrize("schritt", ["add", "commit", "rev-parse"])
+def test_scheitert_ein_git_schritt_ist_es_ein_vibe_fehler_und_der_stand_ungeprueft(
+        monkeypatch: pytest.MonkeyPatch, schritt: str) -> None:
+    _geprueft_fertig()
+    echt = vibe._git
+
+    def git(o: Path, *args: str, **k: Any) -> subprocess.CompletedProcess:
+        if args[0] == schritt and (o / "neu.txt").exists():   # erst nach dem Zug des Aufrufers, nicht beim Festhalten davor
+            return subprocess.CompletedProcess(args=[], returncode=1, stdout="", stderr="geheime ausgabe")
+        return echt(o, *args, **k)
+
+    monkeypatch.setattr(vibe, "_git", git)
+
+    def aufrufer(prompt: str, ordner: Path, system: str) -> str:
+        (ordner / "neu.txt").write_bytes(b"neu\n")
+        return "angelegt"
+
+    with pytest.raises(vibe.VibeFehler, match=f"git {schritt} ist im Ordner der App fehlgeschlagen") as fehler:
+        vibe.zug("c-test-0001", "Leg neu.txt an", aufrufer, befehl=lambda *_: {})
+    assert "geheime" not in str(fehler.value) and not vibe._sperre.locked()
+    assert _gespeichert()["pruefung"]["zustand"] == "nicht_geprueft"
