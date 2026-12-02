@@ -11,6 +11,15 @@ from core import agent_auftraege as aa  # noqa: E402
 from core import capability_targets as ct  # noqa: E402
 from core.plan_executor import PlanExecutor  # noqa: E402
 from core.plan_schema import HopSpec, Plan  # noqa: E402
+from verzeichnis_attrappe import Verzeichnis, fuer_jeden_ausfuehrer  # noqa: E402  (derselbe Ordner)
+
+
+@pytest.fixture(autouse=True)
+def verzeichnis(monkeypatch):
+    # Riegel core/plan_ziele: die Ziele der Schritte stehen im Verzeichnis, wie im Betrieb.
+    return fuer_jeden_ausfuehrer(monkeypatch, Verzeichnis({
+        "rowboat_search": "openfang:rowboat-chat", "testziel_weiter": "direct:test:weiter",
+        "testziel_x": "direct:test:x"}))
 
 
 class TabelleAttrappe:
@@ -96,7 +105,7 @@ def test_anlegen_fehlgeschlagen_ist_fehler_nicht_pending(monkeypatch):
 def _plan_zwei_hops():
     s1 = HopSpec("s1", "suche", capability="rowboat_search",
                  execution_target="openfang:rowboat-chat", output_var="treffer")
-    s2 = HopSpec("s2", "weiter", execution_target="direct:test:weiter",
+    s2 = HopSpec("s2", "weiter", capability="testziel_weiter", execution_target="direct:test:weiter",
                  depends_on=["s1"], arg_template="{{state.treffer}}")
     return Plan("plan-k1", "finde etwas", "", [s1, s2], trace_id="test_k1")
 
@@ -135,7 +144,7 @@ def test_start_state_wird_gerendert(monkeypatch):
             return {"ok": True, "result": "fertig"}
 
     monkeypatch.setattr("core.capability_targets.build_executor", lambda _t: _Exe())
-    s2 = HopSpec("s2", "weiter", execution_target="direct:test:weiter", arg_template="{{state.treffer}}")
+    s2 = HopSpec("s2", "weiter", capability="testziel_weiter", execution_target="direct:test:weiter", arg_template="{{state.treffer}}")
     r = PlanExecutor().execute(Plan("plan-k1b", "x", "", [s2]), start_state={"treffer": "abc"})
     assert seen == ["abc"] and r["ok"] is True
 
@@ -148,7 +157,7 @@ def _of(sid, deps=(), ov=""):
 
 
 def _direkt(sid, deps=()):
-    return HopSpec(sid, sid, execution_target="direct:test:x", depends_on=list(deps))
+    return HopSpec(sid, sid, capability="testziel_x", execution_target="direct:test:x", depends_on=list(deps))
 
 
 def test_flag_aus_extra_params_unveraendert(monkeypatch):

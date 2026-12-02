@@ -46,9 +46,9 @@ class _Syn:
         return "SYNTH"
 
 
-PLAN = {"plan_id": "p_auftrag", "intent": "x", "rationale": "",
-        "hops": [{"step_id": "s1", "description": "d", "capability": "",
-                  "execution_target": "direct:tests:noop", "arg_template": ""}]}
+# Ein mitgebrachter Plan in der Form der App (core/plan_ziele): freigegebene Faehigkeit, kein Ziel.
+PLAN = {"plan_id": "auftrag-0a1b2c", "intent": "x", "rationale": "",
+        "hops": [{"step_id": "s1", "description": "d", "capability": "schedule_list", "arg_template": ""}]}
 
 
 def _client(pe):
@@ -93,8 +93,44 @@ def test_chat_id_wird_nicht_durchgereicht():
     assert pe.kwargs["antwortkanal"] == {"art": "telegram"}
 
 
-def test_ohne_auftrag_laeuft_synthese_weiter():
+class _Planer:
+    """Planer, der einen Ein-Schritt-Plan ohne festen Antwortsatz liefert."""
+
+    def plan(self, intent, context=None):
+        from core.plan_schema import HopSpec, Plan
+        return Plan("plan_0123456789", intent, "", [HopSpec("s1", "d", capability="erfundene_faehigkeit")])
+
+    async def aplan(self, intent, context=None):
+        return self.plan(intent, context)
+
+
+class _Klassierer:
+    def classify(self, intent):
+        return {"level": "medium", "score": 0.44, "method": "erfunden", "reason": "x"}
+
+
+def test_ohne_auftrag_laeuft_synthese_weiter(monkeypatch):
+    # Ein mitgebrachter Plan nennt nur noch Faehigkeiten mit festem Satz (core/plan_ziele) und
+    # erreicht nie eine Synthese; die Aussage gilt fuer den Plan des Planers.
+    import core.difficulty_router as dr
+
+    monkeypatch.setattr(dr, "get_router", lambda: _Klassierer())
+    monkeypatch.setenv("SOM_NOPLAN_FALLBACK", "0")
+    monkeypatch.setenv("MULTI_VERB_ROUTING", "0")
+    monkeypatch.setenv("VERSTEHEN_ROUTING", "0")   # ohne Space-Wache: der Satz darf an den Planer
     pe = _PE(pending=False)
-    body = _client(pe).post("/api/multihop/execute", json={"plan": PLAN}).json()
+    client = _client(pe)
+    client.app.state.multihop_planner = _Planer()
+    from types import SimpleNamespace   # die Faehigkeit steht im Register (sonst "nicht verstanden")
+    client.app.state.capability_router = SimpleNamespace(
+        list_capabilities=lambda: [{"capability": "erfundene_faehigkeit"}], get_capability=lambda name: None)
+    body = client.post("/api/multihop/execute", json={"intent": "erfundener Satz", "force_planner": True}).json()
     assert body["final_text"] == "SYNTH"
     assert "auftraege" not in body
+
+
+def test_ein_mitgebrachter_plan_ohne_auftrag_geht_an_keine_synthese():
+    _Syn.called = False
+    pe = _PE(pending=False)
+    _client(pe).post("/api/multihop/execute", json={"plan": PLAN})
+    assert _Syn.called is False

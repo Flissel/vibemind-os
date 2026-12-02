@@ -1987,11 +1987,17 @@ async def curator_accept(suggestion_id: str, request: Request):
         body = await request.json()
     except Exception:
         body = {}
+    if not isinstance(body, dict):
+        body = {}
+    # Riegel (core/plan_ziele): Ein Ziel kommt nie aus der Anfrage ins Verzeichnis. Sonst koennte
+    # jeder, der den Eingang erreicht, eine Adresse oder ein Modul als Ziel einer Faehigkeit setzen.
+    if body.get("execution_target") not in (None, ""):
+        return JSONResponse({"ok": False, "error": "execution_target wird nicht aus der Anfrage übernommen"},
+                            status_code=400)
     out = cur.accept(
         suggestion_id,
         agents_primary=body.get("agents_primary"),
         agents_supporting=body.get("agents_supporting"),
-        execution_target=body.get("execution_target"),
         reason=body.get("reason"),
     )
     code = 200 if out.get("ok") else 400
@@ -3844,11 +3850,18 @@ async def _multihop_execute(request: Request):
     _planer_versucht = False  # der LLM-Planer wurde gefragt (auch wenn er keinen Plan lieferte)
     _bezug = None
     _ideen_kontext = None  # Ideen-Kontext fuer einen festen Ideen-Satz aus einem anderen Reiter
+    _mitgebracht = False    # Plan kam im Feld "plan" vom Aufrufer (core/plan_ziele)
     if plan_dict:
-        try:
-            plan = _Plan.from_dict(plan_dict)
-        except Exception as e:
-            return JSONResponse({"error": f"invalid plan: {e}", "trace_id": trace_id}, status_code=400)
+        # Ein mitgebrachter Plan wird aus erlaubten Feldern neu ausgestellt: nur freigegebene
+        # Faehigkeiten, kein eigenes Ziel. Sonst ein fester Satz; der Grund steht nur als Kennwort
+        # im Protokoll, nie ein Inhalt des Plans.
+        from core import plan_ziele as _pz
+        plan, _grund = _pz.mitgebracht_ausstellen(plan_dict)
+        if plan is None:
+            logger.warning("[plan-ziele] mitgebrachter Plan abgelehnt: %s", _grund)
+            return JSONResponse({"ok": False, "error": _pz.ABLEHNUNG, "final_text": _pz.ABLEHNUNG,
+                                 "weg": _pz.WEG_ABGELEHNT, "trace_id": trace_id}, status_code=403)
+        _mitgebracht = True
     elif intent:
         _sp.marke("gespraech")
         # Gruss, Dank, blosses ja/ok (core/hoeflichkeit): ob eine Rueckfrage offen war, vor dem
@@ -4403,7 +4416,8 @@ async def _multihop_execute(request: Request):
     try:
         plan.trace_id = trace_id
         plan._stages.append({"stage": "plan", "component": "multihop_execute",
-                             "ts": __import__("time").time(), "outcome": "plan_ready"})
+                             "ts": __import__("time").time(),
+                             "outcome": "plan_mitgebracht" if _mitgebracht else "plan_ready"})
     except Exception:  # noqa: BLE001
         pass
     # K1: Antwortkanal nur aus der festen Whitelist (nie ein Zustellziel vom Aufrufer
@@ -4547,7 +4561,9 @@ async def _multihop_execute(request: Request):
 
     # Optional final synthesis — Phase 11.T.4 uses asynthesize() so the
     # synth LLM call doesn't burn a threadpool worker.
-    if syn is not None and (intent or plan.intent):
+    # Riegel (core/plan_ziele): Ein mitgebrachter Plan geht an kein Modell, auch nicht mit einem
+    # Satz im Koerper daneben; der Aufrufer liest ``executed``.
+    if syn is not None and not _mitgebracht and (intent or plan.intent):
         try:
             asynth = getattr(syn, "asynthesize", None)
             if asynth is not None:

@@ -19,6 +19,14 @@ from core.desktop_schleife import (
     werkzeug_inhalt,
 )
 from core.desktop_schleife_contract import AktionAbgelehnt, pruefe_aktion
+from verzeichnis_attrappe import Verzeichnis, fuer_jeden_ausfuehrer  # noqa: E402  (derselbe Ordner)
+
+
+@pytest.fixture
+def verzeichnis(monkeypatch):
+    """Riegel core/plan_ziele: die Ziele der Schritte stehen im Verzeichnis, wie im Betrieb."""
+    return fuer_jeden_ausfuehrer(monkeypatch, Verzeichnis({
+        "desktop_skill": "openfang:skill-coordinator", "irgendwas": "direct:egal"}))
 
 ROOT = Path(__file__).resolve().parents[3]
 AUFTRAG = "Öffne den Editor und schreibe Hallo Welt"
@@ -1360,7 +1368,7 @@ def test_mit_hauptschalter_ruft_der_plan_ausfuehrer_ohne_getippt_den_dienst_gar_
     assert list(echt.ordner.glob("*.json")) == []  # kein Eintrag im Aufgabenbuch
 
 
-def test_frei_startet_oeffne_chrome_ueber_desktop_skill_ohne_bestaetigung(echt, openfang, monkeypatch):
+def test_frei_startet_oeffne_chrome_ueber_desktop_skill_ohne_bestaetigung(echt, openfang, monkeypatch, verzeichnis):
     """Fall des Betreibers 24.11.:"Öffne Chrome" (desktop_skill) ohne Herkunft, ohne Hauptschalter."""
     import core.desktop_schleife as schleife
     from core.plan_executor import PlanExecutor
@@ -1678,7 +1686,7 @@ def test_sicht_ohne_brauchbare_angaben_erreicht_den_dienst_nicht(sicht, openfang
     assert openfang.zulassungen == [] and openfang.werkzeuge == []
 
 
-def test_der_plan_ausfuehrer_gibt_dem_blick_die_plan_angaben_mit(monkeypatch):
+def test_der_plan_ausfuehrer_gibt_dem_blick_die_plan_angaben_mit(monkeypatch, verzeichnis):
     from core.plan_executor import PlanExecutor
     from core.plan_schema import HopSpec
 
@@ -1701,6 +1709,7 @@ def test_der_plan_ausfuehrer_gibt_dem_blick_die_plan_angaben_mit(monkeypatch):
     monkeypatch.setattr("core.capability_targets.build_executor", lambda target: Ausfuehrer())
     pruefer = Pruefer()
     validator = {"kind": "truth:desktop_sicht", "on_fail": "report", "postcondition": {"fenstertitel_enthaelt": "x"}}
+    verzeichnis.regel_eintragen("irgendwas", dict(validator))  # Riegel core/plan_ziele: Regel aus dem Verzeichnis
     hop = HopSpec(step_id="s7", description="x", capability="irgendwas", arg_template="a",
                   execution_target="direct:egal", validator=validator)
     PlanExecutor(validator=pruefer)._exec_hop(hop, {}, {"plan_id": "plan-9", "plan_revision": 2, "trace_id": "t-9"})
@@ -1709,7 +1718,7 @@ def test_der_plan_ausfuehrer_gibt_dem_blick_die_plan_angaben_mit(monkeypatch):
     assert "_laufzeit" not in hop.validator  # die Faehigkeit selbst bleibt unveraendert
 
 
-def test_der_fenstertitel_steht_nie_im_gespeicherten_plan_schnappschuss(sicht, openfang, monkeypatch, tmp_path):
+def test_der_fenstertitel_steht_nie_im_gespeicherten_plan_schnappschuss(sicht, openfang, monkeypatch, tmp_path, verzeichnis):
     # Ein ganzer Plan durch den echten Plan-Ausfuehrer: ein Schritt eines anderen Space, danach
     # die Nachpruefung am Bildschirm. Gesucht wird im Recorder (Speicher und Datei) nach Titel,
     # Programm und Elementname. Der Satz mit Titel kommt nur ueber saetze_fuer_plan.
@@ -1733,6 +1742,7 @@ def test_der_fenstertitel_steht_nie_im_gespeicherten_plan_schnappschuss(sicht, o
     monkeypatch.setattr("core.capability_targets.build_executor", lambda target: Ausfuehrer())
     validator = {"kind": "truth:desktop_sicht", "on_fail": "report",
                  "postcondition": {"fenstertitel_enthaelt": "Quartalszahlen", "element_enthaelt": "Wetter"}}
+    verzeichnis.regel_eintragen("irgendwas", dict(validator))  # Riegel core/plan_ziele: Regel aus dem Verzeichnis
     hop = HopSpec(step_id="s1", description="Datei oeffnen", capability="irgendwas", arg_template="a",
                   execution_target="direct:egal", validator=validator)
     datei = tmp_path / "verlauf.jsonl"

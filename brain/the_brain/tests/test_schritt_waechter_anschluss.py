@@ -39,6 +39,16 @@ class _KaputterRouter:
         raise RuntimeError(f"unbekannt: {name}")
 
 
+class _Verzeichnis:
+    """Riegel core/plan_ziele: Ziel und Pruefregel jedes Schritts stehen im Verzeichnis, wie im Betrieb."""
+
+    def get_capability(self, name):
+        if isinstance(name, str) and name.startswith("testziel_"):
+            return {"execution_target": "direct:stub:" + name[len("testziel_"):],
+                    "validator": {"kind": "stub"}}
+        return None
+
+
 class _StubValidator:
     def validate(self, spec, *, intent, arg, raw_result):
         return {"valid": True, "reason": "stub", "on_fail": "report"}
@@ -56,7 +66,7 @@ class _KaputterSchatten(Schatten):
 
 def _hop(step_id, ergebnis_ziel, depends_on=()):
     return HopSpec(step_id=step_id, description=f"Schritt {step_id}",
-                   execution_target=f"direct:stub:{ergebnis_ziel}",
+                   capability=f"testziel_{ergebnis_ziel}", execution_target=f"direct:stub:{ergebnis_ziel}",
                    arg_template="X", depends_on=list(depends_on),
                    validator={"kind": "stub"})
 
@@ -77,7 +87,7 @@ def _umgebung(tmp_path, monkeypatch, ergebnisse):
 
 def _executor(tmp_path, name, schritt_waechter=None, router=None):
     return PlanExecutor(
-        capability_router=router,
+        capability_router=router if router is not None else _Verzeichnis(),
         validator=_StubValidator(),
         recorder=PlanRecorder(tmp_path / f"history_{name}.jsonl"),
         schritt_waechter=schritt_waechter,
@@ -116,7 +126,7 @@ def test_schalter_aus_schreibt_nichts(tmp_path, monkeypatch):
     def plan():
         return _plan("plan_aus", [_hop("s1", "a")])
 
-    pe = PlanExecutor(validator=_StubValidator(),
+    pe = PlanExecutor(validator=_StubValidator(), capability_router=_Verzeichnis(),
                       recorder=PlanRecorder(tmp_path / "history.jsonl"))
     assert pe._schritt_waechter is None
     ergebnis = pe.execute(plan())
@@ -135,7 +145,7 @@ def test_schalter_schatten_ohne_angabe_nimmt_vorgabepfad(tmp_path, monkeypatch):
     def plan():
         return _plan("plan_vorgabe", [_hop("s1", "a")])
 
-    pe = PlanExecutor(validator=_StubValidator(),
+    pe = PlanExecutor(validator=_StubValidator(), capability_router=_Verzeichnis(),
                       recorder=PlanRecorder(tmp_path / "history.jsonl"))
     assert isinstance(pe._schritt_waechter, Schatten)
     ergebnis = pe.execute(plan())
@@ -167,7 +177,8 @@ def test_schatten_schreibt_je_schritt_eine_zeile(tmp_path, monkeypatch):
     assert zeilen["s2"]["quelle"] == "regel"
     for z in zeilen.values():
         assert z["plan_id"] == "plan_zwei"
-        assert z["capability"] is None
+        # Seit dem Riegel core/plan_ziele traegt jeder Schritt eine Faehigkeit aus dem Verzeichnis.
+        assert z["capability"] in ("testziel_erstellt", "testziel_rueckfrage")
         assert isinstance(z["dauer_s"], float) and z["dauer_s"] >= 0.0
     _vergleiche_mit_lauf_ohne_waechter(tmp_path, plan, ergebnis)
 
@@ -262,8 +273,10 @@ def test_fruehe_rueckgabe_bekommt_eine_zeile(tmp_path, monkeypatch):
 
     def plan():
         return _plan("plan_frueh", [
+            # Ohne eigene Pruefregel: die gilt seit dem Riegel core/plan_ziele nur aus dem
+            # Verzeichnis, und hier soll der Nachschlag selbst scheitern.
             HopSpec(step_id="s1", description="Schritt s1", capability="gibt.es.nicht",
-                    arg_template="X", validator={"kind": "stub"}),
+                    arg_template="X"),
             _hop("s2", "erstellt", depends_on=["s1"]),
         ])
 

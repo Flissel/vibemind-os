@@ -7,6 +7,7 @@ from core.desktop_orchestration import DesktopOrchestration
 from core.plan_executor import PlanExecutor
 from core.plan_schema import HopSpec, Plan
 from core.tool_scope_selector import _CORE_TOOLS
+from verzeichnis_attrappe import Verzeichnis, fuer_jeden_ausfuehrer  # noqa: E402  (derselbe Ordner)
 
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -68,6 +69,8 @@ def test_capability_intent_resolves_to_specific_safety_contract():
 
 
 def test_plan_executor_blocks_mutating_desktop_hop_before_live_dispatch(monkeypatch):
+    # Riegel core/plan_ziele: das Ziel des Schritts steht im Verzeichnis, wie im Betrieb.
+    fuer_jeden_ausfuehrer(monkeypatch, Verzeichnis({"desktop_skill": "openfang:skill-coordinator"}))
     # Vorgabe ist frei (core/desktop_freigabe.py); nur der Hauptschalter holt die Pflicht zurueck.
     monkeypatch.setenv("VIBEMIND_DESKTOP_RUECKFRAGE", "1")
     plan = Plan(

@@ -13,6 +13,26 @@ sys.path.insert(0, str(ROOT / "brain" / "the_brain"))
 from core.plan_executor import PlanExecutor
 from core.openfang_runtime_authority import runtime_invocation_id
 from core.plan_schema import HopResult, HopSpec, Plan, validate_plan
+from verzeichnis_attrappe import Verzeichnis, fuer_jeden_ausfuehrer  # noqa: E402  (derselbe Ordner)
+
+# Riegel core/plan_ziele: ein Ziel aus dem Plan gilt nur, wenn es das Ziel der Faehigkeit im
+# Verzeichnis ist. Die Schritte unten tragen ihr Ziel dort ein, wie es im Betrieb stuende.
+_VERZEICHNIS = Verzeichnis()
+
+
+@pytest.fixture(autouse=True)
+def _verzeichnis(monkeypatch):
+    _VERZEICHNIS.eintraege.clear()
+    return fuer_jeden_ausfuehrer(monkeypatch, _VERZEICHNIS)
+
+
+def _eingetragen(hop: HopSpec) -> HopSpec:
+    """Traegt das Ziel des Schritts unter seiner Faehigkeit ins Verzeichnis ein."""
+    if not hop.capability:
+        hop.capability = f"testziel_{hop.step_id}"
+    if hop.execution_target:
+        _VERZEICHNIS.eintragen(hop.capability, hop.execution_target)
+    return hop
 
 
 class _Registry:
@@ -36,12 +56,12 @@ class _Executor:
 
 
 def _hop(*, capability: str = "bubble_create", target: str = "direct:test:run") -> HopSpec:
-    return HopSpec(
+    return _eingetragen(HopSpec(
         step_id="step-1",
         description=capability,
         capability=capability,
         execution_target=target,
-    )
+    ))
 
 
 def _idea_hop(*, target: str = "supabase:idea.create") -> HopSpec:
@@ -609,7 +629,7 @@ def test_nonretryable_executor_failure_stops_plan_retry_loop(monkeypatch):
     _disable_kg_hits(monkeypatch)
     executor = _Executor({"ok": False, "error": "outcome_unknown", "retryable": False})
     monkeypatch.setattr("core.capability_targets.build_executor", lambda _target: executor)
-    hop = HopSpec("step-1", "nonretryable", execution_target="direct:test:run", retries=3)
+    hop = _eingetragen(HopSpec("step-1", "nonretryable", execution_target="direct:test:run", retries=3))
 
     result = PlanExecutor()._exec_hop(hop, {})
 
@@ -625,7 +645,7 @@ def test_pending_executor_result_does_not_replay_within_hop(monkeypatch):
         "invocation_id": "brain-mcp-pending",
     })
     monkeypatch.setattr("core.capability_targets.build_executor", lambda _target: executor)
-    hop = HopSpec("step-1", "pending", execution_target="direct:test:run", retries=3)
+    hop = _eingetragen(HopSpec("step-1", "pending", execution_target="direct:test:run", retries=3))
 
     result = PlanExecutor()._exec_hop(hop, {})
 
@@ -645,7 +665,7 @@ def test_angenommener_auftrag_ist_kein_fehler_und_keine_offene_freigabe(monkeypa
                    "agent": "brain-ideas", "status": "offen"},
     })
     monkeypatch.setattr("core.capability_targets.build_executor", lambda _target: executor)
-    hop = HopSpec("step-1", "auftrag", execution_target="direct:test:run", retries=3)
+    hop = _eingetragen(HopSpec("step-1", "auftrag", execution_target="direct:test:run", retries=3))
 
     result = PlanExecutor()._exec_hop(hop, {})
 

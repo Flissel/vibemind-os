@@ -617,12 +617,17 @@ class PlannerLLM:
                 known_caps = {c["capability"] for c in self.cap_router.list_capabilities()}
             except Exception:
                 known_caps = None
-        return validate_plan(
+        fehler = validate_plan(
             plan,
             known_capabilities=known_caps,
             known_target_kinds={"direct", "http", "n8n", "coding-engine", "openfang", "brain", "mcp"},
             max_hops=int_env_or("PLAN_MAX_HOPS", 5),
         )
+        # Ein eigenes Ziel mit freien Angaben (Adresse, Modul, Route, Workflow, Agent) gilt nur aus
+        # dem Verzeichnis der Faehigkeiten, nie aus dem Plan (core/plan_ziele). Der zweite Versuch
+        # bekommt den Satz als Rueckmeldung.
+        from .plan_ziele import planer_fehler
+        return fehler + planer_fehler(plan)
 
     def _record_latency(self, t0: float) -> None:
         ms = (time.time() - t0) * 1000

@@ -43,7 +43,8 @@ class _StubPlanExecutor:
         return {
             "ok": True,
             "plan": plan.to_dict(),
-            "executed": {"s1": {"ok": True, "validator_verdict": None}},
+            "executed": {"s1": {"ok": True, "validator_verdict": None,
+                                "result": {"success": True, "tasks": []}}},
             "state": {},
             "elapsed_s": 0.01,
             "replans": 0,
@@ -83,16 +84,16 @@ def _make_pending_client() -> TestClient:
     return TestClient(app)
 
 
+# Ein mitgebrachter Plan in der Form der App (core/plan_ziele): freigegebene Faehigkeit, kein Ziel.
 PLAN_DICT = {
-    "plan_id": "plan_contract_test",
+    "plan_id": "vertrag-0a1b2c",
     "intent": "response contract test",
     "rationale": "",
     "hops": [
         {
             "step_id": "s1",
             "description": "noop hop",
-            "capability": "",
-            "execution_target": "direct:tests:noop",
+            "capability": "schedule_list",
             "arg_template": "",
         }
     ],
@@ -108,11 +109,11 @@ class TestMultihopResponseContract:
         assert body.get("ok") is True
         # the reward-capable correlate must be TOP-LEVEL (bridge reads
         # data.get("plan_id")), and must match the nested plan id
-        assert body.get("plan_id") == "plan_contract_test", (
+        assert body.get("plan_id") == "vertrag-0a1b2c", (
             "top-level plan_id missing — voice-side reward can never fire "
             f"(keys: {sorted(body.keys())})"
         )
-        assert body.get("plan", {}).get("plan_id") == "plan_contract_test"
+        assert body.get("plan", {}).get("plan_id") == "vertrag-0a1b2c"
 
     def test_trace_id_present(self):
         client = _make_client()
