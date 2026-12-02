@@ -369,8 +369,9 @@ def aufgabendateien(entwurf: Dict[str, Any], ohne_npm: bool = False, mit_app: bo
                  "ganzes Segment (z. B. /api/notizen/{id}) und je Name hoechstens einmal. Zu jedem Platzhalter "
                  'gehoert ein Eintrag in "parameter" mit demselben Namen, "pflicht": true und typ string oder '
                  'integer. "parameter" nennt alle Eingaben der Capability (bei GET und DELETE als Abfrage, '
-                 "sonst als JSON-Koerper), hoechstens 10, Namen aus Kleinbuchstaben, Ziffern und _ "
-                 '(hoechstens 31 Zeichen, je Capability einmalig); ohne Eingaben laesst du "parameter" weg. '
+                 "sonst als JSON-Koerper), hoechstens 10, Namen beginnen mit einem Kleinbuchstaben, dann "
+                 'Kleinbuchstaben, Ziffern und _ (hoechstens 31 Zeichen, je Capability einmalig); der Vertrag hat '
+                 'hoechstens 30 Capabilities; ohne Eingaben laesst du "parameter" weg. '
                  'Methode und Pfad stehen getrennt in "methode" und "pfad"; das alte Feld "weg" gilt nicht '
                  'mehr. "description" hat hoechstens 200 Zeichen. '
                  "Jeder Weg mit GET ohne Platzhalter antwortet ohne weitere Angaben (keine Pflicht-Parameter) "

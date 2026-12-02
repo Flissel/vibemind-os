@@ -381,7 +381,8 @@ def test_form_space_vertrag_text_nennt_das_neue_format() -> None:
     vertrag = _space_texte(form="space")["VERTRAG"]
     for teil in ('"methode"', '"pfad"', '"parameter"', "string|integer|number|boolean", '"pflicht"',
                  "custom.notizen.<wort>", "2 bis 31 Zeichen", "hoechstens 10", "hoechstens 200 Zeichen",
-                 "Status 200 oder 201", "64 KB"):
+                 "Status 200 oder 201", "64 KB", "beginnen mit einem Kleinbuchstaben", "31 Zeichen",
+                 "hoechstens 30 Capabilities"):
         assert teil in vertrag, teil
     assert '"weg": "<METHODE>' not in vertrag and "<verb>" not in vertrag
 
