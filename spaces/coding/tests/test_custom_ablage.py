@@ -451,3 +451,45 @@ def test_gescheiterte_eintraege_sind_nach_oben_begrenzt(_datei: Path) -> None:
     assert len(gescheitert) == ablage.MAX_GESCHEITERT
     assert {"laufend", "offen", "in_arbeit"} <= set(kennungen)
     assert "fehl_00" not in kennungen and "fehl_%02d" % (ablage.MAX_GESCHEITERT + 4) in kennungen
+
+
+def _laufend_mit_vertrag(kennung: str = "notizen", port: int = 6201) -> None:
+    ablage.setzen(kennung, titel=kennung, port=port, zustand="laeuft", url=f"http://{HOST}:{port}/",
+                  vertrag=FAEHIGKEITEN)
+    assert ablage.eintrag(kennung)["vertrag"] == FAEHIGKEITEN
+
+
+@pytest.mark.parametrize("zustand", ["gescheitert", "wird_entfernt", "wird_befoerdert"])
+def test_ohne_laeuft_faellt_der_vertrag_weg(_datei: Path, zustand: str) -> None:
+    _laufend_mit_vertrag()
+    ablage.setzen("notizen", zustand=zustand, url="", satz="Weg.")
+    assert "vertrag" not in ablage.eintrag("notizen")
+    roh = json.loads(_datei.read_text(encoding="utf-8"))
+    assert all("vertrag" not in e for e in roh["spaces"]) and roh["gehirn"] == []
+
+
+def test_vertrag_bleibt_nur_mit_laeuft(_datei: Path) -> None:
+    _laufend_mit_vertrag()
+    ablage.setzen("notizen", satz="Eine neue Fassung wird befördert.", neue_fassung="wird_befoerdert")
+    assert ablage.eintrag("notizen")["vertrag"] == FAEHIGKEITEN          # laeuft weiter: der Vertrag gilt
+    ablage.setzen("zweiter", titel="Z", port=6202, zustand="wird_befoerdert", vertrag=FAEHIGKEITEN)
+    assert "vertrag" not in ablage.eintrag("zweiter")                    # nur zusammen mit laeuft
+
+
+def test_alter_vertrag_eines_gescheiterten_eintrags_wird_beim_naechsten_setzen_entfernt(_datei: Path) -> None:
+    eintraege = [_gehirn_eintrag("alt_space", zustand="gescheitert", url="")]
+    _datei.write_text(json.dumps({"version": 1, "spaces": eintraege, "app": [], "gehirn": []}), encoding="utf-8")
+    ablage.setzen("notizen", titel="N", port=6202, zustand="wird_befoerdert")
+    assert "vertrag" not in ablage.eintrag("alt_space")
+
+
+def test_gescheiterte_mit_grossem_vertrag_fressen_das_budget_nicht(_datei: Path) -> None:
+    for runde in range(3):   # dreimal drei grosse Spaces, die danach scheitern
+        for n, k in enumerate(("a_space", "b_space", "c_space")):
+            kennung = f"{k}{runde}"
+            vertrag = {"id": kennung, "description": "x", "prefixes": [f"custom.{kennung}."],
+                       "capabilities": _grosser_vertrag(kennung)}
+            ablage.setzen(kennung, titel=kennung, port=ablage.PORTS[n], zustand="laeuft",
+                          url=f"http://{HOST}:{ablage.PORTS[n]}/", vertrag=space_form.faehigkeiten_normalisiert(vertrag))
+            ablage.setzen(kennung, zustand="gescheitert", url="", satz="Gescheitert.")
+    assert _datei.stat().st_size < ablage.MAX_BYTES // 10

@@ -6,7 +6,8 @@ Eintraege des Dienstes, ``app`` die Liste fuer die Huelle (``fuer_app``: nur lau
 ``gehirn`` die Liste fuer das Gehirn (``fuer_gehirn``: nur laufende Spaces mit gepruefter Vertragsliste
 ``vertrag``, in der Form, die ``brain/the_brain/core/custom_spaces.pruefen`` liest). Ein Eintrag
 hat ``kennung``, ``titel``, ``auftrag``, ``port``, ``url``, ``marke``, ``zustand``, ``satz``, ``zeit``,
-``vertrag`` (die geprueften Capabilities des Space, solange sie gueltig waren; sonst fehlt das Feld),
+``vertrag`` (die geprueften Capabilities des Space, solange sie gueltig waren und er ``laeuft``; sonst fehlt
+das Feld: ``setzen`` entfernt es bei jedem Eintrag, der nicht ``laeuft``),
 ``neue_fassung`` (``wird_befoerdert`` oder ``wird_gestartet``, solange eine neue Fassung eines laufenden
 Space in Arbeit ist; sonst leer) und ``aufraeumen_offen`` (True, solange ein Container noch stehen kann,
 obwohl der Eintrag nicht ``laeuft``). Ein Geheimnis steht nie in der Datei; ``setzen`` lehnt Feldnamen mit
@@ -333,6 +334,10 @@ def setzen(kennung: str, **felder: Any) -> Dict[str, Any]:
         vorhanden.update(felder)
         if "vertrag" in felder and felder["vertrag"] is None:
             vorhanden.pop("vertrag", None)     # ungueltig oder fehlend: kein Feld, auch kein altes
+        for e in eintraege:
+            if e.get("zustand") != "laeuft":
+                # Ein Vertrag gilt nur fuer einen laufenden Space; ein alter frisst sonst das Budget der Datei.
+                e.pop("vertrag", None)
         _gescheiterte_kappen(eintraege, kennung)
         _schreiben(eintraege)
         return dict(vorhanden)
