@@ -190,7 +190,11 @@ class Nachfasser:
                 verbinden()
         except Exception:  # noqa: BLE001
             pass
-        from core import ideen_bewertung_mirofish
+        try:
+            from core import ideen_bewertung_mirofish
+            mirofish_ereignis: Any = ideen_bewertung_mirofish.EREIGNIS
+        except Exception:  # noqa: BLE001 - ohne das Modul gibt es keine MiroFish-Schritte
+            mirofish_ereignis = None
 
         offen = False
         for a in zeilen:
@@ -198,13 +202,19 @@ class Nachfasser:
             if not a.get("id") or not isinstance(trace_id, str) or not trace_id:
                 continue
             spur = None
-            if a.get("capability") == ideen_bewertung_mirofish.EREIGNIS and a.get("status") == "laeuft":
+            if mirofish_ereignis is not None and a.get("capability") == mirofish_ereignis                     and a.get("status") == "laeuft":
                 # Eine laufende Bewertung aendert ihren Status nicht, wohl aber ihre Rollen: die Spur
                 # wird VOR der Markenpruefung gebaut (ein Abruf je Runde) und ihre Schritte gehen in
                 # die Marke. Die fertige Spur wird ohne zweiten Abruf geschrieben.
-                spur = self._spur_aus(a, bereichs_spur)
-                schritte = spur.get("schritte")
-                marke = self._spur_marke(a, len(schritte) if isinstance(schritte, list) else None)
+                try:
+                    spur = self._spur_aus(a, bereichs_spur)
+                    schritte = spur.get("schritte")
+                    marke = self._spur_marke(a, len(schritte) if isinstance(schritte, list) else None)
+                except Exception:  # noqa: BLE001 - nur diese Zeile bleibt offen, die Runde geht weiter
+                    logger.exception("Bereichs-Spur von Auftrag %s nicht gebaut", a.get("id"))
+                    z["fehler"] += 1
+                    offen = True
+                    continue
             else:
                 marke = self._spur_marke(a)
             if marke in self._spur_geschrieben:

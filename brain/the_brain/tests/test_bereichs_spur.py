@@ -805,3 +805,26 @@ def test_andere_auftraege_fragen_mirofish_nicht(graph, monkeypatch):
     aufrufe = _sicht_patchen(monkeypatch, [{"status": "processing"}])
     _nachfasser(Tabelle([{**MIROFISH_ZEILE, "capability": "rowboat_chat"}]), graph).runde()
     assert aufrufe == []
+
+
+@pytest.mark.parametrize("wo", ["sicht_lesen", "aus_auftrag"])
+def test_wirft_der_bau_einer_laufenden_mirofish_spur_laeuft_die_runde_weiter(graph, monkeypatch, wo):
+    from core import ideen_bewertung_mirofish as mfb
+
+    kaputt = {**MIROFISH_ZEILE, "id": "a-9", "trace_id": "a0000009"}
+    heil = {**ZEILE, "id": "a-10", "trace_id": "a0000010"}
+    if wo == "sicht_lesen":
+        def lesen(zeile, *, stand=None):
+            raise RuntimeError("erfundener Fehler")
+        monkeypatch.setattr(mfb, "sicht_lesen", lesen)
+        monkeypatch.setattr(bs, "aus_auftrag", lambda a, **k: (_ for _ in ()).throw(RuntimeError("erfunden"))
+                            if a["id"] == "a-9" else bs.spur(auftrag_id=a["id"], bereich="x", agent="y",
+                                                              stand="fertig", quelle="auftragstabelle"))
+    else:
+        monkeypatch.setattr(mfb, "sicht_lesen", lambda zeile, *, stand=None: None)
+        orig = bs.aus_auftrag
+        monkeypatch.setattr(bs, "aus_auftrag", lambda a, **k: (_ for _ in ()).throw(RuntimeError("erfunden"))
+                            if a["id"] == "a-9" else orig(a, **k))
+    z = _nachfasser(Tabelle([kaputt, heil]), graph).runde()         # wirft nicht
+    assert z["fehler"] == 1 and z["spuren"] == 1
+    assert graph.bereichs_spuren("a0000010") and not graph.bereichs_spuren("a0000009")
