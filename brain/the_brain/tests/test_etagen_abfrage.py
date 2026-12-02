@@ -946,6 +946,46 @@ def test_route_abdeckung_hat_nur_namen_und_zahlen():
     assert "ERFUNDENER-TEXT" not in r.text and len(daten["bereiche"]) == 3
 
 
+def _dg_mit_satz_als_bereich(jetzt: float) -> dgmod.DecisionGraph:
+    """Wie _dg_mit_abdeckung, dazu ein Bereich, den ein Aufrufer als Satz mitgeschickt hat."""
+    dg = _dg_mit_abdeckung(jetzt)
+    dg.upsert_bereichs_spur("s0000005", _abdeckungs_spur("a-6", "Schreib dem erfundenen Kunden", "auftragstabelle",
+                                                         jetzt - 60, True))
+    return dg
+
+
+@pytest.mark.parametrize("host, kopf", [
+    ("localhost:5000", {}),                          # Programm ohne Sec-Fetch-Site
+    ("localhost:5000", {"Sec-Fetch-Site": "cross-site"}),
+    ("brain.example:5000", ANSICHT),                 # fremder Host-Kopf
+])
+def test_route_abdeckung_ohne_texterlaubnis_nur_kennungen(host, kopf):
+    r = _client(_dg_mit_satz_als_bereich(time.time()), host=host).get("/api/decision_graph/abdeckung", headers=kopf)
+    assert r.status_code == 200 and "erfunden" not in r.text
+    bereiche = r.json()["bereiche"]
+    assert all(intro._KENNUNG_FORM.fullmatch(b["bereich"]) for b in bereiche)
+    # Was danach gleich heisst, wird zusammengezaehlt: der Satz und der leere Bereich sind ein Eintrag.
+    namen = [b["bereich"] for b in bereiche]
+    assert sorted(namen) == ["coding", "ideas", "unbekannt"]
+    (unbekannt,) = [b for b in bereiche if b["bereich"] == "unbekannt"]
+    assert unbekannt["auftraege"] == 2 and unbekannt["aufgezeichnet"] + unbekannt["beobachtet"] == 1
+    assert unbekannt["nicht_gemeldet"] == 1
+
+
+def test_route_abdeckung_mit_texterlaubnis_zeigt_den_namen():
+    r = _client(_dg_mit_satz_als_bereich(time.time())).get("/api/decision_graph/abdeckung", headers=ANSICHT)
+    assert "Schreib dem erfundenen Kunden" in [b["bereich"] for b in r.json()["bereiche"]]
+
+
+def test_abdeckung_ohne_text_faengt_kaputte_eintraege_ab():
+    roh = [{"bereich": "coding", "auftraege": 2, "beobachtet": 0, "aufgezeichnet": 2, "nicht_gemeldet": 0},
+           "kein dict", {"bereich": None, "auftraege": 1, "beobachtet": 0, "aufgezeichnet": 0, "nicht_gemeldet": 1},
+           {"bereich": "coding", "auftraege": 1, "beobachtet": "x", "aufgezeichnet": 1, "nicht_gemeldet": 0}]
+    assert intro._abdeckung_ohne_text(roh) == [
+        {"bereich": "coding", "auftraege": 3, "beobachtet": 0, "aufgezeichnet": 3, "nicht_gemeldet": 0},
+        {"bereich": "unbekannt", "auftraege": 1, "beobachtet": 0, "aufgezeichnet": 0, "nicht_gemeldet": 1}]
+
+
 @pytest.mark.parametrize("anfrage, fenster", [
     ("seit_s=999999999", 604800), ("seit_s=x", 604800), ("seit_s=3600", 3600), ("seit_s=1", 60),
 ])

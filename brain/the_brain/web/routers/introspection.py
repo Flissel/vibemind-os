@@ -34,7 +34,7 @@ import secrets
 import time
 import tomllib
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse
@@ -2387,12 +2387,34 @@ async def decision_graph_etagen(request: Request, seit_s: str = "86400", limit: 
                                        verbunden=bool(getattr(dg, "_connected", False))))
 
 
+_ABDECKUNG_ZAHLEN = ("auftraege", "beobachtet", "aufgezeichnet", "nicht_gemeldet")
+
+
+def _abdeckung_ohne_text(bereiche: Any) -> List[Dict[str, Any]]:
+    """Die Abdeckung ohne Texterlaubnis: Bereichsnamen nur in der Form einer Kennung, sonst
+    ``unbekannt`` (wie Bereich und Reiter in /etagen). Eintraege, die danach gleich heissen,
+    werden zusammengezaehlt: die Leiste zeigt je Name genau einen Eintrag. Reihenfolge wie geliefert."""
+    zusammen: Dict[str, Dict[str, Any]] = {}
+    for b in bereiche if isinstance(bereiche, list) else []:
+        if not isinstance(b, dict):
+            continue
+        name = _nur_kennung(b.get("bereich")) or "unbekannt"
+        ziel = zusammen.setdefault(name, {"bereich": name, **{k: 0 for k in _ABDECKUNG_ZAHLEN}})
+        for k in _ABDECKUNG_ZAHLEN:
+            wert = b.get(k)
+            if isinstance(wert, int) and not isinstance(wert, bool):
+                ziel[k] += wert
+    return list(zusammen.values())
+
+
 @router.get("/api/decision_graph/abdeckung")
 async def decision_graph_abdeckung(request: Request, seit_s: str = "604800"):
     """Stufe 1: je Bereich, wie viele Auftraege im Fenster Schritte gemeldet haben (beobachtet,
-    aufgezeichnet, nicht gemeldet). Nur Bereichsnamen und Zahlen - kein Text, deshalb keine
-    Text-Regel."""
+    aufgezeichnet, nicht gemeldet). Nur Bereichsnamen und Zahlen. Ein Bereich kann aber ein Name
+    sein, den der Aufrufer mitgeschickt hat: ohne Texterlaubnis geht er nur als Kennung hinaus
+    (``_abdeckung_ohne_text``)."""
     fenster = _ganze_zahl(seit_s, 604800, _ETAGEN_FENSTER_S)
+    darf_text = _ansicht_darf_text(request)
     dg = getattr(request.app.state, "decision_graph", None)
     if dg is None:
         return JSONResponse({"connected": False, "quelle": "keine", "fenster_s": fenster, "bereiche": []})
@@ -2403,9 +2425,10 @@ async def decision_graph_abdeckung(request: Request, seit_s: str = "604800"):
     except Exception as e:  # noqa: BLE001 - der Fehlertext kann Inhalt tragen und geht nicht hinaus
         logger.warning(f"[abdeckung] Abfrage gescheitert: {type(e).__name__}")
         return JSONResponse({"error": "Abfrage gescheitert"}, status_code=503)
+    bereiche = daten.get("bereiche") or []
     return JSONResponse({"connected": bool(getattr(dg, "_connected", False)),
                          "quelle": daten.get("quelle") or "keine", "fenster_s": fenster,
-                         "bereiche": daten.get("bereiche") or []})
+                         "bereiche": bereiche if darf_text else _abdeckung_ohne_text(bereiche)})
 
 
 _SPUR_FRISCH_ZEIT_S = 2.0
