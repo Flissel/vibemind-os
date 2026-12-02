@@ -310,7 +310,18 @@ def aufgabendateien(entwurf: Dict[str, Any], ohne_npm: bool = False, mit_app: bo
                        "- Gelauscht wird auf process.env.HOST (Vorgabe 127.0.0.1).\n"
                        "- Daten, die einen Neustart ueberstehen sollen, liegen als JSON-Dateien im Ordner "
                        "process.env.DATA_DIR (Vorgabe ./data); lege den Ordner beim Start an. "
-                       "Schreibe nie ausserhalb dieses Ordners.\n") if ist_space else ""
+                       "Schreibe nie ausserhalb dieses Ordners.\n"
+                       "- Jeder Weg unter /api/ antwortet mit Status 200 oder 201 und einem JSON-Koerper, "
+                       "auch beim Schreiben (ein leeres Objekt {} genuegt); nie mit 204 und nie ohne Koerper. "
+                       "Der Header ist Content-Type: application/json. Keine Kompression (kein "
+                       "Content-Encoding), hoechstens 64 KB je Antwort, nur gueltiges JSON (kein NaN, kein "
+                       "Infinity), hoechstens 32 Ebenen tief verschachtelt.\n"
+                       "- Werte von Platzhaltern im Pfad kommen prozentkodiert an (ein Punkt als %2E). Dekodiere "
+                       "jedes Pfadsegment mit decodeURIComponent, bevor du es benutzt.\n"
+                       "- Kennungen in Pfaden sind Zahlen oder einfache Woerter, nie Pfade: weise Werte mit / "
+                       "oder \\ ab (Status 400, JSON-Fehlerkoerper).\n"
+                       "- Gehe nicht davon aus, dass nur das Gehirn den Space ruft: pruefe jede Eingabe "
+                       "selbst.\n") if ist_space else ""
         port_regel = ("- Der Port kommt aus process.env.PORT (Vorgabe 3000).\n" if ist_space else
                       "- Der Port kommt aus process.env.PORT (Vorgabe 3000), gelauscht wird auf 127.0.0.1.\n")
         dazu("api_service", "SERVER",
@@ -346,15 +357,25 @@ def aufgabendateien(entwurf: Dict[str, Any], ohne_npm: bool = False, mit_app: bo
                  f"Schreibe genau eine Datei: {space_form.VERTRAG_DATEI} im Projektordner (neben package.json). "
                  "Sie beschreibt den Space als JSON:\n"
                  f'{{"id": "{k}", "description": "<ein Satz, was der Space kann>", "prefixes": ["custom.{k}."],\n'
-                 f' "capabilities": [{{"name": "custom.{k}.<verb>", "writes": true|false, '
-                 '"weg": "<METHODE> /api/..."}]}\n'
-                 'Regeln: Je Weg der Schnittstelle in src/server.js unter /api/ genau ein Eintrag. "writes" ist '
-                 "false bei GET und true bei\n"
-                 "jeder anderen Methode. <verb> besteht aus Kleinbuchstaben, Ziffern und _. Platzhalter im Weg "
-                 "schreibst du als {name}.\n"
-                 "Jeder Weg steht genau einmal in der Liste. \"description\" hat hoechstens 200 Zeichen. "
+                 f' "capabilities": [{{"name": "custom.{k}.<wort>", "writes": true|false, '
+                 '"methode": "GET|POST|PUT|PATCH|DELETE", "pfad": "/api/...",\n'
+                 '   "parameter": [{"name": "<name>", "typ": "string|integer|number|boolean", '
+                 '"pflicht": true|false}]}]}\n'
+                 'Regeln: Je Weg der Schnittstelle in src/server.js unter /api/ genau ein Eintrag; Methode und '
+                 'Pfad zusammen stehen nur einmal in der Liste. "writes" ist false bei GET und true bei jeder '
+                 "anderen Methode. <wort> hat 2 bis 31 Zeichen: Kleinbuchstaben, Ziffern und _, das erste ein "
+                 "Buchstabe. Der Pfad besteht aus Segmenten mit Kleinbuchstaben, Ziffern, _ und -, hoechstens "
+                 "200 Zeichen, ohne Punkt und ohne Grossbuchstaben; ein Platzhalter steht als {name} fuer ein "
+                 "ganzes Segment (z. B. /api/notizen/{id}) und je Name hoechstens einmal. Zu jedem Platzhalter "
+                 'gehoert ein Eintrag in "parameter" mit demselben Namen, "pflicht": true und typ string oder '
+                 'integer. "parameter" nennt alle Eingaben der Capability (bei GET und DELETE als Abfrage, '
+                 "sonst als JSON-Koerper), hoechstens 10, Namen aus Kleinbuchstaben, Ziffern und _ "
+                 '(hoechstens 31 Zeichen, je Capability einmalig); ohne Eingaben laesst du "parameter" weg. '
+                 'Methode und Pfad stehen getrennt in "methode" und "pfad"; das alte Feld "weg" gilt nicht '
+                 'mehr. "description" hat hoechstens 200 Zeichen. '
                  "Jeder Weg mit GET ohne Platzhalter antwortet ohne weitere Angaben (keine Pflicht-Parameter) "
-                 "mit Status 200 und Content-Type application/json; die Abnahme ruft ihn so auf.\n"
+                 "mit Status 200 oder 201 und Content-Type application/json; die Abnahme ruft ihn so auf und "
+                 "prueft den Koerper (gueltiges JSON, hoechstens 64 KB, keine Kompression).\n"
                  "Lies die Wege aus der vorhandenen Datei src/server.js; aendere sie nicht.",
                  "api", "Die Datei beschreibt jeden Weg unter /api/ genau einmal",
                  output_files=[space_form.VERTRAG_DATEI])

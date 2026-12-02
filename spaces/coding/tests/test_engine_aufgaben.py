@@ -369,3 +369,27 @@ def test_form_space_nennt_den_datenordner() -> None:
     mit = " ".join(a["description"] for d in engine_aufgaben.aufgabendateien(entwurf, ohne_npm=True, form="space").values() for a in d["tasks"])
     ohne = " ".join(a["description"] for d in engine_aufgaben.aufgabendateien(entwurf, ohne_npm=True).values() for a in d["tasks"])
     assert "process.env.DATA_DIR" in mit and "process.env.DATA_DIR" not in ohne
+
+
+def _space_texte(**kw) -> dict:
+    entwurf = engine_aufgaben.entwurf_aus_satz("Notizen anlegen und lesen.", "x1", titel="Notizen")
+    dateien = engine_aufgaben.aufgabendateien(entwurf, ohne_npm=True, **kw)
+    return {a["id"].split("-", 2)[-1]: a["description"] for d in dateien.values() for a in d["tasks"]}
+
+
+def test_form_space_vertrag_text_nennt_das_neue_format() -> None:
+    vertrag = _space_texte(form="space")["VERTRAG"]
+    for teil in ('"methode"', '"pfad"', '"parameter"', "string|integer|number|boolean", '"pflicht"',
+                 "custom.notizen.<wort>", "2 bis 31 Zeichen", "hoechstens 10", "hoechstens 200 Zeichen",
+                 "Status 200 oder 201", "64 KB"):
+        assert teil in vertrag, teil
+    assert '"weg": "<METHODE>' not in vertrag and "<verb>" not in vertrag
+
+
+def test_form_space_server_text_nennt_die_antwortregeln() -> None:
+    server = _space_texte(form="space")["SERVER"]
+    for teil in ("200 oder 201", "nie mit 204", "Content-Type: application/json", "Keine Kompression",
+                 "64 KB", "NaN", "32 Ebenen", "decodeURIComponent", "%2E", "Zahlen oder einfache Woerter",
+                 "nie Pfade", "nicht davon aus, dass nur das Gehirn"):
+        assert teil in server, teil
+    assert "decodeURIComponent" not in _space_texte()["SERVER"]
