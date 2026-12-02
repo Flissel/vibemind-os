@@ -1249,3 +1249,148 @@ def test_html_nicht_utf8_beidseitig_bekommt_kopie_daneben(seiten, meldungen):
     assert (vm / "Konzepte/l.html").read_bytes() == vm_f
     assert (pc / k).read_bytes() == pc_f
     assert len(meldungen) == 1
+
+
+# --- Schalter "ohne Bubble-Ordner" (Standard aus) ---------------------------------------------------
+
+BUBBLE = "Projects/VibeMind - Beispiel"
+
+
+def test_ist_bubble_pfad():
+    assert ws.ist_bubble_pfad(f"{BUBBLE}/_overview.md")
+    assert ws.ist_bubble_pfad(f"{BUBBLE}/Karten/k.md")
+    assert ws.ist_bubble_pfad(f"{BUBBLE}/k (Konflikt 2026-12-01 10-00).md")
+    assert ws.ist_bubble_pfad("projects/vibemind - beispiel/k.md")  # am PC derselbe Ordner
+    assert not ws.ist_bubble_pfad("Projects/Anderes/a.md")
+    assert not ws.ist_bubble_pfad("Projects/VibeMind - Beispiel.md")  # Datei, kein Ordner
+    assert not ws.ist_bubble_pfad("Projects/Alt VibeMind - x/a.md")
+    assert not ws.ist_bubble_pfad("Bubbles/VibeMind - Beispiel/a.md")
+    assert not ws.ist_bubble_pfad("Projects/Anderes/VibeMind - x/a.md")
+
+
+def test_schalter_an_werte():
+    for wert in ("1", "true", "TRUE", " ja ", "yes", "on", "an"):
+        assert ws.schalter_an(wert), wert
+    for wert in (None, "", "0", "false", "nein", "aus", "off", "2"):
+        assert not ws.schalter_an(wert), wert
+
+
+def _bubble_und_anderes(pc: Path, vm: Path) -> None:
+    schreibe(pc, f"{BUBBLE}/_overview.md", "uebersicht")   # neu am PC
+    schreibe(vm, f"{BUBBLE}/k.md", "karte")                 # neu auf der VM
+    schreibe(pc, "Projects/Anderes/a.md", "a")              # neu am PC, kein Bubble-Ordner
+
+
+def test_schalter_aus_spiegelt_bubble_ordner_wie_bisher(seiten):
+    pc, vm, zustand = seiten
+    _bubble_und_anderes(pc, vm)
+    assert ws.lauf(pc, ZIEL, str(vm), zustand, laeufer=FakeVm(), heute=HEUTE) == 0
+    assert (vm / BUBBLE / "_overview.md").read_text() == "uebersicht"
+    assert (pc / BUBBLE / "k.md").read_text() == "karte"
+    assert (vm / "Projects/Anderes/a.md").read_text() == "a"
+    assert {f"{BUBBLE}/_overview.md", f"{BUBBLE}/k.md"} <= set(ws.zustand_lesen(zustand))
+
+
+def test_schalter_an_keine_aktion_fuer_bubble_ordner_wohl_fuer_anderes(seiten, caplog):
+    pc, vm, zustand = seiten
+    _bubble_und_anderes(pc, vm)
+    vorher_pc_bubble = dateien(pc / BUBBLE)
+    vorher_vm_bubble = dateien(vm / BUBBLE)
+    with caplog.at_level(logging.INFO, logger="wissens_spiegel"):
+        assert ws.lauf(pc, ZIEL, str(vm), zustand, laeufer=FakeVm(), heute=HEUTE, ohne_bubbles=True) == 0
+    assert (vm / "Projects/Anderes/a.md").read_text() == "a"
+    assert dateien(pc / BUBBLE) == vorher_pc_bubble
+    assert dateien(vm / BUBBLE) == vorher_vm_bubble
+    assert set(ws.zustand_lesen(zustand)) == {"Projects/Anderes/a.md"}
+    ansagen = [r.getMessage() for r in caplog.records if "Bubble-Ordner ausgenommen" in r.getMessage()]
+    assert len(ansagen) == 1 and "2 Pfade" in ansagen[0]
+    assert "Beispiel" not in caplog.text  # keine Titel ins Protokoll
+
+
+def test_schalter_an_trockenlauf_plant_keine_bubble_aktion(seiten, caplog):
+    pc, vm, zustand = seiten
+    _bubble_und_anderes(pc, vm)
+    with caplog.at_level(logging.INFO, logger="wissens_spiegel"):
+        assert ws.lauf(pc, ZIEL, str(vm), zustand, trocken=True, laeufer=FakeVm(), ohne_bubbles=True) == 0
+    assert "nach_vm Projects/Anderes/a.md" in caplog.text
+    assert "VibeMind - " not in caplog.text.replace(f"{ws.BUBBLE_ELTERN}/{ws.BUBBLE_PRAEFIX}*", "")
+
+
+def _geloescht_auf_einer_seite(pc: Path, vm: Path, zustand: Path) -> dict[str, Eintrag]:
+    zuletzt = _unveraendert(pc, vm)
+    schreibe(vm, f"{BUBBLE}/am_pc_geloescht.md", "x")   # PC (Besitzer) hat geloescht -> sonst loeschen_vm
+    schreibe(pc, f"{BUBBLE}/auf_vm_geloescht.md", "y")  # VM hat geloescht -> sonst zurueckspielen nach_vm
+    zuletzt |= {f"{BUBBLE}/am_pc_geloescht.md": Eintrag(sha("x"), 1.0),
+                f"{BUBBLE}/auf_vm_geloescht.md": Eintrag(sha("y"), 1.0)}
+    ws.zustand_schreiben(zustand, zuletzt)
+    return zuletzt
+
+
+def test_loeschung_auf_einer_seite_bei_schalter_an_keine_aktion(seiten):
+    pc, vm, zustand = seiten
+    zuletzt = _geloescht_auf_einer_seite(pc, vm, zustand)
+    # ohne Schalter waeren das ein Loeschen und ein Zurueckspielen
+    stand_pc, stand_vm = ws.bestand_lokal(pc)[0], ws.bestand_lokal(vm)[0]
+    assert set(ws.abgleich_planen(stand_pc, stand_vm, zuletzt)) == {
+        Aktion("loeschen_vm", f"{BUBBLE}/am_pc_geloescht.md"), Aktion("nach_vm", f"{BUBBLE}/auf_vm_geloescht.md")}
+    fake = FakeVm()
+    assert ws.lauf(pc, ZIEL, str(vm), zustand, laeufer=fake, heute=HEUTE, ohne_bubbles=True) == 0
+    assert len(fake.aufrufe) == 1  # nur der Bestand
+    assert (vm / BUBBLE / "am_pc_geloescht.md").read_text() == "x"
+    assert not (vm / BUBBLE / "auf_vm_geloescht.md").exists()
+    assert not (pc / BUBBLE / "am_pc_geloescht.md").exists()
+
+
+def test_zustand_behaelt_bubble_eintraege_und_ausschalten_loescht_nichts(seiten):
+    pc, vm, zustand = seiten
+    zuletzt = _unveraendert(pc, vm)
+    for name in ("a.md", "b.md"):
+        schreibe(pc, f"{BUBBLE}/{name}", "alt")
+        schreibe(vm, f"{BUBBLE}/{name}", "alt")
+        zuletzt[f"{BUBBLE}/{name}"] = Eintrag(sha("alt"), 1.0)
+    ws.zustand_schreiben(zustand, zuletzt)
+    # Waehrend der Schalter an ist, schreibt Worker A nur in den Kern (VM): a.md geaendert, b.md entfernt.
+    schreibe(vm, f"{BUBBLE}/a.md", "neu im kern")
+    (vm / BUBBLE / "b.md").unlink()
+    schreibe(pc, "Projects/u0.md", "u-neu")  # eine andere Aenderung, damit wirklich ein Stand geschrieben wird
+    assert ws.lauf(pc, ZIEL, str(vm), zustand, laeufer=FakeVm(), heute=HEUTE, ohne_bubbles=True) == 0
+    stand = ws.zustand_lesen(zustand)
+    assert stand[f"{BUBBLE}/a.md"] == Eintrag(sha("alt"), 1.0)  # unveraendert, auch die mtime
+    assert stand[f"{BUBBLE}/b.md"] == Eintrag(sha("alt"), 1.0)
+    assert stand["Projects/u0.md"].sha256 == sha("u-neu")
+    assert (vm / "Projects/u0.md").read_text() == "u-neu"
+    # Wieder aus: die Kern-Fassung kommt am PC an, nichts in einem Bubble-Ordner wird geloescht.
+    assert ws.lauf(pc, ZIEL, str(vm), zustand, laeufer=FakeVm(), heute=HEUTE) == 0
+    assert (pc / BUBBLE / "a.md").read_text() == "neu im kern"
+    assert (pc / BUBBLE / "b.md").read_text() == "alt"
+    assert (vm / BUBBLE / "b.md").read_text() == "alt"  # zurueckgespielt statt geloescht
+
+
+def test_main_schalter_flag_und_umgebung(monkeypatch, tmp_path):
+    gesehen = []
+
+    def fake_lauf(*_a, ohne_bubbles=False, **_k):
+        gesehen.append(ohne_bubbles)
+        return 0
+
+    monkeypatch.setattr(ws, "lauf", fake_lauf)
+    monkeypatch.setenv("VIBEMIND_ROOT", str(tmp_path))
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "lad"))
+    monkeypatch.delenv(ws.OHNE_BUBBLES_ENV, raising=False)
+    try:
+        assert ws.main([]) == 0                                   # Standard: aus
+        assert ws.main(["--ohne-bubble-ordner"]) == 0             # Flag: an
+        monkeypatch.setenv(ws.OHNE_BUBBLES_ENV, "1")
+        assert ws.main([]) == 0                                   # Umgebung: an
+        assert ws.main(["--mit-bubble-ordner"]) == 0              # Flag schlaegt Umgebung: aus
+        monkeypatch.setenv(ws.OHNE_BUBBLES_ENV, "0")
+        assert ws.main([]) == 0                                   # Umgebung 0: aus
+        assert ws.main(["--ohne-bubble-ordner"]) == 0             # Flag schlaegt Umgebung: an
+        with pytest.raises(SystemExit):
+            ws.main(["--ohne-bubble-ordner", "--mit-bubble-ordner"])
+    finally:
+        log = logging.getLogger("wissens_spiegel")
+        for h in list(log.handlers):
+            h.close()
+            log.removeHandler(h)
+    assert gesehen == [False, True, True, False, False, True]

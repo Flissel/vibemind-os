@@ -39,6 +39,11 @@ Regeln (Besitzer-Tabelle im Plan 2026-10-24-rowboat-zentrale-teil-a-mini-pc):
   selben Bestand als NFC- und NFD-Fassung vorkommen, werden nicht geplant; `doppelte_pfade` meldet sie.
 - `_konflikte/`, `.spiegel-eingang/` und `.git/` (oberste Ebene) werden nie gespiegelt.
 - `loeschgrenze_pruefen` bricht bei Massenloeschung ab (leerer/umbenannter Ordner).
+- Schalter "ohne Bubble-Ordner" (Standard AUS; `--ohne-bubble-ordner` oder `WISSENS_SPIEGEL_OHNE_BUBBLES=1`,
+  `--mit-bubble-ordner` schaltet ihn fuer einen Lauf wieder aus): Pfade in `Projects/VibeMind - */` (siehe
+  `ist_bubble_pfad`) fallen vor dem Planen aus allen drei Bestaenden (PC, VM, zuletzt) heraus - keine Kopie,
+  kein Loeschen, kein Zurueckspielen. Ihre Eintraege in `zuletzt` bleiben unveraendert gespeichert. Gedacht
+  fuer die Zeit, in der Worker A (Bubble-Abgleich) die Bubble-Ordner direkt in den Rowboat-Kern schreibt.
 """
 from __future__ import annotations
 
@@ -146,6 +151,34 @@ def besitzer(pfad: str) -> Seite:
 
 def _ausgenommen(pfad: str) -> bool:
     return _nfc(pfad).split("/")[0] in NIE_SPIEGELN
+
+
+BUBBLE_ELTERN = "Projects"
+BUBBLE_PRAEFIX = "VibeMind - "  # Ordner, die Worker A (Bubble-Abgleich) je Bubble schreibt
+OHNE_BUBBLES_ENV = "WISSENS_SPIEGEL_OHNE_BUBBLES"
+
+
+def ist_bubble_pfad(pfad: str) -> bool:
+    """Liegt der Pfad in einem Bubble-Ordner `Projects/VibeMind - <...>/`? Andere Ordner unter Projects nicht.
+    Ohne Gross-/Kleinschreibung, weil der PC sie nicht unterscheidet (`projects/vibemind - x/` waere derselbe
+    Ordner)."""
+    teile = _nfc(pfad).casefold().split("/")
+    return (len(teile) >= 3 and teile[0] == BUBBLE_ELTERN.casefold()
+            and teile[1].startswith(BUBBLE_PRAEFIX.casefold()))
+
+
+def schalter_an(wert: str | None) -> bool:
+    """Wert der Umgebungsvariable als Schalter: an bei 1/true/ja/yes/on/an, sonst (auch leer) aus."""
+    return (wert or "").strip().lower() in {"1", "true", "ja", "yes", "on", "an"}
+
+
+def ohne_bubble_pfade(bestand: Bestand) -> tuple[Bestand, Bestand]:
+    """(Rest, Bubble-Pfade) eines Bestands."""
+    rest: Bestand = {}
+    bubbles: Bestand = {}
+    for pfad, eintrag in bestand.items():
+        (bubbles if ist_bubble_pfad(pfad) else rest)[pfad] = eintrag
+    return rest, bubbles
 
 
 def _normalisiert(bestand: Bestand) -> Bestand:
@@ -1030,9 +1063,11 @@ def lauf(
     laeufer: Laeufer = subprocess.run,
     heute: str | None = None,
     jetzt: datetime | None = None,
+    ohne_bubbles: bool = False,
 ) -> int:
     """Ein Spiegellauf. Exit 0 ok (auch: anderer Lauf haelt die Sperre), 1 lokaler Fehler/PC-Ordner fehlt,
-    2 VM nicht erreichbar/abgebrochen, 3 Loeschgrenze, 4 Ziel(e) waehrend des Laufs geaendert."""
+    2 VM nicht erreichbar/abgebrochen, 3 Loeschgrenze, 4 Ziel(e) waehrend des Laufs geaendert.
+    `ohne_bubbles`: Bubble-Ordner (`ist_bubble_pfad`) weder planen noch im Stand veraendern."""
     if not Path(pc_wurzel).is_dir():
         log.error("PC-Ordner fehlt: %s - nichts geaendert", pc_wurzel)
         return 1
@@ -1042,7 +1077,7 @@ def lauf(
         return 0
     try:
         return _lauf_gesperrt(pc_wurzel, ssh_ziel, vm_wurzel, zustand, trocken, laeufer, heute,
-                              jetzt or datetime.now())
+                              jetzt or datetime.now(), ohne_bubbles)
     finally:
         _sperre_freigeben(sperre)
 
@@ -1137,7 +1172,7 @@ def _sperre_freigeben(pfad: Path) -> None:
 
 def _lauf_gesperrt(
     pc_wurzel: Path, ssh_ziel: str, vm_wurzel: str, zustand: Path, trocken: bool, laeufer: Laeufer,
-    heute: str | None, jetzt: datetime,
+    heute: str | None, jetzt: datetime, ohne_bubbles: bool = False,
 ) -> int:
     try:
         zuletzt = zustand_lesen(zustand)
@@ -1151,6 +1186,17 @@ def _lauf_gesperrt(
     except VmFehler as exc:
         log.error("VM nicht erreichbar, nichts geaendert: %s", exc)
         return 2
+
+    # Schalter "ohne Bubble-Ordner": vor jeder Planung aus allen drei Bestaenden nehmen; ihre alten
+    # Stand-Eintraege werden am Ende unveraendert wieder gespeichert (kein Loeschen nach dem Ausschalten).
+    bubble_stand: Bestand = {}
+    if ohne_bubbles:
+        pc, bubble_pc = ohne_bubble_pfade(pc)
+        vm, bubble_vm = ohne_bubble_pfade(vm)
+        zuletzt, bubble_stand = ohne_bubble_pfade(zuletzt)
+        anzahl = len({_nfc(p) for p in (*bubble_pc, *bubble_vm, *bubble_stand)})
+        log.info("Bubble-Ordner ausgenommen (Schalter an): %d Pfade unter %s/%s* (PC %d, VM %d, Stand %d)",
+                 anzahl, BUBBLE_ELTERN, BUBBLE_PRAEFIX, len(bubble_pc), len(bubble_vm), len(bubble_stand))
 
     untauglich = {p for p in set(pc) | set(vm) if not _windows_tauglich(p)}
     for p in sorted(untauglich):
@@ -1195,6 +1241,8 @@ def _lauf_gesperrt(
             log.error("Abgleich abgebrochen (lokal), Zustand bleibt: %s: %s", type(exc).__name__, exc)
             return 1
     neu = _stand_nach_abgleich(pc, vm, zuletzt, uebersprungen) | zusaetze
+    if bubble_stand:
+        neu |= bubble_stand  # ausgenommene Bubble-Pfade: alter Eintrag bleibt
 
     def namen(pfad: str) -> list[str]:  # wo die Datei nach dem Lauf am PC liegt
         return list(dict.fromkeys([roh_pc.get(pfad, pfad), roh_vm.get(pfad, pfad), pfad]))
@@ -1235,12 +1283,22 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--ssh-ziel", default="offload-vm")
     ap.add_argument("--vm-wurzel", default="/home/debian/rowboat-data/knowledge")
     ap.add_argument("--zustand", type=Path, default=None)
+    schalter = ap.add_mutually_exclusive_group()
+    schalter.add_argument(
+        "--ohne-bubble-ordner", dest="ohne_bubbles", action="store_const", const=True, default=None,
+        help=f"Projects/{BUBBLE_PRAEFIX}* nicht anfassen (auch per {OHNE_BUBBLES_ENV}=1)")
+    schalter.add_argument(
+        "--mit-bubble-ordner", dest="ohne_bubbles", action="store_const", const=False,
+        help=f"Bubble-Ordner mitspiegeln, auch wenn {OHNE_BUBBLES_ENV} gesetzt ist (Standard)")
     args = ap.parse_args(argv)
+    ohne_bubbles = (args.ohne_bubbles if args.ohne_bubbles is not None
+                    else schalter_an(os.environ.get(OHNE_BUBBLES_ENV)))
     root = Path(os.environ.get("VIBEMIND_ROOT") or "C:/Users/User/Desktop/Vibemind_V1")
     zustand = args.zustand or zustand_standard()
     _log_einrichten(root)
     try:
-        return lauf(args.pc_wurzel, args.ssh_ziel, args.vm_wurzel, zustand, trocken=args.trocken)
+        return lauf(args.pc_wurzel, args.ssh_ziel, args.vm_wurzel, zustand, trocken=args.trocken,
+                    ohne_bubbles=ohne_bubbles)
     except Exception:  # noqa: BLE001 - die Aufgabe soll einen lesbaren Grund im Log hinterlassen
         log.exception("Wissens-Spiegel abgebrochen")
         return 1
