@@ -94,6 +94,8 @@ Was der Prüfer `space-form` prüft, nach den allgemeinen Regeln der Abnahme:
 2. Vertrag und Seite sind gültig.
 3. Die gestartete App antwortet auf `GET /` mit 200 und `text/html`, und jede lesende Capability ohne Platzhalter im Weg mit 200 und `application/json`.
 
+Zuletzt zählt der Zustand des Auftrags selbst: nur ein Auftrag, der nach allen Regeln und diesen drei Punkten auf `fertig` steht, lässt sich als eigener Space befördern (siehe „Was vorher stimmen muss“).
+
 Die Seitenprüfung ist eine Heuristik, keine Sicherheitsgrenze. Sie sucht `http://`, `https://` und `//` in `src`, `href`, `action`, `fetch` und `url()`. Ein gewöhnlicher Link nach außen zählt als fremde Adresse; Adressen, die erst zur Laufzeit gebaut werden, findet sie nicht.
 
 Was „fertig“ für einen Space-Auftrag heißt: Die Form ist geprüft (Vertrag, Seite, Start, lesende Wege). Ob die App tut, was verlangt war, prüft der App-Test, nicht dieser Prüfer. Bei der Abnahme wird jede App mit `HOST=127.0.0.1` gestartet. App, Testdateien und `npm test` bekommen dabei die Umgebung des Dienstes ohne seine Geheimnisse: Namen, die mit `CODING_`, `OPENFANG_`, `ANTHROPIC_` oder `CLAUDE_` beginnen oder `TOKEN`, `SECRET`, `PASSWORD`, `PASSWORT`, `SCHLUESSEL` oder `API_KEY` enthalten, fehlen (das gilt für jeden Auftrag, auch ohne `CODING_CUSTOM_AN`). Nur das eigene Prüfskript der Aufgabe behält die volle Umgebung.
