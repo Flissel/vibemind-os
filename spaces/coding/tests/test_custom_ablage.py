@@ -364,3 +364,90 @@ def test_vertrag_none_entfernt_das_feld(_datei: Path) -> None:
     ablage.setzen("notizen", vertrag=None)
     assert "vertrag" not in ablage.eintrag("notizen")
     assert json.loads(_datei.read_text(encoding="utf-8"))["gehirn"] == []
+
+
+@pytest.mark.parametrize("feld", ["api_key", "GitToken", "mein_Passwort", "client_secret", "SchluesselWert", "KEY"])
+def test_geheimnis_gilt_auch_fuer_teile_des_feldnamens(feld: str) -> None:
+    with pytest.raises(ValueError, match="Geheimnis"):
+        ablage.setzen("notizen", **{feld: "x"})
+
+
+@pytest.mark.parametrize("url", ["http://nutzer:pass@100.64.0.1:6201/", "http://nutzer@100.64.0.1:6201/", "http://[::1/"])
+def test_adresse_mit_zugangsdaten_wird_abgelehnt(_datei: Path, url: str) -> None:
+    with pytest.raises(ValueError, match="Geheimnis"):
+        ablage.setzen("notizen", url=url)
+    assert not _datei.exists()
+    ablage.setzen("notizen", url="http://100.64.0.1:6201/")
+    ablage.setzen("notizen", url="")
+    assert ablage.eintrag("notizen")["url"] == ""
+
+
+def test_unbekannte_schluessel_der_obersten_ebene_bleiben_stehen(_datei: Path) -> None:
+    ablage.setzen("notizen", titel="Notizen", port=6201, zustand="laeuft")
+    roh = json.loads(_datei.read_text(encoding="utf-8"))
+    roh["zusatz"] = {"a": 1}
+    roh["version"] = 99
+    _datei.write_text(json.dumps(roh), encoding="utf-8")
+    ablage.setzen("notizen", satz="ok")
+    ablage.loeschen("notizen")
+    neu = json.loads(_datei.read_text(encoding="utf-8"))
+    assert neu["zusatz"] == {"a": 1}
+    assert neu["version"] == 1 and neu["spaces"] == [] and neu["app"] == [] and neu["gehirn"] == []
+
+
+def test_tmp_wird_vor_dem_ersetzen_auf_den_datentraeger_geschrieben(_datei: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    ereignisse = []
+    echt_fsync, echt_replace = ablage.os.fsync, ablage.os.replace
+    monkeypatch.setattr(ablage.os, "fsync", lambda fd: (ereignisse.append("fsync"), echt_fsync(fd))[1])
+    monkeypatch.setattr(ablage.os, "replace", lambda a, b: (ereignisse.append("replace"), echt_replace(a, b))[1])
+    ablage.setzen("notizen", titel="Notizen")
+    assert ereignisse == ["fsync", "replace"]
+
+
+def test_schreibfehler_der_tmp_datei_raeumt_auf_und_laesst_die_datei(_datei: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    ablage.setzen("notizen", titel="Notizen")
+    alt = _datei.read_bytes()
+
+    def voll(fd: int) -> None:
+        raise OSError("Datentraeger voll")
+
+    monkeypatch.setattr(ablage.os, "fsync", voll)
+    with pytest.raises(OSError):
+        ablage.setzen("zweiter", titel="Zwei")
+    assert _datei.read_bytes() == alt and not list(_datei.parent.glob("*.tmp"))
+
+
+def test_scheitert_die_sicherung_wird_nichts_geschrieben(_datei: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _datei.write_text("{kaputt", encoding="utf-8")
+
+    def keine_sicherung(*a: object, **k: object) -> None:
+        raise OSError("kein Platz")
+
+    monkeypatch.setattr(ablage.shutil, "copyfile", keine_sicherung)
+    with pytest.raises(OSError):
+        ablage.setzen("notizen", titel="Notizen")
+    assert _datei.read_text(encoding="utf-8") == "{kaputt"
+    assert not list(_datei.parent.glob("*.tmp")) and not list(_datei.parent.glob("*.kaputt*"))
+
+
+def test_freier_port_vergibt_keinen_platz_den_ein_anderer_eintrag_noch_haelt(_datei: Path) -> None:
+    ablage.setzen("a_space", port=6201, zustand="gescheitert", aufraeumen_offen=True)   # Entfernen scheiterte
+    ablage.setzen("b_space", port=6202, zustand="wird_entfernt")
+    ablage.setzen("c_space", port=6203, zustand="gescheitert", aufraeumen_offen=False)   # Container sicher weg
+    assert ablage.freier_port(ablage.lesen()) == 6203
+    ablage.setzen("c_space", aufraeumen_offen=True)
+    assert ablage.freier_port(ablage.lesen()) is None
+    assert ablage.freier_port([{"kennung": "x", "port": [6201], "zustand": "laeuft"}]) == 6201   # kaputter Port stoert nicht
+
+
+def test_gescheiterte_eintraege_sind_nach_oben_begrenzt(_datei: Path) -> None:
+    ablage.setzen("laufend", port=6201, zustand="laeuft", zeit=1.0)
+    ablage.setzen("offen", port=6202, zustand="gescheitert", aufraeumen_offen=True, zeit=2.0)
+    ablage.setzen("in_arbeit", port=6203, zustand="wird_befoerdert", zeit=3.0)
+    for n in range(ablage.MAX_GESCHEITERT + 5):
+        ablage.setzen("fehl_%02d" % n, zustand="gescheitert", zeit=100.0 + n)
+    kennungen = [e["kennung"] for e in ablage.lesen()]
+    gescheitert = [e["kennung"] for e in ablage.lesen() if e["zustand"] == "gescheitert"]
+    assert len(gescheitert) == ablage.MAX_GESCHEITERT
+    assert {"laufend", "offen", "in_arbeit"} <= set(kennungen)
+    assert "fehl_00" not in kennungen and "fehl_%02d" % (ablage.MAX_GESCHEITERT + 4) in kennungen
