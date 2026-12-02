@@ -359,7 +359,7 @@ def test_spur_haengt_am_satz_und_kommt_im_baum_zurueck():
     assert [s["art"] for s in spur["schritte"]] == ["plan_schreiben", "tests_laufen"]
     assert spur["schritte"][1]["meldung"] == "erfundene Meldung"
     assert set(spur) == {"auftrag_id", "bereich", "agent", "stand", "quelle", "begonnen", "beendet", "ergebnis",
-                         "ergebnis_laenge", "schritte", "schritte_gesamt"}
+                         "ergebnis_laenge", "schritte", "schritte_gesamt", "herkunft"}
 
 
 def test_ohne_spur_bleibt_der_platz_leer():
@@ -382,6 +382,42 @@ def test_nicht_gemeldete_schritte_bleiben_nicht_gemeldet():
                                                 stand="offen", quelle="auftragstabelle"))
     (spur,) = dg.bereichs_spuren("a0000001")
     assert spur["schritte"] is None and spur["schritte_gesamt"] is None
+
+
+def test_spaeter_nicht_gemeldet_loescht_gemeldete_schritte_nicht():
+    dg = _dg_mit(_eintrag("a0000001", time.time()))
+    dg.upsert_bereichs_spur("a0000001", bs.spur(auftrag_id="a-1", bereich="ideas", agent="mirofish",
+        stand="laeuft", quelle="mirofish_dienst", schritte=[{"nr": 1, "art": "rolle 1", "ok": True}]))
+    dg.upsert_bereichs_spur("a0000001", bs.spur(auftrag_id="a-1", bereich="ideas", agent="mirofish",
+        stand="fertig", quelle="auftragstabelle", schritte=None))
+    (spur,) = dg.bereichs_spuren("a0000001")
+    assert spur["stand"] == "fertig" and [s["art"] for s in spur["schritte"]] == ["rolle 1"]
+    assert spur["quelle"] == "mirofish_dienst" and spur["herkunft"] == "beobachtet"
+
+
+def test_neue_schritte_ersetzen_alte():
+    dg = _dg_mit(_eintrag("a0000001", time.time()))
+    for art in ("alt", "neu"):
+        dg.upsert_bereichs_spur("a0000001", bs.spur(auftrag_id="a-1", bereich="coding", agent="coding-agent",
+            stand="laeuft", quelle="coding_dienst", schritte=[{"nr": 1, "art": art, "ok": True}]))
+    (spur,) = dg.bereichs_spuren("a0000001")
+    assert [s["art"] for s in spur["schritte"]] == ["neu"]
+
+
+def test_gelesene_spur_traegt_die_herkunft():
+    dg = _dg_mit(_eintrag("a0000001", time.time()))
+    dg.upsert_bereichs_spur("a0000001", _spur("a-1", begonnen=100.0))
+    dg.upsert_bereichs_spur("a0000001", bs.spur(auftrag_id="a-2", bereich="rowboat", agent="rowboat-chat",
+                                                stand="offen", quelle="auftragstabelle", begonnen=200.0))
+    a1, a2 = dg.bereichs_spuren("a0000001")
+    assert a1["herkunft"] == "beobachtet" and a2["herkunft"] == "nicht_gemeldet"
+    assert [s["herkunft"] for s in dg.satz_baum("a0000001")["bereichs_spur"]] == ["beobachtet", "nicht_gemeldet"]
+
+
+def test_cypher_ersetzt_schritte_nur_wenn_gemeldet():
+    c = dgmod.DecisionGraph._SPUR_SCHREIBEN_CYPHER
+    assert "$gemeldet" in c and "coalesce(a.schritte_gemeldet" in c
+    assert "WHERE schreiben AND $gemeldet" in c and "WHEN schreiben AND $gemeldet THEN $schritte" in c
 
 
 def test_zwei_auftraege_an_einem_satz_in_der_reihenfolge_des_beginns():

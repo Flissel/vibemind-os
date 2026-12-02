@@ -1602,15 +1602,18 @@ class DecisionGraph:
             SET a.trace_id = $trace_id, a.stand = $stand,
                 a.bereich = CASE WHEN $bereich = '' THEN coalesce(a.bereich, '') ELSE $bereich END,
                 a.agent = CASE WHEN $agent = '' THEN coalesce(a.agent, '') ELSE $agent END,
-                a.quelle = $quelle, a.begonnen = $begonnen, a.beendet = $beendet,
+                a.quelle = CASE WHEN $gemeldet OR coalesce(a.quelle, '') = '' THEN $quelle ELSE a.quelle END,
+                a.begonnen = $begonnen, a.beendet = $beendet,
                 a.ergebnis = $ergebnis, a.ergebnis_laenge = $ergebnis_laenge,
-                a.schritte_gemeldet = $gemeldet, a.schritte_gesamt = $schritte_gesamt, a.ts = $ts)
+                a.schritte_gemeldet = CASE WHEN $gemeldet THEN true ELSE coalesce(a.schritte_gemeldet, false) END,
+                a.schritte_gesamt = CASE WHEN $gemeldet THEN $schritte_gesamt ELSE a.schritte_gesamt END,
+                a.ts = $ts)
         MERGE (e)-[:UEBERGIBT]->(a)
         WITH e, a, schreiben
-        OPTIONAL MATCH (a)-[:HAT_SCHRITT]->(alt:Agentenschritt) WHERE schreiben
+        OPTIONAL MATCH (a)-[:HAT_SCHRITT]->(alt:Agentenschritt) WHERE schreiben AND $gemeldet
         DETACH DELETE alt
         WITH DISTINCT e, a, schreiben
-        FOREACH (s IN CASE WHEN schreiben THEN $schritte ELSE [] END |
+        FOREACH (s IN CASE WHEN schreiben AND $gemeldet THEN $schritte ELSE [] END |
             MERGE (n:Agentenschritt {id: a.id + '::' + toString(s.nr)})
             SET n.nr = s.nr, n.zeit = s.zeit, n.art = s.art, n.ok = s.ok,
                 n.dauer_ms = s.dauer_ms, n.meldung = s.meldung
@@ -1649,7 +1652,15 @@ class DecisionGraph:
         if not je_auftrag:
             return None
         spuren = sorted(list(je_auftrag.values()), key=self._spur_rang)[-self.SPUREN_JE_SATZ:]
-        return [{k: s.get(k) for k in self._SPUR_FELDER} for s in spuren]
+        return [self._mit_herkunft({k: s.get(k) for k in self._SPUR_FELDER}) for s in spuren]
+
+    @staticmethod
+    def _mit_herkunft(spur: Dict[str, Any]) -> Dict[str, Any]:
+        # Herkunft wird beim Lesen berechnet (core/bereichs_spur.herkunft), nie gespeichert.
+        from core import bereichs_spur
+
+        spur["herkunft"] = bereichs_spur.herkunft(spur)
+        return spur
 
     def _stand_im_spiegel(self, trace_id: str) -> str:
         spuren = self._spuren_im_spiegel(trace_id)
@@ -1659,7 +1670,10 @@ class DecisionGraph:
                              nur_neu: bool = False) -> bool:
         """Haengt eine Bereichs-Spur (core/bereichs_spur.spur) unter die Entscheidung des Satzes.
         Dieselbe ``auftrag_id`` noch einmal: Stand, Zeiten, Ergebnis und alle Schritte werden
-        ersetzt; ein leerer Bereich oder Agent ersetzt keinen bekannten. ``nur_neu`` (die
+        ersetzt; ein leerer Bereich oder Agent ersetzt keinen bekannten. Eine Spur ohne Liste
+        (``schritte=None``, "nicht gemeldet") ersetzt keine schon gemeldeten Schritte: Schritte,
+        ``schritte_gesamt`` und ``quelle`` der frueheren Meldung bleiben (Stand und Zeiten gelten
+        trotzdem neu); nur eine Liste (auch eine leere) ersetzt sie. ``nur_neu`` (die
         Uebergabe): nur anlegen, nie ueberschreiben - sie laeuft im Hintergrund und kann nach dem
         Ende des Auftrags ankommen. True = Neo4j hat bestaetigt; False = nur im Spiegel oder
         nichts geschrieben. Wirft bei einem Neo4j-Fehler, damit der Aufrufer zaehlen kann."""
@@ -1675,6 +1689,9 @@ class DecisionGraph:
             neu = dict({k: spur.get(k) for k in self._SPUR_FELDER}, ts=jetzt, stand=stand)
             for feld in ("bereich", "agent"):
                 if not neu.get(feld) and alt:
+                    neu[feld] = alt.get(feld)
+            if alt and not isinstance(schritte, list) and isinstance(alt.get("schritte"), list):
+                for feld in ("schritte", "schritte_gesamt", "quelle"):
                     neu[feld] = alt.get(feld)
             je_auftrag[str(spur["auftrag_id"])] = neu
         self._mem_spuren.move_to_end(trace_id)
@@ -1722,7 +1739,7 @@ class DecisionGraph:
                 for z in zeilen:
                     spur = {k: z.get(k) for k in self._SPUR_FELDER}
                     spur["schritte"] = list(z.get("schritte") or []) if z.get("gemeldet") else None
-                    spuren.append(spur)
+                    spuren.append(self._mit_herkunft(spur))
                     if isinstance(z.get("gesamt"), int):
                         gesamt = max(gesamt, z["gesamt"])
                 return spuren or None, max(gesamt, len(spuren))
