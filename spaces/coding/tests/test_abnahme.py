@@ -521,3 +521,17 @@ def test_pruefskript_der_aufgabe_behaelt_seine_umgebung(tmp_path: Path, monkeypa
                       encoding="utf-8")
     monkeypatch.setenv("CODING_DIENST_PRUEFER", str(skript))
     assert abnahme.aufgabe("beispiel", tmp_path)[0] == "gruen"
+
+
+def test_app_abfragen_ohne_datenordner_ist_ein_grund_kein_absturz(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    ziel = tmp_path / "app"
+    (ziel / "src").mkdir(parents=True)
+    (ziel / "src" / "server.js").write_text(SERVER_ORT, encoding="utf-8")
+
+    def voll(*a: object, **k: object) -> str:
+        raise OSError("Datentraeger voll")
+
+    monkeypatch.setattr(abnahme.tempfile, "mkdtemp", voll)
+    grund, antworten = abnahme.app_abfragen(ziel, ["/api/ort"])
+    assert grund == "Der Datenordner für die App ließ sich nicht anlegen" and antworten == {}
+    assert not (ziel / "ort.txt").exists()

@@ -275,7 +275,10 @@ def app_abfragen(ziel: Path, wege: List[str], server: str = "src/server.js",
     port = _freier_port()
     # Ein frischer Datenordner ausserhalb des Ziels; er wird erst entfernt, wenn der Prozessbaum beendet ist
     # (unter Windows laesst sich ein Ordner mit offenen Dateien nicht loeschen).
-    daten = tempfile.mkdtemp(prefix="abnahme-daten-")
+    try:
+        daten = tempfile.mkdtemp(prefix="abnahme-daten-")
+    except OSError:   # kein Platz oder gesperrter Temp-Ordner: ein Grund, kein Absturz der Abnahme
+        return "Der Datenordner für die App ließ sich nicht anlegen", {}
     try:
         umgebung = umgebung_fuer_app({"PORT": str(port), "HOST": "127.0.0.1", "DATA_DIR": daten})
         prozess = subprocess.Popen(  # noqa: S603 - fester Befehl
