@@ -8,7 +8,7 @@ from typing import Any, Callable, Dict, List, Optional
 
 import pytest
 
-from spaces.coding import abnahme, custom_ablage, custom_gitea, custom_laufzeit, custom_space, engine_huelle, pipeline
+from spaces.coding import abnahme, custom_ablage, custom_gitea, custom_laufzeit, custom_space, engine_huelle, pipeline, space_form
 
 ID = "c-custom-0001"
 
@@ -122,6 +122,18 @@ def test_befoerderbar_wirft_bei_fehlenden_schluesseln_nicht() -> None:
 def test_kennung_mit_zeilenumbruch_ist_nicht_befoerderbar(auftrag) -> None:
     sicht = dict(pipeline.stand(auftrag), space_kennung="notizen\n")
     assert "Kennung" in str(custom_space.befoerderbar(sicht))
+
+
+@pytest.mark.parametrize("kennung", ["notizen_", "meine__notizen", "a__"])
+def test_kennung_ohne_gueltigen_abbildnamen_wird_vor_dem_platz_abgelehnt(auftrag_mit, schritte, kennung) -> None:
+    """Wie ``custom_laufzeit._kennung``: kein Unterstrich am Ende und kein doppelter, sonst scheitert es erst auf
+    der VM - nachdem schon ein Platz belegt ist."""
+    with pytest.raises(custom_space.CustomFehler, match="Kennung"):
+        custom_space.befoerdern(auftrag_mit(space_kennung=kennung), im_hintergrund=False, schritte=schritte)
+    assert schritte.gesehen == [] and custom_ablage.lesen() == []
+    assert space_form.kennung_fuer_abbild(kennung) is False
+    with pytest.raises(custom_laufzeit.LaufzeitFehler):
+        custom_laufzeit._kennung(kennung)
 
 
 def test_gruener_weg_endet_laufend_mit_url_und_marke(auftrag, schritte) -> None:
@@ -792,3 +804,175 @@ def test_laufender_ohne_marke_scheitert_in_starten_wird_aufgeraeumt(auftrag, sch
     eintrag = custom_space.befoerdern(auftrag, im_hintergrund=False, schritte=schritte)
     assert schritte.gesehen.count("starten") == 1 and schritte.gesehen[-1] == "entfernen"
     assert eintrag["zustand"] == "gescheitert" and not eintrag.get("url") and eintrag["aufraeumen_offen"] is False
+
+
+# ── Vertrag fuer das Gehirn ───────────────────────────────────────────────
+
+VERTRAG = {"id": "notizen", "description": "Notizen anlegen und lesen", "prefixes": ["custom.notizen."],
+           "capabilities": [
+               {"name": "custom.notizen.liste", "writes": False, "methode": "GET", "pfad": "/api/notizen",
+                "extra": "faellt weg"},
+               {"name": "custom.notizen.anlegen", "writes": True, "methode": "POST", "pfad": "/api/notizen",
+                "parameter": [{"name": "text", "typ": "string", "pflicht": True, "notiz": "faellt weg"}]}]}
+
+
+def _vertrag_schreiben(inhalt: Any) -> None:
+    out = pipeline.arbeitswurzel() / ID / "out"
+    out.mkdir(parents=True, exist_ok=True)
+    (out / "space.vertrag.json").write_text(inhalt if isinstance(inhalt, str) else json.dumps(inhalt), encoding="utf-8")
+
+
+def test_befoerdern_speichert_den_normalisierten_vertrag_und_schreibt_die_liste_des_gehirns(
+        auftrag, schritte, tmp_path) -> None:
+    _vertrag_schreiben(VERTRAG)
+    eintrag = custom_space.befoerdern(auftrag, im_hintergrund=False, schritte=schritte)
+    erwartet = [
+        {"name": "custom.notizen.liste", "writes": False, "methode": "GET", "pfad": "/api/notizen", "parameter": []},
+        {"name": "custom.notizen.anlegen", "writes": True, "methode": "POST", "pfad": "/api/notizen",
+         "parameter": [{"name": "text", "typ": "string", "pflicht": True}]}]
+    assert eintrag["zustand"] == "laeuft" and eintrag["vertrag"] == erwartet
+    roh = json.loads((tmp_path / "custom-spaces.json").read_text(encoding="utf-8"))
+    assert roh["gehirn"] == [{"kennung": "notizen", "id": "custom.notizen", "prefix": "custom.notizen.",
+                              "basis": "http://100.64.0.1:6201", "capabilities": erwartet}]
+    assert "description" not in json.dumps(roh["gehirn"])
+
+
+@pytest.mark.parametrize("vertrag", [
+    None,
+    "{kaputt",
+    {**VERTRAG, "capabilities": [{"name": "custom.notizen.liste", "writes": False, "weg": "GET /api/notizen"}]},
+    {**VERTRAG, "id": "andere"},
+    {**VERTRAG, "capabilities": [{"name": "custom.notizen.liste", "writes": False, "methode": "GET",
+                                  "pfad": "/api/n/{id}"}]}])
+def test_ungueltiger_vertrag_haelt_die_befoerderung_nicht_auf_und_bleibt_aus_der_liste(
+        auftrag, schritte, tmp_path, caplog, vertrag) -> None:
+    if vertrag is not None:
+        _vertrag_schreiben(vertrag)
+    with caplog.at_level("WARNING", logger=custom_space._log.name):
+        eintrag = custom_space.befoerdern(auftrag, im_hintergrund=False, schritte=schritte)
+    assert eintrag["zustand"] == "laeuft" and "vertrag" not in eintrag
+    assert any("Vertrag" in r.getMessage() and "notizen" in r.getMessage() for r in caplog.records)
+    assert json.loads((tmp_path / "custom-spaces.json").read_text(encoding="utf-8"))["gehirn"] == []
+    assert schritte.gesehen == ["repo_sichern", "naechste_marke", "hochladen", "bauen", "starten", "antwortet"]
+
+
+def test_gescheiterte_befoerderung_traegt_keinen_vertrag_im_gehirn_ein(auftrag, schritte, tmp_path) -> None:
+    _vertrag_schreiben(VERTRAG)
+    schritte.scheitert = "bauen"
+    eintrag = custom_space.befoerdern(auftrag, im_hintergrund=False, schritte=schritte)
+    assert eintrag["zustand"] == "gescheitert" and "vertrag" not in eintrag
+    assert json.loads((tmp_path / "custom-spaces.json").read_text(encoding="utf-8"))["gehirn"] == []
+
+
+def test_vertrag_kommt_aus_dem_schnappschuss_nicht_aus_dem_zielordner(auftrag, schritte, monkeypatch) -> None:
+    _vertrag_schreiben(VERTRAG)
+    echt = custom_space._schnappschuss
+
+    def schnappschuss(ziel: Path) -> Path:
+        stand = echt(ziel)
+        (ziel / "space.vertrag.json").unlink()            # spaetere Aenderung im Zielordner
+        return stand
+
+    monkeypatch.setattr(custom_space, "_schnappschuss", schnappschuss)
+    eintrag = custom_space.befoerdern(auftrag, im_hintergrund=False, schritte=schritte)
+    assert [c["name"] for c in eintrag["vertrag"]] == ["custom.notizen.liste", "custom.notizen.anlegen"]
+
+
+def test_zu_grosse_liste_mit_vertrag_laesst_den_space_laufen_ohne_gehirn(auftrag, schritte, tmp_path, monkeypatch, caplog) -> None:
+    _vertrag_schreiben(VERTRAG)
+    echt = custom_ablage._schreiben
+
+    def schreiben(eintraege) -> None:
+        if any(e.get("vertrag") for e in eintraege):
+            raise ValueError("Die Liste der eigenen Spaces ist zu groß.")
+        echt(eintraege)
+
+    monkeypatch.setattr(custom_ablage, "_schreiben", schreiben)
+    with caplog.at_level("WARNING", logger=custom_space._log.name):
+        eintrag = custom_space.befoerdern(auftrag, im_hintergrund=False, schritte=schritte)
+    assert eintrag["zustand"] == "laeuft" and "vertrag" not in eintrag and eintrag["marke"] == "v1"
+    assert "entfernen" not in schritte.gesehen
+    assert any("zu groß" in r.getMessage() for r in caplog.records)
+    assert json.loads((tmp_path / "custom-spaces.json").read_text(encoding="utf-8"))["gehirn"] == []
+
+
+# --- Abschluss: Sperre beim Schnappschuss, Marke je Lauf beim Entfernen, url beim Entfernen -----------
+
+def test_vibe_sperre_gilt_auch_beim_schnappschuss(auftrag, schritte, monkeypatch) -> None:
+    """Greift der Vibe-Coder erst nach der Vorpruefung zu, scheitert der Ablauf mit dem Satz und fasst nichts an."""
+    from spaces.coding import vibe
+
+    class Belegt:   # die Vorpruefung (``locked``) sieht sie frei, der Schnappschuss (``acquire``) nicht mehr
+        def locked(self) -> bool:
+            return False
+
+        def acquire(self, blocking: bool = True) -> bool:
+            return False
+
+        def release(self) -> None:
+            raise AssertionError("nie genommen, nie freigeben")
+
+    monkeypatch.setattr(vibe, "_sperre", Belegt())
+    eintrag = custom_space.befoerdern(auftrag, im_hintergrund=False, schritte=schritte)
+    assert eintrag["zustand"] == "gescheitert" and eintrag["satz"] == custom_space.GRUND_VIBE
+    assert schritte.gesehen == ["entfernen"]   # nur das Aufraeumen; Hochladen und Bauen kamen nie dran
+
+
+def test_schnappschuss_gibt_die_vibe_sperre_wieder_frei(auftrag) -> None:
+    from spaces.coding import vibe
+    ziel = pipeline.arbeitswurzel() / ID / "out"
+    (ziel / "a.txt").write_text("x", encoding="utf-8")
+    stand = custom_space._schnappschuss(ziel)
+    try:
+        assert (stand / "a.txt").exists() and not vibe._sperre.locked()
+    finally:
+        import shutil
+        shutil.rmtree(stand, ignore_errors=True)
+
+
+def test_entfernen_im_hintergrund_nimmt_die_adresse_sofort_und_nur_die_eigene_marke_weg(auftrag, schritte) -> None:
+    import threading
+    custom_space.befoerdern(auftrag, im_hintergrund=False, schritte=schritte)
+    weiter, angekommen = threading.Event(), threading.Event()
+    echt = schritte.entfernen
+
+    def entfernen(kennung: str) -> None:
+        angekommen.set()
+        assert weiter.wait(timeout=10)
+        echt(kennung)
+
+    schritte.entfernen = entfernen  # type: ignore[method-assign]
+    eintrag = custom_space.entfernen("notizen", im_hintergrund=True, schritte=schritte)
+    faden = custom_space.faden("notizen")
+    fremd = object()
+    try:
+        assert angekommen.wait(timeout=10)
+        assert eintrag["zustand"] == "wird_entfernt" and not eintrag.get("url")
+        assert not custom_ablage.eintrag("notizen").get("url")
+        assert "notizen" in custom_space._aktiv
+        custom_space._aktiv["notizen"] = fremd   # ein anderer Lauf hat die Kennung inzwischen uebernommen
+    finally:
+        weiter.set()
+        faden.join(timeout=10)
+    assert custom_space._aktiv.get("notizen") is fremd
+    custom_space._aktiv.pop("notizen", None)
+    assert custom_ablage.eintrag("notizen") is None
+
+
+def test_entfernen_faden_laesst_sich_nicht_starten(auftrag, schritte, monkeypatch) -> None:
+    import threading
+    custom_space.befoerdern(auftrag, im_hintergrund=False, schritte=schritte)
+    monkeypatch.setattr(threading.Thread, "start", lambda self: (_ for _ in ()).throw(RuntimeError("voll")))
+    with pytest.raises(custom_space.CustomFehler, match="nicht starten"):
+        custom_space.entfernen("notizen", im_hintergrund=True, schritte=schritte)
+    e = custom_ablage.eintrag("notizen")
+    assert "notizen" not in custom_space._aktiv
+    assert e["zustand"] == "gescheitert" and e["aufraeumen_offen"] is True and not e.get("url")
+
+
+def test_anderer_eintrag_mit_offenem_aufraeumen_haelt_seinen_platz_bei_einer_neuen_befoerderung(
+        auftrag, schritte) -> None:
+    custom_ablage.setzen("alt_space", titel="Alt", port=6201, zustand="gescheitert", aufraeumen_offen=True)
+    eintrag = custom_space.befoerdern(auftrag, im_hintergrund=False, schritte=schritte)
+    assert eintrag["zustand"] == "laeuft" and eintrag["port"] == 6202
+    assert custom_ablage.eintrag("alt_space")["port"] == 6201

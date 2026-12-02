@@ -1,18 +1,25 @@
 """Zusatzdatei der Custom Spaces und ihre drei festen Plaetze.
 
 Die Datei (``CODING_CUSTOM_DATEI``, Vorgabe ``%LOCALAPPDATA%\\VibeMind\\custom-spaces.json``) ist ein
-JSON-Objekt ``{"version": 1, "spaces": [...], "app": [...]}``: ``spaces`` haelt die vollen Eintraege des
-Dienstes, ``app`` die Liste fuer die Huelle (``fuer_app``: nur laufende Spaces mit Adresse). Ein Eintrag
+JSON-Objekt ``{"version": 1, "spaces": [...], "app": [...], "gehirn": [...]}``: ``spaces`` haelt die vollen
+Eintraege des Dienstes, ``app`` die Liste fuer die Huelle (``fuer_app``: nur laufende Spaces mit Adresse),
+``gehirn`` die Liste fuer das Gehirn (``fuer_gehirn``: nur laufende Spaces mit gepruefter Vertragsliste
+``vertrag``, in der Form, die ``brain/the_brain/core/custom_spaces.pruefen`` liest). Ein Eintrag
 hat ``kennung``, ``titel``, ``auftrag``, ``port``, ``url``, ``marke``, ``zustand``, ``satz``, ``zeit``,
+``vertrag`` (die geprueften Capabilities des Space, solange sie gueltig waren und er ``laeuft``; sonst fehlt
+das Feld: ``setzen`` entfernt es bei jedem Eintrag, der nicht ``laeuft``),
 ``neue_fassung`` (``wird_befoerdert`` oder ``wird_gestartet``, solange eine neue Fassung eines laufenden
 Space in Arbeit ist; sonst leer) und ``aufraeumen_offen`` (True, solange ein Container noch stehen kann,
-obwohl der Eintrag nicht ``laeuft``). Ein Geheimnis steht nie in der Datei; ``setzen`` lehnt solche
-Feldnamen ab.
+obwohl der Eintrag nicht ``laeuft``). Ein Geheimnis steht nie in der Datei; ``setzen`` lehnt Feldnamen mit
+``token``, ``passwort``, ``password``, ``secret``, ``schluessel`` oder ``key`` und eine Adresse mit Zugangsdaten
+ab. Schluessel der obersten Ebene, die das Modul nicht kennt, bleiben beim Schreiben stehen. Hoechstens
+``MAX_GESCHEITERT`` gescheiterte Eintraege bleiben stehen (die aeltesten gehen zuerst, nie einer mit
+``aufraeumen_offen``).
 
 Es gibt genau drei Plaetze (Ports 6201 bis 6203). Ein gescheiterter Eintrag belegt keinen Platz, ausser
 mit ``aufraeumen_offen``; "Space entfernen" auf ihm raeumt auf und gibt den Platz frei.
 Jedes Lesen-Aendern-Schreiben laeuft unter einer Modul-Sperre; geschrieben wird atomar ueber eine
-``.tmp``-Datei und ``os.replace``. ``satz`` und ``titel`` werden gekuerzt; eine Datei ueber 60 000 Bytes wird
+``.tmp``-Datei und ``os.replace``. ``satz`` und ``titel`` werden gekuerzt; eine Datei ueber 200 000 Bytes wird
 nicht geschrieben (``ValueError``). Die Zeit setzt der Aufrufer (Feld ``zeit``), nicht dieses Modul.
 """
 
@@ -25,13 +32,19 @@ import shutil
 import threading
 import time
 import unicodedata
+import urllib.parse
 from pathlib import Path
 from typing import Any, Dict, List, Optional
+
+from spaces.coding import space_form
 
 PORTS = (6201, 6202, 6203)
 ZUSTAENDE = ("wird_befoerdert", "laeuft", "gescheitert", "wird_entfernt")
 VERSION = 1
-GEHEIMNIS_FELDER = ("token", "passwort", "password", "secret", "schluessel")
+# Ein Feldname mit einem dieser Teile (ohne Gross/Klein) gilt als Geheimnis.
+GEHEIMNIS_FELDER = ("token", "passwort", "password", "secret", "schluessel", "key")
+# Schluessel der obersten Ebene, die dieses Modul besitzt; alle anderen bleiben beim Schreiben stehen.
+EIGENE_SCHLUESSEL = ("version", "spaces", "app", "gehirn")
 # Icon und Farbe kommen fest aus dem Platz.
 PLATZ_AUSSEHEN = {
     6201: ("◆", "#7c3aed"),
@@ -44,9 +57,13 @@ APP_ID = re.compile(r"custom-[a-z0-9]+(-[a-z0-9]+)*")
 APP_ID_MAX = 40
 APP_URL = re.compile(r"http://[0-9.]+:(6201|6202|6203)/")
 LABEL_MAX = 40
+# Regeln des Gehirns fuer seine Liste (brain/the_brain/core/custom_spaces.py): hoechstens 3 Spaces.
+GEHIRN_MAX = 3
+GEHIRN_HOST = re.compile(r"[A-Za-z0-9.-]{1,253}")
 SATZ_MAX = 300
 TITEL_MAX = 80
-MAX_BYTES = 60_000
+MAX_GESCHEITERT = 10   # so viele gescheiterte Eintraege bleiben hoechstens stehen (die aeltesten gehen zuerst)
+MAX_BYTES = 200_000   # unter der Grenze des Gehirns (256 KB); der Vertrag steht in spaces und gehirn
 
 ERSETZEN_VERSUCHE = 5
 ERSETZEN_PAUSE_S = 0.1
@@ -125,7 +142,8 @@ def freier_port(eintraege: List[Dict[str, Any]]) -> Optional[int]:
     """Der erste freie Platz; ein gescheiterter Eintrag belegt keinen, ausser sein Container kann noch
     stehen (``aufraeumen_offen``)."""
     belegt = {e.get("port") for e in eintraege
-              if e.get("zustand") != "gescheitert" or e.get("aufraeumen_offen")}
+              if isinstance(e.get("port"), int)
+              and (e.get("zustand") != "gescheitert" or e.get("aufraeumen_offen"))}
     for port in PORTS:
         if port not in belegt:
             return port
@@ -151,7 +169,8 @@ def fuer_app(eintraege: List[Dict[str, Any]]) -> List[Dict[str, str]]:
         url = str(e["url"])
         if len(kennung_app) > APP_ID_MAX or not APP_ID.fullmatch(kennung_app) or not APP_URL.fullmatch(url):
             continue
-        icon, farbe = PLATZ_AUSSEHEN.get(e.get("port"), ("◆", "#7c3aed"))  # type: ignore[arg-type]
+        port = e.get("port")
+        icon, farbe = PLATZ_AUSSEHEN.get(port, ("◆", "#7c3aed")) if isinstance(port, int) else ("◆", "#7c3aed")
         liste.append({
             "id": kennung_app,
             "label": _label(e.get("titel"), kennung),
@@ -162,16 +181,68 @@ def fuer_app(eintraege: List[Dict[str, Any]]) -> List[Dict[str, str]]:
     return liste
 
 
+def _basis(e: Dict[str, Any]) -> Optional[str]:
+    """``http://<host>:<port>`` aus Adresse und Platz des Eintrags, oder ``None`` bei fehlenden oder
+    ungueltigen Angaben."""
+    port = e.get("port")
+    if isinstance(port, bool) or port not in PORTS or not isinstance(e.get("url"), str):
+        return None
+    try:
+        host = urllib.parse.urlsplit(e["url"]).hostname
+    except ValueError:
+        return None
+    if not host or not GEHIRN_HOST.fullmatch(host):
+        return None
+    return f"http://{host}:{port}"
+
+
+def fuer_gehirn(eintraege: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Liste fuer das Gehirn: nur laufende Eintraege mit gueltiger Kennung, Adresse, Platz und Vertragsliste,
+    hoechstens ``GEHIRN_MAX``. Je Eintrag nur Kennung, id, prefix, basis und capabilities."""
+    liste: List[Dict[str, Any]] = []
+    for e in eintraege:
+        kennung = e.get("kennung")
+        vertrag = e.get("vertrag")
+        if e.get("zustand") != "laeuft" or not isinstance(kennung, str) or not space_form.KENNUNG_STRENG.fullmatch(kennung):
+            continue
+        if not isinstance(vertrag, list) or not vertrag:
+            continue
+        basis = _basis(e)
+        if basis is None:
+            continue
+        liste.append({"kennung": kennung, "id": "custom." + kennung, "prefix": "custom." + kennung + ".",
+                      "basis": basis, "capabilities": [dict(c) for c in vertrag if isinstance(c, dict)]})
+        if len(liste) >= GEHIRN_MAX:
+            break
+    return liste
+
+
+def _fremde_schluessel(pfad: Path) -> Dict[str, Any]:
+    """Schluessel der obersten Ebene, die nicht diesem Modul gehoeren; fehlende oder ungueltige Datei ergibt ``{}``."""
+    try:
+        roh = json.loads(pfad.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(roh, dict):
+        return {}
+    return {k: v for k, v in roh.items() if k not in EIGENE_SCHLUESSEL}
+
+
 def _schreiben(eintraege: List[Dict[str, Any]]) -> None:
     pfad = datei()
-    inhalt = {"version": VERSION, "spaces": eintraege, "app": fuer_app(eintraege)}
-    text = json.dumps(inhalt, ensure_ascii=False, indent=2)
+    inhalt = _fremde_schluessel(pfad)
+    inhalt.update({"version": VERSION, "spaces": eintraege, "app": fuer_app(eintraege),
+                   "gehirn": fuer_gehirn(eintraege)})
+    text = json.dumps(inhalt, ensure_ascii=False, separators=(",", ":"))
     if len(text.encode("utf-8")) > MAX_BYTES:
         raise ValueError("Die Liste der eigenen Spaces ist zu groß.")
     pfad.parent.mkdir(parents=True, exist_ok=True)
     tmp = pfad.with_name(pfad.name + ".tmp")
-    tmp.write_text(text, encoding="utf-8")
     try:
+        with open(tmp, "w", encoding="utf-8") as ziel:
+            ziel.write(text)
+            ziel.flush()
+            os.fsync(ziel.fileno())   # erst auf den Datentraeger, dann ersetzen
         for versuch in range(ERSETZEN_VERSUCHE):
             try:
                 os.replace(tmp, pfad)
@@ -210,11 +281,44 @@ def _aenderbar() -> List[Dict[str, Any]]:
     return []
 
 
+def _url_ohne_zugangsdaten(url: Any) -> None:
+    """Eine Adresse mit Benutzerteil (``user:pass@host``) gehoert nicht in die Zusatzdatei."""
+    if not isinstance(url, str) or not url:
+        return
+    try:
+        teile = urllib.parse.urlsplit(url)
+        zugangsdaten = "@" in teile.netloc or teile.username is not None or teile.password is not None
+    except ValueError:
+        zugangsdaten = True   # nicht zu zerlegen: lieber nicht schreiben
+    if zugangsdaten:
+        raise ValueError("Ein Geheimnis gehoert nicht in die Zusatzdatei (Adresse mit Zugangsdaten).")
+
+
+def _gescheiterte_kappen(eintraege: List[Dict[str, Any]], behalten: str) -> None:
+    """Haelt die Zahl der gescheiterten Eintraege unter ``MAX_GESCHEITERT``: die mit der aeltesten ``zeit`` gehen
+    zuerst. Nie weg: laufende und in Arbeit stehende Eintraege, einer mit ``aufraeumen_offen`` (sein Container kann
+    noch stehen) und der Eintrag ``behalten``."""
+    gescheitert = [e for e in eintraege if e.get("zustand") == "gescheitert"]
+    ueberzaehlig = len(gescheitert) - MAX_GESCHEITERT
+    if ueberzaehlig <= 0:
+        return
+
+    def alter(e: Dict[str, Any]) -> float:
+        zeit = e.get("zeit")
+        return float(zeit) if isinstance(zeit, (int, float)) and not isinstance(zeit, bool) else 0.0
+
+    kandidaten = sorted((e for e in gescheitert if not e.get("aufraeumen_offen") and e.get("kennung") != behalten),
+                        key=alter)
+    for e in kandidaten[:ueberzaehlig]:
+        eintraege.remove(e)
+
+
 def setzen(kennung: str, **felder: Any) -> Dict[str, Any]:
     """Legt einen Eintrag an oder ergaenzt ihn. Gibt den Eintrag zurueck."""
     for name in felder:
-        if name.lower() in GEHEIMNIS_FELDER:
+        if any(teil in name.lower() for teil in GEHEIMNIS_FELDER):
             raise ValueError("Ein Geheimnis gehoert nicht in die Zusatzdatei (Feld %r)." % name)
+    _url_ohne_zugangsdaten(felder.get("url"))
     zustand = felder.get("zustand")
     if zustand is not None and zustand not in ZUSTAENDE:
         raise ValueError("Unbekannter Zustand %r." % (zustand,))
@@ -228,6 +332,13 @@ def setzen(kennung: str, **felder: Any) -> Dict[str, Any]:
             vorhanden = {"kennung": kennung}
             eintraege.append(vorhanden)
         vorhanden.update(felder)
+        if "vertrag" in felder and felder["vertrag"] is None:
+            vorhanden.pop("vertrag", None)     # ungueltig oder fehlend: kein Feld, auch kein altes
+        for e in eintraege:
+            if e.get("zustand") != "laeuft":
+                # Ein Vertrag gilt nur fuer einen laufenden Space; ein alter frisst sonst das Budget der Datei.
+                e.pop("vertrag", None)
+        _gescheiterte_kappen(eintraege, kennung)
         _schreiben(eintraege)
         return dict(vorhanden)
 

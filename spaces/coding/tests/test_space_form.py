@@ -4,9 +4,19 @@ import pytest
 from spaces.coding import space_form
 
 GUT = {"id": "notizen", "description": "Notizen anlegen und lesen", "prefixes": ["custom.notizen."],
-       "capabilities": [{"name": "custom.notizen.liste", "writes": False, "weg": "GET /api/notizen"},
-                        {"name": "custom.notizen.anlegen", "writes": True, "weg": "POST /api/notizen"},
-                        {"name": "custom.notizen.zeigen", "writes": False, "weg": "GET /api/notizen/{id}"}]}
+       "capabilities": [
+           {"name": "custom.notizen.liste", "writes": False, "methode": "GET", "pfad": "/api/notizen",
+            "parameter": [{"name": "limit", "typ": "integer", "pflicht": False}]},
+           {"name": "custom.notizen.anlegen", "writes": True, "methode": "POST", "pfad": "/api/notizen",
+            "parameter": [{"name": "text", "typ": "string", "pflicht": True}]},
+           {"name": "custom.notizen.zeigen", "writes": False, "methode": "GET", "pfad": "/api/notizen/{id}",
+            "parameter": [{"name": "id", "typ": "integer", "pflicht": True}]}]}
+
+
+def _cap(**felder) -> dict:
+    cap = {"name": "custom.notizen.liste", "writes": False, "methode": "GET", "pfad": "/api/a"}
+    cap.update(felder)
+    return cap
 
 
 @pytest.mark.parametrize("titel,erwartet", [
@@ -36,18 +46,97 @@ def test_guter_vertrag_ist_gueltig() -> None:
     ({"prefixes": ["custom.notizen.", "x."]}, "genau einen Prefix"),
     ({"prefixes": ["notizen."]}, "custom.notizen."),
     ({"capabilities": []}, "mindestens eine"),
-    ({"capabilities": [{"name": "custom.notizen.a", "writes": False, "weg": "GET /api/a"}] * 2}, "doppelt"),
-    ({"capabilities": [{"name": "custom.notizen.a", "writes": False, "weg": "GET /api/a"},
-                       {"name": "custom.notizen.b", "writes": False, "weg": "GET /api/a"}]}, "Weg GET /api/a steht doppelt"),
-    ({"capabilities": [{"name": "andere.liste", "writes": False, "weg": "GET /api/a"}]}, "beginnt nicht"),
-    ({"capabilities": [{"name": "custom.notizen.liste", "writes": "nein", "weg": "GET /api/a"}]}, "writes"),
-    ({"capabilities": [{"name": "custom.notizen.liste", "writes": False, "weg": "POST /api/a"}]}, "lesend"),
-    ({"capabilities": [{"name": "custom.notizen.neu", "writes": True, "weg": "GET /api/a"}]}, "schreibend"),
-    ({"capabilities": [{"name": "custom.notizen.liste", "writes": False, "weg": "GET /health"}]}, "Weg"),
+    ({"capabilities": [_cap(), _cap(pfad="/api/b")]}, "doppelt"),
+    ({"capabilities": [_cap(name="custom.notizen.ab"), _cap(name="custom.notizen.bc")]}, "Weg GET /api/a steht doppelt"),
+    ({"capabilities": [_cap(name="andere.liste")]}, "beginnt nicht"),
+    ({"capabilities": [_cap(writes="nein")]}, "writes"),
+    ({"capabilities": [_cap(methode="POST")]}, "lesend"),
+    ({"capabilities": [_cap(writes=True)]}, "schreibend"),
+    ({"capabilities": [_cap(methode="TRACE")]}, "methode"),
+    ({"capabilities": [_cap(methode="get")]}, "methode"),
+    ({"capabilities": [_cap(pfad="/health")]}, "pfad"),
+    ({"capabilities": [_cap(pfad="/api/")]}, "pfad"),
+    ({"capabilities": [_cap(pfad="/api/Notizen")]}, "pfad"),
+    ({"capabilities": [_cap(pfad="/api/a.b")]}, "pfad"),
+    ({"capabilities": [_cap(pfad="/api/a/../b")]}, "pfad"),
+    ({"capabilities": [_cap(pfad="/api/a?x=1")]}, "pfad"),
+    ({"capabilities": [_cap(pfad="/api/" + "a" * 200)]}, "pfad"),
+    ({"capabilities": [_cap(pfad=None)]}, "pfad"),
+    ({"capabilities": [_cap(name="custom.notizen.a")]}, "Wort"),
+    ({"capabilities": [_cap(name="custom.notizen.A1")]}, "Wort"),
+    ({"capabilities": [_cap(name="custom.notizen.1ab")]}, "Wort"),
+    ({"capabilities": [_cap(name="custom.notizen." + "a" * 32)]}, "Wort"),
     ({"description": ""}, "Beschreibung")])
 def test_vertrag_wird_abgelehnt(aenderung: dict, teil: str) -> None:
     gruende = space_form.vertrag_pruefen({**GUT, **aenderung}, "notizen")
     assert gruende and teil in " ".join(gruende)
+
+
+@pytest.mark.parametrize("wort", ["ab", "a" + "b" * 30, "liste_2", "a_"])
+def test_wort_der_capability_gueltig(wort: str) -> None:
+    assert space_form.vertrag_pruefen({**GUT, "capabilities": [_cap(name="custom.notizen." + wort)]}, "notizen") == []
+
+
+@pytest.mark.parametrize("methode,writes", [("GET", False), ("POST", True), ("PUT", True), ("PATCH", True), ("DELETE", True)])
+def test_alle_fuenf_methoden(methode: str, writes: bool) -> None:
+    cap = _cap(methode=methode, writes=writes)
+    assert space_form.vertrag_pruefen({**GUT, "capabilities": [cap]}, "notizen") == []
+
+
+def test_pfad_mit_200_zeichen_geht_und_mit_201_nicht() -> None:
+    gut = "/api/" + "a" * 195
+    assert len(gut) == 200
+    assert space_form.vertrag_pruefen({**GUT, "capabilities": [_cap(pfad=gut)]}, "notizen") == []
+    assert space_form.vertrag_pruefen({**GUT, "capabilities": [_cap(pfad=gut + "a")]}, "notizen")
+
+
+def test_alter_weg_wird_mit_einem_klaren_satz_abgelehnt() -> None:
+    alt = {"name": "custom.notizen.liste", "writes": False, "weg": "GET /api/notizen"}
+    gruende = space_form.vertrag_pruefen({**GUT, "capabilities": [alt]}, "notizen")
+    assert len(gruende) == 1 and "methode und pfad statt weg" in gruende[0]
+
+
+@pytest.mark.parametrize("cap,teil", [
+    (_cap(pfad="/api/n/{id}"), "fehlt ein Parameter"),
+    (_cap(pfad="/api/n/{id}", parameter=[{"name": "id", "typ": "integer", "pflicht": False}]), "pflicht true"),
+    (_cap(pfad="/api/n/{id}", parameter=[{"name": "id", "typ": "boolean", "pflicht": True}]), "string oder integer"),
+    (_cap(pfad="/api/n/{id}", parameter=[{"name": "id", "typ": "number", "pflicht": True}]), "string oder integer"),
+    (_cap(pfad="/api/n/{id}/m/{id}", parameter=[{"name": "id", "typ": "string", "pflicht": True}]), "mehrfach"),
+    (_cap(pfad="/api/n/{Id}", parameter=[{"name": "Id", "typ": "string", "pflicht": True}]), "pfad"),
+    (_cap(parameter="x"), "Liste"),
+    (_cap(parameter=["x"]), "kein Objekt"),
+    (_cap(parameter=[{"name": "Gross", "typ": "string", "pflicht": True}]), "Parametername"),
+    (_cap(parameter=[{"name": "a" * 32, "typ": "string", "pflicht": True}]), "Parametername"),
+    (_cap(parameter=[{"name": "a", "typ": "string", "pflicht": True}] * 2), "doppelt"),
+    (_cap(parameter=[{"name": "a", "typ": "list", "pflicht": True}]), "typ"),
+    (_cap(parameter=[{"name": "a", "typ": "string", "pflicht": "ja"}]), "pflicht"),
+    (_cap(parameter=[{"name": "a", "typ": "string"}]), "pflicht"),
+    (_cap(parameter=[{"name": f"p{i}", "typ": "string", "pflicht": False} for i in range(11)]), "höchstens 10")])
+def test_parameter_regeln_werden_verletzt(cap: dict, teil: str) -> None:
+    gruende = space_form.vertrag_pruefen({**GUT, "capabilities": [cap]}, "notizen")
+    assert gruende and teil in " ".join(gruende)
+
+
+def test_parameter_sind_optional_und_alle_typen_gehen() -> None:
+    typen = [{"name": f"p{i}", "typ": t, "pflicht": i % 2 == 0} for i, t in enumerate(space_form.TYPEN)]
+    assert space_form.vertrag_pruefen({**GUT, "capabilities": [_cap()]}, "notizen") == []
+    zehn = [{"name": f"p{i}", "typ": "string", "pflicht": False} for i in range(10)]
+    assert space_form.vertrag_pruefen({**GUT, "capabilities": [_cap(parameter=zehn)]}, "notizen") == []
+    assert space_form.vertrag_pruefen({**GUT, "capabilities": [_cap(parameter=typen)]}, "notizen") == []
+
+
+def test_gleicher_pfad_mit_anderer_methode_ist_erlaubt() -> None:
+    caps = [_cap(), _cap(name="custom.notizen.neu", writes=True, methode="POST"),
+            _cap(name="custom.notizen.weg", writes=True, methode="DELETE")]
+    assert space_form.vertrag_pruefen({**GUT, "capabilities": caps}, "notizen") == []
+
+
+def test_normalisiert_hat_nur_die_erlaubten_felder() -> None:
+    gut = {**GUT, "capabilities": [_cap(extra="x", parameter=[{"name": "a", "typ": "string", "pflicht": True, "z": 1}])]}
+    assert space_form.faehigkeiten_normalisiert(gut) == [
+        {"name": "custom.notizen.liste", "writes": False, "methode": "GET", "pfad": "/api/a",
+         "parameter": [{"name": "a", "typ": "string", "pflicht": True}]}]
+    assert space_form.faehigkeiten_normalisiert({**GUT, "capabilities": [_cap()]})[0]["parameter"] == []
 
 
 @pytest.mark.parametrize("daten", [None, [], "text", 7])
@@ -56,7 +145,7 @@ def test_vertrag_der_kein_objekt_ist(daten) -> None:
 
 
 def test_mehr_als_30_capabilities_sind_zu_viele() -> None:
-    viele = [{"name": f"custom.notizen.c{i}", "writes": False, "weg": f"GET /api/c{i}"} for i in range(31)]
+    viele = [{"name": f"custom.notizen.c{i}", "writes": False, "methode": "GET", "pfad": f"/api/c{i}"} for i in range(31)]
     assert "höchstens 30" in " ".join(space_form.vertrag_pruefen({**GUT, "capabilities": viele}, "notizen"))
 
 

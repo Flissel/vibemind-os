@@ -8,7 +8,7 @@ Fehlerbehandlung und der Zustand. Die Schritte sind ueber ``Schritte`` austausch
 Die Vorbedingungen werden geprueft, **bevor** Gitea oder die VM angefasst werden; waehrend eines Zugs des
 Vibe-Coders wird nicht befoerdert. Pruefen und Platz belegen laufen unter einer Modul-Sperre, damit zwei
 gleichzeitige Aufrufe nicht denselben Platz nehmen. Der Ablauf nimmt zuerst einen Schnappschuss des
-Zielordners und prueft danach noch einmal, ob der Auftrag geprueft ist; Hochladen und Bauen sehen nur
+Zielordners (unter der Sperre des Vibe-Coders; ist sie belegt, scheitert er mit ``GRUND_VIBE``) und prueft danach noch einmal, ob der Auftrag geprueft ist; Hochladen und Bauen sehen nur
 diesen Schnappschuss, so gehoert "geprueft" zum befoerderten Code.
 Im Hintergrund laeuft der Ablauf in einem Daemon-Faden ``custom-<kennung>``.
 
@@ -85,7 +85,7 @@ def befoerderbar(sicht: Dict[str, Any]) -> Optional[str]:
     if sicht.get("form") != space_form.FORM:
         return "Nur ein Auftrag in der Space-Form lässt sich befördern."
     kennung = sicht.get("space_kennung")
-    if not isinstance(kennung, str) or not space_form.KENNUNG_STRENG.fullmatch(kennung):
+    if not space_form.kennung_fuer_abbild(kennung):   # dieselbe Regel wie die Laufzeit, vor dem Belegen eines Platzes
         return "Der Auftrag hat keine gültige Kennung für den Space."
     abnahme = sicht.get("abnahme")
     if not isinstance(abnahme, dict) or abnahme.get("zustand") != "fertig":
@@ -206,17 +206,23 @@ def _schnappschuss(ziel: Path) -> Path:
     """Kopiert ``custom_gitea.dateien(ziel)`` einmal in einen frischen Temp-Ordner (relative Pfade bleiben).
 
     Hochladen und Bauen sehen nur diesen Stand; eine spaetere Aenderung im Zielordner erreicht sie nicht."""
-    quellen = custom_gitea.dateien(ziel)
-    ordner = Path(tempfile.mkdtemp(prefix="custom-stand-"))
+    from spaces.coding import vibe   # erst hier: vibe zieht Sandbox und Vorschau nach
+    if not vibe._sperre.acquire(blocking=False):   # ein Zug des Vibe-Coders aendert den Ordner gerade
+        raise CustomFehler(GRUND_VIBE)
     try:
-        for quelle in quellen:
-            stelle = ordner / quelle.relative_to(ziel)
-            stelle.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(quelle, stelle)
-    except BaseException:
-        shutil.rmtree(ordner, ignore_errors=True)
-        raise
-    return ordner
+        quellen = custom_gitea.dateien(ziel)
+        ordner = Path(tempfile.mkdtemp(prefix="custom-stand-"))
+        try:
+            for quelle in quellen:
+                stelle = ordner / quelle.relative_to(ziel)
+                stelle.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(quelle, stelle)
+        except BaseException:
+            shutil.rmtree(ordner, ignore_errors=True)
+            raise
+        return ordner
+    finally:
+        vibe._sperre.release()
 
 
 def _noch_befoerderbar(auftrag_id: str) -> None:
@@ -246,6 +252,22 @@ def _aufraeumen(kennung: str, schritte: Schritte) -> bool:
         return False
 
 
+def _vertrag_fuer_gehirn(stand: Path, kennung: str) -> Optional[List[Dict[str, Any]]]:
+    """Die geprueften Capabilities aus dem Vertrag im Schnappschuss, oder ``None``, wenn der Vertrag fehlt oder
+    nicht gilt (dann steht der Space nicht in der Liste des Gehirns; die Befoerderung laeuft trotzdem)."""
+    try:
+        daten, gruende = space_form.vertrag_lesen(stand)
+        if daten is not None:
+            gruende = space_form.vertrag_pruefen(daten, kennung)
+        if not gruende and daten is not None:
+            return space_form.faehigkeiten_normalisiert(daten)
+    except Exception as fehler:  # noqa: BLE001 - die Beförderung darf daran nicht scheitern
+        gruende = [type(fehler).__name__]
+    _log.warning("Der Vertrag von %s gilt nicht fuer das Gehirn (%d Gruende, erster: %s)", kennung, len(gruende),
+                 str(gruende[0])[:200] if gruende else "?")
+    return None
+
+
 def _ablauf(kennung: str, titel: str, auftrag_id: str, ziel: Path, adresse: str, port: int, schritte: Schritte,
             alte_marke: Optional[str] = None, neue_fassung: bool = False) -> None:
     """Die Schritte nach den Pruefungen; endet mit ``laeuft`` oder ``gescheitert``. Eine neue Fassung eines
@@ -254,6 +276,7 @@ def _ablauf(kennung: str, titel: str, auftrag_id: str, ziel: Path, adresse: str,
     stand: Optional[Path] = None
     try:
         stand = _schnappschuss(ziel)
+        vertrag = _vertrag_fuer_gehirn(stand, kennung)
         _noch_befoerderbar(auftrag_id)
         custom_ablage.setzen(kennung, satz=SATZ_GITEA)
         schritte.repo_sichern(kennung, titel)
@@ -271,8 +294,17 @@ def _ablauf(kennung: str, titel: str, auftrag_id: str, ziel: Path, adresse: str,
         problem = schritte.antwortet(adresse, port)
         if problem:
             raise custom_laufzeit.LaufzeitFehler(problem)
-        custom_ablage.setzen(kennung, zustand="laeuft", url=f"http://{adresse}:{port}/", marke=marke, zeit=time.time(),
-                             auftrag=auftrag_id, titel=titel, neue_fassung=None, aufraeumen_offen=False, satz="")
+        felder = dict(zustand="laeuft", url=f"http://{adresse}:{port}/", marke=marke, zeit=time.time(),
+                      auftrag=auftrag_id, titel=titel, neue_fassung=None, aufraeumen_offen=False, satz="")
+        try:
+            custom_ablage.setzen(kennung, vertrag=vertrag, **felder)
+        except ValueError as zu_gross:
+            if vertrag is None or "zu groß" not in str(zu_gross):
+                raise
+            # Der Space laeuft; nur seine Liste fuers Gehirn ist zu gross. Ohne Vertrag melden, nicht scheitern.
+            _log.warning("Die Liste ist mit dem Vertrag von %s zu groß: der Space läuft ohne Eintrag für das Gehirn",
+                         kennung)
+            custom_ablage.setzen(kennung, vertrag=None, **felder)
     except Exception as fehler:  # noqa: BLE001 - jede Ausnahme beendet den Ablauf
         grund = _grund(fehler, "Beförderung")
         _log.warning("Beförderung von %s gescheitert: %s", kennung, type(fehler).__name__)
@@ -335,7 +367,8 @@ def befoerdern(auftrag_id: str, *, im_hintergrund: bool = True, schritte: Option
         raise CustomFehler(GRUND_AUS)
     try:
         pfad = pipeline._pfad(auftrag_id)
-        roh = json.loads(pfad.read_text(encoding="utf-8")) if pfad.exists() else None
+        with pipeline._SPERRE:   # wie ``_laden``, aber roh: ohne Zielordner liesse sich der Auftrag nicht auffrischen
+            roh = json.loads(pfad.read_text(encoding="utf-8")) if pfad.exists() else None
     except (pipeline.PipelineFehler, OSError, ValueError) as fehler:
         raise CustomFehler(str(fehler) if isinstance(fehler, pipeline.PipelineFehler)
                            else f"Auftrag {auftrag_id} ist nicht lesbar") from None
@@ -449,7 +482,7 @@ def entfernen(kennung: str, *, im_hintergrund: bool = True, schritte: Optional[S
         if vorhanden.get("zustand") == "wird_befoerdert" or vorhanden.get("neue_fassung") in NEUE_FASSUNG_IN_ARBEIT:
             raise CustomFehler(f"Der Space {kennung} wird gerade befördert.")
         try:
-            eintrag = custom_ablage.setzen(kennung, zustand="wird_entfernt", satz="Der Space wird entfernt.")
+            eintrag = custom_ablage.setzen(kennung, zustand="wird_entfernt", url="", satz="Der Space wird entfernt.")
         except OSError:
             raise CustomFehler("Die Zusatzdatei der eigenen Spaces ließ sich nicht schreiben.") from None
         except ValueError as fehler:
