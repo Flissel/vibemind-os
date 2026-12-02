@@ -882,3 +882,85 @@ def test_zu_grosse_liste_mit_vertrag_laesst_den_space_laufen_ohne_gehirn(auftrag
     assert "entfernen" not in schritte.gesehen
     assert any("zu groß" in r.getMessage() for r in caplog.records)
     assert json.loads((tmp_path / "custom-spaces.json").read_text(encoding="utf-8"))["gehirn"] == []
+
+
+# --- Abschluss: Sperre beim Schnappschuss, Marke je Lauf beim Entfernen, url beim Entfernen -----------
+
+def test_vibe_sperre_gilt_auch_beim_schnappschuss(auftrag, schritte, monkeypatch) -> None:
+    """Greift der Vibe-Coder erst nach der Vorpruefung zu, scheitert der Ablauf mit dem Satz und fasst nichts an."""
+    from spaces.coding import vibe
+
+    class Belegt:   # die Vorpruefung (``locked``) sieht sie frei, der Schnappschuss (``acquire``) nicht mehr
+        def locked(self) -> bool:
+            return False
+
+        def acquire(self, blocking: bool = True) -> bool:
+            return False
+
+        def release(self) -> None:
+            raise AssertionError("nie genommen, nie freigeben")
+
+    monkeypatch.setattr(vibe, "_sperre", Belegt())
+    eintrag = custom_space.befoerdern(auftrag, im_hintergrund=False, schritte=schritte)
+    assert eintrag["zustand"] == "gescheitert" and eintrag["satz"] == custom_space.GRUND_VIBE
+    assert schritte.gesehen == ["entfernen"]   # nur das Aufraeumen; Hochladen und Bauen kamen nie dran
+
+
+def test_schnappschuss_gibt_die_vibe_sperre_wieder_frei(auftrag) -> None:
+    from spaces.coding import vibe
+    ziel = pipeline.arbeitswurzel() / ID / "out"
+    (ziel / "a.txt").write_text("x", encoding="utf-8")
+    stand = custom_space._schnappschuss(ziel)
+    try:
+        assert (stand / "a.txt").exists() and not vibe._sperre.locked()
+    finally:
+        import shutil
+        shutil.rmtree(stand, ignore_errors=True)
+
+
+def test_entfernen_im_hintergrund_nimmt_die_adresse_sofort_und_nur_die_eigene_marke_weg(auftrag, schritte) -> None:
+    import threading
+    custom_space.befoerdern(auftrag, im_hintergrund=False, schritte=schritte)
+    weiter, angekommen = threading.Event(), threading.Event()
+    echt = schritte.entfernen
+
+    def entfernen(kennung: str) -> None:
+        angekommen.set()
+        assert weiter.wait(timeout=10)
+        echt(kennung)
+
+    schritte.entfernen = entfernen  # type: ignore[method-assign]
+    eintrag = custom_space.entfernen("notizen", im_hintergrund=True, schritte=schritte)
+    faden = custom_space.faden("notizen")
+    fremd = object()
+    try:
+        assert angekommen.wait(timeout=10)
+        assert eintrag["zustand"] == "wird_entfernt" and not eintrag.get("url")
+        assert not custom_ablage.eintrag("notizen").get("url")
+        assert "notizen" in custom_space._aktiv
+        custom_space._aktiv["notizen"] = fremd   # ein anderer Lauf hat die Kennung inzwischen uebernommen
+    finally:
+        weiter.set()
+        faden.join(timeout=10)
+    assert custom_space._aktiv.get("notizen") is fremd
+    custom_space._aktiv.pop("notizen", None)
+    assert custom_ablage.eintrag("notizen") is None
+
+
+def test_entfernen_faden_laesst_sich_nicht_starten(auftrag, schritte, monkeypatch) -> None:
+    import threading
+    custom_space.befoerdern(auftrag, im_hintergrund=False, schritte=schritte)
+    monkeypatch.setattr(threading.Thread, "start", lambda self: (_ for _ in ()).throw(RuntimeError("voll")))
+    with pytest.raises(custom_space.CustomFehler, match="nicht starten"):
+        custom_space.entfernen("notizen", im_hintergrund=True, schritte=schritte)
+    e = custom_ablage.eintrag("notizen")
+    assert "notizen" not in custom_space._aktiv
+    assert e["zustand"] == "gescheitert" and e["aufraeumen_offen"] is True and not e.get("url")
+
+
+def test_anderer_eintrag_mit_offenem_aufraeumen_haelt_seinen_platz_bei_einer_neuen_befoerderung(
+        auftrag, schritte) -> None:
+    custom_ablage.setzen("alt_space", titel="Alt", port=6201, zustand="gescheitert", aufraeumen_offen=True)
+    eintrag = custom_space.befoerdern(auftrag, im_hintergrund=False, schritte=schritte)
+    assert eintrag["zustand"] == "laeuft" and eintrag["port"] == 6202
+    assert custom_ablage.eintrag("alt_space")["port"] == 6201

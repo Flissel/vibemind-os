@@ -8,7 +8,7 @@ Fehlerbehandlung und der Zustand. Die Schritte sind ueber ``Schritte`` austausch
 Die Vorbedingungen werden geprueft, **bevor** Gitea oder die VM angefasst werden; waehrend eines Zugs des
 Vibe-Coders wird nicht befoerdert. Pruefen und Platz belegen laufen unter einer Modul-Sperre, damit zwei
 gleichzeitige Aufrufe nicht denselben Platz nehmen. Der Ablauf nimmt zuerst einen Schnappschuss des
-Zielordners und prueft danach noch einmal, ob der Auftrag geprueft ist; Hochladen und Bauen sehen nur
+Zielordners (unter der Sperre des Vibe-Coders; ist sie belegt, scheitert er mit ``GRUND_VIBE``) und prueft danach noch einmal, ob der Auftrag geprueft ist; Hochladen und Bauen sehen nur
 diesen Schnappschuss, so gehoert "geprueft" zum befoerderten Code.
 Im Hintergrund laeuft der Ablauf in einem Daemon-Faden ``custom-<kennung>``.
 
@@ -206,17 +206,23 @@ def _schnappschuss(ziel: Path) -> Path:
     """Kopiert ``custom_gitea.dateien(ziel)`` einmal in einen frischen Temp-Ordner (relative Pfade bleiben).
 
     Hochladen und Bauen sehen nur diesen Stand; eine spaetere Aenderung im Zielordner erreicht sie nicht."""
-    quellen = custom_gitea.dateien(ziel)
-    ordner = Path(tempfile.mkdtemp(prefix="custom-stand-"))
+    from spaces.coding import vibe   # erst hier: vibe zieht Sandbox und Vorschau nach
+    if not vibe._sperre.acquire(blocking=False):   # ein Zug des Vibe-Coders aendert den Ordner gerade
+        raise CustomFehler(GRUND_VIBE)
     try:
-        for quelle in quellen:
-            stelle = ordner / quelle.relative_to(ziel)
-            stelle.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(quelle, stelle)
-    except BaseException:
-        shutil.rmtree(ordner, ignore_errors=True)
-        raise
-    return ordner
+        quellen = custom_gitea.dateien(ziel)
+        ordner = Path(tempfile.mkdtemp(prefix="custom-stand-"))
+        try:
+            for quelle in quellen:
+                stelle = ordner / quelle.relative_to(ziel)
+                stelle.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(quelle, stelle)
+        except BaseException:
+            shutil.rmtree(ordner, ignore_errors=True)
+            raise
+        return ordner
+    finally:
+        vibe._sperre.release()
 
 
 def _noch_befoerderbar(auftrag_id: str) -> None:
@@ -361,7 +367,8 @@ def befoerdern(auftrag_id: str, *, im_hintergrund: bool = True, schritte: Option
         raise CustomFehler(GRUND_AUS)
     try:
         pfad = pipeline._pfad(auftrag_id)
-        roh = json.loads(pfad.read_text(encoding="utf-8")) if pfad.exists() else None
+        with pipeline._SPERRE:   # wie ``_laden``, aber roh: ohne Zielordner liesse sich der Auftrag nicht auffrischen
+            roh = json.loads(pfad.read_text(encoding="utf-8")) if pfad.exists() else None
     except (pipeline.PipelineFehler, OSError, ValueError) as fehler:
         raise CustomFehler(str(fehler) if isinstance(fehler, pipeline.PipelineFehler)
                            else f"Auftrag {auftrag_id} ist nicht lesbar") from None
@@ -475,7 +482,7 @@ def entfernen(kennung: str, *, im_hintergrund: bool = True, schritte: Optional[S
         if vorhanden.get("zustand") == "wird_befoerdert" or vorhanden.get("neue_fassung") in NEUE_FASSUNG_IN_ARBEIT:
             raise CustomFehler(f"Der Space {kennung} wird gerade befördert.")
         try:
-            eintrag = custom_ablage.setzen(kennung, zustand="wird_entfernt", satz="Der Space wird entfernt.")
+            eintrag = custom_ablage.setzen(kennung, zustand="wird_entfernt", url="", satz="Der Space wird entfernt.")
         except OSError:
             raise CustomFehler("Die Zusatzdatei der eigenen Spaces ließ sich nicht schreiben.") from None
         except ValueError as fehler:
