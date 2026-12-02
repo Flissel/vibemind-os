@@ -1,8 +1,11 @@
 # Tests fuer "Zurueck" (Stufe A)
 
 Brauchen ein echtes Postgres, weil Ausloeser und plpgsql in SQLite nicht existieren.
-Sie laufen nie gegen die Supabase des Betriebs: `conftest.py` bricht ab, wenn der DSN
-dorthin zeigt, und ueberspringt alles, wenn `ZURUECK_TEST_DSN` fehlt.
+Sie laufen nie gegen die Supabase des Betriebs: `conftest.py` laesst nur einen DSN zu,
+dessen `host` (und ggf. `hostaddr`) ausschliesslich `127.0.0.1`, `localhost` oder `::1`
+ist, der Port ist frei. Alles andere, ein fehlender Host und `service=` brechen den Lauf
+ab (`host=127.0.0.1` setzen). Fehlt `ZURUECK_TEST_DSN`, wird alles uebersprungen.
+`test_dsn_sperre.py` prueft diese Sperre ohne Postgres.
 
 Wegwerf-Postgres am PC (lokal installiertes PostgreSQL, kein Docker noetig):
 
