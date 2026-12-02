@@ -19,7 +19,9 @@ import logging
 import os
 import shutil
 import stat
+import re
 import subprocess
+import sys
 import tempfile
 import urllib.error
 import urllib.parse
@@ -55,8 +57,13 @@ def einstellung() -> Tuple[str, str, str]:
         wert = (os.environ.get(name) or "").strip()
         if not wert:
             raise GiteaFehler(f"Gitea ist nicht eingerichtet: {name} fehlt")
-        if name == "CODING_GITEA_URL" and "@" in urllib.parse.urlsplit(wert).netloc:
-            raise GiteaFehler(f"{name} darf keine Zugangsdaten enthalten.")
+        if name == "CODING_GITEA_URL":
+            try:
+                netloc = urllib.parse.urlsplit(wert).netloc
+            except ValueError:
+                raise GiteaFehler(f"{name} ist keine gültige Adresse.") from None
+            if "@" in netloc:
+                raise GiteaFehler(f"{name} darf keine Zugangsdaten enthalten.")
         werte.append(wert)
     return werte[0].rstrip("/"), werte[1], werte[2]
 
@@ -177,8 +184,15 @@ def naechste_marke(kennung: str, abrufen: Callable[..., Tuple[int, Any]] = _api)
     raise GiteaFehler(f"Gitea liefert mehr als {MAX_SEITEN} Seiten Marken; das ist nicht plausibel.")
 
 
-_KLON_LEER_ODER_FEHLT = ("remote branch", "empty repository", "not found", "returned error: 404",
-                         "does not appear to be a git repository")
+# Nur die Texte, die "leer oder noch nicht da" heissen; ein blosses "not found" (z. B. ein fehlendes Programm
+# oder ein anderer Pfad) gehoert nicht dazu.
+_KLON_LEER_ODER_FEHLT = (
+    re.compile(r"remote branch .{1,200} not found"),
+    re.compile(r"repository .{1,300} not found"),
+    re.compile(r"returned error: 404"),
+    re.compile(r"does not appear to be a git repository"),
+    re.compile(r"empty repository"),
+)
 
 
 def _klon_leer_oder_fehlt(code: int, fehlertext: str) -> bool:
@@ -191,7 +205,7 @@ def _klon_leer_oder_fehlt(code: int, fehlertext: str) -> bool:
     if code == 0:
         return False
     klein = (fehlertext or "").lower()
-    return any(text in klein for text in _KLON_LEER_ODER_FEHLT)
+    return any(muster.search(klein) for muster in _KLON_LEER_ODER_FEHLT)
 
 
 def _loeschen(pfad: Path) -> None:
@@ -200,7 +214,10 @@ def _loeschen(pfad: Path) -> None:
         os.chmod(name, stat.S_IWRITE)
         funktion(name)
     if pfad.is_dir() and not pfad.is_symlink():
-        shutil.rmtree(pfad, onerror=schreibbar)
+        if sys.version_info >= (3, 12):   # ``onerror`` ist ab 3.12 veraltet, ``onexc`` hat dieselbe Form
+            shutil.rmtree(pfad, onexc=schreibbar)
+        else:
+            shutil.rmtree(pfad, onerror=schreibbar)
     else:
         try:
             pfad.unlink()
