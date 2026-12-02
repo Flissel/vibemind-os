@@ -335,6 +335,8 @@ def test_antwort_201_mit_leerem_objekt_ist_gruen(tmp_path: Path) -> None:
     ("res.writeHead(200, {'Content-Type': 'application/json'}); return res.end('[1, NaN]');", "gueltigem JSON"),
     ("res.writeHead(200, {'Content-Type': 'application/json'}); return res.end('[Infinity]');", "gueltigem JSON"),
     ("res.writeHead(200, {'Content-Type': 'application/json'}); return res.end('[-Infinity]');", "gueltigem JSON"),
+    ("res.writeHead(200, {'Content-Type': 'application/json'}); return res.end('{\"t\":\"\\\\ud83d\"}');",
+     "gueltigem JSON"),
     ("res.writeHead(200, {'Content-Type': 'application/json'}); return res.end('[1e999]');", "gueltigem JSON"),
     ("res.writeHead(200, {'Content-Type': 'application/json'}); return res.end('nicht json');", "gueltigem JSON"),
     ("res.writeHead(200, {'Content-Type': 'application/json'}); return res.end('');", "gueltigem JSON"),
@@ -377,7 +379,8 @@ def test_api_antwort_pruefen_einzeln() -> None:
     for falsch in (_antwort(status=0, art=""), _antwort(status=204), _antwort(status=302), _antwort(art="text/html"),
                    _antwort(kodierung="gzip"), _antwort(kodierung="identity"),
                    _antwort(koerper=b"x" * (abnahme.MAX_ANTWORT + 1)), _antwort(koerper=bytes([0xFF, 0xFE])),
-                   _antwort(koerper=b"NaN"), _antwort(koerper=b"[" * 33 + b"]" * 33)):
+                   _antwort(koerper=b"NaN"),
+                   _antwort(koerper=b'{"t":"' + bytes([92]) + b'ud83d"}'), _antwort(koerper=b"[" * 33 + b"]" * 33)):
         gruende = abnahme.api_antwort_pruefen("/api/a", falsch)
         assert gruende and all("/api/a" in g for g in gruende), falsch
 

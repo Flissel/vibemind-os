@@ -251,10 +251,11 @@ def api_antwort_pruefen(weg: str, antwort: Antwort) -> List[str]:
     try:
         wert = json.loads(antwort.koerper.decode("utf-8"), parse_constant=_keine_konstante,
                           parse_float=_endliche_zahl)
+        json.dumps(wert, ensure_ascii=False, allow_nan=False).encode("utf-8")   # wie das Gehirn: keine Ersatzzeichen
     except RecursionError:
         gruende.append(f"GET {weg} antwortet mit zu tief verschachteltem JSON (mehr als {MAX_TIEFE} Ebenen)")
         return gruende
-    except ValueError:      # auch UnicodeDecodeError; NaN, Infinity und -Infinity landen hier
+    except ValueError:      # auch UnicodeDecodeError und UnicodeEncodeError; NaN, Infinity und -Infinity landen hier
         gruende.append(f"GET {weg} antwortet nicht mit gueltigem JSON (kein JSON, NaN, Infinity oder eine ueberlaufende Zahl)")
         return gruende
     if json_tiefe(wert) > MAX_TIEFE:
