@@ -283,20 +283,31 @@ def test_gehirn_liste_besteht_die_echte_pruefung_des_gehirns(_datei: Path) -> No
 
 
 def _grosser_vertrag(kennung: str) -> list:
-    """30 Capabilities mit je 10 Parametern, so lang wie erlaubt."""
-    return [{"name": f"custom.{kennung}.{'c' + str(n) + 'x' * 20}"[:120], "writes": True, "methode": "POST",
-             "pfad": "/api/" + "p" * 150 + str(n),
-             "parameter": [{"name": "p" + str(i) + "q" * 28, "typ": "string", "pflicht": False} for i in range(10)]}
+    """Wirklich das Hoechste, was space_form durchlaesst: 30 Capabilities, Wort nach dem Prefix 31 Zeichen,
+    pfad 200 Zeichen, die laengste Methode, je 10 Parameter mit 31 Zeichen langem Namen und typ integer."""
+    return [{"name": f"custom.{kennung}.c{n:02d}" + "x" * 28, "writes": True, "methode": "DELETE",
+             "pfad": f"/api/p{n:02d}" + "p" * 192,
+             "parameter": [{"name": f"p{i}" + "q" * 29, "typ": "integer", "pflicht": False} for i in range(10)]}
             for n in range(30)]
+
+
+GROSSE_KENNUNGEN = tuple(b * 30 + "1" for b in "abc")   # je 31 Zeichen, die laengste erlaubte Kennung
 
 
 def test_drei_grosse_vertraege_passen_in_die_datei_und_ins_gehirn(_datei: Path) -> None:
     brain = _brain_modul()
-    for n, k in enumerate(("a_space", "b_space", "c_space")):
-        vertrag = {"id": k, "description": "x", "prefixes": [f"custom.{k}."], "capabilities": _grosser_vertrag(k)}
+    for n, k in enumerate(GROSSE_KENNUNGEN):
+        assert len(k) == 31 and space_form.KENNUNG_STRENG.fullmatch(k)
+        faehigkeiten = _grosser_vertrag(k)
+        for c in faehigkeiten:
+            assert len(c["name"]) - len(f"custom.{k}.") == 31 and len(c["pfad"]) == 200
+            assert space_form._PFAD.fullmatch(c["pfad"]) and all(len(p["name"]) == 31 for p in c["parameter"])
+        vertrag = {"id": k, "description": "x", "prefixes": [f"custom.{k}."], "capabilities": faehigkeiten}
         assert space_form.vertrag_pruefen(vertrag, k) == []
-        ablage.setzen(k, titel=k, port=ablage.PORTS[n], zustand="laeuft", url=f"http://{HOST}:{ablage.PORTS[n]}/",
-                      vertrag=space_form.faehigkeiten_normalisiert(vertrag))
+        ablage.setzen(k, titel="T" * ablage.TITEL_MAX, port=ablage.PORTS[n], zustand="laeuft",
+                      url=f"http://{HOST}:{ablage.PORTS[n]}/", vertrag=space_form.faehigkeiten_normalisiert(vertrag))
+    roh = json.loads(_datei.read_text(encoding="utf-8"))
+    assert [e["kennung"] for e in roh["gehirn"]] == list(GROSSE_KENNUNGEN)   # mit ihren Eintraegen fuers Gehirn
     groesse = _datei.stat().st_size
     assert groesse <= ablage.MAX_BYTES and b"\n  " not in _datei.read_bytes()      # kompakt
     spaces = brain.pruefen(json.loads(_datei.read_text(encoding="utf-8")), host=HOST, lokal_erlaubt=False)
