@@ -1748,6 +1748,52 @@ class DecisionGraph:
                 logger.debug(f"[decision-graph] bereichs_spuren failed: {type(e).__name__}")
         return self._spuren_im_spiegel(trace_id), len(self._mem_spuren.get(trace_id) or {})
 
+    # Stufe 1: wie viele Auftraege im Fenster Schritte gemeldet haben - nur Bereich, Quelle und
+    # Zahlen, kein Ergebnis und kein Text.
+    _ABDECKUNG_CYPHER = """
+        MATCH (a:Auftrag) WHERE coalesce(a.begonnen, a.ts) >= $seit
+        RETURN coalesce(a.bereich, '') AS bereich, a.quelle AS quelle,
+               a.schritte_gemeldet AS gemeldet, count(a) AS n
+        """
+
+    def spur_abdeckung(self, seit_ts: float) -> Dict[str, Any]:
+        """Je Bereich: wie viele Auftraege (Beginn, sonst Schreibzeit >= ``seit_ts``) ihre Schritte
+        beobachtet, aufgezeichnet oder nicht gemeldet haben (core/bereichs_spur.herkunft_aus).
+        ``{"quelle": "neo4j" | "spiegel", "bereiche": [{bereich, auftraege, beobachtet,
+        aufgezeichnet, nicht_gemeldet}]}``, nach Bereich sortiert; ein leerer Bereich heisst
+        "unbekannt". Wirft nie: ein Neo4j-Fehler wird gezaehlt und der Spiegel gefragt."""
+        from core import bereichs_spur
+
+        seit = float(seit_ts)
+        je_bereich: Dict[str, Dict[str, Any]] = {}
+
+        def zaehlen(bereich: Any, quelle: Any, gemeldet: Any, n: int) -> None:
+            name = bereich if isinstance(bereich, str) and bereich else "unbekannt"
+            z = je_bereich.setdefault(name, {"bereich": name, "auftraege": 0, "beobachtet": 0,
+                                             "aufgezeichnet": 0, "nicht_gemeldet": 0})
+            z["auftraege"] += n
+            z[bereichs_spur.herkunft_aus(quelle, gemeldet)] += n
+
+        quelle_der_zahlen = "spiegel"
+        if self._connected:
+            try:
+                with self._driver.session() as s:
+                    zeilen = s.run(self._ABDECKUNG_CYPHER, seit=seit).data()
+                for z in zeilen:
+                    zaehlen(z.get("bereich"), z.get("quelle"), z.get("gemeldet"), int(z.get("n") or 0))
+                quelle_der_zahlen = "neo4j"
+            except Exception as e:
+                self.stats_counters["errors"] += 1
+                logger.debug(f"[decision-graph] spur_abdeckung failed: {type(e).__name__}")
+                je_bereich.clear()
+        if quelle_der_zahlen == "spiegel":
+            for je_auftrag in list(self._mem_spuren.values()):
+                for spur in list(je_auftrag.values()):
+                    if self._spur_rang(spur) >= seit:
+                        zaehlen(spur.get("bereich"), spur.get("quelle"),
+                                isinstance(spur.get("schritte"), list), 1)
+        return {"quelle": quelle_der_zahlen, "bereiche": [je_bereich[k] for k in sorted(je_bereich)]}
+
     _MESS_FELDER = ("ts", "weg", "stufe", "ok", "dauer_ms", "bereich", "stufen_etage", "stufen_ms")
 
     def entscheidungen_messlatte(self, seit_ts: float, limit: int = 5000) -> Dict[str, Any]:

@@ -2387,6 +2387,27 @@ async def decision_graph_etagen(request: Request, seit_s: str = "86400", limit: 
                                        verbunden=bool(getattr(dg, "_connected", False))))
 
 
+@router.get("/api/decision_graph/abdeckung")
+async def decision_graph_abdeckung(request: Request, seit_s: str = "604800"):
+    """Stufe 1: je Bereich, wie viele Auftraege im Fenster Schritte gemeldet haben (beobachtet,
+    aufgezeichnet, nicht gemeldet). Nur Bereichsnamen und Zahlen - kein Text, deshalb keine
+    Text-Regel."""
+    fenster = _ganze_zahl(seit_s, 604800, _ETAGEN_FENSTER_S)
+    dg = getattr(request.app.state, "decision_graph", None)
+    if dg is None:
+        return JSONResponse({"connected": False, "quelle": "keine", "fenster_s": fenster, "bereiche": []})
+    import asyncio as _asyncio
+
+    try:
+        daten = await _asyncio.get_running_loop().run_in_executor(None, dg.spur_abdeckung, time.time() - fenster)
+    except Exception as e:  # noqa: BLE001 - der Fehlertext kann Inhalt tragen und geht nicht hinaus
+        logger.warning(f"[abdeckung] Abfrage gescheitert: {type(e).__name__}")
+        return JSONResponse({"error": "Abfrage gescheitert"}, status_code=503)
+    return JSONResponse({"connected": bool(getattr(dg, "_connected", False)),
+                         "quelle": daten.get("quelle") or "keine", "fenster_s": fenster,
+                         "bereiche": daten.get("bereiche") or []})
+
+
 _SPUR_FRISCH_ZEIT_S = 2.0
 _SPUR_NICHT_FRISCH = "Stand nicht frisch abrufbar"
 

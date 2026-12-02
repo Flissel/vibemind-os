@@ -836,3 +836,92 @@ def test_die_form_der_kennung_ist_dieselbe_wie_beim_erzeugen():
 
     assert intro._SPUR_FORM.fullmatch("tr_" + uuid.uuid4().hex[:12])
     assert intro._SPUR_FORM.fullmatch(str(uuid.uuid4()))            # die Kennung, die die App mitschickt
+
+
+# ── Stufe 1: Abdeckung der Schritte je Bereich ───────────────────────────────────────────
+
+def _abdeckungs_spur(auftrag_id, bereich, quelle, begonnen, mit_schritten):
+    return bs.spur(auftrag_id=auftrag_id, bereich=bereich, agent="erfundener-agent", stand="fertig",
+                   quelle=quelle, begonnen=begonnen, beendet=begonnen + 5, ergebnis="ERFUNDENER-TEXT",
+                   schritte=[bs.schritt(1, "plan_schreiben", ok=True, dauer_ms=10)] if mit_schritten else None)
+
+
+def _dg_mit_abdeckung(jetzt: float) -> dgmod.DecisionGraph:
+    dg = dgmod.DecisionGraph()
+    dg.upsert_bereichs_spur("s0000001", _abdeckungs_spur("a-1", "coding", "coding_dienst", jetzt - 100, True))
+    dg.upsert_bereichs_spur("s0000001", _abdeckungs_spur("a-2", "coding", "auftragstabelle", jetzt - 90, False))
+    dg.upsert_bereichs_spur("s0000002", _abdeckungs_spur("a-3", "ideas", "mirofish_dienst", jetzt - 80, True))
+    dg.upsert_bereichs_spur("s0000003", _abdeckungs_spur("a-4", "", "auftragstabelle", jetzt - 70, False))
+    dg.upsert_bereichs_spur("s0000004", _abdeckungs_spur("a-5", "coding", "coding_dienst", jetzt - 5000, True))
+    return dg
+
+
+def test_abdeckung_zaehlt_je_bereich_und_herkunft():
+    jetzt = time.time()
+    a = _dg_mit_abdeckung(jetzt).spur_abdeckung(seit_ts=jetzt - 1000)
+    assert a["quelle"] == "spiegel"
+    assert a["bereiche"] == [
+        {"bereich": "coding", "auftraege": 2, "beobachtet": 1, "aufgezeichnet": 0, "nicht_gemeldet": 1},
+        {"bereich": "ideas", "auftraege": 1, "beobachtet": 1, "aufgezeichnet": 0, "nicht_gemeldet": 0},
+        {"bereich": "unbekannt", "auftraege": 1, "beobachtet": 0, "aufgezeichnet": 0, "nicht_gemeldet": 1}]
+
+
+def test_abdeckung_zaehlt_aufgezeichnete_schritte_getrennt():
+    jetzt = time.time()
+    dg = dgmod.DecisionGraph()
+    dg.upsert_bereichs_spur("s0000001", _abdeckungs_spur("a-1", "ideas", "auftragstabelle", jetzt - 10, True))
+    (z,) = dg.spur_abdeckung(seit_ts=jetzt - 100)["bereiche"]
+    assert (z["beobachtet"], z["aufgezeichnet"], z["nicht_gemeldet"]) == (0, 1, 0)
+
+
+def test_abdeckung_cypher_zaehlt_nur_im_fenster():
+    c = dgmod.DecisionGraph._ABDECKUNG_CYPHER
+    assert "$seit" in c and "schritte_gemeldet" in c and "ergebnis" not in c
+
+
+def test_abdeckung_bei_neo4j_fehler_zaehlt_und_fragt_den_spiegel():
+    class _Kaputt:
+        def session(self):
+            raise RuntimeError("erfundener Fehlertext")
+
+    jetzt = time.time()
+    dg = _dg_mit_abdeckung(jetzt)
+    dg._driver, dg._connected = _Kaputt(), True
+    vorher = dg.stats_counters["errors"]
+    a = dg.spur_abdeckung(seit_ts=jetzt - 1000)
+    assert a["quelle"] == "spiegel" and len(a["bereiche"]) == 3
+    assert dg.stats_counters["errors"] == vorher + 1
+
+
+def test_route_abdeckung_hat_nur_namen_und_zahlen():
+    r = _client(_dg_mit_abdeckung(time.time())).get("/api/decision_graph/abdeckung", headers=ANSICHT)
+    assert r.status_code == 200
+    daten = r.json()
+    assert set(daten) == {"connected", "quelle", "fenster_s", "bereiche"}
+    assert daten["fenster_s"] == 604800 and daten["quelle"] == "spiegel" and daten["connected"] is False
+    assert "ERFUNDENER-TEXT" not in r.text and len(daten["bereiche"]) == 3
+
+
+@pytest.mark.parametrize("anfrage, fenster", [
+    ("seit_s=999999999", 604800), ("seit_s=x", 604800), ("seit_s=3600", 3600), ("seit_s=1", 60),
+])
+def test_route_abdeckung_begrenzt_das_fenster(anfrage, fenster):
+    r = _client(_dg_mit_abdeckung(time.time())).get(f"/api/decision_graph/abdeckung?{anfrage}", headers=ANSICHT)
+    assert r.status_code == 200 and r.json()["fenster_s"] == fenster
+
+
+def test_route_abdeckung_ohne_graph():
+    app = FastAPI()
+    app.include_router(intro.router)
+    r = TestClient(app, base_url="http://localhost:5000").get("/api/decision_graph/abdeckung", headers=ANSICHT)
+    assert r.status_code == 200
+    assert r.json() == {"connected": False, "quelle": "keine", "fenster_s": 604800, "bereiche": []}
+
+
+def test_route_abdeckung_fehler_ohne_inhalt(monkeypatch):
+    def kaputt(*_a, **_k):
+        raise RuntimeError("erfundener Satz im Fehlertext")
+
+    monkeypatch.setattr(dgmod.DecisionGraph, "spur_abdeckung", kaputt)
+    r = _client(_dg_mit_abdeckung(time.time())).get("/api/decision_graph/abdeckung", headers=ANSICHT)
+    assert r.status_code == 503 and r.json() == {"error": "Abfrage gescheitert"} and "erfunden" not in r.text
