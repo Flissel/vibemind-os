@@ -1062,4 +1062,14 @@ def test_befoerdern_reicht_den_fingerabdruck_durch(laufend: Tuple[str, dienst.Au
 def test_seite_bestaetigt_die_agenten_beschreibung() -> None:
     skript = (Path(dienst.__file__).parent / "seite" / "seite.js").read_text(encoding="utf-8")
     assert "agent_fingerabdruck" in skript and '" (schreibt)"' in skript
+    assert "Die Agenten-Datei ist nicht gültig; der Space läuft ohne Agent. Übernehmen?" in skript
+    assert "kurz(vorschau.auftrag, 400)" in skript and "Number.isFinite(g.treffer)" in skript
     assert "anbindung.satz" in skript and "Gehirn: frei" in skript and "Gehirn: nicht frei (" in skript
+
+
+def test_ungueltige_agenten_datei_gibt_fingerabdruck_ohne_vorschau(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("CODING_CUSTOM_AN", "1")
+    kennung = _space_auftrag("c-dienst-0023", True)
+    (pipeline.arbeitswurzel() / "c-dienst-0023" / "out" / "space.agent.json").write_text("{kaputt", encoding="utf-8")
+    sicht = pipeline.stand(kennung)
+    assert sicht["agent_vorschau"] is None and isinstance(sicht["agent_fingerabdruck"], str)

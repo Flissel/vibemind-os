@@ -821,7 +821,10 @@ function zeigeCustom(stand) {
   }
   if (eintrag && eintrag.gehirn_stand && typeof eintrag.gehirn_stand === "object") {
     const g = eintrag.gehirn_stand;
-    zeilen.push(g.frei === true ? "Gehirn: frei" : "Gehirn: nicht frei (" + g.treffer + "/" + g.faelle + ")");
+    const zahlen = Number.isFinite(g.treffer) && Number.isFinite(g.faelle);
+    zeilen.push(g.frei === true ? "Gehirn: frei"
+      : zahlen ? "Gehirn: nicht frei (" + g.treffer + "/" + g.faelle + ")"
+      : "Gehirn: nicht frei" + (typeof g.satz === "string" && g.satz ? " – " + g.satz : ""));
   }
   // Die letzte Meldung eines Klicks (etwa ein 409-Satz) bleibt sichtbar, auch wenn es einen Eintrag gibt.
   if (customMeldung.auftrag === stand.auftrag && customMeldung.satz) {
@@ -869,14 +872,21 @@ document.getElementById("custom-befoerdern").addEventListener("click", () => {
   // Immer bestätigen, auch beim ersten Mal: der Mensch sieht, was der Agent heißt, soll und darf.
   const vorschau = stand && stand.agent_vorschau;
   const daten = { auftrag: gewaehlt };
-  if (vorschau && stand.agent_fingerabdruck) {
-    const werkzeuge = (vorschau.werkzeuge || []).map((w) => w.name + (w.schreibt ? " (schreibt)" : ""));
-    const text = "Der Agent zu diesem Space:\n"
-      + "Name: " + vorschau.name + "\n"
-      + "Auftrag: " + vorschau.auftrag + "\n"
-      + "Werkzeuge: " + (werkzeuge.length ? werkzeuge.join(", ") : "keine") + "\n\n"
-      + "So übernehmen?";
-    if (!confirm(text)) return;
+  if (stand && typeof stand.agent_fingerabdruck === "string" && stand.agent_fingerabdruck) {
+    if (vorschau && typeof vorschau === "object") {
+      const kurz = (wert, grenze) => (typeof wert === "string" ? wert : "").replace(/\s+/g, " ").trim().slice(0, grenze);
+      const werkzeuge = (Array.isArray(vorschau.werkzeuge) ? vorschau.werkzeuge : [])
+        .filter((w) => w && typeof w.name === "string")
+        .map((w) => kurz(w.name, 60) + (w.schreibt === true ? " (schreibt)" : ""));
+      const text = "Der Agent zu diesem Space:\n"
+        + "Name: " + kurz(vorschau.name, 40) + "\n"
+        + "Auftrag: " + kurz(vorschau.auftrag, 400) + "\n"
+        + "Werkzeuge: " + (werkzeuge.length ? werkzeuge.join(", ") : "keine") + "\n\n"
+        + "So übernehmen?";
+      if (!confirm(text)) return;
+    } else if (!confirm("Die Agenten-Datei ist nicht gültig; der Space läuft ohne Agent. Übernehmen?")) {
+      return;
+    }
     daten.agent_fingerabdruck = stand.agent_fingerabdruck;   // nur genau diese gesehene Fassung darf befördert werden
   } else if (!(eintrag && eintrag.zustand === "laeuft")) {
     if (!confirm("Als eigenen Space übernehmen?")) return;

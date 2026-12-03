@@ -384,13 +384,16 @@ def _anbinden_und_aufnehmen(kennung: str, titel: str, adresse: str, port: int, a
 
 
 def _ablauf(kennung: str, titel: str, auftrag_id: str, ziel: Path, adresse: str, port: int, schritte: Schritte,
-            alte_marke: Optional[str] = None, neue_fassung: bool = False) -> None:
+            alte_marke: Optional[str] = None, neue_fassung: bool = False,
+            agent_fingerabdruck: Optional[str] = None) -> None:
     """Die Schritte nach den Pruefungen; endet mit ``laeuft`` oder ``gescheitert``. Eine neue Fassung eines
     laufenden Space laesst die bisherige stehen, solange deren Container noch nicht angefasst ist."""
     angefasst = False   # ab ``starten`` ist der alte Container weg
     stand: Optional[Path] = None
     try:
         stand = _schnappschuss(ziel)
+        if space_form.agent_fingerabdruck(stand) != agent_fingerabdruck:   # die Datei hat sich seit der Bestaetigung geaendert
+            raise CustomFehler(GRUND_AGENT_GEAENDERT)
         vertrag = _vertrag_fuer_gehirn(stand, kennung)
         agent = _agent_fuer_gehirn(stand, kennung, _vertrag_roh(stand, kennung))   # aus dem Schnappschuss
         _noch_befoerderbar(auftrag_id)
@@ -559,7 +562,7 @@ def befoerdern(auftrag_id: str, *, im_hintergrund: bool = True, schritte: Option
         _aktiv[kennung] = marke
 
     def ablauf() -> None:
-        _ablauf(kennung, titel, auftrag_id, ziel, adresse, port, schritte, alte_marke, neue_fassung)
+        _ablauf(kennung, titel, auftrag_id, ziel, adresse, port, schritte, alte_marke, neue_fassung, aktuell)
 
     def schliessen() -> None:   # nichts ist angefasst: die bisherige Fassung laeuft, sonst ist nichts entstanden
         if neue_fassung:

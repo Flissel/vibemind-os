@@ -1275,3 +1275,43 @@ def test_befoerdern_mit_passendem_fingerabdruck_laeuft(auftrag, schritte) -> Non
 def test_befoerdern_ohne_agent_datei_ohne_fingerabdruck_ok(auftrag, schritte) -> None:
     eintrag = custom_space.befoerdern(auftrag, im_hintergrund=False, schritte=schritte)
     assert eintrag["zustand"] == "laeuft"
+
+
+def test_agent_datei_nach_der_bestaetigung_geaendert_scheitert_vor_gitea_und_bauen(auftrag, schritte, monkeypatch) -> None:
+    _mit_agent(auftrag)
+    echt = custom_space._schnappschuss
+
+    def mit_umschreiben(ziel: Path) -> Path:   # zwischen Pruefung in befoerdern und Schnappschuss
+        _agent_schreiben(dict(AGENT, auftrag="Etwas ganz anderes."))
+        return echt(ziel)
+
+    monkeypatch.setattr(custom_space, "_schnappschuss", mit_umschreiben)
+    _befoerdern(auftrag, schritte)
+    assert "repo_sichern" not in schritte.gesehen and "bauen" not in schritte.gesehen
+    e = custom_ablage.eintrag("notizen")
+    assert e["zustand"] == "gescheitert" and SATZ_GEAENDERT in e["satz"]
+
+
+def test_agent_datei_geaendert_bei_neuer_fassung_laesst_die_alte_laufen(auftrag, schritte, monkeypatch) -> None:
+    _mit_agent(auftrag)
+    _befoerdern(auftrag, schritte)
+    schritte.gesehen.clear()
+    echt = custom_space._schnappschuss
+
+    def mit_umschreiben(ziel: Path) -> Path:
+        _agent_schreiben(dict(AGENT, auftrag="Etwas ganz anderes."))
+        return echt(ziel)
+
+    monkeypatch.setattr(custom_space, "_schnappschuss", mit_umschreiben)
+    _befoerdern(auftrag, schritte)
+    assert "bauen" not in schritte.gesehen and "starten" not in schritte.gesehen
+    e = custom_ablage.eintrag("notizen")
+    assert e["zustand"] == "laeuft" and SATZ_GEAENDERT in e["satz"] and "läuft weiter" in e["satz"]
+
+
+def test_ungueltige_agenten_datei_mit_gesendetem_fingerabdruck_wird_angenommen(auftrag, schritte) -> None:
+    _vertrag_schreiben(VERTRAG)
+    _agent_schreiben({"name": "Notizen"})   # unvollstaendig
+    eintrag = _befoerdern(auftrag, schritte)
+    assert eintrag["zustand"] == "laeuft"
+    assert custom_ablage.eintrag("notizen")["anbindung"]["openfang"] == "nicht_angebunden"
