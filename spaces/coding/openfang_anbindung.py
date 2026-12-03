@@ -41,7 +41,8 @@ ERLAUBTE_HOSTS = ("127.0.0.1", "localhost")
 # unbekannter Kategorie wird nicht geladen. "devtools" ist die nuechternste gueltige.
 KATEGORIE = "devtools"
 
-_TITEL = re.compile(r"[A-Za-z0-9ÄÖÜäöüß .,:()_/+-]{1,80}")
+MAX_TITEL = 80
+GRUND_MCP = "OpenFang erreicht den MCP-Weg des Space nicht."
 _URL = re.compile(r"https?://[A-Za-z0-9.-]{1,100}(:[0-9]{1,5})?(/[A-Za-z0-9._~/-]{0,100})?")
 _WORT = re.compile(r"[A-Za-z0-9_-]{1,60}")
 _MODELL_VERBOTEN = re.compile(r"api[_-]?key|secret|password|passwort|authorization|bearer|sk-[A-Za-z0-9]{8,}",
@@ -100,11 +101,19 @@ def _toml_text(wert: str) -> str:
     return '"' + "".join(teile) + '"'
 
 
+def _titel(kennung: str, titel: Any) -> str:
+    """Der Titel fuer die Vorlage: druckbarer Text mit 1 bis ``MAX_TITEL`` Zeichen (``_toml_text`` maskiert
+    Anfuehrungszeichen und Backslash); sonst die Kennung - ein Titel verhindert nie die Anbindung."""
+    if isinstance(titel, str) and 0 < len(titel) <= MAX_TITEL and titel.isprintable() and titel.strip():
+        return titel
+    return kennung
+
+
 def vorlage_text(kennung: str, titel: str, url: str) -> str:
-    """Die Integrations-Vorlage (TOML). Titel und Adresse nur aus erlaubten Zeichen, sonst ``AnbindungFehler``."""
+    """Die Integrations-Vorlage (TOML). Die Adresse nur aus erlaubten Zeichen, sonst ``AnbindungFehler``; ein
+    Titel, der nicht passt, wird durch die Kennung ersetzt."""
     kennung_id = integration_id(kennung)
-    if not isinstance(titel, str) or not _TITEL.fullmatch(titel):
-        raise AnbindungFehler("Der Titel des Space enthält Zeichen, die in der Vorlage nicht erlaubt sind.")
+    titel = _titel(kennung, titel)
     if not isinstance(url, str) or not _URL.fullmatch(url):
         raise AnbindungFehler("Die Adresse des Space-Dienstes ist für die Vorlage nicht erlaubt.")
     return (f"id = {_toml_text(kennung_id)}\n"
@@ -289,7 +298,8 @@ def _vorlage_schreiben(ziel: Path, text: str) -> None:
 def anbinden(kennung: str, titel: str, url: str, vorschau: Dict[str, Any],
              senden: Optional[Senden] = None) -> Dict[str, Any]:
     """Vorlage schreiben, Vorlagen neu laden, Integration anlegen, alten Agenten gleichen Namens ersetzen.
-    Gibt ``{"integration", "agent", "agent_id"}`` zurueck."""
+    Gibt ``{"integration", "agent", "agent_id"}`` zurueck. Erreicht OpenFang den MCP-Weg nicht (``GRUND_MCP``)
+    oder scheitert danach ein Schritt, entsteht kein Agent und die Integration wird wieder abgeraeumt."""
     _kennung(kennung)
     ordner = _vorlagen_ordner()
     integration = integration_id(kennung)
@@ -308,30 +318,51 @@ def anbinden(kennung: str, titel: str, url: str, vorschau: Dict[str, Any],
         raise AnbindungFehler("OpenFang hat die Integration nicht zugelassen.")
     if status not in (200, 201, 409):
         raise _fehler("Integration anlegen", status)
+    try:
+        _verbindung_pruefen(senden, integration, status, text, len(_werkzeuge_der_vorschau(vorschau)))
+        _agenten_loeschen(senden, name)
+        status, text = senden("POST", "/api/agents", {"manifest_toml": manifest})
+        if status not in (200, 201):
+            raise _fehler("Agent anlegen", status)
+        daten = _json(text)
+        nummer = daten.get("agent_id") if isinstance(daten, dict) else None
+        if not isinstance(nummer, str) or not nummer.strip():
+            raise AnbindungFehler("OpenFang hat keine Kennnummer für den Agenten geliefert.")
+    except AnbindungFehler:
+        # Die Integration steht in OpenFang und zeigt auf den Space; ohne Agent soll nichts davon bleiben.
+        try:
+            abbinden(kennung, senden)
+        except AnbindungFehler as weg:
+            _log.warning("OpenFang: Abräumen von %s nach dem Fehler gescheitert: %s", integration, weg)
+        raise
+    _log.info("OpenFang: %s und %s angelegt", integration, name)
+    return {"integration": integration, "agent": name, "agent_id": nummer.strip()}
+
+
+def _werkzeuge_der_vorschau(vorschau: Dict[str, Any]) -> List[Any]:
+    """Die Werkzeuge der Vorschau (die ``manifest_text`` schon geprueft hat)."""
+    werkzeuge = vorschau.get("werkzeuge") if isinstance(vorschau, dict) else None
+    return list(werkzeuge) if isinstance(werkzeuge, list) else []
+
+
+def _verbindung_pruefen(senden: Senden, integration: str, status: Optional[int], text: str, soll: int) -> None:
+    """Erreicht OpenFang den MCP-Weg? Neu angelegt (201): ``connected`` darf nicht ``false`` sein. Schon
+    installiert (409): reload verbindet nur noch nicht verbundene Server, Werkzeuge und Adresse aendern sich nur
+    ueber reconnect (200 ``{"status", "tool_count"}``); eine genannte Werkzeugzahl muss ``soll`` sein."""
     if status == 409:
-        # Schon installiert: reload verbindet nur noch nicht verbundene Server; Werkzeuge und Adresse
-        # aendern sich nur ueber reconnect (200 {"status","tool_count"}, 404, 500).
         status, text = senden("POST", f"/api/integrations/{urllib.parse.quote(integration, safe='')}/reconnect", None)
         if status != 200:
             raise _fehler("Integration neu verbinden", status)
         antwort = _json(text)
-        if isinstance(antwort, dict) and antwort.get("tool_count") == 0:
-            _log.warning("OpenFang: Integration %s meldet keine Werkzeuge", integration)
-    else:
-        antwort = _json(text)
-        if isinstance(antwort, dict) and antwort.get("connected") is False:
-            _log.warning("OpenFang: Integration %s ist noch nicht verbunden", integration)
-
-    _agenten_loeschen(senden, name)
-    status, text = senden("POST", "/api/agents", {"manifest_toml": manifest})
-    if status not in (200, 201):
-        raise _fehler("Agent anlegen", status)
-    daten = _json(text)
-    nummer = daten.get("agent_id") if isinstance(daten, dict) else None
-    if not isinstance(nummer, str) or not nummer.strip():
-        raise AnbindungFehler("OpenFang hat keine Kennnummer für den Agenten geliefert.")
-    _log.info("OpenFang: %s und %s angelegt", integration, name)
-    return {"integration": integration, "agent": name, "agent_id": nummer.strip()}
+        zahl = antwort.get("tool_count") if isinstance(antwort, dict) else None
+        if isinstance(zahl, int) and not isinstance(zahl, bool) and zahl != soll:
+            _log.warning("OpenFang: Integration %s meldet %d statt %d Werkzeuge", integration, zahl, soll)
+            raise AnbindungFehler(GRUND_MCP)
+        return
+    antwort = _json(text)
+    if isinstance(antwort, dict) and antwort.get("connected") is False:
+        _log.warning("OpenFang: Integration %s ist nicht verbunden", integration)
+        raise AnbindungFehler(GRUND_MCP)
 
 
 def abbinden(kennung: str, senden: Optional[Senden] = None) -> None:

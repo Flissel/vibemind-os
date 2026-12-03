@@ -74,12 +74,22 @@ def test_vorlage_text_admitted_http_url() -> None:
     assert daten["catalog"]["admission"] == "admitted"
 
 
-def test_vorlage_lehnt_anfuehrungszeichen_ab() -> None:
-    for titel, url in (('Not"izen', "http://100.64.0.10:6201/mcp"), ("Notizen", 'http://100.64.0.10"\nx = 1'),
-                       ("Notizen\nx = 1", "http://100.64.0.10:6201/mcp"), ("Notizen", "ftp://100.64.0.10/mcp"),
-                       ("Notizen", "http://100.64.0.10:6201/mcp x")):
+def test_vorlage_lehnt_fremde_adressen_ab() -> None:
+    for url in ('http://100.64.0.10"\nx = 1', "ftp://100.64.0.10/mcp", "http://100.64.0.10:6201/mcp x"):
         with pytest.raises(oa.AnbindungFehler):
-            oa.vorlage_text("notizen", titel, url)
+            oa.vorlage_text("notizen", "Notizen", url)
+
+
+def test_vorlage_titel_maskiert_oder_kennung() -> None:
+    # Satzzeichen im Titel sind kein Grund, nie anzubinden: _toml_text maskiert sie.
+    for titel in ("Belege & Kosten", "Peters' Liste", "Notizen – Archiv!", 'Not"izen', "a\\b"):
+        daten = tomllib.loads(oa.vorlage_text("notizen", titel, "http://100.64.0.10:6201/mcp"))
+        assert daten["name"] == titel and set(daten) == {"id", "name", "description", "category", "transport",
+                                                          "catalog"}
+    # Steuerzeichen, leer oder zu lang: der Titel weicht der Kennung, statt die Anbindung zu verhindern.
+    for titel in ("Notizen\nx = 1", "", "x" * 81, "a\ud83db", 5):
+        daten = tomllib.loads(oa.vorlage_text("notizen", titel, "http://100.64.0.10:6201/mcp"))  # type: ignore[arg-type]
+        assert daten["name"] == "notizen" and "x" not in daten
 
 
 def test_manifest_volle_werkzeugnamen_und_server() -> None:
@@ -157,11 +167,40 @@ def test_anbinden_reconnect_fehler_ist_fehler(umgebung: Path) -> None:
     assert ("POST", "/api/agents") not in fake.schritte()
 
 
-def test_nicht_verbunden_warnt_ohne_fehler(umgebung: Path, caplog: pytest.LogCaptureFixture) -> None:
+def test_nicht_verbunden_ist_fehler_ohne_agent(umgebung: Path) -> None:
     fake = Fake({("POST", "/api/integrations/add"): (201, json.dumps({"connected": False}))})
-    with caplog.at_level("WARNING"):
+    with pytest.raises(oa.AnbindungFehler) as fehler:
         oa.anbinden("notizen", "Notizen", "http://100.64.0.10:6201/mcp", VORSCHAU, senden=fake)
-    assert "custom-notizen" in caplog.text
+    assert str(fehler.value) == "OpenFang erreicht den MCP-Weg des Space nicht."
+    assert ("POST", "/api/agents") not in fake.schritte()
+    # Was OpenFang schon hat, wird wieder abgeraeumt: Integration und Vorlage
+    assert ("DELETE", "/api/integrations/custom-notizen") in fake.schritte()
+    assert not (umgebung / "custom-notizen.toml").exists()
+
+
+def test_neu_verbunden_mit_falscher_werkzeugzahl_ist_fehler(umgebung: Path) -> None:
+    for zahl in (0, 1, 3):
+        fake = Fake({("POST", "/api/integrations/add"): (409, "{}"),
+                     RECONNECT: (200, json.dumps({"status": "connected", "tool_count": zahl}))})
+        with pytest.raises(oa.AnbindungFehler) as fehler:
+            oa.anbinden("notizen", "Notizen", "http://100.64.0.10:6201/mcp", VORSCHAU, senden=fake)
+        assert str(fehler.value) == "OpenFang erreicht den MCP-Weg des Space nicht."
+        assert ("POST", "/api/agents") not in fake.schritte()
+
+
+def test_neu_verbunden_ohne_zahl_und_verbunden_sind_gut(umgebung: Path) -> None:
+    fake = Fake({("POST", "/api/integrations/add"): (409, "{}"), RECONNECT: (200, json.dumps({"status": "connected"}))})
+    assert oa.anbinden("notizen", "Notizen", "http://100.64.0.10:6201/mcp", VORSCHAU, senden=fake)["agent_id"] == "a-123"
+    fake = Fake({("POST", "/api/integrations/add"): (201, json.dumps({"connected": True}))})
+    assert oa.anbinden("notizen", "Notizen", "http://100.64.0.10:6201/mcp", VORSCHAU, senden=fake)["agent_id"] == "a-123"
+
+
+def test_abraeumen_nach_fehler_verdeckt_den_grund_nicht(umgebung: Path) -> None:
+    fake = Fake({("POST", "/api/integrations/add"): (201, json.dumps({"connected": False})),
+                 ("DELETE", "/api/integrations/custom-notizen"): (None, "")})
+    with pytest.raises(oa.AnbindungFehler) as fehler:
+        oa.anbinden("notizen", "Notizen", "http://100.64.0.10:6201/mcp", VORSCHAU, senden=fake)
+    assert str(fehler.value) == "OpenFang erreicht den MCP-Weg des Space nicht."
 
 
 def test_einzelnes_surrogat_wird_ersetzt() -> None:
