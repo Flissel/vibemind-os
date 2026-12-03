@@ -206,14 +206,34 @@ def _abrufen(port: int, weg: str) -> Antwort:
         return Antwort(0, "")
 
 
-def _senden(port: int, weg: str, koerper: Dict[str, Any], zeitgrenze_s: float) -> Antwort:
-    """``POST weg`` mit JSON-Koerper auf der eigenen App; bei Verbindungsfehler oder Zeitueberschreitung ``Antwort(0, "")``."""
+def _senden(port: int, weg: str, koerper: Dict[str, Any], zeitgrenze_s: float,
+            gesamtende: Optional[float] = None) -> Antwort:
+    """``POST weg`` mit JSON-Koerper auf der eigenen App; bei Verbindungsfehler oder Zeitueberschreitung ``Antwort(0, "")``.
+
+    ``zeitgrenze_s`` gilt fuer den ganzen Aufruf, nicht je Socket-Vorgang: der Koerper wird in Stuecken gelesen und
+    nach jedem Stueck gegen die Frist des Aufrufs und gegen ``gesamtende`` (``time.monotonic()``) geprueft, damit ein
+    Server, der tropfenweise antwortet, die Zeit nicht dehnt. Die Antwort ist auf ``MAX_ANTWORT + 1`` Bytes begrenzt."""
+    ende = time.monotonic() + zeitgrenze_s
+    if gesamtende is not None:
+        ende = min(ende, gesamtende)
+    if ende - time.monotonic() <= 0:
+        return Antwort(0, "")
     anfrage = urllib.request.Request(f"http://127.0.0.1:{port}{weg}", data=json.dumps(koerper).encode("utf-8"),
                                      headers={"Content-Type": "application/json"}, method="POST")
     try:
-        with _OEFFNER.open(anfrage, timeout=zeitgrenze_s) as antwort:  # noqa: S310
+        with _OEFFNER.open(anfrage, timeout=max(0.1, ende - time.monotonic())) as antwort:  # noqa: S310
+            teile: List[bytes] = []
+            gelesen = 0
+            while gelesen <= MAX_ANTWORT:
+                if time.monotonic() >= ende:
+                    return Antwort(0, "")
+                stueck = antwort.read1(min(4096, MAX_ANTWORT + 1 - gelesen))   # kehrt mit dem ersten Stueck zurueck
+                if not stueck:
+                    break
+                teile.append(stueck)
+                gelesen += len(stueck)
             return Antwort(int(antwort.status), str(antwort.headers.get("Content-Type") or ""),
-                           str(antwort.headers.get("Content-Encoding") or ""), antwort.read(MAX_ANTWORT + 1))
+                           str(antwort.headers.get("Content-Encoding") or ""), b"".join(teile))
     except urllib.error.HTTPError as fehler:
         return Antwort(int(fehler.code), "")
     except Exception:  # noqa: BLE001 - keine Verbindung, Zeitueberschreitung, abgebrochene Antwort
@@ -311,10 +331,13 @@ def app_abfragen(ziel: Path, wege: List[str], server: str = "src/server.js",
                     with _OEFFNER.open(f"http://127.0.0.1:{port}/health", timeout=2) as antwort:  # noqa: S310
                         if antwort.status == 200:
                             ergebnis = {weg: _abrufen(port, weg) for weg in wege}
-                            haengt = False   # nach der ersten Zeitueberschreitung werden die uebrigen Aufrufe nicht mehr gesendet
+                            # Frist fuer die ganze MCP-Phase: 20 s je Aufruf, hoechstens fuer drei Aufrufe zusammen (also
+                            # nie mehr als 60 s); nach der ersten Zeitueberschreitung entfallen die uebrigen Aufrufe.
+                            gesamtende = time.monotonic() + space_mcp.ZEITGRENZE_S * min(len(mcp), 3)
+                            haengt = False
                             for i, koerper in enumerate(mcp):
                                 antwort_mcp = Antwort(0, "") if haengt else _senden(
-                                    port, space_form.MCP_WEG, koerper, space_mcp.ZEITGRENZE_S)
+                                    port, space_form.MCP_WEG, koerper, space_mcp.ZEITGRENZE_S, gesamtende)
                                 haengt = haengt or antwort_mcp.status == 0
                                 ergebnis[f"mcp:{i}"] = antwort_mcp
                             return None, ergebnis

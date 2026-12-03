@@ -133,3 +133,9 @@ def test_antworten_pruefen_umschlag_jsonrpc_und_id() -> None:
     gruende = space_mcp.antworten_pruefen(W, a)
     assert len(gruende) == 2 and all("Umschlag" in g for g in gruende)
 
+
+def test_anfragen_hoechstens_so_viele_aufrufe_wie_capabilities() -> None:
+    viele = [{"name": f"w{i}", "schreibt": False, "parameter": []} for i in range(80)]
+    k = space_mcp.anfragen(viele)
+    assert len(k) - 2 == space_form._MAX_CAPABILITIES
+

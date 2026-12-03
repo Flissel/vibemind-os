@@ -636,3 +636,23 @@ def test_space_form_pruefen_zwei_haengende_werkzeuge_kosten_nur_eine_zeitgrenze(
     assert time.monotonic() - beginn < 45
     assert ausgang == "rot" and sum("20 s" in g for g in gruende) == 2, gruende
 
+
+ANTWORT_TROPFT = ("res.writeHead(200, {'Content-Type': 'application/json'}); res.flushHeaders();"
+                  " const t = JSON.stringify({ jsonrpc: '2.0', id: nachricht.id, result: { content: [], isError: false } });"
+                  " let n = 0; const z = setInterval(() => { if (n < t.length) res.write(t[n++]); else { clearInterval(z); res.end(); } }, 1000);"
+                  " return;")
+
+
+def test_space_form_pruefen_tropfende_antwort_endet_an_der_zeitgrenze(tmp_path: Path) -> None:
+    ziel = _space(tmp_path)
+    # Das Werkzeug "liste" schreibt seinen Koerper ein Byte je Sekunde, die Kopfzeilen gehen sofort hinaus.
+    server = SERVER_SPACE.replace("mcp.verarbeiten(JSON.parse(roh), (antwort) => {",
+                                  "mcp.verarbeiten(JSON.parse(roh), (antwort) => { const nachricht = JSON.parse(roh);"
+                                  "        if (nachricht.method === 'tools/call') { " + ANTWORT_TROPFT + " }")
+    assert server != SERVER_SPACE
+    (ziel / "src" / "server.js").write_text(server, encoding="utf-8")
+    beginn = time.monotonic()
+    ausgang, gruende = abnahme.space_form_pruefen(ziel, "notizen")
+    assert time.monotonic() - beginn < 45
+    assert ausgang == "rot" and any("20 s" in g and "liste" in g for g in gruende), gruende
+
