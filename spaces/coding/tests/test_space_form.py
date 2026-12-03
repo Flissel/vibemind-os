@@ -204,7 +204,10 @@ def test_seite_hintergrund_deckend_gruen(tmp_path: Path) -> None:
                              "body{background:#0b1020ff}", "body{background:hsl(220 40% 10%)}",
                              "body { color: white; background: linear-gradient(#000,#111) #0b1020; }",
                              "body{background-image:linear-gradient(#000,#111);background-color:#001}",
-                             ":root{--bg:#0b1020} body{background:var(--bg)}"]):
+                             ":root{--bg:#0b1020} body{background:var(--bg)}",
+                             "body{background:url(x) #000}", "body{background-color:rebeccapurple}",
+                             "body{background:url(data:image/png;base64,AAA) #012}",
+                             "body{background:#fff;background:#000}"]):
         assert _hg(tmp_path / str(i), css) == [], css
     assert _hg(tmp_path / "attr", "", body='<body style="background: #123">') == []
     assert _hg(tmp_path / "attr2", "", kopf='<html style="background-color:black">') == []
@@ -213,7 +216,7 @@ def test_seite_hintergrund_deckend_gruen(tmp_path: Path) -> None:
 
 def test_seite_ohne_hintergrund_rot(tmp_path: Path) -> None:
     gruende = space_form.seite_pruefen(_seite(tmp_path, "<html><head><title>N</title></head><body></body></html>"))
-    assert gruende == [HG_GRUND + "."]
+    assert len(gruende) == 1 and gruende[0].startswith(HG_GRUND) and "CSS-Farbname" in gruende[0]
     assert _hg(tmp_path / "a", "body.x { background: #000 } .body { background: #000 } div{background:#000}") != []
     assert _hg(tmp_path / "b", "/* body{background:#000} */ p{color:red}") != []
 
@@ -386,3 +389,20 @@ def test_agent_fingerabdruck(tmp_path: Path) -> None:
     assert space_form.agent_fingerabdruck(tmp_path) is None
     (tmp_path / "space.agent.json").write_bytes(b'{"a": 1}')
     assert space_form.agent_fingerabdruck(tmp_path) == hashlib.sha256(b'{"a": 1}').hexdigest()
+
+
+@pytest.mark.parametrize("css", [
+    "body{background:linear-gradient(135deg,color-mix(in srgb,var(--a) 50%,black),#000)}",
+    "body{background:url(data:image/png;base64,AAA)}", "body{background:revert-layer}", "body{background:foo}",
+    "body{background-color:color-mix(in srgb,red,blue)}", "body{background:#000;background:transparent}",
+    "body{background:url(x) no-repeat}", "body{background:#12}"])
+def test_seite_hintergrund_kein_falsches_gruen(tmp_path: Path, css: str) -> None:
+    assert _hg(tmp_path, css) != []
+
+
+def test_seite_lange_stile_ohne_klammern_sind_schnell(tmp_path: Path) -> None:
+    import time
+    css = "a " * 100_000
+    start = time.monotonic()
+    assert _hg(tmp_path, css) != []
+    assert time.monotonic() - start < 2

@@ -72,20 +72,39 @@ _ENDUNGEN = {".html", ".js", ".css"}
 
 _STILBLOCK = re.compile(r"<style[^>]*>(.*?)</style>", re.IGNORECASE | re.DOTALL)
 _KOMMENTAR = re.compile(r"/\*.*?\*/", re.DOTALL)
-_REGEL = re.compile(r"([^{}]+)\{([^{}]*)\}")
+_KLAMMER = re.compile(r"[{}]")
 _STIL_ATTRIBUT = re.compile(
     r"""<(html|body)\b[^>]*?\bstyle\s*=\s*(?:"([^"]*)"|'([^']*)')""", re.IGNORECASE | re.DOTALL)
 _VARIABLE = re.compile(r"(--[\w-]+)\s*:\s*([^;{}]+)")
-_VERLAUF_ODER_BILD = re.compile(
-    r"(?:(?:repeating-)?(?:linear|radial|conic)-gradient|url|image-set|image)\((?:[^()]|\([^()]*\))*\)")
-_FARBTEIL = re.compile(
-    r"#[0-9a-f]+\b|[a-z][a-z-]*\((?:[^()]|\([^()]*\))*\)|[a-z][a-z-]*")
-# Woerter der background-Kurzform, die keine Farbe sind, und Farbwoerter, die nicht deckend sind
-_KEIN_FARBWORT = {
-    "transparent", "inherit", "initial", "unset", "revert", "currentcolor", "none", "repeat", "repeat-x",
-    "repeat-y", "no-repeat", "space", "round", "fixed", "scroll", "local", "center", "top", "bottom", "left",
-    "right", "cover", "contain", "auto", "border-box", "padding-box", "content-box", "text", "important"}
-_FUNKTION = re.compile(r"([a-z-]+)\((.*)\)$", re.DOTALL)
+_WORT = re.compile(r"[a-z][a-z-]*")
+_ZAHL = re.compile(r"[\w.%+-]+")
+# Woerter der background-Kurzform, die keine Farbe sind (Wiederholung, Lage, Groesse, Box, Anheftung)
+_KEIN_FARBWORT = frozenset({
+    "repeat", "repeat-x", "repeat-y", "no-repeat", "space", "round", "fixed", "scroll", "local", "center",
+    "top", "bottom", "left", "right", "cover", "contain", "auto", "border-box", "padding-box", "content-box",
+    "text", "important"})
+# Nicht deckend (oder keine Angabe): sofort rot
+_NICHT_DECKEND = frozenset({"transparent", "inherit", "initial", "unset", "revert", "revert-layer",
+                            "currentcolor", "none"})
+_BILD_FUNKTIONEN = frozenset({"linear-gradient", "radial-gradient", "conic-gradient", "repeating-linear-gradient",
+                              "repeating-radial-gradient", "repeating-conic-gradient", "url", "image-set", "image",
+                              "-webkit-image-set", "cross-fade", "element", "paint"})
+# Die benannten Farben des CSS Color Module (ohne transparent)
+_FARBNAMEN = frozenset("""aliceblue antiquewhite aqua aquamarine azure beige bisque black blanchedalmond blue
+blueviolet brown burlywood cadetblue chartreuse chocolate coral cornflowerblue cornsilk crimson cyan darkblue
+darkcyan darkgoldenrod darkgray darkgreen darkgrey darkkhaki darkmagenta darkolivegreen darkorange darkorchid
+darkred darksalmon darkseagreen darkslateblue darkslategray darkslategrey darkturquoise darkviolet deeppink
+deepskyblue dimgray dimgrey dodgerblue firebrick floralwhite forestgreen fuchsia gainsboro ghostwhite gold
+goldenrod gray green greenyellow grey honeydew hotpink indianred indigo ivory khaki lavender lavenderblush
+lawngreen lemonchiffon lightblue lightcoral lightcyan lightgoldenrodyellow lightgray lightgreen lightgrey
+lightpink lightsalmon lightseagreen lightskyblue lightslategray lightslategrey lightsteelblue lightyellow lime
+limegreen linen magenta maroon mediumaquamarine mediumblue mediumorchid mediumpurple mediumseagreen
+mediumslateblue mediumspringgreen mediumturquoise mediumvioletred midnightblue mintcream mistyrose moccasin
+navajowhite navy oldlace olive olivedrab orange orangered orchid palegoldenrod palegreen paleturquoise
+palevioletred papayawhip peachpuff peru pink plum powderblue purple rebeccapurple red rosybrown royalblue
+saddlebrown salmon sandybrown seagreen seashell sienna silver skyblue slateblue slategray slategrey snow
+springgreen steelblue tan teal thistle tomato turquoise violet wheat white whitesmoke yellow
+yellowgreen""".split())
 
 
 def kennung(titel: str) -> str:
@@ -274,37 +293,113 @@ def _alpha_eins(text: str) -> bool:
     return wert == (100.0 if prozent else 1.0)
 
 
+def _klammer_ende(text: str, offen: int) -> int:
+    """Position der zur Klammer bei ``offen`` passenden schliessenden Klammer, sonst -1."""
+    tiefe = 0
+    for i in range(offen, len(text)):
+        if text[i] == "(":
+            tiefe += 1
+        elif text[i] == ")":
+            tiefe -= 1
+            if tiefe == 0:
+                return i
+    return -1
+
+
+def _teilen(text: str, trenner: str) -> List[str]:
+    """Teilt an ``trenner``, aber nicht innerhalb von Klammern oder Anfuehrungszeichen."""
+    teile: List[str] = []
+    tiefe = 0
+    quelle = ""
+    start = 0
+    for i, zeichen in enumerate(text):
+        if quelle:
+            if zeichen == quelle:
+                quelle = ""
+        elif zeichen in "\"'":
+            quelle = zeichen
+        elif zeichen == "(":
+            tiefe += 1
+        elif zeichen == ")":
+            tiefe = max(0, tiefe - 1)
+        elif zeichen == trenner and tiefe == 0:
+            teile.append(text[start:i])
+            start = i + 1
+    teile.append(text[start:])
+    return teile
+
+
+def _farbfunktion_deckend(name: str, innen: str) -> bool:
+    """rgb/rgba/hsl/hsla: deckend ohne Alpha oder mit Alpha 1."""
+    if "/" in innen:
+        alpha = innen.split("/", 1)[1].strip()
+    else:
+        felder = [f.strip() for f in innen.split(",")] if "," in innen else []
+        alpha = felder[3] if len(felder) > 3 else ""
+    return alpha == "" or _alpha_eins(alpha)
+
+
 def _farbe_deckend(wert: str, variablen: Dict[str, str], tiefe: int = 0) -> bool:
-    """Ist die erste Farbe in einem background-Wert deckend? Verlaeufe und Bilder zaehlen nicht als Farbe."""
-    wert = _VERLAUF_ODER_BILD.sub(" ", wert.lower().replace("!important", " "))
-    for teil in _FARBTEIL.finditer(wert):
-        token = teil.group(0)
-        if token.startswith("#"):
-            hexa = token[1:]
-            if not re.fullmatch(r"[0-9a-f]+", hexa):
+    """Ist die erste Farbe in einem background-Wert deckend? Verlaeufe und Bilder zaehlen nicht als Farbe.
+    Nur Hex, rgb/rgba, hsl/hsla, var() auf eine solche Farbe und echte CSS-Farbnamen sind Farben; alles
+    andere (auch eine unbekannte Funktion oder ein unbekanntes Wort) ist keine."""
+    wert = wert.lower().replace("!important", " ")
+    i = 0
+    while i < len(wert):
+        zeichen = wert[i]
+        if zeichen == "#":
+            ende = i + 1
+            while ende < len(wert) and wert[ende] in "0123456789abcdef":
+                ende += 1
+            hexa = wert[i + 1:ende]
+            if ende < len(wert) and (wert[ende].isalnum() or wert[ende] in "_-"):
                 return False
             return len(hexa) in (3, 6) or (len(hexa) == 4 and hexa[3] == "f") or (len(hexa) == 8 and hexa[6:] == "ff")
-        funktion = _FUNKTION.match(token)
-        if funktion:
-            name, innen = funktion.group(1), funktion.group(2).strip()
-            if name in ("rgb", "rgba", "hsl", "hsla"):
-                if "/" in innen:
-                    alpha = innen.split("/", 1)[1].strip()
-                else:
-                    felder = [f for f in re.split(r"\s*,\s*", innen)] if "," in innen else []
-                    alpha = felder[3] if len(felder) > 3 else ""
-                return alpha == "" or _alpha_eins(alpha)
-            if name == "var" and tiefe < 4:
-                kopf = innen.split(",", 1)[0].strip()
-                if kopf in variablen:
-                    return _farbe_deckend(variablen[kopf], variablen, tiefe + 1)
-            return False
-        if token in _KEIN_FARBWORT:
-            if token in ("transparent", "inherit", "initial", "unset", "revert", "currentcolor", "none"):
+        treffer = _WORT.match(wert, i)
+        if treffer:
+            name = treffer.group(0)
+            ende = treffer.end()
+            if ende < len(wert) and wert[ende] == "(":
+                zu = _klammer_ende(wert, ende)
+                if zu < 0:
+                    return False
+                innen = wert[ende + 1:zu].strip()
+                if name in _BILD_FUNKTIONEN:
+                    i = zu + 1
+                    continue
+                if name in ("rgb", "rgba", "hsl", "hsla"):
+                    return _farbfunktion_deckend(name, innen)
+                if name == "var" and tiefe < 4:
+                    kopf = _teilen(innen, ",")[0].strip()
+                    return kopf in variablen and _farbe_deckend(variablen[kopf], variablen, tiefe + 1)
                 return False
-            continue
-        return True
+            if name in _NICHT_DECKEND:
+                return False
+            if name in _FARBNAMEN:
+                return True
+            if name in _KEIN_FARBWORT:
+                i = ende
+                continue
+            return False
+        zahl = _ZAHL.match(wert, i)
+        i = zahl.end() if zahl else i + 1
     return False
+
+
+def _regeln(css: str) -> List[Tuple[str, str]]:
+    """(Selektorliste, Deklarationen) jeder Regel ohne weitere Klammern darin; linear in der Laenge."""
+    regeln: List[Tuple[str, str]] = []
+    letzte = 0          # Ende der letzten Klammer
+    offen = -1          # Position der zuletzt geoeffneten Klammer, solange noch kein Block dazwischen kam
+    selektor = ""
+    for treffer in _KLAMMER.finditer(css):
+        if treffer.group(0) == "{":
+            selektor, offen, letzte = css[letzte:treffer.start()], treffer.start(), treffer.end()
+        else:
+            if offen >= 0:
+                regeln.append((selektor, css[offen + 1:treffer.start()]))
+            offen, letzte = -1, treffer.end()
+    return regeln
 
 
 def _hintergrund_deckend(text: str) -> bool:
@@ -321,7 +416,7 @@ def _hintergrund_deckend(text: str) -> bool:
     stand = {"html": False, "body": False}
 
     def anwenden(elemente: List[str], deklarationen: str) -> None:
-        for deklaration in deklarationen.split(";"):
+        for deklaration in _teilen(deklarationen, ";"):
             eigenschaft, _, wert = deklaration.partition(":")
             if eigenschaft.strip().lower() in ("background", "background-color"):
                 deckend = _farbe_deckend(wert, variablen)
@@ -329,7 +424,7 @@ def _hintergrund_deckend(text: str) -> bool:
                     stand[element] = deckend
 
     for block in bloecke:
-        for selektoren, deklarationen in _REGEL.findall(block):
+        for selektoren, deklarationen in _regeln(block):
             elemente = [s.strip().lower() for s in selektoren.split(",") if s.strip().lower() in ("html", "body")]
             if elemente:
                 anwenden(elemente, deklarationen)
@@ -364,7 +459,7 @@ def seite_pruefen(ziel: Path) -> List[str]:
             if titel is None or not titel.group(1).strip():
                 gruende.append("public/index.html hat keinen Titel (title ist nötig und darf nicht leer sein).")
             if not _hintergrund_deckend(text):
-                gruende.append("Die Seite setzt keinen deckenden Hintergrund auf html oder body.")
+                gruende.append("Die Seite setzt keinen deckenden Hintergrund auf html oder body (erlaubt: Hex, rgb/rgba, hsl/hsla oder ein CSS-Farbname).")
     oeffentlich = ziel / "public"
     if oeffentlich.is_dir():
         for datei in sorted(oeffentlich.rglob("*")):
