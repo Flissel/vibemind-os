@@ -36,15 +36,27 @@ def tabelle(*jobs: Tuple[str, str, str], folge: Optional[str] = None) -> str:
     return "\n".join(zeilen) + "\n"
 
 
+UNBEKANNT_JSON = (1, "", "error: unknown option '--json'")
+FEHLT = (1, "", "Error response from daemon: No such container: x")
+
+
 class Laeufer:
-    def __init__(self, antworten: dict) -> None:
+    """``antworten``: Tabellen-Ausgabe je Container (der JSON-Aufruf bekommt dann "unknown option", wie bei einer
+    CLI ohne ``--json``); ``json_antworten``: Antwort auf den JSON-Aufruf je Container."""
+
+    def __init__(self, antworten: dict, json_antworten: Optional[dict] = None) -> None:
         self.antworten = antworten
+        self.json_antworten = json_antworten or {}
         self.aufrufe: List[List[str]] = []
 
     def __call__(self, cmd: Sequence[str]) -> Tuple[int, str, str]:
         self.aufrufe.append(list(cmd))
         container = cmd[cmd.index("exec") + 1]
-        return self.antworten.get(container, (1, "", "Error response from daemon: No such container: x"))
+        if "--json" in cmd:
+            if container in self.json_antworten:
+                return self.json_antworten[container]
+            return UNBEKANNT_JSON if container in self.antworten else FEHLT
+        return self.antworten.get(container, FEHLT)
 
 
 class Melder:
@@ -69,8 +81,8 @@ def _erlaubt_datei(tmp_path: Path) -> None:
 
 
 def _lauf(antworten: dict, container: Sequence[str], melder: Optional[Melder] = None,
-          env: Optional[dict] = None) -> Tuple[int, Laeufer]:
-    lf = Laeufer(antworten)
+          env: Optional[dict] = None, json_antworten: Optional[dict] = None) -> Tuple[int, Laeufer]:
+    lf = Laeufer(antworten, json_antworten)
     code = w.main(["--container", ",".join(container), "--erlaubt", _PFAD["erlaubt"]], laeufer=lf, melder=melder,
                   env=env or {})
     return code, lf
@@ -147,12 +159,28 @@ def test_rueckfall_ohne_feste_spalten() -> None:
 
 def test_erlaubt_nur_im_eigenen_container_und_mit_kuerzung() -> None:
     assert w.ist_erlaubt("laden-a-claw", "auftrag-eins", ERLAUBT)
-    assert w.ist_erlaubt("laden-a-claw", "auftrag-zw...", ERLAUBT)
+    assert w.ist_erlaubt("laden-a-claw", "auftrag-zw...", ERLAUBT, gekuerzt_moeglich=True)
     assert w.ist_erlaubt("laden-a-claw", "tages-digest", ERLAUBT)
     assert not w.ist_erlaubt("laden-b-claw", "auftrag-eins", ERLAUBT)
     assert not w.ist_erlaubt("coding-claw", "tages-digest", ERLAUBT)
-    assert not w.ist_erlaubt("laden-a-claw", "Memory Dreaming Promo...", ERLAUBT)
-    assert not w.ist_erlaubt("laden-a-claw", "...", ERLAUBT)
+    assert not w.ist_erlaubt("laden-a-claw", "Memory Dreaming Promo...", ERLAUBT, gekuerzt_moeglich=True)
+    assert not w.ist_erlaubt("laden-a-claw", "...", ERLAUBT, gekuerzt_moeglich=True)
+
+
+def test_voller_name_nur_exakt() -> None:
+    assert not w.ist_erlaubt("laden-a-claw", "auftrag-eins-neu", ERLAUBT)
+    assert not w.ist_erlaubt("laden-a-claw", "auftrag-eins-neu", ERLAUBT, gekuerzt_moeglich=True)
+    assert not w.ist_erlaubt("laden-a-claw", "auftrag", ERLAUBT)
+    # ohne Tabelle (JSON) ist "..." Teil des Namens und keine Kuerzung
+    assert not w.ist_erlaubt("laden-a-claw", "auftrag-zw...", ERLAUBT)
+
+
+def test_gekuerzt_nur_eindeutig() -> None:
+    assert w.einordnen("laden-a-claw", "auftrag-zw...", ERLAUBT, gekuerzt_moeglich=True) == w.HINWEIS_GEKUERZT
+    assert w.einordnen("laden-a-claw", "bericht-fr…", ERLAUBT, gekuerzt_moeglich=True) == w.HINWEIS_GEKUERZT
+    # "auftrag-..." passt auf zwei Eintraege -> nicht eindeutig -> Befund
+    assert w.einordnen("laden-a-claw", "auftrag-...", ERLAUBT, gekuerzt_moeglich=True) is None
+    assert w.einordnen("laden-a-claw", "auftrag-eins", ERLAUBT) == ""
 
 
 def test_beispiel_datei_im_repo_ist_lesbar() -> None:
@@ -197,8 +225,8 @@ def test_gekuerzter_unbekannter_name_ist_befund() -> None:
     m = Melder()
     code, _ = _lauf({"laden-a-claw": (0, tabelle(("bericht-frueh-zusatz-mit-sehr-langem-namen", "every 1h",
                                                          "ok")), "")}, ["laden-a-claw"], m)
-    # "bericht-frueh-zusatz-mit..." beginnt mit dem erlaubten Namen -> per Anfang erlaubt (bewusst so)
-    assert code == 0
+    # "bericht-frueh-zusatz-..." beginnt zwar mit einem erlaubten Namen, ist aber kein Anfang eines Eintrags
+    assert code == 1 and "bericht-frueh-zusatz-... | every 1h | ok (gekuerzt)" in m.texte[-1]
     code, _ = _lauf({"laden-a-claw": (0, tabelle(("Proactive check (app-tester)", "every 30m", "ok")), "")},
                     ["laden-a-claw"], m)
     assert code == 1 and "Proactive check (app-..." in m.texte[-1]
@@ -274,10 +302,13 @@ def test_melder_scheitert_ist_fehler() -> None:
 # --- Befehle und Konfiguration ----------------------------------------------------------------------------
 
 def test_befehl_lokal_und_per_ssh() -> None:
-    assert w.befehl("coding-claw") == ["docker", "exec", "coding-claw", "openclaw", "cron", "list", "--all"]
+    assert w.befehl("coding-claw") == ["docker", "exec", "coding-claw", "openclaw", "cron", "list", "--all",
+                                       "--json"]
+    assert w.befehl("coding-claw", als_json=False) == ["docker", "exec", "coding-claw", "openclaw", "cron", "list",
+                                                       "--all"]
     assert w.befehl("coding-claw", "beispiel-vm") == [
         "ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=15", "beispiel-vm",
-        "docker", "exec", "coding-claw", "openclaw", "cron", "list", "--all"]
+        "docker", "exec", "coding-claw", "openclaw", "cron", "list", "--all", "--json"]
     for boese in ("a;rm -rf /", "-x", "a b"):
         with pytest.raises(ValueError):
             w.befehl(boese)
@@ -286,7 +317,7 @@ def test_befehl_lokal_und_per_ssh() -> None:
 
 
 def test_ssh_und_container_aus_umgebung() -> None:
-    lf = Laeufer({"eins": (0, tabelle(), ""), "zwei": (0, tabelle(), "")})
+    lf = Laeufer({}, {"eins": (0, json.dumps({"jobs": []}), ""), "zwei": (0, "[]", "")})
     code = w.main([], laeufer=lf, melder=Melder(), env={w.VAR_SSH: "beispiel-vm", w.VAR_CONTAINER: "eins, zwei",
                                                         w.VAR_ERLAUBT: _PFAD["erlaubt"]})
     assert code == 0
@@ -313,3 +344,140 @@ def test_falscher_aufruf_ist_fehler() -> None:
     lf = Laeufer({})
     assert w.main(["--container", "a;b", "--erlaubt", _PFAD["erlaubt"]], laeufer=lf, melder=Melder(), env={}) == 2
     assert lf.aufrufe == []
+
+
+# --- Gehaertet: Erlaubt-Liste exakt, JSON zuerst, Tabelle streng -----------------------------------------
+
+def _job(name: str, enabled: object = True, **mehr: object) -> dict:
+    job = {"id": str(uuid.uuid4()), "agentId": "beispiel", "name": name, "enabled": enabled,
+           "schedule": {"kind": "cron", "expr": "0 3 * * *", "tz": "UTC"},
+           "payload": {"text": "geheimer-auftragstext"}, "delivery": {"to": "geheim-ziel"},
+           "state": {"lastError": "geheimer-fehler"}}
+    if "status" not in mehr:
+        job["status"] = "ok" if enabled is True else "disabled"
+    job.update(mehr)
+    return job
+
+
+def _objekt(*jobs: dict, **mehr: object) -> str:
+    roh = {"jobs": list(jobs), "snapshotRevision": 7, "total": len(jobs), "offset": 0, "limit": 50,
+           "hasMore": False, "nextOffset": None, "deliveryPreviews": {}}
+    roh.update(mehr)
+    return json.dumps(roh)
+
+
+def test_aehnlicher_voller_name_ist_befund() -> None:
+    m = Melder()
+    code, _ = _lauf({"laden-a-claw": (0, tabelle(("auftrag-eins-neu", "every 15m", "ok")), "")},
+                    ["laden-a-claw"], m)
+    assert code == 1 and "laden-a-claw: auftrag-eins-neu | every 15m | ok" in m.texte[0]
+    m2 = Melder()
+    code, _ = _lauf({}, ["laden-a-claw"], m2,
+                    json_antworten={"laden-a-claw": (0, _objekt(_job("auftrag-eins-neu")), "")})
+    assert code == 1 and "laden-a-claw: auftrag-eins-neu" in m2.texte[0]
+
+
+def test_gekuerzt_eindeutig_erlaubt_mit_hinweis(capsys: pytest.CaptureFixture[str]) -> None:
+    m = Melder()
+    # gleich lang ersetzt, damit die Spalten stehen bleiben; "bericht-fr..." passt nur auf "bericht-frueh"
+    text = tabelle(("bericht-frueh", "every 1h", "ok")).replace("bericht-frueh", "bericht-fr...")
+    code, _ = _lauf({"laden-a-claw": (0, text, "")}, ["laden-a-claw"], m)
+    assert code == 0 and m.texte == []
+    assert "laden-a-claw: bericht-fr... | every 1h | ok (gekuerzt) -> erlaubt" in capsys.readouterr().out
+
+
+def test_gekuerzt_mehrdeutig_ist_befund() -> None:
+    m = Melder()
+    text = tabelle(("auftrag-xyz", "every 1h", "ok")).replace("auftrag-xyz", "auftrag-...")
+    code, _ = _lauf({"laden-a-claw": (0, text, "")}, ["laden-a-claw"], m)
+    assert code == 1 and "laden-a-claw: auftrag-... | every 1h | ok (gekuerzt)" in m.texte[0]
+
+
+def test_json_objekt_aktiv_nicht_erlaubt_und_abgeschaltet(capsys: pytest.CaptureFixture[str]) -> None:
+    m = Melder()
+    ausgabe = _objekt(_job("auftrag-eins"), _job("Neue Automation"), _job("Alte Automation", False))
+    code, lf = _lauf({}, ["laden-a-claw"], m, json_antworten={"laden-a-claw": (0, ausgabe, "")})
+    assert code == 1 and len(m.texte) == 1 and len(lf.aufrufe) == 1
+    text = m.texte[0] + capsys.readouterr().out
+    assert "laden-a-claw: Neue Automation | cron 0 3 * * * | ok" in m.texte[0]
+    assert "Alte Automation" not in m.texte[0] and "auftrag-eins" not in m.texte[0]
+    for geheim in ("geheimer-auftragstext", "geheim-ziel", "geheimer-fehler", "UTC", "agentId", "{"):
+        assert geheim not in text
+    assert not re.search(r"[0-9a-f]{8}-[0-9a-f]{4}-", text)
+
+
+def test_json_abgeschaltet_ist_kein_befund() -> None:
+    m = Melder()
+    code, _ = _lauf({}, ["laden-b-claw"], m,
+                    json_antworten={"laden-b-claw": (0, _objekt(_job("Neue Automation", False)), "")})
+    assert code == 0 and m.texte == []
+
+
+def test_json_blanke_liste() -> None:
+    jobs = w.lesen_json(json.dumps([_job("eins", schedule={"kind": "every", "every": "30m"}),
+                                    _job("zwei", False, schedule=None)]))
+    assert [(a.name, a.zeitplan, a.aktiv) for a in jobs] == [("eins", "every 30m", True), ("zwei", "?", False)]
+    assert w.lesen_json("[]") == []
+
+
+@pytest.mark.parametrize("ausgabe", [
+    json.dumps({"jobs": [{"name": "ohne-enabled", "status": "ok"}], "total": 1}),
+    json.dumps([{"name": "x", "enabled": "true"}]),
+    json.dumps([{"enabled": True}]),
+    json.dumps([{"name": "x\nzweite Zeile", "enabled": True}]),
+    _objekt(_job("widerspruch", True, status="disabled")),
+    _objekt(_job("widerspruch", True, status="paused")),
+    _objekt(_job("eins"), hasMore=True),
+    _objekt(_job("eins"), total=2),
+    _objekt(_job("eins"), offset=50),
+    json.dumps({"keine": "jobs"}),
+    "{nicht json",
+    "",
+    "ID  Name  Status\n",
+])
+def test_json_unklar_ist_fehler(ausgabe: str) -> None:
+    with pytest.raises(w.LeseFehler):
+        w.lesen_json(ausgabe)
+    m = Melder()
+    code, lf = _lauf({}, ["laden-a-claw"], m, json_antworten={"laden-a-claw": (0, ausgabe, "")})
+    assert code == 2 and "laden-a-claw: fehler - Ausgabe unlesbar" in m.texte[0] and len(lf.aufrufe) == 1
+
+
+def test_unbekannte_option_faellt_auf_tabelle_zurueck() -> None:
+    m = Melder()
+    code, lf = _lauf({"laden-b-claw": (0, tabelle(("Neue Automation", "every 1h", "ok")), "")}, ["laden-b-claw"], m)
+    assert code == 1 and "laden-b-claw: Neue Automation" in m.texte[0]
+    assert ["--json" in c for c in lf.aufrufe] == [True, False]
+
+
+def test_anderer_json_fehler_faellt_nicht_zurueck() -> None:
+    m = Melder()
+    code, lf = _lauf({"laden-b-claw": (0, tabelle(), "")}, ["laden-b-claw"], m,
+                     json_antworten={"laden-b-claw": (1, "", "openclaw: gateway nicht erreichbar")})
+    assert code == 2 and "Auslesen gescheitert (Exit 1)" in m.texte[0] and len(lf.aufrufe) == 1
+
+
+def test_ueberlaufende_zelle_nie_still_erlaubt() -> None:
+    kopf = tabelle().splitlines()[0]
+    zeilen = tabelle(("auftrag-eins", "every 1h", "ok"), ("Nachtlauf", "every 2h", "ok")).splitlines()[1:]
+    # zweite Zeile: Name laeuft ueber seine Spalte -> feste Spalten fuer die GANZE Tabelle verworfen
+    lang = zeilen[1][:62] + "Nachtlauf-mit-ueberlangem-Namen" + zeilen[1][71:]
+    jobs = w.lesen(kopf + "\n" + zeilen[0] + "\n" + lang + "\n")
+    assert [a.name for a in jobs] == ["auftrag-eins", "Nachtlauf-mit-ueberlangem-Namen"]
+    # klebt die Zelle zusaetzlich an der naechsten, passt keine Leseart -> Fehler, keine Entwarnung
+    klebt = zeilen[1][:62] + "Nachtlauf-mit-ueberlangem-Namen-und-mehr " + zeilen[1][87:]
+    with pytest.raises(w.LeseFehler):
+        w.lesen(kopf + "\n" + zeilen[0] + "\n" + klebt + "\n")
+    m = Melder()
+    code, _ = _lauf({"laden-a-claw": (0, kopf + "\n" + klebt + "\n", "")}, ["laden-a-claw"], m)
+    assert code == 2 and "Ausgabe unlesbar" in m.texte[0]
+
+
+@pytest.mark.parametrize("status", ["disabled-soon", "okay", "pausiert", "unbekannt"])
+def test_unbekannter_status_ist_fehler(status: str) -> None:
+    with pytest.raises(w.LeseFehler):
+        w.lesen(tabelle(("Nachtlauf", "every 1h", status)))
+    kopf = "ID  Declaration  Name  Schedule  Next  Last  Status  Target  Delivery  Agent ID  Owner  Model"
+    zeile = f"{uuid.uuid4()}  -  Nachtlauf  every 1h  in 3d  -  {status}  isolated  announce  beispiel  -  -"
+    with pytest.raises(w.LeseFehler):
+        w.lesen(kopf + "\n" + zeile + "\n")

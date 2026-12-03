@@ -3,16 +3,33 @@
 ## Zweck
 
 Ein Update von OpenClaw kann still eigene Automationen ("cron"-Jobs) anlegen, die ohne Freigabe ein
-bezahltes Modell aufrufen. Der Waechter liest in jedem OpenClaw-Container `openclaw cron list --all` und
-meldet jede **aktive** Automation, die fuer diesen Container nicht auf der Erlaubt-Liste steht. Ebenso
+bezahltes Modell aufrufen. Der Waechter liest in jedem OpenClaw-Container `openclaw cron list --all --json`
+und meldet jede **aktive** Automation, die fuer diesen Container nicht auf der Erlaubt-Liste steht. Ebenso
 gemeldet werden: Container fehlt oder laeuft nicht ("nicht erreichbar"), Aufruf gescheitert, Ausgabe
 unlesbar. Das gilt nie als "alles in Ordnung".
 
-Aktiv ist eine Automation, solange ihr Status nicht `disabled` oder `paused` ist.
+Grundsatz: **im Zweifel Fehler** (fail closed). Was der Waechter nicht sicher versteht, ist Exit `2`, nie
+eine Entwarnung.
+
+## Lesen
+
+- **JSON zuerst:** Objekt mit `jobs` (wie in OpenClaw 2026.12.1) oder blanke Liste. Jeder Job braucht einen
+  Text `name` und `enabled` als `true`/`false`; aktiv ist er genau dann, wenn `enabled` wahr ist. Fehler
+  (Exit `2`) bei: ungueltigem JSON, fehlendem `name`/`enabled`, `enabled: true` mit Status `disabled` oder
+  `paused`, `hasMore: true`, `total` ungleich Zahl der Jobs, `offset` ungleich 0. Seiten werden nicht
+  erraten. Vom Zeitplan wird nur eine kurze Angabe gezeigt (`kind`, `expr` oder `every`, sonst `?`);
+  Payload, Delivery und State werden nie ausgegeben.
+- **Tabelle nur als Rueckfall:** wenn die CLI `--json` nicht kennt ("unknown option"), wird
+  `cron list --all` gelesen; jeder andere Fehler bleibt ein Fehler. Feste Spalten gelten nur, wenn jede
+  Zeile sauber in die Grenzen des Kopfes passt; sonst Trennung an 2+ Leerzeichen mit genau passender
+  Zellenzahl; sonst Fehler. Der Status muss aus einer festen Menge stammen (`ok`, `disabled`, `paused`,
+  `error`, `running`, `idle`, `skipped`, `never`); unbekannte Werte sind ein Fehler. Inaktiv sind nur
+  `disabled` und `paused`.
 
 ## Nur lesen
 
-- Schaltet nichts ab und aendert nichts; der einzige Befehl im Container ist `openclaw cron list --all`.
+- Schaltet nichts ab und aendert nichts; die einzigen Befehle im Container sind
+  `openclaw cron list --all --json` und (Rueckfall) `openclaw cron list --all`.
 - Ruft kein Modell.
 - Ausgabe und Meldung enthalten nur Containername, Name, Zeitplan und Status. Keine IDs, keine Config,
   keine Fehlertexte aus dem Container oder vom Melder (die koennten Zugangsdaten enthalten).
@@ -55,9 +72,12 @@ Einen Zeitplan (Aufgabenplanung, cron) richtet der Waechter nicht selbst ein; da
 ## Erlaubt-Liste
 
 Vorlage: `erlaubt.beispiel.json` (erfundene Namen). Die echte Liste liegt ausserhalb des Repos und wird per
-`--erlaubt` oder `CODING_WAECHTER_ERLAUBT` angegeben. Aufbau: je Container eine Liste von Namen. Ein Name gilt als erlaubt, wenn er mit einem Eintrag
-beginnt; bei gekuerzten Namen (`...` am Ende) auch, wenn ein Eintrag mit dem sichtbaren Teil beginnt. Die
-Liste gilt nur fuer den genannten Container - derselbe Name in einem anderen Container wird gemeldet.
+`--erlaubt` oder `CODING_WAECHTER_ERLAUBT` angegeben. Aufbau: je Container eine Liste von Namen. Ein Name
+gilt nur als erlaubt, wenn er **genau** einem Eintrag entspricht (`auftrag-eins-neu` ist also nicht durch
+`auftrag-eins` erlaubt). Nur in der Tabelle koennen Namen gekuerzt sein (`...` am Ende): ein solcher Name
+zaehlt als erlaubt, wenn der sichtbare Teil Anfang von genau **einem** Eintrag dieses Containers ist; die
+Zeile traegt dann den Hinweis `(gekuerzt)`. Passt er auf keinen oder mehrere Eintraege, ist es ein Befund.
+Die Liste gilt nur fuer den genannten Container - derselbe Name in einem anderen Container wird gemeldet.
 Schluessel mit `_` am Anfang sind Hinweise und werden ignoriert.
 
 ## Exit-Codes

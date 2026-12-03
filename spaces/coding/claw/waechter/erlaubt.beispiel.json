@@ -1,4 +1,4 @@
 {
-  "_hinweis": "Vorlage mit erfundenen Namen. Echte Liste ausserhalb des Repos ablegen und per CODING_WAECHTER_ERLAUBT oder --erlaubt angeben. Je Container die erlaubten Automationen (Name oder Anfang des Namens); alles andere, was aktiv ist, wird gemeldet.",
+  "_hinweis": "Vorlage mit erfundenen Namen. Echte Liste ausserhalb des Repos ablegen und per CODING_WAECHTER_ERLAUBT oder --erlaubt angeben. Je Container die erlaubten Automationen mit genauem Namen (kein Vergleich per Anfang); alles andere, was aktiv ist, wird gemeldet.",
   "laden-a-claw": ["auftrag-eins", "auftrag-zwei"]
 }
