@@ -35,6 +35,8 @@ from spaces.coding import (custom_ablage, custom_gitea, custom_laufzeit, gehirn_
 _log = logging.getLogger(__name__)
 
 GRUND_AUS = "Eigene Spaces sind noch nicht eingeschaltet."
+GRUND_AGENT_GEAENDERT = ("Die Beschreibung des Agenten hat sich geändert. "
+                         "Bitte die Seite neu laden und noch einmal bestätigen.")
 GRUND_ADRESSE = "Die Adresse der VM für eigene Spaces ist nicht eingestellt."
 GRUND_LESEN = "Die Liste der eigenen Spaces ist gerade nicht lesbar."
 GRUND_ZIEL = "Der Auftrag hat keinen Zielordner."
@@ -478,11 +480,15 @@ def _faden_starten(kennung: str, marke: object, ziel: Callable[[], None], schlie
     _faeden[kennung] = faden_
 
 
-def befoerdern(auftrag_id: str, *, im_hintergrund: bool = True, schritte: Optional[Schritte] = None) -> Dict[str, Any]:
+def befoerdern(auftrag_id: str, *, im_hintergrund: bool = True, schritte: Optional[Schritte] = None,
+               agent_fingerabdruck: Optional[str] = None) -> Dict[str, Any]:
     """Prueft alles, belegt den Platz (``wird_befoerdert``), startet den Ablauf und liefert den Eintrag.
 
     Laeuft die Kennung schon, ist es eine neue Fassung: der Eintrag bleibt ``laeuft`` (mit der alten Marke und
-    Adresse), nur das Feld ``neue_fassung`` zeigt die Arbeit."""
+    Adresse), nur das Feld ``neue_fassung`` zeigt die Arbeit.
+
+    Gibt es eine Agenten-Datei, gilt nur die Fassung, die der Mensch gesehen hat: ``agent_fingerabdruck`` muss
+    zu ihr passen (sonst ``CustomFehler``, bevor etwas beginnt)."""
     schritte = schritte or Schritte()
     if not custom_ablage.an():
         raise CustomFehler(GRUND_AUS)
@@ -512,6 +518,9 @@ def befoerdern(auftrag_id: str, *, im_hintergrund: bool = True, schritte: Option
     adresse = _adresse()
     if adresse is None:
         raise CustomFehler(GRUND_ADRESSE)
+    aktuell = space_form.agent_fingerabdruck(ziel)
+    if aktuell is not None and agent_fingerabdruck != aktuell:
+        raise CustomFehler(GRUND_AGENT_GEAENDERT)
     kennung = str(sicht["space_kennung"])
     titel = str(sicht.get("titel") or kennung)
     with _sperre:

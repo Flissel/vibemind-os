@@ -761,7 +761,7 @@ def test_befoerdern_ueber_die_seite_gibt_202_und_ruft_den_ablauf(laufend: Tuple[
     monkeypatch.setenv("CODING_CUSTOM_AN", "1")
     gerufen: List[str] = []
     monkeypatch.setattr(dienst.custom_space, "befoerdern",
-                        lambda auftrag: gerufen.append(auftrag) or {"kennung": "notizen", "zustand": "wird_befoerdert"})
+                        lambda auftrag, **kw: gerufen.append(auftrag) or {"kennung": "notizen", "zustand": "wird_befoerdert"})
     status, _, koerper = _frage(url + "/seite/custom/befoerdern", {"auftrag": "c-dienst-0009"}, _seite(url))
     assert status == 202 and gerufen == ["c-dienst-0009"] and json.loads(koerper)["zustand"] == "wird_befoerdert"
 
@@ -779,7 +779,7 @@ def test_entfernen_ueber_die_seite_gibt_202_und_ruft_den_ablauf(laufend: Tuple[s
 def test_befoerdern_ohne_seitenkopf_wird_abgelehnt(laufend: Tuple[str, dienst.Aufsicht],
                                                     monkeypatch: pytest.MonkeyPatch) -> None:
     url, _ = laufend
-    monkeypatch.setattr(dienst.custom_space, "befoerdern", lambda auftrag: pytest.fail("darf nicht laufen"))
+    monkeypatch.setattr(dienst.custom_space, "befoerdern", lambda auftrag, **kw: pytest.fail("darf nicht laufen"))
     assert _frage(url + "/seite/custom/befoerdern", {"auftrag": "c-dienst-0009"})[0] == 403
 
 
@@ -791,7 +791,7 @@ def test_unerwarteter_fehler_auf_den_custom_wegen_ist_ein_satz(laufend: Tuple[st
                                                                weg: str, angaben: Dict[str, Any], name: str) -> None:
     url, _ = laufend
 
-    def kaputt(_wert: str) -> Dict[str, Any]:
+    def kaputt(_wert: str, **_kw: Any) -> Dict[str, Any]:
         raise KeyError("geheim-123")
 
     monkeypatch.setattr(dienst.custom_space, name, kaputt)
@@ -1015,3 +1015,51 @@ def test_api_nachholen_nur_mit_schluessel_und_mit_klarer_ablehnung(laufend: Tupl
     monkeypatch.setattr(aufsicht, "nachholen", lehnt_ab)
     status, _, roh = _frage(weg, {"auftrag": "c-x"}, {dienst.KOPF_SCHLUESSEL: SCHLUESSEL})
     assert status == 400 and "beschaeftigt" in json.loads(roh)["error"]
+
+
+def _space_auftrag(auftrag_id: str, mit_agent: bool) -> str:
+    kennung = _engine_auftrag(auftrag_id=auftrag_id, abnahme=GRUEN_URTEIL, form="space", space_kennung="notizen",
+                              pruefung={"zustand": "fertig_zum_testen", "runde": 1, "runden": [], "satz": ""})
+    if mit_agent:
+        out = pipeline.arbeitswurzel() / auftrag_id / "out"
+        (out / "space.vertrag.json").write_text(json.dumps({
+            "id": "notizen", "description": "Notizen", "prefixes": ["custom.notizen."],
+            "capabilities": [
+                {"name": "custom.notizen.liste", "writes": False, "methode": "GET", "pfad": "/api/notizen"},
+                {"name": "custom.notizen.anlegen", "writes": True, "methode": "POST", "pfad": "/api/notizen"}]}),
+            encoding="utf-8")
+        (out / "space.agent.json").write_text(json.dumps({"name": "Notizen", "auftrag": "Hilft bei Notizen."}),
+                                              encoding="utf-8")
+    return kennung
+
+
+def test_custom_stand_hat_agent_vorschau_und_fingerabdruck(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("CODING_CUSTOM_AN", "1")
+    mit = _space_auftrag("c-dienst-0020", True)
+    sicht = pipeline.stand(mit)
+    assert sicht["agent_vorschau"] == {"name": "Notizen", "auftrag": "Hilft bei Notizen.", "werkzeuge": [
+        {"name": "liste", "schreibt": False}, {"name": "anlegen", "schreibt": True}]}
+    ziel = pipeline.arbeitswurzel() / "c-dienst-0020" / "out"
+    assert sicht["agent_fingerabdruck"] == dienst.custom_space.space_form.agent_fingerabdruck(ziel)
+    ohne = pipeline.stand(_space_auftrag("c-dienst-0021", False))
+    assert ohne["agent_vorschau"] is None and ohne["agent_fingerabdruck"] is None
+    assert "agent_vorschau" not in pipeline.stand(_engine_auftrag(auftrag_id="c-dienst-0022", abnahme=GRUEN_URTEIL))
+
+
+def test_befoerdern_reicht_den_fingerabdruck_durch(laufend: Tuple[str, dienst.Aufsicht],
+                                                   monkeypatch: pytest.MonkeyPatch) -> None:
+    url, _ = laufend
+    monkeypatch.setenv("CODING_CUSTOM_AN", "1")
+    gerufen: List[Any] = []
+    monkeypatch.setattr(dienst.custom_space, "befoerdern",
+                        lambda auftrag, **kw: gerufen.append((auftrag, kw.get("agent_fingerabdruck"))) or {"kennung": "n"})
+    _frage(url + "/seite/custom/befoerdern", {"auftrag": "a", "agent_fingerabdruck": "ab12"}, _seite(url))
+    _frage(url + "/seite/custom/befoerdern", {"auftrag": "b", "agent_fingerabdruck": 5}, _seite(url))
+    _frage(url + "/seite/custom/befoerdern", {"auftrag": "c"}, _seite(url))
+    assert gerufen == [("a", "ab12"), ("b", None), ("c", None)]
+
+
+def test_seite_bestaetigt_die_agenten_beschreibung() -> None:
+    skript = (Path(dienst.__file__).parent / "seite" / "seite.js").read_text(encoding="utf-8")
+    assert "agent_fingerabdruck" in skript and '" (schreibt)"' in skript
+    assert "anbindung.satz" in skript and "Gehirn: frei" in skript and "Gehirn: nicht frei (" in skript

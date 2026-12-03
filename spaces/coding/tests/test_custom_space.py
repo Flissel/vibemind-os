@@ -1034,9 +1034,15 @@ def _mit_agent(auftrag: str) -> None:
     _agent_schreiben()
 
 
+def _befoerdern(auftrag: str, schritte: _Schritte) -> Dict[str, Any]:
+    """Befoerdert mit der Fassung der Agenten-Datei, die der Mensch gerade gesehen hat."""
+    return custom_space.befoerdern(auftrag, im_hintergrund=False, schritte=schritte,
+                                   agent_fingerabdruck=space_form.agent_fingerabdruck(_ziel(auftrag)))
+
+
 def test_befoerdern_bindet_an_und_nimmt_ins_gehirn(auftrag, schritte) -> None:
     _mit_agent(auftrag)
-    eintrag = custom_space.befoerdern(auftrag, im_hintergrund=False, schritte=schritte)
+    eintrag = _befoerdern(auftrag, schritte)
     assert schritte.reihe == ["anbinden", "gehirn_aufnehmen"]
     kennung, titel, url, vorschau = schritte.argumente["anbinden"]
     assert (kennung, url) == ("notizen", "http://100.64.0.1:6201/mcp")
@@ -1058,7 +1064,7 @@ def test_befoerdern_openfang_fehlt_space_laeuft_mit_satz(auftrag, schritte) -> N
     from spaces.coding import openfang_anbindung
     _mit_agent(auftrag)
     schritte.anbinden_fehler = openfang_anbindung.AnbindungFehler("OpenFang ist nicht erreichbar.")
-    eintrag = custom_space.befoerdern(auftrag, im_hintergrund=False, schritte=schritte)
+    eintrag = _befoerdern(auftrag, schritte)
     assert eintrag["zustand"] == "laeuft" and "entfernen" not in schritte.gesehen
     assert eintrag["anbindung"] == {"openfang": "nicht_angebunden", "satz": "OpenFang ist nicht erreichbar."}
     assert "agent" not in eintrag and "gehirn_stand" not in eintrag
@@ -1068,7 +1074,7 @@ def test_befoerdern_openfang_fehlt_space_laeuft_mit_satz(auftrag, schritte) -> N
 def test_befoerdern_unerwartete_ausnahme_beim_anbinden_laesst_den_space_laufen(auftrag, schritte) -> None:
     _mit_agent(auftrag)
     schritte.anbinden_fehler = KeyError("geheim-wert")
-    eintrag = custom_space.befoerdern(auftrag, im_hintergrund=False, schritte=schritte)
+    eintrag = _befoerdern(auftrag, schritte)
     assert eintrag["zustand"] == "laeuft" and eintrag["anbindung"]["openfang"] == "nicht_angebunden"
     assert "geheim-wert" not in eintrag["anbindung"]["satz"] and "KeyError" in eintrag["anbindung"]["satz"]
     assert "gehirn_aufnehmen" not in schritte.reihe
@@ -1078,7 +1084,7 @@ def test_befoerdern_unerwartete_ausnahme_beim_anbinden_laesst_den_space_laufen(a
                                        lambda: (_vertrag_schreiben(VERTRAG), _agent_schreiben({"name": "x"}))])
 def test_befoerdern_ohne_agent_datei_ohne_anbindung(auftrag, schritte, schreiben) -> None:
     schreiben()
-    eintrag = custom_space.befoerdern(auftrag, im_hintergrund=False, schritte=schritte)
+    eintrag = _befoerdern(auftrag, schritte)
     assert eintrag["zustand"] == "laeuft" and schritte.reihe == []
     assert eintrag["anbindung"] == {"openfang": "nicht_angebunden", "satz": "Keine gültige Agenten-Datei"}
     assert "agent" not in eintrag and "gehirn_stand" not in eintrag
@@ -1087,11 +1093,11 @@ def test_befoerdern_ohne_agent_datei_ohne_anbindung(auftrag, schritte, schreiben
 def test_befoerdern_gehirn_nicht_erreicht_bleibt_laeuft(auftrag, schritte) -> None:
     _mit_agent(auftrag)
     schritte.gehirn_antwort = {"frei": False, "satz": "Gehirn nicht erreicht: keine Antwort."}
-    eintrag = custom_space.befoerdern(auftrag, im_hintergrund=False, schritte=schritte)
+    eintrag = _befoerdern(auftrag, schritte)
     assert eintrag["zustand"] == "laeuft" and eintrag["anbindung"]["openfang"] == "angebunden"
     assert eintrag["gehirn_stand"]["frei"] is False
     schritte.gehirn_ausnahme = True   # selbst eine Ausnahme aus dem Gehirn stoert den Space nicht
-    eintrag = custom_space.befoerdern(auftrag, im_hintergrund=False, schritte=schritte)
+    eintrag = _befoerdern(auftrag, schritte)
     assert eintrag["zustand"] == "laeuft" and eintrag["anbindung"]["openfang"] == "angebunden"
 
 
@@ -1105,7 +1111,7 @@ def test_befoerdern_agent_zu_gross_ohne_agent_und_ohne_gehirn(auftrag, schritte,
         return echt(kennung, **felder)
 
     monkeypatch.setattr(custom_ablage, "setzen", setzen)
-    eintrag = custom_space.befoerdern(auftrag, im_hintergrund=False, schritte=schritte)
+    eintrag = _befoerdern(auftrag, schritte)
     assert eintrag["zustand"] == "laeuft" and "agent" not in eintrag
     assert eintrag["anbindung"] == {"openfang": "nicht_angebunden", "satz": "Agent zu groß für die Liste"}
     assert "gehirn_aufnehmen" not in schritte.reihe
@@ -1113,25 +1119,25 @@ def test_befoerdern_agent_zu_gross_ohne_agent_und_ohne_gehirn(auftrag, schritte,
 
 def test_neue_fassung_ruft_anbinden_erneut(auftrag, schritte) -> None:
     _mit_agent(auftrag)
-    custom_space.befoerdern(auftrag, im_hintergrund=False, schritte=schritte)
-    eintrag = custom_space.befoerdern(auftrag, im_hintergrund=False, schritte=schritte)
+    _befoerdern(auftrag, schritte)
+    eintrag = _befoerdern(auftrag, schritte)
     assert schritte.reihe.count("anbinden") == 2 and "abbinden" not in schritte.reihe
     assert eintrag["anbindung"]["openfang"] == "angebunden"
 
 
 def test_neue_fassung_scheitert_vor_starten_alte_anbindung_bleibt(auftrag, schritte) -> None:
     _mit_agent(auftrag)
-    custom_space.befoerdern(auftrag, im_hintergrund=False, schritte=schritte)
+    _befoerdern(auftrag, schritte)
     schritte.reihe.clear()
     schritte.scheitert = "bauen"
-    eintrag = custom_space.befoerdern(auftrag, im_hintergrund=False, schritte=schritte)
+    eintrag = _befoerdern(auftrag, schritte)
     assert schritte.reihe == [] and eintrag["zustand"] == "laeuft"
     assert eintrag["anbindung"]["openfang"] == "angebunden" and eintrag["agent"]["agent_id"] == "a1b2"
 
 
 def test_entfernen_reihenfolge_gehirn_agent_container(auftrag, schritte) -> None:
     _mit_agent(auftrag)
-    custom_space.befoerdern(auftrag, im_hintergrund=False, schritte=schritte)
+    _befoerdern(auftrag, schritte)
     schritte.reihe.clear()
     custom_space.entfernen("notizen", im_hintergrund=False, schritte=schritte)
     assert schritte.reihe == ["gehirn_entfernen", "abbinden", "entfernen"]
@@ -1141,7 +1147,7 @@ def test_entfernen_reihenfolge_gehirn_agent_container(auftrag, schritte) -> None
 def test_entfernen_abbinden_scheitert_container_weg_eintrag_bleibt_und_haelt_den_platz(auftrag, schritte) -> None:
     from spaces.coding import openfang_anbindung
     _mit_agent(auftrag)
-    custom_space.befoerdern(auftrag, im_hintergrund=False, schritte=schritte)
+    _befoerdern(auftrag, schritte)
     schritte.abbinden_fehler = openfang_anbindung.AnbindungFehler("OpenFang ist nicht erreichbar.")
     schritte.gehirn_entfernen_grund = "Gehirn nicht erreicht: keine Antwort."
     schritte.reihe.clear()
@@ -1161,7 +1167,7 @@ def test_entfernen_abbinden_scheitert_container_weg_eintrag_bleibt_und_haelt_den
 
 def test_entfernen_gehirn_entfernen_wirft_container_weg(auftrag, schritte) -> None:
     _mit_agent(auftrag)
-    custom_space.befoerdern(auftrag, im_hintergrund=False, schritte=schritte)
+    _befoerdern(auftrag, schritte)
     schritte.gehirn_entfernen_ausnahme = True
     schritte.reihe.clear()
     custom_space.entfernen("notizen", im_hintergrund=False, schritte=schritte)
@@ -1171,7 +1177,7 @@ def test_entfernen_gehirn_entfernen_wirft_container_weg(auftrag, schritte) -> No
 
 def test_entfernen_notizen_stehen_im_satz_wenn_der_container_nicht_weggeht(auftrag, schritte) -> None:
     _mit_agent(auftrag)
-    custom_space.befoerdern(auftrag, im_hintergrund=False, schritte=schritte)
+    _befoerdern(auftrag, schritte)
     schritte.gehirn_entfernen_grund = "Gehirn nicht erreicht: keine Antwort."
     schritte.abbinden_fehler = RuntimeError("x")
     schritte.entfernen_scheitert = True
@@ -1182,11 +1188,11 @@ def test_entfernen_notizen_stehen_im_satz_wenn_der_container_nicht_weggeht(auftr
 
 def test_neue_fassung_ohne_gueltigen_agent_loest_die_alte_anbindung(auftrag, schritte) -> None:
     _mit_agent(auftrag)
-    custom_space.befoerdern(auftrag, im_hintergrund=False, schritte=schritte)
+    _befoerdern(auftrag, schritte)
     assert "gehirn_stand" in custom_ablage.eintrag("notizen")
     _agent_schreiben({"name": "x"})
     schritte.reihe.clear()
-    eintrag = custom_space.befoerdern(auftrag, im_hintergrund=False, schritte=schritte)
+    eintrag = _befoerdern(auftrag, schritte)
     assert eintrag["zustand"] == "laeuft" and schritte.reihe == ["gehirn_entfernen", "abbinden"]
     assert "agent" not in eintrag and "gehirn_stand" not in eintrag
     assert eintrag["anbindung"] == {"openfang": "nicht_angebunden", "satz": "Keine gültige Agenten-Datei"}
@@ -1202,7 +1208,7 @@ def test_agent_zu_gross_nach_anbinden_loest_openfang_und_gehirn(auftrag, schritt
         return echt(kennung, **felder)
 
     monkeypatch.setattr(custom_ablage, "setzen", setzen)
-    eintrag = custom_space.befoerdern(auftrag, im_hintergrund=False, schritte=schritte)
+    eintrag = _befoerdern(auftrag, schritte)
     assert schritte.reihe == ["anbinden", "gehirn_entfernen", "abbinden"]
     assert "agent" not in eintrag and "gehirn_stand" not in eintrag and eintrag["zustand"] == "laeuft"
 
@@ -1218,7 +1224,7 @@ def test_agent_eintragen_scheitert_sonst_loest_ebenfalls(auftrag, schritte, monk
 
     monkeypatch.setattr(custom_ablage, "setzen", setzen)
     schritte.abbinden_fehler = RuntimeError("x")   # auch ein Fehler beim Abraeumen stoert den Space nicht
-    eintrag = custom_space.befoerdern(auftrag, im_hintergrund=False, schritte=schritte)
+    eintrag = _befoerdern(auftrag, schritte)
     assert schritte.reihe == ["anbinden", "gehirn_entfernen", "abbinden"] and eintrag["zustand"] == "laeuft"
     assert eintrag["anbindung"]["openfang"] == "nicht_angebunden" and "agent" not in eintrag
 
@@ -1233,6 +1239,39 @@ def test_vertrag_zu_gross_hat_einen_eigenen_satz(auftrag, schritte, monkeypatch)
         return echt(kennung, **felder)
 
     monkeypatch.setattr(custom_ablage, "setzen", setzen)
-    eintrag = custom_space.befoerdern(auftrag, im_hintergrund=False, schritte=schritte)
+    eintrag = _befoerdern(auftrag, schritte)
     assert eintrag["zustand"] == "laeuft" and schritte.reihe == []
     assert eintrag["anbindung"] == {"openfang": "nicht_angebunden", "satz": "Vertrag zu groß für die Liste; ohne Agent"}
+
+
+# ── Die gesehene Fassung der Agenten-Beschreibung ──────────────────────────────────────────
+
+SATZ_GEAENDERT = "Die Beschreibung des Agenten hat sich geändert. Bitte die Seite neu laden und noch einmal bestätigen."
+
+
+def test_befoerdern_fingerabdruck_abweichend_409(auftrag, schritte) -> None:
+    _mit_agent(auftrag)
+    with pytest.raises(custom_space.CustomFehler) as fehler:
+        custom_space.befoerdern(auftrag, im_hintergrund=False, schritte=schritte, agent_fingerabdruck="0" * 64)
+    assert str(fehler.value) == SATZ_GEAENDERT
+    assert schritte.reihe == [] and custom_ablage.eintrag("notizen") is None
+
+
+def test_befoerdern_fingerabdruck_fehlt_bei_agent_datei_409(auftrag, schritte) -> None:
+    _mit_agent(auftrag)
+    with pytest.raises(custom_space.CustomFehler) as fehler:
+        custom_space.befoerdern(auftrag, im_hintergrund=False, schritte=schritte)
+    assert str(fehler.value) == SATZ_GEAENDERT
+    assert schritte.reihe == [] and custom_ablage.eintrag("notizen") is None
+
+
+def test_befoerdern_mit_passendem_fingerabdruck_laeuft(auftrag, schritte) -> None:
+    _mit_agent(auftrag)
+    fp = space_form.agent_fingerabdruck(_ziel(auftrag))
+    eintrag = custom_space.befoerdern(auftrag, im_hintergrund=False, schritte=schritte, agent_fingerabdruck=fp)
+    assert eintrag["zustand"] == "laeuft"
+
+
+def test_befoerdern_ohne_agent_datei_ohne_fingerabdruck_ok(auftrag, schritte) -> None:
+    eintrag = custom_space.befoerdern(auftrag, im_hintergrund=False, schritte=schritte)
+    assert eintrag["zustand"] == "laeuft"

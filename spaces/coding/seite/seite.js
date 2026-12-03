@@ -814,6 +814,15 @@ function zeigeCustom(stand) {
   } else if (eintrag && (inArbeit || zustand === "gescheitert") && eintrag.satz) {
     zeilen.push(eintrag.satz);
   }
+  // Nach dem Befördern: was OpenFang und das Gehirn dazu sagen (nur Text aus dem Eintrag, nie HTML).
+  if (eintrag && eintrag.anbindung && ["nicht_angebunden", "abbinden_offen"].includes(eintrag.anbindung.openfang)
+      && eintrag.anbindung.satz) {
+    if (!zeilen.includes(eintrag.anbindung.satz)) zeilen.push(eintrag.anbindung.satz);
+  }
+  if (eintrag && eintrag.gehirn_stand && typeof eintrag.gehirn_stand === "object") {
+    const g = eintrag.gehirn_stand;
+    zeilen.push(g.frei === true ? "Gehirn: frei" : "Gehirn: nicht frei (" + g.treffer + "/" + g.faelle + ")");
+  }
   // Die letzte Meldung eines Klicks (etwa ein 409-Satz) bleibt sichtbar, auch wenn es einen Eintrag gibt.
   if (customMeldung.auftrag === stand.auftrag && customMeldung.satz) {
     if (!zeilen.includes(customMeldung.satz)) zeilen.push(customMeldung.satz);
@@ -857,7 +866,22 @@ document.getElementById("custom-befoerdern").addEventListener("click", () => {
     if (eintrag.auftrag !== gewaehlt) frage = "Achtung: Der laufende Space stammt aus einem anderen Auftrag. " + frage;
     if (!confirm(frage)) return;
   }
-  customSenden("/seite/custom/befoerdern", { auftrag: gewaehlt });
+  // Immer bestätigen, auch beim ersten Mal: der Mensch sieht, was der Agent heißt, soll und darf.
+  const vorschau = stand && stand.agent_vorschau;
+  const daten = { auftrag: gewaehlt };
+  if (vorschau && stand.agent_fingerabdruck) {
+    const werkzeuge = (vorschau.werkzeuge || []).map((w) => w.name + (w.schreibt ? " (schreibt)" : ""));
+    const text = "Der Agent zu diesem Space:\n"
+      + "Name: " + vorschau.name + "\n"
+      + "Auftrag: " + vorschau.auftrag + "\n"
+      + "Werkzeuge: " + (werkzeuge.length ? werkzeuge.join(", ") : "keine") + "\n\n"
+      + "So übernehmen?";
+    if (!confirm(text)) return;
+    daten.agent_fingerabdruck = stand.agent_fingerabdruck;   // nur genau diese gesehene Fassung darf befördert werden
+  } else if (!(eintrag && eintrag.zustand === "laeuft")) {
+    if (!confirm("Als eigenen Space übernehmen?")) return;
+  }
+  customSenden("/seite/custom/befoerdern", daten);
 });
 
 document.getElementById("custom-entfernen").addEventListener("click", () => {
