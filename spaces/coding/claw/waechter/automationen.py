@@ -260,21 +260,15 @@ def erlaubt_laden(pfad: Path) -> Dict[str, List[str]]:
 
 def einordnen(container: str, name: str, erlaubt: Mapping[str, Sequence[str]], *,
               gekuerzt_moeglich: bool = False) -> Optional[str]:
-    """``None`` = nicht erlaubt, ``""`` = genau so erlaubt, ``HINWEIS_GEKUERZT`` = gekuerzter Name, dessen
-    sichtbarer Teil Anfang von GENAU EINEM Eintrag dieses Containers ist (nur Tabelle)."""
+    """``None`` = nicht erlaubt, ``""`` = genau so erlaubt. Ein gekuerzter Name (nur Tabelle) ist NIE erlaubt:
+    aus "auftrag-e..." kann auch "auftrag-eins-neu" geworden sein. ``gekuerzt_moeglich`` bleibt nur fuer
+    alte Aufrufer und aendert daran nichts."""
+    del gekuerzt_moeglich
     eintraege = {e.strip() for e in erlaubt.get(container, ()) if e.strip()}
     n = name.strip()
-    if n in eintraege:
-        return ""
-    if not gekuerzt_moeglich:
+    if any(n.endswith(endung) for endung in KUERZUNG):
         return None
-    for endung in KUERZUNG:
-        if n.endswith(endung):
-            basis = n[: -len(endung)].rstrip()
-            if basis and sum(1 for e in eintraege if e.startswith(basis)) == 1:
-                return HINWEIS_GEKUERZT
-            return None
-    return None
+    return "" if n in eintraege else None
 
 
 def ist_erlaubt(container: str, name: str, erlaubt: Mapping[str, Sequence[str]], *,
@@ -360,6 +354,8 @@ def nachricht(ergebnisse: Sequence[Ergebnis], gefunden: Sequence[Tuple[str, Auto
     if gefunden:
         zeilen.append("Aktive Automationen, nicht erlaubt:")
         zeilen += [f"- {c}: {_zeile(a)}" for c, a in gefunden]
+    if any(a.gekuerzt for _, a in gefunden):
+        zeilen.append("Gekuerzte Namen sind nie erlaubt - die JSON-Ausgabe (cron list --all --json) nutzen.")
     probleme = [e for e in ergebnisse if e.zustand != "ok"]
     if probleme:
         zeilen.append("Nicht geprueft:")
@@ -447,7 +443,8 @@ def main(argv: Optional[Sequence[str]] = None, *, laeufer: Optional[Laeufer] = N
     lauf = laeufer or subprozess_laeufer
     ergebnisse = [pruefe_container(c, lauf, ssh_host) for c in container]
     gefunden = befunde(ergebnisse, erlaubt)
-    fehler = any(e.zustand != "ok" for e in ergebnisse)
+    # Ein aktiver gekuerzter Name ist nicht sicher einzuordnen: Befund UND Fehler (Exit 2).
+    fehler = any(e.zustand != "ok" for e in ergebnisse) or any(a.gekuerzt for _, a in gefunden)
     print(bericht(ergebnisse, erlaubt))
     if not gefunden and not fehler:
         print("Alles in Ordnung.")

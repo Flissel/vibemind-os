@@ -159,7 +159,8 @@ def test_rueckfall_ohne_feste_spalten() -> None:
 
 def test_erlaubt_nur_im_eigenen_container_und_mit_kuerzung() -> None:
     assert w.ist_erlaubt("laden-a-claw", "auftrag-eins", ERLAUBT)
-    assert w.ist_erlaubt("laden-a-claw", "auftrag-zw...", ERLAUBT, gekuerzt_moeglich=True)
+    # gekuerzt ist nie erlaubt, auch wenn er eindeutig waere
+    assert not w.ist_erlaubt("laden-a-claw", "auftrag-zw...", ERLAUBT, gekuerzt_moeglich=True)
     assert w.ist_erlaubt("laden-a-claw", "tages-digest", ERLAUBT)
     assert not w.ist_erlaubt("laden-b-claw", "auftrag-eins", ERLAUBT)
     assert not w.ist_erlaubt("coding-claw", "tages-digest", ERLAUBT)
@@ -175,10 +176,10 @@ def test_voller_name_nur_exakt() -> None:
     assert not w.ist_erlaubt("laden-a-claw", "auftrag-zw...", ERLAUBT)
 
 
-def test_gekuerzt_nur_eindeutig() -> None:
-    assert w.einordnen("laden-a-claw", "auftrag-zw...", ERLAUBT, gekuerzt_moeglich=True) == w.HINWEIS_GEKUERZT
-    assert w.einordnen("laden-a-claw", "bericht-fr…", ERLAUBT, gekuerzt_moeglich=True) == w.HINWEIS_GEKUERZT
-    # "auftrag-..." passt auf zwei Eintraege -> nicht eindeutig -> Befund
+def test_gekuerzt_nie_erlaubt() -> None:
+    # aus "auftrag-zw..." kann auch "auftrag-zwei-neu" geworden sein
+    assert w.einordnen("laden-a-claw", "auftrag-zw...", ERLAUBT, gekuerzt_moeglich=True) is None
+    assert w.einordnen("laden-a-claw", "bericht-fr…", ERLAUBT, gekuerzt_moeglich=True) is None
     assert w.einordnen("laden-a-claw", "auftrag-...", ERLAUBT, gekuerzt_moeglich=True) is None
     assert w.einordnen("laden-a-claw", "auftrag-eins", ERLAUBT) == ""
 
@@ -193,8 +194,9 @@ def test_aktive_nicht_erlaubte_automation_ist_befund(capsys: pytest.CaptureFixtu
     m = Melder()
     code, _ = _lauf({"laden-b-claw": (0, tabelle(("Memory Dreaming Promotion", "cron 0 3 * * *", "ok")), "")},
                     ["laden-b-claw"], m)
-    assert code == 1 and len(m.texte) == 1
+    assert code == 2 and len(m.texte) == 1
     assert "laden-b-claw: Memory Dreaming Promo... | cron 0 3 * * * | ok" in m.texte[0]
+    assert "JSON-Ausgabe" in m.texte[0]
 
 
 def test_abgeschaltete_automation_ist_kein_befund() -> None:
@@ -226,10 +228,10 @@ def test_gekuerzter_unbekannter_name_ist_befund() -> None:
     code, _ = _lauf({"laden-a-claw": (0, tabelle(("bericht-frueh-zusatz-mit-sehr-langem-namen", "every 1h",
                                                          "ok")), "")}, ["laden-a-claw"], m)
     # "bericht-frueh-zusatz-..." beginnt zwar mit einem erlaubten Namen, ist aber kein Anfang eines Eintrags
-    assert code == 1 and "bericht-frueh-zusatz-... | every 1h | ok (gekuerzt)" in m.texte[-1]
+    assert code == 2 and "bericht-frueh-zusatz-... | every 1h | ok (gekuerzt)" in m.texte[-1]
     code, _ = _lauf({"laden-a-claw": (0, tabelle(("Proactive check (app-tester)", "every 30m", "ok")), "")},
                     ["laden-a-claw"], m)
-    assert code == 1 and "Proactive check (app-..." in m.texte[-1]
+    assert code == 2 and "Proactive check (app-..." in m.texte[-1]
 
 
 def test_leere_liste_ist_alles_in_ordnung(capsys: pytest.CaptureFixture[str]) -> None:
@@ -277,7 +279,7 @@ def test_meldung_genau_einmal_und_nur_namen() -> None:
                                ("Proactive check", "every 30m", "disabled")), "")
                 for c in ("laden-b-claw", "laden-c-claw", "laden-f-claw")}
     code, lf = _lauf(ausgaben, list(ausgaben), m)
-    assert code == 1 and len(m.texte) == 1
+    assert code == 2 and len(m.texte) == 1
     text = m.texte[0]
     for c in ausgaben:
         assert f"{c}: Memory Dreaming Promo..." in text
@@ -377,20 +379,30 @@ def test_aehnlicher_voller_name_ist_befund() -> None:
     assert code == 1 and "laden-a-claw: auftrag-eins-neu" in m2.texte[0]
 
 
-def test_gekuerzt_eindeutig_erlaubt_mit_hinweis(capsys: pytest.CaptureFixture[str]) -> None:
+def test_gekuerzt_auch_eindeutig_ist_befund_und_fehler(capsys: pytest.CaptureFixture[str]) -> None:
     m = Melder()
-    # gleich lang ersetzt, damit die Spalten stehen bleiben; "bericht-fr..." passt nur auf "bericht-frueh"
+    # gleich lang ersetzt, damit die Spalten stehen bleiben; "bericht-fr..." passt nur auf "bericht-frueh",
+    # koennte aber auch "bericht-frueh-neu" sein -> nie erlaubt, Lauf ist Fehler mit Hinweis auf JSON
     text = tabelle(("bericht-frueh", "every 1h", "ok")).replace("bericht-frueh", "bericht-fr...")
     code, _ = _lauf({"laden-a-claw": (0, text, "")}, ["laden-a-claw"], m)
+    assert code == 2 and len(m.texte) == 1
+    assert "laden-a-claw: bericht-fr... | every 1h | ok (gekuerzt)" in m.texte[0]
+    assert "JSON-Ausgabe" in m.texte[0]
+    assert "(gekuerzt) -> NICHT ERLAUBT" in capsys.readouterr().out
+
+
+def test_gekuerzt_inaktiv_ist_kein_befund() -> None:
+    m = Melder()
+    text = tabelle(("bericht-frueh", "every 1h", "disabled")).replace("bericht-frueh", "bericht-fr...")
+    code, _ = _lauf({"laden-a-claw": (0, text, "")}, ["laden-a-claw"], m)
     assert code == 0 and m.texte == []
-    assert "laden-a-claw: bericht-fr... | every 1h | ok (gekuerzt) -> erlaubt" in capsys.readouterr().out
 
 
 def test_gekuerzt_mehrdeutig_ist_befund() -> None:
     m = Melder()
     text = tabelle(("auftrag-xyz", "every 1h", "ok")).replace("auftrag-xyz", "auftrag-...")
     code, _ = _lauf({"laden-a-claw": (0, text, "")}, ["laden-a-claw"], m)
-    assert code == 1 and "laden-a-claw: auftrag-... | every 1h | ok (gekuerzt)" in m.texte[0]
+    assert code == 2 and "laden-a-claw: auftrag-... | every 1h | ok (gekuerzt)" in m.texte[0]
 
 
 def test_json_objekt_aktiv_nicht_erlaubt_und_abgeschaltet(capsys: pytest.CaptureFixture[str]) -> None:
