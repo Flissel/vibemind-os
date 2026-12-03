@@ -34,7 +34,7 @@ def test_gateway_nur_loopback_und_speichergrenzen() -> None:
     compose = yaml.safe_load(COMPOSE.read_text(encoding="utf-8"))
     claw, hand = compose["services"]["coding-claw"], compose["services"]["pruefhand"]
     assert claw["ports"] == ["127.0.0.1:18990:18990"] and "ports" not in hand
-    assert claw["mem_limit"] == "1g" and hand["mem_limit"] == "256m"
+    assert claw["mem_limit"] == "2g" and hand["mem_limit"] == "256m"
     assert compose["networks"]["coding-pruefung"]["external"] is True
     assert json.loads(CONFIG.read_text(encoding="utf-8"))["gateway"]["port"] == 18990
     assert hand["volumes"] == ["project-space-pruefung:/pruefung"]
