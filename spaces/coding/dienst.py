@@ -10,7 +10,8 @@ Nur Standardbibliothek. Gebunden an ``127.0.0.1``.
   (Host ``127.0.0.1``/``localhost``, Gegenstelle Loopback, ``Sec-Fetch-Site: same-origin``) und mit dem Kopf
   ``X-Vibemind-Seite``, dessen Wert ein Zufall je Dienststart ist; nur die Seite ``/`` (lokal) traegt ihn; der Vibe-Coder nur mit ``CODING_VIBE_AN``, die Vorschau nur mit
   ihrem Autostart-Schalter (beide Vorgabe aus).
-- Schreiben (POST): ``/api/auftrag``, ``/api/abbrechen``. Nur mit dem Kopf
+- Schreiben (POST): ``/api/auftrag``, ``/api/abbrechen``, ``/api/pruefung/nachholen`` (App-Test eines fertigen,
+  ungetesteten Auftrags ohne neuen Bau; nur mit Autotest und wenn sonst nichts laeuft). Nur mit dem Kopf
   ``X-Coding-Schluessel``, dessen Wert der Dienst aus ``CODING_DIENST_SCHLUESSEL``
   liest. Ist die Variable nicht gesetzt, sind die POST-Wege aus.
 - Anstoss: dieser Dienst ist die eine Stelle, die den Erzeuger der Engine
@@ -324,6 +325,34 @@ class Aufsicht:
         finally:
             self._pruefung_laeuft = None
 
+    def nachholen(self, auftrag_id: Any) -> Dict[str, Any]:
+        """Holt die Pruef- und Reparaturschleife fuer einen fertigen Auftrag nach, dessen App nicht getestet wurde
+        (z. B. weil die Sandbox keinen Speicher bekam). Kein neuer Bau, keine neue Abnahme: die Schleife bekommt das
+        gespeicherte Urteil. Nur mit Autotest und nur, wenn sonst nichts laeuft; die Schleife belegt den
+        Abnahme-Platz, solange startet kein Erzeuger. Wirft ``PipelineFehler`` mit dem Grund, wenn es nicht geht."""
+        if not isinstance(auftrag_id, str) or not auftrag_id:
+            raise pipeline.PipelineFehler("Angabe auftrag fehlt")
+        if not vorschau_modul.autotest_an():
+            raise pipeline.PipelineFehler("Nachholen gibt es nur mit Autotest (CODING_AUTOTEST_AN)")
+        with self._sperre:
+            if self._laufend or self._reihe or self._abnahme_faden or self._abnahme_reihe or self._pruefung_laeuft:
+                raise pipeline.PipelineFehler("Der Dienst ist beschaeftigt; nachholen erst, wenn nichts laeuft")
+            auftrag = pipeline._laden(auftrag_id)
+            urteil, stand = auftrag.get("abnahme"), auftrag.get("pruefung")
+            if not isinstance(urteil, dict) or urteil.get("zustand") != pipeline.FERTIG:
+                raise pipeline.PipelineFehler("Nachholen nur nach bestandener Abnahme")
+            if not isinstance(stand, dict) or stand.get("zustand") != pruefschleife.NICHT_GEPRUEFT:
+                raise pipeline.PipelineFehler("Nachholen nur, wenn die Pruefung nicht_geprueft ist")
+            if stand.get("code_geaendert") or auftrag.get("zustand") != pipeline.FERTIG:
+                raise pipeline.PipelineFehler("Der Code wurde seit der Abnahme geändert; dafuer gilt das Urteil nicht")
+            faden = threading.Thread(target=self._schleife, args=(auftrag_id, urteil), name=f"nachholen-{auftrag_id}",
+                                     daemon=True)
+            self._abnahme_faden = (auftrag_id, faden)
+            self._pruefung_laeuft = auftrag_id
+            faden.start()
+        logger.info("Pruefung wird nachgeholt fuer Auftrag %s", auftrag_id)
+        return {"auftrag": auftrag_id, "nachholen": "gestartet"}
+
     def _abschliessen(self, auftrag_id: str, grund: str) -> None:
         auftrag = pipeline._laden(auftrag_id)
         ziel = Path(auftrag["zielordner"])
@@ -593,6 +622,8 @@ def schreiben(pfad: str, koerper: bytes, schluessel: Optional[str], aufsicht: Au
                 form=angaben.get("form"), anstoss=aufsicht.anstoss))
         if weg == "/api/abbrechen":
             return _json(200, aufsicht.abbrechen(angaben.get("auftrag")))
+        if weg == "/api/pruefung/nachholen":
+            return _json(202, aufsicht.nachholen(angaben.get("auftrag")))
     except pipeline.PipelineFehler as fehler:
         return _fehler(fehler)
     return _json(404, {"error": "unbekannter_pfad"})
