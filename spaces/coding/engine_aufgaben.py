@@ -383,28 +383,38 @@ def aufgabendateien(entwurf: Dict[str, Any], ohne_npm: bool = False, mit_app: bo
                  "api", "Die Datei beschreibt jeden Weg unter /api/ genau einmal",
                  output_files=[space_form.VERTRAG_DATEI])
             dazu("api_service", "WERKZEUGE",
-                 f"Schreibe genau zwei Dateien: src/mcp.js und {space_form.AGENT_DATEI}. Sie machen aus dem "
-                 f"Space einen MCP-Server (Werkzeuge fuer einen Agenten). Lies {space_form.VERTRAG_DATEI} und "
-                 "src/server.js; aendere sie nicht.\n"
+                 f"Schreibe src/mcp.js und {space_form.AGENT_DATEI} und aendere src/server.js um genau einen "
+                 f"Zweig. Sie machen aus dem Space einen MCP-Server (Werkzeuge fuer einen Agenten). Lies "
+                 f"{space_form.VERTRAG_DATEI} und src/server.js; aendere sonst nichts.\n"
                  f"1. src/mcp.js exportiert handleMcp(req, res, basis) und beantwortet POST {space_form.MCP_WEG} "
                  "als JSON-RPC 2.0 ueber HTTP, von Hand, ohne Paket (nur node-Bordmittel). "
-                 "`basis` ist die Adresse der eigenen Schnittstelle; src/server.js bekommt nur einen Zweig: "
-                 f"POST {space_form.MCP_WEG} ruft handleMcp; sonst bleibt server.js unveraendert. "
-                 f"GET {space_form.MCP_WEG} antwortet 405.\n"
+                 "src/server.js bekommt genau einen Zweig: "
+                 f"POST {space_form.MCP_WEG} ruft handleMcp(req, res, basis) mit "
+                 "basis = \"http://127.0.0.1:\" + req.socket.localPort; "
+                 f"GET {space_form.MCP_WEG} antwortet 405; sonst aendert sich server.js nicht. "
+                 "handleMcp erreicht die eigene Schnittstelle nur ueber basis (nicht ueber process.env.PORT).\n"
+                 "   - Jede Antwort ist ein JSON-RPC-2.0-Umschlag {\"jsonrpc\":\"2.0\",\"id\":<id der Anfrage "
+                 "unveraendert>,\"result\":...} oder {\"jsonrpc\":\"2.0\",\"id\":<id oder null>,"
+                 "\"error\":{\"code\":...,\"message\":...}}. Immer Content-Type application/json, nie SSE, "
+                 "egal was der Accept-Header sagt; die Header Mcp-Session-Id und MCP-Protocol-Version "
+                 "werden ignoriert.\n"
+                 "   - Jede Nachricht ohne id (Benachrichtigung, z. B. notifications/initialized, "
+                 "notifications/cancelled): Status 202, leerer Koerper.\n"
                  "   - initialize: gibt die angefragte protocolVersion zurueck, capabilities {\"tools\": {}} "
                  "und serverInfo (name, version).\n"
-                 "   - notifications/initialized: Status 202 ohne Koerper.\n"
-                 "   - tools/list: je Capability des Vertrags ein Werkzeug mit name = <wort> (das <wort> von "
-                 f"custom.{k}.<wort> aus {space_form.VERTRAG_DATEI}), description, inputSchema "
-                 "(type object, properties aus parameter, required = die Pflicht-Parameter).\n"
-                 "   - tools/call: ruft die eigene Schnittstelle ueber http://127.0.0.1: + process.env.PORT mit "
-                 "Methode, Pfad und Parametern des Vertrags (Platzhalter im Pfad prozentkodiert einsetzen, "
-                 "bei GET und DELETE die uebrigen Parameter als Abfrage, sonst als JSON-Koerper) und antwortet "
+                 "   - ping: result {}.\n"
+                 "   - tools/list: result {\"tools\": [...]}, je Capability des Vertrags ein Werkzeug mit "
+                 f"name = <wort> (das <wort> von custom.{k}.<wort> aus {space_form.VERTRAG_DATEI}), description, "
+                 "inputSchema (type object, properties aus parameter, required = die Pflicht-Parameter).\n"
+                 "   - tools/call: liest params.name und params.arguments und ruft die eigene Schnittstelle "
+                 "ueber basis mit Methode, Pfad und Parametern des Vertrags (Platzhalter im Pfad "
+                 "prozentkodiert einsetzen, bei GET und DELETE die uebrigen Parameter als Abfrage, sonst als "
+                 "JSON-Koerper) mit einer Zeitgrenze von 20 Sekunden und antwortet als result "
                  "{\"content\": [{\"type\": \"text\", \"text\": <JSON der App als Text>}], "
-                 "\"isError\": <Status der App >= 400>}.\n"
-                 "   - Unbekanntes Werkzeug oder unbekannte Methode: JSON-RPC-Fehler -32601. "
-                 "Anfrage ueber 64 KB: Status 413. Jede Antwort ausser 202 und 405 hat "
-                 "Content-Type application/json.\n"
+                 "\"isError\": <Status der App >= 400>}. Ist der Koerper der App groesser als 64 KB oder "
+                 "laeuft die Zeitgrenze ab, ist isError true und text ein kurzer Satz.\n"
+                 "   - Fehler: kein gueltiges JSON: -32700 (id null); unbekannte Methode oder unbekanntes "
+                 "Werkzeug: -32601. Anfrage ueber 64 KB: Status 413.\n"
                  f"2. {space_form.AGENT_DATEI} beschreibt den Agenten des Space als JSON:\n"
                  '{"name": "<kurzer Name, hoechstens ' + str(space_form.MAX_NAME) + ' Zeichen>", '
                  f'"auftrag": "<was der Agent tut, hoechstens {space_form.MAX_AUFTRAG} Zeichen>", '
@@ -420,7 +430,7 @@ def aufgabendateien(entwurf: Dict[str, Any], ohne_npm: bool = False, mit_app: bo
                  "Die Saetze der prueffaelle sind anders formuliert als alle beispielsaetze (nicht nur "
                  "Gross-/Kleinschreibung oder Leerraum); ein gegenbeispiel ist nie ein beispielsatz.",
                  "api", f"Die Werkzeuge des Space antworten ueber {space_form.MCP_WEG}",
-                 output_files=["src/mcp.js", space_form.AGENT_DATEI])
+                 output_files=["src/mcp.js", SERVER_DATEI, space_form.AGENT_DATEI])
         testdateien.append(APP_TEST)
         dazu("test_unit", "TEST",
              f"Schreibe genau eine Testdatei: {APP_TEST}. Sie startet createServer() aus ../src/server.js auf "

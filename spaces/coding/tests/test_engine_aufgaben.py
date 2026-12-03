@@ -16,7 +16,7 @@ from typing import Any, Dict, Set
 
 import pytest
 
-from spaces.coding import engine_aufgaben, pipeline
+from spaces.coding import engine_aufgaben, pipeline, space_form
 
 
 @pytest.fixture(autouse=True)
@@ -405,17 +405,22 @@ def test_space_hat_werkzeuge_zwischen_vertrag_und_test() -> None:
     assert namen.index("TEST") == namen.index("WERKZEUGE") + 1
     werkzeuge = aufgaben[namen.index("WERKZEUGE")]
     assert werkzeuge["type"] == "api_service"
-    assert werkzeuge["output_files"] == ["src/mcp.js", "space.agent.json"]
+    assert werkzeuge["output_files"] == ["src/mcp.js", "src/server.js", space_form.AGENT_DATEI]
 
 
 def test_werkzeuge_text_nennt_mcp_weg_und_methoden() -> None:
     text = _space_texte(form="space")["WERKZEUGE"]
-    for teil in ("/mcp", "tools/list", "tools/call", "-32601", "space.agent.json", "ohne Paket",
-                 "handleMcp(req, res, basis)", "initialize", "notifications/initialized", "202",
-                 "405", "413", "64 KB", "http://127.0.0.1:", "process.env.PORT", "inputSchema",
+    for teil in (space_form.MCP_WEG, "tools/list", "tools/call", "-32601", space_form.AGENT_DATEI,
+                 "ohne Paket", "handleMcp(req, res, basis)", "initialize", "notifications/initialized",
+                 "notifications/cancelled", "202", "405", "413", "64 KB", "20 Sekunden", "inputSchema",
                  "isError", "custom.notizen.<wort>", "beispielsaetze", "gegenbeispiele", "prueffaelle",
-                 "mindestens 5", "anders formuliert"):
+                 f"mindestens {space_form.MIN_BEISPIELE} beispielsaetze", f"mindestens {space_form.MIN_PRUEF} ",
+                 f"mindestens {space_form.MIN_GEGEN} gegenbeispiele", "anders formuliert",
+                 'basis = "http://127.0.0.1:" + req.socket.localPort', "nicht ueber process.env.PORT",
+                 "params.name", "params.arguments", '"jsonrpc":"2.0"', "-32700", "ping", "nie SSE",
+                 "Accept", "Mcp-Session-Id", "MCP-Protocol-Version", "Status 202, leerer Koerper"):
         assert teil in text, teil
+    assert "127.0.0.1: + process.env.PORT" not in text
 
 
 def test_ohne_space_keine_werkzeuge() -> None:
