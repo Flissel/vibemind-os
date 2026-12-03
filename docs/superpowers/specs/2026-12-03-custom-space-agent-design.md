@@ -110,9 +110,10 @@ Datenbank des Space, und die Antwort kommt im Chat an. Das Gehirn spricht die Ap
 
 Für Aufträge der Form `space` kommt nach VERTRAG und vor TEST eine Aufgabe dazu. Sie erzeugt im Projekt:
 
-- `mcp/` - der MCP-Server des Space. Er läuft im selben Container wie die App, spricht MCP über HTTP auf einem
-  eigenen Port im Container, und erreicht die App nur über deren eigene Schnittstelle auf `127.0.0.1` im
-  Container. Kein Zugriff auf Datenbank-Zugangsdaten außer über die App, kein Netz nach außen.
+- `src/mcp.js` - der MCP-Server des Space. Er läuft im selben Prozess wie die App, `src/server.js` leitet
+  `POST /mcp` an ihn (MCP als JSON-RPC über HTTP, von Hand, ohne Bibliothek). Jedes Werkzeug ruft die App nur
+  über deren eigene Schnittstelle auf `127.0.0.1` auf. Kein Zugriff auf Datenbank-Zugangsdaten außer über die
+  App, kein Netz nach außen.
 - `space.agent.json` - die Agenten-Beschreibung:
   - `name` (Anzeigename), `auftrag` (zwei, drei Sätze, was der Agent für Felix tut),
   - `werkzeuge`: Liste der Werkzeugnamen, die der Agent nutzen darf (nur eigene),
@@ -138,12 +139,18 @@ Erst wenn das grün ist, ist der Auftrag beförderbar.
 
 `custom_space._ablauf` bekommt nach „Container läuft, `/health` grün“ diese Schritte:
 1. MCP-Server im Container antwortet (`tools/list` stimmt mit dem Vertrag überein). Er hört auf der
-   Tailnet-Adresse auf einem eigenen Port je Platz und verlangt einen Bearer-Schlüssel. Der Schlüssel wird beim
-   Befördern je Space zufällig erzeugt, dem Container beim Start als Umgebung übergeben und in OpenFangs
-   Schlüsselspeicher abgelegt; er steht nie im Repo des Space. `http` genügt: das Tailnet ist verschlüsselt
-   (meine Wahl).
+   Tailnet-Adresse unter dem Weg `POST /mcp` derselben App, also auf dem Port ihres Platzes (6201-6203);
+   kein zweiter Port, keine neue Firewall-Regel, keine Änderung am Container (Nachtrag bei der Planung, meine
+   Wahl). `http` im verschlüsselten Tailnet.
+   **Ohne Schlüssel in dieser Stufe** (Nachtrag bei der Planung, meine Wahl): OpenFang nimmt Schlüssel für
+   Integrationen (`INTEGRATION_*`) nur über seine Schlüsselseite von Hand an, nicht über die API
+   (`routes.rs:14105`). Der MCP-Weg ist damit so geschützt wie die App heute (nur im Tailnet erreichbar).
+   Ein Schlüssel je Space ist ein eigener Folgeschritt.
 2. `custom-spaces.json` bekommt je Space: `mcp` (Adresse und Port) und `agent` (die bestätigte Beschreibung).
-3. OpenFang-Integration `custom-<id>` anlegen (`http` mit Schlüssel-Kopfzeile) und neu laden.
+3. OpenFang-Integration `custom-<id>` anlegen: Vorlage `custom-<id>.toml` (`admission = "admitted"`,
+   Transport `http`) in einen eigenen Vorlagen-Ordner außerhalb des Repos schreiben, dann
+   `POST /api/integrations/add` (OpenFang liest die Vorlagen-Ordner dabei neu und verbindet sofort,
+   `kernel.rs:6353-6359`). Der Ordner kommt einmal in `[extensions] template_dirs` (Koordination, ein Neustart).
 4. Agent `space-<id>` per `POST /api/agents` anlegen (Modell ohne Ausweich-Modell,
    `mcp_servers = ["custom-<id>"]`). Die Werkzeugliste nennt **jeden vollen Namen**
    (`mcp_custom_<id>_<werkzeug>`; OpenFang vergleicht genau, `kernel.rs:7408`). Eine neue Fassung mit anderen
@@ -230,7 +237,7 @@ für die Seite des Space selbst, falls sie über das Gehirn handelt; sonst wird 
 
 - Werkzeuge ruft das Gehirn über OpenFang im Namen des Agenten auf („Weg 2“), der Agent nicht selbst.
 - Je Space eine OpenFang-Integration statt einer Brücke oder eines Config-Eintrags.
-- MCP über `http` im Tailnet mit Bearer-Schlüssel je Space.
+- MCP über `http` im Tailnet, in dieser Stufe ohne Schlüssel (OpenFang nimmt Integrations-Schlüssel nur von Hand).
 - Die Routing-Köpfe des Gehirns lernen neue Spaces zur Laufzeit; bis dahin Gehirn-Neustart je Beförderung.
 - Gegenbeispiele nur für die Evaluierung; Entfernen löscht den Space aus dem Gehirn.
 - Schwelle der Evaluierung: alle Fälle lesender Werkzeuge, mindestens 90 % insgesamt, kein Gegenbeispiel.
