@@ -391,6 +391,8 @@ def setzen(kennung: str, **felder: Any) -> Dict[str, Any]:
             vorhanden.pop("vertrag", None)     # ungueltig oder fehlend: kein Feld, auch kein altes
         if "agent" in felder and felder["agent"] is None:
             vorhanden.pop("agent", None)       # ohne Agent: kein Feld, auch kein altes
+        if "gehirn_stand" in felder and felder["gehirn_stand"] is None:
+            vorhanden.pop("gehirn_stand", None)
         for e in eintraege:
             if e.get("zustand") != "laeuft":
                 # Ein Vertrag gilt nur fuer einen laufenden Space; ein alter frisst sonst das Budget der Datei.

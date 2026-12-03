@@ -47,6 +47,7 @@ SATZ_STARTEN = "Der Space wird gestartet."
 SATZ_ANTWORT = "Der Space antwortet."
 SATZ_KEIN_AGENT = "Keine gültige Agenten-Datei"
 SATZ_AGENT_ZU_GROSS = "Agent zu groß für die Liste"
+SATZ_VERTRAG_ZU_GROSS = "Vertrag zu groß für die Liste; ohne Agent"
 SATZ_VERWAIST_BEFOERDERN = "Der Dienst wurde während der Beförderung neu gestartet."
 SATZ_VERWAIST_ENTFERNEN = "Der Dienst wurde während des Entfernens neu gestartet."
 SATZ_VERWAIST_NEU_GESTARTET = "Der Dienst wurde beim Start der neuen Fassung neu gestartet. Bitte neu befördern."
@@ -313,12 +314,40 @@ def _agent_fuer_gehirn(stand: Path, kennung: str, vertrag_roh: Optional[Dict[str
     return None
 
 
+def _war_angebunden(kennung: str) -> bool:
+    try:
+        anbindung = (custom_ablage.eintrag(kennung) or {}).get("anbindung")
+        return isinstance(anbindung, dict) and anbindung.get("openfang") == "angebunden"
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _loesen(kennung: str, schritte: Schritte) -> None:
+    """Es steht kein Agent mehr im Eintrag, OpenFang oder das Gehirn kennen ihn aber vielleicht noch: beides
+    abraeumen (Fehler nur loggen) und den Stand des Gehirns vergessen."""
+    try:
+        grund = schritte.gehirn_entfernen(kennung)
+        if grund:
+            _log.warning("Gehirn-Entfernen von %s: %s", kennung, str(grund)[:200])
+    except Exception as fehler:  # noqa: BLE001
+        _log.warning("Gehirn-Entfernen von %s gescheitert: %s", kennung, type(fehler).__name__)
+    try:
+        schritte.abbinden(kennung)
+    except Exception as fehler:  # noqa: BLE001
+        _log.warning("Abbinden von %s gescheitert: %s", kennung, type(fehler).__name__)
+    _melden(kennung, gehirn_stand=None)
+
+
 def _anbinden_und_aufnehmen(kennung: str, titel: str, adresse: str, port: int, agent: Optional[Dict[str, Any]],
-                            schritte: Schritte) -> None:
+                            schritte: Schritte, war_angebunden: bool = False,
+                            ohne_satz: str = SATZ_KEIN_AGENT) -> None:
     """Nach ``laeuft``: den Space an OpenFang binden und dem Gehirn melden. Nichts davon darf den laufenden Space
-    scheitern lassen; jedes Ergebnis steht nur in ``anbindung`` (und ``gehirn_stand``)."""
+    scheitern lassen; jedes Ergebnis steht nur in ``anbindung`` (und ``gehirn_stand``). Steht am Ende kein Agent
+    im Eintrag, obwohl es einen alten gab oder OpenFang einen halten kann, wird abgeraeumt."""
     if agent is None:
-        _melden(kennung, agent=None, anbindung={"openfang": "nicht_angebunden", "satz": SATZ_KEIN_AGENT})
+        _melden(kennung, agent=None, anbindung={"openfang": "nicht_angebunden", "satz": ohne_satz})
+        if war_angebunden:
+            _loesen(kennung, schritte)
         return
     try:
         vorschau = {"name": agent["name"], "auftrag": agent["auftrag"],
@@ -336,15 +365,15 @@ def _anbinden_und_aufnehmen(kennung: str, titel: str, adresse: str, port: int, a
         return
     try:
         custom_ablage.setzen(kennung, agent=voll, anbindung={"openfang": "angebunden", "satz": ""})
-    except ValueError as zu_gross:
-        if "zu groß" not in str(zu_gross):
-            _log.warning("Der Agent von %s ließ sich nicht eintragen: %s", kennung, type(zu_gross).__name__)
-            return
-        _log.warning("Die Liste ist mit dem Agenten von %s zu groß: ohne Agent und ohne Gehirn", kennung)
-        _melden(kennung, agent=None, anbindung={"openfang": "nicht_angebunden", "satz": SATZ_AGENT_ZU_GROSS})
-        return
-    except OSError as fehler:
-        _log.warning("Der Agent von %s ließ sich nicht eintragen: %s", kennung, type(fehler).__name__)
+    except (OSError, ValueError) as fehler:
+        if isinstance(fehler, ValueError) and "zu groß" in str(fehler):
+            _log.warning("Die Liste ist mit dem Agenten von %s zu groß: ohne Agent und ohne Gehirn", kennung)
+            satz = SATZ_AGENT_ZU_GROSS
+        else:
+            _log.warning("Der Agent von %s ließ sich nicht eintragen: %s", kennung, type(fehler).__name__)
+            satz = "Der Agent ließ sich nicht eintragen."
+        _melden(kennung, agent=None, anbindung={"openfang": "nicht_angebunden", "satz": satz})
+        _loesen(kennung, schritte)   # OpenFang hat den Agenten, der Eintrag nicht: wieder abbinden
         return
     try:   # das Gehirn liest die Zusatzdatei: der Agent steht deshalb schon drin
         _melden(kennung, gehirn_stand=schritte.gehirn_aufnehmen(kennung))
@@ -379,6 +408,7 @@ def _ablauf(kennung: str, titel: str, auftrag_id: str, ziel: Path, adresse: str,
         problem = schritte.antwortet(adresse, port)
         if problem:
             raise custom_laufzeit.LaufzeitFehler(problem)
+        war_angebunden = _war_angebunden(kennung)   # vor dem Ueberschreiben des Eintrags
         felder = dict(zustand="laeuft", url=f"http://{adresse}:{port}/", marke=marke, zeit=time.time(),
                       auftrag=auftrag_id, titel=titel, neue_fassung=None, aufraeumen_offen=False, satz="")
         try:
@@ -389,8 +419,13 @@ def _ablauf(kennung: str, titel: str, auftrag_id: str, ziel: Path, adresse: str,
             # Der Space laeuft; nur seine Liste fuers Gehirn ist zu gross. Ohne Vertrag melden, nicht scheitern.
             _log.warning("Die Liste ist mit dem Vertrag von %s zu groß: der Space läuft ohne Eintrag für das Gehirn",
                          kennung)
+            vertrag = None
             custom_ablage.setzen(kennung, vertrag=None, **felder)
-        _anbinden_und_aufnehmen(kennung, titel, adresse, port, agent if vertrag is not None else None, schritte)
+        if agent is not None and vertrag is None:   # die Liste war mit dem Vertrag zu gross: kein Agent
+            _anbinden_und_aufnehmen(kennung, titel, adresse, port, None, schritte, war_angebunden,
+                                    SATZ_VERTRAG_ZU_GROSS)
+        else:
+            _anbinden_und_aufnehmen(kennung, titel, adresse, port, agent, schritte, war_angebunden)
     except Exception as fehler:  # noqa: BLE001 - jede Ausnahme beendet den Ablauf
         grund = _grund(fehler, "Beförderung")
         _log.warning("Beförderung von %s gescheitert: %s", kennung, type(fehler).__name__)
@@ -538,6 +573,7 @@ def _entfernen_ablauf(kennung: str, schritte: Schritte, fehler_ausgeben: bool) -
     Eintrag nicht loeschbar, ist der Platz frei (``aufraeumen_offen`` False)."""
     container_weg = False
     notizen: List[str] = []   # Gehirn und OpenFang zuerst; ihre Fehler blockieren das Entfernen nicht
+    abbinden_grund: Optional[str] = None
     try:
         grund = schritte.gehirn_entfernen(kennung)
         if grund:
@@ -549,19 +585,31 @@ def _entfernen_ablauf(kennung: str, schritte: Schritte, fehler_ausgeben: bool) -
         schritte.abbinden(kennung)
     except Exception as fehler:  # noqa: BLE001
         _log.warning("Abbinden von %s gescheitert: %s", kennung, type(fehler).__name__)
-        notizen.append(_grund(fehler, "Abbindung"))
+        abbinden_grund = _grund(fehler, "Abbindung")
+        notizen.append(abbinden_grund)
     if notizen:
         _log.warning("Entfernen von %s: %d Hinweis(e) zu Gehirn oder OpenFang", kennung, len(notizen))
     try:
         schritte.entfernen(kennung)
         container_weg = True
-        custom_ablage.loeschen(kennung)
+        if abbinden_grund is None:
+            custom_ablage.loeschen(kennung)
     except Exception as fehler:  # noqa: BLE001
         satz = " ".join([_grund(fehler, "Entfernung")] + notizen)
         _log.warning("Entfernen von %s gescheitert: %s", kennung, type(fehler).__name__)
         _melden(kennung, zustand="gescheitert", url="", aufraeumen_offen=not container_weg, satz=satz)
         if fehler_ausgeben:
             raise CustomFehler(satz) from None
+        return
+    if abbinden_grund is not None:
+        # Die Integration in OpenFang zeigt noch auf diese Adresse: der Platz bleibt belegt, bis ein neuer
+        # Versuch (Space entfernen) das Abbinden schafft.
+        satz = " ".join(["Der Space ist entfernt, aber die Anbindung an OpenFang ist noch offen."] + notizen)
+        _melden(kennung, zustand="gescheitert", url="", aufraeumen_offen=True,
+                anbindung={"openfang": "abbinden_offen", "satz": abbinden_grund}, satz=satz)
+        if fehler_ausgeben:
+            raise CustomFehler(satz)
+
 
 
 def entfernen(kennung: str, *, im_hintergrund: bool = True, schritte: Optional[Schritte] = None) -> Dict[str, Any]:

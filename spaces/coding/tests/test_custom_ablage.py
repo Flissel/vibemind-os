@@ -577,3 +577,9 @@ def test_agent_none_entfernt_das_feld() -> None:
                   vertrag=FAEHIGKEITEN, agent=AGENT)
     ablage.setzen("notizen", agent=None)
     assert "agent" not in ablage.eintrag("notizen") and ablage.eintrag("notizen")["vertrag"] == FAEHIGKEITEN
+
+
+def test_gehirn_stand_none_entfernt_das_feld() -> None:
+    ablage.setzen("notizen", titel="n", port=6201, zustand="laeuft", gehirn_stand={"frei": True, "satz": "ok"})
+    ablage.setzen("notizen", gehirn_stand=None)
+    assert "gehirn_stand" not in ablage.eintrag("notizen")
