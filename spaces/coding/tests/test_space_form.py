@@ -207,7 +207,8 @@ def test_seite_hintergrund_deckend_gruen(tmp_path: Path) -> None:
                              ":root{--bg:#0b1020} body{background:var(--bg)}",
                              "body{background:url(x) #000}", "body{background-color:rebeccapurple}",
                              "body{background:url(data:image/png;base64,AAA) #012}",
-                             "body{background:#fff;background:#000}"]):
+                             "body{background:#fff;background:#000}",
+                             "body{background:-moz-linear-gradient(red,transparent) #000}"]):
         assert _hg(tmp_path / str(i), css) == [], css
     assert _hg(tmp_path / "attr", "", body='<body style="background: #123">') == []
     assert _hg(tmp_path / "attr2", "", kopf='<html style="background-color:black">') == []
@@ -405,4 +406,18 @@ def test_seite_lange_stile_ohne_klammern_sind_schnell(tmp_path: Path) -> None:
     css = "a " * 100_000
     start = time.monotonic()
     assert _hg(tmp_path, css) != []
+    assert time.monotonic() - start < 2
+
+
+@pytest.mark.parametrize("css", [
+    "body{background:-webkit-linear-gradient(red,transparent)}",
+    "body{background:-webkit-image-set(url(a.png) 1x)}", "body{background:-foo-bar(red)}"])
+def test_seite_hintergrund_herstellerfunktion_rot(tmp_path: Path, css: str) -> None:
+    assert _hg(tmp_path, css) != []
+
+
+def test_seite_viele_bindestriche_sind_schnell(tmp_path: Path) -> None:
+    import time
+    start = time.monotonic()
+    assert _hg(tmp_path, "-" * 200_000) != []
     assert time.monotonic() - start < 2

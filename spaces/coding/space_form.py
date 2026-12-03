@@ -75,9 +75,9 @@ _KOMMENTAR = re.compile(r"/\*.*?\*/", re.DOTALL)
 _KLAMMER = re.compile(r"[{}]")
 _STIL_ATTRIBUT = re.compile(
     r"""<(html|body)\b[^>]*?\bstyle\s*=\s*(?:"([^"]*)"|'([^']*)')""", re.IGNORECASE | re.DOTALL)
-_VARIABLE = re.compile(r"(--[\w-]+)\s*:\s*([^;{}]+)")
-_WORT = re.compile(r"[a-z][a-z-]*")
-_ZAHL = re.compile(r"[\w.%+-]+")
+_VARIABLE = re.compile(r"(?<![\w-])(--[\w-]+)\s*:\s*([^;{}]+)")
+_WORT = re.compile(r"-?[a-z][a-z-]*")
+_ZAHL = re.compile(r"[\d.+-][\w.%+-]*")
 # Woerter der background-Kurzform, die keine Farbe sind (Wiederholung, Lage, Groesse, Box, Anheftung)
 _KEIN_FARBWORT = frozenset({
     "repeat", "repeat-x", "repeat-y", "no-repeat", "space", "round", "fixed", "scroll", "local", "center",
@@ -87,8 +87,8 @@ _KEIN_FARBWORT = frozenset({
 _NICHT_DECKEND = frozenset({"transparent", "inherit", "initial", "unset", "revert", "revert-layer",
                             "currentcolor", "none"})
 _BILD_FUNKTIONEN = frozenset({"linear-gradient", "radial-gradient", "conic-gradient", "repeating-linear-gradient",
-                              "repeating-radial-gradient", "repeating-conic-gradient", "url", "image-set", "image",
-                              "-webkit-image-set", "cross-fade", "element", "paint"})
+                              "repeating-radial-gradient", "repeating-conic-gradient", "url", "image-set", "image", "cross-fade",
+                              "element", "paint"})
 # Die benannten Farben des CSS Color Module (ohne transparent)
 _FARBNAMEN = frozenset("""aliceblue antiquewhite aqua aquamarine azure beige bisque black blanchedalmond blue
 blueviolet brown burlywood cadetblue chartreuse chocolate coral cornflowerblue cornsilk crimson cyan darkblue
@@ -364,7 +364,7 @@ def _farbe_deckend(wert: str, variablen: Dict[str, str], tiefe: int = 0) -> bool
                 if zu < 0:
                     return False
                 innen = wert[ende + 1:zu].strip()
-                if name in _BILD_FUNKTIONEN:
+                if re.sub(r"^-[a-z]+-", "", name) in _BILD_FUNKTIONEN:
                     i = zu + 1
                     continue
                 if name in ("rgb", "rgba", "hsl", "hsla"):
