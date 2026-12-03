@@ -182,8 +182,8 @@ Ein beförderter Space bekommt einen eigenen Agenten (`space-<kennung>`) in Open
 
 ### Neue Teile
 
-- `space_mcp.py`: die MCP-Prüfung in der Abnahme. Sie ruft `initialize`, `tools/list` und `tools/call` für lesende Werkzeuge. Je Aufruf 20 s, insgesamt 20 s mal höchstens 3 Aufrufe, höchstens 30 Aufrufe, je Antwort höchstens 64 KB.
-- `openfang_anbindung.py`: legt die Vorlage `custom-<kennung>.toml` an (Unterstriche der Kennung werden zu `-`), Ordner aus `CODING_OPENFANG_VORLAGEN`, Kategorie `devtools`, `[catalog] admission = "admitted"`, Transport http auf `http://<adresse>:<port>/mcp`. Reihenfolge: reload, add, bei 409 reconnect, dann den alten Agenten `space-<kennung>` löschen und mit `POST /api/agents` neu anlegen. Abbinden entfernt Agent, Integration und Vorlage.
+- `space_mcp.py`: die MCP-Prüfung in der Abnahme. Sie ruft `initialize`, schickt die Benachrichtigung `notifications/initialized` (erwartet 202 oder 204, auch 200 mit `application/json`), dann `tools/list` und `tools/call` für lesende Werkzeuge. Je Aufruf 20 s, insgesamt 20 s mal höchstens 3 Aufrufe, höchstens 30 Aufrufe, je Antwort höchstens 64 KB.
+- `openfang_anbindung.py`: legt die Vorlage `custom-<kennung>.toml` an (Unterstriche der Kennung werden zu `-`), Ordner aus `CODING_OPENFANG_VORLAGEN`, Kategorie `devtools`, `[catalog] admission = "admitted"`, Transport http auf `http://<adresse>:<port>/mcp`. Reihenfolge: reload, add, bei 409 reconnect, dann den alten Agenten `space-<kennung>` löschen und mit `POST /api/agents` neu anlegen. Meldet add `connected: false` oder reconnect eine andere Werkzeugzahl als der Vertrag, gilt der MCP-Weg als nicht erreicht: kein Agent, Integration und Vorlage werden wieder abgeräumt. Ein Titel mit Steuerzeichen oder über 80 Zeichen wird in der Vorlage durch die Kennung ersetzt. Abbinden entfernt Agent, Integration und Vorlage.
 - `gehirn_anbindung.py`: `POST /api/cortex/custom/aufnehmen` und `/api/cortex/custom/entfernen` auf `CODING_GEHIRN_URL`, nur lokal. Das Gehirn muss genau diese Wege anbieten; das ist Sache seiner eigenen Sitzung.
 
 ### Umgebung (nur Namen)
@@ -205,10 +205,11 @@ Ein beförderter Space bekommt einen eigenen Agenten (`space-<kennung>`) in Open
 ### Befördern und Entfernen
 
 - Die Abnahme verlangt jetzt `space.agent.json`, einen funktionierenden Weg `/mcp` und einen nicht durchsichtigen Seitenhintergrund.
-- Beim Befördern bestätigt die Seite die Beschreibung des Agenten und schickt dessen Fingerabdruck mit. Hat sich die Agentendatei seitdem geändert, antwortet der Dienst 409 „Die Beschreibung des Agenten hat sich geändert…“; man bestätigt dann neu.
+- Beim Befördern bestätigt die Seite die Beschreibung des Agenten (Name, Auftrag, je Werkzeug „(schreibt)“ und die kurze Beschreibung aus dem Vertrag) und schickt den Fingerabdruck mit. Er umfasst `space.agent.json` und `space.vertrag.json`. Hat sich eine der beiden Dateien seitdem geändert, antwortet der Dienst 409 „Die Beschreibung des Agenten hat sich geändert…“; man bestätigt dann neu.
 - Danach wird der Agent angebunden und das Gehirn gefragt. Im Eintrag steht unter `anbindung.openfang`:
   - `angebunden`: Agent, Integration und Vorlage stehen.
-  - `nicht_angebunden`, mit einem Satz: der Space läuft, aber ohne Agent. Meist fehlt ein einmaliger Schritt oben oder OpenFang antwortet nicht. Nach Behebung erneut befördern.
-  - `abbinden_offen`: beim Entfernen ließ sich der Agent nicht abbinden. Der Eintrag bleibt `gescheitert` mit `aufraeumen_offen`, der Platz bleibt gesperrt, „Space entfernen“ versucht es noch einmal.
+  - `nicht_angebunden`, mit einem Satz: der Space läuft, aber ohne Agent. Ursachen: keine gültige Agenten-Datei; der Agent (oder der Vertrag) ist zu groß für die Liste; der Eintrag ließ sich nicht schreiben; OpenFang ist nicht erreichbar oder ein einmaliger Schritt oben fehlt; OpenFang erreicht den MCP-Weg des Space nicht. Nach Behebung erneut befördern. Scheitert das Anbinden einer neuen Fassung, wird die alte Anbindung gelöst (Gehirn, Agent, Integration).
+  - `abbinden_offen`: der Agent ließ sich nicht abbinden – beim Entfernen oder weil eine Beförderung scheiterte, während OpenFang noch auf den Platz zeigte. Der Eintrag bleibt `gescheitert` mit `aufraeumen_offen`, der Platz bleibt gesperrt, „Space entfernen“ (oder eine neue Beförderung) versucht es noch einmal.
 - `gehirn_stand`: `frei` heißt, das Gehirn hat den Space aufgenommen. „Gehirn: nicht frei“ heißt, es hat ihn nicht freigegeben; die Meldung nennt `treffer` und `faelle`. Der Space läuft trotzdem, ist aber im Chat nicht erreichbar, bis das Gehirn ihn freigibt.
-- Entfernen bindet zuerst Agent, Integration und Vorlage ab und meldet den Space beim Gehirn ab, dann wie bisher Container und Eintrag.
+- Entfernen in dieser Reihenfolge: Gehirn (abmelden), dann Agent, Integration und Vorlage in OpenFang, dann wie bisher Container und Eintrag. Ein Space, der nie angebunden war (kein Feld `anbindung` oder `nicht_angebunden`, und kein `agent`), wird ohne Gehirn und ohne OpenFang entfernt; dafür braucht es weder `OPENFANG_URL` noch ein laufendes OpenFang.
+- Scheitert eine Beförderung und war der Space angebunden (`angebunden` oder `abbinden_offen`), wird vor dem Aufräumen des Containers in derselben Reihenfolge abgebunden.
