@@ -348,7 +348,9 @@ def aufgabendateien(entwurf: Dict[str, Any], ohne_npm: bool = False, mit_app: bo
                  "Schnittstelle zeigt sie als Text. Inhalte aus der Schnittstelle kommen per textContent in die "
                  "Seite, nie per innerHTML. Lies die Wege aus der vorhandenen Datei src/server.js; aendere sie "
                  "nicht." + (" Die Seite hat einen <title> mit dem Namen des Space und laedt nichts von fremden "
-                             "Adressen (kein http://, https:// oder // in src, href, fetch)." if ist_space else "")
+                             "Adressen (kein http://, https:// oder // in src, href, fetch). Die Seite setzt auf "
+                             "`html` und `body` einen eigenen, deckenden dunklen Hintergrund (keine Transparenz) "
+                             "und helle Schrift." if ist_space else "")
                  + f"\n\n{app_text}",
                  "frontend", "Die Seite laedt und zeigt die Daten der Schnittstelle", output_files=[SEITE_DATEI])
         if ist_space:
@@ -380,12 +382,55 @@ def aufgabendateien(entwurf: Dict[str, Any], ohne_npm: bool = False, mit_app: bo
                  "Lies die Wege aus der vorhandenen Datei src/server.js; aendere sie nicht.",
                  "api", "Die Datei beschreibt jeden Weg unter /api/ genau einmal",
                  output_files=[space_form.VERTRAG_DATEI])
+            dazu("api_service", "WERKZEUGE",
+                 f"Schreibe genau zwei Dateien: src/mcp.js und {space_form.AGENT_DATEI}. Sie machen aus dem "
+                 f"Space einen MCP-Server (Werkzeuge fuer einen Agenten). Lies {space_form.VERTRAG_DATEI} und "
+                 "src/server.js; aendere sie nicht.\n"
+                 f"1. src/mcp.js exportiert handleMcp(req, res, basis) und beantwortet POST {space_form.MCP_WEG} "
+                 "als JSON-RPC 2.0 ueber HTTP, von Hand, ohne Paket (nur node-Bordmittel). "
+                 "`basis` ist die Adresse der eigenen Schnittstelle; src/server.js bekommt nur einen Zweig: "
+                 f"POST {space_form.MCP_WEG} ruft handleMcp; sonst bleibt server.js unveraendert. "
+                 f"GET {space_form.MCP_WEG} antwortet 405.\n"
+                 "   - initialize: gibt die angefragte protocolVersion zurueck, capabilities {\"tools\": {}} "
+                 "und serverInfo (name, version).\n"
+                 "   - notifications/initialized: Status 202 ohne Koerper.\n"
+                 "   - tools/list: je Capability des Vertrags ein Werkzeug mit name = <wort> (das <wort> von "
+                 f"custom.{k}.<wort> aus {space_form.VERTRAG_DATEI}), description, inputSchema "
+                 "(type object, properties aus parameter, required = die Pflicht-Parameter).\n"
+                 "   - tools/call: ruft die eigene Schnittstelle ueber http://127.0.0.1: + process.env.PORT mit "
+                 "Methode, Pfad und Parametern des Vertrags (Platzhalter im Pfad prozentkodiert einsetzen, "
+                 "bei GET und DELETE die uebrigen Parameter als Abfrage, sonst als JSON-Koerper) und antwortet "
+                 "{\"content\": [{\"type\": \"text\", \"text\": <JSON der App als Text>}], "
+                 "\"isError\": <Status der App >= 400>}.\n"
+                 "   - Unbekanntes Werkzeug oder unbekannte Methode: JSON-RPC-Fehler -32601. "
+                 "Anfrage ueber 64 KB: Status 413. Jede Antwort ausser 202 und 405 hat "
+                 "Content-Type application/json.\n"
+                 f"2. {space_form.AGENT_DATEI} beschreibt den Agenten des Space als JSON:\n"
+                 '{"name": "<kurzer Name, hoechstens ' + str(space_form.MAX_NAME) + ' Zeichen>", '
+                 f'"auftrag": "<was der Agent tut, hoechstens {space_form.MAX_AUFTRAG} Zeichen>", '
+                 '"werkzeuge": ["<wort>", ...], '
+                 '"beispielsaetze": {"<wort>": ["<Satz>", ...]}, "gegenbeispiele": ["<Satz>", ...], '
+                 '"prueffaelle": [{"satz": "<Satz>", "werkzeug": "<wort>"}]}\n'
+                 "Regeln: werkzeuge nennt genau die <wort> des Vertrags, jedes einmal. Je Werkzeug "
+                 f"mindestens {space_form.MIN_BEISPIELE} beispielsaetze und mindestens {space_form.MIN_PRUEF} "
+                 f"prueffaelle; mindestens {space_form.MIN_GEGEN} gegenbeispiele (Saetze, bei denen kein "
+                 "Werkzeug des Space gemeint ist, z. B. Smalltalk oder andere Themen). Jeder Satz hat "
+                 f"hoechstens {space_form.MAX_SATZ} Zeichen, je Werkzeug hoechstens {space_form.MAX_SAETZE_JE} "
+                 "beispielsaetze. Die Saetze sind deutsch und klingen, wie ein Mensch es im Chat sagt. "
+                 "Die Saetze der prueffaelle sind anders formuliert als alle beispielsaetze (nicht nur "
+                 "Gross-/Kleinschreibung oder Leerraum); ein gegenbeispiel ist nie ein beispielsatz.",
+                 "api", f"Die Werkzeuge des Space antworten ueber {space_form.MCP_WEG}",
+                 output_files=["src/mcp.js", space_form.AGENT_DATEI])
         testdateien.append(APP_TEST)
         dazu("test_unit", "TEST",
              f"Schreibe genau eine Testdatei: {APP_TEST}. Sie startet createServer() aus ../src/server.js auf "
              "Port 0, ruft GET /health und je Anforderung mindestens einen Weg der Schnittstelle mit fetch auf "
              + ("und prueft, dass GET / mit 200 und Content-Type text/html antwortet, "
-                if seite else "") +
+                if seite else "")
+             + (f"und ruft POST {space_form.MCP_WEG} auf: initialize, tools/list (die Namen sind gleich den "
+                f"Woertern des Vertrags {space_form.VERTRAG_DATEI}), tools/call je eines lesenden und, falls "
+                "vorhanden, eines schreibenden Werkzeugs und ein unbekanntes Werkzeug (Fehler -32601), "
+                if ist_space else "") +
              "und schliesst den Server am Ende. Nur node:test, node:assert und fetch. Aendere keine vorhandene "
              f"Datei.\n\n{app_text}",
              "test", "Die Schnittstelle ist mit Tests belegt", output_files=[APP_TEST])

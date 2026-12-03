@@ -353,7 +353,7 @@ def test_form_space_zaehlt_einen_modellaufruf_mehr_als_mit_seite() -> None:
     entwurf = engine_aufgaben.entwurf_aus_satz("Notizen anlegen und lesen.", "x1", titel="Notizen")
     mit = engine_aufgaben.aufgabendateien(entwurf, ohne_npm=True, form="space")
     arten = [a["type"] for a in list(mit.values())[-1]["tasks"]]
-    assert arten.count("api_service") == 3  # SERVER, UI, VERTRAG
+    assert arten.count("api_service") == 4  # SERVER, UI, VERTRAG, WERKZEUGE
 
 
 def test_unbekannte_form_wird_abgelehnt() -> None:
@@ -394,3 +394,45 @@ def test_form_space_server_text_nennt_die_antwortregeln() -> None:
                  "nie Pfade", "nicht davon aus, dass nur das Gehirn"):
         assert teil in server, teil
     assert "decodeURIComponent" not in _space_texte()["SERVER"]
+
+
+def test_space_hat_werkzeuge_zwischen_vertrag_und_test() -> None:
+    entwurf = engine_aufgaben.entwurf_aus_satz("Notizen anlegen und lesen.", "x1", titel="Notizen")
+    mit = engine_aufgaben.aufgabendateien(entwurf, ohne_npm=True, form="space")
+    aufgaben = list(mit.values())[-1]["tasks"]
+    namen = [a["id"].split("-", 2)[-1] for a in aufgaben]
+    assert namen.index("WERKZEUGE") == namen.index("VERTRAG") + 1
+    assert namen.index("TEST") == namen.index("WERKZEUGE") + 1
+    werkzeuge = aufgaben[namen.index("WERKZEUGE")]
+    assert werkzeuge["type"] == "api_service"
+    assert werkzeuge["output_files"] == ["src/mcp.js", "space.agent.json"]
+
+
+def test_werkzeuge_text_nennt_mcp_weg_und_methoden() -> None:
+    text = _space_texte(form="space")["WERKZEUGE"]
+    for teil in ("/mcp", "tools/list", "tools/call", "-32601", "space.agent.json", "ohne Paket",
+                 "handleMcp(req, res, basis)", "initialize", "notifications/initialized", "202",
+                 "405", "413", "64 KB", "http://127.0.0.1:", "process.env.PORT", "inputSchema",
+                 "isError", "custom.notizen.<wort>", "beispielsaetze", "gegenbeispiele", "prueffaelle",
+                 "mindestens 5", "anders formuliert"):
+        assert teil in text, teil
+
+
+def test_ohne_space_keine_werkzeuge() -> None:
+    texte = _space_texte()
+    assert "WERKZEUGE" not in texte
+    assert "space.agent.json" not in " ".join(texte.values())
+    assert "/mcp" not in " ".join(texte.values())
+
+
+def test_ui_text_space_deckender_hintergrund() -> None:
+    assert "deckenden dunklen Hintergrund" in _space_texte(form="space")["UI"]
+    assert "deckenden" not in " ".join(_space_texte().values())
+
+
+def test_test_text_space_prueft_mcp() -> None:
+    text = _space_texte(form="space")["TEST"]
+    for teil in ("POST /mcp", "initialize", "tools/list", "tools/call", "-32601",
+                 "eines lesenden und, falls vorhanden, eines schreibenden Werkzeugs"):
+        assert teil in text, teil
+    assert "/mcp" not in _space_texte()["TEST"]
