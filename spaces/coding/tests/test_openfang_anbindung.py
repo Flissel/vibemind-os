@@ -131,11 +131,56 @@ def test_anbinden_liste_als_objekt_mit_agents(umgebung: Path) -> None:
     assert ("DELETE", "/api/agents/alt-1") in fake.schritte()
 
 
-def test_anbinden_integration_schon_da_laedt_neu(umgebung: Path) -> None:
-    fake = Fake({("POST", "/api/integrations/add"): (409, json.dumps({"error": "Integration 'custom-notizen' already installed"}))})
+RECONNECT = ("POST", "/api/integrations/custom-notizen/reconnect")
+
+
+def test_anbinden_integration_schon_da_verbindet_neu(umgebung: Path) -> None:
+    fake = Fake({("POST", "/api/integrations/add"): (409, json.dumps({"error": "Integration 'custom-notizen' already installed"})),
+                 RECONNECT: (200, json.dumps({"status": "connected", "tool_count": 2}))})
     ergebnis = oa.anbinden("notizen", "Notizen", "http://100.64.0.10:6201/mcp", VORSCHAU, senden=fake)
-    assert ("POST", "/api/integrations/reload") in fake.schritte()
+    schritte = fake.schritte()
+    assert ("POST", "/api/integrations/reload") in schritte
+    assert schritte.index(("POST", "/api/integrations/add")) < schritte.index(RECONNECT) < schritte.index(("POST", "/api/agents"))
     assert ergebnis["agent"] == "space-notizen"
+
+
+def test_anbinden_neue_integration_verbindet_nicht_neu(umgebung: Path) -> None:
+    fake = Fake()   # add -> 201
+    oa.anbinden("notizen", "Notizen", "http://100.64.0.10:6201/mcp", VORSCHAU, senden=fake)
+    assert RECONNECT not in fake.schritte()
+
+
+def test_anbinden_reconnect_fehler_ist_fehler(umgebung: Path) -> None:
+    fake = Fake({("POST", "/api/integrations/add"): (409, "{}"), RECONNECT: (500, json.dumps({"error": "x"}))})
+    with pytest.raises(oa.AnbindungFehler):
+        oa.anbinden("notizen", "Notizen", "http://100.64.0.10:6201/mcp", VORSCHAU, senden=fake)
+    assert ("POST", "/api/agents") not in fake.schritte()
+
+
+def test_nicht_verbunden_warnt_ohne_fehler(umgebung: Path, caplog: pytest.LogCaptureFixture) -> None:
+    fake = Fake({("POST", "/api/integrations/add"): (201, json.dumps({"connected": False}))})
+    with caplog.at_level("WARNING"):
+        oa.anbinden("notizen", "Notizen", "http://100.64.0.10:6201/mcp", VORSCHAU, senden=fake)
+    assert "custom-notizen" in caplog.text
+
+
+def test_einzelnes_surrogat_wird_ersetzt() -> None:
+    text = oa.manifest_text("notizen", dict(VORSCHAU, auftrag="a\ud83db"), MODELL)
+    assert "ud83d" not in text.lower()
+    assert tomllib.loads(text)["description"] == "a�b"
+
+
+def test_sender_faengt_http_ausnahmen(monkeypatch: pytest.MonkeyPatch) -> None:
+    import http.client
+
+    class Opener:
+        def open(self, *a: Any, **k: Any) -> Any:
+            raise http.client.BadStatusLine("x")
+
+    monkeypatch.setenv("OPENFANG_URL", "http://127.0.0.1:4200")
+    monkeypatch.setenv("OPENFANG_API_KEY", SCHLUESSEL)
+    monkeypatch.setattr(oa.urllib.request, "build_opener", lambda *a: Opener())
+    assert oa._standard_senden()("GET", "/api/agents", None) == (None, "")
 
 
 def test_anbinden_nicht_zugelassen_ist_fehler(umgebung: Path) -> None:

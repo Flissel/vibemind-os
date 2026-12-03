@@ -16,6 +16,7 @@ Nur Standardbibliothek.
 
 from __future__ import annotations
 
+import http.client
 import json
 import logging
 import os
@@ -32,7 +33,7 @@ from spaces.coding.space_form import KENNUNG_STRENG
 _log = logging.getLogger(__name__)
 
 ZEITLIMIT_S = 20
-MAX_ANTWORT = 64 * 1024
+MAX_ANTWORT = 2 * 1024 * 1024   # API-Antworten (Agentenliste); die 64 KB gelten fuer Werkzeugantworten, nicht hier
 MAX_MODELL = 4096
 
 ERLAUBTE_HOSTS = ("127.0.0.1", "localhost")
@@ -90,7 +91,9 @@ def _toml_text(wert: str) -> str:
             teile.append('\\"')
         elif zeichen == "\n":
             teile.append("\\n")
-        elif ord(zeichen) < 0x20 or ord(zeichen) == 0x7F or 0xD800 <= ord(zeichen) <= 0xDFFF:
+        elif 0xD800 <= ord(zeichen) <= 0xDFFF:
+            teile.append("�")   # einzelnes Surrogat: ersetzen, nie als \uD8xx ausgeben
+        elif ord(zeichen) < 0x20 or ord(zeichen) == 0x7F:
             teile.append(f"\\u{ord(zeichen):04x}")
         else:
             teile.append(zeichen)
@@ -220,7 +223,7 @@ def _standard_senden() -> Senden:
                 return fehler.code, fehler.read(MAX_ANTWORT).decode("utf-8", errors="replace")
             finally:
                 fehler.close()
-        except (OSError, ValueError):
+        except (OSError, ValueError, http.client.HTTPException):
             return None, ""
 
     return senden
@@ -303,8 +306,21 @@ def anbinden(kennung: str, titel: str, url: str, vorschau: Dict[str, Any],
     status, text = senden("POST", "/api/integrations/add", {"id": integration})
     if status == 409 and "not_admitted" in text:
         raise AnbindungFehler("OpenFang hat die Integration nicht zugelassen.")
-    if status not in (200, 201, 409):   # 409 sonst = schon installiert (die Vorlage ist oben neu geladen)
+    if status not in (200, 201, 409):
         raise _fehler("Integration anlegen", status)
+    if status == 409:
+        # Schon installiert: reload verbindet nur noch nicht verbundene Server; Werkzeuge und Adresse
+        # aendern sich nur ueber reconnect (200 {"status","tool_count"}, 404, 500).
+        status, text = senden("POST", f"/api/integrations/{urllib.parse.quote(integration, safe='')}/reconnect", None)
+        if status != 200:
+            raise _fehler("Integration neu verbinden", status)
+        antwort = _json(text)
+        if isinstance(antwort, dict) and antwort.get("tool_count") == 0:
+            _log.warning("OpenFang: Integration %s meldet keine Werkzeuge", integration)
+    else:
+        antwort = _json(text)
+        if isinstance(antwort, dict) and antwort.get("connected") is False:
+            _log.warning("OpenFang: Integration %s ist noch nicht verbunden", integration)
 
     _agenten_loeschen(senden, name)
     status, text = senden("POST", "/api/agents", {"manifest_toml": manifest})
