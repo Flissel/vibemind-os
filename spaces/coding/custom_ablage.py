@@ -8,8 +8,8 @@ Eintraege des Dienstes, ``app`` die Liste fuer die Huelle (``fuer_app``: nur lau
 hat ``kennung``, ``titel``, ``auftrag``, ``port``, ``url``, ``marke``, ``zustand``, ``satz``, ``zeit``,
 ``vertrag`` (die geprueften Capabilities des Space, solange sie gueltig waren und er ``laeuft``; sonst fehlt
 das Feld: ``setzen`` entfernt es bei jedem Eintrag, der nicht ``laeuft``; ebenso ``agent``, der Agent-Teil fuer
-das Gehirn mit Werkzeugen, Beispielsaetzen, Gegenbeispielen und Prueffaellen; dazu ``anbindung`` und
-``gehirn_stand``, die Ergebnisse von OpenFang und Gehirn; ein Geheimnis-Schluessel in diesen drei Feldern, auch
+das Gehirn mit Werkzeugen, Beispielsaetzen, Gegenbeispielen und Prueffaellen, und ``gehirn_stand``; dazu
+``anbindung``, das Ergebnis von OpenFang, das auch ohne ``laeuft`` bleibt; ein Geheimnis-Schluessel in diesen drei Feldern, auch
 verschachtelt, lehnt ``setzen`` mit ``ValueError`` ab),
 ``neue_fassung`` (``wird_befoerdert`` oder ``wird_gestartet``, solange eine neue Fassung eines laufenden
 Space in Arbeit ist; sonst leer) und ``aufraeumen_offen`` (True, solange ein Container noch stehen kann,
@@ -279,12 +279,17 @@ def _fremde_schluessel(pfad: Path) -> Dict[str, Any]:
     return {k: v for k, v in roh.items() if k not in EIGENE_SCHLUESSEL}
 
 
-def _schreiben(eintraege: List[Dict[str, Any]]) -> None:
-    pfad = datei()
+def _text(pfad: Path, eintraege: List[Dict[str, Any]]) -> str:
+    """Der Inhalt der Datei fuer ``eintraege`` (mit den fremden Schluesseln der obersten Ebene)."""
     inhalt = _fremde_schluessel(pfad)
     inhalt.update({"version": VERSION, "spaces": eintraege, "app": fuer_app(eintraege),
                    "gehirn": fuer_gehirn(eintraege)})
-    text = json.dumps(inhalt, ensure_ascii=False, separators=(",", ":"))
+    return json.dumps(inhalt, ensure_ascii=False, separators=(",", ":"))
+
+
+def _schreiben(eintraege: List[Dict[str, Any]]) -> None:
+    pfad = datei()
+    text = _text(pfad, eintraege)
     if len(text.encode("utf-8")) > MAX_BYTES:
         raise ValueError("Die Liste der eigenen Spaces ist zu groß.")
     pfad.parent.mkdir(parents=True, exist_ok=True)
@@ -398,9 +403,26 @@ def setzen(kennung: str, **felder: Any) -> Dict[str, Any]:
                 # Ein Vertrag gilt nur fuer einen laufenden Space; ein alter frisst sonst das Budget der Datei.
                 e.pop("vertrag", None)
                 e.pop("agent", None)   # gleiche Regel: der Agent-Teil gilt nur fuer einen laufenden Space
+                e.pop("gehirn_stand", None)   # ebenso der Stand des Gehirns; ``anbindung`` bleibt (OpenFang)
         _gescheiterte_kappen(eintraege, kennung)
         _schreiben(eintraege)
         return dict(vorhanden)
+
+
+def passt(kennung: str, **felder: Any) -> bool:
+    """Bliebe die Datei mit diesen Feldern im Eintrag ``kennung`` unter ``MAX_BYTES``? Schreibt nichts; eine
+    nicht lesbare Datei gilt als passend (``setzen`` sagt dann selbst, was nicht geht)."""
+    try:
+        with _sperre:
+            eintraege = _lesen_roh() or []
+            vorhanden = next((e for e in eintraege if e.get("kennung") == kennung), None)
+            if vorhanden is None:
+                vorhanden = {"kennung": kennung}
+                eintraege.append(vorhanden)
+            vorhanden.update({k: v for k, v in felder.items() if v is not None})
+            return len(_text(datei(), eintraege).encode("utf-8")) <= MAX_BYTES
+    except (OSError, ValueError, TypeError):
+        return True
 
 
 def loeschen(kennung: str) -> bool:

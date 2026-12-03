@@ -316,12 +316,58 @@ def _agent_fuer_gehirn(stand: Path, kennung: str, vertrag_roh: Optional[Dict[str
     return None
 
 
+OPENFANG_HAELT = ("angebunden", "abbinden_offen")   # ``anbindung.openfang``: OpenFang kann noch etwas haben
+
+
+def _haelt_openfang(eintrag: Optional[Dict[str, Any]]) -> bool:
+    """Kann OpenFang (oder das Gehirn) zu diesem Eintrag noch etwas haben? Ja bei ``angebunden`` oder
+    ``abbinden_offen`` und bei einem Eintrag mit ``agent``; ohne ``anbindung`` oder mit ``nicht_angebunden``
+    (und ohne ``agent``) nie."""
+    if not isinstance(eintrag, dict):
+        return False
+    anbindung = eintrag.get("anbindung")
+    return "agent" in eintrag or (isinstance(anbindung, dict) and anbindung.get("openfang") in OPENFANG_HAELT)
+
+
 def _war_angebunden(kennung: str) -> bool:
     try:
         anbindung = (custom_ablage.eintrag(kennung) or {}).get("anbindung")
-        return isinstance(anbindung, dict) and anbindung.get("openfang") == "angebunden"
+        return isinstance(anbindung, dict) and anbindung.get("openfang") in OPENFANG_HAELT
     except Exception:  # noqa: BLE001
         return False
+
+
+def _abbinden_im_fehlerfall(kennung: str, schritte: Schritte) -> Optional[str]:
+    """Der Ablauf scheitert und gibt den Platz vielleicht frei: zeigt OpenFang noch auf ihn, wird zuerst
+    abgebunden (Gehirn, dann Agent und Integration). ``None``, wenn nichts offen bleibt, sonst der Grund des
+    gescheiterten Abbindens (dann bleibt ``abbinden_offen`` und der Platz belegt)."""
+    if not _war_angebunden(kennung):
+        return None
+    try:
+        grund = schritte.gehirn_entfernen(kennung)
+        if grund:
+            _log.warning("Gehirn-Entfernen von %s: %s", kennung, str(grund)[:200])
+    except Exception as fehler:  # noqa: BLE001
+        _log.warning("Gehirn-Entfernen von %s gescheitert: %s", kennung, type(fehler).__name__)
+    try:
+        schritte.abbinden(kennung)
+    except Exception as fehler:  # noqa: BLE001
+        _log.warning("Abbinden von %s gescheitert: %s", kennung, type(fehler).__name__)
+        return _grund(fehler, "Abbindung")
+    _melden(kennung, agent=None, gehirn_stand=None, anbindung={"openfang": "nicht_angebunden", "satz": ""})
+    return None
+
+
+def _scheitern(kennung: str, schritte: Schritte, satz: str) -> None:
+    """Endet als ``gescheitert``: erst abbinden (falls OpenFang noch auf den Platz zeigt), dann den Container
+    entfernen. Der Platz bleibt belegt, solange der Container stehen kann oder das Abbinden offen ist."""
+    offen = _abbinden_im_fehlerfall(kennung, schritte)
+    weg = _aufraeumen(kennung, schritte)
+    felder: Dict[str, Any] = dict(zustand="gescheitert", url="", neue_fassung=None,
+                                  aufraeumen_offen=(not weg) or offen is not None, satz=satz)
+    if offen is not None:
+        felder["anbindung"] = {"openfang": "abbinden_offen", "satz": offen}
+    _melden(kennung, **felder)
 
 
 def _loesen(kennung: str, schritte: Schritte) -> None:
@@ -340,12 +386,27 @@ def _loesen(kennung: str, schritte: Schritte) -> None:
     _melden(kennung, gehirn_stand=None)
 
 
+def _agent_passt(kennung: str, agent: Dict[str, Any]) -> bool:
+    """Schaetzung vor dem Anbinden: passt der Agent (mit Namen, die erst OpenFang festlegt, in ueblicher Laenge)
+    noch in die Liste? Bei Zweifel ja; nach dem Anbinden prueft ``setzen`` es ohnehin genau."""
+    try:
+        probe = dict(agent, agent_name=openfang_anbindung.agent_name(kennung), agent_id="0" * 36,
+                     werkzeuge=[dict(w, voller_name=openfang_anbindung.voller_name(kennung, w["name"]))
+                                for w in agent["werkzeuge"]])
+        return custom_ablage.passt(kennung, agent=probe, anbindung={"openfang": "angebunden", "satz": ""})
+    except Exception:  # noqa: BLE001 - die Schaetzung darf nichts verhindern
+        return True
+
+
 def _anbinden_und_aufnehmen(kennung: str, titel: str, adresse: str, port: int, agent: Optional[Dict[str, Any]],
                             schritte: Schritte, war_angebunden: bool = False,
                             ohne_satz: str = SATZ_KEIN_AGENT) -> None:
     """Nach ``laeuft``: den Space an OpenFang binden und dem Gehirn melden. Nichts davon darf den laufenden Space
     scheitern lassen; jedes Ergebnis steht nur in ``anbindung`` (und ``gehirn_stand``). Steht am Ende kein Agent
     im Eintrag, obwohl es einen alten gab oder OpenFang einen halten kann, wird abgeraeumt."""
+    if agent is not None and not _agent_passt(kennung, agent):
+        _log.warning("Die Liste wäre mit dem Agenten von %s zu groß: ohne Anbindung", kennung)
+        agent, ohne_satz = None, SATZ_AGENT_ZU_GROSS
     if agent is None:
         _melden(kennung, agent=None, anbindung={"openfang": "nicht_angebunden", "satz": ohne_satz})
         if war_angebunden:
@@ -364,6 +425,8 @@ def _anbinden_und_aufnehmen(kennung: str, titel: str, adresse: str, port: int, a
         _log.warning("Anbinden von %s an OpenFang gescheitert: %s", kennung, type(fehler).__name__)
         _melden(kennung, agent=None,
                 anbindung={"openfang": "nicht_angebunden", "satz": _grund(fehler, "Anbindung")})
+        if war_angebunden:   # der alte Agent und die Aufnahme ins Gehirn gelten nicht mehr
+            _loesen(kennung, schritte)
         return
     try:
         custom_ablage.setzen(kennung, agent=voll, anbindung={"openfang": "angebunden", "satz": ""})
@@ -447,14 +510,11 @@ def _ablauf(kennung: str, titel: str, auftrag_id: str, ziel: Path, adresse: str,
                 except Exception as zurueck:  # noqa: BLE001
                     _log.warning("Die bisherige Fassung von %s ließ sich nicht wieder starten: %s", kennung,
                                  type(zurueck).__name__)
-                    weg = _aufraeumen(kennung, schritte)
-                    _melden(kennung, zustand="gescheitert", url="", neue_fassung=None, aufraeumen_offen=not weg,
-                            satz=f"{grund} Die bisherige Fassung ließ sich nicht wieder starten.")
+                    _scheitern(kennung, schritte, f"{grund} Die bisherige Fassung ließ sich nicht wieder starten.")
                     return
             _melden(kennung, neue_fassung=None, satz=weiter)
             return
-        weg = _aufraeumen(kennung, schritte)
-        _melden(kennung, zustand="gescheitert", url="", neue_fassung=None, aufraeumen_offen=not weg, satz=grund)
+        _scheitern(kennung, schritte, grund)
     finally:
         if stand is not None:
             shutil.rmtree(stand, ignore_errors=True)
@@ -580,25 +640,27 @@ def befoerdern(auftrag_id: str, *, im_hintergrund: bool = True, schritte: Option
 
 # --- Entfernen -------------------------------------------------------------------------------
 
-def _entfernen_ablauf(kennung: str, schritte: Schritte, fehler_ausgeben: bool) -> None:
+def _entfernen_ablauf(kennung: str, schritte: Schritte, fehler_ausgeben: bool, angebunden: bool = True) -> None:
     """Scheitert das Entfernen des Containers, bleibt ``aufraeumen_offen``; ist er sicher weg und nur der
-    Eintrag nicht loeschbar, ist der Platz frei (``aufraeumen_offen`` False)."""
+    Eintrag nicht loeschbar, ist der Platz frei (``aufraeumen_offen`` False). Ohne ``angebunden`` (der Eintrag
+    war nie an OpenFang gebunden) fragt das Entfernen weder Gehirn noch OpenFang."""
     container_weg = False
     notizen: List[str] = []   # Gehirn und OpenFang zuerst; ihre Fehler blockieren das Entfernen nicht
     abbinden_grund: Optional[str] = None
-    try:
-        grund = schritte.gehirn_entfernen(kennung)
-        if grund:
-            notizen.append(f"Das Gehirn: {grund}")
-    except Exception as fehler:  # noqa: BLE001
-        _log.warning("Gehirn-Entfernen von %s gescheitert: %s", kennung, type(fehler).__name__)
-        notizen.append("Das Gehirn ließ sich nicht erreichen.")
-    try:
-        schritte.abbinden(kennung)
-    except Exception as fehler:  # noqa: BLE001
-        _log.warning("Abbinden von %s gescheitert: %s", kennung, type(fehler).__name__)
-        abbinden_grund = _grund(fehler, "Abbindung")
-        notizen.append(abbinden_grund)
+    if angebunden:
+        try:
+            grund = schritte.gehirn_entfernen(kennung)
+            if grund:
+                notizen.append(f"Das Gehirn: {grund}")
+        except Exception as fehler:  # noqa: BLE001
+            _log.warning("Gehirn-Entfernen von %s gescheitert: %s", kennung, type(fehler).__name__)
+            notizen.append("Das Gehirn ließ sich nicht erreichen.")
+        try:
+            schritte.abbinden(kennung)
+        except Exception as fehler:  # noqa: BLE001
+            _log.warning("Abbinden von %s gescheitert: %s", kennung, type(fehler).__name__)
+            abbinden_grund = _grund(fehler, "Abbindung")
+            notizen.append(abbinden_grund)
     if notizen:
         _log.warning("Entfernen von %s: %d Hinweis(e) zu Gehirn oder OpenFang", kennung, len(notizen))
     try:
@@ -642,6 +704,7 @@ def entfernen(kennung: str, *, im_hintergrund: bool = True, schritte: Optional[S
             return dict(vorhanden)
         if vorhanden.get("zustand") == "wird_befoerdert" or vorhanden.get("neue_fassung") in NEUE_FASSUNG_IN_ARBEIT:
             raise CustomFehler(f"Der Space {kennung} wird gerade befördert.")
+        angebunden = _haelt_openfang(vorhanden)   # vorher: ``setzen`` nimmt einem nicht laufenden den ``agent``
         try:
             eintrag = custom_ablage.setzen(kennung, zustand="wird_entfernt", url="", satz="Der Space wird entfernt.")
         except OSError:
@@ -652,8 +715,8 @@ def entfernen(kennung: str, *, im_hintergrund: bool = True, schritte: Optional[S
         _aktiv[kennung] = marke
     if im_hintergrund:
         # Ohne Faden steht der Container noch: gescheitert mit offenem Aufraeumen, "Space entfernen" geht wieder.
-        _faden_starten(kennung, marke, lambda: _entfernen_ablauf(kennung, schritte, False),
+        _faden_starten(kennung, marke, lambda: _entfernen_ablauf(kennung, schritte, False, angebunden),
                        lambda: _melden(kennung, zustand="gescheitert", url="", aufraeumen_offen=True, satz=GRUND_FADEN))
         return eintrag
-    _lauf(kennung, marke, lambda: _entfernen_ablauf(kennung, schritte, True))
+    _lauf(kennung, marke, lambda: _entfernen_ablauf(kennung, schritte, True, angebunden))
     return eintrag

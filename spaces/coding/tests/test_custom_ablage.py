@@ -556,6 +556,16 @@ def test_agent_faellt_ohne_laeuft_weg() -> None:
     assert "agent" not in ablage.eintrag("notizen")
 
 
+def test_gehirn_stand_faellt_ohne_laeuft_weg_anbindung_bleibt() -> None:
+    ablage.setzen("notizen", titel="n", port=6201, zustand="laeuft", url=f"http://{HOST}:6201/",
+                  vertrag=FAEHIGKEITEN, agent=AGENT, anbindung={"openfang": "angebunden", "satz": ""},
+                  gehirn_stand={"frei": True, "satz": "ok"})
+    ablage.setzen("notizen", zustand="gescheitert", url="")
+    e = ablage.eintrag("notizen")
+    assert "gehirn_stand" not in e and "agent" not in e
+    assert e["anbindung"] == {"openfang": "angebunden", "satz": ""}   # sie sagt, ob OpenFang noch etwas hat
+
+
 def test_fuer_gehirn_keine_geheimnis_felder() -> None:
     ablage.setzen("notizen", titel="n", port=6201, zustand="laeuft", url=f"http://{HOST}:6201/",
                   vertrag=FAEHIGKEITEN, agent=AGENT)
@@ -583,3 +593,15 @@ def test_gehirn_stand_none_entfernt_das_feld() -> None:
     ablage.setzen("notizen", titel="n", port=6201, zustand="laeuft", gehirn_stand={"frei": True, "satz": "ok"})
     ablage.setzen("notizen", gehirn_stand=None)
     assert "gehirn_stand" not in ablage.eintrag("notizen")
+
+
+def test_passt_schreibt_nichts_und_misst_mit_den_neuen_feldern(_datei: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    ablage.setzen("notizen", titel="n", port=6201, zustand="laeuft", url=f"http://{HOST}:6201/",
+                  vertrag=FAEHIGKEITEN)
+    vorher = _datei.read_bytes()
+    assert ablage.passt("notizen", agent=AGENT) is True
+    groesse = len(vorher)
+    monkeypatch.setattr(ablage, "MAX_BYTES", groesse + 50)   # Platz fuer einen kurzen Satz, nicht fuer den Agenten
+    assert ablage.passt("notizen", satz="kurz") is True
+    assert ablage.passt("notizen", agent=AGENT) is False
+    assert _datei.read_bytes() == vorher

@@ -1315,3 +1315,128 @@ def test_ungueltige_agenten_datei_mit_gesendetem_fingerabdruck_wird_angenommen(a
     eintrag = _befoerdern(auftrag, schritte)
     assert eintrag["zustand"] == "laeuft"
     assert custom_ablage.eintrag("notizen")["anbindung"]["openfang"] == "nicht_angebunden"
+
+
+# ── Abbinden in den Fehlerzweigen und beim Entfernen ───────────────────────────────────────
+
+
+def _angebunden_und_dann_abbinden_offen(auftrag: str, schritte: _Schritte) -> None:
+    """Ein angebundener Space, dessen Entfernen am Abbinden haengen blieb: gescheitert, abbinden_offen."""
+    from spaces.coding import openfang_anbindung
+    _mit_agent(auftrag)
+    _befoerdern(auftrag, schritte)
+    schritte.abbinden_fehler = openfang_anbindung.AnbindungFehler("OpenFang ist nicht erreichbar.")
+    with pytest.raises(custom_space.CustomFehler):
+        custom_space.entfernen("notizen", im_hintergrund=False, schritte=schritte)
+    assert custom_ablage.eintrag("notizen")["anbindung"]["openfang"] == "abbinden_offen"
+    schritte.reihe.clear()
+    schritte.gesehen.clear()
+
+
+def test_neue_fassung_alte_startet_nicht_bindet_ab_und_gibt_den_platz_frei(auftrag, schritte) -> None:
+    _mit_agent(auftrag)
+    _befoerdern(auftrag, schritte)
+    schritte.reihe.clear()
+    schritte.scheitert = "starten"   # die neue und die alte Fassung starten nicht
+    eintrag = _befoerdern(auftrag, schritte)
+    assert schritte.reihe == ["gehirn_entfernen", "abbinden", "entfernen"]
+    assert eintrag["zustand"] == "gescheitert" and eintrag["aufraeumen_offen"] is False
+    assert eintrag["anbindung"]["openfang"] == "nicht_angebunden"
+    assert "agent" not in eintrag and "gehirn_stand" not in eintrag
+
+
+def test_neue_fassung_alte_startet_nicht_abbinden_scheitert_haelt_den_platz(auftrag, schritte) -> None:
+    from spaces.coding import openfang_anbindung
+    _mit_agent(auftrag)
+    _befoerdern(auftrag, schritte)
+    schritte.reihe.clear()
+    schritte.scheitert = "starten"
+    schritte.abbinden_fehler = openfang_anbindung.AnbindungFehler("OpenFang ist nicht erreichbar.")
+    eintrag = _befoerdern(auftrag, schritte)
+    assert schritte.reihe == ["gehirn_entfernen", "abbinden", "entfernen"]
+    assert eintrag["zustand"] == "gescheitert" and eintrag["aufraeumen_offen"] is True
+    assert eintrag["anbindung"] == {"openfang": "abbinden_offen", "satz": "OpenFang ist nicht erreichbar."}
+    assert custom_ablage.freier_port(custom_ablage.lesen()) != eintrag["port"]
+
+
+def test_abbinden_offen_neu_befoerdert_scheitert_vor_starten_bindet_ab(auftrag, schritte) -> None:
+    _angebunden_und_dann_abbinden_offen(auftrag, schritte)
+    schritte.abbinden_fehler = None
+    schritte.scheitert = "bauen"
+    eintrag = _befoerdern(auftrag, schritte)
+    assert schritte.reihe == ["gehirn_entfernen", "abbinden", "entfernen"]
+    assert eintrag["zustand"] == "gescheitert" and eintrag["aufraeumen_offen"] is False
+    assert eintrag["anbindung"]["openfang"] == "nicht_angebunden"
+
+
+def test_abbinden_offen_neu_befoerdert_scheitert_abbinden_scheitert_haelt_den_platz(auftrag, schritte) -> None:
+    _angebunden_und_dann_abbinden_offen(auftrag, schritte)
+    schritte.scheitert = "bauen"   # abbinden_fehler steht noch
+    eintrag = _befoerdern(auftrag, schritte)
+    assert "abbinden" in schritte.reihe
+    assert eintrag["zustand"] == "gescheitert" and eintrag["aufraeumen_offen"] is True
+    assert eintrag["anbindung"] == {"openfang": "abbinden_offen", "satz": "OpenFang ist nicht erreichbar."}
+    assert custom_ablage.freier_port(custom_ablage.lesen()) != eintrag["port"]
+
+
+def test_abbinden_offen_neu_befoerdert_gelingt_ohne_agent_loest(auftrag, schritte) -> None:
+    _angebunden_und_dann_abbinden_offen(auftrag, schritte)
+    schritte.abbinden_fehler = None
+    _agent_schreiben({"name": "x"})   # diesmal ohne gueltigen Agenten: die offene Anbindung wird geloest
+    eintrag = _befoerdern(auftrag, schritte)
+    assert eintrag["zustand"] == "laeuft" and schritte.reihe == ["gehirn_entfernen", "abbinden"]
+
+
+def test_nie_angebundener_space_wird_ohne_openfang_entfernt(auftrag, schritte, monkeypatch) -> None:
+    from spaces.coding import openfang_anbindung
+    for name in ("OPENFANG_URL", "OPENFANG_API_KEY", "CODING_OPENFANG_VORLAGEN"):
+        monkeypatch.delenv(name, raising=False)
+    custom_space.befoerdern(auftrag, im_hintergrund=False, schritte=schritte)   # ohne Agenten-Datei
+    assert custom_ablage.eintrag("notizen")["anbindung"]["openfang"] == "nicht_angebunden"
+    schritte.abbinden = openfang_anbindung.abbinden          # type: ignore[method-assign]   # echt: ohne Umgebung ein Fehler
+    schritte.gehirn_entfernen = lambda k: pytest.fail("ohne Anbindung kein Gehirn-Entfernen")  # type: ignore[method-assign]
+    custom_space.entfernen("notizen", im_hintergrund=False, schritte=schritte)
+    assert custom_ablage.eintrag("notizen") is None and custom_ablage.freier_port(custom_ablage.lesen()) == 6201
+
+
+def test_eintrag_ohne_anbindungsfeld_wird_ohne_openfang_entfernt(auftrag, schritte) -> None:
+    _laufend()   # alter Eintrag ohne ``anbindung`` und ohne ``agent``
+    custom_space.entfernen("notizen", im_hintergrund=False, schritte=schritte)
+    assert schritte.reihe == ["entfernen"] and custom_ablage.eintrag("notizen") is None
+
+
+def test_eintrag_mit_agent_wird_abgebunden_auch_ohne_anbindungsfeld(auftrag, schritte) -> None:
+    _laufend()
+    custom_ablage.setzen("notizen", agent={"name": "Notizen"})
+    custom_space.entfernen("notizen", im_hintergrund=False, schritte=schritte)
+    assert schritte.reihe == ["gehirn_entfernen", "abbinden", "entfernen"]
+
+
+def test_neue_fassung_anbinden_scheitert_loest_die_alte_anbindung(auftrag, schritte) -> None:
+    from spaces.coding import openfang_anbindung
+    _mit_agent(auftrag)
+    _befoerdern(auftrag, schritte)
+    assert "gehirn_stand" in custom_ablage.eintrag("notizen")
+    schritte.reihe.clear()
+    schritte.anbinden_fehler = openfang_anbindung.AnbindungFehler("OpenFang erreicht den MCP-Weg des Space nicht.")
+    eintrag = _befoerdern(auftrag, schritte)
+    assert schritte.reihe == ["anbinden", "gehirn_entfernen", "abbinden"]
+    assert eintrag["zustand"] == "laeuft" and "agent" not in eintrag and "gehirn_stand" not in eintrag
+    assert eintrag["anbindung"] == {"openfang": "nicht_angebunden",
+                                    "satz": "OpenFang erreicht den MCP-Weg des Space nicht."}
+
+
+def test_erste_befoerderung_anbinden_scheitert_loest_nichts(auftrag, schritte) -> None:
+    from spaces.coding import openfang_anbindung
+    _mit_agent(auftrag)
+    schritte.anbinden_fehler = openfang_anbindung.AnbindungFehler("OpenFang ist nicht erreichbar.")
+    _befoerdern(auftrag, schritte)
+    assert schritte.reihe == ["anbinden"]
+
+
+def test_agent_zu_gross_wird_vor_dem_anbinden_erkannt(auftrag, schritte, monkeypatch) -> None:
+    _mit_agent(auftrag)
+    monkeypatch.setattr(custom_ablage, "passt", lambda kennung, **felder: "agent" not in felder)
+    eintrag = _befoerdern(auftrag, schritte)
+    assert schritte.reihe == [] and eintrag["zustand"] == "laeuft" and "agent" not in eintrag
+    assert eintrag["anbindung"] == {"openfang": "nicht_angebunden", "satz": "Agent zu groß für die Liste"}
