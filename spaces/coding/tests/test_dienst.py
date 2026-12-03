@@ -915,3 +915,103 @@ def test_oserror_auf_den_custom_wegen_ist_ein_satz_ohne_pfad(laufend: Tuple[str,
     status, _, koerper = _frage(url + weg, angaben, _seite(url))
     assert status == 500 and "geheimer" not in koerper.decode("utf-8")
     assert json.loads(koerper)["satz"] == dienst.SATZ_CUSTOM_FEHLER
+
+
+# ── Pruefung nachholen (App-Test ohne neuen Bau) ──────────────────────────────────────────────────────────
+
+NICHT_GEPRUEFT = {"zustand": "nicht_geprueft", "runde": 1, "runden": [], "satz": "Sandbox liess sich nicht setzen."}
+
+
+def _nachholbar(auftrag_id: str = "c-dienst-0001", **felder: Any) -> str:
+    return _engine_auftrag(auftrag_id, abnahme=GRUEN_URTEIL, pruefung=dict(NICHT_GEPRUEFT), **felder)
+
+
+def _mit_schleife(monkeypatch: pytest.MonkeyPatch, aufrufe: List[str], halt: Optional[threading.Event] = None,
+                  autotest: bool = True) -> dienst.Aufsicht:
+    monkeypatch.setattr(dienst.vorschau_modul, "autotest_an", lambda: autotest)
+
+    def schleife(i: str, u: Dict[str, Any]) -> None:
+        aufrufe.append(f"schleife:{i}:{u['satz']}:{aufsicht.lage().get('pruefung')}")
+        if halt is not None:
+            halt.wait(10)
+
+    aufsicht = dienst.Aufsicht(abnahme=lambda auftrag: pytest.fail("keine neue Abnahme"), pruefschleife=schleife)
+    return aufsicht
+
+
+def test_nachholen_startet_die_schleife_mit_dem_gespeicherten_urteil_ohne_bau(monkeypatch: pytest.MonkeyPatch) -> None:
+    aufrufe: List[str] = []
+    halt = threading.Event()
+    aufsicht = _mit_schleife(monkeypatch, aufrufe, halt)
+    kennung = _nachholbar()
+
+    assert aufsicht.nachholen(kennung) == {"auftrag": kennung, "nachholen": "gestartet"}
+    _warte(aufsicht, lambda: bool(aufrufe))
+    # Solange die Schleife laeuft, belegt sie den Abnahme-Platz: kein Erzeuger, kein zweites Nachholen.
+    assert aufsicht.lage()["pruefung"] == kennung and aufsicht.lage()["abnahme"] == kennung
+    with pytest.raises(pipeline.PipelineFehler, match="beschaeftigt"):
+        aufsicht.nachholen(kennung)
+    halt.set()
+    _warte(aufsicht, lambda: "abnahme" not in aufsicht.lage() and "pruefung" not in aufsicht.lage())
+    assert aufrufe == [f"schleife:{kennung}:bestanden:{kennung}"]
+
+
+@pytest.mark.parametrize("felder, grund", [
+    ({"pruefung": {"zustand": "gescheitert", "runde": 4, "runden": [], "satz": "rot"}}, "nicht_geprueft"),
+    ({"pruefung": {"zustand": "fertig_zum_testen", "runde": 1, "runden": [], "satz": ""}}, "nicht_geprueft"),
+    ({"pruefung": {**NICHT_GEPRUEFT, "code_geaendert": True}}, "geändert"),
+    ({"abnahme": {**GRUEN_URTEIL, "zustand": "fehlgeschlagen", "allgemein": "rot"}}, "Abnahme"),
+])
+def test_nachholen_nur_fuer_fertige_ungetestete_auftraege(monkeypatch: pytest.MonkeyPatch, felder: Dict[str, Any],
+                                                          grund: str) -> None:
+    aufrufe: List[str] = []
+    aufsicht = _mit_schleife(monkeypatch, aufrufe)
+    daten = {"abnahme": GRUEN_URTEIL, "pruefung": dict(NICHT_GEPRUEFT), **felder}
+    kennung = _engine_auftrag(**daten)
+    with pytest.raises(pipeline.PipelineFehler, match=grund):
+        aufsicht.nachholen(kennung)
+    assert aufrufe == [] and "pruefung" not in aufsicht.lage()
+
+
+def test_nachholen_ohne_autotest_unbekannt_oder_ohne_kennung(monkeypatch: pytest.MonkeyPatch) -> None:
+    aufrufe: List[str] = []
+    kennung = _nachholbar()
+    with pytest.raises(pipeline.PipelineFehler, match="Autotest"):
+        _mit_schleife(monkeypatch, aufrufe, autotest=False).nachholen(kennung)
+    aufsicht = _mit_schleife(monkeypatch, aufrufe)
+    with pytest.raises(pipeline.PipelineFehler, match="gibt es nicht"):
+        aufsicht.nachholen("c-gibt-es-nicht")
+    for falsch in (None, "", 7):
+        with pytest.raises(pipeline.PipelineFehler, match="auftrag"):
+            aufsicht.nachholen(falsch)
+    assert aufrufe == []
+
+
+def test_nachholen_wartet_nicht_neben_einem_bau(monkeypatch: pytest.MonkeyPatch) -> None:
+    aufrufe: List[str] = []
+    kennung = _nachholbar()
+    aufsicht = _mit_schleife(monkeypatch, aufrufe)
+    aufsicht._reihe.append("c-anderer")
+    with pytest.raises(pipeline.PipelineFehler, match="beschaeftigt"):
+        aufsicht.nachholen(kennung)
+    assert aufrufe == []
+
+
+def test_api_nachholen_nur_mit_schluessel_und_mit_klarer_ablehnung(laufend: Tuple[str, dienst.Aufsicht],
+                                                                   monkeypatch: pytest.MonkeyPatch) -> None:
+    url, aufsicht = laufend
+    gerufen: List[Any] = []
+    monkeypatch.setattr(aufsicht, "nachholen", lambda k: gerufen.append(k) or {"auftrag": k, "nachholen": "gestartet"})
+    weg = url + "/api/pruefung/nachholen"
+    assert _frage(weg, {"auftrag": "c-x"})[0] == 403  # ohne gesetzten Schluessel aus
+    monkeypatch.setenv("CODING_DIENST_SCHLUESSEL", SCHLUESSEL)
+    assert _frage(weg, {"auftrag": "c-x"}, {dienst.KOPF_SCHLUESSEL: "falsch"})[0] == 401
+    status, _, roh = _frage(weg, {"auftrag": "c-x"}, {dienst.KOPF_SCHLUESSEL: SCHLUESSEL})
+    assert status == 202 and json.loads(roh) == {"auftrag": "c-x", "nachholen": "gestartet"} and gerufen == ["c-x"]
+
+    def lehnt_ab(k: Any) -> Dict[str, Any]:
+        raise pipeline.PipelineFehler("Der Dienst ist beschaeftigt")
+
+    monkeypatch.setattr(aufsicht, "nachholen", lehnt_ab)
+    status, _, roh = _frage(weg, {"auftrag": "c-x"}, {dienst.KOPF_SCHLUESSEL: SCHLUESSEL})
+    assert status == 400 and "beschaeftigt" in json.loads(roh)["error"]
