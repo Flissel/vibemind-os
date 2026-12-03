@@ -175,3 +175,40 @@ Ein Space kommt mit dem Wellen-Start der VM wieder (`--restart unless-stopped`).
 - Die App zeigt einen neuen Space erst nach einem Neustart der App.
 - Die gebaute App hat noch keinen Datenbank-Treiber. `DATABASE_URL` liegt bereit, die Daten liegen aber als JSON-Dateien unter `DATA_DIR`. Bei der Abnahme bekommt die App dafür einen temporären Ordner, der danach verschwindet.
 - Ein beförderter Space ist über das Gehirn noch nicht erreichbar.
+
+## Stufe 6: Agent und MCP
+
+Ein beförderter Space bekommt einen eigenen Agenten (`space-<kennung>`) in OpenFang und wird dem Gehirn bekannt gemacht. Der Entwurf steht in `docs/superpowers/specs/2026-12-03-custom-space-agent-design.md`. Alles hier gilt nur mit `CODING_CUSTOM_AN`.
+
+### Neue Teile
+
+- `space_mcp.py`: die MCP-Prüfung in der Abnahme. Sie ruft `initialize`, `tools/list` und `tools/call` für lesende Werkzeuge. Je Aufruf 20 s, insgesamt 20 s mal höchstens 3 Aufrufe, höchstens 30 Aufrufe, je Antwort höchstens 64 KB.
+- `openfang_anbindung.py`: legt die Vorlage `custom-<kennung>.toml` an (Unterstriche der Kennung werden zu `-`), Ordner aus `CODING_OPENFANG_VORLAGEN`, Kategorie `devtools`, `[catalog] admission = "admitted"`, Transport http auf `http://<adresse>:<port>/mcp`. Reihenfolge: reload, add, bei 409 reconnect, dann den alten Agenten `space-<kennung>` löschen und mit `POST /api/agents` neu anlegen. Abbinden entfernt Agent, Integration und Vorlage.
+- `gehirn_anbindung.py`: `POST /api/cortex/custom/aufnehmen` und `/api/cortex/custom/entfernen` auf `CODING_GEHIRN_URL`, nur lokal. Das Gehirn muss genau diese Wege anbieten; das ist Sache seiner eigenen Sitzung.
+
+### Umgebung (nur Namen)
+
+| Name | Wofür |
+|---|---|
+| `OPENFANG_URL` | Adresse von OpenFang (nur lokal) |
+| `OPENFANG_API_KEY` | Zugang zu OpenFang; nur aus der Umgebung gelesen, nie geloggt |
+| `CODING_OPENFANG_VORLAGEN` | Ordner für die Vorlagen der Spaces |
+| `CODING_SPACE_AGENT_MODELL` | Pfad zu einer TOML-Datei mit nur einer Tabelle `[model]`, ohne Schlüsselzeilen |
+| `CODING_GEHIRN_URL` | Adresse des Gehirns (nur lokal) |
+
+### Einmalig bei der Koordination (je mit Felix' Ja)
+
+1. Den Vorlagen-Ordner in `[extensions] template_dirs` von OpenFang eintragen, dann OpenFang ein Mal neu starten.
+2. Die `[model]`-Datei anlegen.
+3. 8163 mit den oben genannten Namen neu starten.
+
+### Befördern und Entfernen
+
+- Die Abnahme verlangt jetzt `space.agent.json`, einen funktionierenden Weg `/mcp` und einen nicht durchsichtigen Seitenhintergrund.
+- Beim Befördern bestätigt die Seite die Beschreibung des Agenten und schickt dessen Fingerabdruck mit. Hat sich die Agentendatei seitdem geändert, antwortet der Dienst 409 „Die Beschreibung des Agenten hat sich geändert…“; man bestätigt dann neu.
+- Danach wird der Agent angebunden und das Gehirn gefragt. Im Eintrag steht unter `anbindung.openfang`:
+  - `angebunden`: Agent, Integration und Vorlage stehen.
+  - `nicht_angebunden`, mit einem Satz: der Space läuft, aber ohne Agent. Meist fehlt ein einmaliger Schritt oben oder OpenFang antwortet nicht. Nach Behebung erneut befördern.
+  - `abbinden_offen`: beim Entfernen ließ sich der Agent nicht abbinden. Der Eintrag bleibt `gescheitert` mit `aufraeumen_offen`, der Platz bleibt gesperrt, „Space entfernen“ versucht es noch einmal.
+- `gehirn_stand`: `frei` heißt, das Gehirn hat den Space aufgenommen. „Gehirn: nicht frei“ heißt, es hat ihn nicht freigegeben; die Meldung nennt `treffer` und `faelle`. Der Space läuft trotzdem, ist aber im Chat nicht erreichbar, bis das Gehirn ihn freigibt.
+- Entfernen bindet zuerst Agent, Integration und Vorlage ab und meldet den Space beim Gehirn ab, dann wie bisher Container und Eintrag.
