@@ -32,6 +32,11 @@ Arbeitsordner ist die Wurzel von vibemind-os, also der Ordner, in dem `spaces/` 
 - Schreiben:
   - `POST /api/auftrag` mit `{"entwurf": {...}}` oder `{"aufgabe": "..."}`; dazu optional `arbeitspaket` und `ohne_npm` (Vorgabe true).
   - `POST /api/abbrechen` mit `{"auftrag": "<id>"}`.
+  - `POST /api/pruefung/nachholen` mit `{"auftrag": "<id>"}` (Antwort 202): holt den App-Test samt
+    Reparaturschleife für einen fertigen Auftrag nach, dessen Prüfung `nicht_geprueft` ist (z. B. Sandbox ohne
+    Speicher). Kein neuer Bau, keine neue Abnahme; es gilt das gespeicherte Urteil. Nur mit `CODING_AUTOTEST_AN`,
+    nur wenn sonst nichts läuft, nicht nach geändertem Code. Kosten: ein App-Test, bei Rot bis zu drei
+    Reparaturrunden; zählt gegen die Testgrenze pro Tag. Sonst 400 mit dem Grund.
   - Jede POST-Anfrage braucht den Kopf `X-Coding-Schluessel`, `Content-Type: application/json` und keinen `Origin`-Kopf.
 - Der `Host`-Kopf muss `127.0.0.1:<port>` oder `localhost:<port>` sein, oder ein Name aus `CODING_DIENST_HOSTS` mit Port (Vorgabe `host.docker.internal`). Andere Hosts bekommen 403.
 
