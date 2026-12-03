@@ -11,10 +11,12 @@ name: coding-claw
 
 services:
   coding-claw:
-    image: ghcr.io/openclaw/openclaw:2026.7.1-slim
+    # 2026.12.1: aeltere Versionen schicken bei claude-sonnet-5-5 thinking "disabled", das die
+    # Schnittstelle ablehnt (400). Ab 2026.12.1 braucht der Gateway mehr als 1g Speicher.
+    image: ghcr.io/openclaw/openclaw:2026.12.1-slim
     container_name: coding-claw
     restart: unless-stopped
-    mem_limit: 1g
+    mem_limit: 2g
     # Kein Geheimnis in der Umgebung: openclaw.json (mit gateway.auth.token) saet deploy/saat.sh
     # ins Volumen, die Abo-Anmeldung legt der Betreiber per `openclaw models auth paste-token` an
     # (beides wie bei sales-claw). Das Volumen ist beschreibbar, OpenClaw schreibt selbst hinein.
