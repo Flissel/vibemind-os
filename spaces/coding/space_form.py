@@ -628,14 +628,29 @@ def agent_lesen(ziel: Path) -> Tuple[Optional[Dict[str, Any]], List[str]]:
 
 
 def agent_vorschau(daten: Dict[str, Any], vertrag: Dict[str, Any]) -> Dict[str, Any]:
-    """Was Seite und Ablage von der Agenten-Datei zeigen: Name, Auftrag und die Werkzeuge (Name, schreibt)."""
+    """Was Seite und Ablage von der Agenten-Datei zeigen: Name, Auftrag und die Werkzeuge (Name, schreibt und
+    Beschreibung aus dem Vertrag)."""
     return {"name": daten.get("name"), "auftrag": daten.get("auftrag"),
-            "werkzeuge": [{"name": w["name"], "schreibt": w["schreibt"]} for w in werkzeuge(vertrag)]}
+            "werkzeuge": [{"name": w["name"], "schreibt": w["schreibt"], "beschreibung": w["beschreibung"]}
+                          for w in werkzeuge(vertrag)]}
 
 
 def agent_fingerabdruck(ziel: Path) -> Optional[str]:
-    """sha256 (Hex) der Bytes von ``space.agent.json``; ``None``, wenn sie fehlt oder nicht lesbar ist."""
+    """sha256 (Hex) dessen, was der Mensch bestaetigt: die Bytes von ``space.agent.json`` und von
+    ``space.vertrag.json`` (daher stammen "schreibt" und die Beschreibungen der Werkzeuge). ``None``, wenn die
+    Agenten-Datei fehlt oder nicht lesbar ist; fehlt nur der Vertrag, zaehlt die Agenten-Datei allein."""
     try:
-        return hashlib.sha256((Path(ziel) / AGENT_DATEI).read_bytes()).hexdigest()
+        agent = (Path(ziel) / AGENT_DATEI).read_bytes()
     except OSError:
         return None
+    try:
+        vertrag: Optional[bytes] = (Path(ziel) / VERTRAG_DATEI).read_bytes()
+    except OSError:
+        vertrag = None
+    if vertrag is None:
+        return hashlib.sha256(agent).hexdigest()
+    summe = hashlib.sha256()
+    for teil in (agent, vertrag):   # mit Laenge davor: die Grenze zwischen den Dateien zaehlt mit
+        summe.update(len(teil).to_bytes(8, "big"))
+        summe.update(teil)
+    return summe.hexdigest()

@@ -387,7 +387,9 @@ def _befoerderbar(ansicht: Dict[str, Any]) -> Optional[Dict[str, Any]]:
 def _agent_felder(auftrag: Dict[str, Any], ansicht: Dict[str, Any]) -> Dict[str, Any]:
     """``agent_vorschau`` und ``agent_fingerabdruck`` fuer einen Space-Auftrag (mit Schalter); None ohne Datei.
 
-    Nie ein Fehler: was sich nicht lesen laesst, ist keine Vorschau (und kein Fingerabdruck)."""
+    Nie ein Fehler: was sich nicht lesen laesst, ist keine Vorschau. Ein schon berechneter Fingerabdruck bleibt
+    (die Seite bestaetigt dann "ohne Agent" fuer genau diese Fassung, statt am fehlenden Abdruck zu scheitern)."""
+    fingerabdruck: Optional[str] = None
     try:
         from spaces.coding import custom_ablage
         if not custom_ablage.an() or ansicht.get("form") != "space":
@@ -403,7 +405,7 @@ def _agent_felder(auftrag: Dict[str, Any], ansicht: Dict[str, Any]) -> Dict[str,
         return {"agent_vorschau": vorschau, "agent_fingerabdruck": fingerabdruck}
     except Exception as fehler:  # noqa: BLE001 - die Sicht des Auftrags darf daran nie scheitern
         logger.warning("Agenten-Vorschau nicht lesbar: %s", type(fehler).__name__)
-        return {"agent_vorschau": None, "agent_fingerabdruck": None}
+        return {"agent_vorschau": None, "agent_fingerabdruck": fingerabdruck}
 
 
 def sicht(auftrag: Dict[str, Any]) -> Dict[str, Any]:

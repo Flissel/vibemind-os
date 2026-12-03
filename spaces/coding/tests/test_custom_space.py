@@ -1440,3 +1440,32 @@ def test_agent_zu_gross_wird_vor_dem_anbinden_erkannt(auftrag, schritte, monkeyp
     eintrag = _befoerdern(auftrag, schritte)
     assert schritte.reihe == [] and eintrag["zustand"] == "laeuft" and "agent" not in eintrag
     assert eintrag["anbindung"] == {"openfang": "nicht_angebunden", "satz": "Agent zu groß für die Liste"}
+
+
+
+def test_vertrag_nach_der_bestaetigung_geaendert_ist_eine_neue_fassung_409(auftrag, schritte) -> None:
+    _mit_agent(auftrag)
+    gesehen = space_form.agent_fingerabdruck(_ziel(auftrag))
+    anders = json.loads(json.dumps(VERTRAG))
+    anders["capabilities"][0]["writes"] = True   # "liste" schreibt jetzt: das hat der Mensch nicht gesehen
+    _vertrag_schreiben(anders)
+    with pytest.raises(custom_space.CustomFehler) as fehler:
+        custom_space.befoerdern(auftrag, im_hintergrund=False, schritte=schritte, agent_fingerabdruck=gesehen)
+    assert str(fehler.value) == SATZ_GEAENDERT and custom_ablage.eintrag("notizen") is None
+
+
+def test_vertrag_im_schnappschuss_geaendert_scheitert_vor_gitea(auftrag, schritte, monkeypatch) -> None:
+    _mit_agent(auftrag)
+    echt = custom_space._schnappschuss
+
+    def mit_umschreiben(ziel: Path) -> Path:   # zwischen Pruefung in befoerdern und Schnappschuss
+        anders = json.loads(json.dumps(VERTRAG))
+        anders["capabilities"][0]["description"] = "Etwas ganz anderes."
+        _vertrag_schreiben(anders)
+        return echt(ziel)
+
+    monkeypatch.setattr(custom_space, "_schnappschuss", mit_umschreiben)
+    _befoerdern(auftrag, schritte)
+    assert "repo_sichern" not in schritte.gesehen and "anbinden" not in schritte.reihe
+    e = custom_ablage.eintrag("notizen")
+    assert e["zustand"] == "gescheitert" and SATZ_GEAENDERT in e["satz"]

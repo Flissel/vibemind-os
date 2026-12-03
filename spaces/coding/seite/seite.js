@@ -877,11 +877,15 @@ document.getElementById("custom-befoerdern").addEventListener("click", () => {
       const kurz = (wert, grenze) => (typeof wert === "string" ? wert : "").replace(/\s+/g, " ").trim().slice(0, grenze);
       const werkzeuge = (Array.isArray(vorschau.werkzeuge) ? vorschau.werkzeuge : [])
         .filter((w) => w && typeof w.name === "string")
-        .map((w) => kurz(w.name, 60) + (w.schreibt === true ? " (schreibt)" : ""));
+        .map((w) => {
+          const beschreibung = kurz(w.beschreibung, 80);   // aus dem Vertrag: was das Werkzeug tut
+          return "- " + kurz(w.name, 60) + (w.schreibt === true ? " (schreibt)" : "")
+            + (beschreibung ? ": " + beschreibung : "");
+        });
       const text = "Der Agent zu diesem Space:\n"
         + "Name: " + kurz(vorschau.name, 40) + "\n"
         + "Auftrag: " + kurz(vorschau.auftrag, 400) + "\n"
-        + "Werkzeuge: " + (werkzeuge.length ? werkzeuge.join(", ") : "keine") + "\n\n"
+        + "Werkzeuge:" + (werkzeuge.length ? "\n" + werkzeuge.join("\n") : " keine") + "\n\n"
         + "So übernehmen?";
       if (!confirm(text)) return;
     } else if (!confirm("Die Agenten-Datei ist nicht gültig; der Space läuft ohne Agent. Übernehmen?")) {

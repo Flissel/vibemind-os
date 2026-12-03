@@ -368,11 +368,15 @@ def test_werkzeuge_aus_vertrag() -> None:
     assert isinstance(liste[0]["beschreibung"], str)
 
 
-def test_agent_vorschau_nur_name_auftrag_werkzeuge() -> None:
+def test_agent_vorschau_name_auftrag_werkzeuge_mit_beschreibung() -> None:
     assert space_form.agent_vorschau(_agent(), GUT) == {
         "name": "Notizen", "auftrag": "Hilft beim Anlegen und Lesen von Notizen.",
-        "werkzeuge": [{"name": "liste", "schreibt": False}, {"name": "anlegen", "schreibt": True},
-                      {"name": "zeigen", "schreibt": False}]}
+        "werkzeuge": [{"name": "liste", "schreibt": False, "beschreibung": "GET /api/notizen"},
+                      {"name": "anlegen", "schreibt": True, "beschreibung": "POST /api/notizen"},
+                      {"name": "zeigen", "schreibt": False, "beschreibung": "GET /api/notizen/{id}"}]}
+    mit = json.loads(json.dumps(GUT))
+    mit["capabilities"][1]["description"] = "Legt eine neue Notiz an."
+    assert space_form.agent_vorschau(_agent(), mit)["werkzeuge"][1]["beschreibung"] == "Legt eine neue Notiz an."
 
 
 def test_agent_lesen_fehlt_und_kaputt(tmp_path: Path) -> None:
@@ -388,8 +392,30 @@ def test_agent_lesen_fehlt_und_kaputt(tmp_path: Path) -> None:
 def test_agent_fingerabdruck(tmp_path: Path) -> None:
     import hashlib
     assert space_form.agent_fingerabdruck(tmp_path) is None
+    (tmp_path / "space.vertrag.json").write_bytes(b'{"v": 1}')
+    assert space_form.agent_fingerabdruck(tmp_path) is None          # ohne Agenten-Datei nie ein Fingerabdruck
+    (tmp_path / "space.vertrag.json").unlink()
     (tmp_path / "space.agent.json").write_bytes(b'{"a": 1}')
     assert space_form.agent_fingerabdruck(tmp_path) == hashlib.sha256(b'{"a": 1}').hexdigest()
+
+
+def test_agent_fingerabdruck_deckt_den_vertrag_mit_ab(tmp_path: Path) -> None:
+    # "(schreibt)" und die Beschreibungen der Werkzeuge kommen aus dem Vertrag: er gehoert zur Bestaetigung.
+    (tmp_path / "space.agent.json").write_bytes(b'{"a": 1}')
+    nur_agent = space_form.agent_fingerabdruck(tmp_path)
+    (tmp_path / "space.vertrag.json").write_bytes(b'{"v": 1}')
+    mit_vertrag = space_form.agent_fingerabdruck(tmp_path)
+    assert isinstance(mit_vertrag, str) and len(mit_vertrag) == 64 and mit_vertrag != nur_agent
+    assert space_form.agent_fingerabdruck(tmp_path) == mit_vertrag     # gleich bleibt gleich
+    (tmp_path / "space.vertrag.json").write_bytes(b'{"v": 2}')
+    assert space_form.agent_fingerabdruck(tmp_path) not in (mit_vertrag, nur_agent)
+    # Die Grenze zwischen den Dateien zaehlt: Bytes vom Agenten in den Vertrag schieben aendert den Abdruck
+    (tmp_path / "space.agent.json").write_bytes(b'{"a": 1}{')
+    (tmp_path / "space.vertrag.json").write_bytes(b'"v": 2}')
+    verschoben = space_form.agent_fingerabdruck(tmp_path)
+    (tmp_path / "space.agent.json").write_bytes(b'{"a": 1}')
+    (tmp_path / "space.vertrag.json").write_bytes(b'{"v": 2}')
+    assert verschoben != space_form.agent_fingerabdruck(tmp_path)
 
 
 @pytest.mark.parametrize("css", [

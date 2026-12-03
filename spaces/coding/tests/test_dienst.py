@@ -1038,7 +1038,8 @@ def test_custom_stand_hat_agent_vorschau_und_fingerabdruck(monkeypatch: pytest.M
     mit = _space_auftrag("c-dienst-0020", True)
     sicht = pipeline.stand(mit)
     assert sicht["agent_vorschau"] == {"name": "Notizen", "auftrag": "Hilft bei Notizen.", "werkzeuge": [
-        {"name": "liste", "schreibt": False}, {"name": "anlegen", "schreibt": True}]}
+        {"name": "liste", "schreibt": False, "beschreibung": "GET /api/notizen"},
+        {"name": "anlegen", "schreibt": True, "beschreibung": "POST /api/notizen"}]}
     ziel = pipeline.arbeitswurzel() / "c-dienst-0020" / "out"
     assert sicht["agent_fingerabdruck"] == dienst.custom_space.space_form.agent_fingerabdruck(ziel)
     ohne = pipeline.stand(_space_auftrag("c-dienst-0021", False))
@@ -1064,6 +1065,7 @@ def test_seite_bestaetigt_die_agenten_beschreibung() -> None:
     assert "agent_fingerabdruck" in skript and '" (schreibt)"' in skript
     assert "Die Agenten-Datei ist nicht gültig; der Space läuft ohne Agent. Übernehmen?" in skript
     assert "kurz(vorschau.auftrag, 400)" in skript and "Number.isFinite(g.treffer)" in skript
+    assert "kurz(w.beschreibung, 80)" in skript   # je Werkzeug die kurze Beschreibung aus dem Vertrag
     assert "anbindung.satz" in skript and "Gehirn: frei" in skript and "Gehirn: nicht frei (" in skript
 
 
@@ -1073,3 +1075,17 @@ def test_ungueltige_agenten_datei_gibt_fingerabdruck_ohne_vorschau(monkeypatch: 
     (pipeline.arbeitswurzel() / "c-dienst-0023" / "out" / "space.agent.json").write_text("{kaputt", encoding="utf-8")
     sicht = pipeline.stand(kennung)
     assert sicht["agent_vorschau"] is None and isinstance(sicht["agent_fingerabdruck"], str)
+
+
+def test_vorschau_scheitert_der_fingerabdruck_bleibt(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("CODING_CUSTOM_AN", "1")
+    kennung = _space_auftrag("c-dienst-0024", True)
+    ziel = pipeline.arbeitswurzel() / "c-dienst-0024" / "out"
+
+    def kaputt(*a: Any, **k: Any) -> Any:
+        raise RuntimeError("x")
+
+    monkeypatch.setattr(dienst.custom_space.space_form, "agent_vorschau", kaputt)
+    sicht = pipeline.stand(kennung)
+    assert sicht["agent_vorschau"] is None
+    assert sicht["agent_fingerabdruck"] == dienst.custom_space.space_form.agent_fingerabdruck(ziel)
