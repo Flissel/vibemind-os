@@ -1,6 +1,7 @@
 """MCP-Weg einer Space-App (``POST /mcp``, JSON-RPC 2.0): Anfragen bauen, Antworten pruefen - ohne Netz.
 
-Die Abnahme schickt der eigenen App ``initialize``, ``tools/list`` und je lesendem Werkzeug ohne
+Die Abnahme schickt der eigenen App ``initialize``, die Benachrichtigung ``notifications/initialized``
+(ohne ``id``; erwartet 202 oder 204, auch 200 mit ``application/json`` gilt), ``tools/list`` und je lesendem Werkzeug ohne
 Pflicht-Parameter ein ``tools/call``. Schreibende Werkzeuge ruft die Abnahme nicht auf; die ruft der
 Node-Test des Projekts mit eigenem Datenordner auf.
 
@@ -18,6 +19,7 @@ from spaces.coding import space_form
 MAX_ANTWORT = 64 * 1024     # wie abnahme.MAX_ANTWORT
 ZEITGRENZE_S = 20           # je Aufruf
 PROTOKOLL = "2025-03-26"
+INITIALIZED = "notifications/initialized"
 
 
 def _lesend_ohne_pflicht(w: Dict[str, Any]) -> bool:
@@ -25,18 +27,32 @@ def _lesend_ohne_pflicht(w: Dict[str, Any]) -> bool:
 
 
 def anfragen(werkzeuge: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-    """JSON-RPC-Koerper in fester Reihenfolge: ``initialize``, ``tools/list``, dann ``tools/call`` je lesendem
-    Werkzeug ohne Pflicht-Parameter (``arguments: {}``)."""
+    """JSON-RPC-Koerper in fester Reihenfolge: ``initialize``, ``notifications/initialized`` (ohne ``id``),
+    ``tools/list``, dann ``tools/call`` je lesendem Werkzeug ohne Pflicht-Parameter (``arguments: {}``).
+    Die ``id`` zaehlt nur die Anfragen: 1, 2, 3, ..."""
     out: List[Dict[str, Any]] = [
         {"jsonrpc": "2.0", "id": 1, "method": "initialize",
          "params": {"protocolVersion": PROTOKOLL, "capabilities": {},
                     "clientInfo": {"name": "abnahme", "version": "1"}}},
+        {"jsonrpc": "2.0", "method": INITIALIZED},
         {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}}]
     for w in werkzeuge[:space_form._MAX_CAPABILITIES]:    # nie mehr Aufrufe als der Vertrag Capabilities haben darf
         if _lesend_ohne_pflicht(w):
-            out.append({"jsonrpc": "2.0", "id": len(out) + 1, "method": "tools/call",
+            out.append({"jsonrpc": "2.0", "id": len(out), "method": "tools/call",
                         "params": {"name": w["name"], "arguments": {}}})
     return out
+
+
+def _benachrichtigung_pruefen(antwort: Any) -> List[str]:
+    """Die Antwort auf ``notifications/initialized``: 202 oder 204, oder 200 mit ``application/json``."""
+    status = int(getattr(antwort, "status", 0))
+    if status == 0:
+        return [f"MCP {INITIALIZED}: keine Antwort (Zeitgrenze {ZEITGRENZE_S} s oder keine Verbindung)"]
+    art = str(getattr(antwort, "art", "") or "").split(";")[0].strip().lower()
+    if status in (202, 204) or (status == 200 and art == "application/json"):
+        return []
+    return [f"MCP {INITIALIZED} antwortet mit {status} ({art or 'ohne Content-Type'}), "
+            "erwartet 202 oder 204 (oder 200 mit application/json)"]
 
 
 def _json(antwort: Any, was: str, gruende: List[str], erwartete_id: Any = None) -> Optional[Dict[str, Any]]:
@@ -82,18 +98,21 @@ def antworten_pruefen(werkzeuge: List[Dict[str, Any]], antworten: List[Any]) -> 
     if len(antworten) < len(soll):
         return [f"MCP: {len(soll) - len(antworten)} Antwort(en) fehlen"]
     gruende: List[str] = []
-    namen = [str(a["params"]["name"]) for a in soll[2:]]
     for i, antwort in enumerate(antworten[:len(soll)]):
-        was = soll[i]["method"] if i < 2 else f"tools/call {namen[i - 2]}"
+        methode = soll[i]["method"]
+        if "id" not in soll[i]:   # Benachrichtigung: keine JSON-RPC-Antwort
+            gruende.extend(_benachrichtigung_pruefen(antwort))
+            continue
+        was = f"tools/call {soll[i]['params']['name']}" if methode == "tools/call" else methode
         wert = _json(antwort, was, gruende, soll[i]["id"])
         if wert is None:
             continue
         ergebnis = wert.get("result")
         if not isinstance(ergebnis, dict):
             gruende.append(f"MCP {was} hat kein result")
-        elif i == 1:
+        elif methode == "tools/list":
             gruende.extend(_liste_pruefen(werkzeuge, ergebnis))
-        elif i >= 2 and ergebnis.get("isError") is not False:
+        elif methode == "tools/call" and ergebnis.get("isError") is not False:
             gruende.append(f"MCP {was} meldet isError (erwartet false)")
     return gruende
 

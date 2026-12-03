@@ -442,9 +442,13 @@ def space_form_pruefen(ziel: Path, kennung: str) -> Tuple[str, List[str]]:
     vertrag, gruende = space_form.vertrag_lesen(ziel)
     if vertrag is None:
         return "rot", gruende
-    gruende = space_form.vertrag_pruefen(vertrag, kennung) + space_form.seite_pruefen(ziel)
+    vertrag_gruende = space_form.vertrag_pruefen(vertrag, kennung)
+    gruende = vertrag_gruende + space_form.seite_pruefen(ziel)
     agent, agent_gruende = space_form.agent_lesen(ziel)
-    gruende += agent_gruende if agent is None else space_form.agent_pruefen(agent, vertrag)
+    if agent is None:
+        gruende += agent_gruende
+    elif not vertrag_gruende:   # die Agenten-Datei laesst sich nur gegen einen gueltigen Vertrag pruefen
+        gruende += space_form.agent_pruefen(agent, vertrag)
     if gruende:
         return "rot", gruende
     wege = ["/"] + space_form.lesende_wege(vertrag)

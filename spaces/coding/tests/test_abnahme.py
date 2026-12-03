@@ -594,8 +594,9 @@ def test_app_abfragen_legt_mcp_antworten_unter_mcp_schluesseln_ab(tmp_path: Path
     from spaces.coding import space_form, space_mcp
     koerper = space_mcp.anfragen(space_form.werkzeuge(VERTRAG_GUT))
     grund, antworten = abnahme.app_abfragen(_space(tmp_path), ["/"], mcp=koerper)
-    assert grund is None and set(antworten) == {"/", "mcp:0", "mcp:1", "mcp:2"}
-    assert antworten["mcp:1"].status == 200 and b'"tools"' in antworten["mcp:1"].koerper
+    assert grund is None and set(antworten) == {"/", "mcp:0", "mcp:1", "mcp:2", "mcp:3"}
+    assert antworten["mcp:1"].status == 202   # notifications/initialized: keine JSON-RPC-Antwort
+    assert antworten["mcp:2"].status == 200 and b'"tools"' in antworten["mcp:2"].koerper
 
 
 def test_space_form_pruefen_ohne_agent_datei_rot(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -608,6 +609,18 @@ def test_space_form_pruefen_ungueltige_agent_datei_rot(tmp_path: Path, monkeypat
     monkeypatch.setattr(abnahme, "app_abfragen", lambda *a, **k: pytest.fail("App darf nicht starten"))
     ausgang, gruende = abnahme.space_form_pruefen(_space(tmp_path, agent=lambda: {"name": "x"}), "notizen")
     assert ausgang == "rot" and gruende
+
+
+def test_space_form_pruefen_ungueltiger_vertrag_mit_agent_datei_rot_mit_vertragsgruenden(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # Eine Capability ohne "writes": der Vertrag gilt nicht; die Agenten-Datei darf das nicht zu "kaputt" machen.
+    monkeypatch.setattr(abnahme, "app_abfragen", lambda *a, **k: pytest.fail("App darf nicht starten"))
+    vertrag = json.loads(json.dumps(VERTRAG_GUT))
+    del vertrag["capabilities"][0]["writes"]
+    soll = abnahme.space_form.vertrag_pruefen(vertrag, "notizen")
+    assert soll
+    ausgang, gruende = abnahme.space_form_pruefen(_space(tmp_path, vertrag=vertrag), "notizen")
+    assert ausgang == "rot" and gruende == soll
 
 
 def test_space_form_pruefen_ohne_mcp_weg_rot(tmp_path: Path) -> None:
