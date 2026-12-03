@@ -311,9 +311,12 @@ def app_abfragen(ziel: Path, wege: List[str], server: str = "src/server.js",
                     with _OEFFNER.open(f"http://127.0.0.1:{port}/health", timeout=2) as antwort:  # noqa: S310
                         if antwort.status == 200:
                             ergebnis = {weg: _abrufen(port, weg) for weg in wege}
+                            haengt = False   # nach der ersten Zeitueberschreitung werden die uebrigen Aufrufe nicht mehr gesendet
                             for i, koerper in enumerate(mcp):
-                                ergebnis[f"mcp:{i}"] = _senden(port, space_form.MCP_WEG, koerper,
-                                                               space_mcp.ZEITGRENZE_S)
+                                antwort_mcp = Antwort(0, "") if haengt else _senden(
+                                    port, space_form.MCP_WEG, koerper, space_mcp.ZEITGRENZE_S)
+                                haengt = haengt or antwort_mcp.status == 0
+                                ergebnis[f"mcp:{i}"] = antwort_mcp
                             return None, ergebnis
                         letzter = f"Status {antwort.status}"
                 except Exception as fehler:  # noqa: BLE001 - noch nicht bereit

@@ -622,3 +622,17 @@ def test_space_form_pruefen_mcp_haengt_rot_ohne_haengen(tmp_path: Path) -> None:
     ausgang, gruende = abnahme.space_form_pruefen(_space(tmp_path, mcp=ANTWORT_HAENGT), "notizen")
     assert time.monotonic() - beginn < 60
     assert ausgang == "rot" and any("20 s" in g and "liste" in g for g in gruende)
+
+
+def test_space_form_pruefen_zwei_haengende_werkzeuge_kosten_nur_eine_zeitgrenze(tmp_path: Path) -> None:
+    vertrag = {**VERTRAG_GUT, "capabilities": VERTRAG_GUT["capabilities"][:1] + [
+        {"name": "custom.notizen.zaehlen", "writes": False, "methode": "GET", "pfad": "/api/zaehlen"}]}
+    mcp = MCP_JS.replace("ANTWORT_LISTE", ANTWORT_HAENGT)
+    ziel = _space(tmp_path, vertrag=vertrag, mcp=ANTWORT_HAENGT, agent=lambda: _agent(("liste", "zaehlen")))
+    (ziel / "src" / "mcp.js").write_text(mcp.replace("name: 'zeigen'", "name: 'zaehlen'").replace("required: ['id']", "required: []")
+                                         .replace("properties: { id: { type: 'integer' } }", "properties: {}"), encoding="utf-8")
+    beginn = time.monotonic()
+    ausgang, gruende = abnahme.space_form_pruefen(ziel, "notizen")
+    assert time.monotonic() - beginn < 45
+    assert ausgang == "rot" and sum("20 s" in g for g in gruende) == 2, gruende
+

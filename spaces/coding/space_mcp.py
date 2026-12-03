@@ -37,11 +37,11 @@ def anfragen(werkzeuge: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     return out
 
 
-def _json(antwort: Any, was: str, gruende: List[str]) -> Optional[Dict[str, Any]]:
+def _json(antwort: Any, was: str, gruende: List[str], erwartete_id: Any = None) -> Optional[Dict[str, Any]]:
     """Die geparste Antwort, wenn Status, Typ, Groesse und JSON stimmen; sonst None und ein Grund."""
     status = int(getattr(antwort, "status", 0))
     if status == 0:
-        gruende.append(f"MCP {was}: keine Antwort innerhalb von {ZEITGRENZE_S} s")
+        gruende.append(f"MCP {was}: keine Antwort (Zeitgrenze {ZEITGRENZE_S} s oder keine Verbindung)")
         return None
     art = str(getattr(antwort, "art", "") or "").split(";")[0].strip().lower()
     if status != 200 or art != "application/json":
@@ -54,11 +54,17 @@ def _json(antwort: Any, was: str, gruende: List[str]) -> Optional[Dict[str, Any]
         return None
     try:
         wert = json.loads(koerper.decode("utf-8"))
+    except RecursionError:
+        gruende.append(f"MCP {was} antwortet mit zu tief verschachteltem JSON")
+        return None
     except ValueError:
         gruende.append(f"MCP {was} antwortet nicht mit gültigem JSON")
         return None
     if not isinstance(wert, dict):
         gruende.append(f"MCP {was} antwortet nicht mit einem JSON-Objekt")
+        return None
+    if wert.get("jsonrpc") != "2.0" or wert.get("id") != erwartete_id or isinstance(wert.get("id"), bool):
+        gruende.append(f"MCP {was}: Umschlag falsch (jsonrpc muss \"2.0\" sein und id gleich {erwartete_id})")
         return None
     if "error" in wert:
         fehler = wert["error"]
@@ -77,7 +83,7 @@ def antworten_pruefen(werkzeuge: List[Dict[str, Any]], antworten: List[Any]) -> 
     namen = [str(a["params"]["name"]) for a in soll[2:]]
     for i, antwort in enumerate(antworten[:len(soll)]):
         was = soll[i]["method"] if i < 2 else f"tools/call {namen[i - 2]}"
-        wert = _json(antwort, was, gruende)
+        wert = _json(antwort, was, gruende, soll[i]["id"])
         if wert is None:
             continue
         ergebnis = wert.get("result")
@@ -109,7 +115,9 @@ def _liste_pruefen(werkzeuge: List[Dict[str, Any]], ergebnis: Dict[str, Any]) ->
         schema = gemeldet[name].get("inputSchema")
         pflicht = schema.get("required") if isinstance(schema, dict) else None
         erwartet = sorted(p["name"] for p in w.get("parameter") or [] if p.get("pflicht"))
-        if sorted(pflicht if isinstance(pflicht, list) else []) != erwartet:
-            gruende.append(f"MCP tools/list: required von {name} ist {pflicht if pflicht is not None else []}, "
-                           f"erwartet {erwartet}")
+        liste_ = pflicht if isinstance(pflicht, list) else []
+        if any(not isinstance(x, str) for x in liste_):
+            gruende.append(f"MCP tools/list: required von {name} enthält Einträge, die kein Text sind")
+        elif set(liste_) != set(erwartet):
+            gruende.append(f"MCP tools/list: required von {name} ist {sorted(set(liste_))}, erwartet {erwartet}")
     return gruende

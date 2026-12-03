@@ -38,8 +38,9 @@ def _liste(namen: List[str] = ("liste", "zeigen", "anlegen", "zaehlen")) -> A:
 
 def _gut() -> List[A]:
     aufruf = _ok({"jsonrpc": "2.0", "id": 3, "result": {"content": [{"type": "text", "text": "[]"}], "isError": False}})
+    aufruf2 = _ok({"jsonrpc": "2.0", "id": 4, "result": {"content": [{"type": "text", "text": "[]"}], "isError": False}})
     return [_ok({"jsonrpc": "2.0", "id": 1, "result": {"protocolVersion": "x", "capabilities": {"tools": {}}}}),
-            _liste(), aufruf, aufruf]
+            _liste(), aufruf, aufruf2]
 
 
 def test_anfragen_reihenfolge_und_nur_lesende_ohne_pflicht() -> None:
@@ -105,3 +106,30 @@ def test_antworten_pruefen_zeitgrenze() -> None:
 
 def test_antworten_pruefen_zu_wenige_antworten() -> None:
     assert space_mcp.antworten_pruefen(W, _gut()[:2]) == ["MCP: 2 Antwort(en) fehlen"]
+
+
+def test_antworten_pruefen_zu_tief_verschachtelt_wirft_nicht() -> None:
+    a = _gut()
+    a[2] = A(200, "application/json", b"[" * 60000)
+    gruende = space_mcp.antworten_pruefen(W, a)
+    assert len(gruende) == 1 and "zu tief verschachtelt" in gruende[0]
+
+
+def test_antworten_pruefen_kaputtes_required_wirft_nicht() -> None:
+    a = _gut()
+    a[1] = _ok({"jsonrpc": "2.0", "id": 2, "result": {"tools": [
+        {"name": "liste", "inputSchema": {"required": [1, "a"]}},
+        {"name": "zeigen", "inputSchema": {"required": [{"x": 1}]}},
+        {"name": "anlegen", "inputSchema": {"required": ["text"]}},
+        {"name": "zaehlen", "inputSchema": {"required": ["b", "a"]}}]}})
+    gruende = space_mcp.antworten_pruefen(W, a)
+    assert len(gruende) == 3 and sum("kein Text" in g for g in gruende) == 2 and any("zaehlen" in g for g in gruende)
+
+
+def test_antworten_pruefen_umschlag_jsonrpc_und_id() -> None:
+    a = _gut()
+    a[2] = _ok({"jsonrpc": "1.0", "id": 3, "result": {"isError": False}})
+    a[3] = _ok({"jsonrpc": "2.0", "id": 99, "result": {"isError": False}})
+    gruende = space_mcp.antworten_pruefen(W, a)
+    assert len(gruende) == 2 and all("Umschlag" in g for g in gruende)
+
