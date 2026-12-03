@@ -1,12 +1,13 @@
 """Waechter fuer Automationen ("cron"-Jobs) in den OpenClaw-Containern - nur lesen.
 
-Liest je Container ``openclaw cron list --all`` (auf der VM direkt per ``docker exec``, vom PC aus per
+Liest je Container ``openclaw cron list --all --json`` (auf der VM direkt per ``docker exec``, vom PC aus per
 ``ssh <host> docker exec``) und meldet jede AKTIVE Automation, die fuer diesen Container nicht auf der
-Erlaubt-Liste steht. Ein Container, der fehlt oder nicht laeuft, und eine Ausgabe, die sich nicht lesen
-laesst, werden ebenfalls gemeldet - nie als "alles in Ordnung".
+Erlaubt-Liste steht. Kennt die CLI ``--json`` nicht, wird die Tabelle von ``cron list --all`` gelesen.
+Ein Container, der fehlt oder nicht laeuft, und eine Ausgabe, die sich nicht sicher lesen laesst, werden
+ebenfalls gemeldet - nie als "alles in Ordnung" (fail closed).
 
 Garantien: schaltet nichts ab, ruft kein Modell, gibt nur Containername, Name, Zeitplan und Status aus
-(keine IDs, keine Config, keine Fehlertexte aus dem Container).
+(keine IDs, keine Config, keine Payload-/Delivery-/State-Inhalte, keine Fehlertexte aus dem Container).
 
 Exit-Codes: 0 alles in Ordnung, 1 Befund (nicht erlaubte aktive Automation), 2 Fehler (Container nicht
 erreichbar, Ausgabe unlesbar, Meldung gescheitert, falscher Aufruf).
@@ -37,14 +38,22 @@ VAR_ERLAUBT = "CODING_WAECHTER_ERLAUBT"  # Pfad zur Erlaubt-Liste (JSON), Pflich
 
 ZEITGRENZE_S = 60.0
 INAKTIV = ("disabled", "paused")
+# Feste Menge bekannter Status-Werte der Tabelle. Alles andere ist unlesbar (kein Vergleich per Anfang).
+BEKANNTE_STATUS = frozenset({"ok", "disabled", "paused", "error", "running", "idle", "skipped", "never"})
+KUERZUNG = ("...", "…")  # Endungen gekuerzter Namen in der Tabelle
+HINWEIS_GEKUERZT = "gekuerzt"
+ZEITPLAN_MAX = 60
 
 _UUID = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b")
 _SPALTE = re.compile(r"\S+(?: \S+)*")  # Kopfzellen sind durch 2+ Leerzeichen getrennt ("Agent ID" bleibt ganz)
 _TRENNER = re.compile(r" {2,}")
-_STATUS = re.compile(r"^[a-z][a-z0-9 ()_-]*$", re.IGNORECASE)
+_STEUER = re.compile(r"[\x00-\x1f\x7f]")
 _NAME_OK = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
 _LEER = re.compile(r"^\s*no\b.*\b(automations?|cron|jobs?)\b", re.IGNORECASE)
 _NICHT_DA = ("no such container", "is not running", "is paused", "is restarting")
+_UNBEKANNTE_OPTION = re.compile(
+    r"unknown (option|flag|argument)|unrecognized (option|argument)|unexpected argument|invalid option",
+    re.IGNORECASE)
 
 # (Befehl) -> (Exit-Code, stdout, stderr)
 Laeufer = Callable[[Sequence[str]], Tuple[int, str, str]]
@@ -61,11 +70,18 @@ class Automation:
     name: str
     zeitplan: str
     status: str
+    aktiviert: Optional[bool] = None  # aus JSON ("enabled"); None = aus dem Status der Tabelle
+    aus_tabelle: bool = False  # nur dann darf ein Name gekuerzt sein
 
     @property
     def aktiv(self) -> bool:
-        s = self.status.strip().lower()
-        return not any(s.startswith(w) for w in INAKTIV)
+        if self.aktiviert is not None:
+            return self.aktiviert
+        return self.status.strip().lower() not in INAKTIV
+
+    @property
+    def gekuerzt(self) -> bool:
+        return self.aus_tabelle and self.name.strip().endswith(KUERZUNG)
 
 
 @dataclass
@@ -76,7 +92,75 @@ class Ergebnis:
     grund: str = ""  # kurz und fest formuliert, nie Text aus dem Container
 
 
-# --- Lesen -----------------------------------------------------------------------------------------------
+# --- Lesen: JSON (bevorzugt) ----------------------------------------------------------------------------
+
+def _kurz(wert: object) -> Optional[str]:
+    if isinstance(wert, bool) or not isinstance(wert, (str, int)):
+        return None
+    text = _STEUER.sub(" ", str(wert)).strip()
+    return text or None
+
+
+def _zeitplan(roh: object) -> str:
+    """Kurzer Zeitplan aus dem Schedule-Objekt - nie das ganze Objekt."""
+    if isinstance(roh, str):
+        text = _kurz(roh) or "?"
+    elif isinstance(roh, dict):
+        teile = [t for t in (_kurz(roh.get("kind")), _kurz(roh.get("expr")) or _kurz(roh.get("every")))
+                 if t]
+        text = " ".join(teile) or "?"
+    else:
+        text = "?"
+    return text if len(text) <= ZEITPLAN_MAX else text[: ZEITPLAN_MAX - 3] + "..."
+
+
+def _job_lesen(job: object) -> Automation:
+    if not isinstance(job, dict):
+        raise LeseFehler("Job ist kein Objekt")
+    name, aktiviert, status = job.get("name"), job.get("enabled"), job.get("status")
+    if not isinstance(name, str) or not name.strip() or _STEUER.search(name):
+        raise LeseFehler("Job ohne gueltigen Namen")
+    if not isinstance(aktiviert, bool):
+        raise LeseFehler("Job ohne enabled (true/false)")
+    if status is not None and not isinstance(status, str):
+        raise LeseFehler("Job-Status ist kein Text")
+    if aktiviert and status is not None and status.strip().lower() in INAKTIV:
+        raise LeseFehler("Job widerspruechlich (enabled, aber Status inaktiv)")
+    anzeige = _kurz(status) if status is not None else None
+    return Automation(name=name.strip(), zeitplan=_zeitplan(job.get("schedule")),
+                      status=anzeige or ("enabled" if aktiviert else "disabled"), aktiviert=aktiviert)
+
+
+def lesen_json(text: str) -> List[Automation]:
+    """Liest ``openclaw cron list --all --json``: Objekt mit ``jobs`` oder blanke Liste. Wirft ``LeseFehler``,
+    wenn etwas fehlt, widerspruechlich oder unvollstaendig (weitere Seiten) ist."""
+    try:
+        roh = json.loads(text or "")
+    except ValueError:
+        raise LeseFehler("kein gueltiges JSON") from None
+    if isinstance(roh, list):
+        jobs = roh
+    elif isinstance(roh, dict):
+        jobs = roh.get("jobs")
+        if not isinstance(jobs, list):
+            raise LeseFehler("jobs fehlt")
+        mehr = roh.get("hasMore", False)
+        if not isinstance(mehr, bool) or mehr:
+            raise LeseFehler("Liste unvollstaendig (hasMore)")
+        for schluessel in ("total", "offset"):
+            wert = roh.get(schluessel)
+            if wert is not None and (isinstance(wert, bool) or not isinstance(wert, int)):
+                raise LeseFehler(f"{schluessel} ist keine Zahl")
+        if roh.get("offset") not in (None, 0):
+            raise LeseFehler("Liste unvollstaendig (offset)")
+        if roh.get("total") is not None and roh["total"] != len(jobs):
+            raise LeseFehler("Liste unvollstaendig (total)")
+    else:
+        raise LeseFehler("JSON weder Objekt noch Liste")
+    return [_job_lesen(j) for j in jobs]
+
+
+# --- Lesen: Tabelle (Rueckfall) -------------------------------------------------------------------------
 
 def _kopf(zeilen: Sequence[str]) -> Optional[int]:
     for i, z in enumerate(zeilen):
@@ -86,32 +170,46 @@ def _kopf(zeilen: Sequence[str]) -> Optional[int]:
     return None
 
 
-def _zelle(zeile: str, start: int, ende: Optional[int]) -> str:
-    return zeile[start:ende].strip() if ende is not None else zeile[start:].strip()
+def _passt_fest(zeile: str, starts: Sequence[int]) -> bool:
+    """Jede Spaltengrenze, die die Zeile erreicht, liegt sauber: davor ein Leerzeichen, genau dort beginnt
+    eine Zelle. Laeuft eine Zelle ueber ihre Spalte, verschiebt sich der Rest und eine Grenze passt nicht."""
+    for s in starts[1:]:
+        if s >= len(zeile):
+            continue
+        if zeile[s - 1] != " " or zeile[s] == " ":
+            return False
+    return True
 
 
-def _zeile_lesen(zeile: str, namen: List[str], starts: List[int]) -> Automation:
-    i_name, i_plan, i_status = namen.index("Name"), namen.index("Schedule"), namen.index("Status")
+def _status_pruefen(status: str) -> str:
+    if status.strip().lower() not in BEKANNTE_STATUS:
+        raise LeseFehler("unbekannter Status")
+    return status.strip()
 
-    def fest(i: int) -> str:
+
+def _fest_lesen(zeile: str, namen: List[str], starts: List[int]) -> Automation:
+    def zelle(i: int) -> str:
         ende = starts[i + 1] if i + 1 < len(starts) else None
-        return _zelle(zeile, starts[i], ende)
+        return zeile[starts[i]:ende].strip() if ende is not None else zeile[starts[i]:].strip()
 
-    # 1. Weg: feste Spaltenbreiten aus dem Kopf. Gueltig nur, wenn die Grenzen der drei gelesenen Spalten
-    # auf einem Leerzeichen liegen.
-    grenzen = {starts[j] for i in (i_name, i_plan, i_status) for j in (i, i + 1) if j < len(starts)}
-    grenzen_sauber = all(s == 0 or s > len(zeile) or zeile[s - 1] == " " for s in grenzen)
-    name, plan, status = fest(i_name), fest(i_plan), fest(i_status)
-    if grenzen_sauber and name and plan and _STATUS.match(status):
-        return Automation(name=name, zeitplan=plan, status=status)
-    # 2. Weg: Zellen an 2+ Leerzeichen trennen, nur wenn die Zahl passt. Die ID (immer 36 Zeichen) steht oft
+    name, plan = zelle(namen.index("Name")), zelle(namen.index("Schedule"))
+    status = _status_pruefen(zelle(namen.index("Status")))
+    if not name or not plan:
+        raise LeseFehler("Zelle leer")
+    return Automation(name=name, zeitplan=plan, status=status, aus_tabelle=True)
+
+
+def _getrennt_lesen(zeile: str, namen: List[str]) -> Automation:
+    # Zellen an 2+ Leerzeichen trennen, nur wenn die Zahl genau passt. Die ID (immer 36 Zeichen) steht oft
     # nur mit einem Leerzeichen vor der naechsten Zelle und wird deshalb vorher abgetrennt.
     uuid_treffer = _UUID.match(zeile)
     rest = zeile[uuid_treffer.end():] if uuid_treffer and namen[0] == "ID" else None
     zellen = ["ID", *_TRENNER.split(rest.strip())] if rest is not None else _TRENNER.split(zeile.strip())
-    if len(zellen) == len(namen) and _STATUS.match(zellen[i_status]):
-        return Automation(name=zellen[i_name], zeitplan=zellen[i_plan], status=zellen[i_status])
-    raise LeseFehler("Zeile passt nicht zum Kopf")
+    if len(zellen) != len(namen):
+        raise LeseFehler("Zeile passt nicht zum Kopf")
+    status = _status_pruefen(zellen[namen.index("Status")])
+    return Automation(name=zellen[namen.index("Name")], zeitplan=zellen[namen.index("Schedule")], status=status,
+                      aus_tabelle=True)
 
 
 def lesen(text: str) -> List[Automation]:
@@ -124,12 +222,11 @@ def lesen(text: str) -> List[Automation]:
         if any(_LEER.match(z) for z in zeilen):
             return []
         raise LeseFehler("kein Tabellenkopf")
-    kopf = zeilen[k]
-    treffer = list(_SPALTE.finditer(kopf))
+    treffer = list(_SPALTE.finditer(zeilen[k]))
     namen, starts = [m.group(0) for m in treffer], [m.start() for m in treffer]
     if "Schedule" not in namen:
         raise LeseFehler("Spalte Schedule fehlt")
-    ergebnis: List[Automation] = []
+    daten: List[str] = []
     for zeile in zeilen[k + 1:]:
         if not zeile.strip() or zeile[:1].isspace():
             continue  # leer oder Folgezeile der vorigen Automation (z. B. "policies: ...")
@@ -137,8 +234,12 @@ def lesen(text: str) -> List[Automation]:
             if len(_TRENNER.split(zeile.strip())) * 2 >= len(namen):
                 raise LeseFehler("Zeile ohne ID")  # sieht aus wie eine Automation - lieber melden als uebersehen
             continue  # Fusszeile o. ae.
-        ergebnis.append(_zeile_lesen(zeile, namen, starts))
-    return ergebnis
+        daten.append(zeile.rstrip())
+    # Feste Spalten nur, wenn JEDE Zeile sauber in die Grenzen des Kopfes passt; sonst Trennung an 2+
+    # Leerzeichen mit genau passender Zellenzahl; sonst Fehler.
+    if all(_passt_fest(z, starts) for z in daten):
+        return [_fest_lesen(z, namen, starts) for z in daten]
+    return [_getrennt_lesen(z, namen) for z in daten]
 
 
 # --- Erlaubt-Liste ---------------------------------------------------------------------------------------
@@ -157,27 +258,43 @@ def erlaubt_laden(pfad: Path) -> Dict[str, List[str]]:
     return aus
 
 
-def ist_erlaubt(container: str, name: str, erlaubt: Mapping[str, Sequence[str]]) -> bool:
-    """Name (oder sein Anfang) steht fuer genau diesen Container auf der Liste. Gekuerzte Namen ("...") zaehlen
-    als erlaubt, wenn ein Listeneintrag mit dem sichtbaren Teil beginnt."""
-    n = name.strip().lower()
-    gekuerzt = n.endswith("...")
-    basis = n[:-3].rstrip() if gekuerzt else n
-    for eintrag in erlaubt.get(container, ()):
-        e = eintrag.strip().lower()
-        if not e:
-            continue
-        if basis.startswith(e) or (gekuerzt and basis and e.startswith(basis)):
-            return True
-    return False
+def einordnen(container: str, name: str, erlaubt: Mapping[str, Sequence[str]], *,
+              gekuerzt_moeglich: bool = False) -> Optional[str]:
+    """``None`` = nicht erlaubt, ``""`` = genau so erlaubt, ``HINWEIS_GEKUERZT`` = gekuerzter Name, dessen
+    sichtbarer Teil Anfang von GENAU EINEM Eintrag dieses Containers ist (nur Tabelle)."""
+    eintraege = {e.strip() for e in erlaubt.get(container, ()) if e.strip()}
+    n = name.strip()
+    if n in eintraege:
+        return ""
+    if not gekuerzt_moeglich:
+        return None
+    for endung in KUERZUNG:
+        if n.endswith(endung):
+            basis = n[: -len(endung)].rstrip()
+            if basis and sum(1 for e in eintraege if e.startswith(basis)) == 1:
+                return HINWEIS_GEKUERZT
+            return None
+    return None
+
+
+def ist_erlaubt(container: str, name: str, erlaubt: Mapping[str, Sequence[str]], *,
+                gekuerzt_moeglich: bool = False) -> bool:
+    """Name steht genau so fuer diesen Container auf der Liste (gekuerzt nur eindeutig, siehe ``einordnen``)."""
+    return einordnen(container, name, erlaubt, gekuerzt_moeglich=gekuerzt_moeglich) is not None
+
+
+def _erlaubt_fuer(container: str, a: Automation, erlaubt: Mapping[str, Sequence[str]]) -> Optional[str]:
+    return einordnen(container, a.name, erlaubt, gekuerzt_moeglich=a.aus_tabelle)
 
 
 # --- Auslesen ---------------------------------------------------------------------------------------------
 
-def befehl(container: str, ssh_host: Optional[str] = None) -> List[str]:
+def befehl(container: str, ssh_host: Optional[str] = None, *, als_json: bool = True) -> List[str]:
     if not _NAME_OK.match(container):
         raise ValueError("ungueltiger Containername")
     innen = ["docker", "exec", container, "openclaw", "cron", "list", "--all"]
+    if als_json:
+        innen.append("--json")
     if not ssh_host:
         return innen
     if not re.match(r"^[A-Za-z0-9][A-Za-z0-9_.@-]*$", ssh_host):
@@ -196,19 +313,32 @@ def subprozess_laeufer(cmd: Sequence[str]) -> Tuple[int, str, str]:
     return p.returncode, p.stdout or "", p.stderr or ""
 
 
+def _kennt_json_nicht(aus: str, err: str) -> bool:
+    text = f"{aus}\n{err}"
+    return bool(_UNBEKANNTE_OPTION.search(text)) and "json" in text.lower()
+
+
+def _fehlschlag(container: str, code: int, err: str, ssh_host: Optional[str]) -> Ergebnis:
+    if any(w in (err or "").lower() for w in _NICHT_DA):
+        return Ergebnis(container, "nicht erreichbar", grund="Container fehlt oder laeuft nicht")
+    if code == 255 and ssh_host:
+        return Ergebnis(container, "fehler", grund="ssh-Verbindung gescheitert")
+    return Ergebnis(container, "fehler", grund=f"Auslesen gescheitert (Exit {code})")
+
+
 def pruefe_container(container: str, laeufer: Laeufer, ssh_host: Optional[str] = None) -> Ergebnis:
     try:
         code, aus, err = laeufer(befehl(container, ssh_host))
+        leser = lesen_json
+        if code != 0 and _kennt_json_nicht(aus, err):
+            code, aus, err = laeufer(befehl(container, ssh_host, als_json=False))
+            leser = lesen
     except Exception:  # noqa: BLE001 - ein Container darf den Lauf nie abbrechen
         return Ergebnis(container, "fehler", grund="Aufruf gescheitert")
     if code != 0:
-        if any(w in (err or "").lower() for w in _NICHT_DA):
-            return Ergebnis(container, "nicht erreichbar", grund="Container fehlt oder laeuft nicht")
-        if code == 255 and ssh_host:
-            return Ergebnis(container, "fehler", grund="ssh-Verbindung gescheitert")
-        return Ergebnis(container, "fehler", grund=f"Auslesen gescheitert (Exit {code})")
+        return _fehlschlag(container, code, err, ssh_host)
     try:
-        return Ergebnis(container, "ok", automationen=lesen(aus))
+        return Ergebnis(container, "ok", automationen=leser(aus))
     except LeseFehler as f:
         return Ergebnis(container, "fehler", grund=f"Ausgabe unlesbar ({f})")
 
@@ -217,14 +347,19 @@ def pruefe_container(container: str, laeufer: Laeufer, ssh_host: Optional[str] =
 
 def befunde(ergebnisse: Sequence[Ergebnis], erlaubt: Mapping[str, Sequence[str]]) -> List[Tuple[str, Automation]]:
     return [(e.container, a) for e in ergebnisse for a in e.automationen
-            if a.aktiv and not ist_erlaubt(e.container, a.name, erlaubt)]
+            if a.aktiv and _erlaubt_fuer(e.container, a, erlaubt) is None]
+
+
+def _zeile(a: Automation) -> str:
+    zusatz = f" ({HINWEIS_GEKUERZT})" if a.gekuerzt else ""
+    return f"{a.name} | {a.zeitplan} | {a.status}{zusatz}"
 
 
 def nachricht(ergebnisse: Sequence[Ergebnis], gefunden: Sequence[Tuple[str, Automation]]) -> str:
     zeilen = ["OpenClaw-Waechter: bitte pruefen (nichts wurde abgeschaltet)."]
     if gefunden:
         zeilen.append("Aktive Automationen, nicht erlaubt:")
-        zeilen += [f"- {c}: {a.name} | {a.zeitplan} | {a.status}" for c, a in gefunden]
+        zeilen += [f"- {c}: {_zeile(a)}" for c, a in gefunden]
     probleme = [e for e in ergebnisse if e.zustand != "ok"]
     if probleme:
         zeilen.append("Nicht geprueft:")
@@ -243,11 +378,11 @@ def bericht(ergebnisse: Sequence[Ergebnis], erlaubt: Mapping[str, Sequence[str]]
         for a in e.automationen:
             if not a.aktiv:
                 marke = "inaktiv"
-            elif ist_erlaubt(e.container, a.name, erlaubt):
+            elif _erlaubt_fuer(e.container, a, erlaubt) is not None:
                 marke = "erlaubt"
             else:
                 marke = "NICHT ERLAUBT"
-            zeilen.append(f"{e.container}: {a.name} | {a.zeitplan} | {a.status} -> {marke}")
+            zeilen.append(f"{e.container}: {_zeile(a)} -> {marke}")
     return "\n".join(zeilen)
 
 
