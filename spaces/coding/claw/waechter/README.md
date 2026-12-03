@@ -74,9 +74,10 @@ Einen Zeitplan (Aufgabenplanung, cron) richtet der Waechter nicht selbst ein; da
 Vorlage: `erlaubt.beispiel.json` (erfundene Namen). Die echte Liste liegt ausserhalb des Repos und wird per
 `--erlaubt` oder `CODING_WAECHTER_ERLAUBT` angegeben. Aufbau: je Container eine Liste von Namen. Ein Name
 gilt nur als erlaubt, wenn er **genau** einem Eintrag entspricht (`auftrag-eins-neu` ist also nicht durch
-`auftrag-eins` erlaubt). Nur in der Tabelle koennen Namen gekuerzt sein (`...` am Ende): ein solcher Name
-zaehlt als erlaubt, wenn der sichtbare Teil Anfang von genau **einem** Eintrag dieses Containers ist; die
-Zeile traegt dann den Hinweis `(gekuerzt)`. Passt er auf keinen oder mehrere Eintraege, ist es ein Befund.
+`auftrag-eins` erlaubt). Nur in der Tabelle koennen Namen gekuerzt sein (`...` am Ende): ein gekuerzter
+Name ist **nie** erlaubt, auch wenn er nur zu einem Eintrag passt (aus `auftrag-e...` kann auch
+`auftrag-eins-neu` geworden sein). Ist eine solche Automation aktiv, wird sie gemeldet (Hinweis
+`(gekuerzt)`) und der Lauf endet als Fehler (Exit 2) mit dem Rat, die JSON-Ausgabe zu nutzen.
 Die Liste gilt nur fuer den genannten Container - derselbe Name in einem anderen Container wird gemeldet.
 Schluessel mit `_` am Anfang sind Hinweise und werden ignoriert.
 
