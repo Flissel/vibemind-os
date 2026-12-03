@@ -7,7 +7,10 @@ Eintraege des Dienstes, ``app`` die Liste fuer die Huelle (``fuer_app``: nur lau
 ``vertrag``, in der Form, die ``brain/the_brain/core/custom_spaces.pruefen`` liest). Ein Eintrag
 hat ``kennung``, ``titel``, ``auftrag``, ``port``, ``url``, ``marke``, ``zustand``, ``satz``, ``zeit``,
 ``vertrag`` (die geprueften Capabilities des Space, solange sie gueltig waren und er ``laeuft``; sonst fehlt
-das Feld: ``setzen`` entfernt es bei jedem Eintrag, der nicht ``laeuft``),
+das Feld: ``setzen`` entfernt es bei jedem Eintrag, der nicht ``laeuft``; ebenso ``agent``, der Agent-Teil fuer
+das Gehirn mit Werkzeugen, Beispielsaetzen, Gegenbeispielen und Prueffaellen; dazu ``anbindung`` und
+``gehirn_stand``, die Ergebnisse von OpenFang und Gehirn; ein Geheimnis-Schluessel in diesen drei Feldern, auch
+verschachtelt, lehnt ``setzen`` mit ``ValueError`` ab),
 ``neue_fassung`` (``wird_befoerdert`` oder ``wird_gestartet``, solange eine neue Fassung eines laufenden
 Space in Arbeit ist; sonst leer) und ``aufraeumen_offen`` (True, solange ein Container noch stehen kann,
 obwohl der Eintrag nicht ``laeuft``). Ein Geheimnis steht nie in der Datei; ``setzen`` lehnt Feldnamen mit
@@ -196,9 +199,54 @@ def _basis(e: Dict[str, Any]) -> Optional[str]:
     return f"http://{host}:{port}"
 
 
+def _geheimnis_im_baum(wert: Any) -> bool:
+    """True, wenn irgendwo in verschachtelten Dicts ein Schluessel einen Teil aus ``GEHEIMNIS_FELDER`` enthaelt."""
+    if isinstance(wert, dict):
+        return any((isinstance(k, str) and any(t in k.lower() for t in GEHEIMNIS_FELDER)) or _geheimnis_im_baum(v)
+                   for k, v in wert.items())
+    if isinstance(wert, list):
+        return any(_geheimnis_im_baum(v) for v in wert)
+    return False
+
+
+def _agent_geheimnis(wert: Any) -> bool:
+    """Wie ``_geheimnis_im_baum``, nur die Woerter (Schluessel) von ``beispielsaetze`` zaehlen nicht: das sind
+    Werkzeugnamen des Space, keine Feldnamen des Moduls."""
+    if isinstance(wert, dict) and isinstance(wert.get("beispielsaetze"), dict):
+        wert = {k: v for k, v in wert.items() if k != "beispielsaetze"}
+    return _geheimnis_im_baum(wert)
+
+
+def _text_liste(wert: Any) -> bool:
+    return isinstance(wert, list) and all(isinstance(t, str) for t in wert)
+
+
+def _agent_teil(e: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """Der Agent-Teil eines Eintrags fuer das Gehirn, oder ``None`` bei fehlenden oder ungueltigen Angaben."""
+    agent = e.get("agent")
+    if not isinstance(agent, dict) or _agent_geheimnis(agent):
+        return None
+    werkzeuge, beispiele = agent.get("werkzeuge"), agent.get("beispielsaetze")
+    gegen, faelle = agent.get("gegenbeispiele"), agent.get("prueffaelle")
+    if (not all(isinstance(agent.get(k), str) for k in ("name", "agent_name", "agent_id"))
+            or not isinstance(werkzeuge, list) or not all(isinstance(w, dict) for w in werkzeuge)
+            or not isinstance(beispiele, dict)
+            or not all(isinstance(k, str) and _text_liste(v) for k, v in beispiele.items())
+            or not _text_liste(gegen) or not isinstance(faelle, list)
+            or not all(isinstance(f, dict) and isinstance(f.get("satz"), str) and isinstance(f.get("werkzeug"), str)
+                       for f in faelle)):
+        return None
+    return {"agent": {"name": agent["name"], "agent_name": agent["agent_name"], "agent_id": agent["agent_id"],
+                      "werkzeuge": [dict(w) for w in werkzeuge]},
+            "beispielsaetze": {k: list(v) for k, v in beispiele.items()},
+            "gegenbeispiele": list(gegen), "prueffaelle": [dict(f) for f in faelle]}
+
+
 def fuer_gehirn(eintraege: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """Liste fuer das Gehirn: nur laufende Eintraege mit gueltiger Kennung, Adresse, Platz und Vertragsliste,
-    hoechstens ``GEHIRN_MAX``. Je Eintrag nur Kennung, id, prefix, basis und capabilities."""
+    hoechstens ``GEHIRN_MAX``. Je Eintrag Kennung, id, prefix, basis und capabilities; dazu ``agent``,
+    ``beispielsaetze``, ``gegenbeispiele`` und ``prueffaelle``, wenn der Eintrag einen gueltigen ``agent`` hat
+    (sonst fehlt dieser Teil, der Eintrag bleibt)."""
     liste: List[Dict[str, Any]] = []
     for e in eintraege:
         kennung = e.get("kennung")
@@ -212,6 +260,9 @@ def fuer_gehirn(eintraege: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
             continue
         liste.append({"kennung": kennung, "id": "custom." + kennung, "prefix": "custom." + kennung + ".",
                       "basis": basis, "capabilities": [dict(c) for c in vertrag if isinstance(c, dict)]})
+        teil = _agent_teil(e)
+        if teil is not None:
+            liste[-1].update(teil)
         if len(liste) >= GEHIRN_MAX:
             break
     return liste
@@ -318,6 +369,10 @@ def setzen(kennung: str, **felder: Any) -> Dict[str, Any]:
     for name in felder:
         if any(teil in name.lower() for teil in GEHEIMNIS_FELDER):
             raise ValueError("Ein Geheimnis gehoert nicht in die Zusatzdatei (Feld %r)." % name)
+    # Auch verschachtelte Schluessel dieser Felder: ein Geheimnis wird abgelehnt.
+    for name in ("agent", "anbindung", "gehirn_stand"):
+        if _agent_geheimnis(felder.get(name)):
+            raise ValueError("Ein Geheimnis gehoert nicht in die Zusatzdatei (Feld %r)." % name)
     _url_ohne_zugangsdaten(felder.get("url"))
     zustand = felder.get("zustand")
     if zustand is not None and zustand not in ZUSTAENDE:
@@ -338,6 +393,7 @@ def setzen(kennung: str, **felder: Any) -> Dict[str, Any]:
             if e.get("zustand") != "laeuft":
                 # Ein Vertrag gilt nur fuer einen laufenden Space; ein alter frisst sonst das Budget der Datei.
                 e.pop("vertrag", None)
+                e.pop("agent", None)   # gleiche Regel: der Agent-Teil gilt nur fuer einen laufenden Space
         _gescheiterte_kappen(eintraege, kennung)
         _schreiben(eintraege)
         return dict(vorhanden)

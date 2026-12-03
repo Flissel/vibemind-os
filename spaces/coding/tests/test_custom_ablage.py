@@ -504,3 +504,69 @@ def test_gescheiterte_mit_grossem_vertrag_fressen_das_budget_nicht(_datei: Path)
                           url=f"http://{HOST}:{ablage.PORTS[n]}/", vertrag=space_form.faehigkeiten_normalisiert(vertrag))
             ablage.setzen(kennung, zustand="gescheitert", url="", satz="Gescheitert.")
     assert _datei.stat().st_size < ablage.MAX_BYTES // 10
+
+
+# --- Agent-Teil fuer das Gehirn ---
+
+AGENT = {"name": "Notizen", "auftrag": "Notizen verwalten", "agent_name": "space-notizen", "agent_id": "a1b2",
+         "werkzeuge": [{"name": "liste", "voller_name": "mcp_custom_notizen_liste", "schreibt": False,
+                        "beschreibung": "Listet Notizen", "parameter": []}],
+         "beispielsaetze": {"liste": ["zeig meine notizen"]}, "gegenbeispiele": ["wie wird das wetter"],
+         "prueffaelle": [{"satz": "zeig meine notizen", "werkzeug": "liste"}]}
+OHNE_AGENT = {"kennung", "id", "prefix", "basis", "capabilities"}
+
+
+def test_fuer_gehirn_mit_agent_teil() -> None:
+    [g] = ablage.fuer_gehirn([_gehirn_eintrag(agent=AGENT)])
+    assert g["agent"] == {"name": "Notizen", "agent_name": "space-notizen", "agent_id": "a1b2",
+                          "werkzeuge": AGENT["werkzeuge"]}
+    assert g["beispielsaetze"] == AGENT["beispielsaetze"] and g["gegenbeispiele"] == AGENT["gegenbeispiele"]
+    assert g["prueffaelle"] == AGENT["prueffaelle"]
+    assert g["capabilities"] == FAEHIGKEITEN
+
+
+def test_fuer_gehirn_ohne_agent_wie_bisher() -> None:
+    [g] = ablage.fuer_gehirn([_gehirn_eintrag()])
+    assert set(g) == OHNE_AGENT
+
+
+@pytest.mark.parametrize("schlecht", ["x", [], {"werkzeuge": "x"}, {**AGENT, "beispielsaetze": []},
+                                      {**AGENT, "gegenbeispiele": "x"}, {**AGENT, "prueffaelle": [1]},
+                                      {**AGENT, "werkzeuge": [1]}, {**AGENT, "agent_id": 5}])
+def test_fuer_gehirn_falscher_agent_teil_wird_weggelassen(schlecht: object) -> None:
+    [g] = ablage.fuer_gehirn([_gehirn_eintrag(agent=schlecht)])
+    assert set(g) == OHNE_AGENT
+
+
+def test_setzen_neue_felder(_datei: Path) -> None:
+    stand = {"frei": True, "treffer": 3, "faelle": 2, "gegen_treffer": 0, "satz": "ok"}
+    ablage.setzen("notizen", titel="n", port=6201, zustand="laeuft", url=f"http://{HOST}:6201/",
+                  vertrag=FAEHIGKEITEN, agent=AGENT,
+                  anbindung={"openfang": "angebunden", "satz": "ok"}, gehirn_stand=stand)
+    e = ablage.eintrag("notizen")
+    assert e["agent"] == AGENT and e["anbindung"]["openfang"] == "angebunden" and e["gehirn_stand"] == stand
+    roh = json.loads(_datei.read_text(encoding="utf-8"))
+    assert roh["gehirn"][0]["agent"]["agent_name"] == "space-notizen"
+
+
+def test_agent_faellt_ohne_laeuft_weg() -> None:
+    ablage.setzen("notizen", titel="n", port=6201, zustand="laeuft", url=f"http://{HOST}:6201/",
+                  vertrag=FAEHIGKEITEN, agent=AGENT)
+    ablage.setzen("notizen", zustand="wird_entfernt")
+    assert "agent" not in ablage.eintrag("notizen")
+
+
+def test_fuer_gehirn_keine_geheimnis_felder() -> None:
+    ablage.setzen("notizen", titel="n", port=6201, zustand="laeuft", url=f"http://{HOST}:6201/",
+                  vertrag=FAEHIGKEITEN, agent=AGENT)
+    schlecht = {**AGENT, "werkzeuge": [{**AGENT["werkzeuge"][0], "api_token": "x"}]}
+    with pytest.raises(ValueError, match="Geheimnis"):
+        ablage.setzen("notizen", agent=schlecht)
+    schlecht2 = {**AGENT, "prueffaelle": [{"satz": "s", "werkzeug": "liste", "Passwort": "x"}]}
+    with pytest.raises(ValueError, match="Geheimnis"):
+        ablage.setzen("notizen", agent=schlecht2)
+    with pytest.raises(ValueError, match="Geheimnis"):
+        ablage.setzen("notizen", gehirn_stand={"secret": 1})
+    assert ablage.eintrag("notizen")["agent"] == AGENT
+    [g] = ablage.fuer_gehirn([_gehirn_eintrag(agent=schlecht)])   # Altdaten: Agent-Teil faellt weg
+    assert set(g) == OHNE_AGENT
