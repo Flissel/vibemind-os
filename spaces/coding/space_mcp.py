@@ -1,0 +1,115 @@
+"""MCP-Weg einer Space-App (``POST /mcp``, JSON-RPC 2.0): Anfragen bauen, Antworten pruefen - ohne Netz.
+
+Die Abnahme schickt der eigenen App ``initialize``, ``tools/list`` und je lesendem Werkzeug ohne
+Pflicht-Parameter ein ``tools/call``. Schreibende Werkzeuge ruft die Abnahme nicht auf; die ruft der
+Node-Test des Projekts mit eigenem Datenordner auf.
+
+Dieses Modul importiert ``abnahme`` nie (``abnahme`` importiert dieses Modul); Antworten werden
+nach Eigenschaften gelesen (``status``, ``art``, ``koerper``).
+"""
+
+from __future__ import annotations
+
+import json
+from typing import Any, Dict, List, Optional
+
+MAX_ANTWORT = 64 * 1024     # wie abnahme.MAX_ANTWORT
+ZEITGRENZE_S = 20           # je Aufruf
+PROTOKOLL = "2025-03-26"
+
+
+def _lesend_ohne_pflicht(w: Dict[str, Any]) -> bool:
+    return not w.get("schreibt") and not any(p.get("pflicht") for p in w.get("parameter") or [])
+
+
+def anfragen(werkzeuge: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """JSON-RPC-Koerper in fester Reihenfolge: ``initialize``, ``tools/list``, dann ``tools/call`` je lesendem
+    Werkzeug ohne Pflicht-Parameter (``arguments: {}``)."""
+    out: List[Dict[str, Any]] = [
+        {"jsonrpc": "2.0", "id": 1, "method": "initialize",
+         "params": {"protocolVersion": PROTOKOLL, "capabilities": {},
+                    "clientInfo": {"name": "abnahme", "version": "1"}}},
+        {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}}]
+    for w in werkzeuge:
+        if _lesend_ohne_pflicht(w):
+            out.append({"jsonrpc": "2.0", "id": len(out) + 1, "method": "tools/call",
+                        "params": {"name": w["name"], "arguments": {}}})
+    return out
+
+
+def _json(antwort: Any, was: str, gruende: List[str]) -> Optional[Dict[str, Any]]:
+    """Die geparste Antwort, wenn Status, Typ, Groesse und JSON stimmen; sonst None und ein Grund."""
+    status = int(getattr(antwort, "status", 0))
+    if status == 0:
+        gruende.append(f"MCP {was}: keine Antwort innerhalb von {ZEITGRENZE_S} s")
+        return None
+    art = str(getattr(antwort, "art", "") or "").split(";")[0].strip().lower()
+    if status != 200 or art != "application/json":
+        gruende.append(f"MCP {was} antwortet mit {status} ({art or 'ohne Content-Type'}), "
+                       "erwartet 200 mit application/json")
+        return None
+    koerper = getattr(antwort, "koerper", b"") or b""
+    if len(koerper) > MAX_ANTWORT:
+        gruende.append(f"MCP {was} antwortet mit mehr als {MAX_ANTWORT // 1024} KB")
+        return None
+    try:
+        wert = json.loads(koerper.decode("utf-8"))
+    except ValueError:
+        gruende.append(f"MCP {was} antwortet nicht mit gültigem JSON")
+        return None
+    if not isinstance(wert, dict):
+        gruende.append(f"MCP {was} antwortet nicht mit einem JSON-Objekt")
+        return None
+    if "error" in wert:
+        fehler = wert["error"]
+        text = str(fehler.get("message") if isinstance(fehler, dict) else fehler)[:120]
+        gruende.append(f"MCP {was} antwortet mit einem JSON-RPC-Fehler: {text}")
+        return None
+    return wert
+
+
+def antworten_pruefen(werkzeuge: List[Dict[str, Any]], antworten: List[Any]) -> List[str]:
+    """Gruende gegen die Antworten auf ``anfragen(werkzeuge)`` (gleiche Reihenfolge); leer heisst gruen."""
+    soll = anfragen(werkzeuge)
+    if len(antworten) < len(soll):
+        return [f"MCP: {len(soll) - len(antworten)} Antwort(en) fehlen"]
+    gruende: List[str] = []
+    namen = [str(a["params"]["name"]) for a in soll[2:]]
+    for i, antwort in enumerate(antworten[:len(soll)]):
+        was = soll[i]["method"] if i < 2 else f"tools/call {namen[i - 2]}"
+        wert = _json(antwort, was, gruende)
+        if wert is None:
+            continue
+        ergebnis = wert.get("result")
+        if not isinstance(ergebnis, dict):
+            gruende.append(f"MCP {was} hat kein result")
+        elif i == 1:
+            gruende.extend(_liste_pruefen(werkzeuge, ergebnis))
+        elif i >= 2 and ergebnis.get("isError") is not False:
+            gruende.append(f"MCP {was} meldet isError (erwartet false)")
+    return gruende
+
+
+def _liste_pruefen(werkzeuge: List[Dict[str, Any]], ergebnis: Dict[str, Any]) -> List[str]:
+    gruende: List[str] = []
+    liste = ergebnis.get("tools")
+    if not isinstance(liste, list):
+        return ["MCP tools/list hat keine Liste tools"]
+    gemeldet = {str(t.get("name")): t for t in liste if isinstance(t, dict)}
+    soll = {w["name"]: w for w in werkzeuge}
+    for name in soll:
+        if name not in gemeldet:
+            gruende.append(f"MCP tools/list nennt das Werkzeug {name} nicht")
+    for name in gemeldet:
+        if name not in soll:
+            gruende.append(f"MCP tools/list nennt das zusätzliche Werkzeug {name}, das nicht im Vertrag steht")
+    for name, w in soll.items():
+        if name not in gemeldet:
+            continue
+        schema = gemeldet[name].get("inputSchema")
+        pflicht = schema.get("required") if isinstance(schema, dict) else None
+        erwartet = sorted(p["name"] for p in w.get("parameter") or [] if p.get("pflicht"))
+        if sorted(pflicht if isinstance(pflicht, list) else []) != erwartet:
+            gruende.append(f"MCP tools/list: required von {name} ist {pflicht if pflicht is not None else []}, "
+                           f"erwartet {erwartet}")
+    return gruende

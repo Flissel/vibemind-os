@@ -1,0 +1,107 @@
+"""space_mcp: Anfragen bauen und Antworten pruefen - ohne Netz und ohne Node."""
+
+from __future__ import annotations
+
+import json
+from typing import Any, Dict, List, NamedTuple
+
+from spaces.coding import space_form, space_mcp
+
+VERTRAG = {"id": "notizen", "description": "Notizen", "prefixes": ["custom.notizen."],
+           "capabilities": [
+               {"name": "custom.notizen.liste", "writes": False, "methode": "GET", "pfad": "/api/notizen"},
+               {"name": "custom.notizen.zeigen", "writes": False, "methode": "GET", "pfad": "/api/notizen/{id}",
+                "parameter": [{"name": "id", "typ": "integer", "pflicht": True}]},
+               {"name": "custom.notizen.anlegen", "writes": True, "methode": "POST", "pfad": "/api/notizen",
+                "parameter": [{"name": "text", "typ": "string", "pflicht": True}]},
+               {"name": "custom.notizen.zaehlen", "writes": False, "methode": "GET", "pfad": "/api/zahl"}]}
+W = space_form.werkzeuge(VERTRAG)
+
+
+class A(NamedTuple):
+    """Eine Antwort nach Eigenschaften, wie space_mcp sie liest."""
+    status: int
+    art: str
+    koerper: bytes = b""
+
+
+def _ok(wert: Dict[str, Any], status: int = 200, art: str = "application/json") -> A:
+    return A(status, art, json.dumps(wert).encode("utf-8"))
+
+
+def _liste(namen: List[str] = ("liste", "zeigen", "anlegen", "zaehlen")) -> A:
+    pflicht = {"zeigen": ["id"], "anlegen": ["text"]}
+    return _ok({"jsonrpc": "2.0", "id": 2, "result": {"tools": [
+        {"name": n, "description": "x", "inputSchema": {"type": "object", "properties": {}, "required": pflicht.get(n, [])}}
+        for n in namen]}})
+
+
+def _gut() -> List[A]:
+    aufruf = _ok({"jsonrpc": "2.0", "id": 3, "result": {"content": [{"type": "text", "text": "[]"}], "isError": False}})
+    return [_ok({"jsonrpc": "2.0", "id": 1, "result": {"protocolVersion": "x", "capabilities": {"tools": {}}}}),
+            _liste(), aufruf, aufruf]
+
+
+def test_anfragen_reihenfolge_und_nur_lesende_ohne_pflicht() -> None:
+    k = space_mcp.anfragen(W)
+    assert [x["method"] for x in k] == ["initialize", "tools/list", "tools/call", "tools/call"]
+    assert [x["params"]["name"] for x in k[2:]] == ["liste", "zaehlen"]
+    assert all(x["params"]["arguments"] == {} and x["jsonrpc"] == "2.0" for x in k[2:])
+    assert len({x["id"] for x in k}) == len(k)
+
+
+def test_antworten_pruefen_gruen() -> None:
+    assert space_mcp.antworten_pruefen(W, _gut()) == []
+
+
+def test_antworten_pruefen_fehlendes_und_fremdes_werkzeug() -> None:
+    a = _gut()
+    a[1] = _liste(["liste", "zeigen", "anlegen", "fremd"])
+    gruende = space_mcp.antworten_pruefen(W, a)
+    assert len(gruende) == 2
+    assert any("zaehlen" in g and "nicht" in g for g in gruende) and any("fremd" in g and "zusätzlich" in g for g in gruende)
+
+
+def test_antworten_pruefen_required_muss_pflicht_gleichen() -> None:
+    a = _gut()
+    a[1] = _ok({"jsonrpc": "2.0", "id": 2, "result": {"tools": [
+        {"name": n, "inputSchema": {"type": "object", "properties": {}, "required": []}}
+        for n in ("liste", "zeigen", "anlegen", "zaehlen")]}})
+    gruende = space_mcp.antworten_pruefen(W, a)
+    assert len(gruende) == 2 and all("required" in g for g in gruende)
+
+
+def test_antworten_pruefen_zu_gross() -> None:
+    a = _gut()
+    a[2] = A(200, "application/json", b" " * (65 * 1024))
+    gruende = space_mcp.antworten_pruefen(W, a)
+    assert len(gruende) == 1 and "64 KB" in gruende[0] and "liste" in gruende[0]
+
+
+def test_antworten_pruefen_iserror_und_rpc_fehler() -> None:
+    a = _gut()
+    a[2] = _ok({"jsonrpc": "2.0", "id": 3, "result": {"content": [], "isError": True}})
+    a[3] = _ok({"jsonrpc": "2.0", "id": 4, "error": {"code": -32601, "message": "unbekannt"}})
+    gruende = space_mcp.antworten_pruefen(W, a)
+    assert any("isError" in g and "liste" in g for g in gruende)
+    assert any("JSON-RPC-Fehler" in g and "zaehlen" in g for g in gruende)
+
+
+def test_antworten_pruefen_status_und_art() -> None:
+    a = _gut()
+    a[0] = A(500, "application/json")
+    a[3] = _ok({"jsonrpc": "2.0", "id": 4, "result": {"isError": False}}, art="text/plain")
+    gruende = space_mcp.antworten_pruefen(W, a)
+    assert any("initialize" in g and "500" in g for g in gruende)
+    assert any("zaehlen" in g and "application/json" in g for g in gruende)
+
+
+def test_antworten_pruefen_zeitgrenze() -> None:
+    a = _gut()
+    a[2] = A(0, "")
+    gruende = space_mcp.antworten_pruefen(W, a)
+    assert len(gruende) == 1 and "20 s" in gruende[0] and "liste" in gruende[0]
+
+
+def test_antworten_pruefen_zu_wenige_antworten() -> None:
+    assert space_mcp.antworten_pruefen(W, _gut()[:2]) == ["MCP: 2 Antwort(en) fehlen"]
