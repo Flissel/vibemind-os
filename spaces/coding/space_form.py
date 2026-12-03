@@ -14,7 +14,10 @@ Ein Space dieser Form besteht aus einer Seite (``public/index.html``), einem kle
   Sicherheitsgrenze: sie sucht http://, https:// und // in src, href, action, fetch und url();
   ein gewoehnlicher Link nach aussen zaehlt als fremde Adresse, zur Laufzeit gebaute Adressen
   findet sie nicht;
-- ``lesende_wege``: Pfade (``pfad``) der lesenden Capabilities, die ohne Platzhalter aufrufbar sind.
+- ``lesende_wege``: Pfade (``pfad``) der lesenden Capabilities, die ohne Platzhalter aufrufbar sind;
+- ``werkzeuge`` / ``agent_pruefen`` / ``agent_lesen`` / ``agent_vorschau`` / ``agent_fingerabdruck``: die
+  Agenten-Datei ``space.agent.json`` (Name, Auftrag, Werkzeuge gleich den Woertern des Vertrags, Beispielsaetze,
+  Gegenbeispiele, Prueffaelle).
 
 Reines Modul: keine Prozesse, kein Netz, nur Standardbibliothek. Jede Pruefung liefert eine
 Liste deutscher Saetze; leer heisst gueltig.
@@ -22,6 +25,7 @@ Liste deutscher Saetze; leer heisst gueltig.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from pathlib import Path
@@ -30,6 +34,16 @@ from typing import Any, Dict, List, Optional, Tuple
 FORM = "space"
 VERTRAG_DATEI = "space.vertrag.json"
 PRUEFER_NAME = "space-form"
+AGENT_DATEI = "space.agent.json"
+MCP_WEG = "/mcp"
+# Grenzen der Agenten-Datei: Mindestzahlen und Hoechstlaengen.
+MIN_BEISPIELE = 5   # Beispielsaetze je Werkzeug
+MIN_GEGEN = 5       # Gegenbeispiele insgesamt
+MIN_PRUEF = 2       # Prueffaelle je Werkzeug
+MAX_SATZ = 200      # Zeichen je Satz
+MAX_SAETZE_JE = 20  # Beispielsaetze je Werkzeug
+MAX_AUFTRAG = 400
+MAX_NAME = 40
 
 KENNUNG = re.compile(r"^[a-z][a-z0-9_]{2,30}$")
 # Die eine Definition fuer Kennung und Marke eines Custom Space: ohne Anker, immer mit ``fullmatch``
@@ -286,3 +300,151 @@ def lesende_wege(vertrag: Dict[str, Any]) -> List[str]:
         if isinstance(pfad, str) and "{" not in pfad:
             wege.append(pfad)
     return wege
+
+
+def werkzeuge(vertrag: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """Die Werkzeuge eines gueltigen Vertrags in Vertragsreihenfolge: je Capability der Name (das Wort nach
+    ``custom.<kennung>.``), die Beschreibung (aus dem Vertrag, sonst Methode und Pfad), ob sie schreibt, Methode,
+    Pfad und Parameter."""
+    out: List[Dict[str, Any]] = []
+    for f in faehigkeiten_normalisiert(vertrag):
+        roh = next((e for e in vertrag.get("capabilities") or [] if e.get("name") == f["name"]), {})
+        beschreibung = roh.get("description")
+        if not isinstance(beschreibung, str) or not beschreibung.strip():
+            beschreibung = f"{f['methode']} {f['pfad']}"
+        out.append({"name": f["name"].rsplit(".", 1)[-1], "beschreibung": beschreibung, "schreibt": f["writes"],
+                    "methode": f["methode"], "pfad": f["pfad"], "parameter": f["parameter"]})
+    return out
+
+
+def _norm(satz: str) -> str:
+    return satz.strip().lower()
+
+
+def _saetze_pruefen(liste: Any, bezeichnung: str) -> Tuple[List[str], List[str]]:
+    """Gruende und die gueltigen Saetze einer Liste von Saetzen (Text, nicht leer, hoechstens MAX_SATZ)."""
+    if not isinstance(liste, list):
+        return [f"{bezeichnung} muss eine Liste sein."], []
+    gruende: List[str] = []
+    gut: List[str] = []
+    for satz in liste:
+        if not isinstance(satz, str) or not satz.strip():
+            gruende.append(f"{bezeichnung} enthält einen Satz, der kein Text oder leer ist.")
+        elif len(satz) > MAX_SATZ:
+            gruende.append(f"{bezeichnung} enthält einen Satz mit mehr als {MAX_SATZ} Zeichen.")
+        else:
+            gut.append(satz)
+    return gruende, gut
+
+
+def agent_pruefen(daten: Any, vertrag: Dict[str, Any]) -> List[str]:
+    """Gruende, warum die Agenten-Datei nicht gilt; leer heisst gueltig. ``vertrag`` ist ein gueltiger Vertrag."""
+    if not isinstance(daten, dict):
+        return ["Die Agenten-Datei ist kein JSON-Objekt"]
+    gruende: List[str] = []
+    name = daten.get("name")
+    if not isinstance(name, str) or not name.strip() or len(name) > MAX_NAME:
+        gruende.append(f"Der Name muss ein Text mit 1 bis {MAX_NAME} Zeichen sein.")
+    auftrag = daten.get("auftrag")
+    if not isinstance(auftrag, str) or not auftrag.strip() or len(auftrag) > MAX_AUFTRAG:
+        gruende.append(f"Der Auftrag muss ein Text mit 1 bis {MAX_AUFTRAG} Zeichen sein.")
+    # Werkzeuge: genau die Woerter des Vertrags.
+    erwartet = [w["name"] for w in werkzeuge(vertrag)]
+    roh = daten.get("werkzeuge")
+    if not isinstance(roh, list) or not all(isinstance(w, str) for w in roh):
+        gruende.append("werkzeuge muss eine Liste von Namen sein.")
+        namen: List[str] = []
+    else:
+        namen = roh
+        for w in sorted({w for w in namen if namen.count(w) > 1}):
+            gruende.append(f"Das Werkzeug {w} steht doppelt in werkzeuge.")
+        for w in erwartet:
+            if w not in namen:
+                gruende.append(f"Das Werkzeug {w} aus dem Vertrag fehlt in werkzeuge.")
+        for w in dict.fromkeys(namen):
+            if w not in erwartet:
+                gruende.append(f"Das Werkzeug {w} steht nicht im Vertrag.")
+    bekannt = set(erwartet) | set(namen)  # Folgefehler nur fuer Namen, die sonst nirgends vorkommen
+    # Beispielsaetze je Werkzeug.
+    beispiele = daten.get("beispielsaetze")
+    alle_beispiele: set = set()
+    if not isinstance(beispiele, dict):
+        gruende.append("beispielsaetze muss ein Objekt mit einer Liste je Werkzeug sein.")
+    else:
+        for schluessel in beispiele:
+            if schluessel not in bekannt:
+                gruende.append(f"beispielsaetze nennt {schluessel}, das kein Werkzeug der Datei ist.")
+        for w in erwartet:
+            if w not in beispiele:
+                gruende.append(f"Das Werkzeug {w} hat keine Beispielsätze.")
+                continue
+            fehler, saetze = _saetze_pruefen(beispiele[w], f"Die Beispielsätze von {w}")
+            gruende.extend(fehler)
+            if isinstance(beispiele[w], list):
+                if len(beispiele[w]) < MIN_BEISPIELE:
+                    gruende.append(f"Das Werkzeug {w} braucht mindestens {MIN_BEISPIELE} Beispielsätze "
+                                   f"(es hat {len(beispiele[w])}).")
+                if len(beispiele[w]) > MAX_SAETZE_JE:
+                    gruende.append(f"Das Werkzeug {w} darf höchstens {MAX_SAETZE_JE} Beispielsätze haben.")
+            alle_beispiele.update(_norm(s) for s in saetze)
+    # Gegenbeispiele.
+    gegen = daten.get("gegenbeispiele")
+    fehler, gegen_saetze = _saetze_pruefen(gegen, "Die Gegenbeispiele")
+    gruende.extend(fehler)
+    if isinstance(gegen, list):
+        if len(gegen) < MIN_GEGEN:
+            gruende.append(f"Es braucht mindestens {MIN_GEGEN} Gegenbeispiele (es gibt {len(gegen)}).")
+        for satz in gegen_saetze:
+            if _norm(satz) in alle_beispiele:
+                gruende.append(f"Das Gegenbeispiel „{satz}“ ist zugleich ein Beispielsatz.")
+    # Prueffaelle.
+    faelle = daten.get("prueffaelle")
+    if not isinstance(faelle, list):
+        gruende.append("prueffaelle muss eine Liste sein.")
+    else:
+        je_werkzeug: Dict[str, int] = {}
+        for fall in faelle:
+            satz = fall.get("satz") if isinstance(fall, dict) else None
+            werkzeug = fall.get("werkzeug") if isinstance(fall, dict) else None
+            if not isinstance(satz, str) or not satz.strip() or len(satz) > MAX_SATZ:
+                gruende.append(f"Ein Prüffall braucht einen satz (Text mit 1 bis {MAX_SATZ} Zeichen).")
+                continue
+            if not isinstance(werkzeug, str) or werkzeug not in bekannt:
+                gruende.append(f"Der Prüffall „{satz}“ nennt ein unbekanntes Werkzeug ({werkzeug}).")
+                continue
+            je_werkzeug[werkzeug] = je_werkzeug.get(werkzeug, 0) + 1
+            if _norm(satz) in alle_beispiele:
+                gruende.append(f"Der Prüffall „{satz}“ ist zugleich ein Beispielsatz.")
+        for w in erwartet:
+            if je_werkzeug.get(w, 0) < MIN_PRUEF:
+                gruende.append(f"Das Werkzeug {w} braucht mindestens {MIN_PRUEF} Prüffälle "
+                               f"(es hat {je_werkzeug.get(w, 0)}).")
+    return gruende
+
+
+def agent_lesen(ziel: Path) -> Tuple[Optional[Dict[str, Any]], List[str]]:
+    """Liest ``space.agent.json`` aus dem Zielordner; bei Fehler (None, Gruende)."""
+    datei = Path(ziel) / AGENT_DATEI
+    if not datei.is_file():
+        return None, [f"{AGENT_DATEI} fehlt"]
+    try:
+        daten = json.loads(datei.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None, [f"{AGENT_DATEI} ist kein gültiges JSON"]
+    if not isinstance(daten, dict):
+        return None, ["Die Agenten-Datei ist kein JSON-Objekt"]
+    return daten, []
+
+
+def agent_vorschau(daten: Dict[str, Any], vertrag: Dict[str, Any]) -> Dict[str, Any]:
+    """Was Seite und Ablage von der Agenten-Datei zeigen: Name, Auftrag und die Werkzeuge (Name, schreibt)."""
+    return {"name": daten.get("name"), "auftrag": daten.get("auftrag"),
+            "werkzeuge": [{"name": w["name"], "schreibt": w["schreibt"]} for w in werkzeuge(vertrag)]}
+
+
+def agent_fingerabdruck(ziel: Path) -> Optional[str]:
+    """sha256 (Hex) der Bytes von ``space.agent.json``; ``None``, wenn sie fehlt oder nicht lesbar ist."""
+    try:
+        return hashlib.sha256((Path(ziel) / AGENT_DATEI).read_bytes()).hexdigest()
+    except OSError:
+        return None
