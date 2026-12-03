@@ -240,6 +240,7 @@ def _karten(kontext: dict) -> list[dict]:
 
 
 _BUBBLE_UNKLAR = "Ich weiß nicht, welche Bubble offen ist. Öffne die Bubble noch einmal und sag es dann erneut."
+_KEINE_BUBBLE_LISTE = "Ich sehe gerade keine Liste deiner Bubbles. Öffne die Ideen und sag es dort noch einmal."
 
 
 def _offene_bubble(kontext: dict) -> str:
@@ -395,6 +396,10 @@ def _bubble(name: Optional[str], kontext: dict) -> dict:
         raise _Rueckfrage(f"Es gibt {len(treffer)} Bubbles mit dem Titel „{name.strip()}“. Öffne die gemeinte.")
     if any(_normal(b.get("title")) == _normal(name) for b in alle):
         raise _Rueckfrage(_BUBBLE_UNKLAR)
+    if not offen and not isinstance(weitere, list):
+        # Erster echter Bewertungslauf (03.12.2026): ohne Liste im Kontext ist nicht bekannt,
+        # welche Bubbles es gibt. "finde keine Bubble" behauptete dann eine fehlende Bubble.
+        raise _Rueckfrage(_KEINE_BUBBLE_LISTE)
     raise _Rueckfrage(f"Ich finde keine Bubble mit dem Titel „{name.strip()}“.")
 
 
