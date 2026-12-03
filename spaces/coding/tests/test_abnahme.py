@@ -326,7 +326,7 @@ def _agent(namen: tuple = ("liste", "zeigen", "anlegen")) -> dict:
             "prueffaelle": [{"satz": f"Pruefe {w} {i}", "werkzeug": w} for w in namen for i in range(2)]}
 
 
-def _space(ziel: Path, vertrag=VERTRAG_GUT, html: str = "<title>Notizen</title>", server: str = SERVER_SPACE,
+def _space(ziel: Path, vertrag=VERTRAG_GUT, html: str = "<title>Notizen</title><style>body{background:#0b1020}</style>", server: str = SERVER_SPACE,
            mcp: str = ANTWORT_GUT, agent=_agent) -> Path:
     (ziel / "src").mkdir(parents=True, exist_ok=True)
     (ziel / "public").mkdir(exist_ok=True)

@@ -9,7 +9,8 @@ Ein Space dieser Form besteht aus einer Seite (``public/index.html``), einem kle
   Beschreibung, genau einem Prefix ``custom.<kennung>.`` und 1 bis 30 Capabilities; jede Capability
   hat ``methode``, ``pfad`` und optional ``parameter`` (das Format, das das Gehirn liest; die Regeln
   hier sind mindestens so streng wie dort);
-- ``seite_pruefen``: die Seite hat einen Titel, ruft keine fremde Adresse auf, und der Server
+- ``seite_pruefen``: die Seite hat einen Titel und einen deckenden Hintergrund auf html oder body
+  (sonst steht sie in der App dunkel auf dunkel), ruft keine fremde Adresse auf, und der Server
   bindet an ``process.env.HOST``. Die Suche nach fremden Adressen ist eine Heuristik, keine
   Sicherheitsgrenze: sie sucht http://, https:// und // in src, href, action, fetch und url();
   ein gewoehnlicher Link nach aussen zaehlt als fremde Adresse, zur Laufzeit gebaute Adressen
@@ -68,6 +69,23 @@ _TITEL = re.compile(r"<title[^>]*>(.*?)</title>", re.IGNORECASE | re.DOTALL)
 _FREMD_ATTRIBUT = re.compile(r"""\b(?:src|href|action)\s*=\s*["']?\s*(?:https?:)?//""", re.IGNORECASE)
 _FREMD_AUFRUF = re.compile(r"""\b(?:fetch|url)\(\s*["']?\s*https?://""", re.IGNORECASE)
 _ENDUNGEN = {".html", ".js", ".css"}
+
+_STILBLOCK = re.compile(r"<style[^>]*>(.*?)</style>", re.IGNORECASE | re.DOTALL)
+_KOMMENTAR = re.compile(r"/\*.*?\*/", re.DOTALL)
+_REGEL = re.compile(r"([^{}]+)\{([^{}]*)\}")
+_STIL_ATTRIBUT = re.compile(
+    r"""<(html|body)\b[^>]*?\bstyle\s*=\s*(?:"([^"]*)"|'([^']*)')""", re.IGNORECASE | re.DOTALL)
+_VARIABLE = re.compile(r"(--[\w-]+)\s*:\s*([^;{}]+)")
+_VERLAUF_ODER_BILD = re.compile(
+    r"(?:(?:repeating-)?(?:linear|radial|conic)-gradient|url|image-set|image)\((?:[^()]|\([^()]*\))*\)")
+_FARBTEIL = re.compile(
+    r"#[0-9a-f]+\b|[a-z][a-z-]*\((?:[^()]|\([^()]*\))*\)|[a-z][a-z-]*")
+# Woerter der background-Kurzform, die keine Farbe sind, und Farbwoerter, die nicht deckend sind
+_KEIN_FARBWORT = {
+    "transparent", "inherit", "initial", "unset", "revert", "currentcolor", "none", "repeat", "repeat-x",
+    "repeat-y", "no-repeat", "space", "round", "fixed", "scroll", "local", "center", "top", "bottom", "left",
+    "right", "cover", "contain", "auto", "border-box", "padding-box", "content-box", "text", "important"}
+_FUNKTION = re.compile(r"([a-z-]+)\((.*)\)$", re.DOTALL)
 
 
 def kennung(titel: str) -> str:
@@ -244,6 +262,82 @@ def vertrag_lesen(ziel: Path) -> Tuple[Optional[Dict[str, Any]], List[str]]:
     return daten, []
 
 
+def _alpha_eins(text: str) -> bool:
+    """True, wenn ein Alphawert (Zahl oder Prozent) 1 ist."""
+    text = text.strip()
+    prozent = text.endswith("%")
+    text = text.rstrip("%")
+    try:
+        wert = float(text)
+    except ValueError:
+        return False
+    return wert == (100.0 if prozent else 1.0)
+
+
+def _farbe_deckend(wert: str, variablen: Dict[str, str], tiefe: int = 0) -> bool:
+    """Ist die erste Farbe in einem background-Wert deckend? Verlaeufe und Bilder zaehlen nicht als Farbe."""
+    wert = _VERLAUF_ODER_BILD.sub(" ", wert.lower().replace("!important", " "))
+    for teil in _FARBTEIL.finditer(wert):
+        token = teil.group(0)
+        if token.startswith("#"):
+            hexa = token[1:]
+            if not re.fullmatch(r"[0-9a-f]+", hexa):
+                return False
+            return len(hexa) in (3, 6) or (len(hexa) == 4 and hexa[3] == "f") or (len(hexa) == 8 and hexa[6:] == "ff")
+        funktion = _FUNKTION.match(token)
+        if funktion:
+            name, innen = funktion.group(1), funktion.group(2).strip()
+            if name in ("rgb", "rgba", "hsl", "hsla"):
+                if "/" in innen:
+                    alpha = innen.split("/", 1)[1].strip()
+                else:
+                    felder = [f for f in re.split(r"\s*,\s*", innen)] if "," in innen else []
+                    alpha = felder[3] if len(felder) > 3 else ""
+                return alpha == "" or _alpha_eins(alpha)
+            if name == "var" and tiefe < 4:
+                kopf = innen.split(",", 1)[0].strip()
+                if kopf in variablen:
+                    return _farbe_deckend(variablen[kopf], variablen, tiefe + 1)
+            return False
+        if token in _KEIN_FARBWORT:
+            if token in ("transparent", "inherit", "initial", "unset", "revert", "currentcolor", "none"):
+                return False
+            continue
+        return True
+    return False
+
+
+def _hintergrund_deckend(text: str) -> bool:
+    """Setzen die Stile in ``text`` (eine HTML-Seite) einen deckenden Hintergrund auf html oder body?
+
+    Heuristik ohne CSS-Parser: Regeln, deren Selektorliste ``html`` oder ``body`` als ganzen einfachen
+    Selektor enthaelt, und ``style``-Attribute an html/body. Die letzte background- oder
+    background-color-Angabe je Element gilt."""
+    bloecke = [_KOMMENTAR.sub(" ", b) for b in _STILBLOCK.findall(text)]
+    variablen: Dict[str, str] = {}
+    for block in bloecke:
+        for name, wert in _VARIABLE.findall(block):
+            variablen[name] = wert.strip()
+    stand = {"html": False, "body": False}
+
+    def anwenden(elemente: List[str], deklarationen: str) -> None:
+        for deklaration in deklarationen.split(";"):
+            eigenschaft, _, wert = deklaration.partition(":")
+            if eigenschaft.strip().lower() in ("background", "background-color"):
+                deckend = _farbe_deckend(wert, variablen)
+                for element in elemente:
+                    stand[element] = deckend
+
+    for block in bloecke:
+        for selektoren, deklarationen in _REGEL.findall(block):
+            elemente = [s.strip().lower() for s in selektoren.split(",") if s.strip().lower() in ("html", "body")]
+            if elemente:
+                anwenden(elemente, deklarationen)
+    for treffer in _STIL_ATTRIBUT.finditer(text):
+        anwenden([treffer.group(1).lower()], _KOMMENTAR.sub(" ", treffer.group(2) or treffer.group(3) or ""))
+    return stand["html"] or stand["body"]
+
+
 def seite_pruefen(ziel: Path) -> List[str]:
     """Prueft Seite und Server im Zielordner; wirft nie, fehlende oder unlesbare Dateien werden Gruende."""
     ziel = Path(ziel)
@@ -269,6 +363,8 @@ def seite_pruefen(ziel: Path) -> List[str]:
             titel = _TITEL.search(text)
             if titel is None or not titel.group(1).strip():
                 gruende.append("public/index.html hat keinen Titel (title ist nötig und darf nicht leer sein).")
+            if not _hintergrund_deckend(text):
+                gruende.append("Die Seite setzt keinen deckenden Hintergrund auf html oder body.")
     oeffentlich = ziel / "public"
     if oeffentlich.is_dir():
         for datei in sorted(oeffentlich.rglob("*")):

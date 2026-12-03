@@ -159,6 +159,9 @@ def test_vertrag_lesen_fehlt_kaputt_und_gut(tmp_path: Path) -> None:
     assert space_form.vertrag_lesen(tmp_path) == (GUT, [])
 
 
+HINTERGRUND = "<style>body{background:#0b1020}</style>"
+
+
 def _seite(tmp_path: Path, html: str, server: str = "listen(port, process.env.HOST || '127.0.0.1')") -> Path:
     (tmp_path / "public").mkdir(exist_ok=True)
     (tmp_path / "src").mkdir(exist_ok=True)
@@ -168,7 +171,7 @@ def _seite(tmp_path: Path, html: str, server: str = "listen(port, process.env.HO
 
 
 def test_unlesbare_datei_wird_ein_grund_und_wirft_nicht(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    _seite(tmp_path, "<title>Notizen</title>")
+    _seite(tmp_path, "<title>Notizen</title>" + HINTERGRUND)
     (tmp_path / "public" / "app.js").write_text("var a = 1;", encoding="utf-8")
     echt = Path.read_text
 
@@ -182,7 +185,60 @@ def test_unlesbare_datei_wird_ein_grund_und_wirft_nicht(tmp_path: Path, monkeypa
 
 
 def test_gute_seite(tmp_path: Path) -> None:
-    assert space_form.seite_pruefen(_seite(tmp_path, "<html><head><title>Notizen</title></head></html>")) == []
+    assert space_form.seite_pruefen(_seite(tmp_path, "<html><head><title>Notizen</title>" + HINTERGRUND
+                                           + "</head></html>")) == []
+
+
+HG_GRUND = "Die Seite setzt keinen deckenden Hintergrund auf html oder body"
+
+
+def _hg(tmp_path: Path, css: str, kopf: str = "<html>", body: str = "<body>") -> list:
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    html = f"{kopf}<head><title>N</title><style>{css}</style></head>{body}</body></html>"
+    return [g for g in space_form.seite_pruefen(_seite(tmp_path, html)) if "Hintergrund" in g]
+
+
+def test_seite_hintergrund_deckend_gruen(tmp_path: Path) -> None:
+    for i, css in enumerate(["body { background: #0b1020; }", "html, body { background-color: rgb(10, 16, 32); }",
+                             "html,body{background:navy}", "body{background-color:rgba(1,2,3,1)}",
+                             "body{background:#0b1020ff}", "body{background:hsl(220 40% 10%)}",
+                             "body { color: white; background: linear-gradient(#000,#111) #0b1020; }",
+                             "body{background-image:linear-gradient(#000,#111);background-color:#001}",
+                             ":root{--bg:#0b1020} body{background:var(--bg)}"]):
+        assert _hg(tmp_path / str(i), css) == [], css
+    assert _hg(tmp_path / "attr", "", body='<body style="background: #123">') == []
+    assert _hg(tmp_path / "attr2", "", kopf='<html style="background-color:black">') == []
+    assert _hg(tmp_path / "kommentar", "/* body{background:#000} */ body{background:#012}") == []
+
+
+def test_seite_ohne_hintergrund_rot(tmp_path: Path) -> None:
+    gruende = space_form.seite_pruefen(_seite(tmp_path, "<html><head><title>N</title></head><body></body></html>"))
+    assert gruende == [HG_GRUND + "."]
+    assert _hg(tmp_path / "a", "body.x { background: #000 } .body { background: #000 } div{background:#000}") != []
+    assert _hg(tmp_path / "b", "/* body{background:#000} */ p{color:red}") != []
+
+
+@pytest.mark.parametrize("css", [
+    "body { background: transparent; }", "body{background-color:inherit}", "body{background:initial}",
+    "body{background:unset}", "body{background:currentColor}", "body{background:none}",
+    "body{background:#0000}", "body{background:#12345680}", "body{background:hsla(0,0%,0%,0.5)}",
+    "body{background:var(--x)}", ":root{--x:rgba(0,0,0,.5)} body{background:var(--x)}"])
+def test_seite_hintergrund_transparent_rot(tmp_path: Path, css: str) -> None:
+    assert _hg(tmp_path, css) != []
+
+
+@pytest.mark.parametrize("css", [
+    "body { background: rgba(0, 0, 0, 0.5); }", "html{background-color:rgba(0,0,0,.5)}",
+    "body{background:rgb(0 0 0 / 50%)}"])
+def test_seite_hintergrund_rgba_halb_rot(tmp_path: Path, css: str) -> None:
+    assert _hg(tmp_path, css) != []
+
+
+@pytest.mark.parametrize("css", [
+    "body { background: linear-gradient(#000, #111); }", "body{background-image:linear-gradient(#000,#111)}",
+    "body{background:radial-gradient(circle,#000,#111)}"])
+def test_seite_nur_verlauf_rot(tmp_path: Path, css: str) -> None:
+    assert _hg(tmp_path, css) != []
 
 
 @pytest.mark.parametrize("html,teil", [
