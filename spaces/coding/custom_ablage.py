@@ -389,6 +389,8 @@ def setzen(kennung: str, **felder: Any) -> Dict[str, Any]:
         vorhanden.update(felder)
         if "vertrag" in felder and felder["vertrag"] is None:
             vorhanden.pop("vertrag", None)     # ungueltig oder fehlend: kein Feld, auch kein altes
+        if "agent" in felder and felder["agent"] is None:
+            vorhanden.pop("agent", None)       # ohne Agent: kein Feld, auch kein altes
         for e in eintraege:
             if e.get("zustand") != "laeuft":
                 # Ein Vertrag gilt nur fuer einen laufenden Space; ein alter frisst sonst das Budget der Datei.

@@ -570,3 +570,10 @@ def test_fuer_gehirn_keine_geheimnis_felder() -> None:
     assert ablage.eintrag("notizen")["agent"] == AGENT
     [g] = ablage.fuer_gehirn([_gehirn_eintrag(agent=schlecht)])   # Altdaten: Agent-Teil faellt weg
     assert set(g) == OHNE_AGENT
+
+
+def test_agent_none_entfernt_das_feld() -> None:
+    ablage.setzen("notizen", titel="n", port=6201, zustand="laeuft", url=f"http://{HOST}:6201/",
+                  vertrag=FAEHIGKEITEN, agent=AGENT)
+    ablage.setzen("notizen", agent=None)
+    assert "agent" not in ablage.eintrag("notizen") and ablage.eintrag("notizen")["vertrag"] == FAEHIGKEITEN

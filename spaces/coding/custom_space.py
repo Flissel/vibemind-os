@@ -29,7 +29,8 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterator, List, Optional
 
-from spaces.coding import custom_ablage, custom_gitea, custom_laufzeit, pipeline, space_form
+from spaces.coding import (custom_ablage, custom_gitea, custom_laufzeit, gehirn_anbindung, openfang_anbindung, pipeline,
+                           space_form)
 
 _log = logging.getLogger(__name__)
 
@@ -44,6 +45,8 @@ SATZ_GITEA = "Code wird in Gitea abgelegt."
 SATZ_BAUEN = "Das Abbild wird gebaut."
 SATZ_STARTEN = "Der Space wird gestartet."
 SATZ_ANTWORT = "Der Space antwortet."
+SATZ_KEIN_AGENT = "Keine gültige Agenten-Datei"
+SATZ_AGENT_ZU_GROSS = "Agent zu groß für die Liste"
 SATZ_VERWAIST_BEFOERDERN = "Der Dienst wurde während der Beförderung neu gestartet."
 SATZ_VERWAIST_ENTFERNEN = "Der Dienst wurde während des Entfernens neu gestartet."
 SATZ_VERWAIST_NEU_GESTARTET = "Der Dienst wurde beim Start der neuen Fassung neu gestartet. Bitte neu befördern."
@@ -74,6 +77,11 @@ class Schritte:
         self.starten: Callable[[str, str, str, int], Any] = custom_laufzeit.starten
         self.antwortet: Callable[[str, int], Optional[str]] = custom_laufzeit.antwortet
         self.entfernen: Callable[[str], Any] = custom_laufzeit.entfernen
+        # OpenFang und Gehirn: ein Fehler hier stoppt weder den laufenden Space noch dessen Entfernen.
+        self.anbinden: Callable[[str, str, str, Dict[str, Any]], Dict[str, Any]] = openfang_anbindung.anbinden
+        self.abbinden: Callable[[str], Any] = openfang_anbindung.abbinden
+        self.gehirn_aufnehmen: Callable[[str], Dict[str, Any]] = gehirn_anbindung.aufnehmen
+        self.gehirn_entfernen: Callable[[str], Optional[str]] = gehirn_anbindung.entfernen
 
 
 # --- Vorbedingungen --------------------------------------------------------------------------
@@ -197,7 +205,8 @@ def _lesen_geschlossen(kennung: str) -> List[Dict[str, Any]]:
 # --- Befoerdern ------------------------------------------------------------------------------
 
 def _grund(fehler: BaseException, art: str) -> str:
-    if isinstance(fehler, (custom_gitea.GiteaFehler, custom_laufzeit.LaufzeitFehler, CustomFehler)):
+    if isinstance(fehler, (custom_gitea.GiteaFehler, custom_laufzeit.LaufzeitFehler, CustomFehler,
+                           openfang_anbindung.AnbindungFehler)):
         return str(fehler)
     return f"Die {art} brach ab ({type(fehler).__name__})."
 
@@ -268,6 +277,81 @@ def _vertrag_fuer_gehirn(stand: Path, kennung: str) -> Optional[List[Dict[str, A
     return None
 
 
+def _vertrag_roh(stand: Path, kennung: str) -> Optional[Dict[str, Any]]:
+    """Der rohe, geprüfte Vertrag im Schnappschuss, oder ``None``."""
+    try:
+        daten, _gruende = space_form.vertrag_lesen(stand)
+        if daten is not None and not space_form.vertrag_pruefen(daten, kennung):
+            return daten
+    except Exception:  # noqa: BLE001
+        pass
+    return None
+
+
+def _agent_fuer_gehirn(stand: Path, kennung: str, vertrag_roh: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    """Der geprüfte Agent-Teil aus ``space.agent.json`` im Schnappschuss (ohne ``agent_name``, ``agent_id`` und
+    ``voller_name``, die erst nach dem Anbinden feststehen), oder ``None``, wenn die Datei oder der Vertrag fehlt
+    oder nicht gilt (dann ohne Agent; die Befoerderung laeuft trotzdem)."""
+    try:
+        if vertrag_roh is None:
+            raise ValueError("kein gültiger Vertrag")
+        daten, gruende = space_form.agent_lesen(stand)
+        if daten is not None:
+            gruende = space_form.agent_pruefen(daten, vertrag_roh)
+        if not gruende and daten is not None:
+            return {
+                "name": daten["name"], "auftrag": daten["auftrag"],
+                "werkzeuge": [{"name": w["name"], "schreibt": w["schreibt"], "beschreibung": w["beschreibung"],
+                               "parameter": w["parameter"]} for w in space_form.werkzeuge(vertrag_roh)],
+                "beispielsaetze": {k: list(v) for k, v in daten["beispielsaetze"].items()},
+                "gegenbeispiele": list(daten["gegenbeispiele"]),
+                "prueffaelle": [{"satz": f["satz"], "werkzeug": f["werkzeug"]} for f in daten["prueffaelle"]]}
+    except Exception as fehler:  # noqa: BLE001 - die Beförderung darf daran nicht scheitern
+        gruende = [type(fehler).__name__]
+    _log.warning("Die Agenten-Datei von %s gilt nicht (%d Gruende, erster: %s)", kennung, len(gruende),
+                 str(gruende[0])[:200] if gruende else "?")
+    return None
+
+
+def _anbinden_und_aufnehmen(kennung: str, titel: str, adresse: str, port: int, agent: Optional[Dict[str, Any]],
+                            schritte: Schritte) -> None:
+    """Nach ``laeuft``: den Space an OpenFang binden und dem Gehirn melden. Nichts davon darf den laufenden Space
+    scheitern lassen; jedes Ergebnis steht nur in ``anbindung`` (und ``gehirn_stand``)."""
+    if agent is None:
+        _melden(kennung, agent=None, anbindung={"openfang": "nicht_angebunden", "satz": SATZ_KEIN_AGENT})
+        return
+    try:
+        vorschau = {"name": agent["name"], "auftrag": agent["auftrag"],
+                    "werkzeuge": [{"name": w["name"], "schreibt": w["schreibt"]} for w in agent["werkzeuge"]]}
+        ergebnis = schritte.anbinden(kennung, titel, f"http://{adresse}:{port}/mcp", vorschau)
+        voll = dict(agent)
+        voll["agent_name"] = str(ergebnis["agent"])
+        voll["agent_id"] = str(ergebnis["agent_id"])
+        voll["werkzeuge"] = [dict(w, voller_name=openfang_anbindung.voller_name(kennung, w["name"]))
+                             for w in agent["werkzeuge"]]
+    except Exception as fehler:  # noqa: BLE001 - der Space laeuft weiter
+        _log.warning("Anbinden von %s an OpenFang gescheitert: %s", kennung, type(fehler).__name__)
+        _melden(kennung, agent=None,
+                anbindung={"openfang": "nicht_angebunden", "satz": _grund(fehler, "Anbindung")})
+        return
+    try:
+        custom_ablage.setzen(kennung, agent=voll, anbindung={"openfang": "angebunden", "satz": ""})
+    except ValueError as zu_gross:
+        if "zu groß" not in str(zu_gross):
+            _log.warning("Der Agent von %s ließ sich nicht eintragen: %s", kennung, type(zu_gross).__name__)
+            return
+        _log.warning("Die Liste ist mit dem Agenten von %s zu groß: ohne Agent und ohne Gehirn", kennung)
+        _melden(kennung, agent=None, anbindung={"openfang": "nicht_angebunden", "satz": SATZ_AGENT_ZU_GROSS})
+        return
+    except OSError as fehler:
+        _log.warning("Der Agent von %s ließ sich nicht eintragen: %s", kennung, type(fehler).__name__)
+        return
+    try:   # das Gehirn liest die Zusatzdatei: der Agent steht deshalb schon drin
+        _melden(kennung, gehirn_stand=schritte.gehirn_aufnehmen(kennung))
+    except Exception as fehler:  # noqa: BLE001
+        _log.warning("Die Aufnahme von %s ins Gehirn ist gescheitert: %s", kennung, type(fehler).__name__)
+
+
 def _ablauf(kennung: str, titel: str, auftrag_id: str, ziel: Path, adresse: str, port: int, schritte: Schritte,
             alte_marke: Optional[str] = None, neue_fassung: bool = False) -> None:
     """Die Schritte nach den Pruefungen; endet mit ``laeuft`` oder ``gescheitert``. Eine neue Fassung eines
@@ -277,6 +361,7 @@ def _ablauf(kennung: str, titel: str, auftrag_id: str, ziel: Path, adresse: str,
     try:
         stand = _schnappschuss(ziel)
         vertrag = _vertrag_fuer_gehirn(stand, kennung)
+        agent = _agent_fuer_gehirn(stand, kennung, _vertrag_roh(stand, kennung))   # aus dem Schnappschuss
         _noch_befoerderbar(auftrag_id)
         custom_ablage.setzen(kennung, satz=SATZ_GITEA)
         schritte.repo_sichern(kennung, titel)
@@ -305,6 +390,7 @@ def _ablauf(kennung: str, titel: str, auftrag_id: str, ziel: Path, adresse: str,
             _log.warning("Die Liste ist mit dem Vertrag von %s zu groß: der Space läuft ohne Eintrag für das Gehirn",
                          kennung)
             custom_ablage.setzen(kennung, vertrag=None, **felder)
+        _anbinden_und_aufnehmen(kennung, titel, adresse, port, agent if vertrag is not None else None, schritte)
     except Exception as fehler:  # noqa: BLE001 - jede Ausnahme beendet den Ablauf
         grund = _grund(fehler, "Beförderung")
         _log.warning("Beförderung von %s gescheitert: %s", kennung, type(fehler).__name__)
@@ -451,12 +537,27 @@ def _entfernen_ablauf(kennung: str, schritte: Schritte, fehler_ausgeben: bool) -
     """Scheitert das Entfernen des Containers, bleibt ``aufraeumen_offen``; ist er sicher weg und nur der
     Eintrag nicht loeschbar, ist der Platz frei (``aufraeumen_offen`` False)."""
     container_weg = False
+    notizen: List[str] = []   # Gehirn und OpenFang zuerst; ihre Fehler blockieren das Entfernen nicht
+    try:
+        grund = schritte.gehirn_entfernen(kennung)
+        if grund:
+            notizen.append(f"Das Gehirn: {grund}")
+    except Exception as fehler:  # noqa: BLE001
+        _log.warning("Gehirn-Entfernen von %s gescheitert: %s", kennung, type(fehler).__name__)
+        notizen.append("Das Gehirn ließ sich nicht erreichen.")
+    try:
+        schritte.abbinden(kennung)
+    except Exception as fehler:  # noqa: BLE001
+        _log.warning("Abbinden von %s gescheitert: %s", kennung, type(fehler).__name__)
+        notizen.append(_grund(fehler, "Abbindung"))
+    if notizen:
+        _log.warning("Entfernen von %s: %d Hinweis(e) zu Gehirn oder OpenFang", kennung, len(notizen))
     try:
         schritte.entfernen(kennung)
         container_weg = True
         custom_ablage.loeschen(kennung)
     except Exception as fehler:  # noqa: BLE001
-        satz = _grund(fehler, "Entfernung")
+        satz = " ".join([_grund(fehler, "Entfernung")] + notizen)
         _log.warning("Entfernen von %s gescheitert: %s", kennung, type(fehler).__name__)
         _melden(kennung, zustand="gescheitert", url="", aufraeumen_offen=not container_weg, satz=satz)
         if fehler_ausgeben:
