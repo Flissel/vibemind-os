@@ -8,6 +8,7 @@ will (enden mit oder ohne Abschluss, haengen bleiben, seine Umgebung aufschreibe
 from __future__ import annotations
 
 import json
+import re
 import sys
 import threading
 import time
@@ -840,7 +841,7 @@ def test_sicht_ohne_schalter_hat_kein_befoerderbar(monkeypatch: pytest.MonkeyPat
 def test_seite_hat_den_knopf_und_setzt_keine_fremde_adresse() -> None:
     skript = (Path(dienst.__file__).parent / "seite" / "seite.js").read_text(encoding="utf-8")
     assert "Als eigenen Space übernehmen" in skript and "/seite/custom/befoerdern" in skript
-    assert "/seite/custom/entfernen" in skript and "confirm(" in skript
+    assert "/seite/custom/entfernen" in skript and "await fragen(" in skript
     assert ".href" not in skript            # die Adresse des Space erscheint als Text, nie als Link aus Daten
     assert skript.count(".src") == 2        # nur Vorschaubild und Vorschaurahmen, keine neue Quelle aus Daten
     # F5: laufender Eintrag zeigt Marke und Satz, die letzte Meldung eines Klicks bleibt sichtbar,
@@ -855,7 +856,7 @@ def test_seite_hat_den_knopf_und_setzt_keine_fremde_adresse() -> None:
     assert '"Neue Fassung übernehmen"' in skript and '"Als eigenen Space übernehmen"' in skript
     assert ('"„" + titel + "“ läuft schon als eigener Space (Fassung " + marke + "). Durch die neue Fassung '
             'ersetzen? Seine Daten bleiben erhalten."') in skript
-    assert '"Achtung: Der laufende Space stammt aus einem anderen Auftrag. "' in skript
+    assert '{ warnung: "Achtung: Der laufende Space stammt aus einem anderen Auftrag." }' in skript
 
 
 def test_seite_sagt_wenn_die_vorschau_einen_anderen_lauf_zeigt() -> None:
@@ -1089,3 +1090,21 @@ def test_vorschau_scheitert_der_fingerabdruck_bleibt(monkeypatch: pytest.MonkeyP
     sicht = pipeline.stand(kennung)
     assert sicht["agent_vorschau"] is None
     assert sicht["agent_fingerabdruck"] == dienst.custom_space.space_form.agent_fingerabdruck(ziel)
+
+
+def test_seite_fragt_im_dokument_und_abbrechen_ist_die_vorgabe() -> None:
+    # Die App zeigte confirm() nicht; Klicks in der App kamen nie an. Die Seite fragt deshalb mit einem <dialog>.
+    ordner = Path(dienst.__file__).parent / "seite"
+    skript = (ordner / "seite.js").read_text(encoding="utf-8")
+    seite = (ordner / "seite.html").read_text(encoding="utf-8")
+    assert re.search(r"\b(?:window\.)?(?:confirm|alert|prompt)\(\s*[^)\s]", skript) is None
+    assert skript.count("await fragen(") == 5      # neue Fassung, Agent, ungueltige Agenten-Datei, erstes Mal, Entfernen
+    dialog = seite[seite.index('<dialog id="frage"'):seite.index("</dialog>")]
+    nein, ja = dialog.index('id="frage-nein"'), dialog.index('id="frage-ja"')
+    assert nein < ja and "autofocus" in dialog[nein:ja] and ">Abbrechen<" in dialog[nein:ja]
+    assert 'value="nein"' in dialog and 'value="ja"' in dialog and 'method="dialog"' in dialog
+    # Nur "ja" bestaetigt; Escape und Abbrechen ergeben false; der Agent erscheint mit Name, Auftrag, Werkzeugen.
+    fragen = skript[skript.index("function fragen("):skript.index("const kurz =")]
+    assert 'dialog.returnValue === "ja"' in fragen and 'dialog.returnValue = ""' in fragen
+    assert "innerHTML" not in fragen and "textContent" in fragen
+    assert all(teil in skript for teil in ('stark: "Name:"', 'stark: "Auftrag:"', 'stark: "Werkzeuge:"', '" (schreibt)"'))
