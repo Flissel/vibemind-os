@@ -69,7 +69,8 @@ class _Schritte:
         self.reihe: List[str] = []
         self.anbinden_fehler: Optional[BaseException] = None
         self.abbinden_fehler: Optional[BaseException] = None
-        self.gehirn_antwort: Dict[str, Any] = {"frei": True, "satz": "Das Gehirn kennt den Space."}
+        self.gehirn_antwort: Dict[str, Any] = {"frei": True, "treffer": 4, "faelle": 4, "gegen_treffer": 0,
+                                               "satz": "Das Gehirn kennt den Space."}
         self.gehirn_ausnahme = False
         self.gehirn_entfernen_grund: Optional[str] = None
         self.gehirn_entfernen_ausnahme = False
@@ -1469,3 +1470,226 @@ def test_vertrag_im_schnappschuss_geaendert_scheitert_vor_gitea(auftrag, schritt
     assert "repo_sichern" not in schritte.gesehen and "anbinden" not in schritte.reihe
     e = custom_ablage.eintrag("notizen")
     assert e["zustand"] == "gescheitert" and SATZ_GEAENDERT in e["satz"]
+
+
+# --- Nachholen ---------------------------------------------------------------------------------
+
+def _openfang_weg(schritte: _Schritte) -> None:
+    from spaces.coding import openfang_anbindung
+    schritte.anbinden_fehler = openfang_anbindung.AnbindungFehler("OpenFang ist nicht erreichbar.")
+
+
+def test_anbinden_scheitert_vermerkt_nachholen_fuer_die_gesehene_fassung(auftrag, schritte) -> None:
+    import time
+    _mit_agent(auftrag)
+    _openfang_weg(schritte)
+    vorher = time.time()
+    eintrag = _befoerdern(auftrag, schritte)
+    feld = eintrag["nachholen"]
+    assert eintrag["anbindung"] == {"openfang": "nicht_angebunden", "satz": "OpenFang ist nicht erreichbar."}
+    assert (feld["teil"], feld["marke"], feld["versuche"], feld["aufgegeben"]) == ("openfang", "v1", 1, False)
+    assert feld["fingerabdruck"] == space_form.agent_fingerabdruck(_ziel(auftrag)) and feld["fingerabdruck"]
+    assert feld["naechster"] >= vorher + custom_space.NACHHOLEN_ABSTAENDE_S[0]
+    assert feld["agent"]["name"] == "Notizen" and feld["agent"]["auftrag"] == AGENT["auftrag"]
+    assert feld["grund"] == "OpenFang ist nicht erreichbar."
+    assert f"Versuch 2 von {custom_space.NACHHOLEN_MAX}" in feld["satz"]
+
+
+def test_nachholen_bindet_genau_die_gesehene_beschreibung_an(auftrag, schritte) -> None:
+    _mit_agent(auftrag)
+    _openfang_weg(schritte)
+    _befoerdern(auftrag, schritte)
+    # Danach aendert sich die Datei im Zielordner: angebunden wird trotzdem nur die befoerderte Fassung.
+    _agent_schreiben(dict(AGENT, auftrag="Eine andere Beschreibung, die niemand bestaetigt hat."))
+    schritte.anbinden_fehler = None
+    schritte.reihe.clear()
+    assert custom_space.nachholen_faellige(schritte=schritte, sofort=True) == ["notizen"]
+    assert schritte.reihe == ["anbinden", "gehirn_aufnehmen"]
+    assert schritte.argumente["anbinden"][2] == "http://100.64.0.1:6201/mcp"
+    assert schritte.argumente["anbinden"][3]["auftrag"] == AGENT["auftrag"]
+    eintrag = custom_ablage.eintrag("notizen")
+    assert eintrag["anbindung"] == {"openfang": "angebunden", "satz": ""} and "nachholen" not in eintrag
+    assert eintrag["agent"]["agent_id"] == "a1b2" and eintrag["agent"]["auftrag"] == AGENT["auftrag"]
+    assert eintrag["gehirn_stand"] == schritte.gehirn_antwort
+    assert custom_space.nachholen_faellige(schritte=schritte, sofort=True) == []   # nichts mehr offen
+
+
+def test_nachholen_wartet_auf_seinen_zeitpunkt(auftrag, schritte) -> None:
+    _mit_agent(auftrag)
+    _openfang_weg(schritte)
+    _befoerdern(auftrag, schritte)
+    naechster = custom_ablage.eintrag("notizen")["nachholen"]["naechster"]
+    schritte.reihe.clear()
+    assert custom_space.nachholen_faellige(schritte=schritte, jetzt=naechster - 1) == []
+    assert schritte.reihe == []
+    assert custom_space.nachholen_faellige(schritte=schritte, jetzt=naechster + 1) == ["notizen"]
+    feld = custom_ablage.eintrag("notizen")["nachholen"]
+    assert feld["versuche"] == 2 and schritte.reihe == ["anbinden"]
+
+
+def test_abstand_waechst_und_bleibt_beim_letzten_wert() -> None:
+    abstaende = [custom_space._nachholen_feld("gehirn", "v1", None, "T", n, "x", jetzt=0.0)["naechster"]
+                 for n in range(1, custom_space.NACHHOLEN_MAX)]
+    assert abstaende == sorted(abstaende) and abstaende[0] == custom_space.NACHHOLEN_ABSTAENDE_S[0]
+    assert abstaende[-1] == custom_space.NACHHOLEN_ABSTAENDE_S[-1]
+
+
+def test_nachholen_gibt_nach_der_obergrenze_auf_und_bleibt_sichtbar(auftrag, schritte) -> None:
+    _mit_agent(auftrag)
+    _openfang_weg(schritte)
+    _befoerdern(auftrag, schritte)
+    for _ in range(custom_space.NACHHOLEN_MAX + 3):
+        custom_space.nachholen_faellige(schritte=schritte, sofort=True)
+    assert schritte.reihe.count("anbinden") == custom_space.NACHHOLEN_MAX
+    eintrag = custom_ablage.eintrag("notizen")
+    feld = eintrag["nachholen"]
+    assert feld["aufgegeben"] is True and feld["naechster"] is None and feld["versuche"] == custom_space.NACHHOLEN_MAX
+    assert "aufgegeben" in feld["satz"] and eintrag["anbindung"]["satz"] == "OpenFang ist nicht erreichbar."
+    assert eintrag["zustand"] == "laeuft"
+
+
+def test_nachholen_verwirft_das_feld_einer_anderen_fassung(auftrag, schritte) -> None:
+    _mit_agent(auftrag)
+    _openfang_weg(schritte)
+    _befoerdern(auftrag, schritte)
+    custom_ablage.setzen("notizen", marke="v2")   # eine andere Fassung laeuft: die alte Beschreibung gilt nicht
+    schritte.reihe.clear()
+    assert custom_space.nachholen_faellige(schritte=schritte, sofort=True) == []
+    assert schritte.reihe == [] and "nachholen" not in custom_ablage.eintrag("notizen")
+
+
+def test_nachholen_nicht_waehrend_einer_neuen_fassung(auftrag, schritte) -> None:
+    _mit_agent(auftrag)
+    _openfang_weg(schritte)
+    _befoerdern(auftrag, schritte)
+    custom_ablage.setzen("notizen", neue_fassung="wird_befoerdert")
+    schritte.reihe.clear()
+    with custom_space.als_laufend("notizen"):
+        assert custom_space.nachholen_faellige(schritte=schritte, sofort=True) == []
+    assert schritte.reihe == [] and "nachholen" in custom_ablage.eintrag("notizen")
+
+
+def test_neue_fassung_ersetzt_das_alte_nachholen(auftrag, schritte) -> None:
+    _mit_agent(auftrag)
+    _openfang_weg(schritte)
+    _befoerdern(auftrag, schritte)
+    schritte.anbinden_fehler = None
+    schritte.marke = "v2"
+    eintrag = _befoerdern(auftrag, schritte)
+    assert eintrag["marke"] == "v2" and eintrag["anbindung"]["openfang"] == "angebunden"
+    assert "nachholen" not in eintrag
+
+
+def test_ohne_gueltige_agenten_datei_wird_nichts_nachgeholt(auftrag, schritte) -> None:
+    _vertrag_schreiben(VERTRAG)
+    eintrag = _befoerdern(auftrag, schritte)
+    assert "nachholen" not in eintrag and eintrag["anbindung"]["satz"] == "Keine gültige Agenten-Datei"
+
+
+def test_gehirn_nicht_erreicht_wird_nachgeholt(auftrag, schritte) -> None:
+    _mit_agent(auftrag)
+    schritte.gehirn_antwort = {"frei": False, "satz": "Gehirn nicht erreicht: keine Antwort."}
+    eintrag = _befoerdern(auftrag, schritte)
+    feld = eintrag["nachholen"]
+    assert (feld["teil"], feld["marke"], feld["versuche"]) == ("gehirn", "v1", 1) and "agent" not in feld
+    assert eintrag["anbindung"]["openfang"] == "angebunden"
+    schritte.gehirn_antwort = {"frei": True, "treffer": 4, "faelle": 4, "gegen_treffer": 0, "satz": "frei"}
+    schritte.reihe.clear()
+    assert custom_space.nachholen_faellige(schritte=schritte, sofort=True) == ["notizen"]
+    assert schritte.reihe == ["gehirn_aufnehmen"]   # OpenFang wird nicht noch einmal angebunden
+    eintrag = custom_ablage.eintrag("notizen")
+    assert eintrag["gehirn_stand"]["frei"] is True and "nachholen" not in eintrag
+
+
+def test_gehirn_ausnahme_wird_sichtbar_und_nachgeholt(auftrag, schritte) -> None:
+    _mit_agent(auftrag)
+    schritte.gehirn_ausnahme = True
+    eintrag = _befoerdern(auftrag, schritte)
+    assert eintrag["gehirn_stand"]["frei"] is False and eintrag["nachholen"]["teil"] == "gehirn"
+
+
+def test_auswertung_mit_zahlen_wird_nicht_nachgeholt(auftrag, schritte) -> None:
+    _mit_agent(auftrag)
+    schritte.gehirn_antwort = {"frei": False, "treffer": 1, "faelle": 4, "gegen_treffer": 2, "satz": "nicht frei"}
+    eintrag = _befoerdern(auftrag, schritte)
+    assert "nachholen" not in eintrag and eintrag["gehirn_stand"]["treffer"] == 1
+
+
+def test_befoerdern_und_entfernen_warten_waehrend_des_nachholens(auftrag, schritte) -> None:
+    _mit_agent(auftrag)
+    _befoerdern(auftrag, schritte)
+    custom_space._nachholt.add("notizen")
+    try:
+        with pytest.raises(custom_space.CustomFehler, match="nachgeholt"):
+            _befoerdern(auftrag, schritte)
+        with pytest.raises(custom_space.CustomFehler, match="nachgeholt"):
+            custom_space.entfernen("notizen", im_hintergrund=False, schritte=schritte)
+    finally:
+        custom_space._nachholt.discard("notizen")
+    assert custom_ablage.eintrag("notizen")["zustand"] == "laeuft"
+
+
+def test_nachholen_ohne_schalter_tut_nichts(auftrag, schritte, monkeypatch) -> None:
+    _mit_agent(auftrag)
+    _openfang_weg(schritte)
+    _befoerdern(auftrag, schritte)
+    monkeypatch.setenv("CODING_CUSTOM_AN", "0")
+    schritte.reihe.clear()
+    assert custom_space.nachholen_faellige(schritte=schritte, sofort=True) == [] and schritte.reihe == []
+
+
+def test_kaputtes_agentenfeld_wird_verworfen_und_gemeldet(auftrag, schritte) -> None:
+    _mit_agent(auftrag)
+    _openfang_weg(schritte)
+    _befoerdern(auftrag, schritte)
+    feld = dict(custom_ablage.eintrag("notizen")["nachholen"], agent={"name": "x"})
+    custom_ablage.setzen("notizen", nachholen=feld)
+    schritte.reihe.clear()
+    assert custom_space.nachholen_faellige(schritte=schritte, sofort=True) == ["notizen"]
+    eintrag = custom_ablage.eintrag("notizen")
+    assert schritte.reihe == [] and "nachholen" not in eintrag
+    assert eintrag["anbindung"]["openfang"] == "nicht_angebunden" and "gilt nicht" in eintrag["anbindung"]["satz"]
+
+
+def test_wache_holt_beim_start_sofort_nach_und_endet_mit_halt(auftrag, schritte) -> None:
+    import threading
+    _mit_agent(auftrag)
+    _openfang_weg(schritte)
+    _befoerdern(auftrag, schritte)
+    schritte.anbinden_fehler = None
+    halt = threading.Event()
+    halt.set()   # nach dem ersten Durchgang ist Schluss
+    custom_space.nachholen_wache(halt, schritte=schritte)
+    assert custom_ablage.eintrag("notizen")["anbindung"]["openfang"] == "angebunden"
+
+
+def test_wache_ueberlebt_einen_fehler(monkeypatch) -> None:
+    import threading
+    aufrufe: List[bool] = []
+    halt = threading.Event()
+
+    def faellige(**kw: Any) -> List[str]:
+        aufrufe.append(kw["sofort"])
+        if len(aufrufe) == 1:
+            raise RuntimeError("boom")
+        halt.set()
+        return []
+
+    monkeypatch.setattr(custom_space, "nachholen_faellige", faellige)
+    custom_space.nachholen_wache(halt, takt=0.01)
+    assert aufrufe == [True, False]
+
+
+def test_neuladen_ohne_antwort_wird_nachgeholt(auftrag, schritte) -> None:
+    """Der Fall aus dem Betrieb: OpenFang antwortet auf das Neuladen nicht in der Zeit (ein fremder MCP-Server
+    haengt) und die Vorlage ist auch nicht geladen. Der Space laeuft, der naechste Versuch bindet an."""
+    from spaces.coding import openfang_anbindung
+    _mit_agent(auftrag)
+    schritte.anbinden_fehler = openfang_anbindung.AnbindungFehler("OpenFang ist nicht erreichbar (Vorlagen neu laden).")
+    eintrag = _befoerdern(auftrag, schritte)
+    assert eintrag["zustand"] == "laeuft" and eintrag["nachholen"]["teil"] == "openfang"
+    assert eintrag["nachholen"]["grund"] == "OpenFang ist nicht erreichbar (Vorlagen neu laden)."
+    schritte.anbinden_fehler = None
+    assert custom_space.nachholen_faellige(schritte=schritte, sofort=True) == ["notizen"]
+    eintrag = custom_ablage.eintrag("notizen")
+    assert eintrag["anbindung"]["openfang"] == "angebunden" and "nachholen" not in eintrag

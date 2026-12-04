@@ -766,8 +766,14 @@ function customEintrag(stand) {
   return (customStand.spaces || []).find((e) => e.kennung === stand.space_kennung) || null;
 }
 
+// Offenes Nachholen (OpenFang oder Gehirn) zaehlt mit: die Seite fragt weiter nach und zeigt das Ergebnis von selbst.
+function nachholenOffen(e) {
+  return Boolean(e && e.nachholen && typeof e.nachholen === "object" && e.nachholen.aufgegeben === false);
+}
+
 function customInArbeit() {
-  return (customStand.spaces || []).some((e) => IN_ARBEIT.includes(e.zustand) || NEUE_FASSUNG_IN_ARBEIT.includes(e.neue_fassung));
+  return (customStand.spaces || []).some((e) => IN_ARBEIT.includes(e.zustand)
+    || NEUE_FASSUNG_IN_ARBEIT.includes(e.neue_fassung) || nachholenOffen(e));
 }
 
 // Mehrere Zeilen nur als Textknoten mit Umbruch dazwischen: Daten erreichen das DOM nie als HTML.
@@ -823,6 +829,11 @@ function zeigeCustom(stand) {
   if (eintrag && eintrag.anbindung && ["nicht_angebunden", "abbinden_offen"].includes(eintrag.anbindung.openfang)
       && eintrag.anbindung.satz) {
     if (!zeilen.includes(eintrag.anbindung.satz)) zeilen.push(eintrag.anbindung.satz);
+  }
+  // Was der Dienst von selbst nachholt (oder aufgegeben hat): ein Satz aus dem Eintrag, nie HTML.
+  if (eintrag && eintrag.nachholen && typeof eintrag.nachholen === "object"
+      && typeof eintrag.nachholen.satz === "string" && eintrag.nachholen.satz) {
+    if (!zeilen.includes(eintrag.nachholen.satz)) zeilen.push(eintrag.nachholen.satz);
   }
   if (eintrag && eintrag.gehirn_stand && typeof eintrag.gehirn_stand === "object") {
     const g = eintrag.gehirn_stand;

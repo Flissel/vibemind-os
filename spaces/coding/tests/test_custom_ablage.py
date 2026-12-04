@@ -29,7 +29,7 @@ def test_setzen_ergaenzt_und_schreibt_die_liste_fuer_die_app(_datei: Path) -> No
     roh = json.loads(_datei.read_text(encoding="utf-8"))
     assert roh["version"] == 1 and roh["spaces"][0]["titel"] == "Meine Notizen"
     assert roh["app"] == [{"id": "custom-meine-notizen", "label": "Meine Notizen", "icon": "◆",
-                           "color": "#7c3aed", "url": "http://100.64.0.1:6201/"}]
+                           "color": "#7c3aed", "url": "http://100.64.0.1:6201/", "fassung": "v1"}]
 
 
 def test_plaetze(_datei: Path) -> None:
@@ -605,3 +605,30 @@ def test_passt_schreibt_nichts_und_misst_mit_den_neuen_feldern(_datei: Path, mon
     assert ablage.passt("notizen", satz="kurz") is True
     assert ablage.passt("notizen", agent=AGENT) is False
     assert _datei.read_bytes() == vorher
+
+
+def test_app_liste_nennt_die_fassung_nur_bei_gueltiger_marke() -> None:
+    assert ablage.fuer_app([_laeuft(marke="v3")])[0]["fassung"] == "v3"
+    for marke in (None, "", "v", "3", "v12345", "v1\n", 7):
+        assert "fassung" not in ablage.fuer_app([_laeuft(marke=marke)])[0], marke
+
+
+def test_nachholen_gilt_nur_fuer_einen_laufenden_space(_datei: Path) -> None:
+    feld = {"teil": "gehirn", "marke": "v1", "versuche": 1, "aufgegeben": False, "naechster": 1.0, "satz": "x"}
+    ablage.setzen("notizen", titel="Notizen", port=6201, zustand="laeuft", url="http://100.64.0.1:6201/",
+                  marke="v1", nachholen=feld)
+    assert ablage.eintrag("notizen")["nachholen"] == feld
+    ablage.setzen("notizen", nachholen=None)
+    assert "nachholen" not in ablage.eintrag("notizen")
+    ablage.setzen("notizen", nachholen=feld)
+    ablage.setzen("notizen", zustand="gescheitert")
+    assert "nachholen" not in ablage.eintrag("notizen")
+
+
+def test_nachholen_ohne_geheimnis(_datei: Path) -> None:
+    with pytest.raises(ValueError, match="Geheimnis"):
+        ablage.setzen("notizen", nachholen={"teil": "openfang", "token": "x"})
+    with pytest.raises(ValueError, match="Geheimnis"):
+        ablage.setzen("notizen", nachholen={"teil": "openfang", "agent": {"name": "a", "api_key": "x"}})
+    # Woerter in ``beispielsaetze`` sind Werkzeugnamen, keine Feldnamen
+    ablage.setzen("notizen", nachholen={"teil": "openfang", "agent": {"beispielsaetze": {"key_liste": ["a"]}}})

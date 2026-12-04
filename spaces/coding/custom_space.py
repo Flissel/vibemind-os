@@ -12,6 +12,13 @@ Zielordners (unter der Sperre des Vibe-Coders; ist sie belegt, scheitert er mit 
 diesen Schnappschuss, so gehoert "geprueft" zum befoerderten Code.
 Im Hintergrund laeuft der Ablauf in einem Daemon-Faden ``custom-<kennung>``.
 
+Scheitert nach ``laeuft`` die Anbindung an OpenFang oder die Aufnahme ins Gehirn an etwas Voruebergehendem,
+steht im Eintrag ``nachholen``: was fehlt (``teil``), fuer welche Fassung (``marke``, ``fingerabdruck`` der
+bestaetigten Agenten-Datei), die Agenten-Beschreibung aus dem Schnappschuss, Zahl der Versuche, der naechste
+Zeitpunkt und ein Satz fuer die Seite. ``nachholen_wache`` versucht es beim Start des Dienstes und danach im Takt
+erneut, mit wachsendem Abstand und hoechstens ``NACHHOLEN_MAX`` Versuchen; angebunden wird nur genau diese
+Beschreibung und nur, solange dieselbe Fassung laeuft.
+
 Nur Standardbibliothek.
 """
 
@@ -63,6 +70,16 @@ _faeden: Dict[str, threading.Thread] = {}
 # die Marke nur weg, wenn sie noch seine eigene ist.
 _aktiv: Dict[str, object] = {}
 GRUND_FADEN = "Der Ablauf ließ sich nicht starten. Bitte noch einmal versuchen."
+GRUND_NACHHOLEN = "Die Anbindung wird gerade nachgeholt. Bitte gleich noch einmal versuchen."
+
+# Nachholen: Abstand nach dem n-ten gescheiterten Versuch (der letzte Wert gilt fuer alle weiteren), hoechstens
+# ``NACHHOLEN_MAX`` Versuche samt dem ersten beim Befoerdern; die Wache schaut alle ``NACHHOLEN_TAKT_S`` nach.
+NACHHOLEN_ABSTAENDE_S = (60, 300, 900, 1800, 3600)
+NACHHOLEN_MAX = 8
+NACHHOLEN_TAKT_S = 30.0
+NACHHOLEN_TEILE = ("openfang", "gehirn")
+# Kennungen, fuer die dieser Prozess gerade nachholt; Befoerdern und Entfernen warten so lange (Satz, kein Warten).
+_nachholt: set = set()
 
 
 class CustomFehler(Exception):
@@ -398,17 +415,78 @@ def _agent_passt(kennung: str, agent: Dict[str, Any]) -> bool:
         return True
 
 
+def _nachholen_feld(teil: str, marke: str, fingerabdruck: Optional[str], titel: str, versuche: int, grund: str,
+                    agent: Optional[Dict[str, Any]] = None, jetzt: Optional[float] = None) -> Dict[str, Any]:
+    """Das Feld ``nachholen`` nach ``versuche`` gescheiterten Versuchen (mit dem ersten beim Befoerdern)."""
+    jetzt = time.time() if jetzt is None else jetzt
+    was = "Die Anbindung an OpenFang" if teil == "openfang" else "Die Aufnahme ins Gehirn"
+    feld: Dict[str, Any] = {"teil": teil, "marke": marke, "fingerabdruck": fingerabdruck, "titel": titel,
+                            "versuche": versuche, "grund": str(grund)[:custom_ablage.SATZ_MAX]}
+    if versuche >= NACHHOLEN_MAX:
+        feld.update(aufgegeben=True, naechster=None,
+                    satz=f"{was} ist nach {versuche} Versuchen aufgegeben. "
+                         "„Neue Fassung übernehmen“ versucht es noch einmal.")
+    else:
+        naechster = jetzt + NACHHOLEN_ABSTAENDE_S[min(versuche, len(NACHHOLEN_ABSTAENDE_S)) - 1]
+        feld.update(aufgegeben=False, naechster=naechster,
+                    satz=f"{was} wird nachgeholt: Versuch {versuche + 1} von {NACHHOLEN_MAX} "
+                         f"um {time.strftime('%H:%M', time.localtime(naechster))}.")
+    if agent is not None:
+        feld["agent"] = agent
+    return feld
+
+
+def _melden_mit_nachholen(kennung: str, nachholen: Optional[Dict[str, Any]], **felder: Any) -> None:
+    """Wie ``_melden`` mit dem Feld ``nachholen``; passt es nicht mehr in die Liste, gilt der Rest trotzdem
+    (dann ohne Nachholen, im Log steht es)."""
+    try:
+        custom_ablage.setzen(kennung, nachholen=nachholen, **felder)
+        return
+    except (OSError, ValueError) as fehler:
+        if nachholen is None:
+            _log.warning("Eintrag %s ließ sich nicht schreiben: %s", kennung, type(fehler).__name__)
+            return
+        _log.warning("Nachholen für %s ließ sich nicht eintragen: %s", kennung, type(fehler).__name__)
+    _melden(kennung, nachholen=None, **felder)
+
+
+def _gehirn_gescheitert(stand: Any) -> bool:
+    """Kam die Aufnahme gar nicht durch (``gehirn_anbindung.aufnehmen`` liefert dann nur ``frei`` und ``satz``)?
+    Ein Ergebnis mit Zahlen ist eine Auswertung, auch wenn sie ``frei: False`` sagt; das wird nicht nachgeholt."""
+    return not (isinstance(stand, dict) and isinstance(stand.get("treffer"), int))
+
+
+def _aufnehmen(kennung: str, titel: str, schritte: Schritte, marke: Optional[str], fingerabdruck: Optional[str],
+               versuche: int) -> None:
+    """Das Gehirn nimmt den (schon eingetragenen) Agenten auf; kommt die Aufnahme nicht durch, wird sie mit
+    ``marke`` nachgeholt. ``versuche``: so viele Versuche gab es vorher schon."""
+    try:
+        stand = schritte.gehirn_aufnehmen(kennung)
+    except Exception as fehler:  # noqa: BLE001
+        _log.warning("Die Aufnahme von %s ins Gehirn ist gescheitert: %s", kennung, type(fehler).__name__)
+        stand = {"frei": False, "satz": "Gehirn nicht erreicht: unerwarteter Fehler."}
+    nachholen = None
+    if _gehirn_gescheitert(stand) and marke:
+        grund = stand.get("satz") if isinstance(stand, dict) and isinstance(stand.get("satz"), str) else "?"
+        nachholen = _nachholen_feld("gehirn", marke, fingerabdruck, titel, versuche + 1, grund)
+    _melden_mit_nachholen(kennung, nachholen, gehirn_stand=stand)
+
+
 def _anbinden_und_aufnehmen(kennung: str, titel: str, adresse: str, port: int, agent: Optional[Dict[str, Any]],
                             schritte: Schritte, war_angebunden: bool = False,
-                            ohne_satz: str = SATZ_KEIN_AGENT) -> None:
+                            ohne_satz: str = SATZ_KEIN_AGENT, marke: Optional[str] = None,
+                            fingerabdruck: Optional[str] = None, versuche: int = 0) -> None:
     """Nach ``laeuft``: den Space an OpenFang binden und dem Gehirn melden. Nichts davon darf den laufenden Space
     scheitern lassen; jedes Ergebnis steht nur in ``anbindung`` (und ``gehirn_stand``). Steht am Ende kein Agent
-    im Eintrag, obwohl es einen alten gab oder OpenFang einen halten kann, wird abgeraeumt."""
+    im Eintrag, obwohl es einen alten gab oder OpenFang einen halten kann, wird abgeraeumt.
+
+    Mit ``marke`` (der laufenden Fassung) wird ein voruebergehender Fehler beim Anbinden oder Aufnehmen im Feld
+    ``nachholen`` vermerkt; ``versuche`` zaehlt die Versuche davor (0 beim Befoerdern)."""
     if agent is not None and not _agent_passt(kennung, agent):
         _log.warning("Die Liste wäre mit dem Agenten von %s zu groß: ohne Anbindung", kennung)
         agent, ohne_satz = None, SATZ_AGENT_ZU_GROSS
     if agent is None:
-        _melden(kennung, agent=None, anbindung={"openfang": "nicht_angebunden", "satz": ohne_satz})
+        _melden(kennung, agent=None, nachholen=None, anbindung={"openfang": "nicht_angebunden", "satz": ohne_satz})
         if war_angebunden:
             _loesen(kennung, schritte)
         return
@@ -423,13 +501,16 @@ def _anbinden_und_aufnehmen(kennung: str, titel: str, adresse: str, port: int, a
                              for w in agent["werkzeuge"]]
     except Exception as fehler:  # noqa: BLE001 - der Space laeuft weiter
         _log.warning("Anbinden von %s an OpenFang gescheitert: %s", kennung, type(fehler).__name__)
-        _melden(kennung, agent=None,
-                anbindung={"openfang": "nicht_angebunden", "satz": _grund(fehler, "Anbindung")})
+        grund = _grund(fehler, "Anbindung")
+        nachholen = (_nachholen_feld("openfang", marke, fingerabdruck, titel, versuche + 1, grund, agent=agent)
+                     if marke else None)
+        _melden_mit_nachholen(kennung, nachholen, agent=None,
+                              anbindung={"openfang": "nicht_angebunden", "satz": grund})
         if war_angebunden:   # der alte Agent und die Aufnahme ins Gehirn gelten nicht mehr
             _loesen(kennung, schritte)
         return
     try:
-        custom_ablage.setzen(kennung, agent=voll, anbindung={"openfang": "angebunden", "satz": ""})
+        custom_ablage.setzen(kennung, agent=voll, nachholen=None, anbindung={"openfang": "angebunden", "satz": ""})
     except (OSError, ValueError) as fehler:
         if isinstance(fehler, ValueError) and "zu groß" in str(fehler):
             _log.warning("Die Liste ist mit dem Agenten von %s zu groß: ohne Agent und ohne Gehirn", kennung)
@@ -437,13 +518,11 @@ def _anbinden_und_aufnehmen(kennung: str, titel: str, adresse: str, port: int, a
         else:
             _log.warning("Der Agent von %s ließ sich nicht eintragen: %s", kennung, type(fehler).__name__)
             satz = "Der Agent ließ sich nicht eintragen."
-        _melden(kennung, agent=None, anbindung={"openfang": "nicht_angebunden", "satz": satz})
+        _melden(kennung, agent=None, nachholen=None, anbindung={"openfang": "nicht_angebunden", "satz": satz})
         _loesen(kennung, schritte)   # OpenFang hat den Agenten, der Eintrag nicht: wieder abbinden
         return
-    try:   # das Gehirn liest die Zusatzdatei: der Agent steht deshalb schon drin
-        _melden(kennung, gehirn_stand=schritte.gehirn_aufnehmen(kennung))
-    except Exception as fehler:  # noqa: BLE001
-        _log.warning("Die Aufnahme von %s ins Gehirn ist gescheitert: %s", kennung, type(fehler).__name__)
+    # das Gehirn liest die Zusatzdatei: der Agent steht deshalb schon drin
+    _aufnehmen(kennung, titel, schritte, marke, fingerabdruck, 0)
 
 
 def _ablauf(kennung: str, titel: str, auftrag_id: str, ziel: Path, adresse: str, port: int, schritte: Schritte,
@@ -478,7 +557,8 @@ def _ablauf(kennung: str, titel: str, auftrag_id: str, ziel: Path, adresse: str,
             raise custom_laufzeit.LaufzeitFehler(problem)
         war_angebunden = _war_angebunden(kennung)   # vor dem Ueberschreiben des Eintrags
         felder = dict(zustand="laeuft", url=f"http://{adresse}:{port}/", marke=marke, zeit=time.time(),
-                      auftrag=auftrag_id, titel=titel, neue_fassung=None, aufraeumen_offen=False, satz="")
+                      auftrag=auftrag_id, titel=titel, neue_fassung=None, aufraeumen_offen=False, satz="",
+                      nachholen=None)
         try:
             custom_ablage.setzen(kennung, vertrag=vertrag, **felder)
         except ValueError as zu_gross:
@@ -493,7 +573,8 @@ def _ablauf(kennung: str, titel: str, auftrag_id: str, ziel: Path, adresse: str,
             _anbinden_und_aufnehmen(kennung, titel, adresse, port, None, schritte, war_angebunden,
                                     SATZ_VERTRAG_ZU_GROSS)
         else:
-            _anbinden_und_aufnehmen(kennung, titel, adresse, port, agent, schritte, war_angebunden)
+            _anbinden_und_aufnehmen(kennung, titel, adresse, port, agent, schritte, war_angebunden,
+                                    marke=marke, fingerabdruck=agent_fingerabdruck)
     except Exception as fehler:  # noqa: BLE001 - jede Ausnahme beendet den Ablauf
         grund = _grund(fehler, "Beförderung")
         _log.warning("Beförderung von %s gescheitert: %s", kennung, type(fehler).__name__)
@@ -587,6 +668,8 @@ def befoerdern(auftrag_id: str, *, im_hintergrund: bool = True, schritte: Option
     kennung = str(sicht["space_kennung"])
     titel = str(sicht.get("titel") or kennung)
     with _sperre:
+        if kennung in _nachholt:
+            raise CustomFehler(GRUND_NACHHOLEN)
         eintraege = _lesen_geschlossen(kennung)
         vorhanden = next((e for e in eintraege if e.get("kennung") == kennung), None)
         if vorhanden is not None and (vorhanden.get("zustand") in IN_ARBEIT
@@ -636,6 +719,121 @@ def befoerdern(auftrag_id: str, *, im_hintergrund: bool = True, schritte: Option
         return eintrag
     _lauf(kennung, marke, ablauf)
     return custom_ablage.eintrag(kennung) or eintrag
+
+
+# --- Nachholen -------------------------------------------------------------------------------
+
+def _agent_gueltig(agent: Any) -> bool:
+    """Reicht die gespeicherte Beschreibung fuer ``anbinden``? (dieselben Felder wie beim Befoerdern)"""
+    if not isinstance(agent, dict) or not all(isinstance(agent.get(k), str) for k in ("name", "auftrag")):
+        return False
+    werkzeuge = agent.get("werkzeuge")
+    return (isinstance(werkzeuge, list) and bool(werkzeuge)
+            and all(isinstance(w, dict) and isinstance(w.get("name"), str) and isinstance(w.get("schreibt"), bool)
+                    for w in werkzeuge))
+
+
+def _nachholbar(e: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    """Das Feld ``nachholen``, wenn es fuer genau die laufende Fassung gilt und noch offen ist, sonst ``None``."""
+    if not isinstance(e, dict) or e.get("zustand") != "laeuft" or e.get("neue_fassung") in NEUE_FASSUNG_IN_ARBEIT:
+        return None
+    feld = e.get("nachholen")
+    if (not isinstance(feld, dict) or feld.get("aufgegeben") is not False or feld.get("teil") not in NACHHOLEN_TEILE
+            or not isinstance(feld.get("versuche"), int) or isinstance(feld.get("versuche"), bool)
+            or not isinstance(e.get("marke"), str) or feld.get("marke") != e.get("marke")
+            or e.get("port") not in custom_ablage.PORTS):
+        return None
+    return feld
+
+
+def _nachholen_einer(kennung: str, schritte: Schritte) -> bool:
+    """Ein Versuch fuer diese Kennung; ``True``, wenn er lief. Ein Feld, das nicht (mehr) zur laufenden Fassung
+    passt, wird verworfen; waehrend eines Befoerderns oder Entfernens geschieht nichts."""
+    with _sperre:
+        if kennung in _aktiv or kennung in _nachholt:
+            return False
+        try:
+            e = custom_ablage.eintrag(kennung)
+        except (OSError, ValueError):
+            return False
+        feld = _nachholbar(e)
+        if feld is None:
+            if isinstance(e, dict) and e.get("zustand") == "laeuft" and isinstance(e.get("nachholen"), dict) \
+                    and e.get("neue_fassung") not in NEUE_FASSUNG_IN_ARBEIT and not e["nachholen"].get("aufgegeben"):
+                _melden(kennung, nachholen=None)   # gehoert zu einer anderen Fassung oder ist kaputt
+            return False
+        adresse = _adresse()
+        if adresse is None:
+            return False
+        _nachholt.add(kennung)
+    try:
+        titel = str(feld.get("titel") or e.get("titel") or kennung)
+        fingerabdruck = feld.get("fingerabdruck") if isinstance(feld.get("fingerabdruck"), str) else None
+        if feld["teil"] == "openfang":
+            agent = feld.get("agent")
+            if not _agent_gueltig(agent):
+                _melden(kennung, nachholen=None, anbindung={"openfang": "nicht_angebunden",
+                                                            "satz": "Die gespeicherte Agenten-Beschreibung gilt nicht."})
+                return True
+            _log.info("Anbindung von %s an OpenFang wird nachgeholt (Versuch %d)", kennung, feld["versuche"] + 1)
+            _anbinden_und_aufnehmen(kennung, titel, adresse, int(e["port"]), dict(agent), schritte,
+                                    _war_angebunden(kennung), marke=feld["marke"], fingerabdruck=fingerabdruck,
+                                    versuche=feld["versuche"])
+        else:
+            anbindung = e.get("anbindung")
+            if "agent" not in e or not isinstance(anbindung, dict) or anbindung.get("openfang") != "angebunden":
+                _melden(kennung, nachholen=None)   # ohne angebundenen Agenten gibt es nichts aufzunehmen
+                return True
+            _log.info("Aufnahme von %s ins Gehirn wird nachgeholt (Versuch %d)", kennung, feld["versuche"] + 1)
+            _aufnehmen(kennung, titel, schritte, feld["marke"], fingerabdruck, feld["versuche"])
+        return True
+    finally:
+        with _sperre:
+            _nachholt.discard(kennung)
+
+
+def nachholen_faellige(*, schritte: Optional[Schritte] = None, jetzt: Optional[float] = None,
+                       sofort: bool = False) -> List[str]:
+    """Ein Durchgang: jeder offene Eintrag, dessen Zeit gekommen ist (mit ``sofort`` jeder offene), bekommt
+    einen Versuch. Gibt die Kennungen zurueck, fuer die einer lief."""
+    if not custom_ablage.an():
+        return []
+    schritte = schritte or Schritte()
+    jetzt = time.time() if jetzt is None else jetzt
+    try:
+        eintraege = custom_ablage.lesen_streng()
+    except (OSError, ValueError) as fehler:
+        _log.warning("Die Liste der eigenen Spaces ist nicht lesbar: %s", type(fehler).__name__)
+        return []
+    gelaufen: List[str] = []
+    for e in eintraege:
+        kennung, feld = e.get("kennung"), e.get("nachholen")
+        if not isinstance(kennung, str) or not isinstance(feld, dict) or feld.get("aufgegeben") is not False:
+            continue
+        naechster = feld.get("naechster")
+        if not sofort and isinstance(naechster, (int, float)) and naechster > jetzt:
+            continue
+        try:
+            if _nachholen_einer(kennung, schritte):
+                gelaufen.append(kennung)
+        except Exception as fehler:  # noqa: BLE001 - ein Eintrag darf die anderen nicht aufhalten
+            _log.warning("Nachholen für %s brach ab: %s", kennung, type(fehler).__name__)
+    return gelaufen
+
+
+def nachholen_wache(halt: threading.Event, *, takt: float = NACHHOLEN_TAKT_S,
+                    schritte: Optional[Schritte] = None) -> None:
+    """Faden des Dienstes: beim Start sofort ein Durchgang fuer alles Offene, danach alle ``takt`` Sekunden die
+    faelligen, bis ``halt`` gesetzt ist."""
+    sofort = True
+    while True:
+        try:
+            nachholen_faellige(schritte=schritte, sofort=sofort)
+        except Exception as fehler:  # noqa: BLE001 - die Wache laeuft weiter
+            _log.warning("Nachholen brach ab: %s", type(fehler).__name__)
+        sofort = False
+        if halt.wait(takt):
+            return
 
 
 # --- Entfernen -------------------------------------------------------------------------------
@@ -696,6 +894,8 @@ def entfernen(kennung: str, *, im_hintergrund: bool = True, schritte: Optional[S
     if not custom_ablage.an():
         raise CustomFehler(GRUND_AUS)
     with _sperre:
+        if kennung in _nachholt:
+            raise CustomFehler(GRUND_NACHHOLEN)
         eintraege = _lesen_geschlossen(kennung)
         vorhanden = next((e for e in eintraege if e.get("kennung") == kennung), None)
         if vorhanden is None:
