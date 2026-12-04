@@ -162,7 +162,10 @@ def _label(titel: Any, kennung: str) -> str:
 
 def fuer_app(eintraege: List[Dict[str, Any]]) -> List[Dict[str, str]]:
     """Liste fuer die Huelle: nur laufende Eintraege mit Adresse, die die Regeln der App erfuellen
-    (Kennung ``custom-...`` mit hoechstens 40 Zeichen, Adresse ``http://<IPv4>:<Platz>/``)."""
+    (Kennung ``custom-...`` mit hoechstens 40 Zeichen, Adresse ``http://<IPv4>:<Platz>/``).
+
+    ``fassung`` (die Marke, z. B. ``v3``; nur bei gueltiger Marke) sagt der Huelle, dass unter derselben Adresse
+    eine neue Fassung laeuft: sie kann dann die Ansicht neu laden. Die Huelle liest sonst nur die fuenf Felder."""
     liste: List[Dict[str, str]] = []
     for e in eintraege:
         if e.get("zustand") != "laeuft" or not e.get("url"):
@@ -181,6 +184,9 @@ def fuer_app(eintraege: List[Dict[str, Any]]) -> List[Dict[str, str]]:
             "color": farbe,
             "url": url,
         })
+        marke = e.get("marke")
+        if isinstance(marke, str) and space_form.MARKE_STRENG.fullmatch(marke):
+            liste[-1]["fassung"] = marke
     return liste
 
 
@@ -378,6 +384,10 @@ def setzen(kennung: str, **felder: Any) -> Dict[str, Any]:
     for name in ("agent", "anbindung", "gehirn_stand"):
         if _agent_geheimnis(felder.get(name)):
             raise ValueError("Ein Geheimnis gehoert nicht in die Zusatzdatei (Feld %r)." % name)
+    nachholen = felder.get("nachholen")
+    if isinstance(nachholen, dict) and (_agent_geheimnis(nachholen.get("agent"))
+                                        or _geheimnis_im_baum({k: v for k, v in nachholen.items() if k != "agent"})):
+        raise ValueError("Ein Geheimnis gehoert nicht in die Zusatzdatei (Feld 'nachholen').")
     _url_ohne_zugangsdaten(felder.get("url"))
     zustand = felder.get("zustand")
     if zustand is not None and zustand not in ZUSTAENDE:
@@ -398,12 +408,15 @@ def setzen(kennung: str, **felder: Any) -> Dict[str, Any]:
             vorhanden.pop("agent", None)       # ohne Agent: kein Feld, auch kein altes
         if "gehirn_stand" in felder and felder["gehirn_stand"] is None:
             vorhanden.pop("gehirn_stand", None)
+        if "nachholen" in felder and felder["nachholen"] is None:
+            vorhanden.pop("nachholen", None)
         for e in eintraege:
             if e.get("zustand") != "laeuft":
                 # Ein Vertrag gilt nur fuer einen laufenden Space; ein alter frisst sonst das Budget der Datei.
                 e.pop("vertrag", None)
                 e.pop("agent", None)   # gleiche Regel: der Agent-Teil gilt nur fuer einen laufenden Space
                 e.pop("gehirn_stand", None)   # ebenso der Stand des Gehirns; ``anbindung`` bleibt (OpenFang)
+                e.pop("nachholen", None)   # nachgeholt wird nur fuer einen laufenden Space
         _gescheiterte_kappen(eintraege, kennung)
         _schreiben(eintraege)
         return dict(vorhanden)
