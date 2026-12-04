@@ -23,3 +23,13 @@ def _collage_fehler_vergessen():
     leeren()
     yield
     leeren()
+
+
+@pytest.fixture(autouse=True)
+def _keine_uebergaben_aus_sales(monkeypatch):
+    """Jede Oberflaechen-Seite liest einmal die offenen Uebergaben aus Sales (Menuezahl, Plan 04.12.). Ohne diese
+    Attrappe verbraucht der Lesezugriff vorbereitete Antworten gefaelschter Datenbanken anderer Tests. Tests der
+    Uebergaben setzen daten.uebergaben selbst."""
+    from spaces.marketing.api.oberflaeche import daten
+    monkeypatch.setattr(daten, "uebergaben", lambda mandant: {"uebergaben": [], "ohne_firma": 0,
+                                                             "nicht_eingerichtet": 0})

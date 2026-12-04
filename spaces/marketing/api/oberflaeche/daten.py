@@ -399,6 +399,19 @@ def werke(mandant: str) -> list[dict]:
     return _liste(_rufen(werkbank.pult_liste, mandant=mandant, limit=werkbank.LISTE_MAX), "werke")
 
 
+def uebergaben(mandant: str) -> dict:
+    """Offene Video-Uebergaben aus Sales fuer eine Firma, nur lesend: {uebergaben, ohne_firma, nicht_eingerichtet}.
+    Entschieden wird in Sales (Plan 04.12.), deshalb gibt es hier keinen schreibenden Gegenweg."""
+    from spaces.marketing.api import werkbank
+    antwort = _rufen(werkbank.pult_uebergaben, mandant=mandant)
+
+    def zahl(feld: str) -> int:
+        w = antwort.get(feld) if isinstance(antwort, dict) else None
+        return w if isinstance(w, int) and not isinstance(w, bool) and w >= 0 else 0
+    return {"uebergaben": _liste(antwort, "uebergaben"), "ohne_firma": zahl("ohne_firma"),
+            "nicht_eingerichtet": zahl("nicht_eingerichtet")}
+
+
 def werk(mandant: str, aid: str) -> dict:
     """{werk, stand, werkbank, gliederung_kennung}; fremder oder unbekannter Auftrag -> abgelehnt (404)."""
     from spaces.marketing.api import werkbank

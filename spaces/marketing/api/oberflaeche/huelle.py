@@ -65,6 +65,7 @@ TEXTE = {
         "menue_reels": "Reels",
         "menue_podcast": "Podcast",
         "menue_werkbank": "Lange Videos",
+        "menue_uebergaben": "{n} Übergaben warten in Sales auf dein Ja",
         "weitere": "Weitere",
         "sprache": "Sprache",
         "firma": "Firma",
@@ -102,6 +103,7 @@ TEXTE = {
         "menue_reels": "Reels",
         "menue_podcast": "Podcast",
         "menue_werkbank": "Long videos",
+        "menue_uebergaben": "{n} handovers waiting for your yes in Sales",
         "weitere": "More",
         "sprache": "Language",
         "firma": "Company",
@@ -252,6 +254,9 @@ class Kontext:
     skript: bool = False
     # Hauptknopf (30.11.): (Text, Adresse, primaer) rechts im Kopf; hoechstens ein primaerer je Seite
     aktionen: list[tuple[str, str, bool]] = field(default_factory=list)
+    # Plan 04.12.: offene Video-Uebergaben aus Sales, einmal je Seite gelesen (Menuezahl und Werkbank-Abschnitt).
+    # None = nicht gelesen oder nicht lesbar; dann fehlt nur die Zahl.
+    uebergaben: dict | None = None
 
     def t(self, texte: dict, schluessel: str, **werte) -> str:
         return _sprache.text(texte, self.sprache, schluessel, **werte)
@@ -342,12 +347,32 @@ def _aktionen(k: Kontext) -> str:
     return f'<div class="aktionen">{"".join(teile)}</div>'
 
 
+def uebergaben_lesen(k: Kontext) -> dict | None:
+    """Offene Uebergaben der gewaehlten Firma, hoechstens einmal je Seite. Ein Fehler kostet nur die Zahl am
+    Menuepunkt und den Abschnitt, nie die Seite (blockierend: im Threadpool aufrufen)."""
+    if k.uebergaben is None and k.firma:
+        try:
+            k.uebergaben = daten.uebergaben(str(k.firma))
+        except Exception as f:
+            log.warning("Uebergaben aus Sales nicht lesbar: %s", type(f).__name__)
+            k.uebergaben = None
+    return k.uebergaben
+
+
+def _menue_zahl(k: Kontext, pfad: str) -> str:
+    """Entscheid F4: Zahl offener Uebergaben am Menuepunkt Lange Videos; ohne Daten keine Zahl."""
+    if pfad != "/werkbank" or not isinstance(k.uebergaben, dict):
+        return ""
+    n = len(k.uebergaben.get("uebergaben") or [])
+    return f' <span class="zahl" title="{e(t(k.sprache, "menue_uebergaben", n=n))}">{n}</span>' if n else ""
+
+
 def seite(k: Kontext, aktiv: str, titel: str, rumpf: str) -> Response:
     s = k.sprache
     aktiv = MENUE_UNTER.get(aktiv, aktiv)
     menue = "".join(
         f'<a href="{PFAD}{p}"' + (' class="aktiv" aria-current="page"' if p == aktiv else "")
-        + f'>{e(t(s, schluessel))}</a>' for p, schluessel in MENUE)
+        + f'>{e(t(s, schluessel))}{_menue_zahl(k, p)}</a>' for p, schluessel in MENUE)
     # Aufbau wie die Sales-Oberflaeche (Seitenleiste links, Inhalt rechts), Farben aus VibeMind (STIL)
     kopf = (f'<nav class="seite" aria-label="{e(t(s, "menue"))}">{_marke(s)}'
             f'<div class="gruppe menue">{menue}</div>'
@@ -411,6 +436,7 @@ def seiten_route(aktiv: str, bauen: Bauer):
             k.firma = firma_waehlen(request.cookies.get(COOKIE_FIRMA), k.firmen)
             if k.firma is None:
                 return seite(k, aktiv, t(k.sprache, "space"), f'<p class="leer">{e(t(k.sprache, "keine_firma"))}</p>')
+            await run_in_threadpool(uebergaben_lesen, k)
             titel, rumpf = await bauen(k)
         except daten.DatenFehler as f:
             return daten_fehlerseite(k.sprache, f)
@@ -587,6 +613,9 @@ p.leer { margin: 8px 0 16px; padding: 1.6rem 1rem; text-align: center; border: 1
 .chip.gut { color: var(--gut); border-color: rgba(94,255,138,.35); background: rgba(94,255,138,.08); }
 .chip.warn { color: var(--warn); border-color: rgba(255,193,69,.35); background: rgba(255,193,69,.08); }
 .chip.schlecht { color: var(--schlecht); border-color: rgba(255,90,110,.35); background: rgba(255,90,110,.08); }
+.seite .menue a .zahl { display: inline-block; min-width: 1.4em; margin-left: 6px; padding: 0 6px; border-radius: 999px;
+  font-size: .72rem; font-weight: 700; line-height: 1.6; text-align: center; color: var(--akzent);
+  background: rgba(var(--akzent-rgb), .14); }
 .chip.akzent { color: var(--akzent); border-color: var(--linie); background: rgba(var(--akzent-rgb), .08); }
 @media (prefers-reduced-motion: reduce) { .karte { transition: none; } .karte:has(a):hover { transform: none; } }
 .blaettern { display: flex; gap: 12px; margin: 16px 0; }

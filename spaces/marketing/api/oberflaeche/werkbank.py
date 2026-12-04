@@ -10,10 +10,14 @@ Urteil, Nochmal versuchen, Wieder oeffnen, Nochmal schreiben und Neu zusammenfue
 Kosten-Schalter wie das Bestellen (bestellen.an, MARKETING_BESTELLEN, Vorgabe aus). Nur "Wunsch speichern"
 loest nichts aus und geht immer. Geprueft wird in der Marketing-API (werkbank.py, eine Wahrheit); die Seite
 schickt nur, was sie selbst anzeigen konnte. Clips und Video spielen ueber signierte Adressen (medien.py).
-Die Uebergaben aus Rowboat und der Handy-Sprung (/v/{kennung}) bleiben vorerst in Sales. Versendet wird nichts."""
+Der Handy-Sprung (/v/{kennung}) bleibt vorerst in Sales. Uebergaben aus Rowboat (Plan 04.12.): die Liste zeigt die
+offenen der gewaehlten Firma NUR LESEND ("Warten in Sales auf dein Ja") mit einem Verweis auf die Sales-Freigaben;
+Ja und Nein gibt es nur dort (Entscheide F1, F5). Kein Formular, kein POST. Versendet wird nichts."""
 from __future__ import annotations
 
+import os
 import re
+import unicodedata
 
 from fastapi import Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
@@ -38,6 +42,9 @@ AUFTRAG = ("offen", "in_arbeit", "werkbank", "erzeugt", "wartet_freigabe", "fert
            "abgelaufen")
 BILDARTEN = ("slide", "avatar_gross", "avatar_slide", "clip")
 VORLAGEN = ("titel", "stichpunkte", "zahl", "zitat", "vergleich", "agenda", "code", "ausgaenge")
+# Plan 04.12.: Adresse der Sales-Oberflaeche fuer den Verweis "In Sales entscheiden"; ohne sie nur ein Satz
+SALES_URL_ENV = "MARKETING_SALES_URL"
+_SALES_URL = re.compile(r"^https?://[A-Za-z0-9.\-]+(?::[0-9]{1,5})?(?:/[A-Za-z0-9._~\-/]*)?$")
 MELDUNGEN = ("gespeichert", "passt", "nochmal", "versucht", "geoeffnet", "neu", "neu_bauen", "entschieden")
 
 TEXTE = {
@@ -58,6 +65,15 @@ TEXTE = {
         "szenen": "Szenen", "szene": "Szene {nr}", "quellen": "Quellen", "fehlt": "Dazu fehlt mir noch etwas:",
         "noch_kein_werk": "Für dieses Video gibt es noch keine Gliederung.",
         "gliederung_frage": "Passt die Gliederung?", "text_frage": "Ist der Text so gut?",
+        "ue_titel": "Warten in Sales auf dein Ja",
+        "ue_hinweis": "Aus Rowboat übergebene Konzepte. Entschieden wird nur in Sales, hier kannst du sie lesen.",
+        "ue_umfang": "{minuten} Minuten · {stufen} Stufen · {szenen} Szenen",
+        "ue_alter": "seit {zeit}", "ue_min": "{n} Min.", "ue_std": "{n} Std.",
+        "ue_link": "In Sales entscheiden", "ue_ohne_link": "Entscheiden kannst du in Sales unter Freigaben.",
+        "ue_schon": "schon einmal übergeben", "ue_fehler": "Konzept unvollständig",
+        "ue_ohne_firma": "{n} Übergaben ohne Firma sind nur in Sales zu sehen.",
+        "ue_nicht_eingerichtet": "Übergaben aus Sales sind noch nicht eingerichtet.",
+        "ue_nicht_lesbar": "Übergaben aus Sales sind gerade nicht lesbar.",
         "clip_frage": "Passt der Clip?",
         "wunsch": "Dein Wunsch (freiwillig, bis {n} Zeichen)", "anders": "Was soll anders werden?",
         "passt": "Passt", "nochmal": "Nochmal", "speichern": "Wunsch speichern",
@@ -106,6 +122,15 @@ TEXTE = {
         "szenen": "Scenes", "szene": "Scene {nr}", "quellen": "Sources", "fehlt": "I'm still missing something:",
         "noch_kein_werk": "This video has no outline yet.",
         "gliederung_frage": "Is the outline right?", "text_frage": "Is the text good?",
+        "ue_titel": "Waiting for your yes in Sales",
+        "ue_hinweis": "Concepts handed over from Rowboat. They are decided only in Sales; here you can read them.",
+        "ue_umfang": "{minuten} minutes · {stufen} stages · {szenen} scenes",
+        "ue_alter": "for {zeit}", "ue_min": "{n} min", "ue_std": "{n} h",
+        "ue_link": "Decide in Sales", "ue_ohne_link": "You can decide in Sales under Approvals.",
+        "ue_schon": "already handed over once", "ue_fehler": "concept incomplete",
+        "ue_ohne_firma": "{n} handovers without a company are only visible in Sales.",
+        "ue_nicht_eingerichtet": "Handovers from Sales are not set up yet.",
+        "ue_nicht_lesbar": "Handovers from Sales cannot be read right now.",
         "clip_frage": "Is the clip right?",
         "wunsch": "Your wish (optional, up to {n} characters)", "anders": "What should change?",
         "passt": "Looks good", "nochmal": "Again", "speichern": "Save wish",
@@ -205,6 +230,68 @@ def _clip(k: Kontext, datei, titel: str, dauer=None) -> str:
         f'<p class="meta">{e(k.t(TEXTE, "laenge", zeit=zeit))}</p>' if spieler and zeit else "")
 
 
+# --- Uebergaben aus Sales (nur lesen) -------------------------------------------------------------
+
+def _sichtbar(text: str) -> str:
+    """Unsichtbare und Steuerzeichen (Breite null, Richtungswechsel) als [U+XXXX] zeigen, wie Sales es tut."""
+    return "".join(f"[U+{ord(z):04X}]" if unicodedata.category(z) in ("Cc", "Cf") else z for z in text)
+
+
+def _sales_url() -> str | None:
+    roh = os.environ.get(SALES_URL_ENV, "").strip().rstrip("/")
+    return roh if _SALES_URL.fullmatch(roh) else None
+
+
+def _alter(k: Kontext, sekunden) -> str:
+    s = _ganz(sekunden)
+    if s is None or s < 0:
+        return ""
+    zeit = k.t(TEXTE, "ue_min", n=max(1, s // 60)) if s < 3600 else k.t(TEXTE, "ue_std", n=s // 3600)
+    return k.t(TEXTE, "ue_alter", zeit=zeit)
+
+
+def _uebergabe_karte(k: Kontext, z: dict, basis: str | None) -> str:
+    kennung = str(z.get("id") or "")
+    vorgang = kennung[:8] if _AID.fullmatch(kennung) else None
+    titel = _sichtbar(_kurz(z.get("thema"))) or k.t(TEXTE, "ohne_titel")
+    umfang = k.t(TEXTE, "ue_umfang", minuten=_sichtbar(_kurz(z.get("minuten"), 10)) or "?",
+                 stufen=_ganz(z.get("stufen")) or 0, szenen=_ganz(z.get("szenen")) or 0)
+    chips = "".join(f' <span class="chip {art}">{e(k.t(TEXTE, schluessel))}</span>' for schluessel, art, an in (
+        ("ue_schon", "warn", z.get("schon_uebergeben") is True), ("ue_fehler", "schlecht", bool(z.get("fehler"))))
+        if an)
+    if basis:
+        ziel = f"{basis}/freigaben?tab=marketing&art=uebergaben" + (f"#u-{vorgang}" if vorgang else "")
+        weiter = f'<p><a href="{e(ziel)}" rel="noopener noreferrer">{e(k.t(TEXTE, "ue_link"))}</a></p>'
+    else:
+        weiter = f'<p class="meta">{e(k.t(TEXTE, "ue_ohne_link"))}</p>'
+    return (f'<div class="karte"><p class="titel">{e(titel)}</p>'
+            f'<p class="meta">{e(umfang)} · {e(_alter(k, z.get("alter_s")))}{chips}</p>{weiter}</div>')
+
+
+def uebergaben_abschnitt(k: Kontext) -> str:
+    """Abschnitt "Warten in Sales auf dein Ja": nur lesen, kein Formular (Entscheide F1, F5). Liest nicht selbst,
+    sondern nimmt, was die Seite schon gelesen hat (huelle.uebergaben_lesen), damit Menuezahl und Abschnitt
+    dieselbe Antwort zeigen."""
+    d = k.uebergaben
+    if not isinstance(d, dict):
+        return (f'<section class="uebergaben" id="uebergaben"><h2>{e(k.t(TEXTE, "ue_titel"))}</h2>'
+                f'<p class="meta">{e(k.t(TEXTE, "ue_nicht_lesbar"))}</p></section>') if k.firma else ""
+    liste = [z for z in d.get("uebergaben") or [] if isinstance(z, dict)]
+    ohne, fehlt = _ganz(d.get("ohne_firma")) or 0, _ganz(d.get("nicht_eingerichtet")) or 0
+    if not (liste or ohne or fehlt):
+        return ""
+    basis = _sales_url()
+    teile = [f'<section class="uebergaben" id="uebergaben"><h2>{e(k.t(TEXTE, "ue_titel"))}</h2>']
+    if liste:
+        teile.append(f'<p class="meta">{e(k.t(TEXTE, "ue_hinweis"))}</p><div class="karten">'
+                     + "".join(_uebergabe_karte(k, z, basis) for z in liste) + "</div>")
+    if ohne:
+        teile.append(f'<p class="meta">{e(k.t(TEXTE, "ue_ohne_firma", n=ohne))}</p>')
+    if fehlt:
+        teile.append(f'<p class="meta">{e(k.t(TEXTE, "ue_nicht_eingerichtet"))}</p>')
+    return "".join(teile) + "</section>"
+
+
 # --- Liste ---------------------------------------------------------------------------------------
 
 async def bauen(k: Kontext) -> tuple[str, str]:
@@ -222,7 +309,7 @@ async def bauen(k: Kontext) -> tuple[str, str]:
                       f'{e(k.datum(w.get("angelegt")))}{warten}</p></a>')
     inhalt = (f'<div class="karten">{"".join(karten)}</div>' if karten
               else f'<p class="leer">{e(k.t(TEXTE, "leer"))}</p>')
-    return k.t(TEXTE, "titel"), inhalt
+    return k.t(TEXTE, "titel"), uebergaben_abschnitt(k) + inhalt
 
 
 # --- Uebersicht ----------------------------------------------------------------------------------

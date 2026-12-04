@@ -772,3 +772,75 @@ def test_nur_funktionsaufrufe_kein_insert_update_delete(db, c, monkeypatch):
     assert not any(re.search(r"\bWITH\b", s) for s in db.sql)
     funktionen = [s for s in db.sql if s.startswith("SELECT marketing.video_") or s.startswith("SELECT auftrag.")]
     assert len(funktionen) >= 14                       # die Schreibwege laufen wirklich ueber Funktionen
+
+
+# --- Uebergaben aus Sales (Plan 04.12.: nur lesen, nur ueber die Funktion des Basis-Schemas) -----------------
+
+UID = "0123abcd-7777-7777-7777-777777777777"
+
+
+def _uebergabe(**anders):
+    z = {"id": UID, "erstellt_am": "2026-12-04T10:00:00+00:00", "alter_s": 600, "thema": "Ein Thema",
+         "minuten": "8", "stufen": 3, "szenen": 9, "zielgruppe": "Z", "hook": "H", "kernaussage": "K",
+         "abschluss": "A", "fehler": None, "schon_uebergeben": False, "firma_fehlt": False}
+    z.update(anders)
+    return z
+
+
+def test_uebergaben_ohne_schluessel_401(db, c):
+    assert c.get(f"{PW}/uebergaben", params={"mandant": "beispielfirma"}).status_code == 401
+    assert db.sql == []
+
+
+def test_uebergaben_ruft_nur_die_funktion_auf(db, c, monkeypatch):
+    monkeypatch.delenv("MARKETING_UEBERGABE_SCHEMATA", raising=False)
+    db.antworten = [[{"da": True}], [_uebergabe(), _uebergabe(id=None, thema=None, firma_fehlt=True)]]
+    r = c.get(f"{PW}/uebergaben", params={"mandant": "beispielfirma"}, headers=P)
+    assert r.status_code == 200, r.text
+    d = r.json()
+    assert [u["id"] for u in d["uebergaben"]] == [UID]
+    assert d["ohne_firma"] == 1 and d["nicht_eingerichtet"] == 0
+    assert len(db.sql) == 2
+    assert "to_regprocedure" in db.sql[0] and '"sales".video_uebergaben_fuer_marketing(text)' in db.sql[0]
+    assert db.sql[1].startswith('SELECT * FROM "sales".video_uebergaben_fuer_marketing(')
+    assert "'beispielfirma'" in db.sql[1]
+    for sql in db.sql:   # nie die Tabelle selbst, nie schreiben
+        assert "video_uebergabe " not in sql and "video_uebergabe\n" not in sql
+        assert not re.search(r"\b(insert|update|delete)\b", sql, re.I)
+
+
+def test_uebergaben_nicht_eingerichtet(db, c, monkeypatch):
+    monkeypatch.delenv("MARKETING_UEBERGABE_SCHEMATA", raising=False)
+    db.antworten = [[{"da": False}]]
+    d = c.get(f"{PW}/uebergaben", params={"mandant": "beispielfirma"}, headers=P).json()
+    assert d == {"uebergaben": [], "ohne_firma": 0, "nicht_eingerichtet": 1}
+    assert len(db.sql) == 1
+
+
+def test_uebergaben_mehrere_schemata_und_ungueltige_namen(db, c, monkeypatch):
+    monkeypatch.setenv("MARKETING_UEBERGABE_SCHEMATA", "sales, laden_zwei ,Boese;drop,")
+    db.antworten = [[{"da": True}], [_uebergabe()], [{"da": False}]]
+    d = c.get(f"{PW}/uebergaben", params={"mandant": "beispielfirma"}, headers=P).json()
+    assert len(d["uebergaben"]) == 1 and d["nicht_eingerichtet"] == 1
+    assert '"laden_zwei"' in db.sql[2]
+    assert not any("Boese" in s or "drop" in s for s in db.sql)
+
+
+def test_uebergaben_db_fehler_503(db, c, monkeypatch):
+    monkeypatch.delenv("MARKETING_UEBERGABE_SCHEMATA", raising=False)
+    db.fehler = [RuntimeError("weg")]
+    assert c.get(f"{PW}/uebergaben", params={"mandant": "beispielfirma"}, headers=P).status_code == 503
+
+
+def test_uebergaben_route_schlaegt_nicht_auf_werk_durch(db, c, monkeypatch):
+    # /uebergaben muss vor /{aid} stehen, sonst waere es ein 404 fuer eine unbekannte Auftrags-ID
+    monkeypatch.delenv("MARKETING_UEBERGABE_SCHEMATA", raising=False)
+    db.antworten = [[{"da": False}]]
+    r = c.get(f"{PW}/uebergaben", params={"mandant": "beispielfirma"}, headers=P)
+    assert r.status_code == 200 and "nicht_eingerichtet" in r.json()
+
+
+def test_uebergaben_keine_schreibroute():
+    for r in server.app.routes:
+        if "uebergab" in getattr(r, "path", ""):
+            assert getattr(r, "methods", set()) <= {"GET", "HEAD"}, r.path
