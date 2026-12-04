@@ -126,6 +126,29 @@ def test_aktiviert_nur_bei_vorhandenem_konto(teile):
     assert andere[0].mitglied(andere[0].organisation("zwei").id, KENNUNG).aktiviert is True
 
 
+def test_vorhandenes_konto_gilt_ueberall_als_aktiviert(teile):
+    """Ein eingeladenes Konto, das der Betreiber spaeter woanders anhaengt, ist ueberall aktiviert.
+    Sonst koennte der Admin der ersten Organisation noch einen Link dafuer ausstellen, sobald das
+    Konto die zweite wieder verlaesst."""
+    speicher, auth = teile
+    lauf(teile, *ORG, "ada@example.invalid")
+    acme = speicher.organisation("acme")
+    ada = auth.konten["ada@example.invalid"]
+    dan = "88888888-8888-4888-8888-888888888888"
+    speicher.mitglied_anlegen(acme.id, dan, "dan@example.invalid", False, False)      # eingeladen, nie eingeloest
+    assert speicher.mitglied(acme.id, ada).aktiviert is False
+
+    assert lauf(teile, "organisation", "--kurzname", "zwei", "--name", "Zwei", "--admin-mail", "ada@example.invalid",
+                "--admin-konto", ada)[0] == 0
+    assert speicher.mitglied(acme.id, ada).aktiviert is True
+
+    assert lauf(teile, "mitglied-anhaengen", "--kurzname", "zwei", "--konto-kennung", dan,
+                "--mail", "dan@example.invalid")[0] == 0
+    assert speicher.mitglied(acme.id, dan).aktiviert is True
+    speicher.mitglied_loeschen(speicher.organisation("zwei").id, dan)
+    assert speicher.mitglied(acme.id, dan).aktiviert is True
+
+
 def test_einladung_neu_nur_fuer_mitglieder_und_ohne_weitere_ausgabe(teile):
     speicher, auth = teile
     lauf(teile, *ORG, "ada@example.invalid")

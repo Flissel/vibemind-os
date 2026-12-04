@@ -74,6 +74,9 @@ def organisation_einrichten(speicher: Speicher, auth: SupabaseAuth, oeffentliche
         speicher.regel_setzen(org.id, "organization", org.id, None, sorted(set(bereiche)), "")
         speicher.mitglied_anlegen(org.id, konto, admin_mail, True, not neu_angelegt)
         if not neu_angelegt:
+            # Ein vorhandenes Konto hat seinen Besitzer schon. Das gilt in jeder Organisation, in
+            # der es Mitglied ist: Sonst stellte ein Admin dort noch einen Link dafuer aus.
+            speicher.mitglied_aktivieren(konto)
             return None
         wert, hash_wert = schluessel_form.einladung_erzeugen()
         jetzt = uhr()
@@ -97,6 +100,7 @@ def mitglied_anhaengen(speicher: Speicher, kurzname: str, konto_kennung: str, ma
     vorhanden = speicher.mitglied(org.id, konto_kennung)
     if vorhanden is None:
         speicher.mitglied_anlegen(org.id, konto_kennung, mail, admin, True)
+        speicher.mitglied_aktivieren(konto_kennung)      # gilt fuer das Konto, nicht nur fuer diese Zeile
         return "angehaengt"
     if not admin:
         raise Abbruch("Dieses Konto ist schon Mitglied")
