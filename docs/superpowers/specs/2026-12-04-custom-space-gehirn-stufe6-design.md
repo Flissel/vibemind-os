@@ -174,9 +174,10 @@ Ideen-Abkürzung, Fähigkeits-Abkürzung und Planer.
    `{OPENFANG_URL}/mcp` mit `X-OpenFang-Agent-Id` und den beiden Belegen, Name = voller Name des Werkzeugs.
    OpenFang prüft dort die Werkzeugliste des Agenten (`available_tools`, `routes.rs:7502`). Meldet die Zulassung
    „pending_approval“ oder lehnt sie ab: fester Satz „OpenFang hat den Aufruf nicht zugelassen. Es wurde nichts
-   ausgeführt.“, kein Zustand, kein zweiter Versuch. Ob die Zulassung `custom.<kennung>` sofort erteilt
-   (`auto_approve` in `openfang-memory/src/runtime_authority.rs`), klärt der erste Schritt des Plans am
-   OpenFang-Code; wenn nicht, ist das ein Befund für Felix, bevor gebaut wird. Keine Wiederholung. Zeitgrenze 30 s. Antwort höchstens 64 KB und 32 Ebenen, nur gültiges JSON (Regeln aus
+   ausgeführt.“, kein Zustand, kein zweiter Versuch. Befund aus der Planung (04.12., am OpenFang-Code des
+   Forks): Im Betrieb steht in `openfang.vibemind.toml` `[runtime_admission] auto_approve_plans = true`, die
+   Zulassung wird also sofort erteilt; `space_id` wird dabei nicht gegen die Registry geprüft. Die Sperre gegen
+   fremde Werkzeuge ist damit allein die Werkzeugliste des Agenten (`available_tools`). Keine Wiederholung. Zeitgrenze 30 s. Antwort höchstens 64 KB und 32 Ebenen, nur gültiges JSON (Regeln aus
    Stufe 5). Bei einem schreibenden Werkzeug mit unlesbarer Antwort: „gesendet, Ausgang unbekannt … bitte im Space
    nachsehen“ (wie Stufe 5).
 6. **Antworten** (Aufruf 2): dieselbe Agent-Sitzung, `NEUANFANG`, der Satz, das aufgerufene Werkzeug und das
