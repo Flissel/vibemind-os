@@ -1678,3 +1678,18 @@ def test_wache_ueberlebt_einen_fehler(monkeypatch) -> None:
     monkeypatch.setattr(custom_space, "nachholen_faellige", faellige)
     custom_space.nachholen_wache(halt, takt=0.01)
     assert aufrufe == [True, False]
+
+
+def test_neuladen_ohne_antwort_wird_nachgeholt(auftrag, schritte) -> None:
+    """Der Fall aus dem Betrieb: OpenFang antwortet auf das Neuladen nicht in der Zeit (ein fremder MCP-Server
+    haengt) und die Vorlage ist auch nicht geladen. Der Space laeuft, der naechste Versuch bindet an."""
+    from spaces.coding import openfang_anbindung
+    _mit_agent(auftrag)
+    schritte.anbinden_fehler = openfang_anbindung.AnbindungFehler("OpenFang ist nicht erreichbar (Vorlagen neu laden).")
+    eintrag = _befoerdern(auftrag, schritte)
+    assert eintrag["zustand"] == "laeuft" and eintrag["nachholen"]["teil"] == "openfang"
+    assert eintrag["nachholen"]["grund"] == "OpenFang ist nicht erreichbar (Vorlagen neu laden)."
+    schritte.anbinden_fehler = None
+    assert custom_space.nachholen_faellige(schritte=schritte, sofort=True) == ["notizen"]
+    eintrag = custom_ablage.eintrag("notizen")
+    assert eintrag["anbindung"]["openfang"] == "angebunden" and "nachholen" not in eintrag

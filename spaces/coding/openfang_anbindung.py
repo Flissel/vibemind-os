@@ -276,6 +276,26 @@ def _agenten_mit_name(senden: Senden, name: str) -> List[str]:
     return treffer
 
 
+def _ids(senden: Senden, pfad: str, feld: str) -> List[str]:
+    """Die ``id`` aller Eintraege der Liste ``feld`` unter ``pfad`` (GET); leer bei jedem Fehler."""
+    status, text = senden("GET", pfad, None)
+    daten = _json(text) if status == 200 else None
+    liste = daten.get(feld) if isinstance(daten, dict) else None
+    if not isinstance(liste, list):
+        return []
+    return [e["id"] for e in liste if isinstance(e, dict) and isinstance(e.get("id"), str)]
+
+
+def _vorlage_bekannt(senden: Senden, integration: str) -> bool:
+    """Kennt OpenFang die Vorlage (``GET /api/integrations/available``, nur lesen)?"""
+    return integration in _ids(senden, "/api/integrations/available", "integrations")
+
+
+def _installiert(senden: Senden, integration: str) -> bool:
+    """Ist die Integration installiert (``GET /api/integrations``, nur lesen)?"""
+    return integration in _ids(senden, "/api/integrations", "installed")
+
+
 def _agenten_loeschen(senden: Senden, name: str) -> None:
     for nummer in _agenten_mit_name(senden, name):
         status, _text = senden("DELETE", "/api/agents/" + urllib.parse.quote(nummer, safe=""), None)
@@ -314,10 +334,20 @@ def anbinden(kennung: str, titel: str, url: str, vorschau: Dict[str, Any],
 
     _vorlage_schreiben(ordner / f"{integration}.toml", vorlage)
     # OpenFang liest Vorlagen-Ordner nur beim Start und bei /reload; ohne Neuladen ist die Vorlage unbekannt (404).
+    # Reload liest zuerst die Ordner und verbindet danach jeden noch nicht verbundenen MCP-Server, nacheinander und
+    # ohne eigenes Zeitlimit: ein haengender fremder Server laesst den Aufruf in ``ZEITLIMIT_S`` laufen. Dann zaehlt,
+    # ob die Vorlage trotzdem bekannt ist.
     status, _text = senden("POST", "/api/integrations/reload", None)
-    if status != 200:
+    if status is None and _vorlage_bekannt(senden, integration):
+        _log.warning("OpenFang: Neuladen ohne Antwort, die Vorlage %s ist aber geladen", integration)
+    elif status != 200:
         raise _fehler("Vorlagen neu laden", status)
     status, text = senden("POST", "/api/integrations/add", {"id": integration})
+    if status is None and _installiert(senden, integration):
+        # ``add`` installiert zuerst und verbindet danach wie reload; ohne Antwort weiter wie "schon installiert":
+        # reconnect verbindet nur diese Integration.
+        _log.warning("OpenFang: Anlegen ohne Antwort, die Integration %s ist aber installiert", integration)
+        status, text = 409, ""
     if status == 409 and "not_admitted" in text:
         raise AnbindungFehler("OpenFang hat die Integration nicht zugelassen.")
     if status not in (200, 201, 409):
