@@ -1,9 +1,11 @@
+// Modified for VibeMind: product name from the optional window.vibemind hook.
 import { Loader2, CheckCircle2 } from "lucide-react"
 import { motion } from "motion/react"
 import { Button } from "@/components/ui/button"
 import { useChatGPT } from "@/hooks/useChatGPT"
 import { OpenAIIcon } from "../provider-icons"
 import type { OnboardingState } from "../use-onboarding-state"
+import { mitProdukt } from "@/lib/vibemind-hook"
 
 interface WelcomeStepProps {
   state: OnboardingState
@@ -48,7 +50,7 @@ export function WelcomeStep({ state }: WelcomeStepProps) {
         className="flex items-center gap-4 mb-4"
       >
         <h1 className="text-3xl font-bold tracking-tight">
-          Welcome to Rowboat
+          {mitProdukt("Welcome to Rowboat")}
         </h1>
         {/* Logo with ambient glow */}
         <div className="relative shrink-0">
@@ -73,7 +75,7 @@ export function WelcomeStep({ state }: WelcomeStepProps) {
         transition={{ delay: 0.3 }}
         className="text-base text-muted-foreground leading-relaxed max-w-sm mb-6"
       >
-        Rowboat connects to your work, builds a knowledge graph, and works alongside your team and their assistants. Private and on your machine.
+        {mitProdukt("Rowboat connects to your work, builds a knowledge graph, and works alongside your team and their assistants. Private and on your machine.")}
       </motion.p>
 
       <motion.div

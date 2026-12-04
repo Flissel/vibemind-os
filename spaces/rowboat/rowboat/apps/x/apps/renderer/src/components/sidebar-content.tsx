@@ -96,6 +96,8 @@ import { getBillingPlanData } from "@x/shared/dist/billing.js"
 import { ServiceEvent } from "@x/shared/src/service-events.js"
 import z from "zod"
 import "@/styles/sidebar.css"
+// Modified for VibeMind: product name from the optional window.vibemind hook.
+import { mitProdukt } from "@/lib/vibemind-hook"
 
 interface TreeNode {
   path: string
@@ -887,7 +889,7 @@ export function SidebarContentPanel({
   const userEmail = billing?.userEmail ?? null
   // Your first name: from the connected Gmail account, else read off the
   // email address ("gagan.p@…" → "Gagan"). The account API has no name.
-  const accountName = firstName(gmailName) || nameFromEmail(userEmail) || (isRowboatConnected ? 'Rowboat' : 'Not signed in')
+  const accountName = firstName(gmailName) || nameFromEmail(userEmail) || (isRowboatConnected ? mitProdukt('Rowboat') : 'Not signed in')
   const accountInitial = accountName === 'Not signed in' ? '?' : accountName.charAt(0).toUpperCase()
   // The pill beside the name: Upgrade on a trial or a free plan, otherwise
   // Manage; red once credits run out.

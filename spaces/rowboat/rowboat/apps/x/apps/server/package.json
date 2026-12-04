@@ -11,7 +11,8 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "standalone": "node dist/standalone.js",
-    "build:headless": "node scripts/build-headless.mjs"
+    "build:headless": "node scripts/build-headless.mjs",
+    "kanal-manifest": "node scripts/kanal-manifest.mjs"
   },
   "dependencies": {
     "@hono/node-server": "^1.19.7",

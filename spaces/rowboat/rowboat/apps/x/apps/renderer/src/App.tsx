@@ -150,6 +150,8 @@ import { playAckCue, playAlertCue, playPopCue } from '@/lib/call-sounds'
 import { useTheme } from '@/contexts/theme-context'
 import { isMac } from '@/lib/shortcut'
 import { konzeptSchreibvorgaenge, type ZugGedaechtnis } from '@/lib/konzept-flaeche'
+// Modified for VibeMind: product name and chat agent from the optional window.vibemind hook.
+import { agentIdVorgabe, mitProdukt } from '@/lib/vibemind-hook'
 
 type DirEntry = z.infer<typeof workspace.DirEntry>
 type RunEventType = z.infer<typeof RunEvent>
@@ -1138,7 +1140,7 @@ function App() {
       ? [{ id: 'session-load-error', kind: 'error', message: `Failed to load chat: ${sessionChat.error}`, timestamp: 0 }]
       : []
   ), [sessionChat.error])
-  const [agentId] = useState<string>('copilot')
+  const [agentId] = useState<string>(agentIdVorgabe)
   const [presetMessage, setPresetMessage] = useState<string | undefined>(undefined)
 
   // Voice mode state
@@ -2323,7 +2325,7 @@ function App() {
         .then((s) => s.accelerator)
         .catch(() => quickAskShortcut.DEFAULT_QUICK_ASK_SHORTCUT)
       playPopCue()
-      toast('Ask Rowboat from anywhere', {
+      toast(mitProdukt('Ask Rowboat from anywhere'), {
         description: `Press ${quickAskShortcut.formatShortcut(accelerator, isMac)} in any app to summon your Skipper — talk or type, the answer shows up right there.`,
         duration: 12000,
         closeButton: true,

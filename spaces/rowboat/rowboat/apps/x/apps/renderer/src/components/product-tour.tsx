@@ -19,6 +19,8 @@ import tourClipWorkspaces from '@/assets/tour/workspaces.mp3'
 import tourClipChats from '@/assets/tour/chats.mp3'
 import tourClipComposer from '@/assets/tour/composer.mp3'
 import tourClipDone from '@/assets/tour/done.mp3'
+// Modified for VibeMind: product name from the optional window.vibemind hook.
+import { mitProdukt } from '@/lib/vibemind-hook'
 
 export type TourNavTarget =
   | 'assistant'
@@ -124,7 +126,7 @@ const ALL_TOUR_STEPS: TourStep[] = [
     id: 'composer',
     targetId: 'chat-composer',
     navigate: 'assistant',
-    title: 'Talk to Rowboat',
+    title: mitProdukt('Talk to Rowboat'),
     text: 'And this is where we talk! Type, dictate with the mic, or start a call and I will talk it through with you out loud. The Assistant at the top of the sidebar always brings you back here.',
   },
   {

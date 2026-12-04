@@ -3,6 +3,8 @@ import { Button } from "@/components/ui/button"
 import { ProvidersSection } from "@/components/settings/providers-section"
 import { useModels } from "@/hooks/use-models"
 import type { OnboardingState } from "../use-onboarding-state"
+// Modified for VibeMind: product name from the optional window.vibemind hook.
+import { mitProdukt } from "@/lib/vibemind-hook"
 
 interface LlmSetupStepProps {
   state: OnboardingState
@@ -27,7 +29,7 @@ export function LlmSetupStep({ state }: LlmSetupStepProps) {
       </h2>
       <p className="text-base text-muted-foreground text-center mb-6">
         {isRowboatConnected
-          ? "Rowboat is ready to use. Optionally connect your own API keys or local models — their models appear alongside your Rowboat models."
+          ? mitProdukt("Rowboat is ready to use. Optionally connect your own API keys or local models — their models appear alongside your Rowboat models.")
           : "Connect an API key or a local model to power the Assistant."}
       </p>
 

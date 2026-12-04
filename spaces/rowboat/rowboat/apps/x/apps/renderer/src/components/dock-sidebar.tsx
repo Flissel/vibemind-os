@@ -94,6 +94,8 @@ import { useRowboatConfig } from "@/hooks/use-rowboat-config"
 import { getBillingPlanData } from "@x/shared/dist/billing.js"
 import { ServiceEvent } from "@x/shared/src/service-events.js"
 import z from "zod"
+// Modified for VibeMind: product name from the optional window.vibemind hook.
+import { mitProdukt } from "@/lib/vibemind-hook"
 
 // The app's left navigation collapsed to a slim icon rail (Notion/Linear
 // style): a full-height strip of the same monochrome glyphs the panel sidebar
@@ -659,7 +661,7 @@ export function DockSidebar({
   const emailName = (billing?.userEmail?.split('@')[0] ?? '').split(/[._+-]/)[0] ?? ''
   const accountName = gmailName.trim().split(/\s+/)[0]
     || (emailName ? emailName.charAt(0).toUpperCase() + emailName.slice(1) : '')
-    || (isRowboatConnected ? 'Rowboat' : 'Not signed in')
+    || (isRowboatConnected ? mitProdukt('Rowboat') : 'Not signed in')
   const accountInitial = accountName === 'Not signed in' ? '?' : accountName.charAt(0).toUpperCase()
 
   useEffect(() => {
@@ -988,7 +990,7 @@ export function DockSidebar({
         {
           item: {
             key: 'assistant', label: 'Assistant', icon: MascotFaceIcon as unknown as LucideIcon,
-            status: 'Rowboat assistant',
+            status: mitProdukt('Rowboat assistant'),
             running: activeNav === 'assistant',
             onClick: () => {
               closeFlyouts()
