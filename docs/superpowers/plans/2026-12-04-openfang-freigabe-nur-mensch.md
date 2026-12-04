@@ -384,6 +384,29 @@ sie oben stehen. Umgesetzt werden sie so:
 - Nichts wird gepusht oder gemergt.
 - Kein Neustart, kein Ausrollen, keine Datenbank-Migration im Betrieb, keine Schlüssel in `.env` oder Konfiguration.
 
+### Umsetzung 04.12. – Abweichungen vom Entwurf
+
+Gebaut ist der Plan bis Stufe 5. Wo der Bau vom Entwurf in Abschnitt 4 abweicht, gilt das hier:
+
+| Stelle | Entwurf | Gebaut | Grund |
+|---|---|---|---|
+| Format der Entscheidung | kanonisches JSON-Objekt, Unterschrift base64 | Die Entscheidung reist als **Zeichenkette**, die Unterschrift deckt genau deren UTF-8-Bytes. Schlüssel und Unterschrift als Hex. | Niemand muss JSON gleich kanonisieren. jsonb und der Abholer lassen Zeichenketten unverändert. Ein gemeinsamer Prüfvektor liegt in beiden Repos. |
+| Nonce-Speicher | Tabelle `human_approval_nonces` in SQLite | im Speicher, bis zum Ablauf der Entscheidung | Keine Migration. Nach einem Neustart sind die alten Anfragen ohnehin weg, eine wiederholte Entscheidung findet nichts Wartendes. |
+| Wer entschieden hat | Spalten `resolved_by`, `proof_key_id` in `runtime_approvals` | Werkzeug: `decided_by = mensch:<schlüssel-id>:<entscheider>`. Beide Wege: Eintrag im Audit-Log, auch jede Abweisung. | Keine Migration. |
+| Arten in Sales | `openfang_werkzeug` und `openfang_plan` | eine Art `agent_schritt`, der Weg steht in den Details | `ART_JE_HERKUNFT` bleibt eine Art je Herkunft. |
+| Ort in Sales | neuer Reiter „Agenten" | Unter-Reiter **Technik › Agenten-Schritte** | `ui.py` bleibt unberührt (dort baute eine andere Sitzung). Umziehen ist eine Zeile in `FREIGABE_REITER`. |
+| Rolle (F5) | Besitzer oder Admin | Besitzer des Containers oder Rolle `freigeben` im Sales-Schema, wie die bestehenden Admin-Seiten | – |
+| `config_reload` | Änderung wird übergangen, Warnung | Änderung an `[human_approval]` heißt „Neustart nötig". Bei `required` gilt das auch für `[approval]`, das sonst heiß nachgeladen würde. | So kann eine Dateiänderung die Liste der fragenden Werkzeuge nicht im Lauf lockern. |
+| Herzschlag des Abholers | in Sales (`einstellungen`) | Datei mit `--gesund` wie beim Rowboat-Abholer | Sales hat keinen Endpunkt dafür. Ein Herzschlag auf /freigaben ist offen. |
+| Hinweis auf der Dashboard-Seite „Approvals" | Hinweis statt Knopf | nicht gebaut | Zustimmen dort gibt 403 mit Hinweis. Offen. |
+| T5, T7, S5 | Kanal-Test, Reload-Warnung, Routen-Zähltest | Kanal-Hinweis gebaut, aber ohne eigenen Test. Reload ist mit drei Tests abgedeckt. S5 fehlt. | offen |
+
+**Für das Ausrollen (Stufe 6, nur mit dem Betreiber):**
+- `[approval] timeout_secs = 300` (F2). Die Vorgabe ist 60.
+- `GET /api/approvals` braucht jetzt den Schlüssel. Leser ohne Schlüssel bekommen 401: die Rowboat-Schreibfreigabe ohne Schlüssel und der Status in `openfang-integrations.ts`.
+- Sales: `db/freigabe-eingang.sql` auf `sales_test`, dann auf `sales`. Schlüssel der Herkunft `openfang` anlegen. Schlüsseldatei nur in den Oberflächen-Dienst einhängen, dazu `OPENFANG_FREIGABE_SCHLUESSEL_DATEI` und `OPENFANG_FREIGABE_SCHLUESSEL_ID`.
+- Abholer: `scripts/openfang_freigabe_abholer.py`. Seine Umgebung ist im Kopf der Datei beschrieben. Der Wächter muss ihn starten.
+
 ---
 
 ## 9. Nicht in diesem Plan
