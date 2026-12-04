@@ -1108,3 +1108,16 @@ def test_seite_fragt_im_dokument_und_abbrechen_ist_die_vorgabe() -> None:
     assert 'dialog.returnValue === "ja"' in fragen and 'dialog.returnValue = ""' in fragen
     assert "innerHTML" not in fragen and "textContent" in fragen
     assert all(teil in skript for teil in ('stark: "Name:"', 'stark: "Auftrag:"', 'stark: "Werkzeuge:"', '" (schreibt)"'))
+
+
+def test_seite_zeigt_das_nachholen_und_fragt_weiter_nach() -> None:
+    skript = (Path(dienst.__file__).parent / "seite" / "seite.js").read_text(encoding="utf-8")
+    assert "function nachholenOffen(e)" in skript and "e.nachholen.aufgegeben === false" in skript
+    assert "|| nachholenOffen(e)" in skript          # zaehlt fuer customInArbeit: die Seite laedt weiter nach
+    assert "zeilen.push(eintrag.nachholen.satz)" in skript
+    assert "innerHTML" not in skript
+
+
+def test_dienst_startet_die_nachhol_wache() -> None:
+    quelle = Path(dienst.__file__).read_text(encoding="utf-8")
+    assert "target=custom_space.nachholen_wache" in quelle and 'name="custom-nachholen"' in quelle

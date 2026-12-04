@@ -841,6 +841,9 @@ def main(argv: Optional[List[str]] = None) -> int:
     vorschau_modul.tunnel_aufraeumen()
     halt = threading.Event()
     threading.Thread(target=aufsicht.wache, args=(halt,), name="coding-aufsicht", daemon=True).start()
+    if custom_ablage.an():   # gescheiterte Anbindungen (OpenFang, Gehirn) selbst nachholen: jetzt und im Takt
+        threading.Thread(target=custom_space.nachholen_wache, args=(halt,), name="custom-nachholen",
+                         daemon=True).start()
     dienst = server(port, aufsicht)
     print(f"coding-dienst bereit auf http://{HOST}:{port}", file=sys.stderr, flush=True)
     try:
