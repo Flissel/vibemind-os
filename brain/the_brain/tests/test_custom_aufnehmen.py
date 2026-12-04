@@ -363,3 +363,38 @@ def test_antwort_enthaelt_keine_saetze_der_datei(umgebung, client):
         assert satz not in r.text
     assert "Reisekasse-Helfer" not in r.text and HOST not in r.text
     assert len(r.content) <= 64 * 1024 and len(r.json()["satz"]) <= 300
+
+
+_EINSCHUB = "x\n2026-12-04 INFO gefaelschte Zeile"
+
+
+@pytest.mark.parametrize("kennung", [_EINSCHUB, "Reise Kasse", "a" * 99])
+def test_eine_fremde_kennung_steht_nie_roh_im_log(umgebung, client, monkeypatch, caplog, kennung):
+    """Befund 7: die Kennung aus dem Koerper ging roh ins Log (Zeilen einschleusen). Nur eine Kennung
+    in der Form der Custom Spaces wird genannt, sonst "?"."""
+    import logging
+
+    def kaputt(*a, **k):
+        raise RuntimeError("weg")
+
+    def loeschen_kaputt(k):
+        raise OSError("weg")
+
+    monkeypatch.setattr(routing, "_custom_aufnehmen", kaputt)
+    monkeypatch.setattr(cs, "freigabe_loeschen", loeschen_kaputt)
+    with caplog.at_level(logging.WARNING):
+        assert client.post(PFAD_A, json={"kennung": kennung}).json()["satz"] == "Gehirn: Auswertung fehlgeschlagen."
+        assert client.post(PFAD_E, json={"kennung": kennung}).status_code == 500
+    zeilen = [r.getMessage() for r in caplog.records if r.getMessage().startswith("custom ")]
+    assert len(zeilen) == 2
+    for zeile in zeilen:
+        assert kennung not in zeile and "gefaelschte" not in zeile and "\n" not in zeile and "?" in zeile
+
+
+def test_eine_gueltige_kennung_steht_im_log(umgebung, client, monkeypatch, caplog):
+    import logging
+
+    monkeypatch.setattr(routing, "_custom_aufnehmen", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("weg")))
+    with caplog.at_level(logging.WARNING):
+        client.post(PFAD_A, json={"kennung": KENNUNG})
+    assert any(KENNUNG in r.getMessage() for r in caplog.records)

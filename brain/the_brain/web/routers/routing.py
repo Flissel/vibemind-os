@@ -249,6 +249,14 @@ async def _custom_kennung(request: Request):
     return kennung, None
 
 
+def _kennung_fuers_log(kennung: object) -> str:
+    """Die Kennung fuers Log nur in der Form der Custom Spaces (``custom_spaces._KENNUNG``), sonst ``?``:
+    sie kommt aus dem Koerper der Anfrage und koennte Zeilen ins Log schleusen."""
+    from core import custom_spaces as cs
+
+    return kennung if isinstance(kennung, str) and cs._KENNUNG.fullmatch(kennung) else "?"
+
+
 _AUFNEHMEN_SPERRE = threading.Lock()    # genau eine Seite gewinnt: Thread schreibt oder Zeitgrenze bricht ab
 
 
@@ -273,7 +281,7 @@ def _custom_aufnehmen(kennung: str, abbruch: threading.Event, geschrieben: dict)
         try:
             cs.freigabe_setzen(space, ergebnis)
         except OSError:
-            logger.warning("custom aufnehmen: Freigabe von %s nicht geschrieben", kennung)
+            logger.warning("custom aufnehmen: Freigabe von %s nicht geschrieben", _kennung_fuers_log(kennung))
             return cs.ohne_treffer(cs.SATZ_FREIGABE_NICHT_GESCHRIEBEN)
         geschrieben["ergebnis"] = ergebnis
     return ergebnis
@@ -300,11 +308,11 @@ async def custom_aufnehmen(request: Request) -> JSONResponse:
             abbruch.set()
             ergebnis = geschrieben.get("ergebnis")
         if ergebnis is None:
-            logger.warning("custom aufnehmen: Auswertung von %s dauerte zu lange", kennung)
+            logger.warning("custom aufnehmen: Auswertung von %s dauerte zu lange", _kennung_fuers_log(kennung))
             ergebnis = cs.ohne_treffer(cs.SATZ_ZU_LANGE)
         # sonst hat der Thread knapp vor der Grenze geschrieben: die Antwort zeigt das Geschriebene
     except Exception as e:
-        logger.warning("custom aufnehmen: %s fehlgeschlagen (%s)", kennung, type(e).__name__)
+        logger.warning("custom aufnehmen: %s fehlgeschlagen (%s)", _kennung_fuers_log(kennung), type(e).__name__)
         ergebnis = cs.ohne_treffer(cs.SATZ_FEHLGESCHLAGEN)
     return JSONResponse(ergebnis)
 
@@ -322,6 +330,6 @@ async def custom_entfernen(request: Request) -> JSONResponse:
     try:
         await asyncio.to_thread(cs.freigabe_loeschen, kennung)
     except OSError:
-        logger.warning("custom entfernen: Freigabe von %s nicht geändert", kennung)
+        logger.warning("custom entfernen: Freigabe von %s nicht geändert", _kennung_fuers_log(kennung))
         return JSONResponse({"fehler": "Freigabe nicht geändert"}, status_code=500)
     return JSONResponse({"ok": True})
