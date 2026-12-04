@@ -275,3 +275,21 @@ def test_ohne_variable_gilt_die_vorgabe_im_datenverzeichnis(monkeypatch):
     pfad = cs._freigabe_pfad()
     assert pfad.name == "custom_freigabe.json" and pfad.parent.name == "data"
     assert pfad.parent == Path(cs.__file__).resolve().parent.parent / "data"
+
+
+def test_freie_spaces_prueft_den_fingerabdruck_der_gelesenen_fassung(umgebung, monkeypatch):
+    """Befund 5: Spaces und Fingerabdruecke kamen aus zwei getrennten Griffen an die Sperre. Liest
+    dazwischen ein anderer Faden neu, passte der Fingerabdruck nicht zur Fassung in der Hand. Jetzt
+    zaehlt nur der Fingerabdruck der Fassung, die freie_spaces tatsaechlich prueft."""
+    zusatz, _ = umgebung
+    _schreiben(zusatz, _eintrag())
+    (a,) = cs.laden()
+    cs.freigabe_setzen(a, ERGEBNIS)
+    b_roh = _eintrag(gegenbeispiele=["ein ganz anderes erfundenes Gegenbeispiel"])
+    _schreiben(zusatz, b_roh)
+    (b,) = cs.laden()                                         # der Zustand im Modul ist jetzt Fassung B
+    assert cs.fingerabdruck(b) != cs.fingerabdruck(a)
+    monkeypatch.setattr(cs, "laden", lambda **k: (a,))        # ... die Hand haelt noch Fassung A
+    assert [s.kennung for s in cs.freie_spaces()] == [KENNUNG]
+    monkeypatch.setattr(cs, "laden", lambda **k: (b,))        # Fassung B ist nicht aufgenommen
+    assert cs.freie_spaces() == ()

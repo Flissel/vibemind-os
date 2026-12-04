@@ -410,7 +410,6 @@ _HOST_FORM = re.compile(r"[A-Za-z0-9.-]{1,253}")
 _SPERRE = threading.Lock()
 _GELADEN: Optional[Tuple[CustomSpace, ...]] = None
 _JE_NAME: Dict[str, Faehigkeit] = {}
-_FINGER: Dict[str, str] = {}                       # kennung -> fingerabdruck, einmal je Lesen berechnet
 _GELADEN_STAND: Optional[Tuple[Any, ...]] = None   # woran erkannt wird, dass sich die Zusatzdatei geaendert hat
 
 
@@ -486,18 +485,19 @@ def laden(*, neu: bool = False) -> Tuple[CustomSpace, ...]:
     """Die gueltigen Custom Spaces. Gelesen wird neu, sobald sich ``(st_mtime_ns, st_size)`` der
     Zusatzdatei aendert oder die Datei neu entsteht oder verschwindet: ein neuer Custom Space ist ohne
     Neustart sichtbar, in jedem Prozess. ``neu=True`` liest in jedem Fall (fuer Tests). Wirft nie."""
-    global _GELADEN, _JE_NAME, _FINGER, _GELADEN_STAND
+    global _GELADEN, _JE_NAME, _GELADEN_STAND
     pfad = os.environ.get(DATEI_ENV, "").strip()
     stand = _stand(pfad)                 # VOR dem Lesen: eine Aenderung dazwischen faellt beim naechsten Mal auf
     with _SPERRE:
         if _GELADEN is None or neu or stand != _GELADEN_STAND:
             try:
                 spaces = _lesen()
-                finger = {s.kennung: fingerabdruck(s) for s in spaces}
+                for s in spaces:
+                    fingerabdruck(s)     # ein Space ohne berechenbaren Fingerabdruck gilt nicht (wie bisher)
             except Exception as e:  # noqa: BLE001
                 logger.warning("[custom-spaces] Laden abgebrochen: %s", type(e).__name__)
-                spaces, finger = (), {}
-            _GELADEN, _FINGER, _GELADEN_STAND = spaces, finger, stand
+                spaces = ()
+            _GELADEN, _GELADEN_STAND = spaces, stand
             _JE_NAME = {f.name: f for s in spaces for f in s.faehigkeiten}
         return _GELADEN
 
@@ -624,7 +624,10 @@ def _freigabe_lesen() -> Optional[Dict[str, Any]]:
 
 def freie_spaces() -> Tuple[CustomSpace, ...]:
     """Die geladenen Spaces mit Agent-Teil, deren Freigabe ``frei is True`` ist und deren Fingerabdruck
-    zur geladenen Fassung passt. Ist die Freigabe-Datei kaputt, ist nichts frei. Wirft nie."""
+    zur geladenen Fassung passt. Ist die Freigabe-Datei kaputt, ist nichts frei. Wirft nie.
+
+    Der Fingerabdruck wird an genau den Objekten berechnet, die ``laden()`` hier zurueckgab: liest ein
+    anderer Faden dazwischen neu, passt er trotzdem zur geprueften Fassung (eine Sperre, kein zweiter Griff)."""
     try:
         spaces = laden()
         if not spaces:
@@ -632,13 +635,11 @@ def freie_spaces() -> Tuple[CustomSpace, ...]:
         freigabe = _freigabe_lesen()
         if not freigabe:
             return ()
-        with _SPERRE:
-            finger = dict(_FINGER)
         out: List[CustomSpace] = []
         for s in spaces:
             eintrag = freigabe.get(s.kennung)
             if (s.agent is not None and isinstance(eintrag, dict) and eintrag.get("frei") is True
-                    and eintrag.get("fingerabdruck") == finger.get(s.kennung)):
+                    and eintrag.get("fingerabdruck") == fingerabdruck(s)):
                 out.append(s)
         return tuple(out)
     except Exception as e:  # noqa: BLE001
