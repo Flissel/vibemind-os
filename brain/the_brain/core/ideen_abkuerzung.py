@@ -1828,6 +1828,11 @@ _NEUE_BUBBLE = re.compile(
     r"^\s*(?:bitte\s+)?(?:(?P<leg>leg(?:e)?)\s+|erstell(?:e)?\s+|mach(?:e)?\s+)?(?:mir\s+|uns\s+)?"
     r"(?:eine\s+)?neue\s+bubble\s*(?::\s*|(?:mit\s+(?:dem\s+)?(?:titel|namen)|namens|called|named)\s*:?\s*)?"
     r"(?P<t>.+?)\s*$", re.IGNORECASE | re.DOTALL)
+# Englisch nur mit ausdruecklichem Titel-Wort (Aufnahme G, 04.12.2026: "create a bubble called X"
+# traf das Muster von bubble_create, hatte hier aber keinen Titel und ging an den Planer).
+_NEW_BUBBLE = re.compile(
+    r"^\s*(?:please\s+)?(?:create|make|add)\s+(?:a\s+|an\s+)?(?:new\s+)?bubble\s+"
+    r"(?:called|named|titled)\s*:?\s*(?P<t>.+?)\s*$", re.IGNORECASE | re.DOTALL)
 
 
 def bubble_titel(satz: Any) -> str:
@@ -1841,11 +1846,11 @@ def bubble_titel(satz: Any) -> str:
         if not isinstance(satz, str):
             return ""
         text = re.sub(r"\s+", " ", satz).strip().rstrip(".!")
-        m = _NEUE_BUBBLE.match(text)
+        m = _NEUE_BUBBLE.match(text) or _NEW_BUBBLE.match(text)
         if not m:
             return ""
         titel = m.group("t").strip()
-        if m.group("leg"):
+        if m.groupdict().get("leg"):
             # "Lege ... an": das trennbare "an" gehört nicht zum Titel.
             titel = re.sub(r"(?:^|\s+)an$", "", titel, flags=re.IGNORECASE).strip()
         if len(titel) >= 2 and titel[0] in "„\"'“" and titel[-1] in "“\"'”":
