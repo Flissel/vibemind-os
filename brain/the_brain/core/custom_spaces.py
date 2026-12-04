@@ -804,10 +804,10 @@ def _als_text(wert: Any) -> str:
     return str(wert)
 
 
-def aufruf(f: Faehigkeit, basis: str, angaben: Any) -> Aufruf:
-    """Der eine HTTP-Aufruf zu einer Faehigkeit: Adresse nur aus der geprueften Basis und dem
-    geprueften Pfad, Angaben nur aus der Liste der Parameter. Was dort nicht steht, faellt weg.
-    Platzhalter im Pfad werden kodiert und koennen die Route nicht aendern. Wirft AngabeFehler."""
+def angaben_werte(f: Faehigkeit, angaben: Any) -> Dict[str, Any]:
+    """Die geprueften Angaben zu einer Faehigkeit: nur Namen aus der Liste der Parameter (alles
+    andere faellt weg), Pflicht und Typ geprueft, Werte fuer Platzhalter im Pfad zusaetzlich nach
+    den Regeln fuer Pfadwerte. Wirft AngabeFehler (fester Satz ohne den Wert)."""
     if not isinstance(angaben, dict):
         raise AngabeFehler(KEIN_OBJEKT)
     werte: Dict[str, Any] = {}
@@ -819,9 +819,10 @@ def aufruf(f: Faehigkeit, basis: str, angaben: Any) -> Aufruf:
             continue
         werte[p.name] = _wert(p, roh)
 
-    pfad = f.pfad
     for platz in _PLATZHALTER.findall(f.pfad):
-        text = _als_text(werte.pop(platz))
+        if platz not in werte:                     # Platzhalter sind immer Pflicht; nur zur Sicherheit
+            raise AngabeFehler(f"Angabe fehlt: {platz}.")
+        text = _als_text(werte[platz])
         if not text or len(text) > MAX_PFADWERT or not text.strip(".") or text != text.strip():
             raise AngabeFehler(f"Angabe hat die falsche Form: {platz}.")
         if "/" in text or "\\" in text:
@@ -829,8 +830,24 @@ def aufruf(f: Faehigkeit, basis: str, angaben: Any) -> Aufruf:
             # einen anderen Pfad; deshalb gar nicht erst.
             raise AngabeFehler(f"Angabe hat die falsche Form: {platz}.")
         try:
-            kodiert = urllib.parse.quote(text, safe="").replace(".", "%2E")
+            urllib.parse.quote(text, safe="")
         except UnicodeError:                       # ein halbes Ersatzzeichen laesst sich nicht kodieren
+            raise AngabeFehler(f"Angabe hat die falsche Form: {platz}.") from None
+    return werte
+
+
+def aufruf(f: Faehigkeit, basis: str, angaben: Any) -> Aufruf:
+    """Der eine HTTP-Aufruf zu einer Faehigkeit: Adresse nur aus der geprueften Basis und dem
+    geprueften Pfad, Angaben nur aus der Liste der Parameter. Was dort nicht steht, faellt weg.
+    Platzhalter im Pfad werden kodiert und koennen die Route nicht aendern. Wirft AngabeFehler."""
+    werte = angaben_werte(f, angaben)
+
+    pfad = f.pfad
+    for platz in _PLATZHALTER.findall(f.pfad):
+        text = _als_text(werte.pop(platz))
+        try:
+            kodiert = urllib.parse.quote(text, safe="").replace(".", "%2E")
+        except UnicodeError:                       # schon in angaben_werte geprueft; nur zur Sicherheit
             raise AngabeFehler(f"Angabe hat die falsche Form: {platz}.") from None
         pfad = pfad.replace("{" + platz + "}", kodiert)
 
