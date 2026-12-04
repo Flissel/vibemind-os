@@ -239,11 +239,47 @@ def _arbeiter_beobachten(monkeypatch):
     return fertig
 
 
+class _LangsamerStapel(Wortbeutel):
+    """Wortbeutel, dessen Stapel langsam ist (Pruefsaetze werden im Stapel eingebettet)."""
+
+    def __init__(self, warten_s: float) -> None:
+        super().__init__()
+        self.stapel_warten_s = warten_s
+
+    def encode_batch(self, texte: list) -> list:
+        threading.Event().wait(self.stapel_warten_s)
+        return super().encode_batch(texte)
+
+
+class _ZaehlStapel(Wortbeutel):
+    """Zaehlt Einzelaufrufe (``aufrufe``) und merkt sich die Groesse jedes Stapels."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.stapel: list = []
+
+    def encode_batch(self, texte: list) -> list:
+        self.stapel.append(len(texte))
+        return super().encode_batch(texte)
+
+
+def test_aufnehmen_bettet_pruefsaetze_und_gegenbeispiele_in_einem_stapel_ein(umgebung, client, monkeypatch):
+    """Befund 6: bisher ein Aufruf je Satz (bis zu 500 in 15 s). Jetzt ein Stapel, dasselbe Ergebnis."""
+    modell = _ZaehlStapel()
+    monkeypatch.setattr(w.custom_weiche(), "_embedder", modell)
+    gegen = ["wie wird das wetter an tag 7", "spiel musik im wohnzimmer"]
+    _schreiben(umgebung, _eintrag(GUT, gegen))
+    d = _aufnehmen(client).json()
+    assert d["frei"] is True and (d["treffer"], d["faelle"], d["gegen_treffer"]) == (4, 4, 0)
+    assert modell.aufrufe == 0                                   # kein einzelner Satz mehr
+    assert modell.stapel[-1] == len(GUT) + len(gegen)             # Pruefsaetze und Gegenbeispiele zusammen
+
+
 def test_zu_lange_auswertung_ist_nicht_frei_und_schreibt_nichts(umgebung, client, monkeypatch):
     _schreiben(umgebung, _eintrag(GUT))
     fertig = _arbeiter_beobachten(monkeypatch)
-    # Auswertung braucht ~1 s (8 Einbettungen je 0,15 s), die Grenze liegt bei 0,2 s
-    monkeypatch.setattr(w.custom_weiche(), "_embedder", Wortbeutel(warten_s=0.15))
+    # Auswertung braucht ~1 s (drei Stapel je 0,35 s: Karten, Zusatzkarte, Pruefsaetze), die Grenze liegt bei 0,2 s
+    monkeypatch.setattr(w.custom_weiche(), "_embedder", _LangsamerStapel(0.35))
     monkeypatch.setattr(cs, "AUFNEHMEN_ZEIT_S", 0.2)
     r = _aufnehmen(client)
     assert r.status_code == 200

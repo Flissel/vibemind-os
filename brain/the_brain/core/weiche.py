@@ -258,12 +258,35 @@ class Weiche:
         """Wie ``bewerten`` (ohne Reiter, ohne Aufschlag), aber mit den Karten der Custom Spaces."""
         return self._bewerten(satz, None, tuple(zusatz))
 
+    def bewerten_viele_mit(self, saetze: Sequence[str], zusatz: Sequence[Zusatzkarte]) -> List[Dict[str, Any]]:
+        """Wie ``bewerten_mit`` für jeden Satz, aber alle Sätze in einem Stapel eingebettet (für
+        ``aufnehmen``: Prüffälle und Gegenbeispiele). Dieselbe Rechnung je Satz wie ``bewerten_mit``."""
+        embedder, karten, matrix = self._vorbereiten()
+        zusatz_matrizen = [(k, self._zusatz_matrix(k)) for k in tuple(zusatz)]
+        saetze = list(saetze)
+        if not saetze:
+            return []
+        t0 = time.monotonic()
+        if hasattr(embedder, "encode_batch"):
+            vektoren = embedder.encode_batch(saetze)
+        else:
+            vektoren = [embedder.encode(s) for s in saetze]
+        fragen = _normiert(vektoren)
+        if len(fragen) != len(saetze):
+            raise ValueError("Einbetten lieferte nicht je Satz einen Vektor")
+        return [self._werten(frage, None, karten, matrix, zusatz_matrizen, t0) for frage in fragen]
+
     def _bewerten(self, satz: str, reiter: Optional[str],
                   zusatz: Sequence[Zusatzkarte]) -> Dict[str, Any]:
         embedder, karten, matrix = self._vorbereiten()
         zusatz_matrizen = [(k, self._zusatz_matrix(k)) for k in zusatz]
         t0 = time.monotonic()
         frage = _normiert(embedder.encode(satz))[0]
+        return self._werten(frage, reiter, karten, matrix, zusatz_matrizen, t0)
+
+    def _werten(self, frage: Any, reiter: Optional[str], karten: Karten, matrix: Any,
+                zusatz_matrizen: Sequence[Tuple[Zusatzkarte, Any]], t0: float) -> Dict[str, Any]:
+        """Die Bewertung eines schon eingebetteten, normierten Satzes."""
         aehnlich = matrix @ frage
 
         bester: Dict[Tuple[str, str], float] = {}

@@ -219,3 +219,22 @@ def test_custom_bereit_wirft_nie(monkeypatch):
     _warm_warten()
     assert w.custom_bereit([]) is False
     _warm_warten()
+
+
+def test_bewerten_viele_mit_gleich_wie_einzeln():
+    """Befund 6: ein Stapel fuer viele Saetze, je Satz dieselbe Bewertung wie bewerten_mit."""
+    modell = ZaehlendesModell()
+    weiche = _weiche(modell)
+    karten = [_karte(), _karte("k2", [("termine", "zeige alle termine von morgen")], bereich="custom.andere")]
+    saetze = ["trage ausgabe in reisekasse ein", "welche termine habe ich heute", "wie wird das wetter",
+              "zeige kassenstand der reisekasse", "zeige alle termine von morgen"]
+    einzeln = [weiche.bewerten_mit(s, karten) for s in saetze]
+    aufrufe, stapel = modell.aufrufe, modell.stapel
+    viele = weiche.bewerten_viele_mit(saetze, karten)
+    assert modell.aufrufe == aufrufe and modell.stapel == stapel + 1
+
+    def ohne_zeit(d):
+        return {k: v for k, v in d.items() if k != "rechen_ms"}
+
+    assert [ohne_zeit(v) for v in viele] == [ohne_zeit(e) for e in einzeln]
+    assert weiche.bewerten_viele_mit([], karten) == []

@@ -829,30 +829,33 @@ def auswerten(space: CustomSpace, weiche: Any, andere: Any) -> Dict[str, Any]:
     karten = [zusatzkarte(space)] + [zusatzkarte(a) for a in andere
                                      if a.agent is not None and a.kennung != space.kennung]
 
-    def waehlt(satz: str) -> Tuple[Optional[str], Optional[str]]:
-        try:
-            v = weiche.bewerten_mit(satz, karten)
-        except Exception as e:  # noqa: BLE001 - der Text der Ausnahme koennte Saetze enthalten
-            raise _EinbettenFehler(type(e).__name__) from None
-        if v.get("ergebnis") != "waehlt":
+    def waehlt(v: Any) -> Tuple[Optional[str], Optional[str]]:
+        if not isinstance(v, dict) or v.get("ergebnis") != "waehlt":
             return None, None
         return v.get("bereich"), v.get("faehigkeit")
 
+    saetze = [satz for satz, _ in agent.prueffaelle] + list(agent.gegenbeispiele)
     try:
         try:
             weiche.einbetten_zusatz(karten[0])
-        except Exception as e:  # noqa: BLE001
+            # Alle Pruefsaetze und Gegenbeispiele in einem Stapel (nicht ein Aufruf je Satz); je Satz
+            # dieselbe Bewertung wie bewerten_mit im Chat.
+            wertungen = weiche.bewerten_viele_mit(saetze, karten)
+            if len(wertungen) != len(saetze):
+                raise ValueError("nicht je Satz eine Bewertung")
+        except Exception as e:  # noqa: BLE001 - der Text der Ausnahme koennte Saetze enthalten
             raise _EinbettenFehler(type(e).__name__) from None
 
+        n = len(agent.prueffaelle)
         treffer, lesend_ok = 0, True
-        for satz, wort in agent.prueffaelle:
-            if waehlt(satz) == (space.id, wort):
+        for (_satz, wort), v in zip(agent.prueffaelle, wertungen[:n]):
+            if waehlt(v) == (space.id, wort):
                 treffer += 1
                 continue
             wz = space.werkzeug(wort)
             if wz is None or not wz.schreibt:            # ein unbekanntes Werkzeug zaehlt vorsichtig als lesend
                 lesend_ok = False
-        gegen = sum(1 for satz in agent.gegenbeispiele if waehlt(satz)[0] == space.id)
+        gegen = sum(1 for v in wertungen[n:] if waehlt(v)[0] == space.id)
     except _EinbettenFehler as e:
         logger.warning("[custom-spaces] Auswertung von %s abgebrochen: %s", space.kennung, e)
         return ohne_treffer(SATZ_EINBETTEN)
