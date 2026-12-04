@@ -19,12 +19,27 @@ Einstellungen (Umgebung des Dienstes):
 """
 from __future__ import annotations
 
+import base64
+import hashlib
+import json
 import re
+import threading
+import time
+import urllib.error
 import urllib.parse
+import urllib.request
+from collections import OrderedDict
 from dataclasses import dataclass
-from typing import Mapping
+from typing import Callable, Mapping
 
 STUFEN = ("aus", "melden", "scharf")
+MERKEN_S = 60                       # so lange gilt eine Antwort der Auskunft ohne neue Frage
+SCHLUESSEL_AUSFALL_S = 12 * 3600    # so lange gilt sie hoechstens weiter, wenn die Auskunft nicht antwortet
+ZEITGRENZE_S = 3.0
+GEDAECHTNIS_MAX = 2000
+WERT_MAX = 8192
+KOERPER_MAX = 65536
+SCHLUESSEL_VORSATZ = "vmk_"
 
 _KURZNAME = re.compile(r"[a-z][a-z0-9-]{1,62}")
 _EIGENER_RECHNER = {"127.0.0.1", "localhost", "::1"}
@@ -78,3 +93,188 @@ def einstellungen_lesen(env: Mapping[str, str], dienst: str) -> Einstellungen:
         adresse=_adresse(env.get("VIBEMIND_ZUGANG_URL") or ""),
         organisation=organisation if _KURZNAME.fullmatch(organisation) else "",
     )
+
+
+# --- Die Auskunft fragen und merken ------------------------------------------------------------
+
+_WERT = re.compile(r"[\x21-\x7e]+")
+
+
+@dataclass(frozen=True)
+class Auskunft:
+    art: str            # erlaubt | kein_wert | unbekannt | fremd | gesperrt | bereich_fehlt
+                        # | nicht_erreichbar | nicht_eingerichtet
+    subjekt: str = ""   # "member:<id>" oder "key:<id>", sonst ""
+    alt: bool = False   # True: aus dem Gedaechtnis jenseits der Merkzeit, weil die Auskunft nicht antwortete
+
+
+Holen = Callable[[str, str, str], "tuple[int, bytes]"]
+
+
+class _KeineWeiterleitung(urllib.request.HTTPRedirectHandler):
+    """Der Wert darf nur an die eingestellte Adresse gehen."""
+
+    def redirect_request(self, *_args, **_kwargs):
+        return None
+
+
+# Ohne Zwischenrechner aus der Umgebung: der Wert geht direkt an den Zugangsdienst.
+_OEFFNER = urllib.request.build_opener(_KeineWeiterleitung, urllib.request.ProxyHandler({}))
+
+
+def http_holen(adresse: str, organisation: str, wert: str) -> "tuple[int, bytes]":
+    """Fragt die Auskunft. Liefert (Status, Koerper); ein Netzfehler ist ein OSError."""
+    url = adresse + "/v1/zugang?" + urllib.parse.urlencode({"organization": organisation})
+    anfrage = urllib.request.Request(url, method="GET", headers={
+        "Authorization": "Bearer " + wert, "Accept": "application/json"})
+    try:
+        with _OEFFNER.open(anfrage, timeout=ZEITGRENZE_S) as antwort:
+            return antwort.status, antwort.read(KOERPER_MAX)
+    except urllib.error.HTTPError as fehler:
+        with fehler:
+            return fehler.code, fehler.read(KOERPER_MAX)
+
+
+def bearer_aus(kopf: object) -> "str | None":
+    """Der Wert aus ``Authorization: Bearer <wert>``; sonst None."""
+    teile = kopf.split() if isinstance(kopf, str) else []
+    return teile[1] if len(teile) == 2 and teile[0].lower() == "bearer" else None
+
+
+@dataclass(frozen=True)
+class _Eintrag:
+    art: str                 # antwort | unbekannt | fremd
+    zeit: float              # wann gemerkt
+    grenze: float            # bis wann eine "antwort" im Ausfall weiter gilt
+    bereiche: frozenset = frozenset()
+    gesperrt: bool = False
+    subjekt: str = ""
+
+
+class _Laufend:
+    """Eine laufende Frage an die Auskunft; weitere Aufrufer zum selben Wert warten darauf."""
+
+    def __init__(self) -> None:
+        self.fertig = threading.Event()
+        self.ergebnis: "tuple[_Eintrag | None, bool]" = (None, False)
+
+
+def _ablauf(wert: str) -> "float | None":
+    """`exp` einer Anmeldung, nur gelesen (geprueft hat sie der Zugangsdienst); None, wenn nicht lesbar."""
+    teile = wert.split(".")
+    if len(teile) != 3:
+        return None
+    try:
+        rumpf = json.loads(base64.urlsafe_b64decode(teile[1] + "=" * (-len(teile[1]) % 4)))
+    except (ValueError, UnicodeDecodeError):
+        return None
+    exp = rumpf.get("exp") if isinstance(rumpf, dict) else None
+    return float(exp) if isinstance(exp, (int, float)) and not isinstance(exp, bool) else None
+
+
+def _lesen(status: int, koerper: bytes, organisation: str, wert: str, jetzt: float) -> "_Eintrag | None":
+    """Macht aus der Antwort der Auskunft einen Eintrag; None bei allem Unerwarteten."""
+    if status == 401:
+        return _Eintrag("unbekannt", jetzt, 0.0)
+    if status == 403:
+        return _Eintrag("fremd", jetzt, 0.0)
+    if status != 200:
+        return None
+    try:
+        daten = json.loads(koerper)
+    except (ValueError, UnicodeDecodeError):
+        return None
+    if not isinstance(daten, dict):
+        return None
+    org, wer, zugang = daten.get("organization"), daten.get("subject"), daten.get("access")
+    if not (isinstance(org, dict) and isinstance(wer, dict) and isinstance(zugang, dict)):
+        return None
+    art, kennung = wer.get("kind"), wer.get("id")
+    bereiche, sperre = zugang.get("spaces"), zugang.get("blocked", False)
+    if (org.get("slug") != organisation or art not in ("member", "key")
+            or not isinstance(kennung, str) or not kennung
+            or not isinstance(bereiche, list) or not all(isinstance(b, str) for b in bereiche)
+            or not (sperre is None or isinstance(sperre, dict))):
+        return None
+    hoechstens = jetzt + SCHLUESSEL_AUSFALL_S
+    if wert.startswith(SCHLUESSEL_VORSATZ):
+        grenze = hoechstens
+    else:
+        ablauf = _ablauf(wert)
+        grenze = min(ablauf, hoechstens) if ablauf is not None else 0.0
+    return _Eintrag("antwort", jetzt, grenze, frozenset(bereiche), sperre is not None, f"{art}:{kennung}")
+
+
+def _auswerten(eintrag: _Eintrag, bereich: "str | None", alt: bool) -> Auskunft:
+    if eintrag.art != "antwort":
+        return Auskunft(eintrag.art)
+    if eintrag.gesperrt:
+        return Auskunft("gesperrt", eintrag.subjekt, alt)
+    if bereich is None or bereich in eintrag.bereiche:
+        return Auskunft("erlaubt", eintrag.subjekt, alt)
+    return Auskunft("bereich_fehlt", eintrag.subjekt, alt)
+
+
+class Einlass:
+    """Die Pruefung eines Dienstes. Ein Stueck je Prozess; darf aus mehreren Threads gerufen werden."""
+
+    def __init__(self, einstellungen: Einstellungen, *, holen: Holen = http_holen,
+                 uhr: Callable[[], float] = time.time, merken_s: float = MERKEN_S,
+                 melder: "Callable[[str], None] | None" = None) -> None:
+        self.einstellungen = einstellungen
+        self._holen = holen
+        self._uhr = uhr
+        self._merken_s = merken_s
+        self._melder = melder
+        self._sperre = threading.Lock()
+        self._gedaechtnis: "OrderedDict[str, _Eintrag]" = OrderedDict()   # SHA-256 des Werts -> Eintrag
+        self._laufend: "dict[str, _Laufend]" = {}
+
+    def fragen(self, wert: object, bereich: "str | None") -> Auskunft:
+        """Was die Auskunft zu diesem Wert sagt. `bereich=None`: irgendein gueltiger Zugang der Organisation."""
+        if not self.einstellungen.vollstaendig:
+            return Auskunft("nicht_eingerichtet")
+        if not isinstance(wert, str) or len(wert) > WERT_MAX or not _WERT.fullmatch(wert):
+            return Auskunft("kein_wert")
+        eintrag, alt = self._eintrag(hashlib.sha256(wert.encode("ascii")).hexdigest(), wert)
+        return Auskunft("nicht_erreichbar") if eintrag is None else _auswerten(eintrag, bereich, alt)
+
+    def _eintrag(self, kennung: str, wert: str) -> "tuple[_Eintrag | None, bool]":
+        with self._sperre:
+            gemerkt = self._gedaechtnis.get(kennung)
+            if gemerkt is not None and self._uhr() - gemerkt.zeit < self._merken_s:
+                return gemerkt, False
+            laufend = self._laufend.get(kennung)
+            ich_frage = laufend is None
+            if ich_frage:
+                laufend = self._laufend[kennung] = _Laufend()
+        if not ich_frage:
+            laufend.fertig.wait(ZEITGRENZE_S + 2)
+            return laufend.ergebnis
+        try:
+            laufend.ergebnis = self._neu(kennung, wert)
+        finally:
+            with self._sperre:
+                self._laufend.pop(kennung, None)
+            laufend.fertig.set()
+        return laufend.ergebnis
+
+    def _neu(self, kennung: str, wert: str) -> "tuple[_Eintrag | None, bool]":
+        e = self.einstellungen
+        try:
+            status, koerper = self._holen(e.adresse, e.organisation, wert)
+            neu = _lesen(status, koerper, e.organisation, wert, self._uhr())
+        except Exception:  # noqa: BLE001 - eine Pruefung darf den Dienst nie abstuerzen lassen
+            neu = None
+        with self._sperre:
+            if neu is not None:
+                self._gedaechtnis[kennung] = neu
+                self._gedaechtnis.move_to_end(kennung)
+                while len(self._gedaechtnis) > GEDAECHTNIS_MAX:
+                    self._gedaechtnis.popitem(last=False)
+                return neu, False
+            alt = self._gedaechtnis.get(kennung)
+            if alt is not None and alt.art == "antwort" and self._uhr() < alt.grenze:
+                return alt, True
+            self._gedaechtnis.pop(kennung, None)
+            return None, False
