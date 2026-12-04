@@ -278,8 +278,10 @@ def _json(werte: dict, status: int = 200) -> JSONResponse:
 
 async def skript(request: Request) -> Response:
     """vm-chat.js und leiste.js, hinter dem Schluessel; sonst nichts."""
-    if huelle.schluessel_pruefen(request) is not None:
-        return Response("Nicht angemeldet", status_code=401, media_type="text/plain")
+    status = huelle.zugang_pruefen(request)
+    if status is not None:
+        return Response("Nicht angemeldet", status_code=status if status in (403, 503) else 401,
+                        media_type="text/plain")
     pfad = SKRIPTE.get(str(request.path_params.get("datei", "")))
     if pfad is None or not pfad.is_file():
         return Response("Nicht gefunden", status_code=404, media_type="text/plain")
@@ -317,7 +319,7 @@ def _paar(z: dict) -> dict:
 async def leiste_stand(request: Request) -> Response:
     """GET /oberflaeche/chat/{faden}.json: Verlauf des Fadens fuer die gewaehlte Firma (nur lesen)."""
     s = huelle.sprache_von(request)
-    status = huelle.schluessel_pruefen(request)
+    status = huelle.zugang_pruefen(request)
     if status is not None:
         return _json({"grund": ""}, status)
     if request.path_params.get("faden") not in FAEDEN:
@@ -336,7 +338,7 @@ async def leiste_stand(request: Request) -> Response:
 async def leiste_senden(request: Request) -> Response:
     """POST /oberflaeche/chat/{faden}: Bitte an den Assistenten (X-CSRF, JSON {nachricht}). Versendet nichts."""
     s = huelle.sprache_von(request)
-    status = huelle.schluessel_pruefen(request)
+    status = huelle.zugang_pruefen(request)
     if status is not None:
         return _json({"grund": ""}, status)
     marke, erwartet = request.headers.get("x-csrf", ""), huelle.csrf_marke()

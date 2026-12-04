@@ -11,7 +11,7 @@ als Bearer an (bearerEnv). Die API prueft ihn gegen MARKETING_UI_KEY. Gesendet w
 was hinausgeht, gibt Sales in seinen Freigaben frei. Hilfe und Aufbau: huelle.py."""
 from __future__ import annotations
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, Depends, Request
 from fastapi.responses import RedirectResponse, Response
 
 from spaces.marketing.api.oberflaeche import (assistent, bestellen, editor, entwuerfe, huelle, marke, medien, newsletter,
@@ -22,7 +22,7 @@ SEITEN = (("/newsletter", newsletter), ("/entwuerfe", entwuerfe), ("/editor", ed
 # Module mit eigenem Woerterbuch (der Sprachtest prueft jedes)
 MODULE_MIT_TEXTEN = (huelle, assistent, bestellen, teilen) + tuple(m for _, m in SEITEN)
 
-router = APIRouter(prefix=huelle.PFAD, include_in_schema=False)
+router = APIRouter(prefix=huelle.PFAD, include_in_schema=False, dependencies=[Depends(huelle.zugang_vorab)])
 
 
 async def _start() -> RedirectResponse:

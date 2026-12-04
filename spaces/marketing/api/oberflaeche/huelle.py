@@ -21,6 +21,7 @@ import html
 import logging
 import os
 import re
+import threading
 import urllib.parse
 from dataclasses import dataclass, field
 from datetime import date
@@ -31,6 +32,7 @@ from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from starlette.concurrency import run_in_threadpool
 
 from spaces.marketing.api.oberflaeche import daten, sprache as _sprache
+from spaces.zugang import einlass as _einlass_modul
 
 log = logging.getLogger(__name__)
 
@@ -77,6 +79,10 @@ TEXTE = {
         "f_zu_text": "Auf dem Server fehlt der Schlüssel für diese Oberfläche. Sie bleibt deshalb geschlossen.",
         "f_anmeldung_titel": "Nicht angemeldet",
         "f_anmeldung_text": "Der Schlüssel fehlt oder stimmt nicht. Diese Seite öffnet sich im Marketing-Reiter der App.",
+        "f_bereich_titel": "Kein Zugang zu Marketing",
+        "f_bereich_text": "Deine Anmeldung gilt, aber der Bereich Marketing ist für dich nicht freigeschaltet.",
+        "f_pruefbar_titel": "Anmeldung gerade nicht prüfbar",
+        "f_pruefbar_text": "Der Zugangsdienst antwortet nicht. Bitte später neu laden.",
         "f_csrf_titel": "Abgewiesen",
         "f_csrf_text": "Fehlende oder falsche Formularmarke. Bitte die Seite neu laden.",
         "f_eingabe_titel": "Nicht möglich",
@@ -115,6 +121,10 @@ TEXTE = {
         "f_zu_text": "The key for this interface is missing on the server, so it stays closed.",
         "f_anmeldung_titel": "Not signed in",
         "f_anmeldung_text": "The key is missing or wrong. This page opens in the app's Marketing tab.",
+        "f_bereich_titel": "No access to Marketing",
+        "f_bereich_text": "Your sign-in is valid, but the Marketing section is not enabled for you.",
+        "f_pruefbar_titel": "Sign-in cannot be checked right now",
+        "f_pruefbar_text": "The access service is not responding. Please reload later.",
         "f_csrf_titel": "Rejected",
         "f_csrf_text": "Missing or wrong form token. Please reload the page.",
         "f_eingabe_titel": "Not possible",
@@ -161,6 +171,57 @@ def schluessel_pruefen(request: Request) -> int | None:
         log.info("Marketing-Oberflaeche: Schluessel fehlt oder falsch (%s %s)", request.method, request.url.path)
         return 401
     return None
+
+
+# --- Einlass: Anmeldung ueber den Zugangsdienst (Stufen aus, melden, scharf) --------------------
+
+EINLASS_DIENST = "marketing"     # VIBEMIND_ZUGANG_STUFE_MARKETING
+EINLASS_BEREICH = "marketing"    # der Bereich, den die Auskunft nennen muss
+_einlass_stueck: _einlass_modul.Einlass | None = None
+_einlass_sperre = threading.Lock()
+
+
+def einlass_setzen(stueck: _einlass_modul.Einlass | None) -> None:
+    """Fuer Tests: ein vorbereitetes Stueck setzen; None laesst das naechste Mal neu aus der Umgebung lesen."""
+    global _einlass_stueck
+    with _einlass_sperre:
+        _einlass_stueck = stueck
+
+
+def _einlass() -> _einlass_modul.Einlass:
+    """Ein Stueck je Prozess, beim ersten Gebrauch aus der Umgebung gelesen."""
+    global _einlass_stueck
+    with _einlass_sperre:
+        if _einlass_stueck is None:
+            _einlass_stueck = _einlass_modul.Einlass(
+                _einlass_modul.einstellungen_lesen(os.environ, EINLASS_DIENST))
+        return _einlass_stueck
+
+
+def _zugang_rechnen(request: Request) -> int | None:
+    """None = durch; sonst 401, 403 oder 503. Ohne MARKETING_UI_KEY ist die Oberflaeche auf jeder Stufe zu
+    (CSRF-Marke und signierte Adressen haengen an ihm), und es geht nichts ins Netz."""
+    alt = schluessel_pruefen(request)
+    stueck = _einlass()
+    if alt == 503 or stueck.einstellungen.stufe == "aus":
+        return alt
+    urteil = stueck.entscheiden(_einlass_modul.bearer_aus(request.headers.get("authorization")),
+                                EINLASS_BEREICH, alt_erlaubt=alt is None)
+    return None if urteil.durch else urteil.status
+
+
+async def zugang_vorab(request: Request) -> None:
+    """Abhaengigkeit des Routers: fragt die Auskunft im Threadpool, damit die Seite nicht die Schleife haelt.
+    Das Ergebnis liegt danach an der Anfrage; zugang_pruefen liest es dort."""
+    if _einlass().einstellungen.stufe != "aus":
+        request.state.zugang = (await run_in_threadpool(_zugang_rechnen, request),)
+
+
+def zugang_pruefen(request: Request) -> int | None:
+    """None, wenn die Anfrage durch darf; sonst der Status. Fehlt das vorab gerechnete Ergebnis, wird hier
+    gerechnet: nie offen."""
+    gemerkt = getattr(request.state, "zugang", None)
+    return gemerkt[0] if gemerkt is not None else _zugang_rechnen(request)
 
 
 def csrf_marke() -> str:
@@ -401,12 +462,16 @@ def sprache_von(request: Request) -> str:
 
 def zugang_fehler(request: Request) -> Response | None:
     """Fehlerseite, wenn der Schluessel fehlt oder nicht passt; sonst None."""
-    status = schluessel_pruefen(request)
+    status = zugang_pruefen(request)
     if status is None:
         return None
     s = sprache_von(request)
-    if status == 503:
+    if status == 503 and not _erwartet():
         return fehlerseite(s, 503, t(s, "f_zu_titel"), t(s, "f_zu_text"), mit_zurueck=False)
+    if status == 503:
+        return fehlerseite(s, 503, t(s, "f_pruefbar_titel"), t(s, "f_pruefbar_text"), mit_zurueck=False)
+    if status == 403:
+        return fehlerseite(s, 403, t(s, "f_bereich_titel"), t(s, "f_bereich_text"), mit_zurueck=False)
     antwort = fehlerseite(s, 401, t(s, "f_anmeldung_titel"), t(s, "f_anmeldung_text"), mit_zurueck=False)
     antwort.headers["WWW-Authenticate"] = 'Bearer realm="marketing"'
     return antwort
