@@ -33,7 +33,7 @@ import urllib.parse
 from collections import OrderedDict
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Any, Collection, Dict, List, Optional, Tuple
+from typing import Any, Collection, Dict, List, Mapping, Optional, Tuple
 
 logger = logging.getLogger(__name__)
 
@@ -390,7 +390,7 @@ def pruefen(roh: Any, *, host: str, lokal_erlaubt: bool,
         return ()
 
 
-# ── Laden (einmal je Prozess) und nachschlagen ────────────────────────────────────────────
+# ── Laden (bei Aenderung der Datei neu) und nachschlagen ────────────────────────────────────────────
 
 DATEI_ENV = "CUSTOM_SPACES_DATEI"      # Pfad der Zusatzdatei; ohne die Variable gibt es keine Custom Spaces
 HOST_ENV = "CUSTOM_SPACES_HOST"        # der eine Host, unter dem das Gehirn die Custom Spaces erreicht
@@ -401,6 +401,8 @@ _HOST_FORM = re.compile(r"[A-Za-z0-9.-]{1,253}")
 _SPERRE = threading.Lock()
 _GELADEN: Optional[Tuple[CustomSpace, ...]] = None
 _JE_NAME: Dict[str, Faehigkeit] = {}
+_FINGER: Dict[str, str] = {}                       # kennung -> fingerabdruck, einmal je Lesen berechnet
+_GELADEN_STAND: Optional[Tuple[Any, ...]] = None   # woran erkannt wird, dass sich die Zusatzdatei geaendert hat
 
 
 def _im_container() -> bool:
@@ -460,18 +462,33 @@ def _lesen() -> Tuple[CustomSpace, ...]:
     return spaces
 
 
+def _stand(pfad: str) -> Tuple[Any, ...]:
+    """Woran sich die Zusatzdatei als geaendert erkennen laesst: Pfad, Host und ``(st_mtime_ns, st_size)``.
+    Eine fehlende oder nicht lesbare Datei hat das Merkmal ``None``. Das ist ein einziges ``stat``."""
+    try:
+        st = os.stat(pfad) if pfad else None
+        merkmal: Any = (st.st_mtime_ns, st.st_size) if st is not None else None
+    except OSError:
+        merkmal = None
+    return (pfad, os.environ.get(HOST_ENV, ""), merkmal)
+
+
 def laden(*, neu: bool = False) -> Tuple[CustomSpace, ...]:
-    """Die gueltigen Custom Spaces, gelesen einmal je Prozess: ein neuer Custom Space ist nach einem
-    Neustart des Gehirns sichtbar. ``neu=True`` liest noch einmal (nur fuer Tests). Wirft nie."""
-    global _GELADEN, _JE_NAME
+    """Die gueltigen Custom Spaces. Gelesen wird neu, sobald sich ``(st_mtime_ns, st_size)`` der
+    Zusatzdatei aendert oder die Datei neu entsteht oder verschwindet: ein neuer Custom Space ist ohne
+    Neustart sichtbar, in jedem Prozess. ``neu=True`` liest in jedem Fall (fuer Tests). Wirft nie."""
+    global _GELADEN, _JE_NAME, _FINGER, _GELADEN_STAND
+    pfad = os.environ.get(DATEI_ENV, "").strip()
+    stand = _stand(pfad)                 # VOR dem Lesen: eine Aenderung dazwischen faellt beim naechsten Mal auf
     with _SPERRE:
-        if _GELADEN is None or neu:
+        if _GELADEN is None or neu or stand != _GELADEN_STAND:
             try:
                 spaces = _lesen()
+                finger = {s.kennung: fingerabdruck(s) for s in spaces}
             except Exception as e:  # noqa: BLE001
                 logger.warning("[custom-spaces] Laden abgebrochen: %s", type(e).__name__)
-                spaces = ()
-            _GELADEN = spaces
+                spaces, finger = (), {}
+            _GELADEN, _FINGER, _GELADEN_STAND = spaces, finger, stand
             _JE_NAME = {f.name: f for s in spaces for f in s.faehigkeiten}
         return _GELADEN
 
@@ -556,6 +573,146 @@ def sieht_aus_wie_custom(text: Any) -> bool:
     """Beginnt der Satz mit ``custom.``? Nur wahr, wenn ueberhaupt ein Custom Space geladen ist:
     ohne Zusatzdatei kennt das Gehirn das Wort nicht und behandelt den Satz wie jeden anderen."""
     return bool(laden()) and isinstance(text, str) and text.strip().startswith("custom.")
+
+
+def space(kennung: Any) -> Optional[CustomSpace]:
+    """Der geladene Custom Space mit dieser Kennung (der blosse Name, ohne ``custom.``), sonst ``None``."""
+    if not isinstance(kennung, str) or not kennung:
+        return None
+    return next((s for s in laden() if s.kennung == kennung), None)
+
+
+# ── Freigabe: welcher Space im Chat erreichbar ist (eine Datei, von jedem Prozess bei Aenderung gelesen) ──
+#
+# Das Gehirn kann mit mehreren Prozessen laufen. ``aufnehmen`` landet in einem, der Chat in einem
+# anderen; deshalb steht die Freigabe nicht im Speicher, sondern in einer Datei, die jeder Prozess
+# neu liest, sobald sich ``(st_mtime_ns, st_size)`` aendert. Frei ist ein Space nur mit gueltigem
+# Agent-Teil, ``frei is True`` und demselben Fingerabdruck wie die geladene Fassung: eine neue Fassung
+# ist bis zum naechsten ``aufnehmen`` gesperrt. Logs nennen nie Saetze, nur Kennung und Zahlen.
+
+FREIGABE_ENV = "CUSTOM_FREIGABE_DATEI"
+MAX_FREIGABE_DATEI = 256 * 1024
+
+_FREIGABE_SPERRE = threading.Lock()
+_FREIGABE_STAND: Optional[Tuple[Any, ...]] = None
+_FREIGABE: Optional[Dict[str, Any]] = {}
+
+
+def _freigabe_pfad() -> Path:
+    roh = os.environ.get(FREIGABE_ENV, "").strip()
+    return Path(roh) if roh else Path(__file__).resolve().parent.parent / "data" / "custom_freigabe.json"
+
+
+def _freigabe_stand(pfad: Path) -> Tuple[Any, ...]:
+    try:
+        st = os.stat(pfad)
+        return (str(pfad), st.st_mtime_ns, st.st_size)
+    except OSError:
+        return (str(pfad), None)
+
+
+def _freigabe_roh(pfad: Path) -> Optional[Dict[str, Any]]:
+    """Die Datei als Objekt: ``{}`` ohne Datei, ``None``, wenn sie kaputt ist. Wirft nie."""
+    try:
+        if not pfad.is_file():
+            return {}
+        if pfad.stat().st_size > MAX_FREIGABE_DATEI:
+            return None
+        roh = json.loads(pfad.read_bytes().decode("utf-8"))
+    except Exception:  # noqa: BLE001 - halb geschrieben, kein JSON, nicht lesbar
+        return None
+    if not isinstance(roh, dict) or not all(isinstance(v, dict) for v in roh.values()):
+        return None
+    return roh
+
+
+def _freigabe_lesen() -> Optional[Dict[str, Any]]:
+    """Der Stand der Freigabe-Datei, bei Aenderung neu gelesen; ``None``, wenn sie kaputt ist (dann ist
+    nichts frei, mit einer Warnung je Aenderung). Wirft nie."""
+    global _FREIGABE_STAND, _FREIGABE
+    pfad = _freigabe_pfad()
+    stand = _freigabe_stand(pfad)                    # VOR dem Lesen, wie bei der Zusatzdatei
+    with _FREIGABE_SPERRE:
+        if stand != _FREIGABE_STAND:
+            roh = _freigabe_roh(pfad)
+            if roh is None:
+                logger.warning("[custom-spaces] Freigabe-Datei nicht lesbar: kein Custom Space ist frei")
+            _FREIGABE, _FREIGABE_STAND = roh, stand
+        return _FREIGABE
+
+
+def freie_spaces() -> Tuple[CustomSpace, ...]:
+    """Die geladenen Spaces mit Agent-Teil, deren Freigabe ``frei is True`` ist und deren Fingerabdruck
+    zur geladenen Fassung passt. Ist die Freigabe-Datei kaputt, ist nichts frei. Wirft nie."""
+    try:
+        spaces = laden()
+        if not spaces:
+            return ()
+        freigabe = _freigabe_lesen()
+        if not freigabe:
+            return ()
+        with _SPERRE:
+            finger = dict(_FINGER)
+        out: List[CustomSpace] = []
+        for s in spaces:
+            eintrag = freigabe.get(s.kennung)
+            if (s.agent is not None and isinstance(eintrag, dict) and eintrag.get("frei") is True
+                    and eintrag.get("fingerabdruck") == finger.get(s.kennung)):
+                out.append(s)
+        return tuple(out)
+    except Exception as e:  # noqa: BLE001
+        logger.warning("[custom-spaces] Freigabe nicht pruefbar (%s): kein Custom Space ist frei", type(e).__name__)
+        return ()
+
+
+def _zahl(wert: Any) -> int:
+    return wert if isinstance(wert, int) and not isinstance(wert, bool) and wert >= 0 else 0
+
+
+def _freigabe_schreiben(pfad: Path, daten: Dict[str, Any]) -> None:
+    """Atomar: erst eine ``.tmp``-Datei, dann ``os.replace``. Ein Leser sieht nie eine halbe Datei.
+    Aufrufer halten ``_FREIGABE_SPERRE``."""
+    global _FREIGABE_STAND
+    pfad.parent.mkdir(parents=True, exist_ok=True)
+    tmp = pfad.with_name(f"{pfad.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+    try:
+        tmp.write_text(json.dumps(daten, sort_keys=True), encoding="utf-8")
+        os.replace(tmp, pfad)
+    finally:
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+    _FREIGABE_STAND = None                           # der naechste Leser liest sicher neu
+
+
+def freigabe_setzen(space: CustomSpace, ergebnis: Mapping[str, Any]) -> None:
+    """Schreibt das Ergebnis von ``aufnehmen`` fuer diese Fassung des Space in die Freigabe-Datei.
+    ``frei`` gilt nur bei einem echten ``True``. Wirft ``OSError``, wenn nicht geschrieben werden kann."""
+    eintrag = {
+        "fingerabdruck": fingerabdruck(space),
+        "frei": ergebnis.get("frei") is True,
+        "treffer": _zahl(ergebnis.get("treffer")),
+        "faelle": _zahl(ergebnis.get("faelle")),
+        "gegen_treffer": _zahl(ergebnis.get("gegen_treffer")),
+        "zeit": time.time(),
+    }
+    pfad = _freigabe_pfad()
+    with _FREIGABE_SPERRE:
+        daten = _freigabe_roh(pfad) or {}            # eine kaputte Datei wird durch einen sauberen Stand ersetzt
+        daten[space.kennung] = eintrag
+        _freigabe_schreiben(pfad, daten)
+
+
+def freigabe_loeschen(kennung: str) -> None:
+    """Nimmt die Freigabe dieses Space weg. Ein fehlender Eintrag oder eine fehlende Datei ist kein Fehler."""
+    pfad = _freigabe_pfad()
+    with _FREIGABE_SPERRE:
+        daten = _freigabe_roh(pfad)
+        if not daten or kennung not in daten:
+            return
+        del daten[kennung]
+        _freigabe_schreiben(pfad, daten)
 
 
 # ── Den Satz erkennen und die Angaben pruefen ─────────────────────────────────────────────

@@ -155,10 +155,11 @@ def test_nachschlagen(datei):
         assert cs.aus_ziel(kaputt) is None
 
 
-def test_geladen_wird_einmal_je_prozess(datei):
-    datei.write_text(json.dumps({"gehirn": []}), encoding="utf-8")
-    assert cs.faehigkeit("custom.belege_kosten.liste") is not None         # erst nach Neustart sichtbar
-    assert cs.laden(neu=True) == ()
+def test_geaenderte_datei_wird_ohne_neustart_neu_gelesen(datei):
+    assert cs.faehigkeit("custom.belege_kosten.liste") is not None
+    datei.write_text(json.dumps({"gehirn": []}), encoding="utf-8")         # andere Groesse: Stand aendert sich
+    assert cs.faehigkeit("custom.belege_kosten.liste") is None
+    assert cs.laden() == () and cs.laden(neu=True) == ()
 
 
 @pytest.mark.parametrize("inhalt", ["", "{", "[1,2", "\x00\x01", json.dumps(DATEI)[:80]])
