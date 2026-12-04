@@ -481,15 +481,32 @@ def _auftragsweg(plan_ctx: Optional[Dict[str, Any]]) -> bool:
     return _auftraege_an() and bool((plan_ctx or {}).get("antwortkanal"))
 
 
+def _custom_normal(teil: str) -> str:
+    """Normalisiert wie die Ausfuehrer: Leerraum raus, klein, ``-`` -> ``_``
+    (McpExecutor._tool_namespace_component, OpenFangExecutor vergleicht Namen klein und ohne Rand)."""
+    return re.sub(r"\s+", "", teil).lower().replace("-", "_")
+
+
 def _nennt_custom_agent_oder_werkzeug(*texte: Any) -> bool:
-    """Nennt ein Name oder Ziel den Agenten (``openfang:space-*``) oder ein Werkzeug (``mcp_custom_*``)
-    eines Custom Space? Gross/klein und Leerraum am Rand zaehlen nicht. Wirft nie."""
+    """Nennt ein Name oder Ziel den Agenten (``openfang:space-*``) oder ein Werkzeug (``mcp_custom_*``,
+    Server ``custom-*``) eines Custom Space? Normalisiert genau wie die Ausfuehrer, damit keine
+    Schreibweise (Gross/klein, Leerraum, ``-``/``_``) an der Sperre vorbeikommt. Wirft nie."""
     for text in texte:
         if not isinstance(text, str):
             continue
-        klein = text.strip().lower()
-        if klein.startswith("openfang:space-") or "mcp_custom_" in klein:
+        normal = _custom_normal(text)
+        if "mcp_custom_" in normal:
             return True
+        art, _, rest = normal.partition(":")
+        if art == "openfang" and rest.startswith("space_"):
+            return True
+        if art == "mcp":
+            teile = rest.split(":", 2)
+            # mcp:<agent>:<server>:<tool>; der Werkzeugname wird mcp_<server>_<tool>.
+            if teile and teile[0].startswith("space_"):
+                return True
+            if len(teile) >= 2 and teile[1].startswith("custom_"):
+                return True
     return False
 
 
