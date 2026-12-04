@@ -31,6 +31,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
 from spaces.coding import pipeline, sandbox, vorschau
+from spaces.coding import prozess as prozesse
 
 logger = logging.getLogger(__name__)
 
@@ -133,7 +134,7 @@ def verschachtelt(o: Path) -> List[str]:
     return sorted(funde)
 
 
-def _git(ordner_: Path, *args: str, ausfuehren: Callable[..., Any] = subprocess.run) -> subprocess.CompletedProcess:
+def _git(ordner_: Path, *args: str, ausfuehren: Callable[..., Any] = prozesse.run) -> subprocess.CompletedProcess:
     if args[:1] != ("init",):
         funde = verschachtelt(ordner_)
         if funde:
@@ -413,7 +414,7 @@ def abo_aufrufer() -> Optional[Aufrufer]:
             sysdatei = Path(tmp) / "system.txt"
             sysdatei.write_text(systemtext, encoding="utf-8")
             umgebung = abo_umgebung(o)
-            r = subprocess.run(  # noqa: S603 - feste Startdatei aus der Umgebung des Dienstes
+            r = prozesse.run(  # noqa: S603 - feste Startdatei aus der Umgebung des Dienstes
                 [pfad, "-p", "--input-format", "text", "--output-format", "stream-json", "--verbose",
                  "--system-prompt-file", str(sysdatei), "--model", modell],
                 input=prompt, capture_output=True, text=True, timeout=zeit_s, env=umgebung,

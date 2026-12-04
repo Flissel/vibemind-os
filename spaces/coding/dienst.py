@@ -48,6 +48,7 @@ from spaces.coding import abnahme as abnahme_modul
 from spaces.coding import vorschau as vorschau_modul
 from spaces.coding import custom_ablage, custom_space
 from spaces.coding import engine_huelle, laufsicht, melden, oberflaechen, pipeline, pruefschleife, vibe
+from spaces.coding import prozess as prozesse
 
 logger = logging.getLogger(__name__)
 
@@ -208,7 +209,7 @@ class Aufsicht:
         ziel.mkdir(parents=True, exist_ok=True)
         with open(Path(auftrag["projektordner"]) / "lauf.log", "ab") as protokoll:
             try:
-                prozess = subprocess.Popen(  # noqa: S603 - fester Befehl, keine Shell
+                prozess = prozesse.Popen(  # noqa: S603 - fester Befehl, keine Shell
                     self._befehl(auftrag), cwd=str(self._arbeitsordner()), env=saubere_umgebung(auftrag),
                     stdin=subprocess.DEVNULL, stdout=protokoll, stderr=subprocess.STDOUT,
                     creationflags=getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0),
@@ -366,7 +367,7 @@ class Aufsicht:
         if prozess.poll() is not None:
             return
         if os.name == "nt":
-            subprocess.run(["taskkill", "/PID", str(prozess.pid), "/T", "/F"],  # noqa: S603, S607
+            prozesse.run(["taskkill", "/PID", str(prozess.pid), "/T", "/F"],  # noqa: S603, S607
                            capture_output=True, check=False)
         else:
             prozess.kill()

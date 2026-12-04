@@ -557,3 +557,57 @@ def test_nicht_geprueft_ohne_reparatur_behaelt_die_abnahme(fakes: Callable[..., 
 
 def test_sicht_ohne_pruefung_hat_none() -> None:
     assert pipeline.stand(ID)["pruefung"] is None
+
+
+def _f(name: str, ergebnis: str, fehler: str = "") -> Dict[str, Any]:
+    return {"name": name, "ergebnis": ergebnis, "schritte": ["s"] if ergebnis == "bestanden" else [],
+            "screenshot": "1.png" if ergebnis == "bestanden" else "", "fehler": fehler}
+
+
+BUDGET = "Nicht geprüft: Inhalt der CSV nicht gelesen (Aufrufbudget erschöpft)"
+ACHT_UND_EINS: Dict[str, Any] = {
+    "gesamt": "rot", "konsole": [], "netz": [],
+    "funktionen": [_f(f"Funktion {i}", "bestanden") for i in range(1, 9)] + [_f("CSV-Download", "rot", BUDGET)],
+}
+
+
+def test_nicht_geprueft_ist_kein_fehler_und_steht_sichtbar_da(fakes: Callable[..., Fakes]) -> None:
+    f = fakes(befunde=[ACHT_UND_EINS])
+    r = pruefschleife.ausfuehren(ID, GRUENES_URTEIL, **f)
+    assert r["zustand"] == "fertig_zum_testen" and f.reparaturen == [] and f.tests == 1
+    assert "Nicht geprüft: CSV-Download." in r["satz"] and r["nicht_geprueft"] == ["CSV-Download"]
+    assert r["runden"][0]["rote"] == [] and r["runden"][0]["nicht_geprueft"] == ["CSV-Download"]
+    assert r["runden"][0]["gruen"] is True
+    assert f.gemeldet[0]["zustand"] == "fertig_zum_testen" and f.gemeldet[0]["offen"] == ["Nicht geprüft: CSV-Download"]
+
+
+def test_rote_werden_repariert_nicht_gepruefte_nicht(fakes: Callable[..., Fakes]) -> None:
+    gemischt = {"gesamt": "rot", "konsole": [], "netz": [],
+                "funktionen": [_f("Anlegen", "bestanden"), _f("Loeschen", "rot", "nichts passiert"),
+                               _f("CSV-Download", "rot", BUDGET)]}
+    f = fakes(befunde=[gemischt, ACHT_UND_EINS])
+    r = pruefschleife.ausfuehren(ID, GRUENES_URTEIL, **f)
+    assert len(f.reparaturen) == 1 and "Loeschen" in f.reparaturen[0] and "CSV-Download" not in f.reparaturen[0]
+    # Die naechste Runde prueft Rote und nicht Gepruefte zuerst.
+    assert f.rote_je_test == [[], ["Loeschen", "CSV-Download"]]
+    assert r["zustand"] == "fertig_zum_testen" and r["runden"][0]["rote"] == ["Loeschen"]
+
+
+def test_nur_nicht_geprueft_endet_ohne_reparatur(fakes: Callable[..., Fakes]) -> None:
+    nichts = {"gesamt": "rot", "konsole": [], "netz": [],
+              "funktionen": [_f("Anlegen", "rot", "Nicht geprüft: Aufrufe aufgebraucht"),
+                             _f("CSV-Download", "rot", BUDGET)]}
+    f = fakes(befunde=[nichts])
+    r = pruefschleife.ausfuehren(ID, GRUENES_URTEIL, **f)
+    assert r["zustand"] == "nicht_geprueft" and f.reparaturen == []
+    assert "keine Funktion prüfen" in r["satz"] and "Anlegen, CSV-Download" in r["satz"]
+    assert f.gemeldet[0]["offen"] == ["Nicht geprüft: Anlegen", "Nicht geprüft: CSV-Download"]
+
+
+def test_echtes_rot_bleibt_rot_auch_neben_nicht_gepruefen(fakes: Callable[..., Fakes]) -> None:
+    gemischt = {"gesamt": "rot", "konsole": [], "netz": [],
+                "funktionen": [_f("Loeschen", "rot", "nichts passiert"), _f("CSV-Download", "rot", BUDGET)]}
+    f = fakes(befunde=[gemischt] * 4)
+    r = pruefschleife.ausfuehren(ID, GRUENES_URTEIL, **f)
+    assert r["zustand"] == "gescheitert" and len(f.reparaturen) == 3
+    assert "Loeschen" in f.gemeldet[0]["offen"] and "Nicht geprüft: CSV-Download" in f.gemeldet[0]["offen"]
