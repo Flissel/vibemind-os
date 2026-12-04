@@ -3882,14 +3882,12 @@ def _custom_protokoll_setzen(request: Request, satz: str, rueckmeldung: str) -> 
         pass
 
 
-def _custom_erkennen(satz: str, spaces: Any) -> Dict[str, Any]:
+def _custom_erkennen(satz: str, karten: Any) -> Dict[str, Any]:
     """Bewertet den Satz mit der Weiche fuer Custom Spaces: alle eingebauten Karten und die Karten
     ALLER geladenen Spaces mit Agent-Teil (dieselbe Menge wie beim Aufnehmen, routing._custom_aufnehmen),
     nicht nur der freien. Laeuft in eigenem Faden; Fehler (auch des Einbettens) gehen nach oben."""
-    from core import custom_spaces as _cs
     from core import weiche as _weiche
 
-    karten = [_cs.zusatzkarte(s) for s in spaces]
     return _weiche.custom_weiche().bewerten_mit(satz, karten)
 
 
@@ -3907,6 +3905,21 @@ async def _custom_space_stufe(request: Request, pe: Any, trace_id: str, intent: 
     frei = _cs.freie_spaces()                      # wirft nie
     if not frei:
         return None
+    # Verglichen wird mit den Karten aller geladenen Spaces mit Agent-Teil, wie beim Aufnehmen: sonst
+    # landete ein Gegenbeispiel von X, das dort beim nicht freien Y lag, im Chat bei X. Gehandelt wird
+    # nur, wenn der gewaehlte Bereich ein freier Space ist.
+    try:
+        from core import weiche as _weiche
+
+        karten = [_cs.zusatzkarte(s) for s in _cs.laden() if s.agent is not None]
+        # Kalte Weiche oder neue Fassung einer Karte: im Hintergrund aufwaermen; dieser Satz geht den
+        # normalen Weg. In die Zeitgrenze unten zaehlen nur Einbetten des Satzes und Bewerten.
+        if not _weiche.custom_bereit(karten):
+            logger.info("[custom-chat] Weiche wird aufgewaermt: normaler Weg")
+            return None
+    except Exception as e:  # noqa: BLE001
+        logger.info("[custom-chat] Karten nicht bereit (%s): normaler Weg", type(e).__name__)
+        return None
     try:
         from core.desktop_tagesrest import KOPF_EINGABE as _kopf, herkunft_pruefen as _herkunft
 
@@ -3915,12 +3928,8 @@ async def _custom_space_stufe(request: Request, pe: Any, trace_id: str, intent: 
     except Exception as e:  # noqa: BLE001
         logger.debug("[custom-chat] Beleg nicht pruefbar: %s", type(e).__name__)
         return None
-    # Verglichen wird mit den Karten aller geladenen Spaces mit Agent-Teil, wie beim Aufnehmen: sonst
-    # landete ein Gegenbeispiel von X, das dort beim nicht freien Y lag, im Chat bei X. Gehandelt wird
-    # nur, wenn der gewaehlte Bereich ein freier Space ist.
-    geladen = tuple(s for s in _cs.laden() if s.agent is not None)
     try:
-        vorschlag = await asyncio.wait_for(asyncio.to_thread(_custom_erkennen, intent, geladen),
+        vorschlag = await asyncio.wait_for(asyncio.to_thread(_custom_erkennen, intent, karten),
                                            CUSTOM_ERKENNEN_ZEIT_S)
     except asyncio.TimeoutError:
         logger.info("[custom-chat] Erkennen dauerte zu lange (%.1f s): normaler Weg", CUSTOM_ERKENNEN_ZEIT_S)

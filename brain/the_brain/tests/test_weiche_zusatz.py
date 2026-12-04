@@ -149,3 +149,73 @@ def test_zusatzkarte_aus_space_nutzt_werkzeugwort_und_fingerabdruck():
                           "http://198.51.100.7", (f,))
     with pytest.raises(ValueError):
         cs.zusatzkarte(ohne)
+
+
+# ── Aufwaermen der Weiche fuer Custom Spaces (Befund 2) ─────────────────────────────────────
+
+class _Gesperrt(Wortbeutel):
+    """Einbetten mehrerer Saetze wartet, bis ``los`` gesetzt ist; zaehlt die Aufrufe."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.los = threading.Event()
+        self.stapel = 0
+
+    def encode_batch(self, texte: list) -> list:
+        self.stapel += 1
+        self.los.wait(5.0)
+        return super().encode_batch(texte)
+
+
+def _warm_warten() -> None:
+    faden = w._CUSTOM_WARM_FADEN
+    if faden is not None:
+        faden.join(5.0)
+        assert not faden.is_alive()
+
+
+def test_custom_bereit_kalt_startet_das_aufwaermen_einmal(monkeypatch):
+    modell = _Gesperrt()
+    kalt = w.Weiche(embedder=modell, karten=w.Karten(KARTEN))
+    monkeypatch.setattr(w, "_CUSTOM_WEICHE", kalt)
+    karte = w.Zusatzkarte(bereich="custom.reisekasse", saetze=(("liste", "zeig die Ausgaben"),), schluessel="f1")
+    _warm_warten()
+    try:
+        assert w.custom_bereit([karte]) is False          # kalt: Aufwaermen startet im Hintergrund
+        assert w.custom_bereit([karte]) is False          # laeuft schon: kein zweiter Faden
+        assert w._CUSTOM_WARM_FADEN is not None and w._CUSTOM_WARM_FADEN.is_alive()
+    finally:
+        modell.los.set()
+    _warm_warten()
+    assert modell.stapel == 2                             # eingebaute Karten einmal, die Zusatzkarte einmal
+    assert kalt.ist_warm() and kalt.hat_zusatz(karte)
+    assert w.custom_bereit([karte]) is True
+    assert modell.stapel == 2
+
+
+def test_custom_bereit_neue_karte_wird_nachgewaermt(monkeypatch):
+    modell = Wortbeutel()
+    warm = w.Weiche(embedder=modell, karten=w.Karten(KARTEN))
+    warm.aufwaermen()
+    monkeypatch.setattr(w, "_CUSTOM_WEICHE", warm)
+    _warm_warten()
+    alt = w.Zusatzkarte(bereich="custom.reisekasse", saetze=(("liste", "zeig die Ausgaben"),), schluessel="f1")
+    neu = w.Zusatzkarte(bereich="custom.reisekasse", saetze=(("liste", "zeig alle Ausgaben"),), schluessel="f2")
+    warm.einbetten_zusatz(alt)
+    assert w.custom_bereit([alt]) is True
+    assert w.custom_bereit([neu]) is False                # neue Fassung: erst einbetten, dann erkennen
+    _warm_warten()
+    assert w.custom_bereit([neu]) is True
+
+
+def test_custom_bereit_wirft_nie(monkeypatch):
+    class _Kaputt(Wortbeutel):
+        def encode_batch(self, texte):
+            raise RuntimeError("einbetten gestoert")
+
+    monkeypatch.setattr(w, "_CUSTOM_WEICHE", w.Weiche(embedder=_Kaputt(), karten=w.Karten(KARTEN)))
+    _warm_warten()
+    assert w.custom_bereit([]) is False
+    _warm_warten()
+    assert w.custom_bereit([]) is False
+    _warm_warten()

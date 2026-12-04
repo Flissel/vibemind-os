@@ -92,6 +92,7 @@ def weiche(monkeypatch):
     for name in ("WEICHE_SCHWELLE", "WEICHE_MARGE", "WEICHE_BONUS"):
         monkeypatch.delenv(name, raising=False)
     zw = _ZaehlWeiche(Wortbeutel())
+    zw.aufwaermen()                    # warm wie nach dem Aufwaermen im Hintergrund (Befund 2)
     monkeypatch.setattr(w, "_CUSTOM_WEICHE", zw)
     return zw
 
@@ -111,10 +112,11 @@ def umgebung(tmp_path, monkeypatch):
 
 
 @pytest.fixture
-def frei(umgebung):
+def frei(umgebung, weiche):
     (s,) = cs.laden()
     cs.freigabe_setzen(s, ERGEBNIS)
     assert [x.kennung for x in cs.freie_spaces()] == [KENNUNG]
+    weiche.einbetten_zusatz(cs.zusatzkarte(s))
     return s
 
 
@@ -308,6 +310,57 @@ def test_ein_custom_satz_bekommt_weiter_den_hinweis(client, frei, ablauf, weiche
     r = _frage(client, "custom.reisekasse.liste", getippt=True)
     assert r["final_text"] == cs.NORMALE_SAETZE
     assert ablauf == [] and weiche.ergebnisse == []
+
+
+# ── Kalte Weiche (Befund 2): aufwaermen im Hintergrund, nie in der Zeitgrenze ──────────────
+
+class _LangsamWarm(Wortbeutel):
+    """Einbetten vieler Saetze (Aufwaermen) wartet auf ``los``; ein einzelner Satz ist schnell."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        import threading
+
+        self.los = threading.Event()
+        self.stapel = 0
+
+    def encode_batch(self, texte: list) -> list:
+        self.stapel += 1
+        self.los.wait(5.0)
+        return super().encode_batch(texte)
+
+
+def _warm_warten() -> None:
+    faden = w._CUSTOM_WARM_FADEN
+    if faden is not None:
+        faden.join(5.0)
+        assert not faden.is_alive()
+
+
+def test_kalte_weiche_waermt_auf_und_der_satz_geht_normal(client, umgebung, ablauf, monkeypatch, caplog):
+    _warm_warten()
+    modell = _LangsamWarm()
+    kalt = _ZaehlWeiche(modell)
+    monkeypatch.setattr(w, "_CUSTOM_WEICHE", kalt)
+    monkeypatch.setattr(intro, "CUSTOM_ERKENNEN_ZEIT_S", 0.5)
+    (s,) = cs.laden()
+    cs.freigabe_setzen(s, ERGEBNIS)
+    try:
+        with caplog.at_level(logging.INFO):
+            for _ in range(2):
+                r = _frage(client, SATZ_CUSTOM, getippt=True)
+                _normal(r)
+        assert ablauf == [] and kalt.ergebnisse == []          # nichts wurde in der Zeitgrenze bewertet
+        assert w._CUSTOM_WARM_FADEN is not None and w._CUSTOM_WARM_FADEN.is_alive()
+        assert modell.stapel == 1                               # das Aufwaermen lief genau einmal an
+        assert not any("zu lange" in rec.getMessage() for rec in caplog.records)
+    finally:
+        modell.los.set()
+    _warm_warten()
+    assert kalt.ist_warm() and kalt.hat_zusatz(cs.zusatzkarte(s))
+    r = _frage(client, SATZ_CUSTOM, getippt=True)                # jetzt warm: erkannt in der Zeitgrenze
+    assert r["weg"] == "custom-agent" and len(ablauf) == 1
+    assert modell.stapel == 2                                   # eingebaute Karten einmal, die Zusatzkarte einmal
 
 
 # ── Karten aller geladenen Spaces, handeln nur fuer freie (wie beim Aufnehmen) ─────────────

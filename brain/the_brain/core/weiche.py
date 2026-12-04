@@ -215,6 +215,15 @@ class Weiche:
         """Lädt Karten und Modell und bettet alle Beispiele ein (gehört nicht zur Zeitgrenze)."""
         self._vorbereiten()
 
+    def ist_warm(self) -> bool:
+        """Sind die eingebauten Karten schon eingebettet?"""
+        return self._matrix is not None
+
+    def hat_zusatz(self, karte: Zusatzkarte) -> bool:
+        """Ist diese Fassung einer Zusatzkarte schon eingebettet?"""
+        with self._zusatz_lock:
+            return karte.schluessel in self._zusatz_cache
+
     def _zusatz_matrix(self, karte: Zusatzkarte) -> Any:
         """Normierte Einbettung einer Zusatzkarte; im Speicher je Schlüssel (höchstens 8)."""
         with self._zusatz_lock:
@@ -479,6 +488,52 @@ def custom_weiche() -> Weiche:
         if _CUSTOM_WEICHE is None:
             _CUSTOM_WEICHE = Weiche()
         return _CUSTOM_WEICHE
+
+
+_CUSTOM_WARM_LOCK = threading.Lock()
+_CUSTOM_WARM_FADEN: Optional[threading.Thread] = None
+
+
+def custom_aufwaermen_starten(karten: Sequence[Zusatzkarte] = ()) -> bool:
+    """Wärmt die Weiche für Custom Spaces in einem eigenen Faden auf: eingebaute Karten, dann die
+    genannten Zusatzkarten. Höchstens ein Faden gleichzeitig; ``True``, wenn einer gestartet wurde.
+    Wie im Schatten (``aufwaermen`` vor dem Bewerten) gehört das nie zur Zeitgrenze.
+    Logs nennen nur Zahlen und Namen von Ausnahmen, nie Sätze."""
+    global _CUSTOM_WARM_FADEN
+    with _CUSTOM_WARM_LOCK:
+        if _CUSTOM_WARM_FADEN is not None and _CUSTOM_WARM_FADEN.is_alive():
+            return False
+        weiche = custom_weiche()
+        karten = tuple(karten)
+
+        def _laufen() -> None:
+            try:
+                weiche.aufwaermen()
+                for karte in karten:
+                    weiche.einbetten_zusatz(karte)
+                logger.info("[weiche] Weiche für Custom Spaces warm (%d Zusatzkarten)", len(karten))
+            except Exception as e:  # noqa: BLE001 - der nächste Satz versucht es wieder
+                logger.warning("[weiche] Aufwärmen für Custom Spaces abgebrochen: %s", type(e).__name__)
+
+        _CUSTOM_WARM_FADEN = threading.Thread(target=_laufen, name="WeicheCustomWarm", daemon=True)
+        _CUSTOM_WARM_FADEN.start()
+        return True
+
+
+def custom_bereit(karten: Sequence[Zusatzkarte]) -> bool:
+    """Kann die Weiche für Custom Spaces jetzt bewerten, ohne vorher einzubetten (eingebaute Karten
+    und alle ``karten`` warm)? Sonst startet das Aufwärmen im Hintergrund und die Antwort ist
+    ``False``: der Satz geht dann den normalen Weg. In der Zeitgrenze des Chats zählen so nur das
+    Einbetten des Satzes und das Bewerten. Wirft nie."""
+    try:
+        weiche = custom_weiche()
+        fehlt = [k for k in karten if not weiche.hat_zusatz(k)]
+        if weiche.ist_warm() and not fehlt:
+            return True
+        custom_aufwaermen_starten(fehlt)
+    except Exception as e:  # noqa: BLE001
+        logger.debug("[weiche] Bereitschaft für Custom Spaces nicht prüfbar: %s", type(e).__name__)
+    return False
 
 
 def melden(satz: Any, eintrag: Optional[Mapping[str, Any]], *, graph: Any = None,
