@@ -115,6 +115,7 @@ class OpenFangAttrappe:
         self.mcp_ergebnis: Any = {"content": [{"type": "text", "text": json.dumps(DATEN)}], "isError": False}
         self.mcp_roh: Optional[bytes] = None
         self.mcp_fehler: Optional[Dict[str, Any]] = None
+        self.mcp_weiter: Optional[str] = None
 
     # Nur fuer Tests: wie viele Anfragen einer Art?
     def art(self, art: str) -> List[Dict[str, Any]]:
@@ -137,6 +138,8 @@ class OpenFangAttrappe:
             if not self.agent:
                 raise requests.exceptions.ConnectionError("keine Antwort mehr vorbereitet")
             naechste = self.agent.pop(0)
+            if isinstance(naechste, _Antwort):
+                return naechste
             if isinstance(naechste, tuple) and naechste[0] == "fehler":
                 raise requests.exceptions.ConnectionError("Agent weg")
             if isinstance(naechste, tuple) and naechste[0] == "werkzeug":
@@ -153,6 +156,10 @@ class OpenFangAttrappe:
         if url == f"{OPENFANG}/mcp":
             eintrag["art"] = "mcp"
             self.anfragen.append(eintrag)
+            if self.mcp_weiter is not None:        # an einen echten Diener auf 127.0.0.1
+                sitzung = requests.Session()
+                sitzung.trust_env = False
+                return sitzung.post(self.mcp_weiter, json=json, headers=headers, timeout=timeout, stream=stream)
             if self.mcp_roh is not None:
                 return _Antwort(200, roh=self.mcp_roh)
             huelle: Dict[str, Any] = {"jsonrpc": "2.0", "id": json["id"]}
@@ -500,3 +507,118 @@ def test_angaben_werte_prueft_und_laesst_unbekanntes_weg():
                    {"nr": "a", "mit": "ja"}, [], None):
         with pytest.raises(cs.AngabeFehler):
             cs.angaben_werte(f, falsch)
+
+
+# ── Gesamtzeit: die Grenzen gelten fuer den ganzen Aufruf, nicht je Lesen ──────────────────────
+
+class _NurLebenszeichen(_Antwort):
+    """Ein Datenstrom, der nur Lebenszeichen schickt (hoechstens 3 s lang, damit ein Fehler nicht haengt)."""
+
+    def iter_lines(self, decode_unicode: bool = False):
+        import time as _t
+
+        ende = _t.monotonic() + 3.0
+        while _t.monotonic() < ende and not self.geschlossen:
+            yield ": keepalive"
+            yield ""
+
+
+def test_agent_mit_nur_lebenszeichen_endet_nach_der_gesamtzeit(of, monkeypatch, caplog):
+    import time as _t
+
+    caplog.set_level(logging.DEBUG)
+    monkeypatch.setattr(ziel, "AGENT_ZEIT_S", 0.3)
+    strom = _NurLebenszeichen(200)
+    of.agent = [strom]
+    t0 = _t.monotonic()
+    out = _ablauf()
+    dauer = _t.monotonic() - t0
+    assert dauer < 1.5, dauer
+    assert out["ok"] is False and out["final_text"] == SATZ_NICHT_ERREICHBAR_TEXT
+    assert strom.geschlossen is True
+    assert of.art("mcp") == [] and len(of.art("agent")) == 1
+    assert SATZ not in caplog.text
+
+
+SATZ_NICHT_ERREICHBAR_TEXT = "Der Agent von reisekasse ist nicht erreichbar. Es wurde nichts ausgeführt."
+
+
+def test_call_streaming_ohne_gesamtzeit_wie_bisher(of):
+    """Andere Aufrufer geben keine Gesamtzeit mit: der Strom laeuft bis zu seinem Ende."""
+    from core.capability_targets import OpenFangExecutor
+
+    strom = _Antwort(200, zeilen=[": keepalive", ""] * 50 + _sse_text("fertig"))
+    of.agent = [strom]
+    agent = OpenFangExecutor("openfang:space-reisekasse", nur_text=True)
+    ergebnis = agent._call_streaming(AGENT_ID, "x", 5.0, abbruch_bei_werkzeug=True)
+    assert ergebnis["abgeschlossen"] is True and ergebnis["response"] == "fertig"
+
+
+class _TroepfelDiener:
+    """Ein echter HTTP-Diener auf 127.0.0.1: Kopf sofort, dann alle 0,05 s ein Leerzeichen,
+    hoechstens 4 s lang. Jedes einzelne Lesen ist schnell; nur der ganze Aufruf dauert zu lange."""
+
+    def __init__(self) -> None:
+        import http.server
+        import threading
+
+        class _Handler(http.server.BaseHTTPRequestHandler):
+            def do_POST(self) -> None:  # noqa: N802
+                import time as _t
+
+                self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", "2000")
+                self.end_headers()
+                ende = _t.monotonic() + 4.0
+                try:
+                    while _t.monotonic() < ende:
+                        self.wfile.write(b" ")
+                        self.wfile.flush()
+                        _warte(0.05)
+                except OSError:
+                    pass
+
+            def log_message(self, *a: Any) -> None:
+                pass
+
+        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+        self.server.daemon_threads = True
+        self.faden = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.faden.start()
+        self.url = f"http://127.0.0.1:{self.server.server_address[1]}/mcp"
+
+    def stop(self) -> None:
+        self.server.shutdown()
+        self.server.server_close()
+
+
+def _warte(s: float) -> None:
+    """Warten ohne time.sleep (die Attrappe ersetzt es)."""
+    import threading
+
+    threading.Event().wait(s)
+
+
+@pytest.mark.parametrize("satz, vorschlag, agent, erwartet", [
+    (SATZ, "eintragen", '{"werkzeug": "eintragen", "angaben": {"betrag": 12}}',
+     "eintragen: gesendet, Ausgang unbekannt. Bitte im Space nachsehen, bevor du es wiederholst."),
+    ("welche Ausgaben", "liste", '{"werkzeug": "liste", "angaben": {}}', "liste ist im Space gescheitert."),
+])
+def test_mcp_antwort_troepfelt_endet_nach_der_gesamtzeit(of, monkeypatch, satz, vorschlag, agent, erwartet):
+    import time as _t
+
+    monkeypatch.setattr(ziel, "WERKZEUG_ZEIT_S", 0.5)
+    diener = _TroepfelDiener()
+    try:
+        of.mcp_weiter = diener.url
+        of.agent = [agent]
+        t0 = _t.monotonic()
+        out = _ablauf(satz, vorschlag)
+        dauer = _t.monotonic() - t0
+    finally:
+        diener.stop()
+    assert dauer < 2.0, dauer
+    assert out["ok"] is False and "daten" not in out and out["final_text"] == erwartet
+    assert len(of.art("mcp")) == 1 and len(of.art("agent")) == 1

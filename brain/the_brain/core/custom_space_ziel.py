@@ -222,8 +222,10 @@ def _agent_fragen(space: Any, auftrag: str) -> str:
         agent_id = agent._resolve_id(force=True)
         if not agent_id:
             raise nicht_erreichbar
+        # AGENT_ZEIT_S gilt fuer den ganzen Aufruf: requests misst nur je Lesen, Lebenszeichen ":"
+        # und langsame Stuecke setzten die Uhr sonst jedes Mal neu.
         ergebnis = agent._call_streaming(agent_id, mit_neuanfang(auftrag), AGENT_ZEIT_S,
-                                         abbruch_bei_werkzeug=True)
+                                         abbruch_bei_werkzeug=True, gesamt_s=AGENT_ZEIT_S)
     except _Fest:
         raise
     except WerkzeugaufrufImLauf as e:
@@ -305,6 +307,7 @@ def _werkzeug_aufrufen(space: Any, werkzeug: Any, werte: Dict[str, Any], trace_i
 
     import requests
 
+    from .capability_targets import frist_waechter
     from .openfang_runtime_authority import (RuntimeAuthorityClient, RuntimeAuthorityPending,
                                               RuntimeInvocationContext, runtime_invocation_id)
 
@@ -352,6 +355,9 @@ def _werkzeug_aufrufen(space: Any, werkzeug: Any, werte: Dict[str, Any], trace_i
     }
     koerper = {"jsonrpc": "2.0", "id": aufruf_id, "method": "tools/call",
                "params": {"name": werkzeug.voller_name, "arguments": werte}}
+    # WERKZEUG_ZEIT_S ist eine harte Gesamtzeit ab dem Senden: requests misst nur je Lesen, ein
+    # troepfelndes Gegenueber hielte die Grenze sonst nie an. Ein Waechter beendet ein blockiertes Lesen.
+    ende = time.monotonic() + WERKZEUG_ZEIT_S
     try:
         antwort = requests.post(f"{base}/mcp", json=koerper, headers=koepfe,
                                 timeout=WERKZEUG_ZEIT_S, stream=True)
@@ -363,7 +369,9 @@ def _werkzeug_aufrufen(space: Any, werkzeug: Any, werte: Dict[str, Any], trace_i
         raise (unbekannt if schreibt else nicht_erreichbar) from None
 
     # Ab hier ist die Anfrage hinausgegangen.
+    waechter = None
     try:
+        waechter = frist_waechter(antwort, ende - time.monotonic())
         status = int(getattr(antwort, "status_code", 0) or 0)
         if 400 <= status < 500:
             logger.warning("[custom-agent] %s/%s: MCP Status %s", kennung, wort, status)
@@ -372,7 +380,9 @@ def _werkzeug_aufrufen(space: Any, werkzeug: Any, werte: Dict[str, Any], trace_i
             logger.warning("[custom-agent] %s/%s: MCP Status %s", kennung, wort, status)
             raise (unbekannt if schreibt else nicht_erreichbar)
         roh = bytearray()
-        ende = time.monotonic() + WERKZEUG_ZEIT_S
+        if time.monotonic() > ende:
+            logger.warning("[custom-agent] %s/%s: MCP-Antwort zu langsam", kennung, wort)
+            raise unlesbar
         for stueck in antwort.iter_content(chunk_size=16384):
             roh += stueck
             if len(roh) > ANTWORT_MAX:
@@ -384,9 +394,14 @@ def _werkzeug_aufrufen(space: Any, werkzeug: Any, werte: Dict[str, Any], trace_i
     except _Fest:
         raise
     except Exception as e:  # noqa: BLE001
-        logger.warning("[custom-agent] %s/%s: MCP-Antwort abgebrochen (%s)", kennung, wort, type(e).__name__)
+        if time.monotonic() > ende:                  # der Waechter hat ein blockiertes Lesen beendet
+            logger.warning("[custom-agent] %s/%s: MCP-Antwort zu langsam", kennung, wort)
+        else:
+            logger.warning("[custom-agent] %s/%s: MCP-Antwort abgebrochen (%s)", kennung, wort, type(e).__name__)
         raise unlesbar from None
     finally:
+        if waechter is not None:
+            waechter.cancel()
         try:
             antwort.close()
         except Exception:  # noqa: BLE001
