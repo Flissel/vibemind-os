@@ -819,6 +819,18 @@ function zeigeCustom(stand) {
   } else if (eintrag && (inArbeit || zustand === "gescheitert") && eintrag.satz) {
     zeilen.push(eintrag.satz);
   }
+  // Nach dem Befördern: was OpenFang und das Gehirn dazu sagen (nur Text aus dem Eintrag, nie HTML).
+  if (eintrag && eintrag.anbindung && ["nicht_angebunden", "abbinden_offen"].includes(eintrag.anbindung.openfang)
+      && eintrag.anbindung.satz) {
+    if (!zeilen.includes(eintrag.anbindung.satz)) zeilen.push(eintrag.anbindung.satz);
+  }
+  if (eintrag && eintrag.gehirn_stand && typeof eintrag.gehirn_stand === "object") {
+    const g = eintrag.gehirn_stand;
+    const zahlen = Number.isFinite(g.treffer) && Number.isFinite(g.faelle);
+    zeilen.push(g.frei === true ? "Gehirn: frei"
+      : zahlen ? "Gehirn: nicht frei (" + g.treffer + "/" + g.faelle + ")"
+      : "Gehirn: nicht frei" + (typeof g.satz === "string" && g.satz ? " – " + g.satz : ""));
+  }
   // Die letzte Meldung eines Klicks (etwa ein 409-Satz) bleibt sichtbar, auch wenn es einen Eintrag gibt.
   if (customMeldung.auftrag === stand.auftrag && customMeldung.satz) {
     if (!zeilen.includes(customMeldung.satz)) zeilen.push(customMeldung.satz);
@@ -862,7 +874,33 @@ document.getElementById("custom-befoerdern").addEventListener("click", () => {
     if (eintrag.auftrag !== gewaehlt) frage = "Achtung: Der laufende Space stammt aus einem anderen Auftrag. " + frage;
     if (!confirm(frage)) return;
   }
-  customSenden("/seite/custom/befoerdern", { auftrag: gewaehlt });
+  // Immer bestätigen, auch beim ersten Mal: der Mensch sieht, was der Agent heißt, soll und darf.
+  const vorschau = stand && stand.agent_vorschau;
+  const daten = { auftrag: gewaehlt };
+  if (stand && typeof stand.agent_fingerabdruck === "string" && stand.agent_fingerabdruck) {
+    if (vorschau && typeof vorschau === "object") {
+      const kurz = (wert, grenze) => (typeof wert === "string" ? wert : "").replace(/\s+/g, " ").trim().slice(0, grenze);
+      const werkzeuge = (Array.isArray(vorschau.werkzeuge) ? vorschau.werkzeuge : [])
+        .filter((w) => w && typeof w.name === "string")
+        .map((w) => {
+          const beschreibung = kurz(w.beschreibung, 80);   // aus dem Vertrag: was das Werkzeug tut
+          return "- " + kurz(w.name, 60) + (w.schreibt === true ? " (schreibt)" : "")
+            + (beschreibung ? ": " + beschreibung : "");
+        });
+      const text = "Der Agent zu diesem Space:\n"
+        + "Name: " + kurz(vorschau.name, 40) + "\n"
+        + "Auftrag: " + kurz(vorschau.auftrag, 400) + "\n"
+        + "Werkzeuge:" + (werkzeuge.length ? "\n" + werkzeuge.join("\n") : " keine") + "\n\n"
+        + "So übernehmen?";
+      if (!confirm(text)) return;
+    } else if (!confirm("Die Agenten-Datei ist nicht gültig; der Space läuft ohne Agent. Übernehmen?")) {
+      return;
+    }
+    daten.agent_fingerabdruck = stand.agent_fingerabdruck;   // nur genau diese gesehene Fassung darf befördert werden
+  } else if (!(eintrag && eintrag.zustand === "laeuft")) {
+    if (!confirm("Als eigenen Space übernehmen?")) return;
+  }
+  customSenden("/seite/custom/befoerdern", daten);
 });
 
 document.getElementById("custom-entfernen").addEventListener("click", () => {

@@ -664,7 +664,10 @@ def _custom_weg(weg: str, angaben: Dict[str, Any]) -> Tuple[int, str, bytes]:
     festen Satz (ins Log nur der Typ der Ausnahme, nie ihr Text)."""
     try:
         if weg == "/seite/custom/befoerdern":
-            return _json(202, custom_space.befoerdern(str(angaben.get("auftrag") or "")))
+            fingerabdruck = angaben.get("agent_fingerabdruck")
+            return _json(202, custom_space.befoerdern(
+                str(angaben.get("auftrag") or ""),
+                agent_fingerabdruck=fingerabdruck if isinstance(fingerabdruck, str) else None))
         return _json(202, custom_space.entfernen(str(angaben.get("kennung") or "")))
     except custom_space.CustomFehler as fehler:
         return _json(409, {"error": "custom", "satz": str(fehler)})

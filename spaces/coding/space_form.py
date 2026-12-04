@@ -9,12 +9,16 @@ Ein Space dieser Form besteht aus einer Seite (``public/index.html``), einem kle
   Beschreibung, genau einem Prefix ``custom.<kennung>.`` und 1 bis 30 Capabilities; jede Capability
   hat ``methode``, ``pfad`` und optional ``parameter`` (das Format, das das Gehirn liest; die Regeln
   hier sind mindestens so streng wie dort);
-- ``seite_pruefen``: die Seite hat einen Titel, ruft keine fremde Adresse auf, und der Server
+- ``seite_pruefen``: die Seite hat einen Titel und einen deckenden Hintergrund auf html oder body
+  (sonst steht sie in der App dunkel auf dunkel), ruft keine fremde Adresse auf, und der Server
   bindet an ``process.env.HOST``. Die Suche nach fremden Adressen ist eine Heuristik, keine
   Sicherheitsgrenze: sie sucht http://, https:// und // in src, href, action, fetch und url();
   ein gewoehnlicher Link nach aussen zaehlt als fremde Adresse, zur Laufzeit gebaute Adressen
   findet sie nicht;
-- ``lesende_wege``: Pfade (``pfad``) der lesenden Capabilities, die ohne Platzhalter aufrufbar sind.
+- ``lesende_wege``: Pfade (``pfad``) der lesenden Capabilities, die ohne Platzhalter aufrufbar sind;
+- ``werkzeuge`` / ``agent_pruefen`` / ``agent_lesen`` / ``agent_vorschau`` / ``agent_fingerabdruck``: die
+  Agenten-Datei ``space.agent.json`` (Name, Auftrag, Werkzeuge gleich den Woertern des Vertrags, Beispielsaetze,
+  Gegenbeispiele, Prueffaelle).
 
 Reines Modul: keine Prozesse, kein Netz, nur Standardbibliothek. Jede Pruefung liefert eine
 Liste deutscher Saetze; leer heisst gueltig.
@@ -22,6 +26,7 @@ Liste deutscher Saetze; leer heisst gueltig.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from pathlib import Path
@@ -30,6 +35,16 @@ from typing import Any, Dict, List, Optional, Tuple
 FORM = "space"
 VERTRAG_DATEI = "space.vertrag.json"
 PRUEFER_NAME = "space-form"
+AGENT_DATEI = "space.agent.json"
+MCP_WEG = "/mcp"
+# Grenzen der Agenten-Datei: Mindestzahlen und Hoechstlaengen.
+MIN_BEISPIELE = 5   # Beispielsaetze je Werkzeug
+MIN_GEGEN = 5       # Gegenbeispiele insgesamt
+MIN_PRUEF = 2       # Prueffaelle je Werkzeug
+MAX_SATZ = 200      # Zeichen je Satz
+MAX_SAETZE_JE = 20  # Beispielsaetze je Werkzeug
+MAX_AUFTRAG = 400
+MAX_NAME = 40
 
 KENNUNG = re.compile(r"^[a-z][a-z0-9_]{2,30}$")
 # Die eine Definition fuer Kennung und Marke eines Custom Space: ohne Anker, immer mit ``fullmatch``
@@ -54,6 +69,42 @@ _TITEL = re.compile(r"<title[^>]*>(.*?)</title>", re.IGNORECASE | re.DOTALL)
 _FREMD_ATTRIBUT = re.compile(r"""\b(?:src|href|action)\s*=\s*["']?\s*(?:https?:)?//""", re.IGNORECASE)
 _FREMD_AUFRUF = re.compile(r"""\b(?:fetch|url)\(\s*["']?\s*https?://""", re.IGNORECASE)
 _ENDUNGEN = {".html", ".js", ".css"}
+
+_STILBLOCK = re.compile(r"<style[^>]*>(.*?)</style>", re.IGNORECASE | re.DOTALL)
+_KOMMENTAR = re.compile(r"/\*.*?\*/", re.DOTALL)
+_KLAMMER = re.compile(r"[{}]")
+_STIL_ATTRIBUT = re.compile(
+    r"""<(html|body)\b[^>]*?\bstyle\s*=\s*(?:"([^"]*)"|'([^']*)')""", re.IGNORECASE | re.DOTALL)
+_VARIABLE = re.compile(r"(?<![\w-])(--[\w-]+)\s*:\s*([^;{}]+)")
+_WORT = re.compile(r"-?[a-z][a-z-]*")
+_ZAHL = re.compile(r"[\d.+-][\w.%+-]*")
+# Woerter der background-Kurzform, die keine Farbe sind (Wiederholung, Lage, Groesse, Box, Anheftung)
+_KEIN_FARBWORT = frozenset({
+    "repeat", "repeat-x", "repeat-y", "no-repeat", "space", "round", "fixed", "scroll", "local", "center",
+    "top", "bottom", "left", "right", "cover", "contain", "auto", "border-box", "padding-box", "content-box",
+    "text", "important"})
+# Nicht deckend (oder keine Angabe): sofort rot
+_NICHT_DECKEND = frozenset({"transparent", "inherit", "initial", "unset", "revert", "revert-layer",
+                            "currentcolor", "none"})
+_BILD_FUNKTIONEN = frozenset({"linear-gradient", "radial-gradient", "conic-gradient", "repeating-linear-gradient",
+                              "repeating-radial-gradient", "repeating-conic-gradient", "url", "image-set", "image", "cross-fade",
+                              "element", "paint"})
+# Die benannten Farben des CSS Color Module (ohne transparent)
+_FARBNAMEN = frozenset("""aliceblue antiquewhite aqua aquamarine azure beige bisque black blanchedalmond blue
+blueviolet brown burlywood cadetblue chartreuse chocolate coral cornflowerblue cornsilk crimson cyan darkblue
+darkcyan darkgoldenrod darkgray darkgreen darkgrey darkkhaki darkmagenta darkolivegreen darkorange darkorchid
+darkred darksalmon darkseagreen darkslateblue darkslategray darkslategrey darkturquoise darkviolet deeppink
+deepskyblue dimgray dimgrey dodgerblue firebrick floralwhite forestgreen fuchsia gainsboro ghostwhite gold
+goldenrod gray green greenyellow grey honeydew hotpink indianred indigo ivory khaki lavender lavenderblush
+lawngreen lemonchiffon lightblue lightcoral lightcyan lightgoldenrodyellow lightgray lightgreen lightgrey
+lightpink lightsalmon lightseagreen lightskyblue lightslategray lightslategrey lightsteelblue lightyellow lime
+limegreen linen magenta maroon mediumaquamarine mediumblue mediumorchid mediumpurple mediumseagreen
+mediumslateblue mediumspringgreen mediumturquoise mediumvioletred midnightblue mintcream mistyrose moccasin
+navajowhite navy oldlace olive olivedrab orange orangered orchid palegoldenrod palegreen paleturquoise
+palevioletred papayawhip peachpuff peru pink plum powderblue purple rebeccapurple red rosybrown royalblue
+saddlebrown salmon sandybrown seagreen seashell sienna silver skyblue slateblue slategray slategrey snow
+springgreen steelblue tan teal thistle tomato turquoise violet wheat white whitesmoke yellow
+yellowgreen""".split())
 
 
 def kennung(titel: str) -> str:
@@ -230,6 +281,158 @@ def vertrag_lesen(ziel: Path) -> Tuple[Optional[Dict[str, Any]], List[str]]:
     return daten, []
 
 
+def _alpha_eins(text: str) -> bool:
+    """True, wenn ein Alphawert (Zahl oder Prozent) 1 ist."""
+    text = text.strip()
+    prozent = text.endswith("%")
+    text = text.rstrip("%")
+    try:
+        wert = float(text)
+    except ValueError:
+        return False
+    return wert == (100.0 if prozent else 1.0)
+
+
+def _klammer_ende(text: str, offen: int) -> int:
+    """Position der zur Klammer bei ``offen`` passenden schliessenden Klammer, sonst -1."""
+    tiefe = 0
+    for i in range(offen, len(text)):
+        if text[i] == "(":
+            tiefe += 1
+        elif text[i] == ")":
+            tiefe -= 1
+            if tiefe == 0:
+                return i
+    return -1
+
+
+def _teilen(text: str, trenner: str) -> List[str]:
+    """Teilt an ``trenner``, aber nicht innerhalb von Klammern oder Anfuehrungszeichen."""
+    teile: List[str] = []
+    tiefe = 0
+    quelle = ""
+    start = 0
+    for i, zeichen in enumerate(text):
+        if quelle:
+            if zeichen == quelle:
+                quelle = ""
+        elif zeichen in "\"'":
+            quelle = zeichen
+        elif zeichen == "(":
+            tiefe += 1
+        elif zeichen == ")":
+            tiefe = max(0, tiefe - 1)
+        elif zeichen == trenner and tiefe == 0:
+            teile.append(text[start:i])
+            start = i + 1
+    teile.append(text[start:])
+    return teile
+
+
+def _farbfunktion_deckend(name: str, innen: str) -> bool:
+    """rgb/rgba/hsl/hsla: deckend ohne Alpha oder mit Alpha 1."""
+    if "/" in innen:
+        alpha = innen.split("/", 1)[1].strip()
+    else:
+        felder = [f.strip() for f in innen.split(",")] if "," in innen else []
+        alpha = felder[3] if len(felder) > 3 else ""
+    return alpha == "" or _alpha_eins(alpha)
+
+
+def _farbe_deckend(wert: str, variablen: Dict[str, str], tiefe: int = 0) -> bool:
+    """Ist die erste Farbe in einem background-Wert deckend? Verlaeufe und Bilder zaehlen nicht als Farbe.
+    Nur Hex, rgb/rgba, hsl/hsla, var() auf eine solche Farbe und echte CSS-Farbnamen sind Farben; alles
+    andere (auch eine unbekannte Funktion oder ein unbekanntes Wort) ist keine."""
+    wert = wert.lower().replace("!important", " ")
+    i = 0
+    while i < len(wert):
+        zeichen = wert[i]
+        if zeichen == "#":
+            ende = i + 1
+            while ende < len(wert) and wert[ende] in "0123456789abcdef":
+                ende += 1
+            hexa = wert[i + 1:ende]
+            if ende < len(wert) and (wert[ende].isalnum() or wert[ende] in "_-"):
+                return False
+            return len(hexa) in (3, 6) or (len(hexa) == 4 and hexa[3] == "f") or (len(hexa) == 8 and hexa[6:] == "ff")
+        treffer = _WORT.match(wert, i)
+        if treffer:
+            name = treffer.group(0)
+            ende = treffer.end()
+            if ende < len(wert) and wert[ende] == "(":
+                zu = _klammer_ende(wert, ende)
+                if zu < 0:
+                    return False
+                innen = wert[ende + 1:zu].strip()
+                if re.sub(r"^-[a-z]+-", "", name) in _BILD_FUNKTIONEN:
+                    i = zu + 1
+                    continue
+                if name in ("rgb", "rgba", "hsl", "hsla"):
+                    return _farbfunktion_deckend(name, innen)
+                if name == "var" and tiefe < 4:
+                    kopf = _teilen(innen, ",")[0].strip()
+                    return kopf in variablen and _farbe_deckend(variablen[kopf], variablen, tiefe + 1)
+                return False
+            if name in _NICHT_DECKEND:
+                return False
+            if name in _FARBNAMEN:
+                return True
+            if name in _KEIN_FARBWORT:
+                i = ende
+                continue
+            return False
+        zahl = _ZAHL.match(wert, i)
+        i = zahl.end() if zahl else i + 1
+    return False
+
+
+def _regeln(css: str) -> List[Tuple[str, str]]:
+    """(Selektorliste, Deklarationen) jeder Regel ohne weitere Klammern darin; linear in der Laenge."""
+    regeln: List[Tuple[str, str]] = []
+    letzte = 0          # Ende der letzten Klammer
+    offen = -1          # Position der zuletzt geoeffneten Klammer, solange noch kein Block dazwischen kam
+    selektor = ""
+    for treffer in _KLAMMER.finditer(css):
+        if treffer.group(0) == "{":
+            selektor, offen, letzte = css[letzte:treffer.start()], treffer.start(), treffer.end()
+        else:
+            if offen >= 0:
+                regeln.append((selektor, css[offen + 1:treffer.start()]))
+            offen, letzte = -1, treffer.end()
+    return regeln
+
+
+def _hintergrund_deckend(text: str) -> bool:
+    """Setzen die Stile in ``text`` (eine HTML-Seite) einen deckenden Hintergrund auf html oder body?
+
+    Heuristik ohne CSS-Parser: Regeln, deren Selektorliste ``html`` oder ``body`` als ganzen einfachen
+    Selektor enthaelt, und ``style``-Attribute an html/body. Die letzte background- oder
+    background-color-Angabe je Element gilt."""
+    bloecke = [_KOMMENTAR.sub(" ", b) for b in _STILBLOCK.findall(text)]
+    variablen: Dict[str, str] = {}
+    for block in bloecke:
+        for name, wert in _VARIABLE.findall(block):
+            variablen[name] = wert.strip()
+    stand = {"html": False, "body": False}
+
+    def anwenden(elemente: List[str], deklarationen: str) -> None:
+        for deklaration in _teilen(deklarationen, ";"):
+            eigenschaft, _, wert = deklaration.partition(":")
+            if eigenschaft.strip().lower() in ("background", "background-color"):
+                deckend = _farbe_deckend(wert, variablen)
+                for element in elemente:
+                    stand[element] = deckend
+
+    for block in bloecke:
+        for selektoren, deklarationen in _regeln(block):
+            elemente = [s.strip().lower() for s in selektoren.split(",") if s.strip().lower() in ("html", "body")]
+            if elemente:
+                anwenden(elemente, deklarationen)
+    for treffer in _STIL_ATTRIBUT.finditer(text):
+        anwenden([treffer.group(1).lower()], _KOMMENTAR.sub(" ", treffer.group(2) or treffer.group(3) or ""))
+    return stand["html"] or stand["body"]
+
+
 def seite_pruefen(ziel: Path) -> List[str]:
     """Prueft Seite und Server im Zielordner; wirft nie, fehlende oder unlesbare Dateien werden Gruende."""
     ziel = Path(ziel)
@@ -255,6 +458,8 @@ def seite_pruefen(ziel: Path) -> List[str]:
             titel = _TITEL.search(text)
             if titel is None or not titel.group(1).strip():
                 gruende.append("public/index.html hat keinen Titel (title ist nötig und darf nicht leer sein).")
+            if not _hintergrund_deckend(text):
+                gruende.append("Die Seite setzt keinen deckenden Hintergrund auf html oder body (erlaubt: Hex, rgb/rgba, hsl/hsla oder ein CSS-Farbname).")
     oeffentlich = ziel / "public"
     if oeffentlich.is_dir():
         for datei in sorted(oeffentlich.rglob("*")):
@@ -286,3 +491,166 @@ def lesende_wege(vertrag: Dict[str, Any]) -> List[str]:
         if isinstance(pfad, str) and "{" not in pfad:
             wege.append(pfad)
     return wege
+
+
+def werkzeuge(vertrag: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """Die Werkzeuge eines gueltigen Vertrags in Vertragsreihenfolge: je Capability der Name (das Wort nach
+    ``custom.<kennung>.``), die Beschreibung (aus dem Vertrag, sonst Methode und Pfad), ob sie schreibt, Methode,
+    Pfad und Parameter."""
+    out: List[Dict[str, Any]] = []
+    for f in faehigkeiten_normalisiert(vertrag):
+        roh = next((e for e in vertrag.get("capabilities") or [] if e.get("name") == f["name"]), {})
+        beschreibung = roh.get("description")
+        if not isinstance(beschreibung, str) or not beschreibung.strip():
+            beschreibung = f"{f['methode']} {f['pfad']}"
+        out.append({"name": f["name"].rsplit(".", 1)[-1], "beschreibung": beschreibung, "schreibt": f["writes"],
+                    "methode": f["methode"], "pfad": f["pfad"], "parameter": f["parameter"]})
+    return out
+
+
+def _norm(satz: str) -> str:
+    return satz.strip().lower()
+
+
+def _saetze_pruefen(liste: Any, bezeichnung: str) -> Tuple[List[str], List[str]]:
+    """Gruende und die gueltigen Saetze einer Liste von Saetzen (Text, nicht leer, hoechstens MAX_SATZ)."""
+    if not isinstance(liste, list):
+        return [f"{bezeichnung} muss eine Liste sein."], []
+    gruende: List[str] = []
+    gut: List[str] = []
+    for satz in liste:
+        if not isinstance(satz, str) or not satz.strip():
+            gruende.append(f"{bezeichnung} enthält einen Satz, der kein Text oder leer ist.")
+        elif len(satz) > MAX_SATZ:
+            gruende.append(f"{bezeichnung} enthält einen Satz mit mehr als {MAX_SATZ} Zeichen.")
+        else:
+            gut.append(satz)
+    return gruende, gut
+
+
+def agent_pruefen(daten: Any, vertrag: Dict[str, Any]) -> List[str]:
+    """Gruende, warum die Agenten-Datei nicht gilt; leer heisst gueltig. ``vertrag`` ist ein gueltiger Vertrag."""
+    if not isinstance(daten, dict):
+        return ["Die Agenten-Datei ist kein JSON-Objekt"]
+    gruende: List[str] = []
+    name = daten.get("name")
+    if not isinstance(name, str) or not name.strip() or len(name) > MAX_NAME:
+        gruende.append(f"Der Name muss ein Text mit 1 bis {MAX_NAME} Zeichen sein.")
+    auftrag = daten.get("auftrag")
+    if not isinstance(auftrag, str) or not auftrag.strip() or len(auftrag) > MAX_AUFTRAG:
+        gruende.append(f"Der Auftrag muss ein Text mit 1 bis {MAX_AUFTRAG} Zeichen sein.")
+    # Werkzeuge: genau die Woerter des Vertrags.
+    erwartet = [w["name"] for w in werkzeuge(vertrag)]
+    roh = daten.get("werkzeuge")
+    if not isinstance(roh, list) or not all(isinstance(w, str) for w in roh):
+        gruende.append("werkzeuge muss eine Liste von Namen sein.")
+        namen: List[str] = []
+    else:
+        namen = roh
+        for w in sorted({w for w in namen if namen.count(w) > 1}):
+            gruende.append(f"Das Werkzeug {w} steht doppelt in werkzeuge.")
+        for w in erwartet:
+            if w not in namen:
+                gruende.append(f"Das Werkzeug {w} aus dem Vertrag fehlt in werkzeuge.")
+        for w in dict.fromkeys(namen):
+            if w not in erwartet:
+                gruende.append(f"Das Werkzeug {w} steht nicht im Vertrag.")
+    bekannt = set(erwartet) | set(namen)  # Folgefehler nur fuer Namen, die sonst nirgends vorkommen
+    # Beispielsaetze je Werkzeug.
+    beispiele = daten.get("beispielsaetze")
+    alle_beispiele: set = set()
+    if not isinstance(beispiele, dict):
+        gruende.append("beispielsaetze muss ein Objekt mit einer Liste je Werkzeug sein.")
+    else:
+        for schluessel in beispiele:
+            if schluessel not in bekannt:
+                gruende.append(f"beispielsaetze nennt {schluessel}, das kein Werkzeug der Datei ist.")
+        for w in erwartet:
+            if w not in beispiele:
+                gruende.append(f"Das Werkzeug {w} hat keine Beispielsätze.")
+                continue
+            fehler, saetze = _saetze_pruefen(beispiele[w], f"Die Beispielsätze von {w}")
+            gruende.extend(fehler)
+            if isinstance(beispiele[w], list):
+                if len(beispiele[w]) < MIN_BEISPIELE:
+                    gruende.append(f"Das Werkzeug {w} braucht mindestens {MIN_BEISPIELE} Beispielsätze "
+                                   f"(es hat {len(beispiele[w])}).")
+                if len(beispiele[w]) > MAX_SAETZE_JE:
+                    gruende.append(f"Das Werkzeug {w} darf höchstens {MAX_SAETZE_JE} Beispielsätze haben.")
+            alle_beispiele.update(_norm(s) for s in saetze)
+    # Gegenbeispiele.
+    gegen = daten.get("gegenbeispiele")
+    fehler, gegen_saetze = _saetze_pruefen(gegen, "Die Gegenbeispiele")
+    gruende.extend(fehler)
+    if isinstance(gegen, list):
+        if len(gegen) < MIN_GEGEN:
+            gruende.append(f"Es braucht mindestens {MIN_GEGEN} Gegenbeispiele (es gibt {len(gegen)}).")
+        for satz in gegen_saetze:
+            if _norm(satz) in alle_beispiele:
+                gruende.append(f"Das Gegenbeispiel „{satz}“ ist zugleich ein Beispielsatz.")
+    # Prueffaelle.
+    faelle = daten.get("prueffaelle")
+    if not isinstance(faelle, list):
+        gruende.append("prueffaelle muss eine Liste sein.")
+    else:
+        je_werkzeug: Dict[str, int] = {}
+        for fall in faelle:
+            satz = fall.get("satz") if isinstance(fall, dict) else None
+            werkzeug = fall.get("werkzeug") if isinstance(fall, dict) else None
+            if not isinstance(satz, str) or not satz.strip() or len(satz) > MAX_SATZ:
+                gruende.append(f"Ein Prüffall braucht einen satz (Text mit 1 bis {MAX_SATZ} Zeichen).")
+                continue
+            if not isinstance(werkzeug, str) or werkzeug not in bekannt:
+                gruende.append(f"Der Prüffall „{satz}“ nennt ein unbekanntes Werkzeug ({werkzeug}).")
+                continue
+            je_werkzeug[werkzeug] = je_werkzeug.get(werkzeug, 0) + 1
+            if _norm(satz) in alle_beispiele:
+                gruende.append(f"Der Prüffall „{satz}“ ist zugleich ein Beispielsatz.")
+        for w in erwartet:
+            if je_werkzeug.get(w, 0) < MIN_PRUEF:
+                gruende.append(f"Das Werkzeug {w} braucht mindestens {MIN_PRUEF} Prüffälle "
+                               f"(es hat {je_werkzeug.get(w, 0)}).")
+    return gruende
+
+
+def agent_lesen(ziel: Path) -> Tuple[Optional[Dict[str, Any]], List[str]]:
+    """Liest ``space.agent.json`` aus dem Zielordner; bei Fehler (None, Gruende)."""
+    datei = Path(ziel) / AGENT_DATEI
+    if not datei.is_file():
+        return None, [f"{AGENT_DATEI} fehlt"]
+    try:
+        daten = json.loads(datei.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None, [f"{AGENT_DATEI} ist kein gültiges JSON"]
+    if not isinstance(daten, dict):
+        return None, ["Die Agenten-Datei ist kein JSON-Objekt"]
+    return daten, []
+
+
+def agent_vorschau(daten: Dict[str, Any], vertrag: Dict[str, Any]) -> Dict[str, Any]:
+    """Was Seite und Ablage von der Agenten-Datei zeigen: Name, Auftrag und die Werkzeuge (Name, schreibt und
+    Beschreibung aus dem Vertrag)."""
+    return {"name": daten.get("name"), "auftrag": daten.get("auftrag"),
+            "werkzeuge": [{"name": w["name"], "schreibt": w["schreibt"], "beschreibung": w["beschreibung"]}
+                          for w in werkzeuge(vertrag)]}
+
+
+def agent_fingerabdruck(ziel: Path) -> Optional[str]:
+    """sha256 (Hex) dessen, was der Mensch bestaetigt: die Bytes von ``space.agent.json`` und von
+    ``space.vertrag.json`` (daher stammen "schreibt" und die Beschreibungen der Werkzeuge). ``None``, wenn die
+    Agenten-Datei fehlt oder nicht lesbar ist; fehlt nur der Vertrag, zaehlt die Agenten-Datei allein."""
+    try:
+        agent = (Path(ziel) / AGENT_DATEI).read_bytes()
+    except OSError:
+        return None
+    try:
+        vertrag: Optional[bytes] = (Path(ziel) / VERTRAG_DATEI).read_bytes()
+    except OSError:
+        vertrag = None
+    if vertrag is None:
+        return hashlib.sha256(agent).hexdigest()
+    summe = hashlib.sha256()
+    for teil in (agent, vertrag):   # mit Laenge davor: die Grenze zwischen den Dateien zaehlt mit
+        summe.update(len(teil).to_bytes(8, "big"))
+        summe.update(teil)
+    return summe.hexdigest()

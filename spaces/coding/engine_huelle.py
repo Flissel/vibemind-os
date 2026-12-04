@@ -395,6 +395,30 @@ def _befoerderbar(ansicht: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         return {"ja": False, "satz": "Der Stand ließ sich nicht prüfen."}
 
 
+def _agent_felder(auftrag: Dict[str, Any], ansicht: Dict[str, Any]) -> Dict[str, Any]:
+    """``agent_vorschau`` und ``agent_fingerabdruck`` fuer einen Space-Auftrag (mit Schalter); None ohne Datei.
+
+    Nie ein Fehler: was sich nicht lesen laesst, ist keine Vorschau. Ein schon berechneter Fingerabdruck bleibt
+    (die Seite bestaetigt dann "ohne Agent" fuer genau diese Fassung, statt am fehlenden Abdruck zu scheitern)."""
+    fingerabdruck: Optional[str] = None
+    try:
+        from spaces.coding import custom_ablage
+        if not custom_ablage.an() or ansicht.get("form") != "space":
+            return {}
+        ziel = Path(str(auftrag.get("zielordner") or ""))
+        fingerabdruck = space_form.agent_fingerabdruck(ziel)
+        vorschau = None
+        if fingerabdruck is not None:
+            agent, _ = space_form.agent_lesen(ziel)
+            vertrag, _ = space_form.vertrag_lesen(ziel)
+            if agent is not None and vertrag is not None:
+                vorschau = space_form.agent_vorschau(agent, vertrag)
+        return {"agent_vorschau": vorschau, "agent_fingerabdruck": fingerabdruck}
+    except Exception as fehler:  # noqa: BLE001 - die Sicht des Auftrags darf daran nie scheitern
+        logger.warning("Agenten-Vorschau nicht lesbar: %s", type(fehler).__name__)
+        return {"agent_vorschau": None, "agent_fingerabdruck": fingerabdruck}
+
+
 def sicht(auftrag: Dict[str, Any]) -> Dict[str, Any]:
     """Was Liste und Stand fuer einen Auftrag der Engine zeigen."""
     if "_stufen" not in auftrag:
@@ -402,6 +426,7 @@ def sicht(auftrag: Dict[str, Any]) -> Dict[str, Any]:
     pakete = auftrag["_pakete"]
     ansicht = _sicht(auftrag, pakete)
     ansicht["befoerderbar"] = _befoerderbar(ansicht)
+    ansicht.update(_agent_felder(auftrag, ansicht))
     return ansicht
 
 

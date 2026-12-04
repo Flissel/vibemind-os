@@ -39,9 +39,9 @@ import time
 import urllib.error
 import urllib.request
 from pathlib import Path
-from typing import Any, Dict, List, NamedTuple, Optional, Tuple
+from typing import Any, Dict, List, NamedTuple, Optional, Sequence, Tuple
 
-from spaces.coding import space_form
+from spaces.coding import space_form, space_mcp
 from spaces.coding.pipeline import FEHLGESCHLAGEN, FERTIG, UNGEPRUEFT
 from spaces.coding import prozess as prozesse
 
@@ -207,6 +207,40 @@ def _abrufen(port: int, weg: str) -> Antwort:
         return Antwort(0, "")
 
 
+def _senden(port: int, weg: str, koerper: Dict[str, Any], zeitgrenze_s: float,
+            gesamtende: Optional[float] = None) -> Antwort:
+    """``POST weg`` mit JSON-Koerper auf der eigenen App; bei Verbindungsfehler oder Zeitueberschreitung ``Antwort(0, "")``.
+
+    ``zeitgrenze_s`` gilt fuer den ganzen Aufruf, nicht je Socket-Vorgang: der Koerper wird in Stuecken gelesen und
+    nach jedem Stueck gegen die Frist des Aufrufs und gegen ``gesamtende`` (``time.monotonic()``) geprueft, damit ein
+    Server, der tropfenweise antwortet, die Zeit nicht dehnt. Die Antwort ist auf ``MAX_ANTWORT + 1`` Bytes begrenzt."""
+    ende = time.monotonic() + zeitgrenze_s
+    if gesamtende is not None:
+        ende = min(ende, gesamtende)
+    if ende - time.monotonic() <= 0:
+        return Antwort(0, "")
+    anfrage = urllib.request.Request(f"http://127.0.0.1:{port}{weg}", data=json.dumps(koerper).encode("utf-8"),
+                                     headers={"Content-Type": "application/json"}, method="POST")
+    try:
+        with _OEFFNER.open(anfrage, timeout=max(0.1, ende - time.monotonic())) as antwort:  # noqa: S310
+            teile: List[bytes] = []
+            gelesen = 0
+            while gelesen <= MAX_ANTWORT:
+                if time.monotonic() >= ende:
+                    return Antwort(0, "")
+                stueck = antwort.read1(min(4096, MAX_ANTWORT + 1 - gelesen))   # kehrt mit dem ersten Stueck zurueck
+                if not stueck:
+                    break
+                teile.append(stueck)
+                gelesen += len(stueck)
+            return Antwort(int(antwort.status), str(antwort.headers.get("Content-Type") or ""),
+                           str(antwort.headers.get("Content-Encoding") or ""), b"".join(teile))
+    except urllib.error.HTTPError as fehler:
+        return Antwort(int(fehler.code), "")
+    except Exception:  # noqa: BLE001 - keine Verbindung, Zeitueberschreitung, abgebrochene Antwort
+        return Antwort(0, "")
+
+
 def json_tiefe(wert: Any) -> int:
     """Verschachtelungstiefe eines geparsten JSON-Werts: ein Wert ohne Liste und Objekt hat Tiefe 0, eine
     flache Liste oder ein flaches Objekt Tiefe 1. Ohne Rekursion, damit auch tiefe Werte nichts sprengen."""
@@ -265,8 +299,11 @@ def api_antwort_pruefen(weg: str, antwort: Antwort) -> List[str]:
 
 
 def app_abfragen(ziel: Path, wege: List[str], server: str = "src/server.js",
-                 zeitgrenze_s: float = 20) -> Tuple[Optional[str], Dict[str, Antwort]]:
+                 zeitgrenze_s: float = 20,
+                 mcp: Sequence[Dict[str, Any]] = ()) -> Tuple[Optional[str], Dict[str, Antwort]]:
     """Startet die App einmal mit eigenem Port, wartet auf ``GET /health`` 200 und ruft dann jeden Weg ab.
+    Danach geht je Koerper in ``mcp`` ein ``POST /mcp`` hinaus (Zeitgrenze 20 s je Aufruf); die Antworten liegen
+    unter ``"mcp:0"``, ``"mcp:1"``, ...
 
     Liefert ``(Grund oder None, {weg: Antwort})``; ``Antwort`` ist ein Tupel (status, content_type, ...), bei einem
     Grund ist die Antwort leer.
@@ -294,7 +331,17 @@ def app_abfragen(ziel: Path, wege: List[str], server: str = "src/server.js",
                 try:
                     with _OEFFNER.open(f"http://127.0.0.1:{port}/health", timeout=2) as antwort:  # noqa: S310
                         if antwort.status == 200:
-                            return None, {weg: _abrufen(port, weg) for weg in wege}
+                            ergebnis = {weg: _abrufen(port, weg) for weg in wege}
+                            # Frist fuer die ganze MCP-Phase: 20 s je Aufruf, hoechstens fuer drei Aufrufe zusammen (also
+                            # nie mehr als 60 s); nach der ersten Zeitueberschreitung entfallen die uebrigen Aufrufe.
+                            gesamtende = time.monotonic() + space_mcp.ZEITGRENZE_S * min(len(mcp), 3)
+                            haengt = False
+                            for i, koerper in enumerate(mcp):
+                                antwort_mcp = Antwort(0, "") if haengt else _senden(
+                                    port, space_form.MCP_WEG, koerper, space_mcp.ZEITGRENZE_S, gesamtende)
+                                haengt = haengt or antwort_mcp.status == 0
+                                ergebnis[f"mcp:{i}"] = antwort_mcp
+                            return None, ergebnis
                         letzter = f"Status {antwort.status}"
                 except Exception as fehler:  # noqa: BLE001 - noch nicht bereit
                     letzter = str(fehler)[:120]
@@ -396,11 +443,19 @@ def space_form_pruefen(ziel: Path, kennung: str) -> Tuple[str, List[str]]:
     vertrag, gruende = space_form.vertrag_lesen(ziel)
     if vertrag is None:
         return "rot", gruende
-    gruende = space_form.vertrag_pruefen(vertrag, kennung) + space_form.seite_pruefen(ziel)
+    vertrag_gruende = space_form.vertrag_pruefen(vertrag, kennung)
+    gruende = vertrag_gruende + space_form.seite_pruefen(ziel)
+    agent, agent_gruende = space_form.agent_lesen(ziel)
+    if agent is None:
+        gruende += agent_gruende
+    elif not vertrag_gruende:   # die Agenten-Datei laesst sich nur gegen einen gueltigen Vertrag pruefen
+        gruende += space_form.agent_pruefen(agent, vertrag)
     if gruende:
         return "rot", gruende
     wege = ["/"] + space_form.lesende_wege(vertrag)
-    grund, antworten = app_abfragen(ziel, wege)
+    werkzeuge = space_form.werkzeuge(vertrag)
+    koerper = space_mcp.anfragen(werkzeuge)
+    grund, antworten = app_abfragen(ziel, wege, mcp=koerper)
     if grund:
         return "rot", [grund]
     for weg in wege:
@@ -411,6 +466,8 @@ def space_form_pruefen(ziel: Path, kennung: str) -> Tuple[str, List[str]]:
                                "erwartet 200 mit text/html")
         else:
             gruende.extend(api_antwort_pruefen(weg, antwort))
+    gruende.extend(space_mcp.antworten_pruefen(
+        werkzeuge, [antworten.get(f"mcp:{i}", Antwort(0, "")) for i in range(len(koerper))]))
     return ("rot", gruende) if gruende else ("gruen", [])
 
 

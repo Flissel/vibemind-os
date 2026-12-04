@@ -7,7 +7,10 @@ Eintraege des Dienstes, ``app`` die Liste fuer die Huelle (``fuer_app``: nur lau
 ``vertrag``, in der Form, die ``brain/the_brain/core/custom_spaces.pruefen`` liest). Ein Eintrag
 hat ``kennung``, ``titel``, ``auftrag``, ``port``, ``url``, ``marke``, ``zustand``, ``satz``, ``zeit``,
 ``vertrag`` (die geprueften Capabilities des Space, solange sie gueltig waren und er ``laeuft``; sonst fehlt
-das Feld: ``setzen`` entfernt es bei jedem Eintrag, der nicht ``laeuft``),
+das Feld: ``setzen`` entfernt es bei jedem Eintrag, der nicht ``laeuft``; ebenso ``agent``, der Agent-Teil fuer
+das Gehirn mit Werkzeugen, Beispielsaetzen, Gegenbeispielen und Prueffaellen, und ``gehirn_stand``; dazu
+``anbindung``, das Ergebnis von OpenFang, das auch ohne ``laeuft`` bleibt; ein Geheimnis-Schluessel in diesen drei Feldern, auch
+verschachtelt, lehnt ``setzen`` mit ``ValueError`` ab),
 ``neue_fassung`` (``wird_befoerdert`` oder ``wird_gestartet``, solange eine neue Fassung eines laufenden
 Space in Arbeit ist; sonst leer) und ``aufraeumen_offen`` (True, solange ein Container noch stehen kann,
 obwohl der Eintrag nicht ``laeuft``). Ein Geheimnis steht nie in der Datei; ``setzen`` lehnt Feldnamen mit
@@ -196,9 +199,54 @@ def _basis(e: Dict[str, Any]) -> Optional[str]:
     return f"http://{host}:{port}"
 
 
+def _geheimnis_im_baum(wert: Any) -> bool:
+    """True, wenn irgendwo in verschachtelten Dicts ein Schluessel einen Teil aus ``GEHEIMNIS_FELDER`` enthaelt."""
+    if isinstance(wert, dict):
+        return any((isinstance(k, str) and any(t in k.lower() for t in GEHEIMNIS_FELDER)) or _geheimnis_im_baum(v)
+                   for k, v in wert.items())
+    if isinstance(wert, list):
+        return any(_geheimnis_im_baum(v) for v in wert)
+    return False
+
+
+def _agent_geheimnis(wert: Any) -> bool:
+    """Wie ``_geheimnis_im_baum``, nur die Woerter (Schluessel) von ``beispielsaetze`` zaehlen nicht: das sind
+    Werkzeugnamen des Space, keine Feldnamen des Moduls."""
+    if isinstance(wert, dict) and isinstance(wert.get("beispielsaetze"), dict):
+        wert = {k: v for k, v in wert.items() if k != "beispielsaetze"}
+    return _geheimnis_im_baum(wert)
+
+
+def _text_liste(wert: Any) -> bool:
+    return isinstance(wert, list) and all(isinstance(t, str) for t in wert)
+
+
+def _agent_teil(e: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """Der Agent-Teil eines Eintrags fuer das Gehirn, oder ``None`` bei fehlenden oder ungueltigen Angaben."""
+    agent = e.get("agent")
+    if not isinstance(agent, dict) or _agent_geheimnis(agent):
+        return None
+    werkzeuge, beispiele = agent.get("werkzeuge"), agent.get("beispielsaetze")
+    gegen, faelle = agent.get("gegenbeispiele"), agent.get("prueffaelle")
+    if (not all(isinstance(agent.get(k), str) for k in ("name", "agent_name", "agent_id"))
+            or not isinstance(werkzeuge, list) or not all(isinstance(w, dict) for w in werkzeuge)
+            or not isinstance(beispiele, dict)
+            or not all(isinstance(k, str) and _text_liste(v) for k, v in beispiele.items())
+            or not _text_liste(gegen) or not isinstance(faelle, list)
+            or not all(isinstance(f, dict) and isinstance(f.get("satz"), str) and isinstance(f.get("werkzeug"), str)
+                       for f in faelle)):
+        return None
+    return {"agent": {"name": agent["name"], "agent_name": agent["agent_name"], "agent_id": agent["agent_id"],
+                      "werkzeuge": [dict(w) for w in werkzeuge]},
+            "beispielsaetze": {k: list(v) for k, v in beispiele.items()},
+            "gegenbeispiele": list(gegen), "prueffaelle": [dict(f) for f in faelle]}
+
+
 def fuer_gehirn(eintraege: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """Liste fuer das Gehirn: nur laufende Eintraege mit gueltiger Kennung, Adresse, Platz und Vertragsliste,
-    hoechstens ``GEHIRN_MAX``. Je Eintrag nur Kennung, id, prefix, basis und capabilities."""
+    hoechstens ``GEHIRN_MAX``. Je Eintrag Kennung, id, prefix, basis und capabilities; dazu ``agent``,
+    ``beispielsaetze``, ``gegenbeispiele`` und ``prueffaelle``, wenn der Eintrag einen gueltigen ``agent`` hat
+    (sonst fehlt dieser Teil, der Eintrag bleibt)."""
     liste: List[Dict[str, Any]] = []
     for e in eintraege:
         kennung = e.get("kennung")
@@ -212,6 +260,9 @@ def fuer_gehirn(eintraege: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
             continue
         liste.append({"kennung": kennung, "id": "custom." + kennung, "prefix": "custom." + kennung + ".",
                       "basis": basis, "capabilities": [dict(c) for c in vertrag if isinstance(c, dict)]})
+        teil = _agent_teil(e)
+        if teil is not None:
+            liste[-1].update(teil)
         if len(liste) >= GEHIRN_MAX:
             break
     return liste
@@ -228,12 +279,17 @@ def _fremde_schluessel(pfad: Path) -> Dict[str, Any]:
     return {k: v for k, v in roh.items() if k not in EIGENE_SCHLUESSEL}
 
 
-def _schreiben(eintraege: List[Dict[str, Any]]) -> None:
-    pfad = datei()
+def _text(pfad: Path, eintraege: List[Dict[str, Any]]) -> str:
+    """Der Inhalt der Datei fuer ``eintraege`` (mit den fremden Schluesseln der obersten Ebene)."""
     inhalt = _fremde_schluessel(pfad)
     inhalt.update({"version": VERSION, "spaces": eintraege, "app": fuer_app(eintraege),
                    "gehirn": fuer_gehirn(eintraege)})
-    text = json.dumps(inhalt, ensure_ascii=False, separators=(",", ":"))
+    return json.dumps(inhalt, ensure_ascii=False, separators=(",", ":"))
+
+
+def _schreiben(eintraege: List[Dict[str, Any]]) -> None:
+    pfad = datei()
+    text = _text(pfad, eintraege)
     if len(text.encode("utf-8")) > MAX_BYTES:
         raise ValueError("Die Liste der eigenen Spaces ist zu groß.")
     pfad.parent.mkdir(parents=True, exist_ok=True)
@@ -318,6 +374,10 @@ def setzen(kennung: str, **felder: Any) -> Dict[str, Any]:
     for name in felder:
         if any(teil in name.lower() for teil in GEHEIMNIS_FELDER):
             raise ValueError("Ein Geheimnis gehoert nicht in die Zusatzdatei (Feld %r)." % name)
+    # Auch verschachtelte Schluessel dieser Felder: ein Geheimnis wird abgelehnt.
+    for name in ("agent", "anbindung", "gehirn_stand"):
+        if _agent_geheimnis(felder.get(name)):
+            raise ValueError("Ein Geheimnis gehoert nicht in die Zusatzdatei (Feld %r)." % name)
     _url_ohne_zugangsdaten(felder.get("url"))
     zustand = felder.get("zustand")
     if zustand is not None and zustand not in ZUSTAENDE:
@@ -334,13 +394,35 @@ def setzen(kennung: str, **felder: Any) -> Dict[str, Any]:
         vorhanden.update(felder)
         if "vertrag" in felder and felder["vertrag"] is None:
             vorhanden.pop("vertrag", None)     # ungueltig oder fehlend: kein Feld, auch kein altes
+        if "agent" in felder and felder["agent"] is None:
+            vorhanden.pop("agent", None)       # ohne Agent: kein Feld, auch kein altes
+        if "gehirn_stand" in felder and felder["gehirn_stand"] is None:
+            vorhanden.pop("gehirn_stand", None)
         for e in eintraege:
             if e.get("zustand") != "laeuft":
                 # Ein Vertrag gilt nur fuer einen laufenden Space; ein alter frisst sonst das Budget der Datei.
                 e.pop("vertrag", None)
+                e.pop("agent", None)   # gleiche Regel: der Agent-Teil gilt nur fuer einen laufenden Space
+                e.pop("gehirn_stand", None)   # ebenso der Stand des Gehirns; ``anbindung`` bleibt (OpenFang)
         _gescheiterte_kappen(eintraege, kennung)
         _schreiben(eintraege)
         return dict(vorhanden)
+
+
+def passt(kennung: str, **felder: Any) -> bool:
+    """Bliebe die Datei mit diesen Feldern im Eintrag ``kennung`` unter ``MAX_BYTES``? Schreibt nichts; eine
+    nicht lesbare Datei gilt als passend (``setzen`` sagt dann selbst, was nicht geht)."""
+    try:
+        with _sperre:
+            eintraege = _lesen_roh() or []
+            vorhanden = next((e for e in eintraege if e.get("kennung") == kennung), None)
+            if vorhanden is None:
+                vorhanden = {"kennung": kennung}
+                eintraege.append(vorhanden)
+            vorhanden.update({k: v for k, v in felder.items() if v is not None})
+            return len(_text(datei(), eintraege).encode("utf-8")) <= MAX_BYTES
+    except (OSError, ValueError, TypeError):
+        return True
 
 
 def loeschen(kennung: str) -> bool:
