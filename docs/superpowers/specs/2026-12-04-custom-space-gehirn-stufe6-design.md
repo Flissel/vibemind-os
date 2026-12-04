@@ -7,7 +7,7 @@ Beispiel-Space in diesem Text: „Reisekasse“ (`reisekasse`), erfunden.
 
 ## Warum
 
-Felix will einen beförderten Space im App-Chat mit normalen Sätzen benutzen: „Trag 12 Euro fürs Taxi ein“, und der
+Betreiber will einen beförderten Space im App-Chat mit normalen Sätzen benutzen: „Trag 12 Euro fürs Taxi ein“, und der
 Eintrag landet im Space. Heute (Stufe 5) geht das nur mit genauen Namen (`custom.reisekasse.eintragen {…}`), und das
 Gehirn ruft die Schnittstelle des Space selbst auf. Stufe 6 ersetzt das: Das Gehirn erkennt den Satz, fragt den
 eigenen Agenten des Space in OpenFang, welches Werkzeug mit welchen Angaben nötig ist, ruft das Werkzeug über
@@ -26,10 +26,10 @@ OpenFang auf und lässt den Agenten die Antwort formulieren. Das Gehirn spricht 
 ## Nicht-Ziele
 
 - Keine Änderung an den Routing-Köpfen (`SpaceRoutingHead`, `EventRoutingHead`) und an der Registry.
-- Kein Sprachweg; keine Rückfrage mit Gesprächszustand (eine Rückfrage des Agenten beantwortet Felix mit einem
+- Kein Sprachweg; keine Rückfrage mit Gesprächszustand (eine Rückfrage des Agenten beantwortet Betreiber mit einem
   neuen, vollständigen Satz).
 - Die Weiche bleibt für die eingebauten Bereiche im Schattenbetrieb; nur für Custom Spaces entscheidet sie.
-- Kein Ende-zu-Ende-Lauf mit echtem Werkzeugaufruf ohne Felix' Ja.
+- Kein Ende-zu-Ende-Lauf mit echtem Werkzeugaufruf ohne Betreiber-Ja.
 
 ## Anti-Ziele (Fehlschlag, auch wenn es läuft)
 
@@ -52,7 +52,7 @@ OpenFang auf und lässt den Agenten die Antwort formulieren. Das Gehirn spricht 
 
 ## Wege, die erwogen wurden
 
-- **A: Die Weiche erkennt (gewählt von Felix, 2026-12-04).** Eine feste Stufe im Chat-Weg vergleicht den Satz mit
+- **A: Die Weiche erkennt (gewählt von Betreiber, 2026-12-04).** Eine feste Stufe im Chat-Weg vergleicht den Satz mit
   allen Beispielsätzen: denen der eingebauten Bereiche (`data/faehigkeitskarten.yaml`, rund 200 Sätze) und denen
   der Custom Spaces. Ein Custom Space bekommt den Satz nur, wenn er über Schwelle und Abstand klar vorne liegt.
   Die Prüffälle laufen durch genau diesen Vergleich. „Trainieren“ heißt hier: die Beispielsätze einbetten und in
@@ -72,7 +72,7 @@ auch den Agent-Teil und hält ihn als eigenen, unveränderlichen Datensatz:
 
 - `werkzeuge`: je Werkzeug `name` (muss eine Fähigkeit desselben Space sein, `schreibt` gleich deren `writes`,
   `parameter` gleich deren Parametern), `beschreibung` (höchstens 200 Zeichen, ohne Steuerzeichen; die kurze
-  Beschreibung, die Felix beim Befördern bestätigt hat) und `voller_name`, der genau
+  Beschreibung, die Betreiber beim Befördern bestätigt hat) und `voller_name`, der genau
   `mcp_custom_<kennung>_<name>` sein muss (klein, `-` zu `_`, wie `openfang_anbindung.voller_name`).
 - `agent_name` muss genau `space-<kennung>` sein (Unterstrich bleibt, wie `openfang_anbindung.agent_name`).
   `agent_id` aus der Datei wird **nie** benutzt; das Gehirn schlägt die Kennnummer bei jedem Aufruf über
@@ -159,7 +159,7 @@ Ideen-Abkürzung, Fähigkeits-Abkürzung und Planer.
    Vorspann `NEUANFANG` (die Sitzung des Agenten ist geteilt). Der Text ist fest bis auf drei Datenblöcke: die
    Werkzeugliste (Name, Beschreibung, Parameter mit Typ und Pflicht, „schreibt“) aus der geprüften Datei, den Satz
    und das Werkzeug, das die Weiche vorschlägt. Verlangt wird genau ein JSON-Objekt:
-   `{"werkzeug": "<name>", "angaben": {…}}` oder `{"rueckfrage": "<Frage an Felix>"}`. Zeitgrenze 45 s.
+   `{"werkzeug": "<name>", "angaben": {…}}` oder `{"rueckfrage": "<Frage an Betreiber>"}`. Zeitgrenze 45 s.
    Beide Agent-Aufrufe laufen über den Datenstrom (`/message/stream`) mit Abbruch bei Werkzeugaufruf
    (`OpenFangExecutor.nur_text`, `abbruch_bei_werkzeug=True`). Meldet der Strom `tool_use` oder `tool_result`,
    bricht das Gehirn ab, verwendet nichts davon und antwortet fest: „Der Agent von <Kennung> hat versucht, selbst
@@ -167,7 +167,7 @@ Ideen-Abkürzung, Fähigkeits-Abkürzung und Planer.
    als Warnung (nur Kennung und Werkzeugname) geloggt.
 4. **Prüfen**: Werkzeug muss eines des Space sein; Angaben werden wie in Stufe 5 gegen die Parameter geprüft
    (Pflicht, Typ, keine unbekannten Namen, Grenzen für Pfadwerte). Eine Rückfrage geht gekürzt (300 Zeichen) als
-   „Rückfrage von <Space-Titel aus dem Gehirn, sonst Kennung>: …“ an Felix, ohne Werkzeugaufruf. Alles andere:
+   „Rückfrage von <Space-Titel aus dem Gehirn, sonst Kennung>: …“ an Betreiber, ohne Werkzeugaufruf. Alles andere:
    fester Satz „Der Agent von <Kennung> hat keinen gültigen Aufruf geliefert. Es wurde nichts ausgeführt.“
 5. **Aufrufen**: `RuntimeAuthorityClient.prepare_invocation` (Zulassung und Kostenreservierung wie bei jedem
    MCP-Aufruf; `space_id` = `custom.<kennung>`, Herkunft „getippt“), dann ein `tools/call` an
@@ -206,7 +206,7 @@ Kosten: zwei Agent-Aufrufe je Satz, keiner bei einer Rückfrage-freien Ablehnung
 - Kein Neustart von OpenFang durch das Gehirn. Die einmaligen Schritte des Coding-Teils (Vorlagen-Ordner,
   `[model]`-Datei, 8163 mit `CODING_GEHIRN_URL`) bleiben dort.
 - Ein schon beförderter Space wird erst frei, wenn der Coding-Dienst `aufnehmen` schickt (erneut befördern).
-- Die `[model]`-Datei der Space-Agenten muss auf den Abo-Wrapper mit `--safe-mode` zeigen (siehe „Von Felix
+- Die `[model]`-Datei der Space-Agenten muss auf den Abo-Wrapper mit `--safe-mode` zeigen (siehe „Von Betreiber
   entschieden“).
 
 ## Dem Bauer überlassen
@@ -215,7 +215,7 @@ Kosten: zwei Agent-Aufrufe je Satz, keiner bei einer Rückfrage-freien Ablehnung
 - Ob die Prüfung der Angaben aus Stufe 5 übernommen oder geteilt wird.
 - Aufteilung der Tests auf Dateien.
 
-## Von Felix entschieden
+## Von Betreiber entschieden
 
 - 2026-12-04: Erkennen über die Weiche (Weg A), nicht über die Routing-Köpfe.
 - 2026-12-04 („Abo-Modell reicht“): Das Gehirn spricht mit dem Agenten `space-<kennung>` selbst, kein zweiter,

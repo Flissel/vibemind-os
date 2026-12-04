@@ -196,7 +196,7 @@ Ein beförderter Space bekommt einen eigenen Agenten (`space-<kennung>`) in Open
 | `CODING_SPACE_AGENT_MODELL` | Pfad zu einer TOML-Datei mit nur einer Tabelle `[model]`, ohne Schlüsselzeilen |
 | `CODING_GEHIRN_URL` | Adresse des Gehirns (nur lokal) |
 
-### Einmalig bei der Koordination (je mit Felix' Ja)
+### Einmalig bei der Koordination (je mit Betreiber-Ja)
 
 1. Den Vorlagen-Ordner in `[extensions] template_dirs` von OpenFang eintragen, dann OpenFang ein Mal neu starten.
 2. Die `[model]`-Datei anlegen.

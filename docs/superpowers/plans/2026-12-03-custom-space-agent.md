@@ -23,11 +23,11 @@
 - Conventional commits, Ende `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`; kein Push, nie `--no-verify`, nie bares `git stash`.
 - Grenzen aus dem Entwurf: Antwort eines Werkzeugs höchstens 64 KB, Zeitgrenze je Aufruf 20 s; je Werkzeug ≥5 Beispielsätze, ≥5 Gegenbeispiele, ≥2 Prüffälle je Werkzeug.
 - Werkzeugname = `<wort>` der Capability `custom.<kennung>.<wort>`; voller OpenFang-Name `mcp_custom_<kennung>_<wort>`; Integration `custom-<kennung>` (Bindestriche in der Kennung gibt es nicht, `_` bleibt).
-- Agentenname `space-<kennung>`; Felix bestätigt die Agenten-Beschreibung mit dem Klick auf Befördern.
+- Agentenname `space-<kennung>`; Betreiber bestätigt die Agenten-Beschreibung mit dem Klick auf Befördern.
 
 ## Review Focus
 
-- Die Agenten-Datei ändert sich zwischen Anzeige und Klick (neuer Lauf, Nachholen): befördert werden darf nur die Fassung, die Felix gesehen hat → 409 mit Satz (Task 7).
+- Die Agenten-Datei ändert sich zwischen Anzeige und Klick (neuer Lauf, Nachholen): befördert werden darf nur die Fassung, die Betreiber gesehen hat → 409 mit Satz (Task 7).
 - OpenFang ist beim Befördern nicht erreichbar oder lehnt ab: der Space läuft trotzdem, Eintrag sagt „OpenFang: nicht angebunden“ mit Grund; Entfernen räumt nur, was angelegt wurde (Task 6).
 - Eine neue Fassung mit anderen Werkzeugen: der alte Agent wird ersetzt, nicht doppelt angelegt; Integration wird neu verbunden (Task 6).
 - Prüffälle sind wörtlich gleich Beispielsätzen (Evaluierung wäre geschönt) → Prüfer rot (Task 1).
@@ -216,7 +216,7 @@ Abweichung vom Entwurf (meine Wahl): Die Abnahme ruft nur lesende Werkzeuge auf;
 **Files:**
 - Modify: `spaces/coding/BETRIEB.md` (Abschnitt „Stufe 6: Agent und MCP“)
 
-- [ ] **Step 1: BETRIEB.md ergänzen** - Umgebungsnamen (`OPENFANG_URL`, `OPENFANG_API_KEY`, `CODING_OPENFANG_VORLAGEN`, `CODING_SPACE_AGENT_MODELL`, `CODING_GEHIRN_URL`), nur Namen; einmalige Schritte der Koordination: Vorlagen-Ordner in `[extensions] template_dirs` eintragen + ein OpenFang-Neustart (Felix' Ja), `[model]`-Datei anlegen, 8163 mit den Namen neu starten; Ablauf beim Befördern/Entfernen; was „OpenFang: nicht angebunden“ und „Gehirn: nicht frei“ bedeuten.
+- [ ] **Step 1: BETRIEB.md ergänzen** - Umgebungsnamen (`OPENFANG_URL`, `OPENFANG_API_KEY`, `CODING_OPENFANG_VORLAGEN`, `CODING_SPACE_AGENT_MODELL`, `CODING_GEHIRN_URL`), nur Namen; einmalige Schritte der Koordination: Vorlagen-Ordner in `[extensions] template_dirs` eintragen + ein OpenFang-Neustart (Betreiber-Ja), `[model]`-Datei anlegen, 8163 mit den Namen neu starten; Ablauf beim Befördern/Entfernen; was „OpenFang: nicht angebunden“ und „Gehirn: nicht frei“ bedeuten.
 - [ ] **Step 2: Alle berührten Testdateien einzeln laufen lassen** (`test_space_form`, `test_engine_aufgaben`, `test_space_mcp`, `test_abnahme`, `test_openfang_anbindung`, `test_gehirn_anbindung`, `test_custom_ablage`, `test_custom_space`, `test_dienst`), je mit RAM-Prüfung davor. Erwartet: alle PASS.
 - [ ] **Step 3: Commit** `docs(coding): Betrieb von Stufe 6 (Agent und MCP)`
 
@@ -225,4 +225,4 @@ Abweichung vom Entwurf (meine Wahl): Die Abnahme ruft nur lesende Werkzeuge auf;
 - Koordination: Merge, Vorlagen-Ordner + OpenFang-Neustart, `[model]`-Datei, 8163-Neustart mit den Umgebungsnamen.
 - Gehirn-Sitzung: eigener Plan (Aufnahme zur Laufzeit, `/api/cortex/custom/aufnehmen|entfernen` genau wie in Task 5, Chat-Ablauf über den Agenten, Stufe-5-Direktweg abschalten).
 - Hülle-Sitzung: eigener Plan (keine Kugel über der Custom-Space-Seite).
-- Neuer Bau von „Belege und Kosten“ mit WERKZEUGE (Abo-Lauf, nur mit Felix' Zahl), dann Befördern und Abnahme live.
+- Neuer Bau von „Belege und Kosten“ mit WERKZEUGE (Abo-Lauf, nur mit Betreiber-Zahl), dann Befördern und Abnahme live.

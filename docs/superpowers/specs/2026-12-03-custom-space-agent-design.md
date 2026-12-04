@@ -6,13 +6,13 @@ Baut auf dem Custom-Space-Entwurf vom 2026-12-01 auf (Stufen 1-5; Zweig `cc/spac
 
 ## Warum
 
-Felix will einen gebauten Space per Chat (und später Sprache) benutzen. Heute (Stufe 5) ruft das Gehirn die
-Schnittstelle des Space **direkt** auf, nur mit genauen Ereignisnamen, ohne Agent und ohne Modell. Das will Felix
+Betreiber will einen gebauten Space per Chat (und später Sprache) benutzen. Heute (Stufe 5) ruft das Gehirn die
+Schnittstelle des Space **direkt** auf, nur mit genauen Ereignisnamen, ohne Agent und ohne Modell. Das will Betreiber
 nicht: Ein Space soll wie die übrigen Spaces **über OpenFang** laufen, mit **MCP-Werkzeugen** und einem **eigenen
 Agenten**. Und das soll nicht von Hand nachgerüstet werden, sondern **Teil der Pipeline** sein, die aus einem
 Auftrag einen Space macht.
 
-Felix, 2026-12-03 (sinngemäß): Die MCP-Werkzeuge und der Agent werden als letzte Aufgabe in der Coding Engine
+Betreiber, 2026-12-03 (sinngemäß): Die MCP-Werkzeuge und der Agent werden als letzte Aufgabe in der Coding Engine
 mitgebaut, wenn ein Auftrag zum Space wird. Danach wird das Gehirn mit den neuen Fähigkeiten trainiert und
 evaluiert, dass die Anfragen dort ankommen. Dazu gehören das Ausrollen und dass die App den Space richtig anzeigt.
 
@@ -21,13 +21,13 @@ evaluiert, dass die Anfragen dort ankommen. Dazu gehören das Ausrollen und dass
 1. **Bauen** (Engine, Form `space`): App, Seite, Vertrag wie heute, **plus als letzte Aufgabe** ein eigener
    MCP-Server des Space und eine Agenten-Beschreibung samt Beispielsätzen und Prüffällen.
 2. **Prüfen**: Abnahme und App-Test wie heute, **plus** Prüfung des MCP-Servers gegen den Vertrag.
-3. **Befördern** (Knopf, Felix' Ja): Gitea, Abbild, Container wie heute, **plus** MCP-Server läuft mit,
+3. **Befördern** (Knopf, Betreiber-Ja): Gitea, Abbild, Container wie heute, **plus** MCP-Server läuft mit,
    Agent entsteht in OpenFang, das Gehirn kennt den Space als Ziel seines Agenten.
 4. **Trainieren**: Das Gehirn lernt aus den Beispielsätzen, Anfragen an diesen Space zu erkennen.
 5. **Evaluieren**: Die Prüffälle müssen beim Agenten des Space ankommen; das Ergebnis steht auf der Seite.
 6. **Anzeigen**: Die App zeigt den Space lesbar und ohne Überdeckung.
 
-Fertig heißt: Felix tippt im App-Chat „Erfasse einen Beleg …“, die Anfrage geht über das Gehirn an den Agenten
+Fertig heißt: Betreiber tippt im App-Chat „Erfasse einen Beleg …“, die Anfrage geht über das Gehirn an den Agenten
 von „Belege und Kosten“ in OpenFang, von dort über dessen MCP-Werkzeug an die App, der Beleg liegt in der
 Datenbank des Space, und die Antwort kommt im Chat an. Das Gehirn spricht die App dabei nie selbst an.
 
@@ -43,14 +43,14 @@ Datenbank des Space, und die Antwort kommt im Chat an. Das Gehirn spricht die Ap
 - Das Gehirn oder ein Agent kann über einen Space mehr tun, als dessen Vertrag erlaubt.
 - Erzeugter Text (Beschreibung, Antworten des Space) gelangt ungeprüft als Anweisung in einen Prompt.
 - Jeder neue Space verlangt einen Neustart von OpenFang oder Handarbeit in Config-Dateien.
-- Eine schreibende Anfrage (Beleg erfassen) läuft ohne getippten Satz von Felix.
+- Eine schreibende Anfrage (Beleg erfassen) läuft ohne getippten Satz von Betreiber.
 
 ## Rahmen
 
 - OpenFang läuft am PC (127.0.0.1:4200), Custom Spaces auf der VM (Tailnet-Adresse, Plätze 6201-6203).
-- Neustarts von Gehirn, OpenFang und App macht nur die Koordination mit Felix' Ja.
+- Neustarts von Gehirn, OpenFang und App macht nur die Koordination mit Betreiber-Ja.
 - Öffentliches Repo: keine echten Namen, Adressen, Schlüssel.
-- Abo-Aufrufe nur mit Felix' Zahl; Tests laufen ohne Netz und ohne Abo.
+- Abo-Aufrufe nur mit Betreiber-Zahl; Tests laufen ohne Netz und ohne Abo.
 - Höchstens 3 Custom Spaces gleichzeitig (wie heute).
 
 ## Was es heute gibt
@@ -81,7 +81,7 @@ Datenbank des Space, und die Antwort kommt im Chat an. Das Gehirn spricht die Ap
 **Wie entstehen die MCP-Werkzeuge?**
 - A: Die Engine liefert nur eine Beschreibung der Werkzeuge; ein fester, gemeinsamer MCP-Server macht daraus
   Aufrufe der Schnittstelle. Einheitlich und sicher, aber jedes Werkzeug ist genau ein Aufruf der Schnittstelle.
-- **B (gewählt von Felix, 2026-12-03): Jeder Space bringt seinen eigenen MCP-Server mit**, den die Engine als
+- **B (gewählt von Betreiber, 2026-12-03): Jeder Space bringt seinen eigenen MCP-Server mit**, den die Engine als
   letzte Aufgabe baut. Damit kann ein komplexer Space Werkzeuge haben, die mehr sind als ein einzelner Aufruf
   (mehrere Schritte, eigene Logik). Preis: erzeugter Code zwischen OpenFang und App; darum strengere Prüfung
   und Grenzen (unten).
@@ -115,9 +115,9 @@ Für Aufträge der Form `space` kommt nach VERTRAG und vor TEST eine Aufgabe daz
   über deren eigene Schnittstelle auf `127.0.0.1` auf. Kein Zugriff auf Datenbank-Zugangsdaten außer über die
   App, kein Netz nach außen.
 - `space.agent.json` - die Agenten-Beschreibung:
-  - `name` (Anzeigename), `auftrag` (zwei, drei Sätze, was der Agent für Felix tut),
+  - `name` (Anzeigename), `auftrag` (zwei, drei Sätze, was der Agent für Betreiber tut),
   - `werkzeuge`: Liste der Werkzeugnamen, die der Agent nutzen darf (nur eigene),
-  - `beispielsaetze`: je Werkzeug mindestens 5 deutsche Sätze, wie Felix es sagen würde,
+  - `beispielsaetze`: je Werkzeug mindestens 5 deutsche Sätze, wie Betreiber es sagen würde,
   - `gegenbeispiele`: mindestens 5 Sätze, die **nicht** zu diesem Space gehören,
   - `prueffaelle`: Satz → erwartetes Werkzeug (für die Evaluierung; mindestens 2 je Werkzeug).
 - Werkzeuge: Jede Fähigkeit des Vertrags ist mindestens ein Werkzeug mit gleichem Namen und gleichen Parametern.
@@ -158,7 +158,7 @@ Erst wenn das grün ist, ist der Auftrag beförderbar.
    nicht sein Name; das Gehirn schlägt sie nach wie `McpExecutor` heute.
 5. Das Gehirn nimmt den Space als Ziel seines Agenten auf, **zur Laufzeit** (siehe 5. Training).
 6. Training und Evaluierung (unten).
-Vor dem Befördern zeigt die Seite Felix die Agenten-Beschreibung (Name, Auftrag, Werkzeuge mit „schreibt“),
+Vor dem Befördern zeigt die Seite Betreiber die Agenten-Beschreibung (Name, Auftrag, Werkzeuge mit „schreibt“),
 er bestätigt sie mit dem Befördern. Erzeugter Text kommt nur so in einen Prompt.
 
 „Space entfernen“ nimmt alles in umgekehrter Reihenfolge zurück (Gehirn-Ziel, Agent, OpenFang-Integration,
@@ -168,14 +168,14 @@ Container). Die Daten bleiben wie heute.
 
 - Erkennen: Das Gehirn ordnet einen Satz einem Custom Space zu (gelernt aus den Beispielsätzen).
 - Fragen: Es fragt den Agenten `space-<id>` über OpenFang, welcher Aufruf nötig ist (Antwort als JSON:
-  Werkzeug und Parameter, oder „nachfragen“ mit einer Rückfrage an Felix). Weil der Agent mit `--safe-mode`
+  Werkzeug und Parameter, oder „nachfragen“ mit einer Rückfrage an Betreiber). Weil der Agent mit `--safe-mode`
   die Werkzeugschemata nicht selbst sieht, gibt das Gehirn ihm die Werkzeugliste mit (Name, Zweck, Parameter,
-  „schreibt“) - genau die, die Felix beim Befördern bestätigt hat, sonst keinen erzeugten Text.
+  „schreibt“) - genau die, die Betreiber beim Befördern bestätigt hat, sonst keinen erzeugten Text.
 - Prüfen: Das Gehirn prüft die Antwort gegen den Vertrag (Werkzeug erlaubt, Parameter vollständig und vom
   richtigen Typ). Schreibende Werkzeuge nur, wenn der Satz getippt war (wie heute).
 - Aufrufen: fester `tools/call` an OpenFang `/mcp` mit `X-OpenFang-Agent-Id: space-<id>`.
 - Antworten: Das Ergebnis geht als Daten (nicht als Anweisung) an den Agenten zurück, der daraus den
-  Antwortsatz für Felix formt; höchstens ein Werkzeugaufruf je Satz in dieser Stufe.
+  Antwortsatz für Betreiber formt; höchstens ein Werkzeugaufruf je Satz in dieser Stufe.
 - Kosten: zwei Agent-Aufrufe je Chat-Satz (Aufruf wählen, Antwort formen).
 
 ### 5. Training
@@ -198,7 +198,7 @@ ohne Werkzeugaufruf und ohne Abo, im Format von `intent_validation`. Schwelle: a
 Werkzeugs und mindestens 90 % insgesamt treffen; kein Gegenbeispiel landet beim Space. Ergebnis steht auf der
 Seite des Space. Liegt es unter der Schwelle, bleibt der Space erreichbar über die Seite, aber das Gehirn leitet
 Chat-Sätze noch nicht an ihn weiter (Zustand „Gehirn: nicht frei“). Ein Durchlauf mit echtem Werkzeugaufruf
-(Ende-zu-Ende) läuft nur mit Felix' Ja.
+(Ende-zu-Ende) läuft nur mit Betreiber-Ja.
 
 ### 7. Anzeige in der App
 
@@ -226,7 +226,7 @@ für die Seite des Space selbst, falls sie über das Gehirn handelt; sonst wird 
 - Sprache und Bibliothek des MCP-Servers im Container (muss offline testbar sein).
 - Genaue Form der Zusatzdatei des Gehirns und des Agenten-Manifests.
 
-## Entschieden von Felix
+## Entschieden von Betreiber
 
 - 2026-12-03: Jeder Space bringt seinen eigenen MCP-Server mit (Weg B).
 - 2026-12-03 („Ja, automatisch“): Das Befördern legt Integration und Agent in OpenFang automatisch an (über die
@@ -241,4 +241,4 @@ für die Seite des Space selbst, falls sie über das Gehirn handelt; sonst wird 
 - Die Routing-Köpfe des Gehirns lernen neue Spaces zur Laufzeit; bis dahin Gehirn-Neustart je Beförderung.
 - Gegenbeispiele nur für die Evaluierung; Entfernen löscht den Space aus dem Gehirn.
 - Schwelle der Evaluierung: alle Fälle lesender Werkzeuge, mindestens 90 % insgesamt, kein Gegenbeispiel.
-- Ende-zu-Ende-Lauf mit echtem Werkzeugaufruf nur mit Felix' Ja.
+- Ende-zu-Ende-Lauf mit echtem Werkzeugaufruf nur mit Betreiber-Ja.

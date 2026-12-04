@@ -37,7 +37,7 @@
 
 ### Aufgabe 0: Claim
 
-- [ ] **Schritt 1:** `C:\Users\User\Desktop\Vibemind_V1\WORKBOARD.md` lesen (`git pull` dort zuerst). Unter „In Arbeit“ eintragen: `cc-stufe6-gehirn | 2026-12-04 | **IN ARBEIT [cc-stufe6-gehirn]:** Felix-Ja 04.12. ("Ja, Plan schreiben" + Plan-Freigabe). Nur Code: vibemind-os Zweig cc/stufe6-gehirn (Worktree ClaudeWork/wt-stufe6-gehirn), brain/the_brain: core/custom_spaces.py, custom_space_ziel.py, weiche.py, plan_executor.py, capability_targets.py, web/routers/routing.py, introspection.py; Tests. Push + PR, nicht mergen, nicht ausrollen, kein Neustart, kein Abo-Aufruf.` Sofort committen: `chore(workboard): Claim cc-stufe6-gehirn`. Bei fremdem Claim auf diesen Dateien: anhalten und Felix fragen.
+- [ ] **Schritt 1:** `C:\Users\User\Desktop\Vibemind_V1\WORKBOARD.md` lesen (`git pull` dort zuerst). Unter „In Arbeit“ eintragen: `cc-stufe6-gehirn | 2026-12-04 | **IN ARBEIT [cc-stufe6-gehirn]:** Betreiber-Ja 04.12. ("Ja, Plan schreiben" + Plan-Freigabe). Nur Code: vibemind-os Zweig cc/stufe6-gehirn (Worktree ClaudeWork/wt-stufe6-gehirn), brain/the_brain: core/custom_spaces.py, custom_space_ziel.py, weiche.py, plan_executor.py, capability_targets.py, web/routers/routing.py, introspection.py; Tests. Push + PR, nicht mergen, nicht ausrollen, kein Neustart, kein Abo-Aufruf.` Sofort committen: `chore(workboard): Claim cc-stufe6-gehirn`. Bei fremdem Claim auf diesen Dateien: anhalten und Betreiber fragen.
 
 ### Aufgabe 1: Agent-Teil der Zusatzdatei prüfen
 
