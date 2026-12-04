@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+import threading
 import time
 
 import torch
@@ -223,3 +224,112 @@ async def brain_route_stats(request: Request) -> JSONResponse:
     if routing_head is None:
         return JSONResponse({"error": "routing not available"}, status_code=503)
     return JSONResponse(routing_head.get_stats())
+
+
+# ── Custom Spaces: aufnehmen und entfernen (Stufe 6) ─────────────────────────────────────
+
+_NICHT_ERLAUBT = {"fehler": "nicht erlaubt"}
+
+
+async def _custom_kennung(request: Request):
+    """Prüft Herkunft und Körper. Liefert ``(kennung, None)`` oder ``(None, Antwort)``.
+
+    Kein ``Origin``-Kopf (ein Browser schickt ihn bei jedem fremden POST mit, der Coding-Dienst nie) und
+    ``Content-Type: application/json``, sonst 403; ein Körper ohne ``{"kennung": str}`` ist 400."""
+    if "origin" in request.headers or not request.headers.get("content-type", "").lower().startswith(
+            "application/json"):
+        return None, JSONResponse(_NICHT_ERLAUBT, status_code=403)
+    try:
+        body = await request.json()
+    except Exception:
+        body = None
+    kennung = body.get("kennung") if isinstance(body, dict) else None
+    if not isinstance(kennung, str) or not kennung or len(kennung) > 100:
+        return None, JSONResponse({"fehler": "kennung fehlt"}, status_code=400)
+    return kennung, None
+
+
+def _kennung_fuers_log(kennung: object) -> str:
+    """Die Kennung fuers Log nur in der Form der Custom Spaces (``custom_spaces._KENNUNG``), sonst ``?``:
+    sie kommt aus dem Koerper der Anfrage und koennte Zeilen ins Log schleusen."""
+    from core import custom_spaces as cs
+
+    return kennung if isinstance(kennung, str) and cs._KENNUNG.fullmatch(kennung) else "?"
+
+
+_AUFNEHMEN_SPERRE = threading.Lock()    # genau eine Seite gewinnt: Thread schreibt oder Zeitgrenze bricht ab
+
+
+def _custom_aufnehmen(kennung: str, abbruch: threading.Event, geschrieben: dict) -> dict:
+    """Blockierend (läuft im Thread): Zusatzdatei frisch lesen, auswerten, Freigabe schreiben.
+    Ist ``abbruch`` gesetzt (Zeitgrenze gerissen), schreibt der Thread nichts mehr. Hat er geschrieben,
+    steht das Ergebnis in ``geschrieben["ergebnis"]`` (unter ``_AUFNEHMEN_SPERRE``), damit die Antwort stimmt."""
+    from core import custom_spaces as cs
+    from core.weiche import custom_weiche
+
+    spaces = cs.laden(neu=True)
+    space = next((s for s in spaces if s.kennung == kennung), None)
+    if space is None:
+        return cs.ohne_treffer(cs.SATZ_NICHT_IN_LISTE)
+    andere = [s for s in spaces if s.kennung != kennung and s.agent is not None]
+    ergebnis = cs.auswerten(space, custom_weiche(), andere)
+    if space.agent is None or ergebnis["satz"] == cs.SATZ_EINBETTEN:
+        return ergebnis                       # nichts schreiben: ohne Agent-Teil gibt es nichts freizugeben
+    with _AUFNEHMEN_SPERRE:
+        if abbruch.is_set():
+            return ergebnis
+        try:
+            cs.freigabe_setzen(space, ergebnis)
+        except OSError:
+            logger.warning("custom aufnehmen: Freigabe von %s nicht geschrieben", _kennung_fuers_log(kennung))
+            return cs.ohne_treffer(cs.SATZ_FREIGABE_NICHT_GESCHRIEBEN)
+        geschrieben["ergebnis"] = ergebnis
+    return ergebnis
+
+
+@router.post("/api/cortex/custom/aufnehmen")
+async def custom_aufnehmen(request: Request) -> JSONResponse:
+    """Wertet einen beförderten Custom Space aus und gibt ihn für den Chat frei (oder nicht).
+
+    Antwort immer 200 mit ``{frei, treffer, faelle, gegen_treffer, satz}``, nur mit Zahlen und festen Sätzen."""
+    import asyncio
+
+    from core import custom_spaces as cs
+
+    kennung, fehler = await _custom_kennung(request)
+    if fehler is not None:
+        return fehler
+    abbruch, geschrieben = threading.Event(), {}
+    try:
+        ergebnis = await asyncio.wait_for(
+            asyncio.to_thread(_custom_aufnehmen, kennung, abbruch, geschrieben), cs.AUFNEHMEN_ZEIT_S)
+    except asyncio.TimeoutError:
+        with _AUFNEHMEN_SPERRE:                   # kurz: der Thread haelt sie nur fuer das Schreiben
+            abbruch.set()
+            ergebnis = geschrieben.get("ergebnis")
+        if ergebnis is None:
+            logger.warning("custom aufnehmen: Auswertung von %s dauerte zu lange", _kennung_fuers_log(kennung))
+            ergebnis = cs.ohne_treffer(cs.SATZ_ZU_LANGE)
+        # sonst hat der Thread knapp vor der Grenze geschrieben: die Antwort zeigt das Geschriebene
+    except Exception as e:
+        logger.warning("custom aufnehmen: %s fehlgeschlagen (%s)", _kennung_fuers_log(kennung), type(e).__name__)
+        ergebnis = cs.ohne_treffer(cs.SATZ_FEHLGESCHLAGEN)
+    return JSONResponse(ergebnis)
+
+
+@router.post("/api/cortex/custom/entfernen")
+async def custom_entfernen(request: Request) -> JSONResponse:
+    """Nimmt einen Custom Space aus dem Chat (Eintrag der Freigabe-Datei weg); 200 auch, wenn er fehlte."""
+    import asyncio
+
+    from core import custom_spaces as cs
+
+    kennung, fehler = await _custom_kennung(request)
+    if fehler is not None:
+        return fehler
+    try:
+        await asyncio.to_thread(cs.freigabe_loeschen, kennung)
+    except OSError:
+        logger.warning("custom entfernen: Freigabe von %s nicht geändert", _kennung_fuers_log(kennung))
+        return JSONResponse({"fehler": "Freigabe nicht geändert"}, status_code=500)
+    return JSONResponse({"ok": True})

@@ -36,7 +36,8 @@ import os
 import queue
 import threading
 import time
-from collections import Counter
+from collections import Counter, OrderedDict
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
@@ -156,6 +157,31 @@ def _normiert(vektoren: Any) -> Any:
     return m / laengen
 
 
+ZUSATZ_SCHLUESSEL_MAX = 8
+
+
+@dataclass(frozen=True)
+class Zusatzkarte:
+    """Karte eines freigegebenen Custom Space: ein Bereich, seine Werkzeuge als Fähigkeiten.
+
+    ``saetze`` = ((Fähigkeit, Satz), ...); ``schluessel`` = Fingerabdruck des Space.
+    """
+    bereich: str
+    saetze: Tuple[Tuple[str, str], ...]
+    schluessel: str
+
+
+def _entscheiden(oben_punkte: float, nirgends_max: float, abstand: float) -> Tuple[str, str]:
+    """Die gemeinsame Entscheidung: Schwelle, nirgends, Marge -> (Ergebnis, Regel)."""
+    if oben_punkte < schwelle():
+        return "nirgends", "unter_schwelle"
+    if nirgends_max >= oben_punkte:
+        return "nirgends", "naeher_an_nirgends"
+    if abstand < marge():
+        return "rueckfrage", "marge_zu_klein"
+    return "waehlt", "schwelle_und_marge"
+
+
 class Weiche:
     """Bewertet einen Satz gegen die Karten. Lädt das Modell erst beim ersten Satz."""
 
@@ -164,6 +190,9 @@ class Weiche:
         self._karten = karten
         self._matrix: Any = None
         self._lock = threading.Lock()
+        # Zusatzkarten: je Schlüssel (Fingerabdruck) die normierte Matrix, höchstens 8, älteste fliegen.
+        self._zusatz_cache: "OrderedDict[str, Any]" = OrderedDict()
+        self._zusatz_lock = threading.Lock()
 
     def _vorbereiten(self) -> Tuple[Any, Karten, Any]:
         with self._lock:
@@ -186,11 +215,78 @@ class Weiche:
         """Lädt Karten und Modell und bettet alle Beispiele ein (gehört nicht zur Zeitgrenze)."""
         self._vorbereiten()
 
+    def ist_warm(self) -> bool:
+        """Sind die eingebauten Karten schon eingebettet?"""
+        return self._matrix is not None
+
+    def hat_zusatz(self, karte: Zusatzkarte) -> bool:
+        """Ist diese Fassung einer Zusatzkarte schon eingebettet?"""
+        with self._zusatz_lock:
+            return karte.schluessel in self._zusatz_cache
+
+    def _zusatz_matrix(self, karte: Zusatzkarte) -> Any:
+        """Normierte Einbettung einer Zusatzkarte; im Speicher je Schlüssel (höchstens 8)."""
+        with self._zusatz_lock:
+            if karte.schluessel in self._zusatz_cache:
+                self._zusatz_cache.move_to_end(karte.schluessel)
+                return self._zusatz_cache[karte.schluessel]
+        embedder, _, _ = self._vorbereiten()
+        texte = [satz for _, satz in karte.saetze]
+        if not texte:
+            matrix = None
+        elif hasattr(embedder, "encode_batch"):
+            matrix = _normiert(embedder.encode_batch(texte))
+        else:
+            matrix = _normiert([embedder.encode(t) for t in texte])
+        with self._zusatz_lock:
+            # Bei gleichzeitigem Einbetten gewinnt der erste Eintrag; beide sind gleich.
+            matrix = self._zusatz_cache.setdefault(karte.schluessel, matrix)
+            self._zusatz_cache.move_to_end(karte.schluessel)
+            while len(self._zusatz_cache) > ZUSATZ_SCHLUESSEL_MAX:
+                self._zusatz_cache.popitem(last=False)
+        return matrix
+
+    def einbetten_zusatz(self, karte: Zusatzkarte) -> None:
+        """Wärmt eine Zusatzkarte vor (für ``aufnehmen``)."""
+        self._zusatz_matrix(karte)
+
     def bewerten(self, satz: str, reiter: Optional[str] = None) -> Dict[str, Any]:
         """Vorschlag ohne Satztext: Ergebnis, Regel, Kandidaten, Bereiche, Punkte."""
+        return self._bewerten(satz, reiter, ())
+
+    def bewerten_mit(self, satz: str, zusatz: Sequence[Zusatzkarte]) -> Dict[str, Any]:
+        """Wie ``bewerten`` (ohne Reiter, ohne Aufschlag), aber mit den Karten der Custom Spaces."""
+        return self._bewerten(satz, None, tuple(zusatz))
+
+    def bewerten_viele_mit(self, saetze: Sequence[str], zusatz: Sequence[Zusatzkarte]) -> List[Dict[str, Any]]:
+        """Wie ``bewerten_mit`` für jeden Satz, aber alle Sätze in einem Stapel eingebettet (für
+        ``aufnehmen``: Prüffälle und Gegenbeispiele). Dieselbe Rechnung je Satz wie ``bewerten_mit``."""
         embedder, karten, matrix = self._vorbereiten()
+        zusatz_matrizen = [(k, self._zusatz_matrix(k)) for k in tuple(zusatz)]
+        saetze = list(saetze)
+        if not saetze:
+            return []
+        t0 = time.monotonic()
+        if hasattr(embedder, "encode_batch"):
+            vektoren = embedder.encode_batch(saetze)
+        else:
+            vektoren = [embedder.encode(s) for s in saetze]
+        fragen = _normiert(vektoren)
+        if len(fragen) != len(saetze):
+            raise ValueError("Einbetten lieferte nicht je Satz einen Vektor")
+        return [self._werten(frage, None, karten, matrix, zusatz_matrizen, t0) for frage in fragen]
+
+    def _bewerten(self, satz: str, reiter: Optional[str],
+                  zusatz: Sequence[Zusatzkarte]) -> Dict[str, Any]:
+        embedder, karten, matrix = self._vorbereiten()
+        zusatz_matrizen = [(k, self._zusatz_matrix(k)) for k in zusatz]
         t0 = time.monotonic()
         frage = _normiert(embedder.encode(satz))[0]
+        return self._werten(frage, reiter, karten, matrix, zusatz_matrizen, t0)
+
+    def _werten(self, frage: Any, reiter: Optional[str], karten: Karten, matrix: Any,
+                zusatz_matrizen: Sequence[Tuple[Zusatzkarte, Any]], t0: float) -> Dict[str, Any]:
+        """Die Bewertung eines schon eingebetteten, normierten Satzes."""
         aehnlich = matrix @ frage
 
         bester: Dict[Tuple[str, str], float] = {}
@@ -201,6 +297,12 @@ class Weiche:
                 continue
             if wert > bester.get((bereich, fid), -1.0):
                 bester[(bereich, fid)] = wert
+        for karte, zm in zusatz_matrizen:
+            if zm is None:
+                continue
+            for (fid, _), wert in zip(karte.saetze, (zm @ frage).tolist()):
+                if wert > bester.get((karte.bereich, fid), -1.0):
+                    bester[(karte.bereich, fid)] = wert
 
         aufschlag = bonus()
         punkte = {
@@ -220,14 +322,7 @@ class Weiche:
         abstand = oben_punkte - zweite_punkte
 
         s, m = schwelle(), marge()
-        if oben_punkte < s:
-            ergebnis, regel = "nirgends", "unter_schwelle"
-        elif nirgends_max >= oben_punkte:
-            ergebnis, regel = "nirgends", "naeher_an_nirgends"
-        elif abstand < m:
-            ergebnis, regel = "rueckfrage", "marge_zu_klein"
-        else:
-            ergebnis, regel = "waehlt", "schwelle_und_marge"
+        ergebnis, regel = _entscheiden(oben_punkte, nirgends_max, abstand)
         gewaehlt = ergebnis == "waehlt"
 
         return {
@@ -404,6 +499,64 @@ def schatten() -> Schatten:
         if _SCHATTEN is None:
             _SCHATTEN = Schatten()
         return _SCHATTEN
+
+
+_CUSTOM_WEICHE: Optional[Weiche] = None
+
+
+def custom_weiche() -> Weiche:
+    """Die Weiche für Zusatzkarten: eine Instanz je Prozess, getrennt vom Schatten."""
+    global _CUSTOM_WEICHE
+    with _SCHATTEN_LOCK:
+        if _CUSTOM_WEICHE is None:
+            _CUSTOM_WEICHE = Weiche()
+        return _CUSTOM_WEICHE
+
+
+_CUSTOM_WARM_LOCK = threading.Lock()
+_CUSTOM_WARM_FADEN: Optional[threading.Thread] = None
+
+
+def custom_aufwaermen_starten(karten: Sequence[Zusatzkarte] = ()) -> bool:
+    """Wärmt die Weiche für Custom Spaces in einem eigenen Faden auf: eingebaute Karten, dann die
+    genannten Zusatzkarten. Höchstens ein Faden gleichzeitig; ``True``, wenn einer gestartet wurde.
+    Wie im Schatten (``aufwaermen`` vor dem Bewerten) gehört das nie zur Zeitgrenze.
+    Logs nennen nur Zahlen und Namen von Ausnahmen, nie Sätze."""
+    global _CUSTOM_WARM_FADEN
+    with _CUSTOM_WARM_LOCK:
+        if _CUSTOM_WARM_FADEN is not None and _CUSTOM_WARM_FADEN.is_alive():
+            return False
+        weiche = custom_weiche()
+        karten = tuple(karten)
+
+        def _laufen() -> None:
+            try:
+                weiche.aufwaermen()
+                for karte in karten:
+                    weiche.einbetten_zusatz(karte)
+                logger.info("[weiche] Weiche für Custom Spaces warm (%d Zusatzkarten)", len(karten))
+            except Exception as e:  # noqa: BLE001 - der nächste Satz versucht es wieder
+                logger.warning("[weiche] Aufwärmen für Custom Spaces abgebrochen: %s", type(e).__name__)
+
+        _CUSTOM_WARM_FADEN = threading.Thread(target=_laufen, name="WeicheCustomWarm", daemon=True)
+        _CUSTOM_WARM_FADEN.start()
+        return True
+
+
+def custom_bereit(karten: Sequence[Zusatzkarte]) -> bool:
+    """Kann die Weiche für Custom Spaces jetzt bewerten, ohne vorher einzubetten (eingebaute Karten
+    und alle ``karten`` warm)? Sonst startet das Aufwärmen im Hintergrund und die Antwort ist
+    ``False``: der Satz geht dann den normalen Weg. In der Zeitgrenze des Chats zählen so nur das
+    Einbetten des Satzes und das Bewerten. Wirft nie."""
+    try:
+        weiche = custom_weiche()
+        fehlt = [k for k in karten if not weiche.hat_zusatz(k)]
+        if weiche.ist_warm() and not fehlt:
+            return True
+        custom_aufwaermen_starten(fehlt)
+    except Exception as e:  # noqa: BLE001
+        logger.debug("[weiche] Bereitschaft für Custom Spaces nicht prüfbar: %s", type(e).__name__)
+    return False
 
 
 def melden(satz: Any, eintrag: Optional[Mapping[str, Any]], *, graph: Any = None,

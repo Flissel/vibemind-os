@@ -3816,6 +3816,17 @@ async def _entscheidung_melden(request: Request, antwort: Any, kontext_space: Op
         if recorder is not None and isinstance(daten.get("trace_id"), str):
             snap = recorder.get_by_trace(daten["trace_id"])
             routed_via = snap.get("routed_via") if isinstance(snap, dict) else None
+        # Custom Spaces (Spec 6.7): statt Satz und Antwort nur die festen Texte der Stufe; die Daten
+        # des Space fallen weg. Ohne gemerkte Texte steht nur der Weg da. Die Weiche im Schatten
+        # bekommt solche Saetze gar nicht.
+        custom_weg = daten.get("weg") in CUSTOM_WEGE
+        if custom_weg:
+            fest = getattr(request.state, "custom_protokoll", None)
+            fest = fest if isinstance(fest, dict) else {}
+            intent = fest.get("satz") or CUSTOM_PLATZHALTER
+            daten = {k: v for k, v in daten.items() if k not in ("final_text", "daten", "hinweis", "error")}
+            daten["final_text"] = fest.get("rueckmeldung") or str(daten.get("weg"))
+            weiche_an = False
         eintrag = _eg.eintrag_bauen(daten, satz=intent, reiter=kontext_space, laenge=laenge,
                                     dauer_ms=dauer_ms, routed_via=routed_via,
                                     status_code=getattr(antwort, "status_code", 200), stufen=stufen,
@@ -3899,6 +3910,108 @@ def _erster_fehler(executed: Any) -> str:
     return ""
 
 
+# Custom Spaces im Chat (Stufe 6): Zeitgrenze fuer das Erkennen durch die Weiche, in Sekunden.
+# Modulweit, damit Tests sie kuerzen koennen.
+CUSTOM_ERKENNEN_ZEIT_S = 3.0
+
+# Wege der Custom Spaces: Planprotokoll, Entscheidungsgraph und Weiche im Schatten bekommen dort nie
+# Satz, Angaben oder Daten (Spec 6.7), nur die festen Texte aus request.state.custom_protokoll.
+CUSTOM_WEGE = ("custom-agent", "custom-hinweis", "custom-abgelehnt")
+CUSTOM_PLATZHALTER = "custom-satz"
+
+
+def _custom_protokoll_setzen(request: Request, satz: str, rueckmeldung: str) -> None:
+    """Merkt die festen Texte (ohne Inhalt des Satzes) fuer _entscheidung_melden. Wirft nie."""
+    try:
+        request.state.custom_protokoll = {"satz": satz, "rueckmeldung": rueckmeldung}
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _custom_erkennen(satz: str, karten: Any) -> Dict[str, Any]:
+    """Bewertet den Satz mit der Weiche fuer Custom Spaces: alle eingebauten Karten und die Karten
+    ALLER geladenen Spaces mit Agent-Teil (dieselbe Menge wie beim Aufnehmen, routing._custom_aufnehmen),
+    nicht nur der freien. Laeuft in eigenem Faden; Fehler (auch des Einbettens) gehen nach oben."""
+    from core import weiche as _weiche
+
+    return _weiche.custom_weiche().bewerten_mit(satz, karten)
+
+
+async def _custom_space_stufe(request: Request, pe: Any, trace_id: str, intent: str,
+                              body: Dict[str, Any]) -> Optional[JSONResponse]:
+    """Neue Stufe im Chat-Weg (Stufe 6): ein getippter Satz fuer einen freien Custom Space geht ueber
+    die Weiche zum Agenten (core/custom_space_ziel.ablauf). Sonst ``None``: der Satz laeuft unveraendert
+    weiter. Vorbedingungen: kein mitgebrachter Plan, mindestens ein freier Space, Beleg "getippt" der
+    App. Ohne Beleg erfaehrt der Satz nicht, ob es Custom Spaces gibt. Jedes andere Ergebnis der Weiche,
+    jede Ausnahme und die Zeitgrenze fuehren auf den normalen Weg. Logs nennen nie den Satz."""
+    if body.get("plan") is not None:
+        return None
+    from core import custom_spaces as _cs
+
+    frei = _cs.freie_spaces()                      # wirft nie
+    if not frei:
+        return None
+    # Verglichen wird mit den Karten aller geladenen Spaces mit Agent-Teil, wie beim Aufnehmen: sonst
+    # landete ein Gegenbeispiel von X, das dort beim nicht freien Y lag, im Chat bei X. Gehandelt wird
+    # nur, wenn der gewaehlte Bereich ein freier Space ist.
+    try:
+        from core import weiche as _weiche
+
+        karten = [_cs.zusatzkarte(s) for s in _cs.laden() if s.agent is not None]
+        # Kalte Weiche oder neue Fassung einer Karte: im Hintergrund aufwaermen; dieser Satz geht den
+        # normalen Weg. In die Zeitgrenze unten zaehlen nur Einbetten des Satzes und Bewerten.
+        if not _weiche.custom_bereit(karten):
+            logger.info("[custom-chat] Weiche wird aufgewaermt: normaler Weg")
+            return None
+    except Exception as e:  # noqa: BLE001
+        logger.info("[custom-chat] Karten nicht bereit (%s): normaler Weg", type(e).__name__)
+        return None
+    try:
+        from core.desktop_tagesrest import KOPF_EINGABE as _kopf, herkunft_pruefen as _herkunft
+
+        if _herkunft(body.get("context"), intent, request.headers.get(_kopf), plan_vom_aufrufer=False) != "getippt":
+            return None
+    except Exception as e:  # noqa: BLE001
+        logger.debug("[custom-chat] Beleg nicht pruefbar: %s", type(e).__name__)
+        return None
+    try:
+        vorschlag = await asyncio.wait_for(asyncio.to_thread(_custom_erkennen, intent, karten),
+                                           CUSTOM_ERKENNEN_ZEIT_S)
+    except asyncio.TimeoutError:
+        logger.info("[custom-chat] Erkennen dauerte zu lange (%.1f s): normaler Weg", CUSTOM_ERKENNEN_ZEIT_S)
+        return None
+    except Exception as e:  # noqa: BLE001 - auch ein gestoertes Einbetten fuehrt auf den normalen Weg
+        logger.info("[custom-chat] Erkennen fehlgeschlagen (%s): normaler Weg", type(e).__name__)
+        return None
+    if not isinstance(vorschlag, dict) or vorschlag.get("ergebnis") != "waehlt":
+        return None
+    space = next((s for s in frei if s.id == vorschlag.get("bereich")), None)
+    wort = vorschlag.get("faehigkeit")
+    if space is None or space.werkzeug(wort) is None:
+        return None                                # eingebauter Bereich, nicht freier Space oder unbekanntes Werkzeug
+    from core import custom_space_ziel as _csz
+
+    ergebnis = await asyncio.to_thread(_csz.ablauf, intent, space, wort, trace_id=trace_id)
+    antwort: Dict[str, Any] = dict(ergebnis) if isinstance(ergebnis, dict) else {
+        "ok": False, "final_text": _csz.SATZ_NICHT_ERREICHBAR.format(kennung=space.kennung),
+        "weg": _csz.WEG_AGENT, "space": space.id, "unabhaengig_bestaetigt": False}
+    # Ins Plan-Protokoll (Spec 6.7) nur Kennung, Wort der Weiche und Ausgang; nie der getippte Satz
+    # (kann Angaben tragen), nie Antwortsatz oder Daten. Rueckfrage zuerst; ok nur mit Daten.
+    if antwort.get("rueckfrage"):
+        ausgang = "rueckfrage"
+    elif antwort.get("ok") is True and "daten" in antwort:
+        ausgang = "ok"
+    else:
+        ausgang = "nicht-ok"
+    _platzhalter = f"{_csz.WEG_AGENT}: {space.kennung}"
+    _fest = f"{_csz.WEG_AGENT}: {space.kennung}/{wort} {ausgang}"
+    _trace_lite(pe, trace_id, _platzhalter, _csz.WEG_AGENT, _fest)
+    _custom_protokoll_setzen(request, _platzhalter, _fest)
+    antwort.setdefault("executed", {})
+    antwort["trace_id"] = trace_id
+    return JSONResponse(antwort)
+
+
 async def _multihop_execute(request: Request):
     """Phase 6 — full intent → plan → execute → synth pipeline. Body:
         {intent}                  produce plan + execute
@@ -3944,7 +4057,6 @@ async def _multihop_execute(request: Request):
     _sales_fest = False     # Plan stammt aus den festen Sales-Saetzen (core/sales_saetze)
     _ideen_antwort = ""
     _fest_lesen = ""        # fester Lesesatz eines Space (core/verstehen), z. B. schedule_list
-    _custom_fest = False    # Plan fuer einen Custom Space, am Eingang ausgestellt (core/custom_spaces)
     _space = None           # Space der App aus context.space, None wenn nicht gesendet
     _planer_plan = False    # Plan stammt vom LLM-Planer (nur dort gilt die Mehrdeutigkeits-Pruefung)
     _planer_versucht = False  # der LLM-Planer wurde gefragt (auch wenn er keinen Plan lieferte)
@@ -4060,32 +4172,34 @@ async def _multihop_execute(request: Request):
             if _hf_space:
                 _hf_antwort["space"] = _hf_space
             return JSONResponse(_hf_antwort)
-        # Custom Spaces (core/custom_spaces.py): Der Satz ist genau der Name einer Faehigkeit,
-        # allein oder mit einem JSON-Objekt dahinter. Dann ein Ein-Schritt-Plan ohne Planer, ohne
-        # Agent und ohne Modell. Jeder andere Satz, der mit "custom." beginnt, bekommt einen festen
-        # Satz: so erreicht er nie den Planer, auch nicht mit force_planner. Ohne Zusatzdatei
-        # trifft nichts davon zu, und der Satz laeuft wie bisher.
-        #
-        # Nur mit dem Beleg der App fuer genau diesen Satz ("getippt"), auch beim Lesen: Was ein
-        # Custom Space antwortet, geht im Feld "daten" an den Aufrufer zurueck. Ohne den Beleg
-        # koennte ein Agent (MCP-Werkzeug multihop_execute) oder eine Webseite es lesen. Die
-        # Ablehnung ist fuer bekannte und unbekannte Namen dieselbe.
+        # Custom Spaces (core/custom_spaces.py): Ein Satz, der mit "custom." beginnt, erreicht nie den
+        # Planer, auch nicht mit force_planner, und nie einen Custom Space ueber einen Direktweg
+        # (Stufe 5 ist abgeschaltet). Ohne den Beleg der App fuer genau diesen Satz bekommt jeder
+        # solche Satz die Ablehnung, fuer bekannte und unbekannte Namen dieselbe: wer nicht tippt,
+        # erfaehrt nicht, welche Custom Spaces es gibt. Mit dem Beleg: ein fester Hinweis auf normale
+        # Saetze. Danach Stufe 6 (_custom_space_stufe): ein getippter Satz fuer einen freien Custom
+        # Space geht ueber die Weiche zum Agenten; alles andere laeuft unveraendert weiter.
+        # Ohne Zusatzdatei trifft nichts davon zu, und der Satz laeuft wie bisher.
         if plan is None:
             from core import custom_spaces as _cs
             if _cs.sieht_aus_wie_custom(intent):
                 from core.desktop_tagesrest import KOPF_EINGABE as _cs_kopf, herkunft_pruefen as _cs_herkunft
                 from core.herkunft import ABLEHNUNG as _cs_ablehnung
+                # Ins Plan-Protokoll ein fester Platzhalter statt des Satzes: custom.x.y {...} kann
+                # Angaben tragen (Spec 6.7). Mit chat=False nutzt _ehrlich den Satz sonst nicht.
                 if _cs_herkunft(body.get("context"), intent, request.headers.get(_cs_kopf),
                                 plan_vom_aufrufer=False) != "getippt":
-                    return await _ehrlich(pe, trace_id, intent, "custom-abgelehnt", _cs_ablehnung, None, chat=False)
-                _cs_satz = _cs.aus_satz(intent)
-                if _cs_satz is None:
-                    return await _ehrlich(pe, trace_id, intent, "custom-unbekannt", _cs.UNBEKANNT, None, chat=False)
-                if _cs_satz[1] is None:
-                    return await _ehrlich(pe, trace_id, intent, "custom-angaben", _cs.KEINE_ANGABEN,
-                                          _cs.space_von(_cs_satz[0]), chat=False)
-                plan = _cs.plan_ausstellen(intent, _cs_satz[0], _cs_satz[1], getippt=True)
-                _custom_fest = True
+                    _custom_protokoll_setzen(request, CUSTOM_PLATZHALTER, _cs_ablehnung)
+                    return await _ehrlich(pe, trace_id, CUSTOM_PLATZHALTER, "custom-abgelehnt", _cs_ablehnung, None,
+                                          chat=False)
+                _custom_protokoll_setzen(request, CUSTOM_PLATZHALTER, _cs.NORMALE_SAETZE)
+                return await _ehrlich(pe, trace_id, CUSTOM_PLATZHALTER, "custom-hinweis", _cs.NORMALE_SAETZE, None,
+                                      chat=False)
+            # force_planner ueberspringt diese Stufe absichtlich nicht: Spec 6.1 nennt genau drei Vorbedingungen.
+            if not _mitgebracht:
+                _cs_antwort = await _custom_space_stufe(request, pe, trace_id, intent, body)
+                if _cs_antwort is not None:
+                    return _cs_antwort
         # Vorschlag bei geaenderter Karte: zeigen, uebernehmen, verwerfen (aus jedem Reiter).
         from core.ideen_vorschlag import satz_art as _vorschlag_art
         _vs_art = _vorschlag_art(intent) if plan is None and not skip_shortcut else None
@@ -4557,27 +4671,6 @@ async def _multihop_execute(request: Request):
             out["sicht"] = _sicht
     except Exception:  # noqa: BLE001
         pass
-
-    # Custom Space: der Satz steht fest, die Daten des Space stehen daneben im Feld "daten".
-    # Keine Synthese, kein Auffangnetz, kein Modell; im Plan-Verlauf steht nur der feste Satz.
-    if _custom_fest:
-        from core import custom_spaces as _cs
-        out.update(_cs.antwort(plan, exec_result))
-        try:
-            _cs_antwort = JSONResponse(out)
-        except Exception as e:  # noqa: BLE001
-            # Zweites Netz: Der Ausfuehrer laesst nur Daten durch, die sich weitergeben lassen.
-            # Tut er es doch nicht, gibt es einen festen Satz statt eines Fehlers, ohne die Daten.
-            logger.warning(f"[custom-space] Antwort nicht weitergebbar: {type(e).__name__}")
-            out.pop("daten", None)
-            out["ok"] = False
-            out["final_text"] = _cs.NICHT_WEITERGEBBAR
-            _cs_antwort = JSONResponse(out)
-        try:
-            pe.recorder.attach_final(plan.plan_id, out["final_text"])
-        except Exception:  # noqa: BLE001
-            pass
-        return _cs_antwort
 
     # K1: wartet ein Agenten-Auftrag, sofort quittieren - keine LLM-Synthese.
     from core.agent_auftraege import offene_auftraege, quittung

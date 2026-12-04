@@ -31,6 +31,8 @@ import json
 import logging
 import os
 import re
+import socket
+import threading
 import time
 import uuid
 from dataclasses import dataclass
@@ -509,6 +511,43 @@ class WerkzeugaufrufImLauf(RuntimeError):
     """Ein Agent, der nur Text liefern darf, hat im Stream ein Werkzeug angesetzt."""
 
 
+class GesamtzeitUeberschritten(TimeoutError):
+    """Der ganze Aufruf dauerte laenger als seine Gesamtzeit (nicht nur ein einzelnes Lesen)."""
+
+
+def _socket_von(resp: Any) -> Any:
+    """Der Socket hinter einer Antwort mit ``stream=True`` (urllib3), sonst ``None``. Wirft nie."""
+    try:
+        raw = getattr(resp, "raw", None)
+        sock = getattr(getattr(raw, "_connection", None), "sock", None)
+        if sock is None:
+            fp = getattr(getattr(raw, "_fp", None), "fp", None)
+            sock = getattr(getattr(fp, "raw", None), "_sock", None)
+        return sock if hasattr(sock, "shutdown") else None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def frist_waechter(resp: Any, sekunden: float) -> threading.Timer:
+    """Beendet nach ``sekunden`` jedes Lesen an ``resp`` hart: der Socket wird geschlossen
+    (``shutdown``), ein blockiertes Lesen kehrt sofort zurueck. Die Zeitgrenze von ``requests`` gilt
+    nur je einzelnem Lesen; ein Gegenueber, das langsam troepfelt oder Lebenszeichen schickt, haelt
+    sie nie an. Der Aufrufer bricht den Waechter mit ``cancel()`` ab, wenn er fertig ist."""
+
+    def _abbrechen() -> None:
+        sock = _socket_von(resp)
+        if sock is not None:
+            try:
+                sock.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+
+    waechter = threading.Timer(max(0.0, sekunden), _abbrechen)
+    waechter.daemon = True
+    waechter.start()
+    return waechter
+
+
 class OpenFangExecutor(_BaseRemoteExecutor):
     """Single-agent dispatch via OpenFang.
 
@@ -793,6 +832,7 @@ class OpenFangExecutor(_BaseRemoteExecutor):
 
     def _call_streaming(
         self, agent_id: str, message: str, timeout: float, abbruch_bei_werkzeug: bool = False,
+        gesamt_s: Optional[float] = None,
     ) -> Dict[str, Any]:
         """Phase 9.0 — Use OpenFang's SSE streaming endpoint to capture
         tool_use events. Returns {response, tool_calls: [...], usage}.
@@ -801,13 +841,42 @@ class OpenFangExecutor(_BaseRemoteExecutor):
             {seq, tool, input, result, ts_start, ts_end, elapsed_ms}
 
         We don't try to use a streaming SSE library — bare requests with
-        stream=True works fine since OpenFang frames are small."""
+        stream=True works fine since OpenFang frames are small.
+
+        ``gesamt_s``: Gesamtzeit des ganzen Aufrufs (``timeout`` gilt nur je Lesen; Lebenszeichen
+        ":" und langsame Stuecke setzen sie jedes Mal neu). Geprueft wird bei jeder Zeile, auch bei
+        Lebenszeichen, und ein Waechter beendet ein blockiertes Lesen. Ueberschritten: Antwort
+        schliessen, ``GesamtzeitUeberschritten``. ``None`` (Vorgabe): wie bisher."""
         import time as _time
+        ende = _time.monotonic() + gesamt_s if gesamt_s is not None else None
         url = f"{self.base}/api/agents/{agent_id}/message/stream"
         resp = requests.post(
             url, json={"message": message}, headers=self._headers,
             stream=True, timeout=timeout,
         )
+        if ende is None:
+            return self._strom_lesen(resp, abbruch_bei_werkzeug, None)
+        waechter = frist_waechter(resp, ende - _time.monotonic())
+        try:
+            return self._strom_lesen(resp, abbruch_bei_werkzeug, ende)
+        except GesamtzeitUeberschritten:
+            raise
+        except Exception:
+            if _time.monotonic() > ende:
+                # Der Waechter hat ein blockiertes Lesen beendet: das ist die Gesamtzeit, kein Netzfehler.
+                try:
+                    resp.close()
+                except Exception:  # noqa: BLE001
+                    pass
+                raise GesamtzeitUeberschritten(
+                    f"agent '{self.agent_name}': Datenstrom laenger als {gesamt_s} s") from None
+            raise
+        finally:
+            waechter.cancel()
+
+    def _strom_lesen(self, resp: Any, abbruch_bei_werkzeug: bool, ende: Optional[float]) -> Dict[str, Any]:
+        """Liest den Ereignisstrom von ``_call_streaming``. ``ende``: monotone Frist oder ``None``."""
+        import time as _time
         resp.raise_for_status()
         # Ein Ereignisstrom (SSE) ist immer UTF-8. OpenFang schickt "text/event-stream" ohne
         # charset; requests nimmt dann fuer text/* ISO-8859-1, und aus jedem Zeichen ausserhalb von
@@ -828,6 +897,11 @@ class OpenFangExecutor(_BaseRemoteExecutor):
 
         current_event = None
         for raw_line in resp.iter_lines(decode_unicode=True):
+            if ende is not None and _time.monotonic() > ende:
+                # Auch bei Lebenszeichen und leeren Zeilen: die Frist gilt fuer den ganzen Strom.
+                resp.close()
+                raise GesamtzeitUeberschritten(
+                    f"agent '{self.agent_name}': Datenstrom laenger als die Gesamtzeit")
             if raw_line is None:
                 continue
             line = raw_line.strip("\r")
@@ -902,6 +976,11 @@ class OpenFangExecutor(_BaseRemoteExecutor):
                         f"[stream error] {data}"
                     )
                     break
+
+        if ende is not None and not abgeschlossen and _time.monotonic() > ende:
+            resp.close()
+            raise GesamtzeitUeberschritten(
+                f"agent '{self.agent_name}': Datenstrom laenger als die Gesamtzeit")
 
         # Anything still in-flight at end → flush as incomplete entries
         for name, entry in in_flight.items():
@@ -2044,12 +2123,6 @@ def build_executor(target: str):
     if kind == "research":
         from spaces.research.execution_target import ResearchTarget
         return ResearchTarget(target)
-    if kind == "custom":
-        # Custom Spaces (core/custom_spaces.py): ein HTTP-Aufruf an die gepruefte Schnittstelle des
-        # Space, ohne Agent. Der Ausfuehrer ruft nur mit einem Beleg, den der Eingang fuer genau
-        # diesen Satz ausgestellt hat; wer ihn sonst baut, bekommt eine Ablehnung.
-        from .custom_space_ziel import CustomSpaceZiel
-        return CustomSpaceZiel(target)
     cls = _EXECUTOR_KINDS.get(kind)
     if cls is None:
         raise ValueError(f"unsupported execution_target kind: {kind!r}")
@@ -2070,5 +2143,4 @@ def supported_kinds() -> Dict[str, str]:
         "mirofish": "mirofish:<simulate|predict|graph.build|graph.search|status|evaluate|interview>",
         "supabase": "supabase:<op>  (idea.connect|idea.disconnect|idea.auto_link)",
         "research": "research:<web|scrape|summarize|to_idea>",
-        "custom": "custom:<kennung>:<name>",
     }

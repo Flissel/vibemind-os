@@ -1,5 +1,5 @@
-"""Custom Spaces im Gehirn (Stufe 5): die Zusatzdatei lesen und pruefen, nachschlagen, den Satz
-erkennen und die Angaben pruefen (core/custom_spaces.py).
+"""Custom Spaces im Gehirn: die Zusatzdatei lesen und pruefen, nachschlagen und die Angaben
+pruefen (core/custom_spaces.py).
 
 Alle Namen, Adressen und Inhalte sind erfunden (Adressen aus den Bereichen fuer Dokumentation).
 Kein Netz.
@@ -9,7 +9,6 @@ from __future__ import annotations
 import dataclasses
 import json
 import sys
-import urllib.parse
 from pathlib import Path
 
 import pytest
@@ -18,14 +17,14 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from core import custom_spaces as cs  # noqa: E402
 
-EINTRAG = {"id": "custom.belege_kosten", "kennung": "belege_kosten", "prefix": "custom.belege_kosten.",
+EINTRAG = {"id": "custom.reisekasse", "kennung": "reisekasse", "prefix": "custom.reisekasse.",
            "beschreibung": "erfundene Beschreibung", "basis": "http://198.51.100.7:6201",
            "capabilities": [
-               {"name": "custom.belege_kosten.liste", "writes": False, "methode": "GET", "pfad": "/api/belege",
+               {"name": "custom.reisekasse.liste", "writes": False, "methode": "GET", "pfad": "/api/belege",
                 "parameter": [{"name": "monat", "typ": "string", "pflicht": False}]},
-               {"name": "custom.belege_kosten.zeigen", "writes": False, "methode": "GET", "pfad": "/api/belege/{id}",
+               {"name": "custom.reisekasse.zeigen", "writes": False, "methode": "GET", "pfad": "/api/belege/{id}",
                 "parameter": [{"name": "id", "typ": "integer", "pflicht": True}]},
-               {"name": "custom.belege_kosten.anlegen", "writes": True, "methode": "POST", "pfad": "/api/belege",
+               {"name": "custom.reisekasse.anlegen", "writes": True, "methode": "POST", "pfad": "/api/belege",
                 "parameter": [{"name": "betrag", "typ": "number", "pflicht": True},
                               {"name": "text", "typ": "string", "pflicht": False}]}]}
 DATEI = {"version": 1, "gehirn": [EINTRAG]}
@@ -37,11 +36,11 @@ HOST = "198.51.100.7"
 def test_ein_gueltiger_eintrag_wird_gelesen():
     (space,) = cs.pruefen(DATEI, host=HOST, lokal_erlaubt=False)
     assert (space.id, space.kennung, space.prefix, space.basis) == (
-        "custom.belege_kosten", "belege_kosten", "custom.belege_kosten.", "http://198.51.100.7:6201")
+        "custom.reisekasse", "reisekasse", "custom.reisekasse.", "http://198.51.100.7:6201")
     assert [f.name for f in space.faehigkeiten] == [
-        "custom.belege_kosten.liste", "custom.belege_kosten.zeigen", "custom.belege_kosten.anlegen"]
+        "custom.reisekasse.liste", "custom.reisekasse.zeigen", "custom.reisekasse.anlegen"]
     anlegen = space.faehigkeiten[2]
-    assert (anlegen.writes, anlegen.methode, anlegen.pfad, anlegen.space_id) == (True, "POST", "/api/belege", "custom.belege_kosten")
+    assert (anlegen.writes, anlegen.methode, anlegen.pfad, anlegen.space_id) == (True, "POST", "/api/belege", "custom.reisekasse")
     assert anlegen.parameter == (cs.Parameter("betrag", "number", True), cs.Parameter("text", "string", False))
     assert not hasattr(space, "beschreibung")
 
@@ -53,7 +52,7 @@ def test_kaputte_oder_leere_datei_ergibt_nichts_und_wirft_nicht(roh):
 
 
 @pytest.mark.parametrize("aenderung", [
-    {"kennung": "Be"}, {"kennung": "belege-kosten"}, {"id": "custom.andere"}, {"prefix": "custom.belege_kosten"},
+    {"kennung": "Be"}, {"kennung": "reise-kasse"}, {"id": "custom.andere"}, {"prefix": "custom.reisekasse"},
     {"basis": "https://198.51.100.7:6201"}, {"basis": "http://198.51.100.7:6200"}, {"basis": "http://198.51.100.7:6204"},
     {"basis": "http://198.51.100.7:6201/x"}, {"basis": "http://nutzer@198.51.100.7:6201"},
     {"basis": "http://203.0.113.9:6201"}, {"basis": "http://127.0.0.1:6201"}, {"basis": "http://198.51.100.7"},
@@ -82,7 +81,7 @@ def test_eine_faehigkeit_die_eine_regel_verletzt_verwirft_den_eintrag(faehigkeit
 
 def test_platzhalter_braucht_einen_pflichtparameter_als_text_oder_ganze_zahl():
     def mit(parameter):
-        f = {"name": "custom.belege_kosten.zeigen", "writes": False, "methode": "GET", "pfad": "/api/belege/{id}",
+        f = {"name": "custom.reisekasse.zeigen", "writes": False, "methode": "GET", "pfad": "/api/belege/{id}",
              "parameter": parameter}
         return cs.pruefen({"gehirn": [{**EINTRAG, "capabilities": [f]}]}, host=HOST, lokal_erlaubt=False)
     assert mit([{"name": "id", "typ": "integer", "pflicht": True}]) and mit([{"name": "id", "typ": "string", "pflicht": True}])
@@ -91,7 +90,7 @@ def test_platzhalter_braucht_einen_pflichtparameter_als_text_oder_ganze_zahl():
 
 
 def test_mehr_als_30_faehigkeiten_und_mehr_als_drei_spaces():
-    viele = [{"name": f"custom.belege_kosten.f{i}", "writes": False, "methode": "GET", "pfad": "/api/x"} for i in range(31)]
+    viele = [{"name": f"custom.reisekasse.f{i}", "writes": False, "methode": "GET", "pfad": "/api/x"} for i in range(31)]
     assert cs.pruefen({"gehirn": [{**EINTRAG, "capabilities": viele}]}, host=HOST, lokal_erlaubt=False) == ()
     def eintrag(k):
         return {"id": f"custom.{k}", "kennung": k, "prefix": f"custom.{k}.", "basis": "http://198.51.100.7:6202",
@@ -111,8 +110,8 @@ def test_lokaler_host_nur_wenn_erlaubt():
     assert cs.pruefen(DATEI, host="", lokal_erlaubt=True) == ()          # ohne Host-Angabe kein fremder Host
 
 
-@pytest.mark.parametrize("vergeben", [{"custom.belege_kosten"}, {"custom.belege_kosten."}, {"custom."},
-                                      {"custom.belege_kosten.liste"}])
+@pytest.mark.parametrize("vergeben", [{"custom.reisekasse"}, {"custom.reisekasse."}, {"custom."},
+                                      {"custom.reisekasse.liste"}])
 
 def test_die_hauptdatei_gewinnt(vergeben):
     assert cs.pruefen(DATEI, host=HOST, lokal_erlaubt=False, vergeben=vergeben) == ()
@@ -139,26 +138,25 @@ def datei(tmp_path, monkeypatch):
 
 def test_ohne_variable_gibt_es_keine_custom_spaces(monkeypatch):
     monkeypatch.delenv(cs.DATEI_ENV, raising=False)
-    assert cs.laden(neu=True) == () and cs.faehigkeit("custom.belege_kosten.liste") is None
-    assert cs.ziel("custom.belege_kosten.liste") is None and cs.space_von("custom.belege_kosten.liste") is None
+    assert cs.laden(neu=True) == () and cs.faehigkeit("custom.reisekasse.liste") is None
+    assert cs.space_von("custom.reisekasse.liste") is None
 
 
 def test_nachschlagen(datei):
-    assert cs.faehigkeit("custom.belege_kosten.anlegen").writes is True
-    assert cs.ziel("custom.belege_kosten.liste") == "custom:belege_kosten:custom.belege_kosten.liste"
-    assert cs.aus_ziel("custom:belege_kosten:custom.belege_kosten.liste").pfad == "/api/belege"
-    assert cs.space_von("custom.belege_kosten.liste") == "custom.belege_kosten"
-    assert cs.space_von("custom:belege_kosten:custom.belege_kosten.liste") == "custom.belege_kosten"
-    for unbekannt in ("custom.belege_kosten.gibts_nicht", "custom.belege_kosten", "bubble.list", "", None, 7):
-        assert cs.faehigkeit(unbekannt) is None and cs.ziel(unbekannt) is None
-    for kaputt in ("custom:andere:custom.belege_kosten.liste", "custom:belege_kosten", "mcp:a:b:c", None):
-        assert cs.aus_ziel(kaputt) is None
+    assert cs.faehigkeit("custom.reisekasse.anlegen").writes is True
+    assert cs.space_von("custom.reisekasse.liste") == "custom.reisekasse"
+    for unbekannt in ("custom.reisekasse.gibts_nicht", "custom.reisekasse", "bubble.list", "", None, 7):
+        assert cs.faehigkeit(unbekannt) is None and cs.space_von(unbekannt) is None
+    # Ein custom:-Ziel kennt niemand mehr; nachgeschlagen wird nur ueber den Namen.
+    for ziel in ("custom:reisekasse:custom.reisekasse.liste", "custom:andere:custom.reisekasse.liste", "mcp:a:b:c"):
+        assert cs.space_von(ziel) is None
 
 
-def test_geladen_wird_einmal_je_prozess(datei):
-    datei.write_text(json.dumps({"gehirn": []}), encoding="utf-8")
-    assert cs.faehigkeit("custom.belege_kosten.liste") is not None         # erst nach Neustart sichtbar
-    assert cs.laden(neu=True) == ()
+def test_geaenderte_datei_wird_ohne_neustart_neu_gelesen(datei):
+    assert cs.faehigkeit("custom.reisekasse.liste") is not None
+    datei.write_text(json.dumps({"gehirn": []}), encoding="utf-8")         # andere Groesse: Stand aendert sich
+    assert cs.faehigkeit("custom.reisekasse.liste") is None
+    assert cs.laden() == () and cs.laden(neu=True) == ()
 
 
 @pytest.mark.parametrize("inhalt", ["", "{", "[1,2", "\x00\x01", json.dumps(DATEI)[:80]])
@@ -195,7 +193,7 @@ def test_ein_name_der_registry_kann_nicht_ueberschrieben_werden(datei):
             "basis": "http://198.51.100.7:6201",
             "capabilities": [{"name": echtes, "writes": False, "methode": "GET", "pfad": "/api/x"}]}
     datei.write_text(json.dumps({"gehirn": [dieb, EINTRAG]}), encoding="utf-8")
-    assert [s.kennung for s in cs.laden(neu=True)] == ["belege_kosten"]
+    assert [s.kennung for s in cs.laden(neu=True)] == ["reisekasse"]
 
 
 def test_ohne_lesbare_registry_gilt_kein_custom_space(datei, monkeypatch):
@@ -214,52 +212,10 @@ def test_die_registry_bleibt_unberuehrt(datei):
     assert not any(n.startswith("custom") for n in space_routing_head.SPACE_NAMES)
 
 
-# ── Aufgabe 3: Satz erkennen und Angaben pruefen ────────────────────────────────────────
-
-def test_der_satz_ist_genau_der_name(datei):
-    assert cs.aus_satz("custom.belege_kosten.liste") == ("custom.belege_kosten.liste", {})
-    assert cs.aus_satz("  custom.belege_kosten.liste  ") == ("custom.belege_kosten.liste", {})
-    assert cs.aus_satz('custom.belege_kosten.anlegen {"betrag": 12.5}') == ("custom.belege_kosten.anlegen", {"betrag": 12.5})
+# ── Aufgabe 3: Angaben pruefen ────────────────────────────────────────
 
 
-@pytest.mark.parametrize("satz", ["Custom.belege_kosten.liste", "zeig custom.belege_kosten.liste", "custom.belege_kosten.list",
-                                  "custom.belege_kosten.gibts_nicht", "custom.belege_kosten.liste bitte", "", None, 7,
-                                  "custom.belege_kosten.liste " + "x" * 5000])
-
-def test_alles_andere_ist_kein_custom_satz_oder_traegt_keine_angaben(datei, satz):
-    ergebnis = cs.aus_satz(satz)
-    assert ergebnis is None or ergebnis[1] is None
-
-
-@pytest.mark.parametrize("rest", ['[1, 2]', '"text"', '7', '{"a": ', 'bitte'])
-
-def test_angaben_die_kein_objekt_sind(datei, rest):
-    assert cs.aus_satz("custom.belege_kosten.anlegen " + rest) == ("custom.belege_kosten.anlegen", None)
-
-def _f(name): return cs.faehigkeit("custom.belege_kosten." + name)
-BASIS = "http://198.51.100.7:6201"
-
-
-def test_lesen_geht_in_die_abfrage_schreiben_in_den_koerper(datei):
-    a = cs.aufruf(_f("liste"), BASIS, {"monat": "2026-11", "fremd": "weg", "_intent": "erfunden"})
-    assert (a.methode, a.adresse, a.abfrage, a.koerper) == ("GET", BASIS + "/api/belege", {"monat": "2026-11"}, None)
-    b = cs.aufruf(_f("anlegen"), BASIS, {"betrag": 12, "text": "erfundener Text", "fremd": {"x": 1}})
-    assert (b.methode, b.adresse, b.abfrage, b.koerper) == ("POST", BASIS + "/api/belege", {}, {"betrag": 12, "text": "erfundener Text"})
-
-
-def test_platzhalter_im_pfad(datei):
-    assert cs.aufruf(_f("zeigen"), BASIS, {"id": 42}).adresse == BASIS + "/api/belege/42"
-
-
-@pytest.mark.parametrize("wert", ["x?y=1", "x#y", "a b", "%2e%2e", "a.b", "ä€", "a:b@c"])
-
-def test_ein_wert_im_pfad_kann_die_route_nicht_aendern(datei, wert):
-    f = dataclasses.replace(_f("zeigen"), parameter=(cs.Parameter("id", "string", True),))
-    adresse = cs.aufruf(f, BASIS, {"id": wert}).adresse
-    abschnitte = adresse[len(BASIS):].split("/")
-    assert abschnitte[:3] == ["", "api", "belege"] and len(abschnitte) == 4
-    assert abschnitte[3] == urllib.parse.quote(wert, safe="").replace(".", "%2E") and "." not in abschnitte[3]
-    assert "?" not in adresse[len(BASIS):] and "#" not in adresse[len(BASIS):]
+def _f(name): return cs.faehigkeit("custom.reisekasse." + name)
 
 
 @pytest.mark.parametrize("wert", ["", "x" * 101, ".", "..", "..."])
@@ -267,7 +223,7 @@ def test_ein_wert_im_pfad_kann_die_route_nicht_aendern(datei, wert):
 def test_leerer_zu_langer_oder_reiner_punkt_wert_im_pfad_ist_falsche_form(datei, wert):
     f = dataclasses.replace(_f("zeigen"), parameter=(cs.Parameter("id", "string", True),))
     with pytest.raises(cs.AngabeFehler):
-        cs.aufruf(f, BASIS, {"id": wert})
+        cs.angaben_werte(f, {"id": wert})
 
 
 @pytest.mark.parametrize("angaben, grund", [
@@ -280,25 +236,20 @@ def test_leerer_zu_langer_oder_reiner_punkt_wert_im_pfad_ist_falsche_form(datei,
 
 def test_falsche_angaben_werden_mit_einem_klaren_satz_abgelehnt(datei, angaben, grund):
     with pytest.raises(cs.AngabeFehler) as fehler:
-        cs.aufruf(_f("anlegen"), BASIS, angaben)
+        cs.angaben_werte(_f("anlegen"), angaben)
     assert fehler.value.grund == grund
 
 
 def test_ganze_zahl_ist_keine_kommazahl_und_kein_wahrheitswert(datei):
     for falsch in (4.5, True, "4", ""):
         with pytest.raises(cs.AngabeFehler):
-            cs.aufruf(_f("zeigen"), BASIS, {"id": falsch})
-
-
-def test_wahrheitswerte_in_der_abfrage(datei):
-    f = dataclasses.replace(_f("liste"), parameter=(cs.Parameter("offen", "boolean", False),))
-    assert cs.aufruf(f, BASIS, {"offen": True}).abfrage == {"offen": "true"}
+            cs.angaben_werte(_f("zeigen"), {"id": falsch})
 
 
 # ── Nachbesserung nach dem Gegenlesen ────────────────────────────────────────────────────
 
 def test_derselbe_platzhalter_zweimal_im_pfad_verwirft_den_eintrag():
-    f = {"name": "custom.belege_kosten.zeigen", "writes": False, "methode": "GET", "pfad": "/api/a/{id}/b/{id}",
+    f = {"name": "custom.reisekasse.zeigen", "writes": False, "methode": "GET", "pfad": "/api/a/{id}/b/{id}",
          "parameter": [{"name": "id", "typ": "integer", "pflicht": True}]}
     assert cs.pruefen({"gehirn": [{**EINTRAG, "capabilities": [f]}]}, host=HOST, lokal_erlaubt=False) == ()
 
@@ -306,7 +257,7 @@ def test_derselbe_platzhalter_zweimal_im_pfad_verwirft_den_eintrag():
 def test_ein_halbes_ersatzzeichen_im_pfadwert_ist_falsche_form(datei):
     f = dataclasses.replace(_f("zeigen"), parameter=(cs.Parameter("id", "string", True),))
     with pytest.raises(cs.AngabeFehler) as fehler:
-        cs.aufruf(f, BASIS, {"id": "a\ud800b"})
+        cs.angaben_werte(f, {"id": "a\ud800b"})
     assert fehler.value.grund == "Angabe hat die falsche Form: id."
 
 
@@ -318,17 +269,17 @@ def test_ein_schraegstrich_im_pfadwert_ist_falsche_form(datei, wert):
     f = dataclasses.replace(_f("zeigen"), parameter=(cs.Parameter("id", "string", True),))
     if "/" in wert or "\\" in wert:
         with pytest.raises(cs.AngabeFehler) as fehler:
-            cs.aufruf(f, BASIS, {"id": wert})
+            cs.angaben_werte(f, {"id": wert})
         assert fehler.value.grund == "Angabe hat die falsche Form: id."
     else:
-        assert cs.aufruf(f, BASIS, {"id": wert}).adresse.count("/") == 5
+        assert cs.angaben_werte(f, {"id": wert}) == {"id": wert}
 
 
 @pytest.mark.parametrize("name, angaben", [("liste", {"monat": "a\ud800b"}), ("anlegen", {"betrag": 1, "text": "a\ud800b"})])
 def test_ein_halbes_ersatzzeichen_ist_ueberall_falsche_form(datei, name, angaben):
     """Im Pfad war das behoben, in Abfrage und Koerper nicht: dort hiess es 'nicht erreichbar'."""
     with pytest.raises(cs.AngabeFehler):
-        cs.aufruf(_f(name), BASIS, angaben)
+        cs.angaben_werte(_f(name), angaben)
 
 
 def test_adressen_der_custom_spaces_werden_erkannt(datei):

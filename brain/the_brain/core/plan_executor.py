@@ -481,6 +481,18 @@ def _auftragsweg(plan_ctx: Optional[Dict[str, Any]]) -> bool:
     return _auftraege_an() and bool((plan_ctx or {}).get("antwortkanal"))
 
 
+def _nennt_custom_agent_oder_werkzeug(*texte: Any) -> bool:
+    """Nennt ein Name oder Ziel den Agenten (``openfang:space-*``) oder ein Werkzeug (``mcp_custom_*``)
+    eines Custom Space? Gross/klein und Leerraum am Rand zaehlen nicht. Wirft nie."""
+    for text in texte:
+        if not isinstance(text, str):
+            continue
+        klein = text.strip().lower()
+        if klein.startswith("openfang:space-") or "mcp_custom_" in klein:
+            return True
+    return False
+
+
 class PlanExecutor:
     def __init__(
         self,
@@ -904,57 +916,32 @@ class PlanExecutor:
     def _custom_schritt(self, hop: HopSpec, plan_ctx: Dict[str, Any], t0: float) -> Optional[HopResult]:
         """Ein Schritt an einen Custom Space, oder ``None``, wenn der Schritt keiner ist.
 
-        Hier wird nur aussortiert und weitergereicht. Das Tor selbst steht im Ausfuehrer
-        (core/custom_space_ziel.py): Er ruft nur mit dem Beleg, den der Eingang fuer genau diesen
-        Satz ausgestellt und an den Schritt gehaengt hat, und nimmt Angaben und Herkunft aus dem
-        Beleg. Ein Plan des Planers oder eines Aufrufers hat keinen Beleg und erreicht deshalb nie
-        einen Custom Space; sonst floesse dessen Antwort in eine Synthese und damit in ein Modell.
-        Zusaetzlich hier: nur aus einer getippten Eingabe des Betreibers, auch beim Lesen.
-        Das Ergebnis ist nie "bestaetigt" (``contract_pass`` bleibt ``None``): einen unabhaengigen
-        Pruefer fuer Custom Spaces gibt es nicht.
+        Kein Plan erreicht einen Custom Space, gleich woher er kommt (Planer, Aufrufer, Register):
+        Jeder Schritt mit einem Custom-Namen oder einem ``custom:``-Ziel endet mit ``NUR_FESTER_WEG``,
+        und nichts wird gerufen. Einen Direktweg wie in Stufe 5 gibt es nicht mehr; ein Satz erreicht
+        den Space nur ueber Weiche und Agent (core/custom_space_ziel.ablauf). Auch ein unbekannter Name,
+        der mit "custom." beginnt, bekommt dieselbe Ablehnung: sonst liesse sich an der Fehlermeldung
+        ablesen, welche Custom Spaces es gibt.
+
+        Seit Stufe 6 nennen ``openfang:space-*`` den Agenten und ``mcp_custom_*`` die Werkzeuge eines
+        Custom Space: auch solche Schritte enden hier (doppelte Absicherung; der Agent hat sonst keinen
+        Weg ausser ueber custom_space_ziel.ablauf).
         """
         try:
             from . import custom_spaces as _cs
 
             ziel_text = hop.execution_target if isinstance(hop.execution_target, str) else ""
-            faehigkeit = _cs.faehigkeit(hop.capability)
-            # Auch ein unbekannter Name, der mit "custom." beginnt, bekommt die Ablehnung unten:
-            # sonst liesse sich an der Fehlermeldung ablesen, welche Custom Spaces es gibt.
-            if (faehigkeit is None and not ziel_text.startswith(_cs.ZIEL_ART + ":")
-                    and not _cs.sieht_aus_wie_custom(hop.capability)):
+            if (_cs.faehigkeit(hop.capability) is None and not ziel_text.startswith(_cs.ZIEL_ART + ":")
+                    and not _cs.sieht_aus_wie_custom(hop.capability)
+                    and not _nennt_custom_agent_oder_werkzeug(hop.capability, ziel_text)):
                 return None
         except Exception:  # noqa: BLE001 - ein Fehler hier darf keinen anderen Schritt stoeren
             return None
-
-        def _fehler(meldung: str, ergebnis: Any = None) -> HopResult:
-            return HopResult(
-                step_id=hop.step_id, ok=False, error=meldung, result=ergebnis,
-                capability=hop.capability, target=ziel_text or None,
-                rendered_arg=None, kg_hits=[], elapsed_s=time.time() - t0,
-                contract_pass=False, reward=-1.0,
-            )
-
-        erwartet = _cs.ziel(hop.capability)
-        beleg = _cs.beleg_von(hop)
-        if faehigkeit is None or erwartet is None or ziel_text != erwartet or beleg is None:
-            return _fehler(_cs.NUR_FESTER_WEG)
-        if plan_ctx.get("eingabe_herkunft") != "getippt":
-            from .herkunft import ABLEHNUNG
-            return _fehler(ABLEHNUNG)
-        try:
-            from .capability_targets import build_executor
-            antwort = build_executor(erwartet).call_with_arg(None, extra_params={_cs.BELEG_FELD: beleg})
-        except Exception as e:  # noqa: BLE001
-            logger.warning(f"[plan-executor] Custom Space {hop.capability}: {type(e).__name__}")
-            return _fehler("nicht erreichbar")
-        if not isinstance(antwort, dict) or antwort.get("ok") is not True:
-            grund = antwort.get("error") if isinstance(antwort, dict) else None
-            return _fehler(str(grund or "nicht erreichbar"),
-                           antwort.get("result") if isinstance(antwort, dict) else None)
         return HopResult(
-            step_id=hop.step_id, ok=True, result=antwort.get("result"),
-            capability=hop.capability, target=erwartet, rendered_arg=None, kg_hits=[],
-            elapsed_s=time.time() - t0, contract_pass=None, reward=0.0,
+            step_id=hop.step_id, ok=False, error=_cs.NUR_FESTER_WEG, result=None,
+            capability=hop.capability, target=ziel_text or None,
+            rendered_arg=None, kg_hits=[], elapsed_s=time.time() - t0,
+            contract_pass=False, reward=-1.0,
         )
 
     def _desktop_spur_melden(self, trace_id: str, abschluss: Any) -> None:
@@ -1886,8 +1873,10 @@ class PlanExecutor:
                     )
 
         # Ein custom:-Ziel, das erst hier entsteht (aus dem Register der Faehigkeiten oder aus dem
-        # Verzeichnis), ist nie der feste Weg: _custom_schritt oben haette den Schritt erkannt.
-        if isinstance(target, str) and target.split(":", 1)[0].strip().lower() == "custom":
+        # Verzeichnis), ist nie der feste Weg: _custom_schritt oben haette den Schritt erkannt. Dasselbe
+        # gilt fuer ein Ziel auf Agent (openfang:space-*) oder Werkzeug (mcp_custom_*) eines Custom Space.
+        if isinstance(target, str) and (target.split(":", 1)[0].strip().lower() == "custom"
+                                        or _nennt_custom_agent_oder_werkzeug(target)):
             from . import custom_spaces as _cs_spaet
             return HopResult(
                 step_id=hop.step_id, ok=False, error=_cs_spaet.NUR_FESTER_WEG,
