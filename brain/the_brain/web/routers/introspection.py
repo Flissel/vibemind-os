@@ -3770,6 +3770,17 @@ async def _entscheidung_melden(request: Request, antwort: Any, kontext_space: Op
         if recorder is not None and isinstance(daten.get("trace_id"), str):
             snap = recorder.get_by_trace(daten["trace_id"])
             routed_via = snap.get("routed_via") if isinstance(snap, dict) else None
+        # Custom Spaces (Spec 6.7): statt Satz und Antwort nur die festen Texte der Stufe; die Daten
+        # des Space fallen weg. Ohne gemerkte Texte steht nur der Weg da. Die Weiche im Schatten
+        # bekommt solche Saetze gar nicht.
+        custom_weg = daten.get("weg") in CUSTOM_WEGE
+        if custom_weg:
+            fest = getattr(request.state, "custom_protokoll", None)
+            fest = fest if isinstance(fest, dict) else {}
+            intent = fest.get("satz") or CUSTOM_PLATZHALTER
+            daten = {k: v for k, v in daten.items() if k not in ("final_text", "daten", "hinweis", "error")}
+            daten["final_text"] = fest.get("rueckmeldung") or str(daten.get("weg"))
+            weiche_an = False
         eintrag = _eg.eintrag_bauen(daten, satz=intent, reiter=kontext_space, laenge=laenge,
                                     dauer_ms=dauer_ms, routed_via=routed_via,
                                     status_code=getattr(antwort, "status_code", 200), stufen=stufen,
@@ -3857,6 +3868,19 @@ def _erster_fehler(executed: Any) -> str:
 # Modulweit, damit Tests sie kuerzen koennen.
 CUSTOM_ERKENNEN_ZEIT_S = 3.0
 
+# Wege der Custom Spaces: Planprotokoll, Entscheidungsgraph und Weiche im Schatten bekommen dort nie
+# Satz, Angaben oder Daten (Spec 6.7), nur die festen Texte aus request.state.custom_protokoll.
+CUSTOM_WEGE = ("custom-agent", "custom-hinweis", "custom-abgelehnt")
+CUSTOM_PLATZHALTER = "custom-satz"
+
+
+def _custom_protokoll_setzen(request: Request, satz: str, rueckmeldung: str) -> None:
+    """Merkt die festen Texte (ohne Inhalt des Satzes) fuer _entscheidung_melden. Wirft nie."""
+    try:
+        request.state.custom_protokoll = {"satz": satz, "rueckmeldung": rueckmeldung}
+    except Exception:  # noqa: BLE001
+        pass
+
 
 def _custom_erkennen(satz: str, frei: Any) -> Dict[str, Any]:
     """Bewertet den Satz mit der Weiche fuer Custom Spaces: alle eingebauten Karten und die Karten
@@ -3919,8 +3943,10 @@ async def _custom_space_stufe(request: Request, pe: Any, trace_id: str, intent: 
         ausgang = "ok"
     else:
         ausgang = "nicht-ok"
-    _trace_lite(pe, trace_id, f"{_csz.WEG_AGENT}: {space.kennung}", _csz.WEG_AGENT,
-                f"{_csz.WEG_AGENT}: {space.kennung}/{wort} {ausgang}")
+    _platzhalter = f"{_csz.WEG_AGENT}: {space.kennung}"
+    _fest = f"{_csz.WEG_AGENT}: {space.kennung}/{wort} {ausgang}"
+    _trace_lite(pe, trace_id, _platzhalter, _csz.WEG_AGENT, _fest)
+    _custom_protokoll_setzen(request, _platzhalter, _fest)
     antwort.setdefault("executed", {})
     antwort["trace_id"] = trace_id
     return JSONResponse(antwort)
@@ -4103,9 +4129,11 @@ async def _multihop_execute(request: Request):
                 # Angaben tragen (Spec 6.7). Mit chat=False nutzt _ehrlich den Satz sonst nicht.
                 if _cs_herkunft(body.get("context"), intent, request.headers.get(_cs_kopf),
                                 plan_vom_aufrufer=False) != "getippt":
-                    return await _ehrlich(pe, trace_id, "custom-satz", "custom-abgelehnt", _cs_ablehnung, None,
+                    _custom_protokoll_setzen(request, CUSTOM_PLATZHALTER, _cs_ablehnung)
+                    return await _ehrlich(pe, trace_id, CUSTOM_PLATZHALTER, "custom-abgelehnt", _cs_ablehnung, None,
                                           chat=False)
-                return await _ehrlich(pe, trace_id, "custom-satz", "custom-hinweis", _cs.NORMALE_SAETZE, None,
+                _custom_protokoll_setzen(request, CUSTOM_PLATZHALTER, _cs.NORMALE_SAETZE)
+                return await _ehrlich(pe, trace_id, CUSTOM_PLATZHALTER, "custom-hinweis", _cs.NORMALE_SAETZE, None,
                                       chat=False)
             # force_planner ueberspringt diese Stufe absichtlich nicht: Spec 6.1 nennt genau drei Vorbedingungen.
             if not _mitgebracht:

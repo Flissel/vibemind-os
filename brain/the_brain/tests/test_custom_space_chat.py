@@ -11,6 +11,7 @@ import json
 import logging
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -307,3 +308,73 @@ def test_ein_custom_satz_bekommt_weiter_den_hinweis(client, frei, ablauf, weiche
     r = _frage(client, "custom.reisekasse.liste", getippt=True)
     assert r["final_text"] == cs.NORMALE_SAETZE
     assert ablauf == [] and weiche.ergebnisse == []
+
+
+# ── Entscheidungsgraph und Weiche im Schatten (Spec 6.7: nie Satz, Angaben oder Daten) ──────
+
+@pytest.fixture
+def graph(client, monkeypatch):
+    """Attrappe statt Neo4j: merkt sich jeden Eintrag, den eintrag_bauen baut und melden meldet,
+    und jeden Satz an die Weiche im Schatten."""
+    from core import entscheidung_graph as eg
+
+    spur = SimpleNamespace(gebaut=[], gemeldet=[], weiche=[])
+    echt = eg.eintrag_bauen
+
+    def bauen(daten, **kw):
+        eintrag = echt(daten, **kw)
+        spur.gebaut.append({"daten": copy.deepcopy(daten), "kw": dict(kw), "eintrag": eintrag})
+        return eintrag
+
+    monkeypatch.setenv("ENTSCHEIDUNG_GRAPH", "1")
+    monkeypatch.setattr(eg, "eintrag_bauen", bauen)
+    monkeypatch.setattr(eg, "melden", lambda g, eintrag: spur.gemeldet.append(eintrag) or True)
+    monkeypatch.setattr(w, "an", lambda: True)
+    monkeypatch.setattr(w, "melden", lambda satz, eintrag, **k: spur.weiche.append(satz) or True)
+    client.app.state.decision_graph = object()
+    return spur
+
+
+def _nichts_davon(spur, verboten) -> None:
+    text = json.dumps([{"daten": g["daten"], "kw": {k: v for k, v in g["kw"].items() if k != "ereignis"},
+                        "eintrag": g["eintrag"]} for g in spur.gebaut] + spur.gemeldet,
+                      ensure_ascii=False, default=str)
+    for teil in verboten:
+        assert teil not in text, teil
+
+
+def test_custom_agent_satz_und_antwort_nicht_im_graphen(client, frei, ablauf, graph):
+    r = _frage(client, SATZ_CUSTOM, getippt=True)
+    assert r["weg"] == "custom-agent" and r["final_text"] == ANTWORT_DES_AGENTEN   # die Antwort selbst bleibt
+    assert "custom_protokoll" not in r
+    assert len(graph.gebaut) == 1 and len(graph.gemeldet) == 1
+    (eintrag,) = graph.gemeldet
+    assert eintrag["text"] == f"custom-agent: {KENNUNG}"
+    assert eintrag["rueckmeldung"] == f"custom-agent: {KENNUNG}/liste ok"
+    assert eintrag["weg"] == "custom-agent" and eintrag["ok"] is True
+    _nichts_davon(graph, [SATZ_CUSTOM, "Ausgaben", ANTWORT_DES_AGENTEN, "17 Ausgaben", "anzahl"])
+    assert graph.weiche == []
+
+
+@pytest.mark.parametrize("getippt, weg", [(True, "custom-hinweis"), (False, "custom-abgelehnt")])
+def test_custom_satz_mit_angaben_nicht_im_graphen(client, frei, graph, getippt, weg):
+    from core.herkunft import ABLEHNUNG
+
+    satz = 'custom.reisekasse.eintragen {"betrag": 12}'
+    r = _frage(client, satz, getippt=getippt)
+    assert r["weg"] == weg
+    (eintrag,) = graph.gemeldet
+    assert eintrag["text"] == "custom-satz"
+    assert eintrag["rueckmeldung"] == (cs.NORMALE_SAETZE if getippt else ABLEHNUNG)
+    _nichts_davon(graph, ["custom.reisekasse", "eintragen", "betrag"])
+    assert graph.weiche == []
+
+
+def test_ein_normaler_satz_kommt_unveraendert_in_den_graphen(client, frei, graph):
+    satz = "erfundener gewöhnlicher Satz über Blumen"
+    r = _frage(client, satz)
+    assert r.get("weg") != "custom-agent"
+    (eintrag,) = graph.gemeldet
+    assert eintrag["text"] == satz and graph.gebaut[0]["kw"]["satz"] == satz
+    assert eintrag["rueckmeldung"] == r["final_text"][:600]
+    assert graph.weiche == [satz]
