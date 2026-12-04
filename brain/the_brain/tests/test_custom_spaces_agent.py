@@ -176,3 +176,41 @@ def test_agent_teil_wirft_nie():
     space = _space(copy.deepcopy(EINTRAG))
     for muell in (None, 7, "x", [], {"agent": None}, {"agent": {"werkzeuge": 5}}, {"agent": {}, "prueffaelle": 3}):
         assert cs.agent_teil(muell, space) is None
+
+
+# ── Nachbesserung nach dem Gegenlesen ────────────────────────────────────────────────────
+
+def _surrogat_beispiel(r): r["beispielsaetze"]["liste"][0] = "a\ud800b"
+def _surrogat_gegen(r): r["gegenbeispiele"][0] = "a\ud800b"
+def _surrogat_pruefsatz(r): r["prueffaelle"][0]["satz"] = "a\ud800b"
+def _liste_als_pruefwerkzeug(r): r["prueffaelle"][0]["werkzeug"] = ["liste"]
+
+
+@pytest.mark.parametrize("aenderung", [_surrogat_beispiel, _surrogat_gegen, _surrogat_pruefsatz,
+                                       _liste_als_pruefwerkzeug])
+def test_surrogat_und_unsinnige_werte_werfen_nie_und_lassen_den_space_ohne_agent(aenderung):
+    space = _space(_agent_aendern(aenderung))
+    assert space.agent is None
+    assert cs.fingerabdruck(space)
+
+
+def test_surrogat_in_name_und_beschreibung_wird_bereinigt_und_fingerabdruck_geht():
+    roh = _roh()
+    roh["agent"]["name"] = "Kasse\ud800\u2028x"
+    roh["agent"]["werkzeuge"][0]["beschreibung"] = "a\ud800b\u2029c"
+    space = _space(roh)
+    for text in (space.titel, space.agent.werkzeuge[0].beschreibung):
+        text.encode("utf-8")
+        assert "\u2028" not in text and "\u2029" not in text
+    assert len(cs.fingerabdruck(space)) == 64
+
+
+def test_genau_an_den_grenzen_wird_alles_angenommen():
+    roh = _roh()
+    roh["beispielsaetze"]["liste"] = [f"s{i}" for i in range(19)] + ["x" * 200]
+    roh["gegenbeispiele"] = [f"g{i}" for i in range(200)]
+    roh["prueffaelle"] = [{"satz": f"p{i}", "werkzeug": "liste"} for i in range(300)]
+    space = _space(roh)
+    assert space.agent is not None
+    assert len(space.agent.gegenbeispiele) == 200 and len(space.agent.prueffaelle) == 300
+    assert sum(1 for w, _ in space.agent.beispielsaetze if w == "liste") == 20

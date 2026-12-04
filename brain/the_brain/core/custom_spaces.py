@@ -207,7 +207,17 @@ def _faehigkeit(roh: Any, kennung: str, space_id: str, prefix: str) -> Optional[
 # ── Der Agent-Teil (Stufe 6) ──────────────────────────────────────────────────────────────
 
 def _ohne_steuerzeichen(text: str, ersatz: str) -> str:
-    return "".join(ersatz if unicodedata.category(z) in ("Cc", "Cf") else z for z in text)
+    """Steuer-, Format-, Ersatz- (Cs) und Zeilen-/Absatztrenner (Zl, Zp) werden durch ``ersatz`` ersetzt."""
+    return "".join(ersatz if unicodedata.category(z) in ("Cc", "Cf", "Cs", "Zl", "Zp") else z for z in text)
+
+
+def _utf8(text: str) -> bool:
+    """Laesst sich der Text als UTF-8 senden? Ein halbes Ersatzzeichen aus JSON laesst sich nicht senden."""
+    try:
+        text.encode("utf-8")
+    except UnicodeError:
+        return False
+    return True
 
 
 def _titel(agent: Any) -> str:
@@ -221,7 +231,7 @@ def _titel(agent: Any) -> str:
 def _satz_liste(roh: Any, grenze: int) -> Optional[Tuple[str, ...]]:
     if not isinstance(roh, list) or len(roh) > grenze:
         return None
-    if not all(isinstance(t, str) and t.strip() and len(t) <= MAX_BEISPIEL_SATZ for t in roh):
+    if not all(isinstance(t, str) and t.strip() and len(t) <= MAX_BEISPIEL_SATZ and _utf8(t) for t in roh):
         return None
     return tuple(roh)
 
@@ -267,7 +277,7 @@ def agent_teil(roh: Any, space: CustomSpace) -> Optional[AgentTeil]:
         beispiele: List[Tuple[str, str]] = []
         for wort, saetze_roh in beispiele_roh.items():
             saetze = _satz_liste(saetze_roh, MAX_BEISPIELE_JE_WERKZEUG)
-            if wort not in woerter or saetze is None:
+            if not isinstance(wort, str) or wort not in woerter or saetze is None:
                 return None
             beispiele.extend((wort, s) for s in saetze)
 
@@ -281,7 +291,7 @@ def agent_teil(roh: Any, space: CustomSpace) -> Optional[AgentTeil]:
                 return None
             satz, wort = f.get("satz"), f.get("werkzeug")
             if (not isinstance(satz, str) or not satz.strip() or len(satz) > MAX_BEISPIEL_SATZ
-                    or wort not in woerter):
+                    or not _utf8(satz) or not isinstance(wort, str) or wort not in woerter):
                 return None
             faelle.append((satz, wort))
         return AgentTeil(agent_name(space.kennung), tuple(werkzeuge), tuple(beispiele), gegen, tuple(faelle))
@@ -292,7 +302,8 @@ def agent_teil(roh: Any, space: CustomSpace) -> Optional[AgentTeil]:
 
 def fingerabdruck(space: CustomSpace) -> str:
     """SHA-256 (hex) ueber die gepruefte Fassung von Faehigkeiten und Agent-Teil. ``agent_id`` und
-    ``basis`` gehen nicht ein: sie aendern nichts daran, was der Space tut oder wie er erkannt wird."""
+    ``basis`` gehen nicht ein: sie aendern nichts daran, was der Space tut oder wie er erkannt wird.
+    ``titel`` fehlt absichtlich: er ist nur Anzeige fuer feste Saetze und aendert nichts an Erkennung oder Vertrag."""
     inhalt: Dict[str, Any] = {
         "kennung": space.kennung,
         "faehigkeiten": [
@@ -310,7 +321,7 @@ def fingerabdruck(space: CustomSpace) -> str:
             "gegenbeispiele": list(a.gegenbeispiele),
             "prueffaelle": [list(p) for p in a.prueffaelle],
         }
-    text = json.dumps(inhalt, sort_keys=True, ensure_ascii=False)
+    text = json.dumps(inhalt, sort_keys=True)   # ensure_ascii: auch ein halbes Ersatzzeichen laesst sich kodieren
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
