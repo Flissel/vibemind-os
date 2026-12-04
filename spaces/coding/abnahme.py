@@ -43,6 +43,7 @@ from typing import Any, Dict, List, NamedTuple, Optional, Tuple
 
 from spaces.coding import space_form
 from spaces.coding.pipeline import FEHLGESCHLAGEN, FERTIG, UNGEPRUEFT
+from spaces.coding import prozess as prozesse
 
 AUSLASSEN = {".git", "node_modules", "__pycache__", "coverage", ".venv"}
 PRUEFER_NAME = re.compile(r"^[A-Za-z0-9_.-]{1,40}$")
@@ -81,7 +82,7 @@ def umgebung_fuer_app(zusatz: Dict[str, str]) -> Dict[str, str]:
 def ausfuehren(befehl: List[str], ordner: Path, zeitgrenze_s: float,
                umgebung: Optional[Dict[str, str]] = None) -> Tuple[int, str]:
     """Startet ``befehl`` ohne Eingabe; liefert (Code, Ausgabe). Bei Zeitgrenze endet der ganze Baum."""
-    prozess = subprocess.Popen(  # noqa: S603 - feste Befehle, keine Shell
+    prozess = prozesse.Popen(  # noqa: S603 - feste Befehle, keine Shell
         befehl, cwd=str(ordner), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
         text=True, encoding="utf-8", errors="replace", env=umgebung)
     try:
@@ -95,7 +96,7 @@ def ausfuehren(befehl: List[str], ordner: Path, zeitgrenze_s: float,
 def _baum_beenden(prozess: subprocess.Popen) -> None:
     if prozess.poll() is None:
         if os.name == "nt":
-            subprocess.run(["taskkill", "/T", "/F", "/PID", str(prozess.pid)],  # noqa: S603, S607
+            prozesse.run(["taskkill", "/T", "/F", "/PID", str(prozess.pid)],  # noqa: S603, S607
                            capture_output=True, check=False)
         else:
             prozess.kill()
@@ -281,7 +282,7 @@ def app_abfragen(ziel: Path, wege: List[str], server: str = "src/server.js",
         return "Der Datenordner für die App ließ sich nicht anlegen", {}
     try:
         umgebung = umgebung_fuer_app({"PORT": str(port), "HOST": "127.0.0.1", "DATA_DIR": daten})
-        prozess = subprocess.Popen(  # noqa: S603 - fester Befehl
+        prozess = prozesse.Popen(  # noqa: S603 - fester Befehl
             [_node(), server], cwd=str(ziel), env=umgebung, stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         try:

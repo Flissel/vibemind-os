@@ -20,6 +20,7 @@ import subprocess
 from typing import Any, Callable, Dict
 
 from spaces.coding import vorschau
+from spaces.coding import prozess as prozesse
 
 AUSGABE_MAX = 20_000
 ZEIT_S = 120
@@ -32,7 +33,7 @@ def _kurz(text: str) -> str:
     return f"… ({len(text) - AUSGABE_MAX} Zeichen ausgelassen)\n" + text[-AUSGABE_MAX:]
 
 
-def bereit(auftrag_id: str, ausfuehren: Callable[..., Any] = subprocess.run) -> Dict[str, Any]:
+def bereit(auftrag_id: str, ausfuehren: Callable[..., Any] = prozesse.run) -> Dict[str, Any]:
     """Laeuft die Sandbox, und ist genau dieser Auftrag eingehaengt?"""
     try:
         r = vorschau._docker(["docker", "inspect", "-f",
@@ -51,7 +52,7 @@ def bereit(auftrag_id: str, ausfuehren: Callable[..., Any] = subprocess.run) -> 
 
 
 def befehl(auftrag_id: str, text: str, zeit_s: int = ZEIT_S,
-           ausfuehren: Callable[..., Any] = subprocess.run) -> Dict[str, Any]:
+           ausfuehren: Callable[..., Any] = prozesse.run) -> Dict[str, Any]:
     """Fuehrt einen Befehl in der Sandbox dieses Auftrags aus. Wirft nie."""
     text = (text or "").strip()
     if not text or len(text) > BEFEHL_MAX or "\n" in text or "\x00" in text:
@@ -80,7 +81,7 @@ def befehl(auftrag_id: str, text: str, zeit_s: int = ZEIT_S,
     return ergebnis
 
 
-def app_neu_starten(auftrag_id: str, ausfuehren: Callable[..., Any] = subprocess.run) -> Dict[str, Any]:
+def app_neu_starten(auftrag_id: str, ausfuehren: Callable[..., Any] = prozesse.run) -> Dict[str, Any]:
     """Nach einer Aenderung an einer App mit Server: Container neu starten (Ordner bleibt eingehaengt)."""
     lage = bereit(auftrag_id, ausfuehren)
     if not lage["bereit"]:

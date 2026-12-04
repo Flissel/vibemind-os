@@ -325,3 +325,41 @@ def test_nachricht_nennt_die_grenze_und_das_werkzeug_fuer_auswahllisten() -> Non
     assert "hoechstens 60 Werkzeugaufrufe" in text and "auswaehlen" in text
     assert "Den Befund kannst du auch danach noch abgeben" in text
     assert "Den Server kannst du nicht neu starten" in text and "Neuladen der Seite" in text
+
+
+def _funktion(name: str, ergebnis: str, fehler: str = "") -> dict:
+    return {"name": name, "ergebnis": ergebnis, "schritte": ["s"] if ergebnis == "bestanden" else [],
+            "screenshot": "1.png" if ergebnis == "bestanden" else "", "fehler": fehler}
+
+
+@pytest.mark.parametrize("funktion, erwartet", [
+    (_funktion("CSV", "rot", "Nicht geprüft: Inhalt der CSV nicht gelesen (Aufrufbudget erschöpft)"), True),
+    (_funktion("CSV", "rot", "  nicht geprueft: Aufrufe aufgebraucht"), True),
+    (_funktion("CSV", "nicht_geprueft", "Aufrufe aufgebraucht"), True),
+    (_funktion("CSV", "rot", "Download liefert 500"), False),
+    (_funktion("CSV", "rot", "Die Liste wurde nicht geprüft und ist leer"), False),
+    (_funktion("CSV", "bestanden", "Nicht geprüft: egal"), False),
+    ("kein dict", False),
+])
+def test_nicht_geprueft_erkennt_nur_den_anfang(funktion: Any, erwartet: bool) -> None:
+    assert pruefung.nicht_geprueft(funktion) is erwartet
+
+
+def test_ungeprueft_nennt_die_namen() -> None:
+    befund = {"funktionen": [_funktion("A", "bestanden"), _funktion("CSV", "rot", "Nicht geprüft: Budget"),
+                             _funktion("B", "rot", "kaputt")]}
+    assert pruefung.ungeprueft(befund) == ["CSV"] and pruefung.ungeprueft(None) == []
+
+
+def test_fehlerbericht_laesst_nicht_gepruefte_weg() -> None:
+    befund = {"gesamt": "rot", "konsole": [], "netz": [],
+              "funktionen": [_funktion("CSV", "rot", "Nicht geprüft: Aufrufbudget erschöpft"),
+                             _funktion("Loeschen", "rot", "nichts passiert")]}
+    bericht = pruefung.fehlerbericht(None, befund)
+    assert "Loeschen" in bericht and "CSV" not in bericht and "Aufrufbudget" not in bericht
+
+
+def test_nachricht_erklaert_nicht_geprueft() -> None:
+    text = pruefung._nachricht({"titel": "App"}, 1, [])
+    assert f'beginnt mit "{pruefung.NICHT_GEPRUEFT_ANFANG}:"' in text and "die Funktion ist kaputt" in text
+    assert "was du nicht pruefen konntest, ist rot" not in text

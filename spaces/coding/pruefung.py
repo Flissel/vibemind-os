@@ -27,6 +27,7 @@ from typing import Any, Callable, Dict, List, Optional
 from spaces.coding import vorschau
 # hand.py importiert playwright erst beim ersten Verbinden, hier reicht die Pruefregel.
 from spaces.coding.pruefhand.hand import _pruefe_befund
+from spaces.coding import prozess as prozesse
 
 logger = logging.getLogger("coding.pruefung")
 
@@ -44,6 +45,11 @@ LEEREN_BEFEHL = "rm -f /pruefung/befund.json /pruefung/*.png && touch /pruefung/
 TOKEN_VARIABLE = "CODING_CLAW_GATEWAY_TOKEN"
 TAGESGRENZE_VARIABLE = "CODING_AUTOTEST_TAGESGRENZE"
 TAGESGRENZE_VORGABE = 10
+# Eine Funktion, die der Tester nicht pruefen konnte (etwa Aufrufe aufgebraucht), ist kein Fehler der App: sie
+# kommt als rot mit diesem Anfang im Fehlertext (die Form des Befunds kennt kein eigenes Ergebnis dafuer) oder
+# kuenftig als Ergebnis "nicht_geprueft".
+NICHT_GEPRUEFT_ANFANG = "Nicht geprüft"
+_NICHT_GEPRUEFT_ANFAENGE = ("nicht geprüft", "nicht geprueft", "nicht_geprueft")
 
 
 class PruefFehler(Exception):
@@ -93,8 +99,10 @@ def _nachricht(auftrag: Dict[str, Any], runde: int, rote: List[str]) -> str:
     if rote:
         zeilen.append("In der vorigen Runde waren diese Funktionen rot, teste sie zuerst erneut: " + "; ".join(rote))
     zeilen.append(f"Du hast hoechstens {hand_grenze()} Werkzeugaufrufe; teile sie auf alle Funktionen auf. Auswahllisten "
-                  "bedienst du mit auswaehlen. Den Befund kannst du auch danach noch abgeben; was du nicht pruefen "
-                  "konntest, ist rot.")
+                  "bedienst du mit auswaehlen. Den Befund kannst du auch danach noch abgeben. Eine Funktion, die du "
+                  f"nicht pruefen konntest (etwa weil die Aufrufe aufgebraucht sind), gibst du als rot an, und ihr "
+                  f"fehler beginnt mit \"{NICHT_GEPRUEFT_ANFANG}:\" und dem Grund. Rot ohne diesen Anfang heisst: "
+                  "die Funktion ist kaputt.")
     zeilen.append("Den Server kannst du nicht neu starten. Verlangt die Aufgabe, dass Daten einen Neustart ueberstehen, "
                   "pruefe, dass sie ein Neuladen der Seite ueberstehen, und werte die Funktion danach. Fuer einen Download "
                   "genuegt, dass die Schnittstelle dahinter die verlangten Daten liefert (oeffnen und Text lesen).")
@@ -137,7 +145,7 @@ VORPRUEF_BEFEHL = ("import socket; socket.create_connection(('project-space-vors
                    "socket.create_connection(('127.0.0.1', 8790), 5).close()")
 
 
-def _umgebung_pruefen(ausfuehren: Callable[..., Any] = subprocess.run) -> Optional[str]:
+def _umgebung_pruefen(ausfuehren: Callable[..., Any] = prozesse.run) -> Optional[str]:
     """None, wenn die Hand Browser und eigenen Server erreicht; sonst der Grund (Fehler der Umgebung, kein App-Fehler)."""
     try:
         r = vorschau._docker(["docker", "exec", CONTAINER, "python", "-c", VORPRUEF_BEFEHL],
@@ -149,7 +157,7 @@ def _umgebung_pruefen(ausfuehren: Callable[..., Any] = subprocess.run) -> Option
     return None
 
 
-def _volumen_leeren(ausfuehren: Callable[..., Any] = subprocess.run) -> bool:
+def _volumen_leeren(ausfuehren: Callable[..., Any] = prozesse.run) -> bool:
     """Loescht Befund und Screenshots im Volumen (feste Pfade, kein Verzeichnis) und legt die Marke ``.neu`` ab:
     die Pruefhand beginnt beim naechsten Aufruf einen frischen Lauf (Zaehler, Puffer, Nummern). True nur bei Erfolg."""
     try:
@@ -165,7 +173,7 @@ def _volumen_leeren(ausfuehren: Callable[..., Any] = subprocess.run) -> bool:
 
 
 def _befund_holen(auftrag: Dict[str, Any], runde: int,
-                  ausfuehren: Callable[..., Any] = subprocess.run) -> Optional[Dict[str, Any]]:
+                  ausfuehren: Callable[..., Any] = prozesse.run) -> Optional[Dict[str, Any]]:
     """Kopiert den Inhalt des Volumens nach ``<projektordner>/pruefung/runde-<n>/`` und liest ``befund.json``.
     Alte Dateien in diesem Rundenordner werden vorher entfernt (nur normale Dateien, nie Verzeichnisse oder
     Symlinks); nach jeder gelungenen Kopie wird das Volumen geleert, auch wenn der Befund kaputt ist, damit er
@@ -251,6 +259,22 @@ def _kuerzen(text: str, n: int) -> str:
     return text if len(text) <= n else text[: max(0, n - 1)].rstrip() + "…"
 
 
+def nicht_geprueft(funktion: Any) -> bool:
+    """Hat der Tester diese Funktion nicht geprueft (statt sie rot zu finden)? Nur fuer nicht bestandene."""
+    if not isinstance(funktion, dict) or funktion.get("ergebnis") == "bestanden":
+        return False
+    if funktion.get("ergebnis") == "nicht_geprueft":
+        return True
+    return str(funktion.get("fehler") or "").strip().lower().startswith(_NICHT_GEPRUEFT_ANFAENGE)
+
+
+def ungeprueft(befund: Optional[Dict[str, Any]]) -> List[str]:
+    """Namen der Funktionen, die der Tester nicht pruefen konnte."""
+    if not isinstance(befund, dict):
+        return []
+    return [str(f.get("name", "")) for f in befund.get("funktionen") or [] if nicht_geprueft(f)]
+
+
 def fehlerbericht(urteil: Optional[Dict[str, Any]], befund: Optional[Dict[str, Any]]) -> str:
     """Nur Belegtes: Gruende des Urteils, rote Funktionen mit Fehler und Schritten, Konsole und Netz aus dem Befund.
     Hoechstens ``BERICHT_MAX`` Zeichen."""
@@ -263,7 +287,8 @@ def fehlerbericht(urteil: Optional[Dict[str, Any]], befund: Optional[Dict[str, A
         if befund.get("grund"):
             teile.append(f"- {_kuerzen(str(befund['grund']), 400)}")
         for f in befund.get("funktionen") or []:
-            if not isinstance(f, dict) or f.get("ergebnis") == "bestanden":
+            # Nicht Gepruefte sind kein Fehler der App: nicht in den Bericht, den der Vibe-Coder reparieren soll.
+            if not isinstance(f, dict) or f.get("ergebnis") == "bestanden" or nicht_geprueft(f):
                 continue
             zeile = f"- Funktion \"{_kuerzen(str(f.get('name', '')), 120)}\" ist {f.get('ergebnis', 'rot')}"
             if f.get("fehler"):
