@@ -108,11 +108,16 @@ class SpeicherImGedaechtnis:
     def mitglieder(self, org_id):
         return sorted((m for m in self._mitglieder.values() if m.org_id == org_id), key=lambda m: m.mail)
 
-    def mitglied_anlegen(self, org_id, konto_kennung, mail, admin):
+    def mitglied_anlegen(self, org_id, konto_kennung, mail, admin, aktiviert):
         if (org_id, konto_kennung) in self._mitglieder:
             raise GibtEsSchon()
-        self._mitglieder[(org_id, konto_kennung)] = Mitglied(org_id, konto_kennung, mail, admin)
+        self._mitglieder[(org_id, konto_kennung)] = Mitglied(org_id, konto_kennung, mail, admin, aktiviert)
         return self._mitglieder[(org_id, konto_kennung)]
+
+    def mitglied_aktivieren(self, org_id, konto_kennung):
+        alt = self._mitglieder.get((org_id, konto_kennung))
+        if alt is not None:
+            self._mitglieder[(org_id, konto_kennung)] = replace(alt, aktiviert=True)
 
     def mitglied_admin_setzen(self, org_id, konto_kennung, admin):
         alt = self._mitglieder.get((org_id, konto_kennung))
@@ -283,11 +288,11 @@ class Welt:
         self.acme = self.speicher.organisation_anlegen("acme", "Acme")
         self.speicher.regel_setzen(self.acme.id, "organization", self.acme.id, None,
                                    ["ideas", "marketing", "sales"], "")
-        self.speicher.mitglied_anlegen(self.acme.id, self.ada, "ada@example.invalid", True)
-        self.speicher.mitglied_anlegen(self.acme.id, self.ben, "ben@example.invalid", False)
+        self.speicher.mitglied_anlegen(self.acme.id, self.ada, "ada@example.invalid", True, True)
+        self.speicher.mitglied_anlegen(self.acme.id, self.ben, "ben@example.invalid", False, True)
         self.andere = self.speicher.organisation_anlegen("andere", "Andere")
         self.speicher.regel_setzen(self.andere.id, "organization", self.andere.id, None, ["ideas"], "")
-        self.speicher.mitglied_anlegen(self.andere.id, self.cas, "cas@example.invalid", True)
+        self.speicher.mitglied_anlegen(self.andere.id, self.cas, "cas@example.invalid", True, True)
         self.pruefer = Pruefer(AUSSTELLER, ZIELGRUPPE, self.auth.schluessel_holen)
         self.app = app_bauen(self.speicher, self.pruefer, self.auth, self.einstellungen, uhr=lambda: self.zeit[0])
         self.client = TestClient(self.app)

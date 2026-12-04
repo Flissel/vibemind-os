@@ -161,5 +161,19 @@ Von hinten nach vorn, jeder Punkt für sich. Ein Punkt, dessen Stufe nie erreich
   Schlüssel braucht er `up -d --no-deps zugang` mit eigenem Ja.
 - Einladungen verschickt niemand automatisch: Der Link erscheint einmal auf der Verwaltungsseite und wird von Hand
   weitergegeben.
+- Ein Link setzt ein Passwort ohne Beweis, wem das Konto gehört. Darum stellt die Verwaltungsseite einen neuen Link
+  nur aus, solange das eingeladene Mitglied sein Passwort noch nie gesetzt hat. Wer sein Passwort vergessen hat,
+  bekommt den Link nur vom Betreiber, auf dem Mini-PC:
+  `docker exec -it zugang python -m spaces.zugang.einrichten einladung-neu --kurzname <kurzname> --konto-kennung <kennung>`.
+  Offene Anmeldungen des Kontos enden dabei nicht sofort, sondern laufen aus.
+- Wer ein eingeladenes Mitglied entfernt, lässt dessen Konto in der Anmeldung der Supabase stehen. Dieselbe Adresse
+  kann danach nur der Betreiber wieder anhängen (`einrichten mitglied-anhaengen`). Dasselbe gilt, wenn die Supabase
+  beim Anlegen eines Kontos nicht rechtzeitig antwortet.
+- Ein Admin erfährt beim Einladen, ob es zu einer Adresse schon ein Konto gibt (Antwort „gibt es schon“), und er kann
+  für eine fremde Adresse ein Konto anlegen. Beides ist auf 30 Einladungen je Stunde und Admin gebremst. An dieser
+  Supabase kann sich ohnehin jeder mit jeder Adresse selbst registrieren; wer das nicht will, schließt dort die
+  Selbst-Registrierung.
+- Der Schutz des letzten Admins gilt nicht gegen zwei gleichzeitige Änderungen. Steht eine Organisation ohne Admin
+  da, setzt der Betreiber einen ein: `einrichten mitglied-anhaengen … --admin`.
 - Die App (Abschnitt 2) und die Prüfung in den Diensten (Abschnitt 3) fragen die Auskunft erst nach ihrem eigenen
   Plan; bis dahin ändert dieser Dienst am Verhalten von VibeMind nichts.

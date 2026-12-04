@@ -42,6 +42,7 @@ _SQL_WORTE = {
     "select", "from", "where", "and", "order", "by", "insert", "into", "values", "returning", "update",
     "set", "delete", "join", "on", "is", "not", "null", "in", "conflict", "do", "excluded", "now",
     "to_timestamp", "extract", "epoch", "text", "uuid", "zugang", "s", "o", "m",
+    "case", "when", "then", "end",
 }
 
 

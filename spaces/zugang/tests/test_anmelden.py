@@ -104,3 +104,15 @@ def test_keine_geheimnisse_im_log(w, caplog):
                   json={"passwort_alt": PW, "passwort_neu": "noch-ein-langes-passwort"})
     for geheim in (PW, "falsch-falsch-falsch", "noch-ein-langes-passwort", token):
         assert geheim not in caplog.text
+
+
+# --- Bearer: nur druckbares ASCII, begrenzte Laenge ----------------------------------------------
+
+@pytest.mark.parametrize("wert", ["\u00e9", "abc\u00e9def", "a b", "x" * 8193, "\x7f"])
+@pytest.mark.parametrize("pfad,methode", [("/v1/abmelden", "post"), ("/v1/organisationen", "get"),
+                                          ("/v1/zugang?organization=acme", "get")])
+def test_unbrauchbarer_bearer_ist_401_und_erreicht_die_supabase_nicht(wert, pfad, methode):
+    w = Welt()
+    antwort = w.client.request(methode, pfad, headers={"Authorization": b"Bearer " + wert.encode("utf-8")})
+    assert antwort.status_code == 401
+    assert w.auth.rufe == []

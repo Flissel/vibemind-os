@@ -4,10 +4,15 @@
         --admin-mail <mail> [--admin-konto <konto-kennung>]
     python -m spaces.zugang.einrichten mitglied-anhaengen --kurzname <k> --konto-kennung <uuid> \
         --mail <mail> [--admin]
+    python -m spaces.zugang.einrichten einladung-neu --kurzname <k> --konto-kennung <uuid>
 
 Ohne --admin-konto entsteht ein neues Konto, und der Befehl gibt den Einladungs-Link aus (einmal,
 48 Stunden). Ein vorhandenes Konto wird nur hier angehaengt, nie ueber die Verwaltungsseite: Wer
 hier die Konto-Kennung nennt, hat Zugriff auf die Datenbank und weiss, wessen Konto es ist.
+
+`einladung-neu` stellt einen Link aus, mit dem ein Mitglied sein Passwort neu setzt, auch wenn es
+schon eins hat (vergessen). Die Verwaltungsseite kann das mit Absicht nicht: Ein solcher Link
+uebergibt das Konto dem, der ihn oeffnet.
 """
 from __future__ import annotations
 
@@ -24,7 +29,8 @@ from spaces.zugang.supabase_auth import KontoGibtEsSchon, SupabaseAuth
 
 _KURZNAME = re.compile(r"[a-z][a-z0-9-]{1,62}")
 _KENNUNG = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
-_MAIL = re.compile(r"[^\s@]{1,64}@[^\s@]{1,255}")
+_MAIL = re.compile(r"[^\s@\x00-\x1f\x7f]{1,64}@[^\s@\x00-\x1f\x7f]{1,255}")
+_STEUERZEICHEN = re.compile(r"[\x00-\x1f\x7f]")
 EINLADUNG_GILT_SEKUNDEN = 48 * 3600
 
 
@@ -50,8 +56,8 @@ def organisation_einrichten(speicher: Speicher, auth: SupabaseAuth, oeffentliche
     """Legt Organisation, ihre Regel und den ersten Admin an. Liefert den Einladungs-Link oder None."""
     admin_mail = admin_mail.strip().lower()
     _pruefen(kurzname, admin_mail, bereiche, admin_konto)
-    if not name.strip():
-        raise Abbruch("Der Name fehlt")
+    if not name.strip() or _STEUERZEICHEN.search(name) or len(name.strip()) > 200:
+        raise Abbruch("Der Name fehlt oder ist ungueltig (1 bis 200 Zeichen, keine Steuerzeichen)")
     if speicher.organisation(kurzname) is not None:
         raise Abbruch("Diesen Kurznamen gibt es schon")
     neu_angelegt = admin_konto is None
@@ -66,7 +72,7 @@ def organisation_einrichten(speicher: Speicher, auth: SupabaseAuth, oeffentliche
     try:
         org = speicher.organisation_anlegen(kurzname, name.strip())
         speicher.regel_setzen(org.id, "organization", org.id, None, sorted(set(bereiche)), "")
-        speicher.mitglied_anlegen(org.id, konto, admin_mail, True)
+        speicher.mitglied_anlegen(org.id, konto, admin_mail, True, not neu_angelegt)
         if not neu_angelegt:
             return None
         wert, hash_wert = schluessel_form.einladung_erzeugen()
@@ -90,7 +96,7 @@ def mitglied_anhaengen(speicher: Speicher, kurzname: str, konto_kennung: str, ma
         raise Abbruch("Diese Organisation gibt es nicht")
     vorhanden = speicher.mitglied(org.id, konto_kennung)
     if vorhanden is None:
-        speicher.mitglied_anlegen(org.id, konto_kennung, mail, admin)
+        speicher.mitglied_anlegen(org.id, konto_kennung, mail, admin, True)
         return "angehaengt"
     if not admin:
         raise Abbruch("Dieses Konto ist schon Mitglied")
@@ -99,6 +105,19 @@ def mitglied_anhaengen(speicher: Speicher, kurzname: str, konto_kennung: str, ma
     speicher.regel_setzen(org.id, "member", konto_kennung, False,
                           sorted(regel.bereiche) if regel.bereiche is not None else None, regel.meldung)
     return "als Admin eingesetzt und entsperrt"
+
+
+def einladung_neu(speicher: Speicher, oeffentliche_adresse: str, kurzname: str, konto_kennung: str,
+                  uhr: Callable[[], float] = time.time) -> str:
+    """Stellt einem Mitglied einen Link zum Setzen des Passworts aus. Nur der Betreiber, nur hier."""
+    _pruefen(kurzname, "x@example.invalid", konto=konto_kennung)
+    org = speicher.organisation(kurzname)
+    if org is None or speicher.mitglied(org.id, konto_kennung) is None:
+        raise Abbruch("Dieses Mitglied gibt es in dieser Organisation nicht")
+    wert, hash_wert = schluessel_form.einladung_erzeugen()
+    jetzt = uhr()
+    speicher.einladung_anlegen(org.id, konto_kennung, hash_wert, jetzt + EINLADUNG_GILT_SEKUNDEN, jetzt)
+    return f"{oeffentliche_adresse}/einladung#{wert}"
 
 
 def _argumente(argv: Sequence[str]) -> argparse.Namespace:
@@ -115,6 +134,9 @@ def _argumente(argv: Sequence[str]) -> argparse.Namespace:
     m.add_argument("--konto-kennung", required=True)
     m.add_argument("--mail", required=True)
     m.add_argument("--admin", action="store_true")
+    e = befehle.add_parser("einladung-neu")
+    e.add_argument("--kurzname", required=True)
+    e.add_argument("--konto-kennung", required=True)
     return parser.parse_args(argv)
 
 
@@ -130,6 +152,10 @@ def ausfuehren(argv: Sequence[str], speicher: Speicher, auth: SupabaseAuth, oeff
             if link is not None:
                 aus("Einladung fuer den ersten Admin (gilt einmal und 48 Stunden):")
                 aus(link)
+        elif a.befehl == "einladung-neu":
+            link = einladung_neu(speicher, oeffentliche_adresse, a.kurzname, a.konto_kennung)
+            aus("Link zum Setzen des Passworts (gilt einmal und 48 Stunden):")
+            aus(link)
         else:
             aus("Konto " + mitglied_anhaengen(speicher, a.kurzname, a.konto_kennung, a.mail, a.admin) + ".")
     except Abbruch as grund:

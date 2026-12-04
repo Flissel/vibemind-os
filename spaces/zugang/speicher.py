@@ -15,7 +15,7 @@ from spaces.zugang.regeln import Ebene, Regel
 # Spalten je Tabelle; ein Test haelt diese Liste und db/001_zugang.sql im Gleichstand.
 SPALTEN = {
     "organisation": ("id", "kurzname", "name", "angelegt_am"),
-    "mitglied": ("org_id", "konto_kennung", "mail", "admin", "angelegt_am"),
+    "mitglied": ("org_id", "konto_kennung", "mail", "admin", "angelegt_am", "aktiviert_am"),
     "schluessel": ("id", "org_id", "sha256", "name", "konto_kennung", "angelegt_am", "widerrufen_am"),
     "regel": ("org_id", "ebene", "betrifft", "gesperrt", "bereiche", "meldung"),
     "einladung": ("id", "org_id", "konto_kennung", "sha256", "gueltig_bis", "verbraucht_am"),
@@ -40,6 +40,7 @@ class Mitglied:
     konto_kennung: str
     mail: str
     admin: bool
+    aktiviert: bool     # hat sein Passwort selbst gesetzt oder kam mit einem vorhandenen Konto
 
 
 @dataclass(frozen=True)
@@ -67,7 +68,9 @@ class Speicher(Protocol):
     def organisation_loeschen(self, org_id: str) -> None: ...
     def mitglied(self, org_id: str, konto_kennung: str) -> Mitglied | None: ...
     def mitglieder(self, org_id: str) -> list[Mitglied]: ...
-    def mitglied_anlegen(self, org_id: str, konto_kennung: str, mail: str, admin: bool) -> Mitglied: ...
+    def mitglied_anlegen(self, org_id: str, konto_kennung: str, mail: str, admin: bool,
+                         aktiviert: bool) -> Mitglied: ...
+    def mitglied_aktivieren(self, org_id: str, konto_kennung: str) -> None: ...
     def mitglied_admin_setzen(self, org_id: str, konto_kennung: str, admin: bool) -> None: ...
     def mitglied_loeschen(self, org_id: str, konto_kennung: str) -> None: ...
     def schluessel_nach_hash(self, sha256: str) -> Schluessel | None: ...
@@ -150,21 +153,28 @@ class PgSpeicher:
     # --- Mitglied -------------------------------------------------------------------------
     def mitglied(self, org_id: str, konto_kennung: str) -> Mitglied | None:
         z = self._eine(
-            "select org_id, konto_kennung, mail, admin from zugang.mitglied"
+            "select org_id, konto_kennung, mail, admin, aktiviert_am is not null from zugang.mitglied"
             " where org_id = %s::uuid and konto_kennung = %s::uuid", (org_id, konto_kennung))
-        return Mitglied(str(z[0]), str(z[1]), z[2], bool(z[3])) if z else None
+        return Mitglied(str(z[0]), str(z[1]), z[2], bool(z[3]), bool(z[4])) if z else None
 
     def mitglieder(self, org_id: str) -> list[Mitglied]:
         zeilen = self._alle(
-            "select org_id, konto_kennung, mail, admin from zugang.mitglied"
+            "select org_id, konto_kennung, mail, admin, aktiviert_am is not null from zugang.mitglied"
             " where org_id = %s::uuid order by mail", (org_id,))
-        return [Mitglied(str(z[0]), str(z[1]), z[2], bool(z[3])) for z in zeilen]
+        return [Mitglied(str(z[0]), str(z[1]), z[2], bool(z[3]), bool(z[4])) for z in zeilen]
 
-    def mitglied_anlegen(self, org_id: str, konto_kennung: str, mail: str, admin: bool) -> Mitglied:
+    def mitglied_anlegen(self, org_id: str, konto_kennung: str, mail: str, admin: bool,
+                         aktiviert: bool) -> Mitglied:
         self._einmalig(lambda: self._tun(
-            "insert into zugang.mitglied (org_id, konto_kennung, mail, admin)"
-            " values (%s::uuid, %s::uuid, %s, %s)", (org_id, konto_kennung, mail, admin)))
-        return Mitglied(org_id, konto_kennung, mail, admin)
+            "insert into zugang.mitglied (org_id, konto_kennung, mail, admin, aktiviert_am)"
+            " values (%s::uuid, %s::uuid, %s, %s, case when %s then now() end)",
+            (org_id, konto_kennung, mail, admin, aktiviert)))
+        return Mitglied(org_id, konto_kennung, mail, admin, aktiviert)
+
+    def mitglied_aktivieren(self, org_id: str, konto_kennung: str) -> None:
+        self._tun("update zugang.mitglied set aktiviert_am = now()"
+                  " where org_id = %s::uuid and konto_kennung = %s::uuid and aktiviert_am is null",
+                  (org_id, konto_kennung))
 
     def mitglied_admin_setzen(self, org_id: str, konto_kennung: str, admin: bool) -> None:
         self._tun("update zugang.mitglied set admin = %s where org_id = %s::uuid and konto_kennung = %s::uuid",

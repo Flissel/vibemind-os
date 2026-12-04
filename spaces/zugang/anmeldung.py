@@ -6,6 +6,7 @@ Andere Dienste besitzen es und koennten sonst Anmeldungen selbst ausstellen.
 """
 from __future__ import annotations
 
+import re
 import time
 from dataclasses import dataclass
 from typing import Callable
@@ -15,6 +16,7 @@ import jwt
 _SPIEL_SEKUNDEN = 30
 _HOLEN_ABSTAND_SEKUNDEN = 60
 _MAX_LAENGE = 8192
+_KENNUNG = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 
 
 class AnmeldungUngueltig(Exception):
@@ -93,7 +95,9 @@ class Pruefer:
             raise AnmeldungUngueltig()
         if self._uhr() > ablauf + _SPIEL_SEKUNDEN:
             raise AnmeldungUngueltig()
-        if not isinstance(kennung, str) or not kennung:
+        # Die Kennung geht als uuid an die Datenbank und als Text in die Regeln: nur die eine Form.
+        if not isinstance(kennung, str) or not _KENNUNG.fullmatch(kennung.lower()):
             raise AnmeldungUngueltig()
+        kennung = kennung.lower()
         mail = angaben.get("email")
         return Konto(kennung=kennung, ablauf=int(ablauf), mail=mail if isinstance(mail, str) and mail else None)

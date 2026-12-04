@@ -129,3 +129,18 @@ def test_bekannter_schluessel_ueberlebt_ausfall_der_supabase():
 def test_muell(muell):
     with pytest.raises(AnmeldungUngueltig):
         pruefer().pruefen(muell)
+
+
+@pytest.mark.parametrize("sub", ["abc", "", "1", "11111111-1111-4111-8111-11111111111", "x" * 36,
+                                 "11111111-1111-4111-8111-111111111111; drop"])
+def test_sub_muss_eine_konto_kennung_sein(sub):
+    paar = Schluesselpaar()
+    pruefer = Pruefer(AUSSTELLER, ZIELGRUPPE, lambda: paar.jwks)
+    with pytest.raises(AnmeldungUngueltig):
+        pruefer.pruefen(paar.token(sub))
+
+
+def test_sub_wird_klein_geschrieben():
+    paar = Schluesselpaar()
+    pruefer = Pruefer(AUSSTELLER, ZIELGRUPPE, lambda: paar.jwks)
+    assert pruefer.pruefen(paar.token("ABCDEF01-1111-4111-8111-111111111111")).kennung == "abcdef01-1111-4111-8111-111111111111"

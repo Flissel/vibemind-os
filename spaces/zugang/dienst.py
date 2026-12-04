@@ -19,7 +19,7 @@ from typing import Callable
 
 from fastapi import FastAPI, HTTPException, Query, Request, Response
 from fastapi.responses import FileResponse, JSONResponse
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from spaces.zugang import schluessel as schluessel_form
 from spaces.zugang.anmeldung import AnmeldungUngueltig, Konto, Pruefer
@@ -37,9 +37,14 @@ PASSWORT_MIN = 12
 PASSWORT_MAX = 128
 VERSUCHE_MAX = 5
 VERSUCHE_FENSTER = 300
+EINLADEN_MAX = 30
+EINLADEN_FENSTER = 3600
+BEARER_MAX = 8192
 _KURZNAME = re.compile(r"[a-z][a-z0-9-]{1,62}")
 _KENNUNG = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
-_MAIL = re.compile(r"[^\s@]{1,64}@[^\s@]{1,255}")
+_MAIL = re.compile(r"[^\s@\x00-\x1f\x7f]{1,64}@[^\s@\x00-\x1f\x7f]{1,255}")
+_STEUERZEICHEN = re.compile(r"[\x00-\x1f\x7f]")
+_BEARER = re.compile(r"[\x21-\x7e]+")
 _CSP = "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
 
 KEIN_ZUGANG = "Kein Zugang zu dieser Organisation"
@@ -48,6 +53,18 @@ UNGUELTIG = "Anmeldung ungueltig"
 
 class _Streng(BaseModel):
     model_config = ConfigDict(extra="forbid")
+
+    @model_validator(mode="after")
+    def _ohne_steuerzeichen(self):
+        """Kein Text mit Steuerzeichen (auch NUL): Die Datenbank nimmt sie nicht, und Namen brauchen sie nicht."""
+        for name in self.model_fields_set:
+            wert = getattr(self, name)
+            if name.startswith("passwort"):
+                continue
+            for text in (wert if isinstance(wert, list) else [wert]):
+                if isinstance(text, str) and _STEUERZEICHEN.search(text):
+                    raise ValueError("Steuerzeichen sind nicht erlaubt")
+        return self
 
 
 class AnmeldenEin(_Streng):
@@ -144,6 +161,7 @@ def app_bauen(speicher: Speicher, pruefer: Pruefer, auth: SupabaseAuth, einstell
               uhr: Callable[[], float] = time.time) -> FastAPI:
     app = FastAPI(title="zugang", docs_url=None, redoc_url=None, openapi_url=None)
     bremse = Bremse(uhr)
+    einladen_bremse = Bremse(uhr, EINLADEN_MAX, EINLADEN_FENSTER)
     vorsatz = einstellungen.schluessel_vorsatz
 
     @app.middleware("http")
@@ -164,9 +182,12 @@ def app_bauen(speicher: Speicher, pruefer: Pruefer, auth: SupabaseAuth, einstell
     def bearer(request: Request) -> str:
         kopf = request.headers.get("authorization", "")
         art, _, wert = kopf.partition(" ")
-        if art.lower() != "bearer" or not wert.strip():
+        wert = wert.strip()
+        # Nur druckbares ASCII: Alles andere kann keine Anmeldung und kein Schluessel sein, und der Wert
+        # geht beim Abmelden als Kopfzeile weiter an die Supabase.
+        if art.lower() != "bearer" or len(wert) > BEARER_MAX or not _BEARER.fullmatch(wert):
             raise _fehler(401, UNGUELTIG)
-        return wert.strip()
+        return wert
 
     def wer_fragt(request: Request) -> Konto | Schluessel:
         wert = bearer(request)
@@ -250,7 +271,8 @@ def app_bauen(speicher: Speicher, pruefer: Pruefer, auth: SupabaseAuth, einstell
 
     def mitglied_bild(org: Org, m: Mitglied) -> dict:
         kette = kette_von(speicher, org.id, m.konto_kennung, None)
-        return {"konto": m.konto_kennung, "mail": m.mail, "admin": m.admin, **regel_bild(kette[1]),
+        return {"konto": m.konto_kennung, "mail": m.mail, "admin": m.admin, "aktiviert": m.aktiviert,
+                **regel_bild(kette[1]),
                 "wirksam": list(wirksam(kette).bereiche)}
 
     def schluessel_bild(org: Org, s: Schluessel) -> dict:
@@ -280,6 +302,12 @@ def app_bauen(speicher: Speicher, pruefer: Pruefer, auth: SupabaseAuth, einstell
         speicher.einladung_anlegen(org.id, konto_kennung, hash_wert, bis, jetzt)
         # Der Wert steht hinter dem #: Er erreicht den Server nicht als Pfad und steht in keinem Log.
         return {"link": f"{einstellungen.oeffentliche_adresse}/einladung#{wert}", "gueltig_bis": int(bis)}
+
+    def name_von(wert: str) -> str:
+        name = wert.strip()
+        if not name:
+            raise _fehler(422, "Der Name fehlt")
+        return name
 
     def passwort_pruefen(passwort: str) -> None:
         if not PASSWORT_MIN <= len(passwort) <= PASSWORT_MAX:
@@ -385,6 +413,10 @@ def app_bauen(speicher: Speicher, pruefer: Pruefer, auth: SupabaseAuth, einstell
         passwort_pruefen(ein.passwort)
         if not speicher.einladung_verbrauchen(einladung.id, jetzt):
             raise _fehler(410, "Diese Einladung gilt nicht mehr")
+        # Zuerst merken, dass das Konto jetzt seinem Besitzer gehoert: Danach stellt kein Admin mehr
+        # einen Link dafuer aus. Scheitert das Setzen des Passworts, bleibt das so (sichere Seite);
+        # derselbe Link gilt dann weiter.
+        speicher.mitglied_aktivieren(einladung.org_id, einladung.konto_kennung)
         try:
             auth.passwort_setzen(einladung.konto_kennung, ein.passwort)
         except (AnmeldungAbgelehnt, SupabaseNichtErreichbar) as fehler:
@@ -408,6 +440,9 @@ def app_bauen(speicher: Speicher, pruefer: Pruefer, auth: SupabaseAuth, einstell
         if not _MAIL.fullmatch(mail):
             raise _fehler(422, "Das ist keine Mail-Adresse")
         bereiche_pruefen(ein.bereiche, bereiche_der_org(o))
+        # Jeder Versuch legt ein Konto an oder verraet, dass es eins gibt: darum gebremst.
+        if not einladen_bremse.erlaubt("einladen:" + wer.kennung):
+            raise _fehler(429, "Zu viele Einladungen. Bitte spaeter erneut.")
         try:
             kennung = auth.konto_anlegen(mail)
         except KontoGibtEsSchon:
@@ -416,7 +451,7 @@ def app_bauen(speicher: Speicher, pruefer: Pruefer, auth: SupabaseAuth, einstell
         except AnmeldungAbgelehnt:
             raise _fehler(422, "Die Mail-Adresse wurde abgelehnt") from None
         try:
-            mitglied = speicher.mitglied_anlegen(o.id, kennung, mail, ein.admin)
+            mitglied = speicher.mitglied_anlegen(o.id, kennung, mail, ein.admin, False)
             if ein.bereiche is not None:
                 speicher.regel_setzen(o.id, "member", kennung, None, sorted(set(ein.bereiche)), "")
             einladung = einladung_ausstellen(o, kennung)
@@ -465,7 +500,13 @@ def app_bauen(speicher: Speicher, pruefer: Pruefer, auth: SupabaseAuth, einstell
     @app.post("/v1/verwaltung/{org}/mitglieder/{konto}/einladung", status_code=201)
     def einladung_neu(request: Request, org: str, konto: str) -> dict:
         wer, o = verwalter(request, org)
-        mitglied_oder_404(o, konto)
+        mitglied = mitglied_oder_404(o, konto)
+        # Ein Link setzt das Passwort ohne Beweis, wem das Konto gehoert. Darum nur, solange das
+        # eingeladene Mitglied sein Passwort noch nie selbst gesetzt hat, und nie fuer ein Konto, das
+        # der Betreiber angehaengt hat, das noch woanders Mitglied ist oder das selbst Betreiber ist.
+        if (mitglied.aktiviert or konto.lower() in einstellungen.betreiber
+                or len(speicher.organisationen_von(konto)) != 1):
+            raise _fehler(409, "Dieses Konto hat sein Passwort schon. Einen neuen Link stellt nur der Betreiber aus.")
         einladung = einladung_ausstellen(o, konto)
         log.info("Einladung ausgestellt: org=%s konto=%s durch=%s", o.kurzname, konto, wer.kennung)
         return {"einladung": einladung}
@@ -483,8 +524,9 @@ def app_bauen(speicher: Speicher, pruefer: Pruefer, auth: SupabaseAuth, einstell
             if not _KENNUNG.fullmatch(ein.konto) or speicher.mitglied(o.id, ein.konto) is None:
                 raise _fehler(422, "Dieses Mitglied gibt es nicht")
         bereiche_pruefen(ein.bereiche, bereiche_der_org(o))
+        name = name_von(ein.name)
         klartext, hash_wert = schluessel_form.erzeugen(vorsatz)
-        neu = speicher.schluessel_anlegen(o.id, ein.name.strip(), hash_wert, ein.konto)
+        neu = speicher.schluessel_anlegen(o.id, name, hash_wert, ein.konto)
         if ein.bereiche is not None:
             speicher.regel_setzen(o.id, "key", neu.id, None, sorted(set(ein.bereiche)), "")
         log.info("Schluessel angelegt: org=%s id=%s durch=%s", o.kurzname, neu.id, wer.kennung)
@@ -525,8 +567,9 @@ def app_bauen(speicher: Speicher, pruefer: Pruefer, auth: SupabaseAuth, einstell
         if not _KURZNAME.fullmatch(ein.kurzname):
             raise _fehler(422, "Ungueltiger Kurzname")
         bereiche_pruefen(ein.bereiche, None)
+        name = name_von(ein.name)
         try:
-            org = speicher.organisation_anlegen(ein.kurzname, ein.name.strip())
+            org = speicher.organisation_anlegen(ein.kurzname, name)
         except GibtEsSchon:
             raise _fehler(409, "Diesen Kurznamen gibt es schon") from None
         speicher.regel_setzen(org.id, "organization", org.id, None, sorted(set(ein.bereiche)), "")

@@ -111,3 +111,35 @@ def test_mitglied_anhaengen_und_admin_wieder_einsetzen(teile):
     assert regel.gesperrt is False and regel.bereiche == {"sales"}
     assert lauf(teile, "mitglied-anhaengen", "--kurzname", "gibtsnicht", "--konto-kennung", KENNUNG,
                 "--mail", "bea@example.invalid")[0] == 1
+
+
+def test_aktiviert_nur_bei_vorhandenem_konto(teile):
+    speicher, auth = teile
+    lauf(teile, *ORG, "ada@example.invalid")
+    org = speicher.organisation("acme")
+    assert speicher.mitglied(org.id, auth.konten["ada@example.invalid"]).aktiviert is False
+    lauf(teile, "mitglied-anhaengen", "--kurzname", "acme", "--konto-kennung", KENNUNG, "--mail", "bea@example.invalid")
+    assert speicher.mitglied(org.id, KENNUNG).aktiviert is True
+    andere = SpeicherImGedaechtnis(), auth
+    lauf(andere, "organisation", "--kurzname", "zwei", "--name", "Zwei", "--admin-mail", "c@example.invalid",
+         "--admin-konto", KENNUNG)
+    assert andere[0].mitglied(andere[0].organisation("zwei").id, KENNUNG).aktiviert is True
+
+
+def test_einladung_neu_nur_fuer_mitglieder_und_ohne_weitere_ausgabe(teile):
+    speicher, auth = teile
+    lauf(teile, *ORG, "ada@example.invalid")
+    konto = auth.konten["ada@example.invalid"]
+    speicher.mitglied_aktivieren(speicher.organisation("acme").id, konto)      # hat sein Passwort schon
+    code, zeilen = lauf(teile, "einladung-neu", "--kurzname", "acme", "--konto-kennung", konto)
+    assert code == 0 and len(zeilen) == 2 and zeilen[1].startswith(ADRESSE + "/einladung#")
+    assert speicher.einladung_nach_hash(schluessel.hash_von(zeilen[1].split("#")[1])).konto_kennung == konto
+    assert lauf(teile, "einladung-neu", "--kurzname", "acme", "--konto-kennung", KENNUNG)[0] == 1
+    assert lauf(teile, "einladung-neu", "--kurzname", "gibtsnicht", "--konto-kennung", konto)[0] == 1
+    assert lauf(teile, "einladung-neu", "--kurzname", "acme", "--konto-kennung", "keine-kennung")[0] == 1
+
+
+def test_name_mit_steuerzeichen_bricht_ab(teile):
+    speicher, auth = teile
+    code, _ = lauf(teile, "organisation", "--kurzname", "acme", "--name", "A\x00B", "--admin-mail", "a@example.invalid")
+    assert code == 1 and speicher.organisationen() == [] and auth.rufe == []

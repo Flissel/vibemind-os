@@ -33,6 +33,9 @@ CREATE TABLE zugang.mitglied (
     mail text NOT NULL CHECK (length(mail) BETWEEN 3 AND 320),
     admin boolean NOT NULL DEFAULT false,
     angelegt_am timestamptz NOT NULL DEFAULT now(),
+    -- Leer, solange ein eingeladenes Mitglied sein Passwort noch nicht selbst gesetzt hat.
+    -- Nur dann darf ein Admin einen neuen Einladungs-Link ausstellen.
+    aktiviert_am timestamptz NULL,
     PRIMARY KEY (org_id, konto_kennung)
 );
 

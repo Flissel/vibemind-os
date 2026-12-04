@@ -127,17 +127,21 @@
     $("mitglieder").replaceChildren(...daten.mitglieder.map((m) => {
       const admin = haken(m.admin), gesperrt = haken(m.gesperrt), wahl = bereichsWahl(m.bereiche);
       const pfad = basis + "/mitglieder/" + m.konto;
-      return el("tr", null, el("td", { textContent: m.mail }), el("td", null, admin.knoten), el("td", null, gesperrt.knoten),
+      const mail = el("td", { textContent: m.mail });
+      if (!m.aktiviert) mail.append(el("br"), el("span", { className: "klein", textContent: "Passwort noch nicht gesetzt" }));
+      const neuerLink = knopf("Neuer Link", "still", async () => {
+        const neu = await ruf("POST", pfad + "/einladung");
+        einmalZeigen("Link für " + m.mail, neu.einladung.link, "Gilt einmal und 48 Stunden. Er wird nur jetzt angezeigt.");
+      });
+      neuerLink.hidden = m.aktiviert;
+      return el("tr", null, mail, el("td", null, admin.knoten), el("td", null, gesperrt.knoten),
         wahl.zelle, el("td", { className: "klein", textContent: m.wirksam.join(", ") || "nichts" }),
         el("td", null,
           knopf("Speichern", "", async () => {
             await ruf("PATCH", pfad, { admin: admin.eingabe.checked, gesperrt: gesperrt.eingabe.checked, bereiche: wahl.wert() });
             await laden();
           }), " ",
-          knopf("Neuer Link", "still", async () => {
-            const neu = await ruf("POST", pfad + "/einladung");
-            einmalZeigen("Link für " + m.mail, neu.einladung.link, "Gilt einmal und 48 Stunden. Er wird nur jetzt angezeigt.");
-          }), " ",
+          neuerLink, " ",
           knopf("Entfernen", "warn", async () => {
             if (!confirm(m.mail + " aus der Organisation entfernen? Die Schlüssel dieses Mitglieds verfallen.")) return;
             await ruf("DELETE", pfad);

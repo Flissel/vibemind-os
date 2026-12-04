@@ -43,7 +43,7 @@ def test_schluessel_ist_kein_verwalter(w):
 
 
 def test_gesperrter_admin_verwaltet_nicht_mehr(w):
-    w.speicher.mitglied_anlegen(w.acme.id, w.cas, "cas@example.invalid", True)
+    w.speicher.mitglied_anlegen(w.acme.id, w.cas, "cas@example.invalid", True, True)
     w.speicher.regel_setzen(w.acme.id, "member", w.cas, True, None, "")
     assert w.client.get(M, headers=w.als(w.cas)).status_code == 403
 
@@ -62,7 +62,7 @@ def test_liste_zeigt_gesetzt_und_wirksam(w):
     assert koerper["organization"]["bereiche"] == ["ideas", "marketing", "sales"]
     nach_mail = {m["mail"]: m for m in koerper["mitglieder"]}
     assert nach_mail["ben@example.invalid"] == {
-        "konto": w.ben, "mail": "ben@example.invalid", "admin": False, "gesperrt": False,
+        "konto": w.ben, "mail": "ben@example.invalid", "admin": False, "aktiviert": True, "gesperrt": False,
         "bereiche": ["ideas", "sales"], "meldung": "", "wirksam": ["ideas", "sales"]}
     assert nach_mail["ada@example.invalid"]["bereiche"] is None
     assert nach_mail["ada@example.invalid"]["wirksam"] == ["ideas", "marketing", "sales"]
@@ -123,7 +123,7 @@ def test_mitglied_aendern_nur_gesetzte_felder(w):
     assert gesperrt["gesperrt"] is True and gesperrt["bereiche"] == ["sales"] and gesperrt["wirksam"] == []
     assert auskunft(w, w.als(w.ben)).json()["access"]["blocked"]["message"] == "Pause"
     frei = w.client.patch(pfad, json={"gesperrt": False, "bereiche": None, "admin": True}, headers=kopf).json()["mitglied"]
-    assert frei == {"konto": w.ben, "mail": "ben@example.invalid", "admin": True, "gesperrt": False,
+    assert frei == {"konto": w.ben, "mail": "ben@example.invalid", "admin": True, "aktiviert": True, "gesperrt": False,
                     "bereiche": None, "meldung": "Pause", "wirksam": ["ideas", "marketing", "sales"]}
     assert w.client.patch(pfad, json={"bereiche": ["orders"]}, headers=kopf).status_code == 422
     assert w.client.patch(f"{M}/{w.cas}", json={"admin": True}, headers=kopf).status_code == 404
@@ -147,15 +147,17 @@ def test_letzter_admin_bleibt(w):
 
 def test_mitglied_loeschen_nimmt_schluessel_und_einladung_mit(w):
     kopf = w.als(w.ada)
-    klartext = w.client.post(S, json={"name": "bens", "konto": w.ben}, headers=kopf).json()["klartext"]
-    link = w.client.post(f"{M}/{w.ben}/einladung", headers=kopf).json()["einladung"]["link"]
+    dan = w.auth.konto("dan@example.invalid")                      # eingeladen, Passwort noch nicht gesetzt
+    w.speicher.mitglied_anlegen(w.acme.id, dan, "dan@example.invalid", False, False)
+    klartext = w.client.post(S, json={"name": "dans", "konto": dan}, headers=kopf).json()["klartext"]
+    link = w.client.post(f"{M}/{dan}/einladung", headers=kopf).json()["einladung"]["link"]
     assert auskunft(w, w.mit(klartext)).status_code == 200
-    assert w.client.delete(f"{M}/{w.ben}", headers=kopf).status_code == 204
+    assert w.client.delete(f"{M}/{dan}", headers=kopf).status_code == 204
     assert auskunft(w, w.mit(klartext)).status_code == 401
-    assert auskunft(w, w.als(w.ben)).status_code == 403
+    assert auskunft(w, w.als(dan)).status_code == 403
     assert w.client.post("/v1/einladung", json={"wert": link.split("#")[1],
                                                  "passwort": "ein-neues-langes-passwort"}).status_code == 404
-    assert w.client.delete(f"{M}/{w.ben}", headers=kopf).status_code == 404
+    assert w.client.delete(f"{M}/{dan}", headers=kopf).status_code == 404
 
 
 # --- Schluessel ----------------------------------------------------------------------------------
@@ -227,3 +229,21 @@ def test_kein_klartext_im_log(w, caplog):
     link = w.client.post(M, json={"mail": "neu@example.invalid"}, headers=kopf).json()["einladung"]["link"]
     assert "angelegt" in caplog.text
     assert klartext not in caplog.text and link.split("#")[1] not in caplog.text
+
+
+# --- Text, den die Datenbank ablehnen wuerde, kommt gar nicht erst an -----------------------------
+
+@pytest.mark.parametrize("name", [" ", "\t", "a\x00b", "zeile\numbruch"])
+def test_namen_ohne_inhalt_oder_mit_steuerzeichen_sind_422(w, name):
+    assert w.client.post(S, json={"name": name}, headers=w.als(w.ada)).status_code == 422
+    assert w.client.post("/v1/betrieb/organisationen", json={"kurzname": "neu-org", "name": name},
+                         headers=w.als(w.opa)).status_code == 422
+    assert w.speicher.schluessel_liste(w.acme.id) == [] and w.speicher.organisation("neu-org") is None
+
+
+def test_meldung_und_mail_ohne_steuerzeichen(w):
+    kopf = w.als(w.ada)
+    assert w.client.patch(f"{M}/{w.ben}", json={"meldung": "a\x00b"}, headers=kopf).status_code == 422
+    assert w.client.post(M, json={"mail": "a\x00b@example.invalid"}, headers=kopf).status_code == 422
+    assert w.client.put("/v1/betrieb/organisationen/acme", json={"meldung": "x\x1fy"}, headers=w.als(w.opa)).status_code == 422
+    assert not any(r[0] == "konto_anlegen" for r in w.auth.rufe)

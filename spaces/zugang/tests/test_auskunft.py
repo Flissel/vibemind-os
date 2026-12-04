@@ -127,7 +127,7 @@ def test_unbekannter_unterschrifts_schluessel_bei_ausfall_ist_401(w):
 
 
 def test_meine_organisationen(w):
-    w.speicher.mitglied_anlegen(w.andere.id, w.ada, "ada@example.invalid", False)
+    w.speicher.mitglied_anlegen(w.andere.id, w.ada, "ada@example.invalid", False, True)
     antwort = w.client.get("/v1/organisationen", headers=w.als(w.ada))
     assert antwort.json() == {"betreiber": False, "organizations": [
         {"id": w.acme.id, "slug": "acme", "name": "Acme", "admin": True},
