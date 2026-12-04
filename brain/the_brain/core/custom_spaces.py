@@ -9,20 +9,29 @@ dieses eine Modul, das sie liest und prueft.
 
 Die Datei ist Ausgabe eines Dienstes, der erzeugten Code befoerdert. Das Gehirn prueft jeden
 Eintrag selbst und uebernimmt nur, was hier steht: Kennung, Vorsilbe, Basis, und je Faehigkeit
-Name, Methode, Pfad, ob sie schreibt, und ihre Parameter. NIE aus der Datei: Agentennamen,
-MCP-Server, Werkzeug-Erlaubnisse, Systemtexte, Schluessel, Beschreibungen.
+Name, Methode, Pfad, ob sie schreibt, und ihre Parameter.
+
+Stufe 6 nimmt dazu den Agent-Teil (``agent``, ``beispielsaetze``, ``gegenbeispiele``,
+``prueffaelle``), aber nur gegen den Vertrag geprueft: der Agentenname gilt nur, wenn er genau der
+eigene ist (``space-<kennung>``), Werkzeuge nur, wenn sie eine Faehigkeit desselben Space sind
+(Schreiben, Parameter und voller Name stimmen), Beschreibungen nur die, die beim Befoerdern
+bestaetigt wurden (gekuerzt, ohne Steuerzeichen). ``agent_id`` aus der Datei gilt nie. NIE aus der
+Datei: MCP-Server, Werkzeug-Erlaubnisse, Systemtexte, Schluessel. Ein ungueltiger Agent-Teil
+laesst den Space ohne Agent; der Rest des Eintrags gilt.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import os
 import re
 import threading
 import time
+import unicodedata
 import urllib.parse
 from collections import OrderedDict
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Collection, Dict, List, Optional, Tuple
 
@@ -37,6 +46,12 @@ PORTS = range(6201, 6204)          # 6201 bis 6203
 LOKAL = "127.0.0.1"
 METHODEN = ("GET", "POST", "PUT", "PATCH", "DELETE")
 TYPEN = ("string", "integer", "number", "boolean")
+MAX_BEISPIELE_JE_WERKZEUG = 20
+MAX_BEISPIEL_SATZ = 200
+MAX_GEGENBEISPIELE = 200
+MAX_PRUEFFAELLE = 300
+MAX_BESCHREIBUNG = 300
+MAX_TITEL = 80
 
 _KENNUNG = re.compile(r"[a-z][a-z0-9_]{2,30}")
 _PARAMETER_NAME = re.compile(r"[a-z][a-z0-9_]{0,30}")
@@ -63,12 +78,56 @@ class Faehigkeit:
 
 
 @dataclass(frozen=True)
+class Werkzeug:
+    """Ein Werkzeug des Agenten: ein Wort, der volle OpenFang-Name, die Faehigkeit dahinter."""
+    wort: str
+    voller_name: str
+    faehigkeit: Faehigkeit
+    beschreibung: str
+
+    @property
+    def schreibt(self) -> bool:
+        return self.faehigkeit.writes
+
+
+@dataclass(frozen=True)
+class AgentTeil:
+    """Der gepruefte Agent-Teil eines Eintrags. Die ``agent_id`` aus der Datei steht hier nie."""
+    agent_name: str
+    werkzeuge: Tuple[Werkzeug, ...]
+    beispielsaetze: Tuple[Tuple[str, str], ...]     # (Wort, Satz)
+    gegenbeispiele: Tuple[str, ...]
+    prueffaelle: Tuple[Tuple[str, str], ...]        # (Satz, Wort)
+
+
+@dataclass(frozen=True)
 class CustomSpace:
     id: str
     kennung: str
     prefix: str
     basis: str
     faehigkeiten: Tuple[Faehigkeit, ...]
+    titel: str = ""                                  # nur fuer feste Saetze des Gehirns
+    agent: Optional[AgentTeil] = None
+
+    def werkzeug(self, wort_oder_voller_name: Any) -> Optional[Werkzeug]:
+        """Das Werkzeug zu einem Wort oder dem vollen Namen, sonst ``None``."""
+        if not isinstance(wort_oder_voller_name, str) or self.agent is None:
+            return None
+        for w in self.agent.werkzeuge:
+            if wort_oder_voller_name in (w.wort, w.voller_name):
+                return w
+        return None
+
+
+def agent_name(kennung: str) -> str:
+    """Der Agentenname in OpenFang: ``space-<kennung>`` (der Unterstrich bleibt)."""
+    return f"space-{kennung}"
+
+
+def voller_name(kennung: str, wort: str) -> str:
+    """Voller Werkzeugname: ``mcp_custom_<kennung>_<wort>``, klein, ``-`` wird ``_``."""
+    return f"mcp_custom_{kennung}_{wort}".lower().replace("-", "_")
 
 
 # ── Pruefen (rein: kein Dateisystem, kein Netz) ───────────────────────────────────────────
@@ -145,6 +204,116 @@ def _faehigkeit(roh: Any, kennung: str, space_id: str, prefix: str) -> Optional[
     return Faehigkeit(name, kennung, space_id, writes, methode, pfad, parameter)
 
 
+# ── Der Agent-Teil (Stufe 6) ──────────────────────────────────────────────────────────────
+
+def _ohne_steuerzeichen(text: str, ersatz: str) -> str:
+    return "".join(ersatz if unicodedata.category(z) in ("Cc", "Cf") else z for z in text)
+
+
+def _titel(agent: Any) -> str:
+    """Der Name des Agenten fuer feste Saetze: ohne Steuerzeichen, hoechstens ``MAX_TITEL`` Zeichen."""
+    name = agent.get("name") if isinstance(agent, dict) else None
+    if not isinstance(name, str):
+        return ""
+    return " ".join(_ohne_steuerzeichen(name, "").split())[:MAX_TITEL]
+
+
+def _satz_liste(roh: Any, grenze: int) -> Optional[Tuple[str, ...]]:
+    if not isinstance(roh, list) or len(roh) > grenze:
+        return None
+    if not all(isinstance(t, str) and t.strip() and len(t) <= MAX_BEISPIEL_SATZ for t in roh):
+        return None
+    return tuple(roh)
+
+
+def _werkzeug(roh: Any, space: CustomSpace) -> Optional[Werkzeug]:
+    if not isinstance(roh, dict):
+        return None
+    wort, voll, schreibt = roh.get("name"), roh.get("voller_name"), roh.get("schreibt")
+    beschreibung, parameter = roh.get("beschreibung"), roh.get("parameter")
+    if not isinstance(wort, str) or not _PARAMETER_NAME.fullmatch(wort) or not isinstance(beschreibung, str):
+        return None
+    f = next((x for x in space.faehigkeiten if x.name == space.prefix + wort), None)
+    if f is None or schreibt is not f.writes or voll != voller_name(space.kennung, wort):
+        return None
+    if _parameter(parameter) != f.parameter:
+        return None
+    return Werkzeug(wort, voll, f, _ohne_steuerzeichen(beschreibung, " ")[:MAX_BESCHREIBUNG])
+
+
+def agent_teil(roh: Any, space: CustomSpace) -> Optional[AgentTeil]:
+    """Der gepruefte Agent-Teil eines Eintrags, oder ``None``. Alles wird gegen den Vertrag des
+    ``space`` gehalten; die ``agent_id`` der Datei wird nie uebernommen. Wirft nie."""
+    try:
+        if not isinstance(roh, dict) or not isinstance(roh.get("agent"), dict):
+            return None
+        agent = roh["agent"]
+        if agent.get("agent_name") != agent_name(space.kennung) or not isinstance(agent.get("name"), str):
+            return None
+        werkzeuge_roh = agent.get("werkzeuge")
+        if not isinstance(werkzeuge_roh, list) or not 1 <= len(werkzeuge_roh) <= MAX_FAEHIGKEITEN:
+            return None
+        werkzeuge: List[Werkzeug] = []
+        for w_roh in werkzeuge_roh:
+            w = _werkzeug(w_roh, space)
+            if w is None or any(w.wort == x.wort for x in werkzeuge):
+                return None
+            werkzeuge.append(w)
+        woerter = {w.wort for w in werkzeuge}
+
+        beispiele_roh = roh.get("beispielsaetze")
+        if not isinstance(beispiele_roh, dict):
+            return None
+        beispiele: List[Tuple[str, str]] = []
+        for wort, saetze_roh in beispiele_roh.items():
+            saetze = _satz_liste(saetze_roh, MAX_BEISPIELE_JE_WERKZEUG)
+            if wort not in woerter or saetze is None:
+                return None
+            beispiele.extend((wort, s) for s in saetze)
+
+        gegen = _satz_liste(roh.get("gegenbeispiele"), MAX_GEGENBEISPIELE)
+        faelle_roh = roh.get("prueffaelle")
+        if gegen is None or not isinstance(faelle_roh, list) or len(faelle_roh) > MAX_PRUEFFAELLE:
+            return None
+        faelle: List[Tuple[str, str]] = []
+        for f in faelle_roh:
+            if not isinstance(f, dict):
+                return None
+            satz, wort = f.get("satz"), f.get("werkzeug")
+            if (not isinstance(satz, str) or not satz.strip() or len(satz) > MAX_BEISPIEL_SATZ
+                    or wort not in woerter):
+                return None
+            faelle.append((satz, wort))
+        return AgentTeil(agent_name(space.kennung), tuple(werkzeuge), tuple(beispiele), gegen, tuple(faelle))
+    except Exception as e:  # noqa: BLE001 - ein kaputter Agent-Teil darf den Eintrag nie stoeren
+        logger.warning("[custom-spaces] Pruefung des Agent-Teils abgebrochen: %s", type(e).__name__)
+        return None
+
+
+def fingerabdruck(space: CustomSpace) -> str:
+    """SHA-256 (hex) ueber die gepruefte Fassung von Faehigkeiten und Agent-Teil. ``agent_id`` und
+    ``basis`` gehen nicht ein: sie aendern nichts daran, was der Space tut oder wie er erkannt wird."""
+    inhalt: Dict[str, Any] = {
+        "kennung": space.kennung,
+        "faehigkeiten": [
+            {"name": f.name, "writes": f.writes, "methode": f.methode, "pfad": f.pfad,
+             "parameter": [[p.name, p.typ, p.pflicht] for p in f.parameter]}
+            for f in space.faehigkeiten],
+        "agent": None,
+    }
+    a = space.agent
+    if a is not None:
+        inhalt["agent"] = {
+            "agent_name": a.agent_name,
+            "werkzeuge": [[w.wort, w.voller_name, w.beschreibung] for w in a.werkzeuge],
+            "beispielsaetze": [list(b) for b in a.beispielsaetze],
+            "gegenbeispiele": list(a.gegenbeispiele),
+            "prueffaelle": [list(p) for p in a.prueffaelle],
+        }
+    text = json.dumps(inhalt, sort_keys=True, ensure_ascii=False)
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
 def _vergeben(namen: Tuple[str, ...], vergeben: Collection[str], prefix: str) -> bool:
     """Gibt es einen dieser Namen im Gehirn schon, oder kreuzen sich Vorsilben? Die Hauptdatei gewinnt."""
     for v in vergeben:
@@ -180,7 +349,11 @@ def _eintrag(roh: Any, host: str, lokal_erlaubt: bool, vergeben: Collection[str]
         faehigkeiten.append(f)
     if _vergeben((space_id, prefix) + tuple(f.name for f in faehigkeiten), vergeben, prefix):
         return None
-    return CustomSpace(space_id, kennung, prefix, basis, tuple(faehigkeiten))
+    space = CustomSpace(space_id, kennung, prefix, basis, tuple(faehigkeiten))
+    teil = agent_teil(roh, space)
+    if teil is None:
+        return space
+    return replace(space, agent=teil, titel=_titel(roh.get("agent")))
 
 
 def pruefen(roh: Any, *, host: str, lokal_erlaubt: bool,
