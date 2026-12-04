@@ -17,14 +17,14 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from core import custom_spaces as cs  # noqa: E402
 
-EINTRAG = {"id": "custom.belege_kosten", "kennung": "belege_kosten", "prefix": "custom.belege_kosten.",
+EINTRAG = {"id": "custom.reisekasse", "kennung": "reisekasse", "prefix": "custom.reisekasse.",
            "beschreibung": "erfundene Beschreibung", "basis": "http://198.51.100.7:6201",
            "capabilities": [
-               {"name": "custom.belege_kosten.liste", "writes": False, "methode": "GET", "pfad": "/api/belege",
+               {"name": "custom.reisekasse.liste", "writes": False, "methode": "GET", "pfad": "/api/belege",
                 "parameter": [{"name": "monat", "typ": "string", "pflicht": False}]},
-               {"name": "custom.belege_kosten.zeigen", "writes": False, "methode": "GET", "pfad": "/api/belege/{id}",
+               {"name": "custom.reisekasse.zeigen", "writes": False, "methode": "GET", "pfad": "/api/belege/{id}",
                 "parameter": [{"name": "id", "typ": "integer", "pflicht": True}]},
-               {"name": "custom.belege_kosten.anlegen", "writes": True, "methode": "POST", "pfad": "/api/belege",
+               {"name": "custom.reisekasse.anlegen", "writes": True, "methode": "POST", "pfad": "/api/belege",
                 "parameter": [{"name": "betrag", "typ": "number", "pflicht": True},
                               {"name": "text", "typ": "string", "pflicht": False}]}]}
 DATEI = {"version": 1, "gehirn": [EINTRAG]}
@@ -36,11 +36,11 @@ HOST = "198.51.100.7"
 def test_ein_gueltiger_eintrag_wird_gelesen():
     (space,) = cs.pruefen(DATEI, host=HOST, lokal_erlaubt=False)
     assert (space.id, space.kennung, space.prefix, space.basis) == (
-        "custom.belege_kosten", "belege_kosten", "custom.belege_kosten.", "http://198.51.100.7:6201")
+        "custom.reisekasse", "reisekasse", "custom.reisekasse.", "http://198.51.100.7:6201")
     assert [f.name for f in space.faehigkeiten] == [
-        "custom.belege_kosten.liste", "custom.belege_kosten.zeigen", "custom.belege_kosten.anlegen"]
+        "custom.reisekasse.liste", "custom.reisekasse.zeigen", "custom.reisekasse.anlegen"]
     anlegen = space.faehigkeiten[2]
-    assert (anlegen.writes, anlegen.methode, anlegen.pfad, anlegen.space_id) == (True, "POST", "/api/belege", "custom.belege_kosten")
+    assert (anlegen.writes, anlegen.methode, anlegen.pfad, anlegen.space_id) == (True, "POST", "/api/belege", "custom.reisekasse")
     assert anlegen.parameter == (cs.Parameter("betrag", "number", True), cs.Parameter("text", "string", False))
     assert not hasattr(space, "beschreibung")
 
@@ -52,7 +52,7 @@ def test_kaputte_oder_leere_datei_ergibt_nichts_und_wirft_nicht(roh):
 
 
 @pytest.mark.parametrize("aenderung", [
-    {"kennung": "Be"}, {"kennung": "belege-kosten"}, {"id": "custom.andere"}, {"prefix": "custom.belege_kosten"},
+    {"kennung": "Be"}, {"kennung": "reise-kasse"}, {"id": "custom.andere"}, {"prefix": "custom.reisekasse"},
     {"basis": "https://198.51.100.7:6201"}, {"basis": "http://198.51.100.7:6200"}, {"basis": "http://198.51.100.7:6204"},
     {"basis": "http://198.51.100.7:6201/x"}, {"basis": "http://nutzer@198.51.100.7:6201"},
     {"basis": "http://203.0.113.9:6201"}, {"basis": "http://127.0.0.1:6201"}, {"basis": "http://198.51.100.7"},
@@ -81,7 +81,7 @@ def test_eine_faehigkeit_die_eine_regel_verletzt_verwirft_den_eintrag(faehigkeit
 
 def test_platzhalter_braucht_einen_pflichtparameter_als_text_oder_ganze_zahl():
     def mit(parameter):
-        f = {"name": "custom.belege_kosten.zeigen", "writes": False, "methode": "GET", "pfad": "/api/belege/{id}",
+        f = {"name": "custom.reisekasse.zeigen", "writes": False, "methode": "GET", "pfad": "/api/belege/{id}",
              "parameter": parameter}
         return cs.pruefen({"gehirn": [{**EINTRAG, "capabilities": [f]}]}, host=HOST, lokal_erlaubt=False)
     assert mit([{"name": "id", "typ": "integer", "pflicht": True}]) and mit([{"name": "id", "typ": "string", "pflicht": True}])
@@ -90,7 +90,7 @@ def test_platzhalter_braucht_einen_pflichtparameter_als_text_oder_ganze_zahl():
 
 
 def test_mehr_als_30_faehigkeiten_und_mehr_als_drei_spaces():
-    viele = [{"name": f"custom.belege_kosten.f{i}", "writes": False, "methode": "GET", "pfad": "/api/x"} for i in range(31)]
+    viele = [{"name": f"custom.reisekasse.f{i}", "writes": False, "methode": "GET", "pfad": "/api/x"} for i in range(31)]
     assert cs.pruefen({"gehirn": [{**EINTRAG, "capabilities": viele}]}, host=HOST, lokal_erlaubt=False) == ()
     def eintrag(k):
         return {"id": f"custom.{k}", "kennung": k, "prefix": f"custom.{k}.", "basis": "http://198.51.100.7:6202",
@@ -110,8 +110,8 @@ def test_lokaler_host_nur_wenn_erlaubt():
     assert cs.pruefen(DATEI, host="", lokal_erlaubt=True) == ()          # ohne Host-Angabe kein fremder Host
 
 
-@pytest.mark.parametrize("vergeben", [{"custom.belege_kosten"}, {"custom.belege_kosten."}, {"custom."},
-                                      {"custom.belege_kosten.liste"}])
+@pytest.mark.parametrize("vergeben", [{"custom.reisekasse"}, {"custom.reisekasse."}, {"custom."},
+                                      {"custom.reisekasse.liste"}])
 
 def test_die_hauptdatei_gewinnt(vergeben):
     assert cs.pruefen(DATEI, host=HOST, lokal_erlaubt=False, vergeben=vergeben) == ()
@@ -138,24 +138,24 @@ def datei(tmp_path, monkeypatch):
 
 def test_ohne_variable_gibt_es_keine_custom_spaces(monkeypatch):
     monkeypatch.delenv(cs.DATEI_ENV, raising=False)
-    assert cs.laden(neu=True) == () and cs.faehigkeit("custom.belege_kosten.liste") is None
-    assert cs.space_von("custom.belege_kosten.liste") is None
+    assert cs.laden(neu=True) == () and cs.faehigkeit("custom.reisekasse.liste") is None
+    assert cs.space_von("custom.reisekasse.liste") is None
 
 
 def test_nachschlagen(datei):
-    assert cs.faehigkeit("custom.belege_kosten.anlegen").writes is True
-    assert cs.space_von("custom.belege_kosten.liste") == "custom.belege_kosten"
-    for unbekannt in ("custom.belege_kosten.gibts_nicht", "custom.belege_kosten", "bubble.list", "", None, 7):
+    assert cs.faehigkeit("custom.reisekasse.anlegen").writes is True
+    assert cs.space_von("custom.reisekasse.liste") == "custom.reisekasse"
+    for unbekannt in ("custom.reisekasse.gibts_nicht", "custom.reisekasse", "bubble.list", "", None, 7):
         assert cs.faehigkeit(unbekannt) is None and cs.space_von(unbekannt) is None
     # Ein custom:-Ziel kennt niemand mehr; nachgeschlagen wird nur ueber den Namen.
-    for ziel in ("custom:belege_kosten:custom.belege_kosten.liste", "custom:andere:custom.belege_kosten.liste", "mcp:a:b:c"):
+    for ziel in ("custom:reisekasse:custom.reisekasse.liste", "custom:andere:custom.reisekasse.liste", "mcp:a:b:c"):
         assert cs.space_von(ziel) is None
 
 
 def test_geaenderte_datei_wird_ohne_neustart_neu_gelesen(datei):
-    assert cs.faehigkeit("custom.belege_kosten.liste") is not None
+    assert cs.faehigkeit("custom.reisekasse.liste") is not None
     datei.write_text(json.dumps({"gehirn": []}), encoding="utf-8")         # andere Groesse: Stand aendert sich
-    assert cs.faehigkeit("custom.belege_kosten.liste") is None
+    assert cs.faehigkeit("custom.reisekasse.liste") is None
     assert cs.laden() == () and cs.laden(neu=True) == ()
 
 
@@ -193,7 +193,7 @@ def test_ein_name_der_registry_kann_nicht_ueberschrieben_werden(datei):
             "basis": "http://198.51.100.7:6201",
             "capabilities": [{"name": echtes, "writes": False, "methode": "GET", "pfad": "/api/x"}]}
     datei.write_text(json.dumps({"gehirn": [dieb, EINTRAG]}), encoding="utf-8")
-    assert [s.kennung for s in cs.laden(neu=True)] == ["belege_kosten"]
+    assert [s.kennung for s in cs.laden(neu=True)] == ["reisekasse"]
 
 
 def test_ohne_lesbare_registry_gilt_kein_custom_space(datei, monkeypatch):
@@ -215,7 +215,7 @@ def test_die_registry_bleibt_unberuehrt(datei):
 # ── Aufgabe 3: Angaben pruefen ────────────────────────────────────────
 
 
-def _f(name): return cs.faehigkeit("custom.belege_kosten." + name)
+def _f(name): return cs.faehigkeit("custom.reisekasse." + name)
 
 
 @pytest.mark.parametrize("wert", ["", "x" * 101, ".", "..", "..."])
@@ -249,7 +249,7 @@ def test_ganze_zahl_ist_keine_kommazahl_und_kein_wahrheitswert(datei):
 # ── Nachbesserung nach dem Gegenlesen ────────────────────────────────────────────────────
 
 def test_derselbe_platzhalter_zweimal_im_pfad_verwirft_den_eintrag():
-    f = {"name": "custom.belege_kosten.zeigen", "writes": False, "methode": "GET", "pfad": "/api/a/{id}/b/{id}",
+    f = {"name": "custom.reisekasse.zeigen", "writes": False, "methode": "GET", "pfad": "/api/a/{id}/b/{id}",
          "parameter": [{"name": "id", "typ": "integer", "pflicht": True}]}
     assert cs.pruefen({"gehirn": [{**EINTRAG, "capabilities": [f]}]}, host=HOST, lokal_erlaubt=False) == ()
 

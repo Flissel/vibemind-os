@@ -64,7 +64,7 @@ def netz_waechter(monkeypatch):
 
 @pytest.mark.parametrize("plan_id", ["plan_abcdef12", "custom_1", "lesen_1"])
 def test_ein_fremder_plan_mit_custom_schritt_wird_abgelehnt(pe, netz_waechter, datei, plan_id):  # noqa: F811
-    plan = Plan(plan_id, "erfundener Satz", "", [HopSpec("s1", "x", capability="custom.belege_kosten.liste")])
+    plan = Plan(plan_id, "erfundener Satz", "", [HopSpec("s1", "x", capability="custom.reisekasse.liste")])
     ergebnis = pe.execute(plan, eingabe_herkunft="getippt")
     assert ergebnis["ok"] is False and netz_waechter.anfragen == []
     assert cs.NUR_FESTER_WEG in json.dumps(ergebnis, ensure_ascii=False)
@@ -72,7 +72,7 @@ def test_ein_fremder_plan_mit_custom_schritt_wird_abgelehnt(pe, netz_waechter, d
 
 def test_ein_ausdruecklich_genanntes_custom_ziel_wird_abgelehnt(pe, netz_waechter, datei):  # noqa: F811
     plan = Plan("plan_abcdef12", "s", "", [HopSpec("s1", "x", capability="bubble.list",
-                execution_target="custom:belege_kosten:custom.belege_kosten.anlegen")])
+                execution_target="custom:reisekasse:custom.reisekasse.anlegen")])
     assert pe.execute(plan, eingabe_herkunft="getippt")["ok"] is False and netz_waechter.anfragen == []
 
 
@@ -81,7 +81,7 @@ def test_ein_ueber_das_register_aufgeloestes_custom_ziel_wird_abgelehnt(pe, netz
     angenommenen Vorschlag), umging beide Tore und schrieb aus einem nicht getippten Plan."""
     monkeypatch.setattr(PlanExecutor, "_capture_kg_hits", lambda *a, **k: [])
     pe.capability_router = SimpleNamespace(get_capability=lambda name: (
-        {"execution_target": "custom:belege_kosten:custom.belege_kosten.anlegen"}
+        {"execution_target": "custom:reisekasse:custom.reisekasse.anlegen"}
         if name == "erfundene_faehigkeit" else None))
     for herkunft in (None, "getippt"):
         plan = Plan("plan_abcdef12", "s", "", [HopSpec("s1", "x", capability="erfundene_faehigkeit",
@@ -93,11 +93,11 @@ def test_ein_ueber_das_register_aufgeloestes_custom_ziel_wird_abgelehnt(pe, netz
 
 @pytest.mark.parametrize("schritt", [
     # Name aus dem Register, ohne Ziel
-    {"capability": "custom.belege_kosten.liste"},
-    {"capability": "custom.belege_kosten.anlegen", "arg_template": '{"betrag": 1}'},
+    {"capability": "custom.reisekasse.liste"},
+    {"capability": "custom.reisekasse.anlegen", "arg_template": '{"betrag": 1}'},
     # ausdruecklich ein custom:-Ziel, mit und ohne passenden Namen
-    {"capability": "custom.belege_kosten.liste", "execution_target": "custom:belege_kosten:custom.belege_kosten.liste"},
-    {"capability": "irgendwas", "execution_target": "custom:belege_kosten:custom.belege_kosten.anlegen"},
+    {"capability": "custom.reisekasse.liste", "execution_target": "custom:reisekasse:custom.reisekasse.liste"},
+    {"capability": "irgendwas", "execution_target": "custom:reisekasse:custom.reisekasse.anlegen"},
 ])
 @pytest.mark.parametrize("herkunft", [None, "getippt"])
 def test_kein_plan_erreicht_einen_custom_space(pe, netz_waechter, datei, herkunft, schritt):  # noqa: F811
@@ -110,10 +110,10 @@ def test_kein_plan_erreicht_einen_custom_space(pe, netz_waechter, datei, herkunf
 
 @pytest.mark.parametrize("schritt", [
     # Seit Stufe 6 nennen openfang:space-* den Agenten und mcp_custom_* die Werkzeuge eines Custom Space.
-    {"capability": "irgendwas", "execution_target": "openfang:space-belege_kosten"},
+    {"capability": "irgendwas", "execution_target": "openfang:space-reisekasse"},
     {"capability": "irgendwas", "execution_target": " OpenFang:Space-gibtsnicht "},
-    {"capability": "mcp_custom_belege_kosten_liste"},
-    {"capability": "irgendwas", "execution_target": "mcp:space-belege_kosten:openfang:mcp_custom_belege_kosten_liste"},
+    {"capability": "mcp_custom_reisekasse_liste"},
+    {"capability": "irgendwas", "execution_target": "mcp:space-reisekasse:openfang:mcp_custom_reisekasse_liste"},
     {"capability": "irgendwas", "execution_target": "mcp:brain-desktop:openfang:MCP_CUSTOM_x_y"},
 ])
 @pytest.mark.parametrize("herkunft", [None, "getippt"])
@@ -127,8 +127,8 @@ def test_kein_plan_erreicht_agent_oder_werkzeug_eines_custom_space(pe, netz_waec
     assert ergebnis["ok"] is False and fehler == cs.NUR_FESTER_WEG and netz_waechter.anfragen == []
 
 
-@pytest.mark.parametrize("ziel", ["openfang:space-belege_kosten",
-                                  "mcp:space-belege_kosten:openfang:mcp_custom_belege_kosten_liste"])
+@pytest.mark.parametrize("ziel", ["openfang:space-reisekasse",
+                                  "mcp:space-reisekasse:openfang:mcp_custom_reisekasse_liste"])
 def test_ein_register_ziel_auf_agent_oder_werkzeug_eines_custom_space_wird_abgelehnt(
         pe, netz_waechter, datei, monkeypatch, ziel):  # noqa: F811
     monkeypatch.setattr(PlanExecutor, "_capture_kg_hits", lambda *a, **k: [])
@@ -144,7 +144,7 @@ def test_ein_register_ziel_auf_agent_oder_werkzeug_eines_custom_space_wird_abgel
 def test_die_zielart_custom_gibt_es_nicht_mehr(datei):  # noqa: F811
     """Der Ausfuehrer der Stufe 5 ist weg: auch wer ihn selbst baut (Hintergrundschleife, Register),
     bekommt keinen."""
-    for ziel in ("custom:belege_kosten:custom.belege_kosten.liste", "custom:x:y"):
+    for ziel in ("custom:reisekasse:custom.reisekasse.liste", "custom:x:y"):
         with pytest.raises(ValueError):
             capability_targets.build_executor(ziel)
     assert "custom" not in capability_targets.supported_kinds()
@@ -163,20 +163,20 @@ def test_die_funktionen_der_stufe_5_gibt_es_nicht_mehr():
 
 def test_das_verzeichnis_der_bereiche_loest_keine_custom_namen_auf(datei):  # noqa: F811
     """Das Ziel eines Custom-Schritts setzt nur der Eingang; die allgemeine Aufloesung kennt es nicht."""
-    assert capability_targets.resolve_registry_execution_target("custom.belege_kosten.liste") is None
+    assert capability_targets.resolve_registry_execution_target("custom.reisekasse.liste") is None
 
 
 def test_der_space_des_schritts(datei):  # noqa: F811
     from core.step_space import space_for_step
-    assert space_for_step("custom.belege_kosten.liste", "") == "custom.belege_kosten"
+    assert space_for_step("custom.reisekasse.liste", "") == "custom.reisekasse"
     # Nur noch ueber den Namen; ein custom:-Ziel allein kennt niemand mehr.
-    assert space_for_step("", "custom:belege_kosten:custom.belege_kosten.liste") is None
+    assert space_for_step("", "custom:reisekasse:custom.reisekasse.liste") is None
 
 
 def test_ohne_zusatzdatei_bleibt_der_space_eines_schritts_wie_bisher(monkeypatch):
     monkeypatch.delenv(cs.DATEI_ENV, raising=False); cs.laden(neu=True)
     from core.step_space import space_for_step
-    assert space_for_step("custom.belege_kosten.liste", "") is None
+    assert space_for_step("custom.reisekasse.liste", "") is None
     assert space_for_step("code.status", "") == "coding"
 
 
@@ -265,8 +265,8 @@ def _alle_modelle(modell) -> int:
     return modell.aufrufe + modell.planer.aufrufe
 
 
-@pytest.mark.parametrize("satz", ["custom.belege_kosten.liste", 'custom.belege_kosten.anlegen {"betrag": 12}',
-                                  "custom.belege_kosten.gibts_nicht", "custom.belege_kosten.liste bitte"])
+@pytest.mark.parametrize("satz", ["custom.reisekasse.liste", 'custom.reisekasse.anlegen {"betrag": 12}',
+                                  "custom.reisekasse.gibts_nicht", "custom.reisekasse.liste bitte"])
 def test_genauer_custom_satz_getippt_bekommt_den_hinweis(client, netz_waechter, modell, satz):
     """Hier steht spaeter der Weg ueber Weiche und Agent. Bis dahin: ein fester Satz, nichts gerufen,
     kein Modell. Bekannte und unbekannte Namen bekommen denselben Satz."""
@@ -276,12 +276,12 @@ def test_genauer_custom_satz_getippt_bekommt_den_hinweis(client, netz_waechter, 
 
 
 def test_auch_mit_erzwungenem_planer_erreicht_ein_custom_satz_kein_modell(client, netz_waechter, modell):
-    r = _frage(client, "custom.belege_kosten.liste", getippt=True, force_planner=True)
+    r = _frage(client, "custom.reisekasse.liste", getippt=True, force_planner=True)
     assert r["final_text"] == cs.NORMALE_SAETZE and _alle_modelle(modell) == 0
 
 
-@pytest.mark.parametrize("satz", ["custom.belege_kosten.liste", 'custom.belege_kosten.anlegen {"betrag": 12}',
-                                  "custom.belege_kosten.gibts_nicht", "custom.belege_kosten.liste bitte"])
+@pytest.mark.parametrize("satz", ["custom.reisekasse.liste", 'custom.reisekasse.anlegen {"betrag": 12}',
+                                  "custom.reisekasse.gibts_nicht", "custom.reisekasse.liste bitte"])
 def test_genauer_custom_satz_ohne_beleg_bekommt_die_ablehnung(client, netz_waechter, modell, satz):
     """Befund K2. Dieselbe Antwort fuer bekannte und unbekannte Namen: wer nicht tippt, erfaehrt
     auch nicht, welche Custom Spaces es gibt."""
@@ -292,15 +292,15 @@ def test_genauer_custom_satz_ohne_beleg_bekommt_die_ablehnung(client, netz_waech
 
 def test_ein_falscher_beleg_der_app_zaehlt_nicht(client, netz_waechter):
     koepfe = {KOPF_EINGABE: eingabe_zeichen("ein-anderer-schluessel-mit-genug-zeichen-0123456789",
-                                            "custom.belege_kosten.liste", int(time.time()))}
+                                            "custom.reisekasse.liste", int(time.time()))}
     r = client.post("/api/multihop/execute", headers=koepfe,
-                    json={"intent": "custom.belege_kosten.liste", "context": {"eingabe": "getippt"}}).json()
+                    json={"intent": "custom.reisekasse.liste", "context": {"eingabe": "getippt"}}).json()
     assert r["final_text"] == ABLEHNUNG and netz_waechter.anfragen == []
 
 
 def test_ein_mitgebrachter_plan_erreicht_keinen_custom_space(client, netz_waechter):
     plan = {"plan_id": "plan_abcdef12", "intent": "x", "rationale": "", "hops": [
-        {"step_id": "s1", "description": "x", "capability": "custom.belege_kosten.liste"}]}
+        {"step_id": "s1", "description": "x", "capability": "custom.reisekasse.liste"}]}
     r = _frage(client, "x", getippt=True, plan=plan)
     assert r["ok"] is False and netz_waechter.anfragen == []
     # Seit dem Riegel fuer mitgebrachte Plaene (core/plan_ziele) endet er schon am Eingang.
@@ -310,7 +310,7 @@ def test_ein_mitgebrachter_plan_erreicht_keinen_custom_space(client, netz_waecht
 
 def test_ohne_zusatzdatei_geht_ein_custom_satz_den_bisherigen_weg(client_ohne_datei):
     """Ohne Datei gibt es das Wort 'custom' im Gehirn nicht: der Satz laeuft wie jeder unbekannte Satz."""
-    r = _frage(client_ohne_datei, "custom.belege_kosten.liste")
+    r = _frage(client_ohne_datei, "custom.reisekasse.liste")
     assert r.get("weg") not in ("custom", "custom-abgelehnt", "custom-hinweis") and "daten" not in r
     assert r.get("final_text") not in (cs.NORMALE_SAETZE, ABLEHNUNG)
 
@@ -377,7 +377,7 @@ def test_ohne_zusatzdatei_bleibt_das_allgemeine_http_ziel_wie_es_war(monkeypatch
     assert r["ok"] is True and len(gerufen) == 1
 
 
-@pytest.mark.parametrize("name", ["custom.belege_kosten.liste", "custom.belege_kosten.gibts_nicht",
+@pytest.mark.parametrize("name", ["custom.reisekasse.liste", "custom.reisekasse.gibts_nicht",
                                   "custom.anderer.liste", "custom."])
 def test_ein_fremder_plan_erfaehrt_nicht_welche_custom_namen_es_gibt(pe, netz_waechter, datei, monkeypatch, name):  # noqa: F811
     """Befund W-1: bekannter Name gab "nur ueber den festen Weg", unbekannter "no execution target"."""

@@ -110,10 +110,10 @@ def space(server, tmp_path, monkeypatch):
 
 def test_das_verzeichnis_loest_mit_und_ohne_zusatzdatei_wie_bisher_auf(space, monkeypatch):
     from core import capability_targets as ct
-    assert ct.resolve_registry_execution_target("custom.belege_kosten.liste") is None
+    assert ct.resolve_registry_execution_target("custom.reisekasse.liste") is None
     assert ct.resolve_registry_execution_target("bubble.create").startswith("mcp:")
     monkeypatch.delenv(cs.DATEI_ENV, raising=False); cs.laden(neu=True)
-    assert ct.resolve_registry_execution_target("custom.belege_kosten.liste") is None
+    assert ct.resolve_registry_execution_target("custom.reisekasse.liste") is None
     assert ct.resolve_registry_execution_target("bubble.create").startswith("mcp:")
 
 
