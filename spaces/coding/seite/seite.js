@@ -862,53 +862,104 @@ async function customSenden(pfad, daten) {
   if (customStandAuftrag && customStandAuftrag.auftrag === auftrag) await ladeCustom(customStandAuftrag);
 }
 
-document.getElementById("custom-befoerdern").addEventListener("click", () => {
-  if (!gewaehlt) return;
+/**
+ * Bestätigung im Dokument statt confirm(): eingebettete Ansichten (z. B. die App) zeigen Browser-Dialoge nicht
+ * immer, dann kam ein Klick nie an. Liefert true nur nach „ja“; Abbrechen, Escape oder kein <dialog> ergeben false.
+ * frage = { titel, saetze: [Text oder {stark, text} oder {warnung}], punkte: [Text], ja: Knopftext }.
+ * Alle Inhalte kommen per textContent in die Seite, nie als HTML.
+ */
+function fragen(frage) {
+  const dialog = document.getElementById("frage");
+  if (!dialog || typeof dialog.showModal !== "function" || dialog.open) return Promise.resolve(false);
+  document.getElementById("frage-titel").textContent = frage.titel || "";
+  const inhalt = document.getElementById("frage-inhalt");
+  inhalt.replaceChildren();
+  for (const satz of frage.saetze || []) {
+    const absatz = document.createElement("p");
+    if (satz && typeof satz === "object" && "warnung" in satz) {
+      absatz.className = "frage-warnung";
+      absatz.textContent = satz.warnung;
+    } else if (satz && typeof satz === "object") {
+      const stark = document.createElement("strong");
+      stark.textContent = satz.stark + " ";
+      absatz.append(stark, document.createTextNode(satz.text || ""));
+    } else {
+      absatz.textContent = String(satz);
+    }
+    inhalt.append(absatz);
+  }
+  if (frage.punkte) {
+    const liste = document.createElement("ul");
+    for (const punkt of frage.punkte) {
+      const li = document.createElement("li");
+      li.textContent = punkt;
+      liste.append(li);
+    }
+    inhalt.append(liste);
+  }
+  document.getElementById("frage-ja").textContent = frage.ja || "Ja";
+  dialog.returnValue = "";
+  return new Promise((fertig) => {
+    dialog.addEventListener("close", () => fertig(dialog.returnValue === "ja"), { once: true });
+    dialog.showModal();
+    document.getElementById("frage-nein").focus();   // Abbrechen ist die Vorgabe (Enter bricht ab)
+  });
+}
+
+const kurz = (wert, grenze) => (typeof wert === "string" ? wert : "").replace(/\s+/g, " ").trim().slice(0, grenze);
+
+document.getElementById("custom-befoerdern").addEventListener("click", async () => {
+  const auftrag = gewaehlt;   // fest für diesen Klick: die Auswahl kann sich ändern, solange die Frage offen ist
+  if (!auftrag) return;
   const stand = customStandAuftrag;
   const eintrag = stand && customEintrag(stand);
   if (eintrag && eintrag.zustand === "laeuft") {
     // Eine neue Fassung ersetzt den laufenden Space: nur nach einem ausdrücklichen Ja.
     const titel = eintrag.titel || stand.titel || eintrag.kennung;
     const marke = eintrag.marke || "unbekannt";
-    let frage = "„" + titel + "“ läuft schon als eigener Space (Fassung " + marke + "). Durch die neue Fassung ersetzen? Seine Daten bleiben erhalten.";
-    if (eintrag.auftrag !== gewaehlt) frage = "Achtung: Der laufende Space stammt aus einem anderen Auftrag. " + frage;
-    if (!confirm(frage)) return;
+    const saetze = ["„" + titel + "“ läuft schon als eigener Space (Fassung " + marke + "). Durch die neue Fassung ersetzen? Seine Daten bleiben erhalten."];
+    if (eintrag.auftrag !== auftrag) saetze.unshift({ warnung: "Achtung: Der laufende Space stammt aus einem anderen Auftrag." });
+    if (!(await fragen({ titel: "Neue Fassung übernehmen?", saetze, ja: "Ersetzen" }))) return;
   }
   // Immer bestätigen, auch beim ersten Mal: der Mensch sieht, was der Agent heißt, soll und darf.
   const vorschau = stand && stand.agent_vorschau;
-  const daten = { auftrag: gewaehlt };
+  const daten = { auftrag };
   if (stand && typeof stand.agent_fingerabdruck === "string" && stand.agent_fingerabdruck) {
     if (vorschau && typeof vorschau === "object") {
-      const kurz = (wert, grenze) => (typeof wert === "string" ? wert : "").replace(/\s+/g, " ").trim().slice(0, grenze);
       const werkzeuge = (Array.isArray(vorschau.werkzeuge) ? vorschau.werkzeuge : [])
         .filter((w) => w && typeof w.name === "string")
         .map((w) => {
           const beschreibung = kurz(w.beschreibung, 80);   // aus dem Vertrag: was das Werkzeug tut
-          return "- " + kurz(w.name, 60) + (w.schreibt === true ? " (schreibt)" : "")
-            + (beschreibung ? ": " + beschreibung : "");
+          return kurz(w.name, 60) + (w.schreibt === true ? " (schreibt)" : "") + (beschreibung ? ": " + beschreibung : "");
         });
-      const text = "Der Agent zu diesem Space:\n"
-        + "Name: " + kurz(vorschau.name, 40) + "\n"
-        + "Auftrag: " + kurz(vorschau.auftrag, 400) + "\n"
-        + "Werkzeuge:" + (werkzeuge.length ? "\n" + werkzeuge.join("\n") : " keine") + "\n\n"
-        + "So übernehmen?";
-      if (!confirm(text)) return;
-    } else if (!confirm("Die Agenten-Datei ist nicht gültig; der Space läuft ohne Agent. Übernehmen?")) {
+      const ja = await fragen({
+        titel: "Der Agent zu diesem Space",
+        saetze: [{ stark: "Name:", text: kurz(vorschau.name, 40) }, { stark: "Auftrag:", text: kurz(vorschau.auftrag, 400) },
+                 { stark: "Werkzeuge:", text: werkzeuge.length ? "" : "keine" }],
+        punkte: werkzeuge.length ? werkzeuge : null,
+        ja: "So übernehmen",
+      });
+      if (!ja) return;
+    } else if (!(await fragen({ titel: "Ohne Agent übernehmen?",
+                                saetze: ["Die Agenten-Datei ist nicht gültig; der Space läuft ohne Agent. Übernehmen?"],
+                                ja: "Übernehmen" }))) {
       return;
     }
     daten.agent_fingerabdruck = stand.agent_fingerabdruck;   // nur genau diese gesehene Fassung darf befördert werden
   } else if (!(eintrag && eintrag.zustand === "laeuft")) {
-    if (!confirm("Als eigenen Space übernehmen?")) return;
+    if (!(await fragen({ titel: "Als eigenen Space übernehmen?", saetze: ["Die App läuft danach als eigener Space."],
+                         ja: "Übernehmen" }))) return;
   }
   customSenden("/seite/custom/befoerdern", daten);
 });
 
-document.getElementById("custom-entfernen").addEventListener("click", () => {
+document.getElementById("custom-entfernen").addEventListener("click", async () => {
   const stand = customStandAuftrag;
   const eintrag = stand && customEintrag(stand);
   if (!eintrag) return;
   const titel = eintrag.titel || stand.titel || eintrag.kennung;
-  if (!confirm("Space „" + titel + "“ entfernen? Seine Daten bleiben erhalten.")) return;
+  if (!(await fragen({ titel: "Space entfernen?", saetze: ["Space „" + titel + "“ entfernen? Seine Daten bleiben erhalten."],
+                       ja: "Entfernen" }))) return;
   customSenden("/seite/custom/entfernen", { kennung: eintrag.kennung });
 });
 

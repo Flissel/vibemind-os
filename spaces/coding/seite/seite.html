@@ -118,6 +118,17 @@
     <iframe id="vorschau-rahmen" title="Live-Vorschau der App" hidden></iframe>
   </aside>
 </main>
+<!-- Bestaetigung im Dokument statt confirm(): eingebettete Ansichten zeigen Browser-Dialoge nicht immer. -->
+<dialog id="frage" class="frage" aria-labelledby="frage-titel" aria-describedby="frage-inhalt">
+  <form method="dialog" class="frage-form">
+    <h2 id="frage-titel" class="frage-titel"></h2>
+    <div id="frage-inhalt" class="frage-inhalt"></div>
+    <div class="frage-knoepfe">
+      <button id="frage-nein" value="nein" class="leise-knopf" autofocus>Abbrechen</button>
+      <button id="frage-ja" value="ja" class="frage-ja"></button>
+    </div>
+  </form>
+</dialog>
 <script src="/vm-chat.js"></script>
 <script src="/seite.js"></script>
 </body>
