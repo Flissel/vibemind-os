@@ -287,10 +287,18 @@ def test_abbinden_401_ist_fehler(umgebung: Path) -> None:
 def test_konfiguration_fehlt_nennt_nur_namen() -> None:
     with pytest.raises(oa.AnbindungFehler) as fehler:
         oa.konfiguration({})
-    assert "OPENFANG_URL" in str(fehler.value)
+    assert str(fehler.value) == "OPENFANG_API_KEY fehlt."
     with pytest.raises(oa.AnbindungFehler) as fehler:
         oa.konfiguration({"OPENFANG_URL": "http://127.0.0.1:4200"})
     assert "OPENFANG_API_KEY" in str(fehler.value)
+
+
+@pytest.mark.parametrize("umgebung", [{"OPENFANG_API_KEY": "k"}, {"OPENFANG_URL": "  ", "OPENFANG_API_KEY": "k"}])
+def test_ohne_adresse_gilt_die_vorgabe_des_dienstes(umgebung: dict) -> None:
+    # Der Dienst startet ohne OPENFANG_URL (project_space_dienst.ps1 setzt sie nicht) und nimmt sonst ueberall
+    # http://127.0.0.1:4200; die Anbindung scheiterte deshalb mit "OPENFANG_URL fehlt.".
+    assert oa.konfiguration(umgebung) == ("http://127.0.0.1:4200", "k")
+    assert oa.OPENFANG_VORGABE == "http://127.0.0.1:4200"
     assert oa.konfiguration({"OPENFANG_URL": "http://127.0.0.1:4200/", "OPENFANG_API_KEY": " k "}) == (
         "http://127.0.0.1:4200", "k")
 

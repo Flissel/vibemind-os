@@ -7,6 +7,7 @@ aus OpenFangs ``server.rs``/``routes.rs`` (siehe Bericht zu Aufgabe 4).
 
 Umgebung (nie ausgegeben, Meldungen nennen nur Namen):
   OPENFANG_URL              nur ``http(s)://127.0.0.1[:Port]`` oder ``localhost[:Port]``, ohne Pfad
+                            (Vorgabe ``http://127.0.0.1:4200`` wie in dienst und pipeline)
   OPENFANG_API_KEY          Bearer-Schluessel; wird nur im Aufruf-Kopf benutzt, nie geloggt
   CODING_OPENFANG_VORLAGEN  Ordner der Integrations-Vorlagen (muss es geben, liegt ausserhalb des Repos)
   CODING_SPACE_AGENT_MODELL Datei mit nur dem ``[model]``-Block fuer den Agenten
@@ -167,12 +168,15 @@ def manifest_text(kennung: str, vorschau: Dict[str, Any], modell_toml: str) -> s
 
 # --- Umgebung ----------------------------------------------------------------------------------
 
+OPENFANG_VORGABE = "http://127.0.0.1:4200"
+
 def konfiguration(umgebung: Mapping[str, str]) -> Tuple[str, str]:
-    """(Basisadresse, Schluessel) aus der Umgebung; Meldungen nennen nur den Variablennamen."""
-    for name in ("OPENFANG_URL", "OPENFANG_API_KEY"):
-        if not umgebung.get(name, "").strip():
-            raise AnbindungFehler(f"{name} fehlt.")
-    adresse = umgebung["OPENFANG_URL"].strip().rstrip("/")
+    """(Basisadresse, Schluessel) aus der Umgebung; Meldungen nennen nur den Variablennamen.
+
+    Ohne ``OPENFANG_URL`` gilt dieselbe Vorgabe wie in ``dienst`` und ``pipeline`` (``OPENFANG_VORGABE``)."""
+    if not umgebung.get("OPENFANG_API_KEY", "").strip():
+        raise AnbindungFehler("OPENFANG_API_KEY fehlt.")
+    adresse = (umgebung.get("OPENFANG_URL", "").strip() or OPENFANG_VORGABE).rstrip("/")
     try:
         teile = urllib.parse.urlsplit(adresse)
         host = teile.hostname
