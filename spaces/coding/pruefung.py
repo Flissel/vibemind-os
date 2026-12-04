@@ -16,13 +16,14 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import secrets
 import http.client
 import subprocess
 import urllib.error
 import urllib.request
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from spaces.coding import vorschau
 # hand.py importiert playwright erst beim ersten Verbinden, hier reicht die Pruefregel.
@@ -84,6 +85,32 @@ def hand_grenze() -> int:
     return GRENZE
 
 
+SERVER_DATEI = "src/server.js"
+SERVER_MAX = 256 * 1024
+WEGE_MAX = 40
+# Nur einfache Wege und Namen: was aus der erzeugten Datei in die Nachricht geht, kann keine Anweisung tragen.
+_WEG = re.compile(r"""['"`](/(?:api(?:/[A-Za-z0-9_.:{}\-]*)*|health))(?=[?'"`])""")
+_PARAMETER = re.compile(r"""searchParams\.get\(\s*['"`]([A-Za-z_][A-Za-z0-9_]{0,40})['"`]""")
+
+
+def schnittstelle(auftrag: Dict[str, Any]) -> Tuple[List[str], List[str]]:
+    """Wege (``/api/...``, ``/health``) und Abfrageparameter aus ``src/server.js`` des Zielordners, ohne Doppelte.
+
+    Damit der Tester den Weg hinter einem Download nicht raten muss (geratene Wege kosten Aufrufe). Fehlt oder
+    ist die Datei unlesbar oder zu gross: zwei leere Listen."""
+    try:
+        datei = Path(str(auftrag.get("zielordner") or "")) / SERVER_DATEI
+        if not auftrag.get("zielordner") or not datei.is_file() or datei.is_symlink() \
+                or datei.stat().st_size > SERVER_MAX:
+            return [], []
+        quelle = datei.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return [], []
+    wege = list(dict.fromkeys(m.group(1).rstrip("/") or "/" for m in _WEG.finditer(quelle)))[:WEGE_MAX]
+    parameter = list(dict.fromkeys(m.group(1) for m in _PARAMETER.finditer(quelle)))[:WEGE_MAX]
+    return [w for w in wege if w not in ("/api",)], parameter
+
+
 def _nachricht(auftrag: Dict[str, Any], runde: int, rote: List[str]) -> str:
     pakete = [str(p.get("titel") or p.get("paket") or "") for p in auftrag.get("pakete") or [] if isinstance(p, dict)]
     zeilen = [
@@ -104,8 +131,14 @@ def _nachricht(auftrag: Dict[str, Any], runde: int, rote: List[str]) -> str:
                   f"fehler beginnt mit \"{NICHT_GEPRUEFT_ANFANG}:\" und dem Grund. Rot ohne diesen Anfang heisst: "
                   "die Funktion ist kaputt.")
     zeilen.append("Den Server kannst du nicht neu starten. Verlangt die Aufgabe, dass Daten einen Neustart ueberstehen, "
-                  "pruefe, dass sie ein Neuladen der Seite ueberstehen, und werte die Funktion danach. Fuer einen Download "
-                  "genuegt, dass die Schnittstelle dahinter die verlangten Daten liefert (oeffnen und Text lesen).")
+                  "pruefe, dass sie ein Neuladen der Seite ueberstehen, und werte die Funktion danach. Einen Download "
+                  "kannst du im Browser nicht lesen: klicke den Knopf einmal, oeffne dann den Weg der Schnittstelle "
+                  "dahinter mit oeffnen und lies den Inhalt mit text(\"body\"). Lege vorher die Daten an, die er "
+                  "enthalten soll. Pruefe Downloads nicht zuletzt, damit dir die Aufrufe dafuer nicht fehlen.")
+    wege, parameter = schnittstelle(auftrag)
+    if wege:
+        zeilen.append("Wege der Schnittstelle laut src/server.js (rate keine anderen): " + ", ".join(wege)
+                      + (". Abfrageparameter: " + ", ".join(parameter) if parameter else "") + ".")
     zeilen.append("Gib am Ende genau einmal den Befund mit befund_abgeben ab, mit Beleg (Schritte und Screenshot) "
                   "fuer jede bestandene Funktion.")
     return "\n".join(zeilen)
