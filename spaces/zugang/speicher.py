@@ -1,0 +1,265 @@
+"""Zugriff auf das Schema `zugang`: Protokoll `Speicher` und `PgSpeicher` (psycopg).
+
+Jede Abfrage traegt die Organisation als Parameter (Ausnahmen: Nachschlagen eines Schluessels
+oder einer Einladung ueber ihren Hash und die Liste der Organisationen eines Kontos). SQL nur mit
+Abfrage-Parametern. Die Tests nutzen `SpeicherImGedaechtnis` aus tests/hilfen.py; ob das SQL auf
+der echten Datenbank laeuft, zeigt deploy/speicher_probe.py.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Any, Protocol, Sequence
+
+from spaces.zugang.regeln import Ebene, Regel
+
+# Spalten je Tabelle; ein Test haelt diese Liste und db/001_zugang.sql im Gleichstand.
+SPALTEN = {
+    "organisation": ("id", "kurzname", "name", "angelegt_am"),
+    "mitglied": ("org_id", "konto_kennung", "mail", "admin", "angelegt_am"),
+    "schluessel": ("id", "org_id", "sha256", "name", "konto_kennung", "angelegt_am", "widerrufen_am"),
+    "regel": ("org_id", "ebene", "betrifft", "gesperrt", "bereiche", "meldung"),
+    "einladung": ("id", "org_id", "konto_kennung", "sha256", "gueltig_bis", "verbraucht_am"),
+}
+_EBENE_DB = {"organization": "org", "member": "member", "key": "key"}
+
+
+class GibtEsSchon(Exception):
+    """Kurzname, Mitglied oder Hash ist schon vergeben."""
+
+
+@dataclass(frozen=True)
+class Org:
+    id: str
+    kurzname: str
+    name: str
+
+
+@dataclass(frozen=True)
+class Mitglied:
+    org_id: str
+    konto_kennung: str
+    mail: str
+    admin: bool
+
+
+@dataclass(frozen=True)
+class Schluessel:
+    id: str
+    org_id: str
+    name: str
+    konto_kennung: str | None
+
+
+@dataclass(frozen=True)
+class Einladung:
+    id: str
+    org_id: str
+    konto_kennung: str
+    gueltig_bis: float      # Sekunden seit 1970
+    verbraucht: bool
+
+
+class Speicher(Protocol):
+    def organisation(self, kurzname: str) -> Org | None: ...
+    def organisationen(self) -> list[Org]: ...
+    def organisationen_von(self, konto_kennung: str) -> list[tuple[Org, bool]]: ...
+    def organisation_anlegen(self, kurzname: str, name: str) -> Org: ...
+    def organisation_loeschen(self, org_id: str) -> None: ...
+    def mitglied(self, org_id: str, konto_kennung: str) -> Mitglied | None: ...
+    def mitglieder(self, org_id: str) -> list[Mitglied]: ...
+    def mitglied_anlegen(self, org_id: str, konto_kennung: str, mail: str, admin: bool) -> Mitglied: ...
+    def mitglied_admin_setzen(self, org_id: str, konto_kennung: str, admin: bool) -> None: ...
+    def mitglied_loeschen(self, org_id: str, konto_kennung: str) -> None: ...
+    def schluessel_nach_hash(self, sha256: str) -> Schluessel | None: ...
+    def schluessel_nach_id(self, org_id: str, schluessel_id: str) -> Schluessel | None: ...
+    def schluessel_liste(self, org_id: str) -> list[Schluessel]: ...
+    def schluessel_anlegen(self, org_id: str, name: str, sha256: str, konto_kennung: str | None) -> Schluessel: ...
+    def schluessel_widerrufen(self, org_id: str, schluessel_id: str) -> None: ...
+    def regel(self, org_id: str, ebene: Ebene, betrifft: str) -> Regel: ...
+    def regel_setzen(self, org_id: str, ebene: Ebene, betrifft: str, gesperrt: bool | None,
+                     bereiche: Sequence[str] | None, meldung: str) -> None: ...
+    def einladung_nach_hash(self, sha256: str) -> Einladung | None: ...
+    def einladung_anlegen(self, org_id: str, konto_kennung: str, sha256: str, gueltig_bis: float,
+                          jetzt: float) -> None: ...
+    def einladung_verbrauchen(self, einladung_id: str, jetzt: float) -> bool: ...
+    def einladung_freigeben(self, einladung_id: str) -> None: ...
+
+
+def kette_von(speicher: Speicher, org_id: str, konto_kennung: str | None,
+              schluessel_id: str | None) -> list[Regel]:
+    """Die Regelkette in der Reihenfolge Organisation, Mitglied, Schluessel."""
+    kette = [speicher.regel(org_id, "organization", org_id)]
+    if konto_kennung is not None:
+        kette.append(speicher.regel(org_id, "member", konto_kennung))
+    if schluessel_id is not None:
+        kette.append(speicher.regel(org_id, "key", schluessel_id))
+    return kette
+
+
+class PgSpeicher:
+    """`Speicher` ueber einen `psycopg_pool.ConnectionPool`. Jede Methode ist eine Transaktion."""
+
+    def __init__(self, pool: Any) -> None:
+        self._pool = pool
+
+    def _eine(self, sql: str, werte: tuple) -> tuple | None:
+        with self._pool.connection() as conn:
+            return conn.execute(sql, werte).fetchone()
+
+    def _alle(self, sql: str, werte: tuple) -> list[tuple]:
+        with self._pool.connection() as conn:
+            return conn.execute(sql, werte).fetchall()
+
+    def _tun(self, sql: str, werte: tuple) -> None:
+        with self._pool.connection() as conn:
+            conn.execute(sql, werte)
+
+    @staticmethod
+    def _einmalig(tun):
+        import psycopg.errors
+        try:
+            return tun()
+        except psycopg.errors.UniqueViolation:
+            raise GibtEsSchon() from None
+
+    # --- Organisation ---------------------------------------------------------------------
+    def organisation(self, kurzname: str) -> Org | None:
+        z = self._eine("select id, kurzname, name from zugang.organisation where kurzname = %s", (kurzname,))
+        return Org(str(z[0]), z[1], z[2]) if z else None
+
+    def organisationen(self) -> list[Org]:
+        zeilen = self._alle("select id, kurzname, name from zugang.organisation order by kurzname", ())
+        return [Org(str(z[0]), z[1], z[2]) for z in zeilen]
+
+    def organisationen_von(self, konto_kennung: str) -> list[tuple[Org, bool]]:
+        zeilen = self._alle(
+            "select o.id, o.kurzname, o.name, m.admin from zugang.mitglied m"
+            " join zugang.organisation o on o.id = m.org_id"
+            " where m.konto_kennung = %s::uuid order by o.kurzname", (konto_kennung,))
+        return [(Org(str(z[0]), z[1], z[2]), bool(z[3])) for z in zeilen]
+
+    def organisation_anlegen(self, kurzname: str, name: str) -> Org:
+        z = self._einmalig(lambda: self._eine(
+            "insert into zugang.organisation (kurzname, name) values (%s, %s) returning id, kurzname, name",
+            (kurzname, name)))
+        return Org(str(z[0]), z[1], z[2])
+
+    def organisation_loeschen(self, org_id: str) -> None:
+        self._tun("delete from zugang.organisation where id = %s::uuid", (org_id,))
+
+    # --- Mitglied -------------------------------------------------------------------------
+    def mitglied(self, org_id: str, konto_kennung: str) -> Mitglied | None:
+        z = self._eine(
+            "select org_id, konto_kennung, mail, admin from zugang.mitglied"
+            " where org_id = %s::uuid and konto_kennung = %s::uuid", (org_id, konto_kennung))
+        return Mitglied(str(z[0]), str(z[1]), z[2], bool(z[3])) if z else None
+
+    def mitglieder(self, org_id: str) -> list[Mitglied]:
+        zeilen = self._alle(
+            "select org_id, konto_kennung, mail, admin from zugang.mitglied"
+            " where org_id = %s::uuid order by mail", (org_id,))
+        return [Mitglied(str(z[0]), str(z[1]), z[2], bool(z[3])) for z in zeilen]
+
+    def mitglied_anlegen(self, org_id: str, konto_kennung: str, mail: str, admin: bool) -> Mitglied:
+        self._einmalig(lambda: self._tun(
+            "insert into zugang.mitglied (org_id, konto_kennung, mail, admin)"
+            " values (%s::uuid, %s::uuid, %s, %s)", (org_id, konto_kennung, mail, admin)))
+        return Mitglied(org_id, konto_kennung, mail, admin)
+
+    def mitglied_admin_setzen(self, org_id: str, konto_kennung: str, admin: bool) -> None:
+        self._tun("update zugang.mitglied set admin = %s where org_id = %s::uuid and konto_kennung = %s::uuid",
+                  (admin, org_id, konto_kennung))
+
+    def mitglied_loeschen(self, org_id: str, konto_kennung: str) -> None:
+        # Schluessel und Einladungen des Mitglieds fallen ueber den Fremdschluessel mit weg.
+        with self._pool.connection() as conn:
+            conn.execute(
+                "delete from zugang.regel where org_id = %s::uuid and ebene = 'key' and betrifft in"
+                " (select id::text from zugang.schluessel where org_id = %s::uuid and konto_kennung = %s::uuid)",
+                (org_id, org_id, konto_kennung))
+            conn.execute(
+                "delete from zugang.regel where org_id = %s::uuid and ebene = 'member' and betrifft = %s",
+                (org_id, konto_kennung))
+            conn.execute(
+                "delete from zugang.mitglied where org_id = %s::uuid and konto_kennung = %s::uuid",
+                (org_id, konto_kennung))
+
+    # --- Schluessel -----------------------------------------------------------------------
+    @staticmethod
+    def _schluessel(z: tuple | None) -> Schluessel | None:
+        return Schluessel(str(z[0]), str(z[1]), z[2], str(z[3]) if z[3] is not None else None) if z else None
+
+    def schluessel_nach_hash(self, sha256: str) -> Schluessel | None:
+        return self._schluessel(self._eine(
+            "select id, org_id, name, konto_kennung from zugang.schluessel"
+            " where sha256 = %s and widerrufen_am is null", (sha256,)))
+
+    def schluessel_nach_id(self, org_id: str, schluessel_id: str) -> Schluessel | None:
+        return self._schluessel(self._eine(
+            "select id, org_id, name, konto_kennung from zugang.schluessel"
+            " where org_id = %s::uuid and id = %s::uuid and widerrufen_am is null", (org_id, schluessel_id)))
+
+    def schluessel_liste(self, org_id: str) -> list[Schluessel]:
+        zeilen = self._alle(
+            "select id, org_id, name, konto_kennung from zugang.schluessel"
+            " where org_id = %s::uuid and widerrufen_am is null order by angelegt_am", (org_id,))
+        return [self._schluessel(z) for z in zeilen]  # type: ignore[misc]
+
+    def schluessel_anlegen(self, org_id: str, name: str, sha256: str, konto_kennung: str | None) -> Schluessel:
+        z = self._einmalig(lambda: self._eine(
+            "insert into zugang.schluessel (org_id, name, sha256, konto_kennung)"
+            " values (%s::uuid, %s, %s, %s::uuid) returning id, org_id, name, konto_kennung",
+            (org_id, name, sha256, konto_kennung)))
+        return self._schluessel(z)  # type: ignore[return-value]
+
+    def schluessel_widerrufen(self, org_id: str, schluessel_id: str) -> None:
+        self._tun("update zugang.schluessel set widerrufen_am = now()"
+                  " where org_id = %s::uuid and id = %s::uuid and widerrufen_am is null", (org_id, schluessel_id))
+
+    # --- Regel ----------------------------------------------------------------------------
+    def regel(self, org_id: str, ebene: Ebene, betrifft: str) -> Regel:
+        z = self._eine(
+            "select gesperrt, bereiche, meldung from zugang.regel"
+            " where org_id = %s::uuid and ebene = %s and betrifft = %s", (org_id, _EBENE_DB[ebene], betrifft))
+        if not z:
+            return Regel(ebene)
+        return Regel(ebene, z[0], frozenset(z[1]) if z[1] is not None else None, z[2] or "")
+
+    def regel_setzen(self, org_id: str, ebene: Ebene, betrifft: str, gesperrt: bool | None,
+                     bereiche: Sequence[str] | None, meldung: str) -> None:
+        self._tun(
+            "insert into zugang.regel (org_id, ebene, betrifft, gesperrt, bereiche, meldung)"
+            " values (%s::uuid, %s, %s, %s, %s, %s)"
+            " on conflict (org_id, ebene, betrifft) do update set gesperrt = excluded.gesperrt,"
+            " bereiche = excluded.bereiche, meldung = excluded.meldung",
+            (org_id, _EBENE_DB[ebene], betrifft, gesperrt,
+             sorted(bereiche) if bereiche is not None else None, meldung))
+
+    # --- Einladung ------------------------------------------------------------------------
+    def einladung_nach_hash(self, sha256: str) -> Einladung | None:
+        z = self._eine(
+            "select id, org_id, konto_kennung, extract(epoch from gueltig_bis), verbraucht_am is not null"
+            " from zugang.einladung where sha256 = %s", (sha256,))
+        return Einladung(str(z[0]), str(z[1]), str(z[2]), float(z[3]), bool(z[4])) if z else None
+
+    def einladung_anlegen(self, org_id: str, konto_kennung: str, sha256: str, gueltig_bis: float,
+                          jetzt: float) -> None:
+        # Eine neue Einladung macht jede offene desselben Mitglieds ungueltig.
+        with self._pool.connection() as conn:
+            conn.execute(
+                "update zugang.einladung set verbraucht_am = to_timestamp(%s)"
+                " where org_id = %s::uuid and konto_kennung = %s::uuid and verbraucht_am is null",
+                (jetzt, org_id, konto_kennung))
+            conn.execute(
+                "insert into zugang.einladung (org_id, konto_kennung, sha256, gueltig_bis)"
+                " values (%s::uuid, %s::uuid, %s, to_timestamp(%s))", (org_id, konto_kennung, sha256, gueltig_bis))
+
+    def einladung_verbrauchen(self, einladung_id: str, jetzt: float) -> bool:
+        z = self._eine(
+            "update zugang.einladung set verbraucht_am = to_timestamp(%s)"
+            " where id = %s::uuid and verbraucht_am is null and gueltig_bis > to_timestamp(%s) returning id",
+            (jetzt, einladung_id, jetzt))
+        return z is not None
+
+    def einladung_freigeben(self, einladung_id: str) -> None:
+        self._tun("update zugang.einladung set verbraucht_am = null where id = %s::uuid", (einladung_id,))

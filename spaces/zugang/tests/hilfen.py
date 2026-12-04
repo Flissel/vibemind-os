@@ -54,3 +54,247 @@ def roh_token(kopf: dict, inhalt: dict, geheimnis: bytes | None) -> str:
 
 def gueltiger_inhalt(sub: str = "11111111-1111-4111-8111-111111111111") -> dict:
     return {"sub": sub, "iss": AUSSTELLER, "aud": ZIELGRUPPE, "exp": int(time.time()) + 3600}
+
+
+# --- Speicher im Gedaechtnis ---------------------------------------------------------------------
+
+import uuid  # noqa: E402
+from dataclasses import replace  # noqa: E402
+
+from spaces.zugang.regeln import Regel  # noqa: E402
+from spaces.zugang.speicher import Einladung, GibtEsSchon, Mitglied, Org, Schluessel  # noqa: E402
+from spaces.zugang.supabase_auth import (AnmeldungAbgelehnt, KontoGibtEsSchon, Sitzung,  # noqa: E402
+                                         SupabaseNichtErreichbar)
+
+
+class SpeicherImGedaechtnis:
+    """Dieselben Methoden und dasselbe Verhalten wie PgSpeicher, ohne Datenbank."""
+
+    def __init__(self) -> None:
+        self.orgs: dict[str, Org] = {}
+        self._mitglieder: dict[tuple[str, str], Mitglied] = {}
+        self._schluessel: dict[str, tuple[Schluessel, str, bool]] = {}      # id -> (Zeile, Hash, widerrufen)
+        self._regeln: dict[tuple[str, str, str], Regel] = {}
+        self._einladungen: dict[str, tuple[Einladung, str]] = {}           # id -> (Zeile, Hash)
+
+    def organisation(self, kurzname):
+        return next((o for o in self.orgs.values() if o.kurzname == kurzname), None)
+
+    def organisationen(self):
+        return sorted(self.orgs.values(), key=lambda o: o.kurzname)
+
+    def organisationen_von(self, konto_kennung):
+        return sorted(((self.orgs[m.org_id], m.admin) for m in self._mitglieder.values()
+                       if m.konto_kennung == konto_kennung), key=lambda p: p[0].kurzname)
+
+    def organisation_anlegen(self, kurzname, name):
+        if self.organisation(kurzname) is not None:
+            raise GibtEsSchon()
+        org = Org(str(uuid.uuid4()), kurzname, name)
+        self.orgs[org.id] = org
+        return org
+
+    def organisation_loeschen(self, org_id):
+        self.orgs.pop(org_id, None)
+        for sammlung in (self._mitglieder, self._regeln):
+            for schluessel in [k for k in sammlung if k[0] == org_id]:
+                del sammlung[schluessel]
+        self._schluessel = {k: v for k, v in self._schluessel.items() if v[0].org_id != org_id}
+        self._einladungen = {k: v for k, v in self._einladungen.items() if v[0].org_id != org_id}
+
+    def mitglied(self, org_id, konto_kennung):
+        return self._mitglieder.get((org_id, konto_kennung))
+
+    def mitglieder(self, org_id):
+        return sorted((m for m in self._mitglieder.values() if m.org_id == org_id), key=lambda m: m.mail)
+
+    def mitglied_anlegen(self, org_id, konto_kennung, mail, admin):
+        if (org_id, konto_kennung) in self._mitglieder:
+            raise GibtEsSchon()
+        self._mitglieder[(org_id, konto_kennung)] = Mitglied(org_id, konto_kennung, mail, admin)
+        return self._mitglieder[(org_id, konto_kennung)]
+
+    def mitglied_admin_setzen(self, org_id, konto_kennung, admin):
+        alt = self._mitglieder.get((org_id, konto_kennung))
+        if alt is not None:
+            self._mitglieder[(org_id, konto_kennung)] = replace(alt, admin=admin)
+
+    def mitglied_loeschen(self, org_id, konto_kennung):
+        for sid, (zeile, _, _) in list(self._schluessel.items()):
+            if zeile.org_id == org_id and zeile.konto_kennung == konto_kennung:
+                self._regeln.pop((org_id, "key", sid), None)
+                del self._schluessel[sid]
+        self._regeln.pop((org_id, "member", konto_kennung), None)
+        self._einladungen = {k: v for k, v in self._einladungen.items()
+                             if not (v[0].org_id == org_id and v[0].konto_kennung == konto_kennung)}
+        self._mitglieder.pop((org_id, konto_kennung), None)
+
+    def schluessel_nach_hash(self, sha256):
+        return next((z for z, h, weg in self._schluessel.values() if h == sha256 and not weg), None)
+
+    def schluessel_nach_id(self, org_id, schluessel_id):
+        eintrag = self._schluessel.get(schluessel_id)
+        return eintrag[0] if eintrag and eintrag[0].org_id == org_id and not eintrag[2] else None
+
+    def schluessel_liste(self, org_id):
+        return [z for z, _, weg in self._schluessel.values() if z.org_id == org_id and not weg]
+
+    def schluessel_anlegen(self, org_id, name, sha256, konto_kennung):
+        if any(h == sha256 for _, h, _ in self._schluessel.values()):
+            raise GibtEsSchon()
+        zeile = Schluessel(str(uuid.uuid4()), org_id, name, konto_kennung)
+        self._schluessel[zeile.id] = (zeile, sha256, False)
+        return zeile
+
+    def schluessel_widerrufen(self, org_id, schluessel_id):
+        eintrag = self._schluessel.get(schluessel_id)
+        if eintrag and eintrag[0].org_id == org_id:
+            self._schluessel[schluessel_id] = (eintrag[0], eintrag[1], True)
+
+    def regel(self, org_id, ebene, betrifft):
+        return self._regeln.get((org_id, ebene, betrifft), Regel(ebene))
+
+    def regel_setzen(self, org_id, ebene, betrifft, gesperrt, bereiche, meldung):
+        self._regeln[(org_id, ebene, betrifft)] = Regel(
+            ebene, gesperrt, frozenset(bereiche) if bereiche is not None else None, meldung)
+
+    def einladung_nach_hash(self, sha256):
+        return next((z for z, h in self._einladungen.values() if h == sha256), None)
+
+    def einladung_anlegen(self, org_id, konto_kennung, sha256, gueltig_bis, jetzt):
+        for eid, (zeile, h) in list(self._einladungen.items()):
+            if zeile.org_id == org_id and zeile.konto_kennung == konto_kennung and not zeile.verbraucht:
+                self._einladungen[eid] = (replace(zeile, verbraucht=True), h)
+        zeile = Einladung(str(uuid.uuid4()), org_id, konto_kennung, gueltig_bis, False)
+        self._einladungen[zeile.id] = (zeile, sha256)
+
+    def einladung_verbrauchen(self, einladung_id, jetzt):
+        eintrag = self._einladungen.get(einladung_id)
+        if not eintrag or eintrag[0].verbraucht or eintrag[0].gueltig_bis <= jetzt:
+            return False
+        self._einladungen[einladung_id] = (replace(eintrag[0], verbraucht=True), eintrag[1])
+        return True
+
+    def einladung_freigeben(self, einladung_id):
+        eintrag = self._einladungen.get(einladung_id)
+        if eintrag:
+            self._einladungen[einladung_id] = (replace(eintrag[0], verbraucht=False), eintrag[1])
+
+
+class FalscheAuth:
+    """Stellt die Supabase-Anmeldung nach: Konten, Passwoerter, Anmeldungen mit echtem Test-Schluesselpaar."""
+
+    def __init__(self, paar: Schluesselpaar) -> None:
+        self.paar = paar
+        self.konten: dict[str, str] = {}            # Mail -> Kennung
+        self.passwoerter: dict[str, str] = {}       # Kennung -> Passwort
+        self.rufe: list[tuple] = []
+        self.weg = False
+        self.jwks_weg = False
+
+    def konto(self, mail: str, passwort: str | None = None) -> str:
+        """Legt im Test ein Konto direkt an und liefert seine Kennung."""
+        kennung = str(uuid.uuid4())
+        self.konten[mail] = kennung
+        if passwort is not None:
+            self.passwoerter[kennung] = passwort
+        return kennung
+
+    def _da(self) -> None:
+        if self.weg:
+            raise SupabaseNichtErreichbar("Supabase-Anmeldung nicht erreichbar")
+
+    def _sitzung(self, kennung: str, mail: str) -> Sitzung:
+        return Sitzung(self.paar.token(kennung, email=mail), "erneuern-" + kennung, int(time.time()) + 3600)
+
+    def anmelden(self, mail, passwort):
+        self.rufe.append(("anmelden", mail))
+        self._da()
+        kennung = self.konten.get(mail)
+        if kennung is None or self.passwoerter.get(kennung) != passwort:
+            raise AnmeldungAbgelehnt("Anmeldung abgelehnt")
+        return self._sitzung(kennung, mail)
+
+    def erneuern(self, refresh_token):
+        self.rufe.append(("erneuern",))
+        self._da()
+        kennung = refresh_token.removeprefix("erneuern-")
+        mail = next((m for m, k in self.konten.items() if k == kennung), None)
+        if mail is None:
+            raise AnmeldungAbgelehnt("Anmeldung abgelehnt")
+        return self._sitzung(kennung, mail)
+
+    def abmelden(self, access_token):
+        self.rufe.append(("abmelden",))
+        self._da()
+
+    def konto_anlegen(self, mail):
+        self.rufe.append(("konto_anlegen", mail))
+        self._da()
+        if mail in self.konten:
+            raise KontoGibtEsSchon("Zu dieser Adresse gibt es schon ein Konto")
+        return self.konto(mail)
+
+    def passwort_setzen(self, kennung, passwort):
+        self.rufe.append(("passwort_setzen", kennung))
+        self._da()
+        self.passwoerter[kennung] = passwort
+
+    def konto_loeschen(self, kennung):
+        self.rufe.append(("konto_loeschen", kennung))
+        self._da()
+        self.konten = {m: k for m, k in self.konten.items() if k != kennung}
+
+    def schluessel_holen(self):
+        if self.weg or self.jwks_weg:
+            raise SupabaseNichtErreichbar("Supabase-Anmeldung nicht erreichbar")
+        return self.paar.jwks
+
+
+class Welt:
+    """Ein fertig verdrahteter Dienst mit zwei Organisationen fuer die Tests.
+
+    acme: Bereiche ideas, marketing, sales; ada (Admin), ben (Mitglied).
+    andere: Bereiche ideas; cas (Admin). opa ist Betreiber und nirgends Mitglied.
+    """
+
+    PASSWORT = "ein-langes-passwort"
+
+    def __init__(self) -> None:
+        from fastapi.testclient import TestClient
+
+        from spaces.zugang.anmeldung import Pruefer
+        from spaces.zugang.dienst import app_bauen
+        from spaces.zugang.einstellungen import Einstellungen
+
+        self.zeit = [time.time()]
+        self.paar = Schluesselpaar()
+        self.auth = FalscheAuth(self.paar)
+        self.speicher = SpeicherImGedaechtnis()
+        self.ada = self.auth.konto("ada@example.invalid", self.PASSWORT)
+        self.ben = self.auth.konto("ben@example.invalid", self.PASSWORT)
+        self.cas = self.auth.konto("cas@example.invalid", self.PASSWORT)
+        self.opa = self.auth.konto("opa@example.invalid", self.PASSWORT)
+        self.einstellungen = Einstellungen(
+            host="127.0.0.1", port=8173, dsn="unbenutzt", supabase_url="http://supabase.example.invalid",
+            supabase_schluessel="unbenutzt", aussteller=AUSSTELLER, zielgruppe=ZIELGRUPPE,
+            oeffentliche_adresse="https://zugang.example.invalid", schluessel_vorsatz="vmk_",
+            betreiber=frozenset({self.opa}))
+        self.acme = self.speicher.organisation_anlegen("acme", "Acme")
+        self.speicher.regel_setzen(self.acme.id, "organization", self.acme.id, None,
+                                   ["ideas", "marketing", "sales"], "")
+        self.speicher.mitglied_anlegen(self.acme.id, self.ada, "ada@example.invalid", True)
+        self.speicher.mitglied_anlegen(self.acme.id, self.ben, "ben@example.invalid", False)
+        self.andere = self.speicher.organisation_anlegen("andere", "Andere")
+        self.speicher.regel_setzen(self.andere.id, "organization", self.andere.id, None, ["ideas"], "")
+        self.speicher.mitglied_anlegen(self.andere.id, self.cas, "cas@example.invalid", True)
+        self.pruefer = Pruefer(AUSSTELLER, ZIELGRUPPE, self.auth.schluessel_holen)
+        self.app = app_bauen(self.speicher, self.pruefer, self.auth, self.einstellungen, uhr=lambda: self.zeit[0])
+        self.client = TestClient(self.app)
+
+    def als(self, kennung: str) -> dict:
+        mail = next(m for m, k in self.auth.konten.items() if k == kennung)
+        return {"Authorization": "Bearer " + self.paar.token(kennung, email=mail)}
+
+    def mit(self, wert: str) -> dict:
+        return {"Authorization": "Bearer " + wert}

@@ -1,0 +1,593 @@
+"""Der Zugangsdienst als FastAPI-App: Auskunft, Anmelden, Verwaltung, Einladung.
+
+Die Auskunft (`GET /v1/zugang`) ist die Nahtstelle fuer App und Dienste: Sie sagt zu einer
+Anmeldung oder einem Schluessel, welche Organisation, wer, und welche Bereiche gelten. Die
+Feldnamen der Antwort folgen dem Stand-Schema eines Modell-Gateways; `spaces` steht dort, wo
+jenes seine Freigaben fuehrt.
+
+Start: python -m spaces.zugang.dienst (liest die Umgebung, siehe einstellungen.py).
+"""
+from __future__ import annotations
+
+import logging
+import re
+import threading
+import time
+from collections import OrderedDict, deque
+from pathlib import Path
+from typing import Callable
+
+from fastapi import FastAPI, HTTPException, Query, Request, Response
+from fastapi.responses import FileResponse, JSONResponse
+from pydantic import BaseModel, ConfigDict, Field
+
+from spaces.zugang import schluessel as schluessel_form
+from spaces.zugang.anmeldung import AnmeldungUngueltig, Konto, Pruefer
+from spaces.zugang.einstellungen import Einstellungen
+from spaces.zugang.regeln import Regel, bereich_gueltig, wirksam
+from spaces.zugang.speicher import GibtEsSchon, Mitglied, Org, Schluessel, Speicher, kette_von
+from spaces.zugang.supabase_auth import (AnmeldungAbgelehnt, KontoGibtEsSchon, SupabaseAuth,
+                                         SupabaseNichtErreichbar)
+
+log = logging.getLogger("zugang")
+
+WEB = Path(__file__).resolve().parent / "web"
+EINLADUNG_GILT_SEKUNDEN = 48 * 3600
+PASSWORT_MIN = 12
+PASSWORT_MAX = 128
+VERSUCHE_MAX = 5
+VERSUCHE_FENSTER = 300
+_KURZNAME = re.compile(r"[a-z][a-z0-9-]{1,62}")
+_KENNUNG = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+_MAIL = re.compile(r"[^\s@]{1,64}@[^\s@]{1,255}")
+_CSP = "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
+
+KEIN_ZUGANG = "Kein Zugang zu dieser Organisation"
+UNGUELTIG = "Anmeldung ungueltig"
+
+
+class _Streng(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class AnmeldenEin(_Streng):
+    mail: str = Field(min_length=3, max_length=320)
+    passwort: str = Field(min_length=1, max_length=1024)
+
+
+class ErneuernEin(_Streng):
+    refresh_token: str = Field(min_length=1, max_length=4096)
+
+
+class PasswortEin(_Streng):
+    passwort_alt: str = Field(min_length=1, max_length=1024)
+    passwort_neu: str = Field(min_length=1, max_length=1024)
+
+
+class EinladungEin(_Streng):
+    wert: str = Field(min_length=1, max_length=200)
+    passwort: str = Field(min_length=1, max_length=1024)
+
+
+class MitgliedNeu(_Streng):
+    mail: str = Field(min_length=3, max_length=320)
+    admin: bool = False
+    bereiche: list[str] | None = None
+
+
+class MitgliedAendern(_Streng):
+    admin: bool | None = None
+    gesperrt: bool | None = None
+    bereiche: list[str] | None = None
+    meldung: str | None = Field(default=None, max_length=500)
+
+
+class SchluesselNeu(_Streng):
+    name: str = Field(min_length=1, max_length=200)
+    konto: str | None = None
+    bereiche: list[str] | None = None
+
+
+class SchluesselAendern(_Streng):
+    gesperrt: bool | None = None
+    bereiche: list[str] | None = None
+    meldung: str | None = Field(default=None, max_length=500)
+
+
+class OrgNeu(_Streng):
+    kurzname: str
+    name: str = Field(min_length=1, max_length=200)
+    bereiche: list[str] = []
+
+
+class OrgAendern(_Streng):
+    bereiche: list[str] | None = None
+    gesperrt: bool | None = None
+    meldung: str | None = Field(default=None, max_length=500)
+
+
+class Bremse:
+    """Zaehlt Versuche je Schluessel in einem Zeitfenster. Nur im Speicher des Prozesses."""
+
+    def __init__(self, uhr: Callable[[], float], hoechstens: int = VERSUCHE_MAX,
+                 fenster: float = VERSUCHE_FENSTER, groesse: int = 10000) -> None:
+        self._uhr, self._hoechstens, self._fenster, self._groesse = uhr, hoechstens, fenster, groesse
+        self._versuche: OrderedDict[str, deque[float]] = OrderedDict()
+        self._sperre = threading.Lock()
+
+    def erlaubt(self, wer: str) -> bool:
+        """Zaehlt den Versuch mit und sagt, ob er noch erlaubt ist."""
+        jetzt = self._uhr()
+        with self._sperre:
+            zeiten = self._versuche.setdefault(wer, deque())
+            self._versuche.move_to_end(wer)
+            while zeiten and jetzt - zeiten[0] >= self._fenster:
+                zeiten.popleft()
+            if len(zeiten) >= self._hoechstens:
+                return False
+            zeiten.append(jetzt)
+            while len(self._versuche) > self._groesse:
+                self._versuche.popitem(last=False)
+            return True
+
+    def vergessen(self, wer: str) -> None:
+        with self._sperre:
+            self._versuche.pop(wer, None)
+
+
+def _fehler(status: int, text: str) -> HTTPException:
+    kopf = {"WWW-Authenticate": "Bearer"} if status == 401 else None
+    return HTTPException(status_code=status, detail=text, headers=kopf)
+
+
+def app_bauen(speicher: Speicher, pruefer: Pruefer, auth: SupabaseAuth, einstellungen: Einstellungen,
+              uhr: Callable[[], float] = time.time) -> FastAPI:
+    app = FastAPI(title="zugang", docs_url=None, redoc_url=None, openapi_url=None)
+    bremse = Bremse(uhr)
+    vorsatz = einstellungen.schluessel_vorsatz
+
+    @app.middleware("http")
+    async def koepfe(request: Request, call_next):
+        antwort = await call_next(request)
+        antwort.headers["Cache-Control"] = "no-store"
+        antwort.headers["X-Content-Type-Options"] = "nosniff"
+        antwort.headers["Referrer-Policy"] = "no-referrer"
+        antwort.headers["Content-Security-Policy"] = _CSP
+        return antwort
+
+    @app.exception_handler(SupabaseNichtErreichbar)
+    async def supabase_weg(request: Request, fehler: SupabaseNichtErreichbar):
+        log.warning("Supabase-Anmeldung nicht erreichbar: %s", fehler)
+        return JSONResponse(status_code=503, content={"detail": "Die Anmeldung ist gerade nicht erreichbar"})
+
+    # --- Wer fragt? ---------------------------------------------------------------------------
+    def bearer(request: Request) -> str:
+        kopf = request.headers.get("authorization", "")
+        art, _, wert = kopf.partition(" ")
+        if art.lower() != "bearer" or not wert.strip():
+            raise _fehler(401, UNGUELTIG)
+        return wert.strip()
+
+    def wer_fragt(request: Request) -> Konto | Schluessel:
+        wert = bearer(request)
+        if wert.startswith(vorsatz):
+            gefunden = (speicher.schluessel_nach_hash(schluessel_form.hash_von(wert))
+                        if schluessel_form.form_gueltig(wert, vorsatz) else None)
+            if gefunden is None:
+                raise _fehler(401, UNGUELTIG)
+            return gefunden
+        try:
+            return pruefer.pruefen(wert)
+        except AnmeldungUngueltig:
+            raise _fehler(401, UNGUELTIG) from None
+
+    def konto_von(request: Request) -> Konto:
+        wer = wer_fragt(request)
+        if not isinstance(wer, Konto):
+            raise _fehler(401, UNGUELTIG)
+        return wer
+
+    def ist_betreiber(konto: Konto) -> bool:
+        return konto.kennung.lower() in einstellungen.betreiber
+
+    def org_oder_403(kurzname: str) -> Org:
+        org = speicher.organisation(kurzname) if _KURZNAME.fullmatch(kurzname or "") else None
+        if org is None:
+            raise _fehler(403, KEIN_ZUGANG)
+        return org
+
+    def verwalter(request: Request, kurzname: str) -> tuple[Konto, Org]:
+        """Admin dieser Organisation (nicht gesperrt) oder Betreiber."""
+        konto = konto_von(request)
+        org = org_oder_403(kurzname)
+        if ist_betreiber(konto):
+            return konto, org
+        mitglied = speicher.mitglied(org.id, konto.kennung)
+        if mitglied is None or not mitglied.admin:
+            raise _fehler(403, KEIN_ZUGANG)
+        if wirksam(kette_von(speicher, org.id, konto.kennung, None)).gesperrt is not None:
+            raise _fehler(403, KEIN_ZUGANG)
+        return konto, org
+
+    def betreiber(request: Request) -> Konto:
+        konto = konto_von(request)
+        if not ist_betreiber(konto):
+            raise _fehler(403, "Nur fuer den Betreiber")
+        return konto
+
+    # --- Hilfen fuer Regeln ---------------------------------------------------------------------
+    def bereiche_der_org(org: Org) -> frozenset[str]:
+        return speicher.regel(org.id, "organization", org.id).bereiche or frozenset()
+
+    def bereiche_pruefen(werte: list[str] | None, erlaubt: frozenset[str] | None) -> None:
+        if werte is None:
+            return
+        for wert in werte:
+            if not bereich_gueltig(wert):
+                raise _fehler(422, "Ungueltige Bereichs-Kennung")
+            if erlaubt is not None and wert not in erlaubt:
+                raise _fehler(422, "Diesen Bereich hat die Organisation nicht")
+
+    def regel_aendern(org: Org, ebene: str, betrifft: str, ein: BaseModel) -> None:
+        """Uebernimmt nur die Felder, die im Aufruf wirklich gesetzt sind."""
+        alt = speicher.regel(org.id, ebene, betrifft)  # type: ignore[arg-type]
+        gesetzt = ein.model_fields_set
+        gesperrt = getattr(ein, "gesperrt") if "gesperrt" in gesetzt else alt.gesperrt
+        bereiche = alt.bereiche
+        if "bereiche" in gesetzt:
+            neu = getattr(ein, "bereiche")
+            bereiche = frozenset(neu) if neu is not None else None
+        meldung = alt.meldung
+        if "meldung" in gesetzt:
+            meldung = getattr(ein, "meldung") or ""
+        speicher.regel_setzen(org.id, ebene, betrifft, gesperrt,  # type: ignore[arg-type]
+                              sorted(bereiche) if bereiche is not None else None, meldung)
+
+    def regel_bild(regel: Regel) -> dict:
+        return {"gesperrt": bool(regel.gesperrt),
+                "bereiche": sorted(regel.bereiche) if regel.bereiche is not None else None,
+                "meldung": regel.meldung}
+
+    def mitglied_bild(org: Org, m: Mitglied) -> dict:
+        kette = kette_von(speicher, org.id, m.konto_kennung, None)
+        return {"konto": m.konto_kennung, "mail": m.mail, "admin": m.admin, **regel_bild(kette[1]),
+                "wirksam": list(wirksam(kette).bereiche)}
+
+    def schluessel_bild(org: Org, s: Schluessel) -> dict:
+        kette = kette_von(speicher, org.id, s.konto_kennung, s.id)
+        return {"id": s.id, "name": s.name, "konto": s.konto_kennung, **regel_bild(kette[-1]),
+                "wirksam": list(wirksam(kette).bereiche)}
+
+    def org_bild(org: Org) -> dict:
+        regel = speicher.regel(org.id, "organization", org.id)
+        return {"id": org.id, "slug": org.kurzname, "name": org.name, "gesperrt": bool(regel.gesperrt),
+                "meldung": regel.meldung, "bereiche": sorted(regel.bereiche or ())}
+
+    def aktive_admins(org: Org) -> list[str]:
+        return [m.konto_kennung for m in speicher.mitglieder(org.id)
+                if m.admin and not speicher.regel(org.id, "member", m.konto_kennung).gesperrt]
+
+    def letzter_admin_schuetzen(org: Org, konto_kennung: str) -> None:
+        # Nicht gegen zwei gleichzeitige Aufrufe gesichert; der Betreiber kann einen Admin
+        # jederzeit ueber `einrichten mitglied-anhaengen --admin` wieder einsetzen.
+        if aktive_admins(org) == [konto_kennung]:
+            raise _fehler(409, "Der letzte Admin der Organisation bleibt")
+
+    def einladung_ausstellen(org: Org, konto_kennung: str) -> dict:
+        wert, hash_wert = schluessel_form.einladung_erzeugen()
+        jetzt = uhr()
+        bis = jetzt + EINLADUNG_GILT_SEKUNDEN
+        speicher.einladung_anlegen(org.id, konto_kennung, hash_wert, bis, jetzt)
+        # Der Wert steht hinter dem #: Er erreicht den Server nicht als Pfad und steht in keinem Log.
+        return {"link": f"{einstellungen.oeffentliche_adresse}/einladung#{wert}", "gueltig_bis": int(bis)}
+
+    def passwort_pruefen(passwort: str) -> None:
+        if not PASSWORT_MIN <= len(passwort) <= PASSWORT_MAX:
+            raise _fehler(422, f"Das Passwort braucht {PASSWORT_MIN} bis {PASSWORT_MAX} Zeichen")
+
+    # --- Gesundheit und Auskunft --------------------------------------------------------------
+    @app.get("/gesund")
+    def gesund() -> dict:
+        return {"gesund": True}
+
+    @app.get("/v1/zugang")
+    def auskunft(request: Request, organization: str = Query(min_length=1, max_length=63)) -> dict:
+        wer = wer_fragt(request)
+        org = org_oder_403(organization)
+        if isinstance(wer, Schluessel):
+            if wer.org_id != org.id:
+                raise _fehler(403, KEIN_ZUGANG)
+            kette = kette_von(speicher, org.id, wer.konto_kennung, wer.id)
+            subjekt = {"kind": "key", "id": wer.id}
+        else:
+            if speicher.mitglied(org.id, wer.kennung) is None:
+                raise _fehler(403, KEIN_ZUGANG)
+            kette = kette_von(speicher, org.id, wer.kennung, None)
+            subjekt = {"kind": "member", "id": wer.kennung}
+        zugang = wirksam(kette)
+        gesperrt = None
+        if zugang.gesperrt is not None:
+            gesperrt = {"reason": "blocked", "level": zugang.gesperrt.ebene, "message": zugang.gesperrt.meldung}
+        return {"organization": {"id": org.id, "slug": org.kurzname}, "subject": subjekt,
+                "access": {"blocked": gesperrt, "spaces": list(zugang.bereiche)}}
+
+    @app.get("/v1/organisationen")
+    def meine_organisationen(request: Request) -> dict:
+        konto = konto_von(request)
+        return {"betreiber": ist_betreiber(konto),
+                "organizations": [{"id": o.id, "slug": o.kurzname, "name": o.name, "admin": admin}
+                                  for o, admin in speicher.organisationen_von(konto.kennung)]}
+
+    # --- Anmelden -------------------------------------------------------------------------------
+    @app.post("/v1/anmelden")
+    def anmelden(ein: AnmeldenEin) -> dict:
+        mail = ein.mail.strip().lower()
+        if not bremse.erlaubt("anmelden:" + mail):
+            raise _fehler(429, "Zu viele Versuche. Bitte in einigen Minuten erneut.")
+        try:
+            sitzung = auth.anmelden(mail, ein.passwort)
+        except AnmeldungAbgelehnt:
+            raise _fehler(401, "Mail-Adresse oder Passwort stimmt nicht") from None
+        bremse.vergessen("anmelden:" + mail)
+        return {"access_token": sitzung.access_token, "refresh_token": sitzung.refresh_token,
+                "expires_at": sitzung.expires_at}
+
+    @app.post("/v1/erneuern")
+    def erneuern(ein: ErneuernEin) -> dict:
+        try:
+            sitzung = auth.erneuern(ein.refresh_token)
+        except AnmeldungAbgelehnt:
+            raise _fehler(401, UNGUELTIG) from None
+        return {"access_token": sitzung.access_token, "refresh_token": sitzung.refresh_token,
+                "expires_at": sitzung.expires_at}
+
+    @app.post("/v1/abmelden", status_code=204)
+    def abmelden(request: Request) -> Response:
+        auth.abmelden(bearer(request))
+        return Response(status_code=204)
+
+    @app.post("/v1/passwort", status_code=204)
+    def passwort_aendern(request: Request, ein: PasswortEin) -> Response:
+        konto = konto_von(request)
+        if konto.mail is None:
+            raise _fehler(422, "Zu dieser Anmeldung gibt es keine Mail-Adresse")
+        passwort_pruefen(ein.passwort_neu)
+        if not bremse.erlaubt("passwort:" + konto.kennung):
+            raise _fehler(429, "Zu viele Versuche. Bitte in einigen Minuten erneut.")
+        try:
+            probe = auth.anmelden(konto.mail, ein.passwort_alt)
+        except AnmeldungAbgelehnt:
+            raise _fehler(401, "Das alte Passwort stimmt nicht") from None
+        bremse.vergessen("passwort:" + konto.kennung)
+        try:
+            auth.passwort_setzen(konto.kennung, ein.passwort_neu)
+        except AnmeldungAbgelehnt:
+            raise _fehler(422, "Das neue Passwort wurde abgelehnt") from None
+        finally:
+            try:
+                auth.abmelden(probe.access_token)   # die Probe-Anmeldung wieder schliessen
+            except SupabaseNichtErreichbar:
+                pass
+        log.info("Passwort geaendert: konto=%s", konto.kennung)
+        return Response(status_code=204)
+
+    # --- Einladung ------------------------------------------------------------------------------
+    @app.post("/v1/einladung", status_code=204)
+    def einladung_einloesen(ein: EinladungEin) -> Response:
+        if not schluessel_form.einladung_form_gueltig(ein.wert):
+            raise _fehler(404, "Diese Einladung gibt es nicht")
+        einladung = speicher.einladung_nach_hash(schluessel_form.hash_von(ein.wert))
+        if einladung is None:
+            raise _fehler(404, "Diese Einladung gibt es nicht")
+        jetzt = uhr()
+        if einladung.verbraucht or einladung.gueltig_bis <= jetzt:
+            raise _fehler(410, "Diese Einladung gilt nicht mehr")
+        passwort_pruefen(ein.passwort)
+        if not speicher.einladung_verbrauchen(einladung.id, jetzt):
+            raise _fehler(410, "Diese Einladung gilt nicht mehr")
+        try:
+            auth.passwort_setzen(einladung.konto_kennung, ein.passwort)
+        except (AnmeldungAbgelehnt, SupabaseNichtErreichbar) as fehler:
+            speicher.einladung_freigeben(einladung.id)
+            if isinstance(fehler, SupabaseNichtErreichbar):
+                raise
+            raise _fehler(422, "Das Passwort wurde abgelehnt") from None
+        log.info("Einladung eingeloest: konto=%s", einladung.konto_kennung)
+        return Response(status_code=204)
+
+    # --- Verwaltung: Mitglieder -----------------------------------------------------------------
+    @app.get("/v1/verwaltung/{org}/mitglieder")
+    def mitglieder(request: Request, org: str) -> dict:
+        _, o = verwalter(request, org)
+        return {"organization": org_bild(o), "mitglieder": [mitglied_bild(o, m) for m in speicher.mitglieder(o.id)]}
+
+    @app.post("/v1/verwaltung/{org}/mitglieder", status_code=201)
+    def mitglied_anlegen(request: Request, org: str, ein: MitgliedNeu) -> dict:
+        wer, o = verwalter(request, org)
+        mail = ein.mail.strip().lower()
+        if not _MAIL.fullmatch(mail):
+            raise _fehler(422, "Das ist keine Mail-Adresse")
+        bereiche_pruefen(ein.bereiche, bereiche_der_org(o))
+        try:
+            kennung = auth.konto_anlegen(mail)
+        except KontoGibtEsSchon:
+            # Bewusst kein Anhaengen: Wer das vorhandene Konto besitzt, ist nicht bewiesen.
+            raise _fehler(409, "Zu dieser Adresse gibt es schon ein Konto. Der Betreiber kann es anhaengen.") from None
+        except AnmeldungAbgelehnt:
+            raise _fehler(422, "Die Mail-Adresse wurde abgelehnt") from None
+        try:
+            mitglied = speicher.mitglied_anlegen(o.id, kennung, mail, ein.admin)
+            if ein.bereiche is not None:
+                speicher.regel_setzen(o.id, "member", kennung, None, sorted(set(ein.bereiche)), "")
+            einladung = einladung_ausstellen(o, kennung)
+        except Exception:
+            try:
+                speicher.mitglied_loeschen(o.id, kennung)
+                auth.konto_loeschen(kennung)     # kein verwaistes Konto zuruecklassen
+            except Exception:  # noqa: BLE001
+                log.error("Aufraeumen nach gescheitertem Anlegen unvollstaendig: konto=%s", kennung)
+            raise
+        log.info("Mitglied angelegt: org=%s konto=%s durch=%s", o.kurzname, kennung, wer.kennung)
+        return {"mitglied": mitglied_bild(o, mitglied), "einladung": einladung}
+
+    def mitglied_oder_404(o: Org, konto: str) -> Mitglied:
+        mitglied = speicher.mitglied(o.id, konto) if _KENNUNG.fullmatch(konto) else None
+        if mitglied is None:
+            raise _fehler(404, "Dieses Mitglied gibt es nicht")
+        return mitglied
+
+    @app.patch("/v1/verwaltung/{org}/mitglieder/{konto}")
+    def mitglied_aendern(request: Request, org: str, konto: str, ein: MitgliedAendern) -> dict:
+        wer, o = verwalter(request, org)
+        mitglied = mitglied_oder_404(o, konto)
+        gesetzt = ein.model_fields_set
+        bereiche_pruefen(ein.bereiche, bereiche_der_org(o))
+        verliert_admin = "admin" in gesetzt and ein.admin is False and mitglied.admin
+        wird_gesperrt = "gesperrt" in gesetzt and ein.gesperrt is True
+        if verliert_admin or wird_gesperrt:
+            letzter_admin_schuetzen(o, konto)
+        if "admin" in gesetzt and ein.admin is not None:
+            speicher.mitglied_admin_setzen(o.id, konto, ein.admin)
+        regel_aendern(o, "member", konto, ein)
+        log.info("Mitglied geaendert: org=%s konto=%s felder=%s durch=%s", o.kurzname, konto,
+                 sorted(gesetzt), wer.kennung)
+        return {"mitglied": mitglied_bild(o, mitglied_oder_404(o, konto))}
+
+    @app.delete("/v1/verwaltung/{org}/mitglieder/{konto}", status_code=204)
+    def mitglied_loeschen(request: Request, org: str, konto: str) -> Response:
+        wer, o = verwalter(request, org)
+        mitglied_oder_404(o, konto)
+        letzter_admin_schuetzen(o, konto)
+        speicher.mitglied_loeschen(o.id, konto)
+        log.info("Mitglied geloescht: org=%s konto=%s durch=%s", o.kurzname, konto, wer.kennung)
+        return Response(status_code=204)
+
+    @app.post("/v1/verwaltung/{org}/mitglieder/{konto}/einladung", status_code=201)
+    def einladung_neu(request: Request, org: str, konto: str) -> dict:
+        wer, o = verwalter(request, org)
+        mitglied_oder_404(o, konto)
+        einladung = einladung_ausstellen(o, konto)
+        log.info("Einladung ausgestellt: org=%s konto=%s durch=%s", o.kurzname, konto, wer.kennung)
+        return {"einladung": einladung}
+
+    # --- Verwaltung: Schluessel -----------------------------------------------------------------
+    @app.get("/v1/verwaltung/{org}/schluessel")
+    def schluessel_liste(request: Request, org: str) -> dict:
+        _, o = verwalter(request, org)
+        return {"schluessel": [schluessel_bild(o, s) for s in speicher.schluessel_liste(o.id)]}
+
+    @app.post("/v1/verwaltung/{org}/schluessel", status_code=201)
+    def schluessel_anlegen(request: Request, org: str, ein: SchluesselNeu) -> dict:
+        wer, o = verwalter(request, org)
+        if ein.konto is not None:
+            if not _KENNUNG.fullmatch(ein.konto) or speicher.mitglied(o.id, ein.konto) is None:
+                raise _fehler(422, "Dieses Mitglied gibt es nicht")
+        bereiche_pruefen(ein.bereiche, bereiche_der_org(o))
+        klartext, hash_wert = schluessel_form.erzeugen(vorsatz)
+        neu = speicher.schluessel_anlegen(o.id, ein.name.strip(), hash_wert, ein.konto)
+        if ein.bereiche is not None:
+            speicher.regel_setzen(o.id, "key", neu.id, None, sorted(set(ein.bereiche)), "")
+        log.info("Schluessel angelegt: org=%s id=%s durch=%s", o.kurzname, neu.id, wer.kennung)
+        return {"schluessel": schluessel_bild(o, neu), "klartext": klartext}
+
+    def schluessel_oder_404(o: Org, schluessel_id: str) -> Schluessel:
+        gefunden = speicher.schluessel_nach_id(o.id, schluessel_id) if _KENNUNG.fullmatch(schluessel_id) else None
+        if gefunden is None:
+            raise _fehler(404, "Diesen Schluessel gibt es nicht")
+        return gefunden
+
+    @app.patch("/v1/verwaltung/{org}/schluessel/{schluessel_id}")
+    def schluessel_aendern(request: Request, org: str, schluessel_id: str, ein: SchluesselAendern) -> dict:
+        wer, o = verwalter(request, org)
+        gefunden = schluessel_oder_404(o, schluessel_id)
+        bereiche_pruefen(ein.bereiche, bereiche_der_org(o))
+        regel_aendern(o, "key", gefunden.id, ein)
+        log.info("Schluessel geaendert: org=%s id=%s durch=%s", o.kurzname, gefunden.id, wer.kennung)
+        return {"schluessel": schluessel_bild(o, gefunden)}
+
+    @app.delete("/v1/verwaltung/{org}/schluessel/{schluessel_id}", status_code=204)
+    def schluessel_widerrufen(request: Request, org: str, schluessel_id: str) -> Response:
+        wer, o = verwalter(request, org)
+        gefunden = schluessel_oder_404(o, schluessel_id)
+        speicher.schluessel_widerrufen(o.id, gefunden.id)
+        log.info("Schluessel widerrufen: org=%s id=%s durch=%s", o.kurzname, gefunden.id, wer.kennung)
+        return Response(status_code=204)
+
+    # --- Betrieb: Organisationen ----------------------------------------------------------------
+    @app.get("/v1/betrieb/organisationen")
+    def organisationen(request: Request) -> dict:
+        betreiber(request)
+        return {"organizations": [org_bild(o) for o in speicher.organisationen()]}
+
+    @app.post("/v1/betrieb/organisationen", status_code=201)
+    def organisation_anlegen(request: Request, ein: OrgNeu) -> dict:
+        wer = betreiber(request)
+        if not _KURZNAME.fullmatch(ein.kurzname):
+            raise _fehler(422, "Ungueltiger Kurzname")
+        bereiche_pruefen(ein.bereiche, None)
+        try:
+            org = speicher.organisation_anlegen(ein.kurzname, ein.name.strip())
+        except GibtEsSchon:
+            raise _fehler(409, "Diesen Kurznamen gibt es schon") from None
+        speicher.regel_setzen(org.id, "organization", org.id, None, sorted(set(ein.bereiche)), "")
+        log.info("Organisation angelegt: org=%s durch=%s", org.kurzname, wer.kennung)
+        return {"organization": org_bild(org)}
+
+    @app.put("/v1/betrieb/organisationen/{org}")
+    def organisation_aendern(request: Request, org: str, ein: OrgAendern) -> dict:
+        wer = betreiber(request)
+        o = speicher.organisation(org) if _KURZNAME.fullmatch(org) else None
+        if o is None:
+            raise _fehler(404, "Diese Organisation gibt es nicht")
+        bereiche_pruefen(ein.bereiche, None)
+        if "bereiche" in ein.model_fields_set and ein.bereiche is None:
+            raise _fehler(422, "Die Bereiche einer Organisation sind eine Liste")
+        regel_aendern(o, "organization", o.id, ein)
+        log.info("Organisation geaendert: org=%s felder=%s durch=%s", o.kurzname,
+                 sorted(ein.model_fields_set), wer.kennung)
+        return {"organization": org_bild(o)}
+
+    # --- Seiten ---------------------------------------------------------------------------------
+    def seite(name: str, art: str) -> FileResponse:
+        return FileResponse(WEB / name, media_type=art)
+
+    @app.get("/verwaltung")
+    def seite_verwaltung() -> FileResponse:
+        return seite("verwaltung.html", "text/html; charset=utf-8")
+
+    @app.get("/einladung")
+    def seite_einladung() -> FileResponse:
+        return seite("einladung.html", "text/html; charset=utf-8")
+
+    @app.get("/web/{datei}")
+    def seite_datei(datei: str) -> FileResponse:
+        arten = {"verwaltung.js": "text/javascript; charset=utf-8", "einladung.js": "text/javascript; charset=utf-8",
+                 "stil.css": "text/css; charset=utf-8"}
+        if datei not in arten:
+            raise _fehler(404, "Nicht gefunden")
+        return seite(datei, arten[datei])
+
+    return app
+
+
+def main() -> None:
+    import os
+
+    import httpx
+    import uvicorn
+    from psycopg_pool import ConnectionPool
+
+    from spaces.zugang.speicher import PgSpeicher
+
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
+    einstellungen = Einstellungen.aus_umgebung(os.environ)
+    pool = ConnectionPool(einstellungen.dsn, min_size=1, max_size=4, open=True)
+    auth = SupabaseAuth(einstellungen.supabase_url, einstellungen.supabase_schluessel, httpx.Client())
+    pruefer = Pruefer(einstellungen.aussteller, einstellungen.zielgruppe, auth.schluessel_holen)
+    app = app_bauen(PgSpeicher(pool), pruefer, auth, einstellungen)
+    # Kein Zugriffs-Log: Es wuerde Pfade und Abfragen mitschreiben; die eigenen Log-Zeilen reichen.
+    uvicorn.run(app, host=einstellungen.host, port=einstellungen.port, access_log=False)
+
+
+if __name__ == "__main__":
+    main()
