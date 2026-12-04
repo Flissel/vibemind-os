@@ -447,7 +447,10 @@ Diese Befunde ändern den Plan an folgenden Stellen:
 8. **Renderer-Build.**
    - `vite build` schreibt nach `apps/renderer/dist` mit `base: './'`.
    - VibeMind bekommt den Pfad zum Build über eine Einstellung. Im Repo liegt kein Build.
-   - Fehlt der Build, bleibt der Embed-Modus aktiv und VibeMind gibt einen Hinweis aus.
+   - Fehlt der Build, bleibt der Embed-Modus aktiv und VibeMind gibt einen Hinweis aus. *Überholt durch die Entscheidung vom 04.12., siehe unten.*
+   - **Entscheidung 04.12. (Variante a):** Ist `VIBEMIND_ROWBOAT_MODUS=direkt` gesetzt und fehlen Fern-Datei oder Renderer-Build, bleibt VibeMind im Direkt-Modus. Es protokolliert den Grund und zeigt in der Rowboat-Ansicht einen Hinweis. Ein stiller Wechsel auf `embed` findet nicht statt.
+     - Grund: Ab Stufe 3 läuft die Embed-App nicht mehr. Ein stiller Wechsel könnte einen zweiten Wissensstand neben dem Kern erzeugen.
+     - Umgesetzt ist das in `rowboat-modus.js` (voice, P6).
 9. **P8 (Vault-Map) entfällt.**
    - Die Embed-App startet den Job nicht; das macht `start_desktop.py`, und im Fern-Modus lässt es ihn aus.
    - Auf dem Mini-PC läuft die Karte schon über einen Timer.
