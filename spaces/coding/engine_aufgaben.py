@@ -342,6 +342,8 @@ def aufgabendateien(entwurf: Dict[str, Any], ohne_npm: bool = False, mit_app: bo
              "als JSON-Schnittstelle anbietet: je Anforderung mindestens ein Weg (Route), Eingaben als JSON, "
              "Antworten als JSON, Fehler mit passendem Status (400, 404). Pflicht:\n"
              "- GET /health antwortet 200 mit {\"status\":\"ok\"}.\n"
+             "- GET /api antwortet 200 mit {\"wege\": [\"GET /api/...\", \"POST /api/...\", ...]}: jeder Weg der "
+             "Schnittstelle genau einmal, mit Methode, Platzhalter als {name}, Abfrageparameter als ?name=.\n"
              + port_regel
              + space_regel +
              "- Exportiere createServer(); sie lauscht nicht selbst. Gelauscht wird nur, wenn "

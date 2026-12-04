@@ -93,22 +93,66 @@ _WEG = re.compile(r"""['"`](/(?:api(?:/[A-Za-z0-9_.:{}\-]*)*|health))(?=[?'"`])"
 _PARAMETER = re.compile(r"""searchParams\.get\(\s*['"`]([A-Za-z_][A-Za-z0-9_]{0,40})['"`]""")
 
 
-def schnittstelle(auftrag: Dict[str, Any]) -> Tuple[List[str], List[str]]:
-    """Wege (``/api/...``, ``/health``) und Abfrageparameter aus ``src/server.js`` des Zielordners, ohne Doppelte.
+VERTRAG_DATEI = "space.vertrag.json"
+_METHODEN = ("GET", "POST", "PUT", "PATCH", "DELETE")
+# Ein Weg aus dem Vertrag: nur /api/... aus einfachen Zeichen, Platzhalter als {name}.
+_VERTRAG_WEG = re.compile(r"/api(?:/[A-Za-z0-9_.\-]+|/\{[A-Za-z_][A-Za-z0-9_]{0,40}\})*")
+_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,40}")
 
-    Damit der Tester den Weg hinter einem Download nicht raten muss (geratene Wege kosten Aufrufe). Fehlt oder
-    ist die Datei unlesbar oder zu gross: zwei leere Listen."""
+
+def _lesen(datei: Path) -> Optional[str]:
+    """Eine erzeugte Datei als Text, nur wenn sie eine echte, kleine Datei ist."""
     try:
-        datei = Path(str(auftrag.get("zielordner") or "")) / SERVER_DATEI
-        if not auftrag.get("zielordner") or not datei.is_file() or datei.is_symlink() \
-                or datei.stat().st_size > SERVER_MAX:
-            return [], []
-        quelle = datei.read_text(encoding="utf-8", errors="replace")
+        if not datei.is_file() or datei.is_symlink() or datei.stat().st_size > SERVER_MAX:
+            return None
+        return datei.read_text(encoding="utf-8", errors="replace")
     except OSError:
+        return None
+
+
+def _aus_vertrag(ziel: Path) -> Tuple[List[str], List[str]]:
+    """Wege (``GET /api/...``) und Parameter aus ``space.vertrag.json``: bei Spaces verbindlich, auch wenn der
+    Server seine Wege nach Pfadstuecken prueft und sie in src/server.js nicht als Text stehen."""
+    text = _lesen(ziel / VERTRAG_DATEI)
+    try:
+        vertrag = json.loads(text) if text else None
+    except ValueError:
         return [], []
-    wege = list(dict.fromkeys(m.group(1).rstrip("/") or "/" for m in _WEG.finditer(quelle)))[:WEGE_MAX]
-    parameter = list(dict.fromkeys(m.group(1) for m in _PARAMETER.finditer(quelle)))[:WEGE_MAX]
-    return [w for w in wege if w not in ("/api",)], parameter
+    faehigkeiten = vertrag.get("capabilities") if isinstance(vertrag, dict) else None
+    wege: List[str] = []
+    parameter: List[str] = []
+    for f in faehigkeiten if isinstance(faehigkeiten, list) else []:
+        if not isinstance(f, dict):
+            continue
+        methode, pfad = str(f.get("methode") or "").upper(), f.get("pfad")
+        if methode in _METHODEN and isinstance(pfad, str) and _VERTRAG_WEG.fullmatch(pfad):
+            wege.append(f"{methode} {pfad}")
+        for angabe in f.get("parameter") or []:
+            name = angabe.get("name") if isinstance(angabe, dict) else None
+            if isinstance(name, str) and _NAME.fullmatch(name) and "{" + name + "}" not in str(pfad):
+                parameter.append(name)
+    return wege, parameter
+
+
+def schnittstelle(auftrag: Dict[str, Any]) -> Tuple[List[str], List[str]]:
+    """Wege und Abfrageparameter der App, ohne Doppelte: zuerst aus dem Space-Vertrag, dann ``/api/...`` und
+    ``/health`` als Text aus ``src/server.js``.
+
+    Damit der Tester den Weg hinter einem Download nicht raten muss (geratene Wege kosten Aufrufe). Fehlt beides
+    oder ist es unlesbar oder zu gross: zwei leere Listen."""
+    if not auftrag.get("zielordner"):
+        return [], []
+    ziel = Path(str(auftrag["zielordner"]))
+    wege, parameter = _aus_vertrag(ziel)
+    quelle = _lesen(ziel / SERVER_DATEI) or ""
+    bekannt = {w.split(" ", 1)[-1] for w in wege}
+    for m in _WEG.finditer(quelle):
+        weg = m.group(1).rstrip("/") or "/"
+        if weg != "/api" and weg not in bekannt:
+            wege.append(weg)
+            bekannt.add(weg)
+    parameter += [m.group(1) for m in _PARAMETER.finditer(quelle)]
+    return list(dict.fromkeys(wege))[:WEGE_MAX], list(dict.fromkeys(parameter))[:WEGE_MAX]
 
 
 def _nachricht(auftrag: Dict[str, Any], runde: int, rote: List[str]) -> str:
@@ -134,10 +178,11 @@ def _nachricht(auftrag: Dict[str, Any], runde: int, rote: List[str]) -> str:
                   "pruefe, dass sie ein Neuladen der Seite ueberstehen, und werte die Funktion danach. Einen Download "
                   "kannst du im Browser nicht lesen: klicke den Knopf einmal, oeffne dann den Weg der Schnittstelle "
                   "dahinter mit oeffnen und lies den Inhalt mit text(\"body\"). Lege vorher die Daten an, die er "
-                  "enthalten soll. Pruefe Downloads nicht zuletzt, damit dir die Aufrufe dafuer nicht fehlen.")
+                  "enthalten soll. Pruefe Downloads nicht zuletzt, damit dir die Aufrufe dafuer nicht fehlen. "
+                  "Fehlt dir ein Weg, oeffne GET /api: dort listet die App alle Wege ihrer Schnittstelle.")
     wege, parameter = schnittstelle(auftrag)
     if wege:
-        zeilen.append("Wege der Schnittstelle laut src/server.js (rate keine anderen): " + ", ".join(wege)
+        zeilen.append("Wege der Schnittstelle laut Vertrag und src/server.js (rate keine anderen): " + ", ".join(wege)
                       + (". Abfrageparameter: " + ", ".join(parameter) if parameter else "") + ".")
     zeilen.append("Gib am Ende genau einmal den Befund mit befund_abgeben ab, mit Beleg (Schritte und Screenshot) "
                   "fuer jede bestandene Funktion.")
