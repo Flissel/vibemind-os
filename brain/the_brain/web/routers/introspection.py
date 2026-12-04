@@ -3882,13 +3882,14 @@ def _custom_protokoll_setzen(request: Request, satz: str, rueckmeldung: str) -> 
         pass
 
 
-def _custom_erkennen(satz: str, frei: Any) -> Dict[str, Any]:
+def _custom_erkennen(satz: str, spaces: Any) -> Dict[str, Any]:
     """Bewertet den Satz mit der Weiche fuer Custom Spaces: alle eingebauten Karten und die Karten
-    aller freien Spaces. Laeuft in eigenem Faden; Fehler (auch des Einbettens) gehen nach oben."""
+    ALLER geladenen Spaces mit Agent-Teil (dieselbe Menge wie beim Aufnehmen, routing._custom_aufnehmen),
+    nicht nur der freien. Laeuft in eigenem Faden; Fehler (auch des Einbettens) gehen nach oben."""
     from core import custom_spaces as _cs
     from core import weiche as _weiche
 
-    karten = [_cs.zusatzkarte(s) for s in frei]
+    karten = [_cs.zusatzkarte(s) for s in spaces]
     return _weiche.custom_weiche().bewerten_mit(satz, karten)
 
 
@@ -3914,8 +3915,12 @@ async def _custom_space_stufe(request: Request, pe: Any, trace_id: str, intent: 
     except Exception as e:  # noqa: BLE001
         logger.debug("[custom-chat] Beleg nicht pruefbar: %s", type(e).__name__)
         return None
+    # Verglichen wird mit den Karten aller geladenen Spaces mit Agent-Teil, wie beim Aufnehmen: sonst
+    # landete ein Gegenbeispiel von X, das dort beim nicht freien Y lag, im Chat bei X. Gehandelt wird
+    # nur, wenn der gewaehlte Bereich ein freier Space ist.
+    geladen = tuple(s for s in _cs.laden() if s.agent is not None)
     try:
-        vorschlag = await asyncio.wait_for(asyncio.to_thread(_custom_erkennen, intent, frei),
+        vorschlag = await asyncio.wait_for(asyncio.to_thread(_custom_erkennen, intent, geladen),
                                            CUSTOM_ERKENNEN_ZEIT_S)
     except asyncio.TimeoutError:
         logger.info("[custom-chat] Erkennen dauerte zu lange (%.1f s): normaler Weg", CUSTOM_ERKENNEN_ZEIT_S)
@@ -3928,7 +3933,7 @@ async def _custom_space_stufe(request: Request, pe: Any, trace_id: str, intent: 
     space = next((s for s in frei if s.id == vorschlag.get("bereich")), None)
     wort = vorschlag.get("faehigkeit")
     if space is None or space.werkzeug(wort) is None:
-        return None                                # eingebauter Bereich oder unbekanntes Werkzeug
+        return None                                # eingebauter Bereich, nicht freier Space oder unbekanntes Werkzeug
     from core import custom_space_ziel as _csz
 
     ergebnis = await asyncio.to_thread(_csz.ablauf, intent, space, wort, trace_id=trace_id)

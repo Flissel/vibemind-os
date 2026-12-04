@@ -310,6 +310,58 @@ def test_ein_custom_satz_bekommt_weiter_den_hinweis(client, frei, ablauf, weiche
     assert ablauf == [] and weiche.ergebnisse == []
 
 
+# ── Karten aller geladenen Spaces, handeln nur fuer freie (wie beim Aufnehmen) ─────────────
+
+ANDERE = "gartenbuch"
+SATZ_ANDERER = "zeig mir die Beete im Gartenbuch"                 # Beispielsatz des nicht freien Space
+SATZ_GEGEN = "was steht im Gartenbuch der Reisekasse"             # Gegenbeispiel der Reisekasse, beim Gartenbuch
+
+
+def _gartenbuch() -> dict:
+    """Ein zweiter, erfundener Space mit Agent-Teil; er wird geladen, aber nicht freigegeben."""
+    roh = json.loads(json.dumps(EINTRAG).replace("reisekasse", ANDERE).replace("Reisekasse", "Gartenbuch"))
+    roh["basis"] = "http://198.51.100.7:6202"
+    roh["beispielsaetze"] = {"liste": [SATZ_ANDERER, SATZ_GEGEN]}
+    roh["gegenbeispiele"] = ["wie wird das Wetter im Garten"]
+    return roh
+
+
+@pytest.fixture
+def zwei(umgebung, weiche):
+    """Reisekasse frei, Gartenbuch nur geladen. Beide Karten sind eingebettet (warm)."""
+    zusatz, _ = umgebung
+    roh = _eintrag()
+    roh["gehirn"][0]["gegenbeispiele"] = list(roh["gehirn"][0]["gegenbeispiele"]) + [SATZ_GEGEN]
+    roh["gehirn"].append(_gartenbuch())
+    _schreiben(zusatz, roh)
+    spaces = cs.laden()
+    assert [s.kennung for s in spaces] == [KENNUNG, ANDERE] and all(s.agent is not None for s in spaces)
+    cs.freigabe_setzen(spaces[0], ERGEBNIS)
+    assert [s.kennung for s in cs.freie_spaces()] == [KENNUNG]
+    for s in spaces:
+        weiche.einbetten_zusatz(cs.zusatzkarte(s))
+    return spaces
+
+
+@pytest.mark.parametrize("satz", [SATZ_ANDERER, SATZ_GEGEN])
+def test_satz_naeher_am_nicht_freien_space_geht_normal(client, zwei, ablauf, weiche, satz):
+    """Befund 3: der Chat vergleicht mit denselben Karten wie aufnehmen (alle geladenen Spaces mit
+    Agent-Teil). Ein Gegenbeispiel der Reisekasse, das beim Gartenbuch landet, erreicht die Reisekasse
+    nicht; ein Satz fuers Gartenbuch (nicht frei) geht den normalen Weg."""
+    r = _frage(client, satz, getippt=True)
+    (e,) = weiche.ergebnisse
+    assert e["ergebnis"] == "waehlt" and e["bereich"] == f"custom.{ANDERE}"
+    _normal(r)
+    assert ANDERE not in json.dumps(r, ensure_ascii=False).lower()
+    assert ablauf == []
+
+
+def test_satz_fuer_den_freien_space_geht_weiter_zum_agenten(client, zwei, ablauf, weiche):
+    r = _frage(client, SATZ_CUSTOM, getippt=True)
+    assert r["weg"] == "custom-agent" and len(ablauf) == 1 and ablauf[0]["kennung"] == KENNUNG
+    assert {k["bereich"] for k in weiche.ergebnisse[0]["bereiche"]} >= {"custom.reisekasse", f"custom.{ANDERE}"}
+
+
 # ── Entscheidungsgraph und Weiche im Schatten (Spec 6.7: nie Satz, Angaben oder Daten) ──────
 
 @pytest.fixture
