@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+import threading
 import time
 
 import torch
@@ -223,3 +224,94 @@ async def brain_route_stats(request: Request) -> JSONResponse:
     if routing_head is None:
         return JSONResponse({"error": "routing not available"}, status_code=503)
     return JSONResponse(routing_head.get_stats())
+
+
+# ── Custom Spaces: aufnehmen und entfernen (Stufe 6) ─────────────────────────────────────
+
+_NICHT_ERLAUBT = {"fehler": "nicht erlaubt"}
+
+
+async def _custom_kennung(request: Request):
+    """Prüft Herkunft und Körper. Liefert ``(kennung, None)`` oder ``(None, Antwort)``.
+
+    Kein ``Origin``-Kopf (ein Browser schickt ihn bei jedem fremden POST mit, der Coding-Dienst nie) und
+    ``Content-Type: application/json``, sonst 403; ein Körper ohne ``{"kennung": str}`` ist 400."""
+    if "origin" in request.headers or not request.headers.get("content-type", "").lower().startswith(
+            "application/json"):
+        return None, JSONResponse(_NICHT_ERLAUBT, status_code=403)
+    try:
+        body = await request.json()
+    except Exception:
+        body = None
+    kennung = body.get("kennung") if isinstance(body, dict) else None
+    if not isinstance(kennung, str) or not kennung or len(kennung) > 100:
+        return None, JSONResponse({"fehler": "kennung fehlt"}, status_code=400)
+    return kennung, None
+
+
+def _custom_aufnehmen(kennung: str, abbruch: threading.Event) -> dict:
+    """Blockierend (läuft im Thread): Zusatzdatei frisch lesen, auswerten, Freigabe schreiben.
+    Ist ``abbruch`` gesetzt (Zeitgrenze gerissen), schreibt der Thread nichts mehr."""
+    from core import custom_spaces as cs
+    from core.weiche import custom_weiche
+
+    spaces = cs.laden(neu=True)
+    space = next((s for s in spaces if s.kennung == kennung), None)
+    if space is None:
+        return cs.ohne_treffer(cs.SATZ_NICHT_IN_LISTE)
+    andere = [s for s in spaces if s.kennung != kennung and s.agent is not None]
+    ergebnis = cs.auswerten(space, custom_weiche(), andere)
+    if space.agent is None or ergebnis["satz"] == cs.SATZ_EINBETTEN:
+        return ergebnis                       # nichts schreiben: ohne Agent-Teil gibt es nichts freizugeben
+    if abbruch.is_set():
+        return ergebnis
+    try:
+        cs.freigabe_setzen(space, ergebnis)
+    except OSError:
+        logger.warning("custom aufnehmen: Freigabe von %s nicht geschrieben", kennung)
+        return cs.ohne_treffer(cs.SATZ_FREIGABE_NICHT_GESCHRIEBEN)
+    return ergebnis
+
+
+@router.post("/api/cortex/custom/aufnehmen")
+async def custom_aufnehmen(request: Request) -> JSONResponse:
+    """Wertet einen beförderten Custom Space aus und gibt ihn für den Chat frei (oder nicht).
+
+    Antwort immer 200 mit ``{frei, treffer, faelle, gegen_treffer, satz}``, nur mit Zahlen und festen Sätzen."""
+    import asyncio
+
+    from core import custom_spaces as cs
+
+    kennung, fehler = await _custom_kennung(request)
+    if fehler is not None:
+        return fehler
+    abbruch = threading.Event()
+    try:
+        ergebnis = await asyncio.wait_for(asyncio.to_thread(_custom_aufnehmen, kennung, abbruch),
+                                          cs.AUFNEHMEN_ZEIT_S)
+    except asyncio.TimeoutError:
+        abbruch.set()
+        logger.warning("custom aufnehmen: Auswertung von %s dauerte zu lange", kennung)
+        ergebnis = cs.ohne_treffer(cs.SATZ_ZU_LANGE)
+    except Exception as e:
+        logger.warning("custom aufnehmen: %s fehlgeschlagen (%s)", kennung, type(e).__name__)
+        ergebnis = cs.ohne_treffer(cs.SATZ_EINBETTEN)
+    return JSONResponse(ergebnis)
+
+
+@router.post("/api/cortex/custom/entfernen")
+async def custom_entfernen(request: Request) -> JSONResponse:
+    """Nimmt einen Custom Space aus dem Chat (Eintrag der Freigabe-Datei weg); 200 auch, wenn er fehlte."""
+    import asyncio
+
+    from core import custom_spaces as cs
+
+    kennung, fehler = await _custom_kennung(request)
+    if fehler is not None:
+        return fehler
+    try:
+        await asyncio.to_thread(cs.freigabe_loeschen, kennung)
+    except OSError:
+        logger.warning("custom entfernen: Freigabe von %s nicht geändert", kennung)
+        return JSONResponse({"fehler": "Freigabe nicht geändert"}, status_code=500)
+    return JSONResponse({"ok": True})

@@ -969,3 +969,81 @@ def antwort(plan: Any, exec_result: Any) -> Dict[str, Any]:
             f"{kopf} gesendet, Ausgang unbekannt ({grund}). "
             "Bitte im Space nachsehen, bevor du es wiederholst.")}
     return {**out, "final_text": f"{kopf} ist gescheitert ({grund}).", "ok": False}
+
+
+# ── Auswertung beim Aufnehmen (Stufe 6) ──────────────────────────────────────────────────
+#
+# Jeder Pruefsatz laeuft durch genau die Bewertung, die der Chat-Weg benutzt (alle eingebauten Karten,
+# alle anderen Custom Spaces, ohne Reiter). Kein Werkzeugaufruf, kein Modell, kein Abo. Antworten und
+# Logs nennen nur Kennung, Zahlen und feste Saetze, nie einen Satz oder eine Angabe des Space.
+
+AUFNEHMEN_ZEIT_S = 15.0
+MIN_TREFFER_PROZENT = 90
+
+SATZ_NICHT_IN_LISTE = "Gehirn: Space nicht in der Liste."
+SATZ_KEIN_AGENT = "Gehirn: kein gültiger Agent-Teil."
+SATZ_KEINE_PRUEFFAELLE = "Gehirn: keine Prüffälle."
+SATZ_ZU_LANGE = "Gehirn: Auswertung dauerte zu lange."
+SATZ_EINBETTEN = "Gehirn: Einbetten nicht erreichbar."
+SATZ_FREIGABE_NICHT_GESCHRIEBEN = "Gehirn: Freigabe nicht geschrieben."
+
+
+def _ergebnis(frei: bool, treffer: int, faelle: int, gegen: int, satz: str) -> Dict[str, Any]:
+    return {"frei": frei, "treffer": treffer, "faelle": faelle, "gegen_treffer": gegen, "satz": satz}
+
+
+def ohne_treffer(satz: str) -> Dict[str, Any]:
+    """Eine Antwort mit ``frei: False`` und Nullen, nur mit einem festen Satz."""
+    return _ergebnis(False, 0, 0, 0, satz)
+
+
+def auswerten(space: CustomSpace, weiche: Any, andere: Any) -> Dict[str, Any]:
+    """Wertet die Pruefsaetze und Gegenbeispiele eines Space mit der Weiche aus.
+
+    ``andere``: die uebrigen geladenen Spaces mit Agent-Teil; ihre Karten zaehlen im Vergleich mit.
+    Ergebnis genau ``{frei, treffer, faelle, gegen_treffer, satz}``. Wirft nie; ein gestoerter
+    Einbett-Dienst gibt ``SATZ_EINBETTEN``.
+    """
+    if space.agent is None:
+        return ohne_treffer(SATZ_KEIN_AGENT)
+    agent = space.agent
+    if not agent.prueffaelle:
+        return ohne_treffer(SATZ_KEINE_PRUEFFAELLE)
+    try:
+        karten = [zusatzkarte(space)] + [zusatzkarte(a) for a in andere
+                                         if a.agent is not None and a.kennung != space.kennung]
+        weiche.einbetten_zusatz(karten[0])
+
+        def waehlt(satz: str) -> Tuple[Optional[str], Optional[str]]:
+            v = weiche.bewerten_mit(satz, karten)
+            if v.get("ergebnis") != "waehlt":
+                return None, None
+            return v.get("bereich"), v.get("faehigkeit")
+
+        treffer, lesend_ok = 0, True
+        for satz, wort in agent.prueffaelle:
+            if waehlt(satz) == (space.id, wort):
+                treffer += 1
+                continue
+            wz = space.werkzeug(wort)
+            if wz is None or not wz.schreibt:            # ein unbekanntes Werkzeug zaehlt vorsichtig als lesend
+                lesend_ok = False
+        gegen = sum(1 for satz in agent.gegenbeispiele if waehlt(satz)[0] == space.id)
+    except Exception as e:  # noqa: BLE001 - Einbett-Dienst gestoert; der Text der Ausnahme koennte Saetze enthalten
+        logger.warning("[custom-spaces] Auswertung von %s abgebrochen: %s", space.kennung, type(e).__name__)
+        return ohne_treffer(SATZ_EINBETTEN)
+
+    faelle = len(agent.prueffaelle)
+    frei = lesend_ok and treffer * 100 >= MIN_TREFFER_PROZENT * faelle and gegen == 0
+    if frei:
+        satz_text = f"Gehirn: frei ({treffer} von {faelle} Prüffällen, kein Gegenbeispiel)."
+    else:
+        grund = ""
+        if not lesend_ok:
+            grund += "; lesende Werkzeuge nicht alle getroffen"
+        if gegen:
+            grund += f"; {gegen} Gegenbeispiele landen beim Space"
+        satz_text = f"Gehirn: nicht frei ({treffer} von {faelle} Prüffällen{grund})."
+    logger.info("[custom-spaces] Auswertung %s: frei=%s treffer=%d faelle=%d gegen=%d",
+                space.kennung, frei, treffer, faelle, gegen)
+    return _ergebnis(frei, treffer, faelle, gegen, satz_text)
