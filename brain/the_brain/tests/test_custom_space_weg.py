@@ -115,6 +115,12 @@ def test_kein_plan_erreicht_einen_custom_space(pe, netz_waechter, datei, herkunf
     {"capability": "mcp_custom_reisekasse_liste"},
     {"capability": "irgendwas", "execution_target": "mcp:space-reisekasse:openfang:mcp_custom_reisekasse_liste"},
     {"capability": "irgendwas", "execution_target": "mcp:brain-desktop:openfang:MCP_CUSTOM_x_y"},
+    # Schreibweisen, die die Ausfuehrer erst normalisieren (lower, Leerraum, - -> _):
+    {"capability": "irgendwas", "execution_target": "mcp:x:custom-abc:werkzeug"},
+    {"capability": "irgendwas", "execution_target": "mcp:x:CUSTOM_abc:werkzeug"},
+    {"capability": "irgendwas", "execution_target": "mcp:x: custom-abc :werkzeug"},
+    {"capability": "irgendwas", "execution_target": "openfang: space-abc"},
+    {"capability": "irgendwas", "execution_target": "openfang:SPACE_abc"},
 ])
 @pytest.mark.parametrize("herkunft", [None, "getippt"])
 def test_kein_plan_erreicht_agent_oder_werkzeug_eines_custom_space(pe, netz_waechter, datei, monkeypatch,  # noqa: F811
@@ -128,7 +134,9 @@ def test_kein_plan_erreicht_agent_oder_werkzeug_eines_custom_space(pe, netz_waec
 
 
 @pytest.mark.parametrize("ziel", ["openfang:space-reisekasse",
-                                  "mcp:space-reisekasse:openfang:mcp_custom_reisekasse_liste"])
+                                  "mcp:space-reisekasse:openfang:mcp_custom_reisekasse_liste",
+                                  "mcp:x:Custom-reisekasse:liste",
+                                  "openfang: SPACE_reisekasse"])
 def test_ein_register_ziel_auf_agent_oder_werkzeug_eines_custom_space_wird_abgelehnt(
         pe, netz_waechter, datei, monkeypatch, ziel):  # noqa: F811
     monkeypatch.setattr(PlanExecutor, "_capture_kg_hits", lambda *a, **k: [])
