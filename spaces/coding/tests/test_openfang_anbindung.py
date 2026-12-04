@@ -310,3 +310,52 @@ def test_url_nur_lokal() -> None:
             oa.konfiguration({"OPENFANG_URL": adresse, "OPENFANG_API_KEY": SCHLUESSEL})
         assert SCHLUESSEL not in str(fehler.value) and adresse not in str(fehler.value)
     assert oa.konfiguration({"OPENFANG_URL": "http://localhost", "OPENFANG_API_KEY": "k"})[0] == "http://localhost"
+
+
+# --- Neuladen ohne Antwort (ein fremder MCP-Server haengt beim Verbinden) -------------------------
+
+VERFUEGBAR = ("GET", "/api/integrations/available")
+INSTALLIERT = ("GET", "/api/integrations")
+
+
+def test_neuladen_ohne_antwort_aber_vorlage_geladen_bindet_an(umgebung: Path) -> None:
+    fake = Fake({("POST", "/api/integrations/reload"): (None, ""),
+                 VERFUEGBAR: (200, json.dumps({"integrations": [{"id": "anderes"}, {"id": "custom-notizen"}]}))})
+    ergebnis = oa.anbinden("notizen", "Notizen", "http://100.64.0.10:6201/mcp", VORSCHAU, senden=fake)
+    assert ergebnis["agent_id"] == "a-123"
+    assert fake.schritte()[:3] == [("POST", "/api/integrations/reload"), VERFUEGBAR, ("POST", "/api/integrations/add")]
+
+
+@pytest.mark.parametrize("antwort", [(200, json.dumps({"integrations": [{"id": "anderes"}]})), (None, ""),
+                                     (500, "{}"), (200, "kein json"), (200, json.dumps({"integrations": "x"}))])
+def test_neuladen_ohne_antwort_und_vorlage_unbekannt_scheitert(umgebung: Path, antwort) -> None:
+    fake = Fake({("POST", "/api/integrations/reload"): (None, ""), VERFUEGBAR: antwort})
+    with pytest.raises(oa.AnbindungFehler, match="nicht erreichbar"):
+        oa.anbinden("notizen", "Notizen", "http://100.64.0.10:6201/mcp", VORSCHAU, senden=fake)
+    assert ("POST", "/api/integrations/add") not in fake.schritte()
+
+
+def test_neuladen_mit_fehlerstatus_fragt_nicht_nach(umgebung: Path) -> None:
+    fake = Fake({("POST", "/api/integrations/reload"): (500, "{}"),
+                 VERFUEGBAR: (200, json.dumps({"integrations": [{"id": "custom-notizen"}]}))})
+    with pytest.raises(oa.AnbindungFehler, match="Status 500"):
+        oa.anbinden("notizen", "Notizen", "http://100.64.0.10:6201/mcp", VORSCHAU, senden=fake)
+    assert VERFUEGBAR not in fake.schritte()
+
+
+def test_anlegen_ohne_antwort_aber_installiert_verbindet_nur_diese_integration(umgebung: Path) -> None:
+    fake = Fake({("POST", "/api/integrations/add"): (None, ""),
+                 INSTALLIERT: (200, json.dumps({"installed": [{"id": "custom-notizen"}]})),
+                 RECONNECT: (200, json.dumps({"status": "connected", "tool_count": 2}))})
+    ergebnis = oa.anbinden("notizen", "Notizen", "http://100.64.0.10:6201/mcp", VORSCHAU, senden=fake)
+    assert ergebnis["agent_id"] == "a-123"
+    schritte = fake.schritte()
+    assert schritte.index(("POST", "/api/integrations/add")) < schritte.index(INSTALLIERT) < schritte.index(RECONNECT)
+
+
+def test_anlegen_ohne_antwort_und_nicht_installiert_scheitert(umgebung: Path) -> None:
+    fake = Fake({("POST", "/api/integrations/add"): (None, ""),
+                 INSTALLIERT: (200, json.dumps({"installed": []}))})
+    with pytest.raises(oa.AnbindungFehler, match="Integration anlegen"):
+        oa.anbinden("notizen", "Notizen", "http://100.64.0.10:6201/mcp", VORSCHAU, senden=fake)
+    assert RECONNECT not in fake.schritte() and ("POST", "/api/agents") not in fake.schritte()
