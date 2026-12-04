@@ -58,12 +58,12 @@ describe('konzept-flaeche', () => {
       ])
     })
 
-    it('neuer Zug -> öffnet wieder, wenn Felix die Fläche geschlossen hat', () => {
+    it('neuer Zug -> öffnet wieder, wenn Mara die Fläche geschlossen hat', () => {
       const processed = new Set<string>()
       const memory = { turn: null, opened: new Set<string>() }
       const items = [nutzer('t1:user'), schreib('a', k)]
       expect(konzeptSchreibvorgaenge(items, processed, memory, null)).toEqual([{ path: k, open: true }])
-      // Felix schließt die Fläche (zeigt eine Notiz); im selben Zug schreibt der Agent nochmal: bleibt zu
+      // Mara schließt die Fläche (zeigt eine Notiz); im selben Zug schreibt der Agent nochmal: bleibt zu
       items.push(schreib('b', k))
       expect(konzeptSchreibvorgaenge(items, processed, memory, 'knowledge/n.md')).toEqual([{ path: k, open: false }])
       // nächste Nutzernachricht ("füge eine Szene ein"), der Agent schreibt: geht wieder auf

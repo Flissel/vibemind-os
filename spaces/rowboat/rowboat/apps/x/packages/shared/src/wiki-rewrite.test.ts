@@ -121,7 +121,7 @@ describe('rewriteWikiLinksInHtml: sichtbarer Text', () => {
 
 describe('rewriteWikiLinksInHtml: Entitäten, Schlüssel, Laufzeit', () => {
   it('Ziele mit numerischen Entitäten (&#x27;, &#252;) werden gefunden, Alias bleibt Byte für Byte', () => {
-    expect(rewriteWikiLinksInHtml("<p>[[Felix&#x27;s Plan]] [[Gr&#252;&#223;e|x&#228;]] [[a#h&#228;]]</p>", "Felix's Plan.md", 'Neu.md')).toBe(
+    expect(rewriteWikiLinksInHtml("<p>[[Mara&#x27;s Plan]] [[Gr&#252;&#223;e|x&#228;]] [[a#h&#228;]]</p>", "Mara's Plan.md", 'Neu.md')).toBe(
       "<p>[[Neu]] [[Gr&#252;&#223;e|x&#228;]] [[a#h&#228;]]</p>",
     )
     expect(rewriteWikiLinksInHtml('<p>[[Gr&#252;&#223;e|x&#228;]] [[Gr&#252;&#223;e#h]]</p>', 'Grüße.md', 'Neu.md')).toBe(
