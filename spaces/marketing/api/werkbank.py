@@ -927,6 +927,44 @@ def pult_liste(mandant: str = Query(...), limit: int = Query(50, ge=1, le=LISTE_
     return {"werke": [z for z in zeilen if isinstance(z, dict)]}
 
 
+_SCHEMA_NAME = re.compile(r"[a-z_][a-z0-9_]{0,40}")
+UEBERGABE_FUNKTION = "video_uebergaben_fuer_marketing"
+
+
+def _uebergabe_schemata() -> list[str]:
+    """Laden-Schemata, deren Uebergaben Marketing sieht (Entscheid F3: nur das Basis-Schema). Ungueltige
+    Namen fallen weg, statt in SQL zu landen."""
+    roh = os.environ.get("MARKETING_UEBERGABE_SCHEMATA", "sales")
+    return [s for s in (t.strip() for t in roh.split(",")) if _SCHEMA_NAME.fullmatch(s)][:5]
+
+
+# Muss vor "/{aid}" stehen, sonst faengt die Auftragsroute "uebergaben" als Kennung.
+@pult_router.get("/uebergaben")
+def pult_uebergaben(mandant: str = Query(...), x_pult_key: str | None = Header(None)):
+    """Offene Video-Uebergaben aus Sales fuer EINE Firma, nur lesend (Plan 04.12.). Entschieden wird in Sales.
+    Gelesen wird ausschliesslich ueber die Funktion, die Sales dafuer anlegt, nie die Tabelle: die Funktion
+    filtert Firma, Stand und Frist und kuerzt die Texte. Fehlt sie in einem Schema, zaehlt es als nicht
+    eingerichtet. Zeilen ohne Firma kommen nur als Anzahl zurueck."""
+    _schluessel(x_pult_key)
+    m = _text(mandant, "mandant", 80)
+    uebergaben: list[dict] = []
+    ohne_firma = nicht_eingerichtet = 0
+    for s in _uebergabe_schemata():
+        ziel = f'"{s}".{UEBERGABE_FUNKTION}'
+        da = _lesen(lambda: f"SELECT to_regprocedure({lit(ziel + '(text)')}) IS NOT NULL AS da")
+        if not (da and isinstance(da[0], dict) and da[0].get("da") is True):
+            nicht_eingerichtet += 1
+            continue
+        for z in _lesen(lambda: f"SELECT * FROM {ziel}({lit(m)})"):
+            if not isinstance(z, dict):
+                continue
+            if z.get("firma_fehlt"):
+                ohne_firma += 1
+            else:
+                uebergaben.append(z)
+    return {"uebergaben": uebergaben, "ohne_firma": ohne_firma, "nicht_eingerichtet": nicht_eingerichtet}
+
+
 @pult_router.get("/v/{kennung}")
 def pult_vorschlag(kennung: str, x_pult_key: str | None = Header(None)):
     _schluessel(x_pult_key)
