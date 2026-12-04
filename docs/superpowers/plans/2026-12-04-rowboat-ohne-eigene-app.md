@@ -408,3 +408,50 @@ Der Betreiber hat den Plan freigegeben und bauen lassen. Für die Fragen aus Abs
 - Keine Neustarts von App, OpenFang, Gehirn oder Rowboat-Kern ohne Rückfrage, nichts am Mini-PC und keine Abo-Aufrufe.
 - Builds laufen mit wenigen Jobs.
 - **Stufe 0:** Dafür ist kein neuer Code nötig, der Code ist gebaut. Offen ist nur das Ausrollen, das ein eigenes Ja braucht und Kanten-Migration und Umzug voraussetzt. Das liegt bei der Koordination.
+
+## 12. Befunde aus P1 (Klärung im Code, 04.12.)
+
+Diese Befunde ändern den Plan an folgenden Stellen:
+
+1. **Eingeschränkter Schlüssel reicht nicht (ändert 3.2).**
+   - Ein `scoped`-Schlüssel darf nur `POST /rpc/<eigener Kanal>` aufrufen. WS `/events` und `/workspace/*` sind für ihn gesperrt.
+   - Freigaben zählen dann als `delegated` und nicht als `human`.
+   - `oauth:deliverLoopbackCallback` ist für ihn gesperrt.
+   - Für die Oberfläche braucht VibeMind deshalb den Owner-Schlüssel. Er bleibt nur im Hauptprozess.
+2. **Den Agenten wählt der Renderer nicht selbst (ändert 5.3).**
+   - `agentId` ist im Renderer fest `copilot`.
+   - Ein Verweis über `app:consumePendingDeepLink` oder die Push-Nachricht `app:openUrl` kann Chat, Datei, Wissensansicht, Projekt usw. öffnen, aber keinen Agenten.
+   - Darum liefert der Fork-Haken neben dem Namen auch den Agenten: `window.vibemind = {produkt, space:{id,name}, agentId, begruessung}`.
+   - Ohne den Haken bleibt alles wie im Original.
+   - Ein Space-Wechsel ohne Neuladen läuft über `app:openUrl`.
+3. **Anhänge im Fern-Modus (ändert 3.3 B).**
+   - Der Kern bekommt nur Pfade.
+   - VibeMind lädt lokale Anhänge vor `sessions:sendMessage` bzw. `sessions:sendOrQueueMessage` mit `workspace:writeFile` hoch (`encoding:'base64'`, `mkdirp`). Ziel ist `uploads/<kennung>/<name>`.
+   - Danach schreibt VibeMind den Pfad um.
+   - `shell:readFileBase64` auf Kern-Pfade wird zu `workspace:readFile` plus `workspace:stat`.
+4. **`models:listImageModels`:** Das ist reine Kernlogik. Der Kanal kommt im Fork als Zeile in `RPC_CHANNELS` dazu, mit einem Handler nach dem Muster von `models:list`.
+5. **Verbindungsbausteine (ändert 3.1).**
+   - `packages/client` ist ESM und braucht ein globales `WebSocket`.
+   - voice ist CommonJS mit Electron 33.
+   - Deshalb baut VibeMind `rpc` und `events` als CommonJS mit dem vorhandenen Paket `ws` nach. Das Token geht im Kopf `authorization` mit, nicht in der URL.
+   - WS-Ablauf:
+     - Innerhalb von 5 s sendet VibeMind `hello` mit `capabilities`; der Server antwortet mit `welcome`.
+     - Ereignisse kommen als `{seq,type:'event',channel,payload}`.
+     - Deltas abonniert VibeMind mit `{type:'subscribe',topic:'turn-deltas',turnId}`.
+6. **Rückrufe (ändert 3.3 A).**
+   - Sie laufen über dieselbe WS-Verbindung: `capability-request` → `capability-response`, gesendet an den zuletzt verbundenen fähigen Client.
+   - Die Loopback-Rückkehr leitet VibeMind per `POST /rpc/oauth:deliverLoopbackCallback` weiter.
+7. **„Über“ und Lizenz.**
+   - Der Über-Dialog öffnet sich nur über die Push-Nachricht `menu:command {command:'open-about'}`. VibeMind sendet sie aus seinem eigenen Menü.
+   - Dort bleibt der Hinweis „Rowboat Labs · Apache 2.0“ stehen.
+8. **Renderer-Build.**
+   - `vite build` schreibt nach `apps/renderer/dist` mit `base: './'`.
+   - VibeMind bekommt den Pfad zum Build über eine Einstellung. Im Repo liegt kein Build.
+   - Fehlt der Build, bleibt der Embed-Modus aktiv und VibeMind gibt einen Hinweis aus.
+9. **P8 (Vault-Map) entfällt.**
+   - Die Embed-App startet den Job nicht; das macht `start_desktop.py`, und im Fern-Modus lässt es ihn aus.
+   - Auf dem Mini-PC läuft die Karte schon über einen Timer.
+10. **Fork-Stand.**
+    - Die vendorte Kopie steht auf Fork-Commit `1e6af727`. Der Commit liegt nur auf einem lokalen, nicht gepushten Fork-Zweig.
+    - Die Fork-Änderungen aus P2 entstehen auf einem eigenen Zweig von genau diesem Commit und werden in einen vibemind-os-Zweig übertragen.
+    - Der Fork-Push braucht ein eigenes Ja.
