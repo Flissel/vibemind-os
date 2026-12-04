@@ -416,7 +416,7 @@ def app_bauen(speicher: Speicher, pruefer: Pruefer, auth: SupabaseAuth, einstell
         # Zuerst merken, dass das Konto jetzt seinem Besitzer gehoert: Danach stellt kein Admin mehr
         # einen Link dafuer aus. Scheitert das Setzen des Passworts, bleibt das so (sichere Seite);
         # derselbe Link gilt dann weiter.
-        speicher.mitglied_aktivieren(einladung.org_id, einladung.konto_kennung)
+        speicher.mitglied_aktivieren(einladung.konto_kennung)
         try:
             auth.passwort_setzen(einladung.konto_kennung, ein.passwort)
         except (AnmeldungAbgelehnt, SupabaseNichtErreichbar) as fehler:

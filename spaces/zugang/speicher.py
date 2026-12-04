@@ -1,7 +1,8 @@
 """Zugriff auf das Schema `zugang`: Protokoll `Speicher` und `PgSpeicher` (psycopg).
 
 Jede Abfrage traegt die Organisation als Parameter (Ausnahmen: Nachschlagen eines Schluessels
-oder einer Einladung ueber ihren Hash und die Liste der Organisationen eines Kontos). SQL nur mit
+oder einer Einladung ueber ihren Hash, die Liste der Organisationen eines Kontos und das Merkmal
+"Passwort gesetzt", das am Konto haengt). SQL nur mit
 Abfrage-Parametern. Die Tests nutzen `SpeicherImGedaechtnis` aus tests/hilfen.py; ob das SQL auf
 der echten Datenbank laeuft, zeigt deploy/speicher_probe.py.
 """
@@ -70,7 +71,7 @@ class Speicher(Protocol):
     def mitglieder(self, org_id: str) -> list[Mitglied]: ...
     def mitglied_anlegen(self, org_id: str, konto_kennung: str, mail: str, admin: bool,
                          aktiviert: bool) -> Mitglied: ...
-    def mitglied_aktivieren(self, org_id: str, konto_kennung: str) -> None: ...
+    def mitglied_aktivieren(self, konto_kennung: str) -> None: ...
     def mitglied_admin_setzen(self, org_id: str, konto_kennung: str, admin: bool) -> None: ...
     def mitglied_loeschen(self, org_id: str, konto_kennung: str) -> None: ...
     def schluessel_nach_hash(self, sha256: str) -> Schluessel | None: ...
@@ -171,10 +172,11 @@ class PgSpeicher:
             (org_id, konto_kennung, mail, admin, aktiviert)))
         return Mitglied(org_id, konto_kennung, mail, admin, aktiviert)
 
-    def mitglied_aktivieren(self, org_id: str, konto_kennung: str) -> None:
+    def mitglied_aktivieren(self, konto_kennung: str) -> None:
+        # Mit Absicht ohne Organisation: Das Passwort gehoert zum Konto, also gilt das Merkmal in
+        # jeder Organisation, in der das Konto Mitglied ist.
         self._tun("update zugang.mitglied set aktiviert_am = now()"
-                  " where org_id = %s::uuid and konto_kennung = %s::uuid and aktiviert_am is null",
-                  (org_id, konto_kennung))
+                  " where konto_kennung = %s::uuid and aktiviert_am is null", (konto_kennung,))
 
     def mitglied_admin_setzen(self, org_id: str, konto_kennung: str, admin: bool) -> None:
         self._tun("update zugang.mitglied set admin = %s where org_id = %s::uuid and konto_kennung = %s::uuid",

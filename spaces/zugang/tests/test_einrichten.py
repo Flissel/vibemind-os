@@ -130,7 +130,7 @@ def test_einladung_neu_nur_fuer_mitglieder_und_ohne_weitere_ausgabe(teile):
     speicher, auth = teile
     lauf(teile, *ORG, "ada@example.invalid")
     konto = auth.konten["ada@example.invalid"]
-    speicher.mitglied_aktivieren(speicher.organisation("acme").id, konto)      # hat sein Passwort schon
+    speicher.mitglied_aktivieren(konto)      # hat sein Passwort schon
     code, zeilen = lauf(teile, "einladung-neu", "--kurzname", "acme", "--konto-kennung", konto)
     assert code == 0 and len(zeilen) == 2 and zeilen[1].startswith(ADRESSE + "/einladung#")
     assert speicher.einladung_nach_hash(schluessel.hash_von(zeilen[1].split("#")[1])).konto_kennung == konto

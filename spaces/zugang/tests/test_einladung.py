@@ -168,3 +168,17 @@ def test_einladungen_sind_je_verwalter_gebremst(w):
     w.zeit[0] += 3600
     assert w.client.post("/v1/verwaltung/acme/mitglieder", json={"mail": "n30@example.invalid"},
                          headers=w.als(w.ada)).status_code == 201
+
+
+def test_passwort_gesetzt_gilt_fuer_das_konto_in_jeder_organisation(w):
+    """dan setzt sein Passwort ueber einen Link aus `andere`; danach verlaesst er `andere`.
+    Der Admin von acme bekommt trotzdem keinen Link mehr fuer ihn."""
+    from spaces.zugang import einrichten
+
+    w.speicher.mitglied_anlegen(w.andere.id, w.dan, "dan@example.invalid", False, True)     # vom Betreiber angehaengt
+    link = einrichten.einladung_neu(w.speicher, "https://zugang.example.invalid", "andere", w.dan, uhr=lambda: w.zeit[0])
+    assert einloesen(w, link.split("#")[1]).status_code == 204
+    w.speicher.mitglied_loeschen(w.andere.id, w.dan)
+    assert w.speicher.mitglied(w.acme.id, w.dan).aktiviert is True
+    assert neuer_link(w, w.dan).status_code == 409
+    assert w.auth.passwoerter[w.dan] == NEU

@@ -65,7 +65,7 @@ def probe(speicher: Speicher, uhr: Callable[[], float] = time.time) -> list[tupl
         m1 = speicher.mitglied(org.id, k1)
         schritt("mitglied anlegen und lesen", m1 is not None and m1.admin and m1.mail == "probe-1@example.invalid")
         schritt("aktiviert nur wie angelegt", not m1.aktiviert and speicher.mitglied(org.id, k2).aktiviert)  # type: ignore[union-attr]
-        speicher.mitglied_aktivieren(org.id, k1)
+        speicher.mitglied_aktivieren(k1)
         schritt("aktivieren", speicher.mitglied(org.id, k1).aktiviert  # type: ignore[union-attr]
                 and [m.aktiviert for m in speicher.mitglieder(org.id)] == [True, True])
         schritt("mitglied nur einmal", _doppelt(lambda: speicher.mitglied_anlegen(org.id, k1, "x@example.invalid", False, True)))

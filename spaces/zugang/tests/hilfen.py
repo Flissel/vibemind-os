@@ -114,10 +114,10 @@ class SpeicherImGedaechtnis:
         self._mitglieder[(org_id, konto_kennung)] = Mitglied(org_id, konto_kennung, mail, admin, aktiviert)
         return self._mitglieder[(org_id, konto_kennung)]
 
-    def mitglied_aktivieren(self, org_id, konto_kennung):
-        alt = self._mitglieder.get((org_id, konto_kennung))
-        if alt is not None:
-            self._mitglieder[(org_id, konto_kennung)] = replace(alt, aktiviert=True)
+    def mitglied_aktivieren(self, konto_kennung):
+        for ort, alt in list(self._mitglieder.items()):
+            if alt.konto_kennung == konto_kennung:
+                self._mitglieder[ort] = replace(alt, aktiviert=True)
 
     def mitglied_admin_setzen(self, org_id, konto_kennung, admin):
         alt = self._mitglieder.get((org_id, konto_kennung))

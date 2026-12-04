@@ -66,9 +66,13 @@ def test_code_nennt_nur_vorhandene_tabellen_und_spalten():
 
 def test_jeder_satz_ausser_den_drei_nachschlage_wegen_traegt_die_organisation():
     ohne = [s for s in sql_saetze() if "org_id" not in s and "zugang.organisation" not in s]
-    # Erlaubt ohne Organisation: Nachschlagen ueber den Hash und Aendern einer Einladung ueber ihre Kennung.
+    # Erlaubt ohne Organisation: Nachschlagen ueber den Hash, Aendern einer Einladung ueber ihre Kennung
+    # und das Merkmal "Passwort gesetzt", das am Konto haengt und nur gesetzt, nie geloescht wird.
+    aktivieren = "update zugang.mitglied set aktiviert_am = now() where konto_kennung = %s::uuid and aktiviert_am is null"
     for satz in ohne:
-        assert "sha256 = %s" in satz or ("zugang.einladung" in satz and "id = %s::uuid" in satz), satz
+        assert ("sha256 = %s" in satz or ("zugang.einladung" in satz and "id = %s::uuid" in satz)
+                or satz == aktivieren), satz
+    assert aktivieren in ohne
 
 
 def test_nur_abfrage_parameter():
