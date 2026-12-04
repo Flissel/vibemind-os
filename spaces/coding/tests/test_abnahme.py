@@ -265,11 +265,21 @@ def test_nach_neustart_wird_die_offene_abnahme_nachgeholt() -> None:
 SERVER_SPACE = """
 const http = require('node:http');
 const fs = require('node:fs');
+const mcp = require('./mcp');
 function createServer() {
   return http.createServer((req, res) => {
     if (req.url === '/health') { res.writeHead(200, {'Content-Type': 'application/json'}); return res.end('{"status":"ok"}'); }
     if (req.url === '/api/notizen') { res.writeHead(200, {'Content-Type': 'application/json'}); return res.end('[]'); }
     if (req.url === '/') { res.writeHead(200, {'Content-Type': 'text/html'}); return res.end(fs.readFileSync('public/index.html')); }
+    if (req.url === '/mcp' && req.method === 'POST') {
+      let roh = '';
+      req.on('data', (d) => { roh += d; });
+      req.on('end', () => mcp.verarbeiten(JSON.parse(roh), (antwort) => {
+        if (antwort === null) { res.writeHead(202); return res.end(); }
+        res.writeHead(200, {'Content-Type': 'application/json'}); res.end(JSON.stringify(antwort));
+      }));
+      return;
+    }
     res.writeHead(404); res.end();
   });
 }
@@ -285,10 +295,45 @@ VERTRAG_GUT = {"id": "notizen", "description": "Notizen", "prefixes": ["custom.n
                     "parameter": [{"name": "text", "typ": "string", "pflicht": True}]}]}
 
 
-def _space(ziel: Path, vertrag=VERTRAG_GUT, html: str = "<title>Notizen</title>", server: str = SERVER_SPACE) -> Path:
+# Kleiner MCP-Weg der Beispiel-App: JSON-RPC 2.0, ``ANTWORT_LISTE`` ist der Rumpf des Werkzeugs "liste".
+MCP_JS = """
+const WERKZEUGE = [
+  { name: 'liste', description: 'Notizen lesen', inputSchema: { type: 'object', properties: {}, required: [] } },
+  { name: 'zeigen', description: 'Eine Notiz lesen', inputSchema: { type: 'object', properties: { id: { type: 'integer' } }, required: ['id'] } },
+  { name: 'anlegen', description: 'Notiz anlegen', inputSchema: { type: 'object', properties: { text: { type: 'string' } }, required: ['text'] } },
+];
+function verarbeiten(nachricht, antworten) {
+  if (nachricht.id === undefined) return antworten(null);
+  const ok = (result) => antworten({ jsonrpc: '2.0', id: nachricht.id, result });
+  if (nachricht.method === 'initialize') return ok({ protocolVersion: nachricht.params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: 'notizen', version: '1' } });
+  if (nachricht.method === 'tools/list') return ok({ tools: WERKZEUGE });
+  if (nachricht.method === 'tools/call') {
+    ANTWORT_LISTE
+  }
+  antworten({ jsonrpc: '2.0', id: nachricht.id, error: { code: -32601, message: 'unbekannt' } });
+}
+module.exports = { verarbeiten };
+"""
+ANTWORT_GUT = "return ok({ content: [{ type: 'text', text: '[]' }], isError: false });"
+ANTWORT_HAENGT = "return;"   # das Werkzeug antwortet nie
+
+
+def _agent(namen: tuple = ("liste", "zeigen", "anlegen")) -> dict:
+    """Eine gueltige Agenten-Datei zu VERTRAG_GUT (Werkzeuge liste, zeigen, anlegen)."""
+    return {"name": "Notizen", "auftrag": "Hilft beim Anlegen und Lesen von Notizen.", "werkzeuge": list(namen),
+            "beispielsaetze": {w: [f"{w} Satz {i}" for i in range(5)] for w in namen},
+            "gegenbeispiele": [f"Gegen {i}" for i in range(5)],
+            "prueffaelle": [{"satz": f"Pruefe {w} {i}", "werkzeug": w} for w in namen for i in range(2)]}
+
+
+def _space(ziel: Path, vertrag=VERTRAG_GUT, html: str = "<title>Notizen</title><style>body{background:#0b1020}</style>", server: str = SERVER_SPACE,
+           mcp: str = ANTWORT_GUT, agent=_agent) -> Path:
     (ziel / "src").mkdir(parents=True, exist_ok=True)
     (ziel / "public").mkdir(exist_ok=True)
     (ziel / "src" / "server.js").write_text(server, encoding="utf-8")
+    (ziel / "src" / "mcp.js").write_text(MCP_JS.replace("ANTWORT_LISTE", mcp), encoding="utf-8")
+    if agent is not None:
+        (ziel / "space.agent.json").write_text(json.dumps(agent()), encoding="utf-8")
     (ziel / "public" / "index.html").write_text(html, encoding="utf-8")
     if vertrag is not None:
         (ziel / "space.vertrag.json").write_text(json.dumps(vertrag), encoding="utf-8")
@@ -308,7 +353,8 @@ def test_space_form_rot_ohne_vertrag_und_ohne_start_der_app(tmp_path: Path, monk
 def test_space_form_rot_wenn_ein_lesender_weg_nicht_antwortet(tmp_path: Path) -> None:
     kaputt = {**VERTRAG_GUT, "capabilities": [{"name": "custom.notizen.unbekannt", "writes": False, "methode": "GET",
                                                     "pfad": "/api/gibtsnicht"}]}
-    ausgang, gruende = abnahme.space_form_pruefen(_space(tmp_path, vertrag=kaputt), "notizen")
+    ausgang, gruende = abnahme.space_form_pruefen(
+        _space(tmp_path, vertrag=kaputt, agent=lambda: _agent(("unbekannt",))), "notizen")
     assert ausgang == "rot" and "GET /api/gibtsnicht" in gruende[0] and "404" in gruende[0]
 
 
@@ -535,3 +581,91 @@ def test_app_abfragen_ohne_datenordner_ist_ein_grund_kein_absturz(tmp_path: Path
     grund, antworten = abnahme.app_abfragen(ziel, ["/api/ort"])
     assert grund == "Der Datenordner für die App ließ sich nicht anlegen" and antworten == {}
     assert not (ziel / "ort.txt").exists()
+
+
+# ── MCP-Weg und Agenten-Datei der Space-Form ──────────────────────────────
+
+
+def test_space_form_pruefen_mcp_gruen(tmp_path: Path) -> None:
+    assert abnahme.space_form_pruefen(_space(tmp_path), "notizen") == ("gruen", [])
+
+
+def test_app_abfragen_legt_mcp_antworten_unter_mcp_schluesseln_ab(tmp_path: Path) -> None:
+    from spaces.coding import space_form, space_mcp
+    koerper = space_mcp.anfragen(space_form.werkzeuge(VERTRAG_GUT))
+    grund, antworten = abnahme.app_abfragen(_space(tmp_path), ["/"], mcp=koerper)
+    assert grund is None and set(antworten) == {"/", "mcp:0", "mcp:1", "mcp:2", "mcp:3"}
+    assert antworten["mcp:1"].status == 202   # notifications/initialized: keine JSON-RPC-Antwort
+    assert antworten["mcp:2"].status == 200 and b'"tools"' in antworten["mcp:2"].koerper
+
+
+def test_space_form_pruefen_ohne_agent_datei_rot(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(abnahme, "app_abfragen", lambda *a, **k: pytest.fail("App darf nicht starten"))
+    ausgang, gruende = abnahme.space_form_pruefen(_space(tmp_path, agent=None), "notizen")
+    assert ausgang == "rot" and gruende == ["space.agent.json fehlt"]
+
+
+def test_space_form_pruefen_ungueltige_agent_datei_rot(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(abnahme, "app_abfragen", lambda *a, **k: pytest.fail("App darf nicht starten"))
+    ausgang, gruende = abnahme.space_form_pruefen(_space(tmp_path, agent=lambda: {"name": "x"}), "notizen")
+    assert ausgang == "rot" and gruende
+
+
+def test_space_form_pruefen_ungueltiger_vertrag_mit_agent_datei_rot_mit_vertragsgruenden(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # Eine Capability ohne "writes": der Vertrag gilt nicht; die Agenten-Datei darf das nicht zu "kaputt" machen.
+    monkeypatch.setattr(abnahme, "app_abfragen", lambda *a, **k: pytest.fail("App darf nicht starten"))
+    vertrag = json.loads(json.dumps(VERTRAG_GUT))
+    del vertrag["capabilities"][0]["writes"]
+    soll = abnahme.space_form.vertrag_pruefen(vertrag, "notizen")
+    assert soll
+    ausgang, gruende = abnahme.space_form_pruefen(_space(tmp_path, vertrag=vertrag), "notizen")
+    assert ausgang == "rot" and gruende == soll
+
+
+def test_space_form_pruefen_ohne_mcp_weg_rot(tmp_path: Path) -> None:
+    ziel = _space(tmp_path)
+    (ziel / "src" / "server.js").write_text(SERVER_SPACE.replace("req.url === '/mcp'", "req.url === '/nix'"), encoding="utf-8")
+    ausgang, gruende = abnahme.space_form_pruefen(ziel, "notizen")
+    assert ausgang == "rot" and any("MCP initialize" in g and "404" in g for g in gruende)
+
+
+def test_space_form_pruefen_mcp_haengt_rot_ohne_haengen(tmp_path: Path) -> None:
+    beginn = time.monotonic()
+    ausgang, gruende = abnahme.space_form_pruefen(_space(tmp_path, mcp=ANTWORT_HAENGT), "notizen")
+    assert time.monotonic() - beginn < 60
+    assert ausgang == "rot" and any("20 s" in g and "liste" in g for g in gruende)
+
+
+def test_space_form_pruefen_zwei_haengende_werkzeuge_kosten_nur_eine_zeitgrenze(tmp_path: Path) -> None:
+    vertrag = {**VERTRAG_GUT, "capabilities": VERTRAG_GUT["capabilities"][:1] + [
+        {"name": "custom.notizen.zaehlen", "writes": False, "methode": "GET", "pfad": "/api/zaehlen"}]}
+    mcp = MCP_JS.replace("ANTWORT_LISTE", ANTWORT_HAENGT)
+    ziel = _space(tmp_path, vertrag=vertrag, mcp=ANTWORT_HAENGT, agent=lambda: _agent(("liste", "zaehlen")))
+    (ziel / "src" / "mcp.js").write_text(mcp.replace("name: 'zeigen'", "name: 'zaehlen'").replace("required: ['id']", "required: []")
+                                         .replace("properties: { id: { type: 'integer' } }", "properties: {}"), encoding="utf-8")
+    beginn = time.monotonic()
+    ausgang, gruende = abnahme.space_form_pruefen(ziel, "notizen")
+    assert time.monotonic() - beginn < 45
+    assert ausgang == "rot" and sum("20 s" in g for g in gruende) == 2, gruende
+
+
+ANTWORT_TROPFT = ("res.writeHead(200, {'Content-Type': 'application/json'}); res.flushHeaders();"
+                  " const t = JSON.stringify({ jsonrpc: '2.0', id: nachricht.id, result: { content: [], isError: false } });"
+                  " let n = 0; const z = setInterval(() => { if (n < t.length) res.write(t[n++]); else { clearInterval(z); res.end(); } }, 1000);"
+                  " return;")
+
+
+def test_space_form_pruefen_tropfende_antwort_endet_an_der_zeitgrenze(tmp_path: Path) -> None:
+    ziel = _space(tmp_path)
+    # Das Werkzeug "liste" schreibt seinen Koerper ein Byte je Sekunde, die Kopfzeilen gehen sofort hinaus.
+    server = SERVER_SPACE.replace("mcp.verarbeiten(JSON.parse(roh), (antwort) => {",
+                                  "mcp.verarbeiten(JSON.parse(roh), (antwort) => { const nachricht = JSON.parse(roh);"
+                                  "        if (nachricht.method === 'tools/call') { " + ANTWORT_TROPFT + " }")
+    assert server != SERVER_SPACE
+    (ziel / "src" / "server.js").write_text(server, encoding="utf-8")
+    beginn = time.monotonic()
+    ausgang, gruende = abnahme.space_form_pruefen(ziel, "notizen")
+    assert time.monotonic() - beginn < 45
+    assert ausgang == "rot" and any("20 s" in g and "liste" in g for g in gruende), gruende
+
