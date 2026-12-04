@@ -32,6 +32,8 @@ def _entwurf() -> Dict[str, Any]:
         "run_id": "lauf-42",
         "titel": "Aufgabentafel",
         "erstellt_am": "2026-11-23T10:00:00+00:00",
+        # Eine reine Schnittstelle: ohne diesen Ausschluss baut die App eine Seite (siehe mit_oberflaeche).
+        "kontext": {"nicht_ziele": ["Keine Oberfläche"]},
         "anforderungen": [
             {"id": "REQ-001", "titel": "Aufgabe anlegen", "beschreibung": "Titel und Text.", "prioritaet": "muss"},
             {"id": "REQ-002", "titel": "Aufgabe loeschen", "beschreibung": "", "prioritaet": "soll"},
@@ -441,3 +443,33 @@ def test_test_text_space_prueft_mcp() -> None:
                  "eines lesenden und, falls vorhanden, eines schreibenden Werkzeugs"):
         assert teil in text, teil
     assert "/mcp" not in _space_texte()["TEST"]
+
+
+def _ohne_ausschluss() -> Dict[str, Any]:
+    entwurf = _entwurf()
+    del entwurf["kontext"]
+    return entwurf
+
+
+def test_ohne_ausdruecklichen_ausschluss_baut_die_app_eine_seite() -> None:
+    # Der App-Tester bedient jede App im Browser; ohne Seite waere die erste Fassung sicher rot.
+    for entwurf in (_ohne_ausschluss(), engine_aufgaben.entwurf_aus_satz("Eine App fuer Belege", "k1")):
+        app = list(engine_aufgaben.aufgabendateien(entwurf, ohne_npm=True).values())[-1]["tasks"]
+        assert [a["id"].split("-", 2)[2] for a in app][:2] == ["SERVER", "UI"]
+        assert app[1]["output_files"] == ["public/index.html"] and "GET /" in app[0]["description"]
+
+
+@pytest.mark.parametrize("ziel, seite", [
+    ("Keine Oberfläche", False), ("keine Oberflaeche, nur API", False), ("Kein UI", False),
+    ("Keine HTML-Seite", False), ("Keine Datenbank", True), ("Keine Benutzerverwaltung", True),
+])
+def test_nur_ein_ausdruecklicher_ausschluss_verhindert_die_seite(ziel: str, seite: bool) -> None:
+    entwurf = _ohne_ausschluss()
+    entwurf["kontext"] = {"nicht_ziele": [ziel]}
+    assert engine_aufgaben.mit_oberflaeche(entwurf) is seite
+
+
+def test_genannte_oberflaeche_gewinnt_gegen_den_ausschluss() -> None:
+    entwurf = _entwurf()
+    entwurf["architektur"]["tech_stack"].append({"bereich": "Oberflaeche", "wahl": "HTML"})
+    assert engine_aufgaben.mit_oberflaeche(entwurf) is True

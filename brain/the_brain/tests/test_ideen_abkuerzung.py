@@ -1037,3 +1037,32 @@ def test_nach_der_suche_geht_ein_fester_satz_vor_und_nichts_wird_nachgefragt() -
     abk.merke_suchtreffer({**KONTEXT, "bubble": None}, treffer)   # ohne offene Bubble wird nichts gemerkt
     assert abk._OFFEN == {}
 
+
+
+# ── Bubble per Titel: ohne Liste im Kontext keine falsche Behauptung (03.12.2026) ──
+# Erster echter Bewertungslauf: "Bewerte die Bubble <Titel>" kam ohne bubbles-Liste an und
+# bekam "Ich finde keine Bubble mit dem Titel ...", obwohl die Bubble existierte. Die Klammern
+# im Titel waren nicht der Grund.
+
+def test_titel_mit_klammern_wird_in_der_liste_gefunden() -> None:
+    kontext = {"space": "ideas", "ansicht": "uebersicht", "bubble": None,
+               "bubbles": [{"id": "0a1b2c3d", "title": "Lastenrad (Test)"}, {"id": "1b2c3d4e", "title": "Thema B"}]}
+    treffer = abk.loese("Bewerte die Bubble Lastenrad (Test)", kontext)
+    assert treffer["ereignis"] == "idea.bewerten" and treffer["argumente"] == {"bubble_id": "0a1b2c3d"}
+
+
+@pytest.mark.parametrize("kontext", [
+    {"space": "ideas", "ansicht": "uebersicht"},
+    {"space": "ideas", "bubble": None},
+    {"space": "ideas", "bubble": None, "bubbles": "kaputt"},
+])
+def test_ohne_bubble_liste_behauptet_die_rueckfrage_nicht_es_gebe_die_bubble_nicht(kontext) -> None:
+    treffer = abk.loese("Bewerte die Bubble Lastenrad (Test)", kontext)
+    assert set(treffer) == {"rueckfrage"}
+    assert "finde keine Bubble" not in treffer["rueckfrage"]
+    assert treffer["rueckfrage"] == "Ich sehe gerade keine Liste deiner Bubbles. Öffne die Ideen und sag es dort noch einmal."
+
+
+def test_leere_liste_heisst_wirklich_keine_bubble() -> None:
+    treffer = abk.loese("Bewerte die Bubble Lastenrad (Test)", {"space": "ideas", "bubble": None, "bubbles": []})
+    assert treffer == {"rueckfrage": "Ich finde keine Bubble mit dem Titel „Lastenrad (Test)“."}

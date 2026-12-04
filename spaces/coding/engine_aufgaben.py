@@ -15,6 +15,7 @@ Nichts hier startet die Engine oder ein Modell.
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -53,11 +54,23 @@ APP_EPIC_NAME = "APP Start und Laufpruefung"
 SEITE_DATEI = "public/index.html"
 
 
+_KEINE_OBERFLAECHE = re.compile(r"\bkeine?\s+(?:html-?\s*)?(?:oberfl(?:ä|ae)che|seite|ui)\b", re.IGNORECASE)
+
+
 def mit_oberflaeche(entwurf: Dict[str, Any]) -> bool:
-    """Nennt der Entwurf in ``architektur.tech_stack`` einen Bereich "Oberflaeche", baut die App eine Seite."""
+    """Baut die App eine Seite?
+
+    Ja, wenn der Entwurf in ``architektur.tech_stack`` einen Bereich "Oberflaeche" nennt. Sonst auch, solange
+    er eine Oberflaeche nicht ausdruecklich ausschliesst (``kontext.nicht_ziele``, etwa "Keine Oberflaeche"):
+    der App-Tester bedient jede App im Browser wie ein Nutzer, ohne Seite waere jede Funktion rot und die erste
+    Fassung ginge sicher in die Reparatur."""
     architektur = entwurf.get("architektur") if isinstance(entwurf.get("architektur"), dict) else {}
-    return any(isinstance(w, dict) and str(w.get("bereich") or "").strip().lower() in ("oberfläche", "oberflaeche")
-               for w in architektur.get("tech_stack") or [])
+    if any(isinstance(w, dict) and str(w.get("bereich") or "").strip().lower() in ("oberfläche", "oberflaeche")
+           for w in architektur.get("tech_stack") or []):
+        return True
+    kontext = entwurf.get("kontext") if isinstance(entwurf.get("kontext"), dict) else {}
+    nicht_ziele = kontext.get("nicht_ziele") if isinstance(kontext.get("nicht_ziele"), list) else []
+    return not any(_KEINE_OBERFLAECHE.search(str(z)) for z in nicht_ziele)
 
 # Wie oft eine gescheiterte Pruefung mit ihrer Ausgabe an das Modell zurueckgeht.
 REPARATUREN = 2

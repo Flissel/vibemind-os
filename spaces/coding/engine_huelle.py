@@ -253,6 +253,15 @@ ALT_SATZ = "Der Auftrag stammt aus der Zeit vor der Abnahme; geprüft hat nur di
 SCHLEIFE_AKTIV = ("wartet_auf_sandbox", "in_pruefung", "in_reparatur")  # Woerter aus pruefschleife.py
 SCHLEIFE_GESCHEITERT = "gescheitert"
 SCHLEIFE_NICHT_GEPRUEFT = "nicht_geprueft"
+SCHLEIFE_BESTANDEN = "fertig_zum_testen"
+
+
+def app_test_statt_pruefer(abnahme: Optional[Dict[str, Any]]) -> bool:
+    """Ungeprueft war die Abnahme nur, weil die Aufgabe keinen Pruefer nennt (allgemeine Regeln gruen)? Dann
+    vertritt ein bestandener App-Test den fehlenden Pruefer. Ein ungueltiger oder nicht eingerichteter Pruefer
+    (ebenfalls "fehlt", aber mit Namen) und ein roter Pruefer bleiben, wie sie sind."""
+    return (isinstance(abnahme, dict) and abnahme.get("zustand") == UNGEPRUEFT and not abnahme.get("pruefer")
+            and abnahme.get("pruefer_ausgang") == "fehlt" and abnahme.get("allgemein") == "gruen")
 
 
 def code_nach_reparatur_geaendert(schleife: Dict[str, Any]) -> bool:
@@ -344,6 +353,8 @@ def auffrischen(auftrag: Dict[str, Any]) -> Dict[str, Any]:
         elif schleife_zustand == SCHLEIFE_NICHT_GEPRUEFT and zustand == FERTIG \
                 and code_nach_reparatur_geaendert(schleife):
             zustand = UNGEPRUEFT
+        elif schleife_zustand == SCHLEIFE_BESTANDEN and zustand == UNGEPRUEFT and app_test_statt_pruefer(abnahme):
+            zustand = FERTIG
 
     auftrag["zustand"] = zustand
     auftrag["stufe"] = next((name for name in STUFEN if stufen[name] != FERTIG), STUFEN[-1])

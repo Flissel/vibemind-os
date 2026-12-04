@@ -3491,6 +3491,48 @@ def _ziel_bubble(kontext: Any) -> str:
     return kennung if isinstance(kennung, str) else ""
 
 
+def _titel_aus_argument(argument: Any) -> str:
+    """Bubble-Titel aus dem ausgefuehrten Argument (dict, JSON-Text oder blanker Text), sonst ''."""
+    if isinstance(argument, str):
+        text = argument.strip()
+        if text.startswith("{"):
+            try:
+                argument = json.loads(text)
+            except ValueError:
+                return ""
+        else:
+            argument = text
+    if isinstance(argument, dict):
+        argument = argument.get("title")
+    if not isinstance(argument, str):
+        return ""
+    titel = argument.strip()
+    if not titel or len(titel) > 200 or "\n" in titel or "\r" in titel:
+        return ""
+    return titel
+
+
+def _bubble_angelegt(hop, exec_result) -> Optional[Dict[str, Any]]:
+    """Fester Satz fuer ein bestaetigtes ``bubble_create`` aus dem Planer-Plan, sonst ``None``.
+
+    Aufnahme G (04.12.2026): Die Bubble war angelegt und der Pruefer meldete VERIFIED, die
+    Synthese schrieb trotzdem "Ich kann nicht bestaetigen ...". Nur wenn der Lauf gelang und
+    der Pruefer ausdruecklich ``verified: True`` meldet; sonst bleibt es bei der Synthese.
+    """
+    from core.plan_schema import contract_pass_from
+
+    if not exec_result.get("ok") or exec_result.get("pending"):
+        return None
+    schritt = (exec_result.get("executed") or {}).get(hop.step_id)
+    if not isinstance(schritt, dict) or not schritt.get("ok"):
+        return None
+    if contract_pass_from(True, schritt.get("validator_verdict")) is not True:
+        return None
+    titel = _titel_aus_argument(schritt.get("rendered_arg"))
+    text = f"Bubble „{titel}“ angelegt." if titel else "Die Bubble ist angelegt."
+    return {"final_text": text, "space": "bubbles"}
+
+
 def _feste_antwort(plan, exec_result, ideen_fest: bool, vorgabe: str, kontext: Any) -> Optional[Dict[str, Any]]:
     """Antwortfelder fuer einen festen Ein-Schritt-Plan, oder ``None`` (dann Synthese wie bisher).
 
@@ -3526,6 +3568,10 @@ def _feste_antwort(plan, exec_result, ideen_fest: bool, vorgabe: str, kontext: A
         alt = (str(getattr(plan, "plan_id", "")).startswith("shortcut_")
                and capability in ("aenderung_zurueck", "bubble_list", "bubble_create"))
         if not ideen_fest and not alt:
+            if capability == "bubble_create":
+                angelegt = _bubble_angelegt(hops[0], exec_result)
+                if angelegt is not None:
+                    return angelegt
             return _planer_fehler_ideen(hops, exec_result)
         if alt and capability == "bubble_create":
             # Lauf 7: nach dem Anlegen kam keine Antwort. Der Satz nennt den Titel aus dem Satz.

@@ -212,6 +212,7 @@ ul, ol { list-style: none; margin: 0; padding: 0; }
 .funktionen > li:first-child { border-top: 0; }
 .funktionen > li[data-ok="false"] > .pruefzeile { color: var(--fehler); }
 .funktionen > li[data-ok="true"] > .pruefzeile { color: #d8b4fe; }
+.funktionen > li[data-ok="offen"] > .pruefzeile { color: var(--leise); }
 .pruefbild, .pruefliste { margin: 4px 0 0 16px; font-size: 13px; color: var(--leise); }
 .pruefbild summary, .pruefliste summary { cursor: pointer; }
 .pruefbild img { display: block; max-width: 100%; margin-top: 6px; border: 1px solid var(--rand); border-radius: 10px; }

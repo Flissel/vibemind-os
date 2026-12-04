@@ -129,12 +129,17 @@
     if (!Array.isArray(s.schritte)) schritte = '<div class="etg-klein">Schritte vom Bereich nicht gemeldet</div>';
     else if (!s.schritte.length) schritte = '<div class="etg-klein">keine Schritte</div>';
     else {
-      const liste = s.schritte.filter(x => x && typeof x === 'object');
+      // "aufrufe" (core/bereichs_spur.mirofish_schritte) ist kein Schritt, sondern eine Zahl:
+      // ohne Haken sah er wie eine unfertige Rolle aus. Er steht als Hinweis unter der Tabelle.
+      const alle = s.schritte.filter(x => x && typeof x === 'object');
+      const info = x => x.art === 'aufrufe' && x.ok == null;
+      const liste = alle.filter(x => !info(x));
       const rot = liste.findIndex(x => x.ok === false);
-      schritte = '<table class="etg-spur-schritte">' + liste.map((x, i) => '<tr' + (i === rot ? ' class="etg-rot"' : '') + '><td class="r">' +
+      schritte = (liste.length ? '<table class="etg-spur-schritte">' + liste.map((x, i) => '<tr' + (i === rot ? ' class="etg-rot"' : '') + '><td class="r">' +
         esc(x.nr) + '</td><td>' + esc(x.art) + '</td><td>' + (x.ok === true ? '✓' : x.ok === false ? '✗' : '') + '</td><td class="r">' +
         (typeof x.dauer_ms === 'number' ? esc(L.dauerText(x.dauer_ms)) : '') + '</td><td>' +
-        (x.meldung ? '„' + esc(x.meldung) + '“' : '') + '</td></tr>').join('') + '</table>' +
+        (x.meldung ? '„' + esc(x.meldung) + '“' : '') + '</td></tr>').join('') + '</table>' : '') +
+        alle.filter(x => info(x) && x.meldung).map(x => '<div class="etg-klein">' + esc(x.meldung) + '</div>').join('') +
         (typeof s.schritte_gesamt === 'number' && s.schritte_gesamt > s.schritte.length
           ? '<div class="etg-klein">die ersten ' + s.schritte.length + ' von ' + s.schritte_gesamt + ' Schritten</div>' : '');
     }

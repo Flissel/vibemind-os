@@ -30,6 +30,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from spaces.coding.space_form import KENNUNG_STRENG, MARKE_STRENG
+from spaces.coding import prozess as prozesse
 
 _log = logging.getLogger(__name__)
 
@@ -227,7 +228,7 @@ def _loeschen(pfad: Path) -> None:
 
 
 def hochladen(ziel: Path, kennung: str, marke: str, auftrag_id: str,
-              ausfuehren: Callable[..., Any] = subprocess.run) -> str:
+              ausfuehren: Callable[..., Any] = prozesse.run) -> str:
     """Setzt den Stand von ``ziel`` als Commit mit Marke ins Repository; liefert die Commit-Kennung."""
     _pruefen(kennung, marke)
     url, org, token = einstellung()
