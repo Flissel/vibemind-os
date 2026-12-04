@@ -611,3 +611,38 @@ def test_echtes_rot_bleibt_rot_auch_neben_nicht_gepruefen(fakes: Callable[..., F
     r = pruefschleife.ausfuehren(ID, GRUENES_URTEIL, **f)
     assert r["zustand"] == "gescheitert" and len(f.reparaturen) == 3
     assert "Loeschen" in f.gemeldet[0]["offen"] and "Nicht geprüft: CSV-Download" in f.gemeldet[0]["offen"]
+
+
+def _abnahme_setzen(urteil: Dict[str, Any]) -> None:
+    roh = json.loads((pipeline.auftragsordner() / f"{ID}.json").read_text(encoding="utf-8"))
+    roh["abnahme"] = urteil
+    (pipeline.auftragsordner() / f"{ID}.json").write_text(json.dumps(roh), encoding="utf-8")
+
+
+OHNE_PRUEFER = abnahme.urteil([], "fehlt", ["Für diese Aufgabe ist kein Prüfer genannt"], None)
+
+
+def test_bestandener_app_test_vertritt_den_fehlenden_pruefer() -> None:
+    _abnahme_setzen(OHNE_PRUEFER)
+    assert pipeline.stand(ID)["zustand"] == pipeline.UNGEPRUEFT          # ohne App-Test: ungeprueft
+    pipeline.pruefung_eintragen(ID, {"zustand": "fertig_zum_testen", "runde": 2, "runden": [], "code_geaendert": True,
+                                     "satz": "Der App-Test ist bestanden nach 1 Reparatur(en)."})
+    sicht = pipeline.stand(ID)
+    assert sicht["zustand"] == pipeline.FERTIG and sicht["abnahme"]["zustand"] == pipeline.UNGEPRUEFT
+
+
+@pytest.mark.parametrize("urteil", [
+    abnahme.urteil([], "fehlt", ["Der Prüfer „x“ ist genannt, aber im Dienst ist kein Prüfskript eingerichtet"], "x"),
+    abnahme.urteil(["Datei fehlt"], "fehlt", ["Für diese Aufgabe ist kein Prüfer genannt"], None)])
+def test_app_test_ersetzt_keinen_genannten_pruefer_und_keine_rote_regel(urteil: Dict[str, Any]) -> None:
+    _abnahme_setzen(urteil)
+    vorher = pipeline.stand(ID)["zustand"]
+    pipeline.pruefung_eintragen(ID, {"zustand": "fertig_zum_testen", "runde": 1, "runden": [], "satz": "ok"})
+    assert pipeline.stand(ID)["zustand"] == vorher != pipeline.FERTIG
+
+
+@pytest.mark.parametrize("pz", ["nicht_geprueft", "gescheitert", "in_pruefung"])
+def test_ohne_bestandenen_app_test_bleibt_es_ungeprueft(pz: str) -> None:
+    _abnahme_setzen(OHNE_PRUEFER)
+    pipeline.pruefung_eintragen(ID, {"zustand": pz, "runde": 1, "runden": [], "satz": "Satz"})
+    assert pipeline.stand(ID)["zustand"] != pipeline.FERTIG
