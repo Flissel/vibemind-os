@@ -1,0 +1,113 @@
+"""Tests fuer einrichten.py mit Speicher im Gedaechtnis und nachgestellter Supabase-Anmeldung."""
+from __future__ import annotations
+
+import pytest
+
+from spaces.zugang import einrichten, schluessel
+from spaces.zugang.tests.hilfen import FalscheAuth, Schluesselpaar, SpeicherImGedaechtnis
+
+ADRESSE = "https://zugang.example.invalid"
+KENNUNG = "77777777-7777-4777-8777-777777777777"
+
+
+@pytest.fixture()
+def teile():
+    return SpeicherImGedaechtnis(), FalscheAuth(Schluesselpaar())
+
+
+def lauf(teile, *argv) -> tuple[int, list[str]]:
+    speicher, auth = teile
+    zeilen: list[str] = []
+    return einrichten.ausfuehren(list(argv), speicher, auth, ADRESSE, zeilen.append), zeilen
+
+
+ORG = ("organisation", "--kurzname", "acme", "--name", "Acme", "--bereiche", "ideas, sales", "--admin-mail")
+
+
+def test_organisation_mit_neuem_admin(teile):
+    speicher, auth = teile
+    code, zeilen = lauf(teile, *ORG, " Ada@Example.invalid ")
+    assert code == 0
+    org = speicher.organisation("acme")
+    konto = auth.konten["ada@example.invalid"]
+    assert speicher.regel(org.id, "organization", org.id).bereiche == {"ideas", "sales"}
+    assert speicher.mitglied(org.id, konto).admin is True
+    link = zeilen[-1]
+    assert link.startswith(ADRESSE + "/einladung#")
+    assert speicher.einladung_nach_hash(schluessel.hash_von(link.split("#")[1])).konto_kennung == konto
+    assert sum(link.split("#")[1] in z for z in zeilen) == 1
+
+
+def test_organisation_mit_vorhandenem_konto_ohne_einladung(teile):
+    speicher, auth = teile
+    code, zeilen = lauf(teile, *ORG, "ada@example.invalid", "--admin-konto", KENNUNG)
+    assert code == 0 and zeilen == ["Organisation acme angelegt."]
+    assert speicher.mitglied(speicher.organisation("acme").id, KENNUNG).admin is True
+    assert auth.rufe == []                       # kein Konto angelegt, kein Passwort angefasst
+
+
+def test_zweiter_lauf_bricht_ab_und_aendert_nichts(teile):
+    speicher, auth = teile
+    lauf(teile, *ORG, "ada@example.invalid")
+    rufe = list(auth.rufe)
+    code, zeilen = lauf(teile, *ORG, "bea@example.invalid")
+    assert code == 1 and "nichts geaendert" in zeilen[0]
+    assert auth.rufe == rufe and len(speicher.organisationen()) == 1
+
+
+def test_vorhandene_adresse_ohne_konto_kennung_bricht_ab(teile):
+    speicher, auth = teile
+    auth.konto("ada@example.invalid", "irgendein-passwort")
+    code, zeilen = lauf(teile, *ORG, "ada@example.invalid")
+    assert code == 1 and "--admin-konto" in zeilen[0]
+    assert speicher.organisationen() == []
+
+
+@pytest.mark.parametrize("argv", [
+    ("organisation", "--kurzname", "Acme GmbH", "--name", "x", "--admin-mail", "a@example.invalid"),
+    ("organisation", "--kurzname", "acme", "--name", "x", "--bereiche", "ideas,Sales", "--admin-mail", "a@example.invalid"),
+    ("organisation", "--kurzname", "acme", "--name", "x", "--admin-mail", "kein-at"),
+    ("organisation", "--kurzname", "acme", "--name", "  ", "--admin-mail", "a@example.invalid"),
+    ("organisation", "--kurzname", "acme", "--name", "x", "--admin-mail", "a@example.invalid", "--admin-konto", "x"),
+])
+def test_ungueltige_eingabe_bricht_vor_jedem_schreiben_ab(teile, argv):
+    speicher, auth = teile
+    code, _ = lauf(teile, *argv)
+    assert code == 1 and speicher.organisationen() == [] and auth.rufe == []
+
+
+def test_scheitert_das_konto_bleibt_keine_organisation(teile):
+    speicher, auth = teile
+    auth.weg = True
+    with pytest.raises(Exception):
+        lauf(teile, *ORG, "ada@example.invalid")
+    assert speicher.organisationen() == []
+
+
+def test_scheitert_das_speichern_wird_aufgeraeumt(teile, monkeypatch):
+    speicher, auth = teile
+
+    def kaputt(*a, **k):
+        raise RuntimeError("Datenbank weg")
+
+    monkeypatch.setattr(speicher, "einladung_anlegen", kaputt)
+    with pytest.raises(RuntimeError):
+        lauf(teile, *ORG, "ada@example.invalid")
+    assert speicher.organisationen() == [] and auth.konten == {}
+
+
+def test_mitglied_anhaengen_und_admin_wieder_einsetzen(teile):
+    speicher, _ = teile
+    lauf(teile, *ORG, "ada@example.invalid")
+    org = speicher.organisation("acme")
+    an = ("mitglied-anhaengen", "--kurzname", "acme", "--konto-kennung", KENNUNG, "--mail", "bea@example.invalid")
+    assert lauf(teile, *an) == (0, ["Konto angehaengt."])
+    assert speicher.mitglied(org.id, KENNUNG).admin is False
+    assert lauf(teile, *an)[0] == 1                                   # schon Mitglied, ohne --admin nichts zu tun
+    speicher.regel_setzen(org.id, "member", KENNUNG, True, ["sales"], "Pause")
+    assert lauf(teile, *an, "--admin")[0] == 0
+    assert speicher.mitglied(org.id, KENNUNG).admin is True
+    regel = speicher.regel(org.id, "member", KENNUNG)
+    assert regel.gesperrt is False and regel.bereiche == {"sales"}
+    assert lauf(teile, "mitglied-anhaengen", "--kurzname", "gibtsnicht", "--konto-kennung", KENNUNG,
+                "--mail", "bea@example.invalid")[0] == 1

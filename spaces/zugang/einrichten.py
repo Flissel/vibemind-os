@@ -1,0 +1,157 @@
+"""Befehle des Betreibers: erste Organisation mit Admin anlegen, vorhandenes Konto anhaengen.
+
+    python -m spaces.zugang.einrichten organisation --kurzname <k> --name <n> --bereiche a,b \
+        --admin-mail <mail> [--admin-konto <konto-kennung>]
+    python -m spaces.zugang.einrichten mitglied-anhaengen --kurzname <k> --konto-kennung <uuid> \
+        --mail <mail> [--admin]
+
+Ohne --admin-konto entsteht ein neues Konto, und der Befehl gibt den Einladungs-Link aus (einmal,
+48 Stunden). Ein vorhandenes Konto wird nur hier angehaengt, nie ueber die Verwaltungsseite: Wer
+hier die Konto-Kennung nennt, hat Zugriff auf die Datenbank und weiss, wessen Konto es ist.
+"""
+from __future__ import annotations
+
+import argparse
+import re
+import sys
+import time
+from typing import Callable, Sequence
+
+from spaces.zugang import schluessel as schluessel_form
+from spaces.zugang.regeln import bereich_gueltig
+from spaces.zugang.speicher import Speicher
+from spaces.zugang.supabase_auth import KontoGibtEsSchon, SupabaseAuth
+
+_KURZNAME = re.compile(r"[a-z][a-z0-9-]{1,62}")
+_KENNUNG = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+_MAIL = re.compile(r"[^\s@]{1,64}@[^\s@]{1,255}")
+EINLADUNG_GILT_SEKUNDEN = 48 * 3600
+
+
+class Abbruch(Exception):
+    """Der Befehl aendert nichts und sagt, warum."""
+
+
+def _pruefen(kurzname: str, mail: str, bereiche: Sequence[str] = (), konto: str | None = None) -> None:
+    if not _KURZNAME.fullmatch(kurzname or ""):
+        raise Abbruch("Ungueltiger Kurzname (klein, Buchstaben, Ziffern, Bindestrich, 2 bis 63 Zeichen)")
+    if not _MAIL.fullmatch(mail or ""):
+        raise Abbruch("Das ist keine Mail-Adresse")
+    for bereich in bereiche:
+        if not bereich_gueltig(bereich):
+            raise Abbruch(f"Ungueltige Bereichs-Kennung: {bereich}")
+    if konto is not None and not _KENNUNG.fullmatch(konto):
+        raise Abbruch("Das ist keine Konto-Kennung")
+
+
+def organisation_einrichten(speicher: Speicher, auth: SupabaseAuth, oeffentliche_adresse: str, kurzname: str,
+                            name: str, bereiche: Sequence[str], admin_mail: str,
+                            admin_konto: str | None = None, uhr: Callable[[], float] = time.time) -> str | None:
+    """Legt Organisation, ihre Regel und den ersten Admin an. Liefert den Einladungs-Link oder None."""
+    admin_mail = admin_mail.strip().lower()
+    _pruefen(kurzname, admin_mail, bereiche, admin_konto)
+    if not name.strip():
+        raise Abbruch("Der Name fehlt")
+    if speicher.organisation(kurzname) is not None:
+        raise Abbruch("Diesen Kurznamen gibt es schon")
+    neu_angelegt = admin_konto is None
+    if neu_angelegt:
+        try:
+            konto = auth.konto_anlegen(admin_mail)
+        except KontoGibtEsSchon:
+            raise Abbruch("Zu dieser Adresse gibt es schon ein Konto. Mit --admin-konto <kennung> anhaengen.") from None
+    else:
+        konto = admin_konto  # type: ignore[assignment]
+    org = None
+    try:
+        org = speicher.organisation_anlegen(kurzname, name.strip())
+        speicher.regel_setzen(org.id, "organization", org.id, None, sorted(set(bereiche)), "")
+        speicher.mitglied_anlegen(org.id, konto, admin_mail, True)
+        if not neu_angelegt:
+            return None
+        wert, hash_wert = schluessel_form.einladung_erzeugen()
+        jetzt = uhr()
+        speicher.einladung_anlegen(org.id, konto, hash_wert, jetzt + EINLADUNG_GILT_SEKUNDEN, jetzt)
+        return f"{oeffentliche_adresse}/einladung#{wert}"
+    except Exception:
+        if org is not None:
+            speicher.organisation_loeschen(org.id)
+        if neu_angelegt:
+            auth.konto_loeschen(konto)
+        raise
+
+
+def mitglied_anhaengen(speicher: Speicher, kurzname: str, konto_kennung: str, mail: str, admin: bool) -> str:
+    """Haengt ein vorhandenes Konto an oder setzt einen Admin wieder ein. Liefert, was geschah."""
+    mail = mail.strip().lower()
+    _pruefen(kurzname, mail, konto=konto_kennung)
+    org = speicher.organisation(kurzname)
+    if org is None:
+        raise Abbruch("Diese Organisation gibt es nicht")
+    vorhanden = speicher.mitglied(org.id, konto_kennung)
+    if vorhanden is None:
+        speicher.mitglied_anlegen(org.id, konto_kennung, mail, admin)
+        return "angehaengt"
+    if not admin:
+        raise Abbruch("Dieses Konto ist schon Mitglied")
+    speicher.mitglied_admin_setzen(org.id, konto_kennung, True)
+    regel = speicher.regel(org.id, "member", konto_kennung)
+    speicher.regel_setzen(org.id, "member", konto_kennung, False,
+                          sorted(regel.bereiche) if regel.bereiche is not None else None, regel.meldung)
+    return "als Admin eingesetzt und entsperrt"
+
+
+def _argumente(argv: Sequence[str]) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(prog="python -m spaces.zugang.einrichten")
+    befehle = parser.add_subparsers(dest="befehl", required=True)
+    o = befehle.add_parser("organisation")
+    o.add_argument("--kurzname", required=True)
+    o.add_argument("--name", required=True)
+    o.add_argument("--bereiche", default="")
+    o.add_argument("--admin-mail", required=True)
+    o.add_argument("--admin-konto")
+    m = befehle.add_parser("mitglied-anhaengen")
+    m.add_argument("--kurzname", required=True)
+    m.add_argument("--konto-kennung", required=True)
+    m.add_argument("--mail", required=True)
+    m.add_argument("--admin", action="store_true")
+    return parser.parse_args(argv)
+
+
+def ausfuehren(argv: Sequence[str], speicher: Speicher, auth: SupabaseAuth, oeffentliche_adresse: str,
+               aus: Callable[[str], None] = print) -> int:
+    a = _argumente(argv)
+    try:
+        if a.befehl == "organisation":
+            bereiche = [b.strip() for b in a.bereiche.split(",") if b.strip()]
+            link = organisation_einrichten(speicher, auth, oeffentliche_adresse, a.kurzname, a.name, bereiche,
+                                           a.admin_mail, a.admin_konto)
+            aus(f"Organisation {a.kurzname} angelegt.")
+            if link is not None:
+                aus("Einladung fuer den ersten Admin (gilt einmal und 48 Stunden):")
+                aus(link)
+        else:
+            aus("Konto " + mitglied_anhaengen(speicher, a.kurzname, a.konto_kennung, a.mail, a.admin) + ".")
+    except Abbruch as grund:
+        aus(f"Abgebrochen, nichts geaendert: {grund}")
+        return 1
+    return 0
+
+
+def main() -> int:
+    import os
+
+    import httpx
+    from psycopg_pool import ConnectionPool
+
+    from spaces.zugang.einstellungen import Einstellungen
+    from spaces.zugang.speicher import PgSpeicher
+
+    einstellungen = Einstellungen.aus_umgebung(os.environ)
+    with ConnectionPool(einstellungen.dsn, min_size=1, max_size=1, open=True) as pool, httpx.Client() as client:
+        auth = SupabaseAuth(einstellungen.supabase_url, einstellungen.supabase_schluessel, client)
+        return ausfuehren(sys.argv[1:], PgSpeicher(pool), auth, einstellungen.oeffentliche_adresse)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
