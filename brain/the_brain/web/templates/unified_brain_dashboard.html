@@ -2773,6 +2773,11 @@ async function _mh_replayPlan(planId) {
                 validator: hr.validator_verdict, kg_hits: hr.kg_hits,
                 bridges: hr.bridges});
         });
+        // Die Synthese gehoert zu diesem Plan. Ohne eigene bleibt keine fremde stehen
+        // (04.12.2026: unter der Schrittkarte stand die Antwort des vorigen Satzes).
+        const synth = typeof snap.final_text === 'string' ? snap.final_text : '';
+        document.getElementById('finalSynthBox').style.display = synth ? 'block' : 'none';
+        document.getElementById('finalSynthText').textContent = synth || '--';
     } catch (err) { console.error(err); }
 }
 
