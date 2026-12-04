@@ -247,6 +247,7 @@ async function holen(pfad) {
 
 async function laden() {
   try {
+    if (await pruefeDienst()) return;   // die Seite laedt gerade neu
     const liste = await holen("/api/liste");
     if (liste.ok) zeigeListe(liste.daten);
     const frage = gewaehlt ? `?auftrag=${encodeURIComponent(gewaehlt)}` : "";
@@ -561,13 +562,88 @@ function alsChat(p, auftrag) {
 // Zufall dieses Dienststarts; der Dienst setzt ihn in die Seite und prueft ihn bei jedem Seiten-POST.
 const SEITEN_ZUFALL = document.querySelector('meta[name="vm-seite"]')?.content || "";
 
+// ── Neue Fassung des Dienstes oder der Seite: selbst neu laden ──
+// /api/dienst nennt die Kennung des Dienststarts und den Stand der Seitendateien. Aendert sich einer, ist diese
+// Seite veraltet (nach einem Neustart nimmt der Dienst ihre Klicks nicht mehr an). Sie laedt sich dann neu, aber
+// nie mitten in einer Bestaetigung, waehrend jemand tippt oder ein Klick noch unterwegs ist.
+let dienstStand = null;
+let neuLadenOffen = false;
+let klicksUnterwegs = 0;
+const SATZ_VERALTET = "Der Dienst wurde neu gestartet; diese Seite ist veraltet und lädt gleich neu. Bitte danach noch einmal klicken.";
+const SATZ_NEU_LADEN = "Es gibt eine neue Fassung dieser Seite. Sie lädt neu, sobald du fertig bist.";
+
+function seiteHinweis(satz) {
+  const zeile = document.getElementById("seite-hinweis");
+  if (!zeile) return;
+  zeile.textContent = satz || "";
+  zeile.hidden = !satz;
+}
+
+function tipptGerade() {
+  const fokus = document.activeElement;
+  if (!fokus || fokus === document.body) return false;
+  return fokus.isContentEditable || ["INPUT", "TEXTAREA", "SELECT", "VM-CHAT"].includes(fokus.tagName);
+}
+
+function darfNeuLaden() {
+  const frage = document.getElementById("frage");
+  return !(frage && frage.open) && klicksUnterwegs === 0 && !tipptGerade();
+}
+
+/** true, wenn die Seite jetzt neu laedt (dann nichts weiter tun). */
+async function pruefeDienst() {
+  try {
+    const antwort = await holen("/api/dienst");
+    if (antwort.ok && antwort.daten && typeof antwort.daten.start === "string") {
+      const jetzt = antwort.daten.start + ":" + (antwort.daten.seite || "");
+      if (dienstStand === null) dienstStand = jetzt;
+      else if (jetzt !== dienstStand) neuLadenOffen = true;
+    }
+  } catch (fehler) {
+    // Ein alter Dienst kennt /api/dienst nicht; die Verbindungszeile von laden() sagt, wenn er ganz fehlt.
+  }
+  if (!neuLadenOffen) return false;
+  if (darfNeuLaden()) {
+    location.reload();
+    return true;
+  }
+  seiteHinweis(SATZ_NEU_LADEN);
+  return false;
+}
+
+/**
+ * POST der Seite. Wirft nie: kommt der Klick nicht an oder wird er abgelehnt, steht in daten.satz ein Satz
+ * fuer den Menschen (nichts verschwindet still). Eine Ablehnung als fremde Seite heisst: die Seite ist veraltet.
+ */
 async function sendeSeite(pfad, daten) {
-  const antwort = await fetch(pfad, {
-    method: "POST", cache: "no-store",
-    headers: { "Content-Type": "application/json", "X-Vibemind-Seite": SEITEN_ZUFALL },
-    body: JSON.stringify(daten),
-  });
-  return { ok: antwort.ok, daten: await antwort.json() };
+  klicksUnterwegs += 1;
+  try {
+    const antwort = await fetch(pfad, {
+      method: "POST", cache: "no-store",
+      headers: { "Content-Type": "application/json", "X-Vibemind-Seite": SEITEN_ZUFALL },
+      body: JSON.stringify(daten),
+    });
+    let inhalt = null;
+    try {
+      inhalt = await antwort.json();
+    } catch (fehler) {
+      inhalt = null;
+    }
+    if (!inhalt || typeof inhalt !== "object" || Array.isArray(inhalt)) inhalt = {};
+    if (!antwort.ok && antwort.status === 403 && inhalt.error === "nur_von_der_eigenen_seite") {
+      neuLadenOffen = true;
+      inhalt.satz = SATZ_VERALTET;
+      seiteHinweis(SATZ_VERALTET);
+    }
+    if (!antwort.ok && !(typeof inhalt.satz === "string" && inhalt.satz)) {
+      inhalt.satz = "Der Dienst hat den Klick abgelehnt (Status " + antwort.status + ").";
+    }
+    return { ok: antwort.ok, status: antwort.status, daten: inhalt };
+  } catch (fehler) {
+    return { ok: false, status: 0, daten: { satz: "Der Klick ist nicht angekommen: der Dienst antwortet nicht." } };
+  } finally {
+    klicksUnterwegs -= 1;
+  }
 }
 
 async function ladeVerlauf(auftrag) {
@@ -881,7 +957,12 @@ async function customSenden(pfad, daten) {
  */
 function fragen(frage) {
   const dialog = document.getElementById("frage");
-  if (!dialog || typeof dialog.showModal !== "function" || dialog.open) return Promise.resolve(false);
+  if (!dialog || typeof dialog.showModal !== "function") {
+    // Ohne Bestaetigung kein Klick, aber sichtbar: nie still nichts tun.
+    seiteHinweis("Die Bestätigung lässt sich hier nicht anzeigen. Bitte die Seite neu laden.");
+    return Promise.resolve(false);
+  }
+  if (dialog.open) return Promise.resolve(false);   // eine Frage ist schon offen und sichtbar
   document.getElementById("frage-titel").textContent = frage.titel || "";
   const inhalt = document.getElementById("frage-inhalt");
   inhalt.replaceChildren();
