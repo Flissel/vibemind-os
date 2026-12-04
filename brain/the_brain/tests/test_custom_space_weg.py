@@ -108,6 +108,39 @@ def test_kein_plan_erreicht_einen_custom_space(pe, netz_waechter, datei, herkunf
     assert ergebnis["ok"] is False and fehler == cs.NUR_FESTER_WEG and netz_waechter.anfragen == []
 
 
+@pytest.mark.parametrize("schritt", [
+    # Seit Stufe 6 nennen openfang:space-* den Agenten und mcp_custom_* die Werkzeuge eines Custom Space.
+    {"capability": "irgendwas", "execution_target": "openfang:space-belege_kosten"},
+    {"capability": "irgendwas", "execution_target": " OpenFang:Space-gibtsnicht "},
+    {"capability": "mcp_custom_belege_kosten_liste"},
+    {"capability": "irgendwas", "execution_target": "mcp:space-belege_kosten:openfang:mcp_custom_belege_kosten_liste"},
+    {"capability": "irgendwas", "execution_target": "mcp:brain-desktop:openfang:MCP_CUSTOM_x_y"},
+])
+@pytest.mark.parametrize("herkunft", [None, "getippt"])
+def test_kein_plan_erreicht_agent_oder_werkzeug_eines_custom_space(pe, netz_waechter, datei, monkeypatch,  # noqa: F811
+                                                                    herkunft, schritt):
+    monkeypatch.setattr(PlanExecutor, "_capture_kg_hits", lambda *a, **k: [])
+    plan = Plan("plan_abcdef12", "erfundener Satz", "", [HopSpec("s1", "x", **schritt)])
+    ergebnis = pe.execute(plan, eingabe_herkunft=herkunft)
+    s = ergebnis["executed"]["s1"]
+    fehler = s.get("error") if isinstance(s, dict) else s.error
+    assert ergebnis["ok"] is False and fehler == cs.NUR_FESTER_WEG and netz_waechter.anfragen == []
+
+
+@pytest.mark.parametrize("ziel", ["openfang:space-belege_kosten",
+                                  "mcp:space-belege_kosten:openfang:mcp_custom_belege_kosten_liste"])
+def test_ein_register_ziel_auf_agent_oder_werkzeug_eines_custom_space_wird_abgelehnt(
+        pe, netz_waechter, datei, monkeypatch, ziel):  # noqa: F811
+    monkeypatch.setattr(PlanExecutor, "_capture_kg_hits", lambda *a, **k: [])
+    pe.capability_router = SimpleNamespace(get_capability=lambda name: (
+        {"execution_target": ziel} if name == "erfundene_faehigkeit" else None))
+    plan = Plan("plan_abcdef12", "s", "", [HopSpec("s1", "x", capability="erfundene_faehigkeit", arg_template="{}")])
+    ergebnis = pe.execute(plan, eingabe_herkunft="getippt")
+    s = ergebnis["executed"]["s1"]
+    fehler = s.get("error") if isinstance(s, dict) else s.error
+    assert ergebnis["ok"] is False and fehler == cs.NUR_FESTER_WEG and netz_waechter.anfragen == []
+
+
 def test_die_zielart_custom_gibt_es_nicht_mehr(datei):  # noqa: F811
     """Der Ausfuehrer der Stufe 5 ist weg: auch wer ihn selbst baut (Hintergrundschleife, Register),
     bekommt keinen."""

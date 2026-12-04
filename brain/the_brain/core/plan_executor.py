@@ -481,6 +481,18 @@ def _auftragsweg(plan_ctx: Optional[Dict[str, Any]]) -> bool:
     return _auftraege_an() and bool((plan_ctx or {}).get("antwortkanal"))
 
 
+def _nennt_custom_agent_oder_werkzeug(*texte: Any) -> bool:
+    """Nennt ein Name oder Ziel den Agenten (``openfang:space-*``) oder ein Werkzeug (``mcp_custom_*``)
+    eines Custom Space? Gross/klein und Leerraum am Rand zaehlen nicht. Wirft nie."""
+    for text in texte:
+        if not isinstance(text, str):
+            continue
+        klein = text.strip().lower()
+        if klein.startswith("openfang:space-") or "mcp_custom_" in klein:
+            return True
+    return False
+
+
 class PlanExecutor:
     def __init__(
         self,
@@ -910,13 +922,18 @@ class PlanExecutor:
         den Space nur ueber Weiche und Agent (core/custom_space_ziel.ablauf). Auch ein unbekannter Name,
         der mit "custom." beginnt, bekommt dieselbe Ablehnung: sonst liesse sich an der Fehlermeldung
         ablesen, welche Custom Spaces es gibt.
+
+        Seit Stufe 6 nennen ``openfang:space-*`` den Agenten und ``mcp_custom_*`` die Werkzeuge eines
+        Custom Space: auch solche Schritte enden hier (doppelte Absicherung; der Agent hat sonst keinen
+        Weg ausser ueber custom_space_ziel.ablauf).
         """
         try:
             from . import custom_spaces as _cs
 
             ziel_text = hop.execution_target if isinstance(hop.execution_target, str) else ""
             if (_cs.faehigkeit(hop.capability) is None and not ziel_text.startswith(_cs.ZIEL_ART + ":")
-                    and not _cs.sieht_aus_wie_custom(hop.capability)):
+                    and not _cs.sieht_aus_wie_custom(hop.capability)
+                    and not _nennt_custom_agent_oder_werkzeug(hop.capability, ziel_text)):
                 return None
         except Exception:  # noqa: BLE001 - ein Fehler hier darf keinen anderen Schritt stoeren
             return None
@@ -1856,8 +1873,10 @@ class PlanExecutor:
                     )
 
         # Ein custom:-Ziel, das erst hier entsteht (aus dem Register der Faehigkeiten oder aus dem
-        # Verzeichnis), ist nie der feste Weg: _custom_schritt oben haette den Schritt erkannt.
-        if isinstance(target, str) and target.split(":", 1)[0].strip().lower() == "custom":
+        # Verzeichnis), ist nie der feste Weg: _custom_schritt oben haette den Schritt erkannt. Dasselbe
+        # gilt fuer ein Ziel auf Agent (openfang:space-*) oder Werkzeug (mcp_custom_*) eines Custom Space.
+        if isinstance(target, str) and (target.split(":", 1)[0].strip().lower() == "custom"
+                                        or _nennt_custom_agent_oder_werkzeug(target)):
             from . import custom_spaces as _cs_spaet
             return HopResult(
                 step_id=hop.step_id, ok=False, error=_cs_spaet.NUR_FESTER_WEG,
