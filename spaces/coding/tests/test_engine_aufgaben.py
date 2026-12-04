@@ -473,3 +473,9 @@ def test_genannte_oberflaeche_gewinnt_gegen_den_ausschluss() -> None:
     entwurf = _entwurf()
     entwurf["architektur"]["tech_stack"].append({"bereich": "Oberflaeche", "wahl": "HTML"})
     assert engine_aufgaben.mit_oberflaeche(entwurf) is True
+
+
+def test_server_listet_seine_wege_unter_api() -> None:
+    # Der App-Tester findet so jeden Weg, auch wenn der Server ihn nach Pfadstuecken prueft.
+    for form in (None, "space"):
+        assert "GET /api antwortet 200 mit {\"wege\"" in _space_texte(form=form)["SERVER"]
