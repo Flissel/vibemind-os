@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Zugang verwalten</title>
+<link rel="stylesheet" href="/web/stil.css">
+</head>
+<body>
+<h1>Zugang verwalten</h1>
+<p id="wer" class="klein">Nicht angemeldet.</p>
+<p id="meldung" class="meldung" hidden></p>
+
+<form id="anmelden" class="reihe">
+  <label>Mail-Adresse <input id="mail" type="email" autocomplete="username" required></label>
+  <label>Passwort <input id="passwort" type="password" autocomplete="current-password" required></label>
+  <button type="submit">Anmelden</button>
+</form>
+
+<div id="innen" hidden>
+  <div class="reihe">
+    <label>Organisation <select id="org"></select></label>
+    <button id="abmelden" class="still" type="button">Abmelden</button>
+  </div>
+  <div id="einmal" class="einmal" hidden></div>
+
+  <section id="teil-mitglieder">
+    <h2>Mitglieder</h2>
+    <p class="klein">Ohne eigene Auswahl gilt, was die Organisation hat. „Wirksam“ zeigt, was am Ende gilt.</p>
+    <table><thead><tr><th>Mail</th><th>Admin</th><th>Gesperrt</th><th>Bereiche</th><th>Wirksam</th><th></th></tr></thead>
+      <tbody id="mitglieder"></tbody></table>
+    <form id="mitglied-neu" class="reihe">
+      <label>Mail-Adresse <input id="neu-mail" type="email" required></label>
+      <label class="haken"><input id="neu-admin" type="checkbox"> Admin</label>
+      <button type="submit">Mitglied einladen</button>
+    </form>
+  </section>
+
+  <section id="teil-schluessel">
+    <h2>Schlüssel für Programme</h2>
+    <table><thead><tr><th>Name</th><th>Gehört zu</th><th>Gesperrt</th><th>Bereiche</th><th>Wirksam</th><th></th></tr></thead>
+      <tbody id="schluessel"></tbody></table>
+    <form id="schluessel-neu" class="reihe">
+      <label>Name <input id="schluessel-name" type="text" maxlength="200" required></label>
+      <label>Gehört zu <select id="schluessel-konto"></select></label>
+      <button type="submit">Schlüssel anlegen</button>
+    </form>
+  </section>
+
+  <section id="teil-betrieb" hidden>
+    <h2>Organisationen (Betreiber)</h2>
+    <p class="klein">Bereiche als Kennungen, durch Komma getrennt, zum Beispiel: ideas, projects, sales</p>
+    <table><thead><tr><th>Kurzname</th><th>Name</th><th>Bereiche</th><th>Gesperrt</th><th>Meldung</th><th></th></tr></thead>
+      <tbody id="organisationen"></tbody></table>
+    <form id="org-neu" class="reihe">
+      <label>Kurzname <input id="org-kurzname" type="text" pattern="[a-z][a-z0-9-]{1,62}" required></label>
+      <label>Name <input id="org-name" type="text" maxlength="200" required></label>
+      <label>Bereiche <input id="org-bereiche" type="text"></label>
+      <button type="submit">Organisation anlegen</button>
+    </form>
+  </section>
+</div>
+<script src="/web/verwaltung.js"></script>
+</body>
+</html>

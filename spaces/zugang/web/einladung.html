@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Passwort setzen</title>
+<link rel="stylesheet" href="/web/stil.css">
+</head>
+<body>
+<h1>Passwort setzen</h1>
+<p class="klein">Dieser Link gilt einmal und 48 Stunden. Das Passwort braucht mindestens 12 Zeichen.</p>
+<form id="formular" class="reihe">
+  <label>Neues Passwort <input id="passwort" type="password" autocomplete="new-password" minlength="12" maxlength="128" required></label>
+  <label>Wiederholen <input id="wiederholung" type="password" autocomplete="new-password" minlength="12" maxlength="128" required></label>
+  <button type="submit">Speichern</button>
+</form>
+<p id="meldung" class="meldung" hidden></p>
+<script src="/web/einladung.js"></script>
+</body>
+</html>
