@@ -26,7 +26,7 @@ from pathlib import Path
 log = logging.getLogger("sync_desktop")
 
 SPACE = Path(__file__).resolve().parents[1]
-FORK_URL = "https://github.com/Flissel/rowboat"
+FORK_URL = "https://github.com/Vibemind-LAB/vibemind-business-data-space"
 EHL_URL = "https://github.com/Flissel/ehl-munich-2026"
 UPSTREAM_BASE = "72e9d8c"
 IGNORED = ("node_modules", ".venv", "__pycache__", "dist", ".vite", ".pytest_cache", ".pnpm-store")

@@ -29,7 +29,7 @@ import {
   restrictedResult,
 } from '@x/core/dist/security/restricted-principal.js';
 import * as runsCore from '@x/core/dist/runtime/legacy/runs.js';
-import { getModelCatalog } from '@x/core/dist/models/catalog.js';
+import { getModelCatalog, getImageModelCatalog } from '@x/core/dist/models/catalog.js';
 import { listModelsForProvider } from '@x/core/dist/models/models.js';
 import type { IModelConfigRepo } from '@x/core/dist/models/repo.js';
 import { getDefaultModelAndProvider } from '@x/core/dist/models/defaults.js';
@@ -257,6 +257,8 @@ export function createCoreRpcHandlers(opts?: { sessionsIndexReady?: Promise<void
     'runs:listByWorkDir': async (args) => runsCore.listRunsByWorkDir(args.dir),
     'sessions:listQueued': async (args) => ({ queue: sessions().listQueued(args.sessionId) }),
     'models:list': async (args) => getModelCatalog({ refreshProvider: args?.refreshProvider }),
+    // VibeMind addition: same lift as apps/main/src/ipc.ts.
+    'models:listImageModels': async () => getImageModelCatalog(),
     'models:listForProvider': async (args) => {
       try {
         const models = await listModelsForProvider(args.provider);

@@ -4,6 +4,8 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip
 import { toast } from 'sonner'
 import type { TodoBlock, TodoChatBubble, TodoEventType, TodoItem, TodoLink, TodoList } from '@x/shared/dist/todo.js'
 import type { HomeThread } from '@x/shared/dist/home-threads.js'
+// Modified for VibeMind: product name from the optional window.vibemind hook.
+import { mitProdukt } from '@/lib/vibemind-hook'
 
 // ---------------------------------------------------------------------------
 // The home to-do list — one rolling ~/.rowboat/todo.md shared with @rowboat.
@@ -522,7 +524,7 @@ function ItemRow({ item, isRunning, needsApproval = null, commentOpen, sessionId
       {!item.checked && item.receipts.some((r) => r.kind === 'question') && (
         /* Needs-you tick: short, beside the title only — never tall enough
            to read as a structural rail. */
-        <span title="Rowboat needs an answer from you" className="absolute -left-3 top-[9px] h-4 w-[2.5px] rounded bg-amber-500/80" />
+        <span title={mitProdukt('Rowboat needs an answer from you')} className="absolute -left-3 top-[9px] h-4 w-[2.5px] rounded bg-amber-500/80" />
       )}
       {collapsible && onToggleCollapsed && (
         <IconTip label={isCollapsed ? 'Expand' : 'Collapse'}>
@@ -1430,7 +1432,7 @@ export function TodoView({ onOpenNote, onOpenInChat, onFocusComposer, composer, 
               )}
               {planner?.slug && (
                 <div ref={plannerMenuRef} className="relative flex items-center">
-                  <IconTip label="Ask Rowboat for suggestions now">
+                  <IconTip label={mitProdukt('Ask Rowboat for suggestions now')}>
                     <button
                       type="button"
                       onClick={() => void runPlannerNow()}

@@ -8,13 +8,17 @@ To re-pin the kernel plugin catalog, change `DESKTOP_PLUGIN_CATALOG_PIN` on bran
 Flissel/rowboat (in `apps/x/apps/renderer/src/lib/rowboat-plugin-api.ts`), then run the sync.
 
 - Fork: https://github.com/Vibemind-LAB/vibemind-business-data-space (branch `vibemind`)
-- Fork commit: `1e6af7277bfd8a64a2c410d0da3f0489b417467f`
+- Fork commit: `de330160bc83cff200f2aade4ec4060598985a77`
+- Note: this fork commit is local only (branch `cc/rowboat-direkt-haken` on top of `1e6af727`), not pushed yet.
 - Upstream base: rowboatlabs/rowboat `72e9d8c`
 - EHL repo: https://github.com/Flissel/ehl-munich-2026 (`schema/`)
 - EHL commit: `44c1024c7804c696bc283bd14a9d08bd87a38230`
 
 ## Patches on top of upstream (EHL hierarchy graph, VibeMind)
 
+- de330160 feat(renderer): optionaler window.vibemind-Haken fuer Produktname, Space und Agent
+- 4f474d0b feat(server): models:listImageModels ueber /rpc
+- 336c27c0 feat(server): Kanal-Manifest fuer einen Gastgeber ausserhalb der Electron-Huelle
 - 1e6af727 fix(graph): nodeThreeObject gibt immer ein Object3D zurueck
 - a768d690 fix(embed): echter Pfad gegen Ordner-Verknuepfungen auf dem Einbettungsweg
 - ea54014e feat(graph): Konzepte im 3D-Graphen mit Leuchtrand und Mindestgroesse

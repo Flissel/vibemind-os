@@ -9,6 +9,12 @@ import { configureAnalyticsContext } from './lib/analytics'
 import { MeetingDetectedPopup } from '@/components/meeting-detected-popup'
 import { QuickAskBar } from '@/components/quick-ask-bar'
 import { ScreenPointerOverlay } from '@/components/screen-pointer-overlay'
+import { fensterTitel } from '@/lib/vibemind-hook'
+
+// Modified for VibeMind: the window title from the optional window.vibemind
+// hook; without it index.html's title stays.
+const vibemindTitel = fensterTitel()
+if (vibemindTitel) document.title = vibemindTitel
 
 // React's development build records a performance.measure entry (with a
 // serialized `detail`) for every component render — its DevTools

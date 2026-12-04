@@ -11,6 +11,8 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog'
 import { isMac } from '@/lib/shortcut'
+// Modified for VibeMind: product name from the optional window.vibemind hook.
+import { mitProdukt } from '@/lib/vibemind-hook'
 
 export type PermissionKind = 'microphone' | 'camera' | 'screen-recording' | 'input-monitoring'
 
@@ -107,9 +109,9 @@ export function PermissionDialog({
             <DialogHeader>
               <DialogTitle className="flex items-center gap-2">
                 <Icon className="h-4 w-4" />
-                {copy.title}
+                {mitProdukt(copy.title)}
               </DialogTitle>
-              <DialogDescription className="pt-1 leading-relaxed">{copy.body}</DialogDescription>
+              <DialogDescription className="pt-1 leading-relaxed">{mitProdukt(copy.body)}</DialogDescription>
             </DialogHeader>
             {/* Stacked, full-width buttons: uniform sizing and no label
                 overflow regardless of how many actions a kind has. */}

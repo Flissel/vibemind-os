@@ -36,6 +36,8 @@ export const RPC_CHANNELS = [
   'runs:listByWorkDir',
   'sessions:listQueued',
   'models:list',
+  // VibeMind addition: the image-model picker, for a renderer hosted outside Electron.
+  'models:listImageModels',
   'models:listForProvider',
   'models:getConfig',
   'llm:getDefaultModel',

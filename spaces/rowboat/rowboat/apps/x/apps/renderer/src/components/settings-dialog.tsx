@@ -46,6 +46,8 @@ import { PermissionsSettings } from "@/components/settings/permissions-settings"
 import { ShortcutSettings } from "@/components/settings/shortcut-settings"
 import { ProvidersSection } from "@/components/settings/providers-section"
 import { useModels } from "@/hooks/use-models"
+// Modified for VibeMind: product name from the optional window.vibemind hook.
+import { produktName } from "@/lib/vibemind-hook"
 
 export type ConfigTab = "account" | "connections" | "plugins" | "mobile" | "phone" | "models" | "mcp" | "security" | "code-mode" | "appearance" | "shortcuts" | "notifications" | "permissions" | "note-tagging" | "advanced" | "help"
 
@@ -296,7 +298,7 @@ function UpdateSettings() {
     <div className="space-y-3">
       <div>
         <h4 className="text-sm font-medium">Updates</h4>
-        <p className="text-xs text-muted-foreground mt-0.5">Rowboat v{status.version}</p>
+        <p className="text-xs text-muted-foreground mt-0.5">{produktName()} v{status.version}</p>
       </div>
       {body}
     </div>
