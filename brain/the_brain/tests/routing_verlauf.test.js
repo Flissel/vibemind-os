@@ -63,3 +63,41 @@ test('Unbekannter Plan laesst die Ansicht unberuehrt', async () => {
   assert.equal(s.el.finalSynthBox.style.display, 'block');
   assert.equal(s.karten.length, 0);
 });
+
+// Zweiter Weg zum selben Bild (Pruefer): Das Routing-Fenster oeffnet mitten in einem Lauf oder
+// der Ereignisstrom verbindet neu. Dann kommen hop_*-Ereignisse ohne plan_started.
+function stromMit() {
+  const el = {};
+  const document = { getElementById: id => (el[id] = el[id] || { id, style: { display: '' }, textContent: '', innerHTML: '' }) };
+  const hoerer = {};
+  function EventSource() { this.addEventListener = (art, f) => { hoerer[art] = f; }; }
+  const karten = [];
+  const umgebung = { document, EventSource, console, _mh_renderDag: () => {}, _mh_setNodeStatus: () => {},
+    _mh_upsertCard: h => karten.push(h), _mh_loadHistory: () => {}, _mh_loadStats: () => {} };
+  const namen = Object.keys(umgebung);
+  const quelle = 'let _mh_sse = null; let _mh_plan = null; let _mh_lastHopHits = {};\n' +
+    SEITE.slice(SEITE.indexOf('function _mh_startSse('), SEITE.indexOf('\n}\n', SEITE.indexOf('function _mh_startSse(')) + 2) +
+    '\nreturn _mh_startSse;';
+  new Function(...namen, quelle)(...namen.map(n => umgebung[n]))();
+  const senden = (art, daten) => hoerer[art]({ data: JSON.stringify(daten) });
+  document.getElementById('finalSynthBox').style.display = 'block';
+  document.getElementById('finalSynthText').textContent = 'erfundene alte Antwort';
+  return { el, karten, senden };
+}
+
+test('Schritt eines fremden Plans ohne plan_started blendet die alte Synthese aus', () => {
+  for (const art of ['hop_started', 'hop_completed']) {
+    const s = stromMit();
+    s.senden(art, { plan_id: 'plan_1b2c3d4e', step_id: 's1', ok: true });
+    assert.equal(s.karten.length, 1, art);
+    assert.equal(s.el.finalSynthBox.style.display, 'none', art);
+  }
+});
+
+test('Schritte des laufenden Plans lassen die Box in Ruhe', () => {
+  const s = stromMit();
+  s.senden('plan_started', { plan_id: 'plan_1b2c3d4e', hops: [] });
+  s.el.finalSynthBox.style.display = 'block';   // z. B. der Text einer Rueckfrage zu diesem Plan
+  s.senden('hop_completed', { plan_id: 'plan_1b2c3d4e', step_id: 's1', ok: true });
+  assert.equal(s.el.finalSynthBox.style.display, 'block');
+});

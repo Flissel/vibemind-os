@@ -2330,6 +2330,13 @@ function _mh_startSse() {
     if (_mh_sse) return;
     try {
         _mh_sse = new EventSource('/api/multihop/stream');
+        // Schritt eines Plans, dessen plan_started hier nicht ankam (Fenster mitten im Lauf
+        // geoeffnet, Strom neu verbunden): die Synthese davor gehoert nicht zu ihm.
+        const _mh_fremderPlan = h => {
+            if (h && h.plan_id && (!_mh_plan || _mh_plan.plan_id !== h.plan_id)) {
+                document.getElementById('finalSynthBox').style.display = 'none';
+            }
+        };
         _mh_sse.addEventListener('plan_started', e => {
             const plan = JSON.parse(e.data);
             _mh_plan = plan;
@@ -2343,6 +2350,7 @@ function _mh_startSse() {
         });
         _mh_sse.addEventListener('hop_started', e => {
             const h = JSON.parse(e.data);
+            _mh_fremderPlan(h);
             _mh_setNodeStatus(h.step_id, 'running');
             _mh_upsertCard({step_id: h.step_id, description: h.description,
                 capability: h.capability, target: h.execution_target,
@@ -2350,6 +2358,7 @@ function _mh_startSse() {
         });
         _mh_sse.addEventListener('hop_completed', e => {
             const h = JSON.parse(e.data);
+            _mh_fremderPlan(h);
             _mh_setNodeStatus(h.step_id, h.ok ? 'ok' : 'fail');
             _mh_upsertCard(h);
             // capture for KG tab
