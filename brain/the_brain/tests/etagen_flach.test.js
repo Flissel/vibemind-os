@@ -344,3 +344,24 @@ test('Unbekannte oder feindliche Herkunft erzeugt kein Zeichen', () => {
 test('Spur ohne Herkunftsfeld (alter Stand) zeigt kein Zeichen und wirft nicht', () => {
   assert.doesNotMatch(F.spur([{ auftrag_id: 'a-1', stand: 'fertig', schritte: null }], ''), /etg-herkunft/);
 });
+
+test('MiroFish: die Zahl der Abo-Aufrufe steht als Hinweis unter den Rollen, nicht als Schritt ohne Haken', () => {
+  const html = F.spur([{ auftrag_id: 'a-1', bereich: 'ideas', agent: 'mirofish', stand: 'fertig',
+    quelle: 'mirofish_dienst', herkunft: 'beobachtet', schritte: [
+      { nr: 1, art: 'rolle 1', ok: true }, { nr: 2, art: 'rolle 2', ok: true },
+      { nr: 3, art: 'aufrufe', ok: null, meldung: '5 Abo-Aufrufe' }] }], '');
+  const tabelle = html.slice(html.indexOf('<table'), html.indexOf('</table>'));
+  assert.equal((tabelle.match(/<tr/g) || []).length, 2);
+  assert.doesNotMatch(tabelle, /aufrufe|Abo-Aufrufe/);
+  assert.match(html, /<div class="etg-klein">5 Abo-Aufrufe<\/div>/);
+});
+test('MiroFish: nur der Hinweis ohne Rollen zeigt keine leere Tabelle', () => {
+  const html = F.spur([{ auftrag_id: 'a-1', stand: 'laeuft', quelle: 'mirofish_dienst',
+    schritte: [{ nr: 1, art: 'aufrufe', ok: null, meldung: '<b>0</b> Abo-Aufrufe' }] }], '');
+  assert.doesNotMatch(html, /<table/);
+  assert.match(html, /etg-klein">&lt;b&gt;0&lt;\/b&gt; Abo-Aufrufe</);
+});
+test('Ein Schritt "aufrufe" mit Ergebnis bleibt ein Schritt', () => {
+  const html = F.spur([{ auftrag_id: 'a-1', stand: 'fertig', schritte: [{ nr: 1, art: 'aufrufe', ok: false, meldung: 'm' }] }], '');
+  assert.match(html, /<table[\s\S]*aufrufe[\s\S]*✗/);
+});
