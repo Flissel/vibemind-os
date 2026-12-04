@@ -325,6 +325,16 @@ def fingerabdruck(space: CustomSpace) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
+def zusatzkarte(space: CustomSpace) -> Any:
+    """Die Karte der Weiche zu einem Space mit Agent-Teil: Bereich ``space.id``, Faehigkeit = Werkzeug-Wort."""
+    from core.weiche import Zusatzkarte
+
+    if space.agent is None:
+        raise ValueError("Space ohne Agent-Teil hat keine Zusatzkarte")
+    return Zusatzkarte(bereich=space.id, saetze=tuple(space.agent.beispielsaetze),
+                       schluessel=fingerabdruck(space))
+
+
 def _vergeben(namen: Tuple[str, ...], vergeben: Collection[str], prefix: str) -> bool:
     """Gibt es einen dieser Namen im Gehirn schon, oder kreuzen sich Vorsilben? Die Hauptdatei gewinnt."""
     for v in vergeben:
