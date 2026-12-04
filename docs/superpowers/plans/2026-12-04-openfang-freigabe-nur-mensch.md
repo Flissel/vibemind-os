@@ -362,6 +362,28 @@ Stufe 2.
 | F8 | OpenFang-Einträge nach Rowboat spiegeln? | Nein, sie laufen nach Minuten ab. |
 | F9 | Zweite Bestätigung in Sales nur für Agenten-Freigaben, zum Beispiel erneute Passworteingabe? | Erst nicht, nach F7 neu bewerten. |
 
+### Entscheidungen 04.12.
+
+Der Betreiber hat den Plan am 04.12.2026 mit „Ja, und bauen" angenommen. Die Vorschläge zu F1–F9 gelten so, wie
+sie oben stehen. Umgesetzt werden sie so:
+
+| Nr. | Entscheidung | Umsetzung |
+|---|---|---|
+| F1 | Pläne warten nur ab einer Kostengrenze. `file_write` außerhalb des Arbeitsordners kommt auf die Liste. | `[human_approval] plan_cost_threshold_microusd`: Pläne bis zur Grenze laufen durch, teurere warten auf Sales. Den Wert setzt der Betreiber beim Ausrollen. `[human_approval] file_write_outside_workspace = true`: `file_write` ohne Arbeitsordner fragt. Mit Arbeitsordner lehnt OpenFang Pfade außerhalb schon heute ab (`workspace_sandbox.rs`). `auto_approve_plans = true` zusammen mit `required = true` bleibt ein Startfehler. |
+| F2 | 5 Minuten mit Telegram-Hinweis | Frist bleibt bei höchstens 300 s. |
+| F3 | Zustimmen per Telegram aus, Ablehnen bleibt | Mit `required = true` antwortet `/approve` mit dem Hinweis auf Sales. |
+| F4 | Hinweis mit Link: ja | Der Abholer meldet jede neue Karte einmal über den VibeMind-Bot, mit Link auf `/freigaben#<kennung>`. |
+| F5 | Entscheiden nur Besitzer bzw. Admin | Der Reiter „Agenten" und seine Knöpfe gibt es nur für diese Rolle. Die Route weist alle anderen ab. |
+| F6 | Hands laufen weiter, werden aber beim Start gelistet. `full` bleibt nur, wo es bewusst gesetzt ist. | Beim Start schreibt OpenFang die Agenten ins Protokoll, die an der Freigabe vorbeikommen. |
+| F7 | Erst Überwachung | Der Abholer bildet eine Prüfsumme der OpenFang-Konfiguration und meldet jede Änderung über den Bot. |
+| F8 | Nicht nach Rowboat spiegeln | `freigabe_bote` übergeht Einträge der Herkunft `openfang`. |
+| F9 | Keine zweite Bestätigung | – |
+
+**Rahmen für den Bau:**
+- Je Repo ein eigener Zweig: OpenFang-Fork, sales-claw, vibemind-os.
+- Nichts wird gepusht oder gemergt.
+- Kein Neustart, kein Ausrollen, keine Datenbank-Migration im Betrieb, keine Schlüssel in `.env` oder Konfiguration.
+
 ---
 
 ## 9. Nicht in diesem Plan
