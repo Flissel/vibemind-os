@@ -249,9 +249,13 @@ async def _custom_kennung(request: Request):
     return kennung, None
 
 
-def _custom_aufnehmen(kennung: str, abbruch: threading.Event) -> dict:
+_AUFNEHMEN_SPERRE = threading.Lock()    # genau eine Seite gewinnt: Thread schreibt oder Zeitgrenze bricht ab
+
+
+def _custom_aufnehmen(kennung: str, abbruch: threading.Event, geschrieben: dict) -> dict:
     """Blockierend (läuft im Thread): Zusatzdatei frisch lesen, auswerten, Freigabe schreiben.
-    Ist ``abbruch`` gesetzt (Zeitgrenze gerissen), schreibt der Thread nichts mehr."""
+    Ist ``abbruch`` gesetzt (Zeitgrenze gerissen), schreibt der Thread nichts mehr. Hat er geschrieben,
+    steht das Ergebnis in ``geschrieben["ergebnis"]`` (unter ``_AUFNEHMEN_SPERRE``), damit die Antwort stimmt."""
     from core import custom_spaces as cs
     from core.weiche import custom_weiche
 
@@ -263,13 +267,15 @@ def _custom_aufnehmen(kennung: str, abbruch: threading.Event) -> dict:
     ergebnis = cs.auswerten(space, custom_weiche(), andere)
     if space.agent is None or ergebnis["satz"] == cs.SATZ_EINBETTEN:
         return ergebnis                       # nichts schreiben: ohne Agent-Teil gibt es nichts freizugeben
-    if abbruch.is_set():
-        return ergebnis
-    try:
-        cs.freigabe_setzen(space, ergebnis)
-    except OSError:
-        logger.warning("custom aufnehmen: Freigabe von %s nicht geschrieben", kennung)
-        return cs.ohne_treffer(cs.SATZ_FREIGABE_NICHT_GESCHRIEBEN)
+    with _AUFNEHMEN_SPERRE:
+        if abbruch.is_set():
+            return ergebnis
+        try:
+            cs.freigabe_setzen(space, ergebnis)
+        except OSError:
+            logger.warning("custom aufnehmen: Freigabe von %s nicht geschrieben", kennung)
+            return cs.ohne_treffer(cs.SATZ_FREIGABE_NICHT_GESCHRIEBEN)
+        geschrieben["ergebnis"] = ergebnis
     return ergebnis
 
 
@@ -285,17 +291,21 @@ async def custom_aufnehmen(request: Request) -> JSONResponse:
     kennung, fehler = await _custom_kennung(request)
     if fehler is not None:
         return fehler
-    abbruch = threading.Event()
+    abbruch, geschrieben = threading.Event(), {}
     try:
-        ergebnis = await asyncio.wait_for(asyncio.to_thread(_custom_aufnehmen, kennung, abbruch),
-                                          cs.AUFNEHMEN_ZEIT_S)
+        ergebnis = await asyncio.wait_for(
+            asyncio.to_thread(_custom_aufnehmen, kennung, abbruch, geschrieben), cs.AUFNEHMEN_ZEIT_S)
     except asyncio.TimeoutError:
-        abbruch.set()
-        logger.warning("custom aufnehmen: Auswertung von %s dauerte zu lange", kennung)
-        ergebnis = cs.ohne_treffer(cs.SATZ_ZU_LANGE)
+        with _AUFNEHMEN_SPERRE:                   # kurz: der Thread haelt sie nur fuer das Schreiben
+            abbruch.set()
+            ergebnis = geschrieben.get("ergebnis")
+        if ergebnis is None:
+            logger.warning("custom aufnehmen: Auswertung von %s dauerte zu lange", kennung)
+            ergebnis = cs.ohne_treffer(cs.SATZ_ZU_LANGE)
+        # sonst hat der Thread knapp vor der Grenze geschrieben: die Antwort zeigt das Geschriebene
     except Exception as e:
         logger.warning("custom aufnehmen: %s fehlgeschlagen (%s)", kennung, type(e).__name__)
-        ergebnis = cs.ohne_treffer(cs.SATZ_EINBETTEN)
+        ergebnis = cs.ohne_treffer(cs.SATZ_FEHLGESCHLAGEN)
     return JSONResponse(ergebnis)
 
 

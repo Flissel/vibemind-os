@@ -10,6 +10,7 @@ import json
 import os
 import subprocess
 import sys
+import threading
 from collections import OrderedDict
 from pathlib import Path
 
@@ -198,6 +199,7 @@ def test_ohne_prueffaelle_gibt_200_nicht_frei(umgebung, client):
     assert r.json() == {"frei": False, "treffer": 0, "faelle": 0, "gegen_treffer": 0,
                         "satz": "Gehirn: keine Prüffälle."}
     assert cs.freie_spaces() == ()
+    assert json.loads(umgebung[1].read_text(encoding="utf-8"))[KENNUNG]["frei"] is False
 
 
 def test_mit_origin_kopf_403(umgebung, client):
@@ -222,14 +224,69 @@ def test_falscher_koerper_400(umgebung, client, roh):
         assert client.post(pfad, content=roh, headers=JSON_KOPF).status_code == 400
 
 
+def _arbeiter_beobachten(monkeypatch):
+    """Ein Ereignis, das gesetzt wird, sobald der Arbeits-Thread von ``aufnehmen`` wirklich fertig ist."""
+    fertig = threading.Event()
+    echt = routing._custom_aufnehmen
+
+    def beobachtet(*args):
+        try:
+            return echt(*args)
+        finally:
+            fertig.set()
+
+    monkeypatch.setattr(routing, "_custom_aufnehmen", beobachtet)
+    return fertig
+
+
 def test_zu_lange_auswertung_ist_nicht_frei_und_schreibt_nichts(umgebung, client, monkeypatch):
     _schreiben(umgebung, _eintrag(GUT))
-    monkeypatch.setattr(w.custom_weiche(), "_embedder", Wortbeutel(warten_s=0.5))
+    fertig = _arbeiter_beobachten(monkeypatch)
+    # Auswertung braucht ~1 s (8 Einbettungen je 0,15 s), die Grenze liegt bei 0,2 s
+    monkeypatch.setattr(w.custom_weiche(), "_embedder", Wortbeutel(warten_s=0.15))
     monkeypatch.setattr(cs, "AUFNEHMEN_ZEIT_S", 0.2)
     r = _aufnehmen(client)
     assert r.status_code == 200
     assert r.json() == {"frei": False, "treffer": 0, "faelle": 0, "gegen_treffer": 0,
                         "satz": "Gehirn: Auswertung dauerte zu lange."}
+    assert fertig.wait(30), "der Arbeits-Thread wurde nicht fertig"   # erst jetzt ist ein spaetes Schreiben ausgeschlossen
+    assert not umgebung[1].exists()
+    assert cs.freie_spaces() == ()
+
+
+def test_schreiben_knapp_vor_der_grenze_und_antwort_stimmen_ueberein(umgebung, client, monkeypatch):
+    # Der Thread ist mit der Auswertung fertig und schreibt (langsam), als die Grenze reisst:
+    # die Antwort muss das Geschriebene zeigen, nicht "zu lange".
+    _schreiben(umgebung, _eintrag(GUT))
+    fertig = _arbeiter_beobachten(monkeypatch)
+    echt = cs.freigabe_setzen
+
+    def langsam(space, ergebnis):
+        import time
+        time.sleep(0.6)
+        echt(space, ergebnis)
+
+    monkeypatch.setattr(cs, "freigabe_setzen", langsam)
+    monkeypatch.setattr(cs, "AUFNEHMEN_ZEIT_S", 0.3)
+    d = _aufnehmen(client).json()
+    assert fertig.wait(30)
+    assert d["frei"] is True and d["satz"].startswith("Gehirn: frei")
+    assert [s.kennung for s in cs.freie_spaces()] == [KENNUNG]
+
+
+def test_unerwarteter_fehler_ist_nicht_einbetten(umgebung, client, monkeypatch):
+    _schreiben(umgebung, _eintrag(GUT))
+
+    def kaputt(*, neu=False):
+        raise KeyError("Satz aus der Datei")
+
+    with monkeypatch.context() as m:              # vor dem Abbau der Umgebung zurueck (sie ruft laden())
+        m.setattr(cs, "laden", kaputt)
+        r = _aufnehmen(client)
+    assert r.status_code == 200
+    assert r.json() == {"frei": False, "treffer": 0, "faelle": 0, "gegen_treffer": 0,
+                        "satz": "Gehirn: Auswertung fehlgeschlagen."}
+    assert "Satz aus der Datei" not in r.text
     assert not umgebung[1].exists()
 
 

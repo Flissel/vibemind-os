@@ -985,11 +985,16 @@ SATZ_KEIN_AGENT = "Gehirn: kein gültiger Agent-Teil."
 SATZ_KEINE_PRUEFFAELLE = "Gehirn: keine Prüffälle."
 SATZ_ZU_LANGE = "Gehirn: Auswertung dauerte zu lange."
 SATZ_EINBETTEN = "Gehirn: Einbetten nicht erreichbar."
+SATZ_FEHLGESCHLAGEN = "Gehirn: Auswertung fehlgeschlagen."
 SATZ_FREIGABE_NICHT_GESCHRIEBEN = "Gehirn: Freigabe nicht geschrieben."
 
 
 def _ergebnis(frei: bool, treffer: int, faelle: int, gegen: int, satz: str) -> Dict[str, Any]:
     return {"frei": frei, "treffer": treffer, "faelle": faelle, "gegen_treffer": gegen, "satz": satz}
+
+
+class _EinbettenFehler(Exception):
+    """Nur der Name der urspruenglichen Ausnahme; nie ihr Text."""
 
 
 def ohne_treffer(satz: str) -> Dict[str, Any]:
@@ -1001,24 +1006,31 @@ def auswerten(space: CustomSpace, weiche: Any, andere: Any) -> Dict[str, Any]:
     """Wertet die Pruefsaetze und Gegenbeispiele eines Space mit der Weiche aus.
 
     ``andere``: die uebrigen geladenen Spaces mit Agent-Teil; ihre Karten zaehlen im Vergleich mit.
-    Ergebnis genau ``{frei, treffer, faelle, gegen_treffer, satz}``. Wirft nie; ein gestoerter
-    Einbett-Dienst gibt ``SATZ_EINBETTEN``.
+    Ergebnis genau ``{frei, treffer, faelle, gegen_treffer, satz}``. Nur ein Fehler beim Einbetten
+    (Aufrufe der Weiche) gibt ``SATZ_EINBETTEN``; jeder andere Fehler wirft weiter (der Aufrufer meldet ihn).
     """
     if space.agent is None:
         return ohne_treffer(SATZ_KEIN_AGENT)
     agent = space.agent
     if not agent.prueffaelle:
         return ohne_treffer(SATZ_KEINE_PRUEFFAELLE)
-    try:
-        karten = [zusatzkarte(space)] + [zusatzkarte(a) for a in andere
-                                         if a.agent is not None and a.kennung != space.kennung]
-        weiche.einbetten_zusatz(karten[0])
+    karten = [zusatzkarte(space)] + [zusatzkarte(a) for a in andere
+                                     if a.agent is not None and a.kennung != space.kennung]
 
-        def waehlt(satz: str) -> Tuple[Optional[str], Optional[str]]:
+    def waehlt(satz: str) -> Tuple[Optional[str], Optional[str]]:
+        try:
             v = weiche.bewerten_mit(satz, karten)
-            if v.get("ergebnis") != "waehlt":
-                return None, None
-            return v.get("bereich"), v.get("faehigkeit")
+        except Exception as e:  # noqa: BLE001 - der Text der Ausnahme koennte Saetze enthalten
+            raise _EinbettenFehler(type(e).__name__) from None
+        if v.get("ergebnis") != "waehlt":
+            return None, None
+        return v.get("bereich"), v.get("faehigkeit")
+
+    try:
+        try:
+            weiche.einbetten_zusatz(karten[0])
+        except Exception as e:  # noqa: BLE001
+            raise _EinbettenFehler(type(e).__name__) from None
 
         treffer, lesend_ok = 0, True
         for satz, wort in agent.prueffaelle:
@@ -1029,8 +1041,8 @@ def auswerten(space: CustomSpace, weiche: Any, andere: Any) -> Dict[str, Any]:
             if wz is None or not wz.schreibt:            # ein unbekanntes Werkzeug zaehlt vorsichtig als lesend
                 lesend_ok = False
         gegen = sum(1 for satz in agent.gegenbeispiele if waehlt(satz)[0] == space.id)
-    except Exception as e:  # noqa: BLE001 - Einbett-Dienst gestoert; der Text der Ausnahme koennte Saetze enthalten
-        logger.warning("[custom-spaces] Auswertung von %s abgebrochen: %s", space.kennung, type(e).__name__)
+    except _EinbettenFehler as e:
+        logger.warning("[custom-spaces] Auswertung von %s abgebrochen: %s", space.kennung, e)
         return ohne_treffer(SATZ_EINBETTEN)
 
     faelle = len(agent.prueffaelle)
