@@ -135,6 +135,24 @@ def test_skript_ohne_crlf_und_ohne_ausgabe_des_passworts() -> None:
     assert "-U supabase_admin" in text and "> /dev/null" in text
 
 
+def test_jede_datei_kommt_mit_lf_auf_dem_linux_rechner_an() -> None:
+    """`git archive` wandelt nach den Attributen um: Jede Datei des Ordners muss auf LF gepinnt sein."""
+    import subprocess
+
+    wurzel = DIENST.parents[1]
+    dateien = [p for p in sorted(DIENST.rglob("*"))
+               if p.is_file() and "__pycache__" not in p.parts and "laufzeit" not in p.parts]
+    assert [p.name for p in dateien if b"\r" in p.read_bytes()] == []
+    try:
+        aus = subprocess.run(["git", "check-attr", "eol", "--", *[str(p.relative_to(wurzel)) for p in dateien]],
+                             cwd=wurzel, capture_output=True, text=True, timeout=30, check=True).stdout
+    except (OSError, subprocess.SubprocessError):
+        pytest.skip("git nicht verfuegbar")
+    zeilen = [z for z in aus.splitlines() if z.strip()]
+    assert len(zeilen) == len(dateien)
+    assert [z for z in zeilen if not z.endswith(": eol: lf")] == []
+
+
 def test_keine_privaten_werte_im_ordner() -> None:
     muster = {
         "IP-Adresse": re.compile(r"\b(?!127\.0\.0\.1\b)(?:\d{1,3}\.){3}\d{1,3}\b"),

@@ -1,0 +1,6 @@
+# Alles in diesem Ordner landet per `git archive` auf einem Linux-Rechner (deploy/ausrollen.md).
+# Die Wurzel-.gitattributes pinnt die meisten Endungen auf LF; diese drei Arten fehlen dort und
+# kaemen von einem Windows-Rechner sonst mit CRLF an (in einer Env-Datei wird das Teil des Werts).
+*.env           text eol=lf
+*.txt           text eol=lf
+*.dockerignore  text eol=lf
