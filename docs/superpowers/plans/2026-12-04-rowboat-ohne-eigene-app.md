@@ -1,6 +1,6 @@
 # Plan: Rowboat ohne eigene App – die Oberfläche läuft in VibeMind, der Kern im Hintergrund
 
-Stand 04.12.2026. Dies ist nur ein Plan, es gibt noch keinen Code. Ausführen erst nach Freigabe durch den Betreiber.
+Stand 04.12.2026. Der Betreiber hat den Plan am 04.12. freigegeben, mit dem Auftrag zu bauen. Die Antworten auf die offenen Fragen stehen unter „Entscheidungen 04.12.“ (Abschnitt 11).
 
 Grundlagen:
 - Spezifikation: `docs/superpowers/specs/2026-10-24-rowboat-geschaeftsdaten-zentrale-design.md`, ein Kern auf dem Mini-PC und der PC im Fern-Modus.
@@ -384,3 +384,27 @@ Immer arbeitet nur ein Opus-Agent, und jedes Paket bekommt einen eigenen Zweig. 
 5. **Welche Spaces** bekommen zuerst einen Rowboat-Agenten? Der Vorschlag ist `rowboat`, `ideas` und `research`.
 6. **Zeitpunkt für Stufe 5:** Wie lange soll der Embed-Weg als Rückweg bleiben? Der Vorschlag ist zwei Wochen stabiler Betrieb.
 7. **Produktname:** Soll „Rowboat“ in der Oberfläche ganz verschwinden? Der Lizenzhinweis bleibt in jedem Fall unter „Über“.
+
+## 11. Entscheidungen 04.12.
+
+Der Betreiber hat den Plan freigegeben und bauen lassen. Für die Fragen aus Abschnitt 10 gelten die Empfehlungen:
+
+1. **Trennung je Space:** Die weiche Trennung über Agent, Projekt und Wissensordner im einen Kern reicht.
+   - **Bedingung:** Sensible Daten kommen nicht in die Rowboat-Wissensbasis, denn sie liegt unverschlüsselt.
+   - Folge für den Bau: Was über Abgleich oder Spiegel in den Kern geschrieben wird, bleibt auf Inhalte beschränkt, die dafür freigegeben sind.
+2. **Branding:** Ein kleiner Haken im Fork (`window.branding` an wenigen Stellen) ist in Ordnung.
+3. **Fällt weg:** Quick-Ask, Sprechtaste, eingebauter Browser-Bereich, Video-Fenster, Meeting-Erkennung und das Tray von Rowboat.
+   - Ihre Kanäle werden ausdrücklich abgelehnt oder bekommen einen festen Stummel. Keiner fällt still weg (siehe 3.3 C und D).
+4. **Zuerst nur der Fern-Modus.** Der Lokal-Modus mit eigenem Kind-Kern kommt später als eigener Schritt.
+   - Folge: Die Teile aus Abschnitt 3, die nur „lokal“ betreffen, werden jetzt nicht gebaut. Im Fern-Modus öffnen `shell:openPath` und `previewFile` über einen Download; `showItemInFolder` ist ausgegraut.
+5. **Zuerst die Spaces** `rowboat`, `ideas` und `research`.
+6. **Embed-Weg:** Er bleibt nach stabilem Betrieb zwei Wochen als Rückweg. Entfernt wird er (P9 bzw. Stufe 5) nur mit einem neuen Ja.
+7. **Produktname:** „Rowboat“ verschwindet aus der Oberfläche. Der Lizenzhinweis bleibt unter „Über“.
+
+**Rahmen für den Bau:**
+- Die Reihenfolge ist Stufe 0, dann P1 bis P8 nacheinander, alles hinter `VIBEMIND_ROWBOAT_MODUS` mit Voreinstellung `embed`. P9 kommt erst mit neuem Ja.
+- Es gibt eigene Zweige und testgetriebene Entwicklung. Testdateien laufen einzeln, vorher wird der Speicher geprüft.
+- Nicht pushen und nicht mergen. Ein Push in den Fork braucht ein eigenes Ja.
+- Keine Neustarts von App, OpenFang, Gehirn oder Rowboat-Kern ohne Rückfrage, nichts am Mini-PC und keine Abo-Aufrufe.
+- Builds laufen mit wenigen Jobs.
+- **Stufe 0:** Dafür ist kein neuer Code nötig, der Code ist gebaut. Offen ist nur das Ausrollen, das ein eigenes Ja braucht und Kanten-Migration und Umzug voraussetzt. Das liegt bei der Koordination.
