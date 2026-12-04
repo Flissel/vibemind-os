@@ -364,3 +364,119 @@ def test_http_holen_netzfehler_ist_oserror():
 ])
 def test_bearer_aus(kopf, erwartet):
     assert einlass.bearer_aus(kopf) == erwartet
+
+
+# --- Task 3: nach Stufe entscheiden, gebuendelt melden ------------------------------------------
+
+def test_aus_fragt_nie():
+    holen = Holen()
+    e = bauen(holen, stufe="aus")
+    ja = e.entscheiden(anmeldung(), "marketing", alt_erlaubt=True)
+    assert (ja.durch, ja.status, ja.ueber, ja.auskunft) == (True, 200, "alt", None)
+    nein = e.entscheiden(anmeldung(), "marketing", alt_erlaubt=False)
+    assert (nein.durch, nein.status, nein.ueber, nein.auskunft) == (False, 401, "", None)
+    assert holen.rufe == []
+
+
+def test_melden_oeffnet_nie_mehr():
+    e = bauen(Holen((401, b"{}")), stufe="melden", melder=lambda _z: None)
+    nein = e.entscheiden("alt-schluessel", "marketing", alt_erlaubt=False)
+    assert (nein.durch, nein.status, nein.ueber) == (False, 401, "")
+    ja = e.entscheiden("alt-schluessel", "marketing", alt_erlaubt=True)
+    assert (ja.durch, ja.status, ja.ueber, ja.auskunft.art) == (True, 200, "alt", "unbekannt")
+
+
+def test_melden_nimmt_die_anmeldung():
+    e = bauen(Holen(), stufe="melden")
+    ja = e.entscheiden(anmeldung(), "marketing", alt_erlaubt=False)
+    assert (ja.durch, ja.status, ja.ueber, ja.auskunft.art) == (True, 200, "zugang", "erlaubt")
+    assert e.entscheiden(anmeldung(), "marketing", alt_erlaubt=True).ueber == "zugang"
+
+
+@pytest.mark.parametrize("ergebnis, wert, status, art", [
+    (antwort(), None, 401, "kein_wert"),
+    ((401, b"{}"), "w", 401, "unbekannt"),
+    ((403, b"{}"), "w", 403, "fremd"),
+    (antwort(blocked={"reason": "blocked"}), "w", 403, "gesperrt"),
+    (antwort(spaces=("ideas",)), "w", 403, "bereich_fehlt"),
+    (OSError("weg"), "w", 503, "nicht_erreichbar"),
+])
+def test_scharf_status(ergebnis, wert, status, art):
+    for alt in (False, True):
+        e = bauen(Holen(ergebnis), melder=lambda _z: None)
+        nein = e.entscheiden(wert, "marketing", alt_erlaubt=alt)
+        assert (nein.durch, nein.status, nein.ueber, nein.auskunft.art) == (False, status, "", art)
+
+
+def test_scharf_laesst_die_anmeldung_durch():
+    ja = bauen(Holen()).entscheiden(anmeldung(), "marketing", alt_erlaubt=False)
+    assert (ja.durch, ja.status, ja.ueber) == (True, 200, "zugang")
+
+
+def test_scharf_ohne_einstellungen_ist_zu():
+    holen = Holen()
+    e = einlass.Einlass(einlass.Einstellungen("marketing", "scharf", "", ""), holen=holen, melder=lambda _z: None)
+    for wert in (anmeldung(), "alt-schluessel", None):
+        nein = e.entscheiden(wert, "marketing", alt_erlaubt=True)
+        assert (nein.durch, nein.status, nein.auskunft.art) == (False, 503, "nicht_eingerichtet")
+    assert holen.rufe == []
+
+
+def test_melden_ohne_einstellungen_laeuft_wie_bisher():
+    zeilen: list[str] = []
+    e = einlass.Einlass(einlass.Einstellungen("marketing", "melden", "", ""), holen=Holen(), melder=zeilen.append)
+    assert e.entscheiden("x", "marketing", alt_erlaubt=True).durch is True
+    assert e.entscheiden("x", "marketing", alt_erlaubt=False).durch is False
+    assert zeilen == ["zugang-einlass dienst=marketing stufe=melden art=nicht_eingerichtet ueber=alt anzahl=1",
+                      "zugang-einlass dienst=marketing stufe=melden art=nicht_eingerichtet ueber=- anzahl=1"]
+
+
+def test_melder_buendelt():
+    zeilen: list[str] = []
+    uhr = Uhr()
+    e = bauen(Holen((401, b"{}")), uhr, stufe="melden", melder=zeilen.append, merken_s=0)
+    for i in range(50):
+        uhr.t = i
+        e.entscheiden("alt-schluessel", "marketing", alt_erlaubt=True)
+    assert zeilen == ["zugang-einlass dienst=marketing stufe=melden art=unbekannt ueber=alt anzahl=1"]
+    uhr.t = 60
+    e.entscheiden("alt-schluessel", "marketing", alt_erlaubt=True)
+    assert zeilen[1:] == ["zugang-einlass dienst=marketing stufe=melden art=unbekannt ueber=alt anzahl=50"]
+    # eine andere Art (hier: abgelehnt statt durchgelassen) zaehlt fuer sich
+    e.entscheiden("alt-schluessel", "marketing", alt_erlaubt=False)
+    assert zeilen[2:] == ["zugang-einlass dienst=marketing stufe=melden art=unbekannt ueber=- anzahl=1"]
+
+
+def test_melder_schweigt_wenn_die_auskunft_erlaubt():
+    zeilen: list[str] = []
+    e = bauen(Holen(), stufe="melden", melder=zeilen.append)
+    e.entscheiden(anmeldung(), "marketing", alt_erlaubt=True)
+    assert zeilen == []
+
+
+def test_melder_ohne_werte():
+    zeilen: list[str] = []
+    wert = "geheim-abc"
+    for stufe in ("melden", "scharf"):
+        for ergebnis in ((401, b"{}"), OSError("weg " + wert), antwort(spaces=())):
+            e = bauen(Holen(ergebnis), stufe=stufe, melder=zeilen.append)
+            e.entscheiden(wert, "marketing", alt_erlaubt=True)
+    text = "\n".join(zeilen)
+    assert len(zeilen) == 6
+    assert wert not in text and ADRESSE not in text and "zugang.example" not in text and ORG not in text
+
+
+def test_melder_fehler_stoert_die_entscheidung_nicht():
+    def kaputt(_zeile):
+        raise RuntimeError("log voll")
+
+    e = bauen(Holen((401, b"{}")), melder=kaputt)
+    assert e.entscheiden("w", "marketing", alt_erlaubt=True).status == 401
+
+
+def test_ohne_melder_geht_die_zeile_ins_log(caplog):
+    e = bauen(Holen((401, b"{}")))
+    with caplog.at_level("WARNING", logger="zugang.einlass"):
+        e.entscheiden("w", "marketing", alt_erlaubt=False)
+    assert [r.getMessage() for r in caplog.records] == [
+        "zugang-einlass dienst=marketing stufe=scharf art=unbekannt ueber=- anzahl=1"]

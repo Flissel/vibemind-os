@@ -22,6 +22,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import logging
 import re
 import threading
 import time
@@ -215,6 +216,20 @@ def _auswerten(eintrag: _Eintrag, bereich: "str | None", alt: bool) -> Auskunft:
     return Auskunft("bereich_fehlt", eintrag.subjekt, alt)
 
 
+@dataclass(frozen=True)
+class Entscheidung:
+    durch: bool
+    status: int                   # 200 bei durch; sonst 401, 403 oder 503
+    ueber: str                    # "alt" (bisheriger Weg) | "zugang" (die Auskunft erlaubt) | "" (abgelehnt)
+    auskunft: "Auskunft | None"   # None auf Stufe aus
+
+
+MELDEN_S = 60   # je Art hoechstens eine Zeile in dieser Zeit
+_STATUS = {"kein_wert": 401, "unbekannt": 401, "fremd": 403, "gesperrt": 403, "bereich_fehlt": 403,
+           "nicht_erreichbar": 503, "nicht_eingerichtet": 503}
+_log = logging.getLogger("zugang.einlass")
+
+
 class Einlass:
     """Die Pruefung eines Dienstes. Ein Stueck je Prozess; darf aus mehreren Threads gerufen werden."""
 
@@ -229,6 +244,38 @@ class Einlass:
         self._sperre = threading.Lock()
         self._gedaechtnis: "OrderedDict[str, _Eintrag]" = OrderedDict()   # SHA-256 des Werts -> Eintrag
         self._laufend: "dict[str, _Laufend]" = {}
+        self._gemeldet: "dict[tuple[str, str], list[float]]" = {}   # (art, ueber) -> [letzte Zeile, Anzahl seitdem]
+
+    def entscheiden(self, wert: object, bereich: "str | None", *, alt_erlaubt: bool) -> Entscheidung:
+        """Ob die Anfrage hinein darf. `alt_erlaubt`: was die bisherige Pruefung des Dienstes dazu sagt
+        (bei einem Dienst ohne eigene Pruefung immer True)."""
+        stufe = self.einstellungen.stufe
+        if stufe == "aus":
+            return Entscheidung(alt_erlaubt, 200 if alt_erlaubt else 401, "alt" if alt_erlaubt else "", None)
+        auskunft = self.fragen(wert, bereich)
+        if auskunft.art == "erlaubt":
+            return Entscheidung(True, 200, "zugang", auskunft)
+        durch = stufe == "melden" and alt_erlaubt
+        self._melden(auskunft.art, "alt" if durch else "-")
+        if durch:
+            return Entscheidung(True, 200, "alt", auskunft)
+        return Entscheidung(False, _STATUS.get(auskunft.art, 503) if stufe == "scharf" else 401, "", auskunft)
+
+    def _melden(self, art: str, ueber: str) -> None:
+        """Zaehlt, was `scharf` ablehnt oder ablehnen wuerde; je Art hoechstens eine Zeile je MELDEN_S."""
+        jetzt = self._uhr()
+        with self._sperre:
+            stand = self._gemeldet.setdefault((art, ueber), [float("-inf"), 0])
+            stand[1] += 1
+            if jetzt - stand[0] < MELDEN_S:
+                return
+            anzahl, stand[0], stand[1] = int(stand[1]), jetzt, 0
+        e = self.einstellungen
+        zeile = f"zugang-einlass dienst={e.dienst} stufe={e.stufe} art={art} ueber={ueber} anzahl={anzahl}"
+        try:
+            (self._melder or _log.warning)(zeile)
+        except Exception:  # noqa: BLE001 - ein volles Log darf die Pruefung nicht stoeren
+            pass
 
     def fragen(self, wert: object, bereich: "str | None") -> Auskunft:
         """Was die Auskunft zu diesem Wert sagt. `bereich=None`: irgendein gueltiger Zugang der Organisation."""
