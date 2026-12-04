@@ -1121,3 +1121,58 @@ def test_seite_zeigt_das_nachholen_und_fragt_weiter_nach() -> None:
 def test_dienst_startet_die_nachhol_wache() -> None:
     quelle = Path(dienst.__file__).read_text(encoding="utf-8")
     assert "target=custom_space.nachholen_wache" in quelle and 'name="custom-nachholen"' in quelle
+
+
+# --- Neue Fassung: die offene Seite laedt sich selbst neu; Klicks verschwinden nie still ----------
+
+def test_api_dienst_nennt_start_und_stand_der_seite(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    status, art, koerper = dienst.lesen("/api/dienst")
+    daten = json.loads(koerper)
+    assert status == 200 and "json" in art
+    assert daten == {"start": dienst.DIENST_START, "seite": dienst.seiten_stand()}
+    assert len(daten["seite"]) == 16 and daten["start"] != dienst.SEITEN_ZUFALL   # nie der Zufall fuer POSTs
+    assert dienst.SEITEN_ZUFALL not in koerper.decode("utf-8")
+    # Aendert sich eine Seitendatei, aendert sich der Stand; fehlt eine, ist er leer.
+    ordner = tmp_path / "seite"
+    ordner.mkdir()
+    for name, _art in dienst.STATISCH.values():
+        (ordner / name).write_bytes(b"a")
+    monkeypatch.setattr(dienst, "ORDNER", tmp_path)
+    vorher = dienst.seiten_stand()
+    (ordner / "seite.js").write_bytes(b"b")
+    assert dienst.seiten_stand() not in ("", vorher)
+    (ordner / "seite.css").unlink()
+    assert dienst.seiten_stand() == ""
+
+
+def test_seite_laedt_bei_neuem_dienst_selbst_neu_aber_nicht_mitten_im_tun() -> None:
+    skript = (Path(dienst.__file__).parent / "seite" / "seite.js").read_text(encoding="utf-8")
+    assert 'holen("/api/dienst")' in skript and "location.reload()" in skript
+    assert "if (await pruefeDienst()) return;" in skript
+    # nie bei offener Frage, beim Tippen oder mit einem Klick unterwegs
+    assert "frage && frage.open" in skript and "klicksUnterwegs === 0" in skript and "!tipptGerade()" in skript
+    assert '"INPUT", "TEXTAREA", "SELECT", "VM-CHAT"' in skript
+    seite = (Path(dienst.__file__).parent / "seite" / "seite.html").read_text(encoding="utf-8")
+    assert '<p id="seite-hinweis" class="verbindung" role="alert" hidden></p>' in seite
+
+
+def test_seite_zeigt_jeden_gescheiterten_klick() -> None:
+    skript = (Path(dienst.__file__).parent / "seite" / "seite.js").read_text(encoding="utf-8")
+    teil = skript[skript.index("async function sendeSeite("):]
+    teil = teil[:teil.index("\n}\n")]
+    # wirft nie: Netzfehler, kaputte Antwort und Ablehnung ergeben je einen Satz
+    assert "Der Klick ist nicht angekommen" in teil and "Der Dienst hat den Klick abgelehnt (Status " in teil
+    assert "await antwort.json()" in teil and "inhalt = {}" in teil
+    assert 'inhalt.error === "nur_von_der_eigenen_seite"' in teil and "neuLadenOffen = true" in teil
+    assert "klicksUnterwegs -= 1" in teil and "finally" in teil
+    # ohne <dialog> keine stille Ablehnung
+    assert "Die Bestätigung lässt sich hier nicht anzeigen." in skript
+
+
+def test_alte_seite_wird_als_fremde_seite_abgelehnt(laufend: Tuple[str, dienst.Aufsicht]) -> None:
+    """Nach einem Neustart hat eine offene Seite den alten Zufall: der Dienst lehnt mit dem Fehler ab, an dem
+    die Seite erkennt, dass sie neu laden muss."""
+    url, _ = laufend
+    kopf = dict(_seite(url), **{dienst.KOPF_SEITE: "alter-zufall"})
+    status, _koepfe, koerper = _frage(url + "/seite/custom/befoerdern", {"auftrag": "c"}, kopf)
+    assert status == 403 and json.loads(koerper) == {"error": "nur_von_der_eigenen_seite"}

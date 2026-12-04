@@ -5,7 +5,8 @@ Nur Standardbibliothek. Gebunden an ``127.0.0.1``.
 - Lesen (GET): ``/`` (Seite), ``/health`` (ohne Dateizugriff), ``/api/liste``,
   ``/api/stand``, ``/api/ergebnis``, ``/api/protokoll``, ``/api/aufgaben``, ``/api/pruefung`` (Stand und Befunde
   der Pruefschleife) und ``/api/pruefung/bild`` (ein Screenshot, nur ``<n>.png`` aus ``pruefung/runde-<1..4>/``).
-  ``/api/custom`` (eigene Spaces; ohne Schalter ``CODING_CUSTOM_AN`` leer).
+  ``/api/custom`` (eigene Spaces; ohne Schalter ``CODING_CUSTOM_AN`` leer). ``/api/dienst`` (Kennung dieses
+  Dienststarts und Stand der Seitendateien: aendert sich einer, laedt sich eine offene Seite selbst neu).
 - Seite (POST): ``/seite/vibe/zug``, ``/seite/vibe/rueckgaengig``, ``/seite/vorschau``, ``/seite/custom/befoerdern``, ``/seite/custom/entfernen``. Nur vom eigenen Ursprung
   (Host ``127.0.0.1``/``localhost``, Gegenstelle Loopback, ``Sec-Fetch-Site: same-origin``) und mit dem Kopf
   ``X-Vibemind-Seite``, dessen Wert ein Zufall je Dienststart ist; nur die Seite ``/`` (lokal) traegt ihn; der Vibe-Coder nur mit ``CODING_VIBE_AN``, die Vorschau nur mit
@@ -27,6 +28,7 @@ from __future__ import annotations
 
 import argparse
 import collections
+import hashlib
 import hmac
 import ipaddress
 import json
@@ -569,6 +571,8 @@ def lesen(pfad: str) -> Tuple[int, str, bytes]:
         # Nur Lebenszeichen, kein Dateizugriff.
         return _json(200, {"status": "ok", "service": "coding-dienst", "stufen": list(pipeline.STUFEN),
                            "schreiben": bool(os.environ.get("CODING_DIENST_SCHLUESSEL"))})
+    if weg == "/api/dienst":
+        return _json(200, {"start": DIENST_START, "seite": seiten_stand()})
     try:
         if weg == "/api/liste":
             return _json(200, pipeline.liste(int(frage.get("grenze", "20"))))
@@ -636,6 +640,19 @@ KOPF_SEITE = "X-Vibemind-Seite"
 # mitkommen. Ein Programm im Vorschau-Container (``host.docker.internal``) kennt ihn nicht.
 SEITEN_ZUFALL = secrets.token_urlsafe(32)
 SEITEN_PLATZHALTER = b"__VM_SEITE__"
+# Kennung dieses Dienststarts fuer ``/api/dienst``; eigener Zufall, nie der Seiten-Zufall (der gilt fuer POSTs).
+DIENST_START = secrets.token_hex(8)
+
+
+def seiten_stand() -> str:
+    """Kurzer Fingerabdruck der Seitendateien (``STATISCH``); ``""``, wenn eine nicht lesbar ist."""
+    summe = hashlib.sha256()
+    try:
+        for name, _art in sorted(STATISCH.values()):
+            summe.update(name.encode("utf-8") + b"|" + (ORDNER / "seite" / name).read_bytes() + b"|")
+    except OSError:
+        return ""
+    return summe.hexdigest()[:16]
 
 
 def lokaler_host(kopf: Optional[str], port: int) -> bool:
