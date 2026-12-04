@@ -36,6 +36,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 
 from spaces.coding import pipeline
+from spaces.coding import prozess as prozesse
 
 logger = logging.getLogger("coding.vorschau")
 
@@ -119,7 +120,7 @@ def _docker(argv: List[str], ausfuehren: Callable[..., Any], **optionen: Any) ->
     return ausfuehren(argv, **optionen)
 
 
-def vm_speicher_gb(ausfuehren: Callable[..., Any] = subprocess.run) -> Optional[float]:
+def vm_speicher_gb(ausfuehren: Callable[..., Any] = prozesse.run) -> Optional[float]:
     """MemAvailable der VM in GB, gelesen per ssh (nur ``cat /proc/meminfo``). None, wenn nicht lesbar."""
     ziel = vm_ziel()
     if ziel is None:
@@ -496,7 +497,7 @@ def tunnel_stoppen() -> None:
         _stoppen_ohne_sperre()
 
 
-def tunnel_starten(starter: Callable[..., Any] = subprocess.Popen, offen: Callable[[int], bool] = _port_offen,
+def tunnel_starten(starter: Callable[..., Any] = prozesse.Popen, offen: Callable[[int], bool] = _port_offen,
                    frist: float = TUNNEL_FRIST) -> Dict[str, Any]:
     """Startet den Tunnel neu und wartet, bis beide Ports am PC antworten. Wirft nie; sagt, was passiert ist."""
     global _tunnel, _tunnel_versuch
@@ -547,7 +548,7 @@ def _befehlszeile(pid: int) -> str:
         except OSError:
             return ""
     try:
-        r = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command",
+        r = prozesse.run(["powershell", "-NoProfile", "-NonInteractive", "-Command",
                             f"(Get-CimInstance Win32_Process -Filter 'ProcessId={int(pid)}').CommandLine"],
                            capture_output=True, text=True, timeout=30,
                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
@@ -621,7 +622,7 @@ def tunnel_nachziehen(lage_lesen: Optional[Callable[[], Dict[str, Any]]] = None,
     return True
 
 
-def lage(ausfuehren: Callable[..., Any] = subprocess.run) -> Dict[str, Any]:
+def lage(ausfuehren: Callable[..., Any] = prozesse.run) -> Dict[str, Any]:
     """Laeuft die Vorschau-Sandbox, und welcher Ordner ist als App eingehaengt? Wirft nie.
 
     Auf der VM haengt ein Volume; der Ordner ist dann der des Auftrags aus dem Label.
@@ -662,7 +663,7 @@ def _ordner(auftrag: Dict[str, Any]) -> Optional[Path]:
     return ordner
 
 
-def starten(auftrag: Dict[str, Any], ausfuehren: Callable[..., Any] = subprocess.run,
+def starten(auftrag: Dict[str, Any], ausfuehren: Callable[..., Any] = prozesse.run,
             speicher: Callable[[], Optional[float]] = freier_speicher_gb) -> Dict[str, Any]:
     """Setzt die Vorschau auf diesen Auftrag. Wirft nie; sagt, was passiert ist."""
     if not an():
@@ -747,7 +748,7 @@ def _pruefnetz_verbinden(ausfuehren: Callable[..., Any]) -> Optional[str]:
     return None
 
 
-def pruefumgebung_sichern(ausfuehren: Callable[..., Any] = subprocess.run,
+def pruefumgebung_sichern(ausfuehren: Callable[..., Any] = prozesse.run,
                           tunnel_neu: Optional[Callable[[], Dict[str, Any]]] = None) -> Optional[str]:
     """Fuer eine schon laufende, wiederverwendete Sandbox: hat sie das Pruefnetz, und kennt der Tunnel das Gateway?
 
@@ -786,7 +787,7 @@ def _eingehaengt(auftrag_id: str, ausfuehren: Callable[..., Any]) -> bool:
 
 
 def spiegeln(auftrag_id: str, dateien: Optional[Iterable[str]] = None,
-             ausfuehren: Callable[..., Any] = subprocess.run) -> Dict[str, Any]:
+             ausfuehren: Callable[..., Any] = prozesse.run) -> Dict[str, Any]:
     """Ordner ``out`` des Auftrags in die Sandbox auf der VM spiegeln (alles oder nur ``dateien``).
 
     Nur auf der VM und nur, wenn dort genau dieser Auftrag eingehaengt ist. Entpackt wird im Container

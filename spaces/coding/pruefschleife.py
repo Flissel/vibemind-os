@@ -215,16 +215,30 @@ def _kuerzen(text: str, n: int) -> str:
     return text if len(text) <= n else text[: max(0, n - 1)].rstrip() + "…"
 
 
+def _bestandene(befund: Dict[str, Any]) -> int:
+    return sum(1 for f in befund.get("funktionen") or [] if isinstance(f, dict) and f.get("ergebnis") == "bestanden")
+
+
 def _gruen(befund: Dict[str, Any]) -> bool:
-    return befund.get("gesamt") == "gruen" and not befund.get("unvollstaendig")
+    """Gruen: der Tester sagt gruen, oder nichts ist rot, mindestens eine Funktion bestanden und der Rest nur
+    nicht geprueft (etwa Aufrufe aufgebraucht). Nicht Gepruefte sind kein Fehler der App."""
+    if befund.get("unvollstaendig"):
+        return False
+    if befund.get("gesamt") == "gruen":
+        return True
+    return bool(pruefung.ungeprueft(befund)) and not _rote(befund) and _bestandene(befund) > 0
 
 
 def _rote(befund: Optional[Dict[str, Any]]) -> List[str]:
-    """Namen der Funktionen, die nicht bestanden haben."""
+    """Namen der Funktionen, die nicht bestanden haben, ohne die nicht gepruefte."""
     if not isinstance(befund, dict):
         return []
     return [str(f.get("name", "")) for f in befund.get("funktionen") or []
-            if isinstance(f, dict) and f.get("ergebnis") != "bestanden"]
+            if isinstance(f, dict) and f.get("ergebnis") != "bestanden" and not pruefung.nicht_geprueft(f)]
+
+
+def _ungeprueft_satz(namen: List[str]) -> str:
+    return "Nicht geprüft: " + ", ".join(_kuerzen(n, 100) for n in namen if n) + "." if namen else ""
 
 
 def _kaputt(urteil: Dict[str, Any]) -> bool:
@@ -318,9 +332,10 @@ def ausfuehren(auftrag_id: str, urteil: Dict[str, Any], *,
         eintragen()
 
     def offen_aus_stand() -> List[str]:
+        nicht_geprueft = [f"Nicht geprüft: {_kuerzen(n, 100)}" for n in pruefung.ungeprueft(letzter["befund"]) if n]
         if stand["zustand"] == FERTIG_ZUM_TESTEN:
-            return []
-        gefunden = [_kuerzen(n, 100) for n in _rote(letzter["befund"]) if n]
+            return nicht_geprueft
+        gefunden = [_kuerzen(n, 100) for n in _rote(letzter["befund"]) if n] + nicht_geprueft
         if isinstance(letzter["befund"], dict) and letzter["befund"].get("unvollstaendig"):
             gefunden.append(_kuerzen(str(letzter["befund"].get("grund") or "Befund unvollständig"), 140))
         if isinstance(letzter["urteil"], dict) and letzter["urteil"].get("zustand") != pipeline.FERTIG \
@@ -367,7 +382,7 @@ def _lauf(auftrag_id: str, urteil: Dict[str, Any], testen: Testen, reparieren: R
         return ende(GESCHEITERT, f"Grenze erreicht: heute höchstens {grenze} Testläufe des App-Testers.")
 
     reparaturen = 0
-    rote: List[str] = []
+    zuerst: List[str] = []
     while True:
         stand["runde"] += 1
         runde = stand["runde"]
@@ -405,11 +420,17 @@ def _lauf(auftrag_id: str, urteil: Dict[str, Any], testen: Testen, reparieren: R
         else:
             if not zaehler.buchen(grenze):
                 return ende(GESCHEITERT, f"Grenze erreicht: heute höchstens {grenze} Testläufe des App-Testers.")
-            befund = testen(auftrag, runde, rote)
+            befund = testen(auftrag, runde, zuerst)
             eintrag["befund_verweis"] = f"pruefung/runde-{runde}/befund.json"
             gruen = _gruen(befund)
         rote = _rote(befund)
+        offen = pruefung.ungeprueft(befund)
+        # Die naechste Runde prueft Rote und nicht Gepruefte zuerst.
+        zuerst = rote + [n for n in offen if n not in rote]
         eintrag["rote"] = list(rote)
+        if offen:
+            # Fuer die Seite: der Befund selbst sagt "rot", die Schleife wertet die Runde womoeglich gruen.
+            eintrag["nicht_geprueft"], eintrag["gruen"] = list(offen), gruen
         letzter["befund"], letzter["urteil"] = befund, urteil
         eintragen()
 
@@ -423,10 +444,19 @@ def _lauf(auftrag_id: str, urteil: Dict[str, Any], testen: Testen, reparieren: R
             return ende(NICHT_GEPRUEFT, f"Der App-Tester hat keinen brauchbaren Befund abgegeben: "
                                         f"{_kuerzen(str(befund.get('grund') or 'unbekannter Grund'), 200)}")
 
-        # 3. Alles gruen: fertig.
+        # 2d. Nichts rot, aber auch nichts bestanden, nur nicht geprueft: kein Beleg in die eine oder andere
+        # Richtung, also keine Reparatur.
+        if isinstance(befund, dict) and not gruen and offen and not rote and not _bestandene(befund) \
+                and not befund.get("unvollstaendig"):
+            return ende(NICHT_GEPRUEFT, f"Der App-Tester konnte keine Funktion prüfen. {_ungeprueft_satz(offen)}")
+
+        # 3. Alles gruen: fertig. Nicht Gepruefte stehen sichtbar im Satz und in der Runde.
         if gruen:
             nach = f" nach {reparaturen} Reparatur(en)" if reparaturen else ""
-            return ende(FERTIG_ZUM_TESTEN, f"Der App-Test ist bestanden{nach}.")
+            rest = f" {_ungeprueft_satz(offen)}" if offen else ""
+            if offen:
+                stand["nicht_geprueft"] = list(offen)
+            return ende(FERTIG_ZUM_TESTEN, f"Der App-Test ist bestanden{nach}.{rest}")
         # 4. Schon 3 Reparaturen: aufgeben.
         if reparaturen >= REPARATUREN_MAX:
             return ende(GESCHEITERT, f"Der App-Test ist auch nach {REPARATUREN_MAX} Reparaturen nicht bestanden.")

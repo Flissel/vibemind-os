@@ -37,6 +37,9 @@ VAR_MELDER = "CODING_WAECHTER_MELDER"  # Pfad zu notify_telegram.py (oder gleich
 VAR_ERLAUBT = "CODING_WAECHTER_ERLAUBT"  # Pfad zur Erlaubt-Liste (JSON), Pflicht
 
 ZEITGRENZE_S = 60.0
+# Unter Windows (etwa als pythonw gestartet) sonst ein Konsolenfenster je Aufruf; die Datei laeuft auch
+# allein, darum nicht ueber spaces.coding.prozess.
+OHNE_FENSTER = getattr(subprocess, "CREATE_NO_WINDOW", 0) if sys.platform == "win32" else 0
 INAKTIV = ("disabled", "paused")
 # Feste Menge bekannter Status-Werte der Tabelle. Alles andere ist unlesbar (kein Vergleich per Anfang).
 BEKANNTE_STATUS = frozenset({"ok", "disabled", "paused", "error", "running", "idle", "skipped", "never"})
@@ -299,7 +302,8 @@ def befehl(container: str, ssh_host: Optional[str] = None, *, als_json: bool = T
 def subprozess_laeufer(cmd: Sequence[str]) -> Tuple[int, str, str]:
     try:
         p = subprocess.run(list(cmd), capture_output=True, text=True, encoding="utf-8", errors="replace",
-                           timeout=ZEITGRENZE_S, stdin=subprocess.DEVNULL, check=False)
+                           timeout=ZEITGRENZE_S, stdin=subprocess.DEVNULL, check=False,
+                           creationflags=OHNE_FENSTER)
     except FileNotFoundError:
         return 127, "", "befehl nicht gefunden"
     except subprocess.TimeoutExpired:
@@ -389,7 +393,7 @@ def subprozess_melder(skript: str) -> Melder:
     def melden(text: str) -> bool:
         try:
             p = subprocess.run([sys.executable, skript], input=text.encode("utf-8"), capture_output=True,
-                               timeout=30, check=False)
+                               timeout=30, check=False, creationflags=OHNE_FENSTER)
         except Exception:  # noqa: BLE001
             return False
         return p.returncode == 0

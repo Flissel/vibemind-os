@@ -436,9 +436,12 @@ function rundenkarte(auftrag, lauf, bericht, beendet) {
   // Ist die Pruefung vorbei (oder nach einem Neustart geschlossen), ist eine Runde ohne Befund nicht mehr offen.
   let ergebnis = beendet ? "nicht geprüft" : "noch offen";
   let zustand = beendet ? "fehlgeschlagen" : "laeuft";
+  // Funktionen, die der Tester nicht prüfen konnte (die Schleife zählt sie nicht als Fehler der App).
+  const ungeprueft = Array.isArray(lauf.nicht_geprueft) ? lauf.nicht_geprueft : [];
   if (befund) {
-    const gruen = befund.gesamt === "gruen" && !befund.unvollstaendig;
-    ergebnis = gruen ? "bestanden" : "nicht bestanden";
+    const gruen = lauf.gruen === true || (befund.gesamt === "gruen" && !befund.unvollstaendig);
+    ergebnis = gruen ? (ungeprueft.length ? `bestanden, ${ungeprueft.length} nicht geprüft` : "bestanden")
+      : "nicht bestanden";
     zustand = gruen ? "fertig" : "fehlgeschlagen";
   } else if (lauf.befund_verweis === null && lauf.abnahme === "fehlgeschlagen") {
     ergebnis = "die Abnahme war rot; getestet wurde nicht";
@@ -454,9 +457,11 @@ function rundenkarte(auftrag, lauf, bericht, beendet) {
     const liste = el("ul", null, "funktionen");
     for (const f of befund.funktionen) {
       const ok = f.ergebnis === "bestanden";
+      const offen = !ok && ungeprueft.includes(f.name);
       const zeile = el("li");
-      zeile.dataset.ok = String(ok);
-      zeile.appendChild(el("span", `${ok ? "✓" : "✗"} ${f.name}`, "pruefzeile"));
+      zeile.dataset.ok = offen ? "offen" : String(ok);
+      zeile.appendChild(el("span", `${ok ? "✓" : offen ? "–" : "✗"} ${f.name}${offen ? " (nicht geprüft)" : ""}`,
+        "pruefzeile"));
       if (!ok && f.fehler) zeile.appendChild(el("p", f.fehler, "aufgabe-fehler"));
       if (f.schritte.length) zeile.appendChild(listeAus("Schritte", f.schritte));
       if (bericht.bilder.includes(f.screenshot)) {

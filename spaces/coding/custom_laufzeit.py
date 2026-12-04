@@ -1,7 +1,7 @@
 """Abbild und Container eines Custom Space auf der VM.
 
 Dieses Modul spricht nie selbst mit Docker: es baut nur ``ssh``-Befehlslisten und gibt sie an einen
-austauschbaren Ausfuehrer (``subprocess.run``; in Tests nachgemacht). Das letzte Element jeder Liste
+austauschbaren Ausfuehrer (``prozesse.run``; in Tests nachgemacht). Das letzte Element jeder Liste
 ist **ein** Text, den die Shell der VM zerlegt. Er besteht nur aus den festen Texten dieses Moduls und
 aus Werten, die vorher geprueft wurden (Kennung, Marke, IPv4-Adresse, Port aus der festen Liste) -
 die Pruefung laeuft in jeder ``befehl_*``-Funktion selbst.
@@ -27,6 +27,7 @@ from typing import Any, Callable, List, Optional
 from spaces.coding import custom_gitea, vorschau
 from spaces.coding.custom_ablage import PORTS
 from spaces.coding.space_form import KENNUNG_STRENG, MARKE_STRENG, kennung_fuer_abbild
+from spaces.coding import prozess as prozesse
 
 AKTIONEN = ("anlegen", "sperren")
 
@@ -221,13 +222,13 @@ def _db_pruefen(ergebnis: Any, aktion: str) -> None:
         raise LaufzeitFehler(f"{satz} (Code {ergebnis.returncode}).")
 
 
-def bauen(ziel: Path, kennung: str, marke: str, ausfuehren: Callable[..., Any] = subprocess.run) -> None:
+def bauen(ziel: Path, kennung: str, marke: str, ausfuehren: Callable[..., Any] = prozesse.run) -> None:
     argv = befehl_bauen(kennung, marke)
     _pruefen(_lauf(ausfuehren, argv, ZEIT_BAUEN_S, paket(ziel)), "Das Bauen des Abbilds")
 
 
 def starten(kennung: str, marke: str, adresse: str, port: int,
-            ausfuehren: Callable[..., Any] = subprocess.run) -> None:
+            ausfuehren: Callable[..., Any] = prozesse.run) -> None:
     """Datenbank anlegen, alten Container entfernen, anlegen, ans Netz haengen, starten."""
     _db_pruefen(_lauf(ausfuehren, befehl_db("anlegen", kennung), ZEIT_BEFEHL_S), "anlegen")
     _rm_pruefen(_lauf(ausfuehren, befehl_weg(kennung), ZEIT_BEFEHL_S))   # noch nicht vorhanden ist kein Fehler
@@ -256,7 +257,7 @@ def antwortet(adresse: str, port: int, zeitgrenze_s: float = 40,
     return f"Der Space hat GET /health nicht mit 200 beantwortet ({wie})."
 
 
-def entfernen(kennung: str, ausfuehren: Callable[..., Any] = subprocess.run) -> None:
+def entfernen(kennung: str, ausfuehren: Callable[..., Any] = prozesse.run) -> None:
     """Container weg, Datenbank-Rolle sperren; Volume und Abbild bleiben."""
     _rm_pruefen(_lauf(ausfuehren, befehl_weg(kennung), ZEIT_BEFEHL_S))   # schon weg ist kein Fehler
     _db_pruefen(_lauf(ausfuehren, befehl_db("sperren", kennung), ZEIT_BEFEHL_S), "sperren")
