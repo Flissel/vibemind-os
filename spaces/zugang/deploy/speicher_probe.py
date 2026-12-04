@@ -1,0 +1,151 @@
+"""Probe des Speichers gegen die echte Datenbank: laeuft das SQL von PgSpeicher dort wirklich?
+
+Die Tests des Dienstes nutzen einen Speicher im Gedaechtnis. Diese Probe spielt jede Methode von
+`Speicher` in einer eigenen Probe-Organisation durch und loescht sie wieder, auch wenn ein Schritt
+scheitert. Die Konto-Kennungen sind erfunden; die Anmeldung der Supabase wird nicht beruehrt.
+
+Aufruf (im Abbild des Dienstes, liest ZUGANG_DSN_FILE; legt kurz Zeilen im Schema `zugang` an):
+    python -m spaces.zugang.deploy.speicher_probe
+
+Ausgabe je Schritt nur `ok <schritt>` oder `FEHLER <schritt>`, nie ein Wert aus der Datenbank.
+"""
+from __future__ import annotations
+
+import os
+import secrets
+import sys
+import time
+import uuid
+from typing import Callable
+
+from spaces.zugang import schluessel as schluessel_form
+from spaces.zugang.regeln import Regel
+from spaces.zugang.speicher import GibtEsSchon, Speicher
+
+
+def _doppelt(tun: Callable[[], object]) -> bool:
+    try:
+        tun()
+    except GibtEsSchon:
+        return True
+    return False
+
+
+def probe(speicher: Speicher, uhr: Callable[[], float] = time.time) -> list[tuple[str, bool]]:
+    """Liefert je Schritt (Name, ok). Bricht beim ersten Fehler ab und raeumt auf."""
+    ergebnis: list[tuple[str, bool]] = []
+    kurz = "probe-" + secrets.token_hex(6)
+    k1, k2 = str(uuid.uuid4()), str(uuid.uuid4())
+    hashes = [schluessel_form.hash_von(secrets.token_urlsafe(32)) for _ in range(6)]
+    jetzt = float(int(uhr()))
+    org_id: str | None = None
+
+    def schritt(name: str, ok: bool) -> None:
+        ergebnis.append((name, bool(ok)))
+        if not ok:
+            raise AssertionError(name)
+
+    try:
+        org = speicher.organisation_anlegen(kurz, "Probe")
+        org_id = org.id
+        schritt("organisation anlegen und lesen", speicher.organisation(kurz) == org)
+        schritt("organisation in der liste", org in speicher.organisationen())
+        schritt("kurzname nur einmal", _doppelt(lambda: speicher.organisation_anlegen(kurz, "Probe")))
+
+        schritt("regel fehlt: leere vorgabe", speicher.regel(org.id, "organization", org.id) == Regel("organization"))
+        speicher.regel_setzen(org.id, "organization", org.id, None, ["b", "a"], "")
+        schritt("regel setzen und lesen", speicher.regel(org.id, "organization", org.id)
+                == Regel("organization", None, frozenset({"a", "b"}), ""))
+        speicher.regel_setzen(org.id, "organization", org.id, True, [], "Probe")
+        schritt("regel ueberschreiben", speicher.regel(org.id, "organization", org.id)
+                == Regel("organization", True, frozenset(), "Probe"))
+
+        speicher.mitglied_anlegen(org.id, k1, "probe-1@example.invalid", True)
+        speicher.mitglied_anlegen(org.id, k2, "probe-2@example.invalid", False)
+        m1 = speicher.mitglied(org.id, k1)
+        schritt("mitglied anlegen und lesen", m1 is not None and m1.admin and m1.mail == "probe-1@example.invalid")
+        schritt("mitglied nur einmal", _doppelt(lambda: speicher.mitglied_anlegen(org.id, k1, "x@example.invalid", False)))
+        schritt("mitglieder nach mail sortiert", [m.konto_kennung for m in speicher.mitglieder(org.id)] == [k1, k2])
+        schritt("organisationen eines kontos", speicher.organisationen_von(k1) == [(org, True)])
+        speicher.mitglied_admin_setzen(org.id, k1, False)
+        schritt("admin setzen", speicher.mitglied(org.id, k1).admin is False)  # type: ignore[union-attr]
+        speicher.regel_setzen(org.id, "member", k1, None, None, "")
+        schritt("regel ohne eigene bereiche", speicher.regel(org.id, "member", k1).bereiche is None)
+
+        s_org = speicher.schluessel_anlegen(org.id, "probe-org", hashes[0], None)
+        s_m = speicher.schluessel_anlegen(org.id, "probe-mitglied", hashes[1], k1)
+        schritt("schluessel anlegen", s_org.konto_kennung is None and s_m.konto_kennung == k1)
+        schritt("hash nur einmal", _doppelt(lambda: speicher.schluessel_anlegen(org.id, "x", hashes[0], None)))
+        schritt("schluessel ueber hash", speicher.schluessel_nach_hash(hashes[1]) == s_m)
+        schritt("schluessel ueber id", speicher.schluessel_nach_id(org.id, s_org.id) == s_org)
+        schritt("schluessel nur in seiner organisation", speicher.schluessel_nach_id(str(uuid.uuid4()), s_org.id) is None)
+        schritt("schluessel-liste", {s.id for s in speicher.schluessel_liste(org.id)} == {s_org.id, s_m.id})
+        speicher.regel_setzen(org.id, "key", s_m.id, False, ["a"], "")
+        speicher.schluessel_widerrufen(org.id, s_org.id)
+        schritt("widerrufen wirkt", speicher.schluessel_nach_hash(hashes[0]) is None
+                and speicher.schluessel_nach_id(org.id, s_org.id) is None
+                and [s.id for s in speicher.schluessel_liste(org.id)] == [s_m.id])
+
+        speicher.einladung_anlegen(org.id, k1, hashes[2], jetzt + 100, jetzt)
+        e1 = speicher.einladung_nach_hash(hashes[2])
+        schritt("einladung anlegen und lesen", e1 is not None and not e1.verbraucht
+                and abs(e1.gueltig_bis - (jetzt + 100)) < 1 and e1.konto_kennung == k1)
+        speicher.einladung_anlegen(org.id, k1, hashes[3], jetzt + 100, jetzt)
+        schritt("neue einladung entwertet die alte", speicher.einladung_nach_hash(hashes[2]).verbraucht)  # type: ignore[union-attr]
+        e2 = speicher.einladung_nach_hash(hashes[3])
+        schritt("einloesen nur einmal", speicher.einladung_verbrauchen(e2.id, jetzt)  # type: ignore[union-attr]
+                and not speicher.einladung_verbrauchen(e2.id, jetzt))  # type: ignore[union-attr]
+        speicher.einladung_freigeben(e2.id)  # type: ignore[union-attr]
+        schritt("freigeben", speicher.einladung_verbrauchen(e2.id, jetzt))  # type: ignore[union-attr]
+        speicher.einladung_anlegen(org.id, k2, hashes[4], jetzt - 1, jetzt)
+        e3 = speicher.einladung_nach_hash(hashes[4])
+        schritt("abgelaufen laesst sich nicht einloesen", not speicher.einladung_verbrauchen(e3.id, jetzt))  # type: ignore[union-attr]
+
+        speicher.mitglied_loeschen(org.id, k1)
+        schritt("mitglied loeschen nimmt alles mit", speicher.mitglied(org.id, k1) is None
+                and speicher.schluessel_liste(org.id) == []
+                and speicher.schluessel_nach_hash(hashes[1]) is None
+                and speicher.regel(org.id, "key", s_m.id) == Regel("key")
+                and speicher.regel(org.id, "member", k1) == Regel("member")
+                and speicher.einladung_nach_hash(hashes[3]) is None
+                and speicher.mitglied(org.id, k2) is not None)
+
+        speicher.organisation_loeschen(org.id)
+        org_id = None
+        schritt("organisation loeschen nimmt alles mit", speicher.organisation(kurz) is None
+                and speicher.organisationen_von(k2) == [] and speicher.einladung_nach_hash(hashes[4]) is None)
+    except AssertionError:
+        pass
+    except Exception as fehler:  # noqa: BLE001 - die Probe meldet nur die Art des Fehlers
+        ergebnis.append(("unerwarteter fehler: " + type(fehler).__name__, False))
+    finally:
+        if org_id is not None:
+            try:
+                speicher.organisation_loeschen(org_id)
+                ergebnis.append(("aufgeraeumt", True))
+            except Exception:  # noqa: BLE001
+                ergebnis.append(("aufraeumen (Probe-Organisation von Hand loeschen: kurzname beginnt mit probe-)", False))
+    return ergebnis
+
+
+def main() -> int:
+    from pathlib import Path
+
+    from psycopg_pool import ConnectionPool
+
+    from spaces.zugang.speicher import PgSpeicher
+
+    pfad = os.environ.get("ZUGANG_DSN_FILE", "").strip()
+    if not pfad:
+        print("ZUGANG_DSN_FILE fehlt", file=sys.stderr)
+        return 2
+    dsn = Path(pfad).read_text(encoding="utf-8").strip()
+    with ConnectionPool(dsn, min_size=1, max_size=1, open=True) as pool:
+        ergebnis = probe(PgSpeicher(pool))
+    for name, ok in ergebnis:
+        print(("ok " if ok else "FEHLER ") + name)
+    return 0 if ergebnis and all(ok for _, ok in ergebnis) else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

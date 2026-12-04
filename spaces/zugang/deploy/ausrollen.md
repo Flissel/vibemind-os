@@ -1,0 +1,165 @@
+# Zugangsdienst ausrollen
+
+Schrittfolge mit Rückweg. Jeder Schritt, der auf dem Mini-PC, an der Datenbank oder an der Anmeldung der Supabase
+etwas ändert, startet oder stoppt, trägt den Marker **Eigenes Ja des Betreibers:** und braucht sein eigenes Ja. Das
+gilt auch für jede Aktion des Rückwegs. Ein Ja für eine Stufe oder für einen anderen Schritt gilt nicht. Reine Lese-
+und Prüfschritte tragen keinen Marker; sie sagen das mit dem Satz „Dieser Schritt liest nur und ändert nichts.“
+Zwei Schritte gibt niemand aus der Hand: Sie tragen den Marker **Diesen Schritt führt der Betreiber selbst aus:**,
+weil dabei ein Schlüssel abgelegt wird oder ein Einladungs-Link erscheint.
+
+Das Repo ist öffentlich: Diese Anleitung nennt keine Adressen, Namen, Kennungen oder Schlüssel; sie stehen nur auf den
+Rechnern selbst. Platzhalter stehen in `<…>`. Schlüssel und Passwörter stehen nie als Argument auf einer
+Kommandozeile, nie in einer Ausgabe und in keinem Log.
+
+Beteiligte Orte:
+
+- **Mini-PC** (kleiner Server): Supabase (Anmeldung und PostgreSQL), später der Dienst. Der Dienst wird in einem
+  eigenen Ordner `~/zugang-build` gebaut; alle Befehle dieser Anleitung für den Mini-PC laufen in
+  `~/zugang-build/spaces/zugang`. Andere Checkouts auf dem Mini-PC werden nicht angefasst.
+- **PC** (Desktop): nur für das Übertragen des Codes und die Rauchprobe über das private Netz.
+- Der Weg PC → Mini-PC ist ein privates Netz: `tailscale serve` veröffentlicht den Dienst als https auf Port 8173
+  („tailnet only“), mit Weiterleitung auf `http://127.0.0.1:8173`, wie beim Auftragsbuch auf 8172.
+
+Platzhalter:
+
+- `<mini-pc>`: ssh-Ziel des Mini-PC; `<name-des-mini-pc-im-tailnet>`: sein Name im Tailnet, klein geschrieben.
+- `<commit>`: der Commit von vibemind-os, der ausgerollt wird; `<Git-Kurz-SHA>` ist seine Kurzform.
+- `<ZWEIG-CHECKOUT>`: ein Checkout von vibemind-os am PC auf `<commit>`, nicht der Betriebs-Checkout.
+- `<db-container>`, `<db-name>`: dieselben Werte wie `ZUGANG_DB_CONTAINER` und `ZUGANG_DB_NAME` in
+  `laufzeit/werte.env`. `<psql>` steht für
+  `docker exec -i <db-container> psql -X -v ON_ERROR_STOP=1 -U supabase_admin -d <db-name>` auf dem Mini-PC; SQL
+  kommt immer über stdin.
+- `<rest-container>`: der Container der Daten-Schnittstelle der Supabase (`docker ps` zeigt ihn).
+- `<supabase-ordner>`: der Ordner der Supabase auf dem Mini-PC, in dem ihre `.env` liegt.
+
+Compose liest `ZUGANG_TAG` bei **jedem** Befehl; ohne Wert bricht schon `down` ab. Darum steht vor jedem
+Compose-Befehl die Zuweisung `ZUGANG_TAG=<Tag>`: bei `build` und `up` der neue Tag (`<Git-Kurz-SHA>`), sonst der
+laufende (`docker ps --filter name=zugang --format '{{.Image}}'` zeigt ihn).
+
+Vorab, für alle Stufen: Claim in `002_Koordination_Live.md` (Mini-PC, Supabase, Schema `zugang`, Port 8173) und im
+`WORKBOARD.md` setzen und sofort committen; bei fremdem aktivem Claim nichts anfassen und nachfragen.
+
+## Stufe 1: Prüfen, Code übertragen, Probe gegen die Anmeldung
+
+1. **Port frei?** Auf dem Mini-PC: `ss -ltnH 'sport = :8173'` gibt nichts aus. Lauscht dort schon etwas, anhalten.
+   Dieser Schritt liest nur und ändert nichts.
+2. **Schema noch nicht da?** `printf '%s\n' "SELECT count(*) FROM information_schema.schemata WHERE schema_name = 'zugang';" | <psql>`
+   liefert `0`. Dieser Schritt liest nur und ändert nichts.
+3. **Daten-Schnittstelle:** `docker exec <rest-container> printenv PGRST_DB_SCHEMAS` nennt `zugang` nicht, und das
+   bleibt so. Dieser Schritt liest nur und ändert nichts.
+4. **Rechte des allgemeinen Schlüssels zählen:**
+   `printf '%s\n' "SELECT privilege_type, count(*) FROM information_schema.role_table_grants WHERE grantee = 'anon' AND table_schema = 'public' GROUP BY 1 ORDER BY 1;" | <psql>`.
+   Das Ergebnis notieren. Stehen dort Schreibrechte, bestätigt das, warum die App sich über diesen Dienst anmeldet
+   und den allgemeinen Schlüssel nicht bekommt; aufgeräumt wird das getrennt. Dieser Schritt liest nur und ändert
+   nichts.
+5. **Eigenes Ja des Betreibers:** Code auf den Mini-PC bringen, am PC im `<ZWEIG-CHECKOUT>`:
+   `git archive --format=tar <commit> spaces/__init__.py spaces/zugang | ssh <mini-pc> 'mkdir -p ~/zugang-build && tar -x -C ~/zugang-build'`.
+   Das legt nur den Ordner `~/zugang-build` an oder überschreibt darin die Dateien des Dienstes; `laufzeit/` ist nicht
+   Teil des Archivs und bleibt.
+6. **Eigenes Ja des Betreibers:** Einstellungen anlegen, auf dem Mini-PC:
+   `( umask 077; mkdir -p laufzeit; cp -n deploy/werte.beispiel.env laufzeit/werte.env; printf 'ZUGANG_UID=%s\nZUGANG_GID=%s\n' "$(id -u)" "$(id -g)" > .env )`,
+   dann in `laufzeit/werte.env` jeden Platzhalter ersetzen. Die Zeile `ZUGANG_AUSSTELLER` bleibt bis Schritt 9 mit
+   `#` auskommentiert, `ZUGANG_BETREIBER` bleibt bis Stufe 4 leer. `ZUGANG_OEFFENTLICHE_ADRESSE` ist
+   `https://<name-des-mini-pc-im-tailnet>:8173`.
+7. **Diesen Schritt führt der Betreiber selbst aus:** den Verwaltungs-Schlüssel der Supabase ablegen, auf dem Mini-PC:
+   `( umask 077; grep -m1 '^<NAME-DES-SCHLUESSELS>=' <supabase-ordner>/.env | cut -d= -f2- > laufzeit/supabase-schluessel )`.
+   `<NAME-DES-SCHLUESSELS>` ist der Name der Zeile mit dem Verwaltungs-Schlüssel in der `.env` der Supabase (üblich
+   `SERVICE_ROLE_KEY`). Der Wert geht durch die Pipe in die Datei und erscheint nirgends. Danach zeigt
+   `stat -c '%a %s' laufzeit/supabase-schluessel` den Modus `600` und eine Größe über null.
+8. **Eigenes Ja des Betreibers:** Abbild bauen, auf dem Mini-PC, während dort nichts anderes baut:
+   `ZUGANG_TAG=<Git-Kurz-SHA> docker compose build zugang`. Das legt nur das Abbild `zugang/dienst:<Git-Kurz-SHA>` an.
+9. **Eigenes Ja des Betreibers:** Probe gegen die Anmeldung der Supabase. Sie legt ein Wegwerf-Konto an, meldet es
+   an, prüft die Unterschrift, erneuert, meldet ab und löscht das Konto wieder, auch nach einem Fehler:
+   `docker run --rm --network host --user "$(id -u):$(id -g)" --env-file laufzeit/werte.env -v "$PWD/laufzeit/supabase-schluessel:/run/secrets/s:ro" zugang/dienst:<Git-Kurz-SHA> python -m spaces.zugang.deploy.supabase_probe /run/secrets/s --aussteller-zeigen`.
+   Erwartung: `alg` ist `ES256`, alle Felder mit `_ok` und `konto_geloescht` sind `true`, `fehler` ist leer. Sonst
+   anhalten und nichts weiter ausrollen; steht `konto_geloescht` auf `false`, das Konto mit der Adresse `probe-…` in
+   der Verwaltung der Supabase von Hand löschen. Lehnt die Supabase die Adresse der Probe ab, den Lauf mit
+   `-e ZUGANG_PROBE_DOMAIN=<eigene-domain>` wiederholen (eigenes Ja). Die letzte Zeile der Ausgabe nennt den
+   Aussteller: diesen Wert in `laufzeit/werte.env` bei `ZUGANG_AUSSTELLER` eintragen und das `#` entfernen.
+
+## Stufe 2: Datenbank
+
+Das Schema ist rein zusätzlich: fünf neue Tabellen in einem neuen Schema und eine neue Rolle. Bestehende Tabellen,
+Rechte und Rollen ändert es nicht; eine Sicherung fremder Schemas ist darum nicht Teil dieser Stufe.
+
+1. **Eigenes Ja des Betreibers:** Probe-Lauf auf der echten Datenbank, in **einer** Transaktion mit `ROLLBACK`, auf
+   dem Mini-PC:
+   `( printf 'BEGIN;\n'; grep -v -x -e 'BEGIN;' -e 'COMMIT;' db/001_zugang.sql; printf 'ROLLBACK;\n' ) | <psql>`.
+   Erwartung: kein Fehler, letzte Zeile `ROLLBACK`. Er hinterlässt nichts und sperrt keine bestehende Tabelle. Bei
+   einem Fehler: anhalten, nichts einspielen.
+2. **Eigenes Ja des Betreibers:** `db/001_zugang.sql` einspielen, auf dem Mini-PC: `<psql> < db/001_zugang.sql`.
+3. **Rechte prüfen:**
+   `printf '%s\n' "SELECT grantee, string_agg(DISTINCT privilege_type, ',') FROM information_schema.role_table_grants WHERE table_schema = 'zugang' GROUP BY 1 ORDER BY 1;" | <psql>`
+   zeigt keine Zeile für `anon`, `authenticated` oder `PUBLIC`, und für `zugang_dienst` genau
+   `DELETE,INSERT,SELECT,UPDATE`. Steht dort mehr, den Rückweg dieser Stufe gehen und klären. Dieser Schritt liest
+   nur und ändert nichts.
+4. **Eigenes Ja des Betreibers:** Datenbank-Zugang des Dienstes, auf dem Mini-PC: `bash deploy/db_zugang.sh`. Das
+   erlaubt der Rolle `zugang_dienst` die Anmeldung, setzt ihr ein frisch erzeugtes Passwort und schreibt
+   `laufzeit/dsn` (Modus 600). Das Passwort erscheint nirgends.
+5. **Eigenes Ja des Betreibers:** Probe des Speichers auf der echten Datenbank. Sie spielt jede Abfrage des Dienstes
+   in einer eigenen Probe-Organisation durch und löscht sie wieder, auch nach einem Fehler:
+   `ZUGANG_TAG=<Git-Kurz-SHA> docker compose run --rm --no-deps zugang python -m spaces.zugang.deploy.speicher_probe`.
+   Erwartung: nur Zeilen mit `ok`. Bei `FEHLER`: anhalten, den Dienst nicht starten. Nennt die Ausgabe
+   `aufraeumen` als Fehler, die Organisation mit dem Kurznamen `probe-…` von Hand löschen
+   (`DELETE FROM zugang.organisation WHERE kurzname LIKE 'probe-%'`, eigenes Ja).
+
+## Stufe 3: Dienst starten und erreichbar machen
+
+1. **Eigenes Ja des Betreibers:** Dienst starten, auf dem Mini-PC:
+   `ZUGANG_TAG=<Git-Kurz-SHA> docker compose up -d --no-deps zugang`. Das startet nur den Container `zugang`.
+2. **Läuft er?** `ZUGANG_TAG=<Git-Kurz-SHA> docker compose ps zugang` zeigt `healthy`, und
+   `docker exec -e ZUGANG_ADRESSE=http://127.0.0.1:8173 zugang python -m spaces.zugang.deploy.rauchprobe` zeigt nur
+   Zeilen mit `ok`. Dieser Schritt liest nur und ändert nichts.
+3. **Eigenes Ja des Betreibers:** Netzweg öffnen, auf dem Mini-PC:
+   `tailscale serve --bg --https=8173 http://127.0.0.1:8173` (ggf. mit `sudo`). Danach zeigt `tailscale serve status`
+   8173 neben den bisherigen Freigaben. Die Freigaben der anderen Dienste bleiben, wie sie sind.
+4. **Rauchprobe über das private Netz**, am PC im `<ZWEIG-CHECKOUT>` (Python mit `httpx`):
+   `ZUGANG_ADRESSE=https://<name-des-mini-pc-im-tailnet>:8173 python -m spaces.zugang.deploy.rauchprobe`. Erwartung:
+   nur Zeilen mit `ok`. Dieser Schritt liest nur und ändert nichts.
+
+## Stufe 4: Erste Organisation und Betreiber
+
+1. **Diesen Schritt führt der Betreiber selbst aus:** die erste Organisation mit ihrem ersten Admin anlegen, auf dem
+   Mini-PC: `docker exec -it zugang python -m spaces.zugang.einrichten organisation --kurzname <kurzname> --name '<Name>' --bereiche <bereich,bereich> --admin-mail <mail>`.
+   Das legt ein Konto in der Anmeldung der Supabase, die Organisation, ihre Bereiche und den Admin an. Die Ausgabe
+   endet mit dem Einladungs-Link; er gilt einmal und 48 Stunden und erscheint nur hier. Den Link im Browser öffnen
+   und das Passwort setzen. Die Bereiche sind die Kennungen der Spaces, die diese Organisation bekommen soll.
+2. **Eigene Konto-Kennung nachschlagen:**
+   `printf '%s\n' "SELECT konto_kennung FROM zugang.mitglied WHERE admin ORDER BY angelegt_am LIMIT 1;" | <psql>`.
+   Dieser Schritt liest nur und ändert nichts.
+3. **Eigenes Ja des Betreibers:** die Kennung aus Schritt 2 in `laufzeit/werte.env` bei `ZUGANG_BETREIBER` eintragen
+   und den Dienst neu erzeugen: `ZUGANG_TAG=<Git-Kurz-SHA> docker compose up -d --no-deps zugang`.
+4. **Abschluss prüfen:** `https://<name-des-mini-pc-im-tailnet>:8173/verwaltung` öffnen und anmelden. Neben der
+   Mail-Adresse steht „(Betreiber)“, die Organisation steht in der Auswahl, die Liste der Mitglieder zeigt den Admin.
+   Dieser Schritt liest nur und ändert nichts.
+
+## Rückweg
+
+Von hinten nach vorn, jeder Punkt für sich. Ein Punkt, dessen Stufe nie erreicht wurde, entfällt.
+
+- **Eigenes Ja des Betreibers:** Netzweg schließen, auf dem Mini-PC: `tailscale serve --https=8173 off`. Das nimmt
+  nur diese eine Freigabe weg.
+- **Eigenes Ja des Betreibers:** Dienst stoppen und entfernen: `ZUGANG_TAG=<laufender-Tag> docker compose down`. Das
+  betrifft nur den Container `zugang`; Dateien unter `laufzeit/` bleiben.
+- **Eigenes Ja des Betreibers:** der Rolle die Anmeldung wieder nehmen:
+  `printf '%s\n' 'ALTER ROLE zugang_dienst WITH NOLOGIN PASSWORD NULL;' | <psql>`, danach `rm laufzeit/dsn`.
+- **Eigenes Ja des Betreibers:** Schema und Rolle entfernen: `<psql> < db/rueckweg/001_zugang_zurueck.sql`. Das
+  löscht **alle** Organisationen, Mitglieder, Schlüssel, Regeln und Einladungen. Ist schon jemand eingeladen oder
+  hängt eine App an der Auskunft, vorher klären.
+- **Eigenes Ja des Betreibers:** Konten entfernen, die über diesen Dienst in der Anmeldung der Supabase entstanden
+  sind (in ihrer Verwaltung, einzeln). Konten, die es vorher gab, bleiben.
+- **Eigenes Ja des Betreibers:** `rm laufzeit/supabase-schluessel`, danach den Ordner `~/zugang-build` und das Abbild
+  `zugang/dienst:<Tag>` entfernen.
+
+## Nicht geprüft, offene Punkte
+
+- Diese Anleitung ist noch nie gelaufen. Die Probe in Stufe 1 ist der erste Kontakt mit der echten Anmeldung, die
+  Probe in Stufe 2 der erste Lauf des SQL auf der echten Datenbank.
+- Die Anmelde-Bremse (fünf Versuche in fünf Minuten je Adresse) lebt im Speicher des Dienstes und beginnt nach einem
+  Neustart von vorn.
+- Der Dienst liest DSN und Verwaltungs-Schlüssel nur beim Start. Nach `deploy/db_zugang.sh` oder einem neuen
+  Schlüssel braucht er `up -d --no-deps zugang` mit eigenem Ja.
+- Einladungen verschickt niemand automatisch: Der Link erscheint einmal auf der Verwaltungsseite und wird von Hand
+  weitergegeben.
+- Die App (Abschnitt 2) und die Prüfung in den Diensten (Abschnitt 3) fragen die Auskunft erst nach ihrem eigenen
+  Plan; bis dahin ändert dieser Dienst am Verhalten von VibeMind nichts.

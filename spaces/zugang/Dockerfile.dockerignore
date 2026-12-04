@@ -1,0 +1,12 @@
+# Eigene Ignore-Liste fuer Dockerfile (Build-Kontext ist die Repo-Wurzel, siehe docker-compose.yml).
+# Sie ersetzt die Wurzel-.dockerignore; ins Image kommt nur, was das Dockerfile braucht.
+*
+!spaces/__init__.py
+!spaces/zugang/requirements.txt
+!spaces/zugang/*.py
+!spaces/zugang/web/*
+!spaces/zugang/deploy/__init__.py
+!spaces/zugang/deploy/supabase_probe.py
+!spaces/zugang/deploy/speicher_probe.py
+!spaces/zugang/deploy/rauchprobe.py
+**/__pycache__/
