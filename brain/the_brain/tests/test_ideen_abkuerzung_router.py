@@ -219,6 +219,50 @@ def _hauptlauf() -> int:
     check("Planer: wartender Auftrag ist kein Fehler",
           intro._feste_antwort(plan_mit("plan_14", "idea_expand"), wartet, False, "", None) is None)
 
+    # ── Aufnahme G (04.12.2026): Bubble angelegt, Ground-Truth VERIFIED, aber die Synthese sagte
+    #    "Ich kann nicht bestätigen ...". Ein gelungenes und bestätigtes Anlegen bekommt den festen Satz.
+    def angelegt(rendered_arg, verified=True, ok=True):
+        return {"ok": ok, "executed": {"s1": {"ok": ok, "result": {"id": "0a1b2c3d"}, "error": None,
+                                               "rendered_arg": rendered_arg,
+                                               "validator_verdict": {"verified": verified}}}}
+
+    for arg in ('{"title": "Erfundene Bubble"}', {"title": "Erfundene Bubble"}, "Erfundene Bubble"):
+        fest = intro._feste_antwort(plan_mit("plan_20", "bubble_create"), angelegt(arg), False, "", None)
+        check(f"Planer bubble_create bestaetigt ({type(arg).__name__}): fester Satz mit Titel",
+              fest == {"final_text": "Bubble „Erfundene Bubble“ angelegt.", "space": "bubbles"})
+    for arg in (None, "", "{}", {"title": "x" * 201}, "Zeile\nzwei", 7):
+        fest = intro._feste_antwort(plan_mit("plan_21", "bubble_create"), angelegt(arg), False, "", None)
+        check(f"Planer bubble_create ohne brauchbaren Titel {arg!r}: Satz ohne Titel",
+              fest == {"final_text": "Die Bubble ist angelegt.", "space": "bubbles"})
+    for verified in (None, False):
+        check(f"Planer bubble_create nicht bestaetigt ({verified}): bleibt bei der Synthese",
+              intro._feste_antwort(plan_mit("plan_22", "bubble_create"),
+                                   angelegt('{"title": "Erfundene Bubble"}', verified), False, "", None) is None)
+    ohne_urteil = angelegt('{"title": "Erfundene Bubble"}')
+    del ohne_urteil["executed"]["s1"]["validator_verdict"]
+    check("Planer bubble_create ohne Pruefergebnis: bleibt bei der Synthese",
+          intro._feste_antwort(plan_mit("plan_23", "bubble_create"), ohne_urteil, False, "", None) is None)
+    zwei = core.plan_schema.Plan(plan_id="plan_24", intent="x", rationale="x", hops=[
+        core.plan_schema.HopSpec(step_id="s1", description="x", capability="bubble_create"),
+        core.plan_schema.HopSpec(step_id="s2", description="x", capability="idea_add")])
+    check("Planer mit zwei Schritten: bleibt bei der Synthese",
+          intro._feste_antwort(zwei, angelegt('{"title": "Erfundene Bubble"}'), False, "", None) is None)
+
+    # Englischer Satz: "create a bubble called X" traf das Muster, aber bubble_titel kannte nur
+    # "neue Bubble ...". Dann ging der Satz an den Planer.
+    for satz, titel in (("create a bubble called Erfundene Probe", "Erfundene Probe"),
+                        ("Create a new bubble named Erfundene Probe (Test)", "Erfundene Probe (Test)"),
+                        ("please make a bubble titled \"Erfundene Probe\".", "Erfundene Probe"),
+                        ("create a bubble", ""), ("create a bubble about the weather", "")):
+        check(f"bubble_titel {satz!r} -> {titel!r}", core.ideen_abkuerzung.bubble_titel(satz) == titel)
+    plan = intro._try_capability_shortcut(_State("bubble_create"), "create a bubble called Erfundene Probe")
+    check("Englischer Satz nimmt den festen Weg mit dem Titel",
+          plan is not None and plan.hops[0].arg_template == "Erfundene Probe")
+    if plan is not None:
+        fest = intro._feste_antwort(plan, lauf(True, {"id": "0a1b2c3d"}), False, "", None)
+        check("Englischer Satz: fester Satz nach dem Anlegen",
+              (fest or {}).get("final_text") == "Bubble „Erfundene Probe“ angelegt.")
+
     print(f"{'FEHLER' if fehler else 'OK'}: {len(fehler)} fehlgeschlagen")
     return 1 if fehler else 0
 
