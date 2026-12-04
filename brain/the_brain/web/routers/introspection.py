@@ -3853,6 +3853,71 @@ def _erster_fehler(executed: Any) -> str:
     return ""
 
 
+# Custom Spaces im Chat (Stufe 6): Zeitgrenze fuer das Erkennen durch die Weiche, in Sekunden.
+# Modulweit, damit Tests sie kuerzen koennen.
+CUSTOM_ERKENNEN_ZEIT_S = 3.0
+
+
+def _custom_erkennen(satz: str, frei: Any) -> Dict[str, Any]:
+    """Bewertet den Satz mit der Weiche fuer Custom Spaces: alle eingebauten Karten und die Karten
+    aller freien Spaces. Laeuft in eigenem Faden; Fehler (auch des Einbettens) gehen nach oben."""
+    from core import custom_spaces as _cs
+    from core import weiche as _weiche
+
+    karten = [_cs.zusatzkarte(s) for s in frei]
+    return _weiche.custom_weiche().bewerten_mit(satz, karten)
+
+
+async def _custom_space_stufe(request: Request, pe: Any, trace_id: str, intent: str,
+                              body: Dict[str, Any]) -> Optional[JSONResponse]:
+    """Neue Stufe im Chat-Weg (Stufe 6): ein getippter Satz fuer einen freien Custom Space geht ueber
+    die Weiche zum Agenten (core/custom_space_ziel.ablauf). Sonst ``None``: der Satz laeuft unveraendert
+    weiter. Vorbedingungen: kein mitgebrachter Plan, mindestens ein freier Space, Beleg "getippt" der
+    App. Ohne Beleg erfaehrt der Satz nicht, ob es Custom Spaces gibt. Jedes andere Ergebnis der Weiche,
+    jede Ausnahme und die Zeitgrenze fuehren auf den normalen Weg. Logs nennen nie den Satz."""
+    if body.get("plan") is not None:
+        return None
+    from core import custom_spaces as _cs
+
+    frei = _cs.freie_spaces()                      # wirft nie
+    if not frei:
+        return None
+    try:
+        from core.desktop_tagesrest import KOPF_EINGABE as _kopf, herkunft_pruefen as _herkunft
+
+        if _herkunft(body.get("context"), intent, request.headers.get(_kopf), plan_vom_aufrufer=False) != "getippt":
+            return None
+    except Exception as e:  # noqa: BLE001
+        logger.debug("[custom-chat] Beleg nicht pruefbar: %s", type(e).__name__)
+        return None
+    try:
+        vorschlag = await asyncio.wait_for(asyncio.to_thread(_custom_erkennen, intent, frei),
+                                           CUSTOM_ERKENNEN_ZEIT_S)
+    except asyncio.TimeoutError:
+        logger.info("[custom-chat] Erkennen dauerte zu lange (%.1f s): normaler Weg", CUSTOM_ERKENNEN_ZEIT_S)
+        return None
+    except Exception as e:  # noqa: BLE001 - auch ein gestoertes Einbetten fuehrt auf den normalen Weg
+        logger.info("[custom-chat] Erkennen fehlgeschlagen (%s): normaler Weg", type(e).__name__)
+        return None
+    if not isinstance(vorschlag, dict) or vorschlag.get("ergebnis") != "waehlt":
+        return None
+    space = next((s for s in frei if s.id == vorschlag.get("bereich")), None)
+    wort = vorschlag.get("faehigkeit")
+    if space is None or space.werkzeug(wort) is None:
+        return None                                # eingebauter Bereich oder unbekanntes Werkzeug
+    from core import custom_space_ziel as _csz
+
+    ergebnis = await asyncio.to_thread(_csz.ablauf, intent, space, wort, trace_id=trace_id)
+    # Ins Plan-Protokoll nur Kennung und Wort der Weiche, nie der Antwortsatz des Agenten.
+    _trace_lite(pe, trace_id, intent, _csz.WEG_AGENT, f"{_csz.WEG_AGENT}: {space.kennung}/{wort}")
+    antwort: Dict[str, Any] = dict(ergebnis) if isinstance(ergebnis, dict) else {
+        "ok": False, "final_text": _csz.SATZ_NICHT_ERREICHBAR.format(kennung=space.kennung),
+        "weg": _csz.WEG_AGENT, "space": space.id, "unabhaengig_bestaetigt": False}
+    antwort.setdefault("executed", {})
+    antwort["trace_id"] = trace_id
+    return JSONResponse(antwort)
+
+
 async def _multihop_execute(request: Request):
     """Phase 6 — full intent → plan → execute → synth pipeline. Body:
         {intent}                  produce plan + execute
@@ -4018,7 +4083,8 @@ async def _multihop_execute(request: Request):
         # (Stufe 5 ist abgeschaltet). Ohne den Beleg der App fuer genau diesen Satz bekommt jeder
         # solche Satz die Ablehnung, fuer bekannte und unbekannte Namen dieselbe: wer nicht tippt,
         # erfaehrt nicht, welche Custom Spaces es gibt. Mit dem Beleg: ein fester Hinweis auf normale
-        # Saetze. HIER haengt sich Stufe 6 an (Weiche, dann custom_space_ziel.ablauf).
+        # Saetze. Danach Stufe 6 (_custom_space_stufe): ein getippter Satz fuer einen freien Custom
+        # Space geht ueber die Weiche zum Agenten; alles andere laeuft unveraendert weiter.
         # Ohne Zusatzdatei trifft nichts davon zu, und der Satz laeuft wie bisher.
         if plan is None:
             from core import custom_spaces as _cs
@@ -4029,6 +4095,10 @@ async def _multihop_execute(request: Request):
                                 plan_vom_aufrufer=False) != "getippt":
                     return await _ehrlich(pe, trace_id, intent, "custom-abgelehnt", _cs_ablehnung, None, chat=False)
                 return await _ehrlich(pe, trace_id, intent, "custom-hinweis", _cs.NORMALE_SAETZE, None, chat=False)
+            if not _mitgebracht:
+                _cs_antwort = await _custom_space_stufe(request, pe, trace_id, intent, body)
+                if _cs_antwort is not None:
+                    return _cs_antwort
         # Vorschlag bei geaenderter Karte: zeigen, uebernehmen, verwerfen (aus jedem Reiter).
         from core.ideen_vorschlag import satz_art as _vorschlag_art
         _vs_art = _vorschlag_art(intent) if plan is None and not skip_shortcut else None
