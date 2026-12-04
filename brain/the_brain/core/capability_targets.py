@@ -2044,12 +2044,6 @@ def build_executor(target: str):
     if kind == "research":
         from spaces.research.execution_target import ResearchTarget
         return ResearchTarget(target)
-    if kind == "custom":
-        # Custom Spaces (core/custom_spaces.py): ein HTTP-Aufruf an die gepruefte Schnittstelle des
-        # Space, ohne Agent. Der Ausfuehrer ruft nur mit einem Beleg, den der Eingang fuer genau
-        # diesen Satz ausgestellt hat; wer ihn sonst baut, bekommt eine Ablehnung.
-        from .custom_space_ziel import CustomSpaceZiel
-        return CustomSpaceZiel(target)
     cls = _EXECUTOR_KINDS.get(kind)
     if cls is None:
         raise ValueError(f"unsupported execution_target kind: {kind!r}")
@@ -2070,5 +2064,4 @@ def supported_kinds() -> Dict[str, str]:
         "mirofish": "mirofish:<simulate|predict|graph.build|graph.search|status|evaluate|interview>",
         "supabase": "supabase:<op>  (idea.connect|idea.disconnect|idea.auto_link)",
         "research": "research:<web|scrape|summarize|to_idea>",
-        "custom": "custom:<kennung>:<name>",
     }

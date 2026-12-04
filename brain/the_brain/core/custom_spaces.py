@@ -1,4 +1,4 @@
-"""Custom Spaces: befoerderte Projekte des Project Space, ueber das Gehirn erreichbar (Stufe 5).
+"""Custom Spaces: befoerderte Projekte des Project Space, ueber das Gehirn erreichbar.
 
 Sie stehen NEBEN dem Verzeichnis der Bereiche (``config/space_agent_registry.yml``), nicht darin.
 Stuende ein Custom Space dort, liefe sein Ereignis zu einem OpenFang-Agenten und damit durch ein
@@ -30,7 +30,6 @@ import threading
 import time
 import unicodedata
 import urllib.parse
-from collections import OrderedDict
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Collection, Dict, List, Mapping, Optional, Tuple
@@ -511,38 +510,10 @@ def faehigkeit(name: Any) -> Optional[Faehigkeit]:
     return _JE_NAME.get(name)
 
 
-def ziel(name: Any) -> Optional[str]:
-    """Das Ausfuehrungsziel ``custom:<kennung>:<name>``. Das Ziel traegt keine Adresse.
-
-    Das ist die EINE Stelle, die einem Namen sein Ziel gibt (ein Space Agent, Stufe 6, knuepft hier an).
-    """
+def space_von(name: Any) -> Optional[str]:
+    """``custom.<kennung>`` zu einem Namen, sonst ``None``. Ein ``custom:``-Ziel kennt niemand mehr."""
     f = faehigkeit(name)
-    return f"{ZIEL_ART}:{f.kennung}:{f.name}" if f is not None else None
-
-
-def aus_ziel(ziel_text: Any) -> Optional[Faehigkeit]:
-    """Die Faehigkeit zu einem Ziel, das genau die Form von ``ziel()`` hat; sonst ``None``."""
-    if not isinstance(ziel_text, str):
-        return None
-    teile = ziel_text.split(":")
-    if len(teile) != 3 or teile[0] != ZIEL_ART:
-        return None
-    f = faehigkeit(teile[2])
-    return f if f is not None and f.kennung == teile[1] else None
-
-
-def space_von(name_oder_ziel: Any) -> Optional[str]:
-    """``custom.<kennung>`` zu einem Namen oder einem Ziel, sonst ``None``."""
-    f = faehigkeit(name_oder_ziel) or aus_ziel(name_oder_ziel)
     return f.space_id if f is not None else None
-
-
-def basis_von(f: Faehigkeit) -> Optional[str]:
-    """Die gepruefte Basis des Space dieser Faehigkeit."""
-    for s in laden():
-        if s.kennung == f.kennung:
-            return s.basis
-    return None
 
 
 def ist_adresse_eines_custom_space(adresse: Any) -> bool:
@@ -725,7 +696,7 @@ def freigabe_loeschen(kennung: str) -> None:
         _freigabe_schreiben(pfad, daten)
 
 
-# ── Den Satz erkennen und die Angaben pruefen ─────────────────────────────────────────────
+# ── Die Angaben pruefen ─────────────────────────────────────────────
 
 MAX_SATZ = 4000
 MAX_PFADWERT = 100
@@ -738,40 +709,6 @@ class AngabeFehler(ValueError):
     def __init__(self, grund: str) -> None:
         super().__init__(grund)
         self.grund = grund
-
-
-@dataclass(frozen=True)
-class Aufruf:
-    methode: str
-    adresse: str
-    abfrage: Dict[str, str]
-    koerper: Optional[Dict[str, Any]]
-
-
-def aus_satz(satz: Any) -> Optional[Tuple[str, Any]]:
-    """Ist der Satz genau der Name einer Faehigkeit, allein oder gefolgt von einem JSON-Objekt?
-
-    ``(name, angaben)`` mit einem Objekt (leer, wenn nichts folgt); ``(name, None)``, wenn etwas
-    anderes als ein JSON-Objekt folgt; ``None`` fuer jeden anderen Satz. Gross- und Kleinschreibung
-    zaehlt. Keine Muster, keine Aehnlichkeit: das Gehirn raet hier nichts. Wirft nie."""
-    if not isinstance(satz, str):
-        return None
-    text = satz.strip()
-    if not text:
-        return None
-    teile = text.split(None, 1)
-    name = teile[0]
-    if faehigkeit(name) is None:
-        return None
-    if len(teile) == 1:
-        return name, {}
-    if len(text) > MAX_SATZ:
-        return name, None
-    try:
-        angaben = json.loads(teile[1])
-    except Exception:  # noqa: BLE001 - kein JSON, zu tief verschachtelt
-        return name, None
-    return name, (angaben if isinstance(angaben, dict) else None)
 
 
 def _wert(p: Parameter, wert: Any) -> Any:
@@ -836,156 +773,13 @@ def angaben_werte(f: Faehigkeit, angaben: Any) -> Dict[str, Any]:
     return werte
 
 
-def aufruf(f: Faehigkeit, basis: str, angaben: Any) -> Aufruf:
-    """Der eine HTTP-Aufruf zu einer Faehigkeit: Adresse nur aus der geprueften Basis und dem
-    geprueften Pfad, Angaben nur aus der Liste der Parameter. Was dort nicht steht, faellt weg.
-    Platzhalter im Pfad werden kodiert und koennen die Route nicht aendern. Wirft AngabeFehler."""
-    werte = angaben_werte(f, angaben)
-
-    pfad = f.pfad
-    for platz in _PLATZHALTER.findall(f.pfad):
-        text = _als_text(werte.pop(platz))
-        try:
-            kodiert = urllib.parse.quote(text, safe="").replace(".", "%2E")
-        except UnicodeError:                       # schon in angaben_werte geprueft; nur zur Sicherheit
-            raise AngabeFehler(f"Angabe hat die falsche Form: {platz}.") from None
-        pfad = pfad.replace("{" + platz + "}", kodiert)
-
-    if f.methode in ("GET", "DELETE"):
-        return Aufruf(f.methode, basis + pfad, {k: _als_text(v) for k, v in werte.items()}, None)
-    return Aufruf(f.methode, basis + pfad, {}, dict(werte))
-
-
-# ── Der feste Weg: Plaene und Belege, die nur der Eingang ausstellt ───────────────────────
+# ── Der feste Weg ist zu: nichts erreicht einen Custom Space direkt ──────────────────────
 #
-# Der Eingang stellt je Satz einen geheimen, einmaligen Beleg aus und haengt ihn an den Schritt
-# (ein Attribut des Objekts, das Plan.to_dict nicht schreibt und Plan.from_dict nicht liest).
-# Der Ausfuehrer selbst loest ihn ein (core/custom_space_ziel.py) und nimmt Faehigkeit, Angaben
-# und Herkunft aus dem Beleg, nie vom Aufrufer. So ist der Ausfuehrer das Tor, gleich wer ihn
-# baut: der Plan-Ausfuehrer, das Register der Faehigkeiten, eine Hintergrundschleife. Die
-# Kennung eines Plans steht in der Antwort an den Aufrufer und oeffnet deshalb nichts.
+# Seit Stufe 6 gibt es keinen Direktweg mehr (kein Beleg, kein Ausfuehrer, kein Aufruf der App des
+# Space). Ein Satz geht ueber Weiche und Agent (core/custom_space_ziel.ablauf), ein Plan nie.
 
 NUR_FESTER_WEG = "custom: nur über den festen Weg im Gehirn, nie per Plan"
-AUSGESTELLT_MAX = 64
-AUSGESTELLT_S = 120.0
-BELEG_FELD = "_custom_beleg"
-
-
-@dataclass(frozen=True)
-class Beleg:
-    name: str
-    angaben: Dict[str, Any]
-    getippt: bool
-    zeit: float
-
-
-_AUSGESTELLT: "OrderedDict[str, Beleg]" = OrderedDict()
-_AUSGESTELLT_SPERRE = threading.Lock()
-
-
-def plan_ausstellen(satz: str, name: str, angaben: Dict[str, Any], *, getippt: bool) -> Any:
-    """Ein-Schritt-Plan fuer genau diesen Satz und diese Faehigkeit, mit einem Beleg am Schritt.
-    ``getippt``: Die App hat fuer genau diesen Satz belegt, dass der Betreiber ihn getippt hat."""
-    import secrets
-
-    from .plan_schema import HopSpec, Plan
-
-    beleg = secrets.token_hex(16)
-    with _AUSGESTELLT_SPERRE:
-        _AUSGESTELLT[beleg] = Beleg(name, dict(angaben or {}), getippt is True, time.monotonic())
-        while len(_AUSGESTELLT) > AUSGESTELLT_MAX:
-            _AUSGESTELLT.popitem(last=False)
-    schritt = HopSpec(step_id="s1", description=f"{name} über den festen Weg", capability=name,
-                      execution_target=ziel(name), arg_template="", retries=1)
-    setattr(schritt, BELEG_FELD, beleg)
-    return Plan(
-        plan_id=f"custom_{int(time.time() * 1000)}_{secrets.token_hex(4)}", intent=satz,
-        rationale=f"Custom Space: {name}", hops=[schritt],
-        final_synthesis_prompt="", estimated_cost_usd=0.0,
-    )
-
-
-def beleg_von(schritt: Any) -> Optional[str]:
-    """Der Beleg am Schritt eines ausgestellten Plans, sonst ``None``."""
-    wert = getattr(schritt, BELEG_FELD, None)
-    return wert if isinstance(wert, str) and wert else None
-
-
-def einloesen(beleg: Any, name: Any) -> Optional[Beleg]:
-    """Loest einen Beleg ein: genau einmal, hoechstens ``AUSGESTELLT_S`` alt, nur fuer die
-    Faehigkeit, fuer die er ausgestellt wurde. Auch ein gescheiterter Versuch verbraucht ihn."""
-    if not isinstance(beleg, str) or not beleg:
-        return None
-    with _AUSGESTELLT_SPERRE:
-        eintrag = _AUSGESTELLT.pop(beleg, None)
-    if eintrag is None or eintrag.name != name or time.monotonic() - eintrag.zeit > AUSGESTELLT_S:
-        return None
-    return eintrag
-
-
-# ── Die feste Antwort: ein Satz des Gehirns, die Daten des Space daneben ──────────────────
-
-UNBEKANNT = "Diesen Custom Space oder diese Fähigkeit kenne ich nicht."
-KEINE_ANGABEN = "Die Angaben hinter dem Namen müssen ein JSON-Objekt sein."
-BELEGT = "Das Gehirn ist gerade belegt. Es wurde nichts ausgeführt; bitte gleich noch einmal."
-NICHT_WEITERGEBBAR = ("Custom Space: Die Antwort ließ sich nicht weitergeben. "
-                      "Bitte im Space nachsehen, bevor du etwas wiederholst.")
-WEG = "custom"
-
-
-def _feld(schritt: Any, name: str) -> Any:
-    return schritt.get(name) if isinstance(schritt, dict) else getattr(schritt, name, None)
-
-
-def antwort(plan: Any, exec_result: Any) -> Dict[str, Any]:
-    """Die Antwort an den Aufrufer fuer einen ausgestellten Plan: ein fester Satz, den das Gehirn
-    selbst bildet, und bei Erfolg die Daten des Space im Feld ``daten``. Nichts, was der Space
-    geantwortet hat, steht im Satz. Ein Schreiben gilt nie als bestaetigt; ging es hinaus und die
-    Antwort war nicht lesbar, sagt der Satz, dass der Ausgang unbekannt ist. Wirft nie."""
-    name, schritt, hop = "", None, None
-    try:
-        hop = plan.hops[0]
-        name = str(hop.capability or "")
-        ausgefuehrt = exec_result.get("executed") if isinstance(exec_result, dict) else None
-        schritt = (ausgefuehrt or {}).get(hop.step_id)
-    except Exception:  # noqa: BLE001
-        schritt = None
-    teile = name.split(".")
-    kennung, kurz = (teile[1], teile[2]) if len(teile) == 3 else ("", name)
-    kopf = f"Custom Space {kennung}: {kurz}"
-    out: Dict[str, Any] = {"weg": WEG, "space": f"custom.{kennung}" if kennung else None,
-                           "unabhaengig_bestaetigt": False}
-    if isinstance(exec_result, dict) and exec_result.get("busy") is True:
-        return {**out, "final_text": BELEGT, "ok": False}
-    ergebnis = _feld(schritt, "result") if schritt is not None else None
-    ergebnis = ergebnis if isinstance(ergebnis, dict) else {}
-    if schritt is not None and _feld(schritt, "ok") is True:
-        from . import custom_space_ziel
-
-        out["daten"] = custom_space_ziel.daten_abholen(beleg_von(hop))
-        if ergebnis.get("writes") is True:
-            satz = f"{kopf} ausgeführt, nicht unabhängig bestätigt."
-        elif ergebnis.get("form") == "liste" and isinstance(ergebnis.get("anzahl"), int):
-            n = ergebnis["anzahl"]
-            satz = f"{kopf} gelesen ({n} {'Eintrag' if n == 1 else 'Einträge'})."
-        elif ergebnis.get("form") == "objekt":
-            satz = f"{kopf} gelesen (ein Objekt)."
-        else:
-            satz = f"{kopf} gelesen."
-        return {**out, "final_text": satz, "ok": True}
-    grund = _feld(schritt, "error") if schritt is not None else None
-    grund = grund if isinstance(grund, str) and grund else "nicht erreichbar"
-    try:
-        from .herkunft import ABLEHNUNG
-    except Exception:  # noqa: BLE001
-        ABLEHNUNG = ""
-    if grund in (ABLEHNUNG, NUR_FESTER_WEG):
-        return {**out, "final_text": grund, "ok": False}
-    if ergebnis.get("writes") is True and ergebnis.get("gesendet") is True:
-        return {**out, "ok": False, "final_text": (
-            f"{kopf} gesendet, Ausgang unbekannt ({grund}). "
-            "Bitte im Space nachsehen, bevor du es wiederholst.")}
-    return {**out, "final_text": f"{kopf} ist gescheitert ({grund}).", "ok": False}
+NORMALE_SAETZE = "Custom Spaces sprichst du jetzt mit normalen Sätzen an."
 
 
 # ── Auswertung beim Aufnehmen (Stufe 6) ──────────────────────────────────────────────────

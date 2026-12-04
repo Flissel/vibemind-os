@@ -485,7 +485,7 @@ def test_ohne_openfang_url_nicht_erreichbar(of, monkeypatch):
     assert out["ok"] is False and of.art("mcp") == []
 
 
-# ── angaben_werte (aus custom_spaces.aufruf herausgeloest) ────────────────────────────────
+# ── angaben_werte (Pruefung der Angaben gegen die Faehigkeit) ────────────────────────────────
 
 def _f_mit_pfad() -> cs.Faehigkeit:
     return cs.Faehigkeit("custom.reisekasse.zeigen", "reisekasse", "custom.reisekasse", False, "GET",
@@ -500,9 +500,3 @@ def test_angaben_werte_prueft_und_laesst_unbekanntes_weg():
                    {"nr": "a", "mit": "ja"}, [], None):
         with pytest.raises(cs.AngabeFehler):
             cs.angaben_werte(f, falsch)
-
-
-def test_aufruf_benutzt_angaben_werte():
-    a = cs.aufruf(_f_mit_pfad(), "http://198.51.100.7:6201", {"nr": "a.7", "mit": False, "fremd": 1})
-    assert a.adresse == "http://198.51.100.7:6201/api/ausgaben/a%2E7"
-    assert a.abfrage == {"mit": "false"} and a.koerper is None

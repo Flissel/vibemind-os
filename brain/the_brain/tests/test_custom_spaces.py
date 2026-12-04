@@ -1,5 +1,5 @@
-"""Custom Spaces im Gehirn (Stufe 5): die Zusatzdatei lesen und pruefen, nachschlagen, den Satz
-erkennen und die Angaben pruefen (core/custom_spaces.py).
+"""Custom Spaces im Gehirn: die Zusatzdatei lesen und pruefen, nachschlagen und die Angaben
+pruefen (core/custom_spaces.py).
 
 Alle Namen, Adressen und Inhalte sind erfunden (Adressen aus den Bereichen fuer Dokumentation).
 Kein Netz.
@@ -9,7 +9,6 @@ from __future__ import annotations
 import dataclasses
 import json
 import sys
-import urllib.parse
 from pathlib import Path
 
 import pytest
@@ -140,19 +139,17 @@ def datei(tmp_path, monkeypatch):
 def test_ohne_variable_gibt_es_keine_custom_spaces(monkeypatch):
     monkeypatch.delenv(cs.DATEI_ENV, raising=False)
     assert cs.laden(neu=True) == () and cs.faehigkeit("custom.belege_kosten.liste") is None
-    assert cs.ziel("custom.belege_kosten.liste") is None and cs.space_von("custom.belege_kosten.liste") is None
+    assert cs.space_von("custom.belege_kosten.liste") is None
 
 
 def test_nachschlagen(datei):
     assert cs.faehigkeit("custom.belege_kosten.anlegen").writes is True
-    assert cs.ziel("custom.belege_kosten.liste") == "custom:belege_kosten:custom.belege_kosten.liste"
-    assert cs.aus_ziel("custom:belege_kosten:custom.belege_kosten.liste").pfad == "/api/belege"
     assert cs.space_von("custom.belege_kosten.liste") == "custom.belege_kosten"
-    assert cs.space_von("custom:belege_kosten:custom.belege_kosten.liste") == "custom.belege_kosten"
     for unbekannt in ("custom.belege_kosten.gibts_nicht", "custom.belege_kosten", "bubble.list", "", None, 7):
-        assert cs.faehigkeit(unbekannt) is None and cs.ziel(unbekannt) is None
-    for kaputt in ("custom:andere:custom.belege_kosten.liste", "custom:belege_kosten", "mcp:a:b:c", None):
-        assert cs.aus_ziel(kaputt) is None
+        assert cs.faehigkeit(unbekannt) is None and cs.space_von(unbekannt) is None
+    # Ein custom:-Ziel kennt niemand mehr; nachgeschlagen wird nur ueber den Namen.
+    for ziel in ("custom:belege_kosten:custom.belege_kosten.liste", "custom:andere:custom.belege_kosten.liste", "mcp:a:b:c"):
+        assert cs.space_von(ziel) is None
 
 
 def test_geaenderte_datei_wird_ohne_neustart_neu_gelesen(datei):
@@ -215,52 +212,10 @@ def test_die_registry_bleibt_unberuehrt(datei):
     assert not any(n.startswith("custom") for n in space_routing_head.SPACE_NAMES)
 
 
-# ── Aufgabe 3: Satz erkennen und Angaben pruefen ────────────────────────────────────────
+# ── Aufgabe 3: Angaben pruefen ────────────────────────────────────────
 
-def test_der_satz_ist_genau_der_name(datei):
-    assert cs.aus_satz("custom.belege_kosten.liste") == ("custom.belege_kosten.liste", {})
-    assert cs.aus_satz("  custom.belege_kosten.liste  ") == ("custom.belege_kosten.liste", {})
-    assert cs.aus_satz('custom.belege_kosten.anlegen {"betrag": 12.5}') == ("custom.belege_kosten.anlegen", {"betrag": 12.5})
-
-
-@pytest.mark.parametrize("satz", ["Custom.belege_kosten.liste", "zeig custom.belege_kosten.liste", "custom.belege_kosten.list",
-                                  "custom.belege_kosten.gibts_nicht", "custom.belege_kosten.liste bitte", "", None, 7,
-                                  "custom.belege_kosten.liste " + "x" * 5000])
-
-def test_alles_andere_ist_kein_custom_satz_oder_traegt_keine_angaben(datei, satz):
-    ergebnis = cs.aus_satz(satz)
-    assert ergebnis is None or ergebnis[1] is None
-
-
-@pytest.mark.parametrize("rest", ['[1, 2]', '"text"', '7', '{"a": ', 'bitte'])
-
-def test_angaben_die_kein_objekt_sind(datei, rest):
-    assert cs.aus_satz("custom.belege_kosten.anlegen " + rest) == ("custom.belege_kosten.anlegen", None)
 
 def _f(name): return cs.faehigkeit("custom.belege_kosten." + name)
-BASIS = "http://198.51.100.7:6201"
-
-
-def test_lesen_geht_in_die_abfrage_schreiben_in_den_koerper(datei):
-    a = cs.aufruf(_f("liste"), BASIS, {"monat": "2026-11", "fremd": "weg", "_intent": "erfunden"})
-    assert (a.methode, a.adresse, a.abfrage, a.koerper) == ("GET", BASIS + "/api/belege", {"monat": "2026-11"}, None)
-    b = cs.aufruf(_f("anlegen"), BASIS, {"betrag": 12, "text": "erfundener Text", "fremd": {"x": 1}})
-    assert (b.methode, b.adresse, b.abfrage, b.koerper) == ("POST", BASIS + "/api/belege", {}, {"betrag": 12, "text": "erfundener Text"})
-
-
-def test_platzhalter_im_pfad(datei):
-    assert cs.aufruf(_f("zeigen"), BASIS, {"id": 42}).adresse == BASIS + "/api/belege/42"
-
-
-@pytest.mark.parametrize("wert", ["x?y=1", "x#y", "a b", "%2e%2e", "a.b", "ä€", "a:b@c"])
-
-def test_ein_wert_im_pfad_kann_die_route_nicht_aendern(datei, wert):
-    f = dataclasses.replace(_f("zeigen"), parameter=(cs.Parameter("id", "string", True),))
-    adresse = cs.aufruf(f, BASIS, {"id": wert}).adresse
-    abschnitte = adresse[len(BASIS):].split("/")
-    assert abschnitte[:3] == ["", "api", "belege"] and len(abschnitte) == 4
-    assert abschnitte[3] == urllib.parse.quote(wert, safe="").replace(".", "%2E") and "." not in abschnitte[3]
-    assert "?" not in adresse[len(BASIS):] and "#" not in adresse[len(BASIS):]
 
 
 @pytest.mark.parametrize("wert", ["", "x" * 101, ".", "..", "..."])
@@ -268,7 +223,7 @@ def test_ein_wert_im_pfad_kann_die_route_nicht_aendern(datei, wert):
 def test_leerer_zu_langer_oder_reiner_punkt_wert_im_pfad_ist_falsche_form(datei, wert):
     f = dataclasses.replace(_f("zeigen"), parameter=(cs.Parameter("id", "string", True),))
     with pytest.raises(cs.AngabeFehler):
-        cs.aufruf(f, BASIS, {"id": wert})
+        cs.angaben_werte(f, {"id": wert})
 
 
 @pytest.mark.parametrize("angaben, grund", [
@@ -281,19 +236,14 @@ def test_leerer_zu_langer_oder_reiner_punkt_wert_im_pfad_ist_falsche_form(datei,
 
 def test_falsche_angaben_werden_mit_einem_klaren_satz_abgelehnt(datei, angaben, grund):
     with pytest.raises(cs.AngabeFehler) as fehler:
-        cs.aufruf(_f("anlegen"), BASIS, angaben)
+        cs.angaben_werte(_f("anlegen"), angaben)
     assert fehler.value.grund == grund
 
 
 def test_ganze_zahl_ist_keine_kommazahl_und_kein_wahrheitswert(datei):
     for falsch in (4.5, True, "4", ""):
         with pytest.raises(cs.AngabeFehler):
-            cs.aufruf(_f("zeigen"), BASIS, {"id": falsch})
-
-
-def test_wahrheitswerte_in_der_abfrage(datei):
-    f = dataclasses.replace(_f("liste"), parameter=(cs.Parameter("offen", "boolean", False),))
-    assert cs.aufruf(f, BASIS, {"offen": True}).abfrage == {"offen": "true"}
+            cs.angaben_werte(_f("zeigen"), {"id": falsch})
 
 
 # ── Nachbesserung nach dem Gegenlesen ────────────────────────────────────────────────────
@@ -307,7 +257,7 @@ def test_derselbe_platzhalter_zweimal_im_pfad_verwirft_den_eintrag():
 def test_ein_halbes_ersatzzeichen_im_pfadwert_ist_falsche_form(datei):
     f = dataclasses.replace(_f("zeigen"), parameter=(cs.Parameter("id", "string", True),))
     with pytest.raises(cs.AngabeFehler) as fehler:
-        cs.aufruf(f, BASIS, {"id": "a\ud800b"})
+        cs.angaben_werte(f, {"id": "a\ud800b"})
     assert fehler.value.grund == "Angabe hat die falsche Form: id."
 
 
@@ -319,17 +269,17 @@ def test_ein_schraegstrich_im_pfadwert_ist_falsche_form(datei, wert):
     f = dataclasses.replace(_f("zeigen"), parameter=(cs.Parameter("id", "string", True),))
     if "/" in wert or "\\" in wert:
         with pytest.raises(cs.AngabeFehler) as fehler:
-            cs.aufruf(f, BASIS, {"id": wert})
+            cs.angaben_werte(f, {"id": wert})
         assert fehler.value.grund == "Angabe hat die falsche Form: id."
     else:
-        assert cs.aufruf(f, BASIS, {"id": wert}).adresse.count("/") == 5
+        assert cs.angaben_werte(f, {"id": wert}) == {"id": wert}
 
 
 @pytest.mark.parametrize("name, angaben", [("liste", {"monat": "a\ud800b"}), ("anlegen", {"betrag": 1, "text": "a\ud800b"})])
 def test_ein_halbes_ersatzzeichen_ist_ueberall_falsche_form(datei, name, angaben):
     """Im Pfad war das behoben, in Abfrage und Koerper nicht: dort hiess es 'nicht erreichbar'."""
     with pytest.raises(cs.AngabeFehler):
-        cs.aufruf(_f(name), BASIS, angaben)
+        cs.angaben_werte(_f(name), angaben)
 
 
 def test_adressen_der_custom_spaces_werden_erkannt(datei):
