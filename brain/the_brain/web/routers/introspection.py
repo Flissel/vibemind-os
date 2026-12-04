@@ -3908,11 +3908,19 @@ async def _custom_space_stufe(request: Request, pe: Any, trace_id: str, intent: 
     from core import custom_space_ziel as _csz
 
     ergebnis = await asyncio.to_thread(_csz.ablauf, intent, space, wort, trace_id=trace_id)
-    # Ins Plan-Protokoll nur Kennung und Wort der Weiche, nie der Antwortsatz des Agenten.
-    _trace_lite(pe, trace_id, intent, _csz.WEG_AGENT, f"{_csz.WEG_AGENT}: {space.kennung}/{wort}")
     antwort: Dict[str, Any] = dict(ergebnis) if isinstance(ergebnis, dict) else {
         "ok": False, "final_text": _csz.SATZ_NICHT_ERREICHBAR.format(kennung=space.kennung),
         "weg": _csz.WEG_AGENT, "space": space.id, "unabhaengig_bestaetigt": False}
+    # Ins Plan-Protokoll (Spec 6.7) nur Kennung, Wort der Weiche und Ausgang; nie der getippte Satz
+    # (kann Angaben tragen), nie Antwortsatz oder Daten. Rueckfrage zuerst; ok nur mit Daten.
+    if antwort.get("rueckfrage"):
+        ausgang = "rueckfrage"
+    elif antwort.get("ok") is True and "daten" in antwort:
+        ausgang = "ok"
+    else:
+        ausgang = "nicht-ok"
+    _trace_lite(pe, trace_id, f"{_csz.WEG_AGENT}: {space.kennung}", _csz.WEG_AGENT,
+                f"{_csz.WEG_AGENT}: {space.kennung}/{wort} {ausgang}")
     antwort.setdefault("executed", {})
     antwort["trace_id"] = trace_id
     return JSONResponse(antwort)
@@ -4091,10 +4099,15 @@ async def _multihop_execute(request: Request):
             if _cs.sieht_aus_wie_custom(intent):
                 from core.desktop_tagesrest import KOPF_EINGABE as _cs_kopf, herkunft_pruefen as _cs_herkunft
                 from core.herkunft import ABLEHNUNG as _cs_ablehnung
+                # Ins Plan-Protokoll ein fester Platzhalter statt des Satzes: custom.x.y {...} kann
+                # Angaben tragen (Spec 6.7). Mit chat=False nutzt _ehrlich den Satz sonst nicht.
                 if _cs_herkunft(body.get("context"), intent, request.headers.get(_cs_kopf),
                                 plan_vom_aufrufer=False) != "getippt":
-                    return await _ehrlich(pe, trace_id, intent, "custom-abgelehnt", _cs_ablehnung, None, chat=False)
-                return await _ehrlich(pe, trace_id, intent, "custom-hinweis", _cs.NORMALE_SAETZE, None, chat=False)
+                    return await _ehrlich(pe, trace_id, "custom-satz", "custom-abgelehnt", _cs_ablehnung, None,
+                                          chat=False)
+                return await _ehrlich(pe, trace_id, "custom-satz", "custom-hinweis", _cs.NORMALE_SAETZE, None,
+                                      chat=False)
+            # force_planner ueberspringt diese Stufe absichtlich nicht: Spec 6.1 nennt genau drei Vorbedingungen.
             if not _mitgebracht:
                 _cs_antwort = await _custom_space_stufe(request, pe, trace_id, intent, body)
                 if _cs_antwort is not None:

@@ -149,10 +149,51 @@ def test_im_planprotokoll_steht_kein_satz_des_agenten(client, frei, ablauf, tmp_
     recorder = client.app.state.plan_executor.recorder
     eintrag = recorder.get_by_trace(r["trace_id"])
     assert eintrag["routed_via"] == "custom-agent"
-    assert eintrag["final_text"] == f"custom-agent: {KENNUNG}/liste"
+    assert eintrag["final_text"] == f"custom-agent: {KENNUNG}/liste ok"
     protokoll = (tmp_path / "plaene.jsonl").read_text(encoding="utf-8")
     assert ANTWORT_DES_AGENTEN not in protokoll and "17 Ausgaben" not in protokoll
     assert ANTWORT_DES_AGENTEN not in json.dumps(eintrag, ensure_ascii=False)
+    # Spec 6.7: auch der getippte Satz steht nicht im Planprotokoll.
+    assert SATZ_CUSTOM not in protokoll and "Reisekasse" not in protokoll
+    assert eintrag["intent"] != SATZ_CUSTOM and SATZ_CUSTOM not in json.dumps(eintrag, ensure_ascii=False)
+
+
+@pytest.mark.parametrize("ergebnis, ausgang", [
+    ({"ok": True, "daten": {"anzahl": 17}}, "ok"),
+    ({"ok": True}, "nicht-ok"),                                   # ok, aber ohne Daten (Warnsatz)
+    ({"ok": False}, "nicht-ok"),
+    ({"ok": True, "rueckfrage": True}, "rueckfrage"),
+    ({"ok": True, "rueckfrage": True, "daten": {"x": 1}}, "rueckfrage"),   # Rueckfrage zuerst
+])
+def test_im_planprotokoll_steht_der_ausgang_ohne_inhalt(client, frei, monkeypatch, tmp_path, ergebnis, ausgang):
+    def attrappe(satz, space, vorschlag, *, trace_id):
+        return {"final_text": ANTWORT_DES_AGENTEN, "weg": zm.WEG_AGENT, "space": space.id,
+                "unabhaengig_bestaetigt": False, **ergebnis}
+
+    monkeypatch.setattr(zm, "ablauf", attrappe)
+    r = _frage(client, SATZ_CUSTOM, getippt=True)
+    eintrag = client.app.state.plan_executor.recorder.get_by_trace(r["trace_id"])
+    assert eintrag["final_text"] == f"custom-agent: {KENNUNG}/liste {ausgang}"
+    protokoll = (tmp_path / "plaene.jsonl").read_text(encoding="utf-8")
+    assert SATZ_CUSTOM not in protokoll and ANTWORT_DES_AGENTEN not in protokoll
+
+
+@pytest.mark.parametrize("getippt", [True, False])
+def test_ein_custom_satz_mit_angaben_steht_nicht_im_planprotokoll(client, frei, tmp_path, getippt):
+    """Saetze der Form custom.x.y {...} koennen Angaben tragen: nichts davon ins Planprotokoll.
+    Die Antwort bleibt der feste Satz wie bisher."""
+    from core.herkunft import ABLEHNUNG
+
+    satz = 'custom.reisekasse.eintragen {"betrag": 12}'
+    r = _frage(client, satz, getippt=getippt)
+    assert r["final_text"] == (cs.NORMALE_SAETZE if getippt else ABLEHNUNG)
+    assert r["weg"] == ("custom-hinweis" if getippt else "custom-abgelehnt")
+    eintrag = client.app.state.plan_executor.recorder.get_by_trace(r["trace_id"])
+    assert eintrag is not None and eintrag["intent"] != satz
+    protokoll = (tmp_path / "plaene.jsonl").read_text(encoding="utf-8")
+    # Die 12 allein ist nicht pruefbar (Ziffern stehen in Zeitstempeln); "betrag" deckt die Angaben ab.
+    for teil in ("custom.", "reisekasse", "eintragen", "betrag"):
+        assert teil not in protokoll, teil
 
 
 # ── Alles andere geht den normalen Weg ──────────────────────────────────────────────────
