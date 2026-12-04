@@ -8,258 +8,258 @@ To re-pin the kernel plugin catalog, change `DESKTOP_PLUGIN_CATALOG_PIN` on bran
 Flissel/rowboat (in `apps/x/apps/renderer/src/lib/rowboat-plugin-api.ts`), then run the sync.
 
 - Fork: https://github.com/Vibemind-LAB/vibemind-business-data-space (branch `vibemind`)
-- Fork commit: `de330160bc83cff200f2aade4ec4060598985a77`
-- Note: this fork commit is local only (branch `cc/rowboat-direkt-haken` on top of `1e6af727`), not pushed yet.
+- Fork commit: `5d1b4adc8a58b1a248d89bb071ce33bba91f2ae7`
+- Note: this fork commit is local only (branch `cc/rowboat-direkt-haken` on top of `9dfacdea`), not pushed yet.
 - Upstream base: rowboatlabs/rowboat `72e9d8c`
 - EHL repo: https://github.com/Flissel/ehl-munich-2026 (`schema/`)
 - EHL commit: `44c1024c7804c696bc283bd14a9d08bd87a38230`
 
 ## Patches on top of upstream (EHL hierarchy graph, VibeMind)
 
-- de330160 feat(renderer): optionaler window.vibemind-Haken fuer Produktname, Space und Agent
-- 4f474d0b feat(server): models:listImageModels ueber /rpc
-- 336c27c0 feat(server): Kanal-Manifest fuer einen Gastgeber ausserhalb der Electron-Huelle
-- 1e6af727 fix(graph): nodeThreeObject gibt immer ein Object3D zurueck
-- a768d690 fix(embed): echter Pfad gegen Ordner-Verknuepfungen auf dem Einbettungsweg
-- ea54014e feat(graph): Konzepte im 3D-Graphen mit Leuchtrand und Mindestgroesse
-- 18e1043d fix(konzept): "Im Graphen zeigen" direkt hinter dem Titel
-- 2d8d0fa7 fix(konzept): lose Nummern in der Lesefassung an den folgenden Block
-- 9373a416 refactor(embed): show-app wieder ohne Pfad (Rueckbau)
-- 89f23c50 feat(konzept): Umschalter "Gezeichnet | Lesefassung" statt "In Rowboat oeffnen"
-- 93087f6c merge: Konzepte im 3D-Graphen zum Knopf "In Rowboat oeffnen"
-- 037279df feat(graph): Konzepte im Notizen-Graphen mit Ebene, sichtbar im 3D-Graphen
-- b9ff5856 feat(konzept): "In Rowboat oeffnen" aus der Lesefassung
-- dba58c6a feat(konzept): Lesefassung, wenn kein Gastbereich eingerichtet ist
-- 2d47d8a6 feat(main): the embed bridge follows core's EMBED_IS_TRUSTED
-- fc623ff3 test(server): embed forwarding under both trust-switch values; new scoped denials
-- dd2d7cbf fix(runtime): answeredBy is required on every permission answer
-- 666b4907 feat(security): embed trust switch; scoped keys lose Spaces authority, tool execution and app consent
-- 24b559ef fix(security): engines/ and mcp-servers/ are protected workspace entries
-- 9187b3bf feat(renderer): inline hint when an answer is refused for the embedded view
-- e68cb8d4 fix(main): embed results masked, shell paths resolved by core, code-run answers delegated
-- 7327d1ad fix(server): guard every restricted channel, mask credentials, delegate code-run answers
-- b5a08175 fix(code-mode): answeredBy is required on code-run permission answers
-- 9762512f fix(config): boot log names only the first command token, no parse text
-- 11064044 feat(security): deny config and authority channels to restricted callers
-- 45cbda03 fix(code-mode): a delegated code-run answer is once or reject only
-- c9336847 fix(main): the embed bridge is a restricted caller
-- b580c4af fix(server): scoped and restricted callers lose protected reads and human answers
-- 1a5b8923 feat(config): log approved stdio servers and allow-list at boot
-- 3384afd5 feat(security): restricted callers may not read protected entries
-- 9078e144 fix(permissions): a delegated answer never counts as the human's
-- c769a3a8 fix(security): main IPC applies human config writes by op, embed bridge may not touch protected entries
-- 7ee0c08b fix(security): server workspace writes are a human path only with the owner key
-- d6308078 fix(security): approvals mirror the latest human config, human paths approve only what was sent
-- eb3cd927 fix(security): Settings and workspace handlers apply mcp.json and security.json at once
-- 4fdf2587 fix(security): addMcpServer with a command asks a human only
-- d0c5c9c8 fix(security): no process start or shell rights from config written outside a human path
-- 3ec76e7e fix(security): sync-flush decoders, real connect-time proxy test, defence-in-depth comments
-- 83c08c16 test(core): retry the temp-dir cleanup in the own-server-target tests
-- 65dd1d63 fix(core): the apps fetch proxy follows redirects with fetch-url's rules
-- 58a1820b fix(main): agent-browser pages hand only mailto: to the OS
-- e98f23b2 fix(core): the apps fetch proxy never relays to the own server
-- de05fc16 fix(core): decoders are pipeline stages, at most 5 content codings
-- 3e91d1dc feat(core): the apps server's host API counts as own server
-- a9d6658e fix(core): fetch-url transport drops Host/Origin overrides and behaves like fetch
-- f7889820 fix(core): fetch-url checks the address it really connects to
-- 5d8ee955 feat(server): RPC takes only application/json and no query token on POST
-- 3f8e7581 feat(core): executeCommand naming the own server is human-only (second layer)
-- 65e1a492 fix(core): exists/stat on the workspace root or a parent folder need no human
-- bf10c11d feat(main): the agent-driven browser session never reaches the own server
-- 63715f82 feat(core): one own-server predicate for fetch-url and browser sessions
-- a55cfae6 fix(core): the native realpath check really runs
-- cbc01279 feat(renderer): human-only permission prompts offer no session or always scope
-- f2f77ab4 fix(core): code_agent_run error tells the model to pass a protected cwd explicitly
-- 448a5616 feat(core): every builtin that reads a local file goes through the protected-read gate
-- 0bb3e61f feat(core): fetch-url never reaches Rowboat's own local server
-- 92253357 feat(core): reading a protected workspace entry needs the human too
-- cc75c2a7 feat(core): extensions/ is a protected workspace entry
-- 1bc9c828 fix(core): UNC paths and alias drives count as protected; 8.3 shape on normalized command
-- 31a0c45d feat(core): scoped-keys.json and code-mode are protected workspace entries
-- be8a7bb6 fix(core): only the 8.3 short-name shape of "~" counts as a protected name
-- 3ba1a4c2 fix(core): every non-harmless output redirect is human-only
-- 4673707a fix(core): bind code_agent_run approval to the canonical cwd it was asked for
-- 09a4ca2f fix(core): plain-shape allow rule for redirect commands and 8.3 short names
-- 37f46cc5 feat(core): legacy engine keeps human-only requests from the classifier and never stores them
-- 8288bfa0 fix(core): redirect check keeps the whole-command rule and catches directory changes
-- da2a98ca feat(core): code_agent_run on a protected working directory needs the human
-- 244c4aa2 fix(core): redirects are human-only unless every target is a literal unprotected path
-- 41fde48d feat(core): turn runtime keeps human-only requests from the classifier and marks human approval
-- 0736c9e8 feat(core): redirects with shell-built names are human-only
-- d1c246d9 feat(core): execTool refuses protected writes without human approval
-- 8d2a6897 feat(core): human-only permission requests for protected writes and redirects
-- b950ede0 feat(core): protected workspace paths and isProtectedWrite
-- 4cbcff0d feat(shared): humanOnly flag on file and command permission requests
-- 1251b09c fix(konzept): Faehigkeit nennt den Weg zum Uebergabe-Werkzeug (MCP-Faehigkeit, Server, Werkzeug, Argument)
-- 4ba33cff fix(freigabe): vertrauter Aufruf nur, wenn der ausgefuehrte Eintrag noch die gepruefte Adresse hat
-- 4ef1f169 feat(freigabe): Uebergabe-Werkzeug der Werkbank laeuft ohne Rueckfrage (nur vorbereiten, Ja bleibt in Sales)
-- 989a2dbe fix(graph): Ladezustand statt Leertext im Konzepte-Graphen, Abzeichen HTML-Seite
-- 54e624ad perf(graph): Namensindex je Graph-Aufbau statt Suche je Verweis
-- 5255c66d feat(brain): Konzepte als Kategorie, Knopf Neues Konzept
-- f48e82d4 feat(graph): eigener Graph fuer Konzepte, Umschalter Notizen | Konzepte
-- 8dfbc077 feat(graph): Konzepte-Graph und Notizen-Graph als reine Helfer, Konzepte per Name aufloesen
-- 02328ec5 fix(konzept): Uebergabe-Text fuer unklare Antworten, Bestaetigen bleibt beim Nutzer
-- ebd2cc63 feat(konzept): Uebergabe wird in Sales bestaetigt
-- 4562558e Revert "feat(freigabe): Uebergabe an die Werkbank nur mit Ja eines Menschen"
-- aa793dce fix(konzept): Vorlagen-Test an Auftragszeile und neue Grenzen angepasst
-- 08bc4839 feat(freigabe): Uebergabe an die Werkbank nur mit Ja eines Menschen
-- e93a3e93 test(konzept): Pruef-Faelle fuer Scanner- und Parser-Raender
-- 2561d528 fix(konzept): Uebergabe-Text ohne stilles Aendern, Grenzen wie die Sales-Annahme
-- efeace1d feat(konzept): Auftragsnummer im Datenblock, Uebergabe in der Faehigkeit
-- 5a6c00e1 fix(search): Suche liest die Textfelder des Videokonzept-Blocks
-- b00f5637 fix(files): Autorun-Pruefung im selben Schreibschritt, parallele Aenderungen einzeln harmlos zusammen verboten
-- fc288840 fix(files): Schreibzugriffe je Datei nacheinander, gleichzeitige Aenderungen ueberschreiben sich nicht
-- 40ba520b fix(konzept): Stolperdraht ohne Aufruf im Ereignis, Seiten-Navigationen nur verhindern
-- 24738289 fix(konzept): Zeitueberschreitung setzt die Bestaetigung zurueck, genaue Attributpruefung
-- 48ee0af9 feat(konzept): Konzepte im Gastbereich statt im Rahmen
-- c5bf4566 fix(konzept): Gast zuerst bewachen, dann WebRTC-Richtlinie und Fensterregel setzen
-- 8ac39b12 fix(konzept): beendeter Gast bleibt tot, kanonische Gast-Adresse, kein zweites Hauptfenster
-- 49e921be fix(konzept): data-Adressen mit Leerzeichen erlauben, Start wartet hoechstens 2 s
-- 39f1a854 fix(konzept): Gast kann nicht umgeleitet werden, Anhaengen nur bei bestaetigtem totem Netz
-- 67ff7ede feat(konzept): Gast-Sitzung mit totem Netz und Anhaenge-Waechter
-- 4940575c fix(konzept): .xhtml im HTML-Betrachter statt "Im System oeffnen"
-- d9bcd634 fix(konzept): PDF-Ausnahme nur fuer den genauen Namen *.pdf (R51)
-- 028ffc63 fix(konzept): eigenes Dokument nur unter knowledge/, PDFs frei, kein Oeffnen im System (R48-R50)
-- af32322e fix(konzept): Konzept-Rahmen auf Lebenszeit eingesperrt, Schemata zweistufig (R47)
-- 16ec09a9 fix(konzept): Auto-Oeffnen je Agenten-Zug, Suche liest nach Dateigroesse
-- 6f053bbf fix(konzept): Kein-Netz-Regel nur fuer Wissens-HTML, Rueckhalt im Hauptprozess
-- 0c8b0182 fix(skills): kurz bleibt Zusammenfassung, Ausloeser eindeutig, Stufe ohne Namen
-- e633cc87 fix(skills): Laengenschaetzung als Spanne, Grenzen benennen, Seite faellt lesbar aus
-- 44583971 feat(skills): Faehigkeit konzept mit Videokonzept-Vorlage
-- dcfa0090 fix(konzept): Zeitpunkte aus den Eingabe-Ereignissen, Abbrechen verwirft laufende Pruefung
-- f1823ac0 fix(konzept): Bestaetigungszeile ohne Adresse, Oeffnen erst nach bewusstem Ansteuern, Ruhezeit nach Abbrechen
-- 9af4d282 fix(konzept): Bestaetigung in der Kopfzeile, Sperre ab dem ersten Bild, eine Anfrage zur Zeit
-- bfa29089 fix(konzept): auch Notiz-Verweise nur nach Bestaetigung, Leiste gegen Zeitdruck-Klicks gehaertet, neue Ansicht nur fuer Wissens-HTML
-- 83b9890d fix(konzept): Weblinks nur nach Bestaetigung in der App, Notiz-Verweise nur nach Klick im Rahmen, alte Ansicht fuer fremde Quellen
-- a97b0a1d feat(konzept): Flaeche neben dem Chat mit Neuladen, Kopfzeile und Auto-Oeffnen
-- 21425b3c feat(search): Text in HTML-Dateien finden
-- e62a7ee3 fix(knowledge): Entity-Ziele umschreiben, JSON-Zeichenketten linear lesen
-- 3ec0b31f fix(knowledge): Umschreiben nur in JSON-Zeichenketten, ein Scanner, nie Bytes beschaedigen
-- 4ca3c2c5 feat(knowledge): Umbenennen und Versionsverlauf auch fuer HTML
-- b23018c6 fix(graph): Knotentitel aus dem rohen HTML, nicht aus dem sichtbaren Text
-- 9d8d99b5 fix(graph): Knotennamen an HTML-Senken entschaerfen, kein Markdown in HTML-Dateien, Verweise ohne Endung
-- 82d31c9e feat(graph): HTML-Dateien als Knoten mit Kanten aus bezuege und Wiki-Links
-- 9441b036 fix(workspace): dekodierten Anfragepfad als Dateinamen pruefen
-- 95d2e1e3 fix(workspace): Dateisystempfade nur am letzten Segment pruefen
-- c4ddb2bb fix(workspace): HTML-Erkennung auch bei Sonderzeichen im Pfad, Fehlerseiten und Fern-Antworten
-- a5ec7abe fix(workspace): HTML-Regel auch fuer Verknuepfungen und erkannte HTML-Antworten
-- 52a7209b feat(workspace): HTML mit Typ und Kein-Netz-Regel ausliefern, Navigation im Rahmen sperren
-- cf854003 fix(shared): Konzept-Bausteine linear und fehlertolerant lesen, Pfade normalisieren
-- 2678da2f feat(shared): Konzept-Bausteine (Datenblock, Titel, Text, Kein-Netz-Regel)
-- 2981a0a7 fix(integrations): verstaendliche Meldung bei abgelehnter Anmeldung, Fehler 10 s sichtbar
-- 1cff4c86 fix(integrations): VerfuegbareVorlageDto aus shared importieren
-- 76e040b3 merge: vibemind in claude/katalog-teil4 (Plugin-System Teil 4)
-- 7057726e feat(integrations): Verfuegbar-Liste mit Suche, Kategorien und Kennzeichen ungeprueft
-- 2f56d401 feat(integrations): verified und Stichworte von OpenFang durchreichen
-- e4203594 feat(server): scoped keys with per-channel rights
-- 21ec24ae merge: origin/vibemind (E-Mail-aus-Schalter, Kanal-Freigabe github_ci/gitea) vor dem Push
-- 76abdc68 Merge pull request #2 from Flissel/feat/email-aus
-- f1906c63 merge: fix/kanal-laeufe-haerten (Teil E, live seit 26.10.) vor dem Ausrollen
-- 8510a7cb merge: origin/vibemind in den Freigabe-Eingang (vor dem Ausrollen)
-- 27b42117 fix(renderer): cover flag-off palette and tour, hide Email Go menu entry
-- 7273d500 feat(renderer): EMAIL_ENABLED-Schalter, Mail-Tab in VibeMind aus
-- e625f484 test(server): Signal-Ledger bleibt leer, mit Positivkontrolle
-- 082b3a32 feat(server): todo-Kanäle für den Freigabe-Boten
-- bae54f86 feat(todo): Vorschläge von außen ohne Planer-Signal
-- 99943af5 feat(channels): Kanal-Freigabe um github_ci und gitea_* (VibeMind)
-- 7067fd35 feat(copilot): Dashboard-Anfragen zuerst zentrale-werkzeuge (VibeMind)
-- 143f0dc2 feat(copilot): Wissensfragen zuerst wissen-suchen, Zentrale-Werkzeuge per Skill (VibeMind)
-- 244f0c84 fix(channels): todo-propose nicht fuer Kanal-Laeufe (Teil E, Runde 5)
-- d8761438 fix(channels): Quarantaene ohne uebersprungene Zeichenketten (Teil E, Runde 4)
-- 47540379 fix(channels): Quarantaene prueft jedes Zeichenketten-Argument (Teil E, Runde 4)
-- 7bf3414c fix(channels): Hintergrund-Scanner ueberspringen knowledge/Kanal/ (Teil E, Runde 4)
-- dfa5c512 fix(channels): Kanal-Quarantaene fuer Kanal-Laeufe (Teil E, Runde 4)
-- e8d08f73 fix(channels): Sandbox fuer Hintergrundlaeufe (Teil E, Runde 3)
-- 4220ba7d fix(channels): Task-Fences auch mit ~~~, 4+ Backticks und language-task erkennen (Teil E, Runde 3)
-- 43317da6 fix(channels): keine Autorun-Notizen aus Kanal- und Hintergrundlaeufen (Teil E, Runde 2)
-- 277b2613 fix(channels): fetch-url im Kanal mit Zeitlimit und begrenztem Lesen (Teil E, Runde 2)
-- 56b3bc1f fix(channels): Waechter gegen Klammer-Globs, Live-Notizen, Agent Notes (Teil E, Runde 1)
-- d698dc9f fix(channels): fetch-url in Kanal-Laeufen ohne interne Ziele (Teil E, Runde 1)
-- 3b48f3e9 fix(channels): Kanal-Laeufe ohne Aussenwirkung (Teil E)
-- 71e9256e fix(channels): Laufzeit setzt Kanal-Lauf-Waechter durch (Teil E)
-- ddc59079 fix(channels): Kanal-Lauf-Waechter und Turn-Flag (Teil E)
-- 13e01004 merge: origin/vibemind (3D-Graph-Fixes, open-url) nach Upstream-Merge
-- 4482ca5a merge: upstream/main (48 Commits bis 31931b32) in vibemind
-- 31931b32 x: Brain graph no longer freezes the app or collapses into one pile (#1225)
-- 2f751572 feat: add Attio CRM integration to Spaces (#1184)
-- 24de6be1 Floating collapsed sidebar, one Assistant header bar (#1221)
-- 6307e52d x: Threads view lists every thread, with All / Named / By me (#1199)
-- c11e8845 x: Spaces — a "Show sidebar" button replaces the hidden edge sliver (#1216)
-- f7d1cad6 Sidebar: smoother collapse, floating panel, keyboard shortcuts (#1215)
-- f9db4c91 Main sidebar redesign: one row height, Spaces under Assistant, account footer, smoother collapse (#1214)
-- 2fc21e50 Spaces redesign: calmer header, collapsible sidebar, quieter composer, motion (#1213)
-- 4d438407 Separate space members into people and integrations (#1211)
-- 02c8e18a Agents page: every agent in the org, and an owner renames theirs (#1212)
-- d791b542 Merge pull request #1210 from rowboatlabs/ramnique/blob-unicode-filenames
-- 71b134be harbor: serve blobs whose name is beyond ASCII (macOS screenshots)
-- f1bb6a11 fix(graph): Kinder starten bei ihrem Elternknoten, erstes Layout vorab
-- 7a4c04c9 Admin controls in Spaces: remove from a space or the org, roles, visibility, invite policy (#1209)
-- c6187eeb fix(graph): Kamera aus Startpositionen, WebGL-Kontext freigeben
-- 08b2be3f Team invites: invite to the org with an optional list of spaces, and default spaces (#1208)
-- 1aaafd39 fix(graph): 3D-Graph nach Notiz und Zurueck wieder sichtbar, ruhiger Start
-- 36ec9eac Profiles: edit your own name and title (PUT /v1/me) (#1207)
-- 04c4d968 x: archive, unarchive and delete a space from the desktop app (#1194)
-- 9d4f5340 merge: origin/vibemind (Integrationen-Wartezeit) in feat/embed-bridge
-- bc350d8c fix(vibemind): Integrationen-Aktionen warten bis 60 s auf OpenFang (Status bleibt 10 s)
-- 7cd4d7da feat(server): Navigation (open-url) ueber den Einbettungszugang
-- b74e2a3f fix(main): Einbettungsmodus registriert kein rowboat://-Protokoll und beendet sich nicht ohne Fenster
-- 65bade5c feat(main): Einbettungsmodus --embed fuer die VibeMind-Multiverse-Ansicht
-- 83ae1ef4 fix(server): Quell-Stream abbrechen, wenn der Client waehrend serveApp abbricht
-- 517544b7 feat(server): app://-Inhalte ueber den Einbettungszugang (Token, Range, Streaming)
-- ff95c720 fix(server): Einbettungszugang schliesst alle Verbindungen und faengt synchrone Fehler ab
-- 27e4a6ab feat(server): Einbettungszugang fuer die VibeMind-Multiverse-Ansicht (WebSocket)
-- eeec20a0 feat(shared): Push-Kanaele fuer die VibeMind-Einbettung einordnen
-- 0176747f Mobile: three confirmations before deleting an account (#1205)
-- dfb4f38a fix(vibemind): Integrationen-Listen nur bei Verbindung ok, schnelle Abfrage sofort neu planen
-- f17a38bd fix(vibemind): OpenFang-Schluessel aus Kindprozess-Umgebung entfernen, detail nur wo gezeigt, gepruefte URL oeffnen
-- 5ea5159e fix(vibemind): Integrationen in Typen, Palette, Tour und ausgeklappter Seitenleiste
-- e312d34e feat(vibemind): Seitenleisten-Eintrag Integrationen unter Apps
-- 18269618 feat(vibemind): Seite Integrationen (Zustand, Knoepfe, Rueckfragen, Freigaben-Abzeichen, Abfrage nur sichtbar)
-- 32523b9b feat(vibemind): Main-Prozess bedient die Integrationen-Kanaele (OpenFang auf 127.0.0.1:4200)
-- bb4e8921 fix(vibemind): werkzeuge nur als Ganzzahl >= 0 an den Renderer, Schema-Tests ergaenzt
-- aaf21f3d feat(vibemind): IPC-Vertrag fuer die Integrationen-Seite (strikte Schemas, ID-Regel wie OpenFang)
-- 6482d569 fix(vibemind): Integrationen-Client haertet Status-Fehler, Redirect, Meldungsklassen und add-Folgefehler
-- 6ddb239b feat(vibemind): OpenFang-Integrationen-Client im Core (Positivliste, URL-Pruefung, feste Meldungen)
-- eb312295 Merge pull request #1198 from rowboatlabs/ramnique/web-join-polish
-- a1faf7e0 Web: Join finishes after sign-in, in the browser's own words
-- 33f88286 Merge pull request #1197 from rowboatlabs/ramnique/toasts-visible
-- 911cde75 x: toasts from @/lib/toast are drawn again
-- 5afd4a5b Merge pull request #1196 from rowboatlabs/ramnique/spaces-web-notifications
-- 0c643395 Web: notifications, and the unread count in the tab
-- 81d6f3e2 harbor: delete a space (cascade foreign keys + the delete route) (#1189)
-- 6005d699 feat(analytics): add telemetry opt-out for PostHog (#415) (#1192)
-- ef2b538f fix(vibemind): convert only top-level video links, give Settings dialog an accessible name
-- 163563e0 fix(vibemind): load several video links in one note, add VibeMind notices
-- e9a400ab feat(vibemind): video links that survive saving, tolerant graph file read
-- 5172524a feat(vibemind): plugin settings tab, session on the 72e9d8c IPC
-- e6853c2f fix(graph): vault map keys are exact paths, not wiki links
-- 0d296b50 feat(graph): place notes without hierarchy front matter via config/vault-map.json
-- f8933f98 harbor: archive and unarchive a shared space (#1186)
-- 5a003123 Account deletion: leave every org, keep the name (#1188)
-- f94f6726 Merge pull request #1187 from rowboatlabs/ramnique/spaces-web-account
-- cce21598 Web: an account menu, Sign out, and a sign-in page
-- 8ca1d049 Merge pull request #1185 from rowboatlabs/ramnique/spaces-web-links
-- 703baa41 Web: shared links and invites open in the browser
-- 1b7797bc Harbor: a link opened in a browser offers the web app
-- f2d0ce76 fix(graph): 3D view no longer jitters while orbiting, wider shells
-- 2453c4dc feat(graph): 3D brain graph with one sphere shell per hierarchy level
-- 0d802cbe x: hide sidebar account popovers while the sidebar is collapsed (#1166)
-- 08fa05a7 Improve Outlook rate-limit handling with resilient cooldowns (#1156)
-- 8849ce83 feat(graph): radial-force hierarchy layout, rings and typed edge styles
-- 5c6e922c feat(graph): typed edges and hierarchy info in the brain graph data
-- 7fa41841 feat(graph): ring forces and initial ring positions for the hierarchy
-- 8994c95f feat(graph): parse the vault schema's hierarchy from front matter
-- 68d8d1c8 Merge pull request #1183 from rowboatlabs/ramnique/spaces-web-files
-- 7c458127 Web: calls, images and files on Harbor's session cookie
-- c0c6d060 Harbor: the web app's session cookie, on every face
-- 8fae505a Merge pull request #1182 from rowboatlabs/ramnique/spaces-web-theme
-- de7a75d6 Web: load the app's theme, which the desktop gets through App.tsx
-- c3fb515c Merge pull request #1181 from rowboatlabs/ramnique/spaces-web-vercel-scripts
-- 7eb315da Web: Vercel's install and build as scripts, under its 256-character cap
-- 7e725f36 Merge pull request #1180 from rowboatlabs/ramnique/spaces-web-vercel-build
-- df6cb6f0 Web: a deploy build Vercel can run from a fresh checkout
-- 96332297 Merge pull request #1178 from rowboatlabs/ramnique/spaces-web-app
-- cacfa8d1 Merge pull request #1176 from rowboatlabs/ramnique/spaces-web-shell
-- 511bd96b Spaces: the web app, the renderer's Spaces section served from a domain
-- 7f04ea3a Harbor: CORS for the browser origins the deployment lists
-- d6ae8a33 Spaces: one table of the channels that are a single Harbor call
+- 5d1b4adc8 feat(renderer): optionaler window.vibemind-Haken fuer Produktname, Space und Agent
+- cd29f5c18 feat(server): models:listImageModels ueber /rpc
+- 35d705e74 feat(server): Kanal-Manifest fuer einen Gastgeber ausserhalb der Electron-Huelle
+- 9dfacdea0 fix(graph): nodeThreeObject gibt immer ein Object3D zurueck
+- 9666e86f0 fix(embed): echter Pfad gegen Ordner-Verknuepfungen auf dem Einbettungsweg
+- e6cdcb906 feat(graph): Konzepte im 3D-Graphen mit Leuchtrand und Mindestgroesse
+- d0e4b6b81 fix(konzept): "Im Graphen zeigen" direkt hinter dem Titel
+- 05384c329 fix(konzept): lose Nummern in der Lesefassung an den folgenden Block
+- cb9a6f8d2 refactor(embed): show-app wieder ohne Pfad (Rueckbau)
+- a7f7af9d9 feat(konzept): Umschalter "Gezeichnet | Lesefassung" statt "In Rowboat oeffnen"
+- 3d2965bf6 merge: Konzepte im 3D-Graphen zum Knopf "In Rowboat oeffnen"
+- 13727ca01 feat(graph): Konzepte im Notizen-Graphen mit Ebene, sichtbar im 3D-Graphen
+- 8c6ed6492 feat(konzept): "In Rowboat oeffnen" aus der Lesefassung
+- 52f67e8b9 feat(konzept): Lesefassung, wenn kein Gastbereich eingerichtet ist
+- b1362177e feat(main): the embed bridge follows core's EMBED_IS_TRUSTED
+- f7f1c0330 test(server): embed forwarding under both trust-switch values; new scoped denials
+- d3cb82320 fix(runtime): answeredBy is required on every permission answer
+- 952ca5317 feat(security): embed trust switch; scoped keys lose Spaces authority, tool execution and app consent
+- 43fba2590 fix(security): engines/ and mcp-servers/ are protected workspace entries
+- 10114ea31 feat(renderer): inline hint when an answer is refused for the embedded view
+- a672c659d fix(main): embed results masked, shell paths resolved by core, code-run answers delegated
+- d71245f63 fix(server): guard every restricted channel, mask credentials, delegate code-run answers
+- 91f3177f1 fix(code-mode): answeredBy is required on code-run permission answers
+- b0e9427f5 fix(config): boot log names only the first command token, no parse text
+- c1233a3c2 feat(security): deny config and authority channels to restricted callers
+- 3b990cb97 fix(code-mode): a delegated code-run answer is once or reject only
+- 9364d0598 fix(main): the embed bridge is a restricted caller
+- 6cd45aa45 fix(server): scoped and restricted callers lose protected reads and human answers
+- d708fb214 feat(config): log approved stdio servers and allow-list at boot
+- 7d0988912 feat(security): restricted callers may not read protected entries
+- d12450f38 fix(permissions): a delegated answer never counts as the human's
+- bcb1c3202 fix(security): main IPC applies human config writes by op, embed bridge may not touch protected entries
+- b96dbcfe4 fix(security): server workspace writes are a human path only with the owner key
+- aa5f04b19 fix(security): approvals mirror the latest human config, human paths approve only what was sent
+- 9b7597eb2 fix(security): Settings and workspace handlers apply mcp.json and security.json at once
+- c0b17aaaa fix(security): addMcpServer with a command asks a human only
+- 045e5492b fix(security): no process start or shell rights from config written outside a human path
+- 19d3c8664 fix(security): sync-flush decoders, real connect-time proxy test, defence-in-depth comments
+- 29f1878ab test(core): retry the temp-dir cleanup in the own-server-target tests
+- 75700dcf7 fix(core): the apps fetch proxy follows redirects with fetch-url's rules
+- ba039742e fix(main): agent-browser pages hand only mailto: to the OS
+- 60c92e477 fix(core): the apps fetch proxy never relays to the own server
+- 71160cb92 fix(core): decoders are pipeline stages, at most 5 content codings
+- bbefa226f feat(core): the apps server's host API counts as own server
+- c658697b7 fix(core): fetch-url transport drops Host/Origin overrides and behaves like fetch
+- bf118aea2 fix(core): fetch-url checks the address it really connects to
+- 7363aec03 feat(server): RPC takes only application/json and no query token on POST
+- 82b00ccb5 feat(core): executeCommand naming the own server is human-only (second layer)
+- 2cb1a03bf fix(core): exists/stat on the workspace root or a parent folder need no human
+- f4b0909d7 feat(main): the agent-driven browser session never reaches the own server
+- bc2128c56 feat(core): one own-server predicate for fetch-url and browser sessions
+- 04b2ca013 fix(core): the native realpath check really runs
+- 26286fd8b feat(renderer): human-only permission prompts offer no session or always scope
+- 252730179 fix(core): code_agent_run error tells the model to pass a protected cwd explicitly
+- 397daf180 feat(core): every builtin that reads a local file goes through the protected-read gate
+- 88efe25ca feat(core): fetch-url never reaches Rowboat's own local server
+- 25630a520 feat(core): reading a protected workspace entry needs the human too
+- 08c698870 feat(core): extensions/ is a protected workspace entry
+- 76c73d7c2 fix(core): UNC paths and alias drives count as protected; 8.3 shape on normalized command
+- 470b73266 feat(core): scoped-keys.json and code-mode are protected workspace entries
+- 5ab45a8da fix(core): only the 8.3 short-name shape of "~" counts as a protected name
+- 33a720ca3 fix(core): every non-harmless output redirect is human-only
+- 6d38c2b26 fix(core): bind code_agent_run approval to the canonical cwd it was asked for
+- 6eb0aebbc fix(core): plain-shape allow rule for redirect commands and 8.3 short names
+- 893026260 feat(core): legacy engine keeps human-only requests from the classifier and never stores them
+- ea95764d6 fix(core): redirect check keeps the whole-command rule and catches directory changes
+- 440402746 feat(core): code_agent_run on a protected working directory needs the human
+- cab27edef fix(core): redirects are human-only unless every target is a literal unprotected path
+- ef19fdb94 feat(core): turn runtime keeps human-only requests from the classifier and marks human approval
+- 41bb6a8e4 feat(core): redirects with shell-built names are human-only
+- 60ca704b4 feat(core): execTool refuses protected writes without human approval
+- 7c5b1a5e3 feat(core): human-only permission requests for protected writes and redirects
+- 2c2300046 feat(core): protected workspace paths and isProtectedWrite
+- 5aafa77ae feat(shared): humanOnly flag on file and command permission requests
+- cf1f9322c fix(konzept): Faehigkeit nennt den Weg zum Uebergabe-Werkzeug (MCP-Faehigkeit, Server, Werkzeug, Argument)
+- 4c44d7358 fix(freigabe): vertrauter Aufruf nur, wenn der ausgefuehrte Eintrag noch die gepruefte Adresse hat
+- ee29e7276 feat(freigabe): Uebergabe-Werkzeug der Werkbank laeuft ohne Rueckfrage (nur vorbereiten, Ja bleibt in Sales)
+- 4fd600087 fix(graph): Ladezustand statt Leertext im Konzepte-Graphen, Abzeichen HTML-Seite
+- 293cce176 perf(graph): Namensindex je Graph-Aufbau statt Suche je Verweis
+- ecbd9d4ca feat(brain): Konzepte als Kategorie, Knopf Neues Konzept
+- dc331e597 feat(graph): eigener Graph fuer Konzepte, Umschalter Notizen | Konzepte
+- 12484b73c feat(graph): Konzepte-Graph und Notizen-Graph als reine Helfer, Konzepte per Name aufloesen
+- fb46d4dce fix(konzept): Uebergabe-Text fuer unklare Antworten, Bestaetigen bleibt beim Nutzer
+- 19dd7c380 feat(konzept): Uebergabe wird in Sales bestaetigt
+- 4b34a892e Revert "feat(freigabe): Uebergabe an die Werkbank nur mit Ja eines Menschen"
+- e85181d52 fix(konzept): Vorlagen-Test an Auftragszeile und neue Grenzen angepasst
+- 57117704f feat(freigabe): Uebergabe an die Werkbank nur mit Ja eines Menschen
+- 6c672b9a9 test(konzept): Pruef-Faelle fuer Scanner- und Parser-Raender
+- 8ae72109c fix(konzept): Uebergabe-Text ohne stilles Aendern, Grenzen wie die Sales-Annahme
+- 66ea2110b feat(konzept): Auftragsnummer im Datenblock, Uebergabe in der Faehigkeit
+- d57c9504d fix(search): Suche liest die Textfelder des Videokonzept-Blocks
+- 95c154c48 fix(files): Autorun-Pruefung im selben Schreibschritt, parallele Aenderungen einzeln harmlos zusammen verboten
+- 018e34888 fix(files): Schreibzugriffe je Datei nacheinander, gleichzeitige Aenderungen ueberschreiben sich nicht
+- 900ac0913 fix(konzept): Stolperdraht ohne Aufruf im Ereignis, Seiten-Navigationen nur verhindern
+- 7a655dfb6 fix(konzept): Zeitueberschreitung setzt die Bestaetigung zurueck, genaue Attributpruefung
+- 89f2ba322 feat(konzept): Konzepte im Gastbereich statt im Rahmen
+- 8555beddd fix(konzept): Gast zuerst bewachen, dann WebRTC-Richtlinie und Fensterregel setzen
+- 90951ee2a fix(konzept): beendeter Gast bleibt tot, kanonische Gast-Adresse, kein zweites Hauptfenster
+- f313378ed fix(konzept): data-Adressen mit Leerzeichen erlauben, Start wartet hoechstens 2 s
+- 109f75160 fix(konzept): Gast kann nicht umgeleitet werden, Anhaengen nur bei bestaetigtem totem Netz
+- 566ad6922 feat(konzept): Gast-Sitzung mit totem Netz und Anhaenge-Waechter
+- dd80ed94b fix(konzept): .xhtml im HTML-Betrachter statt "Im System oeffnen"
+- 9f134b010 fix(konzept): PDF-Ausnahme nur fuer den genauen Namen *.pdf (R51)
+- 02cf2e151 fix(konzept): eigenes Dokument nur unter knowledge/, PDFs frei, kein Oeffnen im System (R48-R50)
+- 7efb11235 fix(konzept): Konzept-Rahmen auf Lebenszeit eingesperrt, Schemata zweistufig (R47)
+- 20bbde514 fix(konzept): Auto-Oeffnen je Agenten-Zug, Suche liest nach Dateigroesse
+- 8bb0923c0 fix(konzept): Kein-Netz-Regel nur fuer Wissens-HTML, Rueckhalt im Hauptprozess
+- f08adae83 fix(skills): kurz bleibt Zusammenfassung, Ausloeser eindeutig, Stufe ohne Namen
+- d39be9a7c fix(skills): Laengenschaetzung als Spanne, Grenzen benennen, Seite faellt lesbar aus
+- ba092d582 feat(skills): Faehigkeit konzept mit Videokonzept-Vorlage
+- 40adfd5e2 fix(konzept): Zeitpunkte aus den Eingabe-Ereignissen, Abbrechen verwirft laufende Pruefung
+- 1961cc878 fix(konzept): Bestaetigungszeile ohne Adresse, Oeffnen erst nach bewusstem Ansteuern, Ruhezeit nach Abbrechen
+- 9986faced fix(konzept): Bestaetigung in der Kopfzeile, Sperre ab dem ersten Bild, eine Anfrage zur Zeit
+- 096e938f0 fix(konzept): auch Notiz-Verweise nur nach Bestaetigung, Leiste gegen Zeitdruck-Klicks gehaertet, neue Ansicht nur fuer Wissens-HTML
+- 54e9dd7fa fix(konzept): Weblinks nur nach Bestaetigung in der App, Notiz-Verweise nur nach Klick im Rahmen, alte Ansicht fuer fremde Quellen
+- 1570f7fbb feat(konzept): Flaeche neben dem Chat mit Neuladen, Kopfzeile und Auto-Oeffnen
+- 3155f779c feat(search): Text in HTML-Dateien finden
+- f3204c6c2 fix(knowledge): Entity-Ziele umschreiben, JSON-Zeichenketten linear lesen
+- 409d08db2 fix(knowledge): Umschreiben nur in JSON-Zeichenketten, ein Scanner, nie Bytes beschaedigen
+- 852e40f55 feat(knowledge): Umbenennen und Versionsverlauf auch fuer HTML
+- 6c806d545 fix(graph): Knotentitel aus dem rohen HTML, nicht aus dem sichtbaren Text
+- 065f9d998 fix(graph): Knotennamen an HTML-Senken entschaerfen, kein Markdown in HTML-Dateien, Verweise ohne Endung
+- 75b13faba feat(graph): HTML-Dateien als Knoten mit Kanten aus bezuege und Wiki-Links
+- 45b112fef fix(workspace): dekodierten Anfragepfad als Dateinamen pruefen
+- 272c0b5a9 fix(workspace): Dateisystempfade nur am letzten Segment pruefen
+- b3e6a464f fix(workspace): HTML-Erkennung auch bei Sonderzeichen im Pfad, Fehlerseiten und Fern-Antworten
+- 82736b2b4 fix(workspace): HTML-Regel auch fuer Verknuepfungen und erkannte HTML-Antworten
+- d41e410cf feat(workspace): HTML mit Typ und Kein-Netz-Regel ausliefern, Navigation im Rahmen sperren
+- 0730196f6 fix(shared): Konzept-Bausteine linear und fehlertolerant lesen, Pfade normalisieren
+- 3184cc5f5 feat(shared): Konzept-Bausteine (Datenblock, Titel, Text, Kein-Netz-Regel)
+- 6f39caa73 fix(integrations): verstaendliche Meldung bei abgelehnter Anmeldung, Fehler 10 s sichtbar
+- 243780653 fix(integrations): VerfuegbareVorlageDto aus shared importieren
+- f41693df8 merge: vibemind in claude/katalog-teil4 (Plugin-System Teil 4)
+- 744001146 feat(integrations): Verfuegbar-Liste mit Suche, Kategorien und Kennzeichen ungeprueft
+- 94fdbffcd feat(integrations): verified und Stichworte von OpenFang durchreichen
+- 94dadac93 feat(server): scoped keys with per-channel rights
+- 2d3b6f8d8 merge: origin/vibemind (E-Mail-aus-Schalter, Kanal-Freigabe github_ci/gitea) vor dem Push
+- c1529fc8f Merge pull request #2 from Flissel/feat/email-aus
+- 2a4da8511 merge: fix/kanal-laeufe-haerten (Teil E, live seit 26.10.) vor dem Ausrollen
+- af1c13895 merge: origin/vibemind in den Freigabe-Eingang (vor dem Ausrollen)
+- 409e06070 fix(renderer): cover flag-off palette and tour, hide Email Go menu entry
+- 47f84d6e1 feat(renderer): EMAIL_ENABLED-Schalter, Mail-Tab in VibeMind aus
+- d1eb975cc test(server): Signal-Ledger bleibt leer, mit Positivkontrolle
+- 424ffbb0a feat(server): todo-Kanäle für den Freigabe-Boten
+- 57d6296ee feat(todo): Vorschläge von außen ohne Planer-Signal
+- 22964ea72 feat(channels): Kanal-Freigabe um github_ci und gitea_* (VibeMind)
+- c07af2a00 feat(copilot): Dashboard-Anfragen zuerst zentrale-werkzeuge (VibeMind)
+- 046aed29c feat(copilot): Wissensfragen zuerst wissen-suchen, Zentrale-Werkzeuge per Skill (VibeMind)
+- ad5787521 fix(channels): todo-propose nicht fuer Kanal-Laeufe (Teil E, Runde 5)
+- 6fe30267d fix(channels): Quarantaene ohne uebersprungene Zeichenketten (Teil E, Runde 4)
+- 423453f1f fix(channels): Quarantaene prueft jedes Zeichenketten-Argument (Teil E, Runde 4)
+- 28afe467e fix(channels): Hintergrund-Scanner ueberspringen knowledge/Kanal/ (Teil E, Runde 4)
+- 91f7ddd05 fix(channels): Kanal-Quarantaene fuer Kanal-Laeufe (Teil E, Runde 4)
+- 3fd6bd0a6 fix(channels): Sandbox fuer Hintergrundlaeufe (Teil E, Runde 3)
+- a5b7e2109 fix(channels): Task-Fences auch mit ~~~, 4+ Backticks und language-task erkennen (Teil E, Runde 3)
+- 90ff0fb03 fix(channels): keine Autorun-Notizen aus Kanal- und Hintergrundlaeufen (Teil E, Runde 2)
+- e05da8892 fix(channels): fetch-url im Kanal mit Zeitlimit und begrenztem Lesen (Teil E, Runde 2)
+- 9dbb24bf1 fix(channels): Waechter gegen Klammer-Globs, Live-Notizen, Agent Notes (Teil E, Runde 1)
+- 972eea38c fix(channels): fetch-url in Kanal-Laeufen ohne interne Ziele (Teil E, Runde 1)
+- 663097afe fix(channels): Kanal-Laeufe ohne Aussenwirkung (Teil E)
+- 9fc8fe0ae fix(channels): Laufzeit setzt Kanal-Lauf-Waechter durch (Teil E)
+- 24f2c8960 fix(channels): Kanal-Lauf-Waechter und Turn-Flag (Teil E)
+- 13e010047 merge: origin/vibemind (3D-Graph-Fixes, open-url) nach Upstream-Merge
+- 4482ca5a2 merge: upstream/main (48 Commits bis 31931b32) in vibemind
+- 31931b32d x: Brain graph no longer freezes the app or collapses into one pile (#1225)
+- 2f7515728 feat: add Attio CRM integration to Spaces (#1184)
+- 24de6be15 Floating collapsed sidebar, one Assistant header bar (#1221)
+- 6307e52d8 x: Threads view lists every thread, with All / Named / By me (#1199)
+- c11e88455 x: Spaces — a "Show sidebar" button replaces the hidden edge sliver (#1216)
+- f7d1cad62 Sidebar: smoother collapse, floating panel, keyboard shortcuts (#1215)
+- f9db4c91e Main sidebar redesign: one row height, Spaces under Assistant, account footer, smoother collapse (#1214)
+- 2fc21e50e Spaces redesign: calmer header, collapsible sidebar, quieter composer, motion (#1213)
+- 4d4384075 Separate space members into people and integrations (#1211)
+- 02c8e18a8 Agents page: every agent in the org, and an owner renames theirs (#1212)
+- d791b542d Merge pull request #1210 from rowboatlabs/ramnique/blob-unicode-filenames
+- 71b134be7 harbor: serve blobs whose name is beyond ASCII (macOS screenshots)
+- f1bb6a11d fix(graph): Kinder starten bei ihrem Elternknoten, erstes Layout vorab
+- 7a4c04c99 Admin controls in Spaces: remove from a space or the org, roles, visibility, invite policy (#1209)
+- c6187eeb6 fix(graph): Kamera aus Startpositionen, WebGL-Kontext freigeben
+- 08b2be3fe Team invites: invite to the org with an optional list of spaces, and default spaces (#1208)
+- 1aaafd395 fix(graph): 3D-Graph nach Notiz und Zurueck wieder sichtbar, ruhiger Start
+- 36ec9eac4 Profiles: edit your own name and title (PUT /v1/me) (#1207)
+- 04c4d9681 x: archive, unarchive and delete a space from the desktop app (#1194)
+- 9d4f53403 merge: origin/vibemind (Integrationen-Wartezeit) in feat/embed-bridge
+- bc350d8c7 fix(vibemind): Integrationen-Aktionen warten bis 60 s auf OpenFang (Status bleibt 10 s)
+- 7cd4d7dad feat(server): Navigation (open-url) ueber den Einbettungszugang
+- b74e2a3f6 fix(main): Einbettungsmodus registriert kein rowboat://-Protokoll und beendet sich nicht ohne Fenster
+- 65bade5c6 feat(main): Einbettungsmodus --embed fuer die VibeMind-Multiverse-Ansicht
+- 83ae1ef4e fix(server): Quell-Stream abbrechen, wenn der Client waehrend serveApp abbricht
+- 517544b74 feat(server): app://-Inhalte ueber den Einbettungszugang (Token, Range, Streaming)
+- ff95c7206 fix(server): Einbettungszugang schliesst alle Verbindungen und faengt synchrone Fehler ab
+- 27e4a6aba feat(server): Einbettungszugang fuer die VibeMind-Multiverse-Ansicht (WebSocket)
+- eeec20a08 feat(shared): Push-Kanaele fuer die VibeMind-Einbettung einordnen
+- 0176747f4 Mobile: three confirmations before deleting an account (#1205)
+- dfb4f38a7 fix(vibemind): Integrationen-Listen nur bei Verbindung ok, schnelle Abfrage sofort neu planen
+- f17a38bd6 fix(vibemind): OpenFang-Schluessel aus Kindprozess-Umgebung entfernen, detail nur wo gezeigt, gepruefte URL oeffnen
+- 5ea5159e9 fix(vibemind): Integrationen in Typen, Palette, Tour und ausgeklappter Seitenleiste
+- e312d34e7 feat(vibemind): Seitenleisten-Eintrag Integrationen unter Apps
+- 182696181 feat(vibemind): Seite Integrationen (Zustand, Knoepfe, Rueckfragen, Freigaben-Abzeichen, Abfrage nur sichtbar)
+- 32523b9b4 feat(vibemind): Main-Prozess bedient die Integrationen-Kanaele (OpenFang auf 127.0.0.1:4200)
+- bb4e8921f fix(vibemind): werkzeuge nur als Ganzzahl >= 0 an den Renderer, Schema-Tests ergaenzt
+- aaf21f3d9 feat(vibemind): IPC-Vertrag fuer die Integrationen-Seite (strikte Schemas, ID-Regel wie OpenFang)
+- 6482d5698 fix(vibemind): Integrationen-Client haertet Status-Fehler, Redirect, Meldungsklassen und add-Folgefehler
+- 6ddb239b6 feat(vibemind): OpenFang-Integrationen-Client im Core (Positivliste, URL-Pruefung, feste Meldungen)
+- eb3122953 Merge pull request #1198 from rowboatlabs/ramnique/web-join-polish
+- a1faf7e03 Web: Join finishes after sign-in, in the browser's own words
+- 33f882861 Merge pull request #1197 from rowboatlabs/ramnique/toasts-visible
+- 911cde755 x: toasts from @/lib/toast are drawn again
+- 5afd4a5bb Merge pull request #1196 from rowboatlabs/ramnique/spaces-web-notifications
+- 0c643395c Web: notifications, and the unread count in the tab
+- 81d6f3e25 harbor: delete a space (cascade foreign keys + the delete route) (#1189)
+- 6005d699e feat(analytics): add telemetry opt-out for PostHog (#415) (#1192)
+- ef2b538fd fix(vibemind): convert only top-level video links, give Settings dialog an accessible name
+- 163563e0e fix(vibemind): load several video links in one note, add VibeMind notices
+- e9a400aba feat(vibemind): video links that survive saving, tolerant graph file read
+- 5172524a2 feat(vibemind): plugin settings tab, session on the 72e9d8c IPC
+- e6853c2fe fix(graph): vault map keys are exact paths, not wiki links
+- 0d296b501 feat(graph): place notes without hierarchy front matter via config/vault-map.json
+- f8933f988 harbor: archive and unarchive a shared space (#1186)
+- 5a0031235 Account deletion: leave every org, keep the name (#1188)
+- f94f67268 Merge pull request #1187 from rowboatlabs/ramnique/spaces-web-account
+- cce21598e Web: an account menu, Sign out, and a sign-in page
+- 8ca1d049d Merge pull request #1185 from rowboatlabs/ramnique/spaces-web-links
+- 703baa411 Web: shared links and invites open in the browser
+- 1b7797bc2 Harbor: a link opened in a browser offers the web app
+- f2d0ce764 fix(graph): 3D view no longer jitters while orbiting, wider shells
+- 2453c4dc1 feat(graph): 3D brain graph with one sphere shell per hierarchy level
+- 0d802cbe8 x: hide sidebar account popovers while the sidebar is collapsed (#1166)
+- 08fa05a7b Improve Outlook rate-limit handling with resilient cooldowns (#1156)
+- 8849ce831 feat(graph): radial-force hierarchy layout, rings and typed edge styles
+- 5c6e922c1 feat(graph): typed edges and hierarchy info in the brain graph data
+- 7fa41841c feat(graph): ring forces and initial ring positions for the hierarchy
+- 8994c95fd feat(graph): parse the vault schema's hierarchy from front matter
+- 68d8d1c8b Merge pull request #1183 from rowboatlabs/ramnique/spaces-web-files
+- 7c4581278 Web: calls, images and files on Harbor's session cookie
+- c0c6d060f Harbor: the web app's session cookie, on every face
+- 8fae505a6 Merge pull request #1182 from rowboatlabs/ramnique/spaces-web-theme
+- de7a75d63 Web: load the app's theme, which the desktop gets through App.tsx
+- c3fb515c6 Merge pull request #1181 from rowboatlabs/ramnique/spaces-web-vercel-scripts
+- 7eb315da5 Web: Vercel's install and build as scripts, under its 256-character cap
+- 7e725f369 Merge pull request #1180 from rowboatlabs/ramnique/spaces-web-vercel-build
+- df6cb6f02 Web: a deploy build Vercel can run from a fresh checkout
+- 96332297d Merge pull request #1178 from rowboatlabs/ramnique/spaces-web-app
+- cacfa8d1d Merge pull request #1176 from rowboatlabs/ramnique/spaces-web-shell
+- 511bd96bb Spaces: the web app, the renderer's Spaces section served from a domain
+- 7f04ea3ab Harbor: CORS for the browser origins the deployment lists
+- d6ae8a33e Spaces: one table of the channels that are a single Harbor call
