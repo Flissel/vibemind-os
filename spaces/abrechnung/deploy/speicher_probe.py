@@ -6,6 +6,9 @@ Loeschen von Verlauf und Fassungen, also bliebe jede Probe-Zeile fuer immer steh
 diese Probe nichts:
 
 - Jede lesende Methode des Speichers laeuft einmal fuer die Organisation des Dienstes.
+- Als Rolle des Dienstes fragt sie `show default_transaction_isolation`: Es muss `read committed`
+  sein. Stellen Rolle oder Datenbank REPEATABLE READ oder SERIALIZABLE ein, scheitert jedes Anlegen
+  einer Fassung beim Festschreiben (die Pruefung `fassung_reihe` laeuft nur in READ COMMITTED).
 - In einer Transaktion, die immer zurueckgerollt wird, versucht sie, je einen vorhandenen Eintrag
   im Verlauf und eine vorhandene Fassung zu aendern und zu loeschen, und die beiden Tabellen, an die
   nur angehaengt wird (verworfene Fassungen, ausgeblendete Pakete), zu leeren. "Bestanden" heisst:
@@ -43,6 +46,8 @@ from spaces.zugang.einlass import einstellungen_lesen
 NICHT_PRUEFBAR = "nicht pruefbar: "
 _ABGELEHNT = (errors.InsufficientPrivilege, errors.RaiseException)
 _ZEITGRENZEN = "-c lock_timeout=5000 -c statement_timeout=15000"
+_ISOLATION = "show default_transaction_isolation"
+ISOLATION_NOETIG = "read committed"
 
 # Je Tabelle: die Zeile, an der geprueft wird, und die beiden Versuche. Feste Texte mit Platzhaltern.
 _VERLAUF_ZEILE = "select folge from abrechnung.verlauf where org = %s order by folge desc limit 1"
@@ -93,6 +98,13 @@ def _abgelehnt(conn: psycopg.Connection, satz: str, werte: tuple[object, ...]) -
     return False
 
 
+def _isolation(pool: ConnectionPool) -> bool:
+    """Ob eine neue Transaktion der Rolle in READ COMMITTED beginnt, wie der Speicher es braucht."""
+    with pool.connection() as conn:
+        zeile = conn.execute(_ISOLATION).fetchone()
+    return zeile is not None and zeile[0] == ISOLATION_NOETIG
+
+
 def _sperren(pool: ConnectionPool, org: str) -> list[tuple[str, bool]]:
     ergebnis: list[tuple[str, bool]] = []
     with pool.connection() as conn:
@@ -121,6 +133,10 @@ def probe(pool: ConnectionPool, org: str) -> list[tuple[str, bool]]:
             ergebnis.append((name, bool(tun())))
         except Exception as fehler:  # noqa: BLE001 - die Probe meldet nur die Art des Fehlers
             ergebnis.append((f"{name}: {type(fehler).__name__}", False))
+    try:
+        ergebnis.append(("isolation read committed", _isolation(pool)))
+    except Exception as fehler:  # noqa: BLE001
+        ergebnis.append((f"isolation pruefen: {type(fehler).__name__}", False))
     try:
         ergebnis += _sperren(pool, org)
     except Exception as fehler:  # noqa: BLE001

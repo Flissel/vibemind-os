@@ -431,16 +431,17 @@ GEHEIM = "geheimes-passwort-0123"
 
 
 class _Gestartet:
-    """Statt uvicorn.run: merkt sich Host und Port und fragt die App einmal nach ihren Angeboten
-    und ob es den Umschalter gibt."""
+    """Statt uvicorn.run: merkt sich Host und Port und fragt die App einmal nach ihren Angeboten,
+    ob es den Umschalter gibt und nach den verworfenen Fassungen."""
 
     def __init__(self) -> None:
-        self.laeufe: list[tuple[str, int, list[dict[str, object]], bool]] = []
+        self.laeufe: list[tuple[str, int, list[dict[str, object]], bool, list[dict[str, object]]]] = []
 
     def __call__(self, app: FastAPI, **werte: object) -> None:
         c = TestClient(app)
         umschalter = c.get("/sicht").status_code == 200
-        self.laeufe.append((str(werte["host"]), int(str(werte["port"])), c.get("/v1/angebote").json(), umschalter))
+        self.laeufe.append((str(werte["host"]), int(str(werte["port"])), c.get("/v1/angebote").json(), umschalter,
+                            c.get("/v1/preisliste").json()["verworfene"]))
 
 
 def _ohne_pool(*werte: object, **benannt: object) -> None:
@@ -452,8 +453,9 @@ def test_vorschau_ohne_dsn_datei_wie_bisher(monkeypatch, capsys):
     monkeypatch.setattr(uvicorn, "run", gestartet)
     monkeypatch.setattr(vorschau, "ConnectionPool", _ohne_pool)
     assert vorschau.main([]) == 0
-    [(host, port, angebote, umschalter)] = gestartet.laeufe
-    assert (host, port, len(angebote), umschalter) == ("127.0.0.1", 8174, 4, True)
+    [(host, port, angebote, umschalter, verworfene)] = gestartet.laeufe
+    assert (host, port, len(angebote), umschalter, len(verworfene)) == ("127.0.0.1", 8174, 6, True, 1)
+    assert {a["stand"] for a in angebote} >= {"zurueckgezogen", "angenommen"}
     assert "http://127.0.0.1:8174/" in capsys.readouterr().out
 
 
@@ -524,7 +526,8 @@ def test_vorschau_mit_dsn_datei_behaelt_die_daten_und_schliesst_den_pool(datenba
     assert vorschau.main(["--dsn-datei", str(datei), "--port", "8175"]) == 0
     [erster, zweiter] = gestartet.laeufe
     assert erster[:2] == ("127.0.0.1", 8175) and erster[3] is True
-    assert len(erster[2]) == 4 and zweiter[2] == erster[2]          # einmal gefuellt, dann behalten
+    assert len(erster[2]) == 6 and zweiter[2] == erster[2]          # einmal gefuellt, dann behalten
+    assert len(erster[4]) == 1 and zweiter[4] == erster[4]          # mit der verworfenen Fassung
     assert len(pools.pools) == 2 and all(p.closed for p in pools.pools)
     aus, fehler = capsys.readouterr()
     for verraten in (dienst_dsn, str(conninfo_to_dict(dienst_dsn)["password"]), str(datei)):

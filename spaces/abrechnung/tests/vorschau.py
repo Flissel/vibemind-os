@@ -1,7 +1,10 @@
 """Die Abrechnung mit erfundenen Daten: zum Ansehen und fuer die Abnahme.
 
 Keine Anmeldung. Ohne `--dsn-datei` kommen die Daten aus `beispiel`, liegen im Gedaechtnis und
-sind nach dem Ende weg. Mit `--dsn-datei` liegen sie in Postgres und ueberleben einen Neustart:
+sind nach dem Ende weg. Gestartet zeigt die Vorschau die Beispieldaten mit allem, was es gibt:
+auch ein zurueckgezogenes, ein nach Ablauf angenommenes Angebot und eine kommende Fassung, die
+eine vertippte ersetzt hat (`ersetzte_fassung`; die Tests der Seiten nehmen sie ohne diese).
+Mit `--dsn-datei` liegen sie in Postgres und ueberleben einen Neustart:
 Die Datei nennt die Verbindung (eine Zeile; ein Zeilenende, auch CRLF, zaehlt nicht), und zwar
 nur zum eigenen Rechner, geprueft wie in den Tests (`pg.lokal_pruefen`), bevor irgendetwas
 verbunden wird. Das Schema muss eingespielt sein. Hat die Organisation der Beispieldaten noch
@@ -67,29 +70,30 @@ def _wer(request: Request) -> Angemeldet:
     return wer
 
 
-def beispieldaten_sichern(speicher: Speicher, jetzt: datetime) -> None:
+def beispieldaten_sichern(speicher: Speicher, jetzt: datetime, ersetzte_fassung: bool = False) -> None:
     """Fuellt die Organisation der Beispieldaten, wenn sie noch nichts hat, sonst nichts.
 
     Jeder Schritt des Fuellens schreibt einen Eintrag in den Verlauf; ohne Eintrag ist sie leer.
     Der letzte Schritt ist der Entwurf des Agenten. Angebote lassen sich nicht loeschen, darum
     gibt es ihn nach einem vollstaendigen Fuellen fuer immer; fehlt er, brach das Fuellen ab."""
     if not speicher.verlauf(ORG, 1):
-        fuellen(speicher, jetzt)
+        fuellen(speicher, jetzt, ersetzte_fassung)
     elif not any(a.angelegt_von == AGENT for a in speicher.angebote(ORG)):
         raise Unvollstaendig(
             "Die Beispieldaten in der Datenbank sind unvollständig: Das Füllen brach beim letzten Start "
             "mittendrin ab. Die Vorschau füllt nicht ein zweites Mal; bitte eine frische Datenbank nehmen.")
 
 
-def vorschau_app(jetzt: datetime | None = None, speicher: Speicher | None = None) -> FastAPI:
+def vorschau_app(jetzt: datetime | None = None, speicher: Speicher | None = None,
+                 ersetzte_fassung: bool = False) -> FastAPI:
     """Mit `jetzt` stehen Daten und Uhr fest auf diesem Zeitpunkt, ohne gilt die echte Zeit. Ohne
     `speicher` ein frischer Speicher im Gedaechtnis mit den Beispieldaten; mit `speicher` dieser,
-    leer einmal gefuellt (`beispieldaten_sichern`)."""
+    leer einmal gefuellt (`beispieldaten_sichern`). `ersetzte_fassung` wie bei `beispiel.fuellen`."""
     uhr = _jetzt if jetzt is None else (lambda: jetzt)
     if speicher is None:
-        speicher = beispiel(uhr())
+        speicher = beispiel(uhr(), ersetzte_fassung)
     else:
-        beispieldaten_sichern(speicher, uhr())
+        beispieldaten_sichern(speicher, uhr(), ersetzte_fassung)
     app = app_bauen(speicher, _wer, AUSSTELLER, uhr)
 
     @app.get("/sicht")
@@ -163,7 +167,7 @@ def _mit_datenbank(pool: ConnectionPool, port: int) -> int:
     except PoolTimeout:
         return _abbruch(f"Keine Verbindung zur Datenbank aus {DSN_DATEI}.")
     try:
-        app = vorschau_app(speicher=PgSpeicher(pool))
+        app = vorschau_app(speicher=PgSpeicher(pool), ersetzte_fassung=True)
     except Unvollstaendig as fehler:
         return _abbruch(str(fehler))
     except Gestoert:
@@ -180,7 +184,7 @@ def main(argv: list[str] | None = None) -> int:
 
     wahl = parser_bauen().parse_args(argv)
     if wahl.dsn_datei is None:
-        app = vorschau_app()
+        app = vorschau_app(ersetzte_fassung=True)
         print(f"vorschau http://{HOST}:{wahl.port}/", flush=True)
         uvicorn.run(app, host=HOST, port=wahl.port, access_log=False, log_level="warning")
         return 0

@@ -11,13 +11,17 @@ import inspect
 import io
 import json
 import logging
+import re
 from datetime import date, datetime, timedelta, timezone
 from typing import Iterator
 
 import httpx
 import psycopg
 import pytest
+from psycopg import sql
+from psycopg.conninfo import conninfo_to_dict
 from fastapi.testclient import TestClient
+from starlette.responses import Response
 
 from spaces.abrechnung import pg_speicher, zutritt
 from spaces.abrechnung.deploy import rauchprobe as rauch
@@ -27,8 +31,8 @@ from spaces.abrechnung.druck import Aussteller
 from spaces.abrechnung.modell import PaketZeile, Position, Urheber
 from spaces.abrechnung.pg_speicher import PgSpeicher
 from spaces.abrechnung.regeln import geschaeftstag
-from spaces.abrechnung.speicher import Speicher, SpeicherImGedaechtnis, ZeilenEingabe
-from spaces.abrechnung.tests import pg
+from spaces.abrechnung.speicher import Gestoert, Speicher, SpeicherImGedaechtnis, ZeilenEingabe
+from spaces.abrechnung.tests import pg, test_deploy
 from spaces.abrechnung.tests.hilfen import Holen, einlass_fuer, pool_fuer
 from spaces.abrechnung.tests.pg import datenbank, vorlage  # noqa: F401  (Fixtures)
 
@@ -145,13 +149,32 @@ def test_speicher_probe_main_gegen_die_datenbank(datenbank, tmp_path, capsys):  
     env = {"ABRECHNUNG_DSN_FILE": str(tmp_path / "dsn"), "VIBEMIND_ZUGANG_ORGANISATION": ORG}
     assert speicher_probe.main(env) == 3
     zeilen = capsys.readouterr().out.splitlines()
-    assert [z.split()[0] for z in zeilen] == ["ok"] * 7 + ["OFFEN"] * 2 + ["ok"] * 2
+    assert [z.split()[0] for z in zeilen] == ["ok"] * 8 + ["OFFEN"] * 2 + ["ok"] * 2
+    assert zeilen[7] == "ok isolation read committed"
     with pool_fuer(datenbank[1]) as pool:
         befuellen(PgSpeicher(pool))
     assert speicher_probe.main(env) == 0
     ausgabe = capsys.readouterr()
-    assert [z.split()[0] for z in ausgabe.out.splitlines()] == ["ok"] * 13
+    assert [z.split()[0] for z in ausgabe.out.splitlines()] == ["ok"] * 14
     assert "abrechnung_dienst" not in ausgabe.out + ausgabe.err and "127.0.0.1" not in ausgabe.out + ausgabe.err
+
+
+@pytest.mark.parametrize("stufe", ["repeatable read", "serializable"])
+def test_speicher_probe_meldet_eine_isolation_ueber_read_committed(datenbank, stufe):  # noqa: F811
+    """Stellt die Datenbank (oder die Rolle) eine strengere Isolation ein, scheitert jedes Anlegen einer
+    Fassung beim Festschreiben; die Probe sagt es vorher, als Dienst-Rolle gefragt."""
+    with pg.verbinden(datenbank[0]) as c:       # nur in dieser Wegwerf-Datenbank
+        c.execute(sql.SQL("ALTER DATABASE {} SET default_transaction_isolation = {}").format(
+            sql.Identifier(conninfo_to_dict(datenbank[0])["dbname"]), sql.Literal(stufe)))
+    vorher = zeilen_je_tabelle(datenbank[0])
+    with pool_fuer(datenbank[1]) as pool:
+        ergebnis = dict(speicher_probe.probe(pool, ORG))
+        with pytest.raises(Gestoert):
+            PgSpeicher(pool).fassung_anlegen(ORG, date(2026, 1, 1), [Position("beratung", "Beratung", "stunde", 1, "")],
+                                             M, T)
+    assert ergebnis["isolation read committed"] is False
+    assert speicher_probe.ausgeben(list(ergebnis.items()), io.StringIO()) == 1
+    assert zeilen_je_tabelle(datenbank[0]) == vorher
 
 
 def test_speicher_probe_ruft_jede_lesende_methode(dienst_pool, monkeypatch):
@@ -200,6 +223,7 @@ def test_speicher_probe_ohne_datenbank_nennt_keinen_rohtext():
     text = json.dumps(ergebnis)
     assert "10.1.2.3" not in text and "geheim" not in text and "5432" not in text
     assert ("fassungen lesen: Gestoert", False) in ergebnis
+    assert ("isolation pruefen: OperationalError", False) in ergebnis
     assert ("sperren pruefen: OperationalError", False) in ergebnis
 
 
@@ -255,6 +279,20 @@ def test_speicher_probe_ausgabe_und_rueckgabe(ergebnis, code):
         assert zeile.startswith(wort + " ")
 
 
+def test_rechte_wie_in_der_anleitung(datenbank):  # noqa: F811
+    """Der Pruefschritt der Rechte aus der Anleitung (Stufe 2), wortgleich gegen das eingespielte Schema:
+    Fuer die Rolle des Dienstes steht dort genau, was die Anleitung erwartet, und nichts fuer PUBLIC,
+    `anon` oder `authenticated`."""
+    stufe2 = test_deploy._schritte(test_deploy._abschnitte()["Stufe 2: Datenbank"], r"\d+\. ")
+    [schritt] = [s for s in stufe2 if "role_table_grants" in s]
+    treffer = re.search(r"`printf '%s\\n' \"(SELECT [^\"]+)\" \| <psql>`", schritt)
+    assert treffer, schritt[:80]
+    with pg.verbinden(datenbank[0]) as c:
+        zeilen = c.execute(treffer[1]).fetchall()  # type: ignore[arg-type]  (fester Text aus der Anleitung)
+    assert {t: r for g, t, r in zeilen if g == pg.ROLLE} == test_deploy.rechte_in_der_anleitung()
+    assert not {g for g, _, _ in zeilen} & {"PUBLIC", *pg.SUPABASE_ROLLEN}
+
+
 # --- Rauchprobe ----------------------------------------------------------------------------------
 
 def welt(stufe: str = "aus") -> TestClient:
@@ -264,7 +302,8 @@ def welt(stufe: str = "aus") -> TestClient:
 
 def test_rauchprobe_gruen_mit_schluessel():
     ergebnis = rauch.rauchprobe(welt(), "", SCHLUESSEL)
-    assert len(ergebnis) == 8 and all(ok for _, ok in ergebnis), ergebnis
+    assert len(ergebnis) == 9 and all(ok for _, ok in ergebnis), ergebnis
+    assert "pflegeseite mit sicherheits-koepfen" in dict(ergebnis)
     assert SCHLUESSEL not in json.dumps(ergebnis)
 
 
@@ -293,6 +332,20 @@ def test_rauchprobe_rot_ohne_sicherheits_koepfe():
     ergebnis = dict(rauch.rauchprobe(client, "", SCHLUESSEL))
     assert ergebnis["startseite mit sicherheits-koepfen"] is False
     assert ergebnis["angebotsseite mit sicherheits-koepfen"] is False
+    assert ergebnis["pflegeseite mit sicherheits-koepfen"] is False
+
+
+def test_rauchprobe_rot_wenn_die_pflegeseite_ohne_anmeldung_offen_ist():
+    client = welt()
+
+    @client.app.middleware("http")  # type: ignore[attr-defined]
+    async def offen(request, call_next):
+        if request.url.path == "/pflege":
+            return Response("offen")
+        return await call_next(request)
+
+    ergebnis = dict(rauch.rauchprobe(client, "", None))
+    assert ergebnis["seiten ohne anmeldung zu"] is False
 
 
 def test_rauchprobe_rot_wenn_der_dienst_nicht_antwortet():

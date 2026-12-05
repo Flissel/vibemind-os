@@ -134,7 +134,7 @@ def test_agent_entwirft_zum_listenpreis_und_mensch_sendet():
     assert (r.json()["summe_cent"], r.json()["stand"], r.json()["nummer"]) == (18000, "entwurf", None)
     g = c("mensch").post(f"/v1/angebote/{r.json()['id']}/senden", json=senden_rumpf(r.json()))
     assert g.status_code == 200
-    assert g.json()["nummer"] == "AN-2026-0004"   # 0001 bis 0003 tragen die Beispielangebote
+    assert g.json()["nummer"] == "AN-2026-0006"   # 0001 bis 0005 tragen die Beispielangebote
 
 
 def test_paket_fuellt_die_zeilen():
@@ -507,7 +507,7 @@ def test_senden_mit_alter_version_ist_409_und_aendert_nichts():
     assert (r.status_code, r.json()) == (409, {"fehler": _VERSION_ALT})
     assert vorher == _stand()
     g = c("mensch").post(f"/v1/angebote/{a}/senden", json=senden_rumpf(zwei.json()))
-    assert (g.status_code, g.json()["stand"], g.json()["nummer"]) == (200, "gesendet", "AN-2026-0004")
+    assert (g.status_code, g.json()["stand"], g.json()["nummer"]) == (200, "gesendet", "AN-2026-0006")
 
 
 def test_zweimal_senden_ueber_die_schnittstelle_gibt_eine_nummer_und_einen_eintrag():   # Review Focus 3
@@ -672,7 +672,7 @@ def test_senden_nach_kundenaenderung_409():
     assert vorher == _stand()
     g = m.post(f"/v1/angebote/{a['id']}/senden", json={**geladen, "kunde_version": umbenannt.json()["version"]})
     assert g.status_code == 200
-    assert (g.json()["nummer"], g.json()["empfaenger_name"]) == ("AN-2026-0004", "Umbenannt GmbH")
+    assert (g.json()["nummer"], g.json()["empfaenger_name"]) == ("AN-2026-0006", "Umbenannt GmbH")
 
 
 def test_bilder_tragen_version_und_angelegt_von():
@@ -1244,7 +1244,7 @@ def test_mensch_zieht_ein_gesendetes_zurueck():
     assert (b["stand"], b["anzeige_stand"], b["rueckzug_grund"], b["zurueckgezogen_am"], b["nummer"]) == \
         ("zurueckgezogen", "zurueckgezogen", "Kunde hat abgesagt", T.isoformat(), "AN-2026-0002")
     assert b == c("mensch").get(f"/v1/angebote/{a}").json()
-    assert [(e["bezug"], e["alt"], e["neu"]) for e in _eintraege("angebot_zurueckgezogen")] == \
+    assert [(e["bezug"], e["alt"], e["neu"]) for e in _eintraege("angebot_zurueckgezogen") if e["bezug"] == a] == \
         [(a, "gesendet", "zurückgezogen: Kunde hat abgesagt")]
 
 
@@ -1258,7 +1258,7 @@ def test_zweimal_zurueckziehen_gibt_es_unveraendert_zurueck():
     erst = c("mensch").post(f"/v1/angebote/{a}/zurueckziehen", json={"grund": "erster Grund"}).json()
     nochmal = c("mensch").post(f"/v1/angebote/{a}/zurueckziehen", json={"grund": "zweiter Grund"})
     assert (nochmal.status_code, nochmal.json()) == (200, erst)
-    assert len(_eintraege("angebot_zurueckgezogen")) == 1
+    assert len([e for e in _eintraege("angebot_zurueckgezogen") if e["bezug"] == a]) == 1
 
 
 @pytest.mark.parametrize("ziel,rumpf,status,fehler", [

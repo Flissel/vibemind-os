@@ -20,7 +20,8 @@ import yaml
 from fastapi.testclient import TestClient
 
 from spaces.abrechnung import beispiel, einstellungen, zutritt
-from spaces.abrechnung.deploy import db_abrechnung, einspielen
+from spaces.abrechnung.deploy import db_abrechnung, einspielen, speicher_probe
+from spaces.abrechnung.deploy import rauchprobe as rauch
 from spaces.abrechnung.dienst import app_bauen
 from spaces.abrechnung.druck import Aussteller
 from spaces.abrechnung.speicher import SpeicherImGedaechtnis
@@ -33,6 +34,7 @@ COMPOSE = DIENST / "docker-compose.yml"
 DOCKERFILE = DIENST / "Dockerfile"
 DOCKERIGNORE = DIENST / "Dockerfile.dockerignore"
 RUNBOOK = DIENST / "deploy" / "ausrollen.md"
+SCHEMA = DIENST / "db" / "001_abrechnung.sql"
 SKRIPT = DIENST / "deploy" / "db_abrechnung.sh"
 WERTE = DIENST / "deploy" / "werte.beispiel.env"
 PREISLISTE = DIENST / "deploy" / "preisliste.beispiel.json"
@@ -518,6 +520,105 @@ def test_runbook_datenbank_probelauf_vor_dem_einspielen_und_rechte_danach() -> N
     rechte = next(i for i, s in enumerate(stufe2) if "role_table_grants" in s)
     assert probelauf < einspielen_ < rechte
     assert JA in stufe2[probelauf] and JA in stufe2[einspielen_] and LIEST in stufe2[rechte]
+
+
+ZAHLWORT = {4: "vier", 8: "acht", 9: "neun", 10: "zehn", 11: "elf", 12: "zwölf", 13: "dreizehn", 14: "vierzehn"}
+
+
+def tabellen_im_schema() -> list[str]:
+    return re.findall(r"^CREATE TABLE abrechnung\.(\w+) \(", SCHEMA.read_text(encoding="utf-8"), flags=re.M)
+
+
+def rechte_im_schema() -> dict[str, str]:
+    """Die Rechte der Dienst-Rolle je Tabelle, wie die GRANT-Zeilen des Schemas sie vergeben, in der Form
+    der Abfrage aus der Anleitung (sortiert, mit Komma)."""
+    text = SCHEMA.read_text(encoding="utf-8")
+    grants = re.findall(r"^GRANT .+;$", text, flags=re.M)
+    assert grants[:2] == ["GRANT USAGE ON SCHEMA abrechnung TO abrechnung_dienst;",
+                          "GRANT SELECT, INSERT ON ALL TABLES IN SCHEMA abrechnung TO abrechnung_dienst;"]
+    rechte = {t: {"INSERT", "SELECT"} for t in tabellen_im_schema()}
+    for grant in grants[2:]:
+        treffer = re.fullmatch(r"GRANT (UPDATE|DELETE) ON ([\w., ]+) TO abrechnung_dienst;", grant)
+        assert treffer, grant
+        for tabelle in treffer[2].split(","):
+            rechte[tabelle.strip().removeprefix("abrechnung.")].add(treffer[1])
+    return {t: ",".join(sorted(r)) for t, r in rechte.items()}
+
+
+def rechte_in_der_anleitung() -> dict[str, str]:
+    """Was der Pruefschritt der Rechte (Stufe 2) fuer `abrechnung_dienst` erwartet, je Tabelle."""
+    stufe2 = _schritte(_abschnitte()["Stufe 2: Datenbank"], r"\d+\. ")
+    [schritt] = [s for s in stufe2 if "role_table_grants" in s]
+    satz = schritt.split("Für `abrechnung_dienst` steht dort genau:", 1)[1].split(". Zeilen", 1)[0]
+    rechte: dict[str, str] = {}
+    for gruppe, recht in re.findall(r"((?:`\w+`(?:,? und |, )?)+) mit `([A-Z,]+)`", satz):
+        for tabelle in re.findall(r"`(\w+)`", gruppe):
+            assert tabelle not in rechte, tabelle
+            rechte[tabelle] = recht
+    return rechte
+
+
+def test_runbook_nennt_jede_tabelle_mit_den_rechten_der_dienst_rolle() -> None:
+    assert len(tabellen_im_schema()) == 11
+    assert rechte_in_der_anleitung() == rechte_im_schema()
+    stufe2 = " ".join(_abschnitte()["Stufe 2: Datenbank"].split())
+    assert f"{ZAHLWORT[len(tabellen_im_schema())]} neue Tabellen" in stufe2
+
+
+def test_runbook_beschreibt_die_neuen_sperren_der_datenbank() -> None:
+    stufe2 = " ".join(_abschnitte()["Stufe 2: Datenbank"].split())
+    for teil in ("`fassung_verworfen`", "`paket_ausgeblendet`", "noch nicht gilt", "zurückziehen",
+                 "berichtigt", "zurückgezogenes", "READ COMMITTED", "`default_transaction_isolation`"):
+        assert teil in stufe2, teil
+
+
+def test_runbook_nennt_die_zeilen_der_proben() -> None:
+    """Wie viele Zeilen die Proben ausgeben, steht in der Anleitung als Wort; gezaehlt aus den Proben selbst."""
+    lesen = len(speicher_probe._lesen(None, "beispiel"))  # type: ignore[arg-type]  (ruft noch nichts)
+    leeren = len(speicher_probe._LEEREN)
+    abschnitte = {n: _schritte(t, r"\d+\. ") for n, t in _abschnitte().items() if n.startswith("Stufe")}
+    [erste] = [s for s in abschnitte["Stufe 3: Aussteller, Schlüssel und Dienst"] if "speicher_probe" in s]
+    assert f"{ZAHLWORT[lesen + 1 + leeren]} Zeilen mit `ok`, zwei Zeilen mit `OFFEN`" in erste
+    [zweite] = [s for s in abschnitte["Stufe 4: Preisliste einspielen"] if "speicher_probe" in s]
+    assert f"{ZAHLWORT[lesen + 1 + 4 + leeren]} Zeilen mit `ok`" in zweite
+    for name in ("isolation read committed", "verlauf aendern gesperrt", "fassung loeschen gesperrt",
+                 "fassung_verworfen leeren gesperrt", "paket_ausgeblendet leeren gesperrt"):
+        assert f"`{name}`" in zweite, name
+
+    schluessel = "dienst-schluessel-0123456789abcdefghij"      # erfunden
+    wer = zutritt.wer_bauen(einlass_fuer("aus", "beispiel", Holen()), "beispiel", schluessel)
+    welt = TestClient(app_bauen(SpeicherImGedaechtnis(), wer, Aussteller("x", "", "", ""), seiten_offen=False))
+    mit, ohne = len(rauch.rauchprobe(welt, "", schluessel)), len(rauch.rauchprobe(welt, "", None))
+    schritte = [s for alle in abschnitte.values() for s in alle if "deploy.rauchprobe" in s]
+    assert len(schritte) == 4
+    for schritt in schritte:
+        n = mit if "rauchprobe --mit-schluessel" in schritt else ohne
+        assert f"{ZAHLWORT[n]} Zeilen mit `ok`" in schritt, schritt[:80]
+
+
+def test_runbook_prueft_die_isolation_der_dienst_rolle_vor_dem_start() -> None:
+    """Stellen Rolle oder Datenbank eine strengere Isolation ein, scheitert jedes Anlegen einer Fassung;
+    die Probe fragt das als Dienst-Rolle, bevor der Dienst startet."""
+    assert speicher_probe._ISOLATION == "show default_transaction_isolation"
+    stufe3 = _schritte(_abschnitte()["Stufe 3: Aussteller, Schlüssel und Dienst"], r"\d+\. ")
+    probe = next(i for i, s in enumerate(stufe3) if "speicher_probe" in s)
+    start = next(i for i, s in enumerate(stufe3) if "up -d --no-deps abrechnung" in s)
+    assert probe < start
+    for teil in ("`show default_transaction_isolation`", "als Rolle des Dienstes", "`ok isolation read committed`",
+                 "REPEATABLE READ", "SERIALIZABLE", "den Dienst nicht starten"):
+        assert teil in stufe3[probe], teil
+
+
+def test_runbook_pflege_ueber_die_seite_erste_preisliste_per_datei() -> None:
+    stufe4 = " ".join(_abschnitte()["Stufe 4: Preisliste einspielen"].split())
+    assert "Die erste Preisliste kommt per Datei" in stufe4 and "`/pflege`" in stufe4
+    for teil in ("Kunden", "Pakete", "nur Menschen", "ersetzt", "ausgeblendet"):
+        assert teil in stufe4, teil
+    stufe5 = _schritte(_abschnitte()["Stufe 5: Bereich und Einlass"], r"\d+\. ")
+    [scharf] = [s for s in stufe5 if "STUFE_ABRECHNUNG=scharf" in s]
+    assert "`/pflege`" in scharf
+    offen = " ".join(_abschnitte()["Nicht geprüft, offene Punkte"].split())
+    assert "`/pflege`" in offen and "default_transaction_isolation" in offen
 
 
 def test_runbook_rueckweg_ist_eine_liste_mit_ja_an_jedem_punkt() -> None:

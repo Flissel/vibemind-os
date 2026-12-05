@@ -59,13 +59,14 @@ def rauchprobe(client: httpx.Client, basis: str = "", schluessel: str | None = N
 
     pruefen("dienst antwortet", gesund)
     pruefen("ohne anmeldung abgelehnt", lambda: zu("/v1/ich"))
-    pruefen("seiten ohne anmeldung zu", lambda: zu("/") and zu("/angebot"))
+    pruefen("seiten ohne anmeldung zu", lambda: zu("/") and zu("/angebot") and zu("/pflege"))
     pruefen("keine selbstbeschreibung", lambda: hole("/openapi.json").status_code == 404
             and hole("/docs").status_code == 404)
     if schluessel is not None:
         pruefen("schluessel oeffnet als betreiber", betreiber)
         pruefen("startseite mit sicherheits-koepfen", lambda: seite("/"))
         pruefen("angebotsseite mit sicherheits-koepfen", lambda: seite("/angebot"))
+        pruefen("pflegeseite mit sicherheits-koepfen", lambda: seite("/pflege"))
         pruefen("keine anderen dateien", lambda: hole("/web/dienst.py", schluessel).status_code == 404)
     return ergebnis
 
