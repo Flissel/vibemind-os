@@ -1,0 +1,90 @@
+"""Tests fuer druck.py. Von der Repo-Wurzel: python -m pytest spaces/abrechnung/tests -q."""
+from __future__ import annotations
+
+import dataclasses
+import re
+from datetime import date, datetime
+
+from spaces.abrechnung.druck import Aussteller, angebot_html
+from spaces.abrechnung.geld import euro
+from spaces.abrechnung.modell import Angebot, Zeile
+from spaces.abrechnung.tests.hilfen import A, z
+
+AU = Aussteller("Beispiel-Betrieb", "Am Hof 2\n00000 Beispielstadt", "", "Erfundener Hinweis zur Steuer.")
+
+
+def gesendet(name: str = "Beratung", text: str = "", zeilen: list[Zeile] | None = None,
+             empfaenger: str = "Beispiel GmbH") -> Angebot:
+    """Ein gesendetes Angebot mit der Nummer AN-2026-0001; `name` und `text` gelten fuer die
+    eine Vorgabezeile, wenn keine `zeilen` genannt sind."""
+    if zeilen is None:
+        zeilen = [dataclasses.replace(z("beratung", 200, 12000), name=name, text=text)]
+    return dataclasses.replace(
+        A("gesendet", *zeilen),
+        nummer="AN-2026-0001",
+        gesendet_am=datetime(2026, 3, 2, 10, 30),
+        gueltig_bis=date(2026, 4, 1),
+        empfaenger_name=empfaenger,
+        empfaenger_anschrift="Musterweg 1\n00000 Beispielstadt",
+    )
+
+
+def entwurf() -> Angebot:
+    return A("entwurf", z("beratung", 100, 12000))
+
+
+def test_html_in_namen_bleibt_text():
+    h = angebot_html(gesendet(name="<script>alert(1)</script>", text="<b>fett</b>"), AU, "", "")
+    assert "<script" not in h
+    assert "<b>fett" not in h
+    assert "&lt;script&gt;alert(1)&lt;/script&gt;" in h
+
+
+def test_html_in_empfaenger_und_aussteller_bleibt_text():
+    boese = "<img src=x onerror=alert(1)>"
+    au = Aussteller(boese, f"{boese}\nZeile 2", boese, boese)
+    a = dataclasses.replace(gesendet(empfaenger=boese), empfaenger_anschrift=f"{boese}\nZeile 2")
+    for h in (angebot_html(a, au, "", ""), angebot_html(entwurf(), au, boese, f"{boese}\nZeile 2")):
+        assert "<img" not in h
+        assert "&lt;img src=x onerror=alert(1)&gt;<br>Zeile 2" in h
+
+
+def test_blatt_laedt_nichts_von_aussen():
+    h = angebot_html(gesendet(), AU, "", "")
+    assert not re.search(r"<(script|link|img|iframe)\b|https?://|url\(", h)
+
+
+def test_summe_hinweis_und_nummer_stehen_drauf():
+    zeilen = [z("einrichtung", 100, 90000, einheit="einmalig"), z("betrieb", 300, 15000, einheit="monat")]
+    h = angebot_html(gesendet(zeilen=zeilen), AU, "", "")
+    assert euro(135000) in h
+    assert "AN-2026-0001" in h
+    assert AU.hinweis in h
+    assert "3 Monat(e)" in h
+
+
+def test_grund_und_listenpreis_stehen_nicht_drauf():
+    h = angebot_html(gesendet(zeilen=[z("beratung", 400, 10000, liste=12000, grund="Erstkunde")]), AU, "", "")
+    assert "Erstkunde" not in h
+    assert euro(12000) not in h
+    assert euro(40000) in h
+
+
+def test_entwurf_zeigt_den_heutigen_kunden_und_keine_nummer():
+    h = angebot_html(entwurf(), AU, "Muster & Söhne", "")
+    assert "Entwurf" in h
+    assert "Muster &amp; Söhne" in h
+    assert "AN-" not in h
+    assert "gültig bis" not in h.lower()
+
+
+def test_gesendetes_zeigt_den_eingefrorenen_empfaenger():
+    h = angebot_html(gesendet(empfaenger="Alter Name"), AU, "Neuer Name", "")
+    assert "Alter Name" in h
+    assert "Neuer Name" not in h
+
+
+def test_daten_in_deutscher_schreibweise():
+    h = angebot_html(gesendet(), AU, "", "")
+    assert "02.03.2026" in h
+    assert "01.04.2026" in h

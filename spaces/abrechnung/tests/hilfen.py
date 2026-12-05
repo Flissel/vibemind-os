@@ -4,7 +4,7 @@ from __future__ import annotations
 import itertools
 from datetime import date, datetime
 
-from spaces.abrechnung.modell import Angebot, AngebotStand, Fassung, Position, Zeile
+from spaces.abrechnung.modell import Angebot, AngebotStand, Einheit, Fassung, Position, Zeile
 
 _ANGELEGT = datetime(2026, 1, 1, 9, 0)
 _laufend = itertools.count(1)
@@ -23,12 +23,13 @@ def F(tag: date, **preise: int) -> Fassung:
     )
 
 
-def z(schluessel: str, menge: int, preis: int, liste: int | None = None, grund: str = "") -> Zeile:
+def z(schluessel: str, menge: int, preis: int, liste: int | None = None, grund: str = "",
+      einheit: Einheit = "stunde") -> Zeile:
     """Eine Zeile; ohne `liste` ist der Listenpreis gleich dem Preis."""
     return Zeile(
         schluessel=schluessel,
         name=schluessel,
-        einheit="stunde",
+        einheit=einheit,
         text="",
         menge_hundertstel=menge,
         einzelpreis_cent=preis,
