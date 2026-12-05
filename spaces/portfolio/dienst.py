@@ -1,0 +1,298 @@
+"""Der Portfolio-Dienst als FastAPI-App: Portfolios und Projekte lesen, Anteile und Arbeitspakete pflegen.
+
+Wer fragt, sagt `wer` (eine Anmeldung mit Organisation und Mitglied). Jeder Aufruf am Speicher
+traegt diese Organisation; eine Kennung aus einer anderen Organisation ist hier unbekannt (404).
+Lesen darf in dieser Stufe jedes Mitglied alles seiner Organisation. Schreiben prueft die Regeln
+aus rechte.py: erst das Ziel laden (404), dann das Recht (403), dann der Aufruf am Speicher.
+
+Fortschritt wird nur gerechnet (fortschritt.py): kein Weg und kein Feld nimmt eine Prozentzahl
+an. Kein Weg legt ein Projekt oder ein Portfolio an, keiner loescht etwas. Fehler antworten
+immer mit `{"fehler": "<Satz>"}`.
+"""
+from __future__ import annotations
+
+import logging
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from typing import Callable
+
+from fastapi import Depends, FastAPI, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel, ConfigDict
+from starlette.exceptions import HTTPException as StarletteHTTPException
+
+from spaces.portfolio import rechte
+from spaces.portfolio.fortschritt import Fortschritt, projekt_fortschritt
+from spaces.portfolio.modell import Abteilung, Anteil, Arbeitspaket, Mitglied, PaketStand, Projekt
+from spaces.portfolio.speicher import Doppelt, NichtGefunden, Speicher, Ungueltig
+
+log = logging.getLogger("portfolio")
+
+UNBEKANNT = "?"
+
+NICHT_ANGEMELDET = "Nicht angemeldet."
+NICHT_ERLAUBT = "Dafür fehlt die Berechtigung."
+NICHT_GEFUNDEN = "Das gibt es hier nicht."
+SCHON_DA = "Diese Abteilung hat an dem Projekt schon einen Anteil."
+RUMPF_FALSCH = "Die Angaben passen nicht. Unbekannte Felder sind nicht erlaubt."
+UNERWARTET = "Da ist etwas schiefgegangen. Bitte später erneut versuchen."
+_TEXT_JE_STATUS = {401: NICHT_ANGEMELDET, 403: NICHT_ERLAUBT, 404: NICHT_GEFUNDEN,
+                   405: "Diese Aktion gibt es hier nicht."}
+
+
+@dataclass(frozen=True)
+class Angemeldet:
+    org: str
+    mitglied: Mitglied
+
+
+class NichtAngemeldet(Exception):
+    """`wer` findet keine gueltige Anmeldung; die App antwortet 401."""
+
+
+class _Fehler(Exception):
+    def __init__(self, status: int, text: str) -> None:
+        super().__init__(text)
+        self.status, self.text = status, text
+
+
+def _antwort(status: int, text: str) -> JSONResponse:
+    return JSONResponse(status_code=status, content={"fehler": text})
+
+
+# --- Ruempfe ----------------------------------------------------------------------------------
+class _Rumpf(BaseModel):
+    """Streng: unbekannte Felder und umgewandelte Typen (etwa "5" oder true fuer eine Zahl) sind falsch."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+
+class AnteilNeu(_Rumpf):
+    abteilung_id: str
+    start_monat: str
+    end_monat: str
+
+
+class PaketNeu(_Rumpf):
+    titel: str
+    aufwand_pt: int
+
+
+class StandNeu(_Rumpf):
+    stand: PaketStand
+
+
+class AufwandNeu(_Rumpf):
+    aufwand_pt: int
+
+
+# --- Antworten bauen --------------------------------------------------------------------------
+def _zeit(wert: datetime | None) -> str | None:
+    return wert.isoformat() if wert is not None else None
+
+
+def _abteilung(abteilungen: dict[str, Abteilung], abteilung_id: str) -> dict:
+    gefunden = abteilungen.get(abteilung_id)
+    return {"id": abteilung_id, "name": gefunden.name if gefunden else UNBEKANNT}
+
+
+def _paket(paket: Arbeitspaket, namen: dict[str, str]) -> dict:
+    return {
+        "id": paket.id,
+        "titel": paket.titel,
+        "aufwand_pt": paket.aufwand_pt,
+        "stand": paket.stand,
+        "erledigt_von": namen.get(paket.erledigt_von_id, UNBEKANNT) if paket.erledigt_von_id else None,
+        "erledigt_am": _zeit(paket.erledigt_am),
+    }
+
+
+def _anteil(anteil: Anteil, stand: Fortschritt, pakete: list[Arbeitspaket],
+            abteilungen: dict[str, Abteilung], ich: Mitglied) -> dict:
+    erledigt_am = [p.erledigt_am for p in pakete if p.stand == "erledigt" and p.erledigt_am is not None]
+    return {
+        "id": anteil.id,
+        "abteilung": _abteilung(abteilungen, anteil.abteilung_id),
+        "prozent": stand.prozent,
+        "erledigt_pt": stand.erledigt_pt,
+        "gesamt_pt": stand.gesamt_pt,
+        "geplant": stand.geplant,
+        "eigen": anteil.abteilung_id == ich.abteilung_id,
+        "start_monat": anteil.start_monat,
+        "end_monat": anteil.end_monat,
+        "zuletzt": _zeit(max(erledigt_am, default=None)),
+    }
+
+
+def _projekt(speicher: Speicher, ich: Angemeldet, projekt: Projekt, abteilungen: dict[str, Abteilung],
+             namen: dict[str, str] | None = None) -> dict:
+    """Ein Projekt mit gerechnetem Fortschritt. Mit `namen` zusaetzlich alle Einzelheiten."""
+    anteile = speicher.anteile(ich.org, projekt.id)
+    pakete = speicher.pakete(ich.org, projekt.id)
+    ergebnis = projekt_fortschritt(anteile, pakete)
+    je_anteil = {anteil.id: [p for p in pakete if p.anteil_id == anteil.id] for anteil in anteile}
+    abteilung_des_anteils = {anteil.id: anteil.abteilung_id for anteil in anteile}
+    gesamt = ergebnis.gesamt
+    antwort = {
+        "id": projekt.id,
+        "name": projekt.name,
+        "stand": projekt.stand,
+        "termin": projekt.termin.isoformat() if projekt.termin is not None else None,
+        "fortschritt": {
+            "prozent": gesamt.prozent,
+            "erledigt_pt": gesamt.erledigt_pt,
+            "gesamt_pt": gesamt.gesamt_pt,
+            "ungeplant": [_abteilung(abteilungen, abteilung_des_anteils[kennung])["name"]
+                          for kennung in ergebnis.ungeplant],
+        },
+        "anteile": [_anteil(anteil, ergebnis.je_anteil[anteil.id], je_anteil[anteil.id], abteilungen, ich.mitglied)
+                    for anteil in anteile],
+    }
+    if namen is None:
+        return antwort
+
+    for eintrag, anteil in zip(antwort["anteile"], anteile):
+        eintrag["darf_planen"] = rechte.darf_planen(ich.mitglied, anteil)
+        eintrag["darf_stand_setzen"] = rechte.darf_stand_setzen(ich.mitglied, anteil)
+        eintrag["arbeitspakete"] = [_paket(p, namen) for p in je_anteil[anteil.id]]
+    antwort.update({
+        "art": projekt.art,
+        "auftraggeber": projekt.auftraggeber,
+        "vertragsstand": projekt.vertragsstand,
+        "projektleitung": {"id": projekt.projektleitung_id,
+                           "name": namen.get(projekt.projektleitung_id, UNBEKANNT)},
+        "darf_fuehren": rechte.darf_fuehren(ich.mitglied, projekt),
+        "verlauf": [{"zeit": _zeit(e.zeit), "urheber": namen.get(e.urheber_id, UNBEKANNT), "art": e.art,
+                     "alt": e.alt, "neu": e.neu}
+                    for e in speicher.verlauf(ich.org, projekt.id)],
+    })
+    return antwort
+
+
+# --- Die App ----------------------------------------------------------------------------------
+def app_bauen(speicher: Speicher, wer: Callable[[Request], Angemeldet],
+              uhr: Callable[[], datetime] = lambda: datetime.now(timezone.utc)) -> FastAPI:
+    app = FastAPI(title="portfolio", docs_url=None, redoc_url=None, openapi_url=None)
+
+    @app.exception_handler(_Fehler)
+    async def fehler(request: Request, f: _Fehler):
+        return _antwort(f.status, f.text)
+
+    @app.exception_handler(NichtAngemeldet)
+    async def nicht_angemeldet(request: Request, f: NichtAngemeldet):
+        return _antwort(401, NICHT_ANGEMELDET)
+
+    @app.exception_handler(RequestValidationError)
+    async def rumpf_falsch(request: Request, f: RequestValidationError):
+        return _antwort(422, RUMPF_FALSCH)
+
+    @app.exception_handler(NichtGefunden)
+    async def nicht_gefunden(request: Request, f: NichtGefunden):
+        return _antwort(404, NICHT_GEFUNDEN)
+
+    @app.exception_handler(Doppelt)
+    async def doppelt(request: Request, f: Doppelt):
+        return _antwort(409, SCHON_DA)
+
+    @app.exception_handler(Ungueltig)
+    async def ungueltig(request: Request, f: Ungueltig):
+        return _antwort(422, f"{f}." if str(f) else RUMPF_FALSCH)
+
+    @app.exception_handler(StarletteHTTPException)
+    async def http_fehler(request: Request, f: StarletteHTTPException):
+        return _antwort(f.status_code, _TEXT_JE_STATUS.get(f.status_code, "Diese Anfrage geht so nicht."))
+
+    @app.exception_handler(Exception)
+    async def unerwartet(request: Request, f: Exception):
+        log.exception("Unerwarteter Fehler bei %s %s", request.method, request.url.path)
+        return _antwort(500, UNERWARTET)
+
+    def angemeldet(request: Request) -> Angemeldet:
+        return wer(request)
+
+    def abteilungen_von(ich: Angemeldet) -> dict[str, Abteilung]:
+        return {a.id: a for a in speicher.abteilungen(ich.org)}
+
+    def namen_von(ich: Angemeldet) -> dict[str, str]:
+        return {m.id: m.name for m in speicher.mitglieder(ich.org)}
+
+    def projekt_laden(ich: Angemeldet, projekt_id: str) -> Projekt:
+        projekt = speicher.projekt(ich.org, projekt_id)
+        if projekt is None:
+            raise _Fehler(404, NICHT_GEFUNDEN)
+        return projekt
+
+    def anteil_laden(ich: Angemeldet, anteil_id: str) -> Anteil:
+        anteil = speicher.anteil(ich.org, anteil_id)
+        if anteil is None:
+            raise _Fehler(404, NICHT_GEFUNDEN)
+        return anteil
+
+    def paket_laden(ich: Angemeldet, paket_id: str) -> tuple[Arbeitspaket, Anteil]:
+        paket = speicher.paket(ich.org, paket_id)
+        if paket is None:
+            raise _Fehler(404, NICHT_GEFUNDEN)
+        return paket, anteil_laden(ich, paket.anteil_id)
+
+    def erlaubt(ja: bool) -> None:
+        if not ja:
+            raise _Fehler(403, NICHT_ERLAUBT)
+
+    # --- Lesen ------------------------------------------------------------------------------
+    @app.get("/v1/ich")
+    def ich_lesen(ich: Angemeldet = Depends(angemeldet)):
+        m = ich.mitglied
+        return {"mitglied": {"id": m.id, "name": m.name, "stufe": m.stufe,
+                             "abteilung": _abteilung(abteilungen_von(ich), m.abteilung_id)}}
+
+    @app.get("/v1/abteilungen")
+    def abteilungen_lesen(ich: Angemeldet = Depends(angemeldet)):
+        return [{"id": a.id, "name": a.name} for a in speicher.abteilungen(ich.org)]
+
+    @app.get("/v1/portfolios/{abteilung_id}")
+    def portfolio_lesen(abteilung_id: str, ich: Angemeldet = Depends(angemeldet)):
+        abteilungen = abteilungen_von(ich)
+        if abteilung_id not in abteilungen:
+            raise _Fehler(404, NICHT_GEFUNDEN)
+        return {"abteilung": _abteilung(abteilungen, abteilung_id),
+                "projekte": [_projekt(speicher, ich, p, abteilungen)
+                             for p in speicher.projekte_der_abteilung(ich.org, abteilung_id)]}
+
+    @app.get("/v1/projekte/{projekt_id}")
+    def projekt_lesen(projekt_id: str, ich: Angemeldet = Depends(angemeldet)):
+        projekt = projekt_laden(ich, projekt_id)
+        return _projekt(speicher, ich, projekt, abteilungen_von(ich), namen_von(ich))
+
+    # --- Schreiben: Ziel laden (404), Recht pruefen (403), dann der Speicher ------------------
+    @app.post("/v1/projekte/{projekt_id}/anteile", status_code=201)
+    def anteil_anlegen(projekt_id: str, rumpf: AnteilNeu, ich: Angemeldet = Depends(angemeldet)):
+        projekt = projekt_laden(ich, projekt_id)
+        erlaubt(rechte.darf_fuehren(ich.mitglied, projekt))
+        neu = speicher.anteil_anlegen(ich.org, projekt.id, rumpf.abteilung_id, rumpf.start_monat,
+                                      rumpf.end_monat, ich.mitglied.id, uhr())
+        sicht = _projekt(speicher, ich, projekt, abteilungen_von(ich))
+        return next(a for a in sicht["anteile"] if a["id"] == neu.id)
+
+    @app.post("/v1/anteile/{anteil_id}/arbeitspakete", status_code=201)
+    def paket_anlegen(anteil_id: str, rumpf: PaketNeu, ich: Angemeldet = Depends(angemeldet)):
+        anteil = anteil_laden(ich, anteil_id)
+        erlaubt(rechte.darf_planen(ich.mitglied, anteil))
+        neu = speicher.paket_anlegen(ich.org, anteil.id, rumpf.titel, rumpf.aufwand_pt, ich.mitglied.id, uhr())
+        return _paket(neu, namen_von(ich))
+
+    @app.put("/v1/arbeitspakete/{paket_id}/stand")
+    def stand_setzen(paket_id: str, rumpf: StandNeu, ich: Angemeldet = Depends(angemeldet)):
+        paket, anteil = paket_laden(ich, paket_id)
+        erlaubt(rechte.darf_stand_setzen(ich.mitglied, anteil))
+        neu = speicher.paket_stand_setzen(ich.org, paket.id, rumpf.stand, ich.mitglied.id, uhr())
+        return _paket(neu, namen_von(ich))
+
+    @app.put("/v1/arbeitspakete/{paket_id}/aufwand")
+    def aufwand_setzen(paket_id: str, rumpf: AufwandNeu, ich: Angemeldet = Depends(angemeldet)):
+        paket, anteil = paket_laden(ich, paket_id)
+        erlaubt(rechte.darf_planen(ich.mitglied, anteil))
+        neu = speicher.paket_aufwand_setzen(ich.org, paket.id, rumpf.aufwand_pt, ich.mitglied.id, uhr())
+        return _paket(neu, namen_von(ich))
+
+    return app
