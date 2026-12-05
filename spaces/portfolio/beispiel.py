@@ -3,13 +3,17 @@
 Vorschau und Abnahmetests laufen auf ihr. Firma und Personen sind erfunden, nur Vornamen.
 Alles entsteht ueber die Aufrufe des Speichers: Die Projektleitung legt die Anteile an, die
 Leitung einer Abteilung ihre Arbeitspakete, und erledigt hat sie die Mitarbeit der Abteilung.
-Fortschritt wird nicht eingegeben, er ergibt sich aus den erledigten Paketen.
+Fortschritt wird nicht eingegeben, er ergibt sich aus den erledigten Paketen. Bewertet wird
+in der Vorfuehrung vom `BeispielPruefer`, einer festen Regel ohne Modell.
 """
 from __future__ import annotations
 
 from datetime import datetime
 
+from spaces.portfolio.bewertung import KriteriumUrteil, SichtUrteil
 from spaces.portfolio.modell import Art, Vertragsstand
+from spaces.portfolio.pruefung import Unterlage
+from spaces.portfolio.raster import RASTER
 from spaces.portfolio.speicher import SpeicherImGedaechtnis
 
 ORG = "beispiel"
@@ -69,3 +73,35 @@ def beispielfirma(jetzt: datetime) -> SpeicherImGedaechtnis:
                 if erledigt:
                     s.paket_stand_setzen(ORG, paket.id, "erledigt", mitarbeit[abteilung_name], jetzt)
     return s
+
+
+_BEISPIEL_PUNKTE = {"beleg": 4, "urteil": 3, "gerechnet": 0}  # gerechnet: den Wert setzt der Dienst
+_BEISPIEL_URTEIL = "Vorführung: feste Regel, kein Modell."
+_BEISPIEL_BEGRUENDUNG = "Feste Regel der Vorführung."
+_BEISPIEL_TODOS_MAX = 5
+
+
+class BeispielPruefer:
+    """Ein Pruefer mit fester Regel, ohne Modell und ohne Netz, fuer Vorfuehrung und Tests.
+
+    Beleg-Kriterium: 4 Punkte mit dem ersten Beleg der Unterlage fuer diese Sicht; gibt es
+    keinen, 4 Punkte ohne Beleg (die Beleg-Regel macht daraus 0) und ein To-do. Urteils-
+    Kriterium: 3 Punkte. Gerechnetes Kriterium: 0, den Wert setzt der Dienst.
+    """
+
+    kennung = "vorfuehrung"
+
+    def bewerten(self, unterlage: Unterlage) -> tuple[SichtUrteil, ...]:
+        sichten = []
+        for sicht, kriterien in RASTER.items():
+            erster = next((kurz for kurz, zu, *_ in unterlage.belege if zu == sicht), None)
+            belege = (erster,) if erster is not None else ()
+            urteile = []
+            todos = []
+            for k in kriterien:
+                urteile.append(KriteriumUrteil(k.schluessel, _BEISPIEL_PUNKTE[k.art], _BEISPIEL_BEGRUENDUNG,
+                                               belege if k.art == "beleg" else ()))
+                if k.art == "beleg" and not belege:
+                    todos.append(f"Beleg nachreichen: {k.name}")
+            sichten.append(SichtUrteil(sicht, tuple(urteile), _BEISPIEL_URTEIL, tuple(todos[:_BEISPIEL_TODOS_MAX])))
+        return tuple(sichten)

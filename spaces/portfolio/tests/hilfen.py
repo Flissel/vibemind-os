@@ -56,8 +56,13 @@ def milos_angaben(s):
 
 def vorhaben(s, jetzt=T):
     """Milos vollstaendiges Vorhaben mit einem Nutzen-Beleg (`B1`), bestaetigt. Gibt `(s, projekt_id)`."""
+    return vorhaben_mit(s, milos_angaben(s), jetzt)
+
+
+def vorhaben_mit(s, angaben, jetzt=T):
+    """Wie `vorhaben`, aber mit diesen Angaben. Gibt `(s, projekt_id)`."""
     milo = kennung(s, "Milo")
-    projekt = s.vorhaben_anlegen(ORG, milos_angaben(s), milo, jetzt)
+    projekt = s.vorhaben_anlegen(ORG, angaben, milo, jetzt)
     s.beleg_anlegen(ORG, projekt.id, "nutzen", "Anrufstatistik 2026", "Ablage Kundenservice", milo, jetzt)
     s.einreichung_bestaetigen(ORG, projekt.id, milo, jetzt)
     return s, projekt.id
