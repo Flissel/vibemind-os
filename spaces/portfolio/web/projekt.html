@@ -9,13 +9,22 @@
 </head>
 <body>
 <header>
-  <p class="klein"><a href="/">Zurück zum Portfolio</a></p>
+  <nav class="navigation"><a href="/">Portfolio</a> <a href="/eingang">Eingang</a> <a href="/rangfolge">Rangfolge</a></nav>
   <h1 id="name">Projekt</h1>
   <p class="hinweis">Vorschau mit Beispieldaten. Der Umschalter ist kein Schutz.</p>
+  <div class="reihe">
+    <label id="sicht-als-feld">Sicht als <select id="sicht-als"></select></label>
+  </div>
   <p id="wer" class="klein"></p>
 </header>
 <dl id="angaben" class="angaben" hidden></dl>
 <p id="meldung" class="meldung" hidden></p>
+
+<section id="bewertung-teil" hidden>
+  <h2>Bewertung</h2>
+  <div id="bewertung"></div>
+</section>
+
 <div id="anteile"></div>
 
 <section id="beteiligen-teil" hidden>
@@ -33,6 +42,7 @@
   <table><thead><tr><th>Zeit</th><th>Wer</th><th>Was</th></tr></thead>
     <tbody id="verlauf"></tbody></table>
 </section>
+<script src="/web/gemeinsam.js"></script>
 <script src="/web/projekt.js"></script>
 </body>
 </html>

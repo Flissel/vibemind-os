@@ -96,11 +96,15 @@ def schreibende_wege(v: TestClient) -> set[tuple[str, str]]:
 
 
 def alles_sichtbare(v: TestClient) -> dict:
-    """Was die gewaehlte Person sieht: sich selbst, alle Portfolios und jedes Projekt mit Verlauf."""
+    """Was die gewaehlte Person sieht: sich selbst, alle Portfolios und jedes Projekt mit Verlauf,
+    dazu den Eingang und jedes Vorhaben darin."""
     portfolios = {name: v.get(f"/v1/portfolios/{kennung}").json() for name, kennung in abteilungen(v).items()}
     kennungen = sorted({p["id"] for pf in portfolios.values() for p in pf["projekte"]})
+    eingang = v.get("/v1/eingang").json()
     return {"ich": v.get("/v1/ich").json(), "portfolios": portfolios,
-            "projekte": {k: v.get(f"/v1/projekte/{k}").json() for k in kennungen}}
+            "projekte": {k: v.get(f"/v1/projekte/{k}").json() for k in kennungen},
+            "eingang": eingang,
+            "vorhaben": {e["id"]: v.get(f"/v1/vorhaben/{e['id']}").json() for e in eingang["vorhaben"]}}
 
 
 # --- Abnahme ----------------------------------------------------------------------------------
@@ -210,13 +214,116 @@ def _sicht_als(v: TestClient) -> tuple[str, dict]:
     return "/vorschau/sicht-als", {"mitglied_id": milo}
 
 
+_BELEG = {"zu": "nutzen", "beschreibung": "Anrufstatistik 2026", "verweis": "Ablage Kundenservice"}
+
+
+def _angaben(v: TestClient, name: str = "Rücksendung im Kundenportal") -> dict:
+    return {"name": name, "art": "intern", "auftraggeber": "Kundenservice",
+            "ziel": "Kunden melden Rücksendungen selbst an.", "nutzen": "Weniger Anrufe.",
+            "profiteure": "Kundenservice", "abbruchkriterien": "Kaum genutzt nach drei Monaten.",
+            "wunschtermin": "2027-06-30",
+            "aufwaende": [{"abteilung_id": abteilungen(v)["Marketing"], "aufwand_pt": 20,
+                           "start_monat": "2027-01", "end_monat": "2027-03"}]}
+
+
+def _vorhaben_von_milo(v: TestClient, beleg: bool = False, bestaetigt: bool = False) -> tuple[str, str | None]:
+    """Milo reicht ein Vorhaben ein, auf Wunsch mit Nutzen-Beleg und bestaetigt. Gibt (Vorhaben, Beleg)."""
+    sicht_als(v, "Milo")
+    kennung = v.post("/v1/vorhaben", json=_angaben(v)).json()["id"]
+    beleg_id = None
+    if beleg:
+        beleg_id = v.post(f"/v1/vorhaben/{kennung}/belege", json=_BELEG).json()["belege"][-1]["id"]
+    if bestaetigt:
+        assert v.post(f"/v1/vorhaben/{kennung}/bestaetigen", json={}).status_code == 200
+    return kennung, beleg_id
+
+
+
+def _vorhaben_anlegen(v: TestClient) -> tuple[str, dict]:
+    sicht_als(v, "Milo")
+    return "/v1/vorhaben", _angaben(v)
+
+
+def _vorhaben_aendern(v: TestClient) -> tuple[str, dict]:
+    kennung, _ = _vorhaben_von_milo(v)
+    return f"/v1/vorhaben/{kennung}", _angaben(v, "Rücksendung per App")
+
+
+def _beleg_anlegen(v: TestClient) -> tuple[str, dict]:
+    kennung, _ = _vorhaben_von_milo(v)
+    return f"/v1/vorhaben/{kennung}/belege", _BELEG
+
+
+def _beleg_zurueckziehen(v: TestClient) -> tuple[str, dict]:
+    _, beleg_id = _vorhaben_von_milo(v, beleg=True)
+    return f"/v1/belege/{beleg_id}/zurueckziehen", {}
+
+
+def _beleg_gesehen(v: TestClient) -> tuple[str, dict]:
+    _, beleg_id = _vorhaben_von_milo(v, beleg=True)
+    sicht_als(v, "Ida")  # Leitung, darf entscheiden
+    return f"/v1/belege/{beleg_id}/gesehen", {}
+
+
+def _bestaetigen(v: TestClient) -> tuple[str, dict]:
+    kennung, _ = _vorhaben_von_milo(v, beleg=True)
+    return f"/v1/vorhaben/{kennung}/bestaetigen", {}
+
+
+def _bewertung_verlangen(v: TestClient) -> tuple[str, dict]:
+    kennung, _ = _vorhaben_von_milo(v, beleg=True, bestaetigt=True)
+    return f"/v1/projekte/{kennung}/bewertung", {}
+
+
+def _entscheiden(v: TestClient) -> tuple[str, dict]:
+    kennung, _ = _vorhaben_von_milo(v, beleg=True, bestaetigt=True)
+    sicht_als(v, "Ida")
+    return f"/v1/vorhaben/{kennung}/entscheidung", {"art": "abgelehnt", "begruendung": "Passt gerade nicht."}
+
+
+_VORZIEHEN = {"grund": "Der Kunde braucht es bis März."}
+
+
+def _kapazitaet_setzen(v: TestClient) -> tuple[str, dict]:
+    sicht_als(v, "Ida")  # Leitung IT
+    return "/v1/kapazitaet", {"abteilung_id": abteilungen(v)["IT"], "monat": "2027-01", "tage": 20}
+
+
+def _vorziehen(v: TestClient) -> tuple[str, dict]:
+    sicht_als(v, "Gesa")  # Geschaeftsfuehrung; das Kundenportal laeuft und ist nicht von ihr
+    return f"/v1/projekte/{projekt_id(v, KUNDENPORTAL)}/vorziehen", _VORZIEHEN
+
+
+def _vorziehen_entfernen(v: TestClient) -> tuple[str, dict]:
+    sicht_als(v, "Gesa")
+    kennung = projekt_id(v, KUNDENPORTAL)
+    assert v.post(f"/v1/projekte/{kennung}/vorziehen", json=_VORZIEHEN).status_code == 200
+    return f"/v1/projekte/{kennung}/vorziehen/entfernen", {"grund": "Der Termin ist verschoben."}
+
+
 GUELTIG: dict[tuple[str, str], Callable[[TestClient], tuple[str, dict]]] = {
     ("POST", "/v1/projekte/{projekt_id}/anteile"): _anteil_anlegen,
     ("POST", "/v1/anteile/{anteil_id}/arbeitspakete"): _paket_anlegen,
     ("PUT", "/v1/arbeitspakete/{paket_id}/stand"): _stand_setzen,
     ("PUT", "/v1/arbeitspakete/{paket_id}/aufwand"): _aufwand_setzen,
     ("POST", "/vorschau/sicht-als"): _sicht_als,
+    ("POST", "/v1/vorhaben"): _vorhaben_anlegen,
+    ("PUT", "/v1/vorhaben/{projekt_id}"): _vorhaben_aendern,
+    ("POST", "/v1/vorhaben/{projekt_id}/belege"): _beleg_anlegen,
+    ("POST", "/v1/belege/{beleg_id}/zurueckziehen"): _beleg_zurueckziehen,
+    ("POST", "/v1/belege/{beleg_id}/gesehen"): _beleg_gesehen,
+    ("POST", "/v1/vorhaben/{projekt_id}/bestaetigen"): _bestaetigen,
+    ("POST", "/v1/projekte/{projekt_id}/bewertung"): _bewertung_verlangen,
+    ("POST", "/v1/vorhaben/{projekt_id}/entscheidung"): _entscheiden,
+    ("PUT", "/v1/kapazitaet"): _kapazitaet_setzen,
+    ("POST", "/v1/projekte/{projekt_id}/vorziehen"): _vorziehen,
+    ("POST", "/v1/projekte/{projekt_id}/vorziehen/entfernen"): _vorziehen_entfernen,
 }
+
+# Die Gegenprobe dieses Wegs haengt vom Stand ab, nicht vom Rumpf: Der Rumpf kommt durch, die
+# Bewertung aber nicht (ohne Pruefer 409; mit Pruefer ist das eben bestaetigte Vorhaben schon
+# bewertet und unveraendert, wieder 409). Geprueft wird hier nur, dass es nicht am Rumpf liegt.
+GEGENPROBE_409 = {("POST", "/v1/projekte/{projekt_id}/bewertung")}
 
 
 def test_4_keine_prozentzahl(v):
@@ -238,7 +345,10 @@ def test_4_keine_prozentzahl(v):
             assert alles_sichtbare(frisch) == vorher, (methode, vorlage)
             # Gegenprobe: ohne die Prozentzahl nimmt derselbe Weg dieselben Angaben an.
             antwort = frisch.request(methode, pfad, json=gueltig)
-            assert 200 <= antwort.status_code < 300, (methode, vorlage, antwort.status_code, antwort.text)
+            if (methode, vorlage) in GEGENPROBE_409:
+                assert antwort.status_code == 409, (methode, vorlage, antwort.status_code, antwort.text)
+            else:
+                assert 200 <= antwort.status_code < 300, (methode, vorlage, antwort.status_code, antwort.text)
 
 
 def test_5_marketing_paket_nicht_als_it(v):

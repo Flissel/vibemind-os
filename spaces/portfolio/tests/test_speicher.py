@@ -95,7 +95,10 @@ def test_fremde_organisation_sieht_und_aendert_nichts(w):
 
 
 def test_verlauf_laesst_sich_nicht_aendern():
-    assert not [n for n in dir(SpeicherImGedaechtnis) if re.search("verlauf_(aendern|loeschen|setzen)|loeschen|entfernen", n)]
+    # `vorziehen_entfernen` loescht nichts: der Datensatz bleibt mit Person, Zeit und Grund des Entfernens.
+    erlaubt = {"vorziehen_entfernen"}
+    assert not [n for n in dir(SpeicherImGedaechtnis)
+                if n not in erlaubt and re.search("verlauf_(aendern|loeschen|setzen)|loeschen|entfernen", n)]
 
 
 # --- Verlauf im Einzelnen --------------------------------------------------------------------

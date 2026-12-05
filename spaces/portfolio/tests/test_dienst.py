@@ -18,6 +18,7 @@ with warnings.catch_warnings():
 
 from spaces.portfolio.beispiel import ORG, beispielfirma
 from spaces.portfolio.dienst import Angemeldet, NichtAngemeldet, app_bauen
+from spaces.portfolio.eingang import Angaben
 
 T = datetime(2026, 12, 5, 9, 0, tzinfo=timezone.utc)
 SPAETER = datetime(2026, 12, 6, 14, 30, tzinfo=timezone.utc)
@@ -226,8 +227,12 @@ def test_portfolio_zeigt_projekte_der_abteilung(c, speicher):
     assert antwort["abteilung"] == {"id": abteilung_von(speicher, "Kemal"), "name": "Kundenservice"}
     assert [p["name"] for p in antwort["projekte"]] == ["Handbuch für Partner", "Neues Kundenportal"]
     p = antwort["projekte"][1]
-    assert set(p) == {"id", "name", "stand", "termin", "fortschritt", "anteile"}
+    assert set(p) == {"id", "name", "stand", "termin", "fortschritt", "anteile",
+                      "prozent_bewertung", "rang", "vorgezogen", "ueberstimmt"}
     assert (p["stand"], p["termin"]) == ("laeuft", None)
+    # Seit Stufe 2a ist das Kundenportal in der Beispielfirma bewertet (Bewertung der Leitung, 78 %).
+    assert (p["prozent_bewertung"], p["vorgezogen"], p["ueberstimmt"]) == (78, None, None)
+    assert isinstance(p["rang"], int)  # laufende Projekte stehen in der Rangfolge
     it = next(a for a in p["anteile"] if a["abteilung"]["name"] == "IT")
     assert set(it) == {"id", "abteilung", "prozent", "erledigt_pt", "gesamt_pt", "geplant", "eigen",
                        "start_monat", "end_monat", "zuletzt"}
@@ -248,8 +253,18 @@ def test_projekt_mit_paketen_und_verlauf(c):
     assert (paket["erledigt_von"], paket["erledigt_am"]) == ("Kemal", T.isoformat())
     mk = next(a for a in p["anteile"] if a["abteilung"]["name"] == "Marketing")
     assert (mk["geplant"], mk["arbeitspakete"]) == (False, [])
-    assert {e["urheber"] for e in p["verlauf"]} == {"Kira", "Kemal"}
+    # Kira legt an, Kemal erledigt; seit Stufe 2a dazu Gesa mit den Belegen und der Bewertung.
+    assert {e["urheber"] for e in p["verlauf"]} == {"Kira", "Kemal", "Gesa"}
+    assert {e["art"] for e in p["verlauf"] if e["urheber"] == "Gesa"} == {"beleg_angelegt", "bewertung"}
     assert set(p["verlauf"][0]) == {"zeit", "urheber", "art", "alt", "neu"}
+
+
+def test_projekt_ohne_projektleitung(c, speicher):
+    entwurf = Angaben(name="Rücksendung im Kundenportal", art="intern", auftraggeber="", ziel="", nutzen="",
+                      profiteure="", abbruchkriterien="", wunschtermin=None, aufwaende=())
+    kennung = speicher.vorhaben_anlegen(ORG, entwurf, person(speicher, "Milo").id, T).id
+    p = c("Milo").get(f"/v1/projekte/{kennung}").json()
+    assert (p["projektleitung"], p["darf_fuehren"]) == ({"id": None, "name": None}, False)
 
 
 def test_schreibende_wege_liefern_das_ergebnis(c, speicher):
@@ -292,6 +307,24 @@ def test_ungueltige_werte_aus_dem_speicher_sind_422(c, speicher):
         assert set(antwort.json()) == {"fehler"}
     falsch = {"abteilung_id": abteilung_von(speicher, "Kemal"), "start_monat": "2027-02", "end_monat": "2027-01"}
     assert c("Mara").post(f"/v1/projekte/{newsletter(c)}/anteile", json=falsch).status_code == 422
+
+
+@pytest.mark.parametrize("start, ende", [("2026-12", "9999-12"), ("1999-12", "2027-01"), ("2026-12", "2100-01")])
+def test_anteil_ausserhalb_2000_bis_2099_ist_422(c, speicher, start, ende):
+    # Ein Anteil bis 9999-12 mit offenem Paket liess jede Lesung von Portfolio und Rangfolge haengen.
+    neu = {"abteilung_id": abteilung_von(speicher, "Kemal"), "start_monat": start, "end_monat": ende}
+    antwort = c("Mara").post(f"/v1/projekte/{newsletter(c)}/anteile", json=neu)
+    assert antwort.status_code == 422
+    assert antwort.json() == {"fehler": "Monat muss JJJJ-MM sein, Jahr 2000 bis 2099."}
+    assert [a["abteilung"]["name"] for a in c("Mara").get(f"/v1/projekte/{newsletter(c)}").json()["anteile"]
+            if a["abteilung"]["name"] == "Kundenservice"] == []
+
+
+def test_anteil_an_den_grenzen_2000_und_2099(c, speicher):
+    neu = {"abteilung_id": abteilung_von(speicher, "Kemal"), "start_monat": "2000-01", "end_monat": "2099-12"}
+    antwort = c("Mara").post(f"/v1/projekte/{newsletter(c)}/anteile", json=neu)
+    assert antwort.status_code == 201, antwort.text
+    assert (antwort.json()["start_monat"], antwort.json()["end_monat"]) == ("2000-01", "2099-12")
 
 
 def test_unerwarteter_fehler_verraet_nichts(speicher, ilja):

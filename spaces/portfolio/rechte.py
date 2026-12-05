@@ -4,10 +4,18 @@ Den Stand eines Arbeitspakets setzt jedes Mitglied der Abteilung, der der Anteil
 Planen (Arbeitspaket anlegen, Aufwand setzen) darf nur die Leitung dieser Abteilung.
 Anteile anlegen darf nur die Projektleitung. Die Stufe `geschaeftsfuehrung` gibt keine
 zusaetzlichen Rechte: sie plant nicht und legt Anteile nur an, wenn sie Projektleitung ist.
+
+Am Eingang: Ein Vorhaben sehen, wer es eingereicht hat, jede Leitung und die
+Geschaeftsfuehrung; aendern nur, wer es eingereicht hat. Entscheiden duerfen Leitung und
+Geschaeftsfuehrung, ueberstimmen nur die Geschaeftsfuehrung, beides nie ueber ein selbst
+eingereichtes Vorhaben. Kapazitaet pflegt die Leitung der jeweiligen Abteilung.
 """
 from __future__ import annotations
 
-from spaces.portfolio.modell import Anteil, Mitglied, Projekt
+from spaces.portfolio.modell import Anteil, Mitglied, Projekt, ProjektStand
+
+# Staende, in denen auch wer eingereicht hat eine (neue) Bewertung verlangen darf.
+_IM_EINGANG: frozenset[ProjektStand] = frozenset({"vorhaben", "in_pruefung", "zurueckgestellt"})
 
 
 def darf_stand_setzen(wer: Mitglied, anteil: Anteil) -> bool:
@@ -21,5 +29,41 @@ def darf_planen(wer: Mitglied, anteil: Anteil) -> bool:
 
 
 def darf_fuehren(wer: Mitglied, projekt: Projekt) -> bool:
-    """Anteile anlegen: nur die Projektleitung."""
-    return wer.id == projekt.projektleitung_id
+    """Anteile anlegen: nur die Projektleitung. Ohne Projektleitung niemand."""
+    return projekt.projektleitung_id is not None and wer.id == projekt.projektleitung_id
+
+
+def _hat_eingereicht(wer: Mitglied, projekt: Projekt) -> bool:
+    return wer.id == projekt.eingereicht_von_id
+
+
+def darf_vorhaben_sehen(wer: Mitglied, projekt: Projekt) -> bool:
+    """Wer eingereicht hat, jede Leitung und die Geschaeftsfuehrung."""
+    return _hat_eingereicht(wer, projekt) or wer.stufe in ("leitung", "geschaeftsfuehrung")
+
+
+def darf_vorhaben_aendern(wer: Mitglied, projekt: Projekt) -> bool:
+    """Nur wer eingereicht hat."""
+    return _hat_eingereicht(wer, projekt)
+
+
+def darf_entscheiden(wer: Mitglied, projekt: Projekt) -> bool:
+    """Leitung oder Geschaeftsfuehrung, nie wer eingereicht hat."""
+    return wer.stufe in ("leitung", "geschaeftsfuehrung") and not _hat_eingereicht(wer, projekt)
+
+
+def darf_ueberstimmen(wer: Mitglied, projekt: Projekt) -> bool:
+    """Nur die Geschaeftsfuehrung, nie wer eingereicht hat."""
+    return wer.stufe == "geschaeftsfuehrung" and not _hat_eingereicht(wer, projekt)
+
+
+def darf_bewertung_verlangen(wer: Mitglied, projekt: Projekt) -> bool:
+    """Im Eingang auch wer eingereicht hat, sonst nur wer entscheiden darf."""
+    if projekt.stand in _IM_EINGANG and _hat_eingereicht(wer, projekt):
+        return True
+    return darf_entscheiden(wer, projekt)
+
+
+def darf_kapazitaet_pflegen(wer: Mitglied, abteilung_id: str) -> bool:
+    """Nur die Leitung genau dieser Abteilung."""
+    return wer.stufe == "leitung" and wer.abteilung_id == abteilung_id

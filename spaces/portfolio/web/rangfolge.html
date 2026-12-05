@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Rangfolge</title>
+<link rel="stylesheet" href="/web/stil.css">
+</head>
+<body>
+<header>
+  <nav class="navigation"><a href="/">Portfolio</a> <a href="/eingang">Eingang</a> <a href="/rangfolge" aria-current="page">Rangfolge</a></nav>
+  <h1>Rangfolge</h1>
+  <p class="hinweis">Vorschau mit Beispieldaten. Der Umschalter ist kein Schutz.</p>
+  <div class="reihe">
+    <label id="sicht-als-feld">Sicht als <select id="sicht-als"></select></label>
+  </div>
+  <p id="wer" class="klein"></p>
+</header>
+<p id="meldung" class="meldung" hidden></p>
+
+<section id="rangfolge-teil" hidden>
+  <p class="klein">In der Rangfolge stehen die angenommenen und laufenden Projekte, gerechnet aus ihrer Bewertung.</p>
+  <table>
+    <thead id="rangfolge-kopf"></thead>
+    <tbody id="rangfolge"></tbody>
+  </table>
+</section>
+
+<section id="auslastung-teil" hidden>
+  <h2>Auslastung</h2>
+  <p class="klein">Je Abteilung und Monat: Last aller Projekte der Rangfolge / Kapazität in Personentagen.</p>
+  <div class="breite-tabelle">
+    <table class="auslastung">
+      <thead id="auslastung-kopf"></thead>
+      <tbody id="auslastung"></tbody>
+    </table>
+  </div>
+</section>
+<script src="/web/gemeinsam.js"></script>
+<script src="/web/rangfolge.js"></script>
+</body>
+</html>

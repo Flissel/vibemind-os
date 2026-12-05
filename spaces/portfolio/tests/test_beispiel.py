@@ -4,7 +4,11 @@ from __future__ import annotations
 from datetime import datetime, timezone
 
 from spaces.portfolio.beispiel import ORG, beispielfirma
+from spaces.portfolio.bewertung import OHNE_BELEG, urteil_bereinigen
+from spaces.portfolio.eingang import fehlende_angaben
 from spaces.portfolio.fortschritt import projekt_fortschritt
+from spaces.portfolio.kapazitaet import monat_plus
+from spaces.portfolio.pruefung import unterlage_bauen
 
 T = datetime(2026, 12, 5, 9, 0, tzinfo=timezone.utc)
 
@@ -92,3 +96,133 @@ def test_pakete_wie_vorgegeben_und_von_der_mitarbeit_erledigt():
             else:
                 assert paket.stand == "offen"
         assert gefunden == je_abteilung
+
+
+# --- Stufe 2a: Ziele, Kapazitaet, Vorhaben und Bewertungen ------------------------------------
+
+def _nach_name(s):
+    return {p.name: p for p in s.projekte(ORG)}
+
+
+def _person(s, kennung):
+    return s.mitglied(ORG, kennung).name
+
+
+def test_fortschritt_aus_stufe_1_bleibt():
+    s = beispielfirma(T)
+    werte = {name: projekt_fortschritt(s.anteile(ORG, p.id), s.pakete(ORG, p.id)).gesamt.prozent
+             for name, p in _nach_name(s).items() if p.stand == "laeuft"}
+    assert werte == {"Neues Kundenportal": 46, "Newsletter-Umzug": 38, "Handbuch für Partner": 99}
+
+
+def test_ziele_und_schwelle():
+    s = beispielfirma(T)
+    assert [z.text for z in s.ziele(ORG)] == [
+        "Kunden erledigen Standardfälle selbst.", "Partner arbeiten ohne Rückfragen.", "Jede Kampagne ist messbar."]
+    assert s.schwelle(ORG) == 70
+
+
+def test_kapazitaet_zwoelf_monate_marketing_ohne_die_letzten_zwei():
+    s = beispielfirma(T)
+    abt = {a.id: a.name for a in s.abteilungen(ORG)}
+    leitung = {abt[m.abteilung_id]: m.id for m in s.mitglieder(ORG) if m.stufe == "leitung"}
+    monate = [monat_plus("2026-12", i) for i in range(12)]
+    gefunden: dict[str, dict[str, int]] = {}
+    for k in s.kapazitaeten(ORG):
+        gefunden.setdefault(abt[k.abteilung_id], {})[k.monat] = k.tage
+        assert k.gesetzt_von_id == leitung[abt[k.abteilung_id]]
+    assert gefunden == {"IT": dict.fromkeys(monate, 20), "Kundenservice": dict.fromkeys(monate, 20),
+                        "Marketing": dict.fromkeys(monate[:10], 25)}
+
+
+def test_kapazitaet_folgt_dem_monat_von_jetzt():
+    s = beispielfirma(datetime(2027, 2, 10, 9, 0, tzinfo=timezone.utc))
+    assert {k.monat for k in s.kapazitaeten(ORG)} == {monat_plus("2027-02", i) for i in range(12)}
+
+
+def test_vier_prozentwerte_und_der_fuenfte():
+    s = beispielfirma(T)
+    p = _nach_name(s)
+    erwartet = {"Neues Kundenportal": 78, "Handbuch für Partner": 74, "Newsletter-Umzug": 71,
+                "Rücksendung im Kundenportal": 81, "Kundenumfrage per App": 62}
+    for name, prozent in erwartet.items():
+        bewertungen = s.bewertungen(ORG, p[name].id)
+        assert [b.prozent for b in bewertungen] == [prozent], name
+        assert bewertungen[0].empfehlung == ("annehmen" if prozent >= 70 else "nicht_annehmen")
+    for name in ("Messeauftritt im Frühjahr", "Neues Logo"):
+        assert s.bewertungen(ORG, p[name].id) == []
+
+
+def test_laufende_projekte_mit_bestaetigter_einreichung_und_bewertung_der_leitung():
+    s = beispielfirma(T)
+    abt = {a.id: a.name for a in s.abteilungen(ORG)}
+    for name in ("Neues Kundenportal", "Handbuch für Partner", "Newsletter-Umzug"):
+        p = _nach_name(s)[name]
+        assert p.stand == "laeuft"
+        einreichung = s.einreichung(ORG, p.id)
+        assert einreichung.bestaetigt is True
+        # Aufwandsangaben wie die Anteile: je Anteil seine Abteilung und sein Zeitraum.
+        anteile = s.anteile(ORG, p.id)
+        assert [(abt[a.abteilung_id], a.start_monat, a.end_monat) for a in einreichung.angaben.aufwaende] == [
+            (abt[a.abteilung_id], a.start_monat, a.end_monat) for a in anteile]
+        for aufwand, anteil in zip(einreichung.angaben.aufwaende, anteile):
+            geplant = sum(x.aufwand_pt for x in s.pakete(ORG, p.id) if x.anteil_id == anteil.id)
+            assert aufwand.aufwand_pt == geplant or (geplant == 0 and aufwand.aufwand_pt > 0)
+        assert s.bewertungen(ORG, p.id)[0].anlass == "leitung"
+        assert all(b.gesehen_von_id is not None for b in s.belege(ORG, p.id))
+
+
+def test_staende_der_vier_neuen_vorhaben():
+    s = beispielfirma(T)
+    p = _nach_name(s)
+    erwartet = {"Rücksendung im Kundenportal": ("in_pruefung", "Kemal"),
+                "Kundenumfrage per App": ("in_pruefung", "Mara"),
+                "Messeauftritt im Frühjahr": ("vorhaben", "Milo"),
+                "Neues Logo": ("abgelehnt", "Milo")}
+    for name, (stand, von) in erwartet.items():
+        assert (p[name].stand, _person(s, p[name].eingereicht_von_id)) == (stand, von), name
+        assert s.anteile(ORG, p[name].id) == []
+    logo = s.entscheidungen(ORG, p["Neues Logo"].id)
+    assert [(e.art, _person(s, e.von_id)) for e in logo] == [("abgelehnt", "Ida")] and logo[0].begruendung.strip()
+
+
+def test_ruecksendung_wie_vorgegeben():
+    s = beispielfirma(T)
+    abt = {a.id: a.name for a in s.abteilungen(ORG)}
+    p = _nach_name(s)["Rücksendung im Kundenportal"]
+    angaben = s.einreichung(ORG, p.id).angaben
+    assert fehlende_angaben(angaben, s.belege(ORG, p.id)) == ()
+    assert [(abt[a.abteilung_id], a.aufwand_pt, a.start_monat, a.end_monat) for a in angaben.aufwaende] == [
+        ("IT", 100, "2026-12", "2027-03"), ("Kundenservice", 10, "2026-12", "2027-03")]
+    assert [b.zu for b in s.belege(ORG, p.id)] == ["nutzen", "dringlichkeit", "passung"]
+
+
+def test_kundenumfrage_nutzen_ohne_beleg_zaehlt_null():
+    s = beispielfirma(T)
+    p = _nach_name(s)["Kundenumfrage per App"]
+    assert fehlende_angaben(s.einreichung(ORG, p.id).angaben, s.belege(ORG, p.id)) == ()
+    assert [b.zu for b in s.belege(ORG, p.id)] == ["nutzen"]
+    nutzen = next(x for x in s.bewertungen(ORG, p.id)[0].sichten if x.sicht == "nutzen")
+    verhaeltnis = next(k for k in nutzen.kriterien if k.schluessel == "nutzen_verhaeltnis")
+    assert (verhaeltnis.punkte, verhaeltnis.begruendung, verhaeltnis.belege) == (0, OHNE_BELEG, ())
+
+
+def test_messeauftritt_fehlen_nutzen_beleg_und_abbruchkriterien():
+    s = beispielfirma(T)
+    p = _nach_name(s)["Messeauftritt im Frühjahr"]
+    assert fehlende_angaben(s.einreichung(ORG, p.id).angaben, s.belege(ORG, p.id)) == (
+        "nutzen_beleg", "abbruchkriterien")
+
+
+def test_bewertungen_halten_die_festen_regeln():
+    """Jede Bewertung ist so, wie der Prueflauf sie speichern wuerde: Beleg-Regel und gerechnete Kriterien."""
+    s = beispielfirma(T)
+    for p in s.projekte(ORG):
+        for bewertung in s.bewertungen(ORG, p.id):
+            unterlage = unterlage_bauen(s, ORG, p.id, T.date())
+            aktiv = {b[0]: b[1] for b in unterlage.belege}
+            assert urteil_bereinigen(bewertung.sichten, aktiv, dict(unterlage.gerechnet)) == bewertung.sichten
+            for sicht in bewertung.sichten:
+                zu_sicht = {b[0] for b in unterlage.belege if b[1] == sicht.sicht}
+                for k in sicht.kriterien:
+                    assert set(k.belege) <= zu_sicht, (p.name, k.schluessel)

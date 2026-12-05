@@ -1,128 +1,44 @@
 "use strict";
-// Seite Projekt: Angaben, je Anteil die Arbeitspakete, Verlauf. Knoepfe und Formulare gibt es nur,
-// wo der Dienst es mit darf_planen, darf_stand_setzen oder darf_fuehren erlaubt. Nach jeder
-// Aenderung laedt die Seite neu. Alle Daten kommen nur ueber textContent und value in die Seite.
-// Es gibt kein Feld fuer eine Prozentzahl: der Fortschritt wird nur angezeigt.
+// Seite Projekt: Angaben, Bewertung mit Herkunft und Marken, je Anteil die Arbeitspakete, Verlauf.
+// Knoepfe und Formulare gibt es nur, wo der Dienst es mit darf_planen, darf_stand_setzen oder
+// darf_fuehren erlaubt. Nach jeder Aenderung laedt die Seite neu. Alle Daten kommen nur ueber
+// textContent und value in die Seite. Es gibt kein Feld fuer eine Prozentzahl oder einen Rang:
+// Fortschritt, Bewertung und Rang werden nur angezeigt.
 (function () {
-  const $ = (id) => document.getElementById(id);
-  const STUFE = { mitarbeit: "Mitarbeit", leitung: "Leitung", geschaeftsfuehrung: "Geschäftsführung" };
-  const STAND = { vorhaben: "Vorhaben", in_pruefung: "in Prüfung", angenommen: "angenommen", laeuft: "läuft",
-    abgeschlossen: "abgeschlossen", abgelehnt: "abgelehnt", zurueckgestellt: "zurückgestellt", ruht: "ruht",
-    abgebrochen: "abgebrochen" };
+  const { $, el, zeit, datum, monat, fehlerMit, ganzeZahl, ruf, versuchen, knopf, laden, ichLaden,
+    prozentText, empfehlungText, sichtDetails, STAND } = window.gemeinsam;
   const PAKET = { offen: "offen", in_arbeit: "in Arbeit", erledigt: "erledigt" };
   const ART = { intern: "intern", extern: "extern" };
   const VERTRAG = { kein: "kein Vertrag", angebot: "Angebot", beauftragt: "beauftragt", unterschrieben: "unterschrieben" };
   const AENDERUNG = { anteil_angelegt: "Anteil angelegt", paket_angelegt: "Arbeitspaket angelegt",
-    paket_stand: "Stand geändert", paket_aufwand: "Aufwand geändert" };
-  const OHNE_SICHT = "Nicht angemeldet. Bitte im Portfolio unter „Sicht als“ eine Person wählen.";
-  const zeitFormat = new Intl.DateTimeFormat("de-DE",
-    { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" });
-  const monatFormat = new Intl.DateTimeFormat("de-DE", { month: "long", year: "numeric" });
+    paket_stand: "Stand geändert", paket_aufwand: "Aufwand geändert", vorhaben_angelegt: "Vorhaben angelegt",
+    angaben_geaendert: "Angaben geändert", beleg_angelegt: "Beleg angelegt", beleg_zurueckgezogen: "Beleg zurückgezogen",
+    beleg_gesehen: "Beleg gesehen", einreichung_bestaetigt: "Einreichung bestätigt", bewertung: "Bewertung",
+    bewertung_gescheitert: "Bewertung gescheitert", entscheidung: "Entscheidung", vorgezogen: "Vorgezogen",
+    vorziehen_entfernt: "Marke „vorgezogen“ entfernt" };
+  const MIT_STAND = new Set(["angaben_geaendert", "einreichung_bestaetigt", "entscheidung"]);
   const projektId = new URLSearchParams(window.location.search).get("id");
-
-  function el(tag, eigenschaften, ...kinder) {
-    const knoten = document.createElement(tag);
-    Object.assign(knoten, eigenschaften || {});
-    for (const kind of kinder) knoten.append(kind);
-    return knoten;
-  }
-
-  function melden(text, fehler) {
-    $("meldung").textContent = text;
-    $("meldung").classList.toggle("fehler", Boolean(fehler));
-    $("meldung").hidden = !text;
-    if (text) $("meldung").scrollIntoView({ block: "nearest" });
-  }
-
-  function zeit(iso) {
-    const d = new Date(iso);
-    return Number.isNaN(d.getTime()) ? String(iso) : zeitFormat.format(d);
-  }
-
-  function datum(tag) {
-    const teile = String(tag).split("-");
-    return teile.length === 3 ? teile[2] + "." + teile[1] + "." + teile[0] : String(tag);
-  }
-
-  function monat(text) {
-    const teile = String(text).split("-");
-    const d = new Date(Number(teile[0]), Number(teile[1]) - 1, 1);
-    return teile.length === 2 && !Number.isNaN(d.getTime()) ? monatFormat.format(d) : String(text);
-  }
-
-  function fehlerMit(text, status) {
-    const f = new Error(text);
-    f.status = status;
-    return f;
-  }
-
-  function ganzeZahl(text) {
-    const zahl = Number(String(text).trim());
-    if (String(text).trim() === "" || !Number.isInteger(zahl)) {
-      throw fehlerMit("Personentage bitte als ganze Zahl angeben.", 0);
-    }
-    return zahl;
-  }
-
-  async function ruf(methode, pfad, koerper) {
-    const kopf = {};
-    if (koerper !== undefined) kopf["Content-Type"] = "application/json";
-    let antwort;
-    try {
-      antwort = await fetch(pfad, { method: methode, headers: kopf,
-        body: koerper === undefined ? undefined : JSON.stringify(koerper) });
-    } catch (f) {
-      throw fehlerMit("Der Dienst ist nicht erreichbar.", 0);
-    }
-    let daten = null;
-    try { daten = await antwort.json(); } catch (f) { daten = null; }
-    if (!antwort.ok) {
-      const text = daten && typeof daten.fehler === "string" ? daten.fehler : "Das hat nicht geklappt (" + antwort.status + ").";
-      throw fehlerMit(text, antwort.status);
-    }
-    return daten;
-  }
 
   function leeren() {
     $("angaben").hidden = true;
+    $("bewertung-teil").hidden = true;
     $("anteile").replaceChildren();
     $("beteiligen-teil").hidden = true;
     $("verlauf-teil").hidden = true;
   }
 
-  async function versuchen(tun) {
-    melden("", false);
-    try {
-      await tun();
-    } catch (f) {
-      if (f.status === 401) {
-        $("wer").textContent = "";
-        leeren();
-        melden(OHNE_SICHT, true);
-      } else {
-        melden(f.message, true);
-      }
-    }
-  }
-
-  function knopf(text, klasse, tun) {
-    const k = el("button", { type: "button", className: klasse, textContent: text });
-    k.addEventListener("click", () => versuchen(tun));
-    return k;
-  }
-
   // --- Laden ------------------------------------------------------------------------------------
-  async function laden() {
+  async function seiteLaden() {
     if (!projektId) {
       leeren();
       throw fehlerMit("Kein Projekt gewählt. Bitte im Portfolio ein Projekt öffnen.", 0);
     }
-    const ich = (await ruf("GET", "/v1/ich")).mitglied;
-    $("wer").textContent = "Sicht als " + ich.name + " (" + ich.abteilung.name + ", " + (STUFE[ich.stufe] || ich.stufe) + ").";
+    const ich = await ichLaden();
     const p = await ruf("GET", "/v1/projekte/" + encodeURIComponent(projektId));
     document.title = p.name + " – Projekt";
     $("name").textContent = p.name;
     angabenZeigen(p);
+    bewertungZeigen(p, ich);
     $("anteile").replaceChildren(...p.anteile.map(anteilTeil));
     if (p.darf_fuehren) beteiligenVorbereiten(await ruf("GET", "/v1/abteilungen"), p.anteile);
     $("beteiligen-teil").hidden = !p.darf_fuehren;
@@ -135,12 +51,53 @@
     if (gesamt.ungeplant.length) gesamtText += ", ohne " + gesamt.ungeplant.join(", ");
     const zeilen = [["Stand", STAND[p.stand] || p.stand], ["Art", ART[p.art] || p.art], ["Auftraggeber", p.auftraggeber]];
     if (p.art === "extern") zeilen.push(["Vertragsstand", VERTRAG[p.vertragsstand] || p.vertragsstand]);
-    zeilen.push(["Projektleitung", p.projektleitung.name]);
+    zeilen.push(["Projektleitung", p.projektleitung.name || "noch keine Projektleitung"]);
     if (p.termin) zeilen.push(["Termin", datum(p.termin)]);
     zeilen.push(["Gesamt", gesamtText]);
     $("angaben").replaceChildren(...zeilen.flatMap(([begriff, wert]) =>
       [el("dt", { textContent: begriff }), el("dd", { textContent: wert })]));
     $("angaben").hidden = false;
+  }
+
+  // --- Bewertung, Herkunft und Marken -----------------------------------------------------------
+  function bewertungZeigen(p, ich) {
+    const b = p.bewertung;
+    const teile = [];
+    if (b) {
+      const kopf = [prozentText(b.prozent), empfehlungText(b.empfehlung), "bewertet am " + zeit(b.zeit)];
+      if (p.rang !== null && p.rang !== undefined) kopf.push("Rang " + p.rang);
+      teile.push(el("p", { className: "bewertung-kopf", textContent: kopf.join(" · ") }));
+      if (!b.aktuell) {
+        teile.push(el("p", { className: "ungeplant", textContent: "Die Angaben wurden seit dieser Bewertung geändert." }));
+      }
+      teile.push(...b.sichten.map((s) => sichtDetails(s, false)));
+    } else {
+      const kopf = ["Noch keine Bewertung."];
+      if (p.rang !== null && p.rang !== undefined) kopf.push("Rang " + p.rang);
+      teile.push(el("p", { className: "klein", textContent: kopf.join(" · ") }));
+    }
+    const von = p.eingereicht_von;
+    const zeilen = [["Eingereicht von", von.name + " (" + von.abteilung + ")"], ["Profitiert", p.profiteure || "–"]];
+    const herkunft = el("dl", { className: "angaben" }, ...zeilen.flatMap(([begriff, wert]) =>
+      [el("dt", { textContent: begriff }), el("dd", { textContent: wert })]));
+    if (p.vorgezogen) {
+      herkunft.append(el("dt", { textContent: "Marke" }), el("dd", null,
+        el("span", { className: "marke", textContent: "vorgezogen" }),
+        " von " + p.vorgezogen.von + " am " + zeit(p.vorgezogen.am) + ". Grund: " + p.vorgezogen.grund));
+    }
+    if (p.ueberstimmt) {
+      herkunft.append(el("dt", { textContent: "Marke" }), el("dd", null,
+        el("span", { className: "marke warn", textContent: "unter der Schwelle angenommen" }),
+        " von " + p.ueberstimmt.von + " am " + zeit(p.ueberstimmt.am) + ". Begründung: " + p.ueberstimmt.grund));
+    }
+    teile.push(herkunft);
+    // Angaben und Belege stehen im Eingang; sehen darf sie, wer eingereicht hat, Leitung und Geschaeftsfuehrung.
+    if (b && (ich.stufe !== "mitarbeit" || von.name === ich.name)) {
+      teile.push(el("p", { className: "klein" }, el("a", { href: "/eingang?id=" + encodeURIComponent(p.id),
+        textContent: "Angaben, Belege und alle Kriterien im Eingang" })));
+    }
+    $("bewertung").replaceChildren(...teile);
+    $("bewertung-teil").hidden = false;
   }
 
   // --- Ein Anteil mit seinen Arbeitspaketen -----------------------------------------------------
@@ -176,7 +133,7 @@
       for (const [wert, text] of Object.entries(PAKET)) {
         const k = knopf(text, "still", async () => {
           await ruf("PUT", "/v1/arbeitspakete/" + encodeURIComponent(paket.id) + "/stand", { stand: wert });
-          await laden();
+          await seiteLaden();
         });
         k.disabled = paket.stand === wert;
         zelle.append(k);
@@ -189,7 +146,7 @@
       zelle.append(aufwand, knopf("Aufwand ändern", "", async () => {
         await ruf("PUT", "/v1/arbeitspakete/" + encodeURIComponent(paket.id) + "/aufwand",
           { aufwand_pt: ganzeZahl(aufwand.value) });
-        await laden();
+        await seiteLaden();
       }));
     }
     zeile.append(zelle);
@@ -207,7 +164,7 @@
       versuchen(async () => {
         await ruf("POST", "/v1/anteile/" + encodeURIComponent(a.id) + "/arbeitspakete",
           { titel: titel.value, aufwand_pt: ganzeZahl(aufwand.value) });
-        await laden();
+        await seiteLaden();
       });
     });
     return formular;
@@ -232,7 +189,7 @@
         { abteilung_id: $("beteiligen-abteilung").value, start_monat: $("beteiligen-start").value,
           end_monat: $("beteiligen-ende").value });
       $("beteiligen").reset();
-      await laden();
+      await seiteLaden();
     });
   });
 
@@ -247,6 +204,9 @@
     if (e.art === "paket_aufwand" && trenner >= 0) {
       return art + ": " + e.neu.slice(0, trenner) + ": " + e.alt + " PT → " + e.neu.slice(trenner + 2);
     }
+    if (MIT_STAND.has(e.art)) {
+      return art + ": " + (e.alt ? (STAND[e.alt] || e.alt) + " → " : "") + (STAND[e.neu] || e.neu);
+    }
     return art + ": " + (e.alt ? e.alt + " → " : "") + e.neu;
   }
 
@@ -258,5 +218,5 @@
     $("verlauf-teil").hidden = false;
   }
 
-  versuchen(laden);
+  laden({ laden: seiteLaden, leeren });
 })();
