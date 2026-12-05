@@ -610,6 +610,9 @@ def app_bauen(speicher: Speicher, wer: Callable[[Request], Angemeldet], ausstell
     return app
 
 
+ZEITGRENZEN = "-c lock_timeout=5000 -c statement_timeout=15000"     # Startoptionen jeder Verbindung (ms)
+
+
 def parser_bauen() -> argparse.ArgumentParser:
     """Keine Angaben auf der Befehlszeile: alles kommt aus der Umgebung, Geheimnisse aus Dateien."""
     return argparse.ArgumentParser(prog="python -m spaces.abrechnung.dienst",
@@ -637,7 +640,14 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
     zugang = einlass.einstellungen_lesen(os.environ, DIENST)
-    pool = psycopg_pool.ConnectionPool(e.dsn, min_size=1, max_size=4, open=True)
+    if zugang.stufe in ("melden", "scharf") and not zugang.vollstaendig:
+        # Ohne Wert und ohne Pfad: nur, dass die Adresse fehlt oder nicht gilt, und was daraus folgt.
+        _log.warning("Abrechnung startet auf der Stufe %s ohne gültige VIBEMIND_ZUGANG_URL: %s", zugang.stufe,
+                     "auf scharf antwortet der Dienst auf jede Anfrage mit 503." if zugang.stufe == "scharf"
+                     else "auf melden kommt nur der Dienst-Schlüssel hinein.")
+    # Zeitgrenzen je Verbindung: Eine belegte Sperre wird nach 5 s zu LockNotAvailable (Gesperrt, 409),
+    # eine haengende Anweisung nach 15 s abgebrochen; dieselben Werte wie die Probe des Speichers.
+    pool = psycopg_pool.ConnectionPool(e.dsn, min_size=1, max_size=4, open=True, kwargs={"options": ZEITGRENZEN})
     try:
         wer = wer_bauen(einlass.Einlass(zugang), e.organisation, e.schluessel)
         app = app_bauen(PgSpeicher(pool), wer, e.aussteller, seiten_offen=False)

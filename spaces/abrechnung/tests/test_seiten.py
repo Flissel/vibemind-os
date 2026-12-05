@@ -243,6 +243,39 @@ def test_seite_schickt_die_gesehenen_versionen_und_laedt_bei_409_neu():
     assert "angebot.angelegt_von" in angebot and "/v1/verlauf" not in angebot
 
 
+def test_bei_409_bleibt_der_satz_des_dienstes_auch_wenn_neu_laden_scheitert():
+    """Scheitert das Neuladen nach einer 409, geht deren Satz nicht verloren: `neuLaden` faengt
+    seinen eigenen Fehler und meldet nur ja oder nein; der Aufrufer haengt einen Hinweis an und
+    wirft den Fehler der 409 weiter."""
+    angebot = (WEB / "angebot.js").read_text(encoding="utf-8")
+    rumpf = re.search(r"\n  async function neuLaden\(\) \{\n(.*?)\n  \}\n", angebot, re.S)
+    assert rumpf, "neuLaden fehlt"
+    assert re.fullmatch(r"\s*try \{.*\} catch \(_\) \{.*return false;\s*\}\s*return true;\s*", rumpf.group(1), re.S), (
+        rumpf.group(1))
+    aufrufe = re.findall(r"if \(fehler\.status === 409 && !\(await neuLaden\(\)\)\) fehler\.message \+= \" \" \+ "
+                         r"NEU_LADEN_GING_NICHT;\n      throw fehler;", angebot)
+    assert len(aufrufe) == 2
+    hinweis = re.search(r'const NEU_LADEN_GING_NICHT = "([^"]+)";', angebot)
+    assert hinweis and "neu laden" in hinweis.group(1)
+
+
+@pytest.mark.parametrize("name", ["abrechnung.js", "angebot.js", "abrechnung.html", "angebot.html"])
+def test_kein_verweis_oeffnet_ein_neues_fenster(name):
+    """In der App ginge ein neues Fenster in den System-Browser, ohne die Anmeldung; die
+    Druckansicht verlangt sie aber. Darum oeffnet jeder Verweis in derselben Ansicht."""
+    quelle = (WEB / name).read_text(encoding="utf-8")
+    assert not re.search(r"_blank|\btarget\b|window\.open|noopener", quelle), name
+
+
+def test_druckansicht_oeffnet_in_derselben_ansicht():
+    """Zurueck zum Angebot geht ueber den Verlauf (Browser, oder die Leiste „Zurück“ der App, sobald
+    die Ansicht ihre Startadresse verlassen hat); das Blatt selbst bleibt ohne Verweis
+    (test_druck.py)."""
+    angebot = (WEB / "angebot.js").read_text(encoding="utf-8")
+    assert re.search(r'el\("a", \{ className: "knopf still", href: angebotsweg\("/druck"\), '
+                     r'textContent: "Druckansicht" \}\)', angebot)
+
+
 def test_wortlaut_ohne_gueltige_preisliste():
     """Zwei Saetze: die Leistung fehlt in der geltenden Liste, oder heute gilt gar keine. Jede
     Zeile waehlt ueber dieselbe Stelle, welcher passt."""

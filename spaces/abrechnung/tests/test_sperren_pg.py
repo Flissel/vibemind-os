@@ -76,11 +76,25 @@ def scheitert(c: psycopg.Connection, satz: LiteralString | sql.Composable, werte
     return gefangen.value
 
 
-def fassung(c: psycopg.Connection, org: str = ORG, gueltig_ab: date = date(2026, 1, 1)) -> UUID:
-    fid = eins(c, "INSERT INTO abrechnung.fassung (org, gueltig_ab, angelegt_am) VALUES (%s, %s, %s) RETURNING id",
-               (org, gueltig_ab, JETZT))
-    c.execute(POSITION, (fid, 1, "beratung", 12000))
+def fassung(c: psycopg.Connection, org: str = ORG, gueltig_ab: date = date(2026, 1, 1),
+            positionen: tuple[tuple[int, str, int], ...] = ((1, "beratung", 12000),)) -> UUID:
+    """Eine Fassung mit ihren Positionen (Platz, Schluessel, Preis) in einer Transaktion, wie der
+    Speicher sie anlegt: Nur dort nimmt die Datenbank Positionen an."""
+    with c.transaction():
+        fid = eins(c, "INSERT INTO abrechnung.fassung (org, gueltig_ab, angelegt_am) VALUES (%s, %s, %s)"
+                      " RETURNING id", (org, gueltig_ab, JETZT))
+        for platz, schluessel, preis in positionen:
+            c.execute(POSITION, (fid, platz, schluessel, preis))
     return fid
+
+
+def fassung_scheitert(c: psycopg.Connection, positionen: tuple[tuple[int, str, int], ...],
+                      fehler: type[psycopg.Error]) -> None:
+    """Eine neue Fassung mit diesen Positionen scheitert ganz; es bleibt keine Fassung zurueck."""
+    vorher = eins(c, "SELECT count(*) FROM abrechnung.fassung")
+    with pytest.raises(fehler):
+        fassung(c, gueltig_ab=date(2027, 1, 1), positionen=positionen)
+    assert eins(c, "SELECT count(*) FROM abrechnung.fassung") == vorher
 
 
 POSITION: LiteralString = ("INSERT INTO abrechnung.position (fassung_id, platz, schluessel, name, einheit, preis_cent,"
@@ -175,6 +189,87 @@ def test_fassung_und_position_unveraenderlich(s: Sitzung):
     scheitert(s.c, "UPDATE abrechnung.position SET preis_cent = 1 WHERE fassung_id = %s", (fid,), s.ohne_recht)
     scheitert(s.c, "DELETE FROM abrechnung.position WHERE fassung_id = %s", (fid,), s.ohne_recht)
     assert eins(s.c, "SELECT preis_cent FROM abrechnung.position WHERE fassung_id = %s", (fid,)) == 12000
+
+
+def test_bestehende_fassung_bekommt_keine_position(s: Sitzung):
+    """Positionen entstehen nur in der Transaktion ihrer Fassung: nicht danach, auch nicht in einer
+    Transaktion, die selbst gerade eine andere Fassung anlegt."""
+    fid = fassung(s.c)
+    scheitert(s.c, POSITION, (fid, 2, "nachtrag", 1), errors.RaiseException)
+    with pytest.raises(errors.RaiseException):
+        with s.c.transaction():
+            neu = eins(s.c, "INSERT INTO abrechnung.fassung (org, gueltig_ab, angelegt_am) VALUES (%s, '2026-07-01', %s)"
+                            " RETURNING id", (ORG, JETZT))
+            s.c.execute(POSITION, (neu, 1, "beratung", 12000))
+            s.c.execute(POSITION, (fid, 2, "nachtrag", 1))
+    assert eins(s.c, "SELECT count(*) FROM abrechnung.position") == 1
+    assert eins(s.c, "SELECT count(*) FROM abrechnung.fassung") == 1
+
+
+def test_fassung_mit_positionen_in_einer_transaktion(s: Sitzung):
+    fid = fassung(s.c, positionen=((1, "beratung", 12000), (2, "betrieb", 5000), (3, "einrichtung", 0)))
+    assert [z[0] for z in s.c.execute("SELECT schluessel FROM abrechnung.position WHERE fassung_id = %s"
+                                      " ORDER BY platz", (fid,)).fetchall()] == ["beratung", "betrieb", "einrichtung"]
+
+
+def test_position_einer_fremden_laufenden_transaktion_scheitert(datenbank: tuple[pg.Dsn, pg.Dsn]):  # noqa: F811
+    """Eine Fassung, die eine andere Transaktion gerade anlegt, bekommt von hier keine Position."""
+    verwalter, dienst = datenbank
+    with pg.verbinden(verwalter) as anlegen, pg.verbinden(dienst) as fremd:
+        with anlegen.transaction():
+            fid = eins(anlegen, "INSERT INTO abrechnung.fassung (org, gueltig_ab, angelegt_am) VALUES (%s, %s, %s)"
+                                " RETURNING id", (ORG, date(2026, 1, 1), JETZT))
+            fremd.execute("SET lock_timeout = '5s'")
+            scheitert(fremd, POSITION, (fid, 1, "beratung", 12000), errors.RaiseException)
+            anlegen.execute(POSITION, (fid, 1, "beratung", 12000))
+        assert eins(anlegen, "SELECT count(*) FROM abrechnung.position") == 1
+
+
+@pytest.mark.parametrize("ende", ["gesendet", "angenommen", "abgelehnt", "verworfen"])
+def test_angebot_entsteht_nicht_gleich_abgeschlossen(s: Sitzung, ende: str):
+    """Auch mit allen Feldern, die zum Stand passen, entsteht kein Angebot ausser als Entwurf."""
+    k = kunde(s.c)
+    scheitert(s.c, ANGEBOT_VOLL, _angebot_im_stand(ende, k, mit_nummer=ende != "verworfen"), errors.RaiseException)
+    assert eins(s.c, "SELECT count(*) FROM abrechnung.angebot") == 0
+
+
+@pytest.mark.parametrize("abweichung", [
+    {"version": 2}, {"nummer": "AN-2026-0001"}, {"jahr": 2026}, {"laufend": 1}, {"gesendet_am": JETZT},
+    {"gueltig_bis": date(2026, 4, 1)}, {"empfaenger_name": "X"}, {"empfaenger_anschrift": "Y"},
+    {"entschieden_am": JETZT}, {"absage_grund": "Zu teuer"},
+])
+def test_entwurf_entsteht_in_version_1_ohne_felder_des_sendens(s: Sitzung, abweichung: dict[str, Any]):
+    k = kunde(s.c)
+    werte = {"org": ORG, "kunde_id": k, "jetzt": JETZT, "version": 1, "nummer": None, "jahr": None, "laufend": None,
+             "gesendet_am": None, "gueltig_bis": None, "empfaenger_name": "", "empfaenger_anschrift": "",
+             "entschieden_am": None, "absage_grund": ""}
+    scheitert(s.c, ENTWURF_VOLL, {**werte, **abweichung}, errors.RaiseException)
+    eins(s.c, ENTWURF_VOLL, werte)
+    assert eins(s.c, "SELECT count(*) FROM abrechnung.angebot") == 1
+
+
+ENTWURF_VOLL: LiteralString = (
+    "INSERT INTO abrechnung.angebot (org, kunde_id, stand, gueltig_tage, angelegt_am, angelegt_von_name,"
+    " angelegt_von_art, version, von_mensch_bearbeitet, nummer, jahr, laufend, gesendet_am, gueltig_bis,"
+    " empfaenger_name, empfaenger_anschrift, entschieden_am, absage_grund) VALUES (%(org)s, %(kunde_id)s, 'entwurf',"
+    " 30, %(jetzt)s, 'Fenja', 'mensch', %(version)s, true, %(nummer)s, %(jahr)s, %(laufend)s, %(gesendet_am)s,"
+    " %(gueltig_bis)s, %(empfaenger_name)s, %(empfaenger_anschrift)s, %(entschieden_am)s, %(absage_grund)s)"
+    " RETURNING id")
+
+
+@pytest.mark.parametrize("ende", ["gesendet", "angenommen", "abgelehnt", "verworfen"])
+def test_zeilen_nur_in_einen_entwurf(s: Sitzung, ende: str):
+    aid = entwurf(s.c, kunde(s.c))
+    s.c.execute(ZEILE, (aid, 3, 100, 12000, ""))                 # im Entwurf geht es
+    if ende == "verworfen":
+        s.c.execute("UPDATE abrechnung.angebot SET stand = 'verworfen' WHERE id = %s", (aid,))
+    else:
+        senden(s.c, aid)
+        if ende != "gesendet":
+            entscheiden(s.c, aid, ende, "Zu teuer" if ende == "abgelehnt" else "")
+    fehler = scheitert(s.c, ZEILE, (aid, 4, 100, 12000, ""), errors.RaiseException)
+    assert str(fehler).startswith(f"abrechnung.angebot_zeile: das Angebot ist im Stand {ende} gesperrt"), str(fehler)
+    assert len(zeilen(s.c, aid)) == 3
 
 
 @pytest.mark.parametrize("satz, zuerst", [
@@ -361,31 +456,86 @@ ANGEBOT_VOLL: LiteralString = (
     " %(absage_grund)s) RETURNING id")
 
 
+def ankommen(c: psycopg.Connection, kunde_id: UUID, ziel: str, abweichung: dict[str, Any], laufend: int = 1) -> UUID:
+    """Fuehrt einen neuen Entwurf auf den Wegen des Kerns in den Stand `ziel`; der letzte Schritt
+    setzt die Spalten, die zum Stand passen, und dazu `abweichung`. Ein Angebot entsteht nur als
+    Entwurf (Trigger); darum laesst sich ein falscher Stand nur noch auf diesem Weg versuchen."""
+    aid = entwurf(c, kunde_id)
+    passend = {**_angebot_im_stand(ziel, kunde_id, mit_nummer=ziel not in ("entwurf", "verworfen")),
+               "nummer": nummer(2026, laufend), "laufend": laufend}
+    if ziel in ("angenommen", "abgelehnt"):
+        senden(c, aid, laufend)
+        spalten = ("stand", "entschieden_am", "absage_grund")
+    elif ziel == "gesendet":
+        spalten = ("stand", "nummer", "jahr", "laufend", "gesendet_am", "gueltig_bis", "empfaenger_name")
+    elif ziel == "verworfen":
+        spalten = ("stand",)
+    else:
+        spalten = ()
+    werte = {**{sp: passend[sp] for sp in spalten}, **abweichung}
+    if werte:
+        c.execute(sql.SQL("UPDATE abrechnung.angebot SET {} WHERE id = %(id)s").format(sql.SQL(", ").join(
+            sql.SQL("{} = {}").format(sql.Identifier(sp), sql.Placeholder(sp)) for sp in werte)), {**werte, "id": aid})
+    return aid
+
+
+# Wo ein Angebot bleibt, wenn der letzte Schritt von `ankommen` scheitert.
+STAND_DAVOR = {"entwurf": "entwurf", "verworfen": "entwurf", "gesendet": "entwurf", "angenommen": "gesendet",
+               "abgelehnt": "gesendet"}
+
+
+def staende(c: psycopg.Connection) -> list[str]:
+    return [z[0] for z in c.execute("SELECT stand FROM abrechnung.angebot ORDER BY folge").fetchall()]
+
+
 @pytest.mark.parametrize("stand_", ["entwurf", "verworfen", "gesendet", "angenommen", "abgelehnt"])
 def test_nummer_passt_zum_stand(s: Sitzung, stand_: str):
+    """Jeder Stand ist erreichbar und hat genau dann eine Nummer, wenn er festgeschrieben ist. Der
+    falsche Fall scheitert: am CHECK, wo der Weg die Spalte setzen darf (beim Senden), sonst schon
+    am Trigger (Einfuegen nur als Entwurf, jeder Weg nur in seinen Spalten)."""
     k = kunde(s.c)
     festgeschrieben = stand_ not in ("entwurf", "verworfen")
-    eins(s.c, ANGEBOT_VOLL, _angebot_im_stand(stand_, k, mit_nummer=festgeschrieben))
-    scheitert(s.c, ANGEBOT_VOLL, _angebot_im_stand(stand_, k, mit_nummer=not festgeschrieben), errors.CheckViolation)
+    aid = ankommen(s.c, k, stand_, {})
+    assert (stand(s.c, aid), eins(s.c, "SELECT nummer IS NOT NULL FROM abrechnung.angebot WHERE id = %s",
+                                  (aid,))) == (stand_, festgeschrieben)
+    falsch = {"nummer": None if festgeschrieben else nummer(2026, 2)}
+    with pytest.raises(errors.CheckViolation if stand_ == "gesendet" else errors.RaiseException):
+        ankommen(s.c, k, stand_, falsch, laufend=2)
+    scheitert(s.c, ANGEBOT_VOLL, _angebot_im_stand(stand_, k, mit_nummer=not festgeschrieben), errors.RaiseException)
+    assert staende(s.c) == [stand_, STAND_DAVOR[stand_]]
 
 
-def test_entscheidung_und_absagegrund_passen_zum_stand(s: Sitzung):
+@pytest.mark.parametrize("stand_, abweichung, fehler", [
+    ("gesendet", {"empfaenger_name": ""}, errors.CheckViolation),
+    ("gesendet", {"gueltig_bis": None}, errors.CheckViolation),
+    ("angenommen", {"entschieden_am": None}, errors.CheckViolation),
+    ("angenommen", {"absage_grund": "Zu teuer"}, errors.CheckViolation),
+    ("abgelehnt", {"absage_grund": ""}, errors.CheckViolation),
+    ("abgelehnt", {"entschieden_am": None}, errors.CheckViolation),
+    ("gesendet", {"entschieden_am": JETZT}, errors.RaiseException),
+    ("verworfen", {"entschieden_am": JETZT}, errors.RaiseException),
+    ("entwurf", {"empfaenger_name": "X"}, errors.RaiseException),
+])
+def test_entscheidung_und_absagegrund_passen_zum_stand(s: Sitzung, stand_: str, abweichung: dict[str, Any],
+                                                       fehler: type[psycopg.Error]):
+    """Wo der Weg die Spalte setzen darf, haelt der CHECK; wo nicht, schon der Trigger. Direkt
+    eingefuegt scheitert jeder dieser Staende am Trigger."""
     k = kunde(s.c)
-    for stand_, aenderung in [("gesendet", {"entschieden_am": JETZT}), ("angenommen", {"entschieden_am": None}),
-                              ("angenommen", {"absage_grund": "Zu teuer"}), ("abgelehnt", {"absage_grund": ""}),
-                              ("verworfen", {"entschieden_am": JETZT}), ("entwurf", {"empfaenger_name": "X"})]:
-        zeile = {**_angebot_im_stand(stand_, k, mit_nummer=stand_ not in ("entwurf", "verworfen")), **aenderung}
-        scheitert(s.c, ANGEBOT_VOLL, zeile, errors.CheckViolation)
+    with pytest.raises(fehler):
+        ankommen(s.c, k, stand_, abweichung)
+    zeile = {**_angebot_im_stand(stand_, k, mit_nummer=stand_ not in ("entwurf", "verworfen")), **abweichung}
+    scheitert(s.c, ANGEBOT_VOLL, zeile, errors.RaiseException)
+    assert staende(s.c) == [STAND_DAVOR[stand_]]
+    assert eins(s.c, "SELECT empfaenger_name FROM abrechnung.angebot") == (
+        "Beispiel GmbH" if STAND_DAVOR[stand_] == "gesendet" else "")
 
 
 # --- Grenzen des Kerns ----------------------------------------------------------------------
 
 def test_preis_und_menge_in_den_grenzen(s: Sitzung):
-    fid = fassung(s.c)
-    for platz, preis in [(2, 0), (3, PREIS_MAX_CENT)]:
-        s.c.execute(POSITION, (fid, platz, f"randpreis_{platz}", preis))
+    fassung(s.c, positionen=((1, "beratung", 12000), (2, "randpreis_2", 0), (3, "randpreis_3", PREIS_MAX_CENT)))
     for preis in (-1, 10_000_001):
-        scheitert(s.c, POSITION, (fid, 9, "zu_teuer", preis), errors.CheckViolation)
+        fassung_scheitert(s.c, ((1, "beratung", 12000), (2, "zu_teuer", preis)), errors.CheckViolation)
     aid = entwurf(s.c, kunde(s.c))
     s.c.execute(ZEILE, (aid, 3, MENGE_MAX, PREIS_MAX_CENT, "Grenze"))
     for menge, preis in [(0, 12000), (MENGE_MAX + 1, 12000), (100, -1), (100, 10_000_001)]:
@@ -403,11 +553,11 @@ def test_texte_schluessel_und_zahl_der_zeilen_in_den_grenzen(s: Sitzung):
     for name in ("", "x" * (NAME_MAX + 1)):
         scheitert(s.c, "INSERT INTO abrechnung.kunde (org, rechnungsname, anschrift, mail, kontakt_ref)"
                        " VALUES (%s, %s, '', '', '')", (ORG, name), errors.CheckViolation)
-    fid = fassung(s.c)
+    fassung(s.c, positionen=((1, "beratung", 12000), (2, "b" * 31, 100)))
     for platz, schluessel in [(2, "Beratung"), (3, "b"), (4, "1beratung"), (5, "b" * 32)]:
-        scheitert(s.c, POSITION, (fid, platz, schluessel, 100), errors.CheckViolation)
-    scheitert(s.c, POSITION, (fid, 51, "platz_zu_weit", 100), errors.CheckViolation)
-    scheitert(s.c, POSITION, (fid, 2, "beratung", 100), errors.UniqueViolation)   # Schluessel doppelt
+        fassung_scheitert(s.c, ((1, "beratung", 12000), (platz, schluessel, 100)), errors.CheckViolation)
+    fassung_scheitert(s.c, ((1, "beratung", 12000), (51, "platz_zu_weit", 100)), errors.CheckViolation)
+    fassung_scheitert(s.c, ((1, "beratung", 12000), (2, "beratung", 100)), errors.UniqueViolation)  # Schluessel doppelt
     aid = entwurf(s.c, kunde(s.c))
     scheitert(s.c, ZEILE, (aid, 51, 100, 12000, ""), errors.CheckViolation)
     for tage in (0, GUELTIG_TAGE_MAX + 1):

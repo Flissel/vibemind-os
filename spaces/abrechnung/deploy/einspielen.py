@@ -24,7 +24,10 @@ Die ganze Datei wird geprueft, bevor die erste Anfrage hinausgeht; ein Fehler ne
 das Feld. Geld sind ganze Cent, Mengen ganze Hundertstel, nie eine Kommazahl. Weder der Schluessel
 noch die Adresse steht in einer Ausgabe; vom Dienst wird nur sein eigener Fehlertext wiederholt.
 Rueckgabe 0: alles angelegt; 1: der Dienst hat abgelehnt oder nicht geantwortet (die Ausgabe sagt,
-was schon steht und was fehlt); 2: Aufruf, Datei oder Einstellung falsch, nichts gesendet.
+was schon steht und was fehlt); 2: Aufruf, Datei oder Einstellung falsch, nichts gesendet. Ging eine
+Anfrage hinaus, kam aber keine Antwort (Zeitgrenze, abgebrochene Verbindung), ist sie „nicht
+bestaetigt“: Ob der Dienst sie ausgefuehrt hat, ist offen, und die Ausgabe sagt, wie man es prueft.
+Kam gar keine Verbindung zustande, ging nichts hinaus.
 """
 from __future__ import annotations
 
@@ -42,7 +45,7 @@ import httpx
 
 from spaces.abrechnung.modell import Einheit, menge_gueltig, preis_gueltig, schluessel_gueltig
 from spaces.abrechnung.regeln import geschaeftstag
-from spaces.abrechnung.speicher import MAX_POSITIONEN, MAX_ZEILEN, NAME_MAX, TEXT_MAX
+from spaces.abrechnung.speicher import FASSUNG_ZU_FRUEH, MAX_POSITIONEN, MAX_ZEILEN, NAME_MAX, TEXT_MAX
 
 ADRESSE_VORGABE = "http://127.0.0.1:8176"
 EIGENER_RECHNER = frozenset({"127.0.0.1", "localhost", "::1"})
@@ -55,6 +58,9 @@ _PAKET_FELDER = ("name", "zeilen")
 _ZEILE_FELDER = ("schluessel", "menge_hundertstel")
 _TEXT_MAX_AUSGABE = 200
 _AUFRUF = "Aufruf: python -m spaces.abrechnung.deploy.einspielen preisliste|pakete <datei>"
+NICHT_ERREICHT = "nicht_erreicht"      # keine Verbindung: die Anfrage ging nicht hinaus
+OHNE_ANTWORT = "ohne_antwort"          # die Anfrage ging hinaus, eine Antwort kam nicht
+Antwort = httpx.Response | str         # str: NICHT_ERREICHT oder OHNE_ANTWORT
 
 
 class DateiFehler(ValueError):
@@ -237,10 +243,17 @@ def schluessel_lesen(env: Mapping[str, str]) -> str:
 
 # --- Einspielen ------------------------------------------------------------------------------------
 
-def _grund(antwort: httpx.Response | None) -> str:
+def _paketname(name: str) -> str:
+    """Der Vergleich der Paketnamen, wie ihn auch die Pruefung der Datei nimmt."""
+    return name.strip().casefold()
+
+
+def _grund(antwort: Antwort) -> str:
     """Warum eine Anfrage scheiterte, als Satz mit Punkt, ohne Adresse und ohne Schluessel."""
-    if antwort is None:
+    if antwort == NICHT_ERREICHT:
         return "Der Dienst ist nicht erreichbar."
+    if not isinstance(antwort, httpx.Response):
+        return "Auf die Anfrage kam keine Antwort (Zeitgrenze oder abgebrochene Verbindung)."
     try:
         text = antwort.json().get("fehler")
     except (ValueError, AttributeError):
@@ -256,12 +269,19 @@ def _grund(antwort: httpx.Response | None) -> str:
     return grund
 
 
-def _anfrage(client: httpx.Client, methode: str, adresse: str, schluessel: str,
-             rumpf: object = None) -> httpx.Response | None:
+def _anfrage(client: httpx.Client, methode: str, adresse: str, schluessel: str, rumpf: object = None) -> Antwort:
+    """Die Antwort, sonst NICHT_ERREICHT (keine Verbindung, nichts ging hinaus) oder OHNE_ANTWORT
+    (jeder andere Fehler: Die Anfrage kann beim Dienst angekommen sein)."""
     try:
         return client.request(methode, adresse, json=rumpf, headers={"Authorization": f"Bearer {schluessel}"})
+    except (httpx.ConnectError, httpx.ConnectTimeout):
+        return NICHT_ERREICHT
     except httpx.HTTPError:
-        return None
+        return OHNE_ANTWORT
+
+
+def _mit(antwort: Antwort, status: int) -> bool:
+    return isinstance(antwort, httpx.Response) and antwort.status_code == status
 
 
 def _namen(namen: list[str]) -> str:
@@ -276,14 +296,21 @@ def einspielen(client: httpx.Client, basis: str, schluessel: str, liste: Preisli
     vorhanden: set[str] = set()
     if nur_pakete:
         antwort = _anfrage(client, "GET", basis + "/v1/preisliste", schluessel)
-        if antwort is None or antwort.status_code != 200:
+        if not isinstance(antwort, httpx.Response) or antwort.status_code != 200:
             zeilen.append(f"Die Pakete des Dienstes ließen sich nicht lesen: {_grund(antwort)} Angelegt ist nichts.")
             return 1, zeilen
-        vorhanden = {str(p.get("name", "")).strip() for p in antwort.json().get("pakete", [])}
+        vorhanden = {_paketname(str(p.get("name", ""))) for p in antwort.json().get("pakete", [])}
     else:
         antwort = _anfrage(client, "POST", basis + "/v1/preisliste/fassungen", schluessel,
                            {"gueltig_ab": liste.gueltig_ab, "positionen": liste.positionen})
-        if antwort is None or antwort.status_code != 201:
+        if antwort == OHNE_ANTWORT:
+            zeilen.append(f"Fassung ab {liste.gueltig_ab} nicht bestätigt: {_grund(antwort)} Ob sie angelegt ist, "
+                          "ist offen.")
+            zeilen.append(f"Prüfen: denselben Aufruf wiederholen. Meldet der Dienst dann „{FASSUNG_ZU_FRUEH}“, "
+                          f"steht die Fassung ab {liste.gueltig_ab} (oder eine spätere) schon; dann nur die Pakete "
+                          "mit dem Befehl „pakete“ statt „preisliste“ einspielen.")
+            return 1, zeilen
+        if not _mit(antwort, 201):
             zeilen.append(f"Fassung ab {liste.gueltig_ab} nicht angelegt: {_grund(antwort)} Angelegt ist nichts.")
             return 1, zeilen
         zeilen.append(f"Fassung ab {liste.gueltig_ab} angelegt, {len(liste.positionen)} Positionen.")
@@ -291,16 +318,20 @@ def einspielen(client: httpx.Client, basis: str, schluessel: str, liste: Preisli
     angelegt: list[str] = []
     for i, paket in enumerate(liste.pakete):
         name = paket["name"].strip()
-        if name in vorhanden:
+        if _paketname(name) in vorhanden:
             zeilen.append(f"Paket „{name}“ gibt es schon, übersprungen.")
             continue
         antwort = _anfrage(client, "POST", basis + "/v1/pakete", schluessel, paket)
-        if antwort is not None and antwort.status_code == 201:
+        if _mit(antwort, 201):
             angelegt.append(name)
             zeilen.append(f"Paket „{name}“ angelegt.")
             continue
-        fehlen = [p["name"].strip() for p in liste.pakete[i:] if p["name"].strip() not in vorhanden]
-        zeilen.append(f"Paket „{name}“ nicht angelegt: {_grund(antwort)}")
+        fehlen = [p["name"].strip() for p in liste.pakete[i:] if _paketname(p["name"]) not in vorhanden]
+        if antwort == OHNE_ANTWORT:
+            zeilen.append(f"Paket „{name}“ nicht bestätigt: {_grund(antwort)} Ob es angelegt ist, ist offen; "
+                          "der Befehl „pakete“ legt es nur an, wenn es unter seinem Namen noch fehlt.")
+        else:
+            zeilen.append(f"Paket „{name}“ nicht angelegt: {_grund(antwort)}")
         if not nur_pakete:
             zeilen.append(f"Stand: Die Fassung ab {liste.gueltig_ab} steht und lässt sich nicht löschen.")
         zeilen.append(f"Angelegt: {_namen(angelegt)}. Es fehlen: {_namen(fehlen)}.")

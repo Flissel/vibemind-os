@@ -47,7 +47,7 @@ def _aus_datei(env: Mapping[str, str], name: str) -> str:
     pfad = _pflicht(env, name)
     try:
         wert = Path(pfad).read_text(encoding="utf-8").strip()
-    except (OSError, UnicodeDecodeError):
+    except (OSError, ValueError):    # ValueError: kein UTF-8, oder ein NUL im Pfad ("embedded null byte")
         raise ValueError(f"{name}: Datei nicht lesbar") from None
     if not wert:
         raise ValueError(f"{name}: Datei ist leer")

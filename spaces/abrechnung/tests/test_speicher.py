@@ -591,8 +591,10 @@ _UNHALTBAR = ["A\x00B", "A\udc80B"]     # NUL und ein halbes Ersatzzeichen: Post
 @pytest.mark.parametrize("aufruf", [
     lambda s, k, x: s.kunde_anlegen("o1", x, "", "", "", M, T),
     lambda s, k, x: s.kunde_anlegen("o1", "Muster AG", x, "", "", M, T),
+    lambda s, k, x: s.kunde_anlegen("o1", "Muster AG", "", x, "", M, T),
     lambda s, k, x: s.kunde_anlegen("o1", "Muster AG", "", "", x, M, T),
     lambda s, k, x: s.kunde_aendern("o1", k.id, x, "", "", M, T),
+    lambda s, k, x: s.kunde_aendern("o1", k.id, "Muster AG", "", x, M, T),
     lambda s, k, x: s.fassung_anlegen("o1", date(2027, 1, 1), [Position("beratung", x, "stunde", 1, "")], M, T),
     lambda s, k, x: s.fassung_anlegen("o1", date(2027, 1, 1), [Position("beratung", "B", "stunde", 1, x)], M, T),
     lambda s, k, x: s.paket_anlegen("o1", x, [PaketZeile("beratung", 100)], M, T),

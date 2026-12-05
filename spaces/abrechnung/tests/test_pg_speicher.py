@@ -81,9 +81,13 @@ def zugleich(*aufgaben: Callable[[], Any]) -> list[Any]:
     schranke = threading.Barrier(len(aufgaben), timeout=FRIST)
     ergebnisse: list[Any] = [None] * len(aufgaben)
 
-    def lauf(i: int, aufgabe: Callable[[], Any]) -> None:
+    def nach_der_schranke(aufgabe: Callable[[], Any]) -> Any:
         schranke.wait()
-        ergebnisse[i] = versuch(aufgabe)
+        return aufgabe()
+
+    def lauf(i: int, aufgabe: Callable[[], Any]) -> None:
+        # Auch eine gebrochene Schranke wird zum Ergebnis, statt den Faden still zu beenden.
+        ergebnisse[i] = versuch(lambda: nach_der_schranke(aufgabe))
 
     faeden = [threading.Thread(target=lauf, args=(i, a), daemon=True) for i, a in enumerate(aufgaben)]
     for faden in faeden:
@@ -92,7 +96,29 @@ def zugleich(*aufgaben: Callable[[], Any]) -> list[Any]:
         faden.join(FRIST)
     if any(faden.is_alive() for faden in faeden):
         pytest.fail(f"Ein Faden ist nach {FRIST} Sekunden nicht fertig.")
+    if any(isinstance(e, threading.BrokenBarrierError) for e in ergebnisse):
+        pytest.fail("Die Schranke ist gebrochen: Die Aufgaben liefen nicht zugleich los.")
     return ergebnisse
+
+
+class _GebrocheneSchranke:
+    """Statt threading.Barrier: jedes Warten scheitert, wie bei einer abgelaufenen Schranke."""
+
+    def __init__(self, *_: object, **__: object) -> None:
+        pass
+
+    def wait(self) -> int:
+        raise threading.BrokenBarrierError
+
+
+def test_zugleich_scheitert_sauber_an_einer_gebrochenen_schranke(monkeypatch):
+    """Ohne Datenbank: Bricht die Schranke, scheitert der Test mit einem klaren Satz, und keine
+    Aufgabe laeuft los (kein Faden endet still mit einer Ausnahme)."""
+    gelaufen: list[int] = []
+    monkeypatch.setattr(threading, "Barrier", _GebrocheneSchranke)
+    with pytest.raises(pytest.fail.Exception, match="Schranke ist gebrochen"):
+        zugleich(lambda: gelaufen.append(1), lambda: gelaufen.append(2))
+    assert gelaufen == []
 
 
 def kaputter_verlauf(probe: list[int], satz: str) -> Callable[..., None]:

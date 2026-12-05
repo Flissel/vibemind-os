@@ -3,14 +3,17 @@
 Der Einlass fragt hier nie das Netz, sondern eine eigene `holen`-Funktion (hilfen.Holen)."""
 from __future__ import annotations
 
+import threading
+import time
+
 import pytest
 from starlette.requests import Request
 
 from spaces.abrechnung import zutritt
 from spaces.abrechnung.dienst import Abgelehnt, Angemeldet, NichtAngemeldet
 from spaces.abrechnung.modell import Urheber
-from spaces.abrechnung.tests.hilfen import Holen, auskunft, einlass_fuer
-from spaces.zugang.einlass import Auskunft, Entscheidung
+from spaces.abrechnung.tests.hilfen import ZUGANG_ADRESSE, Holen, auskunft, einlass_fuer
+from spaces.zugang.einlass import Auskunft, Einlass, Einstellungen, Entscheidung
 
 ORG = "beispiel"
 SCHLUESSEL = "dienst-schluessel-0123456789abcdefghij"      # erfunden, 38 Zeichen
@@ -206,3 +209,24 @@ def test_abgelehnt_traegt_den_status_des_einlass(status):
 def test_kurze_kennung_steht_ganz_im_namen():
     wer = zutritt.wer_bauen(einlass_fuer("scharf", ORG, Holen({MITGLIED: auskunft(ORG, "member", "ab12")})), ORG, None)
     assert wer(bearer(MITGLIED)).urheber == Urheber("Konto ab12", "mensch", "member:ab12")
+
+
+@pytest.mark.parametrize("stufe, status", [("scharf", 503), ("melden", 401)])
+def test_haengende_auskunft_haelt_nicht_laenger_als_die_zeitgrenze(stufe, status):
+    """Antwortet der Zugangsdienst nicht, wartet der Zutritt hoechstens die Zeitgrenze des Einlass
+    (`zeitgrenze_s`) und endet geschlossen: auf `scharf` 503, auf `melden` ohne Dienst-Schluessel 401."""
+    frei = threading.Event()
+
+    def haengt(adresse: str, organisation: str, wert: str) -> tuple[int, bytes]:
+        frei.wait(10)
+        return auskunft(ORG)
+
+    einlass = Einlass(Einstellungen("abrechnung", stufe, ZUGANG_ADRESSE, ORG), holen=haengt, zeitgrenze_s=0.2)
+    wer = zutritt.wer_bauen(einlass, ORG, SCHLUESSEL)
+    try:
+        start = time.monotonic()
+        assert abgelehnt(wer, bearer(MITGLIED)) == status
+        dauer = time.monotonic() - start
+    finally:
+        frei.set()                      # der Arbeiter-Thread des Einlass endet
+    assert 0.15 <= dauer < 2.0, dauer

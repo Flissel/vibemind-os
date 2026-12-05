@@ -91,6 +91,17 @@ def test_leere_fehlende_oder_unlesbare_datei(env, tmp_path, name):
         ohne_geheimes(text, tmp_path)
 
 
+@pytest.mark.parametrize("name", ["ABRECHNUNG_DSN_FILE", "ABRECHNUNG_AUSSTELLER_FILE", "ABRECHNUNG_SCHLUESSEL_FILE"])
+def test_nul_im_pfad_nennt_die_einstellung(env, tmp_path, name):
+    """Ein NUL im Pfad laesst schon das Oeffnen scheitern (ValueError aus dem Pfad); die Meldung nennt
+    trotzdem nur den Namen der Einstellung, nie den Pfad."""
+    env[name] = str(tmp_path / "datei\x00geheim")
+    text = fehler(env)
+    assert text.startswith(name) and "nicht lesbar" in text
+    ohne_geheimes(text, tmp_path)
+    assert "geheim" not in text and "null" not in text
+
+
 @pytest.mark.parametrize("inhalt", ["{kaputt", "[]", '"text"', "null", "{\"name\": \"<Betrieb>\""])
 def test_aussteller_kein_json_objekt(env, tmp_path, inhalt):
     (tmp_path / "aussteller.json").write_text(inhalt, encoding="utf-8")

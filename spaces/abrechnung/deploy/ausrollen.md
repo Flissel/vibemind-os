@@ -50,8 +50,8 @@ im `WORKBOARD.md` setzen und sofort committen; bei fremdem aktivem Claim nichts 
 1. **Port frei?** Auf dem Mini-PC: `ss -ltnH 'sport = :8176'` gibt nichts aus. Lauscht dort schon etwas, anhalten.
    Dieser Schritt liest nur und ändert nichts.
 2. **Schema und Rolle noch nicht da?**
-   `printf '%s\n' "SELECT (SELECT count(*) FROM information_schema.schemata WHERE schema_name = 'abrechnung'), (SELECT count(*) FROM pg_roles WHERE rolname = 'abrechnung_dienst');" | <psql>`
-   liefert `0 | 0`. Sonst anhalten und klären, woher Schema oder Rolle kommen. Dieser Schritt liest nur und ändert
+   `printf '%s\n' "SELECT (SELECT count(*) FROM information_schema.schemata WHERE schema_name = 'abrechnung'), (SELECT count(*) FROM pg_roles WHERE rolname = 'abrechnung_dienst');" | <psql> -At`
+   liefert genau die Zeile `0|0`. Sonst anhalten und klären, woher Schema oder Rolle kommen. Dieser Schritt liest nur und ändert
    nichts.
 3. **Daten-Schnittstelle:** `docker exec <rest-container> printenv PGRST_DB_SCHEMAS` nennt `abrechnung` nicht, und
    das bleibt so. Dieser Schritt liest nur und ändert nichts.
@@ -75,6 +75,15 @@ Das Schema ist rein zusätzlich: neun neue Tabellen in einem neuen Schema `abrec
 `abrechnung_dienst` ohne Anmeldung. Bestehende Tabellen, Rechte und Rollen ändert es nicht; eine Sicherung fremder
 Schemas ist darum nicht Teil dieser Stufe. `db/001_abrechnung.sql` lässt sich nicht wiederholen: Ein zweiter Lauf
 scheitert am vorhandenen Schema.
+
+Was die Datenbank selbst sperrt, mit Triggern für jede Rolle, auch für den Verwalter: Der Verlauf wird nur angehängt.
+Fassungen und ihre Positionen ändern sich nie und lassen sich nicht löschen; eine Position entsteht nur in der
+Transaktion, die ihre Fassung anlegt, eine bestehende Fassung bekommt also keine dazu. Ein Angebot entsteht nur als
+Entwurf in Version 1, ohne Nummer und ohne Felder des Sendens; danach ändert es sich nur auf den Wegen des Kerns
+(Entwurf bearbeiten, senden, verwerfen; ein gesendetes nur noch annehmen oder ablehnen), und seine Zeilen ändern sich
+nur, solange es ein Entwurf ist. Leeren (TRUNCATE) ist bei Verlauf, Fassung, Position, Angebot und Angebotszeilen
+gesperrt. Dazu kommen die Rechte der Rolle `abrechnung_dienst` (Schritt 3): Sie ändert nur Kunden, Angebote und den
+Zähler und löscht nur Zeilen eines Entwurfs.
 
 1. **Eigenes Ja des Betreibers:** Probelauf auf der echten Datenbank, in **einer** Transaktion mit `ROLLBACK`, auf dem
    Mini-PC:
@@ -108,7 +117,10 @@ Dienst den Start ab und nennt den Namen der Einstellung.
 2. **Diesen Schritt führt der Betreiber selbst aus:** den Dienst-Schlüssel erzeugen, auf dem Mini-PC:
    `( umask 077; openssl rand -hex 32 > laufzeit/schluessel )`. Der Wert erscheint nirgends. Danach zeigt
    `stat -c '%a %s' laufzeit/schluessel` den Modus `600` und die Größe `65`. Der Schlüssel öffnet den Dienst auf den
-   Stufen `aus` und `melden` als „Betreiber“, auf `scharf` nicht mehr.
+   Stufen `aus` und `melden` als „Betreiber“, auf `scharf` nicht mehr. Er verlässt `laufzeit/` auf dem Mini-PC nie:
+   Gelesen wird er nur im Container `abrechnung` (Dienst, Einspielen, Rauchprobe mit `--mit-schluessel`). Er wird nie
+   in der App gesetzt und nie in eine Umgebungsdatei geschrieben, die andere Programme lesen, auch keine, die Agenten
+   lesen. Der Reiter der App arbeitet ohne ihn, nur mit der Anmeldung der App (Stufe 5).
 3. **Eigenes Ja des Betreibers:** Probe des Speichers auf der echten Datenbank:
    `ABRECHNUNG_TAG=<Git-Kurz-SHA> docker compose run --rm --no-deps abrechnung python -m spaces.abrechnung.deploy.speicher_probe; echo "Rückgabe $?"`.
    Sie ruft jede lesende Abfrage des Dienstes für `<kurzname>` auf und versucht in einer Transaktion, die immer
@@ -136,19 +148,24 @@ Ein falscher Preis wird nur durch eine neue Fassung mit einem späteren `gueltig
    dabei sind), je Position `schluessel` (a–z, 0–9 und `_`), `name`, `einheit` (`stunde`, `einmalig` oder
    `monat`), `preis_cent` in ganzen Cent und `text`; je Paket `name` und `zeilen` mit `schluessel` und
    `menge_hundertstel` (100 ist eins). Nirgends eine Kommazahl.
-2. **Eigenes Ja des Betreibers:** einspielen, auf dem Mini-PC:
-   `ABRECHNUNG_TAG=<Git-Kurz-SHA> docker compose run --rm --no-deps -v "$PWD/laufzeit/preisliste.json:/run/preisliste.json:ro" abrechnung python -m spaces.abrechnung.deploy.einspielen preisliste /run/preisliste.json`.
-   Das prüft erst die ganze Datei und schickt dann die Fassung und danach jedes Paket an den laufenden Dienst.
+2. **Eigenes Ja des Betreibers:** einspielen, auf dem Mini-PC, im laufenden Container:
+   `docker exec -i abrechnung python -m spaces.abrechnung.deploy.einspielen preisliste /dev/stdin < laufzeit/preisliste.json`.
+   Die Datei kommt über stdin in den Container und wird dort nicht abgelegt; Adresse (`127.0.0.1:8176`, die
+   Vorgabe) und Dienst-Schlüssel (`ABRECHNUNG_SCHLUESSEL_FILE`) hat der Container schon. Das prüft erst die ganze
+   Datei und schickt dann die Fassung und danach jedes Paket an den laufenden Dienst.
    Erwartung: „Fassung ab … angelegt“, je Paket „angelegt“, zuletzt „Fertig“. Was die Ausgabe sonst sagt:
    „Nichts gesendet“ heißt, Datei oder Einstellung passen nicht (die Meldung nennt Eintrag und Feld); angelegt ist
    nichts, also die Datei berichtigen und diesen Schritt wiederholen (eigenes Ja). „Fassung … nicht angelegt“ heißt
-   ebenso, dass nichts angelegt ist. Scheitert ein Paket, steht die Fassung schon und bleibt; die Ausgabe nennt die
-   angelegten und die fehlenden Pakete. Dann die Ursache beheben (ein falsches Paket in der Datei berichtigen) und
-   nur die fehlenden Pakete nachholen (eigenes Ja):
-   `ABRECHNUNG_TAG=<Git-Kurz-SHA> docker compose run --rm --no-deps -v "$PWD/laufzeit/preisliste.json:/run/preisliste.json:ro" abrechnung python -m spaces.abrechnung.deploy.einspielen pakete /run/preisliste.json`.
-   Das legt nur Pakete an, die es unter ihrem Namen noch nicht gibt, und lässt die Fassung, wie sie ist.
-3. **Eigenes Ja des Betreibers:** die Probe des Speichers wiederholen, jetzt mit Verlauf und Fassung:
-   `ABRECHNUNG_TAG=<Git-Kurz-SHA> docker compose run --rm --no-deps abrechnung python -m spaces.abrechnung.deploy.speicher_probe; echo "Rückgabe $?"`.
+   ebenso, dass nichts angelegt ist. „Fassung … nicht bestätigt“ heißt, die Anfrage ging hinaus, aber keine Antwort
+   kam zurück: Ob die Fassung steht, ist offen; die Ausgabe sagt, wie man es prüft (diesen Schritt wiederholen, eigenes
+   Ja; steht die Fassung schon, lehnt der Dienst eine zweite ab). Scheitert ein Paket, steht die Fassung schon und
+   bleibt; die Ausgabe nennt die angelegten und die fehlenden Pakete. Dann die Ursache beheben (ein falsches Paket in
+   der Datei berichtigen) und nur die fehlenden Pakete nachholen (eigenes Ja):
+   `docker exec -i abrechnung python -m spaces.abrechnung.deploy.einspielen pakete /dev/stdin < laufzeit/preisliste.json`.
+   Das legt nur Pakete an, die es unter ihrem Namen (ohne Unterschied von Groß- und Kleinschreibung) noch nicht gibt,
+   und lässt die Fassung, wie sie ist.
+3. **Eigenes Ja des Betreibers:** die Probe des Speichers wiederholen, jetzt mit Verlauf und Fassung, im laufenden
+   Container: `docker exec abrechnung python -m spaces.abrechnung.deploy.speicher_probe; echo "Rückgabe $?"`.
    Erwartung: elf Zeilen mit `ok`, darunter `verlauf aendern gesperrt`, `verlauf loeschen gesperrt`,
    `fassung aendern gesperrt` und `fassung loeschen gesperrt`, und `Rückgabe 0`. Sonst anhalten und nicht
    weiterschalten.
@@ -184,13 +201,14 @@ braucht ein eigenes Ja und hat einen Rückweg (unten).
    `grep -E '^VIBEMIND_ZUGANG_(URL|ORGANISATION|STUFE_ABRECHNUNG)=' laufzeit/werte.env` zeigt genau drei Zeilen: die
    Adresse beginnt mit `https://` oder `http://127.0.0.1`, die Organisation ist `<kurzname>`, die Stufe ist `melden`.
    Und `curl -fsS "$(grep -m1 '^VIBEMIND_ZUGANG_URL=' laufzeit/werte.env | cut -d= -f2-)/gesund"` zeigt
-   `{"gesund":true}`. Fehlt die Adresse oder gilt sie nicht, startet der Dienst trotzdem und warnt nicht; auf
-   `melden` kommt dann keine Anmeldung durch, auf `scharf` antwortet er auf jede Anfrage mit 503. Dieser Schritt liest
-   nur und ändert nichts.
+   `{"gesund":true}`. Fehlt die Adresse oder gilt sie nicht, startet der Dienst trotzdem, nur mit einer Warnung im
+   Log; auf `melden` kommt dann keine Anmeldung durch, auf `scharf` antwortet er auf jede Anfrage mit 503. Dieser
+   Schritt liest nur und ändert nichts.
 5. **Eigenes Ja des Betreibers:** Dienst mit der neuen Stufe neu erzeugen:
    `ABRECHNUNG_TAG=<Git-Kurz-SHA> docker compose up -d --no-deps abrechnung`.
 6. **Läuft er auf `melden`?** `docker logs abrechnung 2>&1 | grep 'Abrechnung startet' | tail -n 1` nennt
-   `Stufe melden`, und `docker exec abrechnung python -m spaces.abrechnung.deploy.rauchprobe --mit-schluessel` zeigt
+   `Stufe melden`, `docker logs abrechnung 2>&1 | grep -c 'ohne gültige VIBEMIND_ZUGANG_URL'` zeigt `0` (der neu
+   erzeugte Container hat ein frisches Log), und `docker exec abrechnung python -m spaces.abrechnung.deploy.rauchprobe --mit-schluessel` zeigt
    acht Zeilen mit `ok`. Dieser Schritt liest nur und ändert nichts.
 7. **Eigenes Ja des Betreibers:** Netzweg öffnen, auf dem Mini-PC:
    `tailscale serve --bg --https=8176 http://127.0.0.1:8176` (ggf. mit `sudo`). Danach zeigt `tailscale serve status`
@@ -205,12 +223,17 @@ braucht ein eigenes Ja und hat einen Rückweg (unten).
    Außer den eigenen Läufen von Rauchprobe und Einspielen soll es solche Zeilen nicht geben. `art=bereich_fehlt`
    heißt, jemandem fehlt der Bereich `abrechnung`; `art=nicht_erreichbar`, der Zugangsdienst hat nicht geantwortet
    (auf `scharf` wäre das ein 503). Dieser Schritt liest nur und ändert nichts.
-10. **Eigenes Ja des Betreibers:** auf `scharf` wechseln: in `laufzeit/werte.env`
+10. **Adresse noch einmal prüfen, bevor `scharf` gilt:** Ohne gültige Adresse antwortet der Dienst auf `scharf` auf
+    jede Anfrage mit 503. `grep -E '^VIBEMIND_ZUGANG_(URL|STUFE_ABRECHNUNG)=' laufzeit/werte.env` zeigt die Adresse
+    mit `https://` oder `http://127.0.0.1` am Anfang und die Stufe `melden`, und
+    `curl -fsS "$(grep -m1 '^VIBEMIND_ZUGANG_URL=' laufzeit/werte.env | cut -d= -f2-)/gesund"` zeigt
+    `{"gesund":true}`. Sonst nicht wechseln. Dieser Schritt liest nur und ändert nichts.
+11. **Eigenes Ja des Betreibers:** auf `scharf` wechseln: in `laufzeit/werte.env`
     `VIBEMIND_ZUGANG_STUFE_ABRECHNUNG=scharf` setzen und den Dienst neu erzeugen:
     `ABRECHNUNG_TAG=<Git-Kurz-SHA> docker compose up -d --no-deps abrechnung`. Danach öffnet der Dienst-Schlüssel
     nicht mehr; eine neue Preisliste braucht dann den Rückweg auf `melden`.
-11. **Abschluss prüfen:** `docker logs abrechnung 2>&1 | grep 'Abrechnung startet' | tail -n 1` nennt `Stufe scharf`,
-    und `docker exec abrechnung python -m spaces.abrechnung.deploy.rauchprobe` zeigt vier Zeilen mit `ok`. Dieser
+12. **Abschluss prüfen:** `docker logs abrechnung 2>&1 | grep 'Abrechnung startet' | tail -n 1` nennt `Stufe scharf`,
+    `docker logs abrechnung 2>&1 | grep -c 'ohne gültige VIBEMIND_ZUGANG_URL'` zeigt `0`, und `docker exec abrechnung python -m spaces.abrechnung.deploy.rauchprobe` zeigt vier Zeilen mit `ok`. Dieser
     Schritt liest nur und ändert nichts.
 
 ## Rückweg
@@ -243,16 +266,28 @@ Von hinten nach vorn, jeder Punkt für sich. Ein Punkt, dessen Stufe nie erreich
   in Stufe 2 ist der erste Kontakt mit ihr, die Probe des Speichers in Stufe 3 der erste Lauf der Abfragen dort.
 - Bei einem Fehler der Verbindung schreibt der Pool der Datenbank-Bibliothek ihren Text ins Log des Dienstes. Darin
   können Rechner, Port und Benutzer stehen, nie das Passwort. Die Probe des Speichers schreibt diese Zeilen nicht.
-- Auf `melden` oder `scharf` ohne gültige `VIBEMIND_ZUGANG_URL` startet der Dienst, ohne beim Start zu warnen; auf
-  `scharf` antwortet er dann auf alles mit 503 (zu), auf `melden` lässt er nur den Dienst-Schlüssel hinein. Darum
-  prüft Schritt 4 in Stufe 5 die Einstellung, bevor die Stufe wechselt.
+- Auf `melden` oder `scharf` ohne gültige `VIBEMIND_ZUGANG_URL` startet der Dienst trotzdem und warnt beim Start im
+  Log (ohne Wert und ohne Pfad); auf `scharf` antwortet er dann auf alles mit 503 (zu), auf `melden` lässt er nur den
+  Dienst-Schlüssel hinein. Darum prüfen Schritt 4 und Schritt 10 in Stufe 5 die Einstellung, bevor die Stufe wechselt.
 - Die App zeigt den Reiter „Abrechnung“ erst, wenn sie auf einem Stand mit diesem Reiter läuft und
-  `ABRECHNUNG_UI_URL` gesetzt ist (`https://<name-des-mini-pc-im-tailnet>:8176`). Mit eingeschalteter Anmeldung der
-  App (`VIBEMIND_ANMELDUNG=an`) schickt sie die Anmeldung mit; ohne sie kommt auf `scharf` niemand über den Reiter
-  hinein.
+  `ABRECHNUNG_UI_URL` gesetzt ist (`https://<name-des-mini-pc-im-tailnet>:8176`). Der Reiter arbeitet nur mit
+  eingeschalteter Anmeldung der App (`VIBEMIND_ANMELDUNG=an`) und nur auf den Stufen `melden` und `scharf`; auf `aus`
+  gar nicht, denn dort öffnet nur der Dienst-Schlüssel, und der kommt nie in die App. Ohne Anmeldung schickt die App
+  der Abrechnung nichts mit.
+- Der Dienst-Schlüssel verlässt `laufzeit/` auf dem Mini-PC nie. Er wird nie in der App oder in einer
+  Umgebungsdatei gesetzt, die andere Programme lesen; wer von außen in den Dienst will, meldet sich über den
+  Zugangsdienst an.
+- Der Dienst gibt jeder Verbindung zur Datenbank Startoptionen mit (`lock_timeout` 5 s, `statement_timeout` 15 s),
+  wie die Probe des Speichers. Ob der Weg zur Datenbank auf dem Mini-PC Startoptionen annimmt (ein Pooler davor könnte
+  sie ablehnen), ist ungeprüft; die Probe des Speichers in Stufe 3 zeigt es als Erste.
+- Einspielen und die zweite Probe des Speichers laufen per `docker exec` im laufenden Container; nur die erste Probe
+  (Stufe 3, Schritt 3, noch ohne laufenden Dienst) läuft über den Compose-Befehl `run`. Beides ist nur als Text
+  geprüft.
 - Auf `scharf` öffnet der Dienst-Schlüssel nicht mehr. Eine neue Fassung der Preisliste geht dann nur über den
   Rückweg auf `melden`, Stufe 4 und wieder `scharf`, jeder Schritt mit eigenem Ja.
-- Die Probe des Speichers prüft die Sperren nur an Verlauf und Fassung. Die Sperren gesendeter Angebote sind nur in
-  den Tests gegen PostgreSQL 17 geprüft.
+- Die Probe des Speichers prüft die Sperren nur an Verlauf und Fassung, und das als Rolle des Dienstes: „gesperrt“
+  zeigt dort nur, dass der Rolle die Rechte fehlen (ändern und löschen darf sie dort nichts). Die Trigger selbst, die
+  auch den Verwalter sperren, sind nur durch die Tests gegen PostgreSQL 17 belegt, ebenso die Sperren beim Einfügen
+  (Positionen nur mit ihrer Fassung, Angebote nur als Entwurf) und die Sperren gesendeter Angebote.
 - Der Dienst liest DSN, Dienst-Schlüssel und Aussteller nur beim Start. Nach `deploy/db_abrechnung.sh` oder einer
   neuen Datei braucht er `up -d --no-deps abrechnung` mit eigenem Ja.

@@ -222,6 +222,23 @@ def test_preisliste_erst_fassungen_dann_positionen():
     assert tabellen == ["fassung", "position"]
 
 
+def _ordnung(methode: object, tabelle: str) -> list[str]:
+    """Je Anfrage der Methode an `tabelle`, die nach der Organisation filtert: was nach `order by` steht."""
+    quelle = textwrap.dedent(inspect.getsource(methode))  # type: ignore[arg-type]
+    saetze = [k.value for k in ast.walk(ast.parse(quelle)) if isinstance(k, ast.Constant) and isinstance(k.value, str)]
+    return [re.search(r" order by (.+)$", s).group(1) for s in saetze  # type: ignore[union-attr]
+            if re.search(rf" from abrechnung\.{tabelle} where org = %s order by ", s)]
+
+
+def test_listen_nach_zeit_und_folge_geordnet():
+    """Angebote: neuestes zuerst, bei gleicher Zeit das zuletzt angelegte (folge). Kunden und Pakete:
+    in der Reihenfolge des Anlegens; nach dem Namen sortiert danach Python, stabil, sodass bei
+    gleichem Namen `folge` entscheidet."""
+    assert _ordnung(pg_speicher.PgSpeicher.angebote, "angebot") == ["angelegt_am desc, folge desc"]
+    assert _ordnung(pg_speicher.PgSpeicher.kunden, "kunde") == ["folge"]
+    assert _ordnung(pg_speicher.PgSpeicher.pakete, "paket") == ["folge"]
+
+
 def test_sql_nennt_nur_bekannte_tabellen_und_spalten():
     saetze = sql_saetze()
     assert len(saetze) >= 30

@@ -302,3 +302,69 @@ def test_pakete_ohne_geltende_fassung_scheitert_lesbar(tmp_path, schluessel_date
     code, ausgabe = ausfuehren(w, datei_mit(tmp_path, GUELTIG), schluessel_datei, capsys, befehl="pakete")
     assert code == 1 and "Heute gilt keine Preisliste." in ausgabe
     assert "Es fehlen: „Start“, „Laufend“" in ausgabe and w.speicher.pakete(ORG) == []
+
+
+# --- keine Antwort: nicht bestaetigt ---------------------------------------------------------------
+
+def _ohne_antwort(art: type[httpx.TransportError]):
+    def weg(anfrage: httpx.Request) -> httpx.Response:
+        raise art("Verbindung zu 10.1.2.3 abgebrochen")
+    return weg
+
+
+@pytest.mark.parametrize("art", [httpx.ReadTimeout, httpx.WriteTimeout, httpx.RemoteProtocolError, httpx.ReadError])
+def test_fassung_ohne_antwort_ist_nicht_bestaetigt(tmp_path, schluessel_datei, capsys, art):
+    """Die Anfrage ging hinaus, eine Antwort kam nicht: Ob die Fassung steht, ist offen. Die Ausgabe
+    sagt das und wie man es prueft, statt „Angelegt ist nichts“."""
+    env = {"ABRECHNUNG_SCHLUESSEL_FILE": str(schluessel_datei)}
+    code = einspielen.main(["preisliste", str(datei_mit(tmp_path, GUELTIG))], env=env,
+                           client=httpx.Client(transport=httpx.MockTransport(_ohne_antwort(art))))
+    ausgabe = "".join(capsys.readouterr())
+    assert code == 1
+    assert "Fassung ab 2026-01-01 nicht bestätigt" in ausgabe and "Angelegt ist nichts" not in ausgabe
+    assert "Prüfen: denselben Aufruf wiederholen" in ausgabe and "Eine neue Fassung muss nach allen vorhandenen gelten."         in ausgabe and "„pakete“" in ausgabe                           # wie man prueft und wie es weitergeht
+    assert "10.1.2.3" not in ausgabe and SCHLUESSEL not in ausgabe
+
+
+def test_ohne_verbindung_ist_nichts_angelegt(tmp_path, schluessel_datei, capsys):
+    """Kam keine Verbindung zustande, ging nichts hinaus: dann stimmt „Angelegt ist nichts“."""
+    env = {"ABRECHNUNG_SCHLUESSEL_FILE": str(schluessel_datei)}
+    for art in (httpx.ConnectError, httpx.ConnectTimeout):
+        code = einspielen.main(["preisliste", str(datei_mit(tmp_path, GUELTIG))], env=env,
+                               client=httpx.Client(transport=httpx.MockTransport(_ohne_antwort(art))))
+        ausgabe = "".join(capsys.readouterr())
+        assert code == 1 and "nicht erreichbar" in ausgabe and "Angelegt ist nichts" in ausgabe, art
+        assert "nicht bestätigt" not in ausgabe
+
+
+def test_paket_ohne_antwort_ist_nicht_bestaetigt(tmp_path, schluessel_datei, capsys):
+    def weg(anfrage: httpx.Request) -> httpx.Response:
+        if anfrage.url.path == "/v1/preisliste/fassungen":
+            return httpx.Response(201, json={})
+        raise httpx.ReadTimeout("keine Antwort von 10.1.2.3")
+
+    env = {"ABRECHNUNG_SCHLUESSEL_FILE": str(schluessel_datei)}
+    code = einspielen.main(["preisliste", str(datei_mit(tmp_path, GUELTIG))], env=env,
+                           client=httpx.Client(transport=httpx.MockTransport(weg)))
+    ausgabe = "".join(capsys.readouterr())
+    assert code == 1
+    assert "Paket „Start“ nicht bestätigt" in ausgabe and "„Start“ nicht angelegt" not in ausgabe
+    assert "Es fehlen: „Start“, „Laufend“" in ausgabe and "pakete" in ausgabe
+    assert "10.1.2.3" not in ausgabe
+
+
+# --- pakete: derselbe Namensvergleich wie die Pruefung der Datei -------------------------------------
+
+def test_pakete_ueberspringt_vorhandene_ohne_unterschied_der_schreibweise(tmp_path, schluessel_datei, capsys):
+    w = Welt()
+    code, _ = ausfuehren(w, datei_mit(tmp_path, GUELTIG), schluessel_datei, capsys)
+    assert code == 0
+    anders = copy.deepcopy(GUELTIG)
+    anders["pakete"][0]["name"] = "START"
+    anders["pakete"][1]["name"] = " laufend "
+    w.anfragen.clear()
+    code, ausgabe = ausfuehren(w, datei_mit(tmp_path, anders), schluessel_datei, capsys, befehl="pakete")
+    assert code == 0, ausgabe
+    assert w.anfragen == [("GET", "/v1/preisliste")]
+    assert sorted(p.name for p in w.speicher.pakete(ORG)) == ["Laufend", "Start"]
+    assert "„START“ gibt es schon" in ausgabe and "„laufend“ gibt es schon" in ausgabe

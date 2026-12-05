@@ -456,6 +456,61 @@ def test_runbook_prueft_die_adresse_des_zugangsdienstes_vor_dem_wechsel() -> Non
     assert neustart and pruefung and min(pruefung) < min(neustart)
 
 
+def test_runbook_prueft_die_adresse_unmittelbar_vor_scharf_noch_einmal() -> None:
+    """Ein eigener Lese-Schritt direkt vor dem Wechsel auf `scharf`, nicht nur der vor `melden`."""
+    stufe5 = _schritte(_abschnitte()["Stufe 5: Bereich und Einlass"], r"\d+\. ")
+    [scharf] = [i for i, s in enumerate(stufe5) if "STUFE_ABRECHNUNG=scharf" in s]
+    davor = stufe5[scharf - 1]
+    assert LIEST in davor and "VIBEMIND_ZUGANG_URL" in davor and "/gesund" in davor and "scharf" in davor
+
+
+def test_runbook_erste_pruefung_der_datenbank_mit_fester_ausgabe() -> None:
+    stufe1 = _schritte(_abschnitte()["Stufe 1: Prüfen und Code übertragen"], r"\d+\. ")
+    [schritt] = [s for s in stufe1 if "pg_roles" in s]
+    assert "| <psql> -At`" in schritt and "`0|0`" in schritt and LIEST in schritt
+
+
+def test_runbook_einspielen_im_laufenden_container_ueber_stdin() -> None:
+    """Neben dem laufenden Dienst kein zweiter Container: Einspielen und zweite Probe per docker exec.
+    Adresse (Vorgabe) und Schluessel-Datei kommen aus der Umgebung des Containers (Compose)."""
+    stufe4 = _abschnitte()["Stufe 4: Preisliste einspielen"]
+    assert "docker compose" not in stufe4
+    for befehl in ("preisliste", "pakete"):
+        assert (f"`docker exec -i abrechnung python -m spaces.abrechnung.deploy.einspielen {befehl} /dev/stdin "
+                "< laufzeit/preisliste.json`") in stufe4, befehl
+    assert "`docker exec abrechnung python -m spaces.abrechnung.deploy.speicher_probe; echo \"Rückgabe $?\"`" in stufe4
+    compose = yaml.safe_load((DIENST / "docker-compose.yml").read_text(encoding="utf-8"))["services"]["abrechnung"]
+    assert compose["environment"]["ABRECHNUNG_SCHLUESSEL_FILE"] and compose["environment"]["ABRECHNUNG_PORT"] == "8176"
+    assert compose["environment"]["ABRECHNUNG_HOST"] == "127.0.0.1" and compose["network_mode"] == "host"
+    assert einspielen.ADRESSE_VORGABE == "http://127.0.0.1:8176" and compose["container_name"] == "abrechnung"
+
+
+def test_runbook_beschreibt_die_sperren_der_datenbank() -> None:
+    stufe2 = " ".join(_abschnitte()["Stufe 2: Datenbank"].split())
+    for teil in ("auch für den Verwalter", "nur in der Transaktion, die ihre Fassung anlegt",
+                 "nur als Entwurf in Version 1", "TRUNCATE", "nur, solange es ein Entwurf ist"):
+        assert teil in stufe2, teil
+
+
+def test_runbook_dienst_schluessel_nie_in_der_app() -> None:
+    """Der Reiter der App arbeitet nur mit ihrer Anmeldung; der Dienst-Schluessel bleibt auf dem Mini-PC."""
+    assert "ABRECHNUNG_UI_KEY" not in RUNBOOK.read_text(encoding="utf-8")
+    offen = " ".join(_abschnitte()["Nicht geprüft, offene Punkte"].split())
+    assert "Der Dienst-Schlüssel verlässt `laufzeit/` auf dem Mini-PC nie. Er wird nie in der App" in offen
+    assert ("nur mit eingeschalteter Anmeldung der App (`VIBEMIND_ANMELDUNG=an`) und nur auf den Stufen `melden` und "
+            "`scharf`; auf `aus` gar nicht") in offen
+    schluessel = next(s for s in _schritte(_abschnitte()["Stufe 3: Aussteller, Schlüssel und Dienst"], r"\d+\. ")
+                      if "openssl rand" in s)
+    assert "verlässt `laufzeit/` auf dem Mini-PC nie" in schluessel and "nie in der App gesetzt" in schluessel
+
+
+def test_runbook_nennt_startoptionen_und_was_gesperrt_belegt() -> None:
+    offen = " ".join(_abschnitte()["Nicht geprüft, offene Punkte"].split())
+    assert "Startoptionen" in offen and "ungeprüft" in offen
+    assert "„gesperrt“ zeigt dort nur, dass der Rolle die Rechte fehlen" in offen
+    assert "nur durch die Tests gegen PostgreSQL 17 belegt" in offen
+
+
 def test_runbook_datenbank_probelauf_vor_dem_einspielen_und_rechte_danach() -> None:
     stufe2 = _schritte(_abschnitte()["Stufe 2: Datenbank"], r"\d+\. ")
     probelauf = next(i for i, s in enumerate(stufe2) if "ROLLBACK" in s)

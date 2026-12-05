@@ -17,6 +17,7 @@ from fastapi.testclient import TestClient
 
 from spaces.abrechnung import dienst, zutritt
 from spaces.abrechnung.beispiel import AGENT, MENSCH, ORG, beispiel
+from spaces.abrechnung.deploy import speicher_probe
 from spaces.abrechnung.dienst import Angemeldet, NichtAngemeldet, app_bauen
 from spaces.abrechnung.druck import Aussteller
 from spaces.abrechnung.modell import Position, Urheber
@@ -1047,6 +1048,38 @@ def test_main_baut_alles_zusammen(umgebung, ersetzt, capsys):
     assert ersetzt["holen"].werte == [MITGLIED]          # der Dienst-Schluessel ging nie an den Einlass
     ausgabe = capsys.readouterr()
     assert SCHLUESSEL not in ausgabe.out + ausgabe.err and "geheimes-wort" not in ausgabe.out + ausgabe.err
+
+
+def test_main_gibt_dem_pool_zeitgrenzen_fuer_sperren_und_anweisungen(umgebung, ersetzt):
+    """Ohne lock_timeout wartete eine Anfrage beliebig lange auf eine Sperre, und die Abbildung von
+    LockNotAvailable auf 409 griffe im Betrieb nie. Dieselben Werte wie die Probe des Speichers."""
+    assert dienst.main([]) == 0
+    [pool] = _Pool.gebaut
+    assert pool.angaben["kwargs"] == {"options": "-c lock_timeout=5000 -c statement_timeout=15000"}
+    assert pool.angaben["kwargs"]["options"] == speicher_probe._ZEITGRENZEN
+
+
+@pytest.mark.parametrize("stufe, adresse, warnt", [
+    ("melden", "", True), ("scharf", "", True), ("melden", "http://zugang.example.invalid", True),
+    ("scharf", "https://zugang.example.invalid/?x=1", True), ("melden", "https://zugang.example.invalid", False),
+    ("scharf", "http://127.0.0.1:8173", False), ("aus", "", False),
+])
+def test_main_warnt_beim_start_ohne_gueltige_adresse_des_zugangs(umgebung, ersetzt, monkeypatch, caplog, stufe,
+                                                                  adresse, warnt):
+    monkeypatch.setenv("VIBEMIND_ZUGANG_STUFE_ABRECHNUNG", stufe)
+    monkeypatch.setenv("VIBEMIND_ZUGANG_URL", adresse)
+    with caplog.at_level(logging.WARNING, logger="abrechnung"):
+        assert dienst.main([]) == 0
+    warnungen = [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING and r.name == "abrechnung"]
+    if warnt:
+        assert warnungen == [f"Abrechnung startet auf der Stufe {stufe} ohne gültige VIBEMIND_ZUGANG_URL: "
+                             + ("auf scharf antwortet der Dienst auf jede Anfrage mit 503." if stufe == "scharf" else
+                                "auf melden kommt nur der Dienst-Schlüssel hinein.")]
+    else:
+        assert warnungen == []
+    text = " ".join(r.getMessage() for r in caplog.records)
+    for verboten in (str(umgebung), "zugang.example.invalid", "127.0.0.1:8173", SCHLUESSEL, "geheimes-wort"):
+        assert verboten not in text
 
 
 def test_main_schliesst_den_pool_auch_wenn_der_server_scheitert(umgebung, ersetzt, monkeypatch):

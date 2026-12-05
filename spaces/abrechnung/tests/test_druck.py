@@ -54,6 +54,13 @@ def test_blatt_laedt_nichts_von_aussen():
     assert not re.search(r"<(script|link|img|iframe)\b|https?://|url\(", h)
 
 
+def test_blatt_ohne_verweis_und_ohne_bedienelement():
+    """Das Blatt oeffnet in derselben Ansicht wie die Seite; zurueck geht es ueber den Verlauf.
+    Ein Verweis oder Knopf auf dem Blatt stuende beim Drucken mit drauf."""
+    for h in (angebot_html(gesendet(), AU, "", ""), angebot_html(entwurf(), AU, "Kunde", "")):
+        assert not re.search(r"<(a|button|form|input|nav)\b|href=", h)
+
+
 def test_summe_hinweis_und_nummer_stehen_drauf():
     zeilen = [z("einrichtung", 100, 90000, einheit="einmalig"), z("betrieb", 300, 15000, einheit="monat")]
     h = angebot_html(gesendet(zeilen=zeilen), AU, "", "")

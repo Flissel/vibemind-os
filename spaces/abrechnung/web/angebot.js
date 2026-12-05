@@ -121,6 +121,7 @@
   const PREISE_NEU = "Die Preisliste hat sich geändert. Die Preise unten sind die neuen; bitte prüfen und speichern.";
   const NICHT_MEHR = "Diese Leistung steht nicht mehr in der Preisliste. Bitte die Zeile entfernen.";
   const KEINE_LISTE = "Heute gilt keine Preisliste. Speichern geht erst wieder, wenn eine gilt.";
+  const NEU_LADEN_GING_NICHT = "Der neue Stand ließ sich nicht laden; bitte die Seite neu laden.";
 
   // --- Hilfen ---------------------------------------------------------------------------------
   const darf = (handlung) => Boolean(ich) && ich.darf.includes(handlung);
@@ -399,8 +400,8 @@
     const offen = bearbeitbar();
     if (offen) teile.push(el("button", { type: "submit", textContent: "Speichern" }));
     if (angebot !== null) {
-      teile.push(el("a", { className: "knopf still", href: angebotsweg("/druck"), target: "_blank", rel: "noopener",
-        textContent: "Druckansicht" }));
+      // In derselben Ansicht: In der App ginge ein neues Fenster ohne Anmeldung in den System-Browser.
+      teile.push(el("a", { className: "knopf still", href: angebotsweg("/druck"), textContent: "Druckansicht" }));
     }
     if (offen && angebot !== null && darf("angebot_senden")) {
       teile.push(el("span", { className: "aktion" }, knopf("Senden", "", senden)));
@@ -495,11 +496,17 @@
   }
 
   // Nach einer 409 (jemand hat den Entwurf oder den Kunden inzwischen geaendert): Angebot und
-  // Kunden neu vom Dienst. Was hier ungespeichert stand, ist danach weg; der Satz des Dienstes bleibt.
+  // Kunden neu vom Dienst. Was hier ungespeichert stand, ist danach weg; der Satz des Dienstes bleibt,
+  // auch wenn das Neuladen scheitert: Dann sagt nur `false` es dem Aufrufer, kein eigener Fehler.
   async function neuLaden() {
-    const [daten, kundenListe] = await Promise.all([ruf("GET", angebotsweg()), ruf("GET", "/v1/kunden")]);
-    kunden = kundenListe;
-    angebotUebernehmen(daten);
+    try {
+      const [daten, kundenListe] = await Promise.all([ruf("GET", angebotsweg()), ruf("GET", "/v1/kunden")]);
+      kunden = kundenListe;
+      angebotUebernehmen(daten);
+    } catch (_) {
+      return false;
+    }
+    return true;
   }
 
   // Der Kunde des Angebots, wie diese Seite ihn zuletzt vom Dienst bekommen hat.
@@ -518,7 +525,7 @@
       daten = neu ? await ruf("POST", "/v1/angebote", rumpf)
         : await ruf("PUT", angebotsweg(), { ...rumpf, version: angebot.version });
     } catch (fehler) {
-      if (fehler.status === 409) await neuLaden();
+      if (fehler.status === 409 && !(await neuLaden())) fehler.message += " " + NEU_LADEN_GING_NICHT;
       throw fehler;
     }
     angebotUebernehmen(daten);
@@ -538,7 +545,7 @@
       daten = await ruf("POST", angebotsweg("/senden"), { version: angebot.version,
         kunde_version: kunde.version });
     } catch (fehler) {
-      if (fehler.status === 409) await neuLaden();
+      if (fehler.status === 409 && !(await neuLaden())) fehler.message += " " + NEU_LADEN_GING_NICHT;
       throw fehler;
     }
     angebotUebernehmen(daten);

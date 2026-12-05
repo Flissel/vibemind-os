@@ -15,9 +15,10 @@
 --
 -- Was der Kern sperrt, sperrt hier die Datenbank selbst, fuer jede Rolle, auch
 -- fuer den Verwalter (Trigger): Der Verlauf wird nur angehaengt, Fassungen bleiben,
--- wie sie sind, und ein gesendetes Angebot aendert sich nur noch durch die
--- Entscheidung. Leeren (TRUNCATE) ist dort ebenso gesperrt. Die Rechte der Rolle
--- `abrechnung_dienst` sperren zusaetzlich: Sie loescht nur Zeilen eines Entwurfs.
+-- wie sie sind (Positionen entstehen nur in der Transaktion ihrer Fassung), ein
+-- Angebot entsteht nur als Entwurf, und ein gesendetes Angebot aendert sich nur noch
+-- durch die Entscheidung. Leeren (TRUNCATE) ist dort ebenso gesperrt. Die Rechte der
+-- Rolle `abrechnung_dienst` sperren zusaetzlich: Sie loescht nur Zeilen eines Entwurfs.
 --
 -- Das Schema ist NICHT fuer die Daten-Schnittstelle gedacht: `PUBLIC` und, wo es
 -- sie gibt, die Supabase-Rollen `anon` und `authenticated` bekommen keine Rechte,
@@ -188,6 +189,27 @@ CREATE TRIGGER nur_anhaengen BEFORE UPDATE OR DELETE ON abrechnung.position
 CREATE TRIGGER nie_leeren BEFORE TRUNCATE ON abrechnung.position
     FOR EACH STATEMENT EXECUTE FUNCTION abrechnung.unveraenderlich();
 
+-- Eine Position entsteht nur in der Transaktion, die ihre Fassung anlegt; eine bestehende Fassung
+-- bekommt nie eine neue Position. Verglichen wird `xmin` der Fassung (xid, 32 Bit) mit der eigenen
+-- Transaktion: pg_current_xact_id() gibt die Kennung der obersten Transaktion als xid8 (64 Bit),
+-- die Umwandlung nach xid nimmt davon die unteren 32 Bit. Eine Fassung aus einer anderen, auch einer
+-- noch laufenden fremden Transaktion passt nie. Folge: Fassung und Positionen entstehen in derselben
+-- Transaktion und nicht innerhalb eines SAVEPOINT (dort traegt die Fassung die Kennung der
+-- Untertransaktion), so wie der Speicher es tut.
+CREATE FUNCTION abrechnung.position_sperre() RETURNS trigger
+    LANGUAGE plpgsql SET search_path = pg_catalog AS $$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM abrechnung.fassung f
+                   WHERE f.id = NEW.fassung_id AND f.xmin = pg_current_xact_id()::xid) THEN
+        RAISE EXCEPTION 'abrechnung.position: nur in der Transaktion, die die Fassung anlegt.';
+    END IF;
+    RETURN NEW;
+END
+$$;
+
+CREATE TRIGGER nur_mit_der_fassung BEFORE INSERT ON abrechnung.position
+    FOR EACH ROW EXECUTE FUNCTION abrechnung.position_sperre();
+
 -- Ein Angebot aendert sich nur auf den Wegen des Kerns, und jeder Weg nur in seinen Spalten:
 -- Ein Entwurf bekommt neuen Inhalt, wird gesendet (Nummer, Empfaenger, Gueltigkeit) oder
 -- verworfen; ein gesendetes wird angenommen oder abgelehnt. Danach aendert sich nichts mehr.
@@ -228,6 +250,23 @@ $$;
 
 CREATE TRIGGER nur_wege_des_kerns BEFORE UPDATE OR DELETE ON abrechnung.angebot
     FOR EACH ROW EXECUTE FUNCTION abrechnung.angebot_sperre();
+
+-- Ein Angebot entsteht nur als Entwurf in Version 1, ohne Nummer und ohne die uebrigen Felder des
+-- Sendens und der Entscheidung; gesendet, entschieden oder verworfen wird es nur ueber die Wege oben.
+CREATE FUNCTION abrechnung.angebot_neu_sperre() RETURNS trigger
+    LANGUAGE plpgsql SET search_path = pg_catalog AS $$
+BEGIN
+    IF NEW.stand IS DISTINCT FROM 'entwurf' OR NEW.version IS DISTINCT FROM 1
+        OR num_nonnulls(NEW.nummer, NEW.jahr, NEW.laufend, NEW.gesendet_am, NEW.gueltig_bis, NEW.entschieden_am) <> 0
+        OR NEW.empfaenger_name <> '' OR NEW.empfaenger_anschrift <> '' OR NEW.absage_grund <> '' THEN
+        RAISE EXCEPTION 'abrechnung.angebot: ein Angebot entsteht nur als Entwurf in Version 1.';
+    END IF;
+    RETURN NEW;
+END
+$$;
+
+CREATE TRIGGER nur_als_entwurf BEFORE INSERT ON abrechnung.angebot
+    FOR EACH ROW EXECUTE FUNCTION abrechnung.angebot_neu_sperre();
 CREATE TRIGGER nie_leeren BEFORE TRUNCATE ON abrechnung.angebot
     FOR EACH STATEMENT EXECUTE FUNCTION abrechnung.unveraenderlich();
 
