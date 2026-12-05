@@ -23,6 +23,9 @@ SICHTEN: tuple[Sicht, ...] = get_args(Sicht)
 EntscheidungsArt = Literal["angenommen", "abgelehnt", "zurueckgestellt"]
 Anlass = Literal["eingang", "leitung"]
 AuftragsStand = Literal["offen", "fertig", "gescheitert", "veraltet"]
+# Gespraech zum Einreichen (gespraech.py): offen fuer die naechste Nachricht, wartet auf den Agenten,
+# oder als Vorhaben uebernommen.
+GespraechsStand = Literal["offen", "wartet", "uebernommen"]
 
 # Nur ASCII-Ziffern und nur die Jahre 2000 bis 2099, sonst ordnet der Textvergleich falsch:
 # "10000-01" stuende vor "9999-12", und eine Monatsliste bis dorthin endete nie.

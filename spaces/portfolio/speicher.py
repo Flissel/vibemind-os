@@ -10,16 +10,18 @@ Empfehlung einer Bewertung rechnet der Speicher selbst aus den Punkten (bewertun
 Aufruf nimmt sie von aussen an.
 
 Der Verlauf wird nur angehaengt: Jeder schreibende Aufruf ausser `kapazitaet_setzen`,
-`pruefauftrag_anlegen` und `lauf_buchen` haengt selbst genau einen Eintrag an, kein Aufruf
-aendert oder loescht einen. Projekte, Anteile, Arbeitspakete, Belege und Entscheidungen lassen sich in dieser Stufe
+`pruefauftrag_anlegen`, `lauf_buchen` und denen zum Gespraech haengt selbst genau einen Eintrag an,
+kein Aufruf aendert oder loescht einen. Ein Gespraech gehoert zu keinem Projekt, bis die Person es
+uebernimmt; `gespraech_uebernehmen` haengt dann an das neue Vorhaben dieselben Eintraege wie
+`vorhaben_anlegen` und `beleg_anlegen` und zuletzt `aus_gespraech`. Projekte, Anteile, Arbeitspakete, Belege und Entscheidungen lassen sich in dieser Stufe
 nicht loeschen. Ein Aufruf, der nichts aendert (derselbe Stand, derselbe Aufwand, dieselben
 Angaben oder ein zweiter Haken noch einmal), haengt nichts an und laesst den ersten Eintrag stehen.
 Die Aufrufe nur zum Befuellen (Beispielfirma, bestehende Projekte) haengen nichts an, ausser
 `beleg_einspielen`; keiner davon ist ueber einen Weg des Dienstes erreichbar.
 
 Die Regeln, die auch bei gleichzeitigen Aufrufen halten muessen (ein Pruefauftrag zur Zeit,
-eine Entscheidung je Vorhaben, fortlaufende Kurzzeichen, die Tagesgrenze je Lauf), stehen hier
-unter dem Schloss.
+eine Entscheidung je Vorhaben, fortlaufende Kurzzeichen, die Tagesgrenze je Lauf, ein Gespraech
+wird nur einmal und nur ganz uebernommen), stehen hier unter dem Schloss.
 """
 from __future__ import annotations
 
@@ -50,6 +52,7 @@ from spaces.portfolio.eingang import (
     beleg_pruefen,
     fehlende_angaben,
 )
+from spaces.portfolio.gespraech import Entwurf, Gespraech, Nachricht, angaben_aus, entwurf_fehlt
 from spaces.portfolio.lauf import GRENZE, LAEUFE, Lauf, LaufErschoepft, tag_utc
 from spaces.portfolio.modell import (
     Abteilung,
@@ -79,12 +82,16 @@ from spaces.portfolio.raster import RASTER_VERSION
 
 GRUENDE = ("laeuft_schon", "falscher_stand", "unveraendert", "heute_schon", "entschieden",
            "keine_bewertung", "bewertung_veraltet", "unter_schwelle")
+GESPRAECH_GRUENDE = ("antwortet_noch", "uebernommen")  # Gruende fuer `Gesperrt` beim Gespraech
 PRUEF_FRIST = timedelta(minutes=30)
+ANTWORT_FRIST = timedelta(minutes=5)  # so lange sperrt ein wartendes Gespraech die naechste Nachricht
 
 _TITEL_MAX = 200
 _TEXT_MAX = 1000  # Begruendung einer Entscheidung, Grund fuers Vorziehen und fuer ein Scheitern
 _BELEGE_MAX = 30  # nicht zurueckgezogene Belege je Vorhaben
 _TAGE_MAX = 2000
+_NACHRICHT_MAX = 2000  # Zeichen je Nachricht im Gespraech
+_NACHRICHTEN_MAX = 40  # Nachrichten der Person je Gespraech
 _PAKET_STAENDE = get_args(PaketStand)
 _ANLAESSE = get_args(Anlass)
 _ENTSCHEIDUNGS_ARTEN = get_args(EntscheidungsArt)
@@ -105,7 +112,7 @@ class Ungueltig(ValueError):
 
 
 class Gesperrt(Exception):
-    """Der Aufruf ist im jetzigen Stand nicht erlaubt. `grund` ist einer aus `GRUENDE`."""
+    """Der Aufruf ist im jetzigen Stand nicht erlaubt. `grund` ist einer aus `GRUENDE` oder `GESPRAECH_GRUENDE`."""
 
     def __init__(self, grund: str) -> None:
         super().__init__(grund)
@@ -178,6 +185,15 @@ class Speicher(Protocol):
                           urheber_id: str, jetzt: datetime) -> Kapazitaet: ...
     def lauf_buchen(self, org: str, lauf: Lauf, jetzt: datetime) -> None: ...
     def lauf_stand(self, org: str, lauf: Lauf, jetzt: datetime) -> int: ...
+    def gespraech_beginnen(self, org: str, mitglied_id: str, jetzt: datetime) -> Gespraech: ...
+    def gespraech(self, org: str, gespraech_id: str) -> Gespraech | None: ...
+    def gespraeche_von(self, org: str, mitglied_id: str) -> list[Gespraech]: ...
+    def nachricht_annehmen(self, org: str, gespraech_id: str, mitglied_id: str, text: str,
+                           jetzt: datetime) -> Gespraech: ...
+    def antwort_speichern(self, org: str, gespraech_id: str, text: str, entwurf: Entwurf,
+                          jetzt: datetime) -> Gespraech: ...
+    def antwort_gescheitert(self, org: str, gespraech_id: str, satz: str, jetzt: datetime) -> Gespraech: ...
+    def gespraech_uebernehmen(self, org: str, gespraech_id: str, mitglied_id: str, jetzt: datetime) -> Projekt: ...
 
 
 @dataclass
@@ -199,6 +215,7 @@ class _Bestand:
     kapazitaeten: dict[tuple[str, str], Kapazitaet] = field(default_factory=dict)  # (Abteilung, Monat)
     ziele: dict[str, Ziel] = field(default_factory=dict)
     schwelle: int = SCHWELLE_VORGABE
+    gespraeche: dict[str, Gespraech] = field(default_factory=dict)
 
 
 def _kennung() -> str:
@@ -268,6 +285,22 @@ def _lauf_schluessel(org: str, lauf: object, jetzt: datetime) -> tuple[str, str,
     if not isinstance(lauf, str) or lauf not in LAEUFE:
         raise Ungueltig(f"Lauf muss einer von {', '.join(LAEUFE)} sein")
     return (org, lauf, tag_utc(jetzt))
+
+
+def _eigenes_gespraech(b: _Bestand, gespraech_id: str, mitglied_id: str) -> Gespraech:
+    """Das Gespraech der Person; fuer jede andere `NichtGefunden`, genau wie eine unbekannte Kennung."""
+    gespraech = _gefunden(b.gespraeche, gespraech_id)
+    if gespraech.mitglied_id != mitglied_id:
+        raise NichtGefunden(gespraech_id)
+    return gespraech
+
+
+def _nachricht_text(wert: object, bezeichnung: str) -> str:
+    """Der Text ohne Rand, wenn er 1 bis 2000 Zeichen hat, sonst `Ungueltig`."""
+    text = wert.strip() if isinstance(wert, str) else ""
+    if not 1 <= len(text) <= _NACHRICHT_MAX:
+        raise Ungueltig(f"{bezeichnung} muss 1 bis {_NACHRICHT_MAX} Zeichen haben")
+    return text
 
 
 class SpeicherImGedaechtnis:
@@ -463,19 +496,45 @@ class SpeicherImGedaechtnis:
             return neu
 
     # --- Eingang: Vorhaben, Angaben, Belege -----------------------------------------------
+    # Die Teile `_..._ohne_schloss` laufen nur unter dem schon gehaltenen Schloss. So kann
+    # `gespraech_uebernehmen` Vorhaben und Belege in einem Zug anlegen; das Schloss ist nicht reentrant.
+    def _vorhaben_anlegen_ohne_schloss(self, b: _Bestand, angaben: Angaben, urheber_id: str,
+                                       jetzt: datetime) -> Projekt:
+        _gefunden(b.mitglieder, urheber_id)
+        _angaben_gueltig(b, angaben)
+        projekt = Projekt(id=_kennung(), name=angaben.name, stand="vorhaben", art=angaben.art,
+                          auftraggeber=angaben.auftraggeber, projektleitung_id=None,
+                          eingereicht_von_id=urheber_id, eingereicht_am=jetzt, termin=angaben.wunschtermin)
+        b.projekte[projekt.id] = projekt
+        b.einreichungen[projekt.id] = Einreichung(projekt_id=projekt.id, angaben=angaben, bestaetigt=False,
+                                                  geaendert_am=jetzt)
+        self._anhaengen(b, projekt.id, urheber_id, jetzt, "vorhaben_angelegt", "", angaben.name)
+        return projekt
+
+    def _beleg_anlegen_ohne_schloss(self, b: _Bestand, projekt_id: str, zu: Sicht, beschreibung: str,
+                                    verweis: str, urheber_id: str, jetzt: datetime) -> Beleg:
+        projekt = _gefunden(b.projekte, projekt_id)
+        _gefunden(b.mitglieder, urheber_id)
+        einreichung = _gefunden(b.einreichungen, projekt_id)
+        if projekt.stand not in _EINGANG_OFFEN:
+            raise Gesperrt("entschieden")
+        grund = beleg_pruefen(zu, beschreibung, verweis)
+        if grund is not None:
+            raise Ungueltig(grund)
+        bisher = _belege_von(b, projekt_id)
+        if sum(x.zurueckgezogen_am is None for x in bisher) >= _BELEGE_MAX:
+            raise Ungueltig(f"Höchstens {_BELEGE_MAX} Belege je Vorhaben")
+        # Belege werden nie geloescht: die Anzahl aller bisherigen ergibt das naechste Kurzzeichen.
+        beleg = Beleg(id=_kennung(), projekt_id=projekt_id, kurz=f"B{len(bisher) + 1}", zu=zu,
+                      beschreibung=beschreibung.strip(), verweis=verweis.strip(), angelegt_am=jetzt)
+        b.belege[beleg.id] = beleg
+        self._zurueck_zum_vorhaben(b, projekt, einreichung, jetzt)
+        self._anhaengen(b, projekt_id, urheber_id, jetzt, "beleg_angelegt", "", f"{beleg.kurz} ({zu})")
+        return beleg
+
     def vorhaben_anlegen(self, org: str, angaben: Angaben, urheber_id: str, jetzt: datetime) -> Projekt:
         with self._schloss:
-            b = self._bestand(org)
-            _gefunden(b.mitglieder, urheber_id)
-            _angaben_gueltig(b, angaben)
-            projekt = Projekt(id=_kennung(), name=angaben.name, stand="vorhaben", art=angaben.art,
-                              auftraggeber=angaben.auftraggeber, projektleitung_id=None,
-                              eingereicht_von_id=urheber_id, eingereicht_am=jetzt, termin=angaben.wunschtermin)
-            b.projekte[projekt.id] = projekt
-            b.einreichungen[projekt.id] = Einreichung(projekt_id=projekt.id, angaben=angaben, bestaetigt=False,
-                                                      geaendert_am=jetzt)
-            self._anhaengen(b, projekt.id, urheber_id, jetzt, "vorhaben_angelegt", "", angaben.name)
-            return projekt
+            return self._vorhaben_anlegen_ohne_schloss(self._bestand(org), angaben, urheber_id, jetzt)
 
     def einreichung_setzen(self, org: str, projekt_id: str, angaben: Angaben,
                            urheber_id: str, jetzt: datetime) -> Einreichung:
@@ -496,25 +555,8 @@ class SpeicherImGedaechtnis:
     def beleg_anlegen(self, org: str, projekt_id: str, zu: Sicht, beschreibung: str, verweis: str,
                       urheber_id: str, jetzt: datetime) -> Beleg:
         with self._schloss:
-            b = self._bestand(org)
-            projekt = _gefunden(b.projekte, projekt_id)
-            _gefunden(b.mitglieder, urheber_id)
-            einreichung = _gefunden(b.einreichungen, projekt_id)
-            if projekt.stand not in _EINGANG_OFFEN:
-                raise Gesperrt("entschieden")
-            grund = beleg_pruefen(zu, beschreibung, verweis)
-            if grund is not None:
-                raise Ungueltig(grund)
-            bisher = _belege_von(b, projekt_id)
-            if sum(x.zurueckgezogen_am is None for x in bisher) >= _BELEGE_MAX:
-                raise Ungueltig(f"Höchstens {_BELEGE_MAX} Belege je Vorhaben")
-            # Belege werden nie geloescht: die Anzahl aller bisherigen ergibt das naechste Kurzzeichen.
-            beleg = Beleg(id=_kennung(), projekt_id=projekt_id, kurz=f"B{len(bisher) + 1}", zu=zu,
-                          beschreibung=beschreibung.strip(), verweis=verweis.strip(), angelegt_am=jetzt)
-            b.belege[beleg.id] = beleg
-            self._zurueck_zum_vorhaben(b, projekt, einreichung, jetzt)
-            self._anhaengen(b, projekt_id, urheber_id, jetzt, "beleg_angelegt", "", f"{beleg.kurz} ({zu})")
-            return beleg
+            return self._beleg_anlegen_ohne_schloss(self._bestand(org), projekt_id, zu, beschreibung, verweis,
+                                                    urheber_id, jetzt)
 
     def beleg_zurueckziehen(self, org: str, beleg_id: str, urheber_id: str, jetzt: datetime) -> Beleg:
         with self._schloss:
@@ -752,6 +794,109 @@ class SpeicherImGedaechtnis:
     def lauf_stand(self, org: str, lauf: Lauf, jetzt: datetime) -> int:
         with self._schloss:
             return self._laeufe.get(_lauf_schluessel(org, lauf, jetzt), 0)
+
+    # --- Gespraech zum Einreichen (gespraech.py), ohne Verlauf bis zum Uebernehmen --------------
+    def gespraech_beginnen(self, org: str, mitglied_id: str, jetzt: datetime) -> Gespraech:
+        with self._schloss:
+            b = self._bestand(org)
+            _gefunden(b.mitglieder, mitglied_id)
+            gespraech = Gespraech(id=_kennung(), mitglied_id=mitglied_id, begonnen_am=jetzt, stand="offen",
+                                  nachrichten=(), entwurf=Entwurf(), vorhaben_id=None, wartet_seit=None)
+            b.gespraeche[gespraech.id] = gespraech
+            return gespraech
+
+    def gespraech(self, org: str, gespraech_id: str) -> Gespraech | None:
+        """Das Gespraech, gleich wessen; ob jemand es sehen darf, prueft der Dienst ueber `mitglied_id`."""
+        with self._schloss:
+            return self._bestand(org).gespraeche.get(gespraech_id)
+
+    def gespraeche_von(self, org: str, mitglied_id: str) -> list[Gespraech]:
+        """Die Gespraeche der Person, das neueste zuerst."""
+        with self._schloss:
+            eigene = [g for g in reversed(self._bestand(org).gespraeche.values()) if g.mitglied_id == mitglied_id]
+            return sorted(eigene, key=lambda g: g.begonnen_am, reverse=True)  # stabil: bei Gleichstand das spaetere
+
+    def nachricht_annehmen(self, org: str, gespraech_id: str, mitglied_id: str, text: str,
+                           jetzt: datetime) -> Gespraech:
+        with self._schloss:
+            b = self._bestand(org)
+            alt = _eigenes_gespraech(b, gespraech_id, mitglied_id)
+            if alt.stand == "uebernommen":
+                raise Gesperrt("uebernommen")
+            # Ein Warten, das laenger als ANTWORT_FRIST liegt, gilt als liegen geblieben und sperrt nicht mehr.
+            if alt.stand == "wartet" and alt.wartet_seit is not None and jetzt - alt.wartet_seit < ANTWORT_FRIST:
+                raise Gesperrt("antwortet_noch")
+            inhalt = _nachricht_text(text, "Nachricht")
+            if sum(n.rolle == "person" for n in alt.nachrichten) >= _NACHRICHTEN_MAX:
+                raise Ungueltig(f"Höchstens {_NACHRICHTEN_MAX} Nachrichten je Gespräch")
+            neu = replace(alt, nachrichten=(*alt.nachrichten, Nachricht("person", inhalt, jetzt)), stand="wartet",
+                          wartet_seit=jetzt)
+            b.gespraeche[gespraech_id] = neu
+            return neu
+
+    def antwort_speichern(self, org: str, gespraech_id: str, text: str, entwurf: Entwurf,
+                          jetzt: datetime) -> Gespraech:
+        """Die Antwort des Agenten und der ergaenzte Entwurf (aus `entwurf_ergaenzen`); danach `offen`."""
+        with self._schloss:
+            b = self._bestand(org)
+            alt = _gefunden(b.gespraeche, gespraech_id)
+            if alt.stand == "uebernommen":
+                raise Gesperrt("uebernommen")
+            inhalt = _nachricht_text(text, "Antwort")
+            if not isinstance(entwurf, Entwurf):
+                raise Ungueltig("Entwurf hat nicht die richtige Form")
+            neu = replace(alt, nachrichten=(*alt.nachrichten, Nachricht("agent", inhalt, jetzt)), entwurf=entwurf,
+                          stand="offen", wartet_seit=None)
+            b.gespraeche[gespraech_id] = neu
+            return neu
+
+    def antwort_gescheitert(self, org: str, gespraech_id: str, satz: str, jetzt: datetime) -> Gespraech:
+        """Der Agent hat keine brauchbare Antwort: ein fester `satz` des Dienstes, nie Text des Modells."""
+        with self._schloss:
+            b = self._bestand(org)
+            alt = _gefunden(b.gespraeche, gespraech_id)
+            if alt.stand == "uebernommen":
+                raise Gesperrt("uebernommen")
+            inhalt = _nachricht_text(satz, "Satz")
+            neu = replace(alt, nachrichten=(*alt.nachrichten, Nachricht("agent", inhalt, jetzt)), stand="offen",
+                          wartet_seit=None)
+            b.gespraeche[gespraech_id] = neu
+            return neu
+
+    def gespraech_uebernehmen(self, org: str, gespraech_id: str, mitglied_id: str, jetzt: datetime) -> Projekt:
+        """Legt aus dem Entwurf das Vorhaben der Person mit allen Belegen an, alles unter einem Schloss.
+
+        Erst wird alles geprueft, dann wird geschrieben: scheitert eine Pruefung, bleibt nichts zurueck.
+        Das Vorhaben steht danach wie eines aus dem Formular im Stand `vorhaben`, unbestaetigt.
+        """
+        with self._schloss:
+            b = self._bestand(org)
+            gespraech = _eigenes_gespraech(b, gespraech_id, mitglied_id)
+            _gefunden(b.mitglieder, mitglied_id)
+            if gespraech.stand == "uebernommen":
+                raise Gesperrt("uebernommen")
+            if gespraech.stand != "offen":
+                raise Gesperrt("antwortet_noch")
+            entwurf = gespraech.entwurf
+            fehlt = entwurf_fehlt(entwurf)
+            if fehlt:
+                raise Unvollstaendig(fehlt)
+            angaben = angaben_aus(entwurf)
+            _angaben_gueltig(b, angaben)
+            for beleg in entwurf.belege:
+                grund = beleg_pruefen(beleg.zu, beleg.beschreibung, beleg.verweis)
+                if grund is not None:
+                    raise Ungueltig(grund)
+            if len(entwurf.belege) > _BELEGE_MAX:
+                raise Ungueltig(f"Höchstens {_BELEGE_MAX} Belege je Vorhaben")
+
+            projekt = self._vorhaben_anlegen_ohne_schloss(b, angaben, mitglied_id, jetzt)
+            for beleg in entwurf.belege:
+                self._beleg_anlegen_ohne_schloss(b, projekt.id, beleg.zu, beleg.beschreibung, beleg.verweis,
+                                                 mitglied_id, jetzt)
+            b.gespraeche[gespraech_id] = replace(gespraech, stand="uebernommen", vorhaben_id=projekt.id)
+            self._anhaengen(b, projekt.id, mitglied_id, jetzt, "aus_gespraech", "", "Aus dem Gespräch übernommen")
+            return b.projekte[projekt.id]  # nach den Belegen, wie es jetzt steht
 
     # --- Nur zum Befuellen, ohne Verlauf --------------------------------------------------
     def abteilung_anlegen(self, org: str, name: str) -> Abteilung:
