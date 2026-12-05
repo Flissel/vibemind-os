@@ -14,8 +14,9 @@ Entscheidung) stehen in dienst_eingang.py, die der Rangfolge (Rangfolge, Kapazit
 in dienst_rang.py; `app_bauen` haengt sie an. Jedes Projekt in Portfolio und Projektsicht traegt
 dazu Rang und Bewertung, gerechnet einmal je Anfrage.
 
-Die zwei Seiten (`/` Portfolio, `/projekt?id=` Projekt) und ihre Dateien kommen aus web/, nur
-aus der festen Liste `SEITEN`; ein Pfad aus der Anfrage wird nie zum Dateipfad.
+Die vier Seiten (`/` Portfolio, `/projekt?id=` Projekt, `/eingang` Eingang, `/rangfolge`
+Rangfolge) und ihre Dateien kommen aus web/, nur aus der festen Liste `SEITEN`; ein Pfad aus der
+Anfrage wird nie zum Dateipfad. Die Helfer aller Seiten stehen in web/gemeinsam.js.
 """
 from __future__ import annotations
 
@@ -77,7 +78,9 @@ GRUND_SATZ: dict[str, str] = {
 
 WEB = Path(__file__).resolve().parent / "web"
 _HTML, _JS, _CSS = "text/html; charset=utf-8", "text/javascript; charset=utf-8", "text/css; charset=utf-8"
-SEITEN = {"portfolio.html": _HTML, "projekt.html": _HTML, "portfolio.js": _JS, "projekt.js": _JS, "stil.css": _CSS}
+SEITEN = {"portfolio.html": _HTML, "projekt.html": _HTML, "portfolio.js": _JS, "projekt.js": _JS, "stil.css": _CSS,
+          "gemeinsam.js": _JS, "eingang.html": _HTML, "eingang.js": _JS, "rangfolge.html": _HTML,
+          "rangfolge.js": _JS}
 _SEITEN_KOEPFE = {
     "Content-Security-Policy": "default-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
     "X-Content-Type-Options": "nosniff",
@@ -418,6 +421,14 @@ def app_bauen(speicher: Speicher, wer: Callable[[Request], Angemeldet],
     @app.get("/projekt")
     def seite_projekt():
         return seite("projekt.html")
+
+    @app.get("/eingang")
+    def seite_eingang():
+        return seite("eingang.html")
+
+    @app.get("/rangfolge")
+    def seite_rangfolge():
+        return seite("rangfolge.html")
 
     @app.get("/web/{datei}")
     def seite_datei(datei: str):

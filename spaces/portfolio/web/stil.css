@@ -38,4 +38,28 @@ dl.angaben { display: grid; gap: 2px 16px; grid-template-columns: max-content 1f
 dl.angaben dt { color: #777; font-size: 13px; }
 dl.angaben dd { margin: 0; }
 section.anteil { border-top: 1px solid var(--rand); margin-top: 24px; }
+/* Navigation, Eingang und Rangfolge */
+nav.navigation { display: flex; font-size: 14px; gap: 16px; margin: 0 0 8px; }
+nav.navigation a[aria-current] { color: inherit; font-weight: 600; text-decoration: none; }
+h4 { font-size: 14px; margin: 12px 0 4px; }
+textarea { border: 1px solid var(--rand); border-radius: 6px; font: inherit; min-width: 320px; padding: 6px 8px; }
+label.breit { flex: 1; }
+dl.angaben dd { white-space: pre-wrap; }
+.rang { font-weight: 600; }
+.marke.warn, button.warn { background: var(--warn); }
+.empfehlung { color: #1e7a3c; font-size: 13px; font-weight: 600; }
+.empfehlung.nein { color: var(--warn); }
+.karte.offen { border-color: var(--akzent); }
+.bewertung-kopf { font-weight: 600; }
+details.sicht { border: 1px solid var(--rand); border-radius: 6px; margin: 6px 0; padding: 4px 10px; }
+details.sicht summary { cursor: pointer; font-weight: 600; }
+td.verweis { font-family: ui-monospace, monospace; font-size: 13px; word-break: break-all; }
+tr.zurueckgezogen td { color: #777; }
+.breite-tabelle { overflow-x: auto; }
+table.auslastung td.zelle { font-size: 13px; min-width: 72px; text-align: right; white-space: nowrap; }
+table.auslastung td.ueberbucht { background: #b3261e14; color: var(--warn); }
+table.auslastung td.ungepflegt { background: #fff6d8; }
+table.auslastung .wort { font-size: 12px; font-weight: 600; }
+table.auslastung input[type=number] { width: 64px; }
+table.auslastung .pflegen { align-items: flex-end; display: flex; flex-direction: column; gap: 2px; margin-top: 4px; }
 [hidden] { display: none !important; }
