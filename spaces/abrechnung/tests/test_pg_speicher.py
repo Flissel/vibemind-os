@@ -7,6 +7,7 @@ einer Schranke, jeder hat eine Frist, und jeder Pool wird in jedem Fall geschlos
 """
 from __future__ import annotations
 
+import dataclasses
 import re
 import threading
 import time
@@ -19,9 +20,18 @@ import psycopg
 import pytest
 
 from spaces.abrechnung import pg_speicher
-from spaces.abrechnung.modell import Angebot, Fassung, PaketZeile, Position, Urheber
+from spaces.abrechnung.modell import Angebot, Fassung, Kunde, PaketZeile, Position, Urheber
 from spaces.abrechnung.pg_speicher import PgSpeicher
-from spaces.abrechnung.speicher import Eintrag, Gesperrt, NichtGefunden, Ungueltig, Verboten, ZeilenEingabe
+from spaces.abrechnung.speicher import (
+    GESTOERT,
+    Eintrag,
+    Gesperrt,
+    Gestoert,
+    NichtGefunden,
+    Ungueltig,
+    Verboten,
+    ZeilenEingabe,
+)
 from spaces.abrechnung.tests import pg
 from spaces.abrechnung.tests.hilfen import pool_fuer
 from spaces.abrechnung.tests.pg import datenbank, vorlage  # noqa: F401  (Fixtures)
@@ -323,3 +333,79 @@ def test_fremde_kennung_in_falscher_form(s: PgSpeicher, form: Callable[[str], ob
         with pytest.raises(NichtGefunden):
             aufruf()
     assert [x.id for x in s.angebote("o1")] == [a.id] and s.angebot("o1", a.id) == a
+
+
+# --- Gestoert: kein Fehler der Datenbank geht roh hinaus ----------------------------------------
+
+def gestoert(aufgabe: Callable[[], Any]) -> Gestoert:
+    """`aufgabe` scheitert mit `Gestoert`: fester Text, keine Ursache, kein Text der Datenbank."""
+    with pytest.raises(Gestoert) as info:
+        aufgabe()
+    fehler = info.value
+    assert fehler.args == (GESTOERT,) and str(fehler) == GESTOERT
+    assert fehler.__cause__ is None and fehler.__suppress_context__
+    return fehler
+
+
+def test_geschlossener_pool_ist_gestoert(datenbank: tuple[pg.Dsn, pg.Dsn]):  # noqa: F811
+    with pool_fuer(datenbank[1]) as pool:
+        s = PgSpeicher(pool)
+        einrichten(s, "o1")
+        pool.close()
+        gestoert(lambda: s.kunden("o1"))
+        gestoert(lambda: s.kunde_anlegen("o1", "Muster AG", "", "", "", M, T))
+
+
+def test_andere_verletzte_eindeutigkeit_ist_gestoert(s: PgSpeicher, monkeypatch: pytest.MonkeyPatch):
+    """Zweimal dieselbe Kennung: die Datenbank faengt es am Primaerschluessel, nicht der Kern."""
+    k = Kunde(uuid.uuid4().hex, "Muster AG", "", "", "", 1)
+    monkeypatch.setattr(pg_speicher, "neuer_kunde",
+                        lambda *_: (k, Eintrag("kunde_angelegt", k.id, "", k.rechnungsname)))
+    s.kunde_anlegen("o1", "Muster AG", "", "", "", M, T)
+    gestoert(lambda: s.kunde_anlegen("o1", "Muster AG", "", "", "", M, T))
+    assert s.kunden("o1") == [k] and len(s.verlauf("o1", ALLE)) == 1
+
+
+def test_verletzte_pruefung_der_datenbank_ist_gestoert(s: PgSpeicher, monkeypatch: pytest.MonkeyPatch):
+    k = Kunde(uuid.uuid4().hex, "Muster AG", "", "", "", 0)        # version >= 1 prueft die Datenbank
+    monkeypatch.setattr(pg_speicher, "neuer_kunde",
+                        lambda *_: (k, Eintrag("kunde_angelegt", k.id, "", k.rechnungsname)))
+    gestoert(lambda: s.kunde_anlegen("o1", "Muster AG", "", "", "", M, T))
+    assert s.kunden("o1") == [] and s.verlauf("o1", ALLE) == []
+
+
+def test_meldung_der_sperre_ist_gestoert(s: PgSpeicher, monkeypatch: pytest.MonkeyPatch):
+    """Die Sperre (Trigger) haelt ein gesendetes Angebot fest; ihre Meldung geht nicht hinaus."""
+    a = senden(s, "o1", entwurf(s, "o1", einrichten(s, "o1")))
+    monkeypatch.setattr(pg_speicher, "verworfenes_angebot",
+                        lambda x: (dataclasses.replace(x, stand="verworfen"),
+                                   Eintrag("angebot_verworfen", x.id, "gesendet", "verworfen")))
+    gestoert(lambda: s.angebot_verwerfen("o1", a.id, M, T))
+    assert s.angebot("o1", a.id) == a
+
+
+# --- Preisliste in einem Bild ---------------------------------------------------------------------
+
+def test_neue_fassung_zwischen_den_anfragen_bleibt_ungesehen(datenbank: tuple[pg.Dsn, pg.Dsn],  # noqa: F811
+                                                              monkeypatch: pytest.MonkeyPatch):
+    """Eine zweite Verbindung legt eine heute geltende Fassung an, genau zwischen den beiden
+    Anfragen, mit denen `paket_anlegen` die Preisliste liest. Das Paket sieht die alte Fassung ganz
+    oder die neue ganz, nie die neue ohne ihre Positionen."""
+    with pool_fuer(datenbank[1]) as pool, pool_fuer(datenbank[1]) as anderer_pool:
+        s, anderer = PgSpeicher(pool), PgSpeicher(anderer_pool)
+        s.fassung_anlegen("o1", date(2026, 1, 1), [BERATUNG], M, T)
+        echt = pg_speicher._alle
+        dazwischen: list[str] = []
+
+        def alle(conn: psycopg.Connection, satz: str, werte: Any) -> list[dict[str, Any]]:
+            reihen = echt(conn, satz, werte)  # type: ignore[arg-type]
+            if not dazwischen and ("abrechnung.position" in satz or "from abrechnung.fassung" in satz):
+                dazwischen.append(satz)          # nur einmal, auch nicht in der Fassung des anderen
+                anderer.fassung_anlegen("o1", date(2026, 12, 5), [BERATUNG], M, T)
+            return reihen
+
+        monkeypatch.setattr(pg_speicher, "_alle", alle)
+        p = s.paket_anlegen("o1", "Paket", [PaketZeile("beratung", 100)], M, T)
+        monkeypatch.undo()
+        assert len(dazwischen) == 1 and [x.id for x in s.pakete("o1")] == [p.id]
+        assert [len(f.positionen) for f in s.fassungen("o1")] == [1, 1]

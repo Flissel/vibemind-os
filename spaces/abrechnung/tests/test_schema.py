@@ -8,6 +8,7 @@ from __future__ import annotations
 import ast
 import inspect
 import re
+import textwrap
 from pathlib import Path
 from typing import get_args
 
@@ -207,6 +208,18 @@ def sql_saetze() -> list[str]:
     """Alle SQL-Texte in pg_speicher.py; nebeneinander stehende Zeichenketten sind schon eins."""
     return [k.value for k in ast.walk(ast.parse(PG_QUELLE)) if isinstance(k, ast.Constant)
             and isinstance(k.value, str) and re.match(r"(select|insert|update|delete|set) ", k.value)]
+
+
+def test_preisliste_erst_fassungen_dann_positionen():
+    """In einer schreibenden Transaktion (READ COMMITTED) kann zwischen zwei Anfragen eine neue
+    Fassung festgeschrieben werden. Kommen die Fassungen zuerst, fehlt sie ganz; kaemen die
+    Positionen zuerst, stuende sie ohne Positionen da."""
+    quelle = textwrap.dedent(inspect.getsource(pg_speicher.PgSpeicher._fassungen))
+    saetze = sorted((k for k in ast.walk(ast.parse(quelle)) if isinstance(k, ast.Constant)
+                     and isinstance(k.value, str) and k.value.startswith("select ")),
+                    key=lambda k: (k.lineno, k.col_offset))
+    tabellen = [re.findall(r"from abrechnung\.(\w+)", k.value)[0] for k in saetze]
+    assert tabellen == ["fassung", "position"]
 
 
 def test_sql_nennt_nur_bekannte_tabellen_und_spalten():

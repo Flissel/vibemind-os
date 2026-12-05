@@ -14,7 +14,8 @@ _ZONE = ZoneInfo(GESCHAEFTSZONE)
 
 def geschaeftstag(jetzt: datetime) -> date:
     """Der Tag in deutscher Zeit, an dem `jetzt` liegt. Tag, Jahr der Nummer, Gueltigkeit und
-    Ablauf rechnen damit; Zeitpunkte selbst bleiben, wie sie sind. Ohne Zeitzone `ValueError`."""
+    Ablauf rechnen damit; die Zeitpunkte selbst halten die Speicher in UTC. Ohne Zeitzone
+    `ValueError`."""
     if jetzt.tzinfo is None or jetzt.utcoffset() is None:
         raise ValueError("Der Zeitpunkt braucht eine Zeitzone.")
     return jetzt.astimezone(_ZONE).date()

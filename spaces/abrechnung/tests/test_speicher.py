@@ -9,6 +9,7 @@ import re
 from collections.abc import Iterator
 from datetime import date, datetime, timedelta, timezone
 from types import SimpleNamespace
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -611,3 +612,103 @@ def test_absagegrund_den_postgres_nicht_halten_kann_ist_ungueltig(w, zeichen):
     with pytest.raises(Ungueltig, match="unzulässiges Zeichen"):
         w.s.angebot_entscheiden("o1", a.id, "abgelehnt", zeichen, M, T)
     assert w.s.angebot("o1", a.id) == a
+
+
+# --- Zeitpunkte in UTC, Fehler des Aufrufers ---------------------------------------------------
+
+BERLIN = ZoneInfo("Europe/Berlin")
+
+
+def _utc_genau(zeit: datetime | None) -> tuple[datetime | None, timedelta | None]:
+    """Zeitpunkt und Abstand zu UTC: `==` allein vergleicht nur den Zeitpunkt, nicht die Zone."""
+    return zeit, None if zeit is None else zeit.utcoffset()
+
+
+def test_jetzt_in_deutscher_zeit_kommt_in_utc_zurueck(w):
+    """Ein `jetzt` in Europe/Berlin: das Schreiben gibt UTC zurueck, gleich dem spaeter Gelesenen."""
+    jetzt = T.astimezone(BERLIN).replace(microsecond=654321)
+    assert jetzt.utcoffset() == timedelta(hours=1)
+    f = w.s.fassung_anlegen("o1", date(2027, 1, 1), [Position("beratung", "Beratung", "stunde", 1, "")], M, jetzt)
+    a = w.s.angebot_speichern("o1", None, None, w.kunde.id, [E("beratung", 100)], 30, M, jetzt)
+    g = w.s.angebot_senden("o1", a.id, a.version, kv(w.s, "o1", a), M, jetzt)
+    e = w.s.angebot_entscheiden("o1", a.id, "angenommen", "", M, jetzt)
+    w.s.kunde_aendern("o1", w.kunde.id, "Beispiel AG", "", "", M, jetzt)
+    v = w.s.angebot_speichern("o1", None, None, w.kunde.id, [E("beratung", 100)], 30, M, jetzt)
+    w.s.angebot_verwerfen("o1", v.id, M, jetzt)
+    w.s.kunde_anlegen("o1", "Muster AG", "", "", "", M, jetzt)
+    gelesen = w.s.angebot("o1", a.id)
+    assert gelesen is not None
+    geschrieben = [f.angelegt_am, a.angelegt_am, g.angelegt_am, g.gesendet_am, e.entschieden_am]
+    spaeter = [w.s.fassungen("o1")[-1].angelegt_am, gelesen.angelegt_am, gelesen.angelegt_am, gelesen.gesendet_am,
+               gelesen.entschieden_am]
+    assert [_utc_genau(z) for z in geschrieben] == [_utc_genau(z) for z in spaeter] == [(jetzt, timedelta(0))] * 5
+    verlauf = w.s.verlauf("o1", 8)
+    assert [_utc_genau(x.zeit) for x in verlauf] == [(jetzt, timedelta(0))] * 8
+    assert g.nummer == "AN-2026-0001"       # Tag und Jahr rechnen weiter in deutscher Zeit
+
+
+def _schreibende(org: str, u: Urheber, t: datetime) -> list:
+    """Jede schreibende Methode einmal, mit `org`, Urheber `u` und `jetzt` `t`. Jede faende ohne den
+    Fehler des Aufrufers etwas zu schreiben."""
+    return [
+        pytest.param(lambda s, c: s.fassung_anlegen(org, date(2027, 1, 1), [Position("beratung", "B", "stunde", 1, "")],
+                                                    u, t), id="fassung_anlegen"),
+        pytest.param(lambda s, c: s.paket_anlegen(org, "Paket", [PaketZeile("beratung", 100)], u, t),
+                     id="paket_anlegen"),
+        pytest.param(lambda s, c: s.kunde_anlegen(org, "Muster AG", "", "", "", u, t), id="kunde_anlegen"),
+        pytest.param(lambda s, c: s.kunde_aendern(org, c.kunde.id, "Muster AG", "", "", u, t), id="kunde_aendern"),
+        pytest.param(lambda s, c: s.angebot_speichern(org, None, None, c.kunde.id, [E("beratung", 100)], 30, u, t),
+                     id="angebot_anlegen"),
+        pytest.param(lambda s, c: s.angebot_speichern(org, c.entwurf.id, 1, c.kunde.id, [E("beratung", 300)], 30, u,
+                                                      t), id="angebot_aendern"),
+        pytest.param(lambda s, c: s.angebot_senden(org, c.entwurf.id, 1, 1, u, t), id="angebot_senden"),
+        pytest.param(lambda s, c: s.angebot_entscheiden(org, c.gesendet.id, "angenommen", "", u, t),
+                     id="angebot_entscheiden"),
+        pytest.param(lambda s, c: s.angebot_verwerfen(org, c.entwurf.id, u, t), id="angebot_verwerfen"),
+    ]
+
+
+def _stand(s: Speicher, org: str) -> tuple[object, ...]:
+    return (s.fassungen(org), s.pakete(org), s.kunden(org), s.angebote(org), s.verlauf(org, ALLE))
+
+
+def _fehler_des_aufrufers(w: SimpleNamespace, aufruf, text: str) -> None:
+    """`aufruf` scheitert mit einem `ValueError` (nicht `Ungueltig`), und in "o1" steht nichts Neues."""
+    c = SimpleNamespace(kunde=w.kunde, entwurf=w.s.angebot_speichern("o1", None, None, w.kunde.id,
+                                                                     [E("beratung", 200)], 30, M, T),
+                        gesendet=gesendetes(w))
+    vorher = _stand(w.s, "o1")
+    with pytest.raises(ValueError, match=text) as info:
+        aufruf(w.s, c)
+    assert type(info.value) is ValueError
+    assert _stand(w.s, "o1") == vorher
+
+
+@pytest.mark.parametrize("aufruf", _schreibende("o1", M, T.replace(tzinfo=None)))
+def test_jetzt_ohne_zone_scheitert_in_jeder_schreibenden_methode(w, aufruf):
+    _fehler_des_aufrufers(w, aufruf, "Zeitzone")
+
+
+@pytest.mark.parametrize("aufruf", [
+    *_schreibende("o1\x00", M, T),
+    *_schreibende("o1\udc80", M, T),
+    *_schreibende("o1", Urheber("Fen\x00ja", "mensch"), T),
+    *_schreibende("o1", Urheber("Fenja", "mensch", "k\x00"), T),
+    *_schreibende("o1", Urheber("Fenja", "chef"), T),       # type: ignore[arg-type]
+])
+def test_organisation_und_urheber_pruefen_beide_speicher_gleich(w, aufruf):
+    """Organisation und Urheber setzt der Dienst aus der Anmeldung: ein Fehler darin ist ein Fehler
+    des Aufrufers (`ValueError`), keine Eingabe eines Menschen (`Ungueltig`)."""
+    _fehler_des_aufrufers(w, aufruf, "Organisation|Urheber")
+
+
+@pytest.mark.parametrize("lesen", [
+    lambda s, org: s.fassungen(org), lambda s, org: s.pakete(org), lambda s, org: s.kunden(org),
+    lambda s, org: s.kunde(org, "0" * 32), lambda s, org: s.angebote(org), lambda s, org: s.angebot(org, "0" * 32),
+    lambda s, org: s.verlauf(org, 1),
+])
+@pytest.mark.parametrize("org", ["o1\x00", "o1\udc80", 1])
+def test_lesen_mit_unzulaessiger_organisation(speicher, lesen, org):
+    with pytest.raises(ValueError, match="Organisation") as info:
+        lesen(speicher, org)
+    assert type(info.value) is ValueError

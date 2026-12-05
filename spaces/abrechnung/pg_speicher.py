@@ -7,14 +7,20 @@ Transaktion. Wer liest und danach schreibt, sperrt zuerst: das Angebot mit FOR U
 seine Zeilen angefasst werden; den Kunden beim Aendern (FOR NO KEY UPDATE, so wartet ein neues
 Angebot fuer ihn nicht) und beim Senden geteilt (FOR SHARE, damit seine Version bis zum Ende
 gilt). Neue Fassungen einer Organisation entstehen nacheinander (eine Sperre je Organisation),
-damit jede nach allen vorhandenen gilt. Was mehrere Anweisungen liest, liest in REPEATABLE READ,
-damit Angebot und Zeilen zusammenpassen. Ein UPDATE, das nichts aendert, wird nie geschickt.
+damit jede nach allen vorhandenen gilt. Was nur liest und dafuer mehrere Anweisungen braucht,
+liest in REPEATABLE READ, damit Angebot und Zeilen zusammenpassen. Schreibende Transaktionen
+laufen in READ COMMITTED: Dort haelt die Sperre ein Angebot mit seinen Zeilen zusammen, und die
+Preisliste wird erst als Fassungen, dann als deren Positionen gelesen. Eine Fassung entsteht mit
+ihren Positionen in einer Transaktion und aendert sich nie, darum hat jede gelesene Fassung alle
+ihre Positionen. Ein UPDATE, das nichts aendert, wird nie geschickt.
 
 Kennungen haelt die Datenbank als uuid; nach aussen sind es 32 Hex-Zeichen ohne Striche. Eine
 Kennung in anderer Form ist unbekannt, wie im Speicher im Gedaechtnis. Zeitpunkte kommen in UTC
-zurueck, auf die Mikrosekunde. Eine Verklemmung, ein Serialisierungsfehler oder eine abgelaufene
-Wartezeit auf eine Sperre wird zu `Gesperrt` (BELEGT), eine verletzte Eindeutigkeit zum Fehler des
-Kerns mit seinem Text. Kein Text der Datenbank geht dabei nach aussen.
+zurueck, auf die Mikrosekunde. Organisation, Urheber und `jetzt` prueft `aufruf_pruefen` aus
+speicher.py vor der ersten Anweisung. Eine Verklemmung, ein Serialisierungsfehler oder eine
+abgelaufene Wartezeit auf eine Sperre wird zu `Gesperrt` (BELEGT), eine verletzte Eindeutigkeit,
+die der Kern schon kennt, zu seinem Fehler mit seinem Text. Jeder andere Fehler der Datenbank oder
+des Pools wird zu `Gestoert` mit festem Text. Kein Text der Datenbank geht dabei nach aussen.
 """
 from __future__ import annotations
 
@@ -43,11 +49,14 @@ from spaces.abrechnung.modell import (
 )
 from spaces.abrechnung.speicher import (
     FASSUNG_ZU_FRUEH,
+    GESTOERT,
     SCHLUESSEL_DOPPELT,
     Eintrag,
     Gesperrt,
+    Gestoert,
     Ungueltig,
     ZeilenEingabe,
+    aufruf_pruefen,
     entschiedenes_angebot,
     geaenderter_kunde,
     gesendetes_angebot,
@@ -55,6 +64,7 @@ from spaces.abrechnung.speicher import (
     neue_fassung,
     neuer_kunde,
     neues_paket,
+    organisation_pruefen,
     verlauf_grenze,
     verworfenes_angebot,
 )
@@ -153,22 +163,30 @@ class PgSpeicher:
     @contextmanager
     def _verbindung(self) -> Iterator[psycopg.Connection]:
         """Eine Verbindung aus dem Pool fuer genau eine Transaktion: Commit am Ende, Rollback bei
-        jedem Fehler. Fehler der Datenbank, die der Kern kennt, kommen als seine Fehler heraus."""
+        jedem Fehler. Fehler der Datenbank, die der Kern kennt, kommen als seine Fehler heraus,
+        jeder andere Fehler der Datenbank oder des Pools als `Gestoert`; immer ohne Ursache."""
         try:
             with self._pool.connection() as conn:
                 yield conn
         except errors.UniqueViolation as fehler:
             text = _EINDEUTIG.get(fehler.diag.constraint_name or "")
             if text is None:
-                raise
+                raise Gestoert(GESTOERT) from None
             raise Ungueltig(text) from None
         except (errors.DeadlockDetected, errors.SerializationFailure, errors.LockNotAvailable):
             raise Gesperrt(BELEGT) from None
+        except psycopg.Error:           # auch PoolTimeout und PoolClosed, beide psycopg.OperationalError
+            raise Gestoert(GESTOERT) from None
 
     # --- lesen, innerhalb einer offenen Transaktion -----------------------------------------
 
     @staticmethod
     def _fassungen(conn: psycopg.Connection, org: str) -> list[Fassung]:
+        """Erst die Fassungen, dann ihre Positionen. Auch in READ COMMITTED passt das zusammen: Eine
+        Fassung, die zwischen beiden Anfragen festgeschrieben wird, fehlt in der ersten und bleibt
+        draussen; jede aus der ersten hat in der zweiten alle Positionen."""
+        fassungen = _alle(conn, "select id, gueltig_ab, angelegt_am from abrechnung.fassung where org = %s"
+                                " order by gueltig_ab", (org,))
         positionen: dict[uuid.UUID, list[Position]] = {}
         for r in _alle(conn, "select fassung_id, schluessel, name, einheit, preis_cent, text from abrechnung.position"
                              " where fassung_id in (select id from abrechnung.fassung where org = %s)"
@@ -176,8 +194,7 @@ class PgSpeicher:
             positionen.setdefault(r["fassung_id"], []).append(
                 Position(r["schluessel"], r["name"], r["einheit"], r["preis_cent"], r["text"]))
         return [Fassung(r["id"].hex, r["gueltig_ab"], tuple(positionen.get(r["id"], ())), _utc(r["angelegt_am"]))
-                for r in _alle(conn, "select id, gueltig_ab, angelegt_am from abrechnung.fassung where org = %s"
-                                     " order by gueltig_ab", (org,))]
+                for r in fassungen]
 
     @staticmethod
     def _angebot_lesen(conn: psycopg.Connection, org: str, kennung: uuid.UUID, sperren: bool) -> Angebot | None:
@@ -233,11 +250,13 @@ class PgSpeicher:
     # --- lesen ------------------------------------------------------------------------------
 
     def fassungen(self, org: str) -> list[Fassung]:
+        organisation_pruefen(org)
         with self._verbindung() as conn:
             _nur_lesen(conn)
             return self._fassungen(conn, org)
 
     def pakete(self, org: str) -> list[Paket]:
+        organisation_pruefen(org)
         with self._verbindung() as conn:
             _nur_lesen(conn)
             zeilen: dict[uuid.UUID, list[PaketZeile]] = {}
@@ -250,6 +269,7 @@ class PgSpeicher:
         return sorted(pakete, key=lambda p: p.name.casefold())
 
     def kunden(self, org: str) -> list[Kunde]:
+        organisation_pruefen(org)
         with self._verbindung() as conn:
             kunden = [_kunde(r) for r in _alle(
                 conn, "select id, rechnungsname, anschrift, mail, kontakt_ref, version from abrechnung.kunde"
@@ -257,6 +277,7 @@ class PgSpeicher:
         return sorted(kunden, key=lambda k: k.rechnungsname.casefold())
 
     def kunde(self, org: str, kunde_id: str) -> Kunde | None:
+        organisation_pruefen(org)
         kennung = _kennung(kunde_id)
         if kennung is None:
             return None
@@ -265,6 +286,7 @@ class PgSpeicher:
 
     def angebote(self, org: str) -> list[Angebot]:
         """Neuestes zuerst; bei gleicher Zeit das zuletzt angelegte zuerst."""
+        organisation_pruefen(org)
         with self._verbindung() as conn:
             _nur_lesen(conn)
             zeilen: dict[uuid.UUID, list[Zeile]] = {}
@@ -280,6 +302,7 @@ class PgSpeicher:
                       " where org = %s order by angelegt_am desc, folge desc", (org,))]
 
     def angebot(self, org: str, angebot_id: str) -> Angebot | None:
+        organisation_pruefen(org)
         kennung = _kennung(angebot_id)
         if kennung is None:
             return None
@@ -289,6 +312,7 @@ class PgSpeicher:
 
     def verlauf(self, org: str, hoechstens: int) -> list[VerlaufsEintrag]:
         """Zuletzt angehaengt zuerst (nach `folge`), unabhaengig von der Zeit."""
+        organisation_pruefen(org)
         anzahl = verlauf_grenze(hoechstens)
         with self._verbindung() as conn:
             reihen = _alle(conn, "select id, zeit, urheber_name, urheber_art, urheber_kennung, art, bezug, alt, neu"
@@ -301,6 +325,7 @@ class PgSpeicher:
 
     def fassung_anlegen(self, org: str, gueltig_ab: date, positionen: Sequence[Position], urheber: Urheber,
                         jetzt: datetime) -> Fassung:
+        jetzt = aufruf_pruefen(org, urheber, jetzt)
         with self._verbindung() as conn:
             # Neue Fassungen einer Organisation nacheinander: Sonst saehen zwei zugleich einander nicht.
             conn.execute("select pg_advisory_xact_lock(hashtext('abrechnung.fassung'), hashtext(%s))", (org,))
@@ -319,6 +344,7 @@ class PgSpeicher:
 
     def paket_anlegen(self, org: str, name: str, zeilen: Sequence[PaketZeile], urheber: Urheber,
                       jetzt: datetime) -> Paket:
+        jetzt = aufruf_pruefen(org, urheber, jetzt)
         with self._verbindung() as conn:
             p, e = neues_paket(self._fassungen(conn, org), name, zeilen, jetzt)
             kennung = uuid.UUID(hex=p.id)
@@ -334,6 +360,7 @@ class PgSpeicher:
 
     def kunde_anlegen(self, org: str, rechnungsname: str, anschrift: str, mail: str, kontakt_ref: str,
                       urheber: Urheber, jetzt: datetime) -> Kunde:
+        jetzt = aufruf_pruefen(org, urheber, jetzt)
         k, e = neuer_kunde(rechnungsname, anschrift, mail, kontakt_ref)
         with self._verbindung() as conn:
             conn.execute("insert into abrechnung.kunde (id, org, rechnungsname, anschrift, mail, kontakt_ref, version)"
@@ -344,6 +371,7 @@ class PgSpeicher:
 
     def kunde_aendern(self, org: str, kunde_id: str, rechnungsname: str, anschrift: str, mail: str,
                       urheber: Urheber, jetzt: datetime) -> Kunde:
+        jetzt = aufruf_pruefen(org, urheber, jetzt)
         kennung = _kennung(kunde_id)
         with self._verbindung() as conn:
             alt = None if kennung is None else self._kunde_lesen(conn, org, kennung, "aendern")
@@ -361,6 +389,7 @@ class PgSpeicher:
                           jetzt: datetime) -> Angebot:
         """Legt mit `angebot_id=None` und `version=None` einen Entwurf an; sonst aendert es den
         Entwurf in der `version`, die der Aufrufer gesehen hat."""
+        jetzt = aufruf_pruefen(org, urheber, jetzt)
         kennung = None if angebot_id is None else _kennung(angebot_id)
         kunde = _kennung(kunde_id)
         with self._verbindung() as conn:
@@ -394,6 +423,7 @@ class PgSpeicher:
         der `kunde_version`, die er gesehen hat. Ein schon gesendetes Angebot kommt unveraendert
         zurueck, gleich welche Versionen. Die Nummer zaehlt `zaehler` in derselben Transaktion; die
         Zeile des Zaehlers bleibt bis zum Ende gesperrt, darum senden zwei nacheinander."""
+        jetzt = aufruf_pruefen(org, urheber, jetzt)
         kennung = _kennung(angebot_id)
         gezaehlt: list[tuple[int, int]] = []
         with self._verbindung() as conn:
@@ -423,6 +453,7 @@ class PgSpeicher:
 
     def angebot_entscheiden(self, org: str, angebot_id: str, stand: Literal["angenommen", "abgelehnt"], grund: str,
                             urheber: Urheber, jetzt: datetime) -> Angebot:
+        jetzt = aufruf_pruefen(org, urheber, jetzt)
         kennung = _kennung(angebot_id)
         with self._verbindung() as conn:
             a = None if kennung is None else self._angebot_lesen(conn, org, kennung, sperren=True)
@@ -435,6 +466,7 @@ class PgSpeicher:
             return d
 
     def angebot_verwerfen(self, org: str, angebot_id: str, urheber: Urheber, jetzt: datetime) -> Angebot:
+        jetzt = aufruf_pruefen(org, urheber, jetzt)
         kennung = _kennung(angebot_id)
         with self._verbindung() as conn:
             a = None if kennung is None else self._angebot_lesen(conn, org, kennung, sperren=True)

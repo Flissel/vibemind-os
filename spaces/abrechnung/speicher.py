@@ -6,7 +6,8 @@ Parameter, eine Kennung aus einer anderen Organisation verhaelt sich wie eine un
 Geprueft wird vor jeder Aenderung: ein Aufruf, der scheitert, laesst Speicher und Verlauf so,
 wie sie waren. Eine Fassung und ein festgeschriebenes Angebot werden nie veraendert, der
 Verlauf wird nur angehaengt, und es gibt keinen Aufruf, der etwas loescht. Welcher Tag gilt
-(geltende Fassung, Jahr der Nummer, Gueltigkeit), rechnet `geschaeftstag` in deutscher Zeit.
+(geltende Fassung, Jahr der Nummer, Gueltigkeit), rechnet `geschaeftstag` in deutscher Zeit;
+Zeitpunkte selbst halten und liefern beide Speicher in UTC.
 
 Die Pruefungen und ihre Reihenfolge stehen in den Schritten ohne Zustand (`neue_fassung` bis
 `verworfenes_angebot`). Beide Speicher, `SpeicherImGedaechtnis` hier und `PgSpeicher` in
@@ -18,7 +19,7 @@ import dataclasses
 import threading
 import uuid
 from dataclasses import dataclass, field
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from typing import Callable, Literal, Protocol, Sequence, get_args
 
 from spaces.abrechnung.geld import euro, summe
@@ -26,6 +27,7 @@ from spaces.abrechnung.modell import (
     Angebot,
     Einheit,
     Fassung,
+    HandelndeArt,
     Kunde,
     Paket,
     PaketZeile,
@@ -54,6 +56,7 @@ _EINHEITEN = frozenset(get_args(Einheit))
 _ENTSCHEIDUNGEN = ("angenommen", "abgelehnt")
 FESTGESCHRIEBEN = ("gesendet", "angenommen", "abgelehnt")      # gesendet, auch schon entschieden
 ANGEBOT_FEHLT = "Angebot nicht gefunden."
+GESTOERT = "Die Abrechnung ist gerade gestört. Bitte später noch einmal versuchen."
 KUNDE_FEHLT = "Kunde nicht gefunden."
 FASSUNG_ZU_FRUEH = "Eine neue Fassung muss nach allen vorhandenen gelten."
 SCHLUESSEL_DOPPELT = "Jeder Schlüssel darf nur einmal vorkommen."
@@ -78,6 +81,11 @@ class Gesperrt(ValueError):
 
 class Verboten(PermissionError):
     """Wer handelt, darf diesen Stand nicht aendern."""
+
+
+class Gestoert(RuntimeError):
+    """Die Ablage ist gestoert (Datenbank, Verbindung, Pool). Traegt immer den festen Text
+    `GESTOERT` und keine Ursache; was die Datenbank meldete, geht nicht hinaus."""
 
 
 @dataclass(frozen=True)
@@ -118,6 +126,13 @@ class Speicher(Protocol):
 
     Texte mit einem NUL-Zeichen oder einem halben Ersatzzeichen (Surrogat) sind `Ungueltig`:
     Postgres kann sie nicht halten, und beide Speicher sollen dasselbe annehmen.
+
+    Organisation, Urheber und `jetzt` setzt der Dienst, nicht ein Mensch. Ist einer davon falsch
+    (Organisation oder Name und Kennung des Urhebers kein haltbarer Text, unbekannte Art, `jetzt`
+    ohne Zeitzone), scheitert der Aufruf mit `ValueError`, zuerst und bevor etwas geschrieben
+    wird. Jeder Zeitpunkt wird am Eingang auf UTC gebracht; was ein Schreiben zurueckgibt, was
+    spaeter gelesen wird und der Verlauf tragen ihn in UTC. Faellt die Ablage selbst aus, kommt
+    `Gestoert` mit festem Text.
 
     `angelegt_von` am Angebot ist `Urheber(name, art)` ohne Kennung, auch wenn der Anlegende eine
     traegt; die Kennung steht nur im Verlauf. `verlauf` liefert hoechstens `hoechstens` Eintraege
@@ -176,6 +191,26 @@ def _haltbar(text: str) -> bool:
     except UnicodeEncodeError:
         return False
     return "\x00" not in text
+
+
+def organisation_pruefen(org: object) -> str:
+    """Die Organisation, ein haltbarer Text; sonst `ValueError` (ein Fehler des Aufrufers)."""
+    if not isinstance(org, str) or not _haltbar(org):
+        raise ValueError("Die Organisation muss ein Text ohne unzulässige Zeichen sein.")
+    return org
+
+
+def aufruf_pruefen(org: object, urheber: object, jetzt: object) -> datetime:
+    """Prueft, was der Dienst jedem Schreiben mitgibt, und gibt `jetzt` in UTC zurueck. Jeder
+    Fehler darin ist einer des Aufrufers: `ValueError`, nicht `Ungueltig`."""
+    organisation_pruefen(org)
+    if (not isinstance(urheber, Urheber) or not isinstance(urheber.name, str) or not _haltbar(urheber.name)
+            or not isinstance(urheber.kennung, str) or not _haltbar(urheber.kennung)
+            or urheber.art not in get_args(HandelndeArt)):
+        raise ValueError("Der Urheber braucht Name und Kennung ohne unzulässige Zeichen und eine bekannte Art.")
+    if not isinstance(jetzt, datetime) or jetzt.tzinfo is None or jetzt.utcoffset() is None:
+        raise ValueError("Der Zeitpunkt braucht eine Zeitzone.")
+    return jetzt.astimezone(timezone.utc)
 
 
 def _name(wert: object, feld: str = "Name") -> str:
@@ -468,33 +503,40 @@ class SpeicherImGedaechtnis:
         return self._orgs.get(org) or _Daten()
 
     def fassungen(self, org: str) -> list[Fassung]:
+        organisation_pruefen(org)
         with self._schloss:
             return sorted(self._lesen(org).fassungen, key=lambda f: f.gueltig_ab)
 
     def pakete(self, org: str) -> list[Paket]:
+        organisation_pruefen(org)
         with self._schloss:
             return sorted(self._lesen(org).pakete, key=lambda p: p.name.casefold())
 
     def kunden(self, org: str) -> list[Kunde]:
+        organisation_pruefen(org)
         with self._schloss:
             return sorted(self._lesen(org).kunden.values(), key=lambda k: k.rechnungsname.casefold())
 
     def kunde(self, org: str, kunde_id: str) -> Kunde | None:
+        organisation_pruefen(org)
         with self._schloss:
             return self._lesen(org).kunden.get(kunde_id)
 
     def angebote(self, org: str) -> list[Angebot]:
         """Neuestes zuerst; bei gleicher Zeit das zuletzt angelegte zuerst."""
+        organisation_pruefen(org)
         with self._schloss:
             juengste_zuerst = list(reversed(self._lesen(org).angebote.values()))
             return sorted(juengste_zuerst, key=lambda a: a.angelegt_am, reverse=True)
 
     def angebot(self, org: str, angebot_id: str) -> Angebot | None:
+        organisation_pruefen(org)
         with self._schloss:
             return self._lesen(org).angebote.get(angebot_id)
 
     def verlauf(self, org: str, hoechstens: int) -> list[VerlaufsEintrag]:
         """Zuletzt angehaengt zuerst, unabhaengig von der Zeit; hoechstens `hoechstens` Eintraege."""
+        organisation_pruefen(org)
         anzahl = verlauf_grenze(hoechstens)
         with self._schloss:
             eintraege = self._lesen(org).eintraege
@@ -511,6 +553,7 @@ class SpeicherImGedaechtnis:
 
     def fassung_anlegen(self, org: str, gueltig_ab: date, positionen: Sequence[Position], urheber: Urheber,
                         jetzt: datetime) -> Fassung:
+        jetzt = aufruf_pruefen(org, urheber, jetzt)
         with self._schloss:
             d = self._daten(org)
             f, e = neue_fassung(d.fassungen, gueltig_ab, positionen, jetzt)
@@ -520,6 +563,7 @@ class SpeicherImGedaechtnis:
 
     def paket_anlegen(self, org: str, name: str, zeilen: Sequence[PaketZeile], urheber: Urheber,
                       jetzt: datetime) -> Paket:
+        jetzt = aufruf_pruefen(org, urheber, jetzt)
         with self._schloss:
             d = self._daten(org)
             p, e = neues_paket(d.fassungen, name, zeilen, jetzt)
@@ -529,6 +573,7 @@ class SpeicherImGedaechtnis:
 
     def kunde_anlegen(self, org: str, rechnungsname: str, anschrift: str, mail: str, kontakt_ref: str,
                       urheber: Urheber, jetzt: datetime) -> Kunde:
+        jetzt = aufruf_pruefen(org, urheber, jetzt)
         with self._schloss:
             d = self._daten(org)
             k, e = neuer_kunde(rechnungsname, anschrift, mail, kontakt_ref)
@@ -538,6 +583,7 @@ class SpeicherImGedaechtnis:
 
     def kunde_aendern(self, org: str, kunde_id: str, rechnungsname: str, anschrift: str, mail: str,
                       urheber: Urheber, jetzt: datetime) -> Kunde:
+        jetzt = aufruf_pruefen(org, urheber, jetzt)
         with self._schloss:
             d = self._daten(org)
             k, e = geaenderter_kunde(d.kunden.get(kunde_id), rechnungsname, anschrift, mail)
@@ -551,6 +597,7 @@ class SpeicherImGedaechtnis:
                           jetzt: datetime) -> Angebot:
         """Legt mit `angebot_id=None` und `version=None` einen Entwurf an; sonst aendert es den
         Entwurf in der `version`, die der Aufrufer gesehen hat."""
+        jetzt = aufruf_pruefen(org, urheber, jetzt)
         with self._schloss:
             d = self._daten(org)
             alt = None if angebot_id is None else d.angebote.get(angebot_id)
@@ -566,6 +613,7 @@ class SpeicherImGedaechtnis:
         """Schreibt den Entwurf in der `version` fest, die der Aufrufer gesehen hat, an den Kunden in
         der `kunde_version`, die er gesehen hat. Ein schon gesendetes Angebot kommt unveraendert
         zurueck, gleich welche Versionen."""
+        jetzt = aufruf_pruefen(org, urheber, jetzt)
         with self._schloss:
             d = self._daten(org)
 
@@ -582,6 +630,7 @@ class SpeicherImGedaechtnis:
 
     def angebot_entscheiden(self, org: str, angebot_id: str, stand: Literal["angenommen", "abgelehnt"], grund: str,
                             urheber: Urheber, jetzt: datetime) -> Angebot:
+        jetzt = aufruf_pruefen(org, urheber, jetzt)
         with self._schloss:
             d = self._daten(org)
             a, e = entschiedenes_angebot(d.angebote.get(angebot_id), stand, grund, jetzt)
@@ -591,6 +640,7 @@ class SpeicherImGedaechtnis:
             return a
 
     def angebot_verwerfen(self, org: str, angebot_id: str, urheber: Urheber, jetzt: datetime) -> Angebot:
+        jetzt = aufruf_pruefen(org, urheber, jetzt)
         with self._schloss:
             d = self._daten(org)
             a, e = verworfenes_angebot(d.angebote.get(angebot_id))
