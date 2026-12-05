@@ -1,0 +1,31 @@
+"""Regeln fuers Angebot: gueltige Fassung, Abweichungen, Anzeige-Stand, Nummer. Ohne Ein- und Ausgabe."""
+from __future__ import annotations
+
+from datetime import date
+from typing import Iterable, Sequence
+
+from spaces.abrechnung.modell import Angebot, Fassung, Zeile
+
+
+def gueltige_fassung(fassungen: Sequence[Fassung], tag: date) -> Fassung | None:
+    """Die Fassung mit dem spaetesten `gueltig_ab`, das nicht nach `tag` liegt."""
+    bis_zum_tag = [f for f in fassungen if f.gueltig_ab <= tag]
+    return max(bis_zum_tag, key=lambda f: f.gueltig_ab, default=None)
+
+
+def abweichungen(zeilen: Iterable[Zeile]) -> tuple[Zeile, ...]:
+    """Zeilen, deren Einzelpreis vom Listenpreis abweicht."""
+    return tuple(z for z in zeilen if z.einzelpreis_cent != z.listenpreis_cent)
+
+
+def anzeige_stand(a: Angebot, heute: date) -> str:
+    """Wie das Angebot angezeigt wird. „abgelaufen“ wird nicht gespeichert, sondern aus
+    `gueltig_bis` gerechnet, und gilt nur fuer gesendete Angebote."""
+    if a.stand == "gesendet" and a.gueltig_bis is not None and heute > a.gueltig_bis:
+        return "abgelaufen"
+    return a.stand
+
+
+def nummer(jahr: int, laufend: int) -> str:
+    """Angebotsnummer, z. B. AN-2026-0001; die laufende Zahl hat mindestens vier Stellen."""
+    return f"AN-{jahr}-{laufend:04d}"
