@@ -13,6 +13,7 @@ from datetime import date
 from spaces.portfolio.eingang import AufwandsAngabe
 from spaces.portfolio.modell import Anteil, Arbeitspaket, Kapazitaet
 
+MONATE_MAX = 1200  # die Jahre 2000 bis 2099
 
 @dataclass(frozen=True)
 class Last:
@@ -53,14 +54,20 @@ def monat_plus(monat: str, n: int) -> str:
     return f"{jahr + jahr_dazu:04d}-{mon_null + 1:02d}"
 
 
+def _nummer(monat: str) -> int:
+    return int(monat[:4]) * 12 + int(monat[5:7]) - 1
+
+
 def monate(start: str, ende: str) -> tuple[str, ...]:
-    """Alle Monate von `start` bis `ende`, beide eingeschlossen; liegt das Ende vor dem Start: ()."""
-    liste: list[str] = []
-    monat = start
-    while monat <= ende:
-        liste.append(monat)
-        monat = monat_plus(monat, 1)
-    return tuple(liste)
+    """Alle Monate von `start` bis `ende`, beide eingeschlossen; liegt das Ende vor dem Start: ().
+
+    Mehr als `MONATE_MAX` Monate sind ein Programmfehler (`ValueError`): gueltige Monate liegen
+    in den Jahren 2000 bis 2099 (modell.monat_gueltig), also nie weiter auseinander.
+    """
+    anzahl = _nummer(ende) - _nummer(start) + 1
+    if anzahl > MONATE_MAX:
+        raise ValueError(f"Mehr als {MONATE_MAX} Monate von {start} bis {ende}")
+    return tuple(monat_plus(start, i) for i in range(max(anzahl, 0)))
 
 
 def verteilen(tage: int, monate: Sequence[str]) -> tuple[tuple[str, int], ...]:

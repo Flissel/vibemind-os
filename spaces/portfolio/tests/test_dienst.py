@@ -309,6 +309,24 @@ def test_ungueltige_werte_aus_dem_speicher_sind_422(c, speicher):
     assert c("Mara").post(f"/v1/projekte/{newsletter(c)}/anteile", json=falsch).status_code == 422
 
 
+@pytest.mark.parametrize("start, ende", [("2026-12", "9999-12"), ("1999-12", "2027-01"), ("2026-12", "2100-01")])
+def test_anteil_ausserhalb_2000_bis_2099_ist_422(c, speicher, start, ende):
+    # Ein Anteil bis 9999-12 mit offenem Paket liess jede Lesung von Portfolio und Rangfolge haengen.
+    neu = {"abteilung_id": abteilung_von(speicher, "Kemal"), "start_monat": start, "end_monat": ende}
+    antwort = c("Mara").post(f"/v1/projekte/{newsletter(c)}/anteile", json=neu)
+    assert antwort.status_code == 422
+    assert antwort.json() == {"fehler": "Monat muss JJJJ-MM sein, Jahr 2000 bis 2099."}
+    assert [a["abteilung"]["name"] for a in c("Mara").get(f"/v1/projekte/{newsletter(c)}").json()["anteile"]
+            if a["abteilung"]["name"] == "Kundenservice"] == []
+
+
+def test_anteil_an_den_grenzen_2000_und_2099(c, speicher):
+    neu = {"abteilung_id": abteilung_von(speicher, "Kemal"), "start_monat": "2000-01", "end_monat": "2099-12"}
+    antwort = c("Mara").post(f"/v1/projekte/{newsletter(c)}/anteile", json=neu)
+    assert antwort.status_code == 201, antwort.text
+    assert (antwort.json()["start_monat"], antwort.json()["end_monat"]) == ("2000-01", "2099-12")
+
+
 def test_unerwarteter_fehler_verraet_nichts(speicher, ilja):
     class Kaputt:
         def __getattr__(self, name):

@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from datetime import date, datetime
 from typing import get_args
 
-from spaces.portfolio.modell import SICHTEN, Art, Sicht, aufwand_gueltig, monat_gueltig
+from spaces.portfolio.modell import MONAT_FEHLER, SICHTEN, Art, Sicht, aufwand_gueltig, monat_gueltig
 
 _NAME_MAX = 120
 _ZIEL_MAX = 200
@@ -127,7 +127,7 @@ def _aufwaende_pruefen(aufwaende: object) -> str | None:
             return "Aufwand muss eine ganze Zahl von 1 bis 5000 Personentagen sein"
         if not (isinstance(a.start_monat, str) and isinstance(a.end_monat, str)
                 and monat_gueltig(a.start_monat) and monat_gueltig(a.end_monat)):
-            return "Monat muss JJJJ-MM sein"
+            return MONAT_FEHLER
         if a.end_monat < a.start_monat:
             return "Ende liegt vor dem Start"
     return None

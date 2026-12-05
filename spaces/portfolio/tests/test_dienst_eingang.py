@@ -222,6 +222,25 @@ def test_falscher_wunschtermin_ist_422(c, s, wert):
     assert c("Milo").get("/v1/eingang").json()["vorhaben"] == []
 
 
+@pytest.mark.parametrize("start, ende", [("2027-01", "9999-12"), ("1999-12", "2027-03"), ("9999-01", "9999-12")])
+def test_aufwand_ausserhalb_2000_bis_2099_ist_422(c, s, start, ende):
+    # Ein Endmonat wie 9999-12 liess die Monatsliste der Last nie enden und legte den Dienst lahm.
+    aufwaende = [{"abteilung_id": kennung(s, "Marketing"), "aufwand_pt": 20, "start_monat": start, "end_monat": ende}]
+    antwort = c("Milo").post("/v1/vorhaben", json=rumpf(s, aufwaende=aufwaende))
+    assert antwort.status_code == 422
+    assert antwort.json() == {"fehler": "Monat muss JJJJ-MM sein, Jahr 2000 bis 2099."}
+    assert c("Milo").get("/v1/eingang").json()["vorhaben"] == []
+
+
+def test_aufwand_an_den_grenzen_2000_und_2099(c, s):
+    aufwaende = [{"abteilung_id": kennung(s, "Marketing"), "aufwand_pt": 20,
+                  "start_monat": "2000-01", "end_monat": "2099-12"}]
+    antwort = c("Milo").post("/v1/vorhaben", json=rumpf(s, aufwaende=aufwaende))
+    assert antwort.status_code == 201, antwort.text
+    assert [(a["start_monat"], a["end_monat"]) for a in antwort.json()["angaben"]["aufwaende"]] == [
+        ("2000-01", "2099-12")]
+
+
 def test_ungueltige_angaben_nennen_den_grund(c, s):
     antwort = c("Milo").post("/v1/vorhaben", json=rumpf(s, name="   "))
     assert antwort.status_code == 422

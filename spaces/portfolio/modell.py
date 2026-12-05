@@ -24,7 +24,10 @@ EntscheidungsArt = Literal["angenommen", "abgelehnt", "zurueckgestellt"]
 Anlass = Literal["eingang", "leitung"]
 AuftragsStand = Literal["offen", "fertig", "gescheitert", "veraltet"]
 
-_MONAT = re.compile(r"^[0-9]{4}-(0[1-9]|1[0-2])$")  # nur ASCII-Ziffern, sonst ordnet der Textvergleich falsch
+# Nur ASCII-Ziffern und nur die Jahre 2000 bis 2099, sonst ordnet der Textvergleich falsch:
+# "10000-01" stuende vor "9999-12", und eine Monatsliste bis dorthin endete nie.
+_MONAT = re.compile(r"^20[0-9]{2}-(0[1-9]|1[0-2])$")
+MONAT_FEHLER = "Monat muss JJJJ-MM sein, Jahr 2000 bis 2099"
 _AUFWAND_MIN = 1
 _AUFWAND_MAX = 5000
 
@@ -165,7 +168,7 @@ class Pruefauftrag:
 
 
 def monat_gueltig(wert: str) -> bool:
-    """Ein Monat ist `JJJJ-MM` mit Monat 01 bis 12."""
+    """Ein Monat ist `JJJJ-MM` mit Jahr 2000 bis 2099 und Monat 01 bis 12."""
     return _MONAT.fullmatch(wert) is not None
 
 

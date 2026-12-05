@@ -3,6 +3,8 @@ from __future__ import annotations
 
 from datetime import date, datetime, timezone
 
+import pytest
+
 from spaces.portfolio.eingang import AufwandsAngabe
 from spaces.portfolio.kapazitaet import Last, auslastung, monat_plus, monat_von, monate, projekt_last, verteilen
 from spaces.portfolio.modell import Anteil, Arbeitspaket, Kapazitaet
@@ -15,6 +17,16 @@ def test_monate():
     assert monate("2027-03", "2027-02") == ()
     assert monat_plus("2026-12", 1) == "2027-01" and monat_plus("2026-12", 11) == "2027-11"
     assert monat_von(date(2027, 6, 30)) == "2027-06"
+
+
+def test_monate_hat_eine_harte_grenze():
+    # Hoechstens 1200 Monate, so viele wie die Jahre 2000 bis 2099 haben; mehr ist ein Programmfehler.
+    alle = monate("2000-01", "2099-12")
+    assert len(alle) == 1200 and (alle[0], alle[-1]) == ("2000-01", "2099-12")
+    with pytest.raises(ValueError):
+        monate("2000-01", "2100-01")
+    with pytest.raises(ValueError):
+        monate("2026-12", "2199-12")
 
 
 def test_verteilen_rest_auf_die_fruehesten_monate():

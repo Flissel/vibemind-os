@@ -28,7 +28,11 @@ from spaces.portfolio.rechte import darf_fuehren
 
 @pytest.mark.parametrize("w,ok", [("2026-12", True), ("2026-00", False), ("2026-13", False),
                                   ("26-12", False), ("2026-1", False), ("", False),
-                                  ("２０２６-12", False), ("٢٠٢٧-01", False)])
+                                  ("２０２６-12", False), ("٢٠٢٧-01", False),
+                                  # Nur die Jahre 2000 bis 2099: sonst ordnet der Textvergleich falsch
+                                  # ("10000-01" < "9999-12") und eine Monatsliste endet nie.
+                                  ("2000-01", True), ("2099-12", True), ("1999-12", False),
+                                  ("2100-01", False), ("9999-12", False), ("0000-01", False)])
 def test_monat_gueltig(w, ok):
     assert monat_gueltig(w) is ok
 

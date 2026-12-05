@@ -57,6 +57,7 @@ from spaces.portfolio.modell import (
     Art,
     EntscheidungsArt,
     Entscheidung,
+    MONAT_FEHLER,
     Kapazitaet,
     Mitglied,
     PaketStand,
@@ -375,7 +376,7 @@ class SpeicherImGedaechtnis:
             _gefunden(b.mitglieder, urheber_id)
             if not (isinstance(start_monat, str) and isinstance(end_monat, str)
                     and monat_gueltig(start_monat) and monat_gueltig(end_monat)):
-                raise Ungueltig("Monat muss JJJJ-MM sein")
+                raise Ungueltig(MONAT_FEHLER)
             if end_monat < start_monat:
                 raise Ungueltig("Ende liegt vor dem Start")
             if any(a.projekt_id == projekt_id and a.abteilung_id == abteilung_id for a in b.anteile.values()):
@@ -705,7 +706,7 @@ class SpeicherImGedaechtnis:
             _gefunden(b.abteilungen, abteilung_id)
             _gefunden(b.mitglieder, urheber_id)
             if not (isinstance(monat, str) and monat_gueltig(monat)):
-                raise Ungueltig("Monat muss JJJJ-MM sein")
+                raise Ungueltig(MONAT_FEHLER)
             # bool ist eine Unterklasse von int, zaehlt hier aber nicht als Zahl.
             if not isinstance(tage, int) or isinstance(tage, bool) or not 0 <= tage <= _TAGE_MAX:
                 raise Ungueltig(f"Kapazität muss eine ganze Zahl von 0 bis {_TAGE_MAX} Personentagen sein")

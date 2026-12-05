@@ -243,7 +243,8 @@ def test_kapazitaet_pflegt_nur_die_leitung_der_abteilung(c, s):
 
 
 @pytest.mark.parametrize("aenderung", [{"tage": "20"}, {"tage": True}, {"tage": -1}, {"tage": 2001},
-                                       {"tage": 20.0}, {"monat": "2027-13"}, {"monat": "12/2026"}])
+                                       {"tage": 20.0}, {"monat": "2027-13"}, {"monat": "12/2026"},
+                                       {"monat": "9999-12"}, {"monat": "1999-12"}, {"monat": "2100-01"}])
 def test_kapazitaet_falsche_werte(c, s, aenderung):
     rumpf = {"abteilung_id": kennung(s, "IT"), "monat": "2026-12", "tage": 20, **aenderung}
     antwort = c("Ida").put("/v1/kapazitaet", json=rumpf)
@@ -255,6 +256,18 @@ def test_kapazitaet_falsche_werte(c, s, aenderung):
 @pytest.mark.parametrize("tage", [0, 2000])
 def test_kapazitaet_grenzen(c, s, tage):
     assert kapazitaet(c, "Ida", kennung(s, "IT"), tage=tage).json()["tage"] == tage
+
+
+@pytest.mark.parametrize("monat", ["2000-01", "2099-12"])
+def test_kapazitaet_monat_an_den_grenzen(c, s, monat):
+    antwort = kapazitaet(c, "Ida", kennung(s, "IT"), monat=monat)
+    assert antwort.status_code == 200, antwort.text
+    assert antwort.json()["monat"] == monat
+
+
+def test_kapazitaet_monat_ausserhalb_nennt_den_grund(c, s):
+    antwort = kapazitaet(c, "Ida", kennung(s, "IT"), monat="9999-12")
+    assert antwort.json() == {"fehler": "Monat muss JJJJ-MM sein, Jahr 2000 bis 2099."}
 
 
 def test_auslastung_zeigt_ueberbucht_und_nicht_gepflegt(c, s):
