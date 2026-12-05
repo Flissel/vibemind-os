@@ -98,6 +98,25 @@ def test_beispielfirma_steht_wie_im_entwurf(v):
         "IT": (80, False), "Marketing": (20, False), "Kundenservice": (0, True)}
 
 
+def test_vorschau_bewertet_mit_dem_beispiel_pruefer(v):
+    sicht_als(v, "Ida")
+    eingang = v.get("/v1/eingang").json()
+    assert (eingang["pruefer"], eingang["schwelle"]) == ("vorfuehrung", 70)
+    assert [(x["name"], x["stand"], x["prozent"]) for x in eingang["vorhaben"]] == [
+        ("Rücksendung im Kundenportal", "in_pruefung", 81), ("Kundenumfrage per App", "in_pruefung", 62),
+        ("Messeauftritt im Frühjahr", "vorhaben", None), ("Neues Logo", "abgelehnt", None)]
+
+
+def test_vorschau_rangfolge_und_auslastung(v):
+    sicht_als(v, "Milo")
+    rangfolge = v.get("/v1/rangfolge").json()
+    assert rangfolge["monate"][0] == "2026-12"
+    assert [(p["name"], p["rang"], p["prozent"]) for p in rangfolge["projekte"]] == [
+        ("Neues Kundenportal", 1, 78), ("Handbuch für Partner", 2, 74), ("Newsletter-Umzug", 3, 71)]
+    marketing = next(a for a in rangfolge["auslastung"] if a["abteilung"]["name"] == "Marketing")
+    assert [m["kapazitaet"] for m in marketing["monate"]] == [25] * 10 + [None, None]
+
+
 def test_vorschau_bindet_nur_loopback():
     assert vorschau.HOST == "127.0.0.1"
 

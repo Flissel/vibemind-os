@@ -14,6 +14,8 @@ Der Verlauf wird nur angehaengt: Jeder schreibende Aufruf ausser `kapazitaet_set
 einen. Projekte, Anteile, Arbeitspakete, Belege und Entscheidungen lassen sich in dieser Stufe
 nicht loeschen. Ein Aufruf, der nichts aendert (derselbe Stand, derselbe Aufwand, dieselben
 Angaben oder ein zweiter Haken noch einmal), haengt nichts an und laesst den ersten Eintrag stehen.
+Die Aufrufe nur zum Befuellen (Beispielfirma, bestehende Projekte) haengen nichts an, ausser
+`beleg_einspielen`; keiner davon ist ueber einen Weg des Dienstes erreichbar.
 
 Die Regeln, die auch bei gleichzeitigen Aufrufen halten muessen (ein Pruefauftrag zur Zeit,
 eine Entscheidung je Vorhaben, fortlaufende Kurzzeichen), stehen hier unter dem Schloss.
@@ -763,3 +765,29 @@ class SpeicherImGedaechtnis:
             einreichung = Einreichung(projekt_id=projekt_id, angaben=angaben, bestaetigt=True, geaendert_am=jetzt)
             b.einreichungen[projekt_id] = einreichung
             return einreichung
+
+    def beleg_einspielen(self, org: str, projekt_id: str, zu: Sicht, beschreibung: str, verweis: str,
+                         gesehen_von_id: str, jetzt: datetime) -> Beleg:
+        """Ein Beleg fuer ein Projekt mit Einreichung, in jedem Stand, schon gesehen von `gesehen_von_id`.
+
+        Fuer Projekte aus `projekt_anlegen`, die laufen und darum keinen Beleg mehr annehmen. Stand
+        des Projekts und Bestaetigung der Einreichung bleiben. Wie `beleg_anlegen` haengt der Aufruf
+        einen Eintrag `beleg_angelegt` an, mit `gesehen_von_id` als Urheber.
+        """
+        with self._schloss:
+            b = self._bestand(org)
+            _gefunden(b.projekte, projekt_id)
+            _gefunden(b.einreichungen, projekt_id)
+            _gefunden(b.mitglieder, gesehen_von_id)
+            grund = beleg_pruefen(zu, beschreibung, verweis)
+            if grund is not None:
+                raise Ungueltig(grund)
+            bisher = _belege_von(b, projekt_id)
+            if sum(x.zurueckgezogen_am is None for x in bisher) >= _BELEGE_MAX:
+                raise Ungueltig(f"Höchstens {_BELEGE_MAX} Belege je Vorhaben")
+            beleg = Beleg(id=_kennung(), projekt_id=projekt_id, kurz=f"B{len(bisher) + 1}", zu=zu,
+                          beschreibung=beschreibung.strip(), verweis=verweis.strip(), angelegt_am=jetzt,
+                          gesehen_von_id=gesehen_von_id, gesehen_am=jetzt)
+            b.belege[beleg.id] = beleg
+            self._anhaengen(b, projekt_id, gesehen_von_id, jetzt, "beleg_angelegt", "", f"{beleg.kurz} ({zu})")
+            return beleg

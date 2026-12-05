@@ -485,6 +485,46 @@ def test_befuellen_ohne_verlauf(s):
     assert arten(s, p.id) == []
 
 
+def _laufendes_mit_einreichung(s):
+    p = s.projekt_anlegen(ORG, "Altprojekt", "extern", "Kunde", k(s, "Ida"), k(s, "Ida"), T)
+    s.einreichung_einspielen(ORG, p.id, milos_angaben(s), T)
+    return p
+
+
+def test_beleg_einspielen_ist_gesehen_und_laesst_den_stand(s):
+    p = _laufendes_mit_einreichung(s)
+    spaeter = T + timedelta(minutes=5)
+    beleg = s.beleg_einspielen(ORG, p.id, "nutzen", " Anrufstatistik 2026 ", "Ablage", k(s, "Gesa"), spaeter)
+    assert (beleg.projekt_id, beleg.kurz, beleg.zu, beleg.beschreibung, beleg.verweis) == (
+        p.id, "B1", "nutzen", "Anrufstatistik 2026", "Ablage")
+    assert (beleg.angelegt_am, beleg.gesehen_von_id, beleg.gesehen_am, beleg.zurueckgezogen_am) == (
+        spaeter, k(s, "Gesa"), spaeter, None)
+    zweiter = s.beleg_einspielen(ORG, p.id, "passung", "Beschluss", "Protokoll", k(s, "Gesa"), spaeter)
+    assert zweiter.kurz == "B2" and s.belege(ORG, p.id) == [beleg, zweiter]
+    assert s.projekt(ORG, p.id) == p and s.projekt(ORG, p.id).stand == "laeuft"
+    assert s.einreichung(ORG, p.id).bestaetigt is True
+    eintrag = s.verlauf(ORG, p.id)[-1]
+    assert (eintrag.art, eintrag.urheber_id, eintrag.alt, eintrag.neu, eintrag.zeit) == (
+        "beleg_angelegt", k(s, "Gesa"), "", "B1 (nutzen)", spaeter)
+    assert arten(s, p.id) == ["beleg_angelegt", "beleg_angelegt"]
+
+
+def test_beleg_einspielen_nur_mit_einreichung_und_mitglied(s):
+    p = _laufendes_mit_einreichung(s)
+    ohne = s.projekt_anlegen(ORG, "Ohne Einreichung", "intern", "IT", k(s, "Ida"), k(s, "Ida"), T)
+    gesa = k(s, "Gesa")
+    fremde_person = s.mitglied_anlegen(FREMD, "Vera", s.abteilung_anlegen(FREMD, "Vertrieb").id, "leitung").id
+    for org, pid, seher in ((FREMD, p.id, gesa), ("unbekannt", p.id, gesa), (ORG, "gibtsnicht", gesa),
+                            (ORG, ohne.id, gesa), (ORG, p.id, "niemand"), (ORG, p.id, fremde_person)):
+        with pytest.raises(NichtGefunden):
+            s.beleg_einspielen(org, pid, "nutzen", "Beleg", "Ablage", seher, T)
+    for zu, beschreibung, verweis in (("zeitplan", "Beleg", "Ablage"), ("nutzen", "  ", "Ablage"),
+                                      ("nutzen", "Beleg", "x" * 301)):
+        with pytest.raises(Ungueltig):
+            s.beleg_einspielen(ORG, p.id, zu, beschreibung, verweis, gesa, T)
+    assert s.belege(ORG, p.id) == [] and s.belege(ORG, ohne.id) == [] and arten(s, p.id) == []
+
+
 # --- Organisation und Urheber ----------------------------------------------------------------
 
 def _alles_lesen(s, org, pid, beleg_id):

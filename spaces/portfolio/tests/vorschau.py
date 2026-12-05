@@ -19,7 +19,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict
 
-from spaces.portfolio.beispiel import ORG, beispielfirma
+from spaces.portfolio.beispiel import ORG, BeispielPruefer, beispielfirma
 from spaces.portfolio.dienst import Angemeldet, NichtAngemeldet, app_bauen
 
 HOST = "127.0.0.1"
@@ -34,9 +34,18 @@ class SichtAls(BaseModel):
     mitglied_id: str
 
 
+def _jetzt() -> datetime:
+    return datetime.now(timezone.utc)
+
+
 def vorschau_app(jetzt: datetime | None = None) -> FastAPI:
-    """Ein frischer Dienst auf einer frischen Beispielfirma, dazu die zwei Wege der Vorschau."""
-    speicher = beispielfirma(jetzt or datetime.now(timezone.utc))
+    """Ein frischer Dienst auf einer frischen Beispielfirma, dazu die zwei Wege der Vorschau.
+
+    Bewertet wird mit dem `BeispielPruefer`, in der Anfrage selbst. Mit `jetzt` steht die Uhr des
+    Dienstes auf diesem Zeitpunkt (fuer Tests); ohne laeuft sie mit.
+    """
+    speicher = beispielfirma(jetzt or _jetzt())
+    uhr = (lambda: jetzt) if jetzt is not None else _jetzt
 
     def personen() -> list[dict]:
         abteilung = {a.id: a.name for a in speicher.abteilungen(ORG)}
@@ -53,7 +62,7 @@ def vorschau_app(jetzt: datetime | None = None) -> FastAPI:
             raise NichtAngemeldet()
         return Angemeldet(ORG, mitglied)
 
-    app = app_bauen(speicher, wer)
+    app = app_bauen(speicher, wer, uhr=uhr, pruefer=BeispielPruefer())
 
     @app.get("/vorschau/personen")
     def personen_lesen():

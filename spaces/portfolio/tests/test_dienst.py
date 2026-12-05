@@ -230,7 +230,8 @@ def test_portfolio_zeigt_projekte_der_abteilung(c, speicher):
     assert set(p) == {"id", "name", "stand", "termin", "fortschritt", "anteile",
                       "prozent_bewertung", "rang", "vorgezogen", "ueberstimmt"}
     assert (p["stand"], p["termin"]) == ("laeuft", None)
-    assert (p["prozent_bewertung"], p["vorgezogen"], p["ueberstimmt"]) == (None, None, None)
+    # Seit Stufe 2a ist das Kundenportal in der Beispielfirma bewertet (Bewertung der Leitung, 78 %).
+    assert (p["prozent_bewertung"], p["vorgezogen"], p["ueberstimmt"]) == (78, None, None)
     assert isinstance(p["rang"], int)  # laufende Projekte stehen in der Rangfolge
     it = next(a for a in p["anteile"] if a["abteilung"]["name"] == "IT")
     assert set(it) == {"id", "abteilung", "prozent", "erledigt_pt", "gesamt_pt", "geplant", "eigen",
@@ -252,7 +253,9 @@ def test_projekt_mit_paketen_und_verlauf(c):
     assert (paket["erledigt_von"], paket["erledigt_am"]) == ("Kemal", T.isoformat())
     mk = next(a for a in p["anteile"] if a["abteilung"]["name"] == "Marketing")
     assert (mk["geplant"], mk["arbeitspakete"]) == (False, [])
-    assert {e["urheber"] for e in p["verlauf"]} == {"Kira", "Kemal"}
+    # Kira legt an, Kemal erledigt; seit Stufe 2a dazu Gesa mit den Belegen und der Bewertung.
+    assert {e["urheber"] for e in p["verlauf"]} == {"Kira", "Kemal", "Gesa"}
+    assert {e["art"] for e in p["verlauf"] if e["urheber"] == "Gesa"} == {"beleg_angelegt", "bewertung"}
     assert set(p["verlauf"][0]) == {"zeit", "urheber", "art", "alt", "neu"}
 
 
