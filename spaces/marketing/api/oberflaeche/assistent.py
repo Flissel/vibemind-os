@@ -280,8 +280,8 @@ async def skript(request: Request) -> Response:
     """vm-chat.js und leiste.js, hinter dem Schluessel; sonst nichts."""
     status = huelle.zugang_pruefen(request)
     if status is not None:
-        return Response("Nicht angemeldet", status_code=status if status in (403, 503) else 401,
-                        media_type="text/plain")
+        status = status if status in (403, 503) else 401
+        return Response(huelle.zugang_kurztext(status), status_code=status, media_type="text/plain")
     pfad = SKRIPTE.get(str(request.path_params.get("datei", "")))
     if pfad is None or not pfad.is_file():
         return Response("Nicht gefunden", status_code=404, media_type="text/plain")

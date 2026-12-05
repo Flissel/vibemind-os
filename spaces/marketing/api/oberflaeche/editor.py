@@ -175,9 +175,7 @@ def _zugang(request: Request) -> JSONResponse | None:
     status = huelle.zugang_pruefen(request)
     if status is None:
         return None
-    if status == 403:
-        return json_grund(403, "Kein Zugang zu Marketing")
-    return json_grund(status, "Marketing-Oberfläche nicht eingerichtet" if status == 503 else "Anmeldung fehlt")
+    return json_grund(status, huelle.zugang_kurztext(status))
 
 
 def _csrf(request: Request) -> JSONResponse | None:

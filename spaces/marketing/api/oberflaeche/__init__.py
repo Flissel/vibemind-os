@@ -110,3 +110,10 @@ for _pfad, _funktion, _methode in editor.ROUTEN:
 router.add_api_route("/chat/{faden}.json", assistent.leiste_stand, methods=["GET"])   # vor {datei}
 router.add_api_route("/chat/{datei}", assistent.skript, methods=["GET"])
 router.add_api_route("/chat/{faden}", assistent.leiste_senden, methods=["POST"])
+
+# Endpunkte, die den Zugang nie pruefen (keiner ruft zugang_fehler, _formular, formular_mit_firma, _zugang, _csrf
+# oder zugang_pruefen): das Stylesheet, die Weiterleitung und die signierten Adressen (die Signatur ist dort die
+# Berechtigung). Fuer sie fragt zugang_vorab den Zugangsdienst nicht.
+OHNE_PRUEFUNG = frozenset({huelle.stil, _start, medien.abrufen, medien.bild_abrufen, vorlagen.vorschau_vorlage,
+                           vorlagen.vorschau_entwurf, editor.vorschau_bild})
+huelle.vorab_auslassen(OHNE_PRUEFUNG)

@@ -17,6 +17,7 @@ SEITE = "/oberflaeche/newsletter"
 ADA = "anmeldung-ada"        # hat den Bereich marketing
 OHNE = "anmeldung-ohne"      # Mitglied ohne den Bereich
 GESPERRT = "anmeldung-gesperrt"
+FREMD = "anmeldung-fremd"    # gehoert zu einer anderen Organisation
 
 
 def kopf(wert: str) -> dict:
@@ -24,16 +25,20 @@ def kopf(wert: str) -> dict:
 
 
 class Auskunft:
-    """Nachgestellte Auskunft des Zugangsdienstes."""
+    """Nachgestellte Auskunft des Zugangsdienstes; merkt sich jeden Wert, mit dem sie gefragt wird."""
 
     def __init__(self) -> None:
         self.rufe = 0
         self.weg = False
+        self.werte: list[str] = []
 
     def __call__(self, _adresse: str, organisation: str, wert: str):
         self.rufe += 1
+        self.werte.append(wert)
         if self.weg:
             raise OSError("nicht erreichbar")
+        if wert == FREMD:
+            return 403, b"{}"
         bereiche = {ADA: ["ideas", "marketing"], OHNE: ["ideas"], GESPERRT: ["marketing"]}.get(wert)
         if bereiche is None:
             return 401, b"{}"
@@ -178,3 +183,154 @@ def test_wert_nicht_in_antwort_und_log(c, a, auskunft, caplog):
     for text in texte + [caplog.text]:
         for wert in (ADA, OHNE, "anmeldung-unbekannt", KEY, "zugang.example.invalid"):
             assert wert not in text
+
+
+# --- Abschluss: alter Schluessel, Pruefung nur wo noetig, Texte, Log ----------------------------------
+
+import asyncio  # noqa: E402
+import inspect  # noqa: E402
+import re  # noqa: E402
+
+from spaces.marketing.api import oberflaeche  # noqa: E402
+from spaces.marketing.api.oberflaeche import daten, editor  # noqa: E402
+
+STIL = "/oberflaeche/stil.css"
+
+
+@pytest.mark.parametrize("name, status", [("melden", 200), ("scharf", 401)])
+def test_ui_schluessel_geht_nie_an_die_auskunft(c, a, auskunft, name, status):
+    stufe(name, auskunft)
+    assert c.get(SEITE, headers=H).status_code == status
+    assert c.get(SEITE, headers=kopf(ADA)).status_code == 200
+    assert KEY not in auskunft.werte
+    assert auskunft.werte == [ADA]
+
+
+def test_stil_auf_scharf_wie_auf_aus(c, a, auskunft):
+    stufe("aus", auskunft)
+    bisher = c.get(STIL)
+    stufe("scharf", auskunft)
+    for kopfzeile in ({}, H, kopf(ADA), kopf(OHNE)):
+        r = c.get(STIL, headers=kopfzeile)
+        assert (r.status_code, r.text, r.headers.get("cache-control")) == (
+            bisher.status_code, bisher.text, bisher.headers.get("cache-control"))
+    assert bisher.status_code == 200
+    assert auskunft.rufe == 0
+
+
+def _pfad(route) -> str:
+    return re.sub(r"\{[^}]+\}", "x1", route.path)
+
+
+def test_jeder_pruefende_weg_ist_auf_scharf_zu(c, a, auskunft, monkeypatch):
+    stufe("scharf", auskunft)
+    gerufen: list[str] = []
+    for name, f in list(vars(daten).items()):
+        if inspect.isfunction(f) and f.__module__ == daten.__name__ and not name.startswith("_"):
+            monkeypatch.setattr(daten, name, lambda *_w, _n=name, **_k: gerufen.append(_n))
+
+    async def pult(*_w, **_k):
+        gerufen.append("pult")
+
+    monkeypatch.setattr(editor, "pult", pult)
+    geprueft = 0
+    for route in oberflaeche.router.routes:
+        if route.endpoint in oberflaeche.OHNE_PRUEFUNG:
+            continue
+        for methode in sorted(route.methods):
+            r = c.request(methode, _pfad(route), follow_redirects=False)
+            assert r.status_code == 401, (methode, route.path, r.status_code)
+            geprueft += 1
+    assert geprueft > 50
+    assert gerufen == [] and a.aufrufe == []
+    assert auskunft.rufe == 0
+
+
+def test_ohne_pruefung_nur_was_nie_prueft():
+    namen = {f"{f.__module__.rsplit('.', 1)[-1]}.{f.__name__}" for f in oberflaeche.OHNE_PRUEFUNG}
+    assert namen == {"huelle.stil", "oberflaeche._start", "medien.abrufen", "medien.bild_abrufen",
+                     "vorlagen.vorschau_vorlage", "vorlagen.vorschau_entwurf", "editor.vorschau_bild"}
+
+
+def test_vorab_rechnet_ausserhalb_der_schleife(c, a, auskunft, monkeypatch):
+    stufe("scharf", auskunft)
+    echt = huelle._zugang_rechnen
+    in_schleife: list[bool] = []
+
+    def beobachtet(request):
+        try:
+            asyncio.get_running_loop()
+            in_schleife.append(True)
+        except RuntimeError:
+            in_schleife.append(False)
+        return echt(request)
+
+    monkeypatch.setattr(huelle, "_zugang_rechnen", beobachtet)
+    wege = ((SEITE, "GET"), ("/oberflaeche/chat/marke.json", "GET"), ("/oberflaeche/sprache", "POST"),
+            ("/oberflaeche/editor/schriften.css", "GET"))
+    for weg, methode in wege:
+        c.request(methode, weg, headers=kopf(ADA))
+    assert in_schleife == [False] * len(wege), "die Pruefung laeuft vorab im Threadpool, nicht in der Schleife"
+
+
+@pytest.mark.parametrize("wert", [OHNE, GESPERRT, FREMD])
+def test_bereich_text_passt_fuer_jede_ablehnung(c, a, auskunft, wert):
+    stufe("scharf", auskunft)
+    r = c.get(SEITE, headers=kopf(wert))
+    assert r.status_code == 403
+    assert "Mit dieser Anmeldung gibt es keinen Zugang zum Bereich Marketing." in r.text
+    assert huelle.t("de", "f_bereich_titel") in r.text
+    r = c.get(SEITE, headers={**kopf(wert), "Accept-Language": "en"})
+    assert "This sign-in has no access to the Marketing section." in r.text
+
+
+def test_zugang_kurztext(monkeypatch):
+    monkeypatch.setenv(huelle.SCHLUESSEL_ENV, KEY)
+    assert huelle.zugang_kurztext(401) == "Anmeldung fehlt"
+    assert huelle.zugang_kurztext(403) == "Kein Zugang zu Marketing"
+    assert huelle.zugang_kurztext(503) == "Anmeldung gerade nicht prüfbar"
+    monkeypatch.delenv(huelle.SCHLUESSEL_ENV)
+    assert huelle.zugang_kurztext(503) == "Marketing-Oberfläche nicht eingerichtet"
+
+
+@pytest.mark.parametrize("weg", ["editor", "skript"])
+def test_kurztexte_je_status(c, a, auskunft, monkeypatch, weg):
+    pfad = {"editor": "/oberflaeche/editor/schriften.css", "skript": "/oberflaeche/chat/vm-chat.js"}[weg]
+
+    def ergebnis(r):
+        if weg == "skript":
+            assert r.headers["content-type"].startswith("text/plain")
+            return r.status_code, r.text
+        return r.status_code, r.json()["grund"]
+
+    stufe("scharf", auskunft)
+    assert ergebnis(c.get(pfad)) == (401, "Anmeldung fehlt")
+    assert ergebnis(c.get(pfad, headers=kopf(OHNE))) == (403, "Kein Zugang zu Marketing")
+    auskunft.weg = True
+    assert ergebnis(c.get(pfad, headers=kopf(ADA))) == (503, "Anmeldung gerade nicht prüfbar")
+    monkeypatch.delenv(huelle.SCHLUESSEL_ENV)
+    assert ergebnis(c.get(pfad, headers=kopf(ADA))) == (503, "Marketing-Oberfläche nicht eingerichtet")
+
+
+ZEILE = "Marketing-Oberflaeche: Schluessel fehlt oder falsch"
+
+
+@pytest.mark.parametrize("name", ["melden", "scharf"])
+def test_anmeldung_schreibt_keine_schluesselzeile(c, a, auskunft, caplog, name):
+    caplog.set_level(logging.INFO)
+    stufe(name, auskunft)
+    assert c.get(SEITE, headers=kopf(ADA)).status_code == 200
+    assert ZEILE not in caplog.text
+
+
+def test_aus_schreibt_die_schluesselzeile_wie_bisher(c, a, auskunft, caplog, monkeypatch):
+    caplog.set_level(logging.INFO)
+    stufe("aus", auskunft)
+    assert c.get(SEITE, headers=kopf(ADA)).status_code == 401
+    assert [r.getMessage() for r in caplog.records if r.name == huelle.log.name] == [
+        f"{ZEILE} (GET {SEITE})"]
+    caplog.clear()
+    monkeypatch.delenv(huelle.SCHLUESSEL_ENV)
+    assert c.get(SEITE, headers=H).status_code == 503
+    assert [(r.levelname, r.getMessage()) for r in caplog.records if r.name == huelle.log.name] == [
+        ("WARNING", f"Marketing-Oberflaeche zu: {huelle.SCHLUESSEL_ENV} ist nicht gesetzt")]

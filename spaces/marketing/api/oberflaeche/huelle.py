@@ -80,7 +80,7 @@ TEXTE = {
         "f_anmeldung_titel": "Nicht angemeldet",
         "f_anmeldung_text": "Der Schlüssel fehlt oder stimmt nicht. Diese Seite öffnet sich im Marketing-Reiter der App.",
         "f_bereich_titel": "Kein Zugang zu Marketing",
-        "f_bereich_text": "Deine Anmeldung gilt, aber der Bereich Marketing ist für dich nicht freigeschaltet.",
+        "f_bereich_text": "Mit dieser Anmeldung gibt es keinen Zugang zum Bereich Marketing.",
         "f_pruefbar_titel": "Anmeldung gerade nicht prüfbar",
         "f_pruefbar_text": "Der Zugangsdienst antwortet nicht. Bitte später neu laden.",
         "f_csrf_titel": "Abgewiesen",
@@ -122,7 +122,7 @@ TEXTE = {
         "f_anmeldung_titel": "Not signed in",
         "f_anmeldung_text": "The key is missing or wrong. This page opens in the app's Marketing tab.",
         "f_bereich_titel": "No access to Marketing",
-        "f_bereich_text": "Your sign-in is valid, but the Marketing section is not enabled for you.",
+        "f_bereich_text": "This sign-in has no access to the Marketing section.",
         "f_pruefbar_titel": "Sign-in cannot be checked right now",
         "f_pruefbar_text": "The access service is not responding. Please reload later.",
         "f_csrf_titel": "Rejected",
@@ -157,8 +157,9 @@ def _erwartet() -> str:
     return os.environ.get(SCHLUESSEL_ENV, "").strip()
 
 
-def schluessel_pruefen(request: Request) -> int | None:
-    """None, wenn der Bearer-Schluessel passt; sonst 503 (nicht eingerichtet) oder 401."""
+def _schluessel_vergleichen(request: Request) -> int | None:
+    """Wie schluessel_pruefen, aber ohne die Zeile fuer einen fehlenden oder falschen Schluessel: auf melden
+    und scharf kommt jede Anfrage mit einer Anmeldung hier vorbei, abgelehnt meldet der Einlass."""
     erwartet = _erwartet()
     if not erwartet:
         log.warning("Marketing-Oberflaeche zu: %s ist nicht gesetzt", SCHLUESSEL_ENV)
@@ -168,9 +169,16 @@ def schluessel_pruefen(request: Request) -> int | None:
     # Bytevergleich: compare_digest wirft bei zwei str mit Nicht-ASCII-Zeichen
     if art.lower() != "bearer" or not kandidat or not hmac.compare_digest(
             kandidat.encode("utf-8", errors="replace"), erwartet.encode("utf-8", errors="replace")):
-        log.info("Marketing-Oberflaeche: Schluessel fehlt oder falsch (%s %s)", request.method, request.url.path)
         return 401
     return None
+
+
+def schluessel_pruefen(request: Request) -> int | None:
+    """None, wenn der Bearer-Schluessel passt; sonst 503 (nicht eingerichtet) oder 401."""
+    status = _schluessel_vergleichen(request)
+    if status == 401:
+        log.info("Marketing-Oberflaeche: Schluessel fehlt oder falsch (%s %s)", request.method, request.url.path)
+    return status
 
 
 # --- Einlass: Anmeldung ueber den Zugangsdienst (Stufen aus, melden, scharf) --------------------
@@ -200,19 +208,38 @@ def _einlass() -> _einlass_modul.Einlass:
 
 def _zugang_rechnen(request: Request) -> int | None:
     """None = durch; sonst 401, 403 oder 503. Ohne MARKETING_UI_KEY ist die Oberflaeche auf jeder Stufe zu
-    (CSRF-Marke und signierte Adressen haengen an ihm), und es geht nichts ins Netz."""
-    alt = schluessel_pruefen(request)
+    (CSRF-Marke und signierte Adressen haengen an ihm), und es geht nichts ins Netz. Der feste Schluessel
+    selbst geht nie an den Zugangsdienst."""
     stueck = _einlass()
-    if alt == 503 or stueck.einstellungen.stufe == "aus":
+    if stueck.einstellungen.stufe == "aus":
+        return schluessel_pruefen(request)
+    alt = _schluessel_vergleichen(request)
+    if alt == 503:
         return alt
-    urteil = stueck.entscheiden(_einlass_modul.bearer_aus(request.headers.get("authorization")),
-                                EINLASS_BEREICH, alt_erlaubt=alt is None)
+    if alt is None:
+        urteil = stueck.entscheiden(None, EINLASS_BEREICH, alt_erlaubt=True, wert_ist_alt=True)
+    else:
+        urteil = stueck.entscheiden(_einlass_modul.bearer_aus(request.headers.get("authorization")),
+                                    EINLASS_BEREICH, alt_erlaubt=False)
     return None if urteil.durch else urteil.status
+
+
+_ohne_vorab: frozenset = frozenset()
+
+
+def vorab_auslassen(endpunkte) -> None:
+    """Endpunkte, die nie pruefen (Stil, Weiterleitung, signierte Adressen): fuer sie rechnet zugang_vorab
+    nichts. Fehlt einer, kostet das nur eine unnoetige Frage; steht einer zu viel darin, rechnet
+    zugang_pruefen selbst - offen wird dadurch nichts."""
+    global _ohne_vorab
+    _ohne_vorab = frozenset(endpunkte)
 
 
 async def zugang_vorab(request: Request) -> None:
     """Abhaengigkeit des Routers: fragt die Auskunft im Threadpool, damit die Seite nicht die Schleife haelt.
     Das Ergebnis liegt danach an der Anfrage; zugang_pruefen liest es dort."""
+    if request.scope.get("endpoint") in _ohne_vorab:
+        return
     if _einlass().einstellungen.stufe != "aus":
         request.state.zugang = (await run_in_threadpool(_zugang_rechnen, request),)
 
@@ -475,6 +502,15 @@ def zugang_fehler(request: Request) -> Response | None:
     antwort = fehlerseite(s, 401, t(s, "f_anmeldung_titel"), t(s, "f_anmeldung_text"), mit_zurueck=False)
     antwort.headers["WWW-Authenticate"] = 'Bearer realm="marketing"'
     return antwort
+
+
+def zugang_kurztext(status: int) -> str:
+    """Kurzer Grund fuer JSON- und Textwege, wenn zugang_pruefen ablehnt (wie die Fehlerseite, nur knapp)."""
+    if status == 403:
+        return "Kein Zugang zu Marketing"
+    if status == 503:
+        return "Anmeldung gerade nicht prüfbar" if _erwartet() else "Marketing-Oberfläche nicht eingerichtet"
+    return "Anmeldung fehlt"
 
 
 def daten_fehlerseite(sprache: str, f: daten.DatenFehler) -> Response:
