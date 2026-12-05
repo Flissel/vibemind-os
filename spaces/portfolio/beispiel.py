@@ -11,6 +11,11 @@ gesehenen Belegen, vier Vorhaben stehen in verschiedenen Staenden. Die Bewertung
 Beispielfirma kommen aus der festen Tabelle `_PUNKTE` und laufen wie im Prueflauf durch
 `urteil_bereinigen` (Beleg-Regel, Deckel, gerechnete Kriterien). Neue Bewertungen in der Vorfuehrung
 macht der `BeispielPruefer`, eine feste Regel ohne Modell.
+
+Dazu (Stufe 2b) ein offenes Gespraech von Kemal, "Lieferstatus per SMS": drei Nachrichten von ihm,
+auf jede eine Antwort des Agenten, der Entwurf halb voll. Es entsteht ueber dieselben Aufrufe wie im
+Dienst (annehmen, `entwurf_ergaenzen`, Antwort speichern) und bucht keinen Lauf. Die Ruecksendung im
+Kundenportal bleibt `in_pruefung`, damit sich die Annahme mit Plan-Vorschlag vorfuehren laesst.
 """
 from __future__ import annotations
 
@@ -18,6 +23,7 @@ from datetime import date, datetime, timedelta
 
 from spaces.portfolio.bewertung import OHNE_BELEG, KriteriumUrteil, SichtUrteil, urteil_bereinigen
 from spaces.portfolio.eingang import Angaben, AufwandsAngabe
+from spaces.portfolio.gespraech import FERTIG, FRAGE, entwurf_ergaenzen, entwurf_fehlt
 from spaces.portfolio.kapazitaet import monat_plus, monat_von
 from spaces.portfolio.modell import Anlass, Art, Sicht, Vertragsstand
 from spaces.portfolio.pruefung import Unterlage, unterlage_bauen
@@ -202,7 +208,37 @@ def beispielfirma(jetzt: datetime) -> SpeicherImGedaechtnis:
         _bewerten(s, p.id, name, "leitung", gesa, jetzt)
 
     _neue_vorhaben(s, jetzt, abteilung, person, ziele)
+    _kemals_gespraech(s, jetzt, person["Kemal"])
     return s
+
+
+# Stufe 2b: Kemals offenes Gespraech. Je Nachricht Kemals die Teile, die der Agent daraus in den Entwurf
+# vorschlug; geantwortet hat er jeweils mit der festen Frage des BeispielFuehrers nach der naechsten
+# fehlenden Angabe. Danach fehlt noch der Nutzen-Beleg, und der BeispielFuehrer der Vorschau kann
+# das Gespraech genau dort fortsetzen.
+_GESPRAECH_NAME = "Lieferstatus per SMS"
+_KEMALS_GESPRAECH: tuple[tuple[str, dict], ...] = (
+    ("Kunden fragen oft, wo ihre Lieferung bleibt. Wir könnten ihnen den Lieferstatus per SMS schicken.",
+     {"name": _GESPRAECH_NAME, "ziel": "Kunden bekommen den Lieferstatus ihrer Bestellung per SMS."}),
+    ("Der Kundenservice, es ist ein internes Vorhaben.", {"auftraggeber": "Kundenservice", "art": "intern"}),
+    ("Weniger Anrufe zum Lieferstatus, schätze ich ein Fünftel.",
+     {"nutzen": "Ein Fünftel weniger Anrufe zum Lieferstatus."}),
+)
+
+
+def _kemals_gespraech(s: SpeicherImGedaechtnis, jetzt: datetime, kemal: str) -> None:
+    """Ueber die Aufrufe des Speichers, wie ein Schritt des Dienstes: annehmen, ergaenzen, antworten."""
+    abteilungen = {a.name: a.id for a in s.abteilungen(ORG)}
+    ziele = {z.text: z.id for z in s.ziele(ORG)}
+    zeit = jetzt - timedelta(days=1)
+    gespraech = s.gespraech_beginnen(ORG, kemal, zeit)
+    for text, teile in _KEMALS_GESPRAECH:
+        zeit += timedelta(minutes=2)
+        wartet = s.nachricht_annehmen(ORG, gespraech.id, kemal, text, zeit)
+        entwurf = entwurf_ergaenzen(wartet.entwurf, teile, abteilungen, ziele)
+        fehlt = entwurf_fehlt(entwurf)
+        s.antwort_speichern(ORG, gespraech.id, FRAGE[fehlt[0]] if fehlt else FERTIG, entwurf,
+                            zeit + timedelta(seconds=5), wartet.wartet_seit)
 
 
 def _neues_vorhaben(s: SpeicherImGedaechtnis, angaben: Angaben, von: str, belege: tuple[tuple[Sicht, str, str], ...],

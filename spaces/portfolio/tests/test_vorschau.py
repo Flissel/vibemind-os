@@ -132,3 +132,93 @@ def test_main_startet_auf_loopback_mit_port(monkeypatch):
     assert gestartet["port"] == vorschau.PORT == 8184
     with pytest.raises(SystemExit):
         vorschau.main(["--host", "0.0.0.0"])
+
+
+# --- Stufe 2b: Kemals Gespraech und der Schalter --abo -------------------------------------------
+
+def test_kemals_gespraech_steht_offen_und_laesst_sich_weiterfuehren(v):
+    from spaces.portfolio.gespraech import FRAGE
+
+    sicht_als(v, "Kemal")
+    liste = v.get("/v1/gespraeche")
+    assert liste.status_code == 200
+    assert [(g["stand"], g["vorhaben_id"]) for g in liste.json()] == [("offen", None)]
+    kennung = liste.json()[0]["id"]
+    g = v.get(f"/v1/gespraeche/{kennung}").json()
+    assert (g["darf_senden"], g["darf_uebernehmen"], g["entwurf"]["name"]) == (True, False, "Lieferstatus per SMS")
+    assert g["fehlt"][0] == "mindestens ein Beleg für den Nutzen"
+    assert g["nachrichten"][-1]["text"] == FRAGE["nutzen_beleg"]
+    # Der Beispiel-Fuehrer der Vorschau nimmt den Faden auf: der Beleg kommt in den Entwurf, die naechste Frage folgt.
+    antwort = v.post(f"/v1/gespraeche/{kennung}/nachrichten",
+                     json={"text": "Anrufstatistik 2026: jeder fünfte Anruf zum Lieferstatus | Ablage Kundenservice"})
+    assert antwort.status_code == 202
+    g = v.get(f"/v1/gespraeche/{kennung}").json()
+    assert [b["zu"] for b in g["entwurf"]["belege"]] == ["nutzen"]
+    assert g["nachrichten"][-1]["text"] == FRAGE["aufwand"]
+
+
+_ABO_URL = "http://127.0.0.1:9/v1"  # nie angefragt: uvicorn.run ist in diesen Tests ersetzt
+_ABO_SCHLUESSEL = "nur-ein-test-schluessel-4711"
+
+
+@pytest.fixture
+def gestartet(monkeypatch):
+    """Ersetzt uvicorn.run und vorschau_app: haelt fest, womit die Vorschau gebaut und gestartet wuerde."""
+    import uvicorn
+
+    festgehalten: dict = {}
+    monkeypatch.setattr(uvicorn, "run", lambda app, **k: festgehalten.update(lauf=k))
+    monkeypatch.setattr(vorschau, "vorschau_app", lambda **k: festgehalten.update(app=k) or object())
+    for name in ("PORTFOLIO_ABO_URL", "PORTFOLIO_ABO_SCHLUESSEL", "PORTFOLIO_ABO_MODELL"):
+        monkeypatch.delenv(name, raising=False)
+    return festgehalten
+
+
+def test_ohne_abo_baut_die_vorschau_mit_den_beispielen(gestartet):
+    vorschau.main(["--port", "8199"])
+    assert gestartet["app"] == {} and gestartet["lauf"]["host"] == "127.0.0.1"
+
+
+def test_mit_abo_kommen_pruefer_fuehrer_und_planer_aus_einem_anschluss(gestartet, monkeypatch, capsys):
+    from spaces.portfolio.abo import AboAnschluss
+    from spaces.portfolio.abo_pruefer import AboPruefer
+    from spaces.portfolio.gespraech import AboFuehrer
+    from spaces.portfolio.plan import AboPlaner
+
+    monkeypatch.setenv("PORTFOLIO_ABO_URL", _ABO_URL)
+    monkeypatch.setenv("PORTFOLIO_ABO_SCHLUESSEL", _ABO_SCHLUESSEL + "\r")  # CRLF-Umgebung
+    vorschau.main(["--port", "8184", "--abo"])
+    teile = gestartet["app"]
+    assert set(teile) == {"pruefer", "fuehrer", "planer"}
+    assert tuple(type(teile[x]) for x in ("pruefer", "fuehrer", "planer")) == (AboPruefer, AboFuehrer, AboPlaner)
+    anschluss = teile["pruefer"]._anschluss
+    assert anschluss is teile["fuehrer"]._anschluss is teile["planer"]._anschluss
+    assert anschluss == AboAnschluss(url=_ABO_URL, schluessel=_ABO_SCHLUESSEL)
+    assert (gestartet["lauf"]["host"], gestartet["lauf"]["port"]) == ("127.0.0.1", 8184)
+    ausgabe = capsys.readouterr()
+    assert _ABO_SCHLUESSEL not in ausgabe.out + ausgabe.err
+    assert _ABO_SCHLUESSEL not in repr(anschluss) + repr(teile)
+
+
+@pytest.mark.parametrize("umgebung, fehlt", [
+    ({}, "PORTFOLIO_ABO_URL, PORTFOLIO_ABO_SCHLUESSEL"),
+    ({"PORTFOLIO_ABO_URL": _ABO_URL}, "PORTFOLIO_ABO_SCHLUESSEL"),
+    ({"PORTFOLIO_ABO_SCHLUESSEL": _ABO_SCHLUESSEL}, "PORTFOLIO_ABO_URL"),
+    ({"PORTFOLIO_ABO_URL": "  ", "PORTFOLIO_ABO_SCHLUESSEL": _ABO_SCHLUESSEL}, "PORTFOLIO_ABO_URL"),
+    # Eine Adresse, die nicht http://127.0.0.1:<port> ist, taugt nicht; genannt wird nur ihr Name.
+    ({"PORTFOLIO_ABO_URL": "https://127.0.0.1:8165/v1", "PORTFOLIO_ABO_SCHLUESSEL": _ABO_SCHLUESSEL},
+     "PORTFOLIO_ABO_URL"),
+])
+def test_mit_abo_ohne_vollstaendige_umgebung_ein_satz_und_abbruch(gestartet, monkeypatch, capsys, umgebung, fehlt):
+    for name, wert in umgebung.items():
+        monkeypatch.setenv(name, wert)
+    with pytest.raises(SystemExit) as ende:
+        vorschau.main(["--abo"])
+    assert ende.value.code not in (0, None)
+    assert gestartet == {}, "ohne Umgebung wird nichts gebaut und nichts gestartet"
+    ausgabe = capsys.readouterr()
+    assert ausgabe.out == ""
+    assert ausgabe.err == vorschau.ABO_FEHLT_SATZ.format(namen=fehlt) + "\n"
+    for wert in umgebung.values():
+        if wert.strip():
+            assert wert not in ausgabe.err

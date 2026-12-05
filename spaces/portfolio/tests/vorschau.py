@@ -6,23 +6,34 @@ der Beispielfirma laesst sich waehlen. Deshalb bindet die Vorschau nur 127.0.0.1
 steht bei den Tests.
 
     python -m spaces.portfolio.tests.vorschau --port 8184
+    python -m spaces.portfolio.tests.vorschau --port 8184 --abo
 
 Ohne Cookie gilt die erste Person aus `/vorschau/personen`; ein Cookie mit unbekannter Kennung
 gilt als nicht angemeldet (401).
+
+Ohne `--abo` bewerten, fuehren und planen die Beispiel-Umsetzungen (kein Modell, kein Netz). Mit
+`--abo` kommen `AboPruefer`, `AboFuehrer` und `AboPlaner` ueber einen Anschluss aus der Umgebung
+(`PORTFOLIO_ABO_URL`, `PORTFOLIO_ABO_SCHLUESSEL`, freiwillig `PORTFOLIO_ABO_MODELL`); reicht sie
+nicht, bricht der Start mit einem Satz ab, der nur die Namen der fehlenden Variablen nennt.
 """
 from __future__ import annotations
 
 import argparse
+import os
+import sys
+from collections.abc import Mapping
 from datetime import datetime, timezone
 
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict
 
+from spaces.portfolio.abo import anschluss_aus_umgebung
+from spaces.portfolio.abo_pruefer import AboPruefer
 from spaces.portfolio.beispiel import ORG, BeispielPruefer, beispielfirma
 from spaces.portfolio.dienst import Angemeldet, NichtAngemeldet, app_bauen
-from spaces.portfolio.gespraech import BeispielFuehrer, Fuehrer
-from spaces.portfolio.plan import BeispielPlaner, Planer
+from spaces.portfolio.gespraech import AboFuehrer, BeispielFuehrer, Fuehrer
+from spaces.portfolio.plan import AboPlaner, BeispielPlaner, Planer
 from spaces.portfolio.pruefung import Pruefer
 
 HOST = "127.0.0.1"
@@ -30,6 +41,8 @@ PORT = 8184
 COOKIE = "portfolio_sicht_als"
 
 PERSON_UNBEKANNT = "Diese Person gibt es hier nicht."
+ABO_VARIABLEN = ("PORTFOLIO_ABO_URL", "PORTFOLIO_ABO_SCHLUESSEL")
+ABO_FEHLT_SATZ = "Mit --abo startet die Vorschau nur mit vollständiger Umgebung, es fehlt: {namen}."
 
 
 class SichtAls(BaseModel):
@@ -90,15 +103,43 @@ def vorschau_app(jetzt: datetime | None = None, pruefer: Pruefer | None = None,
 def parser_bauen() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Portfolio mit der Beispielfirma, nur auf 127.0.0.1")
     parser.add_argument("--port", type=int, default=PORT)
+    parser.add_argument("--abo", action="store_true",
+                        help="Pruefer, Fuehrer und Planer ueber das Abo (PORTFOLIO_ABO_URL, PORTFOLIO_ABO_SCHLUESSEL)")
     return parser
+
+
+def abo_fehlt(umgebung: Mapping[str, str]) -> tuple[str, ...]:
+    """Die Namen der Variablen, die fuer `--abo` fehlen oder nicht taugen; nie ihre Werte.
+
+    Eine Adresse, die nicht `http://127.0.0.1:<port>` ist, taugt nicht (wie in `anschluss_aus_umgebung`).
+    """
+    fehlt = tuple(name for name in ABO_VARIABLEN if not (umgebung.get(name) or "").strip())
+    if not fehlt and anschluss_aus_umgebung(umgebung) is None:
+        return (ABO_VARIABLEN[0],)
+    return fehlt
+
+
+def abo_teile(umgebung: Mapping[str, str]) -> dict | None:
+    """Pruefer, Fuehrer und Planer ueber einen Anschluss aus `umgebung`, oder None, wenn sie nicht reicht."""
+    anschluss = anschluss_aus_umgebung(umgebung)
+    if anschluss is None:
+        return None
+    return {"pruefer": AboPruefer(anschluss), "fuehrer": AboFuehrer(anschluss), "planer": AboPlaner(anschluss)}
 
 
 def main(argv: list[str] | None = None) -> None:
     import uvicorn
 
     wahl = parser_bauen().parse_args(argv)
-    print(f"vorschau auf {HOST}:{wahl.port}", flush=True)
-    uvicorn.run(vorschau_app(), host=HOST, port=wahl.port, access_log=False, log_level="warning")
+    teile: dict = {}
+    if wahl.abo:
+        abo = abo_teile(os.environ)
+        if abo is None:
+            print(ABO_FEHLT_SATZ.format(namen=", ".join(abo_fehlt(os.environ))), file=sys.stderr, flush=True)
+            raise SystemExit(2)
+        teile = abo
+    print(f"vorschau auf {HOST}:{wahl.port}" + (" mit dem Abo" if wahl.abo else ""), flush=True)
+    uvicorn.run(vorschau_app(**teile), host=HOST, port=wahl.port, access_log=False, log_level="warning")
 
 
 if __name__ == "__main__":

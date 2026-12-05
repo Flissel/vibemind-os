@@ -7,6 +7,7 @@ from spaces.portfolio.beispiel import ORG, beispielfirma
 from spaces.portfolio.bewertung import DECKEL_TEXT, OHNE_BELEG, urteil_bereinigen
 from spaces.portfolio.eingang import fehlende_angaben
 from spaces.portfolio.fortschritt import projekt_fortschritt
+from spaces.portfolio.gespraech import FRAGE, Entwurf, entwurf_als_teile, entwurf_ergaenzen, entwurf_fehlt
 from spaces.portfolio.kapazitaet import monat_plus
 from spaces.portfolio.pruefung import unterlage_bauen
 
@@ -239,3 +240,53 @@ def test_bewertungen_halten_die_festen_regeln():
                 zu_sicht = {b[0] for b in unterlage.belege if b[1] == sicht.sicht}
                 for k in sicht.kriterien:
                     assert set(k.belege) <= zu_sicht, (p.name, k.schluessel)
+
+
+# --- Stufe 2b: Kemals offenes Gespraech ---------------------------------------------------------
+
+def _kennung_von(s, name):
+    return next(m.id for m in s.mitglieder(ORG) if m.name == name)
+
+
+def test_kemal_hat_ein_offenes_gespraech_mit_halbem_entwurf():
+    s = beispielfirma(T)
+    gespraeche = s.gespraeche_von(ORG, _kennung_von(s, "Kemal"))
+    assert len(gespraeche) == 1
+    g = gespraeche[0]
+    assert (g.stand, g.wartet_seit, g.vorhaben_id) == ("offen", None, None)
+    # Drei Nachrichten von Kemal, auf jede eine Antwort des Agenten.
+    assert [n.rolle for n in g.nachrichten] == ["person", "agent"] * 3
+    zeiten = [n.zeit for n in g.nachrichten]
+    assert zeiten == sorted(zeiten) and g.begonnen_am <= zeiten[0] and zeiten[-1] < T
+    e = g.entwurf
+    assert (e.name, e.art, e.auftraggeber) == ("Lieferstatus per SMS", "intern", "Kundenservice")
+    assert e.ziel.strip() and e.nutzen.strip()
+    assert (e.aufwaende, e.belege, e.wunschtermin, e.profiteure, e.abbruchkriterien) == ((), (), None, "", "")
+    assert entwurf_fehlt(e) == ("nutzen_beleg", "aufwand", "wunschtermin", "abbruchkriterien", "profiteure")
+
+
+def test_kemals_agent_fragt_jeweils_nach_der_naechsten_fehlenden_angabe():
+    s = beispielfirma(T)
+    g = s.gespraeche_von(ORG, _kennung_von(s, "Kemal"))[0]
+    assert [n.text for n in g.nachrichten if n.rolle == "agent"] == [
+        FRAGE["auftraggeber"], FRAGE["nutzen"], FRAGE["nutzen_beleg"]]
+
+
+def test_kemals_entwurf_haelt_die_regeln_und_kostet_keinen_lauf():
+    s = beispielfirma(T)
+    g = s.gespraeche_von(ORG, _kennung_von(s, "Kemal"))[0]
+    abteilungen = {a.id: a.name for a in s.abteilungen(ORG)}
+    ziele = {z.id: z.text for z in s.ziele(ORG)}
+    # Jedes Feld besteht die Regeln fuer den Entwurf: noch einmal ergaenzt, kommt derselbe Entwurf heraus.
+    teile = entwurf_als_teile(g.entwurf, abteilungen, ziele)
+    assert entwurf_ergaenzen(Entwurf(), teile, {n: k for k, n in abteilungen.items()},
+                             {t: k for k, t in ziele.items()}) == g.entwurf
+    assert s.lauf_stand(ORG, "fuehren", T) == 0
+
+
+def test_nur_kemal_hat_ein_gespraech():
+    s = beispielfirma(T)
+    assert {m.name: len(s.gespraeche_von(ORG, m.id)) for m in s.mitglieder(ORG)} == {
+        "Ida": 0, "Ilja": 0, "Gesa": 0, "Kira": 0, "Kemal": 1, "Mara": 0, "Milo": 0}
+    assert _nach_name(s)["Rücksendung im Kundenportal"].stand == "in_pruefung"
+    assert "Lieferstatus per SMS" not in _nach_name(s), "aus dem Gespraech entsteht kein Vorhaben"
