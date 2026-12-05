@@ -1,0 +1,171 @@
+"""Tests der zwei Seiten und der Vorschau: Auslieferung, Sicherheits-Koepfe, Umschalter."""
+from __future__ import annotations
+
+import re
+from datetime import datetime, timezone
+from pathlib import Path
+
+import pytest
+from fastapi import Request
+from fastapi.routing import APIRoute
+from fastapi.testclient import TestClient
+
+from spaces.abrechnung.beispiel import beispiel
+from spaces.abrechnung.dienst import Angemeldet, NichtAngemeldet, app_bauen
+from spaces.abrechnung.tests import vorschau
+from spaces.abrechnung.tests.vorschau import vorschau_app
+
+WEB = Path(__file__).resolve().parents[1] / "web"
+T = datetime(2026, 12, 5, 9, 0, tzinfo=timezone.utc)
+CSP_SEITE = "default-src 'none'; style-src 'self'; script-src 'self'; connect-src 'self'"
+
+
+# --- aus dem Brief ---------------------------------------------------------------------------
+
+def test_seiten_setzen_daten_nur_als_text():                                    # Review Focus 1
+    for datei in ("abrechnung.js", "angebot.js"):
+        quelle = (WEB / datei).read_text(encoding="utf-8")
+        assert not re.search(r"innerHTML|outerHTML|insertAdjacentHTML|document\.write|eval\(", quelle), datei
+
+
+def test_seiten_laden_nichts_von_aussen():
+    for datei in ("abrechnung.html", "angebot.html", "stil.css"):
+        assert not re.search(r"https?://|//cdn|@import", (WEB / datei).read_text(encoding="utf-8")), datei
+
+
+def test_auslieferung_nur_der_fuenf_dateien_mit_csp():
+    c = TestClient(vorschau_app(T))
+    assert c.get("/").status_code == 200
+    assert "script-src 'self'" in c.get("/").headers["content-security-policy"]
+    assert c.get("/web/stil.css").status_code == 200
+    assert c.get("/web/../dienst.py").status_code == 404
+    assert c.get("/web/geheim.txt").status_code == 404
+
+
+def test_sicht_als_schaltet_um_und_unbekannt_ist_401():
+    c = TestClient(vorschau_app(T))
+    assert c.get("/v1/ich").json()["art"] == "mensch"
+    c.get("/sicht/agent")
+    assert c.get("/v1/ich").json()["darf"] == ["lesen", "angebot_entwerfen"]
+    c.cookies.clear()                       # sonst stuenden zwei Cookies namens „sicht“ im Glas
+    c.cookies.set("sicht", "chef")
+    assert c.get("/v1/ich").status_code == 401
+
+
+# --- Auslieferung im Einzelnen ---------------------------------------------------------------
+
+@pytest.mark.parametrize("pfad,art", [
+    ("/", "text/html"), ("/angebot", "text/html"), ("/web/abrechnung.js", "text/javascript"),
+    ("/web/angebot.js", "text/javascript"), ("/web/stil.css", "text/css"),
+    ("/web/abrechnung.html", "text/html"), ("/web/angebot.html", "text/html"),
+])
+def test_seiten_und_dateien_mit_art_und_nosniff(pfad, art):
+    r = TestClient(vorschau_app(T)).get(pfad)
+    assert r.status_code == 200
+    assert r.headers["content-type"].startswith(art)
+    assert r.headers["x-content-type-options"] == "nosniff"
+
+
+@pytest.mark.parametrize("pfad", ["/", "/angebot", "/angebot?id=gibtsnicht"])
+def test_seiten_tragen_die_csp(pfad):
+    assert TestClient(vorschau_app(T)).get(pfad).headers["content-security-policy"] == CSP_SEITE
+
+
+def test_seiten_sind_ohne_anmeldung_leere_huellen():
+    """Die Huellen tragen keine Daten; ohne gueltige Sicht gibt es sie trotzdem, /v1 aber nicht."""
+    c = TestClient(vorschau_app(T))
+    c.cookies.set("sicht", "chef")
+    assert c.get("/").text == (WEB / "abrechnung.html").read_text(encoding="utf-8")
+    assert c.get("/angebot?id=x").text == (WEB / "angebot.html").read_text(encoding="utf-8")
+    assert c.get("/v1/angebote").status_code == 401
+
+
+@pytest.mark.parametrize("pfad", ["/web/dienst.py", "/web/..%2Fdienst.py", "/web/", "/web/STIL.CSS",
+                                  "/web/stil.css.bak", "/angebot/x"])
+def test_nur_die_fuenf_dateien(pfad):
+    r = TestClient(vorschau_app(T)).get(pfad)
+    assert r.status_code == 404
+    assert r.headers["x-content-type-options"] == "nosniff"
+
+
+@pytest.mark.parametrize("name", ["abrechnung.html", "angebot.html"])
+def test_seiten_ohne_eingebettetes_skript_oder_stil(name):
+    text = (WEB / name).read_text(encoding="utf-8")
+    assert re.findall(r"<script[^>]*>", text) == [f'<script src="/web/{name.replace(".html", ".js")}">']
+    assert "<style" not in text and " style=" not in text and not re.search(r"\son\w+=", text)
+    assert '<link rel="stylesheet" href="/web/stil.css">' in text
+
+
+@pytest.mark.parametrize("name", ["abrechnung.js", "angebot.js", "stil.css"])
+def test_skripte_und_stil_ohne_fremd_quellen_und_ohne_speicher(name):
+    text = (WEB / name).read_text(encoding="utf-8")
+    for verboten in ("http://", "https://", "//cdn", "@import", "localStorage", "sessionStorage", "document.cookie",
+                     "parseFloat", "Number.parseFloat"):
+        assert verboten not in text, (name, verboten)
+
+
+def test_jede_kennung_im_skript_gibt_es_auf_der_seite():
+    for name in ("abrechnung", "angebot"):
+        seite = (WEB / f"{name}.html").read_text(encoding="utf-8")
+        skript = (WEB / f"{name}.js").read_text(encoding="utf-8")
+        vorhanden = set(re.findall(r'id="([\w-]+)"', seite))
+        benutzt = set(re.findall(r'\$\("([\w-]+)"\)', skript))
+        assert benutzt and benutzt <= vorhanden, (name, benutzt - vorhanden)
+
+
+def test_jeder_weg_im_skript_ist_ein_weg_des_dienstes():
+    app = vorschau_app(T)
+    wege = {re.sub(r"\{\w+\}", "", r.path) for r in app.routes if isinstance(r, APIRoute)}
+    skript = (WEB / "abrechnung.js").read_text(encoding="utf-8") + (WEB / "angebot.js").read_text(encoding="utf-8")
+    genannt = set(re.findall(r'"(/(?:v1|sicht)[a-z/]*)"', skript))
+    assert genannt
+    for anfang in genannt:
+        assert any(weg.startswith(anfang) for weg in wege), anfang
+
+
+# --- die Vorschau ------------------------------------------------------------------------------
+
+def test_sicht_meldet_die_art_und_aendert_nichts():
+    c = TestClient(vorschau_app(T))
+    assert c.get("/sicht").json() == {"sicht": "mensch"}
+    vorher = c.get("/v1/verlauf").json()
+    r = c.get("/sicht/agent", follow_redirects=False)
+    assert r.status_code == 303 and r.headers["location"] == "/"
+    kopf = r.headers["set-cookie"].lower()
+    assert "sicht=agent" in kopf and "httponly" in kopf and "samesite=lax" in kopf and "path=/" in kopf
+    assert c.get("/sicht").json() == {"sicht": "agent"}
+    assert c.get("/v1/verlauf").json() == vorher
+
+
+def test_unbekannte_sicht_ist_404_und_setzt_nichts():
+    c = TestClient(vorschau_app(T))
+    r = c.get("/sicht/chef", follow_redirects=False)
+    assert r.status_code == 404
+    assert "set-cookie" not in r.headers
+    assert c.get("/v1/ich").json()["art"] == "mensch"
+
+
+def _niemand(request: Request) -> Angemeldet:
+    raise NichtAngemeldet()
+
+
+def test_umschalter_gibt_es_nur_in_der_vorschau():
+    app = app_bauen(beispiel(T), _niemand, vorschau.AUSSTELLER, uhr=lambda: T)
+    assert not [r for r in app.routes if getattr(r, "path", "").startswith("/sicht")]
+    assert TestClient(app).get("/sicht").status_code == 404
+
+
+def test_vorschau_mit_fester_uhr_und_erfundenem_aussteller():
+    c = TestClient(vorschau_app(T))
+    entwurf = next(a for a in c.get("/v1/angebote").json() if a["stand"] == "entwurf")
+    assert entwurf["angelegt_am"] == T.isoformat()
+    blatt = c.get(f"/v1/angebote/{entwurf['id']}/druck").text
+    assert "Beispiel-Betrieb" in blatt and "Gemäß § 19 UStG wird keine Umsatzsteuer berechnet." in blatt
+
+
+def test_vorschau_bindet_nur_die_eigene_maschine():
+    assert vorschau.HOST == "127.0.0.1"
+    assert vorschau.parser_bauen().parse_args([]).port == 8174
+    assert vorschau.parser_bauen().parse_args(["--port", "8175"]).port == 8175
+    with pytest.raises(SystemExit):
+        vorschau.parser_bauen().parse_args(["--host", "0.0.0.0"])

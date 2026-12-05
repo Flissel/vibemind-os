@@ -6,16 +6,20 @@ angemeldet (sonst 401), dann `rechte.darf` (sonst 403), dann der Rumpf (sonst 42
 Speicher. Einen abweichenden Preis prueft der Weg selbst, weil er dafuer den Rumpf braucht.
 Wer nicht abweichen darf, speichert immer zum Listenpreis. Eine verweigerte Anfrage aendert
 nichts. Die Regeln zum Speichern stehen im Speicher; hier werden sie nur auf HTTP abgebildet.
+
+Die zwei Seiten und ihre Dateien sind leere Huellen ohne Daten und kommen ohne `wer`; alles,
+was sie zeigen, holen sie ueber /v1.
 """
 from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
+from pathlib import Path
 from typing import Callable, Literal, Sequence, cast
 
 from fastapi import FastAPI, Request, Response
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from pydantic import BaseModel, ConfigDict, StrictInt, StrictStr, ValidationError, model_validator
 from pydantic_core import PydanticCustomError
 from starlette.concurrency import run_in_threadpool
@@ -32,6 +36,17 @@ from spaces.abrechnung.speicher import Gesperrt, NichtGefunden, Speicher, Unguel
 GUELTIG_TAGE_VORGABE = 30
 VERLAUF_HOECHSTENS = 100
 CSP_DRUCK = "default-src 'none'; style-src 'unsafe-inline'"
+CSP_SEITE = "default-src 'none'; style-src 'self'; script-src 'self'; connect-src 'self'"
+WEB = Path(__file__).resolve().parent / "web"
+_HTML = "text/html; charset=utf-8"
+# Genau diese fuenf Dateien; der Name aus der Anfrage wird nie zu einem Pfad zusammengesetzt.
+_DATEIEN: dict[str, tuple[Path, str]] = {
+    "abrechnung.html": (WEB / "abrechnung.html", _HTML),
+    "angebot.html": (WEB / "angebot.html", _HTML),
+    "abrechnung.js": (WEB / "abrechnung.js", "text/javascript; charset=utf-8"),
+    "angebot.js": (WEB / "angebot.js", "text/javascript; charset=utf-8"),
+    "stil.css": (WEB / "stil.css", "text/css; charset=utf-8"),
+}
 _GENAU_EINS = "zeilen_oder_paket"
 Entscheidung = Literal["angenommen", "abgelehnt"]
 
@@ -431,5 +446,26 @@ def app_bauen(speicher: Speicher, wer: Callable[[Request], Angemeldet], ausstell
     @weg("POST", "/v1/angebote/{angebot_id}/verwerfen", "angebot_verwerfen")
     def angebot_verwerfen(ich: Angemeldet, jetzt: datetime, angebot_id: str) -> dict[str, object]:
         return voll(ich, speicher.angebot_verwerfen(ich.org, angebot_id, ich.urheber, jetzt), jetzt)
+
+    # --- Seiten: leere Huellen, ohne `wer` -----------------------------------------------------
+    def datei(name: str) -> FileResponse:
+        pfad, art = _DATEIEN[name]
+        kopf = {"Content-Security-Policy": CSP_SEITE} if art == _HTML else None
+        return FileResponse(pfad, media_type=art, headers=kopf)
+
+    @app.get("/")
+    def seite_start() -> FileResponse:
+        return datei("abrechnung.html")
+
+    @app.get("/angebot")
+    def seite_angebot() -> FileResponse:
+        """Ein Angebot, die Kennung steht als ?id= in der Adresse; ohne sie ein neues."""
+        return datei("angebot.html")
+
+    @app.get("/web/{name}")
+    def seite_datei(name: str) -> FileResponse:
+        if name not in _DATEIEN:
+            raise NichtGefunden("Nicht gefunden.")
+        return datei(name)
 
     return app

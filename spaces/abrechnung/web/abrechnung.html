@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Abrechnung</title>
+<link rel="stylesheet" href="/web/stil.css">
+</head>
+<body>
+<header class="kopf">
+  <div>
+    <h1>Abrechnung</h1>
+    <p id="wer" class="klein">Wird geladen …</p>
+  </div>
+  <nav id="sicht" class="sicht" aria-label="Sicht wählen" hidden>
+    <span class="klein">Sicht als:</span>
+    <a id="sicht-mensch" href="/sicht/mensch">Mensch</a>
+    <span class="klein" aria-hidden="true">|</span>
+    <a id="sicht-agent" href="/sicht/agent">Agent</a>
+  </nav>
+</header>
+<p id="meldung" class="meldung fehler" role="alert" hidden></p>
+
+<div id="inhalt" hidden>
+  <section class="teil">
+    <div class="titelreihe"><h2>Wartet auf dich</h2></div>
+    <div id="wartet"></div>
+  </section>
+
+  <section class="teil">
+    <div class="titelreihe">
+      <h2>Angebote</h2>
+      <div id="angebot-neu-platz"></div>
+    </div>
+    <div id="angebote"></div>
+  </section>
+
+  <section class="teil">
+    <div class="titelreihe">
+      <h2>Preisliste</h2>
+      <span id="fassung" class="klein"></span>
+    </div>
+    <p class="klein">Stand zeigt, wie weit der Listenpreis belegt ist: „Annahme“ heißt, er wurde noch nie angeboten.</p>
+    <div id="preisliste"></div>
+    <p id="kommende" class="klein" hidden></p>
+    <h3>Pakete</h3>
+    <div id="pakete"></div>
+  </section>
+
+  <section class="teil">
+    <div class="titelreihe"><h2>Kunden</h2></div>
+    <div id="kunden"></div>
+  </section>
+</div>
+<script src="/web/abrechnung.js"></script>
+</body>
+</html>

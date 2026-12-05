@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Angebot – Abrechnung</title>
+<link rel="stylesheet" href="/web/stil.css">
+</head>
+<body>
+<header class="kopf">
+  <div>
+    <a class="zurueck" href="/">← Zur Übersicht</a>
+    <h1 id="titel">Angebot</h1>
+    <p id="wer" class="klein">Wird geladen …</p>
+  </div>
+  <nav id="sicht" class="sicht" aria-label="Sicht wählen" hidden>
+    <span class="klein">Sicht als:</span>
+    <a id="sicht-mensch" href="/sicht/mensch">Mensch</a>
+    <span class="klein" aria-hidden="true">|</span>
+    <a id="sicht-agent" href="/sicht/agent">Agent</a>
+  </nav>
+</header>
+<p id="meldung" class="meldung" role="alert" hidden></p>
+<p id="hinweis" class="meldung achtung" hidden></p>
+
+<div id="inhalt" hidden>
+  <section id="teil-angaben" class="teil" hidden>
+    <div class="titelreihe">
+      <h2>Angaben</h2>
+      <span id="stand"></span>
+    </div>
+    <dl id="angaben" class="angaben"></dl>
+  </section>
+
+  <section class="teil">
+    <form id="formular" novalidate>
+      <div id="kopfwahl" class="reihe">
+        <label>Kunde <select id="kunde"></select></label>
+        <label>Gültig nach dem Senden (Tage) <input id="tage" class="tage" type="number" min="1" max="90" step="1"></label>
+      </div>
+
+      <table>
+        <thead><tr id="zeilen-kopf"></tr></thead>
+        <tbody id="zeilen"></tbody>
+        <tfoot><tr><td id="summe-text">Summe <span id="ungespeichert" class="ungespeichert" hidden>· noch nicht gespeichert</span></td><td id="summe" class="zahl"></td><td id="summe-rest" hidden></td></tr></tfoot>
+      </table>
+
+      <div id="hinzufuegen" class="reihe">
+        <label>Leistung aus der Preisliste <select id="neu-position"></select></label>
+        <button id="position-dazu" class="still" type="button">Zeile hinzufügen</button>
+        <label>oder ein Paket <select id="neu-paket"></select></label>
+        <button id="paket-dazu" class="still" type="button">Paket übernehmen</button>
+      </div>
+
+      <div id="aktionen" class="aktionen"></div>
+    </form>
+  </section>
+</div>
+<script src="/web/angebot.js"></script>
+</body>
+</html>

@@ -1,0 +1,504 @@
+"use strict";
+// Angebotsseite: ein Angebot ansehen, als Entwurf bearbeiten, senden, entscheiden.
+// Alles kommt ueber /v1 und nur per textContent in die Seite. Mengen und Preise, die ein Mensch
+// tippt ("1,5", "100,00"), werden am Komma in ganze Zahlen zerlegt, nie ueber Kommazahlen.
+// Die Summe rechnet die Seite nur zur Anzeige; nach jedem Speichern gilt die Antwort des Dienstes.
+(function () {
+  const $ = (id) => document.getElementById(id);
+
+  const STAND = { entwurf: "Entwurf", gesendet: "Gesendet", angenommen: "Angenommen", abgelehnt: "Abgelehnt",
+    verworfen: "Verworfen", abgelaufen: "Abgelaufen" };
+  const EINHEIT = { stunde: "Std.", einmalig: "einmalig", monat: "Monat(e)" };
+  const JE = { stunde: "je Stunde", einmalig: "einmalig", monat: "je Monat" };
+  const ART = { mensch: "Mensch", agent: "Agent" };
+
+  let ich = null;             // { name, art, darf }
+  let liste = {};             // Schluessel -> Position der heute gueltigen Fassung
+  let positionen = [];
+  let pakete = [];
+  let kunden = [];
+  let angebot = null;         // letzte Antwort des Dienstes, null bei einem neuen Angebot
+  let zeilen = [];            // Zeilen im Formular: { schluessel, name, einheit, text, menge, preis, grund, betragZelle, ... }
+  let geaendert = false;
+
+  // --- Hilfen ---------------------------------------------------------------------------------
+  function el(tag, eigenschaften, ...kinder) {
+    const knoten = document.createElement(tag);
+    Object.assign(knoten, eigenschaften || {});
+    for (const kind of kinder) if (kind !== null && kind !== undefined) knoten.append(kind);
+    return knoten;
+  }
+
+  const darf = (handlung) => Boolean(ich) && ich.darf.includes(handlung);
+  const preisFelder = () => darf("preis_abweichen");
+  const bearbeitbar = () => darf("angebot_entwerfen") && (angebot === null || angebot.stand === "entwurf");
+
+  function zweistellig(zahl) {
+    return String(zahl).padStart(2, "0");
+  }
+
+  function euro(cent) {
+    const vorzeichen = cent < 0 ? "-" : "";
+    const betrag = Math.abs(cent);
+    const ganz = String(Math.floor(betrag / 100)).replace(/\B(?=(\d{3})+(?!\d))/g, ".");
+    return vorzeichen + ganz + "," + zweistellig(betrag % 100) + " €";
+  }
+
+  function centEingabe(cent) {
+    return Math.floor(cent / 100) + "," + zweistellig(cent % 100);
+  }
+
+  function mengeText(hundertstel) {
+    const ganz = Math.floor(hundertstel / 100);
+    const rest = hundertstel % 100;
+    if (rest === 0) return String(ganz);
+    return ganz + "," + zweistellig(rest).replace(/0+$/, "");
+  }
+
+  // "1,5" -> 150, "1,15" -> 115, "100" -> 10000; mit `tausender` auch "1.234,56". Sonst null.
+  function hundertstelLesen(text, tausender) {
+    let t = String(text).replace(/[\s ]/g, "").replace(/€$/, "");
+    if (tausender && /^\d{1,3}(\.\d{3})+(,\d*)?$/.test(t)) t = t.replace(/\./g, "");
+    const teile = /^(\d{1,9})(?:,(\d{0,2}))?$/.exec(t);
+    if (!teile) return null;
+    const ganz = parseInt(teile[1], 10);
+    const rest = teile[2] ? parseInt(teile[2].padEnd(2, "0"), 10) : 0;
+    return ganz * 100 + rest;
+  }
+
+  // Wie der Dienst: kaufmaennisch auf ganze Cent gerundet, nur mit ganzen Zahlen.
+  function zeilenbetrag(mengeHundertstel, preisCent) {
+    return Math.floor((mengeHundertstel * preisCent + 50) / 100);
+  }
+
+  function datum(iso) {
+    if (!iso) return "–";
+    const [jahr, monat, tag] = iso.slice(0, 10).split("-");
+    return tag + "." + monat + "." + jahr;
+  }
+
+  function melden(text, fehler) {
+    $("meldung").textContent = text;
+    $("meldung").classList.toggle("fehler", Boolean(fehler));
+    $("meldung").hidden = !text;
+    if (text) $("meldung").scrollIntoView({ block: "nearest" });
+  }
+
+  async function ruf(methode, pfad, koerper) {
+    const kopf = { Accept: "application/json" };
+    if (koerper !== undefined) kopf["Content-Type"] = "application/json";
+    let antwort;
+    try {
+      antwort = await fetch(pfad, { method: methode, headers: kopf,
+        body: koerper === undefined ? undefined : JSON.stringify(koerper) });
+    } catch (fehler) {
+      throw new Error("Der Dienst ist nicht erreichbar.");
+    }
+    let daten = null;
+    try { daten = await antwort.json(); } catch (fehler) { daten = null; }
+    if (!antwort.ok) {
+      const text = daten && typeof daten.fehler === "string" ? daten.fehler : "Das hat nicht geklappt (" + antwort.status + ").";
+      throw new Error(text);
+    }
+    return daten;
+  }
+
+  async function versuchen(tun) {
+    melden("", false);
+    try { await tun(); } catch (fehler) { melden(fehler.message, true); }
+  }
+
+  function angebotsweg(nachsatz) {
+    return "/v1/angebote/" + encodeURIComponent(angebot.id) + (nachsatz || "");
+  }
+
+  // --- Umschalter (nur in der Vorschau) ---------------------------------------------------------
+  async function sichtZeigen() {
+    let antwort;
+    try { antwort = await fetch("/sicht", { headers: { Accept: "application/json" } }); } catch (fehler) { return; }
+    if (antwort.status !== 200) return;
+    const daten = await antwort.json();
+    for (const art of ["mensch", "agent"]) {
+      const link = $("sicht-" + art);
+      const aktiv = daten.sicht === art;
+      link.classList.toggle("aktiv", aktiv);
+      if (aktiv) link.setAttribute("aria-current", "true");
+    }
+    $("sicht").hidden = false;
+  }
+
+  // --- Angaben oben -----------------------------------------------------------------------------
+  function angabenZeigen() {
+    const neu = angebot === null;
+    const titel = neu ? "Neues Angebot" : angebot.nummer ? "Angebot " + angebot.nummer : "Angebot (Entwurf)";
+    $("titel").textContent = titel;
+    document.title = titel + " – Abrechnung";
+    $("teil-angaben").hidden = neu;
+    if (neu) return;
+
+    const stand = angebot.anzeige_stand;
+    $("stand").replaceChildren(el("span", { className: "marke " + stand, textContent: STAND[stand] || stand }));
+    const paare = [
+      ["Nummer", angebot.nummer || "noch keine – die Nummer entsteht beim Senden"],
+      ["Kunde", angebot.empfaenger_name || angebot.kunde.rechnungsname],
+    ];
+    if (angebot.empfaenger_anschrift) paare.push(["Anschrift", angebot.empfaenger_anschrift]);
+    paare.push(["Angelegt am", datum(angebot.angelegt_am)]);
+    if (angebot.gesendet_am) {
+      paare.push(["Gesendet am", datum(angebot.gesendet_am)]);
+      paare.push(["Gültig bis", datum(angebot.gueltig_bis) + (stand === "abgelaufen" ? " (abgelaufen)" : "")]);
+    } else {
+      paare.push(["Gültigkeit", angebot.gueltig_tage + " Tage ab dem Senden"]);
+    }
+    if (angebot.absage_grund) paare.push(["Grund der Absage", angebot.absage_grund]);
+    $("angaben").replaceChildren(...paare.flatMap(([name, wert]) => [
+      el("dt", { textContent: name }), el("dd", { className: "mehrzeilig", textContent: wert })]));
+  }
+
+  // --- Zeilen -----------------------------------------------------------------------------------
+  function zeileAusPosition(p, mengeHundertstel) {
+    return { schluessel: p.schluessel, name: p.name, einheit: p.einheit, text: p.text,
+      menge: mengeText(mengeHundertstel), preis: centEingabe(p.preis_cent), grund: "" };
+  }
+
+  function listenpreis(zeile) {
+    const p = liste[zeile.schluessel];
+    return p ? p.preis_cent : null;
+  }
+
+  function spalten() {
+    if (!bearbeitbar()) return [["Leistung"], ["Menge", "zahl"], ["Einzelpreis", "zahl"], ["Betrag", "zahl"]];
+    if (preisFelder()) {
+      return [["Leistung"], ["Menge"], ["Einzelpreis"], ["Grund für abweichenden Preis"], ["Betrag", "zahl"], [""]];
+    }
+    return [["Leistung"], ["Menge"], ["Einzelpreis", "zahl"], ["Betrag", "zahl"], [""]];
+  }
+
+  function leistungZelle(zeile) {
+    return el("td", {}, el("div", { className: "name", textContent: zeile.name }),
+      zeile.text ? el("div", { className: "text", textContent: zeile.text }) : null);
+  }
+
+  function zeileLesen(z) {
+    const abweichend = z.einzelpreis_cent !== z.listenpreis_cent;
+    const preis = el("td", { className: "zahl" }, euro(z.einzelpreis_cent));
+    if (abweichend) {
+      preis.append(el("div", { className: "klein", textContent: "Liste " + euro(z.listenpreis_cent) }));
+      if (z.grund) preis.append(el("div", { className: "klein", textContent: "Grund: " + z.grund }));
+    }
+    return el("tr", {}, leistungZelle(z),
+      el("td", { className: "zahl", textContent: mengeText(z.menge_hundertstel) + " " + (EINHEIT[z.einheit] || z.einheit) }),
+      preis,
+      el("td", { className: "zahl", textContent: euro(z.betrag_cent) }));
+  }
+
+  function zeileBearbeiten(zeile, nr) {
+    const menge = el("input", { type: "text", className: "menge", value: zeile.menge, inputMode: "decimal",
+      ariaLabel: "Menge in Zeile " + nr });
+    menge.addEventListener("input", () => { zeile.menge = menge.value; nachEingabe(); });
+    zeile.mengeFeld = menge;
+    zeile.betragZelle = el("td", { className: "zahl" });
+    const weg = el("button", { type: "button", className: "still klein", textContent: "Entfernen",
+      ariaLabel: "Zeile " + nr + " entfernen" });
+    weg.addEventListener("click", () => {
+      zeilen = zeilen.filter((z) => z !== zeile);
+      geaendert = true;
+      zeilenZeigen();
+    });
+    const mengeZelle = el("td", { className: "einheit" }, menge, " ", el("span", { className: "klein", textContent: EINHEIT[zeile.einheit] || zeile.einheit }));
+
+    if (!preisFelder()) {
+      zeile.preisZelle = el("td", { className: "zahl" });
+      return el("tr", {}, leistungZelle(zeile), mengeZelle, zeile.preisZelle, zeile.betragZelle, el("td", {}, weg));
+    }
+
+    const preis = el("input", { type: "text", className: "preis", value: zeile.preis, inputMode: "decimal",
+      ariaLabel: "Einzelpreis in Zeile " + nr });
+    const grund = el("input", { type: "text", className: "grund", value: zeile.grund, maxLength: 500,
+      placeholder: "nötig, wenn der Preis abweicht", ariaLabel: "Grund in Zeile " + nr });
+    preis.addEventListener("input", () => { zeile.preis = preis.value; nachEingabe(); });
+    grund.addEventListener("input", () => { zeile.grund = grund.value; nachEingabe(); });
+    zeile.preisFeld = preis;
+    zeile.grundFeld = grund;
+    zeile.listeText = el("div", { className: "klein" });
+    return el("tr", {}, leistungZelle(zeile), mengeZelle,
+      el("td", {}, preis, " €", zeile.listeText), el("td", {}, grund), zeile.betragZelle, el("td", {}, weg));
+  }
+
+  // Aktualisiert Betraege, Summe und Markierungen, ohne die Felder neu zu bauen.
+  function nachEingabe() {
+    geaendert = true;
+    rechnen();
+  }
+
+  // Unveraendert zeigt jede Zeile den gespeicherten Betrag aus der Antwort des Dienstes.
+  function rechnen() {
+    let summe = 0;
+    let vollstaendig = true;
+    for (const zeile of zeilen) {
+      const menge = hundertstelLesen(zeile.menge, false);
+      const lp = listenpreis(zeile);
+      const preis = preisFelder() ? hundertstelLesen(zeile.preis, true) : lp;
+      const gespeichert = geaendert ? null : zeile.gespeichert;
+      if (zeile.preisZelle) {
+        const je = " " + (JE[zeile.einheit] || "");
+        if (gespeichert && gespeichert.einzelpreis_cent !== lp) {
+          zeile.preisZelle.replaceChildren(euro(gespeichert.einzelpreis_cent) + je, el("div", { className: "klein",
+            textContent: lp === null ? "nicht mehr in der Preisliste" : "nach dem Speichern " + euro(lp) }));
+        } else {
+          zeile.preisZelle.replaceChildren(lp === null ? "nicht in der Preisliste" : euro(lp) + je);
+        }
+      }
+      zeile.mengeFeld.classList.toggle("falsch", menge === null);
+      if (zeile.preisFeld) {
+        zeile.preisFeld.classList.toggle("falsch", preis === null);
+        const abweichend = preis !== null && preis !== lp;
+        zeile.listeText.textContent = lp === null ? "nicht in der Preisliste"
+          : (abweichend ? "weicht ab, Liste " : "Listenpreis ") + euro(lp) + " " + (JE[zeile.einheit] || "");
+        zeile.grundFeld.hidden = !abweichend;
+      }
+      if (gespeichert) {
+        summe += gespeichert.betrag_cent;
+        zeile.betragZelle.textContent = euro(gespeichert.betrag_cent);
+      } else if (menge === null || preis === null) {
+        vollstaendig = false;
+        zeile.betragZelle.textContent = "–";
+      } else {
+        const betrag = zeilenbetrag(menge, preis);
+        summe += betrag;
+        zeile.betragZelle.textContent = euro(betrag);
+      }
+    }
+    $("summe").textContent = vollstaendig ? euro(summe) : "–";
+    $("ungespeichert").hidden = !geaendert;
+  }
+
+  function zeilenZeigen() {
+    const koepfe = spalten();
+    $("zeilen-kopf").replaceChildren(...koepfe.map(([text, klasse]) => el("th", { textContent: text, className: klasse || "" })));
+    const offen = bearbeitbar();
+    $("summe-text").colSpan = koepfe.length - (offen ? 2 : 1);
+    $("summe-rest").hidden = !offen;
+
+    if (!offen) {
+      $("zeilen").replaceChildren(...angebot.zeilen.map(zeileLesen));
+      $("summe").textContent = euro(angebot.summe_cent);
+      $("ungespeichert").hidden = true;
+      return;
+    }
+    if (!zeilen.length) {
+      $("zeilen").replaceChildren(el("tr", {}, el("td", { colSpan: koepfe.length, className: "leer",
+        textContent: "Noch keine Zeilen. Wähle unten eine Leistung oder ein Paket." })));
+    } else {
+      $("zeilen").replaceChildren(...zeilen.map((z, i) => zeileBearbeiten(z, i + 1)));
+    }
+    rechnen();
+    if (!geaendert && angebot !== null) $("summe").textContent = euro(angebot.summe_cent);
+  }
+
+  // --- Formular: Kunde, Gueltigkeit, Hinzufuegen --------------------------------------------------
+  function formularVorbereiten() {
+    const offen = bearbeitbar();
+    $("kopfwahl").hidden = !offen;
+    $("hinzufuegen").hidden = !offen;
+    if (!offen) return;
+
+    const kundeWahl = angebot ? angebot.kunde.id : "";
+    $("kunde").replaceChildren(
+      el("option", { value: "", textContent: kunden.length ? "Bitte wählen …" : "Noch keine Kunden", disabled: true }),
+      ...kunden.map((k) => el("option", { value: k.id, textContent: k.rechnungsname })));
+    $("kunde").value = kundeWahl;
+    $("tage").value = String(angebot ? angebot.gueltig_tage : 30);
+
+    $("neu-position").replaceChildren(...(positionen.length
+      ? positionen.map((p) => el("option", { value: p.schluessel,
+        textContent: p.name + " – " + euro(p.preis_cent) + " " + (JE[p.einheit] || "") }))
+      : [el("option", { value: "", textContent: "Heute gilt keine Preisliste" })]));
+    $("position-dazu").disabled = !positionen.length;
+    $("neu-paket").replaceChildren(...(pakete.length
+      ? pakete.map((p) => el("option", { value: p.id, textContent: p.name }))
+      : [el("option", { value: "", textContent: "Keine Pakete" })]));
+    $("paket-dazu").disabled = !pakete.length;
+  }
+
+  $("kunde").addEventListener("change", () => { geaendert = true; rechnen(); });
+  $("tage").addEventListener("input", () => { geaendert = true; rechnen(); });
+
+  $("position-dazu").addEventListener("click", () => {
+    const p = liste[$("neu-position").value];
+    if (!p) return;
+    zeilen.push(zeileAusPosition(p, 100));
+    geaendert = true;
+    zeilenZeigen();
+  });
+
+  $("paket-dazu").addEventListener("click", () => {
+    const paket = pakete.find((p) => p.id === $("neu-paket").value);
+    if (!paket) return;
+    for (const z of paket.zeilen) {
+      const p = liste[z.schluessel];
+      if (p) zeilen.push(zeileAusPosition(p, z.menge_hundertstel));
+      else zeilen.push({ schluessel: z.schluessel, name: z.schluessel, einheit: "einmalig", text: "",
+        menge: mengeText(z.menge_hundertstel), preis: "", grund: "" });
+    }
+    geaendert = true;
+    zeilenZeigen();
+  });
+
+  // --- Aktionen ---------------------------------------------------------------------------------
+  function knopf(text, klasse, tun) {
+    const b = el("button", { type: "button", className: klasse, textContent: text });
+    b.addEventListener("click", () => versuchen(tun));
+    return b;
+  }
+
+  function aktionenZeigen() {
+    const teile = [];
+    const offen = bearbeitbar();
+    if (offen) teile.push(el("button", { type: "submit", textContent: "Speichern" }));
+    if (angebot !== null) {
+      teile.push(el("a", { className: "knopf still", href: angebotsweg("/druck"), target: "_blank", rel: "noopener",
+        textContent: "Druckansicht" }));
+    }
+    if (offen && angebot !== null && darf("angebot_senden")) {
+      teile.push(el("span", { className: "aktion" }, knopf("Senden", "", senden)));
+    }
+    if (offen && angebot !== null && darf("angebot_verwerfen")) {
+      teile.push(knopf("Verwerfen", "warn", verwerfen));
+    }
+    if (offen && angebot !== null && darf("angebot_senden")) {
+      teile.push(el("p", { className: "erklaerung",
+        textContent: "Senden schreibt das Angebot fest, vergibt die Nummer und hält es als gesendet fest. "
+          + "Verschickt wird in dieser Fassung nichts – die Druckansicht gibst du selbst weiter." }));
+    }
+    if (angebot !== null && angebot.stand === "gesendet" && darf("angebot_entscheiden")) {
+      const grund = el("input", { type: "text", className: "grund", maxLength: 500, placeholder: "z. B. zu teuer",
+        ariaLabel: "Grund der Absage" });
+      teile.push(el("span", { className: "aktion" },
+        knopf("Angenommen", "", () => entscheiden("angenommen", ""))));
+      teile.push(el("span", { className: "aktion" },
+        el("label", {}, "Grund der Absage", grund),
+        knopf("Abgelehnt", "warn", () => entscheiden("abgelehnt", grund.value))));
+    }
+    if (angebot !== null && !offen) {
+      teile.push(el("p", { className: "erklaerung", textContent: angebot.stand === "entwurf"
+        ? "Du kannst diesen Entwurf nur ansehen."
+        : "Dieses Angebot ist festgeschrieben und lässt sich nicht mehr ändern." }));
+    }
+    $("aktionen").replaceChildren(...teile);
+  }
+
+  function hinweisZeigen() {
+    const zuruecksetzen = bearbeitbar() && !preisFelder() && angebot !== null
+      && angebot.zeilen.some((z) => z.einzelpreis_cent !== z.listenpreis_cent);
+    $("hinweis").textContent = zuruecksetzen
+      ? "Dieser Entwurf enthält abweichende Preise. Speicherst du ihn als Agent, gelten diese Zeilen wieder zum Listenpreis."
+      : "";
+    $("hinweis").hidden = !zuruecksetzen;
+  }
+
+  // Uebernimmt die Antwort des Dienstes und baut die Seite daraus neu.
+  function angebotUebernehmen(daten) {
+    angebot = daten;
+    zeilen = daten.zeilen.map((z) => ({ schluessel: z.schluessel, name: z.name, einheit: z.einheit, text: z.text,
+      menge: mengeText(z.menge_hundertstel), preis: centEingabe(z.einzelpreis_cent), grund: z.grund,
+      gespeichert: { einzelpreis_cent: z.einzelpreis_cent, betrag_cent: z.betrag_cent } }));
+    geaendert = false;
+    if (window.location.search !== "?id=" + encodeURIComponent(daten.id)) {
+      window.history.replaceState(null, "", "/angebot?id=" + encodeURIComponent(daten.id));
+    }
+    allesZeigen();
+  }
+
+  function allesZeigen() {
+    angabenZeigen();
+    hinweisZeigen();
+    formularVorbereiten();
+    zeilenZeigen();
+    aktionenZeigen();
+  }
+
+  function rumpfBauen() {
+    const kundeId = $("kunde").value;
+    if (!kundeId) throw new Error("Bitte einen Kunden wählen.");
+    const tage = /^\d{1,3}$/.test($("tage").value.trim()) ? parseInt($("tage").value.trim(), 10) : null;
+    if (tage === null) throw new Error("Gültigkeit bitte als ganze Zahl von Tagen eingeben, zum Beispiel 30.");
+    if (!zeilen.length) throw new Error("Bitte mindestens eine Zeile hinzufügen.");
+    const rumpfZeilen = zeilen.map((zeile, i) => {
+      const menge = hundertstelLesen(zeile.menge, false);
+      if (menge === null) throw new Error("Zeile " + (i + 1) + ": Menge bitte als Zahl wie 1 oder 1,5 eingeben.");
+      const eintrag = { schluessel: zeile.schluessel, menge_hundertstel: menge };
+      if (preisFelder()) {
+        const preis = hundertstelLesen(zeile.preis, true);
+        if (preis === null) throw new Error("Zeile " + (i + 1) + ": Preis bitte als Betrag wie 100 oder 100,00 eingeben.");
+        if (preis !== listenpreis(zeile)) {
+          eintrag.einzelpreis_cent = preis;
+          eintrag.grund = zeile.grund;
+        }
+      }
+      return eintrag;
+    });
+    return { kunde_id: kundeId, gueltig_tage: tage, zeilen: rumpfZeilen };
+  }
+
+  async function speichern() {
+    const rumpf = rumpfBauen();
+    const daten = angebot === null
+      ? await ruf("POST", "/v1/angebote", rumpf)
+      : await ruf("PUT", angebotsweg(), rumpf);
+    angebotUebernehmen(daten);
+    melden("Gespeichert.", false);
+  }
+
+  async function senden() {
+    if (geaendert) throw new Error("Bitte erst speichern. Gesendet wird der gespeicherte Stand.");
+    if (!window.confirm("Angebot festschreiben und als gesendet festhalten? Danach lässt es sich nicht mehr ändern. "
+      + "Verschickt wird nichts.")) return;
+    angebotUebernehmen(await ruf("POST", angebotsweg("/senden")));
+    melden("Festgeschrieben als " + angebot.nummer + ". Verschickt wurde nichts.", false);
+  }
+
+  async function verwerfen() {
+    if (!window.confirm("Diesen Entwurf verwerfen? Er bleibt im Verlauf sichtbar, lässt sich aber nicht mehr senden.")) return;
+    angebotUebernehmen(await ruf("POST", angebotsweg("/verwerfen")));
+    melden("Der Entwurf ist verworfen.", false);
+  }
+
+  async function entscheiden(stand, grund) {
+    angebotUebernehmen(await ruf("POST", angebotsweg("/entscheidung"), { stand: stand, grund: grund }));
+    melden(stand === "angenommen" ? "Als angenommen festgehalten." : "Als abgelehnt festgehalten.", false);
+  }
+
+  $("formular").addEventListener("submit", (ereignis) => {
+    ereignis.preventDefault();
+    if (bearbeitbar()) versuchen(speichern);
+  });
+
+  // --- Laden ------------------------------------------------------------------------------------
+  async function laden() {
+    sichtZeigen();
+    try {
+      ich = await ruf("GET", "/v1/ich");
+      $("wer").textContent = "Du arbeitest als " + ich.name + " (" + (ART[ich.art] || ich.art) + ").";
+      const id = new URLSearchParams(window.location.search).get("id");
+      const [preisliste, kundenListe] = await Promise.all([ruf("GET", "/v1/preisliste"), ruf("GET", "/v1/kunden")]);
+      positionen = preisliste.fassung ? preisliste.fassung.positionen : [];
+      liste = {};
+      for (const p of positionen) liste[p.schluessel] = p;
+      pakete = preisliste.pakete;
+      kunden = kundenListe;
+      if (id) {
+        angebotUebernehmen(await ruf("GET", "/v1/angebote/" + encodeURIComponent(id)));
+      } else if (!darf("angebot_entwerfen")) {
+        throw new Error("Du darfst keine Angebote anlegen.");
+      } else {
+        allesZeigen();
+      }
+      $("inhalt").hidden = false;
+    } catch (fehler) {
+      melden(fehler.message, true);
+    }
+  }
+
+  laden();
+})();
