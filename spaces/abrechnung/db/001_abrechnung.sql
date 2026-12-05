@@ -1,0 +1,293 @@
+-- ============================================================================
+-- Schema `abrechnung`: Preisliste, Pakete, Kunden, Angebote, Zaehler, Verlauf
+-- ============================================================================
+-- Geld sind ganze Cent, Mengen ganze Hundertstel: nur `integer`, nirgends eine
+-- Kommazahl. Jede Zeile traegt die Organisation (`org`), ausser in den drei
+-- Kind-Tabellen (`position`, `paket_zeile`, `angebot_zeile`), die an der Kennung
+-- ihres Elterneintrags haengen. `platz` zaehlt die Zeilen ab 1.
+--
+-- Die Grenzen (Preis, Menge, Textlaengen, Gueltigkeit in Tagen, Zahl der Zeilen,
+-- erlaubte Werte) wiederholen die des Kerns (modell.py, speicher.py);
+-- tests/test_schema.py haelt beide gleich. Texte des Verlaufs und Namen von
+-- Urhebern haben im Kern keine eigene Grenze und hier auch nicht.
+--
+-- Was der Kern sperrt, sperrt hier die Datenbank selbst, fuer jede Rolle, auch
+-- fuer den Verwalter (Trigger): Der Verlauf wird nur angehaengt, Fassungen bleiben,
+-- wie sie sind, und ein gesendetes Angebot aendert sich nur noch durch die
+-- Entscheidung. Leeren (TRUNCATE) ist dort ebenso gesperrt. Die Rechte der Rolle
+-- `abrechnung_dienst` sperren zusaetzlich: Sie loescht nur Zeilen eines Entwurfs.
+--
+-- Das Schema ist NICHT fuer die Daten-Schnittstelle gedacht: `PUBLIC` und, wo es
+-- sie gibt, die Supabase-Rollen `anon` und `authenticated` bekommen keine Rechte,
+-- und das Schema gehoert nicht in die Liste der veroeffentlichten Schemas.
+--
+-- Die Rolle `abrechnung_dienst` entsteht hier ohne Anmeldung; ihr Kennwort wird
+-- auf dem Rechner der Datenbank gesetzt und steht in keiner Datei des Repos.
+--
+-- Nicht wiederholbar: Ein zweiter Lauf scheitert am vorhandenen Schema.
+-- Rueckweg-Datei: rueckweg/001_abrechnung_zurueck.sql
+-- ============================================================================
+
+BEGIN;
+
+CREATE SCHEMA abrechnung;
+
+CREATE TABLE abrechnung.fassung (
+    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    org text NOT NULL,
+    gueltig_ab date NOT NULL,
+    angelegt_am timestamptz NOT NULL,
+    UNIQUE (org, gueltig_ab)
+);
+
+CREATE TABLE abrechnung.position (
+    fassung_id uuid NOT NULL REFERENCES abrechnung.fassung (id),
+    platz integer NOT NULL CHECK (platz BETWEEN 1 AND 50),
+    schluessel text NOT NULL CHECK (schluessel ~ '^[a-z][a-z0-9_]{1,30}$'),
+    name text NOT NULL CHECK (char_length(name) BETWEEN 1 AND 200),
+    einheit text NOT NULL CHECK (einheit IN ('stunde', 'einmalig', 'monat')),
+    preis_cent integer NOT NULL CHECK (preis_cent BETWEEN 0 AND 10000000),
+    text text NOT NULL CHECK (char_length(text) BETWEEN 0 AND 500),
+    PRIMARY KEY (fassung_id, platz),
+    UNIQUE (fassung_id, schluessel)
+);
+
+CREATE TABLE abrechnung.paket (
+    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    org text NOT NULL,
+    name text NOT NULL CHECK (char_length(name) BETWEEN 1 AND 200),
+    angelegt_am timestamptz NOT NULL
+);
+
+CREATE TABLE abrechnung.paket_zeile (
+    paket_id uuid NOT NULL REFERENCES abrechnung.paket (id),
+    platz integer NOT NULL CHECK (platz BETWEEN 1 AND 50),
+    schluessel text NOT NULL CHECK (schluessel ~ '^[a-z][a-z0-9_]{1,30}$'),
+    menge_hundertstel integer NOT NULL CHECK (menge_hundertstel BETWEEN 1 AND 100000),
+    PRIMARY KEY (paket_id, platz)
+);
+
+CREATE TABLE abrechnung.kunde (
+    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    org text NOT NULL,
+    rechnungsname text NOT NULL CHECK (char_length(rechnungsname) BETWEEN 1 AND 200),
+    anschrift text NOT NULL CHECK (char_length(anschrift) BETWEEN 0 AND 500),
+    mail text NOT NULL CHECK (char_length(mail) BETWEEN 0 AND 200),
+    kontakt_ref text NOT NULL CHECK (char_length(kontakt_ref) BETWEEN 0 AND 100),
+    version integer NOT NULL DEFAULT 1 CHECK (version >= 1),
+    UNIQUE (org, id)
+);
+
+CREATE TABLE abrechnung.angebot (
+    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    org text NOT NULL,
+    kunde_id uuid NOT NULL,
+    stand text NOT NULL CHECK (stand IN ('entwurf', 'gesendet', 'angenommen', 'abgelehnt', 'verworfen')),
+    gueltig_tage integer NOT NULL CHECK (gueltig_tage BETWEEN 1 AND 90),
+    angelegt_am timestamptz NOT NULL,
+    angelegt_von_name text NOT NULL,
+    angelegt_von_art text NOT NULL CHECK (angelegt_von_art IN ('mensch', 'agent')),
+    nummer text NULL,
+    jahr integer NULL,
+    laufend integer NULL CHECK (laufend >= 1),
+    gesendet_am timestamptz NULL,
+    gueltig_bis date NULL,
+    empfaenger_name text NOT NULL DEFAULT '' CHECK (char_length(empfaenger_name) BETWEEN 0 AND 200),
+    empfaenger_anschrift text NOT NULL DEFAULT '' CHECK (char_length(empfaenger_anschrift) BETWEEN 0 AND 500),
+    entschieden_am timestamptz NULL,
+    absage_grund text NOT NULL DEFAULT '' CHECK (char_length(absage_grund) BETWEEN 0 AND 500),
+    version integer NOT NULL DEFAULT 1 CHECK (version >= 1),
+    von_mensch_bearbeitet boolean NOT NULL DEFAULT false,
+    UNIQUE (org, jahr, laufend),
+    FOREIGN KEY (org, kunde_id) REFERENCES abrechnung.kunde (org, id)
+);
+
+-- Nummer, Jahr, laufende Zahl, Sendezeit, Gueltigkeit und Empfaenger gibt es genau ab dem
+-- Senden; ein Entwurf und ein verworfenes Angebot haben nichts davon.
+ALTER TABLE abrechnung.angebot ADD CONSTRAINT angebot_festgeschrieben CHECK (
+    CASE WHEN stand IN ('entwurf', 'verworfen')
+        THEN num_nonnulls(nummer, jahr, laufend, gesendet_am, gueltig_bis) = 0
+             AND empfaenger_name = '' AND empfaenger_anschrift = ''
+        ELSE num_nulls(nummer, jahr, laufend, gesendet_am, gueltig_bis) = 0
+             AND empfaenger_name <> ''
+    END
+);
+
+-- Einen Zeitpunkt der Entscheidung gibt es genau bei angenommen und abgelehnt (Verwerfen
+-- setzt keinen), einen Absagegrund genau bei abgelehnt.
+ALTER TABLE abrechnung.angebot ADD CONSTRAINT angebot_entschieden CHECK (
+    (entschieden_am IS NOT NULL) = (stand IN ('angenommen', 'abgelehnt'))
+    AND (absage_grund <> '') = (stand = 'abgelehnt')
+);
+
+CREATE TABLE abrechnung.angebot_zeile (
+    angebot_id uuid NOT NULL REFERENCES abrechnung.angebot (id),
+    platz integer NOT NULL CHECK (platz BETWEEN 1 AND 50),
+    schluessel text NOT NULL CHECK (schluessel ~ '^[a-z][a-z0-9_]{1,30}$'),
+    name text NOT NULL CHECK (char_length(name) BETWEEN 1 AND 200),
+    einheit text NOT NULL CHECK (einheit IN ('stunde', 'einmalig', 'monat')),
+    text text NOT NULL CHECK (char_length(text) BETWEEN 0 AND 500),
+    menge_hundertstel integer NOT NULL CHECK (menge_hundertstel BETWEEN 1 AND 100000),
+    einzelpreis_cent integer NOT NULL CHECK (einzelpreis_cent BETWEEN 0 AND 10000000),
+    listenpreis_cent integer NOT NULL CHECK (listenpreis_cent BETWEEN 0 AND 10000000),
+    grund text NOT NULL CHECK (char_length(grund) BETWEEN 0 AND 500),
+    PRIMARY KEY (angebot_id, platz)
+);
+
+CREATE TABLE abrechnung.zaehler (
+    org text NOT NULL,
+    jahr integer NOT NULL,
+    laufend integer NOT NULL CHECK (laufend >= 1),
+    PRIMARY KEY (org, jahr)
+);
+
+CREATE TABLE abrechnung.verlauf (
+    folge bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    id uuid NOT NULL UNIQUE DEFAULT gen_random_uuid(),
+    org text NOT NULL,
+    zeit timestamptz NOT NULL,
+    urheber_name text NOT NULL,
+    urheber_art text NOT NULL CHECK (urheber_art IN ('mensch', 'agent')),
+    urheber_kennung text NOT NULL,
+    art text NOT NULL,
+    bezug text NOT NULL,
+    alt text NOT NULL,
+    neu text NOT NULL
+);
+
+CREATE INDEX angebot_org_angelegt ON abrechnung.angebot (org, angelegt_am);
+CREATE INDEX verlauf_org_folge ON abrechnung.verlauf (org, folge);
+
+-- ----------------------------------------------------------------------------
+-- Sperren. Trigger gelten fuer jede Rolle, auch fuer den Verwalter.
+-- ----------------------------------------------------------------------------
+
+-- Verlauf, Fassung und Position: nur anhaengen, nie aendern, loeschen oder leeren.
+CREATE FUNCTION abrechnung.unveraenderlich() RETURNS trigger
+    LANGUAGE plpgsql SET search_path = pg_catalog AS $$
+BEGIN
+    RAISE EXCEPTION 'abrechnung.%: % ist gesperrt, hier wird nur angehaengt.', TG_TABLE_NAME, TG_OP;
+END
+$$;
+
+CREATE TRIGGER nur_anhaengen BEFORE UPDATE OR DELETE ON abrechnung.verlauf
+    FOR EACH ROW EXECUTE FUNCTION abrechnung.unveraenderlich();
+CREATE TRIGGER nie_leeren BEFORE TRUNCATE ON abrechnung.verlauf
+    FOR EACH STATEMENT EXECUTE FUNCTION abrechnung.unveraenderlich();
+CREATE TRIGGER nur_anhaengen BEFORE UPDATE OR DELETE ON abrechnung.fassung
+    FOR EACH ROW EXECUTE FUNCTION abrechnung.unveraenderlich();
+CREATE TRIGGER nie_leeren BEFORE TRUNCATE ON abrechnung.fassung
+    FOR EACH STATEMENT EXECUTE FUNCTION abrechnung.unveraenderlich();
+CREATE TRIGGER nur_anhaengen BEFORE UPDATE OR DELETE ON abrechnung.position
+    FOR EACH ROW EXECUTE FUNCTION abrechnung.unveraenderlich();
+CREATE TRIGGER nie_leeren BEFORE TRUNCATE ON abrechnung.position
+    FOR EACH STATEMENT EXECUTE FUNCTION abrechnung.unveraenderlich();
+
+-- Ein Angebot aendert sich nur auf den Wegen des Kerns, und jeder Weg nur in seinen Spalten:
+-- Ein Entwurf bekommt neuen Inhalt, wird gesendet (Nummer, Empfaenger, Gueltigkeit) oder
+-- verworfen; ein gesendetes wird angenommen oder abgelehnt. Danach aendert sich nichts mehr.
+-- Loeschen laesst sich hoechstens ein Entwurf.
+CREATE FUNCTION abrechnung.angebot_sperre() RETURNS trigger
+    LANGUAGE plpgsql SET search_path = pg_catalog AS $$
+DECLARE
+    erlaubt text[];
+BEGIN
+    IF TG_OP = 'DELETE' THEN
+        IF OLD.stand <> 'entwurf' THEN
+            RAISE EXCEPTION 'abrechnung.angebot: ein Angebot im Stand % laesst sich nicht loeschen.', OLD.stand;
+        END IF;
+        RETURN OLD;
+    END IF;
+    erlaubt := CASE
+        WHEN OLD.stand = 'entwurf' AND NEW.stand = 'entwurf'
+            THEN ARRAY['kunde_id', 'gueltig_tage', 'version', 'von_mensch_bearbeitet']
+        WHEN OLD.stand = 'entwurf' AND NEW.stand = 'gesendet'
+            THEN ARRAY['stand', 'nummer', 'jahr', 'laufend', 'gesendet_am', 'gueltig_bis',
+                       'empfaenger_name', 'empfaenger_anschrift']
+        WHEN OLD.stand = 'entwurf' AND NEW.stand = 'verworfen'
+            THEN ARRAY['stand']
+        WHEN OLD.stand = 'gesendet' AND NEW.stand IN ('angenommen', 'abgelehnt')
+            THEN ARRAY['stand', 'entschieden_am', 'absage_grund']
+    END;
+    IF erlaubt IS NULL OR (to_jsonb(NEW) - erlaubt) IS DISTINCT FROM (to_jsonb(OLD) - erlaubt) THEN
+        RAISE EXCEPTION 'abrechnung.angebot: im Stand % gesperrt (% nach %).', OLD.stand, OLD.stand, NEW.stand;
+    END IF;
+    RETURN NEW;
+END
+$$;
+
+CREATE TRIGGER nur_wege_des_kerns BEFORE UPDATE OR DELETE ON abrechnung.angebot
+    FOR EACH ROW EXECUTE FUNCTION abrechnung.angebot_sperre();
+CREATE TRIGGER nie_leeren BEFORE TRUNCATE ON abrechnung.angebot
+    FOR EACH STATEMENT EXECUTE FUNCTION abrechnung.unveraenderlich();
+
+-- Zeilen aendern sich nur, solange ihr Angebot ein Entwurf ist. FOR SHARE haelt das Angebot
+-- fest, bis die Transaktion endet: Ein gleichzeitiges Senden wartet darauf.
+CREATE FUNCTION abrechnung.angebot_zeile_sperre() RETURNS trigger
+    LANGUAGE plpgsql SET search_path = pg_catalog AS $$
+DECLARE
+    stand_jetzt text;
+BEGIN
+    IF TG_OP <> 'INSERT' THEN
+        SELECT a.stand INTO stand_jetzt FROM abrechnung.angebot a WHERE a.id = OLD.angebot_id FOR SHARE;
+        IF stand_jetzt <> 'entwurf' THEN
+            RAISE EXCEPTION 'abrechnung.angebot_zeile: das Angebot ist im Stand % gesperrt.', stand_jetzt;
+        END IF;
+    END IF;
+    IF TG_OP <> 'DELETE' THEN
+        SELECT a.stand INTO stand_jetzt FROM abrechnung.angebot a WHERE a.id = NEW.angebot_id FOR SHARE;
+        IF stand_jetzt <> 'entwurf' THEN
+            RAISE EXCEPTION 'abrechnung.angebot_zeile: das Angebot ist im Stand % gesperrt.', stand_jetzt;
+        END IF;
+        RETURN NEW;
+    END IF;
+    RETURN OLD;
+END
+$$;
+
+CREATE TRIGGER nur_im_entwurf BEFORE INSERT OR UPDATE OR DELETE ON abrechnung.angebot_zeile
+    FOR EACH ROW EXECUTE FUNCTION abrechnung.angebot_zeile_sperre();
+CREATE TRIGGER nie_leeren BEFORE TRUNCATE ON abrechnung.angebot_zeile
+    FOR EACH STATEMENT EXECUTE FUNCTION abrechnung.unveraenderlich();
+
+-- ----------------------------------------------------------------------------
+-- Rechte: nur die Rolle des Dienstes. Alles andere wird ausdruecklich entzogen,
+-- damit Vorgaben der Datenbank (ALTER DEFAULT PRIVILEGES) hier nichts oeffnen.
+-- ----------------------------------------------------------------------------
+DO $$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'abrechnung_dienst') THEN
+        CREATE ROLE abrechnung_dienst NOLOGIN;
+    END IF;
+END
+$$;
+
+REVOKE ALL ON SCHEMA abrechnung FROM PUBLIC;
+REVOKE ALL ON ALL TABLES IN SCHEMA abrechnung FROM PUBLIC;
+REVOKE ALL ON ALL SEQUENCES IN SCHEMA abrechnung FROM PUBLIC;
+REVOKE ALL ON ALL FUNCTIONS IN SCHEMA abrechnung FROM PUBLIC;
+
+-- Die Supabase-Rollen gibt es auf einem reinen Postgres nicht; genannt werden sie nur, wo es sie gibt.
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'anon') THEN
+        REVOKE ALL ON SCHEMA abrechnung FROM anon;
+        REVOKE ALL ON ALL TABLES IN SCHEMA abrechnung FROM anon;
+        REVOKE ALL ON ALL SEQUENCES IN SCHEMA abrechnung FROM anon;
+        REVOKE ALL ON ALL FUNCTIONS IN SCHEMA abrechnung FROM anon;
+    END IF;
+    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'authenticated') THEN
+        REVOKE ALL ON SCHEMA abrechnung FROM authenticated;
+        REVOKE ALL ON ALL TABLES IN SCHEMA abrechnung FROM authenticated;
+        REVOKE ALL ON ALL SEQUENCES IN SCHEMA abrechnung FROM authenticated;
+        REVOKE ALL ON ALL FUNCTIONS IN SCHEMA abrechnung FROM authenticated;
+    END IF;
+END
+$$;
+
+GRANT USAGE ON SCHEMA abrechnung TO abrechnung_dienst;
+GRANT SELECT, INSERT ON ALL TABLES IN SCHEMA abrechnung TO abrechnung_dienst;
+GRANT UPDATE ON abrechnung.kunde, abrechnung.angebot, abrechnung.zaehler TO abrechnung_dienst;
+GRANT DELETE ON abrechnung.angebot_zeile TO abrechnung_dienst;
+
+COMMIT;

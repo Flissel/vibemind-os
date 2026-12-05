@@ -1,0 +1,501 @@
+"""Sperren, Grenzen und Rueckweg des Schemas gegen ein echtes Postgres.
+
+Jeder Test bekommt eine frische Datenbank aus `pg.datenbank`. Jeder Fall laeuft einmal als
+Dienst-Rolle und einmal als Verwalter: Die Rechte der Rolle sperren, und die Trigger sperren
+zusaetzlich fuer jeden, auch fuer den Verwalter. Ohne ABRECHNUNG_TEST_DSN werden die Tests
+mit Grund uebersprungen; nur die drei Tests am Ende (eigener Rechner, Namensmuster) brauchen
+keine Datenbank.
+"""
+from __future__ import annotations
+
+from collections.abc import Iterator
+from dataclasses import dataclass
+from datetime import date, datetime, timezone
+from typing import Any, LiteralString
+from uuid import UUID
+
+import psycopg
+import pytest
+from psycopg import errors, sql
+
+from spaces.abrechnung.modell import MENGE_MAX, PREIS_MAX_CENT
+from spaces.abrechnung.regeln import nummer
+from spaces.abrechnung.speicher import GUELTIG_TAGE_MAX, NAME_MAX
+from spaces.abrechnung.tests import pg
+from spaces.abrechnung.tests.pg import datenbank, vorlage  # noqa: F401  (Fixtures)
+
+ORG = "org-a"
+ANDERE_ORG = "org-b"
+JETZT = datetime(2026, 3, 2, 10, 0, tzinfo=timezone.utc)
+TABELLEN = ("fassung", "position", "paket", "paket_zeile", "kunde", "angebot", "angebot_zeile", "zaehler", "verlauf")
+
+
+@dataclass
+class Sitzung:
+    c: psycopg.Connection
+    wer: str
+
+    @property
+    def ohne_recht(self) -> type[psycopg.Error]:
+        """Der Fehler, wo die Rolle kein Recht hat und fuer alle anderen ein Trigger sperrt."""
+        return errors.InsufficientPrivilege if self.wer == "dienst" else errors.RaiseException
+
+
+@pytest.fixture(params=["dienst", "verwalter"])
+def s(request: pytest.FixtureRequest, datenbank: tuple[pg.Dsn, pg.Dsn]) -> Iterator[Sitzung]:  # noqa: F811
+    verwalter, dienst = datenbank
+    with pg.verbinden(dienst if request.param == "dienst" else verwalter) as c:
+        yield Sitzung(c, request.param)
+
+
+@pytest.fixture()
+def als_dienst(datenbank: tuple[pg.Dsn, pg.Dsn]) -> Iterator[psycopg.Connection]:  # noqa: F811
+    with pg.verbinden(datenbank[1]) as c:
+        yield c
+
+
+@pytest.fixture()
+def als_verwalter(datenbank: tuple[pg.Dsn, pg.Dsn]) -> Iterator[psycopg.Connection]:  # noqa: F811
+    with pg.verbinden(datenbank[0]) as c:
+        yield c
+
+
+# --- Bauhelfer: der normale Weg, wie ihn der Speicher geht --------------------------------
+
+def eins(c: psycopg.Connection, satz: LiteralString, werte: tuple[Any, ...] | dict[str, Any] = ()) -> Any:
+    zeile = c.execute(satz, werte).fetchone()
+    assert zeile is not None
+    return zeile[0]
+
+
+def scheitert(c: psycopg.Connection, satz: LiteralString | sql.Composable, werte: tuple[Any, ...] | dict[str, Any],
+              fehler: type[psycopg.Error]) -> psycopg.Error:
+    with pytest.raises(fehler) as gefangen:
+        c.execute(satz, werte)
+    return gefangen.value
+
+
+def fassung(c: psycopg.Connection, org: str = ORG, gueltig_ab: date = date(2026, 1, 1)) -> UUID:
+    fid = eins(c, "INSERT INTO abrechnung.fassung (org, gueltig_ab, angelegt_am) VALUES (%s, %s, %s) RETURNING id",
+               (org, gueltig_ab, JETZT))
+    c.execute(POSITION, (fid, 1, "beratung", 12000))
+    return fid
+
+
+POSITION: LiteralString = ("INSERT INTO abrechnung.position (fassung_id, platz, schluessel, name, einheit, preis_cent,"
+                           " text) VALUES (%s, %s, %s, 'Beratung', 'stunde', %s, '')")
+
+
+def kunde(c: psycopg.Connection, org: str = ORG, name: str = "Beispiel GmbH") -> UUID:
+    return eins(c, "INSERT INTO abrechnung.kunde (org, rechnungsname, anschrift, mail, kontakt_ref) "
+                   "VALUES (%s, %s, '<Anschrift>', 'info@beispiel.test', '') RETURNING id", (org, name))
+
+
+ZEILE: LiteralString = ("INSERT INTO abrechnung.angebot_zeile (angebot_id, platz, schluessel, name, einheit, text,"
+                        " menge_hundertstel, einzelpreis_cent, listenpreis_cent, grund)"
+                        " VALUES (%s, %s, 'beratung', 'Beratung', 'stunde', '', %s, %s, 12000, %s)")
+
+
+def entwurf(c: psycopg.Connection, kunde_id: UUID, org: str = ORG) -> UUID:
+    """Ein Entwurf mit zwei Zeilen, angelegt vom Agenten."""
+    aid = eins(c, "INSERT INTO abrechnung.angebot (org, kunde_id, stand, gueltig_tage, angelegt_am, angelegt_von_name,"
+                  " angelegt_von_art) VALUES (%s, %s, 'entwurf', 30, %s, 'Agent', 'agent') RETURNING id",
+               (org, kunde_id, JETZT))
+    c.execute(ZEILE, (aid, 1, 150, 12000, ""))
+    c.execute(ZEILE, (aid, 2, 100, 10000, "Stammkunde"))
+    return aid
+
+
+SENDEN: LiteralString = ("UPDATE abrechnung.angebot SET stand = 'gesendet', nummer = %s, jahr = %s, laufend = %s,"
+                         " gesendet_am = %s, gueltig_bis = %s, empfaenger_name = 'Beispiel GmbH',"
+                         " empfaenger_anschrift = '<Anschrift>' WHERE id = %s")
+
+
+def senden(c: psycopg.Connection, aid: UUID, laufend: int = 1, org: str = ORG) -> None:
+    """Zaehlt die Nummer hoch und schreibt das Angebot fest, wie der Speicher es tut."""
+    c.execute("INSERT INTO abrechnung.zaehler (org, jahr, laufend) VALUES (%s, 2026, %s) "
+              "ON CONFLICT (org, jahr) DO UPDATE SET laufend = EXCLUDED.laufend", (org, laufend))
+    c.execute(SENDEN, (nummer(2026, laufend), 2026, laufend, JETZT, date(2026, 4, 1), aid))
+
+
+def entscheiden(c: psycopg.Connection, aid: UUID, stand: str, grund: str = "") -> None:
+    c.execute("UPDATE abrechnung.angebot SET stand = %s, entschieden_am = %s, absage_grund = %s WHERE id = %s",
+              (stand, JETZT, grund, aid))
+
+
+def stand(c: psycopg.Connection, aid: UUID) -> str:
+    return eins(c, "SELECT stand FROM abrechnung.angebot WHERE id = %s", (aid,))
+
+
+def zeilen(c: psycopg.Connection, aid: UUID) -> list[tuple[int, int, int]]:
+    return [(z[0], z[1], z[2]) for z in c.execute("SELECT platz, menge_hundertstel, einzelpreis_cent FROM abrechnung.angebot_zeile"
+                                        " WHERE angebot_id = %s ORDER BY platz", (aid,)).fetchall()]
+
+
+def gesperrtes_angebot_bleibt(s: Sitzung, aid: UUID, anderer_kunde: UUID) -> None:
+    """Jede Aenderung an Angebot und Zeilen scheitert; die Zeilen bleiben, wie sie waren."""
+    vorher = zeilen(s.c, aid)
+    for satz, werte in [
+        ("UPDATE abrechnung.angebot SET kunde_id = %s WHERE id = %s", (anderer_kunde, aid)),
+        ("UPDATE abrechnung.angebot SET nummer = %s WHERE id = %s", (nummer(2026, 9), aid)),
+        ("UPDATE abrechnung.angebot SET empfaenger_name = 'Andere GmbH' WHERE id = %s", (aid,)),
+        ("UPDATE abrechnung.angebot SET gueltig_bis = gueltig_bis + 1 WHERE id = %s", (aid,)),
+        ("UPDATE abrechnung.angebot SET gueltig_tage = 31 WHERE id = %s", (aid,)),
+        ("UPDATE abrechnung.angebot SET version = version + 1 WHERE id = %s", (aid,)),
+        ("UPDATE abrechnung.angebot SET stand = 'entwurf', nummer = NULL, jahr = NULL, laufend = NULL,"
+         " gesendet_am = NULL, gueltig_bis = NULL, empfaenger_name = '', empfaenger_anschrift = '',"
+         " entschieden_am = NULL, absage_grund = '' WHERE id = %s", (aid,)),
+    ]:
+        scheitert(s.c, satz, werte, errors.RaiseException)
+    scheitert(s.c, ZEILE, (aid, 3, 100, 12000, ""), errors.RaiseException)
+    scheitert(s.c, "DELETE FROM abrechnung.angebot_zeile WHERE angebot_id = %s", (aid,), errors.RaiseException)
+    scheitert(s.c, "UPDATE abrechnung.angebot_zeile SET menge_hundertstel = 200 WHERE angebot_id = %s", (aid,),
+              s.ohne_recht)
+    scheitert(s.c, "DELETE FROM abrechnung.angebot WHERE id = %s", (aid,), s.ohne_recht)
+    assert zeilen(s.c, aid) == vorher
+
+
+# --- Sperren ---------------------------------------------------------------------------------
+
+def test_verlauf_nur_anhaengen(s: Sitzung):
+    folge = eins(s.c, "INSERT INTO abrechnung.verlauf (org, zeit, urheber_name, urheber_art, urheber_kennung, art,"
+                      " bezug, alt, neu) VALUES (%s, %s, 'Fenja', 'mensch', 'k-1', 'kunde_angelegt', 'x', '', 'Neu')"
+                      " RETURNING folge", (ORG, JETZT))
+    scheitert(s.c, "UPDATE abrechnung.verlauf SET neu = 'anders' WHERE folge = %s", (folge,), s.ohne_recht)
+    scheitert(s.c, "DELETE FROM abrechnung.verlauf WHERE folge = %s", (folge,), s.ohne_recht)
+    scheitert(s.c, "TRUNCATE abrechnung.verlauf", (), s.ohne_recht)
+    assert eins(s.c, "SELECT neu FROM abrechnung.verlauf WHERE folge = %s", (folge,)) == "Neu"
+
+
+def test_fassung_und_position_unveraenderlich(s: Sitzung):
+    fid = fassung(s.c)
+    scheitert(s.c, "UPDATE abrechnung.fassung SET gueltig_ab = '2026-02-01' WHERE id = %s", (fid,), s.ohne_recht)
+    scheitert(s.c, "DELETE FROM abrechnung.fassung WHERE id = %s", (fid,), s.ohne_recht)
+    scheitert(s.c, "UPDATE abrechnung.position SET preis_cent = 1 WHERE fassung_id = %s", (fid,), s.ohne_recht)
+    scheitert(s.c, "DELETE FROM abrechnung.position WHERE fassung_id = %s", (fid,), s.ohne_recht)
+    assert eins(s.c, "SELECT preis_cent FROM abrechnung.position WHERE fassung_id = %s", (fid,)) == 12000
+
+
+@pytest.mark.parametrize("satz, zuerst", [
+    ("TRUNCATE abrechnung.verlauf", "verlauf"),
+    ("TRUNCATE abrechnung.fassung, abrechnung.position", "fassung"),    # die Fassung allein verbietet schon
+    ("TRUNCATE abrechnung.position", "position"),                       # der Fremdschluessel der Positionen
+    ("TRUNCATE abrechnung.angebot, abrechnung.angebot_zeile", "angebot"),
+    ("TRUNCATE abrechnung.angebot_zeile", "angebot_zeile"),
+])
+def test_leeren_gesperrt(s: Sitzung, satz: LiteralString, zuerst: str):
+    """Leeren scheitert fuer den Dienst am Recht, fuer den Verwalter an der Sperre der ersten Tabelle."""
+    fassung(s.c)
+    entwurf(s.c, kunde(s.c))
+    fehler = scheitert(s.c, satz, (), s.ohne_recht)
+    if s.wer == "verwalter":
+        assert str(fehler).startswith(f"abrechnung.{zuerst}: TRUNCATE ist gesperrt"), str(fehler)
+    assert eins(s.c, "SELECT (SELECT count(*) FROM abrechnung.position) + (SELECT count(*) FROM abrechnung.angebot_zeile)"
+                     " + (SELECT count(*) FROM abrechnung.fassung) + (SELECT count(*) FROM abrechnung.angebot)") == 5
+
+
+@pytest.mark.parametrize("entscheidung, grund", [("angenommen", ""), ("abgelehnt", "Zu teuer")])
+def test_gesendetes_angebot_nur_noch_entscheiden(s: Sitzung, entscheidung: str, grund: str):
+    k, anderer = kunde(s.c), kunde(s.c, name="Zweite GmbH")
+    aid = entwurf(s.c, k)
+    senden(s.c, aid)
+    gesperrtes_angebot_bleibt(s, aid, anderer)
+    scheitert(s.c, "UPDATE abrechnung.angebot SET stand = 'verworfen' WHERE id = %s", (aid,), errors.RaiseException)
+    entscheiden(s.c, aid, entscheidung, grund)
+    assert (stand(s.c, aid), eins(s.c, "SELECT absage_grund FROM abrechnung.angebot WHERE id = %s", (aid,))) == (
+        entscheidung, grund)
+    gesperrtes_angebot_bleibt(s, aid, anderer)
+    for satz in ("UPDATE abrechnung.angebot SET stand = 'gesendet', entschieden_am = NULL, absage_grund = ''"
+                 " WHERE id = %s",
+                 "UPDATE abrechnung.angebot SET entschieden_am = entschieden_am + interval '1 day' WHERE id = %s",
+                 "UPDATE abrechnung.angebot SET absage_grund = absage_grund || ' nachgetragen' WHERE id = %s"):
+        scheitert(s.c, satz, (aid,), errors.RaiseException)
+    andere = "abgelehnt" if entscheidung == "angenommen" else "angenommen"
+    scheitert(s.c, "UPDATE abrechnung.angebot SET stand = %s, absage_grund = %s WHERE id = %s",
+              (andere, "Doch nicht" if andere == "abgelehnt" else "", aid), errors.RaiseException)
+    assert stand(s.c, aid) == entscheidung
+
+
+def test_entwurf_laesst_sich_aendern_und_zeilen_ersetzen(s: Sitzung):
+    k, anderer = kunde(s.c), kunde(s.c, name="Zweite GmbH")
+    aid = entwurf(s.c, k)
+    s.c.execute("UPDATE abrechnung.angebot SET kunde_id = %s, gueltig_tage = %s, version = version + 1,"
+                " von_mensch_bearbeitet = true WHERE id = %s", (anderer, GUELTIG_TAGE_MAX, aid))
+    with s.c.transaction():
+        s.c.execute("DELETE FROM abrechnung.angebot_zeile WHERE angebot_id = %s", (aid,))
+        s.c.execute(ZEILE, (aid, 1, 300, 12000, ""))
+    assert zeilen(s.c, aid) == [(1, 300, 12000)]
+    assert eins(s.c, "SELECT (kunde_id, gueltig_tage, version, von_mensch_bearbeitet)::text FROM abrechnung.angebot"
+                     " WHERE id = %s", (aid,)) == f"({anderer},{GUELTIG_TAGE_MAX},2,t)"
+
+
+@pytest.mark.parametrize("ende", ["verworfen", "angenommen", "abgelehnt"])
+def test_abgeschlossenes_angebot_unveraenderlich(s: Sitzung, ende: str):
+    k, anderer = kunde(s.c), kunde(s.c, name="Zweite GmbH")
+    aid = entwurf(s.c, k)
+    if ende == "verworfen":
+        s.c.execute("UPDATE abrechnung.angebot SET stand = 'verworfen' WHERE id = %s", (aid,))
+    else:
+        senden(s.c, aid)
+        entscheiden(s.c, aid, ende, "Zu teuer" if ende == "abgelehnt" else "")
+    assert stand(s.c, aid) == ende
+    gesperrtes_angebot_bleibt(s, aid, anderer)
+    scheitert(s.c, "UPDATE abrechnung.angebot SET stand = 'entwurf' WHERE id = %s", (aid,), errors.RaiseException)
+    assert stand(s.c, aid) == ende
+
+
+def test_entwurf_laesst_sich_nur_auf_den_wegen_des_kerns_verlassen(s: Sitzung):
+    """Beim Senden und Verwerfen aendert sich nichts am Inhalt; direkt entscheiden geht nicht."""
+    k, anderer = kunde(s.c), kunde(s.c, name="Zweite GmbH")
+    aid = entwurf(s.c, k)
+    scheitert(s.c, "UPDATE abrechnung.angebot SET stand = 'verworfen', gueltig_tage = 31 WHERE id = %s", (aid,),
+              errors.RaiseException)
+    scheitert(s.c, "UPDATE abrechnung.angebot SET stand = 'angenommen', nummer = 'AN-2026-0001', jahr = 2026,"
+                   " laufend = 1, gesendet_am = now(), gueltig_bis = '2026-04-01', empfaenger_name = 'X',"
+                   " entschieden_am = now() WHERE id = %s", (aid,), errors.RaiseException)
+    scheitert(s.c, "UPDATE abrechnung.angebot SET stand = 'gesendet', nummer = %s, jahr = 2026, laufend = 1,"
+                   " gesendet_am = %s, gueltig_bis = '2026-04-01', empfaenger_name = 'Beispiel GmbH', kunde_id = %s"
+                   " WHERE id = %s", (nummer(2026, 1), JETZT, anderer, aid), errors.RaiseException)
+    assert stand(s.c, aid) == "entwurf"
+
+
+def test_loeschen_verboten_fuer_den_dienst(als_dienst: psycopg.Connection):
+    c = als_dienst
+    k = kunde(c)
+    aid = eins(c, "INSERT INTO abrechnung.angebot (org, kunde_id, stand, gueltig_tage, angelegt_am, angelegt_von_name,"
+                  " angelegt_von_art) VALUES (%s, %s, 'entwurf', 30, %s, 'Agent', 'agent') RETURNING id",
+               (ORG, k, JETZT))
+    pid = eins(c, "INSERT INTO abrechnung.paket (org, name, angelegt_am) VALUES (%s, 'Start', %s) RETURNING id",
+               (ORG, JETZT))
+    for tabelle, kennung in [("angebot", aid), ("kunde", k), ("paket", pid)]:
+        scheitert(c, sql.SQL("DELETE FROM abrechnung.{} WHERE id = %s").format(sql.Identifier(tabelle)), (kennung,),
+                  errors.InsufficientPrivilege)
+    assert eins(c, "SELECT count(*) FROM abrechnung.angebot") == 1
+
+
+def test_rechte_der_rolle_in_der_datenbank(als_verwalter: psycopg.Connection):
+    erwartet = {t: {"SELECT", "INSERT"} for t in TABELLEN}
+    for t in ("kunde", "angebot", "zaehler"):
+        erwartet[t].add("UPDATE")
+    erwartet["angebot_zeile"].add("DELETE")
+    for tabelle in TABELLEN:
+        hat = {recht for recht in ("SELECT", "INSERT", "UPDATE", "DELETE", "TRUNCATE", "REFERENCES", "TRIGGER")
+               if eins(als_verwalter, "SELECT has_table_privilege(%s, %s, %s)",
+                       (pg.ROLLE, f"abrechnung.{tabelle}", recht))}
+        assert hat == erwartet[tabelle], tabelle
+    assert eins(als_verwalter, "SELECT has_schema_privilege(%s, 'abrechnung', 'USAGE')", (pg.ROLLE,))
+    assert not eins(als_verwalter, "SELECT has_schema_privilege(%s, 'abrechnung', 'CREATE')", (pg.ROLLE,))
+    assert eins(als_verwalter, "SELECT rolcanlogin FROM pg_roles WHERE rolname = %s", (pg.ROLLE,))  # nur im Test
+    assert not eins(als_verwalter, "SELECT rolsuper OR rolcreaterole OR rolcreatedb OR rolbypassrls FROM pg_roles"
+                                   " WHERE rolname = %s", (pg.ROLLE,))
+
+
+# --- Eindeutigkeit und Stand ----------------------------------------------------------------
+
+def test_nummer_und_fassung_eindeutig_je_organisation(s: Sitzung):
+    k = kunde(s.c)
+    senden(s.c, entwurf(s.c, k), laufend=1)
+    zweites = entwurf(s.c, k)
+    scheitert(s.c, SENDEN, (nummer(2026, 1), 2026, 1, JETZT, date(2026, 4, 1), zweites), errors.UniqueViolation)
+    senden(s.c, entwurf(s.c, kunde(s.c, ANDERE_ORG), ANDERE_ORG), laufend=1, org=ANDERE_ORG)
+
+    fassung(s.c, gueltig_ab=date(2026, 6, 1))
+    scheitert(s.c, "INSERT INTO abrechnung.fassung (org, gueltig_ab, angelegt_am) VALUES (%s, '2026-06-01', %s)",
+              (ORG, JETZT), errors.UniqueViolation)
+    fassung(s.c, ANDERE_ORG, gueltig_ab=date(2026, 6, 1))
+
+
+def _angebot_im_stand(stand_: str, kunde_id: UUID, mit_nummer: bool) -> dict[str, Any]:
+    """Eine Zeile, die zum Stand passt, nur die Nummer nach `mit_nummer`."""
+    festgeschrieben = stand_ not in ("entwurf", "verworfen")
+    return {
+        "org": ORG, "kunde_id": kunde_id, "stand": stand_, "jetzt": JETZT,
+        "nummer": nummer(2026, 1) if mit_nummer else None,
+        "jahr": 2026 if festgeschrieben else None,
+        "laufend": 1 if festgeschrieben else None,
+        "gesendet_am": JETZT if festgeschrieben else None,
+        "gueltig_bis": date(2026, 4, 1) if festgeschrieben else None,
+        "empfaenger_name": "Beispiel GmbH" if festgeschrieben else "",
+        "entschieden_am": JETZT if stand_ in ("angenommen", "abgelehnt") else None,
+        "absage_grund": "Zu teuer" if stand_ == "abgelehnt" else "",
+    }
+
+
+ANGEBOT_VOLL: LiteralString = (
+    "INSERT INTO abrechnung.angebot (org, kunde_id, stand, gueltig_tage, angelegt_am, angelegt_von_name,"
+    " angelegt_von_art, nummer, jahr, laufend, gesendet_am, gueltig_bis, empfaenger_name, entschieden_am,"
+    " absage_grund) VALUES (%(org)s, %(kunde_id)s, %(stand)s, 30, %(jetzt)s, 'Fenja', 'mensch', %(nummer)s,"
+    " %(jahr)s, %(laufend)s, %(gesendet_am)s, %(gueltig_bis)s, %(empfaenger_name)s, %(entschieden_am)s,"
+    " %(absage_grund)s) RETURNING id")
+
+
+@pytest.mark.parametrize("stand_", ["entwurf", "verworfen", "gesendet", "angenommen", "abgelehnt"])
+def test_nummer_passt_zum_stand(s: Sitzung, stand_: str):
+    k = kunde(s.c)
+    festgeschrieben = stand_ not in ("entwurf", "verworfen")
+    eins(s.c, ANGEBOT_VOLL, _angebot_im_stand(stand_, k, mit_nummer=festgeschrieben))
+    scheitert(s.c, ANGEBOT_VOLL, _angebot_im_stand(stand_, k, mit_nummer=not festgeschrieben), errors.CheckViolation)
+
+
+def test_entscheidung_und_absagegrund_passen_zum_stand(s: Sitzung):
+    k = kunde(s.c)
+    for stand_, aenderung in [("gesendet", {"entschieden_am": JETZT}), ("angenommen", {"entschieden_am": None}),
+                              ("angenommen", {"absage_grund": "Zu teuer"}), ("abgelehnt", {"absage_grund": ""}),
+                              ("verworfen", {"entschieden_am": JETZT}), ("entwurf", {"empfaenger_name": "X"})]:
+        zeile = {**_angebot_im_stand(stand_, k, mit_nummer=stand_ not in ("entwurf", "verworfen")), **aenderung}
+        scheitert(s.c, ANGEBOT_VOLL, zeile, errors.CheckViolation)
+
+
+# --- Grenzen des Kerns ----------------------------------------------------------------------
+
+def test_preis_und_menge_in_den_grenzen(s: Sitzung):
+    fid = fassung(s.c)
+    for platz, preis in [(2, 0), (3, PREIS_MAX_CENT)]:
+        s.c.execute(POSITION, (fid, platz, f"randpreis_{platz}", preis))
+    for preis in (-1, 10_000_001):
+        scheitert(s.c, POSITION, (fid, 9, "zu_teuer", preis), errors.CheckViolation)
+    aid = entwurf(s.c, kunde(s.c))
+    s.c.execute(ZEILE, (aid, 3, MENGE_MAX, PREIS_MAX_CENT, "Grenze"))
+    for menge, preis in [(0, 12000), (MENGE_MAX + 1, 12000), (100, -1), (100, 10_000_001)]:
+        scheitert(s.c, ZEILE, (aid, 4, menge, preis, "Grund"), errors.CheckViolation)
+    pid = eins(s.c, "INSERT INTO abrechnung.paket (org, name, angelegt_am) VALUES (%s, 'Start', %s) RETURNING id",
+               (ORG, JETZT))
+    paket_zeile: LiteralString = ("INSERT INTO abrechnung.paket_zeile (paket_id, platz, schluessel, menge_hundertstel)"
+                                  " VALUES (%s, %s, 'beratung', %s)")
+    s.c.execute(paket_zeile, (pid, 1, 100))
+    scheitert(s.c, paket_zeile, (pid, 2, 0), errors.CheckViolation)
+
+
+def test_texte_schluessel_und_zahl_der_zeilen_in_den_grenzen(s: Sitzung):
+    kunde(s.c, name="x" * NAME_MAX)
+    for name in ("", "x" * (NAME_MAX + 1)):
+        scheitert(s.c, "INSERT INTO abrechnung.kunde (org, rechnungsname, anschrift, mail, kontakt_ref)"
+                       " VALUES (%s, %s, '', '', '')", (ORG, name), errors.CheckViolation)
+    fid = fassung(s.c)
+    for platz, schluessel in [(2, "Beratung"), (3, "b"), (4, "1beratung"), (5, "b" * 32)]:
+        scheitert(s.c, POSITION, (fid, platz, schluessel, 100), errors.CheckViolation)
+    scheitert(s.c, POSITION, (fid, 51, "platz_zu_weit", 100), errors.CheckViolation)
+    scheitert(s.c, POSITION, (fid, 2, "beratung", 100), errors.UniqueViolation)   # Schluessel doppelt
+    aid = entwurf(s.c, kunde(s.c))
+    scheitert(s.c, ZEILE, (aid, 51, 100, 12000, ""), errors.CheckViolation)
+    for tage in (0, GUELTIG_TAGE_MAX + 1):
+        scheitert(s.c, "UPDATE abrechnung.angebot SET gueltig_tage = %s WHERE id = %s", (tage, aid),
+                  errors.CheckViolation)
+
+
+def test_angebot_nur_fuer_einen_kunden_derselben_organisation(s: Sitzung):
+    fremder = kunde(s.c, ANDERE_ORG)
+    scheitert(s.c, "INSERT INTO abrechnung.angebot (org, kunde_id, stand, gueltig_tage, angelegt_am, angelegt_von_name,"
+                   " angelegt_von_art) VALUES (%s, %s, 'entwurf', 30, %s, 'Agent', 'agent')", (ORG, fremder, JETZT),
+              errors.ForeignKeyViolation)
+
+
+# --- Rueckweg und Supabase-Rollen -----------------------------------------------------------
+
+def _schema_und_rolle(c: psycopg.Connection) -> tuple[bool, bool]:
+    return (bool(eins(c, "SELECT count(*) FROM pg_namespace WHERE nspname = 'abrechnung'")),
+            bool(eins(c, "SELECT count(*) FROM pg_roles WHERE rolname = %s", (pg.ROLLE,))))
+
+
+def test_rueckweg(vorlage: pg.Vorlage):  # noqa: F811
+    """Die Rolle gilt fuer den ganzen Server und laesst sich nur loeschen, wenn keine andere Datenbank
+    Rechte fuer sie haelt: darum erst die Vorlage abbauen und danach wieder aufbauen."""
+    name = pg.neuer_name("test")
+    vorlage.abbauen()
+    try:
+        pg.anlegen(vorlage.verwalter_dsn, name)
+        with pg.verbinden(pg.dsn_fuer(vorlage.verwalter_dsn, dbname=name)) as c:
+            c.execute(pg.SCHEMA_SQL.read_bytes())
+            assert _schema_und_rolle(c) == (True, True)
+            c.execute(pg.RUECKWEG_SQL.read_bytes())
+            assert _schema_und_rolle(c) == (False, False)
+    finally:
+        pg.loeschen(vorlage.verwalter_dsn, name)
+        vorlage.aufbauen()
+
+
+def test_zweiter_lauf_scheitert_am_vorhandenen_schema(als_verwalter: psycopg.Connection):
+    with pytest.raises(errors.DuplicateSchema):
+        als_verwalter.execute(pg.SCHEMA_SQL.read_bytes())
+
+
+def test_supabase_rollen_bekommen_nichts(vorlage: pg.Vorlage):  # noqa: F811
+    """Gibt es `anon` und `authenticated` und oeffnen Vorgaben der Datenbank neue Tabellen fuer sie,
+    nimmt das Schema ihnen alles wieder. Die beiden Rollen entstehen nur fuer diesen Test."""
+    name = pg.neuer_name("test")
+    supabase = ("anon", "authenticated")
+    angelegt: list[str] = []
+    try:
+        with pg.verbinden(vorlage.verwalter_dsn) as c:
+            for rolle in supabase:
+                if not eins(c, "SELECT count(*) FROM pg_roles WHERE rolname = %s", (rolle,)):
+                    c.execute(sql.SQL("CREATE ROLE {} NOLOGIN").format(sql.Identifier(rolle)))
+                    angelegt.append(rolle)
+        pg.anlegen(vorlage.verwalter_dsn, name)
+        with pg.verbinden(pg.dsn_fuer(vorlage.verwalter_dsn, dbname=name)) as c:
+            for art in ("TABLES", "SEQUENCES", "FUNCTIONS"):
+                c.execute(sql.SQL("ALTER DEFAULT PRIVILEGES GRANT ALL ON {} TO anon, authenticated, PUBLIC").format(
+                    sql.SQL(art)))
+            c.execute(pg.SCHEMA_SQL.read_bytes())
+            for rolle in (*supabase, "public"):
+                assert not eins(c, "SELECT has_schema_privilege(%s, 'abrechnung', 'USAGE')", (rolle,)), rolle
+                for tabelle in TABELLEN:
+                    assert not eins(c, "SELECT has_table_privilege(%s, %s, 'SELECT, INSERT, UPDATE, DELETE')",
+                                    (rolle, f"abrechnung.{tabelle}")), (rolle, tabelle)
+                assert not eins(c, "SELECT bool_or(has_function_privilege(%s, p.oid, 'EXECUTE')) FROM pg_proc p"
+                                   " JOIN pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname = 'abrechnung'",
+                                (rolle,)), rolle
+    finally:
+        pg.loeschen(vorlage.verwalter_dsn, name)
+        with pg.verbinden(vorlage.verwalter_dsn) as c:
+            for rolle in angelegt:
+                c.execute(sql.SQL("DROP ROLE {}").format(sql.Identifier(rolle)))
+
+
+# --- nur am eigenen Rechner (ohne Datenbank) ------------------------------------------------
+
+GEHEIM = "geheim-0815"
+
+
+@pytest.mark.parametrize("dsn", [
+    f"postgresql://verwalter:{GEHEIM}@db.example.invalid:5432/postgres",
+    f"host=10.0.0.5 port=5432 user=verwalter password={GEHEIM} dbname=postgres",
+    f"host=127.0.0.1 hostaddr=10.0.0.5 user=verwalter password={GEHEIM}",
+    f"host=localhost,db.example.invalid user=verwalter password={GEHEIM}",
+    f"host=127.0.0.1, user=verwalter password={GEHEIM}",
+    f"user=verwalter password={GEHEIM} dbname=postgres",
+    f"host=127.0.0.1 service=fremd password={GEHEIM}",
+    f"keine dsn {GEHEIM}",
+])
+def test_pg_nur_am_eigenen_rechner(monkeypatch: pytest.MonkeyPatch, dsn: str):
+    def nie(*_: object, **__: object) -> None:
+        raise AssertionError("Es wurde verbunden.")
+
+    monkeypatch.setattr(psycopg, "connect", nie)
+    monkeypatch.setattr(psycopg.Connection, "connect", nie)
+    monkeypatch.setenv(pg.TEST_DSN_NAME, dsn)
+    with pytest.raises(pg.NichtLokal) as fehler:
+        pg.verwalter_dsn()
+    assert pg.TEST_DSN_NAME in str(fehler.value) and GEHEIM not in str(fehler.value)
+
+
+def test_pg_eigener_rechner_und_umgebung(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.delenv("PGHOSTADDR", raising=False)
+    monkeypatch.delenv("PGSERVICE", raising=False)
+    for dsn in (f"postgresql://v:{GEHEIM}@127.0.0.1:55432/postgres", f"host=localhost password={GEHEIM}",
+                f"postgresql://v:{GEHEIM}@[::1]:5432/postgres", f"host=127.0.0.1 hostaddr=::1 password={GEHEIM}"):
+        monkeypatch.setenv(pg.TEST_DSN_NAME, dsn)
+        geprueft = pg.verwalter_dsn()
+        assert geprueft == dsn and repr(geprueft) == "<DSN>" and GEHEIM not in repr((geprueft, geprueft))
+    monkeypatch.setenv("PGHOSTADDR", "10.0.0.5")
+    with pytest.raises(pg.NichtLokal):
+        pg.verwalter_dsn()
+    monkeypatch.delenv(pg.TEST_DSN_NAME)
+    assert pg.verwalter_dsn() is None
+
+
+def test_nur_das_eigene_namensmuster():
+    assert pg.eigener_name("abrechnung_test_0123abcd") and pg.eigener_name("abrechnung_vorlage_0123abcd")
+    for name in ("postgres", "abrechnung", "abrechnung_test_0123abcde", "abrechnung_test_0123ABCD",
+                 "zugang_test_0123abcd", "abrechnung_echt_0123abcd"):
+        assert not pg.eigener_name(name), name

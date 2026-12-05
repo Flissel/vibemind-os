@@ -1,0 +1,198 @@
+"""Statische Tests des Schemas: Die SQL-Dateien werden nur als Text gelesen (keine Datenbank).
+
+Ob das SQL auf einem echten Postgres laeuft und sperrt, zeigt test_sperren_pg.py. Wo das Schema
+eine Grenze des Kerns wiederholt, steht hier der Wert aus dem Modul gegen den Text der Datei.
+"""
+from __future__ import annotations
+
+import re
+from pathlib import Path
+from typing import get_args
+
+from spaces.abrechnung import modell, speicher
+from spaces.abrechnung.modell import AngebotStand, Einheit, HandelndeArt
+
+DIENST = Path(__file__).resolve().parents[1]
+SQL = (DIENST / "db" / "001_abrechnung.sql").read_text(encoding="utf-8")
+ZURUECK = (DIENST / "db" / "rueckweg" / "001_abrechnung_zurueck.sql").read_text(encoding="utf-8")
+OHNE_KOMMENTAR = "\n".join(z for z in SQL.splitlines() if not z.lstrip().startswith("--"))
+KIND_TABELLEN = {"position", "paket_zeile", "angebot_zeile"}
+_KEIN_SPALTENNAME = {"PRIMARY", "FOREIGN", "UNIQUE", "CHECK", "CONSTRAINT"}
+
+# Die Spalten, auf die sich der Speicher in Postgres stuetzt, in dieser Reihenfolge.
+SPALTEN = {
+    "fassung": ("id", "org", "gueltig_ab", "angelegt_am"),
+    "position": ("fassung_id", "platz", "schluessel", "name", "einheit", "preis_cent", "text"),
+    "paket": ("id", "org", "name", "angelegt_am"),
+    "paket_zeile": ("paket_id", "platz", "schluessel", "menge_hundertstel"),
+    "kunde": ("id", "org", "rechnungsname", "anschrift", "mail", "kontakt_ref", "version"),
+    "angebot": ("id", "org", "kunde_id", "stand", "gueltig_tage", "angelegt_am", "angelegt_von_name",
+                "angelegt_von_art", "nummer", "jahr", "laufend", "gesendet_am", "gueltig_bis", "empfaenger_name",
+                "empfaenger_anschrift", "entschieden_am", "absage_grund", "version", "von_mensch_bearbeitet"),
+    "angebot_zeile": ("angebot_id", "platz", "schluessel", "name", "einheit", "text", "menge_hundertstel",
+                      "einzelpreis_cent", "listenpreis_cent", "grund"),
+    "zaehler": ("org", "jahr", "laufend"),
+    "verlauf": ("folge", "id", "org", "zeit", "urheber_name", "urheber_art", "urheber_kennung", "art", "bezug",
+                "alt", "neu"),
+}
+
+
+def rumpfe() -> dict[str, list[str]]:
+    """Je Tabelle die Zeilen ihres CREATE TABLE, ohne Leerraum am Rand."""
+    gefunden: dict[str, list[str]] = {}
+    for name, rumpf in re.findall(r"CREATE TABLE abrechnung\.(\w+) \((.*?)\n\);", OHNE_KOMMENTAR, flags=re.S):
+        gefunden[name] = [z.strip() for z in rumpf.splitlines() if z.strip()]
+    return gefunden
+
+
+def tabellen() -> dict[str, tuple[str, ...]]:
+    return {name: tuple(z.split()[0] for z in zeilen if z.split()[0] not in _KEIN_SPALTENNAME)
+            for name, zeilen in rumpfe().items()}
+
+
+def spalte(tabelle: str, name: str) -> str:
+    """Die Zeile, die die Spalte anlegt."""
+    treffer = [z for z in rumpfe()[tabelle] if z.split()[0] == name]
+    assert len(treffer) == 1, (tabelle, name)
+    return treffer[0]
+
+
+def test_eine_transaktion():
+    assert OHNE_KOMMENTAR.strip().startswith("BEGIN;") and OHNE_KOMMENTAR.strip().endswith("COMMIT;")
+
+
+def test_tabellen_und_spalten_wie_vereinbart():
+    assert tabellen() == SPALTEN
+    assert spalte("verlauf", "folge").startswith("folge bigint GENERATED ALWAYS AS IDENTITY")
+    assert any(z.rstrip(",") == "UNIQUE (org, gueltig_ab)" for z in rumpfe()["fassung"])
+    assert any(z.rstrip(",") == "UNIQUE (org, jahr, laufend)" for z in rumpfe()["angebot"])
+    assert any(z.rstrip(",") == "PRIMARY KEY (org, jahr)" for z in rumpfe()["zaehler"])
+
+
+def test_jede_tabelle_ausser_den_kindern_traegt_die_organisation():
+    for name in SPALTEN:
+        if name in KIND_TABELLEN:
+            assert "org" not in tabellen()[name], name
+        else:
+            assert spalte(name, "org").rstrip(",") == "org text NOT NULL", name
+
+
+def test_keine_kommazahl():
+    assert not re.search(r"\b(numeric|decimal|real|double|float\w*|money)\b", OHNE_KOMMENTAR, flags=re.I)
+
+
+def test_kennungen_und_zeitpunkte():
+    for name, spalten in SPALTEN.items():
+        if "id" in spalten:
+            assert spalte(name, "id").startswith("id uuid "), name
+            assert "DEFAULT gen_random_uuid()" in spalte(name, "id"), name
+    for name, feld in [("fassung", "angelegt_am"), ("paket", "angelegt_am"), ("angebot", "angelegt_am"),
+                       ("angebot", "gesendet_am"), ("angebot", "entschieden_am"), ("verlauf", "zeit")]:
+        assert spalte(name, feld).startswith(f"{feld} timestamptz "), (name, feld)
+    for name, feld in [("fassung", "gueltig_ab"), ("angebot", "gueltig_bis")]:
+        assert spalte(name, feld).startswith(f"{feld} date "), (name, feld)
+
+
+def _liste(werte: tuple[str, ...]) -> str:
+    return ", ".join(f"'{w}'" for w in werte)
+
+
+def test_grenzen_wie_im_kern():
+    """Jede Grenze im Schema steht hier mit dem Wert aus dem Code; keine Grenze fehlt oder ist zu viel."""
+    zwischen = {
+        ("position", "platz"): (1, speicher.MAX_POSITIONEN),
+        ("position", "preis_cent"): (0, modell.PREIS_MAX_CENT),
+        ("paket_zeile", "platz"): (1, speicher.MAX_ZEILEN),
+        ("paket_zeile", "menge_hundertstel"): (modell.MENGE_MIN, modell.MENGE_MAX),
+        ("angebot", "gueltig_tage"): (speicher.GUELTIG_TAGE_MIN, speicher.GUELTIG_TAGE_MAX),
+        ("angebot_zeile", "platz"): (1, speicher.MAX_ZEILEN),
+        ("angebot_zeile", "menge_hundertstel"): (modell.MENGE_MIN, modell.MENGE_MAX),
+        ("angebot_zeile", "einzelpreis_cent"): (0, modell.PREIS_MAX_CENT),
+        ("angebot_zeile", "listenpreis_cent"): (0, modell.PREIS_MAX_CENT),
+    }
+    laenge = {
+        ("position", "name"): (1, speicher.NAME_MAX),
+        ("position", "text"): (0, speicher.TEXT_MAX),
+        ("paket", "name"): (1, speicher.NAME_MAX),
+        ("kunde", "rechnungsname"): (1, speicher.NAME_MAX),
+        ("kunde", "anschrift"): (0, speicher.TEXT_MAX),
+        ("kunde", "mail"): (0, speicher.MAIL_MAX),
+        ("kunde", "kontakt_ref"): (0, speicher.KONTAKT_REF_MAX),
+        ("angebot", "empfaenger_name"): (0, speicher.NAME_MAX),
+        ("angebot", "empfaenger_anschrift"): (0, speicher.TEXT_MAX),
+        ("angebot", "absage_grund"): (0, speicher.TEXT_MAX),
+        ("angebot_zeile", "name"): (1, speicher.NAME_MAX),
+        ("angebot_zeile", "text"): (0, speicher.TEXT_MAX),
+        ("angebot_zeile", "grund"): (0, speicher.TEXT_MAX),
+    }
+    for (tabelle, feld), (unten, oben) in zwischen.items():
+        assert spalte(tabelle, feld).startswith(f"{feld} integer NOT NULL CHECK ({feld} BETWEEN {unten} AND {oben})"), (
+            tabelle, feld)
+    for (tabelle, feld), (unten, oben) in laenge.items():
+        assert f"CHECK (char_length({feld}) BETWEEN {unten} AND {oben})" in spalte(tabelle, feld), (tabelle, feld)
+    assert len(re.findall(r"\bBETWEEN\b", OHNE_KOMMENTAR)) == len(zwischen) + len(laenge)
+
+
+def test_listen_und_schluessel_wie_im_kern():
+    schluessel = f"CHECK (schluessel ~ '^{modell._SCHLUESSEL.pattern}$')"
+    for tabelle in ("position", "paket_zeile", "angebot_zeile"):
+        assert schluessel in spalte(tabelle, "schluessel"), tabelle
+    for tabelle in ("position", "angebot_zeile"):
+        assert f"CHECK (einheit IN ({_liste(get_args(Einheit))}))" in spalte(tabelle, "einheit"), tabelle
+    assert f"CHECK (stand IN ({_liste(get_args(AngebotStand))}))" in spalte("angebot", "stand")
+    arten = _liste(get_args(HandelndeArt))
+    assert f"CHECK (angelegt_von_art IN ({arten}))" in spalte("angebot", "angelegt_von_art")
+    assert f"CHECK (urheber_art IN ({arten}))" in spalte("verlauf", "urheber_art")
+
+
+def test_keine_rechte_fuer_die_daten_schnittstelle():
+    """`anon`, `authenticated` und `PUBLIC` stehen nur in REVOKE; die Supabase-Rollen nur in einem
+    Block, der sie erst nennt, wenn es sie gibt (ein reines Postgres kennt sie nicht)."""
+    geschuetzt: str | None = None
+    for zeile in (z.strip() for z in OHNE_KOMMENTAR.splitlines()):
+        pruefung = re.fullmatch(r"IF EXISTS \(SELECT 1 FROM pg_roles WHERE rolname = '(anon|authenticated)'\) THEN",
+                                zeile)
+        if pruefung:
+            geschuetzt = pruefung.group(1)
+            continue
+        if zeile == "END IF;":
+            geschuetzt = None
+        for rolle in re.findall(r"\b(anon|authenticated)\b", zeile):
+            assert zeile.startswith("REVOKE ") and rolle == geschuetzt, zeile
+        if re.search(r"\bPUBLIC\b", zeile):
+            assert zeile.startswith("REVOKE "), zeile
+    for rolle in ("PUBLIC", "anon", "authenticated"):
+        for was in ("SCHEMA abrechnung", "ALL TABLES IN SCHEMA abrechnung", "ALL SEQUENCES IN SCHEMA abrechnung",
+                    "ALL FUNCTIONS IN SCHEMA abrechnung"):
+            assert f"REVOKE ALL ON {was} FROM {rolle};" in OHNE_KOMMENTAR, (rolle, was)
+
+
+def test_kein_passwort_und_rolle_ohne_anmeldung():
+    assert not re.search(r"password", SQL, flags=re.I)
+    assert "IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'abrechnung_dienst') THEN" in OHNE_KOMMENTAR
+    assert "CREATE ROLE abrechnung_dienst NOLOGIN;" in OHNE_KOMMENTAR
+
+
+def test_rechte_der_rolle_genau_so():
+    rechte = [z.strip() for z in OHNE_KOMMENTAR.splitlines() if z.strip().startswith("GRANT")]
+    assert rechte == [
+        "GRANT USAGE ON SCHEMA abrechnung TO abrechnung_dienst;",
+        "GRANT SELECT, INSERT ON ALL TABLES IN SCHEMA abrechnung TO abrechnung_dienst;",
+        "GRANT UPDATE ON abrechnung.kunde, abrechnung.angebot, abrechnung.zaehler TO abrechnung_dienst;",
+        "GRANT DELETE ON abrechnung.angebot_zeile TO abrechnung_dienst;",
+    ]
+    assert "DEFAULT PRIVILEGES" not in OHNE_KOMMENTAR
+
+
+def test_rueckweg_genau():
+    befehle = [z.strip() for z in ZURUECK.splitlines() if z.strip() and not z.lstrip().startswith("--")]
+    assert befehle == ["BEGIN;", "DROP SCHEMA abrechnung CASCADE;", "DROP ROLE IF EXISTS abrechnung_dienst;",
+                       "COMMIT;"]
+
+
+def test_zeilenenden_fest_auf_lf():
+    regeln = (DIENST / ".gitattributes").read_text(encoding="utf-8").splitlines()
+    assert "*.sql text eol=lf" in [" ".join(z.split()) for z in regeln]
+    assert "*.sh text eol=lf" in [" ".join(z.split()) for z in regeln]
+    for datei in (DIENST / "db").rglob("*.sql"):
+        assert b"\r" not in datei.read_bytes(), datei

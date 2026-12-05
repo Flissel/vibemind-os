@@ -1,0 +1,4 @@
+# Diese Dateien gehen auf einen Linux-Rechner. Ein CR am Zeilenende hat dort schon einmal einen
+# Schluessel beschaedigt; darum stehen SQL und Skripte unabhaengig vom Rechner mit LF im Baum.
+*.sql text eol=lf
+*.sh  text eol=lf
