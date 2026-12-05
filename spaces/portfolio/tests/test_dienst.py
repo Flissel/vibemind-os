@@ -227,8 +227,11 @@ def test_portfolio_zeigt_projekte_der_abteilung(c, speicher):
     assert antwort["abteilung"] == {"id": abteilung_von(speicher, "Kemal"), "name": "Kundenservice"}
     assert [p["name"] for p in antwort["projekte"]] == ["Handbuch für Partner", "Neues Kundenportal"]
     p = antwort["projekte"][1]
-    assert set(p) == {"id", "name", "stand", "termin", "fortschritt", "anteile"}
+    assert set(p) == {"id", "name", "stand", "termin", "fortschritt", "anteile",
+                      "prozent_bewertung", "rang", "vorgezogen", "ueberstimmt"}
     assert (p["stand"], p["termin"]) == ("laeuft", None)
+    assert (p["prozent_bewertung"], p["vorgezogen"], p["ueberstimmt"]) == (None, None, None)
+    assert isinstance(p["rang"], int)  # laufende Projekte stehen in der Rangfolge
     it = next(a for a in p["anteile"] if a["abteilung"]["name"] == "IT")
     assert set(it) == {"id", "abteilung", "prozent", "erledigt_pt", "gesamt_pt", "geplant", "eigen",
                        "start_monat", "end_monat", "zuletzt"}

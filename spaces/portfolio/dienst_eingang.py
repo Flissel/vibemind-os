@@ -26,7 +26,6 @@ from pydantic import Field, field_validator
 from spaces.portfolio import pruefung, rechte
 from spaces.portfolio.bewertung import Bewertung, SichtUrteil
 from spaces.portfolio.dienst import (
-    NICHT_ERLAUBT,
     NICHT_GEFUNDEN,
     UNBEKANNT,
     Angemeldet,
@@ -34,7 +33,10 @@ from spaces.portfolio.dienst import (
     _Fehler,
     _Rumpf,
     _zeit,
-    verborgen,
+    abteilungen_von,
+    erlaubt,
+    mitglieder_von,
+    sichtbares_projekt,
     verlauf_von,
 )
 from spaces.portfolio.eingang import (
@@ -47,7 +49,16 @@ from spaces.portfolio.eingang import (
     fehlende_angaben,
 )
 from spaces.portfolio.kapazitaet import Last, monat_von, projekt_last
-from spaces.portfolio.modell import Abteilung, Art, EntscheidungsArt, Mitglied, Projekt, Pruefauftrag, Sicht
+from spaces.portfolio.modell import (
+    Abteilung,
+    Art,
+    EntscheidungsArt,
+    Mitglied,
+    Projekt,
+    Pruefauftrag,
+    Sicht,
+    Vorziehen,
+)
 from spaces.portfolio.pruefung import Pruefer, PruefungGescheitert
 from spaces.portfolio.rang import Kandidat, annahme_vorschau
 from spaces.portfolio.raster import RASTER, SICHT_NAME
@@ -62,7 +73,7 @@ _TAG = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$")  # nur JJJJ-MM-TT, keine Kurz
 _EINGANG_REIHENFOLGE = {"in_pruefung": 0, "vorhaben": 1, "zurueckgestellt": 2, "abgelehnt": 3}
 _AENDERBAR = ("vorhaben", "in_pruefung", "zurueckgestellt")
 _ENTSCHEIDBAR = ("in_pruefung", "zurueckgestellt")
-_IN_DER_RANGFOLGE = ("angenommen", "laeuft")
+IN_DER_RANGFOLGE = ("angenommen", "laeuft")
 _KRITERIUM = {k.schluessel: k for kriterien in RASTER.values() for k in kriterien}
 
 
@@ -131,26 +142,30 @@ class EntscheidungRumpf(_Rumpf):
 # --- Rangdaten (auch fuer die Rangfolge) ------------------------------------------------------
 @dataclass(frozen=True)
 class RangDaten:
-    """Die Projekte in `angenommen` oder `laeuft`, je als Kandidat, und ihre ganze Last ab einem Monat."""
+    """Die Projekte in `angenommen` oder `laeuft`, je als Kandidat, und ihre ganze Last ab einem Monat.
+
+    `marken` sind die aktiven Vorziehen der Organisation je Projekt-Kennung, einmal gelesen.
+    """
 
     projekte: dict[str, Projekt]
     kandidaten: tuple[Kandidat, ...]
     lasten: tuple[Last, ...]
+    marken: dict[str, Vorziehen]
 
 
-def _juengster_prozent(speicher: Speicher, org: str, projekt_id: str) -> int | None:
+def juengster_prozent(speicher: Speicher, org: str, projekt_id: str) -> int | None:
     bewertungen = speicher.bewertungen(org, projekt_id)
     return bewertungen[0].prozent if bewertungen else None
 
 
 def rang_daten(speicher: Speicher, org: str, ab_monat: str) -> RangDaten:
     """Kandidaten (Prozent der juengsten Bewertung, vorgezogen) und Lasten aller Projekte in der Rangfolge."""
-    projekte = {p.id: p for p in speicher.projekte(org) if p.stand in _IN_DER_RANGFOLGE}
-    vorgezogen = {v.projekt_id for v in speicher.vorgezogen(org)}
-    kandidaten = tuple(Kandidat(p.id, _juengster_prozent(speicher, org, p.id), p.eingereicht_am, p.id in vorgezogen)
+    projekte = {p.id: p for p in speicher.projekte(org) if p.stand in IN_DER_RANGFOLGE}
+    marken = {v.projekt_id: v for v in speicher.vorgezogen(org)}
+    kandidaten = tuple(Kandidat(p.id, juengster_prozent(speicher, org, p.id), p.eingereicht_am, p.id in marken)
                        for p in projekte.values())
     lasten = tuple(last for p in projekte.values() for last in pruefung.last_von(speicher, org, p.id, ab_monat))
-    return RangDaten(projekte, kandidaten, lasten)
+    return RangDaten(projekte, kandidaten, lasten, marken)
 
 
 # --- Antworten bauen --------------------------------------------------------------------------
@@ -179,18 +194,22 @@ def _vorhaben_lesen(speicher: Speicher, org: str, projekt: Projekt) -> _Vorhaben
                      angaben_stand(einreichung.angaben, belege))
 
 
+def eingereicht_von(projekt: Projekt, mitglieder: dict[str, Mitglied], abteilungen: dict[str, Abteilung]) -> dict:
+    """`{name, abteilung}` der Person, die eingereicht hat; die Abteilung beim Namen."""
+    einreicher = mitglieder.get(projekt.eingereicht_von_id)
+    if einreicher is None:
+        return {"name": UNBEKANNT, "abteilung": UNBEKANNT}
+    return {"name": einreicher.name, "abteilung": _abteilung(abteilungen, einreicher.abteilung_id)["name"]}
+
+
 def _kurz(v: _Vorhaben, ich: Angemeldet, mitglieder: dict[str, Mitglied],
           abteilungen: dict[str, Abteilung]) -> dict:
-    einreicher = mitglieder.get(v.projekt.eingereicht_von_id)
     letzte = v.letzte
     return {
         "id": v.projekt.id,
         "name": v.projekt.name,
         "stand": v.projekt.stand,
-        "eingereicht_von": {
-            "name": einreicher.name if einreicher else UNBEKANNT,
-            "abteilung": _abteilung(abteilungen, einreicher.abteilung_id)["name"] if einreicher else UNBEKANNT,
-        },
+        "eingereicht_von": eingereicht_von(v.projekt, mitglieder, abteilungen),
         "eingereicht_am": _zeit(v.projekt.eingereicht_am),
         "prozent": letzte.prozent if letzte else None,
         "empfehlung": letzte.empfehlung if letzte else None,
@@ -321,16 +340,6 @@ def eingang_wege(app: FastAPI, speicher: Speicher, angemeldet: Callable[[Request
                  starten: Callable[[Callable[[], None]], None]) -> None:
     """Haengt die Wege des Eingangs an `app`. Die Fehlerbehandlung kommt von dienst.app_bauen."""
 
-    def erlaubt(ja: bool) -> None:
-        if not ja:
-            raise _Fehler(403, NICHT_ERLAUBT)
-
-    def abteilungen_von(ich: Angemeldet) -> dict[str, Abteilung]:
-        return {a.id: a for a in speicher.abteilungen(ich.org)}
-
-    def mitglieder_von(ich: Angemeldet) -> dict[str, Mitglied]:
-        return {m.id: m for m in speicher.mitglieder(ich.org)}
-
     def projekt_laden(ich: Angemeldet, projekt_id: str) -> Projekt:
         """Das Projekt eines Vorhabens, das `ich` sehen darf; sonst, oder ohne Einreichung, 404."""
         projekt = speicher.projekt(ich.org, projekt_id)
@@ -349,7 +358,7 @@ def eingang_wege(app: FastAPI, speicher: Speicher, angemeldet: Callable[[Request
         v = _vorhaben_lesen(speicher, ich.org, projekt_laden(ich, projekt_id))
         if v is None:  # die Einreichung gibt es; Einreichungen werden nie geloescht
             raise _Fehler(404, NICHT_GEFUNDEN)
-        mitglieder, abteilungen = mitglieder_von(ich), abteilungen_von(ich)
+        mitglieder, abteilungen = mitglieder_von(speicher, ich), abteilungen_von(speicher, ich)
         namen = {m.id: m.name for m in mitglieder.values()}
         ziele = speicher.ziele(ich.org)
         jetzt = uhr()
@@ -382,7 +391,7 @@ def eingang_wege(app: FastAPI, speicher: Speicher, angemeldet: Callable[[Request
     # --- Lesen ------------------------------------------------------------------------------
     @app.get("/v1/mitglieder")
     def mitglieder_lesen(ich: Angemeldet = Depends(angemeldet)):
-        abteilungen = abteilungen_von(ich)
+        abteilungen = abteilungen_von(speicher, ich)
         return [{"id": m.id, "name": m.name, "stufe": m.stufe, "abteilung": _abteilung(abteilungen, m.abteilung_id)}
                 for m in speicher.mitglieder(ich.org)]
 
@@ -392,7 +401,7 @@ def eingang_wege(app: FastAPI, speicher: Speicher, angemeldet: Callable[[Request
                     if p.stand in _EINGANG_REIHENFOLGE and rechte.darf_vorhaben_sehen(ich.mitglied, p)]
         vorhaben = [v for v in (_vorhaben_lesen(speicher, ich.org, p) for p in sichtbar) if v is not None]
         vorhaben.sort(key=lambda v: (_EINGANG_REIHENFOLGE[v.projekt.stand], v.projekt.eingereicht_am, v.projekt.id))
-        mitglieder, abteilungen = mitglieder_von(ich), abteilungen_von(ich)
+        mitglieder, abteilungen = mitglieder_von(speicher, ich), abteilungen_von(speicher, ich)
         return {"pruefer": pruefer.kennung if pruefer is not None else None,
                 "schwelle": speicher.schwelle(ich.org),
                 "vorhaben": [_kurz(v, ich, mitglieder, abteilungen) for v in vorhaben]}
@@ -450,9 +459,7 @@ def eingang_wege(app: FastAPI, speicher: Speicher, angemeldet: Callable[[Request
 
     @app.post("/v1/projekte/{projekt_id}/bewertung", status_code=202)
     def bewertung_verlangen(projekt_id: str, rumpf: LeerRumpf, ich: Angemeldet = Depends(angemeldet)):
-        projekt = speicher.projekt(ich.org, projekt_id)
-        if projekt is None or verborgen(ich.mitglied, projekt):
-            raise _Fehler(404, NICHT_GEFUNDEN)
+        projekt = sichtbares_projekt(speicher, ich, projekt_id)
         erlaubt(rechte.darf_bewertung_verlangen(ich.mitglied, projekt))
         if pruefer is None:
             raise _Fehler(409, KEIN_PRUEFER)

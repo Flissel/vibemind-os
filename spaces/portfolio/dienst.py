@@ -10,7 +10,9 @@ laden (404), dann das Recht (403), dann der Aufruf am Speicher.
 Fortschritt wird nur gerechnet (fortschritt.py): kein Weg und kein Feld nimmt eine Prozentzahl
 an. Kein Weg legt ein Projekt oder ein Portfolio an, keiner loescht etwas. Fehler antworten
 immer mit `{"fehler": "<Satz>"}`. Die Wege des Eingangs (Vorhaben, Belege, Bewertung,
-Entscheidung) stehen in dienst_eingang.py; `app_bauen` haengt sie an.
+Entscheidung) stehen in dienst_eingang.py, die der Rangfolge (Rangfolge, Kapazitaet, Vorziehen)
+in dienst_rang.py; `app_bauen` haengt sie an. Jedes Projekt in Portfolio und Projektsicht traegt
+dazu Rang und Bewertung, gerechnet einmal je Anfrage.
 
 Die zwei Seiten (`/` Portfolio, `/projekt?id=` Projekt) und ihre Dateien kommen aus web/, nur
 aus der festen Liste `SEITEN`; ein Pfad aus der Anfrage wird nie zum Dateipfad.
@@ -145,6 +147,33 @@ def verborgen(wer: Mitglied, projekt: Projekt) -> bool:
     return projekt.stand in _VERBORGEN and not rechte.darf_vorhaben_sehen(wer, projekt)
 
 
+# --- Gemeinsam fuer alle Wege (auch dienst_eingang.py, dienst_rang.py) -------------------------
+def erlaubt(ja: bool) -> None:
+    """403, wenn das Recht fehlt."""
+    if not ja:
+        raise _Fehler(403, NICHT_ERLAUBT)
+
+
+def abteilungen_von(speicher: Speicher, ich: Angemeldet) -> dict[str, Abteilung]:
+    return {a.id: a for a in speicher.abteilungen(ich.org)}
+
+
+def mitglieder_von(speicher: Speicher, ich: Angemeldet) -> dict[str, Mitglied]:
+    return {m.id: m for m in speicher.mitglieder(ich.org)}
+
+
+def namen_von(speicher: Speicher, ich: Angemeldet) -> dict[str, str]:
+    return {m.id: m.name for m in speicher.mitglieder(ich.org)}
+
+
+def sichtbares_projekt(speicher: Speicher, ich: Angemeldet, projekt_id: str) -> Projekt:
+    """Das Projekt, wie `GET /v1/projekte/{id}` es zeigt; unbekannt, fremd oder verborgen: 404."""
+    projekt = speicher.projekt(ich.org, projekt_id)
+    if projekt is None or verborgen(ich.mitglied, projekt):
+        raise _Fehler(404, NICHT_GEFUNDEN)
+    return projekt
+
+
 def verlauf_von(speicher: Speicher, ich: Angemeldet, projekt_id: str, namen: dict[str, str]) -> list[dict]:
     """Der Verlauf eines Projekts, neuester Eintrag zuerst. Ohne Urheber war es die Pruefung."""
     return [{"zeit": _zeit(e.zeit),
@@ -239,8 +268,9 @@ def app_bauen(speicher: Speicher, wer: Callable[[Request], Angemeldet],
               starten: Callable[[Callable[[], None]], None] = _sofort) -> FastAPI:
     """Die App. Ohne `pruefer` wird nichts bewertet. `starten` fuehrt einen Prueflauf aus;
     die Vorgabe sofort in der Anfrage, im Betrieb etwa in einem eigenen Thread."""
-    # Erst hier: dienst_eingang baut auf diesem Modul auf (Ruempfe, Antworten, Fehler).
+    # Erst hier: dienst_eingang und dienst_rang bauen auf diesem Modul auf (Ruempfe, Antworten, Fehler).
     from spaces.portfolio.dienst_eingang import eingang_wege
+    from spaces.portfolio.dienst_rang import herkunft_felder, rang_felder, rang_rechnen, rang_wege
 
     app = FastAPI(title="portfolio", docs_url=None, redoc_url=None, openapi_url=None)
 
@@ -294,18 +324,6 @@ def app_bauen(speicher: Speicher, wer: Callable[[Request], Angemeldet],
     def angemeldet(request: Request) -> Angemeldet:
         return wer(request)
 
-    def abteilungen_von(ich: Angemeldet) -> dict[str, Abteilung]:
-        return {a.id: a for a in speicher.abteilungen(ich.org)}
-
-    def namen_von(ich: Angemeldet) -> dict[str, str]:
-        return {m.id: m.name for m in speicher.mitglieder(ich.org)}
-
-    def projekt_laden(ich: Angemeldet, projekt_id: str) -> Projekt:
-        projekt = speicher.projekt(ich.org, projekt_id)
-        if projekt is None or verborgen(ich.mitglied, projekt):
-            raise _Fehler(404, NICHT_GEFUNDEN)
-        return projekt
-
     def anteil_laden(ich: Angemeldet, anteil_id: str) -> Anteil:
         anteil = speicher.anteil(ich.org, anteil_id)
         if anteil is None:
@@ -318,16 +336,12 @@ def app_bauen(speicher: Speicher, wer: Callable[[Request], Angemeldet],
             raise _Fehler(404, NICHT_GEFUNDEN)
         return paket, anteil_laden(ich, paket.anteil_id)
 
-    def erlaubt(ja: bool) -> None:
-        if not ja:
-            raise _Fehler(403, NICHT_ERLAUBT)
-
     # --- Lesen ------------------------------------------------------------------------------
     @app.get("/v1/ich")
     def ich_lesen(ich: Angemeldet = Depends(angemeldet)):
         m = ich.mitglied
         return {"mitglied": {"id": m.id, "name": m.name, "stufe": m.stufe,
-                             "abteilung": _abteilung(abteilungen_von(ich), m.abteilung_id)}}
+                             "abteilung": _abteilung(abteilungen_von(speicher, ich), m.abteilung_id)}}
 
     @app.get("/v1/abteilungen")
     def abteilungen_lesen(ich: Angemeldet = Depends(angemeldet)):
@@ -335,26 +349,35 @@ def app_bauen(speicher: Speicher, wer: Callable[[Request], Angemeldet],
 
     @app.get("/v1/portfolios/{abteilung_id}")
     def portfolio_lesen(abteilung_id: str, ich: Angemeldet = Depends(angemeldet)):
-        abteilungen = abteilungen_von(ich)
+        abteilungen = abteilungen_von(speicher, ich)
         if abteilung_id not in abteilungen:
             raise _Fehler(404, NICHT_GEFUNDEN)
+        reihe = rang_rechnen(speicher, ich.org, uhr().date())  # einmal je Anfrage, nicht je Projekt
+        namen = namen_von(speicher, ich)
         return {"abteilung": _abteilung(abteilungen, abteilung_id),
-                "projekte": [_projekt(speicher, ich, p, abteilungen)
+                "projekte": [{**_projekt(speicher, ich, p, abteilungen),
+                              **rang_felder(speicher, ich.org, reihe, p.id, namen)}
                              for p in speicher.projekte_der_abteilung(ich.org, abteilung_id)]}
 
     @app.get("/v1/projekte/{projekt_id}")
     def projekt_lesen(projekt_id: str, ich: Angemeldet = Depends(angemeldet)):
-        projekt = projekt_laden(ich, projekt_id)
-        return _projekt(speicher, ich, projekt, abteilungen_von(ich), namen_von(ich))
+        projekt = sichtbares_projekt(speicher, ich, projekt_id)
+        abteilungen, mitglieder = abteilungen_von(speicher, ich), mitglieder_von(speicher, ich)
+        namen = {m.id: m.name for m in mitglieder.values()}
+        antwort = _projekt(speicher, ich, projekt, abteilungen, namen)
+        reihe = rang_rechnen(speicher, ich.org, uhr().date())
+        antwort.update(rang_felder(speicher, ich.org, reihe, projekt.id, namen))
+        antwort.update(herkunft_felder(speicher, ich.org, projekt, mitglieder, abteilungen))
+        return antwort
 
     # --- Schreiben: Ziel laden (404), Recht pruefen (403), dann der Speicher ------------------
     @app.post("/v1/projekte/{projekt_id}/anteile", status_code=201)
     def anteil_anlegen(projekt_id: str, rumpf: AnteilNeu, ich: Angemeldet = Depends(angemeldet)):
-        projekt = projekt_laden(ich, projekt_id)
+        projekt = sichtbares_projekt(speicher, ich, projekt_id)
         erlaubt(rechte.darf_fuehren(ich.mitglied, projekt))
         neu = speicher.anteil_anlegen(ich.org, projekt.id, rumpf.abteilung_id, rumpf.start_monat,
                                       rumpf.end_monat, ich.mitglied.id, uhr())
-        sicht = _projekt(speicher, ich, projekt, abteilungen_von(ich))
+        sicht = _projekt(speicher, ich, projekt, abteilungen_von(speicher, ich))
         return next(a for a in sicht["anteile"] if a["id"] == neu.id)
 
     @app.post("/v1/anteile/{anteil_id}/arbeitspakete", status_code=201)
@@ -362,23 +385,24 @@ def app_bauen(speicher: Speicher, wer: Callable[[Request], Angemeldet],
         anteil = anteil_laden(ich, anteil_id)
         erlaubt(rechte.darf_planen(ich.mitglied, anteil))
         neu = speicher.paket_anlegen(ich.org, anteil.id, rumpf.titel, rumpf.aufwand_pt, ich.mitglied.id, uhr())
-        return _paket(neu, namen_von(ich))
+        return _paket(neu, namen_von(speicher, ich))
 
     @app.put("/v1/arbeitspakete/{paket_id}/stand")
     def stand_setzen(paket_id: str, rumpf: StandNeu, ich: Angemeldet = Depends(angemeldet)):
         paket, anteil = paket_laden(ich, paket_id)
         erlaubt(rechte.darf_stand_setzen(ich.mitglied, anteil))
         neu = speicher.paket_stand_setzen(ich.org, paket.id, rumpf.stand, ich.mitglied.id, uhr())
-        return _paket(neu, namen_von(ich))
+        return _paket(neu, namen_von(speicher, ich))
 
     @app.put("/v1/arbeitspakete/{paket_id}/aufwand")
     def aufwand_setzen(paket_id: str, rumpf: AufwandNeu, ich: Angemeldet = Depends(angemeldet)):
         paket, anteil = paket_laden(ich, paket_id)
         erlaubt(rechte.darf_planen(ich.mitglied, anteil))
         neu = speicher.paket_aufwand_setzen(ich.org, paket.id, rumpf.aufwand_pt, ich.mitglied.id, uhr())
-        return _paket(neu, namen_von(ich))
+        return _paket(neu, namen_von(speicher, ich))
 
     eingang_wege(app, speicher, angemeldet, uhr, pruefer, starten)
+    rang_wege(app, speicher, angemeldet, uhr)
 
     # --- Seiten: nur die Dateien aus SEITEN, ohne Anmeldung (die Daten holt das Skript) -------
     dateien = {name: (WEB / name, art) for name, art in SEITEN.items()}  # fest, beim Bauen der App
