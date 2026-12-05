@@ -1,0 +1,258 @@
+# Abrechnung ausrollen
+
+Schrittfolge mit Rückweg für den Dienst „Abrechnung“ (Preisliste und Angebot). Jeder Schritt, der auf dem Mini-PC, an
+der Datenbank oder am Zugangsdienst etwas ändert, startet oder stoppt, trägt den Marker **Eigenes Ja des
+Betreibers:** und braucht sein eigenes Ja. Das gilt auch für jede Aktion des Rückwegs. Ein Ja für eine Stufe oder für
+einen anderen Schritt gilt nicht. Reine Lese- und Prüfschritte tragen keinen Marker; sie sagen das mit dem Satz
+„Dieser Schritt liest nur und ändert nichts.“ Drei Schritte gibt niemand aus der Hand: Sie tragen den Marker **Diesen
+Schritt führt der Betreiber selbst aus:**, weil dabei ein Schlüssel entsteht oder Angaben des Betriebs abgelegt
+werden, die nur der Betreiber kennt.
+
+Das Repo ist öffentlich: Diese Anleitung nennt keine Adressen, Namen, Kennungen, Preise oder Schlüssel; sie stehen nur
+auf den Rechnern selbst. Platzhalter stehen in `<…>`. Schlüssel und Passwörter stehen nie als Argument auf einer
+Kommandozeile, nie in einer Ausgabe und in keinem Log.
+
+Beteiligte Orte:
+
+- **Mini-PC** (kleiner Server): Supabase (PostgreSQL), der Zugangsdienst und später die Abrechnung. Der Dienst wird in
+  einem eigenen Ordner `~/abrechnung-build` gebaut; alle Befehle dieser Anleitung für den Mini-PC laufen in
+  `~/abrechnung-build/spaces/abrechnung`. Andere Checkouts auf dem Mini-PC werden nicht angefasst.
+- **PC** (Desktop): nur für das Übertragen des Codes und die Rauchprobe über das private Netz.
+- Der Dienst läuft im Host-Netz und bindet nur `127.0.0.1:8176`. Nach außen geht er erst in Stufe 5, über
+  `tailscale serve` als https auf Port 8176 („tailnet only“), wie der Zugangsdienst auf 8173
+  (`spaces/zugang/deploy/ausrollen.md`).
+
+Platzhalter:
+
+- `<mini-pc>`: ssh-Ziel des Mini-PC; `<name-des-mini-pc-im-tailnet>`: sein Name im Tailnet, klein geschrieben.
+- `<commit>`: der Commit von vibemind-os, der ausgerollt wird; `<Git-Kurz-SHA>` ist seine Kurzform.
+- `<ZWEIG-CHECKOUT>`: ein Checkout von vibemind-os am PC auf `<commit>`, nicht der Betriebs-Checkout.
+- `<db-container>`, `<db-name>`: dieselben Werte wie `ABRECHNUNG_DB_CONTAINER` und `ABRECHNUNG_DB_NAME` in
+  `laufzeit/werte.env`. `<psql>` steht für
+  `docker exec -i <db-container> psql -X -v ON_ERROR_STOP=1 -U supabase_admin -d <db-name>` auf dem Mini-PC; SQL
+  kommt immer über stdin.
+- `<rest-container>`: der Container der Daten-Schnittstelle der Supabase (`docker ps` zeigt ihn).
+- `<kurzname>`: der Kurzname der Organisation beim Zugangsdienst.
+
+Compose liest `ABRECHNUNG_TAG` bei **jedem** Befehl; ohne Wert bricht schon `down` ab. Darum steht vor jedem
+Compose-Befehl die Zuweisung `ABRECHNUNG_TAG=<Tag>`: bei `build` der neue Tag (`<Git-Kurz-SHA>`), sonst der Tag des
+gebauten oder laufenden Abbilds (`docker ps --filter name=abrechnung --format '{{.Image}}'` zeigt ihn).
+
+Was nur auf dem Mini-PC liegt, im Ordner `laufzeit/` (git-ignoriert, nicht im Abbild, Modus 600): `werte.env`
+(Einstellungen ohne Geheimnis), `dsn` (Zugang zur Datenbank), `schluessel` (Dienst-Schlüssel), `aussteller.json`
+(wer das Angebot macht) und `preisliste.json` (die echten Preise).
+
+Vorab, für alle Stufen: Claim in `002_Koordination_Live.md` (Mini-PC, Supabase, Schema `abrechnung`, Port 8176) und
+im `WORKBOARD.md` setzen und sofort committen; bei fremdem aktivem Claim nichts anfassen und nachfragen.
+
+## Stufe 1: Prüfen und Code übertragen
+
+1. **Port frei?** Auf dem Mini-PC: `ss -ltnH 'sport = :8176'` gibt nichts aus. Lauscht dort schon etwas, anhalten.
+   Dieser Schritt liest nur und ändert nichts.
+2. **Schema und Rolle noch nicht da?**
+   `printf '%s\n' "SELECT (SELECT count(*) FROM information_schema.schemata WHERE schema_name = 'abrechnung'), (SELECT count(*) FROM pg_roles WHERE rolname = 'abrechnung_dienst');" | <psql>`
+   liefert `0 | 0`. Sonst anhalten und klären, woher Schema oder Rolle kommen. Dieser Schritt liest nur und ändert
+   nichts.
+3. **Daten-Schnittstelle:** `docker exec <rest-container> printenv PGRST_DB_SCHEMAS` nennt `abrechnung` nicht, und
+   das bleibt so. Dieser Schritt liest nur und ändert nichts.
+4. **Eigenes Ja des Betreibers:** Code auf den Mini-PC bringen, am PC im `<ZWEIG-CHECKOUT>`:
+   `git archive --format=tar <commit> spaces/__init__.py spaces/zugang/__init__.py spaces/zugang/einlass.py spaces/abrechnung | ssh <mini-pc> 'mkdir -p ~/abrechnung-build && tar -x -C ~/abrechnung-build'`.
+   Das legt nur den Ordner `~/abrechnung-build` an oder überschreibt darin die Dateien des Dienstes; `laufzeit/` ist
+   nicht Teil des Archivs und bleibt. Aus dem Zugangsdienst kommt nur der Einlass mit.
+5. **Eigenes Ja des Betreibers:** Einstellungen anlegen, auf dem Mini-PC:
+   `( umask 077; mkdir -p laufzeit; cp -n deploy/werte.beispiel.env laufzeit/werte.env; printf 'ABRECHNUNG_UID=%s\nABRECHNUNG_GID=%s\n' "$(id -u)" "$(id -g)" > .env )`,
+   dann in `laufzeit/werte.env` jeden Platzhalter ersetzen: `VIBEMIND_ZUGANG_ORGANISATION` ist `<kurzname>`, die vier
+   Werte `ABRECHNUNG_DB_CONTAINER`, `ABRECHNUNG_DB_HOST`, `ABRECHNUNG_DB_PORT` und `ABRECHNUNG_DB_NAME`
+   beschreiben die Datenbank der Supabase (Host `127.0.0.1`, weil der Dienst im Host-Netz
+   läuft). `VIBEMIND_ZUGANG_STUFE_ABRECHNUNG` bleibt auf `aus` und `VIBEMIND_ZUGANG_URL` leer, bis Stufe 5.
+6. **Eigenes Ja des Betreibers:** Abbild bauen, auf dem Mini-PC, während dort nichts anderes baut:
+   `ABRECHNUNG_TAG=<Git-Kurz-SHA> docker compose build abrechnung`. Das legt nur das Abbild
+   `abrechnung/dienst:<Git-Kurz-SHA>` an.
+
+## Stufe 2: Datenbank
+
+Das Schema ist rein zusätzlich: neun neue Tabellen in einem neuen Schema `abrechnung` und eine neue Rolle
+`abrechnung_dienst` ohne Anmeldung. Bestehende Tabellen, Rechte und Rollen ändert es nicht; eine Sicherung fremder
+Schemas ist darum nicht Teil dieser Stufe. `db/001_abrechnung.sql` lässt sich nicht wiederholen: Ein zweiter Lauf
+scheitert am vorhandenen Schema.
+
+1. **Eigenes Ja des Betreibers:** Probelauf auf der echten Datenbank, in **einer** Transaktion mit `ROLLBACK`, auf dem
+   Mini-PC:
+   `( printf 'BEGIN;\n'; grep -v -x -e 'BEGIN;' -e 'COMMIT;' db/001_abrechnung.sql; printf 'ROLLBACK;\n' ) | <psql>`.
+   Erwartung: kein Fehler, letzte Zeile `ROLLBACK`. Er hinterlässt nichts, auch keine Rolle, und sperrt keine
+   bestehende Tabelle. Bei einem Fehler: anhalten, nichts einspielen.
+2. **Eigenes Ja des Betreibers:** `db/001_abrechnung.sql` einspielen, auf dem Mini-PC:
+   `<psql> < db/001_abrechnung.sql`.
+3. **Rechte prüfen:**
+   `printf '%s\n' "SELECT grantee, table_name, string_agg(privilege_type, ',' ORDER BY privilege_type) FROM information_schema.role_table_grants WHERE table_schema = 'abrechnung' GROUP BY 1, 2 ORDER BY 1, 2;" | <psql>`
+   zeigt keine Zeile für `anon`, `authenticated` oder `PUBLIC`. Für `abrechnung_dienst` steht dort genau:
+   `angebot` mit `INSERT,SELECT,UPDATE`, `angebot_zeile` mit `DELETE,INSERT,SELECT`, `kunde` und `zaehler` mit
+   `INSERT,SELECT,UPDATE`, und `fassung`, `paket`, `paket_zeile`, `position`, `verlauf` mit `INSERT,SELECT`. Zeilen
+   für den Besitzer der Tabellen (den Benutzer, mit dem `<psql>` läuft) sind normal. Steht dort mehr, den Rückweg
+   dieser Stufe gehen und klären. Dieser Schritt liest nur und ändert nichts.
+4. **Eigenes Ja des Betreibers:** Datenbank-Zugang des Dienstes, auf dem Mini-PC: `bash deploy/db_abrechnung.sh`. Das
+   erlaubt der Rolle `abrechnung_dienst` die Anmeldung, setzt ihr ein frisch erzeugtes Passwort und schreibt
+   `laufzeit/dsn` (Modus 600). Das Passwort erscheint nirgends.
+
+## Stufe 3: Aussteller, Schlüssel und Dienst
+
+Compose hängt drei Dateien in den Container: `laufzeit/dsn` (Stufe 2), `laufzeit/aussteller.json` und
+`laufzeit/schluessel`. Alle drei liegen bereit, bevor in dieser Stufe ein Container startet; fehlt eine, bricht der
+Dienst den Start ab und nennt den Namen der Einstellung.
+
+1. **Diesen Schritt führt der Betreiber selbst aus:** die Angaben des Ausstellers ablegen, auf dem Mini-PC:
+   `( umask 077; cp -n deploy/aussteller.beispiel.json laufzeit/aussteller.json )`, dann in
+   `laufzeit/aussteller.json` die vier Felder mit den echten Angaben füllen: `name` (nicht leer), `anschrift`
+   (Zeilen mit `\n` getrennt), `mail` (darf leer sein) und `hinweis` (der Satz zur Umsatzsteuer). Die Datei
+   `laufzeit/aussteller.json` kommt vom Betreiber und gehört nie ins Repo; sie steht auf jedem Angebot.
+2. **Diesen Schritt führt der Betreiber selbst aus:** den Dienst-Schlüssel erzeugen, auf dem Mini-PC:
+   `( umask 077; openssl rand -hex 32 > laufzeit/schluessel )`. Der Wert erscheint nirgends. Danach zeigt
+   `stat -c '%a %s' laufzeit/schluessel` den Modus `600` und die Größe `65`. Der Schlüssel öffnet den Dienst auf den
+   Stufen `aus` und `melden` als „Betreiber“, auf `scharf` nicht mehr.
+3. **Eigenes Ja des Betreibers:** Probe des Speichers auf der echten Datenbank:
+   `ABRECHNUNG_TAG=<Git-Kurz-SHA> docker compose run --rm --no-deps abrechnung python -m spaces.abrechnung.deploy.speicher_probe; echo "Rückgabe $?"`.
+   Sie ruft jede lesende Abfrage des Dienstes für `<kurzname>` auf und versucht in einer Transaktion, die immer
+   zurückgerollt wird, Verlauf und Fassung zu ändern und zu löschen. Sie schreibt nichts. Erwartung jetzt: sieben
+   Zeilen mit `ok`, zwei Zeilen mit `OFFEN` (noch kein Verlauf, noch keine Fassung, also nichts, woran sich die
+   Sperren prüfen ließen) und `Rückgabe 3`. Steht dort `FEHLER`: anhalten, den Dienst nicht starten.
+4. **Eigenes Ja des Betreibers:** Dienst starten, auf dem Mini-PC:
+   `ABRECHNUNG_TAG=<Git-Kurz-SHA> docker compose up -d --no-deps abrechnung`. Das startet nur den Container
+   `abrechnung`, auf der Stufe `aus`: Nur der Dienst-Schlüssel öffnet.
+5. **Läuft er?** `ABRECHNUNG_TAG=<Git-Kurz-SHA> docker compose ps abrechnung` zeigt `healthy`,
+   `docker logs abrechnung 2>&1 | grep 'Abrechnung startet' | tail -n 1` nennt `Stufe aus`, und
+   `docker exec abrechnung python -m spaces.abrechnung.deploy.rauchprobe --mit-schluessel` zeigt acht Zeilen mit
+   `ok`. Dieser Schritt liest nur und ändert nichts.
+
+## Stufe 4: Preisliste einspielen
+
+Die Preisliste kommt mit dem Dienst-Schlüssel hinein. Der öffnet nur auf den Stufen `aus` und `melden`; darum steht
+diese Stufe vor dem Wechsel auf `scharf`. Eine Fassung lässt sich weder ändern noch löschen, auch nicht vom Betreiber:
+Ein falscher Preis wird nur durch eine neue Fassung mit einem späteren `gueltig_ab` abgelöst.
+
+1. **Diesen Schritt führt der Betreiber selbst aus:** die Preisliste ablegen, auf dem Mini-PC:
+   `( umask 077; cp -n deploy/preisliste.beispiel.json laufzeit/preisliste.json )`, dann in
+   `laufzeit/preisliste.json` die erfundenen Einträge durch die echten ersetzen. Die Datei `laufzeit/preisliste.json`
+   kommt vom Betreiber und gehört nie ins Repo. Form: `gueltig_ab` als `JJJJ-MM-TT` (heute oder früher, sobald Pakete
+   dabei sind), je Position `schluessel` (a–z, 0–9 und `_`), `name`, `einheit` (`stunde`, `einmalig` oder
+   `monat`), `preis_cent` in ganzen Cent und `text`; je Paket `name` und `zeilen` mit `schluessel` und
+   `menge_hundertstel` (100 ist eins). Nirgends eine Kommazahl.
+2. **Eigenes Ja des Betreibers:** einspielen, auf dem Mini-PC:
+   `ABRECHNUNG_TAG=<Git-Kurz-SHA> docker compose run --rm --no-deps -v "$PWD/laufzeit/preisliste.json:/run/preisliste.json:ro" abrechnung python -m spaces.abrechnung.deploy.einspielen preisliste /run/preisliste.json`.
+   Das prüft erst die ganze Datei und schickt dann die Fassung und danach jedes Paket an den laufenden Dienst.
+   Erwartung: „Fassung ab … angelegt“, je Paket „angelegt“, zuletzt „Fertig“. Was die Ausgabe sonst sagt:
+   „Nichts gesendet“ heißt, Datei oder Einstellung passen nicht (die Meldung nennt Eintrag und Feld); angelegt ist
+   nichts, also die Datei berichtigen und diesen Schritt wiederholen (eigenes Ja). „Fassung … nicht angelegt“ heißt
+   ebenso, dass nichts angelegt ist. Scheitert ein Paket, steht die Fassung schon und bleibt; die Ausgabe nennt die
+   angelegten und die fehlenden Pakete. Dann die Ursache beheben (ein falsches Paket in der Datei berichtigen) und
+   nur die fehlenden Pakete nachholen (eigenes Ja):
+   `ABRECHNUNG_TAG=<Git-Kurz-SHA> docker compose run --rm --no-deps -v "$PWD/laufzeit/preisliste.json:/run/preisliste.json:ro" abrechnung python -m spaces.abrechnung.deploy.einspielen pakete /run/preisliste.json`.
+   Das legt nur Pakete an, die es unter ihrem Namen noch nicht gibt, und lässt die Fassung, wie sie ist.
+3. **Eigenes Ja des Betreibers:** die Probe des Speichers wiederholen, jetzt mit Verlauf und Fassung:
+   `ABRECHNUNG_TAG=<Git-Kurz-SHA> docker compose run --rm --no-deps abrechnung python -m spaces.abrechnung.deploy.speicher_probe; echo "Rückgabe $?"`.
+   Erwartung: elf Zeilen mit `ok`, darunter `verlauf aendern gesperrt`, `verlauf loeschen gesperrt`,
+   `fassung aendern gesperrt` und `fassung loeschen gesperrt`, und `Rückgabe 0`. Sonst anhalten und nicht
+   weiterschalten.
+
+## Stufe 5: Bereich und Einlass
+
+Bis hier öffnet nur der Dienst-Schlüssel. In dieser Stufe kommt der Einlass dazu: Der Dienst fragt den
+Zugangsdienst, wer anfragt, und lässt nur hinein, wer den Bereich `abrechnung` hat. Die drei Einstellungen stehen in
+`laufzeit/werte.env`:
+
+- `VIBEMIND_ZUGANG_URL`: die Adresse des Zugangsdienstes; https, oder http nur zum eigenen Rechner. Auf dem Mini-PC
+  ist das `http://127.0.0.1:8173` (besser `127.0.0.1` als `localhost`). Eine andere Adresse gilt als leer.
+- `VIBEMIND_ZUGANG_ORGANISATION`: `<kurzname>`, seit Stufe 1 gesetzt.
+- `VIBEMIND_ZUGANG_STUFE_ABRECHNUNG`: `aus`, `melden` oder `scharf`. Fehlt sie, gilt `aus`; jeder unbekannte Wert gilt
+  als `scharf`.
+
+Was die Stufen tun: Auf `aus` öffnet nur der Dienst-Schlüssel. Auf `melden` öffnet er weiter, und dazu kommt hinein,
+wen der Zugangsdienst mit dem Bereich `abrechnung` kennt; was `scharf` ablehnen würde, steht gebündelt im Log. Auf
+`scharf` kommt nur hinein, wen der Zugangsdienst erlaubt; der Dienst-Schlüssel öffnet nicht mehr. Jeder Wechsel
+braucht ein eigenes Ja und hat einen Rückweg (unten).
+
+1. **Zugangsdienst da?** Auf dem Mini-PC: `curl -fsS http://127.0.0.1:8173/gesund` zeigt `{"gesund":true}`. Sonst
+   zuerst den Zugangsdienst ausrollen (`spaces/zugang/deploy/ausrollen.md`). Dieser Schritt liest nur und ändert
+   nichts.
+2. **Eigenes Ja des Betreibers:** Bereich `abrechnung` bei der Organisation eintragen: auf der Verwaltungsseite des
+   Zugangsdienstes (`https://<name-des-mini-pc-im-tailnet>:8173/verwaltung`, als Betreiber angemeldet) in der Zeile
+   der Organisation `<kurzname>` bei „Bereiche“ `abrechnung` ergänzen und speichern. Mitglieder oder Schlüssel mit
+   einer eigenen Liste von Bereichen brauchen `abrechnung` auch dort.
+3. **Eigenes Ja des Betreibers:** in `laufzeit/werte.env` `VIBEMIND_ZUGANG_URL=http://127.0.0.1:8173` und
+   `VIBEMIND_ZUGANG_STUFE_ABRECHNUNG=melden` eintragen. Das ändert nur die Datei; der laufende Dienst liest sie erst
+   beim nächsten Start.
+4. **Einstellungen prüfen, bevor die Stufe wechselt:**
+   `grep -E '^VIBEMIND_ZUGANG_(URL|ORGANISATION|STUFE_ABRECHNUNG)=' laufzeit/werte.env` zeigt genau drei Zeilen: die
+   Adresse beginnt mit `https://` oder `http://127.0.0.1`, die Organisation ist `<kurzname>`, die Stufe ist `melden`.
+   Und `curl -fsS "$(grep -m1 '^VIBEMIND_ZUGANG_URL=' laufzeit/werte.env | cut -d= -f2-)/gesund"` zeigt
+   `{"gesund":true}`. Fehlt die Adresse oder gilt sie nicht, startet der Dienst trotzdem und warnt nicht; auf
+   `melden` kommt dann keine Anmeldung durch, auf `scharf` antwortet er auf jede Anfrage mit 503. Dieser Schritt liest
+   nur und ändert nichts.
+5. **Eigenes Ja des Betreibers:** Dienst mit der neuen Stufe neu erzeugen:
+   `ABRECHNUNG_TAG=<Git-Kurz-SHA> docker compose up -d --no-deps abrechnung`.
+6. **Läuft er auf `melden`?** `docker logs abrechnung 2>&1 | grep 'Abrechnung startet' | tail -n 1` nennt
+   `Stufe melden`, und `docker exec abrechnung python -m spaces.abrechnung.deploy.rauchprobe --mit-schluessel` zeigt
+   acht Zeilen mit `ok`. Dieser Schritt liest nur und ändert nichts.
+7. **Eigenes Ja des Betreibers:** Netzweg öffnen, auf dem Mini-PC:
+   `tailscale serve --bg --https=8176 http://127.0.0.1:8176` (ggf. mit `sudo`). Danach zeigt `tailscale serve status`
+   8176 neben den bisherigen Freigaben. Die Freigaben der anderen Dienste bleiben, wie sie sind.
+8. **Rauchprobe über das private Netz**, am PC im `<ZWEIG-CHECKOUT>` (Python mit `httpx`):
+   `ABRECHNUNG_ADRESSE=https://<name-des-mini-pc-im-tailnet>:8176 python -m spaces.abrechnung.deploy.rauchprobe`.
+   Erwartung: vier Zeilen mit `ok`. Ohne `--mit-schluessel` verlässt der Dienst-Schlüssel den Mini-PC nicht. Dieser
+   Schritt liest nur und ändert nichts.
+9. **Einige Tage beobachten:** `docker logs abrechnung 2>&1 | grep 'zugang-einlass dienst=abrechnung'`. Jede Zeile
+   hat die Form `zugang-einlass dienst=abrechnung stufe=melden art=<art> ueber=<alt|-> anzahl=<n>`. `ueber=alt` heißt:
+   Die Anfrage kam nur mit dem Dienst-Schlüssel hinein (`art=alter_schluessel`), `scharf` würde sie ablehnen.
+   Außer den eigenen Läufen von Rauchprobe und Einspielen soll es solche Zeilen nicht geben. `art=bereich_fehlt`
+   heißt, jemandem fehlt der Bereich `abrechnung`; `art=nicht_erreichbar`, der Zugangsdienst hat nicht geantwortet
+   (auf `scharf` wäre das ein 503). Dieser Schritt liest nur und ändert nichts.
+10. **Eigenes Ja des Betreibers:** auf `scharf` wechseln: in `laufzeit/werte.env`
+    `VIBEMIND_ZUGANG_STUFE_ABRECHNUNG=scharf` setzen und den Dienst neu erzeugen:
+    `ABRECHNUNG_TAG=<Git-Kurz-SHA> docker compose up -d --no-deps abrechnung`. Danach öffnet der Dienst-Schlüssel
+    nicht mehr; eine neue Preisliste braucht dann den Rückweg auf `melden`.
+11. **Abschluss prüfen:** `docker logs abrechnung 2>&1 | grep 'Abrechnung startet' | tail -n 1` nennt `Stufe scharf`,
+    und `docker exec abrechnung python -m spaces.abrechnung.deploy.rauchprobe` zeigt vier Zeilen mit `ok`. Dieser
+    Schritt liest nur und ändert nichts.
+
+## Rückweg
+
+Von hinten nach vorn, jeder Punkt für sich. Ein Punkt, dessen Stufe nie erreicht wurde, entfällt.
+
+- **Eigenes Ja des Betreibers:** eine Stufe zurück: in `laufzeit/werte.env` von `scharf` auf
+  `VIBEMIND_ZUGANG_STUFE_ABRECHNUNG=melden` oder von `melden` auf `aus` stellen, dann
+  `ABRECHNUNG_TAG=<laufender-Tag> docker compose up -d --no-deps abrechnung`. Auf `melden` öffnet der
+  Dienst-Schlüssel wieder, auf `aus` nur noch er.
+- **Eigenes Ja des Betreibers:** Netzweg schließen, auf dem Mini-PC: `tailscale serve --https=8176 off`. Das nimmt
+  nur diese eine Freigabe weg.
+- **Eigenes Ja des Betreibers:** den Bereich `abrechnung` auf der Verwaltungsseite des Zugangsdienstes wieder aus der
+  Organisation `<kurzname>` nehmen (und aus eigenen Listen von Mitgliedern oder Schlüsseln).
+- **Eigenes Ja des Betreibers:** Dienst stoppen und entfernen: `ABRECHNUNG_TAG=<laufender-Tag> docker compose down`.
+  Das betrifft nur den Container `abrechnung`; Dateien unter `laufzeit/` bleiben.
+- **Eigenes Ja des Betreibers:** der Rolle die Anmeldung wieder nehmen:
+  `printf '%s\n' 'ALTER ROLE abrechnung_dienst WITH NOLOGIN PASSWORD NULL;' | <psql>`, danach `rm laufzeit/dsn`.
+- **Eigenes Ja des Betreibers:** Schema und Rolle entfernen: `<psql> < db/rueckweg/001_abrechnung_zurueck.sql`. Das
+  löscht **alle** Fassungen, Pakete, Kunden, Angebote und den ganzen Verlauf; die Sperren der Tabellen halten das
+  Entfernen des Schemas nicht auf. Ist schon ein Angebot gesendet, vorher klären, ob es anderswo festgehalten ist.
+- **Eigenes Ja des Betreibers:** `rm laufzeit/schluessel laufzeit/aussteller.json laufzeit/preisliste.json`, danach
+  den Ordner `~/abrechnung-build` und das Abbild `abrechnung/dienst:<Tag>` entfernen.
+
+## Nicht geprüft, offene Punkte
+
+- Diese Anleitung ist noch nie gelaufen. Es wurde kein Abbild gebaut und kein Container gestartet; Dockerfile,
+  Compose-Datei und Anleitung sind nur als Text geprüft (`tests/test_deploy.py`).
+- Das Schema lief nur in den Tests gegen ein reines PostgreSQL 17, nie gegen die Supabase des Mini-PC. Der Probelauf
+  in Stufe 2 ist der erste Kontakt mit ihr, die Probe des Speichers in Stufe 3 der erste Lauf der Abfragen dort.
+- Bei einem Fehler der Verbindung schreibt der Pool der Datenbank-Bibliothek ihren Text ins Log des Dienstes. Darin
+  können Rechner, Port und Benutzer stehen, nie das Passwort. Die Probe des Speichers schreibt diese Zeilen nicht.
+- Auf `melden` oder `scharf` ohne gültige `VIBEMIND_ZUGANG_URL` startet der Dienst, ohne beim Start zu warnen; auf
+  `scharf` antwortet er dann auf alles mit 503 (zu), auf `melden` lässt er nur den Dienst-Schlüssel hinein. Darum
+  prüft Schritt 4 in Stufe 5 die Einstellung, bevor die Stufe wechselt.
+- Die App zeigt den Reiter „Abrechnung“ erst, wenn sie auf einem Stand mit diesem Reiter läuft und
+  `ABRECHNUNG_UI_URL` gesetzt ist (`https://<name-des-mini-pc-im-tailnet>:8176`). Mit eingeschalteter Anmeldung der
+  App (`VIBEMIND_ANMELDUNG=an`) schickt sie die Anmeldung mit; ohne sie kommt auf `scharf` niemand über den Reiter
+  hinein.
+- Auf `scharf` öffnet der Dienst-Schlüssel nicht mehr. Eine neue Fassung der Preisliste geht dann nur über den
+  Rückweg auf `melden`, Stufe 4 und wieder `scharf`, jeder Schritt mit eigenem Ja.
+- Die Probe des Speichers prüft die Sperren nur an Verlauf und Fassung. Die Sperren gesendeter Angebote sind nur in
+  den Tests gegen PostgreSQL 17 geprüft.
+- Der Dienst liest DSN, Dienst-Schlüssel und Aussteller nur beim Start. Nach `deploy/db_abrechnung.sh` oder einer
+  neuen Datei braucht er `up -d --no-deps abrechnung` mit eigenem Ja.

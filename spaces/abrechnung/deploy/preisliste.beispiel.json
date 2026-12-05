@@ -1,0 +1,48 @@
+{
+  "gueltig_ab": "2026-01-01",
+  "positionen": [
+    {
+      "schluessel": "erstgespraech",
+      "name": "Erstgespräch",
+      "einheit": "einmalig",
+      "preis_cent": 0,
+      "text": "Wir hören zu, klären das Ziel und schätzen den Aufwand grob ein."
+    },
+    {
+      "schluessel": "beratung",
+      "name": "Beratung",
+      "einheit": "stunde",
+      "preis_cent": 12000,
+      "text": "Gemeinsame Arbeit an Fragen zu Abläufen, Werkzeugen und nächsten Schritten."
+    },
+    {
+      "schluessel": "einrichtung",
+      "name": "Einrichtung",
+      "einheit": "einmalig",
+      "preis_cent": 90000,
+      "text": "Wir richten die Umgebung ein und übergeben sie geprüft und betriebsbereit."
+    },
+    {
+      "schluessel": "betrieb",
+      "name": "Betrieb",
+      "einheit": "monat",
+      "preis_cent": 15000,
+      "text": "Laufende Pflege mit Überwachung, Aktualisierungen und kurzer Rückmeldung bei Störungen."
+    }
+  ],
+  "pakete": [
+    {
+      "name": "Einstieg",
+      "zeilen": [
+        {
+          "schluessel": "einrichtung",
+          "menge_hundertstel": 100
+        },
+        {
+          "schluessel": "betrieb",
+          "menge_hundertstel": 300
+        }
+      ]
+    }
+  ]
+}

@@ -2,3 +2,7 @@
 # Schluessel beschaedigt; darum stehen SQL und Skripte unabhaengig vom Rechner mit LF im Baum.
 *.sql text eol=lf
 *.sh  text eol=lf
+# Diese drei Arten pinnt die Wurzel-.gitattributes nicht; in einer Env-Datei waere ein CR Teil des Werts.
+*.env           text eol=lf
+*.txt           text eol=lf
+*.dockerignore  text eol=lf

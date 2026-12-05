@@ -1,0 +1,27 @@
+# Eigene Ignore-Liste fuer Dockerfile (Build-Kontext ist die Repo-Wurzel, siehe docker-compose.yml).
+# Sie ersetzt die Wurzel-.dockerignore; ins Image kommt nur, was das Dockerfile braucht.
+*
+!spaces/__init__.py
+!spaces/zugang/__init__.py
+!spaces/zugang/einlass.py
+!spaces/abrechnung/requirements.txt
+!spaces/abrechnung/__init__.py
+!spaces/abrechnung/beleg.py
+!spaces/abrechnung/dienst.py
+!spaces/abrechnung/druck.py
+!spaces/abrechnung/einstellungen.py
+!spaces/abrechnung/geld.py
+!spaces/abrechnung/modell.py
+!spaces/abrechnung/pg_speicher.py
+!spaces/abrechnung/rechte.py
+!spaces/abrechnung/regeln.py
+!spaces/abrechnung/speicher.py
+!spaces/abrechnung/zutritt.py
+!spaces/abrechnung/web/*
+!spaces/abrechnung/deploy/__init__.py
+!spaces/abrechnung/deploy/einspielen.py
+!spaces/abrechnung/deploy/speicher_probe.py
+!spaces/abrechnung/deploy/rauchprobe.py
+**/__pycache__/
+# Die echten Dateien des Betreibers (DSN, Schluessel, Aussteller, Preisliste) kommen nie hinein.
+spaces/abrechnung/laufzeit/

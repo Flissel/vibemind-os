@@ -1,0 +1,513 @@
+"""Statische Tests der Ausroll-Dateien der Abrechnung (kein Docker, kein Netz).
+
+Muster: spaces/zugang/tests/test_deploy.py. Geprueft wird der Text der Dateien: Compose bindet nur
+am eigenen Rechner und reicht Geheimnisse nur als Dateien, das Abbild laeuft nicht als root und
+enthaelt nur, was der Dienst braucht, nichts Privates steht im Ordner, die Beispiel-Dateien passen
+zur Schnittstelle, die Anleitung haelt ihre Regeln ein.
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+import subprocess
+from dataclasses import fields
+from datetime import datetime, timezone
+from pathlib import Path
+
+import pytest
+import yaml
+from fastapi.testclient import TestClient
+
+from spaces.abrechnung import beispiel, einstellungen, zutritt
+from spaces.abrechnung.deploy import db_abrechnung, einspielen
+from spaces.abrechnung.dienst import app_bauen
+from spaces.abrechnung.druck import Aussteller
+from spaces.abrechnung.speicher import SpeicherImGedaechtnis
+from spaces.abrechnung.tests.hilfen import Holen, einlass_fuer
+
+DIENST = Path(__file__).resolve().parents[1]
+SPACES = DIENST.parent
+WURZEL = SPACES.parent
+COMPOSE = DIENST / "docker-compose.yml"
+DOCKERFILE = DIENST / "Dockerfile"
+DOCKERIGNORE = DIENST / "Dockerfile.dockerignore"
+RUNBOOK = DIENST / "deploy" / "ausrollen.md"
+SKRIPT = DIENST / "deploy" / "db_abrechnung.sh"
+WERTE = DIENST / "deploy" / "werte.beispiel.env"
+PREISLISTE = DIENST / "deploy" / "preisliste.beispiel.json"
+AUSSTELLER = DIENST / "deploy" / "aussteller.beispiel.json"
+UID = 10004
+
+JA = "**Eigenes Ja des Betreibers:**"
+SELBST = "**Diesen Schritt führt der Betreiber selbst aus:**"
+LIEST = "Dieser Schritt liest nur und ändert nichts."
+GEHEIM = {"ABRECHNUNG_DSN_FILE": "/run/secrets/abrechnung-dsn",
+          "ABRECHNUNG_SCHLUESSEL_FILE": "/run/secrets/abrechnung-schluessel",
+          "ABRECHNUNG_AUSSTELLER_FILE": "/run/secrets/abrechnung-aussteller"}
+
+
+@pytest.fixture(scope="module")
+def dienst_compose() -> dict:
+    compose = yaml.safe_load(COMPOSE.read_text(encoding="utf-8"))
+    assert compose["name"] == "abrechnung" and list(compose["services"]) == ["abrechnung"]
+    assert not {"networks", "volumes", "secrets"} & set(compose)
+    return compose["services"]["abrechnung"]
+
+
+def _ohne_kommentar(text: str) -> list[str]:
+    return [z for z in text.splitlines() if z.strip() and not z.lstrip().startswith("#")]
+
+
+# --- Compose -------------------------------------------------------------------------------------
+
+def test_compose_nur_am_eigenen_rechner_im_host_netz(dienst_compose: dict) -> None:
+    assert dienst_compose["network_mode"] == "host"
+    assert "ports" not in dienst_compose and "networks" not in dienst_compose and "expose" not in dienst_compose
+    assert dienst_compose["environment"]["ABRECHNUNG_HOST"] == "127.0.0.1"
+    assert dienst_compose["environment"]["ABRECHNUNG_PORT"] == "8176"
+    assert dienst_compose["container_name"] == "abrechnung"
+
+
+def test_compose_geheimnisse_nur_als_datei(dienst_compose: dict) -> None:
+    umgebung = dienst_compose["environment"]
+    for name, wert in umgebung.items():
+        if re.search(r"DSN|SCHLUESSEL|AUSSTELLER|PASSWORT|KEY|TOKEN|SECRET", name):
+            assert name.endswith("_FILE") and str(wert).startswith("/run/secrets/"), name
+    assert {u: w for u, w in umgebung.items() if u.endswith("_FILE")} == GEHEIM
+    ziele = {}
+    for eintrag in dienst_compose["volumes"]:
+        quelle, ziel, modus = eintrag.split(":")
+        assert quelle.startswith("./laufzeit/") and modus == "ro", eintrag
+        ziele[ziel] = quelle
+    assert ziele == {GEHEIM["ABRECHNUNG_DSN_FILE"]: "./laufzeit/dsn",
+                     GEHEIM["ABRECHNUNG_SCHLUESSEL_FILE"]: "./laufzeit/schluessel",
+                     GEHEIM["ABRECHNUNG_AUSSTELLER_FILE"]: "./laufzeit/aussteller.json"}
+    assert dienst_compose["env_file"] == ["./laufzeit/werte.env"]
+    assert umgebung["TZ"] == "Europe/Berlin"
+
+
+def test_compose_eng_gefasst(dienst_compose: dict) -> None:
+    assert dienst_compose["mem_limit"] == "256m" and dienst_compose["read_only"] is True
+    assert dienst_compose["restart"] == "unless-stopped" and dienst_compose["init"] is True
+    assert dienst_compose["cap_drop"] == ["ALL"] and "no-new-privileges:true" in dienst_compose["security_opt"]
+    assert "privileged" not in dienst_compose and "pid" not in dienst_compose and "cap_add" not in dienst_compose
+    assert dienst_compose["user"] == "${ABRECHNUNG_UID:-1000}:${ABRECHNUNG_GID:-1000}"
+    assert re.fullmatch(r"abrechnung/dienst:\$\{ABRECHNUNG_TAG:\?[^}]+\}", dienst_compose["image"])
+    assert dienst_compose["build"] == {"context": "../..", "dockerfile": "spaces/abrechnung/Dockerfile"}
+
+
+# --- Abbild --------------------------------------------------------------------------------------
+
+def _copy_quellen() -> list[str]:
+    """Die Quellen aller COPY-Zeilen (Fortsetzungszeilen eingeschlossen), ohne das Ziel."""
+    text = DOCKERFILE.read_text(encoding="utf-8").replace("\\\n", " ")
+    quellen: list[str] = []
+    for zeile in _ohne_kommentar(text):
+        teile = zeile.split()
+        if teile[0] == "COPY":
+            quellen += teile[1:-1]
+    return quellen
+
+
+def test_abbild_laeuft_nicht_als_root() -> None:
+    zeilen = _ohne_kommentar(DOCKERFILE.read_text(encoding="utf-8"))
+    assert zeilen[0] == "FROM python:3.12-slim"
+    assert "USER abrechnung" in zeilen
+    assert zeilen.index("USER abrechnung") > max(i for i, z in enumerate(zeilen) if z.startswith(("COPY", "RUN")))
+    text = DOCKERFILE.read_text(encoding="utf-8")
+    assert f"--uid {UID}" in text and f"--gid {UID}" in text
+    assert "EXPOSE 8176" in zeilen
+    assert 'CMD ["python", "-m", "spaces.abrechnung.dienst"]' in zeilen
+    assert "ABRECHNUNG_HOST=127.0.0.1" in text and "127.0.0.1:8176/gesund" in text and "0.0.0.0" not in text
+    assert any(z.startswith("HEALTHCHECK") for z in zeilen)
+
+
+def test_uid_hat_kein_anderes_dockerfile_unter_spaces() -> None:
+    fremde = []
+    for ordner, unterordner, dateien in os.walk(SPACES):
+        unterordner[:] = [u for u in unterordner if u not in {"node_modules", ".git", "__pycache__", ".venv"}]
+        for datei in dateien:
+            pfad = Path(ordner) / datei
+            if datei.startswith("Dockerfile") and not datei.endswith(".dockerignore") and pfad != DOCKERFILE:
+                if re.search(rf"\b{UID}\b", pfad.read_text(encoding="utf-8", errors="replace")):
+                    fremde.append(str(pfad.relative_to(SPACES)))
+    assert fremde == []
+
+
+def test_abbild_nimmt_aus_dem_zugangsdienst_nur_den_einlass() -> None:
+    quellen = _copy_quellen()
+    assert sorted(q for q in quellen if q.startswith("spaces/zugang")) == [
+        "spaces/zugang/__init__.py", "spaces/zugang/einlass.py"]
+
+
+def test_abbild_ohne_tests_beispiel_und_laufzeit() -> None:
+    quellen = _copy_quellen()
+    assert not any("tests" in q or "beispiel" in q or "laufzeit" in q or "*" in q or "db_abrechnung" in q
+                   for q in quellen), quellen
+    assert "spaces/abrechnung/web/" in quellen and "spaces/__init__.py" in quellen
+    for probe in ("einspielen.py", "speicher_probe.py", "rauchprobe.py", "__init__.py"):
+        assert f"spaces/abrechnung/deploy/{probe}" in quellen, probe
+
+
+def _importe(pfad: Path) -> set[str]:
+    """Die Module unter spaces.abrechnung und spaces.zugang, die eine Datei importiert."""
+    text = pfad.read_text(encoding="utf-8")
+    module: set[str] = set()
+    for paket, rest in re.findall(r"^\s*from (spaces\.(?:abrechnung|zugang)(?:\.\w+)*) import ([^\n(]+(?:\([^)]*\))?)",
+                                  text, flags=re.M):
+        namen = [n.strip().split(" as ")[0] for n in rest.strip("()\n ").replace("\n", " ").split(",") if n.strip()]
+        for name in namen:
+            kandidat = WURZEL / (paket.replace(".", "/") + f"/{name}.py")
+            module.add(f"{paket}.{name}" if kandidat.is_file() else paket)
+    return module
+
+
+def test_abbild_enthaelt_jedes_modul_das_der_dienst_und_die_proben_laden() -> None:
+    quellen = set(_copy_quellen())
+    offen = ["spaces.abrechnung.dienst", "spaces.abrechnung.deploy.einspielen",
+             "spaces.abrechnung.deploy.speicher_probe", "spaces.abrechnung.deploy.rauchprobe"]
+    gesehen: set[str] = set()
+    while offen:
+        modul = offen.pop()
+        if modul in gesehen:
+            continue
+        gesehen.add(modul)
+        pfad = WURZEL / (modul.replace(".", "/") + ".py")
+        if not pfad.is_file():
+            pfad = WURZEL / modul.replace(".", "/") / "__init__.py"
+        assert pfad.is_file(), modul
+        quelle = str(pfad.relative_to(WURZEL)).replace("\\", "/")
+        assert quelle in quellen, quelle
+        offen += sorted(_importe(pfad))
+        teile = modul.split(".")
+        offen += [".".join(teile[:i]) for i in range(2, len(teile))]
+    assert "spaces.abrechnung.beispiel" not in gesehen and "spaces.abrechnung.pg_speicher" in gesehen
+
+
+def test_dockerignore_laesst_nur_durch_was_das_abbild_braucht() -> None:
+    zeilen = _ohne_kommentar(DOCKERIGNORE.read_text(encoding="utf-8"))
+    assert zeilen[0] == "*"
+    erlaubt = [z[1:] for z in zeilen if z.startswith("!")]
+    assert all(e.startswith("spaces/") for e in erlaubt)
+    assert not any("laufzeit" in e or "tests" in e or "beispiel" in e or e.endswith(".env") for e in erlaubt)
+    assert "spaces/abrechnung/laufzeit/" in zeilen
+    for pfad in _copy_quellen():
+        if pfad == "spaces/abrechnung/web/":
+            assert "spaces/abrechnung/web/*" in erlaubt
+        else:
+            assert pfad in erlaubt, pfad
+
+
+def test_abhaengigkeiten_fest_gepinnt() -> None:
+    zeilen = _ohne_kommentar((DIENST / "requirements.txt").read_text(encoding="utf-8"))
+    assert all(re.fullmatch(r"[A-Za-z0-9_.\[\]-]+==[0-9][0-9.]*", z) for z in zeilen), zeilen
+    namen = {z.split("==")[0].split("[")[0].lower() for z in zeilen}
+    assert {"fastapi", "uvicorn", "httpx", "psycopg", "psycopg-pool", "tzdata"} <= namen
+
+
+def test_gitignore_haelt_laufzeit_und_compose_env_fern() -> None:
+    assert {"laufzeit/", ".env"} <= set((DIENST / ".gitignore").read_text(encoding="utf-8").split())
+
+
+# --- Beispiel-Dateien ----------------------------------------------------------------------------
+
+def test_werte_beispiel_nennt_alle_werte_mit_platzhaltern(dienst_compose: dict) -> None:
+    werte = db_abrechnung.werte_lesen(WERTE)
+    assert set(werte) == {"VIBEMIND_ZUGANG_ORGANISATION", "VIBEMIND_ZUGANG_URL", "VIBEMIND_ZUGANG_STUFE_ABRECHNUNG",
+                          *db_abrechnung.DB_WERTE}
+    assert werte.pop("VIBEMIND_ZUGANG_STUFE_ABRECHNUNG") == "aus"
+    assert werte.pop("VIBEMIND_ZUGANG_URL") == ""
+    assert all(re.fullmatch(r"<[A-Z-]+>", w) for w in werte.values()), werte
+    # Was der Dienst liest, setzt Compose, die Werte-Datei oder die Vorgabe im Code.
+    gelesen = set(re.findall(r'"((?:ABRECHNUNG|VIBEMIND)_[A-Z_]+)"', (DIENST / "einstellungen.py").read_text(
+        encoding="utf-8")))
+    gelesen |= {"VIBEMIND_ZUGANG_URL", "VIBEMIND_ZUGANG_ORGANISATION", "VIBEMIND_ZUGANG_STUFE_ABRECHNUNG"}
+    assert gelesen - set(dienst_compose["environment"]) - set(db_abrechnung.werte_lesen(WERTE)) == set()
+
+
+def test_preisliste_beispiel_sind_die_beispieldaten() -> None:
+    daten = json.loads(PREISLISTE.read_text(encoding="utf-8"))
+    assert daten["gueltig_ab"] == beispiel.GUELTIG_AB.isoformat()
+    assert daten["positionen"] == [{"schluessel": p.schluessel, "name": p.name, "einheit": p.einheit,
+                                    "preis_cent": p.preis_cent, "text": p.text} for p in beispiel.POSITIONEN]
+    pakete = beispiel.beispiel(datetime.now(timezone.utc)).pakete(beispiel.ORG)
+    assert daten["pakete"] == [{"name": p.name, "zeilen": [{"schluessel": z.schluessel,
+                                                            "menge_hundertstel": z.menge_hundertstel}
+                                                           for z in p.zeilen]} for p in pakete]
+
+
+def test_preisliste_beispiel_spielt_sich_fehlerfrei_ein(tmp_path, capsys) -> None:
+    schluessel = "dienst-schluessel-0123456789abcdefghij"      # erfunden
+    (tmp_path / "schluessel").write_text(schluessel, encoding="utf-8")
+    speicher = SpeicherImGedaechtnis()
+    wer = zutritt.wer_bauen(einlass_fuer("aus", "beispiel", Holen()), "beispiel", schluessel)
+    client = TestClient(app_bauen(speicher, wer, Aussteller("x", "", "", ""), seiten_offen=False))
+    code = einspielen.main(["preisliste", str(PREISLISTE)], env={"ABRECHNUNG_SCHLUESSEL_FILE": str(tmp_path / "schluessel")},
+                           client=client)
+    assert code == 0, capsys.readouterr()
+    [f] = speicher.fassungen("beispiel")
+    assert f.positionen == beispiel.POSITIONEN
+    assert [p.name for p in speicher.pakete("beispiel")] == ["Einstieg"]
+
+
+def test_aussteller_beispiel_passt_zu_den_einstellungen() -> None:
+    daten = json.loads(AUSSTELLER.read_text(encoding="utf-8"))
+    assert list(daten) == [f.name for f in fields(Aussteller)]
+    assert einstellungen._aussteller({"ABRECHNUNG_AUSSTELLER_FILE": str(AUSSTELLER)}) == Aussteller(**daten)
+    assert daten["name"] == "Beispiel-Betrieb" and "Beispielstadt" in daten["anschrift"]
+    assert re.fullmatch(r"<[^<>]+>", daten["hinweis"])
+
+
+def test_keine_privaten_werte_im_ordner() -> None:
+    muster = {
+        "IP-Adresse": re.compile(r"\b(?!127\.0\.0\.1\b)(?:\d{1,3}\.){3}\d{1,3}\b"),
+        "Tailnet-Name": re.compile(r"\.ts\.net"),
+        "Token": re.compile(r"\beyJ[A-Za-z0-9_-]{10,}"),
+        "Supabase-Schluessel": re.compile(r"\bsb_(?:secret|publishable)_"),
+        "Mail-Adresse": re.compile(r"[\w.+-]+@(?![\w-]+\.(?:invalid|test)\b)(?!example\.invalid\b)[\w-]+\.[a-z]{2,}"),
+        "DSN mit Passwort": re.compile(r"postgres(?:ql)?://[^\s:/{]+:[^\s@{<]+@"),
+        "langer Hex-Wert": re.compile(r"\b[0-9a-f]{32,}\b"),
+    }
+    funde = []
+    for pfad in sorted(DIENST.rglob("*")):
+        if not pfad.is_file() or {"__pycache__", "laufzeit", "tests"} & set(pfad.parts):
+            continue
+        text = pfad.read_text(encoding="utf-8")
+        for name, regel in muster.items():
+            for treffer in regel.findall(text):
+                funde.append((pfad.name, name, treffer))
+    assert funde == []
+
+
+# --- Skript und Zeilenenden ----------------------------------------------------------------------
+
+def test_skript_ohne_crlf_und_ohne_ausgabe_des_passworts() -> None:
+    roh = SKRIPT.read_bytes()
+    assert roh.startswith(b"#!/usr/bin/env bash\n") and b"\r" not in roh
+    code = [z for z in roh.decode("utf-8").splitlines() if not z.lstrip().startswith("#")]
+    text = "\n".join(code)
+    assert "set -euo pipefail" in text and "umask 077" in text and "unset passwort" in text
+    assert not re.search(r"\bset\s+-[a-z]*x", text)
+    erlaubt = re.compile(r"""printf '%s\\n' "\$passwort" \| python3 deploy/db_abrechnung\.py (?:sql|dsn-schreiben)\b""")
+    for zeile in code:
+        if "$passwort" in zeile or "${passwort" in zeile:
+            assert erlaubt.search(zeile) and not re.search(r"\becho\b|\btee\b|>&|<<", zeile), zeile
+    assert not re.search(r"\$\{?[1-9@*]", text), "keine Argumente aus der Kommandozeile"
+    assert "-U supabase_admin" in text and "> /dev/null" in text
+    for name in db_abrechnung.DB_WERTE:
+        assert f"deploy/db_abrechnung.py wert {name}" in text, name
+
+
+def test_skripte_sind_kopien_des_zugangsdienstes_mit_den_neuen_namen() -> None:
+    """Gewollt kein gemeinsames Modul: Die Kopie weicht nur in den Namen ab."""
+    def ohne_namen(text: str) -> str:
+        for alt, neu in (("ZUGANG_", "X_"), ("ABRECHNUNG_", "X_"), ("zugang_dienst", "x_dienst"),
+                         ("abrechnung_dienst", "x_dienst"), ("db_zugang", "db_x"), ("db_abrechnung", "db_x"),
+                         ("001_zugang", "001_x"), ("001_abrechnung", "001_x"), ("ZugangsFehler", "XFehler"),
+                         ("AbrechnungsFehler", "XFehler"), ("spaces/zugang", "spaces/x"),
+                         ("spaces/abrechnung", "spaces/x")):
+            text = text.replace(alt, neu)
+        return "\n".join(z for z in text.splitlines() if not z.lstrip().startswith("#"))
+
+    zugang = SPACES / "zugang" / "deploy"
+    assert ohne_namen(SKRIPT.read_text(encoding="utf-8")) == ohne_namen(
+        (zugang / "db_zugang.sh").read_text(encoding="utf-8"))
+    code = (DIENST / "deploy" / "db_abrechnung.py").read_text(encoding="utf-8")
+    assert "spaces/zugang/deploy/db_zugang.py" in code.split('"""')[1]
+    rumpf = code.split('"""', 2)[2]
+    vorlage = (zugang / "db_zugang.py").read_text(encoding="utf-8").split('"""', 2)[2]
+    assert ohne_namen(rumpf) == ohne_namen(vorlage)
+
+
+def test_jede_datei_kommt_mit_lf_auf_dem_linux_rechner_an() -> None:
+    """`git archive` wandelt nach den Attributen um: Jede Datei des Ordners muss auf LF gepinnt sein."""
+    dateien = [p for p in sorted(DIENST.rglob("*"))
+               if p.is_file() and "__pycache__" not in p.parts and "laufzeit" not in p.parts]
+    assert [p.name for p in dateien if b"\r" in p.read_bytes()] == []
+    try:
+        aus = subprocess.run(["git", "check-attr", "eol", "--", *[str(p.relative_to(WURZEL)) for p in dateien]],
+                             cwd=WURZEL, capture_output=True, text=True, timeout=30, check=True).stdout
+    except (OSError, subprocess.SubprocessError):
+        pytest.skip("git nicht verfuegbar")
+    zeilen = [z for z in aus.splitlines() if z.strip()]
+    assert len(zeilen) == len(dateien)
+    assert [z for z in zeilen if not z.endswith(": eol: lf")] == []
+
+
+# --- Anleitung -----------------------------------------------------------------------------------
+
+STUFEN = ["Stufe 1: Prüfen und Code übertragen", "Stufe 2: Datenbank", "Stufe 3: Aussteller, Schlüssel und Dienst",
+          "Stufe 4: Preisliste einspielen", "Stufe 5: Bereich und Einlass", "Rückweg", "Nicht geprüft, offene Punkte"]
+
+
+def _abschnitte() -> dict[str, str]:
+    teile = re.split(r"^## (.+)$", RUNBOOK.read_text(encoding="utf-8"), flags=re.M)
+    return {"": teile[0], **dict(zip(teile[1::2], teile[2::2]))}
+
+
+def _schritte(text: str, anfang: str) -> list[str]:
+    """Zerlegt einen Abschnitt in seine Listenpunkte (nummeriert oder mit Strich)."""
+    punkte: list[str] = []
+    offen = False
+    for zeile in text.splitlines():
+        if re.match(anfang, zeile):
+            punkte.append(zeile)
+            offen = True
+        elif offen and zeile.startswith("  "):
+            punkte[-1] += " " + zeile.strip()
+        elif zeile.strip():
+            offen = False       # ein Absatz ohne Einzug beendet den Punkt
+    return punkte
+
+
+def test_runbook_stufen_in_der_richtigen_reihenfolge() -> None:
+    assert list(_abschnitte())[1:] == STUFEN
+    kopf = _abschnitte()[""]
+    assert "002_Koordination_Live.md" in kopf and "WORKBOARD.md" in kopf and "öffentlich" in kopf
+
+
+def test_runbook_jeder_schritt_traegt_genau_eine_kennzeichnung() -> None:
+    anzahl = 0
+    for name, text in _abschnitte().items():
+        if not name.startswith("Stufe"):
+            continue
+        schritte = _schritte(text, r"\d+\. ")
+        assert schritte, name
+        assert [int(s.split(".")[0]) for s in schritte] == list(range(1, len(schritte) + 1)), name
+        for schritt in schritte:
+            marken = [m for m in (JA, SELBST, LIEST) if m in schritt]
+            assert len(marken) == 1, (name, schritt[:70])
+            if marken[0] != LIEST:
+                assert schritt.split(". ", 1)[1].startswith(marken[0]), (name, schritt[:70])
+            anzahl += 1
+    assert anzahl >= 25
+
+
+def test_runbook_lese_schritte_aendern_wirklich_nichts() -> None:
+    aendert = re.compile(r"docker compose (?:up|build|run|down)|docker run|tailscale serve --|<psql> <|"
+                         r"db_abrechnung\.sh|\brm \b|\bcp \b|>\s*laufzeit/|\bINSERT INTO\b|\bUPDATE \w|\bDELETE FROM\b|"
+                         r"\bALTER \w|\bDROP \w|\bCREATE \w|einspielen (?:preisliste|pakete)|speicher_probe")
+    for name, text in _abschnitte().items():
+        for schritt in _schritte(text, r"\d+\. "):
+            if LIEST in schritt:
+                assert not aendert.search(schritt), (name, schritt[:70])
+
+
+def test_runbook_schluessel_und_daten_des_betreibers_bleiben_bei_ihm() -> None:
+    selbst = [s for text in _abschnitte().values() for s in _schritte(text, r"\d+\. ") if SELBST in s]
+    assert len(selbst) == 3
+    assert "laufzeit/aussteller.json" in selbst[0]
+    assert "laufzeit/schluessel" in selbst[1] and "openssl rand -hex 32" in selbst[1]
+    assert "laufzeit/preisliste.json" in selbst[2]
+    text = RUNBOOK.read_text(encoding="utf-8")
+    assert text.count("> laufzeit/schluessel") == 1
+    for datei in ("laufzeit/aussteller.json", "laufzeit/preisliste.json"):
+        assert re.search(rf"{re.escape(datei)}[^.]*nie ins Repo|nie ins Repo[^.]*{re.escape(datei)}", text), datei
+
+
+def test_runbook_jeder_compose_befehl_setzt_den_tag() -> None:
+    text = RUNBOOK.read_text(encoding="utf-8")
+    befehle = re.findall(r"`([^`]*docker compose [a-z][^`]*)`", text)
+    assert len(befehle) >= 8
+    for befehl in befehle:
+        assert re.match(r"ABRECHNUNG_TAG=<[^>]+> docker compose ", befehl), befehl
+        if re.search(r" (?:up|build|run|ps) ", befehl + " "):
+            assert befehl.rstrip().split()[-1] == "abrechnung" or " abrechnung python -m " in befehl, befehl
+
+
+def test_runbook_nennt_keine_verbotenen_befehle() -> None:
+    text = RUNBOOK.read_text(encoding="utf-8")
+    for verboten in ("tailscale serve reset", "docker service", "docker system prune", "down -v", "--volumes",
+                     "--force", "--no-verify", "docker compose up -d\n", "docker compose up -d`", "git push",
+                     "docker restart", "systemctl", "set -x"):
+        assert verboten not in text, verboten
+
+
+def test_runbook_reihenfolge_der_gefaehrlichen_schritte() -> None:
+    text = RUNBOOK.read_text(encoding="utf-8")
+    folge = ["ss -ltnH 'sport = :8176'", "git archive", "docker compose build abrechnung", "ROLLBACK;",
+             "<psql> < db/001_abrechnung.sql", "bash deploy/db_abrechnung.sh", "laufzeit/aussteller.json",
+             "openssl rand -hex 32", "speicher_probe", "docker compose up -d --no-deps abrechnung",
+             "rauchprobe --mit-schluessel", "laufzeit/preisliste.json", "einspielen preisliste",
+             "VIBEMIND_ZUGANG_STUFE_ABRECHNUNG=melden", "tailscale serve --bg --https=8176",
+             "VIBEMIND_ZUGANG_STUFE_ABRECHNUNG=scharf", "## Rückweg"]
+    orte = [text.index(stelle) for stelle in folge]
+    assert orte == sorted(orte)
+
+
+def test_runbook_preisliste_vor_scharf_und_scharf_erst_nach_melden() -> None:
+    abschnitte = _abschnitte()
+    assert "einspielen preisliste" in abschnitte["Stufe 4: Preisliste einspielen"]
+    for name in STUFEN[:4]:
+        assert "=scharf" not in abschnitte[name] and "=melden" not in abschnitte[name], name
+    stufe5 = _schritte(abschnitte["Stufe 5: Bereich und Einlass"], r"\d+\. ")
+    melden = [i for i, s in enumerate(stufe5) if "STUFE_ABRECHNUNG=melden" in s]
+    scharf = [i for i, s in enumerate(stufe5) if "STUFE_ABRECHNUNG=scharf" in s]
+    assert melden and scharf and max(melden) < min(scharf)
+    for i in melden + scharf:
+        assert stufe5[i].split(". ", 1)[1].startswith(JA)
+
+
+def test_runbook_prueft_die_adresse_des_zugangsdienstes_vor_dem_wechsel() -> None:
+    stufe5 = _schritte(_abschnitte()["Stufe 5: Bereich und Einlass"], r"\d+\. ")
+    neustart = [i for i, s in enumerate(stufe5) if "up -d --no-deps abrechnung" in s]
+    pruefung = [i for i, s in enumerate(stufe5) if LIEST in s and "VIBEMIND_ZUGANG_URL" in s]
+    assert neustart and pruefung and min(pruefung) < min(neustart)
+
+
+def test_runbook_datenbank_probelauf_vor_dem_einspielen_und_rechte_danach() -> None:
+    stufe2 = _schritte(_abschnitte()["Stufe 2: Datenbank"], r"\d+\. ")
+    probelauf = next(i for i, s in enumerate(stufe2) if "ROLLBACK" in s)
+    einspielen_ = next(i for i, s in enumerate(stufe2) if "<psql> < db/001_abrechnung.sql" in s)
+    rechte = next(i for i, s in enumerate(stufe2) if "role_table_grants" in s)
+    assert probelauf < einspielen_ < rechte
+    assert JA in stufe2[probelauf] and JA in stufe2[einspielen_] and LIEST in stufe2[rechte]
+
+
+def test_runbook_rueckweg_ist_eine_liste_mit_ja_an_jedem_punkt() -> None:
+    punkte = _schritte(_abschnitte()["Rückweg"], r"- ")
+    assert len(punkte) >= 7 and all(p.startswith("- " + JA) for p in punkte), punkte
+    folge = ["STUFE_ABRECHNUNG=", "tailscale serve --https=8176 off", "abrechnung", "docker compose down",
+             "NOLOGIN PASSWORD NULL", "db/rueckweg/001_abrechnung_zurueck.sql", "~/abrechnung-build"]
+    ort = 0
+    for stelle in folge:
+        treffer = next(i for i in range(ort, len(punkte)) if stelle in punkte[i])
+        ort = treffer
+    assert any("**alle**" in p and "001_abrechnung_zurueck.sql" in p for p in punkte)
+
+
+def test_runbook_nennt_die_offenen_punkte() -> None:
+    text = _abschnitte()["Nicht geprüft, offene Punkte"]
+    for teil in ("kein Abbild gebaut", "kein Container gestartet", "PostgreSQL 17", "Supabase", "Passwort",
+                 "503", "VIBEMIND_ZUGANG_URL", "ABRECHNUNG_UI_URL", "Reiter"):
+        assert teil in text, teil
+
+
+def test_runbook_nennt_nur_dateien_die_es_gibt() -> None:
+    text = RUNBOOK.read_text(encoding="utf-8")
+    muster = r"(?<![\w/.-])((?:spaces/\w+/)?(?:db|deploy|tests)/[\w/.-]+\.(?:sql|sh|py|env|md|json))"
+    for pfad in set(re.findall(muster, text)):
+        assert ((WURZEL if pfad.startswith("spaces/") else DIENST) / pfad).is_file(), pfad
+    for modul in set(re.findall(r"python -m (spaces\.abrechnung[\w.]*)", text)):
+        assert (WURZEL / (modul.replace(".", "/") + ".py")).is_file(), modul
+
+
+def test_runbook_nennt_nur_variablen_die_es_gibt(dienst_compose: dict) -> None:
+    text = RUNBOOK.read_text(encoding="utf-8")
+    bekannt = set(dienst_compose["environment"]) | set(db_abrechnung.werte_lesen(WERTE))
+    bekannt |= {"ABRECHNUNG_TAG", "ABRECHNUNG_UID", "ABRECHNUNG_GID"}          # Compose
+    bekannt |= {"ABRECHNUNG_ADRESSE"}                                          # einspielen.py, rauchprobe.py
+    bekannt |= {"ABRECHNUNG_UI_URL", "VIBEMIND_ANMELDUNG"}                     # liest die App (voice)
+    genannt = set(re.findall(r"\b((?:ABRECHNUNG|VIBEMIND)_[A-Z_]*[A-Z])\b", text))
+    assert genannt - bekannt == set()
+    for name in ("ABRECHNUNG_ADRESSE",):
+        assert f'"{name}"' in (DIENST / "deploy" / "einspielen.py").read_text(encoding="utf-8")
+
+
+def test_runbook_ohne_echte_werte() -> None:
+    text = RUNBOOK.read_text(encoding="utf-8")
+    assert not re.search(r"\b(?:\d{1,3}\.){3}\d{1,3}\b", text.replace("127.0.0.1", ""))
+    assert ".ts.net" not in text and "@" not in text.replace("`@`", "")
+    for zahl in re.findall(r"\b\d{4,}\b", text):
+        assert zahl in {"8176", "8173", "2026", "10004", "0600"} or zahl.startswith("001"), zahl
