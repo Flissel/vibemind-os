@@ -9,6 +9,7 @@ import threading
 from contextlib import contextmanager
 from dataclasses import replace
 from datetime import timedelta
+from types import SimpleNamespace
 
 import pytest
 
@@ -42,7 +43,7 @@ def gesperrt(grund):
 
 @pytest.fixture
 def s():
-    return firma()[0]
+    return firma()
 
 
 @pytest.fixture
@@ -492,62 +493,83 @@ def _alles_lesen(s, org, pid, beleg_id):
             s.kapazitaeten(org), s.ziele(org), s.schwelle(org), s.verlauf(org, pid), s.projekt(org, pid))
 
 
-def _schreibende(s, org, pid, beleg_id, auftrag_id, urheber, abteilung_id):
-    angaben = milos_angaben(s)
+def _schreibende(lg, org, urheber):
+    """Jeder schreibende Aufruf mit Kennungen, mit denen er fuer ein Mitglied von `ORG` gelingen wuerde."""
+    s, angaben = lg.s, milos_angaben(lg.s)
     return [
         lambda: s.vorhaben_anlegen(org, angaben, urheber, T),
-        lambda: s.einreichung_setzen(org, pid, replace(angaben, nutzen="Neu"), urheber, T),
-        lambda: s.beleg_anlegen(org, pid, "nutzen", "Beleg", "Ablage", urheber, T),
-        lambda: s.beleg_zurueckziehen(org, beleg_id, urheber, T),
-        lambda: s.beleg_gesehen(org, beleg_id, urheber, T),
-        lambda: s.einreichung_bestaetigen(org, pid, urheber, T),
-        lambda: s.pruefauftrag_anlegen(org, pid, "eingang", urheber, T + timedelta(hours=1)),
-        lambda: s.entscheiden(org, pid, "abgelehnt", "Grund", None, False, urheber, T),
-        lambda: s.vorziehen_setzen(org, pid, "Grund", urheber, T),
-        lambda: s.vorziehen_entfernen(org, pid, "Grund", urheber, T),
-        lambda: s.kapazitaet_setzen(org, abteilung_id, "2027-01", 10, urheber, T),
+        lambda: s.einreichung_setzen(org, lg.pid, replace(angaben, nutzen="Neu"), urheber, T),
+        lambda: s.beleg_anlegen(org, lg.pid, "nutzen", "Beleg", "Ablage", urheber, T),
+        lambda: s.beleg_gesehen(org, lg.beleg_id, urheber, T),
+        lambda: s.beleg_zurueckziehen(org, lg.beleg_id, urheber, T),
+        lambda: s.einreichung_bestaetigen(org, lg.pid, urheber, T),
+        lambda: s.pruefauftrag_anlegen(org, lg.pid, "eingang", urheber, T + timedelta(hours=1)),
+        lambda: s.entscheiden(org, lg.pid, "abgelehnt", "Grund", None, False, urheber, T),
+        lambda: s.vorziehen_setzen(org, lg.frei, "Grund", urheber, T),
+        lambda: s.vorziehen_entfernen(org, lg.vorne, "Grund", urheber, T),
+        lambda: s.kapazitaet_setzen(org, lg.it, "2027-01", 10, urheber, T),
     ]
+
+
+def _bild(lg, org):
+    """Alles, was die schreibenden Aufrufe aendern koennten, aus Sicht von `org`."""
+    s = lg.s
+    return (_alles_lesen(s, org, lg.pid, lg.beleg_id),
+            [(s.projekt(org, x), s.verlauf(org, x)) for x in (lg.frei, lg.vorne)])
 
 
 @pytest.fixture
 def lage(v):
-    """Milos Vorhaben mit offenem Pruefauftrag und eine zweite Organisation mit eigener Person."""
+    """Milos Vorhaben mit offenem Pruefauftrag, ein angenommenes und ein angenommenes vorgezogenes
+    Vorhaben, eine gepflegte Kapazitaet und eine zweite Organisation mit eigener Person."""
     s, pid = v
     auftrag = s.pruefauftrag_anlegen(ORG, pid, "eingang", None, T)
+    _, frei = vorhaben(s)
+    angenommen(s, frei)
+    _, vorne = vorhaben(s)
+    angenommen(s, vorne)
+    s.vorziehen_setzen(ORG, vorne, "Messe", k(s, "Gesa"), T)
     fremde_abteilung = s.abteilung_anlegen(FREMD, "Vertrieb")
     fremde_person = s.mitglied_anlegen(FREMD, "Vera", fremde_abteilung.id, "leitung")
     s.kapazitaet_setzen(ORG, k(s, "IT"), "2027-01", 40, k(s, "Ida"), T)
-    return s, pid, s.belege(ORG, pid)[0].id, auftrag.id, fremde_person.id
+    return SimpleNamespace(s=s, pid=pid, beleg_id=s.belege(ORG, pid)[0].id, auftrag_id=auftrag.id, frei=frei,
+                           vorne=vorne, it=k(s, "IT"), fremde_person=fremde_person.id)
 
 
 def test_fremde_organisation(lage):
-    s, pid, beleg_id, auftrag_id, fremde_person = lage
-    it = k(s, "IT")
-    vorher = _alles_lesen(s, ORG, pid, beleg_id)
+    s = lage.s
+    vorher = _bild(lage, ORG)
     for org in (FREMD, "unbekannt"):
-        assert _alles_lesen(s, org, pid, beleg_id) == (
-            [], None, [], None, [], None, [], [], [], [], SCHWELLE_VORGABE, [], None)
-        for urheber in (k(s, "Mara"), fremde_person):
-            for schreiben in _schreibende(s, org, pid, beleg_id, auftrag_id, urheber, it):
+        assert _bild(lage, org) == (([], None, [], None, [], None, [], [], [], [], SCHWELLE_VORGABE, [], None),
+                                    [(None, []), (None, [])])
+        for urheber in (k(s, "Mara"), lage.fremde_person):
+            for schreiben in _schreibende(lage, org, urheber):
                 with pytest.raises(NichtGefunden):
                     schreiben()
         with pytest.raises(NichtGefunden):
-            s.bewertung_speichern(org, auftrag_id, alles(4, ("B1",)), T)
+            s.bewertung_speichern(org, lage.auftrag_id, alles(4, ("B1",)), T)
         with pytest.raises(NichtGefunden):
-            s.pruefauftrag_scheitern(org, auftrag_id, "Grund", T)
-    assert _alles_lesen(s, ORG, pid, beleg_id) == vorher and arten(s, pid) == VH
-    assert _alles_lesen(s, FREMD, pid, beleg_id)[0] == [] and s.kapazitaeten(FREMD) == []
+            s.pruefauftrag_scheitern(org, lage.auftrag_id, "Grund", T)
+    assert _bild(lage, ORG) == vorher and arten(s, lage.pid) == VH and len(s.vorgezogen(ORG)) == 1
+    assert s.projekte(FREMD) == [] and s.kapazitaeten(FREMD) == [] and s.vorgezogen(FREMD) == []
 
 
 def test_urheber_muss_mitglied_sein(lage):
-    s, pid, beleg_id, auftrag_id, fremde_person = lage
-    it = k(s, "IT")
-    vorher = _alles_lesen(s, ORG, pid, beleg_id)
-    for urheber in ("niemand", fremde_person):
-        for schreiben in _schreibende(s, ORG, pid, beleg_id, auftrag_id, urheber, it):
+    s = lage.s
+    vorher = _bild(lage, ORG)
+    for urheber in ("niemand", lage.fremde_person):
+        for schreiben in _schreibende(lage, ORG, urheber):
             with pytest.raises(NichtGefunden):
                 schreiben()
-    assert _alles_lesen(s, ORG, pid, beleg_id) == vorher and arten(s, pid) == VH
+    assert _bild(lage, ORG) == vorher and arten(s, lage.pid) == VH and len(s.vorgezogen(ORG)) == 1
+
+
+def test_schreibende_aufrufe_der_lage_gelingen_mit_mitglied(lage):
+    """Gegenprobe: mit einem Mitglied gelingt jeder Aufruf, die Faelle oben scheitern also am Urheber."""
+    for schreiben in _schreibende(lage, ORG, k(lage.s, "Mara")):
+        schreiben()
+    assert lage.s.projekt(ORG, lage.pid).stand == "abgelehnt"
+    assert [v.projekt_id for v in lage.s.vorgezogen(ORG)] == [lage.frei]
 
 
 def test_gruende_vollstaendig(s):
