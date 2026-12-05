@@ -6,7 +6,6 @@ angemeldet ist; alle Clients eines Tests teilen den Speicher.
 from __future__ import annotations
 
 import warnings
-from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -19,6 +18,7 @@ with warnings.catch_warnings():
 
 from spaces.portfolio.beispiel import ORG, beispielfirma
 from spaces.portfolio.dienst import Angemeldet, NichtAngemeldet, app_bauen
+from spaces.portfolio.eingang import Angaben
 
 T = datetime(2026, 12, 5, 9, 0, tzinfo=timezone.utc)
 SPAETER = datetime(2026, 12, 6, 14, 30, tzinfo=timezone.utc)
@@ -254,10 +254,9 @@ def test_projekt_mit_paketen_und_verlauf(c):
 
 
 def test_projekt_ohne_projektleitung(c, speicher):
-    kennung = handbuch(c)["id"]
-    # Bis der Speicher Vorhaben ohne Projektleitung anlegen kann, direkt im Bestand setzen.
-    bestand = speicher._bestand(ORG)
-    bestand.projekte[kennung] = replace(bestand.projekte[kennung], projektleitung_id=None)
+    entwurf = Angaben(name="Rücksendung im Kundenportal", art="intern", auftraggeber="", ziel="", nutzen="",
+                      profiteure="", abbruchkriterien="", wunschtermin=None, aufwaende=())
+    kennung = speicher.vorhaben_anlegen(ORG, entwurf, person(speicher, "Milo").id, T).id
     p = c("Milo").get(f"/v1/projekte/{kennung}").json()
     assert (p["projektleitung"], p["darf_fuehren"]) == ({"id": None, "name": None}, False)
 

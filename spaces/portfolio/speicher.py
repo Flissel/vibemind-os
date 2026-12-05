@@ -5,39 +5,86 @@ Organisation verhaelt sich genau wie eine unbekannte: Lesen liefert `None` oder 
 Liste, Schreiben wirft `NichtGefunden` und aendert nichts.
 
 Der Speicher prueft Daten, aber keine Rechte (das tut der Dienst mit rechte.py). Fortschritt
-wird nirgends abgelegt, er wird aus den Arbeitspaketen gerechnet (fortschritt.py).
+wird nirgends abgelegt, er wird aus den Arbeitspaketen gerechnet (fortschritt.py). Prozent und
+Empfehlung einer Bewertung rechnet der Speicher selbst aus den Punkten (bewertung.py); kein
+Aufruf nimmt sie von aussen an.
 
-Der Verlauf wird nur angehaengt: Jeder der vier schreibenden Aufrufe haengt selbst genau einen
-Eintrag an, kein Aufruf aendert oder loescht einen. Projekte, Anteile und Arbeitspakete lassen
-sich in dieser Stufe nicht loeschen. Ein Aufruf, der nichts aendert (derselbe Stand oder derselbe
-Aufwand noch einmal), haengt nichts an und laesst den ersten Eintrag stehen.
+Der Verlauf wird nur angehaengt: Jeder schreibende Aufruf ausser `kapazitaet_setzen` und
+`pruefauftrag_anlegen` haengt selbst genau einen Eintrag an, kein Aufruf aendert oder loescht
+einen. Projekte, Anteile, Arbeitspakete, Belege und Entscheidungen lassen sich in dieser Stufe
+nicht loeschen. Ein Aufruf, der nichts aendert (derselbe Stand, derselbe Aufwand, dieselben
+Angaben oder ein zweiter Haken noch einmal), haengt nichts an und laesst den ersten Eintrag stehen.
+
+Die Regeln, die auch bei gleichzeitigen Aufrufen halten muessen (ein Pruefauftrag zur Zeit,
+eine Entscheidung je Vorhaben, fortlaufende Kurzzeichen), stehen hier unter dem Schloss.
 """
 from __future__ import annotations
 
 import threading
 import uuid
+from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from typing import Protocol, get_args
 
+from spaces.portfolio.bewertung import (
+    SCHWELLE_VORGABE,
+    Bewertung,
+    SichtUrteil,
+    UrteilUngueltig,
+    empfehlung,
+    form_pruefen,
+    prozent,
+    punkte_gesamt,
+    sperrgrund,
+)
+from spaces.portfolio.eingang import (
+    Angaben,
+    Beleg,
+    Einreichung,
+    angaben_pruefen,
+    angaben_stand,
+    beleg_pruefen,
+    fehlende_angaben,
+)
 from spaces.portfolio.modell import (
     Abteilung,
+    Anlass,
     Anteil,
     Arbeitspaket,
     Art,
+    EntscheidungsArt,
+    Entscheidung,
+    Kapazitaet,
     Mitglied,
     PaketStand,
     Projekt,
     ProjektStand,
+    Pruefauftrag,
+    Sicht,
     Stufe,
     Vertragsstand,
     VerlaufsEintrag,
+    Vorziehen,
+    Ziel,
     aufwand_gueltig,
     monat_gueltig,
 )
+from spaces.portfolio.raster import RASTER_VERSION
+
+GRUENDE = ("laeuft_schon", "falscher_stand", "unveraendert", "heute_schon", "entschieden",
+           "keine_bewertung", "bewertung_veraltet", "unter_schwelle")
+PRUEF_FRIST = timedelta(minutes=30)
 
 _TITEL_MAX = 200
+_TEXT_MAX = 1000  # Begruendung einer Entscheidung, Grund fuers Vorziehen und fuer ein Scheitern
+_BELEGE_MAX = 30  # nicht zurueckgezogene Belege je Vorhaben
+_TAGE_MAX = 2000
 _PAKET_STAENDE = get_args(PaketStand)
+_ANLAESSE = get_args(Anlass)
+_ENTSCHEIDUNGS_ARTEN = get_args(EntscheidungsArt)
+_EINGANG_OFFEN = ("vorhaben", "in_pruefung", "zurueckgestellt")  # Angaben und Belege sind noch aenderbar
+_VORZIEHBAR = ("angenommen", "laeuft")
 
 
 class NichtGefunden(LookupError):
@@ -45,11 +92,31 @@ class NichtGefunden(LookupError):
 
 
 class Doppelt(ValueError):
-    """Die Abteilung hat an diesem Projekt schon einen Anteil."""
+    """Das gibt es schon: ein Anteil der Abteilung, ein Vorziehen, eine Einreichung."""
 
 
 class Ungueltig(ValueError):
-    """Ein Wert besteht die Pruefung nicht (Monat, Titel, Aufwand, Stand)."""
+    """Ein Wert besteht die Pruefung nicht (Monat, Titel, Aufwand, Stand, Angaben, Urteil, Text)."""
+
+
+class Gesperrt(Exception):
+    """Der Aufruf ist im jetzigen Stand nicht erlaubt. `grund` ist einer aus `GRUENDE`."""
+
+    def __init__(self, grund: str) -> None:
+        super().__init__(grund)
+        self.grund = grund
+
+
+class Unvollstaendig(Exception):
+    """Zum Bestaetigen fehlen Angaben. `fehlt` sind Schluessel aus `FEHLT_SATZ`."""
+
+    def __init__(self, fehlt: tuple[str, ...]) -> None:
+        super().__init__(", ".join(fehlt))
+        self.fehlt = tuple(fehlt)
+
+
+class Veraltet(Exception):
+    """Die Angaben haben sich seit dem Pruefauftrag geaendert; die Bewertung wird verworfen."""
 
 
 class Speicher(Protocol):
@@ -57,12 +124,23 @@ class Speicher(Protocol):
     def mitglieder(self, org: str) -> list[Mitglied]: ...
     def mitglied(self, org: str, mitglied_id: str) -> Mitglied | None: ...
     def projekt(self, org: str, projekt_id: str) -> Projekt | None: ...
+    def projekte(self, org: str) -> list[Projekt]: ...
     def projekte_der_abteilung(self, org: str, abteilung_id: str) -> list[Projekt]: ...
     def anteile(self, org: str, projekt_id: str) -> list[Anteil]: ...
     def anteil(self, org: str, anteil_id: str) -> Anteil | None: ...
     def pakete(self, org: str, projekt_id: str) -> list[Arbeitspaket]: ...
     def paket(self, org: str, paket_id: str) -> Arbeitspaket | None: ...
     def verlauf(self, org: str, projekt_id: str) -> list[VerlaufsEintrag]: ...
+    def einreichung(self, org: str, projekt_id: str) -> Einreichung | None: ...
+    def belege(self, org: str, projekt_id: str) -> list[Beleg]: ...
+    def beleg(self, org: str, beleg_id: str) -> Beleg | None: ...
+    def bewertungen(self, org: str, projekt_id: str) -> list[Bewertung]: ...
+    def pruefauftrag(self, org: str, projekt_id: str) -> Pruefauftrag | None: ...
+    def entscheidungen(self, org: str, projekt_id: str) -> list[Entscheidung]: ...
+    def vorgezogen(self, org: str) -> list[Vorziehen]: ...
+    def kapazitaeten(self, org: str) -> list[Kapazitaet]: ...
+    def ziele(self, org: str) -> list[Ziel]: ...
+    def schwelle(self, org: str) -> int: ...
     def anteil_anlegen(self, org: str, projekt_id: str, abteilung_id: str, start_monat: str, end_monat: str,
                        urheber_id: str, jetzt: datetime) -> Anteil: ...
     def paket_anlegen(self, org: str, anteil_id: str, titel: str, aufwand_pt: int,
@@ -71,11 +149,33 @@ class Speicher(Protocol):
                            urheber_id: str, jetzt: datetime) -> Arbeitspaket: ...
     def paket_aufwand_setzen(self, org: str, paket_id: str, aufwand_pt: int,
                              urheber_id: str, jetzt: datetime) -> Arbeitspaket: ...
+    def vorhaben_anlegen(self, org: str, angaben: Angaben, urheber_id: str, jetzt: datetime) -> Projekt: ...
+    def einreichung_setzen(self, org: str, projekt_id: str, angaben: Angaben,
+                           urheber_id: str, jetzt: datetime) -> Einreichung: ...
+    def beleg_anlegen(self, org: str, projekt_id: str, zu: Sicht, beschreibung: str, verweis: str,
+                      urheber_id: str, jetzt: datetime) -> Beleg: ...
+    def beleg_zurueckziehen(self, org: str, beleg_id: str, urheber_id: str, jetzt: datetime) -> Beleg: ...
+    def beleg_gesehen(self, org: str, beleg_id: str, urheber_id: str, jetzt: datetime) -> Beleg: ...
+    def einreichung_bestaetigen(self, org: str, projekt_id: str, urheber_id: str, jetzt: datetime) -> Projekt: ...
+    def pruefauftrag_anlegen(self, org: str, projekt_id: str, anlass: Anlass, verlangt_von_id: str | None,
+                             jetzt: datetime) -> Pruefauftrag: ...
+    def bewertung_speichern(self, org: str, auftrag_id: str, sichten: Sequence[SichtUrteil],
+                            jetzt: datetime) -> Bewertung: ...
+    def pruefauftrag_scheitern(self, org: str, auftrag_id: str, grund: str, jetzt: datetime) -> None: ...
+    def entscheiden(self, org: str, projekt_id: str, art: EntscheidungsArt, begruendung: str,
+                    projektleitung_id: str | None, ueberstimmen: bool,
+                    urheber_id: str, jetzt: datetime) -> Entscheidung: ...
+    def vorziehen_setzen(self, org: str, projekt_id: str, grund: str,
+                         urheber_id: str, jetzt: datetime) -> Vorziehen: ...
+    def vorziehen_entfernen(self, org: str, projekt_id: str, grund: str,
+                            urheber_id: str, jetzt: datetime) -> Vorziehen: ...
+    def kapazitaet_setzen(self, org: str, abteilung_id: str, monat: str, tage: int,
+                          urheber_id: str, jetzt: datetime) -> Kapazitaet: ...
 
 
 @dataclass
 class _Bestand:
-    """Alles einer Organisation. Dicts behalten die Reihenfolge des Anlegens."""
+    """Alles einer Organisation. Dicts und Listen behalten die Reihenfolge des Anlegens."""
 
     abteilungen: dict[str, Abteilung] = field(default_factory=dict)
     mitglieder: dict[str, Mitglied] = field(default_factory=dict)
@@ -83,6 +183,15 @@ class _Bestand:
     anteile: dict[str, Anteil] = field(default_factory=dict)
     pakete: dict[str, Arbeitspaket] = field(default_factory=dict)
     verlauf: list[VerlaufsEintrag] = field(default_factory=list)  # aeltester zuerst
+    einreichungen: dict[str, Einreichung] = field(default_factory=dict)  # je Projekt-Kennung
+    belege: dict[str, Beleg] = field(default_factory=dict)
+    pruefauftraege: dict[str, Pruefauftrag] = field(default_factory=dict)
+    bewertungen: list[Bewertung] = field(default_factory=list)  # aelteste zuerst
+    entscheidungen: list[Entscheidung] = field(default_factory=list)  # aelteste zuerst
+    vorziehen: dict[str, Vorziehen] = field(default_factory=dict)  # auch entfernte
+    kapazitaeten: dict[tuple[str, str], Kapazitaet] = field(default_factory=dict)  # (Abteilung, Monat)
+    ziele: dict[str, Ziel] = field(default_factory=dict)
+    schwelle: int = SCHWELLE_VORGABE
 
 
 def _kennung() -> str:
@@ -96,6 +205,48 @@ def _gefunden(werte: dict, kennung: str):
         raise NichtGefunden(kennung) from None
 
 
+def _text(wert: object) -> str | None:
+    """Der Text ohne Rand, wenn er 1 bis 1000 Zeichen hat, sonst None."""
+    if not isinstance(wert, str):
+        return None
+    text = wert.strip()
+    return text if 1 <= len(text) <= _TEXT_MAX else None
+
+
+def _angaben_gueltig(b: _Bestand, angaben: object) -> None:
+    """Wirft `Ungueltig` fuer falsche Angaben und `NichtGefunden` fuer ein fremdes Ziel oder eine fremde Abteilung."""
+    if not isinstance(angaben, Angaben):
+        raise Ungueltig("Angaben haben nicht die richtige Form")
+    grund = angaben_pruefen(angaben)
+    if grund is not None:
+        raise Ungueltig(grund)
+    if angaben.ziel_id is not None:
+        _gefunden(b.ziele, angaben.ziel_id)
+    for aufwand in angaben.aufwaende:
+        _gefunden(b.abteilungen, aufwand.abteilung_id)
+
+
+def _belege_von(b: _Bestand, projekt_id: str) -> list[Beleg]:
+    """Alle Belege des Vorhabens, auch zurueckgezogene, in der Reihenfolge des Anlegens."""
+    return [x for x in b.belege.values() if x.projekt_id == projekt_id]
+
+
+def _stand_jetzt(b: _Bestand, projekt_id: str) -> str:
+    return angaben_stand(b.einreichungen[projekt_id].angaben, _belege_von(b, projekt_id))
+
+
+def _juengste_bewertung(b: _Bestand, projekt_id: str) -> Bewertung | None:
+    return next((x for x in reversed(b.bewertungen) if x.projekt_id == projekt_id), None)
+
+
+def _juengster_auftrag(b: _Bestand, projekt_id: str) -> Pruefauftrag | None:
+    return next((x for x in reversed(b.pruefauftraege.values()) if x.projekt_id == projekt_id), None)
+
+
+def _aktives_vorziehen(b: _Bestand, projekt_id: str) -> Vorziehen | None:
+    return next((x for x in b.vorziehen.values() if x.projekt_id == projekt_id and x.entfernt_am is None), None)
+
+
 class SpeicherImGedaechtnis:
     """`Speicher` im Arbeitsspeicher. Ein Schloss haelt jeden Aufruf fuer sich."""
 
@@ -104,13 +255,23 @@ class SpeicherImGedaechtnis:
         self._schloss = threading.Lock()
 
     def _bestand(self, org: str) -> _Bestand:
-        # Lesen legt keine Organisation an; ein leerer Bestand findet einfach nichts.
+        # Lesen legt keine Organisation an; ein leerer Bestand findet einfach nichts. Schreibende
+        # Aufrufe scheitern darum an einer Kennung, bevor sie etwas in diesen Wegwerf-Bestand legen.
         return self._orgs.get(org) or _Bestand()
 
     def _anhaengen(self, b: _Bestand, projekt_id: str, urheber_id: str, jetzt: datetime,
                    art: str, alt: str, neu: str) -> None:
         b.verlauf.append(VerlaufsEintrag(id=_kennung(), projekt_id=projekt_id, zeit=jetzt,
                                          urheber_id=urheber_id, art=art, alt=alt, neu=neu))
+
+    def _zurueck_zum_vorhaben(self, b: _Bestand, projekt: Projekt, einreichung: Einreichung,
+                              jetzt: datetime, angaben: Angaben | None = None) -> None:
+        """Nach jeder Aenderung an Angaben oder Belegen: unbestaetigt, Stand `vorhaben`."""
+        if angaben is None:
+            angaben = einreichung.angaben
+        b.einreichungen[projekt.id] = replace(einreichung, angaben=angaben, bestaetigt=False, geaendert_am=jetzt)
+        b.projekte[projekt.id] = replace(projekt, stand="vorhaben", name=angaben.name, art=angaben.art,
+                                         auftraggeber=angaben.auftraggeber, termin=angaben.wunschtermin)
 
     # --- Lesen ----------------------------------------------------------------------------
     def abteilungen(self, org: str) -> list[Abteilung]:
@@ -128,6 +289,10 @@ class SpeicherImGedaechtnis:
     def projekt(self, org: str, projekt_id: str) -> Projekt | None:
         with self._schloss:
             return self._bestand(org).projekte.get(projekt_id)
+
+    def projekte(self, org: str) -> list[Projekt]:
+        with self._schloss:
+            return sorted(self._bestand(org).projekte.values(), key=lambda p: p.name)
 
     def projekte_der_abteilung(self, org: str, abteilung_id: str) -> list[Projekt]:
         with self._schloss:
@@ -155,6 +320,48 @@ class SpeicherImGedaechtnis:
     def verlauf(self, org: str, projekt_id: str) -> list[VerlaufsEintrag]:
         with self._schloss:
             return [e for e in reversed(self._bestand(org).verlauf) if e.projekt_id == projekt_id]
+
+    def einreichung(self, org: str, projekt_id: str) -> Einreichung | None:
+        with self._schloss:
+            return self._bestand(org).einreichungen.get(projekt_id)
+
+    def belege(self, org: str, projekt_id: str) -> list[Beleg]:
+        with self._schloss:
+            # Nach der Zahl im Kurzzeichen, damit B10 nach B9 kommt.
+            return sorted(_belege_von(self._bestand(org), projekt_id), key=lambda x: int(x.kurz[1:]))
+
+    def beleg(self, org: str, beleg_id: str) -> Beleg | None:
+        with self._schloss:
+            return self._bestand(org).belege.get(beleg_id)
+
+    def bewertungen(self, org: str, projekt_id: str) -> list[Bewertung]:
+        with self._schloss:
+            return [x for x in reversed(self._bestand(org).bewertungen) if x.projekt_id == projekt_id]
+
+    def pruefauftrag(self, org: str, projekt_id: str) -> Pruefauftrag | None:
+        with self._schloss:
+            return _juengster_auftrag(self._bestand(org), projekt_id)
+
+    def entscheidungen(self, org: str, projekt_id: str) -> list[Entscheidung]:
+        with self._schloss:
+            return [x for x in reversed(self._bestand(org).entscheidungen) if x.projekt_id == projekt_id]
+
+    def vorgezogen(self, org: str) -> list[Vorziehen]:
+        with self._schloss:
+            return [x for x in self._bestand(org).vorziehen.values() if x.entfernt_am is None]
+
+    def kapazitaeten(self, org: str) -> list[Kapazitaet]:
+        with self._schloss:
+            werte = self._bestand(org).kapazitaeten
+            return [werte[schluessel] for schluessel in sorted(werte)]  # nach Abteilung, dann Monat
+
+    def ziele(self, org: str) -> list[Ziel]:
+        with self._schloss:
+            return list(self._bestand(org).ziele.values())
+
+    def schwelle(self, org: str) -> int:
+        with self._schloss:
+            return self._bestand(org).schwelle
 
     # --- Schreiben, mit Verlauf -----------------------------------------------------------
     def anteil_anlegen(self, org: str, projekt_id: str, abteilung_id: str, start_monat: str, end_monat: str,
@@ -229,6 +436,282 @@ class SpeicherImGedaechtnis:
                             str(alt.aufwand_pt), f"{alt.titel}: {aufwand_pt} PT")
             return neu
 
+    # --- Eingang: Vorhaben, Angaben, Belege -----------------------------------------------
+    def vorhaben_anlegen(self, org: str, angaben: Angaben, urheber_id: str, jetzt: datetime) -> Projekt:
+        with self._schloss:
+            b = self._bestand(org)
+            _gefunden(b.mitglieder, urheber_id)
+            _angaben_gueltig(b, angaben)
+            projekt = Projekt(id=_kennung(), name=angaben.name, stand="vorhaben", art=angaben.art,
+                              auftraggeber=angaben.auftraggeber, projektleitung_id=None,
+                              eingereicht_von_id=urheber_id, eingereicht_am=jetzt, termin=angaben.wunschtermin)
+            b.projekte[projekt.id] = projekt
+            b.einreichungen[projekt.id] = Einreichung(projekt_id=projekt.id, angaben=angaben, bestaetigt=False,
+                                                      geaendert_am=jetzt)
+            self._anhaengen(b, projekt.id, urheber_id, jetzt, "vorhaben_angelegt", "", angaben.name)
+            return projekt
+
+    def einreichung_setzen(self, org: str, projekt_id: str, angaben: Angaben,
+                           urheber_id: str, jetzt: datetime) -> Einreichung:
+        with self._schloss:
+            b = self._bestand(org)
+            projekt = _gefunden(b.projekte, projekt_id)
+            _gefunden(b.mitglieder, urheber_id)
+            einreichung = _gefunden(b.einreichungen, projekt_id)
+            if projekt.stand not in _EINGANG_OFFEN:
+                raise Gesperrt("entschieden")
+            _angaben_gueltig(b, angaben)
+            if angaben == einreichung.angaben:
+                return einreichung  # dieselben Angaben noch einmal: nichts aendern, auch nicht den Stand
+            self._zurueck_zum_vorhaben(b, projekt, einreichung, jetzt, angaben)
+            self._anhaengen(b, projekt_id, urheber_id, jetzt, "angaben_geaendert", projekt.stand, "vorhaben")
+            return b.einreichungen[projekt_id]
+
+    def beleg_anlegen(self, org: str, projekt_id: str, zu: Sicht, beschreibung: str, verweis: str,
+                      urheber_id: str, jetzt: datetime) -> Beleg:
+        with self._schloss:
+            b = self._bestand(org)
+            projekt = _gefunden(b.projekte, projekt_id)
+            _gefunden(b.mitglieder, urheber_id)
+            einreichung = _gefunden(b.einreichungen, projekt_id)
+            if projekt.stand not in _EINGANG_OFFEN:
+                raise Gesperrt("entschieden")
+            grund = beleg_pruefen(zu, beschreibung, verweis)
+            if grund is not None:
+                raise Ungueltig(grund)
+            bisher = _belege_von(b, projekt_id)
+            if sum(x.zurueckgezogen_am is None for x in bisher) >= _BELEGE_MAX:
+                raise Ungueltig(f"Höchstens {_BELEGE_MAX} Belege je Vorhaben")
+            # Belege werden nie geloescht: die Anzahl aller bisherigen ergibt das naechste Kurzzeichen.
+            beleg = Beleg(id=_kennung(), projekt_id=projekt_id, kurz=f"B{len(bisher) + 1}", zu=zu,
+                          beschreibung=beschreibung.strip(), verweis=verweis.strip(), angelegt_am=jetzt)
+            b.belege[beleg.id] = beleg
+            self._zurueck_zum_vorhaben(b, projekt, einreichung, jetzt)
+            self._anhaengen(b, projekt_id, urheber_id, jetzt, "beleg_angelegt", "", f"{beleg.kurz} ({zu})")
+            return beleg
+
+    def beleg_zurueckziehen(self, org: str, beleg_id: str, urheber_id: str, jetzt: datetime) -> Beleg:
+        with self._schloss:
+            b = self._bestand(org)
+            beleg = _gefunden(b.belege, beleg_id)
+            _gefunden(b.mitglieder, urheber_id)
+            projekt = b.projekte[beleg.projekt_id]
+            if projekt.stand not in _EINGANG_OFFEN:
+                raise Gesperrt("entschieden")
+            if beleg.zurueckgezogen_am is not None:
+                return beleg  # schon zurueckgezogen: nichts aendern
+            neu = replace(beleg, zurueckgezogen_am=jetzt)
+            b.belege[beleg_id] = neu
+            self._zurueck_zum_vorhaben(b, projekt, b.einreichungen[projekt.id], jetzt)
+            self._anhaengen(b, projekt.id, urheber_id, jetzt, "beleg_zurueckgezogen", beleg.kurz, "")
+            return neu
+
+    def beleg_gesehen(self, org: str, beleg_id: str, urheber_id: str, jetzt: datetime) -> Beleg:
+        with self._schloss:
+            b = self._bestand(org)
+            beleg = _gefunden(b.belege, beleg_id)
+            _gefunden(b.mitglieder, urheber_id)
+            if beleg.zurueckgezogen_am is not None:
+                raise Ungueltig("Der Beleg ist zurückgezogen")
+            if beleg.gesehen_von_id is not None:
+                return beleg  # der erste Haken bleibt stehen
+            neu = replace(beleg, gesehen_von_id=urheber_id, gesehen_am=jetzt)
+            b.belege[beleg_id] = neu
+            self._anhaengen(b, beleg.projekt_id, urheber_id, jetzt, "beleg_gesehen", "", beleg.kurz)
+            return neu
+
+    def einreichung_bestaetigen(self, org: str, projekt_id: str, urheber_id: str, jetzt: datetime) -> Projekt:
+        with self._schloss:
+            b = self._bestand(org)
+            projekt = _gefunden(b.projekte, projekt_id)
+            _gefunden(b.mitglieder, urheber_id)
+            einreichung = _gefunden(b.einreichungen, projekt_id)
+            if projekt.stand == "in_pruefung":
+                return projekt  # schon bestaetigt
+            if projekt.stand != "vorhaben":
+                raise Gesperrt("entschieden")
+            fehlt = fehlende_angaben(einreichung.angaben, _belege_von(b, projekt_id))
+            if fehlt:
+                raise Unvollstaendig(fehlt)
+            b.einreichungen[projekt_id] = replace(einreichung, bestaetigt=True)
+            neu = replace(projekt, stand="in_pruefung")
+            b.projekte[projekt_id] = neu
+            self._anhaengen(b, projekt_id, urheber_id, jetzt, "einreichung_bestaetigt", projekt.stand, neu.stand)
+            return neu
+
+    # --- Pruefung und Bewertung -----------------------------------------------------------
+    def pruefauftrag_anlegen(self, org: str, projekt_id: str, anlass: Anlass, verlangt_von_id: str | None,
+                             jetzt: datetime) -> Pruefauftrag:
+        with self._schloss:
+            b = self._bestand(org)
+            projekt = _gefunden(b.projekte, projekt_id)
+            _gefunden(b.einreichungen, projekt_id)  # ohne Einreichung gibt es nichts zu bewerten
+            if verlangt_von_id is not None:
+                _gefunden(b.mitglieder, verlangt_von_id)
+            if anlass not in _ANLAESSE:
+                raise Ungueltig(f"Anlass muss einer von {', '.join(_ANLAESSE)} sein")
+            juengster = _juengster_auftrag(b, projekt_id)
+            offen = juengster is not None and juengster.stand == "offen"
+            if offen and jetzt - juengster.angelegt_am >= PRUEF_FRIST:
+                # Abgelaufen ist abgelaufen, auch wenn der neue Auftrag gleich gesperrt wird.
+                b.pruefauftraege[juengster.id] = replace(juengster, stand="gescheitert", grund="abgelaufen",
+                                                         beendet_am=jetzt)
+                offen = False
+            stand_jetzt = _stand_jetzt(b, projekt_id)
+            grund = sperrgrund(projekt.stand, anlass, stand_jetzt, _juengste_bewertung(b, projekt_id),
+                               jetzt.date(), offen)
+            if grund is not None:
+                raise Gesperrt(grund)
+            auftrag = Pruefauftrag(id=_kennung(), projekt_id=projekt_id, anlass=anlass,
+                                   verlangt_von_id=verlangt_von_id, angaben_stand=stand_jetzt, angelegt_am=jetzt)
+            b.pruefauftraege[auftrag.id] = auftrag
+            return auftrag
+
+    def bewertung_speichern(self, org: str, auftrag_id: str, sichten: Sequence[SichtUrteil],
+                            jetzt: datetime) -> Bewertung:
+        with self._schloss:
+            b = self._bestand(org)
+            auftrag = _gefunden(b.pruefauftraege, auftrag_id)
+            if auftrag.stand != "offen":
+                raise NichtGefunden(auftrag_id)
+            if _stand_jetzt(b, auftrag.projekt_id) != auftrag.angaben_stand:
+                b.pruefauftraege[auftrag_id] = replace(auftrag, stand="veraltet", beendet_am=jetzt)
+                raise Veraltet(auftrag_id)
+            aktiv = {x.kurz for x in _belege_von(b, auftrag.projekt_id) if x.zurueckgezogen_am is None}
+            try:
+                sichten = tuple(sichten)
+                form_pruefen(sichten, aktiv)
+            except (UrteilUngueltig, TypeError) as fehler:
+                raise Ungueltig(str(fehler)) from None
+            wert = prozent(punkte_gesamt(sichten))
+            bewertung = Bewertung(id=_kennung(), projekt_id=auftrag.projekt_id, zeit=jetzt,
+                                  angaben_stand=auftrag.angaben_stand, raster_version=RASTER_VERSION,
+                                  sichten=sichten, prozent=wert, empfehlung=empfehlung(wert, b.schwelle),
+                                  anlass=auftrag.anlass, verlangt_von_id=auftrag.verlangt_von_id)
+            b.bewertungen.append(bewertung)
+            b.pruefauftraege[auftrag_id] = replace(auftrag, stand="fertig", beendet_am=jetzt)
+            # Ohne verlangendes Mitglied bleibt der Urheber leer; der Dienst zeigt ihn als unbekannt.
+            self._anhaengen(b, auftrag.projekt_id, auftrag.verlangt_von_id or "", jetzt, "bewertung", "",
+                            f"{wert} %")
+            return bewertung
+
+    def pruefauftrag_scheitern(self, org: str, auftrag_id: str, grund: str, jetzt: datetime) -> None:
+        with self._schloss:
+            b = self._bestand(org)
+            auftrag = _gefunden(b.pruefauftraege, auftrag_id)
+            if auftrag.stand != "offen":
+                raise NichtGefunden(auftrag_id)
+            text = _text(grund)
+            if text is None:
+                raise Ungueltig(f"Grund muss 1 bis {_TEXT_MAX} Zeichen haben")
+            b.pruefauftraege[auftrag_id] = replace(auftrag, stand="gescheitert", grund=text, beendet_am=jetzt)
+            self._anhaengen(b, auftrag.projekt_id, auftrag.verlangt_von_id or "", jetzt, "bewertung_gescheitert",
+                            "", text)
+
+    # --- Entscheidung und Vorziehen -------------------------------------------------------
+    def entscheiden(self, org: str, projekt_id: str, art: EntscheidungsArt, begruendung: str,
+                    projektleitung_id: str | None, ueberstimmen: bool,
+                    urheber_id: str, jetzt: datetime) -> Entscheidung:
+        with self._schloss:
+            b = self._bestand(org)
+            projekt = _gefunden(b.projekte, projekt_id)
+            _gefunden(b.mitglieder, urheber_id)
+            if art not in _ENTSCHEIDUNGS_ARTEN:
+                raise Ungueltig(f"Entscheidung muss eine von {', '.join(_ENTSCHEIDUNGS_ARTEN)} sein")
+            if not isinstance(ueberstimmen, bool) or not isinstance(begruendung, str):
+                raise Ungueltig("Entscheidung hat nicht die richtige Form")
+            if projekt.stand == "vorhaben":
+                raise Gesperrt("falscher_stand")
+            if projekt.stand not in ("in_pruefung", "zurueckgestellt"):
+                raise Gesperrt("entschieden")
+            if projekt.stand == "zurueckgestellt" and art == "zurueckgestellt":
+                raise Gesperrt("falscher_stand")
+            text = begruendung.strip()
+            if len(text) > _TEXT_MAX:
+                raise Ungueltig(f"Begründung darf höchstens {_TEXT_MAX} Zeichen haben")
+            letzte = _juengste_bewertung(b, projekt_id)
+            ueberstimmt = False
+            if art == "angenommen":
+                if projektleitung_id is None:
+                    raise Ungueltig("Eine Annahme braucht eine Projektleitung")
+                _gefunden(b.mitglieder, projektleitung_id)
+                if letzte is None:
+                    sperre = "keine_bewertung"
+                elif letzte.angaben_stand != _stand_jetzt(b, projekt_id):
+                    sperre = "bewertung_veraltet"
+                elif letzte.prozent < b.schwelle:
+                    sperre = "unter_schwelle"
+                else:
+                    sperre = None  # gedeckt: eine Annahme ohne Ueberstimmen, auch wenn es verlangt war
+                if sperre is not None and not ueberstimmen:
+                    raise Gesperrt(sperre)
+                ueberstimmt = sperre is not None
+            if (art != "angenommen" or ueberstimmt) and not text:
+                raise Ungueltig("Dafür braucht es eine Begründung")
+            entscheidung = Entscheidung(id=_kennung(), projekt_id=projekt_id, zeit=jetzt, art=art, von_id=urheber_id,
+                                        begruendung=text, ueberstimmt=ueberstimmt,
+                                        prozent=letzte.prozent if letzte is not None else None, schwelle=b.schwelle)
+            b.entscheidungen.append(entscheidung)
+            leitung = projektleitung_id if art == "angenommen" else projekt.projektleitung_id
+            b.projekte[projekt_id] = replace(projekt, stand=art, projektleitung_id=leitung)
+            neu = f"angenommen (überstimmt): {text}" if ueberstimmt else art
+            self._anhaengen(b, projekt_id, urheber_id, jetzt, "entscheidung", projekt.stand, neu)
+            return entscheidung
+
+    def vorziehen_setzen(self, org: str, projekt_id: str, grund: str,
+                         urheber_id: str, jetzt: datetime) -> Vorziehen:
+        with self._schloss:
+            b = self._bestand(org)
+            projekt = _gefunden(b.projekte, projekt_id)
+            _gefunden(b.mitglieder, urheber_id)
+            if projekt.stand not in _VORZIEHBAR:
+                raise Gesperrt("falscher_stand")
+            if _aktives_vorziehen(b, projekt_id) is not None:
+                raise Doppelt(projekt_id)
+            text = _text(grund)
+            if text is None:
+                raise Ungueltig(f"Grund muss 1 bis {_TEXT_MAX} Zeichen haben")
+            vorziehen = Vorziehen(id=_kennung(), projekt_id=projekt_id, gesetzt_von_id=urheber_id,
+                                  gesetzt_am=jetzt, grund=text)
+            b.vorziehen[vorziehen.id] = vorziehen
+            self._anhaengen(b, projekt_id, urheber_id, jetzt, "vorgezogen", "", text)
+            return vorziehen
+
+    def vorziehen_entfernen(self, org: str, projekt_id: str, grund: str,
+                            urheber_id: str, jetzt: datetime) -> Vorziehen:
+        with self._schloss:
+            b = self._bestand(org)
+            _gefunden(b.projekte, projekt_id)
+            _gefunden(b.mitglieder, urheber_id)
+            alt = _aktives_vorziehen(b, projekt_id)
+            if alt is None:
+                raise NichtGefunden(projekt_id)
+            text = _text(grund)
+            if text is None:
+                raise Ungueltig(f"Grund muss 1 bis {_TEXT_MAX} Zeichen haben")
+            # Der Datensatz bleibt; er haelt fest, wer es wann und warum entfernt hat.
+            neu = replace(alt, entfernt_von_id=urheber_id, entfernt_am=jetzt, entfernt_grund=text)
+            b.vorziehen[alt.id] = neu
+            self._anhaengen(b, projekt_id, urheber_id, jetzt, "vorziehen_entfernt", alt.grund, text)
+            return neu
+
+    # --- Kapazitaet, ohne Verlauf (gehoert zu keinem Projekt) -----------------------------
+    def kapazitaet_setzen(self, org: str, abteilung_id: str, monat: str, tage: int,
+                          urheber_id: str, jetzt: datetime) -> Kapazitaet:
+        with self._schloss:
+            b = self._bestand(org)
+            _gefunden(b.abteilungen, abteilung_id)
+            _gefunden(b.mitglieder, urheber_id)
+            if not (isinstance(monat, str) and monat_gueltig(monat)):
+                raise Ungueltig("Monat muss JJJJ-MM sein")
+            # bool ist eine Unterklasse von int, zaehlt hier aber nicht als Zahl.
+            if not isinstance(tage, int) or isinstance(tage, bool) or not 0 <= tage <= _TAGE_MAX:
+                raise Ungueltig(f"Kapazität muss eine ganze Zahl von 0 bis {_TAGE_MAX} Personentagen sein")
+            kapazitaet = Kapazitaet(abteilung_id=abteilung_id, monat=monat, tage=tage,
+                                    gesetzt_von_id=urheber_id, gesetzt_am=jetzt)
+            b.kapazitaeten[(abteilung_id, monat)] = kapazitaet
+            return kapazitaet
+
     # --- Nur zum Befuellen, ohne Verlauf --------------------------------------------------
     def abteilung_anlegen(self, org: str, name: str) -> Abteilung:
         with self._schloss:
@@ -256,3 +739,27 @@ class SpeicherImGedaechtnis:
                               eingereicht_am=jetzt, vertragsstand=vertragsstand, termin=termin)
             b.projekte[projekt.id] = projekt
             return projekt
+
+    def ziel_anlegen(self, org: str, text: str) -> Ziel:
+        with self._schloss:
+            ziel = Ziel(id=_kennung(), text=text)
+            self._orgs.setdefault(org, _Bestand()).ziele[ziel.id] = ziel
+            return ziel
+
+    def schwelle_setzen(self, org: str, prozent: int) -> None:
+        with self._schloss:
+            if not isinstance(prozent, int) or isinstance(prozent, bool) or not 0 <= prozent <= 100:
+                raise Ungueltig("Schwelle muss eine ganze Zahl von 0 bis 100 sein")
+            self._orgs.setdefault(org, _Bestand()).schwelle = prozent
+
+    def einreichung_einspielen(self, org: str, projekt_id: str, angaben: Angaben, jetzt: datetime) -> Einreichung:
+        """Eine bestaetigte Einreichung fuer ein Projekt aus `projekt_anlegen`; das Projekt bleibt, wie es ist."""
+        with self._schloss:
+            b = self._bestand(org)
+            _gefunden(b.projekte, projekt_id)
+            if projekt_id in b.einreichungen:
+                raise Doppelt(projekt_id)
+            _angaben_gueltig(b, angaben)
+            einreichung = Einreichung(projekt_id=projekt_id, angaben=angaben, bestaetigt=True, geaendert_am=jetzt)
+            b.einreichungen[projekt_id] = einreichung
+            return einreichung
