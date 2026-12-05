@@ -1,12 +1,21 @@
-"""Tests fuer beispiel.py. Von der Repo-Wurzel: python -m pytest spaces/abrechnung/tests -q."""
+"""Tests fuer beispiel.py. Von der Repo-Wurzel: python -m pytest spaces/abrechnung/tests -q.
+
+`fuellen` laeuft gegen beide Speicher; die Art `pg` braucht ABRECHNUNG_TEST_DSN (tests/pg.py).
+"""
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from zoneinfo import ZoneInfo
 
-from spaces.abrechnung.beispiel import AGENT, ORG, beispiel
+import pytest
+
+from spaces.abrechnung.beispiel import AGENT, ORG, beispiel, fuellen
 from spaces.abrechnung.beleg import Beleg, belege, preis_stand
 from spaces.abrechnung.geld import summe
 from spaces.abrechnung.regeln import anzeige_stand
+from spaces.abrechnung.speicher import Speicher, SpeicherImGedaechtnis
+from spaces.abrechnung.tests.pg import datenbank, vorlage  # noqa: F401  (Fixtures)
+from spaces.abrechnung.tests.test_speicher import speicher  # noqa: F401  (Fixture: beide Arten)
 
 T = datetime(2026, 12, 5, 9, 0, tzinfo=timezone.utc)
 
@@ -45,3 +54,35 @@ def test_entwurf_stammt_vom_agenten():
     assert e.angelegt_von == AGENT
     assert e.von_mensch_bearbeitet is False
     assert all(a.von_mensch_bearbeitet for a in s.angebote(ORG) if a.id != e.id)
+
+
+def _bild(s: Speicher) -> tuple[object, ...]:
+    """Die Beispieldaten ohne Kennungen, in der Reihenfolge, in der der Speicher sie liefert."""
+    return (
+        [(f.gueltig_ab, f.positionen, f.angelegt_am) for f in s.fassungen(ORG)],
+        [(p.name, p.zeilen) for p in s.pakete(ORG)],
+        [(k.rechnungsname, k.anschrift, k.mail, k.version) for k in s.kunden(ORG)],
+        [(a.nummer, a.stand, a.zeilen, a.gueltig_tage, a.angelegt_am, a.gesendet_am, a.gueltig_bis,
+          a.entschieden_am, a.absage_grund, a.empfaenger_name, a.angelegt_von, a.von_mensch_bearbeitet,
+          a.version) for a in s.angebote(ORG)],
+        [(v.zeit, v.urheber, v.art, v.alt, v.neu) for v in s.verlauf(ORG, 500)],
+    )
+
+
+def test_fuellen_gibt_in_jedem_speicher_dieselben_daten(speicher):
+    fuellen(speicher, T)
+    assert _bild(speicher) == _bild(beispiel(T))
+    assert len(speicher.angebote(ORG)) == 4
+
+
+def test_fuellen_nimmt_jede_zeitzone_und_legt_in_utc_ab(speicher):
+    fuellen(speicher, T.astimezone(ZoneInfo("Europe/Berlin")))
+    assert _bild(speicher) == _bild(beispiel(T))
+    assert all(a.angelegt_am.utcoffset().total_seconds() == 0 for a in speicher.angebote(ORG))
+
+
+def test_fuellen_verlangt_eine_zeitzone():
+    s = SpeicherImGedaechtnis()
+    with pytest.raises(ValueError):
+        fuellen(s, T.replace(tzinfo=None))
+    assert s.verlauf(ORG, 500) == []

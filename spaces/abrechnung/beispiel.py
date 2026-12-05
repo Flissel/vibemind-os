@@ -2,14 +2,18 @@
 
 Alle Namen und Zahlen sind erfunden. Gebaut wird nur ueber die Aufrufe des Speichers, in der
 Reihenfolge, in der ein Mensch und ein Agent es getan haetten; jede Zeit zaehlt von `jetzt`
-zurueck, damit die Staende zu jedem Tag passen.
+zurueck, damit die Staende zu jedem Tag passen. `jetzt` braucht eine Zeitzone (sonst `ValueError`
+aus dem Speicher).
+
+`fuellen` schreibt in jeden Speicher, auch in Postgres; jeder Schritt ist dort eine eigene
+Transaktion. Der letzte Schritt ist der Entwurf des Agenten: Gibt es ihn, ist alles da.
 """
 from __future__ import annotations
 
 from datetime import date, datetime, timedelta
 
 from spaces.abrechnung.modell import PaketZeile, Position, Urheber
-from spaces.abrechnung.speicher import SpeicherImGedaechtnis, ZeilenEingabe
+from spaces.abrechnung.speicher import Speicher, SpeicherImGedaechtnis, ZeilenEingabe
 
 ORG = "beispiel"
 MENSCH = Urheber("Fenja", "mensch")
@@ -33,34 +37,40 @@ def _vor(jetzt: datetime, tage: int) -> datetime:
 
 
 def beispiel(jetzt: datetime) -> SpeicherImGedaechtnis:
-    """Ein frischer Speicher mit den Beispieldaten, bezogen auf `jetzt`."""
+    """Ein frischer Speicher im Gedaechtnis mit den Beispieldaten, bezogen auf `jetzt`."""
     s = SpeicherImGedaechtnis()
+    fuellen(s, jetzt)
+    return s
+
+
+def fuellen(speicher: Speicher, jetzt: datetime) -> None:
+    """Fuellt einen leeren Speicher mit den Beispieldaten, bezogen auf `jetzt`. Ob er leer ist, prueft
+    der Aufrufer; in einen gefuellten schriebe es alles ein zweites Mal."""
     anfang = _vor(jetzt, 40)
-    s.fassung_anlegen(ORG, GUELTIG_AB, POSITIONEN, MENSCH, anfang)
-    einstieg = s.paket_anlegen(ORG, "Einstieg", [PaketZeile("einrichtung", 100), PaketZeile("betrieb", 300)],
-                               MENSCH, anfang)
-    gmbh = s.kunde_anlegen(ORG, "Beispiel GmbH", "Musterweg 1\n00000 Beispielstadt", "", "", MENSCH, anfang)
-    soehne = s.kunde_anlegen(ORG, "Muster & Söhne", "", "", "", MENSCH, anfang)
+    speicher.fassung_anlegen(ORG, GUELTIG_AB, POSITIONEN, MENSCH, anfang)
+    einstieg = speicher.paket_anlegen(ORG, "Einstieg",
+                                      [PaketZeile("einrichtung", 100), PaketZeile("betrieb", 300)], MENSCH, anfang)
+    gmbh = speicher.kunde_anlegen(ORG, "Beispiel GmbH", "Musterweg 1\n00000 Beispielstadt", "", "", MENSCH, anfang)
+    soehne = speicher.kunde_anlegen(ORG, "Muster & Söhne", "", "", "", MENSCH, anfang)
 
     # 1: zwei Stunden Beratung, angenommen.
     t = _vor(jetzt, 20)
-    a1 = s.angebot_speichern(ORG, None, None, gmbh.id, [ZeilenEingabe("beratung", 200)], 30, MENSCH, t)
-    s.angebot_senden(ORG, a1.id, a1.version, gmbh.version, MENSCH, t)
-    s.angebot_entscheiden(ORG, a1.id, "angenommen", "", MENSCH, _vor(jetzt, 15))
+    a1 = speicher.angebot_speichern(ORG, None, None, gmbh.id, [ZeilenEingabe("beratung", 200)], 30, MENSCH, t)
+    speicher.angebot_senden(ORG, a1.id, a1.version, gmbh.version, MENSCH, t)
+    speicher.angebot_entscheiden(ORG, a1.id, "angenommen", "", MENSCH, _vor(jetzt, 15))
 
     # 2: Paket Einstieg zum Listenpreis, gesendet und inzwischen abgelaufen.
     t = _vor(jetzt, 40)
     zeilen = [ZeilenEingabe(z.schluessel, z.menge_hundertstel) for z in einstieg.zeilen]
-    a2 = s.angebot_speichern(ORG, None, None, soehne.id, zeilen, 30, MENSCH, t)
-    s.angebot_senden(ORG, a2.id, a2.version, soehne.version, MENSCH, t)
+    a2 = speicher.angebot_speichern(ORG, None, None, soehne.id, zeilen, 30, MENSCH, t)
+    speicher.angebot_senden(ORG, a2.id, a2.version, soehne.version, MENSCH, t)
 
     # 3: vier Stunden Beratung unter Listenpreis, abgelehnt.
     t = _vor(jetzt, 10)
-    a3 = s.angebot_speichern(ORG, None, None, gmbh.id, [ZeilenEingabe("beratung", 400, 10000, "Erstkunde")], 30,
-                             MENSCH, t)
-    s.angebot_senden(ORG, a3.id, a3.version, gmbh.version, MENSCH, t)
-    s.angebot_entscheiden(ORG, a3.id, "abgelehnt", "zu teuer", MENSCH, _vor(jetzt, 5))
+    a3 = speicher.angebot_speichern(ORG, None, None, gmbh.id, [ZeilenEingabe("beratung", 400, 10000, "Erstkunde")],
+                                    30, MENSCH, t)
+    speicher.angebot_senden(ORG, a3.id, a3.version, gmbh.version, MENSCH, t)
+    speicher.angebot_entscheiden(ORG, a3.id, "abgelehnt", "zu teuer", MENSCH, _vor(jetzt, 5))
 
     # 4: Entwurf des Agenten, nicht gesendet.
-    s.angebot_speichern(ORG, None, None, soehne.id, [ZeilenEingabe("beratung", 100)], 30, AGENT, jetzt)
-    return s
+    speicher.angebot_speichern(ORG, None, None, soehne.id, [ZeilenEingabe("beratung", 100)], 30, AGENT, jetzt)

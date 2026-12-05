@@ -1,20 +1,26 @@
-"""Tests der zwei Seiten und der Vorschau: Auslieferung, Sicherheits-Koepfe, Umschalter."""
+"""Tests der zwei Seiten und der Vorschau: Auslieferung, Sicherheits-Koepfe, Umschalter, Start
+der Vorschau mit und ohne Datenbank (mit: Art `pg`, braucht ABRECHNUNG_TEST_DSN, tests/pg.py)."""
 from __future__ import annotations
 
+import logging
 import re
 from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
-from fastapi import Request
+import uvicorn
+from fastapi import FastAPI, Request
 from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
+from psycopg.conninfo import conninfo_to_dict
+from psycopg_pool import ConnectionPool
 
 from spaces.abrechnung import dienst
 from spaces.abrechnung.beispiel import beispiel
 from spaces.abrechnung.dienst import Angemeldet, NichtAngemeldet, app_bauen
 from spaces.abrechnung.modell import Urheber
 from spaces.abrechnung.tests import vorschau
+from spaces.abrechnung.tests.pg import datenbank, vorlage  # noqa: F401  (Fixtures)
 from spaces.abrechnung.tests.vorschau import vorschau_app
 
 WEB = Path(__file__).resolve().parents[1] / "web"
@@ -343,7 +349,7 @@ def test_umschalter_gibt_es_nur_in_der_vorschau():
 def test_vorschau_mit_fester_uhr_und_erfundenem_aussteller():
     c = TestClient(vorschau_app(T))
     entwurf = next(a for a in c.get("/v1/angebote").json() if a["stand"] == "entwurf")
-    assert entwurf["angelegt_am"] == T.isoformat()
+    assert datetime.fromisoformat(entwurf["angelegt_am"]) == T
     blatt = c.get(f"/v1/angebote/{entwurf['id']}/druck").text
     assert "Beispiel-Betrieb" in blatt and "Gemäß § 19 UStG wird keine Umsatzsteuer berechnet." in blatt
 
@@ -351,6 +357,135 @@ def test_vorschau_mit_fester_uhr_und_erfundenem_aussteller():
 def test_vorschau_bindet_nur_die_eigene_maschine():
     assert vorschau.HOST == "127.0.0.1"
     assert vorschau.parser_bauen().parse_args([]).port == 8174
+    assert vorschau.parser_bauen().parse_args([]).dsn_datei is None
     assert vorschau.parser_bauen().parse_args(["--port", "8175"]).port == 8175
     with pytest.raises(SystemExit):
         vorschau.parser_bauen().parse_args(["--host", "0.0.0.0"])
+
+
+# --- Start der Vorschau, mit und ohne Datenbank ----------------------------------------------
+
+GEHEIM = "geheimes-passwort-0123"
+
+
+class _Gestartet:
+    """Statt uvicorn.run: merkt sich Host und Port und fragt die App einmal nach ihren Angeboten
+    und ob es den Umschalter gibt."""
+
+    def __init__(self) -> None:
+        self.laeufe: list[tuple[str, int, list[dict[str, object]], bool]] = []
+
+    def __call__(self, app: FastAPI, **werte: object) -> None:
+        c = TestClient(app)
+        umschalter = c.get("/sicht").status_code == 200
+        self.laeufe.append((str(werte["host"]), int(str(werte["port"])), c.get("/v1/angebote").json(), umschalter))
+
+
+def _ohne_pool(*werte: object, **benannt: object) -> None:
+    raise AssertionError("Die Vorschau hat einen Pool gebaut.")
+
+
+def test_vorschau_ohne_dsn_datei_wie_bisher(monkeypatch, capsys):
+    gestartet = _Gestartet()
+    monkeypatch.setattr(uvicorn, "run", gestartet)
+    monkeypatch.setattr(vorschau, "ConnectionPool", _ohne_pool)
+    assert vorschau.main([]) == 0
+    [(host, port, angebote, umschalter)] = gestartet.laeufe
+    assert (host, port, len(angebote), umschalter) == ("127.0.0.1", 8174, 4, True)
+    assert "http://127.0.0.1:8174/" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("dsn", [
+    f"host=192.0.2.1 dbname=abrechnung user=abrechnung_dienst password={GEHEIM}",
+    f"postgresql://abrechnung_dienst:{GEHEIM}@db.example.invalid:5432/abrechnung",
+    f"host=127.0.0.1 hostaddr=192.0.2.1 dbname=abrechnung password={GEHEIM}",
+    f"host=127.0.0.1,192.0.2.1 dbname=abrechnung password={GEHEIM}",
+    f"dbname=abrechnung password={GEHEIM}",
+    f"service=abrechnung password={GEHEIM}",
+    f"host=127.0.0.1 password={GEHEIM} kaputt",
+])
+def test_vorschau_dsn_nur_eigener_rechner(dsn, tmp_path, monkeypatch, capsys):
+    datei = tmp_path / "vorschau.dsn"
+    datei.write_text(dsn + "\n", encoding="utf-8")
+    monkeypatch.setattr(uvicorn, "run", _Gestartet())
+    monkeypatch.setattr(vorschau, "ConnectionPool", _ohne_pool)
+    assert vorschau.main(["--dsn-datei", str(datei)]) == 2
+    aus, fehler = capsys.readouterr()
+    assert "--dsn-datei" in fehler
+    for verraten in (GEHEIM, "192.0.2.1", "example.invalid", str(datei), "ABRECHNUNG_TEST_DSN"):
+        assert verraten not in aus + fehler
+
+
+def test_vorschau_dsn_nur_eigener_rechner_auch_ohne_fremde_umgebung(tmp_path, monkeypatch, capsys):
+    datei = tmp_path / "vorschau.dsn"
+    datei.write_text(f"host=127.0.0.1 dbname=abrechnung password={GEHEIM}", encoding="utf-8")
+    monkeypatch.setattr(vorschau, "ConnectionPool", _ohne_pool)
+    monkeypatch.setenv("PGHOSTADDR", "192.0.2.1")
+    assert vorschau.main(["--dsn-datei", str(datei)]) == 2
+    aus, fehler = capsys.readouterr()
+    assert "PGHOSTADDR" in fehler and GEHEIM not in aus + fehler and "192.0.2.1" not in aus + fehler
+
+
+@pytest.mark.parametrize("inhalt,wort", [(None, "fehlt"), ("", "leer"), ("  \r\n", "leer")])
+def test_vorschau_dsn_datei_fehlt_oder_ist_leer(inhalt, wort, tmp_path, monkeypatch, capsys):
+    datei = tmp_path / "vorschau.dsn"
+    if inhalt is not None:
+        datei.write_bytes(inhalt.encode())
+    monkeypatch.setattr(vorschau, "ConnectionPool", _ohne_pool)
+    assert vorschau.main(["--dsn-datei", str(datei)]) == 2
+    aus, fehler = capsys.readouterr()
+    assert "--dsn-datei" in fehler and wort in fehler
+    assert str(datei) not in aus + fehler and "vorschau.dsn" not in aus + fehler
+
+
+class _Pools:
+    """Statt ConnectionPool: baut echte Pools und merkt sich jeden."""
+
+    def __init__(self) -> None:
+        self.pools: list[ConnectionPool] = []
+
+    def __call__(self, *werte: object, **benannt: object) -> ConnectionPool:
+        pool = ConnectionPool(*werte, **benannt)  # type: ignore[arg-type]
+        self.pools.append(pool)
+        return pool
+
+
+def test_vorschau_mit_dsn_datei_behaelt_die_daten_und_schliesst_den_pool(datenbank, tmp_path, monkeypatch,
+                                                                          capsys):
+    _, dienst_dsn = datenbank
+    datei = tmp_path / "vorschau.dsn"
+    datei.write_bytes((dienst_dsn + "\r\n").encode())        # ein Zeilenende aus Windows gilt
+    gestartet, pools = _Gestartet(), _Pools()
+    monkeypatch.setattr(uvicorn, "run", gestartet)
+    monkeypatch.setattr(vorschau, "ConnectionPool", pools)
+    assert vorschau.main(["--dsn-datei", str(datei), "--port", "8175"]) == 0
+    assert vorschau.main(["--dsn-datei", str(datei), "--port", "8175"]) == 0
+    [erster, zweiter] = gestartet.laeufe
+    assert erster[:2] == ("127.0.0.1", 8175) and erster[3] is True
+    assert len(erster[2]) == 4 and zweiter[2] == erster[2]          # einmal gefuellt, dann behalten
+    assert len(pools.pools) == 2 and all(p.closed for p in pools.pools)
+    aus, fehler = capsys.readouterr()
+    for verraten in (dienst_dsn, str(conninfo_to_dict(dienst_dsn)["password"]), str(datei)):
+        assert verraten not in aus + fehler
+
+
+def test_vorschau_ohne_verbindung_bricht_ab_schweigt_und_schliesst_den_pool(tmp_path, monkeypatch, capsys,
+                                                                            caplog):
+    """Auf Port 1 antwortet niemand. Der Pool versucht es bis zur Frist und meldet jeden Fehlschlag
+    mit dem Text von libpq (Rechner, Port, Nutzer); das erscheint weder auf stderr noch im Log."""
+    caplog.set_level(logging.DEBUG)
+    datei = tmp_path / "vorschau.dsn"
+    datei.write_text(f"host=127.0.0.1 port=1 connect_timeout=1 dbname=abrechnung user=niemand password={GEHEIM}",
+                     encoding="utf-8")
+    pools = _Pools()
+    monkeypatch.setattr(uvicorn, "run", _Gestartet())
+    monkeypatch.setattr(vorschau, "ConnectionPool", pools)
+    monkeypatch.setattr(vorschau, "VERBINDEN_SEKUNDEN", 3.0)
+    assert vorschau.main(["--dsn-datei", str(datei)]) == 2
+    aus, fehler = capsys.readouterr()
+    assert "Keine Verbindung" in fehler and "--dsn-datei" in fehler
+    for verraten in (GEHEIM, "127.0.0.1", "niemand", str(datei)):
+        assert verraten not in aus + fehler + caplog.text
+    assert not [s for s in caplog.records if s.name.startswith("psycopg")]
+    assert len(pools.pools) == 1 and pools.pools[0].closed
+    assert logging.getLogger("psycopg.pool").propagate is True       # danach wie vorher
