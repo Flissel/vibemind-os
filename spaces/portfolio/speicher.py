@@ -13,7 +13,10 @@ Der Verlauf wird nur angehaengt: Jeder schreibende Aufruf ausser `kapazitaet_set
 `pruefauftrag_anlegen`, `lauf_buchen` und denen zum Gespraech haengt selbst genau einen Eintrag an,
 kein Aufruf aendert oder loescht einen. Ein Gespraech gehoert zu keinem Projekt, bis die Person es
 uebernimmt; `gespraech_uebernehmen` haengt dann an das neue Vorhaben dieselben Eintraege wie
-`vorhaben_anlegen` und `beleg_anlegen` und zuletzt `aus_gespraech`. Projekte, Anteile, Arbeitspakete, Belege und Entscheidungen lassen sich in dieser Stufe
+`vorhaben_anlegen` und `beleg_anlegen` und zuletzt `aus_gespraech`. Auch `plan_anlegen` haengt nichts
+an; `plan_fuellen` und `plan_scheitern` schreiben der Agent, ihr Eintrag hat keinen Urheber. Die letzte
+Bestaetigung eines Plans haengt nach ihrem eigenen Eintrag dieselben Eintraege wie `anteil_anlegen` und
+`paket_anlegen` an und zuletzt `plan_gilt`, alle mit der bestaetigenden Person. Projekte, Anteile, Arbeitspakete, Belege und Entscheidungen lassen sich in dieser Stufe
 nicht loeschen. Ein Aufruf, der nichts aendert (derselbe Stand, derselbe Aufwand, dieselben
 Angaben oder ein zweiter Haken noch einmal), haengt nichts an und laesst den ersten Eintrag stehen.
 Die Aufrufe nur zum Befuellen (Beispielfirma, bestehende Projekte) haengen nichts an, ausser
@@ -21,7 +24,8 @@ Die Aufrufe nur zum Befuellen (Beispielfirma, bestehende Projekte) haengen nicht
 
 Die Regeln, die auch bei gleichzeitigen Aufrufen halten muessen (ein Pruefauftrag zur Zeit,
 eine Entscheidung je Vorhaben, fortlaufende Kurzzeichen, die Tagesgrenze je Lauf, ein Gespraech
-wird nur einmal und nur ganz uebernommen), stehen hier unter dem Schloss.
+wird nur einmal und nur ganz uebernommen, ein Plan wirkt nur einmal und nur ganz), stehen hier unter
+dem Schloss.
 """
 from __future__ import annotations
 
@@ -63,9 +67,12 @@ from spaces.portfolio.modell import (
     EntscheidungsArt,
     Entscheidung,
     MONAT_FEHLER,
+    PLAN_BEGRUENDUNG_MAX,
     Kapazitaet,
     Mitglied,
     PaketStand,
+    PlanAnteil,
+    PlanVorschlag,
     Projekt,
     ProjektStand,
     Pruefauftrag,
@@ -77,13 +84,19 @@ from spaces.portfolio.modell import (
     Ziel,
     aufwand_gueltig,
     monat_gueltig,
+    plan_anteile_fehler,
+    plan_begruendung,
 )
 from spaces.portfolio.raster import RASTER_VERSION
 
 GRUENDE = ("laeuft_schon", "falscher_stand", "unveraendert", "heute_schon", "entschieden",
            "keine_bewertung", "bewertung_veraltet", "unter_schwelle")
 GESPRAECH_GRUENDE = ("antwortet_noch", "uebernommen")  # Gruende fuer `Gesperrt` beim Gespraech
+# Gruende fuer `Gesperrt` beim Plan-Vorschlag: das Projekt ist nicht (mehr) angenommen, ein Vorschlag
+# ist schon unterwegs, oder der Vorschlag steht nicht auf `offen` (dann sein Stand).
+PLAN_GRUENDE = ("nicht_angenommen", "plan_offen", "entsteht", "verworfen", "gilt", "gescheitert")
 PRUEF_FRIST = timedelta(minutes=30)
+PLAN_FRIST = timedelta(minutes=30)  # so lange sperrt ein Vorschlag, der noch entsteht, einen neuen
 ANTWORT_FRIST = timedelta(minutes=5)  # so lange sperrt ein wartendes Gespraech die naechste Nachricht
 
 _TITEL_MAX = 200
@@ -112,7 +125,7 @@ class Ungueltig(ValueError):
 
 
 class Gesperrt(Exception):
-    """Der Aufruf ist im jetzigen Stand nicht erlaubt. `grund` ist einer aus `GRUENDE` oder `GESPRAECH_GRUENDE`."""
+    """Der Aufruf ist im jetzigen Stand nicht erlaubt. `grund` aus `GRUENDE`, `GESPRAECH_GRUENDE` oder `PLAN_GRUENDE`."""
 
     def __init__(self, grund: str) -> None:
         super().__init__(grund)
@@ -195,6 +208,17 @@ class Speicher(Protocol):
     def antwort_gescheitert(self, org: str, gespraech_id: str, satz: str, jetzt: datetime,
                             seit: datetime) -> Gespraech: ...
     def gespraech_uebernehmen(self, org: str, gespraech_id: str, mitglied_id: str, jetzt: datetime) -> Projekt: ...
+    def plan(self, org: str, plan_id: str) -> PlanVorschlag | None: ...
+    def plaene(self, org: str, projekt_id: str) -> list[PlanVorschlag]: ...
+    def plan_anlegen(self, org: str, projekt_id: str, jetzt: datetime) -> PlanVorschlag: ...
+    def plan_fuellen(self, org: str, plan_id: str, anteile: tuple[PlanAnteil, ...], begruendung: str,
+                     jetzt: datetime) -> PlanVorschlag: ...
+    def plan_scheitern(self, org: str, plan_id: str, grund: str, jetzt: datetime) -> PlanVorschlag: ...
+    def plan_anteil_bestaetigen(self, org: str, plan_id: str, abteilung_id: str, urheber_id: str,
+                                jetzt: datetime) -> PlanVorschlag: ...
+    def plan_ganz_bestaetigen(self, org: str, plan_id: str, urheber_id: str, jetzt: datetime) -> PlanVorschlag: ...
+    def plan_verwerfen(self, org: str, plan_id: str, grund: str, urheber_id: str,
+                       jetzt: datetime) -> PlanVorschlag: ...
 
 
 @dataclass
@@ -217,6 +241,7 @@ class _Bestand:
     ziele: dict[str, Ziel] = field(default_factory=dict)
     schwelle: int = SCHWELLE_VORGABE
     gespraeche: dict[str, Gespraech] = field(default_factory=dict)
+    plaene: dict[str, PlanVorschlag] = field(default_factory=dict)
 
 
 def _kennung() -> str:
@@ -309,6 +334,27 @@ def _laufender_schritt(b: _Bestand, gespraech_id: str, seit: object) -> Gespraec
     if gespraech.stand != "wartet" or gespraech.wartet_seit is None or gespraech.wartet_seit != seit:
         raise Veraltet(gespraech_id)
     return gespraech
+
+
+def _anteil_der_abteilung(b: _Bestand, projekt_id: str, abteilung_id: str) -> Anteil | None:
+    return next((a for a in b.anteile.values() if a.projekt_id == projekt_id and a.abteilung_id == abteilung_id),
+                None)
+
+
+def _entstehender_plan(b: _Bestand, plan_id: str) -> PlanVorschlag:
+    """Der Vorschlag, solange der Planer an ihm ist; sonst `Veraltet` (abgeloest, gescheitert oder schon gefuellt)."""
+    plan = _gefunden(b.plaene, plan_id)
+    if plan.stand != "entsteht":
+        raise Veraltet(plan_id)
+    return plan
+
+
+def _offener_plan(b: _Bestand, plan_id: str) -> PlanVorschlag:
+    """Der Vorschlag, wenn er auf Bestaetigung wartet; sonst `Gesperrt` mit seinem Stand als Grund."""
+    plan = _gefunden(b.plaene, plan_id)
+    if plan.stand != "offen":
+        raise Gesperrt(plan.stand)
+    return plan
 
 
 def _nachricht_text(wert: object, bezeichnung: str) -> str:
@@ -439,42 +485,52 @@ class SpeicherImGedaechtnis:
             return self._bestand(org).schwelle
 
     # --- Schreiben, mit Verlauf -----------------------------------------------------------
+    # Die Teile `_..._ohne_schloss` laufen nur unter dem schon gehaltenen Schloss. So legt die letzte
+    # Bestaetigung eines Plans alle Anteile und Pakete in einem Zug an; das Schloss ist nicht reentrant.
+    def _anteil_anlegen_ohne_schloss(self, b: _Bestand, projekt_id: str, abteilung_id: str, start_monat: str,
+                                     end_monat: str, urheber_id: str, jetzt: datetime) -> Anteil:
+        _gefunden(b.projekte, projekt_id)
+        abteilung = _gefunden(b.abteilungen, abteilung_id)
+        _gefunden(b.mitglieder, urheber_id)
+        if not (isinstance(start_monat, str) and isinstance(end_monat, str)
+                and monat_gueltig(start_monat) and monat_gueltig(end_monat)):
+            raise Ungueltig(MONAT_FEHLER)
+        if end_monat < start_monat:
+            raise Ungueltig("Ende liegt vor dem Start")
+        if _anteil_der_abteilung(b, projekt_id, abteilung_id) is not None:
+            raise Doppelt(abteilung_id)
+        anteil = Anteil(id=_kennung(), projekt_id=projekt_id, abteilung_id=abteilung_id,
+                        start_monat=start_monat, end_monat=end_monat)
+        b.anteile[anteil.id] = anteil
+        self._anhaengen(b, projekt_id, urheber_id, jetzt, "anteil_angelegt", "", abteilung.name)
+        return anteil
+
+    def _paket_anlegen_ohne_schloss(self, b: _Bestand, anteil_id: str, titel: str, aufwand_pt: int,
+                                    urheber_id: str, jetzt: datetime) -> Arbeitspaket:
+        anteil = _gefunden(b.anteile, anteil_id)
+        _gefunden(b.mitglieder, urheber_id)
+        titel = titel.strip() if isinstance(titel, str) else ""
+        if not 1 <= len(titel) <= _TITEL_MAX:
+            raise Ungueltig(f"Titel muss 1 bis {_TITEL_MAX} Zeichen haben")
+        if not aufwand_gueltig(aufwand_pt):
+            raise Ungueltig("Aufwand muss eine ganze Zahl von 1 bis 5000 Personentagen sein")
+        paket = Arbeitspaket(id=_kennung(), anteil_id=anteil_id, titel=titel, aufwand_pt=aufwand_pt)
+        b.pakete[paket.id] = paket
+        self._anhaengen(b, anteil.projekt_id, urheber_id, jetzt, "paket_angelegt", "",
+                        f"{titel} ({aufwand_pt} PT)")
+        return paket
+
     def anteil_anlegen(self, org: str, projekt_id: str, abteilung_id: str, start_monat: str, end_monat: str,
                        urheber_id: str, jetzt: datetime) -> Anteil:
         with self._schloss:
-            b = self._bestand(org)
-            _gefunden(b.projekte, projekt_id)
-            abteilung = _gefunden(b.abteilungen, abteilung_id)
-            _gefunden(b.mitglieder, urheber_id)
-            if not (isinstance(start_monat, str) and isinstance(end_monat, str)
-                    and monat_gueltig(start_monat) and monat_gueltig(end_monat)):
-                raise Ungueltig(MONAT_FEHLER)
-            if end_monat < start_monat:
-                raise Ungueltig("Ende liegt vor dem Start")
-            if any(a.projekt_id == projekt_id and a.abteilung_id == abteilung_id for a in b.anteile.values()):
-                raise Doppelt(abteilung_id)
-            anteil = Anteil(id=_kennung(), projekt_id=projekt_id, abteilung_id=abteilung_id,
-                            start_monat=start_monat, end_monat=end_monat)
-            b.anteile[anteil.id] = anteil
-            self._anhaengen(b, projekt_id, urheber_id, jetzt, "anteil_angelegt", "", abteilung.name)
-            return anteil
+            return self._anteil_anlegen_ohne_schloss(self._bestand(org), projekt_id, abteilung_id, start_monat,
+                                                     end_monat, urheber_id, jetzt)
 
     def paket_anlegen(self, org: str, anteil_id: str, titel: str, aufwand_pt: int,
                       urheber_id: str, jetzt: datetime) -> Arbeitspaket:
         with self._schloss:
-            b = self._bestand(org)
-            anteil = _gefunden(b.anteile, anteil_id)
-            _gefunden(b.mitglieder, urheber_id)
-            titel = titel.strip() if isinstance(titel, str) else ""
-            if not 1 <= len(titel) <= _TITEL_MAX:
-                raise Ungueltig(f"Titel muss 1 bis {_TITEL_MAX} Zeichen haben")
-            if not aufwand_gueltig(aufwand_pt):
-                raise Ungueltig("Aufwand muss eine ganze Zahl von 1 bis 5000 Personentagen sein")
-            paket = Arbeitspaket(id=_kennung(), anteil_id=anteil_id, titel=titel, aufwand_pt=aufwand_pt)
-            b.pakete[paket.id] = paket
-            self._anhaengen(b, anteil.projekt_id, urheber_id, jetzt, "paket_angelegt", "",
-                            f"{titel} ({aufwand_pt} PT)")
-            return paket
+            return self._paket_anlegen_ohne_schloss(self._bestand(org), anteil_id, titel, aufwand_pt,
+                                                    urheber_id, jetzt)
 
     def paket_stand_setzen(self, org: str, paket_id: str, stand: PaketStand,
                            urheber_id: str, jetzt: datetime) -> Arbeitspaket:
@@ -918,6 +974,166 @@ class SpeicherImGedaechtnis:
             b.gespraeche[gespraech_id] = replace(gespraech, stand="uebernommen", vorhaben_id=projekt.id)
             self._anhaengen(b, projekt.id, mitglied_id, jetzt, "aus_gespraech", "", "Aus dem Gespräch übernommen")
             return b.projekte[projekt.id]  # nach den Belegen, wie es jetzt steht
+
+    # --- Plan-Vorschlag des Agenten (plan.py) -------------------------------------------------
+    def plan(self, org: str, plan_id: str) -> PlanVorschlag | None:
+        with self._schloss:
+            return self._bestand(org).plaene.get(plan_id)
+
+    def plaene(self, org: str, projekt_id: str) -> list[PlanVorschlag]:
+        """Die Vorschlaege zum Projekt, der neueste zuerst."""
+        with self._schloss:
+            eigene = [p for p in reversed(self._bestand(org).plaene.values()) if p.projekt_id == projekt_id]
+            return sorted(eigene, key=lambda p: p.angelegt_am, reverse=True)  # stabil: bei Gleichstand das spaetere
+
+    def plan_anlegen(self, org: str, projekt_id: str, jetzt: datetime) -> PlanVorschlag:
+        """Ein neuer Vorschlag im Stand `entsteht`, ohne Verlaufseintrag; der Planer fuellt ihn danach.
+
+        Nur fuer ein angenommenes Projekt (sonst `Gesperrt("nicht_angenommen")`) und nur, wenn kein
+        anderer Vorschlag `entsteht` oder `offen` ist (sonst `Gesperrt("plan_offen")`). Ein Vorschlag,
+        der seit `PLAN_FRIST` oder laenger `entsteht`, gilt als liegen geblieben: er wird mit Grund
+        `nicht_erreichbar` gescheitert gesetzt und sperrt nicht mehr.
+        """
+        with self._schloss:
+            b = self._bestand(org)
+            projekt = _gefunden(b.projekte, projekt_id)
+            for alt in list(b.plaene.values()):
+                if alt.projekt_id == projekt_id and alt.stand == "entsteht" and jetzt - alt.angelegt_am >= PLAN_FRIST:
+                    # Abgelaufen ist abgelaufen, auch wenn der neue Vorschlag gleich gesperrt wird.
+                    b.plaene[alt.id] = replace(alt, stand="gescheitert", verworfen_grund="nicht_erreichbar")
+            if projekt.stand != "angenommen":
+                raise Gesperrt("nicht_angenommen")
+            if any(p.projekt_id == projekt_id and p.stand in ("entsteht", "offen") for p in b.plaene.values()):
+                raise Gesperrt("plan_offen")
+            plan = PlanVorschlag(id=_kennung(), projekt_id=projekt_id, stand="entsteht", anteile=(), begruendung="",
+                                 ganz_bestaetigt_von_id=None, ganz_bestaetigt_am=None, verworfen_grund="",
+                                 angelegt_am=jetzt)
+            b.plaene[plan.id] = plan
+            return plan
+
+    def plan_fuellen(self, org: str, plan_id: str, anteile: tuple[PlanAnteil, ...], begruendung: str,
+                     jetzt: datetime) -> PlanVorschlag:
+        """Der Vorschlag des Planers (aus `plan_pruefen`); danach `offen`, noch von niemandem bestaetigt.
+
+        Nur solange er `entsteht`, sonst `Veraltet` und nichts aendert sich. Der Verlaufseintrag hat
+        keinen Urheber: geschrieben hat der Agent, keine Person.
+        """
+        with self._schloss:
+            b = self._bestand(org)
+            alt = _entstehender_plan(b, plan_id)
+            fehler = plan_anteile_fehler(anteile)
+            if fehler is not None:
+                raise Ungueltig(fehler)
+            for anteil in anteile:
+                _gefunden(b.abteilungen, anteil.abteilung_id)
+            text = plan_begruendung(begruendung)
+            if text is None:
+                raise Ungueltig(f"Begründung muss 1 bis {PLAN_BEGRUENDUNG_MAX} Zeichen haben")
+            # Bestaetigt wird nur hier im Speicher, nie mit dem Vorschlag.
+            sauber = tuple(replace(a, pakete=tuple(replace(p, titel=p.titel.strip()) for p in a.pakete),
+                                   bestaetigt_von_id=None, bestaetigt_am=None) for a in anteile)
+            neu = replace(alt, stand="offen", anteile=sauber, begruendung=text)
+            b.plaene[plan_id] = neu
+            namen = ", ".join(b.abteilungen[a.abteilung_id].name for a in sauber)
+            self._anhaengen(b, alt.projekt_id, "", jetzt, "plan_vorgeschlagen", "", namen)
+            return neu
+
+    def plan_scheitern(self, org: str, plan_id: str, grund: str, jetzt: datetime) -> PlanVorschlag:
+        """Der Lauf brachte keinen Plan; `grund` ist ein Grundwort des Dienstes. Nur solange er `entsteht`."""
+        with self._schloss:
+            b = self._bestand(org)
+            alt = _entstehender_plan(b, plan_id)
+            text = _text(grund)
+            if text is None:
+                raise Ungueltig(f"Grund muss 1 bis {_TEXT_MAX} Zeichen haben")
+            neu = replace(alt, stand="gescheitert", verworfen_grund=text)
+            b.plaene[plan_id] = neu
+            self._anhaengen(b, alt.projekt_id, "", jetzt, "plan_gescheitert", "", text)
+            return neu
+
+    def plan_anteil_bestaetigen(self, org: str, plan_id: str, abteilung_id: str, urheber_id: str,
+                                jetzt: datetime) -> PlanVorschlag:
+        """Die Leitung der Abteilung bestaetigt ihren Anteil. Rechte prueft der Dienst.
+
+        Eine Abteilung ohne Anteil im Plan: `NichtGefunden`; schon bestaetigt: `Doppelt`. Ist es die
+        letzte fehlende Bestaetigung, wirkt der Plan (siehe `_bestaetigung_eintragen`).
+        """
+        with self._schloss:
+            b = self._bestand(org)
+            alt = _offener_plan(b, plan_id)
+            _gefunden(b.mitglieder, urheber_id)
+            stelle = next((i for i, a in enumerate(alt.anteile) if a.abteilung_id == abteilung_id), None)
+            if stelle is None:
+                raise NichtGefunden(abteilung_id)
+            if alt.anteile[stelle].bestaetigt_von_id is not None:
+                raise Doppelt(abteilung_id)
+            anteile = list(alt.anteile)
+            anteile[stelle] = replace(anteile[stelle], bestaetigt_von_id=urheber_id, bestaetigt_am=jetzt)
+            return self._bestaetigung_eintragen(b, replace(alt, anteile=tuple(anteile)), urheber_id, jetzt,
+                                                "plan_anteil_bestaetigt", b.abteilungen[abteilung_id].name)
+
+    def plan_ganz_bestaetigen(self, org: str, plan_id: str, urheber_id: str, jetzt: datetime) -> PlanVorschlag:
+        """Die Projektleitung bestaetigt den ganzen Plan. Rechte prueft der Dienst; zweimal: `Doppelt`."""
+        with self._schloss:
+            b = self._bestand(org)
+            alt = _offener_plan(b, plan_id)
+            _gefunden(b.mitglieder, urheber_id)
+            if alt.ganz_bestaetigt_von_id is not None:
+                raise Doppelt(plan_id)
+            neu = replace(alt, ganz_bestaetigt_von_id=urheber_id, ganz_bestaetigt_am=jetzt)
+            return self._bestaetigung_eintragen(b, neu, urheber_id, jetzt, "plan_bestaetigt", "")
+
+    def plan_verwerfen(self, org: str, plan_id: str, grund: str, urheber_id: str, jetzt: datetime) -> PlanVorschlag:
+        """Eine Person verwirft einen offenen Vorschlag mit Grund; danach ist ein neuer moeglich."""
+        with self._schloss:
+            b = self._bestand(org)
+            alt = _offener_plan(b, plan_id)
+            _gefunden(b.mitglieder, urheber_id)
+            text = _text(grund)
+            if text is None:
+                raise Ungueltig(f"Grund muss 1 bis {_TEXT_MAX} Zeichen haben")
+            neu = replace(alt, stand="verworfen", verworfen_grund=text)
+            b.plaene[plan_id] = neu
+            self._anhaengen(b, alt.projekt_id, urheber_id, jetzt, "plan_verworfen", alt.stand, text)
+            return neu
+
+    def _bestaetigung_eintragen(self, b: _Bestand, neu: PlanVorschlag, urheber_id: str, jetzt: datetime,
+                                art: str, wert: str) -> PlanVorschlag:
+        """Haelt eine Bestaetigung fest; ist es die letzte, wirkt der Plan im selben Zug (Schloss gehalten).
+
+        Wirken heisst: alle Anteile und Pakete anlegen, das Projekt auf `laeuft`, den Plan auf `gilt`,
+        jeder Verlaufseintrag mit der bestaetigenden Person als Urheber. Vorher wird alles geprueft:
+        ist das Projekt nicht mehr angenommen (`Gesperrt("nicht_angenommen")`) oder hat eine Abteilung
+        schon einen Anteil (`Doppelt`), bleibt alles, wie es war, auch die Bestaetigung selbst.
+        """
+        fertig = neu.ganz_bestaetigt_von_id is not None and all(a.bestaetigt_von_id is not None for a in neu.anteile)
+        if fertig:
+            projekt = _gefunden(b.projekte, neu.projekt_id)
+            if projekt.stand != "angenommen":
+                raise Gesperrt("nicht_angenommen")
+            fehler = plan_anteile_fehler(neu.anteile)
+            if fehler is not None:
+                raise Ungueltig(fehler)
+            for anteil in neu.anteile:
+                _gefunden(b.abteilungen, anteil.abteilung_id)
+                if _anteil_der_abteilung(b, projekt.id, anteil.abteilung_id) is not None:
+                    raise Doppelt(anteil.abteilung_id)
+        # Ab hier wird geschrieben; die Teile unten koennen nach der Pruefung oben nicht mehr scheitern.
+        b.plaene[neu.id] = neu
+        self._anhaengen(b, neu.projekt_id, urheber_id, jetzt, art, "", wert)
+        if not fertig:
+            return neu
+        for vorschlag in neu.anteile:
+            anteil = self._anteil_anlegen_ohne_schloss(b, neu.projekt_id, vorschlag.abteilung_id,
+                                                       vorschlag.start_monat, vorschlag.end_monat, urheber_id, jetzt)
+            for paket in vorschlag.pakete:
+                self._paket_anlegen_ohne_schloss(b, anteil.id, paket.titel, paket.aufwand_pt, urheber_id, jetzt)
+        projekt = b.projekte[neu.projekt_id]
+        b.projekte[projekt.id] = replace(projekt, stand="laeuft")
+        self._anhaengen(b, projekt.id, urheber_id, jetzt, "plan_gilt", projekt.stand, "laeuft")
+        gilt = replace(neu, stand="gilt")
+        b.plaene[neu.id] = gilt
+        return gilt
 
     # --- Nur zum Befuellen, ohne Verlauf --------------------------------------------------
     def abteilung_anlegen(self, org: str, name: str) -> Abteilung:

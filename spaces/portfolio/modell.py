@@ -3,7 +3,9 @@
 Ein Projekt hat Anteile, je Abteilung einen. Ein Anteil hat Arbeitspakete mit Aufwand in
 Personentagen. Fortschritt ist kein Feld: er wird aus den Arbeitspaketen gerechnet
 (siehe fortschritt.py). Felder fuer Geld oder Bankdaten gibt es nicht. Die Angaben eines
-eingereichten Vorhabens stehen in eingang.py.
+eingereichten Vorhabens stehen in eingang.py. Der Plan-Vorschlag des Agenten hat seine
+Datenklassen und Grenzen hier (der Speicher braucht sie); Planer und das Lesen einer Antwort
+stehen in plan.py.
 """
 from __future__ import annotations
 
@@ -26,6 +28,9 @@ AuftragsStand = Literal["offen", "fertig", "gescheitert", "veraltet"]
 # Gespraech zum Einreichen (gespraech.py): offen fuer die naechste Nachricht, wartet auf den Agenten,
 # oder als Vorhaben uebernommen.
 GespraechsStand = Literal["offen", "wartet", "uebernommen"]
+# Plan-Vorschlag des Agenten (plan.py): entsteht (der Agent ist dran), offen (wartet auf Bestaetigung),
+# gilt (Anteile und Pakete sind angelegt), verworfen (von einer Person) oder gescheitert (Lauf ohne Plan).
+PlanStand = Literal["entsteht", "offen", "gilt", "verworfen", "gescheitert"]
 
 # Nur ASCII-Ziffern und nur die Jahre 2000 bis 2099, sonst ordnet der Textvergleich falsch:
 # "10000-01" stuende vor "9999-12", und eine Monatsliste bis dorthin endete nie.
@@ -33,6 +38,12 @@ _MONAT = re.compile(r"^20[0-9]{2}-(0[1-9]|1[0-2])$")
 MONAT_FEHLER = "Monat muss JJJJ-MM sein, Jahr 2000 bis 2099"
 _AUFWAND_MIN = 1
 _AUFWAND_MAX = 5000
+# Grenzen eines Plan-Vorschlags.
+PLAN_ANTEILE_MAX = 8
+PLAN_PAKETE_MAX = 20
+PLAN_TITEL_MAX = 200
+PLAN_PT_MAX = 2000
+PLAN_BEGRUENDUNG_MAX = 600
 
 
 @dataclass(frozen=True)
@@ -170,6 +181,45 @@ class Pruefauftrag:
     beendet_am: datetime | None = None
 
 
+@dataclass(frozen=True)
+class PlanPaket:
+    """Ein vorgeschlagenes Arbeitspaket. `fuer_space`: koennte ein Space es uebernehmen (Vergabe ab Stufe 4)."""
+
+    titel: str
+    aufwand_pt: int
+    fuer_space: bool
+
+
+@dataclass(frozen=True)
+class PlanAnteil:
+    """Ein vorgeschlagener Anteil einer Abteilung; bestaetigt, sobald ihre Leitung zugestimmt hat."""
+
+    abteilung_id: str
+    start_monat: str
+    end_monat: str
+    pakete: tuple[PlanPaket, ...]
+    bestaetigt_von_id: str | None = None
+    bestaetigt_am: datetime | None = None
+
+
+@dataclass(frozen=True)
+class PlanVorschlag:
+    """Ein Plan des Agenten zu einem angenommenen Projekt. Er wirkt erst, wenn alle Stellen bestaetigt haben.
+
+    `verworfen_grund` ist der Grund fuer `verworfen` oder `gescheitert`, sonst leer.
+    """
+
+    id: str
+    projekt_id: str
+    stand: PlanStand
+    anteile: tuple[PlanAnteil, ...]
+    begruendung: str
+    ganz_bestaetigt_von_id: str | None
+    ganz_bestaetigt_am: datetime | None
+    verworfen_grund: str
+    angelegt_am: datetime
+
+
 def monat_gueltig(wert: str) -> bool:
     """Ein Monat ist `JJJJ-MM` mit Jahr 2000 bis 2099 und Monat 01 bis 12."""
     return _MONAT.fullmatch(wert) is not None
@@ -178,3 +228,60 @@ def monat_gueltig(wert: str) -> bool:
 def aufwand_gueltig(wert: object) -> bool:
     """Aufwand ist eine ganze Zahl von 1 bis 5000 Personentagen; `True`/`False` zaehlen nicht."""
     return isinstance(wert, int) and not isinstance(wert, bool) and _AUFWAND_MIN <= wert <= _AUFWAND_MAX
+
+
+def _plan_paket_fehler(paket: object) -> str | None:
+    if not isinstance(paket, PlanPaket):
+        return "Paket hat nicht die richtige Form"
+    titel = paket.titel.strip() if isinstance(paket.titel, str) else ""
+    if not 1 <= len(titel) <= PLAN_TITEL_MAX:
+        return f"Titel eines Pakets muss 1 bis {PLAN_TITEL_MAX} Zeichen haben"
+    if "\n" in titel or "\r" in titel:
+        return "Titel eines Pakets muss in einer Zeile stehen"
+    pt = paket.aufwand_pt
+    # bool ist eine Unterklasse von int, zaehlt hier aber nicht als Zahl.
+    if not isinstance(pt, int) or isinstance(pt, bool) or not 1 <= pt <= PLAN_PT_MAX:
+        return f"Aufwand eines Pakets muss eine ganze Zahl von 1 bis {PLAN_PT_MAX} Personentagen sein"
+    if not isinstance(paket.fuer_space, bool):
+        return "Kennzeichen für einen Space muss ja oder nein sein"
+    return None
+
+
+def plan_anteile_fehler(anteile: object) -> str | None:
+    """Ein deutscher Grund, warum diese Anteile kein Plan sein koennen, oder None.
+
+    1 bis 8 Anteile, je Abteilung hoechstens einer, Monate wie bei den Angaben (Start nicht nach dem
+    Ende), je Anteil 1 bis 20 Pakete mit Titel (1 bis 200 Zeichen, eine Zeile), 1 bis 2000
+    Personentagen und dem Kennzeichen `fuer_space`. Ob es die Abteilungen gibt, prueft der Speicher.
+    """
+    if not isinstance(anteile, tuple) or not 1 <= len(anteile) <= PLAN_ANTEILE_MAX:
+        return f"Ein Plan hat 1 bis {PLAN_ANTEILE_MAX} Anteile"
+    gesehen: set[str] = set()
+    for anteil in anteile:
+        if not isinstance(anteil, PlanAnteil):
+            return "Anteil hat nicht die richtige Form"
+        if not isinstance(anteil.abteilung_id, str) or not anteil.abteilung_id:
+            return "Anteil braucht eine Abteilung"
+        if anteil.abteilung_id in gesehen:
+            return "Jede Abteilung darf nur einen Anteil haben"
+        gesehen.add(anteil.abteilung_id)
+        start, ende = anteil.start_monat, anteil.end_monat
+        if not (isinstance(start, str) and isinstance(ende, str) and monat_gueltig(start) and monat_gueltig(ende)):
+            return MONAT_FEHLER
+        if ende < start:
+            return "Ende liegt vor dem Start"
+        if not isinstance(anteil.pakete, tuple) or not 1 <= len(anteil.pakete) <= PLAN_PAKETE_MAX:
+            return f"Ein Anteil hat 1 bis {PLAN_PAKETE_MAX} Pakete"
+        for paket in anteil.pakete:
+            fehler = _plan_paket_fehler(paket)
+            if fehler is not None:
+                return fehler
+    return None
+
+
+def plan_begruendung(wert: object) -> str | None:
+    """Die Begruendung ohne Rand, wenn sie 1 bis 600 Zeichen hat, sonst None."""
+    if not isinstance(wert, str):
+        return None
+    text = wert.strip()
+    return text if 1 <= len(text) <= PLAN_BEGRUENDUNG_MAX else None
