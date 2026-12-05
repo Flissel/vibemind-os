@@ -501,12 +501,13 @@ class PgSpeicher:
             return z
 
     def angebot_berichtigen(self, org: str, angebot_id: str, stand: Literal["angenommen", "abgelehnt", "gesendet"],
-                            grund: str, urheber: Urheber, jetzt: datetime) -> Angebot:
+                            grund: str, urheber: Urheber, jetzt: datetime,
+                            ablauf_bestaetigt: bool = False) -> Angebot:
         jetzt = aufruf_pruefen(org, urheber, jetzt)
         kennung = _kennung(angebot_id)
         with self._verbindung() as conn:
             a = None if kennung is None else self._angebot_lesen(conn, org, kennung, sperren=True)
-            b, e = berichtigtes_angebot(a, stand, grund, jetzt)
+            b, e = berichtigtes_angebot(a, stand, grund, jetzt, ablauf_bestaetigt)
             if e is None:
                 return b
             conn.execute("update abrechnung.angebot set stand = %s, entschieden_am = %s, absage_grund = %s,"

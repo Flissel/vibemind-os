@@ -898,10 +898,12 @@ def test_berichtigen_nur_eine_entscheidung(w, stand):
     assert (w.s.angebote("o1"), w.s.verlauf("o1", ALLE)) == vorher
 
 
-def test_berichtigen_braucht_keine_bestaetigung_des_ablaufs(w):
-    a = _im_stand(w, "abgelehnt")
+@pytest.mark.parametrize("von,nach", [("angenommen", "abgelehnt"), ("angenommen", "gesendet"),
+                                      ("abgelehnt", "gesendet")])
+def test_berichtigen_ohne_annehmen_braucht_keine_bestaetigung_des_ablaufs(w, von, nach):
+    a = _im_stand(w, von)
     spaeter = datetime.combine(a.gueltig_bis + timedelta(days=5), T.timetz())
-    assert w.s.angebot_berichtigen("o1", a.id, "angenommen", "Kunde nimmt doch", M, spaeter).stand == "angenommen"
+    assert w.s.angebot_berichtigen("o1", a.id, nach, "Mail vom Kunden", M, spaeter).stand == nach
 
 
 # Gueltig bis 10.01.2027: gesendet am 05.12.2026 mit 36 Tagen.
@@ -964,3 +966,79 @@ def test_bestaetigung_ist_wahr_oder_falsch(w, bestaetigt):
     with pytest.raises(Ungueltig):
         w.s.angebot_entscheiden("o1", a.id, "angenommen", "", M, _ERSTER_TAG_DANACH, ablauf_bestaetigt=bestaetigt)
     assert (w.s.angebote("o1"), w.s.verlauf("o1", ALLE)) == vorher
+
+
+# --- Nachbesserung: Berichtigen nach „angenommen“ verlangt nach Ablauf dieselbe Bestaetigung -----
+
+def _abgelehnt_bis_10_januar(w: SimpleNamespace, jetzt: datetime) -> Angebot:
+    """Ein Angebot bis 10.01.2027, zum Zeitpunkt `jetzt` ohne Bestaetigung abgelehnt."""
+    return w.s.angebot_entscheiden("o1", _bis_10_januar(w).id, "abgelehnt", "zu spät", M, jetzt)
+
+
+def test_umweg_ueber_ablehnen_verlangt_die_bestaetigung(w):
+    """Ablehnen nach Ablauf geht ohne Bestaetigung; danach auf angenommen berichtigen nicht."""
+    a = _abgelehnt_bis_10_januar(w, _ERSTER_TAG_DANACH)
+    vorher = (w.s.angebote("o1"), w.s.verlauf("o1", ALLE))
+    with pytest.raises(Gesperrt, match=_ABGELAUFEN):
+        w.s.angebot_berichtigen("o1", a.id, "angenommen", "Kunde nimmt doch", M, _ERSTER_TAG_DANACH)
+    with pytest.raises(Gesperrt, match=_ABGELAUFEN):
+        w.s.angebot_berichtigen("o1", a.id, "angenommen", "Kunde nimmt doch", M, _ERSTER_TAG_DANACH,
+                                ablauf_bestaetigt=False)
+    assert (w.s.angebote("o1"), w.s.verlauf("o1", ALLE)) == vorher
+
+    n = len(w.s.verlauf("o1", ALLE))
+    b = w.s.angebot_berichtigen("o1", a.id, "angenommen", " Kunde nimmt doch ", M, _ERSTER_TAG_DANACH,
+                                ablauf_bestaetigt=True)
+    assert (b.stand, b.absage_grund, b.berichtigung_grund, b.entschieden_am) == (
+        "angenommen", "", "Kunde nimmt doch", _ERSTER_TAG_DANACH)
+    assert w.s.angebot("o1", a.id) == b
+    assert _neue_eintraege(w, n) == [
+        (M, "angebot_berichtigt", a.id, "abgelehnt",
+         "angenommen nach Ablauf (gültig bis 10.01.2027): Kunde nimmt doch")]
+
+
+def test_berichtigen_auf_angenommen_am_letzten_gueltigen_tag_ohne_bestaetigung(w):
+    a = _abgelehnt_bis_10_januar(w, T)
+    n = len(w.s.verlauf("o1", ALLE))
+    b = w.s.angebot_berichtigen("o1", a.id, "angenommen", "Kunde nimmt doch", M, _LETZTER_TAG_SPAET)
+    assert b.stand == "angenommen"
+    assert _neue_eintraege(w, n) == [(M, "angebot_berichtigt", a.id, "abgelehnt", "angenommen: Kunde nimmt doch")]
+
+
+def test_bestaetigung_ohne_ablauf_aendert_nichts_am_eintrag_der_berichtigung(w):
+    a = _abgelehnt_bis_10_januar(w, T)
+    n = len(w.s.verlauf("o1", ALLE))
+    w.s.angebot_berichtigen("o1", a.id, "angenommen", "Kunde nimmt doch", M, _LETZTER_TAG_SPAET,
+                            ablauf_bestaetigt=True)
+    assert _neue_eintraege(w, n) == [(M, "angebot_berichtigt", a.id, "abgelehnt", "angenommen: Kunde nimmt doch")]
+
+
+@pytest.mark.parametrize("nach", ["abgelehnt", "gesendet"])
+def test_berichtigen_nach_ablauf_ohne_annehmen_ohne_bestaetigung(w, nach):
+    a = w.s.angebot_entscheiden("o1", _bis_10_januar(w).id, "angenommen", "", M, T)
+    n = len(w.s.verlauf("o1", ALLE))
+    b = w.s.angebot_berichtigen("o1", a.id, nach, "Mail vom Kunden", M, _ERSTER_TAG_DANACH)
+    assert b.stand == nach
+    assert _neue_eintraege(w, n) == [(M, "angebot_berichtigt", a.id, "angenommen", f"{nach}: Mail vom Kunden")]
+
+
+@pytest.mark.parametrize("nach", ["angenommen", "gesendet"])
+@pytest.mark.parametrize("bestaetigt", [1, 0, "ja", None])
+def test_bestaetigung_beim_berichtigen_ist_wahr_oder_falsch(w, nach, bestaetigt):
+    a = _abgelehnt_bis_10_januar(w, T)
+    vorher = (w.s.angebote("o1"), w.s.verlauf("o1", ALLE))
+    with pytest.raises(Ungueltig):
+        w.s.angebot_berichtigen("o1", a.id, nach, "Mail vom Kunden", M, _LETZTER_TAG_SPAET,
+                                ablauf_bestaetigt=bestaetigt)
+    assert (w.s.angebote("o1"), w.s.verlauf("o1", ALLE)) == vorher
+
+
+def test_reihenfolge_beim_berichtigen_grund_vor_ablauf(w):
+    """Stand (Gesperrt), dann Ziel (Ungueltig), dann Grund (Ungueltig), dann Ablauf (Gesperrt)."""
+    a = _abgelehnt_bis_10_januar(w, _ERSTER_TAG_DANACH)
+    with pytest.raises(Ungueltig):
+        w.s.angebot_berichtigen("o1", a.id, "angenommen", "  ", M, _ERSTER_TAG_DANACH)
+    with pytest.raises(Ungueltig):
+        w.s.angebot_berichtigen("o1", a.id, "xyz", "  ", M, _ERSTER_TAG_DANACH)
+    with pytest.raises(Gesperrt, match="^Berichtigen"):
+        w.s.angebot_berichtigen("o1", _bis_10_januar(w).id, "xyz", "  ", M, _ERSTER_TAG_DANACH)

@@ -40,7 +40,7 @@ from spaces.abrechnung.modell import (
     preis_gueltig,
     schluessel_gueltig,
 )
-from spaces.abrechnung.regeln import anzeige_stand, geschaeftstag, gueltige_fassung, nummer
+from spaces.abrechnung.regeln import geschaeftstag, gueltige_fassung, nummer
 
 MAX_POSITIONEN = 50
 MAX_ZEILEN = 50
@@ -139,11 +139,13 @@ class Speicher(Protocol):
     (`Gesperrt`) und prueft zuletzt den Grund (`Ungueltig`); danach laesst sich das Angebot weder
     entscheiden noch berichtigen, und die Nummer bleibt vergeben. `angebot_berichtigen` prueft die
     Kennung, weist jeden Stand ausser `angenommen` und `abgelehnt` ab (`Gesperrt`), dann ein Ziel
-    ausser `angenommen`, `abgelehnt` und `gesendet` und ein Ziel gleich dem Stand (`Ungueltig`) und
-    zuletzt den Grund (`Ungueltig`). Der Grund steht als `berichtigung_grund` am Angebot und ist bei
+    ausser `angenommen`, `abgelehnt` und `gesendet` und ein Ziel gleich dem Stand (`Ungueltig`),
+    `ablauf_bestaetigt` (wahr oder falsch, `Ungueltig`), dann den Grund (`Ungueltig`) und zuletzt den
+    Ablauf: Berichtigen nach `angenommen` verlangt nach Ablauf dieselbe Bestaetigung wie das
+    Entscheiden (sonst `Gesperrt` mit demselben Text), der Verlauf haelt es fest; nach `abgelehnt`
+    und `gesendet` braucht es keine. Der Grund steht als `berichtigung_grund` am Angebot und ist bei
     `abgelehnt` zugleich der Absagegrund; `gesendet` hebt die Entscheidung auf, danach wird wieder
-    nach den Regeln oben entschieden. Berichtigen braucht keine Bestaetigung des Ablaufs. Gruende
-    sind getrimmt 1 bis `TEXT_MAX` Zeichen.
+    nach den Regeln oben entschieden. Gruende sind getrimmt 1 bis `TEXT_MAX` Zeichen.
 
     Texte mit einem NUL-Zeichen oder einem halben Ersatzzeichen (Surrogat) sind `Ungueltig`:
     Postgres kann sie nicht halten, und beide Speicher sollen dasselbe annehmen.
@@ -185,7 +187,8 @@ class Speicher(Protocol):
     def angebot_zurueckziehen(self, org: str, angebot_id: str, grund: str, urheber: Urheber,
                               jetzt: datetime) -> Angebot: ...
     def angebot_berichtigen(self, org: str, angebot_id: str, stand: Literal["angenommen", "abgelehnt", "gesendet"],
-                            grund: str, urheber: Urheber, jetzt: datetime) -> Angebot: ...
+                            grund: str, urheber: Urheber, jetzt: datetime,
+                            ablauf_bestaetigt: bool = False) -> Angebot: ...
 
 
 # --- Pruefungen, ohne Zustand --------------------------------------------------------------
@@ -245,6 +248,31 @@ def _name(wert: object, feld: str = "Name") -> str:
 def _datum(tag: date) -> str:
     """Ein Tag, wie er in Meldungen und im Verlauf steht: TT.MM.JJJJ."""
     return tag.strftime("%d.%m.%Y")
+
+
+def _bestaetigung(ablauf_bestaetigt: object) -> bool:
+    """Die Bestaetigung des Ablaufs, ein echter Wahrheitswert; sonst `Ungueltig`."""
+    if not isinstance(ablauf_bestaetigt, bool):
+        raise Ungueltig("Die Bestätigung des Ablaufs ist wahr oder falsch.")
+    return ablauf_bestaetigt
+
+
+def _annehmen_nach_ablauf(a: Angebot, jetzt: datetime, ablauf_bestaetigt: bool) -> date | None:
+    """Vor jedem Annehmen, durch Entscheiden wie durch Berichtigen: Liegt der deutsche Geschaeftstag
+    nach `gueltig_bis`, nur mit Bestaetigung, sonst `Gesperrt`. Gibt `gueltig_bis` zurueck, wenn
+    nach Ablauf angenommen wird, sonst None."""
+    bis = a.gueltig_bis
+    if bis is None or geschaeftstag(jetzt) <= bis:
+        return None
+    if not ablauf_bestaetigt:
+        raise Gesperrt(f"Das Angebot ist seit dem {_datum(bis + timedelta(days=1))} abgelaufen. "
+                       "Annehmen nur nach Bestätigung.")
+    return bis
+
+
+def _angenommen_text(bis: date | None) -> str:
+    """Wie das Annehmen im Verlauf steht, nach Ablauf mit dem letzten gueltigen Tag."""
+    return "angenommen" if bis is None else f"angenommen nach Ablauf (gültig bis {_datum(bis)})"
 
 
 def _kurz(wert: object) -> str:
@@ -490,21 +518,14 @@ def entschiedenes_angebot(a: Angebot | None, stand: Literal["angenommen", "abgel
         raise Gesperrt("Entscheiden lässt sich nur ein gesendetes Angebot.")
     if stand not in _ENTSCHEIDUNGEN:
         raise Ungueltig("Entscheidung ist angenommen oder abgelehnt.")
-    if not isinstance(ablauf_bestaetigt, bool):
-        raise Ungueltig("Die Bestätigung des Ablaufs ist wahr oder falsch.")
-    absage = _text(grund, "Grund", 1, TEXT_MAX) if stand == "abgelehnt" else ""
-    # Gueltig bis, wenn ein Annehmen nach Ablauf kommt; sonst None.
-    bis = a.gueltig_bis if stand == "angenommen" and anzeige_stand(a, geschaeftstag(jetzt)) == "abgelaufen" else None
-    if bis is not None and not ablauf_bestaetigt:
-        raise Gesperrt(f"Das Angebot ist seit dem {_datum(bis + timedelta(days=1))} abgelaufen. "
-                       "Annehmen nur nach Bestätigung.")
-    e = dataclasses.replace(a, stand=stand, entschieden_am=jetzt, absage_grund=absage)
+    bestaetigt = _bestaetigung(ablauf_bestaetigt)
     if stand == "abgelehnt":
+        absage = _text(grund, "Grund", 1, TEXT_MAX)
         neu = f"abgelehnt: {absage}"
-    elif bis is not None:
-        neu = f"angenommen nach Ablauf (gültig bis {_datum(bis)})"
     else:
-        neu = "angenommen"
+        absage = ""
+        neu = _angenommen_text(_annehmen_nach_ablauf(a, jetzt, bestaetigt))
+    e = dataclasses.replace(a, stand=stand, entschieden_am=jetzt, absage_grund=absage)
     return e, Eintrag("angebot_entschieden", e.id, "gesendet", neu)
 
 
@@ -534,8 +555,9 @@ def zurueckgezogenes_angebot(a: Angebot | None, grund: str, jetzt: datetime) -> 
 
 
 def berichtigtes_angebot(a: Angebot | None, stand: Literal["angenommen", "abgelehnt", "gesendet"], grund: str,
-                         jetzt: datetime) -> tuple[Angebot, Eintrag | None]:
-    """Berichtigt eine Entscheidung: zur anderen Entscheidung oder zurueck nach `gesendet` (aufheben)."""
+                         jetzt: datetime, ablauf_bestaetigt: bool = False) -> tuple[Angebot, Eintrag | None]:
+    """Berichtigt eine Entscheidung: zur anderen Entscheidung oder zurueck nach `gesendet` (aufheben).
+    Nach `angenommen` gilt nach Ablauf dieselbe Bestaetigung wie beim Entscheiden."""
     if a is None:
         raise NichtGefunden(ANGEBOT_FEHLT)
     if a.stand not in _ENTSCHEIDUNGEN:
@@ -544,7 +566,9 @@ def berichtigtes_angebot(a: Angebot | None, stand: Literal["angenommen", "abgele
         raise Ungueltig("Berichtigen geht nach angenommen, abgelehnt oder gesendet.")
     if stand == a.stand:
         raise Ungueltig(f"Das Angebot ist schon {a.stand}.")
+    bestaetigt = _bestaetigung(ablauf_bestaetigt)
     getrimmt = _text(grund, "Grund", 1, TEXT_MAX)
+    neu = _angenommen_text(_annehmen_nach_ablauf(a, jetzt, bestaetigt)) if stand == "angenommen" else stand
     b = dataclasses.replace(
         a,
         stand=stand,
@@ -552,7 +576,7 @@ def berichtigtes_angebot(a: Angebot | None, stand: Literal["angenommen", "abgele
         absage_grund=getrimmt if stand == "abgelehnt" else "",
         berichtigung_grund=getrimmt,
     )
-    return b, Eintrag("angebot_berichtigt", b.id, a.stand, f"{stand}: {getrimmt}")
+    return b, Eintrag("angebot_berichtigt", b.id, a.stand, f"{neu}: {getrimmt}")
 
 
 # --- Ablage --------------------------------------------------------------------------------
@@ -740,11 +764,12 @@ class SpeicherImGedaechtnis:
             return a
 
     def angebot_berichtigen(self, org: str, angebot_id: str, stand: Literal["angenommen", "abgelehnt", "gesendet"],
-                            grund: str, urheber: Urheber, jetzt: datetime) -> Angebot:
+                            grund: str, urheber: Urheber, jetzt: datetime,
+                            ablauf_bestaetigt: bool = False) -> Angebot:
         jetzt = aufruf_pruefen(org, urheber, jetzt)
         with self._schloss:
             d = self._daten(org)
-            a, e = berichtigtes_angebot(d.angebote.get(angebot_id), stand, grund, jetzt)
+            a, e = berichtigtes_angebot(d.angebote.get(angebot_id), stand, grund, jetzt, ablauf_bestaetigt)
             if e is not None:
                 d.angebote[a.id] = a
                 self._eintragen(d, jetzt, urheber, e)
