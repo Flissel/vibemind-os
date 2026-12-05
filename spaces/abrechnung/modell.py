@@ -1,0 +1,136 @@
+"""Datenklassen der Abrechnung und erlaubte Werte. Ohne Ein- und Ausgabe.
+
+Geld sind ganze Cent, Mengen ganze Hundertstel (150 = 1,5). Nirgends eine Kommazahl, und
+`bool` gilt nicht als Zahl.
+"""
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+from datetime import date, datetime
+from typing import Literal, TypeGuard
+
+Einheit = Literal["stunde", "einmalig", "monat"]
+AngebotStand = Literal["entwurf", "gesendet", "angenommen", "abgelehnt", "verworfen"]
+HandelndeArt = Literal["mensch", "agent"]
+
+_SCHLUESSEL = re.compile(r"[a-z][a-z0-9_]{1,30}")
+PREIS_MAX_CENT = 10_000_000
+MENGE_MIN = 1
+MENGE_MAX = 100_000
+
+
+@dataclass(frozen=True)
+class Position:
+    """Ein Eintrag der Preisliste."""
+
+    schluessel: str
+    name: str
+    einheit: Einheit
+    preis_cent: int
+    text: str
+
+
+@dataclass(frozen=True)
+class Fassung:
+    """Eine Fassung der Preisliste. Wird nie veraendert, nur durch eine neue abgeloest."""
+
+    id: str
+    gueltig_ab: date
+    positionen: tuple[Position, ...]
+    angelegt_am: datetime
+
+
+@dataclass(frozen=True)
+class PaketZeile:
+    schluessel: str
+    menge_hundertstel: int
+
+
+@dataclass(frozen=True)
+class Paket:
+    """Vorlage aus mehreren Positionen mit Menge, zum schnellen Fuellen eines Angebots."""
+
+    id: str
+    name: str
+    zeilen: tuple[PaketZeile, ...]
+
+
+@dataclass(frozen=True)
+class Kunde:
+    id: str
+    rechnungsname: str
+    anschrift: str
+    mail: str
+    kontakt_ref: str
+
+
+@dataclass(frozen=True)
+class Zeile:
+    """Eine Zeile im Angebot. Name, Einheit, Text und Listenpreis sind eine Kopie aus der
+    Fassung, die beim Speichern galt; `grund` erklaert einen abweichenden Einzelpreis."""
+
+    schluessel: str
+    name: str
+    einheit: Einheit
+    text: str
+    menge_hundertstel: int
+    einzelpreis_cent: int
+    listenpreis_cent: int
+    grund: str
+
+
+@dataclass(frozen=True)
+class Angebot:
+    """Ein Angebot. Nummer, Empfaenger und `gueltig_bis` werden erst beim Festschreiben gesetzt."""
+
+    id: str
+    kunde_id: str
+    stand: AngebotStand
+    zeilen: tuple[Zeile, ...]
+    gueltig_tage: int
+    angelegt_am: datetime
+    nummer: str | None = None
+    gesendet_am: datetime | None = None
+    gueltig_bis: date | None = None
+    empfaenger_name: str = ""
+    empfaenger_anschrift: str = ""
+    entschieden_am: datetime | None = None
+    absage_grund: str = ""
+
+
+@dataclass(frozen=True)
+class Urheber:
+    """Wer gehandelt hat: ein Mensch oder ein Agent."""
+
+    name: str
+    art: HandelndeArt
+
+
+@dataclass(frozen=True)
+class VerlaufsEintrag:
+    """Ein Eintrag im Verlauf. Der Verlauf wird nur angehaengt."""
+
+    id: str
+    zeit: datetime
+    urheber: Urheber
+    art: str
+    bezug: str
+    alt: str
+    neu: str
+
+
+def _ganzzahl(wert: object) -> TypeGuard[int]:
+    return isinstance(wert, int) and not isinstance(wert, bool)
+
+
+def schluessel_gueltig(wert: object) -> bool:
+    return isinstance(wert, str) and _SCHLUESSEL.fullmatch(wert) is not None
+
+
+def preis_gueltig(wert: object) -> bool:
+    return _ganzzahl(wert) and 0 <= wert <= PREIS_MAX_CENT
+
+
+def menge_gueltig(wert: object) -> bool:
+    return _ganzzahl(wert) and MENGE_MIN <= wert <= MENGE_MAX

@@ -1,0 +1,50 @@
+"""Tests fuer modell.py. Von der Repo-Wurzel: python -m pytest spaces/abrechnung/tests -q."""
+from __future__ import annotations
+
+import dataclasses
+
+import pytest
+
+from spaces.abrechnung.modell import (
+    Angebot,
+    Fassung,
+    Kunde,
+    Paket,
+    PaketZeile,
+    Position,
+    VerlaufsEintrag,
+    Zeile,
+    menge_gueltig,
+    preis_gueltig,
+    schluessel_gueltig,
+)
+
+
+@pytest.mark.parametrize("w,ok", [
+    ("beratung", True), ("a1_b", True),
+    ("a", False), ("Beratung", False), ("1a", False), ("a" * 32, False), ("", False), (None, False),
+    ("beratung\n", False),
+])
+def test_schluessel_gueltig(w, ok):
+    assert schluessel_gueltig(w) is ok
+
+
+@pytest.mark.parametrize("w,ok", [
+    (0, True), (10_000_000, True),
+    (-1, False), (10_000_001, False), (1.5, False), ("5", False), (True, False),
+])
+def test_preis_gueltig(w, ok):
+    assert preis_gueltig(w) is ok
+
+
+@pytest.mark.parametrize("w,ok", [
+    (1, True), (100_000, True),
+    (0, False), (100_001, False), (1.0, False), (False, False),
+])
+def test_menge_gueltig(w, ok):
+    assert menge_gueltig(w) is ok
+
+
+def test_kein_feld_ist_eine_kommazahl():
+    klassen = (Position, Fassung, PaketZeile, Paket, Kunde, Zeile, Angebot, VerlaufsEintrag)
+    assert not [f.name for k in klassen for f in dataclasses.fields(k) if "float" in str(f.type)]
