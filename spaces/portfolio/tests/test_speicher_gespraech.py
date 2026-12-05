@@ -21,6 +21,7 @@ from spaces.portfolio.speicher import (
     NichtGefunden,
     Ungueltig,
     Unvollstaendig,
+    Veraltet,
 )
 from spaces.portfolio.tests.hilfen import ORG, T, firma, kennung
 
@@ -59,8 +60,8 @@ def voll(s, **anders):
 def bereit(s, entwurf, wer="Milo"):
     """Ein Gespraech von `wer`, in dem der Agent `entwurf` gespeichert hat; Stand `offen`."""
     g = s.gespraech_beginnen(ORG, k(s, wer), T)
-    s.nachricht_annehmen(ORG, g.id, k(s, wer), "Hallo", T)
-    return s.antwort_speichern(ORG, g.id, "Bitte prüfen.", entwurf, T)
+    g = s.nachricht_annehmen(ORG, g.id, k(s, wer), "Hallo", T)
+    return s.antwort_speichern(ORG, g.id, "Bitte prüfen.", entwurf, T, g.wartet_seit)
 
 
 # --- Beginnen und Lesen ----------------------------------------------------------------------
@@ -85,8 +86,9 @@ def test_andere_organisation_sieht_nichts(s):
     with pytest.raises(NichtGefunden):
         s.gespraech_beginnen(FREMD, k(s, "Milo"), T)
     for aufruf in (lambda: s.nachricht_annehmen(FREMD, g.id, k(s, "Milo"), "Hallo", T),
-                   lambda: s.antwort_speichern(FREMD, g.id, "Satz", Entwurf(), T),
-                   lambda: s.antwort_gescheitert(FREMD, g.id, "Satz", T),
+                   lambda: s.antwort_speichern(FREMD, g.id, "Satz", Entwurf(), T, T),
+                   lambda: s.antwort_gescheitert(FREMD, g.id, "Satz", T, T),
+                   lambda: s.antwort_speichern(ORG, "unbekannt", "Satz", Entwurf(), T, T),
                    lambda: s.gespraech_uebernehmen(FREMD, g.id, k(s, "Milo"), T)):
         with pytest.raises(NichtGefunden):
             aufruf()
@@ -114,7 +116,7 @@ def test_nachricht_setzt_wartet(s):
     g = s.nachricht_annehmen(ORG, g.id, milo, "  Hallo  ", T)
     assert (g.stand, g.wartet_seit) == ("wartet", T)
     assert [(n.rolle, n.text, n.zeit) for n in g.nachrichten] == [("person", "Hallo", T)]
-    g = s.antwort_speichern(ORG, g.id, "Was ist das Ziel?", voll(s, ziel=""), T + timedelta(seconds=5))
+    g = s.antwort_speichern(ORG, g.id, "Was ist das Ziel?", voll(s, ziel=""), T + timedelta(seconds=5), T)
     assert (g.stand, g.wartet_seit, g.entwurf) == ("offen", None, voll(s, ziel=""))
     assert [(n.rolle, n.text) for n in g.nachrichten] == [("person", "Hallo"), ("agent", "Was ist das Ziel?")]
 
@@ -137,7 +139,7 @@ def test_antwort_gescheitert(s):
     milo = k(s, "Milo")
     g = s.gespraech_beginnen(ORG, milo, T)
     s.nachricht_annehmen(ORG, g.id, milo, "Hallo", T)
-    g = s.antwort_gescheitert(ORG, g.id, "Der Agent ist gerade nicht erreichbar.", T)
+    g = s.antwort_gescheitert(ORG, g.id, "Der Agent ist gerade nicht erreichbar.", T, T)
     assert (g.stand, g.wartet_seit, g.entwurf) == ("offen", None, Entwurf())
     assert [(n.rolle, n.text) for n in g.nachrichten] == [
         ("person", "Hallo"), ("agent", "Der Agent ist gerade nicht erreichbar.")]
@@ -153,21 +155,75 @@ def test_grenzen(s):
             s.nachricht_annehmen(ORG, g.id, milo, text, T)
     assert s.gespraech(ORG, g.id).nachrichten == ()
     s.nachricht_annehmen(ORG, g.id, milo, "x" * 2000, T)
-    s.antwort_speichern(ORG, g.id, "Weiter.", Entwurf(), T)
+    s.antwort_speichern(ORG, g.id, "Weiter.", Entwurf(), T, T)
     for i in range(39):
         s.nachricht_annehmen(ORG, g.id, milo, f"Nachricht {i}", T)
-        s.antwort_speichern(ORG, g.id, "Weiter.", Entwurf(), T)
+        s.antwort_speichern(ORG, g.id, "Weiter.", Entwurf(), T, T)
     with pytest.raises(Ungueltig):
         s.nachricht_annehmen(ORG, g.id, milo, "Die 41.", T)
     g = s.gespraech(ORG, g.id)
     assert sum(n.rolle == "person" for n in g.nachrichten) == 40 and g.stand == "offen"
-    # Was der Agent speichert, hat dieselben Grenzen und die richtige Form.
+    # Was der Agent speichert, hat dieselben Grenzen und die richtige Form (geprueft im laufenden Schritt).
+    w = s.nachricht_annehmen(ORG, s.gespraech_beginnen(ORG, milo, T).id, milo, "Hallo", T)
     for text, entwurf in (("", Entwurf()), ("x" * 2001, Entwurf()), ("Satz", {"ziel": "x"}), (None, Entwurf())):
         with pytest.raises(Ungueltig):
-            s.antwort_speichern(ORG, g.id, text, entwurf, T)
+            s.antwort_speichern(ORG, w.id, text, entwurf, T, T)
     with pytest.raises(Ungueltig):
-        s.antwort_gescheitert(ORG, g.id, "", T)
-    assert s.gespraech(ORG, g.id) == g
+        s.antwort_gescheitert(ORG, w.id, "", T, T)
+    assert s.gespraech(ORG, w.id) == w and s.gespraech(ORG, g.id) == g
+
+
+# --- Nur der laufende Schritt antwortet (R6) ------------------------------------------------
+
+def test_spaete_antwort_ist_veraltet(s):
+    """Haengt Schritt A und geht nach fuenf Minuten Schritt B los, zaehlt nur noch die Antwort von B."""
+    milo = k(s, "Milo")
+    g = s.gespraech_beginnen(ORG, milo, T)
+    a = s.nachricht_annehmen(ORG, g.id, milo, "Erste", T)
+    b = s.nachricht_annehmen(ORG, g.id, milo, "Zweite", T + ANTWORT_FRIST)
+    assert (a.wartet_seit, b.wartet_seit) == (T, T + ANTWORT_FRIST)
+    with pytest.raises(Veraltet):
+        s.antwort_speichern(ORG, g.id, "Antwort von A", voll(s), T + ANTWORT_FRIST, a.wartet_seit)
+    with pytest.raises(Veraltet):
+        s.antwort_gescheitert(ORG, g.id, "A ist gescheitert.", T + ANTWORT_FRIST, a.wartet_seit)
+    assert s.gespraech(ORG, g.id) == b  # weiter `wartet`, Entwurf und Nachrichten unveraendert
+    # B nimmt die naechste Nachricht nicht vorweg: sie bleibt gesperrt, bis B antwortet.
+    with gesperrt("antwortet_noch"):
+        s.nachricht_annehmen(ORG, g.id, milo, "Dritte", T + ANTWORT_FRIST)
+    fertig = s.antwort_speichern(ORG, g.id, "Antwort von B", voll(s, ziel=""), T + ANTWORT_FRIST, b.wartet_seit)
+    assert (fertig.stand, fertig.entwurf) == ("offen", voll(s, ziel=""))
+    assert [(n.rolle, n.text) for n in fertig.nachrichten] == [
+        ("person", "Erste"), ("person", "Zweite"), ("agent", "Antwort von B")]
+
+
+def test_doppelte_antwort_ist_veraltet(s):
+    milo = k(s, "Milo")
+    g = s.gespraech_beginnen(ORG, milo, T)
+    w = s.nachricht_annehmen(ORG, g.id, milo, "Hallo", T)
+    einmal = s.antwort_speichern(ORG, g.id, "Antwort", voll(s), T, w.wartet_seit)
+    with pytest.raises(Veraltet):
+        s.antwort_speichern(ORG, g.id, "Antwort", voll(s), T, w.wartet_seit)
+    with pytest.raises(Veraltet):
+        s.antwort_gescheitert(ORG, g.id, "Gescheitert.", T, w.wartet_seit)
+    assert s.gespraech(ORG, g.id) == einmal and sum(n.rolle == "agent" for n in einmal.nachrichten) == 1
+
+
+def test_gescheitert_nur_im_laufenden_schritt(s):
+    milo = k(s, "Milo")
+    g = s.gespraech_beginnen(ORG, milo, T)
+    with pytest.raises(Veraltet):  # offen, kein Schritt laeuft
+        s.antwort_gescheitert(ORG, g.id, "Gescheitert.", T, T)
+    with pytest.raises(Veraltet):
+        s.antwort_speichern(ORG, g.id, "Antwort", Entwurf(), T, None)
+    w = s.nachricht_annehmen(ORG, g.id, milo, "Hallo", T)
+    with pytest.raises(Veraltet):  # falsches Zeichen fuer den laufenden Schritt
+        s.antwort_gescheitert(ORG, g.id, "Gescheitert.", T, T + timedelta(seconds=1))
+    assert s.gespraech(ORG, g.id) == w
+    gescheitert = s.antwort_gescheitert(ORG, g.id, "Gescheitert.", T, w.wartet_seit)
+    assert gescheitert.stand == "offen" and gescheitert.nachrichten[-1].text == "Gescheitert."
+    with pytest.raises(Veraltet):
+        s.antwort_gescheitert(ORG, g.id, "Gescheitert.", T, w.wartet_seit)
+    assert s.gespraech(ORG, g.id) == gescheitert
 
 
 # --- Uebernehmen -----------------------------------------------------------------------------
@@ -201,9 +257,9 @@ def test_uebernehmen(s):
     with gesperrt("uebernommen"):
         s.nachricht_annehmen(ORG, g.id, milo, "Noch etwas", T)
     with gesperrt("uebernommen"):
-        s.antwort_speichern(ORG, g.id, "Satz", Entwurf(), T)
+        s.antwort_speichern(ORG, g.id, "Satz", Entwurf(), T, T)
     with gesperrt("uebernommen"):
-        s.antwort_gescheitert(ORG, g.id, "Satz", T)
+        s.antwort_gescheitert(ORG, g.id, "Satz", T, T)
     assert s.projekte(ORG) == [projekt] and s.gespraech(ORG, g.id) == g
     # Das Vorhaben laeuft weiter wie eines aus dem Formular.
     assert s.einreichung_bestaetigen(ORG, projekt.id, milo, T).stand == "in_pruefung"

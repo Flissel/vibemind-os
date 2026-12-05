@@ -203,7 +203,7 @@ def schritt(s, gid):
     antwort = BeispielFuehrer().antworten(unterlage_bauen(g, abteilungen, ziele, T.date()))
     entwurf = entwurf_ergaenzen(g.entwurf, antwort.teile, {n: i for i, n in abteilungen.items()},
                                 {t: i for i, t in ziele.items()})
-    return s.antwort_speichern(ORG, gid, antwort.text, entwurf, T)
+    return s.antwort_speichern(ORG, gid, antwort.text, entwurf, T, g.wartet_seit)
 
 
 def sagen(s, gid, text):

@@ -191,8 +191,9 @@ class Speicher(Protocol):
     def nachricht_annehmen(self, org: str, gespraech_id: str, mitglied_id: str, text: str,
                            jetzt: datetime) -> Gespraech: ...
     def antwort_speichern(self, org: str, gespraech_id: str, text: str, entwurf: Entwurf,
-                          jetzt: datetime) -> Gespraech: ...
-    def antwort_gescheitert(self, org: str, gespraech_id: str, satz: str, jetzt: datetime) -> Gespraech: ...
+                          jetzt: datetime, seit: datetime) -> Gespraech: ...
+    def antwort_gescheitert(self, org: str, gespraech_id: str, satz: str, jetzt: datetime,
+                            seit: datetime) -> Gespraech: ...
     def gespraech_uebernehmen(self, org: str, gespraech_id: str, mitglied_id: str, jetzt: datetime) -> Projekt: ...
 
 
@@ -292,6 +293,21 @@ def _eigenes_gespraech(b: _Bestand, gespraech_id: str, mitglied_id: str) -> Gesp
     gespraech = _gefunden(b.gespraeche, gespraech_id)
     if gespraech.mitglied_id != mitglied_id:
         raise NichtGefunden(gespraech_id)
+    return gespraech
+
+
+def _laufender_schritt(b: _Bestand, gespraech_id: str, seit: object) -> Gespraech:
+    """Das Gespraech, wenn es auf genau den Schritt wartet, der bei `seit` begann.
+
+    Unbekannt: `NichtGefunden`; uebernommen: `Gesperrt("uebernommen")`; nicht wartend oder ein
+    anderer Schritt: `Veraltet`. So zaehlt je Schritt hoechstens eine Antwort, und eine spaete
+    Antwort eines abgeloesten Schritts oeffnet das Gespraech nicht neben dem laufenden.
+    """
+    gespraech = _gefunden(b.gespraeche, gespraech_id)
+    if gespraech.stand == "uebernommen":
+        raise Gesperrt("uebernommen")
+    if gespraech.stand != "wartet" or gespraech.wartet_seit is None or gespraech.wartet_seit != seit:
+        raise Veraltet(gespraech_id)
     return gespraech
 
 
@@ -835,13 +851,16 @@ class SpeicherImGedaechtnis:
             return neu
 
     def antwort_speichern(self, org: str, gespraech_id: str, text: str, entwurf: Entwurf,
-                          jetzt: datetime) -> Gespraech:
-        """Die Antwort des Agenten und der ergaenzte Entwurf (aus `entwurf_ergaenzen`); danach `offen`."""
+                          jetzt: datetime, seit: datetime) -> Gespraech:
+        """Die Antwort des Agenten und der ergaenzte Entwurf (aus `entwurf_ergaenzen`); danach `offen`.
+
+        `seit` ist `wartet_seit` des Gespraechs, mit dem der Schritt begann. Gehoert die Antwort nicht
+        zum laufenden Schritt (schon beantwortet, oder ein neuerer Schritt laeuft), wirft der Aufruf
+        `Veraltet` und aendert nichts.
+        """
         with self._schloss:
             b = self._bestand(org)
-            alt = _gefunden(b.gespraeche, gespraech_id)
-            if alt.stand == "uebernommen":
-                raise Gesperrt("uebernommen")
+            alt = _laufender_schritt(b, gespraech_id, seit)
             inhalt = _nachricht_text(text, "Antwort")
             if not isinstance(entwurf, Entwurf):
                 raise Ungueltig("Entwurf hat nicht die richtige Form")
@@ -850,13 +869,15 @@ class SpeicherImGedaechtnis:
             b.gespraeche[gespraech_id] = neu
             return neu
 
-    def antwort_gescheitert(self, org: str, gespraech_id: str, satz: str, jetzt: datetime) -> Gespraech:
-        """Der Agent hat keine brauchbare Antwort: ein fester `satz` des Dienstes, nie Text des Modells."""
+    def antwort_gescheitert(self, org: str, gespraech_id: str, satz: str, jetzt: datetime,
+                            seit: datetime) -> Gespraech:
+        """Der Agent hat keine brauchbare Antwort: ein fester `satz` des Dienstes, nie Text des Modells.
+
+        `seit` wie bei `antwort_speichern`; nur der laufende Schritt kann scheitern, sonst `Veraltet`.
+        """
         with self._schloss:
             b = self._bestand(org)
-            alt = _gefunden(b.gespraeche, gespraech_id)
-            if alt.stand == "uebernommen":
-                raise Gesperrt("uebernommen")
+            alt = _laufender_schritt(b, gespraech_id, seit)
             inhalt = _nachricht_text(satz, "Satz")
             neu = replace(alt, nachrichten=(*alt.nachrichten, Nachricht("agent", inhalt, jetzt)), stand="offen",
                           wartet_seit=None)
