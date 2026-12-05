@@ -49,7 +49,7 @@ button.warn { background: transparent; border-color: rgba(255, 90, 110, 0.3); co
 button.warn:hover { background: rgba(255, 90, 110, 0.1); }
 button.klein-knopf { font-size: 12px; padding: 3px 10px; }
 
-/* Meldungen: auf der Einladungsseite eine Leiste unter dem Formular, in der Verwaltung oben rechts */
+/* Meldungen: auf der Einladungsseite eine Leiste unter dem Formular, in der Verwaltung unten rechts */
 .meldung { background: var(--flaeche-hoch); border: 1px solid rgba(94, 255, 138, 0.3); border-left: 3px solid var(--ok);
   border-radius: 10px; font-size: 13px; margin: 16px 0; padding: 10px 14px; }
 .meldung.fehler { border-color: rgba(255, 90, 110, 0.35); border-left-color: var(--fehler); }
@@ -134,6 +134,8 @@ p.leer.klein { padding: 16px 0 4px; text-align: left; }
 /* Zeilen zum Aufklappen (Mitglieder, Schluessel): je Eintrag eine tr mit einer Zelle */
 .tabelle-rahmen { background: var(--flaeche); border: 1px solid var(--linie); border-radius: 12px; overflow: hidden; }
 table { border-collapse: collapse; width: 100%; }
+/* festes Layout: eine lange Mail macht die Tabelle nicht breiter als den Rahmen, sie wird gekuerzt */
+table.zeilen { table-layout: fixed; }
 td { border-bottom: 1px solid var(--linie); padding: 0; text-align: left; vertical-align: top; }
 tbody tr:last-child td { border-bottom: 0; }
 tr.klapp.offen { background: rgba(255, 255, 255, 0.035); }

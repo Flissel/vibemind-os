@@ -264,6 +264,39 @@ def test_abmelden_vergisst_alles():
         assert teil in ab, teil
 
 
+def test_abmelden_schliesst_die_formulare():
+    # Nach dem Abmelden steht kein halb ausgefuelltes "Mitglied einladen" oder "Schluessel anlegen"
+    # mehr da, wenn sich jemand anderes anmeldet.
+    ab = _funktion((WEB / "verwaltung.js").read_text(encoding="utf-8"), "function abgemeldet(")
+    assert "formulareZu()" in ab
+
+
+def test_ohne_organisation_sagt_es_nur_die_leere_ansicht():
+    # Ein Admin ohne Organisation: die leere Ansicht sagt es schon. Eine rote Meldung mit demselben
+    # Text, die erst ein Klick schliesst, waere doppelt.
+    skript = (WEB / "verwaltung.js").read_text(encoding="utf-8")
+    betreten = _funktion(skript, "async function betreten(")
+    assert "melden(" not in betreten
+    assert skript.count("Du bist in keiner Organisation Admin.") == 1
+    assert "Du bist in keiner Organisation Admin." in _funktion(skript, "function ansichtZeigen(")
+
+
+def test_lange_zeilen_werden_gekuerzt_statt_abgeschnitten():
+    # Eine lange Mail oder ein langer Schluesselname darf die Tabelle nicht breiter machen als ihren
+    # Rahmen (der schneidet rechts ab: Pfeile, Pillen, Entfernen, Widerrufen). Mit festem Layout bleibt
+    # die Tabelle so breit wie der Rahmen; der Name wird mit "..." gekuerzt, der volle Text steht im title.
+    stil = (WEB / "stil.css").read_text(encoding="utf-8")
+    skript = (WEB / "verwaltung.js").read_text(encoding="utf-8")
+    assert re.search(r"(?m)^table\.zeilen\s*\{[^}]*table-layout\s*:\s*fixed\s*[;}]", stil)
+    name = re.search(r"(?m)^\.zeile-name\s*\{([^}]*)\}", stil).group(1)
+    assert re.search(r"text-overflow\s*:\s*ellipsis", name) and re.search(r"min-width\s*:\s*0\b", name)
+    for klasse in ("pillen", "pfeil"):
+        regel = re.search(rf"(?m)^\.{klasse}\s*\{{([^}}]*)\}}", stil).group(1)
+        assert re.search(r"flex-shrink\s*:\s*0\b", regel), klasse
+    assert 'className: "zeile-name", textContent: m.mail, title: m.mail' in skript
+    assert 'className: "zeile-name", textContent: s.name, title: s.name' in skript
+
+
 def test_spaete_antwort_einer_anderen_organisation_wird_verworfen():
     laden = _funktion((WEB / "verwaltung.js").read_text(encoding="utf-8"), "async function laden(")
     assert "const fuer = org;" in laden

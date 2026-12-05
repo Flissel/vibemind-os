@@ -66,7 +66,7 @@
     return knoten;
   }
 
-  // Eine ruhige Leiste oben rechts. Erfolg verschwindet von selbst, ein Fehler bleibt bis zum Klick.
+  // Eine ruhige Leiste unten rechts. Erfolg verschwindet von selbst, ein Fehler bleibt bis zum Klick.
   let meldungUhr = null;
   function melden(text, fehler) {
     clearTimeout(meldungUhr);
@@ -139,6 +139,7 @@
     anmeldung = null; org = null; betreiber = false; orgs = []; orgDaten = null; neuAnsicht = false;
     bekannt = {}; kopfVon = null; kopfStand = null; orgBereiche = [];
     offen.clear();
+    formulareZu();
     $("innen").hidden = true;
     $("anmelden").hidden = false;
     $("einmal").hidden = true;
@@ -321,8 +322,7 @@
     $("anmelden").hidden = true;
     $("org-neu-zeigen").hidden = !betreiber;
     $("innen").hidden = false;
-    await organisationenLaden(meine);
-    if (!org && !betreiber) melden("Du bist in keiner Organisation Admin.", true);
+    await organisationenLaden(meine);   // ohne Organisation sagt es die leere Ansicht rechts
     if (org) await laden();
   }
 
