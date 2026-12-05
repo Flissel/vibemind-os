@@ -14,14 +14,16 @@ gilt als nicht angemeldet (401).
 Ohne `--abo` bewerten, fuehren und planen die Beispiel-Umsetzungen (kein Modell, kein Netz). Mit
 `--abo` kommen `AboPruefer`, `AboFuehrer` und `AboPlaner` ueber einen Anschluss aus der Umgebung
 (`PORTFOLIO_ABO_URL`, `PORTFOLIO_ABO_SCHLUESSEL`, freiwillig `PORTFOLIO_ABO_MODELL`); reicht sie
-nicht, bricht der Start mit einem Satz ab, der nur die Namen der fehlenden Variablen nennt.
+nicht, bricht der Start mit einem Satz ab, der nur die Namen der fehlenden Variablen nennt. Mit
+`--abo` laufen Gespraechsschritt, Prueflauf und Plan in einem eigenen Faden, nicht in der Anfrage.
 """
 from __future__ import annotations
 
 import argparse
 import os
 import sys
-from collections.abc import Mapping
+import threading
+from collections.abc import Callable, Mapping
 from datetime import datetime, timezone
 
 from fastapi import FastAPI, Request
@@ -54,13 +56,24 @@ def _jetzt() -> datetime:
     return datetime.now(timezone.utc)
 
 
+def im_faden(lauf: Callable[[], None]) -> None:
+    """`starten` fuer `--abo`: der Lauf geht in einen eigenen Daemon-Faden, nicht in die Anfrage.
+
+    Ein Modell braucht fuer einen Schritt des Gespraechs, einen Prueflauf oder einen Plan bis zu
+    Minuten; so wartet die Anfrage nicht darauf, und die Seite fragt den Stand nach.
+    """
+    threading.Thread(target=lauf, daemon=True).start()
+
+
 def vorschau_app(jetzt: datetime | None = None, pruefer: Pruefer | None = None,
-                 fuehrer: Fuehrer | None = None, planer: Planer | None = None) -> FastAPI:
+                 fuehrer: Fuehrer | None = None, planer: Planer | None = None,
+                 starten: Callable[[Callable[[], None]], None] | None = None) -> FastAPI:
     """Ein frischer Dienst auf einer frischen Beispielfirma, dazu die zwei Wege der Vorschau.
 
     Bewertet wird mit dem `BeispielPruefer` (Tests geben einen anderen als `pruefer`), durchs
     Gespraech fuehrt der `BeispielFuehrer` (oder `fuehrer`), den Plan nach einer Annahme schlaegt
-    der `BeispielPlaner` vor (oder `planer`), alles in der Anfrage selbst. Mit `jetzt` steht die Uhr
+    der `BeispielPlaner` vor (oder `planer`). Ohne `starten` laeuft das alles in der Anfrage selbst
+    (Vorgabe des Dienstes), mit `--abo` in einem eigenen Faden (`im_faden`). Mit `jetzt` steht die Uhr
     des Dienstes auf diesem Zeitpunkt (fuer Tests); ohne laeuft sie mit.
     """
     speicher = beispielfirma(jetzt or _jetzt())
@@ -81,8 +94,9 @@ def vorschau_app(jetzt: datetime | None = None, pruefer: Pruefer | None = None,
             raise NichtAngemeldet()
         return Angemeldet(ORG, mitglied)
 
+    mehr = {"starten": starten} if starten is not None else {}
     app = app_bauen(speicher, wer, uhr=uhr, pruefer=pruefer or BeispielPruefer(),
-                    fuehrer=fuehrer or BeispielFuehrer(), planer=planer or BeispielPlaner())
+                    fuehrer=fuehrer or BeispielFuehrer(), planer=planer or BeispielPlaner(), **mehr)
 
     @app.get("/vorschau/personen")
     def personen_lesen():
@@ -120,11 +134,13 @@ def abo_fehlt(umgebung: Mapping[str, str]) -> tuple[str, ...]:
 
 
 def abo_teile(umgebung: Mapping[str, str]) -> dict | None:
-    """Pruefer, Fuehrer und Planer ueber einen Anschluss aus `umgebung`, oder None, wenn sie nicht reicht."""
+    """Pruefer, Fuehrer und Planer ueber einen Anschluss aus `umgebung`, dazu `starten` im eigenen Faden
+    (die Laeufe dauern mit einem Modell lange); oder None, wenn die Umgebung nicht reicht."""
     anschluss = anschluss_aus_umgebung(umgebung)
     if anschluss is None:
         return None
-    return {"pruefer": AboPruefer(anschluss), "fuehrer": AboFuehrer(anschluss), "planer": AboPlaner(anschluss)}
+    return {"pruefer": AboPruefer(anschluss), "fuehrer": AboFuehrer(anschluss), "planer": AboPlaner(anschluss),
+            "starten": im_faden}
 
 
 def main(argv: list[str] | None = None) -> None:

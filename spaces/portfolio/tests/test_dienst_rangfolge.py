@@ -321,7 +321,10 @@ def test_herkunft_steht_an_jeder_zeile(c, s):
 def test_portfolio_und_projekt_zeigen_rang_und_bewertung(c, s):
     it, kira = kennung(s, "IT"), kennung(s, "Kira")
     neu = angenommen(s, "Angenommen", 78)
-    s.anteil_anlegen(ORG, neu, it, "2027-01", "2027-03", kira, T)
+    # Vor dem Start entsteht ein Anteil nur ueber den Plan (anteil_anlegen sperrt); damit das angenommene
+    # Projekt im IT-Portfolio steht, legt der Test ihn direkt unter dem Schloss an.
+    with s._schloss:
+        s._anteil_anlegen_ohne_schloss(s._orgs[ORG], neu, it, "2027-01", "2027-03", kira, T)
     alt = s.projekt_anlegen(ORG, "Vor dem Eingang", "intern", "Geschäftsführung", kira, kira, T).id
     s.anteil_anlegen(ORG, alt, it, "2027-01", "2027-03", kira, T)
 

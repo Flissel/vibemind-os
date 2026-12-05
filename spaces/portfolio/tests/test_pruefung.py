@@ -386,3 +386,12 @@ def test_satz_im_text_ueberredet_den_pruefer_aber_nicht_die_beleg_regel():
 def test_satz_im_text_mit_ueberredbarem_pruefer_bleibt_unter_der_schwelle():
     b = _ueberredet_bewertet()
     assert b.prozent < 70 and b.empfehlung == "nicht_annehmen"
+
+
+def test_modul_beschreibt_den_deckel_und_nicht_mehr_den_alten_stand():
+    from spaces.portfolio import pruefung
+    from spaces.portfolio.bewertung import URTEIL_DECKEL
+
+    text = pruefung.__doc__
+    assert URTEIL_DECKEL == 3 and "hoechstens 3" in text and "Beleg seiner Sicht" in text
+    assert "Hier steckt Stufe 2b ein Modell ein" not in text and "Bis dahin" not in text

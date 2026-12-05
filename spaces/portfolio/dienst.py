@@ -50,6 +50,7 @@ from spaces.portfolio.speicher import (
     Ungueltig,
     Unvollstaendig,
     Veraltet,
+    von_hand_beteiligen,
 )
 
 log = logging.getLogger("portfolio")
@@ -95,8 +96,11 @@ PLAN_GRUND_SATZ: dict[str, str] = {
     "verworfen": "Dieser Vorschlag ist verworfen.",
     "gilt": "Dieser Plan gilt schon.",
     "gescheitert": "Dieser Vorschlag ist gescheitert. Die Projektleitung kann einen neuen verlangen.",
-    "anteil_vorhanden": "Eine Abteilung dieses Vorschlags hat am Projekt schon einen Anteil. So kann der Plan "
-                        "nicht gelten; bitte den Vorschlag verwerfen.",
+    # Nur noch mit Daten von vor der Regel "vor dem Start nur ueber den Plan" erreichbar; ein neuer
+    # Vorschlag schluege dieselbe Abteilung wieder vor, darum raet der Satz zu keinem Schritt.
+    "anteil_vorhanden": "Eine Abteilung dieses Vorschlags hat am Projekt schon einen Anteil. Deshalb kann dieser "
+                        "Plan nicht gelten.",
+    "plan_vor_beteiligen": "Vor dem Start entstehen die Anteile über den Plan-Vorschlag.",
 }
 
 WEB = Path(__file__).resolve().parent / "web"
@@ -284,6 +288,8 @@ def _projekt(speicher: Speicher, ich: Angemeldet, projekt: Projekt, abteilungen:
                            {"id": projekt.projektleitung_id,
                             "name": namen.get(projekt.projektleitung_id, UNBEKANNT)}),
         "darf_fuehren": rechte.darf_fuehren(ich.mitglied, projekt),
+        # Das Formular "Beteiligen": Recht wie darf_fuehren, aber nicht vor dem Start (dann ueber den Plan).
+        "darf_beteiligen": rechte.darf_fuehren(ich.mitglied, projekt) and von_hand_beteiligen(projekt.stand),
         "verlauf": verlauf_von(speicher, ich, projekt.id, namen),
     })
     return antwort

@@ -331,8 +331,10 @@ def _lauf(speicher: Speicher, pruefer: Pruefer, org: str, auftrag: Pruefauftrag,
                         "oder das Vorhaben entschieden.", auftrag.id)
         except NichtGefunden:
             log.warning("Prüfauftrag %s war beim Speichern nicht mehr offen.", auftrag.id)
-        except Exception:
-            log.exception("Prüfauftrag %s: unerwarteter Fehler im Lauf.", auftrag.id)
+        except Exception as fehler:
+            # Nur die Art des Fehlers, keine Kette: scheitert das Scheitern-Setzen nach einem Fehler des
+            # Modells, haengt dessen Text (etwa ein erfundenes Beleg-Kurzzeichen) an der Ausnahme.
+            log.error("Prüfauftrag %s: unerwarteter Fehler im Lauf (%s).", auftrag.id, type(fehler).__name__)
     return lauf
 
 

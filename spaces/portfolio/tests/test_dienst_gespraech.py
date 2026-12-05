@@ -683,3 +683,9 @@ def test_kein_feld_fuer_geld():
         assert wort not in quelltext
     for wort in ("iban", "konto", "summe", "kosten", "tagessatz"):
         assert wort not in FUEHR_AUFTRAG.lower()
+
+
+def test_systemtext_sagt_dass_entfernen_erst_nach_dem_uebernehmen_geht():
+    """Im Gespraech laesst sich nichts aus dem Entwurf entfernen (teile ergaenzt nur); das Modell sagt das."""
+    assert ("- Aus dem Entwurf entfernen kannst du im Gespräch nichts. Will die Person etwas entfernt haben, "
+            "sag ihr, dass sie das nach dem Übernehmen am Vorhaben korrigiert.") in FUEHR_AUFTRAG

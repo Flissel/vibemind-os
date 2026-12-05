@@ -169,8 +169,9 @@ def test_darf_felder_passen_zur_person(c):
     ida = c("Ida").get(f"/v1/projekte/{kp(c)['id']}").json()
     assert {a["abteilung"]["name"]: (a["darf_stand_setzen"], a["darf_planen"]) for a in ida["anteile"]} == {
         "IT": (True, True), "Marketing": (False, False), "Kundenservice": (False, False)}
-    assert ida["darf_fuehren"] is False
-    assert c("Kira").get(f"/v1/projekte/{kp(c)['id']}").json()["darf_fuehren"] is True
+    assert (ida["darf_fuehren"], ida["darf_beteiligen"]) == (False, False)
+    kira = c("Kira").get(f"/v1/projekte/{kp(c)['id']}").json()
+    assert (kira["darf_fuehren"], kira["darf_beteiligen"]) == (True, True)  # das Projekt laeuft
 
 
 # --- Unbekannt, fremd, nicht angemeldet -------------------------------------------------------

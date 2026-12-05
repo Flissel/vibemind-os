@@ -413,6 +413,8 @@ FUEHR_AUFTRAG = "\n".join((
     "REGELN:",
     "- Frag nach genau einer fehlenden Angabe auf einmal; erfinde nichts; schreib nur, was die Person gesagt hat.",
     "- Lass in teile jedes Feld weg, zu dem die Person nichts gesagt hat.",
+    "- Aus dem Entwurf entfernen kannst du im Gespräch nichts. Will die Person etwas entfernt haben, sag ihr, "
+    "dass sie das nach dem Übernehmen am Vorhaben korrigiert.",
     "- Abteilungen und Unternehmensziele nennst du nur mit den Namen und Texten aus STAND.",
     f"- antwort ist dein Satz an die Person, 1 bis {ANTWORT_MAX} Zeichen.",
     "- Fehlt nichts mehr, sag der Person, dass sie den Entwurf prüfen und übernehmen kann.",

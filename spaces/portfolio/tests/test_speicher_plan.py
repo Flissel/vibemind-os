@@ -101,7 +101,7 @@ def test_plan_anlegen(s, pid):
 
 def test_plan_gruende_getrennt():
     assert PLAN_GRUENDE == ("nicht_angenommen", "plan_offen", "entsteht", "verworfen", "gilt", "gescheitert",
-                            "anteil_vorhanden")
+                            "anteil_vorhanden", "plan_vor_beteiligen")
     assert GRUENDE == ("laeuft_schon", "falscher_stand", "unveraendert", "heute_schon", "entschieden",
                        "keine_bewertung", "bewertung_veraltet", "unter_schwelle")
 
@@ -138,6 +138,27 @@ def test_liegengebliebener_vorschlag_sperrt_nach_30_minuten_nicht_mehr(s, pid):
     assert s.plan(ORG, alt.id) == alt_jetzt
     assert s.plan_fuellen(ORG, neu.id, zwei_anteile(s), "Rechtzeitig.", T + PLAN_FRIST).stand == "offen"
     assert [p.id for p in s.plaene(ORG, pid)] == [neu.id, alt.id]  # neueste zuerst
+
+
+def test_liegengebliebener_vorschlag_steht_im_verlauf_wie_ein_gescheiterter(s, pid):
+    """Beide Wege zu `gescheitert` (plan_scheitern und Ablauf beim Anlegen) hinterlassen denselben Eintrag."""
+    s.plan_anlegen(ORG, pid, T)
+    vorher = len(s.verlauf(ORG, pid))
+    s.plan_anlegen(ORG, pid, T + PLAN_FRIST)
+    neu = s.verlauf(ORG, pid)[:len(s.verlauf(ORG, pid)) - vorher]
+    assert [(e.art, e.urheber_id, e.alt, e.neu, e.zeit) for e in neu] == [
+        ("plan_gescheitert", "", "", "nicht_erreichbar", T + PLAN_FRIST)]
+    # Auch wenn der neue Vorschlag danach gesperrt ist: abgelaufen ist abgelaufen, mit Eintrag.
+    zweites = firma()
+    zweites_pid = angenommen(zweites)
+    zweites.plan_anlegen(ORG, zweites_pid, T)
+    with zweites._schloss:  # in dieser Stufe aendert kein Aufruf ein angenommenes Projekt; hier von Hand
+        b = zweites._orgs[ORG]
+        b.projekte[zweites_pid] = replace(b.projekte[zweites_pid], stand="ruht")
+    with gesperrt("nicht_angenommen"):
+        zweites.plan_anlegen(ORG, zweites_pid, T + PLAN_FRIST)
+    eintrag = zweites.verlauf(ORG, zweites_pid)[0]
+    assert (eintrag.art, eintrag.urheber_id, eintrag.neu) == ("plan_gescheitert", "", "nicht_erreichbar")
 
 
 def test_plan_fuellen(s, pid):
@@ -326,9 +347,29 @@ def test_projekt_inzwischen_anders_entschieden(s, pid, plan):
     assert s.anteile(ORG, pid) == [] and s.pakete(ORG, pid) == [] and s.projekt(ORG, pid).stand == "ruht"
 
 
+def test_vor_dem_start_kein_anteil_von_hand(s, pid, plan):
+    """Regel R12: solange das Projekt angenommen ist, entstehen Anteile nur ueber den Plan."""
+    verlauf = s.verlauf(ORG, pid)
+    with gesperrt("plan_vor_beteiligen"):
+        s.anteil_anlegen(ORG, pid, k(s, "Marketing"), "2027-01", "2027-01", k(s, "Kira"), T)
+    assert s.anteile(ORG, pid) == [] and s.verlauf(ORG, pid) == verlauf
+    with pytest.raises(NichtGefunden):  # unbekannt bleibt unbekannt, vor jeder Regel zum Stand
+        s.anteil_anlegen(ORG, "unbekannt", k(s, "Marketing"), "2027-01", "2027-01", k(s, "Kira"), T)
+    # Der Plan selbst legt seine Anteile an (unter dem Schloss, ohne die Sperre); danach laeuft das Projekt.
+    alle_bestaetigen(s, plan.id)
+    assert s.projekt(ORG, pid).stand == "laeuft" and len(s.anteile(ORG, pid)) == 2
+    # Im Lauf beteiligt die Projektleitung von Hand wie in Stufe 1.
+    neu = s.anteil_anlegen(ORG, pid, k(s, "Kundenservice"), "2027-05", "2027-06", k(s, "Kira"), T)
+    assert neu.abteilung_id == k(s, "Kundenservice") and len(s.anteile(ORG, pid)) == 3
+
+
 def test_vorhandener_anteil_laesst_nichts_halb_angelegt(s, pid, plan):
     alle_bestaetigen(s, plan.id, ("ganz", "IT"))
-    s.anteil_anlegen(ORG, pid, k(s, "Marketing"), "2027-01", "2027-01", k(s, "Mara"), T)
+    # Ein Anteil aus der Zeit vor Regel R12 (von Hand, waehrend das Projekt angenommen war). Der
+    # oeffentliche Weg sperrt das inzwischen; hier legt ihn der Test direkt unter dem Schloss an.
+    marketing, mara = k(s, "Marketing"), k(s, "Mara")  # vor dem Schloss: es ist nicht reentrant
+    with s._schloss:
+        s._anteil_anlegen_ohne_schloss(s._orgs[ORG], pid, marketing, "2027-01", "2027-01", mara, T)
     stand, verlauf = s.plan(ORG, plan.id), s.verlauf(ORG, pid)
     # Nicht `Doppelt` (das hiesse: diese Stelle ist schon bestaetigt): der Plan kann so nicht mehr gelten.
     with gesperrt("anteil_vorhanden"):

@@ -114,6 +114,11 @@ def liegen_geblieben(plan: PlanVorschlag, jetzt: datetime) -> bool:
     return plan.stand == "entsteht" and jetzt - plan.angelegt_am >= PLAN_FRIST
 
 
+def plan_fehl_satz(grund: str) -> str:
+    """Der feste Satz zum Grundwort eines gescheiterten Vorschlags, fuer Hinweise und Vorschlag gleich."""
+    return PLAN_FEHL_SATZ.get(grund, _PLAN_SONST)
+
+
 def plan_antwort(plan: PlanVorschlag, projekt: Projekt, wer: Mitglied, abteilungen: dict[str, Abteilung],
                  mitglieder: dict[str, Mitglied], jetzt: datetime, juengster: bool = False) -> dict:
     """Ein Vorschlag mit dem, was `wer` daran jetzt tun darf (nur, solange er `offen` ist).
@@ -122,10 +127,13 @@ def plan_antwort(plan: PlanVorschlag, projekt: Projekt, wer: Mitglied, abteilung
     gebliebener Vorschlag steht als `gescheitert` mit Grund `nicht_erreichbar` da. `darf_verlangen`
     (einen neuen Vorschlag) gilt nur am juengsten Vorschlag eines Projekts, wenn er gescheitert
     (auch liegen geblieben) oder verworfen ist: dann nimmt `plan_anlegen` einen neuen an.
+    `grund_satz` ist bei einem gescheiterten Vorschlag der feste Satz zu seinem Grund (`plan_fehl_satz`),
+    sonst leer.
     """
     offen = plan.stand == "offen"
     liegt = liegen_geblieben(plan, jetzt)
     stand = "gescheitert" if liegt else plan.stand
+    grund = "nicht_erreichbar" if liegt else plan.verworfen_grund
     namen = {m.id: m.name for m in mitglieder.values()}
     return {
         "id": plan.id,
@@ -146,7 +154,8 @@ def plan_antwort(plan: PlanVorschlag, projekt: Projekt, wer: Mitglied, abteilung
         "darf_verwerfen": offen and rechte.darf_plan_verwerfen(wer, projekt),
         "darf_verlangen": (juengster and stand in ("gescheitert", "verworfen")
                            and rechte.darf_plan_verlangen(wer, projekt)),
-        "verworfen_grund": "nicht_erreichbar" if liegt else plan.verworfen_grund,
+        "verworfen_grund": grund,
+        "grund_satz": plan_fehl_satz(grund) if stand == "gescheitert" else "",
     }
 
 
@@ -172,8 +181,9 @@ def _plan_gescheitert(speicher: Speicher, org: str, projekt_id: str, plaene: lis
                       jetzt: datetime) -> tuple[str, datetime] | None:
     """Grund und Zeit, wenn der juengste Vorschlag gescheitert ist; ein haengender gilt als nicht erreichbar.
 
-    Die Zeit ist die des Verlaufseintrags `plan_gescheitert`; einen Vorschlag, der liegen blieb und
-    beim Anlegen eines neuen gescheitert gesetzt wurde, gibt es ohne Eintrag: dann das Ende der Frist.
+    Die Zeit ist die des Verlaufseintrags `plan_gescheitert` (auch ein Vorschlag, der liegen blieb und
+    beim Anlegen eines neuen gescheitert gesetzt wurde, hat einen, zur Zeit dieses Anlegens); ohne
+    Eintrag (Daten von vorher) das Ende der Frist.
     """
     if not plaene:
         return None
@@ -312,15 +322,14 @@ def plan_wege(app: FastAPI, speicher: Speicher, angemeldet: Callable[[Request], 
                     wartend.append((p.angelegt_am, {"projekt": kurz, **eintrag}))
             if not (rechte.darf_entscheiden(ich.mitglied, projekt) or rechte.darf_fuehren(ich.mitglied, projekt)):
                 continue
-            for was, saetze, sonst, fehlschlag in (
-                    (BEWERTUNG, PRUEF_GRUND_SATZ, _PRUEF_SONST, _bewertung_gescheitert(speicher, ich.org, projekt.id,
-                                                                                       jetzt)),
-                    (PLAN, PLAN_FEHL_SATZ, _PLAN_SONST, _plan_gescheitert(speicher, ich.org, projekt.id, plaene,
-                                                                          jetzt))):
+            for was, satz_zu, fehlschlag in (
+                    (BEWERTUNG, lambda g: PRUEF_GRUND_SATZ.get(g, _PRUEF_SONST),
+                     _bewertung_gescheitert(speicher, ich.org, projekt.id, jetzt)),
+                    (PLAN, plan_fehl_satz, _plan_gescheitert(speicher, ich.org, projekt.id, plaene, jetzt))):
                 if fehlschlag is None or fehlschlag[1] < seit:
                     continue
                 grund, am = fehlschlag
-                gescheitert.append((am, {"projekt": kurz, "was": was, "grund_satz": saetze.get(grund, sonst),
+                gescheitert.append((am, {"projekt": kurz, "was": was, "grund_satz": satz_zu(grund),
                                          "am": _zeit(am)}))
         wartend.sort(key=lambda x: x[0], reverse=True)
         gescheitert.sort(key=lambda x: x[0], reverse=True)

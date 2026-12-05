@@ -205,6 +205,10 @@ window.gemeinsam = (function () {
     if (p.stand === "verworfen" && p.verworfen_grund) {
       teil.append(el("p", { className: "ungeplant", textContent: "Verworfen. Grund: " + p.verworfen_grund }));
     }
+    // Woran ein Vorschlag gescheitert ist, sagt der Dienst als festen Satz (derselbe wie in den Hinweisen).
+    if (p.stand === "gescheitert" && p.grund_satz) {
+      teil.append(el("p", { className: "ungeplant", textContent: p.grund_satz }));
+    }
     for (const a of p.anteile) {
       teil.append(el("h4", { textContent: a.abteilung.name + ", " + monat(a.start_monat) + " bis " + monat(a.end_monat) }),
         el("ul", null, ...a.pakete.map((paket) => {

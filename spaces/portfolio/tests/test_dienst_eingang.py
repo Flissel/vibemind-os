@@ -712,6 +712,34 @@ def test_lauf_mit_unerwartetem_fehler_reisst_nichts_mit(bauen, s, caplog):
     assert [r.levelno for r in caplog.records] == [logging.ERROR]
 
 
+class _ScheiternGehtSchief:
+    """Wickelt den Speicher ein; `pruefauftrag_scheitern` wirft einen unerwarteten Fehler."""
+
+    def __init__(self, innen) -> None:
+        self._innen = innen
+
+    def __getattr__(self, name):
+        return getattr(self._innen, name)
+
+    def pruefauftrag_scheitern(self, *args, **kwargs):
+        raise RuntimeError("Speicher besetzt")
+
+
+def test_unerwarteter_fehler_nach_modellfehler_protokolliert_nur_die_art(bauen, s, caplog):
+    """Text des Modells (hier ein erfundenes Beleg-Kurzzeichen im Fehler des Urteils) kommt nie ins Protokoll,
+    auch nicht ueber die Kette der Ausnahmen, wenn danach das Scheitern-Setzen selbst scheitert."""
+    geheim = "GEHEIMER-MODELLTEXT"
+    c = bauen(speicher=_ScheiternGehtSchief(s), pruefer=Spion(alles(4, (geheim,))))
+    pid = anlegen(c, s)
+    beleg_dazu(c, "Milo", pid)
+    with caplog.at_level(logging.DEBUG, logger="portfolio"):
+        assert bestaetigen(c, "Milo", pid).status_code == 200
+    assert [r.levelno for r in caplog.records] == [logging.ERROR]
+    assert "RuntimeError" in caplog.text
+    assert geheim not in caplog.text
+    assert all(r.exc_info is None and r.exc_text is None for r in caplog.records)
+
+
 def test_veraltete_bewertung_wird_protokolliert_und_verworfen(bauen, s, caplog):
     milo = kennung(s, "Milo")
     neu = {}

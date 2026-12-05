@@ -181,9 +181,9 @@ def test_annahme_stoesst_vorschlag_an(c, s):
     assert len(liste) == 1
     p = liste[0]
     assert set(p) == {"id", "stand", "begruendung", "anteile", "ganz", "darf_ganz", "darf_verwerfen",
-                      "darf_verlangen", "verworfen_grund"}
+                      "darf_verlangen", "verworfen_grund", "grund_satz"}
     assert (p["stand"], p["ganz"], p["darf_ganz"], p["darf_verwerfen"], p["darf_verlangen"],
-            p["verworfen_grund"]) == ("offen", None, True, True, False, "")
+            p["verworfen_grund"], p["grund_satz"]) == ("offen", None, True, True, False, "", "")
     assert p["begruendung"]
     it = {"id": kennung(s, "IT"), "name": "IT"}
     assert p["anteile"][0] == {
@@ -312,20 +312,67 @@ def test_abteilung_ohne_leitung_bestaetigt_die_geschaeftsfuehrung(c, s):
     assert anteil(c, "Gesa", plan_id, s, "Einkauf").status_code == 200
 
 
+def beteiligen(c, wer, pid, s, abteilung="Marketing"):
+    return c(wer).post(f"/v1/projekte/{pid}/anteile", json={"abteilung_id": kennung(s, abteilung),
+                                                            "start_monat": "2027-01", "end_monat": "2027-01"})
+
+
+def test_vor_dem_start_kein_anteil_von_hand(c, s):
+    """Regel R12: vor dem Start entstehen Anteile nur ueber den Plan; die Seite zeigt kein Formular."""
+    pid, plan_id = angenommen_mit_plan(c, s)
+    projekt = c("Kira").get(f"/v1/projekte/{pid}").json()
+    assert (projekt["darf_fuehren"], projekt["darf_beteiligen"]) == (True, False)
+    verlauf = s.verlauf(ORG, pid)
+    antwort = beteiligen(c, "Kira", pid, s)
+    assert antwort.status_code == 409
+    assert antwort.json() == {"fehler": PLAN_GRUND_SATZ["plan_vor_beteiligen"]}
+    assert s.anteile(ORG, pid) == [] and s.verlauf(ORG, pid) == verlauf
+    assert beteiligen(c, "Ida", pid, s).status_code == 403  # das Recht kommt vor dem Stand
+    # Ist der Plan bestaetigt, laeuft das Projekt; dann beteiligt die Projektleitung wie in Stufe 1.
+    for antwort in (ganz(c, "Kira", plan_id), anteil(c, "Ida", plan_id, s, "IT"),
+                    anteil(c, "Mara", plan_id, s, "Marketing")):
+        assert antwort.status_code == 200, antwort.text
+    projekt = c("Kira").get(f"/v1/projekte/{pid}").json()
+    assert (projekt["stand"], projekt["darf_beteiligen"]) == ("laeuft", True)
+    assert c("Ida").get(f"/v1/projekte/{pid}").json()["darf_beteiligen"] is False  # nicht die Projektleitung
+    assert beteiligen(c, "Kira", pid, s, "Kundenservice").status_code == 201
+
+
+def test_verwerfen_und_neuer_plan_fuehren_zum_start(c, s):
+    """Von angenommen nach laeuft nur ueber einen Plan, der gilt; auch nach einem verworfenen."""
+    pid, erster = angenommen_mit_plan(c, s)
+    assert beteiligen(c, "Kira", pid, s).status_code == 409  # kein Umweg von Hand
+    assert verwerfen(c, "Kira", erster, "Marketing später.").status_code == 200
+    antwort = c("Kira").post(f"/v1/projekte/{pid}/plaene", json={})
+    assert antwort.status_code == 202
+    zweiter = plaene(c, pid)[0]
+    assert (zweiter["stand"], zweiter["id"] != erster) == ("offen", True)
+    for antwort in (anteil(c, "Mara", zweiter["id"], s, "Marketing"), ganz(c, "Kira", zweiter["id"]),
+                    anteil(c, "Ida", zweiter["id"], s, "IT")):
+        assert antwort.status_code == 200, antwort.text
+    assert antwort.json()["stand"] == "gilt"
+    assert [p["stand"] for p in plaene(c, pid)] == ["gilt", "verworfen"]
+    projekt = c("Kira").get(f"/v1/projekte/{pid}").json()
+    assert projekt["stand"] == "laeuft" and s.projekt(ORG, pid).stand == "laeuft"
+    assert sorted(a["abteilung"]["name"] for a in projekt["anteile"]) == ["IT", "Marketing"]
+
+
 def test_vorhandener_anteil_verhindert_den_plan(c, s):
+    """Nur noch mit Daten von vor Regel R12 erreichbar: ein Anteil, der schon vor dem Start da war."""
     pid, plan_id = angenommen_mit_plan(c, s)
     assert ganz(c, "Kira", plan_id).status_code == 200
     assert anteil(c, "Ida", plan_id, s, "IT").status_code == 200
-    # Inzwischen legt die Projektleitung von Hand einen Anteil fuer das Marketing an.
-    neu = c("Kira").post(f"/v1/projekte/{pid}/anteile", json={"abteilung_id": kennung(s, "Marketing"),
-                                                               "start_monat": "2027-01", "end_monat": "2027-01"})
-    assert neu.status_code == 201
+    # Der oeffentliche Weg sperrt das; hier legt der Test den alten Anteil direkt unter dem Schloss an.
+    marketing, kira = kennung(s, "Marketing"), kennung(s, "Kira")  # vor dem Schloss: es ist nicht reentrant
+    with s._schloss:
+        s._anteil_anlegen_ohne_schloss(s._orgs[ORG], pid, marketing, "2027-01", "2027-01", kira, T)
     antwort = anteil(c, "Mara", plan_id, s, "Marketing")
     assert antwort.status_code == 409
     assert antwort.json() == {"fehler": PLAN_GRUND_SATZ["anteil_vorhanden"]}
-    assert "verwerfen" in PLAN_GRUND_SATZ["anteil_vorhanden"]
+    # Der Satz raet zu keinem Schritt, der wieder hierher fuehrt (verwerfen und neu verlangen).
+    assert "verwerfen" not in PLAN_GRUND_SATZ["anteil_vorhanden"]
+    assert "nicht gelten" in PLAN_GRUND_SATZ["anteil_vorhanden"]
     assert plaene(c, pid)[0]["stand"] == "offen" and s.projekt(ORG, pid).stand == "angenommen"
-    assert verwerfen(c, "Kira", plan_id).status_code == 200
 
 
 def test_jeder_plan_grund_hat_einen_satz():
@@ -444,6 +491,8 @@ def test_planer_scheitert(bauen, s):
     p = plaene(c, pid)[0]
     assert (p["stand"], p["verworfen_grund"], p["darf_ganz"], p["darf_verwerfen"]) == (
         "gescheitert", "nicht_erreichbar", False, False)
+    # Der Grund steht als fester Satz am Vorschlag, derselbe wie in den Hinweisen.
+    assert p["grund_satz"] == PLAN_FEHL_SATZ["nicht_erreichbar"]
     assert s.projekt(ORG, pid).stand == "angenommen"
     hinweis = {"projekt": {"id": pid, "name": "Rücksendung im Kundenportal"}, "was": "Plan",
                "grund_satz": PLAN_FEHL_SATZ["nicht_erreichbar"], "am": T.isoformat()}
@@ -480,7 +529,24 @@ def test_fehler_des_planers_ergeben_grundwort(bauen, s, fehler, grund, caplog):
     assert (p["stand"], p["verworfen_grund"]) == ("gescheitert", grund)
     assert GEHEIM not in caplog.text
     assert caplog.records, "der gescheiterte Lauf steht im Protokoll"
-    assert hinweise(c, "Kira")["gescheitert"][0]["grund_satz"] == PLAN_FEHL_SATZ[grund]
+    assert hinweise(c, "Kira")["gescheitert"][0]["grund_satz"] == p["grund_satz"] == PLAN_FEHL_SATZ[grund]
+
+
+def test_fremdes_grundwort_ergibt_den_allgemeinen_satz(c, s):
+    pid, plan_id = angenommen_mit_plan(c, s)
+    with s._schloss:  # ein Grundwort, das kein Satz kennt (etwa aus einer aelteren Fassung); hier von Hand
+        b = s._orgs[ORG]
+        b.plaene[plan_id] = replace(b.plaene[plan_id], stand="gescheitert", verworfen_grund=GEHEIM)
+    p = plaene(c, pid)[0]
+    assert p["grund_satz"] == "Der Vorschlag ist gescheitert."
+    assert hinweise(c, "Kira")["gescheitert"][0]["grund_satz"] == p["grund_satz"]
+
+
+def test_nur_ein_gescheiterter_vorschlag_hat_einen_grund_satz(c, s):
+    pid, plan_id = angenommen_mit_plan(c, s)
+    assert verwerfen(c, "Kira", plan_id, "Zu grob.").status_code == 200
+    p = plaene(c, pid)[0]
+    assert (p["stand"], p["verworfen_grund"], p["grund_satz"]) == ("verworfen", "Zu grob.", "")
 
 
 @pytest.mark.parametrize("antwort", [
@@ -538,9 +604,12 @@ def test_liegen_gebliebener_vorschlag_gilt_als_gescheitert(bauen, s, uhr):
     assert (p["stand"], p["verworfen_grund"], p["darf_verlangen"]) == ("entsteht", "", False)
     assert c("Kira").post(f"/v1/projekte/{pid}/plaene", json={}).status_code == 409
 
+    assert p["grund_satz"] == ""
+
     uhr.jetzt = T + PLAN_FRIST
     p = plaene(c, pid)[0]
     assert (p["stand"], p["verworfen_grund"], p["darf_verlangen"]) == ("gescheitert", "nicht_erreichbar", True)
+    assert p["grund_satz"] == PLAN_FEHL_SATZ["nicht_erreichbar"]
     assert plaene(c, pid, "Ida")[0]["darf_verlangen"] is False
     assert s.plaene(ORG, pid)[0].stand == "entsteht"  # gespeichert bleibt er, bis ein neuer verlangt wird
     assert hinweise(c, "Kira")["gescheitert"][0]["grund_satz"] == PLAN_FEHL_SATZ["nicht_erreichbar"]

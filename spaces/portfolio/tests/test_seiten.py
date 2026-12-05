@@ -183,6 +183,22 @@ def test_plan_am_projekt():
         assert wort in skript, wort
 
 
+def test_beteiligen_nur_nach_darf_beteiligen():
+    """Regel R12: das Formular "Beteiligen" zeigt die Seite nur, wenn der Dienst es mit darf_beteiligen erlaubt
+    (Recht und Stand); vor dem Start entstehen Anteile ueber den Plan."""
+    skript = _text("projekt.js")
+    assert '$("beteiligen-teil").hidden = !p.darf_beteiligen;' in skript
+    assert "if (p.darf_beteiligen) beteiligenVorbereiten(" in skript
+    assert "p.darf_fuehren" not in skript
+
+
+def test_gescheiterter_plan_zeigt_seinen_grund_als_text():
+    gemeinsam = _text("gemeinsam.js")
+    teil = gemeinsam[gemeinsam.index("function planTeil("):gemeinsam.index("return {", gemeinsam.index("function planTeil("))]
+    assert 'p.stand === "gescheitert" && p.grund_satz' in teil
+    assert 'textContent: p.grund_satz' in teil
+
+
 def test_ueberbucht_steht_als_wort_da():
     text = _text("rangfolge.js")
     assert "überbucht" in text and "nicht gepflegt" in text

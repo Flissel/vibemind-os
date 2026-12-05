@@ -94,9 +94,10 @@ GRUENDE = ("laeuft_schon", "falscher_stand", "unveraendert", "heute_schon", "ent
 GESPRAECH_GRUENDE = ("antwortet_noch", "uebernommen")  # Gruende fuer `Gesperrt` beim Gespraech
 # Gruende fuer `Gesperrt` beim Plan-Vorschlag: das Projekt ist nicht (mehr) angenommen, ein Vorschlag
 # ist schon unterwegs, der Vorschlag steht nicht auf `offen` (dann sein Stand), oder bei der letzten
-# Bestaetigung hat eine Abteilung des Plans am Projekt schon einen Anteil (so kann er nie gelten).
+# Bestaetigung hat eine Abteilung des Plans am Projekt schon einen Anteil (so kann er nie gelten), oder
+# ein Anteil von Hand fuer ein Projekt, das noch angenommen ist (vor dem Start nur ueber den Plan).
 PLAN_GRUENDE = ("nicht_angenommen", "plan_offen", "entsteht", "verworfen", "gilt", "gescheitert",
-                "anteil_vorhanden")
+                "anteil_vorhanden", "plan_vor_beteiligen")
 PRUEF_FRIST = timedelta(minutes=30)
 PLAN_FRIST = timedelta(minutes=30)  # so lange sperrt ein Vorschlag, der noch entsteht, einen neuen
 ANTWORT_FRIST = timedelta(minutes=5)  # so lange sperrt ein wartendes Gespraech die naechste Nachricht
@@ -112,6 +113,12 @@ _ANLAESSE = get_args(Anlass)
 _ENTSCHEIDUNGS_ARTEN = get_args(EntscheidungsArt)
 _EINGANG_OFFEN = ("vorhaben", "in_pruefung", "zurueckgestellt")  # Angaben und Belege sind noch aenderbar
 _VORZIEHBAR = ("angenommen", "laeuft")
+_NUR_UEBER_DEN_PLAN = ("angenommen",)  # vor dem Start: Anteile entstehen nur ueber den Plan-Vorschlag
+
+
+def von_hand_beteiligen(stand: str) -> bool:
+    """Ob in diesem Stand ein Anteil von Hand (`anteil_anlegen`) entstehen darf. Vor dem Start nicht."""
+    return stand not in _NUR_UEBER_DEN_PLAN
 
 
 class NichtGefunden(LookupError):
@@ -531,8 +538,14 @@ class SpeicherImGedaechtnis:
 
     def anteil_anlegen(self, org: str, projekt_id: str, abteilung_id: str, start_monat: str, end_monat: str,
                        urheber_id: str, jetzt: datetime) -> Anteil:
+        """Ein Anteil von Hand. Fuer ein angenommenes Projekt nicht: vor dem Start entstehen die Anteile
+        nur ueber den Plan-Vorschlag (`Gesperrt("plan_vor_beteiligen")`); sonst liefe ein Plan mit
+        derselben Abteilung bei der letzten Bestaetigung immer wieder in `anteil_vorhanden`."""
         with self._schloss:
-            return self._anteil_anlegen_ohne_schloss(self._bestand(org), projekt_id, abteilung_id, start_monat,
+            b = self._bestand(org)
+            if not von_hand_beteiligen(_gefunden(b.projekte, projekt_id).stand):
+                raise Gesperrt("plan_vor_beteiligen")
+            return self._anteil_anlegen_ohne_schloss(b, projekt_id, abteilung_id, start_monat,
                                                      end_monat, urheber_id, jetzt)
 
     def paket_anlegen(self, org: str, anteil_id: str, titel: str, aufwand_pt: int,
@@ -1000,7 +1013,8 @@ class SpeicherImGedaechtnis:
         Nur fuer ein angenommenes Projekt (sonst `Gesperrt("nicht_angenommen")`) und nur, wenn kein
         anderer Vorschlag `entsteht` oder `offen` ist (sonst `Gesperrt("plan_offen")`). Ein Vorschlag,
         der seit `PLAN_FRIST` oder laenger `entsteht`, gilt als liegen geblieben: er wird mit Grund
-        `nicht_erreichbar` gescheitert gesetzt und sperrt nicht mehr.
+        `nicht_erreichbar` gescheitert gesetzt, mit demselben Verlaufseintrag wie `plan_scheitern`
+        (Agent, ohne Urheber), und sperrt nicht mehr.
         """
         with self._schloss:
             b = self._bestand(org)
@@ -1009,6 +1023,7 @@ class SpeicherImGedaechtnis:
                 if alt.projekt_id == projekt_id and alt.stand == "entsteht" and jetzt - alt.angelegt_am >= PLAN_FRIST:
                     # Abgelaufen ist abgelaufen, auch wenn der neue Vorschlag gleich gesperrt wird.
                     b.plaene[alt.id] = replace(alt, stand="gescheitert", verworfen_grund="nicht_erreichbar")
+                    self._anhaengen(b, projekt_id, "", jetzt, "plan_gescheitert", "", "nicht_erreichbar")
             if projekt.stand != "angenommen":
                 raise Gesperrt("nicht_angenommen")
             if any(p.projekt_id == projekt_id and p.stand in ("entsteht", "offen") for p in b.plaene.values()):

@@ -1,7 +1,7 @@
 "use strict";
 // Seite Projekt: Angaben, Bewertung mit Herkunft und Marken, der juengste Plan-Vorschlag des Agenten,
 // je Anteil die Arbeitspakete, Verlauf. Knoepfe und Formulare gibt es nur, wo der Dienst es mit
-// darf_planen, darf_stand_setzen, darf_fuehren oder den darf_... des Vorschlags erlaubt. Nach jeder
+// darf_planen, darf_stand_setzen, darf_beteiligen oder den darf_... des Vorschlags erlaubt. Nach jeder
 // Aenderung laedt die Seite neu. Alle Daten kommen nur ueber textContent und value in die Seite. Es
 // gibt kein Feld fuer eine Prozentzahl oder einen Rang: Fortschritt, Bewertung und Rang werden nur angezeigt.
 (function () {
@@ -48,8 +48,9 @@
     bewertungZeigen(p, ich);
     planZeigen(await ruf("GET", "/v1/projekte/" + encodeURIComponent(projektId) + "/plaene"));
     $("anteile").replaceChildren(...p.anteile.map(anteilTeil));
-    if (p.darf_fuehren) beteiligenVorbereiten(await ruf("GET", "/v1/abteilungen"), p.anteile);
-    $("beteiligen-teil").hidden = !p.darf_fuehren;
+    // darf_beteiligen: Projektleitung und nicht vor dem Start (dann entstehen Anteile ueber den Plan).
+    if (p.darf_beteiligen) beteiligenVorbereiten(await ruf("GET", "/v1/abteilungen"), p.anteile);
+    $("beteiligen-teil").hidden = !p.darf_beteiligen;
     verlaufZeigen(p.verlauf);
   }
 

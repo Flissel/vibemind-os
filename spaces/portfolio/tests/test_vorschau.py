@@ -176,7 +176,38 @@ def gestartet(monkeypatch):
 
 def test_ohne_abo_baut_die_vorschau_mit_den_beispielen(gestartet):
     vorschau.main(["--port", "8199"])
-    assert gestartet["app"] == {} and gestartet["lauf"]["host"] == "127.0.0.1"
+    assert gestartet["app"] == {} and gestartet["lauf"]["host"] == "127.0.0.1"  # starten bleibt: sofort
+
+
+def test_im_faden_laeuft_im_eigenen_daemon_faden():
+    import threading
+
+    fertig = threading.Event()
+    gesehen: dict = {}
+
+    def lauf():
+        gesehen.update(faden=threading.current_thread())
+        fertig.set()
+
+    assert vorschau.im_faden(lauf) is None
+    assert fertig.wait(5)
+    assert gesehen["faden"] is not threading.main_thread() and gesehen["faden"].daemon
+
+
+def test_abo_teile_geben_den_faden_mit():
+    teile = vorschau.abo_teile({"PORTFOLIO_ABO_URL": _ABO_URL, "PORTFOLIO_ABO_SCHLUESSEL": _ABO_SCHLUESSEL})
+    assert teile["starten"] is vorschau.im_faden
+    assert vorschau.abo_teile({}) is None
+
+
+def test_vorschau_app_reicht_starten_durch(monkeypatch):
+    """`vorschau_app(starten=...)` gibt den Starter an den Dienst; ohne bleibt die Vorgabe (sofort)."""
+    gebaut: list = []
+    echt = vorschau.app_bauen
+    monkeypatch.setattr(vorschau, "app_bauen", lambda *a, **k: gebaut.append(k) or echt(*a, **k))
+    vorschau.vorschau_app(T, starten=vorschau.im_faden)
+    vorschau.vorschau_app(T)
+    assert gebaut[0]["starten"] is vorschau.im_faden and "starten" not in gebaut[1]
 
 
 def test_mit_abo_kommen_pruefer_fuehrer_und_planer_aus_einem_anschluss(gestartet, monkeypatch, capsys):
@@ -189,7 +220,9 @@ def test_mit_abo_kommen_pruefer_fuehrer_und_planer_aus_einem_anschluss(gestartet
     monkeypatch.setenv("PORTFOLIO_ABO_SCHLUESSEL", _ABO_SCHLUESSEL + "\r")  # CRLF-Umgebung
     vorschau.main(["--port", "8184", "--abo"])
     teile = gestartet["app"]
-    assert set(teile) == {"pruefer", "fuehrer", "planer"}
+    assert set(teile) == {"pruefer", "fuehrer", "planer", "starten"}
+    # Ein Modell braucht bis zu Minuten: die Laeufe gehen in einen eigenen Faden, nicht in die Anfrage.
+    assert teile["starten"] is vorschau.im_faden
     assert tuple(type(teile[x]) for x in ("pruefer", "fuehrer", "planer")) == (AboPruefer, AboFuehrer, AboPlaner)
     anschluss = teile["pruefer"]._anschluss
     assert anschluss is teile["fuehrer"]._anschluss is teile["planer"]._anschluss

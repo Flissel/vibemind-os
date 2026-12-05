@@ -4,9 +4,11 @@ Ein Pruefer bewertet ein Vorhaben nach dem Raster (raster.py). Er bekommt nur di
 eine eingefrorene Abschrift der Angaben und der gueltigen Belege, ohne Kennung, ohne Namen
 eines Mitglieds, ohne Verlauf und ohne Gespraech. Den Speicher bekommt er nie, also kann er
 nichts aendern. Seine Antwort setzt `urteil_bereinigen` auf die festen Regeln zurueck
-(Beleg-Regel, gerechnete Kriterien); Prozent und Empfehlung rechnet der Speicher.
+(Beleg-Regel, gerechnete Kriterien, Deckel: ein Urteil ohne Beleg seiner Sicht zaehlt hoechstens 3,
+`bewertung.URTEIL_DECKEL`); Prozent und Empfehlung rechnet der Speicher.
 
-Hier steckt Stufe 2b ein Modell ein. Bis dahin bewertet der `BeispielPruefer` (beispiel.py).
+Pruefer sind der `BeispielPruefer` der Vorfuehrung (beispiel.py, feste Regel, kein Modell) und der
+`AboPruefer` (abo_pruefer.py), der ein Modell ueber den Abo-Anschluss fragt.
 """
 from __future__ import annotations
 
