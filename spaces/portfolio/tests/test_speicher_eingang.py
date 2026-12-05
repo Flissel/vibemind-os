@@ -386,6 +386,45 @@ def test_entscheiden_im_vorhaben_und_zweimal_zurueckstellen_ist_falscher_stand(s
     assert arten(s, p.id) == ["vorhaben_angelegt"] and arten(s, pid) == VH + ["entscheidung"]
 
 
+@pytest.mark.parametrize("art, ueberstimmen, begruendung, leitung", [
+    ("angenommen", True, "Gesetzliche Frist", "Kira"),
+    ("abgelehnt", False, "Passt gerade nicht", None),
+    ("zurueckgestellt", False, "Erst nächstes Jahr", None),
+])
+def test_entscheiden_macht_offene_auftraege_veraltet(v, art, ueberstimmen, begruendung, leitung):
+    # Ein Lauf, der erst nach der Entscheidung fertig wird, aendert den Wert nicht mehr.
+    s, pid = v
+    auftrag = s.pruefauftrag_anlegen(ORG, pid, "eingang", None, T)
+    spaeter = T + timedelta(minutes=5)
+    e = s.entscheiden(ORG, pid, art, begruendung, k(s, leitung) if leitung else None, ueberstimmen,
+                      k(s, "Gesa"), T + timedelta(minutes=1))
+    assert e.prozent is None
+    assert (s.pruefauftrag(ORG, pid).stand, s.pruefauftrag(ORG, pid).beendet_am) == (
+        "veraltet", T + timedelta(minutes=1))
+    with pytest.raises(Veraltet):
+        s.bewertung_speichern(ORG, auftrag.id, alles(4, ("B1",)), spaeter)
+    with pytest.raises(Veraltet):
+        s.pruefauftrag_scheitern(ORG, auftrag.id, "budget", spaeter)
+    assert s.bewertungen(ORG, pid) == [] and s.entscheidungen(ORG, pid)[0].prozent is None
+    assert s.pruefauftrag(ORG, pid).stand == "veraltet"
+    assert arten(s, pid) == VH + ["entscheidung"]
+
+
+def test_entscheiden_laesst_die_letzte_bewertung_stehen(v):
+    s, pid = v
+    bewertet(s, pid, 3)  # 60 %
+    morgen = T + timedelta(days=1)
+    s.einreichung_setzen(ORG, pid, replace(milos_angaben(s), nutzen="Noch weniger Anrufe."), k(s, "Milo"), morgen)
+    s.einreichung_bestaetigen(ORG, pid, k(s, "Milo"), morgen)
+    auftrag = s.pruefauftrag_anlegen(ORG, pid, "eingang", None, morgen)  # der Lauf zu den neuen Angaben
+    e = s.entscheiden(ORG, pid, "angenommen", "Gesetzliche Frist", k(s, "Kira"), True, k(s, "Gesa"), morgen)
+    assert (e.ueberstimmt, e.prozent) == (True, 60)
+    with pytest.raises(Veraltet):
+        s.bewertung_speichern(ORG, auftrag.id, alles(5, ("B1",)), morgen)
+    assert [b.prozent for b in s.bewertungen(ORG, pid)] == [60]
+    assert s.projekt(ORG, pid).stand == "angenommen"
+
+
 def test_zurueckgestelltes_laesst_sich_aendern_und_neu_bestaetigen(v):
     s, pid = v
     s.entscheiden(ORG, pid, "zurueckgestellt", "Erst nächstes Jahr", None, False, k(s, "Mara"), T)

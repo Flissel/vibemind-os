@@ -642,6 +642,27 @@ def test_starten_wird_benutzt(bauen, s):
     assert v["pruefung"] is None
 
 
+def test_lauf_nach_der_entscheidung_aendert_den_wert_nicht(bauen, s, caplog):
+    # Die Geschaeftsfuehrung nimmt gegen die (noch fehlende) Bewertung an, waehrend der Lauf offen ist.
+    laeufe = []
+    c = bauen(starten=laeufe.append)
+    pid = anlegen(c, s)
+    beleg_dazu(c, "Milo", pid)
+    assert bestaetigen(c, "Milo", pid).json()["pruefung"]["stand"] == "offen"
+    antwort = entscheiden(c, "Gesa", pid, art="angenommen", projektleitung_id=kennung(s, "Kira"),
+                          ueberstimmen=True, begruendung="Der Vertrag verlangt es bis Juni.")
+    assert antwort.status_code == 200, antwort.text
+    vorher = c("Ida").get(f"/v1/projekte/{pid}").json()
+    assert vorher["prozent_bewertung"] is None
+    with caplog.at_level(logging.WARNING, logger="portfolio"):
+        laeufe.pop()()  # der Lauf wird erst jetzt fertig
+    nachher = c("Ida").get(f"/v1/projekte/{pid}").json()
+    assert nachher["prozent_bewertung"] is None and nachher["rang"] == vorher["rang"]
+    assert s.bewertungen(ORG, pid) == [] and s.entscheidungen(ORG, pid)[0].prozent is None
+    assert s.pruefauftrag(ORG, pid).stand == "veraltet"
+    assert "bewertung" not in [e["art"] for e in nachher["verlauf"]]
+
+
 def test_bewertung_verlangen_antwortet_mit_dem_offenen_auftrag(bauen, s, uhr):
     laeufe = []
     c = bauen(starten=laeufe.append)

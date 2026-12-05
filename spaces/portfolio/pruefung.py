@@ -155,7 +155,7 @@ def ausfuehren(speicher: Speicher, pruefer: Pruefer, org: str, auftrag: Pruefauf
 
     Scheitert der Pruefer oder ist seine Antwort unbrauchbar, wird der Auftrag gescheitert gesetzt
     und `PruefungGescheitert` geworfen; es bleibt keine Bewertung. Haben sich die Angaben waehrend
-    des Laufs geaendert, wirft der Speicher `Veraltet`.
+    des Laufs geaendert oder wurde das Vorhaben inzwischen entschieden, wirft der Speicher `Veraltet`.
     """
     unterlage = unterlage_bauen(speicher, org, auftrag.projekt_id, uhr().date())
     # Vor dem Pruefer festgehalten, damit nichts, was er mit der Unterlage anstellt, hierher zurueckwirkt.

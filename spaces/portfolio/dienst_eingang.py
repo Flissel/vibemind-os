@@ -326,7 +326,8 @@ def _lauf(speicher: Speicher, pruefer: Pruefer, org: str, auftrag: Pruefauftrag,
         except PruefungGescheitert as fehler:
             log.warning("Prüfauftrag %s gescheitert: %s", auftrag.id, fehler.grund)  # Grund aus PRUEFER_GRUENDE
         except Veraltet:
-            log.warning("Prüfauftrag %s verworfen: Die Angaben wurden während der Bewertung geändert.", auftrag.id)
+            log.warning("Prüfauftrag %s verworfen: Während der Bewertung wurden die Angaben geändert "
+                        "oder das Vorhaben entschieden.", auftrag.id)
         except NichtGefunden:
             log.warning("Prüfauftrag %s war beim Speichern nicht mehr offen.", auftrag.id)
         except Exception:

@@ -246,6 +246,16 @@ def _juengster_auftrag(b: _Bestand, projekt_id: str) -> Pruefauftrag | None:
     return next((x for x in reversed(b.pruefauftraege.values()) if x.projekt_id == projekt_id), None)
 
 
+def _offener_auftrag(b: _Bestand, auftrag_id: str) -> Pruefauftrag:
+    """Der offene Pruefauftrag; `Veraltet`, wenn er verworfen ist (Angaben geaendert oder entschieden)."""
+    auftrag = _gefunden(b.pruefauftraege, auftrag_id)
+    if auftrag.stand == "veraltet":
+        raise Veraltet(auftrag_id)
+    if auftrag.stand != "offen":
+        raise NichtGefunden(auftrag_id)
+    return auftrag
+
+
 def _aktives_vorziehen(b: _Bestand, projekt_id: str) -> Vorziehen | None:
     return next((x for x in b.vorziehen.values() if x.projekt_id == projekt_id and x.entfernt_am is None), None)
 
@@ -574,9 +584,7 @@ class SpeicherImGedaechtnis:
                             jetzt: datetime) -> Bewertung:
         with self._schloss:
             b = self._bestand(org)
-            auftrag = _gefunden(b.pruefauftraege, auftrag_id)
-            if auftrag.stand != "offen":
-                raise NichtGefunden(auftrag_id)
+            auftrag = _offener_auftrag(b, auftrag_id)
             if _stand_jetzt(b, auftrag.projekt_id) != auftrag.angaben_stand:
                 b.pruefauftraege[auftrag_id] = replace(auftrag, stand="veraltet", beendet_am=jetzt)
                 raise Veraltet(auftrag_id)
@@ -601,9 +609,7 @@ class SpeicherImGedaechtnis:
     def pruefauftrag_scheitern(self, org: str, auftrag_id: str, grund: str, jetzt: datetime) -> None:
         with self._schloss:
             b = self._bestand(org)
-            auftrag = _gefunden(b.pruefauftraege, auftrag_id)
-            if auftrag.stand != "offen":
-                raise NichtGefunden(auftrag_id)
+            auftrag = _offener_auftrag(b, auftrag_id)
             text = _text(grund)
             if text is None:
                 raise Ungueltig(f"Grund muss 1 bis {_TEXT_MAX} Zeichen haben")
@@ -657,6 +663,11 @@ class SpeicherImGedaechtnis:
             b.entscheidungen.append(entscheidung)
             leitung = projektleitung_id if art == "angenommen" else projekt.projektleitung_id
             b.projekte[projekt_id] = replace(projekt, stand=art, projektleitung_id=leitung)
+            # Nach der Entscheidung steht der Wert fest: ein Lauf, der noch offen ist, wird verworfen
+            # (`Veraltet` beim Speichern). Neu bewertet wird nur, wenn eine Leitung es verlangt.
+            for auftrag in list(b.pruefauftraege.values()):
+                if auftrag.projekt_id == projekt_id and auftrag.stand == "offen":
+                    b.pruefauftraege[auftrag.id] = replace(auftrag, stand="veraltet", beendet_am=jetzt)
             neu = f"angenommen (überstimmt): {text}" if ueberstimmt else art
             self._anhaengen(b, projekt_id, urheber_id, jetzt, "entscheidung", projekt.stand, neu)
             return entscheidung
