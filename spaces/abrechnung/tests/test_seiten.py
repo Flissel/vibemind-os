@@ -13,13 +13,14 @@ from fastapi.testclient import TestClient
 from spaces.abrechnung import dienst
 from spaces.abrechnung.beispiel import beispiel
 from spaces.abrechnung.dienst import Angemeldet, NichtAngemeldet, app_bauen
+from spaces.abrechnung.modell import Urheber
 from spaces.abrechnung.tests import vorschau
 from spaces.abrechnung.tests.vorschau import vorschau_app
 
 WEB = Path(__file__).resolve().parents[1] / "web"
 T = datetime(2026, 12, 5, 9, 0, tzinfo=timezone.utc)
 CSP_BRIEF = "default-src 'none'; style-src 'self'; script-src 'self'; connect-src 'self'"
-CSP_SEITE = CSP_BRIEF + "; base-uri 'none'; form-action 'none'"
+CSP_SEITE = CSP_BRIEF + "; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
 
 
 # --- aus dem Brief ---------------------------------------------------------------------------
@@ -144,9 +145,9 @@ def _wege_ausserhalb_v1(app) -> set[tuple[str, str]]:
 
 def test_ausserhalb_von_v1_gibt_es_nur_die_seiten():
     app = app_bauen(beispiel(T), _niemand, vorschau.AUSSTELLER, uhr=lambda: T)
-    assert _wege_ausserhalb_v1(app) == {("GET", "/"), ("GET", "/angebot"), ("GET", "/web/{name}")}
+    assert _wege_ausserhalb_v1(app) == {("GET", "/"), ("GET", "/angebot"), ("GET", "/web/{name}"), ("GET", "/gesund")}
     assert _wege_ausserhalb_v1(vorschau_app(T)) == {("GET", "/"), ("GET", "/angebot"), ("GET", "/web/{name}"),
-                                                    ("GET", "/sicht"), ("GET", "/sicht/{art}")}
+                                                    ("GET", "/gesund"), ("GET", "/sicht"), ("GET", "/sicht/{art}")}
 
 
 _GEMEINSAM = re.compile(r"// --- gemeinsam: Anfang.*?// --- gemeinsam: Ende ---", re.S)
@@ -258,6 +259,53 @@ def test_csp_enthaelt_die_vier_angaben_des_briefs():
     kopf = TestClient(vorschau_app(T)).get("/").headers["content-security-policy"]
     assert kopf.startswith(CSP_BRIEF)
     assert "base-uri 'none'" in kopf and "form-action 'none'" in kopf
+
+
+# --- Seiten nur mit Anmeldung (Aufgabe 5) --------------------------------------------------------
+
+_SEITEN = ["/", "/angebot", "/angebot?id=x", "/web/abrechnung.html", "/web/angebot.js", "/web/stil.css"]
+
+
+def _mensch(request: Request) -> Angemeldet:
+    if request.headers.get("authorization") != "Bearer gut":
+        raise NichtAngemeldet()
+    return Angemeldet("beispiel", Urheber("Fenja", "mensch"))
+
+
+@pytest.mark.parametrize("pfad", _SEITEN + ["/web/geheim.txt"])
+def test_geschlossene_seiten_verlangen_dieselbe_pruefung_wie_v1(pfad):
+    zu = app_bauen(beispiel(T), _mensch, vorschau.AUSSTELLER, uhr=lambda: T, seiten_offen=False)
+    for client in (TestClient(zu), TestClient(zu, headers={"authorization": "Bearer schlecht"})):
+        r = client.get(pfad)
+        v1 = client.get("/v1/ich")
+        assert (r.status_code, r.json()) == (v1.status_code, v1.json()) == (401, {"fehler": "Nicht angemeldet."})
+        assert r.headers["www-authenticate"] == v1.headers["www-authenticate"]
+        assert r.headers["x-content-type-options"] == "nosniff"
+
+
+@pytest.mark.parametrize("pfad", _SEITEN)
+def test_geschlossene_seiten_mit_anmeldung(pfad):
+    zu = app_bauen(beispiel(T), _mensch, vorschau.AUSSTELLER, uhr=lambda: T, seiten_offen=False)
+    r = TestClient(zu, headers={"authorization": "Bearer gut"}).get(pfad)
+    assert r.status_code == 200
+    if r.headers["content-type"].startswith("text/html"):
+        assert r.headers["content-security-policy"] == CSP_SEITE
+
+
+def test_geschlossen_bleibt_eine_unbekannte_datei_404_erst_nach_der_pruefung():
+    zu = app_bauen(beispiel(T), _mensch, vorschau.AUSSTELLER, uhr=lambda: T, seiten_offen=False)
+    assert TestClient(zu, headers={"authorization": "Bearer gut"}).get("/web/geheim.txt").status_code == 404
+
+
+@pytest.mark.parametrize("pfad", _SEITEN)
+def test_seiten_sind_nach_vorgabe_offen(pfad):
+    offen = app_bauen(beispiel(T), _niemand, vorschau.AUSSTELLER, uhr=lambda: T)
+    assert TestClient(offen).get(pfad).status_code == 200
+
+
+def test_seiten_verbieten_das_einbetten():
+    for pfad in ("/", "/angebot"):
+        assert "frame-ancestors 'none'" in TestClient(vorschau_app(T)).get(pfad).headers["content-security-policy"]
 
 
 # --- die Vorschau ------------------------------------------------------------------------------

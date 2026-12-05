@@ -1,0 +1,80 @@
+"""Zutritt: wer anfragt, entscheidet der Einlass des Zugangsdienstes (spaces/zugang/einlass.py).
+
+Der Wert kommt nur aus `Authorization: Bearer`, nie aus einem Cookie oder der Adresse. Wie die
+Entscheidung je Stufe ausfaellt, steht im Einlass; hier wird sie nur in `Angemeldet` oder
+`Abgelehnt` uebersetzt, wie im Probedienst des Zugangsdienstes:
+
+    eigener Schluessel des Dienstes  geht nie an die Auskunft; gilt auf `aus` und `melden` als
+                                     Betreiber (ein Mensch), auf `scharf` nicht (401)
+    jeder andere Wert                fragt die Auskunft nach dem Bereich `abrechnung`
+
+Ein Mitglied handelt als Mensch ("Konto <8 Zeichen>"), ein Programm-Schluessel als Agent
+("Schluessel <8 Zeichen>"); die volle Kennung (`member:<id>`, `key:<id>`) steht in
+`Urheber.kennung`. Jeder Angemeldete arbeitet in der Organisation des Dienstes. Was der Einlass
+durchlaesst, aber zu keinem Urheber passt, bleibt zu (503), nie offen.
+"""
+from __future__ import annotations
+
+import hmac
+import logging
+from datetime import datetime, timezone
+from typing import Callable
+
+from starlette.requests import Request
+
+from spaces.abrechnung.dienst import Abgelehnt, Angemeldet
+from spaces.abrechnung.modell import HandelndeArt, Urheber
+from spaces.abrechnung.speicher import aufruf_pruefen
+from spaces.zugang.einlass import Einlass, Entscheidung, bearer_aus
+
+BEREICH = "abrechnung"
+DIENST = "abrechnung"
+BETREIBER = Urheber("Betreiber", "mensch", "schluessel")
+_ARTEN: dict[str, tuple[str, HandelndeArt]] = {"member": ("Konto", "mensch"), "key": ("Schlüssel", "agent")}
+
+_log = logging.getLogger("abrechnung.zutritt")
+
+
+def _urheber(organisation: str, subjekt: str) -> Urheber | None:
+    """Der Urheber zu `member:<id>` oder `key:<id>`; None, wenn das Subjekt nicht passt oder der
+    Speicher die Kennung abweisen wuerde."""
+    vorsatz, doppelpunkt, kennung = subjekt.partition(":")
+    if not doppelpunkt or not kennung or vorsatz not in _ARTEN:
+        return None
+    wort, art = _ARTEN[vorsatz]
+    urheber = Urheber(f"{wort} {kennung[:8]}", art, subjekt)
+    try:
+        # Dieselbe Pruefung, die der Speicher vor jedem Schreiben macht: was er abweist, kommt nicht hinein.
+        aufruf_pruefen(organisation, urheber, datetime.now(timezone.utc))
+    except ValueError:
+        return None
+    return urheber
+
+
+def _angemeldet(entscheidung: Entscheidung, eigener: bool, organisation: str) -> Angemeldet:
+    if not entscheidung.durch:
+        raise Abgelehnt(entscheidung.status)
+    if eigener and entscheidung.ueber == "alt":
+        return Angemeldet(organisation, BETREIBER)
+    if not eigener and entscheidung.ueber == "zugang" and entscheidung.auskunft is not None:
+        urheber = _urheber(organisation, entscheidung.auskunft.subjekt)
+        if urheber is not None:
+            return Angemeldet(organisation, urheber)
+    _log.warning("Zutritt: Die Auskunft passt zu keinem Urheber; abgelehnt mit 503.")
+    raise Abgelehnt(503)
+
+
+def wer_bauen(einlass: Einlass, organisation: str, schluessel: str | None) -> Callable[[Request], Angemeldet]:
+    """`wer` fuer `dienst.app_bauen`. `schluessel` ist der eigene Schluessel des Dienstes (None: keiner)."""
+
+    def wer(request: Request) -> Angemeldet:
+        wert = bearer_aus(request.headers.get("authorization"))
+        eigener = (schluessel is not None and wert is not None
+                   and hmac.compare_digest(wert.encode(), schluessel.encode()))
+        if eigener:     # der eigene Schluessel geht nie an den Zugangsdienst
+            entscheidung = einlass.entscheiden(None, BEREICH, alt_erlaubt=True, wert_ist_alt=True)
+        else:
+            entscheidung = einlass.entscheiden(wert, BEREICH, alt_erlaubt=False)
+        return _angemeldet(entscheidung, eigener, organisation)
+
+    return wer

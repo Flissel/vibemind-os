@@ -2,17 +2,28 @@
 
 Hier liegt die Grenze zwischen Mensch und Agent. Jeder Weg unter /v1 entsteht ueber `weg(...)`
 und nennt dort seine Handlung; geprueft wird vor allem anderen, auch vor dem Rumpf: erst
-angemeldet (sonst 401), dann `rechte.darf` (sonst 403), dann was ein Weg vorab prueft, dann
-der Rumpf (sonst 422), dann der Speicher. Einen abweichenden Preis prueft der Weg selbst, weil
-er dafuer den Rumpf braucht. Wer nicht abweichen darf, speichert immer zum Listenpreis und
-aendert keinen Entwurf, den ein Mensch gespeichert hat. Eine verweigerte Anfrage aendert
-nichts. Die Regeln zum Speichern stehen im Speicher; hier werden sie nur auf HTTP abgebildet.
+angemeldet (sonst 401, 403 oder 503), dann `rechte.darf` (sonst 403), dann was ein Weg vorab
+prueft, dann der Rumpf (ueber RUMPF_MAX 413, sonst 422), dann der Speicher. Einen abweichenden
+Preis prueft der Weg selbst, weil er dafuer den Rumpf braucht. Wer nicht abweichen darf,
+speichert immer zum Listenpreis und aendert keinen Entwurf, den ein Mensch gespeichert hat. Eine
+verweigerte Anfrage aendert nichts. Die Regeln zum Speichern stehen im Speicher; hier werden sie
+nur auf HTTP abgebildet.
 
-Die zwei Seiten und ihre Dateien sind leere Huellen ohne Daten und kommen ohne `wer`; alles,
-was sie zeigen, holen sie ueber /v1.
+Die zwei Seiten und ihre Dateien sind leere Huellen ohne Daten; alles, was sie zeigen, holen sie
+ueber /v1. Mit `seiten_offen=True` (Vorgabe, so in der Vorschau) kommen sie ohne `wer`, sonst
+verlangen sie dieselbe Pruefung wie /v1. `GET /gesund` geht immer ohne Pruefung.
+
+Fehler des Speichers: `Gestoert` wird 503 mit dem festen Text, ein schlichtes `ValueError` ist ein
+Fehler im Dienst und wird 500 mit einem neutralen Text; nach aussen und ins Log geht nie die Ursache.
+
+Start als Dienst: `python -m spaces.abrechnung.dienst`, Einstellungen siehe einstellungen.py.
 """
 from __future__ import annotations
 
+import argparse
+import logging
+import os
+import sys
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
 from pathlib import Path
@@ -33,8 +44,10 @@ from spaces.abrechnung.modell import Angebot, Einheit, Fassung, Kunde, Paket, Pa
 from spaces.abrechnung.rechte import HANDLUNGEN, Handlung, darf
 from spaces.abrechnung.regeln import abweichungen, anzeige_stand, geschaeftstag, gueltige_fassung
 from spaces.abrechnung.speicher import (
+    GESTOERT,
     MENSCHEN_ENTWURF,
     Gesperrt,
+    Gestoert,
     NichtGefunden,
     Speicher,
     Ungueltig,
@@ -44,9 +57,10 @@ from spaces.abrechnung.speicher import (
 
 GUELTIG_TAGE_VORGABE = 30
 VERLAUF_HOECHSTENS = 100
+RUMPF_MAX = 262144      # Bytes; mehr wird nie gelesen
 CSP_DRUCK = "default-src 'none'; style-src 'unsafe-inline'"
 CSP_SEITE = ("default-src 'none'; style-src 'self'; script-src 'self'; connect-src 'self'; "
-             "base-uri 'none'; form-action 'none'")
+             "base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
 WEB = Path(__file__).resolve().parent / "web"
 _HTML = "text/html; charset=utf-8"
 # Genau diese fuenf Dateien; der Name aus der Anfrage wird nie zu einem Pfad zusammengesetzt.
@@ -59,6 +73,12 @@ _DATEIEN: dict[str, tuple[Path, str]] = {
 }
 _GENAU_EINS = "zeilen_oder_paket"
 Entscheidung = Literal["angenommen", "abgelehnt"]
+_ABGELEHNT: dict[int, tuple[str, dict[str, str] | None]] = {
+    401: ("Nicht angemeldet.", {"WWW-Authenticate": 'Bearer realm="abrechnung"'}),
+    403: ("Kein Zugang zur Abrechnung.", None),
+    503: ("Anmeldung gerade nicht prüfbar.", None),
+}
+_log = logging.getLogger("abrechnung")
 
 
 @dataclass(frozen=True)
@@ -69,8 +89,20 @@ class Angemeldet:
     urheber: Urheber
 
 
-class NichtAngemeldet(Exception):
-    """`wer` wirft das, wenn die Anfrage keine gueltige Anmeldung traegt."""
+class Abgelehnt(Exception):
+    """`wer` wirft das, wenn die Anfrage nicht hinein darf: 401 (nicht angemeldet), 403 (kein Zugang)
+    oder 503 (Anmeldung gerade nicht pruefbar). Jeder andere Status wird 503: zu, nie offen."""
+
+    def __init__(self, status: int = 401) -> None:
+        super().__init__()
+        self.status = status if status in _ABGELEHNT else 503
+
+
+class NichtAngemeldet(Abgelehnt):
+    """Die 401-Form von `Abgelehnt`: die Anfrage traegt keine gueltige Anmeldung."""
+
+    def __init__(self) -> None:
+        super().__init__(401)
 
 
 class _Verboten(Exception):
@@ -166,6 +198,25 @@ def _ist_json(request: Request) -> bool:
     Formular einer fremden Seite kann das nicht setzen, ohne dass der Browser vorher fragt."""
     art = request.headers.get("content-type", "").split(";", 1)[0].strip().lower()
     return art == "application/json"
+
+
+async def _rumpf_holen(request: Request) -> bytes | None:
+    """Der Rumpf, hoechstens RUMPF_MAX Bytes; None, wenn er groesser ist. Eine Laenge ueber der Grenze
+    (oder eine, die keine Zahl ist) wird gar nicht erst gelesen; ohne Laenge, etwa gestueckelt, wird
+    nur bis knapp ueber die Grenze gelesen."""
+    laenge = request.headers.get("content-length")
+    if laenge is not None:
+        laenge = laenge.strip()
+        if not (laenge.isascii() and laenge.isdigit()) or len(laenge) > 9 or int(laenge) > RUMPF_MAX:
+            return None
+    teile: list[bytes] = []
+    zahl = 0
+    async for stueck in request.stream():
+        zahl += len(stueck)
+        if zahl > RUMPF_MAX:
+            return None
+        teile.append(stueck)
+    return b"".join(teile)
 
 
 def _rumpf_lesen(modell: type[BaseModel], roh: bytes) -> BaseModel:
@@ -276,7 +327,9 @@ _HTTP_TEXTE = {404: "Nicht gefunden.", 405: "Diese Methode gibt es hier nicht."}
 
 
 def app_bauen(speicher: Speicher, wer: Callable[[Request], Angemeldet], aussteller: Aussteller,
-              uhr: Callable[[], datetime] = lambda: datetime.now(timezone.utc)) -> FastAPI:
+              uhr: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
+              seiten_offen: bool = True) -> FastAPI:
+    """`seiten_offen=False`: die Seiten und ihre Dateien verlangen dieselbe Pruefung wie /v1."""
     app = FastAPI(title="abrechnung", docs_url=None, redoc_url=None, openapi_url=None)
 
     @app.middleware("http")
@@ -286,9 +339,11 @@ def app_bauen(speicher: Speicher, wer: Callable[[Request], Angemeldet], ausstell
         return antwort
 
     # --- Fehlerbilder: die eine Stelle, an der Ausnahmen zu Antworten werden ------------------
-    @app.exception_handler(NichtAngemeldet)
-    async def _401(request: Request, fehler: Exception) -> JSONResponse:
-        return _fehler(401, "Nicht angemeldet.")
+    @app.exception_handler(Abgelehnt)
+    async def _abgelehnt(request: Request, fehler: Exception) -> JSONResponse:
+        status = cast(Abgelehnt, fehler).status
+        text, kopf = _ABGELEHNT[status]
+        return _fehler(status, text, kopf)
 
     @app.exception_handler(_Verboten)
     @app.exception_handler(Verboten)
@@ -307,6 +362,19 @@ def app_bauen(speicher: Speicher, wer: Callable[[Request], Angemeldet], ausstell
     async def _422(request: Request, fehler: Exception) -> JSONResponse:
         return _fehler(422, str(fehler) or "Die Eingabe ist ungültig.")
 
+    @app.exception_handler(Gestoert)
+    async def _503(request: Request, fehler: Exception) -> JSONResponse:
+        # Die Ursache haengt noch am Fehler; ins Log und nach aussen geht nur sein fester Text.
+        _log.warning("Speicher gestoert: %s", str(fehler))
+        return _fehler(503, GESTOERT)
+
+    @app.exception_handler(ValueError)
+    async def _500_im_dienst(request: Request, fehler: Exception) -> JSONResponse:
+        # Ungueltig und Gesperrt haben eigene Bilder oben; ein schlichtes ValueError (etwa aus der
+        # Pruefung des Aufrufs im Speicher) ist ein Fehler im Dienst, nie eine Eingabe des Nutzers.
+        _log.error("Fehler im Dienst: %s", type(fehler).__name__)
+        return _fehler(500, "Interner Fehler.")
+
     @app.exception_handler(RequestValidationError)
     async def _422_fastapi(request: Request, fehler: Exception) -> JSONResponse:
         return _fehler(422, "Die Anfrage ist ungültig.")
@@ -323,25 +391,33 @@ def app_bauen(speicher: Speicher, wer: Callable[[Request], Angemeldet], ausstell
         return _fehler(500, "Interner Fehler.", {"X-Content-Type-Options": "nosniff"})
 
     # --- Wege: nur ueber `weg`, damit keiner ohne Handlung entsteht ------------------------------
+    async def pruefen(request: Request, handlung: Handlung) -> Angemeldet:
+        """Angemeldet (sonst 401, 403 oder 503 aus `wer`), dann `rechte.darf` (sonst 403)."""
+        ich = await run_in_threadpool(wer, request)
+        if not darf(ich.urheber.art, handlung):
+            raise _Verboten()
+        return ich
+
     def weg(methode: str, pfad: str, handlung: Handlung, rumpf: type[BaseModel] | None = None,
             status: int = 200, vorab: Callable[..., None] | None = None,
             ) -> Callable[[Callable[..., object]], Callable[..., object]]:
         """Traegt einen Weg ein. Reihenfolge je Anfrage: angemeldet, darf, bei POST und PUT
-        `Content-Type: application/json` (sonst 415), `vorab`, Rumpf, Speicher.
+        `Content-Type: application/json` (sonst 415), `vorab`, Rumpf (ueber RUMPF_MAX: 413), Speicher.
         `vorab` bekommt `ich` und die Pfad-Parameter und prueft, was vor dem Rumpf feststehen muss.
         Der Weg bekommt `ich`, `jetzt`, die Pfad-Parameter und, wenn es einen gibt, `ein`."""
         def eintragen(funktion: Callable[..., object]) -> Callable[..., object]:
             async def endpunkt(request: Request) -> Response:
-                ich = await run_in_threadpool(wer, request)
-                if not darf(ich.urheber.art, handlung):
-                    raise _Verboten()
+                ich = await pruefen(request, handlung)
                 if methode in ("POST", "PUT") and not _ist_json(request):
                     return _fehler(415, "Der Rumpf muss JSON sein.")
                 werte: dict[str, object] = dict(request.path_params)
                 if vorab is not None:
                     await run_in_threadpool(vorab, ich, **werte)
                 if rumpf is not None:
-                    werte["ein"] = _rumpf_lesen(rumpf, await request.body())
+                    roh = await _rumpf_holen(request)
+                    if roh is None:
+                        return _fehler(413, "Der Rumpf ist zu groß.")
+                    werte["ein"] = _rumpf_lesen(rumpf, roh)
                 ergebnis = await run_in_threadpool(funktion, ich, uhr(), **werte)
                 if isinstance(ergebnis, Response):
                     return ergebnis
@@ -503,25 +579,79 @@ def app_bauen(speicher: Speicher, wer: Callable[[Request], Angemeldet], ausstell
     def angebot_verwerfen(ich: Angemeldet, jetzt: datetime, angebot_id: str, ein: LeerEin) -> dict[str, object]:
         return voll(ich, speicher.angebot_verwerfen(ich.org, angebot_id, ich.urheber, jetzt), jetzt)
 
-    # --- Seiten: leere Huellen, ohne `wer` -----------------------------------------------------
-    def datei(name: str) -> FileResponse:
+    # --- Seiten: leere Huellen; offen ohne `wer`, sonst mit derselben Pruefung wie /v1 ----------
+    async def datei(request: Request, name: str) -> FileResponse:
+        if not seiten_offen:
+            await pruefen(request, "lesen")
+        if name not in _DATEIEN:
+            raise NichtGefunden("Nicht gefunden.")
         pfad, art = _DATEIEN[name]
         kopf = {"Content-Security-Policy": CSP_SEITE} if art == _HTML else None
         return FileResponse(pfad, media_type=art, headers=kopf)
 
     @app.get("/")
-    def seite_start() -> FileResponse:
-        return datei("abrechnung.html")
+    async def seite_start(request: Request) -> FileResponse:
+        return await datei(request, "abrechnung.html")
 
     @app.get("/angebot")
-    def seite_angebot() -> FileResponse:
+    async def seite_angebot(request: Request) -> FileResponse:
         """Ein Angebot, die Kennung steht als ?id= in der Adresse; ohne sie ein neues."""
-        return datei("angebot.html")
+        return await datei(request, "angebot.html")
 
     @app.get("/web/{name}")
-    def seite_datei(name: str) -> FileResponse:
-        if name not in _DATEIEN:
-            raise NichtGefunden("Nicht gefunden.")
-        return datei(name)
+    async def seite_datei(request: Request, name: str) -> FileResponse:
+        return await datei(request, name)
+
+    @app.get("/gesund")
+    def gesund() -> dict[str, bool]:
+        """Ohne Pruefung und ohne Speicher: nur, dass der Dienst antwortet."""
+        return {"gesund": True}
 
     return app
+
+
+def parser_bauen() -> argparse.ArgumentParser:
+    """Keine Angaben auf der Befehlszeile: alles kommt aus der Umgebung, Geheimnisse aus Dateien."""
+    return argparse.ArgumentParser(prog="python -m spaces.abrechnung.dienst",
+                                   description="Die Abrechnung als Dienst; Einstellungen siehe einstellungen.py.")
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Liest die Einstellungen, oeffnet den Pool, baut den Einlass einmal je Prozess und startet
+    uvicorn ohne Zugriffslog (es schriebe Wege und Abfragen mit). Scheitert der Start an den
+    Einstellungen: eine Zeile auf stderr, Rueckgabe 2. Der Pool wird beim Beenden geschlossen."""
+    import psycopg_pool
+    import uvicorn
+
+    from spaces.abrechnung.einstellungen import Einstellungen
+    from spaces.abrechnung.pg_speicher import PgSpeicher
+    from spaces.abrechnung.zutritt import DIENST, wer_bauen
+    from spaces.zugang import einlass
+
+    parser_bauen().parse_args(argv)
+    try:
+        e = Einstellungen.aus_umgebung(os.environ)
+    except ValueError as fehler:     # die Meldung nennt nur den Namen der Einstellung
+        sys.stderr.write(f"abrechnung: Start abgebrochen: {fehler}\n")
+        sys.stderr.flush()
+        return 2
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
+    zugang = einlass.einstellungen_lesen(os.environ, DIENST)
+    pool = psycopg_pool.ConnectionPool(e.dsn, min_size=1, max_size=4, open=True)
+    try:
+        wer = wer_bauen(einlass.Einlass(zugang), e.organisation, e.schluessel)
+        app = app_bauen(PgSpeicher(pool), wer, e.aussteller, seiten_offen=False)
+        _log.info("Abrechnung startet: %s:%d, Stufe %s", e.host, e.port, zugang.stufe)
+        uvicorn.run(app, host=e.host, port=e.port, access_log=False, server_header=False)
+    finally:
+        pool.close()
+    return 0
+
+
+if __name__ == "__main__":
+    # Als `python -m` laeuft diese Datei als `__main__`; zutritt.py wirft aber `Abgelehnt` aus
+    # `spaces.abrechnung.dienst`. Darum startet das Modul unter seinem eigenen Namen, damit App,
+    # Fehlerbilder und Zutritt dieselben Klassen sehen.
+    from spaces.abrechnung.dienst import main as _main
+
+    sys.exit(_main())

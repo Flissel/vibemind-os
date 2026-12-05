@@ -1,8 +1,9 @@
-"""Kleine Bauhelfer fuer die Tests: Fassung, Angebot und Zeile mit erfundenen Werten, dazu ein
-Pool fuer die Tests gegen Postgres."""
+"""Kleine Bauhelfer fuer die Tests: Fassung, Angebot und Zeile mit erfundenen Werten, ein Pool fuer
+die Tests gegen Postgres und ein Einlass, der statt des Netzes eine eigene `holen`-Funktion fragt."""
 from __future__ import annotations
 
 import itertools
+import json
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import date, datetime
@@ -10,6 +11,7 @@ from datetime import date, datetime
 from psycopg_pool import ConnectionPool
 
 from spaces.abrechnung.modell import Angebot, AngebotStand, Einheit, Fassung, Position, Zeile
+from spaces.zugang.einlass import Einlass, Einstellungen
 
 _ANGELEGT = datetime(2026, 1, 1, 9, 0)
 _laufend = itertools.count(1)
@@ -69,3 +71,38 @@ def pool_fuer(dsn: str) -> Iterator[ConnectionPool]:
         yield pool
     finally:
         pool.close(timeout=5)
+
+
+# --- Einlass ohne Netz -----------------------------------------------------------------------
+
+ZUGANG_ADRESSE = "https://zugang.example.invalid"
+
+
+def auskunft(org: str, art: str = "member", kennung: str = "0123456789abcdef0123456789abcdef",
+             bereiche: tuple[str, ...] = ("abrechnung",), gesperrt: bool = False) -> tuple[int, bytes]:
+    """Eine Antwort der Auskunft des Zugangsdienstes, wie der Einlass sie liest."""
+    return 200, json.dumps({
+        "organization": {"slug": org},
+        "subject": {"kind": art, "id": kennung},
+        "access": {"spaces": list(bereiche), "blocked": {"seit": "2026-01-01"} if gesperrt else None},
+    }).encode()
+
+
+class Holen:
+    """Die `holen`-Funktion des Einlass in Tests: eine feste Antwort je Wert, sonst nicht erreichbar.
+    Merkt sich jeden Wert, nach dem gefragt wurde."""
+
+    def __init__(self, antworten: dict[str, tuple[int, bytes]] | None = None) -> None:
+        self.antworten = dict(antworten or {})
+        self.werte: list[str] = []
+
+    def __call__(self, adresse: str, organisation: str, wert: str) -> tuple[int, bytes]:
+        self.werte.append(wert)
+        if wert not in self.antworten:
+            raise OSError("nicht erreichbar")
+        return self.antworten[wert]
+
+
+def einlass_fuer(stufe: str, org: str, holen: Holen) -> Einlass:
+    """Ein Einlass des Dienstes `abrechnung` auf `stufe`, der nur `holen` fragt."""
+    return Einlass(Einstellungen("abrechnung", stufe, ZUGANG_ADRESSE, org), holen=holen)

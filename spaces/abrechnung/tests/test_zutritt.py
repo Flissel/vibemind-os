@@ -1,0 +1,208 @@
+"""Tests fuer zutritt.py: wer anfragt, entscheidet der Einlass des Zugangsdienstes.
+
+Der Einlass fragt hier nie das Netz, sondern eine eigene `holen`-Funktion (hilfen.Holen)."""
+from __future__ import annotations
+
+import pytest
+from starlette.requests import Request
+
+from spaces.abrechnung import zutritt
+from spaces.abrechnung.dienst import Abgelehnt, Angemeldet, NichtAngemeldet
+from spaces.abrechnung.modell import Urheber
+from spaces.abrechnung.tests.hilfen import Holen, auskunft, einlass_fuer
+from spaces.zugang.einlass import Auskunft, Entscheidung
+
+ORG = "beispiel"
+SCHLUESSEL = "dienst-schluessel-0123456789abcdefghij"      # erfunden, 38 Zeichen
+MITGLIED = "mitglied-wert"
+PROGRAMM = "vmk_programm-wert"
+KONTO = "5a7c0e11b2d34f6a8b9c0d1e2f3a4b5c"
+KEY = "9f8e7d6c5b4a39281706f5e4d3c2b1a0"
+
+
+def anfrage(kopf: str | None) -> Request:
+    """Eine Anfrage an /v1/ich; `kopf` steht, wenn gesetzt, wortgleich in `Authorization`."""
+    koepfe = [] if kopf is None else [(b"authorization", kopf.encode("latin-1"))]
+    return Request({"type": "http", "method": "GET", "path": "/v1/ich", "headers": koepfe, "query_string": b""})
+
+
+def bearer(wert: str) -> Request:
+    return anfrage(f"Bearer {wert}")
+
+
+def holen_mit(**antworten: tuple[int, bytes]) -> Holen:
+    return Holen({MITGLIED: auskunft(ORG, "member", KONTO), PROGRAMM: auskunft(ORG, "key", KEY), **antworten})
+
+
+def abgelehnt(wer, request: Request) -> int:
+    with pytest.raises(Abgelehnt) as info:
+        wer(request)
+    return info.value.status
+
+
+def test_namen():
+    assert (zutritt.BEREICH, zutritt.DIENST) == ("abrechnung", "abrechnung")
+
+
+# --- angemeldet ------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("stufe", ["melden", "scharf"])
+def test_mitglied_mit_bereich(stufe):
+    wer = zutritt.wer_bauen(einlass_fuer(stufe, ORG, holen_mit()), ORG, SCHLUESSEL)
+    assert wer(bearer(MITGLIED)) == Angemeldet(ORG, Urheber("Konto 5a7c0e11", "mensch", f"member:{KONTO}"))
+
+
+@pytest.mark.parametrize("stufe", ["melden", "scharf"])
+def test_programm_schluessel_mit_bereich_ist_ein_agent(stufe):
+    wer = zutritt.wer_bauen(einlass_fuer(stufe, ORG, holen_mit()), ORG, None)
+    assert wer(bearer(PROGRAMM)) == Angemeldet(ORG, Urheber("Schlüssel 9f8e7d6c", "agent", f"key:{KEY}"))
+
+
+@pytest.mark.parametrize("stufe", ["aus", "melden"])
+def test_dienst_schluessel_ist_der_betreiber_und_geht_nie_an_holen(stufe):
+    holen = holen_mit()
+    wer = zutritt.wer_bauen(einlass_fuer(stufe, ORG, holen), ORG, SCHLUESSEL)
+    for kopf in (f"Bearer {SCHLUESSEL}", f"bearer {SCHLUESSEL}", f"  Bearer   {SCHLUESSEL} "):
+        assert wer(anfrage(kopf)) == Angemeldet(ORG, Urheber("Betreiber", "mensch", "schluessel"))
+    assert holen.werte == []
+
+
+def test_dienst_schluessel_auf_scharf_ist_401_und_geht_nie_an_holen():
+    holen = holen_mit()
+    wer = zutritt.wer_bauen(einlass_fuer("scharf", ORG, holen), ORG, SCHLUESSEL)
+    assert abgelehnt(wer, bearer(SCHLUESSEL)) == 401
+    assert holen.werte == []
+
+
+def test_ein_fast_richtiger_schluessel_geht_an_die_auskunft():
+    holen = holen_mit()
+    wer = zutritt.wer_bauen(einlass_fuer("scharf", ORG, holen), ORG, SCHLUESSEL)
+    assert abgelehnt(wer, bearer(SCHLUESSEL + "x")) == 503
+    assert holen.werte == [SCHLUESSEL + "x"]
+
+
+def test_auf_aus_gilt_nur_der_dienst_schluessel():
+    holen = holen_mit()
+    wer = zutritt.wer_bauen(einlass_fuer("aus", ORG, holen), ORG, SCHLUESSEL)
+    assert abgelehnt(wer, bearer(MITGLIED)) == 401
+    assert holen.werte == []
+
+
+def test_schluessel_vergleich_ueber_compare_digest(monkeypatch):
+    gesehen = []
+    echt = zutritt.hmac.compare_digest
+
+    def spion(a, b):
+        gesehen.append((a, b))
+        return echt(a, b)
+
+    monkeypatch.setattr(zutritt.hmac, "compare_digest", spion)
+    wer = zutritt.wer_bauen(einlass_fuer("melden", ORG, holen_mit()), ORG, SCHLUESSEL)
+    assert wer(bearer(SCHLUESSEL)).urheber.kennung == "schluessel"
+    assert wer(bearer(MITGLIED)).urheber.kennung == f"member:{KONTO}"
+    assert len(gesehen) == 2 and all(SCHLUESSEL.encode() in paar for paar in gesehen)
+
+
+# --- abgelehnt -------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("stufe", ["aus", "melden", "scharf"])
+@pytest.mark.parametrize("kopf", [None, "", "Bearer", "Bearer ", "Basic abc", "Bearer a b", "Token " + MITGLIED])
+def test_ohne_wert_401(stufe, kopf):
+    holen = holen_mit()
+    wer = zutritt.wer_bauen(einlass_fuer(stufe, ORG, holen), ORG, SCHLUESSEL)
+    assert abgelehnt(wer, anfrage(kopf)) == 401
+    assert holen.werte == []
+
+
+def test_nicht_angemeldet_ist_die_401_form_von_abgelehnt():
+    assert issubclass(NichtAngemeldet, Abgelehnt)
+    assert NichtAngemeldet().status == 401
+    assert [Abgelehnt(s).status for s in (401, 403, 503)] == [401, 403, 503]
+    assert [Abgelehnt(s).status for s in (200, 500, 0)] == [503, 503, 503]       # Unbekanntes bleibt zu
+
+
+@pytest.mark.parametrize("antwort", [
+    auskunft(ORG, "member", KONTO, bereiche=("marketing",)),     # Bereich fehlt
+    (403, b""),                                                  # fremde Organisation
+    auskunft(ORG, "member", KONTO, gesperrt=True),               # gesperrt
+])
+def test_kein_zugang_ist_403_auf_scharf(antwort):
+    wer = zutritt.wer_bauen(einlass_fuer("scharf", ORG, Holen({MITGLIED: antwort})), ORG, SCHLUESSEL)
+    assert abgelehnt(wer, bearer(MITGLIED)) == 403
+
+
+@pytest.mark.parametrize("antwort", [
+    auskunft(ORG, "member", KONTO, bereiche=("marketing",)), (403, b""), auskunft(ORG, "member", KONTO, gesperrt=True),
+])
+def test_kein_zugang_ist_401_auf_melden_ohne_schluessel(antwort):
+    wer = zutritt.wer_bauen(einlass_fuer("melden", ORG, Holen({MITGLIED: antwort})), ORG, SCHLUESSEL)
+    assert abgelehnt(wer, bearer(MITGLIED)) == 401
+
+
+def test_unbekannter_wert_ist_401():
+    wer = zutritt.wer_bauen(einlass_fuer("scharf", ORG, Holen({MITGLIED: (401, b"")})), ORG, SCHLUESSEL)
+    assert abgelehnt(wer, bearer(MITGLIED)) == 401
+
+
+def test_zugangsdienst_antwortet_nicht():
+    scharf = zutritt.wer_bauen(einlass_fuer("scharf", ORG, Holen()), ORG, SCHLUESSEL)
+    melden = zutritt.wer_bauen(einlass_fuer("melden", ORG, Holen()), ORG, SCHLUESSEL)
+    assert abgelehnt(scharf, bearer(MITGLIED)) == 503
+    assert abgelehnt(melden, bearer(MITGLIED)) == 401
+
+
+def test_auf_melden_gilt_der_dienst_schluessel_auch_wenn_der_zugangsdienst_schweigt():
+    holen = Holen()
+    wer = zutritt.wer_bauen(einlass_fuer("melden", ORG, holen), ORG, SCHLUESSEL)
+    assert wer(bearer(SCHLUESSEL)).urheber == Urheber("Betreiber", "mensch", "schluessel")
+    assert holen.werte == []
+
+
+def test_angemeldet_in_der_organisation_des_dienstes():
+    """Die Auskunft prueft die Organisation; der Dienst arbeitet nur in seiner eigenen."""
+    wer = zutritt.wer_bauen(einlass_fuer("scharf", ORG, holen_mit()), ORG, None)
+    assert wer(bearer(MITGLIED)).org == ORG
+    assert wer(bearer(PROGRAMM)).org == ORG
+
+
+class _Fest:
+    """Ein Einlass, der immer dasselbe entscheidet."""
+
+    def __init__(self, entscheidung: Entscheidung) -> None:
+        self.entscheidung = entscheidung
+
+    def entscheiden(self, wert, bereich, *, alt_erlaubt, wert_ist_alt=False) -> Entscheidung:
+        return self.entscheidung
+
+
+@pytest.mark.parametrize("subjekt", ["", "robot:1", "member", "Member:abc", "key", " key:abc", "member:", "key:",
+                                     "member:\x00abc", "key:ab\ud800", "mitglied:abc"])
+def test_unbekanntes_subjekt_ist_503(subjekt):
+    """Zu, nie offen: was der Einlass erlaubt, aber nicht zu einem Urheber passt, kommt nicht hinein."""
+    erlaubt = Entscheidung(True, 200, "zugang", Auskunft("erlaubt", subjekt))
+    assert abgelehnt(zutritt.wer_bauen(_Fest(erlaubt), ORG, None), bearer(MITGLIED)) == 503
+
+
+def test_kennung_mit_nul_aus_der_auskunft_ist_503():
+    holen = Holen({MITGLIED: auskunft(ORG, "member", "\x00" + KONTO)})
+    assert abgelehnt(zutritt.wer_bauen(einlass_fuer("scharf", ORG, holen), ORG, None), bearer(MITGLIED)) == 503
+
+
+@pytest.mark.parametrize("entscheidung", [
+    Entscheidung(True, 200, "zugang", None),
+    Entscheidung(True, 200, "alt", None),       # "alt" gibt es nur fuer den eigenen Schluessel
+    Entscheidung(True, 200, "", Auskunft("erlaubt", f"member:{KONTO}")),
+])
+def test_unerwartete_entscheidung_ist_503(entscheidung):
+    assert abgelehnt(zutritt.wer_bauen(_Fest(entscheidung), ORG, SCHLUESSEL), bearer(MITGLIED)) == 503
+
+
+@pytest.mark.parametrize("status", [401, 403, 503])
+def test_abgelehnt_traegt_den_status_des_einlass(status):
+    nein = Entscheidung(False, status, "", Auskunft("kein_wert"))
+    assert abgelehnt(zutritt.wer_bauen(_Fest(nein), ORG, None), bearer(MITGLIED)) == status
+
+
+def test_kurze_kennung_steht_ganz_im_namen():
+    wer = zutritt.wer_bauen(einlass_fuer("scharf", ORG, Holen({MITGLIED: auskunft(ORG, "member", "ab12")})), ORG, None)
+    assert wer(bearer(MITGLIED)).urheber == Urheber("Konto ab12", "mensch", "member:ab12")

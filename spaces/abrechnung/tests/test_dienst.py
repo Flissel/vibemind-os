@@ -1,20 +1,29 @@
 """Tests fuer dienst.py. Von der Repo-Wurzel: python -m pytest spaces/abrechnung/tests -q."""
 from __future__ import annotations
 
+import json
+import logging
 import re
+import runpy
+import sys
 from datetime import date, datetime, timezone
+from pathlib import Path
 
+import anyio
 import pytest
 from fastapi import FastAPI, Request
 from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
 
+from spaces.abrechnung import dienst, zutritt
 from spaces.abrechnung.beispiel import AGENT, MENSCH, ORG, beispiel
 from spaces.abrechnung.dienst import Angemeldet, NichtAngemeldet, app_bauen
 from spaces.abrechnung.druck import Aussteller
 from spaces.abrechnung.modell import Position, Urheber
+from spaces.abrechnung.pg_speicher import PgSpeicher
 from spaces.abrechnung.rechte import HANDLUNGEN
-from spaces.abrechnung.speicher import SpeicherImGedaechtnis
+from spaces.abrechnung.speicher import GESTOERT, Gesperrt, Gestoert, SpeicherImGedaechtnis, Ungueltig
+from spaces.abrechnung.tests.hilfen import Holen, auskunft, einlass_fuer
 
 T = datetime(2026, 12, 5, 9, 0, tzinfo=timezone.utc)
 AU = Aussteller("Beispiel-Betrieb", "Am Hof 2\n00000 Beispielstadt", "", "Erfundener Hinweis zur Steuer.")
@@ -718,3 +727,377 @@ def test_kennung_nicht_in_antworten():
             assert verboten not in r.text, (r.request.url, verboten)
     # Die Kennungen sind wirklich angekommen: im Verlauf des Speichers stehen sie.
     assert {e.urheber.kennung for e in s.verlauf(ORG, 500)} >= {_KENNUNG_MENSCH, _KENNUNG_AGENT}
+
+
+# --- Aufgabe 5: Zutritt ueber den Einlass, Fehlerbilder des Speichers, Grenze des Rumpfs ------
+
+SCHLUESSEL = "dienst-schluessel-0123456789abcdefghij"     # erfunden
+MITGLIED, PROGRAMM = "mitglied-wert", "vmk_programm-wert"
+_KONTO, _KEY = "5a7c0e11b2d34f6a8b9c0d1e2f3a4b5c", "9f8e7d6c5b4a39281706f5e4d3c2b1a0"
+
+
+def _holen() -> Holen:
+    return Holen({MITGLIED: auskunft(ORG, "member", _KONTO), PROGRAMM: auskunft(ORG, "key", _KEY)})
+
+
+def mit_einlass(stufe: str = "scharf", holen: Holen | None = None, schluessel: str | None = SCHLUESSEL) -> FastAPI:
+    """Die App ueber dem Speicher dieses Tests, angemeldet wird ueber den Einlass."""
+    wer = zutritt.wer_bauen(einlass_fuer(stufe, ORG, holen or _holen()), ORG, schluessel)
+    return app_bauen(speicher, wer, AU, uhr=lambda: T)
+
+
+def mit_wert(a: FastAPI, wert: str) -> TestClient:
+    return TestClient(a, headers={"authorization": f"Bearer {wert}"})
+
+
+@pytest.mark.parametrize("methode,weg,rumpf", SCHREIBEND)
+def test_programm_schluessel_bekommt_403_auf_allen_schreibenden_wegen(methode, weg, rumpf):
+    vorher = _stand()
+    r = mit_wert(mit_einlass(), PROGRAMM).request(methode, fuellen(weg), json=fuellen(rumpf))
+    assert r.status_code == 403
+    assert vorher == _stand()
+
+
+def test_programm_schluessel_liest_und_entwirft_zum_listenpreis():
+    p = mit_wert(mit_einlass(), PROGRAMM)
+    assert p.get("/v1/ich").json() == {"name": "Schlüssel 9f8e7d6c", "art": "agent",
+                                       "darf": ["lesen", "angebot_entwerfen"]}
+    assert p.get("/v1/preisliste").status_code == 200
+    r = p.post("/v1/angebote", json={"kunde_id": kunde(), "zeilen": _ZEILE})
+    assert (r.status_code, r.json()["summe_cent"], r.json()["angelegt_von"]) == \
+        (201, 12000, {"name": "Schlüssel 9f8e7d6c", "art": "agent"})
+    eintrag = next(e for e in speicher.verlauf(ORG, 5) if e.bezug == r.json()["id"])
+    assert eintrag.urheber == Urheber("Schlüssel 9f8e7d6c", "agent", f"key:{_KEY}")
+
+
+def test_mitglied_handelt_als_mensch_und_der_verlauf_kennt_das_konto():
+    r = mit_wert(mit_einlass(), MITGLIED).post("/v1/kunden", json={"rechnungsname": "Neu AG", "anschrift": "",
+                                                                  "mail": "", "kontakt_ref": ""})
+    assert r.status_code == 201
+    assert speicher.verlauf(ORG, 1)[0].urheber == Urheber("Konto 5a7c0e11", "mensch", f"member:{_KONTO}")
+
+
+@pytest.mark.parametrize("stufe", ["aus", "melden"])
+def test_dienst_schluessel_handelt_als_betreiber(stufe):
+    holen = _holen()
+    r = mit_wert(mit_einlass(stufe, holen), SCHLUESSEL).get("/v1/ich")
+    assert (r.status_code, r.json()["name"], r.json()["art"]) == (200, "Betreiber", "mensch")
+    assert holen.werte == []
+
+
+_401 = {"fehler": "Nicht angemeldet."}
+_403 = {"fehler": "Kein Zugang zur Abrechnung."}
+_503 = {"fehler": "Anmeldung gerade nicht prüfbar."}
+_REALM = 'Bearer realm="abrechnung"'
+
+
+def test_401_403_503_mit_kopf_und_festem_text():
+    holen = Holen({MITGLIED: auskunft(ORG, "member", _KONTO, bereiche=("marketing",))})
+    a = mit_einlass("scharf", holen)
+    ohne = TestClient(a).get("/v1/ich")
+    assert (ohne.status_code, ohne.json(), ohne.headers["www-authenticate"]) == (401, _401, _REALM)
+    kein = mit_wert(a, MITGLIED).get("/v1/ich")
+    assert (kein.status_code, kein.json()) == (403, _403)
+    stumm = mit_wert(a, "anderer-wert").get("/v1/ich")
+    assert (stumm.status_code, stumm.json()) == (503, _503)
+    for r in (ohne, kein, stumm):
+        assert r.headers["x-content-type-options"] == "nosniff"
+    assert "www-authenticate" not in kein.headers and "www-authenticate" not in stumm.headers
+
+
+def test_nicht_angemeldet_traegt_den_kopf_auch_ohne_einlass():
+    r = nicht_angemeldet().get("/v1/ich")
+    assert (r.status_code, r.json(), r.headers["www-authenticate"]) == (401, _401, _REALM)
+
+
+@pytest.mark.parametrize("stufe", ["aus", "melden", "scharf"])
+@pytest.mark.parametrize("wert", ["geheim\rwert-1234", "geheim wert-1234", "geheim" + "x" * 9000,
+                                  "geheim-wert-1234", "vmk_geheim-wert-1234", SCHLUESSEL + "geheim"])
+def test_kein_fehlertext_und_keine_logzeile_nennt_den_wert(caplog, stufe, wert):
+    caplog.set_level(logging.DEBUG)
+    a = mit_einlass(stufe, Holen({"geheim-wert-1234": (401, b""),
+                                  "vmk_geheim-wert-1234": auskunft(ORG, "key", _KEY, bereiche=())}))
+    antworten = [TestClient(a, headers={"authorization": f"Bearer {wert}"}).request(m, p, json={})
+                 for m, p in (("GET", "/v1/ich"), ("POST", "/v1/kunden"), ("GET", "/v1/angebote/x"))]
+    assert {r.status_code for r in antworten} <= {401, 403, 503}
+    log = caplog.text + "".join(str(s.exc_info) + str(s.exc_text) for s in caplog.records)
+    for teil in (wert, wert.split()[0], wert.split("\r")[0], "geheim"):
+        for r in antworten:
+            assert teil not in r.text and teil not in str(r.headers), teil
+        assert teil not in log, teil
+
+
+class _Kaputt:
+    """Der echte Speicher, nur scheitert `kunden` mit `fehler`."""
+
+    def __init__(self, echt: SpeicherImGedaechtnis, fehler: Exception) -> None:
+        self._echt, self._fehler = echt, fehler
+
+    def __getattr__(self, name: str):
+        return getattr(self._echt, name)
+
+    def kunden(self, org: str):
+        try:
+            raise RuntimeError("Datenbank meldet geheim")
+        except RuntimeError:
+            raise self._fehler from None
+
+
+def _kaputt(fehler: Exception) -> TestClient:
+    return TestClient(app_bauen(_Kaputt(speicher, fehler), _wer, AU, uhr=lambda: T), headers={"x-test-wer": "mensch"})
+
+
+def test_gestoerter_speicher_ist_503_mit_festem_text(caplog):
+    caplog.set_level(logging.DEBUG)
+    r = _kaputt(Gestoert(GESTOERT)).get("/v1/kunden")
+    assert (r.status_code, r.json()) == (503, {"fehler": GESTOERT})
+    assert r.headers["x-content-type-options"] == "nosniff"
+    assert "geheim" not in caplog.text and not [s for s in caplog.records if s.exc_info]
+
+
+def test_schlichter_wertfehler_aus_dem_speicher_ist_500_ohne_seinen_text(caplog):
+    """Ein schlichtes ValueError aus dem Speicher ist ein Fehler im Dienst, keine Eingabe des Nutzers."""
+    caplog.set_level(logging.DEBUG)
+    r = _kaputt(ValueError("geheim")).get("/v1/kunden")
+    assert (r.status_code, r.json()) == (500, {"fehler": "Interner Fehler."})
+    assert r.headers["x-content-type-options"] == "nosniff"
+    assert "geheim" not in r.text and "geheim" not in caplog.text
+    assert not [s for s in caplog.records if s.exc_info]
+
+
+@pytest.mark.parametrize("fehler,status", [(Ungueltig("Rechnungsname fehlt."), 422),
+                                          (Gesperrt("Schon gesendet."), 409)])
+def test_bestimmte_wertfehler_bleiben_eingaben(fehler, status):
+    r = _kaputt(fehler).get("/v1/kunden")
+    assert (r.status_code, r.json()) == (status, {"fehler": str(fehler)})
+
+
+_KUNDE_NEU = {"rechnungsname": "Neu AG", "anschrift": "", "mail": "", "kontakt_ref": ""}
+
+
+def _aufgefuellt(groesse: int) -> bytes:
+    """Ein gueltiger Rumpf fuer /v1/kunden, mit Leerzeichen auf genau `groesse` Bytes gebracht."""
+    roh = json.dumps(_KUNDE_NEU).encode()
+    return roh + b" " * (groesse - len(roh))
+
+
+def test_rumpf_ueber_der_grenze_ist_413_und_aendert_nichts():
+    vorher = _stand()
+    r = c("mensch").post("/v1/kunden", content=_aufgefuellt(dienst.RUMPF_MAX + 1),
+                         headers={"content-type": "application/json"})
+    assert (r.status_code, r.json()) == (413, {"fehler": "Der Rumpf ist zu groß."})
+    assert vorher == _stand()
+
+
+def test_rumpf_genau_an_der_grenze_geht():
+    assert dienst.RUMPF_MAX == 262144
+    r = c("mensch").post("/v1/kunden", content=_aufgefuellt(dienst.RUMPF_MAX),
+                         headers={"content-type": "application/json"})
+    assert r.status_code == 201
+
+
+def test_413_erst_nach_401_und_403():
+    gross = {"content": _aufgefuellt(dienst.RUMPF_MAX + 1), "headers": {"content-type": "application/json"}}
+    assert nicht_angemeldet().post("/v1/kunden", **gross).status_code == 401
+    assert c("agent").post("/v1/kunden", **gross).status_code == 403
+
+
+async def _asgi(a: FastAPI, laenge: str | None, stuecke: int, stueck: int) -> tuple[int, int]:
+    """Schickt einen Rumpf aus `stuecke` Stuecken je `stueck` Bytes direkt an die App. Gibt den
+    Status zurueck und wie viele Stuecke die App gelesen hat."""
+    koepfe = [(b"content-type", b"application/json"), (b"x-test-wer", b"mensch")]
+    if laenge is not None:
+        koepfe.append((b"content-length", laenge.encode()))
+    scope = {"type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1", "method": "POST",
+             "scheme": "http", "path": "/v1/kunden", "raw_path": b"/v1/kunden", "query_string": b"",
+             "root_path": "", "headers": koepfe, "client": ("127.0.0.1", 1), "server": ("127.0.0.1", 8176)}
+    gelesen, status = 0, 0
+
+    async def receive():
+        nonlocal gelesen
+        if gelesen >= stuecke:
+            return {"type": "http.disconnect"}
+        gelesen += 1
+        return {"type": "http.request", "body": b" " * stueck, "more_body": gelesen < stuecke}
+
+    async def send(nachricht):
+        nonlocal status
+        if nachricht["type"] == "http.response.start":
+            status = nachricht["status"]
+
+    await a(scope, receive, send)
+    return status, gelesen
+
+
+@pytest.mark.parametrize("laenge", [None, "10"])
+def test_gestueckelter_rumpf_wird_nur_bis_zur_grenze_gelesen(laenge):
+    """Ohne (oder mit falscher) Content-Length liest die App hoechstens bis knapp ueber die Grenze."""
+    vorher = _stand()
+    status, gelesen = anyio.run(_asgi, app, laenge, 1000, 65536)
+    assert status == 413
+    assert gelesen <= dienst.RUMPF_MAX // 65536 + 1
+    assert vorher == _stand()
+
+
+@pytest.mark.parametrize("laenge", ["262145", "99999999999999999999", "9" * 5000, "abc", "-1", "١٠"])
+def test_grosse_oder_kaputte_laenge_wird_gar_nicht_gelesen(laenge):
+    status, gelesen = anyio.run(_asgi, app, laenge, 10, 65536)
+    assert (status, gelesen) == (413, 0)
+
+
+def test_gesund_ohne_anmeldung_und_ohne_mehr():
+    for a in (app, mit_einlass("scharf", Holen())):
+        r = TestClient(a).get("/gesund")
+        assert (r.status_code, r.content) == (200, b'{"gesund":true}')
+        assert "set-cookie" not in r.headers and "www-authenticate" not in r.headers
+    assert TestClient(app).post("/gesund", json={}).status_code == 405
+
+
+# --- main ------------------------------------------------------------------------------------
+
+_DSN = "postgresql://abrechnung_dienst:geheimes-wort@127.0.0.1:5432/postgres"
+_AUSSTELLER = {"name": "<Betrieb>", "anschrift": "<Strasse 1>", "mail": "", "hinweis": "<Satz zur Umsatzsteuer>"}
+_UMGEBUNG = ("ABRECHNUNG_DSN_FILE", "ABRECHNUNG_AUSSTELLER_FILE", "ABRECHNUNG_SCHLUESSEL_FILE", "ABRECHNUNG_HOST",
+             "ABRECHNUNG_PORT", "VIBEMIND_ZUGANG_ORGANISATION", "VIBEMIND_ZUGANG_URL",
+             "VIBEMIND_ZUGANG_STUFE_ABRECHNUNG")
+
+
+@pytest.fixture()
+def umgebung(monkeypatch, tmp_path) -> Path:
+    for name in _UMGEBUNG:
+        monkeypatch.delenv(name, raising=False)
+    (tmp_path / "dsn").write_text(_DSN + "\n", encoding="utf-8")
+    (tmp_path / "aussteller.json").write_text(json.dumps(_AUSSTELLER), encoding="utf-8")
+    (tmp_path / "schluessel").write_text(SCHLUESSEL + "\n", encoding="utf-8")
+    monkeypatch.setenv("ABRECHNUNG_DSN_FILE", str(tmp_path / "dsn"))
+    monkeypatch.setenv("ABRECHNUNG_AUSSTELLER_FILE", str(tmp_path / "aussteller.json"))
+    monkeypatch.setenv("ABRECHNUNG_SCHLUESSEL_FILE", str(tmp_path / "schluessel"))
+    monkeypatch.setenv("VIBEMIND_ZUGANG_ORGANISATION", ORG)
+    monkeypatch.setenv("VIBEMIND_ZUGANG_URL", "https://zugang.example.invalid")
+    monkeypatch.setenv("VIBEMIND_ZUGANG_STUFE_ABRECHNUNG", "melden")
+    return tmp_path
+
+
+class _Pool:
+    """Statt des echten Pools: merkt sich, wie er gebaut und ob er geschlossen wurde."""
+
+    gebaut: list[_Pool] = []
+
+    def __init__(self, dsn: str, **angaben) -> None:
+        self.dsn, self.angaben, self.geschlossen = dsn, angaben, False
+        _Pool.gebaut.append(self)
+
+    def close(self, *args, **kwargs) -> None:
+        self.geschlossen = True
+
+
+@pytest.fixture()
+def ersetzt(monkeypatch):
+    """Pool, Server und Einlass ersetzt; liefert, was main damit gebaut hat."""
+    import psycopg_pool
+    import uvicorn
+
+    from spaces.zugang import einlass as einlass_modul
+
+    _Pool.gebaut = []
+    gebaut: dict = {"einlaesse": [], "app_bauen": [], "holen": _holen()}
+    echt_einlass, echt_app_bauen = einlass_modul.Einlass, dienst.app_bauen
+
+    class _Einlass(echt_einlass):
+        def __init__(self, einstellungen, **angaben) -> None:
+            assert angaben == {}            # main reicht nichts weiter, nur die Einstellungen
+            super().__init__(einstellungen, holen=gebaut["holen"])
+            gebaut["einlaesse"].append(self)
+
+    def _app_bauen(*args, **kwargs):
+        gebaut["app_bauen"].append((args, kwargs))
+        return echt_app_bauen(*args, **kwargs)
+
+    def _run(a, **angaben):
+        gebaut.update(app=a, run=angaben, pool_offen=not _Pool.gebaut[-1].geschlossen)
+        # Waehrend der Server laeuft: Seiten nur mit Anmeldung, der eigene Schluessel bleibt im Dienst.
+        gebaut["seite"] = TestClient(a).get("/").status_code
+        gebaut["schluessel"] = mit_wert(a, SCHLUESSEL).get("/v1/ich").json()
+        gebaut["mitglied"] = mit_wert(a, MITGLIED).get("/v1/ich").json()
+        gebaut["gesund"] = TestClient(a).get("/gesund").status_code
+
+    monkeypatch.setattr(psycopg_pool, "ConnectionPool", _Pool)
+    monkeypatch.setattr(uvicorn, "run", _run)
+    monkeypatch.setattr(einlass_modul, "Einlass", _Einlass)
+    monkeypatch.setattr(dienst, "app_bauen", _app_bauen)
+    return gebaut
+
+
+def test_main_baut_alles_zusammen(umgebung, ersetzt, capsys):
+    assert dienst.main([]) == 0
+    [pool] = _Pool.gebaut
+    assert pool.dsn == _DSN and (pool.angaben["min_size"], pool.angaben["max_size"]) == (1, 4)
+    assert ersetzt["pool_offen"] and pool.geschlossen
+    [(args, kwargs)] = ersetzt["app_bauen"]
+    speicher_, _wer_, aussteller_ = args
+    assert isinstance(speicher_, PgSpeicher) and speicher_._pool is pool
+    assert aussteller_ == Aussteller(**_AUSSTELLER)
+    assert kwargs["seiten_offen"] is False
+    [einlass] = ersetzt["einlaesse"]
+    assert (einlass.einstellungen.dienst, einlass.einstellungen.stufe, einlass.einstellungen.organisation) == \
+        ("abrechnung", "melden", ORG)
+    assert (ersetzt["run"]["host"], ersetzt["run"]["port"], ersetzt["run"]["access_log"]) == ("127.0.0.1", 8176, False)
+    assert ersetzt["seite"] == 401 and ersetzt["gesund"] == 200
+    assert (ersetzt["schluessel"]["name"], ersetzt["mitglied"]["name"]) == ("Betreiber", "Konto 5a7c0e11")
+    assert ersetzt["holen"].werte == [MITGLIED]          # der Dienst-Schluessel ging nie an den Einlass
+    ausgabe = capsys.readouterr()
+    assert SCHLUESSEL not in ausgabe.out + ausgabe.err and "geheimes-wort" not in ausgabe.out + ausgabe.err
+
+
+def test_main_schliesst_den_pool_auch_wenn_der_server_scheitert(umgebung, ersetzt, monkeypatch):
+    import uvicorn
+
+    def _scheitert(a, **angaben):
+        raise RuntimeError("Server gescheitert")
+
+    monkeypatch.setattr(uvicorn, "run", _scheitert)
+    with pytest.raises(RuntimeError):
+        dienst.main([])
+    assert _Pool.gebaut[-1].geschlossen
+
+
+@pytest.mark.parametrize("aenderung", [
+    {"ABRECHNUNG_DSN_FILE": None}, {"ABRECHNUNG_AUSSTELLER_FILE": "gibtsnicht.json"},
+    {"ABRECHNUNG_SCHLUESSEL_FILE": None}, {"VIBEMIND_ZUGANG_ORGANISATION": "Kein Kurzname"},
+    {"ABRECHNUNG_PORT": "70000"},
+])
+def test_main_scheitert_an_den_einstellungen_mit_einer_zeile(umgebung, ersetzt, monkeypatch, capsys, aenderung):
+    for name, wert in aenderung.items():
+        if wert is None:
+            monkeypatch.delenv(name)
+        else:
+            monkeypatch.setenv(name, wert)
+    rueckgabe = dienst.main([])
+    ausgabe = capsys.readouterr()
+    assert rueckgabe != 0
+    assert ausgabe.out == ""
+    zeilen = ausgabe.err.splitlines()
+    assert len(zeilen) == 1 and next(iter(aenderung)) in zeilen[0]
+    assert "Traceback" not in ausgabe.err
+    for verboten in (str(umgebung), "geheimes-wort", SCHLUESSEL, "gibtsnicht"):
+        assert verboten not in ausgabe.err
+    assert _Pool.gebaut == [] and "app" not in ersetzt
+
+
+def test_main_nimmt_keine_angaben_auf_der_befehlszeile(umgebung, ersetzt):
+    """Geheimnisse kommen nur aus Dateien; eine Angabe auf der Befehlszeile gibt es nicht."""
+    with pytest.raises(SystemExit):
+        dienst.main(["--dsn-datei", "x"])
+    assert _Pool.gebaut == []
+
+
+@pytest.mark.filterwarnings("ignore:.*found in sys.modules after import of package:RuntimeWarning")
+def test_start_als_modul_bildet_die_ablehnung_ab(umgebung, ersetzt, monkeypatch):
+    """`python -m spaces.abrechnung.dienst` laeuft als `__main__`, zutritt.py aber wirft `Abgelehnt`
+    aus `spaces.abrechnung.dienst`: der Start muss die App aus diesem Modul bauen, sonst wird jede
+    Ablehnung ein 500."""
+    monkeypatch.setattr(sys, "argv", ["dienst"])
+    with pytest.raises(SystemExit) as info:
+        runpy.run_module("spaces.abrechnung.dienst", run_name="__main__")
+    assert info.value.code == 0
+    assert ersetzt["seite"] == 401 and len(ersetzt["app_bauen"]) == 1
