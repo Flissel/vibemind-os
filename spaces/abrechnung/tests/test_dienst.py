@@ -65,10 +65,16 @@ def gesendet_id() -> str:
     return next(a.id for a in speicher.angebote(ORG) if a.stand == "gesendet")
 
 
+def paket_id() -> str:
+    return speicher.pakete(ORG)[0].id
+
+
 def fuellen(wert):
-    """Setzt {kunde}, {entwurf} und {gesendet} durch echte Kennungen, auch in Rumpf-Dicts und -Listen."""
+    """Setzt {kunde}, {entwurf}, {gesendet} und {paket} durch echte Kennungen aus ORG, auch in
+    Rumpf-Dicts und -Listen."""
     if isinstance(wert, str):
-        return wert.replace("{kunde}", kunde()).replace("{entwurf}", entwurf_id()).replace("{gesendet}", gesendet_id())
+        return (wert.replace("{kunde}", kunde()).replace("{entwurf}", entwurf_id())
+                .replace("{gesendet}", gesendet_id()).replace("{paket}", paket_id()))
     if isinstance(wert, dict):
         return {k: fuellen(v) for k, v in wert.items()}
     if isinstance(wert, list):
@@ -246,6 +252,48 @@ def test_unbekannte_kennung_im_rumpf_ist_404(rumpf):
     vorher = _stand()
     assert c("mensch").post("/v1/angebote", json=fuellen(rumpf)).status_code == 404
     assert vorher == _stand()
+
+
+_ZEILE = [{"schluessel": "beratung", "menge_hundertstel": 100}]
+MIT_KENNUNG = [
+    ("GET", "/v1/angebote/{entwurf}", None),
+    ("GET", "/v1/angebote/{gesendet}", None),
+    ("GET", "/v1/angebote/{entwurf}/druck", None),
+    ("PUT", "/v1/kunden/{kunde}", {"rechnungsname": "x", "anschrift": "", "mail": ""}),
+    ("PUT", "/v1/angebote/{entwurf}", {"kunde_id": "{kunde}", "zeilen": _ZEILE}),
+    ("PUT", "/v1/angebote/{entwurf}", {"kunde_id": "{kunde}", "gueltig_tage": 14, "zeilen": _ZEILE}),
+    ("POST", "/v1/angebote/{entwurf}/senden", None),
+    ("POST", "/v1/angebote/{entwurf}/verwerfen", None),
+    ("POST", "/v1/angebote/{gesendet}/entscheidung", {"stand": "angenommen"}),
+    ("POST", "/v1/angebote/{gesendet}/entscheidung", {"stand": "abgelehnt", "grund": "zu teuer"}),
+    ("POST", "/v1/angebote", {"kunde_id": "{kunde}", "zeilen": _ZEILE}),
+    ("POST", "/v1/angebote", {"kunde_id": "{kunde}", "paket_id": "{paket}"}),
+]
+
+
+def _stand_fremd() -> tuple:
+    f = fremd()
+    return (f.get("/v1/verlauf").json(), f.get("/v1/angebote").json(), f.get("/v1/preisliste").json(),
+            f.get("/v1/kunden").json())
+
+
+@pytest.mark.parametrize("methode,weg,rumpf", MIT_KENNUNG)
+def test_echte_kennung_aus_anderer_organisation_ist_404(methode, weg, rumpf):   # Review Focus: fremde Kennung
+    """Echte Kennungen aus ORG, gefragt von einer anderen Organisation: 404, und auf beiden Seiten
+    aendert sich nichts."""
+    vorher, vorher_fremd = _stand(), _stand_fremd()
+    assert vorher_fremd == ([], [], {"fassung": None, "kommende": [], "pakete": []}, [])
+    assert fremd().request(methode, fuellen(weg), json=fuellen(rumpf)).status_code == 404
+    assert (_stand(), _stand_fremd()) == (vorher, vorher_fremd)
+
+
+def test_paket_aus_anderer_organisation_ist_404_auch_mit_eigenem_kunden():
+    """Mit eigenem Kunden haengt die 404 allein am Paket: eine Suche ueber alle Organisationen fiele auf."""
+    eigener = fremd().post("/v1/kunden", json={"rechnungsname": "Fremd KG", "anschrift": "", "mail": "",
+                                               "kontakt_ref": ""}).json()["id"]
+    vorher, vorher_fremd = _stand(), _stand_fremd()
+    assert fremd().post("/v1/angebote", json={"kunde_id": eigener, "paket_id": paket_id()}).status_code == 404
+    assert (_stand(), _stand_fremd()) == (vorher, vorher_fremd)
 
 
 def test_fremde_kennungen_sind_404_und_aendern_nichts():
