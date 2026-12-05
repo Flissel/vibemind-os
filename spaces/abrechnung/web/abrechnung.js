@@ -41,10 +41,27 @@
     return Math.floor((mengeHundertstel * preisCent + 50) / 100);
   }
 
+  // Ein reiner Tag ("2026-12-31", etwa gueltig_bis) ist schon ein deutscher Tag und laeuft durch
+  // keine Zeitzone.
   function datum(iso) {
     if (!iso) return "–";
     const [jahr, monat, tag] = iso.slice(0, 10).split("-");
     return tag + "." + monat + "." + jahr;
+  }
+
+  // Ein Zeitpunkt ("2026-12-31T23:30:00+00:00") zeigt Tag und Uhrzeit in deutscher Zeit, wie der
+  // Dienst den Geschaeftstag rechnet: das Beispiel heisst hier "01.01.2027 00:30".
+  const DEUTSCHE_ZEIT = new Intl.DateTimeFormat("de-DE", { timeZone: "Europe/Berlin", day: "2-digit",
+    month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+
+  function zeitpunkt(iso) {
+    if (!iso) return "–";
+    // Mehr als drei Nachkommastellen der Sekunde liest nicht jeder Browser.
+    const moment = new Date(iso.replace(/(\.\d{3})\d+/, "$1"));
+    if (Number.isNaN(moment.getTime())) return "–";
+    const teil = {};
+    for (const { type, value } of DEUTSCHE_ZEIT.formatToParts(moment)) teil[type] = value;
+    return teil.day + "." + teil.month + "." + teil.year + " " + teil.hour + ":" + teil.minute;
   }
 
   // Ruft den Dienst; ein Fehler traegt den Satz des Dienstes und den Status.
@@ -248,7 +265,7 @@
     const nummern = {};
     for (const a of angebote) nummern[a.id] = a.nummer;
     const punkte = eintraege.slice(0, VERLAUF_ZEIGEN).map((e) => el("li", {},
-      el("span", { className: "klein zahl", textContent: datum(e.zeit) + " " + e.zeit.slice(11, 16) }),
+      el("span", { className: "klein zahl", textContent: zeitpunkt(e.zeit) }),
       el("span", {}, el("span", { className: "name", textContent: e.urheber }),
         " (" + (ART[e.urheber_art] || e.urheber_art) + ") " + verlaufSatz(e, nummern)),
       e.art.startsWith("angebot_")

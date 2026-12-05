@@ -21,21 +21,23 @@ def test_abnahme():
     # (1) Als Agent ein Angebot fuer „Muster & Soehne“ aus dem Paket „Einstieg“ anlegen.
     c.get("/sicht/agent")
     assert c.get("/v1/ich").json()["art"] == "agent"
-    kunde = next(k["id"] for k in c.get("/v1/kunden").json() if k["rechnungsname"] == "Muster & Söhne")
+    kunde = next(k for k in c.get("/v1/kunden").json() if k["rechnungsname"] == "Muster & Söhne")
     paket = next(p["id"] for p in c.get("/v1/preisliste").json()["pakete"] if p["name"] == "Einstieg")
-    angelegt = c.post("/v1/angebote", json={"kunde_id": kunde, "paket_id": paket})
+    angelegt = c.post("/v1/angebote", json={"kunde_id": kunde["id"], "paket_id": paket})
     assert angelegt.status_code == 201
     assert angelegt.json()["summe_cent"] == 135000
     assert (angelegt.json()["stand"], angelegt.json()["nummer"]) == ("entwurf", None)
+    assert angelegt.json()["angelegt_von"] == {"name": "Agent", "art": "agent"}
     angebot = angelegt.json()["id"]
 
     # (2) Als Agent senden ist verboten.
-    assert c.post(f"/v1/angebote/{angebot}/senden", json={"version": 1}).status_code == 403
+    assert c.post(f"/v1/angebote/{angebot}/senden", json={"version": 1, "kunde_version": 1}).status_code == 403
 
     # (3) Als Mensch senden gibt die naechste Nummer.
     c.get("/sicht/mensch")
     assert c.get("/v1/ich").json()["art"] == "mensch"
-    gesendet = c.post(f"/v1/angebote/{angebot}/senden", json={"version": angelegt.json()["version"]})
+    gesendet = c.post(f"/v1/angebote/{angebot}/senden",
+                      json={"version": angelegt.json()["version"], "kunde_version": kunde["version"]})
     assert gesendet.status_code == 200
     assert gesendet.json()["nummer"] == "AN-2026-0004"
 

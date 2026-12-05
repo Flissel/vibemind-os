@@ -43,10 +43,27 @@
     return Math.floor((mengeHundertstel * preisCent + 50) / 100);
   }
 
+  // Ein reiner Tag ("2026-12-31", etwa gueltig_bis) ist schon ein deutscher Tag und laeuft durch
+  // keine Zeitzone.
   function datum(iso) {
     if (!iso) return "–";
     const [jahr, monat, tag] = iso.slice(0, 10).split("-");
     return tag + "." + monat + "." + jahr;
+  }
+
+  // Ein Zeitpunkt ("2026-12-31T23:30:00+00:00") zeigt Tag und Uhrzeit in deutscher Zeit, wie der
+  // Dienst den Geschaeftstag rechnet: das Beispiel heisst hier "01.01.2027 00:30".
+  const DEUTSCHE_ZEIT = new Intl.DateTimeFormat("de-DE", { timeZone: "Europe/Berlin", day: "2-digit",
+    month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+
+  function zeitpunkt(iso) {
+    if (!iso) return "–";
+    // Mehr als drei Nachkommastellen der Sekunde liest nicht jeder Browser.
+    const moment = new Date(iso.replace(/(\.\d{3})\d+/, "$1"));
+    if (Number.isNaN(moment.getTime())) return "–";
+    const teil = {};
+    for (const { type, value } of DEUTSCHE_ZEIT.formatToParts(moment)) teil[type] = value;
+    return teil.day + "." + teil.month + "." + teil.year + " " + teil.hour + ":" + teil.minute;
   }
 
   // Ruft den Dienst; ein Fehler traegt den Satz des Dienstes und den Status.
@@ -100,7 +117,6 @@
   let zeilen = [];            // Zeilen im Formular: { schluessel, name, einheit, text, menge, preis, grund, betragZelle, ... }
   let geaendert = false;
   let preiseNachgezogen = false;  // die Seite hat heutige Listenpreise vorgefuellt (F3)
-  let angelegtVon = "";       // wer den Entwurf angelegt hat, aus dem Verlauf
 
   const PREISE_NEU = "Die Preisliste hat sich geändert. Die Preise unten sind die neuen; bitte prüfen und speichern.";
   const NICHT_MEHR = "Diese Leistung steht nicht mehr in der Preisliste. Bitte die Zeile entfernen.";
@@ -161,10 +177,11 @@
       ["Kunde", angebot.empfaenger_name || angebot.kunde.rechnungsname],
     ];
     if (angebot.empfaenger_anschrift) paare.push(["Anschrift", angebot.empfaenger_anschrift]);
-    paare.push(["Angelegt am", datum(angebot.angelegt_am)]);
-    if (angelegtVon) paare.push(["Angelegt von", angelegtVon]);
+    paare.push(["Angelegt am", zeitpunkt(angebot.angelegt_am)]);
+    const von = angebot.angelegt_von;
+    if (von) paare.push(["Angelegt von", von.name + " (" + (ART[von.art] || von.art) + ")"]);
     if (angebot.gesendet_am) {
-      paare.push(["Gesendet am", datum(angebot.gesendet_am)]);
+      paare.push(["Gesendet am", zeitpunkt(angebot.gesendet_am)]);
       paare.push(["Gültig bis", datum(angebot.gueltig_bis) + (stand === "abgelaufen" ? " (abgelaufen)" : "")]);
     } else {
       paare.push(["Gültigkeit", angebot.gueltig_tage + " Tage ab dem Senden"]);
@@ -477,27 +494,51 @@
     return { kunde_id: kundeId, gueltig_tage: tage, zeilen: rumpfZeilen };
   }
 
+  // Nach einer 409 (jemand hat den Entwurf oder den Kunden inzwischen geaendert): Angebot und
+  // Kunden neu vom Dienst. Was hier ungespeichert stand, ist danach weg; der Satz des Dienstes bleibt.
+  async function neuLaden() {
+    const [daten, kundenListe] = await Promise.all([ruf("GET", angebotsweg()), ruf("GET", "/v1/kunden")]);
+    kunden = kundenListe;
+    angebotUebernehmen(daten);
+  }
+
+  // Der Kunde des Angebots, wie diese Seite ihn zuletzt vom Dienst bekommen hat.
+  function geladenerKunde() {
+    const kunde = kunden.find((k) => k.id === angebot.kunde.id);
+    if (!kunde) throw new Error("Der Kunde fehlt in der geladenen Liste. Bitte die Seite neu laden.");
+    return kunde;
+  }
+
   async function speichern() {
     const rumpf = rumpfBauen();
     const neu = angebot === null;
-    const daten = neu ? await ruf("POST", "/v1/angebote", rumpf) : await ruf("PUT", angebotsweg(), rumpf);
-    if (neu) angelegtVon = ich.name + " (" + (ART[ich.art] || ich.art) + ")";
+    let daten;
+    try {
+      // Geaendert wird nur der Stand, den diese Seite zuletzt vom Dienst bekommen hat.
+      daten = neu ? await ruf("POST", "/v1/angebote", rumpf)
+        : await ruf("PUT", angebotsweg(), { ...rumpf, version: angebot.version });
+    } catch (fehler) {
+      if (fehler.status === 409) await neuLaden();
+      throw fehler;
+    }
     angebotUebernehmen(daten);
     melden("Gespeichert.", false);
   }
 
   async function senden() {
     if (geaendert) throw new Error("Bitte erst speichern. Gesendet wird der gespeicherte Stand.");
+    const kunde = geladenerKunde();
     const abweichend = angebot.abweichung ? " Mindestens ein Preis weicht vom Listenpreis ab." : "";
-    if (!window.confirm("Angebot an " + angebot.kunde.rechnungsname + " über " + euro(angebot.summe_cent)
+    if (!window.confirm("Angebot an " + kunde.rechnungsname + " über " + euro(angebot.summe_cent)
       + " festschreiben und als gesendet festhalten?" + abweichend
       + " Danach lässt es sich nicht mehr ändern. Verschickt wird nichts.")) return;
     let daten;
     try {
-      // Festgeschrieben wird nur der Stand, den diese Seite zuletzt vom Dienst bekommen hat.
-      daten = await ruf("POST", angebotsweg("/senden"), { version: angebot.version });
+      // Festgeschrieben wird nur der Stand von Entwurf und Kunde, den diese Seite gezeigt hat.
+      daten = await ruf("POST", angebotsweg("/senden"), { version: angebot.version,
+        kunde_version: kunde.version });
     } catch (fehler) {
-      if (fehler.status === 409) angebotUebernehmen(await ruf("GET", angebotsweg()));
+      if (fehler.status === 409) await neuLaden();
       throw fehler;
     }
     angebotUebernehmen(daten);
@@ -537,11 +578,7 @@
       pakete = preisliste.pakete;
       kunden = kundenListe;
       if (id) {
-        const [daten, verlauf] = await Promise.all([ruf("GET", "/v1/angebote/" + encodeURIComponent(id)),
-          ruf("GET", "/v1/verlauf")]);
-        const angelegt = verlauf.find((e) => e.art === "angebot_angelegt" && e.bezug === daten.id);
-        angelegtVon = angelegt ? angelegt.urheber + " (" + (ART[angelegt.urheber_art] || angelegt.urheber_art) + ")" : "";
-        angebotUebernehmen(daten);
+        angebotUebernehmen(await ruf("GET", "/v1/angebote/" + encodeURIComponent(id)));
       } else if (!darf("angebot_entwerfen")) {
         throw new Error("Du darfst keine Angebote anlegen.");
       } else {

@@ -151,7 +151,7 @@ def test_ausserhalb_von_v1_gibt_es_nur_die_seiten():
 
 _GEMEINSAM = re.compile(r"// --- gemeinsam: Anfang.*?// --- gemeinsam: Ende ---", re.S)
 _HILFEN = ("const $ =", "const EINHEIT =", "const JE =", "function el(", "function euro(", "function mengeText(",
-           "function datum(", "async function ruf(", "async function sichtZeigen(")
+           "function datum(", "function zeitpunkt(", "async function ruf(", "async function sichtZeigen(")
 
 
 def test_gemeinsame_hilfen_sind_in_beiden_skripten_wortgleich():
@@ -190,7 +190,7 @@ def test_umschalter_fuehrt_sonst_auf_die_startseite(weiter):
 def test_seiten_nennen_verlauf_und_saetze_der_fix_welle():
     start = (WEB / "abrechnung.js").read_text(encoding="utf-8")
     angebot = (WEB / "angebot.js").read_text(encoding="utf-8")
-    assert '"/v1/verlauf"' in start and '"/v1/verlauf"' in angebot
+    assert '"/v1/verlauf"' in start
     assert 'id="verlauf"' in (WEB / "abrechnung.html").read_text(encoding="utf-8")
     for satz in ("Wartet auf einen Menschen", "Entwurf wartet auf einen Menschen zum Senden"):
         assert satz in start
@@ -202,6 +202,38 @@ def test_seiten_nennen_verlauf_und_saetze_der_fix_welle():
     # Senden, Verwerfen und Entscheiden (eine Rueckfrage fuer Annehmen wie Ablehnen) fragen nach.
     assert angebot.count("window.confirm(") == 3
     assert "Diese Entscheidung lässt sich danach nicht mehr ändern." in angebot
+
+
+def test_zeitpunkte_in_deutscher_zeit_reine_tage_ohne_zeitzone():
+    """Zeitpunkte laufen ueber Intl mit Europe/Berlin, reine Tage nicht: sonst stuende ein um 23:30 UTC
+    am 31.12. gesendetes Angebot mit dem 31.12.2026 neben der Nummer AN-2027-0001."""
+    start = (WEB / "abrechnung.js").read_text(encoding="utf-8")
+    angebot = (WEB / "angebot.js").read_text(encoding="utf-8")
+    block = _GEMEINSAM.findall(start)[0]
+    assert "new Intl.DateTimeFormat(" in block and 'timeZone: "Europe/Berlin"' in block
+    for quelle in (start, angebot):
+        assert "slice(11" not in quelle
+    for aufruf in ("zeitpunkt(angebot.angelegt_am)", "zeitpunkt(angebot.gesendet_am)"):
+        assert aufruf in angebot
+    assert "zeitpunkt(e.zeit)" in start
+    # Reine Tage bleiben beim Abschneiden; kein Zeitpunkt geht mehr durch `datum`.
+    assert "datum(angebot.gueltig_bis)" in angebot and "datum(a.gueltig_bis)" in start
+    assert "datum(f.gueltig_ab)" in start and "datum(k.gueltig_ab)" in start
+    for zeitpunkt in ("angelegt_am", "gesendet_am", "entschieden_am", "e.zeit"):
+        assert not re.search(r"datum\([\w.]*" + re.escape(zeitpunkt), start + angebot), zeitpunkt
+    datum_rumpf = re.search(r"function datum\(iso\) \{(.*?)\n  \}", block, re.S)
+    assert datum_rumpf and "Intl" not in datum_rumpf.group(1) and "Date" not in datum_rumpf.group(1)
+
+
+def test_seite_schickt_die_gesehenen_versionen_und_laedt_bei_409_neu():
+    angebot = (WEB / "angebot.js").read_text(encoding="utf-8")
+    assert re.search(r'ruf\("PUT", angebotsweg\(\), \{ \.\.\.rumpf, version: angebot\.version \}\)', angebot)
+    assert re.search(r'ruf\("POST", angebotsweg\("/senden"\), \{ version: angebot\.version,\s+'
+                     r'kunde_version: kunde\.version \}\)', angebot)
+    # Bei 409 laedt die Seite neu, und zwar beim Speichern wie beim Senden.
+    assert angebot.count("fehler.status === 409") == 2 and angebot.count("await neuLaden()") == 2
+    # „Angelegt von“ kommt aus dem Angebot, nicht aus dem Verlauf.
+    assert "angebot.angelegt_von" in angebot and "/v1/verlauf" not in angebot
 
 
 def test_wortlaut_ohne_gueltige_preisliste():

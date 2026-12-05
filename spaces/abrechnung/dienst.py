@@ -141,6 +141,7 @@ class AngebotNeu(_Rumpf):
 
 
 class AngebotAendern(_Rumpf):
+    version: StrictInt
     kunde_id: StrictStr
     gueltig_tage: StrictInt | None = None
     zeilen: list[ZeileEin]
@@ -148,6 +149,7 @@ class AngebotAendern(_Rumpf):
 
 class SendenEin(_Rumpf):
     version: StrictInt
+    kunde_version: StrictInt
 
 
 class EntscheidungEin(_Rumpf):
@@ -199,7 +201,12 @@ def _zeit(wert: datetime | date | None) -> str | None:
 
 def _kunde_bild(k: Kunde) -> dict[str, object]:
     return {"id": k.id, "rechnungsname": k.rechnungsname, "anschrift": k.anschrift, "mail": k.mail,
-            "kontakt_ref": k.kontakt_ref}
+            "kontakt_ref": k.kontakt_ref, "version": k.version}
+
+
+def _urheber_bild(u: Urheber | None) -> dict[str, object] | None:
+    """Name und Art; die Kennung geht nie nach aussen."""
+    return None if u is None else {"name": u.name, "art": u.art}
 
 
 def _paket_bild(p: Paket) -> dict[str, object]:
@@ -239,6 +246,7 @@ def _angebot_bild(a: Angebot, kunde: Kunde | None, heute: date) -> dict[str, obj
         "abweichung": bool(abweichungen(a.zeilen)),
         "version": a.version,
         "von_mensch_bearbeitet": a.von_mensch_bearbeitet,
+        "angelegt_von": _urheber_bild(a.angelegt_von),
     }
 
 
@@ -426,7 +434,7 @@ def app_bauen(speicher: Speicher, wer: Callable[[Request], Angemeldet], ausstell
     def verlauf(ich: Angemeldet, jetzt: datetime) -> list[dict[str, object]]:
         return [{"zeit": e.zeit.isoformat(), "urheber": e.urheber.name, "urheber_art": e.urheber.art,
                  "art": e.art, "bezug": e.bezug, "alt": e.alt, "neu": e.neu}
-                for e in speicher.verlauf(ich.org)[:VERLAUF_HOECHSTENS]]
+                for e in speicher.verlauf(ich.org, VERLAUF_HOECHSTENS)]
 
     # --- Preisliste und Kunden pflegen ----------------------------------------------------------
     @weg("POST", "/v1/preisliste/fassungen", "preisliste_aendern", FassungEin, 201)
@@ -464,21 +472,25 @@ def app_bauen(speicher: Speicher, wer: Callable[[Request], Angemeldet], ausstell
                 raise NichtGefunden("Paket nicht gefunden.")
             zeilen = [ZeilenEingabe(z.schluessel, z.menge_hundertstel) for z in paket.zeilen]
         tage = GUELTIG_TAGE_VORGABE if ein.gueltig_tage is None else ein.gueltig_tage
-        a = speicher.angebot_speichern(ich.org, None, ein.kunde_id, zeilen, tage, ich.urheber, jetzt)
+        a = speicher.angebot_speichern(ich.org, None, None, ein.kunde_id, zeilen, tage, ich.urheber, jetzt)
         return voll(ich, a, jetzt)
 
     @weg("PUT", "/v1/angebote/{angebot_id}", "angebot_entwerfen", AngebotAendern, vorab=entwurf_aendern)
     def angebot_aendern(ich: Angemeldet, jetzt: datetime, angebot_id: str, ein: AngebotAendern) -> dict[str, object]:
         zeilen = zeilen_von(ich, jetzt, ein.zeilen)
-        # Ohne `gueltig_tage` bleibt die Gueltigkeit des Entwurfs, wie sie war.
+        # Ohne `gueltig_tage` bleibt die Gueltigkeit des Entwurfs, wie sie war. Hat sich der Entwurf
+        # seit dem Lesen geaendert, weist der Speicher die `version` ab.
         tage = angebot_von(ich, angebot_id).gueltig_tage if ein.gueltig_tage is None else ein.gueltig_tage
-        a = speicher.angebot_speichern(ich.org, angebot_id, ein.kunde_id, zeilen, tage, ich.urheber, jetzt)
+        a = speicher.angebot_speichern(ich.org, angebot_id, ein.version, ein.kunde_id, zeilen, tage, ich.urheber,
+                                       jetzt)
         return voll(ich, a, jetzt)
 
     @weg("POST", "/v1/angebote/{angebot_id}/senden", "angebot_senden", SendenEin)
     def angebot_senden(ich: Angemeldet, jetzt: datetime, angebot_id: str, ein: SendenEin) -> dict[str, object]:
-        """Festgeschrieben wird nur die `version`, die der Mensch gesehen hat."""
-        return voll(ich, speicher.angebot_senden(ich.org, angebot_id, ein.version, ich.urheber, jetzt), jetzt)
+        """Festgeschrieben wird nur die `version` des Entwurfs und die `kunde_version` des Kunden,
+        die der Mensch gesehen hat."""
+        a = speicher.angebot_senden(ich.org, angebot_id, ein.version, ein.kunde_version, ich.urheber, jetzt)
+        return voll(ich, a, jetzt)
 
     @weg("POST", "/v1/angebote/{angebot_id}/entscheidung", "angebot_entscheiden", EntscheidungEin)
     def angebot_entscheiden(ich: Angemeldet, jetzt: datetime, angebot_id: str,

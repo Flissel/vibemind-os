@@ -57,12 +57,23 @@ class Paket:
 
 
 @dataclass(frozen=True)
+class Urheber:
+    """Wer gehandelt hat: ein Mensch oder ein Agent. `kennung` ist die feste Kennung aus der
+    Anmeldung; sie steht nur im Verlauf und in keiner Antwort nach aussen."""
+
+    name: str
+    art: HandelndeArt
+    kennung: str = ""
+
+
+@dataclass(frozen=True)
 class Kunde:
     id: str
     rechnungsname: str
     anschrift: str
     mail: str
     kontakt_ref: str
+    version: int = 1
 
 
 @dataclass(frozen=True)
@@ -84,7 +95,8 @@ class Zeile:
 class Angebot:
     """Ein Angebot. Nummer, Empfaenger und `gueltig_bis` werden erst beim Festschreiben gesetzt.
     `version` zaehlt jedes Speichern, das etwas aendert (1 beim Anlegen); `von_mensch_bearbeitet`
-    wird wahr, sobald ein Mensch den Entwurf gespeichert hat, und bleibt es."""
+    wird wahr, sobald ein Mensch den Entwurf gespeichert hat, und bleibt es. `angelegt_von` ist,
+    wer den Entwurf angelegt hat, mit Name und Art, ohne Kennung."""
 
     id: str
     kunde_id: str
@@ -101,14 +113,7 @@ class Angebot:
     absage_grund: str = ""
     version: int = 1
     von_mensch_bearbeitet: bool = False
-
-
-@dataclass(frozen=True)
-class Urheber:
-    """Wer gehandelt hat: ein Mensch oder ein Agent."""
-
-    name: str
-    art: HandelndeArt
+    angelegt_von: Urheber | None = None
 
 
 @dataclass(frozen=True)

@@ -22,6 +22,14 @@ M = Urheber("Fenja", "mensch")
 AG = Urheber("Agent", "agent")
 T = datetime(2026, 12, 5, 9, 0, tzinfo=timezone.utc)
 E = ZeilenEingabe
+ALLE = 500          # die Obergrenze des Verlaufs; so viele Eintraege hat hier kein Test
+
+
+def kv(s: SpeicherImGedaechtnis, org: str, a: Angebot) -> int:
+    """Die Version des Kunden, wie ein Mensch sie vor dem Senden gesehen hat: der heutige Stand."""
+    k = s.kunde(org, a.kunde_id)
+    assert k is not None
+    return k.version
 
 
 @pytest.fixture
@@ -40,12 +48,12 @@ def w() -> SimpleNamespace:
 
 def gesendetes(w: SimpleNamespace) -> Angebot:
     """Ein Angebot ueber 2 Stunden Beratung, gespeichert und gesendet."""
-    a = w.s.angebot_speichern("o1", None, w.kunde.id, [E("beratung", 200)], 30, M, T)
-    return w.s.angebot_senden("o1", a.id, a.version, M, T)
+    a = w.s.angebot_speichern("o1", None, None, w.kunde.id, [E("beratung", 200)], 30, M, T)
+    return w.s.angebot_senden("o1", a.id, a.version, kv(w.s, "o1", a), M, T)
 
 
 def test_entwurf_zum_listenpreis_kopiert_name_und_preis(w):
-    a = w.s.angebot_speichern("o1", None, w.kunde.id, [E("beratung", 150)], 30, AG, T)
+    a = w.s.angebot_speichern("o1", None, None, w.kunde.id, [E("beratung", 150)], 30, AG, T)
     z = a.zeilen[0]
     assert (a.stand, a.nummer, z.name, z.einzelpreis_cent, z.listenpreis_cent, z.grund) == (
         "entwurf", None, "Beratung", 12000, 12000, "")
@@ -53,8 +61,8 @@ def test_entwurf_zum_listenpreis_kopiert_name_und_preis(w):
 
 def test_abweichung_braucht_einen_grund(w):
     with pytest.raises(Ungueltig):
-        w.s.angebot_speichern("o1", None, w.kunde.id, [E("beratung", 100, 10000)], 30, M, T)
-    a = w.s.angebot_speichern("o1", None, w.kunde.id, [E("beratung", 100, 10000, "  Erstkunde ")], 30, M, T)
+        w.s.angebot_speichern("o1", None, None, w.kunde.id, [E("beratung", 100, 10000)], 30, M, T)
+    a = w.s.angebot_speichern("o1", None, None, w.kunde.id, [E("beratung", 100, 10000, "  Erstkunde ")], 30, M, T)
     assert a.zeilen[0].grund == "Erstkunde"
 
 
@@ -68,60 +76,60 @@ def test_abweichung_braucht_einen_grund(w):
 ])
 def test_falscher_entwurf_ist_ungueltig(w, zeilen, tage):
     with pytest.raises(Ungueltig):
-        w.s.angebot_speichern("o1", None, w.kunde.id, zeilen, tage, M, T)
+        w.s.angebot_speichern("o1", None, None, w.kunde.id, zeilen, tage, M, T)
 
 
 def test_senden_friert_ein_und_vergibt_die_nummer(w):
-    a = w.s.angebot_speichern("o1", None, w.kunde.id, [E("beratung", 200)], 30, M, T)
-    g = w.s.angebot_senden("o1", a.id, a.version, M, T)
+    a = w.s.angebot_speichern("o1", None, None, w.kunde.id, [E("beratung", 200)], 30, M, T)
+    g = w.s.angebot_senden("o1", a.id, a.version, kv(w.s, "o1", a), M, T)
     assert (g.stand, g.nummer, g.gesendet_am, g.gueltig_bis, g.empfaenger_name) == (
         "gesendet", "AN-2026-0001", T, date(2027, 1, 4), w.kunde.rechnungsname)
     w.s.kunde_aendern("o1", w.kunde.id, "Neuer Name", "", "", M, T)
     assert w.s.angebot("o1", a.id).empfaenger_name == g.empfaenger_name
     with pytest.raises(Gesperrt):
-        w.s.angebot_speichern("o1", a.id, w.kunde.id, [E("beratung", 100)], 30, M, T)
+        w.s.angebot_speichern("o1", a.id, a.version, w.kunde.id, [E("beratung", 100)], 30, M, T)
 
 
 def test_zweimal_senden_gibt_eine_nummer_und_einen_eintrag(w):                 # Review Focus 3
-    a = w.s.angebot_speichern("o1", None, w.kunde.id, [E("beratung", 200)], 30, M, T)
-    erst = w.s.angebot_senden("o1", a.id, a.version, M, T)
-    n = len(w.s.verlauf("o1"))
-    nochmal = w.s.angebot_senden("o1", a.id, a.version, M, T + timedelta(minutes=1))
-    assert nochmal == erst and len(w.s.verlauf("o1")) == n
-    b = w.s.angebot_speichern("o1", None, w.kunde.id, [E("beratung", 100)], 30, M, T)
-    assert w.s.angebot_senden("o1", b.id, b.version, M, T).nummer == "AN-2026-0002"
+    a = w.s.angebot_speichern("o1", None, None, w.kunde.id, [E("beratung", 200)], 30, M, T)
+    erst = w.s.angebot_senden("o1", a.id, a.version, kv(w.s, "o1", a), M, T)
+    n = len(w.s.verlauf("o1", ALLE))
+    nochmal = w.s.angebot_senden("o1", a.id, a.version, kv(w.s, "o1", a), M, T + timedelta(minutes=1))
+    assert nochmal == erst and len(w.s.verlauf("o1", ALLE)) == n
+    b = w.s.angebot_speichern("o1", None, None, w.kunde.id, [E("beratung", 100)], 30, M, T)
+    assert w.s.angebot_senden("o1", b.id, b.version, kv(w.s, "o1", b), M, T).nummer == "AN-2026-0002"
 
 
 def test_nummern_zaehlen_je_jahr_und_organisation(w):
     assert gesendetes(w).nummer == "AN-2026-0001"
     im_neuen_jahr = datetime(2027, 1, 10, 9, 0, tzinfo=timezone.utc)
-    a = w.s.angebot_speichern("o1", None, w.kunde.id, [E("beratung", 100)], 30, M, im_neuen_jahr)
-    assert w.s.angebot_senden("o1", a.id, a.version, M, im_neuen_jahr).nummer == "AN-2027-0001"
-    b = w.s.angebot_speichern("o2", None, w.fremder_kunde.id, [E("beratung", 100)], 30, M, T)
-    assert w.s.angebot_senden("o2", b.id, b.version, M, T).nummer == "AN-2026-0001"
+    a = w.s.angebot_speichern("o1", None, None, w.kunde.id, [E("beratung", 100)], 30, M, im_neuen_jahr)
+    assert w.s.angebot_senden("o1", a.id, a.version, kv(w.s, "o1", a), M, im_neuen_jahr).nummer == "AN-2027-0001"
+    b = w.s.angebot_speichern("o2", None, None, w.fremder_kunde.id, [E("beratung", 100)], 30, M, T)
+    assert w.s.angebot_senden("o2", b.id, b.version, kv(w.s, "o2", b), M, T).nummer == "AN-2026-0001"
 
 
 def test_nummer_traegt_das_deutsche_jahr(w):                                    # Review Focus 2
     """31.12. 23:30 UTC ist in Deutschland schon der 01.01.: neues Jahr, Zaehlung ab 1."""
     assert gesendetes(w).nummer == "AN-2026-0001"
     silvester = datetime.fromisoformat("2026-12-31T23:30:00+00:00")
-    a = w.s.angebot_speichern("o1", None, w.kunde.id, [E("beratung", 100)], 30, M, silvester)
-    g = w.s.angebot_senden("o1", a.id, a.version, M, silvester)
+    a = w.s.angebot_speichern("o1", None, None, w.kunde.id, [E("beratung", 100)], 30, M, silvester)
+    g = w.s.angebot_senden("o1", a.id, a.version, kv(w.s, "o1", a), M, silvester)
     assert (g.nummer, g.gesendet_am) == ("AN-2027-0001", silvester)
     assert g.gueltig_bis == date(2027, 1, 1) + timedelta(days=30)
 
 
 def test_preisliste_aendert_sich_zwischen_entwurf_und_senden(w):               # Review Focus 4
     gesendet = gesendetes(w)
-    entwurf = w.s.angebot_speichern("o1", None, w.kunde.id, [E("beratung", 100)], 30, M, T)
+    entwurf = w.s.angebot_speichern("o1", None, None, w.kunde.id, [E("beratung", 100)], 30, M, T)
     w.s.fassung_anlegen("o1", date(2026, 12, 6), [Position("beratung", "Beratung", "stunde", 14000, "")], M, T)
     spaeter = T + timedelta(days=2)
     with pytest.raises(Ungueltig, match="Preisliste hat sich geändert"):
-        w.s.angebot_senden("o1", entwurf.id, entwurf.version, M, spaeter)
+        w.s.angebot_senden("o1", entwurf.id, entwurf.version, kv(w.s, "o1", entwurf), M, spaeter)
     assert w.s.angebot("o1", gesendet.id).zeilen[0].einzelpreis_cent == 12000
-    neu = w.s.angebot_speichern("o1", entwurf.id, w.kunde.id, [E("beratung", 100)], 30, M, spaeter)
+    neu = w.s.angebot_speichern("o1", entwurf.id, entwurf.version, w.kunde.id, [E("beratung", 100)], 30, M, spaeter)
     assert neu.zeilen[0].einzelpreis_cent == 14000
-    assert w.s.angebot_senden("o1", neu.id, neu.version, M, spaeter).stand == "gesendet"
+    assert w.s.angebot_senden("o1", neu.id, neu.version, kv(w.s, "o1", neu), M, spaeter).stand == "gesendet"
 
 
 def test_absage_braucht_grund_und_entscheidung_bleibt(w):
@@ -129,22 +137,22 @@ def test_absage_braucht_grund_und_entscheidung_bleibt(w):
     with pytest.raises(Ungueltig):
         w.s.angebot_entscheiden("o1", a.id, "abgelehnt", "  ", M, T)
     x = w.s.angebot_entscheiden("o1", a.id, "abgelehnt", "zu teuer", M, T)
-    n = len(w.s.verlauf("o1"))
+    n = len(w.s.verlauf("o1", ALLE))
     assert (x.stand, x.absage_grund, x.entschieden_am) == ("abgelehnt", "zu teuer", T)
-    assert w.s.angebot_entscheiden("o1", a.id, "abgelehnt", "anders", M, T) == x and len(w.s.verlauf("o1")) == n
+    assert w.s.angebot_entscheiden("o1", a.id, "abgelehnt", "anders", M, T) == x and len(w.s.verlauf("o1", ALLE)) == n
     with pytest.raises(Gesperrt):
         w.s.angebot_entscheiden("o1", a.id, "angenommen", "", M, T)
 
 
 def test_entwurf_laesst_sich_nicht_entscheiden_und_gesendetes_nicht_verwerfen(w):
-    e = w.s.angebot_speichern("o1", None, w.kunde.id, [E("beratung", 100)], 30, M, T)
+    e = w.s.angebot_speichern("o1", None, None, w.kunde.id, [E("beratung", 100)], 30, M, T)
     with pytest.raises(Gesperrt):
         w.s.angebot_entscheiden("o1", e.id, "angenommen", "", M, T)
     with pytest.raises(Gesperrt):
         w.s.angebot_verwerfen("o1", gesendetes(w).id, M, T)
     assert w.s.angebot_verwerfen("o1", e.id, M, T).stand == "verworfen"
     with pytest.raises(Gesperrt):
-        w.s.angebot_senden("o1", e.id, e.version, M, T)
+        w.s.angebot_senden("o1", e.id, e.version, kv(w.s, "o1", e), M, T)
 
 
 def test_neue_fassung_muss_spaeter_gelten_und_alte_bleibt(w):
@@ -184,20 +192,20 @@ def test_paket_nur_mit_bekannten_positionen(w):
 
 
 def test_jeder_schreibende_aufruf_haengt_genau_einen_eintrag_an(w):
-    zu_verwerfen = w.s.angebot_speichern("o1", None, w.kunde.id, [E("beratung", 100)], 30, M, T)
-    n = len(w.s.verlauf("o1"))
+    zu_verwerfen = w.s.angebot_speichern("o1", None, None, w.kunde.id, [E("beratung", 100)], 30, M, T)
+    n = len(w.s.verlauf("o1", ALLE))
 
     w.s.fassung_anlegen("o1", date(2027, 1, 1), [Position("beratung", "Beratung", "stunde", 14000, "")], M, T)
     w.s.paket_anlegen("o1", "Einstieg", [PaketZeile("einrichtung", 100)], M, T)
     k = w.s.kunde_anlegen("o1", "Muster AG", "", "", "", M, T)
     w.s.kunde_aendern("o1", k.id, "Muster AG & Co", "", "", M, T)
-    a = w.s.angebot_speichern("o1", None, k.id, [E("beratung", 150)], 30, AG, T)
-    a = w.s.angebot_speichern("o1", a.id, k.id, [E("beratung", 200)], 30, M, T)
-    w.s.angebot_senden("o1", a.id, a.version, M, T)
+    a = w.s.angebot_speichern("o1", None, None, k.id, [E("beratung", 150)], 30, AG, T)
+    a = w.s.angebot_speichern("o1", a.id, a.version, k.id, [E("beratung", 200)], 30, M, T)
+    w.s.angebot_senden("o1", a.id, a.version, kv(w.s, "o1", a), M, T)
     w.s.angebot_entscheiden("o1", a.id, "abgelehnt", "zu teuer", M, T)
     w.s.angebot_verwerfen("o1", zu_verwerfen.id, M, T)
 
-    neue = list(reversed(w.s.verlauf("o1")[: len(w.s.verlauf("o1")) - n]))
+    neue = list(reversed(w.s.verlauf("o1", ALLE)[: len(w.s.verlauf("o1", ALLE)) - n]))
     assert [(e.urheber, e.art, e.alt, e.neu) for e in neue] == [
         (M, "fassung_angelegt", "", "2027-01-01"),
         (M, "paket_angelegt", "", "Einstieg"),
@@ -215,12 +223,12 @@ def test_fremde_organisation_sieht_und_aendert_nichts(w):                      #
     a = gesendetes(w)
     assert w.s.angebot("o2", a.id) is None
     assert w.s.kunde("o2", w.kunde.id) is None
-    assert w.s.verlauf("o2") != w.s.verlauf("o1")
+    assert w.s.verlauf("o2", ALLE) != w.s.verlauf("o1", ALLE)
     for aufruf in (
-        lambda: w.s.angebot_senden("o2", a.id, a.version, M, T),
+        lambda: w.s.angebot_senden("o2", a.id, a.version, 1, M, T),
         lambda: w.s.angebot_entscheiden("o2", a.id, "angenommen", "", M, T),
         lambda: w.s.kunde_aendern("o2", w.kunde.id, "x", "", "", M, T),
-        lambda: w.s.angebot_speichern("o1", None, w.fremder_kunde.id, [E("beratung", 100)], 30, M, T),
+        lambda: w.s.angebot_speichern("o1", None, None, w.fremder_kunde.id, [E("beratung", 100)], 30, M, T),
     ):
         with pytest.raises(NichtGefunden):
             aufruf()
@@ -231,22 +239,22 @@ def test_es_gibt_nichts_zum_loeschen_oder_aendern_des_verlaufs():
 
 
 def test_abgewiesenes_senden_verbraucht_keine_nummer_und_keinen_eintrag(w):
-    e = w.s.angebot_speichern("o1", None, w.kunde.id, [E("beratung", 100)], 30, M, T)
+    e = w.s.angebot_speichern("o1", None, None, w.kunde.id, [E("beratung", 100)], 30, M, T)
     w.s.fassung_anlegen("o1", date(2026, 12, 6), [Position("beratung", "Beratung", "stunde", 14000, "")], M, T)
-    vorher = (w.s.angebote("o1"), w.s.verlauf("o1"))
+    vorher = (w.s.angebote("o1"), w.s.verlauf("o1", ALLE))
     with pytest.raises(Ungueltig):
-        w.s.angebot_senden("o1", e.id, e.version, M, T + timedelta(days=2))
-    assert (w.s.angebote("o1"), w.s.verlauf("o1")) == vorher
-    neu = w.s.angebot_speichern("o1", e.id, w.kunde.id, [E("beratung", 100)], 30, M, T + timedelta(days=2))
-    assert w.s.angebot_senden("o1", neu.id, neu.version, M, T + timedelta(days=2)).nummer == "AN-2026-0001"
+        w.s.angebot_senden("o1", e.id, e.version, kv(w.s, "o1", e), M, T + timedelta(days=2))
+    assert (w.s.angebote("o1"), w.s.verlauf("o1", ALLE)) == vorher
+    neu = w.s.angebot_speichern("o1", e.id, e.version, w.kunde.id, [E("beratung", 100)], 30, M, T + timedelta(days=2))
+    assert w.s.angebot_senden("o1", neu.id, neu.version, kv(w.s, "o1", neu), M, T + timedelta(days=2)).nummer == "AN-2026-0001"
 
 
 def test_reihenfolge_der_listen(w):
-    erst = w.s.angebot_speichern("o1", None, w.kunde.id, [E("beratung", 100)], 30, M, T)
-    dann = w.s.angebot_speichern("o1", None, w.kunde.id, [E("beratung", 100)], 30, M, T)
-    frueher = w.s.angebot_speichern("o1", None, w.kunde.id, [E("beratung", 100)], 30, M, T - timedelta(hours=1))
+    erst = w.s.angebot_speichern("o1", None, None, w.kunde.id, [E("beratung", 100)], 30, M, T)
+    dann = w.s.angebot_speichern("o1", None, None, w.kunde.id, [E("beratung", 100)], 30, M, T)
+    frueher = w.s.angebot_speichern("o1", None, None, w.kunde.id, [E("beratung", 100)], 30, M, T - timedelta(hours=1))
     assert [a.id for a in w.s.angebote("o1")] == [dann.id, erst.id, frueher.id]
-    assert [e.bezug for e in w.s.verlauf("o1")[:3]] == [frueher.id, dann.id, erst.id]
+    assert [e.bezug for e in w.s.verlauf("o1", ALLE)[:3]] == [frueher.id, dann.id, erst.id]
     w.s.kunde_anlegen("o1", "Alpha AG", "", "", "", M, T)
     assert [k.rechnungsname for k in w.s.kunden("o1")] == ["Alpha AG", "Beispiel GmbH"]
 
@@ -254,100 +262,101 @@ def test_reihenfolge_der_listen(w):
 # --- Fix-Welle: Menschen-Entwurf und Version -------------------------------------------------
 
 def test_entwurf_merkt_sich_dass_ein_mensch_ihn_gespeichert_hat(w):
-    a = w.s.angebot_speichern("o1", None, w.kunde.id, [E("beratung", 100)], 30, AG, T)
+    a = w.s.angebot_speichern("o1", None, None, w.kunde.id, [E("beratung", 100)], 30, AG, T)
     assert a.von_mensch_bearbeitet is False
-    a = w.s.angebot_speichern("o1", a.id, w.kunde.id, [E("beratung", 200)], 30, AG, T)
+    a = w.s.angebot_speichern("o1", a.id, a.version, w.kunde.id, [E("beratung", 200)], 30, AG, T)
     assert a.von_mensch_bearbeitet is False
-    a = w.s.angebot_speichern("o1", a.id, w.kunde.id, [E("beratung", 300)], 30, M, T)
+    a = w.s.angebot_speichern("o1", a.id, a.version, w.kunde.id, [E("beratung", 300)], 30, M, T)
     assert a.von_mensch_bearbeitet is True
     with pytest.raises(Verboten):
-        w.s.angebot_speichern("o1", a.id, w.kunde.id, [E("beratung", 400)], 30, AG, T)
+        w.s.angebot_speichern("o1", a.id, a.version, w.kunde.id, [E("beratung", 400)], 30, AG, T)
     assert w.s.angebot("o1", a.id).von_mensch_bearbeitet is True
-    assert w.s.angebot_speichern("o1", None, w.kunde.id, [E("beratung", 100)], 30, M, T).von_mensch_bearbeitet is True
+    assert w.s.angebot_speichern("o1", None, None, w.kunde.id, [E("beratung", 100)], 30, M, T).von_mensch_bearbeitet is True
 
 
 def test_mensch_uebernimmt_agenten_entwurf(w):
     """Unveraendert gespeichert: genau ein Eintrag `angebot_uebernommen`, keine neue Version; ein
     zweites unveraendertes Speichern schreibt nichts mehr."""
-    a = w.s.angebot_speichern("o1", None, w.kunde.id, [E("beratung", 100)], 30, AG, T)
-    n = len(w.s.verlauf("o1"))
-    b = w.s.angebot_speichern("o1", a.id, w.kunde.id, [E("beratung", 100)], 30, M, T + timedelta(hours=1))
+    a = w.s.angebot_speichern("o1", None, None, w.kunde.id, [E("beratung", 100)], 30, AG, T)
+    n = len(w.s.verlauf("o1", ALLE))
+    b = w.s.angebot_speichern("o1", a.id, a.version, w.kunde.id, [E("beratung", 100)], 30, M, T + timedelta(hours=1))
     assert (b.von_mensch_bearbeitet, b.version) == (True, 1)
     assert w.s.angebot("o1", a.id) == b
-    neue = w.s.verlauf("o1")[: len(w.s.verlauf("o1")) - n]
+    neue = w.s.verlauf("o1", ALLE)[: len(w.s.verlauf("o1", ALLE)) - n]
     assert [(e.urheber, e.art, e.bezug, e.alt, e.neu) for e in neue] == [
         (M, "angebot_uebernommen", a.id, "", euro(12000))]
     assert neue[0].zeit == T + timedelta(hours=1)
-    c = w.s.angebot_speichern("o1", a.id, w.kunde.id, [E("beratung", 100)], 30, M, T + timedelta(hours=2))
-    assert (c, len(w.s.verlauf("o1"))) == (b, n + 1)
+    c = w.s.angebot_speichern("o1", a.id, a.version, w.kunde.id, [E("beratung", 100)], 30, M, T + timedelta(hours=2))
+    assert (c, len(w.s.verlauf("o1", ALLE))) == (b, n + 1)
 
 
 def test_mensch_aendert_agenten_entwurf_ohne_eintrag_uebernommen(w):
-    a = w.s.angebot_speichern("o1", None, w.kunde.id, [E("beratung", 100)], 30, AG, T)
-    n = len(w.s.verlauf("o1"))
-    b = w.s.angebot_speichern("o1", a.id, w.kunde.id, [E("beratung", 200)], 30, M, T)
-    neue = w.s.verlauf("o1")[: len(w.s.verlauf("o1")) - n]
+    a = w.s.angebot_speichern("o1", None, None, w.kunde.id, [E("beratung", 100)], 30, AG, T)
+    n = len(w.s.verlauf("o1", ALLE))
+    b = w.s.angebot_speichern("o1", a.id, a.version, w.kunde.id, [E("beratung", 200)], 30, M, T)
+    neue = w.s.verlauf("o1", ALLE)[: len(w.s.verlauf("o1", ALLE)) - n]
     assert [e.art for e in neue] == ["angebot_geaendert"]
     assert (b.von_mensch_bearbeitet, b.version) == (True, 2)
 
 
 def test_agent_aendert_keinen_menschen_entwurf_im_speicher(w):
     """Die Garantie selbst: unter dem Schloss des Speichers, nicht erst in der Schnittstelle."""
-    a = w.s.angebot_speichern("o1", None, w.kunde.id, [E("beratung", 400, 10000, "Erstkunde")], 30, M, T)
-    vorher = (w.s.angebote("o1"), w.s.verlauf("o1"))
+    a = w.s.angebot_speichern("o1", None, None, w.kunde.id, [E("beratung", 400, 10000, "Erstkunde")], 30, M, T)
+    vorher = (w.s.angebote("o1"), w.s.verlauf("o1", ALLE))
     with pytest.raises(Verboten, match="^Diesen Entwurf hat ein Mensch bearbeitet. Ein Agent darf ihn nicht ändern.$"):
-        w.s.angebot_speichern("o1", a.id, w.kunde.id, [E("beratung", 400)], 30, AG, T)
-    assert (w.s.angebote("o1"), w.s.verlauf("o1")) == vorher
+        w.s.angebot_speichern("o1", a.id, a.version, w.kunde.id, [E("beratung", 400)], 30, AG, T)
+    assert (w.s.angebote("o1"), w.s.verlauf("o1", ALLE)) == vorher
     assert w.s.angebot("o1", a.id).version == 1
 
 
 def test_reihenfolge_der_pruefungen_beim_menschen_entwurf(w):
     """Unbekannt, dann kein Entwurf, dann Menschen-Entwurf, dann der Inhalt."""
-    a = w.s.angebot_speichern("o1", None, w.kunde.id, [E("beratung", 100)], 30, M, T)
+    a = w.s.angebot_speichern("o1", None, None, w.kunde.id, [E("beratung", 100)], 30, M, T)
     with pytest.raises(NichtGefunden):
-        w.s.angebot_speichern("o1", "gibtsnicht", w.kunde.id, [], 0, AG, T)
+        w.s.angebot_speichern("o1", "gibtsnicht", 1, w.kunde.id, [], 0, AG, T)
     with pytest.raises(Verboten):
-        w.s.angebot_speichern("o1", a.id, w.kunde.id, [], 0, AG, T)
+        w.s.angebot_speichern("o1", a.id, a.version, w.kunde.id, [], 0, AG, T)
     with pytest.raises(Gesperrt):
-        w.s.angebot_speichern("o1", gesendetes(w).id, w.kunde.id, [], 0, AG, T)
+        w.s.angebot_speichern("o1", gesendetes(w).id, 1, w.kunde.id, [], 0, AG, T)
 
 
 def test_version_zaehlt_jedes_speichern_das_etwas_aendert(w):
-    a = w.s.angebot_speichern("o1", None, w.kunde.id, [E("beratung", 100)], 30, M, T)
+    a = w.s.angebot_speichern("o1", None, None, w.kunde.id, [E("beratung", 100)], 30, M, T)
     assert a.version == 1
-    assert w.s.angebot_speichern("o1", a.id, w.kunde.id, [E("beratung", 200)], 30, M, T).version == 2
-    assert w.s.angebot_speichern("o1", a.id, w.kunde.id, [E("beratung", 200)], 14, M, T).version == 3
+    b = w.s.angebot_speichern("o1", a.id, a.version, w.kunde.id, [E("beratung", 200)], 30, M, T)
+    assert b.version == 2
+    assert w.s.angebot_speichern("o1", a.id, b.version, w.kunde.id, [E("beratung", 200)], 14, M, T).version == 3
 
 
 def test_senden_mit_alter_version_ist_gesperrt_und_aendert_nichts(w):
-    a = w.s.angebot_speichern("o1", None, w.kunde.id, [E("beratung", 100)], 30, AG, T)
-    b = w.s.angebot_speichern("o1", a.id, w.kunde.id, [E("beratung", 200)], 30, AG, T)
+    a = w.s.angebot_speichern("o1", None, None, w.kunde.id, [E("beratung", 100)], 30, AG, T)
+    b = w.s.angebot_speichern("o1", a.id, a.version, w.kunde.id, [E("beratung", 200)], 30, AG, T)
     assert (a.version, b.version) == (1, 2)
-    vorher = (w.s.angebote("o1"), w.s.verlauf("o1"))
+    vorher = (w.s.angebote("o1"), w.s.verlauf("o1", ALLE))
     with pytest.raises(Gesperrt, match="^Der Entwurf wurde inzwischen geändert. Bitte neu laden und prüfen.$"):
-        w.s.angebot_senden("o1", a.id, 1, M, T)
-    assert (w.s.angebote("o1"), w.s.verlauf("o1")) == vorher
-    g = w.s.angebot_senden("o1", a.id, 2, M, T)
+        w.s.angebot_senden("o1", a.id, 1, kv(w.s, "o1", a), M, T)
+    assert (w.s.angebote("o1"), w.s.verlauf("o1", ALLE)) == vorher
+    g = w.s.angebot_senden("o1", a.id, 2, kv(w.s, "o1", a), M, T)
     assert (g.stand, g.nummer) == ("gesendet", "AN-2026-0001")
-    n = len(w.s.verlauf("o1"))
-    assert w.s.angebot_senden("o1", a.id, 1, M, T) == g and len(w.s.verlauf("o1")) == n
+    n = len(w.s.verlauf("o1", ALLE))
+    assert w.s.angebot_senden("o1", a.id, 1, kv(w.s, "o1", a), M, T) == g and len(w.s.verlauf("o1", ALLE)) == n
 
 
 @pytest.mark.parametrize("version", [True, "1", 1.0, None])
 def test_version_muss_eine_ganze_zahl_sein(w, version):
-    a = w.s.angebot_speichern("o1", None, w.kunde.id, [E("beratung", 100)], 30, M, T)
+    a = w.s.angebot_speichern("o1", None, None, w.kunde.id, [E("beratung", 100)], 30, M, T)
     with pytest.raises(Ungueltig):
-        w.s.angebot_senden("o1", a.id, version, M, T)
+        w.s.angebot_senden("o1", a.id, version, kv(w.s, "o1", a), M, T)
 
 
 # --- Fix-Welle: Fassung, Fehlertexte, Mail und unbelegte Zusagen ----------------------------
 
 def test_fassung_hoechstens_ein_jahr_im_voraus(w):
     zu_weit = T.date() + timedelta(days=367)
-    vorher = (w.s.fassungen("o1"), w.s.verlauf("o1"))
+    vorher = (w.s.fassungen("o1"), w.s.verlauf("o1", ALLE))
     with pytest.raises(Ungueltig, match="^Gültig ab: höchstens ein Jahr im Voraus.$"):
         w.s.fassung_anlegen("o1", zu_weit, [Position("beratung", "Beratung", "stunde", 1, "")], M, T)
-    assert (w.s.fassungen("o1"), w.s.verlauf("o1")) == vorher
+    assert (w.s.fassungen("o1"), w.s.verlauf("o1", ALLE)) == vorher
     grenze = w.s.fassung_anlegen("o1", T.date() + timedelta(days=366),
                                  [Position("beratung", "Beratung", "stunde", 1, "")], M, T)
     assert grenze.gueltig_ab == date(2027, 12, 6)
@@ -362,7 +371,7 @@ def test_gueltig_ab_ist_genau_ein_datum(w, tag):
 @pytest.mark.parametrize("aufruf", [
     lambda s: s.fassung_anlegen("o1", date(2027, 1, 1), [Position("a" * 1000, "A", "stunde", 1, "")], M, T),
     lambda s: s.fassung_anlegen("o1", date(2027, 1, 1), [Position("beratung", "A", "x" * 1000, 1, "")], M, T),
-    lambda s: s.angebot_speichern("o1", None, s.kunden("o1")[0].id, [E("b" * 1000, 100)], 30, M, T),
+    lambda s: s.angebot_speichern("o1", None, None, s.kunden("o1")[0].id, [E("b" * 1000, 100)], 30, M, T),
 ])
 def test_fehlertexte_kuerzen_die_wiederholte_eingabe(w, aufruf):
     with pytest.raises(Ungueltig) as fehler:
@@ -373,7 +382,7 @@ def test_fehlertexte_kuerzen_die_wiederholte_eingabe(w, aufruf):
 
 def test_kurze_eingabe_steht_ganz_im_fehlertext(w):
     with pytest.raises(Ungueltig, match="^Unbekannte Position: 'gibtsnicht'.$"):
-        w.s.angebot_speichern("o1", None, w.kunde.id, [E("gibtsnicht", 100)], 30, M, T)
+        w.s.angebot_speichern("o1", None, None, w.kunde.id, [E("gibtsnicht", 100)], 30, M, T)
 
 
 def test_mail_wird_getrimmt(w):
@@ -383,16 +392,16 @@ def test_mail_wird_getrimmt(w):
 
 
 def test_kunde_aendern_ohne_aenderung_schreibt_keinen_eintrag(w):
-    n = len(w.s.verlauf("o1"))
+    n = len(w.s.verlauf("o1", ALLE))
     assert w.s.kunde_aendern("o1", w.kunde.id, w.kunde.rechnungsname, w.kunde.anschrift, w.kunde.mail, M, T) == w.kunde
-    assert len(w.s.verlauf("o1")) == n
+    assert len(w.s.verlauf("o1", ALLE)) == n
 
 
 def test_aufruf_der_nichts_aendert_haengt_keinen_eintrag_an(w):
-    a = w.s.angebot_speichern("o1", None, w.kunde.id, [E("beratung", 100)], 30, M, T)
-    n = len(w.s.verlauf("o1"))
-    gleich = w.s.angebot_speichern("o1", a.id, w.kunde.id, [E("beratung", 100)], 30, M, T + timedelta(hours=1))
-    assert (gleich, len(w.s.verlauf("o1"))) == (a, n)
+    a = w.s.angebot_speichern("o1", None, None, w.kunde.id, [E("beratung", 100)], 30, M, T)
+    n = len(w.s.verlauf("o1", ALLE))
+    gleich = w.s.angebot_speichern("o1", a.id, a.version, w.kunde.id, [E("beratung", 100)], 30, M, T + timedelta(hours=1))
+    assert (gleich, len(w.s.verlauf("o1", ALLE))) == (a, n)
     assert gleich.version == 1
 
 
@@ -407,3 +416,108 @@ def test_anschrift_wird_beim_senden_kopiert_und_bleibt(w):
     assert a.empfaenger_anschrift == "Musterweg 1\n12345 Musterstadt"
     w.s.kunde_aendern("o1", w.kunde.id, w.kunde.rechnungsname, "Neuer Weg 2", "", M, T)
     assert w.s.angebot("o1", a.id).empfaenger_anschrift == "Musterweg 1\n12345 Musterstadt"
+
+
+# --- Aufgabe 2: Versionen, Kundenstand, Verlauf mit Grenze, Urheber-Kennung ------------------
+
+_ENTWURF_ALT = "^Der Entwurf wurde inzwischen geändert. Bitte neu laden.$"
+_KUNDE_ALT = "^Der Kunde wurde inzwischen geändert. Bitte neu laden.$"
+
+
+def test_speichern_mit_alter_version_ist_gesperrt(w):
+    """Zwei haben Version 1 geladen; der erste speichert, der zweite wird abgewiesen."""
+    a = w.s.angebot_speichern("o1", None, None, w.kunde.id, [E("beratung", 100)], 30, M, T)
+    erster = w.s.angebot_speichern("o1", a.id, 1, w.kunde.id, [E("beratung", 200)], 30, M, T)
+    assert erster.version == 2
+    vorher = (w.s.angebote("o1"), w.s.verlauf("o1", ALLE))
+    with pytest.raises(Gesperrt, match=_ENTWURF_ALT):
+        w.s.angebot_speichern("o1", a.id, 1, w.kunde.id, [E("beratung", 300)], 14, Urheber("Kollegin", "mensch"), T)
+    assert (w.s.angebote("o1"), w.s.verlauf("o1", ALLE)) == vorher
+    assert w.s.angebot("o1", a.id) == erster
+
+
+def test_auch_unveraendertes_speichern_mit_alter_version_ist_gesperrt(w):
+    a = w.s.angebot_speichern("o1", None, None, w.kunde.id, [E("beratung", 100)], 30, AG, T)
+    b = w.s.angebot_speichern("o1", a.id, 1, w.kunde.id, [E("beratung", 200)], 30, AG, T)
+    with pytest.raises(Gesperrt, match=_ENTWURF_ALT):
+        w.s.angebot_speichern("o1", a.id, 1, w.kunde.id, [E("beratung", 200)], 30, M, T)
+    assert w.s.angebot("o1", a.id) == b
+
+
+@pytest.mark.parametrize("angelegt,version", [
+    (False, 1), (True, None), (True, True), (True, "1"), (True, 1.0),
+])
+def test_version_ist_genau_beim_anlegen_none_sonst_ganze_zahl(w, angelegt, version):
+    a = w.s.angebot_speichern("o1", None, None, w.kunde.id, [E("beratung", 100)], 30, M, T)
+    vorher = (w.s.angebote("o1"), w.s.verlauf("o1", ALLE))
+    with pytest.raises(Ungueltig):
+        w.s.angebot_speichern("o1", a.id if angelegt else None, version, w.kunde.id, [E("beratung", 200)], 30, M, T)
+    assert (w.s.angebote("o1"), w.s.verlauf("o1", ALLE)) == vorher
+
+
+def test_kunde_version_zaehlt_nur_was_sich_aendert(w):
+    assert w.kunde.version == 1
+    assert w.s.kunde_aendern("o1", w.kunde.id, w.kunde.rechnungsname, w.kunde.anschrift, w.kunde.mail, M, T).version == 1
+    assert w.s.kunde_aendern("o1", w.kunde.id, "Neuer Name", w.kunde.anschrift, w.kunde.mail, M, T).version == 2
+    assert w.s.kunde_aendern("o1", w.kunde.id, "Neuer Name", w.kunde.anschrift, "", M, T).version == 3
+    assert w.s.kunde("o1", w.kunde.id).version == 3
+
+
+def test_senden_nach_kundenaenderung_ist_gesperrt(w):
+    """Der Kunde wird nach dem Laden umbenannt: nichts festgeschrieben, keine Nummer vergeben."""
+    a = w.s.angebot_speichern("o1", None, None, w.kunde.id, [E("beratung", 100)], 30, M, T)
+    geladen = w.kunde.version
+    w.s.kunde_aendern("o1", w.kunde.id, "Umbenannt GmbH", w.kunde.anschrift, w.kunde.mail, M, T)
+    vorher = (w.s.angebote("o1"), w.s.verlauf("o1", ALLE))
+    with pytest.raises(Gesperrt, match=_KUNDE_ALT):
+        w.s.angebot_senden("o1", a.id, a.version, geladen, M, T)
+    assert (w.s.angebote("o1"), w.s.verlauf("o1", ALLE)) == vorher
+    g = w.s.angebot_senden("o1", a.id, a.version, 2, M, T)
+    assert (g.nummer, g.empfaenger_name) == ("AN-2026-0001", "Umbenannt GmbH")
+
+
+@pytest.mark.parametrize("kunde_version", [True, "1", 1.0, None])
+def test_kunde_version_muss_eine_ganze_zahl_sein(w, kunde_version):
+    a = w.s.angebot_speichern("o1", None, None, w.kunde.id, [E("beratung", 100)], 30, M, T)
+    with pytest.raises(Ungueltig):
+        w.s.angebot_senden("o1", a.id, a.version, kunde_version, M, T)
+
+
+def test_gesendetes_kommt_auch_mit_alter_kunde_version_unveraendert_zurueck(w):
+    g = gesendetes(w)
+    w.s.kunde_aendern("o1", w.kunde.id, "Umbenannt GmbH", "", "", M, T)
+    n = len(w.s.verlauf("o1", ALLE))
+    assert w.s.angebot_senden("o1", g.id, g.version, 1, M, T) == g and len(w.s.verlauf("o1", ALLE)) == n
+
+
+def test_verlauf_grenze():
+    s = SpeicherImGedaechtnis()
+    for name in ("Eins", "Zwei", "Drei", "Vier", "Fünf"):
+        s.kunde_anlegen("o1", name, "", "", "", M, T)
+    assert [e.neu for e in s.verlauf("o1", 3)] == ["Fünf", "Vier", "Drei"]
+    assert [e.neu for e in s.verlauf("o1", 500)] == ["Fünf", "Vier", "Drei", "Zwei", "Eins"]
+    assert s.verlauf("o1", 1)[0].neu == "Fünf"
+    for falsch in (0, 501, -1, True, "3", 3.0, None):
+        with pytest.raises(Ungueltig):
+            s.verlauf("o1", falsch)
+
+
+def test_angelegt_von_am_angebot(w):
+    """Steht am Angebot, auch wenn der Anlage-Eintrag nicht mehr unter den neuesten ist."""
+    a = w.s.angebot_speichern("o1", None, None, w.kunde.id, [E("beratung", 100)], 30, AG, T)
+    assert a.angelegt_von == AG
+    b = w.s.angebot_speichern("o1", a.id, a.version, w.kunde.id, [E("beratung", 200)], 30, M, T)
+    w.s.kunde_anlegen("o1", "Muster AG", "", "", "", M, T)
+    g = w.s.angebot_senden("o1", a.id, b.version, kv(w.s, "o1", b), M, T)
+    assert "angebot_angelegt" not in [e.art for e in w.s.verlauf("o1", 2)]
+    assert (b.angelegt_von, g.angelegt_von, w.s.angebot("o1", a.id).angelegt_von) == (AG, AG, AG)
+
+
+def test_angelegt_von_ohne_kennung_die_kennung_steht_im_verlauf(w):
+    mit = Urheber("Fenja", "mensch", "7e57" * 8)
+    a = w.s.angebot_speichern("o1", None, None, w.kunde.id, [E("beratung", 100)], 30, mit, T)
+    assert a.angelegt_von == Urheber("Fenja", "mensch")
+    assert a.angelegt_von is not None and a.angelegt_von.kennung == ""
+    assert w.s.angebot("o1", a.id) == a
+    eintrag = w.s.verlauf("o1", 1)[0]
+    assert (eintrag.art, eintrag.urheber, eintrag.urheber.kennung) == ("angebot_angelegt", mit, "7e57" * 8)

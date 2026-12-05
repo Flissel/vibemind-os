@@ -45,10 +45,13 @@ GUELTIG_TAGE_MIN = 1
 GUELTIG_TAGE_MAX = 90
 VORLAUF_TAGE_MAX = 366          # so weit darf eine neue Fassung hoechstens in der Zukunft beginnen
 WIEDERHOLT_MAX = 40             # so viele Zeichen einer Eingabe wiederholt ein Fehlertext hoechstens
+VERLAUF_MAX = 500               # so viele Eintraege liefert `verlauf` hoechstens auf einmal
 _EINHEITEN = frozenset(get_args(Einheit))
 _ENTSCHEIDUNGEN = ("angenommen", "abgelehnt")
 _PREISLISTE_GEAENDERT = "Die Preisliste hat sich geändert. Bitte den Entwurf neu speichern."
 _ENTWURF_GEAENDERT = "Der Entwurf wurde inzwischen geändert. Bitte neu laden und prüfen."
+_ENTWURF_GESPEICHERT = "Der Entwurf wurde inzwischen geändert. Bitte neu laden."
+_KUNDE_GEAENDERT = "Der Kunde wurde inzwischen geändert. Bitte neu laden."
 MENSCHEN_ENTWURF = "Diesen Entwurf hat ein Mensch bearbeitet. Ein Agent darf ihn nicht ändern."
 
 
@@ -84,7 +87,18 @@ class Speicher(Protocol):
 
     Ein Speichern, das nichts aendert, zaehlt keine Version hoch und schreibt keinen Eintrag, mit
     einer Ausnahme: Speichert ein Mensch einen Entwurf, den bisher nur der Agent gespeichert hat,
-    zum ersten Mal unveraendert, steht genau ein Eintrag `angebot_uebernommen` im Verlauf."""
+    zum ersten Mal unveraendert, steht genau ein Eintrag `angebot_uebernommen` im Verlauf.
+
+    Versionen: Jeder Kunde beginnt mit `version` 1, jedes `kunde_aendern`, das etwas aendert, zaehlt
+    hoch. `angebot_speichern` bekommt `version=None` genau beim Anlegen, sonst die Version, die der
+    Aufrufer gesehen hat; weicht sie ab, `Gesperrt`. `angebot_senden` prueft `version` gegen den
+    Entwurf und `kunde_version` gegen den Kunden; weicht eine ab, `Gesperrt`. Ein schon gesendetes
+    Angebot kommt unveraendert zurueck, gleich welche Versionen. Versionen sind ganze Zahlen (kein
+    `bool`), sonst `Ungueltig`.
+
+    `angelegt_von` am Angebot ist `Urheber(name, art)` ohne Kennung, auch wenn der Anlegende eine
+    traegt; die Kennung steht nur im Verlauf. `verlauf` liefert hoechstens `hoechstens` Eintraege
+    (1 bis `VERLAUF_MAX`, sonst `Ungueltig`), die neuesten zuerst."""
 
     def fassungen(self, org: str) -> list[Fassung]: ...                 # nach gueltig_ab aufsteigend
     def pakete(self, org: str) -> list[Paket]: ...                      # nach Name
@@ -92,7 +106,7 @@ class Speicher(Protocol):
     def kunde(self, org: str, kunde_id: str) -> Kunde | None: ...
     def angebote(self, org: str) -> list[Angebot]: ...                  # neuestes zuerst
     def angebot(self, org: str, angebot_id: str) -> Angebot | None: ...
-    def verlauf(self, org: str) -> list[VerlaufsEintrag]: ...           # neuester zuerst
+    def verlauf(self, org: str, hoechstens: int) -> list[VerlaufsEintrag]: ...   # neuester zuerst
     def fassung_anlegen(self, org: str, gueltig_ab: date, positionen: Sequence[Position], urheber: Urheber,
                         jetzt: datetime) -> Fassung: ...
     def paket_anlegen(self, org: str, name: str, zeilen: Sequence[PaketZeile], urheber: Urheber,
@@ -101,9 +115,10 @@ class Speicher(Protocol):
                       urheber: Urheber, jetzt: datetime) -> Kunde: ...
     def kunde_aendern(self, org: str, kunde_id: str, rechnungsname: str, anschrift: str, mail: str,
                       urheber: Urheber, jetzt: datetime) -> Kunde: ...
-    def angebot_speichern(self, org: str, angebot_id: str | None, kunde_id: str, zeilen: Sequence[ZeilenEingabe],
-                          gueltig_tage: int, urheber: Urheber, jetzt: datetime) -> Angebot: ...
-    def angebot_senden(self, org: str, angebot_id: str, version: int, urheber: Urheber,
+    def angebot_speichern(self, org: str, angebot_id: str | None, version: int | None, kunde_id: str,
+                          zeilen: Sequence[ZeilenEingabe], gueltig_tage: int, urheber: Urheber,
+                          jetzt: datetime) -> Angebot: ...
+    def angebot_senden(self, org: str, angebot_id: str, version: int, kunde_version: int, urheber: Urheber,
                        jetzt: datetime) -> Angebot: ...
     def angebot_entscheiden(self, org: str, angebot_id: str, stand: Literal["angenommen", "abgelehnt"], grund: str,
                             urheber: Urheber, jetzt: datetime) -> Angebot: ...
@@ -111,6 +126,13 @@ class Speicher(Protocol):
 
 
 # --- Pruefungen, ohne Zustand --------------------------------------------------------------
+
+def _ganze_zahl(wert: object, feld: str) -> int:
+    """Eine ganze Zahl (kein `bool`), sonst `Ungueltig`."""
+    if not isinstance(wert, int) or isinstance(wert, bool):
+        raise Ungueltig(f"{feld} muss eine ganze Zahl sein.")
+    return wert
+
 
 def _text(wert: object, feld: str, minimum: int, maximum: int) -> str:
     """Getrimmter Text mit `minimum` bis `maximum` Zeichen, sonst `Ungueltig`."""
@@ -246,10 +268,13 @@ class SpeicherImGedaechtnis:
         with self._schloss:
             return self._lesen(org).angebote.get(angebot_id)
 
-    def verlauf(self, org: str) -> list[VerlaufsEintrag]:
-        """Zuletzt angehaengt zuerst, unabhaengig von der Zeit."""
+    def verlauf(self, org: str, hoechstens: int) -> list[VerlaufsEintrag]:
+        """Zuletzt angehaengt zuerst, unabhaengig von der Zeit; hoechstens `hoechstens` Eintraege."""
+        if not 1 <= _ganze_zahl(hoechstens, "hoechstens") <= VERLAUF_MAX:
+            raise Ungueltig(f"Verlauf: 1 bis {VERLAUF_MAX} Einträge.")
         with self._schloss:
-            return list(reversed(self._lesen(org).eintraege))
+            eintraege = self._lesen(org).eintraege
+            return list(reversed(eintraege[-hoechstens:]))
 
     # -- schreiben --
 
@@ -336,14 +361,20 @@ class SpeicherImGedaechtnis:
             )
             if neu == alt:
                 return alt
+            neu = dataclasses.replace(neu, version=alt.version + 1)
             d.kunden[kunde_id] = neu
             self._eintragen(d, jetzt, urheber, "kunde_geaendert", kunde_id, alt.rechnungsname, neu.rechnungsname)
             return neu
 
-    def angebot_speichern(self, org: str, angebot_id: str | None, kunde_id: str, zeilen: Sequence[ZeilenEingabe],
-                          gueltig_tage: int, urheber: Urheber, jetzt: datetime) -> Angebot:
+    def angebot_speichern(self, org: str, angebot_id: str | None, version: int | None, kunde_id: str,
+                          zeilen: Sequence[ZeilenEingabe], gueltig_tage: int, urheber: Urheber,
+                          jetzt: datetime) -> Angebot:
+        """Legt mit `angebot_id=None` und `version=None` einen Entwurf an; sonst aendert es den
+        Entwurf in der `version`, die der Aufrufer gesehen hat."""
         with self._schloss:
             d = self._daten(org)
+            if angebot_id is None and version is not None:
+                raise Ungueltig("Ein neuer Entwurf hat noch keine Version.")
             alt = None if angebot_id is None else self._angebot_von(d, angebot_id)
             if kunde_id not in d.kunden:
                 raise NichtGefunden("Kunde nicht gefunden.")
@@ -351,6 +382,8 @@ class SpeicherImGedaechtnis:
                 raise Gesperrt("Nur ein Entwurf lässt sich ändern.")
             if alt is not None and alt.von_mensch_bearbeitet and urheber.art != "mensch":
                 raise Verboten(MENSCHEN_ENTWURF)
+            if alt is not None and _ganze_zahl(version, "Version") != alt.version:
+                raise Gesperrt(_ENTWURF_GESPEICHERT)
             liste = _liste_am(d.fassungen, geschaeftstag(jetzt))
             if liste is None:
                 raise Ungueltig("Heute gilt keine Preisliste.")
@@ -361,7 +394,7 @@ class SpeicherImGedaechtnis:
             mensch = urheber.art == "mensch"
             if alt is None:
                 a = Angebot(uuid.uuid4().hex, kunde_id, "entwurf", neue_zeilen, gueltig_tage, jetzt,
-                            von_mensch_bearbeitet=mensch)
+                            von_mensch_bearbeitet=mensch, angelegt_von=Urheber(urheber.name, urheber.art))
                 d.angebote[a.id] = a
                 self._eintragen(d, jetzt, urheber, "angebot_angelegt", a.id, "", euro(summe(a.zeilen)))
                 return a
@@ -381,10 +414,11 @@ class SpeicherImGedaechtnis:
                             euro(summe(alt.zeilen)), euro(summe(a.zeilen)))
             return a
 
-    def angebot_senden(self, org: str, angebot_id: str, version: int, urheber: Urheber,
+    def angebot_senden(self, org: str, angebot_id: str, version: int, kunde_version: int, urheber: Urheber,
                        jetzt: datetime) -> Angebot:
-        """Schreibt den Entwurf in der `version` fest, die der Aufrufer gesehen hat. Ein schon
-        gesendetes Angebot kommt unveraendert zurueck, gleich welche `version`."""
+        """Schreibt den Entwurf in der `version` fest, die der Aufrufer gesehen hat, an den Kunden in
+        der `kunde_version`, die er gesehen hat. Ein schon gesendetes Angebot kommt unveraendert
+        zurueck, gleich welche Versionen."""
         with self._schloss:
             d = self._daten(org)
             a = self._angebot_von(d, angebot_id)
@@ -392,17 +426,19 @@ class SpeicherImGedaechtnis:
                 return a
             if a.stand != "entwurf":
                 raise Gesperrt("Ein verworfenes Angebot lässt sich nicht senden.")
-            if not isinstance(version, int) or isinstance(version, bool):
-                raise Ungueltig("Version muss eine ganze Zahl sein.")
+            _ganze_zahl(version, "Version")
+            _ganze_zahl(kunde_version, "Kundenversion")
             if version != a.version:
                 raise Gesperrt(_ENTWURF_GEAENDERT)
+            kunde = d.kunden[a.kunde_id]
+            if kunde_version != kunde.version:
+                raise Gesperrt(_KUNDE_GEAENDERT)
             tag = geschaeftstag(jetzt)
             liste = _liste_am(d.fassungen, tag) or {}
             for z in a.zeilen:
                 pos = liste.get(z.schluessel)
                 if pos is None or pos.preis_cent != z.listenpreis_cent:
                     raise Ungueltig(_PREISLISTE_GEAENDERT)
-            kunde = d.kunden[a.kunde_id]
             laufend = d.zaehler.get(tag.year, 0) + 1
             g = dataclasses.replace(
                 a,

@@ -44,23 +44,23 @@ def beispiel(jetzt: datetime) -> SpeicherImGedaechtnis:
 
     # 1: zwei Stunden Beratung, angenommen.
     t = _vor(jetzt, 20)
-    a1 = s.angebot_speichern(ORG, None, gmbh.id, [ZeilenEingabe("beratung", 200)], 30, MENSCH, t)
-    s.angebot_senden(ORG, a1.id, a1.version, MENSCH, t)
+    a1 = s.angebot_speichern(ORG, None, None, gmbh.id, [ZeilenEingabe("beratung", 200)], 30, MENSCH, t)
+    s.angebot_senden(ORG, a1.id, a1.version, gmbh.version, MENSCH, t)
     s.angebot_entscheiden(ORG, a1.id, "angenommen", "", MENSCH, _vor(jetzt, 15))
 
     # 2: Paket Einstieg zum Listenpreis, gesendet und inzwischen abgelaufen.
     t = _vor(jetzt, 40)
     zeilen = [ZeilenEingabe(z.schluessel, z.menge_hundertstel) for z in einstieg.zeilen]
-    a2 = s.angebot_speichern(ORG, None, soehne.id, zeilen, 30, MENSCH, t)
-    s.angebot_senden(ORG, a2.id, a2.version, MENSCH, t)
+    a2 = s.angebot_speichern(ORG, None, None, soehne.id, zeilen, 30, MENSCH, t)
+    s.angebot_senden(ORG, a2.id, a2.version, soehne.version, MENSCH, t)
 
     # 3: vier Stunden Beratung unter Listenpreis, abgelehnt.
     t = _vor(jetzt, 10)
-    a3 = s.angebot_speichern(ORG, None, gmbh.id, [ZeilenEingabe("beratung", 400, 10000, "Erstkunde")], 30,
+    a3 = s.angebot_speichern(ORG, None, None, gmbh.id, [ZeilenEingabe("beratung", 400, 10000, "Erstkunde")], 30,
                              MENSCH, t)
-    s.angebot_senden(ORG, a3.id, a3.version, MENSCH, t)
+    s.angebot_senden(ORG, a3.id, a3.version, gmbh.version, MENSCH, t)
     s.angebot_entscheiden(ORG, a3.id, "abgelehnt", "zu teuer", MENSCH, _vor(jetzt, 5))
 
     # 4: Entwurf des Agenten, nicht gesendet.
-    s.angebot_speichern(ORG, None, soehne.id, [ZeilenEingabe("beratung", 100)], 30, AGENT, jetzt)
+    s.angebot_speichern(ORG, None, None, soehne.id, [ZeilenEingabe("beratung", 100)], 30, AGENT, jetzt)
     return s
