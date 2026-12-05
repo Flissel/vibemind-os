@@ -8,17 +8,21 @@ aus rechte.py: erst das Ziel laden (404), dann das Recht (403), dann der Aufruf 
 Fortschritt wird nur gerechnet (fortschritt.py): kein Weg und kein Feld nimmt eine Prozentzahl
 an. Kein Weg legt ein Projekt oder ein Portfolio an, keiner loescht etwas. Fehler antworten
 immer mit `{"fehler": "<Satz>"}`.
+
+Die zwei Seiten (`/` Portfolio, `/projekt?id=` Projekt) und ihre Dateien kommen aus web/, nur
+aus der festen Liste `SEITEN`; ein Pfad aus der Anfrage wird nie zum Dateipfad.
 """
 from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Callable
 
 from fastapi import Depends, FastAPI, Request
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, ConfigDict
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
@@ -39,6 +43,16 @@ RUMPF_FALSCH = "Die Angaben passen nicht. Unbekannte Felder sind nicht erlaubt."
 UNERWARTET = "Da ist etwas schiefgegangen. Bitte später erneut versuchen."
 _TEXT_JE_STATUS = {401: NICHT_ANGEMELDET, 403: NICHT_ERLAUBT, 404: NICHT_GEFUNDEN,
                    405: "Diese Aktion gibt es hier nicht."}
+
+WEB = Path(__file__).resolve().parent / "web"
+_HTML, _JS, _CSS = "text/html; charset=utf-8", "text/javascript; charset=utf-8", "text/css; charset=utf-8"
+SEITEN = {"portfolio.html": _HTML, "projekt.html": _HTML, "portfolio.js": _JS, "projekt.js": _JS, "stil.css": _CSS}
+_SEITEN_KOEPFE = {
+    "Content-Security-Policy": "default-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "no-referrer",
+    "Cache-Control": "no-store",
+}
 
 
 @dataclass(frozen=True)
@@ -294,5 +308,26 @@ def app_bauen(speicher: Speicher, wer: Callable[[Request], Angemeldet],
         erlaubt(rechte.darf_planen(ich.mitglied, anteil))
         neu = speicher.paket_aufwand_setzen(ich.org, paket.id, rumpf.aufwand_pt, ich.mitglied.id, uhr())
         return _paket(neu, namen_von(ich))
+
+    # --- Seiten: nur die Dateien aus SEITEN, ohne Anmeldung (die Daten holt das Skript) -------
+    dateien = {name: (WEB / name, art) for name, art in SEITEN.items()}  # fest, beim Bauen der App
+
+    def seite(name: str) -> FileResponse:
+        pfad, art = dateien[name]
+        return FileResponse(pfad, media_type=art, headers=_SEITEN_KOEPFE)
+
+    @app.get("/")
+    def seite_portfolio():
+        return seite("portfolio.html")
+
+    @app.get("/projekt")
+    def seite_projekt():
+        return seite("projekt.html")
+
+    @app.get("/web/{datei}")
+    def seite_datei(datei: str):
+        if datei not in SEITEN:
+            raise _Fehler(404, NICHT_GEFUNDEN)
+        return seite(datei)
 
     return app

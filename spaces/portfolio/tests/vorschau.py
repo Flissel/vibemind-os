@@ -1,0 +1,89 @@
+"""Der Portfolio-Dienst mit der Beispielfirma: zum Ansehen der zwei Seiten.
+
+Kein Speicher auf der Platte, keine Anmeldung. Wer fragt, sagt der Cookie `portfolio_sicht_als`,
+gesetzt ueber den Umschalter "Sicht als" der Seite. Der Umschalter ist kein Schutz: Jede Person
+der Beispielfirma laesst sich waehlen. Deshalb bindet die Vorschau nur 127.0.0.1, und die Datei
+steht bei den Tests.
+
+    python -m spaces.portfolio.tests.vorschau --port 8184
+
+Ohne Cookie gilt die erste Person aus `/vorschau/personen`; ein Cookie mit unbekannter Kennung
+gilt als nicht angemeldet (401).
+"""
+from __future__ import annotations
+
+import argparse
+from datetime import datetime, timezone
+
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel, ConfigDict
+
+from spaces.portfolio.beispiel import ORG, beispielfirma
+from spaces.portfolio.dienst import Angemeldet, NichtAngemeldet, app_bauen
+
+HOST = "127.0.0.1"
+PORT = 8184
+COOKIE = "portfolio_sicht_als"
+
+PERSON_UNBEKANNT = "Diese Person gibt es hier nicht."
+
+
+class SichtAls(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    mitglied_id: str
+
+
+def vorschau_app(jetzt: datetime | None = None) -> FastAPI:
+    """Ein frischer Dienst auf einer frischen Beispielfirma, dazu die zwei Wege der Vorschau."""
+    speicher = beispielfirma(jetzt or datetime.now(timezone.utc))
+
+    def personen() -> list[dict]:
+        abteilung = {a.id: a.name for a in speicher.abteilungen(ORG)}
+        liste = [{"id": m.id, "name": m.name, "stufe": m.stufe, "abteilung": abteilung.get(m.abteilung_id, "?")}
+                 for m in speicher.mitglieder(ORG)]
+        return sorted(liste, key=lambda p: (p["abteilung"], p["name"]))
+
+    def wer(request: Request) -> Angemeldet:
+        kennung = request.cookies.get(COOKIE)
+        if kennung is None:
+            return Angemeldet(ORG, speicher.mitglied(ORG, personen()[0]["id"]))
+        mitglied = speicher.mitglied(ORG, kennung)
+        if mitglied is None:
+            raise NichtAngemeldet()
+        return Angemeldet(ORG, mitglied)
+
+    app = app_bauen(speicher, wer)
+
+    @app.get("/vorschau/personen")
+    def personen_lesen():
+        return personen()
+
+    @app.post("/vorschau/sicht-als")
+    def sicht_als(rumpf: SichtAls):
+        mitglied = speicher.mitglied(ORG, rumpf.mitglied_id)
+        if mitglied is None:
+            return JSONResponse(status_code=404, content={"fehler": PERSON_UNBEKANNT})
+        antwort = JSONResponse({"id": mitglied.id, "name": mitglied.name})
+        antwort.set_cookie(COOKIE, mitglied.id, path="/", httponly=True, samesite="lax")
+        return antwort
+
+    return app
+
+
+def parser_bauen() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(description="Portfolio mit der Beispielfirma, nur auf 127.0.0.1")
+    parser.add_argument("--port", type=int, default=PORT)
+    return parser
+
+
+def main(argv: list[str] | None = None) -> None:
+    import uvicorn
+
+    wahl = parser_bauen().parse_args(argv)
+    print(f"vorschau auf {HOST}:{wahl.port}", flush=True)
+    uvicorn.run(vorschau_app(), host=HOST, port=wahl.port, access_log=False, log_level="warning")
+
+
+if __name__ == "__main__":
+    main()

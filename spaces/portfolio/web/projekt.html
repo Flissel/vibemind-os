@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Projekt</title>
+<link rel="stylesheet" href="/web/stil.css">
+</head>
+<body>
+<header>
+  <p class="klein"><a href="/">Zurück zum Portfolio</a></p>
+  <h1 id="name">Projekt</h1>
+  <p class="hinweis">Vorschau mit Beispieldaten. Der Umschalter ist kein Schutz.</p>
+  <p id="wer" class="klein"></p>
+</header>
+<dl id="angaben" class="angaben" hidden></dl>
+<p id="meldung" class="meldung" hidden></p>
+<div id="anteile"></div>
+
+<section id="beteiligen-teil" hidden>
+  <h2>Abteilung beteiligen</h2>
+  <form id="beteiligen" class="reihe">
+    <label>Abteilung <select id="beteiligen-abteilung" required></select></label>
+    <label>Startmonat <input id="beteiligen-start" type="month" placeholder="JJJJ-MM" pattern="[0-9]{4}-[0-9]{2}" required></label>
+    <label>Endmonat <input id="beteiligen-ende" type="month" placeholder="JJJJ-MM" pattern="[0-9]{4}-[0-9]{2}" required></label>
+    <button id="beteiligen-knopf" type="submit">Abteilung beteiligen</button>
+  </form>
+</section>
+
+<section id="verlauf-teil" hidden>
+  <h2>Verlauf</h2>
+  <table><thead><tr><th>Zeit</th><th>Wer</th><th>Was</th></tr></thead>
+    <tbody id="verlauf"></tbody></table>
+</section>
+<script src="/web/projekt.js"></script>
+</body>
+</html>

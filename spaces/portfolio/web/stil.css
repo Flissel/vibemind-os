@@ -1,0 +1,41 @@
+:root { color-scheme: light; --rand: #8884; --akzent: #2f6fde; --warn: #b3261e; --zart: #2f6fde14; }
+* { box-sizing: border-box; }
+body { font: 15px/1.5 system-ui, sans-serif; margin: 0 auto; max-width: 1100px; padding: 24px 16px 64px; }
+h1 { font-size: 22px; margin: 0 0 4px; }
+h2 { font-size: 17px; margin: 32px 0 8px; }
+h3 { font-size: 15px; margin: 24px 0 4px; }
+a { color: var(--akzent); }
+p.klein, td.klein, span.klein { color: #777; font-size: 13px; }
+.hinweis { background: #fff6d8; border-radius: 6px; font-size: 13px; margin: 8px 0 16px; padding: 6px 10px; }
+form.reihe, div.reihe { align-items: end; display: flex; flex-wrap: wrap; gap: 8px 12px; margin: 8px 0; }
+label { display: flex; flex-direction: column; font-size: 13px; gap: 2px; }
+input[type=text], input[type=number], input[type=month], select {
+  border: 1px solid var(--rand); border-radius: 6px; font: inherit; padding: 6px 8px; }
+input[type=text], select { min-width: 220px; }
+input[type=number] { width: 90px; }
+input[type=month] { width: 150px; }
+button { background: var(--akzent); border: 0; border-radius: 6px; color: #fff; cursor: pointer; font: inherit; padding: 5px 10px; }
+button.still { background: transparent; border: 1px solid var(--rand); color: inherit; }
+button:disabled { cursor: default; opacity: 0.45; }
+table { border-collapse: collapse; margin: 8px 0; width: 100%; }
+th, td { border-bottom: 1px solid var(--rand); padding: 6px 8px; text-align: left; vertical-align: top; }
+th { font-size: 13px; font-weight: 600; }
+td.zahl, th.zahl { text-align: right; white-space: nowrap; }
+td.knoepfe { white-space: nowrap; }
+td.knoepfe button, td.knoepfe input { margin: 0 4px 4px 0; }
+.meldung { border-left: 3px solid var(--akzent); margin: 12px 0; padding: 6px 10px; }
+.meldung.fehler { border-color: var(--warn); color: var(--warn); }
+.karte { border: 1px solid var(--rand); border-radius: 8px; margin: 12px 0; padding: 10px 14px; }
+.kopfzeile { align-items: baseline; display: flex; flex-wrap: wrap; gap: 4px 16px; }
+.kopfzeile a { font-size: 16px; font-weight: 600; }
+.kopfzeile .gesamt { font-weight: 600; margin-left: auto; }
+progress { height: 8px; width: 100%; }
+.karte table td { border: 0; padding: 2px 8px; }
+tr.eigen td { background: var(--zart); font-weight: 600; }
+.marke { background: var(--akzent); border-radius: 4px; color: #fff; font-size: 12px; font-weight: 600; padding: 1px 6px; }
+.ungeplant { color: var(--warn); }
+dl.angaben { display: grid; gap: 2px 16px; grid-template-columns: max-content 1fr; margin: 12px 0; }
+dl.angaben dt { color: #777; font-size: 13px; }
+dl.angaben dd { margin: 0; }
+section.anteil { border-top: 1px solid var(--rand); margin-top: 24px; }
+[hidden] { display: none !important; }
