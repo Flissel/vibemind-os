@@ -220,7 +220,7 @@ def test_bewertungen_halten_die_festen_regeln():
     for p in s.projekte(ORG):
         for bewertung in s.bewertungen(ORG, p.id):
             unterlage = unterlage_bauen(s, ORG, p.id, T.date())
-            aktiv = {b[0] for b in unterlage.belege}
+            aktiv = {b[0]: b[1] for b in unterlage.belege}
             assert urteil_bereinigen(bewertung.sichten, aktiv, dict(unterlage.gerechnet)) == bewertung.sichten
             for sicht in bewertung.sichten:
                 zu_sicht = {b[0] for b in unterlage.belege if b[1] == sicht.sicht}

@@ -588,7 +588,7 @@ class SpeicherImGedaechtnis:
             if _stand_jetzt(b, auftrag.projekt_id) != auftrag.angaben_stand:
                 b.pruefauftraege[auftrag_id] = replace(auftrag, stand="veraltet", beendet_am=jetzt)
                 raise Veraltet(auftrag_id)
-            aktiv = {x.kurz for x in _belege_von(b, auftrag.projekt_id) if x.zurueckgezogen_am is None}
+            aktiv = {x.kurz: x.zu for x in _belege_von(b, auftrag.projekt_id) if x.zurueckgezogen_am is None}
             try:
                 sichten = tuple(sichten)
                 form_pruefen(sichten, aktiv)

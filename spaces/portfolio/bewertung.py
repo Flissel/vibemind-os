@@ -2,7 +2,8 @@
 
 Die Pruefung liefert je Sicht und Kriterium Punkte von 0 bis 5. `form_pruefen` weist jedes
 Urteil zurueck, das nicht genau dem Raster folgt. `urteil_bereinigen` setzt danach die festen
-Regeln durch: ein Beleg-Kriterium ohne Beleg zaehlt 0, gerechnete Kriterien kommen vom Dienst.
+Regeln durch: ein Beleg-Kriterium ohne Beleg seiner eigenen Sicht zaehlt 0, gerechnete
+Kriterien kommen vom Dienst.
 Damit bleibt ein Vorhaben ganz ohne Belege unter der Schwelle. `sperrgrund` verhindert, dass
 dasselbe Vorhaben so lange neu bewertet wird, bis das Ergebnis passt.
 """
@@ -121,10 +122,13 @@ def form_pruefen(sichten: Sequence[SichtUrteil], belege_aktiv: Collection[str]) 
         raise UrteilUngueltig(f"Das Urteil braucht genau die Sichten {', '.join(SICHTEN)}")
 
 
-def urteil_bereinigen(sichten: Sequence[SichtUrteil], belege_aktiv: Collection[str],
+def urteil_bereinigen(sichten: Sequence[SichtUrteil], belege_aktiv: Mapping[str, Sicht],
                       gerechnet: Mapping[str, int]) -> tuple[SichtUrteil, ...]:
     """Das gepruefte Urteil in Raster-Reihenfolge, mit Beleg-Regel und gerechneten Punkten.
 
+    `belege_aktiv` ordnet jedem gueltigen Kurzzeichen die Sicht seines Belegs zu. Ein Beleg-Kriterium
+    nennt danach nur noch Belege seiner eigenen Sicht; bleibt keiner, zaehlt es 0. So schaltet der
+    eine Pflicht-Beleg zum Nutzen keine Kriterien anderer Sichten frei.
     Fehlt ein gerechneter Schluessel in `gerechnet`, ist das ein Programmfehler (`KeyError`).
     """
     form_pruefen(sichten, belege_aktiv)
@@ -136,8 +140,12 @@ def urteil_bereinigen(sichten: Sequence[SichtUrteil], belege_aktiv: Collection[s
         bereinigt = []
         for kriterium in kriterien:
             k = nach_schluessel[kriterium.schluessel]
-            if kriterium.art == "beleg" and k.punkte > 0 and not k.belege:
-                k = replace(k, punkte=0, begruendung=OHNE_BELEG)
+            if kriterium.art == "beleg":
+                eigene = tuple(kurz for kurz in k.belege if belege_aktiv[kurz] == sicht)
+                if k.punkte > 0 and not eigene:
+                    k = replace(k, punkte=0, begruendung=OHNE_BELEG, belege=())
+                else:
+                    k = replace(k, belege=eigene)
             elif kriterium.art == "gerechnet":
                 k = replace(k, punkte=gerechnet[kriterium.schluessel], begruendung=GERECHNET_TEXT, belege=())
             bereinigt.append(k)

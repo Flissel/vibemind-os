@@ -160,7 +160,7 @@ def ausfuehren(speicher: Speicher, pruefer: Pruefer, org: str, auftrag: Pruefauf
     unterlage = unterlage_bauen(speicher, org, auftrag.projekt_id, uhr().date())
     # Vor dem Pruefer festgehalten, damit nichts, was er mit der Unterlage anstellt, hierher zurueckwirkt.
     gerechnet = dict(unterlage.gerechnet)
-    belege_aktiv = frozenset(beleg[0] for beleg in unterlage.belege)
+    belege_aktiv = {beleg[0]: beleg[1] for beleg in unterlage.belege}  # Kurzzeichen -> Sicht
     try:
         antwort = pruefer.bewerten(unterlage)
     except PrueferFehler as fehler:

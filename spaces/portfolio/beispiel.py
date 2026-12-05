@@ -153,7 +153,7 @@ def _bewerten(s: SpeicherImGedaechtnis, projekt_id: str, name: str, anlass: Anla
     auftrag = s.pruefauftrag_anlegen(ORG, projekt_id, anlass, verlangt_von_id, jetzt)
     unterlage = unterlage_bauen(s, ORG, projekt_id, jetzt.date())
     sichten = urteil_bereinigen(_sichten_aus_tabelle(name, unterlage),
-                                frozenset(b[0] for b in unterlage.belege), dict(unterlage.gerechnet))
+                                {b[0]: b[1] for b in unterlage.belege}, dict(unterlage.gerechnet))
     s.bewertung_speichern(ORG, auftrag.id, sichten, jetzt)
 
 

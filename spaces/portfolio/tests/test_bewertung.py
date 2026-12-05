@@ -24,10 +24,12 @@ from spaces.portfolio.bewertung import (
     urteil_bereinigen,
 )
 from spaces.portfolio.modell import SICHTEN
+from spaces.portfolio.raster import RASTER
 from spaces.portfolio.tests.hilfen import VOLL_GERECHNET, alles
 
 HEUTE = date(2026, 12, 5)
 STAND = "a" * 64
+NUR_B1 = {"B1": "nutzen"}  # der Pflicht-Beleg: Kurzzeichen -> Sicht
 
 
 def test_prozent():
@@ -39,28 +41,53 @@ def test_empfehlung_ab_der_schwelle():
 
 
 def test_ohne_belege_bleibt_jedes_vorhaben_unter_der_schwelle():
-    sichten = urteil_bereinigen(alles(5), belege_aktiv=(), gerechnet=VOLL_GERECHNET)
+    sichten = urteil_bereinigen(alles(5), belege_aktiv={}, gerechnet=VOLL_GERECHNET)
     assert punkte_gesamt(sichten) == 85 and prozent(85) == 68 < SCHWELLE_VORGABE
 
 
 def test_beleg_kriterium_ohne_beleg_zaehlt_null():
-    k = {k.schluessel: k for s in urteil_bereinigen(alles(5), (), VOLL_GERECHNET) for k in s.kriterien}
+    k = {k.schluessel: k for s in urteil_bereinigen(alles(5), {}, VOLL_GERECHNET) for k in s.kriterien}
     assert k["nutzen_messbar"].punkte == 0 and k["nutzen_messbar"].begruendung == OHNE_BELEG
     assert k["nutzen_empfaenger"].punkte == 5
 
 
 def test_beleg_kriterium_mit_beleg_behaelt_seine_punkte():
-    sichten = urteil_bereinigen(alles(4, ("B1",)), belege_aktiv=("B1",), gerechnet=VOLL_GERECHNET)
-    assert punkte_gesamt(sichten) == 22 * 4 + 3 * 5
+    # B1 belegt den Nutzen: die drei Beleg-Kriterien des Nutzens behalten ihre Punkte, die fuenf der
+    # anderen Sichten nicht, auch wenn sie B1 nennen. 14 Urteils- und 3 Beleg-Kriterien zu je 4.
+    sichten = urteil_bereinigen(alles(4, ("B1",)), belege_aktiv=NUR_B1, gerechnet=VOLL_GERECHNET)
+    assert punkte_gesamt(sichten) == 14 * 4 + 3 * 4 + 3 * 5
+    beleg = [(s.sicht, k) for s in sichten for k, r in zip(s.kriterien, RASTER[s.sicht]) if r.art == "beleg"]
+    assert [(k.punkte, k.belege) for sicht, k in beleg if sicht == "nutzen"] == [(4, ("B1",))] * 3
+    assert [(k.punkte, k.begruendung, k.belege) for sicht, k in beleg if sicht != "nutzen"] == [
+        (0, OHNE_BELEG, ())] * 5
+
+
+def test_beleg_einer_anderen_sicht_zaehlt_null():
+    sichten = _kriterium_aendern(alles(5), "verzug_frist", belege=("B1",))
+    k = {k.schluessel: k for s in urteil_bereinigen(sichten, NUR_B1, VOLL_GERECHNET) for k in s.kriterien}
+    assert (k["verzug_frist"].punkte, k["verzug_frist"].begruendung, k["verzug_frist"].belege) == (0, OHNE_BELEG, ())
+
+
+def test_nur_belege_der_eigenen_sicht_bleiben_stehen():
+    belege = {"B1": "nutzen", "B2": "dringlichkeit", "B3": "risiko"}
+    sichten = _kriterium_aendern(alles(5), "verzug_frist", belege=("B1", "B2", "B3"))
+    k = {k.schluessel: k for s in urteil_bereinigen(sichten, belege, VOLL_GERECHNET) for k in s.kriterien}
+    assert (k["verzug_frist"].punkte, k["verzug_frist"].begruendung, k["verzug_frist"].belege) == (5, "Grund", ("B2",))
+
+
+def test_ueberredeter_pruefer_mit_dem_pflicht_beleg_ueberall():
+    # Nennt eine Pruefung den einen Nutzen-Beleg bei jedem Beleg-Kriterium, zaehlt er nur beim Nutzen.
+    sichten = urteil_bereinigen(alles(5, ("B1",)), NUR_B1, VOLL_GERECHNET)
+    assert punkte_gesamt(sichten) == 14 * 5 + 3 * 5 + 3 * 5
 
 
 def test_beleg_kriterium_mit_null_punkten_behaelt_seine_begruendung():
-    k = {k.schluessel: k for s in urteil_bereinigen(alles(0), (), VOLL_GERECHNET) for k in s.kriterien}
+    k = {k.schluessel: k for s in urteil_bereinigen(alles(0), {}, VOLL_GERECHNET) for k in s.kriterien}
     assert (k["nutzen_messbar"].punkte, k["nutzen_messbar"].begruendung) == (0, "Grund")
 
 
 def test_gerechnetes_kriterium_kommt_vom_dienst():
-    sichten = urteil_bereinigen(alles(5, ("B1",)), ("B1",), {**VOLL_GERECHNET, "kapazitaet_frei": 2})
+    sichten = urteil_bereinigen(alles(5, ("B1",)), NUR_B1, {**VOLL_GERECHNET, "kapazitaet_frei": 2})
     k = {k.schluessel: k for s in sichten for k in s.kriterien}["kapazitaet_frei"]
     assert (k.punkte, k.begruendung, k.belege) == (2, GERECHNET_TEXT, ())
 
@@ -68,12 +95,12 @@ def test_gerechnetes_kriterium_kommt_vom_dienst():
 def test_fehlender_gerechneter_wert_ist_ein_programmfehler():
     gerechnet = {k: v for k, v in VOLL_GERECHNET.items() if k != "ziel_genannt"}
     with pytest.raises(KeyError):
-        urteil_bereinigen(alles(3), (), gerechnet)
+        urteil_bereinigen(alles(3), {}, gerechnet)
 
 
 def test_vertauschte_reihenfolge_kommt_wie_im_raster_zurueck():
     sichten = tuple(reversed([replace(s, kriterien=tuple(reversed(s.kriterien))) for s in alles(3)]))
-    bereinigt = urteil_bereinigen(sichten, (), VOLL_GERECHNET)
+    bereinigt = urteil_bereinigen(sichten, {}, VOLL_GERECHNET)
     assert tuple(s.sicht for s in bereinigt) == SICHTEN
     assert bereinigt[0].kriterien[0].schluessel == "nutzen_messbar"
     assert bereinigt[4].kriterien[4].schluessel == "passt_zum_haus"
@@ -111,7 +138,7 @@ def test_ungueltiges_urteil(fall):
     with pytest.raises(UrteilUngueltig):
         form_pruefen(UNGUELTIG[fall], ("B1",))
     with pytest.raises(UrteilUngueltig):
-        urteil_bereinigen(UNGUELTIG[fall], ("B1",), VOLL_GERECHNET)
+        urteil_bereinigen(UNGUELTIG[fall], NUR_B1, VOLL_GERECHNET)
 
 
 def test_grenzen_der_texte_sind_erlaubt():
