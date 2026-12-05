@@ -59,8 +59,7 @@ def abteilung_von(speicher, name):
 
 
 def projekt_nach_name(c, name):
-    it = c("Ilja").get("/v1/abteilungen").json()
-    for abteilung in it:
+    for abteilung in c("Ilja").get("/v1/abteilungen").json():
         for p in c("Ilja").get(f"/v1/portfolios/{abteilung['id']}").json()["projekte"]:
             if p["name"] == name:
                 return p
