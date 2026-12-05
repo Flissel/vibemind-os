@@ -104,6 +104,7 @@
 
   const PREISE_NEU = "Die Preisliste hat sich geändert. Die Preise unten sind die neuen; bitte prüfen und speichern.";
   const NICHT_MEHR = "Diese Leistung steht nicht mehr in der Preisliste. Bitte die Zeile entfernen.";
+  const KEINE_LISTE = "Heute gilt keine Preisliste. Speichern geht erst wieder, wenn eine gilt.";
 
   // --- Hilfen ---------------------------------------------------------------------------------
   const darf = (handlung) => Boolean(ich) && ich.darf.includes(handlung);
@@ -184,6 +185,12 @@
     return p ? p.preis_cent : null;
   }
 
+  // Warum eine Zeile keinen Listenpreis hat: Die Leistung fehlt in der geltenden Fassung, oder
+  // heute gilt gar keine (dann gibt es keine Positionen).
+  function ohneListenpreis() {
+    return positionen.length ? NICHT_MEHR : KEINE_LISTE;
+  }
+
   function spalten() {
     if (!bearbeitbar()) return [["Leistung"], ["Menge", "zahl"], ["Einzelpreis", "zahl"], ["Betrag", "zahl"]];
     if (preisFelder()) {
@@ -262,16 +269,16 @@
         const je = " " + (JE[zeile.einheit] || "");
         if (gespeichert && gespeichert.einzelpreis_cent !== lp) {
           zeile.preisZelle.replaceChildren(euro(gespeichert.einzelpreis_cent) + je, el("div", { className: "klein",
-            textContent: lp === null ? NICHT_MEHR : "nach dem Speichern " + euro(lp) }));
+            textContent: lp === null ? ohneListenpreis() : "nach dem Speichern " + euro(lp) }));
         } else {
-          zeile.preisZelle.replaceChildren(lp === null ? NICHT_MEHR : euro(lp) + je);
+          zeile.preisZelle.replaceChildren(lp === null ? ohneListenpreis() : euro(lp) + je);
         }
       }
       zeile.mengeFeld.classList.toggle("falsch", menge === null);
       if (zeile.preisFeld) {
         zeile.preisFeld.classList.toggle("falsch", preis === null);
         const abweichend = preis !== null && preis !== lp;
-        zeile.listeText.textContent = lp === null ? NICHT_MEHR
+        zeile.listeText.textContent = lp === null ? ohneListenpreis()
           : (abweichend ? "weicht ab, Liste " : "Listenpreis ") + euro(lp) + " " + (JE[zeile.einheit] || "");
         zeile.grundFeld.hidden = !abweichend;
       }

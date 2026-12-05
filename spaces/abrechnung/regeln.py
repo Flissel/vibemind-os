@@ -1,10 +1,23 @@
-"""Regeln fuers Angebot: gueltige Fassung, Abweichungen, Anzeige-Stand, Nummer. Ohne Ein- und Ausgabe."""
+"""Regeln fuers Angebot: Geschaeftstag, gueltige Fassung, Abweichungen, Anzeige-Stand, Nummer.
+Ohne Ein- und Ausgabe."""
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, datetime
 from typing import Iterable, Sequence
+from zoneinfo import ZoneInfo
 
 from spaces.abrechnung.modell import Angebot, Fassung, Zeile
+
+GESCHAEFTSZONE = "Europe/Berlin"
+_ZONE = ZoneInfo(GESCHAEFTSZONE)
+
+
+def geschaeftstag(jetzt: datetime) -> date:
+    """Der Tag in deutscher Zeit, an dem `jetzt` liegt. Tag, Jahr der Nummer, Gueltigkeit und
+    Ablauf rechnen damit; Zeitpunkte selbst bleiben, wie sie sind. Ohne Zeitzone `ValueError`."""
+    if jetzt.tzinfo is None or jetzt.utcoffset() is None:
+        raise ValueError("Der Zeitpunkt braucht eine Zeitzone.")
+    return jetzt.astimezone(_ZONE).date()
 
 
 def gueltige_fassung(fassungen: Sequence[Fassung], tag: date) -> Fassung | None:

@@ -31,7 +31,7 @@ from spaces.abrechnung.druck import Aussteller, angebot_html
 from spaces.abrechnung.geld import summe, zeilenbetrag
 from spaces.abrechnung.modell import Angebot, Einheit, Fassung, Kunde, Paket, PaketZeile, Position, Urheber
 from spaces.abrechnung.rechte import HANDLUNGEN, Handlung, darf
-from spaces.abrechnung.regeln import abweichungen, anzeige_stand, gueltige_fassung
+from spaces.abrechnung.regeln import abweichungen, anzeige_stand, geschaeftstag, gueltige_fassung
 from spaces.abrechnung.speicher import (
     MENSCHEN_ENTWURF,
     Gesperrt,
@@ -361,7 +361,7 @@ def app_bauen(speicher: Speicher, wer: Callable[[Request], Angemeldet], ausstell
             raise Verboten(MENSCHEN_ENTWURF)
 
     def voll(ich: Angemeldet, a: Angebot, jetzt: datetime) -> dict[str, object]:
-        return _angebot_voll(a, speicher.kunde(ich.org, a.kunde_id), jetzt.date())
+        return _angebot_voll(a, speicher.kunde(ich.org, a.kunde_id), geschaeftstag(jetzt))
 
     def zeilen_von(ich: Angemeldet, jetzt: datetime, zeilen: Sequence[ZeileEin]) -> list[ZeilenEingabe]:
         """Prueft `preis_abweichen`. Ein Preis zu einer Position, die heute nicht gilt, zaehlt als
@@ -369,7 +369,7 @@ def app_bauen(speicher: Speicher, wer: Callable[[Request], Angemeldet], ausstell
         Speicher beim Speichern selbst einsetzt."""
         if darf(ich.urheber.art, "preis_abweichen"):
             return [ZeilenEingabe(z.schluessel, z.menge_hundertstel, z.einzelpreis_cent, z.grund) for z in zeilen]
-        f = gueltige_fassung(speicher.fassungen(ich.org), jetzt.date())
+        f = gueltige_fassung(speicher.fassungen(ich.org), geschaeftstag(jetzt))
         liste = {} if f is None else {p.schluessel: p.preis_cent for p in f.positionen}
         if any(z.einzelpreis_cent is not None and liste.get(z.schluessel) != z.einzelpreis_cent for z in zeilen):
             raise _Verboten()
@@ -383,7 +383,7 @@ def app_bauen(speicher: Speicher, wer: Callable[[Request], Angemeldet], ausstell
 
     @weg("GET", "/v1/preisliste", "lesen")
     def preisliste(ich: Angemeldet, jetzt: datetime) -> dict[str, object]:
-        heute = jetzt.date()
+        heute = geschaeftstag(jetzt)
         fassungen = speicher.fassungen(ich.org)
         gueltig = gueltige_fassung(fassungen, heute)
         return {
@@ -399,7 +399,7 @@ def app_bauen(speicher: Speicher, wer: Callable[[Request], Angemeldet], ausstell
     @weg("GET", "/v1/angebote", "lesen")
     def angebote(ich: Angemeldet, jetzt: datetime) -> list[dict[str, object]]:
         nach_id = {k.id: k for k in speicher.kunden(ich.org)}
-        return [_angebot_bild(a, nach_id.get(a.kunde_id), jetzt.date()) for a in speicher.angebote(ich.org)]
+        return [_angebot_bild(a, nach_id.get(a.kunde_id), geschaeftstag(jetzt)) for a in speicher.angebote(ich.org)]
 
     @weg("GET", "/v1/angebote/{angebot_id}", "lesen")
     def angebot(ich: Angemeldet, jetzt: datetime, angebot_id: str) -> dict[str, object]:
@@ -414,7 +414,7 @@ def app_bauen(speicher: Speicher, wer: Callable[[Request], Angemeldet], ausstell
 
     @weg("GET", "/v1/wartet", "lesen")
     def wartet(ich: Angemeldet, jetzt: datetime) -> list[dict[str, object]]:
-        heute = jetzt.date()
+        heute = geschaeftstag(jetzt)
         nach_id = {k.id: k for k in speicher.kunden(ich.org)}
         alle = sorted(speicher.angebote(ich.org), key=lambda a: a.angelegt_am)
         entwuerfe = [("entwurf_senden", a) for a in alle if a.stand == "entwurf"]
@@ -434,7 +434,7 @@ def app_bauen(speicher: Speicher, wer: Callable[[Request], Angemeldet], ausstell
         positionen = [Position(p.schluessel, p.name, cast(Einheit, p.einheit), p.preis_cent, p.text)
                       for p in ein.positionen]
         f = speicher.fassung_anlegen(ich.org, ein.gueltig_ab, positionen, ich.urheber, jetzt)
-        gueltig = gueltige_fassung(speicher.fassungen(ich.org), jetzt.date())
+        gueltig = gueltige_fassung(speicher.fassungen(ich.org), geschaeftstag(jetzt))
         alle = belege(speicher.angebote(ich.org)) if gueltig is not None and gueltig.id == f.id else None
         return _fassung_bild(f, alle)
 

@@ -5,7 +5,8 @@ Schnittstelle bildet sie nur auf HTTP ab. Jeder Aufruf traegt die Organisation a
 Parameter, eine Kennung aus einer anderen Organisation verhaelt sich wie eine unbekannte.
 Geprueft wird vor jeder Aenderung: ein Aufruf, der scheitert, laesst Speicher und Verlauf so,
 wie sie waren. Eine Fassung und ein festgeschriebenes Angebot werden nie veraendert, der
-Verlauf wird nur angehaengt, und es gibt keinen Aufruf, der etwas loescht.
+Verlauf wird nur angehaengt, und es gibt keinen Aufruf, der etwas loescht. Welcher Tag gilt
+(geltende Fassung, Jahr der Nummer, Gueltigkeit), rechnet `geschaeftstag` in deutscher Zeit.
 """
 from __future__ import annotations
 
@@ -32,7 +33,7 @@ from spaces.abrechnung.modell import (
     preis_gueltig,
     schluessel_gueltig,
 )
-from spaces.abrechnung.regeln import gueltige_fassung, nummer
+from spaces.abrechnung.regeln import geschaeftstag, gueltige_fassung, nummer
 
 MAX_POSITIONEN = 50
 MAX_ZEILEN = 50
@@ -79,7 +80,11 @@ class ZeilenEingabe:
 
 class Speicher(Protocol):
     """Hat ein Mensch einen Entwurf gespeichert, weist `angebot_speichern` jeden anderen Urheber mit
-    `Verboten` ab, geprueft im selben Schritt (Schloss oder Transaktion) wie das Schreiben."""
+    `Verboten` ab, geprueft im selben Schritt (Schloss oder Transaktion) wie das Schreiben.
+
+    Ein Speichern, das nichts aendert, zaehlt keine Version hoch und schreibt keinen Eintrag, mit
+    einer Ausnahme: Speichert ein Mensch einen Entwurf, den bisher nur der Agent gespeichert hat,
+    zum ersten Mal unveraendert, steht genau ein Eintrag `angebot_uebernommen` im Verlauf."""
 
     def fassungen(self, org: str) -> list[Fassung]: ...                 # nach gueltig_ab aufsteigend
     def pakete(self, org: str) -> list[Paket]: ...                      # nach Name
@@ -268,7 +273,7 @@ class SpeicherImGedaechtnis:
             d = self._daten(org)
             if type(gueltig_ab) is not date:        # ein datetime ist auch ein date, gilt hier aber nicht
                 raise Ungueltig("gueltig_ab muss ein Datum sein.")
-            if gueltig_ab > jetzt.date() + timedelta(days=VORLAUF_TAGE_MAX):
+            if gueltig_ab > geschaeftstag(jetzt) + timedelta(days=VORLAUF_TAGE_MAX):
                 raise Ungueltig("Gültig ab: höchstens ein Jahr im Voraus.")
             if any(f.gueltig_ab >= gueltig_ab for f in d.fassungen):
                 raise Ungueltig("Eine neue Fassung muss nach allen vorhandenen gelten.")
@@ -286,7 +291,7 @@ class SpeicherImGedaechtnis:
         with self._schloss:
             d = self._daten(org)
             name = _name(name)
-            liste = _liste_am(d.fassungen, jetzt.date())
+            liste = _liste_am(d.fassungen, geschaeftstag(jetzt))
             if liste is None:
                 raise Ungueltig("Heute gilt keine Preisliste.")
             geprueft: list[PaketZeile] = []
@@ -346,7 +351,7 @@ class SpeicherImGedaechtnis:
                 raise Gesperrt("Nur ein Entwurf lässt sich ändern.")
             if alt is not None and alt.von_mensch_bearbeitet and urheber.art != "mensch":
                 raise Verboten(MENSCHEN_ENTWURF)
-            liste = _liste_am(d.fassungen, jetzt.date())
+            liste = _liste_am(d.fassungen, geschaeftstag(jetzt))
             if liste is None:
                 raise Ungueltig("Heute gilt keine Preisliste.")
             neue_zeilen = tuple(_zeile(e, liste) for e in _anzahl(zeilen, "Zeilen", MAX_ZEILEN))
@@ -363,9 +368,12 @@ class SpeicherImGedaechtnis:
             gemerkt = alt.von_mensch_bearbeitet or mensch
             inhalt = dataclasses.replace(alt, kunde_id=kunde_id, zeilen=neue_zeilen, gueltig_tage=gueltig_tage)
             if inhalt == alt:
-                # Nichts geaendert: kein Eintrag, keine neue Version. Dass ein Mensch gespeichert
-                # hat, merkt sich der Entwurf trotzdem.
+                # Nichts geaendert: keine neue Version. Dass ein Mensch gespeichert hat, merkt sich
+                # der Entwurf trotzdem; uebernimmt er damit zum ersten Mal einen Entwurf, den bisher
+                # nur der Agent gespeichert hat, steht das als einziger Eintrag im Verlauf.
                 d.angebote[alt.id] = dataclasses.replace(alt, von_mensch_bearbeitet=gemerkt)
+                if mensch and not alt.von_mensch_bearbeitet:
+                    self._eintragen(d, jetzt, urheber, "angebot_uebernommen", alt.id, "", euro(summe(alt.zeilen)))
                 return d.angebote[alt.id]
             a = dataclasses.replace(inhalt, version=alt.version + 1, von_mensch_bearbeitet=gemerkt)
             d.angebote[a.id] = a
@@ -388,23 +396,24 @@ class SpeicherImGedaechtnis:
                 raise Ungueltig("Version muss eine ganze Zahl sein.")
             if version != a.version:
                 raise Gesperrt(_ENTWURF_GEAENDERT)
-            liste = _liste_am(d.fassungen, jetzt.date()) or {}
+            tag = geschaeftstag(jetzt)
+            liste = _liste_am(d.fassungen, tag) or {}
             for z in a.zeilen:
                 pos = liste.get(z.schluessel)
                 if pos is None or pos.preis_cent != z.listenpreis_cent:
                     raise Ungueltig(_PREISLISTE_GEAENDERT)
             kunde = d.kunden[a.kunde_id]
-            laufend = d.zaehler.get(jetzt.year, 0) + 1
+            laufend = d.zaehler.get(tag.year, 0) + 1
             g = dataclasses.replace(
                 a,
                 stand="gesendet",
-                nummer=nummer(jetzt.year, laufend),
+                nummer=nummer(tag.year, laufend),
                 gesendet_am=jetzt,
-                gueltig_bis=jetzt.date() + timedelta(days=a.gueltig_tage),
+                gueltig_bis=tag + timedelta(days=a.gueltig_tage),
                 empfaenger_name=kunde.rechnungsname,
                 empfaenger_anschrift=kunde.anschrift,
             )
-            d.zaehler[jetzt.year] = laufend
+            d.zaehler[tag.year] = laufend
             d.angebote[g.id] = g
             self._eintragen(d, jetzt, urheber, "angebot_gesendet", g.id, "entwurf", g.nummer or "")
             return g

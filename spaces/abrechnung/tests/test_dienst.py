@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import re
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 
 import pytest
 from fastapi import FastAPI, Request
@@ -12,6 +12,7 @@ from fastapi.testclient import TestClient
 from spaces.abrechnung.beispiel import AGENT, MENSCH, ORG, beispiel
 from spaces.abrechnung.dienst import Angemeldet, NichtAngemeldet, app_bauen
 from spaces.abrechnung.druck import Aussteller
+from spaces.abrechnung.modell import Position
 from spaces.abrechnung.rechte import HANDLUNGEN
 from spaces.abrechnung.speicher import SpeicherImGedaechtnis
 
@@ -529,3 +530,22 @@ def test_verwerfen_verlangt_ein_leeres_objekt():
     assert c("mensch").post(f"/v1/angebote/{entwurf_id()}/verwerfen", json={"grund": "x"}).status_code == 422
     assert vorher == _stand()
     assert c("mensch").post(f"/v1/angebote/{entwurf_id()}/verwerfen", json={}).json()["stand"] == "verworfen"
+
+
+def test_fassung_gilt_ab_deutschem_tag():
+    """Um 23:30 UTC am 31.12. gilt eine Fassung ab 01.01. schon: Preisliste, Agent und Senden."""
+    silvester = datetime.fromisoformat("2026-12-31T23:30:00+00:00")
+    s = SpeicherImGedaechtnis()
+    s.fassung_anlegen(ORG, date(2027, 1, 1), [Position("beratung", "Beratung", "stunde", 13000, "")], MENSCH,
+                      datetime.fromisoformat("2026-12-01T09:00:00+00:00"))
+    k = s.kunde_anlegen(ORG, "Beispiel GmbH", "", "", "", MENSCH, silvester)
+    nach_silvester = app_bauen(s, _wer, AU, uhr=lambda: silvester)
+    m = TestClient(nach_silvester, headers={"x-test-wer": "mensch"})
+    p = m.get("/v1/preisliste").json()
+    assert (p["fassung"]["gueltig_ab"], p["kommende"]) == ("2027-01-01", [])
+    agent = TestClient(nach_silvester, headers={"x-test-wer": "agent"})
+    r = agent.post("/v1/angebote", json={"kunde_id": k.id, "zeilen": [
+        {"schluessel": "beratung", "menge_hundertstel": 100, "einzelpreis_cent": 13000}]})
+    assert (r.status_code, r.json()["zeilen"][0]["einzelpreis_cent"]) == (201, 13000)
+    g = m.post(f"/v1/angebote/{r.json()['id']}/senden", json={"version": r.json()["version"]}).json()
+    assert (g["nummer"], g["gueltig_bis"], g["anzeige_stand"]) == ("AN-2027-0001", "2027-01-31", "gesendet")

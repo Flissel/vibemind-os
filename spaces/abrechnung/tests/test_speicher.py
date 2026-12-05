@@ -101,6 +101,16 @@ def test_nummern_zaehlen_je_jahr_und_organisation(w):
     assert w.s.angebot_senden("o2", b.id, b.version, M, T).nummer == "AN-2026-0001"
 
 
+def test_nummer_traegt_das_deutsche_jahr(w):                                    # Review Focus 2
+    """31.12. 23:30 UTC ist in Deutschland schon der 01.01.: neues Jahr, Zaehlung ab 1."""
+    assert gesendetes(w).nummer == "AN-2026-0001"
+    silvester = datetime.fromisoformat("2026-12-31T23:30:00+00:00")
+    a = w.s.angebot_speichern("o1", None, w.kunde.id, [E("beratung", 100)], 30, M, silvester)
+    g = w.s.angebot_senden("o1", a.id, a.version, M, silvester)
+    assert (g.nummer, g.gesendet_am) == ("AN-2027-0001", silvester)
+    assert g.gueltig_bis == date(2027, 1, 1) + timedelta(days=30)
+
+
 def test_preisliste_aendert_sich_zwischen_entwurf_und_senden(w):               # Review Focus 4
     gesendet = gesendetes(w)
     entwurf = w.s.angebot_speichern("o1", None, w.kunde.id, [E("beratung", 100)], 30, M, T)
@@ -256,12 +266,29 @@ def test_entwurf_merkt_sich_dass_ein_mensch_ihn_gespeichert_hat(w):
     assert w.s.angebot_speichern("o1", None, w.kunde.id, [E("beratung", 100)], 30, M, T).von_mensch_bearbeitet is True
 
 
-def test_mensch_speichert_unveraendert_merkt_es_ohne_eintrag_und_ohne_version(w):
+def test_mensch_uebernimmt_agenten_entwurf(w):
+    """Unveraendert gespeichert: genau ein Eintrag `angebot_uebernommen`, keine neue Version; ein
+    zweites unveraendertes Speichern schreibt nichts mehr."""
     a = w.s.angebot_speichern("o1", None, w.kunde.id, [E("beratung", 100)], 30, AG, T)
     n = len(w.s.verlauf("o1"))
-    b = w.s.angebot_speichern("o1", a.id, w.kunde.id, [E("beratung", 100)], 30, M, T)
-    assert (b.von_mensch_bearbeitet, b.version, len(w.s.verlauf("o1"))) == (True, 1, n)
+    b = w.s.angebot_speichern("o1", a.id, w.kunde.id, [E("beratung", 100)], 30, M, T + timedelta(hours=1))
+    assert (b.von_mensch_bearbeitet, b.version) == (True, 1)
     assert w.s.angebot("o1", a.id) == b
+    neue = w.s.verlauf("o1")[: len(w.s.verlauf("o1")) - n]
+    assert [(e.urheber, e.art, e.bezug, e.alt, e.neu) for e in neue] == [
+        (M, "angebot_uebernommen", a.id, "", euro(12000))]
+    assert neue[0].zeit == T + timedelta(hours=1)
+    c = w.s.angebot_speichern("o1", a.id, w.kunde.id, [E("beratung", 100)], 30, M, T + timedelta(hours=2))
+    assert (c, len(w.s.verlauf("o1"))) == (b, n + 1)
+
+
+def test_mensch_aendert_agenten_entwurf_ohne_eintrag_uebernommen(w):
+    a = w.s.angebot_speichern("o1", None, w.kunde.id, [E("beratung", 100)], 30, AG, T)
+    n = len(w.s.verlauf("o1"))
+    b = w.s.angebot_speichern("o1", a.id, w.kunde.id, [E("beratung", 200)], 30, M, T)
+    neue = w.s.verlauf("o1")[: len(w.s.verlauf("o1")) - n]
+    assert [e.art for e in neue] == ["angebot_geaendert"]
+    assert (b.von_mensch_bearbeitet, b.version) == (True, 2)
 
 
 def test_agent_aendert_keinen_menschen_entwurf_im_speicher(w):
@@ -355,9 +382,13 @@ def test_mail_wird_getrimmt(w):
     assert w.s.kunde_aendern("o1", k.id, "Muster AG", "", "post@muster.test\n", M, T).mail == "post@muster.test"
 
 
-def test_aufruf_der_nichts_aendert_haengt_keinen_eintrag_an(w):
+def test_kunde_aendern_ohne_aenderung_schreibt_keinen_eintrag(w):
     n = len(w.s.verlauf("o1"))
     assert w.s.kunde_aendern("o1", w.kunde.id, w.kunde.rechnungsname, w.kunde.anschrift, w.kunde.mail, M, T) == w.kunde
+    assert len(w.s.verlauf("o1")) == n
+
+
+def test_aufruf_der_nichts_aendert_haengt_keinen_eintrag_an(w):
     a = w.s.angebot_speichern("o1", None, w.kunde.id, [E("beratung", 100)], 30, M, T)
     n = len(w.s.verlauf("o1"))
     gleich = w.s.angebot_speichern("o1", a.id, w.kunde.id, [E("beratung", 100)], 30, M, T + timedelta(hours=1))

@@ -2,9 +2,18 @@
 from __future__ import annotations
 
 import dataclasses
-from datetime import date
+from datetime import date, datetime
 
-from spaces.abrechnung.regeln import abweichungen, anzeige_stand, gueltige_fassung, nummer
+import pytest
+
+from spaces.abrechnung.regeln import (
+    GESCHAEFTSZONE,
+    abweichungen,
+    anzeige_stand,
+    geschaeftstag,
+    gueltige_fassung,
+    nummer,
+)
 from spaces.abrechnung.tests.hilfen import A, F, z
 
 
@@ -32,3 +41,12 @@ def test_abgelaufen_wird_gerechnet():
 def test_nummer():
     assert nummer(2026, 1) == "AN-2026-0001"
     assert nummer(2027, 12345) == "AN-2027-12345"
+
+
+def test_geschaeftstag():
+    assert GESCHAEFTSZONE == "Europe/Berlin"
+    assert geschaeftstag(datetime.fromisoformat("2026-12-31T23:30:00+00:00")) == date(2027, 1, 1)
+    assert geschaeftstag(datetime.fromisoformat("2026-06-30T21:59:00+00:00")) == date(2026, 6, 30)
+    assert geschaeftstag(datetime.fromisoformat("2026-06-30T22:00:00+00:00")) == date(2026, 7, 1)
+    with pytest.raises(ValueError):
+        geschaeftstag(datetime(2026, 6, 30, 22, 0))

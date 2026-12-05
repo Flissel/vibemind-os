@@ -204,6 +204,24 @@ def test_seiten_nennen_verlauf_und_saetze_der_fix_welle():
     assert "Diese Entscheidung lässt sich danach nicht mehr ändern." in angebot
 
 
+def test_wortlaut_ohne_gueltige_preisliste():
+    """Zwei Saetze: die Leistung fehlt in der geltenden Liste, oder heute gilt gar keine. Jede
+    Zeile waehlt ueber dieselbe Stelle, welcher passt."""
+    angebot = (WEB / "angebot.js").read_text(encoding="utf-8")
+    nicht_mehr = re.search(r'const NICHT_MEHR = "([^"]+)";', angebot)
+    keine_liste = re.search(r'const KEINE_LISTE = "([^"]+)";', angebot)
+    assert nicht_mehr and keine_liste
+    assert "steht nicht mehr in der Preisliste" in nicht_mehr.group(1)
+    assert "Heute gilt keine Preisliste" in keine_liste.group(1)
+    assert nicht_mehr.group(1) != keine_liste.group(1)
+    assert angebot.count("NICHT_MEHR") == 2 and angebot.count("KEINE_LISTE") == 2
+
+
+def test_startseite_nennt_die_uebernahme_eines_entwurfs():
+    start = (WEB / "abrechnung.js").read_text(encoding="utf-8")
+    assert 'case "angebot_uebernommen": return "hat einen Entwurf des Agenten übernommen' in start
+
+
 def test_csp_enthaelt_die_vier_angaben_des_briefs():
     kopf = TestClient(vorschau_app(T)).get("/").headers["content-security-policy"]
     assert kopf.startswith(CSP_BRIEF)

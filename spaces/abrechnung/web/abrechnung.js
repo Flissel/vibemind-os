@@ -230,6 +230,7 @@
         + (e.neu !== e.alt ? ", er heißt jetzt „" + e.neu + "“" : "");
       case "angebot_angelegt": return "hat ein Angebot angelegt (" + e.neu + ")";
       case "angebot_geaendert": return "hat einen Entwurf geändert (" + e.alt + " → " + e.neu + ")";
+      case "angebot_uebernommen": return "hat einen Entwurf des Agenten übernommen (" + e.neu + ")";
       case "angebot_gesendet": return "hat " + e.neu + " festgeschrieben";
       case "angebot_entschieden": return e.neu === "angenommen"
         ? "hat " + angebot + " als angenommen festgehalten"

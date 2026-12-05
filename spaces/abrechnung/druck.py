@@ -12,6 +12,7 @@ from datetime import date
 
 from spaces.abrechnung.geld import euro, menge_text, summe, zeilenbetrag
 from spaces.abrechnung.modell import Angebot, Einheit, Zeile
+from spaces.abrechnung.regeln import geschaeftstag
 
 _EINHEIT: dict[Einheit, str] = {"stunde": "Std.", "einmalig": "einmalig", "monat": "Monat(e)"}
 
@@ -128,7 +129,7 @@ def angebot_html(a: Angebot, aussteller: Aussteller, kunde_name: str, kunde_ansc
         marke = ""
         angaben = [("Nummer", a.nummer)]
         if a.gesendet_am is not None:
-            angaben.append(("Datum", _datum(a.gesendet_am)))
+            angaben.append(("Datum", _datum(geschaeftstag(a.gesendet_am))))
         if a.gueltig_bis is not None:
             angaben.append(("Gültig bis", _datum(a.gueltig_bis)))
     if aussteller.name.strip():

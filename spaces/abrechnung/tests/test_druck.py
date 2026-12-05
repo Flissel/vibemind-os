@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import dataclasses
 import re
-from datetime import date, datetime
+from datetime import date, datetime, timezone
 
 from spaces.abrechnung.druck import Aussteller, angebot_html
 from spaces.abrechnung.geld import euro
@@ -22,7 +22,7 @@ def gesendet(name: str = "Beratung", text: str = "", zeilen: list[Zeile] | None 
     return dataclasses.replace(
         A("gesendet", *zeilen),
         nummer="AN-2026-0001",
-        gesendet_am=datetime(2026, 3, 2, 10, 30),
+        gesendet_am=datetime(2026, 3, 2, 10, 30, tzinfo=timezone.utc),
         gueltig_bis=date(2026, 4, 1),
         empfaenger_name=empfaenger,
         empfaenger_anschrift="Musterweg 1\n00000 Beispielstadt",
@@ -88,3 +88,13 @@ def test_daten_in_deutscher_schreibweise():
     h = angebot_html(gesendet(), AU, "", "")
     assert "02.03.2026" in h
     assert "01.04.2026" in h
+
+
+def test_druck_zeigt_deutsches_datum():
+    """Um 23:30 UTC am 31.12. gesendet ist in Deutschland schon der 01.01."""
+    a = dataclasses.replace(gesendet(), nummer="AN-2027-0001",
+                            gesendet_am=datetime.fromisoformat("2026-12-31T23:30:00+00:00"),
+                            gueltig_bis=date(2027, 1, 31))
+    h = angebot_html(a, AU, "", "")
+    assert "<th>Datum</th><td>01.01.2027</td>" in h
+    assert "31.12.2026" not in h
