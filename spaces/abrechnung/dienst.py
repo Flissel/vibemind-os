@@ -534,8 +534,12 @@ def app_bauen(speicher: Speicher, wer: Callable[[Request], Angemeldet], ausstell
 
     @weg("PUT", "/v1/kunden/{kunde_id}", "kunde_pflegen", KundeAendern)
     def kunde_aendern(ich: Angemeldet, jetzt: datetime, kunde_id: str, ein: KundeAendern) -> dict[str, object]:
-        return _kunde_bild(speicher.kunde_aendern(ich.org, kunde_id, ein.rechnungsname, ein.anschrift, ein.mail,
-                                                  ich.urheber, jetzt))
+        # Uebergang: Bis Aufgabe 3 die `version` aus dem Rumpf liest (PUT mit `version`), gilt die
+        # Version, die gerade gespeichert ist. Aufgabe 3 ersetzt diese beiden Zeilen.
+        k = speicher.kunde(ich.org, kunde_id)
+        version = 1 if k is None else k.version      # unbekannt: der Speicher meldet NichtGefunden
+        return _kunde_bild(speicher.kunde_aendern(ich.org, kunde_id, version, ein.rechnungsname, ein.anschrift,
+                                                  ein.mail, ich.urheber, jetzt))
 
     # --- Angebote ------------------------------------------------------------------------------
     @weg("POST", "/v1/angebote", "angebot_entwerfen", AngebotNeu, 201)

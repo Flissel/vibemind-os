@@ -33,12 +33,15 @@ class Position:
 
 @dataclass(frozen=True)
 class Fassung:
-    """Eine Fassung der Preisliste. Wird nie veraendert, nur durch eine neue abgeloest."""
+    """Eine Fassung der Preisliste. Wird nie veraendert, nur durch eine neue abgeloest. Wer eine noch
+    nicht gueltige Fassung durch eine neue ersetzt, verwirft sie: Sie bleibt mit `verworfen_am`
+    stehen und gilt nie."""
 
     id: str
     gueltig_ab: date
     positionen: tuple[Position, ...]
     angelegt_am: datetime
+    verworfen_am: datetime | None = None
 
 
 @dataclass(frozen=True)
@@ -49,11 +52,14 @@ class PaketZeile:
 
 @dataclass(frozen=True)
 class Paket:
-    """Vorlage aus mehreren Positionen mit Menge, zum schnellen Fuellen eines Angebots."""
+    """Vorlage aus mehreren Positionen mit Menge, zum schnellen Fuellen eines Angebots. Ein Paket
+    aendert sich nicht; statt es zu aendern, legt man ein neues an und blendet das alte aus
+    (`ausgeblendet_am`)."""
 
     id: str
     name: str
     zeilen: tuple[PaketZeile, ...]
+    ausgeblendet_am: datetime | None = None
 
 
 @dataclass(frozen=True)

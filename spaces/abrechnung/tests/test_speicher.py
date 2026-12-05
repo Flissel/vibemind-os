@@ -7,16 +7,18 @@ from __future__ import annotations
 
 import dataclasses
 import re
+import uuid
 from collections.abc import Iterator
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, time, timedelta, timezone, tzinfo
 from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
 import pytest
 
 from spaces.abrechnung.geld import euro
-from spaces.abrechnung.modell import Angebot, PaketZeile, Position, Urheber
+from spaces.abrechnung.modell import Angebot, Fassung, PaketZeile, Position, Urheber
 from spaces.abrechnung.pg_speicher import PgSpeicher
+from spaces.abrechnung.regeln import gueltige_fassung
 from spaces.abrechnung.speicher import (
     Gesperrt,
     NichtGefunden,
@@ -28,6 +30,7 @@ from spaces.abrechnung.speicher import (
 )
 from spaces.abrechnung.tests.hilfen import pool_fuer
 from spaces.abrechnung.tests.pg import datenbank, vorlage  # noqa: F401  (Fixtures)
+from spaces.abrechnung.tests.test_pg_speicher import zugleich
 
 M = Urheber("Fenja", "mensch")
 AG = Urheber("Agent", "agent")
@@ -107,7 +110,7 @@ def test_senden_friert_ein_und_vergibt_die_nummer(w):
     g = w.s.angebot_senden("o1", a.id, a.version, kv(w.s, "o1", a), M, T)
     assert (g.stand, g.nummer, g.gesendet_am, g.gueltig_bis, g.empfaenger_name) == (
         "gesendet", "AN-2026-0001", T, date(2027, 1, 4), w.kunde.rechnungsname)
-    w.s.kunde_aendern("o1", w.kunde.id, "Neuer Name", "", "", M, T)
+    w.s.kunde_aendern("o1", w.kunde.id, w.kunde.version, "Neuer Name", "", "", M, T)
     assert w.s.angebot("o1", a.id).empfaenger_name == g.empfaenger_name
     with pytest.raises(Gesperrt):
         w.s.angebot_speichern("o1", a.id, a.version, w.kunde.id, [E("beratung", 100)], 30, M, T)
@@ -219,9 +222,10 @@ def test_jeder_schreibende_aufruf_haengt_genau_einen_eintrag_an(w):
     n = len(w.s.verlauf("o1", ALLE))
 
     w.s.fassung_anlegen("o1", date(2027, 1, 1), [Position("beratung", "Beratung", "stunde", 14000, "")], M, T)
-    w.s.paket_anlegen("o1", "Einstieg", [PaketZeile("einrichtung", 100)], M, T)
+    p = w.s.paket_anlegen("o1", "Einstieg", [PaketZeile("einrichtung", 100)], M, T)
+    w.s.paket_ausblenden("o1", p.id, M, T)
     k = w.s.kunde_anlegen("o1", "Muster AG", "", "", "", M, T)
-    w.s.kunde_aendern("o1", k.id, "Muster AG & Co", "", "", M, T)
+    w.s.kunde_aendern("o1", k.id, k.version, "Muster AG & Co", "", "", M, T)
     a = w.s.angebot_speichern("o1", None, None, k.id, [E("beratung", 150)], 30, AG, T)
     a = w.s.angebot_speichern("o1", a.id, a.version, k.id, [E("beratung", 200)], 30, M, T)
     w.s.angebot_senden("o1", a.id, a.version, kv(w.s, "o1", a), M, T)
@@ -232,6 +236,7 @@ def test_jeder_schreibende_aufruf_haengt_genau_einen_eintrag_an(w):
     assert [(e.urheber, e.art, e.alt, e.neu) for e in neue] == [
         (M, "fassung_angelegt", "", "2027-01-01"),
         (M, "paket_angelegt", "", "Einstieg"),
+        (M, "paket_ausgeblendet", "", "Einstieg"),
         (M, "kunde_angelegt", "", "Muster AG"),
         (M, "kunde_geaendert", "Muster AG", "Muster AG & Co"),
         (AG, "angebot_angelegt", "", euro(18000)),
@@ -250,7 +255,7 @@ def test_fremde_organisation_sieht_und_aendert_nichts(w):                      #
     for aufruf in (
         lambda: w.s.angebot_senden("o2", a.id, a.version, 1, M, T),
         lambda: w.s.angebot_entscheiden("o2", a.id, "angenommen", "", M, T),
-        lambda: w.s.kunde_aendern("o2", w.kunde.id, "x", "", "", M, T),
+        lambda: w.s.kunde_aendern("o2", w.kunde.id, 1, "x", "", "", M, T),
         lambda: w.s.angebot_speichern("o1", None, None, w.fremder_kunde.id, [E("beratung", 100)], 30, M, T),
     ):
         with pytest.raises(NichtGefunden):
@@ -411,12 +416,13 @@ def test_kurze_eingabe_steht_ganz_im_fehlertext(w):
 def test_mail_wird_getrimmt(w):
     k = w.s.kunde_anlegen("o1", "Muster AG", "", " info@muster.test ", "", M, T)
     assert k.mail == "info@muster.test"
-    assert w.s.kunde_aendern("o1", k.id, "Muster AG", "", "post@muster.test\n", M, T).mail == "post@muster.test"
+    assert w.s.kunde_aendern("o1", k.id, k.version, "Muster AG", "", "post@muster.test\n", M, T).mail == "post@muster.test"
 
 
 def test_kunde_aendern_ohne_aenderung_schreibt_keinen_eintrag(w):
     n = len(w.s.verlauf("o1", ALLE))
-    assert w.s.kunde_aendern("o1", w.kunde.id, w.kunde.rechnungsname, w.kunde.anschrift, w.kunde.mail, M, T) == w.kunde
+    assert w.s.kunde_aendern("o1", w.kunde.id, w.kunde.version, w.kunde.rechnungsname, w.kunde.anschrift,
+                             w.kunde.mail, M, T) == w.kunde
     assert len(w.s.verlauf("o1", ALLE)) == n
 
 
@@ -438,7 +444,7 @@ def test_entscheidung_geht_auch_nach_gueltig_bis(w):
 def test_anschrift_wird_beim_senden_kopiert_und_bleibt(w):
     a = gesendetes(w)
     assert a.empfaenger_anschrift == "Musterweg 1\n12345 Musterstadt"
-    w.s.kunde_aendern("o1", w.kunde.id, w.kunde.rechnungsname, "Neuer Weg 2", "", M, T)
+    w.s.kunde_aendern("o1", w.kunde.id, w.kunde.version, w.kunde.rechnungsname, "Neuer Weg 2", "", M, T)
     assert w.s.angebot("o1", a.id).empfaenger_anschrift == "Musterweg 1\n12345 Musterstadt"
 
 
@@ -481,9 +487,10 @@ def test_version_ist_genau_beim_anlegen_none_sonst_ganze_zahl(w, angelegt, versi
 
 def test_kunde_version_zaehlt_nur_was_sich_aendert(w):
     assert w.kunde.version == 1
-    assert w.s.kunde_aendern("o1", w.kunde.id, w.kunde.rechnungsname, w.kunde.anschrift, w.kunde.mail, M, T).version == 1
-    assert w.s.kunde_aendern("o1", w.kunde.id, "Neuer Name", w.kunde.anschrift, w.kunde.mail, M, T).version == 2
-    assert w.s.kunde_aendern("o1", w.kunde.id, "Neuer Name", w.kunde.anschrift, "", M, T).version == 3
+    k = w.kunde
+    assert w.s.kunde_aendern("o1", k.id, 1, k.rechnungsname, k.anschrift, k.mail, M, T).version == 1
+    assert w.s.kunde_aendern("o1", w.kunde.id, 1, "Neuer Name", w.kunde.anschrift, w.kunde.mail, M, T).version == 2
+    assert w.s.kunde_aendern("o1", w.kunde.id, 2, "Neuer Name", w.kunde.anschrift, "", M, T).version == 3
     assert w.s.kunde("o1", w.kunde.id).version == 3
 
 
@@ -491,7 +498,7 @@ def test_senden_nach_kundenaenderung_ist_gesperrt(w):
     """Der Kunde wird nach dem Laden umbenannt: nichts festgeschrieben, keine Nummer vergeben."""
     a = w.s.angebot_speichern("o1", None, None, w.kunde.id, [E("beratung", 100)], 30, M, T)
     geladen = w.kunde.version
-    w.s.kunde_aendern("o1", w.kunde.id, "Umbenannt GmbH", w.kunde.anschrift, w.kunde.mail, M, T)
+    w.s.kunde_aendern("o1", w.kunde.id, w.kunde.version, "Umbenannt GmbH", w.kunde.anschrift, w.kunde.mail, M, T)
     vorher = (w.s.angebote("o1"), w.s.verlauf("o1", ALLE))
     with pytest.raises(Gesperrt, match=_KUNDE_ALT):
         w.s.angebot_senden("o1", a.id, a.version, geladen, M, T)
@@ -509,7 +516,7 @@ def test_kunde_version_muss_eine_ganze_zahl_sein(w, kunde_version):
 
 def test_gesendetes_kommt_auch_mit_alter_kunde_version_unveraendert_zurueck(w):
     g = gesendetes(w)
-    w.s.kunde_aendern("o1", w.kunde.id, "Umbenannt GmbH", "", "", M, T)
+    w.s.kunde_aendern("o1", w.kunde.id, w.kunde.version, "Umbenannt GmbH", "", "", M, T)
     n = len(w.s.verlauf("o1", ALLE))
     assert w.s.angebot_senden("o1", g.id, g.version, 1, M, T) == g and len(w.s.verlauf("o1", ALLE)) == n
 
@@ -554,8 +561,8 @@ def test_gleichnamige_bleiben_in_der_reihenfolge_des_anlegens(w):
     wenn einer danach geaendert wird."""
     namen = ["Muster AG", "muster ag", "MUSTER AG", "Muster Ag", "mUSTER aG", "Muster aG"]
     kunden = [w.s.kunde_anlegen("o1", n, "", "", "", M, T - timedelta(days=i)) for i, n in enumerate(namen)]
-    w.s.kunde_aendern("o1", kunden[0].id, "Muster AG", "Neuer Weg 2", "", M, T)
-    w.s.kunde_aendern("o1", kunden[2].id, "MUSTER AG", "Neuer Weg 3", "", M, T)
+    w.s.kunde_aendern("o1", kunden[0].id, kunden[0].version, "Muster AG", "Neuer Weg 2", "", M, T)
+    w.s.kunde_aendern("o1", kunden[2].id, kunden[2].version, "MUSTER AG", "Neuer Weg 3", "", M, T)
     assert [k.id for k in w.s.kunden("o1")] == [w.kunde.id] + [k.id for k in kunden]
     pakete = [w.s.paket_anlegen("o1", n, [PaketZeile("beratung", 100)], M, T) for n in namen]
     anfang = w.s.paket_anlegen("o1", "Anfang", [PaketZeile("einrichtung", 100)], M, T)
@@ -595,8 +602,8 @@ _UNHALTBAR = ["A\x00B", "A\udc80B"]     # NUL und ein halbes Ersatzzeichen: Post
     lambda s, k, x: s.kunde_anlegen("o1", "Muster AG", x, "", "", M, T),
     lambda s, k, x: s.kunde_anlegen("o1", "Muster AG", "", x, "", M, T),
     lambda s, k, x: s.kunde_anlegen("o1", "Muster AG", "", "", x, M, T),
-    lambda s, k, x: s.kunde_aendern("o1", k.id, x, "", "", M, T),
-    lambda s, k, x: s.kunde_aendern("o1", k.id, "Muster AG", "", x, M, T),
+    lambda s, k, x: s.kunde_aendern("o1", k.id, k.version, x, "", "", M, T),
+    lambda s, k, x: s.kunde_aendern("o1", k.id, k.version, "Muster AG", "", x, M, T),
     lambda s, k, x: s.fassung_anlegen("o1", date(2027, 1, 1), [Position("beratung", x, "stunde", 1, "")], M, T),
     lambda s, k, x: s.fassung_anlegen("o1", date(2027, 1, 1), [Position("beratung", "B", "stunde", 1, x)], M, T),
     lambda s, k, x: s.paket_anlegen("o1", x, [PaketZeile("beratung", 100)], M, T),
@@ -636,7 +643,7 @@ def test_jetzt_in_deutscher_zeit_kommt_in_utc_zurueck(w):
     a = w.s.angebot_speichern("o1", None, None, w.kunde.id, [E("beratung", 100)], 30, M, jetzt)
     g = w.s.angebot_senden("o1", a.id, a.version, kv(w.s, "o1", a), M, jetzt)
     e = w.s.angebot_entscheiden("o1", a.id, "angenommen", "", M, jetzt)
-    w.s.kunde_aendern("o1", w.kunde.id, "Beispiel AG", "", "", M, jetzt)
+    w.s.kunde_aendern("o1", w.kunde.id, w.kunde.version, "Beispiel AG", "", "", M, jetzt)
     v = w.s.angebot_speichern("o1", None, None, w.kunde.id, [E("beratung", 100)], 30, M, jetzt)
     w.s.angebot_verwerfen("o1", v.id, M, jetzt)
     w.s.kunde_anlegen("o1", "Muster AG", "", "", "", M, jetzt)
@@ -660,7 +667,8 @@ def _schreibende(org: str, u: Urheber, t: datetime) -> list:
         pytest.param(lambda s, c: s.paket_anlegen(org, "Paket", [PaketZeile("beratung", 100)], u, t),
                      id="paket_anlegen"),
         pytest.param(lambda s, c: s.kunde_anlegen(org, "Muster AG", "", "", "", u, t), id="kunde_anlegen"),
-        pytest.param(lambda s, c: s.kunde_aendern(org, c.kunde.id, "Muster AG", "", "", u, t), id="kunde_aendern"),
+        pytest.param(lambda s, c: s.kunde_aendern(org, c.kunde.id, c.kunde.version, "Muster AG", "", "", u, t),
+                     id="kunde_aendern"),
         pytest.param(lambda s, c: s.angebot_speichern(org, None, None, c.kunde.id, [E("beratung", 100)], 30, u, t),
                      id="angebot_anlegen"),
         pytest.param(lambda s, c: s.angebot_speichern(org, c.entwurf.id, 1, c.kunde.id, [E("beratung", 300)], 30, u,
@@ -673,6 +681,10 @@ def _schreibende(org: str, u: Urheber, t: datetime) -> list:
                      id="angebot_zurueckziehen"),
         pytest.param(lambda s, c: s.angebot_berichtigen(org, c.entschieden.id, "abgelehnt", "Kunde sagt ab", u, t),
                      id="angebot_berichtigen"),
+        pytest.param(lambda s, c: s.fassung_anlegen(org, c.kommend.gueltig_ab, [Position("beratung", "B", "stunde", 1,
+                                                                                         "")], u, t,
+                                                    ersetzt=c.kommend.id), id="fassung_ersetzen"),
+        pytest.param(lambda s, c: s.paket_ausblenden(org, c.paket.id, u, t), id="paket_ausblenden"),
     ]
 
 
@@ -686,6 +698,8 @@ def _fehler_des_aufrufers(w: SimpleNamespace, aufruf, text: str) -> None:
                                                                      [E("beratung", 200)], 30, M, T),
                         gesendet=gesendetes(w))
     c.entschieden = w.s.angebot_entscheiden("o1", gesendetes(w).id, "angenommen", "", M, T)
+    c.kommend = w.s.fassung_anlegen("o1", date(2027, 2, 1), [Position("beratung", "B", "stunde", 1, "")], M, T)
+    c.paket = w.s.paket_anlegen("o1", "Paket", [PaketZeile("beratung", 100)], M, T)
     vorher = _stand(w.s, "o1")
     with pytest.raises(ValueError, match=text) as info:
         aufruf(w.s, c)
@@ -1042,3 +1056,171 @@ def test_reihenfolge_beim_berichtigen_grund_vor_ablauf(w):
         w.s.angebot_berichtigen("o1", a.id, "xyz", "  ", M, _ERSTER_TAG_DANACH)
     with pytest.raises(Gesperrt, match="^Berichtigen"):
         w.s.angebot_berichtigen("o1", _bis_10_januar(w).id, "xyz", "  ", M, _ERSTER_TAG_DANACH)
+
+
+
+# --- Fassung ersetzen, Paket ausblenden, Kunde mit Version ------------------------------------
+
+def _heute() -> date:
+    """Der Tag, der beim Ersetzen als heute gilt: der 05.12.2026, spaeter der echte deutsche Tag. Die
+    Datenbank prueft „noch nicht gueltig“ mit ihrer eigenen Uhr (now()); so liegt eine kommende
+    Fassung hier auch fuer sie noch in der Zukunft."""
+    return max(T.date(), datetime.now(BERLIN).date())
+
+
+def _um(tag: date, stunde: int = 9, minute: int = 0, zone: tzinfo = timezone.utc) -> datetime:
+    return datetime.combine(tag, time(stunde, minute), tzinfo=zone)
+
+
+def _preis(cent: int) -> list[Position]:
+    return [Position("beratung", "Beratung", "stunde", cent, "")]
+
+
+def test_fassung_ersetzen(w):
+    """Heute (05.12.2026) gilt A ab dem 01.01.2027 noch nicht: B ab demselben Tag loest A ab. A bleibt
+    als verworfen stehen und gilt nie, B gilt ab dem 01.01.2027; ein Eintrag `fassung_ersetzt`."""
+    heute = _heute()
+    jetzt, tag = _um(heute), heute + timedelta(days=27)          # am 05.12.2026: der 01.01.2027
+    erste = w.s.fassungen("o1")[0]
+    a = w.s.fassung_anlegen("o1", tag, _preis(14000), M, jetzt)
+    assert a.verworfen_am is None
+    n = len(w.s.verlauf("o1", ALLE))
+    spaeter = jetzt + timedelta(minutes=5)
+    b = w.s.fassung_anlegen("o1", tag, _preis(13500), M, spaeter, ersetzt=a.id)
+    assert (b.gueltig_ab, b.verworfen_am, b.positionen[0].preis_cent) == (tag, None, 13500)
+    alle = w.s.fassungen("o1")
+    assert [f.id for f in alle] == [erste.id, a.id, b.id]
+    assert alle[1] == dataclasses.replace(a, verworfen_am=spaeter)
+    assert _utc_genau(alle[1].verworfen_am) == (spaeter, timedelta(0))
+    assert gueltige_fassung(alle, tag) == b and gueltige_fassung(alle, tag - timedelta(days=1)) == erste
+    assert _neue_eintraege(w, n) == [(M, "fassung_ersetzt", b.id, tag.isoformat(), tag.isoformat())]
+    # Ohne `ersetzt` scheitert derselbe Tag weiter.
+    with pytest.raises(Ungueltig, match="^Eine neue Fassung muss nach allen vorhandenen gelten.$"):
+        w.s.fassung_anlegen("o1", tag, _preis(13000), M, spaeter)
+
+
+def test_ersetzende_fassung_an_anderem_tag_und_wieder_ersetzbar(w):
+    """B darf vor oder nach A beginnen, solange B nach allen anderen nicht verworfenen gilt; B laesst
+    sich selbst wieder ersetzen, solange es noch nicht gilt."""
+    heute = _heute()
+    jetzt = _um(heute)
+    a = w.s.fassung_anlegen("o1", heute + timedelta(days=27), _preis(14000), M, jetzt)
+    n = len(w.s.verlauf("o1", ALLE))
+    b = w.s.fassung_anlegen("o1", heute + timedelta(days=10), _preis(13000), M, jetzt, ersetzt=a.id)
+    c = w.s.fassung_anlegen("o1", heute + timedelta(days=40), _preis(12500), M, jetzt, ersetzt=b.id)
+    assert _neue_eintraege(w, n) == [
+        (M, "fassung_ersetzt", b.id, a.gueltig_ab.isoformat(), b.gueltig_ab.isoformat()),
+        (M, "fassung_ersetzt", c.id, b.gueltig_ab.isoformat(), c.gueltig_ab.isoformat()),
+    ]
+    alle = w.s.fassungen("o1")
+    assert [(f.id, f.verworfen_am) for f in alle[1:]] == [(b.id, jetzt), (a.id, jetzt), (c.id, None)]
+    assert gueltige_fassung(alle, heute + timedelta(days=30)) == alle[0]
+    assert gueltige_fassung(alle, heute + timedelta(days=40)) == c
+
+
+def test_ersetzen_nur_einer_kommenden_fassung(w):
+    """Unbekannt oder fremd: NichtGefunden. Schon gueltig (auch ab heute) oder schon verworfen: Gesperrt.
+    Nichts wird geschrieben."""
+    heute = _heute()
+    jetzt = _um(heute)
+    erste = w.s.fassungen("o1")[0]
+    fremde = w.s.fassungen("o2")[0]
+    ab_heute = w.s.fassung_anlegen("o1", heute, _preis(14000), M, jetzt)
+    a = w.s.fassung_anlegen("o1", heute + timedelta(days=27), _preis(14000), M, jetzt)
+    w.s.fassung_anlegen("o1", a.gueltig_ab, _preis(13000), M, jetzt, ersetzt=a.id)
+    tag = heute + timedelta(days=50)
+    vorher = _stand(w.s, "o1"), _stand(w.s, "o2")
+    for kennung in (uuid.uuid4().hex, fremde.id, "nicht-hex", 7):
+        with pytest.raises(NichtGefunden, match="^Fassung nicht gefunden.$"):
+            w.s.fassung_anlegen("o1", tag, _preis(1), M, jetzt, ersetzt=kennung)
+    with pytest.raises(NichtGefunden):                     # die Kennung vor dem Inhalt
+        w.s.fassung_anlegen("o1", tag, [], M, jetzt, ersetzt=uuid.uuid4().hex)
+    for gilt_schon in (erste, ab_heute):
+        with pytest.raises(Gesperrt, match="^Diese Fassung gilt schon und lässt sich nicht mehr ersetzen.$"):
+            w.s.fassung_anlegen("o1", tag, _preis(1), M, jetzt, ersetzt=gilt_schon.id)
+    with pytest.raises(Gesperrt, match="^Diese Fassung ist schon verworfen.$"):
+        w.s.fassung_anlegen("o1", tag, _preis(1), M, jetzt, ersetzt=a.id)
+    with pytest.raises(Gesperrt):                          # der Stand vor dem Inhalt
+        w.s.fassung_anlegen("o1", tag, [], M, jetzt, ersetzt=a.id)
+    assert (_stand(w.s, "o1"), _stand(w.s, "o2")) == vorher
+
+
+def test_ersetzen_rechnet_mit_dem_deutschen_tag(w):
+    """Eine Fassung ab morgen: um 23:59 deutscher Zeit laesst sie sich noch ersetzen; um 23:30 UTC ist in
+    Deutschland schon morgen, dann gilt sie schon."""
+    heute = _heute()
+    morgen = heute + timedelta(days=1)
+    m = w.s.fassung_anlegen("o1", morgen, _preis(14000), M, _um(heute))
+    vorher = _stand(w.s, "o1")
+    with pytest.raises(Gesperrt, match="^Diese Fassung gilt schon"):
+        w.s.fassung_anlegen("o1", morgen + timedelta(days=1), _preis(1), M, _um(heute, 23, 30), ersetzt=m.id)
+    assert _stand(w.s, "o1") == vorher
+    ersatz = w.s.fassung_anlegen("o1", morgen, _preis(13000), M, _um(heute, 23, 59, BERLIN), ersetzt=m.id)
+    assert gueltige_fassung(w.s.fassungen("o1"), morgen) == ersatz
+
+
+def test_gleichzeitig_ersetzen(w):                                              # Review Focus 1
+    """Zwei ersetzen dieselbe kommende Fassung zugleich (in Postgres ueber zwei Verbindungen): genau
+    einer gewinnt, der andere bekommt Gesperrt, und nie gelten zwei Fassungen mit demselben Tag."""
+    heute = _heute()
+    jetzt = _um(heute)
+    for i in range(10):
+        tag = heute + timedelta(days=10 + i)
+        a = w.s.fassung_anlegen("o1", tag, _preis(14000), M, jetzt)
+        ergebnisse = zugleich(
+            lambda a=a: w.s.fassung_anlegen("o1", a.gueltig_ab, _preis(13000), M, jetzt, ersetzt=a.id),
+            lambda a=a: w.s.fassung_anlegen("o1", a.gueltig_ab, _preis(12500), M, jetzt, ersetzt=a.id))
+        gewonnen = [e for e in ergebnisse if isinstance(e, Fassung)]
+        verloren = [e for e in ergebnisse if isinstance(e, Gesperrt)]
+        assert (len(gewonnen), len(verloren)) == (1, 1), ergebnisse
+        assert str(verloren[0]) == "Diese Fassung ist schon verworfen."
+        am_tag = [f for f in w.s.fassungen("o1") if f.gueltig_ab == tag and f.verworfen_am is None]
+        assert am_tag == gewonnen
+    assert len([e for e in w.s.verlauf("o1", ALLE) if e.art == "fassung_ersetzt"]) == 10
+
+
+def test_paket_ausblenden(w):
+    p = w.s.paket_anlegen("o1", "Einstieg", [PaketZeile("einrichtung", 100)], M, T)
+    assert p.ausgeblendet_am is None
+    n = len(w.s.verlauf("o1", ALLE))
+    jetzt = (T + timedelta(hours=1)).astimezone(BERLIN).replace(microsecond=654321)
+    aus = w.s.paket_ausblenden("o1", p.id, M, jetzt)
+    assert aus == dataclasses.replace(p, ausgeblendet_am=jetzt)
+    assert _utc_genau(aus.ausgeblendet_am) == (jetzt, timedelta(0))
+    assert w.s.pakete("o1") == [aus] and _utc_genau(w.s.pakete("o1")[0].ausgeblendet_am) == (jetzt, timedelta(0))
+    assert _neue_eintraege(w, n) == [(M, "paket_ausgeblendet", p.id, "", "Einstieg")]
+    # Ein zweites Mal: unveraendert zurueck, kein Eintrag.
+    assert w.s.paket_ausblenden("o1", p.id, M, jetzt + timedelta(hours=1)) == aus
+    assert len(w.s.verlauf("o1", ALLE)) == n + 1
+    # Ein neues Paket mit demselben Namen bleibt sichtbar.
+    neu = w.s.paket_anlegen("o1", "Einstieg", [PaketZeile("einrichtung", 200)], M, T)
+    assert [(x.id, x.ausgeblendet_am) for x in w.s.pakete("o1")] == [(p.id, jetzt), (neu.id, None)]
+
+
+def test_paket_ausblenden_unbekannt_oder_fremd(w):
+    fremd = w.s.paket_anlegen("o2", "Fremd", [PaketZeile("beratung", 100)], M, T)
+    vorher = _stand(w.s, "o1"), _stand(w.s, "o2")
+    for kennung in (uuid.uuid4().hex, fremd.id, "nicht-hex", 7):
+        with pytest.raises(NichtGefunden, match="^Paket nicht gefunden.$"):
+            w.s.paket_ausblenden("o1", kennung, M, T)
+    assert (_stand(w.s, "o1"), _stand(w.s, "o2")) == vorher
+
+
+def test_kunde_aendern_prueft_version(w):
+    k = w.kunde
+    erst = w.s.kunde_aendern("o1", k.id, 1, "Neu GmbH", k.anschrift, k.mail, M, T)
+    assert erst.version == 2
+    vorher = (w.s.kunden("o1"), w.s.verlauf("o1", ALLE))
+    with pytest.raises(Gesperrt, match=_KUNDE_ALT):
+        w.s.kunde_aendern("o1", k.id, 1, "Andere GmbH", k.anschrift, k.mail, Urheber("Kollegin", "mensch"), T)
+    with pytest.raises(Gesperrt, match=_KUNDE_ALT):                # auch ohne Aenderung
+        w.s.kunde_aendern("o1", k.id, 1, erst.rechnungsname, erst.anschrift, erst.mail, M, T)
+    with pytest.raises(Gesperrt, match=_KUNDE_ALT):                # die Version vor dem Inhalt
+        w.s.kunde_aendern("o1", k.id, 3, "", k.anschrift, k.mail, M, T)
+    for version in (True, "2", 2.0, None):
+        with pytest.raises(Ungueltig, match="^Version muss eine ganze Zahl sein.$"):
+            w.s.kunde_aendern("o1", k.id, version, "Andere GmbH", k.anschrift, k.mail, M, T)
+    with pytest.raises(NichtGefunden):                             # die Kennung vor der Version
+        w.s.kunde_aendern("o1", uuid.uuid4().hex, "2", "Andere GmbH", "", "", M, T)
+    assert (w.s.kunden("o1"), w.s.verlauf("o1", ALLE)) == vorher
+    assert w.s.kunde_aendern("o1", k.id, 2, "Andere GmbH", k.anschrift, k.mail, M, T).version == 3

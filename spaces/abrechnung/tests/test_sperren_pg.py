@@ -11,7 +11,7 @@ from __future__ import annotations
 import secrets
 from collections.abc import Iterator
 from dataclasses import dataclass
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Any, LiteralString
 from uuid import UUID
 
@@ -28,7 +28,8 @@ from spaces.abrechnung.tests.pg import datenbank, vorlage  # noqa: F401  (Fixtur
 ORG = "org-a"
 ANDERE_ORG = "org-b"
 JETZT = datetime(2026, 3, 2, 10, 0, tzinfo=timezone.utc)
-TABELLEN = ("fassung", "position", "paket", "paket_zeile", "kunde", "angebot", "angebot_zeile", "zaehler", "verlauf")
+TABELLEN = ("fassung", "position", "fassung_verworfen", "paket", "paket_zeile", "paket_ausgeblendet", "kunde", "angebot",
+            "angebot_zeile", "zaehler", "verlauf")
 
 
 @dataclass
@@ -296,8 +297,11 @@ def test_zeilen_nur_in_einen_entwurf(s: Sitzung, ende: str):
 
 @pytest.mark.parametrize("satz, zuerst", [
     ("TRUNCATE abrechnung.verlauf", "verlauf"),
-    ("TRUNCATE abrechnung.fassung, abrechnung.position", "fassung"),    # die Fassung allein verbietet schon
+    # Ohne Positionen und verworfene Fassungen verbieten es schon deren Fremdschluessel auf die Fassung.
+    ("TRUNCATE abrechnung.fassung, abrechnung.position, abrechnung.fassung_verworfen", "fassung"),
     ("TRUNCATE abrechnung.position", "position"),                       # der Fremdschluessel der Positionen
+    ("TRUNCATE abrechnung.fassung_verworfen", "fassung_verworfen"),
+    ("TRUNCATE abrechnung.paket_ausgeblendet", "paket_ausgeblendet"),
     ("TRUNCATE abrechnung.angebot, abrechnung.angebot_zeile", "angebot"),
     ("TRUNCATE abrechnung.angebot_zeile", "angebot_zeile"),
 ])
@@ -453,8 +457,9 @@ def test_nummer_und_fassung_eindeutig_je_organisation(s: Sitzung):
     senden(s.c, entwurf(s.c, kunde(s.c, ANDERE_ORG), ANDERE_ORG), laufend=1, org=ANDERE_ORG)
 
     fassung(s.c, gueltig_ab=date(2026, 6, 1))
-    scheitert(s.c, "INSERT INTO abrechnung.fassung (org, gueltig_ab, angelegt_am) VALUES (%s, '2026-06-01', %s)",
-              (ORG, JETZT), errors.UniqueViolation)
+    fehler = scheitert(s.c, "INSERT INTO abrechnung.fassung (org, gueltig_ab, angelegt_am) VALUES (%s, '2026-06-01', %s)",
+                       (ORG, JETZT), errors.ExclusionViolation)
+    assert fehler.diag.constraint_name == "fassung_reihe"
     fassung(s.c, ANDERE_ORG, gueltig_ab=date(2026, 6, 1))
 
 
@@ -701,6 +706,147 @@ def test_entschiedenes_wird_kein_entwurf_und_nicht_verworfen(s: Sitzung, von: st
                  " berichtigung_grund = 'Grund' WHERE id = %s"):
         scheitert(s.c, satz, (aid,), errors.RaiseException)
     assert stand(s.c, aid) == von
+
+
+# --- Fassung ersetzen und Paket ausblenden ---------------------------------------------------
+
+VERWERFEN: LiteralString = ("INSERT INTO abrechnung.fassung_verworfen (fassung_id, org, ersetzt_durch, verworfen_am)"
+                            " VALUES (%s, %s, %s, %s)")
+AUSBLENDEN: LiteralString = ("INSERT INTO abrechnung.paket_ausgeblendet (paket_id, org, ausgeblendet_am)"
+                             " VALUES (%s, %s, %s)")
+NEUE_FASSUNG: LiteralString = ("INSERT INTO abrechnung.fassung (org, gueltig_ab, angelegt_am) VALUES (%s, %s, %s)"
+                               " RETURNING id")
+
+
+def heute(c: psycopg.Connection) -> date:
+    """Der deutsche Tag aus der Uhr der Datenbank: an ihm misst sie, ob eine Fassung schon gilt."""
+    return eins(c, "SELECT (now() AT TIME ZONE 'Europe/Berlin')::date")
+
+
+def ersetzen(c: psycopg.Connection, alt: UUID, gueltig_ab: date, org: str = ORG) -> UUID:
+    """Legt die ersetzende Fassung an und verwirft `alt` in derselben Transaktion, wie der Speicher."""
+    with c.transaction():
+        neu = eins(c, NEUE_FASSUNG, (org, gueltig_ab, JETZT))
+        c.execute(POSITION, (neu, 1, "beratung", 13000))
+        c.execute(VERWERFEN, (alt, org, neu, JETZT))
+    return neu
+
+
+def nicht_verworfen(c: psycopg.Connection, org: str = ORG) -> list[date]:
+    return [z[0] for z in c.execute(
+        "SELECT gueltig_ab FROM abrechnung.fassung f WHERE org = %s AND NOT EXISTS"
+        " (SELECT 1 FROM abrechnung.fassung_verworfen v WHERE v.fassung_id = f.id) ORDER BY gueltig_ab",
+        (org,)).fetchall()]
+
+
+def test_fassung_nach_allen_nicht_verworfenen_und_jeder_tag_einmal(s: Sitzung):
+    """Die Pruefung beim Festschreiben: Unter den nicht verworfenen Fassungen einer Organisation kommt
+    jeder Tag hoechstens einmal vor, und eine neue beginnt nach allen anderen. Eine verworfene zaehlt
+    nicht mit, eine andere Organisation auch nicht."""
+    tag = heute(s.c) + timedelta(days=30)
+    a = fassung(s.c, gueltig_ab=tag)
+    for frueher_oder_gleich in (tag, tag - timedelta(days=1)):
+        with pytest.raises(errors.ExclusionViolation) as fehler:
+            fassung(s.c, gueltig_ab=frueher_oder_gleich)
+        assert fehler.value.diag.constraint_name == "fassung_reihe"
+    with pytest.raises(errors.ExclusionViolation):                  # zwei am selben Tag in einer Transaktion
+        with s.c.transaction():
+            s.c.execute(NEUE_FASSUNG, (ORG, tag + timedelta(days=5), JETZT))
+            s.c.execute(NEUE_FASSUNG, (ORG, tag + timedelta(days=5), JETZT))
+    assert nicht_verworfen(s.c) == [tag]
+    b = ersetzen(s.c, a, tag)                                         # derselbe Tag, A verworfen
+    with pytest.raises(errors.ExclusionViolation):
+        fassung(s.c, gueltig_ab=tag)
+    ersetzen(s.c, b, tag - timedelta(days=3))                         # auch frueher als B
+    fassung(s.c, ANDERE_ORG, gueltig_ab=tag - timedelta(days=3))
+    assert nicht_verworfen(s.c) == [tag - timedelta(days=3)]
+    assert eins(s.c, "SELECT count(*) FROM abrechnung.fassung WHERE org = %s", (ORG,)) == 3
+
+
+@pytest.mark.parametrize("wer", ["dienst", "verwalter"])
+@pytest.mark.parametrize("tage_anderer", [0, 10])
+def test_gleicher_tag_aus_zwei_verbindungen(datenbank: tuple[pg.Dsn, pg.Dsn], wer: str,  # noqa: F811
+                                            tage_anderer: int):
+    """Review Focus 1, an der Datenbank selbst: Zwei Transaktionen legen zugleich eine Fassung an, ohne
+    die Sperre des Speichers. Die zuerst festgeschriebene bleibt; die andere scheitert beim
+    Festschreiben, obwohl sie ihre Fassung zuerst eingefuegt hat, am selben Tag wie an einem frueheren."""
+    dsn = datenbank[1] if wer == "dienst" else datenbank[0]
+    with pg.verbinden(dsn) as erste, pg.verbinden(dsn) as zweite:
+        for c in (erste, zweite):           # wartete eine auf die andere, scheiterte der Test statt zu haengen
+            c.execute("SET lock_timeout = '10s'")
+        tag = heute(erste) + timedelta(days=30)
+        with pytest.raises(errors.ExclusionViolation):
+            with erste.transaction():
+                erste.execute(NEUE_FASSUNG, (ORG, tag, JETZT))
+                with zweite.transaction():
+                    zweite.execute(NEUE_FASSUNG, (ORG, tag + timedelta(days=tage_anderer), JETZT))
+        assert nicht_verworfen(erste) == [tag + timedelta(days=tage_anderer)]
+
+
+def test_verwerfen_nur_eine_kommende_und_nur_mit_der_ersetzenden(s: Sitzung):
+    """Eine Zeile in `fassung_verworfen` entsteht nur fuer eine Fassung, die nach dem deutschen Tag der
+    Datenbank beginnt, und nur in der Transaktion, die die ersetzende Fassung anlegt; jede Fassung
+    wird hoechstens einmal verworfen, und nur in ihrer eigenen Organisation."""
+    h = heute(s.c)
+    vorgestern = fassung(s.c, gueltig_ab=h - timedelta(days=2))
+    ab_heute = fassung(s.c, gueltig_ab=h)
+    morgen = fassung(s.c, gueltig_ab=h + timedelta(days=1))
+    for alt in (vorgestern, ab_heute):
+        with pytest.raises(errors.RaiseException, match="nur eine Fassung, die noch nicht gilt"):
+            ersetzen(s.c, alt, h + timedelta(days=5))
+    # Ausserhalb der Transaktion der ersetzenden Fassung: eine aeltere Fassung als Ersatz, auch wenn
+    # diese Transaktion selbst gerade eine andere Fassung anlegt.
+    scheitert(s.c, VERWERFEN, (morgen, ORG, ab_heute, JETZT), errors.RaiseException)
+    with pytest.raises(errors.RaiseException, match="nur in der Transaktion, die die ersetzende Fassung anlegt"):
+        with s.c.transaction():
+            eins(s.c, NEUE_FASSUNG, (ORG, h + timedelta(days=5), JETZT))
+            s.c.execute(VERWERFEN, (morgen, ORG, ab_heute, JETZT))
+    with pytest.raises(errors.ForeignKeyViolation):                 # in einer anderen Organisation
+        with s.c.transaction():
+            neu = eins(s.c, NEUE_FASSUNG, (ORG, h + timedelta(days=5), JETZT))
+            s.c.execute(VERWERFEN, (morgen, ANDERE_ORG, neu, JETZT))
+    assert eins(s.c, "SELECT count(*) FROM abrechnung.fassung_verworfen") == 0
+    ersetzen(s.c, morgen, h + timedelta(days=1))
+    with pytest.raises(errors.UniqueViolation):                     # ein zweites Mal
+        ersetzen(s.c, morgen, h + timedelta(days=2))
+    assert eins(s.c, "SELECT count(*) FROM abrechnung.fassung_verworfen") == 1
+    assert nicht_verworfen(s.c) == [h - timedelta(days=2), h, h + timedelta(days=1)]
+
+
+def test_anhaeng_tabellen_unveraenderlich(s: Sitzung):
+    """`fassung_verworfen` und `paket_ausgeblendet`: nie aendern, loeschen oder leeren, auch als Verwalter."""
+    morgen = fassung(s.c, gueltig_ab=heute(s.c) + timedelta(days=1))
+    ersetzen(s.c, morgen, heute(s.c) + timedelta(days=2))
+    pid = eins(s.c, "INSERT INTO abrechnung.paket (org, name, angelegt_am) VALUES (%s, 'Start', %s) RETURNING id",
+               (ORG, JETZT))
+    s.c.execute(AUSBLENDEN, (pid, ORG, JETZT))
+    saetze: list[tuple[LiteralString, tuple[Any, ...]]] = [
+        ("UPDATE abrechnung.fassung_verworfen SET verworfen_am = verworfen_am + interval '1 day'"
+         " WHERE fassung_id = %s", (morgen,)),
+        ("DELETE FROM abrechnung.fassung_verworfen WHERE fassung_id = %s", (morgen,)),
+        ("TRUNCATE abrechnung.fassung_verworfen", ()),
+        ("UPDATE abrechnung.paket_ausgeblendet SET ausgeblendet_am = ausgeblendet_am + interval '1 day'"
+         " WHERE paket_id = %s", (pid,)),
+        ("DELETE FROM abrechnung.paket_ausgeblendet WHERE paket_id = %s", (pid,)),
+        ("TRUNCATE abrechnung.paket_ausgeblendet", ()),
+    ]
+    for satz, werte in saetze:
+        fehler = scheitert(s.c, satz, werte, s.ohne_recht)
+        if s.wer == "verwalter":
+            assert "hier wird nur angehaengt" in str(fehler), str(fehler)
+    assert eins(s.c, "SELECT (SELECT count(*) FROM abrechnung.fassung_verworfen WHERE verworfen_am = %s)"
+                     " + (SELECT count(*) FROM abrechnung.paket_ausgeblendet WHERE ausgeblendet_am = %s)",
+                (JETZT, JETZT)) == 2
+
+
+def test_paket_einmal_ausblenden_und_nur_in_seiner_organisation(s: Sitzung):
+    pid = eins(s.c, "INSERT INTO abrechnung.paket (org, name, angelegt_am) VALUES (%s, 'Start', %s) RETURNING id",
+               (ORG, JETZT))
+    scheitert(s.c, AUSBLENDEN, (pid, ANDERE_ORG, JETZT), errors.ForeignKeyViolation)
+    scheitert(s.c, AUSBLENDEN, (UUID(int=7), ORG, JETZT), errors.ForeignKeyViolation)
+    s.c.execute(AUSBLENDEN, (pid, ORG, JETZT))
+    scheitert(s.c, AUSBLENDEN, (pid, ORG, JETZT), errors.UniqueViolation)
+    assert eins(s.c, "SELECT count(*) FROM abrechnung.paket_ausgeblendet") == 1
 
 
 # --- Grenzen des Kerns ----------------------------------------------------------------------

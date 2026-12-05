@@ -7,10 +7,11 @@ diese Probe nichts:
 
 - Jede lesende Methode des Speichers laeuft einmal fuer die Organisation des Dienstes.
 - In einer Transaktion, die immer zurueckgerollt wird, versucht sie, je einen vorhandenen Eintrag
-  im Verlauf und eine vorhandene Fassung zu aendern und zu loeschen. "Bestanden" heisst: Die
-  Datenbank hat abgelehnt (fehlendes Recht der Rolle oder Sperre durch einen Trigger). Gibt es
-  noch keinen Eintrag, an dem sich das pruefen liesse, sagt die Probe das als eigenes Ergebnis
-  (`nicht pruefbar: ...`) und meldet es nicht als bestanden.
+  im Verlauf und eine vorhandene Fassung zu aendern und zu loeschen, und die beiden Tabellen, an die
+  nur angehaengt wird (verworfene Fassungen, ausgeblendete Pakete), zu leeren. "Bestanden" heisst:
+  Die Datenbank hat abgelehnt (fehlendes Recht der Rolle oder Sperre durch einen Trigger). Gibt es
+  noch keinen Eintrag, an dem sich das Aendern pruefen liesse, sagt die Probe das als eigenes
+  Ergebnis (`nicht pruefbar: ...`) und meldet es nicht als bestanden; das Leeren braucht keinen.
 
 Aufruf (im Abbild des Dienstes, liest ABRECHNUNG_DSN_FILE und VIBEMIND_ZUGANG_ORGANISATION):
     python -m spaces.abrechnung.deploy.speicher_probe
@@ -50,6 +51,9 @@ _VERLAUF_LOESCHEN = "delete from abrechnung.verlauf where org = %s and folge = %
 _FASSUNG_ZEILE = "select id from abrechnung.fassung where org = %s order by gueltig_ab limit 1"
 _FASSUNG_AENDERN = "update abrechnung.fassung set gueltig_ab = gueltig_ab where org = %s and id = %s"
 _FASSUNG_LOESCHEN = "delete from abrechnung.fassung where org = %s and id = %s"
+# Leeren sperrt ein Trigger je Anweisung: pruefbar auch ohne Zeile, und fuer jede Organisation dieselbe Tabelle.
+_LEEREN = (("fassung_verworfen", "truncate abrechnung.fassung_verworfen"),
+           ("paket_ausgeblendet", "truncate abrechnung.paket_ausgeblendet"))
 
 
 def _lesen(speicher: PgSpeicher, org: str) -> list[tuple[str, Callable[[], bool]]]:
@@ -102,6 +106,8 @@ def _sperren(pool: ConnectionPool, org: str) -> list[tuple[str, bool]]:
                     continue
                 ergebnis.append((f"{tabelle} aendern gesperrt", _abgelehnt(conn, aendern, (org, gefunden[0]))))
                 ergebnis.append((f"{tabelle} loeschen gesperrt", _abgelehnt(conn, loeschen, (org, gefunden[0]))))
+            for tabelle, leeren in _LEEREN:
+                ergebnis.append((f"{tabelle} leeren gesperrt", _abgelehnt(conn, leeren, ())))
     return ergebnis
 
 

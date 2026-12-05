@@ -4,14 +4,16 @@ Hier stehen alle Regeln zum Speichern, Senden, Entscheiden, Verwerfen, Zurueckzi
 Berichtigen eines Angebots; die Schnittstelle bildet sie nur auf HTTP ab. Jeder Aufruf traegt die
 Organisation als ersten Parameter, eine Kennung aus einer anderen Organisation verhaelt sich wie
 eine unbekannte. Geprueft wird vor jeder Aenderung: ein Aufruf, der scheitert, laesst Speicher und
-Verlauf so, wie sie waren. Eine Fassung wird nie veraendert; an einem festgeschriebenen Angebot
-aendern sich nur noch Stand, Entscheidung und Gruende, nie Inhalt, Nummer oder Empfaenger. Der
-Verlauf wird nur angehaengt, und es gibt keinen Aufruf, der etwas loescht. Welcher Tag gilt
+Verlauf so, wie sie waren. Eine Fassung wird nie veraendert; eine, die noch nicht gilt, laesst sich
+durch eine neue ersetzen und bleibt dann als verworfen stehen. Ein Paket wird nie veraendert, nur
+ausgeblendet. An einem festgeschriebenen Angebot aendern sich nur noch Stand, Entscheidung und
+Gruende, nie Inhalt, Nummer oder Empfaenger. Der Verlauf wird nur angehaengt, und es gibt keinen
+Aufruf, der etwas loescht. Welcher Tag gilt
 (geltende Fassung, Jahr der Nummer, Gueltigkeit, Ablauf), rechnet `geschaeftstag` in deutscher
 Zeit; Zeitpunkte selbst halten und liefern beide Speicher in UTC.
 
 Die Pruefungen und ihre Reihenfolge stehen in den Schritten ohne Zustand (`neue_fassung` bis
-`berichtigtes_angebot`). Beide Speicher, `SpeicherImGedaechtnis` hier und `PgSpeicher` in
+`berichtigtes_angebot`, dazu `ausgeblendetes_paket`). Beide Speicher, `SpeicherImGedaechtnis` hier und `PgSpeicher` in
 pg_speicher.py, laden den Stand, rufen den Schritt und halten fest, was er zurueckgibt.
 """
 from __future__ import annotations
@@ -61,6 +63,10 @@ ANGEBOT_FEHLT = "Angebot nicht gefunden."
 GESTOERT = "Die Abrechnung ist gerade gestört. Bitte später noch einmal versuchen."
 KUNDE_FEHLT = "Kunde nicht gefunden."
 FASSUNG_ZU_FRUEH = "Eine neue Fassung muss nach allen vorhandenen gelten."
+FASSUNG_FEHLT = "Fassung nicht gefunden."
+FASSUNG_GILT_SCHON = "Diese Fassung gilt schon und lässt sich nicht mehr ersetzen."
+FASSUNG_VERWORFEN = "Diese Fassung ist schon verworfen."
+PAKET_FEHLT = "Paket nicht gefunden."
 SCHLUESSEL_DOPPELT = "Jeder Schlüssel darf nur einmal vorkommen."
 _PREISLISTE_GEAENDERT = "Die Preisliste hat sich geändert. Bitte den Entwurf neu speichern."
 _ENTWURF_GEAENDERT = "Der Entwurf wurde inzwischen geändert. Bitte neu laden und prüfen."
@@ -111,7 +117,9 @@ class Speicher(Protocol):
     zum ersten Mal unveraendert, steht genau ein Eintrag `angebot_uebernommen` im Verlauf.
 
     Versionen: Jeder Kunde beginnt mit `version` 1, jedes `kunde_aendern`, das etwas aendert, zaehlt
-    hoch. `angebot_speichern` bekommt `version=None` genau beim Anlegen, sonst die Version, die der
+    hoch. `kunde_aendern` bekommt die Version, die der Aufrufer gesehen hat, und prueft die Kennung
+    (`NichtGefunden`), dann dass die Version eine ganze Zahl ist (`Ungueltig`) und passt (`Gesperrt`,
+    auch wenn sich nichts aendern wuerde), erst danach den Inhalt (`Ungueltig`). `angebot_speichern` bekommt `version=None` genau beim Anlegen, sonst die Version, die der
     Aufrufer gesehen hat; weicht sie ab, `Gesperrt`. `angebot_senden` prueft `version` gegen den
     Entwurf und `kunde_version` gegen den Kunden; weicht eine ab, `Gesperrt`. Ein schon gesendetes
     Angebot kommt unveraendert zurueck, gleich welche Versionen. Versionen sind ganze Zahlen (kein
@@ -147,6 +155,20 @@ class Speicher(Protocol):
     `abgelehnt` zugleich der Absagegrund; `gesendet` hebt die Entscheidung auf, danach wird wieder
     nach den Regeln oben entschieden. Gruende sind getrimmt 1 bis `TEXT_MAX` Zeichen.
 
+    Preisliste: `fassung_anlegen` legt eine neue Fassung an, die nach allen nicht verworfenen gilt
+    (sonst `Ungueltig`). Mit `ersetzt` loest sie eine Fassung ab, die noch nicht gilt: zuerst die
+    Kennung (`NichtGefunden`, auch fuer eine fremde), dann ob sie schon verworfen ist und ob ihr
+    `gueltig_ab` nach dem deutschen Geschaeftstag liegt (je `Gesperrt`), danach die neue Fassung wie
+    sonst, wobei die ersetzte nicht mitzaehlt. Die ersetzte bleibt mit `verworfen_am` stehen und gilt
+    nie; die neue darf an jedem Tag beginnen, der nach allen anderen nicht verworfenen liegt, und laesst
+    sich selbst wieder ersetzen, solange sie nicht gilt. Statt `fassung_angelegt` steht dann ein Eintrag
+    `fassung_ersetzt` im Verlauf (Bezug die neue Fassung, alt und neu je `gueltig_ab`). Zwei, die
+    dieselbe Fassung zugleich ersetzen: einer gewinnt, der andere bekommt `Gesperrt`. `fassungen`
+    liefert auch die verworfenen, nach `gueltig_ab` und bei gleichem Tag in der Reihenfolge des
+    Anlegens. `paket_ausblenden` prueft die Kennung (`NichtGefunden`) und blendet das Paket einmal aus
+    (`paket_ausgeblendet`); ein schon ausgeblendetes kommt unveraendert zurueck. `pakete` liefert auch
+    die ausgeblendeten.
+
     Texte mit einem NUL-Zeichen oder einem halben Ersatzzeichen (Surrogat) sind `Ungueltig`:
     Postgres kann sie nicht halten, und beide Speicher sollen dasselbe annehmen.
 
@@ -161,20 +183,21 @@ class Speicher(Protocol):
     traegt; die Kennung steht nur im Verlauf. `verlauf` liefert hoechstens `hoechstens` Eintraege
     (1 bis `VERLAUF_MAX`, sonst `Ungueltig`), die neuesten zuerst."""
 
-    def fassungen(self, org: str) -> list[Fassung]: ...                 # nach gueltig_ab aufsteigend
-    def pakete(self, org: str) -> list[Paket]: ...                      # nach Name
+    def fassungen(self, org: str) -> list[Fassung]: ...                 # nach gueltig_ab, auch verworfene
+    def pakete(self, org: str) -> list[Paket]: ...                      # nach Name, auch ausgeblendete
     def kunden(self, org: str) -> list[Kunde]: ...                      # nach Rechnungsname
     def kunde(self, org: str, kunde_id: str) -> Kunde | None: ...
     def angebote(self, org: str) -> list[Angebot]: ...                  # neuestes zuerst
     def angebot(self, org: str, angebot_id: str) -> Angebot | None: ...
     def verlauf(self, org: str, hoechstens: int) -> list[VerlaufsEintrag]: ...   # neuester zuerst
     def fassung_anlegen(self, org: str, gueltig_ab: date, positionen: Sequence[Position], urheber: Urheber,
-                        jetzt: datetime) -> Fassung: ...
+                        jetzt: datetime, ersetzt: str | None = None) -> Fassung: ...
     def paket_anlegen(self, org: str, name: str, zeilen: Sequence[PaketZeile], urheber: Urheber,
                       jetzt: datetime) -> Paket: ...
+    def paket_ausblenden(self, org: str, paket_id: str, urheber: Urheber, jetzt: datetime) -> Paket: ...
     def kunde_anlegen(self, org: str, rechnungsname: str, anschrift: str, mail: str, kontakt_ref: str,
                       urheber: Urheber, jetzt: datetime) -> Kunde: ...
-    def kunde_aendern(self, org: str, kunde_id: str, rechnungsname: str, anschrift: str, mail: str,
+    def kunde_aendern(self, org: str, kunde_id: str, version: int, rechnungsname: str, anschrift: str, mail: str,
                       urheber: Urheber, jetzt: datetime) -> Kunde: ...
     def angebot_speichern(self, org: str, angebot_id: str | None, version: int | None, kunde_id: str,
                           zeilen: Sequence[ZeilenEingabe], gueltig_tage: int, urheber: Urheber,
@@ -367,19 +390,33 @@ def verlauf_grenze(hoechstens: object) -> int:
 
 
 def neue_fassung(vorhandene: Sequence[Fassung], gueltig_ab: date, positionen: Sequence[Position],
-                 jetzt: datetime) -> tuple[Fassung, Eintrag]:
+                 jetzt: datetime, ersetzt: object = None) -> tuple[Fassung, Eintrag, Fassung | None]:
+    """`vorhandene` sind alle Fassungen der Organisation, auch verworfene. Gibt die neue Fassung, den
+    Eintrag und, mit `ersetzt`, die ersetzte Fassung als verworfen zurueck (sonst None)."""
+    alt = None
+    if ersetzt is not None:
+        alt = next((f for f in vorhandene if isinstance(ersetzt, str) and f.id == ersetzt), None)
+        if alt is None:
+            raise NichtGefunden(FASSUNG_FEHLT)
+        if alt.verworfen_am is not None:
+            raise Gesperrt(FASSUNG_VERWORFEN)
+        if alt.gueltig_ab <= geschaeftstag(jetzt):
+            raise Gesperrt(FASSUNG_GILT_SCHON)
     if type(gueltig_ab) is not date:        # ein datetime ist auch ein date, gilt hier aber nicht
         raise Ungueltig("gueltig_ab muss ein Datum sein.")
     if gueltig_ab > geschaeftstag(jetzt) + timedelta(days=VORLAUF_TAGE_MAX):
         raise Ungueltig("Gültig ab: höchstens ein Jahr im Voraus.")
-    if any(f.gueltig_ab >= gueltig_ab for f in vorhandene):
+    if any(f.gueltig_ab >= gueltig_ab for f in vorhandene if f.verworfen_am is None and f is not alt):
         raise Ungueltig(FASSUNG_ZU_FRUEH)
     geprueft = tuple(_position(p) for p in _anzahl(positionen, "Positionen", MAX_POSITIONEN))
     schluessel = [p.schluessel for p in geprueft]
     if len(set(schluessel)) != len(schluessel):
         raise Ungueltig(SCHLUESSEL_DOPPELT)
     f = Fassung(uuid.uuid4().hex, gueltig_ab, geprueft, jetzt)
-    return f, Eintrag("fassung_angelegt", f.id, "", gueltig_ab.isoformat())
+    if alt is None:
+        return f, Eintrag("fassung_angelegt", f.id, "", gueltig_ab.isoformat()), None
+    return (f, Eintrag("fassung_ersetzt", f.id, alt.gueltig_ab.isoformat(), gueltig_ab.isoformat()),
+            dataclasses.replace(alt, verworfen_am=jetzt))
 
 
 def neues_paket(fassungen: Sequence[Fassung], name: str, zeilen: Sequence[PaketZeile],
@@ -399,6 +436,16 @@ def neues_paket(fassungen: Sequence[Fassung], name: str, zeilen: Sequence[PaketZ
     return p, Eintrag("paket_angelegt", p.id, "", name)
 
 
+def ausgeblendetes_paket(p: Paket | None, jetzt: datetime) -> tuple[Paket, Eintrag | None]:
+    """`p` ist das Paket zur Kennung, None wenn es keins gibt. Einmal ausgeblendet, bleibt es so."""
+    if p is None:
+        raise NichtGefunden(PAKET_FEHLT)
+    if p.ausgeblendet_am is not None:
+        return p, None
+    a = dataclasses.replace(p, ausgeblendet_am=jetzt)
+    return a, Eintrag("paket_ausgeblendet", a.id, "", a.name)
+
+
 def neuer_kunde(rechnungsname: str, anschrift: str, mail: str, kontakt_ref: str) -> tuple[Kunde, Eintrag]:
     k = Kunde(
         id=uuid.uuid4().hex,
@@ -410,11 +457,14 @@ def neuer_kunde(rechnungsname: str, anschrift: str, mail: str, kontakt_ref: str)
     return k, Eintrag("kunde_angelegt", k.id, "", k.rechnungsname)
 
 
-def geaenderter_kunde(alt: Kunde | None, rechnungsname: str, anschrift: str,
+def geaenderter_kunde(alt: Kunde | None, version: int, rechnungsname: str, anschrift: str,
                       mail: str) -> tuple[Kunde, Eintrag | None]:
-    """`alt` ist der Kunde zur Kennung, None wenn es ihn nicht gibt."""
+    """`alt` ist der Kunde zur Kennung, None wenn es ihn nicht gibt; `version` die Version, die der
+    Aufrufer gesehen hat."""
     if alt is None:
         raise NichtGefunden(KUNDE_FEHLT)
+    if _ganze_zahl(version, "Version") != alt.version:
+        raise Gesperrt(_KUNDE_GEAENDERT)
     neu = dataclasses.replace(
         alt,
         rechnungsname=_name(rechnungsname, "Rechnungsname"),
@@ -655,11 +705,13 @@ class SpeicherImGedaechtnis:
         d.eintraege.append(VerlaufsEintrag(uuid.uuid4().hex, jetzt, urheber, e.art, e.bezug, e.alt, e.neu))
 
     def fassung_anlegen(self, org: str, gueltig_ab: date, positionen: Sequence[Position], urheber: Urheber,
-                        jetzt: datetime) -> Fassung:
+                        jetzt: datetime, ersetzt: str | None = None) -> Fassung:
         jetzt = aufruf_pruefen(org, urheber, jetzt)
         with self._schloss:
             d = self._daten(org)
-            f, e = neue_fassung(d.fassungen, gueltig_ab, positionen, jetzt)
+            f, e, verworfen = neue_fassung(d.fassungen, gueltig_ab, positionen, jetzt, ersetzt)
+            if verworfen is not None:
+                d.fassungen = [verworfen if x.id == verworfen.id else x for x in d.fassungen]
             d.fassungen.append(f)
             self._eintragen(d, jetzt, urheber, e)
             return f
@@ -674,6 +726,16 @@ class SpeicherImGedaechtnis:
             self._eintragen(d, jetzt, urheber, e)
             return p
 
+    def paket_ausblenden(self, org: str, paket_id: str, urheber: Urheber, jetzt: datetime) -> Paket:
+        jetzt = aufruf_pruefen(org, urheber, jetzt)
+        with self._schloss:
+            d = self._daten(org)
+            p, e = ausgeblendetes_paket(next((x for x in d.pakete if x.id == paket_id), None), jetzt)
+            if e is not None:
+                d.pakete = [p if x.id == p.id else x for x in d.pakete]
+                self._eintragen(d, jetzt, urheber, e)
+            return p
+
     def kunde_anlegen(self, org: str, rechnungsname: str, anschrift: str, mail: str, kontakt_ref: str,
                       urheber: Urheber, jetzt: datetime) -> Kunde:
         jetzt = aufruf_pruefen(org, urheber, jetzt)
@@ -684,12 +746,13 @@ class SpeicherImGedaechtnis:
             self._eintragen(d, jetzt, urheber, e)
             return k
 
-    def kunde_aendern(self, org: str, kunde_id: str, rechnungsname: str, anschrift: str, mail: str,
+    def kunde_aendern(self, org: str, kunde_id: str, version: int, rechnungsname: str, anschrift: str, mail: str,
                       urheber: Urheber, jetzt: datetime) -> Kunde:
+        """Aendert den Kunden in der `version`, die der Aufrufer gesehen hat."""
         jetzt = aufruf_pruefen(org, urheber, jetzt)
         with self._schloss:
             d = self._daten(org)
-            k, e = geaenderter_kunde(d.kunden.get(kunde_id), rechnungsname, anschrift, mail)
+            k, e = geaenderter_kunde(d.kunden.get(kunde_id), version, rechnungsname, anschrift, mail)
             if e is not None:
                 d.kunden[k.id] = k
                 self._eintragen(d, jetzt, urheber, e)

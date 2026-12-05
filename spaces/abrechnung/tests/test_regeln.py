@@ -26,6 +26,17 @@ def test_gueltige_fassung_nimmt_die_juengste_bis_zum_tag():
     assert gueltige_fassung([], date(2026, 1, 1)) is None
 
 
+def test_gueltige_fassung_ueberspringt_verworfene():
+    """Eine verworfene Fassung gilt nie, auch nicht, wenn ihr Tag gekommen ist."""
+    alt = F(date(2026, 1, 1), beratung=12000)
+    verworfen = dataclasses.replace(F(date(2026, 7, 1), beratung=14000), id="verworfen",
+                                    verworfen_am=datetime(2026, 6, 1, 9, 0))
+    ersatz = F(date(2026, 7, 1), beratung=13000)
+    assert gueltige_fassung([alt, verworfen], date(2026, 7, 2)) is alt
+    assert gueltige_fassung([alt, verworfen, ersatz], date(2026, 7, 1)) is ersatz
+    assert gueltige_fassung([verworfen], date(2027, 1, 1)) is None
+
+
 def test_abweichungen_nur_bei_anderem_preis():
     zeilen = [z("beratung", 100, 12000), z("betrieb", 100, 10000, liste=15000)]
     assert [x.schluessel for x in abweichungen(zeilen)] == ["betrieb"]

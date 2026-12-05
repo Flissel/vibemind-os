@@ -24,8 +24,10 @@ _KEIN_SPALTENNAME = {"PRIMARY", "FOREIGN", "UNIQUE", "CHECK", "CONSTRAINT"}
 
 # Die Spalten, auf die sich der Speicher in Postgres stuetzt, in dieser Reihenfolge.
 SPALTEN = pg_speicher.SPALTEN
-# Wo die Reihenfolge des Einfuegens eine Liste ordnet (bei gleichem Zeitpunkt oder Namen).
-MIT_FOLGE = ("paket", "kunde", "angebot", "verlauf")
+# Wo die Reihenfolge des Einfuegens eine Liste ordnet (bei gleichem Tag, Zeitpunkt oder Namen).
+MIT_FOLGE = ("fassung", "paket", "kunde", "angebot", "verlauf")
+# Die beiden Tabellen, an die nur angehaengt wird und die einen Stand ihres Elterneintrags festhalten.
+ANHAENG_TABELLEN = ("fassung_verworfen", "paket_ausgeblendet")
 
 
 def rumpfe() -> dict[str, list[str]]:
@@ -56,7 +58,18 @@ def test_tabellen_und_spalten_wie_vereinbart():
     assert tabellen() == SPALTEN
     for name in MIT_FOLGE:
         assert spalte(name, "folge").startswith("folge bigint GENERATED ALWAYS AS IDENTITY"), name
-    assert any(z.rstrip(",") == "UNIQUE (org, gueltig_ab)" for z in rumpfe()["fassung"])
+    # Den Tag einer Fassung haelt die Pruefung beim Festschreiben eindeutig, nur unter den nicht verworfenen.
+    assert not any("gueltig_ab)" in z for z in rumpfe()["fassung"] if z.startswith("UNIQUE"))
+    for name in ("fassung", "paket"):
+        assert any(z.rstrip(",") == "UNIQUE (org, id)" for z in rumpfe()[name]), name
+    assert rumpfe()["fassung_verworfen"] == [
+        "fassung_id uuid PRIMARY KEY,", "org text NOT NULL,", "ersetzt_durch uuid NOT NULL,",
+        "verworfen_am timestamptz NOT NULL,", "CHECK (ersetzt_durch <> fassung_id),",
+        "FOREIGN KEY (org, fassung_id) REFERENCES abrechnung.fassung (org, id),",
+        "FOREIGN KEY (org, ersetzt_durch) REFERENCES abrechnung.fassung (org, id)"]
+    assert rumpfe()["paket_ausgeblendet"] == [
+        "paket_id uuid PRIMARY KEY,", "org text NOT NULL,", "ausgeblendet_am timestamptz NOT NULL,",
+        "FOREIGN KEY (org, paket_id) REFERENCES abrechnung.paket (org, id)"]
     assert any(z.rstrip(",") == "UNIQUE (org, jahr, laufend)" for z in rumpfe()["angebot"])
     assert any(z.rstrip(",") == "PRIMARY KEY (org, jahr)" for z in rumpfe()["zaehler"])
 
@@ -78,7 +91,8 @@ def test_kennungen_und_zeitpunkte():
         if "id" in spalten:
             assert spalte(name, "id").startswith("id uuid "), name
             assert "DEFAULT gen_random_uuid()" in spalte(name, "id"), name
-    for name, feld in [("fassung", "angelegt_am"), ("paket", "angelegt_am"), ("angebot", "angelegt_am"),
+    for name, feld in [("fassung", "angelegt_am"), ("fassung_verworfen", "verworfen_am"), ("paket", "angelegt_am"),
+                       ("paket_ausgeblendet", "ausgeblendet_am"), ("angebot", "angelegt_am"),
                        ("angebot", "gesendet_am"), ("angebot", "entschieden_am"),
                        ("angebot", "zurueckgezogen_am"), ("verlauf", "zeit")]:
         assert spalte(name, feld).startswith(f"{feld} timestamptz "), (name, feld)
@@ -200,7 +214,8 @@ _SQL_WORTE = {
     "select", "from", "where", "and", "order", "by", "desc", "limit", "insert", "into", "values", "returning",
     "update",
     "set", "delete", "in", "on", "conflict", "do", "for", "share", "no", "key", "transaction", "isolation",
-    "level", "repeatable", "read", "pg_advisory_xact_lock", "hashtext", "abrechnung", "s",
+    "level", "repeatable", "read", "pg_advisory_xact_lock", "hashtext", "abrechnung", "s", "left", "join",
+    "nothing",
 }
 # Die Sperre beim Anlegen einer Fassung; ihr Parameter ist die Organisation.
 SPERRE_FASSUNG = "select pg_advisory_xact_lock(hashtext('abrechnung.fassung'), hashtext(%s))"
@@ -283,7 +298,7 @@ def test_beide_speicher_haben_die_methoden_des_protokolls():
                 for n, f in inspect.getmembers(klasse, inspect.isfunction) if not n.startswith("_")}
 
     protokoll = methoden(speicher.Speicher)
-    assert len(protokoll) == 17
+    assert len(protokoll) == 18
     assert methoden(speicher.SpeicherImGedaechtnis) == protokoll
     assert methoden(pg_speicher.PgSpeicher) == protokoll
 
@@ -319,3 +334,45 @@ def test_sperre_kennt_die_neuen_wege():
     assert ("WHEN OLD.stand = 'gesendet' AND NEW.stand = 'zurueckgezogen'"
             " THEN ARRAY['stand', 'zurueckgezogen_am', 'rueckzug_grund']") in flach
     assert "THEN ARRAY['stand', 'entschieden_am', 'absage_grund', 'berichtigung_grund']" in flach
+
+
+def _flach() -> str:
+    return " ".join(OHNE_KOMMENTAR.split())
+
+
+def test_anhaeng_tabellen_nur_anhaengen():
+    """Fuer jede Rolle gesperrt: aendern, loeschen und leeren (Trigger); siehe test_sperren_pg.py."""
+    flach = _flach()
+    for name in ANHAENG_TABELLEN:
+        assert (f"CREATE TRIGGER nur_anhaengen BEFORE UPDATE OR DELETE ON abrechnung.{name}"
+                " FOR EACH ROW EXECUTE FUNCTION abrechnung.unveraenderlich();") in flach, name
+        assert (f"CREATE TRIGGER nie_leeren BEFORE TRUNCATE ON abrechnung.{name}"
+                " FOR EACH STATEMENT EXECUTE FUNCTION abrechnung.unveraenderlich();") in flach, name
+
+
+def test_pruefung_beim_festschreiben():
+    """Aufgeschoben bis zum Festschreiben; nimmt dieselbe Sperre je Organisation wie der Speicher und
+    meldet sich mit dem Namen, den der Speicher in seinen Fehler uebersetzt."""
+    flach = _flach()
+    assert ("CREATE CONSTRAINT TRIGGER fassung_reihe AFTER INSERT ON abrechnung.fassung"
+            " DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION abrechnung.fassung_reihe();") in flach
+    assert "PERFORM pg_advisory_xact_lock(hashtext('abrechnung.fassung'), hashtext(NEW.org));" in flach
+    assert "ERRCODE = 'exclusion_violation', CONSTRAINT = 'fassung_reihe'" in flach
+    assert pg_speicher._EINDEUTIG["fassung_reihe"] == (speicher.Ungueltig, speicher.FASSUNG_ZU_FRUEH)
+    assert pg_speicher._EINDEUTIG["fassung_verworfen_pkey"] == (speicher.Gesperrt, speicher.FASSUNG_VERWORFEN)
+    assert "fassung_org_gueltig_ab_key" not in pg_speicher._EINDEUTIG
+
+
+def test_verwerfen_nur_kommend_und_mit_der_ersetzenden():
+    flach = _flach()
+    assert "f.id = NEW.ersetzt_durch AND f.xmin = pg_current_xact_id()::xid" in flach
+    assert "f.id = NEW.fassung_id AND f.gueltig_ab > (now() AT TIME ZONE 'Europe/Berlin')::date" in flach
+    assert ("CREATE TRIGGER nur_beim_ersetzen BEFORE INSERT ON abrechnung.fassung_verworfen"
+            " FOR EACH ROW EXECUTE FUNCTION abrechnung.fassung_verworfen_sperre();") in flach
+
+
+def test_fassungen_nach_tag_und_folge():
+    """Bei gleichem Tag (eine verworfene und ihre Ersetzende) entscheidet die Reihenfolge des Anlegens,
+    wie im Speicher im Gedaechtnis."""
+    quelle = textwrap.dedent(inspect.getsource(pg_speicher.PgSpeicher._fassungen))
+    assert " order by fassung.gueltig_ab, fassung.folge\"" in quelle

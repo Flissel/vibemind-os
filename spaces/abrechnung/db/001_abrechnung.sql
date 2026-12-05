@@ -5,8 +5,9 @@
 -- Kommazahl. Jede Zeile traegt die Organisation (`org`), ausser in den drei
 -- Kind-Tabellen (`position`, `paket_zeile`, `angebot_zeile`), die an der Kennung
 -- ihres Elterneintrags haengen. `platz` zaehlt die Zeilen ab 1. `folge` haelt die
--- Reihenfolge des Einfuegens fest, wo sie eine Liste ordnet (Verlauf; Angebote bei
--- gleichem Zeitpunkt, Kunden und Pakete bei gleichem Namen); sie steht in keiner Antwort.
+-- Reihenfolge des Einfuegens fest, wo sie eine Liste ordnet (Verlauf; Fassungen bei
+-- gleichem Tag, Angebote bei gleichem Zeitpunkt, Kunden und Pakete bei gleichem
+-- Namen); sie steht in keiner Antwort.
 --
 -- Die Grenzen (Preis, Menge, Textlaengen, Gueltigkeit in Tagen, Zahl der Zeilen,
 -- erlaubte Werte) wiederholen die des Kerns (modell.py, speicher.py);
@@ -15,7 +16,10 @@
 --
 -- Was der Kern sperrt, sperrt hier die Datenbank selbst, fuer jede Rolle, auch
 -- fuer den Verwalter (Trigger): Der Verlauf wird nur angehaengt, Fassungen bleiben,
--- wie sie sind (Positionen entstehen nur in der Transaktion ihrer Fassung), ein
+-- wie sie sind (Positionen entstehen nur in der Transaktion ihrer Fassung), eine
+-- noch nicht gueltige Fassung wird nur verworfen, wenn eine neue sie ersetzt, unter
+-- den nicht verworfenen Fassungen kommt jeder Tag hoechstens einmal vor, ein Paket
+-- wird nur ausgeblendet (beides in Tabellen, an die nur angehaengt wird), ein
 -- Angebot entsteht nur als Entwurf, und ein gesendetes Angebot aendert sich nur noch
 -- durch Entscheiden oder Zurueckziehen, ein entschiedenes nur durch Berichtigen mit
 -- Grund, ein zurueckgezogenes gar nicht mehr; Inhalt, Nummer und Empfaenger bleiben
@@ -37,12 +41,15 @@ BEGIN;
 
 CREATE SCHEMA abrechnung;
 
+-- Den Tag einer Fassung haelt die Pruefung beim Festschreiben (`fassung_reihe`, unten) eindeutig,
+-- und zwar nur unter den nicht verworfenen: Eine ersetzende Fassung darf am Tag der verworfenen beginnen.
 CREATE TABLE abrechnung.fassung (
     id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
     org text NOT NULL,
     gueltig_ab date NOT NULL,
     angelegt_am timestamptz NOT NULL,
-    UNIQUE (org, gueltig_ab)
+    folge bigint GENERATED ALWAYS AS IDENTITY,
+    UNIQUE (org, id)
 );
 
 CREATE TABLE abrechnung.position (
@@ -57,12 +64,25 @@ CREATE TABLE abrechnung.position (
     UNIQUE (fassung_id, schluessel)
 );
 
+-- Eine Fassung, die eine neue ersetzt hat, bevor sie galt: Sie bleibt stehen und gilt nie. Jede wird
+-- hoechstens einmal verworfen; verworfene und ersetzende Fassung gehoeren zur Organisation der Zeile.
+CREATE TABLE abrechnung.fassung_verworfen (
+    fassung_id uuid PRIMARY KEY,
+    org text NOT NULL,
+    ersetzt_durch uuid NOT NULL,
+    verworfen_am timestamptz NOT NULL,
+    CHECK (ersetzt_durch <> fassung_id),
+    FOREIGN KEY (org, fassung_id) REFERENCES abrechnung.fassung (org, id),
+    FOREIGN KEY (org, ersetzt_durch) REFERENCES abrechnung.fassung (org, id)
+);
+
 CREATE TABLE abrechnung.paket (
     id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
     org text NOT NULL,
     name text NOT NULL CHECK (char_length(name) BETWEEN 1 AND 200),
     angelegt_am timestamptz NOT NULL,
-    folge bigint GENERATED ALWAYS AS IDENTITY
+    folge bigint GENERATED ALWAYS AS IDENTITY,
+    UNIQUE (org, id)
 );
 
 CREATE TABLE abrechnung.paket_zeile (
@@ -71,6 +91,15 @@ CREATE TABLE abrechnung.paket_zeile (
     schluessel text NOT NULL CHECK (schluessel ~ '^[a-z][a-z0-9_]{1,30}$'),
     menge_hundertstel integer NOT NULL CHECK (menge_hundertstel BETWEEN 1 AND 100000),
     PRIMARY KEY (paket_id, platz)
+);
+
+-- Ein Paket aendert sich nicht; statt es zu aendern, legt die Pflege ein neues an und blendet das
+-- alte aus, genau einmal.
+CREATE TABLE abrechnung.paket_ausgeblendet (
+    paket_id uuid PRIMARY KEY,
+    org text NOT NULL,
+    ausgeblendet_am timestamptz NOT NULL,
+    FOREIGN KEY (org, paket_id) REFERENCES abrechnung.paket (org, id)
 );
 
 CREATE TABLE abrechnung.kunde (
@@ -178,7 +207,8 @@ CREATE INDEX verlauf_org_folge ON abrechnung.verlauf (org, folge);
 -- Sperren. Trigger gelten fuer jede Rolle, auch fuer den Verwalter.
 -- ----------------------------------------------------------------------------
 
--- Verlauf, Fassung und Position: nur anhaengen, nie aendern, loeschen oder leeren.
+-- Verlauf, Fassung, Position, verworfene Fassungen und ausgeblendete Pakete: nur anhaengen, nie
+-- aendern, loeschen oder leeren.
 CREATE FUNCTION abrechnung.unveraenderlich() RETURNS trigger
     LANGUAGE plpgsql SET search_path = pg_catalog AS $$
 BEGIN
@@ -197,6 +227,14 @@ CREATE TRIGGER nie_leeren BEFORE TRUNCATE ON abrechnung.fassung
 CREATE TRIGGER nur_anhaengen BEFORE UPDATE OR DELETE ON abrechnung.position
     FOR EACH ROW EXECUTE FUNCTION abrechnung.unveraenderlich();
 CREATE TRIGGER nie_leeren BEFORE TRUNCATE ON abrechnung.position
+    FOR EACH STATEMENT EXECUTE FUNCTION abrechnung.unveraenderlich();
+CREATE TRIGGER nur_anhaengen BEFORE UPDATE OR DELETE ON abrechnung.fassung_verworfen
+    FOR EACH ROW EXECUTE FUNCTION abrechnung.unveraenderlich();
+CREATE TRIGGER nie_leeren BEFORE TRUNCATE ON abrechnung.fassung_verworfen
+    FOR EACH STATEMENT EXECUTE FUNCTION abrechnung.unveraenderlich();
+CREATE TRIGGER nur_anhaengen BEFORE UPDATE OR DELETE ON abrechnung.paket_ausgeblendet
+    FOR EACH ROW EXECUTE FUNCTION abrechnung.unveraenderlich();
+CREATE TRIGGER nie_leeren BEFORE TRUNCATE ON abrechnung.paket_ausgeblendet
     FOR EACH STATEMENT EXECUTE FUNCTION abrechnung.unveraenderlich();
 
 -- Eine Position entsteht nur in der Transaktion, die ihre Fassung anlegt; eine bestehende Fassung
@@ -219,6 +257,60 @@ $$;
 
 CREATE TRIGGER nur_mit_der_fassung BEFORE INSERT ON abrechnung.position
     FOR EACH ROW EXECUTE FUNCTION abrechnung.position_sperre();
+
+-- Verworfen wird eine Fassung nur, wenn sie noch nicht gilt (ihr Tag liegt nach dem deutschen Tag
+-- aus now(), dem Beginn der Transaktion), und nur in der Transaktion, die die ersetzende Fassung
+-- anlegt: Verglichen wird `xmin` der ersetzenden Fassung, wie bei den Positionen (dort auch, warum
+-- nicht innerhalb eines SAVEPOINT).
+CREATE FUNCTION abrechnung.fassung_verworfen_sperre() RETURNS trigger
+    LANGUAGE plpgsql SET search_path = pg_catalog AS $$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM abrechnung.fassung f
+                   WHERE f.id = NEW.ersetzt_durch AND f.xmin = pg_current_xact_id()::xid) THEN
+        RAISE EXCEPTION 'abrechnung.fassung_verworfen: nur in der Transaktion, die die ersetzende Fassung anlegt.';
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM abrechnung.fassung f
+                   WHERE f.id = NEW.fassung_id AND f.gueltig_ab > (now() AT TIME ZONE 'Europe/Berlin')::date) THEN
+        RAISE EXCEPTION 'abrechnung.fassung_verworfen: nur eine Fassung, die noch nicht gilt.';
+    END IF;
+    RETURN NEW;
+END
+$$;
+
+CREATE TRIGGER nur_beim_ersetzen BEFORE INSERT ON abrechnung.fassung_verworfen
+    FOR EACH ROW EXECUTE FUNCTION abrechnung.fassung_verworfen_sperre();
+
+-- Die Pruefung beim Festschreiben (aufgeschoben bis zum COMMIT, wenn auch das Verwerfen in derselben
+-- Transaktion steht): Unter den nicht verworfenen Fassungen einer Organisation kommt jeder Tag
+-- hoechstens einmal vor, und eine neue beginnt nach allen anderen, die schon vor dieser Transaktion
+-- da waren. Damit zwei zugleich festgeschriebene Transaktionen einander sehen, nimmt die Pruefung
+-- dieselbe Sperre je Organisation wie der Speicher und liest danach neu; das gelingt nur in READ
+-- COMMITTED (in REPEATABLE READ bliebe der Stand vom Beginn der Transaktion), darum nur dort. Die
+-- Meldung traegt den Namen `fassung_reihe`, den der Speicher in den Fehler des Kerns uebersetzt.
+CREATE FUNCTION abrechnung.fassung_reihe() RETURNS trigger
+    LANGUAGE plpgsql SET search_path = pg_catalog AS $$
+BEGIN
+    IF current_setting('transaction_isolation') <> 'read committed' THEN
+        RAISE EXCEPTION 'abrechnung.fassung: eine neue Fassung nur in READ COMMITTED.';
+    END IF;
+    PERFORM pg_advisory_xact_lock(hashtext('abrechnung.fassung'), hashtext(NEW.org));
+    IF EXISTS (SELECT 1 FROM abrechnung.fassung_verworfen v WHERE v.fassung_id = NEW.id) THEN
+        RETURN NULL;
+    END IF;
+    IF EXISTS (SELECT 1 FROM abrechnung.fassung f
+               WHERE f.org = NEW.org AND f.id <> NEW.id
+                 AND (f.gueltig_ab = NEW.gueltig_ab
+                      OR (f.gueltig_ab > NEW.gueltig_ab AND f.xmin <> pg_current_xact_id()::xid))
+                 AND NOT EXISTS (SELECT 1 FROM abrechnung.fassung_verworfen v WHERE v.fassung_id = f.id)) THEN
+        RAISE EXCEPTION USING ERRCODE = 'exclusion_violation', CONSTRAINT = 'fassung_reihe',
+            MESSAGE = 'abrechnung.fassung: eine neue Fassung gilt nach allen nicht verworfenen, jeder Tag einmal.';
+    END IF;
+    RETURN NULL;
+END
+$$;
+
+CREATE CONSTRAINT TRIGGER fassung_reihe AFTER INSERT ON abrechnung.fassung
+    DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION abrechnung.fassung_reihe();
 
 -- Ein Angebot aendert sich nur auf den Wegen des Kerns, und jeder Weg nur in seinen Spalten:
 -- Ein Entwurf bekommt neuen Inhalt, wird gesendet (Nummer, Empfaenger, Gueltigkeit) oder

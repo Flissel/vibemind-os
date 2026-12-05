@@ -11,7 +11,7 @@ import inspect
 import io
 import json
 import logging
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Iterator
 
 import httpx
@@ -26,6 +26,7 @@ from spaces.abrechnung.dienst import app_bauen
 from spaces.abrechnung.druck import Aussteller
 from spaces.abrechnung.modell import PaketZeile, Position, Urheber
 from spaces.abrechnung.pg_speicher import PgSpeicher
+from spaces.abrechnung.regeln import geschaeftstag
 from spaces.abrechnung.speicher import Speicher, SpeicherImGedaechtnis, ZeilenEingabe
 from spaces.abrechnung.tests import pg
 from spaces.abrechnung.tests.hilfen import Holen, einlass_fuer, pool_fuer
@@ -47,9 +48,17 @@ def zeilen_je_tabelle(verwalter: str) -> dict[str, int]:
 
 
 def befuellen(s: PgSpeicher, org: str = ORG) -> None:
-    """Eine Fassung, ein Paket, ein Kunde, ein gesendetes Angebot: in jeder Tabelle mindestens eine Zeile."""
-    s.fassung_anlegen(org, date(2026, 1, 1), [Position("beratung", "Beratung", "stunde", 12000, "")], M, T)
+    """Eine Fassung, eine ersetzte kommende Fassung, ein Paket und ein ausgeblendetes, ein Kunde, ein
+    gesendetes Angebot: in jeder Tabelle mindestens eine Zeile. Die kommende Fassung liegt nach der
+    Uhr der Datenbank in der Zukunft, sonst liesse sie sich nicht ersetzen."""
+    beratung = [Position("beratung", "Beratung", "stunde", 12000, "")]
+    s.fassung_anlegen(org, date(2026, 1, 1), beratung, M, T)
+    jetzt = max(T, datetime.now(timezone.utc))
+    kommend = s.fassung_anlegen(org, geschaeftstag(jetzt) + timedelta(days=30), beratung, M, jetzt)
+    s.fassung_anlegen(org, kommend.gueltig_ab, beratung, M, jetzt, ersetzt=kommend.id)
     s.paket_anlegen(org, "Start", [PaketZeile("beratung", 100)], M, T)
+    alt = s.paket_anlegen(org, "Alt", [PaketZeile("beratung", 200)], M, T)
+    s.paket_ausblenden(org, alt.id, M, T)
     k = s.kunde_anlegen(org, "Beispiel GmbH", "<Anschrift>", "", "", M, T)
     a = s.angebot_speichern(org, None, None, k.id, [ZeilenEingabe("beratung", 100)], 30, M, T)
     s.angebot_senden(org, a.id, a.version, k.version, M, T)
@@ -75,7 +84,7 @@ def test_speicher_probe_gruen_und_ohne_reste(datenbank, dienst_pool):  # noqa: F
     assert ergebnis and all(ok for _, ok in ergebnis), ergebnis
     assert [n for n, _ in ergebnis if "gesperrt" in n] == [
         "verlauf aendern gesperrt", "verlauf loeschen gesperrt", "fassung aendern gesperrt",
-        "fassung loeschen gesperrt"]
+        "fassung loeschen gesperrt", "fassung_verworfen leeren gesperrt", "paket_ausgeblendet leeren gesperrt"]
     assert zeilen_je_tabelle(datenbank[0]) == vorher
 
 
@@ -103,13 +112,30 @@ def test_speicher_probe_meldet_eine_fehlende_sperre(datenbank):  # noqa: F811
     assert zeilen_je_tabelle(datenbank[0]) == vorher, "der Versuch wurde zurueckgerollt"
 
 
+def test_speicher_probe_meldet_eine_fehlende_sperre_einer_anhaeng_tabelle(datenbank):  # noqa: F811
+    """Leeren prueft die Probe ohne vorhandene Zeile: Fehlt die Sperre, meldet sie es, und der Versuch
+    wird zurueckgerollt."""
+    with pool_fuer(datenbank[1]) as pool:
+        befuellen(PgSpeicher(pool))
+    with pg.verbinden(datenbank[0]) as c:       # nur in dieser Wegwerf-Datenbank
+        c.execute("drop trigger nie_leeren on abrechnung.paket_ausgeblendet")
+    vorher = zeilen_je_tabelle(datenbank[0])
+    with pool_fuer(datenbank[0]) as pool:
+        ergebnis = dict(speicher_probe.probe(pool, ORG))
+    assert ergebnis["paket_ausgeblendet leeren gesperrt"] is False
+    assert ergebnis["fassung_verworfen leeren gesperrt"] is True
+    assert zeilen_je_tabelle(datenbank[0]) == vorher, "der Versuch wurde zurueckgerollt"
+
+
 def test_speicher_probe_ohne_daten_ist_nicht_bestanden(datenbank, dienst_pool):  # noqa: F811
     ergebnis = speicher_probe.probe(dienst_pool, ORG)
     offen = [(n, ok) for n, ok in ergebnis if n.startswith(speicher_probe.NICHT_PRUEFBAR)]
     assert [ok for _, ok in offen] == [False, False]
     assert "verlauf" in offen[0][0] and "fassung" in offen[1][0]
     assert all(ok for n, ok in ergebnis if not n.startswith(speicher_probe.NICHT_PRUEFBAR)), ergebnis
-    assert not any("gesperrt" in n and ok for n, ok in ergebnis)
+    # Nur das Leeren der Anhaeng-Tabellen laesst sich ohne vorhandene Zeile pruefen.
+    assert [n for n, ok in ergebnis if "gesperrt" in n and ok] == [
+        "fassung_verworfen leeren gesperrt", "paket_ausgeblendet leeren gesperrt"]
     assert all(v == 0 for v in zeilen_je_tabelle(datenbank[0]).values())
 
 
@@ -119,12 +145,12 @@ def test_speicher_probe_main_gegen_die_datenbank(datenbank, tmp_path, capsys):  
     env = {"ABRECHNUNG_DSN_FILE": str(tmp_path / "dsn"), "VIBEMIND_ZUGANG_ORGANISATION": ORG}
     assert speicher_probe.main(env) == 3
     zeilen = capsys.readouterr().out.splitlines()
-    assert [z.split()[0] for z in zeilen] == ["ok"] * 7 + ["OFFEN"] * 2
+    assert [z.split()[0] for z in zeilen] == ["ok"] * 7 + ["OFFEN"] * 2 + ["ok"] * 2
     with pool_fuer(datenbank[1]) as pool:
         befuellen(PgSpeicher(pool))
     assert speicher_probe.main(env) == 0
     ausgabe = capsys.readouterr()
-    assert [z.split()[0] for z in ausgabe.out.splitlines()] == ["ok"] * 11
+    assert [z.split()[0] for z in ausgabe.out.splitlines()] == ["ok"] * 13
     assert "abrechnung_dienst" not in ausgabe.out + ausgabe.err and "127.0.0.1" not in ausgabe.out + ausgabe.err
 
 
