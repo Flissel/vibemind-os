@@ -631,7 +631,7 @@ def test_wartende_warten_hoechstens_zeitgrenze_plus_eins():
 
 # F2a: Pause nach einer gescheiterten Frage
 
-@pytest.mark.parametrize("ausfall", [OSError("weg"), (500, b"{}"), (200, b"<html>")])
+@pytest.mark.parametrize("ausfall", [OSError("weg"), (500, b"{}"), (503, b"")])
 def test_pause_nach_gescheiterter_frage(ausfall):
     holen, uhr = Holen(), Uhr()
     e = bauen(holen, uhr)
@@ -645,15 +645,19 @@ def test_pause_nach_gescheiterter_frage(ausfall):
     assert len(holen.rufe) == 3
     uhr.t = 104.9
     assert e.fragen(anmeldung(zusatz="x"), "marketing").art == "nicht_erreichbar"
-    a = e.fragen(gemerkt, "marketing")
-    assert (a.art, a.alt) == ("erlaubt", True), "alte Antwort gilt in der Pause"
     a = e.fragen(frisch, "marketing")
     assert (a.art, a.alt) == ("erlaubt", False), "frisch Gemerktes antwortet wie bisher"
     assert e.fragen(neu, "marketing").art == "nicht_erreichbar"
-    assert len(holen.rufe) == 3, "in der Pause geht keine neue Frage hinaus"
-    uhr.t = 105
+    assert len(holen.rufe) == 3, "in der Pause geht fuer Werte ohne alte Antwort keine Frage hinaus"
+    a = e.fragen(gemerkt, "marketing")
+    assert (a.art, a.alt) == ("erlaubt", True), "eigene Frage gescheitert: die alte Antwort gilt"
+    assert len(holen.rufe) == 4, "ein Wert mit alter Antwort fragt in der Pause selbst"
+    uhr.t = 109.8      # die Frage von `gemerkt` um 104.9 hat die Pause verlaengert
     assert e.fragen(neu, "marketing").art == "nicht_erreichbar"
-    assert len(holen.rufe) == 4, "nach der Pause wird wieder gefragt"
+    assert len(holen.rufe) == 4
+    uhr.t = 110
+    assert e.fragen(neu, "marketing").art == "nicht_erreichbar"
+    assert len(holen.rufe) == 5, "nach der Pause wird wieder gefragt"
 
 
 def test_pause_auch_nach_zeitueberschreitung():
@@ -671,6 +675,98 @@ def test_pause_auch_nach_zeitueberschreitung():
         assert len(holen.rufe) == 1
     finally:
         frei.set()
+
+
+def _sperrt(gemeint: str):
+    """Die Auskunft sperrt `gemeint` und ist fuer jeden anderen Wert nicht erreichbar."""
+    def holen_(wert):
+        if wert == gemeint:
+            return antwort(blocked={"reason": "blocked", "level": "member", "message": ""})
+        raise OSError("weg")
+    return holen_
+
+
+def test_entzug_wird_nicht_von_einer_fremden_pause_gehalten():
+    holen, uhr = Holen(), Uhr()
+    e, a_wert = bauen(holen, uhr, melder=lambda _z: None), anmeldung(zusatz="a")
+    assert e.fragen(a_wert, "marketing").art == "erlaubt"
+    uhr.t = 61
+    holen.ergebnis = _sperrt(a_wert)
+    assert e.fragen(anmeldung(zusatz="fremd"), "marketing").art == "nicht_erreichbar"   # startet die Pause
+    nein = e.entscheiden(a_wert, "marketing", alt_erlaubt=True)
+    assert (nein.durch, nein.status, nein.auskunft.art) == (False, 403, "gesperrt")
+    assert [w for _a, _o, w in holen.rufe].count(a_wert) == 2, "A wurde wirklich gefragt"
+
+
+def test_entzug_wird_nicht_von_vollen_plaetzen_gehalten():
+    frei, drin = threading.Event(), []
+    werte = [anmeldung(zusatz=f"w{i}") for i in range(einlass.GLEICHZEITIG_MAX)]
+    holen, uhr = Holen(_blockierend(frei, drin, set(werte))), Uhr()
+    e, a_wert = bauen(holen, uhr, zeitgrenze_s=5, melder=lambda _z: None), anmeldung(zusatz="a")
+    assert e.fragen(a_wert, "marketing").art == "erlaubt"
+    uhr.t = 61
+    faeden = [threading.Thread(target=e.fragen, args=(w, "marketing")) for w in werte]
+    try:
+        for f in faeden:
+            f.start()
+        bis = time.monotonic() + 5
+        while len(drin) < len(werte):
+            assert time.monotonic() < bis
+            time.sleep(0.01)
+        nein = e.entscheiden(a_wert, "marketing", alt_erlaubt=True)
+        assert (nein.durch, nein.status, nein.auskunft.art) == (False, 503, "nicht_erreichbar")
+        assert nein.auskunft.alt is False
+    finally:
+        frei.set()
+        for f in faeden:
+            f.join(10)
+
+
+@pytest.mark.parametrize("unerwartet", [(400, b"{}"), (200, b"<html>"), (302, b""), antwort(slug="andere")])
+def test_unerwartete_antwort_startet_keine_pause(unerwartet):
+    holen, uhr = Holen(unerwartet), Uhr()
+    e = bauen(holen, uhr)
+    assert e.fragen(anmeldung(zusatz="u"), "marketing").art == "nicht_erreichbar"
+    holen.ergebnis = antwort()
+    assert e.fragen(anmeldung(zusatz="v"), "marketing").art == "erlaubt"
+    assert len(holen.rufe) == 2, "der naechste Wert wird normal gefragt"
+
+
+def test_eigene_gnade_nach_eigener_gescheiterter_frage():
+    holen, uhr = Holen(), Uhr()
+    e, a_wert, b_wert = bauen(holen, uhr), anmeldung(zusatz="a"), anmeldung(zusatz="b")
+    e.fragen(a_wert, "marketing")
+    e.fragen(b_wert, "marketing")
+    holen.ergebnis = OSError("weg")
+    uhr.t = 61
+    a = e.fragen(a_wert, "marketing")
+    assert (a.art, a.alt) == ("erlaubt", True)
+    assert len(holen.rufe) == 3
+    uhr.t = 64
+    a = e.fragen(a_wert, "marketing")
+    assert (a.art, a.alt) == ("erlaubt", True)
+    assert len(holen.rufe) == 3, "in der eigenen Gnade keine zweite Frage"
+    b = e.fragen(b_wert, "marketing")              # B fragt selbst, scheitert und verlaengert die Pause bis 69
+    assert (b.art, b.alt, len(holen.rufe)) == ("erlaubt", True, 4)
+    uhr.t = 66
+    a = e.fragen(a_wert, "marketing")
+    assert (a.art, a.alt) == ("erlaubt", True)
+    assert len(holen.rufe) == 5, "nach ausfall_s fragt A wieder, auch wenn die Pause eines anderen noch laeuft"
+
+
+def test_in_der_pause_ohne_alte_antwort_sofort_zu_mit_alter_antwort_selbst_fragen():
+    holen, uhr = Holen(), Uhr()
+    e, a_wert = bauen(holen, uhr), anmeldung(zusatz="a")
+    e.fragen(a_wert, "marketing")
+    uhr.t = 61
+    holen.ergebnis = OSError("weg")
+    assert e.fragen(anmeldung(zusatz="z"), "marketing").art == "nicht_erreichbar"   # Pause ab 61
+    holen.ergebnis = antwort(spaces=("ideas",))
+    uhr.t = 62
+    assert e.fragen(anmeldung(zusatz="n"), "marketing").art == "nicht_erreichbar"
+    assert len(holen.rufe) == 2, "ohne alte Antwort keine Frage in der Pause"
+    assert e.fragen(a_wert, "marketing").art == "bereich_fehlt", "mit alter Antwort fragt der Wert selbst"
+    assert len(holen.rufe) == 3
 
 
 def test_pause_merkt_keine_ablehnung_weiter():
@@ -712,8 +808,7 @@ def test_deckel_fuer_gleichzeitige_fragen():
             time.sleep(0.01)
         start = time.monotonic()
         assert e.fragen(anmeldung(zusatz="neun"), "marketing").art == "nicht_erreichbar"
-        a = e.fragen(alt, "marketing")
-        assert (a.art, a.alt) == ("erlaubt", True)
+        assert e.fragen(alt, "marketing").art == "nicht_erreichbar", "ohne freien Platz nie eine alte Antwort"
         assert time.monotonic() - start < RAND_S, "ohne freien Platz sofort"
         assert len(holen.rufe) == 1 + len(werte), "ohne freien Platz keine Frage"
     finally:

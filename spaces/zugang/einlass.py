@@ -30,7 +30,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from collections import OrderedDict
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Callable, Mapping
 
 STUFEN = ("aus", "melden", "scharf")
@@ -172,6 +172,7 @@ class _Eintrag:
     bereiche: frozenset = frozenset()
     gesperrt: bool = False
     subjekt: str = ""
+    gnade_seit: "float | None" = None   # wann die EIGENE Frage zu diesem Wert zuletzt scheiterte
 
 
 class _Laufend:
@@ -278,7 +279,7 @@ class Einlass:
         self._ablehnungen: "OrderedDict[str, _Eintrag]" = OrderedDict()
         self._laufend: "dict[str, _Laufend]" = {}
         self._arbeiter_zahl = 0                      # Arbeiter-Threads, die gerade fragen
-        self._ausfall_seit: "float | None" = None    # Zeit der letzten gescheiterten Frage
+        self._ausfall_seit: "float | None" = None    # Zeit des letzten Transportfehlers einer Frage
         self._gemeldet: "dict[tuple[str, str], list[float]]" = {}   # (art, ueber) -> [letzte Zeile, Anzahl seitdem]
 
     def entscheiden(self, wert: object, bereich: "str | None", *, alt_erlaubt: bool,
@@ -335,12 +336,17 @@ class Einlass:
             # frisch nur mit 0 <= Alter: springt die Uhr zurueck, wird neu gefragt
             if gemerkt is not None and 0 <= jetzt - gemerkt.zeit < self._merken_s:
                 return gemerkt, False
+            # Eine alte Antwort gilt nur nach dem Scheitern der EIGENEN Frage (Gnade), nie wegen einer Pause
+            # oder voller Plaetze, die ein anderer Wert ausgeloest hat: sonst hielte er einen Entzug auf.
+            alt = self._alt_gueltig(kennung, jetzt)
+            if alt is not None and alt.gnade_seit is not None and 0 <= jetzt - alt.gnade_seit < self._ausfall_s:
+                return alt, True
             laufend = self._laufend.get(kennung)
             ich_frage = laufend is None
             if ich_frage:
-                # Pause nach einem Ausfall oder kein freier Platz: ohne neue Frage antworten
-                if self._in_pause(jetzt) or self._arbeiter_zahl >= GLEICHZEITIG_MAX:
-                    return self._ersatz(kennung, jetzt)
+                # In der Pause wird ein Wert ohne alte Antwort sofort abgewiesen; ohne freien Platz jeder.
+                if (alt is None and self._in_pause(jetzt)) or self._arbeiter_zahl >= GLEICHZEITIG_MAX:
+                    return None, False
                 self._arbeiter_zahl += 1      # den Platz gibt der Arbeiter frei, wenn er wirklich endet
                 laufend = self._laufend[kennung] = _Laufend()
         if not ich_frage:
@@ -358,12 +364,10 @@ class Einlass:
         seit = self._ausfall_seit
         return seit is not None and 0 <= jetzt - seit < self._ausfall_s
 
-    def _ersatz(self, kennung: str, jetzt: float) -> "tuple[_Eintrag | None, bool]":
-        """Ohne neue Frage (unter der Sperre): eine alte Antwort, solange sie im Ausfall gilt; sonst nichts."""
+    def _alt_gueltig(self, kennung: str, jetzt: float) -> "_Eintrag | None":
+        """Unter der Sperre: die alte Antwort zu diesem Wert, solange sie im Ausfall gelten darf; sonst None."""
         alt = self._antworten.get(kennung)
-        if alt is not None and jetzt < alt.grenze:
-            return alt, True
-        return None, False
+        return alt if alt is not None and jetzt < alt.grenze else None
 
     def _arbeiten(self, adresse: str, organisation: str, wert: str, laufend: _Laufend) -> None:
         """Im Arbeiter-Thread: fragt die Auskunft ohne Sperre; gibt am Ende immer seinen Platz frei."""
@@ -393,17 +397,20 @@ class Einlass:
                 with self._sperre:
                     self._arbeiter_zahl -= 1
         if not gestartet:
-            with self._sperre:
-                return self._ersatz(kennung, self._uhr())
+            return None, False
         laufend.geholt.wait(self._zeitgrenze_s)
         with self._sperre:
             roh = laufend.roh
             if roh is None:
                 laufend.verlassen = True      # was der Arbeiter spaeter bringt, verfaellt
+        # Transportfehler (Ausnahme, Zeitgrenze, Status ab 500) starten die Pause; jede andere unerwartete
+        # Antwort macht nur diese Anfrage "nicht erreichbar" - die kann ein Anfragender selbst ausloesen.
+        transportfehler = roh is None
         neu = None
         if roh is not None:
             try:
                 status, koerper = roh
+                transportfehler = isinstance(status, int) and status >= 500
                 neu = _lesen(status, koerper, e.organisation, wert, self._uhr())
             except Exception:  # noqa: BLE001 - eine Pruefung darf den Dienst nie abstuerzen lassen
                 neu = None
@@ -412,12 +419,16 @@ class Einlass:
             if neu is not None:
                 self._merken(kennung, neu)
                 return neu, False
-            self._ausfall_seit = jetzt
-            ergebnis = self._ersatz(kennung, jetzt)
-            if ergebnis[0] is None:
-                self._antworten.pop(kennung, None)
-                self._ablehnungen.pop(kennung, None)
-            return ergebnis
+            if transportfehler:
+                self._ausfall_seit = jetzt
+            alt = self._alt_gueltig(kennung, jetzt)
+            if alt is not None:
+                # die eigene Frage ist gescheitert: die alte Antwort gilt, fuer ausfall_s ohne neue Frage
+                alt = self._antworten[kennung] = replace(alt, gnade_seit=jetzt)
+                return alt, True
+            self._antworten.pop(kennung, None)
+            self._ablehnungen.pop(kennung, None)
+            return None, False
 
     def _merken(self, kennung: str, neu: _Eintrag) -> None:
         """Unter der Sperre: ein neues Ergebnis ersetzt das alte, auch im anderen Gedaechtnis."""
