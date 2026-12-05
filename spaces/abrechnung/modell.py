@@ -82,7 +82,9 @@ class Zeile:
 
 @dataclass(frozen=True)
 class Angebot:
-    """Ein Angebot. Nummer, Empfaenger und `gueltig_bis` werden erst beim Festschreiben gesetzt."""
+    """Ein Angebot. Nummer, Empfaenger und `gueltig_bis` werden erst beim Festschreiben gesetzt.
+    `version` zaehlt jedes Speichern, das etwas aendert (1 beim Anlegen); `von_mensch_bearbeitet`
+    wird wahr, sobald ein Mensch den Entwurf gespeichert hat, und bleibt es."""
 
     id: str
     kunde_id: str
@@ -97,6 +99,8 @@ class Angebot:
     empfaenger_anschrift: str = ""
     entschieden_am: datetime | None = None
     absage_grund: str = ""
+    version: int = 1
+    von_mensch_bearbeitet: bool = False
 
 
 @dataclass(frozen=True)

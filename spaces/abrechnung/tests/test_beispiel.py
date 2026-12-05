@@ -42,3 +42,5 @@ def test_entwurf_stammt_vom_agenten():
     s = beispiel(T)
     e = next(a for a in s.angebote(ORG) if a.stand == "entwurf")
     assert next(v for v in s.verlauf(ORG) if v.bezug == e.id).urheber == AGENT
+    assert e.von_mensch_bearbeitet is False
+    assert all(a.von_mensch_bearbeitet for a in s.angebote(ORG) if a.id != e.id)

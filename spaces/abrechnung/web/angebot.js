@@ -31,7 +31,10 @@
 
   const darf = (handlung) => Boolean(ich) && ich.darf.includes(handlung);
   const preisFelder = () => darf("preis_abweichen");
-  const bearbeitbar = () => darf("angebot_entwerfen") && (angebot === null || angebot.stand === "entwurf");
+  // Wer nicht abweichen darf (der Agent), aendert keinen Entwurf, den ein Mensch gespeichert hat.
+  const nurFuerMenschen = () => angebot !== null && angebot.von_mensch_bearbeitet && !preisFelder();
+  const bearbeitbar = () => darf("angebot_entwerfen") && (angebot === null || angebot.stand === "entwurf")
+    && !nurFuerMenschen();
 
   function zweistellig(zahl) {
     return String(zahl).padStart(2, "0");
@@ -98,7 +101,9 @@
     try { daten = await antwort.json(); } catch (fehler) { daten = null; }
     if (!antwort.ok) {
       const text = daten && typeof daten.fehler === "string" ? daten.fehler : "Das hat nicht geklappt (" + antwort.status + ").";
-      throw new Error(text);
+      const fehler = new Error(text);
+      fehler.status = antwort.status;
+      throw fehler;
     }
     return daten;
   }
@@ -381,20 +386,12 @@
         knopf("Abgelehnt", "warn", () => entscheiden("abgelehnt", grund.value))));
     }
     if (angebot !== null && !offen) {
-      teile.push(el("p", { className: "erklaerung", textContent: angebot.stand === "entwurf"
-        ? "Du kannst diesen Entwurf nur ansehen."
-        : "Dieses Angebot ist festgeschrieben und lässt sich nicht mehr ändern." }));
+      teile.push(el("p", { className: "erklaerung", textContent: angebot.stand !== "entwurf"
+        ? "Dieses Angebot ist festgeschrieben und lässt sich nicht mehr ändern."
+        : nurFuerMenschen() ? "Diesen Entwurf hat ein Mensch bearbeitet. Als Agent kannst du ihn nur ansehen."
+          : "Du kannst diesen Entwurf nur ansehen." }));
     }
     $("aktionen").replaceChildren(...teile);
-  }
-
-  function hinweisZeigen() {
-    const zuruecksetzen = bearbeitbar() && !preisFelder() && angebot !== null
-      && angebot.zeilen.some((z) => z.einzelpreis_cent !== z.listenpreis_cent);
-    $("hinweis").textContent = zuruecksetzen
-      ? "Dieser Entwurf enthält abweichende Preise. Speicherst du ihn als Agent, gelten diese Zeilen wieder zum Listenpreis."
-      : "";
-    $("hinweis").hidden = !zuruecksetzen;
   }
 
   // Uebernimmt die Antwort des Dienstes und baut die Seite daraus neu.
@@ -412,7 +409,6 @@
 
   function allesZeigen() {
     angabenZeigen();
-    hinweisZeigen();
     formularVorbereiten();
     zeilenZeigen();
     aktionenZeigen();
@@ -454,7 +450,15 @@
     if (geaendert) throw new Error("Bitte erst speichern. Gesendet wird der gespeicherte Stand.");
     if (!window.confirm("Angebot festschreiben und als gesendet festhalten? Danach lässt es sich nicht mehr ändern. "
       + "Verschickt wird nichts.")) return;
-    angebotUebernehmen(await ruf("POST", angebotsweg("/senden")));
+    let daten;
+    try {
+      // Festgeschrieben wird nur der Stand, den diese Seite zuletzt vom Dienst bekommen hat.
+      daten = await ruf("POST", angebotsweg("/senden"), { version: angebot.version });
+    } catch (fehler) {
+      if (fehler.status === 409) angebotUebernehmen(await ruf("GET", angebotsweg()));
+      throw fehler;
+    }
+    angebotUebernehmen(daten);
     melden("Festgeschrieben als " + angebot.nummer + ". Verschickt wurde nichts.", false);
   }
 

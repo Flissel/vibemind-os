@@ -2,9 +2,10 @@
 
 Hier liegt die Grenze zwischen Mensch und Agent. Jeder Weg unter /v1 entsteht ueber `weg(...)`
 und nennt dort seine Handlung; geprueft wird vor allem anderen, auch vor dem Rumpf: erst
-angemeldet (sonst 401), dann `rechte.darf` (sonst 403), dann der Rumpf (sonst 422), dann der
-Speicher. Einen abweichenden Preis prueft der Weg selbst, weil er dafuer den Rumpf braucht.
-Wer nicht abweichen darf, speichert immer zum Listenpreis. Eine verweigerte Anfrage aendert
+angemeldet (sonst 401), dann `rechte.darf` (sonst 403), dann was ein Weg vorab prueft, dann
+der Rumpf (sonst 422), dann der Speicher. Einen abweichenden Preis prueft der Weg selbst, weil
+er dafuer den Rumpf braucht. Wer nicht abweichen darf, speichert immer zum Listenpreis und
+aendert keinen Entwurf, den ein Mensch gespeichert hat. Eine verweigerte Anfrage aendert
 nichts. Die Regeln zum Speichern stehen im Speicher; hier werden sie nur auf HTTP abgebildet.
 
 Die zwei Seiten und ihre Dateien sind leere Huellen ohne Daten und kommen ohne `wer`; alles,
@@ -48,6 +49,7 @@ _DATEIEN: dict[str, tuple[Path, str]] = {
     "stil.css": (WEB / "stil.css", "text/css; charset=utf-8"),
 }
 _GENAU_EINS = "zeilen_oder_paket"
+_MENSCHEN_ENTWURF = "Diesen Entwurf hat ein Mensch bearbeitet. Ein Agent darf ihn nicht ändern."
 Entscheidung = Literal["angenommen", "abgelehnt"]
 
 
@@ -64,7 +66,7 @@ class NichtAngemeldet(Exception):
 
 
 class _Verboten(Exception):
-    """Die Handlung ist fuer diese Art nicht erlaubt."""
+    """Die Handlung ist fuer diese Art nicht erlaubt. Ohne Text gilt der allgemeine Satz."""
 
 
 # --- Ruempfe: unbekannte Felder verboten, Zahlen und Texte streng ---------------------------
@@ -134,6 +136,10 @@ class AngebotAendern(_Rumpf):
     kunde_id: StrictStr
     gueltig_tage: StrictInt | None = None
     zeilen: list[ZeileEin]
+
+
+class SendenEin(_Rumpf):
+    version: StrictInt
 
 
 class EntscheidungEin(_Rumpf):
@@ -212,6 +218,8 @@ def _angebot_bild(a: Angebot, kunde: Kunde | None, heute: date) -> dict[str, obj
         "gueltig_bis": _zeit(a.gueltig_bis),
         "angelegt_am": _zeit(a.angelegt_am),
         "abweichung": bool(abweichungen(a.zeilen)),
+        "version": a.version,
+        "von_mensch_bearbeitet": a.von_mensch_bearbeitet,
     }
 
 
@@ -257,7 +265,7 @@ def app_bauen(speicher: Speicher, wer: Callable[[Request], Angemeldet], ausstell
 
     @app.exception_handler(_Verboten)
     async def _403(request: Request, fehler: Exception) -> JSONResponse:
-        return _fehler(403, "Das ist nicht erlaubt.")
+        return _fehler(403, str(fehler) or "Das ist nicht erlaubt.")
 
     @app.exception_handler(NichtGefunden)
     async def _404(request: Request, fehler: Exception) -> JSONResponse:
@@ -288,8 +296,10 @@ def app_bauen(speicher: Speicher, wer: Callable[[Request], Angemeldet], ausstell
 
     # --- Wege: nur ueber `weg`, damit keiner ohne Handlung entsteht ------------------------------
     def weg(methode: str, pfad: str, handlung: Handlung, rumpf: type[BaseModel] | None = None,
-            status: int = 200) -> Callable[[Callable[..., object]], Callable[..., object]]:
-        """Traegt einen Weg ein. Reihenfolge je Anfrage: angemeldet, darf, Rumpf, Speicher.
+            status: int = 200, vorab: Callable[..., None] | None = None,
+            ) -> Callable[[Callable[..., object]], Callable[..., object]]:
+        """Traegt einen Weg ein. Reihenfolge je Anfrage: angemeldet, darf, `vorab`, Rumpf, Speicher.
+        `vorab` bekommt `ich` und die Pfad-Parameter und prueft, was vor dem Rumpf feststehen muss.
         Der Weg bekommt `ich`, `jetzt`, die Pfad-Parameter und, wenn es einen gibt, `ein`."""
         def eintragen(funktion: Callable[..., object]) -> Callable[..., object]:
             async def endpunkt(request: Request) -> Response:
@@ -297,6 +307,8 @@ def app_bauen(speicher: Speicher, wer: Callable[[Request], Angemeldet], ausstell
                 if not darf(ich.urheber.art, handlung):
                     raise _Verboten()
                 werte: dict[str, object] = dict(request.path_params)
+                if vorab is not None:
+                    await run_in_threadpool(vorab, ich, **werte)
                 if rumpf is not None:
                     werte["ein"] = _rumpf_lesen(rumpf, await request.body())
                 ergebnis = await run_in_threadpool(funktion, ich, uhr(), **werte)
@@ -316,6 +328,13 @@ def app_bauen(speicher: Speicher, wer: Callable[[Request], Angemeldet], ausstell
         if a is None:
             raise NichtGefunden("Angebot nicht gefunden.")
         return a
+
+    def entwurf_aendern(ich: Angemeldet, angebot_id: str) -> None:
+        """Vor dem Rumpf: unbekannt oder fremd ist 404. Wer nicht abweichen darf, also der Agent,
+        aendert keinen Entwurf, den schon ein Mensch gespeichert hat."""
+        a = angebot_von(ich, angebot_id)
+        if a.von_mensch_bearbeitet and not darf(ich.urheber.art, "preis_abweichen"):
+            raise _Verboten(_MENSCHEN_ENTWURF)
 
     def voll(ich: Angemeldet, a: Angebot, jetzt: datetime) -> dict[str, object]:
         return _angebot_voll(a, speicher.kunde(ich.org, a.kunde_id), jetzt.date())
@@ -424,7 +443,7 @@ def app_bauen(speicher: Speicher, wer: Callable[[Request], Angemeldet], ausstell
         a = speicher.angebot_speichern(ich.org, None, ein.kunde_id, zeilen, tage, ich.urheber, jetzt)
         return voll(ich, a, jetzt)
 
-    @weg("PUT", "/v1/angebote/{angebot_id}", "angebot_entwerfen", AngebotAendern)
+    @weg("PUT", "/v1/angebote/{angebot_id}", "angebot_entwerfen", AngebotAendern, vorab=entwurf_aendern)
     def angebot_aendern(ich: Angemeldet, jetzt: datetime, angebot_id: str, ein: AngebotAendern) -> dict[str, object]:
         zeilen = zeilen_von(ich, jetzt, ein.zeilen)
         # Ohne `gueltig_tage` bleibt die Gueltigkeit des Entwurfs, wie sie war.
@@ -432,9 +451,10 @@ def app_bauen(speicher: Speicher, wer: Callable[[Request], Angemeldet], ausstell
         a = speicher.angebot_speichern(ich.org, angebot_id, ein.kunde_id, zeilen, tage, ich.urheber, jetzt)
         return voll(ich, a, jetzt)
 
-    @weg("POST", "/v1/angebote/{angebot_id}/senden", "angebot_senden")
-    def angebot_senden(ich: Angemeldet, jetzt: datetime, angebot_id: str) -> dict[str, object]:
-        return voll(ich, speicher.angebot_senden(ich.org, angebot_id, ich.urheber, jetzt), jetzt)
+    @weg("POST", "/v1/angebote/{angebot_id}/senden", "angebot_senden", SendenEin)
+    def angebot_senden(ich: Angemeldet, jetzt: datetime, angebot_id: str, ein: SendenEin) -> dict[str, object]:
+        """Festgeschrieben wird nur die `version`, die der Mensch gesehen hat."""
+        return voll(ich, speicher.angebot_senden(ich.org, angebot_id, ein.version, ich.urheber, jetzt), jetzt)
 
     @weg("POST", "/v1/angebote/{angebot_id}/entscheidung", "angebot_entscheiden", EntscheidungEin)
     def angebot_entscheiden(ich: Angemeldet, jetzt: datetime, angebot_id: str,

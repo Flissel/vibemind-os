@@ -45,6 +45,7 @@ GUELTIG_TAGE_MAX = 90
 _EINHEITEN = frozenset(get_args(Einheit))
 _ENTSCHEIDUNGEN = ("angenommen", "abgelehnt")
 _PREISLISTE_GEAENDERT = "Die Preisliste hat sich geändert. Bitte den Entwurf neu speichern."
+_ENTWURF_GEAENDERT = "Der Entwurf wurde inzwischen geändert. Bitte neu laden und prüfen."
 
 
 class NichtGefunden(LookupError):
@@ -87,7 +88,8 @@ class Speicher(Protocol):
                       urheber: Urheber, jetzt: datetime) -> Kunde: ...
     def angebot_speichern(self, org: str, angebot_id: str | None, kunde_id: str, zeilen: Sequence[ZeilenEingabe],
                           gueltig_tage: int, urheber: Urheber, jetzt: datetime) -> Angebot: ...
-    def angebot_senden(self, org: str, angebot_id: str, urheber: Urheber, jetzt: datetime) -> Angebot: ...
+    def angebot_senden(self, org: str, angebot_id: str, version: int, urheber: Urheber,
+                       jetzt: datetime) -> Angebot: ...
     def angebot_entscheiden(self, org: str, angebot_id: str, stand: Literal["angenommen", "abgelehnt"], grund: str,
                             urheber: Urheber, jetzt: datetime) -> Angebot: ...
     def angebot_verwerfen(self, org: str, angebot_id: str, urheber: Urheber, jetzt: datetime) -> Angebot: ...
@@ -332,20 +334,30 @@ class SpeicherImGedaechtnis:
             if (not isinstance(gueltig_tage, int) or isinstance(gueltig_tage, bool)
                     or not GUELTIG_TAGE_MIN <= gueltig_tage <= GUELTIG_TAGE_MAX):
                 raise Ungueltig(f"Gültigkeit: {GUELTIG_TAGE_MIN} bis {GUELTIG_TAGE_MAX} Tage.")
+            mensch = urheber.art == "mensch"
             if alt is None:
-                a = Angebot(uuid.uuid4().hex, kunde_id, "entwurf", neue_zeilen, gueltig_tage, jetzt)
+                a = Angebot(uuid.uuid4().hex, kunde_id, "entwurf", neue_zeilen, gueltig_tage, jetzt,
+                            von_mensch_bearbeitet=mensch)
                 d.angebote[a.id] = a
                 self._eintragen(d, jetzt, urheber, "angebot_angelegt", a.id, "", euro(summe(a.zeilen)))
                 return a
-            a = dataclasses.replace(alt, kunde_id=kunde_id, zeilen=neue_zeilen, gueltig_tage=gueltig_tage)
-            if a == alt:
-                return alt
+            gemerkt = alt.von_mensch_bearbeitet or mensch
+            inhalt = dataclasses.replace(alt, kunde_id=kunde_id, zeilen=neue_zeilen, gueltig_tage=gueltig_tage)
+            if inhalt == alt:
+                # Nichts geaendert: kein Eintrag, keine neue Version. Dass ein Mensch gespeichert
+                # hat, merkt sich der Entwurf trotzdem.
+                d.angebote[alt.id] = dataclasses.replace(alt, von_mensch_bearbeitet=gemerkt)
+                return d.angebote[alt.id]
+            a = dataclasses.replace(inhalt, version=alt.version + 1, von_mensch_bearbeitet=gemerkt)
             d.angebote[a.id] = a
             self._eintragen(d, jetzt, urheber, "angebot_geaendert", a.id,
                             euro(summe(alt.zeilen)), euro(summe(a.zeilen)))
             return a
 
-    def angebot_senden(self, org: str, angebot_id: str, urheber: Urheber, jetzt: datetime) -> Angebot:
+    def angebot_senden(self, org: str, angebot_id: str, version: int, urheber: Urheber,
+                       jetzt: datetime) -> Angebot:
+        """Schreibt den Entwurf in der `version` fest, die der Aufrufer gesehen hat. Ein schon
+        gesendetes Angebot kommt unveraendert zurueck, gleich welche `version`."""
         with self._schloss:
             d = self._daten(org)
             a = self._angebot_von(d, angebot_id)
@@ -353,6 +365,10 @@ class SpeicherImGedaechtnis:
                 return a
             if a.stand != "entwurf":
                 raise Gesperrt("Ein verworfenes Angebot lässt sich nicht senden.")
+            if not isinstance(version, int) or isinstance(version, bool):
+                raise Ungueltig("Version muss eine ganze Zahl sein.")
+            if version != a.version:
+                raise Gesperrt(_ENTWURF_GEAENDERT)
             liste = _liste_am(d.fassungen, jetzt.date()) or {}
             for z in a.zeilen:
                 pos = liste.get(z.schluessel)

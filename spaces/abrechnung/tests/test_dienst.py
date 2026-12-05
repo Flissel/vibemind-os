@@ -105,7 +105,7 @@ def test_agent_entwirft_zum_listenpreis_und_mensch_sendet():
                                               "zeilen": [{"schluessel": "beratung", "menge_hundertstel": 150}]})
     assert r.status_code == 201
     assert (r.json()["summe_cent"], r.json()["stand"], r.json()["nummer"]) == (18000, "entwurf", None)
-    g = c("mensch").post(f"/v1/angebote/{r.json()['id']}/senden")
+    g = c("mensch").post(f"/v1/angebote/{r.json()['id']}/senden", json={"version": r.json()["version"]})
     assert g.status_code == 200
     assert g.json()["nummer"] == "AN-2026-0004"   # 0001 bis 0003 tragen die Beispielangebote
 
@@ -126,7 +126,7 @@ SCHREIBEND = [
     ("POST", "/v1/pakete", {"name": "x", "zeilen": [{"schluessel": "beratung", "menge_hundertstel": 100}]}),
     ("POST", "/v1/kunden", {"rechnungsname": "x", "anschrift": "", "mail": "", "kontakt_ref": ""}),
     ("PUT", "/v1/kunden/{kunde}", {"rechnungsname": "x", "anschrift": "", "mail": ""}),
-    ("POST", "/v1/angebote/{entwurf}/senden", None),
+    ("POST", "/v1/angebote/{entwurf}/senden", {"version": 1}),
     ("POST", "/v1/angebote/{entwurf}/verwerfen", None),
     ("POST", "/v1/angebote/{gesendet}/entscheidung", {"stand": "angenommen"}),
     ("POST", "/v1/angebote", {"kunde_id": "{kunde}", "zeilen": _ABWEICHEND}),
@@ -191,7 +191,7 @@ def test_druck_ist_html_mit_strenger_csp():
 def test_fehlerbilder():                                                        # Review Focus 5 mit
     assert c("mensch").get("/v1/angebote/gibtsnicht").status_code == 404
     assert fremd().get(f"/v1/angebote/{entwurf_id()}").status_code == 404
-    assert fremd().post(f"/v1/angebote/{entwurf_id()}/senden").status_code == 404
+    assert fremd().post(f"/v1/angebote/{entwurf_id()}/senden", json={"version": 1}).status_code == 404
     assert fremd().get("/v1/angebote").json() == []
     assert fremd().get("/v1/kunden").json() == []
     assert c("mensch").post(f"/v1/angebote/{gesendet_id()}/verwerfen").status_code == 409
@@ -262,7 +262,7 @@ MIT_KENNUNG = [
     ("PUT", "/v1/kunden/{kunde}", {"rechnungsname": "x", "anschrift": "", "mail": ""}),
     ("PUT", "/v1/angebote/{entwurf}", {"kunde_id": "{kunde}", "zeilen": _ZEILE}),
     ("PUT", "/v1/angebote/{entwurf}", {"kunde_id": "{kunde}", "gueltig_tage": 14, "zeilen": _ZEILE}),
-    ("POST", "/v1/angebote/{entwurf}/senden", None),
+    ("POST", "/v1/angebote/{entwurf}/senden", {"version": 1}),
     ("POST", "/v1/angebote/{entwurf}/verwerfen", None),
     ("POST", "/v1/angebote/{gesendet}/entscheidung", {"stand": "angenommen"}),
     ("POST", "/v1/angebote/{gesendet}/entscheidung", {"stand": "abgelehnt", "grund": "zu teuer"}),
@@ -346,6 +346,112 @@ def test_verlauf_neuester_zuerst():
     v = c("mensch").get("/v1/verlauf").json()
     assert (v[0]["art"], v[0]["urheber"], v[0]["urheber_art"]) == ("angebot_angelegt", "Agent", "agent")
     assert set(v[0]) == {"zeit", "urheber", "urheber_art", "art", "bezug", "alt", "neu"}
+
+
+# --- Fix-Welle: Menschen-Entwurf und Version -------------------------------------------------
+
+_MENSCHEN_ENTWURF = "Diesen Entwurf hat ein Mensch bearbeitet. Ein Agent darf ihn nicht ändern."
+_VERSION_ALT = "Der Entwurf wurde inzwischen geändert. Bitte neu laden und prüfen."
+
+
+def menschen_entwurf(zeilen: list | None = None) -> str:
+    r = c("mensch").post("/v1/angebote", json={"kunde_id": kunde(), "zeilen": zeilen or [
+        {"schluessel": "beratung", "menge_hundertstel": 400, "einzelpreis_cent": 10000, "grund": "Erstkunde"}]})
+    assert r.status_code == 201 and r.json()["von_mensch_bearbeitet"] is True
+    return r.json()["id"]
+
+
+def anderer_kunde() -> str:
+    return next(k.id for k in speicher.kunden(ORG) if k.rechnungsname == "Muster & Söhne")
+
+
+@pytest.mark.parametrize("zeilen,rumpf", [
+    (None, {"kunde_id": "{kunde}", "zeilen": [{"schluessel": "beratung", "menge_hundertstel": 400}]}),
+    ([{"schluessel": "beratung", "menge_hundertstel": 100}],
+     {"kunde_id": "{anderer}", "zeilen": [{"schluessel": "einrichtung", "menge_hundertstel": 100000}]}),
+])
+def test_agent_aendert_keinen_entwurf_den_ein_mensch_gespeichert_hat(zeilen, rumpf):
+    a = menschen_entwurf(zeilen)
+    vorher = _stand()
+    rumpf = {**rumpf, "kunde_id": anderer_kunde() if rumpf["kunde_id"] == "{anderer}" else kunde()}
+    r = c("agent").put(f"/v1/angebote/{a}", json=rumpf)
+    assert (r.status_code, r.json()) == (403, {"fehler": _MENSCHEN_ENTWURF})
+    assert vorher == _stand()
+
+
+def test_agent_aendert_seinen_entwurf_bis_ein_mensch_ihn_speichert():
+    rumpf = {"kunde_id": kunde(), "zeilen": [{"schluessel": "beratung", "menge_hundertstel": 200}]}
+    a = c("agent").post("/v1/angebote", json=rumpf).json()
+    assert (a["von_mensch_bearbeitet"], a["version"]) == (False, 1)
+    assert c("agent").put(f"/v1/angebote/{a['id']}", json={**rumpf, "gueltig_tage": 14}).status_code == 200
+    m = c("mensch").put(f"/v1/angebote/{a['id']}", json=rumpf)
+    assert (m.status_code, m.json()["von_mensch_bearbeitet"]) == (200, True)
+    vorher = _stand()
+    assert c("agent").put(f"/v1/angebote/{a['id']}", json=rumpf).status_code == 403
+    assert vorher == _stand()
+
+
+def test_reihenfolge_beim_aendern_eines_entwurfs():
+    """401, 403 fuer den Weg, 404 fuer unbekannt oder fremd, 403 fuer den Menschen-Entwurf, dann der Rumpf."""
+    des_agenten = entwurf_id()
+    a = menschen_entwurf()
+    kaputt = {"content": b"kaputt", "headers": {"content-type": "application/json"}}
+    assert nicht_angemeldet().put(f"/v1/angebote/{a}", **kaputt).status_code == 401
+    assert c("agent").put("/v1/angebote/gibtsnicht", **kaputt).status_code == 404
+    assert fremd().put(f"/v1/angebote/{a}", **kaputt).status_code == 404
+    assert c("agent").put(f"/v1/angebote/{a}", **kaputt).json() == {"fehler": _MENSCHEN_ENTWURF}
+    assert c("agent").put(f"/v1/angebote/{des_agenten}", **kaputt).status_code == 422
+
+
+def test_angebot_traegt_version_und_menschenmerkmal():
+    for a in c("mensch").get("/v1/angebote").json():
+        assert isinstance(a["version"], int) and isinstance(a["von_mensch_bearbeitet"], bool)
+    e = c("mensch").get(f"/v1/angebote/{entwurf_id()}").json()
+    assert (e["version"], e["von_mensch_bearbeitet"]) == (1, False)
+
+
+def test_senden_mit_alter_version_ist_409_und_aendert_nichts():
+    a = menschen_entwurf([{"schluessel": "beratung", "menge_hundertstel": 100}])
+    zwei = c("mensch").put(f"/v1/angebote/{a}", json={"kunde_id": kunde(),
+                                                      "zeilen": [{"schluessel": "beratung", "menge_hundertstel": 200}]})
+    assert zwei.json()["version"] == 2
+    vorher = _stand()
+    r = c("mensch").post(f"/v1/angebote/{a}/senden", json={"version": 1})
+    assert (r.status_code, r.json()) == (409, {"fehler": _VERSION_ALT})
+    assert vorher == _stand()
+    g = c("mensch").post(f"/v1/angebote/{a}/senden", json={"version": 2})
+    assert (g.status_code, g.json()["stand"], g.json()["nummer"]) == (200, "gesendet", "AN-2026-0004")
+
+
+def test_zweimal_senden_ueber_die_schnittstelle_gibt_eine_nummer_und_einen_eintrag():   # Review Focus 3
+    erst = c("mensch").post(f"/v1/angebote/{entwurf_id()}/senden", json={"version": 1}).json()
+    n = len(c("mensch").get("/v1/verlauf").json())
+    nochmal = c("mensch").post(f"/v1/angebote/{erst['id']}/senden", json={"version": 1})
+    assert (nochmal.status_code, nochmal.json()) == (200, erst)
+    assert len(c("mensch").get("/v1/verlauf").json()) == n
+
+
+@pytest.mark.parametrize("rumpf", [{}, {"version": "1"}, {"version": 1.0}, {"version": True}, {"version": 1, "x": 1}])
+def test_senden_verlangt_die_version_als_ganze_zahl(rumpf):
+    vorher = _stand()
+    assert c("mensch").post(f"/v1/angebote/{entwurf_id()}/senden", json=rumpf).status_code == 422
+    assert vorher == _stand()
+
+
+def test_nach_neuer_preisliste_kommt_der_mensch_weiter():
+    """Entwurf zum Listenpreis, neue Fassung, Senden 422, Speichern ohne Preis nimmt den neuen, Senden 200."""
+    m = c("mensch")
+    zeilen = [{"schluessel": "beratung", "menge_hundertstel": 100}]
+    a = m.post("/v1/angebote", json={"kunde_id": kunde(), "zeilen": zeilen}).json()
+    neu = m.post("/v1/preisliste/fassungen", json={"gueltig_ab": T.date().isoformat(), "positionen": [
+        {"schluessel": "beratung", "name": "Beratung", "einheit": "stunde", "preis_cent": 14000, "text": ""}]})
+    assert neu.status_code == 201
+    s = m.post(f"/v1/angebote/{a['id']}/senden", json={"version": a["version"]})
+    assert (s.status_code, s.json()) == (422, {"fehler": "Die Preisliste hat sich geändert. Bitte den Entwurf neu speichern."})
+    p = m.put(f"/v1/angebote/{a['id']}", json={"kunde_id": kunde(), "zeilen": zeilen})
+    assert (p.status_code, p.json()["zeilen"][0]["einzelpreis_cent"], p.json()["abweichung"]) == (200, 14000, False)
+    g = m.post(f"/v1/angebote/{a['id']}/senden", json={"version": p.json()["version"]})
+    assert (g.status_code, g.json()["stand"]) == (200, "gesendet")
 
 
 def test_mensch_legt_fassung_kunde_und_paket_an():

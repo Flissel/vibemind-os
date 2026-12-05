@@ -30,12 +30,12 @@ def test_abnahme():
     angebot = angelegt.json()["id"]
 
     # (2) Als Agent senden ist verboten.
-    assert c.post(f"/v1/angebote/{angebot}/senden").status_code == 403
+    assert c.post(f"/v1/angebote/{angebot}/senden", json={"version": 1}).status_code == 403
 
     # (3) Als Mensch senden gibt die naechste Nummer.
     c.get("/sicht/mensch")
     assert c.get("/v1/ich").json()["art"] == "mensch"
-    gesendet = c.post(f"/v1/angebote/{angebot}/senden")
+    gesendet = c.post(f"/v1/angebote/{angebot}/senden", json={"version": angelegt.json()["version"]})
     assert gesendet.status_code == 200
     assert gesendet.json()["nummer"] == "AN-2026-0004"
 
