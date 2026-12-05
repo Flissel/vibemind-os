@@ -114,6 +114,48 @@ def test_liste_unbrauchbar(stub: _Stub, inhalt: str) -> None:
     assert str(_fehler(stub)) == "antwort_unbrauchbar"
 
 
+@pytest.mark.parametrize("inhalt", ['{"a":1,"b":{"c":2},}', '{"a":{"b":1},"c":', '[{"a":1}, ',
+                                    'Hier: [siehe] {"a": 1}', '[1] {"a": 1}'])
+def test_kaputtes_oder_fremdes_auf_oberster_ebene_unbrauchbar(stub: _Stub, inhalt: str) -> None:
+    # Ein inneres Objekt darf nie an die Stelle eines kaputten aeusseren treten.
+    stub.antwort(inhalt)
+    assert str(_fehler(stub)) == "antwort_unbrauchbar"
+
+
+def test_klammern_im_textwert(stub: _Stub) -> None:
+    stub.antwort('Bitte: {"t": "a } b {"} danke')
+    assert _anschluss(stub).json_fragen("s", [("user", "u")]) == {"t": "a } b {"}
+
+
+def test_zwei_objekte_in_einem_zaun_unbrauchbar(stub: _Stub) -> None:
+    stub.antwort('```json\n{"a": 1}\n{"b": 2}\n```')
+    assert str(_fehler(stub)) == "antwort_unbrauchbar"
+
+
+@pytest.mark.parametrize("koerper", [b'kein json GEHEIMTEXT', b'{"choices": "GEHEIMTEXT"}'])
+def test_unbrauchbar_ohne_ursache_und_kontext(stub: _Stub, koerper: bytes) -> None:
+    # Weder Ursache noch Kontext duerfen den Antworttext (etwa JSONDecodeError.doc) mittragen.
+    stub.koerper = koerper
+    fehler = _fehler(stub)
+    assert str(fehler) == "antwort_unbrauchbar"
+    assert fehler.__cause__ is None and fehler.__context__ is None
+
+
+def test_fehler_ohne_kontext_bei_http_und_inhalt(stub: _Stub) -> None:
+    stub.status, stub.koerper = 401, b"GEHEIMTEXT"
+    fehler = _fehler(stub)
+    assert fehler.__cause__ is None and fehler.__context__ is None
+    stub.antwort('{"a":1,} GEHEIMTEXT')
+    fehler = _fehler(stub)
+    assert fehler.__cause__ is None and fehler.__context__ is None
+
+
+@pytest.mark.parametrize("zeitgrenze", [0, -1])
+def test_zeitgrenze_mindestens_eine_sekunde(zeitgrenze: int) -> None:
+    with pytest.raises(ValueError):
+        AboAnschluss(url="http://127.0.0.1:8165/v1", schluessel=SCHLUESSEL, zeitgrenze_s=zeitgrenze)
+
+
 @pytest.mark.parametrize("koerper", [b"kein json", b'{"choices": []}', b'{"choices": [{"message": {"content": null}}]}',
                                      b"[1]"])
 def test_falsche_form_unbrauchbar(stub: _Stub, koerper: bytes) -> None:

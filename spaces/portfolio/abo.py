@@ -71,6 +71,8 @@ class AboAnschluss:
     def __post_init__(self) -> None:
         if not url_erlaubt(self.url):
             raise ValueError("Der Abo-Anschluss spricht nur mit http://127.0.0.1:<port>")
+        if self.zeitgrenze_s < 1:
+            raise ValueError("Die Zeitgrenze des Abo-Anschlusses ist mindestens 1 Sekunde")
 
     def json_fragen(self, system: str, nachrichten: Sequence[tuple[str, str]]) -> dict:
         """Fragt einmal und gibt das eine JSON-Objekt der Antwort zurueck.
@@ -118,41 +120,55 @@ def _grund_fuer_http(fehler: urllib.error.HTTPError) -> Grund:
 
 
 def _inhalt(roh: bytes) -> str:
-    """`choices[0].message.content` als Text, sonst `antwort_unbrauchbar`."""
+    """`choices[0].message.content` als Text, sonst `antwort_unbrauchbar`.
+
+    Der Fehler entsteht ausserhalb jedes except-Blocks: so traegt er weder Ursache noch Kontext
+    (ein JSONDecodeError haelt in `.doc` den ganzen Antworttext).
+    """
+    daten: object = None
     try:
         daten = json.loads(roh.decode("utf-8"))
-        inhalt = daten["choices"][0]["message"]["content"]
-    except (ValueError, KeyError, IndexError, TypeError):
-        raise AboFehler("antwort_unbrauchbar") from None
+    except ValueError:
+        pass
+    inhalt: object = None
+    if isinstance(daten, dict):
+        auswahl = daten.get("choices")
+        if isinstance(auswahl, list) and auswahl and isinstance(auswahl[0], dict):
+            nachricht = auswahl[0].get("message")
+            if isinstance(nachricht, dict):
+                inhalt = nachricht.get("content")
     if not isinstance(inhalt, str):
         raise AboFehler("antwort_unbrauchbar")
     return inhalt
 
 
+def _lesen(leser: json.JSONDecoder, text: str, stelle: int) -> tuple[object, int] | None:
+    try:
+        return leser.raw_decode(text, stelle)
+    except ValueError:
+        return None
+
+
 def json_objekt(inhalt: str) -> dict:
     """Das eine JSON-Objekt auf oberster Ebene im Inhalt, sonst `AboFehler("antwort_unbrauchbar")`.
 
-    Steht genau ein ```json-Zaun im Inhalt, zaehlt nur, was darin steht. Gesucht wird von jedem
-    `{` und `[` aus; was sich dort als JSON lesen laesst, wird uebersprungen, Objekte darin sind
-    also nicht auf oberster Ebene. Listen, Zahlen und Text zaehlen nicht als Objekt.
+    Steht genau ein ```json-Zaun im Inhalt, zaehlt nur, was darin steht. Jedes `{` oder `[` auf
+    oberster Ebene muss sich als ganzer JSON-Wert lesen lassen; der Wert wird dann am Stueck
+    uebersprungen, in ihn hinein wird nie gesucht. Ein kaputter Wert (abgeschnitten, Komma zu
+    viel) oder eine Liste auf oberster Ebene macht die Antwort unbrauchbar, ebenso kein oder mehr
+    als ein Objekt. So tritt nie ein inneres Objekt an die Stelle eines kaputten aeusseren.
     """
     zaeune = _ZAUN.findall(inhalt)
     text = zaeune[0] if len(zaeune) == 1 else inhalt
     leser = json.JSONDecoder()
     objekte: list[dict] = []
     stelle = 0
-    while True:
-        treffer = _KLAMMER_AUF.search(text, stelle)
-        if treffer is None:
-            break
-        try:
-            wert, ende = leser.raw_decode(text, treffer.start())
-        except ValueError:
-            stelle = treffer.start() + 1
-            continue
-        if isinstance(wert, dict):
-            objekte.append(wert)
-        stelle = ende
+    while (treffer := _KLAMMER_AUF.search(text, stelle)) is not None:
+        gelesen = _lesen(leser, text, treffer.start())
+        if gelesen is None or not isinstance(gelesen[0], dict):
+            raise AboFehler("antwort_unbrauchbar")
+        objekte.append(gelesen[0])
+        stelle = gelesen[1]
     if len(objekte) != 1:
         raise AboFehler("antwort_unbrauchbar")
     return objekte[0]
