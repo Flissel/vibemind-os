@@ -9,16 +9,17 @@ wird nirgends abgelegt, er wird aus den Arbeitspaketen gerechnet (fortschritt.py
 Empfehlung einer Bewertung rechnet der Speicher selbst aus den Punkten (bewertung.py); kein
 Aufruf nimmt sie von aussen an.
 
-Der Verlauf wird nur angehaengt: Jeder schreibende Aufruf ausser `kapazitaet_setzen` und
-`pruefauftrag_anlegen` haengt selbst genau einen Eintrag an, kein Aufruf aendert oder loescht
-einen. Projekte, Anteile, Arbeitspakete, Belege und Entscheidungen lassen sich in dieser Stufe
+Der Verlauf wird nur angehaengt: Jeder schreibende Aufruf ausser `kapazitaet_setzen`,
+`pruefauftrag_anlegen` und `lauf_buchen` haengt selbst genau einen Eintrag an, kein Aufruf
+aendert oder loescht einen. Projekte, Anteile, Arbeitspakete, Belege und Entscheidungen lassen sich in dieser Stufe
 nicht loeschen. Ein Aufruf, der nichts aendert (derselbe Stand, derselbe Aufwand, dieselben
 Angaben oder ein zweiter Haken noch einmal), haengt nichts an und laesst den ersten Eintrag stehen.
 Die Aufrufe nur zum Befuellen (Beispielfirma, bestehende Projekte) haengen nichts an, ausser
 `beleg_einspielen`; keiner davon ist ueber einen Weg des Dienstes erreichbar.
 
 Die Regeln, die auch bei gleichzeitigen Aufrufen halten muessen (ein Pruefauftrag zur Zeit,
-eine Entscheidung je Vorhaben, fortlaufende Kurzzeichen), stehen hier unter dem Schloss.
+eine Entscheidung je Vorhaben, fortlaufende Kurzzeichen, die Tagesgrenze je Lauf), stehen hier
+unter dem Schloss.
 """
 from __future__ import annotations
 
@@ -49,6 +50,7 @@ from spaces.portfolio.eingang import (
     beleg_pruefen,
     fehlende_angaben,
 )
+from spaces.portfolio.lauf import GRENZE, LAEUFE, Lauf, LaufErschoepft, tag_utc
 from spaces.portfolio.modell import (
     Abteilung,
     Anlass,
@@ -174,6 +176,8 @@ class Speicher(Protocol):
                             urheber_id: str, jetzt: datetime) -> Vorziehen: ...
     def kapazitaet_setzen(self, org: str, abteilung_id: str, monat: str, tage: int,
                           urheber_id: str, jetzt: datetime) -> Kapazitaet: ...
+    def lauf_buchen(self, org: str, lauf: Lauf, jetzt: datetime) -> None: ...
+    def lauf_stand(self, org: str, lauf: Lauf, jetzt: datetime) -> int: ...
 
 
 @dataclass
@@ -260,11 +264,20 @@ def _aktives_vorziehen(b: _Bestand, projekt_id: str) -> Vorziehen | None:
     return next((x for x in b.vorziehen.values() if x.projekt_id == projekt_id and x.entfernt_am is None), None)
 
 
+def _lauf_schluessel(org: str, lauf: object, jetzt: datetime) -> tuple[str, str, date]:
+    if not isinstance(lauf, str) or lauf not in LAEUFE:
+        raise Ungueltig(f"Lauf muss einer von {', '.join(LAEUFE)} sein")
+    return (org, lauf, tag_utc(jetzt))
+
+
 class SpeicherImGedaechtnis:
     """`Speicher` im Arbeitsspeicher. Ein Schloss haelt jeden Aufruf fuer sich."""
 
     def __init__(self) -> None:
         self._orgs: dict[str, _Bestand] = {}
+        # Gebuchte Laeufe je (Organisation, Lauf, Tag in UTC); nur die Zahl. Liegt neben den
+        # Bestaenden, damit Buchen keine Organisation anlegt und keine Buchung verloren geht.
+        self._laeufe: dict[tuple[str, str, date], int] = {}
         self._schloss = threading.Lock()
 
     def _bestand(self, org: str) -> _Bestand:
@@ -725,6 +738,20 @@ class SpeicherImGedaechtnis:
                                     gesetzt_von_id=urheber_id, gesetzt_am=jetzt)
             b.kapazitaeten[(abteilung_id, monat)] = kapazitaet
             return kapazitaet
+
+    # --- Tagesgrenzen je Lauf, ohne Verlauf (lauf.py) -------------------------------------
+    def lauf_buchen(self, org: str, lauf: Lauf, jetzt: datetime) -> None:
+        """Zaehlt einen Aufruf; `LaufErschoepft`, wenn der Tag (UTC) schon voll ist, dann zaehlt er nicht."""
+        with self._schloss:
+            schluessel = _lauf_schluessel(org, lauf, jetzt)
+            stand = self._laeufe.get(schluessel, 0)
+            if stand >= GRENZE[lauf]:
+                raise LaufErschoepft(lauf)
+            self._laeufe[schluessel] = stand + 1
+
+    def lauf_stand(self, org: str, lauf: Lauf, jetzt: datetime) -> int:
+        with self._schloss:
+            return self._laeufe.get(_lauf_schluessel(org, lauf, jetzt), 0)
 
     # --- Nur zum Befuellen, ohne Verlauf --------------------------------------------------
     def abteilung_anlegen(self, org: str, name: str) -> Abteilung:

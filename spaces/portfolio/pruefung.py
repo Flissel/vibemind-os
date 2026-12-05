@@ -17,6 +17,7 @@ from typing import Protocol
 
 from spaces.portfolio.bewertung import Bewertung, SichtUrteil, urteil_bereinigen
 from spaces.portfolio.kapazitaet import Last, monat_von, projekt_last
+from spaces.portfolio.lauf import LaufErschoepft
 from spaces.portfolio.modell import Anlass, Art, Pruefauftrag
 from spaces.portfolio.rang import kapazitaet_punkte, zeitraum_punkte
 from spaces.portfolio.raster import RASTER, RASTER_VERSION
@@ -26,6 +27,7 @@ PRUEFER_GRUENDE = ("nicht_erreichbar", "budget", "antwort_unbrauchbar")
 _UNBRAUCHBAR = "antwort_unbrauchbar"
 _LAUFEND = ("angenommen", "laeuft")  # Projekte, deren Last schon gegen die Kapazitaet zaehlt
 _ZIEL_GENANNT = 5
+_VORFUEHRUNG = "vorfuehrung"  # Kennung des BeispielPruefers: feste Regel, kein Modell, bucht keinen Lauf
 
 
 @dataclass(frozen=True)
@@ -154,13 +156,22 @@ def ausfuehren(speicher: Speicher, pruefer: Pruefer, org: str, auftrag: Pruefauf
     """Bewertet einen schon angelegten, offenen Pruefauftrag und speichert die Bewertung.
 
     Scheitert der Pruefer oder ist seine Antwort unbrauchbar, wird der Auftrag gescheitert gesetzt
-    und `PruefungGescheitert` geworfen; es bleibt keine Bewertung. Haben sich die Angaben waehrend
-    des Laufs geaendert oder wurde das Vorhaben inzwischen entschieden, wirft der Speicher `Veraltet`.
+    und `PruefungGescheitert` geworfen; es bleibt keine Bewertung. Ein Pruefer ausser dem der
+    Vorfuehrung bucht vorher einen Lauf `pruefen` (lauf.py); ist die Tagesgrenze der Organisation
+    erreicht, scheitert der Auftrag mit `budget`, ohne dass der Pruefer gefragt wird. Haben sich die
+    Angaben waehrend des Laufs geaendert oder wurde das Vorhaben inzwischen entschieden, wirft der
+    Speicher `Veraltet`.
     """
     unterlage = unterlage_bauen(speicher, org, auftrag.projekt_id, uhr().date())
     # Vor dem Pruefer festgehalten, damit nichts, was er mit der Unterlage anstellt, hierher zurueckwirkt.
     gerechnet = dict(unterlage.gerechnet)
     belege_aktiv = {beleg[0]: beleg[1] for beleg in unterlage.belege}  # Kurzzeichen -> Sicht
+    if pruefer.kennung != _VORFUEHRUNG:
+        # Gebucht wird vor dem Fragen: auch ein Lauf, der danach scheitert, hat das Modell gefragt.
+        try:
+            speicher.lauf_buchen(org, "pruefen", uhr())
+        except LaufErschoepft as fehler:
+            raise _gescheitert(speicher, org, auftrag, "budget", uhr()) from fehler
     try:
         antwort = pruefer.bewerten(unterlage)
     except PrueferFehler as fehler:
