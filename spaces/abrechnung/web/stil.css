@@ -19,6 +19,7 @@ a { color: var(--akzent); }
 header.kopf { align-items: flex-end; border-bottom: 1px solid var(--rand); display: flex; flex-wrap: wrap;
   gap: 8px 24px; justify-content: space-between; margin-bottom: 16px; padding-bottom: 12px; }
 header.kopf p { margin: 2px 0 0; }
+header.kopf a.knopf { margin-left: auto; }
 a.zurueck { display: inline-block; font-size: 13px; margin-bottom: 4px; text-decoration: none; }
 nav.sicht { align-items: center; border: 1px dashed var(--rand); border-radius: 8px; display: flex; gap: 4px;
   padding: 4px 6px 4px 10px; }
@@ -60,6 +61,8 @@ ul.liste li:last-child { border-bottom: 0; }
 .marke.angenommen, .marke.bezahlt { color: var(--gut); }
 .marke.abgelehnt, .marke.abgelaufen { color: var(--warn); }
 .marke.verworfen { color: var(--text-leise); text-decoration: line-through; }
+.marke.zurueckgezogen { color: var(--warn); text-decoration: line-through; }
+.marke.ausgeblendet { color: var(--text-leise); }
 .marke.angeboten { color: var(--akzent); }
 .marke.annahme { color: var(--text-leise); }
 .marke.abweichung { color: var(--hinweis); }

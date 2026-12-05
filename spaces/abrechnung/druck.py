@@ -2,7 +2,7 @@
 
 Das Blatt ist fuer den Kunden. Es laedt nichts von aussen, und jeder Wert kommt nur ueber
 `_text` hinein, also als Text, nie als HTML; kein Wert steht in einem Attribut, im Stil oder
-in einer Adresse. Grund einer Abweichung, Listenpreis und Absagegrund stehen nicht drauf.
+in einer Adresse. Grund einer Abweichung, Listenpreis, Absage- und Rueckzugsgrund stehen nicht drauf.
 """
 from __future__ import annotations
 
@@ -58,6 +58,10 @@ h1 { margin: 0; font-size: 20pt; font-weight: 600; letter-spacing: 0.01em; }
 .posten .leistung .name { font-weight: 600; }
 .posten .leistung .text { font-size: 9pt; color: #4a4a46; margin-top: 0.5mm; }
 .posten tfoot td { border-bottom: none; border-top: 0.75pt solid #1d1d1b; font-weight: 600; font-size: 11pt; }
+.rueckzug {
+  margin: 0 0 8mm; padding: 2.5mm 4mm; font-weight: 600; color: #8a1c14;
+  border: 0.75pt solid #c4554c; border-radius: 2mm;
+}
 .hinweis { margin-top: 8mm; font-size: 9.5pt; color: #4a4a46; }
 .fuss {
   margin-top: 14mm; padding-top: 2mm; border-top: 0.5pt solid #d6d6d0;
@@ -97,9 +101,16 @@ def _datum(tag: date) -> str:
     return f"{tag.day:02d}.{tag.month:02d}.{tag.year:04d}"
 
 
+def _menge(z: Zeile) -> str:
+    """Einmalig mit Menge 1 heisst nur „einmalig“, mit anderer Menge „2 ×“; sonst Menge und Einheit."""
+    if z.einheit == "einmalig":
+        return "einmalig" if z.menge_hundertstel == 100 else f"{menge_text(z.menge_hundertstel)} ×"
+    return f"{menge_text(z.menge_hundertstel)} {_EINHEIT[z.einheit]}"
+
+
 def _posten(nr: int, z: Zeile) -> str:
     text = f'<div class="text">{_mehrzeilig(z.text)}</div>' if z.text.strip() else ""
-    menge = f"{menge_text(z.menge_hundertstel)} {_EINHEIT[z.einheit]}"
+    menge = _menge(z)
     betrag = zeilenbetrag(z.menge_hundertstel, z.einzelpreis_cent)
     return (
         "<tr>"
@@ -141,6 +152,10 @@ def angebot_html(a: Angebot, aussteller: Aussteller, kunde_name: str, kunde_ansc
     mail = f'<div class="mail">{_text(aussteller.mail)}</div>' if aussteller.mail.strip() else ""
     angaben_html = "".join(f"<tr><th>{_text(k)}</th><td>{_text(v)}</td></tr>" for k, v in angaben)
     posten = "".join(_posten(nr, z) for nr, z in enumerate(a.zeilen, start=1))
+    rueckzug = ""
+    if a.stand == "zurueckgezogen" and a.zurueckgezogen_am is not None:
+        satz = f"Zurückgezogen am {_datum(geschaeftstag(a.zurueckgezogen_am))}. Dieses Angebot gilt nicht mehr."
+        rueckzug = f'<p class="rueckzug">{_text(satz)}</p>\n'
 
     return f"""<!DOCTYPE html>
 <html lang="de">
@@ -152,7 +167,7 @@ def angebot_html(a: Angebot, aussteller: Aussteller, kunde_name: str, kunde_ansc
 </head>
 <body>
 <main class="blatt">
-<header class="kopf">
+{rueckzug}<header class="kopf">
 <div class="anschrift">
 <div class="absender">{absender}</div>
 <div class="empfaenger"><div class="name">{_text(name)}</div><div>{_mehrzeilig(anschrift)}</div></div>

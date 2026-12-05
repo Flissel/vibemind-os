@@ -6,7 +6,7 @@
   const $ = (id) => document.getElementById(id);
 
   const STAND = { entwurf: "Entwurf", gesendet: "Gesendet", angenommen: "Angenommen", abgelehnt: "Abgelehnt",
-    verworfen: "Verworfen", abgelaufen: "Abgelaufen" };
+    verworfen: "Verworfen", abgelaufen: "Abgelaufen", zurueckgezogen: "Zurückgezogen" };
   const EINHEIT = { stunde: "Std.", einmalig: "einmalig", monat: "Monat(e)" };
   const JE = { stunde: "je Stunde", einmalig: "einmalig", monat: "je Monat" };
   const ART = { mensch: "Mensch", agent: "Agent" };
@@ -218,6 +218,7 @@
       const summe = paket.zeilen.reduce((s, z) => s + zeilenbetrag(z.menge_hundertstel, preise[z.schluessel] || 0), 0);
       return el("li", {},
         el("span", { className: "name", textContent: paket.name }),
+        paket.ausgeblendet ? marke("ausgeblendet", "ausgeblendet") : null,
         el("span", { textContent: teile.join(", ") }),
         bekannt ? el("span", { className: "klein", textContent: "zum Listenpreis " + euro(summe) }) : null);
     });
@@ -249,10 +250,27 @@
       case "angebot_geaendert": return "hat einen Entwurf geändert (" + e.alt + " → " + e.neu + ")";
       case "angebot_uebernommen": return "hat einen Entwurf des Agenten übernommen (" + e.neu + ")";
       case "angebot_gesendet": return "hat " + e.neu + " festgeschrieben";
-      case "angebot_entschieden": return e.neu === "angenommen"
-        ? "hat " + angebot + " als angenommen festgehalten"
-        : "hat " + angebot + " als abgelehnt festgehalten (" + e.neu.replace(/^abgelehnt: /, "Grund: ") + ")";
+      case "angebot_entschieden": {
+        // "angenommen", "angenommen nach Ablauf (gültig bis 25.11.2026)" oder "abgelehnt: <Grund>"
+        if (e.neu === "angenommen") return "hat " + angebot + " als angenommen festgehalten";
+        const nachAblauf = /^angenommen nach Ablauf \((.*)\)$/.exec(e.neu);
+        if (nachAblauf) return "hat " + angebot + " nach Ablauf als angenommen festgehalten (" + nachAblauf[1] + ")";
+        return "hat " + angebot + " als abgelehnt festgehalten (" + e.neu.replace(/^abgelehnt: /, "Grund: ") + ")";
+      }
       case "angebot_verworfen": return "hat einen Entwurf verworfen";
+      case "angebot_zurueckgezogen":
+        return "hat " + angebot + " zurückgezogen (" + e.neu.replace(/^zurückgezogen: /, "Grund: ") + ")";
+      case "angebot_berichtigt": {
+        // `alt` ist der Stand davor, `neu` "<Stand>: <Grund>"; der Stand selbst enthaelt kein ": ".
+        const teil = e.neu.indexOf(": ");
+        const ziel = teil < 0 ? e.neu : e.neu.slice(0, teil);
+        const grund = teil < 0 ? "" : " (Grund: " + e.neu.slice(teil + 2) + ")";
+        return "hat die Entscheidung zu " + angebot + " berichtigt: " + e.alt + " → "
+          + (ziel === "gesendet" ? "Entscheidung aufgehoben" : ziel) + grund;
+      }
+      case "fassung_ersetzt":
+        return "hat die kommende Fassung ab " + datum(e.alt) + " durch eine ab " + datum(e.neu) + " ersetzt";
+      case "paket_ausgeblendet": return "hat das Paket „" + e.neu + "“ ausgeblendet";
       default: return e.art;
     }
   }

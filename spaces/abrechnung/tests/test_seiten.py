@@ -2,10 +2,14 @@
 der Vorschau mit und ohne Datenbank (mit: Art `pg`, braucht ABRECHNUNG_TEST_DSN, tests/pg.py)."""
 from __future__ import annotations
 
+import json
 import logging
 import re
-from datetime import datetime, timezone
+from collections.abc import Callable, Iterator
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
+from typing import Any
+from urllib.parse import urlsplit
 
 import pytest
 import uvicorn
@@ -16,10 +20,12 @@ from psycopg.conninfo import conninfo_to_dict
 from psycopg_pool import ConnectionPool
 
 from spaces.abrechnung import dienst
-from spaces.abrechnung.beispiel import beispiel
+from spaces.abrechnung.beispiel import POSITIONEN, beispiel
 from spaces.abrechnung.dienst import Angemeldet, NichtAngemeldet, app_bauen
 from spaces.abrechnung.modell import Urheber
+from spaces.abrechnung.speicher import Gesperrt, berichtigtes_angebot
 from spaces.abrechnung.tests import vorschau
+from spaces.abrechnung.tests.hilfen import A, z
 from spaces.abrechnung.tests.pg import datenbank, vorlage  # noqa: F401  (Fixtures)
 from spaces.abrechnung.tests.vorschau import vorschau_app
 
@@ -140,7 +146,7 @@ def test_jeder_gerufene_weg_steht_genau_so_in_der_app():
     woertlich = set(re.findall(r'"(/(?:v1|sicht)[a-z/]*)"', skript))
     assert woertlich and not woertlich - ohne_kennung, woertlich - ohne_kennung
     endungen = set(re.findall(r'angebotsweg\("([a-z/]*)"\)', skript))
-    assert {"/senden", "/druck", "/verwerfen", "/entscheidung"} <= endungen
+    assert {"/senden", "/druck", "/verwerfen", "/entscheidung", "/zurueckziehen", "/berichtigen"} <= endungen
     assert {"/v1/angebote/{angebot_id}" + e for e in endungen | {""}} <= pfade
 
 
@@ -206,9 +212,10 @@ def test_seiten_nennen_verlauf_und_saetze_der_fix_welle():
                  "verworfen und lässt sich nicht mehr ändern", "Angelegt von"):
         assert satz in angebot
     assert "setzt abweichende Preise" not in angebot and "gelten diese Zeilen wieder zum Listenpreis" not in angebot
-    # Senden, Verwerfen und Entscheiden (eine Rueckfrage fuer Annehmen wie Ablehnen) fragen nach.
-    assert angebot.count("window.confirm(") == 3
-    assert "Diese Entscheidung lässt sich danach nicht mehr ändern." in angebot
+    # Senden, Verwerfen, Entscheiden (eine Rueckfrage fuer Annehmen wie Ablehnen), Zurueckziehen und
+    # Berichtigen fragen nach; dazu die Rueckfrage zum Ablauf, wenn erst der Dienst ihn meldet.
+    assert angebot.count("window.confirm(") == 6
+    assert "Diese Entscheidung lässt sich danach nicht mehr ändern." not in angebot      # Berichtigen geht
 
 
 def test_zeitpunkte_in_deutscher_zeit_reine_tage_ohne_zeitzone():
@@ -237,8 +244,10 @@ def test_seite_schickt_die_gesehenen_versionen_und_laedt_bei_409_neu():
     assert re.search(r'ruf\("PUT", angebotsweg\(\), \{ \.\.\.rumpf, version: angebot\.version \}\)', angebot)
     assert re.search(r'ruf\("POST", angebotsweg\("/senden"\), \{ version: angebot\.version,\s+'
                      r'kunde_version: kunde\.version \}\)', angebot)
-    # Bei 409 laedt die Seite neu, und zwar beim Speichern wie beim Senden.
-    assert angebot.count("fehler.status === 409") == 2 and angebot.count("await neuLaden()") == 2
+    # Bei 409 laedt die Seite neu, und zwar beim Speichern wie beim Senden. (Die dritte 409 ist die
+    # Sperre nach Ablauf beim Annehmen; auf sie folgt die Rueckfrage, kein Neuladen.)
+    assert angebot.count("fehler.status === 409 && !(await neuLaden())") == 2
+    assert angebot.count("await neuLaden()") == 2
     # „Angelegt von“ kommt aus dem Angebot, nicht aus dem Verlauf.
     assert "angebot.angelegt_von" in angebot and "/v1/verlauf" not in angebot
 
@@ -522,3 +531,334 @@ def test_vorschau_ohne_verbindung_bricht_ab_schweigt_und_schliesst_den_pool(tmp_
     assert not [s for s in caplog.records if s.name.startswith("psycopg")]
     assert len(pools.pools) == 1 and pools.pools[0].closed
     assert logging.getLogger("psycopg.pool").propagate is True       # danach wie vorher
+
+
+# --- Zurueckziehen, Berichtigen, Annehmen nach Ablauf, Pakete (Plan-Entscheidungen 1 bis 3) -----
+
+def test_angebotsseite_bietet_ausgeblendete_pakete_nicht_an():
+    """Die Seite schickt beim Anlegen die Zeilen, nicht `paket_id`; die 409 des Dienstes fuer ein
+    ausgeblendetes Paket greift dort also nicht. Darum steht es gar nicht erst zur Wahl."""
+    angebot = (WEB / "angebot.js").read_text(encoding="utf-8")
+    assert "pakete = preisliste.pakete.filter((p) => !p.ausgeblendet);" in angebot
+
+
+def test_ablauf_satz_des_dienstes_passt_zur_seite():
+    """Meldet erst der Dienst den Ablauf (Berichtigen nach angenommen), liest die Seite das Datum aus
+    seinem Satz. Der Satz kommt aus speicher.py; aendert er sich, faellt das hier auf."""
+    a = A("abgelehnt", z("beratung", 100, 12000), grund="zu teuer", bis=date(2026, 11, 25))
+    with pytest.raises(Gesperrt) as fehler:
+        berichtigtes_angebot(a, "angenommen", "doch zugesagt", T)
+    angebot = (WEB / "angebot.js").read_text(encoding="utf-8")
+    muster = re.search(r"const ABGELAUFEN_SEIT = /(.+)/;", angebot)
+    assert muster
+    treffer = re.match(muster.group(1), str(fehler.value))
+    assert treffer and treffer.group(1) == "26.11.2026"
+
+
+BASIS = "http://abrechnung.test"
+
+
+class _Tab:
+    """Ein Tab im echten Browser gegen eine frische Vorschau. Jede Anfrage geht ueber `page.route` an
+    die App (kein Port); was nicht GET ist, steht mit Rumpf und Status in `anfragen`. Rueckfragen
+    (`window.confirm`) beantwortet der Tab der Reihe nach aus `antworten` (ohne Antwort: Abbrechen)
+    und merkt sich ihren Text in `dialoge`. `mensch` schreibt am Browser vorbei vor."""
+
+    def __init__(self, browser: Any, sicht: str) -> None:
+        app = vorschau_app(T)
+        self.mensch = TestClient(app)
+        self._client = TestClient(app, cookies={"sicht": sicht})
+        self.anfragen: list[tuple[str, str, object, int]] = []
+        self.dialoge: list[str] = []
+        self.antworten: list[bool] = []
+        self.fehler: list[str] = []
+        self.page = browser.new_page()
+        self.page.route(BASIS + "/**", self._weiter)
+        self.page.on("dialog", self._dialog)
+        self.page.on("pageerror", lambda e: self.fehler.append(str(e)))
+        self.page.on("console", self._konsole)
+
+    def _weiter(self, route: Any) -> None:
+        r = route.request
+        teil = urlsplit(r.url)
+        rumpf = r.post_data_buffer
+        kopf = {k: v for k, v in r.headers.items() if k.lower() in ("accept", "content-type")}
+        antwort = self._client.request(r.method, teil.path + ("?" + teil.query if teil.query else ""),
+                                       content=rumpf, headers=kopf, follow_redirects=False)
+        if r.method != "GET":
+            self.anfragen.append((r.method, teil.path, json.loads(rumpf) if rumpf else None, antwort.status_code))
+        route.fulfill(status=antwort.status_code, headers=dict(antwort.headers), body=antwort.content)
+
+    def _dialog(self, dialog: Any) -> None:
+        self.dialoge.append(dialog.message)
+        if self.antworten and self.antworten.pop(0):
+            dialog.accept()
+        else:
+            dialog.dismiss()
+
+    def _konsole(self, nachricht: Any) -> None:
+        # Eine 4xx-Antwort meldet Chromium als „Failed to load resource“; das ist gewollt.
+        if nachricht.type == "error" and "Failed to load resource" not in nachricht.text:
+            self.fehler.append(nachricht.text)
+
+    def ids(self) -> dict[str, str]:
+        return {a["nummer"]: a["id"] for a in self.mensch.get("/v1/angebote").json() if a["nummer"]}
+
+    def oeffnen(self, pfad: str) -> None:
+        self.page.goto(BASIS + pfad)
+        self.page.wait_for_selector("#inhalt:not([hidden]), #meldung:not([hidden])")
+
+    def angebot(self, nummer: str) -> None:
+        self.oeffnen("/angebot?id=" + self.ids()[nummer])
+
+    def knopf(self, name: str) -> Any:
+        return self.page.get_by_role("button", name=name, exact=True)
+
+    def stand(self) -> str:
+        return self.page.inner_text("#stand").strip()
+
+    def warten_auf_meldung(self, text: str) -> None:
+        # Ueber einen Selektor, nicht `wait_for_function`: Das liefe ueber eval, und das sperrt die CSP.
+        self.page.locator("#meldung").filter(has_text=text).wait_for()
+
+    def warten_bis(self, bedingung: Callable[[], bool]) -> None:
+        """Rueckfragen kommen erst nach einer Antwort des Dienstes; so lange laeuft die Seite weiter."""
+        for _ in range(100):
+            if bedingung():
+                return
+            self.page.wait_for_timeout(50)
+        raise AssertionError("Die Seite kam nicht dorthin.")
+
+
+@pytest.fixture(scope="module")
+def browser() -> Iterator[Any]:
+    sync_api = pytest.importorskip("playwright.sync_api")
+    with sync_api.sync_playwright() as p:
+        try:
+            b = p.chromium.launch()
+        except sync_api.Error as fehler:                 # Chromium fehlt: `playwright install chromium`
+            pytest.skip(f"Kein Chromium für Playwright: {type(fehler).__name__}")
+        yield b
+        b.close()
+
+
+def _tab(browser: Any, sicht: str) -> Iterator[_Tab]:
+    t = _Tab(browser, sicht)
+    yield t
+    t.page.close()
+    assert not t.fehler, t.fehler                       # auch kein Verstoss gegen die CSP
+
+
+@pytest.fixture
+def tab(browser: Any) -> Iterator[_Tab]:
+    yield from _tab(browser, "mensch")
+
+
+@pytest.fixture
+def agent_tab(browser: Any) -> Iterator[_Tab]:
+    yield from _tab(browser, "agent")
+
+
+def _tag(iso: str, tage: int = 0) -> str:
+    """Ein reiner Tag, um `tage` verschoben, in deutscher Schreibweise."""
+    tag = date.fromisoformat(iso) + timedelta(days=tage)
+    return f"{tag.day:02d}.{tag.month:02d}.{tag.year:04d}"
+
+
+def _ablauf_frage(gueltig_bis: str) -> str:
+    return f"Dieses Angebot ist seit dem {_tag(gueltig_bis, 1)} abgelaufen. Trotzdem als angenommen eintragen?"
+
+
+def test_browser_gesendetes_zurueckziehen_fragt_nach_dem_grund(tab):
+    """AN-2026-0001 ist angenommen; berichtigt nach gesendet ist es ein offenes, gueltiges Angebot."""
+    nr = "AN-2026-0001"
+    kennung = tab.ids()[nr]
+    tab.mensch.post(f"/v1/angebote/{kennung}/berichtigen", json={"stand": "gesendet", "grund": "Versehen"})
+    tab.angebot(nr)
+    assert tab.stand() == "Gesendet"
+    assert tab.knopf("Zurückziehen").is_visible() and tab.knopf("Berichtigen").count() == 0
+
+    tab.knopf("Zurückziehen").click()                    # ohne Grund: Meldung, keine Rueckfrage
+    tab.warten_auf_meldung("Bitte den Grund des Rückzugs angeben.")
+    assert tab.dialoge == [] and tab.anfragen == []
+
+    tab.page.get_by_label("Grund des Rückzugs").fill("Kunde hat per Mail abgesagt")
+    tab.knopf("Zurückziehen").click()                    # Abbrechen schickt nichts
+    assert len(tab.dialoge) == 1 and nr in tab.dialoge[0] and tab.anfragen == []
+
+    tab.antworten = [True]
+    tab.knopf("Zurückziehen").click()
+    tab.warten_auf_meldung("Zurückgezogen.")
+    assert tab.anfragen == [("POST", f"/v1/angebote/{kennung}/zurueckziehen",
+                             {"grund": "Kunde hat per Mail abgesagt"}, 200)]
+    assert tab.stand() == "Zurückgezogen"
+    angaben = tab.page.inner_text("#angaben")
+    assert "Grund des Rückzugs" in angaben and "Kunde hat per Mail abgesagt" in angaben
+    assert "Zurückgezogen am" in angaben and "05.12.2026" in angaben
+    for name in ("Zurückziehen", "Angenommen", "Abgelehnt", "Berichtigen"):
+        assert tab.knopf(name).count() == 0, name
+
+
+def test_browser_abgelaufenes_annehmen_nur_nach_ja(tab):
+    nr = "AN-2026-0002"
+    kennung = tab.ids()[nr]
+    frage = _ablauf_frage(tab.mensch.get(f"/v1/angebote/{kennung}").json()["gueltig_bis"])
+    tab.angebot(nr)
+    assert tab.stand() == "Abgelaufen"
+    assert tab.knopf("Zurückziehen").is_visible()        # auch abgelaufen laesst es sich zurueckziehen
+
+    tab.knopf("Angenommen").click()                      # Abbrechen schickt nichts
+    assert tab.dialoge == [frage] and tab.anfragen == []
+    assert tab.stand() == "Abgelaufen"
+
+    tab.antworten = [True]
+    tab.knopf("Angenommen").click()
+    tab.warten_auf_meldung("Als angenommen festgehalten")
+    assert tab.dialoge == [frage, frage]                 # genau eine Rueckfrage je Klick
+    assert tab.anfragen == [("POST", f"/v1/angebote/{kennung}/entscheidung",
+                             {"stand": "angenommen", "grund": "", "ablauf_bestaetigt": True}, 200)]
+    assert tab.stand() == "Angenommen"
+    eintrag = tab.mensch.get("/v1/verlauf").json()[0]
+    assert eintrag["art"] == "angebot_entschieden" and eintrag["neu"].startswith("angenommen nach Ablauf")
+
+
+def test_browser_entschiedenes_berichtigen_mit_wahl_und_grund(tab):
+    nr = "AN-2026-0003"                                  # abgelehnt, noch gueltig
+    kennung = tab.ids()[nr]
+    tab.angebot(nr)
+    assert tab.stand() == "Abgelehnt"
+    assert tab.knopf("Berichtigen").is_visible() and tab.knopf("Zurückziehen").count() == 0
+    wahl = tab.page.get_by_label("Neuer Stand")
+    assert wahl.locator("option").all_inner_texts() == ["Angenommen", "Gesendet (Entscheidung aufheben)"]
+
+    tab.knopf("Berichtigen").click()                     # ohne Grund: Meldung, nichts geschickt
+    tab.warten_auf_meldung("Bitte den Grund der Berichtigung angeben.")
+    assert tab.dialoge == [] and tab.anfragen == []
+
+    wahl.select_option("angenommen")
+    tab.page.get_by_label("Grund der Berichtigung").fill("Kunde hat doch zugesagt")
+    tab.knopf("Berichtigen").click()                     # Abbrechen schickt nichts
+    assert len(tab.dialoge) == 1 and "„Abgelehnt“" in tab.dialoge[0] and "„Angenommen“" in tab.dialoge[0]
+    assert tab.anfragen == []
+
+    tab.antworten = [True]
+    tab.knopf("Berichtigen").click()
+    tab.warten_auf_meldung("Berichtigt")
+    assert tab.anfragen == [("POST", f"/v1/angebote/{kennung}/berichtigen",
+                             {"stand": "angenommen", "grund": "Kunde hat doch zugesagt",
+                              "ablauf_bestaetigt": False}, 200)]
+    assert tab.stand() == "Angenommen"
+    angaben = tab.page.inner_text("#angaben")
+    assert "Grund der Berichtigung" in angaben and "Kunde hat doch zugesagt" in angaben
+    assert tab.page.get_by_label("Neuer Stand").locator("option").all_inner_texts() == [
+        "Abgelehnt", "Gesendet (Entscheidung aufheben)"]
+
+
+def test_browser_berichtigen_nach_angenommen_fragt_nach_dem_ablauf(tab):
+    """Ob ein entschiedenes Angebot abgelaufen ist, weiss nur der Dienst (sein Tag): Er sperrt mit 409,
+    ohne etwas zu schreiben; die Seite fragt dann wie beim Annehmen und schickt erst nach Ja
+    `ablauf_bestaetigt: true`. Abbrechen schickt nichts weiter."""
+    nr = "AN-2026-0002"
+    kennung = tab.ids()[nr]
+    frage = _ablauf_frage(tab.mensch.get(f"/v1/angebote/{kennung}").json()["gueltig_bis"])
+    tab.mensch.post(f"/v1/angebote/{kennung}/entscheidung", json={"stand": "abgelehnt", "grund": "zu spät"})
+    vorher = tab.mensch.get("/v1/verlauf").json()
+    tab.angebot(nr)
+    tab.page.get_by_label("Neuer Stand").select_option("angenommen")
+    tab.page.get_by_label("Grund der Berichtigung").fill("Kunde hat doch zugesagt")
+    weg = f"/v1/angebote/{kennung}/berichtigen"
+    rumpf = {"stand": "angenommen", "grund": "Kunde hat doch zugesagt"}
+
+    tab.antworten = [True, False]                        # Berichtigen ja, nach Ablauf nein
+    tab.knopf("Berichtigen").click()
+    tab.warten_bis(lambda: len(tab.dialoge) == 2)
+    assert tab.dialoge[1] == frage
+    assert tab.anfragen == [("POST", weg, {**rumpf, "ablauf_bestaetigt": False}, 409)]
+    assert tab.mensch.get("/v1/verlauf").json() == vorher
+    assert tab.stand() == "Abgelehnt"
+    tab.warten_auf_meldung("Nichts geändert.")
+
+    tab.antworten = [True, True]
+    tab.knopf("Berichtigen").click()
+    tab.warten_auf_meldung("Berichtigt")
+    assert tab.dialoge[2:] == [tab.dialoge[0], frage]
+    assert tab.anfragen[1:] == [("POST", weg, {**rumpf, "ablauf_bestaetigt": False}, 409),
+                                ("POST", weg, {**rumpf, "ablauf_bestaetigt": True}, 200)]
+    assert tab.stand() == "Angenommen"
+
+
+def test_browser_agent_sieht_keine_dieser_schaltflaechen(agent_tab):
+    for nr in ("AN-2026-0001", "AN-2026-0002", "AN-2026-0003"):
+        agent_tab.angebot(nr)
+        assert agent_tab.page.inner_text("#titel") == "Angebot " + nr
+        for name in ("Zurückziehen", "Berichtigen", "Angenommen", "Abgelehnt"):
+            assert agent_tab.knopf(name).count() == 0, (nr, name)
+        assert agent_tab.page.get_by_label("Neuer Stand").count() == 0
+    assert agent_tab.dialoge == [] and agent_tab.anfragen == []
+
+
+def test_browser_menge_wie_im_druck(tab):
+    """Paket Einstieg: Einrichtung einmal, Betrieb drei Monate; dazu ein Angebot mit zwei Einrichtungen."""
+    kunde = tab.mensch.get("/v1/kunden").json()[0]
+    neu = tab.mensch.post("/v1/angebote", json={"kunde_id": kunde["id"], "zeilen": [
+        {"schluessel": "einrichtung", "menge_hundertstel": 200}]}).json()
+    tab.mensch.post(f"/v1/angebote/{neu['id']}/senden", json={"version": neu["version"],
+                                                              "kunde_version": kunde["version"]})
+    tab.angebot("AN-2026-0002")
+    assert tab.page.locator("#zeilen td:nth-child(2)").all_inner_texts() == ["einmalig", "3 Monat(e)"]
+    tab.oeffnen("/angebot?id=" + neu["id"])
+    assert tab.page.locator("#zeilen td:nth-child(2)").all_inner_texts() == ["2 ×"]
+
+
+def test_browser_ausgeblendetes_paket_steht_nicht_zur_wahl(tab):
+    alt = tab.mensch.get("/v1/preisliste").json()["pakete"][0]
+    tab.mensch.post("/v1/pakete", json={"name": "Einstieg neu", "zeilen": alt["zeilen"]})
+    tab.mensch.post(f"/v1/pakete/{alt['id']}/ausblenden", json={})
+    tab.oeffnen("/angebot")
+    assert tab.page.locator("#neu-paket option").all_inner_texts() == ["Einstieg neu"]
+
+
+def test_browser_startseite_mit_rueckzug_berichtigung_ersetzen_ausblenden_und_pflegen(tab):
+    ids = tab.ids()
+    m = tab.mensch
+    m.post(f"/v1/angebote/{ids['AN-2026-0002']}/zurueckziehen", json={"grund": "Kunde hat abgesagt"})
+    m.post(f"/v1/angebote/{ids['AN-2026-0003']}/berichtigen", json={"stand": "gesendet", "grund": "Versehen"})
+    m.post(f"/v1/angebote/{ids['AN-2026-0001']}/berichtigen", json={"stand": "abgelehnt", "grund": "storniert"})
+    positionen = [{"schluessel": p.schluessel, "name": p.name, "einheit": p.einheit, "preis_cent": p.preis_cent,
+                   "text": p.text} for p in POSITIONEN]
+    kommend = m.post("/v1/preisliste/fassungen", json={"gueltig_ab": "2027-01-01", "positionen": positionen})
+    ersetzt = m.post("/v1/preisliste/fassungen", json={"gueltig_ab": "2027-02-01", "positionen": positionen,
+                                                       "ersetzt": kommend.json()["id"]})
+    paket = m.get("/v1/preisliste").json()["pakete"][0]
+    ausgeblendet = m.post(f"/v1/pakete/{paket['id']}/ausblenden", json={})
+    assert (kommend.status_code, ersetzt.status_code, ausgeblendet.status_code) == (201, 201, 200)
+
+    tab.oeffnen("/")
+    assert re.search(r"AN-2026-0002\t[^\n]*\tZurückgezogen", tab.page.inner_text("#angebote"))
+    verlauf = tab.page.inner_text("#verlauf")
+    for satz in ("hat AN-2026-0002 zurückgezogen (Grund: Kunde hat abgesagt)",
+                 "hat die Entscheidung zu AN-2026-0003 berichtigt: abgelehnt → Entscheidung aufgehoben "
+                 "(Grund: Versehen)",
+                 "hat die Entscheidung zu AN-2026-0001 berichtigt: angenommen → abgelehnt (Grund: storniert)",
+                 "hat die kommende Fassung ab 01.01.2027 durch eine ab 01.02.2027 ersetzt",
+                 "hat das Paket „Einstieg“ ausgeblendet"):
+        assert satz in verlauf, (satz, verlauf)
+    for roh in ("angebot_", "fassung_", "paket_"):
+        assert roh not in verlauf, roh
+    assert "Einstieg" in tab.page.inner_text("#pakete") and "ausgeblendet" in tab.page.inner_text("#pakete")
+    assert tab.page.get_by_role("link", name="Pflegen", exact=True).get_attribute("href") == "/pflege"
+
+
+def test_browser_startseite_nennt_annehmen_nach_ablauf(tab):
+    kennung = tab.ids()["AN-2026-0002"]
+    bis = tab.mensch.get(f"/v1/angebote/{kennung}").json()["gueltig_bis"]
+    tab.mensch.post(f"/v1/angebote/{kennung}/entscheidung",
+                    json={"stand": "angenommen", "grund": "", "ablauf_bestaetigt": True})
+    tab.oeffnen("/")
+    assert (f"hat AN-2026-0002 nach Ablauf als angenommen festgehalten (gültig bis {_tag(bis)})"
+            in tab.page.inner_text("#verlauf"))
+
+
+def test_browser_agent_sieht_den_link_pflegen(agent_tab):
+    agent_tab.oeffnen("/")
+    assert agent_tab.page.get_by_role("link", name="Pflegen", exact=True).get_attribute("href") == "/pflege"
