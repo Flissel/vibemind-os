@@ -1,8 +1,9 @@
-"""Tests der vier Seiten: Auslieferung, nichts von aussen, nichts als HTML, kein Feld fuer Prozent oder Rang."""
+"""Tests der fuenf Seiten: Auslieferung, nichts von aussen, nichts als HTML, kein Feld fuer Prozent oder Rang."""
 from __future__ import annotations
 
 import re
 import warnings
+from pathlib import Path
 
 import pytest
 
@@ -11,10 +12,15 @@ with warnings.catch_warnings():
     warnings.filterwarnings("ignore", message="Using `httpx` with `starlette.testclient` is deprecated")
     from fastapi.testclient import TestClient
 
+from spaces.portfolio import dienst
 from spaces.portfolio.dienst import SEITEN, WEB
 from spaces.portfolio.tests.vorschau import vorschau_app
 
-SEITEN_NAMEN = ("portfolio", "projekt", "eingang", "rangfolge")
+SEITEN_NAMEN = ("portfolio", "projekt", "eingang", "rangfolge", "hinweise")
+NAVIGATION = ("/", "/eingang", "/rangfolge", "/hinweise")
+# Skripte, die eine Seite zwischen gemeinsam.js und ihrem eigenen laedt (in dieser Reihenfolge).
+DAZWISCHEN = {"eingang": ("/web/vm-chat.js", "/web/gespraech.js")}
+VM_CHAT_IM_CHECKOUT = Path(__file__).resolve().parents[3] / "spaces" / "coding" / "seite" / "vm-chat.js"
 SKRIPTE = tuple(d for d in SEITEN if d.endswith(".js"))
 HTML = tuple(d for d in SEITEN if d.endswith(".html"))
 HELFER = ("el", "melden", "zeit", "datum", "fehlerMit", "ruf", "versuchen", "laden")
@@ -39,12 +45,12 @@ def _koepfe_stimmen(antwort) -> None:
 
 
 def test_seiten_werden_ausgeliefert(v):
-    assert len(SEITEN) == 10
+    assert len(SEITEN) == 13
     assert set(SEITEN) == {f"{n}.html" for n in SEITEN_NAMEN} | {f"{n}.js" for n in SEITEN_NAMEN} | {
-        "gemeinsam.js", "stil.css"}
+        "gemeinsam.js", "gespraech.js", "stil.css"}
     assert "Portfolio" in v.get("/").text
     for weg, datei in (("/", "portfolio.html"), ("/projekt", "projekt.html"), ("/eingang", "eingang.html"),
-                       ("/rangfolge", "rangfolge.html")):
+                       ("/rangfolge", "rangfolge.html"), ("/hinweise", "hinweise.html")):
         antwort = v.get(weg)
         assert antwort.status_code == 200, weg
         assert antwort.headers["content-type"].startswith("text/html"), weg
@@ -57,6 +63,24 @@ def test_seiten_werden_ausgeliefert(v):
         _koepfe_stimmen(antwort)
     for weg in ("/web/../dienst.py", "/web/gibtsnicht.js", "/web/%2e%2e/dienst.py", "/web/dienst_rang.py"):
         assert v.get(weg).status_code == 404
+
+
+def test_vm_chat_aus_dem_checkout(v, monkeypatch, tmp_path):
+    antwort = v.get("/web/vm-chat.js")
+    assert antwort.status_code == 200
+    assert antwort.content == VM_CHAT_IM_CHECKOUT.read_bytes()
+    assert antwort.headers["content-type"].startswith("text/javascript")
+    _koepfe_stimmen(antwort)
+    assert dienst.VM_CHAT == VM_CHAT_IM_CHECKOUT  # fest, unabhaengig vom Arbeitsverzeichnis
+
+    # Fehlt die Datei im Checkout, sagt der Dienst es mit einem Satz. Der Pfad gilt ab dem Bauen der App.
+    monkeypatch.setattr(dienst, "VM_CHAT", tmp_path / "fehlt" / "vm-chat.js")
+    ohne = TestClient(vorschau_app())
+    antwort = ohne.get("/web/vm-chat.js")
+    assert antwort.status_code == 404
+    assert antwort.json() == {"fehler": "Das Chat-Bauteil fehlt in diesem Checkout."}
+    monkeypatch.setattr(dienst, "VM_CHAT", VM_CHAT_IM_CHECKOUT)
+    assert ohne.get("/web/vm-chat.js").status_code == 404  # beim Bauen festgelegt, nicht je Anfrage
 
 
 def test_nicht_gefunden_antwortet_mit_fehler(v):
@@ -92,8 +116,22 @@ def test_helfer_stehen_nur_einmal():
 @pytest.mark.parametrize("name", SEITEN_NAMEN)
 def test_jede_seite_laedt_gemeinsam_zuerst(name):
     text = _text(f"{name}.html")
-    assert re.findall(r"<script[^>]*>", text) == ['<script src="/web/gemeinsam.js">', f'<script src="/web/{name}.js">']
+    dazwischen = [f'<script src="{pfad}">' for pfad in DAZWISCHEN.get(name, ())]
+    assert re.findall(r"<script[^>]*>", text) == ['<script src="/web/gemeinsam.js">', *dazwischen,
+                                                  f'<script src="/web/{name}.js">']
     assert "<style" not in text and " style=" not in text and not re.search(r"\son\w+=", text)
+
+
+def test_gespraech_nutzt_vm_chat():
+    eingang = _text("eingang.html")
+    assert '<script src="/web/vm-chat.js">' in eingang
+    assert '<vm-chat id="chat" titel="Neues Vorhaben" leer="Erzähl, worum es geht." platzhalter="Deine Antwort">' \
+        in eingang
+    assert "Im Gespräch einreichen" in eingang and "Als Vorhaben übernehmen" in eingang
+    skript = _text("gespraech.js")
+    assert "connect(" in skript and "verlauf(" in skript
+    # Ein Scheitern erkennt die Seite am Feld des Dienstes, nie an dessen Saetzen (die blieben sonst doppelt).
+    assert "letzte_gescheitert" in skript and "ausgeschöpft" not in skript and "nicht erreichbar" not in skript
 
 
 @pytest.mark.parametrize("datei", [d for d in SEITEN if d.endswith((".html", ".js"))])
@@ -106,12 +144,41 @@ def test_kein_feld_fuer_prozent_oder_rang(datei):
 @pytest.mark.parametrize("name", SEITEN_NAMEN)
 def test_navigation_auf_allen_seiten(name):
     text = _text(f"{name}.html")
-    for ziel in ("/", "/eingang", "/rangfolge"):
+    for ziel in NAVIGATION:
         assert f'href="{ziel}"' in text, (name, ziel)
+    assert len(re.findall(r'aria-current="page"', text)) == (0 if name == "projekt" else 1), name
 
 
 def test_hinweis_auf_die_vorfuehrung():
     assert VORFUEHRUNG in _text("eingang.js")
+
+
+def test_jede_verlaufsart_hat_ein_wort():
+    """Jede Art, die der Speicher in den Verlauf schreibt, hat auf der Seite Projekt ein Wort."""
+    speicher = (WEB.parent / "speicher.py").read_text(encoding="utf-8")
+    arten = set(re.findall(r'jetzt,\s*"([a-z_]+)",', speicher))
+    assert {"aus_gespraech", "plan_vorgeschlagen", "plan_gescheitert", "plan_anteil_bestaetigt", "plan_bestaetigt",
+            "plan_verworfen", "plan_gilt", "entscheidung"} <= arten
+    projekt = _text("projekt.js")
+    woerter = projekt[projekt.index("const AENDERUNG"):projekt.index("};", projekt.index("const AENDERUNG"))]
+    for art in arten:
+        assert re.search(rf"\b{art}:", woerter), art
+
+
+def test_plan_vorschlag_mit_knoepfen_nur_nach_darf():
+    """Den Vorschlag zeigen Hinweise und Projekt mit demselben Helfer; Verwerfen nur mit Grund."""
+    gemeinsam = _text("gemeinsam.js")
+    teil = gemeinsam[gemeinsam.index("function planTeil("):gemeinsam.index("return {", gemeinsam.index("function planTeil("))]
+    for wort in ("Anteil bestätigen", "Plan bestätigen", "Verwerfen", "könnte ein Space leisten", "a.darf_bestaetigen",
+                 "p.darf_ganz", "p.darf_verwerfen", "if (!grund.value.trim()) throw"):
+        assert wort in teil, wort
+    assert "planTeil(" in _text("hinweise.js") and "grund_satz" in _text("hinweise.js")
+
+
+def test_plan_am_projekt():
+    skript = _text("projekt.js")
+    for wort in ("planTeil(", '"/plaene"', "Neuen Vorschlag verlangen", "darf_verlangen"):
+        assert wort in skript, wort
 
 
 def test_ueberbucht_steht_als_wort_da():
@@ -119,7 +186,7 @@ def test_ueberbucht_steht_als_wort_da():
     assert "überbucht" in text and "nicht gepflegt" in text
 
 
-@pytest.mark.parametrize("weg", ["/", "/projekt", "/eingang", "/rangfolge"])
+@pytest.mark.parametrize("weg", ["/", "/projekt", "/eingang", "/rangfolge", "/hinweise"])
 def test_hinweis_auf_vorschau_und_umschalter_auf_jeder_seite(v, weg):
     text = v.get(weg).text
     assert "Der Umschalter ist kein Schutz." in text
@@ -130,7 +197,8 @@ def test_hinweis_auf_vorschau_und_umschalter_auf_jeder_seite(v, weg):
 def test_jede_kennung_im_skript_gibt_es_auf_der_seite(name):
     seite = _text(f"{name}.html")
     vorhanden = set(re.findall(r'id="([\w-]+)"', seite))
-    for skript in (f"{name}.js", "gemeinsam.js"):
+    eigene = [pfad.removeprefix("/web/") for pfad in DAZWISCHEN.get(name, ()) if pfad.removeprefix("/web/") in SEITEN]
+    for skript in (f"{name}.js", "gemeinsam.js", *eigene):
         benutzt = set(re.findall(r'\$\("([\w-]+)"\)', _text(skript)))
         assert benutzt and benutzt <= vorhanden, (skript, benutzt - vorhanden)
 

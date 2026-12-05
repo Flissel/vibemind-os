@@ -54,6 +54,7 @@ _VORFUEHRUNG = "vorfuehrung"  # Kennung des BeispielFuehrers: feste Regel, kein 
 _UNBRAUCHBAR = "antwort_unbrauchbar"
 # Grundwort (wie in abo.py) -> fester Satz im Gespraech. Nur Grundwoerter kommen ins Protokoll.
 _SATZ_JE_GRUND = {"budget": AUSGESCHOEPFT, "nicht_erreichbar": NICHT_ERREICHBAR, _UNBRAUCHBAR: UNBRAUCHBAR}
+_FEHL_SAETZE = frozenset(_SATZ_JE_GRUND.values())
 
 
 # --- Ruempfe ----------------------------------------------------------------------------------
@@ -90,8 +91,13 @@ def namen_der_organisation(speicher: Speicher, org: str) -> Namen:
 
 # --- Antworten bauen --------------------------------------------------------------------------
 def gespraech_antwort(gespraech: Gespraech, namen: Namen) -> dict:
-    """Das Gespraech fuer seine Person: Nachrichten, Entwurf mit Namen statt Kennungen, was noch fehlt."""
+    """Das Gespraech fuer seine Person: Nachrichten, Entwurf mit Namen statt Kennungen, was noch fehlt.
+
+    `letzte_gescheitert`: der letzte Schritt endete mit einem der festen Saetze (die Seite zeigt ihn
+    als Fehler, ohne die Saetze selbst zu kennen).
+    """
     fehlt = entwurf_fehlt(gespraech.entwurf)
+    letzte = gespraech.nachrichten[-1] if gespraech.nachrichten else None
     return {
         "id": gespraech.id,
         "stand": gespraech.stand,
@@ -99,6 +105,7 @@ def gespraech_antwort(gespraech: Gespraech, namen: Namen) -> dict:
         "entwurf": entwurf_als_teile(gespraech.entwurf, namen.abteilung_name, namen.ziel_text),
         "fehlt": [FEHLT_SATZ[schluessel] for schluessel in fehlt],
         "darf_uebernehmen": gespraech.stand == "offen" and not fehlt,
+        "letzte_gescheitert": letzte is not None and letzte.rolle == "agent" and letzte.text in _FEHL_SAETZE,
     }
 
 

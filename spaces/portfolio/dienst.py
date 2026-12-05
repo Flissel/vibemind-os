@@ -15,9 +15,11 @@ in dienst_rang.py, die des Gespraechs mit dem Agenten in dienst_gespraech.py, di
 und der Hinweise in dienst_plan.py; `app_bauen` haengt sie an. Jedes Projekt in Portfolio und Projektsicht traegt
 dazu Rang und Bewertung, gerechnet einmal je Anfrage.
 
-Die vier Seiten (`/` Portfolio, `/projekt?id=` Projekt, `/eingang` Eingang, `/rangfolge`
-Rangfolge) und ihre Dateien kommen aus web/, nur aus der festen Liste `SEITEN`; ein Pfad aus der
-Anfrage wird nie zum Dateipfad. Die Helfer aller Seiten stehen in web/gemeinsam.js.
+Die fuenf Seiten (`/` Portfolio, `/projekt?id=` Projekt, `/eingang` Eingang mit dem Gespraech,
+`/rangfolge` Rangfolge, `/hinweise` Hinweise) und ihre Dateien kommen aus web/, nur aus der festen
+Liste `SEITEN`; ein Pfad aus der Anfrage wird nie zum Dateipfad. Die Helfer aller Seiten stehen in
+web/gemeinsam.js. Dazu kommt `/web/vm-chat.js`, das gemeinsame Chatfenster aus spaces/coding/seite
+(Pfad `VM_CHAT`, fest beim Bauen der App).
 """
 from __future__ import annotations
 
@@ -98,10 +100,14 @@ PLAN_GRUND_SATZ: dict[str, str] = {
 }
 
 WEB = Path(__file__).resolve().parent / "web"
+# Das gemeinsame Chatfenster <vm-chat> der App; die Seite Eingang laedt es unveraendert aus dem Checkout.
+# `app_bauen` liest den Pfad einmal beim Bauen (Tests biegen ihn vorher um).
+VM_CHAT = Path(__file__).resolve().parents[2] / "spaces" / "coding" / "seite" / "vm-chat.js"
+VM_CHAT_FEHLT = "Das Chat-Bauteil fehlt in diesem Checkout."
 _HTML, _JS, _CSS = "text/html; charset=utf-8", "text/javascript; charset=utf-8", "text/css; charset=utf-8"
 SEITEN = {"portfolio.html": _HTML, "projekt.html": _HTML, "portfolio.js": _JS, "projekt.js": _JS, "stil.css": _CSS,
           "gemeinsam.js": _JS, "eingang.html": _HTML, "eingang.js": _JS, "rangfolge.html": _HTML,
-          "rangfolge.js": _JS}
+          "rangfolge.js": _JS, "gespraech.js": _JS, "hinweise.html": _HTML, "hinweise.js": _JS}
 _SEITEN_KOEPFE = {
     "Content-Security-Policy": "default-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
     "X-Content-Type-Options": "nosniff",
@@ -447,10 +453,17 @@ def app_bauen(speicher: Speicher, wer: Callable[[Request], Angemeldet],
 
     # --- Seiten: nur die Dateien aus SEITEN, ohne Anmeldung (die Daten holt das Skript) -------
     dateien = {name: (WEB / name, art) for name, art in SEITEN.items()}  # fest, beim Bauen der App
+    vm_chat = VM_CHAT
 
     def seite(name: str) -> FileResponse:
         pfad, art = dateien[name]
         return FileResponse(pfad, media_type=art, headers=_SEITEN_KOEPFE)
+
+    @app.get("/web/vm-chat.js")  # vor /web/{datei}: die Datei steht nicht in SEITEN, sie kommt aus spaces/coding
+    def seite_vm_chat():
+        if not vm_chat.is_file():
+            raise _Fehler(404, VM_CHAT_FEHLT)
+        return FileResponse(vm_chat, media_type=_JS, headers=_SEITEN_KOEPFE)
 
     @app.get("/")
     def seite_portfolio():
@@ -467,6 +480,10 @@ def app_bauen(speicher: Speicher, wer: Callable[[Request], Angemeldet],
     @app.get("/rangfolge")
     def seite_rangfolge():
         return seite("rangfolge.html")
+
+    @app.get("/hinweise")
+    def seite_hinweise():
+        return seite("hinweise.html")
 
     @app.get("/web/{datei}")
     def seite_datei(datei: str):

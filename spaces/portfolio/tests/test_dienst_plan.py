@@ -181,9 +181,9 @@ def test_annahme_stoesst_vorschlag_an(c, s):
     assert len(liste) == 1
     p = liste[0]
     assert set(p) == {"id", "stand", "begruendung", "anteile", "ganz", "darf_ganz", "darf_verwerfen",
-                      "verworfen_grund"}
-    assert (p["stand"], p["ganz"], p["darf_ganz"], p["darf_verwerfen"], p["verworfen_grund"]) == (
-        "offen", None, True, True, "")
+                      "darf_verlangen", "verworfen_grund"}
+    assert (p["stand"], p["ganz"], p["darf_ganz"], p["darf_verwerfen"], p["darf_verlangen"],
+            p["verworfen_grund"]) == ("offen", None, True, True, False, "")
     assert p["begruendung"]
     it = {"id": kennung(s, "IT"), "name": "IT"}
     assert p["anteile"][0] == {
@@ -504,6 +504,19 @@ def test_unbrauchbarer_vorschlag(bauen, s, antwort, caplog):
     assert (p["stand"], p["verworfen_grund"], p["anteile"], p["begruendung"]) == (
         "gescheitert", "antwort_unbrauchbar", [], "")
     assert GEHEIM not in caplog.text and GEHEIM not in c("Kira").get(f"/v1/projekte/{pid}").text
+
+
+def test_neuen_vorschlag_verlangen_darf_nur_die_projektleitung_beim_juengsten_gescheiterten(bauen, s):
+    c = bauen(planer=StubPlaner(fehler=AboFehler("nicht_erreichbar")))
+    pid = eingereicht(s)
+    annehmen(c, s, pid)
+    assert plaene(c, pid, "Kira")[0]["darf_verlangen"] is True  # Kira ist die Projektleitung
+    for wer in ("Ida", "Milo"):
+        assert plaene(c, pid, wer)[0]["darf_verlangen"] is False
+    antwort = c("Kira").post(f"/v1/projekte/{pid}/plaene", json={})
+    assert antwort.status_code == 202 and antwort.json()["darf_verlangen"] is False  # entsteht gerade
+    liste = plaene(c, pid)
+    assert [(p["stand"], p["darf_verlangen"]) for p in liste] == [("gescheitert", True), ("gescheitert", False)]
 
 
 def test_budget_erschoepft(bauen, s):

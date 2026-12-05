@@ -62,4 +62,30 @@ table.auslastung td.ungepflegt { background: #fff6d8; }
 table.auslastung .wort { font-size: 12px; font-weight: 600; }
 table.auslastung input[type=number] { width: 64px; }
 table.auslastung .pflegen { align-items: flex-end; display: flex; flex-direction: column; gap: 2px; margin-top: 4px; }
+/* Gespraech auf der Seite Eingang: das gemeinsame Chatfenster <vm-chat> (Klassen aus vm-chat.js) und der Entwurf */
+div.gespraech { display: grid; gap: 16px; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); margin: 12px 0; }
+@media (max-width: 800px) { div.gespraech { grid-template-columns: 1fr; } }
+aside.entwurf h3 { margin-top: 0; }
+.vm-chat { border: 1px solid var(--rand); border-radius: 8px; display: flex; flex-direction: column; height: 520px; }
+.vm-chat-kopf { border-bottom: 1px solid var(--rand); font-size: 13px; font-weight: 600; padding: 8px 12px; }
+.vm-chat-leer { color: #777; margin: 0; padding: 12px; }
+.vm-chat-verlauf { flex: 1; list-style: none; margin: 0; overflow: auto; padding: 4px 12px; }
+.vm-chat-paar { border-bottom: 1px solid var(--rand); padding: 8px 0; }
+.vm-chat-satz { font: 13px/1.5 ui-monospace, monospace; margin: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
+.vm-chat-antwort { border-left: 2px solid var(--akzent); margin: 6px 0 0 6px; padding-left: 10px; }
+.vm-chat-text { margin: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
+.vm-chat-zeile { color: #777; font-size: 12px; margin: 0; overflow-wrap: anywhere; }
+.vm-chat-knopf { font-size: 12px; margin: 6px 8px 0 0; }
+.vm-chat-marke { color: #777; display: inline-block; font-size: 12px; margin-top: 4px; }
+.vm-chat-marke[data-marke="fertig"] { color: #1e7a3c; }
+.vm-chat-marke[data-marke="fehler"] { color: var(--warn); }
+.vm-chat-marke[data-marke="rueckfrage"], .vm-chat-marke[data-marke="angenommen"] { color: #9a6700; }
+.vm-chat-status { color: #9a6700; font-size: 12px; margin: 0; padding: 0 12px; }
+.vm-chat-status:empty { display: none; }
+.vm-chat-eingabe { border-top: 1px solid var(--rand); display: flex; gap: 8px; padding: 8px; }
+.vm-chat-eingabe textarea { flex: 1; min-width: 0; resize: none; }
+/* Plan-Vorschlag (Hinweise und Projekt) */
+div.plan h4 { margin-top: 16px; }
+div.plan ul { margin: 4px 0; }
+.marke.space { background: #1e7a3c; }
 [hidden] { display: none !important; }

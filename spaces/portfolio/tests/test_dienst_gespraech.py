@@ -174,8 +174,9 @@ def letzte(c, gid, wer="Milo") -> dict:
 # --- Bis zur Uebernahme ----------------------------------------------------------------------
 def test_gespraech_bis_zur_uebernahme(c, s):
     neu = beginnen(c)
-    assert set(neu) == {"id", "stand", "nachrichten", "entwurf", "fehlt", "darf_uebernehmen"}
-    assert (neu["stand"], neu["nachrichten"], neu["darf_uebernehmen"]) == ("offen", [], False)
+    assert set(neu) == {"id", "stand", "nachrichten", "entwurf", "fehlt", "darf_uebernehmen", "letzte_gescheitert"}
+    assert (neu["stand"], neu["nachrichten"], neu["darf_uebernehmen"], neu["letzte_gescheitert"]) == (
+        "offen", [], False, False)
     assert neu["fehlt"] == list(FEHLT_SATZ.values())
     gid = neu["id"]
 
@@ -445,6 +446,29 @@ def test_fehler_des_fuehrers_ergeben_festen_satz(bauen, fehler, satz, caplog):
     assert g["stand"] == "offen" and g["nachrichten"][-1]["text"] == satz and g["nachrichten"][-1]["rolle"] == "agent"
     assert GEHEIM not in caplog.text and "Hallo" not in caplog.text
     assert caplog.records, "der gescheiterte Schritt steht im Protokoll"
+
+
+@pytest.mark.parametrize("satz", [AUSGESCHOEPFT, NICHT_ERREICHBAR, UNBRAUCHBAR])
+def test_letzte_gescheitert_nur_nach_festem_satz(bauen, satz):
+    """Die Seite erkennt ein Scheitern an `letzte_gescheitert`, nie an den Saetzen selbst."""
+    stub = Stub(text="Danke. Was ist das Ziel?")
+    schlange = Schlange()
+    c = bauen(fuehrer=stub, starten=schlange)
+    gid = beginnen(c)["id"]
+    assert sagen(c, gid, "Hallo").status_code == 202
+    assert lesen(c, gid)["letzte_gescheitert"] is False  # die Person hat zuletzt geschrieben
+    schlange.schritte.pop()()
+    assert lesen(c, gid)["letzte_gescheitert"] is False  # eine echte Antwort
+    stub.fehler = {AUSGESCHOEPFT: AboFehler("budget"), NICHT_ERREICHBAR: AboFehler("nicht_erreichbar"),
+                   UNBRAUCHBAR: AboFehler("antwort_unbrauchbar")}[satz]
+    assert sagen(c, gid, "Noch etwas.").status_code == 202
+    schlange.schritte.pop()()
+    g = lesen(c, gid)
+    assert (g["nachrichten"][-1]["text"], g["letzte_gescheitert"]) == (satz, True)
+    stub.fehler = None
+    assert sagen(c, gid, "Weiter.").status_code == 202
+    schlange.schritte.pop()()
+    assert lesen(c, gid)["letzte_gescheitert"] is False
 
 
 @pytest.mark.parametrize("antwort", [

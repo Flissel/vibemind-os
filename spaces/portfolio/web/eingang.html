@@ -9,7 +9,7 @@
 </head>
 <body>
 <header>
-  <nav class="navigation"><a href="/">Portfolio</a> <a href="/eingang" aria-current="page">Eingang</a> <a href="/rangfolge">Rangfolge</a></nav>
+  <nav class="navigation"><a href="/">Portfolio</a> <a href="/eingang" aria-current="page">Eingang</a> <a href="/rangfolge">Rangfolge</a> <a href="/hinweise">Hinweise</a></nav>
   <h1>Eingang</h1>
   <p class="hinweis">Vorschau mit Beispieldaten. Der Umschalter ist kein Schutz.</p>
   <div class="reihe">
@@ -20,8 +20,30 @@
 <p id="vorfuehrung" class="hinweis" hidden></p>
 <p id="schwelle" class="klein" hidden></p>
 <p id="meldung" class="meldung" hidden></p>
+
+<section id="gespraech-teil" hidden>
+  <div class="reihe"><button id="gespraech-oeffnen" type="button">Im Gespräch einreichen</button></div>
+  <p id="gespraech-hinweis" class="klein" hidden></p>
+  <div id="gespraech" class="gespraech" hidden>
+    <vm-chat id="chat" titel="Neues Vorhaben" leer="Erzähl, worum es geht." platzhalter="Deine Antwort"></vm-chat>
+    <aside class="entwurf">
+      <h3>Entwurf</h3>
+      <dl id="entwurf" class="angaben"></dl>
+      <p id="entwurf-fehlt" class="ungeplant" hidden></p>
+      <div class="reihe">
+        <button id="uebernehmen" type="button" hidden>Als Vorhaben übernehmen</button>
+        <button id="gespraech-neu" type="button" class="still">Neues Gespräch beginnen</button>
+      </div>
+    </aside>
+  </div>
+  <h3>Deine Gespräche</h3>
+  <ul id="gespraeche"></ul>
+</section>
+
 <main id="vorhaben"></main>
 <script src="/web/gemeinsam.js"></script>
+<script src="/web/vm-chat.js"></script>
+<script src="/web/gespraech.js"></script>
 <script src="/web/eingang.js"></script>
 </body>
 </html>

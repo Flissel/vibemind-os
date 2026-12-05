@@ -109,10 +109,11 @@ def _bestaetigt(von_id: str | None, am: datetime | None, namen: dict[str, str]) 
 
 
 def plan_antwort(plan: PlanVorschlag, projekt: Projekt, wer: Mitglied, abteilungen: dict[str, Abteilung],
-                 mitglieder: dict[str, Mitglied]) -> dict:
+                 mitglieder: dict[str, Mitglied], juengster: bool = False) -> dict:
     """Ein Vorschlag mit dem, was `wer` daran jetzt tun darf (nur, solange er `offen` ist).
 
-    Die `darf_...`-Felder rechnen mit denselben Regeln aus rechte.py wie die Wege.
+    Die `darf_...`-Felder rechnen mit denselben Regeln aus rechte.py wie die Wege. `darf_verlangen`
+    (einen neuen Vorschlag) gilt nur am juengsten Vorschlag eines Projekts, wenn er gescheitert ist.
     """
     offen = plan.stand == "offen"
     namen = {m.id: m.name for m in mitglieder.values()}
@@ -133,6 +134,8 @@ def plan_antwort(plan: PlanVorschlag, projekt: Projekt, wer: Mitglied, abteilung
         "darf_ganz": (offen and plan.ganz_bestaetigt_von_id is None
                       and rechte.darf_plan_bestaetigen_ganz(wer, projekt)),
         "darf_verwerfen": offen and rechte.darf_plan_verwerfen(wer, projekt),
+        "darf_verlangen": (juengster and plan.stand == "gescheitert"
+                           and rechte.darf_plan_verlangen(wer, projekt)),
         "verworfen_grund": plan.verworfen_grund,
     }
 
@@ -274,8 +277,8 @@ def plan_wege(app: FastAPI, speicher: Speicher, angemeldet: Callable[[Request], 
     def plaene_lesen(projekt_id: str, ich: Angemeldet = Depends(angemeldet)):
         projekt = sichtbares_projekt(speicher, ich, projekt_id)
         abteilungen, mitglieder = abteilungen_von(speicher, ich), mitglieder_von(speicher, ich)
-        return [plan_antwort(p, projekt, ich.mitglied, abteilungen, mitglieder)
-                for p in speicher.plaene(ich.org, projekt.id)]
+        return [plan_antwort(p, projekt, ich.mitglied, abteilungen, mitglieder, juengster=i == 0)
+                for i, p in enumerate(speicher.plaene(ich.org, projekt.id))]  # der neueste zuerst
 
     @app.get("/v1/hinweise")
     def hinweise_lesen(ich: Angemeldet = Depends(angemeldet)):

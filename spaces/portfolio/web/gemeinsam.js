@@ -1,5 +1,6 @@
 "use strict";
-// Gemeinsame Helfer der vier Seiten (Portfolio, Projekt, Eingang, Rangfolge). Jede Seite laedt diese
+// Gemeinsame Helfer der fuenf Seiten (Portfolio, Projekt, Eingang, Rangfolge, Hinweise). Die Navigation
+// steht in jeder Seite gleich: Portfolio, Eingang, Rangfolge, Hinweise. Jede Seite laedt diese
 // Datei vor ihrem eigenen Skript und nimmt sich die Helfer aus `window.gemeinsam`. Alle Daten kommen
 // nur ueber textContent und value in die Seite, nie als HTML. Den Umschalter „Sicht als“ gibt es nur
 // in der Vorschau: ohne den Weg /vorschau/personen bleibt er verborgen.
@@ -12,6 +13,9 @@ window.gemeinsam = (function () {
   const SICHT = { nutzen: "Nutzen", dringlichkeit: "Dringlichkeit", machbarkeit: "Machbarkeit", risiko: "Risiko",
     passung: "Passung" };
   const EMPFEHLUNG = { annehmen: "Empfehlung: annehmen", nicht_annehmen: "Empfehlung: nicht annehmen" };
+  const PLAN_STAND = { entsteht: "Der Agent arbeitet noch an diesem Vorschlag.", offen: "wartet auf Bestätigung",
+    gilt: "gilt", verworfen: "verworfen", gescheitert: "gescheitert" };
+  const OHNE_GRUND = "Bitte einen Grund angeben, warum der Vorschlag verworfen wird.";
   const PUNKTE_JE_KRITERIUM = 5;
   const OHNE_SICHT = "Nicht angemeldet. Bitte oben unter „Sicht als“ eine Person wählen.";
   const zeitFormat = new Intl.DateTimeFormat("de-DE",
@@ -186,6 +190,60 @@ window.gemeinsam = (function () {
     return teil;
   }
 
+  // --- Plan-Vorschlag des Agenten (Seiten Hinweise und Projekt) ---------------------------------
+  function bestaetigtText(b) {
+    return b ? "bestätigt von " + b.von + " am " + zeit(b.am) : "noch nicht bestätigt";
+  }
+
+  // Ein Vorschlag: Stand, Begruendung, je Anteil die Pakete und wer bestaetigt hat. Knoepfe gibt es
+  // nur, wo der Dienst es mit darf_bestaetigen, darf_ganz oder darf_verwerfen erlaubt; danach `nachher()`.
+  function planTeil(p, nachher) {
+    const plan = "/v1/plaene/" + encodeURIComponent(p.id);
+    const teil = el("div", { className: "plan" },
+      el("p", { className: "bewertung-kopf", textContent: "Vorschlag des Agenten: " + (PLAN_STAND[p.stand] || p.stand) }));
+    if (p.begruendung) teil.append(el("p", { textContent: "Begründung: " + p.begruendung }));
+    if (p.stand === "verworfen" && p.verworfen_grund) {
+      teil.append(el("p", { className: "ungeplant", textContent: "Verworfen. Grund: " + p.verworfen_grund }));
+    }
+    for (const a of p.anteile) {
+      teil.append(el("h4", { textContent: a.abteilung.name + ", " + monat(a.start_monat) + " bis " + monat(a.end_monat) }),
+        el("ul", null, ...a.pakete.map((paket) => {
+          const zeile = el("li", null, paket.titel + ": " + paket.aufwand_pt + " PT");
+          if (paket.fuer_space) zeile.append(" ", el("span", { className: "marke space", textContent: "könnte ein Space leisten" }));
+          return zeile;
+        })),
+        el("p", { className: a.bestaetigt ? "klein" : "klein ungeplant", textContent: "Anteil " + bestaetigtText(a.bestaetigt) }));
+      if (a.darf_bestaetigen) {
+        teil.append(el("div", { className: "reihe" }, knopf("Anteil bestätigen", "", async () => {
+          await ruf("POST", plan + "/anteil", { abteilung_id: a.abteilung.id });
+          await nachher();
+        })));
+      }
+    }
+    if (p.anteile.length) {
+      teil.append(el("p", { className: p.ganz ? "klein" : "klein ungeplant",
+        textContent: "Ganzer Plan (Projektleitung): " + bestaetigtText(p.ganz) }));
+    }
+    const knoepfe = el("div", { className: "reihe" });
+    if (p.darf_ganz) {
+      knoepfe.append(knopf("Plan bestätigen", "", async () => {
+        await ruf("POST", plan + "/ganz", {});
+        await nachher();
+      }));
+    }
+    if (p.darf_verwerfen) {
+      const grund = el("textarea", { rows: 2, maxLength: 1000 });
+      knoepfe.append(el("label", { className: "breit" }, "Grund (Pflicht beim Verwerfen)", grund),
+        knopf("Verwerfen", "warn", async () => {
+          if (!grund.value.trim()) throw fehlerMit(OHNE_GRUND, 0);
+          await ruf("POST", plan + "/verwerfen", { grund: grund.value });
+          await nachher();
+        }));
+    }
+    if (knoepfe.childElementCount) teil.append(knoepfe);
+    return teil;
+  }
+
   return { $, el, melden, zeit, tag, kurzTag, datum, monat, fehlerMit, ganzeZahl, ruf, versuchen, knopf, laden,
-    ichLaden, prozentText, empfehlungText, sichtDetails, STUFE, STAND, SICHT };
+    ichLaden, prozentText, empfehlungText, sichtDetails, planTeil, STUFE, STAND, SICHT };
 })();

@@ -1,5 +1,6 @@
 "use strict";
-// Seite Eingang: die eingereichten Vorhaben, die man sehen darf; mit ?id= ist eines aufgeklappt
+// Seite Eingang: oben das Gespraech mit dem Agenten (gespraech.js, mit <vm-chat>), darunter die
+// eingereichten Vorhaben, die man sehen darf; mit ?id= ist eines aufgeklappt
 // (Angaben, Belege, Bewertung, Pruefauftrag, Entscheidung). Knoepfe gibt es nur, wo `darf` es
 // erlaubt. Prozent, Empfehlung und Rang rechnet der Dienst; hier gibt es kein Feld dafuer. Alle
 // Daten kommen nur ueber textContent und value in die Seite; ein Verweis eines Belegs bleibt Text.
@@ -20,6 +21,7 @@
   const offenId = new URLSearchParams(window.location.search).get("id");
 
   function leeren() {
+    window.gespraech.leeren();
     $("vorfuehrung").hidden = true;
     $("schwelle").hidden = true;
     $("vorhaben").replaceChildren();
@@ -31,7 +33,7 @@
 
   // --- Laden ------------------------------------------------------------------------------------
   async function seiteLaden() {
-    await ichLaden();
+    const ich = await ichLaden();
     const eingang = await ruf("GET", "/v1/eingang");
     $("vorfuehrung").textContent = VORFUEHRUNG;
     $("vorfuehrung").hidden = eingang.pruefer !== "vorfuehrung";
@@ -39,6 +41,7 @@
     $("schwelle").hidden = false;
     let liste = eingang.vorhaben;
     zeigen(liste, null, []);
+    await window.gespraech.laden(ich); // das Gespraech mit dem Agenten (gespraech.js)
     if (!offenId) return;
     // Aufgeklappt: die volle Sicht. Ein schon angenommenes Vorhaben steht nicht in der Liste, dann oben.
     const offen = await ruf("GET", pfad("/v1/vorhaben/", offenId));

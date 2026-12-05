@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Hinweise</title>
+<link rel="stylesheet" href="/web/stil.css">
+</head>
+<body>
+<header>
+  <nav class="navigation"><a href="/">Portfolio</a> <a href="/eingang">Eingang</a> <a href="/rangfolge">Rangfolge</a> <a href="/hinweise" aria-current="page">Hinweise</a></nav>
+  <h1>Hinweise</h1>
+  <p class="hinweis">Vorschau mit Beispieldaten. Der Umschalter ist kein Schutz.</p>
+  <div class="reihe">
+    <label id="sicht-als-feld">Sicht als <select id="sicht-als"></select></label>
+  </div>
+  <p id="wer" class="klein"></p>
+</header>
+<p id="meldung" class="meldung" hidden></p>
+
+<section id="plaene-teil" hidden>
+  <h2>Wartet auf dich</h2>
+  <p class="klein">Plan-Vorschläge des Agenten. Ein Plan gilt erst, wenn alle bestätigt haben.</p>
+  <div id="plaene"></div>
+</section>
+
+<section id="gescheitert-teil" hidden>
+  <h2>Nicht geklappt</h2>
+  <ul id="gescheitert"></ul>
+</section>
+<script src="/web/gemeinsam.js"></script>
+<script src="/web/hinweise.js"></script>
+</body>
+</html>

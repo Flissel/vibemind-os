@@ -1,12 +1,12 @@
 "use strict";
-// Seite Projekt: Angaben, Bewertung mit Herkunft und Marken, je Anteil die Arbeitspakete, Verlauf.
-// Knoepfe und Formulare gibt es nur, wo der Dienst es mit darf_planen, darf_stand_setzen oder
-// darf_fuehren erlaubt. Nach jeder Aenderung laedt die Seite neu. Alle Daten kommen nur ueber
-// textContent und value in die Seite. Es gibt kein Feld fuer eine Prozentzahl oder einen Rang:
-// Fortschritt, Bewertung und Rang werden nur angezeigt.
+// Seite Projekt: Angaben, Bewertung mit Herkunft und Marken, der juengste Plan-Vorschlag des Agenten,
+// je Anteil die Arbeitspakete, Verlauf. Knoepfe und Formulare gibt es nur, wo der Dienst es mit
+// darf_planen, darf_stand_setzen, darf_fuehren oder den darf_... des Vorschlags erlaubt. Nach jeder
+// Aenderung laedt die Seite neu. Alle Daten kommen nur ueber textContent und value in die Seite. Es
+// gibt kein Feld fuer eine Prozentzahl oder einen Rang: Fortschritt, Bewertung und Rang werden nur angezeigt.
 (function () {
   const { $, el, zeit, datum, monat, fehlerMit, ganzeZahl, ruf, versuchen, knopf, laden, ichLaden,
-    prozentText, empfehlungText, sichtDetails, STAND } = window.gemeinsam;
+    prozentText, empfehlungText, sichtDetails, planTeil, STAND } = window.gemeinsam;
   const PAKET = { offen: "offen", in_arbeit: "in Arbeit", erledigt: "erledigt" };
   const ART = { intern: "intern", extern: "extern" };
   const VERTRAG = { kein: "kein Vertrag", angebot: "Angebot", beauftragt: "beauftragt", unterschrieben: "unterschrieben" };
@@ -15,13 +15,20 @@
     angaben_geaendert: "Angaben geändert", beleg_angelegt: "Beleg angelegt", beleg_zurueckgezogen: "Beleg zurückgezogen",
     beleg_gesehen: "Beleg gesehen", einreichung_bestaetigt: "Einreichung bestätigt", bewertung: "Bewertung",
     bewertung_gescheitert: "Bewertung gescheitert", entscheidung: "Entscheidung", vorgezogen: "Vorgezogen",
-    vorziehen_entfernt: "Marke „vorgezogen“ entfernt" };
-  const MIT_STAND = new Set(["angaben_geaendert", "einreichung_bestaetigt", "entscheidung"]);
+    vorziehen_entfernt: "Marke „vorgezogen“ entfernt", aus_gespraech: "Aus dem Gespräch übernommen",
+    plan_vorgeschlagen: "Plan vorgeschlagen", plan_gescheitert: "Plan-Vorschlag gescheitert",
+    plan_anteil_bestaetigt: "Anteil am Plan bestätigt", plan_bestaetigt: "Plan bestätigt (Projektleitung)",
+    plan_verworfen: "Plan verworfen", plan_gilt: "Plan gilt" };
+  const MIT_STAND = new Set(["angaben_geaendert", "einreichung_bestaetigt", "entscheidung", "plan_gilt"]);
+  // Nur das Wort: der Wert ist leer, wiederholt das Wort oder ist ein Grundwort des Dienstes.
+  const NUR_WORT = new Set(["aus_gespraech", "plan_gescheitert", "plan_bestaetigt"]);
   const projektId = new URLSearchParams(window.location.search).get("id");
 
   function leeren() {
     $("angaben").hidden = true;
     $("bewertung-teil").hidden = true;
+    $("plan-teil").hidden = true;
+    $("plan").replaceChildren();
     $("anteile").replaceChildren();
     $("beteiligen-teil").hidden = true;
     $("verlauf-teil").hidden = true;
@@ -39,6 +46,7 @@
     $("name").textContent = p.name;
     angabenZeigen(p);
     bewertungZeigen(p, ich);
+    planZeigen(await ruf("GET", "/v1/projekte/" + encodeURIComponent(projektId) + "/plaene"));
     $("anteile").replaceChildren(...p.anteile.map(anteilTeil));
     if (p.darf_fuehren) beteiligenVorbereiten(await ruf("GET", "/v1/abteilungen"), p.anteile);
     $("beteiligen-teil").hidden = !p.darf_fuehren;
@@ -98,6 +106,25 @@
     }
     $("bewertung").replaceChildren(...teile);
     $("bewertung-teil").hidden = false;
+  }
+
+  // --- Plan: der juengste Vorschlag (der Dienst liefert ihn zuerst) -----------------------------
+  function planZeigen(plaene) {
+    const juengster = plaene[0];
+    if (!juengster) {
+      $("plan").replaceChildren();
+      $("plan-teil").hidden = true;
+      return;
+    }
+    const teile = [planTeil(juengster, seiteLaden)];
+    if (juengster.darf_verlangen) {
+      teile.push(el("div", { className: "reihe" }, knopf("Neuen Vorschlag verlangen", "", async () => {
+        await ruf("POST", "/v1/projekte/" + encodeURIComponent(projektId) + "/plaene", {});
+        await seiteLaden();
+      })));
+    }
+    $("plan").replaceChildren(...teile);
+    $("plan-teil").hidden = false;
   }
 
   // --- Ein Anteil mit seinen Arbeitspaketen -----------------------------------------------------
@@ -196,6 +223,8 @@
   // --- Verlauf, neuester oben (so liefert ihn der Dienst) ----------------------------------------
   function aenderung(e) {
     const art = AENDERUNG[e.art] || e.art;
+    if (NUR_WORT.has(e.art)) return art;
+    if (e.art === "plan_verworfen") return art + ". Grund: " + e.neu;
     const trenner = e.neu.lastIndexOf(": ");
     if (e.art === "paket_stand" && trenner >= 0) {
       const neu = e.neu.slice(trenner + 2);
