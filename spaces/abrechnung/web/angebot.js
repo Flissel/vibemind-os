@@ -464,7 +464,7 @@
 
   async function verwerfen() {
     if (!window.confirm("Diesen Entwurf verwerfen? Er bleibt im Verlauf sichtbar, lässt sich aber nicht mehr senden.")) return;
-    angebotUebernehmen(await ruf("POST", angebotsweg("/verwerfen")));
+    angebotUebernehmen(await ruf("POST", angebotsweg("/verwerfen"), {}));
     melden("Der Entwurf ist verworfen.", false);
   }
 

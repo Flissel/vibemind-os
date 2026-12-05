@@ -127,7 +127,7 @@ SCHREIBEND = [
     ("POST", "/v1/kunden", {"rechnungsname": "x", "anschrift": "", "mail": "", "kontakt_ref": ""}),
     ("PUT", "/v1/kunden/{kunde}", {"rechnungsname": "x", "anschrift": "", "mail": ""}),
     ("POST", "/v1/angebote/{entwurf}/senden", {"version": 1}),
-    ("POST", "/v1/angebote/{entwurf}/verwerfen", None),
+    ("POST", "/v1/angebote/{entwurf}/verwerfen", {}),
     ("POST", "/v1/angebote/{gesendet}/entscheidung", {"stand": "angenommen"}),
     ("POST", "/v1/angebote", {"kunde_id": "{kunde}", "zeilen": _ABWEICHEND}),
     ("PUT", "/v1/angebote/{entwurf}", {"kunde_id": "{kunde}", "zeilen": _ABWEICHEND}),
@@ -194,7 +194,7 @@ def test_fehlerbilder():                                                        
     assert fremd().post(f"/v1/angebote/{entwurf_id()}/senden", json={"version": 1}).status_code == 404
     assert fremd().get("/v1/angebote").json() == []
     assert fremd().get("/v1/kunden").json() == []
-    assert c("mensch").post(f"/v1/angebote/{gesendet_id()}/verwerfen").status_code == 409
+    assert c("mensch").post(f"/v1/angebote/{gesendet_id()}/verwerfen", json={}).status_code == 409
     assert c("mensch").post(f"/v1/angebote/{gesendet_id()}/entscheidung", json={"stand": "abgelehnt"}).status_code == 422
     assert nicht_angemeldet().get("/v1/ich").status_code == 401
 
@@ -263,7 +263,7 @@ MIT_KENNUNG = [
     ("PUT", "/v1/angebote/{entwurf}", {"kunde_id": "{kunde}", "zeilen": _ZEILE}),
     ("PUT", "/v1/angebote/{entwurf}", {"kunde_id": "{kunde}", "gueltig_tage": 14, "zeilen": _ZEILE}),
     ("POST", "/v1/angebote/{entwurf}/senden", {"version": 1}),
-    ("POST", "/v1/angebote/{entwurf}/verwerfen", None),
+    ("POST", "/v1/angebote/{entwurf}/verwerfen", {}),
     ("POST", "/v1/angebote/{gesendet}/entscheidung", {"stand": "angenommen"}),
     ("POST", "/v1/angebote/{gesendet}/entscheidung", {"stand": "abgelehnt", "grund": "zu teuer"}),
     ("POST", "/v1/angebote", {"kunde_id": "{kunde}", "zeilen": _ZEILE}),
@@ -305,13 +305,13 @@ def test_fremde_kennungen_sind_404_und_aendern_nichts():
 
 def test_fehlerrumpf_ist_immer_deutsch_und_ohne_detail():
     antworten = [
-        c("mensch").post("/v1/kunden", content=b"kaputt"),
+        c("mensch").post("/v1/kunden", content=b"kaputt", headers={"content-type": "application/json"}),
         c("mensch").post("/v1/kunden", json={"rechnungsname": 3, "anschrift": "", "mail": "", "kontakt_ref": ""}),
         c("mensch").post("/v1/kunden", json={"rechnungsname": "", "anschrift": "", "mail": "", "kontakt_ref": ""}),
         c("mensch").get("/v1/gibtsnicht"),
         c("mensch").delete("/v1/kunden"),
         c("agent").post("/v1/kunden", json={}),
-        c("mensch").post(f"/v1/angebote/{gesendet_id()}/verwerfen"),
+        c("mensch").post(f"/v1/angebote/{gesendet_id()}/verwerfen", json={}),
     ]
     assert [a.status_code for a in antworten] == [422, 422, 422, 404, 405, 403, 409]
     for a in antworten:
@@ -465,3 +465,37 @@ def test_mensch_legt_fassung_kunde_und_paket_an():
     assert k.status_code == 201 and k.json()["rechnungsname"] == "Neu AG"
     p = m.post("/v1/pakete", json={"name": "Klein", "zeilen": [{"schluessel": "beratung", "menge_hundertstel": 100}]})
     assert p.status_code == 201 and p.json()["name"] == "Klein"
+
+
+# --- Fix-Welle: jeder schreibende Weg verlangt JSON -----------------------------------------
+
+_KEIN_JSON = {"fehler": "Der Rumpf muss JSON sein."}
+
+
+@pytest.mark.parametrize("methode,weg,rumpf", SCHREIBEND)
+@pytest.mark.parametrize("art", [None, "text/plain", "application/x-www-form-urlencoded", "multipart/form-data"])
+def test_schreibender_weg_ohne_json_ist_415_und_aendert_nichts(methode, weg, rumpf, art):
+    """Die Abwehr gegen Formulare fremder Seiten: ohne application/json kein Rumpf und keine Aenderung."""
+    vorher = _stand()
+    kopf = {} if art is None else {"content-type": art}
+    r = c("mensch").request(methode, fuellen(weg), content=b"{}", headers=kopf)
+    assert (r.status_code, r.json()) == (415, _KEIN_JSON)
+    assert vorher == _stand()
+
+
+def test_json_mit_zeichensatz_gilt_als_json():
+    r = c("mensch").post("/v1/kunden", content=b'{"rechnungsname": "Neu AG", "anschrift": "", "mail": "", "kontakt_ref": ""}',
+                         headers={"content-type": "application/json; charset=utf-8"})
+    assert r.status_code == 201
+
+
+def test_415_erst_nach_401_und_403():
+    assert nicht_angemeldet().post("/v1/kunden", content=b"{}", headers={"content-type": "text/plain"}).status_code == 401
+    assert c("agent").post("/v1/kunden", content=b"{}", headers={"content-type": "text/plain"}).status_code == 403
+
+
+def test_verwerfen_verlangt_ein_leeres_objekt():
+    vorher = _stand()
+    assert c("mensch").post(f"/v1/angebote/{entwurf_id()}/verwerfen", json={"grund": "x"}).status_code == 422
+    assert vorher == _stand()
+    assert c("mensch").post(f"/v1/angebote/{entwurf_id()}/verwerfen", json={}).json()["stand"] == "verworfen"

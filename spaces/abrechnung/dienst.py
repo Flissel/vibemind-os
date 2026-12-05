@@ -37,7 +37,8 @@ from spaces.abrechnung.speicher import Gesperrt, NichtGefunden, Speicher, Unguel
 GUELTIG_TAGE_VORGABE = 30
 VERLAUF_HOECHSTENS = 100
 CSP_DRUCK = "default-src 'none'; style-src 'unsafe-inline'"
-CSP_SEITE = "default-src 'none'; style-src 'self'; script-src 'self'; connect-src 'self'"
+CSP_SEITE = ("default-src 'none'; style-src 'self'; script-src 'self'; connect-src 'self'; "
+             "base-uri 'none'; form-action 'none'")
 WEB = Path(__file__).resolve().parent / "web"
 _HTML = "text/html; charset=utf-8"
 # Genau diese fuenf Dateien; der Name aus der Anfrage wird nie zu einem Pfad zusammengesetzt.
@@ -145,6 +146,17 @@ class SendenEin(_Rumpf):
 class EntscheidungEin(_Rumpf):
     stand: StrictStr
     grund: StrictStr = ""
+
+
+class LeerEin(_Rumpf):
+    """Ein Weg ohne Angaben verlangt trotzdem ein JSON-Objekt, und zwar `{}`."""
+
+
+def _ist_json(request: Request) -> bool:
+    """Ob die Anfrage `Content-Type: application/json` traegt (mit oder ohne Zeichensatz). Ein
+    Formular einer fremden Seite kann das nicht setzen, ohne dass der Browser vorher fragt."""
+    art = request.headers.get("content-type", "").split(";", 1)[0].strip().lower()
+    return art == "application/json"
 
 
 def _rumpf_lesen(modell: type[BaseModel], roh: bytes) -> BaseModel:
@@ -298,7 +310,8 @@ def app_bauen(speicher: Speicher, wer: Callable[[Request], Angemeldet], ausstell
     def weg(methode: str, pfad: str, handlung: Handlung, rumpf: type[BaseModel] | None = None,
             status: int = 200, vorab: Callable[..., None] | None = None,
             ) -> Callable[[Callable[..., object]], Callable[..., object]]:
-        """Traegt einen Weg ein. Reihenfolge je Anfrage: angemeldet, darf, `vorab`, Rumpf, Speicher.
+        """Traegt einen Weg ein. Reihenfolge je Anfrage: angemeldet, darf, bei POST und PUT
+        `Content-Type: application/json` (sonst 415), `vorab`, Rumpf, Speicher.
         `vorab` bekommt `ich` und die Pfad-Parameter und prueft, was vor dem Rumpf feststehen muss.
         Der Weg bekommt `ich`, `jetzt`, die Pfad-Parameter und, wenn es einen gibt, `ein`."""
         def eintragen(funktion: Callable[..., object]) -> Callable[..., object]:
@@ -306,6 +319,8 @@ def app_bauen(speicher: Speicher, wer: Callable[[Request], Angemeldet], ausstell
                 ich = await run_in_threadpool(wer, request)
                 if not darf(ich.urheber.art, handlung):
                     raise _Verboten()
+                if methode in ("POST", "PUT") and not _ist_json(request):
+                    return _fehler(415, "Der Rumpf muss JSON sein.")
                 werte: dict[str, object] = dict(request.path_params)
                 if vorab is not None:
                     await run_in_threadpool(vorab, ich, **werte)
@@ -463,8 +478,8 @@ def app_bauen(speicher: Speicher, wer: Callable[[Request], Angemeldet], ausstell
         a = speicher.angebot_entscheiden(ich.org, angebot_id, stand, ein.grund, ich.urheber, jetzt)
         return voll(ich, a, jetzt)
 
-    @weg("POST", "/v1/angebote/{angebot_id}/verwerfen", "angebot_verwerfen")
-    def angebot_verwerfen(ich: Angemeldet, jetzt: datetime, angebot_id: str) -> dict[str, object]:
+    @weg("POST", "/v1/angebote/{angebot_id}/verwerfen", "angebot_verwerfen", LeerEin)
+    def angebot_verwerfen(ich: Angemeldet, jetzt: datetime, angebot_id: str, ein: LeerEin) -> dict[str, object]:
         return voll(ich, speicher.angebot_verwerfen(ich.org, angebot_id, ich.urheber, jetzt), jetzt)
 
     # --- Seiten: leere Huellen, ohne `wer` -----------------------------------------------------

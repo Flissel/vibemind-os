@@ -17,7 +17,8 @@ from spaces.abrechnung.tests.vorschau import vorschau_app
 
 WEB = Path(__file__).resolve().parents[1] / "web"
 T = datetime(2026, 12, 5, 9, 0, tzinfo=timezone.utc)
-CSP_SEITE = "default-src 'none'; style-src 'self'; script-src 'self'; connect-src 'self'"
+CSP_BRIEF = "default-src 'none'; style-src 'self'; script-src 'self'; connect-src 'self'"
+CSP_SEITE = CSP_BRIEF + "; base-uri 'none'; form-action 'none'"
 
 
 # --- aus dem Brief ---------------------------------------------------------------------------
@@ -121,6 +122,36 @@ def test_jeder_weg_im_skript_ist_ein_weg_des_dienstes():
     assert genannt
     for anfang in genannt:
         assert any(weg.startswith(anfang) for weg in wege), anfang
+
+
+def test_jeder_gerufene_weg_steht_genau_so_in_der_app():
+    """Auch die Endungen, die die Angebotsseite an /v1/angebote/{id} haengt, gibt es wirklich."""
+    pfade = {r.path for r in vorschau_app(T).routes if isinstance(r, APIRoute)}
+    ohne_kennung = {re.sub(r"\{\w+\}", "", p) for p in pfade}
+    skript = (WEB / "abrechnung.js").read_text(encoding="utf-8") + (WEB / "angebot.js").read_text(encoding="utf-8")
+    woertlich = set(re.findall(r'"(/(?:v1|sicht)[a-z/]*)"', skript))
+    assert woertlich and not woertlich - ohne_kennung, woertlich - ohne_kennung
+    endungen = set(re.findall(r'angebotsweg\("([a-z/]*)"\)', skript))
+    assert {"/senden", "/druck", "/verwerfen", "/entscheidung"} <= endungen
+    assert {"/v1/angebote/{angebot_id}" + e for e in endungen | {""}} <= pfade
+
+
+def _wege_ausserhalb_v1(app) -> set[tuple[str, str]]:
+    return {(m, r.path) for r in app.routes for m in getattr(r, "methods", None) or {"?"}
+            if not getattr(r, "path", "").startswith("/v1")}
+
+
+def test_ausserhalb_von_v1_gibt_es_nur_die_seiten():
+    app = app_bauen(beispiel(T), _niemand, vorschau.AUSSTELLER, uhr=lambda: T)
+    assert _wege_ausserhalb_v1(app) == {("GET", "/"), ("GET", "/angebot"), ("GET", "/web/{name}")}
+    assert _wege_ausserhalb_v1(vorschau_app(T)) == {("GET", "/"), ("GET", "/angebot"), ("GET", "/web/{name}"),
+                                                    ("GET", "/sicht"), ("GET", "/sicht/{art}")}
+
+
+def test_csp_enthaelt_die_vier_angaben_des_briefs():
+    kopf = TestClient(vorschau_app(T)).get("/").headers["content-security-policy"]
+    assert kopf.startswith(CSP_BRIEF)
+    assert "base-uri 'none'" in kopf and "form-action 'none'" in kopf
 
 
 # --- die Vorschau ------------------------------------------------------------------------------
