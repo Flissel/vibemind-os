@@ -10,7 +10,8 @@ Verdraengung rechnet rang.py bei jedem Lesen neu.
 
 Eine Bewertung legt der Dienst als Pruefauftrag an und gibt den Lauf an `starten` (im Betrieb etwa
 ein eigener Thread). Was im Lauf scheitert, wird protokolliert und nie an eine Anfrage
-weitergereicht; den Stand zeigt der Pruefauftrag.
+weitergereicht; den Stand zeigt der Pruefauftrag. Nach einer Annahme stoesst der Dienst einen
+Plan-Vorschlag an (dienst_plan.py); scheitert das, gilt die Annahme trotzdem.
 """
 from __future__ import annotations
 
@@ -338,8 +339,13 @@ def _lauf(speicher: Speicher, pruefer: Pruefer, org: str, auftrag: Pruefauftrag,
 # --- Die Wege ---------------------------------------------------------------------------------
 def eingang_wege(app: FastAPI, speicher: Speicher, angemeldet: Callable[[Request], Angemeldet],
                  uhr: Callable[[], datetime], pruefer: Pruefer | None,
-                 starten: Callable[[Callable[[], None]], None]) -> None:
-    """Haengt die Wege des Eingangs an `app`. Die Fehlerbehandlung kommt von dienst.app_bauen."""
+                 starten: Callable[[Callable[[], None]], None],
+                 nach_annahme: Callable[[str, str], None] | None = None) -> None:
+    """Haengt die Wege des Eingangs an `app`. Die Fehlerbehandlung kommt von dienst.app_bauen.
+
+    `nach_annahme(org, projekt_id)` laeuft, nachdem der Speicher eine Annahme festgehalten hat (dort
+    stoesst dienst.app_bauen den Plan-Vorschlag an). Was darin scheitert, aendert die Antwort nicht.
+    """
 
     def projekt_laden(ich: Angemeldet, projekt_id: str) -> Projekt:
         """Das Projekt eines Vorhabens, das `ich` sehen darf; sonst, oder ohne Einreichung, 404."""
@@ -474,6 +480,13 @@ def eingang_wege(app: FastAPI, speicher: Speicher, angemeldet: Callable[[Request
         erlaubt(rechte.darf_entscheiden(ich.mitglied, projekt))
         if rumpf.ueberstimmen:
             erlaubt(rechte.darf_ueberstimmen(ich.mitglied, projekt))
-        speicher.entscheiden(ich.org, projekt.id, rumpf.art, rumpf.begruendung, rumpf.projektleitung_id,
-                             rumpf.ueberstimmen, ich.mitglied.id, uhr())
+        entscheidung = speicher.entscheiden(ich.org, projekt.id, rumpf.art, rumpf.begruendung,
+                                            rumpf.projektleitung_id, rumpf.ueberstimmen, ich.mitglied.id, uhr())
+        if entscheidung.art == "angenommen" and nach_annahme is not None:
+            try:
+                nach_annahme(ich.org, projekt.id)
+            except Exception as fehler:
+                # Die Annahme gilt; nur die Art des Fehlers, kein Text.
+                log.error("Projekt %s: nach der Annahme unerwarteter Fehler (%s).", projekt.id,
+                          type(fehler).__name__)
         return voll(ich, projekt.id)

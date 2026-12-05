@@ -10,6 +10,10 @@ from spaces.portfolio.rechte import (
     darf_entscheiden,
     darf_fuehren,
     darf_kapazitaet_pflegen,
+    darf_plan_bestaetigen_anteil,
+    darf_plan_bestaetigen_ganz,
+    darf_plan_verlangen,
+    darf_plan_verwerfen,
     darf_planen,
     darf_stand_setzen,
     darf_ueberstimmen,
@@ -91,6 +95,27 @@ def test_bewertung_verlangen_nach_dem_eingang_nur_wer_entscheiden_darf():
     assert not darf_bewertung_verlangen(milo, laeuft) and darf_bewertung_verlangen(mara, laeuft)
     for stand in ("vorhaben", "zurueckgestellt"):
         assert darf_bewertung_verlangen(milo, replace(vorhaben, stand=stand))
+
+
+def test_plan_rechte():
+    angenommen = replace(vorhaben, stand="angenommen", projektleitung_id=mara.id)
+    _gilt(darf_plan_bestaetigen_ganz, angenommen, wahr=[mara], falsch=[milo, ida, gesa, kemal])
+    _gilt(darf_plan_verlangen, angenommen, wahr=[mara], falsch=[milo, ida, gesa, kemal])
+    _gilt(darf_plan_verwerfen, angenommen, wahr=[mara, gesa], falsch=[milo, ida, kemal, ilja])
+    ohne_leitung = replace(angenommen, projektleitung_id=None)
+    _gilt(darf_plan_bestaetigen_ganz, ohne_leitung, wahr=[], falsch=[mara, gesa])
+
+
+def test_plan_anteil_bestaetigt_die_leitung_der_abteilung():
+    leitungen_it = [ida]
+    assert darf_plan_bestaetigen_anteil(ida, "it", leitungen_it)
+    assert not darf_plan_bestaetigen_anteil(ilja, "it", leitungen_it)  # Mitarbeit
+    assert not darf_plan_bestaetigen_anteil(mara, "it", leitungen_it)  # fremde Leitung
+    assert not darf_plan_bestaetigen_anteil(gesa, "it", leitungen_it)  # die Abteilung hat eine Leitung
+    # Ohne Leitung bestaetigt die Geschaeftsfuehrung, sonst niemand.
+    assert darf_plan_bestaetigen_anteil(gesa, "einkauf", [])
+    assert not darf_plan_bestaetigen_anteil(ida, "einkauf", [])
+    assert not darf_plan_bestaetigen_anteil(Mitglied("e", "E", "einkauf", "mitarbeit"), "einkauf", [])
 
 
 def test_kapazitaet_pflegt_nur_die_leitung_der_abteilung():

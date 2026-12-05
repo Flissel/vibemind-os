@@ -11,7 +11,8 @@ Fortschritt wird nur gerechnet (fortschritt.py): kein Weg und kein Feld nimmt ei
 an. Kein Weg legt ein Projekt oder ein Portfolio an, keiner loescht etwas. Fehler antworten
 immer mit `{"fehler": "<Satz>"}`. Die Wege des Eingangs (Vorhaben, Belege, Bewertung,
 Entscheidung) stehen in dienst_eingang.py, die der Rangfolge (Rangfolge, Kapazitaet, Vorziehen)
-in dienst_rang.py, die des Gespraechs mit dem Agenten in dienst_gespraech.py; `app_bauen` haengt sie an. Jedes Projekt in Portfolio und Projektsicht traegt
+in dienst_rang.py, die des Gespraechs mit dem Agenten in dienst_gespraech.py, die des Plan-Vorschlags
+und der Hinweise in dienst_plan.py; `app_bauen` haengt sie an. Jedes Projekt in Portfolio und Projektsicht traegt
 dazu Rang und Bewertung, gerechnet einmal je Anfrage.
 
 Die vier Seiten (`/` Portfolio, `/projekt?id=` Projekt, `/eingang` Eingang, `/rangfolge`
@@ -36,7 +37,8 @@ from spaces.portfolio import rechte
 from spaces.portfolio.eingang import FEHLT_SATZ
 from spaces.portfolio.fortschritt import Fortschritt, projekt_fortschritt
 from spaces.portfolio.gespraech import Fuehrer
-from spaces.portfolio.modell import Abteilung, Anteil, Arbeitspaket, Mitglied, PaketStand, Projekt
+from spaces.portfolio.modell import Abteilung, Anteil, Arbeitspaket, Mitglied, PaketStand, Projekt, VerlaufsEintrag
+from spaces.portfolio.plan import Planer
 from spaces.portfolio.pruefung import Pruefer
 from spaces.portfolio.speicher import (
     Doppelt,
@@ -60,6 +62,8 @@ RUMPF_FALSCH = "Die Angaben passen nicht: Ein Feld fehlt, hat einen falschen Wer
 UNERWARTET = "Da ist etwas schiefgegangen. Bitte später erneut versuchen."
 VERALTET = "Die Angaben haben sich inzwischen geändert. Bitte neu laden."
 PRUEFUNG = "Prüfung"  # Urheber im Verlauf, wenn kein Mitglied die Bewertung verlangt hat
+AGENT = "Agent"  # Urheber im Verlauf, wenn der Agent einen Plan vorgeschlagen hat oder daran gescheitert ist
+_VOM_AGENTEN = ("plan_vorgeschlagen", "plan_gescheitert")
 _VERBORGEN = ("vorhaben", "in_pruefung", "zurueckgestellt", "abgelehnt")  # nur mit darf_vorhaben_sehen
 _TEXT_JE_STATUS = {401: NICHT_ANGEMELDET, 403: NICHT_ERLAUBT, 404: NICHT_GEFUNDEN,
                    405: "Diese Aktion gibt es hier nicht."}
@@ -80,6 +84,17 @@ GRUND_SATZ: dict[str, str] = {
 GESPRAECH_GRUND_SATZ: dict[str, str] = {
     "antwortet_noch": "Der Agent antwortet noch.",
     "uebernommen": "Dieses Gespräch ist schon als Vorhaben übernommen.",
+}
+# Ein Satz je Grund aus speicher.PLAN_GRUENDE (409 auf den Wegen des Plan-Vorschlags).
+PLAN_GRUND_SATZ: dict[str, str] = {
+    "nicht_angenommen": "Einen Plan gibt es nur für ein angenommenes Projekt.",
+    "plan_offen": "Es gibt schon einen Vorschlag, der entsteht oder auf Bestätigung wartet.",
+    "entsteht": "Der Agent arbeitet noch an diesem Vorschlag.",
+    "verworfen": "Dieser Vorschlag ist verworfen.",
+    "gilt": "Dieser Plan gilt schon.",
+    "gescheitert": "Dieser Vorschlag ist gescheitert. Die Projektleitung kann einen neuen verlangen.",
+    "anteil_vorhanden": "Eine Abteilung dieses Vorschlags hat am Projekt schon einen Anteil. So kann der Plan "
+                        "nicht gelten; bitte den Vorschlag verwerfen.",
 }
 
 WEB = Path(__file__).resolve().parent / "web"
@@ -184,10 +199,12 @@ def sichtbares_projekt(speicher: Speicher, ich: Angemeldet, projekt_id: str) -> 
 
 
 def verlauf_von(speicher: Speicher, ich: Angemeldet, projekt_id: str, namen: dict[str, str]) -> list[dict]:
-    """Der Verlauf eines Projekts, neuester Eintrag zuerst. Ohne Urheber war es die Pruefung."""
-    return [{"zeit": _zeit(e.zeit),
-             "urheber": namen.get(e.urheber_id, UNBEKANNT) if e.urheber_id else PRUEFUNG,
-             "art": e.art, "alt": e.alt, "neu": e.neu}
+    """Der Verlauf eines Projekts, neuester Eintrag zuerst. Ohne Urheber war es die Pruefung oder der Agent."""
+    def urheber(e: VerlaufsEintrag) -> str:
+        if e.urheber_id:
+            return namen.get(e.urheber_id, UNBEKANNT)
+        return AGENT if e.art in _VOM_AGENTEN else PRUEFUNG
+    return [{"zeit": _zeit(e.zeit), "urheber": urheber(e), "art": e.art, "alt": e.alt, "neu": e.neu}
             for e in speicher.verlauf(ich.org, projekt_id)]
 
 
@@ -275,14 +292,17 @@ def app_bauen(speicher: Speicher, wer: Callable[[Request], Angemeldet],
               uhr: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
               pruefer: Pruefer | None = None,
               starten: Callable[[Callable[[], None]], None] = _sofort,
-              fuehrer: Fuehrer | None = None) -> FastAPI:
-    """Die App. Ohne `pruefer` wird nichts bewertet, ohne `fuehrer` antwortet im Gespraech kein Agent.
-    `starten` fuehrt einen Prueflauf oder einen Schritt des Gespraechs aus; die Vorgabe sofort in
-    der Anfrage, im Betrieb etwa in einem eigenen Thread."""
-    # Erst hier: dienst_eingang, dienst_rang und dienst_gespraech bauen auf diesem Modul auf
-    # (Ruempfe, Antworten, Fehler).
+              fuehrer: Fuehrer | None = None,
+              planer: Planer | None = None) -> FastAPI:
+    """Die App. Ohne `pruefer` wird nichts bewertet, ohne `fuehrer` antwortet im Gespraech kein Agent,
+    ohne `planer` entsteht kein Plan-Vorschlag. `starten` fuehrt einen Prueflauf, einen Schritt des
+    Gespraechs oder einen Plan-Lauf aus; die Vorgabe sofort in der Anfrage, im Betrieb etwa in einem
+    eigenen Thread."""
+    # Erst hier: dienst_eingang, dienst_rang, dienst_gespraech und dienst_plan bauen auf diesem Modul
+    # auf (Ruempfe, Antworten, Fehler).
     from spaces.portfolio.dienst_eingang import eingang_wege
     from spaces.portfolio.dienst_gespraech import gespraech_wege
+    from spaces.portfolio.dienst_plan import plan_wege, vorschlag_anstossen
     from spaces.portfolio.dienst_rang import herkunft_felder, rang_felder, rang_rechnen, rang_wege
 
     app = FastAPI(title="portfolio", docs_url=None, redoc_url=None, openapi_url=None)
@@ -313,7 +333,8 @@ def app_bauen(speicher: Speicher, wer: Callable[[Request], Angemeldet],
 
     @app.exception_handler(Gesperrt)
     async def gesperrt(request: Request, f: Gesperrt):
-        satz = GRUND_SATZ.get(f.grund) or GESPRAECH_GRUND_SATZ.get(f.grund) or GRUND_SATZ["falscher_stand"]
+        satz = (GRUND_SATZ.get(f.grund) or GESPRAECH_GRUND_SATZ.get(f.grund) or PLAN_GRUND_SATZ.get(f.grund)
+                or GRUND_SATZ["falscher_stand"])
         return _antwort(409, satz)
 
     @app.exception_handler(Unvollstaendig)
@@ -415,9 +436,14 @@ def app_bauen(speicher: Speicher, wer: Callable[[Request], Angemeldet],
         neu = speicher.paket_aufwand_setzen(ich.org, paket.id, rumpf.aufwand_pt, ich.mitglied.id, uhr())
         return _paket(neu, namen_von(speicher, ich))
 
-    eingang_wege(app, speicher, angemeldet, uhr, pruefer, starten)
+    def nach_annahme(org: str, projekt_id: str) -> None:
+        if planer is not None:
+            vorschlag_anstossen(speicher, planer, org, projekt_id, uhr, starten)
+
+    eingang_wege(app, speicher, angemeldet, uhr, pruefer, starten, nach_annahme)
     rang_wege(app, speicher, angemeldet, uhr)
     gespraech_wege(app, speicher, angemeldet, uhr, fuehrer, starten)
+    plan_wege(app, speicher, angemeldet, uhr, planer, starten)
 
     # --- Seiten: nur die Dateien aus SEITEN, ohne Anmeldung (die Daten holt das Skript) -------
     dateien = {name: (WEB / name, art) for name, art in SEITEN.items()}  # fest, beim Bauen der App

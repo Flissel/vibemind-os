@@ -97,7 +97,7 @@ def schreibende_wege(v: TestClient) -> set[tuple[str, str]]:
 
 def alles_sichtbare(v: TestClient) -> dict:
     """Was die gewaehlte Person sieht: sich selbst, alle Portfolios und jedes Projekt mit Verlauf,
-    dazu den Eingang und jedes Vorhaben darin und die eigenen Gespraeche."""
+    dazu den Eingang und jedes Vorhaben darin, die eigenen Gespraeche und die Hinweise (Plan-Vorschlaege)."""
     portfolios = {name: v.get(f"/v1/portfolios/{kennung}").json() for name, kennung in abteilungen(v).items()}
     kennungen = sorted({p["id"] for pf in portfolios.values() for p in pf["projekte"]})
     eingang = v.get("/v1/eingang").json()
@@ -106,7 +106,8 @@ def alles_sichtbare(v: TestClient) -> dict:
             "projekte": {k: v.get(f"/v1/projekte/{k}").json() for k in kennungen},
             "eingang": eingang,
             "vorhaben": {e["id"]: v.get(f"/v1/vorhaben/{e['id']}").json() for e in eingang["vorhaben"]},
-            "gespraeche": {g["id"]: v.get(f"/v1/gespraeche/{g['id']}").json() for g in gespraeche}}
+            "gespraeche": {g["id"]: v.get(f"/v1/gespraeche/{g['id']}").json() for g in gespraeche},
+            "hinweise": v.get("/v1/hinweise").json()}
 
 
 # --- Abnahme ----------------------------------------------------------------------------------
@@ -332,6 +333,47 @@ def _gespraech_uebernehmen(v: TestClient) -> tuple[str, dict]:
     return f"/v1/gespraeche/{kennung}/uebernehmen", {}
 
 
+def _angenommen_mit_plan(v: TestClient) -> tuple[str, str]:
+    """Gesa nimmt die Rücksendung im Kundenportal an (Projektleitung Kira); der Beispiel-Planer schlaegt
+    einen Plan vor. Gibt (Projekt, Vorschlag)."""
+    sicht_als(v, "Gesa")
+    kennung = next(e["id"] for e in v.get("/v1/eingang").json()["vorhaben"]
+                   if e["name"] == "Rücksendung im Kundenportal")
+    kira = next(p["id"] for p in v.get("/vorschau/personen").json() if p["name"] == "Kira")
+    antwort = v.post(f"/v1/vorhaben/{kennung}/entscheidung",
+                     json={"art": "angenommen", "begruendung": "Der Kundenservice braucht es vor Weihnachten.",
+                           "projektleitung_id": kira, "ueberstimmen": True})
+    assert antwort.status_code == 200, antwort.text
+    vorschlag = v.get(f"/v1/projekte/{kennung}/plaene").json()[0]
+    assert vorschlag["stand"] == "offen"
+    return kennung, vorschlag["id"]
+
+
+def _plan_verlangen(v: TestClient) -> tuple[str, dict]:
+    kennung, plan_id = _angenommen_mit_plan(v)
+    sicht_als(v, "Kira")  # Projektleitung; erst den offenen Vorschlag verwerfen, dann einen neuen verlangen
+    assert v.post(f"/v1/plaene/{plan_id}/verwerfen", json={"grund": "Zu grob."}).status_code == 200
+    return f"/v1/projekte/{kennung}/plaene", {}
+
+
+def _plan_anteil(v: TestClient) -> tuple[str, dict]:
+    _, plan_id = _angenommen_mit_plan(v)
+    sicht_als(v, "Ida")  # Leitung IT bestaetigt den Anteil der IT
+    return f"/v1/plaene/{plan_id}/anteil", {"abteilung_id": abteilungen(v)["IT"]}
+
+
+def _plan_ganz(v: TestClient) -> tuple[str, dict]:
+    _, plan_id = _angenommen_mit_plan(v)
+    sicht_als(v, "Kira")
+    return f"/v1/plaene/{plan_id}/ganz", {}
+
+
+def _plan_verwerfen(v: TestClient) -> tuple[str, dict]:
+    _, plan_id = _angenommen_mit_plan(v)
+    sicht_als(v, "Kira")
+    return f"/v1/plaene/{plan_id}/verwerfen", {"grund": "Zu grob."}
+
+
 GUELTIG: dict[tuple[str, str], Callable[[TestClient], tuple[str, dict]]] = {
     ("POST", "/v1/projekte/{projekt_id}/anteile"): _anteil_anlegen,
     ("POST", "/v1/anteile/{anteil_id}/arbeitspakete"): _paket_anlegen,
@@ -352,6 +394,10 @@ GUELTIG: dict[tuple[str, str], Callable[[TestClient], tuple[str, dict]]] = {
     ("POST", "/v1/gespraeche"): _gespraech_beginnen,
     ("POST", "/v1/gespraeche/{gespraech_id}/nachrichten"): _nachricht_senden,
     ("POST", "/v1/gespraeche/{gespraech_id}/uebernehmen"): _gespraech_uebernehmen,
+    ("POST", "/v1/projekte/{projekt_id}/plaene"): _plan_verlangen,
+    ("POST", "/v1/plaene/{plan_id}/anteil"): _plan_anteil,
+    ("POST", "/v1/plaene/{plan_id}/ganz"): _plan_ganz,
+    ("POST", "/v1/plaene/{plan_id}/verwerfen"): _plan_verwerfen,
 }
 
 # Die Gegenprobe dieses Wegs haengt vom Stand ab, nicht vom Rumpf: Der Rumpf kommt durch, die

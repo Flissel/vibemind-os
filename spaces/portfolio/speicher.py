@@ -93,8 +93,10 @@ GRUENDE = ("laeuft_schon", "falscher_stand", "unveraendert", "heute_schon", "ent
            "keine_bewertung", "bewertung_veraltet", "unter_schwelle")
 GESPRAECH_GRUENDE = ("antwortet_noch", "uebernommen")  # Gruende fuer `Gesperrt` beim Gespraech
 # Gruende fuer `Gesperrt` beim Plan-Vorschlag: das Projekt ist nicht (mehr) angenommen, ein Vorschlag
-# ist schon unterwegs, oder der Vorschlag steht nicht auf `offen` (dann sein Stand).
-PLAN_GRUENDE = ("nicht_angenommen", "plan_offen", "entsteht", "verworfen", "gilt", "gescheitert")
+# ist schon unterwegs, der Vorschlag steht nicht auf `offen` (dann sein Stand), oder bei der letzten
+# Bestaetigung hat eine Abteilung des Plans am Projekt schon einen Anteil (so kann er nie gelten).
+PLAN_GRUENDE = ("nicht_angenommen", "plan_offen", "entsteht", "verworfen", "gilt", "gescheitert",
+                "anteil_vorhanden")
 PRUEF_FRIST = timedelta(minutes=30)
 PLAN_FRIST = timedelta(minutes=30)  # so lange sperrt ein Vorschlag, der noch entsteht, einen neuen
 ANTWORT_FRIST = timedelta(minutes=5)  # so lange sperrt ein wartendes Gespraech die naechste Nachricht
@@ -1104,7 +1106,8 @@ class SpeicherImGedaechtnis:
         Wirken heisst: alle Anteile und Pakete anlegen, das Projekt auf `laeuft`, den Plan auf `gilt`,
         jeder Verlaufseintrag mit der bestaetigenden Person als Urheber. Vorher wird alles geprueft:
         ist das Projekt nicht mehr angenommen (`Gesperrt("nicht_angenommen")`) oder hat eine Abteilung
-        schon einen Anteil (`Doppelt`), bleibt alles, wie es war, auch die Bestaetigung selbst.
+        schon einen Anteil (`Gesperrt("anteil_vorhanden")`; nicht `Doppelt`, das hiesse "schon
+        bestaetigt"), bleibt alles, wie es war, auch die Bestaetigung selbst.
         """
         fertig = neu.ganz_bestaetigt_von_id is not None and all(a.bestaetigt_von_id is not None for a in neu.anteile)
         if fertig:
@@ -1117,7 +1120,7 @@ class SpeicherImGedaechtnis:
             for anteil in neu.anteile:
                 _gefunden(b.abteilungen, anteil.abteilung_id)
                 if _anteil_der_abteilung(b, projekt.id, anteil.abteilung_id) is not None:
-                    raise Doppelt(anteil.abteilung_id)
+                    raise Gesperrt("anteil_vorhanden")
         # Ab hier wird geschrieben; die Teile unten koennen nach der Pruefung oben nicht mehr scheitern.
         b.plaene[neu.id] = neu
         self._anhaengen(b, neu.projekt_id, urheber_id, jetzt, art, "", wert)

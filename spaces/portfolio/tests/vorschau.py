@@ -22,6 +22,7 @@ from pydantic import BaseModel, ConfigDict
 from spaces.portfolio.beispiel import ORG, BeispielPruefer, beispielfirma
 from spaces.portfolio.dienst import Angemeldet, NichtAngemeldet, app_bauen
 from spaces.portfolio.gespraech import BeispielFuehrer, Fuehrer
+from spaces.portfolio.plan import BeispielPlaner, Planer
 from spaces.portfolio.pruefung import Pruefer
 
 HOST = "127.0.0.1"
@@ -41,12 +42,13 @@ def _jetzt() -> datetime:
 
 
 def vorschau_app(jetzt: datetime | None = None, pruefer: Pruefer | None = None,
-                 fuehrer: Fuehrer | None = None) -> FastAPI:
+                 fuehrer: Fuehrer | None = None, planer: Planer | None = None) -> FastAPI:
     """Ein frischer Dienst auf einer frischen Beispielfirma, dazu die zwei Wege der Vorschau.
 
     Bewertet wird mit dem `BeispielPruefer` (Tests geben einen anderen als `pruefer`), durchs
-    Gespraech fuehrt der `BeispielFuehrer` (oder `fuehrer`), beides in der Anfrage selbst. Mit
-    `jetzt` steht die Uhr des Dienstes auf diesem Zeitpunkt (fuer Tests); ohne laeuft sie mit.
+    Gespraech fuehrt der `BeispielFuehrer` (oder `fuehrer`), den Plan nach einer Annahme schlaegt
+    der `BeispielPlaner` vor (oder `planer`), alles in der Anfrage selbst. Mit `jetzt` steht die Uhr
+    des Dienstes auf diesem Zeitpunkt (fuer Tests); ohne laeuft sie mit.
     """
     speicher = beispielfirma(jetzt or _jetzt())
     uhr = (lambda: jetzt) if jetzt is not None else _jetzt
@@ -67,7 +69,7 @@ def vorschau_app(jetzt: datetime | None = None, pruefer: Pruefer | None = None,
         return Angemeldet(ORG, mitglied)
 
     app = app_bauen(speicher, wer, uhr=uhr, pruefer=pruefer or BeispielPruefer(),
-                    fuehrer=fuehrer or BeispielFuehrer())
+                    fuehrer=fuehrer or BeispielFuehrer(), planer=planer or BeispielPlaner())
 
     @app.get("/vorschau/personen")
     def personen_lesen():

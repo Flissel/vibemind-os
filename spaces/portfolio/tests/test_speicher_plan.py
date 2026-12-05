@@ -100,7 +100,8 @@ def test_plan_anlegen(s, pid):
 
 
 def test_plan_gruende_getrennt():
-    assert PLAN_GRUENDE == ("nicht_angenommen", "plan_offen", "entsteht", "verworfen", "gilt", "gescheitert")
+    assert PLAN_GRUENDE == ("nicht_angenommen", "plan_offen", "entsteht", "verworfen", "gilt", "gescheitert",
+                            "anteil_vorhanden")
     assert GRUENDE == ("laeuft_schon", "falscher_stand", "unveraendert", "heute_schon", "entschieden",
                        "keine_bewertung", "bewertung_veraltet", "unter_schwelle")
 
@@ -329,7 +330,8 @@ def test_vorhandener_anteil_laesst_nichts_halb_angelegt(s, pid, plan):
     alle_bestaetigen(s, plan.id, ("ganz", "IT"))
     s.anteil_anlegen(ORG, pid, k(s, "Marketing"), "2027-01", "2027-01", k(s, "Mara"), T)
     stand, verlauf = s.plan(ORG, plan.id), s.verlauf(ORG, pid)
-    with pytest.raises(Doppelt):
+    # Nicht `Doppelt` (das hiesse: diese Stelle ist schon bestaetigt): der Plan kann so nicht mehr gelten.
+    with gesperrt("anteil_vorhanden"):
         s.plan_anteil_bestaetigen(ORG, plan.id, k(s, "Marketing"), k(s, "Mara"), T)
     assert s.plan(ORG, plan.id) == stand and s.verlauf(ORG, pid) == verlauf
     assert len(s.anteile(ORG, pid)) == 1 and s.pakete(ORG, pid) == []

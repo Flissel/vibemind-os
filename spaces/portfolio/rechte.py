@@ -9,8 +9,14 @@ Am Eingang: Ein Vorhaben sehen, wer es eingereicht hat, jede Leitung und die
 Geschaeftsfuehrung; aendern nur, wer es eingereicht hat. Entscheiden duerfen Leitung und
 Geschaeftsfuehrung, ueberstimmen nur die Geschaeftsfuehrung, beides nie ueber ein selbst
 eingereichtes Vorhaben. Kapazitaet pflegt die Leitung der jeweiligen Abteilung.
+
+Beim Plan-Vorschlag des Agenten: das Ganze bestaetigt und einen neuen verlangt die Projektleitung,
+den Anteil einer Abteilung bestaetigt ihre Leitung (ohne Leitung die Geschaeftsfuehrung), verwerfen
+duerfen Projektleitung und Geschaeftsfuehrung.
 """
 from __future__ import annotations
+
+from collections.abc import Sequence
 
 from spaces.portfolio.modell import Anteil, Mitglied, Projekt, ProjektStand
 
@@ -67,3 +73,29 @@ def darf_bewertung_verlangen(wer: Mitglied, projekt: Projekt) -> bool:
 def darf_kapazitaet_pflegen(wer: Mitglied, abteilung_id: str) -> bool:
     """Nur die Leitung genau dieser Abteilung."""
     return wer.stufe == "leitung" and wer.abteilung_id == abteilung_id
+
+
+# --- Plan-Vorschlag des Agenten ---------------------------------------------------------------
+def darf_plan_bestaetigen_ganz(wer: Mitglied, projekt: Projekt) -> bool:
+    """Den ganzen Plan bestaetigt nur die Projektleitung."""
+    return darf_fuehren(wer, projekt)
+
+
+def darf_plan_bestaetigen_anteil(wer: Mitglied, abteilung_id: str, leitungen_der_abteilung: Sequence[Mitglied]) -> bool:
+    """Den Anteil einer Abteilung bestaetigt ihre Leitung; hat sie keine, die Geschaeftsfuehrung.
+
+    `leitungen_der_abteilung` sind die Mitglieder dieser Abteilung mit Stufe `leitung`.
+    """
+    if wer.stufe == "leitung" and wer.abteilung_id == abteilung_id:
+        return True
+    return not leitungen_der_abteilung and wer.stufe == "geschaeftsfuehrung"
+
+
+def darf_plan_verwerfen(wer: Mitglied, projekt: Projekt) -> bool:
+    """Einen offenen Vorschlag verwerfen Projektleitung und Geschaeftsfuehrung."""
+    return darf_fuehren(wer, projekt) or wer.stufe == "geschaeftsfuehrung"
+
+
+def darf_plan_verlangen(wer: Mitglied, projekt: Projekt) -> bool:
+    """Einen neuen Vorschlag verlangt nur die Projektleitung."""
+    return darf_fuehren(wer, projekt)
