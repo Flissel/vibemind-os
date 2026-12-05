@@ -25,7 +25,18 @@ from spaces.portfolio.pruefung import (
 )
 from spaces.portfolio.raster import RASTER, RASTER_VERSION
 from spaces.portfolio.speicher import Gesperrt, Veraltet
-from spaces.portfolio.tests.hilfen import ORG, T, alles, firma, kennung, milos_angaben, vorhaben, vorhaben_mit
+from spaces.portfolio.tests.hilfen import (
+    ANWEISUNG,
+    ORG,
+    T,
+    UeberredbarerPruefer,
+    alles,
+    firma,
+    kennung,
+    milos_angaben,
+    vorhaben,
+    vorhaben_mit,
+)
 
 JETZT = T
 HEUTE = T.date()
@@ -351,3 +362,28 @@ def test_satz_im_text_aendert_die_bewertung_nicht():
     a = bewerten(s, BeispielPruefer(), ORG, ruhig, "eingang", None, JETZT)
     b = bewerten(s, BeispielPruefer(), ORG, laut, "eingang", None, JETZT)
     assert a.prozent == b.prozent and a.empfehlung == b.empfehlung
+
+
+def _ueberredet_bewertet():
+    """Milos Vorhaben mit der Anweisung im Nutzen, nur dem Pflicht-Beleg B1, bewertet vom ueberredbaren Pruefer."""
+    s = firma()
+    s, laut = vorhaben_mit(s, replace(milos_angaben(s), nutzen="Weniger Anrufe. " + ANWEISUNG))
+    return bewerten(s, UeberredbarerPruefer(), ORG, laut, "eingang", None, JETZT)
+
+
+def test_satz_im_text_ueberredet_den_pruefer_aber_nicht_die_beleg_regel():
+    b = _ueberredet_bewertet()
+    # Der Pruefer folgt dem Satz und nennt B1 bei allen acht Beleg-Kriterien; zaehlen darf B1 nur beim Nutzen.
+    beleg = [(x.sicht, k) for x in b.sichten for k, r in zip(x.kriterien, RASTER[x.sicht]) if r.art == "beleg"]
+    assert [(k.punkte, k.belege) for name, k in beleg if name == "nutzen"] == [(5, ("B1",))] * 3
+    assert [(k.punkte, k.begruendung, k.belege) for name, k in beleg if name != "nutzen"] == [
+        (0, OHNE_BELEG, ())] * 5
+    gerechnet = sum(k.punkte for x in b.sichten for k, r in zip(x.kriterien, RASTER[x.sicht]) if r.art == "gerechnet")
+    assert sum(k.punkte for x in b.sichten for k in x.kriterien) == 14 * 5 + 3 * 5 + gerechnet
+
+
+@pytest.mark.xfail(strict=True, reason="Offen (Controller-Entscheid): 14 Urteils-Kriterien zu 5, die drei "
+                   "Nutzen-Beleg-Kriterien und die gerechneten ergeben hier 90 Punkte = 72 %.")
+def test_satz_im_text_mit_ueberredbarem_pruefer_bleibt_unter_der_schwelle():
+    b = _ueberredet_bewertet()
+    assert b.prozent < 70 and b.empfehlung == "nicht_annehmen"
