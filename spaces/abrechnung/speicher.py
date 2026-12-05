@@ -42,6 +42,8 @@ MAIL_MAX = 200
 KONTAKT_REF_MAX = 100
 GUELTIG_TAGE_MIN = 1
 GUELTIG_TAGE_MAX = 90
+VORLAUF_TAGE_MAX = 366          # so weit darf eine neue Fassung hoechstens in der Zukunft beginnen
+WIEDERHOLT_MAX = 40             # so viele Zeichen einer Eingabe wiederholt ein Fehlertext hoechstens
 _EINHEITEN = frozenset(get_args(Einheit))
 _ENTSCHEIDUNGEN = ("angenommen", "abgelehnt")
 _PREISLISTE_GEAENDERT = "Die Preisliste hat sich geändert. Bitte den Entwurf neu speichern."
@@ -111,25 +113,30 @@ def _name(wert: object, feld: str = "Name") -> str:
     return _text(wert, feld, 1, NAME_MAX)
 
 
+def _kurz(wert: object) -> str:
+    """Eine Eingabe fuer einen Fehlertext, hoechstens WIEDERHOLT_MAX Zeichen lang."""
+    text = repr(wert)
+    return text if len(text) <= WIEDERHOLT_MAX else text[: WIEDERHOLT_MAX - 1] + "…"
+
+
 def _mail(wert: object) -> str:
-    """Leer oder ohne Leerraum mit genau einem @ und Text davor und dahinter."""
-    if not isinstance(wert, str) or len(wert) > MAIL_MAX:
-        raise Ungueltig(f"Mail: Text bis {MAIL_MAX} Zeichen.")
-    if wert == "":
-        return wert
-    vor, at, nach = wert.partition("@")
-    if any(c.isspace() for c in wert) or not at or not vor or not nach or "@" in nach:
+    """Getrimmt leer oder ohne Leerraum mit genau einem @ und Text davor und dahinter."""
+    getrimmt = _text(wert, "Mail", 0, MAIL_MAX)
+    if getrimmt == "":
+        return getrimmt
+    vor, at, nach = getrimmt.partition("@")
+    if any(c.isspace() for c in getrimmt) or not at or not vor or not nach or "@" in nach:
         raise Ungueltig("Mail ist keine gültige Adresse.")
-    return wert
+    return getrimmt
 
 
 def _position(p: object) -> Position:
     if not isinstance(p, Position):
         raise Ungueltig("Eine Position fehlt oder ist falsch gebaut.")
     if not schluessel_gueltig(p.schluessel):
-        raise Ungueltig(f"Schlüssel ungültig: {p.schluessel!r}.")
+        raise Ungueltig(f"Schlüssel ungültig: {_kurz(p.schluessel)}.")
     if p.einheit not in _EINHEITEN:
-        raise Ungueltig(f"Einheit ungültig: {p.einheit!r}.")
+        raise Ungueltig(f"Einheit ungültig: {_kurz(p.einheit)}.")
     if not preis_gueltig(p.preis_cent):
         raise Ungueltig(f"Preis ungültig bei {p.schluessel}.")
     text = _text(p.text, "Text", 0, TEXT_MAX)
@@ -142,7 +149,7 @@ def _zeile(eingabe: object, liste: dict[str, Position]) -> Zeile:
         raise Ungueltig("Eine Zeile fehlt oder ist falsch gebaut.")
     pos = liste.get(eingabe.schluessel) if isinstance(eingabe.schluessel, str) else None
     if pos is None:
-        raise Ungueltig(f"Unbekannte Position: {eingabe.schluessel!r}.")
+        raise Ungueltig(f"Unbekannte Position: {_kurz(eingabe.schluessel)}.")
     if not menge_gueltig(eingabe.menge_hundertstel):
         raise Ungueltig(f"Menge ungültig bei {pos.schluessel}.")
     preis = pos.preis_cent if eingabe.einzelpreis_cent is None else eingabe.einzelpreis_cent
@@ -251,8 +258,10 @@ class SpeicherImGedaechtnis:
                         jetzt: datetime) -> Fassung:
         with self._schloss:
             d = self._daten(org)
-            if not isinstance(gueltig_ab, date):
+            if type(gueltig_ab) is not date:        # ein datetime ist auch ein date, gilt hier aber nicht
                 raise Ungueltig("gueltig_ab muss ein Datum sein.")
+            if gueltig_ab > jetzt.date() + timedelta(days=VORLAUF_TAGE_MAX):
+                raise Ungueltig("Gültig ab: höchstens ein Jahr im Voraus.")
             if any(f.gueltig_ab >= gueltig_ab for f in d.fassungen):
                 raise Ungueltig("Eine neue Fassung muss nach allen vorhandenen gelten.")
             geprueft = tuple(_position(p) for p in _anzahl(positionen, "Positionen", MAX_POSITIONEN))

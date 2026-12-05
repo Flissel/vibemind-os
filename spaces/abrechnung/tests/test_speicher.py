@@ -288,3 +288,68 @@ def test_version_muss_eine_ganze_zahl_sein(w, version):
     a = w.s.angebot_speichern("o1", None, w.kunde.id, [E("beratung", 100)], 30, M, T)
     with pytest.raises(Ungueltig):
         w.s.angebot_senden("o1", a.id, version, M, T)
+
+
+# --- Fix-Welle: Fassung, Fehlertexte, Mail und unbelegte Zusagen ----------------------------
+
+def test_fassung_hoechstens_ein_jahr_im_voraus(w):
+    zu_weit = T.date() + timedelta(days=367)
+    vorher = (w.s.fassungen("o1"), w.s.verlauf("o1"))
+    with pytest.raises(Ungueltig, match="^Gültig ab: höchstens ein Jahr im Voraus.$"):
+        w.s.fassung_anlegen("o1", zu_weit, [Position("beratung", "Beratung", "stunde", 1, "")], M, T)
+    assert (w.s.fassungen("o1"), w.s.verlauf("o1")) == vorher
+    grenze = w.s.fassung_anlegen("o1", T.date() + timedelta(days=366),
+                                 [Position("beratung", "Beratung", "stunde", 1, "")], M, T)
+    assert grenze.gueltig_ab == date(2027, 12, 6)
+
+
+@pytest.mark.parametrize("tag", [datetime(2027, 1, 1), datetime(2027, 1, 1, tzinfo=timezone.utc), "2027-01-01"])
+def test_gueltig_ab_ist_genau_ein_datum(w, tag):
+    with pytest.raises(Ungueltig):
+        w.s.fassung_anlegen("o1", tag, [Position("beratung", "Beratung", "stunde", 1, "")], M, T)
+
+
+@pytest.mark.parametrize("aufruf", [
+    lambda s: s.fassung_anlegen("o1", date(2027, 1, 1), [Position("a" * 1000, "A", "stunde", 1, "")], M, T),
+    lambda s: s.fassung_anlegen("o1", date(2027, 1, 1), [Position("beratung", "A", "x" * 1000, 1, "")], M, T),
+    lambda s: s.angebot_speichern("o1", None, s.kunden("o1")[0].id, [E("b" * 1000, 100)], 30, M, T),
+])
+def test_fehlertexte_kuerzen_die_wiederholte_eingabe(w, aufruf):
+    with pytest.raises(Ungueltig) as fehler:
+        aufruf(w.s)
+    text = str(fehler.value)
+    assert "…" in text and len(text) < 80
+
+
+def test_kurze_eingabe_steht_ganz_im_fehlertext(w):
+    with pytest.raises(Ungueltig, match="^Unbekannte Position: 'gibtsnicht'.$"):
+        w.s.angebot_speichern("o1", None, w.kunde.id, [E("gibtsnicht", 100)], 30, M, T)
+
+
+def test_mail_wird_getrimmt(w):
+    k = w.s.kunde_anlegen("o1", "Muster AG", "", " info@muster.test ", "", M, T)
+    assert k.mail == "info@muster.test"
+    assert w.s.kunde_aendern("o1", k.id, "Muster AG", "", "post@muster.test\n", M, T).mail == "post@muster.test"
+
+
+def test_aufruf_der_nichts_aendert_haengt_keinen_eintrag_an(w):
+    n = len(w.s.verlauf("o1"))
+    assert w.s.kunde_aendern("o1", w.kunde.id, w.kunde.rechnungsname, w.kunde.anschrift, w.kunde.mail, M, T) == w.kunde
+    a = w.s.angebot_speichern("o1", None, w.kunde.id, [E("beratung", 100)], 30, M, T)
+    n = len(w.s.verlauf("o1"))
+    gleich = w.s.angebot_speichern("o1", a.id, w.kunde.id, [E("beratung", 100)], 30, M, T + timedelta(hours=1))
+    assert (gleich, len(w.s.verlauf("o1"))) == (a, n)
+    assert gleich.version == 1
+
+
+def test_entscheidung_geht_auch_nach_gueltig_bis(w):
+    a = gesendetes(w)
+    spaeter = datetime.combine(a.gueltig_bis + timedelta(days=10), T.timetz())
+    assert w.s.angebot_entscheiden("o1", a.id, "angenommen", "", M, spaeter).stand == "angenommen"
+
+
+def test_anschrift_wird_beim_senden_kopiert_und_bleibt(w):
+    a = gesendetes(w)
+    assert a.empfaenger_anschrift == "Musterweg 1\n12345 Musterstadt"
+    w.s.kunde_aendern("o1", w.kunde.id, w.kunde.rechnungsname, "Neuer Weg 2", "", M, T)
+    assert w.s.angebot("o1", a.id).empfaenger_anschrift == "Musterweg 1\n12345 Musterstadt"
