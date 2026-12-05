@@ -9,7 +9,9 @@ keine Datenbank.
 from __future__ import annotations
 
 import secrets
-from collections.abc import Iterator
+import threading
+import time
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, LiteralString
@@ -781,6 +783,83 @@ def test_gleicher_tag_aus_zwei_verbindungen(datenbank: tuple[pg.Dsn, pg.Dsn], we
                 with zweite.transaction():
                     zweite.execute(NEUE_FASSUNG, (ORG, tag + timedelta(days=tage_anderer), JETZT))
         assert nicht_verworfen(erste) == [tag + timedelta(days=tage_anderer)]
+
+
+SPERRE_DER_ORG: LiteralString = "SELECT pg_advisory_xact_lock(hashtext('abrechnung.fassung'), hashtext(%s))"
+
+
+def warten_bis(bedingung: Callable[[], bool], sekunden: float = 5.0) -> bool:
+    ende = time.monotonic() + sekunden
+    while time.monotonic() < ende:
+        if bedingung():
+            return True
+        time.sleep(0.05)
+    return False
+
+
+@pytest.mark.parametrize("wer", ["dienst", "verwalter"])
+@pytest.mark.parametrize("tage_b", [0, 10])
+def test_festschreiben_wartet_auf_die_sperre_der_organisation(datenbank: tuple[pg.Dsn, pg.Dsn],  # noqa: F811
+                                                              wer: str, tage_b: int):
+    """Review Focus 1, die Sperre in der Pruefung beim Festschreiben: B haelt die Sperre der
+    Organisation (wie der Speicher) und fuegt eine Fassung ein. Das COMMIT von A, der seine Fassung
+    vorher eingefuegt hat, wartet nachweislich auf diese Sperre (pg_locks). Nach Bs COMMIT liest As
+    Pruefung neu, sieht Bs Fassung und scheitert mit `fassung_reihe`; B bleibt."""
+    dsn = datenbank[1] if wer == "dienst" else datenbank[0]
+    with pg.verbinden(dsn) as a, pg.verbinden(dsn) as b:
+        for c in (a, b):                    # haengt etwas, scheitert der Test statt zu haengen
+            c.execute("SET lock_timeout = '10s'")
+        tag = heute(a) + timedelta(days=30)
+        a.execute("BEGIN")
+        a.execute(NEUE_FASSUNG, (ORG, tag, JETZT))
+        b.execute("BEGIN")
+        b.execute(SPERRE_DER_ORG, (ORG,))
+        b.execute(NEUE_FASSUNG, (ORG, tag + timedelta(days=tage_b), JETZT))
+        ergebnis_a: list[psycopg.Error | None] = []
+
+        def a_festschreiben() -> None:
+            try:
+                a.execute("COMMIT")
+            except psycopg.Error as fehler:
+                ergebnis_a.append(fehler)
+            else:
+                ergebnis_a.append(None)
+
+        faden = threading.Thread(target=a_festschreiben)
+        faden.start()
+        ergebnis_b: psycopg.Error | None = None
+        try:
+            a_wartet = warten_bis(lambda: eins(
+                b, "SELECT count(*) FROM pg_locks WHERE pid = %s AND locktype = 'advisory' AND NOT granted",
+                (a.info.backend_pid,)) == 1)
+            a_lief_noch = faden.is_alive()
+        finally:
+            try:
+                b.execute("COMMIT")
+            except psycopg.Error as fehler:
+                ergebnis_b = fehler
+            faden.join(15)
+        assert not faden.is_alive()
+        assert a_wartet and a_lief_noch, f"A wartete nicht auf die Sperre: {ergebnis_a}"
+        assert ergebnis_b is None, str(ergebnis_b)
+        assert len(ergebnis_a) == 1 and isinstance(ergebnis_a[0], errors.ExclusionViolation), ergebnis_a
+        assert ergebnis_a[0].diag.constraint_name == "fassung_reihe"
+        assert nicht_verworfen(b) == [tag + timedelta(days=tage_b)]
+
+
+@pytest.mark.parametrize("stufe", ["REPEATABLE READ", "SERIALIZABLE"])
+def test_neue_fassung_nur_in_read_committed(s: Sitzung, stufe: LiteralString):
+    """In REPEATABLE READ oder SERIALIZABLE saehe die Pruefung beim Festschreiben nur den Stand vom
+    Beginn der Transaktion, nicht die zugleich festgeschriebene Fassung: Darum scheitert dort eine neue
+    Fassung beim COMMIT, als Dienst wie als Verwalter, und es bleibt keine zurueck."""
+    tag = heute(s.c) + timedelta(days=30)
+    with pytest.raises(errors.RaiseException, match="nur in READ COMMITTED"):
+        with s.c.transaction():
+            s.c.execute(sql.SQL("SET TRANSACTION ISOLATION LEVEL {}").format(sql.SQL(stufe)))
+            s.c.execute(NEUE_FASSUNG, (ORG, tag, JETZT))
+    assert eins(s.c, "SELECT count(*) FROM abrechnung.fassung") == 0
+    fassung(s.c, gueltig_ab=tag)                                      # in READ COMMITTED geht es
+    assert nicht_verworfen(s.c) == [tag]
 
 
 def test_verwerfen_nur_eine_kommende_und_nur_mit_der_ersetzenden(s: Sitzung):
