@@ -354,6 +354,8 @@ def test_fremde_kennung_in_falscher_form(s: PgSpeicher, form: Callable[[str], ob
         lambda: s.angebot_senden("o1", falsch_a, 1, 1, M, T),
         lambda: s.angebot_entscheiden("o1", falsch_a, "angenommen", "", M, T),
         lambda: s.angebot_verwerfen("o1", falsch_a, M, T),
+        lambda: s.angebot_zurueckziehen("o1", falsch_a, "Kunde sagt ab", M, T),
+        lambda: s.angebot_berichtigen("o1", falsch_a, "abgelehnt", "Mail vom Kunden", M, T),
         lambda: s.kunde_aendern("o1", falsch_k, "Neu GmbH", "", "", M, T),
     ):
         with pytest.raises(NichtGefunden):

@@ -79,7 +79,8 @@ def test_kennungen_und_zeitpunkte():
             assert spalte(name, "id").startswith("id uuid "), name
             assert "DEFAULT gen_random_uuid()" in spalte(name, "id"), name
     for name, feld in [("fassung", "angelegt_am"), ("paket", "angelegt_am"), ("angebot", "angelegt_am"),
-                       ("angebot", "gesendet_am"), ("angebot", "entschieden_am"), ("verlauf", "zeit")]:
+                       ("angebot", "gesendet_am"), ("angebot", "entschieden_am"),
+                       ("angebot", "zurueckgezogen_am"), ("verlauf", "zeit")]:
         assert spalte(name, feld).startswith(f"{feld} timestamptz "), (name, feld)
     for name, feld in [("fassung", "gueltig_ab"), ("angebot", "gueltig_bis")]:
         assert spalte(name, feld).startswith(f"{feld} date "), (name, feld)
@@ -113,6 +114,8 @@ def test_grenzen_wie_im_kern():
         ("angebot", "empfaenger_name"): (0, speicher.NAME_MAX),
         ("angebot", "empfaenger_anschrift"): (0, speicher.TEXT_MAX),
         ("angebot", "absage_grund"): (0, speicher.TEXT_MAX),
+        ("angebot", "rueckzug_grund"): (0, speicher.TEXT_MAX),
+        ("angebot", "berichtigung_grund"): (0, speicher.TEXT_MAX),
         ("angebot_zeile", "name"): (1, speicher.NAME_MAX),
         ("angebot_zeile", "text"): (0, speicher.TEXT_MAX),
         ("angebot_zeile", "grund"): (0, speicher.TEXT_MAX),
@@ -280,7 +283,7 @@ def test_beide_speicher_haben_die_methoden_des_protokolls():
                 for n, f in inspect.getmembers(klasse, inspect.isfunction) if not n.startswith("_")}
 
     protokoll = methoden(speicher.Speicher)
-    assert len(protokoll) == 15
+    assert len(protokoll) == 17
     assert methoden(speicher.SpeicherImGedaechtnis) == protokoll
     assert methoden(pg_speicher.PgSpeicher) == protokoll
 
@@ -288,3 +291,31 @@ def test_beide_speicher_haben_die_methoden_des_protokolls():
 def test_sperre_haelt_merkmal_und_version_des_entwurfs():
     """Im Entwurf darf das Merkmal des Menschen nicht verloren gehen und die Version nicht sinken."""
     assert "(OLD.von_mensch_bearbeitet AND NOT NEW.von_mensch_bearbeitet) OR NEW.version < OLD.version" in OHNE_KOMMENTAR
+
+
+def _ausdruck(name: str) -> str:
+    """Der Ausdruck einer benannten Pruefung in einer Zeile, ohne Leerraum am Rand der Zeilen."""
+    treffer = re.search(rf"ADD CONSTRAINT {name} CHECK \((.*?)\n\);", OHNE_KOMMENTAR, flags=re.S)
+    assert treffer is not None, name
+    return " ".join(z.strip() for z in treffer.group(1).splitlines() if z.strip())
+
+
+def test_pruefungen_des_zurueckziehens_und_berichtigens():
+    """Ein zurueckgezogenes Angebot hat Zeitpunkt und Grund des Zurueckziehens, jedes andere keins
+    von beiden; Entwurf und verworfenes Angebot haben keinen Grund einer Berichtigung. Was davon kein
+    Weg erreicht, zeigt nur der Text des CHECK: Die Tests schalten keine Trigger ab."""
+    entschieden = _ausdruck("angebot_entschieden")
+    assert "(zurueckgezogen_am IS NOT NULL) = (stand = 'zurueckgezogen')" in entschieden
+    assert "(rueckzug_grund <> '') = (stand = 'zurueckgezogen')" in entschieden
+    assert "(entschieden_am IS NOT NULL) = (stand IN ('angenommen', 'abgelehnt'))" in entschieden
+    festgeschrieben = _ausdruck("angebot_festgeschrieben")
+    assert "CASE WHEN stand IN ('entwurf', 'verworfen')" in festgeschrieben
+    assert "AND berichtigung_grund = ''" in festgeschrieben
+
+
+def test_sperre_kennt_die_neuen_wege():
+    """Zurueckziehen und Berichtigen aendern je genau ihre Spalten."""
+    flach = " ".join(OHNE_KOMMENTAR.split())
+    assert ("WHEN OLD.stand = 'gesendet' AND NEW.stand = 'zurueckgezogen'"
+            " THEN ARRAY['stand', 'zurueckgezogen_am', 'rueckzug_grund']") in flach
+    assert "THEN ARRAY['stand', 'entschieden_am', 'absage_grund', 'berichtigung_grund']" in flach

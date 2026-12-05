@@ -57,6 +57,7 @@ from spaces.abrechnung.speicher import (
     Ungueltig,
     ZeilenEingabe,
     aufruf_pruefen,
+    berichtigtes_angebot,
     entschiedenes_angebot,
     geaenderter_kunde,
     gesendetes_angebot,
@@ -67,6 +68,7 @@ from spaces.abrechnung.speicher import (
     organisation_pruefen,
     verlauf_grenze,
     verworfenes_angebot,
+    zurueckgezogenes_angebot,
 )
 
 # Spalten je Tabelle, in der Reihenfolge der SQL-Datei; tests/test_schema.py haelt beide gleich.
@@ -78,8 +80,8 @@ SPALTEN: dict[str, tuple[str, ...]] = {
     "kunde": ("id", "org", "rechnungsname", "anschrift", "mail", "kontakt_ref", "version", "folge"),
     "angebot": ("id", "org", "kunde_id", "stand", "gueltig_tage", "angelegt_am", "angelegt_von_name",
                 "angelegt_von_art", "nummer", "jahr", "laufend", "gesendet_am", "gueltig_bis", "empfaenger_name",
-                "empfaenger_anschrift", "entschieden_am", "absage_grund", "version", "von_mensch_bearbeitet",
-                "folge"),
+                "empfaenger_anschrift", "entschieden_am", "absage_grund", "zurueckgezogen_am", "rueckzug_grund",
+                "berichtigung_grund", "version", "von_mensch_bearbeitet", "folge"),
     "angebot_zeile": ("angebot_id", "platz", "schluessel", "name", "einheit", "text", "menge_hundertstel",
                       "einzelpreis_cent", "listenpreis_cent", "grund"),
     "zaehler": ("org", "jahr", "laufend"),
@@ -147,6 +149,9 @@ def _angebot(r: Reihe, zeilen: Sequence[Zeile]) -> Angebot:
         version=r["version"],
         von_mensch_bearbeitet=r["von_mensch_bearbeitet"],
         angelegt_von=Urheber(r["angelegt_von_name"], r["angelegt_von_art"]),
+        zurueckgezogen_am=_utc_oder_nichts(r["zurueckgezogen_am"]),
+        rueckzug_grund=r["rueckzug_grund"],
+        berichtigung_grund=r["berichtigung_grund"],
     )
 
 
@@ -202,12 +207,14 @@ class PgSpeicher:
         if sperren:
             r = _eine(conn, "select id, kunde_id, stand, gueltig_tage, angelegt_am, angelegt_von_name, angelegt_von_art,"
                             " nummer, gesendet_am, gueltig_bis, empfaenger_name, empfaenger_anschrift, entschieden_am,"
-                            " absage_grund, version, von_mensch_bearbeitet from abrechnung.angebot"
+                            " absage_grund, zurueckgezogen_am, rueckzug_grund, berichtigung_grund, version,"
+                            " von_mensch_bearbeitet from abrechnung.angebot"
                             " where org = %s and id = %s for update", (org, kennung))
         else:
             r = _eine(conn, "select id, kunde_id, stand, gueltig_tage, angelegt_am, angelegt_von_name, angelegt_von_art,"
                             " nummer, gesendet_am, gueltig_bis, empfaenger_name, empfaenger_anschrift, entschieden_am,"
-                            " absage_grund, version, von_mensch_bearbeitet from abrechnung.angebot"
+                            " absage_grund, zurueckgezogen_am, rueckzug_grund, berichtigung_grund, version,"
+                            " von_mensch_bearbeitet from abrechnung.angebot"
                             " where org = %s and id = %s", (org, kennung))
         if r is None:
             return None
@@ -298,7 +305,8 @@ class PgSpeicher:
             return [_angebot(r, zeilen.get(r["id"], [])) for r in _alle(
                 conn, "select id, kunde_id, stand, gueltig_tage, angelegt_am, angelegt_von_name, angelegt_von_art,"
                       " nummer, gesendet_am, gueltig_bis, empfaenger_name, empfaenger_anschrift, entschieden_am,"
-                      " absage_grund, version, von_mensch_bearbeitet from abrechnung.angebot"
+                      " absage_grund, zurueckgezogen_am, rueckzug_grund, berichtigung_grund, version,"
+                      " von_mensch_bearbeitet from abrechnung.angebot"
                       " where org = %s order by angelegt_am desc, folge desc", (org,))]
 
     def angebot(self, org: str, angebot_id: str) -> Angebot | None:
@@ -452,12 +460,12 @@ class PgSpeicher:
             return g
 
     def angebot_entscheiden(self, org: str, angebot_id: str, stand: Literal["angenommen", "abgelehnt"], grund: str,
-                            urheber: Urheber, jetzt: datetime) -> Angebot:
+                            urheber: Urheber, jetzt: datetime, ablauf_bestaetigt: bool = False) -> Angebot:
         jetzt = aufruf_pruefen(org, urheber, jetzt)
         kennung = _kennung(angebot_id)
         with self._verbindung() as conn:
             a = None if kennung is None else self._angebot_lesen(conn, org, kennung, sperren=True)
-            d, e = entschiedenes_angebot(a, stand, grund, jetzt)
+            d, e = entschiedenes_angebot(a, stand, grund, jetzt, ablauf_bestaetigt)
             if e is None:
                 return d
             conn.execute("update abrechnung.angebot set stand = %s, entschieden_am = %s, absage_grund = %s"
@@ -477,3 +485,32 @@ class PgSpeicher:
                          (v.stand, org, kennung))
             self._eintragen(conn, org, jetzt, urheber, e)
             return v
+
+    def angebot_zurueckziehen(self, org: str, angebot_id: str, grund: str, urheber: Urheber,
+                              jetzt: datetime) -> Angebot:
+        jetzt = aufruf_pruefen(org, urheber, jetzt)
+        kennung = _kennung(angebot_id)
+        with self._verbindung() as conn:
+            a = None if kennung is None else self._angebot_lesen(conn, org, kennung, sperren=True)
+            z, e = zurueckgezogenes_angebot(a, grund, jetzt)
+            if e is None:
+                return z
+            conn.execute("update abrechnung.angebot set stand = %s, zurueckgezogen_am = %s, rueckzug_grund = %s"
+                         " where org = %s and id = %s", (z.stand, z.zurueckgezogen_am, z.rueckzug_grund, org, kennung))
+            self._eintragen(conn, org, jetzt, urheber, e)
+            return z
+
+    def angebot_berichtigen(self, org: str, angebot_id: str, stand: Literal["angenommen", "abgelehnt", "gesendet"],
+                            grund: str, urheber: Urheber, jetzt: datetime) -> Angebot:
+        jetzt = aufruf_pruefen(org, urheber, jetzt)
+        kennung = _kennung(angebot_id)
+        with self._verbindung() as conn:
+            a = None if kennung is None else self._angebot_lesen(conn, org, kennung, sperren=True)
+            b, e = berichtigtes_angebot(a, stand, grund, jetzt)
+            if e is None:
+                return b
+            conn.execute("update abrechnung.angebot set stand = %s, entschieden_am = %s, absage_grund = %s,"
+                         " berichtigung_grund = %s where org = %s and id = %s",
+                         (b.stand, b.entschieden_am, b.absage_grund, b.berichtigung_grund, org, kennung))
+            self._eintragen(conn, org, jetzt, urheber, e)
+            return b

@@ -11,7 +11,7 @@ from datetime import date, datetime
 from typing import Literal, TypeGuard
 
 Einheit = Literal["stunde", "einmalig", "monat"]
-AngebotStand = Literal["entwurf", "gesendet", "angenommen", "abgelehnt", "verworfen"]
+AngebotStand = Literal["entwurf", "gesendet", "angenommen", "abgelehnt", "verworfen", "zurueckgezogen"]
 HandelndeArt = Literal["mensch", "agent"]
 
 _SCHLUESSEL = re.compile(r"[a-z][a-z0-9_]{1,30}")
@@ -96,7 +96,9 @@ class Angebot:
     """Ein Angebot. Nummer, Empfaenger und `gueltig_bis` werden erst beim Festschreiben gesetzt.
     `version` zaehlt jedes Speichern, das etwas aendert (1 beim Anlegen); `von_mensch_bearbeitet`
     wird wahr, sobald ein Mensch den Entwurf gespeichert hat, und bleibt es. `angelegt_von` ist,
-    wer den Entwurf angelegt hat, mit Name und Art, ohne Kennung."""
+    wer den Entwurf angelegt hat, mit Name und Art, ohne Kennung. `zurueckgezogen_am` und
+    `rueckzug_grund` gibt es genau im Stand `zurueckgezogen`; `berichtigung_grund` ist der Grund
+    der letzten Berichtigung einer Entscheidung und bleibt danach stehen."""
 
     id: str
     kunde_id: str
@@ -114,6 +116,9 @@ class Angebot:
     version: int = 1
     von_mensch_bearbeitet: bool = False
     angelegt_von: Urheber | None = None
+    zurueckgezogen_am: datetime | None = None
+    rueckzug_grund: str = ""
+    berichtigung_grund: str = ""
 
 
 @dataclass(frozen=True)

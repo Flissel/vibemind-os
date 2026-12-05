@@ -17,8 +17,10 @@
 -- fuer den Verwalter (Trigger): Der Verlauf wird nur angehaengt, Fassungen bleiben,
 -- wie sie sind (Positionen entstehen nur in der Transaktion ihrer Fassung), ein
 -- Angebot entsteht nur als Entwurf, und ein gesendetes Angebot aendert sich nur noch
--- durch die Entscheidung. Leeren (TRUNCATE) ist dort ebenso gesperrt. Die Rechte der
--- Rolle `abrechnung_dienst` sperren zusaetzlich: Sie loescht nur Zeilen eines Entwurfs.
+-- durch Entscheiden oder Zurueckziehen, ein entschiedenes nur durch Berichtigen mit
+-- Grund, ein zurueckgezogenes gar nicht mehr; Inhalt, Nummer und Empfaenger bleiben
+-- ab dem Senden, wie sie sind. Leeren (TRUNCATE) ist dort ebenso gesperrt. Die Rechte
+-- der Rolle `abrechnung_dienst` sperren zusaetzlich: Sie loescht nur Zeilen eines Entwurfs.
 --
 -- Das Schema ist NICHT fuer die Daten-Schnittstelle gedacht: `PUBLIC` und, wo es
 -- sie gibt, die Supabase-Rollen `anon` und `authenticated` bekommen keine Rechte,
@@ -87,7 +89,7 @@ CREATE TABLE abrechnung.angebot (
     id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
     org text NOT NULL,
     kunde_id uuid NOT NULL,
-    stand text NOT NULL CHECK (stand IN ('entwurf', 'gesendet', 'angenommen', 'abgelehnt', 'verworfen')),
+    stand text NOT NULL CHECK (stand IN ('entwurf', 'gesendet', 'angenommen', 'abgelehnt', 'verworfen', 'zurueckgezogen')),
     gueltig_tage integer NOT NULL CHECK (gueltig_tage BETWEEN 1 AND 90),
     angelegt_am timestamptz NOT NULL,
     angelegt_von_name text NOT NULL,
@@ -101,6 +103,9 @@ CREATE TABLE abrechnung.angebot (
     empfaenger_anschrift text NOT NULL DEFAULT '' CHECK (char_length(empfaenger_anschrift) BETWEEN 0 AND 500),
     entschieden_am timestamptz NULL,
     absage_grund text NOT NULL DEFAULT '' CHECK (char_length(absage_grund) BETWEEN 0 AND 500),
+    zurueckgezogen_am timestamptz NULL,
+    rueckzug_grund text NOT NULL DEFAULT '' CHECK (char_length(rueckzug_grund) BETWEEN 0 AND 500),
+    berichtigung_grund text NOT NULL DEFAULT '' CHECK (char_length(berichtigung_grund) BETWEEN 0 AND 500),
     version integer NOT NULL DEFAULT 1 CHECK (version >= 1),
     von_mensch_bearbeitet boolean NOT NULL DEFAULT false,
     folge bigint GENERATED ALWAYS AS IDENTITY,
@@ -109,21 +114,26 @@ CREATE TABLE abrechnung.angebot (
 );
 
 -- Nummer, Jahr, laufende Zahl, Sendezeit, Gueltigkeit und Empfaenger gibt es genau ab dem
--- Senden; ein Entwurf und ein verworfenes Angebot haben nichts davon.
+-- Senden (auch zurueckgezogen behaelt sie); ein Entwurf und ein verworfenes Angebot haben
+-- nichts davon und auch keinen Grund einer Berichtigung.
 ALTER TABLE abrechnung.angebot ADD CONSTRAINT angebot_festgeschrieben CHECK (
     CASE WHEN stand IN ('entwurf', 'verworfen')
         THEN num_nonnulls(nummer, jahr, laufend, gesendet_am, gueltig_bis) = 0
              AND empfaenger_name = '' AND empfaenger_anschrift = ''
+             AND berichtigung_grund = ''
         ELSE num_nulls(nummer, jahr, laufend, gesendet_am, gueltig_bis) = 0
              AND empfaenger_name <> ''
     END
 );
 
--- Einen Zeitpunkt der Entscheidung gibt es genau bei angenommen und abgelehnt (Verwerfen
--- setzt keinen), einen Absagegrund genau bei abgelehnt.
+-- Einen Zeitpunkt der Entscheidung gibt es genau bei angenommen und abgelehnt (Verwerfen,
+-- Zurueckziehen und Aufheben setzen keinen), einen Absagegrund genau bei abgelehnt. Zeitpunkt
+-- und Grund des Zurueckziehens gibt es genau bei zurueckgezogen.
 ALTER TABLE abrechnung.angebot ADD CONSTRAINT angebot_entschieden CHECK (
     (entschieden_am IS NOT NULL) = (stand IN ('angenommen', 'abgelehnt'))
     AND (absage_grund <> '') = (stand = 'abgelehnt')
+    AND (zurueckgezogen_am IS NOT NULL) = (stand = 'zurueckgezogen')
+    AND (rueckzug_grund <> '') = (stand = 'zurueckgezogen')
 );
 
 CREATE TABLE abrechnung.angebot_zeile (
@@ -212,8 +222,10 @@ CREATE TRIGGER nur_mit_der_fassung BEFORE INSERT ON abrechnung.position
 
 -- Ein Angebot aendert sich nur auf den Wegen des Kerns, und jeder Weg nur in seinen Spalten:
 -- Ein Entwurf bekommt neuen Inhalt, wird gesendet (Nummer, Empfaenger, Gueltigkeit) oder
--- verworfen; ein gesendetes wird angenommen oder abgelehnt. Danach aendert sich nichts mehr.
--- Im Entwurf geht das Merkmal des Menschen nicht verloren, und die Version sinkt nicht.
+-- verworfen; ein gesendetes wird angenommen, abgelehnt oder zurueckgezogen (Zeitpunkt, Grund).
+-- Eine Entscheidung wird berichtigt: zur anderen Entscheidung oder zurueck nach gesendet, immer
+-- mit einem Grund der Berichtigung. Ein verworfenes und ein zurueckgezogenes Angebot aendern sich
+-- nie mehr. Im Entwurf geht das Merkmal des Menschen nicht verloren, und die Version sinkt nicht.
 -- `folge` aendert sich auf keinem Weg. Loeschen laesst sich hoechstens ein Entwurf.
 CREATE FUNCTION abrechnung.angebot_sperre() RETURNS trigger
     LANGUAGE plpgsql SET search_path = pg_catalog AS $$
@@ -236,9 +248,17 @@ BEGIN
             THEN ARRAY['stand']
         WHEN OLD.stand = 'gesendet' AND NEW.stand IN ('angenommen', 'abgelehnt')
             THEN ARRAY['stand', 'entschieden_am', 'absage_grund']
+        WHEN OLD.stand = 'gesendet' AND NEW.stand = 'zurueckgezogen'
+            THEN ARRAY['stand', 'zurueckgezogen_am', 'rueckzug_grund']
+        WHEN OLD.stand IN ('angenommen', 'abgelehnt') AND NEW.stand IN ('angenommen', 'abgelehnt', 'gesendet')
+            AND NEW.stand <> OLD.stand
+            THEN ARRAY['stand', 'entschieden_am', 'absage_grund', 'berichtigung_grund']
     END;
     IF erlaubt IS NULL OR (to_jsonb(NEW) - erlaubt) IS DISTINCT FROM (to_jsonb(OLD) - erlaubt) THEN
         RAISE EXCEPTION 'abrechnung.angebot: im Stand % gesperrt (% nach %).', OLD.stand, OLD.stand, NEW.stand;
+    END IF;
+    IF OLD.stand IN ('angenommen', 'abgelehnt') AND NEW.berichtigung_grund = '' THEN
+        RAISE EXCEPTION 'abrechnung.angebot: eine Berichtigung braucht einen Grund.';
     END IF;
     IF NEW.stand = 'entwurf'
         AND ((OLD.von_mensch_bearbeitet AND NOT NEW.von_mensch_bearbeitet) OR NEW.version < OLD.version) THEN
@@ -252,13 +272,16 @@ CREATE TRIGGER nur_wege_des_kerns BEFORE UPDATE OR DELETE ON abrechnung.angebot
     FOR EACH ROW EXECUTE FUNCTION abrechnung.angebot_sperre();
 
 -- Ein Angebot entsteht nur als Entwurf in Version 1, ohne Nummer und ohne die uebrigen Felder des
--- Sendens und der Entscheidung; gesendet, entschieden oder verworfen wird es nur ueber die Wege oben.
+-- Sendens, der Entscheidung, des Zurueckziehens und des Berichtigens; dorthin kommt es nur ueber die
+-- Wege oben.
 CREATE FUNCTION abrechnung.angebot_neu_sperre() RETURNS trigger
     LANGUAGE plpgsql SET search_path = pg_catalog AS $$
 BEGIN
     IF NEW.stand IS DISTINCT FROM 'entwurf' OR NEW.version IS DISTINCT FROM 1
-        OR num_nonnulls(NEW.nummer, NEW.jahr, NEW.laufend, NEW.gesendet_am, NEW.gueltig_bis, NEW.entschieden_am) <> 0
-        OR NEW.empfaenger_name <> '' OR NEW.empfaenger_anschrift <> '' OR NEW.absage_grund <> '' THEN
+        OR num_nonnulls(NEW.nummer, NEW.jahr, NEW.laufend, NEW.gesendet_am, NEW.gueltig_bis, NEW.entschieden_am,
+                        NEW.zurueckgezogen_am) <> 0
+        OR NEW.empfaenger_name <> '' OR NEW.empfaenger_anschrift <> '' OR NEW.absage_grund <> ''
+        OR NEW.rueckzug_grund <> '' OR NEW.berichtigung_grund <> '' THEN
         RAISE EXCEPTION 'abrechnung.angebot: ein Angebot entsteht nur als Entwurf in Version 1.';
     END IF;
     RETURN NEW;

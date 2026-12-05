@@ -9,7 +9,7 @@ from spaces.abrechnung.modell import Angebot
 
 PreisStand = Literal["annahme", "angeboten", "angenommen", "bezahlt"]
 
-_GEZAEHLTE_STAENDE = ("gesendet", "angenommen", "abgelehnt")
+_GEZAEHLTE_STAENDE = ("gesendet", "angenommen", "abgelehnt", "zurueckgezogen")
 
 
 @dataclass(frozen=True)
@@ -33,8 +33,9 @@ class _Zaehler:
 
 
 def belege(angebote: Iterable[Angebot]) -> list[Beleg]:
-    """Zaehlt nur gesendete, angenommene und abgelehnte Angebote, je `(schluessel, einzelpreis_cent)`.
-    Ein Angebot zaehlt je Preis einmal, auch wenn die Position darin mehrfach vorkommt."""
+    """Zaehlt nur gesendete, angenommene, abgelehnte und zurueckgezogene Angebote, je
+    `(schluessel, einzelpreis_cent)`; ein zurueckgezogenes zaehlt nur als angeboten. Ein Angebot
+    zaehlt je Preis einmal, auch wenn die Position darin mehrfach vorkommt."""
     zaehler: dict[tuple[str, int], _Zaehler] = {}
     gruende: dict[tuple[str, int], dict[str, None]] = {}
     for a in angebote:

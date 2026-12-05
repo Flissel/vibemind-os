@@ -138,6 +138,23 @@ def entscheiden(c: psycopg.Connection, aid: UUID, stand: str, grund: str = "") -
               (stand, JETZT, grund, aid))
 
 
+ZURUECKZIEHEN: LiteralString = ("UPDATE abrechnung.angebot SET stand = 'zurueckgezogen', zurueckgezogen_am = %s,"
+                                " rueckzug_grund = %s WHERE id = %s")
+BERICHTIGEN: LiteralString = ("UPDATE abrechnung.angebot SET stand = %s, entschieden_am = %s, absage_grund = %s,"
+                              " berichtigung_grund = %s WHERE id = %s")
+
+
+def zurueckziehen(c: psycopg.Connection, aid: UUID, grund: str = "Kunde sagt ab") -> None:
+    c.execute(ZURUECKZIEHEN, (JETZT, grund, aid))
+
+
+def berichtigen(c: psycopg.Connection, aid: UUID, nach: str, grund: str = "Mail vom Kunden") -> None:
+    """Wie der Speicher: bei `abgelehnt` ist der Grund zugleich der Absagegrund, bei `gesendet`
+    gibt es keinen Zeitpunkt der Entscheidung."""
+    c.execute(BERICHTIGEN, (nach, None if nach == "gesendet" else JETZT, grund if nach == "abgelehnt" else "", grund,
+                            aid))
+
+
 def stand(c: psycopg.Connection, aid: UUID) -> str:
     return eins(c, "SELECT stand FROM abrechnung.angebot WHERE id = %s", (aid,))
 
@@ -225,7 +242,7 @@ def test_position_einer_fremden_laufenden_transaktion_scheitert(datenbank: tuple
         assert eins(anlegen, "SELECT count(*) FROM abrechnung.position") == 1
 
 
-@pytest.mark.parametrize("ende", ["gesendet", "angenommen", "abgelehnt", "verworfen"])
+@pytest.mark.parametrize("ende", ["gesendet", "angenommen", "abgelehnt", "verworfen", "zurueckgezogen"])
 def test_angebot_entsteht_nicht_gleich_abgeschlossen(s: Sitzung, ende: str):
     """Auch mit allen Feldern, die zum Stand passen, entsteht kein Angebot ausser als Entwurf."""
     k = kunde(s.c)
@@ -236,13 +253,15 @@ def test_angebot_entsteht_nicht_gleich_abgeschlossen(s: Sitzung, ende: str):
 @pytest.mark.parametrize("abweichung", [
     {"version": 2}, {"nummer": "AN-2026-0001"}, {"jahr": 2026}, {"laufend": 1}, {"gesendet_am": JETZT},
     {"gueltig_bis": date(2026, 4, 1)}, {"empfaenger_name": "X"}, {"empfaenger_anschrift": "Y"},
-    {"entschieden_am": JETZT}, {"absage_grund": "Zu teuer"},
+    {"entschieden_am": JETZT}, {"absage_grund": "Zu teuer"}, {"zurueckgezogen_am": JETZT},
+    {"rueckzug_grund": "Kunde sagt ab"}, {"berichtigung_grund": "Mail vom Kunden"},
 ])
 def test_entwurf_entsteht_in_version_1_ohne_felder_des_sendens(s: Sitzung, abweichung: dict[str, Any]):
     k = kunde(s.c)
     werte = {"org": ORG, "kunde_id": k, "jetzt": JETZT, "version": 1, "nummer": None, "jahr": None, "laufend": None,
              "gesendet_am": None, "gueltig_bis": None, "empfaenger_name": "", "empfaenger_anschrift": "",
-             "entschieden_am": None, "absage_grund": ""}
+             "entschieden_am": None, "absage_grund": "", "zurueckgezogen_am": None, "rueckzug_grund": "",
+             "berichtigung_grund": ""}
     scheitert(s.c, ENTWURF_VOLL, {**werte, **abweichung}, errors.RaiseException)
     eins(s.c, ENTWURF_VOLL, werte)
     assert eins(s.c, "SELECT count(*) FROM abrechnung.angebot") == 1
@@ -251,13 +270,14 @@ def test_entwurf_entsteht_in_version_1_ohne_felder_des_sendens(s: Sitzung, abwei
 ENTWURF_VOLL: LiteralString = (
     "INSERT INTO abrechnung.angebot (org, kunde_id, stand, gueltig_tage, angelegt_am, angelegt_von_name,"
     " angelegt_von_art, version, von_mensch_bearbeitet, nummer, jahr, laufend, gesendet_am, gueltig_bis,"
-    " empfaenger_name, empfaenger_anschrift, entschieden_am, absage_grund) VALUES (%(org)s, %(kunde_id)s, 'entwurf',"
-    " 30, %(jetzt)s, 'Fenja', 'mensch', %(version)s, true, %(nummer)s, %(jahr)s, %(laufend)s, %(gesendet_am)s,"
-    " %(gueltig_bis)s, %(empfaenger_name)s, %(empfaenger_anschrift)s, %(entschieden_am)s, %(absage_grund)s)"
-    " RETURNING id")
+    " empfaenger_name, empfaenger_anschrift, entschieden_am, absage_grund, zurueckgezogen_am, rueckzug_grund,"
+    " berichtigung_grund) VALUES (%(org)s, %(kunde_id)s, 'entwurf', 30, %(jetzt)s, 'Fenja', 'mensch', %(version)s,"
+    " true, %(nummer)s, %(jahr)s, %(laufend)s, %(gesendet_am)s, %(gueltig_bis)s, %(empfaenger_name)s,"
+    " %(empfaenger_anschrift)s, %(entschieden_am)s, %(absage_grund)s, %(zurueckgezogen_am)s, %(rueckzug_grund)s,"
+    " %(berichtigung_grund)s) RETURNING id")
 
 
-@pytest.mark.parametrize("ende", ["gesendet", "angenommen", "abgelehnt", "verworfen"])
+@pytest.mark.parametrize("ende", ["gesendet", "angenommen", "abgelehnt", "verworfen", "zurueckgezogen"])
 def test_zeilen_nur_in_einen_entwurf(s: Sitzung, ende: str):
     aid = entwurf(s.c, kunde(s.c))
     s.c.execute(ZEILE, (aid, 3, 100, 12000, ""))                 # im Entwurf geht es
@@ -265,7 +285,9 @@ def test_zeilen_nur_in_einen_entwurf(s: Sitzung, ende: str):
         s.c.execute("UPDATE abrechnung.angebot SET stand = 'verworfen' WHERE id = %s", (aid,))
     else:
         senden(s.c, aid)
-        if ende != "gesendet":
+        if ende == "zurueckgezogen":
+            zurueckziehen(s.c, aid)
+        elif ende != "gesendet":
             entscheiden(s.c, aid, ende, "Zu teuer" if ende == "abgelehnt" else "")
     fehler = scheitert(s.c, ZEILE, (aid, 4, 100, 12000, ""), errors.RaiseException)
     assert str(fehler).startswith(f"abrechnung.angebot_zeile: das Angebot ist im Stand {ende} gesperrt"), str(fehler)
@@ -301,6 +323,7 @@ def test_gesendetes_angebot_nur_noch_entscheiden(s: Sitzung, entscheidung: str, 
     assert (stand(s.c, aid), eins(s.c, "SELECT absage_grund FROM abrechnung.angebot WHERE id = %s", (aid,))) == (
         entscheidung, grund)
     gesperrtes_angebot_bleibt(s, aid, anderer)
+    # Zurueck nach gesendet oder zur anderen Entscheidung geht nur als Berichtigen mit Grund.
     for satz in ("UPDATE abrechnung.angebot SET stand = 'gesendet', entschieden_am = NULL, absage_grund = ''"
                  " WHERE id = %s",
                  "UPDATE abrechnung.angebot SET entschieden_am = entschieden_am + interval '1 day' WHERE id = %s",
@@ -356,12 +379,15 @@ def test_uebernahme_gelingt(s: Sitzung):
     assert zeilen(s.c, aid) == [(1, 150, 12000), (2, 100, 10000)]
 
 
-@pytest.mark.parametrize("ende", ["verworfen", "angenommen", "abgelehnt"])
+@pytest.mark.parametrize("ende", ["verworfen", "angenommen", "abgelehnt", "zurueckgezogen"])
 def test_abgeschlossenes_angebot_unveraenderlich(s: Sitzung, ende: str):
     k, anderer = kunde(s.c), kunde(s.c, name="Zweite GmbH")
     aid = entwurf(s.c, k)
     if ende == "verworfen":
         s.c.execute("UPDATE abrechnung.angebot SET stand = 'verworfen' WHERE id = %s", (aid,))
+    elif ende == "zurueckgezogen":
+        senden(s.c, aid)
+        zurueckziehen(s.c, aid)
     else:
         senden(s.c, aid)
         entscheiden(s.c, aid, ende, "Zu teuer" if ende == "abgelehnt" else "")
@@ -445,6 +471,8 @@ def _angebot_im_stand(stand_: str, kunde_id: UUID, mit_nummer: bool) -> dict[str
         "empfaenger_name": "Beispiel GmbH" if festgeschrieben else "",
         "entschieden_am": JETZT if stand_ in ("angenommen", "abgelehnt") else None,
         "absage_grund": "Zu teuer" if stand_ == "abgelehnt" else "",
+        "zurueckgezogen_am": JETZT if stand_ == "zurueckgezogen" else None,
+        "rueckzug_grund": "Kunde sagt ab" if stand_ == "zurueckgezogen" else "",
     }
 
 
@@ -468,6 +496,9 @@ def ankommen(c: psycopg.Connection, kunde_id: UUID, ziel: str, abweichung: dict[
         spalten = ("stand", "entschieden_am", "absage_grund")
     elif ziel == "gesendet":
         spalten = ("stand", "nummer", "jahr", "laufend", "gesendet_am", "gueltig_bis", "empfaenger_name")
+    elif ziel == "zurueckgezogen":
+        senden(c, aid, laufend)
+        spalten = ("stand", "zurueckgezogen_am", "rueckzug_grund")
     elif ziel == "verworfen":
         spalten = ("stand",)
     else:
@@ -481,14 +512,15 @@ def ankommen(c: psycopg.Connection, kunde_id: UUID, ziel: str, abweichung: dict[
 
 # Wo ein Angebot bleibt, wenn der letzte Schritt von `ankommen` scheitert.
 STAND_DAVOR = {"entwurf": "entwurf", "verworfen": "entwurf", "gesendet": "entwurf", "angenommen": "gesendet",
-               "abgelehnt": "gesendet"}
+               "abgelehnt": "gesendet", "zurueckgezogen": "gesendet"}
 
 
 def staende(c: psycopg.Connection) -> list[str]:
     return [z[0] for z in c.execute("SELECT stand FROM abrechnung.angebot ORDER BY folge").fetchall()]
 
 
-@pytest.mark.parametrize("stand_", ["entwurf", "verworfen", "gesendet", "angenommen", "abgelehnt"])
+@pytest.mark.parametrize("stand_", ["entwurf", "verworfen", "gesendet", "angenommen", "abgelehnt",
+                                    "zurueckgezogen"])
 def test_nummer_passt_zum_stand(s: Sitzung, stand_: str):
     """Jeder Stand ist erreichbar und hat genau dann eine Nummer, wenn er festgeschrieben ist. Der
     falsche Fall scheitert: am CHECK, wo der Weg die Spalte setzen darf (beim Senden), sonst schon
@@ -515,6 +547,15 @@ def test_nummer_passt_zum_stand(s: Sitzung, stand_: str):
     ("gesendet", {"entschieden_am": JETZT}, errors.RaiseException),
     ("verworfen", {"entschieden_am": JETZT}, errors.RaiseException),
     ("entwurf", {"empfaenger_name": "X"}, errors.RaiseException),
+    ("zurueckgezogen", {"zurueckgezogen_am": None}, errors.CheckViolation),
+    ("zurueckgezogen", {"rueckzug_grund": ""}, errors.CheckViolation),
+    ("zurueckgezogen", {"entschieden_am": JETZT}, errors.RaiseException),
+    ("zurueckgezogen", {"berichtigung_grund": "Mail vom Kunden"}, errors.RaiseException),
+    ("gesendet", {"zurueckgezogen_am": JETZT}, errors.RaiseException),
+    ("gesendet", {"berichtigung_grund": "Mail vom Kunden"}, errors.RaiseException),
+    ("angenommen", {"rueckzug_grund": "Kunde sagt ab"}, errors.RaiseException),
+    ("abgelehnt", {"berichtigung_grund": "Mail vom Kunden"}, errors.RaiseException),
+    ("verworfen", {"rueckzug_grund": "Kunde sagt ab"}, errors.RaiseException),
 ])
 def test_entscheidung_und_absagegrund_passen_zum_stand(s: Sitzung, stand_: str, abweichung: dict[str, Any],
                                                        fehler: type[psycopg.Error]):
@@ -528,6 +569,138 @@ def test_entscheidung_und_absagegrund_passen_zum_stand(s: Sitzung, stand_: str, 
     assert staende(s.c) == [STAND_DAVOR[stand_]]
     assert eins(s.c, "SELECT empfaenger_name FROM abrechnung.angebot") == (
         "Beispiel GmbH" if STAND_DAVOR[stand_] == "gesendet" else "")
+
+
+# --- Zurueckziehen und Berichtigen ----------------------------------------------------------
+
+def test_zurueckziehen_nur_aus_gesendet_und_nur_in_seinen_spalten(s: Sitzung):
+    """Gesendet -> zurueckgezogen aendert genau Stand, Zeitpunkt und Grund; jede weitere Spalte,
+    ein fehlender Zeitpunkt oder ein leerer Grund scheitert, und nichts aendert sich."""
+    k = kunde(s.c)
+    aid = entwurf(s.c, k)
+    scheitert(s.c, ZURUECKZIEHEN, (JETZT, "Kunde sagt ab", aid), errors.RaiseException)       # aus dem Entwurf
+    senden(s.c, aid)
+    for satz, werte, fehler in [
+        ("UPDATE abrechnung.angebot SET stand = 'zurueckgezogen', zurueckgezogen_am = %s, rueckzug_grund = %s,"
+         " gueltig_tage = 31 WHERE id = %s", (JETZT, "Kunde sagt ab", aid), errors.RaiseException),
+        ("UPDATE abrechnung.angebot SET stand = 'zurueckgezogen', zurueckgezogen_am = %s, rueckzug_grund = %s,"
+         " empfaenger_name = 'Andere GmbH' WHERE id = %s", (JETZT, "Kunde sagt ab", aid), errors.RaiseException),
+        ("UPDATE abrechnung.angebot SET stand = 'zurueckgezogen', zurueckgezogen_am = %s, rueckzug_grund = %s,"
+         " berichtigung_grund = 'x' WHERE id = %s", (JETZT, "Kunde sagt ab", aid), errors.RaiseException),
+        ("UPDATE abrechnung.angebot SET stand = 'zurueckgezogen', zurueckgezogen_am = %s, rueckzug_grund = %s,"
+         " entschieden_am = %s WHERE id = %s", (JETZT, "Kunde sagt ab", JETZT, aid), errors.RaiseException),
+        ("UPDATE abrechnung.angebot SET stand = 'zurueckgezogen', rueckzug_grund = %s WHERE id = %s",
+         ("Kunde sagt ab", aid), errors.CheckViolation),
+        (ZURUECKZIEHEN, (JETZT, "", aid), errors.CheckViolation),
+        (ZURUECKZIEHEN, (JETZT, "x" * 501, aid), errors.CheckViolation),
+        ("UPDATE abrechnung.angebot SET zurueckgezogen_am = %s, rueckzug_grund = %s WHERE id = %s",
+         (JETZT, "Kunde sagt ab", aid), errors.RaiseException),                  # ohne Stand kein Weg
+    ]:
+        scheitert(s.c, satz, werte, fehler)
+    assert stand(s.c, aid) == "gesendet"
+    zurueckziehen(s.c, aid, "x" * 500)
+    assert eins(s.c, "SELECT (stand, zurueckgezogen_am = %s, char_length(rueckzug_grund), nummer)::text"
+                     " FROM abrechnung.angebot WHERE id = %s", (JETZT, aid)) == f"(zurueckgezogen,t,500,{nummer(2026, 1)})"
+
+
+@pytest.mark.parametrize("entscheidung", ["angenommen", "abgelehnt"])
+def test_entschiedenes_laesst_sich_nicht_zurueckziehen(s: Sitzung, entscheidung: str):
+    aid = entwurf(s.c, kunde(s.c))
+    senden(s.c, aid)
+    entscheiden(s.c, aid, entscheidung, "Zu teuer" if entscheidung == "abgelehnt" else "")
+    scheitert(s.c, "UPDATE abrechnung.angebot SET stand = 'zurueckgezogen', zurueckgezogen_am = %s,"
+                   " rueckzug_grund = %s, entschieden_am = NULL, absage_grund = '' WHERE id = %s",
+              (JETZT, "Kunde sagt ab", aid), errors.RaiseException)
+    assert stand(s.c, aid) == entscheidung
+
+
+def test_zurueckgezogenes_laesst_sich_gar_nicht_mehr_aendern(s: Sitzung):
+    """Jedes UPDATE scheitert, auch eines, das nichts aendert, und auch jeder Weg zurueck."""
+    k, anderer = kunde(s.c), kunde(s.c, name="Zweite GmbH")
+    aid = entwurf(s.c, k)
+    senden(s.c, aid)
+    zurueckziehen(s.c, aid)
+    gesperrtes_angebot_bleibt(s, aid, anderer)
+    for satz, werte in [
+        ("UPDATE abrechnung.angebot SET stand = stand WHERE id = %s", (aid,)),
+        ("UPDATE abrechnung.angebot SET rueckzug_grund = 'anders' WHERE id = %s", (aid,)),
+        ("UPDATE abrechnung.angebot SET zurueckgezogen_am = zurueckgezogen_am + interval '1 day' WHERE id = %s",
+         (aid,)),
+        ("UPDATE abrechnung.angebot SET berichtigung_grund = 'Mail vom Kunden' WHERE id = %s", (aid,)),
+        ("UPDATE abrechnung.angebot SET stand = 'gesendet', zurueckgezogen_am = NULL, rueckzug_grund = ''"
+         " WHERE id = %s", (aid,)),
+        ("UPDATE abrechnung.angebot SET stand = 'verworfen' WHERE id = %s", (aid,)),
+    ]:
+        scheitert(s.c, satz, werte, errors.RaiseException)
+    for nach in ("angenommen", "abgelehnt", "gesendet"):
+        scheitert(s.c, BERICHTIGEN, (nach, None if nach == "gesendet" else JETZT, "Grund" if nach == "abgelehnt" else "",
+                                     "Grund", aid), errors.RaiseException)
+    scheitert(s.c, "UPDATE abrechnung.angebot SET stand = 'angenommen', entschieden_am = %s WHERE id = %s",
+              (JETZT, aid), errors.RaiseException)
+    assert eins(s.c, "SELECT (stand, rueckzug_grund)::text FROM abrechnung.angebot WHERE id = %s",
+                (aid,)) == '(zurueckgezogen,"Kunde sagt ab")'
+
+
+@pytest.mark.parametrize("von, nach", [
+    ("angenommen", "abgelehnt"), ("abgelehnt", "angenommen"), ("angenommen", "gesendet"), ("abgelehnt", "gesendet"),
+])
+def test_berichtigen_nur_in_seinen_spalten_und_mit_grund(s: Sitzung, von: str, nach: str):
+    k = kunde(s.c)
+    aid = entwurf(s.c, k)
+    senden(s.c, aid)
+    entscheiden(s.c, aid, von, "Zu teuer" if von == "abgelehnt" else "")
+    entschieden_am = None if nach == "gesendet" else JETZT
+    absage = "Mail vom Kunden" if nach == "abgelehnt" else ""
+    for zusatz, werte in [
+        (", gueltig_tage = 31", ()), (", nummer = NULL", ()), (", empfaenger_name = 'Andere GmbH'", ()),
+        (", rueckzug_grund = 'x'", ()), (", version = version + 1", ()),
+    ]:
+        satz = ("UPDATE abrechnung.angebot SET stand = %s, entschieden_am = %s, absage_grund = %s,"
+                " berichtigung_grund = %s" + zusatz + " WHERE id = %s")
+        scheitert(s.c, satz, (nach, entschieden_am, absage, "Mail vom Kunden", *werte, aid),  # type: ignore[arg-type]
+                  errors.RaiseException)
+    # Ohne Grund geht es nicht; mit zu langem auch nicht.
+    scheitert(s.c, BERICHTIGEN, (nach, entschieden_am, absage, "", aid), errors.RaiseException)
+    scheitert(s.c, BERICHTIGEN, (nach, entschieden_am, absage, "x" * 501, aid), errors.CheckViolation)
+    # Die Spalten muessen zum neuen Stand passen.
+    if nach == "gesendet":
+        scheitert(s.c, BERICHTIGEN, (nach, JETZT, "", "Mail vom Kunden", aid), errors.CheckViolation)
+    else:
+        scheitert(s.c, BERICHTIGEN, (nach, None, absage, "Mail vom Kunden", aid), errors.CheckViolation)
+    assert stand(s.c, aid) == von
+    berichtigen(s.c, aid, nach)
+    assert s.c.execute("SELECT stand, entschieden_am, absage_grund, berichtigung_grund FROM abrechnung.angebot"
+                       " WHERE id = %s", (aid,)).fetchone() == (nach, entschieden_am, absage, "Mail vom Kunden")
+
+
+def test_nach_dem_aufheben_wieder_entscheiden_der_grund_bleibt(s: Sitzung):
+    aid = entwurf(s.c, kunde(s.c))
+    senden(s.c, aid)
+    entscheiden(s.c, aid, "angenommen")
+    berichtigen(s.c, aid, "gesendet")
+    scheitert(s.c, "UPDATE abrechnung.angebot SET stand = 'abgelehnt', entschieden_am = %s, absage_grund = 'Zu teuer',"
+                   " berichtigung_grund = '' WHERE id = %s", (JETZT, aid), errors.RaiseException)
+    entscheiden(s.c, aid, "abgelehnt", "Zu teuer")
+    assert eins(s.c, "SELECT (stand, absage_grund, berichtigung_grund)::text FROM abrechnung.angebot WHERE id = %s",
+                (aid,)) == '(abgelehnt,"Zu teuer","Mail vom Kunden")'
+    berichtigen(s.c, aid, "angenommen", "Kunde nimmt doch")
+    assert stand(s.c, aid) == "angenommen"
+
+
+@pytest.mark.parametrize("von", ["angenommen", "abgelehnt"])
+def test_entschiedenes_wird_kein_entwurf_und_nicht_verworfen(s: Sitzung, von: str):
+    aid = entwurf(s.c, kunde(s.c))
+    senden(s.c, aid)
+    entscheiden(s.c, aid, von, "Zu teuer" if von == "abgelehnt" else "")
+    for satz in ("UPDATE abrechnung.angebot SET stand = 'entwurf', nummer = NULL, jahr = NULL, laufend = NULL,"
+                 " gesendet_am = NULL, gueltig_bis = NULL, empfaenger_name = '', empfaenger_anschrift = '',"
+                 " entschieden_am = NULL, absage_grund = '', berichtigung_grund = 'Grund' WHERE id = %s",
+                 "UPDATE abrechnung.angebot SET stand = 'entwurf', entschieden_am = NULL, absage_grund = '',"
+                 " berichtigung_grund = 'Grund' WHERE id = %s",
+                 "UPDATE abrechnung.angebot SET stand = 'verworfen', entschieden_am = NULL, absage_grund = '',"
+                 " berichtigung_grund = 'Grund' WHERE id = %s"):
+        scheitert(s.c, satz, (aid,), errors.RaiseException)
+    assert stand(s.c, aid) == von
 
 
 # --- Grenzen des Kerns ----------------------------------------------------------------------

@@ -1,16 +1,17 @@
 """Speicher der Abrechnung: Protokoll `Speicher`, Fehlerklassen und `SpeicherImGedaechtnis`.
 
-Hier stehen alle Regeln zum Speichern, Senden, Entscheiden und Verwerfen eines Angebots; die
-Schnittstelle bildet sie nur auf HTTP ab. Jeder Aufruf traegt die Organisation als ersten
-Parameter, eine Kennung aus einer anderen Organisation verhaelt sich wie eine unbekannte.
-Geprueft wird vor jeder Aenderung: ein Aufruf, der scheitert, laesst Speicher und Verlauf so,
-wie sie waren. Eine Fassung und ein festgeschriebenes Angebot werden nie veraendert, der
+Hier stehen alle Regeln zum Speichern, Senden, Entscheiden, Verwerfen, Zurueckziehen und
+Berichtigen eines Angebots; die Schnittstelle bildet sie nur auf HTTP ab. Jeder Aufruf traegt die
+Organisation als ersten Parameter, eine Kennung aus einer anderen Organisation verhaelt sich wie
+eine unbekannte. Geprueft wird vor jeder Aenderung: ein Aufruf, der scheitert, laesst Speicher und
+Verlauf so, wie sie waren. Eine Fassung wird nie veraendert; an einem festgeschriebenen Angebot
+aendern sich nur noch Stand, Entscheidung und Gruende, nie Inhalt, Nummer oder Empfaenger. Der
 Verlauf wird nur angehaengt, und es gibt keinen Aufruf, der etwas loescht. Welcher Tag gilt
-(geltende Fassung, Jahr der Nummer, Gueltigkeit), rechnet `geschaeftstag` in deutscher Zeit;
-Zeitpunkte selbst halten und liefern beide Speicher in UTC.
+(geltende Fassung, Jahr der Nummer, Gueltigkeit, Ablauf), rechnet `geschaeftstag` in deutscher
+Zeit; Zeitpunkte selbst halten und liefern beide Speicher in UTC.
 
 Die Pruefungen und ihre Reihenfolge stehen in den Schritten ohne Zustand (`neue_fassung` bis
-`verworfenes_angebot`). Beide Speicher, `SpeicherImGedaechtnis` hier und `PgSpeicher` in
+`berichtigtes_angebot`). Beide Speicher, `SpeicherImGedaechtnis` hier und `PgSpeicher` in
 pg_speicher.py, laden den Stand, rufen den Schritt und halten fest, was er zurueckgibt.
 """
 from __future__ import annotations
@@ -39,7 +40,7 @@ from spaces.abrechnung.modell import (
     preis_gueltig,
     schluessel_gueltig,
 )
-from spaces.abrechnung.regeln import geschaeftstag, gueltige_fassung, nummer
+from spaces.abrechnung.regeln import anzeige_stand, geschaeftstag, gueltige_fassung, nummer
 
 MAX_POSITIONEN = 50
 MAX_ZEILEN = 50
@@ -54,7 +55,8 @@ WIEDERHOLT_MAX = 40             # so viele Zeichen einer Eingabe wiederholt ein 
 VERLAUF_MAX = 500               # so viele Eintraege liefert `verlauf` hoechstens auf einmal
 _EINHEITEN = frozenset(get_args(Einheit))
 _ENTSCHEIDUNGEN = ("angenommen", "abgelehnt")
-FESTGESCHRIEBEN = ("gesendet", "angenommen", "abgelehnt")      # gesendet, auch schon entschieden
+_BERICHTIGUNGEN = ("angenommen", "abgelehnt", "gesendet")      # wohin sich eine Entscheidung berichtigen laesst
+FESTGESCHRIEBEN = ("gesendet", "angenommen", "abgelehnt", "zurueckgezogen")    # mit Nummer und Empfaenger
 ANGEBOT_FEHLT = "Angebot nicht gefunden."
 GESTOERT = "Die Abrechnung ist gerade gestört. Bitte später noch einmal versuchen."
 KUNDE_FEHLT = "Kunde nicht gefunden."
@@ -65,6 +67,8 @@ _ENTWURF_GEAENDERT = "Der Entwurf wurde inzwischen geändert. Bitte neu laden un
 _ENTWURF_GESPEICHERT = "Der Entwurf wurde inzwischen geändert. Bitte neu laden."
 _KUNDE_GEAENDERT = "Der Kunde wurde inzwischen geändert. Bitte neu laden."
 MENSCHEN_ENTWURF = "Diesen Entwurf hat ein Mensch bearbeitet. Ein Agent darf ihn nicht ändern."
+NUR_GESENDETES_ZURUECKZIEHEN = "Zurückziehen lässt sich nur ein gesendetes Angebot."
+NUR_ENTSCHEIDUNG_BERICHTIGEN = "Berichtigen lässt sich nur ein angenommenes oder abgelehntes Angebot."
 
 
 class NichtGefunden(LookupError):
@@ -124,6 +128,23 @@ class Speicher(Protocol):
     und die des Kunden (je `Gesperrt`) und zuletzt die Preise gegen die geltende Fassung
     (`Ungueltig`). Erst wenn alles passt, zaehlt die Nummer hoch.
 
+    `angebot_entscheiden` prueft die Kennung (`NichtGefunden`), gibt ein schon genau so
+    entschiedenes Angebot unveraendert zurueck, weist jeden anderen Stand als `gesendet` ab
+    (`Gesperrt`), prueft dann die Entscheidung, `ablauf_bestaetigt` (wahr oder falsch) und den
+    Absagegrund (je `Ungueltig`) und zuletzt den Ablauf: Liegt der deutsche Geschaeftstag nach
+    `gueltig_bis`, geht Annehmen nur mit `ablauf_bestaetigt=True`, sonst `Gesperrt` mit dem Tag, seit
+    dem es abgelaufen ist; der Verlauf haelt das Annehmen nach Ablauf fest. Ablehnen braucht keine
+    Bestaetigung. `angebot_zurueckziehen` prueft die Kennung, gibt ein schon zurueckgezogenes
+    unveraendert zurueck (gleich mit welchem Grund), weist jeden anderen Stand als `gesendet` ab
+    (`Gesperrt`) und prueft zuletzt den Grund (`Ungueltig`); danach laesst sich das Angebot weder
+    entscheiden noch berichtigen, und die Nummer bleibt vergeben. `angebot_berichtigen` prueft die
+    Kennung, weist jeden Stand ausser `angenommen` und `abgelehnt` ab (`Gesperrt`), dann ein Ziel
+    ausser `angenommen`, `abgelehnt` und `gesendet` und ein Ziel gleich dem Stand (`Ungueltig`) und
+    zuletzt den Grund (`Ungueltig`). Der Grund steht als `berichtigung_grund` am Angebot und ist bei
+    `abgelehnt` zugleich der Absagegrund; `gesendet` hebt die Entscheidung auf, danach wird wieder
+    nach den Regeln oben entschieden. Berichtigen braucht keine Bestaetigung des Ablaufs. Gruende
+    sind getrimmt 1 bis `TEXT_MAX` Zeichen.
+
     Texte mit einem NUL-Zeichen oder einem halben Ersatzzeichen (Surrogat) sind `Ungueltig`:
     Postgres kann sie nicht halten, und beide Speicher sollen dasselbe annehmen.
 
@@ -159,8 +180,12 @@ class Speicher(Protocol):
     def angebot_senden(self, org: str, angebot_id: str, version: int, kunde_version: int, urheber: Urheber,
                        jetzt: datetime) -> Angebot: ...
     def angebot_entscheiden(self, org: str, angebot_id: str, stand: Literal["angenommen", "abgelehnt"], grund: str,
-                            urheber: Urheber, jetzt: datetime) -> Angebot: ...
+                            urheber: Urheber, jetzt: datetime, ablauf_bestaetigt: bool = False) -> Angebot: ...
     def angebot_verwerfen(self, org: str, angebot_id: str, urheber: Urheber, jetzt: datetime) -> Angebot: ...
+    def angebot_zurueckziehen(self, org: str, angebot_id: str, grund: str, urheber: Urheber,
+                              jetzt: datetime) -> Angebot: ...
+    def angebot_berichtigen(self, org: str, angebot_id: str, stand: Literal["angenommen", "abgelehnt", "gesendet"],
+                            grund: str, urheber: Urheber, jetzt: datetime) -> Angebot: ...
 
 
 # --- Pruefungen, ohne Zustand --------------------------------------------------------------
@@ -215,6 +240,11 @@ def aufruf_pruefen(org: object, urheber: object, jetzt: object) -> datetime:
 
 def _name(wert: object, feld: str = "Name") -> str:
     return _text(wert, feld, 1, NAME_MAX)
+
+
+def _datum(tag: date) -> str:
+    """Ein Tag, wie er in Meldungen und im Verlauf steht: TT.MM.JJJJ."""
+    return tag.strftime("%d.%m.%Y")
 
 
 def _kurz(wert: object) -> str:
@@ -450,7 +480,8 @@ def gesendetes_angebot(a: Angebot | None, version: int, kunde_version: int,
 
 
 def entschiedenes_angebot(a: Angebot | None, stand: Literal["angenommen", "abgelehnt"], grund: str,
-                          jetzt: datetime) -> tuple[Angebot, Eintrag | None]:
+                          jetzt: datetime, ablauf_bestaetigt: bool = False) -> tuple[Angebot, Eintrag | None]:
+    """Annehmen nach Ablauf (deutscher Geschaeftstag nach `gueltig_bis`) nur mit `ablauf_bestaetigt`."""
     if a is None:
         raise NichtGefunden(ANGEBOT_FEHLT)
     if stand in _ENTSCHEIDUNGEN and a.stand == stand:
@@ -459,9 +490,21 @@ def entschiedenes_angebot(a: Angebot | None, stand: Literal["angenommen", "abgel
         raise Gesperrt("Entscheiden lässt sich nur ein gesendetes Angebot.")
     if stand not in _ENTSCHEIDUNGEN:
         raise Ungueltig("Entscheidung ist angenommen oder abgelehnt.")
+    if not isinstance(ablauf_bestaetigt, bool):
+        raise Ungueltig("Die Bestätigung des Ablaufs ist wahr oder falsch.")
     absage = _text(grund, "Grund", 1, TEXT_MAX) if stand == "abgelehnt" else ""
+    # Gueltig bis, wenn ein Annehmen nach Ablauf kommt; sonst None.
+    bis = a.gueltig_bis if stand == "angenommen" and anzeige_stand(a, geschaeftstag(jetzt)) == "abgelaufen" else None
+    if bis is not None and not ablauf_bestaetigt:
+        raise Gesperrt(f"Das Angebot ist seit dem {_datum(bis + timedelta(days=1))} abgelaufen. "
+                       "Annehmen nur nach Bestätigung.")
     e = dataclasses.replace(a, stand=stand, entschieden_am=jetzt, absage_grund=absage)
-    neu = f"abgelehnt: {absage}" if stand == "abgelehnt" else "angenommen"
+    if stand == "abgelehnt":
+        neu = f"abgelehnt: {absage}"
+    elif bis is not None:
+        neu = f"angenommen nach Ablauf (gültig bis {_datum(bis)})"
+    else:
+        neu = "angenommen"
     return e, Eintrag("angebot_entschieden", e.id, "gesendet", neu)
 
 
@@ -474,6 +517,42 @@ def verworfenes_angebot(a: Angebot | None) -> tuple[Angebot, Eintrag | None]:
         raise Gesperrt("Verwerfen lässt sich nur ein Entwurf.")
     v = dataclasses.replace(a, stand="verworfen")
     return v, Eintrag("angebot_verworfen", v.id, "entwurf", "verworfen")
+
+
+def zurueckgezogenes_angebot(a: Angebot | None, grund: str, jetzt: datetime) -> tuple[Angebot, Eintrag | None]:
+    """Zieht ein gesendetes Angebot zurueck, auch wenn es als abgelaufen angezeigt wird. Danach ist
+    es endgueltig; die Nummer bleibt vergeben."""
+    if a is None:
+        raise NichtGefunden(ANGEBOT_FEHLT)
+    if a.stand == "zurueckgezogen":
+        return a, None
+    if a.stand != "gesendet":
+        raise Gesperrt(NUR_GESENDETES_ZURUECKZIEHEN)
+    getrimmt = _text(grund, "Grund", 1, TEXT_MAX)
+    z = dataclasses.replace(a, stand="zurueckgezogen", zurueckgezogen_am=jetzt, rueckzug_grund=getrimmt)
+    return z, Eintrag("angebot_zurueckgezogen", z.id, "gesendet", f"zurückgezogen: {getrimmt}")
+
+
+def berichtigtes_angebot(a: Angebot | None, stand: Literal["angenommen", "abgelehnt", "gesendet"], grund: str,
+                         jetzt: datetime) -> tuple[Angebot, Eintrag | None]:
+    """Berichtigt eine Entscheidung: zur anderen Entscheidung oder zurueck nach `gesendet` (aufheben)."""
+    if a is None:
+        raise NichtGefunden(ANGEBOT_FEHLT)
+    if a.stand not in _ENTSCHEIDUNGEN:
+        raise Gesperrt(NUR_ENTSCHEIDUNG_BERICHTIGEN)
+    if stand not in _BERICHTIGUNGEN:
+        raise Ungueltig("Berichtigen geht nach angenommen, abgelehnt oder gesendet.")
+    if stand == a.stand:
+        raise Ungueltig(f"Das Angebot ist schon {a.stand}.")
+    getrimmt = _text(grund, "Grund", 1, TEXT_MAX)
+    b = dataclasses.replace(
+        a,
+        stand=stand,
+        entschieden_am=None if stand == "gesendet" else jetzt,
+        absage_grund=getrimmt if stand == "abgelehnt" else "",
+        berichtigung_grund=getrimmt,
+    )
+    return b, Eintrag("angebot_berichtigt", b.id, a.stand, f"{stand}: {getrimmt}")
 
 
 # --- Ablage --------------------------------------------------------------------------------
@@ -629,11 +708,11 @@ class SpeicherImGedaechtnis:
             return g
 
     def angebot_entscheiden(self, org: str, angebot_id: str, stand: Literal["angenommen", "abgelehnt"], grund: str,
-                            urheber: Urheber, jetzt: datetime) -> Angebot:
+                            urheber: Urheber, jetzt: datetime, ablauf_bestaetigt: bool = False) -> Angebot:
         jetzt = aufruf_pruefen(org, urheber, jetzt)
         with self._schloss:
             d = self._daten(org)
-            a, e = entschiedenes_angebot(d.angebote.get(angebot_id), stand, grund, jetzt)
+            a, e = entschiedenes_angebot(d.angebote.get(angebot_id), stand, grund, jetzt, ablauf_bestaetigt)
             if e is not None:
                 d.angebote[a.id] = a
                 self._eintragen(d, jetzt, urheber, e)
@@ -644,6 +723,28 @@ class SpeicherImGedaechtnis:
         with self._schloss:
             d = self._daten(org)
             a, e = verworfenes_angebot(d.angebote.get(angebot_id))
+            if e is not None:
+                d.angebote[a.id] = a
+                self._eintragen(d, jetzt, urheber, e)
+            return a
+
+    def angebot_zurueckziehen(self, org: str, angebot_id: str, grund: str, urheber: Urheber,
+                              jetzt: datetime) -> Angebot:
+        jetzt = aufruf_pruefen(org, urheber, jetzt)
+        with self._schloss:
+            d = self._daten(org)
+            a, e = zurueckgezogenes_angebot(d.angebote.get(angebot_id), grund, jetzt)
+            if e is not None:
+                d.angebote[a.id] = a
+                self._eintragen(d, jetzt, urheber, e)
+            return a
+
+    def angebot_berichtigen(self, org: str, angebot_id: str, stand: Literal["angenommen", "abgelehnt", "gesendet"],
+                            grund: str, urheber: Urheber, jetzt: datetime) -> Angebot:
+        jetzt = aufruf_pruefen(org, urheber, jetzt)
+        with self._schloss:
+            d = self._daten(org)
+            a, e = berichtigtes_angebot(d.angebote.get(angebot_id), stand, grund, jetzt)
             if e is not None:
                 d.angebote[a.id] = a
                 self._eintragen(d, jetzt, urheber, e)

@@ -5,6 +5,7 @@ ABRECHNUNG_TEST_DSN (siehe tests/pg.py); fehlt sie, wird sie mit Grund ueberspru
 """
 from __future__ import annotations
 
+import dataclasses
 import re
 from collections.abc import Iterator
 from datetime import date, datetime, timedelta, timezone
@@ -428,9 +429,10 @@ def test_aufruf_der_nichts_aendert_haengt_keinen_eintrag_an(w):
 
 
 def test_entscheidung_geht_auch_nach_gueltig_bis(w):
+    """Annehmen nach Ablauf geht nach Bestaetigung (siehe test_annehmen_nach_ablauf)."""
     a = gesendetes(w)
     spaeter = datetime.combine(a.gueltig_bis + timedelta(days=10), T.timetz())
-    assert w.s.angebot_entscheiden("o1", a.id, "angenommen", "", M, spaeter).stand == "angenommen"
+    assert w.s.angebot_entscheiden("o1", a.id, "angenommen", "", M, spaeter, ablauf_bestaetigt=True).stand == "angenommen"
 
 
 def test_anschrift_wird_beim_senden_kopiert_und_bleibt(w):
@@ -667,6 +669,10 @@ def _schreibende(org: str, u: Urheber, t: datetime) -> list:
         pytest.param(lambda s, c: s.angebot_entscheiden(org, c.gesendet.id, "angenommen", "", u, t),
                      id="angebot_entscheiden"),
         pytest.param(lambda s, c: s.angebot_verwerfen(org, c.entwurf.id, u, t), id="angebot_verwerfen"),
+        pytest.param(lambda s, c: s.angebot_zurueckziehen(org, c.gesendet.id, "Kunde sagt ab", u, t),
+                     id="angebot_zurueckziehen"),
+        pytest.param(lambda s, c: s.angebot_berichtigen(org, c.entschieden.id, "abgelehnt", "Kunde sagt ab", u, t),
+                     id="angebot_berichtigen"),
     ]
 
 
@@ -679,6 +685,7 @@ def _fehler_des_aufrufers(w: SimpleNamespace, aufruf, text: str) -> None:
     c = SimpleNamespace(kunde=w.kunde, entwurf=w.s.angebot_speichern("o1", None, None, w.kunde.id,
                                                                      [E("beratung", 200)], 30, M, T),
                         gesendet=gesendetes(w))
+    c.entschieden = w.s.angebot_entscheiden("o1", gesendetes(w).id, "angenommen", "", M, T)
     vorher = _stand(w.s, "o1")
     with pytest.raises(ValueError, match=text) as info:
         aufruf(w.s, c)
@@ -714,3 +721,246 @@ def test_lesen_mit_unzulaessiger_organisation(speicher, lesen, org):
     with pytest.raises(ValueError, match="Organisation") as info:
         lesen(speicher, org)
     assert type(info.value) is ValueError
+
+
+# --- Zurueckziehen, Berichtigen, Annehmen nach Ablauf ----------------------------------------
+
+def _neue_eintraege(w: SimpleNamespace, n: int) -> list[tuple[object, ...]]:
+    """Die Eintraege nach den ersten `n`, aelteste zuerst, als (Urheber, Art, Bezug, alt, neu)."""
+    alle = w.s.verlauf("o1", ALLE)
+    return [(e.urheber, e.art, e.bezug, e.alt, e.neu) for e in reversed(alle[: len(alle) - n])]
+
+
+def _im_stand(w: SimpleNamespace, stand: str) -> Angebot:
+    """Ein Angebot im Stand `stand`, auf den Wegen des Speichers."""
+    if stand in ("entwurf", "verworfen"):
+        a = w.s.angebot_speichern("o1", None, None, w.kunde.id, [E("beratung", 100)], 30, M, T)
+        return a if stand == "entwurf" else w.s.angebot_verwerfen("o1", a.id, M, T)
+    a = gesendetes(w)
+    if stand == "gesendet":
+        return a
+    if stand == "zurueckgezogen":
+        return w.s.angebot_zurueckziehen("o1", a.id, "Kunde sagt ab", M, T)
+    return w.s.angebot_entscheiden("o1", a.id, stand, "zu teuer" if stand == "abgelehnt" else "", M, T)
+
+
+def test_zurueckziehen(w):
+    a = gesendetes(w)
+    jetzt = (T + timedelta(hours=2)).astimezone(BERLIN).replace(microsecond=654321)
+    n = len(w.s.verlauf("o1", ALLE))
+    z = w.s.angebot_zurueckziehen("o1", a.id, "  Kunde hat per Mail abgesagt \n", M, jetzt)
+    assert (z.stand, z.nummer, z.rueckzug_grund) == ("zurueckgezogen", a.nummer, "Kunde hat per Mail abgesagt")
+    assert _utc_genau(z.zurueckgezogen_am) == (jetzt, timedelta(0))
+    assert z == dataclasses.replace(a, stand="zurueckgezogen", zurueckgezogen_am=jetzt,
+                                    rueckzug_grund="Kunde hat per Mail abgesagt")
+    assert w.s.angebot("o1", a.id) == z
+    assert _utc_genau(w.s.angebot("o1", a.id).zurueckgezogen_am) == (jetzt, timedelta(0))
+    assert _neue_eintraege(w, n) == [
+        (M, "angebot_zurueckgezogen", a.id, "gesendet", "zurückgezogen: Kunde hat per Mail abgesagt")]
+    assert _utc_genau(w.s.verlauf("o1", 1)[0].zeit) == (jetzt, timedelta(0))
+
+    # Ein zweites Zurueckziehen gibt es unveraendert zurueck, gleich mit welchem Grund.
+    assert w.s.angebot_zurueckziehen("o1", a.id, "anders", M, T + timedelta(days=1)) == z
+    assert w.s.angebot_zurueckziehen("o1", a.id, "", M, T + timedelta(days=1)) == z
+    assert len(w.s.verlauf("o1", ALLE)) == n + 1
+
+    # Danach endgueltig: kein Entscheiden, kein Berichtigen; Senden gibt es unveraendert zurueck.
+    vorher = (w.s.angebote("o1"), w.s.verlauf("o1", ALLE))
+    for aufruf in (
+        lambda: w.s.angebot_entscheiden("o1", a.id, "angenommen", "", M, T),
+        lambda: w.s.angebot_entscheiden("o1", a.id, "angenommen", "", M, T, ablauf_bestaetigt=True),
+        lambda: w.s.angebot_entscheiden("o1", a.id, "abgelehnt", "zu teuer", M, T),
+        lambda: w.s.angebot_berichtigen("o1", a.id, "angenommen", "doch", M, T),
+        lambda: w.s.angebot_berichtigen("o1", a.id, "gesendet", "doch", M, T),
+        lambda: w.s.angebot_verwerfen("o1", a.id, M, T),
+    ):
+        with pytest.raises(Gesperrt):
+            aufruf()
+    assert w.s.angebot_senden("o1", a.id, a.version, kv(w.s, "o1", a), M, T) == z
+    assert (w.s.angebote("o1"), w.s.verlauf("o1", ALLE)) == vorher
+
+
+@pytest.mark.parametrize("grund", ["", "   ", "\n\t", "x" * 501, "A\x00B", "A\udc80B", None, 7])
+def test_zurueckziehen_braucht_einen_grund(w, grund):
+    a = gesendetes(w)
+    vorher = (w.s.angebote("o1"), w.s.verlauf("o1", ALLE))
+    with pytest.raises(Ungueltig):
+        w.s.angebot_zurueckziehen("o1", a.id, grund, M, T)
+    assert (w.s.angebote("o1"), w.s.verlauf("o1", ALLE)) == vorher
+    assert w.s.angebot_zurueckziehen("o1", a.id, "x" * 500, M, T).rueckzug_grund == "x" * 500
+
+
+@pytest.mark.parametrize("stand", ["entwurf", "verworfen", "angenommen", "abgelehnt"])
+def test_zurueckziehen_nur_aus_gesendet(w, stand):
+    a = _im_stand(w, stand)
+    vorher = (w.s.angebote("o1"), w.s.verlauf("o1", ALLE))
+    with pytest.raises(Gesperrt, match="^Zurückziehen lässt sich nur ein gesendetes Angebot.$"):
+        w.s.angebot_zurueckziehen("o1", a.id, "Kunde sagt ab", M, T)
+    assert (w.s.angebote("o1"), w.s.verlauf("o1", ALLE)) == vorher
+
+
+def test_zurueckziehen_auch_wenn_abgelaufen(w):
+    a = gesendetes(w)
+    spaeter = datetime.combine(a.gueltig_bis + timedelta(days=30), T.timetz())
+    assert w.s.angebot_zurueckziehen("o1", a.id, "Kunde meldet sich nicht", M, spaeter).stand == "zurueckgezogen"
+
+
+def test_zurueckziehen_und_berichtigen_unbekannt_oder_fremd(w):
+    a = gesendetes(w)
+    e = w.s.angebot_entscheiden("o1", gesendetes(w).id, "angenommen", "", M, T)
+    for aufruf in (
+        lambda: w.s.angebot_zurueckziehen("o1", "0" * 32, "Grund", M, T),
+        lambda: w.s.angebot_zurueckziehen("o1", "gibtsnicht", "", M, T),
+        lambda: w.s.angebot_zurueckziehen("o2", a.id, "Grund", M, T),
+        lambda: w.s.angebot_berichtigen("o1", "0" * 32, "abgelehnt", "Grund", M, T),
+        lambda: w.s.angebot_berichtigen("o1", "gibtsnicht", "xyz", "", M, T),
+        lambda: w.s.angebot_berichtigen("o2", e.id, "abgelehnt", "Grund", M, T),
+    ):
+        with pytest.raises(NichtGefunden):
+            aufruf()
+    assert (w.s.angebot("o1", a.id), w.s.angebot("o1", e.id)) == (a, e)
+
+
+@pytest.mark.parametrize("von,nach", [
+    ("angenommen", "abgelehnt"), ("abgelehnt", "angenommen"), ("angenommen", "gesendet"), ("abgelehnt", "gesendet"),
+])
+def test_berichtigen(w, von, nach):
+    a = _im_stand(w, von)
+    spaeter = (T + timedelta(days=1)).astimezone(BERLIN)
+    n = len(w.s.verlauf("o1", ALLE))
+    b = w.s.angebot_berichtigen("o1", a.id, nach, "  Mail vom Kunden ", M, spaeter)
+    erwartet = {
+        "abgelehnt": {"entschieden_am": spaeter, "absage_grund": "Mail vom Kunden"},
+        "angenommen": {"entschieden_am": spaeter, "absage_grund": ""},
+        "gesendet": {"entschieden_am": None, "absage_grund": ""},
+    }[nach]
+    assert b == dataclasses.replace(a, stand=nach, berichtigung_grund="Mail vom Kunden", **erwartet)
+    assert _utc_genau(b.entschieden_am) == _utc_genau(None if nach == "gesendet" else spaeter.astimezone(timezone.utc))
+    assert w.s.angebot("o1", a.id) == b
+    assert _neue_eintraege(w, n) == [(M, "angebot_berichtigt", a.id, von, f"{nach}: Mail vom Kunden")]
+
+
+def test_nach_aufheben_wieder_normal_entscheiden(w):
+    a = _im_stand(w, "angenommen")
+    g = w.s.angebot_berichtigen("o1", a.id, "gesendet", "versehentlich angenommen", M, T)
+    assert (g.stand, g.entschieden_am, g.nummer) == ("gesendet", None, a.nummer)
+    n = len(w.s.verlauf("o1", ALLE))
+    with pytest.raises(Ungueltig):
+        w.s.angebot_entscheiden("o1", a.id, "abgelehnt", " ", M, T)
+    x = w.s.angebot_entscheiden("o1", a.id, "abgelehnt", "zu teuer", M, T + timedelta(hours=1))
+    assert (x.stand, x.absage_grund, x.berichtigung_grund) == ("abgelehnt", "zu teuer", "versehentlich angenommen")
+    assert _neue_eintraege(w, n) == [(M, "angebot_entschieden", a.id, "gesendet", "abgelehnt: zu teuer")]
+    # Auch das laesst sich wieder berichtigen; der Grund ist dann der neueste.
+    y = w.s.angebot_berichtigen("o1", a.id, "angenommen", "Kunde nimmt doch", M, T + timedelta(hours=2))
+    assert (y.stand, y.absage_grund, y.berichtigung_grund) == ("angenommen", "", "Kunde nimmt doch")
+
+
+def test_nach_aufheben_gilt_der_ablauf_wieder(w):
+    """Aufheben braucht keine Bestaetigung; erneutes Annehmen nach Ablauf schon."""
+    a = _im_stand(w, "angenommen")
+    spaeter = datetime.combine(a.gueltig_bis + timedelta(days=5), T.timetz())
+    w.s.angebot_berichtigen("o1", a.id, "gesendet", "versehentlich angenommen", M, spaeter)
+    with pytest.raises(Gesperrt, match="abgelaufen"):
+        w.s.angebot_entscheiden("o1", a.id, "angenommen", "", M, spaeter)
+    assert w.s.angebot_entscheiden("o1", a.id, "angenommen", "", M, spaeter, ablauf_bestaetigt=True).stand == "angenommen"
+
+
+@pytest.mark.parametrize("von,nach", [
+    ("angenommen", "angenommen"), ("abgelehnt", "abgelehnt"),
+    ("angenommen", "verworfen"), ("angenommen", "zurueckgezogen"), ("angenommen", "entwurf"),
+    ("abgelehnt", "xyz"), ("abgelehnt", None),
+])
+def test_berichtigen_mit_falschem_ziel_ist_ungueltig(w, von, nach):
+    a = _im_stand(w, von)
+    vorher = (w.s.angebote("o1"), w.s.verlauf("o1", ALLE))
+    with pytest.raises(Ungueltig):
+        w.s.angebot_berichtigen("o1", a.id, nach, "Mail vom Kunden", M, T)
+    assert (w.s.angebote("o1"), w.s.verlauf("o1", ALLE)) == vorher
+
+
+@pytest.mark.parametrize("grund", ["", "   ", "x" * 501, "A\x00B", "A\udc80B", None])
+def test_berichtigen_braucht_einen_grund(w, grund):
+    a = _im_stand(w, "angenommen")
+    vorher = (w.s.angebote("o1"), w.s.verlauf("o1", ALLE))
+    for nach in ("abgelehnt", "gesendet"):
+        with pytest.raises(Ungueltig):
+            w.s.angebot_berichtigen("o1", a.id, nach, grund, M, T)
+    assert (w.s.angebote("o1"), w.s.verlauf("o1", ALLE)) == vorher
+
+
+@pytest.mark.parametrize("stand", ["entwurf", "verworfen", "gesendet", "zurueckgezogen"])
+def test_berichtigen_nur_eine_entscheidung(w, stand):
+    a = _im_stand(w, stand)
+    vorher = (w.s.angebote("o1"), w.s.verlauf("o1", ALLE))
+    for nach in ("angenommen", "abgelehnt", "gesendet"):
+        with pytest.raises(Gesperrt, match="^Berichtigen lässt sich nur ein angenommenes oder abgelehntes Angebot.$"):
+            w.s.angebot_berichtigen("o1", a.id, nach, "Mail vom Kunden", M, T)
+    assert (w.s.angebote("o1"), w.s.verlauf("o1", ALLE)) == vorher
+
+
+def test_berichtigen_braucht_keine_bestaetigung_des_ablaufs(w):
+    a = _im_stand(w, "abgelehnt")
+    spaeter = datetime.combine(a.gueltig_bis + timedelta(days=5), T.timetz())
+    assert w.s.angebot_berichtigen("o1", a.id, "angenommen", "Kunde nimmt doch", M, spaeter).stand == "angenommen"
+
+
+# Gueltig bis 10.01.2027: gesendet am 05.12.2026 mit 36 Tagen.
+_LETZTER_TAG_SPAET = datetime.fromisoformat("2027-01-10T22:30:00+00:00")    # deutsch 10.01., 23:30
+_ERSTER_TAG_DANACH = datetime.fromisoformat("2027-01-10T23:30:00+00:00")    # deutsch 11.01., 00:30
+_ABGELAUFEN = "^Das Angebot ist seit dem 11.01.2027 abgelaufen. Annehmen nur nach Bestätigung.$"
+
+
+def _bis_10_januar(w: SimpleNamespace) -> Angebot:
+    a = w.s.angebot_speichern("o1", None, None, w.kunde.id, [E("beratung", 200)], 36, M, T)
+    g = w.s.angebot_senden("o1", a.id, a.version, kv(w.s, "o1", a), M, T)
+    assert g.gueltig_bis == date(2027, 1, 10)
+    return g
+
+
+def test_annehmen_nach_ablauf(w):                                               # Review Focus 3
+    am_letzten_tag = _bis_10_januar(w)
+    n = len(w.s.verlauf("o1", ALLE))
+    x = w.s.angebot_entscheiden("o1", am_letzten_tag.id, "angenommen", "", M, _LETZTER_TAG_SPAET)
+    assert x.stand == "angenommen"
+    assert _neue_eintraege(w, n) == [(M, "angebot_entschieden", x.id, "gesendet", "angenommen")]
+
+    a = _bis_10_januar(w)
+    vorher = (w.s.angebote("o1"), w.s.verlauf("o1", ALLE))
+    with pytest.raises(Gesperrt, match=_ABGELAUFEN):
+        w.s.angebot_entscheiden("o1", a.id, "angenommen", "", M, _ERSTER_TAG_DANACH)
+    with pytest.raises(Gesperrt, match=_ABGELAUFEN):
+        w.s.angebot_entscheiden("o1", a.id, "angenommen", "", M, _ERSTER_TAG_DANACH, ablauf_bestaetigt=False)
+    assert (w.s.angebote("o1"), w.s.verlauf("o1", ALLE)) == vorher
+
+    n = len(w.s.verlauf("o1", ALLE))
+    y = w.s.angebot_entscheiden("o1", a.id, "angenommen", "", M, _ERSTER_TAG_DANACH, ablauf_bestaetigt=True)
+    assert (y.stand, y.entschieden_am) == ("angenommen", _ERSTER_TAG_DANACH)
+    assert _neue_eintraege(w, n) == [
+        (M, "angebot_entschieden", a.id, "gesendet", "angenommen nach Ablauf (gültig bis 10.01.2027)")]
+    # Schon angenommen: kommt unveraendert zurueck, auch ohne Bestaetigung.
+    assert w.s.angebot_entscheiden("o1", a.id, "angenommen", "", M, _ERSTER_TAG_DANACH) == y
+    assert len(w.s.verlauf("o1", ALLE)) == n + 1
+
+
+def test_ablehnen_nach_ablauf_ohne_bestaetigung(w):
+    a = _bis_10_januar(w)
+    n = len(w.s.verlauf("o1", ALLE))
+    x = w.s.angebot_entscheiden("o1", a.id, "abgelehnt", "zu spät", M, _ERSTER_TAG_DANACH)
+    assert (x.stand, x.absage_grund) == ("abgelehnt", "zu spät")
+    assert _neue_eintraege(w, n) == [(M, "angebot_entschieden", a.id, "gesendet", "abgelehnt: zu spät")]
+
+
+def test_bestaetigung_ohne_ablauf_aendert_nichts_am_eintrag(w):
+    a = _bis_10_januar(w)
+    n = len(w.s.verlauf("o1", ALLE))
+    w.s.angebot_entscheiden("o1", a.id, "angenommen", "", M, _LETZTER_TAG_SPAET, ablauf_bestaetigt=True)
+    assert _neue_eintraege(w, n) == [(M, "angebot_entschieden", a.id, "gesendet", "angenommen")]
+
+
+@pytest.mark.parametrize("bestaetigt", [1, 0, "ja", None])
+def test_bestaetigung_ist_wahr_oder_falsch(w, bestaetigt):
+    a = _bis_10_januar(w)
+    vorher = (w.s.angebote("o1"), w.s.verlauf("o1", ALLE))
+    with pytest.raises(Ungueltig):
+        w.s.angebot_entscheiden("o1", a.id, "angenommen", "", M, _ERSTER_TAG_DANACH, ablauf_bestaetigt=bestaetigt)
+    assert (w.s.angebote("o1"), w.s.verlauf("o1", ALLE)) == vorher
