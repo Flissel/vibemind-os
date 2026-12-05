@@ -83,3 +83,13 @@ def test_neue_organisation_braucht_keine_neue_anmeldung():
     skript = (WEB / "verwaltung.js").read_text(encoding="utf-8")
     assert "bitte neu anmelden" not in skript
     assert "Organisation angelegt." in skript
+
+
+def test_stil_setzt_hintergrund_und_schrift_nach_farbschema():
+    # Ohne eigenen Hintergrund bleibt die Flaeche dahinter (z. B. der App-Reiter) hell, waehrend die
+    # Schrift im dunklen Modus hell wird: weiss auf weiss.
+    stil = (WEB / "stil.css").read_text(encoding="utf-8")
+    regel = re.search(r"(?m)^html\s*\{([^}]*)\}", stil)
+    assert regel, "stil.css braucht eine Regel fuer html"
+    assert re.search(r"background(-color)?\s*:\s*Canvas\s*[;}]", regel.group(1) + ";")
+    assert re.search(r"(?<![-\w])color\s*:\s*CanvasText\b", regel.group(1))
