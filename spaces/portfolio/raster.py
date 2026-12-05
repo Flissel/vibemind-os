@@ -1,8 +1,11 @@
 """Das feste Raster der Bewertung: fuenf Sichten mit je fuenf Kriterien. Ohne Ein- und Ausgabe.
 
 Art eines Kriteriums: `beleg` zaehlt nur mit Beleg, `urteil` ist das Urteil der Pruefung,
-`gerechnet` rechnet der Dienst selbst aus den Angaben. Aendert sich das Raster, steigt
-`RASTER_VERSION`.
+`gerechnet` rechnet der Dienst selbst aus den Angaben. Aendert sich das Raster oder eine feste
+Regel der Bewertung (bewertung.py), steigt `RASTER_VERSION`.
+
+Version 2: Ein Urteil in einer Sicht mit Beleg-Kriterien, zu der kein Beleg vorliegt, zaehlt
+hoechstens 3 (`URTEIL_DECKEL`). Bewertungen mit Version 1 bleiben, wie sie gespeichert sind.
 """
 from __future__ import annotations
 
@@ -11,7 +14,7 @@ from typing import Literal
 
 from spaces.portfolio.modell import Sicht
 
-RASTER_VERSION = 1
+RASTER_VERSION = 2
 
 KriteriumArt = Literal["beleg", "urteil", "gerechnet"]
 

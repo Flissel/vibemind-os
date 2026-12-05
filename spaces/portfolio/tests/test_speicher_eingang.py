@@ -180,7 +180,7 @@ def test_bewertung_rechnet_prozent_und_empfehlung_selbst(v):
     auftrag = s.pruefauftrag_anlegen(ORG, pid, "eingang", None, T)
     assert (auftrag.stand, auftrag.anlass) == ("offen", "eingang")
     bw = s.bewertung_speichern(ORG, auftrag.id, alles(4, ("B1",)), T + timedelta(minutes=5))
-    assert (bw.prozent, bw.empfehlung, bw.raster_version) == (80, "annehmen", 1)
+    assert (bw.prozent, bw.empfehlung, bw.raster_version) == (80, "annehmen", 2)
     assert (bw.anlass, bw.verlangt_von_id, bw.angaben_stand) == ("eingang", None, auftrag.angaben_stand)
     assert s.bewertungen(ORG, pid) == [bw] and s.pruefauftrag(ORG, pid).stand == "fertig"
     assert arten(s, pid) == VH + ["bewertung"] and s.verlauf(ORG, pid)[0].neu == "80 %"

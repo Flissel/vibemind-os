@@ -9,7 +9,7 @@ Dazu (Stufe 2a) drei Unternehmensziele, die Schwelle, die Kapazitaet je Abteilun
 von `jetzt` und der Eingang: Die laufenden Projekte haben eine nachgetragene Einreichung mit
 gesehenen Belegen, vier Vorhaben stehen in verschiedenen Staenden. Die Bewertungen der
 Beispielfirma kommen aus der festen Tabelle `_PUNKTE` und laufen wie im Prueflauf durch
-`urteil_bereinigen` (Beleg-Regel, gerechnete Kriterien). Neue Bewertungen in der Vorfuehrung
+`urteil_bereinigen` (Beleg-Regel, Deckel, gerechnete Kriterien). Neue Bewertungen in der Vorfuehrung
 macht der `BeispielPruefer`, eine feste Regel ohne Modell.
 """
 from __future__ import annotations
@@ -86,7 +86,8 @@ _LAUFENDE_ANGABEN: dict[str, tuple[str, str, str, str, str, str, int, tuple[tupl
         "Der Vertrag mit dem Beispielkunden sieht die Übergabe im März vor.", "Kapitel veralten schnell.", 1,
         (("nutzen", "Rückfragen der Partner 2026 gezählt", "Ablage Kundenservice"),
          ("dringlichkeit", "Vertrag: Übergabe bis Ende März", "Vertragsablage"),
-         ("passung", "Auftrag des Beispielkunden", "Vertragsablage"))),
+         ("passung", "Auftrag des Beispielkunden", "Vertragsablage"),
+         ("risiko", "Freigabeplan: Der Beispielkunde prüft jedes Kapitel vorab", "Vertragsablage"))),
     "Newsletter-Umzug": (
         "Der Newsletter läuft über das neue Versandwerkzeug.",
         "Öffnungen und Klicks je Kampagne werden messbar.", "Marketing",
@@ -100,6 +101,8 @@ _LAUFENDE_ANGABEN: dict[str, tuple[str, str, str, str, str, str, int, tuple[tupl
 # Feste Punkte je Kriterium, in Raster-Reihenfolge (raster.py). `_G`: gerechnetes Kriterium, den Wert
 # setzt der Dienst (urteil_bereinigen). Ein Beleg-Kriterium ohne Beleg seiner Sicht steht auf 0;
 # steht es auf 0, nennt es keinen Beleg und traegt die Begruendung `OHNE_BELEG`.
+# Ein Urteil in einer Sicht ohne Beleg setzt der Dienst auf hoechstens 3 (Deckel); die Kommentare
+# zaehlen schon gedeckelt. Die Kundenumfrage zeigt den Deckel bei Risiko und Passung.
 # Gerechnet ergibt sich am 2026-12-05: laufende je 5+5+5, Rücksendung 2+5+5 (die IT ist in
 # allen vier Monaten ueberbucht), Kundenumfrage 5+5+5.
 _G = None
@@ -120,9 +123,10 @@ _PUNKTE: dict[str, dict[Sicht, tuple[int | None, ...]]] = {
     "Rücksendung im Kundenportal": {"nutzen": (5, 5, 4, 4, 5), "dringlichkeit": (4, 4, 4, 2, 4),
                                     "machbarkeit": (5, _G, _G, 5, 4), "risiko": (4, 4, 4, 4, 0),
                                     "passung": (_G, 5, 4, 5, 4)},
-    # 62 + 15 = 77 Punkte -> 62 %
-    "Kundenumfrage per App": {"nutzen": (4, 4, 0, 3, 3), "dringlichkeit": (3, 0, 0, 2, 3),
-                              "machbarkeit": (4, _G, _G, 4, 4), "risiko": (4, 5, 5, 5, 0),
+    # 62 + 15 = 77 Punkte -> 62 %. Nur der Nutzen-Beleg: Risiko 4+5+5+5 und Passung 4+5 werden
+    # gedeckelt (12 und 6); mehr als 62 geben die Urteile so nicht her.
+    "Kundenumfrage per App": {"nutzen": (5, 5, 0, 5, 5), "dringlichkeit": (3, 0, 0, 3, 3),
+                              "machbarkeit": (5, _G, _G, 5, 5), "risiko": (4, 5, 5, 5, 0),
                               "passung": (_G, 0, 4, 0, 5)},
 }
 _TABELLE_BEGRUENDUNG = "Feste Punkte der Beispielfirma."
@@ -231,7 +235,8 @@ def _neue_vorhaben(s: SpeicherImGedaechtnis, jetzt: datetime, abteilung: dict[st
         person["Kemal"],
         (("nutzen", "Anrufstatistik 2026: 25 % der Anrufe zu Rücksendungen", "Ablage Kundenservice"),
          ("dringlichkeit", "Rücksendungen im Januar 2026 doppelt so hoch wie sonst", "Ablage Kundenservice"),
-         ("passung", "Beschluss der Geschäftsführung: Standardfälle ins Portal", "Protokoll Geschäftsführung")),
+         ("passung", "Beschluss der Geschäftsführung: Standardfälle ins Portal", "Protokoll Geschäftsführung"),
+         ("risiko", "Ausweichplan: Formular zuerst als einfache Seite ohne Portalanbindung", "Ablage Kundenservice")),
         jetzt - timedelta(days=6), bestaetigen=True)
     _bewerten(s, pid, name, "eingang", None, jetzt)
 

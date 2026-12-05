@@ -2,9 +2,11 @@
 
 Die Pruefung liefert je Sicht und Kriterium Punkte von 0 bis 5. `form_pruefen` weist jedes
 Urteil zurueck, das nicht genau dem Raster folgt. `urteil_bereinigen` setzt danach die festen
-Regeln durch: ein Beleg-Kriterium ohne Beleg seiner eigenen Sicht zaehlt 0, gerechnete
-Kriterien kommen vom Dienst.
-Damit bleibt ein Vorhaben ganz ohne Belege unter der Schwelle. `sperrgrund` verhindert, dass
+Regeln durch: ein Beleg-Kriterium ohne Beleg seiner eigenen Sicht zaehlt 0, ein Urteil in einer
+Sicht mit Beleg-Kriterien, zu der kein Beleg vorliegt, zaehlt hoechstens `URTEIL_DECKEL`, und
+gerechnete Kriterien kommen vom Dienst.
+Damit bleibt ein Vorhaben ganz ohne Belege unter der Schwelle, und mit nur dem einen Pflicht-Beleg
+zum Nutzen auch dann, wenn die Pruefung sich ueberreden laesst. `sperrgrund` verhindert, dass
 dasselbe Vorhaben so lange neu bewertet wird, bis das Ergebnis passt.
 """
 from __future__ import annotations
@@ -19,6 +21,8 @@ from spaces.portfolio.raster import RASTER
 
 SCHWELLE_VORGABE = 70
 OHNE_BELEG = "Ohne Beleg zählt diese Angabe 0."
+URTEIL_DECKEL = 3
+DECKEL_TEXT = "Ohne Beleg dieser Sicht zählt ein Urteil höchstens 3."
 GERECHNET_TEXT = "Vom Dienst gerechnet."
 
 Empfehlung = Literal["annehmen", "nicht_annehmen"]
@@ -28,6 +32,9 @@ _BEGRUENDUNG_MAX = 300
 _URTEIL_MAX = 600
 _TODOS_MAX = 5
 _TODO_MAX = 300
+# Nur in diesen Sichten kann ein Beleg fehlen; die Machbarkeit hat kein Beleg-Kriterium.
+_SICHTEN_MIT_BELEG: frozenset[Sicht] = frozenset(
+    sicht for sicht, kriterien in RASTER.items() if any(k.art == "beleg" for k in kriterien))
 
 
 @dataclass(frozen=True)
@@ -124,19 +131,24 @@ def form_pruefen(sichten: Sequence[SichtUrteil], belege_aktiv: Collection[str]) 
 
 def urteil_bereinigen(sichten: Sequence[SichtUrteil], belege_aktiv: Mapping[str, Sicht],
                       gerechnet: Mapping[str, int]) -> tuple[SichtUrteil, ...]:
-    """Das gepruefte Urteil in Raster-Reihenfolge, mit Beleg-Regel und gerechneten Punkten.
+    """Das gepruefte Urteil in Raster-Reihenfolge, mit Beleg-Regel, Deckel und gerechneten Punkten.
 
     `belege_aktiv` ordnet jedem gueltigen Kurzzeichen die Sicht seines Belegs zu. Ein Beleg-Kriterium
     nennt danach nur noch Belege seiner eigenen Sicht; bleibt keiner, zaehlt es 0. So schaltet der
     eine Pflicht-Beleg zum Nutzen keine Kriterien anderer Sichten frei.
+    Deckel: Hat eine Sicht Beleg-Kriterien, aber keinen aktiven Beleg, zaehlt jedes ihrer Urteile
+    hoechstens `URTEIL_DECKEL`; der Begruendung wird `DECKEL_TEXT` vorangestellt. Ein zweiter
+    Durchlauf aendert nichts mehr.
     Fehlt ein gerechneter Schluessel in `gerechnet`, ist das ein Programmfehler (`KeyError`).
     """
     form_pruefen(sichten, belege_aktiv)
     nach_sicht = {s.sicht: s for s in sichten}
+    mit_beleg = set(belege_aktiv.values())
     ergebnis = []
     for sicht, kriterien in RASTER.items():
         urteil = nach_sicht[sicht]
         nach_schluessel = {k.schluessel: k for k in urteil.kriterien}
+        gedeckelt = sicht in _SICHTEN_MIT_BELEG and sicht not in mit_beleg
         bereinigt = []
         for kriterium in kriterien:
             k = nach_schluessel[kriterium.schluessel]
@@ -146,6 +158,9 @@ def urteil_bereinigen(sichten: Sequence[SichtUrteil], belege_aktiv: Mapping[str,
                     k = replace(k, punkte=0, begruendung=OHNE_BELEG, belege=())
                 else:
                     k = replace(k, belege=eigene)
+            elif kriterium.art == "urteil" and gedeckelt and k.punkte > URTEIL_DECKEL:
+                begruendung = f"{DECKEL_TEXT} {k.begruendung}".rstrip()[:_BEGRUENDUNG_MAX]
+                k = replace(k, punkte=URTEIL_DECKEL, begruendung=begruendung)
             elif kriterium.art == "gerechnet":
                 k = replace(k, punkte=gerechnet[kriterium.schluessel], begruendung=GERECHNET_TEXT, belege=())
             bereinigt.append(k)

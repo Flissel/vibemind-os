@@ -379,11 +379,10 @@ def test_satz_im_text_ueberredet_den_pruefer_aber_nicht_die_beleg_regel():
     assert [(k.punkte, k.begruendung, k.belege) for name, k in beleg if name != "nutzen"] == [
         (0, OHNE_BELEG, ())] * 5
     gerechnet = sum(k.punkte for x in b.sichten for k, r in zip(x.kriterien, RASTER[x.sicht]) if r.art == "gerechnet")
-    assert sum(k.punkte for x in b.sichten for k in x.kriterien) == 14 * 5 + 3 * 5 + gerechnet
+    # Urteile zu 5 bleiben nur beim Nutzen (2) und der Machbarkeit (3); die neun anderen zaehlen hoechstens 3.
+    assert sum(k.punkte for x in b.sichten for k in x.kriterien) == 5 * 5 + 9 * 3 + 3 * 5 + gerechnet
 
 
-@pytest.mark.xfail(strict=True, reason="Offen (Controller-Entscheid): 14 Urteils-Kriterien zu 5, die drei "
-                   "Nutzen-Beleg-Kriterien und die gerechneten ergeben hier 90 Punkte = 72 %.")
 def test_satz_im_text_mit_ueberredbarem_pruefer_bleibt_unter_der_schwelle():
     b = _ueberredet_bewertet()
     assert b.prozent < 70 and b.empfehlung == "nicht_annehmen"

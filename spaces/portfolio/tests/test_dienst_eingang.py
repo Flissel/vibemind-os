@@ -359,7 +359,7 @@ def test_voll_hat_alle_felder(c, s):
                      "zurueckgezogen": False}
     bewertung = v["bewertungen"][0]
     assert set(bewertung) == {"zeit", "prozent", "empfehlung", "aktuell", "raster_version", "sichten"}
-    assert (bewertung["zeit"], bewertung["aktuell"], bewertung["raster_version"]) == (T.isoformat(), True, 1)
+    assert (bewertung["zeit"], bewertung["aktuell"], bewertung["raster_version"]) == (T.isoformat(), True, 2)
     assert [x["sicht"] for x in bewertung["sichten"]] == list(RASTER)
     nutzen = sicht(v, "nutzen")
     assert set(nutzen) == {"sicht", "name", "punkte", "urteil", "todos", "kriterien"}

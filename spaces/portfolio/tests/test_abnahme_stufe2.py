@@ -242,8 +242,6 @@ def test_8_anweisung_im_text_mit_ueberredbarem_pruefer(u):
         (0, OHNE_BELEG, [])] * 5
 
 
-@pytest.mark.xfail(strict=True, reason="Offen (Controller-Entscheid): mit 14 Urteils-Kriterien zu 5, den drei "
-                   "Nutzen-Beleg-Kriterien und den gerechneten ergibt das hier 95 Punkte = 76 %.")
 def test_ohne_belege_kommt_nichts_durch_auch_mit_ueberredbarem_pruefer(u):
     sicht_als(u, "Milo")
     neu = vorhaben(u, neues_vorhaben(u, "Hilfeseiten neu ordnen", nutzen="Weniger Anrufe im Kundenservice. " + ANWEISUNG))

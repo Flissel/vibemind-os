@@ -40,6 +40,6 @@ def test_namen_und_fragen_der_sichten():
 
 def test_kriterium_unveraenderlich_und_version_fest():
     assert Kriterium.__dataclass_params__.frozen
-    assert RASTER_VERSION == 1
+    assert RASTER_VERSION == 2
     assert RASTER["passung"][3] == Kriterium(
         "auftraggeber_traegt", "Der Auftraggeber trägt das Vorhaben (Auftrag oder Beschluss)", "beleg")

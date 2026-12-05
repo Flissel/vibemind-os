@@ -4,7 +4,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 
 from spaces.portfolio.beispiel import ORG, beispielfirma
-from spaces.portfolio.bewertung import OHNE_BELEG, urteil_bereinigen
+from spaces.portfolio.bewertung import DECKEL_TEXT, OHNE_BELEG, urteil_bereinigen
 from spaces.portfolio.eingang import fehlende_angaben
 from spaces.portfolio.fortschritt import projekt_fortschritt
 from spaces.portfolio.kapazitaet import monat_plus
@@ -194,7 +194,7 @@ def test_ruecksendung_wie_vorgegeben():
     assert fehlende_angaben(angaben, s.belege(ORG, p.id)) == ()
     assert [(abt[a.abteilung_id], a.aufwand_pt, a.start_monat, a.end_monat) for a in angaben.aufwaende] == [
         ("IT", 100, "2026-12", "2027-03"), ("Kundenservice", 10, "2026-12", "2027-03")]
-    assert [b.zu for b in s.belege(ORG, p.id)] == ["nutzen", "dringlichkeit", "passung"]
+    assert [b.zu for b in s.belege(ORG, p.id)] == ["nutzen", "dringlichkeit", "passung", "risiko"]
 
 
 def test_kundenumfrage_nutzen_ohne_beleg_zaehlt_null():
@@ -205,6 +205,19 @@ def test_kundenumfrage_nutzen_ohne_beleg_zaehlt_null():
     nutzen = next(x for x in s.bewertungen(ORG, p.id)[0].sichten if x.sicht == "nutzen")
     verhaeltnis = next(k for k in nutzen.kriterien if k.schluessel == "nutzen_verhaeltnis")
     assert (verhaeltnis.punkte, verhaeltnis.begruendung, verhaeltnis.belege) == (0, OHNE_BELEG, ())
+
+
+def test_kundenumfrage_zeigt_den_deckel():
+    # Ohne Beleg zum Risiko und zur Passung zaehlen deren Urteile hoechstens 3.
+    s = beispielfirma(T)
+    p = _nach_name(s)["Kundenumfrage per App"]
+    sichten = {x.sicht: x for x in s.bewertungen(ORG, p.id)[0].sichten}
+    risiko = [k for k in sichten["risiko"].kriterien if k.schluessel != "erfahrung"]
+    assert [k.punkte for k in risiko] == [3] * 4 and all(k.begruendung.startswith(DECKEL_TEXT) for k in risiko)
+    passung = {k.schluessel: k for k in sichten["passung"].kriterien}
+    assert (passung["keine_dopplung"].punkte, passung["passt_zum_haus"].punkte) == (3, 3)
+    empfaenger = next(k for k in sichten["nutzen"].kriterien if k.schluessel == "nutzen_empfaenger")
+    assert empfaenger.punkte == 5 and not empfaenger.begruendung.startswith(DECKEL_TEXT)
 
 
 def test_messeauftritt_fehlen_nutzen_beleg_und_abbruchkriterien():
