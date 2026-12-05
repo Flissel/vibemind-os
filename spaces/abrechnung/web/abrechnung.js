@@ -2,12 +2,13 @@
 // Startseite der Abrechnung. Alles kommt ueber /v1 und nur per textContent in die Seite.
 // Geld rechnet die Seite nur zur Anzeige, in ganzen Cent wie der Dienst.
 (function () {
+  // --- gemeinsam: Anfang (in abrechnung.js und angebot.js wortgleich, ein Test haelt das fest) ---
   const $ = (id) => document.getElementById(id);
 
   const STAND = { entwurf: "Entwurf", gesendet: "Gesendet", angenommen: "Angenommen", abgelehnt: "Abgelehnt",
     verworfen: "Verworfen", abgelaufen: "Abgelaufen" };
-  const PREIS_STAND = { annahme: "Annahme", angeboten: "Angeboten", angenommen: "Angenommen", bezahlt: "Bezahlt" };
-  const EINHEIT = { stunde: "je Stunde", einmalig: "einmalig", monat: "je Monat" };
+  const EINHEIT = { stunde: "Std.", einmalig: "einmalig", monat: "Monat(e)" };
+  const JE = { stunde: "je Stunde", einmalig: "einmalig", monat: "je Monat" };
   const ART = { mensch: "Mensch", agent: "Agent" };
 
   function el(tag, eigenschaften, ...kinder) {
@@ -17,24 +18,25 @@
     return knoten;
   }
 
-  function marke(art, text) {
-    return el("span", { className: "marke " + art, textContent: text });
+  function zweistellig(zahl) {
+    return String(zahl).padStart(2, "0");
   }
 
   function euro(cent) {
     const vorzeichen = cent < 0 ? "-" : "";
     const betrag = Math.abs(cent);
     const ganz = String(Math.floor(betrag / 100)).replace(/\B(?=(\d{3})+(?!\d))/g, ".");
-    return vorzeichen + ganz + "," + String(betrag % 100).padStart(2, "0") + " €";
+    return vorzeichen + ganz + "," + zweistellig(betrag % 100) + " €";
   }
 
   function mengeText(hundertstel) {
     const ganz = Math.floor(hundertstel / 100);
     const rest = hundertstel % 100;
     if (rest === 0) return String(ganz);
-    return ganz + "," + String(rest).padStart(2, "0").replace(/0+$/, "");
+    return ganz + "," + zweistellig(rest).replace(/0+$/, "");
   }
 
+  // Wie der Dienst: kaufmaennisch auf ganze Cent gerundet, nur mit ganzen Zahlen.
   function zeilenbetrag(mengeHundertstel, preisCent) {
     return Math.floor((mengeHundertstel * preisCent + 50) / 100);
   }
@@ -45,15 +47,14 @@
     return tag + "." + monat + "." + jahr;
   }
 
-  function melden(text) {
-    $("meldung").textContent = text;
-    $("meldung").hidden = !text;
-  }
-
-  async function ruf(pfad) {
+  // Ruft den Dienst; ein Fehler traegt den Satz des Dienstes und den Status.
+  async function ruf(methode, pfad, koerper) {
+    const kopf = { Accept: "application/json" };
+    if (koerper !== undefined) kopf["Content-Type"] = "application/json";
     let antwort;
     try {
-      antwort = await fetch(pfad, { headers: { Accept: "application/json" } });
+      antwort = await fetch(pfad, { method: methode, headers: kopf,
+        body: koerper === undefined ? undefined : JSON.stringify(koerper) });
     } catch (fehler) {
       throw new Error("Der Dienst ist nicht erreichbar.");
     }
@@ -61,9 +62,43 @@
     try { daten = await antwort.json(); } catch (fehler) { daten = null; }
     if (!antwort.ok) {
       const text = daten && typeof daten.fehler === "string" ? daten.fehler : "Das hat nicht geklappt (" + antwort.status + ").";
-      throw new Error(text);
+      const fehler = new Error(text);
+      fehler.status = antwort.status;
+      throw fehler;
     }
     return daten;
+  }
+
+  // Umschalter (nur in der Vorschau). Er fuehrt zurueck auf die Seite, auf der man gerade ist.
+  async function sichtZeigen() {
+    let antwort;
+    try { antwort = await fetch("/sicht", { headers: { Accept: "application/json" } }); } catch (fehler) { return; }
+    if (antwort.status !== 200) return;
+    const daten = await antwort.json();
+    for (const art of ["mensch", "agent"]) {
+      const link = $("sicht-" + art);
+      const aktiv = daten.sicht === art;
+      // Erst beim Klick gelesen: nach dem ersten Speichern steht die Kennung in der Adresse.
+      const ziel = () => "/sicht/" + art + "?weiter=" + encodeURIComponent(window.location.pathname + window.location.search);
+      link.href = ziel();
+      link.addEventListener("click", () => { link.href = ziel(); });
+      link.classList.toggle("aktiv", aktiv);
+      if (aktiv) link.setAttribute("aria-current", "true");
+    }
+    $("sicht").hidden = false;
+  }
+  // --- gemeinsam: Ende ---
+
+  const PREIS_STAND = { annahme: "Annahme", angeboten: "Angeboten", angenommen: "Angenommen", bezahlt: "Bezahlt" };
+  const VERLAUF_ZEIGEN = 20;
+
+  function marke(art, text) {
+    return el("span", { className: "marke " + art, textContent: text });
+  }
+
+  function melden(text) {
+    $("meldung").textContent = text;
+    $("meldung").hidden = !text;
   }
 
   function leer(satz) {
@@ -79,32 +114,20 @@
     return el("a", { href: "/angebot?id=" + encodeURIComponent(a.id), textContent: a.nummer || "Entwurf" });
   }
 
-  // --- Umschalter (nur in der Vorschau) ---------------------------------------------------------
-  async function sichtZeigen() {
-    let antwort;
-    try { antwort = await fetch("/sicht", { headers: { Accept: "application/json" } }); } catch (fehler) { return; }
-    if (antwort.status !== 200) return;
-    const daten = await antwort.json();
-    for (const art of ["mensch", "agent"]) {
-      const link = $("sicht-" + art);
-      const aktiv = daten.sicht === art;
-      link.classList.toggle("aktiv", aktiv);
-      if (aktiv) link.setAttribute("aria-current", "true");
-    }
-    $("sicht").hidden = false;
-  }
-
   // --- Abschnitte -----------------------------------------------------------------------------
-  function wartetZeigen(liste) {
+  function wartetZeigen(liste, ich) {
+    // Der Agent sendet nicht selbst: fuer ihn wartet ein Entwurf auf einen Menschen.
+    const agent = !ich.darf.includes("angebot_senden");
+    $("wartet-titel").textContent = agent ? "Wartet auf einen Menschen" : "Wartet auf dich";
     if (!liste.length) {
       $("wartet").replaceChildren(leer("Nichts offen. Alle Entwürfe sind gesendet, alle Angebote entschieden."));
       return;
     }
     const punkte = liste.map((w) => {
       const a = w.angebot;
-      const was = w.art === "entwurf_senden"
-        ? "Entwurf wartet aufs Senden"
-        : "Abgelaufen am " + datum(a.gueltig_bis) + ", Entscheidung offen";
+      const was = w.art !== "entwurf_senden"
+        ? "Abgelaufen am " + datum(a.gueltig_bis) + ", Entscheidung offen"
+        : agent ? "Entwurf wartet auf einen Menschen zum Senden" : "Entwurf wartet aufs Senden";
       return el("li", {},
         angebotLink(a),
         el("span", { textContent: a.kunde.rechnungsname }),
@@ -156,7 +179,7 @@
         el("td", {}, el("div", { className: "name", textContent: p.name }),
           el("div", { className: "text", textContent: p.text })),
         el("td", { className: "zahl", textContent: euro(p.preis_cent) }),
-        el("td", { className: "klein einheit", textContent: EINHEIT[p.einheit] || p.einheit }),
+        el("td", { className: "klein einheit", textContent: JE[p.einheit] || p.einheit }),
         el("td", {}, marke(p.stand, PREIS_STAND[p.stand] || p.stand)),
         el("td", {}, zaehlung(p))));
       $("preisliste").replaceChildren(tabelle(
@@ -196,21 +219,59 @@
     $("kunden").replaceChildren(tabelle([["Rechnungsname"], ["Anschrift"], ["Mail"]], zeilen));
   }
 
+  // Was ein Eintrag sagt, als Satz nach dem Namen; `nummern` kennt die Nummern der Angebote.
+  function verlaufSatz(e, nummern) {
+    const angebot = nummern[e.bezug] || "ein Angebot";
+    switch (e.art) {
+      case "fassung_angelegt": return "hat eine Fassung der Preisliste ab " + datum(e.neu) + " angelegt";
+      case "paket_angelegt": return "hat das Paket „" + e.neu + "“ angelegt";
+      case "kunde_angelegt": return "hat den Kunden „" + e.neu + "“ angelegt";
+      case "kunde_geaendert": return "hat den Kunden „" + e.alt + "“ geändert"
+        + (e.neu !== e.alt ? ", er heißt jetzt „" + e.neu + "“" : "");
+      case "angebot_angelegt": return "hat ein Angebot angelegt (" + e.neu + ")";
+      case "angebot_geaendert": return "hat einen Entwurf geändert (" + e.alt + " → " + e.neu + ")";
+      case "angebot_gesendet": return "hat " + e.neu + " festgeschrieben";
+      case "angebot_entschieden": return e.neu === "angenommen"
+        ? "hat " + angebot + " als angenommen festgehalten"
+        : "hat " + angebot + " als abgelehnt festgehalten (" + e.neu.replace(/^abgelehnt: /, "Grund: ") + ")";
+      case "angebot_verworfen": return "hat einen Entwurf verworfen";
+      default: return e.art;
+    }
+  }
+
+  function verlaufZeigen(eintraege, angebote) {
+    if (!eintraege.length) {
+      $("verlauf").replaceChildren(leer("Noch nichts geschehen."));
+      return;
+    }
+    const nummern = {};
+    for (const a of angebote) nummern[a.id] = a.nummer;
+    const punkte = eintraege.slice(0, VERLAUF_ZEIGEN).map((e) => el("li", {},
+      el("span", { className: "klein zahl", textContent: datum(e.zeit) + " " + e.zeit.slice(11, 16) }),
+      el("span", {}, el("span", { className: "name", textContent: e.urheber }),
+        " (" + (ART[e.urheber_art] || e.urheber_art) + ") " + verlaufSatz(e, nummern)),
+      e.art.startsWith("angebot_")
+        ? el("a", { href: "/angebot?id=" + encodeURIComponent(e.bezug), textContent: nummern[e.bezug] || "Entwurf" })
+        : null));
+    $("verlauf").replaceChildren(el("ul", { className: "liste" }, ...punkte));
+  }
+
   // --- Laden ----------------------------------------------------------------------------------
   async function laden() {
     sichtZeigen();
     try {
-      const ich = await ruf("/v1/ich");
+      const ich = await ruf("GET", "/v1/ich");
       $("wer").textContent = "Du arbeitest als " + ich.name + " (" + (ART[ich.art] || ich.art) + ").";
       if (ich.darf.includes("angebot_entwerfen")) {
         $("angebot-neu-platz").replaceChildren(el("a", { className: "knopf", href: "/angebot", textContent: "Neues Angebot" }));
       }
-      const [wartet, angebote, preisliste, kunden] = await Promise.all(
-        [ruf("/v1/wartet"), ruf("/v1/angebote"), ruf("/v1/preisliste"), ruf("/v1/kunden")]);
-      wartetZeigen(wartet);
+      const [wartet, angebote, preisliste, kunden, verlauf] = await Promise.all([ruf("GET", "/v1/wartet"),
+        ruf("GET", "/v1/angebote"), ruf("GET", "/v1/preisliste"), ruf("GET", "/v1/kunden"), ruf("GET", "/v1/verlauf")]);
+      wartetZeigen(wartet, ich);
       angeboteZeigen(angebote);
       preislisteZeigen(preisliste);
       kundenZeigen(kunden);
+      verlaufZeigen(verlauf, angebote);
       $("inhalt").hidden = false;
     } catch (fehler) {
       $("wer").textContent = "";

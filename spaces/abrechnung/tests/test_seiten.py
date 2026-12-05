@@ -10,6 +10,7 @@ from fastapi import Request
 from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
 
+from spaces.abrechnung import dienst
 from spaces.abrechnung.beispiel import beispiel
 from spaces.abrechnung.dienst import Angemeldet, NichtAngemeldet, app_bauen
 from spaces.abrechnung.tests import vorschau
@@ -146,6 +147,61 @@ def test_ausserhalb_von_v1_gibt_es_nur_die_seiten():
     assert _wege_ausserhalb_v1(app) == {("GET", "/"), ("GET", "/angebot"), ("GET", "/web/{name}")}
     assert _wege_ausserhalb_v1(vorschau_app(T)) == {("GET", "/"), ("GET", "/angebot"), ("GET", "/web/{name}"),
                                                     ("GET", "/sicht"), ("GET", "/sicht/{art}")}
+
+
+_GEMEINSAM = re.compile(r"// --- gemeinsam: Anfang.*?// --- gemeinsam: Ende ---", re.S)
+_HILFEN = ("const $ =", "const EINHEIT =", "const JE =", "function el(", "function euro(", "function mengeText(",
+           "function datum(", "async function ruf(", "async function sichtZeigen(")
+
+
+def test_gemeinsame_hilfen_sind_in_beiden_skripten_wortgleich():
+    bloecke = []
+    for name in ("abrechnung.js", "angebot.js"):
+        quelle = (WEB / name).read_text(encoding="utf-8")
+        gefunden = _GEMEINSAM.findall(quelle)
+        assert len(gefunden) == 1, name
+        rest = _GEMEINSAM.sub("", quelle)
+        assert not [h for h in _HILFEN if h in rest], name          # keine zweite Schreibweise daneben
+        bloecke.append(gefunden[0])
+    assert bloecke[0] == bloecke[1]
+    assert all(h in bloecke[0] for h in _HILFEN)
+
+
+def test_es_bleibt_bei_genau_fuenf_dateien():
+    assert sorted(p.name for p in WEB.iterdir()) == sorted(dienst._DATEIEN)
+    assert len(dienst._DATEIEN) == 5
+
+
+@pytest.mark.parametrize("weiter", ["/angebot", "/angebot?id=" + "0123456789abcdef" * 2])
+def test_umschalter_fuehrt_zurueck_auf_die_angebotsseite(weiter):
+    r = TestClient(vorschau_app(T)).get("/sicht/agent", params={"weiter": weiter}, follow_redirects=False)
+    assert (r.status_code, r.headers["location"]) == (303, weiter)
+
+
+@pytest.mark.parametrize("weiter", ["//example.org", "https://example.org/", "/v1/angebote", "/", "",
+                                    "/angebot?id=" + "0123456789ABCDEF" * 2, "/angebot?id=" + "0" * 31,
+                                    "/angebot?id=" + "0" * 32 + "\n", "/angebot?id=" + "0" * 32 + "&x=1",
+                                    "/\\example.org", "/angebot/../v1/ich"])
+def test_umschalter_fuehrt_sonst_auf_die_startseite(weiter):
+    r = TestClient(vorschau_app(T)).get("/sicht/mensch", params={"weiter": weiter}, follow_redirects=False)
+    assert (r.status_code, r.headers["location"]) == (303, "/")
+
+
+def test_seiten_nennen_verlauf_und_saetze_der_fix_welle():
+    start = (WEB / "abrechnung.js").read_text(encoding="utf-8")
+    angebot = (WEB / "angebot.js").read_text(encoding="utf-8")
+    assert '"/v1/verlauf"' in start and '"/v1/verlauf"' in angebot
+    assert 'id="verlauf"' in (WEB / "abrechnung.html").read_text(encoding="utf-8")
+    for satz in ("Wartet auf einen Menschen", "Entwurf wartet auf einen Menschen zum Senden"):
+        assert satz in start
+    for satz in ("Diesen Entwurf hat ein Mensch bearbeitet. Als Agent kannst du ihn nur ansehen.",
+                 "Die Preisliste hat sich geändert. Die Preise unten sind die neuen; bitte prüfen und speichern.",
+                 "verworfen und lässt sich nicht mehr ändern", "Angelegt von"):
+        assert satz in angebot
+    assert "setzt abweichende Preise" not in angebot and "gelten diese Zeilen wieder zum Listenpreis" not in angebot
+    # Senden, Verwerfen und Entscheiden (eine Rueckfrage fuer Annehmen wie Ablehnen) fragen nach.
+    assert angebot.count("window.confirm(") == 3
+    assert "Diese Entscheidung lässt sich danach nicht mehr ändern." in angebot
 
 
 def test_csp_enthaelt_die_vier_angaben_des_briefs():

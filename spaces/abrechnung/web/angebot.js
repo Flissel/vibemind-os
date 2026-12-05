@@ -4,6 +4,7 @@
 // tippt ("1,5", "100,00"), werden am Komma in ganze Zahlen zerlegt, nie ueber Kommazahlen.
 // Die Summe rechnet die Seite nur zur Anzeige; nach jedem Speichern gilt die Antwort des Dienstes.
 (function () {
+  // --- gemeinsam: Anfang (in abrechnung.js und angebot.js wortgleich, ein Test haelt das fest) ---
   const $ = (id) => document.getElementById(id);
 
   const STAND = { entwurf: "Entwurf", gesendet: "Gesendet", angenommen: "Angenommen", abgelehnt: "Abgelehnt",
@@ -12,29 +13,12 @@
   const JE = { stunde: "je Stunde", einmalig: "einmalig", monat: "je Monat" };
   const ART = { mensch: "Mensch", agent: "Agent" };
 
-  let ich = null;             // { name, art, darf }
-  let liste = {};             // Schluessel -> Position der heute gueltigen Fassung
-  let positionen = [];
-  let pakete = [];
-  let kunden = [];
-  let angebot = null;         // letzte Antwort des Dienstes, null bei einem neuen Angebot
-  let zeilen = [];            // Zeilen im Formular: { schluessel, name, einheit, text, menge, preis, grund, betragZelle, ... }
-  let geaendert = false;
-
-  // --- Hilfen ---------------------------------------------------------------------------------
   function el(tag, eigenschaften, ...kinder) {
     const knoten = document.createElement(tag);
     Object.assign(knoten, eigenschaften || {});
     for (const kind of kinder) if (kind !== null && kind !== undefined) knoten.append(kind);
     return knoten;
   }
-
-  const darf = (handlung) => Boolean(ich) && ich.darf.includes(handlung);
-  const preisFelder = () => darf("preis_abweichen");
-  // Wer nicht abweichen darf (der Agent), aendert keinen Entwurf, den ein Mensch gespeichert hat.
-  const nurFuerMenschen = () => angebot !== null && angebot.von_mensch_bearbeitet && !preisFelder();
-  const bearbeitbar = () => darf("angebot_entwerfen") && (angebot === null || angebot.stand === "entwurf")
-    && !nurFuerMenschen();
 
   function zweistellig(zahl) {
     return String(zahl).padStart(2, "0");
@@ -44,11 +28,7 @@
     const vorzeichen = cent < 0 ? "-" : "";
     const betrag = Math.abs(cent);
     const ganz = String(Math.floor(betrag / 100)).replace(/\B(?=(\d{3})+(?!\d))/g, ".");
-    return vorzeichen + ganz + "," + zweistellig(betrag % 100) + " €";
-  }
-
-  function centEingabe(cent) {
-    return Math.floor(cent / 100) + "," + zweistellig(cent % 100);
+    return vorzeichen + ganz + "," + zweistellig(betrag % 100) + " €";
   }
 
   function mengeText(hundertstel) {
@@ -56,17 +36,6 @@
     const rest = hundertstel % 100;
     if (rest === 0) return String(ganz);
     return ganz + "," + zweistellig(rest).replace(/0+$/, "");
-  }
-
-  // "1,5" -> 150, "1,15" -> 115, "100" -> 10000; mit `tausender` auch "1.234,56". Sonst null.
-  function hundertstelLesen(text, tausender) {
-    let t = String(text).replace(/[\s ]/g, "").replace(/€$/, "");
-    if (tausender && /^\d{1,3}(\.\d{3})+(,\d*)?$/.test(t)) t = t.replace(/\./g, "");
-    const teile = /^(\d{1,9})(?:,(\d{0,2}))?$/.exec(t);
-    if (!teile) return null;
-    const ganz = parseInt(teile[1], 10);
-    const rest = teile[2] ? parseInt(teile[2].padEnd(2, "0"), 10) : 0;
-    return ganz * 100 + rest;
   }
 
   // Wie der Dienst: kaufmaennisch auf ganze Cent gerundet, nur mit ganzen Zahlen.
@@ -80,13 +49,7 @@
     return tag + "." + monat + "." + jahr;
   }
 
-  function melden(text, fehler) {
-    $("meldung").textContent = text;
-    $("meldung").classList.toggle("fehler", Boolean(fehler));
-    $("meldung").hidden = !text;
-    if (text) $("meldung").scrollIntoView({ block: "nearest" });
-  }
-
+  // Ruft den Dienst; ein Fehler traegt den Satz des Dienstes und den Status.
   async function ruf(methode, pfad, koerper) {
     const kopf = { Accept: "application/json" };
     if (koerper !== undefined) kopf["Content-Type"] = "application/json";
@@ -108,16 +71,7 @@
     return daten;
   }
 
-  async function versuchen(tun) {
-    melden("", false);
-    try { await tun(); } catch (fehler) { melden(fehler.message, true); }
-  }
-
-  function angebotsweg(nachsatz) {
-    return "/v1/angebote/" + encodeURIComponent(angebot.id) + (nachsatz || "");
-  }
-
-  // --- Umschalter (nur in der Vorschau) ---------------------------------------------------------
+  // Umschalter (nur in der Vorschau). Er fuehrt zurueck auf die Seite, auf der man gerade ist.
   async function sichtZeigen() {
     let antwort;
     try { antwort = await fetch("/sicht", { headers: { Accept: "application/json" } }); } catch (fehler) { return; }
@@ -126,10 +80,68 @@
     for (const art of ["mensch", "agent"]) {
       const link = $("sicht-" + art);
       const aktiv = daten.sicht === art;
+      // Erst beim Klick gelesen: nach dem ersten Speichern steht die Kennung in der Adresse.
+      const ziel = () => "/sicht/" + art + "?weiter=" + encodeURIComponent(window.location.pathname + window.location.search);
+      link.href = ziel();
+      link.addEventListener("click", () => { link.href = ziel(); });
       link.classList.toggle("aktiv", aktiv);
       if (aktiv) link.setAttribute("aria-current", "true");
     }
     $("sicht").hidden = false;
+  }
+  // --- gemeinsam: Ende ---
+
+  let ich = null;             // { name, art, darf }
+  let liste = {};             // Schluessel -> Position der heute gueltigen Fassung
+  let positionen = [];
+  let pakete = [];
+  let kunden = [];
+  let angebot = null;         // letzte Antwort des Dienstes, null bei einem neuen Angebot
+  let zeilen = [];            // Zeilen im Formular: { schluessel, name, einheit, text, menge, preis, grund, betragZelle, ... }
+  let geaendert = false;
+  let preiseNachgezogen = false;  // die Seite hat heutige Listenpreise vorgefuellt (F3)
+  let angelegtVon = "";       // wer den Entwurf angelegt hat, aus dem Verlauf
+
+  const PREISE_NEU = "Die Preisliste hat sich geändert. Die Preise unten sind die neuen; bitte prüfen und speichern.";
+  const NICHT_MEHR = "Diese Leistung steht nicht mehr in der Preisliste. Bitte die Zeile entfernen.";
+
+  // --- Hilfen ---------------------------------------------------------------------------------
+  const darf = (handlung) => Boolean(ich) && ich.darf.includes(handlung);
+  const preisFelder = () => darf("preis_abweichen");
+  // Wer nicht abweichen darf (der Agent), aendert keinen Entwurf, den ein Mensch gespeichert hat.
+  const nurFuerMenschen = () => angebot !== null && angebot.von_mensch_bearbeitet && !preisFelder();
+  const bearbeitbar = () => darf("angebot_entwerfen") && (angebot === null || angebot.stand === "entwurf")
+    && !nurFuerMenschen();
+
+  function centEingabe(cent) {
+    return Math.floor(cent / 100) + "," + zweistellig(cent % 100);
+  }
+
+  // "1,5" -> 150, "1,15" -> 115, "100" -> 10000; mit `tausender` auch "1.234,56". Sonst null.
+  function hundertstelLesen(text, tausender) {
+    let t = String(text).replace(/[\s ]/g, "").replace(/€$/, "");
+    if (tausender && /^\d{1,3}(\.\d{3})+(,\d*)?$/.test(t)) t = t.replace(/\./g, "");
+    const teile = /^(\d{1,9})(?:,(\d{0,2}))?$/.exec(t);
+    if (!teile) return null;
+    const ganz = parseInt(teile[1], 10);
+    const rest = teile[2] ? parseInt(teile[2].padEnd(2, "0"), 10) : 0;
+    return ganz * 100 + rest;
+  }
+
+  function melden(text, fehler) {
+    $("meldung").textContent = text;
+    $("meldung").classList.toggle("fehler", Boolean(fehler));
+    $("meldung").hidden = !text;
+    if (text) $("meldung").scrollIntoView({ block: "nearest" });
+  }
+
+  async function versuchen(tun) {
+    melden("", false);
+    try { await tun(); } catch (fehler) { melden(fehler.message, true); }
+  }
+
+  function angebotsweg(nachsatz) {
+    return "/v1/angebote/" + encodeURIComponent(angebot.id) + (nachsatz || "");
   }
 
   // --- Angaben oben -----------------------------------------------------------------------------
@@ -149,6 +161,7 @@
     ];
     if (angebot.empfaenger_anschrift) paare.push(["Anschrift", angebot.empfaenger_anschrift]);
     paare.push(["Angelegt am", datum(angebot.angelegt_am)]);
+    if (angelegtVon) paare.push(["Angelegt von", angelegtVon]);
     if (angebot.gesendet_am) {
       paare.push(["Gesendet am", datum(angebot.gesendet_am)]);
       paare.push(["Gültig bis", datum(angebot.gueltig_bis) + (stand === "abgelaufen" ? " (abgelaufen)" : "")]);
@@ -249,16 +262,16 @@
         const je = " " + (JE[zeile.einheit] || "");
         if (gespeichert && gespeichert.einzelpreis_cent !== lp) {
           zeile.preisZelle.replaceChildren(euro(gespeichert.einzelpreis_cent) + je, el("div", { className: "klein",
-            textContent: lp === null ? "nicht mehr in der Preisliste" : "nach dem Speichern " + euro(lp) }));
+            textContent: lp === null ? NICHT_MEHR : "nach dem Speichern " + euro(lp) }));
         } else {
-          zeile.preisZelle.replaceChildren(lp === null ? "nicht in der Preisliste" : euro(lp) + je);
+          zeile.preisZelle.replaceChildren(lp === null ? NICHT_MEHR : euro(lp) + je);
         }
       }
       zeile.mengeFeld.classList.toggle("falsch", menge === null);
       if (zeile.preisFeld) {
         zeile.preisFeld.classList.toggle("falsch", preis === null);
         const abweichend = preis !== null && preis !== lp;
-        zeile.listeText.textContent = lp === null ? "nicht in der Preisliste"
+        zeile.listeText.textContent = lp === null ? NICHT_MEHR
           : (abweichend ? "weicht ab, Liste " : "Listenpreis ") + euro(lp) + " " + (JE[zeile.einheit] || "");
         zeile.grundFeld.hidden = !abweichend;
       }
@@ -386,21 +399,40 @@
         knopf("Abgelehnt", "warn", () => entscheiden("abgelehnt", grund.value))));
     }
     if (angebot !== null && !offen) {
-      teile.push(el("p", { className: "erklaerung", textContent: angebot.stand !== "entwurf"
-        ? "Dieses Angebot ist festgeschrieben und lässt sich nicht mehr ändern."
-        : nurFuerMenschen() ? "Diesen Entwurf hat ein Mensch bearbeitet. Als Agent kannst du ihn nur ansehen."
-          : "Du kannst diesen Entwurf nur ansehen." }));
+      let satz = "Dieses Angebot ist festgeschrieben und lässt sich nicht mehr ändern.";
+      if (angebot.stand === "verworfen") satz = "Dieser Entwurf ist verworfen und lässt sich nicht mehr ändern.";
+      else if (angebot.stand === "entwurf") {
+        satz = nurFuerMenschen() ? "Diesen Entwurf hat ein Mensch bearbeitet. Als Agent kannst du ihn nur ansehen."
+          : "Du kannst diesen Entwurf nur ansehen.";
+      }
+      teile.push(el("p", { className: "erklaerung", textContent: satz }));
     }
     $("aktionen").replaceChildren(...teile);
   }
 
-  // Uebernimmt die Antwort des Dienstes und baut die Seite daraus neu.
+  function hinweisZeigen() {
+    $("hinweis").textContent = preiseNachgezogen ? PREISE_NEU : "";
+    $("hinweis").hidden = !preiseNachgezogen;
+  }
+
+  // Uebernimmt die Antwort des Dienstes und baut die Seite daraus neu. Eine Zeile, die zum
+  // damaligen Listenpreis gespeichert wurde, bekommt den heutigen, wenn der ein anderer ist; eine
+  // Zeile mit bewusster Abweichung bleibt, wie sie ist.
   function angebotUebernehmen(daten) {
     angebot = daten;
-    zeilen = daten.zeilen.map((z) => ({ schluessel: z.schluessel, name: z.name, einheit: z.einheit, text: z.text,
-      menge: mengeText(z.menge_hundertstel), preis: centEingabe(z.einzelpreis_cent), grund: z.grund,
-      gespeichert: { einzelpreis_cent: z.einzelpreis_cent, betrag_cent: z.betrag_cent } }));
-    geaendert = false;
+    const offen = bearbeitbar();
+    preiseNachgezogen = false;
+    zeilen = daten.zeilen.map((z) => {
+      const heute = liste[z.schluessel];
+      const nachziehen = offen && heute !== undefined && z.einzelpreis_cent === z.listenpreis_cent
+        && heute.preis_cent !== z.listenpreis_cent;
+      if (nachziehen) preiseNachgezogen = true;
+      return { schluessel: z.schluessel, name: z.name, einheit: z.einheit, text: z.text,
+        menge: mengeText(z.menge_hundertstel), preis: centEingabe(nachziehen ? heute.preis_cent : z.einzelpreis_cent),
+        grund: z.grund,
+        gespeichert: nachziehen ? null : { einzelpreis_cent: z.einzelpreis_cent, betrag_cent: z.betrag_cent } };
+    });
+    geaendert = preiseNachgezogen;
     if (window.location.search !== "?id=" + encodeURIComponent(daten.id)) {
       window.history.replaceState(null, "", "/angebot?id=" + encodeURIComponent(daten.id));
     }
@@ -409,6 +441,7 @@
 
   function allesZeigen() {
     angabenZeigen();
+    hinweisZeigen();
     formularVorbereiten();
     zeilenZeigen();
     aktionenZeigen();
@@ -439,17 +472,19 @@
 
   async function speichern() {
     const rumpf = rumpfBauen();
-    const daten = angebot === null
-      ? await ruf("POST", "/v1/angebote", rumpf)
-      : await ruf("PUT", angebotsweg(), rumpf);
+    const neu = angebot === null;
+    const daten = neu ? await ruf("POST", "/v1/angebote", rumpf) : await ruf("PUT", angebotsweg(), rumpf);
+    if (neu) angelegtVon = ich.name + " (" + (ART[ich.art] || ich.art) + ")";
     angebotUebernehmen(daten);
     melden("Gespeichert.", false);
   }
 
   async function senden() {
     if (geaendert) throw new Error("Bitte erst speichern. Gesendet wird der gespeicherte Stand.");
-    if (!window.confirm("Angebot festschreiben und als gesendet festhalten? Danach lässt es sich nicht mehr ändern. "
-      + "Verschickt wird nichts.")) return;
+    const abweichend = angebot.abweichung ? " Mindestens ein Preis weicht vom Listenpreis ab." : "";
+    if (!window.confirm("Angebot an " + angebot.kunde.rechnungsname + " über " + euro(angebot.summe_cent)
+      + " festschreiben und als gesendet festhalten?" + abweichend
+      + " Danach lässt es sich nicht mehr ändern. Verschickt wird nichts.")) return;
     let daten;
     try {
       // Festgeschrieben wird nur der Stand, den diese Seite zuletzt vom Dienst bekommen hat.
@@ -469,6 +504,9 @@
   }
 
   async function entscheiden(stand, grund) {
+    if (stand === "abgelehnt" && !grund.trim()) throw new Error("Bitte den Grund der Absage angeben.");
+    if (!window.confirm(angebot.nummer + " über " + euro(angebot.summe_cent) + " als " + stand + " festhalten? "
+      + "Diese Entscheidung lässt sich danach nicht mehr ändern.")) return;
     angebotUebernehmen(await ruf("POST", angebotsweg("/entscheidung"), { stand: stand, grund: grund }));
     melden(stand === "angenommen" ? "Als angenommen festgehalten." : "Als abgelehnt festgehalten.", false);
   }
@@ -492,7 +530,11 @@
       pakete = preisliste.pakete;
       kunden = kundenListe;
       if (id) {
-        angebotUebernehmen(await ruf("GET", "/v1/angebote/" + encodeURIComponent(id)));
+        const [daten, verlauf] = await Promise.all([ruf("GET", "/v1/angebote/" + encodeURIComponent(id)),
+          ruf("GET", "/v1/verlauf")]);
+        const angelegt = verlauf.find((e) => e.art === "angebot_angelegt" && e.bezug === daten.id);
+        angelegtVon = angelegt ? angelegt.urheber + " (" + (ART[angelegt.urheber_art] || angelegt.urheber_art) + ")" : "";
+        angebotUebernehmen(daten);
       } else if (!darf("angebot_entwerfen")) {
         throw new Error("Du darfst keine Angebote anlegen.");
       } else {

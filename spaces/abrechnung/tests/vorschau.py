@@ -2,7 +2,8 @@
 
 Keine Datenbank, keine Anmeldung. Die Daten kommen aus `beispiel` und sind nach dem Ende weg.
 Wer fragt, steht im Cookie `sicht` (`mensch` oder `agent`, ohne Cookie `mensch`); umgeschaltet
-wird ueber `/sicht/mensch` und `/sicht/agent`. Diese Wege gibt es nur hier, nie im Dienst.
+wird ueber `/sicht/mensch` und `/sicht/agent`, mit `?weiter=` zurueck auf dasselbe Angebot.
+Diese Wege gibt es nur hier, nie im Dienst.
 Bindet nur 127.0.0.1. Die Datei steht bei den Tests und kommt damit nicht ins Abbild.
 
     python -m spaces.abrechnung.tests.vorschau [--port 8174]
@@ -10,6 +11,7 @@ Bindet nur 127.0.0.1. Die Datei steht bei den Tests und kommt damit nicht ins Ab
 from __future__ import annotations
 
 import argparse
+import re
 from datetime import datetime, timezone
 
 from fastapi import FastAPI, Request
@@ -26,6 +28,7 @@ COOKIE = "sicht"
 AUSSTELLER = Aussteller("Beispiel-Betrieb", "Am Hof 2\n00000 Beispielstadt", "",
                         "Gemäß § 19 UStG wird keine Umsatzsteuer berechnet.")
 SICHTEN = {"mensch": Angemeldet(ORG, MENSCH), "agent": Angemeldet(ORG, AGENT)}
+_ZURUECK = re.compile(r"/angebot(\?id=[0-9a-f]{32})?")      # nur dorthin fuehrt der Umschalter zurueck
 
 
 def _jetzt() -> datetime:
@@ -50,10 +53,12 @@ def vorschau_app(jetzt: datetime | None = None) -> FastAPI:
         return {"sicht": _wer(request).urheber.art}
 
     @app.get("/sicht/{art}")
-    def sicht_setzen(art: str) -> RedirectResponse:
+    def sicht_setzen(art: str, request: Request) -> RedirectResponse:
+        """Fuehrt nach `?weiter=` zurueck, aber nur auf die Angebotsseite; alles andere auf `/`."""
         if art not in SICHTEN:
             raise NichtGefunden("Diese Sicht gibt es nicht.")
-        weiter = RedirectResponse("/", status_code=303)
+        ziel = request.query_params.get("weiter", "")
+        weiter = RedirectResponse(ziel if _ZURUECK.fullmatch(ziel) else "/", status_code=303)
         weiter.set_cookie(COOKIE, art, path="/", httponly=True, samesite="lax")
         return weiter
 
