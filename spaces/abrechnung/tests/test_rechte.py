@@ -33,5 +33,12 @@ def test_handlungen_folgen_dem_literal():
     assert HANDLUNGEN == get_args(Handlung)
     assert HANDLUNGEN == (
         "lesen", "angebot_entwerfen", "preis_abweichen", "preisliste_aendern", "kunde_pflegen",
-        "angebot_senden", "angebot_entscheiden", "angebot_verwerfen",
+        "angebot_senden", "angebot_entscheiden", "angebot_verwerfen", "angebot_zurueckziehen",
+        "angebot_berichtigen",
     )
+
+
+@pytest.mark.parametrize("handlung", ["angebot_zurueckziehen", "angebot_berichtigen"])
+def test_zurueckziehen_und_berichtigen_nur_der_mensch(handlung):     # Entscheidung 3, Plan-Entscheidung 8
+    assert darf("mensch", handlung) is True
+    assert darf("agent", handlung) is False

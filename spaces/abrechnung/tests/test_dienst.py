@@ -81,6 +81,10 @@ def paket_id() -> str:
     return speicher.pakete(ORG)[0].id
 
 
+def angenommen_id() -> str:
+    return next(a.id for a in speicher.angebote(ORG) if a.stand == "angenommen")
+
+
 def kv(kunde_id: str) -> int:
     """Die Version des Kunden, wie die Seite sie aus /v1/kunden geladen hat."""
     return next(k["version"] for k in c("mensch").get("/v1/kunden").json() if k["id"] == kunde_id)
@@ -92,11 +96,12 @@ def senden_rumpf(a: dict) -> dict:
 
 
 def fuellen(wert):
-    """Setzt {kunde}, {entwurf}, {gesendet} und {paket} durch echte Kennungen aus ORG, auch in
-    Rumpf-Dicts und -Listen."""
+    """Setzt {kunde}, {entwurf}, {gesendet}, {angenommen} und {paket} durch echte Kennungen aus ORG,
+    auch in Rumpf-Dicts und -Listen."""
     if isinstance(wert, str):
         return (wert.replace("{kunde}", kunde()).replace("{entwurf}", entwurf_id())
-                .replace("{gesendet}", gesendet_id()).replace("{paket}", paket_id()))
+                .replace("{gesendet}", gesendet_id()).replace("{angenommen}", angenommen_id())
+                .replace("{paket}", paket_id()))
     if isinstance(wert, dict):
         return {k: fuellen(v) for k, v in wert.items()}
     if isinstance(wert, list):
@@ -147,10 +152,13 @@ SCHREIBEND = [
       "positionen": [{"schluessel": "beratung", "name": "Beratung", "einheit": "stunde", "preis_cent": 1, "text": ""}]}),
     ("POST", "/v1/pakete", {"name": "x", "zeilen": [{"schluessel": "beratung", "menge_hundertstel": 100}]}),
     ("POST", "/v1/kunden", {"rechnungsname": "x", "anschrift": "", "mail": "", "kontakt_ref": ""}),
-    ("PUT", "/v1/kunden/{kunde}", {"rechnungsname": "x", "anschrift": "", "mail": ""}),
+    ("PUT", "/v1/kunden/{kunde}", {"version": 1, "rechnungsname": "x", "anschrift": "", "mail": ""}),
     ("POST", "/v1/angebote/{entwurf}/senden", {"version": 1, "kunde_version": 1}),
     ("POST", "/v1/angebote/{entwurf}/verwerfen", {}),
-    ("POST", "/v1/angebote/{gesendet}/entscheidung", {"stand": "angenommen"}),
+    ("POST", "/v1/angebote/{gesendet}/entscheidung", {"stand": "angenommen", "ablauf_bestaetigt": True}),
+    ("POST", "/v1/angebote/{gesendet}/zurueckziehen", {"grund": "Kunde hat abgesagt"}),
+    ("POST", "/v1/angebote/{angenommen}/berichtigen", {"stand": "abgelehnt", "grund": "Kunde hat widerrufen"}),
+    ("POST", "/v1/pakete/{paket}/ausblenden", {}),
     ("POST", "/v1/angebote", {"kunde_id": "{kunde}", "zeilen": _ABWEICHEND}),
     ("PUT", "/v1/angebote/{entwurf}", {"version": 1, "kunde_id": "{kunde}", "zeilen": _ABWEICHEND}),
 ]
@@ -232,7 +240,10 @@ def test_jeder_v1_weg_hat_eine_handlung():
 
 @pytest.mark.parametrize("methode,weg", [("POST", "/v1/kunden"), ("PUT", "/v1/kunden/{kunde}"),
                                          ("POST", "/v1/preisliste/fassungen"), ("POST", "/v1/pakete"),
-                                         ("POST", "/v1/angebote/{gesendet}/entscheidung")])
+                                         ("POST", "/v1/angebote/{gesendet}/entscheidung"),
+                                         ("POST", "/v1/angebote/{gesendet}/zurueckziehen"),
+                                         ("POST", "/v1/angebote/{angenommen}/berichtigen"),
+                                         ("POST", "/v1/pakete/{paket}/ausblenden")])
 def test_agent_bekommt_403_auch_bei_kaputtem_rumpf(methode, weg):
     vorher = _stand()
     for rumpf in ({"content": b"kaputt"}, {"json": {"unbekannt": 1.5}}):
@@ -281,13 +292,18 @@ MIT_KENNUNG = [
     ("GET", "/v1/angebote/{entwurf}", None),
     ("GET", "/v1/angebote/{gesendet}", None),
     ("GET", "/v1/angebote/{entwurf}/druck", None),
-    ("PUT", "/v1/kunden/{kunde}", {"rechnungsname": "x", "anschrift": "", "mail": ""}),
+    ("PUT", "/v1/kunden/{kunde}", {"version": 1, "rechnungsname": "x", "anschrift": "", "mail": ""}),
     ("PUT", "/v1/angebote/{entwurf}", {"version": 1, "kunde_id": "{kunde}", "zeilen": _ZEILE}),
     ("PUT", "/v1/angebote/{entwurf}", {"version": 1, "kunde_id": "{kunde}", "gueltig_tage": 14, "zeilen": _ZEILE}),
     ("POST", "/v1/angebote/{entwurf}/senden", {"version": 1, "kunde_version": 1}),
     ("POST", "/v1/angebote/{entwurf}/verwerfen", {}),
     ("POST", "/v1/angebote/{gesendet}/entscheidung", {"stand": "angenommen"}),
     ("POST", "/v1/angebote/{gesendet}/entscheidung", {"stand": "abgelehnt", "grund": "zu teuer"}),
+    ("POST", "/v1/angebote/{gesendet}/entscheidung", {"stand": "angenommen", "ablauf_bestaetigt": True}),
+    ("POST", "/v1/angebote/{gesendet}/zurueckziehen", {"grund": "Kunde hat abgesagt"}),
+    ("POST", "/v1/angebote/{angenommen}/berichtigen", {"stand": "abgelehnt", "grund": "Kunde hat widerrufen"}),
+    ("POST", "/v1/angebote/{angenommen}/berichtigen", {"stand": "gesendet", "grund": "versehentlich"}),
+    ("POST", "/v1/pakete/{paket}/ausblenden", {}),
     ("POST", "/v1/angebote", {"kunde_id": "{kunde}", "zeilen": _ZEILE}),
     ("POST", "/v1/angebote", {"kunde_id": "{kunde}", "paket_id": "{paket}"}),
 ]
@@ -304,7 +320,7 @@ def test_echte_kennung_aus_anderer_organisation_ist_404(methode, weg, rumpf):   
     """Echte Kennungen aus ORG, gefragt von einer anderen Organisation: 404, und auf beiden Seiten
     aendert sich nichts."""
     vorher, vorher_fremd = _stand(), _stand_fremd()
-    assert vorher_fremd == ([], [], {"fassung": None, "kommende": [], "pakete": []}, [])
+    assert vorher_fremd == ([], [], {"fassung": None, "kommende": [], "verworfene": [], "pakete": []}, [])
     assert fremd().request(methode, fuellen(weg), json=fuellen(rumpf)).status_code == 404
     assert (_stand(), _stand_fremd()) == (vorher, vorher_fremd)
 
@@ -320,7 +336,8 @@ def test_paket_aus_anderer_organisation_ist_404_auch_mit_eigenem_kunden():
 
 def test_fremde_kennungen_sind_404_und_aendern_nichts():
     vorher = _stand()
-    assert fremd().put(f"/v1/kunden/{kunde()}", json={"rechnungsname": "x", "anschrift": "", "mail": ""}).status_code == 404
+    assert fremd().put(f"/v1/kunden/{kunde()}", json={"version": 1, "rechnungsname": "x", "anschrift": "",
+                                                       "mail": ""}).status_code == 404
     assert fremd().get(f"/v1/angebote/{entwurf_id()}/druck").status_code == 404
     assert vorher == _stand()
 
@@ -629,7 +646,8 @@ def test_senden_nach_kundenaenderung_409():
     a = m.post("/v1/angebote", json={"kunde_id": kunde(), "zeilen": _ZEILE}).json()
     geladen = senden_rumpf(a)
     assert geladen["kunde_version"] == 1
-    umbenannt = m.put(f"/v1/kunden/{kunde()}", json={"rechnungsname": "Umbenannt GmbH", "anschrift": "", "mail": ""})
+    umbenannt = m.put(f"/v1/kunden/{kunde()}", json={"version": 1, "rechnungsname": "Umbenannt GmbH", "anschrift": "",
+                                                     "mail": ""})
     assert (umbenannt.status_code, umbenannt.json()["version"]) == (200, 2)
     vorher = _stand()
     r = m.post(f"/v1/angebote/{a['id']}/senden", json=geladen)
@@ -700,7 +718,8 @@ def test_kennung_nicht_in_antworten():
         return r.json()
 
     k = merken(m.post("/v1/kunden", json={"rechnungsname": "Neu AG", "anschrift": "", "mail": "", "kontakt_ref": ""}))
-    merken(m.put(f"/v1/kunden/{k['id']}", json={"rechnungsname": "Neu AG & Co", "anschrift": "", "mail": ""}))
+    merken(m.put(f"/v1/kunden/{k['id']}", json={"version": k["version"], "rechnungsname": "Neu AG & Co",
+                                                 "anschrift": "", "mail": ""}))
     merken(m.post("/v1/preisliste/fassungen", json={"gueltig_ab": "2027-01-01", "positionen": [
         {"schluessel": "beratung", "name": "Beratung", "einheit": "stunde", "preis_cent": 13000, "text": ""}]}))
     merken(m.post("/v1/pakete", json={"name": "Klein", "zeilen": [{"schluessel": "beratung", "menge_hundertstel": 100}]}))
@@ -711,6 +730,14 @@ def test_kennung_nicht_in_antworten():
     merken(m.post(f"/v1/angebote/{a['id']}/entscheidung", json={"stand": "angenommen"}))
     weg = merken(ag.post("/v1/angebote", json={"kunde_id": k["id"], "zeilen": _ZEILE}))
     merken(m.post(f"/v1/angebote/{weg['id']}/verwerfen", json={}))
+    merken(m.post(f"/v1/angebote/{a['id']}/berichtigen", json={"stand": "abgelehnt", "grund": "widerrufen"}))
+    zurueck = merken(m.post("/v1/angebote", json={"kunde_id": k["id"], "zeilen": _ZEILE}))
+    merken(m.post(f"/v1/angebote/{zurueck['id']}/senden", json={"version": zurueck["version"], "kunde_version": 2}))
+    merken(m.post(f"/v1/angebote/{zurueck['id']}/zurueckziehen", json={"grund": "Kunde hat abgesagt"}))
+    kommend = next(f["id"] for f in m.get("/v1/preisliste").json()["kommende"])
+    merken(m.post("/v1/preisliste/fassungen", json={"gueltig_ab": "2027-02-01", "ersetzt": kommend, "positionen": [
+        {"schluessel": "beratung", "name": "Beratung", "einheit": "stunde", "preis_cent": 13500, "text": ""}]}))
+    merken(m.post(f"/v1/pakete/{s.pakete(ORG)[0].id}/ausblenden", json={}))
 
     gelesen = set()
     for route in kennung_app.routes:
@@ -1134,3 +1161,329 @@ def test_start_als_modul_bildet_die_ablehnung_ab(umgebung, ersetzt, monkeypatch)
         runpy.run_module("spaces.abrechnung.dienst", run_name="__main__")
     assert info.value.code == 0
     assert ersetzt["seite"] == 401 and len(ersetzt["app_bauen"]) == 1
+
+
+# --- Entscheidungen 05.12.: Zurueckziehen, Berichtigen, Ablauf, Ersetzen, Ausblenden ---------
+
+_ABGELAUFEN = "Das Angebot ist seit dem 26.11.2026 abgelaufen. Annehmen nur nach Bestätigung."   # gueltig_bis 25.11.
+_NUR_GESENDETES = "Zurückziehen lässt sich nur ein gesendetes Angebot."
+_NUR_ENTSCHEIDUNG = "Berichtigen lässt sich nur ein angenommenes oder abgelehntes Angebot."
+_AUSGEBLENDET = "Dieses Paket ist ausgeblendet."
+_NEUE_HANDLUNGEN = {"angebot_zurueckziehen", "angebot_berichtigen"}
+_BERATUNG = [{"schluessel": "beratung", "name": "Beratung", "einheit": "stunde", "preis_cent": 13000, "text": ""}]
+_NEUE_WEGE = [w for w in SCHREIBEND
+              if w[1].endswith(("/zurueckziehen", "/berichtigen", "/ausblenden", "/entscheidung"))
+              or w[1].startswith(("/v1/kunden/", "/v1/preisliste"))]
+
+
+def _eintraege(art: str) -> list[dict]:
+    return [e for e in c("mensch").get("/v1/verlauf").json() if e["art"] == art]
+
+
+def test_ich_nennt_die_neuen_handlungen_nur_beim_menschen():
+    mensch, agent = c("mensch").get("/v1/ich").json()["darf"], c("agent").get("/v1/ich").json()["darf"]
+    assert mensch == list(HANDLUNGEN) and _NEUE_HANDLUNGEN <= set(mensch)
+    assert not _NEUE_HANDLUNGEN & set(agent)
+
+
+def test_die_neuen_wege_sind_alle_in_der_liste():
+    assert {w[1].rsplit("/", 1)[-1] for w in _NEUE_WEGE} >= {"zurueckziehen", "berichtigen", "ausblenden",
+                                                            "entscheidung", "fassungen", "{kunde}"}
+
+
+@pytest.mark.parametrize("methode,weg,rumpf", _NEUE_WEGE)
+def test_agent_bekommt_403_vor_dem_rumpf_auf_den_neuen_wegen(methode, weg, rumpf):   # Review Focus 4
+    """Mit einem Rumpf, der beim Menschen ginge, und mit einem kaputten: immer 403, nichts im Verlauf."""
+    vorher = _stand()
+    for art in ({"json": fuellen(rumpf)}, {"content": b"kaputt", "headers": {"content-type": "application/json"}}):
+        r = c("agent").request(methode, fuellen(weg), **art)
+        assert (r.status_code, r.json()) == (403, {"fehler": "Das ist nicht erlaubt."})
+    assert vorher == _stand()
+
+
+@pytest.mark.parametrize("methode,weg,rumpf", _NEUE_WEGE)
+def test_dieselben_ruempfe_gehen_beim_menschen(methode, weg, rumpf):
+    """Gegenprobe zu Review Focus 4: Die 403 des Agenten liegt an der Art, nicht am Rumpf."""
+    assert c("mensch").request(methode, fuellen(weg), json=fuellen(rumpf)).status_code in (200, 201)
+
+
+def test_agent_kann_keine_fassung_ersetzen():                                       # Review Focus 4
+    kommend = c("mensch").post("/v1/preisliste/fassungen", json={"gueltig_ab": "2027-01-01", "positionen": _BERATUNG})
+    vorher = _stand()
+    r = c("agent").post("/v1/preisliste/fassungen", json={"gueltig_ab": "2027-02-01", "ersetzt": kommend.json()["id"],
+                                                          "positionen": _BERATUNG})
+    assert r.status_code == 403
+    assert vorher == _stand()
+
+
+# --- Zurueckziehen ----------------------------------------------------------------------------
+
+def test_mensch_zieht_ein_gesendetes_zurueck():
+    a = gesendet_id()
+    assert c("mensch").get(f"/v1/angebote/{a}").json()["anzeige_stand"] == "abgelaufen"
+    r = c("mensch").post(f"/v1/angebote/{a}/zurueckziehen", json={"grund": "  Kunde hat abgesagt  "})
+    assert r.status_code == 200
+    b = r.json()
+    assert (b["stand"], b["anzeige_stand"], b["rueckzug_grund"], b["zurueckgezogen_am"], b["nummer"]) == \
+        ("zurueckgezogen", "zurueckgezogen", "Kunde hat abgesagt", T.isoformat(), "AN-2026-0002")
+    assert b == c("mensch").get(f"/v1/angebote/{a}").json()
+    assert [(e["bezug"], e["alt"], e["neu"]) for e in _eintraege("angebot_zurueckgezogen")] == \
+        [(a, "gesendet", "zurückgezogen: Kunde hat abgesagt")]
+
+
+def test_zurueckgezogenes_wartet_nicht_mehr_auf_eine_entscheidung():
+    c("mensch").post(f"/v1/angebote/{gesendet_id()}/zurueckziehen", json={"grund": "Kunde hat abgesagt"})
+    assert [w["art"] for w in c("mensch").get("/v1/wartet").json()] == ["entwurf_senden"]
+
+
+def test_zweimal_zurueckziehen_gibt_es_unveraendert_zurueck():
+    a = gesendet_id()
+    erst = c("mensch").post(f"/v1/angebote/{a}/zurueckziehen", json={"grund": "erster Grund"}).json()
+    nochmal = c("mensch").post(f"/v1/angebote/{a}/zurueckziehen", json={"grund": "zweiter Grund"})
+    assert (nochmal.status_code, nochmal.json()) == (200, erst)
+    assert len(_eintraege("angebot_zurueckgezogen")) == 1
+
+
+@pytest.mark.parametrize("ziel,rumpf,status,fehler", [
+    ("{entwurf}", {"grund": "x"}, 409, _NUR_GESENDETES),
+    ("{angenommen}", {"grund": "x"}, 409, _NUR_GESENDETES),
+    ("{gesendet}", {}, 422, "Pflichtfeld fehlt: grund."),
+    ("{gesendet}", {"grund": "   "}, 422, "Grund: 1 bis 500 Zeichen."),
+    ("{gesendet}", {"grund": "x" * 501}, 422, "Grund: 1 bis 500 Zeichen."),
+    ("{gesendet}", {"grund": "x\u0000"}, 422, "Grund enthält ein unzulässiges Zeichen."),
+    ("{gesendet}", {"grund": 3}, 422, "Ungültiger Wert bei grund."),
+    ("{gesendet}", {"grund": "x", "stand": "zurueckgezogen"}, 422, "Unbekanntes Feld: stand."),
+    ("0" * 32, {"grund": "x"}, 404, "Angebot nicht gefunden."),
+])
+def test_zurueckziehen_fehler_wie_im_speicher(ziel, rumpf, status, fehler):
+    vorher = _stand()
+    r = c("mensch").post(f"/v1/angebote/{fuellen(ziel)}/zurueckziehen", json=rumpf)
+    assert (r.status_code, r.json()) == (status, {"fehler": fehler})
+    assert vorher == _stand()
+
+
+def test_zurueckgezogenes_laesst_sich_weder_entscheiden_noch_berichtigen():
+    a = gesendet_id()
+    c("mensch").post(f"/v1/angebote/{a}/zurueckziehen", json={"grund": "Kunde hat abgesagt"})
+    vorher = _stand()
+    e = c("mensch").post(f"/v1/angebote/{a}/entscheidung", json={"stand": "angenommen", "ablauf_bestaetigt": True})
+    b = c("mensch").post(f"/v1/angebote/{a}/berichtigen", json={"stand": "angenommen", "grund": "doch",
+                                                                "ablauf_bestaetigt": True})
+    assert (e.status_code, b.status_code, b.json()) == (409, 409, {"fehler": _NUR_ENTSCHEIDUNG})
+    assert vorher == _stand()
+
+
+# --- Annehmen nach Ablauf -----------------------------------------------------------------------
+
+def test_annehmen_nach_ablauf_ohne_bestaetigung_ist_409():
+    vorher = _stand()
+    for rumpf in ({"stand": "angenommen"}, {"stand": "angenommen", "ablauf_bestaetigt": False}):
+        r = c("mensch").post(f"/v1/angebote/{gesendet_id()}/entscheidung", json=rumpf)
+        assert (r.status_code, r.json()) == (409, {"fehler": _ABGELAUFEN})
+    assert vorher == _stand()
+
+
+def test_annehmen_nach_ablauf_mit_bestaetigung_steht_im_verlauf():
+    a = gesendet_id()
+    r = c("mensch").post(f"/v1/angebote/{a}/entscheidung", json={"stand": "angenommen", "ablauf_bestaetigt": True})
+    assert (r.status_code, r.json()["stand"], r.json()["anzeige_stand"]) == (200, "angenommen", "angenommen")
+    assert [(e["bezug"], e["neu"]) for e in _eintraege("angebot_entschieden")][0] == \
+        (a, "angenommen nach Ablauf (gültig bis 25.11.2026)")
+
+
+def test_ablehnen_nach_ablauf_braucht_keine_bestaetigung():
+    r = c("mensch").post(f"/v1/angebote/{gesendet_id()}/entscheidung", json={"stand": "abgelehnt", "grund": "zu spät"})
+    assert (r.status_code, r.json()["stand"], r.json()["absage_grund"]) == (200, "abgelehnt", "zu spät")
+
+
+@pytest.mark.parametrize("wert", ["ja", 1, 0, None, "true"])
+def test_bestaetigung_ist_streng_wahr_oder_falsch(wert):
+    vorher = _stand()
+    r = c("mensch").post(f"/v1/angebote/{gesendet_id()}/entscheidung",
+                         json={"stand": "angenommen", "ablauf_bestaetigt": wert})
+    assert (r.status_code, r.json()) == (422, {"fehler": "Ungültiger Wert bei ablauf_bestaetigt."})
+    assert vorher == _stand()
+
+
+# --- Berichtigen --------------------------------------------------------------------------------
+
+def test_mensch_berichtigt_angenommen_zu_abgelehnt():
+    a = angenommen_id()
+    r = c("mensch").post(f"/v1/angebote/{a}/berichtigen", json={"stand": "abgelehnt", "grund": "Kunde hat widerrufen"})
+    assert r.status_code == 200
+    b = r.json()
+    assert (b["stand"], b["absage_grund"], b["berichtigung_grund"], b["zurueckgezogen_am"], b["rueckzug_grund"]) == \
+        ("abgelehnt", "Kunde hat widerrufen", "Kunde hat widerrufen", None, "")
+    assert [(e["bezug"], e["alt"], e["neu"]) for e in _eintraege("angebot_berichtigt")] == \
+        [(a, "angenommen", "abgelehnt: Kunde hat widerrufen")]
+
+
+def test_berichtigen_zurueck_nach_gesendet_hebt_die_entscheidung_auf():
+    r = c("mensch").post(f"/v1/angebote/{angenommen_id()}/berichtigen", json={"stand": "gesendet",
+                                                                             "grund": "versehentlich eingetragen"})
+    assert (r.status_code, r.json()["stand"], r.json()["berichtigung_grund"]) == \
+        (200, "gesendet", "versehentlich eingetragen")
+
+
+def test_berichtigen_nach_angenommen_verlangt_nach_ablauf_die_bestaetigung():
+    """Abgelaufen abgelehnt, dann berichtigt nach angenommen: wie beim Entscheiden nur mit Bestaetigung."""
+    a = gesendet_id()
+    c("mensch").post(f"/v1/angebote/{a}/entscheidung", json={"stand": "abgelehnt", "grund": "zu spät"})
+    vorher = _stand()
+    ohne = c("mensch").post(f"/v1/angebote/{a}/berichtigen", json={"stand": "angenommen", "grund": "doch angenommen"})
+    assert (ohne.status_code, ohne.json()) == (409, {"fehler": _ABGELAUFEN})
+    assert vorher == _stand()
+    mit = c("mensch").post(f"/v1/angebote/{a}/berichtigen", json={"stand": "angenommen", "grund": "doch angenommen",
+                                                                  "ablauf_bestaetigt": True})
+    assert (mit.status_code, mit.json()["stand"], mit.json()["absage_grund"]) == (200, "angenommen", "")
+    assert _eintraege("angebot_berichtigt")[0]["neu"] == \
+        "angenommen nach Ablauf (gültig bis 25.11.2026): doch angenommen"
+
+
+@pytest.mark.parametrize("ziel,rumpf,status,fehler", [
+    ("{gesendet}", {"stand": "abgelehnt", "grund": "x"}, 409, _NUR_ENTSCHEIDUNG),
+    ("{entwurf}", {"stand": "abgelehnt", "grund": "x"}, 409, _NUR_ENTSCHEIDUNG),
+    ("{angenommen}", {"stand": "angenommen", "grund": "x"}, 422, "Das Angebot ist schon angenommen."),
+    ("{angenommen}", {"stand": "verworfen", "grund": "x"}, 422,
+     "Berichtigen geht nach angenommen, abgelehnt oder gesendet."),
+    ("{angenommen}", {"stand": "abgelehnt"}, 422, "Pflichtfeld fehlt: grund."),
+    ("{angenommen}", {"grund": "x"}, 422, "Pflichtfeld fehlt: stand."),
+    ("{angenommen}", {"stand": "abgelehnt", "grund": " "}, 422, "Grund: 1 bis 500 Zeichen."),
+    ("{angenommen}", {"stand": "abgelehnt", "grund": "x", "ablauf_bestaetigt": "ja"}, 422,
+     "Ungültiger Wert bei ablauf_bestaetigt."),
+    ("{angenommen}", {"stand": "abgelehnt", "grund": "x", "absage_grund": "y"}, 422, "Unbekanntes Feld: absage_grund."),
+    ("0" * 32, {"stand": "abgelehnt", "grund": "x"}, 404, "Angebot nicht gefunden."),
+])
+def test_berichtigen_fehler_wie_im_speicher(ziel, rumpf, status, fehler):
+    vorher = _stand()
+    r = c("mensch").post(f"/v1/angebote/{fuellen(ziel)}/berichtigen", json=rumpf)
+    assert (r.status_code, r.json()) == (status, {"fehler": fehler})
+    assert vorher == _stand()
+
+
+# --- Fassung ersetzen ---------------------------------------------------------------------------
+
+def test_mensch_ersetzt_eine_kommende_fassung():
+    m = c("mensch")
+    alt = m.post("/v1/preisliste/fassungen", json={"gueltig_ab": "2027-01-01", "positionen": _BERATUNG}).json()
+    neu = m.post("/v1/preisliste/fassungen", json={"gueltig_ab": "2027-02-01", "ersetzt": alt["id"],
+                                                   "positionen": _BERATUNG})
+    assert (neu.status_code, neu.json()["gueltig_ab"]) == (201, "2027-02-01")
+    p = m.get("/v1/preisliste").json()
+    assert set(p) == {"fassung", "kommende", "verworfene", "pakete"}
+    assert [f["id"] for f in p["kommende"]] == [neu.json()["id"]]
+    assert p["verworfene"] == [{**alt, "verworfen_am": T.isoformat()}]
+    assert p["fassung"]["gueltig_ab"] == "2026-01-01"
+    assert [(e["bezug"], e["alt"], e["neu"]) for e in _eintraege("fassung_ersetzt")] == \
+        [(neu.json()["id"], "2027-01-01", "2027-02-01")]
+
+
+def test_ersetzen_auf_denselben_tag_geht():
+    m = c("mensch")
+    alt = m.post("/v1/preisliste/fassungen", json={"gueltig_ab": "2027-01-01", "positionen": _BERATUNG}).json()
+    neu = m.post("/v1/preisliste/fassungen", json={"gueltig_ab": "2027-01-01", "ersetzt": alt["id"],
+                                                   "positionen": _BERATUNG})
+    assert neu.status_code == 201
+    assert [f["gueltig_ab"] for f in m.get("/v1/preisliste").json()["kommende"]] == ["2027-01-01"]
+
+
+def test_ersetzen_fehler_wie_im_speicher():
+    m = c("mensch")
+    gilt = m.get("/v1/preisliste").json()["fassung"]["id"]
+    alt = m.post("/v1/preisliste/fassungen", json={"gueltig_ab": "2027-01-01", "positionen": _BERATUNG}).json()
+    m.post("/v1/preisliste/fassungen", json={"gueltig_ab": "2027-02-01", "ersetzt": alt["id"], "positionen": _BERATUNG})
+    vorher = _stand()
+    for ersetzt, status, fehler in [
+        (alt["id"], 409, "Diese Fassung ist schon verworfen."),
+        (gilt, 409, "Diese Fassung gilt schon und lässt sich nicht mehr ersetzen."),
+        ("0" * 32, 404, "Fassung nicht gefunden."),
+        (7, 422, "Ungültiger Wert bei ersetzt."),
+    ]:
+        r = m.post("/v1/preisliste/fassungen", json={"gueltig_ab": "2027-03-01", "ersetzt": ersetzt,
+                                                     "positionen": _BERATUNG})
+        assert (r.status_code, r.json()) == (status, {"fehler": fehler}), ersetzt
+    assert vorher == _stand()
+
+
+def test_fassung_aus_anderer_organisation_ersetzen_ist_404():
+    alt = c("mensch").post("/v1/preisliste/fassungen", json={"gueltig_ab": "2027-01-01", "positionen": _BERATUNG})
+    vorher, vorher_fremd = _stand(), _stand_fremd()
+    r = fremd().post("/v1/preisliste/fassungen", json={"gueltig_ab": "2027-02-01", "ersetzt": alt.json()["id"],
+                                                       "positionen": _BERATUNG})
+    assert (r.status_code, r.json()) == (404, {"fehler": "Fassung nicht gefunden."})
+    assert (_stand(), _stand_fremd()) == (vorher, vorher_fremd)
+
+
+# --- Paket ausblenden ---------------------------------------------------------------------------
+
+def test_mensch_blendet_ein_paket_aus():
+    p = paket_id()
+    assert [x["ausgeblendet"] for x in c("mensch").get("/v1/preisliste").json()["pakete"]] == [False]
+    r = c("mensch").post(f"/v1/pakete/{p}/ausblenden", json={})
+    assert (r.status_code, r.json()) == (200, {"id": p, "name": "Einstieg", "ausgeblendet": True, "zeilen": [
+        {"schluessel": "einrichtung", "menge_hundertstel": 100}, {"schluessel": "betrieb", "menge_hundertstel": 300}]})
+    assert c("mensch").get("/v1/preisliste").json()["pakete"] == [r.json()]
+    nochmal = c("mensch").post(f"/v1/pakete/{p}/ausblenden", json={})
+    assert (nochmal.status_code, nochmal.json()) == (200, r.json())
+    assert [(e["bezug"], e["neu"]) for e in _eintraege("paket_ausgeblendet")] == [(p, "Einstieg")]
+
+
+def test_angebot_aus_ausgeblendetem_paket_ist_409():
+    c("mensch").post(f"/v1/pakete/{paket_id()}/ausblenden", json={})
+    vorher = _stand()
+    for art in ("mensch", "agent"):
+        r = c(art).post("/v1/angebote", json={"kunde_id": kunde(), "paket_id": paket_id()})
+        assert (r.status_code, r.json()) == (409, {"fehler": _AUSGEBLENDET})
+    assert vorher == _stand()
+
+
+def test_paket_aus_anderer_organisation_ausblenden_ist_404():
+    vorher, vorher_fremd = _stand(), _stand_fremd()
+    r = fremd().post(f"/v1/pakete/{paket_id()}/ausblenden", json={})
+    assert (r.status_code, r.json()) == (404, {"fehler": "Paket nicht gefunden."})
+    assert (_stand(), _stand_fremd()) == (vorher, vorher_fremd)
+
+
+@pytest.mark.parametrize("ziel,rumpf,status,fehler", [
+    ("0" * 32, {}, 404, "Paket nicht gefunden."),
+    ("{paket}", {"grund": "x"}, 422, "Unbekanntes Feld: grund."),
+    ("{paket}", [], 422, "Der Rumpf muss ein JSON-Objekt sein."),
+])
+def test_ausblenden_fehler(ziel, rumpf, status, fehler):
+    vorher = _stand()
+    r = c("mensch").post(f"/v1/pakete/{fuellen(ziel)}/ausblenden", json=rumpf)
+    assert (r.status_code, r.json()) == (status, {"fehler": fehler})
+    assert vorher == _stand()
+
+
+# --- Kunde aendern mit Version ------------------------------------------------------------------
+
+def test_kunde_aendern_mit_version():
+    m, k = c("mensch"), kunde()
+    r = m.put(f"/v1/kunden/{k}", json={"version": 1, "rechnungsname": "Neu GmbH", "anschrift": "", "mail": ""})
+    assert (r.status_code, r.json()["rechnungsname"], r.json()["version"]) == (200, "Neu GmbH", 2)
+    vorher = _stand()
+    alt = m.put(f"/v1/kunden/{k}", json={"version": 1, "rechnungsname": "Andere GmbH", "anschrift": "",
+                                               "mail": ""})
+    assert (alt.status_code, alt.json()) == (409, {"fehler": _KUNDE_ALT})
+    assert vorher == _stand()
+
+
+def test_kunde_aendern_liest_die_version_aus_dem_rumpf():
+    """Zwei Menschen laden Version 1; der erste aendert, der zweite bekommt 409 statt still zu ueberschreiben."""
+    k = kunde()
+    rumpf = {"version": kv(k), "anschrift": "", "mail": ""}
+    assert c("mensch").put(f"/v1/kunden/{k}", json={**rumpf, "rechnungsname": "Erste GmbH"}).status_code == 200
+    r = c("kollegin").put(f"/v1/kunden/{k}", json={**rumpf, "rechnungsname": "Zweite GmbH"})
+    assert (r.status_code, r.json()) == (409, {"fehler": _KUNDE_ALT})
+    assert "Zweite GmbH" not in [k["rechnungsname"] for k in c("mensch").get("/v1/kunden").json()]
+
+
+@pytest.mark.parametrize("version,fehler", [(None, "Pflichtfeld fehlt: version."), ("1", "Ungültiger Wert bei version."),
+                                            (1.0, "Ungültiger Wert bei version."), (True, "Ungültiger Wert bei version.")])
+def test_kunde_aendern_ohne_oder_mit_falscher_version_422(version, fehler):
+    vorher = _stand()
+    rumpf = {"rechnungsname": "x", "anschrift": "", "mail": ""} | ({} if version is None else {"version": version})
+    r = c("mensch").put(f"/v1/kunden/{kunde()}", json=rumpf)
+    assert (r.status_code, r.json()) == (422, {"fehler": fehler})
+    assert vorher == _stand()
