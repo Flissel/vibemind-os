@@ -1,7 +1,12 @@
-"""Tests fuer speicher.py. Von der Repo-Wurzel: python -m pytest spaces/abrechnung/tests -q."""
+"""Tests fuer speicher.py, gegen beide Speicher: jeder Test laeuft im Gedaechtnis und in Postgres.
+
+Von der Repo-Wurzel: python -m pytest spaces/abrechnung/tests -q. Die Art `pg` braucht
+ABRECHNUNG_TEST_DSN (siehe tests/pg.py); fehlt sie, wird sie mit Grund uebersprungen.
+"""
 from __future__ import annotations
 
 import re
+from collections.abc import Iterator
 from datetime import date, datetime, timedelta, timezone
 from types import SimpleNamespace
 
@@ -9,14 +14,18 @@ import pytest
 
 from spaces.abrechnung.geld import euro
 from spaces.abrechnung.modell import Angebot, PaketZeile, Position, Urheber
+from spaces.abrechnung.pg_speicher import PgSpeicher
 from spaces.abrechnung.speicher import (
     Gesperrt,
     NichtGefunden,
+    Speicher,
     SpeicherImGedaechtnis,
     Ungueltig,
     Verboten,
     ZeilenEingabe,
 )
+from spaces.abrechnung.tests.hilfen import pool_fuer
+from spaces.abrechnung.tests.pg import datenbank, vorlage  # noqa: F401  (Fixtures)
 
 M = Urheber("Fenja", "mensch")
 AG = Urheber("Agent", "agent")
@@ -25,16 +34,28 @@ E = ZeilenEingabe
 ALLE = 500          # die Obergrenze des Verlaufs; so viele Eintraege hat hier kein Test
 
 
-def kv(s: SpeicherImGedaechtnis, org: str, a: Angebot) -> int:
+def kv(s: Speicher, org: str, a: Angebot) -> int:
     """Die Version des Kunden, wie ein Mensch sie vor dem Senden gesehen hat: der heutige Stand."""
     k = s.kunde(org, a.kunde_id)
     assert k is not None
     return k.version
 
 
+@pytest.fixture(params=["gedaechtnis", "pg"])
+def speicher(request: pytest.FixtureRequest) -> Iterator[Speicher]:
+    """Ein leerer Speicher jeder Art. `pg` nimmt eine frische Datenbank aus `pg.datenbank` und
+    verbindet sich als Dienst-Rolle."""
+    if request.param == "gedaechtnis":
+        yield SpeicherImGedaechtnis()
+        return
+    _, dienst = request.getfixturevalue("datenbank")
+    with pool_fuer(dienst) as pool:
+        yield PgSpeicher(pool)
+
+
 @pytest.fixture
-def w() -> SimpleNamespace:
-    s = SpeicherImGedaechtnis()
+def w(speicher: Speicher) -> SimpleNamespace:
+    s = speicher
     s.fassung_anlegen("o1", date(2026, 1, 1), [
         Position("beratung", "Beratung", "stunde", 12000, ""),
         Position("einrichtung", "Einrichtung", "einmalig", 90000, ""),
@@ -234,8 +255,8 @@ def test_fremde_organisation_sieht_und_aendert_nichts(w):                      #
             aufruf()
 
 
-def test_es_gibt_nichts_zum_loeschen_oder_aendern_des_verlaufs():
-    assert not [n for n in dir(SpeicherImGedaechtnis) if re.search("loeschen|entfernen|verlauf_", n)]
+def test_es_gibt_nichts_zum_loeschen_oder_aendern_des_verlaufs(speicher):
+    assert not [n for n in dir(type(speicher)) if re.search("loeschen|entfernen|verlauf_", n)]
 
 
 def test_abgewiesenes_senden_verbraucht_keine_nummer_und_keinen_eintrag(w):
@@ -490,8 +511,8 @@ def test_gesendetes_kommt_auch_mit_alter_kunde_version_unveraendert_zurueck(w):
     assert w.s.angebot_senden("o1", g.id, g.version, 1, M, T) == g and len(w.s.verlauf("o1", ALLE)) == n
 
 
-def test_verlauf_grenze():
-    s = SpeicherImGedaechtnis()
+def test_verlauf_grenze(speicher):
+    s = speicher
     for name in ("Eins", "Zwei", "Drei", "Vier", "Fünf"):
         s.kunde_anlegen("o1", name, "", "", "", M, T)
     assert [e.neu for e in s.verlauf("o1", 3)] == ["Fünf", "Vier", "Drei"]
@@ -521,3 +542,72 @@ def test_angelegt_von_ohne_kennung_die_kennung_steht_im_verlauf(w):
     assert w.s.angebot("o1", a.id) == a
     eintrag = w.s.verlauf("o1", 1)[0]
     assert (eintrag.art, eintrag.urheber, eintrag.urheber.kennung) == ("angebot_angelegt", mit, "7e57" * 8)
+
+
+# --- Aufgabe 4: was beide Speicher gleich halten muessen -------------------------------------
+
+def test_gleichnamige_bleiben_in_der_reihenfolge_des_anlegens(w):
+    """Bei gleichem Namen (ohne Gross und Klein) entscheidet die Reihenfolge des Anlegens, auch
+    wenn einer danach geaendert wird."""
+    namen = ["Muster AG", "muster ag", "MUSTER AG", "Muster Ag", "mUSTER aG", "Muster aG"]
+    kunden = [w.s.kunde_anlegen("o1", n, "", "", "", M, T - timedelta(days=i)) for i, n in enumerate(namen)]
+    w.s.kunde_aendern("o1", kunden[0].id, "Muster AG", "Neuer Weg 2", "", M, T)
+    w.s.kunde_aendern("o1", kunden[2].id, "MUSTER AG", "Neuer Weg 3", "", M, T)
+    assert [k.id for k in w.s.kunden("o1")] == [w.kunde.id] + [k.id for k in kunden]
+    pakete = [w.s.paket_anlegen("o1", n, [PaketZeile("beratung", 100)], M, T) for n in namen]
+    anfang = w.s.paket_anlegen("o1", "Anfang", [PaketZeile("einrichtung", 100)], M, T)
+    assert [p.id for p in w.s.pakete("o1")] == [anfang.id] + [p.id for p in pakete]
+
+
+def test_angebote_zur_selben_zeit_das_spaetere_zuerst(w):
+    angebote = [w.s.angebot_speichern("o1", None, None, w.kunde.id, [E("beratung", 100 + i)], 30, M, T)
+                for i in range(6)]
+    w.s.angebot_speichern("o1", angebote[0].id, 1, w.kunde.id, [E("beratung", 999)], 30, M, T)
+    w.s.angebot_verwerfen("o1", angebote[3].id, M, T)
+    assert [a.id for a in w.s.angebote("o1")] == [a.id for a in reversed(angebote)]
+
+
+def test_zeitpunkte_kommen_gleich_zurueck(w):
+    """Bis auf die Mikrosekunde derselbe Zeitpunkt, in UTC, wie der Dienst ihn uebergibt."""
+    genau = T.replace(microsecond=123456)
+    a = w.s.angebot_speichern("o1", None, None, w.kunde.id, [E("beratung", 100)], 30, M, genau)
+    g = w.s.angebot_senden("o1", a.id, a.version, kv(w.s, "o1", a), M, genau + timedelta(microseconds=1))
+    e = w.s.angebot_entscheiden("o1", a.id, "angenommen", "", M, genau + timedelta(microseconds=2))
+    f = w.s.fassung_anlegen("o1", date(2027, 1, 1), [Position("beratung", "Beratung", "stunde", 1, "")], M, genau)
+    gelesen = w.s.angebot("o1", a.id)
+    assert gelesen == e and (gelesen.angelegt_am, gelesen.gesendet_am, gelesen.entschieden_am) == (
+        genau, g.gesendet_am, genau + timedelta(microseconds=2))
+    assert w.s.fassungen("o1")[-1] == f and w.s.verlauf("o1", 1)[0].zeit == genau
+    for zeit in (gelesen.angelegt_am, gelesen.gesendet_am, gelesen.entschieden_am, w.s.fassungen("o1")[-1].angelegt_am,
+                 w.s.verlauf("o1", 1)[0].zeit):
+        assert zeit is not None and zeit.utcoffset() == timedelta(0)
+
+
+_UNHALTBAR = ["A\x00B", "A\udc80B"]     # NUL und ein halbes Ersatzzeichen: Postgres haelt keins von beiden
+
+
+@pytest.mark.parametrize("zeichen", _UNHALTBAR)
+@pytest.mark.parametrize("aufruf", [
+    lambda s, k, x: s.kunde_anlegen("o1", x, "", "", "", M, T),
+    lambda s, k, x: s.kunde_anlegen("o1", "Muster AG", x, "", "", M, T),
+    lambda s, k, x: s.kunde_anlegen("o1", "Muster AG", "", "", x, M, T),
+    lambda s, k, x: s.kunde_aendern("o1", k.id, x, "", "", M, T),
+    lambda s, k, x: s.fassung_anlegen("o1", date(2027, 1, 1), [Position("beratung", x, "stunde", 1, "")], M, T),
+    lambda s, k, x: s.fassung_anlegen("o1", date(2027, 1, 1), [Position("beratung", "B", "stunde", 1, x)], M, T),
+    lambda s, k, x: s.paket_anlegen("o1", x, [PaketZeile("beratung", 100)], M, T),
+    lambda s, k, x: s.angebot_speichern("o1", None, None, k.id, [E("beratung", 100, 100, x)], 30, M, T),
+])
+def test_text_den_postgres_nicht_halten_kann_ist_ungueltig(w, aufruf, zeichen):
+    vorher = (w.s.kunden("o1"), w.s.fassungen("o1"), w.s.pakete("o1"), w.s.angebote("o1"), w.s.verlauf("o1", ALLE))
+    with pytest.raises(Ungueltig, match="unzulässiges Zeichen"):
+        aufruf(w.s, w.kunde, zeichen)
+    assert (w.s.kunden("o1"), w.s.fassungen("o1"), w.s.pakete("o1"), w.s.angebote("o1"),
+            w.s.verlauf("o1", ALLE)) == vorher
+
+
+@pytest.mark.parametrize("zeichen", _UNHALTBAR)
+def test_absagegrund_den_postgres_nicht_halten_kann_ist_ungueltig(w, zeichen):
+    a = gesendetes(w)
+    with pytest.raises(Ungueltig, match="unzulässiges Zeichen"):
+        w.s.angebot_entscheiden("o1", a.id, "abgelehnt", zeichen, M, T)
+    assert w.s.angebot("o1", a.id) == a

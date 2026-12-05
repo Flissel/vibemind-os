@@ -5,11 +5,13 @@ eine Grenze des Kerns wiederholt, steht hier der Wert aus dem Modul gegen den Te
 """
 from __future__ import annotations
 
+import ast
+import inspect
 import re
 from pathlib import Path
 from typing import get_args
 
-from spaces.abrechnung import modell, speicher
+from spaces.abrechnung import modell, pg_speicher, speicher
 from spaces.abrechnung.modell import AngebotStand, Einheit, HandelndeArt
 
 DIENST = Path(__file__).resolve().parents[1]
@@ -20,21 +22,9 @@ KIND_TABELLEN = {"position", "paket_zeile", "angebot_zeile"}
 _KEIN_SPALTENNAME = {"PRIMARY", "FOREIGN", "UNIQUE", "CHECK", "CONSTRAINT"}
 
 # Die Spalten, auf die sich der Speicher in Postgres stuetzt, in dieser Reihenfolge.
-SPALTEN = {
-    "fassung": ("id", "org", "gueltig_ab", "angelegt_am"),
-    "position": ("fassung_id", "platz", "schluessel", "name", "einheit", "preis_cent", "text"),
-    "paket": ("id", "org", "name", "angelegt_am"),
-    "paket_zeile": ("paket_id", "platz", "schluessel", "menge_hundertstel"),
-    "kunde": ("id", "org", "rechnungsname", "anschrift", "mail", "kontakt_ref", "version"),
-    "angebot": ("id", "org", "kunde_id", "stand", "gueltig_tage", "angelegt_am", "angelegt_von_name",
-                "angelegt_von_art", "nummer", "jahr", "laufend", "gesendet_am", "gueltig_bis", "empfaenger_name",
-                "empfaenger_anschrift", "entschieden_am", "absage_grund", "version", "von_mensch_bearbeitet"),
-    "angebot_zeile": ("angebot_id", "platz", "schluessel", "name", "einheit", "text", "menge_hundertstel",
-                      "einzelpreis_cent", "listenpreis_cent", "grund"),
-    "zaehler": ("org", "jahr", "laufend"),
-    "verlauf": ("folge", "id", "org", "zeit", "urheber_name", "urheber_art", "urheber_kennung", "art", "bezug",
-                "alt", "neu"),
-}
+SPALTEN = pg_speicher.SPALTEN
+# Wo die Reihenfolge des Einfuegens eine Liste ordnet (bei gleichem Zeitpunkt oder Namen).
+MIT_FOLGE = ("paket", "kunde", "angebot", "verlauf")
 
 
 def rumpfe() -> dict[str, list[str]]:
@@ -63,7 +53,8 @@ def test_eine_transaktion():
 
 def test_tabellen_und_spalten_wie_vereinbart():
     assert tabellen() == SPALTEN
-    assert spalte("verlauf", "folge").startswith("folge bigint GENERATED ALWAYS AS IDENTITY")
+    for name in MIT_FOLGE:
+        assert spalte(name, "folge").startswith("folge bigint GENERATED ALWAYS AS IDENTITY"), name
     assert any(z.rstrip(",") == "UNIQUE (org, gueltig_ab)" for z in rumpfe()["fassung"])
     assert any(z.rstrip(",") == "UNIQUE (org, jahr, laufend)" for z in rumpfe()["angebot"])
     assert any(z.rstrip(",") == "PRIMARY KEY (org, jahr)" for z in rumpfe()["zaehler"])
@@ -196,3 +187,74 @@ def test_zeilenenden_fest_auf_lf():
     assert "*.sh text eol=lf" in [" ".join(z.split()) for z in regeln]
     for datei in (DIENST / "db").rglob("*.sql"):
         assert b"\r" not in datei.read_bytes(), datei
+
+
+# --- Die SQL-Texte von PgSpeicher ----------------------------------------------------------
+
+PG_QUELLE = Path(pg_speicher.__file__).read_text(encoding="utf-8")
+_SQL_WORTE = {
+    "select", "from", "where", "and", "order", "by", "desc", "limit", "insert", "into", "values", "returning",
+    "update",
+    "set", "delete", "in", "on", "conflict", "do", "for", "share", "no", "key", "transaction", "isolation",
+    "level", "repeatable", "read", "pg_advisory_xact_lock", "hashtext", "abrechnung", "s",
+}
+# Die Sperre beim Anlegen einer Fassung; ihr Parameter ist die Organisation.
+SPERRE_FASSUNG = "select pg_advisory_xact_lock(hashtext('abrechnung.fassung'), hashtext(%s))"
+_ELTERN = {"position": "fassung_id", "paket_zeile": "paket_id", "angebot_zeile": "angebot_id"}
+
+
+def sql_saetze() -> list[str]:
+    """Alle SQL-Texte in pg_speicher.py; nebeneinander stehende Zeichenketten sind schon eins."""
+    return [k.value for k in ast.walk(ast.parse(PG_QUELLE)) if isinstance(k, ast.Constant)
+            and isinstance(k.value, str) and re.match(r"(select|insert|update|delete|set) ", k.value)]
+
+
+def test_sql_nennt_nur_bekannte_tabellen_und_spalten():
+    saetze = sql_saetze()
+    assert len(saetze) >= 30
+    bekannt = _SQL_WORTE | set(SPALTEN) | {s for spalten in SPALTEN.values() for s in spalten}
+    for satz in saetze:
+        assert set(re.findall(r"abrechnung\.(\w+)", re.sub(r"'[^']*'", "", satz))) <= set(SPALTEN), satz
+        for wort in re.findall(r"[a-z_][a-z_0-9]*", re.sub(r"'[^']*'", "", satz)):
+            assert wort in bekannt, (wort, satz)
+
+
+def test_jede_anweisung_nennt_die_organisation():
+    """Ausnahmen: die drei Kind-Tabellen, ueber die Kennung ihres Elterneintrags, und die Wahl der
+    Isolation. Die Sperre beim Anlegen einer Fassung nennt die Organisation als Parameter."""
+    ohne = [s for s in sql_saetze() if not re.search(r"\borg\b", s)]
+    assert SPERRE_FASSUNG in ohne
+    for satz in ohne:
+        if satz == SPERRE_FASSUNG or satz.startswith("set transaction "):
+            continue
+        tabellen = set(re.findall(r"abrechnung\.(\w+)", satz))
+        assert len(tabellen) == 1 and tabellen <= set(_ELTERN), satz
+        eltern = _ELTERN[tabellen.pop()]
+        assert satz.startswith("insert into ") or f"where {eltern} = %s" in satz, satz
+
+
+def test_kein_f_string_und_kein_zusammengesetzter_text():
+    baum = ast.parse(PG_QUELLE)
+    for knoten in ast.walk(baum):
+        assert not isinstance(knoten, ast.JoinedStr), ast.unparse(knoten)
+        if isinstance(knoten, ast.BinOp) and isinstance(knoten.op, (ast.Add, ast.Mod)):
+            seiten = (knoten.left, knoten.right)
+            assert not any(isinstance(x, ast.Constant) and isinstance(x.value, str) for x in seiten), ast.unparse(knoten)
+        if isinstance(knoten, ast.Attribute):
+            assert knoten.attr not in ("format", "join"), ast.unparse(knoten)
+
+
+def test_beide_speicher_haben_die_methoden_des_protokolls():
+    def methoden(klasse: type) -> dict[str, list[str]]:
+        return {n: list(inspect.signature(f).parameters)
+                for n, f in inspect.getmembers(klasse, inspect.isfunction) if not n.startswith("_")}
+
+    protokoll = methoden(speicher.Speicher)
+    assert len(protokoll) == 15
+    assert methoden(speicher.SpeicherImGedaechtnis) == protokoll
+    assert methoden(pg_speicher.PgSpeicher) == protokoll
+
+
+def test_sperre_haelt_merkmal_und_version_des_entwurfs():
+    """Im Entwurf darf das Merkmal des Menschen nicht verloren gehen und die Version nicht sinken."""
+    assert "(OLD.von_mensch_bearbeitet AND NOT NEW.von_mensch_bearbeitet) OR NEW.version < OLD.version" in OHNE_KOMMENTAR

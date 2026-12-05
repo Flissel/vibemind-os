@@ -4,7 +4,9 @@
 -- Geld sind ganze Cent, Mengen ganze Hundertstel: nur `integer`, nirgends eine
 -- Kommazahl. Jede Zeile traegt die Organisation (`org`), ausser in den drei
 -- Kind-Tabellen (`position`, `paket_zeile`, `angebot_zeile`), die an der Kennung
--- ihres Elterneintrags haengen. `platz` zaehlt die Zeilen ab 1.
+-- ihres Elterneintrags haengen. `platz` zaehlt die Zeilen ab 1. `folge` haelt die
+-- Reihenfolge des Einfuegens fest, wo sie eine Liste ordnet (Verlauf; Angebote bei
+-- gleichem Zeitpunkt, Kunden und Pakete bei gleichem Namen); sie steht in keiner Antwort.
 --
 -- Die Grenzen (Preis, Menge, Textlaengen, Gueltigkeit in Tagen, Zahl der Zeilen,
 -- erlaubte Werte) wiederholen die des Kerns (modell.py, speicher.py);
@@ -56,7 +58,8 @@ CREATE TABLE abrechnung.paket (
     id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
     org text NOT NULL,
     name text NOT NULL CHECK (char_length(name) BETWEEN 1 AND 200),
-    angelegt_am timestamptz NOT NULL
+    angelegt_am timestamptz NOT NULL,
+    folge bigint GENERATED ALWAYS AS IDENTITY
 );
 
 CREATE TABLE abrechnung.paket_zeile (
@@ -75,6 +78,7 @@ CREATE TABLE abrechnung.kunde (
     mail text NOT NULL CHECK (char_length(mail) BETWEEN 0 AND 200),
     kontakt_ref text NOT NULL CHECK (char_length(kontakt_ref) BETWEEN 0 AND 100),
     version integer NOT NULL DEFAULT 1 CHECK (version >= 1),
+    folge bigint GENERATED ALWAYS AS IDENTITY,
     UNIQUE (org, id)
 );
 
@@ -98,6 +102,7 @@ CREATE TABLE abrechnung.angebot (
     absage_grund text NOT NULL DEFAULT '' CHECK (char_length(absage_grund) BETWEEN 0 AND 500),
     version integer NOT NULL DEFAULT 1 CHECK (version >= 1),
     von_mensch_bearbeitet boolean NOT NULL DEFAULT false,
+    folge bigint GENERATED ALWAYS AS IDENTITY,
     UNIQUE (org, jahr, laufend),
     FOREIGN KEY (org, kunde_id) REFERENCES abrechnung.kunde (org, id)
 );
@@ -155,7 +160,7 @@ CREATE TABLE abrechnung.verlauf (
     neu text NOT NULL
 );
 
-CREATE INDEX angebot_org_angelegt ON abrechnung.angebot (org, angelegt_am);
+CREATE INDEX angebot_org_angelegt ON abrechnung.angebot (org, angelegt_am, folge);
 CREATE INDEX verlauf_org_folge ON abrechnung.verlauf (org, folge);
 
 -- ----------------------------------------------------------------------------
@@ -186,7 +191,8 @@ CREATE TRIGGER nie_leeren BEFORE TRUNCATE ON abrechnung.position
 -- Ein Angebot aendert sich nur auf den Wegen des Kerns, und jeder Weg nur in seinen Spalten:
 -- Ein Entwurf bekommt neuen Inhalt, wird gesendet (Nummer, Empfaenger, Gueltigkeit) oder
 -- verworfen; ein gesendetes wird angenommen oder abgelehnt. Danach aendert sich nichts mehr.
--- Loeschen laesst sich hoechstens ein Entwurf.
+-- Im Entwurf geht das Merkmal des Menschen nicht verloren, und die Version sinkt nicht.
+-- `folge` aendert sich auf keinem Weg. Loeschen laesst sich hoechstens ein Entwurf.
 CREATE FUNCTION abrechnung.angebot_sperre() RETURNS trigger
     LANGUAGE plpgsql SET search_path = pg_catalog AS $$
 DECLARE
@@ -211,6 +217,10 @@ BEGIN
     END;
     IF erlaubt IS NULL OR (to_jsonb(NEW) - erlaubt) IS DISTINCT FROM (to_jsonb(OLD) - erlaubt) THEN
         RAISE EXCEPTION 'abrechnung.angebot: im Stand % gesperrt (% nach %).', OLD.stand, OLD.stand, NEW.stand;
+    END IF;
+    IF NEW.stand = 'entwurf'
+        AND ((OLD.von_mensch_bearbeitet AND NOT NEW.von_mensch_bearbeitet) OR NEW.version < OLD.version) THEN
+        RAISE EXCEPTION 'abrechnung.angebot: ein Entwurf verliert das Merkmal des Menschen nicht, seine Version sinkt nicht.';
     END IF;
     RETURN NEW;
 END

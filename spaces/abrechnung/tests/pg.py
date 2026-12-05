@@ -13,6 +13,12 @@ Die Rolle gilt fuer den ganzen Server. Darum laufen die Tests nacheinander, nie 
 abgeraeumt werden nur Datenbanken mit dem eigenen Namensmuster (`abrechnung_vorlage_<8 hex>`,
 `abrechnung_test_<8 hex>`), auch Reste aus einem abgebrochenen Lauf.
 
+Rollen, die die Tests fuer den ganzen Server anlegen (die Rolle des Dienstes fuer die Vorlage; die
+Supabase-Rollen `anon` und `authenticated`, die es auf einem reinen Postgres nicht gibt), tragen
+einen Vermerk, der in derselben Transaktion entsteht wie die Rolle. Entfernt werden nur Rollen mit diesem Vermerk: am Ende des Tests, auch wenn
+er scheitert, und beim Aufraeumen zu Beginn des naechsten Laufs, falls ein Lauf abgebrochen ist.
+Eine Rolle, die es schon vorher gab, bleibt unberuehrt.
+
 DSN und Passwort stehen in keiner Meldung: Fehler nennen nur den Namen der Einstellung, und eine
 DSN zeigt sich in Tracebacks und Testausgaben als `<DSN>`.
 """
@@ -21,7 +27,8 @@ from __future__ import annotations
 import os
 import re
 import secrets
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 import psycopg
@@ -38,6 +45,8 @@ EIGENER_RECHNER = frozenset({"127.0.0.1", "localhost", "::1"})
 # libpq nimmt fehlende Angaben aus der Umgebung; diese beiden koennten einen anderen Rechner nennen.
 _FREMDE_UMGEBUNG = ("PGHOSTADDR", "PGSERVICE")
 _MUSTER = re.compile(r"abrechnung_(vorlage|test)_[0-9a-f]{8}")
+SUPABASE_ROLLEN = ("anon", "authenticated")
+ROLLEN_VERMERK = "abrechnung-tests: nur fuer einen Test angelegt, darf entfernt werden"
 
 
 class NichtLokal(Exception):
@@ -114,12 +123,58 @@ def loeschen(verwalter: str, name: str) -> None:
 
 
 def aufraeumen(verwalter: str) -> None:
-    """Raeumt Reste frueherer Laeufe ab: nur Datenbanken mit dem eigenen Namensmuster."""
+    """Raeumt Reste frueherer Laeufe ab: Datenbanken mit dem eigenen Namensmuster, danach die Rollen,
+    die ein Test angelegt hat (Vermerk)."""
     with verbinden(verwalter) as c:
         namen = [str(z[0]) for z in c.execute("SELECT datname FROM pg_database").fetchall()]
     for name in namen:
         if eigener_name(name):
             loeschen(verwalter, name)
+    rollen_entfernen(verwalter, (ROLLE, *SUPABASE_ROLLEN))
+
+
+def rollen_anlegen(verwalter: str, namen: Iterable[str]) -> list[str]:
+    """Legt jede fehlende Rolle ohne Anmeldung an, mit Vermerk in derselben Transaktion; gibt die
+    angelegten zurueck. Eine vorhandene Rolle bleibt, wie sie ist."""
+    angelegt: list[str] = []
+    with verbinden(verwalter) as c:
+        for name in namen:
+            with c.transaction():
+                if c.execute("SELECT 1 FROM pg_roles WHERE rolname = %s", (name,)).fetchone() is None:
+                    c.execute(sql.SQL("CREATE ROLE {} NOLOGIN").format(sql.Identifier(name)))
+                    c.execute(sql.SQL("COMMENT ON ROLE {} IS {}").format(sql.Identifier(name),
+                                                                           sql.Literal(ROLLEN_VERMERK)))
+                    angelegt.append(name)
+    return angelegt
+
+
+def rollen_entfernen(verwalter: str, namen: Iterable[str]) -> list[str]:
+    """Entfernt von den genannten Rollen die mit Vermerk und gibt sie zurueck; andere bleiben.
+    Scheitert eine, werden die uebrigen trotzdem versucht; danach kommt der erste Fehler."""
+    fehler: list[psycopg.Error] = []
+    with verbinden(verwalter) as c:
+        mit_vermerk = [str(z[0]) for z in c.execute(
+            "SELECT rolname FROM pg_roles WHERE rolname = ANY(%s) AND shobj_description(oid, 'pg_authid') = %s"
+            " ORDER BY rolname", (list(namen), ROLLEN_VERMERK)).fetchall()]
+        for name in mit_vermerk:
+            try:
+                c.execute(sql.SQL("DROP ROLE {}").format(sql.Identifier(name)))
+            except psycopg.Error as f:
+                fehler.append(f)
+    if fehler:
+        raise fehler[0]
+    return mit_vermerk
+
+
+@contextmanager
+def rollen_auf_zeit(verwalter: str, namen: Iterable[str]) -> Iterator[list[str]]:
+    """Legt die fehlenden Rollen fuer die Dauer des Blocks an und entfernt sie danach wieder, auch
+    wenn der Block scheitert. Gibt die angelegten zurueck."""
+    angelegt = rollen_anlegen(verwalter, namen)
+    try:
+        yield angelegt
+    finally:
+        rollen_entfernen(verwalter, angelegt)
 
 
 class Vorlage:
@@ -136,6 +191,7 @@ class Vorlage:
         anlegen(self.verwalter_dsn, name)
         self.name = name
         try:
+            rollen_anlegen(self.verwalter_dsn, (ROLLE,))      # mit Vermerk; das Schema nimmt sie, wie sie ist
             with verbinden(dsn_fuer(self.verwalter_dsn, dbname=name)) as c:
                 c.execute(SCHEMA_SQL.read_bytes())
                 c.execute(sql.SQL("ALTER ROLE {} WITH LOGIN PASSWORD {}").format(
@@ -146,10 +202,14 @@ class Vorlage:
         self.passwort = passwort
 
     def abbauen(self) -> None:
-        if self.name:
-            loeschen(self.verwalter_dsn, self.name)
-        self.name = ""
-        self.passwort = ""
+        """Loescht die Vorlage und danach die Rolle des Dienstes, wenn die Tests sie angelegt haben."""
+        try:
+            if self.name:
+                loeschen(self.verwalter_dsn, self.name)
+        finally:
+            self.name = ""
+            self.passwort = ""
+            rollen_entfernen(self.verwalter_dsn, (ROLLE,))
 
 
 # Eine Vorlage je Prozess, auch wenn mehrere Testmodule die Fixture einbinden: Jede weitere

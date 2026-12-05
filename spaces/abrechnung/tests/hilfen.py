@@ -1,8 +1,13 @@
-"""Kleine Bauhelfer fuer die Tests: Fassung, Angebot und Zeile mit erfundenen Werten."""
+"""Kleine Bauhelfer fuer die Tests: Fassung, Angebot und Zeile mit erfundenen Werten, dazu ein
+Pool fuer die Tests gegen Postgres."""
 from __future__ import annotations
 
 import itertools
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import date, datetime
+
+from psycopg_pool import ConnectionPool
 
 from spaces.abrechnung.modell import Angebot, AngebotStand, Einheit, Fassung, Position, Zeile
 
@@ -50,3 +55,17 @@ def A(stand: AngebotStand, *zeilen: Zeile, grund: str = "", bis: date | None = N
         gueltig_bis=bis,
         absage_grund=grund,
     )
+
+
+@contextmanager
+def pool_fuer(dsn: str) -> Iterator[ConnectionPool]:
+    """Ein Pool mit hoechstens vier Verbindungen, wie ihn der Dienst von aussen baut. Auf eine Sperre
+    wartet eine Anweisung hoechstens zehn Sekunden, damit kein Test haengen bleibt; geschlossen wird
+    der Pool in jedem Fall."""
+    pool = ConnectionPool(dsn, min_size=1, max_size=4, timeout=10, open=False,
+                          kwargs={"options": "-c lock_timeout=10000 -c statement_timeout=30000"})
+    try:
+        pool.open(wait=True, timeout=10)
+        yield pool
+    finally:
+        pool.close(timeout=5)

@@ -1,0 +1,447 @@
+"""Der Speicher in Postgres: `PgSpeicher` ueber das Schema `abrechnung` (db/001_abrechnung.sql).
+
+Jeder Aufruf ist genau eine Transaktion auf einer Verbindung aus dem Pool, den der Dienst von
+aussen baut. Die Pruefungen und ihre Reihenfolge kommen aus den Schritten in speicher.py; hier
+wird nur geladen und festgehalten, was der Schritt zurueckgibt, Verlaufseintrag in derselben
+Transaktion. Wer liest und danach schreibt, sperrt zuerst: das Angebot mit FOR UPDATE, bevor
+seine Zeilen angefasst werden; den Kunden beim Aendern (FOR NO KEY UPDATE, so wartet ein neues
+Angebot fuer ihn nicht) und beim Senden geteilt (FOR SHARE, damit seine Version bis zum Ende
+gilt). Neue Fassungen einer Organisation entstehen nacheinander (eine Sperre je Organisation),
+damit jede nach allen vorhandenen gilt. Was mehrere Anweisungen liest, liest in REPEATABLE READ,
+damit Angebot und Zeilen zusammenpassen. Ein UPDATE, das nichts aendert, wird nie geschickt.
+
+Kennungen haelt die Datenbank als uuid; nach aussen sind es 32 Hex-Zeichen ohne Striche. Eine
+Kennung in anderer Form ist unbekannt, wie im Speicher im Gedaechtnis. Zeitpunkte kommen in UTC
+zurueck, auf die Mikrosekunde. Eine Verklemmung, ein Serialisierungsfehler oder eine abgelaufene
+Wartezeit auf eine Sperre wird zu `Gesperrt` (BELEGT), eine verletzte Eindeutigkeit zum Fehler des
+Kerns mit seinem Text. Kein Text der Datenbank geht dabei nach aussen.
+"""
+from __future__ import annotations
+
+import re
+import uuid
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
+from datetime import date, datetime, timezone
+from typing import Any, Literal, LiteralString
+
+import psycopg
+from psycopg import errors
+from psycopg.rows import dict_row
+from psycopg_pool import ConnectionPool
+
+from spaces.abrechnung.modell import (
+    Angebot,
+    Fassung,
+    Kunde,
+    Paket,
+    PaketZeile,
+    Position,
+    Urheber,
+    VerlaufsEintrag,
+    Zeile,
+)
+from spaces.abrechnung.speicher import (
+    FASSUNG_ZU_FRUEH,
+    SCHLUESSEL_DOPPELT,
+    Eintrag,
+    Gesperrt,
+    Ungueltig,
+    ZeilenEingabe,
+    entschiedenes_angebot,
+    geaenderter_kunde,
+    gesendetes_angebot,
+    gespeicherter_entwurf,
+    neue_fassung,
+    neuer_kunde,
+    neues_paket,
+    verlauf_grenze,
+    verworfenes_angebot,
+)
+
+# Spalten je Tabelle, in der Reihenfolge der SQL-Datei; tests/test_schema.py haelt beide gleich.
+SPALTEN: dict[str, tuple[str, ...]] = {
+    "fassung": ("id", "org", "gueltig_ab", "angelegt_am"),
+    "position": ("fassung_id", "platz", "schluessel", "name", "einheit", "preis_cent", "text"),
+    "paket": ("id", "org", "name", "angelegt_am", "folge"),
+    "paket_zeile": ("paket_id", "platz", "schluessel", "menge_hundertstel"),
+    "kunde": ("id", "org", "rechnungsname", "anschrift", "mail", "kontakt_ref", "version", "folge"),
+    "angebot": ("id", "org", "kunde_id", "stand", "gueltig_tage", "angelegt_am", "angelegt_von_name",
+                "angelegt_von_art", "nummer", "jahr", "laufend", "gesendet_am", "gueltig_bis", "empfaenger_name",
+                "empfaenger_anschrift", "entschieden_am", "absage_grund", "version", "von_mensch_bearbeitet",
+                "folge"),
+    "angebot_zeile": ("angebot_id", "platz", "schluessel", "name", "einheit", "text", "menge_hundertstel",
+                      "einzelpreis_cent", "listenpreis_cent", "grund"),
+    "zaehler": ("org", "jahr", "laufend"),
+    "verlauf": ("folge", "id", "org", "zeit", "urheber_name", "urheber_art", "urheber_kennung", "art", "bezug",
+                "alt", "neu"),
+}
+BELEGT = "Gerade ändert jemand anderes denselben Stand. Bitte noch einmal versuchen."
+# Eindeutigkeit, die schon der Kern prueft; faengt sie erst die Datenbank, kommt derselbe Fehler.
+_EINDEUTIG = {
+    "fassung_org_gueltig_ab_key": FASSUNG_ZU_FRUEH,
+    "position_fassung_id_schluessel_key": SCHLUESSEL_DOPPELT,
+}
+_KENNUNG = re.compile(r"[0-9a-f]{32}")
+Reihe = dict[str, Any]
+
+
+def _kennung(wert: object) -> uuid.UUID | None:
+    """Die uuid zu genau 32 kleinen Hex-Zeichen; jede andere Form ist keine Kennung."""
+    if isinstance(wert, str) and _KENNUNG.fullmatch(wert):
+        return uuid.UUID(hex=wert)
+    return None
+
+
+def _utc(zeit: datetime) -> datetime:
+    return zeit.astimezone(timezone.utc)
+
+
+def _utc_oder_nichts(zeit: datetime | None) -> datetime | None:
+    return None if zeit is None else _utc(zeit)
+
+
+def _alle(conn: psycopg.Connection, satz: LiteralString, werte: Sequence[object]) -> list[Reihe]:
+    return conn.cursor(row_factory=dict_row).execute(satz, werte).fetchall()
+
+
+def _eine(conn: psycopg.Connection, satz: LiteralString, werte: Sequence[object]) -> Reihe | None:
+    return conn.cursor(row_factory=dict_row).execute(satz, werte).fetchone()
+
+
+def _nur_lesen(conn: psycopg.Connection) -> None:
+    """Alle folgenden Anweisungen der Transaktion sehen denselben Stand."""
+    conn.execute("set transaction isolation level repeatable read")
+
+
+def _zeile(r: Reihe) -> Zeile:
+    return Zeile(r["schluessel"], r["name"], r["einheit"], r["text"], r["menge_hundertstel"],
+                 r["einzelpreis_cent"], r["listenpreis_cent"], r["grund"])
+
+
+def _angebot(r: Reihe, zeilen: Sequence[Zeile]) -> Angebot:
+    return Angebot(
+        id=r["id"].hex,
+        kunde_id=r["kunde_id"].hex,
+        stand=r["stand"],
+        zeilen=tuple(zeilen),
+        gueltig_tage=r["gueltig_tage"],
+        angelegt_am=_utc(r["angelegt_am"]),
+        nummer=r["nummer"],
+        gesendet_am=_utc_oder_nichts(r["gesendet_am"]),
+        gueltig_bis=r["gueltig_bis"],
+        empfaenger_name=r["empfaenger_name"],
+        empfaenger_anschrift=r["empfaenger_anschrift"],
+        entschieden_am=_utc_oder_nichts(r["entschieden_am"]),
+        absage_grund=r["absage_grund"],
+        version=r["version"],
+        von_mensch_bearbeitet=r["von_mensch_bearbeitet"],
+        angelegt_von=Urheber(r["angelegt_von_name"], r["angelegt_von_art"]),
+    )
+
+
+def _kunde(r: Reihe) -> Kunde:
+    return Kunde(r["id"].hex, r["rechnungsname"], r["anschrift"], r["mail"], r["kontakt_ref"], r["version"])
+
+
+class PgSpeicher:
+    """`Speicher` ueber einen `psycopg_pool.ConnectionPool`. Jede Methode ist eine Transaktion."""
+
+    def __init__(self, pool: ConnectionPool) -> None:
+        self._pool = pool
+
+    @contextmanager
+    def _verbindung(self) -> Iterator[psycopg.Connection]:
+        """Eine Verbindung aus dem Pool fuer genau eine Transaktion: Commit am Ende, Rollback bei
+        jedem Fehler. Fehler der Datenbank, die der Kern kennt, kommen als seine Fehler heraus."""
+        try:
+            with self._pool.connection() as conn:
+                yield conn
+        except errors.UniqueViolation as fehler:
+            text = _EINDEUTIG.get(fehler.diag.constraint_name or "")
+            if text is None:
+                raise
+            raise Ungueltig(text) from None
+        except (errors.DeadlockDetected, errors.SerializationFailure, errors.LockNotAvailable):
+            raise Gesperrt(BELEGT) from None
+
+    # --- lesen, innerhalb einer offenen Transaktion -----------------------------------------
+
+    @staticmethod
+    def _fassungen(conn: psycopg.Connection, org: str) -> list[Fassung]:
+        positionen: dict[uuid.UUID, list[Position]] = {}
+        for r in _alle(conn, "select fassung_id, schluessel, name, einheit, preis_cent, text from abrechnung.position"
+                             " where fassung_id in (select id from abrechnung.fassung where org = %s)"
+                             " order by fassung_id, platz", (org,)):
+            positionen.setdefault(r["fassung_id"], []).append(
+                Position(r["schluessel"], r["name"], r["einheit"], r["preis_cent"], r["text"]))
+        return [Fassung(r["id"].hex, r["gueltig_ab"], tuple(positionen.get(r["id"], ())), _utc(r["angelegt_am"]))
+                for r in _alle(conn, "select id, gueltig_ab, angelegt_am from abrechnung.fassung where org = %s"
+                                     " order by gueltig_ab", (org,))]
+
+    @staticmethod
+    def _angebot_lesen(conn: psycopg.Connection, org: str, kennung: uuid.UUID, sperren: bool) -> Angebot | None:
+        """Mit `sperren` haelt FOR UPDATE das Angebot bis zum Ende der Transaktion fest."""
+        if sperren:
+            r = _eine(conn, "select id, kunde_id, stand, gueltig_tage, angelegt_am, angelegt_von_name, angelegt_von_art,"
+                            " nummer, gesendet_am, gueltig_bis, empfaenger_name, empfaenger_anschrift, entschieden_am,"
+                            " absage_grund, version, von_mensch_bearbeitet from abrechnung.angebot"
+                            " where org = %s and id = %s for update", (org, kennung))
+        else:
+            r = _eine(conn, "select id, kunde_id, stand, gueltig_tage, angelegt_am, angelegt_von_name, angelegt_von_art,"
+                            " nummer, gesendet_am, gueltig_bis, empfaenger_name, empfaenger_anschrift, entschieden_am,"
+                            " absage_grund, version, von_mensch_bearbeitet from abrechnung.angebot"
+                            " where org = %s and id = %s", (org, kennung))
+        if r is None:
+            return None
+        zeilen = _alle(conn, "select schluessel, name, einheit, text, menge_hundertstel, einzelpreis_cent,"
+                             " listenpreis_cent, grund from abrechnung.angebot_zeile where angebot_id = %s"
+                             " order by platz", (kennung,))
+        return _angebot(r, [_zeile(z) for z in zeilen])
+
+    @staticmethod
+    def _kunde_lesen(conn: psycopg.Connection, org: str, kennung: uuid.UUID,
+                     sperre: Literal["", "aendern", "teilen"] = "") -> Kunde | None:
+        if sperre == "aendern":
+            r = _eine(conn, "select id, rechnungsname, anschrift, mail, kontakt_ref, version from abrechnung.kunde"
+                            " where org = %s and id = %s for no key update", (org, kennung))
+        elif sperre == "teilen":
+            r = _eine(conn, "select id, rechnungsname, anschrift, mail, kontakt_ref, version from abrechnung.kunde"
+                            " where org = %s and id = %s for share", (org, kennung))
+        else:
+            r = _eine(conn, "select id, rechnungsname, anschrift, mail, kontakt_ref, version from abrechnung.kunde"
+                            " where org = %s and id = %s", (org, kennung))
+        return None if r is None else _kunde(r)
+
+    # --- schreiben, innerhalb einer offenen Transaktion -------------------------------------
+
+    def _eintragen(self, conn: psycopg.Connection, org: str, jetzt: datetime, urheber: Urheber, e: Eintrag) -> None:
+        conn.execute("insert into abrechnung.verlauf (org, zeit, urheber_name, urheber_art, urheber_kennung, art,"
+                     " bezug, alt, neu) values (%s, %s, %s, %s, %s, %s, %s, %s, %s)",
+                     (org, jetzt, urheber.name, urheber.art, urheber.kennung, e.art, e.bezug, e.alt, e.neu))
+
+    @staticmethod
+    def _zeilen_schreiben(conn: psycopg.Connection, angebot_id: uuid.UUID, zeilen: Sequence[Zeile]) -> None:
+        with conn.cursor() as cur:
+            cur.executemany(
+                "insert into abrechnung.angebot_zeile (angebot_id, platz, schluessel, name, einheit, text,"
+                " menge_hundertstel, einzelpreis_cent, listenpreis_cent, grund)"
+                " values (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+                [(angebot_id, platz, z.schluessel, z.name, z.einheit, z.text, z.menge_hundertstel, z.einzelpreis_cent,
+                  z.listenpreis_cent, z.grund) for platz, z in enumerate(zeilen, start=1)])
+
+    # --- lesen ------------------------------------------------------------------------------
+
+    def fassungen(self, org: str) -> list[Fassung]:
+        with self._verbindung() as conn:
+            _nur_lesen(conn)
+            return self._fassungen(conn, org)
+
+    def pakete(self, org: str) -> list[Paket]:
+        with self._verbindung() as conn:
+            _nur_lesen(conn)
+            zeilen: dict[uuid.UUID, list[PaketZeile]] = {}
+            for r in _alle(conn, "select paket_id, schluessel, menge_hundertstel from abrechnung.paket_zeile"
+                                 " where paket_id in (select id from abrechnung.paket where org = %s)"
+                                 " order by paket_id, platz", (org,)):
+                zeilen.setdefault(r["paket_id"], []).append(PaketZeile(r["schluessel"], r["menge_hundertstel"]))
+            pakete = [Paket(r["id"].hex, r["name"], tuple(zeilen.get(r["id"], ())))
+                      for r in _alle(conn, "select id, name from abrechnung.paket where org = %s order by folge", (org,))]
+        return sorted(pakete, key=lambda p: p.name.casefold())
+
+    def kunden(self, org: str) -> list[Kunde]:
+        with self._verbindung() as conn:
+            kunden = [_kunde(r) for r in _alle(
+                conn, "select id, rechnungsname, anschrift, mail, kontakt_ref, version from abrechnung.kunde"
+                      " where org = %s order by folge", (org,))]
+        return sorted(kunden, key=lambda k: k.rechnungsname.casefold())
+
+    def kunde(self, org: str, kunde_id: str) -> Kunde | None:
+        kennung = _kennung(kunde_id)
+        if kennung is None:
+            return None
+        with self._verbindung() as conn:
+            return self._kunde_lesen(conn, org, kennung)
+
+    def angebote(self, org: str) -> list[Angebot]:
+        """Neuestes zuerst; bei gleicher Zeit das zuletzt angelegte zuerst."""
+        with self._verbindung() as conn:
+            _nur_lesen(conn)
+            zeilen: dict[uuid.UUID, list[Zeile]] = {}
+            for r in _alle(conn, "select angebot_id, schluessel, name, einheit, text, menge_hundertstel,"
+                                 " einzelpreis_cent, listenpreis_cent, grund from abrechnung.angebot_zeile"
+                                 " where angebot_id in (select id from abrechnung.angebot where org = %s)"
+                                 " order by angebot_id, platz", (org,)):
+                zeilen.setdefault(r["angebot_id"], []).append(_zeile(r))
+            return [_angebot(r, zeilen.get(r["id"], [])) for r in _alle(
+                conn, "select id, kunde_id, stand, gueltig_tage, angelegt_am, angelegt_von_name, angelegt_von_art,"
+                      " nummer, gesendet_am, gueltig_bis, empfaenger_name, empfaenger_anschrift, entschieden_am,"
+                      " absage_grund, version, von_mensch_bearbeitet from abrechnung.angebot"
+                      " where org = %s order by angelegt_am desc, folge desc", (org,))]
+
+    def angebot(self, org: str, angebot_id: str) -> Angebot | None:
+        kennung = _kennung(angebot_id)
+        if kennung is None:
+            return None
+        with self._verbindung() as conn:
+            _nur_lesen(conn)
+            return self._angebot_lesen(conn, org, kennung, sperren=False)
+
+    def verlauf(self, org: str, hoechstens: int) -> list[VerlaufsEintrag]:
+        """Zuletzt angehaengt zuerst (nach `folge`), unabhaengig von der Zeit."""
+        anzahl = verlauf_grenze(hoechstens)
+        with self._verbindung() as conn:
+            reihen = _alle(conn, "select id, zeit, urheber_name, urheber_art, urheber_kennung, art, bezug, alt, neu"
+                                 " from abrechnung.verlauf where org = %s order by folge desc limit %s", (org, anzahl))
+        return [VerlaufsEintrag(r["id"].hex, _utc(r["zeit"]), Urheber(r["urheber_name"], r["urheber_art"],
+                                                                      r["urheber_kennung"]),
+                                r["art"], r["bezug"], r["alt"], r["neu"]) for r in reihen]
+
+    # --- schreiben --------------------------------------------------------------------------
+
+    def fassung_anlegen(self, org: str, gueltig_ab: date, positionen: Sequence[Position], urheber: Urheber,
+                        jetzt: datetime) -> Fassung:
+        with self._verbindung() as conn:
+            # Neue Fassungen einer Organisation nacheinander: Sonst saehen zwei zugleich einander nicht.
+            conn.execute("select pg_advisory_xact_lock(hashtext('abrechnung.fassung'), hashtext(%s))", (org,))
+            f, e = neue_fassung(self._fassungen(conn, org), gueltig_ab, positionen, jetzt)
+            kennung = uuid.UUID(hex=f.id)
+            conn.execute("insert into abrechnung.fassung (id, org, gueltig_ab, angelegt_am) values (%s, %s, %s, %s)",
+                         (kennung, org, f.gueltig_ab, f.angelegt_am))
+            with conn.cursor() as cur:
+                cur.executemany(
+                    "insert into abrechnung.position (fassung_id, platz, schluessel, name, einheit, preis_cent, text)"
+                    " values (%s, %s, %s, %s, %s, %s, %s)",
+                    [(kennung, platz, p.schluessel, p.name, p.einheit, p.preis_cent, p.text)
+                     for platz, p in enumerate(f.positionen, start=1)])
+            self._eintragen(conn, org, jetzt, urheber, e)
+            return f
+
+    def paket_anlegen(self, org: str, name: str, zeilen: Sequence[PaketZeile], urheber: Urheber,
+                      jetzt: datetime) -> Paket:
+        with self._verbindung() as conn:
+            p, e = neues_paket(self._fassungen(conn, org), name, zeilen, jetzt)
+            kennung = uuid.UUID(hex=p.id)
+            conn.execute("insert into abrechnung.paket (id, org, name, angelegt_am) values (%s, %s, %s, %s)",
+                         (kennung, org, p.name, jetzt))
+            with conn.cursor() as cur:
+                cur.executemany(
+                    "insert into abrechnung.paket_zeile (paket_id, platz, schluessel, menge_hundertstel)"
+                    " values (%s, %s, %s, %s)",
+                    [(kennung, platz, z.schluessel, z.menge_hundertstel) for platz, z in enumerate(p.zeilen, start=1)])
+            self._eintragen(conn, org, jetzt, urheber, e)
+            return p
+
+    def kunde_anlegen(self, org: str, rechnungsname: str, anschrift: str, mail: str, kontakt_ref: str,
+                      urheber: Urheber, jetzt: datetime) -> Kunde:
+        k, e = neuer_kunde(rechnungsname, anschrift, mail, kontakt_ref)
+        with self._verbindung() as conn:
+            conn.execute("insert into abrechnung.kunde (id, org, rechnungsname, anschrift, mail, kontakt_ref, version)"
+                         " values (%s, %s, %s, %s, %s, %s, %s)",
+                         (uuid.UUID(hex=k.id), org, k.rechnungsname, k.anschrift, k.mail, k.kontakt_ref, k.version))
+            self._eintragen(conn, org, jetzt, urheber, e)
+            return k
+
+    def kunde_aendern(self, org: str, kunde_id: str, rechnungsname: str, anschrift: str, mail: str,
+                      urheber: Urheber, jetzt: datetime) -> Kunde:
+        kennung = _kennung(kunde_id)
+        with self._verbindung() as conn:
+            alt = None if kennung is None else self._kunde_lesen(conn, org, kennung, "aendern")
+            k, e = geaenderter_kunde(alt, rechnungsname, anschrift, mail)
+            if e is None:
+                return k
+            conn.execute("update abrechnung.kunde set rechnungsname = %s, anschrift = %s, mail = %s, version = %s"
+                         " where org = %s and id = %s",
+                         (k.rechnungsname, k.anschrift, k.mail, k.version, org, kennung))
+            self._eintragen(conn, org, jetzt, urheber, e)
+            return k
+
+    def angebot_speichern(self, org: str, angebot_id: str | None, version: int | None, kunde_id: str,
+                          zeilen: Sequence[ZeilenEingabe], gueltig_tage: int, urheber: Urheber,
+                          jetzt: datetime) -> Angebot:
+        """Legt mit `angebot_id=None` und `version=None` einen Entwurf an; sonst aendert es den
+        Entwurf in der `version`, die der Aufrufer gesehen hat."""
+        kennung = None if angebot_id is None else _kennung(angebot_id)
+        kunde = _kennung(kunde_id)
+        with self._verbindung() as conn:
+            alt = None if kennung is None else self._angebot_lesen(conn, org, kennung, sperren=True)
+            bekannt = kunde is not None and self._kunde_lesen(conn, org, kunde) is not None
+            a, e = gespeicherter_entwurf(angebot_id, alt, version, bekannt, kunde_id, zeilen, gueltig_tage, urheber,
+                                         jetzt, self._fassungen(conn, org))
+            if e is None:
+                return a
+            neu = uuid.UUID(hex=a.id)
+            if alt is None:
+                conn.execute("insert into abrechnung.angebot (id, org, kunde_id, stand, gueltig_tage, angelegt_am,"
+                             " angelegt_von_name, angelegt_von_art, version, von_mensch_bearbeitet)"
+                             " values (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+                             (neu, org, kunde, a.stand, a.gueltig_tage, a.angelegt_am, urheber.name, urheber.art,
+                              a.version, a.von_mensch_bearbeitet))
+                self._zeilen_schreiben(conn, neu, a.zeilen)
+            else:
+                conn.execute("update abrechnung.angebot set kunde_id = %s, gueltig_tage = %s, version = %s,"
+                             " von_mensch_bearbeitet = %s where org = %s and id = %s",
+                             (kunde, a.gueltig_tage, a.version, a.von_mensch_bearbeitet, org, neu))
+                if a.zeilen != alt.zeilen:
+                    conn.execute("delete from abrechnung.angebot_zeile where angebot_id = %s", (neu,))
+                    self._zeilen_schreiben(conn, neu, a.zeilen)
+            self._eintragen(conn, org, jetzt, urheber, e)
+            return a
+
+    def angebot_senden(self, org: str, angebot_id: str, version: int, kunde_version: int, urheber: Urheber,
+                       jetzt: datetime) -> Angebot:
+        """Schreibt den Entwurf in der `version` fest, die der Aufrufer gesehen hat, an den Kunden in
+        der `kunde_version`, die er gesehen hat. Ein schon gesendetes Angebot kommt unveraendert
+        zurueck, gleich welche Versionen. Die Nummer zaehlt `zaehler` in derselben Transaktion; die
+        Zeile des Zaehlers bleibt bis zum Ende gesperrt, darum senden zwei nacheinander."""
+        kennung = _kennung(angebot_id)
+        gezaehlt: list[tuple[int, int]] = []
+        with self._verbindung() as conn:
+
+            def kunde_von(kunde_id: str) -> Kunde | None:
+                return self._kunde_lesen(conn, org, uuid.UUID(hex=kunde_id), "teilen")
+
+            def zaehlen(jahr: int) -> int:
+                [r] = _alle(conn, "insert into abrechnung.zaehler (org, jahr, laufend) values (%s, %s, 1)"
+                                  " on conflict (org, jahr) do update set laufend = abrechnung.zaehler.laufend + 1"
+                                  " returning laufend", (org, jahr))
+                gezaehlt.append((jahr, r["laufend"]))
+                return int(r["laufend"])
+
+            a = None if kennung is None else self._angebot_lesen(conn, org, kennung, sperren=True)
+            g, e = gesendetes_angebot(a, version, kunde_version, kunde_von, self._fassungen(conn, org), zaehlen, jetzt)
+            if e is None:
+                return g
+            [(jahr, laufend)] = gezaehlt
+            conn.execute("update abrechnung.angebot set stand = %s, nummer = %s, jahr = %s, laufend = %s,"
+                         " gesendet_am = %s, gueltig_bis = %s, empfaenger_name = %s, empfaenger_anschrift = %s"
+                         " where org = %s and id = %s",
+                         (g.stand, g.nummer, jahr, laufend, g.gesendet_am, g.gueltig_bis, g.empfaenger_name,
+                          g.empfaenger_anschrift, org, kennung))
+            self._eintragen(conn, org, jetzt, urheber, e)
+            return g
+
+    def angebot_entscheiden(self, org: str, angebot_id: str, stand: Literal["angenommen", "abgelehnt"], grund: str,
+                            urheber: Urheber, jetzt: datetime) -> Angebot:
+        kennung = _kennung(angebot_id)
+        with self._verbindung() as conn:
+            a = None if kennung is None else self._angebot_lesen(conn, org, kennung, sperren=True)
+            d, e = entschiedenes_angebot(a, stand, grund, jetzt)
+            if e is None:
+                return d
+            conn.execute("update abrechnung.angebot set stand = %s, entschieden_am = %s, absage_grund = %s"
+                         " where org = %s and id = %s", (d.stand, d.entschieden_am, d.absage_grund, org, kennung))
+            self._eintragen(conn, org, jetzt, urheber, e)
+            return d
+
+    def angebot_verwerfen(self, org: str, angebot_id: str, urheber: Urheber, jetzt: datetime) -> Angebot:
+        kennung = _kennung(angebot_id)
+        with self._verbindung() as conn:
+            a = None if kennung is None else self._angebot_lesen(conn, org, kennung, sperren=True)
+            v, e = verworfenes_angebot(a)
+            if e is None:
+                return v
+            conn.execute("update abrechnung.angebot set stand = %s where org = %s and id = %s",
+                         (v.stand, org, kennung))
+            self._eintragen(conn, org, jetzt, urheber, e)
+            return v

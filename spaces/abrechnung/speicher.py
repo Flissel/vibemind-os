@@ -7,6 +7,10 @@ Geprueft wird vor jeder Aenderung: ein Aufruf, der scheitert, laesst Speicher un
 wie sie waren. Eine Fassung und ein festgeschriebenes Angebot werden nie veraendert, der
 Verlauf wird nur angehaengt, und es gibt keinen Aufruf, der etwas loescht. Welcher Tag gilt
 (geltende Fassung, Jahr der Nummer, Gueltigkeit), rechnet `geschaeftstag` in deutscher Zeit.
+
+Die Pruefungen und ihre Reihenfolge stehen in den Schritten ohne Zustand (`neue_fassung` bis
+`verworfenes_angebot`). Beide Speicher, `SpeicherImGedaechtnis` hier und `PgSpeicher` in
+pg_speicher.py, laden den Stand, rufen den Schritt und halten fest, was er zurueckgibt.
 """
 from __future__ import annotations
 
@@ -15,7 +19,7 @@ import threading
 import uuid
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
-from typing import Literal, Protocol, Sequence, get_args
+from typing import Callable, Literal, Protocol, Sequence, get_args
 
 from spaces.abrechnung.geld import euro, summe
 from spaces.abrechnung.modell import (
@@ -48,6 +52,11 @@ WIEDERHOLT_MAX = 40             # so viele Zeichen einer Eingabe wiederholt ein 
 VERLAUF_MAX = 500               # so viele Eintraege liefert `verlauf` hoechstens auf einmal
 _EINHEITEN = frozenset(get_args(Einheit))
 _ENTSCHEIDUNGEN = ("angenommen", "abgelehnt")
+FESTGESCHRIEBEN = ("gesendet", "angenommen", "abgelehnt")      # gesendet, auch schon entschieden
+ANGEBOT_FEHLT = "Angebot nicht gefunden."
+KUNDE_FEHLT = "Kunde nicht gefunden."
+FASSUNG_ZU_FRUEH = "Eine neue Fassung muss nach allen vorhandenen gelten."
+SCHLUESSEL_DOPPELT = "Jeder Schlüssel darf nur einmal vorkommen."
 _PREISLISTE_GEAENDERT = "Die Preisliste hat sich geändert. Bitte den Entwurf neu speichern."
 _ENTWURF_GEAENDERT = "Der Entwurf wurde inzwischen geändert. Bitte neu laden und prüfen."
 _ENTWURF_GESPEICHERT = "Der Entwurf wurde inzwischen geändert. Bitte neu laden."
@@ -96,6 +105,20 @@ class Speicher(Protocol):
     Angebot kommt unveraendert zurueck, gleich welche Versionen. Versionen sind ganze Zahlen (kein
     `bool`), sonst `Ungueltig`.
 
+    Reihenfolge der Fehler: `angebot_speichern` prueft, dass ein neuer Entwurf keine Version
+    mitbringt (`Ungueltig`), dann die Kennung des Angebots und danach den Kunden (je
+    `NichtGefunden`), dann ob es noch ein Entwurf ist (`Gesperrt`), ob ein Agent einen
+    Menschen-Entwurf aendern will (`Verboten`), ob die Version eine ganze Zahl ist (`Ungueltig`) und
+    ob sie passt (`Gesperrt`); erst danach den Inhalt (`Ungueltig`: keine Preisliste fuer heute,
+    Zeilen, Gueltigkeit). `angebot_senden` prueft die Kennung (`NichtGefunden`), gibt ein schon
+    gesendetes unveraendert zurueck, weist ein verworfenes ab (`Gesperrt`), prueft dann, dass
+    `version` und `kunde_version` ganze Zahlen sind (`Ungueltig`), danach die Version des Entwurfs
+    und die des Kunden (je `Gesperrt`) und zuletzt die Preise gegen die geltende Fassung
+    (`Ungueltig`). Erst wenn alles passt, zaehlt die Nummer hoch.
+
+    Texte mit einem NUL-Zeichen oder einem halben Ersatzzeichen (Surrogat) sind `Ungueltig`:
+    Postgres kann sie nicht halten, und beide Speicher sollen dasselbe annehmen.
+
     `angelegt_von` am Angebot ist `Urheber(name, art)` ohne Kennung, auch wenn der Anlegende eine
     traegt; die Kennung steht nur im Verlauf. `verlauf` liefert hoechstens `hoechstens` Eintraege
     (1 bis `VERLAUF_MAX`, sonst `Ungueltig`), die neuesten zuerst."""
@@ -138,10 +161,21 @@ def _text(wert: object, feld: str, minimum: int, maximum: int) -> str:
     """Getrimmter Text mit `minimum` bis `maximum` Zeichen, sonst `Ungueltig`."""
     if not isinstance(wert, str):
         raise Ungueltig(f"{feld} muss ein Text sein.")
+    if not _haltbar(wert):
+        raise Ungueltig(f"{feld} enthält ein unzulässiges Zeichen.")
     getrimmt = wert.strip()
     if not minimum <= len(getrimmt) <= maximum:
         raise Ungueltig(f"{feld}: {minimum} bis {maximum} Zeichen.")
     return getrimmt
+
+
+def _haltbar(text: str) -> bool:
+    """Ohne NUL-Zeichen und als UTF-8 schreibbar (kein halbes Ersatzzeichen): so haelt Postgres ihn."""
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return "\x00" not in text
 
 
 def _name(wert: object, feld: str = "Name") -> str:
@@ -216,6 +250,197 @@ def _liste_am(fassungen: Sequence[Fassung], tag: date) -> dict[str, Position] | 
     return None if f is None else {p.schluessel: p for p in f.positionen}
 
 
+# --- Schritte, ohne Zustand ----------------------------------------------------------------
+# Jeder schreibende Aufruf laedt den Stand, ruft seinen Schritt und haelt fest, was der Schritt
+# zurueckgibt: das neue oder unveraenderte Objekt und den Verlaufseintrag. Ohne Eintrag aendert
+# sich nichts. Neue Kennungen sind uuid4 als 32 Hex-Zeichen.
+
+@dataclass(frozen=True)
+class Eintrag:
+    """Ein Verlaufseintrag ohne Kennung, Zeit und Urheber; die setzt der Speicher."""
+
+    art: str
+    bezug: str
+    alt: str
+    neu: str
+
+
+def verlauf_grenze(hoechstens: object) -> int:
+    """Wie viele Eintraege `verlauf` liefert: 1 bis VERLAUF_MAX, sonst `Ungueltig`."""
+    zahl = _ganze_zahl(hoechstens, "hoechstens")
+    if not 1 <= zahl <= VERLAUF_MAX:
+        raise Ungueltig(f"Verlauf: 1 bis {VERLAUF_MAX} Einträge.")
+    return zahl
+
+
+def neue_fassung(vorhandene: Sequence[Fassung], gueltig_ab: date, positionen: Sequence[Position],
+                 jetzt: datetime) -> tuple[Fassung, Eintrag]:
+    if type(gueltig_ab) is not date:        # ein datetime ist auch ein date, gilt hier aber nicht
+        raise Ungueltig("gueltig_ab muss ein Datum sein.")
+    if gueltig_ab > geschaeftstag(jetzt) + timedelta(days=VORLAUF_TAGE_MAX):
+        raise Ungueltig("Gültig ab: höchstens ein Jahr im Voraus.")
+    if any(f.gueltig_ab >= gueltig_ab for f in vorhandene):
+        raise Ungueltig(FASSUNG_ZU_FRUEH)
+    geprueft = tuple(_position(p) for p in _anzahl(positionen, "Positionen", MAX_POSITIONEN))
+    schluessel = [p.schluessel for p in geprueft]
+    if len(set(schluessel)) != len(schluessel):
+        raise Ungueltig(SCHLUESSEL_DOPPELT)
+    f = Fassung(uuid.uuid4().hex, gueltig_ab, geprueft, jetzt)
+    return f, Eintrag("fassung_angelegt", f.id, "", gueltig_ab.isoformat())
+
+
+def neues_paket(fassungen: Sequence[Fassung], name: str, zeilen: Sequence[PaketZeile],
+                jetzt: datetime) -> tuple[Paket, Eintrag]:
+    name = _name(name)
+    liste = _liste_am(fassungen, geschaeftstag(jetzt))
+    if liste is None:
+        raise Ungueltig("Heute gilt keine Preisliste.")
+    geprueft: list[PaketZeile] = []
+    for z in _anzahl(zeilen, "Zeilen", MAX_ZEILEN):
+        if not isinstance(z, PaketZeile) or z.schluessel not in liste:
+            raise Ungueltig("Jede Zeile braucht eine Position der geltenden Preisliste.")
+        if not menge_gueltig(z.menge_hundertstel):
+            raise Ungueltig(f"Menge ungültig bei {z.schluessel}.")
+        geprueft.append(z)
+    p = Paket(uuid.uuid4().hex, name, tuple(geprueft))
+    return p, Eintrag("paket_angelegt", p.id, "", name)
+
+
+def neuer_kunde(rechnungsname: str, anschrift: str, mail: str, kontakt_ref: str) -> tuple[Kunde, Eintrag]:
+    k = Kunde(
+        id=uuid.uuid4().hex,
+        rechnungsname=_name(rechnungsname, "Rechnungsname"),
+        anschrift=_text(anschrift, "Anschrift", 0, TEXT_MAX),
+        mail=_mail(mail),
+        kontakt_ref=_text(kontakt_ref, "Kontakt", 0, KONTAKT_REF_MAX),
+    )
+    return k, Eintrag("kunde_angelegt", k.id, "", k.rechnungsname)
+
+
+def geaenderter_kunde(alt: Kunde | None, rechnungsname: str, anschrift: str,
+                      mail: str) -> tuple[Kunde, Eintrag | None]:
+    """`alt` ist der Kunde zur Kennung, None wenn es ihn nicht gibt."""
+    if alt is None:
+        raise NichtGefunden(KUNDE_FEHLT)
+    neu = dataclasses.replace(
+        alt,
+        rechnungsname=_name(rechnungsname, "Rechnungsname"),
+        anschrift=_text(anschrift, "Anschrift", 0, TEXT_MAX),
+        mail=_mail(mail),
+    )
+    if neu == alt:
+        return alt, None
+    neu = dataclasses.replace(neu, version=alt.version + 1)
+    return neu, Eintrag("kunde_geaendert", alt.id, alt.rechnungsname, neu.rechnungsname)
+
+
+def gespeicherter_entwurf(angebot_id: str | None, alt: Angebot | None, version: int | None, kunde_bekannt: bool,
+                          kunde_id: str, zeilen: Sequence[ZeilenEingabe], gueltig_tage: int, urheber: Urheber,
+                          jetzt: datetime, fassungen: Sequence[Fassung]) -> tuple[Angebot, Eintrag | None]:
+    """`alt` ist das Angebot zu `angebot_id`, None wenn es keins gibt; `kunde_bekannt` sagt, ob es
+    den Kunden in dieser Organisation gibt."""
+    if angebot_id is None and version is not None:
+        raise Ungueltig("Ein neuer Entwurf hat noch keine Version.")
+    if angebot_id is not None and alt is None:
+        raise NichtGefunden(ANGEBOT_FEHLT)
+    if not kunde_bekannt:
+        raise NichtGefunden(KUNDE_FEHLT)
+    if alt is not None and alt.stand != "entwurf":
+        raise Gesperrt("Nur ein Entwurf lässt sich ändern.")
+    if alt is not None and alt.von_mensch_bearbeitet and urheber.art != "mensch":
+        raise Verboten(MENSCHEN_ENTWURF)
+    if alt is not None and _ganze_zahl(version, "Version") != alt.version:
+        raise Gesperrt(_ENTWURF_GESPEICHERT)
+    liste = _liste_am(fassungen, geschaeftstag(jetzt))
+    if liste is None:
+        raise Ungueltig("Heute gilt keine Preisliste.")
+    neue_zeilen = tuple(_zeile(e, liste) for e in _anzahl(zeilen, "Zeilen", MAX_ZEILEN))
+    if (not isinstance(gueltig_tage, int) or isinstance(gueltig_tage, bool)
+            or not GUELTIG_TAGE_MIN <= gueltig_tage <= GUELTIG_TAGE_MAX):
+        raise Ungueltig(f"Gültigkeit: {GUELTIG_TAGE_MIN} bis {GUELTIG_TAGE_MAX} Tage.")
+    mensch = urheber.art == "mensch"
+    if alt is None:
+        a = Angebot(uuid.uuid4().hex, kunde_id, "entwurf", neue_zeilen, gueltig_tage, jetzt,
+                    von_mensch_bearbeitet=mensch, angelegt_von=Urheber(urheber.name, urheber.art))
+        return a, Eintrag("angebot_angelegt", a.id, "", euro(summe(a.zeilen)))
+    inhalt = dataclasses.replace(alt, kunde_id=kunde_id, zeilen=neue_zeilen, gueltig_tage=gueltig_tage)
+    if inhalt == alt:
+        # Nichts geaendert: keine neue Version. Uebernimmt ein Mensch damit zum ersten Mal einen
+        # Entwurf, den bisher nur der Agent gespeichert hat, merkt sich der Entwurf das, und es
+        # steht als einziger Eintrag im Verlauf.
+        if mensch and not alt.von_mensch_bearbeitet:
+            return (dataclasses.replace(alt, von_mensch_bearbeitet=True),
+                    Eintrag("angebot_uebernommen", alt.id, "", euro(summe(alt.zeilen))))
+        return alt, None
+    a = dataclasses.replace(inhalt, version=alt.version + 1, von_mensch_bearbeitet=alt.von_mensch_bearbeitet or mensch)
+    return a, Eintrag("angebot_geaendert", a.id, euro(summe(alt.zeilen)), euro(summe(a.zeilen)))
+
+
+def gesendetes_angebot(a: Angebot | None, version: int, kunde_version: int,
+                       kunde_von: Callable[[str], Kunde | None], fassungen: Sequence[Fassung],
+                       zaehlen: Callable[[int], int], jetzt: datetime) -> tuple[Angebot, Eintrag | None]:
+    """Schreibt den Entwurf fest. `kunde_von(kunde_id)` liest den Kunden erst, wenn er gebraucht
+    wird; `zaehlen(jahr)` zaehlt die Nummer des Jahres hoch und gibt sie, erst wenn alles passt."""
+    if a is None:
+        raise NichtGefunden(ANGEBOT_FEHLT)
+    if a.stand in FESTGESCHRIEBEN:
+        return a, None
+    if a.stand != "entwurf":
+        raise Gesperrt("Ein verworfenes Angebot lässt sich nicht senden.")
+    _ganze_zahl(version, "Version")
+    _ganze_zahl(kunde_version, "Kundenversion")
+    if version != a.version:
+        raise Gesperrt(_ENTWURF_GEAENDERT)
+    kunde = kunde_von(a.kunde_id)
+    if kunde is None:
+        raise NichtGefunden(KUNDE_FEHLT)
+    if kunde_version != kunde.version:
+        raise Gesperrt(_KUNDE_GEAENDERT)
+    tag = geschaeftstag(jetzt)
+    liste = _liste_am(fassungen, tag) or {}
+    for z in a.zeilen:
+        pos = liste.get(z.schluessel)
+        if pos is None or pos.preis_cent != z.listenpreis_cent:
+            raise Ungueltig(_PREISLISTE_GEAENDERT)
+    g = dataclasses.replace(
+        a,
+        stand="gesendet",
+        nummer=nummer(tag.year, zaehlen(tag.year)),
+        gesendet_am=jetzt,
+        gueltig_bis=tag + timedelta(days=a.gueltig_tage),
+        empfaenger_name=kunde.rechnungsname,
+        empfaenger_anschrift=kunde.anschrift,
+    )
+    return g, Eintrag("angebot_gesendet", g.id, "entwurf", g.nummer or "")
+
+
+def entschiedenes_angebot(a: Angebot | None, stand: Literal["angenommen", "abgelehnt"], grund: str,
+                          jetzt: datetime) -> tuple[Angebot, Eintrag | None]:
+    if a is None:
+        raise NichtGefunden(ANGEBOT_FEHLT)
+    if stand in _ENTSCHEIDUNGEN and a.stand == stand:
+        return a, None
+    if a.stand != "gesendet":
+        raise Gesperrt("Entscheiden lässt sich nur ein gesendetes Angebot.")
+    if stand not in _ENTSCHEIDUNGEN:
+        raise Ungueltig("Entscheidung ist angenommen oder abgelehnt.")
+    absage = _text(grund, "Grund", 1, TEXT_MAX) if stand == "abgelehnt" else ""
+    e = dataclasses.replace(a, stand=stand, entschieden_am=jetzt, absage_grund=absage)
+    neu = f"abgelehnt: {absage}" if stand == "abgelehnt" else "angenommen"
+    return e, Eintrag("angebot_entschieden", e.id, "gesendet", neu)
+
+
+def verworfenes_angebot(a: Angebot | None) -> tuple[Angebot, Eintrag | None]:
+    if a is None:
+        raise NichtGefunden(ANGEBOT_FEHLT)
+    if a.stand == "verworfen":
+        return a, None
+    if a.stand != "entwurf":
+        raise Gesperrt("Verwerfen lässt sich nur ein Entwurf.")
+    v = dataclasses.replace(a, stand="verworfen")
+    return v, Eintrag("angebot_verworfen", v.id, "entwurf", "verworfen")
+
+
 # --- Ablage --------------------------------------------------------------------------------
 
 @dataclass
@@ -270,11 +495,10 @@ class SpeicherImGedaechtnis:
 
     def verlauf(self, org: str, hoechstens: int) -> list[VerlaufsEintrag]:
         """Zuletzt angehaengt zuerst, unabhaengig von der Zeit; hoechstens `hoechstens` Eintraege."""
-        if not 1 <= _ganze_zahl(hoechstens, "hoechstens") <= VERLAUF_MAX:
-            raise Ungueltig(f"Verlauf: 1 bis {VERLAUF_MAX} Einträge.")
+        anzahl = verlauf_grenze(hoechstens)
         with self._schloss:
             eintraege = self._lesen(org).eintraege
-            return list(reversed(eintraege[-hoechstens:]))
+            return list(reversed(eintraege[-anzahl:]))
 
     # -- schreiben --
 
@@ -282,89 +506,45 @@ class SpeicherImGedaechtnis:
         return self._orgs.setdefault(org, _Daten())
 
     @staticmethod
-    def _eintragen(d: _Daten, jetzt: datetime, urheber: Urheber, art: str, bezug: str, alt: str, neu: str) -> None:
-        d.eintraege.append(VerlaufsEintrag(uuid.uuid4().hex, jetzt, urheber, art, bezug, alt, neu))
-
-    @staticmethod
-    def _angebot_von(d: _Daten, angebot_id: str) -> Angebot:
-        a = d.angebote.get(angebot_id)
-        if a is None:
-            raise NichtGefunden("Angebot nicht gefunden.")
-        return a
+    def _eintragen(d: _Daten, jetzt: datetime, urheber: Urheber, e: Eintrag) -> None:
+        d.eintraege.append(VerlaufsEintrag(uuid.uuid4().hex, jetzt, urheber, e.art, e.bezug, e.alt, e.neu))
 
     def fassung_anlegen(self, org: str, gueltig_ab: date, positionen: Sequence[Position], urheber: Urheber,
                         jetzt: datetime) -> Fassung:
         with self._schloss:
             d = self._daten(org)
-            if type(gueltig_ab) is not date:        # ein datetime ist auch ein date, gilt hier aber nicht
-                raise Ungueltig("gueltig_ab muss ein Datum sein.")
-            if gueltig_ab > geschaeftstag(jetzt) + timedelta(days=VORLAUF_TAGE_MAX):
-                raise Ungueltig("Gültig ab: höchstens ein Jahr im Voraus.")
-            if any(f.gueltig_ab >= gueltig_ab for f in d.fassungen):
-                raise Ungueltig("Eine neue Fassung muss nach allen vorhandenen gelten.")
-            geprueft = tuple(_position(p) for p in _anzahl(positionen, "Positionen", MAX_POSITIONEN))
-            schluessel = [p.schluessel for p in geprueft]
-            if len(set(schluessel)) != len(schluessel):
-                raise Ungueltig("Jeder Schlüssel darf nur einmal vorkommen.")
-            f = Fassung(uuid.uuid4().hex, gueltig_ab, geprueft, jetzt)
+            f, e = neue_fassung(d.fassungen, gueltig_ab, positionen, jetzt)
             d.fassungen.append(f)
-            self._eintragen(d, jetzt, urheber, "fassung_angelegt", f.id, "", gueltig_ab.isoformat())
+            self._eintragen(d, jetzt, urheber, e)
             return f
 
     def paket_anlegen(self, org: str, name: str, zeilen: Sequence[PaketZeile], urheber: Urheber,
                       jetzt: datetime) -> Paket:
         with self._schloss:
             d = self._daten(org)
-            name = _name(name)
-            liste = _liste_am(d.fassungen, geschaeftstag(jetzt))
-            if liste is None:
-                raise Ungueltig("Heute gilt keine Preisliste.")
-            geprueft: list[PaketZeile] = []
-            for z in _anzahl(zeilen, "Zeilen", MAX_ZEILEN):
-                if not isinstance(z, PaketZeile) or z.schluessel not in liste:
-                    raise Ungueltig("Jede Zeile braucht eine Position der geltenden Preisliste.")
-                if not menge_gueltig(z.menge_hundertstel):
-                    raise Ungueltig(f"Menge ungültig bei {z.schluessel}.")
-                geprueft.append(z)
-            p = Paket(uuid.uuid4().hex, name, tuple(geprueft))
+            p, e = neues_paket(d.fassungen, name, zeilen, jetzt)
             d.pakete.append(p)
-            self._eintragen(d, jetzt, urheber, "paket_angelegt", p.id, "", name)
+            self._eintragen(d, jetzt, urheber, e)
             return p
 
     def kunde_anlegen(self, org: str, rechnungsname: str, anschrift: str, mail: str, kontakt_ref: str,
                       urheber: Urheber, jetzt: datetime) -> Kunde:
         with self._schloss:
             d = self._daten(org)
-            k = Kunde(
-                id=uuid.uuid4().hex,
-                rechnungsname=_name(rechnungsname, "Rechnungsname"),
-                anschrift=_text(anschrift, "Anschrift", 0, TEXT_MAX),
-                mail=_mail(mail),
-                kontakt_ref=_text(kontakt_ref, "Kontakt", 0, KONTAKT_REF_MAX),
-            )
+            k, e = neuer_kunde(rechnungsname, anschrift, mail, kontakt_ref)
             d.kunden[k.id] = k
-            self._eintragen(d, jetzt, urheber, "kunde_angelegt", k.id, "", k.rechnungsname)
+            self._eintragen(d, jetzt, urheber, e)
             return k
 
     def kunde_aendern(self, org: str, kunde_id: str, rechnungsname: str, anschrift: str, mail: str,
                       urheber: Urheber, jetzt: datetime) -> Kunde:
         with self._schloss:
             d = self._daten(org)
-            alt = d.kunden.get(kunde_id)
-            if alt is None:
-                raise NichtGefunden("Kunde nicht gefunden.")
-            neu = dataclasses.replace(
-                alt,
-                rechnungsname=_name(rechnungsname, "Rechnungsname"),
-                anschrift=_text(anschrift, "Anschrift", 0, TEXT_MAX),
-                mail=_mail(mail),
-            )
-            if neu == alt:
-                return alt
-            neu = dataclasses.replace(neu, version=alt.version + 1)
-            d.kunden[kunde_id] = neu
-            self._eintragen(d, jetzt, urheber, "kunde_geaendert", kunde_id, alt.rechnungsname, neu.rechnungsname)
-            return neu
+            k, e = geaenderter_kunde(d.kunden.get(kunde_id), rechnungsname, anschrift, mail)
+            if e is not None:
+                d.kunden[k.id] = k
+                self._eintragen(d, jetzt, urheber, e)
+            return k
 
     def angebot_speichern(self, org: str, angebot_id: str | None, version: int | None, kunde_id: str,
                           zeilen: Sequence[ZeilenEingabe], gueltig_tage: int, urheber: Urheber,
@@ -373,45 +553,12 @@ class SpeicherImGedaechtnis:
         Entwurf in der `version`, die der Aufrufer gesehen hat."""
         with self._schloss:
             d = self._daten(org)
-            if angebot_id is None and version is not None:
-                raise Ungueltig("Ein neuer Entwurf hat noch keine Version.")
-            alt = None if angebot_id is None else self._angebot_von(d, angebot_id)
-            if kunde_id not in d.kunden:
-                raise NichtGefunden("Kunde nicht gefunden.")
-            if alt is not None and alt.stand != "entwurf":
-                raise Gesperrt("Nur ein Entwurf lässt sich ändern.")
-            if alt is not None and alt.von_mensch_bearbeitet and urheber.art != "mensch":
-                raise Verboten(MENSCHEN_ENTWURF)
-            if alt is not None and _ganze_zahl(version, "Version") != alt.version:
-                raise Gesperrt(_ENTWURF_GESPEICHERT)
-            liste = _liste_am(d.fassungen, geschaeftstag(jetzt))
-            if liste is None:
-                raise Ungueltig("Heute gilt keine Preisliste.")
-            neue_zeilen = tuple(_zeile(e, liste) for e in _anzahl(zeilen, "Zeilen", MAX_ZEILEN))
-            if (not isinstance(gueltig_tage, int) or isinstance(gueltig_tage, bool)
-                    or not GUELTIG_TAGE_MIN <= gueltig_tage <= GUELTIG_TAGE_MAX):
-                raise Ungueltig(f"Gültigkeit: {GUELTIG_TAGE_MIN} bis {GUELTIG_TAGE_MAX} Tage.")
-            mensch = urheber.art == "mensch"
-            if alt is None:
-                a = Angebot(uuid.uuid4().hex, kunde_id, "entwurf", neue_zeilen, gueltig_tage, jetzt,
-                            von_mensch_bearbeitet=mensch, angelegt_von=Urheber(urheber.name, urheber.art))
+            alt = None if angebot_id is None else d.angebote.get(angebot_id)
+            a, e = gespeicherter_entwurf(angebot_id, alt, version, kunde_id in d.kunden, kunde_id, zeilen,
+                                         gueltig_tage, urheber, jetzt, d.fassungen)
+            if e is not None:
                 d.angebote[a.id] = a
-                self._eintragen(d, jetzt, urheber, "angebot_angelegt", a.id, "", euro(summe(a.zeilen)))
-                return a
-            gemerkt = alt.von_mensch_bearbeitet or mensch
-            inhalt = dataclasses.replace(alt, kunde_id=kunde_id, zeilen=neue_zeilen, gueltig_tage=gueltig_tage)
-            if inhalt == alt:
-                # Nichts geaendert: keine neue Version. Dass ein Mensch gespeichert hat, merkt sich
-                # der Entwurf trotzdem; uebernimmt er damit zum ersten Mal einen Entwurf, den bisher
-                # nur der Agent gespeichert hat, steht das als einziger Eintrag im Verlauf.
-                d.angebote[alt.id] = dataclasses.replace(alt, von_mensch_bearbeitet=gemerkt)
-                if mensch and not alt.von_mensch_bearbeitet:
-                    self._eintragen(d, jetzt, urheber, "angebot_uebernommen", alt.id, "", euro(summe(alt.zeilen)))
-                return d.angebote[alt.id]
-            a = dataclasses.replace(inhalt, version=alt.version + 1, von_mensch_bearbeitet=gemerkt)
-            d.angebote[a.id] = a
-            self._eintragen(d, jetzt, urheber, "angebot_geaendert", a.id,
-                            euro(summe(alt.zeilen)), euro(summe(a.zeilen)))
+                self._eintragen(d, jetzt, urheber, e)
             return a
 
     def angebot_senden(self, org: str, angebot_id: str, version: int, kunde_version: int, urheber: Urheber,
@@ -421,66 +568,33 @@ class SpeicherImGedaechtnis:
         zurueck, gleich welche Versionen."""
         with self._schloss:
             d = self._daten(org)
-            a = self._angebot_von(d, angebot_id)
-            if a.stand in ("gesendet", "angenommen", "abgelehnt"):
-                return a
-            if a.stand != "entwurf":
-                raise Gesperrt("Ein verworfenes Angebot lässt sich nicht senden.")
-            _ganze_zahl(version, "Version")
-            _ganze_zahl(kunde_version, "Kundenversion")
-            if version != a.version:
-                raise Gesperrt(_ENTWURF_GEAENDERT)
-            kunde = d.kunden[a.kunde_id]
-            if kunde_version != kunde.version:
-                raise Gesperrt(_KUNDE_GEAENDERT)
-            tag = geschaeftstag(jetzt)
-            liste = _liste_am(d.fassungen, tag) or {}
-            for z in a.zeilen:
-                pos = liste.get(z.schluessel)
-                if pos is None or pos.preis_cent != z.listenpreis_cent:
-                    raise Ungueltig(_PREISLISTE_GEAENDERT)
-            laufend = d.zaehler.get(tag.year, 0) + 1
-            g = dataclasses.replace(
-                a,
-                stand="gesendet",
-                nummer=nummer(tag.year, laufend),
-                gesendet_am=jetzt,
-                gueltig_bis=tag + timedelta(days=a.gueltig_tage),
-                empfaenger_name=kunde.rechnungsname,
-                empfaenger_anschrift=kunde.anschrift,
-            )
-            d.zaehler[tag.year] = laufend
-            d.angebote[g.id] = g
-            self._eintragen(d, jetzt, urheber, "angebot_gesendet", g.id, "entwurf", g.nummer or "")
+
+            def zaehlen(jahr: int) -> int:
+                d.zaehler[jahr] = d.zaehler.get(jahr, 0) + 1
+                return d.zaehler[jahr]
+
+            g, e = gesendetes_angebot(d.angebote.get(angebot_id), version, kunde_version, d.kunden.get,
+                                      d.fassungen, zaehlen, jetzt)
+            if e is not None:
+                d.angebote[g.id] = g
+                self._eintragen(d, jetzt, urheber, e)
             return g
 
     def angebot_entscheiden(self, org: str, angebot_id: str, stand: Literal["angenommen", "abgelehnt"], grund: str,
                             urheber: Urheber, jetzt: datetime) -> Angebot:
         with self._schloss:
             d = self._daten(org)
-            a = self._angebot_von(d, angebot_id)
-            if stand in _ENTSCHEIDUNGEN and a.stand == stand:
-                return a
-            if a.stand != "gesendet":
-                raise Gesperrt("Entscheiden lässt sich nur ein gesendetes Angebot.")
-            if stand not in _ENTSCHEIDUNGEN:
-                raise Ungueltig("Entscheidung ist angenommen oder abgelehnt.")
-            absage = _text(grund, "Grund", 1, TEXT_MAX) if stand == "abgelehnt" else ""
-            e = dataclasses.replace(a, stand=stand, entschieden_am=jetzt, absage_grund=absage)
-            d.angebote[e.id] = e
-            neu = f"abgelehnt: {absage}" if stand == "abgelehnt" else "angenommen"
-            self._eintragen(d, jetzt, urheber, "angebot_entschieden", e.id, "gesendet", neu)
-            return e
+            a, e = entschiedenes_angebot(d.angebote.get(angebot_id), stand, grund, jetzt)
+            if e is not None:
+                d.angebote[a.id] = a
+                self._eintragen(d, jetzt, urheber, e)
+            return a
 
     def angebot_verwerfen(self, org: str, angebot_id: str, urheber: Urheber, jetzt: datetime) -> Angebot:
         with self._schloss:
             d = self._daten(org)
-            a = self._angebot_von(d, angebot_id)
-            if a.stand == "verworfen":
-                return a
-            if a.stand != "entwurf":
-                raise Gesperrt("Verwerfen lässt sich nur ein Entwurf.")
-            v = dataclasses.replace(a, stand="verworfen")
-            d.angebote[v.id] = v
-            self._eintragen(d, jetzt, urheber, "angebot_verworfen", v.id, "entwurf", "verworfen")
-            return v
+            a, e = verworfenes_angebot(d.angebote.get(angebot_id))
+            if e is not None:
+                d.angebote[a.id] = a
+                self._eintragen(d, jetzt, urheber, e)
+            return a

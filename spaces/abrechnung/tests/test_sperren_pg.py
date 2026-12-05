@@ -8,6 +8,7 @@ keine Datenbank.
 """
 from __future__ import annotations
 
+import secrets
 from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
@@ -229,6 +230,37 @@ def test_entwurf_laesst_sich_aendern_und_zeilen_ersetzen(s: Sitzung):
                      " WHERE id = %s", (aid,)) == f"({anderer},{GUELTIG_TAGE_MAX},2,t)"
 
 
+def test_entwurf_verliert_das_merkmal_des_menschen_nicht(s: Sitzung):
+    aid = entwurf(s.c, kunde(s.c))
+    s.c.execute("UPDATE abrechnung.angebot SET von_mensch_bearbeitet = true WHERE id = %s", (aid,))
+    scheitert(s.c, "UPDATE abrechnung.angebot SET von_mensch_bearbeitet = false WHERE id = %s", (aid,),
+              errors.RaiseException)
+    scheitert(s.c, "UPDATE abrechnung.angebot SET von_mensch_bearbeitet = false, version = version + 1"
+                   " WHERE id = %s", (aid,), errors.RaiseException)
+    assert eins(s.c, "SELECT (von_mensch_bearbeitet, version)::text FROM abrechnung.angebot WHERE id = %s",
+                (aid,)) == "(t,1)"
+
+
+def test_version_des_entwurfs_sinkt_nicht(s: Sitzung):
+    aid = entwurf(s.c, kunde(s.c))
+    s.c.execute("UPDATE abrechnung.angebot SET version = 3 WHERE id = %s", (aid,))
+    for version in (2, 1):
+        scheitert(s.c, "UPDATE abrechnung.angebot SET version = %s WHERE id = %s", (version, aid),
+                  errors.RaiseException)
+    s.c.execute("UPDATE abrechnung.angebot SET gueltig_tage = 14 WHERE id = %s", (aid,))   # gleich bleiben geht
+    assert eins(s.c, "SELECT version FROM abrechnung.angebot WHERE id = %s", (aid,)) == 3
+
+
+def test_uebernahme_gelingt(s: Sitzung):
+    """Ein Mensch uebernimmt einen Agenten-Entwurf unveraendert: nur das Merkmal aendert sich."""
+    aid = entwurf(s.c, kunde(s.c))
+    folge = eins(s.c, "SELECT folge FROM abrechnung.angebot WHERE id = %s", (aid,))
+    s.c.execute("UPDATE abrechnung.angebot SET von_mensch_bearbeitet = true WHERE id = %s", (aid,))
+    assert eins(s.c, "SELECT (von_mensch_bearbeitet, version, folge)::text FROM abrechnung.angebot WHERE id = %s",
+                (aid,)) == f"(t,1,{folge})"
+    assert zeilen(s.c, aid) == [(1, 150, 12000), (2, 100, 10000)]
+
+
 @pytest.mark.parametrize("ende", ["verworfen", "angenommen", "abgelehnt"])
 def test_abgeschlossenes_angebot_unveraenderlich(s: Sitzung, ende: str):
     k, anderer = kunde(s.c), kunde(s.c, name="Zweite GmbH")
@@ -423,33 +455,53 @@ def test_supabase_rollen_bekommen_nichts(vorlage: pg.Vorlage):  # noqa: F811
     """Gibt es `anon` und `authenticated` und oeffnen Vorgaben der Datenbank neue Tabellen fuer sie,
     nimmt das Schema ihnen alles wieder. Die beiden Rollen entstehen nur fuer diesen Test."""
     name = pg.neuer_name("test")
-    supabase = ("anon", "authenticated")
-    angelegt: list[str] = []
+    with pg.rollen_auf_zeit(vorlage.verwalter_dsn, pg.SUPABASE_ROLLEN):
+        try:
+            pg.anlegen(vorlage.verwalter_dsn, name)
+            with pg.verbinden(pg.dsn_fuer(vorlage.verwalter_dsn, dbname=name)) as c:
+                for art in ("TABLES", "SEQUENCES", "FUNCTIONS"):
+                    c.execute(sql.SQL("ALTER DEFAULT PRIVILEGES GRANT ALL ON {} TO anon, authenticated, PUBLIC")
+                              .format(sql.SQL(art)))
+                c.execute(pg.SCHEMA_SQL.read_bytes())
+                for rolle in (*pg.SUPABASE_ROLLEN, "public"):
+                    assert not eins(c, "SELECT has_schema_privilege(%s, 'abrechnung', 'USAGE')", (rolle,)), rolle
+                    for tabelle in TABELLEN:
+                        assert not eins(c, "SELECT has_table_privilege(%s, %s, 'SELECT, INSERT, UPDATE, DELETE')",
+                                        (rolle, f"abrechnung.{tabelle}")), (rolle, tabelle)
+                    assert not eins(c, "SELECT bool_or(has_function_privilege(%s, p.oid, 'EXECUTE')) FROM pg_proc p"
+                                       " JOIN pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname = 'abrechnung'",
+                                    (rolle,)), rolle
+        finally:
+            pg.loeschen(vorlage.verwalter_dsn, name)
+
+
+def _rolle_da(dsn: str, rolle: str) -> bool:
+    with pg.verbinden(dsn) as c:
+        return bool(eins(c, "SELECT count(*) FROM pg_roles WHERE rolname = %s", (rolle,)))
+
+
+def test_rollen_auf_zeit_gehen_auch_nach_einem_fehler(vorlage: pg.Vorlage):  # noqa: F811
+    """Selbst angelegte Rollen gehen auch dann, wenn der Block scheitert; eine Rolle, die es schon
+    gab, bleibt. Eine Rolle aus einem abgebrochenen Lauf (mit Vermerk) raeumt `rollen_entfernen` ab,
+    eine fremde gleichen Namens ohne Vermerk nicht."""
+    dsn = vorlage.verwalter_dsn
+    eigen, fremd = f"abrechnung_probe_{secrets.token_hex(4)}", f"abrechnung_fremd_{secrets.token_hex(4)}"
+    with pg.verbinden(dsn) as c:
+        c.execute(sql.SQL("CREATE ROLE {} NOLOGIN").format(sql.Identifier(fremd)))
     try:
-        with pg.verbinden(vorlage.verwalter_dsn) as c:
-            for rolle in supabase:
-                if not eins(c, "SELECT count(*) FROM pg_roles WHERE rolname = %s", (rolle,)):
-                    c.execute(sql.SQL("CREATE ROLE {} NOLOGIN").format(sql.Identifier(rolle)))
-                    angelegt.append(rolle)
-        pg.anlegen(vorlage.verwalter_dsn, name)
-        with pg.verbinden(pg.dsn_fuer(vorlage.verwalter_dsn, dbname=name)) as c:
-            for art in ("TABLES", "SEQUENCES", "FUNCTIONS"):
-                c.execute(sql.SQL("ALTER DEFAULT PRIVILEGES GRANT ALL ON {} TO anon, authenticated, PUBLIC").format(
-                    sql.SQL(art)))
-            c.execute(pg.SCHEMA_SQL.read_bytes())
-            for rolle in (*supabase, "public"):
-                assert not eins(c, "SELECT has_schema_privilege(%s, 'abrechnung', 'USAGE')", (rolle,)), rolle
-                for tabelle in TABELLEN:
-                    assert not eins(c, "SELECT has_table_privilege(%s, %s, 'SELECT, INSERT, UPDATE, DELETE')",
-                                    (rolle, f"abrechnung.{tabelle}")), (rolle, tabelle)
-                assert not eins(c, "SELECT bool_or(has_function_privilege(%s, p.oid, 'EXECUTE')) FROM pg_proc p"
-                                   " JOIN pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname = 'abrechnung'",
-                                (rolle,)), rolle
+        with pytest.raises(RuntimeError, match="^Abbruch$"):
+            with pg.rollen_auf_zeit(dsn, (eigen, fremd)) as angelegt:
+                assert angelegt == [eigen] and _rolle_da(dsn, eigen)
+                raise RuntimeError("Abbruch")
+        assert (_rolle_da(dsn, eigen), _rolle_da(dsn, fremd)) == (False, True)
+
+        assert pg.rollen_anlegen(dsn, (eigen,)) == [eigen]          # wie ein Lauf, der nie aufraeumt
+        assert pg.rollen_entfernen(dsn, (eigen, fremd)) == [eigen]
+        assert (_rolle_da(dsn, eigen), _rolle_da(dsn, fremd)) == (False, True)
     finally:
-        pg.loeschen(vorlage.verwalter_dsn, name)
-        with pg.verbinden(vorlage.verwalter_dsn) as c:
-            for rolle in angelegt:
-                c.execute(sql.SQL("DROP ROLE {}").format(sql.Identifier(rolle)))
+        with pg.verbinden(dsn) as c:
+            for rolle in (eigen, fremd):
+                c.execute(sql.SQL("DROP ROLE IF EXISTS {}").format(sql.Identifier(rolle)))
 
 
 # --- nur am eigenen Rechner (ohne Datenbank) ------------------------------------------------
