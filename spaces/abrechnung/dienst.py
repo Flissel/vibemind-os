@@ -9,7 +9,7 @@ speichert immer zum Listenpreis und aendert keinen Entwurf, den ein Mensch gespe
 verweigerte Anfrage aendert nichts. Die Regeln zum Speichern stehen im Speicher; hier werden sie
 nur auf HTTP abgebildet.
 
-Die zwei Seiten und ihre Dateien sind leere Huellen ohne Daten; alles, was sie zeigen, holen sie
+Die drei Seiten und ihre Dateien sind leere Huellen ohne Daten; alles, was sie zeigen, holen sie
 ueber /v1. Mit `seiten_offen=True` (Vorgabe, so in der Vorschau) kommen sie ohne `wer`, sonst
 verlangen sie dieselbe Pruefung wie /v1. `GET /gesund` geht immer ohne Pruefung.
 
@@ -64,12 +64,14 @@ CSP_SEITE = ("default-src 'none'; style-src 'self'; script-src 'self'; connect-s
              "base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
 WEB = Path(__file__).resolve().parent / "web"
 _HTML = "text/html; charset=utf-8"
-# Genau diese fuenf Dateien; der Name aus der Anfrage wird nie zu einem Pfad zusammengesetzt.
+# Genau diese sieben Dateien; der Name aus der Anfrage wird nie zu einem Pfad zusammengesetzt.
 _DATEIEN: dict[str, tuple[Path, str]] = {
     "abrechnung.html": (WEB / "abrechnung.html", _HTML),
     "angebot.html": (WEB / "angebot.html", _HTML),
+    "pflege.html": (WEB / "pflege.html", _HTML),
     "abrechnung.js": (WEB / "abrechnung.js", "text/javascript; charset=utf-8"),
     "angebot.js": (WEB / "angebot.js", "text/javascript; charset=utf-8"),
+    "pflege.js": (WEB / "pflege.js", "text/javascript; charset=utf-8"),
     "stil.css": (WEB / "stil.css", "text/css; charset=utf-8"),
 }
 _GENAU_EINS = "zeilen_oder_paket"
@@ -651,6 +653,11 @@ def app_bauen(speicher: Speicher, wer: Callable[[Request], Angemeldet], ausstell
     async def seite_angebot(request: Request) -> FileResponse:
         """Ein Angebot, die Kennung steht als ?id= in der Adresse; ohne sie ein neues."""
         return await datei(request, "angebot.html")
+
+    @app.get("/pflege")
+    async def seite_pflege(request: Request) -> FileResponse:
+        """Kunden, Pakete und Preisliste pflegen; ein Agent sieht sie nur lesend (er darf beides nicht)."""
+        return await datei(request, "pflege.html")
 
     @app.get("/web/{name}")
     async def seite_datei(request: Request, name: str) -> FileResponse:

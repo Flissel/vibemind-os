@@ -11,7 +11,8 @@ Mal zu fuellen. Verbindung und Passwort stehen in keiner Ausgabe; der Pool wird 
 geschlossen.
 
 Wer fragt, steht im Cookie `sicht` (`mensch` oder `agent`, ohne Cookie `mensch`); umgeschaltet
-wird ueber `/sicht/mensch` und `/sicht/agent`, mit `?weiter=` zurueck auf dasselbe Angebot.
+wird ueber `/sicht/mensch` und `/sicht/agent`, mit `?weiter=` zurueck auf dasselbe Angebot
+oder die Pflegeseite.
 Diese Wege gibt es nur hier, nie im Dienst.
 Bindet nur 127.0.0.1. Die Datei steht bei den Tests und kommt damit nicht ins Abbild.
 
@@ -47,7 +48,7 @@ VERBINDEN_SEKUNDEN = 10.0       # so lange wartet der Start auf die erste Verbin
 AUSSTELLER = Aussteller("Beispiel-Betrieb", "Am Hof 2\n00000 Beispielstadt", "",
                         "Gemäß § 19 UStG wird keine Umsatzsteuer berechnet.")
 SICHTEN = {"mensch": Angemeldet(ORG, MENSCH), "agent": Angemeldet(ORG, AGENT)}
-_ZURUECK = re.compile(r"/angebot(\?id=[0-9a-f]{32})?")      # nur dorthin fuehrt der Umschalter zurueck
+_ZURUECK = re.compile(r"/angebot(\?id=[0-9a-f]{32})?|/pflege")    # nur dorthin fuehrt der Umschalter zurueck
 
 
 class Unvollstaendig(RuntimeError):
@@ -97,7 +98,7 @@ def vorschau_app(jetzt: datetime | None = None, speicher: Speicher | None = None
 
     @app.get("/sicht/{art}")
     def sicht_setzen(art: str, request: Request) -> RedirectResponse:
-        """Fuehrt nach `?weiter=` zurueck, aber nur auf die Angebotsseite; alles andere auf `/`."""
+        """Fuehrt nach `?weiter=` zurueck, aber nur auf die Angebots- oder die Pflegeseite; alles andere auf `/`."""
         if art not in SICHTEN:
             raise NichtGefunden("Diese Sicht gibt es nicht.")
         ziel = request.query_params.get("weiter", "")

@@ -218,6 +218,23 @@ def test_druck_ist_html_mit_strenger_csp():
     assert "Entwurf" in r.text
 
 
+def test_pflegeseite_ist_eine_leere_huelle_mit_derselben_csp_wie_die_anderen_seiten():
+    """`GET /pflege` wie `GET /angebot`: dieselbe Datei-Auslieferung, dieselbe CSP; Mensch und Agent
+    bekommen dieselbe Huelle, was sie duerfen, sagt erst /v1/ich. Geschlossen nur mit Anmeldung."""
+    huelle = (Path(dienst.__file__).parent / "web" / "pflege.html").read_text(encoding="utf-8")
+    for art in ("mensch", "agent"):
+        r = c(art).get("/pflege")
+        assert r.status_code == 200 and r.text == huelle
+        assert r.headers["content-type"].startswith("text/html")
+        assert r.headers["content-security-policy"] == c(art).get("/angebot").headers["content-security-policy"] \
+            == dienst.CSP_SEITE
+    assert c("mensch").get("/web/pflege.js").headers["content-type"].startswith("text/javascript")
+    zu = app_bauen(beispiel(T), _wer, AU, uhr=lambda: T, seiten_offen=False)
+    assert TestClient(zu).get("/pflege").status_code == 401
+    assert TestClient(zu, headers={"x-test-wer": "agent"}).get("/pflege").status_code == 200
+    assert c("mensch").post("/pflege", json={}).status_code == 405
+
+
 def test_fehlerbilder():                                                        # Review Focus 5 mit
     assert c("mensch").get("/v1/angebote/gibtsnicht").status_code == 404
     assert fremd().get(f"/v1/angebote/{entwurf_id()}").status_code == 404
