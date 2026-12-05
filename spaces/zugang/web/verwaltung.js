@@ -1,9 +1,13 @@
 "use strict";
-// Verwaltungsseite des Zugangsdienstes. Die Anmeldung liegt nur in einer Variable dieser Seite:
-// neu laden heisst neu anmelden. Alle Inhalte kommen ueber textContent in die Seite.
+// Verwaltungsseite des Zugangsdienstes. Zwei Eintritte:
+// - im Browser: die Anmeldung liegt nur in einer Variable dieser Seite, neu laden heisst neu anmelden;
+// - ueber die App: die App haengt ihre Anmeldung selbst an jede Anfrage dieser Seite, die Seite sieht
+//   sie nie. Dann gibt es weder Formular noch Abmelden (das wuerde die ganze App abmelden).
+// Alle Inhalte kommen ueber textContent in die Seite.
 (function () {
   const $ = (id) => document.getElementById(id);
   let anmeldung = null;          // { access_token, refresh_token, expires_at }
+  let ueberApp = false;          // true, wenn der Dienst schon ohne eigene Anmeldung antwortet
   let betreiber = false;
   let org = null;                // Kurzname der gewaehlten Organisation
   let orgBereiche = [];
@@ -42,6 +46,12 @@
     let daten = null;
     try { daten = await antwort.json(); } catch (fehler) { daten = null; }
     if (!antwort.ok) {
+      if (antwort.status === 401 && ueberApp) {
+        // Die App erneuert ihre Anmeldung selbst; die Seite meldet nur und bleibt stehen.
+        const ablauf = "Die Anmeldung der App ist abgelaufen. Die App fragt gleich neu.";
+        melden(ablauf, true);
+        throw new Error(ablauf);
+      }
       if (antwort.status === 401 && anmeldung) abgemeldet("Die Anmeldung ist abgelaufen. Bitte neu anmelden.");
       const text = daten && typeof daten.detail === "string" ? daten.detail : "Das hat nicht geklappt (" + antwort.status + ").";
       throw new Error(text);
@@ -64,30 +74,44 @@
   }
 
   // --- Anmelden und Organisation waehlen --------------------------------------------------------
+  // Baut die Auswahl #org neu: fuer den Betreiber alle Organisationen, sonst die eigenen mit admin.
+  // Die gewaehlte Organisation bleibt gewaehlt, solange es sie gibt. Gibt zurueck, ob sie wechselte.
+  async function auswahlLaden(meine) {
+    let wahl;
+    if (betreiber) {
+      wahl = (await ruf("GET", "/v1/betrieb/organisationen")).organizations;
+    } else {
+      wahl = (meine || await ruf("GET", "/v1/organisationen")).organizations.filter((o) => o.admin);
+    }
+    $("org").replaceChildren(...wahl.map((o) => el("option", { value: o.slug, textContent: o.name + " (" + o.slug + ")" })));
+    const vorher = org;
+    org = wahl.some((o) => o.slug === vorher) ? vorher : (wahl.length > 0 ? wahl[0].slug : null);
+    if (org) $("org").value = org;
+    $("teil-mitglieder").hidden = !org;
+    $("teil-schluessel").hidden = !org;
+    return org !== vorher;
+  }
+
+  // Gemeinsamer Teil beider Eintritte, ab der Antwort von /v1/organisationen.
+  async function betreten(meine, wer) {
+    betreiber = meine.betreiber;
+    await auswahlLaden(meine);
+    $("wer").textContent = wer + (betreiber ? " (Betreiber)" : "");
+    $("anmelden").hidden = true;
+    $("innen").hidden = false;
+    $("teil-betrieb").hidden = !betreiber;
+    if (!org && !betreiber) melden("Du bist in keiner Organisation Admin.", true);
+    if (org) await laden();
+    if (betreiber) await organisationenLaden();
+  }
+
   $("anmelden").addEventListener("submit", (ereignis) => {
     ereignis.preventDefault();
     versuchen(async () => {
       const mail = $("mail").value;
       anmeldung = await ruf("POST", "/v1/anmelden", { mail: mail, passwort: $("passwort").value });
       $("passwort").value = "";
-      const meine = await ruf("GET", "/v1/organisationen");
-      betreiber = meine.betreiber;
-      let wahl = meine.organizations.filter((o) => o.admin).map((o) => ({ slug: o.slug, name: o.name }));
-      if (betreiber) {
-        const alle = await ruf("GET", "/v1/betrieb/organisationen");
-        wahl = alle.organizations.map((o) => ({ slug: o.slug, name: o.name }));
-      }
-      $("wer").textContent = "Angemeldet als " + mail + (betreiber ? " (Betreiber)" : "");
-      $("anmelden").hidden = true;
-      $("innen").hidden = false;
-      $("teil-betrieb").hidden = !betreiber;
-      $("org").replaceChildren(...wahl.map((o) => el("option", { value: o.slug, textContent: o.name + " (" + o.slug + ")" })));
-      const hatOrg = wahl.length > 0;
-      $("teil-mitglieder").hidden = !hatOrg;
-      $("teil-schluessel").hidden = !hatOrg;
-      if (!hatOrg && !betreiber) melden("Du bist in keiner Organisation Admin.", true);
-      if (hatOrg) { org = wahl[0].slug; await laden(); }
-      if (betreiber) await organisationenLaden();
+      await betreten(await ruf("GET", "/v1/organisationen"), "Angemeldet als " + mail);
     });
   });
 
@@ -220,7 +244,21 @@
         { kurzname: $("org-kurzname").value, name: $("org-name").value, bereiche: alsListe($("org-bereiche").value) });
       $("org-neu").reset();
       await organisationenLaden();
-      melden("Organisation angelegt. Zum Verwalten bitte neu anmelden, dann steht sie in der Auswahl.", false);
+      if (await auswahlLaden() && org) await laden();   // erste Organisation des Betreibers: gleich zeigen
+      melden("Organisation angelegt.", false);
     });
   });
+
+  // --- Eintritt ueber die App ---------------------------------------------------------------------
+  // Einmal beim Laden ohne eigene Anmeldung fragen. Antwortet der Dienst, haengt die App ihre
+  // Anmeldung an. Im Browser kommt 401: dann still beim Formular bleiben, keine Meldung.
+  (async () => {
+    let meine;
+    try { meine = await ruf("GET", "/v1/organisationen"); } catch (fehler) { return; }
+    if (anmeldung) return;   // inzwischen ueber das Formular angemeldet
+    ueberApp = true;
+    $("anmelden").hidden = true;
+    $("abmelden").hidden = true;
+    await versuchen(() => betreten(meine, "Angemeldet über die App"));
+  })();
 })();

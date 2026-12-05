@@ -71,3 +71,15 @@ def test_jeder_weg_im_skript_ist_ein_weg_des_dienstes(w):
     skript = (WEB / "verwaltung.js").read_text(encoding="utf-8") + (WEB / "einladung.js").read_text(encoding="utf-8")
     for anfang in set(re.findall(r'"(/v1/[a-z/]+)"', skript)):
         assert any(weg.startswith(anfang.rstrip("/")) for weg in wege), anfang
+
+
+def test_verwaltung_kennt_den_eintritt_ueber_die_app():
+    skript = (WEB / "verwaltung.js").read_text(encoding="utf-8")
+    assert "Angemeldet über die App" in skript
+    assert "Die Anmeldung der App ist abgelaufen. Die App fragt gleich neu." in skript
+
+
+def test_neue_organisation_braucht_keine_neue_anmeldung():
+    skript = (WEB / "verwaltung.js").read_text(encoding="utf-8")
+    assert "bitte neu anmelden" not in skript
+    assert "Organisation angelegt." in skript
