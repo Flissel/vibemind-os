@@ -176,3 +176,56 @@ def test_stil_ist_dunkel_wie_die_app():
     stil = (WEB / "stil.css").read_text(encoding="utf-8")
     assert re.search(r"color-scheme\s*:\s*dark\s*[;}]", stil)
     assert re.search(r"background(-color)?\s*:\s*#0a0812\b", stil)
+
+
+def _knopf_handler(skript: str, text: str) -> str:
+    """Der Handler des Knopfs mit `text`, gebaut ueber knopf("text", ...), bis zu seinem DELETE."""
+    anfang = skript.index(f'knopf("{text}"')
+    handler = skript[anfang:skript.index('"DELETE"', anfang) + len('"DELETE"')]
+    assert handler.count("knopf(") == 1, text          # kein anderer Knopf dazwischen
+    return handler
+
+
+def test_entfernen_fragt_zurueck():
+    # Eine Mitglieder-Zeile darf niemanden mit einem Klick entfernen; Entfernen und Widerrufen sind
+    # abgesetzt (Gefahrenfarbe) und fragen zuerst.
+    skript = (WEB / "verwaltung.js").read_text(encoding="utf-8")
+    for text in ("Entfernen", "Widerrufen"):
+        handler = _knopf_handler(skript, text)
+        assert re.match(rf'knopf\("{text}", "gefahr"', handler), text
+        assert "confirm(" in handler and handler.index("confirm(") < handler.index('"DELETE"'), text
+
+
+def test_mitglied_zeile_klappt_auf():
+    seite = (WEB / "verwaltung.html").read_text(encoding="utf-8")
+    skript = (WEB / "verwaltung.js").read_text(encoding="utf-8")
+    assert 'setAttribute("aria-expanded"' in skript
+    # je Mitglied genau eine tr in #mitglieder, ohne Kopfzeile: die Einzelheiten stehen in derselben tr
+    assert '<tbody id="mitglieder"></tbody>' in seite
+    teil = seite[seite.index('id="teil-mitglieder"'):seite.index('id="teil-schluessel"')]
+    assert "<thead" not in teil and "<th>" not in teil
+    assert skript.count('el("tr"') == 1 and 'el("tr"' in _funktion(skript, "function klappZeile(")
+    assert "klappZeile(" in _funktion(skript, "function mitgliedZeile(")
+    assert "klappZeile(" in _funktion(skript, "function schluesselZeile(")
+    # Einladen ist ein Knopf, der ein kleines Formular oeffnet
+    assert 'id="mitglied-neu-zeigen"' in seite and re.search(r'<form id="mitglied-neu"[^>]*\shidden[\s>]', seite)
+    assert 'id="schluessel-neu-zeigen"' in seite and re.search(r'<form id="schluessel-neu"[^>]*\shidden[\s>]', seite)
+
+
+def test_wirksam_spalte_weg():
+    seite = (WEB / "verwaltung.html").read_text(encoding="utf-8")
+    assert ">Wirksam<" not in seite and "„Wirksam“" not in seite
+
+
+def test_bereich_ausserhalb_der_organisation_bleibt_erhalten():
+    # Review Focus 3: eine eigene Auswahl mit einem Bereich, den die Organisation nicht mehr hat, wird
+    # markiert und nicht still verworfen. Der Dienst nimmt so einen Bereich nicht neu an (422); darum
+    # schickt eine Zeile ihre Bereiche nur mit, wenn die Auswahl wirklich geaendert wurde.
+    skript = (WEB / "verwaltung.js").read_text(encoding="utf-8")
+    assert "nicht mehr in der Organisation" in skript
+    chips = _funktion(skript, "function bereichChips(")
+    assert "fremd" in chips
+    for zeile in ("function mitgliedZeile(", "function schluesselZeile("):
+        rumpf = _funktion(skript, zeile)
+        assert "if (auswahl.geaendert()) koerper.bereiche = auswahl.wert();" in rumpf, zeile
+        assert "bereiche: auswahl.wert()" not in rumpf, zeile

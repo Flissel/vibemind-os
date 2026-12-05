@@ -80,30 +80,37 @@
       </nav>
 
       <section id="teil-mitglieder" class="teil">
-        <p class="klein">Ohne eigene Auswahl gilt, was die Organisation hat. „Wirksam“ zeigt, was am Ende gilt.</p>
-        <div class="tabelle-rahmen">
-          <table><thead><tr><th>Mail</th><th>Admin</th><th>Gesperrt</th><th>Bereiche</th><th>Wirksam</th><th></th></tr></thead>
-            <tbody id="mitglieder"></tbody></table>
+        <div class="teil-leiste">
+          <p class="klein">Zum Bearbeiten eine Zeile anklicken.</p>
+          <button id="mitglied-neu-zeigen" class="neu-knopf" type="button">+ Mitglied einladen</button>
         </div>
-        <form id="mitglied-neu" class="reihe neu-zeile">
+        <form id="mitglied-neu" class="reihe neu-zeile" hidden>
           <label>Mail-Adresse <input id="neu-mail" type="email" required></label>
           <label class="haken"><input id="neu-admin" type="checkbox"> Admin</label>
-          <button class="haupt" type="submit">Mitglied einladen</button>
+          <button class="haupt" type="submit">Einladen</button>
+          <button id="mitglied-neu-abbrechen" class="still" type="button">Abbrechen</button>
         </form>
+        <div class="tabelle-rahmen">
+          <table class="zeilen"><tbody id="mitglieder"></tbody></table>
+        </div>
+        <p id="mitglieder-leer" class="leer klein" hidden>Noch keine Mitglieder.</p>
       </section>
 
       <section id="teil-schluessel" class="teil" hidden>
-        <p class="klein">Schlüssel lassen Programme im Namen der Organisation oder eines Mitglieds zu.</p>
-        <div class="tabelle-rahmen">
-          <table><thead><tr><th>Name</th><th>Gehört zu</th><th>Gesperrt</th><th>Bereiche</th><th>Wirksam</th><th></th></tr></thead>
-            <tbody id="schluessel"></tbody></table>
+        <div class="teil-leiste">
+          <p class="klein">Schlüssel lassen Programme im Namen der Organisation oder eines Mitglieds zu.</p>
+          <button id="schluessel-neu-zeigen" class="neu-knopf" type="button">+ Schlüssel anlegen</button>
         </div>
-        <p id="schluessel-leer" class="leer klein" hidden>Noch keine Schlüssel.</p>
-        <form id="schluessel-neu" class="reihe neu-zeile">
+        <form id="schluessel-neu" class="reihe neu-zeile" hidden>
           <label>Name <input id="schluessel-name" type="text" maxlength="200" required></label>
           <label>Gehört zu <select id="schluessel-konto"></select></label>
-          <button class="haupt" type="submit">Schlüssel anlegen</button>
+          <button class="haupt" type="submit">Anlegen</button>
+          <button id="schluessel-neu-abbrechen" class="still" type="button">Abbrechen</button>
         </form>
+        <div class="tabelle-rahmen">
+          <table class="zeilen"><tbody id="schluessel"></tbody></table>
+        </div>
+        <p id="schluessel-leer" class="leer klein" hidden>Noch keine Schlüssel.</p>
       </section>
     </section>
   </main>

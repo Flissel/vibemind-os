@@ -119,23 +119,53 @@ button.chip.an:hover { background: rgba(var(--akzent-rgb), 0.24); }
 .reiter-knopf.aktiv { border-bottom-color: var(--akzent); color: var(--text); }
 .reiter-knopf .zahl { background: rgba(255, 255, 255, 0.07); border-radius: 999px; margin-left: 4px; padding: 1px 7px; }
 .reiter-knopf.aktiv .zahl { background: rgba(var(--akzent-rgb), 0.2); color: var(--text); }
-.teil > p.klein { margin: 0 0 10px; }
-
-/* Tabellen (Mitglieder, Schluessel) */
-.tabelle-rahmen { background: var(--flaeche); border: 1px solid var(--linie); border-radius: 12px; overflow-x: auto; }
-table { border-collapse: collapse; width: 100%; }
-th, td { border-bottom: 1px solid var(--linie); padding: 10px 12px; text-align: left; vertical-align: top; }
-th { background: rgba(255, 255, 255, 0.02); color: var(--text-3); font-size: 11px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; }
-tbody tr:last-child td { border-bottom: 0; }
-tbody tr:hover { background: rgba(255, 255, 255, 0.02); }
-td.mail { font-weight: 500; }
-td.bereiche label.haken { display: inline-flex; margin: 2px 12px 2px 0; white-space: nowrap; }
-td.aktionen { white-space: nowrap; }
-td.aktionen button { font-size: 13px; padding: 4px 10px; }
-td.aktionen button + button { margin-left: 6px; }
-.neu-zeile { background: var(--flaeche); border: 1px dashed rgba(255, 255, 255, 0.1); border-radius: 12px; margin-top: 12px; padding: 12px 14px; }
+.teil-leiste { align-items: center; display: flex; gap: 12px; justify-content: space-between; margin: 0 0 10px; min-height: 32px; }
+button.neu-knopf { background: transparent; border: 1px dashed rgba(var(--akzent-rgb), 0.35); color: #8fb4ff;
+  font-size: 13px; padding: 5px 12px; white-space: nowrap; }
+button.neu-knopf:hover { background: rgba(var(--akzent-rgb), 0.1); border-style: solid; }
+.neu-zeile { background: var(--flaeche); border: 1px solid rgba(var(--akzent-rgb), 0.25); border-radius: 12px; margin: 0 0 12px; padding: 12px 14px; }
 .neu-zeile label.haken { padding-bottom: 8px; }
 p.leer.klein { padding: 16px 0 4px; text-align: left; }
+
+/* Zeilen zum Aufklappen (Mitglieder, Schluessel): je Eintrag eine tr mit einer Zelle */
+.tabelle-rahmen { background: var(--flaeche); border: 1px solid var(--linie); border-radius: 12px; overflow: hidden; }
+table { border-collapse: collapse; width: 100%; }
+td { border-bottom: 1px solid var(--linie); padding: 0; text-align: left; vertical-align: top; }
+tbody tr:last-child td { border-bottom: 0; }
+tr.klapp.offen { background: rgba(255, 255, 255, 0.035); }
+.zeile-kopf { align-items: center; background: transparent; border: 0; border-radius: 0; color: var(--text); display: flex;
+  gap: 12px; min-height: 46px; padding: 9px 14px; text-align: left; width: 100%; }
+.zeile-kopf:hover { background: rgba(255, 255, 255, 0.03); }
+.zeile-kopf:focus-visible { outline-offset: -2px; }
+.zeile-name { font-weight: 500; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.zeile-zu { color: var(--text-3); font-size: 12px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pillen { align-items: center; display: flex; flex-shrink: 0; gap: 6px; margin-left: auto; }
+.pille { white-space: nowrap; }
+.pille.akzent { background: rgba(var(--akzent-rgb), 0.16); color: #a9c6ff; }
+.pille.leise { background: rgba(255, 255, 255, 0.07); color: var(--text-2); }
+.pille.rand { border: 1px solid rgba(var(--akzent-rgb), 0.4); color: var(--text); line-height: 16px; }
+.pille-text { color: var(--text-3); font-size: 12px; white-space: nowrap; }
+.pfeil { color: var(--text-3); flex-shrink: 0; font-size: 18px; line-height: 1; text-align: center; transition: transform 0.15s; width: 14px; }
+tr.offen .pfeil { color: var(--text); transform: rotate(90deg); }
+.zeile-mehr { border-top: 1px solid var(--linie); display: flex; flex-direction: column; gap: 14px; padding: 14px 16px 14px; }
+.auswahl { display: flex; flex-direction: column; gap: 10px; }
+.haken-reihe { gap: 8px 20px; }
+.zeile-fuss { align-items: center; border-top: 1px solid var(--linie); display: flex; flex-wrap: wrap; gap: 10px;
+  justify-content: space-between; padding-top: 12px; }
+button.gefahr { background: transparent; border-color: transparent; color: var(--fehler); }
+button.gefahr:hover { background: rgba(255, 90, 110, 0.1); border-color: rgba(255, 90, 110, 0.3); }
+.chip.fremd { border-style: dashed; }
+.chip-marke { color: #ffb36b; font-size: 11px; }
+.chips.faellt-weg .chip.fremd { opacity: 0.5; text-decoration: line-through; }
+
+/* Schalter (ein Kaestchen mit role=switch) */
+input.schalter { appearance: none; background: rgba(255, 255, 255, 0.16); border-radius: 999px; cursor: pointer; flex-shrink: 0;
+  height: 18px; position: relative; transition: background 0.15s; width: 32px; }
+input.schalter::before { background: #fff; border-radius: 50%; content: ""; height: 14px; left: 2px; position: absolute; top: 2px;
+  transition: transform 0.15s; width: 14px; }
+input.schalter:checked { background: var(--akzent); }
+input.schalter:checked::before { transform: translateX(14px); }
+input.schalter:focus-visible { outline: 2px solid rgba(var(--akzent-rgb), 0.6); outline-offset: 2px; }
 
 /* einmal gezeigter Link oder Schluessel */
 .einmal { background: rgba(var(--akzent-rgb), 0.06); border: 1px dashed rgba(var(--akzent-rgb), 0.5); border-radius: 10px;
@@ -152,10 +182,6 @@ p.leer.klein { padding: 16px 0 4px; text-align: left; }
   .gestell { grid-template-columns: 190px minmax(0, 1fr); }
   .flaeche { padding: 22px 20px 48px; }
   .kopf, .karte { padding: 18px; }
-  th, td { padding: 9px 8px; }
-  td.aktionen { white-space: normal; width: 1%; }
-  td.aktionen button { display: block; width: 100%; }
-  td.aktionen button + button { margin: 6px 0 0; }
 }
 
 @media (max-width: 640px) {

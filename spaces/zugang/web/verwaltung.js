@@ -148,18 +148,26 @@
   // aus `gewaehlt`, die nicht angeboten sind, kommen dazu (eine unbekannte Kennung bleibt erhalten).
   // Mit `aendern` sind es Knoepfe zum An- und Abwaehlen, sonst nur Anzeige der gewaehlten.
   // `beiAenderung` wird nach jedem Klick gerufen. `wert()` liefert die gewaehlten Kennungen.
-  function bereichChips(kennungen, gewaehlt, { aendern, beiAenderung } = {}) {
+  // Mit `fremd` (ein Text) tragen gewaehlte Kennungen, die nicht angeboten sind, diesen Text als Marke
+  // und sind nur Anzeige: so sieht man einen Bereich, den die Organisation nicht mehr hat, und er
+  // bleibt im Wert.
+  function bereichChips(kennungen, gewaehlt, { aendern, beiAenderung, fremd } = {}) {
     const an = new Set(ohneRolle(gewaehlt || []));
-    const alle = [...new Set([...ohneRolle(kennungen), ...an])];
+    const angeboten = new Set(ohneRolle(kennungen));
+    const alle = [...new Set([...angeboten, ...an])];
     const reihe = el("div", { className: "chips" });
     for (const kennung of alle) {
       if (!aendern && !an.has(kennung)) continue;
       const info = BEREICHE[kennung];
       const inhalt = [el("span", { className: "chip-symbol", textContent: info ? info.symbol : "\u{2022}" }),
         el("span", { textContent: info ? info.name : kennung })];
-      const chip = el(aendern ? "button" : "span", { className: "chip", title: kennung }, ...inhalt);
+      const ausserhalb = Boolean(fremd) && !angeboten.has(kennung);
+      if (ausserhalb) inhalt.push(el("span", { className: "chip-marke", textContent: fremd }));
+      const schaltbar = aendern && !ausserhalb;
+      const chip = el(schaltbar ? "button" : "span", { className: ausserhalb ? "chip fremd" : "chip",
+        title: ausserhalb ? kennung + ": " + fremd : kennung }, ...inhalt);
       chip.classList.toggle("an", an.has(kennung));
-      if (aendern) {
+      if (schaltbar) {
         chip.type = "button";
         chip.setAttribute("aria-pressed", String(an.has(kennung)));
         chip.addEventListener("click", () => {
@@ -190,6 +198,7 @@
       eintrag.classList.toggle("gewaehlt", gewaehlt);
       if (gewaehlt) eintrag.setAttribute("aria-current", "true");
       eintrag.addEventListener("click", () => versuchen(async () => {
+        if (o.slug !== org) { offen.clear(); formulareZu(); }
         org = o.slug;
         neuAnsicht = false;
         ansichtZeigen();
@@ -318,71 +327,161 @@
     return { eingabe: eingabe, knoten: titel ? el("label", { className: "haken" }, eingabe, titel) : eingabe };
   }
 
-  function bereichsWahl(gesetzt) {
-    const eigene = haken(gesetzt !== null, "eigene Auswahl");
-    const felder = orgBereiche.map((b) => ({ name: b, h: haken(gesetzt !== null && gesetzt.includes(b), bereichName(b)) }));
-    const zelle = el("td", { className: "bereiche" }, eigene.knoten, el("br"), ...felder.map((f) => f.h.knoten));
-    const stand = () => { for (const f of felder) f.h.eingabe.disabled = !eigene.eingabe.checked; };
-    eigene.eingabe.addEventListener("change", stand);
-    stand();
-    return { zelle: zelle, wert: () => eigene.eingabe.checked ? felder.filter((f) => f.h.eingabe.checked).map((f) => f.name) : null };
+  function pille(text, art, titel) {
+    return el("span", { className: art ? "pille " + art : "pille", textContent: text, title: titel || "" });
   }
 
-  const wirksamText = (liste) => ohneRolle(liste).map(bereichName).join(", ") || "nichts";
+  const FREMD = "nicht mehr in der Organisation";
+
+  // Der Schalter "Eigene Auswahl". Aus heisst: es gilt, was darueber steht (null). An zeigt die Bereiche
+  // der Organisation als Chips. Ein Bereich der eigenen Auswahl, den die Organisation nicht mehr hat,
+  // steht markiert dabei. Der Dienst nimmt ihn nicht neu an (422), darum gilt: solange die Auswahl
+  // unveraendert ist, schickt die Zeile ihre Bereiche gar nicht mit (`geaendert()` ist false) und der
+  // gespeicherte Stand bleibt, wie er ist. Erst eine geaenderte Auswahl ersetzt ihn; das sagt ein Hinweis.
+  function auswahlTeil(eigene, sonstText) {
+    const imOrg = (liste) => ohneRolle(liste).filter((k) => orgBereiche.includes(k));
+    const fremde = eigene === null ? [] : eigene.filter((k) => !orgBereiche.includes(k));
+    const start = eigene === null ? null : imOrg(eigene);
+    const schalter = el("input", { type: "checkbox", className: "schalter", checked: eigene !== null });
+    schalter.setAttribute("role", "switch");
+    const chips = bereichChips(orgBereiche, eigene === null ? orgBereiche : eigene,
+      { aendern: true, fremd: FREMD, beiAenderung: () => stand() });
+    const sonst = el("p", { className: "klein", textContent: sonstText });
+    const hinweis = el("p", { className: "klein warn-text",
+      textContent: "Mit der geänderten Auswahl fällt weg, was die Organisation nicht mehr hat: " + fremde.map(bereichName).join(", ") + "." });
+    const geaendert = () => (start === null ? schalter.checked : !schalter.checked || !gleich(imOrg(chips.wert()), start));
+    const stand = () => {
+      chips.knoten.hidden = !schalter.checked;
+      sonst.hidden = schalter.checked;
+      chips.knoten.classList.toggle("faellt-weg", geaendert());
+      hinweis.hidden = !(fremde.length > 0 && geaendert());
+    };
+    schalter.addEventListener("change", stand);
+    stand();
+    return {
+      knoten: el("div", { className: "auswahl" }, el("label", { className: "haken" }, schalter, "Eigene Auswahl"),
+        sonst, chips.knoten, hinweis),
+      geaendert: geaendert,
+      wert: () => (schalter.checked ? imOrg(chips.wert()) : null),
+    };
+  }
+
+  // Eine Zeile, die beim Anklicken aufklappt. Genau eine tr: der Kopf (ein Knopf) und die Einzelheiten
+  // stehen in derselben Zelle. Was offen war, bleibt beim Nachladen offen.
+  const offen = new Set();       // "m:<konto>" und "s:<id>" der aufgeklappten Zeilen
+  function klappZeile(schluessel, kopfTeile, mehrTeile) {
+    const kopf = el("button", { type: "button", className: "zeile-kopf" }, ...kopfTeile);
+    const pfeil = el("span", { className: "pfeil", textContent: "\u{203A}" });
+    pfeil.setAttribute("aria-hidden", "true");
+    kopf.append(pfeil);
+    const mehr = el("div", { className: "zeile-mehr" }, ...mehrTeile);
+    const zeile = el("tr", { className: "klapp" }, el("td", null, kopf, mehr));
+    const stellen = (auf) => {
+      kopf.setAttribute("aria-expanded", String(auf));
+      mehr.hidden = !auf;
+      zeile.classList.toggle("offen", auf);
+      if (auf) offen.add(schluessel); else offen.delete(schluessel);
+    };
+    kopf.addEventListener("click", () => stellen(kopf.getAttribute("aria-expanded") !== "true"));
+    stellen(offen.has(schluessel));
+    return zeile;
+  }
+
+  const wirksamTitel = (liste) => "Wirksam: " + (ohneRolle(liste).map(bereichName).join(", ") || "nichts");
+  const eigeneVon = (bereiche) => (bereiche === null || bereiche === undefined ? null : ohneRolle(bereiche));
+
+  function auswahlPille(eigene, wirksam, sonstText) {
+    if (eigene === null) return el("span", { className: "pille-text", textContent: sonstText, title: wirksamTitel(wirksam) });
+    return pille("Eigene Auswahl: " + eigene.length, "rand", wirksamTitel(wirksam));
+  }
 
   // --- Mitglieder und Schluessel ----------------------------------------------------------------
+  function mitgliedZeile(m, basis) {
+    const pfad = basis + "/mitglieder/" + m.konto;
+    const eigene = eigeneVon(m.bereiche);
+    const pillen = [];
+    if (m.admin) pillen.push(pille("Admin", "akzent"));
+    if (m.gesperrt) pillen.push(pille("Gesperrt", "warn"));
+    if (m.aktiviert === false) pillen.push(pille("eingeladen", "leise", "Passwort noch nicht gesetzt"));
+    pillen.push(auswahlPille(eigene, m.wirksam, "alle Bereiche der Organisation"));
+    const auswahl = auswahlTeil(eigene, "Es gelten die Bereiche der Organisation.");
+    const admin = haken(m.admin, "Admin"), gesperrt = haken(m.gesperrt, "Gesperrt");
+    const neuerLink = knopf("Neuer Einladungslink", "still", async () => {
+      const neu = await ruf("POST", pfad + "/einladung");
+      einmalZeigen("Link für " + m.mail, neu.einladung.link, "Gilt einmal und 48 Stunden. Er wird nur jetzt angezeigt.");
+    });
+    neuerLink.hidden = m.aktiviert !== false;
+    return klappZeile("m:" + m.konto,
+      [el("span", { className: "zeile-name", textContent: m.mail, title: m.mail }), el("span", { className: "pillen" }, ...pillen)],
+      [auswahl.knoten,
+        el("div", { className: "reihe haken-reihe" }, admin.knoten, gesperrt.knoten),
+        el("div", { className: "zeile-fuss" },
+          el("div", { className: "reihe" },
+            knopf("Speichern", "still", async () => {
+              const koerper = { admin: admin.eingabe.checked, gesperrt: gesperrt.eingabe.checked };
+              if (auswahl.geaendert()) koerper.bereiche = auswahl.wert();
+              await ruf("PATCH", pfad, koerper);
+              await laden();
+              melden("Gespeichert.", false);
+            }),
+            neuerLink),
+          knopf("Entfernen", "gefahr", async () => {
+            if (!confirm(m.mail + " aus der Organisation entfernen? Die Schlüssel dieses Mitglieds verfallen.")) return;
+            await ruf("DELETE", pfad);
+            offen.delete("m:" + m.konto);
+            await laden();
+            melden(m.mail + " entfernt.", false);
+          }))]);
+  }
+
+  function schluesselZeile(s, basis, mailVon) {
+    const pfad = basis + "/schluessel/" + s.id;
+    const eigene = eigeneVon(s.bereiche);
+    const zu = s.konto ? (mailVon[s.konto] || s.konto) : "Organisation";
+    const darueber = s.konto ? "Bereiche des Mitglieds" : "alle Bereiche der Organisation";
+    const pillen = [];
+    if (s.gesperrt) pillen.push(pille("Gesperrt", "warn"));
+    pillen.push(auswahlPille(eigene, s.wirksam, darueber));
+    const auswahl = auswahlTeil(eigene, s.konto ? "Es gelten die Bereiche des Mitglieds." : "Es gelten die Bereiche der Organisation.");
+    const gesperrt = haken(s.gesperrt, "Gesperrt");
+    return klappZeile("s:" + s.id,
+      [el("span", { className: "zeile-name", textContent: s.name, title: s.name }),
+        el("span", { className: "zeile-zu", textContent: "gehört zu " + zu, title: zu }),
+        el("span", { className: "pillen" }, ...pillen)],
+      [auswahl.knoten,
+        el("div", { className: "reihe haken-reihe" }, gesperrt.knoten),
+        el("div", { className: "zeile-fuss" },
+          knopf("Speichern", "still", async () => {
+            const koerper = { gesperrt: gesperrt.eingabe.checked };
+            if (auswahl.geaendert()) koerper.bereiche = auswahl.wert();
+            await ruf("PATCH", pfad, koerper);
+            await laden();
+            melden("Gespeichert.", false);
+          }),
+          knopf("Widerrufen", "gefahr", async () => {
+            if (!confirm("Schlüssel „" + s.name + "“ widerrufen? Das lässt sich nicht zurücknehmen.")) return;
+            await ruf("DELETE", pfad);
+            offen.delete("s:" + s.id);
+            await laden();
+            melden("Schlüssel „" + s.name + "“ widerrufen.", false);
+          }))]);
+  }
+
   async function laden() {
     const basis = "/v1/verwaltung/" + org;
     const daten = await ruf("GET", basis + "/mitglieder");
     orgDaten = daten.organization;
     orgBereiche = ohneRolle(daten.organization.bereiche);
     bekannt[orgDaten.slug] = { anzahl: daten.mitglieder.length, gesperrt: orgDaten.gesperrt };
-    $("mitglieder").replaceChildren(...daten.mitglieder.map((m) => {
-      const admin = haken(m.admin), gesperrt = haken(m.gesperrt), wahl = bereichsWahl(m.bereiche);
-      const pfad = basis + "/mitglieder/" + m.konto;
-      const mail = el("td", { className: "mail", textContent: m.mail });
-      if (!m.aktiviert) mail.append(el("br"), el("span", { className: "klein", textContent: "Passwort noch nicht gesetzt" }));
-      const neuerLink = knopf("Neuer Link", "still", async () => {
-        const neu = await ruf("POST", pfad + "/einladung");
-        einmalZeigen("Link für " + m.mail, neu.einladung.link, "Gilt einmal und 48 Stunden. Er wird nur jetzt angezeigt.");
-      });
-      neuerLink.hidden = m.aktiviert;
-      return el("tr", null, mail, el("td", null, admin.knoten), el("td", null, gesperrt.knoten),
-        wahl.zelle, el("td", { className: "klein", textContent: wirksamText(m.wirksam) }),
-        el("td", { className: "aktionen" },
-          knopf("Speichern", "", async () => {
-            await ruf("PATCH", pfad, { admin: admin.eingabe.checked, gesperrt: gesperrt.eingabe.checked, bereiche: wahl.wert() });
-            await laden();
-          }),
-          neuerLink,
-          knopf("Entfernen", "warn", async () => {
-            if (!confirm(m.mail + " aus der Organisation entfernen? Die Schlüssel dieses Mitglieds verfallen.")) return;
-            await ruf("DELETE", pfad);
-            await laden();
-          })));
-    }));
+    $("mitglieder").replaceChildren(...daten.mitglieder.map((m) => mitgliedZeile(m, basis)));
+    $("mitglieder").closest(".tabelle-rahmen").hidden = daten.mitglieder.length === 0;
+    $("mitglieder-leer").hidden = daten.mitglieder.length > 0;
     $("zahl-mitglieder").textContent = String(daten.mitglieder.length);
     $("schluessel-konto").replaceChildren(el("option", { value: "", textContent: "der Organisation" }),
       ...daten.mitglieder.map((m) => el("option", { value: m.konto, textContent: m.mail })));
     const mailVon = Object.fromEntries(daten.mitglieder.map((m) => [m.konto, m.mail]));
     const liste = await ruf("GET", basis + "/schluessel");
-    $("schluessel").replaceChildren(...liste.schluessel.map((s) => {
-      const gesperrt = haken(s.gesperrt), wahl = bereichsWahl(s.bereiche);
-      const pfad = basis + "/schluessel/" + s.id;
-      return el("tr", null, el("td", { textContent: s.name }),
-        el("td", { textContent: s.konto ? (mailVon[s.konto] || s.konto) : "Organisation" }), el("td", null, gesperrt.knoten),
-        wahl.zelle, el("td", { className: "klein", textContent: wirksamText(s.wirksam) }),
-        el("td", { className: "aktionen" },
-          knopf("Speichern", "", async () => {
-            await ruf("PATCH", pfad, { gesperrt: gesperrt.eingabe.checked, bereiche: wahl.wert() });
-            await laden();
-          }),
-          knopf("Widerrufen", "warn", async () => {
-            if (!confirm("Schlüssel „" + s.name + "“ widerrufen? Das lässt sich nicht zurücknehmen.")) return;
-            await ruf("DELETE", pfad);
-            await laden();
-          })));
-    }));
+    $("schluessel").replaceChildren(...liste.schluessel.map((s) => schluesselZeile(s, basis, mailVon)));
     $("zahl-schluessel").textContent = String(liste.schluessel.length);
     $("schluessel").closest(".tabelle-rahmen").hidden = liste.schluessel.length === 0;
     $("schluessel-leer").hidden = liste.schluessel.length > 0;
@@ -390,13 +489,26 @@
     ansichtZeigen();
   }
 
+  // "Mitglied einladen" und "Schluessel anlegen": ein Knopf oeffnet ein kleines Formular.
+  function formular(name, auf) {
+    $(name + "-neu").hidden = !auf;
+    $(name + "-neu-zeigen").hidden = auf;
+    if (!auf) $(name + "-neu").reset();
+  }
+  function formulareZu() { formular("mitglied", false); formular("schluessel", false); }
+  $("mitglied-neu-zeigen").addEventListener("click", () => { formular("mitglied", true); $("neu-mail").focus(); });
+  $("mitglied-neu-abbrechen").addEventListener("click", () => formular("mitglied", false));
+  $("schluessel-neu-zeigen").addEventListener("click", () => { formular("schluessel", true); $("schluessel-name").focus(); });
+  $("schluessel-neu-abbrechen").addEventListener("click", () => formular("schluessel", false));
+
   $("mitglied-neu").addEventListener("submit", (ereignis) => {
     ereignis.preventDefault();
     versuchen(async () => {
       const mail = $("neu-mail").value;
       const neu = await ruf("POST", "/v1/verwaltung/" + org + "/mitglieder", { mail: mail, admin: $("neu-admin").checked });
-      $("mitglied-neu").reset();
+      formular("mitglied", false);
       einmalZeigen("Einladung für " + mail, neu.einladung.link, "Gilt einmal und 48 Stunden. Der Link wird nur jetzt angezeigt.");
+      $("einmal").scrollIntoView({ block: "nearest" });
       await laden();
     });
   });
@@ -406,8 +518,9 @@
     versuchen(async () => {
       const neu = await ruf("POST", "/v1/verwaltung/" + org + "/schluessel",
         { name: $("schluessel-name").value, konto: $("schluessel-konto").value || null });
-      $("schluessel-neu").reset();
+      formular("schluessel", false);
       einmalZeigen("Schlüssel „" + neu.schluessel.name + "“", neu.klartext, "Er wird nur jetzt angezeigt. Gespeichert ist nur sein Fingerabdruck.");
+      $("einmal").scrollIntoView({ block: "nearest" });
       await laden();
     });
   });
