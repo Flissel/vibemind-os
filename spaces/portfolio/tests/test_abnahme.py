@@ -97,14 +97,16 @@ def schreibende_wege(v: TestClient) -> set[tuple[str, str]]:
 
 def alles_sichtbare(v: TestClient) -> dict:
     """Was die gewaehlte Person sieht: sich selbst, alle Portfolios und jedes Projekt mit Verlauf,
-    dazu den Eingang und jedes Vorhaben darin."""
+    dazu den Eingang und jedes Vorhaben darin und die eigenen Gespraeche."""
     portfolios = {name: v.get(f"/v1/portfolios/{kennung}").json() for name, kennung in abteilungen(v).items()}
     kennungen = sorted({p["id"] for pf in portfolios.values() for p in pf["projekte"]})
     eingang = v.get("/v1/eingang").json()
+    gespraeche = v.get("/v1/gespraeche").json()
     return {"ich": v.get("/v1/ich").json(), "portfolios": portfolios,
             "projekte": {k: v.get(f"/v1/projekte/{k}").json() for k in kennungen},
             "eingang": eingang,
-            "vorhaben": {e["id"]: v.get(f"/v1/vorhaben/{e['id']}").json() for e in eingang["vorhaben"]}}
+            "vorhaben": {e["id"]: v.get(f"/v1/vorhaben/{e['id']}").json() for e in eingang["vorhaben"]},
+            "gespraeche": {g["id"]: v.get(f"/v1/gespraeche/{g['id']}").json() for g in gespraeche}}
 
 
 # --- Abnahme ----------------------------------------------------------------------------------
@@ -301,6 +303,35 @@ def _vorziehen_entfernen(v: TestClient) -> tuple[str, dict]:
     return f"/v1/projekte/{kennung}/vorziehen/entfernen", {"grund": "Der Termin ist verschoben."}
 
 
+# Antworten fuer den Beispiel-Fuehrer der Vorschau, in der Reihenfolge seiner Fragen.
+_GESPRAECH = ("Ich möchte ein Vorhaben einreichen.", "Kunden melden Rücksendungen selbst an.", "Kundenservice",
+              "Weniger Anrufe.", "Anrufstatistik 2026 | Ablage Kundenservice", "Marketing, 20, 2027-01, 2027-03",
+              "2027-06-30", "Kaum genutzt nach drei Monaten.", "Kundenservice")
+
+
+def _gespraech_von_milo(v: TestClient, antworten: tuple[str, ...] = ()) -> str:
+    sicht_als(v, "Milo")
+    kennung = v.post("/v1/gespraeche", json={}).json()["id"]
+    for text in antworten:
+        assert v.post(f"/v1/gespraeche/{kennung}/nachrichten", json={"text": text}).status_code == 202
+    return kennung
+
+
+def _gespraech_beginnen(v: TestClient) -> tuple[str, dict]:
+    sicht_als(v, "Milo")
+    return "/v1/gespraeche", {}
+
+
+def _nachricht_senden(v: TestClient) -> tuple[str, dict]:
+    return f"/v1/gespraeche/{_gespraech_von_milo(v)}/nachrichten", {"text": "Ich möchte ein Vorhaben einreichen."}
+
+
+def _gespraech_uebernehmen(v: TestClient) -> tuple[str, dict]:
+    kennung = _gespraech_von_milo(v, _GESPRAECH)
+    assert v.get(f"/v1/gespraeche/{kennung}").json()["darf_uebernehmen"] is True
+    return f"/v1/gespraeche/{kennung}/uebernehmen", {}
+
+
 GUELTIG: dict[tuple[str, str], Callable[[TestClient], tuple[str, dict]]] = {
     ("POST", "/v1/projekte/{projekt_id}/anteile"): _anteil_anlegen,
     ("POST", "/v1/anteile/{anteil_id}/arbeitspakete"): _paket_anlegen,
@@ -318,6 +349,9 @@ GUELTIG: dict[tuple[str, str], Callable[[TestClient], tuple[str, dict]]] = {
     ("PUT", "/v1/kapazitaet"): _kapazitaet_setzen,
     ("POST", "/v1/projekte/{projekt_id}/vorziehen"): _vorziehen,
     ("POST", "/v1/projekte/{projekt_id}/vorziehen/entfernen"): _vorziehen_entfernen,
+    ("POST", "/v1/gespraeche"): _gespraech_beginnen,
+    ("POST", "/v1/gespraeche/{gespraech_id}/nachrichten"): _nachricht_senden,
+    ("POST", "/v1/gespraeche/{gespraech_id}/uebernehmen"): _gespraech_uebernehmen,
 }
 
 # Die Gegenprobe dieses Wegs haengt vom Stand ab, nicht vom Rumpf: Der Rumpf kommt durch, die

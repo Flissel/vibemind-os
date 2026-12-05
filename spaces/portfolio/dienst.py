@@ -11,7 +11,7 @@ Fortschritt wird nur gerechnet (fortschritt.py): kein Weg und kein Feld nimmt ei
 an. Kein Weg legt ein Projekt oder ein Portfolio an, keiner loescht etwas. Fehler antworten
 immer mit `{"fehler": "<Satz>"}`. Die Wege des Eingangs (Vorhaben, Belege, Bewertung,
 Entscheidung) stehen in dienst_eingang.py, die der Rangfolge (Rangfolge, Kapazitaet, Vorziehen)
-in dienst_rang.py; `app_bauen` haengt sie an. Jedes Projekt in Portfolio und Projektsicht traegt
+in dienst_rang.py, die des Gespraechs mit dem Agenten in dienst_gespraech.py; `app_bauen` haengt sie an. Jedes Projekt in Portfolio und Projektsicht traegt
 dazu Rang und Bewertung, gerechnet einmal je Anfrage.
 
 Die vier Seiten (`/` Portfolio, `/projekt?id=` Projekt, `/eingang` Eingang, `/rangfolge`
@@ -35,6 +35,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from spaces.portfolio import rechte
 from spaces.portfolio.eingang import FEHLT_SATZ
 from spaces.portfolio.fortschritt import Fortschritt, projekt_fortschritt
+from spaces.portfolio.gespraech import Fuehrer
 from spaces.portfolio.modell import Abteilung, Anteil, Arbeitspaket, Mitglied, PaketStand, Projekt
 from spaces.portfolio.pruefung import Pruefer
 from spaces.portfolio.speicher import (
@@ -74,6 +75,11 @@ GRUND_SATZ: dict[str, str] = {
     "bewertung_veraltet": "Die Angaben wurden seit der Bewertung geändert. Erst neu bewerten.",
     "unter_schwelle": "Die Bewertung liegt unter der Schwelle. Annehmen kann hier nur die Geschäftsführung, "
                       "mit Begründung.",
+}
+# Ein Satz je Grund aus speicher.GESPRAECH_GRUENDE (409 auf den Wegen des Gespraechs).
+GESPRAECH_GRUND_SATZ: dict[str, str] = {
+    "antwortet_noch": "Der Agent antwortet noch.",
+    "uebernommen": "Dieses Gespräch ist schon als Vorhaben übernommen.",
 }
 
 WEB = Path(__file__).resolve().parent / "web"
@@ -268,11 +274,15 @@ def _sofort(lauf: Callable[[], None]) -> None:
 def app_bauen(speicher: Speicher, wer: Callable[[Request], Angemeldet],
               uhr: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
               pruefer: Pruefer | None = None,
-              starten: Callable[[Callable[[], None]], None] = _sofort) -> FastAPI:
-    """Die App. Ohne `pruefer` wird nichts bewertet. `starten` fuehrt einen Prueflauf aus;
-    die Vorgabe sofort in der Anfrage, im Betrieb etwa in einem eigenen Thread."""
-    # Erst hier: dienst_eingang und dienst_rang bauen auf diesem Modul auf (Ruempfe, Antworten, Fehler).
+              starten: Callable[[Callable[[], None]], None] = _sofort,
+              fuehrer: Fuehrer | None = None) -> FastAPI:
+    """Die App. Ohne `pruefer` wird nichts bewertet, ohne `fuehrer` antwortet im Gespraech kein Agent.
+    `starten` fuehrt einen Prueflauf oder einen Schritt des Gespraechs aus; die Vorgabe sofort in
+    der Anfrage, im Betrieb etwa in einem eigenen Thread."""
+    # Erst hier: dienst_eingang, dienst_rang und dienst_gespraech bauen auf diesem Modul auf
+    # (Ruempfe, Antworten, Fehler).
     from spaces.portfolio.dienst_eingang import eingang_wege
+    from spaces.portfolio.dienst_gespraech import gespraech_wege
     from spaces.portfolio.dienst_rang import herkunft_felder, rang_felder, rang_rechnen, rang_wege
 
     app = FastAPI(title="portfolio", docs_url=None, redoc_url=None, openapi_url=None)
@@ -303,7 +313,8 @@ def app_bauen(speicher: Speicher, wer: Callable[[Request], Angemeldet],
 
     @app.exception_handler(Gesperrt)
     async def gesperrt(request: Request, f: Gesperrt):
-        return _antwort(409, GRUND_SATZ.get(f.grund, GRUND_SATZ["falscher_stand"]))
+        satz = GRUND_SATZ.get(f.grund) or GESPRAECH_GRUND_SATZ.get(f.grund) or GRUND_SATZ["falscher_stand"]
+        return _antwort(409, satz)
 
     @app.exception_handler(Unvollstaendig)
     async def unvollstaendig(request: Request, f: Unvollstaendig):
@@ -406,6 +417,7 @@ def app_bauen(speicher: Speicher, wer: Callable[[Request], Angemeldet],
 
     eingang_wege(app, speicher, angemeldet, uhr, pruefer, starten)
     rang_wege(app, speicher, angemeldet, uhr)
+    gespraech_wege(app, speicher, angemeldet, uhr, fuehrer, starten)
 
     # --- Seiten: nur die Dateien aus SEITEN, ohne Anmeldung (die Daten holt das Skript) -------
     dateien = {name: (WEB / name, art) for name, art in SEITEN.items()}  # fest, beim Bauen der App
