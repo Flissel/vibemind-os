@@ -132,16 +132,47 @@ def test_verwaltung_ist_kein_ankreuzbarer_bereich():
     skript = (WEB / "verwaltung.js").read_text(encoding="utf-8")
     assert 'const ROLLEN_BEREICH = "verwaltung";' in skript
     assert re.search(r"const ohneRolle = \(liste\) => liste\.filter\(\(b\) => b !== ROLLEN_BEREICH\);", skript)
-    assert re.search(r"const alsListe = \(text\) => ohneRolle\(", skript)
     assert "orgBereiche = ohneRolle(daten.organization.bereiche);" in skript
-    assert "ohneRolle(o.bereiche).join" in skript
+    # Bereiche einer Organisation sind Chips statt Komma-Text: angeboten und gewaehlt nur ohne die Rolle.
+    chips = _funktion(skript, "function bereichChips(")
+    assert "ohneRolle(kennungen)" in chips and "ohneRolle(gewaehlt" in chips
 
 
-def test_stil_setzt_hintergrund_und_schrift_nach_farbschema():
+def test_stil_setzt_hintergrund_und_schrift_selbst():
     # Ohne eigenen Hintergrund bleibt die Flaeche dahinter (z. B. der App-Reiter) hell, waehrend die
-    # Schrift im dunklen Modus hell wird: weiss auf weiss.
+    # Schrift hell ist: weiss auf weiss. Die Seite setzt beides selbst, dunkel wie die App.
     stil = (WEB / "stil.css").read_text(encoding="utf-8")
     regel = re.search(r"(?m)^html\s*\{([^}]*)\}", stil)
     assert regel, "stil.css braucht eine Regel fuer html"
-    assert re.search(r"background(-color)?\s*:\s*Canvas\s*[;}]", regel.group(1) + ";")
-    assert re.search(r"(?<![-\w])color\s*:\s*CanvasText\b", regel.group(1))
+    assert re.search(r"background(-color)?\s*:\s*#0a0812\s*[;}]", regel.group(1) + ";")
+    assert re.search(r"(?<![-\w])color\s*:\s*#f0e8ff\b", regel.group(1))
+
+
+def _bereiche_tabelle(skript: str) -> dict[str, str]:
+    """Die Tabelle BEREICHE aus verwaltung.js: Kennung -> Zeile."""
+    anfang = skript.index("const BEREICHE = ")
+    block = skript[anfang:skript.index("});", anfang)]
+    return {m.group(1): m.group(0) for m in re.finditer(r'(?m)^\s+([a-z][a-z0-9_-]*): \{ name: "[^"]+", symbol: "[^"]+" \}', block)}
+
+
+def test_bereiche_haben_namen_und_symbol():
+    tabelle = _bereiche_tabelle((WEB / "verwaltung.js").read_text(encoding="utf-8"))
+    for kennung in ("ideas", "sales", "marketing", "learning", "events", "abrechnung"):
+        assert kennung in tabelle, kennung
+    assert "verwaltung" not in tabelle
+
+
+def test_organisationen_stehen_links():
+    seite = (WEB / "verwaltung.html").read_text(encoding="utf-8")
+    assert 'id="org-liste"' in seite and 'id="org-kopf"' in seite
+    assert not re.search(r'<select[^>]*\bid="org"', seite)
+    # was Teil 2 braucht: Unterreiter mit ihren Inhalten und die Chips mit Name und Symbol
+    for kennung in ("reiter-mitglieder", "reiter-schluessel", "teil-mitglieder", "teil-schluessel"):
+        assert f'id="{kennung}"' in seite, kennung
+    assert "function bereichChips(kennungen, gewaehlt, { aendern" in (WEB / "verwaltung.js").read_text(encoding="utf-8")
+
+
+def test_stil_ist_dunkel_wie_die_app():
+    stil = (WEB / "stil.css").read_text(encoding="utf-8")
+    assert re.search(r"color-scheme\s*:\s*dark\s*[;}]", stil)
+    assert re.search(r"background(-color)?\s*:\s*#0a0812\b", stil)

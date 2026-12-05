@@ -5,6 +5,8 @@
 //   sie nie. Dann gibt es weder Formular noch Abmelden (das wuerde die ganze App abmelden).
 //   Die App oeffnet die Seite mit dem Zeichen ?app=1 (kein Geheimnis): dann zeigt die Seite nie ihr
 //   Formular, auch nicht, wenn die Anmeldung der App abgelaufen ist.
+// Aufbau: links die Organisationen, rechts die gewaehlte mit Kopf (Name, Bereiche, Einstellungen) und
+// den Unterreitern Mitglieder und Schluessel.
 // Alle Inhalte kommen ueber textContent in die Seite.
 (function () {
   const $ = (id) => document.getElementById(id);
@@ -14,11 +16,40 @@
   let ueberApp = appZeichen;     // true mit dem Zeichen der App, oder wenn der Dienst ohne eigene Anmeldung antwortet
   let betreiber = false;
   let org = null;                // Kurzname der gewaehlten Organisation
+  let orgs = [];                 // die Organisationen der linken Liste
+  let orgDaten = null;           // die gewaehlte Organisation, wie der Dienst sie mit den Mitgliedern liefert
   let orgBereiche = [];
+  let neuAnsicht = false;        // rechts steht "Neue Organisation" statt der gewaehlten
+  let kopfChips = null, neuChips = null;
+  const bekannt = {};            // Kurzname -> { anzahl, gesperrt }, sobald die Organisation einmal geladen war
   // Die Verwaltung kommt nur ueber die Rolle (Betreiber, Admin), nie als Bereich: die Seite bietet sie
   // nirgends zum Ankreuzen oder Eintragen an.
   const ROLLEN_BEREICH = "verwaltung";
   const ohneRolle = (liste) => liste.filter((b) => b !== ROLLEN_BEREICH);
+
+  // Name und Symbol je Bereich, wie in der Reiterleiste der App (voice electron-app: die eingebauten
+  // Reiter in renderer/index.html, die externen in external-spaces.js). Reihenfolge wie dort.
+  // Eine Kennung ohne Eintrag erscheint als Kennung.
+  const BEREICHE = Object.freeze({
+    ideas: { name: "Ideas Space", symbol: "\u{1F4AD}" },
+    projects: { name: "Project Space", symbol: "\u{1F9EC}" },
+    desktop: { name: "Desktop Space", symbol: "\u{1F5A5}\u{FE0F}" },
+    swedesign: { name: "SWE Design", symbol: "\u{1F3ED}" },
+    roarboot: { name: "Rowboat", symbol: "\u{1F6A3}" },
+    clawport: { name: "Dashboard", symbol: "\u{1F4CA}" },
+    video: { name: "Video Studio", symbol: "\u{1F3AC}" },
+    agentfarm: { name: "Agent Farm", symbol: "\u{1F3E1}" },
+    thebrain: { name: "The Brain", symbol: "\u{1F9E0}" },
+    flowzen: { name: "Blue Rose", symbol: "\u{1F339}" },
+    mirofish: { name: "MiroFish", symbol: "\u{1F41F}" },
+    sales: { name: "Sales", symbol: "\u{1F91D}" },
+    marketing: { name: "Marketing", symbol: "\u{1F4E3}" },
+    learning: { name: "Lernen", symbol: "\u{1F393}" },
+    events: { name: "Events", symbol: "\u{1F3AA}" },
+    orders: { name: "Aufträge", symbol: "\u{1F4CB}" },
+    abrechnung: { name: "Abrechnung", symbol: "\u{1F9FE}" },
+  });
+  const bereichName = (kennung) => (BEREICHE[kennung] ? BEREICHE[kennung].name : kennung);
 
   // Das Formular steht verborgen in der Seite, damit es in der App nicht einmal aufblitzt; im Browser
   // wird es hier sofort sichtbar. In der App gibt es auch kein Abmelden und nie "Nicht angemeldet.".
@@ -35,15 +66,22 @@
     return knoten;
   }
 
+  // Eine ruhige Leiste oben rechts. Erfolg verschwindet von selbst, ein Fehler bleibt bis zum Klick.
+  let meldungUhr = null;
   function melden(text, fehler) {
+    clearTimeout(meldungUhr);
     $("meldung").textContent = text;
     $("meldung").classList.toggle("fehler", Boolean(fehler));
     $("meldung").hidden = !text;
+    if (text && !fehler) meldungUhr = setTimeout(() => { $("meldung").hidden = true; }, 5000);
   }
+  $("meldung").addEventListener("click", () => { $("meldung").hidden = true; });
 
   function einmalZeigen(titel, wert, hinweis) {
-    $("einmal").replaceChildren(el("strong", { textContent: titel }), el("code", { textContent: wert }),
-      el("span", { className: "klein", textContent: hinweis }));
+    const zu = el("button", { type: "button", className: "still klein-knopf", textContent: "Schließen" });
+    zu.addEventListener("click", () => { $("einmal").hidden = true; });
+    $("einmal").replaceChildren(el("div", { className: "einmal-kopf" }, el("strong", { textContent: titel }), zu),
+      el("code", { textContent: wert }), el("span", { className: "klein", textContent: hinweis }));
     $("einmal").hidden = false;
   }
 
@@ -91,7 +129,7 @@
   }
 
   function abgemeldet(text) {
-    anmeldung = null; org = null; betreiber = false;
+    anmeldung = null; org = null; betreiber = false; orgs = []; orgDaten = null; neuAnsicht = false;
     $("innen").hidden = true;
     $("anmelden").hidden = false;
     $("einmal").hidden = true;
@@ -99,22 +137,151 @@
     if (text) melden(text, true);
   }
 
-  // --- Anmelden und Organisation waehlen --------------------------------------------------------
-  // Baut die Auswahl #org neu: fuer den Betreiber alle Organisationen, sonst die eigenen mit admin.
-  // Die gewaehlte Organisation bleibt gewaehlt, solange es sie gibt. Gibt zurueck, ob sie wechselte.
-  async function auswahlLaden(meine) {
-    let wahl;
-    if (betreiber) {
-      wahl = (await ruf("GET", "/v1/betrieb/organisationen")).organizations;
-    } else {
-      wahl = (meine || await ruf("GET", "/v1/organisationen")).organizations.filter((o) => o.admin);
+  function knopf(text, klasse, tun) {
+    const k = el("button", { type: "button", className: klasse, textContent: text });
+    k.addEventListener("click", () => versuchen(tun));
+    return k;
+  }
+
+  // --- Bereiche als Chips -------------------------------------------------------------------------
+  // Baut Chips mit Symbol und Name. `kennungen`: was angeboten wird, `gewaehlt`: was an ist. Kennungen
+  // aus `gewaehlt`, die nicht angeboten sind, kommen dazu (eine unbekannte Kennung bleibt erhalten).
+  // Mit `aendern` sind es Knoepfe zum An- und Abwaehlen, sonst nur Anzeige der gewaehlten.
+  // `beiAenderung` wird nach jedem Klick gerufen. `wert()` liefert die gewaehlten Kennungen.
+  function bereichChips(kennungen, gewaehlt, { aendern, beiAenderung } = {}) {
+    const an = new Set(ohneRolle(gewaehlt || []));
+    const alle = [...new Set([...ohneRolle(kennungen), ...an])];
+    const reihe = el("div", { className: "chips" });
+    for (const kennung of alle) {
+      if (!aendern && !an.has(kennung)) continue;
+      const info = BEREICHE[kennung];
+      const inhalt = [el("span", { className: "chip-symbol", textContent: info ? info.symbol : "\u{2022}" }),
+        el("span", { textContent: info ? info.name : kennung })];
+      const chip = el(aendern ? "button" : "span", { className: "chip", title: kennung }, ...inhalt);
+      chip.classList.toggle("an", an.has(kennung));
+      if (aendern) {
+        chip.type = "button";
+        chip.setAttribute("aria-pressed", String(an.has(kennung)));
+        chip.addEventListener("click", () => {
+          if (an.has(kennung)) an.delete(kennung); else an.add(kennung);
+          chip.classList.toggle("an", an.has(kennung));
+          chip.setAttribute("aria-pressed", String(an.has(kennung)));
+          if (beiAenderung) beiAenderung();
+        });
+      }
+      reihe.append(chip);
     }
-    $("org").replaceChildren(...wahl.map((o) => el("option", { value: o.slug, textContent: o.name + " (" + o.slug + ")" })));
+    if (!reihe.childElementCount) reihe.append(el("span", { className: "klein", textContent: "keine" }));
+    return { knoten: reihe, wert: () => alle.filter((k) => an.has(k)) };
+  }
+
+  const gleich = (a, b) => a.length === b.length && [...a].sort().join(",") === [...b].sort().join(",");
+
+  // --- Linke Liste und Ansicht rechts ------------------------------------------------------------
+  function listeZeigen() {
+    $("org-liste").replaceChildren(...orgs.map((o) => {
+      const info = bekannt[o.slug] || {};
+      const gesperrt = o.gesperrt !== undefined ? o.gesperrt : info.gesperrt;
+      const eintrag = el("button", { type: "button", className: "org-eintrag", title: o.slug },
+        el("span", { className: "org-eintrag-name", textContent: o.name }));
+      if (gesperrt) eintrag.append(el("span", { className: "pille warn", textContent: "gesperrt" }));
+      if (info.anzahl !== undefined) eintrag.append(el("span", { className: "zahl", textContent: String(info.anzahl) }));
+      const gewaehlt = !neuAnsicht && o.slug === org;
+      eintrag.classList.toggle("gewaehlt", gewaehlt);
+      if (gewaehlt) eintrag.setAttribute("aria-current", "true");
+      eintrag.addEventListener("click", () => versuchen(async () => {
+        org = o.slug;
+        neuAnsicht = false;
+        ansichtZeigen();
+        await laden();
+      }));
+      return eintrag;
+    }));
+    if (!orgs.length) $("org-liste").append(el("p", { className: "klein", textContent: "Noch keine." }));
+  }
+
+  function ansichtZeigen() {
+    $("org-neu-teil").hidden = !neuAnsicht;
+    $("org-teil").hidden = neuAnsicht || !org || !orgDaten || orgDaten.slug !== org;
+    $("org-neu-zeigen").classList.toggle("gewaehlt", neuAnsicht);
+    const leer = !neuAnsicht && !org;
+    $("leer").hidden = !leer;
+    $("leer").textContent = betreiber ? "Noch keine Organisation. Links mit „+ Neue Organisation“ anlegen."
+      : "Du bist in keiner Organisation Admin.";
+    listeZeigen();
+  }
+
+  function unterreiter(welcher) {
+    for (const name of ["mitglieder", "schluessel"]) {
+      const aktiv = name === welcher;
+      $("reiter-" + name).classList.toggle("aktiv", aktiv);
+      $("reiter-" + name).setAttribute("aria-selected", String(aktiv));
+      $("teil-" + name).hidden = !aktiv;
+    }
+  }
+  $("reiter-mitglieder").addEventListener("click", () => unterreiter("mitglieder"));
+  $("reiter-schluessel").addEventListener("click", () => unterreiter("schluessel"));
+
+  // --- Kopf der gewaehlten Organisation -----------------------------------------------------------
+  let kopfVon = null;            // fuer welche Organisation der Kopf zuletzt stand
+  function kopfZeigen() {
+    const o = orgDaten;
+    if (kopfVon !== o.slug) $("einstellungen").hidden = true;   // offene Einstellungen gehoeren zur vorigen
+    kopfVon = o.slug;
+    $("org-titel").textContent = o.name;
+    const teile = [o.slug, o.gesperrt ? "gesperrt" : "aktiv"];
+    if (o.meldung) teile.push("Meldung: " + o.meldung);
+    $("org-unterzeile").textContent = teile.join(" · ");
+    $("org-unterzeile").classList.toggle("warn-text", Boolean(o.gesperrt));
+    $("einstellungen-zeigen").hidden = !betreiber;
+    if (!betreiber) $("einstellungen").hidden = true;
+    $("einst-gesperrt").checked = Boolean(o.gesperrt);
+    $("einst-meldung").value = o.meldung || "";
+    const vorher = orgBereiche;
+    kopfChips = bereichChips(Object.keys(BEREICHE), vorher, { aendern: betreiber,
+      beiAenderung: () => { $("bereiche-knoepfe").hidden = gleich(kopfChips.wert(), vorher); } });
+    $("org-bereiche").replaceChildren(kopfChips.knoten);
+    $("bereiche-knoepfe").hidden = true;
+  }
+
+  $("bereiche-verwerfen").addEventListener("click", () => kopfZeigen());
+  $("bereiche-speichern").addEventListener("click", () => versuchen(async () => {
+    await ruf("PUT", "/v1/betrieb/organisationen/" + org, { bereiche: ohneRolle(kopfChips.wert()) });
+    await organisationenLaden();
+    await laden();
+    melden("Bereiche gespeichert.", false);
+  }));
+
+  $("einstellungen-zeigen").addEventListener("click", () => { $("einstellungen").hidden = !$("einstellungen").hidden; });
+  $("einstellungen-abbrechen").addEventListener("click", () => {
+    $("einstellungen").hidden = true;
+    $("einst-gesperrt").checked = Boolean(orgDaten && orgDaten.gesperrt);
+    $("einst-meldung").value = (orgDaten && orgDaten.meldung) || "";
+  });
+  $("einstellungen").addEventListener("submit", (ereignis) => {
+    ereignis.preventDefault();
+    versuchen(async () => {
+      await ruf("PUT", "/v1/betrieb/organisationen/" + org,
+        { gesperrt: $("einst-gesperrt").checked, meldung: $("einst-meldung").value });
+      $("einstellungen").hidden = true;
+      await organisationenLaden();
+      await laden();
+      melden("Einstellungen gespeichert.", false);
+    });
+  });
+
+  // --- Anmelden und Organisationen laden ----------------------------------------------------------
+  // Fuellt die linke Liste: fuer den Betreiber alle Organisationen, sonst die eigenen mit admin.
+  // Die gewaehlte Organisation bleibt gewaehlt, solange es sie gibt. Gibt zurueck, ob sie wechselte.
+  async function organisationenLaden(meine) {
+    if (betreiber) {
+      orgs = (await ruf("GET", "/v1/betrieb/organisationen")).organizations;
+    } else {
+      orgs = (meine || await ruf("GET", "/v1/organisationen")).organizations.filter((o) => o.admin);
+    }
     const vorher = org;
-    org = wahl.some((o) => o.slug === vorher) ? vorher : (wahl.length > 0 ? wahl[0].slug : null);
-    if (org) $("org").value = org;
-    $("teil-mitglieder").hidden = !org;
-    $("teil-schluessel").hidden = !org;
+    org = orgs.some((o) => o.slug === vorher) ? vorher : (orgs.length > 0 ? orgs[0].slug : null);
+    ansichtZeigen();
     return org !== vorher;
   }
 
@@ -124,14 +291,11 @@
     betreiber = meine.betreiber;
     $("wer").textContent = wer + (betreiber ? " (Betreiber)" : "");
     $("anmelden").hidden = true;
-    $("teil-mitglieder").hidden = true;   // erst mit einer gewaehlten Organisation (auswahlLaden)
-    $("teil-schluessel").hidden = true;
-    $("teil-betrieb").hidden = !betreiber;
+    $("org-neu-zeigen").hidden = !betreiber;
     $("innen").hidden = false;
-    await auswahlLaden(meine);
+    await organisationenLaden(meine);
     if (!org && !betreiber) melden("Du bist in keiner Organisation Admin.", true);
     if (org) await laden();
-    if (betreiber) await organisationenLaden();
   }
 
   $("anmelden").addEventListener("submit", (ereignis) => {
@@ -148,8 +312,6 @@
     try { await ruf("POST", "/v1/abmelden"); } finally { abgemeldet(""); }
   }));
 
-  $("org").addEventListener("change", () => versuchen(async () => { org = $("org").value; await laden(); }));
-
   // --- Bausteine fuer Zeilen ----------------------------------------------------------------------
   function haken(an, titel) {
     const eingabe = el("input", { type: "checkbox", checked: Boolean(an) });
@@ -158,7 +320,7 @@
 
   function bereichsWahl(gesetzt) {
     const eigene = haken(gesetzt !== null, "eigene Auswahl");
-    const felder = orgBereiche.map((b) => ({ name: b, h: haken(gesetzt !== null && gesetzt.includes(b), b) }));
+    const felder = orgBereiche.map((b) => ({ name: b, h: haken(gesetzt !== null && gesetzt.includes(b), bereichName(b)) }));
     const zelle = el("td", { className: "bereiche" }, eigene.knoten, el("br"), ...felder.map((f) => f.h.knoten));
     const stand = () => { for (const f of felder) f.h.eingabe.disabled = !eigene.eingabe.checked; };
     eigene.eingabe.addEventListener("change", stand);
@@ -166,21 +328,19 @@
     return { zelle: zelle, wert: () => eigene.eingabe.checked ? felder.filter((f) => f.h.eingabe.checked).map((f) => f.name) : null };
   }
 
-  function knopf(text, klasse, tun) {
-    const k = el("button", { type: "button", className: klasse, textContent: text });
-    k.addEventListener("click", () => versuchen(tun));
-    return k;
-  }
+  const wirksamText = (liste) => ohneRolle(liste).map(bereichName).join(", ") || "nichts";
 
   // --- Mitglieder und Schluessel ----------------------------------------------------------------
   async function laden() {
     const basis = "/v1/verwaltung/" + org;
     const daten = await ruf("GET", basis + "/mitglieder");
+    orgDaten = daten.organization;
     orgBereiche = ohneRolle(daten.organization.bereiche);
+    bekannt[orgDaten.slug] = { anzahl: daten.mitglieder.length, gesperrt: orgDaten.gesperrt };
     $("mitglieder").replaceChildren(...daten.mitglieder.map((m) => {
       const admin = haken(m.admin), gesperrt = haken(m.gesperrt), wahl = bereichsWahl(m.bereiche);
       const pfad = basis + "/mitglieder/" + m.konto;
-      const mail = el("td", { textContent: m.mail });
+      const mail = el("td", { className: "mail", textContent: m.mail });
       if (!m.aktiviert) mail.append(el("br"), el("span", { className: "klein", textContent: "Passwort noch nicht gesetzt" }));
       const neuerLink = knopf("Neuer Link", "still", async () => {
         const neu = await ruf("POST", pfad + "/einladung");
@@ -188,19 +348,20 @@
       });
       neuerLink.hidden = m.aktiviert;
       return el("tr", null, mail, el("td", null, admin.knoten), el("td", null, gesperrt.knoten),
-        wahl.zelle, el("td", { className: "klein", textContent: ohneRolle(m.wirksam).join(", ") || "nichts" }),
-        el("td", null,
+        wahl.zelle, el("td", { className: "klein", textContent: wirksamText(m.wirksam) }),
+        el("td", { className: "aktionen" },
           knopf("Speichern", "", async () => {
             await ruf("PATCH", pfad, { admin: admin.eingabe.checked, gesperrt: gesperrt.eingabe.checked, bereiche: wahl.wert() });
             await laden();
-          }), " ",
-          neuerLink, " ",
+          }),
+          neuerLink,
           knopf("Entfernen", "warn", async () => {
             if (!confirm(m.mail + " aus der Organisation entfernen? Die Schlüssel dieses Mitglieds verfallen.")) return;
             await ruf("DELETE", pfad);
             await laden();
           })));
     }));
+    $("zahl-mitglieder").textContent = String(daten.mitglieder.length);
     $("schluessel-konto").replaceChildren(el("option", { value: "", textContent: "der Organisation" }),
       ...daten.mitglieder.map((m) => el("option", { value: m.konto, textContent: m.mail })));
     const mailVon = Object.fromEntries(daten.mitglieder.map((m) => [m.konto, m.mail]));
@@ -210,18 +371,23 @@
       const pfad = basis + "/schluessel/" + s.id;
       return el("tr", null, el("td", { textContent: s.name }),
         el("td", { textContent: s.konto ? (mailVon[s.konto] || s.konto) : "Organisation" }), el("td", null, gesperrt.knoten),
-        wahl.zelle, el("td", { className: "klein", textContent: ohneRolle(s.wirksam).join(", ") || "nichts" }),
-        el("td", null,
+        wahl.zelle, el("td", { className: "klein", textContent: wirksamText(s.wirksam) }),
+        el("td", { className: "aktionen" },
           knopf("Speichern", "", async () => {
             await ruf("PATCH", pfad, { gesperrt: gesperrt.eingabe.checked, bereiche: wahl.wert() });
             await laden();
-          }), " ",
+          }),
           knopf("Widerrufen", "warn", async () => {
             if (!confirm("Schlüssel „" + s.name + "“ widerrufen? Das lässt sich nicht zurücknehmen.")) return;
             await ruf("DELETE", pfad);
             await laden();
           })));
     }));
+    $("zahl-schluessel").textContent = String(liste.schluessel.length);
+    $("schluessel").closest(".tabelle-rahmen").hidden = liste.schluessel.length === 0;
+    $("schluessel-leer").hidden = liste.schluessel.length > 0;
+    kopfZeigen();
+    ansichtZeigen();
   }
 
   $("mitglied-neu").addEventListener("submit", (ereignis) => {
@@ -246,38 +412,32 @@
     });
   });
 
-  // --- Betreiber: Organisationen ----------------------------------------------------------------
-  const alsListe = (text) => ohneRolle(text.split(",").map((t) => t.trim()).filter(Boolean));
-
-  async function organisationenLaden() {
-    const daten = await ruf("GET", "/v1/betrieb/organisationen");
-    $("organisationen").replaceChildren(...daten.organizations.map((o) => {
-      const bereiche = el("input", { type: "text", value: ohneRolle(o.bereiche).join(", ") });
-      const gesperrt = haken(o.gesperrt);
-      const text = el("input", { type: "text", value: o.meldung, maxLength: 500 });
-      return el("tr", null, el("td", { textContent: o.slug }), el("td", { textContent: o.name }), el("td", null, bereiche),
-        el("td", null, gesperrt.knoten), el("td", null, text),
-        el("td", null, knopf("Speichern", "", async () => {
-          await ruf("PUT", "/v1/betrieb/organisationen/" + o.slug,
-            { bereiche: alsListe(bereiche.value), gesperrt: gesperrt.eingabe.checked, meldung: text.value });
-          await organisationenLaden();
-          if (org === o.slug) await laden();
-        })));
-    }));
+  // --- Betreiber: neue Organisation ---------------------------------------------------------------
+  function neuFormularZeigen() {
+    $("org-neu").reset();
+    neuChips = bereichChips(Object.keys(BEREICHE), [], { aendern: true });
+    $("org-neu-bereiche").replaceChildren(neuChips.knoten);
+    neuAnsicht = true;
+    ansichtZeigen();
+    $("org-kurzname").focus();
   }
+  $("org-neu-zeigen").addEventListener("click", neuFormularZeigen);
+  $("org-neu-abbrechen").addEventListener("click", () => { neuAnsicht = false; ansichtZeigen(); });
 
   $("org-neu").addEventListener("submit", (ereignis) => {
     ereignis.preventDefault();
     versuchen(async () => {
-      await ruf("POST", "/v1/betrieb/organisationen",
-        { kurzname: $("org-kurzname").value, name: $("org-name").value, bereiche: alsListe($("org-bereiche").value) });
+      const neu = await ruf("POST", "/v1/betrieb/organisationen",
+        { kurzname: $("org-kurzname").value, name: $("org-name").value, bereiche: ohneRolle(neuChips.wert()) });
       $("org-neu").reset();
+      neuAnsicht = false;
       // Angelegt ist angelegt: ein Fehler beim Nachladen kommt dazu, statt den Erfolg zu verdecken
       // (sonst trifft ein zweiter Versuch blind auf "gibt es schon").
       melden("Organisation angelegt.", false);
       try {
+        org = neu.organization.slug;      // die neue gleich zeigen
         await organisationenLaden();
-        if (await auswahlLaden() && org) await laden();   // erste Organisation des Betreibers: gleich zeigen
+        if (org) await laden();
       } catch (fehler) {
         melden("Organisation angelegt. " + fehler.message, true);
       }
