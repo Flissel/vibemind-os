@@ -2,12 +2,15 @@
 
 Wer fragt, sagt `wer` (eine Anmeldung mit Organisation und Mitglied). Jeder Aufruf am Speicher
 traegt diese Organisation; eine Kennung aus einer anderen Organisation ist hier unbekannt (404).
-Lesen darf in dieser Stufe jedes Mitglied alles seiner Organisation. Schreiben prueft die Regeln
-aus rechte.py: erst das Ziel laden (404), dann das Recht (403), dann der Aufruf am Speicher.
+Lesen darf jedes Mitglied alles seiner Organisation, ausser Vorhaben im Eingang (Stand `vorhaben`,
+`in_pruefung`, `zurueckgestellt`, `abgelehnt`): die sieht nur, wer `darf_vorhaben_sehen`, fuer
+alle anderen sind sie unbekannt (404). Schreiben prueft die Regeln aus rechte.py: erst das Ziel
+laden (404), dann das Recht (403), dann der Aufruf am Speicher.
 
 Fortschritt wird nur gerechnet (fortschritt.py): kein Weg und kein Feld nimmt eine Prozentzahl
 an. Kein Weg legt ein Projekt oder ein Portfolio an, keiner loescht etwas. Fehler antworten
-immer mit `{"fehler": "<Satz>"}`.
+immer mit `{"fehler": "<Satz>"}`. Die Wege des Eingangs (Vorhaben, Belege, Bewertung,
+Entscheidung) stehen in dienst_eingang.py; `app_bauen` haengt sie an.
 
 Die zwei Seiten (`/` Portfolio, `/projekt?id=` Projekt) und ihre Dateien kommen aus web/, nur
 aus der festen Liste `SEITEN`; ein Pfad aus der Anfrage wird nie zum Dateipfad.
@@ -27,9 +30,19 @@ from pydantic import BaseModel, ConfigDict
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from spaces.portfolio import rechte
+from spaces.portfolio.eingang import FEHLT_SATZ
 from spaces.portfolio.fortschritt import Fortschritt, projekt_fortschritt
 from spaces.portfolio.modell import Abteilung, Anteil, Arbeitspaket, Mitglied, PaketStand, Projekt
-from spaces.portfolio.speicher import Doppelt, NichtGefunden, Speicher, Ungueltig
+from spaces.portfolio.pruefung import Pruefer
+from spaces.portfolio.speicher import (
+    Doppelt,
+    Gesperrt,
+    NichtGefunden,
+    Speicher,
+    Ungueltig,
+    Unvollstaendig,
+    Veraltet,
+)
 
 log = logging.getLogger("portfolio")
 
@@ -41,8 +54,24 @@ NICHT_GEFUNDEN = "Das gibt es hier nicht."
 SCHON_DA = "Diese Abteilung hat an dem Projekt schon einen Anteil."
 RUMPF_FALSCH = "Die Angaben passen nicht: Ein Feld fehlt, hat einen falschen Wert oder ist unbekannt."
 UNERWARTET = "Da ist etwas schiefgegangen. Bitte später erneut versuchen."
+VERALTET = "Die Angaben haben sich inzwischen geändert. Bitte neu laden."
+PRUEFUNG = "Prüfung"  # Urheber im Verlauf, wenn kein Mitglied die Bewertung verlangt hat
+_VERBORGEN = ("vorhaben", "in_pruefung", "zurueckgestellt", "abgelehnt")  # nur mit darf_vorhaben_sehen
 _TEXT_JE_STATUS = {401: NICHT_ANGEMELDET, 403: NICHT_ERLAUBT, 404: NICHT_GEFUNDEN,
                    405: "Diese Aktion gibt es hier nicht."}
+
+# Ein Satz je Grund aus speicher.GRUENDE, wenn der Speicher `Gesperrt(grund)` wirft (409).
+GRUND_SATZ: dict[str, str] = {
+    "laeuft_schon": "Die Bewertung läuft gerade.",
+    "falscher_stand": "Das geht in diesem Stand nicht.",
+    "unveraendert": "An den Angaben hat sich nichts geändert. Es gilt die letzte Bewertung.",
+    "heute_schon": "Heute wurde schon bewertet. Neu bewertet wird höchstens einmal am Tag.",
+    "entschieden": "Über dieses Vorhaben ist schon entschieden.",
+    "keine_bewertung": "Es gibt noch keine Bewertung. Annehmen kann hier nur die Geschäftsführung, mit Begründung.",
+    "bewertung_veraltet": "Die Angaben wurden seit der Bewertung geändert. Erst neu bewerten.",
+    "unter_schwelle": "Die Bewertung liegt unter der Schwelle. Annehmen kann hier nur die Geschäftsführung, "
+                      "mit Begründung.",
+}
 
 WEB = Path(__file__).resolve().parent / "web"
 _HTML, _JS, _CSS = "text/html; charset=utf-8", "text/javascript; charset=utf-8", "text/css; charset=utf-8"
@@ -109,6 +138,19 @@ def _zeit(wert: datetime | None) -> str | None:
 def _abteilung(abteilungen: dict[str, Abteilung], abteilung_id: str) -> dict:
     gefunden = abteilungen.get(abteilung_id)
     return {"id": abteilung_id, "name": gefunden.name if gefunden else UNBEKANNT}
+
+
+def verborgen(wer: Mitglied, projekt: Projekt) -> bool:
+    """Ein Vorhaben im Eingang, das `wer` nicht sehen darf; fuer ihn verhaelt es sich wie unbekannt."""
+    return projekt.stand in _VERBORGEN and not rechte.darf_vorhaben_sehen(wer, projekt)
+
+
+def verlauf_von(speicher: Speicher, ich: Angemeldet, projekt_id: str, namen: dict[str, str]) -> list[dict]:
+    """Der Verlauf eines Projekts, neuester Eintrag zuerst. Ohne Urheber war es die Pruefung."""
+    return [{"zeit": _zeit(e.zeit),
+             "urheber": namen.get(e.urheber_id, UNBEKANNT) if e.urheber_id else PRUEFUNG,
+             "art": e.art, "alt": e.alt, "neu": e.neu}
+            for e in speicher.verlauf(ich.org, projekt_id)]
 
 
 def _paket(paket: Arbeitspaket, namen: dict[str, str]) -> dict:
@@ -181,16 +223,25 @@ def _projekt(speicher: Speicher, ich: Angemeldet, projekt: Projekt, abteilungen:
                            {"id": projekt.projektleitung_id,
                             "name": namen.get(projekt.projektleitung_id, UNBEKANNT)}),
         "darf_fuehren": rechte.darf_fuehren(ich.mitglied, projekt),
-        "verlauf": [{"zeit": _zeit(e.zeit), "urheber": namen.get(e.urheber_id, UNBEKANNT), "art": e.art,
-                     "alt": e.alt, "neu": e.neu}
-                    for e in speicher.verlauf(ich.org, projekt.id)],
+        "verlauf": verlauf_von(speicher, ich, projekt.id, namen),
     })
     return antwort
 
 
+def _sofort(lauf: Callable[[], None]) -> None:
+    lauf()
+
+
 # --- Die App ----------------------------------------------------------------------------------
 def app_bauen(speicher: Speicher, wer: Callable[[Request], Angemeldet],
-              uhr: Callable[[], datetime] = lambda: datetime.now(timezone.utc)) -> FastAPI:
+              uhr: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
+              pruefer: Pruefer | None = None,
+              starten: Callable[[Callable[[], None]], None] = _sofort) -> FastAPI:
+    """Die App. Ohne `pruefer` wird nichts bewertet. `starten` fuehrt einen Prueflauf aus;
+    die Vorgabe sofort in der Anfrage, im Betrieb etwa in einem eigenen Thread."""
+    # Erst hier: dienst_eingang baut auf diesem Modul auf (Ruempfe, Antworten, Fehler).
+    from spaces.portfolio.dienst_eingang import eingang_wege
+
     app = FastAPI(title="portfolio", docs_url=None, redoc_url=None, openapi_url=None)
 
     @app.exception_handler(_Fehler)
@@ -217,6 +268,20 @@ def app_bauen(speicher: Speicher, wer: Callable[[Request], Angemeldet],
     async def ungueltig(request: Request, f: Ungueltig):
         return _antwort(422, f"{f}." if str(f) else RUMPF_FALSCH)
 
+    @app.exception_handler(Gesperrt)
+    async def gesperrt(request: Request, f: Gesperrt):
+        return _antwort(409, GRUND_SATZ.get(f.grund, GRUND_SATZ["falscher_stand"]))
+
+    @app.exception_handler(Unvollstaendig)
+    async def unvollstaendig(request: Request, f: Unvollstaendig):
+        fehlt = [FEHLT_SATZ[schluessel] for schluessel in f.fehlt]
+        return JSONResponse(status_code=409, content={"fehler": f"Es fehlt noch: {', '.join(fehlt)}.",
+                                                      "fehlt": fehlt})
+
+    @app.exception_handler(Veraltet)
+    async def veraltet(request: Request, f: Veraltet):
+        return _antwort(409, VERALTET)
+
     @app.exception_handler(StarletteHTTPException)
     async def http_fehler(request: Request, f: StarletteHTTPException):
         return _antwort(f.status_code, _TEXT_JE_STATUS.get(f.status_code, "Diese Anfrage geht so nicht."))
@@ -237,7 +302,7 @@ def app_bauen(speicher: Speicher, wer: Callable[[Request], Angemeldet],
 
     def projekt_laden(ich: Angemeldet, projekt_id: str) -> Projekt:
         projekt = speicher.projekt(ich.org, projekt_id)
-        if projekt is None:
+        if projekt is None or verborgen(ich.mitglied, projekt):
             raise _Fehler(404, NICHT_GEFUNDEN)
         return projekt
 
@@ -312,6 +377,8 @@ def app_bauen(speicher: Speicher, wer: Callable[[Request], Angemeldet],
         erlaubt(rechte.darf_planen(ich.mitglied, anteil))
         neu = speicher.paket_aufwand_setzen(ich.org, paket.id, rumpf.aufwand_pt, ich.mitglied.id, uhr())
         return _paket(neu, namen_von(ich))
+
+    eingang_wege(app, speicher, angemeldet, uhr, pruefer, starten)
 
     # --- Seiten: nur die Dateien aus SEITEN, ohne Anmeldung (die Daten holt das Skript) -------
     dateien = {name: (WEB / name, art) for name, art in SEITEN.items()}  # fest, beim Bauen der App

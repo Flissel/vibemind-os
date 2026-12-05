@@ -82,7 +82,8 @@ class PruefungGescheitert(Exception):
         self.grund = grund
 
 
-def _last_von(speicher: Speicher, org: str, projekt_id: str, ab_monat: str) -> tuple[Last, ...]:
+def last_von(speicher: Speicher, org: str, projekt_id: str, ab_monat: str) -> tuple[Last, ...]:
+    """Die ganze Last eines Projekts ab `ab_monat`: Aufwandsangaben, Anteile und Pakete aus dem Speicher."""
     # Ein Projekt ohne Einreichung (angelegt vor dem Eingang) traegt nur die Last seiner Pakete.
     einreichung = speicher.einreichung(org, projekt_id)
     aufwaende = einreichung.angaben.aufwaende if einreichung is not None else ()
@@ -109,7 +110,7 @@ def unterlage_bauen(speicher: Speicher, org: str, projekt_id: str, heute: date) 
     # Das Vorhaben zaehlt mit seinen Aufwandsangaben, die laufenden anderen mit ihrer ganzen Last.
     ab_monat = monat_von(heute)
     neu_lasten = projekt_last(projekt_id, angaben.aufwaende, (), (), ab_monat)
-    andere_lasten = [last for p in laufende for last in _last_von(speicher, org, p.id, ab_monat)]
+    andere_lasten = [last for p in laufende for last in last_von(speicher, org, p.id, ab_monat)]
     werte = {
         "kapazitaet_frei": kapazitaet_punkte(neu_lasten, andere_lasten, speicher.kapazitaeten(org)),
         "zeitraum_passt": zeitraum_punkte(angaben.aufwaende, angaben.wunschtermin),
