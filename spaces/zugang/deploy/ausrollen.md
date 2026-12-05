@@ -45,8 +45,10 @@ Vorab, für alle Stufen: Claim in `002_Koordination_Live.md` (Mini-PC, Supabase,
    Dieser Schritt liest nur und ändert nichts.
 2. **Schema noch nicht da?** `printf '%s\n' "SELECT count(*) FROM information_schema.schemata WHERE schema_name = 'zugang';" | <psql>`
    liefert `0`. Dieser Schritt liest nur und ändert nichts.
-3. **Daten-Schnittstelle:** `docker exec <rest-container> printenv PGRST_DB_SCHEMAS` nennt `zugang` nicht, und das
-   bleibt so. Dieser Schritt liest nur und ändert nichts.
+3. **Daten-Schnittstelle:**
+   `docker inspect <rest-container> --format '{{range .Config.Env}}{{println .}}{{end}}' | grep '^PGRST_DB_SCHEMAS='`
+   nennt `zugang` nicht, und das bleibt so. (Im Container selbst gibt es kein `printenv`; der Befehl zeigt nur diese
+   eine Zeile.) Dieser Schritt liest nur und ändert nichts.
 4. **Rechte des allgemeinen Schlüssels zählen:**
    `printf '%s\n' "SELECT privilege_type, count(*) FROM information_schema.role_table_grants WHERE grantee = 'anon' AND table_schema = 'public' GROUP BY 1 ORDER BY 1;" | <psql>`.
    Das Ergebnis notieren. Stehen dort Schreibrechte, bestätigt das, warum die App sich über diesen Dienst anmeldet
@@ -64,7 +66,9 @@ Vorab, für alle Stufen: Claim in `002_Koordination_Live.md` (Mini-PC, Supabase,
 7. **Diesen Schritt führt der Betreiber selbst aus:** den Verwaltungs-Schlüssel der Supabase ablegen, auf dem Mini-PC:
    `( umask 077; grep -m1 '^<NAME-DES-SCHLUESSELS>=' <supabase-ordner>/.env | cut -d= -f2- > laufzeit/supabase-schluessel )`.
    `<NAME-DES-SCHLUESSELS>` ist der Name der Zeile mit dem Verwaltungs-Schlüssel in der `.env` der Supabase (üblich
-   `SERVICE_ROLE_KEY`). Der Wert geht durch die Pipe in die Datei und erscheint nirgends. Danach zeigt
+   `SERVICE_ROLE_KEY`, je nach Aufstellung auch `SUPABASE_SERVICE_ROLE_KEY`; nur die Namen zeigt
+   `grep -oE '^[A-Z_]*SERVICE[A-Z_]*=' <supabase-ordner>/.env`). Der Wert geht durch die Pipe in die Datei und erscheint
+   nirgends. Danach zeigt
    `stat -c '%a %s' laufzeit/supabase-schluessel` den Modus `600` und eine Größe über null.
 8. **Eigenes Ja des Betreibers:** Abbild bauen, auf dem Mini-PC, während dort nichts anderes baut:
    `ZUGANG_TAG=<Git-Kurz-SHA> docker compose build zugang`. Das legt nur das Abbild `zugang/dienst:<Git-Kurz-SHA>` an.
@@ -112,7 +116,9 @@ Rechte und Rollen ändert es nicht; eine Sicherung fremder Schemas ist darum nic
    Zeilen mit `ok`. Dieser Schritt liest nur und ändert nichts.
 3. **Eigenes Ja des Betreibers:** Netzweg öffnen, auf dem Mini-PC:
    `tailscale serve --bg --https=8173 http://127.0.0.1:8173` (ggf. mit `sudo`). Danach zeigt `tailscale serve status`
-   8173 neben den bisherigen Freigaben. Die Freigaben der anderen Dienste bleiben, wie sie sind.
+   8173 neben den bisherigen Freigaben. Die Freigaben der anderen Dienste bleiben, wie sie sind. Wer das vorher und
+   nachher vergleicht, vergleicht sortiert: `tailscale serve status` gibt einen Teil seiner Liste bei jedem Aufruf in
+   anderer Reihenfolge aus.
 4. **Rauchprobe über das private Netz**, am PC im `<ZWEIG-CHECKOUT>` (Python mit `httpx`):
    `ZUGANG_ADRESSE=https://<name-des-mini-pc-im-tailnet>:8173 python -m spaces.zugang.deploy.rauchprobe`. Erwartung:
    nur Zeilen mit `ok`. Dieser Schritt liest nur und ändert nichts.
