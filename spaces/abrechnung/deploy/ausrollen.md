@@ -53,8 +53,10 @@ im `WORKBOARD.md` setzen und sofort committen; bei fremdem aktivem Claim nichts 
    `printf '%s\n' "SELECT (SELECT count(*) FROM information_schema.schemata WHERE schema_name = 'abrechnung'), (SELECT count(*) FROM pg_roles WHERE rolname = 'abrechnung_dienst');" | <psql> -At`
    liefert genau die Zeile `0|0`. Sonst anhalten und klären, woher Schema oder Rolle kommen. Dieser Schritt liest nur und ändert
    nichts.
-3. **Daten-Schnittstelle:** `docker exec <rest-container> printenv PGRST_DB_SCHEMAS` nennt `abrechnung` nicht, und
-   das bleibt so. Dieser Schritt liest nur und ändert nichts.
+3. **Daten-Schnittstelle:**
+   `docker inspect <rest-container> --format '{{range .Config.Env}}{{println .}}{{end}}' | grep '^PGRST_DB_SCHEMAS='`
+   nennt `abrechnung` nicht, und das bleibt so. (Im Container selbst gibt es kein `printenv`; der Befehl zeigt nur
+   diese eine Zeile.) Dieser Schritt liest nur und ändert nichts.
 4. **Eigenes Ja des Betreibers:** Code auf den Mini-PC bringen, am PC im `<ZWEIG-CHECKOUT>`:
    `git archive --format=tar <commit> spaces/__init__.py spaces/zugang/__init__.py spaces/zugang/einlass.py spaces/abrechnung | ssh <mini-pc> 'mkdir -p ~/abrechnung-build && tar -x -C ~/abrechnung-build'`.
    Das legt nur den Ordner `~/abrechnung-build` an oder überschreibt darin die Dateien des Dienstes; `laufzeit/` ist
@@ -212,7 +214,9 @@ braucht ein eigenes Ja und hat einen Rückweg (unten).
    acht Zeilen mit `ok`. Dieser Schritt liest nur und ändert nichts.
 7. **Eigenes Ja des Betreibers:** Netzweg öffnen, auf dem Mini-PC:
    `tailscale serve --bg --https=8176 http://127.0.0.1:8176` (ggf. mit `sudo`). Danach zeigt `tailscale serve status`
-   8176 neben den bisherigen Freigaben. Die Freigaben der anderen Dienste bleiben, wie sie sind.
+   8176 neben den bisherigen Freigaben. Die Freigaben der anderen Dienste bleiben, wie sie sind. Wer das vorher und
+   nachher vergleicht, vergleicht sortiert: `tailscale serve status` gibt einen Teil seiner Liste bei jedem Aufruf in
+   anderer Reihenfolge aus.
 8. **Rauchprobe über das private Netz**, am PC im `<ZWEIG-CHECKOUT>` (Python mit `httpx`):
    `ABRECHNUNG_ADRESSE=https://<name-des-mini-pc-im-tailnet>:8176 python -m spaces.abrechnung.deploy.rauchprobe`.
    Erwartung: vier Zeilen mit `ok`. Ohne `--mit-schluessel` verlässt der Dienst-Schlüssel den Mini-PC nicht. Dieser
