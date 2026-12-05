@@ -391,6 +391,36 @@ def test_agent_aendert_seinen_entwurf_bis_ein_mensch_ihn_speichert():
     assert vorher == _stand()
 
 
+class _Veraltet:
+    """Der echte Speicher, nur liefert `angebot` fuer eine Kennung einen frueheren Stand: als habe
+    die Schnittstelle gelesen, kurz bevor ein Mensch den Entwurf gespeichert hat."""
+
+    def __init__(self, echt: SpeicherImGedaechtnis, frueher) -> None:
+        self._echt, self._frueher = echt, frueher
+
+    def __getattr__(self, name: str):
+        return getattr(self._echt, name)
+
+    def angebot(self, org: str, angebot_id: str):
+        return self._frueher if angebot_id == self._frueher.id else self._echt.angebot(org, angebot_id)
+
+
+def test_menschen_entwurf_haelt_auch_wenn_der_mensch_zwischen_pruefung_und_schreiben_speichert():
+    """Die fruehe Pruefung sieht den alten Stand und laesst den Agenten durch; der Speicher haelt ihn auf."""
+    rumpf = {"kunde_id": kunde(), "zeilen": [{"schluessel": "beratung", "menge_hundertstel": 200}]}
+    a = c("agent").post("/v1/angebote", json=rumpf).json()["id"]
+    frueher = speicher.angebot(ORG, a)
+    mensch = c("mensch").put(f"/v1/angebote/{a}", json={**rumpf, "gueltig_tage": 14}).json()
+    assert (mensch["von_mensch_bearbeitet"], mensch["version"]) == (True, 2)
+    vorher = _stand()
+    veraltet = app_bauen(_Veraltet(speicher, frueher), _wer, AU, uhr=lambda: T)
+    r = TestClient(veraltet, headers={"x-test-wer": "agent"}).put(
+        f"/v1/angebote/{a}", json={**rumpf, "kunde_id": anderer_kunde()})
+    assert (r.status_code, r.json()) == (403, {"fehler": _MENSCHEN_ENTWURF})
+    assert vorher == _stand()
+    assert speicher.angebot(ORG, a).version == 2
+
+
 def test_reihenfolge_beim_aendern_eines_entwurfs():
     """401, 403 fuer den Weg, 404 fuer unbekannt oder fremd, 403 fuer den Menschen-Entwurf, dann der Rumpf."""
     des_agenten = entwurf_id()

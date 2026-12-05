@@ -14,6 +14,7 @@ from spaces.abrechnung.speicher import (
     NichtGefunden,
     SpeicherImGedaechtnis,
     Ungueltig,
+    Verboten,
     ZeilenEingabe,
 )
 
@@ -249,8 +250,9 @@ def test_entwurf_merkt_sich_dass_ein_mensch_ihn_gespeichert_hat(w):
     assert a.von_mensch_bearbeitet is False
     a = w.s.angebot_speichern("o1", a.id, w.kunde.id, [E("beratung", 300)], 30, M, T)
     assert a.von_mensch_bearbeitet is True
-    a = w.s.angebot_speichern("o1", a.id, w.kunde.id, [E("beratung", 400)], 30, AG, T)
-    assert a.von_mensch_bearbeitet is True
+    with pytest.raises(Verboten):
+        w.s.angebot_speichern("o1", a.id, w.kunde.id, [E("beratung", 400)], 30, AG, T)
+    assert w.s.angebot("o1", a.id).von_mensch_bearbeitet is True
     assert w.s.angebot_speichern("o1", None, w.kunde.id, [E("beratung", 100)], 30, M, T).von_mensch_bearbeitet is True
 
 
@@ -262,6 +264,27 @@ def test_mensch_speichert_unveraendert_merkt_es_ohne_eintrag_und_ohne_version(w)
     assert w.s.angebot("o1", a.id) == b
 
 
+def test_agent_aendert_keinen_menschen_entwurf_im_speicher(w):
+    """Die Garantie selbst: unter dem Schloss des Speichers, nicht erst in der Schnittstelle."""
+    a = w.s.angebot_speichern("o1", None, w.kunde.id, [E("beratung", 400, 10000, "Erstkunde")], 30, M, T)
+    vorher = (w.s.angebote("o1"), w.s.verlauf("o1"))
+    with pytest.raises(Verboten, match="^Diesen Entwurf hat ein Mensch bearbeitet. Ein Agent darf ihn nicht ändern.$"):
+        w.s.angebot_speichern("o1", a.id, w.kunde.id, [E("beratung", 400)], 30, AG, T)
+    assert (w.s.angebote("o1"), w.s.verlauf("o1")) == vorher
+    assert w.s.angebot("o1", a.id).version == 1
+
+
+def test_reihenfolge_der_pruefungen_beim_menschen_entwurf(w):
+    """Unbekannt, dann kein Entwurf, dann Menschen-Entwurf, dann der Inhalt."""
+    a = w.s.angebot_speichern("o1", None, w.kunde.id, [E("beratung", 100)], 30, M, T)
+    with pytest.raises(NichtGefunden):
+        w.s.angebot_speichern("o1", "gibtsnicht", w.kunde.id, [], 0, AG, T)
+    with pytest.raises(Verboten):
+        w.s.angebot_speichern("o1", a.id, w.kunde.id, [], 0, AG, T)
+    with pytest.raises(Gesperrt):
+        w.s.angebot_speichern("o1", gesendetes(w).id, w.kunde.id, [], 0, AG, T)
+
+
 def test_version_zaehlt_jedes_speichern_das_etwas_aendert(w):
     a = w.s.angebot_speichern("o1", None, w.kunde.id, [E("beratung", 100)], 30, M, T)
     assert a.version == 1
@@ -270,7 +293,7 @@ def test_version_zaehlt_jedes_speichern_das_etwas_aendert(w):
 
 
 def test_senden_mit_alter_version_ist_gesperrt_und_aendert_nichts(w):
-    a = w.s.angebot_speichern("o1", None, w.kunde.id, [E("beratung", 100)], 30, M, T)
+    a = w.s.angebot_speichern("o1", None, w.kunde.id, [E("beratung", 100)], 30, AG, T)
     b = w.s.angebot_speichern("o1", a.id, w.kunde.id, [E("beratung", 200)], 30, AG, T)
     assert (a.version, b.version) == (1, 2)
     vorher = (w.s.angebote("o1"), w.s.verlauf("o1"))

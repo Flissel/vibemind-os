@@ -32,7 +32,15 @@ from spaces.abrechnung.geld import summe, zeilenbetrag
 from spaces.abrechnung.modell import Angebot, Einheit, Fassung, Kunde, Paket, PaketZeile, Position, Urheber
 from spaces.abrechnung.rechte import HANDLUNGEN, Handlung, darf
 from spaces.abrechnung.regeln import abweichungen, anzeige_stand, gueltige_fassung
-from spaces.abrechnung.speicher import Gesperrt, NichtGefunden, Speicher, Ungueltig, ZeilenEingabe
+from spaces.abrechnung.speicher import (
+    MENSCHEN_ENTWURF,
+    Gesperrt,
+    NichtGefunden,
+    Speicher,
+    Ungueltig,
+    Verboten,
+    ZeilenEingabe,
+)
 
 GUELTIG_TAGE_VORGABE = 30
 VERLAUF_HOECHSTENS = 100
@@ -50,7 +58,6 @@ _DATEIEN: dict[str, tuple[Path, str]] = {
     "stil.css": (WEB / "stil.css", "text/css; charset=utf-8"),
 }
 _GENAU_EINS = "zeilen_oder_paket"
-_MENSCHEN_ENTWURF = "Diesen Entwurf hat ein Mensch bearbeitet. Ein Agent darf ihn nicht ändern."
 Entscheidung = Literal["angenommen", "abgelehnt"]
 
 
@@ -67,7 +74,7 @@ class NichtAngemeldet(Exception):
 
 
 class _Verboten(Exception):
-    """Die Handlung ist fuer diese Art nicht erlaubt. Ohne Text gilt der allgemeine Satz."""
+    """Die Handlung ist fuer diese Art nicht erlaubt."""
 
 
 # --- Ruempfe: unbekannte Felder verboten, Zahlen und Texte streng ---------------------------
@@ -276,6 +283,7 @@ def app_bauen(speicher: Speicher, wer: Callable[[Request], Angemeldet], ausstell
         return _fehler(401, "Nicht angemeldet.")
 
     @app.exception_handler(_Verboten)
+    @app.exception_handler(Verboten)
     async def _403(request: Request, fehler: Exception) -> JSONResponse:
         return _fehler(403, str(fehler) or "Das ist nicht erlaubt.")
 
@@ -346,10 +354,11 @@ def app_bauen(speicher: Speicher, wer: Callable[[Request], Angemeldet], ausstell
 
     def entwurf_aendern(ich: Angemeldet, angebot_id: str) -> None:
         """Vor dem Rumpf: unbekannt oder fremd ist 404. Wer nicht abweichen darf, also der Agent,
-        aendert keinen Entwurf, den schon ein Mensch gespeichert hat."""
+        aendert keinen Entwurf, den schon ein Mensch gespeichert hat. Das hier sorgt nur dafuer,
+        dass die 403 vor dem Rumpf kommt; die Garantie gibt der Speicher beim Schreiben."""
         a = angebot_von(ich, angebot_id)
         if a.von_mensch_bearbeitet and not darf(ich.urheber.art, "preis_abweichen"):
-            raise _Verboten(_MENSCHEN_ENTWURF)
+            raise Verboten(MENSCHEN_ENTWURF)
 
     def voll(ich: Angemeldet, a: Angebot, jetzt: datetime) -> dict[str, object]:
         return _angebot_voll(a, speicher.kunde(ich.org, a.kunde_id), jetzt.date())

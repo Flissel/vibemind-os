@@ -48,6 +48,7 @@ _EINHEITEN = frozenset(get_args(Einheit))
 _ENTSCHEIDUNGEN = ("angenommen", "abgelehnt")
 _PREISLISTE_GEAENDERT = "Die Preisliste hat sich geändert. Bitte den Entwurf neu speichern."
 _ENTWURF_GEAENDERT = "Der Entwurf wurde inzwischen geändert. Bitte neu laden und prüfen."
+MENSCHEN_ENTWURF = "Diesen Entwurf hat ein Mensch bearbeitet. Ein Agent darf ihn nicht ändern."
 
 
 class NichtGefunden(LookupError):
@@ -62,6 +63,10 @@ class Gesperrt(ValueError):
     """Der Stand laesst die Handlung nicht mehr zu."""
 
 
+class Verboten(PermissionError):
+    """Wer handelt, darf diesen Stand nicht aendern."""
+
+
 @dataclass(frozen=True)
 class ZeilenEingabe:
     """Eine Zeile, wie sie zum Speichern kommt; `einzelpreis_cent=None` heisst Listenpreis."""
@@ -73,6 +78,9 @@ class ZeilenEingabe:
 
 
 class Speicher(Protocol):
+    """Hat ein Mensch einen Entwurf gespeichert, weist `angebot_speichern` jeden anderen Urheber mit
+    `Verboten` ab, geprueft im selben Schritt (Schloss oder Transaktion) wie das Schreiben."""
+
     def fassungen(self, org: str) -> list[Fassung]: ...                 # nach gueltig_ab aufsteigend
     def pakete(self, org: str) -> list[Paket]: ...                      # nach Name
     def kunden(self, org: str) -> list[Kunde]: ...                      # nach Rechnungsname
@@ -336,6 +344,8 @@ class SpeicherImGedaechtnis:
                 raise NichtGefunden("Kunde nicht gefunden.")
             if alt is not None and alt.stand != "entwurf":
                 raise Gesperrt("Nur ein Entwurf lässt sich ändern.")
+            if alt is not None and alt.von_mensch_bearbeitet and urheber.art != "mensch":
+                raise Verboten(MENSCHEN_ENTWURF)
             liste = _liste_am(d.fassungen, jetzt.date())
             if liste is None:
                 raise Ungueltig("Heute gilt keine Preisliste.")
