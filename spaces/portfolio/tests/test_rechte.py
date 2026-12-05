@@ -1,10 +1,21 @@
 """Tests fuer rechte.py. Von der Repo-Wurzel: python -m pytest spaces/portfolio/tests -q."""
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import datetime
 
 from spaces.portfolio.modell import Anteil, Mitglied, Projekt
-from spaces.portfolio.rechte import darf_fuehren, darf_planen, darf_stand_setzen
+from spaces.portfolio.rechte import (
+    darf_bewertung_verlangen,
+    darf_entscheiden,
+    darf_fuehren,
+    darf_kapazitaet_pflegen,
+    darf_planen,
+    darf_stand_setzen,
+    darf_ueberstimmen,
+    darf_vorhaben_aendern,
+    darf_vorhaben_sehen,
+)
 
 it_m = Mitglied(id="it-m", name="Mitarbeit IT", abteilung_id="it", stufe="mitarbeit")
 it_l = Mitglied(id="it-l", name="Leitung IT", abteilung_id="it", stufe="leitung")
@@ -28,3 +39,62 @@ def test_planen_nur_leitung_der_abteilung():
 
 def test_fuehren_nur_projektleitung():
     assert darf_fuehren(mk_l, projekt) and not darf_fuehren(it_l, projekt) and not darf_fuehren(gf, projekt)
+
+
+# --- Rechte am Eingang ------------------------------------------------------------------------
+milo = Mitglied(id="milo", name="Milo", abteilung_id="marketing", stufe="mitarbeit")
+mara = Mitglied(id="mara", name="Mara", abteilung_id="marketing", stufe="leitung")
+ida = Mitglied(id="ida", name="Ida", abteilung_id="it", stufe="leitung")
+kemal = Mitglied(id="kemal", name="Kemal", abteilung_id="kundenservice", stufe="mitarbeit")
+gesa = Mitglied(id="gesa", name="Gesa", abteilung_id="geschaeftsfuehrung", stufe="geschaeftsfuehrung")
+ilja = Mitglied(id="ilja", name="Ilja", abteilung_id="it", stufe="mitarbeit")
+
+vorhaben = Projekt(id="v1", name="Vorhaben", stand="in_pruefung", art="intern", auftraggeber="Marketing",
+                   projektleitung_id=None, eingereicht_von_id=milo.id,
+                   eingereicht_am=datetime(2026, 12, 5, 9, 0))
+
+
+def _gilt(regel, projekt_, wahr, falsch):
+    assert [m.name for m in wahr if not regel(m, projekt_)] == []
+    assert [m.name for m in falsch if regel(m, projekt_)] == []
+
+
+def test_vorhaben_sehen_wer_eingereicht_hat_jede_leitung_und_geschaeftsfuehrung():
+    _gilt(darf_vorhaben_sehen, vorhaben, wahr=[milo, mara, ida, gesa], falsch=[kemal])
+
+
+def test_vorhaben_aendern_nur_wer_eingereicht_hat():
+    _gilt(darf_vorhaben_aendern, vorhaben, wahr=[milo], falsch=[mara, gesa, ida, kemal])
+
+
+def test_entscheiden_leitung_und_geschaeftsfuehrung():
+    _gilt(darf_entscheiden, vorhaben, wahr=[mara, ida, gesa], falsch=[milo, kemal])
+
+
+def test_ueberstimmen_nur_geschaeftsfuehrung():
+    _gilt(darf_ueberstimmen, vorhaben, wahr=[gesa], falsch=[mara, ida, milo, kemal])
+
+
+def test_bewertung_verlangen_im_eingang():
+    _gilt(darf_bewertung_verlangen, vorhaben, wahr=[milo, mara, gesa], falsch=[kemal])
+
+
+def test_wer_eingereicht_hat_entscheidet_nie_ueber_das_eigene_vorhaben():
+    von_mara = replace(vorhaben, eingereicht_von_id=mara.id)
+    assert not darf_entscheiden(mara, von_mara) and darf_entscheiden(ida, von_mara)
+    von_gesa = replace(vorhaben, eingereicht_von_id=gesa.id)
+    assert not darf_entscheiden(gesa, von_gesa) and not darf_ueberstimmen(gesa, von_gesa)
+
+
+def test_bewertung_verlangen_nach_dem_eingang_nur_wer_entscheiden_darf():
+    laeuft = replace(vorhaben, stand="laeuft")
+    assert not darf_bewertung_verlangen(milo, laeuft) and darf_bewertung_verlangen(mara, laeuft)
+    for stand in ("vorhaben", "zurueckgestellt"):
+        assert darf_bewertung_verlangen(milo, replace(vorhaben, stand=stand))
+
+
+def test_kapazitaet_pflegt_nur_die_leitung_der_abteilung():
+    assert darf_kapazitaet_pflegen(ida, "it")
+    assert not darf_kapazitaet_pflegen(ida, "marketing")
+    assert not darf_kapazitaet_pflegen(ilja, "it")
+    assert not darf_kapazitaet_pflegen(gesa, "it")

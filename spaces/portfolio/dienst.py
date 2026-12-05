@@ -177,8 +177,9 @@ def _projekt(speicher: Speicher, ich: Angemeldet, projekt: Projekt, abteilungen:
         "art": projekt.art,
         "auftraggeber": projekt.auftraggeber,
         "vertragsstand": projekt.vertragsstand,
-        "projektleitung": {"id": projekt.projektleitung_id,
-                           "name": namen.get(projekt.projektleitung_id, UNBEKANNT)},
+        "projektleitung": ({"id": None, "name": None} if projekt.projektleitung_id is None else
+                           {"id": projekt.projektleitung_id,
+                            "name": namen.get(projekt.projektleitung_id, UNBEKANNT)}),
         "darf_fuehren": rechte.darf_fuehren(ich.mitglied, projekt),
         "verlauf": [{"zeit": _zeit(e.zeit), "urheber": namen.get(e.urheber_id, UNBEKANNT), "art": e.art,
                      "alt": e.alt, "neu": e.neu}

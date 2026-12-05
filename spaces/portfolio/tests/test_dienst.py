@@ -6,6 +6,7 @@ angemeldet ist; alle Clients eines Tests teilen den Speicher.
 from __future__ import annotations
 
 import warnings
+from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -250,6 +251,15 @@ def test_projekt_mit_paketen_und_verlauf(c):
     assert (mk["geplant"], mk["arbeitspakete"]) == (False, [])
     assert {e["urheber"] for e in p["verlauf"]} == {"Kira", "Kemal"}
     assert set(p["verlauf"][0]) == {"zeit", "urheber", "art", "alt", "neu"}
+
+
+def test_projekt_ohne_projektleitung(c, speicher):
+    kennung = handbuch(c)["id"]
+    # Bis der Speicher Vorhaben ohne Projektleitung anlegen kann, direkt im Bestand setzen.
+    bestand = speicher._bestand(ORG)
+    bestand.projekte[kennung] = replace(bestand.projekte[kennung], projektleitung_id=None)
+    p = c("Milo").get(f"/v1/projekte/{kennung}").json()
+    assert (p["projektleitung"], p["darf_fuehren"]) == ({"id": None, "name": None}, False)
 
 
 def test_schreibende_wege_liefern_das_ergebnis(c, speicher):

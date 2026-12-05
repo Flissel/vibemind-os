@@ -2,14 +2,15 @@
 
 Ein Projekt hat Anteile, je Abteilung einen. Ein Anteil hat Arbeitspakete mit Aufwand in
 Personentagen. Fortschritt ist kein Feld: er wird aus den Arbeitspaketen gerechnet
-(siehe fortschritt.py). Felder fuer Geld oder Bankdaten gibt es nicht.
+(siehe fortschritt.py). Felder fuer Geld oder Bankdaten gibt es nicht. Die Angaben eines
+eingereichten Vorhabens stehen in eingang.py.
 """
 from __future__ import annotations
 
 import re
 from dataclasses import dataclass
 from datetime import date, datetime
-from typing import Literal
+from typing import Literal, get_args
 
 Stufe = Literal["mitarbeit", "leitung", "geschaeftsfuehrung"]
 ProjektStand = Literal["vorhaben", "in_pruefung", "angenommen", "laeuft", "abgeschlossen",
@@ -17,6 +18,11 @@ ProjektStand = Literal["vorhaben", "in_pruefung", "angenommen", "laeuft", "abges
 PaketStand = Literal["offen", "in_arbeit", "erledigt"]
 Art = Literal["intern", "extern"]
 Vertragsstand = Literal["kein", "angebot", "beauftragt", "unterschrieben"]
+Sicht = Literal["nutzen", "dringlichkeit", "machbarkeit", "risiko", "passung"]
+SICHTEN: tuple[Sicht, ...] = get_args(Sicht)
+EntscheidungsArt = Literal["angenommen", "abgelehnt", "zurueckgestellt"]
+Anlass = Literal["eingang", "leitung"]
+AuftragsStand = Literal["offen", "fertig", "gescheitert", "veraltet"]
 
 _MONAT = re.compile(r"^[0-9]{4}-(0[1-9]|1[0-2])$")  # nur ASCII-Ziffern, sonst ordnet der Textvergleich falsch
 _AUFWAND_MIN = 1
@@ -44,7 +50,7 @@ class Projekt:
     stand: ProjektStand
     art: Art
     auftraggeber: str
-    projektleitung_id: str
+    projektleitung_id: str | None  # None, solange ein Vorhaben noch keine Projektleitung hat
     eingereicht_von_id: str
     eingereicht_am: datetime
     vertragsstand: Vertragsstand = "kein"
@@ -87,6 +93,75 @@ class VerlaufsEintrag:
     art: str
     alt: str
     neu: str
+
+
+@dataclass(frozen=True)
+class Ziel:
+    """Ein Unternehmensziel, auf das ein Vorhaben einzahlen kann."""
+
+    id: str
+    text: str
+
+
+@dataclass(frozen=True)
+class Kapazitaet:
+    """Wie viele Personentage eine Abteilung in einem Monat fuer Projekte hat, gepflegt von ihrer Leitung."""
+
+    abteilung_id: str
+    monat: str
+    tage: int
+    gesetzt_von_id: str
+    gesetzt_am: datetime
+
+
+@dataclass(frozen=True)
+class Entscheidung:
+    """Annahme, Ablehnung oder Zurueckstellen eines Vorhabens.
+
+    `prozent` und `schwelle` halten die Lage zum Zeitpunkt der Entscheidung fest.
+    """
+
+    id: str
+    projekt_id: str
+    zeit: datetime
+    art: EntscheidungsArt
+    von_id: str
+    begruendung: str
+    ueberstimmt: bool
+    prozent: int | None
+    schwelle: int
+
+
+@dataclass(frozen=True)
+class Vorziehen:
+    """Ein Vorhaben steht ausser der Reihe vorn, bis jemand das mit Grund wieder entfernt."""
+
+    id: str
+    projekt_id: str
+    gesetzt_von_id: str
+    gesetzt_am: datetime
+    grund: str
+    entfernt_von_id: str | None = None
+    entfernt_am: datetime | None = None
+    entfernt_grund: str | None = None
+
+
+@dataclass(frozen=True)
+class Pruefauftrag:
+    """Ein Auftrag, ein Vorhaben zu bewerten, gebunden an den Stand seiner Angaben.
+
+    `verlangt_von_id` ist None, wenn kein Mitglied den Auftrag verlangt hat.
+    """
+
+    id: str
+    projekt_id: str
+    anlass: Anlass
+    verlangt_von_id: str | None
+    angaben_stand: str
+    angelegt_am: datetime
+    stand: AuftragsStand = "offen"
+    grund: str = ""
+    beendet_am: datetime | None = None
 
 
 def monat_gueltig(wert: str) -> bool:
