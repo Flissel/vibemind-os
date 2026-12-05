@@ -21,7 +21,7 @@
   let orgBereiche = [];
   let neuAnsicht = false;        // rechts steht "Neue Organisation" statt der gewaehlten
   let kopfChips = null, neuChips = null;
-  const bekannt = {};            // Kurzname -> { anzahl, gesperrt }, sobald die Organisation einmal geladen war
+  let bekannt = {};              // Kurzname -> { anzahl, gesperrt }, sobald die Organisation einmal geladen war
   // Die Verwaltung kommt nur ueber die Rolle (Betreiber, Admin), nie als Bereich: die Seite bietet sie
   // nirgends zum Ankreuzen oder Eintragen an.
   const ROLLEN_BEREICH = "verwaltung";
@@ -77,6 +77,13 @@
   }
   $("meldung").addEventListener("click", () => { $("meldung").hidden = true; });
 
+  // Scheitert der Eintritt ueber die App, bleibt #innen verborgen und es gibt kein Formular. Damit
+  // nach dem Wegklicken der Meldung keine leere Seite bleibt, steht der Grund auf einer Karte.
+  function stoerungZeigen(text) {
+    $("stoerung-text").textContent = text;
+    $("stoerung").hidden = false;
+  }
+
   function einmalZeigen(titel, wert, hinweis) {
     const zu = el("button", { type: "button", className: "still klein-knopf", textContent: "Schließen" });
     zu.addEventListener("click", () => { $("einmal").hidden = true; });
@@ -130,6 +137,8 @@
 
   function abgemeldet(text) {
     anmeldung = null; org = null; betreiber = false; orgs = []; orgDaten = null; neuAnsicht = false;
+    bekannt = {}; kopfVon = null; kopfStand = null; orgBereiche = [];
+    offen.clear();
     $("innen").hidden = true;
     $("anmelden").hidden = false;
     $("einmal").hidden = true;
@@ -233,7 +242,11 @@
 
   // --- Kopf der gewaehlten Organisation -----------------------------------------------------------
   let kopfVon = null;            // fuer welche Organisation der Kopf zuletzt stand
-  function kopfZeigen() {
+  let kopfStand = null;          // Organisation, gespeicherte Bereiche und Rolle, aus denen die Kopf-Chips sind
+  // Die Chips werden nur neu gebaut, wenn sich Organisation, ihre gespeicherten Bereiche oder die Rolle
+  // geaendert haben (oder mit `erzwingen`, beim Verwerfen). Sonst bleibt eine noch nicht gespeicherte
+  // Wahl stehen, auch wenn das Speichern einer Zeile oder ein Einladen nachlaedt.
+  function kopfZeigen(erzwingen) {
     const o = orgDaten;
     if (kopfVon !== o.slug) $("einstellungen").hidden = true;   // offene Einstellungen gehoeren zur vorigen
     kopfVon = o.slug;
@@ -244,16 +257,22 @@
     $("org-unterzeile").classList.toggle("warn-text", Boolean(o.gesperrt));
     $("einstellungen-zeigen").hidden = !betreiber;
     if (!betreiber) $("einstellungen").hidden = true;
-    $("einst-gesperrt").checked = Boolean(o.gesperrt);
-    $("einst-meldung").value = o.meldung || "";
+    if ($("einstellungen").hidden) {           // ein offenes Formular behaelt, was gerade eingetippt wird
+      $("einst-gesperrt").checked = Boolean(o.gesperrt);
+      $("einst-meldung").value = o.meldung || "";
+    }
     const vorher = orgBereiche;
-    kopfChips = bereichChips(Object.keys(BEREICHE), vorher, { aendern: betreiber,
-      beiAenderung: () => { $("bereiche-knoepfe").hidden = gleich(kopfChips.wert(), vorher); } });
-    $("org-bereiche").replaceChildren(kopfChips.knoten);
-    $("bereiche-knoepfe").hidden = true;
+    const stand = o.slug + "|" + [...vorher].sort().join(",") + "|" + betreiber;
+    if (erzwingen || stand !== kopfStand) {
+      kopfStand = stand;
+      kopfChips = bereichChips(Object.keys(BEREICHE), vorher, { aendern: betreiber,
+        beiAenderung: () => { $("bereiche-knoepfe").hidden = gleich(kopfChips.wert(), vorher); } });
+      $("org-bereiche").replaceChildren(kopfChips.knoten);
+      $("bereiche-knoepfe").hidden = true;
+    }
   }
 
-  $("bereiche-verwerfen").addEventListener("click", () => kopfZeigen());
+  $("bereiche-verwerfen").addEventListener("click", () => kopfZeigen(true));
   $("bereiche-speichern").addEventListener("click", () => versuchen(async () => {
     await ruf("PUT", "/v1/betrieb/organisationen/" + org, { bereiche: ohneRolle(kopfChips.wert()) });
     await organisationenLaden();
@@ -467,9 +486,13 @@
           }))]);
   }
 
+  // Laedt die gewaehlte Organisation. Wurde inzwischen eine andere gewaehlt (oder abgemeldet), wird die
+  // spaete Antwort verworfen, statt die neue Ansicht zu ueberschreiben.
   async function laden() {
-    const basis = "/v1/verwaltung/" + org;
+    const fuer = org;
+    const basis = "/v1/verwaltung/" + fuer;
     const daten = await ruf("GET", basis + "/mitglieder");
+    if (fuer !== org) return;
     orgDaten = daten.organization;
     orgBereiche = ohneRolle(daten.organization.bereiche);
     bekannt[orgDaten.slug] = { anzahl: daten.mitglieder.length, gesperrt: orgDaten.gesperrt };
@@ -481,6 +504,7 @@
       ...daten.mitglieder.map((m) => el("option", { value: m.konto, textContent: m.mail })));
     const mailVon = Object.fromEntries(daten.mitglieder.map((m) => [m.konto, m.mail]));
     const liste = await ruf("GET", basis + "/schluessel");
+    if (fuer !== org) return;
     $("schluessel").replaceChildren(...liste.schluessel.map((s) => schluesselZeile(s, basis, mailVon)));
     $("zahl-schluessel").textContent = String(liste.schluessel.length);
     $("schluessel").closest(".tabelle-rahmen").hidden = liste.schluessel.length === 0;
@@ -566,8 +590,13 @@
     try {
       meine = await ruf("GET", "/v1/organisationen");
     } catch (fehler) {
-      if (appZeichen && fehler.status !== 401) melden(fehler.status === 0 ? NICHT_ERREICHBAR : fehler.message, true);
-      return;                // 401 mit Zeichen: ruf hat den Ablauf schon gemeldet
+      // Mit Zeichen steht der Grund auf einer Karte, die bleibt (bei 401 der Ablauf-Text aus ruf); die
+      // gleiche Meldung oben waere doppelt. Im Browser: still beim Formular.
+      if (appZeichen) {
+        stoerungZeigen(fehler.status === 0 ? NICHT_ERREICHBAR : fehler.message);
+        melden("", false);
+      }
+      return;
     }
     if (anmeldung) return;   // inzwischen ueber das Formular angemeldet
     ueberApp = true;

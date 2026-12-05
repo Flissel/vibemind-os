@@ -148,18 +148,27 @@ def test_stil_setzt_hintergrund_und_schrift_selbst():
     assert re.search(r"(?<![-\w])color\s*:\s*#f0e8ff\b", regel.group(1))
 
 
+def _bereiche_block(skript: str) -> str:
+    """Der Quelltext der Tabelle BEREICHE aus verwaltung.js."""
+    anfang = skript.index("const BEREICHE = ")
+    return skript[anfang:skript.index("});", anfang)]
+
+
 def _bereiche_tabelle(skript: str) -> dict[str, str]:
     """Die Tabelle BEREICHE aus verwaltung.js: Kennung -> Zeile."""
-    anfang = skript.index("const BEREICHE = ")
-    block = skript[anfang:skript.index("});", anfang)]
+    block = _bereiche_block(skript)
     return {m.group(1): m.group(0) for m in re.finditer(r'(?m)^\s+([a-z][a-z0-9_-]*): \{ name: "[^"]+", symbol: "[^"]+" \}', block)}
 
 
 def test_bereiche_haben_namen_und_symbol():
-    tabelle = _bereiche_tabelle((WEB / "verwaltung.js").read_text(encoding="utf-8"))
+    skript = (WEB / "verwaltung.js").read_text(encoding="utf-8")
+    tabelle = _bereiche_tabelle(skript)
     for kennung in ("ideas", "sales", "marketing", "learning", "events", "abrechnung"):
         assert kennung in tabelle, kennung
     assert "verwaltung" not in tabelle
+    # auch nicht in anderer Schreibweise (einfache Anfuehrungszeichen, ohne Symbol ...), die die Zeilen-
+    # Suche oben nicht faengt
+    assert not re.search(r"\bverwaltung\s*:", _bereiche_block(skript))
 
 
 def test_organisationen_stehen_links():
@@ -215,6 +224,60 @@ def test_mitglied_zeile_klappt_auf():
 def test_wirksam_spalte_weg():
     seite = (WEB / "verwaltung.html").read_text(encoding="utf-8")
     assert ">Wirksam<" not in seite and "„Wirksam“" not in seite
+
+
+def test_gescheiterter_start_in_der_app_laesst_eine_karte_stehen():
+    # Mit app=1 gibt es kein Formular, und #innen bleibt verborgen, wenn die Probe scheitert. Eine
+    # Meldung, die man wegklicken kann, liesse eine leere Seite zurueck: darum steht eine Karte da.
+    seite = (WEB / "verwaltung.html").read_text(encoding="utf-8")
+    skript = (WEB / "verwaltung.js").read_text(encoding="utf-8")
+    assert re.search(r'<section id="stoerung"[^>]*\shidden[\s>]', seite)
+    assert seite.index('id="stoerung"') < seite.index('id="innen"')          # nicht in #innen
+    probe = skript[skript.index("// --- Eintritt ueber die App"):]
+    fang = probe[probe.index("} catch (fehler) {"):probe.index("return;", probe.index("} catch (fehler) {"))]
+    assert re.search(r"if \(appZeichen\) \{?\s*stoerungZeigen\(", fang)
+    assert "!== 401" not in fang                 # auch der Ablauf (401) laesst die Karte stehen
+    zeigen = _funktion(skript, "function stoerungZeigen(")
+    assert '$("stoerung-text").textContent' in zeigen and '$("stoerung").hidden = false' in zeigen
+
+
+def test_kopf_chips_ueberleben_das_nachladen():
+    # Speichern einer Zeile oder Einladen laedt nach; die noch nicht gespeicherte Chip-Wahl im Kopf
+    # darf dabei nicht verloren gehen. Neu gebaut wird nur, wenn Organisation oder Bereiche wechseln.
+    skript = (WEB / "verwaltung.js").read_text(encoding="utf-8")
+    kopf = _funktion(skript, "function kopfZeigen(")
+    assert re.search(r"if \(erzwingen \|\| stand !== kopfStand\) \{", kopf)
+    assert kopf.index("stand !== kopfStand") < kopf.index("bereichChips(")
+    assert '$("bereiche-verwerfen").addEventListener("click", () => kopfZeigen(true));' in skript
+
+
+def test_ein_hervorgehobener_knopf_im_kopf():
+    seite = (WEB / "verwaltung.html").read_text(encoding="utf-8")
+    kopf = seite[seite.index('<header id="org-kopf"'):seite.index("</header>")]
+    assert kopf.count('class="haupt"') <= 1
+    assert ">Bereiche speichern<" in kopf and ">Einstellungen speichern<" in kopf
+
+
+def test_abmelden_vergisst_alles():
+    ab = _funktion((WEB / "verwaltung.js").read_text(encoding="utf-8"), "function abgemeldet(")
+    for teil in ("bekannt = {}", "kopfVon = null", "kopfStand = null", "offen.clear()"):
+        assert teil in ab, teil
+
+
+def test_spaete_antwort_einer_anderen_organisation_wird_verworfen():
+    laden = _funktion((WEB / "verwaltung.js").read_text(encoding="utf-8"), "async function laden(")
+    assert "const fuer = org;" in laden
+    nach = laden.split("await ruf(")[1:]
+    assert len(nach) == 2
+    for teil in nach:
+        assert re.match(r"[^;]*;\s*if \(fuer !== org\) return;", teil), teil[:80]
+
+
+def test_meldung_verdeckt_die_einstellungen_nicht():
+    # Oben rechts lag die Meldung ueber dem Knopf "Einstellungen"; sie steht jetzt unten rechts.
+    stil = (WEB / "stil.css").read_text(encoding="utf-8")
+    regel = re.search(r"body\.verwaltung \.meldung \{([^}]*)\}", stil).group(1)
+    assert re.search(r"(?<![-\w])bottom\s*:", regel) and not re.search(r"(?<![-\w])top\s*:", regel)
 
 
 def test_bereich_ausserhalb_der_organisation_bleibt_erhalten():

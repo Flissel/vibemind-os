@@ -18,6 +18,11 @@
   <button class="haupt" type="submit">Anmelden</button>
 </form>
 
+<section id="stoerung" class="anmeldung stoerung" role="alert" hidden>
+  <h1>Zugang verwalten</h1>
+  <p id="stoerung-text"></p>
+</section>
+
 <div id="innen" class="gestell" hidden>
   <aside class="leiste">
     <div class="etikett">Organisationen</div>
@@ -62,14 +67,14 @@
           <label class="haken"><input id="einst-gesperrt" type="checkbox"> Gesperrt</label>
           <label class="breit">Meldung an die Mitglieder <input id="einst-meldung" type="text" maxlength="500"></label>
           <div class="reihe">
-            <button class="haupt" type="submit">Speichern</button>
+            <button type="submit">Einstellungen speichern</button>
             <button id="einstellungen-abbrechen" class="still" type="button">Abbrechen</button>
           </div>
         </form>
         <div class="etikett">Bereiche der Organisation</div>
         <div id="org-bereiche"></div>
         <div id="bereiche-knoepfe" class="reihe" hidden>
-          <button id="bereiche-speichern" class="haupt" type="button">Speichern</button>
+          <button id="bereiche-speichern" class="haupt" type="button">Bereiche speichern</button>
           <button id="bereiche-verwerfen" class="still" type="button">Verwerfen</button>
         </div>
       </header>

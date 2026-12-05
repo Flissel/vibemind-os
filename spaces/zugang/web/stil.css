@@ -53,8 +53,12 @@ button.klein-knopf { font-size: 12px; padding: 3px 10px; }
 .meldung { background: var(--flaeche-hoch); border: 1px solid rgba(94, 255, 138, 0.3); border-left: 3px solid var(--ok);
   border-radius: 10px; font-size: 13px; margin: 16px 0; padding: 10px 14px; }
 .meldung.fehler { border-color: rgba(255, 90, 110, 0.35); border-left-color: var(--fehler); }
-body.verwaltung .meldung { box-shadow: 0 10px 30px rgba(0, 0, 0, 0.5); cursor: pointer; margin: 0;
-  max-width: min(420px, calc(100vw - 32px)); position: fixed; right: 16px; top: 14px; z-index: 10; }
+body.verwaltung .meldung { bottom: 16px; box-shadow: 0 10px 30px rgba(0, 0, 0, 0.5); cursor: pointer; margin: 0;
+  max-width: min(420px, calc(100vw - 32px)); position: fixed; right: 16px; z-index: 10; }
+
+/* Gescheiterter Eintritt ueber die App: eine Karte, die stehen bleibt */
+.anmeldung.stoerung { border-color: rgba(255, 90, 110, 0.35); border-left: 3px solid var(--fehler); }
+.stoerung p { color: var(--text-2); }
 
 /* Anmelden im Browser: eine Karte in der Mitte */
 .anmeldung { background: var(--flaeche); border: 1px solid var(--rand); border-radius: 14px; display: flex;
