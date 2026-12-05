@@ -3,14 +3,30 @@
 // - im Browser: die Anmeldung liegt nur in einer Variable dieser Seite, neu laden heisst neu anmelden;
 // - ueber die App: die App haengt ihre Anmeldung selbst an jede Anfrage dieser Seite, die Seite sieht
 //   sie nie. Dann gibt es weder Formular noch Abmelden (das wuerde die ganze App abmelden).
+//   Die App oeffnet die Seite mit dem Zeichen ?app=1 (kein Geheimnis): dann zeigt die Seite nie ihr
+//   Formular, auch nicht, wenn die Anmeldung der App abgelaufen ist.
 // Alle Inhalte kommen ueber textContent in die Seite.
 (function () {
   const $ = (id) => document.getElementById(id);
+  const appZeichen = new URLSearchParams(location.search).get("app") === "1";
+  const NICHT_ERREICHBAR = "Der Zugangsdienst ist gerade nicht erreichbar. Den Reiter später erneut öffnen.";
   let anmeldung = null;          // { access_token, refresh_token, expires_at }
-  let ueberApp = false;          // true, wenn der Dienst schon ohne eigene Anmeldung antwortet
+  let ueberApp = appZeichen;     // true mit dem Zeichen der App, oder wenn der Dienst ohne eigene Anmeldung antwortet
   let betreiber = false;
   let org = null;                // Kurzname der gewaehlten Organisation
   let orgBereiche = [];
+  // Die Verwaltung kommt nur ueber die Rolle (Betreiber, Admin), nie als Bereich: die Seite bietet sie
+  // nirgends zum Ankreuzen oder Eintragen an.
+  const ROLLEN_BEREICH = "verwaltung";
+  const ohneRolle = (liste) => liste.filter((b) => b !== ROLLEN_BEREICH);
+
+  // Das Formular steht verborgen in der Seite, damit es in der App nicht einmal aufblitzt; im Browser
+  // wird es hier sofort sichtbar. In der App gibt es auch kein Abmelden und nie "Nicht angemeldet.".
+  $("anmelden").hidden = appZeichen;
+  if (appZeichen) {
+    $("abmelden").hidden = true;
+    $("wer").textContent = "Über die App.";
+  }
 
   function el(tag, eigenschaften, ...kinder) {
     const knoten = document.createElement(tag);
@@ -31,16 +47,26 @@
     $("einmal").hidden = false;
   }
 
+  // Fehler mit dem HTTP-Status (0: keine Antwort).
+  function rufFehler(text, status) {
+    const fehler = new Error(text);
+    fehler.status = status;
+    return fehler;
+  }
+
   async function ruf(methode, pfad, koerper) {
+    // Die Anmeldung, mit der diese Anfrage geht. Eine 401 betrifft nur sie, nicht eine inzwischen
+    // neue Anmeldung ueber das Formular.
+    const gesendet = anmeldung;
     const kopf = {};
-    if (anmeldung) kopf["Authorization"] = "Bearer " + anmeldung.access_token;
+    if (gesendet) kopf["Authorization"] = "Bearer " + gesendet.access_token;
     if (koerper !== undefined) kopf["Content-Type"] = "application/json";
     let antwort;
     try {
       antwort = await fetch(pfad, { method: methode, headers: kopf,
         body: koerper === undefined ? undefined : JSON.stringify(koerper) });
     } catch (fehler) {
-      throw new Error("Der Dienst ist nicht erreichbar.");
+      throw rufFehler("Der Dienst ist nicht erreichbar.", 0);
     }
     if (antwort.status === 204) return null;
     let daten = null;
@@ -50,11 +76,11 @@
         // Die App erneuert ihre Anmeldung selbst; die Seite meldet nur und bleibt stehen.
         const ablauf = "Die Anmeldung der App ist abgelaufen. Die App fragt gleich neu.";
         melden(ablauf, true);
-        throw new Error(ablauf);
+        throw rufFehler(ablauf, 401);
       }
-      if (antwort.status === 401 && anmeldung) abgemeldet("Die Anmeldung ist abgelaufen. Bitte neu anmelden.");
+      if (antwort.status === 401 && gesendet && gesendet === anmeldung) abgemeldet("Die Anmeldung ist abgelaufen. Bitte neu anmelden.");
       const text = daten && typeof daten.detail === "string" ? daten.detail : "Das hat nicht geklappt (" + antwort.status + ").";
-      throw new Error(text);
+      throw rufFehler(text, antwort.status);
     }
     return daten;
   }
@@ -93,13 +119,16 @@
   }
 
   // Gemeinsamer Teil beider Eintritte, ab der Antwort von /v1/organisationen.
+  // Wer angemeldet ist, steht vor dem Laden fest: scheitert das Laden, stimmt die Statuszeile trotzdem.
   async function betreten(meine, wer) {
     betreiber = meine.betreiber;
-    await auswahlLaden(meine);
     $("wer").textContent = wer + (betreiber ? " (Betreiber)" : "");
     $("anmelden").hidden = true;
-    $("innen").hidden = false;
+    $("teil-mitglieder").hidden = true;   // erst mit einer gewaehlten Organisation (auswahlLaden)
+    $("teil-schluessel").hidden = true;
     $("teil-betrieb").hidden = !betreiber;
+    $("innen").hidden = false;
+    await auswahlLaden(meine);
     if (!org && !betreiber) melden("Du bist in keiner Organisation Admin.", true);
     if (org) await laden();
     if (betreiber) await organisationenLaden();
@@ -147,7 +176,7 @@
   async function laden() {
     const basis = "/v1/verwaltung/" + org;
     const daten = await ruf("GET", basis + "/mitglieder");
-    orgBereiche = daten.organization.bereiche;
+    orgBereiche = ohneRolle(daten.organization.bereiche);
     $("mitglieder").replaceChildren(...daten.mitglieder.map((m) => {
       const admin = haken(m.admin), gesperrt = haken(m.gesperrt), wahl = bereichsWahl(m.bereiche);
       const pfad = basis + "/mitglieder/" + m.konto;
@@ -159,7 +188,7 @@
       });
       neuerLink.hidden = m.aktiviert;
       return el("tr", null, mail, el("td", null, admin.knoten), el("td", null, gesperrt.knoten),
-        wahl.zelle, el("td", { className: "klein", textContent: m.wirksam.join(", ") || "nichts" }),
+        wahl.zelle, el("td", { className: "klein", textContent: ohneRolle(m.wirksam).join(", ") || "nichts" }),
         el("td", null,
           knopf("Speichern", "", async () => {
             await ruf("PATCH", pfad, { admin: admin.eingabe.checked, gesperrt: gesperrt.eingabe.checked, bereiche: wahl.wert() });
@@ -181,7 +210,7 @@
       const pfad = basis + "/schluessel/" + s.id;
       return el("tr", null, el("td", { textContent: s.name }),
         el("td", { textContent: s.konto ? (mailVon[s.konto] || s.konto) : "Organisation" }), el("td", null, gesperrt.knoten),
-        wahl.zelle, el("td", { className: "klein", textContent: s.wirksam.join(", ") || "nichts" }),
+        wahl.zelle, el("td", { className: "klein", textContent: ohneRolle(s.wirksam).join(", ") || "nichts" }),
         el("td", null,
           knopf("Speichern", "", async () => {
             await ruf("PATCH", pfad, { gesperrt: gesperrt.eingabe.checked, bereiche: wahl.wert() });
@@ -218,12 +247,12 @@
   });
 
   // --- Betreiber: Organisationen ----------------------------------------------------------------
-  const alsListe = (text) => text.split(",").map((t) => t.trim()).filter(Boolean);
+  const alsListe = (text) => ohneRolle(text.split(",").map((t) => t.trim()).filter(Boolean));
 
   async function organisationenLaden() {
     const daten = await ruf("GET", "/v1/betrieb/organisationen");
     $("organisationen").replaceChildren(...daten.organizations.map((o) => {
-      const bereiche = el("input", { type: "text", value: o.bereiche.join(", ") });
+      const bereiche = el("input", { type: "text", value: ohneRolle(o.bereiche).join(", ") });
       const gesperrt = haken(o.gesperrt);
       const text = el("input", { type: "text", value: o.meldung, maxLength: 500 });
       return el("tr", null, el("td", { textContent: o.slug }), el("td", { textContent: o.name }), el("td", null, bereiche),
@@ -243,18 +272,30 @@
       await ruf("POST", "/v1/betrieb/organisationen",
         { kurzname: $("org-kurzname").value, name: $("org-name").value, bereiche: alsListe($("org-bereiche").value) });
       $("org-neu").reset();
-      await organisationenLaden();
-      if (await auswahlLaden() && org) await laden();   // erste Organisation des Betreibers: gleich zeigen
+      // Angelegt ist angelegt: ein Fehler beim Nachladen kommt dazu, statt den Erfolg zu verdecken
+      // (sonst trifft ein zweiter Versuch blind auf "gibt es schon").
       melden("Organisation angelegt.", false);
+      try {
+        await organisationenLaden();
+        if (await auswahlLaden() && org) await laden();   // erste Organisation des Betreibers: gleich zeigen
+      } catch (fehler) {
+        melden("Organisation angelegt. " + fehler.message, true);
+      }
     });
   });
 
   // --- Eintritt ueber die App ---------------------------------------------------------------------
   // Einmal beim Laden ohne eigene Anmeldung fragen. Antwortet der Dienst, haengt die App ihre
   // Anmeldung an. Im Browser kommt 401: dann still beim Formular bleiben, keine Meldung.
+  // Mit dem Zeichen der App gibt es kein Formular: dann sagt eine Meldung, was los ist.
   (async () => {
     let meine;
-    try { meine = await ruf("GET", "/v1/organisationen"); } catch (fehler) { return; }
+    try {
+      meine = await ruf("GET", "/v1/organisationen");
+    } catch (fehler) {
+      if (appZeichen && fehler.status !== 401) melden(fehler.status === 0 ? NICHT_ERREICHBAR : fehler.message, true);
+      return;                // 401 mit Zeichen: ruf hat den Ablauf schon gemeldet
+    }
     if (anmeldung) return;   // inzwischen ueber das Formular angemeldet
     ueberApp = true;
     $("anmelden").hidden = true;

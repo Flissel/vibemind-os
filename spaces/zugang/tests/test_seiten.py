@@ -85,6 +85,58 @@ def test_neue_organisation_braucht_keine_neue_anmeldung():
     assert "Organisation angelegt." in skript
 
 
+def _funktion(skript: str, kopf: str) -> str:
+    """Der Rumpf einer Funktion (oder eines Handlers) ab `kopf` bis zur naechsten Zeile, die mit zwei
+    Leerzeichen und `}` beginnt."""
+    anfang = skript.index(kopf)
+    return skript[anfang:skript.index("\n  }", anfang)]
+
+
+def test_im_app_modus_nie_das_anmeldeformular():
+    # Das Zeichen app=1 (kein Geheimnis) kommt von der App. Das Formular steht verborgen in der Seite,
+    # damit es auch nicht kurz aufblitzt; nur ohne Zeichen macht das Skript es sofort sichtbar.
+    seite = (WEB / "verwaltung.html").read_text(encoding="utf-8")
+    skript = (WEB / "verwaltung.js").read_text(encoding="utf-8")
+    assert re.search(r'<form id="anmelden"[^>]*\shidden[\s>]', seite)
+    assert 'new URLSearchParams(location.search).get("app") === "1"' in skript
+    assert re.search(r'\$\("anmelden"\)\.hidden = appZeichen;', skript)
+    # nach einer gescheiterten Probe mit Zeichen: Meldung statt Formular
+    assert "Der Zugangsdienst ist gerade nicht erreichbar. Den Reiter später erneut öffnen." in skript
+
+
+def test_rennen_spaete_401_meldet_eine_frische_anmeldung_nicht_ab():
+    # Entscheidend ist die Anmeldung, mit der die Anfrage ging, nicht die beim Eintreffen der Antwort.
+    ruf = _funktion((WEB / "verwaltung.js").read_text(encoding="utf-8"), "async function ruf(")
+    assert re.search(r"const gesendet = anmeldung;", ruf)
+    assert re.search(r'"Bearer " \+ gesendet\.access_token', ruf)
+    zeile = next(z for z in ruf.splitlines() if "abgemeldet(" in z)
+    assert "gesendet" in zeile and "&& anmeldung)" not in zeile
+
+
+def test_statuszeile_steht_vor_dem_laden():
+    # Scheitert das Laden, darf der Reiter nicht "Nicht angemeldet." sagen.
+    betreten = _funktion((WEB / "verwaltung.js").read_text(encoding="utf-8"), "async function betreten(")
+    assert betreten.index('$("wer").textContent') < betreten.index("await ")
+
+
+def test_organisation_angelegt_bleibt_stehen_wenn_das_nachladen_scheitert():
+    skript = (WEB / "verwaltung.js").read_text(encoding="utf-8")
+    handler = skript[skript.index('$("org-neu").addEventListener'):]
+    handler = handler[:handler.index("\n  });")]
+    assert handler.index('melden("Organisation angelegt.", false)') < handler.index("await organisationenLaden()")
+    assert '"Organisation angelegt. " + fehler.message' in handler
+
+
+def test_verwaltung_ist_kein_ankreuzbarer_bereich():
+    # "verwaltung" kommt nur ueber die Rolle; die Seite bietet es nie als Bereich an und sendet es nie mit.
+    skript = (WEB / "verwaltung.js").read_text(encoding="utf-8")
+    assert 'const ROLLEN_BEREICH = "verwaltung";' in skript
+    assert re.search(r"const ohneRolle = \(liste\) => liste\.filter\(\(b\) => b !== ROLLEN_BEREICH\);", skript)
+    assert re.search(r"const alsListe = \(text\) => ohneRolle\(", skript)
+    assert "orgBereiche = ohneRolle(daten.organization.bereiche);" in skript
+    assert "ohneRolle(o.bereiche).join" in skript
+
+
 def test_stil_setzt_hintergrund_und_schrift_nach_farbschema():
     # Ohne eigenen Hintergrund bleibt die Flaeche dahinter (z. B. der App-Reiter) hell, waehrend die
     # Schrift im dunklen Modus hell wird: weiss auf weiss.
