@@ -157,6 +157,23 @@ def test_gesund_ohne_pruefung():
     assert rufe == []
 
 
+def test_titel_waehlbar():
+    e = einlass.Einlass(einlass.Einstellungen("probe", "aus", "", ""), melder=lambda _z: None)
+    seiten = []
+    for mehr in ({}, {"titel": "Marketing <&> Probe"}):
+        p = Probe(probedienst.server_bauen(e, "marketing", ALT, 0, ausgabe=lambda _z: None, **mehr))
+        try:
+            seiten.append(abrufen(p.url + "/", ALT))
+        finally:
+            p.ende()
+    assert seiten[0][0] == 200 and "<title>Probedienst</title>" in seiten[0][1]
+    assert seiten[1][0] == 200 and "<title>Marketing &lt;&amp;&gt; Probe</title>" in seiten[1][1]
+    assert probedienst.parser_bauen().parse_args(["--port", "1", "--bereich", "b", "--titel", "x" * 80]).titel == "x" * 80
+    with pytest.raises(SystemExit) as ende:
+        probedienst.parser_bauen().parse_args(["--port", "1", "--bereich", "b", "--titel", "x" * 81])
+    assert ende.value.code == 2
+
+
 def test_melden_mit_altem_schluessel(kette):
     p = kette.probe(stufe="melden", alt=ALT)
     assert abrufen(p.url + "/", ALT)[0] == 200

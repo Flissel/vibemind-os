@@ -4,13 +4,14 @@ Nur Standardbibliothek. Bindet nur 127.0.0.1. Die Datei steht bei den Tests und 
 ins Abbild.
 
     python -m spaces.zugang.tests.probedienst --port <n> --bereich marketing
-        [--alt-schluessel-datei <pfad>] [--ende-bei-eof]
+        [--alt-schluessel-datei <pfad>] [--ende-bei-eof] [--titel <text>]
 
 Einstellungen wie bei jedem Dienst (siehe einlass.py), Dienstname "probe":
     VIBEMIND_ZUGANG_URL, VIBEMIND_ZUGANG_ORGANISATION, VIBEMIND_ZUGANG_STUFE_PROBE
 
     GET /gesund   200 "ok", ohne Pruefung
-    GET <sonst>   der Einlass entscheidet; durch: 200 und eine HTML-Seite, sonst der Status mit einer Zeile
+    GET <sonst>   der Einlass entscheidet; durch: 200 und eine HTML-Seite mit dem Titel (Vorgabe "Probedienst"),
+                  sonst der Status mit einer Zeile
 
 Der alte Schluessel (der bisherige Weg) steht in einer Datei, nie auf der Befehlszeile. Je geprueften
 Anfrage eine Zeile auf stdout, sofort geschrieben: "probe <status> <ueber oder ->". Nie ein Wert,
@@ -20,6 +21,7 @@ from __future__ import annotations
 
 import argparse
 import hmac
+import html
 import http.server
 import os
 import sys
@@ -33,8 +35,20 @@ from spaces.zugang.einlass import Einlass, bearer_aus, einstellungen_lesen
 HOST = "127.0.0.1"
 DIENST = "probe"
 
-SEITE = ("<!doctype html><html lang=\"de\"><head><meta charset=\"utf-8\"><title>Probedienst</title></head>"
-         "<body><p>Probedienst: hinein.</p></body></html>").encode()
+TITEL = "Probedienst"
+TITEL_MAX = 80
+
+
+def seite(titel: str = TITEL) -> bytes:
+    """Die Seite fuer eine Anfrage, die durch darf; der Titel steht maskiert darin."""
+    return ("<!doctype html><html lang=\"de\"><head><meta charset=\"utf-8\">"
+            f"<title>{html.escape(titel)}</title></head><body><p>Probedienst: hinein.</p></body></html>").encode()
+
+
+def _titel(text: str) -> str:
+    if len(text) > TITEL_MAX:
+        raise argparse.ArgumentTypeError(f"hoechstens {TITEL_MAX} Zeichen")
+    return text
 TEXTE = {401: "nicht angemeldet", 403: "kein Zugang", 503: "Zugang gerade nicht pruefbar"}
 
 _schreiben = threading.Lock()
@@ -60,7 +74,7 @@ class _Anfrage(http.server.BaseHTTPRequestHandler):
         entscheidung = s.einlass.entscheiden(wert, s.bereich, alt_erlaubt=alt)
         s.ausgabe(f"probe {entscheidung.status} {entscheidung.ueber or '-'}")   # vor der Antwort: steht, wenn sie ankommt
         if entscheidung.durch:
-            self._antworten(200, SEITE, "text/html; charset=utf-8")
+            self._antworten(200, s.seite, "text/html; charset=utf-8")
         else:
             text = TEXTE.get(entscheidung.status, "abgelehnt") + "\n"
             self._antworten(entscheidung.status, text.encode(), "text/plain; charset=utf-8")
@@ -81,15 +95,18 @@ class _Probeserver(http.server.ThreadingHTTPServer):
     daemon_threads = True
 
     def __init__(self, einlass: Einlass, bereich: str, alt_schluessel: "str | None", port: int,
-                 ausgabe: Callable[[str], None]) -> None:
+                 ausgabe: Callable[[str], None], titel: str) -> None:
         self.einlass, self.bereich, self.alt_schluessel, self.ausgabe = einlass, bereich, alt_schluessel, ausgabe
+        self.seite = seite(titel)
         super().__init__((HOST, port), _Anfrage)
 
 
 def server_bauen(einlass: Einlass, bereich: str, alt_schluessel: "str | None", port: int, *,
-                 ausgabe: Callable[[str], None] = _stdout) -> http.server.ThreadingHTTPServer:
-    """Der Probedienst auf 127.0.0.1:<port>; `alt_schluessel=None`: kein bisheriger Weg."""
-    return _Probeserver(einlass, bereich, alt_schluessel, port, ausgabe)
+                 ausgabe: Callable[[str], None] = _stdout, titel: str = TITEL) -> http.server.ThreadingHTTPServer:
+    """Der Probedienst auf 127.0.0.1:<port>; `alt_schluessel=None`: kein bisheriger Weg; `titel`: Titel der Seite."""
+    if len(titel) > TITEL_MAX:
+        raise ValueError(f"Titel hoechstens {TITEL_MAX} Zeichen")
+    return _Probeserver(einlass, bereich, alt_schluessel, port, ausgabe, titel)
 
 
 def parser_bauen() -> argparse.ArgumentParser:
@@ -99,6 +116,8 @@ def parser_bauen() -> argparse.ArgumentParser:
     parser.add_argument("--alt-schluessel-datei", help="Datei mit dem alten Schluessel (dem bisherigen Weg)")
     parser.add_argument("--ende-bei-eof", action="store_true",
                         help="beendet den Dienst, sobald die Standardeingabe schliesst")
+    parser.add_argument("--titel", type=_titel, default=TITEL,
+                        help=f"Titel der Seite fuer eine Anfrage, die durch darf (Vorgabe {TITEL}, hoechstens {TITEL_MAX} Zeichen)")
     return parser
 
 
@@ -117,7 +136,8 @@ def main(argv: "list[str] | None" = None) -> int:
         except (OSError, UnicodeDecodeError):
             print("probe fehler: alter Schluessel nicht lesbar", file=sys.stderr, flush=True)
             return 2
-    server = server_bauen(Einlass(einstellungen_lesen(os.environ, DIENST)), wahl.bereich, alt, wahl.port)
+    server = server_bauen(Einlass(einstellungen_lesen(os.environ, DIENST)), wahl.bereich, alt, wahl.port,
+                          titel=wahl.titel)
     if wahl.ende_bei_eof:
         threading.Thread(target=_bis_eof, args=(server,), daemon=True).start()
     try:
