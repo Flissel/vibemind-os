@@ -19,7 +19,8 @@ from spaces.portfolio.modell import (
 
 
 @pytest.mark.parametrize("w,ok", [("2026-12", True), ("2026-00", False), ("2026-13", False),
-                                  ("26-12", False), ("2026-1", False), ("", False)])
+                                  ("26-12", False), ("2026-1", False), ("", False),
+                                  ("２０２６-12", False), ("٢٠٢٧-01", False)])
 def test_monat_gueltig(w, ok):
     assert monat_gueltig(w) is ok
 

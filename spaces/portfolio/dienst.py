@@ -39,7 +39,7 @@ NICHT_ANGEMELDET = "Nicht angemeldet."
 NICHT_ERLAUBT = "Dafür fehlt die Berechtigung."
 NICHT_GEFUNDEN = "Das gibt es hier nicht."
 SCHON_DA = "Diese Abteilung hat an dem Projekt schon einen Anteil."
-RUMPF_FALSCH = "Die Angaben passen nicht. Unbekannte Felder sind nicht erlaubt."
+RUMPF_FALSCH = "Die Angaben passen nicht: Ein Feld fehlt, hat einen falschen Wert oder ist unbekannt."
 UNERWARTET = "Da ist etwas schiefgegangen. Bitte später erneut versuchen."
 _TEXT_JE_STATUS = {401: NICHT_ANGEMELDET, 403: NICHT_ERLAUBT, 404: NICHT_GEFUNDEN,
                    405: "Diese Aktion gibt es hier nicht."}
@@ -142,8 +142,11 @@ def _anteil(anteil: Anteil, stand: Fortschritt, pakete: list[Arbeitspaket],
 def _projekt(speicher: Speicher, ich: Angemeldet, projekt: Projekt, abteilungen: dict[str, Abteilung],
              namen: dict[str, str] | None = None) -> dict:
     """Ein Projekt mit gerechnetem Fortschritt. Mit `namen` zusaetzlich alle Einzelheiten."""
-    anteile = speicher.anteile(ich.org, projekt.id)
+    # Erst die Pakete, dann die Anteile: entsteht dazwischen ein Anteil samt Paket, fehlt nur das
+    # Paket, nie sein Anteil. Andersherum stuende ein Paket ohne Anteil da (ValueError, 500).
+    # Das haelt, solange weder Anteile noch Pakete geloescht werden.
     pakete = speicher.pakete(ich.org, projekt.id)
+    anteile = speicher.anteile(ich.org, projekt.id)
     ergebnis = projekt_fortschritt(anteile, pakete)
     je_anteil = {anteil.id: [p for p in pakete if p.anteil_id == anteil.id] for anteil in anteile}
     abteilung_des_anteils = {anteil.id: anteil.abteilung_id for anteil in anteile}

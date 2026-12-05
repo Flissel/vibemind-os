@@ -18,7 +18,7 @@ PaketStand = Literal["offen", "in_arbeit", "erledigt"]
 Art = Literal["intern", "extern"]
 Vertragsstand = Literal["kein", "angebot", "beauftragt", "unterschrieben"]
 
-_MONAT = re.compile(r"^\d{4}-(0[1-9]|1[0-2])$")
+_MONAT = re.compile(r"^[0-9]{4}-(0[1-9]|1[0-2])$")  # nur ASCII-Ziffern, sonst ordnet der Textvergleich falsch
 _AUFWAND_MIN = 1
 _AUFWAND_MAX = 5000
 

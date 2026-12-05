@@ -45,7 +45,8 @@ def test_zweiter_anteil_derselben_abteilung_ist_doppelt(w):
         w.s.anteil_anlegen("o1", w.P.id, w.it.id, "2026-12", "2027-01", w.leitung_it.id, T)
 
 
-@pytest.mark.parametrize("start,ende", [("2026-13", "2027-01"), ("2027-02", "2027-01"), ("", "2027-01")])
+@pytest.mark.parametrize("start,ende", [("2026-13", "2027-01"), ("2027-02", "2027-01"), ("", "2027-01"),
+                                        ("2026-12", "٢٠٢٧-01")])
 def test_falsche_monate_sind_ungueltig(w, start, ende):
     with pytest.raises(Ungueltig):
         w.s.anteil_anlegen("o1", w.P.id, w.mk.id, start, ende, w.leitung_it.id, T)

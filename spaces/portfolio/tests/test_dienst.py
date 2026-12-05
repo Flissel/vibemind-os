@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import warnings
 from datetime import datetime, timezone
+from pathlib import Path
 
 import pytest
 
@@ -305,8 +306,49 @@ def test_unerwarteter_fehler_verraet_nichts(speicher, ilja):
     assert "geheim" not in antwort.text
 
 
+class _NeuerAnteilZwischenDenLesern:
+    """Wickelt den Speicher ein. Nach dem ersten der zwei Lesezugriffe (Anteile oder Pakete) eines
+    Projekts legt eine andere Anfrage einen neuen Anteil samt Paket an, bevor der zweite kommt."""
+
+    def __init__(self, innen, abteilung_id: str, urheber_id: str) -> None:
+        self._innen, self._abteilung_id, self._urheber_id = innen, abteilung_id, urheber_id
+        self.scharf = False
+
+    def __getattr__(self, name):
+        return getattr(self._innen, name)
+
+    def _dazwischen(self, org: str, projekt_id: str) -> None:
+        if self.scharf:
+            self.scharf = False
+            neu = self._innen.anteil_anlegen(org, projekt_id, self._abteilung_id, "2026-12", "2027-01",
+                                             self._urheber_id, T)
+            self._innen.paket_anlegen(org, neu.id, "Nachzug", 3, self._urheber_id, T)
+
+    def anteile(self, org: str, projekt_id: str):
+        ergebnis = self._innen.anteile(org, projekt_id)
+        self._dazwischen(org, projekt_id)
+        return ergebnis
+
+    def pakete(self, org: str, projekt_id: str):
+        ergebnis = self._innen.pakete(org, projekt_id)
+        self._dazwischen(org, projekt_id)
+        return ergebnis
+
+
+def test_projekt_laedt_auch_wenn_dazwischen_ein_anteil_entsteht(c, speicher):
+    projekt_id = newsletter(c)
+    mara = person(speicher, "Mara")
+    doppel = _NeuerAnteilZwischenDenLesern(speicher, abteilung_von(speicher, "Kemal"), mara.id)
+    client = TestClient(app_bauen(doppel, lambda r: Angemeldet(ORG, mara)), raise_server_exceptions=False)
+    doppel.scharf = True
+    antwort = client.get(f"/v1/projekte/{projekt_id}")
+    assert doppel.scharf is False  # der neue Anteil ist wirklich zwischen den Lesern entstanden
+    assert antwort.status_code == 200
+    assert "Kundenservice" in [a["abteilung"]["name"] for a in antwort.json()["anteile"]]
+
+
 def test_kein_feld_fuer_geld():
     from spaces.portfolio import dienst
-    quelltext = open(dienst.__file__, encoding="utf-8").read().lower()
+    quelltext = Path(dienst.__file__).read_text(encoding="utf-8").lower()
     for wort in ("iban", "konto", "summe", "kosten", "tagessatz"):
         assert wort not in quelltext
