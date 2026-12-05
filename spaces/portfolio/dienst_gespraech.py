@@ -41,7 +41,7 @@ from spaces.portfolio.gespraech import (
     unterlage_bauen,
 )
 from spaces.portfolio.lauf import LaufErschoepft
-from spaces.portfolio.speicher import Gesperrt, NichtGefunden, Speicher, Ungueltig, Veraltet
+from spaces.portfolio.speicher import Gesperrt, NichtGefunden, Speicher, Ungueltig, Veraltet, wartet_noch
 
 log = logging.getLogger("portfolio")
 
@@ -90,21 +90,25 @@ def namen_der_organisation(speicher: Speicher, org: str) -> Namen:
 
 
 # --- Antworten bauen --------------------------------------------------------------------------
-def gespraech_antwort(gespraech: Gespraech, namen: Namen) -> dict:
+def gespraech_antwort(gespraech: Gespraech, namen: Namen, jetzt: datetime) -> dict:
     """Das Gespraech fuer seine Person: Nachrichten, Entwurf mit Namen statt Kennungen, was noch fehlt.
 
-    `letzte_gescheitert`: der letzte Schritt endete mit einem der festen Saetze (die Seite zeigt ihn
-    als Fehler, ohne die Saetze selbst zu kennen).
+    `darf_senden`: der Dienst nimmt jetzt eine Nachricht an, also `offen` oder ein Warten, das seit
+    ANTWORT_FRIST liegt (dieselbe Regel wie im Speicher, `wartet_noch`); `darf_uebernehmen` ebenso,
+    wenn nichts mehr fehlt. `letzte_gescheitert`: der letzte Schritt endete mit einem der festen
+    Saetze (die Seite zeigt ihn als Fehler, ohne die Saetze selbst zu kennen).
     """
     fehlt = entwurf_fehlt(gespraech.entwurf)
     letzte = gespraech.nachrichten[-1] if gespraech.nachrichten else None
+    darf_senden = gespraech.stand != "uebernommen" and not wartet_noch(gespraech, jetzt)
     return {
         "id": gespraech.id,
         "stand": gespraech.stand,
         "nachrichten": [{"rolle": n.rolle, "text": n.text, "zeit": _zeit(n.zeit)} for n in gespraech.nachrichten],
         "entwurf": entwurf_als_teile(gespraech.entwurf, namen.abteilung_name, namen.ziel_text),
         "fehlt": [FEHLT_SATZ[schluessel] for schluessel in fehlt],
-        "darf_uebernehmen": gespraech.stand == "offen" and not fehlt,
+        "darf_uebernehmen": darf_senden and not fehlt,
+        "darf_senden": darf_senden,
         "letzte_gescheitert": letzte is not None and letzte.rolle == "agent" and letzte.text in _FEHL_SAETZE,
     }
 
@@ -192,7 +196,7 @@ def gespraech_wege(app: FastAPI, speicher: Speicher, angemeldet: Callable[[Reque
         return gespraech
 
     def antwort(ich: Angemeldet, gespraech: Gespraech) -> dict:
-        return gespraech_antwort(gespraech, namen_der_organisation(speicher, ich.org))
+        return gespraech_antwort(gespraech, namen_der_organisation(speicher, ich.org), uhr())
 
     # --- Lesen ------------------------------------------------------------------------------
     @app.get("/v1/gespraeche")

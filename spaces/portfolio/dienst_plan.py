@@ -108,18 +108,28 @@ def _bestaetigt(von_id: str | None, am: datetime | None, namen: dict[str, str]) 
     return {"von": namen.get(von_id, UNBEKANNT), "am": _zeit(am)}
 
 
+def liegen_geblieben(plan: PlanVorschlag, jetzt: datetime) -> bool:
+    """Ein Vorschlag, der seit PLAN_FRIST oder laenger `entsteht`: er gilt als gescheitert (`nicht_erreichbar`),
+    wie in den Hinweisen und wie `plan_anlegen` im Speicher ihn beim naechsten Verlangen setzt."""
+    return plan.stand == "entsteht" and jetzt - plan.angelegt_am >= PLAN_FRIST
+
+
 def plan_antwort(plan: PlanVorschlag, projekt: Projekt, wer: Mitglied, abteilungen: dict[str, Abteilung],
-                 mitglieder: dict[str, Mitglied], juengster: bool = False) -> dict:
+                 mitglieder: dict[str, Mitglied], jetzt: datetime, juengster: bool = False) -> dict:
     """Ein Vorschlag mit dem, was `wer` daran jetzt tun darf (nur, solange er `offen` ist).
 
-    Die `darf_...`-Felder rechnen mit denselben Regeln aus rechte.py wie die Wege. `darf_verlangen`
-    (einen neuen Vorschlag) gilt nur am juengsten Vorschlag eines Projekts, wenn er gescheitert ist.
+    Die `darf_...`-Felder rechnen mit denselben Regeln aus rechte.py wie die Wege. Ein liegen
+    gebliebener Vorschlag steht als `gescheitert` mit Grund `nicht_erreichbar` da. `darf_verlangen`
+    (einen neuen Vorschlag) gilt nur am juengsten Vorschlag eines Projekts, wenn er gescheitert
+    (auch liegen geblieben) oder verworfen ist: dann nimmt `plan_anlegen` einen neuen an.
     """
     offen = plan.stand == "offen"
+    liegt = liegen_geblieben(plan, jetzt)
+    stand = "gescheitert" if liegt else plan.stand
     namen = {m.id: m.name for m in mitglieder.values()}
     return {
         "id": plan.id,
-        "stand": plan.stand,
+        "stand": stand,
         "begruendung": plan.begruendung,
         "anteile": [{
             "abteilung": _abteilung(abteilungen, a.abteilung_id),
@@ -134,9 +144,9 @@ def plan_antwort(plan: PlanVorschlag, projekt: Projekt, wer: Mitglied, abteilung
         "darf_ganz": (offen and plan.ganz_bestaetigt_von_id is None
                       and rechte.darf_plan_bestaetigen_ganz(wer, projekt)),
         "darf_verwerfen": offen and rechte.darf_plan_verwerfen(wer, projekt),
-        "darf_verlangen": (juengster and plan.stand == "gescheitert"
+        "darf_verlangen": (juengster and stand in ("gescheitert", "verworfen")
                            and rechte.darf_plan_verlangen(wer, projekt)),
-        "verworfen_grund": plan.verworfen_grund,
+        "verworfen_grund": "nicht_erreichbar" if liegt else plan.verworfen_grund,
     }
 
 
@@ -168,7 +178,7 @@ def _plan_gescheitert(speicher: Speicher, org: str, projekt_id: str, plaene: lis
     if not plaene:
         return None
     juengster = plaene[0]  # der Speicher liefert den neuesten zuerst
-    if juengster.stand == "entsteht" and jetzt - juengster.angelegt_am >= PLAN_FRIST:
+    if liegen_geblieben(juengster, jetzt):
         return "nicht_erreichbar", juengster.angelegt_am + PLAN_FRIST
     if juengster.stand != "gescheitert":
         return None
@@ -270,14 +280,16 @@ def plan_wege(app: FastAPI, speicher: Speicher, angemeldet: Callable[[Request], 
         return plan, sichtbares_projekt(speicher, ich, plan.projekt_id)
 
     def antwort(ich: Angemeldet, plan: PlanVorschlag, projekt: Projekt) -> dict:
-        return plan_antwort(plan, projekt, ich.mitglied, abteilungen_von(speicher, ich), mitglieder_von(speicher, ich))
+        return plan_antwort(plan, projekt, ich.mitglied, abteilungen_von(speicher, ich), mitglieder_von(speicher, ich),
+                            uhr())
 
     # --- Lesen ------------------------------------------------------------------------------
     @app.get("/v1/projekte/{projekt_id}/plaene")
     def plaene_lesen(projekt_id: str, ich: Angemeldet = Depends(angemeldet)):
         projekt = sichtbares_projekt(speicher, ich, projekt_id)
         abteilungen, mitglieder = abteilungen_von(speicher, ich), mitglieder_von(speicher, ich)
-        return [plan_antwort(p, projekt, ich.mitglied, abteilungen, mitglieder, juengster=i == 0)
+        jetzt = uhr()
+        return [plan_antwort(p, projekt, ich.mitglied, abteilungen, mitglieder, jetzt, juengster=i == 0)
                 for i, p in enumerate(speicher.plaene(ich.org, projekt.id))]  # der neueste zuerst
 
     @app.get("/v1/hinweise")
@@ -295,7 +307,7 @@ def plan_wege(app: FastAPI, speicher: Speicher, angemeldet: Callable[[Request], 
             for p in plaene:
                 if p.stand != "offen":
                     continue
-                eintrag = plan_antwort(p, projekt, ich.mitglied, abteilungen, mitglieder)
+                eintrag = plan_antwort(p, projekt, ich.mitglied, abteilungen, mitglieder, jetzt)
                 if _kann_bestaetigen(eintrag):
                     wartend.append((p.angelegt_am, {"projekt": kurz, **eintrag}))
             if not (rechte.darf_entscheiden(ich.mitglied, projekt) or rechte.darf_fuehren(ich.mitglied, projekt)):

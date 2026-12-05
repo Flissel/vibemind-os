@@ -271,7 +271,22 @@ def test_uebernehmen_nur_im_stand_offen(s):
     s.nachricht_annehmen(ORG, g.id, milo, "Noch eine Frage", T)
     with gesperrt("antwortet_noch"):
         s.gespraech_uebernehmen(ORG, g.id, milo, T)
+    with gesperrt("antwortet_noch"):
+        s.gespraech_uebernehmen(ORG, g.id, milo, T + ANTWORT_FRIST - timedelta(seconds=1))
     assert s.projekte(ORG) == []
+
+
+def test_uebernehmen_nach_liegen_gebliebenem_warten(s):
+    """Wie bei der naechsten Nachricht: ein Warten ab ANTWORT_FRIST sperrt das Uebernehmen nicht mehr."""
+    milo = k(s, "Milo")
+    g = bereit(s, voll(s))
+    wartend = s.nachricht_annehmen(ORG, g.id, milo, "Noch eine Frage", T)
+    projekt = s.gespraech_uebernehmen(ORG, g.id, milo, T + ANTWORT_FRIST)
+    danach = s.gespraech(ORG, g.id)
+    assert (danach.stand, danach.vorhaben_id, danach.wartet_seit) == ("uebernommen", projekt.id, None)
+    # Die spaete Antwort des liegen gebliebenen Schritts aendert nichts mehr.
+    with gesperrt("uebernommen"):
+        s.antwort_speichern(ORG, g.id, "Spät.", voll(s), T + ANTWORT_FRIST, wartend.wartet_seit)
 
 
 def test_uebernehmen_ohne_name_und_art(s):

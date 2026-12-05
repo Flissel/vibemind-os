@@ -519,6 +519,36 @@ def test_neuen_vorschlag_verlangen_darf_nur_die_projektleitung_beim_juengsten_ge
     assert [(p["stand"], p["darf_verlangen"]) for p in liste] == [("gescheitert", True), ("gescheitert", False)]
 
 
+def test_neuen_vorschlag_verlangen_nach_verwerfen(c, s):
+    pid, plan_id = angenommen_mit_plan(c, s)
+    assert verwerfen(c, "Kira", plan_id).status_code == 200
+    assert plaene(c, pid, "Kira")[0]["darf_verlangen"] is True
+    assert plaene(c, pid, "Ida")[0]["darf_verlangen"] is False  # die Geschaeftsfuehrung, nicht die Projektleitung
+    assert c("Kira").post(f"/v1/projekte/{pid}/plaene", json={}).status_code == 202
+    assert [(p["stand"], p["darf_verlangen"]) for p in plaene(c, pid)] == [("offen", False), ("verworfen", False)]
+
+
+def test_liegen_gebliebener_vorschlag_gilt_als_gescheitert(bauen, s, uhr):
+    schlange = Schlange()
+    c = bauen(starten=schlange)
+    pid = eingereicht(s)
+    annehmen(c, s, pid)
+    uhr.jetzt = T + PLAN_FRIST - timedelta(seconds=1)
+    p = plaene(c, pid)[0]
+    assert (p["stand"], p["verworfen_grund"], p["darf_verlangen"]) == ("entsteht", "", False)
+    assert c("Kira").post(f"/v1/projekte/{pid}/plaene", json={}).status_code == 409
+
+    uhr.jetzt = T + PLAN_FRIST
+    p = plaene(c, pid)[0]
+    assert (p["stand"], p["verworfen_grund"], p["darf_verlangen"]) == ("gescheitert", "nicht_erreichbar", True)
+    assert plaene(c, pid, "Ida")[0]["darf_verlangen"] is False
+    assert s.plaene(ORG, pid)[0].stand == "entsteht"  # gespeichert bleibt er, bis ein neuer verlangt wird
+    assert hinweise(c, "Kira")["gescheitert"][0]["grund_satz"] == PLAN_FEHL_SATZ["nicht_erreichbar"]
+    antwort = c("Kira").post(f"/v1/projekte/{pid}/plaene", json={})
+    assert antwort.status_code == 202, antwort.text
+    assert [p["stand"] for p in plaene(c, pid)] == ["entsteht", "gescheitert"]
+
+
 def test_budget_erschoepft(bauen, s):
     for _ in range(GRENZE["fuehren"]):
         s.lauf_buchen(ORG, "fuehren", T)

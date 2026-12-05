@@ -132,6 +132,8 @@ def test_gespraech_nutzt_vm_chat():
     assert "connect(" in skript and "verlauf(" in skript
     # Ein Scheitern erkennt die Seite am Feld des Dienstes, nie an dessen Saetzen (die blieben sonst doppelt).
     assert "letzte_gescheitert" in skript and "ausgeschöpft" not in skript and "nicht erreichbar" not in skript
+    # Ob das Feld frei ist, sagt der Dienst (darf_senden, auch nach einem liegen gebliebenen Schritt), nicht der Stand.
+    assert "chat.gesperrt = !g.darf_senden" in skript and 'stand !== "offen"' not in skript
 
 
 @pytest.mark.parametrize("datei", [d for d in SEITEN if d.endswith((".html", ".js"))])

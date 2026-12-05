@@ -85,18 +85,23 @@ window.gespraech = (function () {
     if (!bauteilDa) throw fehlerMit(OHNE_BAUTEIL, 0);
     aktuell = g;
     if (mitVerlauf) chat.verlauf(paare(g));
-    chat.gesperrt = g.stand !== "offen";
+    chat.gesperrt = !g.darf_senden; // der Dienst sagt, ob er jetzt eine Nachricht annimmt
     entwurfZeigen(g);
     $("gespraech").hidden = false;
   }
 
   // --- Nachfragen, bis der Agent geantwortet hat (hoechstens eine Abfrage zugleich) --------------
+  // Der Agent arbeitet noch. Ein liegen gebliebener Schritt (darf_senden nach der Frist) gilt nicht mehr.
+  function antwortetNoch(g) {
+    return g.stand === "wartet" && !g.darf_senden;
+  }
+
   function abbrechen() {
     if (abfrage) abfrage.abgebrochen = true;
     abfrage = null;
   }
 
-  // Das Gespraech, sobald es nicht mehr `wartet`; null, wenn die Abfrage abgebrochen wurde. Ein
+  // Das Gespraech, sobald der Agent nicht mehr antwortet; null, wenn die Abfrage abgebrochen wurde. Ein
   // Fehler des Dienstes beendet die Abfrage mit seinem Satz, nach 5 Minuten mit ZU_LANGE.
   function warten(id) {
     if (abfrage && abfrage.id === id) return abfrage.versprechen;
@@ -109,7 +114,7 @@ window.gespraech = (function () {
         if (meine.abgebrochen) return null;
         const g = await ruf("GET", pfad(id));
         if (meine.abgebrochen) return null;
-        if (g.stand !== "wartet") return g;
+        if (!antwortetNoch(g)) return g;
       }
       throw fehlerMit(ZU_LANGE, 0);
     })();
@@ -128,10 +133,11 @@ window.gespraech = (function () {
       const angenommen = await ruf("POST", pfad(id, "/nachrichten"), { text });
       if (!nochOffen()) return { text: "", marke: "angenommen" };
       zeigen(angenommen, false);
-      const g = angenommen.stand === "wartet" ? await warten(id) : angenommen;
+      const g = antwortetNoch(angenommen) ? await warten(id) : angenommen;
       if (!g || !nochOffen()) return { text: "", marke: "angenommen" };
       zeigen(g, false);
       versuchen(listeLaden);
+      if (g.stand === "wartet") return { text: ZU_LANGE, marke: "fehler" }; // liegen geblieben, frei fuer die naechste
       const letzte = g.nachrichten[g.nachrichten.length - 1];
       return { text: letzte && letzte.rolle === "agent" ? letzte.text : "", marke: marke(g) };
     } catch (f) {
@@ -155,7 +161,7 @@ window.gespraech = (function () {
     const g = await ruf("GET", pfad(id));
     zeigen(g, true);
     await listeLaden();
-    if (g.stand === "wartet") await nachziehen(g.id);
+    if (antwortetNoch(g)) await nachziehen(g.id);
   }
 
   async function beginnen() {

@@ -323,6 +323,13 @@ def _eigenes_gespraech(b: _Bestand, gespraech_id: str, mitglied_id: str) -> Gesp
     return gespraech
 
 
+def wartet_noch(gespraech: Gespraech, jetzt: datetime) -> bool:
+    """Der Agent arbeitet noch an einer Antwort. Ein Warten ab ANTWORT_FRIST gilt als liegen geblieben
+    und sperrt weder die naechste Nachricht noch das Uebernehmen (auch der Dienst rechnet so)."""
+    return (gespraech.stand == "wartet" and gespraech.wartet_seit is not None
+            and jetzt - gespraech.wartet_seit < ANTWORT_FRIST)
+
+
 def _laufender_schritt(b: _Bestand, gespraech_id: str, seit: object) -> Gespraech:
     """Das Gespraech, wenn es auf genau den Schritt wartet, der bei `seit` begann.
 
@@ -897,8 +904,7 @@ class SpeicherImGedaechtnis:
             alt = _eigenes_gespraech(b, gespraech_id, mitglied_id)
             if alt.stand == "uebernommen":
                 raise Gesperrt("uebernommen")
-            # Ein Warten, das laenger als ANTWORT_FRIST liegt, gilt als liegen geblieben und sperrt nicht mehr.
-            if alt.stand == "wartet" and alt.wartet_seit is not None and jetzt - alt.wartet_seit < ANTWORT_FRIST:
+            if wartet_noch(alt, jetzt):
                 raise Gesperrt("antwortet_noch")
             inhalt = _nachricht_text(text, "Nachricht")
             if sum(n.rolle == "person" for n in alt.nachrichten) >= _NACHRICHTEN_MAX:
@@ -954,7 +960,7 @@ class SpeicherImGedaechtnis:
             _gefunden(b.mitglieder, mitglied_id)
             if gespraech.stand == "uebernommen":
                 raise Gesperrt("uebernommen")
-            if gespraech.stand != "offen":
+            if wartet_noch(gespraech, jetzt):  # ein liegen gebliebenes Warten zaehlt wie `offen`
                 raise Gesperrt("antwortet_noch")
             entwurf = gespraech.entwurf
             fehlt = entwurf_fehlt(entwurf)
@@ -973,7 +979,7 @@ class SpeicherImGedaechtnis:
             for beleg in entwurf.belege:
                 self._beleg_anlegen_ohne_schloss(b, projekt.id, beleg.zu, beleg.beschreibung, beleg.verweis,
                                                  mitglied_id, jetzt)
-            b.gespraeche[gespraech_id] = replace(gespraech, stand="uebernommen", vorhaben_id=projekt.id)
+            b.gespraeche[gespraech_id] = replace(gespraech, stand="uebernommen", vorhaben_id=projekt.id, wartet_seit=None)
             self._anhaengen(b, projekt.id, mitglied_id, jetzt, "aus_gespraech", "", "Aus dem Gespräch übernommen")
             return b.projekte[projekt.id]  # nach den Belegen, wie es jetzt steht
 

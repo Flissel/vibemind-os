@@ -174,9 +174,10 @@ def letzte(c, gid, wer="Milo") -> dict:
 # --- Bis zur Uebernahme ----------------------------------------------------------------------
 def test_gespraech_bis_zur_uebernahme(c, s):
     neu = beginnen(c)
-    assert set(neu) == {"id", "stand", "nachrichten", "entwurf", "fehlt", "darf_uebernehmen", "letzte_gescheitert"}
-    assert (neu["stand"], neu["nachrichten"], neu["darf_uebernehmen"], neu["letzte_gescheitert"]) == (
-        "offen", [], False, False)
+    assert set(neu) == {"id", "stand", "nachrichten", "entwurf", "fehlt", "darf_uebernehmen", "darf_senden",
+                        "letzte_gescheitert"}
+    assert (neu["stand"], neu["nachrichten"], neu["darf_uebernehmen"], neu["darf_senden"],
+            neu["letzte_gescheitert"]) == ("offen", [], False, True, False)
     assert neu["fehlt"] == list(FEHLT_SATZ.values())
     gid = neu["id"]
 
@@ -446,6 +447,61 @@ def test_fehler_des_fuehrers_ergeben_festen_satz(bauen, fehler, satz, caplog):
     assert g["stand"] == "offen" and g["nachrichten"][-1]["text"] == satz and g["nachrichten"][-1]["rolle"] == "agent"
     assert GEHEIM not in caplog.text and "Hallo" not in caplog.text
     assert caplog.records, "der gescheiterte Schritt steht im Protokoll"
+
+
+class Weiche:
+    """`starten`, das sofort laeuft, ausser `halten` ist gesetzt: dann bleibt der Schritt liegen."""
+
+    def __init__(self) -> None:
+        self.halten = False
+        self.liegen: list = []
+
+    def __call__(self, schritt) -> None:
+        if self.halten:
+            self.liegen.append(schritt)
+        else:
+            schritt()
+
+
+def test_darf_senden_nach_der_antwortfrist(bauen, uhr):
+    """Ein liegen gebliebener Schritt sperrt nur bis ANTWORT_FRIST, wie im Speicher."""
+    weiche = Weiche()
+    c = bauen(starten=weiche)
+    gid = beginnen(c)["id"]
+    for text in ("Ich möchte ein Vorhaben einreichen.", *ANTWORTEN):
+        assert sagen(c, gid, text).status_code == 202
+    assert (lesen(c, gid)["darf_senden"], lesen(c, gid)["darf_uebernehmen"]) == (True, True)
+
+    weiche.halten = True
+    antwort = sagen(c, gid, "Noch eine Frage.")
+    assert (antwort.json()["stand"], antwort.json()["darf_senden"], antwort.json()["darf_uebernehmen"]) == (
+        "wartet", False, False)
+    uhr.jetzt = T + ANTWORT_FRIST - timedelta(seconds=1)
+    g = lesen(c, gid)
+    assert (g["stand"], g["darf_senden"], g["darf_uebernehmen"]) == ("wartet", False, False)
+    antwort = c("Milo").post(f"/v1/gespraeche/{gid}/uebernehmen", json={})
+    assert antwort.status_code == 409 and antwort.json() == {"fehler": GESPRAECH_GRUND_SATZ["antwortet_noch"]}
+
+    uhr.jetzt = T + ANTWORT_FRIST
+    g = lesen(c, gid)
+    assert (g["stand"], g["darf_senden"], g["darf_uebernehmen"]) == ("wartet", True, True)
+    antwort = c("Milo").post(f"/v1/gespraeche/{gid}/uebernehmen", json={})
+    assert antwort.status_code == 201, antwort.text
+    g = lesen(c, gid)
+    assert (g["stand"], g["darf_senden"], g["darf_uebernehmen"]) == ("uebernommen", False, False)
+    weiche.liegen.pop()()  # die spaete Antwort wird still verworfen
+    assert lesen(c, gid)["stand"] == "uebernommen"
+
+
+def test_darf_senden_heisst_der_dienst_nimmt_an(bauen, uhr):
+    weiche = Weiche()
+    weiche.halten = True
+    c = bauen(starten=weiche)
+    gid = beginnen(c)["id"]
+    assert sagen(c, gid, "Hallo").status_code == 202
+    assert lesen(c, gid)["darf_senden"] is False and sagen(c, gid, "Noch da?").status_code == 409
+    uhr.jetzt = T + ANTWORT_FRIST
+    assert lesen(c, gid)["darf_senden"] is True and sagen(c, gid, "Noch da?").status_code == 202
 
 
 @pytest.mark.parametrize("satz", [AUSGESCHOEPFT, NICHT_ERREICHBAR, UNBRAUCHBAR])
