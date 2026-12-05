@@ -71,7 +71,10 @@ class _Anfrage(http.server.BaseHTTPRequestHandler):
         wert = bearer_aus(self.headers.get("Authorization"))
         alt = s.alt_schluessel is not None and wert is not None and hmac.compare_digest(
             wert.encode(), s.alt_schluessel.encode())
-        entscheidung = s.einlass.entscheiden(wert, s.bereich, alt_erlaubt=alt)
+        if alt:   # der eigene alte Schluessel geht nie an den Zugangsdienst
+            entscheidung = s.einlass.entscheiden(None, s.bereich, alt_erlaubt=True, wert_ist_alt=True)
+        else:
+            entscheidung = s.einlass.entscheiden(wert, s.bereich, alt_erlaubt=False)
         s.ausgabe(f"probe {entscheidung.status} {entscheidung.ueber or '-'}")   # vor der Antwort: steht, wenn sie ankommt
         if entscheidung.durch:
             self._antworten(200, s.seite, "text/html; charset=utf-8")

@@ -185,6 +185,25 @@ def test_scharf_nimmt_den_alten_schluessel_nicht(kette):
     assert abrufen(kette.probe(alt=ALT).url + "/", ALT)[0] == 401
 
 
+@pytest.mark.parametrize("stufe, status", [("melden", 200), ("scharf", 401)])
+def test_alter_schluessel_geht_nie_an_den_zugangsdienst(kette, stufe, status):
+    gefragt: list[str] = []
+
+    def holen(adresse: str, organisation: str, wert: str):
+        gefragt.append(wert)
+        return einlass.http_holen(adresse, organisation, wert)
+
+    p = kette.probe(stufe=stufe, alt=ALT, holen=holen)
+    assert abrufen(p.url + "/", ALT)[0] == status
+    assert gefragt == []
+    assert kette.ausgabe == [f"probe {status} {'alt' if status == 200 else '-'}"]
+    assert [z.split(" art=")[1] for z in kette.meldungen] == [
+        f"alter_schluessel ueber={'alt' if status == 200 else '-'} anzahl=1"]
+    wert = kette.anmelden()
+    assert abrufen(p.url + "/", wert)[0] == 200
+    assert gefragt == [wert], "eine Anmeldung wird weiter gefragt"
+
+
 def test_ausgabe_ohne_wert(kette):
     wert = kette.anmelden()
     p, fremd = kette.probe(alt=ALT), kette.probe(organisation="andere")

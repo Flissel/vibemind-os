@@ -263,7 +263,7 @@ def _form(**access) -> tuple[int, bytes]:
 ])
 def test_unerwartete_form_zaehlt_als_nicht_erreichbar(ergebnis):
     holen = Holen(ergebnis)
-    e, w = bauen(holen), anmeldung()
+    e, w = bauen(holen, ausfall_s=0), anmeldung()   # ohne Pause: die zweite Frage geht wieder hinaus
     assert e.fragen(w, "marketing").art == "nicht_erreichbar"
     assert e.fragen(w, None).art == "nicht_erreichbar"
     assert len(holen.rufe) == 2, "nichts davon wird gemerkt"
@@ -480,3 +480,361 @@ def test_ohne_melder_geht_die_zeile_ins_log(caplog):
         e.entscheiden("w", "marketing", alt_erlaubt=False)
     assert [r.getMessage() for r in caplog.records] == [
         "zugang-einlass dienst=marketing stufe=scharf art=unbekannt ueber=- anzahl=1"]
+
+
+# --- Abschluss: feste Zeitgrenze, Ausfallpause, Deckel, getrenntes Gedaechtnis, alter Schluessel ----
+
+import socket  # noqa: E402
+import time  # noqa: E402
+
+RAND_S = 0.7   # Spielraum fuer Thread-Start und Takt des Rechners
+
+
+def _bis_alle_arbeiter_fertig(e: einlass.Einlass) -> None:
+    bis = time.monotonic() + 5
+    while e._arbeiter_zahl:
+        assert time.monotonic() < bis, "ein Arbeiter endet nicht"
+        time.sleep(0.01)
+
+
+class _Langsamdienst:
+    """Ein Dienst auf 127.0.0.1, freier Port: `stumm` nimmt an und schweigt, `tropfen` schickt die Koepfe und
+    dann ein Byte nach dem anderen. Nach 4 Sekunden oder beim Schliessen ist Schluss."""
+
+    def __init__(self, art: str) -> None:
+        self.art, self.ende, self.verbindungen = art, threading.Event(), []
+        self.sock = socket.socket()
+        self.sock.bind(("127.0.0.1", 0))
+        self.sock.listen(8)
+        self.sock.settimeout(0.05)
+        self.adresse = f"http://127.0.0.1:{self.sock.getsockname()[1]}"
+        threading.Thread(target=self._annehmen, daemon=True).start()
+
+    def _annehmen(self) -> None:
+        while not self.ende.is_set():
+            try:
+                verbindung, _ = self.sock.accept()
+            except socket.timeout:
+                continue
+            except OSError:
+                return
+            self.verbindungen.append(verbindung)
+            threading.Thread(target=self._bedienen, args=(verbindung,), daemon=True).start()
+
+    def _bedienen(self, verbindung: socket.socket) -> None:
+        try:
+            bis = time.monotonic() + 4
+            if self.art == "tropfen":
+                verbindung.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
+                                   b"Content-Length: 100000\r\n\r\n")
+                while not self.ende.is_set() and time.monotonic() < bis:
+                    verbindung.sendall(b" ")
+                    self.ende.wait(0.02)
+            else:
+                self.ende.wait(4)
+        except OSError:
+            pass
+        finally:
+            verbindung.close()
+
+    def schliessen(self) -> None:
+        self.ende.set()
+        self.sock.close()
+        for verbindung in self.verbindungen:
+            try:
+                verbindung.close()
+            except OSError:
+                pass
+
+
+@pytest.fixture()
+def langsamdienst():
+    dienste: list[_Langsamdienst] = []
+
+    def bauen_(art: str) -> _Langsamdienst:
+        dienste.append(_Langsamdienst(art))
+        return dienste[-1]
+
+    yield bauen_
+    for d in dienste:
+        d.schliessen()
+
+
+# F1: die Zeitgrenze ist eine Grenze
+
+@pytest.mark.parametrize("art", ["stumm", "tropfen"])
+def test_fragen_endet_nach_der_zeitgrenze(langsamdienst, art):
+    dienst = langsamdienst(art)
+    e = einlass.Einlass(einlass.Einstellungen("marketing", "scharf", dienst.adresse, ORG), uhr=Uhr(),
+                        zeitgrenze_s=0.3, melder=lambda _z: None)
+    start = time.monotonic()
+    a = e.fragen(anmeldung(), "marketing")
+    dauer = time.monotonic() - start
+    assert a.art == "nicht_erreichbar"
+    assert dauer < 0.3 + RAND_S, dauer
+    start = time.monotonic()
+    nein = e.entscheiden(anmeldung(zusatz="b"), "marketing", alt_erlaubt=True)
+    assert (nein.durch, nein.status) == (False, 503)
+    assert time.monotonic() - start < 0.3 + RAND_S
+
+
+def test_http_holen_hat_eine_gesamtfrist(langsamdienst, monkeypatch):
+    monkeypatch.setattr(einlass, "ZEITGRENZE_S", 0.3)
+    dienst = langsamdienst("tropfen")
+    start = time.monotonic()
+    with pytest.raises(OSError):
+        einlass.http_holen(dienst.adresse, ORG, "w")
+    assert time.monotonic() - start < 0.3 + RAND_S
+
+
+def test_spaetes_ergebnis_eines_verlassenen_arbeiters_verfaellt():
+    frei = threading.Event()
+    zahl: list[int] = []
+
+    def erst_langsam(_wert):
+        zahl.append(1)
+        if len(zahl) == 1:
+            frei.wait(5)
+        return antwort()
+
+    holen = Holen(erst_langsam)
+    e, w = bauen(holen, zeitgrenze_s=0.1, ausfall_s=0), anmeldung()
+    start = time.monotonic()
+    assert e.fragen(w, "marketing").art == "nicht_erreichbar"
+    assert time.monotonic() - start < 0.1 + RAND_S
+    frei.set()
+    _bis_alle_arbeiter_fertig(e)
+    assert e.fragen(w, "marketing").art == "erlaubt"
+    assert len(holen.rufe) == 2, "das spaete Ergebnis wurde nicht gemerkt"
+
+
+def test_wartende_warten_hoechstens_zeitgrenze_plus_eins():
+    frei = threading.Event()
+
+    def langsam(_wert):
+        frei.wait(5)
+        return antwort()
+
+    e, w = bauen(Holen(langsam), zeitgrenze_s=0.2), anmeldung()
+    arten: list[str] = []
+    start = time.monotonic()
+    faeden = [threading.Thread(target=lambda: arten.append(e.fragen(w, "marketing").art)) for _ in range(4)]
+    for f in faeden:
+        f.start()
+    for f in faeden:
+        f.join(5)
+    dauer = time.monotonic() - start
+    frei.set()
+    assert arten == ["nicht_erreichbar"] * 4
+    assert dauer < 0.2 + 1 + RAND_S, dauer
+
+
+# F2a: Pause nach einer gescheiterten Frage
+
+@pytest.mark.parametrize("ausfall", [OSError("weg"), (500, b"{}"), (200, b"<html>")])
+def test_pause_nach_gescheiterter_frage(ausfall):
+    holen, uhr = Holen(), Uhr()
+    e = bauen(holen, uhr)
+    gemerkt, frisch, neu = anmeldung(zusatz="g"), anmeldung(zusatz="f"), anmeldung(zusatz="n")
+    e.fragen(gemerkt, "marketing")
+    uhr.t = 99
+    e.fragen(frisch, "marketing")
+    holen.ergebnis = ausfall
+    uhr.t = 100
+    assert e.fragen(neu, "marketing").art == "nicht_erreichbar"
+    assert len(holen.rufe) == 3
+    uhr.t = 104.9
+    assert e.fragen(anmeldung(zusatz="x"), "marketing").art == "nicht_erreichbar"
+    a = e.fragen(gemerkt, "marketing")
+    assert (a.art, a.alt) == ("erlaubt", True), "alte Antwort gilt in der Pause"
+    a = e.fragen(frisch, "marketing")
+    assert (a.art, a.alt) == ("erlaubt", False), "frisch Gemerktes antwortet wie bisher"
+    assert e.fragen(neu, "marketing").art == "nicht_erreichbar"
+    assert len(holen.rufe) == 3, "in der Pause geht keine neue Frage hinaus"
+    uhr.t = 105
+    assert e.fragen(neu, "marketing").art == "nicht_erreichbar"
+    assert len(holen.rufe) == 4, "nach der Pause wird wieder gefragt"
+
+
+def test_pause_auch_nach_zeitueberschreitung():
+    frei = threading.Event()
+
+    def langsam(_wert):
+        frei.wait(5)
+        return antwort()
+
+    holen, uhr = Holen(langsam), Uhr()
+    e = bauen(holen, uhr, zeitgrenze_s=0.05)
+    try:
+        assert e.fragen(anmeldung(zusatz="a"), "marketing").art == "nicht_erreichbar"
+        assert e.fragen(anmeldung(zusatz="b"), "marketing").art == "nicht_erreichbar"
+        assert len(holen.rufe) == 1
+    finally:
+        frei.set()
+
+
+def test_pause_merkt_keine_ablehnung_weiter():
+    holen, uhr = Holen((401, b"{}")), Uhr()
+    e, w = bauen(holen, uhr), anmeldung()
+    assert e.fragen(w, "marketing").art == "unbekannt"
+    holen.ergebnis = OSError("weg")
+    uhr.t = 61
+    assert e.fragen(anmeldung(zusatz="z"), "marketing").art == "nicht_erreichbar"
+    assert e.fragen(w, "marketing").art == "nicht_erreichbar", "eine Ablehnung gilt nie im Ausfall weiter"
+
+
+# F2b: hoechstens GLEICHZEITIG_MAX Fragen zugleich
+
+def _blockierend(frei: threading.Event, drin: "list[str]", blockiert: "set[str]"):
+    def holen_(wert):
+        if wert in blockiert:
+            drin.append(wert)
+            frei.wait(5)
+        return antwort()
+    return holen_
+
+
+def test_deckel_fuer_gleichzeitige_fragen():
+    frei, drin = threading.Event(), []
+    werte = [anmeldung(zusatz=f"w{i}") for i in range(einlass.GLEICHZEITIG_MAX)]
+    holen, uhr = Holen(_blockierend(frei, drin, set(werte))), Uhr()
+    e = bauen(holen, uhr, zeitgrenze_s=5)
+    alt = anmeldung(zusatz="alt")
+    e.fragen(alt, "marketing")
+    uhr.t = 61                                 # die Antwort zu `alt` ist nicht mehr frisch, gilt aber im Ausfall
+    faeden = [threading.Thread(target=e.fragen, args=(w, "marketing")) for w in werte]
+    try:
+        for f in faeden:
+            f.start()
+        bis = time.monotonic() + 5
+        while len(drin) < len(werte):
+            assert time.monotonic() < bis
+            time.sleep(0.01)
+        start = time.monotonic()
+        assert e.fragen(anmeldung(zusatz="neun"), "marketing").art == "nicht_erreichbar"
+        a = e.fragen(alt, "marketing")
+        assert (a.art, a.alt) == ("erlaubt", True)
+        assert time.monotonic() - start < RAND_S, "ohne freien Platz sofort"
+        assert len(holen.rufe) == 1 + len(werte), "ohne freien Platz keine Frage"
+    finally:
+        frei.set()
+        for f in faeden:
+            f.join(10)
+    _bis_alle_arbeiter_fertig(e)
+    assert e.fragen(anmeldung(zusatz="zehn"), "marketing").art == "erlaubt", "kein freier Platz startet keine Pause"
+    assert len(holen.rufe) == 2 + len(werte)
+
+
+def test_platz_frei_erst_wenn_der_arbeiter_endet():
+    frei, drin = threading.Event(), []
+    werte = [anmeldung(zusatz=f"w{i}") for i in range(einlass.GLEICHZEITIG_MAX)]
+    holen = Holen(_blockierend(frei, drin, set(werte)))
+    e = bauen(holen, zeitgrenze_s=0.05, ausfall_s=0)
+    try:
+        for w in werte:
+            assert e.fragen(w, "marketing").art == "nicht_erreichbar"
+        assert e.fragen(anmeldung(zusatz="neun"), "marketing").art == "nicht_erreichbar"
+        assert len(holen.rufe) == len(werte), "die Fragenden warten nicht mehr, die Arbeiter laufen noch"
+    finally:
+        frei.set()
+    _bis_alle_arbeiter_fertig(e)
+    assert e.fragen(anmeldung(zusatz="zehn"), "marketing").art == "erlaubt"
+    assert len(holen.rufe) == len(werte) + 1
+
+
+# F2c: der alte Schluessel des Dienstes geht nie an die Auskunft
+
+def test_alter_schluessel_auf_aus():
+    holen = Holen()
+    ja = bauen(holen, stufe="aus").entscheiden(None, "marketing", alt_erlaubt=True, wert_ist_alt=True)
+    assert (ja.durch, ja.status, ja.ueber, ja.auskunft) == (True, 200, "alt", None)
+    assert holen.rufe == []
+
+
+def test_alter_schluessel_auf_melden():
+    holen, zeilen = Holen(), []
+    e = bauen(holen, stufe="melden", melder=zeilen.append)
+    ja = e.entscheiden("der-alte-schluessel", "marketing", alt_erlaubt=True, wert_ist_alt=True)
+    assert (ja.durch, ja.status, ja.ueber, ja.auskunft.art) == (True, 200, "alt", "alter_schluessel")
+    assert holen.rufe == []
+    assert zeilen == ["zugang-einlass dienst=marketing stufe=melden art=alter_schluessel ueber=alt anzahl=1"]
+    assert "der-alte-schluessel" not in repr(vars(e))
+
+
+def test_alter_schluessel_auf_scharf():
+    holen, zeilen = Holen(), []
+    e = bauen(holen, melder=zeilen.append)
+    nein = e.entscheiden(None, "marketing", alt_erlaubt=True, wert_ist_alt=True)
+    assert (nein.durch, nein.status, nein.ueber, nein.auskunft.art) == (False, 401, "", "alter_schluessel")
+    assert holen.rufe == []
+    assert zeilen == ["zugang-einlass dienst=marketing stufe=scharf art=alter_schluessel ueber=- anzahl=1"]
+
+
+def test_alter_schluessel_ohne_einstellungen_bleibt_nicht_eingerichtet():
+    e = einlass.Einlass(einlass.Einstellungen("marketing", "scharf", "", ""), holen=Holen(), melder=lambda _z: None)
+    nein = e.entscheiden(None, "marketing", alt_erlaubt=True, wert_ist_alt=True)
+    assert (nein.durch, nein.status, nein.auskunft.art) == (False, 503, "nicht_eingerichtet")
+
+
+# F3: Ablehnungen verdraengen keine Antworten
+
+def test_ablehnungen_verdraengen_keine_antwort(monkeypatch):
+    monkeypatch.setattr(einlass, "GEDAECHTNIS_MAX", 3)
+    gut = anmeldung(zusatz="gut")
+    holen, uhr = Holen(lambda w: antwort() if w == gut else (401, b"{}")), Uhr()
+    e = bauen(holen, uhr)
+    assert e.fragen(gut, "marketing").art == "erlaubt"
+    for i in range(10):
+        assert e.fragen(f"schrott-{i}", "marketing").art == "unbekannt"
+    holen.ergebnis = OSError("weg")
+    uhr.t = 61
+    a = e.fragen(gut, "marketing")
+    assert (a.art, a.alt) == ("erlaubt", True)
+
+
+def test_ablehnungen_selbst_begrenzt(monkeypatch):
+    monkeypatch.setattr(einlass, "GEDAECHTNIS_MAX", 3)
+    holen = Holen((401, b"{}"))
+    e = bauen(holen)
+    for i in range(5):
+        e.fragen(f"schrott-{i}", "marketing")
+    e.fragen("schrott-4", "marketing")
+    assert len(holen.rufe) == 5, "die juengste Ablehnung ist noch gemerkt"
+    e.fragen("schrott-0", "marketing")
+    assert len(holen.rufe) == 6, "die aelteste fiel weg"
+
+
+def test_neue_ablehnung_loescht_die_alte_antwort():
+    holen, uhr = Holen(), Uhr()
+    e, w = bauen(holen, uhr), anmeldung()
+    assert e.fragen(w, "marketing").art == "erlaubt"
+    holen.ergebnis = (401, b"{}")
+    uhr.t = 61
+    assert e.fragen(w, "marketing").art == "unbekannt"
+    holen.ergebnis = OSError("weg")
+    uhr.t = 122
+    assert e.fragen(w, "marketing").art == "nicht_erreichbar", "die widerrufene Antwort gilt nicht im Ausfall"
+
+
+def test_neue_antwort_loescht_die_alte_ablehnung():
+    holen, uhr = Holen((401, b"{}")), Uhr()
+    e, w = bauen(holen, uhr), anmeldung()
+    assert e.fragen(w, "marketing").art == "unbekannt"
+    holen.ergebnis = antwort()
+    uhr.t = 61
+    assert e.fragen(w, "marketing").art == "erlaubt"
+    assert e.fragen(w, "marketing").art == "erlaubt"
+    assert len(holen.rufe) == 2
+
+
+# F4: eine Uhr, die zurueckspringt, haelt nichts frisch
+
+def test_uhr_zurueck_macht_nichts_frisch():
+    holen, uhr = Holen(), Uhr()
+    e, w = bauen(holen, uhr), anmeldung()
+    uhr.t = 100
+    assert e.fragen(w, "marketing").art == "erlaubt"
+    holen.ergebnis = antwort(spaces=("ideas",))
+    uhr.t = 50
+    assert e.fragen(w, "marketing").art == "bereich_fehlt"
+    assert len(holen.rufe) == 2

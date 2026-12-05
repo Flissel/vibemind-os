@@ -36,10 +36,13 @@ from typing import Callable, Mapping
 STUFEN = ("aus", "melden", "scharf")
 MERKEN_S = 60                       # so lange gilt eine Antwort der Auskunft ohne neue Frage
 SCHLUESSEL_AUSFALL_S = 12 * 3600    # so lange gilt sie hoechstens weiter, wenn die Auskunft nicht antwortet
-ZEITGRENZE_S = 3.0
-GEDAECHTNIS_MAX = 2000
+ZEITGRENZE_S = 3.0                  # so lange wartet eine Anfrage hoechstens auf die Auskunft, alles zusammen
+AUSFALL_S = 5                       # so lange geht nach einer gescheiterten Frage keine neue hinaus
+GLEICHZEITIG_MAX = 8                # so viele Fragen sind hoechstens zugleich unterwegs
+GEDAECHTNIS_MAX = 2000              # je Gedaechtnis (Antworten, Ablehnungen)
 WERT_MAX = 8192
 KOERPER_MAX = 65536
+_STUECK = 4096
 SCHLUESSEL_VORSATZ = "vmk_"
 
 _KURZNAME = re.compile(r"[a-z][a-z0-9-]{1,62}")
@@ -105,6 +108,7 @@ _WERT = re.compile(r"[\x21-\x7e]+")
 class Auskunft:
     art: str            # erlaubt | kein_wert | unbekannt | fremd | gesperrt | bereich_fehlt
                         # | nicht_erreichbar | nicht_eingerichtet
+                        # | alter_schluessel (der eigene alte Schluessel des Dienstes; nie gefragt)
     subjekt: str = ""   # "member:<id>" oder "key:<id>", sonst ""
     alt: bool = False   # True: aus dem Gedaechtnis jenseits der Merkzeit, weil die Auskunft nicht antwortete
 
@@ -123,17 +127,35 @@ class _KeineWeiterleitung(urllib.request.HTTPRedirectHandler):
 _OEFFNER = urllib.request.build_opener(_KeineWeiterleitung, urllib.request.ProxyHandler({}))
 
 
+def _koerper_lesen(datei, frist: float) -> bytes:
+    """Liest den Koerper in Stuecken: hoechstens KOERPER_MAX Bytes und nur bis zur Frist (time.monotonic)."""
+    lesen = getattr(datei, "read1", None) or datei.read
+    teile: "list[bytes]" = []
+    zahl = 0
+    while zahl < KOERPER_MAX:
+        if time.monotonic() >= frist:
+            raise OSError("Auskunft: Zeitgrenze ueberschritten")
+        stueck = lesen(min(_STUECK, KOERPER_MAX - zahl))
+        if not stueck:
+            break
+        teile.append(stueck)
+        zahl += len(stueck)
+    return b"".join(teile)
+
+
 def http_holen(adresse: str, organisation: str, wert: str) -> "tuple[int, bytes]":
-    """Fragt die Auskunft. Liefert (Status, Koerper); ein Netzfehler ist ein OSError."""
+    """Fragt die Auskunft. Liefert (Status, Koerper); ein Netzfehler ist ein OSError, ebenso ein Koerper, der
+    nach ZEITGRENZE_S (ab Beginn der Frage) noch nicht da ist."""
+    frist = time.monotonic() + ZEITGRENZE_S
     url = adresse + "/v1/zugang?" + urllib.parse.urlencode({"organization": organisation})
     anfrage = urllib.request.Request(url, method="GET", headers={
         "Authorization": "Bearer " + wert, "Accept": "application/json"})
     try:
         with _OEFFNER.open(anfrage, timeout=ZEITGRENZE_S) as antwort:
-            return antwort.status, antwort.read(KOERPER_MAX)
+            return antwort.status, _koerper_lesen(antwort, frist)
     except urllib.error.HTTPError as fehler:
         with fehler:
-            return fehler.code, fehler.read(KOERPER_MAX)
+            return fehler.code, _koerper_lesen(fehler, frist)
 
 
 def bearer_aus(kopf: object) -> "str | None":
@@ -153,11 +175,17 @@ class _Eintrag:
 
 
 class _Laufend:
-    """Eine laufende Frage an die Auskunft; weitere Aufrufer zum selben Wert warten darauf."""
+    """Eine laufende Frage an die Auskunft; weitere Aufrufer zum selben Wert warten darauf.
+
+    Gefragt wird in einem eigenen Arbeiter-Thread, damit der Fragende nach der Zeitgrenze gehen kann. Was der
+    Arbeiter danach noch bringt, verfaellt (`verlassen`)."""
 
     def __init__(self) -> None:
-        self.fertig = threading.Event()
+        self.fertig = threading.Event()                 # das Ergebnis fuer die Wartenden steht
         self.ergebnis: "tuple[_Eintrag | None, bool]" = (None, False)
+        self.geholt = threading.Event()                 # der Arbeiter ist zurueck
+        self.roh: "tuple[int, bytes] | None" = None     # was er gebracht hat; None bei Fehler
+        self.verlassen = False                          # der Fragende wartet nicht mehr
 
 
 def _ablauf(wert: str) -> "float | None":
@@ -225,8 +253,8 @@ class Entscheidung:
 
 
 MELDEN_S = 60   # je Art hoechstens eine Zeile in dieser Zeit
-_STATUS = {"kein_wert": 401, "unbekannt": 401, "fremd": 403, "gesperrt": 403, "bereich_fehlt": 403,
-           "nicht_erreichbar": 503, "nicht_eingerichtet": 503}
+_STATUS = {"kein_wert": 401, "unbekannt": 401, "alter_schluessel": 401, "fremd": 403, "gesperrt": 403,
+           "bereich_fehlt": 403, "nicht_erreichbar": 503, "nicht_eingerichtet": 503}
 _log = logging.getLogger("zugang.einlass")
 
 
@@ -235,24 +263,36 @@ class Einlass:
 
     def __init__(self, einstellungen: Einstellungen, *, holen: Holen = http_holen,
                  uhr: Callable[[], float] = time.time, merken_s: float = MERKEN_S,
-                 melder: "Callable[[str], None] | None" = None) -> None:
+                 melder: "Callable[[str], None] | None" = None, zeitgrenze_s: float = ZEITGRENZE_S,
+                 ausfall_s: float = AUSFALL_S) -> None:
         self.einstellungen = einstellungen
         self._holen = holen
         self._uhr = uhr
         self._merken_s = merken_s
         self._melder = melder
+        self._zeitgrenze_s = zeitgrenze_s
+        self._ausfall_s = ausfall_s
         self._sperre = threading.Lock()
-        self._gedaechtnis: "OrderedDict[str, _Eintrag]" = OrderedDict()   # SHA-256 des Werts -> Eintrag
+        # SHA-256 des Werts -> Eintrag; Antworten und Ablehnungen getrennt, damit Ablehnungen keine Antwort verdraengen
+        self._antworten: "OrderedDict[str, _Eintrag]" = OrderedDict()
+        self._ablehnungen: "OrderedDict[str, _Eintrag]" = OrderedDict()
         self._laufend: "dict[str, _Laufend]" = {}
+        self._arbeiter_zahl = 0                      # Arbeiter-Threads, die gerade fragen
+        self._ausfall_seit: "float | None" = None    # Zeit der letzten gescheiterten Frage
         self._gemeldet: "dict[tuple[str, str], list[float]]" = {}   # (art, ueber) -> [letzte Zeile, Anzahl seitdem]
 
-    def entscheiden(self, wert: object, bereich: "str | None", *, alt_erlaubt: bool) -> Entscheidung:
+    def entscheiden(self, wert: object, bereich: "str | None", *, alt_erlaubt: bool,
+                    wert_ist_alt: bool = False) -> Entscheidung:
         """Ob die Anfrage hinein darf. `alt_erlaubt`: was die bisherige Pruefung des Dienstes dazu sagt
-        (bei einem Dienst ohne eigene Pruefung immer True)."""
+        (bei einem Dienst ohne eigene Pruefung immer True). `wert_ist_alt`: der Wert ist der eigene alte
+        Schluessel des Dienstes; er geht nie an die Auskunft und wird weder gehasht noch gemerkt."""
         stufe = self.einstellungen.stufe
         if stufe == "aus":
             return Entscheidung(alt_erlaubt, 200 if alt_erlaubt else 401, "alt" if alt_erlaubt else "", None)
-        auskunft = self.fragen(wert, bereich)
+        if wert_ist_alt:
+            auskunft = Auskunft("alter_schluessel" if self.einstellungen.vollstaendig else "nicht_eingerichtet")
+        else:
+            auskunft = self.fragen(wert, bereich)
         if auskunft.art == "erlaubt":
             return Entscheidung(True, 200, "zugang", auskunft)
         durch = stufe == "melden" and alt_erlaubt
@@ -287,41 +327,106 @@ class Einlass:
         return Auskunft("nicht_erreichbar") if eintrag is None else _auswerten(eintrag, bereich, alt)
 
     def _eintrag(self, kennung: str, wert: str) -> "tuple[_Eintrag | None, bool]":
+        jetzt = self._uhr()
         with self._sperre:
-            gemerkt = self._gedaechtnis.get(kennung)
-            if gemerkt is not None and self._uhr() - gemerkt.zeit < self._merken_s:
+            gemerkt = self._antworten.get(kennung)
+            if gemerkt is None:
+                gemerkt = self._ablehnungen.get(kennung)
+            # frisch nur mit 0 <= Alter: springt die Uhr zurueck, wird neu gefragt
+            if gemerkt is not None and 0 <= jetzt - gemerkt.zeit < self._merken_s:
                 return gemerkt, False
             laufend = self._laufend.get(kennung)
             ich_frage = laufend is None
             if ich_frage:
+                # Pause nach einem Ausfall oder kein freier Platz: ohne neue Frage antworten
+                if self._in_pause(jetzt) or self._arbeiter_zahl >= GLEICHZEITIG_MAX:
+                    return self._ersatz(kennung, jetzt)
+                self._arbeiter_zahl += 1      # den Platz gibt der Arbeiter frei, wenn er wirklich endet
                 laufend = self._laufend[kennung] = _Laufend()
         if not ich_frage:
-            laufend.fertig.wait(ZEITGRENZE_S + 2)
+            laufend.fertig.wait(self._zeitgrenze_s + 1)
             return laufend.ergebnis
         try:
-            laufend.ergebnis = self._neu(kennung, wert)
+            laufend.ergebnis = self._neu(kennung, wert, laufend)
         finally:
             with self._sperre:
                 self._laufend.pop(kennung, None)
             laufend.fertig.set()
         return laufend.ergebnis
 
-    def _neu(self, kennung: str, wert: str) -> "tuple[_Eintrag | None, bool]":
-        e = self.einstellungen
+    def _in_pause(self, jetzt: float) -> bool:
+        seit = self._ausfall_seit
+        return seit is not None and 0 <= jetzt - seit < self._ausfall_s
+
+    def _ersatz(self, kennung: str, jetzt: float) -> "tuple[_Eintrag | None, bool]":
+        """Ohne neue Frage (unter der Sperre): eine alte Antwort, solange sie im Ausfall gilt; sonst nichts."""
+        alt = self._antworten.get(kennung)
+        if alt is not None and jetzt < alt.grenze:
+            return alt, True
+        return None, False
+
+    def _arbeiten(self, adresse: str, organisation: str, wert: str, laufend: _Laufend) -> None:
+        """Im Arbeiter-Thread: fragt die Auskunft ohne Sperre; gibt am Ende immer seinen Platz frei."""
+        roh = None
         try:
-            status, koerper = self._holen(e.adresse, e.organisation, wert)
-            neu = _lesen(status, koerper, e.organisation, wert, self._uhr())
-        except Exception:  # noqa: BLE001 - eine Pruefung darf den Dienst nie abstuerzen lassen
-            neu = None
+            roh = self._holen(adresse, organisation, wert)
+        except Exception:  # noqa: BLE001 - zaehlt als nicht erreichbar
+            roh = None
+        finally:
+            with self._sperre:
+                self._arbeiter_zahl -= 1
+                if not laufend.verlassen:
+                    laufend.roh = roh
+            laufend.geholt.set()
+
+    def _neu(self, kennung: str, wert: str, laufend: _Laufend) -> "tuple[_Eintrag | None, bool]":
+        e = self.einstellungen
+        gestartet = False
+        try:
+            threading.Thread(target=self._arbeiten, args=(e.adresse, e.organisation, wert, laufend),
+                             name="zugang-einlass", daemon=True).start()
+            gestartet = True
+        except Exception:  # noqa: BLE001 - kein Thread zu haben: wie kein freier Platz
+            pass
+        finally:
+            if not gestartet:
+                with self._sperre:
+                    self._arbeiter_zahl -= 1
+        if not gestartet:
+            with self._sperre:
+                return self._ersatz(kennung, self._uhr())
+        laufend.geholt.wait(self._zeitgrenze_s)
+        with self._sperre:
+            roh = laufend.roh
+            if roh is None:
+                laufend.verlassen = True      # was der Arbeiter spaeter bringt, verfaellt
+        neu = None
+        if roh is not None:
+            try:
+                status, koerper = roh
+                neu = _lesen(status, koerper, e.organisation, wert, self._uhr())
+            except Exception:  # noqa: BLE001 - eine Pruefung darf den Dienst nie abstuerzen lassen
+                neu = None
+        jetzt = self._uhr()
         with self._sperre:
             if neu is not None:
-                self._gedaechtnis[kennung] = neu
-                self._gedaechtnis.move_to_end(kennung)
-                while len(self._gedaechtnis) > GEDAECHTNIS_MAX:
-                    self._gedaechtnis.popitem(last=False)
+                self._merken(kennung, neu)
                 return neu, False
-            alt = self._gedaechtnis.get(kennung)
-            if alt is not None and alt.art == "antwort" and self._uhr() < alt.grenze:
-                return alt, True
-            self._gedaechtnis.pop(kennung, None)
-            return None, False
+            self._ausfall_seit = jetzt
+            ergebnis = self._ersatz(kennung, jetzt)
+            if ergebnis[0] is None:
+                self._antworten.pop(kennung, None)
+                self._ablehnungen.pop(kennung, None)
+            return ergebnis
+
+    def _merken(self, kennung: str, neu: _Eintrag) -> None:
+        """Unter der Sperre: ein neues Ergebnis ersetzt das alte, auch im anderen Gedaechtnis."""
+        if neu.art == "antwort":
+            ziel, anderes = self._antworten, self._ablehnungen
+        else:
+            ziel, anderes = self._ablehnungen, self._antworten
+        anderes.pop(kennung, None)
+        ziel[kennung] = neu
+        ziel.move_to_end(kennung)
+        while len(ziel) > GEDAECHTNIS_MAX:
+            ziel.popitem(last=False)
