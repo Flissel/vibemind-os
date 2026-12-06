@@ -1,14 +1,14 @@
 "use strict";
-// Angebotsseite: ein Angebot ansehen, als Entwurf bearbeiten, senden, entscheiden.
+// Angebotsseite: ein Angebot ansehen, als Entwurf bearbeiten, senden, entscheiden, zurueckziehen, berichtigen.
 // Alles kommt ueber /v1 und nur per textContent in die Seite. Mengen und Preise, die ein Mensch
 // tippt ("1,5", "100,00"), werden am Komma in ganze Zahlen zerlegt, nie ueber Kommazahlen.
 // Die Summe rechnet die Seite nur zur Anzeige; nach jedem Speichern gilt die Antwort des Dienstes.
 (function () {
-  // --- gemeinsam: Anfang (in abrechnung.js und angebot.js wortgleich, ein Test haelt das fest) ---
+  // --- gemeinsam: Anfang (in abrechnung.js, angebot.js und pflege.js wortgleich, ein Test haelt das fest) ---
   const $ = (id) => document.getElementById(id);
 
   const STAND = { entwurf: "Entwurf", gesendet: "Gesendet", angenommen: "Angenommen", abgelehnt: "Abgelehnt",
-    verworfen: "Verworfen", abgelaufen: "Abgelaufen" };
+    verworfen: "Verworfen", abgelaufen: "Abgelaufen", zurueckgezogen: "Zurückgezogen" };
   const EINHEIT = { stunde: "Std.", einmalig: "einmalig", monat: "Monat(e)" };
   const JE = { stunde: "je Stunde", einmalig: "einmalig", monat: "je Monat" };
   const ART = { mensch: "Mensch", agent: "Agent" };
@@ -122,6 +122,11 @@
   const NICHT_MEHR = "Diese Leistung steht nicht mehr in der Preisliste. Bitte die Zeile entfernen.";
   const KEINE_LISTE = "Heute gilt keine Preisliste. Speichern geht erst wieder, wenn eine gilt.";
   const NEU_LADEN_GING_NICHT = "Der neue Stand ließ sich nicht laden; bitte die Seite neu laden.";
+  // Berichtigen geht von einer Entscheidung zur anderen oder zurueck nach gesendet (aufheben).
+  const BERICHTIGEN_NACH = { angenommen: ["abgelehnt", "gesendet"], abgelehnt: ["angenommen", "gesendet"] };
+  const BERICHTIGEN_TEXT = { angenommen: "Angenommen", abgelehnt: "Abgelehnt", gesendet: "Gesendet (Entscheidung aufheben)" };
+  // So sperrt der Dienst das Annehmen nach Ablauf ohne Bestaetigung (speicher.py); ein Test haelt das fest.
+  const ABGELAUFEN_SEIT = /^Das Angebot ist seit dem (\d{2}\.\d{2}\.\d{4}) abgelaufen\./;
 
   // --- Hilfen ---------------------------------------------------------------------------------
   const darf = (handlung) => Boolean(ich) && ich.darf.includes(handlung);
@@ -162,6 +167,23 @@
     return "/v1/angebote/" + encodeURIComponent(angebot.id) + (nachsatz || "");
   }
 
+  // Wie die Druckansicht: einmalig mit Menge 1 heisst nur „einmalig“, mit anderer Menge „2 ×“.
+  function mengeAnzeige(hundertstel, einheit) {
+    if (einheit === "einmalig") return hundertstel === 100 ? "einmalig" : mengeText(hundertstel) + " ×";
+    return mengeText(hundertstel) + " " + (EINHEIT[einheit] || einheit);
+  }
+
+  // Der Tag nach einem reinen Tag ("2026-11-25" -> "2026-11-26"), ohne Zeitzone: von da an ist ein
+  // Angebot mit diesem `gueltig_bis` abgelaufen.
+  function tagDanach(iso) {
+    const [jahr, monat, tag] = iso.slice(0, 10).split("-").map((teil) => parseInt(teil, 10));
+    return new Date(Date.UTC(jahr, monat - 1, tag + 1)).toISOString().slice(0, 10);
+  }
+
+  function ablaufFrage(seit) {
+    return "Dieses Angebot ist seit dem " + seit + " abgelaufen. Trotzdem als angenommen eintragen?";
+  }
+
   // --- Angaben oben -----------------------------------------------------------------------------
   function angabenZeigen() {
     const neu = angebot === null;
@@ -188,6 +210,11 @@
       paare.push(["Gültigkeit", angebot.gueltig_tage + " Tage ab dem Senden"]);
     }
     if (angebot.absage_grund) paare.push(["Grund der Absage", angebot.absage_grund]);
+    if (angebot.zurueckgezogen_am) {
+      paare.push(["Zurückgezogen am", zeitpunkt(angebot.zurueckgezogen_am)]);
+      paare.push(["Grund des Rückzugs", angebot.rueckzug_grund]);
+    }
+    if (angebot.berichtigung_grund) paare.push(["Grund der Berichtigung", angebot.berichtigung_grund]);
     $("angaben").replaceChildren(...paare.flatMap(([name, wert]) => [
       el("dt", { textContent: name }), el("dd", { className: "mehrzeilig", textContent: wert })]));
   }
@@ -230,7 +257,7 @@
       if (z.grund) preis.append(el("div", { className: "klein", textContent: "Grund: " + z.grund }));
     }
     return el("tr", {}, leistungZelle(z),
-      el("td", { className: "zahl", textContent: mengeText(z.menge_hundertstel) + " " + (EINHEIT[z.einheit] || z.einheit) }),
+      el("td", { className: "zahl", textContent: mengeAnzeige(z.menge_hundertstel, z.einheit) }),
       preis,
       el("td", { className: "zahl", textContent: euro(z.betrag_cent) }));
   }
@@ -423,10 +450,33 @@
         el("label", {}, "Grund der Absage", grund),
         knopf("Abgelehnt", "warn", () => entscheiden("abgelehnt", grund.value))));
     }
+    // Zurueckziehen auch, wenn es als abgelaufen angezeigt wird: Der Stand ist dann noch gesendet.
+    if (angebot !== null && angebot.stand === "gesendet" && darf("angebot_zurueckziehen")) {
+      const grund = el("input", { type: "text", className: "grund", maxLength: 500,
+        placeholder: "z. B. Kunde hat per Mail abgesagt", ariaLabel: "Grund des Rückzugs" });
+      teile.push(el("span", { className: "aktion" },
+        el("label", {}, "Grund des Rückzugs", grund),
+        knopf("Zurückziehen", "warn", () => zurueckziehen(grund.value))));
+    }
+    const entschieden = angebot !== null && (angebot.stand === "angenommen" || angebot.stand === "abgelehnt");
+    if (entschieden && darf("angebot_berichtigen")) {
+      const wahl = el("select", { ariaLabel: "Neuer Stand" }, ...BERICHTIGEN_NACH[angebot.stand].map((stand) =>
+        el("option", { value: stand, textContent: BERICHTIGEN_TEXT[stand] })));
+      const grund = el("input", { type: "text", className: "grund", maxLength: 500,
+        placeholder: "z. B. Kunde hat doch zugesagt", ariaLabel: "Grund der Berichtigung" });
+      teile.push(el("span", { className: "aktion" },
+        el("label", {}, "Neuer Stand", wahl),
+        el("label", {}, "Grund der Berichtigung", grund),
+        knopf("Berichtigen", "still", () => berichtigen(wahl.value, grund.value))));
+    }
     if (angebot !== null && !offen) {
       let satz = "Dieses Angebot ist festgeschrieben und lässt sich nicht mehr ändern.";
       if (angebot.stand === "verworfen") satz = "Dieser Entwurf ist verworfen und lässt sich nicht mehr ändern.";
-      else if (angebot.stand === "entwurf") {
+      else if (angebot.stand === "zurueckgezogen") {
+        satz = "Dieses Angebot ist zurückgezogen und gilt nicht mehr. Die Nummer bleibt vergeben.";
+      } else if (entschieden && darf("angebot_berichtigen")) {
+        satz = "Die Zeilen sind festgeschrieben. Die Entscheidung lässt sich mit Grund berichtigen.";
+      } else if (angebot.stand === "entwurf") {
         satz = nurFuerMenschen() ? "Diesen Entwurf hat ein Mensch bearbeitet. Als Agent kannst du ihn nur ansehen."
           : "Du kannst diesen Entwurf nur ansehen.";
       }
@@ -558,12 +608,61 @@
     melden("Der Entwurf ist verworfen.", false);
   }
 
+  // Schickt ein Annehmen (Entscheiden oder Berichtigen nach angenommen). Ist das Angebot abgelaufen
+  // und hat die Seite das nicht schon vorher gefragt, sperrt der Dienst mit 409 und schreibt nichts;
+  // sein Satz nennt den Tag. Dann fragt die Seite wie beim Annehmen und schickt erst nach Ja noch einmal,
+  // mit `ablauf_bestaetigt: true`. Abbrechen gibt null zurueck und schickt nichts weiter.
+  async function annehmenSchicken(weg, rumpf, bestaetigt) {
+    try {
+      return await ruf("POST", weg, { ...rumpf, ablauf_bestaetigt: bestaetigt });
+    } catch (fehler) {
+      const ablauf = fehler.status === 409 && !bestaetigt ? ABGELAUFEN_SEIT.exec(fehler.message) : null;
+      if (!ablauf) throw fehler;
+      if (!window.confirm(ablaufFrage(ablauf[1]))) return null;
+      return await ruf("POST", weg, { ...rumpf, ablauf_bestaetigt: true });
+    }
+  }
+
   async function entscheiden(stand, grund) {
     if (stand === "abgelehnt" && !grund.trim()) throw new Error("Bitte den Grund der Absage angeben.");
-    if (!window.confirm(angebot.nummer + " über " + euro(angebot.summe_cent) + " als " + stand + " festhalten? "
-      + "Diese Entscheidung lässt sich danach nicht mehr ändern.")) return;
-    angebotUebernehmen(await ruf("POST", angebotsweg("/entscheidung"), { stand: stand, grund: grund }));
+    // Abgelaufen (das sagt der Dienst mit `anzeige_stand`): nur diese eine Rueckfrage, dann bestaetigt.
+    const nachAblauf = stand === "angenommen" && angebot.anzeige_stand === "abgelaufen";
+    const frage = nachAblauf ? ablaufFrage(datum(tagDanach(angebot.gueltig_bis)))
+      : angebot.nummer + " über " + euro(angebot.summe_cent) + " als " + stand + " festhalten? "
+        + "Ändern lässt sich das danach nur noch mit Grund über „Berichtigen“.";
+    if (!window.confirm(frage)) return;
+    const daten = stand === "angenommen"
+      ? await annehmenSchicken(angebotsweg("/entscheidung"), { stand: stand, grund: grund }, nachAblauf)
+      : await ruf("POST", angebotsweg("/entscheidung"), { stand: stand, grund: grund });
+    if (daten === null) {
+      melden("Nichts geändert.", false);
+      return;
+    }
+    angebotUebernehmen(daten);
     melden(stand === "angenommen" ? "Als angenommen festgehalten." : "Als abgelehnt festgehalten.", false);
+  }
+
+  async function zurueckziehen(grund) {
+    if (!grund.trim()) throw new Error("Bitte den Grund des Rückzugs angeben.");
+    if (!window.confirm(angebot.nummer + " über " + euro(angebot.summe_cent) + " zurückziehen? Danach gilt es "
+      + "nicht mehr und lässt sich weder entscheiden noch berichtigen. Die Nummer bleibt vergeben.")) return;
+    angebotUebernehmen(await ruf("POST", angebotsweg("/zurueckziehen"), { grund: grund }));
+    melden("Zurückgezogen. Das Angebot gilt nicht mehr.", false);
+  }
+
+  async function berichtigen(stand, grund) {
+    if (!grund.trim()) throw new Error("Bitte den Grund der Berichtigung angeben.");
+    if (!window.confirm("Die Entscheidung zu " + angebot.nummer + " von „" + STAND[angebot.stand] + "“ auf „"
+      + BERICHTIGEN_TEXT[stand] + "“ berichtigen?")) return;
+    const daten = stand === "angenommen"
+      ? await annehmenSchicken(angebotsweg("/berichtigen"), { stand: stand, grund: grund }, false)
+      : await ruf("POST", angebotsweg("/berichtigen"), { stand: stand, grund: grund });
+    if (daten === null) {
+      melden("Nichts geändert.", false);
+      return;
+    }
+    angebotUebernehmen(daten);
+    melden("Berichtigt.", false);
   }
 
   $("formular").addEventListener("submit", (ereignis) => {
@@ -582,7 +681,9 @@
       positionen = preisliste.fassung ? preisliste.fassung.positionen : [];
       liste = {};
       for (const p of positionen) liste[p.schluessel] = p;
-      pakete = preisliste.pakete;
+      // Ein ausgeblendetes Paket steht nicht zur Wahl: Die Seite schickt beim Anlegen die Zeilen, nicht
+      // `paket_id`, darum griffe die Sperre des Dienstes hier nicht.
+      pakete = preisliste.pakete.filter((p) => !p.ausgeblendet);
       kunden = kundenListe;
       if (id) {
         angebotUebernehmen(await ruf("GET", "/v1/angebote/" + encodeURIComponent(id)));

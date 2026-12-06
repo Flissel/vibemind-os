@@ -73,19 +73,37 @@ im `WORKBOARD.md` setzen und sofort committen; bei fremdem aktivem Claim nichts 
 
 ## Stufe 2: Datenbank
 
-Das Schema ist rein zusätzlich: neun neue Tabellen in einem neuen Schema `abrechnung` und eine neue Rolle
+Das Schema ist rein zusätzlich: elf neue Tabellen in einem neuen Schema `abrechnung` und eine neue Rolle
 `abrechnung_dienst` ohne Anmeldung. Bestehende Tabellen, Rechte und Rollen ändert es nicht; eine Sicherung fremder
 Schemas ist darum nicht Teil dieser Stufe. `db/001_abrechnung.sql` lässt sich nicht wiederholen: Ein zweiter Lauf
 scheitert am vorhandenen Schema.
 
 Was die Datenbank selbst sperrt, mit Triggern für jede Rolle, auch für den Verwalter: Der Verlauf wird nur angehängt.
 Fassungen und ihre Positionen ändern sich nie und lassen sich nicht löschen; eine Position entsteht nur in der
-Transaktion, die ihre Fassung anlegt, eine bestehende Fassung bekommt also keine dazu. Ein Angebot entsteht nur als
-Entwurf in Version 1, ohne Nummer und ohne Felder des Sendens; danach ändert es sich nur auf den Wegen des Kerns
-(Entwurf bearbeiten, senden, verwerfen; ein gesendetes nur noch annehmen oder ablehnen), und seine Zeilen ändern sich
-nur, solange es ein Entwurf ist. Leeren (TRUNCATE) ist bei Verlauf, Fassung, Position, Angebot und Angebotszeilen
+Transaktion, die ihre Fassung anlegt, eine bestehende Fassung bekommt also keine dazu. Eine Fassung, die noch nicht
+gilt, lässt sich durch eine neue ersetzen: Die alte bleibt als verworfen stehen, in `fassung_verworfen`, und zwar nur
+in der Transaktion, die die ersetzende anlegt, und nur, solange sie nach der Uhr der Datenbank noch nicht gilt; eine
+neue ersetzt höchstens eine. Unter den nicht verworfenen Fassungen kommt jeder Tag höchstens einmal vor, und eine neue
+gilt nach allen anderen; das prüft die Datenbank beim Festschreiben, und zwar nur in READ COMMITTED. Das Anlegen einer
+Fassung stellt READ COMMITTED darum selbst ein, gleich was Rolle oder Datenbank als
+`default_transaction_isolation` vorgeben. Die übrigen schreibenden Wege des Dienstes übernehmen die Vorgabe und sind
+für READ COMMITTED gebaut, die Vorgabe von PostgreSQL; unter REPEATABLE READ oder SERIALIZABLE scheitern gleichzeitige
+Änderungen dort öfter mit „Bitte noch einmal versuchen“ (die Probe des Speichers in Stufe 3 prüft die Vorgabe). Ein
+Paket und seine Zeilen ändern sich nie und lassen sich nicht löschen; ausgeblendet wird ein Paket nur durch eine Zeile
+in `paket_ausgeblendet`. An diese beiden Tabellen wird nur angehängt. Ein Angebot entsteht nur als Entwurf in Version
+1, ohne Nummer und ohne Felder des Sendens; danach ändert es sich nur auf den Wegen des Kerns (Entwurf bearbeiten,
+senden, verwerfen; ein gesendetes nur noch annehmen, ablehnen oder zurückziehen; eine Entscheidung wird nur mit Grund
+berichtigt; ein zurückgezogenes ändert sich nie mehr), und seine Zeilen ändern sich nur, solange es ein Entwurf ist.
+Absage-, Rückzugs- und Berichtigungsgrund stehen ohne Leerzeichen am Rand. Leeren (TRUNCATE) ist bei Verlauf,
+Fassung, Position, Paket, Paketzeile, verworfenen Fassungen, ausgeblendeten Paketen, Angebot und Angebotszeilen
 gesperrt. Dazu kommen die Rechte der Rolle `abrechnung_dienst` (Schritt 3): Sie ändert nur Kunden, Angebote und den
 Zähler und löscht nur Zeilen eines Entwurfs.
+
+Was die Datenbank nicht prüft, nur der Dienst (Kern und Schnittstelle): wer welchen Weg gehen darf (Mensch oder
+Agent), die Bestätigung beim Annehmen eines abgelaufenen Angebots (die Datenbank nimmt `angenommen` auch nach
+`gueltig_bis` an, mit oder ohne Bestätigung), dass kein Angebot aus einem ausgeblendeten Paket entsteht (ein Angebot
+kennt sein Paket nicht, seine Zeilen sind Abschriften) und die Preise einer Zeile gegen die Preisliste. Wer an der
+Schnittstelle vorbei mit SQL schreibt, umgeht diese Regeln.
 
 1. **Eigenes Ja des Betreibers:** Probelauf auf der echten Datenbank, in **einer** Transaktion mit `ROLLBACK`, auf dem
    Mini-PC:
@@ -98,7 +116,8 @@ Zähler und löscht nur Zeilen eines Entwurfs.
    `printf '%s\n' "SELECT grantee, table_name, string_agg(privilege_type, ',' ORDER BY privilege_type) FROM information_schema.role_table_grants WHERE table_schema = 'abrechnung' GROUP BY 1, 2 ORDER BY 1, 2;" | <psql>`
    zeigt keine Zeile für `anon`, `authenticated` oder `PUBLIC`. Für `abrechnung_dienst` steht dort genau:
    `angebot` mit `INSERT,SELECT,UPDATE`, `angebot_zeile` mit `DELETE,INSERT,SELECT`, `kunde` und `zaehler` mit
-   `INSERT,SELECT,UPDATE`, und `fassung`, `paket`, `paket_zeile`, `position`, `verlauf` mit `INSERT,SELECT`. Zeilen
+   `INSERT,SELECT,UPDATE`, und `fassung`, `fassung_verworfen`, `paket`, `paket_ausgeblendet`, `paket_zeile`,
+   `position`, `verlauf` mit `INSERT,SELECT`. Zeilen
    für den Besitzer der Tabellen (den Benutzer, mit dem `<psql>` läuft) sind normal. Steht dort mehr, den Rückweg
    dieser Stufe gehen und klären. Dieser Schritt liest nur und ändert nichts.
 4. **Eigenes Ja des Betreibers:** Datenbank-Zugang des Dienstes, auf dem Mini-PC: `bash deploy/db_abrechnung.sh`. Das
@@ -125,23 +144,37 @@ Dienst den Start ab und nennt den Namen der Einstellung.
    lesen. Der Reiter der App arbeitet ohne ihn, nur mit der Anmeldung der App (Stufe 5).
 3. **Eigenes Ja des Betreibers:** Probe des Speichers auf der echten Datenbank:
    `ABRECHNUNG_TAG=<Git-Kurz-SHA> docker compose run --rm --no-deps abrechnung python -m spaces.abrechnung.deploy.speicher_probe; echo "Rückgabe $?"`.
-   Sie ruft jede lesende Abfrage des Dienstes für `<kurzname>` auf und versucht in einer Transaktion, die immer
-   zurückgerollt wird, Verlauf und Fassung zu ändern und zu löschen. Sie schreibt nichts. Erwartung jetzt: sieben
-   Zeilen mit `ok`, zwei Zeilen mit `OFFEN` (noch kein Verlauf, noch keine Fassung, also nichts, woran sich die
-   Sperren prüfen ließen) und `Rückgabe 3`. Steht dort `FEHLER`: anhalten, den Dienst nicht starten.
+   Sie ruft jede lesende Abfrage des Dienstes für `<kurzname>` auf, fragt als Rolle des Dienstes
+   `show default_transaction_isolation` ab und versucht in einer Transaktion, die immer zurückgerollt wird, Verlauf
+   und Fassung zu ändern und zu löschen und `paket`, `paket_zeile`, `fassung_verworfen` und `paket_ausgeblendet` zu
+   leeren. Sie schreibt nichts. Erwartung jetzt: zwölf Zeilen mit `ok`, zwei Zeilen mit `OFFEN` (noch kein Verlauf,
+   noch keine Fassung, also nichts, woran sich Ändern und Löschen prüfen ließen) und `Rückgabe 3`. Eine der Zeilen
+   mit `ok` ist `ok isolation read committed`: Die Rolle beginnt jede Transaktion in READ COMMITTED, wofür die
+   schreibenden Wege des Dienstes gebaut sind. Steht dort `FEHLER isolation read committed`, stellen Rolle oder
+   Datenbank REPEATABLE READ oder SERIALIZABLE ein; das Anlegen einer Fassung gelänge trotzdem (es stellt READ
+   COMMITTED selbst ein), aber gleichzeitige Änderungen an Angeboten, Kunden und Paketen scheiterten öfter. Steht dort
+   irgendein `FEHLER`: anhalten, den Dienst nicht starten und klären; für die Isolation zeigt
+   `printf '%s\n' "SELECT setdatabase, setrole, setconfig FROM pg_db_role_setting;" | <psql>`, wo sie gesetzt ist.
+   Eine Änderung daran braucht ein eigenes Ja.
 4. **Eigenes Ja des Betreibers:** Dienst starten, auf dem Mini-PC:
    `ABRECHNUNG_TAG=<Git-Kurz-SHA> docker compose up -d --no-deps abrechnung`. Das startet nur den Container
    `abrechnung`, auf der Stufe `aus`: Nur der Dienst-Schlüssel öffnet.
 5. **Läuft er?** `ABRECHNUNG_TAG=<Git-Kurz-SHA> docker compose ps abrechnung` zeigt `healthy`,
    `docker logs abrechnung 2>&1 | grep 'Abrechnung startet' | tail -n 1` nennt `Stufe aus`, und
-   `docker exec abrechnung python -m spaces.abrechnung.deploy.rauchprobe --mit-schluessel` zeigt acht Zeilen mit
-   `ok`. Dieser Schritt liest nur und ändert nichts.
+   `docker exec abrechnung python -m spaces.abrechnung.deploy.rauchprobe --mit-schluessel` zeigt neun Zeilen mit
+   `ok` (darunter die Kopfzeilen der Seiten `/`, `/angebot` und `/pflege`). Dieser Schritt liest nur und ändert
+   nichts.
 
 ## Stufe 4: Preisliste einspielen
 
-Die Preisliste kommt mit dem Dienst-Schlüssel hinein. Der öffnet nur auf den Stufen `aus` und `melden`; darum steht
-diese Stufe vor dem Wechsel auf `scharf`. Eine Fassung lässt sich weder ändern noch löschen, auch nicht vom Betreiber:
-Ein falscher Preis wird nur durch eine neue Fassung mit einem späteren `gueltig_ab` abgelöst.
+Die erste Preisliste kommt per Datei, mit dem Dienst-Schlüssel, über `deploy/einspielen.py`. Der Schlüssel öffnet
+nur auf den Stufen `aus` und `melden`; darum steht diese Stufe vor dem Wechsel auf `scharf`. Danach geht die Pflege
+über die Seite `/pflege` (im Reiter der App, sobald dort Menschen über den Zugangsdienst hineinkommen, also ab
+Stufe 5): Kunden anlegen und ändern, Pakete anlegen (ein Paket ändert sich nicht; statt es zu ändern, wird ein neues
+angelegt und das alte ausgeblendet) und neue Fassungen der Preisliste. Pflegen dürfen dort nur Menschen; ein Agent
+sieht die Seite nur lesend. Eine Fassung lässt sich weder ändern noch löschen, auch nicht vom Betreiber: Eine, die
+noch nicht gilt, wird auf der Seite durch eine neue ersetzt (die alte bleibt als verworfen stehen); ein falscher
+Preis in einer schon geltenden wird nur durch eine neue Fassung mit einem späteren `gueltig_ab` abgelöst.
 
 1. **Diesen Schritt führt der Betreiber selbst aus:** die Preisliste ablegen, auf dem Mini-PC:
    `( umask 077; cp -n deploy/preisliste.beispiel.json laufzeit/preisliste.json )`, dann in
@@ -168,9 +201,10 @@ Ein falscher Preis wird nur durch eine neue Fassung mit einem späteren `gueltig
    und lässt die Fassung, wie sie ist.
 3. **Eigenes Ja des Betreibers:** die Probe des Speichers wiederholen, jetzt mit Verlauf und Fassung, im laufenden
    Container: `docker exec abrechnung python -m spaces.abrechnung.deploy.speicher_probe; echo "Rückgabe $?"`.
-   Erwartung: elf Zeilen mit `ok`, darunter `verlauf aendern gesperrt`, `verlauf loeschen gesperrt`,
-   `fassung aendern gesperrt` und `fassung loeschen gesperrt`, und `Rückgabe 0`. Sonst anhalten und nicht
-   weiterschalten.
+   Erwartung: sechzehn Zeilen mit `ok`, darunter `isolation read committed`, `verlauf aendern gesperrt`,
+   `verlauf loeschen gesperrt`, `fassung aendern gesperrt`, `fassung loeschen gesperrt`,
+   `fassung_verworfen leeren gesperrt`, `paket_ausgeblendet leeren gesperrt`, `paket leeren gesperrt` und
+   `paket_zeile leeren gesperrt`, und `Rückgabe 0`. Sonst anhalten und nicht weiterschalten.
 
 ## Stufe 5: Bereich und Einlass
 
@@ -211,7 +245,7 @@ braucht ein eigenes Ja und hat einen Rückweg (unten).
 6. **Läuft er auf `melden`?** `docker logs abrechnung 2>&1 | grep 'Abrechnung startet' | tail -n 1` nennt
    `Stufe melden`, `docker logs abrechnung 2>&1 | grep -c 'ohne gültige VIBEMIND_ZUGANG_URL'` zeigt `0` (der neu
    erzeugte Container hat ein frisches Log), und `docker exec abrechnung python -m spaces.abrechnung.deploy.rauchprobe --mit-schluessel` zeigt
-   acht Zeilen mit `ok`. Dieser Schritt liest nur und ändert nichts.
+   neun Zeilen mit `ok`. Dieser Schritt liest nur und ändert nichts.
 7. **Eigenes Ja des Betreibers:** Netzweg öffnen, auf dem Mini-PC:
    `tailscale serve --bg --https=8176 http://127.0.0.1:8176` (ggf. mit `sudo`). Danach zeigt `tailscale serve status`
    8176 neben den bisherigen Freigaben. Die Freigaben der anderen Dienste bleiben, wie sie sind. Wer das vorher und
@@ -235,7 +269,8 @@ braucht ein eigenes Ja und hat einen Rückweg (unten).
 11. **Eigenes Ja des Betreibers:** auf `scharf` wechseln: in `laufzeit/werte.env`
     `VIBEMIND_ZUGANG_STUFE_ABRECHNUNG=scharf` setzen und den Dienst neu erzeugen:
     `ABRECHNUNG_TAG=<Git-Kurz-SHA> docker compose up -d --no-deps abrechnung`. Danach öffnet der Dienst-Schlüssel
-    nicht mehr; eine neue Preisliste braucht dann den Rückweg auf `melden`.
+    nicht mehr. Kunden, Pakete und neue Fassungen pflegen angemeldete Menschen dann über die Seite `/pflege`; nur
+    eine Preisliste per Datei (`deploy/einspielen.py`) braucht den Rückweg auf `melden`.
 12. **Abschluss prüfen:** `docker logs abrechnung 2>&1 | grep 'Abrechnung startet' | tail -n 1` nennt `Stufe scharf`,
     `docker logs abrechnung 2>&1 | grep -c 'ohne gültige VIBEMIND_ZUGANG_URL'` zeigt `0`, und `docker exec abrechnung python -m spaces.abrechnung.deploy.rauchprobe` zeigt vier Zeilen mit `ok`. Dieser
     Schritt liest nur und ändert nichts.
@@ -287,11 +322,19 @@ Von hinten nach vorn, jeder Punkt für sich. Ein Punkt, dessen Stufe nie erreich
 - Einspielen und die zweite Probe des Speichers laufen per `docker exec` im laufenden Container; nur die erste Probe
   (Stufe 3, Schritt 3, noch ohne laufenden Dienst) läuft über den Compose-Befehl `run`. Beides ist nur als Text
   geprüft.
-- Auf `scharf` öffnet der Dienst-Schlüssel nicht mehr. Eine neue Fassung der Preisliste geht dann nur über den
-  Rückweg auf `melden`, Stufe 4 und wieder `scharf`, jeder Schritt mit eigenem Ja.
-- Die Probe des Speichers prüft die Sperren nur an Verlauf und Fassung, und das als Rolle des Dienstes: „gesperrt“
-  zeigt dort nur, dass der Rolle die Rechte fehlen (ändern und löschen darf sie dort nichts). Die Trigger selbst, die
-  auch den Verwalter sperren, sind nur durch die Tests gegen PostgreSQL 17 belegt, ebenso die Sperren beim Einfügen
-  (Positionen nur mit ihrer Fassung, Angebote nur als Entwurf) und die Sperren gesendeter Angebote.
+- Auf `scharf` öffnet der Dienst-Schlüssel nicht mehr. Kunden, Pakete und neue Fassungen pflegen dann angemeldete
+  Menschen über die Seite `/pflege`; eine Preisliste per Datei geht nur über den Rückweg auf `melden`, Stufe 4 und
+  wieder `scharf`, jeder Schritt mit eigenem Ja. Die Seite `/pflege` ist nur in den Tests im Browser gelaufen, nie
+  über den Reiter der App.
+- Die Probe des Speichers prüft die Sperren nur an Verlauf und Fassung (ändern, löschen) und an `paket`,
+  `paket_zeile`, `fassung_verworfen` und `paket_ausgeblendet` (leeren), und das als Rolle des Dienstes: „gesperrt“
+  zeigt dort nur, dass der Rolle die Rechte fehlen (ändern, löschen und leeren darf sie dort nichts). Die Trigger
+  selbst, die auch den Verwalter sperren, sind nur durch die Tests gegen PostgreSQL 17 belegt, ebenso die Sperren
+  beim Einfügen (Positionen nur mit ihrer Fassung, Angebote nur als Entwurf, verworfen nur eine Fassung, die noch
+  nicht gilt, und je neue Fassung nur eine), die Prüfung der Fassungen beim Festschreiben und die Sperren
+  gesendeter, entschiedener und zurückgezogener Angebote.
+- Ob Rolle oder Datenbank auf der Supabase des Mini-PC eine andere `default_transaction_isolation` als READ
+  COMMITTED einstellen, ist ungeprüft. Die Probe des Speichers in Stufe 3 fragt das als Rolle des Dienstes ab, bevor
+  der Dienst startet. Das Anlegen einer Fassung hängt nicht davon ab; es stellt READ COMMITTED selbst ein.
 - Der Dienst liest DSN, Dienst-Schlüssel und Aussteller nur beim Start. Nach `deploy/db_abrechnung.sh` oder einer
   neuen Datei braucht er `up -d --no-deps abrechnung` mit eigenem Ja.

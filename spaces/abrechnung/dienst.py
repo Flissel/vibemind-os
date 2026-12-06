@@ -9,7 +9,7 @@ speichert immer zum Listenpreis und aendert keinen Entwurf, den ein Mensch gespe
 verweigerte Anfrage aendert nichts. Die Regeln zum Speichern stehen im Speicher; hier werden sie
 nur auf HTTP abgebildet.
 
-Die zwei Seiten und ihre Dateien sind leere Huellen ohne Daten; alles, was sie zeigen, holen sie
+Die drei Seiten und ihre Dateien sind leere Huellen ohne Daten; alles, was sie zeigen, holen sie
 ueber /v1. Mit `seiten_offen=True` (Vorgabe, so in der Vorschau) kommen sie ohne `wer`, sonst
 verlangen sie dieselbe Pruefung wie /v1. `GET /gesund` geht immer ohne Pruefung.
 
@@ -32,7 +32,7 @@ from typing import Callable, Literal, Sequence, cast
 from fastapi import FastAPI, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
-from pydantic import BaseModel, ConfigDict, StrictInt, StrictStr, ValidationError, model_validator
+from pydantic import BaseModel, ConfigDict, StrictBool, StrictInt, StrictStr, ValidationError, model_validator
 from pydantic_core import PydanticCustomError
 from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException as StarletteHTTPException
@@ -46,6 +46,7 @@ from spaces.abrechnung.regeln import abweichungen, anzeige_stand, geschaeftstag,
 from spaces.abrechnung.speicher import (
     GESTOERT,
     MENSCHEN_ENTWURF,
+    PAKET_FEHLT,
     Gesperrt,
     Gestoert,
     NichtGefunden,
@@ -63,16 +64,20 @@ CSP_SEITE = ("default-src 'none'; style-src 'self'; script-src 'self'; connect-s
              "base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
 WEB = Path(__file__).resolve().parent / "web"
 _HTML = "text/html; charset=utf-8"
-# Genau diese fuenf Dateien; der Name aus der Anfrage wird nie zu einem Pfad zusammengesetzt.
+# Genau diese sieben Dateien; der Name aus der Anfrage wird nie zu einem Pfad zusammengesetzt.
 _DATEIEN: dict[str, tuple[Path, str]] = {
     "abrechnung.html": (WEB / "abrechnung.html", _HTML),
     "angebot.html": (WEB / "angebot.html", _HTML),
+    "pflege.html": (WEB / "pflege.html", _HTML),
     "abrechnung.js": (WEB / "abrechnung.js", "text/javascript; charset=utf-8"),
     "angebot.js": (WEB / "angebot.js", "text/javascript; charset=utf-8"),
+    "pflege.js": (WEB / "pflege.js", "text/javascript; charset=utf-8"),
     "stil.css": (WEB / "stil.css", "text/css; charset=utf-8"),
 }
 _GENAU_EINS = "zeilen_oder_paket"
+PAKET_AUSGEBLENDET = "Dieses Paket ist ausgeblendet."
 Entscheidung = Literal["angenommen", "abgelehnt"]
+Berichtigung = Literal["angenommen", "abgelehnt", "gesendet"]
 _ABGELEHNT: dict[int, tuple[str, dict[str, str] | None]] = {
     401: ("Nicht angemeldet.", {"WWW-Authenticate": 'Bearer realm="abrechnung"'}),
     403: ("Kein Zugang zur Abrechnung.", None),
@@ -125,8 +130,11 @@ class PositionEin(_Rumpf):
 
 
 class FassungEin(_Rumpf):
+    """Mit `ersetzt` loest die neue Fassung eine noch nicht gueltige ab; die alte bleibt verworfen stehen."""
+
     gueltig_ab: date
     positionen: list[PositionEin]
+    ersetzt: StrictStr | None = None
 
 
 class PaketZeileEin(_Rumpf):
@@ -147,6 +155,9 @@ class KundeNeu(_Rumpf):
 
 
 class KundeAendern(_Rumpf):
+    """`version` ist die Version, die der Mensch gesehen hat; weicht sie ab, 409."""
+
+    version: StrictInt
     rechnungsname: StrictStr
     anschrift: StrictStr
     mail: StrictStr
@@ -185,8 +196,23 @@ class SendenEin(_Rumpf):
 
 
 class EntscheidungEin(_Rumpf):
+    """Annehmen nach Ablauf nur mit `ablauf_bestaetigt: true`; die Seite fragt vorher nach."""
+
     stand: StrictStr
     grund: StrictStr = ""
+    ablauf_bestaetigt: StrictBool = False
+
+
+class ZurueckziehenEin(_Rumpf):
+    grund: StrictStr
+
+
+class BerichtigenEin(_Rumpf):
+    """Nach `angenommen` gilt nach Ablauf dieselbe Bestaetigung wie beim Entscheiden."""
+
+    stand: StrictStr
+    grund: StrictStr
+    ablauf_bestaetigt: StrictBool = False
 
 
 class LeerEin(_Rumpf):
@@ -261,7 +287,8 @@ def _urheber_bild(u: Urheber | None) -> dict[str, object] | None:
 
 
 def _paket_bild(p: Paket) -> dict[str, object]:
-    return {"id": p.id, "name": p.name,
+    """Ein ausgeblendetes Paket bleibt in der Liste, mit `ausgeblendet: true`; ein Angebot daraus gibt es nicht."""
+    return {"id": p.id, "name": p.name, "ausgeblendet": p.ausgeblendet_am is not None,
             "zeilen": [{"schluessel": z.schluessel, "menge_hundertstel": z.menge_hundertstel} for z in p.zeilen]}
 
 
@@ -314,6 +341,9 @@ def _angebot_voll(a: Angebot, kunde: Kunde | None, heute: date) -> dict[str, obj
         "gueltig_tage": a.gueltig_tage,
         "gesendet_am": _zeit(a.gesendet_am),
         "absage_grund": a.absage_grund,
+        "zurueckgezogen_am": _zeit(a.zurueckgezogen_am),
+        "rueckzug_grund": a.rueckzug_grund,
+        "berichtigung_grund": a.berichtigung_grund,
         "empfaenger_name": a.empfaenger_name,
         "empfaenger_anschrift": a.empfaenger_anschrift,
     }
@@ -467,12 +497,16 @@ def app_bauen(speicher: Speicher, wer: Callable[[Request], Angemeldet], ausstell
 
     @weg("GET", "/v1/preisliste", "lesen")
     def preisliste(ich: Angemeldet, jetzt: datetime) -> dict[str, object]:
+        """`kommende` sind die noch nicht gueltigen, die gelten werden; `verworfene` die ersetzten, die
+        nie gelten. Pakete auch ausgeblendet, mit `ausgeblendet`."""
         heute = geschaeftstag(jetzt)
         fassungen = speicher.fassungen(ich.org)
         gueltig = gueltige_fassung(fassungen, heute)
         return {
             "fassung": None if gueltig is None else _fassung_bild(gueltig, belege(speicher.angebote(ich.org))),
-            "kommende": [_fassung_bild(f, None) for f in fassungen if f.gueltig_ab > heute],
+            "kommende": [_fassung_bild(f, None) for f in fassungen if f.verworfen_am is None and f.gueltig_ab > heute],
+            "verworfene": [{**_fassung_bild(f, None), "verworfen_am": _zeit(f.verworfen_am)}
+                           for f in fassungen if f.verworfen_am is not None],
             "pakete": [_paket_bild(p) for p in speicher.pakete(ich.org)],
         }
 
@@ -517,7 +551,7 @@ def app_bauen(speicher: Speicher, wer: Callable[[Request], Angemeldet], ausstell
     def fassung_anlegen(ich: Angemeldet, jetzt: datetime, ein: FassungEin) -> dict[str, object]:
         positionen = [Position(p.schluessel, p.name, cast(Einheit, p.einheit), p.preis_cent, p.text)
                       for p in ein.positionen]
-        f = speicher.fassung_anlegen(ich.org, ein.gueltig_ab, positionen, ich.urheber, jetzt)
+        f = speicher.fassung_anlegen(ich.org, ein.gueltig_ab, positionen, ich.urheber, jetzt, ein.ersetzt)
         gueltig = gueltige_fassung(speicher.fassungen(ich.org), geschaeftstag(jetzt))
         alle = belege(speicher.angebote(ich.org)) if gueltig is not None and gueltig.id == f.id else None
         return _fassung_bild(f, alle)
@@ -527,6 +561,11 @@ def app_bauen(speicher: Speicher, wer: Callable[[Request], Angemeldet], ausstell
         zeilen = [PaketZeile(z.schluessel, z.menge_hundertstel) for z in ein.zeilen]
         return _paket_bild(speicher.paket_anlegen(ich.org, ein.name, zeilen, ich.urheber, jetzt))
 
+    @weg("POST", "/v1/pakete/{paket_id}/ausblenden", "preisliste_aendern", LeerEin)
+    def paket_ausblenden(ich: Angemeldet, jetzt: datetime, paket_id: str, ein: LeerEin) -> dict[str, object]:
+        """Ein Paket aendert sich nicht: Die Pflege legt ein neues an und blendet das alte aus."""
+        return _paket_bild(speicher.paket_ausblenden(ich.org, paket_id, ich.urheber, jetzt))
+
     @weg("POST", "/v1/kunden", "kunde_pflegen", KundeNeu, 201)
     def kunde_anlegen(ich: Angemeldet, jetzt: datetime, ein: KundeNeu) -> dict[str, object]:
         return _kunde_bild(speicher.kunde_anlegen(ich.org, ein.rechnungsname, ein.anschrift, ein.mail,
@@ -534,8 +573,8 @@ def app_bauen(speicher: Speicher, wer: Callable[[Request], Angemeldet], ausstell
 
     @weg("PUT", "/v1/kunden/{kunde_id}", "kunde_pflegen", KundeAendern)
     def kunde_aendern(ich: Angemeldet, jetzt: datetime, kunde_id: str, ein: KundeAendern) -> dict[str, object]:
-        return _kunde_bild(speicher.kunde_aendern(ich.org, kunde_id, ein.rechnungsname, ein.anschrift, ein.mail,
-                                                  ich.urheber, jetzt))
+        return _kunde_bild(speicher.kunde_aendern(ich.org, kunde_id, ein.version, ein.rechnungsname, ein.anschrift,
+                                                  ein.mail, ich.urheber, jetzt))
 
     # --- Angebote ------------------------------------------------------------------------------
     @weg("POST", "/v1/angebote", "angebot_entwerfen", AngebotNeu, 201)
@@ -545,7 +584,10 @@ def app_bauen(speicher: Speicher, wer: Callable[[Request], Angemeldet], ausstell
         else:
             paket = next((p for p in speicher.pakete(ich.org) if p.id == ein.paket_id), None)
             if paket is None:
-                raise NichtGefunden("Paket nicht gefunden.")
+                raise NichtGefunden(PAKET_FEHLT)
+            if paket.ausgeblendet_am is not None:
+                # Nur hier, nicht im Speicher: `angebot_speichern` bekommt Zeilen, kein Paket.
+                raise Gesperrt(PAKET_AUSGEBLENDET)
             zeilen = [ZeilenEingabe(z.schluessel, z.menge_hundertstel) for z in paket.zeilen]
         tage = GUELTIG_TAGE_VORGABE if ein.gueltig_tage is None else ein.gueltig_tage
         a = speicher.angebot_speichern(ich.org, None, None, ein.kunde_id, zeilen, tage, ich.urheber, jetzt)
@@ -572,7 +614,21 @@ def app_bauen(speicher: Speicher, wer: Callable[[Request], Angemeldet], ausstell
     def angebot_entscheiden(ich: Angemeldet, jetzt: datetime, angebot_id: str,
                             ein: EntscheidungEin) -> dict[str, object]:
         stand = cast(Entscheidung, ein.stand)    # erlaubte Werte prueft der Speicher
-        a = speicher.angebot_entscheiden(ich.org, angebot_id, stand, ein.grund, ich.urheber, jetzt)
+        a = speicher.angebot_entscheiden(ich.org, angebot_id, stand, ein.grund, ich.urheber, jetzt,
+                                         ein.ablauf_bestaetigt)
+        return voll(ich, a, jetzt)
+
+    @weg("POST", "/v1/angebote/{angebot_id}/zurueckziehen", "angebot_zurueckziehen", ZurueckziehenEin)
+    def angebot_zurueckziehen(ich: Angemeldet, jetzt: datetime, angebot_id: str,
+                              ein: ZurueckziehenEin) -> dict[str, object]:
+        return voll(ich, speicher.angebot_zurueckziehen(ich.org, angebot_id, ein.grund, ich.urheber, jetzt), jetzt)
+
+    @weg("POST", "/v1/angebote/{angebot_id}/berichtigen", "angebot_berichtigen", BerichtigenEin)
+    def angebot_berichtigen(ich: Angemeldet, jetzt: datetime, angebot_id: str,
+                            ein: BerichtigenEin) -> dict[str, object]:
+        stand = cast(Berichtigung, ein.stand)    # erlaubte Werte prueft der Speicher
+        a = speicher.angebot_berichtigen(ich.org, angebot_id, stand, ein.grund, ich.urheber, jetzt,
+                                         ein.ablauf_bestaetigt)
         return voll(ich, a, jetzt)
 
     @weg("POST", "/v1/angebote/{angebot_id}/verwerfen", "angebot_verwerfen", LeerEin)
@@ -597,6 +653,11 @@ def app_bauen(speicher: Speicher, wer: Callable[[Request], Angemeldet], ausstell
     async def seite_angebot(request: Request) -> FileResponse:
         """Ein Angebot, die Kennung steht als ?id= in der Adresse; ohne sie ein neues."""
         return await datei(request, "angebot.html")
+
+    @app.get("/pflege")
+    async def seite_pflege(request: Request) -> FileResponse:
+        """Kunden, Pakete und Preisliste pflegen; ein Agent sieht sie nur lesend (er darf beides nicht)."""
+        return await datei(request, "pflege.html")
 
     @app.get("/web/{name}")
     async def seite_datei(request: Request, name: str) -> FileResponse:

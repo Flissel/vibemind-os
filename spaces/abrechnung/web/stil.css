@@ -19,6 +19,7 @@ a { color: var(--akzent); }
 header.kopf { align-items: flex-end; border-bottom: 1px solid var(--rand); display: flex; flex-wrap: wrap;
   gap: 8px 24px; justify-content: space-between; margin-bottom: 16px; padding-bottom: 12px; }
 header.kopf p { margin: 2px 0 0; }
+header.kopf a.knopf { margin-left: auto; }
 a.zurueck { display: inline-block; font-size: 13px; margin-bottom: 4px; text-decoration: none; }
 nav.sicht { align-items: center; border: 1px dashed var(--rand); border-radius: 8px; display: flex; gap: 4px;
   padding: 4px 6px 4px 10px; }
@@ -60,6 +61,8 @@ ul.liste li:last-child { border-bottom: 0; }
 .marke.angenommen, .marke.bezahlt { color: var(--gut); }
 .marke.abgelehnt, .marke.abgelaufen { color: var(--warn); }
 .marke.verworfen { color: var(--text-leise); text-decoration: line-through; }
+.marke.zurueckgezogen { color: var(--warn); text-decoration: line-through; }
+.marke.ausgeblendet { color: var(--text-leise); }
 .marke.angeboten { color: var(--akzent); }
 .marke.annahme { color: var(--text-leise); }
 .marke.abweichung { color: var(--hinweis); }
@@ -67,7 +70,7 @@ ul.liste li:last-child { border-bottom: 0; }
 /* Formulare */
 form.reihe, div.reihe { align-items: end; display: flex; flex-wrap: wrap; gap: 8px 12px; margin: 8px 0; }
 label { display: flex; flex-direction: column; font-size: 13px; gap: 2px; }
-input[type=text], input[type=number], select {
+input[type=text], input[type=number], input[type=date], select, textarea {
   background: var(--grund); border: 1px solid var(--rand); border-radius: 6px; color: inherit; font: inherit;
   padding: 6px 8px; }
 select { min-width: 220px; }
@@ -75,7 +78,7 @@ input.menge { text-align: right; width: 80px; }
 input.preis { text-align: right; width: 110px; }
 input.grund { min-width: 180px; width: 100%; }
 input.tage { width: 90px; }
-input.falsch { border-color: var(--warn); }
+input.falsch, textarea.falsch { border-color: var(--warn); }
 button, a.knopf { background: var(--akzent); border: 1px solid var(--akzent); border-radius: 6px; color: #fff;
   cursor: pointer; display: inline-block; font: inherit; padding: 7px 14px; text-decoration: none; }
 button.still, a.knopf.still { background: transparent; border-color: var(--rand); color: inherit; }
@@ -91,3 +94,15 @@ dl.angaben dd { margin: 0; }
 .aktion { align-items: center; display: flex; flex-wrap: wrap; gap: 6px 10px; }
 .aktionen .erklaerung { color: var(--text-leise); flex-basis: 100%; font-size: 13px; margin: 0; }
 .ungespeichert { color: var(--hinweis); font-size: 13px; font-weight: 600; }
+
+/* Pflegeseite */
+.formular { border: 1px dashed var(--rand); border-radius: 8px; margin: 8px 0 14px; padding: 10px 12px; }
+.formular h3 { margin-top: 0; }
+.feldfehler { color: var(--warn); display: block; font-size: 12px; max-width: 240px; white-space: normal; }
+textarea { min-width: 320px; resize: vertical; }
+select.einheit, select.leistung { min-width: 0; }
+input.schluessel { width: 140px; }
+ul.liste li .rechts { margin-left: auto; }
+div.fassung { margin: 8px 0 12px; }
+details.fassung { margin: 6px 0; }
+details.fassung summary { cursor: pointer; }

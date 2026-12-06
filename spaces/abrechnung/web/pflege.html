@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Pflegen – Abrechnung</title>
+<link rel="stylesheet" href="/web/stil.css">
+</head>
+<body>
+<header class="kopf">
+  <div>
+    <a class="zurueck" href="/">← Zur Übersicht</a>
+    <h1>Kunden, Pakete und Preisliste pflegen</h1>
+    <p id="wer" class="klein">Wird geladen …</p>
+  </div>
+  <nav id="sicht" class="sicht" aria-label="Sicht wählen" hidden>
+    <span class="klein">Sicht als:</span>
+    <a id="sicht-mensch" href="/sicht/mensch">Mensch</a>
+    <span class="klein" aria-hidden="true">|</span>
+    <a id="sicht-agent" href="/sicht/agent">Agent</a>
+  </nav>
+</header>
+<p id="nur-lesen" class="meldung achtung" hidden>Pflegen dürfen nur Menschen.</p>
+<p id="meldung" class="meldung" role="alert" hidden></p>
+
+<div id="inhalt" hidden>
+  <section class="teil">
+    <div class="titelreihe">
+      <h2>Kunden</h2>
+      <div id="kunde-neu-platz"></div>
+    </div>
+    <div id="kunde-formular-platz"></div>
+    <div id="kunden"></div>
+  </section>
+
+  <section class="teil">
+    <div class="titelreihe">
+      <h2>Pakete</h2>
+      <div id="paket-neu-platz"></div>
+    </div>
+    <p class="klein">Ein Paket ändert sich nicht. Statt es zu ändern, legst du ein neues an und blendest das alte aus.</p>
+    <div id="paket-formular-platz"></div>
+    <div id="pakete"></div>
+  </section>
+
+  <section class="teil">
+    <div class="titelreihe">
+      <h2>Preisliste</h2>
+      <div id="fassung-neu-platz"></div>
+    </div>
+    <p class="klein">Eine Fassung ändert sich nicht. Eine kommende lässt sich durch eine neue ersetzen, solange sie noch nicht gilt; sie bleibt dann als verworfen stehen.</p>
+    <div id="fassung-formular-platz"></div>
+    <h3>Geltende Fassung</h3>
+    <div id="fassung-geltend"></div>
+    <h3>Kommende Fassungen</h3>
+    <div id="fassung-kommende"></div>
+    <h3>Verworfene Fassungen</h3>
+    <div id="fassung-verworfene"></div>
+  </section>
+</div>
+<script src="/web/pflege.js"></script>
+</body>
+</html>

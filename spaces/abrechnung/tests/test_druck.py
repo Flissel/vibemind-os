@@ -105,3 +105,42 @@ def test_druck_zeigt_deutsches_datum():
     h = angebot_html(a, AU, "", "")
     assert "<th>Datum</th><td>01.01.2027</td>" in h
     assert "31.12.2026" not in h
+
+
+def _mengenspalte(h: str) -> list[str]:
+    """Die Werte der Mengenspalte (dritte Zelle jeder Zeile im Rumpf der Posten)."""
+    rumpf = re.search(r"<tbody>(.*?)</tbody>", h, re.S)
+    assert rumpf
+    return [zellen[2] for zellen in (re.findall(r"<td[^>]*>(.*?)</td>", zeile)
+                                     for zeile in re.findall(r"<tr>(.*?)</tr>", rumpf.group(1)))]
+
+
+def test_einmalig_mit_menge_eins_zeigt_nur_einmalig():
+    """Entscheidung 1 vom 05.12.: bei einmaligen Leistungen steht nur „einmalig“, nicht „1 einmalig“."""
+    zeilen = [z("einrichtung", 100, 90000, einheit="einmalig")]
+    for a in (gesendet(zeilen=zeilen), A("entwurf", *zeilen)):
+        h = angebot_html(a, AU, "Kunde", "")
+        assert _mengenspalte(h) == ["einmalig"]
+        assert "1 einmalig" not in h
+
+
+def test_einmalig_mit_anderer_menge_zeigt_die_menge_mal():
+    zeilen = [z("einrichtung", 200, 90000, einheit="einmalig"), z("pruefung", 150, 1000, einheit="einmalig")]
+    assert _mengenspalte(angebot_html(gesendet(zeilen=zeilen), AU, "", "")) == ["2 ×", "1,5 ×"]
+
+
+def test_stunde_und_monat_wie_bisher():
+    zeilen = [z("beratung", 100, 12000), z("beratung", 250, 12000), z("betrieb", 300, 15000, einheit="monat")]
+    assert _mengenspalte(angebot_html(gesendet(zeilen=zeilen), AU, "", "")) == ["1 Std.", "2,5 Std.", "3 Monat(e)"]
+
+
+def test_zurueckgezogenes_zeigt_oben_dass_es_nicht_mehr_gilt():
+    """Um 23:30 UTC am 09.03. zurueckgezogen ist in Deutschland schon der 10.03."""
+    a = dataclasses.replace(gesendet(), stand="zurueckgezogen", rueckzug_grund="Kunde hat abgesagt",
+                            zurueckgezogen_am=datetime(2026, 3, 9, 23, 30, tzinfo=timezone.utc))
+    h = angebot_html(a, AU, "", "")
+    satz = "Zurückgezogen am 10.03.2026. Dieses Angebot gilt nicht mehr."
+    assert satz in h
+    assert h.index(satz) < h.index('<header class="kopf">')
+    assert "Kunde hat abgesagt" not in h                 # der Grund ist intern wie der Absagegrund
+    assert "Zurückgezogen" not in angebot_html(gesendet(), AU, "", "")

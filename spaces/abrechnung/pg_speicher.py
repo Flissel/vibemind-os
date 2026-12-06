@@ -7,10 +7,16 @@ Transaktion. Wer liest und danach schreibt, sperrt zuerst: das Angebot mit FOR U
 seine Zeilen angefasst werden; den Kunden beim Aendern (FOR NO KEY UPDATE, so wartet ein neues
 Angebot fuer ihn nicht) und beim Senden geteilt (FOR SHARE, damit seine Version bis zum Ende
 gilt). Neue Fassungen einer Organisation entstehen nacheinander (eine Sperre je Organisation),
-damit jede nach allen vorhandenen gilt. Was nur liest und dafuer mehrere Anweisungen braucht,
-liest in REPEATABLE READ, damit Angebot und Zeilen zusammenpassen. Schreibende Transaktionen
-laufen in READ COMMITTED: Dort haelt die Sperre ein Angebot mit seinen Zeilen zusammen, und die
-Preisliste wird erst als Fassungen, dann als deren Positionen gelesen. Eine Fassung entsteht mit
+damit jede nach allen vorhandenen gilt und eine Fassung nur einmal ersetzt wird; dieselbe Sperre
+nimmt die Pruefung der Datenbank beim Festschreiben. Ein Paket blendet aus, wer die Zeile in
+`paket_ausgeblendet` zuerst einfuegt; wer danach kommt, bekommt das Paket unveraendert. Was nur
+liest und dafuer mehrere Anweisungen braucht, liest in REPEATABLE READ, damit Angebot und Zeilen
+zusammenpassen. Schreibende Transaktionen sind fuer READ COMMITTED gebaut, die Vorgabe von Postgres:
+Dort haelt die Sperre ein Angebot mit seinen Zeilen zusammen, und die Preisliste wird erst als
+Fassungen, dann als deren Positionen gelesen. Das Anlegen einer Fassung stellt READ COMMITTED selbst
+ein, weil die Pruefung der Datenbank beim Festschreiben nur dort arbeitet; die uebrigen uebernehmen
+die Vorgabe von Rolle und Datenbank (unter einer strengeren scheitert ein gleichzeitiges Schreiben
+oefter mit `Gesperrt`; die Probe des Speichers meldet eine solche Vorgabe). Eine Fassung entsteht mit
 ihren Positionen in einer Transaktion und aendert sich nie, darum hat jede gelesene Fassung alle
 ihre Positionen. Ein UPDATE, das nichts aendert, wird nie geschickt.
 
@@ -18,8 +24,8 @@ Kennungen haelt die Datenbank als uuid; nach aussen sind es 32 Hex-Zeichen ohne 
 Kennung in anderer Form ist unbekannt, wie im Speicher im Gedaechtnis. Zeitpunkte kommen in UTC
 zurueck, auf die Mikrosekunde. Organisation, Urheber und `jetzt` prueft `aufruf_pruefen` aus
 speicher.py vor der ersten Anweisung. Eine Verklemmung, ein Serialisierungsfehler oder eine
-abgelaufene Wartezeit auf eine Sperre wird zu `Gesperrt` (BELEGT), eine verletzte Eindeutigkeit,
-die der Kern schon kennt, zu seinem Fehler mit seinem Text. Jeder andere Fehler der Datenbank oder
+abgelaufene Wartezeit auf eine Sperre wird zu `Gesperrt` (BELEGT), eine verletzte Eindeutigkeit
+oder Reihe, die der Kern schon kennt, zu seinem Fehler mit seinem Text. Jeder andere Fehler der Datenbank oder
 des Pools wird zu `Gestoert` mit festem Text. Kein Text der Datenbank geht dabei nach aussen.
 """
 from __future__ import annotations
@@ -48,6 +54,7 @@ from spaces.abrechnung.modell import (
     Zeile,
 )
 from spaces.abrechnung.speicher import (
+    FASSUNG_VERWORFEN,
     FASSUNG_ZU_FRUEH,
     GESTOERT,
     SCHLUESSEL_DOPPELT,
@@ -57,6 +64,8 @@ from spaces.abrechnung.speicher import (
     Ungueltig,
     ZeilenEingabe,
     aufruf_pruefen,
+    ausgeblendetes_paket,
+    berichtigtes_angebot,
     entschiedenes_angebot,
     geaenderter_kunde,
     gesendetes_angebot,
@@ -67,19 +76,22 @@ from spaces.abrechnung.speicher import (
     organisation_pruefen,
     verlauf_grenze,
     verworfenes_angebot,
+    zurueckgezogenes_angebot,
 )
 
 # Spalten je Tabelle, in der Reihenfolge der SQL-Datei; tests/test_schema.py haelt beide gleich.
 SPALTEN: dict[str, tuple[str, ...]] = {
-    "fassung": ("id", "org", "gueltig_ab", "angelegt_am"),
+    "fassung": ("id", "org", "gueltig_ab", "angelegt_am", "folge"),
     "position": ("fassung_id", "platz", "schluessel", "name", "einheit", "preis_cent", "text"),
+    "fassung_verworfen": ("fassung_id", "org", "ersetzt_durch", "verworfen_am"),
     "paket": ("id", "org", "name", "angelegt_am", "folge"),
     "paket_zeile": ("paket_id", "platz", "schluessel", "menge_hundertstel"),
+    "paket_ausgeblendet": ("paket_id", "org", "ausgeblendet_am"),
     "kunde": ("id", "org", "rechnungsname", "anschrift", "mail", "kontakt_ref", "version", "folge"),
     "angebot": ("id", "org", "kunde_id", "stand", "gueltig_tage", "angelegt_am", "angelegt_von_name",
                 "angelegt_von_art", "nummer", "jahr", "laufend", "gesendet_am", "gueltig_bis", "empfaenger_name",
-                "empfaenger_anschrift", "entschieden_am", "absage_grund", "version", "von_mensch_bearbeitet",
-                "folge"),
+                "empfaenger_anschrift", "entschieden_am", "absage_grund", "zurueckgezogen_am", "rueckzug_grund",
+                "berichtigung_grund", "version", "von_mensch_bearbeitet", "folge"),
     "angebot_zeile": ("angebot_id", "platz", "schluessel", "name", "einheit", "text", "menge_hundertstel",
                       "einzelpreis_cent", "listenpreis_cent", "grund"),
     "zaehler": ("org", "jahr", "laufend"),
@@ -87,10 +99,12 @@ SPALTEN: dict[str, tuple[str, ...]] = {
                 "alt", "neu"),
 }
 BELEGT = "Gerade ändert jemand anderes denselben Stand. Bitte noch einmal versuchen."
-# Eindeutigkeit, die schon der Kern prueft; faengt sie erst die Datenbank, kommt derselbe Fehler.
-_EINDEUTIG = {
-    "fassung_org_gueltig_ab_key": FASSUNG_ZU_FRUEH,
-    "position_fassung_id_schluessel_key": SCHLUESSEL_DOPPELT,
+# Eindeutigkeit und Reihe, die schon der Kern prueft; faengt sie erst die Datenbank, kommt derselbe
+# Fehler. `fassung_reihe` meldet die Pruefung beim Festschreiben (exclusion_violation).
+_EINDEUTIG: dict[str, tuple[type[Ungueltig] | type[Gesperrt], str]] = {
+    "fassung_reihe": (Ungueltig, FASSUNG_ZU_FRUEH),
+    "position_fassung_id_schluessel_key": (Ungueltig, SCHLUESSEL_DOPPELT),
+    "fassung_verworfen_pkey": (Gesperrt, FASSUNG_VERWORFEN),
 }
 _KENNUNG = re.compile(r"[0-9a-f]{32}")
 Reihe = dict[str, Any]
@@ -147,6 +161,9 @@ def _angebot(r: Reihe, zeilen: Sequence[Zeile]) -> Angebot:
         version=r["version"],
         von_mensch_bearbeitet=r["von_mensch_bearbeitet"],
         angelegt_von=Urheber(r["angelegt_von_name"], r["angelegt_von_art"]),
+        zurueckgezogen_am=_utc_oder_nichts(r["zurueckgezogen_am"]),
+        rueckzug_grund=r["rueckzug_grund"],
+        berichtigung_grund=r["berichtigung_grund"],
     )
 
 
@@ -168,11 +185,12 @@ class PgSpeicher:
         try:
             with self._pool.connection() as conn:
                 yield conn
-        except errors.UniqueViolation as fehler:
-            text = _EINDEUTIG.get(fehler.diag.constraint_name or "")
-            if text is None:
+        except (errors.UniqueViolation, errors.ExclusionViolation) as fehler:
+            bekannt = _EINDEUTIG.get(fehler.diag.constraint_name or "")
+            if bekannt is None:
                 raise Gestoert(GESTOERT) from None
-            raise Ungueltig(text) from None
+            art, text = bekannt
+            raise art(text) from None
         except (errors.DeadlockDetected, errors.SerializationFailure, errors.LockNotAvailable):
             raise Gesperrt(BELEGT) from None
         except psycopg.Error:           # auch PoolTimeout und PoolClosed, beide psycopg.OperationalError
@@ -184,17 +202,32 @@ class PgSpeicher:
     def _fassungen(conn: psycopg.Connection, org: str) -> list[Fassung]:
         """Erst die Fassungen, dann ihre Positionen. Auch in READ COMMITTED passt das zusammen: Eine
         Fassung, die zwischen beiden Anfragen festgeschrieben wird, fehlt in der ersten und bleibt
-        draussen; jede aus der ersten hat in der zweiten alle Positionen."""
-        fassungen = _alle(conn, "select id, gueltig_ab, angelegt_am from abrechnung.fassung where org = %s"
-                                " order by gueltig_ab", (org,))
+        draussen; jede aus der ersten hat in der zweiten alle Positionen. Ob eine verworfen ist, kommt
+        in derselben Anfrage wie die Fassung selbst; bei gleichem Tag ordnet `folge`."""
+        fassungen = _alle(conn, "select fassung.id, fassung.gueltig_ab, fassung.angelegt_am,"
+                                " fassung_verworfen.verworfen_am from abrechnung.fassung"
+                                " left join abrechnung.fassung_verworfen on fassung_verworfen.fassung_id = fassung.id"
+                                " where fassung.org = %s order by fassung.gueltig_ab, fassung.folge", (org,))
         positionen: dict[uuid.UUID, list[Position]] = {}
         for r in _alle(conn, "select fassung_id, schluessel, name, einheit, preis_cent, text from abrechnung.position"
                              " where fassung_id in (select id from abrechnung.fassung where org = %s)"
                              " order by fassung_id, platz", (org,)):
             positionen.setdefault(r["fassung_id"], []).append(
                 Position(r["schluessel"], r["name"], r["einheit"], r["preis_cent"], r["text"]))
-        return [Fassung(r["id"].hex, r["gueltig_ab"], tuple(positionen.get(r["id"], ())), _utc(r["angelegt_am"]))
-                for r in fassungen]
+        return [Fassung(r["id"].hex, r["gueltig_ab"], tuple(positionen.get(r["id"], ())), _utc(r["angelegt_am"]),
+                        _utc_oder_nichts(r["verworfen_am"])) for r in fassungen]
+
+    @staticmethod
+    def _paket_lesen(conn: psycopg.Connection, org: str, kennung: uuid.UUID) -> Paket | None:
+        r = _eine(conn, "select id, name from abrechnung.paket where org = %s and id = %s", (org, kennung))
+        if r is None:
+            return None
+        zeilen = _alle(conn, "select schluessel, menge_hundertstel from abrechnung.paket_zeile where paket_id = %s"
+                             " order by platz", (kennung,))
+        aus = _eine(conn, "select ausgeblendet_am from abrechnung.paket_ausgeblendet where org = %s and paket_id = %s",
+                    (org, kennung))
+        return Paket(r["id"].hex, r["name"], tuple(PaketZeile(z["schluessel"], z["menge_hundertstel"]) for z in zeilen),
+                     None if aus is None else _utc(aus["ausgeblendet_am"]))
 
     @staticmethod
     def _angebot_lesen(conn: psycopg.Connection, org: str, kennung: uuid.UUID, sperren: bool) -> Angebot | None:
@@ -202,12 +235,14 @@ class PgSpeicher:
         if sperren:
             r = _eine(conn, "select id, kunde_id, stand, gueltig_tage, angelegt_am, angelegt_von_name, angelegt_von_art,"
                             " nummer, gesendet_am, gueltig_bis, empfaenger_name, empfaenger_anschrift, entschieden_am,"
-                            " absage_grund, version, von_mensch_bearbeitet from abrechnung.angebot"
+                            " absage_grund, zurueckgezogen_am, rueckzug_grund, berichtigung_grund, version,"
+                            " von_mensch_bearbeitet from abrechnung.angebot"
                             " where org = %s and id = %s for update", (org, kennung))
         else:
             r = _eine(conn, "select id, kunde_id, stand, gueltig_tage, angelegt_am, angelegt_von_name, angelegt_von_art,"
                             " nummer, gesendet_am, gueltig_bis, empfaenger_name, empfaenger_anschrift, entschieden_am,"
-                            " absage_grund, version, von_mensch_bearbeitet from abrechnung.angebot"
+                            " absage_grund, zurueckgezogen_am, rueckzug_grund, berichtigung_grund, version,"
+                            " von_mensch_bearbeitet from abrechnung.angebot"
                             " where org = %s and id = %s", (org, kennung))
         if r is None:
             return None
@@ -264,7 +299,9 @@ class PgSpeicher:
                                  " where paket_id in (select id from abrechnung.paket where org = %s)"
                                  " order by paket_id, platz", (org,)):
                 zeilen.setdefault(r["paket_id"], []).append(PaketZeile(r["schluessel"], r["menge_hundertstel"]))
-            pakete = [Paket(r["id"].hex, r["name"], tuple(zeilen.get(r["id"], ())))
+            aus = {r["paket_id"]: _utc(r["ausgeblendet_am"]) for r in _alle(
+                conn, "select paket_id, ausgeblendet_am from abrechnung.paket_ausgeblendet where org = %s", (org,))}
+            pakete = [Paket(r["id"].hex, r["name"], tuple(zeilen.get(r["id"], ())), aus.get(r["id"]))
                       for r in _alle(conn, "select id, name from abrechnung.paket where org = %s order by folge", (org,))]
         return sorted(pakete, key=lambda p: p.name.casefold())
 
@@ -298,7 +335,8 @@ class PgSpeicher:
             return [_angebot(r, zeilen.get(r["id"], [])) for r in _alle(
                 conn, "select id, kunde_id, stand, gueltig_tage, angelegt_am, angelegt_von_name, angelegt_von_art,"
                       " nummer, gesendet_am, gueltig_bis, empfaenger_name, empfaenger_anschrift, entschieden_am,"
-                      " absage_grund, version, von_mensch_bearbeitet from abrechnung.angebot"
+                      " absage_grund, zurueckgezogen_am, rueckzug_grund, berichtigung_grund, version,"
+                      " von_mensch_bearbeitet from abrechnung.angebot"
                       " where org = %s order by angelegt_am desc, folge desc", (org,))]
 
     def angebot(self, org: str, angebot_id: str) -> Angebot | None:
@@ -324,12 +362,18 @@ class PgSpeicher:
     # --- schreiben --------------------------------------------------------------------------
 
     def fassung_anlegen(self, org: str, gueltig_ab: date, positionen: Sequence[Position], urheber: Urheber,
-                        jetzt: datetime) -> Fassung:
+                        jetzt: datetime, ersetzt: str | None = None) -> Fassung:
+        """Mit `ersetzt` verwirft es diese Fassung in derselben Transaktion, nach der neuen (die
+        Datenbank nimmt das Verwerfen nur in der Transaktion an, die die ersetzende Fassung anlegt)."""
         jetzt = aufruf_pruefen(org, urheber, jetzt)
         with self._verbindung() as conn:
-            # Neue Fassungen einer Organisation nacheinander: Sonst saehen zwei zugleich einander nicht.
+            # Die Pruefung beim Festschreiben arbeitet nur in READ COMMITTED; als erste Anweisung gilt
+            # das, auch wenn Rolle oder Datenbank eine strengere Isolation vorgeben.
+            conn.execute("set transaction isolation level read committed")
+            # Neue Fassungen einer Organisation nacheinander: Sonst saehen zwei zugleich einander nicht,
+            # und zwei koennten dieselbe Fassung ersetzen.
             conn.execute("select pg_advisory_xact_lock(hashtext('abrechnung.fassung'), hashtext(%s))", (org,))
-            f, e = neue_fassung(self._fassungen(conn, org), gueltig_ab, positionen, jetzt)
+            f, e, verworfen = neue_fassung(self._fassungen(conn, org), gueltig_ab, positionen, jetzt, ersetzt)
             kennung = uuid.UUID(hex=f.id)
             conn.execute("insert into abrechnung.fassung (id, org, gueltig_ab, angelegt_am) values (%s, %s, %s, %s)",
                          (kennung, org, f.gueltig_ab, f.angelegt_am))
@@ -339,6 +383,9 @@ class PgSpeicher:
                     " values (%s, %s, %s, %s, %s, %s, %s)",
                     [(kennung, platz, p.schluessel, p.name, p.einheit, p.preis_cent, p.text)
                      for platz, p in enumerate(f.positionen, start=1)])
+            if verworfen is not None:
+                conn.execute("insert into abrechnung.fassung_verworfen (fassung_id, org, ersetzt_durch, verworfen_am)"
+                             " values (%s, %s, %s, %s)", (uuid.UUID(hex=verworfen.id), org, kennung, jetzt))
             self._eintragen(conn, org, jetzt, urheber, e)
             return f
 
@@ -358,6 +405,27 @@ class PgSpeicher:
             self._eintragen(conn, org, jetzt, urheber, e)
             return p
 
+    def paket_ausblenden(self, org: str, paket_id: str, urheber: Urheber, jetzt: datetime) -> Paket:
+        """Wer zuerst einfuegt, blendet aus und schreibt den Eintrag. Kommt ein anderer zugleich, wartet
+        das Einfuegen auf ihn und fuegt nichts ein; dann kommt das Paket so zurueck, wie er es
+        ausgeblendet hat, ohne Eintrag."""
+        jetzt = aufruf_pruefen(org, urheber, jetzt)
+        kennung = _kennung(paket_id)
+        with self._verbindung() as conn:
+            p, e = ausgeblendetes_paket(None if kennung is None else self._paket_lesen(conn, org, kennung), jetzt)
+            if e is None:
+                return p
+            gefunden = uuid.UUID(hex=p.id)
+            if _eine(conn, "insert into abrechnung.paket_ausgeblendet (paket_id, org, ausgeblendet_am)"
+                           " values (%s, %s, %s) on conflict (paket_id) do nothing returning paket_id",
+                     (gefunden, org, jetzt)) is None:
+                schon = self._paket_lesen(conn, org, gefunden)
+                if schon is None:           # kommt nicht vor: ein Paket wird nie geloescht
+                    raise Gestoert(GESTOERT)
+                return schon
+            self._eintragen(conn, org, jetzt, urheber, e)
+            return p
+
     def kunde_anlegen(self, org: str, rechnungsname: str, anschrift: str, mail: str, kontakt_ref: str,
                       urheber: Urheber, jetzt: datetime) -> Kunde:
         jetzt = aufruf_pruefen(org, urheber, jetzt)
@@ -369,13 +437,15 @@ class PgSpeicher:
             self._eintragen(conn, org, jetzt, urheber, e)
             return k
 
-    def kunde_aendern(self, org: str, kunde_id: str, rechnungsname: str, anschrift: str, mail: str,
+    def kunde_aendern(self, org: str, kunde_id: str, version: int, rechnungsname: str, anschrift: str, mail: str,
                       urheber: Urheber, jetzt: datetime) -> Kunde:
+        """Aendert den Kunden in der `version`, die der Aufrufer gesehen hat; die Sperre der Zeile haelt
+        die Version bis zum Schreiben fest."""
         jetzt = aufruf_pruefen(org, urheber, jetzt)
         kennung = _kennung(kunde_id)
         with self._verbindung() as conn:
             alt = None if kennung is None else self._kunde_lesen(conn, org, kennung, "aendern")
-            k, e = geaenderter_kunde(alt, rechnungsname, anschrift, mail)
+            k, e = geaenderter_kunde(alt, version, rechnungsname, anschrift, mail)
             if e is None:
                 return k
             conn.execute("update abrechnung.kunde set rechnungsname = %s, anschrift = %s, mail = %s, version = %s"
@@ -452,12 +522,12 @@ class PgSpeicher:
             return g
 
     def angebot_entscheiden(self, org: str, angebot_id: str, stand: Literal["angenommen", "abgelehnt"], grund: str,
-                            urheber: Urheber, jetzt: datetime) -> Angebot:
+                            urheber: Urheber, jetzt: datetime, ablauf_bestaetigt: bool = False) -> Angebot:
         jetzt = aufruf_pruefen(org, urheber, jetzt)
         kennung = _kennung(angebot_id)
         with self._verbindung() as conn:
             a = None if kennung is None else self._angebot_lesen(conn, org, kennung, sperren=True)
-            d, e = entschiedenes_angebot(a, stand, grund, jetzt)
+            d, e = entschiedenes_angebot(a, stand, grund, jetzt, ablauf_bestaetigt)
             if e is None:
                 return d
             conn.execute("update abrechnung.angebot set stand = %s, entschieden_am = %s, absage_grund = %s"
@@ -477,3 +547,33 @@ class PgSpeicher:
                          (v.stand, org, kennung))
             self._eintragen(conn, org, jetzt, urheber, e)
             return v
+
+    def angebot_zurueckziehen(self, org: str, angebot_id: str, grund: str, urheber: Urheber,
+                              jetzt: datetime) -> Angebot:
+        jetzt = aufruf_pruefen(org, urheber, jetzt)
+        kennung = _kennung(angebot_id)
+        with self._verbindung() as conn:
+            a = None if kennung is None else self._angebot_lesen(conn, org, kennung, sperren=True)
+            z, e = zurueckgezogenes_angebot(a, grund, jetzt)
+            if e is None:
+                return z
+            conn.execute("update abrechnung.angebot set stand = %s, zurueckgezogen_am = %s, rueckzug_grund = %s"
+                         " where org = %s and id = %s", (z.stand, z.zurueckgezogen_am, z.rueckzug_grund, org, kennung))
+            self._eintragen(conn, org, jetzt, urheber, e)
+            return z
+
+    def angebot_berichtigen(self, org: str, angebot_id: str, stand: Literal["angenommen", "abgelehnt", "gesendet"],
+                            grund: str, urheber: Urheber, jetzt: datetime,
+                            ablauf_bestaetigt: bool = False) -> Angebot:
+        jetzt = aufruf_pruefen(org, urheber, jetzt)
+        kennung = _kennung(angebot_id)
+        with self._verbindung() as conn:
+            a = None if kennung is None else self._angebot_lesen(conn, org, kennung, sperren=True)
+            b, e = berichtigtes_angebot(a, stand, grund, jetzt, ablauf_bestaetigt)
+            if e is None:
+                return b
+            conn.execute("update abrechnung.angebot set stand = %s, entschieden_am = %s, absage_grund = %s,"
+                         " berichtigung_grund = %s where org = %s and id = %s",
+                         (b.stand, b.entschieden_am, b.absage_grund, b.berichtigung_grund, org, kennung))
+            self._eintragen(conn, org, jetzt, urheber, e)
+            return b

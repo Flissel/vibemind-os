@@ -22,8 +22,8 @@ def geschaeftstag(jetzt: datetime) -> date:
 
 
 def gueltige_fassung(fassungen: Sequence[Fassung], tag: date) -> Fassung | None:
-    """Die Fassung mit dem spaetesten `gueltig_ab`, das nicht nach `tag` liegt."""
-    bis_zum_tag = [f for f in fassungen if f.gueltig_ab <= tag]
+    """Die Fassung mit dem spaetesten `gueltig_ab`, das nicht nach `tag` liegt. Verworfene gelten nie."""
+    bis_zum_tag = [f for f in fassungen if f.verworfen_am is None and f.gueltig_ab <= tag]
     return max(bis_zum_tag, key=lambda f: f.gueltig_ab, default=None)
 
 

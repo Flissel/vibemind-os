@@ -6,11 +6,18 @@ Loeschen von Verlauf und Fassungen, also bliebe jede Probe-Zeile fuer immer steh
 diese Probe nichts:
 
 - Jede lesende Methode des Speichers laeuft einmal fuer die Organisation des Dienstes.
+- Als Rolle des Dienstes fragt sie `show default_transaction_isolation`: Es soll `read committed`
+  sein, die Vorgabe von Postgres, fuer die die schreibenden Wege des Speichers gebaut sind. Das
+  Anlegen einer Fassung stellt READ COMMITTED selbst ein und gelingt auch sonst; die uebrigen
+  schreibenden Wege uebernehmen die Vorgabe, und unter REPEATABLE READ oder SERIALIZABLE scheitern
+  gleichzeitige Aenderungen dort oefter mit "Bitte noch einmal versuchen".
 - In einer Transaktion, die immer zurueckgerollt wird, versucht sie, je einen vorhandenen Eintrag
-  im Verlauf und eine vorhandene Fassung zu aendern und zu loeschen. "Bestanden" heisst: Die
-  Datenbank hat abgelehnt (fehlendes Recht der Rolle oder Sperre durch einen Trigger). Gibt es
-  noch keinen Eintrag, an dem sich das pruefen liesse, sagt die Probe das als eigenes Ergebnis
-  (`nicht pruefbar: ...`) und meldet es nicht als bestanden.
+  im Verlauf und eine vorhandene Fassung zu aendern und zu loeschen, und Pakete, Paketzeilen und die
+  beiden Tabellen, an die nur angehaengt wird (verworfene Fassungen, ausgeblendete Pakete), zu
+  leeren. "Bestanden" heisst:
+  Die Datenbank hat abgelehnt (fehlendes Recht der Rolle oder Sperre durch einen Trigger). Gibt es
+  noch keinen Eintrag, an dem sich das Aendern pruefen liesse, sagt die Probe das als eigenes
+  Ergebnis (`nicht pruefbar: ...`) und meldet es nicht als bestanden; das Leeren braucht keinen.
 
 Aufruf (im Abbild des Dienstes, liest ABRECHNUNG_DSN_FILE und VIBEMIND_ZUGANG_ORGANISATION):
     python -m spaces.abrechnung.deploy.speicher_probe
@@ -42,6 +49,8 @@ from spaces.zugang.einlass import einstellungen_lesen
 NICHT_PRUEFBAR = "nicht pruefbar: "
 _ABGELEHNT = (errors.InsufficientPrivilege, errors.RaiseException)
 _ZEITGRENZEN = "-c lock_timeout=5000 -c statement_timeout=15000"
+_ISOLATION = "show default_transaction_isolation"
+ISOLATION_NOETIG = "read committed"
 
 # Je Tabelle: die Zeile, an der geprueft wird, und die beiden Versuche. Feste Texte mit Platzhaltern.
 _VERLAUF_ZEILE = "select folge from abrechnung.verlauf where org = %s order by folge desc limit 1"
@@ -50,6 +59,12 @@ _VERLAUF_LOESCHEN = "delete from abrechnung.verlauf where org = %s and folge = %
 _FASSUNG_ZEILE = "select id from abrechnung.fassung where org = %s order by gueltig_ab limit 1"
 _FASSUNG_AENDERN = "update abrechnung.fassung set gueltig_ab = gueltig_ab where org = %s and id = %s"
 _FASSUNG_LOESCHEN = "delete from abrechnung.fassung where org = %s and id = %s"
+# Leeren sperrt ein Trigger je Anweisung: pruefbar auch ohne Zeile, und fuer jede Organisation dieselbe Tabelle.
+# Ein Paket hat Zeilen und ausgeblendete Pakete, die auf es zeigen: Geleert wird es nur mit ihnen.
+_LEEREN = (("fassung_verworfen", "truncate abrechnung.fassung_verworfen"),
+           ("paket_ausgeblendet", "truncate abrechnung.paket_ausgeblendet"),
+           ("paket", "truncate abrechnung.paket, abrechnung.paket_zeile, abrechnung.paket_ausgeblendet"),
+           ("paket_zeile", "truncate abrechnung.paket_zeile"))
 
 
 def _lesen(speicher: PgSpeicher, org: str) -> list[tuple[str, Callable[[], bool]]]:
@@ -89,6 +104,13 @@ def _abgelehnt(conn: psycopg.Connection, satz: str, werte: tuple[object, ...]) -
     return False
 
 
+def _isolation(pool: ConnectionPool) -> bool:
+    """Ob eine neue Transaktion der Rolle in READ COMMITTED beginnt, wofuer der Speicher gebaut ist."""
+    with pool.connection() as conn:
+        zeile = conn.execute(_ISOLATION).fetchone()
+    return zeile is not None and zeile[0] == ISOLATION_NOETIG
+
+
 def _sperren(pool: ConnectionPool, org: str) -> list[tuple[str, bool]]:
     ergebnis: list[tuple[str, bool]] = []
     with pool.connection() as conn:
@@ -102,6 +124,8 @@ def _sperren(pool: ConnectionPool, org: str) -> list[tuple[str, bool]]:
                     continue
                 ergebnis.append((f"{tabelle} aendern gesperrt", _abgelehnt(conn, aendern, (org, gefunden[0]))))
                 ergebnis.append((f"{tabelle} loeschen gesperrt", _abgelehnt(conn, loeschen, (org, gefunden[0]))))
+            for tabelle, leeren in _LEEREN:
+                ergebnis.append((f"{tabelle} leeren gesperrt", _abgelehnt(conn, leeren, ())))
     return ergebnis
 
 
@@ -115,6 +139,10 @@ def probe(pool: ConnectionPool, org: str) -> list[tuple[str, bool]]:
             ergebnis.append((name, bool(tun())))
         except Exception as fehler:  # noqa: BLE001 - die Probe meldet nur die Art des Fehlers
             ergebnis.append((f"{name}: {type(fehler).__name__}", False))
+    try:
+        ergebnis.append(("isolation read committed", _isolation(pool)))
+    except Exception as fehler:  # noqa: BLE001
+        ergebnis.append((f"isolation pruefen: {type(fehler).__name__}", False))
     try:
         ergebnis += _sperren(pool, org)
     except Exception as fehler:  # noqa: BLE001

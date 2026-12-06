@@ -2,10 +2,14 @@
 der Vorschau mit und ohne Datenbank (mit: Art `pg`, braucht ABRECHNUNG_TEST_DSN, tests/pg.py)."""
 from __future__ import annotations
 
+import json
 import logging
 import re
-from datetime import datetime, timezone
+from collections.abc import Callable, Iterator
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
+from typing import Any
+from urllib.parse import urlsplit
 
 import pytest
 import uvicorn
@@ -16,10 +20,13 @@ from psycopg.conninfo import conninfo_to_dict
 from psycopg_pool import ConnectionPool
 
 from spaces.abrechnung import dienst
-from spaces.abrechnung.beispiel import beispiel
+from spaces.abrechnung.beispiel import POSITIONEN, beispiel
 from spaces.abrechnung.dienst import Angemeldet, NichtAngemeldet, app_bauen
 from spaces.abrechnung.modell import Urheber
+from spaces.abrechnung.regeln import geschaeftstag
+from spaces.abrechnung.speicher import Gesperrt, berichtigtes_angebot
 from spaces.abrechnung.tests import vorschau
+from spaces.abrechnung.tests.hilfen import A, z
 from spaces.abrechnung.tests.pg import datenbank, vorlage  # noqa: F401  (Fixtures)
 from spaces.abrechnung.tests.vorschau import vorschau_app
 
@@ -32,17 +39,17 @@ CSP_SEITE = CSP_BRIEF + "; base-uri 'none'; form-action 'none'; frame-ancestors 
 # --- aus dem Brief ---------------------------------------------------------------------------
 
 def test_seiten_setzen_daten_nur_als_text():                                    # Review Focus 1
-    for datei in ("abrechnung.js", "angebot.js"):
+    for datei in ("abrechnung.js", "angebot.js", "pflege.js"):
         quelle = (WEB / datei).read_text(encoding="utf-8")
         assert not re.search(r"innerHTML|outerHTML|insertAdjacentHTML|document\.write|eval\(", quelle), datei
 
 
 def test_seiten_laden_nichts_von_aussen():
-    for datei in ("abrechnung.html", "angebot.html", "stil.css"):
+    for datei in ("abrechnung.html", "angebot.html", "pflege.html", "stil.css"):
         assert not re.search(r"https?://|//cdn|@import", (WEB / datei).read_text(encoding="utf-8")), datei
 
 
-def test_auslieferung_nur_der_fuenf_dateien_mit_csp():
+def test_auslieferung_nur_der_sieben_dateien_mit_csp():
     c = TestClient(vorschau_app(T))
     assert c.get("/").status_code == 200
     assert "script-src 'self'" in c.get("/").headers["content-security-policy"]
@@ -67,6 +74,7 @@ def test_sicht_als_schaltet_um_und_unbekannt_ist_401():
     ("/", "text/html"), ("/angebot", "text/html"), ("/web/abrechnung.js", "text/javascript"),
     ("/web/angebot.js", "text/javascript"), ("/web/stil.css", "text/css"),
     ("/web/abrechnung.html", "text/html"), ("/web/angebot.html", "text/html"),
+    ("/pflege", "text/html"), ("/web/pflege.html", "text/html"), ("/web/pflege.js", "text/javascript"),
 ])
 def test_seiten_und_dateien_mit_art_und_nosniff(pfad, art):
     r = TestClient(vorschau_app(T)).get(pfad)
@@ -75,7 +83,7 @@ def test_seiten_und_dateien_mit_art_und_nosniff(pfad, art):
     assert r.headers["x-content-type-options"] == "nosniff"
 
 
-@pytest.mark.parametrize("pfad", ["/", "/angebot", "/angebot?id=gibtsnicht"])
+@pytest.mark.parametrize("pfad", ["/", "/angebot", "/angebot?id=gibtsnicht", "/pflege", "/web/pflege.html"])
 def test_seiten_tragen_die_csp(pfad):
     assert TestClient(vorschau_app(T)).get(pfad).headers["content-security-policy"] == CSP_SEITE
 
@@ -86,18 +94,19 @@ def test_seiten_sind_ohne_anmeldung_leere_huellen():
     c.cookies.set("sicht", "chef")
     assert c.get("/").text == (WEB / "abrechnung.html").read_text(encoding="utf-8")
     assert c.get("/angebot?id=x").text == (WEB / "angebot.html").read_text(encoding="utf-8")
+    assert c.get("/pflege").text == (WEB / "pflege.html").read_text(encoding="utf-8")
     assert c.get("/v1/angebote").status_code == 401
 
 
 @pytest.mark.parametrize("pfad", ["/web/dienst.py", "/web/..%2Fdienst.py", "/web/", "/web/STIL.CSS",
-                                  "/web/stil.css.bak", "/angebot/x"])
-def test_nur_die_fuenf_dateien(pfad):
+                                  "/web/stil.css.bak", "/angebot/x", "/pflege/x", "/web/PFLEGE.js"])
+def test_nur_die_sieben_dateien(pfad):
     r = TestClient(vorschau_app(T)).get(pfad)
     assert r.status_code == 404
     assert r.headers["x-content-type-options"] == "nosniff"
 
 
-@pytest.mark.parametrize("name", ["abrechnung.html", "angebot.html"])
+@pytest.mark.parametrize("name", ["abrechnung.html", "angebot.html", "pflege.html"])
 def test_seiten_ohne_eingebettetes_skript_oder_stil(name):
     text = (WEB / name).read_text(encoding="utf-8")
     assert re.findall(r"<script[^>]*>", text) == [f'<script src="/web/{name.replace(".html", ".js")}">']
@@ -105,7 +114,7 @@ def test_seiten_ohne_eingebettetes_skript_oder_stil(name):
     assert '<link rel="stylesheet" href="/web/stil.css">' in text
 
 
-@pytest.mark.parametrize("name", ["abrechnung.js", "angebot.js", "stil.css"])
+@pytest.mark.parametrize("name", ["abrechnung.js", "angebot.js", "pflege.js", "stil.css"])
 def test_skripte_und_stil_ohne_fremd_quellen_und_ohne_speicher(name):
     text = (WEB / name).read_text(encoding="utf-8")
     for verboten in ("http://", "https://", "//cdn", "@import", "localStorage", "sessionStorage", "document.cookie",
@@ -114,7 +123,7 @@ def test_skripte_und_stil_ohne_fremd_quellen_und_ohne_speicher(name):
 
 
 def test_jede_kennung_im_skript_gibt_es_auf_der_seite():
-    for name in ("abrechnung", "angebot"):
+    for name in ("abrechnung", "angebot", "pflege"):
         seite = (WEB / f"{name}.html").read_text(encoding="utf-8")
         skript = (WEB / f"{name}.js").read_text(encoding="utf-8")
         vorhanden = set(re.findall(r'id="([\w-]+)"', seite))
@@ -125,7 +134,7 @@ def test_jede_kennung_im_skript_gibt_es_auf_der_seite():
 def test_jeder_weg_im_skript_ist_ein_weg_des_dienstes():
     app = vorschau_app(T)
     wege = {re.sub(r"\{\w+\}", "", r.path) for r in app.routes if isinstance(r, APIRoute)}
-    skript = (WEB / "abrechnung.js").read_text(encoding="utf-8") + (WEB / "angebot.js").read_text(encoding="utf-8")
+    skript = "".join((WEB / n).read_text(encoding="utf-8") for n in ("abrechnung.js", "angebot.js", "pflege.js"))
     genannt = set(re.findall(r'"(/(?:v1|sicht)[a-z/]*)"', skript))
     assert genannt
     for anfang in genannt:
@@ -140,8 +149,24 @@ def test_jeder_gerufene_weg_steht_genau_so_in_der_app():
     woertlich = set(re.findall(r'"(/(?:v1|sicht)[a-z/]*)"', skript))
     assert woertlich and not woertlich - ohne_kennung, woertlich - ohne_kennung
     endungen = set(re.findall(r'angebotsweg\("([a-z/]*)"\)', skript))
-    assert {"/senden", "/druck", "/verwerfen", "/entscheidung"} <= endungen
+    assert {"/senden", "/druck", "/verwerfen", "/entscheidung", "/zurueckziehen", "/berichtigen"} <= endungen
     assert {"/v1/angebote/{angebot_id}" + e for e in endungen | {""}} <= pfade
+
+
+def test_jeder_weg_der_pflegeseite_steht_genau_so_in_der_app():
+    """Die Pflegeseite setzt Wege aus festen Teilen und einer Kennung zusammen; jeder so gebaute Weg
+    ist ein Weg der App, mit der Methode, mit der die Seite ihn ruft."""
+    wege = {(m, re.sub(r"\{\w+\}", "{x}", r.path)) for r in vorschau_app(T).routes if isinstance(r, APIRoute)
+            for m in r.methods}
+    skript = (WEB / "pflege.js").read_text(encoding="utf-8")
+    gerufen = set()
+    for methode, anfang, kennung, ende in re.findall(
+            r'ruf\("([A-Z]+)", "(/v1/[a-z/]*)"( \+ encodeURIComponent\([\w.]+\))?(?: \+ "(/[a-z]+)")?', skript):
+        gerufen.add((methode, anfang + ("{x}" if kennung else "") + ende))
+    assert gerufen == {("GET", "/v1/ich"), ("GET", "/v1/kunden"), ("GET", "/v1/preisliste"), ("POST", "/v1/kunden"),
+                       ("PUT", "/v1/kunden/{x}"), ("POST", "/v1/pakete"), ("POST", "/v1/pakete/{x}/ausblenden"),
+                       ("POST", "/v1/preisliste/fassungen")}
+    assert gerufen <= wege, gerufen - wege
 
 
 def _wege_ausserhalb_v1(app) -> set[tuple[str, str]]:
@@ -151,9 +176,9 @@ def _wege_ausserhalb_v1(app) -> set[tuple[str, str]]:
 
 def test_ausserhalb_von_v1_gibt_es_nur_die_seiten():
     app = app_bauen(beispiel(T), _niemand, vorschau.AUSSTELLER, uhr=lambda: T)
-    assert _wege_ausserhalb_v1(app) == {("GET", "/"), ("GET", "/angebot"), ("GET", "/web/{name}"), ("GET", "/gesund")}
-    assert _wege_ausserhalb_v1(vorschau_app(T)) == {("GET", "/"), ("GET", "/angebot"), ("GET", "/web/{name}"),
-                                                    ("GET", "/gesund"), ("GET", "/sicht"), ("GET", "/sicht/{art}")}
+    seiten = {("GET", "/"), ("GET", "/angebot"), ("GET", "/pflege"), ("GET", "/web/{name}"), ("GET", "/gesund")}
+    assert _wege_ausserhalb_v1(app) == seiten
+    assert _wege_ausserhalb_v1(vorschau_app(T)) == seiten | {("GET", "/sicht"), ("GET", "/sicht/{art}")}
 
 
 _GEMEINSAM = re.compile(r"// --- gemeinsam: Anfang.*?// --- gemeinsam: Ende ---", re.S)
@@ -161,26 +186,26 @@ _HILFEN = ("const $ =", "const EINHEIT =", "const JE =", "function el(", "functi
            "function datum(", "function zeitpunkt(", "async function ruf(", "async function sichtZeigen(")
 
 
-def test_gemeinsame_hilfen_sind_in_beiden_skripten_wortgleich():
+def test_gemeinsame_hilfen_sind_in_allen_skripten_wortgleich():
     bloecke = []
-    for name in ("abrechnung.js", "angebot.js"):
+    for name in ("abrechnung.js", "angebot.js", "pflege.js"):
         quelle = (WEB / name).read_text(encoding="utf-8")
         gefunden = _GEMEINSAM.findall(quelle)
         assert len(gefunden) == 1, name
         rest = _GEMEINSAM.sub("", quelle)
         assert not [h for h in _HILFEN if h in rest], name          # keine zweite Schreibweise daneben
         bloecke.append(gefunden[0])
-    assert bloecke[0] == bloecke[1]
+    assert bloecke[0] == bloecke[1] == bloecke[2]
     assert all(h in bloecke[0] for h in _HILFEN)
 
 
-def test_es_bleibt_bei_genau_fuenf_dateien():
+def test_es_bleibt_bei_genau_sieben_dateien():
     assert sorted(p.name for p in WEB.iterdir()) == sorted(dienst._DATEIEN)
-    assert len(dienst._DATEIEN) == 5
+    assert len(dienst._DATEIEN) == 7
 
 
-@pytest.mark.parametrize("weiter", ["/angebot", "/angebot?id=" + "0123456789abcdef" * 2])
-def test_umschalter_fuehrt_zurueck_auf_die_angebotsseite(weiter):
+@pytest.mark.parametrize("weiter", ["/angebot", "/angebot?id=" + "0123456789abcdef" * 2, "/pflege"])
+def test_umschalter_fuehrt_zurueck_auf_angebots_oder_pflegeseite(weiter):
     r = TestClient(vorschau_app(T)).get("/sicht/agent", params={"weiter": weiter}, follow_redirects=False)
     assert (r.status_code, r.headers["location"]) == (303, weiter)
 
@@ -188,7 +213,7 @@ def test_umschalter_fuehrt_zurueck_auf_die_angebotsseite(weiter):
 @pytest.mark.parametrize("weiter", ["//example.org", "https://example.org/", "/v1/angebote", "/", "",
                                     "/angebot?id=" + "0123456789ABCDEF" * 2, "/angebot?id=" + "0" * 31,
                                     "/angebot?id=" + "0" * 32 + "\n", "/angebot?id=" + "0" * 32 + "&x=1",
-                                    "/\\example.org", "/angebot/../v1/ich"])
+                                    "/\\example.org", "/angebot/../v1/ich", "/pflege?x=1", "/pflege/", "/pflegen"])
 def test_umschalter_fuehrt_sonst_auf_die_startseite(weiter):
     r = TestClient(vorschau_app(T)).get("/sicht/mensch", params={"weiter": weiter}, follow_redirects=False)
     assert (r.status_code, r.headers["location"]) == (303, "/")
@@ -206,9 +231,10 @@ def test_seiten_nennen_verlauf_und_saetze_der_fix_welle():
                  "verworfen und lässt sich nicht mehr ändern", "Angelegt von"):
         assert satz in angebot
     assert "setzt abweichende Preise" not in angebot and "gelten diese Zeilen wieder zum Listenpreis" not in angebot
-    # Senden, Verwerfen und Entscheiden (eine Rueckfrage fuer Annehmen wie Ablehnen) fragen nach.
-    assert angebot.count("window.confirm(") == 3
-    assert "Diese Entscheidung lässt sich danach nicht mehr ändern." in angebot
+    # Senden, Verwerfen, Entscheiden (eine Rueckfrage fuer Annehmen wie Ablehnen), Zurueckziehen und
+    # Berichtigen fragen nach; dazu die Rueckfrage zum Ablauf, wenn erst der Dienst ihn meldet.
+    assert angebot.count("window.confirm(") == 6
+    assert "Diese Entscheidung lässt sich danach nicht mehr ändern." not in angebot      # Berichtigen geht
 
 
 def test_zeitpunkte_in_deutscher_zeit_reine_tage_ohne_zeitzone():
@@ -237,8 +263,10 @@ def test_seite_schickt_die_gesehenen_versionen_und_laedt_bei_409_neu():
     assert re.search(r'ruf\("PUT", angebotsweg\(\), \{ \.\.\.rumpf, version: angebot\.version \}\)', angebot)
     assert re.search(r'ruf\("POST", angebotsweg\("/senden"\), \{ version: angebot\.version,\s+'
                      r'kunde_version: kunde\.version \}\)', angebot)
-    # Bei 409 laedt die Seite neu, und zwar beim Speichern wie beim Senden.
-    assert angebot.count("fehler.status === 409") == 2 and angebot.count("await neuLaden()") == 2
+    # Bei 409 laedt die Seite neu, und zwar beim Speichern wie beim Senden. (Die dritte 409 ist die
+    # Sperre nach Ablauf beim Annehmen; auf sie folgt die Rueckfrage, kein Neuladen.)
+    assert angebot.count("fehler.status === 409 && !(await neuLaden())") == 2
+    assert angebot.count("await neuLaden()") == 2
     # „Angelegt von“ kommt aus dem Angebot, nicht aus dem Verlauf.
     assert "angebot.angelegt_von" in angebot and "/v1/verlauf" not in angebot
 
@@ -259,7 +287,8 @@ def test_bei_409_bleibt_der_satz_des_dienstes_auch_wenn_neu_laden_scheitert():
     assert hinweis and "neu laden" in hinweis.group(1)
 
 
-@pytest.mark.parametrize("name", ["abrechnung.js", "angebot.js", "abrechnung.html", "angebot.html"])
+@pytest.mark.parametrize("name", ["abrechnung.js", "angebot.js", "pflege.js", "abrechnung.html", "angebot.html",
+                                  "pflege.html"])
 def test_kein_verweis_oeffnet_ein_neues_fenster(name):
     """In der App ginge ein neues Fenster in den System-Browser, ohne die Anmeldung; die
     Druckansicht verlangt sie aber. Darum oeffnet jeder Verweis in derselben Ansicht."""
@@ -302,7 +331,8 @@ def test_csp_enthaelt_die_vier_angaben_des_briefs():
 
 # --- Seiten nur mit Anmeldung (Aufgabe 5) --------------------------------------------------------
 
-_SEITEN = ["/", "/angebot", "/angebot?id=x", "/web/abrechnung.html", "/web/angebot.js", "/web/stil.css"]
+_SEITEN = ["/", "/angebot", "/angebot?id=x", "/pflege", "/web/abrechnung.html", "/web/angebot.js", "/web/pflege.js",
+           "/web/stil.css"]
 
 
 def _mensch(request: Request) -> Angemeldet:
@@ -343,7 +373,7 @@ def test_seiten_sind_nach_vorgabe_offen(pfad):
 
 
 def test_seiten_verbieten_das_einbetten():
-    for pfad in ("/", "/angebot"):
+    for pfad in ("/", "/angebot", "/pflege"):
         assert "frame-ancestors 'none'" in TestClient(vorschau_app(T)).get(pfad).headers["content-security-policy"]
 
 
@@ -402,16 +432,17 @@ GEHEIM = "geheimes-passwort-0123"
 
 
 class _Gestartet:
-    """Statt uvicorn.run: merkt sich Host und Port und fragt die App einmal nach ihren Angeboten
-    und ob es den Umschalter gibt."""
+    """Statt uvicorn.run: merkt sich Host und Port und fragt die App einmal nach ihren Angeboten,
+    ob es den Umschalter gibt und nach den verworfenen Fassungen."""
 
     def __init__(self) -> None:
-        self.laeufe: list[tuple[str, int, list[dict[str, object]], bool]] = []
+        self.laeufe: list[tuple[str, int, list[dict[str, object]], bool, list[dict[str, object]]]] = []
 
     def __call__(self, app: FastAPI, **werte: object) -> None:
         c = TestClient(app)
         umschalter = c.get("/sicht").status_code == 200
-        self.laeufe.append((str(werte["host"]), int(str(werte["port"])), c.get("/v1/angebote").json(), umschalter))
+        self.laeufe.append((str(werte["host"]), int(str(werte["port"])), c.get("/v1/angebote").json(), umschalter,
+                            c.get("/v1/preisliste").json()["verworfene"]))
 
 
 def _ohne_pool(*werte: object, **benannt: object) -> None:
@@ -423,8 +454,9 @@ def test_vorschau_ohne_dsn_datei_wie_bisher(monkeypatch, capsys):
     monkeypatch.setattr(uvicorn, "run", gestartet)
     monkeypatch.setattr(vorschau, "ConnectionPool", _ohne_pool)
     assert vorschau.main([]) == 0
-    [(host, port, angebote, umschalter)] = gestartet.laeufe
-    assert (host, port, len(angebote), umschalter) == ("127.0.0.1", 8174, 4, True)
+    [(host, port, angebote, umschalter, verworfene)] = gestartet.laeufe
+    assert (host, port, len(angebote), umschalter, len(verworfene)) == ("127.0.0.1", 8174, 6, True, 1)
+    assert {a["stand"] for a in angebote} >= {"zurueckgezogen", "angenommen"}
     assert "http://127.0.0.1:8174/" in capsys.readouterr().out
 
 
@@ -495,7 +527,8 @@ def test_vorschau_mit_dsn_datei_behaelt_die_daten_und_schliesst_den_pool(datenba
     assert vorschau.main(["--dsn-datei", str(datei), "--port", "8175"]) == 0
     [erster, zweiter] = gestartet.laeufe
     assert erster[:2] == ("127.0.0.1", 8175) and erster[3] is True
-    assert len(erster[2]) == 4 and zweiter[2] == erster[2]          # einmal gefuellt, dann behalten
+    assert len(erster[2]) == 6 and zweiter[2] == erster[2]          # einmal gefuellt, dann behalten
+    assert len(erster[4]) == 1 and zweiter[4] == erster[4]          # mit der verworfenen Fassung
     assert len(pools.pools) == 2 and all(p.closed for p in pools.pools)
     aus, fehler = capsys.readouterr()
     for verraten in (dienst_dsn, str(conninfo_to_dict(dienst_dsn)["password"]), str(datei)):
@@ -522,3 +555,612 @@ def test_vorschau_ohne_verbindung_bricht_ab_schweigt_und_schliesst_den_pool(tmp_
     assert not [s for s in caplog.records if s.name.startswith("psycopg")]
     assert len(pools.pools) == 1 and pools.pools[0].closed
     assert logging.getLogger("psycopg.pool").propagate is True       # danach wie vorher
+
+
+# --- Zurueckziehen, Berichtigen, Annehmen nach Ablauf, Pakete (Plan-Entscheidungen 1 bis 3) -----
+
+def test_angebotsseite_bietet_ausgeblendete_pakete_nicht_an():
+    """Die Seite schickt beim Anlegen die Zeilen, nicht `paket_id`; die 409 des Dienstes fuer ein
+    ausgeblendetes Paket greift dort also nicht. Darum steht es gar nicht erst zur Wahl."""
+    angebot = (WEB / "angebot.js").read_text(encoding="utf-8")
+    assert "pakete = preisliste.pakete.filter((p) => !p.ausgeblendet);" in angebot
+
+
+def test_ablauf_satz_des_dienstes_passt_zur_seite():
+    """Meldet erst der Dienst den Ablauf (Berichtigen nach angenommen), liest die Seite das Datum aus
+    seinem Satz. Der Satz kommt aus speicher.py; aendert er sich, faellt das hier auf."""
+    a = A("abgelehnt", z("beratung", 100, 12000), grund="zu teuer", bis=date(2026, 11, 25))
+    with pytest.raises(Gesperrt) as fehler:
+        berichtigtes_angebot(a, "angenommen", "doch zugesagt", T)
+    angebot = (WEB / "angebot.js").read_text(encoding="utf-8")
+    muster = re.search(r"const ABGELAUFEN_SEIT = /(.+)/;", angebot)
+    assert muster
+    treffer = re.match(muster.group(1), str(fehler.value))
+    assert treffer and treffer.group(1) == "26.11.2026"
+
+
+BASIS = "http://abrechnung.test"
+
+
+class _Tab:
+    """Ein Tab im echten Browser gegen eine frische Vorschau. Jede Anfrage geht ueber `page.route` an
+    die App (kein Port); was nicht GET ist, steht mit Rumpf und Status in `anfragen`. Rueckfragen
+    (`window.confirm`) beantwortet der Tab der Reihe nach aus `antworten` (ohne Antwort: Abbrechen)
+    und merkt sich ihren Text in `dialoge`. `mensch` schreibt am Browser vorbei vor."""
+
+    def __init__(self, browser: Any, sicht: str) -> None:
+        app = vorschau_app(T)
+        self.mensch = TestClient(app)
+        self._client = TestClient(app, cookies={"sicht": sicht})
+        self.anfragen: list[tuple[str, str, object, int]] = []
+        self.dialoge: list[str] = []
+        self.antworten: list[bool] = []
+        self.fehler: list[str] = []
+        self.page = browser.new_page()
+        self.page.route(BASIS + "/**", self._weiter)
+        self.page.on("dialog", self._dialog)
+        self.page.on("pageerror", lambda e: self.fehler.append(str(e)))
+        self.page.on("console", self._konsole)
+
+    def _weiter(self, route: Any) -> None:
+        r = route.request
+        teil = urlsplit(r.url)
+        rumpf = r.post_data_buffer
+        kopf = {k: v for k, v in r.headers.items() if k.lower() in ("accept", "content-type")}
+        antwort = self._client.request(r.method, teil.path + ("?" + teil.query if teil.query else ""),
+                                       content=rumpf, headers=kopf, follow_redirects=False)
+        if r.method != "GET":
+            self.anfragen.append((r.method, teil.path, json.loads(rumpf) if rumpf else None, antwort.status_code))
+        route.fulfill(status=antwort.status_code, headers=dict(antwort.headers), body=antwort.content)
+
+    def _dialog(self, dialog: Any) -> None:
+        self.dialoge.append(dialog.message)
+        if self.antworten and self.antworten.pop(0):
+            dialog.accept()
+        else:
+            dialog.dismiss()
+
+    def _konsole(self, nachricht: Any) -> None:
+        # Eine 4xx-Antwort meldet Chromium als „Failed to load resource“; das ist gewollt.
+        if nachricht.type == "error" and "Failed to load resource" not in nachricht.text:
+            self.fehler.append(nachricht.text)
+
+    def ids(self) -> dict[str, str]:
+        return {a["nummer"]: a["id"] for a in self.mensch.get("/v1/angebote").json() if a["nummer"]}
+
+    def oeffnen(self, pfad: str) -> None:
+        self.page.goto(BASIS + pfad)
+        self.page.wait_for_selector("#inhalt:not([hidden]), #meldung:not([hidden])")
+
+    def angebot(self, nummer: str) -> None:
+        self.oeffnen("/angebot?id=" + self.ids()[nummer])
+
+    def knopf(self, name: str) -> Any:
+        return self.page.get_by_role("button", name=name, exact=True)
+
+    def stand(self) -> str:
+        return self.page.inner_text("#stand").strip()
+
+    def warten_auf_meldung(self, text: str) -> None:
+        # Ueber einen Selektor, nicht `wait_for_function`: Das liefe ueber eval, und das sperrt die CSP.
+        self.page.locator("#meldung").filter(has_text=text).wait_for()
+
+    def warten_bis(self, bedingung: Callable[[], bool]) -> None:
+        """Rueckfragen kommen erst nach einer Antwort des Dienstes; so lange laeuft die Seite weiter."""
+        for _ in range(100):
+            if bedingung():
+                return
+            self.page.wait_for_timeout(50)
+        raise AssertionError("Die Seite kam nicht dorthin.")
+
+
+@pytest.fixture(scope="module")
+def browser() -> Iterator[Any]:
+    sync_api = pytest.importorskip("playwright.sync_api")
+    with sync_api.sync_playwright() as p:
+        try:
+            b = p.chromium.launch()
+        except sync_api.Error as fehler:                 # Chromium fehlt: `playwright install chromium`
+            pytest.skip(f"Kein Chromium für Playwright: {type(fehler).__name__}")
+        yield b
+        b.close()
+
+
+def _tab(browser: Any, sicht: str) -> Iterator[_Tab]:
+    t = _Tab(browser, sicht)
+    yield t
+    t.page.close()
+    assert not t.fehler, t.fehler                       # auch kein Verstoss gegen die CSP
+
+
+@pytest.fixture
+def tab(browser: Any) -> Iterator[_Tab]:
+    yield from _tab(browser, "mensch")
+
+
+@pytest.fixture
+def agent_tab(browser: Any) -> Iterator[_Tab]:
+    yield from _tab(browser, "agent")
+
+
+def _tag(iso: str, tage: int = 0) -> str:
+    """Ein reiner Tag, um `tage` verschoben, in deutscher Schreibweise."""
+    tag = date.fromisoformat(iso) + timedelta(days=tage)
+    return f"{tag.day:02d}.{tag.month:02d}.{tag.year:04d}"
+
+
+def _ablauf_frage(gueltig_bis: str) -> str:
+    return f"Dieses Angebot ist seit dem {_tag(gueltig_bis, 1)} abgelaufen. Trotzdem als angenommen eintragen?"
+
+
+def test_browser_gesendetes_zurueckziehen_fragt_nach_dem_grund(tab):
+    """AN-2026-0001 ist angenommen; berichtigt nach gesendet ist es ein offenes, gueltiges Angebot."""
+    nr = "AN-2026-0001"
+    kennung = tab.ids()[nr]
+    tab.mensch.post(f"/v1/angebote/{kennung}/berichtigen", json={"stand": "gesendet", "grund": "Versehen"})
+    tab.angebot(nr)
+    assert tab.stand() == "Gesendet"
+    assert tab.knopf("Zurückziehen").is_visible() and tab.knopf("Berichtigen").count() == 0
+
+    tab.knopf("Zurückziehen").click()                    # ohne Grund: Meldung, keine Rueckfrage
+    tab.warten_auf_meldung("Bitte den Grund des Rückzugs angeben.")
+    assert tab.dialoge == [] and tab.anfragen == []
+
+    tab.page.get_by_label("Grund des Rückzugs").fill("Kunde hat per Mail abgesagt")
+    tab.knopf("Zurückziehen").click()                    # Abbrechen schickt nichts
+    assert len(tab.dialoge) == 1 and nr in tab.dialoge[0] and tab.anfragen == []
+
+    tab.antworten = [True]
+    tab.knopf("Zurückziehen").click()
+    tab.warten_auf_meldung("Zurückgezogen.")
+    assert tab.anfragen == [("POST", f"/v1/angebote/{kennung}/zurueckziehen",
+                             {"grund": "Kunde hat per Mail abgesagt"}, 200)]
+    assert tab.stand() == "Zurückgezogen"
+    angaben = tab.page.inner_text("#angaben")
+    assert "Grund des Rückzugs" in angaben and "Kunde hat per Mail abgesagt" in angaben
+    assert "Zurückgezogen am" in angaben and "05.12.2026" in angaben
+    for name in ("Zurückziehen", "Angenommen", "Abgelehnt", "Berichtigen"):
+        assert tab.knopf(name).count() == 0, name
+
+
+def test_browser_abgelaufenes_annehmen_nur_nach_ja(tab):
+    nr = "AN-2026-0002"
+    kennung = tab.ids()[nr]
+    frage = _ablauf_frage(tab.mensch.get(f"/v1/angebote/{kennung}").json()["gueltig_bis"])
+    tab.angebot(nr)
+    assert tab.stand() == "Abgelaufen"
+    assert tab.knopf("Zurückziehen").is_visible()        # auch abgelaufen laesst es sich zurueckziehen
+
+    tab.knopf("Angenommen").click()                      # Abbrechen schickt nichts
+    assert tab.dialoge == [frage] and tab.anfragen == []
+    assert tab.stand() == "Abgelaufen"
+
+    tab.antworten = [True]
+    tab.knopf("Angenommen").click()
+    tab.warten_auf_meldung("Als angenommen festgehalten")
+    assert tab.dialoge == [frage, frage]                 # genau eine Rueckfrage je Klick
+    assert tab.anfragen == [("POST", f"/v1/angebote/{kennung}/entscheidung",
+                             {"stand": "angenommen", "grund": "", "ablauf_bestaetigt": True}, 200)]
+    assert tab.stand() == "Angenommen"
+    eintrag = tab.mensch.get("/v1/verlauf").json()[0]
+    assert eintrag["art"] == "angebot_entschieden" and eintrag["neu"].startswith("angenommen nach Ablauf")
+
+
+def test_browser_entschiedenes_berichtigen_mit_wahl_und_grund(tab):
+    nr = "AN-2026-0003"                                  # abgelehnt, noch gueltig
+    kennung = tab.ids()[nr]
+    tab.angebot(nr)
+    assert tab.stand() == "Abgelehnt"
+    assert tab.knopf("Berichtigen").is_visible() and tab.knopf("Zurückziehen").count() == 0
+    wahl = tab.page.get_by_label("Neuer Stand")
+    assert wahl.locator("option").all_inner_texts() == ["Angenommen", "Gesendet (Entscheidung aufheben)"]
+
+    tab.knopf("Berichtigen").click()                     # ohne Grund: Meldung, nichts geschickt
+    tab.warten_auf_meldung("Bitte den Grund der Berichtigung angeben.")
+    assert tab.dialoge == [] and tab.anfragen == []
+
+    wahl.select_option("angenommen")
+    tab.page.get_by_label("Grund der Berichtigung").fill("Kunde hat doch zugesagt")
+    tab.knopf("Berichtigen").click()                     # Abbrechen schickt nichts
+    assert len(tab.dialoge) == 1 and "„Abgelehnt“" in tab.dialoge[0] and "„Angenommen“" in tab.dialoge[0]
+    assert tab.anfragen == []
+
+    tab.antworten = [True]
+    tab.knopf("Berichtigen").click()
+    tab.warten_auf_meldung("Berichtigt")
+    assert tab.anfragen == [("POST", f"/v1/angebote/{kennung}/berichtigen",
+                             {"stand": "angenommen", "grund": "Kunde hat doch zugesagt",
+                              "ablauf_bestaetigt": False}, 200)]
+    assert tab.stand() == "Angenommen"
+    angaben = tab.page.inner_text("#angaben")
+    assert "Grund der Berichtigung" in angaben and "Kunde hat doch zugesagt" in angaben
+    assert tab.page.get_by_label("Neuer Stand").locator("option").all_inner_texts() == [
+        "Abgelehnt", "Gesendet (Entscheidung aufheben)"]
+
+
+def test_browser_berichtigen_nach_angenommen_fragt_nach_dem_ablauf(tab):
+    """Ob ein entschiedenes Angebot abgelaufen ist, weiss nur der Dienst (sein Tag): Er sperrt mit 409,
+    ohne etwas zu schreiben; die Seite fragt dann wie beim Annehmen und schickt erst nach Ja
+    `ablauf_bestaetigt: true`. Abbrechen schickt nichts weiter."""
+    nr = "AN-2026-0002"
+    kennung = tab.ids()[nr]
+    frage = _ablauf_frage(tab.mensch.get(f"/v1/angebote/{kennung}").json()["gueltig_bis"])
+    tab.mensch.post(f"/v1/angebote/{kennung}/entscheidung", json={"stand": "abgelehnt", "grund": "zu spät"})
+    vorher = tab.mensch.get("/v1/verlauf").json()
+    tab.angebot(nr)
+    tab.page.get_by_label("Neuer Stand").select_option("angenommen")
+    tab.page.get_by_label("Grund der Berichtigung").fill("Kunde hat doch zugesagt")
+    weg = f"/v1/angebote/{kennung}/berichtigen"
+    rumpf = {"stand": "angenommen", "grund": "Kunde hat doch zugesagt"}
+
+    tab.antworten = [True, False]                        # Berichtigen ja, nach Ablauf nein
+    tab.knopf("Berichtigen").click()
+    tab.warten_bis(lambda: len(tab.dialoge) == 2)
+    assert tab.dialoge[1] == frage
+    assert tab.anfragen == [("POST", weg, {**rumpf, "ablauf_bestaetigt": False}, 409)]
+    assert tab.mensch.get("/v1/verlauf").json() == vorher
+    assert tab.stand() == "Abgelehnt"
+    tab.warten_auf_meldung("Nichts geändert.")
+
+    tab.antworten = [True, True]
+    tab.knopf("Berichtigen").click()
+    tab.warten_auf_meldung("Berichtigt")
+    assert tab.dialoge[2:] == [tab.dialoge[0], frage]
+    assert tab.anfragen[1:] == [("POST", weg, {**rumpf, "ablauf_bestaetigt": False}, 409),
+                                ("POST", weg, {**rumpf, "ablauf_bestaetigt": True}, 200)]
+    assert tab.stand() == "Angenommen"
+
+
+def test_browser_agent_sieht_keine_dieser_schaltflaechen(agent_tab):
+    for nr in ("AN-2026-0001", "AN-2026-0002", "AN-2026-0003"):
+        agent_tab.angebot(nr)
+        assert agent_tab.page.inner_text("#titel") == "Angebot " + nr
+        for name in ("Zurückziehen", "Berichtigen", "Angenommen", "Abgelehnt"):
+            assert agent_tab.knopf(name).count() == 0, (nr, name)
+        assert agent_tab.page.get_by_label("Neuer Stand").count() == 0
+    assert agent_tab.dialoge == [] and agent_tab.anfragen == []
+
+
+def test_browser_menge_wie_im_druck(tab):
+    """Paket Einstieg: Einrichtung einmal, Betrieb drei Monate; dazu ein Angebot mit zwei Einrichtungen."""
+    kunde = tab.mensch.get("/v1/kunden").json()[0]
+    neu = tab.mensch.post("/v1/angebote", json={"kunde_id": kunde["id"], "zeilen": [
+        {"schluessel": "einrichtung", "menge_hundertstel": 200}]}).json()
+    tab.mensch.post(f"/v1/angebote/{neu['id']}/senden", json={"version": neu["version"],
+                                                              "kunde_version": kunde["version"]})
+    tab.angebot("AN-2026-0002")
+    assert tab.page.locator("#zeilen td:nth-child(2)").all_inner_texts() == ["einmalig", "3 Monat(e)"]
+    tab.oeffnen("/angebot?id=" + neu["id"])
+    assert tab.page.locator("#zeilen td:nth-child(2)").all_inner_texts() == ["2 ×"]
+
+
+def test_browser_ausgeblendetes_paket_steht_nicht_zur_wahl(tab):
+    alt = tab.mensch.get("/v1/preisliste").json()["pakete"][0]
+    tab.mensch.post("/v1/pakete", json={"name": "Einstieg neu", "zeilen": alt["zeilen"]})
+    tab.mensch.post(f"/v1/pakete/{alt['id']}/ausblenden", json={})
+    tab.oeffnen("/angebot")
+    assert tab.page.locator("#neu-paket option").all_inner_texts() == ["Einstieg neu"]
+
+
+def test_browser_startseite_mit_rueckzug_berichtigung_ersetzen_ausblenden_und_pflegen(tab):
+    ids = tab.ids()
+    m = tab.mensch
+    m.post(f"/v1/angebote/{ids['AN-2026-0002']}/zurueckziehen", json={"grund": "Kunde hat abgesagt"})
+    m.post(f"/v1/angebote/{ids['AN-2026-0003']}/berichtigen", json={"stand": "gesendet", "grund": "Versehen"})
+    m.post(f"/v1/angebote/{ids['AN-2026-0001']}/berichtigen", json={"stand": "abgelehnt", "grund": "storniert"})
+    positionen = [{"schluessel": p.schluessel, "name": p.name, "einheit": p.einheit, "preis_cent": p.preis_cent,
+                   "text": p.text} for p in POSITIONEN]
+    kommend = m.post("/v1/preisliste/fassungen", json={"gueltig_ab": "2027-01-01", "positionen": positionen})
+    ersetzt = m.post("/v1/preisliste/fassungen", json={"gueltig_ab": "2027-02-01", "positionen": positionen,
+                                                       "ersetzt": kommend.json()["id"]})
+    paket = m.get("/v1/preisliste").json()["pakete"][0]
+    ausgeblendet = m.post(f"/v1/pakete/{paket['id']}/ausblenden", json={})
+    assert (kommend.status_code, ersetzt.status_code, ausgeblendet.status_code) == (201, 201, 200)
+
+    tab.oeffnen("/")
+    assert re.search(r"AN-2026-0002\t[^\n]*\tZurückgezogen", tab.page.inner_text("#angebote"))
+    verlauf = tab.page.inner_text("#verlauf")
+    for satz in ("hat AN-2026-0002 zurückgezogen (Grund: Kunde hat abgesagt)",
+                 "hat die Entscheidung zu AN-2026-0003 berichtigt: Abgelehnt → Entscheidung aufgehoben "
+                 "(Grund: Versehen)",
+                 "hat die Entscheidung zu AN-2026-0001 berichtigt: Angenommen → Abgelehnt (Grund: storniert)",
+                 "hat die kommende Fassung ab 01.01.2027 durch eine ab 01.02.2027 ersetzt",
+                 "hat das Paket „Einstieg“ ausgeblendet"):
+        assert satz in verlauf, (satz, verlauf)
+    for roh in ("angebot_", "fassung_", "paket_"):
+        assert roh not in verlauf, roh
+    assert "Einstieg" in tab.page.inner_text("#pakete") and "ausgeblendet" in tab.page.inner_text("#pakete")
+    assert tab.page.get_by_role("link", name="Pflegen", exact=True).get_attribute("href") == "/pflege"
+
+
+def test_browser_startseite_nennt_annehmen_nach_ablauf(tab):
+    kennung = tab.ids()["AN-2026-0002"]
+    bis = tab.mensch.get(f"/v1/angebote/{kennung}").json()["gueltig_bis"]
+    tab.mensch.post(f"/v1/angebote/{kennung}/entscheidung",
+                    json={"stand": "angenommen", "grund": "", "ablauf_bestaetigt": True})
+    tab.mensch.post(f"/v1/angebote/{kennung}/berichtigen", json={"stand": "abgelehnt", "grund": "Versehen"})
+    tab.mensch.post(f"/v1/angebote/{kennung}/berichtigen",
+                    json={"stand": "angenommen", "grund": "doch zugesagt", "ablauf_bestaetigt": True})
+    tab.oeffnen("/")
+    verlauf = tab.page.inner_text("#verlauf")
+    assert f"hat AN-2026-0002 nach Ablauf als angenommen festgehalten (gültig bis {_tag(bis)})" in verlauf
+    # Die Staende stehen auch beim Berichtigen so, wie die Seite sie sonst nennt, nie roh.
+    assert ("hat die Entscheidung zu AN-2026-0002 berichtigt: Abgelehnt → Angenommen nach Ablauf "
+            f"(gültig bis {_tag(bis)}) (Grund: doch zugesagt)") in verlauf
+    assert "hat die Entscheidung zu AN-2026-0002 berichtigt: Angenommen → Abgelehnt (Grund: Versehen)" in verlauf
+
+
+def test_browser_agent_sieht_den_link_pflegen(agent_tab):
+    agent_tab.oeffnen("/")
+    assert agent_tab.page.get_by_role("link", name="Pflegen", exact=True).get_attribute("href") == "/pflege"
+
+
+# --- Pflegeseite (Aufgabe 5, Plan-Entscheidung 10) ------------------------------------------------
+
+def test_pflegeseite_nennt_den_satz_fuer_den_agenten_und_die_rueckfrage_beim_ersetzen():
+    seite = (WEB / "pflege.html").read_text(encoding="utf-8")
+    skript = (WEB / "pflege.js").read_text(encoding="utf-8")
+    assert "Pflegen dürfen nur Menschen." in seite
+    assert ('"Die kommende Fassung ab " + datum(' in skript
+            and '" wird verworfen und durch diese ersetzt. Fortfahren?"' in skript)
+    # Ausblenden und Ersetzen fragen nach; Anlegen und Aendern nicht.
+    assert skript.count("window.confirm(") == 2
+    # Kein Preis geht als Kommazahl durch den Browser: Euro werden als Text zu ganzen Cent.
+    assert "parseFloat" not in skript and "Number(" not in skript and "* 100)" not in skript
+
+
+def _feldfehler(bereich: Any) -> list[str]:
+    return bereich.locator(".feldfehler:not([hidden])").all_inner_texts()
+
+
+def _zeile(tab: _Tab, bereich: str, text: str) -> Any:
+    return tab.page.locator(f"#{bereich} tr, #{bereich} li").filter(has_text=text)
+
+
+def _positionen() -> list[dict[str, object]]:
+    return [{"schluessel": p.schluessel, "name": p.name, "einheit": p.einheit, "preis_cent": p.preis_cent,
+             "text": p.text} for p in POSITIONEN]
+
+
+def test_browser_pflege_kunden_anlegen_und_aendern(tab):
+    tab.oeffnen("/pflege")
+    assert tab.page.locator("#nur-lesen").is_hidden()
+    kunden = tab.page.inner_text("#kunden")
+    assert "Beispiel GmbH" in kunden and "Muster & Söhne" in kunden and "Musterweg 1" in kunden
+
+    tab.knopf("Neuer Kunde").click()
+    formular = tab.page.locator("#kunde-formular")
+    formular.get_by_role("button", name="Kunde anlegen", exact=True).click()    # ohne Namen: Fehler am Feld
+    assert _feldfehler(formular) == ["Bitte ausfüllen."] and tab.anfragen == []
+    assert "falsch" in (tab.page.get_by_label("Rechnungsname", exact=True).get_attribute("class") or "")
+
+    tab.page.get_by_label("Rechnungsname", exact=True).fill("Neu AG")
+    tab.page.get_by_label("Anschrift", exact=True).fill("Weg 3\n00000 Ort")
+    tab.page.get_by_label("Mail", exact=True).fill("post@example.org")
+    tab.page.get_by_label("Kontakt", exact=True).fill("kontakt-7")
+    formular.get_by_role("button", name="Kunde anlegen", exact=True).click()
+    tab.warten_auf_meldung("Kunde angelegt.")
+    assert tab.anfragen == [("POST", "/v1/kunden", {"rechnungsname": "Neu AG", "anschrift": "Weg 3\n00000 Ort",
+                                                    "mail": "post@example.org", "kontakt_ref": "kontakt-7"}, 201)]
+    assert "Neu AG" in tab.page.inner_text("#kunden") and "kontakt-7" in tab.page.inner_text("#kunden")
+    assert tab.page.locator("#kunde-formular").count() == 0
+
+    gmbh = next(k for k in tab.mensch.get("/v1/kunden").json() if k["rechnungsname"] == "Beispiel GmbH")
+    _zeile(tab, "kunden", "Beispiel GmbH").get_by_role("button", name="Ändern", exact=True).click()
+    assert tab.page.get_by_label("Rechnungsname", exact=True).input_value() == "Beispiel GmbH"
+    assert tab.page.get_by_label("Anschrift", exact=True).input_value() == gmbh["anschrift"]
+    assert tab.page.get_by_label("Kontakt", exact=True).count() == 0    # der Kontakt aendert sich hier nicht
+    tab.page.get_by_label("Mail", exact=True).fill("rechnung@example.org")
+    tab.page.locator("#kunde-formular").get_by_role("button", name="Speichern", exact=True).click()
+    tab.warten_auf_meldung("Kunde gespeichert.")
+    assert tab.anfragen[1:] == [("PUT", f"/v1/kunden/{gmbh['id']}",
+                                 {"version": gmbh["version"], "rechnungsname": "Beispiel GmbH",
+                                  "anschrift": gmbh["anschrift"], "mail": "rechnung@example.org"}, 200)]
+    assert "rechnung@example.org" in tab.page.inner_text("#kunden")
+
+
+def test_browser_pflege_kunde_inzwischen_geaendert_zeigt_den_satz(tab):
+    gmbh = next(k for k in tab.mensch.get("/v1/kunden").json() if k["rechnungsname"] == "Beispiel GmbH")
+    tab.oeffnen("/pflege")
+    _zeile(tab, "kunden", "Beispiel GmbH").get_by_role("button", name="Ändern", exact=True).click()
+    andere = tab.mensch.put(f"/v1/kunden/{gmbh['id']}", json={
+        "version": gmbh["version"], "rechnungsname": "Beispiel GmbH", "anschrift": gmbh["anschrift"],
+        "mail": "a@example.org"})
+    assert andere.status_code == 200
+    tab.page.get_by_label("Mail", exact=True).fill("b@example.org")
+    tab.page.locator("#kunde-formular").get_by_role("button", name="Speichern", exact=True).click()
+    tab.warten_auf_meldung("Der Kunde wurde inzwischen geändert. Bitte neu laden.")
+    assert tab.anfragen == [("PUT", f"/v1/kunden/{gmbh['id']}",
+                             {"version": gmbh["version"], "rechnungsname": "Beispiel GmbH",
+                              "anschrift": gmbh["anschrift"], "mail": "b@example.org"}, 409)]
+    assert tab.page.get_by_label("Mail", exact=True).input_value() == "b@example.org"    # nichts verloren
+
+
+def test_browser_pflege_pakete_anlegen_und_ausblenden(tab):
+    tab.oeffnen("/pflege")
+    einstieg = _zeile(tab, "pakete", "Einstieg")
+    assert "1 × Einrichtung, 3 × Betrieb" in einstieg.inner_text()
+    assert "zum Listenpreis 1.350,00 €" in einstieg.inner_text()
+
+    tab.knopf("Neues Paket").click()
+    formular = tab.page.locator("#paket-formular")
+    assert formular.get_by_label("Leistung in Zeile 1").locator("option").all_inner_texts() == [
+        "Erstgespräch", "Beratung", "Einrichtung", "Betrieb"]
+    formular.get_by_label("Name des Pakets").fill("Start")
+    formular.get_by_label("Leistung in Zeile 1").select_option("beratung")
+    formular.get_by_label("Menge in Zeile 1").fill("2,5")
+    formular.get_by_role("button", name="Zeile hinzufügen").click()
+    formular.get_by_label("Leistung in Zeile 2").select_option("einrichtung")
+    formular.get_by_label("Menge in Zeile 2").fill("0")
+    formular.get_by_role("button", name="Zeile hinzufügen").click()
+    formular.get_by_role("button", name="Zeile 3 entfernen").click()
+    assert formular.get_by_label("Leistung in Zeile 3").count() == 0
+
+    formular.get_by_role("button", name="Paket anlegen", exact=True).click()      # Menge 0: Fehler am Feld
+    assert _feldfehler(formular) == ["Bitte eine Menge über 0 angeben, etwa 1 oder 1,5."] and tab.anfragen == []
+    formular.get_by_label("Menge in Zeile 2").fill("1")
+    assert "Summe zum Listenpreis 1.200,00 €" in formular.inner_text()
+    formular.get_by_role("button", name="Paket anlegen", exact=True).click()
+    tab.warten_auf_meldung("Paket angelegt.")
+    assert tab.anfragen == [("POST", "/v1/pakete", {"name": "Start", "zeilen": [
+        {"schluessel": "beratung", "menge_hundertstel": 250}, {"schluessel": "einrichtung", "menge_hundertstel": 100}]},
+        201)]
+    assert "2,5 × Beratung, 1 × Einrichtung" in _zeile(tab, "pakete", "Start").inner_text()
+
+    kennung = next(p["id"] for p in tab.mensch.get("/v1/preisliste").json()["pakete"] if p["name"] == "Einstieg")
+    _zeile(tab, "pakete", "Einstieg").get_by_role("button", name="Ausblenden").click()    # Abbrechen schickt nichts
+    assert len(tab.dialoge) == 1 and "„Einstieg“" in tab.dialoge[0] and len(tab.anfragen) == 1
+    tab.antworten = [True]
+    _zeile(tab, "pakete", "Einstieg").get_by_role("button", name="Ausblenden").click()
+    tab.warten_auf_meldung("Paket ausgeblendet.")
+    assert tab.anfragen[1:] == [("POST", f"/v1/pakete/{kennung}/ausblenden", {}, 200)]
+    einstieg = _zeile(tab, "pakete", "Einstieg")
+    assert "ausgeblendet" in einstieg.locator(".marke").all_inner_texts()
+    assert einstieg.get_by_role("button", name="Ausblenden").count() == 0
+    assert _zeile(tab, "pakete", "Start").get_by_role("button", name="Ausblenden").count() == 1
+
+
+def test_browser_pflege_neue_fassung_vorgefuellt_mit_euro_in_cent(tab):              # Review Focus 5
+    tab.oeffnen("/pflege")
+    geltend = tab.page.inner_text("#fassung-geltend")
+    assert "01.01.2026" in geltend and "Beratung" in geltend and "120,00 €" in geltend
+    tab.knopf("Neue Fassung").click()
+    formular = tab.page.locator("#fassung-formular")
+    werte = [[formular.get_by_label(f"{feld} in Zeile {n}").input_value() for feld in
+              ("Schlüssel", "Name", "Einheit", "Preis")] for n in range(1, 5)]
+    assert werte == [["erstgespraech", "Erstgespräch", "einmalig", "0,00"],
+                     ["beratung", "Beratung", "stunde", "120,00"],
+                     ["einrichtung", "Einrichtung", "einmalig", "900,00"], ["betrieb", "Betrieb", "monat", "150,00"]]
+    assert formular.get_by_label("Text in Zeile 2").input_value() == POSITIONEN[1].text
+    assert formular.get_by_label("Gültig ab").input_value() == ""
+
+    formular.get_by_role("button", name="Zeile 1 entfernen").click()           # Erstgespraech faellt weg
+    formular.get_by_role("button", name="Zeile hinzufügen").click()
+    formular.get_by_label("Schlüssel in Zeile 4").fill("workshop")
+    formular.get_by_label("Name in Zeile 4").fill("Workshop")
+    formular.get_by_label("Einheit in Zeile 4").select_option("einmalig")
+    formular.get_by_label("Preis in Zeile 4").fill("1.234,50")
+    formular.get_by_label("Text in Zeile 4").fill("Ein Tag gemeinsam.")
+    formular.get_by_label("Preis in Zeile 1").fill("1234,5")
+    formular.get_by_label("Preis in Zeile 3").fill("1234")
+
+    formular.get_by_role("button", name="Fassung anlegen", exact=True).click()      # ohne Tag: Fehler am Feld
+    assert _feldfehler(formular) == ["Bitte den Tag angeben, ab dem die Fassung gilt."] and tab.anfragen == []
+    formular.get_by_label("Gültig ab").fill("2027-01-01")
+    formular.get_by_role("button", name="Fassung anlegen", exact=True).click()
+    tab.warten_auf_meldung("Fassung angelegt.")
+    [(methode, weg, rumpf, status)] = tab.anfragen
+    assert (methode, weg, status) == ("POST", "/v1/preisliste/fassungen", 201)
+    assert rumpf == {"gueltig_ab": "2027-01-01", "positionen": [
+        {"schluessel": "beratung", "name": "Beratung", "einheit": "stunde", "preis_cent": 123450,
+         "text": POSITIONEN[1].text},
+        {"schluessel": "einrichtung", "name": "Einrichtung", "einheit": "einmalig", "preis_cent": 90000,
+         "text": POSITIONEN[2].text},
+        {"schluessel": "betrieb", "name": "Betrieb", "einheit": "monat", "preis_cent": 123400,
+         "text": POSITIONEN[3].text},
+        {"schluessel": "workshop", "name": "Workshop", "einheit": "einmalig", "preis_cent": 123450,
+         "text": "Ein Tag gemeinsam."}]}
+    kommende = tab.page.inner_text("#fassung-kommende")
+    assert "01.01.2027" in kommende and "Workshop" in kommende and "1.234,50 €" in kommende
+    assert tab.page.locator("#fassung-kommende").get_by_role("button", name="Ersetzen").count() == 1
+
+
+@pytest.mark.parametrize("wert", ["12,345", "-1", "zwölf", "12a", "1,2,3", ""])
+def test_browser_pflege_falscher_betrag_wird_vor_dem_senden_abgewiesen(tab, wert):    # Review Focus 5
+    tab.oeffnen("/pflege")
+    tab.knopf("Neue Fassung").click()
+    formular = tab.page.locator("#fassung-formular")
+    formular.get_by_label("Gültig ab").fill("2027-01-01")
+    formular.get_by_label("Preis in Zeile 2").fill(wert)
+    formular.get_by_role("button", name="Fassung anlegen", exact=True).click()
+    assert _feldfehler(formular) == [
+        "Bitte einen Betrag in Euro angeben, etwa 1.234,50 (höchstens zwei Stellen nach dem Komma, nicht negativ)."]
+    assert "falsch" in (formular.get_by_label("Preis in Zeile 2").get_attribute("class") or "")
+    assert tab.anfragen == []
+    formular.get_by_label("Preis in Zeile 2").fill("120")                       # berichtigt: geht hinaus
+    formular.get_by_role("button", name="Fassung anlegen", exact=True).click()
+    tab.warten_auf_meldung("Fassung angelegt.")
+    assert [a[2]["positionen"][1]["preis_cent"] for a in tab.anfragen] == [12000]
+
+
+def test_browser_pflege_falscher_und_doppelter_schluessel_und_leerer_name_am_feld(tab):
+    tab.oeffnen("/pflege")
+    tab.knopf("Neue Fassung").click()
+    formular = tab.page.locator("#fassung-formular")
+    formular.get_by_label("Gültig ab").fill("2027-01-01")
+    formular.get_by_label("Schlüssel in Zeile 1").fill("Erst Gespräch")
+    formular.get_by_label("Schlüssel in Zeile 3").fill("beratung")
+    formular.get_by_label("Name in Zeile 4").fill("  ")
+    formular.get_by_role("button", name="Fassung anlegen", exact=True).click()
+    assert _feldfehler(formular) == [
+        "Nur Kleinbuchstaben, Ziffern und _, vorne ein Buchstabe, 2 bis 31 Zeichen.",
+        "Dieser Schlüssel kommt schon vor.", "Bitte ausfüllen."]
+    assert tab.anfragen == []
+
+
+def test_browser_pflege_neue_fassung_fruehestens_ab_heute(tab):
+    """Das Feld fuer den Tag beginnt beim heutigen deutschen Geschaeftstag (Uhr des Browsers), beim
+    Anlegen wie beim Ersetzen; ein frueherer Tag wird vor dem Senden am Feld abgewiesen. Der Kern
+    bleibt, wie er ist: Die Datei des Betreibers darf weiter zurueckdatieren."""
+    heute = geschaeftstag(datetime.now(timezone.utc))
+    tab.mensch.post("/v1/preisliste/fassungen", json={"gueltig_ab": "2027-01-01", "positionen": _positionen()[1:]})
+    tab.oeffnen("/pflege")
+    tab.knopf("Neue Fassung").click()
+    formular = tab.page.locator("#fassung-formular")
+    assert formular.get_by_label("Gültig ab").get_attribute("min") == heute.isoformat()
+    formular.get_by_label("Gültig ab").fill((heute - timedelta(days=1)).isoformat())
+    formular.get_by_role("button", name="Fassung anlegen", exact=True).click()
+    assert _feldfehler(formular) == ["Eine neue Fassung gilt frühestens ab heute."] and tab.anfragen == []
+    formular.get_by_role("button", name="Abbrechen").click()
+    tab.page.locator("#fassung-kommende").get_by_role("button", name="Ersetzen").click()
+    assert tab.page.locator("#fassung-formular").get_by_label("Gültig ab").get_attribute("min") == heute.isoformat()
+
+
+def test_browser_pflege_kommende_fassung_ersetzen_fragt_nach(tab):
+    kommend = tab.mensch.post("/v1/preisliste/fassungen", json={"gueltig_ab": "2027-01-01",
+                                                                "positionen": _positionen()[1:]}).json()
+    tab.oeffnen("/pflege")
+    assert "Ab 01.01.2027" in tab.page.inner_text("#fassung-kommende")
+    tab.page.locator("#fassung-kommende").get_by_role("button", name="Ersetzen").click()
+    formular = tab.page.locator("#fassung-formular")
+    assert formular.get_by_label("Gültig ab").input_value() == "2027-01-01"
+    assert formular.get_by_label("Schlüssel in Zeile 1").input_value() == "beratung"
+    assert formular.get_by_label("Schlüssel in Zeile 4").count() == 0           # wie die kommende, nicht die geltende
+    formular.get_by_label("Gültig ab").fill("2027-02-01")
+    formular.get_by_label("Preis in Zeile 1").fill("130")
+
+    frage = "Die kommende Fassung ab 01.01.2027 wird verworfen und durch diese ersetzt. Fortfahren?"
+    formular.get_by_role("button", name="Fassung ersetzen", exact=True).click()   # Abbrechen schickt nichts
+    assert tab.dialoge == [frage] and tab.anfragen == []
+    tab.antworten = [True]
+    formular.get_by_role("button", name="Fassung ersetzen", exact=True).click()
+    tab.warten_auf_meldung("Fassung ersetzt.")
+    [(methode, weg, rumpf, status)] = tab.anfragen
+    assert (methode, weg, status) == ("POST", "/v1/preisliste/fassungen", 201)
+    assert rumpf["ersetzt"] == kommend["id"] and rumpf["gueltig_ab"] == "2027-02-01"
+    assert rumpf["positionen"][0]["preis_cent"] == 13000 and len(rumpf["positionen"]) == 3
+    assert tab.dialoge == [frage, frage]
+    kommende = tab.page.inner_text("#fassung-kommende")
+    assert "01.02.2027" in kommende and "01.01.2027" not in kommende
+    verworfene = tab.page.inner_text("#fassung-verworfene")
+    assert "01.01.2027" in verworfene and "verworfen am 05.12.2026 10:00" in verworfene
+
+
+def test_browser_pflege_ohne_kommende_und_verworfene(tab):
+    tab.oeffnen("/pflege")
+    assert tab.knopf("Ersetzen").count() == 0
+    assert "Keine kommende Fassung." in tab.page.inner_text("#fassung-kommende")
+    assert "Keine verworfene Fassung." in tab.page.inner_text("#fassung-verworfene")
+
+
+def test_browser_pflege_agent_liest_nur(agent_tab):
+    agent_tab.mensch.post("/v1/preisliste/fassungen", json={"gueltig_ab": "2027-01-01", "positionen": _positionen()})
+    agent_tab.oeffnen("/pflege")
+    assert agent_tab.page.inner_text("#nur-lesen") == "Pflegen dürfen nur Menschen."
+    assert agent_tab.page.locator("#nur-lesen").is_visible()
+    assert "Beispiel GmbH" in agent_tab.page.inner_text("#kunden")
+    assert "Einstieg" in agent_tab.page.inner_text("#pakete")
+    assert "Beratung" in agent_tab.page.inner_text("#fassung-geltend")
+    assert "01.01.2027" in agent_tab.page.inner_text("#fassung-kommende")
+    assert agent_tab.page.locator("#inhalt button, #inhalt input, #inhalt select, #inhalt textarea").count() == 0
+    assert agent_tab.dialoge == [] and agent_tab.anfragen == []

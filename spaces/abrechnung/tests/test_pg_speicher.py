@@ -15,14 +15,16 @@ import uuid
 from collections.abc import Callable, Iterator
 from datetime import date, datetime, timedelta, timezone
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import psycopg
 import pytest
 
 from spaces.abrechnung import pg_speicher
-from spaces.abrechnung.modell import Angebot, Fassung, Kunde, PaketZeile, Position, Urheber
+from spaces.abrechnung.modell import Angebot, Fassung, Kunde, Paket, PaketZeile, Position, Urheber
 from spaces.abrechnung.pg_speicher import PgSpeicher
 from spaces.abrechnung.speicher import (
+    FASSUNG_VERWORFEN,
     GESTOERT,
     Eintrag,
     Gesperrt,
@@ -44,6 +46,10 @@ ALLE = 500
 FRIST = 30              # Sekunden, die ein Faden hoechstens braucht
 WIEDERHOLUNGEN = 20
 BERATUNG = Position("beratung", "Beratung", "stunde", 12000, "")
+# Der Tag, den die Datenbank beim Verwerfen einer Fassung mit ihrer eigenen Uhr als heute sieht, oder
+# der 05.12.2026, solange er noch kommt. Was hier „kommend“ ist, ist es dann auch fuer sie.
+HEUTE = max(T.date(), datetime.now(ZoneInfo("Europe/Berlin")).date())
+JETZT = datetime.combine(HEUTE, T.timetz())
 
 
 @pytest.fixture()
@@ -300,18 +306,61 @@ def test_verletzte_eindeutigkeit_wird_zum_fehler_des_kerns(s: PgSpeicher, monkey
         m.setattr(pg_speicher, "neue_fassung", lambda _vorhandene, *rest: echt([], *rest))
         with pytest.raises(Ungueltig, match="^Eine neue Fassung muss nach allen vorhandenen gelten.$") as fehler:
             s.fassung_anlegen("o1", date(2026, 1, 1), [BERATUNG], M, T)
+        with pytest.raises(Ungueltig, match="^Eine neue Fassung muss nach allen vorhandenen gelten.$"):
+            s.fassung_anlegen("o1", date(2025, 6, 1), [BERATUNG], M, T)       # vor der vorhandenen
     assert fehler.value.__cause__ is None and fehler.value.__suppress_context__
 
     def ohne_pruefung(_vorhandene: object, gueltig_ab: date, positionen: list[Position],
-                      jetzt: datetime) -> tuple[Fassung, Eintrag]:
+                      jetzt: datetime, _ersetzt: object = None) -> tuple[Fassung, Eintrag, None]:
         f = Fassung(uuid.uuid4().hex, gueltig_ab, tuple(positionen), jetzt)
-        return f, Eintrag("fassung_angelegt", f.id, "", gueltig_ab.isoformat())
+        return f, Eintrag("fassung_angelegt", f.id, "", gueltig_ab.isoformat()), None
 
     with monkeypatch.context() as m:
         m.setattr(pg_speicher, "neue_fassung", ohne_pruefung)
         with pytest.raises(Ungueltig, match="^Jeder Schlüssel darf nur einmal vorkommen.$"):
             s.fassung_anlegen("o1", date(2027, 1, 1), [BERATUNG, BERATUNG], M, T)
     assert (s.fassungen("o1"), s.verlauf("o1", ALLE)) == vorher
+
+
+def test_datenbank_haelt_das_ersetzen_auch_ohne_den_kern(s: PgSpeicher, monkeypatch: pytest.MonkeyPatch):
+    """Ohne die Pruefungen des Kerns: Eine schon verworfene Fassung noch einmal verwerfen faengt der
+    Schluessel von `fassung_verworfen` (Gesperrt mit dem Text des Kerns), eine schon gueltige verwerfen
+    der Trigger (Gestoert). Nichts wird geschrieben, auch nicht die neue Fassung."""
+    erste = s.fassung_anlegen("o1", date(2026, 1, 1), [BERATUNG], M, JETZT)
+    a = s.fassung_anlegen("o1", HEUTE + timedelta(days=27), [BERATUNG], M, JETZT)
+    s.fassung_anlegen("o1", a.gueltig_ab, [BERATUNG], M, JETZT, ersetzt=a.id)
+    vorher = (s.fassungen("o1"), s.verlauf("o1", ALLE))
+
+    def verwirft(ziel: Fassung) -> Callable[..., tuple[Fassung, Eintrag, Fassung]]:
+        def schritt(_vorhandene: object, gueltig_ab: date, positionen: list[Position], jetzt: datetime,
+                    _ersetzt: object = None) -> tuple[Fassung, Eintrag, Fassung]:
+            f = Fassung(uuid.uuid4().hex, gueltig_ab, tuple(positionen), jetzt)
+            return (f, Eintrag("fassung_ersetzt", f.id, ziel.gueltig_ab.isoformat(), gueltig_ab.isoformat()),
+                    dataclasses.replace(ziel, verworfen_am=jetzt))
+        return schritt
+
+    tag = a.gueltig_ab + timedelta(days=1)
+    with monkeypatch.context() as m:
+        m.setattr(pg_speicher, "neue_fassung", verwirft(a))
+        with pytest.raises(Gesperrt, match=f"^{FASSUNG_VERWORFEN}$") as fehler:
+            s.fassung_anlegen("o1", tag, [BERATUNG], M, JETZT, ersetzt=a.id)
+        assert fehler.value.__cause__ is None and fehler.value.__suppress_context__
+        m.setattr(pg_speicher, "neue_fassung", verwirft(erste))
+        gestoert(lambda: s.fassung_anlegen("o1", tag, [BERATUNG], M, JETZT, ersetzt=erste.id))
+    assert (s.fassungen("o1"), s.verlauf("o1", ALLE)) == vorher
+
+
+def test_zwei_ausblenden_gleichzeitig(s: PgSpeicher):
+    """Zwei blenden dasselbe Paket zugleich aus: beide bekommen dasselbe ausgeblendete Paket zurueck,
+    und im Verlauf steht es genau einmal."""
+    einrichten(s, "o1")
+    for i in range(WIEDERHOLUNGEN):
+        p = s.paket_anlegen("o1", f"Paket {i}", [PaketZeile("beratung", 100)], M, T)
+        eins, zwei = zugleich(lambda p=p: s.paket_ausblenden("o1", p.id, M, T),             # type: ignore[misc]
+                              lambda p=p: s.paket_ausblenden("o1", p.id, M, T + timedelta(minutes=1)))  # type: ignore[misc]
+        assert isinstance(eins, Paket) and eins == zwei and eins.ausgeblendet_am is not None, (eins, zwei)
+    assert len([e for e in s.verlauf("o1", ALLE) if e.art == "paket_ausgeblendet"]) == WIEDERHOLUNGEN
+    assert all(p.ausgeblendet_am is not None for p in s.pakete("o1"))
 
 
 # --- Kennungen -------------------------------------------------------------------------------
@@ -345,7 +394,10 @@ def test_fremde_kennung_in_falscher_form(s: PgSpeicher, form: Callable[[str], ob
     """Eine Kennung, die nicht genau 32 kleine Hex-Zeichen hat, ist unbekannt, wie im Gedaechtnis."""
     k = einrichten(s, "o1")
     a = entwurf(s, "o1", k)
-    falsch_a, falsch_k = form(a.id), form(k)
+    p = s.paket_anlegen("o1", "Start", [PaketZeile("beratung", 300)], M, T)
+    f = s.fassung_anlegen("o1", HEUTE + timedelta(days=27), [BERATUNG], M, JETZT)
+    falsch_a, falsch_k, falsch_p, falsch_f = form(a.id), form(k), form(p.id), form(f.id)
+    vorher = (s.fassungen("o1"), s.pakete("o1"), s.verlauf("o1", ALLE))
     assert s.angebot("o1", falsch_a) is None and s.kunde("o1", falsch_k) is None    # type: ignore[arg-type]
     for aufruf in (
         lambda: s.angebot_speichern("o1", falsch_a, 1, k, [E("beratung", 200)], 30, M, T),
@@ -354,11 +406,16 @@ def test_fremde_kennung_in_falscher_form(s: PgSpeicher, form: Callable[[str], ob
         lambda: s.angebot_senden("o1", falsch_a, 1, 1, M, T),
         lambda: s.angebot_entscheiden("o1", falsch_a, "angenommen", "", M, T),
         lambda: s.angebot_verwerfen("o1", falsch_a, M, T),
-        lambda: s.kunde_aendern("o1", falsch_k, "Neu GmbH", "", "", M, T),
+        lambda: s.angebot_zurueckziehen("o1", falsch_a, "Kunde sagt ab", M, T),
+        lambda: s.angebot_berichtigen("o1", falsch_a, "abgelehnt", "Mail vom Kunden", M, T),
+        lambda: s.kunde_aendern("o1", falsch_k, 1, "Neu GmbH", "", "", M, T),
+        lambda: s.paket_ausblenden("o1", falsch_p, M, T),
+        lambda: s.fassung_anlegen("o1", f.gueltig_ab, [BERATUNG], M, JETZT, ersetzt=falsch_f),
     ):
         with pytest.raises(NichtGefunden):
             aufruf()
     assert [x.id for x in s.angebote("o1")] == [a.id] and s.angebot("o1", a.id) == a
+    assert (s.fassungen("o1"), s.pakete("o1"), s.verlauf("o1", ALLE)) == vorher
 
 
 # --- Gestoert: kein Fehler der Datenbank geht roh hinaus ----------------------------------------
