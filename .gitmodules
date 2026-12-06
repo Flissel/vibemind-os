@@ -50,3 +50,6 @@
 	path = spaces/coding/clawcode
 	url = https://github.com/Flissel/ClawCode.git
 	branch = main
+[submodule "spaces/pm-claw"]
+	path = spaces/pm-claw
+	url = https://github.com/Vibemind-LAB/pm-claw.git
