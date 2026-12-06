@@ -7,59 +7,118 @@
 <title>Zugang verwalten</title>
 <link rel="stylesheet" href="/web/stil.css">
 </head>
-<body>
-<h1>Zugang verwalten</h1>
-<p id="wer" class="klein">Nicht angemeldet.</p>
-<p id="meldung" class="meldung" hidden></p>
+<body class="verwaltung">
+<p id="meldung" class="meldung" role="status" title="Klicken zum Schließen" hidden></p>
 
-<form id="anmelden" class="reihe">
+<form id="anmelden" class="anmeldung" hidden>
+  <h1>Zugang verwalten</h1>
+  <p class="klein">Mit dem Konto der Organisation anmelden.</p>
   <label>Mail-Adresse <input id="mail" type="email" autocomplete="username" required></label>
   <label>Passwort <input id="passwort" type="password" autocomplete="current-password" required></label>
-  <button type="submit">Anmelden</button>
+  <button class="haupt" type="submit">Anmelden</button>
 </form>
 
-<div id="innen" hidden>
-  <div class="reihe">
-    <label>Organisation <select id="org"></select></label>
-    <button id="abmelden" class="still" type="button">Abmelden</button>
-  </div>
-  <div id="einmal" class="einmal" hidden></div>
+<section id="stoerung" class="anmeldung stoerung" role="alert" hidden>
+  <h1>Zugang verwalten</h1>
+  <p id="stoerung-text"></p>
+</section>
 
-  <section id="teil-mitglieder">
-    <h2>Mitglieder</h2>
-    <p class="klein">Ohne eigene Auswahl gilt, was die Organisation hat. „Wirksam“ zeigt, was am Ende gilt.</p>
-    <table><thead><tr><th>Mail</th><th>Admin</th><th>Gesperrt</th><th>Bereiche</th><th>Wirksam</th><th></th></tr></thead>
-      <tbody id="mitglieder"></tbody></table>
-    <form id="mitglied-neu" class="reihe">
-      <label>Mail-Adresse <input id="neu-mail" type="email" required></label>
-      <label class="haken"><input id="neu-admin" type="checkbox"> Admin</label>
-      <button type="submit">Mitglied einladen</button>
-    </form>
-  </section>
+<div id="innen" class="gestell" hidden>
+  <aside class="leiste">
+    <div class="etikett">Organisationen</div>
+    <nav id="org-liste" class="org-liste" aria-label="Organisationen"></nav>
+    <button id="org-neu-zeigen" class="org-neu-knopf" type="button" hidden>+ Neue Organisation</button>
+    <div class="leiste-fuss">
+      <p id="wer" class="klein">Nicht angemeldet.</p>
+      <button id="abmelden" class="still klein-knopf" type="button">Abmelden</button>
+    </div>
+  </aside>
 
-  <section id="teil-schluessel">
-    <h2>Schlüssel für Programme</h2>
-    <table><thead><tr><th>Name</th><th>Gehört zu</th><th>Gesperrt</th><th>Bereiche</th><th>Wirksam</th><th></th></tr></thead>
-      <tbody id="schluessel"></tbody></table>
-    <form id="schluessel-neu" class="reihe">
-      <label>Name <input id="schluessel-name" type="text" maxlength="200" required></label>
-      <label>Gehört zu <select id="schluessel-konto"></select></label>
-      <button type="submit">Schlüssel anlegen</button>
-    </form>
-  </section>
+  <main class="flaeche">
+    <div id="einmal" class="einmal" hidden></div>
+    <p id="leer" class="leer" hidden></p>
 
-  <section id="teil-betrieb" hidden>
-    <h2>Organisationen (Betreiber)</h2>
-    <p class="klein">Bereiche als Kennungen, durch Komma getrennt, zum Beispiel: ideas, projects, sales</p>
-    <table><thead><tr><th>Kurzname</th><th>Name</th><th>Bereiche</th><th>Gesperrt</th><th>Meldung</th><th></th></tr></thead>
-      <tbody id="organisationen"></tbody></table>
-    <form id="org-neu" class="reihe">
-      <label>Kurzname <input id="org-kurzname" type="text" pattern="[a-z][a-z0-9-]{1,62}" required></label>
-      <label>Name <input id="org-name" type="text" maxlength="200" required></label>
-      <label>Bereiche <input id="org-bereiche" type="text"></label>
-      <button type="submit">Organisation anlegen</button>
-    </form>
-  </section>
+    <section id="org-neu-teil" class="karte" hidden>
+      <h1>Neue Organisation</h1>
+      <form id="org-neu" class="stapel">
+        <div class="reihe">
+          <label>Kurzname <input id="org-kurzname" type="text" pattern="[a-z][a-z0-9\-]{1,62}" placeholder="z. B. acme" required></label>
+          <label>Name <input id="org-name" type="text" maxlength="200" required></label>
+        </div>
+        <div class="etikett">Bereiche der Organisation</div>
+        <div id="org-neu-bereiche"></div>
+        <div class="reihe">
+          <button class="haupt" type="submit">Organisation anlegen</button>
+          <button id="org-neu-abbrechen" class="still" type="button">Abbrechen</button>
+        </div>
+      </form>
+    </section>
+
+    <section id="org-teil" hidden>
+      <header id="org-kopf" class="kopf">
+        <div class="kopf-zeile">
+          <div>
+            <h1 id="org-titel"></h1>
+            <p id="org-unterzeile" class="klein"></p>
+          </div>
+          <button id="einstellungen-zeigen" class="still" type="button" hidden>Einstellungen</button>
+        </div>
+        <form id="einstellungen" class="einstellungen" hidden>
+          <label class="haken"><input id="einst-gesperrt" type="checkbox"> Gesperrt</label>
+          <label class="breit">Meldung an die Mitglieder <input id="einst-meldung" type="text" maxlength="500"></label>
+          <div class="reihe">
+            <button type="submit">Einstellungen speichern</button>
+            <button id="einstellungen-abbrechen" class="still" type="button">Abbrechen</button>
+          </div>
+        </form>
+        <div class="etikett">Bereiche der Organisation</div>
+        <div id="org-bereiche"></div>
+        <div id="bereiche-knoepfe" class="reihe" hidden>
+          <button id="bereiche-speichern" class="haupt" type="button">Bereiche speichern</button>
+          <button id="bereiche-verwerfen" class="still" type="button">Verwerfen</button>
+        </div>
+      </header>
+
+      <nav class="reiter" role="tablist">
+        <button id="reiter-mitglieder" class="reiter-knopf aktiv" type="button" role="tab" aria-selected="true">Mitglieder <span id="zahl-mitglieder" class="zahl"></span></button>
+        <button id="reiter-schluessel" class="reiter-knopf" type="button" role="tab" aria-selected="false">Schlüssel <span id="zahl-schluessel" class="zahl"></span></button>
+      </nav>
+
+      <section id="teil-mitglieder" class="teil">
+        <div class="teil-leiste">
+          <p class="klein">Zum Bearbeiten eine Zeile anklicken.</p>
+          <button id="mitglied-neu-zeigen" class="neu-knopf" type="button">+ Mitglied einladen</button>
+        </div>
+        <form id="mitglied-neu" class="reihe neu-zeile" hidden>
+          <label>Mail-Adresse <input id="neu-mail" type="email" required></label>
+          <label class="haken"><input id="neu-admin" type="checkbox"> Admin</label>
+          <button class="haupt" type="submit">Einladen</button>
+          <button id="mitglied-neu-abbrechen" class="still" type="button">Abbrechen</button>
+        </form>
+        <div class="tabelle-rahmen">
+          <table class="zeilen"><tbody id="mitglieder"></tbody></table>
+        </div>
+        <p id="mitglieder-leer" class="leer klein" hidden>Noch keine Mitglieder.</p>
+      </section>
+
+      <section id="teil-schluessel" class="teil" hidden>
+        <div class="teil-leiste">
+          <p class="klein">Schlüssel lassen Programme im Namen der Organisation oder eines Mitglieds zu.</p>
+          <button id="schluessel-neu-zeigen" class="neu-knopf" type="button">+ Schlüssel anlegen</button>
+        </div>
+        <form id="schluessel-neu" class="reihe neu-zeile" hidden>
+          <label>Name <input id="schluessel-name" type="text" maxlength="200" required></label>
+          <label>Gehört zu <select id="schluessel-konto"></select></label>
+          <button class="haupt" type="submit">Anlegen</button>
+          <button id="schluessel-neu-abbrechen" class="still" type="button">Abbrechen</button>
+        </form>
+        <div class="tabelle-rahmen">
+          <table class="zeilen"><tbody id="schluessel"></tbody></table>
+        </div>
+        <p id="schluessel-leer" class="leer klein" hidden>Noch keine Schlüssel.</p>
+      </section>
+    </section>
+  </main>
 </div>
 <script src="/web/verwaltung.js"></script>
 </body>
