@@ -6,7 +6,7 @@ stehen Preisliste und Verlauf so, wie es die Spec verlangt. Dazu: Die Vorschau f
 leeren Speicher genau einmal, sagt deutlich, wenn das Fuellen abgebrochen ist, und behaelt in
 Postgres alles ueber einen Neustart von App und Pool.
 
-Dazu Felix' Entscheidungen vom 05.12. in einem Durchgang (`_entscheidungen`): Mensch ersetzt die
+Dazu die Entscheidungen vom 05.12. in einem Durchgang (`_entscheidungen`): Mensch ersetzt die
 kommende Fassung, legt ein Paket neu an und blendet das alte aus; Agent entwirft aus dem neuen,
 Mensch sendet und zieht zurueck; ein zweites Angebot wird nach Ablauf mit Bestaetigung angenommen
 und auf abgelehnt berichtigt. Jeder neue Weg ist fuer den Agenten 403. Der Durchgang laeuft am
@@ -184,7 +184,7 @@ def test_neustart_behaelt_alles(datenbank):
         assert gesendet.json()["nummer"] == "AN-2026-0007"
 
 
-# --- Felix' Entscheidungen vom 05.12. -------------------------------------------------------------
+# --- Die Entscheidungen vom 05.12. ----------------------------------------------------------------
 
 SPAETER = timedelta(days=20)        # nach dem Ablauf des zweiten Angebots (14 Tage gueltig)
 

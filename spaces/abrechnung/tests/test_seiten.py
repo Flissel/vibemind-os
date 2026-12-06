@@ -23,6 +23,7 @@ from spaces.abrechnung import dienst
 from spaces.abrechnung.beispiel import POSITIONEN, beispiel
 from spaces.abrechnung.dienst import Angemeldet, NichtAngemeldet, app_bauen
 from spaces.abrechnung.modell import Urheber
+from spaces.abrechnung.regeln import geschaeftstag
 from spaces.abrechnung.speicher import Gesperrt, berichtigtes_angebot
 from spaces.abrechnung.tests import vorschau
 from spaces.abrechnung.tests.hilfen import A, z
@@ -860,9 +861,9 @@ def test_browser_startseite_mit_rueckzug_berichtigung_ersetzen_ausblenden_und_pf
     assert re.search(r"AN-2026-0002\t[^\n]*\tZurückgezogen", tab.page.inner_text("#angebote"))
     verlauf = tab.page.inner_text("#verlauf")
     for satz in ("hat AN-2026-0002 zurückgezogen (Grund: Kunde hat abgesagt)",
-                 "hat die Entscheidung zu AN-2026-0003 berichtigt: abgelehnt → Entscheidung aufgehoben "
+                 "hat die Entscheidung zu AN-2026-0003 berichtigt: Abgelehnt → Entscheidung aufgehoben "
                  "(Grund: Versehen)",
-                 "hat die Entscheidung zu AN-2026-0001 berichtigt: angenommen → abgelehnt (Grund: storniert)",
+                 "hat die Entscheidung zu AN-2026-0001 berichtigt: Angenommen → Abgelehnt (Grund: storniert)",
                  "hat die kommende Fassung ab 01.01.2027 durch eine ab 01.02.2027 ersetzt",
                  "hat das Paket „Einstieg“ ausgeblendet"):
         assert satz in verlauf, (satz, verlauf)
@@ -877,9 +878,16 @@ def test_browser_startseite_nennt_annehmen_nach_ablauf(tab):
     bis = tab.mensch.get(f"/v1/angebote/{kennung}").json()["gueltig_bis"]
     tab.mensch.post(f"/v1/angebote/{kennung}/entscheidung",
                     json={"stand": "angenommen", "grund": "", "ablauf_bestaetigt": True})
+    tab.mensch.post(f"/v1/angebote/{kennung}/berichtigen", json={"stand": "abgelehnt", "grund": "Versehen"})
+    tab.mensch.post(f"/v1/angebote/{kennung}/berichtigen",
+                    json={"stand": "angenommen", "grund": "doch zugesagt", "ablauf_bestaetigt": True})
     tab.oeffnen("/")
-    assert (f"hat AN-2026-0002 nach Ablauf als angenommen festgehalten (gültig bis {_tag(bis)})"
-            in tab.page.inner_text("#verlauf"))
+    verlauf = tab.page.inner_text("#verlauf")
+    assert f"hat AN-2026-0002 nach Ablauf als angenommen festgehalten (gültig bis {_tag(bis)})" in verlauf
+    # Die Staende stehen auch beim Berichtigen so, wie die Seite sie sonst nennt, nie roh.
+    assert ("hat die Entscheidung zu AN-2026-0002 berichtigt: Abgelehnt → Angenommen nach Ablauf "
+            f"(gültig bis {_tag(bis)}) (Grund: doch zugesagt)") in verlauf
+    assert "hat die Entscheidung zu AN-2026-0002 berichtigt: Angenommen → Abgelehnt (Grund: Versehen)" in verlauf
 
 
 def test_browser_agent_sieht_den_link_pflegen(agent_tab):
@@ -1088,6 +1096,24 @@ def test_browser_pflege_falscher_und_doppelter_schluessel_und_leerer_name_am_fel
         "Nur Kleinbuchstaben, Ziffern und _, vorne ein Buchstabe, 2 bis 31 Zeichen.",
         "Dieser Schlüssel kommt schon vor.", "Bitte ausfüllen."]
     assert tab.anfragen == []
+
+
+def test_browser_pflege_neue_fassung_fruehestens_ab_heute(tab):
+    """Das Feld fuer den Tag beginnt beim heutigen deutschen Geschaeftstag (Uhr des Browsers), beim
+    Anlegen wie beim Ersetzen; ein frueherer Tag wird vor dem Senden am Feld abgewiesen. Der Kern
+    bleibt, wie er ist: Die Datei des Betreibers darf weiter zurueckdatieren."""
+    heute = geschaeftstag(datetime.now(timezone.utc))
+    tab.mensch.post("/v1/preisliste/fassungen", json={"gueltig_ab": "2027-01-01", "positionen": _positionen()[1:]})
+    tab.oeffnen("/pflege")
+    tab.knopf("Neue Fassung").click()
+    formular = tab.page.locator("#fassung-formular")
+    assert formular.get_by_label("Gültig ab").get_attribute("min") == heute.isoformat()
+    formular.get_by_label("Gültig ab").fill((heute - timedelta(days=1)).isoformat())
+    formular.get_by_role("button", name="Fassung anlegen", exact=True).click()
+    assert _feldfehler(formular) == ["Eine neue Fassung gilt frühestens ab heute."] and tab.anfragen == []
+    formular.get_by_role("button", name="Abbrechen").click()
+    tab.page.locator("#fassung-kommende").get_by_role("button", name="Ersetzen").click()
+    assert tab.page.locator("#fassung-formular").get_by_label("Gültig ab").get_attribute("min") == heute.isoformat()
 
 
 def test_browser_pflege_kommende_fassung_ersetzen_fragt_nach(tab):

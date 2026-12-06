@@ -4,7 +4,7 @@
 // Euro gehen als Text in ganze Cent ueber, nie ueber eine Kommazahl; Fehler stehen vor dem Senden
 // am Feld.
 (function () {
-  // --- gemeinsam: Anfang (in abrechnung.js und angebot.js wortgleich, ein Test haelt das fest) ---
+  // --- gemeinsam: Anfang (in abrechnung.js, angebot.js und pflege.js wortgleich, ein Test haelt das fest) ---
   const $ = (id) => document.getElementById(id);
 
   const STAND = { entwurf: "Entwurf", gesendet: "Gesendet", angenommen: "Angenommen", abgelehnt: "Abgelehnt",
@@ -115,6 +115,7 @@
   const SCHLUESSEL_FALSCH = "Nur Kleinbuchstaben, Ziffern und _, vorne ein Buchstabe, 2 bis 31 Zeichen.";
   const SCHLUESSEL_DOPPELT = "Dieser Schlüssel kommt schon vor.";
   const TAG_FEHLT = "Bitte den Tag angeben, ab dem die Fassung gilt.";
+  const TAG_ZU_FRUEH = "Eine neue Fassung gilt frühestens ab heute.";
   // Wie modell.py; der Dienst prueft es ohnehin, die Seite sagt es nur frueher und am Feld.
   const SCHLUESSEL_MUSTER = /^[a-z][a-z0-9_]{1,30}$/;
 
@@ -126,6 +127,18 @@
   const darf = (handlung) => Boolean(ich) && ich.darf.includes(handlung);
 
   // --- Hilfen ---------------------------------------------------------------------------------
+  // Der heutige deutsche Geschaeftstag als "JJJJ-MM-TT" (Uhr des Browsers), wie ein Datumsfeld ihn
+  // haelt: frueher beginnt auf der Seite keine neue Fassung. Der Dienst prueft das nicht; die Datei
+  // des Betreibers darf zurueckdatieren.
+  const DEUTSCHER_TAG = new Intl.DateTimeFormat("de-DE", { timeZone: "Europe/Berlin", day: "2-digit",
+    month: "2-digit", year: "numeric" });
+
+  function heuteIso() {
+    const teil = {};
+    for (const { type, value } of DEUTSCHER_TAG.formatToParts(new Date())) teil[type] = value;
+    return teil.year + "-" + teil.month + "-" + teil.day;
+  }
+
   function melden(text, fehler) {
     $("meldung").textContent = text;
     $("meldung").classList.toggle("fehler", Boolean(fehler));
@@ -446,7 +459,8 @@
   // Eine neue Fassung, vorgefuellt mit `vorlage` (sonst eine leere Zeile). Mit `ersetzt` loest sie
   // diese kommende Fassung ab; vor dem Senden fragt die Seite nach.
   function fassungFormular(vorlage, ersetzt) {
-    const ab = el("input", { type: "date", ariaLabel: "Gültig ab", value: ersetzt ? ersetzt.gueltig_ab : "" });
+    const ab = el("input", { type: "date", ariaLabel: "Gültig ab", min: heuteIso(),
+      value: ersetzt ? ersetzt.gueltig_ab : "" });
     const koerper = el("tbody");
     const formular = el("div", { id: "fassung-formular", className: "formular" });
     const leereZeile = () => ({ schluessel: "", name: "", einheit: "stunde", preis: "", text: "" });
@@ -490,7 +504,8 @@
     }
 
     const anlegen = knopf(ersetzt ? "Fassung ersetzen" : "Fassung anlegen", "", (k) => {
-      let gut = feldFehler(ab, ab.value ? "" : TAG_FEHLT);
+      // Zwei Tage als "JJJJ-MM-TT" vergleichen sich als Text richtig.
+      let gut = feldFehler(ab, !ab.value ? TAG_FEHLT : ab.value < ab.min ? TAG_ZU_FRUEH : "");
       const gesehen = new Set();
       const daten = zeilen.map((z) => {
         const schluessel = z.schluessel.trim();

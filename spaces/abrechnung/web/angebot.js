@@ -4,7 +4,7 @@
 // tippt ("1,5", "100,00"), werden am Komma in ganze Zahlen zerlegt, nie ueber Kommazahlen.
 // Die Summe rechnet die Seite nur zur Anzeige; nach jedem Speichern gilt die Antwort des Dienstes.
 (function () {
-  // --- gemeinsam: Anfang (in abrechnung.js und angebot.js wortgleich, ein Test haelt das fest) ---
+  // --- gemeinsam: Anfang (in abrechnung.js, angebot.js und pflege.js wortgleich, ein Test haelt das fest) ---
   const $ = (id) => document.getElementById(id);
 
   const STAND = { entwurf: "Entwurf", gesendet: "Gesendet", angenommen: "Angenommen", abgelehnt: "Abgelehnt",

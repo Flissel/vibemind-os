@@ -116,7 +116,7 @@ def _mengenspalte(h: str) -> list[str]:
 
 
 def test_einmalig_mit_menge_eins_zeigt_nur_einmalig():
-    """Felix' Entscheidung 1: bei einmaligen Leistungen steht nur „einmalig“, nicht „1 einmalig“."""
+    """Entscheidung 1 vom 05.12.: bei einmaligen Leistungen steht nur „einmalig“, nicht „1 einmalig“."""
     zeilen = [z("einrichtung", 100, 90000, einheit="einmalig")]
     for a in (gesendet(zeilen=zeilen), A("entwurf", *zeilen)):
         h = angebot_html(a, AU, "Kunde", "")

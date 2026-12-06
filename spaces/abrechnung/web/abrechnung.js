@@ -2,7 +2,7 @@
 // Startseite der Abrechnung. Alles kommt ueber /v1 und nur per textContent in die Seite.
 // Geld rechnet die Seite nur zur Anzeige, in ganzen Cent wie der Dienst.
 (function () {
-  // --- gemeinsam: Anfang (in abrechnung.js und angebot.js wortgleich, ein Test haelt das fest) ---
+  // --- gemeinsam: Anfang (in abrechnung.js, angebot.js und pflege.js wortgleich, ein Test haelt das fest) ---
   const $ = (id) => document.getElementById(id);
 
   const STAND = { entwurf: "Entwurf", gesendet: "Gesendet", angenommen: "Angenommen", abgelehnt: "Abgelehnt",
@@ -262,11 +262,15 @@
         return "hat " + angebot + " zurückgezogen (" + e.neu.replace(/^zurückgezogen: /, "Grund: ") + ")";
       case "angebot_berichtigt": {
         // `alt` ist der Stand davor, `neu` "<Stand>: <Grund>"; der Stand selbst enthaelt kein ": ".
+        // Nach Ablauf angenommen heisst er "angenommen nach Ablauf (gültig bis TT.MM.JJJJ)". Beide
+        // Staende stehen so da, wie die Seite sie sonst nennt (STAND).
         const teil = e.neu.indexOf(": ");
         const ziel = teil < 0 ? e.neu : e.neu.slice(0, teil);
         const grund = teil < 0 ? "" : " (Grund: " + e.neu.slice(teil + 2) + ")";
-        return "hat die Entscheidung zu " + angebot + " berichtigt: " + e.alt + " → "
-          + (ziel === "gesendet" ? "Entscheidung aufgehoben" : ziel) + grund;
+        const nachAblauf = /^angenommen( nach Ablauf \(.*\))$/.exec(ziel);
+        const zielText = ziel === "gesendet" ? "Entscheidung aufgehoben"
+          : nachAblauf ? STAND.angenommen + nachAblauf[1] : (STAND[ziel] || ziel);
+        return "hat die Entscheidung zu " + angebot + " berichtigt: " + (STAND[e.alt] || e.alt) + " → " + zielText + grund;
       }
       case "fassung_ersetzt":
         return "hat die kommende Fassung ab " + datum(e.alt) + " durch eine ab " + datum(e.neu) + " ersetzt";
