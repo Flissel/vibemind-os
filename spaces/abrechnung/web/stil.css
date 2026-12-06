@@ -4,6 +4,9 @@
   --gut: #1f7a3d; --hinweis: #8a5a00; --grund: Canvas;
 }
 * { box-sizing: border-box; }
+/* Eigener Hintergrund: In der App steht die Seite in einer Ansicht, die sonst durchsichtig ist und die
+   3D-Welt durchscheinen liesse. Canvas ist die Seitenfarbe des Farbschemas (hell oder dunkel). */
+html { background: Canvas; color: CanvasText; }
 body { font: 15px/1.5 system-ui, sans-serif; margin: 0 auto; max-width: 1100px; padding: 20px 16px 64px; }
 h1 { font-size: 24px; margin: 0; }
 h2 { font-size: 17px; margin: 0; }

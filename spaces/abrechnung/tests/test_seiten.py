@@ -1164,3 +1164,16 @@ def test_browser_pflege_agent_liest_nur(agent_tab):
     assert "01.01.2027" in agent_tab.page.inner_text("#fassung-kommende")
     assert agent_tab.page.locator("#inhalt button, #inhalt input, #inhalt select, #inhalt textarea").count() == 0
     assert agent_tab.dialoge == [] and agent_tab.anfragen == []
+
+
+@pytest.mark.parametrize("schema", ["light", "dark"])
+@pytest.mark.parametrize("pfad", ["/", "/angebot", "/pflege"])
+def test_browser_seite_hat_einen_eigenen_undurchsichtigen_hintergrund(tab, pfad, schema):
+    """Die App zeigt die Seite in einer eigenen Ansicht, die ohne Hintergrund der Seite durchsichtig ist:
+    Dann scheint die 3D-Welt der App durch. Der Browser malt sonst von sich aus Weiß, darum fiel das hier
+    nicht auf. Gemessen wird am Wurzel-Element, in hellem und dunklem Farbschema."""
+    tab.page.emulate_media(color_scheme=schema)
+    tab.oeffnen(pfad)
+    farbe = tab.page.locator("html").evaluate("e => getComputedStyle(e).backgroundColor")
+    werte = [float(x) for x in re.findall(r"[\d.]+", farbe)]
+    assert farbe.startswith("rgb") and (len(werte) == 3 or werte[3] == 1), farbe
