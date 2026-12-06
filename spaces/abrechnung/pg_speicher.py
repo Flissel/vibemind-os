@@ -9,10 +9,14 @@ Angebot fuer ihn nicht) und beim Senden geteilt (FOR SHARE, damit seine Version 
 gilt). Neue Fassungen einer Organisation entstehen nacheinander (eine Sperre je Organisation),
 damit jede nach allen vorhandenen gilt und eine Fassung nur einmal ersetzt wird; dieselbe Sperre
 nimmt die Pruefung der Datenbank beim Festschreiben. Ein Paket blendet aus, wer die Zeile in
-`paket_ausgeblendet` zuerst einfuegt; wer danach kommt, bekommt das Paket unveraendert. Was nur liest und dafuer mehrere Anweisungen braucht,
-liest in REPEATABLE READ, damit Angebot und Zeilen zusammenpassen. Schreibende Transaktionen
-laufen in READ COMMITTED: Dort haelt die Sperre ein Angebot mit seinen Zeilen zusammen, und die
-Preisliste wird erst als Fassungen, dann als deren Positionen gelesen. Eine Fassung entsteht mit
+`paket_ausgeblendet` zuerst einfuegt; wer danach kommt, bekommt das Paket unveraendert. Was nur
+liest und dafuer mehrere Anweisungen braucht, liest in REPEATABLE READ, damit Angebot und Zeilen
+zusammenpassen. Schreibende Transaktionen sind fuer READ COMMITTED gebaut, die Vorgabe von Postgres:
+Dort haelt die Sperre ein Angebot mit seinen Zeilen zusammen, und die Preisliste wird erst als
+Fassungen, dann als deren Positionen gelesen. Das Anlegen einer Fassung stellt READ COMMITTED selbst
+ein, weil die Pruefung der Datenbank beim Festschreiben nur dort arbeitet; die uebrigen uebernehmen
+die Vorgabe von Rolle und Datenbank (unter einer strengeren scheitert ein gleichzeitiges Schreiben
+oefter mit `Gesperrt`; die Probe des Speichers meldet eine solche Vorgabe). Eine Fassung entsteht mit
 ihren Positionen in einer Transaktion und aendert sich nie, darum hat jede gelesene Fassung alle
 ihre Positionen. Ein UPDATE, das nichts aendert, wird nie geschickt.
 
@@ -363,6 +367,9 @@ class PgSpeicher:
         Datenbank nimmt das Verwerfen nur in der Transaktion an, die die ersetzende Fassung anlegt)."""
         jetzt = aufruf_pruefen(org, urheber, jetzt)
         with self._verbindung() as conn:
+            # Die Pruefung beim Festschreiben arbeitet nur in READ COMMITTED; als erste Anweisung gilt
+            # das, auch wenn Rolle oder Datenbank eine strengere Isolation vorgeben.
+            conn.execute("set transaction isolation level read committed")
             # Neue Fassungen einer Organisation nacheinander: Sonst saehen zwei zugleich einander nicht,
             # und zwei koennten dieselbe Fassung ersetzen.
             conn.execute("select pg_advisory_xact_lock(hashtext('abrechnung.fassung'), hashtext(%s))", (org,))

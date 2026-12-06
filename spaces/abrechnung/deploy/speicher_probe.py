@@ -6,12 +6,15 @@ Loeschen von Verlauf und Fassungen, also bliebe jede Probe-Zeile fuer immer steh
 diese Probe nichts:
 
 - Jede lesende Methode des Speichers laeuft einmal fuer die Organisation des Dienstes.
-- Als Rolle des Dienstes fragt sie `show default_transaction_isolation`: Es muss `read committed`
-  sein. Stellen Rolle oder Datenbank REPEATABLE READ oder SERIALIZABLE ein, scheitert jedes Anlegen
-  einer Fassung beim Festschreiben (die Pruefung `fassung_reihe` laeuft nur in READ COMMITTED).
+- Als Rolle des Dienstes fragt sie `show default_transaction_isolation`: Es soll `read committed`
+  sein, die Vorgabe von Postgres, fuer die die schreibenden Wege des Speichers gebaut sind. Das
+  Anlegen einer Fassung stellt READ COMMITTED selbst ein und gelingt auch sonst; die uebrigen
+  schreibenden Wege uebernehmen die Vorgabe, und unter REPEATABLE READ oder SERIALIZABLE scheitern
+  gleichzeitige Aenderungen dort oefter mit "Bitte noch einmal versuchen".
 - In einer Transaktion, die immer zurueckgerollt wird, versucht sie, je einen vorhandenen Eintrag
-  im Verlauf und eine vorhandene Fassung zu aendern und zu loeschen, und die beiden Tabellen, an die
-  nur angehaengt wird (verworfene Fassungen, ausgeblendete Pakete), zu leeren. "Bestanden" heisst:
+  im Verlauf und eine vorhandene Fassung zu aendern und zu loeschen, und Pakete, Paketzeilen und die
+  beiden Tabellen, an die nur angehaengt wird (verworfene Fassungen, ausgeblendete Pakete), zu
+  leeren. "Bestanden" heisst:
   Die Datenbank hat abgelehnt (fehlendes Recht der Rolle oder Sperre durch einen Trigger). Gibt es
   noch keinen Eintrag, an dem sich das Aendern pruefen liesse, sagt die Probe das als eigenes
   Ergebnis (`nicht pruefbar: ...`) und meldet es nicht als bestanden; das Leeren braucht keinen.
@@ -57,8 +60,11 @@ _FASSUNG_ZEILE = "select id from abrechnung.fassung where org = %s order by guel
 _FASSUNG_AENDERN = "update abrechnung.fassung set gueltig_ab = gueltig_ab where org = %s and id = %s"
 _FASSUNG_LOESCHEN = "delete from abrechnung.fassung where org = %s and id = %s"
 # Leeren sperrt ein Trigger je Anweisung: pruefbar auch ohne Zeile, und fuer jede Organisation dieselbe Tabelle.
+# Ein Paket hat Zeilen und ausgeblendete Pakete, die auf es zeigen: Geleert wird es nur mit ihnen.
 _LEEREN = (("fassung_verworfen", "truncate abrechnung.fassung_verworfen"),
-           ("paket_ausgeblendet", "truncate abrechnung.paket_ausgeblendet"))
+           ("paket_ausgeblendet", "truncate abrechnung.paket_ausgeblendet"),
+           ("paket", "truncate abrechnung.paket, abrechnung.paket_zeile, abrechnung.paket_ausgeblendet"),
+           ("paket_zeile", "truncate abrechnung.paket_zeile"))
 
 
 def _lesen(speicher: PgSpeicher, org: str) -> list[tuple[str, Callable[[], bool]]]:
@@ -99,7 +105,7 @@ def _abgelehnt(conn: psycopg.Connection, satz: str, werte: tuple[object, ...]) -
 
 
 def _isolation(pool: ConnectionPool) -> bool:
-    """Ob eine neue Transaktion der Rolle in READ COMMITTED beginnt, wie der Speicher es braucht."""
+    """Ob eine neue Transaktion der Rolle in READ COMMITTED beginnt, wofuer der Speicher gebaut ist."""
     with pool.connection() as conn:
         zeile = conn.execute(_ISOLATION).fetchone()
     return zeile is not None and zeile[0] == ISOLATION_NOETIG

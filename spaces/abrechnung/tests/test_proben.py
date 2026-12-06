@@ -41,6 +41,9 @@ M = Urheber("Fenja", "mensch")
 T = datetime(2026, 12, 5, 9, 0, tzinfo=timezone.utc)
 SCHLUESSEL = "dienst-schluessel-0123456789abcdefghij"      # erfunden, 38 Zeichen
 AU = Aussteller("Beispiel-Betrieb", "Am Hof 2\n00000 Beispielstadt", "", "Erfundener Hinweis zur Steuer.")
+# Was die Probe ohne vorhandene Zeile prueft: das Leeren der Pakete, ihrer Zeilen und der Anhaeng-Tabellen.
+LEEREN_GESPERRT = ["fassung_verworfen leeren gesperrt", "paket_ausgeblendet leeren gesperrt", "paket leeren gesperrt",
+                   "paket_zeile leeren gesperrt"]
 LESEND = {n for n, w in vars(Speicher).items()
           if inspect.isfunction(w) and not n.startswith("_") and "urheber" not in inspect.signature(w).parameters}
 
@@ -88,7 +91,7 @@ def test_speicher_probe_gruen_und_ohne_reste(datenbank, dienst_pool):  # noqa: F
     assert ergebnis and all(ok for _, ok in ergebnis), ergebnis
     assert [n for n, _ in ergebnis if "gesperrt" in n] == [
         "verlauf aendern gesperrt", "verlauf loeschen gesperrt", "fassung aendern gesperrt",
-        "fassung loeschen gesperrt", "fassung_verworfen leeren gesperrt", "paket_ausgeblendet leeren gesperrt"]
+        "fassung loeschen gesperrt", *LEEREN_GESPERRT]
     assert zeilen_je_tabelle(datenbank[0]) == vorher
 
 
@@ -137,9 +140,8 @@ def test_speicher_probe_ohne_daten_ist_nicht_bestanden(datenbank, dienst_pool): 
     assert [ok for _, ok in offen] == [False, False]
     assert "verlauf" in offen[0][0] and "fassung" in offen[1][0]
     assert all(ok for n, ok in ergebnis if not n.startswith(speicher_probe.NICHT_PRUEFBAR)), ergebnis
-    # Nur das Leeren der Anhaeng-Tabellen laesst sich ohne vorhandene Zeile pruefen.
-    assert [n for n, ok in ergebnis if "gesperrt" in n and ok] == [
-        "fassung_verworfen leeren gesperrt", "paket_ausgeblendet leeren gesperrt"]
+    # Nur das Leeren laesst sich ohne vorhandene Zeile pruefen.
+    assert [n for n, ok in ergebnis if "gesperrt" in n and ok] == LEEREN_GESPERRT
     assert all(v == 0 for v in zeilen_je_tabelle(datenbank[0]).values())
 
 
@@ -149,32 +151,54 @@ def test_speicher_probe_main_gegen_die_datenbank(datenbank, tmp_path, capsys):  
     env = {"ABRECHNUNG_DSN_FILE": str(tmp_path / "dsn"), "VIBEMIND_ZUGANG_ORGANISATION": ORG}
     assert speicher_probe.main(env) == 3
     zeilen = capsys.readouterr().out.splitlines()
-    assert [z.split()[0] for z in zeilen] == ["ok"] * 8 + ["OFFEN"] * 2 + ["ok"] * 2
+    assert [z.split()[0] for z in zeilen] == ["ok"] * 8 + ["OFFEN"] * 2 + ["ok"] * 4
     assert zeilen[7] == "ok isolation read committed"
     with pool_fuer(datenbank[1]) as pool:
         befuellen(PgSpeicher(pool))
     assert speicher_probe.main(env) == 0
     ausgabe = capsys.readouterr()
-    assert [z.split()[0] for z in ausgabe.out.splitlines()] == ["ok"] * 14
+    assert [z.split()[0] for z in ausgabe.out.splitlines()] == ["ok"] * 16
     assert "abrechnung_dienst" not in ausgabe.out + ausgabe.err and "127.0.0.1" not in ausgabe.out + ausgabe.err
 
 
 @pytest.mark.parametrize("stufe", ["repeatable read", "serializable"])
 def test_speicher_probe_meldet_eine_isolation_ueber_read_committed(datenbank, stufe):  # noqa: F811
-    """Stellt die Datenbank (oder die Rolle) eine strengere Isolation ein, scheitert jedes Anlegen einer
-    Fassung beim Festschreiben; die Probe sagt es vorher, als Dienst-Rolle gefragt."""
+    """Stellt die Datenbank eine strengere Isolation ein, meldet die Probe es, als Dienst-Rolle gefragt.
+    Das Anlegen einer Fassung stellt READ COMMITTED selbst ein und gelingt trotzdem, auch das Ersetzen."""
     with pg.verbinden(datenbank[0]) as c:       # nur in dieser Wegwerf-Datenbank
         c.execute(sql.SQL("ALTER DATABASE {} SET default_transaction_isolation = {}").format(
             sql.Identifier(conninfo_to_dict(datenbank[0])["dbname"]), sql.Literal(stufe)))
     vorher = zeilen_je_tabelle(datenbank[0])
     with pool_fuer(datenbank[1]) as pool:
         ergebnis = dict(speicher_probe.probe(pool, ORG))
-        with pytest.raises(Gestoert):
-            PgSpeicher(pool).fassung_anlegen(ORG, date(2026, 1, 1), [Position("beratung", "Beratung", "stunde", 1, "")],
-                                             M, T)
+        assert zeilen_je_tabelle(datenbank[0]) == vorher
+        fassungen_unter_strenger_isolation(PgSpeicher(pool), pool)
     assert ergebnis["isolation read committed"] is False
     assert speicher_probe.ausgeben(list(ergebnis.items()), io.StringIO()) == 1
-    assert zeilen_je_tabelle(datenbank[0]) == vorher
+
+
+def fassungen_unter_strenger_isolation(s: PgSpeicher, pool) -> None:
+    """Legt eine geltende und eine kommende Fassung an und ersetzt die kommende; die Verbindung
+    beginnt dabei in einer strengeren Isolation als READ COMMITTED."""
+    with pool.connection() as conn:
+        zeile = conn.execute("show transaction_isolation").fetchone()
+    assert zeile is not None and zeile[0] != "read committed"
+    beratung = [Position("beratung", "Beratung", "stunde", 12000, "")]
+    s.fassung_anlegen(ORG, date(2026, 1, 1), beratung, M, T)
+    jetzt = max(T, datetime.now(timezone.utc))
+    kommend = s.fassung_anlegen(ORG, geschaeftstag(jetzt) + timedelta(days=30), beratung, M, jetzt)
+    neu = s.fassung_anlegen(ORG, kommend.gueltig_ab, beratung, M, jetzt, ersetzt=kommend.id)
+    assert [(f.id, f.verworfen_am is None) for f in s.fassungen(ORG)][1:] == [(kommend.id, False), (neu.id, True)]
+
+
+def test_fassung_anlegen_wenn_die_rolle_repeatable_read_einstellt(datenbank):  # noqa: F811
+    """Dasselbe, wenn nicht die Datenbank, sondern die Rolle des Dienstes die Isolation einstellt."""
+    dienst = conninfo_to_dict(datenbank[1])
+    with pg.verbinden(datenbank[0]) as c:       # nur in dieser Wegwerf-Datenbank; geht mit ihr
+        c.execute(sql.SQL("ALTER ROLE {} IN DATABASE {} SET default_transaction_isolation = 'repeatable read'").format(
+            sql.Identifier(dienst["user"]), sql.Identifier(dienst["dbname"])))
+    with pool_fuer(datenbank[1]) as pool:
+        fassungen_unter_strenger_isolation(PgSpeicher(pool), pool)
 
 
 def test_speicher_probe_ruft_jede_lesende_methode(dienst_pool, monkeypatch):

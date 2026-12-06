@@ -304,6 +304,8 @@ def test_zeilen_nur_in_einen_entwurf(s: Sitzung, ende: str):
     ("TRUNCATE abrechnung.position", "position"),                       # der Fremdschluessel der Positionen
     ("TRUNCATE abrechnung.fassung_verworfen", "fassung_verworfen"),
     ("TRUNCATE abrechnung.paket_ausgeblendet", "paket_ausgeblendet"),
+    ("TRUNCATE abrechnung.paket, abrechnung.paket_zeile, abrechnung.paket_ausgeblendet", "paket"),
+    ("TRUNCATE abrechnung.paket_zeile", "paket_zeile"),
     ("TRUNCATE abrechnung.angebot, abrechnung.angebot_zeile", "angebot"),
     ("TRUNCATE abrechnung.angebot_zeile", "angebot_zeile"),
 ])
@@ -610,6 +612,22 @@ def test_zurueckziehen_nur_aus_gesendet_und_nur_in_seinen_spalten(s: Sitzung):
                      " FROM abrechnung.angebot WHERE id = %s", (JETZT, aid)) == f"(zurueckgezogen,t,500,{nummer(2026, 1)})"
 
 
+@pytest.mark.parametrize("grund", ["   ", " Kunde sagt ab", "Kunde sagt ab "])
+def test_gruende_stehen_getrimmt(s: Sitzung, grund: str):
+    """Der Kern trimmt jeden Grund und weist einen leeren ab; die Datenbank nimmt Rueckzugs-, Absage-
+    und Berichtigungsgrund darum nur ohne Leerzeichen am Rand an, einen nur aus Leerzeichen also nie."""
+    zurueck, abgelehnt, berichtigt = (entwurf(s.c, kunde(s.c, name=f"Kunde {i}")) for i in range(3))
+    for laufend, aid in enumerate((zurueck, abgelehnt, berichtigt), start=1):
+        senden(s.c, aid, laufend)
+    entscheiden(s.c, berichtigt, "angenommen")
+    scheitert(s.c, ZURUECKZIEHEN, (JETZT, grund, zurueck), errors.CheckViolation)
+    scheitert(s.c, "UPDATE abrechnung.angebot SET stand = 'abgelehnt', entschieden_am = %s, absage_grund = %s"
+                   " WHERE id = %s", (JETZT, grund, abgelehnt), errors.CheckViolation)
+    scheitert(s.c, BERICHTIGEN, ("gesendet", None, "", grund, berichtigt), errors.CheckViolation)
+    assert [stand(s.c, a) for a in (zurueck, abgelehnt, berichtigt)] == ["gesendet", "gesendet", "angenommen"]
+    zurueckziehen(s.c, zurueck, grund.strip() or "Kunde sagt ab")
+
+
 @pytest.mark.parametrize("entscheidung", ["angenommen", "abgelehnt"])
 def test_entschiedenes_laesst_sich_nicht_zurueckziehen(s: Sitzung, entscheidung: str):
     aid = entwurf(s.c, kunde(s.c))
@@ -892,6 +910,23 @@ def test_verwerfen_nur_eine_kommende_und_nur_mit_der_ersetzenden(s: Sitzung):
     assert nicht_verworfen(s.c) == [h - timedelta(days=2), h, h + timedelta(days=1)]
 
 
+def test_eine_ersetzende_verwirft_nur_eine_fassung(s: Sitzung):
+    """Wie im Kern verwirft eine neue Fassung hoechstens eine: Eine zweite Zeile mit derselben
+    ersetzenden Fassung scheitert, auch in deren eigener Transaktion, und nichts bleibt zurueck."""
+    h = heute(s.c)
+    a = fassung(s.c, gueltig_ab=h + timedelta(days=1))
+    c = fassung(s.c, gueltig_ab=h + timedelta(days=2))
+    with pytest.raises(errors.UniqueViolation) as fehler:
+        with s.c.transaction():
+            b = eins(s.c, NEUE_FASSUNG, (ORG, h + timedelta(days=3), JETZT))
+            s.c.execute(POSITION, (b, 1, "beratung", 13000))
+            s.c.execute(VERWERFEN, (a, ORG, b, JETZT))
+            s.c.execute(VERWERFEN, (c, ORG, b, JETZT))
+    assert fehler.value.diag.constraint_name == "fassung_verworfen_ersetzt_durch_key"
+    assert eins(s.c, "SELECT count(*) FROM abrechnung.fassung_verworfen") == 0
+    assert nicht_verworfen(s.c) == [h + timedelta(days=1), h + timedelta(days=2)]
+
+
 def test_anhaeng_tabellen_unveraenderlich(s: Sitzung):
     """`fassung_verworfen` und `paket_ausgeblendet`: nie aendern, loeschen oder leeren, auch als Verwalter."""
     morgen = fassung(s.c, gueltig_ab=heute(s.c) + timedelta(days=1))
@@ -916,6 +951,30 @@ def test_anhaeng_tabellen_unveraenderlich(s: Sitzung):
     assert eins(s.c, "SELECT (SELECT count(*) FROM abrechnung.fassung_verworfen WHERE verworfen_am = %s)"
                      " + (SELECT count(*) FROM abrechnung.paket_ausgeblendet WHERE ausgeblendet_am = %s)",
                 (JETZT, JETZT)) == 2
+
+
+def test_paket_und_seine_zeilen_unveraenderlich(s: Sitzung):
+    """Ein Paket aendert sich nie (ausgeblendet wird es in seiner eigenen Tabelle): Paket und Zeilen
+    lassen sich nicht aendern, loeschen oder leeren, auch als Verwalter."""
+    pid = eins(s.c, "INSERT INTO abrechnung.paket (org, name, angelegt_am) VALUES (%s, 'Start', %s) RETURNING id",
+               (ORG, JETZT))
+    s.c.execute("INSERT INTO abrechnung.paket_zeile (paket_id, platz, schluessel, menge_hundertstel)"
+                " VALUES (%s, 1, 'beratung', 100)", (pid,))
+    saetze: list[tuple[LiteralString, tuple[Any, ...]]] = [
+        ("UPDATE abrechnung.paket SET name = 'Anders' WHERE id = %s", (pid,)),
+        ("UPDATE abrechnung.paket SET name = name WHERE id = %s", (pid,)),
+        ("DELETE FROM abrechnung.paket WHERE id = %s", (pid,)),
+        ("TRUNCATE abrechnung.paket, abrechnung.paket_zeile, abrechnung.paket_ausgeblendet", ()),
+        ("UPDATE abrechnung.paket_zeile SET menge_hundertstel = 200 WHERE paket_id = %s", (pid,)),
+        ("DELETE FROM abrechnung.paket_zeile WHERE paket_id = %s", (pid,)),
+        ("TRUNCATE abrechnung.paket_zeile", ()),
+    ]
+    for satz, werte in saetze:
+        fehler = scheitert(s.c, satz, werte, s.ohne_recht)
+        if s.wer == "verwalter":
+            assert "hier wird nur angehaengt" in str(fehler), str(fehler)
+    assert s.c.execute("SELECT p.name, z.menge_hundertstel FROM abrechnung.paket p JOIN abrechnung.paket_zeile z"
+                       " ON z.paket_id = p.id").fetchall() == [("Start", 100)]
 
 
 def test_paket_einmal_ausblenden_und_nur_in_seiner_organisation(s: Sitzung):

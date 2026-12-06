@@ -28,6 +28,8 @@ SPALTEN = pg_speicher.SPALTEN
 MIT_FOLGE = ("fassung", "paket", "kunde", "angebot", "verlauf")
 # Die beiden Tabellen, an die nur angehaengt wird und die einen Stand ihres Elterneintrags festhalten.
 ANHAENG_TABELLEN = ("fassung_verworfen", "paket_ausgeblendet")
+# Jede Tabelle, die sich nach dem Einfuegen nie mehr aendert (aendern, loeschen und leeren gesperrt).
+UNVERAENDERLICH = ("verlauf", "fassung", "position", "paket", "paket_zeile", *ANHAENG_TABELLEN)
 
 
 def rumpfe() -> dict[str, list[str]]:
@@ -64,7 +66,7 @@ def test_tabellen_und_spalten_wie_vereinbart():
         assert any(z.rstrip(",") == "UNIQUE (org, id)" for z in rumpfe()[name]), name
     assert rumpfe()["fassung_verworfen"] == [
         "fassung_id uuid PRIMARY KEY,", "org text NOT NULL,", "ersetzt_durch uuid NOT NULL,",
-        "verworfen_am timestamptz NOT NULL,", "CHECK (ersetzt_durch <> fassung_id),",
+        "verworfen_am timestamptz NOT NULL,", "UNIQUE (ersetzt_durch),", "CHECK (ersetzt_durch <> fassung_id),",
         "FOREIGN KEY (org, fassung_id) REFERENCES abrechnung.fassung (org, id),",
         "FOREIGN KEY (org, ersetzt_durch) REFERENCES abrechnung.fassung (org, id)"]
     assert rumpfe()["paket_ausgeblendet"] == [
@@ -214,7 +216,7 @@ _SQL_WORTE = {
     "select", "from", "where", "and", "order", "by", "desc", "limit", "insert", "into", "values", "returning",
     "update",
     "set", "delete", "in", "on", "conflict", "do", "for", "share", "no", "key", "transaction", "isolation",
-    "level", "repeatable", "read", "pg_advisory_xact_lock", "hashtext", "abrechnung", "s", "left", "join",
+    "level", "repeatable", "read", "committed", "pg_advisory_xact_lock", "hashtext", "abrechnung", "s", "left", "join",
     "nothing",
 }
 # Die Sperre beim Anlegen einer Fassung; ihr Parameter ist die Organisation.
@@ -340,10 +342,12 @@ def _flach() -> str:
     return " ".join(OHNE_KOMMENTAR.split())
 
 
-def test_anhaeng_tabellen_nur_anhaengen():
-    """Fuer jede Rolle gesperrt: aendern, loeschen und leeren (Trigger); siehe test_sperren_pg.py."""
+def test_unveraenderliche_tabellen_nur_anhaengen():
+    """Fuer jede Rolle gesperrt: aendern, loeschen und leeren (Trigger); siehe test_sperren_pg.py. Das
+    Paket gehoert dazu, ausgeblendet wird es in seiner eigenen Tabelle."""
     flach = _flach()
-    for name in ANHAENG_TABELLEN:
+    assert len(re.findall(r"CREATE TRIGGER nur_anhaengen ", flach)) == len(UNVERAENDERLICH)
+    for name in UNVERAENDERLICH:
         assert (f"CREATE TRIGGER nur_anhaengen BEFORE UPDATE OR DELETE ON abrechnung.{name}"
                 " FOR EACH ROW EXECUTE FUNCTION abrechnung.unveraenderlich();") in flach, name
         assert (f"CREATE TRIGGER nie_leeren BEFORE TRUNCATE ON abrechnung.{name}"
@@ -369,6 +373,24 @@ def test_verwerfen_nur_kommend_und_mit_der_ersetzenden():
     assert "f.id = NEW.fassung_id AND f.gueltig_ab > (now() AT TIME ZONE 'Europe/Berlin')::date" in flach
     assert ("CREATE TRIGGER nur_beim_ersetzen BEFORE INSERT ON abrechnung.fassung_verworfen"
             " FOR EACH ROW EXECUTE FUNCTION abrechnung.fassung_verworfen_sperre();") in flach
+
+
+def test_neue_fassung_stellt_read_committed_selbst_ein():
+    """Die Pruefung beim Festschreiben arbeitet nur in READ COMMITTED; das Anlegen einer Fassung stellt
+    es als erste Anweisung seiner Transaktion ein, vor der Sperre der Organisation, gleich was Rolle
+    oder Datenbank vorgeben."""
+    quelle = textwrap.dedent(inspect.getsource(pg_speicher.PgSpeicher.fassung_anlegen))
+    saetze = sorted((k for k in ast.walk(ast.parse(quelle)) if isinstance(k, ast.Constant)
+                     and isinstance(k.value, str) and re.match(r"(select|insert|set) ", k.value)),
+                    key=lambda k: (k.lineno, k.col_offset))
+    assert [k.value for k in saetze[:2]] == ["set transaction isolation level read committed", SPERRE_FASSUNG]
+
+
+def test_gruende_stehen_getrimmt():
+    """Der Kern trimmt jeden Grund; leer ist er nur, wo der Stand keinen hat."""
+    assert _ausdruck("angebot_gruende_getrimmt") == (
+        "absage_grund = btrim(absage_grund) AND rueckzug_grund = btrim(rueckzug_grund)"
+        " AND berichtigung_grund = btrim(berichtigung_grund)")
 
 
 def test_fassungen_nach_tag_und_folge():

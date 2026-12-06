@@ -522,7 +522,8 @@ def test_runbook_datenbank_probelauf_vor_dem_einspielen_und_rechte_danach() -> N
     assert JA in stufe2[probelauf] and JA in stufe2[einspielen_] and LIEST in stufe2[rechte]
 
 
-ZAHLWORT = {4: "vier", 8: "acht", 9: "neun", 10: "zehn", 11: "elf", 12: "zwölf", 13: "dreizehn", 14: "vierzehn"}
+ZAHLWORT = {4: "vier", 8: "acht", 9: "neun", 10: "zehn", 11: "elf", 12: "zwölf", 13: "dreizehn", 14: "vierzehn",
+            15: "fünfzehn", 16: "sechzehn"}
 
 
 def tabellen_im_schema() -> list[str]:
@@ -568,8 +569,24 @@ def test_runbook_nennt_jede_tabelle_mit_den_rechten_der_dienst_rolle() -> None:
 def test_runbook_beschreibt_die_neuen_sperren_der_datenbank() -> None:
     stufe2 = " ".join(_abschnitte()["Stufe 2: Datenbank"].split())
     for teil in ("`fassung_verworfen`", "`paket_ausgeblendet`", "noch nicht gilt", "zurückziehen",
-                 "berichtigt", "zurückgezogenes", "READ COMMITTED", "`default_transaction_isolation`"):
+                 "berichtigt", "zurückgezogenes", "READ COMMITTED", "`default_transaction_isolation`",
+                 "eine neue ersetzt höchstens eine", "Ein Paket und seine Zeilen ändern sich nie",
+                 "Paket, Paketzeile"):
         assert teil in stufe2, teil
+
+
+def test_runbook_und_schema_nennen_was_die_datenbank_nicht_prueft() -> None:
+    """Die Bestaetigung beim Annehmen nach Ablauf und die Sperre fuer ausgeblendete Pakete prueft nur
+    der Dienst; Anleitung und Kopf des Schemas sagen das."""
+    stufe2 = " ".join(_abschnitte()["Stufe 2: Datenbank"].split())
+    [satz] = [s for s in stufe2.split(". ") if s.startswith("Was die Datenbank nicht prüft")]
+    for teil in ("Bestätigung beim Annehmen eines abgelaufenen Angebots", "ausgeblendeten Paket", "Mensch oder Agent"):
+        assert teil in satz, teil
+    kopf = " ".join(z.removeprefix("--").strip() for z in SCHEMA.read_text(encoding="utf-8").split("BEGIN;")[0]
+                    .splitlines())
+    assert "Nur Kern und Schnittstelle pruefen, nicht die Datenbank" in kopf
+    for teil in ("die Bestaetigung beim Annehmen nach Ablauf", "aus einem ausgeblendeten Paket"):
+        assert teil in kopf, teil
 
 
 def test_runbook_nennt_die_zeilen_der_proben() -> None:

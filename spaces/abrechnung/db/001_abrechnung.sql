@@ -17,14 +17,23 @@
 -- Was der Kern sperrt, sperrt hier die Datenbank selbst, fuer jede Rolle, auch
 -- fuer den Verwalter (Trigger): Der Verlauf wird nur angehaengt, Fassungen bleiben,
 -- wie sie sind (Positionen entstehen nur in der Transaktion ihrer Fassung), eine
--- noch nicht gueltige Fassung wird nur verworfen, wenn eine neue sie ersetzt, unter
--- den nicht verworfenen Fassungen kommt jeder Tag hoechstens einmal vor, ein Paket
--- wird nur ausgeblendet (beides in Tabellen, an die nur angehaengt wird), ein
--- Angebot entsteht nur als Entwurf, und ein gesendetes Angebot aendert sich nur noch
--- durch Entscheiden oder Zurueckziehen, ein entschiedenes nur durch Berichtigen mit
--- Grund, ein zurueckgezogenes gar nicht mehr; Inhalt, Nummer und Empfaenger bleiben
--- ab dem Senden, wie sie sind. Leeren (TRUNCATE) ist dort ebenso gesperrt. Die Rechte
--- der Rolle `abrechnung_dienst` sperren zusaetzlich: Sie loescht nur Zeilen eines Entwurfs.
+-- noch nicht gueltige Fassung wird nur verworfen, wenn eine neue sie ersetzt, und eine
+-- neue ersetzt hoechstens eine; unter den nicht verworfenen Fassungen kommt jeder Tag
+-- hoechstens einmal vor. Pakete und ihre Zeilen bleiben, wie sie sind; ein Paket wird
+-- nur ausgeblendet (verworfene Fassungen und ausgeblendete Pakete stehen in Tabellen,
+-- an die nur angehaengt wird). Ein Angebot entsteht nur als Entwurf, und ein gesendetes
+-- Angebot aendert sich nur noch durch Entscheiden oder Zurueckziehen, ein entschiedenes
+-- nur durch Berichtigen mit Grund, ein zurueckgezogenes gar nicht mehr; Inhalt, Nummer
+-- und Empfaenger bleiben ab dem Senden, wie sie sind. Absage-, Rueckzugs- und
+-- Berichtigungsgrund stehen getrimmt. Leeren (TRUNCATE) ist dort ebenso gesperrt. Die
+-- Rechte der Rolle `abrechnung_dienst` sperren zusaetzlich: Sie loescht nur Zeilen eines
+-- Entwurfs.
+--
+-- Nur Kern und Schnittstelle pruefen, nicht die Datenbank: wer welchen Weg gehen darf
+-- (Mensch oder Agent), die Bestaetigung beim Annehmen nach Ablauf (die Datenbank nimmt
+-- `angenommen` auch nach `gueltig_bis` an, mit oder ohne Bestaetigung) und dass kein
+-- Angebot aus einem ausgeblendeten Paket entsteht (ein Angebot kennt sein Paket nicht,
+-- seine Zeilen sind Abschriften), ebenso die Preise einer Zeile gegen die Preisliste.
 --
 -- Das Schema ist NICHT fuer die Daten-Schnittstelle gedacht: `PUBLIC` und, wo es
 -- sie gibt, die Supabase-Rollen `anon` und `authenticated` bekommen keine Rechte,
@@ -65,12 +74,14 @@ CREATE TABLE abrechnung.position (
 );
 
 -- Eine Fassung, die eine neue ersetzt hat, bevor sie galt: Sie bleibt stehen und gilt nie. Jede wird
--- hoechstens einmal verworfen; verworfene und ersetzende Fassung gehoeren zur Organisation der Zeile.
+-- hoechstens einmal verworfen, und jede neue ersetzt hoechstens eine; verworfene und ersetzende Fassung
+-- gehoeren zur Organisation der Zeile.
 CREATE TABLE abrechnung.fassung_verworfen (
     fassung_id uuid PRIMARY KEY,
     org text NOT NULL,
     ersetzt_durch uuid NOT NULL,
     verworfen_am timestamptz NOT NULL,
+    UNIQUE (ersetzt_durch),
     CHECK (ersetzt_durch <> fassung_id),
     FOREIGN KEY (org, fassung_id) REFERENCES abrechnung.fassung (org, id),
     FOREIGN KEY (org, ersetzt_durch) REFERENCES abrechnung.fassung (org, id)
@@ -165,6 +176,13 @@ ALTER TABLE abrechnung.angebot ADD CONSTRAINT angebot_entschieden CHECK (
     AND (rueckzug_grund <> '') = (stand = 'zurueckgezogen')
 );
 
+-- Der Kern trimmt jeden Grund und weist einen leeren ab: Ein Grund steht ohne Leerzeichen am Rand, einer
+-- nur aus Leerzeichen also nie (leer ist er nur, wo der Stand keinen hat, siehe oben).
+ALTER TABLE abrechnung.angebot ADD CONSTRAINT angebot_gruende_getrimmt CHECK (
+    absage_grund = btrim(absage_grund) AND rueckzug_grund = btrim(rueckzug_grund)
+    AND berichtigung_grund = btrim(berichtigung_grund)
+);
+
 CREATE TABLE abrechnung.angebot_zeile (
     angebot_id uuid NOT NULL REFERENCES abrechnung.angebot (id),
     platz integer NOT NULL CHECK (platz BETWEEN 1 AND 50),
@@ -207,8 +225,9 @@ CREATE INDEX verlauf_org_folge ON abrechnung.verlauf (org, folge);
 -- Sperren. Trigger gelten fuer jede Rolle, auch fuer den Verwalter.
 -- ----------------------------------------------------------------------------
 
--- Verlauf, Fassung, Position, verworfene Fassungen und ausgeblendete Pakete: nur anhaengen, nie
--- aendern, loeschen oder leeren.
+-- Verlauf, Fassung, Position, Paket, Paketzeile, verworfene Fassungen und ausgeblendete Pakete: nur
+-- anhaengen, nie aendern, loeschen oder leeren. Ein Paket wird nicht geaendert, sondern ausgeblendet
+-- (eigene Tabelle); statt es zu aendern, legt die Pflege ein neues an.
 CREATE FUNCTION abrechnung.unveraenderlich() RETURNS trigger
     LANGUAGE plpgsql SET search_path = pg_catalog AS $$
 BEGIN
@@ -227,6 +246,14 @@ CREATE TRIGGER nie_leeren BEFORE TRUNCATE ON abrechnung.fassung
 CREATE TRIGGER nur_anhaengen BEFORE UPDATE OR DELETE ON abrechnung.position
     FOR EACH ROW EXECUTE FUNCTION abrechnung.unveraenderlich();
 CREATE TRIGGER nie_leeren BEFORE TRUNCATE ON abrechnung.position
+    FOR EACH STATEMENT EXECUTE FUNCTION abrechnung.unveraenderlich();
+CREATE TRIGGER nur_anhaengen BEFORE UPDATE OR DELETE ON abrechnung.paket
+    FOR EACH ROW EXECUTE FUNCTION abrechnung.unveraenderlich();
+CREATE TRIGGER nie_leeren BEFORE TRUNCATE ON abrechnung.paket
+    FOR EACH STATEMENT EXECUTE FUNCTION abrechnung.unveraenderlich();
+CREATE TRIGGER nur_anhaengen BEFORE UPDATE OR DELETE ON abrechnung.paket_zeile
+    FOR EACH ROW EXECUTE FUNCTION abrechnung.unveraenderlich();
+CREATE TRIGGER nie_leeren BEFORE TRUNCATE ON abrechnung.paket_zeile
     FOR EACH STATEMENT EXECUTE FUNCTION abrechnung.unveraenderlich();
 CREATE TRIGGER nur_anhaengen BEFORE UPDATE OR DELETE ON abrechnung.fassung_verworfen
     FOR EACH ROW EXECUTE FUNCTION abrechnung.unveraenderlich();

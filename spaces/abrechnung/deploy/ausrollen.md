@@ -82,18 +82,28 @@ Was die Datenbank selbst sperrt, mit Triggern für jede Rolle, auch für den Ver
 Fassungen und ihre Positionen ändern sich nie und lassen sich nicht löschen; eine Position entsteht nur in der
 Transaktion, die ihre Fassung anlegt, eine bestehende Fassung bekommt also keine dazu. Eine Fassung, die noch nicht
 gilt, lässt sich durch eine neue ersetzen: Die alte bleibt als verworfen stehen, in `fassung_verworfen`, und zwar nur
-in der Transaktion, die die ersetzende anlegt, und nur, solange sie nach der Uhr der Datenbank noch nicht gilt. Unter
-den nicht verworfenen Fassungen kommt jeder Tag höchstens einmal vor, und eine neue gilt nach allen anderen; das prüft
-die Datenbank beim Festschreiben, und zwar nur in READ COMMITTED. Darum dürfen Rolle und Datenbank
-`default_transaction_isolation` nicht auf REPEATABLE READ oder SERIALIZABLE stellen, sonst scheitert jedes Anlegen
-einer Fassung (die Probe des Speichers in Stufe 3 prüft das). Ein Paket ändert sich nie; ausgeblendet wird es nur
-durch eine Zeile in `paket_ausgeblendet`. An diese beiden Tabellen wird nur angehängt. Ein Angebot entsteht nur als
-Entwurf in Version 1, ohne Nummer und ohne Felder des Sendens; danach ändert es sich nur auf den Wegen des Kerns
-(Entwurf bearbeiten, senden, verwerfen; ein gesendetes nur noch annehmen, ablehnen oder zurückziehen; eine
-Entscheidung wird nur mit Grund berichtigt; ein zurückgezogenes ändert sich nie mehr), und seine Zeilen ändern sich
-nur, solange es ein Entwurf ist. Leeren (TRUNCATE) ist bei Verlauf, Fassung, Position, verworfenen Fassungen,
-ausgeblendeten Paketen, Angebot und Angebotszeilen gesperrt. Dazu kommen die Rechte der Rolle `abrechnung_dienst`
-(Schritt 3): Sie ändert nur Kunden, Angebote und den Zähler und löscht nur Zeilen eines Entwurfs.
+in der Transaktion, die die ersetzende anlegt, und nur, solange sie nach der Uhr der Datenbank noch nicht gilt; eine
+neue ersetzt höchstens eine. Unter den nicht verworfenen Fassungen kommt jeder Tag höchstens einmal vor, und eine neue
+gilt nach allen anderen; das prüft die Datenbank beim Festschreiben, und zwar nur in READ COMMITTED. Das Anlegen einer
+Fassung stellt READ COMMITTED darum selbst ein, gleich was Rolle oder Datenbank als
+`default_transaction_isolation` vorgeben. Die übrigen schreibenden Wege des Dienstes übernehmen die Vorgabe und sind
+für READ COMMITTED gebaut, die Vorgabe von PostgreSQL; unter REPEATABLE READ oder SERIALIZABLE scheitern gleichzeitige
+Änderungen dort öfter mit „Bitte noch einmal versuchen“ (die Probe des Speichers in Stufe 3 prüft die Vorgabe). Ein
+Paket und seine Zeilen ändern sich nie und lassen sich nicht löschen; ausgeblendet wird ein Paket nur durch eine Zeile
+in `paket_ausgeblendet`. An diese beiden Tabellen wird nur angehängt. Ein Angebot entsteht nur als Entwurf in Version
+1, ohne Nummer und ohne Felder des Sendens; danach ändert es sich nur auf den Wegen des Kerns (Entwurf bearbeiten,
+senden, verwerfen; ein gesendetes nur noch annehmen, ablehnen oder zurückziehen; eine Entscheidung wird nur mit Grund
+berichtigt; ein zurückgezogenes ändert sich nie mehr), und seine Zeilen ändern sich nur, solange es ein Entwurf ist.
+Absage-, Rückzugs- und Berichtigungsgrund stehen ohne Leerzeichen am Rand. Leeren (TRUNCATE) ist bei Verlauf,
+Fassung, Position, Paket, Paketzeile, verworfenen Fassungen, ausgeblendeten Paketen, Angebot und Angebotszeilen
+gesperrt. Dazu kommen die Rechte der Rolle `abrechnung_dienst` (Schritt 3): Sie ändert nur Kunden, Angebote und den
+Zähler und löscht nur Zeilen eines Entwurfs.
+
+Was die Datenbank nicht prüft, nur der Dienst (Kern und Schnittstelle): wer welchen Weg gehen darf (Mensch oder
+Agent), die Bestätigung beim Annehmen eines abgelaufenen Angebots (die Datenbank nimmt `angenommen` auch nach
+`gueltig_bis` an, mit oder ohne Bestätigung), dass kein Angebot aus einem ausgeblendeten Paket entsteht (ein Angebot
+kennt sein Paket nicht, seine Zeilen sind Abschriften) und die Preise einer Zeile gegen die Preisliste. Wer an der
+Schnittstelle vorbei mit SQL schreibt, umgeht diese Regeln.
 
 1. **Eigenes Ja des Betreibers:** Probelauf auf der echten Datenbank, in **einer** Transaktion mit `ROLLBACK`, auf dem
    Mini-PC:
@@ -136,13 +146,14 @@ Dienst den Start ab und nennt den Namen der Einstellung.
    `ABRECHNUNG_TAG=<Git-Kurz-SHA> docker compose run --rm --no-deps abrechnung python -m spaces.abrechnung.deploy.speicher_probe; echo "Rückgabe $?"`.
    Sie ruft jede lesende Abfrage des Dienstes für `<kurzname>` auf, fragt als Rolle des Dienstes
    `show default_transaction_isolation` ab und versucht in einer Transaktion, die immer zurückgerollt wird, Verlauf
-   und Fassung zu ändern und zu löschen und die beiden Tabellen `fassung_verworfen` und `paket_ausgeblendet` zu
-   leeren. Sie schreibt nichts. Erwartung jetzt: zehn Zeilen mit `ok`, zwei Zeilen mit `OFFEN` (noch kein Verlauf,
-   noch keine Fassung, also nichts, woran sich Ändern und Löschen prüfen ließen) und `Rückgabe 3`. Darunter steht
-   `ok isolation read committed`: Die Rolle beginnt jede Transaktion in READ COMMITTED. Steht dort
-   `FEHLER isolation read committed`, stellen Rolle oder Datenbank REPEATABLE READ oder SERIALIZABLE ein, und jedes
-   Anlegen einer Fassung scheiterte. Steht dort irgendein `FEHLER`: anhalten, den Dienst nicht starten und klären;
-   für die Isolation zeigt
+   und Fassung zu ändern und zu löschen und `paket`, `paket_zeile`, `fassung_verworfen` und `paket_ausgeblendet` zu
+   leeren. Sie schreibt nichts. Erwartung jetzt: zwölf Zeilen mit `ok`, zwei Zeilen mit `OFFEN` (noch kein Verlauf,
+   noch keine Fassung, also nichts, woran sich Ändern und Löschen prüfen ließen) und `Rückgabe 3`. Eine der Zeilen
+   mit `ok` ist `ok isolation read committed`: Die Rolle beginnt jede Transaktion in READ COMMITTED, wofür die
+   schreibenden Wege des Dienstes gebaut sind. Steht dort `FEHLER isolation read committed`, stellen Rolle oder
+   Datenbank REPEATABLE READ oder SERIALIZABLE ein; das Anlegen einer Fassung gelänge trotzdem (es stellt READ
+   COMMITTED selbst ein), aber gleichzeitige Änderungen an Angeboten, Kunden und Paketen scheiterten öfter. Steht dort
+   irgendein `FEHLER`: anhalten, den Dienst nicht starten und klären; für die Isolation zeigt
    `printf '%s\n' "SELECT setdatabase, setrole, setconfig FROM pg_db_role_setting;" | <psql>`, wo sie gesetzt ist.
    Eine Änderung daran braucht ein eigenes Ja.
 4. **Eigenes Ja des Betreibers:** Dienst starten, auf dem Mini-PC:
@@ -190,10 +201,10 @@ Preis in einer schon geltenden wird nur durch eine neue Fassung mit einem späte
    und lässt die Fassung, wie sie ist.
 3. **Eigenes Ja des Betreibers:** die Probe des Speichers wiederholen, jetzt mit Verlauf und Fassung, im laufenden
    Container: `docker exec abrechnung python -m spaces.abrechnung.deploy.speicher_probe; echo "Rückgabe $?"`.
-   Erwartung: vierzehn Zeilen mit `ok`, darunter `isolation read committed`, `verlauf aendern gesperrt`,
+   Erwartung: sechzehn Zeilen mit `ok`, darunter `isolation read committed`, `verlauf aendern gesperrt`,
    `verlauf loeschen gesperrt`, `fassung aendern gesperrt`, `fassung loeschen gesperrt`,
-   `fassung_verworfen leeren gesperrt` und `paket_ausgeblendet leeren gesperrt`, und `Rückgabe 0`. Sonst anhalten
-   und nicht weiterschalten.
+   `fassung_verworfen leeren gesperrt`, `paket_ausgeblendet leeren gesperrt`, `paket leeren gesperrt` und
+   `paket_zeile leeren gesperrt`, und `Rückgabe 0`. Sonst anhalten und nicht weiterschalten.
 
 ## Stufe 5: Bereich und Einlass
 
@@ -315,14 +326,15 @@ Von hinten nach vorn, jeder Punkt für sich. Ein Punkt, dessen Stufe nie erreich
   Menschen über die Seite `/pflege`; eine Preisliste per Datei geht nur über den Rückweg auf `melden`, Stufe 4 und
   wieder `scharf`, jeder Schritt mit eigenem Ja. Die Seite `/pflege` ist nur in den Tests im Browser gelaufen, nie
   über den Reiter der App.
-- Die Probe des Speichers prüft die Sperren nur an Verlauf und Fassung (ändern, löschen) und an `fassung_verworfen`
-  und `paket_ausgeblendet` (leeren), und das als Rolle des Dienstes: „gesperrt“ zeigt dort nur, dass der Rolle die
-  Rechte fehlen (ändern, löschen und leeren darf sie dort nichts). Die Trigger selbst, die auch den Verwalter
-  sperren, sind nur durch die Tests gegen PostgreSQL 17 belegt, ebenso die Sperren beim Einfügen (Positionen nur mit
-  ihrer Fassung, Angebote nur als Entwurf, verworfen nur eine Fassung, die noch nicht gilt), die Prüfung der Fassungen
-  beim Festschreiben und die Sperren gesendeter, entschiedener und zurückgezogener Angebote.
+- Die Probe des Speichers prüft die Sperren nur an Verlauf und Fassung (ändern, löschen) und an `paket`,
+  `paket_zeile`, `fassung_verworfen` und `paket_ausgeblendet` (leeren), und das als Rolle des Dienstes: „gesperrt“
+  zeigt dort nur, dass der Rolle die Rechte fehlen (ändern, löschen und leeren darf sie dort nichts). Die Trigger
+  selbst, die auch den Verwalter sperren, sind nur durch die Tests gegen PostgreSQL 17 belegt, ebenso die Sperren
+  beim Einfügen (Positionen nur mit ihrer Fassung, Angebote nur als Entwurf, verworfen nur eine Fassung, die noch
+  nicht gilt, und je neue Fassung nur eine), die Prüfung der Fassungen beim Festschreiben und die Sperren
+  gesendeter, entschiedener und zurückgezogener Angebote.
 - Ob Rolle oder Datenbank auf der Supabase des Mini-PC eine andere `default_transaction_isolation` als READ
   COMMITTED einstellen, ist ungeprüft. Die Probe des Speichers in Stufe 3 fragt das als Rolle des Dienstes ab, bevor
-  der Dienst startet und bevor die erste Fassung angelegt wird.
+  der Dienst startet. Das Anlegen einer Fassung hängt nicht davon ab; es stellt READ COMMITTED selbst ein.
 - Der Dienst liest DSN, Dienst-Schlüssel und Aussteller nur beim Start. Nach `deploy/db_abrechnung.sh` oder einer
   neuen Datei braucht er `up -d --no-deps abrechnung` mit eigenem Ja.
