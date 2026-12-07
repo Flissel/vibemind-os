@@ -309,6 +309,20 @@ def test_weiterleitung_ohne_kopf(mit_schluessel) -> None:
     assert len(_Fremd.koepfe) == 1 and "authorization" not in _Fremd.koepfe[0]
 
 
+def test_mit_kopf_geht_nichts_ueber_den_proxy(mit_schluessel, monkeypatch) -> None:
+    from test_coding_auftrag import _ProxyFalle, _proxy_setzen  # derselbe Ordner
+
+    falle = _ProxyFalle()
+    _proxy_setzen(monkeypatch, falle)
+    try:
+        mit_schluessel.antworten = {"/api/stand": (200, LAUFEND)}
+        assert cs.stand_lesen() == {"success": True, "daten": LAUFEND}
+    finally:
+        falle.schliessen()
+    assert falle.verbindungen == 0
+    assert mit_schluessel.koepfe[0]["authorization"] == f"Bearer {ORG_SCHLUESSEL}"
+
+
 # ── Ende-zu-Ende am Router (Planer und Ausfuehrer als Attrappen) ─────────
 
 class _Recorder:

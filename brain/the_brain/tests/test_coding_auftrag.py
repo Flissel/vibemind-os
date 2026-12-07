@@ -9,8 +9,10 @@ from __future__ import annotations
 
 import copy
 import json
+import socket
 import sys
 import threading
+import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -753,3 +755,83 @@ def test_abgelehnt_ueber_http_sagt_ohne_zugang(zugang) -> None:
         ca.starten(_bestaetigt(), tabelle=_Tabelle(), trace_id="t")
     assert str(fehler.value) == ca.OHNE_ZUGANG
     assert dienst.koepfe[0]["authorization"] == f"Bearer {ORG_SCHLUESSEL}"
+
+
+# ── Kein Proxy mit Kopf, kein Schreibschluessel ueber eine Weiterleitung ─────
+
+class _ProxyFalle:
+    """Ein Proxy auf 127.0.0.1, der nur zaehlt: jede Verbindung wird gezaehlt und sofort geschlossen."""
+
+    def __init__(self):
+        self.verbindungen = 0
+        self._sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        self._sock.bind(("127.0.0.1", 0))
+        self._sock.listen(8)
+        self._sock.settimeout(0.1)
+        self.adresse = f"http://127.0.0.1:{self._sock.getsockname()[1]}"
+        self._halt = threading.Event()
+        self._faden = threading.Thread(target=self._annehmen, daemon=True)
+        self._faden.start()
+
+    def _annehmen(self):
+        while not self._halt.is_set():
+            try:
+                verbindung, _ = self._sock.accept()
+            except socket.timeout:
+                continue
+            except OSError:
+                return
+            self.verbindungen += 1
+            verbindung.close()
+
+    def schliessen(self):
+        self._halt.set()
+        self._faden.join(2)
+        self._sock.close()
+
+
+def _proxy_setzen(monkeypatch, falle):
+    """Alle Proxy-Einstellungen der Umgebung zeigen auf die Falle; keine Ausnahme fuer 127.0.0.1.
+
+    ``urlopen`` merkt sich seinen Oeffner samt der Proxys vom ersten Aufruf im Prozess; ohne Zuruecksetzen
+    saehe der Test die Umgebung nicht, die ein frisch gestarteter Prozess saehe."""
+    for name in ("NO_PROXY", "no_proxy"):
+        monkeypatch.delenv(name, raising=False)
+    for name in ("HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"):
+        monkeypatch.setenv(name, falle.adresse)
+    monkeypatch.setattr(urllib.request, "_opener", None)
+
+
+@pytest.fixture()
+def proxy_falle(monkeypatch):
+    falle = _ProxyFalle()
+    _proxy_setzen(monkeypatch, falle)
+    yield falle
+    falle.schliessen()
+
+
+def test_mit_kopf_geht_nichts_ueber_den_proxy(zugang, proxy_falle) -> None:
+    dienst, _ = zugang
+    assert ca.auftrag_senden(SATZ)[0] == 200
+    assert ca.gesundheit()[0] == 200
+    assert proxy_falle.verbindungen == 0
+    assert [k.get("authorization") for k in dienst.koepfe] == [f"Bearer {ORG_SCHLUESSEL}"] * 2
+
+
+def test_ohne_kopf_bleibt_der_proxy_wie_bisher(zugang, proxy_falle, monkeypatch) -> None:
+    dienst, _ = zugang
+    monkeypatch.setenv("VIBEMIND_ZUGANG_SCHLUESSEL_ZIELE", "")
+    assert ca.gesundheit() == (0, None)
+    assert proxy_falle.verbindungen >= 1 and dienst.koepfe == []
+
+
+def test_weiterleitung_ohne_schreibschluessel(zugang) -> None:
+    dienst, neu = zugang
+    zweiter = neu()
+    zweiter.antwort = (200, {"auftrag": KENNUNG, "angestossen": True})
+    dienst.weiter_nach = f"http://127.0.0.1:{zweiter.port}/api/auftrag"
+    ca.auftrag_senden(SATZ)
+    assert dienst.koepfe[0][ca.KOPF_SCHLUESSEL.lower()] == "nur-im-test"
+    assert len(zweiter.koepfe) == 1
+    assert ca.KOPF_SCHLUESSEL.lower() not in zweiter.koepfe[0]
+    assert "authorization" not in zweiter.koepfe[0]

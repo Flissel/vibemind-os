@@ -6,12 +6,16 @@ Das Gehirn schickt ``Authorization: Bearer vmk_...`` nur an Urspruenge aus
 werden entfernt. Hat der Schluessel nicht die erwartete Form, gibt es keinen Kopf und je Prozess
 genau eine Warnung, nie mit dem Wert. Ein Ursprung zaehlt nur mit http oder https und ohne
 Zugangsdaten in der Adresse. Weiterleitungen sind Sache der Aufrufer: sie folgen keiner mit Kopf.
+Eine Anfrage mit Kopf geht nie ueber einen Proxy aus der Umgebung (``HTTP_PROXY`` usw.), sonst laege
+der Schluessel bei ihm, bei http sogar im Klartext: ``oeffner_ohne_proxy()`` fuer urllib,
+``ohne_proxy()`` als ``proxies=`` fuer requests.
 """
 from __future__ import annotations
 
 import logging
 import os
 import re
+import urllib.request
 from typing import Dict, Mapping, Optional
 from urllib.parse import urlsplit
 
@@ -38,6 +42,18 @@ def _einmal_warnen(zeile: str) -> None:
     if zeile not in _gewarnt:
         _gewarnt.add(zeile)
         logger.warning(zeile)
+
+
+def oeffner_ohne_proxy() -> urllib.request.OpenerDirector:
+    """urllib-Oeffner ohne Proxy; Weiterleitung und ``add_unredirected_header`` wirken wie bei ``urlopen``."""
+    return urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+
+def ohne_proxy() -> Dict[str, None]:
+    """``proxies=`` fuer requests: kein Proxy aus der Umgebung, auch nicht ``ALL_PROXY``.
+
+    Jedes Mal neu, denn requests ergaenzt das Woerterbuch beim Zusammenfuehren mit der Umgebung."""
+    return {"http": None, "https": None, "all": None}
 
 
 def ursprung(url: str) -> str:

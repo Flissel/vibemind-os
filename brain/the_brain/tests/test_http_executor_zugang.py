@@ -151,7 +151,41 @@ def test_http_ziel_mit_kopf_folgt_keiner_weiterleitung(zweig, umgebung, dienst, 
     assert len(dienst.anfragen) == 1 and dienst.anfragen[0].pfad == "/api/liste"
     assert dienst.anfragen[0].koepfe.get("authorization") == KOPF
     assert zweiter_dienst.anfragen == []
-    # Entweder ein Fehler aus raise_for_status oder die 302-Antwort selbst; nie das Ziel der Umleitung.
-    assert r.get("result") != {"ok": True}
+    # Mit Kopf ist eine Weiterleitung ein Fehler, nie ein Erfolg und nie das Ziel der Umleitung.
+    assert r["ok"] is False and "result" not in r
+    assert r["error"] == "RuntimeError: HTTP 302"
     assert ORG_SCHLUESSEL not in json.dumps(r, ensure_ascii=False)
+    assert zaehler["riegel"] == _riegel_erwartet(name)
+
+
+@pytest.mark.parametrize("methode", ["GET", "POST"])
+def test_http_ziel_mit_kopf_geht_nicht_ueber_den_proxy(zweig, umgebung, dienst, methode):
+    from test_coding_auftrag import _ProxyFalle, _proxy_setzen  # derselbe Ordner
+
+    name, zaehler = zweig
+    umgebung.setenv("VIBEMIND_ZUGANG_SCHLUESSEL_ZIELE", dienst.adresse)
+    falle = _ProxyFalle()
+    _proxy_setzen(umgebung, falle)
+    try:
+        r = _rufen(dienst.adresse + "/api/liste", methode)
+    finally:
+        falle.schliessen()
+    assert falle.verbindungen == 0
+    assert r["ok"] is True and r["result"] == {"ok": True}
+    assert len(dienst.anfragen) == 1 and dienst.anfragen[0].koepfe.get("authorization") == KOPF
+    assert zaehler["riegel"] == _riegel_erwartet(name)
+
+
+def test_http_ziel_ohne_kopf_bleibt_der_proxy_wie_bisher(zweig, umgebung, dienst):
+    name, zaehler = zweig
+    from test_coding_auftrag import _ProxyFalle, _proxy_setzen  # derselbe Ordner
+
+    falle = _ProxyFalle()
+    _proxy_setzen(umgebung, falle)
+    try:
+        r = _rufen(dienst.adresse + "/api/liste")
+    finally:
+        falle.schliessen()
+    assert falle.verbindungen >= 1 and dienst.anfragen == []
+    assert r["ok"] is False
     assert zaehler["riegel"] == _riegel_erwartet(name)

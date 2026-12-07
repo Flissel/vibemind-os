@@ -49,7 +49,7 @@ import urllib.request
 from typing import Any, Callable, Dict, Mapping, Optional, Tuple
 
 from .geheimnis import geheimnis
-from .zugang_kopf import kopf_fuer
+from .zugang_kopf import kopf_fuer, oeffner_ohne_proxy
 
 logger = logging.getLogger("brain.coding_auftrag")
 
@@ -132,12 +132,18 @@ def _anfrage(methode: str, pfad: str, koerper: Optional[Dict[str, Any]] = None,
     daten = json.dumps(koerper).encode("utf-8") if koerper is not None else None
     url = _basis() + pfad
     frage = urllib.request.Request(url, data=daten, method=methode,
-                                   headers={"Content-Type": "application/json", **(kopf or {})})
-    # Schluessel der Organisation nie ueber eine Weiterleitung (urllib reicht ihn dann nicht weiter).
-    for name, wert in kopf_fuer(url).items():
+                                   headers={"Content-Type": "application/json"})
+    # Schreibschluessel und Schluessel der Organisation nie ueber eine Weiterleitung (urllib reicht
+    # Koepfe aus add_unredirected_header dann nicht weiter).
+    for name, wert in (kopf or {}).items():
         frage.add_unredirected_header(name, wert)
+    zugang = kopf_fuer(url)
+    for name, wert in zugang.items():
+        frage.add_unredirected_header(name, wert)
+    # Mit Zugangsschluessel nie ueber einen Proxy aus der Umgebung; ohne ihn wie bisher.
+    oeffnen = oeffner_ohne_proxy().open if zugang else urllib.request.urlopen
     try:
-        with urllib.request.urlopen(frage, timeout=WARTEN_S) as antwort:
+        with oeffnen(frage, timeout=WARTEN_S) as antwort:
             return antwort.status, json.loads(antwort.read().decode("utf-8"))
     except urllib.error.HTTPError as fehler:
         try:

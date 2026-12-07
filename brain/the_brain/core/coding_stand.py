@@ -21,7 +21,7 @@ import urllib.parse
 import urllib.request
 from typing import Any, Dict, List, Mapping, Optional, Tuple
 
-from .zugang_kopf import kopf_fuer
+from .zugang_kopf import kopf_fuer, oeffner_ohne_proxy
 
 VORGABE_URL = "http://host.docker.internal:8163"
 WARTEN_S = 5.0
@@ -48,9 +48,12 @@ def _holen(pfad: str, **parameter: Any) -> Tuple[int, Optional[Dict[str, Any]]]:
     try:
         anfrage = urllib.request.Request(url)
         # Schluessel der Organisation nie ueber eine Weiterleitung (urllib reicht ihn dann nicht weiter).
-        for name, wert in kopf_fuer(url).items():
+        zugang = kopf_fuer(url)
+        for name, wert in zugang.items():
             anfrage.add_unredirected_header(name, wert)
-        with urllib.request.urlopen(anfrage, timeout=WARTEN_S) as antwort:
+        # Mit Zugangsschluessel nie ueber einen Proxy aus der Umgebung; ohne ihn wie bisher.
+        oeffnen = oeffner_ohne_proxy().open if zugang else urllib.request.urlopen
+        with oeffnen(anfrage, timeout=WARTEN_S) as antwort:
             return antwort.status, json.loads(antwort.read().decode("utf-8"))
     except urllib.error.HTTPError as fehler:
         try:

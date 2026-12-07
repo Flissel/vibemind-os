@@ -48,7 +48,7 @@ from .openfang_runtime_authority import (
     RuntimeAuthorityPending,
     RuntimeInvocationContext,
 )
-from .zugang_kopf import kopf_fuer
+from .zugang_kopf import kopf_fuer, ohne_proxy
 
 logger = logging.getLogger(__name__)
 
@@ -240,22 +240,25 @@ class HttpExecutor(_BaseRemoteExecutor):
         except Exception:  # noqa: BLE001
             _riegel = False
         # Zugangsschluessel der Organisation nur fuer Urspruenge aus VIBEMIND_ZUGANG_SCHLUESSEL_ZIELE,
-        # und dann keine Weiterleitung: der Kopf geht nur an die genannte Adresse. Ohne Kopf bleibt
-        # der Aufruf wie bisher.
+        # und dann keine Weiterleitung und kein Proxy aus der Umgebung: der Kopf geht nur an die
+        # genannte Adresse. Eine Weiterleitung ist dann ein Fehler, kein Erfolg. Ohne Kopf bleibt der
+        # Aufruf wie bisher.
         kopf = kopf_fuer(self.url)
         if _riegel:
             resp = self._senden_mit_riegel(payload, timeout, _custom_spaces, kopf)
         elif kopf:
             if self.method in ("GET", "DELETE"):
                 resp = requests.request(self.method, self.url, params=payload, timeout=timeout,
-                                        headers=kopf, allow_redirects=False)
+                                        headers=kopf, allow_redirects=False, proxies=ohne_proxy())
             else:
                 resp = requests.request(self.method, self.url, json=payload, timeout=timeout,
-                                        headers=kopf, allow_redirects=False)
+                                        headers=kopf, allow_redirects=False, proxies=ohne_proxy())
         elif self.method in ("GET", "DELETE"):
             resp = requests.request(self.method, self.url, params=payload, timeout=timeout)
         else:
             resp = requests.request(self.method, self.url, json=payload, timeout=timeout)
+        if kopf and 300 <= resp.status_code < 400:
+            raise RuntimeError(f"HTTP {resp.status_code}")
         resp.raise_for_status()
         ct = resp.headers.get("content-type", "")
         if ct.startswith("application/json"):
@@ -271,7 +274,9 @@ class HttpExecutor(_BaseRemoteExecutor):
         (nach dem Anhaengen der Abfrage), dann vor JEDEM weiteren Sprung das Ziel der Umleitung.
         Die Pruefung der Umleitung laeuft als Haken an der Antwort, bevor die Bibliothek ihr folgt.
         Verglichen wird der Port, nicht der Name (``custom_spaces.ist_adresse_eines_custom_space``).
-        Mit ``kopf`` (Zugangsschluessel) gehen die Koepfe mit, und es wird keiner Weiterleitung gefolgt."""
+        Mit ``kopf`` (Zugangsschluessel) gehen die Koepfe mit, es wird keiner Weiterleitung gefolgt, und
+        kein Proxy aus der Umgebung wird genommen (``ohne_proxy()`` vor dem Zusammenfuehren mit der
+        Umgebung; requests streicht die leeren Eintraege danach, und ohne Eintrag geht es direkt)."""
         def umleitung_pruefen(antwort: Any, *_a: Any, **_k: Any) -> Any:
             if antwort.is_redirect or antwort.is_permanent_redirect:
                 ziel = requests.compat.urljoin(antwort.url, antwort.headers.get("location") or "")
@@ -297,7 +302,8 @@ class HttpExecutor(_BaseRemoteExecutor):
             vorbereitet = sitzung.prepare_request(anfrage)
             if custom_spaces.ist_adresse_eines_custom_space(vorbereitet.url):
                 raise PermissionError(custom_spaces.NUR_FESTER_WEG)
-            umgebung = sitzung.merge_environment_settings(vorbereitet.url, {}, None, None, None)
+            umgebung = sitzung.merge_environment_settings(vorbereitet.url, ohne_proxy() if kopf else {},
+                                                          None, None, None)
             if kopf:
                 return sitzung.send(vorbereitet, timeout=timeout, allow_redirects=False, **umgebung)
             return sitzung.send(vorbereitet, timeout=timeout, **umgebung)
