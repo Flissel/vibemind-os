@@ -200,6 +200,46 @@ def test_andere_datenbankfehler_sales_gestoert(sales_db: tuple[pg.Dsn, pg.Dsn], 
     nicht_da(lambda: SalesLeser(dienst_pool, ERSATZ).kontakt(LEAD), SALES_GESTOERT)
 
 
+def _ersatz_mit(verwalter: str, schema: LiteralString, kontakt_spalten: LiteralString, kontakt_werte: LiteralString,
+                mails_spalten: LiteralString, mails_werte: LiteralString) -> None:
+    """Ein weiterer Ersatz in derselben Kopie, dessen Funktionen andere Spalten liefern als der Vertrag:
+    So saehe es aus, wenn sales-claw die Funktionen aendert, ohne die Abrechnung mitzuziehen."""
+    with pg.verbinden(verwalter) as c, c.transaction():
+        c.execute("CREATE SCHEMA " + schema)
+        c.execute("CREATE FUNCTION " + schema + ".lead_fuer_abrechnung(p_lead_id uuid) RETURNS TABLE("
+                  + kontakt_spalten + ") LANGUAGE sql STABLE SECURITY DEFINER"
+                  " SET search_path = pg_catalog, pg_temp AS $$ SELECT " + kontakt_werte + " $$")
+        c.execute("CREATE FUNCTION " + schema + ".mails_fuer_abrechnung(p_lead_id uuid, p_tage integer)"
+                  " RETURNS TABLE(" + mails_spalten + ") LANGUAGE sql STABLE SECURITY DEFINER"
+                  " SET search_path = pg_catalog, pg_temp AS $$ SELECT " + mails_werte + " $$")
+        c.execute("REVOKE ALL ON ALL FUNCTIONS IN SCHEMA " + schema + " FROM PUBLIC")
+        c.execute("GRANT USAGE ON SCHEMA " + schema + " TO abrechnung_dienst")
+        c.execute("GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA " + schema + " TO abrechnung_dienst")
+
+
+def test_umbenannte_spalte_sales_gestoert(sales_db: tuple[pg.Dsn, pg.Dsn], dienst_pool: ConnectionPool):
+    """Liefert eine Funktion eine Spalte unter anderem Namen, ist das eine Stoerung (503), kein 500."""
+    _ersatz_mit(sales_db[0], "sales_umbenannt",
+                "name text, firma text, email text, bereiche text[], stufe text",
+                "'Erika Beispiel', '', 'erika@beispiel.test', '{}'::text[], 'new'",
+                "titel text, datum timestamp with time zone, anfang text",
+                "'Frage', now(), NULL::text")
+    for aufruf in beide(SalesLeser(dienst_pool, "sales_umbenannt")):
+        nicht_da(aufruf, SALES_GESTOERT)
+
+
+def test_falscher_typ_sales_gestoert(sales_db: tuple[pg.Dsn, pg.Dsn], dienst_pool: ConnectionPool):
+    """`bereiche` als text statt text[] wird nie in einzelne Zeichen zerlegt, `datum` als text nie
+    weitergereicht: beides ist eine Stoerung."""
+    _ersatz_mit(sales_db[0], "sales_text",
+                "name text, firma text, mail text, bereiche text, stufe text",
+                "'Erika Beispiel', '', 'erika@beispiel.test', 'Web', 'new'",
+                "betreff text, datum text, anfang text",
+                "'Frage', '2026-01-01', NULL::text")
+    for aufruf in beide(SalesLeser(dienst_pool, "sales_text")):
+        nicht_da(aufruf, SALES_GESTOERT)
+
+
 def _freier_port() -> int:
     """Ein Port am eigenen Rechner, an dem gerade niemand lauscht."""
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
