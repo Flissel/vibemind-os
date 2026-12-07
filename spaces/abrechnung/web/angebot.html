@@ -28,7 +28,7 @@
   <section id="teil-angaben" class="teil" hidden>
     <div class="titelreihe">
       <h2>Angaben</h2>
-      <span id="stand"></span>
+      <span><span id="stand"></span> <span id="vertrag-marke"></span></span>
     </div>
     <dl id="angaben" class="angaben"></dl>
   </section>
@@ -36,7 +36,10 @@
   <section class="teil">
     <form id="formular" novalidate>
       <div id="kopfwahl" class="reihe">
-        <label>Kunde <select id="kunde"></select></label>
+        <label>Angebot <select id="fuer" aria-label="Angebot"><option value="kunde">für einen Kunden</option><option value="projekt">für ein Projekt</option></select></label>
+        <label id="kunde-feld">Kunde <select id="kunde" aria-label="Kunde"></select></label>
+        <label id="projekt-feld" hidden>Projekt <input id="projekt" type="text" maxlength="80" aria-label="Projekt" placeholder="z. B. mein-projekt"></label>
+        <label id="kontakt-feld" hidden>Sales-Kontakt <input id="kontakt" type="text" maxlength="100" aria-label="Sales-Kontakt"></label>
         <label>Gültig nach dem Senden (Tage) <input id="tage" class="tage" type="number" min="1" max="90" step="1"></label>
       </div>
 

@@ -24,7 +24,7 @@ from spaces.abrechnung.beispiel import POSITIONEN, beispiel
 from spaces.abrechnung.dienst import Angemeldet, NichtAngemeldet, app_bauen
 from spaces.abrechnung.modell import Urheber
 from spaces.abrechnung.regeln import geschaeftstag
-from spaces.abrechnung.speicher import Gesperrt, berichtigtes_angebot
+from spaces.abrechnung.speicher import VERTRAG_SPERRT, Gesperrt, berichtigtes_angebot
 from spaces.abrechnung.tests import vorschau
 from spaces.abrechnung.tests.hilfen import A, z
 from spaces.abrechnung.tests.pg import datenbank, vorlage  # noqa: F401  (Fixtures)
@@ -941,7 +941,8 @@ def test_browser_pflege_kunden_anlegen_und_aendern(tab):
     formular.get_by_role("button", name="Kunde anlegen", exact=True).click()
     tab.warten_auf_meldung("Kunde angelegt.")
     assert tab.anfragen == [("POST", "/v1/kunden", {"rechnungsname": "Neu AG", "anschrift": "Weg 3\n00000 Ort",
-                                                    "mail": "post@example.org", "kontakt_ref": "kontakt-7"}, 201)]
+                                                    "mail": "post@example.org", "kontakt_ref": "kontakt-7",
+                                                    "steuernummer": ""}, 201)]
     assert "Neu AG" in tab.page.inner_text("#kunden") and "kontakt-7" in tab.page.inner_text("#kunden")
     assert tab.page.locator("#kunde-formular").count() == 0
 
@@ -955,7 +956,8 @@ def test_browser_pflege_kunden_anlegen_und_aendern(tab):
     tab.warten_auf_meldung("Kunde gespeichert.")
     assert tab.anfragen[1:] == [("PUT", f"/v1/kunden/{gmbh['id']}",
                                  {"version": gmbh["version"], "rechnungsname": "Beispiel GmbH",
-                                  "anschrift": gmbh["anschrift"], "mail": "rechnung@example.org"}, 200)]
+                                  "anschrift": gmbh["anschrift"], "mail": "rechnung@example.org",
+                                  "steuernummer": gmbh["steuernummer"]}, 200)]
     assert "rechnung@example.org" in tab.page.inner_text("#kunden")
 
 
@@ -972,7 +974,8 @@ def test_browser_pflege_kunde_inzwischen_geaendert_zeigt_den_satz(tab):
     tab.warten_auf_meldung("Der Kunde wurde inzwischen geändert. Bitte neu laden.")
     assert tab.anfragen == [("PUT", f"/v1/kunden/{gmbh['id']}",
                              {"version": gmbh["version"], "rechnungsname": "Beispiel GmbH",
-                              "anschrift": gmbh["anschrift"], "mail": "b@example.org"}, 409)]
+                              "anschrift": gmbh["anschrift"], "mail": "b@example.org",
+                              "steuernummer": gmbh["steuernummer"]}, 409)]
     assert tab.page.get_by_label("Mail", exact=True).input_value() == "b@example.org"    # nichts verloren
 
 
@@ -1177,3 +1180,227 @@ def test_browser_seite_hat_einen_eigenen_undurchsichtigen_hintergrund(tab, pfad,
     farbe = tab.page.locator("html").evaluate("e => getComputedStyle(e).backgroundColor")
     werte = [float(x) for x in re.findall(r"[\d.]+", farbe)]
     assert farbe.startswith("rgb") and (len(werte) == 3 or werte[3] == 1), farbe
+
+
+# --- Teil A: Angebot an ein Projekt, Empfaenger, Vertrag, Steuernummer (Aufgabe 5) ----------------
+
+PROJEKT = "probe-projekt"
+ZEILE = [{"schluessel": "beratung", "menge_hundertstel": 100}]
+
+
+def _versteckt(ort: Any) -> None:
+    """Genau ein Feld, und das ist verborgen (`is_hidden` allein gilt auch fuer ein fehlendes)."""
+    assert ort.count() == 1 and ort.is_hidden()
+
+
+def _projekt_entwurf(m: TestClient) -> dict[str, Any]:
+    r = m.post("/v1/angebote", json={"projekt_ref": PROJEKT, "kontakt_ref": "kontakt-9", "zeilen": ZEILE})
+    assert r.status_code == 201, r.text
+    return r.json()
+
+
+def _projekt_gesendet(m: TestClient) -> dict[str, Any]:
+    neu = _projekt_entwurf(m)
+    r = m.post(f"/v1/angebote/{neu['id']}/senden", json={"version": neu["version"], "empfaenger_name": "Probe GmbH",
+                                                         "empfaenger_anschrift": "Probeweg 1\n00000 Probeort"})
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def test_keine_seite_bietet_vertrag_unterschrieben_an():                          # Entscheidung 8
+    """Den Klick „Vertrag unterschrieben“ gibt es nur in Sales (Teil D); die Seiten rufen den Weg nie."""
+    for name in ("abrechnung.js", "angebot.js", "pflege.js", "abrechnung.html", "angebot.html", "pflege.html"):
+        quelle = (WEB / name).read_text(encoding="utf-8")
+        assert "Vertrag unterschrieben" not in quelle and "unterschreiben" not in quelle, name
+        assert not re.search(r'"/vertrag|/v1/vertraege', quelle), name
+
+
+def test_satz_zum_vertrag_ist_der_des_dienstes():
+    """Die Seite nennt bei einem Angebot mit Vertrag denselben Satz, mit dem der Dienst das Berichtigen sperrt."""
+    angebot = (WEB / "angebot.js").read_text(encoding="utf-8")
+    satz = re.search(r'const VERTRAG_SPERRT = "([^"]+)";', angebot)
+    assert satz and satz.group(1) == VERTRAG_SPERRT
+
+
+def test_browser_angebot_fuer_ein_projekt_anlegen_und_in_der_liste(tab):
+    tab.oeffnen("/angebot")
+    _versteckt(tab.page.get_by_label("Projekt", exact=True))
+    tab.page.get_by_label("Angebot", exact=True).select_option(label="für ein Projekt")
+    _versteckt(tab.page.get_by_label("Kunde", exact=True))
+    tab.page.get_by_label("Projekt", exact=True).fill(PROJEKT)
+    tab.page.get_by_label("Sales-Kontakt", exact=True).fill("kontakt-9")
+    tab.knopf("Zeile hinzufügen").click()
+    tab.knopf("Speichern").click()
+    tab.warten_auf_meldung("Gespeichert.")
+    [(methode, weg, rumpf, status)] = tab.anfragen
+    assert (methode, weg, status) == ("POST", "/v1/angebote", 201)
+    assert {k: rumpf[k] for k in ("kunde_id", "projekt_ref", "kontakt_ref")} == {
+        "kunde_id": None, "projekt_ref": PROJEKT, "kontakt_ref": "kontakt-9"}
+    angaben = tab.page.inner_text("#angaben")
+    assert f"Projekt\n{PROJEKT}" in angaben and "Sales-Kontakt\nkontakt-9" in angaben, angaben
+    # Nach dem Speichern steht das Formular weiter auf dem Projekt.
+    assert tab.page.get_by_label("Angebot", exact=True).input_value() == "projekt"
+    assert tab.page.get_by_label("Projekt", exact=True).input_value() == PROJEKT
+    assert tab.page.get_by_label("Sales-Kontakt", exact=True).input_value() == "kontakt-9"
+
+    tab.oeffnen("/")
+    liste = tab.page.inner_text("#angebote")
+    assert re.search(rf"Entwurf\tProjekt {PROJEKT}\t", liste), liste
+    assert f"Projekt {PROJEKT}" in tab.page.inner_text("#wartet")
+
+
+def test_browser_projekt_entwurf_wechselt_zum_kunden(tab):                         # Entscheidung 7
+    neu = _projekt_entwurf(tab.mensch)
+    kunde = tab.mensch.get("/v1/kunden").json()[0]
+    tab.oeffnen("/angebot?id=" + neu["id"])
+    tab.page.get_by_label("Angebot", exact=True).select_option(label="für einen Kunden")
+    _versteckt(tab.page.get_by_label("Projekt", exact=True))
+    _versteckt(tab.page.get_by_label("Sales-Kontakt", exact=True))
+    tab.page.get_by_label("Kunde", exact=True).select_option(kunde["id"])
+    tab.knopf("Speichern").click()
+    tab.warten_auf_meldung("Gespeichert.")
+    [(methode, weg, rumpf, status)] = tab.anfragen
+    assert (methode, weg, status) == ("PUT", f"/v1/angebote/{neu['id']}", 200)
+    assert {k: rumpf[k] for k in ("kunde_id", "projekt_ref", "kontakt_ref")} == {
+        "kunde_id": kunde["id"], "projekt_ref": "", "kontakt_ref": ""}
+    assert f"Kunde\n{kunde['rechnungsname']}" in tab.page.inner_text("#angaben")
+
+
+def test_browser_projekt_angebot_senden_fragt_den_empfaenger(tab):                 # Entscheidung 6
+    neu = _projekt_entwurf(tab.mensch)
+    tab.oeffnen("/angebot?id=" + neu["id"])
+    senden = tab.knopf("Senden")
+    name = tab.page.get_by_label("Name des Empfängers", exact=True)
+    assert senden.is_disabled()
+    tab.page.get_by_label("Anschrift des Empfängers", exact=True).fill("Probeweg 1\n00000 Probeort")
+    assert senden.is_disabled()
+    name.fill("   ")
+    assert senden.is_disabled()
+    name.fill("Probe GmbH")
+    assert senden.is_enabled()
+
+    senden.click()                                       # Abbrechen schickt nichts
+    assert len(tab.dialoge) == 1 and "Probe GmbH" in tab.dialoge[0] and tab.anfragen == []
+    tab.antworten = [True]
+    senden.click()
+    tab.warten_auf_meldung("Festgeschrieben als")
+    assert tab.anfragen == [("POST", f"/v1/angebote/{neu['id']}/senden",
+                             {"version": neu["version"], "empfaenger_name": "Probe GmbH",
+                              "empfaenger_anschrift": "Probeweg 1\n00000 Probeort"}, 200)]
+    assert tab.stand() == "Gesendet"
+    angaben = tab.page.inner_text("#angaben")
+    for teil in (f"Projekt\n{PROJEKT}", "Empfänger\nProbe GmbH", "Probeweg 1"):
+        assert teil in angaben, (teil, angaben)
+    assert tab.page.get_by_label("Name des Empfängers").count() == 0
+
+    tab.oeffnen("/")
+    assert re.search(rf"AN-2026-\d+\tProjekt {PROJEKT}\t[^\n]*\tGesendet", tab.page.inner_text("#angebote"))
+
+
+def test_browser_kunden_angebot_senden_ohne_empfaenger_felder(tab):
+    entwurf = next(a for a in tab.mensch.get("/v1/angebote").json() if a["stand"] == "entwurf")
+    kunde = next(k for k in tab.mensch.get("/v1/kunden").json() if k["id"] == entwurf["kunde"]["id"])
+    tab.oeffnen("/angebot?id=" + entwurf["id"])
+    assert tab.page.get_by_label("Name des Empfängers").count() == 0
+    assert tab.knopf("Senden").is_enabled()
+    tab.antworten = [True]
+    tab.knopf("Senden").click()
+    tab.warten_auf_meldung("Festgeschrieben als")
+    assert kunde["rechnungsname"] in tab.dialoge[0]
+    assert tab.anfragen == [("POST", f"/v1/angebote/{entwurf['id']}/senden",
+                             {"version": entwurf["version"], "kunde_version": kunde["version"]}, 200)]
+
+
+def test_browser_angebot_mit_vertrag_zeigt_vertrag_und_kunden_ohne_berichtigen(tab):
+    m = tab.mensch
+    projekt = _projekt_gesendet(m)
+    assert m.post(f"/v1/angebote/{projekt['id']}/entscheidung",
+                  json={"stand": "angenommen", "grund": ""}).status_code == 200
+    r = m.post(f"/v1/angebote/{projekt['id']}/vertrag", json={"rechnungsname": "Probe GmbH",
+                                                              "anschrift": "Probeweg 1", "mail": "", "steuernummer": ""})
+    assert r.status_code in (200, 201), r.text
+    kunden_angebot = tab.ids()["AN-2026-0001"]                      # angenommen, an einen Kunden
+    assert m.post(f"/v1/angebote/{kunden_angebot}/vertrag", json={}).status_code in (200, 201)
+    kunden_name = m.get(f"/v1/angebote/{kunden_angebot}").json()["kunde"]["rechnungsname"]
+
+    for nummer, kunde in ((projekt["nummer"], "Probe GmbH"), ("AN-2026-0001", kunden_name)):
+        tab.angebot(nummer)
+        assert tab.stand() == "Angenommen"
+        assert tab.page.inner_text("#vertrag-marke") == "Vertrag seit 05.12.2026"
+        assert f"Kunde\n{kunde}" in tab.page.inner_text("#angaben")
+        assert tab.knopf("Berichtigen").count() == 0 and tab.page.get_by_label("Neuer Stand").count() == 0
+        assert ("Zu diesem Angebot gibt es einen Vertrag. Es lässt sich nicht mehr ändern."
+                in tab.page.inner_text("#aktionen"))
+    tab.angebot(projekt["nummer"])
+    assert f"Projekt\n{PROJEKT}" in tab.page.inner_text("#angaben")
+
+    tab.angebot("AN-2026-0003")                                     # abgelehnt, ohne Vertrag: wie bisher
+    assert tab.page.locator("#vertrag-marke").inner_text() == "" and tab.knopf("Berichtigen").is_visible()
+
+    tab.oeffnen("/")
+    liste = tab.page.inner_text("#angebote")
+    for nummer, kunde in ((projekt["nummer"], "Probe GmbH"), ("AN-2026-0001", kunden_name)):
+        assert re.search(rf"{nummer}\t{re.escape(kunde)}[^\t]*\t[^\n]*\tAngenommen Vertrag seit 05\.12\.2026",
+                         liste), (nummer, liste)
+    verlauf = tab.page.inner_text("#verlauf")
+    assert f"hat den Vertrag zu {projekt['nummer']} festgehalten (Kunde „Probe GmbH“)" in verlauf, verlauf
+    assert "vertrag_" not in verlauf
+    assert tab.dialoge == [] and tab.anfragen == []
+
+
+@pytest.mark.parametrize("schema", ["light", "dark"])
+def test_browser_keine_seite_hat_einen_knopf_vertrag_unterschrieben(tab, schema):   # Entscheidung 8
+    tab.page.emulate_media(color_scheme=schema)
+    projekt = _projekt_gesendet(tab.mensch)
+    tab.mensch.post(f"/v1/angebote/{projekt['id']}/entscheidung", json={"stand": "angenommen", "grund": ""})
+    for pfad in ("/", "/angebot", "/angebot?id=" + projekt["id"], "/angebot?id=" + tab.ids()["AN-2026-0001"],
+                 "/pflege"):
+        tab.oeffnen(pfad)
+        assert tab.page.locator("#inhalt").is_visible(), pfad
+        assert tab.page.get_by_role("button", name=re.compile("vertrag|unterschr", re.I)).count() == 0, pfad
+        assert tab.page.get_by_role("link", name=re.compile("vertrag|unterschr", re.I)).count() == 0, pfad
+    assert tab.anfragen == []
+
+
+def test_browser_pflege_steuernummer_anlegen_aendern_und_leeren(tab):
+    tab.oeffnen("/pflege")
+    tab.knopf("Neuer Kunde").click()
+    formular = tab.page.locator("#kunde-formular")
+    tab.page.get_by_label("Rechnungsname", exact=True).fill("Neu AG")
+    tab.page.get_by_label("Steuernummer", exact=True).fill("00/000/00000")
+    formular.get_by_role("button", name="Kunde anlegen", exact=True).click()
+    tab.warten_auf_meldung("Kunde angelegt.")
+    assert tab.anfragen == [("POST", "/v1/kunden", {"rechnungsname": "Neu AG", "anschrift": "", "mail": "",
+                                                    "kontakt_ref": "", "steuernummer": "00/000/00000"}, 201)]
+    assert "00/000/00000" in _zeile(tab, "kunden", "Neu AG").inner_text()
+    assert "STEUERNUMMER" in tab.page.inner_text("#kunden thead").upper()
+
+    neu = next(k for k in tab.mensch.get("/v1/kunden").json() if k["rechnungsname"] == "Neu AG")
+    _zeile(tab, "kunden", "Neu AG").get_by_role("button", name="Ändern", exact=True).click()
+    assert tab.page.get_by_label("Steuernummer", exact=True).input_value() == "00/000/00000"
+    tab.page.get_by_label("Steuernummer", exact=True).fill("11/111/11111")
+    tab.page.locator("#kunde-formular").get_by_role("button", name="Speichern", exact=True).click()
+    tab.warten_auf_meldung("Kunde gespeichert.")
+    assert tab.anfragen[1:] == [("PUT", f"/v1/kunden/{neu['id']}", {
+        "version": neu["version"], "rechnungsname": "Neu AG", "anschrift": "", "mail": "",
+        "steuernummer": "11/111/11111"}, 200)]
+    assert "11/111/11111" in _zeile(tab, "kunden", "Neu AG").inner_text()
+
+    _zeile(tab, "kunden", "Neu AG").get_by_role("button", name="Ändern", exact=True).click()
+    tab.page.get_by_label("Steuernummer", exact=True).fill("")
+    tab.page.locator("#kunde-formular").get_by_role("button", name="Speichern", exact=True).click()
+    tab.warten_auf_meldung("Kunde gespeichert.")
+    assert tab.anfragen[2][2]["steuernummer"] == "" and tab.anfragen[2][3] == 200
+    assert "11/111/11111" not in tab.page.inner_text("#kunden")
+    assert next(k for k in tab.mensch.get("/v1/kunden").json() if k["id"] == neu["id"])["steuernummer"] == ""
+
+
+def test_browser_pflege_agent_sieht_die_steuernummer(agent_tab):
+    kunde = agent_tab.mensch.get("/v1/kunden").json()[0]
+    r = agent_tab.mensch.put(f"/v1/kunden/{kunde['id']}", json={
+        "version": kunde["version"], "rechnungsname": kunde["rechnungsname"], "anschrift": kunde["anschrift"],
+        "mail": kunde["mail"], "steuernummer": "00/000/00000"})
+    assert r.status_code == 200, r.text
+    agent_tab.oeffnen("/pflege")
+    assert "00/000/00000" in _zeile(agent_tab, "kunden", kunde["rechnungsname"]).inner_text()
+    assert agent_tab.page.get_by_label("Steuernummer").count() == 0

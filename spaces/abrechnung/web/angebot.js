@@ -121,6 +121,8 @@
   const PREISE_NEU = "Die Preisliste hat sich geändert. Die Preise unten sind die neuen; bitte prüfen und speichern.";
   const NICHT_MEHR = "Diese Leistung steht nicht mehr in der Preisliste. Bitte die Zeile entfernen.";
   const KEINE_LISTE = "Heute gilt keine Preisliste. Speichern geht erst wieder, wenn eine gilt.";
+  // Wortgleich mit dem Satz, mit dem der Dienst das Berichtigen sperrt, sobald es einen Vertrag gibt.
+  const VERTRAG_SPERRT = "Zu diesem Angebot gibt es einen Vertrag. Es lässt sich nicht mehr ändern.";
   const NEU_LADEN_GING_NICHT = "Der neue Stand ließ sich nicht laden; bitte die Seite neu laden.";
   // Berichtigen geht von einer Entscheidung zur anderen oder zurueck nach gesendet (aufheben).
   const BERICHTIGEN_NACH = { angenommen: ["abgelehnt", "gesendet"], abgelehnt: ["angenommen", "gesendet"] };
@@ -180,6 +182,11 @@
     return new Date(Date.UTC(jahr, monat - 1, tag + 1)).toISOString().slice(0, 10);
   }
 
+  // Der deutsche Tag eines Zeitpunkts ("05.12.2026"), etwa seit wann es einen Vertrag gibt.
+  function tagVon(iso) {
+    return zeitpunkt(iso).slice(0, 10);
+  }
+
   function ablaufFrage(seit) {
     return "Dieses Angebot ist seit dem " + seit + " abgelaufen. Trotzdem als angenommen eintragen?";
   }
@@ -195,10 +202,23 @@
 
     const stand = angebot.anzeige_stand;
     $("stand").replaceChildren(el("span", { className: "marke " + stand, textContent: STAND[stand] || stand }));
-    const paare = [
-      ["Nummer", angebot.nummer || "noch keine – die Nummer entsteht beim Senden"],
-      ["Kunde", angebot.empfaenger_name || angebot.kunde.rechnungsname],
-    ];
+    const vertrag = angebot.vertrag;
+    $("vertrag-marke").replaceChildren(vertrag
+      ? el("span", { className: "marke angenommen", textContent: "Vertrag seit " + tagVon(vertrag.unterschrieben_am) })
+      : "");
+    const paare = [["Nummer", angebot.nummer || "noch keine – die Nummer entsteht beim Senden"]];
+    if (angebot.kunde) {
+      paare.push(["Kunde", angebot.empfaenger_name || angebot.kunde.rechnungsname]);
+    } else {
+      // An ein Projekt: Der Kunde steht erst mit dem Vertrag fest, und zwar nur im Vertrag.
+      paare.push(["Projekt", angebot.projekt_ref]);
+      if (angebot.kontakt_ref) paare.push(["Sales-Kontakt", angebot.kontakt_ref]);
+      if (angebot.empfaenger_name) paare.push(["Empfänger", angebot.empfaenger_name]);
+      if (vertrag) {
+        const kunde = kunden.find((k) => k.id === vertrag.kunde_id);
+        paare.push(["Kunde", kunde ? kunde.rechnungsname : "nicht in der geladenen Liste – bitte neu laden"]);
+      }
+    }
     if (angebot.empfaenger_anschrift) paare.push(["Anschrift", angebot.empfaenger_anschrift]);
     paare.push(["Angelegt am", zeitpunkt(angebot.angelegt_am)]);
     const von = angebot.angelegt_von;
@@ -373,11 +393,15 @@
     $("hinzufuegen").hidden = !offen;
     if (!offen) return;
 
-    const kundeWahl = angebot ? angebot.kunde.id : "";
+    const kundeWahl = angebot && angebot.kunde ? angebot.kunde.id : "";
     $("kunde").replaceChildren(
       el("option", { value: "", textContent: kunden.length ? "Bitte wählen …" : "Noch keine Kunden", disabled: true }),
       ...kunden.map((k) => el("option", { value: k.id, textContent: k.rechnungsname })));
     $("kunde").value = kundeWahl;
+    $("fuer").value = angebot && !angebot.kunde ? "projekt" : "kunde";
+    $("projekt").value = angebot ? angebot.projekt_ref : "";
+    $("kontakt").value = angebot ? angebot.kontakt_ref : "";
+    empfaengerFelderZeigen();
     $("tage").value = String(angebot ? angebot.gueltig_tage : 30);
 
     $("neu-position").replaceChildren(...(positionen.length
@@ -391,7 +415,18 @@
     $("paket-dazu").disabled = !pakete.length;
   }
 
+  // Ein Angebot geht an einen Kunden oder an ein Projekt (mit Sales-Kontakt); ein Entwurf darf wechseln.
+  function empfaengerFelderZeigen() {
+    const projekt = $("fuer").value === "projekt";
+    $("kunde-feld").hidden = projekt;
+    $("projekt-feld").hidden = !projekt;
+    $("kontakt-feld").hidden = !projekt;
+  }
+
+  $("fuer").addEventListener("change", () => { empfaengerFelderZeigen(); geaendert = true; rechnen(); });
   $("kunde").addEventListener("change", () => { geaendert = true; rechnen(); });
+  $("projekt").addEventListener("input", () => { geaendert = true; rechnen(); });
+  $("kontakt").addEventListener("input", () => { geaendert = true; rechnen(); });
   $("tage").addEventListener("input", () => { geaendert = true; rechnen(); });
 
   $("position-dazu").addEventListener("click", () => {
@@ -430,8 +465,18 @@
       // In derselben Ansicht: In der App ginge ein neues Fenster ohne Anmeldung in den System-Browser.
       teile.push(el("a", { className: "knopf still", href: angebotsweg("/druck"), textContent: "Druckansicht" }));
     }
-    if (offen && angebot !== null && darf("angebot_senden")) {
-      teile.push(el("span", { className: "aktion" }, knopf("Senden", "", senden)));
+    if (offen && angebot !== null && darf("angebot_senden") && angebot.kunde) {
+      teile.push(el("span", { className: "aktion" }, knopf("Senden", "", () => senden(null))));
+    } else if (offen && angebot !== null && darf("angebot_senden")) {
+      // An ein Projekt: Den Empfaenger nennt der Mensch beim Senden; ohne Namen geht es nicht.
+      const name = el("input", { type: "text", className: "grund", maxLength: 200, ariaLabel: "Name des Empfängers" });
+      const anschrift = el("textarea", { maxLength: 500, rows: 2, ariaLabel: "Anschrift des Empfängers" });
+      const los = knopf("Senden", "", () => senden({ name: name.value.trim(), anschrift: anschrift.value }));
+      los.disabled = true;
+      name.addEventListener("input", () => { los.disabled = !name.value.trim(); });
+      teile.push(el("span", { className: "aktion" },
+        el("label", {}, "Name des Empfängers", name),
+        el("label", {}, "Anschrift des Empfängers", anschrift), los));
     }
     if (offen && angebot !== null && darf("angebot_verwerfen")) {
       teile.push(knopf("Verwerfen", "warn", verwerfen));
@@ -459,7 +504,9 @@
         knopf("Zurückziehen", "warn", () => zurueckziehen(grund.value))));
     }
     const entschieden = angebot !== null && (angebot.stand === "angenommen" || angebot.stand === "abgelehnt");
-    if (entschieden && darf("angebot_berichtigen")) {
+    // Mit Vertrag ist das Angebot endgueltig: Der Dienst sperrt das Berichtigen (VERTRAG_SPERRT).
+    const berichtigbar = entschieden && !angebot.vertrag && darf("angebot_berichtigen");
+    if (berichtigbar) {
       const wahl = el("select", { ariaLabel: "Neuer Stand" }, ...BERICHTIGEN_NACH[angebot.stand].map((stand) =>
         el("option", { value: stand, textContent: BERICHTIGEN_TEXT[stand] })));
       const grund = el("input", { type: "text", className: "grund", maxLength: 500,
@@ -474,7 +521,9 @@
       if (angebot.stand === "verworfen") satz = "Dieser Entwurf ist verworfen und lässt sich nicht mehr ändern.";
       else if (angebot.stand === "zurueckgezogen") {
         satz = "Dieses Angebot ist zurückgezogen und gilt nicht mehr. Die Nummer bleibt vergeben.";
-      } else if (entschieden && darf("angebot_berichtigen")) {
+      } else if (angebot.vertrag) {
+        satz = VERTRAG_SPERRT;
+      } else if (berichtigbar) {
         satz = "Die Zeilen sind festgeschrieben. Die Entscheidung lässt sich mit Grund berichtigen.";
       } else if (angebot.stand === "entwurf") {
         satz = nurFuerMenschen() ? "Diesen Entwurf hat ein Mensch bearbeitet. Als Agent kannst du ihn nur ansehen."
@@ -523,8 +572,17 @@
   }
 
   function rumpfBauen() {
-    const kundeId = $("kunde").value;
-    if (!kundeId) throw new Error("Bitte einen Kunden wählen.");
+    // Genau einer: ein Kunde, oder ein Projekt mit Sales-Kontakt. Ohne Projekt ist der Verweis "", nie null.
+    let empfaenger;
+    if ($("fuer").value === "projekt") {
+      const projekt = $("projekt").value.trim();
+      if (!projekt) throw new Error("Bitte das Projekt angeben.");
+      empfaenger = { kunde_id: null, projekt_ref: projekt, kontakt_ref: $("kontakt").value.trim() };
+    } else {
+      const kundeId = $("kunde").value;
+      if (!kundeId) throw new Error("Bitte einen Kunden wählen.");
+      empfaenger = { kunde_id: kundeId, projekt_ref: "", kontakt_ref: "" };
+    }
     const tage = /^\d{1,3}$/.test($("tage").value.trim()) ? parseInt($("tage").value.trim(), 10) : null;
     if (tage === null) throw new Error("Gültigkeit bitte als ganze Zahl von Tagen eingeben, zum Beispiel 30.");
     if (!zeilen.length) throw new Error("Bitte mindestens eine Zeile hinzufügen.");
@@ -542,7 +600,7 @@
       }
       return eintrag;
     });
-    return { kunde_id: kundeId, gueltig_tage: tage, zeilen: rumpfZeilen };
+    return { ...empfaenger, gueltig_tage: tage, zeilen: rumpfZeilen };
   }
 
   // Nach einer 409 (jemand hat den Entwurf oder den Kunden inzwischen geaendert): Angebot und
@@ -582,18 +640,24 @@
     melden("Gespeichert.", false);
   }
 
-  async function senden() {
+  // `empfaenger` ist null an einen Kunden; an ein Projekt { name, anschrift }, wie der Mensch sie eingab.
+  async function senden(empfaenger) {
     if (geaendert) throw new Error("Bitte erst speichern. Gesendet wird der gespeicherte Stand.");
-    const kunde = geladenerKunde();
+    const kunde = empfaenger === null ? geladenerKunde() : null;
+    if (kunde === null && !empfaenger.name) throw new Error("Bitte den Namen des Empfängers angeben.");
     const abweichend = angebot.abweichung ? " Mindestens ein Preis weicht vom Listenpreis ab." : "";
-    if (!window.confirm("Angebot an " + kunde.rechnungsname + " über " + euro(angebot.summe_cent)
-      + " festschreiben und als gesendet festhalten?" + abweichend
+    if (!window.confirm("Angebot an " + (kunde ? kunde.rechnungsname : empfaenger.name) + " über "
+      + euro(angebot.summe_cent) + " festschreiben und als gesendet festhalten?" + abweichend
       + " Danach lässt es sich nicht mehr ändern. Verschickt wird nichts.")) return;
     let daten;
     try {
-      // Festgeschrieben wird nur der Stand von Entwurf und Kunde, den diese Seite gezeigt hat.
-      daten = await ruf("POST", angebotsweg("/senden"), { version: angebot.version,
-        kunde_version: kunde.version });
+      // Festgeschrieben wird nur der Stand von Entwurf und Kunde, den diese Seite gezeigt hat; an ein
+      // Projekt ohne `kunde_version`, mit dem genannten Empfaenger.
+      daten = kunde === null
+        ? await ruf("POST", angebotsweg("/senden"), { version: angebot.version, empfaenger_name: empfaenger.name,
+          empfaenger_anschrift: empfaenger.anschrift })
+        : await ruf("POST", angebotsweg("/senden"), { version: angebot.version,
+          kunde_version: kunde.version });
     } catch (fehler) {
       if (fehler.status === 409 && !(await neuLaden())) fehler.message += " " + NEU_LADEN_GING_NICHT;
       throw fehler;

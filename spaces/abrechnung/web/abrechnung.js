@@ -127,12 +127,32 @@
     return el("table", {}, el("thead", {}, kopf), el("tbody", {}, ...zeilen));
   }
 
+  // Wem das Angebot gilt: dem Kunden; an ein Projekt dem Projekt, bis ein Vertrag den Kunden nennt
+  // (das Angebot selbst behaelt dann `kunde: null`, der Kunde steht im Vertrag).
+  function fuerWen(a, kundeNachId) {
+    const vertragsKunde = a.vertrag ? kundeNachId[a.vertrag.kunde_id] : undefined;
+    if (vertragsKunde) return vertragsKunde.rechnungsname;
+    if (a.kunde) return a.kunde.rechnungsname;
+    return "Projekt " + a.projekt_ref;
+  }
+
+  function fuerWenZelle(tag, a, kundeNachId) {
+    const projekt = !a.kunde && a.vertrag && kundeNachId[a.vertrag.kunde_id];
+    return el(tag, {}, fuerWen(a, kundeNachId),
+      projekt ? el("div", { className: "klein", textContent: "Projekt " + a.projekt_ref }) : null);
+  }
+
+  // Der deutsche Tag eines Zeitpunkts ("05.12.2026"), etwa seit wann es einen Vertrag gibt.
+  function tagVon(iso) {
+    return zeitpunkt(iso).slice(0, 10);
+  }
+
   function angebotLink(a) {
     return el("a", { href: "/angebot?id=" + encodeURIComponent(a.id), textContent: a.nummer || "Entwurf" });
   }
 
   // --- Abschnitte -----------------------------------------------------------------------------
-  function wartetZeigen(liste, ich) {
+  function wartetZeigen(liste, ich, kundeNachId) {
     // Der Agent sendet nicht selbst: fuer ihn wartet ein Entwurf auf einen Menschen.
     const agent = !ich.darf.includes("angebot_senden");
     $("wartet-titel").textContent = agent ? "Wartet auf einen Menschen" : "Wartet auf dich";
@@ -147,24 +167,25 @@
         : agent ? "Entwurf wartet auf einen Menschen zum Senden" : "Entwurf wartet aufs Senden";
       return el("li", {},
         angebotLink(a),
-        el("span", { textContent: a.kunde.rechnungsname }),
+        fuerWenZelle("span", a, kundeNachId),
         el("span", { className: "zahl", textContent: euro(a.summe_cent) }),
         el("span", { className: "klein", textContent: was }));
     });
     $("wartet").replaceChildren(el("ul", { className: "liste" }, ...punkte));
   }
 
-  function angeboteZeigen(liste) {
+  function angeboteZeigen(liste, kundeNachId) {
     if (!liste.length) {
       $("angebote").replaceChildren(leer("Noch keine Angebote."));
       return;
     }
     const zeilen = liste.map((a) => el("tr", {},
       el("td", {}, angebotLink(a)),
-      el("td", { textContent: a.kunde.rechnungsname }),
+      fuerWenZelle("td", a, kundeNachId),
       el("td", { className: "zahl", textContent: euro(a.summe_cent) }),
       el("td", {}, marke(a.anzeige_stand, STAND[a.anzeige_stand] || a.anzeige_stand), " ",
-        a.abweichung ? marke("abweichung", "Preis abweichend") : null),
+        a.vertrag ? marke("angenommen", "Vertrag seit " + tagVon(a.vertrag.unterschrieben_am)) : null,
+        a.vertrag ? " " : null, a.abweichung ? marke("abweichung", "Preis abweichend") : null),
       el("td", { textContent: datum(a.gueltig_bis) })));
     $("angebote").replaceChildren(tabelle(
       [["Nummer"], ["Kunde"], ["Summe", "zahl"], ["Stand"], ["Gültig bis"]], zeilen));
@@ -275,6 +296,8 @@
       case "fassung_ersetzt":
         return "hat die kommende Fassung ab " + datum(e.alt) + " durch eine ab " + datum(e.neu) + " ersetzt";
       case "paket_ausgeblendet": return "hat das Paket „" + e.neu + "“ ausgeblendet";
+      // `bezug` ist der Vertrag, `alt` die Nummer des Angebots, `neu` der Rechnungsname des Kunden.
+      case "vertrag_unterschrieben": return "hat den Vertrag zu " + e.alt + " festgehalten (Kunde „" + e.neu + "“)";
       default: return e.art;
     }
   }
@@ -307,8 +330,10 @@
       }
       const [wartet, angebote, preisliste, kunden, verlauf] = await Promise.all([ruf("GET", "/v1/wartet"),
         ruf("GET", "/v1/angebote"), ruf("GET", "/v1/preisliste"), ruf("GET", "/v1/kunden"), ruf("GET", "/v1/verlauf")]);
-      wartetZeigen(wartet, ich);
-      angeboteZeigen(angebote);
+      const kundeNachId = {};
+      for (const k of kunden) kundeNachId[k.id] = k;
+      wartetZeigen(wartet, ich, kundeNachId);
+      angeboteZeigen(angebote, kundeNachId);
       preislisteZeigen(preisliste);
       kundenZeigen(kunden);
       verlaufZeigen(verlauf, angebote);

@@ -241,8 +241,9 @@
       el("td", { className: "mehrzeilig", textContent: k.anschrift || "–" }),
       el("td", { textContent: k.mail || "–" }),
       el("td", { className: "klein", textContent: k.kontakt_ref || "–" }),
+      el("td", { textContent: k.steuernummer || "–" }),
       pflegen ? el("td", {}, knopf("Ändern", "still klein", () => kundeFormular(k))) : null));
-    const koepfe = [["Rechnungsname"], ["Anschrift"], ["Mail"], ["Kontakt"]];
+    const koepfe = [["Rechnungsname"], ["Anschrift"], ["Mail"], ["Kontakt"], ["Steuernummer"]];
     if (pflegen) koepfe.push([""]);
     $("kunden").replaceChildren(tabelle(koepfe, zeilen));
   }
@@ -255,6 +256,9 @@
     const anschrift = el("textarea", { value: neu ? "" : kunde.anschrift, ariaLabel: "Anschrift", rows: 3 });
     const mail = textfeld(neu ? "" : kunde.mail, "Mail");
     const kontakt = neu ? textfeld("", "Kontakt") : null;
+    // Beim Aendern geht sie immer mit, so wie sie im Feld steht: leer loescht sie.
+    const steuernummer = textfeld(neu ? "" : kunde.steuernummer, "Steuernummer");
+    steuernummer.maxLength = 50;
     const formular = el("div", { id: "kunde-formular", className: "formular" });
     const speichern = knopf(neu ? "Kunde anlegen" : "Speichern", "", (k) => {
       if (!pflicht(name)) {
@@ -264,10 +268,11 @@
       senden(k, async () => {
         if (neu) {
           await ruf("POST", "/v1/kunden", { rechnungsname: name.value, anschrift: anschrift.value, mail: mail.value,
-            kontakt_ref: kontakt.value });
+            kontakt_ref: kontakt.value, steuernummer: steuernummer.value });
         } else {
           await ruf("PUT", "/v1/kunden/" + encodeURIComponent(kunde.id), { version: kunde.version,
-            rechnungsname: name.value, anschrift: anschrift.value, mail: mail.value });
+            rechnungsname: name.value, anschrift: anschrift.value, mail: mail.value,
+            steuernummer: steuernummer.value });
         }
         formularSchliessen("kunde-formular-platz");
         await datenLaden();
@@ -277,7 +282,7 @@
     formular.append(
       el("h3", { textContent: neu ? "Neuer Kunde" : "Kunde „" + kunde.rechnungsname + "“ ändern" }),
       el("div", { className: "reihe" }, feld("Rechnungsname", name), feld("Mail", mail),
-        kontakt ? feld("Kontakt", kontakt) : null),
+        kontakt ? feld("Kontakt", kontakt) : null, feld("Steuernummer", steuernummer)),
       el("div", { className: "reihe" }, feld("Anschrift", anschrift)),
       el("div", { className: "reihe" }, speichern,
         knopf("Abbrechen", "still", () => formularSchliessen("kunde-formular-platz"))));
