@@ -47,7 +47,8 @@ SELBST = "**Diesen Schritt führt der Betreiber selbst aus:**"
 LIEST = "Dieser Schritt liest nur und ändert nichts."
 GEHEIM = {"ABRECHNUNG_DSN_FILE": "/run/secrets/abrechnung-dsn",
           "ABRECHNUNG_SCHLUESSEL_FILE": "/run/secrets/abrechnung-schluessel",
-          "ABRECHNUNG_AUSSTELLER_FILE": "/run/secrets/abrechnung-aussteller"}
+          "ABRECHNUNG_AUSSTELLER_FILE": "/run/secrets/abrechnung-aussteller",
+          "ABRECHNUNG_PM_TOKEN_FILE": "/run/secrets/abrechnung-pm-token"}
 
 
 @pytest.fixture(scope="module")
@@ -85,7 +86,8 @@ def test_compose_geheimnisse_nur_als_datei(dienst_compose: dict) -> None:
         ziele[ziel] = quelle
     assert ziele == {GEHEIM["ABRECHNUNG_DSN_FILE"]: "./laufzeit/dsn",
                      GEHEIM["ABRECHNUNG_SCHLUESSEL_FILE"]: "./laufzeit/schluessel",
-                     GEHEIM["ABRECHNUNG_AUSSTELLER_FILE"]: "./laufzeit/aussteller.json"}
+                     GEHEIM["ABRECHNUNG_AUSSTELLER_FILE"]: "./laufzeit/aussteller.json",
+                     GEHEIM["ABRECHNUNG_PM_TOKEN_FILE"]: "./laufzeit/pm-token"}
     assert dienst_compose["env_file"] == ["./laufzeit/werte.env"]
     assert umgebung["TZ"] == "Europe/Berlin"
 
@@ -218,9 +220,11 @@ def test_gitignore_haelt_laufzeit_und_compose_env_fern() -> None:
 def test_werte_beispiel_nennt_alle_werte_mit_platzhaltern(dienst_compose: dict) -> None:
     werte = db_abrechnung.werte_lesen(WERTE)
     assert set(werte) == {"VIBEMIND_ZUGANG_ORGANISATION", "VIBEMIND_ZUGANG_URL", "VIBEMIND_ZUGANG_STUFE_ABRECHNUNG",
-                          *db_abrechnung.DB_WERTE}
+                          "ABRECHNUNG_PM_URL", "ABRECHNUNG_SALES_SCHEMA", *db_abrechnung.DB_WERTE}
     assert werte.pop("VIBEMIND_ZUGANG_STUFE_ABRECHNUNG") == "aus"
     assert werte.pop("VIBEMIND_ZUGANG_URL") == ""
+    assert werte.pop("ABRECHNUNG_PM_URL") == ""                  # leer = pm-claw aus
+    assert werte.pop("ABRECHNUNG_SALES_SCHEMA") == "sales"
     assert all(re.fullmatch(r"<[A-Z-]+>", w) for w in werte.values()), werte
     # Was der Dienst liest, setzt Compose, die Werte-Datei oder die Vorgabe im Code.
     gelesen = set(re.findall(r'"((?:ABRECHNUNG|VIBEMIND)_[A-Z_]+)"', (DIENST / "einstellungen.py").read_text(

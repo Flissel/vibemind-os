@@ -8,6 +8,12 @@ Dienst nicht.
     VIBEMIND_ZUGANG_ORGANISATION    Kurzname der Organisation, in der jeder Angemeldete arbeitet (Pflicht)
     ABRECHNUNG_HOST                 Vorgabe 127.0.0.1
     ABRECHNUNG_PORT                 Vorgabe 8176
+    ABRECHNUNG_PM_URL               Adresse von pm-mcp (pm-claw); leer heisst pm aus. Sonst https, oder
+                                    http nur zum eigenen Rechner, ohne Benutzer und Passwort
+    ABRECHNUNG_PM_TOKEN_FILE        Datei mit dem Token der pm-Rolle `abrechnung`; nur gelesen, wenn
+                                    ABRECHNUNG_PM_URL gesetzt ist, dann Pflicht, mindestens 32 Zeichen,
+                                    nur sichtbares ASCII
+    ABRECHNUNG_SALES_SCHEMA         Schema von Sales mit den Lesefunktionen, Vorgabe `sales`
 
 Die Stufe liest der Einlass (`VIBEMIND_ZUGANG_STUFE_ABRECHNUNG`); hier wird sie nur gebraucht, um
 zu wissen, ob der eigene Schluessel Pflicht ist. Geheimnisse kommen nur aus Dateien (`*_FILE`), ihr
@@ -19,6 +25,7 @@ from __future__ import annotations
 
 import json
 import re
+import urllib.parse
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Mapping
@@ -34,6 +41,9 @@ PORT_VORGABE = 8176
 SCHLUESSEL_MIN = 32
 _SCHLUESSEL = re.compile(r"[\x21-\x7e]+")      # sichtbares ASCII; ein Leerzeichen passt in keinen Bearer-Wert
 _AUSSTELLER_FELDER = ("name", "anschrift", "mail", "hinweis")
+_EIGENER_RECHNER = {"127.0.0.1", "localhost", "::1"}   # wie der Einlass (spaces/zugang/einlass.py)
+SALES_SCHEMA_VORGABE = "sales"
+_SALES_SCHEMA = re.compile(r"sales(_[a-z][a-z0-9_]{0,30})?")   # wie sales-claw selbst
 
 
 def _pflicht(env: Mapping[str, str], name: str) -> str:
@@ -96,6 +106,49 @@ def _schluessel(env: Mapping[str, str], stufe: str) -> str | None:
     return wert
 
 
+def _pm_url(env: Mapping[str, str]) -> str | None:
+    """Regel wie beim Einlass (`_adresse`): https, oder http nur zum eigenen Rechner; ohne Benutzer,
+    Passwort, Anfrage und Anker. Leer heisst pm aus. Anders als dort wird Falsches nicht leer,
+    sondern haelt den Start an."""
+    name = "ABRECHNUNG_PM_URL"
+    text = (env.get(name) or "").strip()
+    if not text:
+        return None
+    falsch = ValueError(f"{name}: nur https, oder http zum eigenen Rechner; ohne Benutzer, Passwort, "
+                        "Anfrage und Anker")
+    try:
+        teile = urllib.parse.urlsplit(text)
+        host = teile.hostname or ""
+        teile.port  # wirft bei einem Port, der keine Zahl ist
+    except ValueError:
+        raise falsch from None
+    if not host or teile.username is not None or teile.password is not None or teile.query or teile.fragment:
+        raise falsch
+    if "?" in text or "#" in text:
+        raise falsch
+    if teile.scheme != "https" and not (teile.scheme == "http" and host in _EIGENER_RECHNER):
+        raise falsch
+    return urllib.parse.urlunsplit((teile.scheme, teile.netloc, teile.path.rstrip("/"), "", ""))
+
+
+def _pm_token(env: Mapping[str, str], pm_url: str | None) -> str | None:
+    name = "ABRECHNUNG_PM_TOKEN_FILE"
+    if pm_url is None:          # pm aus: die Datei wird gar nicht gelesen
+        return None
+    wert = _aus_datei(env, name)
+    if len(wert) < SCHLUESSEL_MIN or not _SCHLUESSEL.fullmatch(wert):
+        raise ValueError(f"{name}: mindestens {SCHLUESSEL_MIN} Zeichen, nur sichtbares ASCII")
+    return wert
+
+
+def _sales_schema(env: Mapping[str, str]) -> str:
+    name = "ABRECHNUNG_SALES_SCHEMA"
+    schema = (env.get(name) or "").strip() or SALES_SCHEMA_VORGABE
+    if not _SALES_SCHEMA.fullmatch(schema):
+        raise ValueError(f"{name}: nur sales oder sales_ mit Kleinbuchstaben, Ziffern und _")
+    return schema
+
+
 def _organisation(env: Mapping[str, str], gelesen: str) -> str:
     name = "VIBEMIND_ZUGANG_ORGANISATION"
     _pflicht(env, name)
@@ -123,10 +176,14 @@ class Einstellungen:
     organisation: str
     host: str
     port: int
+    pm_url: str | None                    # None heisst pm aus
+    pm_token: str | None = field(repr=False)
+    sales_schema: str
 
     @classmethod
     def aus_umgebung(cls, env: Mapping[str, str]) -> Einstellungen:
         zugang = einstellungen_lesen(env, DIENST)
+        pm_url = _pm_url(env)
         return cls(
             dsn=_dsn(env),
             aussteller=_aussteller(env),
@@ -134,4 +191,7 @@ class Einstellungen:
             organisation=_organisation(env, zugang.organisation),
             host=(env.get("ABRECHNUNG_HOST") or HOST_VORGABE).strip() or HOST_VORGABE,
             port=_port(env),
+            pm_url=pm_url,
+            pm_token=_pm_token(env, pm_url),
+            sales_schema=_sales_schema(env),
         )

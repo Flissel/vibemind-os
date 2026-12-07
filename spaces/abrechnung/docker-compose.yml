@@ -42,7 +42,12 @@ services:
       ABRECHNUNG_DSN_FILE: /run/secrets/abrechnung-dsn
       ABRECHNUNG_SCHLUESSEL_FILE: /run/secrets/abrechnung-schluessel
       ABRECHNUNG_AUSSTELLER_FILE: /run/secrets/abrechnung-aussteller
+      # Token der pm-Rolle `abrechnung`. Gelesen nur, wenn ABRECHNUNG_PM_URL in laufzeit/werte.env
+      # gesetzt ist. Fehlt ./laufzeit/pm-token, legt Docker dort ein leeres Verzeichnis an; das
+      # schadet nicht, solange ABRECHNUNG_PM_URL leer ist.
+      ABRECHNUNG_PM_TOKEN_FILE: /run/secrets/abrechnung-pm-token
     volumes:
       - ./laufzeit/dsn:/run/secrets/abrechnung-dsn:ro
       - ./laufzeit/schluessel:/run/secrets/abrechnung-schluessel:ro
       - ./laufzeit/aussteller.json:/run/secrets/abrechnung-aussteller:ro
+      - ./laufzeit/pm-token:/run/secrets/abrechnung-pm-token:ro
