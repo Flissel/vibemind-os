@@ -6,12 +6,15 @@ aus dem Modul gegen den Text der Datei; die Spalten heissen wie die Felder der D
 """
 from __future__ import annotations
 
+import ast
 import dataclasses
+import inspect
 import re
+import textwrap
 from pathlib import Path
 from typing import get_args
 
-from spaces.portfolio import bewertung, eingang, lauf, modell, speicher
+from spaces.portfolio import bewertung, eingang, lauf, modell, pg_speicher, speicher
 from spaces.portfolio.bewertung import Bewertung, Empfehlung
 from spaces.portfolio.eingang import Angaben, Beleg, Einreichung
 from spaces.portfolio.gespraech import Gespraech, Nachricht, Rolle
@@ -425,3 +428,80 @@ def test_anwaerter_nur_wartend_aenderbar():
     assert ("CREATE TRIGGER nur_wartend_aendern BEFORE INSERT OR UPDATE ON portfolio.anwaerter"
             " FOR EACH ROW EXECUTE FUNCTION portfolio.anwaerter_sperre();") in flach
     assert "CHECK ((entschieden_am IS NULL) = (stand = 'wartet'))" in [z.rstrip(",") for z in rumpfe()["anwaerter"]]
+
+
+# --- Die SQL-Texte von PgSpeicher ----------------------------------------------------------
+
+PG_QUELLE = Path(pg_speicher.__file__).read_text(encoding="utf-8")
+_SQL_WORTE = {
+    "select", "from", "where", "and", "order", "by", "desc", "limit", "insert", "into", "values", "update", "set",
+    "in", "on", "conflict", "do", "nothing", "for", "transaction", "isolation", "level", "read", "committed",
+    "portfolio", "s", "is", "null", "max", "as", "group", "join", "excluded",
+}
+# Wer schreibt, waehlt zuerst READ COMMITTED und sperrt dann die Zeile der Organisation.
+ISOLATION = "set transaction isolation level read committed"
+SPERRE_ORGANISATION = "select schwelle from portfolio.organisation where org = %s for update"
+
+
+def sql_saetze() -> list[str]:
+    """Alle SQL-Texte in pg_speicher.py; nebeneinander stehende Zeichenketten sind schon eins."""
+    return [k.value for k in ast.walk(ast.parse(PG_QUELLE)) if isinstance(k, ast.Constant)
+            and isinstance(k.value, str) and re.match(r"(select|insert|update|delete|set) ", k.value)]
+
+
+def test_spalten_von_pg_speicher_wie_in_der_sql_datei():
+    assert tabellen() == pg_speicher.SPALTEN
+
+
+def test_sql_nennt_nur_bekannte_tabellen_und_spalten():
+    saetze = sql_saetze()
+    assert len(saetze) >= 60
+    spalten = pg_speicher.SPALTEN
+    bekannt = _SQL_WORTE | set(spalten) | {s for namen in spalten.values() for s in namen}
+    for satz in saetze:
+        ohne_text = re.sub(r"'[^']*'", "", satz)
+        assert set(re.findall(r"portfolio\.(\w+)", ohne_text)) <= set(spalten), satz
+        for wort in re.findall(r"[a-z_][a-z_0-9]*", ohne_text):
+            assert wort in bekannt, (wort, satz)
+        assert not re.match(r"delete ", satz), satz      # geloescht wird nie
+
+
+def test_jede_anweisung_nennt_die_organisation():
+    """Ausnahme ist nur die Wahl der Isolation: Jede Anweisung, auch auf die Plan-Anteile, nennt `org`."""
+    ohne = [s for s in sql_saetze() if not re.search(r"\borg\b", s)]
+    assert ohne == [ISOLATION]
+
+
+def test_schreiben_sperrt_zuerst_die_organisation():
+    """Was der Speicher im Gedaechtnis unter seinem Schloss tut, ist hier eine Transaktion: erst READ
+    COMMITTED, dann die Sperre der Organisation (FOR UPDATE), erst danach wird gelesen und geschrieben."""
+    quelle = textwrap.dedent(inspect.getsource(pg_speicher.PgSpeicher._schreiben))
+    saetze = [k.value for k in sorted((k for k in ast.walk(ast.parse(quelle)) if isinstance(k, ast.Constant)
+                                       and isinstance(k.value, str) and re.match(r"(select|insert|set) ", k.value)),
+                                      key=lambda k: (k.lineno, k.col_offset))]
+    assert saetze[0] == ISOLATION and saetze[-1] == SPERRE_ORGANISATION
+    assert saetze[1:-1] == ["insert into portfolio.organisation (org, schwelle) values (%s, %s)"
+                            " on conflict (org) do nothing"]
+
+
+def test_kein_f_string_und_kein_zusammengesetzter_text():
+    baum = ast.parse(PG_QUELLE)
+    for knoten in ast.walk(baum):
+        assert not isinstance(knoten, ast.JoinedStr), ast.unparse(knoten)
+        if isinstance(knoten, ast.BinOp) and isinstance(knoten.op, (ast.Add, ast.Mod)):
+            seiten = (knoten.left, knoten.right)
+            assert not any(isinstance(x, ast.Constant) and isinstance(x.value, str) for x in seiten), ast.unparse(knoten)
+        if isinstance(knoten, ast.Attribute):
+            assert knoten.attr not in ("format", "join"), ast.unparse(knoten)
+
+
+def test_beide_speicher_haben_dieselben_methoden():
+    """Dieselben oeffentlichen Methoden mit denselben Parametern: das Protokoll und die zum Befuellen."""
+    def methoden(klasse: type) -> dict[str, list[str]]:
+        return {n: list(inspect.signature(f).parameters)
+                for n, f in inspect.getmembers(klasse, inspect.isfunction) if not n.startswith("_")}
+
+    im_gedaechtnis = methoden(speicher.SpeicherImGedaechtnis)
+    protokoll = methoden(speicher.Speicher)
+    assert {n: im_gedaechtnis[n] for n in protokoll} == protokoll
+    assert methoden(pg_speicher.PgSpeicher) == im_gedaechtnis

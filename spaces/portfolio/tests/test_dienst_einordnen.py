@@ -25,8 +25,9 @@ from spaces.portfolio.dienst import Angemeldet, Eingeordnet, NichtAngemeldet, ap
 from spaces.portfolio.gespraech import BeispielFuehrer
 from spaces.portfolio.modell import Anwaerter, Mitglied
 from spaces.portfolio.plan import BeispielPlaner
-from spaces.portfolio.speicher import Doppelt, Gesperrt, NichtGefunden, SpeicherImGedaechtnis, Ungueltig
-from spaces.portfolio.tests.hilfen import ORG, T, firma, kennung
+from spaces.portfolio.speicher import Doppelt, Gesperrt, NichtGefunden, Ungueltig
+from spaces.portfolio.tests.hilfen import ORG, T, firma, kennung, speicher_fixture
+from spaces.portfolio.tests.pg import datenbank, vorlage  # noqa: F401  (Fixtures)
 
 KOPF = "X-Kennung"
 FREMD = "andere"
@@ -58,9 +59,12 @@ def _wer(s):
     return wer
 
 
+speicher = speicher_fixture()
+
+
 @pytest.fixture
-def s():
-    return firma()
+def s(speicher):
+    return firma(speicher)
 
 
 @pytest.fixture
@@ -251,8 +255,8 @@ def test_letzte_geschaeftsfuehrung_bleibt(s):
 
 
 # --- Speicher: die erste Geschaeftsfuehrung ----------------------------------------------------
-def test_erste_geschaeftsfuehrung_nur_einmal():
-    s = SpeicherImGedaechtnis()
+def test_erste_geschaeftsfuehrung_nur_einmal(speicher):
+    s = speicher
     m = s.erste_geschaeftsfuehrung("neu", "member:gf", "Greta", "Betrieb", T)
     assert (m.name, m.stufe, m.zugang_kennung) == ("Greta", "geschaeftsfuehrung", "member:gf")
     assert [a.name for a in s.abteilungen("neu")] == ["Betrieb"] and s.abteilungen("neu")[0].id == m.abteilung_id
@@ -268,15 +272,15 @@ def test_erste_geschaeftsfuehrung_nur_einmal():
 def test_erste_geschaeftsfuehrung_nimmt_eine_bestehende_abteilung(s):
     with pytest.raises(Gesperrt):  # die Firma hat schon Mitglieder
         s.erste_geschaeftsfuehrung(ORG, "member:gf", "Greta", "IT", T)
-    leer = SpeicherImGedaechtnis()
+    leer = s  # dieselbe Ablage, Organisation "neu"
     betrieb = leer.abteilung_einspielen("neu", "Betrieb")
     m =leer.erste_geschaeftsfuehrung("neu", "member:gf", "Greta", " betrieb ", T)
     assert m.abteilung_id == betrieb.id and len(leer.abteilungen("neu")) == 1
     assert [e.art for e in leer.org_verlauf("neu")] == ["erste_geschaeftsfuehrung"]
 
 
-def test_erste_geschaeftsfuehrung_war_anwaerter():
-    s = SpeicherImGedaechtnis()
+def test_erste_geschaeftsfuehrung_war_anwaerter(speicher):
+    s = speicher
     s.abteilung_einspielen("neu", "Betrieb")
     s.anwaerter_melden("neu", "member:gf", "Greta", T)
     m = s.erste_geschaeftsfuehrung("neu", "member:gf", "Greta", "Betrieb", T)
@@ -285,8 +289,8 @@ def test_erste_geschaeftsfuehrung_war_anwaerter():
 
 @pytest.mark.parametrize("k,name,abteilung", [("", "Greta", "Betrieb"), ("member:gf", "", "Betrieb"),
                                               ("member:gf", "Greta", ""), ("member:gf", "x" * 81, "Betrieb")])
-def test_erste_geschaeftsfuehrung_prueft(k, name, abteilung):
-    s = SpeicherImGedaechtnis()
+def test_erste_geschaeftsfuehrung_prueft(speicher, k, name, abteilung):
+    s = speicher
     with pytest.raises(Ungueltig):
         s.erste_geschaeftsfuehrung("neu", k, name, abteilung, T)
     assert s.mitglieder("neu") == [] and s.abteilungen("neu") == []

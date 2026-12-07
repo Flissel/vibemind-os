@@ -24,7 +24,8 @@ from spaces.portfolio.speicher import (
     Ungueltig,
     Veraltet,
 )
-from spaces.portfolio.tests.hilfen import ORG, T, bewertet, firma, kennung, vorhaben
+from spaces.portfolio.tests.hilfen import ORG, T, bewertet, firma, kennung, speicher_fixture, vorhaben
+from spaces.portfolio.tests.pg import datenbank, vorlage  # noqa: F401  (Fixtures)
 
 FREMD = "fremd"
 
@@ -54,9 +55,12 @@ def zwei_anteile(s, fuer_space=False):
             PlanAnteil(k(s, "Marketing"), "2027-02", "2027-04", (PlanPaket("Kampagne", 8, False),)))
 
 
+speicher = speicher_fixture("gedaechtnis")  # Task 11b: speicher_fixture() (auch "pg")
+
+
 @pytest.fixture
-def s():
-    return firma()
+def s(speicher):
+    return firma(speicher)
 
 
 @pytest.fixture
@@ -455,8 +459,7 @@ def _gleichzeitig(*aufrufe):
 
 
 @pytest.mark.parametrize("runde", range(20))
-def test_parallel(runde):
-    s = firma()
+def test_parallel(s, runde):
     pid = angenommen(s)
     p = s.plan_anlegen(ORG, pid, T)
     s.plan_fuellen(ORG, p.id, zwei_anteile(s), "Begründung.", T)
@@ -473,8 +476,7 @@ def test_parallel(runde):
 
 
 @pytest.mark.parametrize("runde", range(20))
-def test_parallel_zwei_letzte_stellen(runde):
-    s = firma()
+def test_parallel_zwei_letzte_stellen(s, runde):
     pid = angenommen(s)
     p = s.plan_anlegen(ORG, pid, T)
     s.plan_fuellen(ORG, p.id, zwei_anteile(s), "Begründung.", T)

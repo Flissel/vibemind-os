@@ -13,18 +13,33 @@ from types import SimpleNamespace
 
 import pytest
 
+from spaces.portfolio import pg_speicher
 from spaces.portfolio.bewertung import SCHWELLE_VORGABE
+from spaces.portfolio.modell import Pruefauftrag
+from spaces.portfolio.pg_speicher import PgSpeicher
 from spaces.portfolio.speicher import (
     GRUENDE,
     PRUEF_FRIST,
     Doppelt,
     Gesperrt,
     NichtGefunden,
+    SpeicherImGedaechtnis,
     Ungueltig,
     Unvollstaendig,
     Veraltet,
 )
-from spaces.portfolio.tests.hilfen import ORG, T, alles, bewertet, firma, kennung, milos_angaben, vorhaben
+from spaces.portfolio.tests.hilfen import (
+    ORG,
+    T,
+    alles,
+    bewertet,
+    firma,
+    kennung,
+    milos_angaben,
+    speicher_fixture,
+    vorhaben,
+)
+from spaces.portfolio.tests.pg import datenbank, vorlage  # noqa: F401  (Fixtures)
 
 FREMD = "fremd"
 VH = ["vorhaben_angelegt", "beleg_angelegt", "einreichung_bestaetigt"]  # was `vorhaben()` hinterlaesst
@@ -41,9 +56,12 @@ def gesperrt(grund):
     assert fehler.value.grund == grund and grund in GRUENDE
 
 
+speicher = speicher_fixture()
+
+
 @pytest.fixture
-def s():
-    return firma()
+def s(speicher):
+    return firma(speicher)
 
 
 @pytest.fixture
@@ -234,6 +252,18 @@ def test_zwei_auftraege_gleichzeitig(v):
     assert arten(s, pid) == VH
 
 
+def _auftrag_im_bestand(s: object, auftrag_id: str) -> Pruefauftrag:
+    if isinstance(s, PgSpeicher):
+        with s._lesen() as conn:
+            zeile = pg_speicher._eine(
+                conn, "select id, projekt_id, anlass, verlangt_von_id, angaben_stand, angelegt_am, stand, grund,"
+                      " beendet_am from portfolio.pruefauftrag where org = %s and id = %s", (ORG, auftrag_id))
+        assert zeile is not None
+        return pg_speicher._auftrag(zeile)
+    assert isinstance(s, SpeicherImGedaechtnis)
+    return s._bestand(ORG).pruefauftraege[auftrag_id]
+
+
 def test_haengender_auftrag_sperrt_nach_30_minuten_nicht_mehr(v):
     s, pid = v
     alt = s.pruefauftrag_anlegen(ORG, pid, "eingang", None, T)
@@ -242,8 +272,8 @@ def test_haengender_auftrag_sperrt_nach_30_minuten_nicht_mehr(v):
     assert s.pruefauftrag(ORG, pid) == alt  # Lesen aendert nichts
     neu = s.pruefauftrag_anlegen(ORG, pid, "eingang", None, T + timedelta(minutes=31))
     assert neu.id != alt.id and s.pruefauftrag(ORG, pid) == neu
-    # Aeltere Auftraege haben keinen Leseweg; nur hier wird in den Bestand geschaut.
-    alter = s._bestand(ORG).pruefauftraege[alt.id]
+    # Aeltere Auftraege haben keinen Leseweg; nur hier wird in den Bestand (die Tabelle) geschaut.
+    alter = _auftrag_im_bestand(s, alt.id)
     assert (alter.stand, alter.grund, alter.beendet_am) == ("gescheitert", "abgelaufen", T + timedelta(minutes=31))
     for spaet in (lambda: s.bewertung_speichern(ORG, alt.id, alles(4, ("B1",)), T + timedelta(minutes=32)),
                   lambda: s.pruefauftrag_scheitern(ORG, alt.id, "zu spaet", T + timedelta(minutes=32))):

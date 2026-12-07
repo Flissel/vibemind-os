@@ -9,13 +9,18 @@ from types import SimpleNamespace
 import pytest
 
 from spaces.portfolio.speicher import Doppelt, NichtGefunden, SpeicherImGedaechtnis, Ungueltig
+from spaces.portfolio.tests.hilfen import speicher_fixture
+from spaces.portfolio.tests.pg import datenbank, vorlage  # noqa: F401  (Fixtures)
 
 T = datetime(2026, 12, 5, 9, 0, tzinfo=timezone.utc)
 
 
+speicher = speicher_fixture()
+
+
 @pytest.fixture
-def w():
-    s = SpeicherImGedaechtnis()
+def w(speicher):
+    s = speicher
     it = s.abteilung_einspielen("o1", "IT")
     mk = s.abteilung_einspielen("o1", "Marketing")
     leitung_it = s.mitglied_anlegen("o1", "Leitung IT", it.id, "leitung")

@@ -23,7 +23,8 @@ from spaces.portfolio.speicher import (
     Unvollstaendig,
     Veraltet,
 )
-from spaces.portfolio.tests.hilfen import ORG, T, firma, kennung
+from spaces.portfolio.tests.hilfen import ORG, T, firma, kennung, speicher_fixture
+from spaces.portfolio.tests.pg import datenbank, vorlage  # noqa: F401  (Fixtures)
 
 FREMD = "fremd"
 
@@ -35,9 +36,12 @@ def gesperrt(grund):
     assert fehler.value.grund == grund and grund in GESPRAECH_GRUENDE
 
 
+speicher = speicher_fixture("gedaechtnis")  # Task 11b: speicher_fixture() (auch "pg")
+
+
 @pytest.fixture
-def s():
-    return firma()
+def s(speicher):
+    return firma(speicher)
 
 
 def k(s, name):

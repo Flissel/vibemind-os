@@ -1,0 +1,339 @@
+"""Was nur der Speicher in Postgres zeigen kann: Gleichzeitigkeit, Transaktionen, Kennungen.
+
+Muster: spaces/abrechnung/tests/test_pg_speicher.py. Alles Uebrige pruefen die gemeinsamen Speicher-Tests
+(test_speicher*.py und die Speicher-Teile von test_dienst_einordnen.py, test_dienst_verwaltung.py und
+test_dienst_pflege.py), die gegen beide Speicher laufen. Jeder Test bekommt eine frische Datenbank aus
+`pg.datenbank` und verbindet sich als Dienst-Rolle; ohne PORTFOLIO_TEST_DSN werden die Tests mit Grund
+uebersprungen. Faeden starten gemeinsam an einer Schranke, jeder hat eine Frist, und jeder Pool wird in
+jedem Fall geschlossen.
+
+Hier nur Kern und Eingang (Task 11a). Gespraech, Plan und Laeufe zugleich kommen mit Task 11b.
+"""
+from __future__ import annotations
+
+import itertools
+import threading
+from collections.abc import Callable, Iterator
+from dataclasses import replace
+from typing import Any
+
+import psycopg
+import pytest
+from psycopg.types.json import Jsonb
+
+from spaces.portfolio import beispiel, pg_speicher
+from spaces.portfolio import speicher as speicher_modul
+from spaces.portfolio.pg_speicher import PgSpeicher
+from spaces.portfolio.speicher import Doppelt, Gesperrt, NichtGefunden, SpeicherImGedaechtnis, Veraltet
+from spaces.portfolio.tests import pg
+from spaces.portfolio.tests.hilfen import ORG, T, alles, bewertet, firma, kennung, milos_angaben, pool_fuer, vorhaben
+from spaces.portfolio.tests.pg import datenbank, vorlage  # noqa: F401  (Fixtures)
+
+FRIST = 30              # Sekunden, die ein Faden hoechstens braucht
+WIEDERHOLUNGEN = 20
+GRUND = "Neu aufgestellt."
+
+
+@pytest.fixture()
+def s(datenbank: tuple[pg.Dsn, pg.Dsn]) -> Iterator[PgSpeicher]:  # noqa: F811
+    with pool_fuer(datenbank[1]) as pool:
+        yield PgSpeicher(pool)
+
+
+def versuch(aufgabe: Callable[[], Any]) -> Any:
+    """Das Ergebnis oder die Ausnahme."""
+    try:
+        return aufgabe()
+    except Exception as fehler:      # noqa: BLE001  (die Ausnahme ist hier das Ergebnis)
+        return fehler
+
+
+def zugleich(*aufgaben: Callable[[], Any]) -> list[Any]:
+    """Startet alle Aufgaben zugleich in eigenen Faeden; je Aufgabe das Ergebnis oder die Ausnahme."""
+    schranke = threading.Barrier(len(aufgaben), timeout=FRIST)
+    ergebnisse: list[Any] = [None] * len(aufgaben)
+
+    def nach_der_schranke(aufgabe: Callable[[], Any]) -> Any:
+        schranke.wait()
+        return aufgabe()
+
+    def lauf(i: int, aufgabe: Callable[[], Any]) -> None:
+        # Auch eine gebrochene Schranke wird zum Ergebnis, statt den Faden still zu beenden.
+        ergebnisse[i] = versuch(lambda: nach_der_schranke(aufgabe))
+
+    faeden = [threading.Thread(target=lauf, args=(i, a), daemon=True) for i, a in enumerate(aufgaben)]
+    for faden in faeden:
+        faden.start()
+    for faden in faeden:
+        faden.join(FRIST)
+    if any(faden.is_alive() for faden in faeden):
+        pytest.fail(f"Ein Faden ist nach {FRIST} Sekunden nicht fertig.")
+    if any(isinstance(e, threading.BrokenBarrierError) for e in ergebnisse):
+        pytest.fail("Die Schranke ist gebrochen: Die Aufgaben liefen nicht zugleich los.")
+    return ergebnisse
+
+
+def geschaeftsfuehrungen(s: PgSpeicher, org: str) -> list[str]:
+    return [m.id for m in s.mitglieder(org) if m.stufe == "geschaeftsfuehrung"]
+
+
+# --- Gleichzeitig: was im Gedaechtnis das Schloss haelt, haelt hier die Sperre der Organisation ------
+
+def test_letzte_geschaeftsfuehrung_herabstufen_gegen_einordnen_einer_zweiten(s: PgSpeicher):
+    """Die einzige Geschaeftsfuehrung stuft sich herab, waehrend eine zweite eingeordnet wird: Entweder
+    kommt das Einordnen zuerst (dann gelingt das Herabstufen) oder danach (dann ist sie noch die letzte).
+    Nie bleibt die Organisation ohne Geschaeftsfuehrung."""
+    for runde in range(WIEDERHOLUNGEN):
+        org = f"runde-{runde}"
+        greta = s.erste_geschaeftsfuehrung(org, f"member:greta-{runde}", "Greta", "Betrieb", T)
+        ole = s.anwaerter_melden(org, f"member:ole-{runde}", "Ole", T)
+        herabstufen, einordnen = zugleich(
+            lambda org=org, greta=greta: s.einordnung_aendern(org, greta.id, greta.abteilung_id, "leitung",
+                                                              greta.id, T),
+            lambda org=org, greta=greta, ole=ole: s.einordnen(org, ole.id, greta.abteilung_id,
+                                                              "geschaeftsfuehrung", greta.id, T))
+        assert not isinstance(einordnen, Exception), einordnen
+        if isinstance(herabstufen, Exception):
+            assert isinstance(herabstufen, Gesperrt) and herabstufen.grund == "letzte_geschaeftsfuehrung"
+            assert sorted(geschaeftsfuehrungen(s, org)) == sorted([greta.id, einordnen.id])
+        else:
+            assert geschaeftsfuehrungen(s, org) == [einordnen.id]
+        arten = [e.art for e in s.org_verlauf(org)]
+        assert arten.count("eingeordnet") == 1
+        assert arten.count("einordnung_geaendert") == (0 if isinstance(herabstufen, Exception) else 1)
+
+
+def test_zwei_geschaeftsfuehrungen_stufen_sich_zugleich_herab(s: PgSpeicher):
+    """Die beiden einzigen Geschaeftsfuehrungen stufen sich zugleich herab: Genau eine schafft es, die
+    andere ist danach die letzte. Ohne Sperre saehe jede die andere noch als Geschaeftsfuehrung."""
+    for runde in range(WIEDERHOLUNGEN):
+        org = f"paar-{runde}"
+        greta = s.erste_geschaeftsfuehrung(org, f"member:greta-{runde}", "Greta", "Betrieb", T)
+        gerd = s.einordnen(org, s.anwaerter_melden(org, f"member:gerd-{runde}", "Gerd", T).id,
+                           greta.abteilung_id, "geschaeftsfuehrung", greta.id, T)
+        ergebnisse = zugleich(*(
+            lambda org=org, m=m: s.einordnung_aendern(org, m.id, m.abteilung_id, "leitung", m.id, T)
+            for m in (greta, gerd)))
+        gesperrt = [e for e in ergebnisse if isinstance(e, Exception)]
+        assert len(gesperrt) == 1 and isinstance(gesperrt[0], Gesperrt), ergebnisse
+        assert gesperrt[0].grund == "letzte_geschaeftsfuehrung"
+        assert len(geschaeftsfuehrungen(s, org)) == 1
+
+
+def test_zwei_gleichnamige_abteilungen_zugleich(s: PgSpeicher):
+    """Gross und Klein zaehlen nicht (casefold, nur im Kern): Von zwei gleichzeitigen kommt eine an."""
+    firma(s)
+    gesa = kennung(s, "Gesa")
+    for runde in range(WIEDERHOLUNGEN):
+        name = f"Einkauf {runde}"
+        ergebnisse = zugleich(lambda name=name: s.abteilung_anlegen(ORG, name, gesa, T),
+                              lambda name=name: s.abteilung_anlegen(ORG, name.upper(), gesa, T))
+        assert sorted(type(e).__name__ for e in ergebnisse) == ["Abteilung", "Doppelt"], ergebnisse
+    assert len(s.abteilungen(ORG)) == 3 + WIEDERHOLUNGEN
+
+
+def test_erste_geschaeftsfuehrung_zugleich_nur_einmal(s: PgSpeicher):
+    """Zwei Befehle richten dieselbe neue Organisation zugleich ein: Die Organisation entsteht unter der
+    Sperre, also gibt es danach genau eine Geschaeftsfuehrung und eine Abteilung."""
+    for runde in range(WIEDERHOLUNGEN):
+        org = f"neu-{runde}"
+        ergebnisse = zugleich(*(
+            lambda org=org, wer=wer: s.erste_geschaeftsfuehrung(org, f"member:{wer}", wer, "Betrieb", T)
+            for wer in ("greta", "gerd")))
+        gesperrt = [e for e in ergebnisse if isinstance(e, Exception)]
+        assert len(gesperrt) == 1 and isinstance(gesperrt[0], Gesperrt), ergebnisse
+        assert gesperrt[0].grund == "schon_eingerichtet"
+        assert len(s.mitglieder(org)) == 1 and len(s.abteilungen(org)) == 1
+
+
+def test_zwei_pruefauftraege_zugleich(s: PgSpeicher):
+    """Hoechstens ein offener Pruefauftrag je Projekt, auch zugleich: Der zweite ist `laeuft_schon`."""
+    firma(s)
+    for _ in range(WIEDERHOLUNGEN // 4):
+        _, pid = vorhaben(s)
+        ergebnisse = zugleich(*(lambda pid=pid: s.pruefauftrag_anlegen(ORG, pid, "eingang", None, T)
+                                for _ in range(4)))
+        gesperrt = [e for e in ergebnisse if isinstance(e, Exception)]
+        assert len(gesperrt) == 3 and all(isinstance(e, Gesperrt) and e.grund == "laeuft_schon" for e in gesperrt)
+
+
+# --- Transaktionen ---------------------------------------------------------------------------
+
+def bild(s: PgSpeicher, pid: str) -> tuple[object, ...]:
+    return (s.abteilungen(ORG), s.mitglieder(ORG), s.projekte(ORG), s.projekt(ORG, pid), s.verlauf(ORG, pid),
+            s.einreichung(ORG, pid), s.belege(ORG, pid), s.bewertungen(ORG, pid), s.pruefauftrag(ORG, pid),
+            s.entscheidungen(ORG, pid), s.anteile(ORG, pid), s.pakete(ORG, pid), s.ziele(ORG), s.schwelle(ORG),
+            s.kapazitaeten(ORG), s.vorgezogen(ORG), s.anwaerter(ORG), s.org_verlauf(ORG), s.zugriffe(ORG))
+
+
+def test_daten_ueberleben_einen_neuen_pool(datenbank: tuple[pg.Dsn, pg.Dsn]):  # noqa: F811
+    with pool_fuer(datenbank[1]) as pool:
+        s = PgSpeicher(pool)
+        firma(s)
+        _, pid = vorhaben(s)
+        bewertet(s, pid, 5)
+        s.entscheiden(ORG, pid, "angenommen", "", kennung(s, "Kira"), False, kennung(s, "Gesa"), T)
+        s.vorziehen_setzen(ORG, pid, "Messe im Frühjahr", kennung(s, "Gesa"), T)
+        s.kapazitaet_setzen(ORG, kennung(s, "IT"), "2027-01", 40, kennung(s, "Ida"), T)
+        s.ziel_anlegen(ORG, "Weniger Anrufe", kennung(s, "Gesa"), T)
+        s.schwelle_setzen(ORG, 75)
+        s.anwaerter_melden(ORG, "member:ole", "Ole", T)
+        s.zugriff_festhalten(ORG, kennung(s, "Gesa"), pid, "vertrag_verweis", "seite", T)
+        vorher = bild(s, pid)
+        assert s.projekt(ORG, pid).stand == "angenommen" and len(vorher[4]) == 6 and vorher[13] == 75
+    with pool_fuer(datenbank[1]) as pool:
+        assert bild(PgSpeicher(pool), pid) == vorher
+
+
+def test_fehler_laesst_nichts_halb(s: PgSpeicher, monkeypatch: pytest.MonkeyPatch):
+    """Scheitert das Schreiben des Verlaufs, nachdem Projekt und Einreichung schon in der offenen
+    Transaktion stehen, bleibt nichts davon: kein Projekt, keine Einreichung, kein Eintrag."""
+    firma(s)
+    probe: list[int] = []
+
+    def kaputt(conn: psycopg.Connection, *_: object) -> None:
+        zeile = conn.execute("select count(*) from portfolio.projekt where org = %s", (ORG,)).fetchone()
+        assert zeile is not None
+        probe.append(int(zeile[0]))
+        raise RuntimeError("Der Verlauf scheitert.")
+
+    monkeypatch.setattr(pg_speicher, "_verlauf_schreiben", kaputt)
+    with pytest.raises(RuntimeError):
+        s.vorhaben_anlegen(ORG, milos_angaben(s), kennung(s, "Milo"), T)
+    assert probe == [1]                                  # geschrieben war es schon ...
+    assert s.projekte(ORG) == []                         # ... und ist mit der Transaktion fort
+    monkeypatch.undo()
+    assert s.vorhaben_anlegen(ORG, milos_angaben(s), kennung(s, "Milo"), T).stand == "vorhaben"
+
+
+def test_was_der_kern_vor_seinem_fehler_festhielt_bleibt(s: PgSpeicher):
+    """Wie im Gedaechtnis: Wirft der Kern, nachdem er etwas festgehalten hat (ein Pruefauftrag zu
+    geaenderten Angaben wird verworfen, dann `Veraltet`), bleibt das Festgehaltene stehen."""
+    firma(s)
+    _, pid = vorhaben(s)
+    auftrag = s.pruefauftrag_anlegen(ORG, pid, "eingang", None, T)
+    s.einreichung_setzen(ORG, pid, replace(milos_angaben(s), nutzen="Anders."), kennung(s, "Milo"), T)
+    with pytest.raises(Veraltet):
+        s.bewertung_speichern(ORG, auftrag.id, alles(4, ("B1",)), T)
+    assert s.pruefauftrag(ORG, pid).stand == "veraltet" and s.bewertungen(ORG, pid) == []
+
+
+def test_fehler_des_kerns_beim_anlegen_legt_keine_organisation_an(s: PgSpeicher):
+    """Scheitert die erste Geschaeftsfuehrung an ihren Angaben, gibt es die Organisation danach nicht:
+    Ein Anwaerter kann sich dort nicht melden, wie im Gedaechtnis."""
+    with pytest.raises(speicher_modul.Ungueltig):
+        s.erste_geschaeftsfuehrung("neu", "member:gf", "", "Betrieb", T)
+    with pytest.raises(NichtGefunden):
+        s.anwaerter_melden("neu", "member:ole", "Ole", T)
+
+
+# --- Kennungen -------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("form", ["nicht-hex", "0" * 31, "A" * 32, "0" * 33, "\x00", "0" * 31 + "\x00", 5, None])
+def test_fremde_kennung_in_falscher_form(s: PgSpeicher, form: object):
+    """Eine Kennung in falscher Form ist unbekannt: Lesen gibt None oder nichts, Schreiben `NichtGefunden`,
+    nie ein Fehler der Datenbank."""
+    firma(s)
+    _, pid = vorhaben(s)
+    gesa, it = kennung(s, "Gesa"), kennung(s, "IT")
+    k: Any = form
+    for lesen in (s.mitglied, s.projekt, s.anteil, s.paket, s.einreichung, s.beleg, s.pruefauftrag):
+        assert lesen(ORG, k) is None, lesen
+    for liste in (s.anteile, s.pakete, s.verlauf, s.belege, s.bewertungen, s.entscheidungen,
+                  s.projekte_der_abteilung):
+        assert liste(ORG, k) == [], liste
+    assert s.mitglied_zu_kennung(ORG, k) is None
+    for schreiben in (lambda: s.anteil_anlegen(ORG, k, it, "2027-01", "2027-02", gesa, T),
+                      lambda: s.anteil_anlegen(ORG, pid, k, "2027-01", "2027-02", gesa, T),
+                      lambda: s.paket_anlegen(ORG, k, "Login", 3, gesa, T),
+                      lambda: s.paket_stand_setzen(ORG, k, "erledigt", gesa, T),
+                      lambda: s.beleg_gesehen(ORG, k, gesa, T),
+                      lambda: s.bewertung_speichern(ORG, k, alles(4, ("B1",)), T),
+                      lambda: s.vorziehen_setzen(ORG, k, "Grund", gesa, T),
+                      lambda: s.kapazitaet_setzen(ORG, k, "2027-01", 10, gesa, T),
+                      lambda: s.einordnen(ORG, k, it, "mitarbeit", gesa, T),
+                      lambda: s.einreichung_bestaetigen(ORG, pid, k, T)):
+        with pytest.raises(NichtGefunden):
+            schreiben()
+    assert len(s.verlauf(ORG, pid)) == 3
+
+
+def test_kennungen_32_zeichen_hex(s: PgSpeicher):
+    firma(s)
+    _, pid = vorhaben(s)
+    kennungen = [*(a.id for a in s.abteilungen(ORG)), *(m.id for m in s.mitglieder(ORG)), pid,
+                 *(e.id for e in s.verlauf(ORG, pid)), *(b.id for b in s.belege(ORG, pid))]
+    assert len(kennungen) == 3 + 7 + 1 + 3 + 1
+    assert all(len(x) == 32 and int(x, 16) >= 0 and x == x.lower() for x in kennungen)
+
+
+# --- Projektleitung mit offenem Plan (der Plan selbst kommt mit Task 11b) -----------------------------
+
+def test_neue_projektleitung_hebt_die_ganz_bestaetigung_im_plan_auf(s: PgSpeicher,
+                                                                     datenbank: tuple[pg.Dsn, pg.Dsn]):  # noqa: F811
+    """Den offenen Plan legt hier die Datenbank selbst an (wie ihn `plan_fuellen` und
+    `plan_ganz_bestaetigen` hinterliessen); der Wechsel der Projektleitung hebt dessen Ganz-Bestaetigung
+    in derselben Transaktion auf, mit Eintrag."""
+    firma(s)
+    kira, kemal, gesa = kennung(s, "Kira"), kennung(s, "Kemal"), kennung(s, "Gesa")
+    p = s.projekt_anlegen(ORG, "Handbuch", "intern", "Kundenservice", kira, kira, T, stand="angenommen")
+    plan_id = "ab" * 16
+    with psycopg.connect(datenbank[1], autocommit=True) as conn:
+        conn.execute("insert into portfolio.plan (id, org, projekt_id, stand, begruendung, ganz_bestaetigt_von_id,"
+                     " ganz_bestaetigt_am, angelegt_am) values (%s, %s, %s, 'offen', 'Ein Anteil.', %s, %s, %s)",
+                     (plan_id, ORG, p.id, kira, T, T))
+        conn.execute("insert into portfolio.plan_anteil (plan_id, org, platz, abteilung_id, start_monat, end_monat,"
+                     " pakete) values (%s, %s, 1, %s, '2027-01', '2027-03', %s)",
+                     (plan_id, ORG, kennung(s, "Marketing"),
+                      Jsonb([{"titel": "Kampagne", "aufwand_pt": 8, "fuer_space": False}])))
+    neu = s.projektleitung_benennen(ORG, p.id, kemal, GRUND, gesa, T)
+    assert neu.projektleitung_id == kemal and s.projekt(ORG, p.id) == neu
+    assert [(e.art, e.alt, e.neu) for e in s.verlauf(ORG, p.id)] == [
+        ("plan_ganz_aufgehoben", "", "Kira"), ("projektleitung", "Kira", f"Kemal: {GRUND}")]
+    with psycopg.connect(datenbank[1]) as conn:
+        assert conn.execute("select stand, ganz_bestaetigt_von_id, ganz_bestaetigt_am from portfolio.plan"
+                            " where org = %s and id = %s", (ORG, plan_id)).fetchone() == ("offen", None, None)
+        assert conn.execute("select count(*) from portfolio.plan_anteil where org = %s",
+                            (ORG,)).fetchone() == (1,)
+
+
+# --- Die Beispielfirma in Postgres -----------------------------------------------------------
+
+def _gezaehlte_kennungen(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Kennungen der Reihe nach statt zufaellig, damit beide Speicher dieselben vergeben."""
+    zaehler = itertools.count(1)
+    monkeypatch.setattr(speicher_modul, "_kennung", lambda: f"{next(zaehler):032x}")
+
+
+def _alles(s: Any, org: str = beispiel.ORG) -> tuple[object, ...]:
+    projekte = s.projekte(org)
+    je_projekt = [(s.anteile(org, p.id), s.pakete(org, p.id), s.verlauf(org, p.id), s.einreichung(org, p.id),
+                   s.belege(org, p.id), s.bewertungen(org, p.id), s.pruefauftrag(org, p.id),
+                   s.entscheidungen(org, p.id)) for p in projekte]
+    je_abteilung = [s.projekte_der_abteilung(org, a.id) for a in s.abteilungen(org)]
+    return (s.abteilungen(org), s.mitglieder(org), projekte, je_projekt, je_abteilung, s.vorgezogen(org),
+            s.kapazitaeten(org), s.ziele(org), s.schwelle(org), s.anwaerter(org), s.org_verlauf(org),
+            s.zugriffe(org), [s.mitglied_zu_kennung(org, m.zugang_kennung) for m in s.mitglieder(org)])
+
+
+def test_beispielfirma_in_postgres_wie_im_gedaechtnis(s: PgSpeicher, monkeypatch: pytest.MonkeyPatch):
+    """Die Beispielfirma, einmal im Gedaechtnis und einmal in Postgres angelegt, liest sich gleich.
+
+    Bis Task 11b ohne Kemals Gespraech (Gespraeche kann PgSpeicher erst dann)."""
+    monkeypatch.setattr(beispiel, "_kemals_gespraech", lambda *_: None)  # Task 11b: diese Zeile streichen
+    _gezaehlte_kennungen(monkeypatch)
+    im_gedaechtnis = beispiel.beispielfirma(T)
+    _gezaehlte_kennungen(monkeypatch)
+    monkeypatch.setattr(beispiel, "SpeicherImGedaechtnis", lambda: s)
+    in_postgres = beispiel.beispielfirma(T)
+    assert in_postgres is s and isinstance(im_gedaechtnis, SpeicherImGedaechtnis)
+    erwartet = _alles(im_gedaechtnis)
+    assert len(erwartet[2]) >= 6 and erwartet[9] and erwartet[6]
+    assert _alles(s) == erwartet
+
+
+def test_doppelt_bleibt_doppelt(s: PgSpeicher):
+    """Eine Zugangskennung gehoert hoechstens einem Mitglied; das prueft der Kern, nicht erst die Datenbank."""
+    firma(s)
+    with pytest.raises(Doppelt):
+        s.mitglied_anlegen(ORG, "Ida II", kennung(s, "IT"), "mitarbeit", zugang_kennung="member:ida")

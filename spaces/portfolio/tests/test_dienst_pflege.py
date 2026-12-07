@@ -27,7 +27,17 @@ from spaces.portfolio.dienst import (
 )
 from spaces.portfolio.plan import BeispielPlaner
 from spaces.portfolio.speicher import Gesperrt, NichtGefunden, Ungueltig
-from spaces.portfolio.tests.hilfen import ORG, T, bewertet, firma, kennung, vorhaben
+from spaces.portfolio.tests.hilfen import (
+    NUR_GEDAECHTNIS,
+    ORG,
+    T,
+    bewertet,
+    firma,
+    kennung,
+    speicher_fixture,
+    vorhaben,
+)
+from spaces.portfolio.tests.pg import datenbank, vorlage  # noqa: F401  (Fixtures)
 
 KOPF = "X-Person"
 VERWEIS = "Abrechnung, Vertrag Nr. 2026-0042"
@@ -44,9 +54,12 @@ def _wer(s):
     return wer
 
 
+speicher = speicher_fixture()
+
+
 @pytest.fixture
-def s():
-    return firma()
+def s(speicher):
+    return firma(speicher)
 
 
 @pytest.fixture
@@ -314,6 +327,7 @@ def darf_ganz(c, wer, vid):
     return c(wer).get(f"/v1/projekte/{vid}/plaene").json()[0]["darf_ganz"]
 
 
+@NUR_GEDAECHTNIS  # Plan: PgSpeicher ab Task 11b
 def test_wechsel_wirkt_auf_darf_ganz(c, s):
     vid, plan_id = _angenommen_mit_plan(c, s)
     assert benennen(c, "Gesa", vid, kennung(s, "Kemal")).status_code == 200
@@ -324,6 +338,7 @@ def test_wechsel_wirkt_auf_darf_ganz(c, s):
     assert antwort.status_code == 200 and antwort.json()["stand"] == "gilt"
 
 
+@NUR_GEDAECHTNIS  # Plan: PgSpeicher ab Task 11b
 def test_bestaetigung_der_alten_projektleitung_faellt_weg(c, s):
     vid, plan_id = _angenommen_mit_plan(c, s)
     assert c("Kira").post(f"/v1/plaene/{plan_id}/ganz", json={}).status_code == 200

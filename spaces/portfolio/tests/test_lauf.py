@@ -11,10 +11,12 @@ import pytest
 from spaces.portfolio.beispiel import BeispielPruefer
 from spaces.portfolio.lauf import GRENZE, LaufErschoepft
 from spaces.portfolio.pruefung import PruefungGescheitert, bewerten
-from spaces.portfolio.speicher import SpeicherImGedaechtnis, Ungueltig
-from spaces.portfolio.tests.hilfen import ORG, T, alles, firma, vorhaben
+from spaces.portfolio.speicher import Ungueltig
+from spaces.portfolio.tests.hilfen import ORG, T, alles, firma, speicher_fixture, vorhaben
+from spaces.portfolio.tests.pg import datenbank, vorlage  # noqa: F401  (Fixtures)
 
 ANDERE = "andere-firma"
+speicher = speicher_fixture("gedaechtnis")  # Task 11b: speicher_fixture() (auch "pg")
 
 
 class Spion:
@@ -39,8 +41,8 @@ def test_grenzen():
     assert GRENZE == {"pruefen": 30, "fuehren": 120}
 
 
-def test_grenze_je_lauf_und_tag():
-    s = SpeicherImGedaechtnis()
+def test_grenze_je_lauf_und_tag(speicher):
+    s = speicher
     for i in range(30):
         assert s.lauf_stand(ORG, "pruefen", T) == i
         s.lauf_buchen(ORG, "pruefen", T)
@@ -66,16 +68,16 @@ def test_grenze_je_lauf_und_tag():
     assert s.lauf_stand(ORG, "pruefen", T) == 30
 
 
-def test_fuehren_hat_seine_eigene_grenze():
-    s = SpeicherImGedaechtnis()
+def test_fuehren_hat_seine_eigene_grenze(speicher):
+    s = speicher
     voll(s, ORG, "fuehren")
     with pytest.raises(LaufErschoepft):
         s.lauf_buchen(ORG, "fuehren", T)
     assert s.lauf_stand(ORG, "fuehren", T) == 120 and s.lauf_stand(ORG, "pruefen", T) == 0
 
 
-def test_grenze_je_organisation():
-    s = firma()
+def test_grenze_je_organisation(speicher):
+    s = firma(speicher)
     voll(s, ORG, "pruefen")
     with pytest.raises(LaufErschoepft):
         s.lauf_buchen(ORG, "pruefen", T)
@@ -84,22 +86,22 @@ def test_grenze_je_organisation():
     assert s.lauf_stand(ANDERE, "pruefen", T) == 1 and s.lauf_stand(ORG, "pruefen", T) == 30
 
 
-def test_lesen_und_buchen_legen_keine_organisation_an():
-    s = SpeicherImGedaechtnis()
+def test_lesen_und_buchen_legen_keine_organisation_an(speicher):
+    s = speicher
     s.lauf_buchen(ANDERE, "pruefen", T)
     assert s.abteilungen(ANDERE) == [] and s.lauf_stand(ANDERE, "pruefen", T) == 1
 
 
-def test_unbekannter_lauf():
-    s = SpeicherImGedaechtnis()
+def test_unbekannter_lauf(speicher):
+    s = speicher
     with pytest.raises(Ungueltig):
         s.lauf_buchen(ORG, "plaudern", T)
     with pytest.raises(Ungueltig):
         s.lauf_stand(ORG, "plaudern", T)
 
 
-def test_vorfuehrung_bucht_nicht():
-    s = firma()
+def test_vorfuehrung_bucht_nicht(speicher):
+    s = firma(speicher)
     for _ in range(40):
         s, pid = vorhaben(s)
         bewerten(s, BeispielPruefer(), ORG, pid, "eingang", None, T)
@@ -107,14 +109,14 @@ def test_vorfuehrung_bucht_nicht():
     assert s.lauf_stand(ORG, "pruefen", T) == 0
 
 
-def test_pruefer_bucht_einen_lauf():
-    s, pid = vorhaben(firma())
+def test_pruefer_bucht_einen_lauf(speicher):
+    s, pid = vorhaben(firma(speicher))
     bewerten(s, Spion(alles(4, ("B1",))), ORG, pid, "eingang", None, T)
     assert s.lauf_stand(ORG, "pruefen", T) == 1 and s.lauf_stand(ORG, "fuehren", T) == 0
 
 
-def test_erschoepft_scheitert_mit_budget():
-    s, pid = vorhaben(firma())
+def test_erschoepft_scheitert_mit_budget(speicher):
+    s, pid = vorhaben(firma(speicher))
     voll(s, ORG, "pruefen")
     spion = Spion(alles(4, ("B1",)))
     with pytest.raises(PruefungGescheitert) as f:
@@ -126,8 +128,8 @@ def test_erschoepft_scheitert_mit_budget():
     assert s.verlauf(ORG, pid)[0].art == "bewertung_gescheitert"
 
 
-def test_erschoepft_in_einer_anderen_organisation_stoert_nicht():
-    s, pid = vorhaben(firma())
+def test_erschoepft_in_einer_anderen_organisation_stoert_nicht(speicher):
+    s, pid = vorhaben(firma(speicher))
     voll(s, ANDERE, "pruefen")
     spion = Spion(alles(4, ("B1",)))
     bewerten(s, spion, ORG, pid, "eingang", None, T)

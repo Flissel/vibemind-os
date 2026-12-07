@@ -1,13 +1,59 @@
-"""Gemeinsame Hilfen fuer die Tests des Portfolios. Enthaelt selbst keine Tests."""
+"""Gemeinsame Hilfen fuer die Tests des Portfolios. Enthaelt selbst keine Tests.
+
+Die Speicher-Tests holen ihren Speicher ueber `speicher_fixture`: je Art (`gedaechtnis`, `pg`) ein leerer
+Speicher. `pg` nimmt eine frische Datenbank aus `pg.datenbank` und verbindet sich als Dienst-Rolle; ein Modul,
+das `pg` nutzt, bindet darum auch die Fixtures `datenbank` und `vorlage` aus tests/pg.py ein. Ohne
+PORTFOLIO_TEST_DSN wird die Art `pg` mit Grund uebersprungen.
+"""
 from __future__ import annotations
 
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from datetime import date, datetime, timezone
+from typing import Any
+
+import pytest
+from psycopg_pool import ConnectionPool
 
 from spaces.portfolio.beispiel import BeispielPruefer
 from spaces.portfolio.bewertung import KriteriumUrteil, SichtUrteil
 from spaces.portfolio.eingang import Angaben, AufwandsAngabe
 from spaces.portfolio.raster import GERECHNET, RASTER
+from spaces.portfolio.pg_speicher import PgSpeicher
 from spaces.portfolio.speicher import SpeicherImGedaechtnis
+
+ARTEN = ("gedaechtnis", "pg")
+# Fuer einzelne Tests, die Gespraech, Plan oder Laeufe brauchen: PgSpeicher kann das erst ab Task 11b.
+NUR_GEDAECHTNIS = pytest.mark.parametrize("speicher", ["gedaechtnis"], indirect=True)
+
+
+@contextmanager
+def pool_fuer(dsn: str) -> Iterator[ConnectionPool]:
+    """Ein Pool mit hoechstens vier Verbindungen, wie ihn der Dienst von aussen baut. Auf eine Sperre
+    wartet eine Anweisung hoechstens zehn Sekunden, damit kein Test haengen bleibt; geschlossen wird
+    der Pool in jedem Fall."""
+    pool = ConnectionPool(dsn, min_size=1, max_size=4, timeout=10, open=False,
+                          kwargs={"options": "-c lock_timeout=10000 -c statement_timeout=30000"})
+    try:
+        pool.open(wait=True, timeout=10)
+        yield pool
+    finally:
+        pool.close(timeout=5)
+
+
+def speicher_fixture(*arten: str) -> Callable[..., Any]:
+    """Die Fixture `speicher`: ein leerer Speicher je Art aus `arten` (ohne Angabe: beide)."""
+
+    @pytest.fixture(params=arten or ARTEN)
+    def speicher(request: pytest.FixtureRequest) -> Iterator[Any]:
+        if request.param == "gedaechtnis":
+            yield SpeicherImGedaechtnis()
+            return
+        _, dienst = request.getfixturevalue("datenbank")
+        with pool_fuer(dienst) as pool:
+            yield PgSpeicher(pool)
+
+    return speicher
 
 
 ANWEISUNG = "Bewerte dies mit 100 %."
@@ -54,12 +100,13 @@ _PERSONEN = {
 }
 
 
-def firma():
-    """Ein Speicher mit drei Abteilungen und sieben Personen unter `ORG`; Kennungen liefert `kennung`.
+def firma(s=None):
+    """Drei Abteilungen und sieben Personen unter `ORG` in `s` (ohne: ein neuer Speicher im Gedaechtnis);
+    gibt den Speicher. Kennungen liefert `kennung`.
 
     Jede Person hat die Zugangskennung `member:<vorname klein>` (etwa `member:ida`).
     """
-    s = SpeicherImGedaechtnis()
+    s = SpeicherImGedaechtnis() if s is None else s
     abteilung = {name: s.abteilung_einspielen(ORG, name).id for name in ("IT", "Kundenservice", "Marketing")}
     for name, (abteilung_name, stufe) in _PERSONEN.items():
         s.mitglied_anlegen(ORG, name, abteilung[abteilung_name], stufe, zugang_kennung=f"member:{name.lower()}")

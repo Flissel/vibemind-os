@@ -423,6 +423,13 @@ def _zugang(kennung: object) -> str:
     return kennung
 
 
+def hoechstens_pruefen(hoechstens: object) -> int:
+    """Wie viele Eintraege `zugriffe` und `org_verlauf` hoechstens liefern: eine ganze Zahl ab 1, sonst `Ungueltig`."""
+    if not isinstance(hoechstens, int) or isinstance(hoechstens, bool) or hoechstens < 1:
+        raise Ungueltig("Höchstens muss eine ganze Zahl ab 1 sein")
+    return hoechstens
+
+
 def _stufe(stufe: object) -> None:
     if not isinstance(stufe, str) or stufe not in STUFEN:
         raise Ungueltig(f"Stufe muss eine von {', '.join(STUFEN)} sein")
@@ -1400,8 +1407,7 @@ class SpeicherImGedaechtnis:
 
     def zugriffe(self, org: str, hoechstens: int = _ZUGRIFFE_MAX) -> list[Zugriff]:
         """Die juengsten `hoechstens` Zugriffe, der neueste zuerst."""
-        if not isinstance(hoechstens, int) or isinstance(hoechstens, bool) or hoechstens < 1:
-            raise Ungueltig("Höchstens muss eine ganze Zahl ab 1 sein")
+        hoechstens_pruefen(hoechstens)
         with self._schloss:
             return list(reversed(self._bestand(org).zugriffe))[:hoechstens]
 
@@ -1561,8 +1567,7 @@ class SpeicherImGedaechtnis:
 
     def org_verlauf(self, org: str, hoechstens: int = _ORG_VERLAUF_MAX) -> list[OrgEintrag]:
         """Die juengsten `hoechstens` Eintraege im Verlauf der Organisation, der neueste zuerst."""
-        if not isinstance(hoechstens, int) or isinstance(hoechstens, bool) or hoechstens < 1:
-            raise Ungueltig("Höchstens muss eine ganze Zahl ab 1 sein")
+        hoechstens_pruefen(hoechstens)
         with self._schloss:
             return list(reversed(self._bestand(org).org_verlauf))[:hoechstens]
 
