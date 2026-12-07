@@ -12,6 +12,7 @@ import io
 import json
 import logging
 import re
+import uuid
 from datetime import date, datetime, timedelta, timezone
 from typing import Iterator
 
@@ -24,17 +25,24 @@ from fastapi.testclient import TestClient
 from starlette.responses import Response
 
 from spaces.abrechnung import pg_speicher, zutritt
+from spaces.abrechnung.deploy import quellen_probe, speicher_probe
 from spaces.abrechnung.deploy import rauchprobe as rauch
-from spaces.abrechnung.deploy import speicher_probe
-from spaces.abrechnung.dienst import app_bauen
+from spaces.abrechnung.dienst import ZEITGRENZEN, app_bauen
 from spaces.abrechnung.druck import Aussteller
 from spaces.abrechnung.modell import PaketZeile, Position, Urheber
 from spaces.abrechnung.pg_speicher import PgSpeicher
+from spaces.abrechnung.pm_leser import PmLeser
+from spaces.abrechnung.quellen import MAILS_TAGE
 from spaces.abrechnung.regeln import geschaeftstag
+from spaces.abrechnung.sales_leser import SalesLeser
 from spaces.abrechnung.speicher import Gestoert, Speicher, SpeicherImGedaechtnis, ZeilenEingabe
 from spaces.abrechnung.tests import pg, test_deploy
 from spaces.abrechnung.tests.hilfen import Holen, einlass_fuer, pool_fuer
 from spaces.abrechnung.tests.pg import datenbank, vorlage  # noqa: F401  (Fixtures)
+from spaces.abrechnung.tests.pm_attrappe import TOKEN as PM_TOKEN
+from spaces.abrechnung.tests.pm_attrappe import URL as PM_URL
+from spaces.abrechnung.tests.pm_attrappe import PmAttrappe
+from spaces.abrechnung.tests.test_quellen_wege import SalesAttrappe
 
 ORG = "beispiel"
 M = Urheber("Fenja", "mensch")
@@ -369,6 +377,187 @@ def test_rechte_wie_in_der_anleitung(vorlage):  # noqa: F811
         zeilen = c.execute(treffer[1]).fetchall()  # type: ignore[arg-type]  (fester Text aus der Anleitung)
     assert {t: r for g, t, r in zeilen if g == pg.ROLLE} == test_deploy.rechte_in_der_anleitung()
     assert not {g for g, _, _ in zeilen} & {"PUBLIC", *pg.SUPABASE_ROLLEN}
+
+
+# --- Probe der Quellen (Attrappen, kein Netz, keine Datenbank) -----------------------------------
+
+DEPLOY = test_deploy.DIENST / "deploy"
+DSN_ERFUNDEN = "postgresql://abrechnung_dienst:wort-geheim@10.1.2.3:5432/db"
+PM_URL_HTTPS = "https://pm.example.invalid/mcp"            # die Einstellung verlangt https zu einem fremden Rechner
+
+
+def pm_leser(attrappe: PmAttrappe) -> PmLeser:
+    return PmLeser(PM_URL, PM_TOKEN, transport=attrappe.transport)
+
+
+def test_quellen_probe_alles_ok():
+    pm = PmAttrappe(antworten={"digest": {"projekte": []}})
+    sales = SalesAttrappe()
+    ergebnis = quellen_probe.probe(pm_leser(pm), sales)
+    aus = io.StringIO()
+    assert quellen_probe.ausgeben(ergebnis, aus) == 0
+    assert aus.getvalue().splitlines() == ["ok pm-claw digest", "ok sales kontakt lesen", "ok sales mails lesen"]
+    # Sie liest nur: digest ohne Argumente, beide Sales-Funktionen mit einer zufaelligen Kennung.
+    assert pm.aufrufe == [("digest", {})]
+    [(art_k, lead_k), (art_m, lead_m, tage)] = sales.aufrufe
+    assert (art_k, art_m, tage) == ("kontakt", "mails", MAILS_TAGE)
+    assert isinstance(lead_k, uuid.UUID) and lead_k.version == 4 and isinstance(lead_m, uuid.UUID)
+
+
+def test_quellen_probe_ein_kontakt_unter_der_zufallskennung_ist_auch_ok():
+    """Was Sales zur Kennung liefert, ist egal: Es zaehlt nur, dass der Weg antwortet."""
+    sales = SalesAttrappe()
+    sales.kontakte = KeinerFehlt()  # type: ignore[assignment]
+    ergebnis = quellen_probe.probe(None, sales)
+    assert ("ok", "sales kontakt lesen") in ergebnis
+
+
+class KeinerFehlt(dict):
+    def get(self, schluessel, vorgabe=None):  # type: ignore[override]
+        return {"name": "Erika Probe", "firma": None, "mail": None, "bereiche": [], "stufe": "new"}
+
+
+def test_quellen_probe_pm_aus():
+    ergebnis = quellen_probe.probe(None, SalesAttrappe())
+    aus = io.StringIO()
+    assert quellen_probe.ausgeben(ergebnis, aus) == 3
+    assert aus.getvalue().splitlines() == ["AUS pm-claw nicht eingerichtet", "ok sales kontakt lesen",
+                                           "ok sales mails lesen"]
+
+
+@pytest.mark.parametrize("antwort", [{"fehler": "Dieses Werkzeug darf die Abrechnung nicht aufrufen."},
+                                     {"projekte": "keine Liste"}])
+def test_quellen_probe_pm_antwortet_mit_fehler(antwort):
+    """Eine Antwort, die kein Ueberblick ist (etwa das Rollentor von pm-claw), ist ein FEHLER."""
+    ergebnis = quellen_probe.probe(pm_leser(PmAttrappe(antworten={"digest": antwort})), SalesAttrappe())
+    assert ergebnis[0] == ("FEHLER", "pm-claw digest")
+    assert quellen_probe.ausgeben(ergebnis, io.StringIO()) == 1
+
+
+class _SalesPoolOhneFunktion:
+    """Ein Pool, an dem die Lesefunktion fehlt; der Text der Datenbank nennt Rechner und Benutzer."""
+
+    def connection(self, *args, **kwargs):
+        raise psycopg.errors.UndefinedFunction(
+            'function sales.lead_fuer_abrechnung(uuid) does not exist at "10.1.2.3" user "geheim"')
+
+
+def test_quellen_probe_fehler(caplog):
+    """pm-claw gestoert, Sales aus (Funktion fehlt): drei FEHLER-Zeilen, Rueckgabe 1, kein Token, keine
+    Adresse und kein Text der Datenbank in der Ausgabe."""
+    pm = PmAttrappe(ausfall=True)
+    sales = SalesLeser(_SalesPoolOhneFunktion(), "sales")  # type: ignore[arg-type]
+    ergebnis = quellen_probe.probe(pm_leser(pm), sales)
+    aus = io.StringIO()
+    assert quellen_probe.ausgeben(ergebnis, aus) == 1
+    zeilen = aus.getvalue().splitlines()
+    assert zeilen == ["FEHLER pm-claw digest", "FEHLER sales kontakt lesen", "FEHLER sales mails lesen"]
+    text = aus.getvalue() + json.dumps(ergebnis) + caplog.text
+    for geheim in (PM_TOKEN, PM_URL, "pm.example.invalid", "10.1.2.3", "geheim", "does not exist"):
+        assert geheim not in text, geheim
+
+
+def test_quellen_probe_eine_unerwartete_ausnahme_ist_ein_fehler_ohne_text():
+    class Kaputt:
+        def kontakt(self, lead_id):
+            raise RuntimeError("geheimer text")
+
+        def mails(self, lead_id, tage):
+            return "keine Liste"
+
+    ergebnis = quellen_probe.probe(None, Kaputt())  # type: ignore[arg-type]
+    assert ergebnis[1:] == [("FEHLER", "sales kontakt lesen"), ("FEHLER", "sales mails lesen")]
+    assert "geheim" not in json.dumps(ergebnis)
+
+
+def _env(tmp_path, pm_url: str = PM_URL_HTTPS, **mehr: str) -> dict[str, str]:
+    (tmp_path / "dsn").write_text(DSN_ERFUNDEN + "\r\n", encoding="utf-8")
+    (tmp_path / "schluessel").write_text(SCHLUESSEL + "\n", encoding="utf-8")
+    (tmp_path / "pm-token").write_text(PM_TOKEN + "\r\n", encoding="utf-8")
+    env = {"ABRECHNUNG_DSN_FILE": str(tmp_path / "dsn"), "ABRECHNUNG_SCHLUESSEL_FILE": str(tmp_path / "schluessel"),
+           "ABRECHNUNG_AUSSTELLER_FILE": str(DEPLOY / "aussteller.beispiel.json"),
+           "VIBEMIND_ZUGANG_ORGANISATION": ORG, "ABRECHNUNG_PM_URL": pm_url,
+           "ABRECHNUNG_PM_TOKEN_FILE": str(tmp_path / "pm-token")}
+    env.update(mehr)
+    return env
+
+
+class _ProbePool:
+    """Statt des Pools: nimmt DSN und Zeitgrenzen entgegen; `oeffnen_scheitert` laesst open scheitern
+    (mit einem Log der Datenbank-Bibliothek, das Rechner und Benutzer nennt)."""
+    oeffnen_scheitert = False
+    gesehen: list[tuple[str, dict]] = []
+
+    def __init__(self, dsn, **kwargs):
+        _ProbePool.gesehen.append((dsn, kwargs))
+        self.geschlossen = False
+
+    def open(self, wait=False, timeout=0.0):
+        if _ProbePool.oeffnen_scheitert:
+            logging.getLogger("psycopg.pool").warning('error connecting: server at "10.1.2.3", user "geheim"')
+            raise quellen_probe.PoolTimeout("pool initialization incomplete after 10.0 sec")
+
+    def connection(self, *args, **kwargs):
+        raise psycopg.errors.UndefinedFunction("function sales.lead_fuer_abrechnung(uuid) does not exist")
+
+    def close(self, timeout=0.0):
+        self.geschlossen = True
+
+
+@pytest.fixture()
+def probe_pool(monkeypatch):
+    _ProbePool.oeffnen_scheitert = False
+    _ProbePool.gesehen = []
+    monkeypatch.setattr(quellen_probe, "ConnectionPool", _ProbePool)
+    return _ProbePool
+
+
+@pytest.mark.parametrize("oeffnen_scheitert", [False, True])
+def test_quellen_probe_main_ganz_durch(tmp_path, monkeypatch, capsys, probe_pool, oeffnen_scheitert):
+    """Einstellungen aus der Umgebung, eigener kleiner Pool mit den Zeitgrenzen des Dienstes, pm-Leser
+    mit URL und Token aus den Einstellungen. Nichts davon steht in der Ausgabe."""
+    pm = PmAttrappe(antworten={"digest": {"projekte": []}})
+    gebaut: list[tuple[str, str]] = []
+
+    def leser(url, token):
+        gebaut.append((url, token))
+        return PmLeser(url, token, transport=pm.transport)
+
+    monkeypatch.setattr(quellen_probe, "PmLeser", leser)
+    probe_pool.oeffnen_scheitert = oeffnen_scheitert
+    assert quellen_probe.main(_env(tmp_path)) == 1
+    ausgabe = capsys.readouterr()
+    assert ausgabe.out.splitlines() == ["ok pm-claw digest", "FEHLER sales kontakt lesen", "FEHLER sales mails lesen"]
+    assert ausgabe.err == ""
+    assert gebaut == [(PM_URL_HTTPS, PM_TOKEN)]
+    [(dsn, kwargs)] = probe_pool.gesehen
+    assert dsn == DSN_ERFUNDEN and kwargs["kwargs"] == {"options": ZEITGRENZEN} and kwargs["open"] is False
+    assert kwargs["max_size"] == 1
+    for geheim in (PM_TOKEN, "pm.example.invalid", "10.1.2.3", "geheim", "does not exist"):
+        assert geheim not in ausgabe.out + ausgabe.err, geheim
+
+
+def test_quellen_probe_main_ohne_pm_url(tmp_path, capsys, probe_pool):
+    """Ohne ABRECHNUNG_PM_URL wird die Token-Datei nicht gelesen (sie darf fehlen) und pm-claw ist AUS."""
+    env = _env(tmp_path, pm_url="", ABRECHNUNG_PM_TOKEN_FILE=str(tmp_path / "gibt-es-nicht"))
+    assert quellen_probe.main(env) == 1
+    assert capsys.readouterr().out.splitlines()[0] == "AUS pm-claw nicht eingerichtet"
+
+
+@pytest.mark.parametrize("aenderung,name", [
+    ({"ABRECHNUNG_PM_URL": "http://pm.example.invalid/mcp"}, "ABRECHNUNG_PM_URL"),
+    ({"ABRECHNUNG_PM_TOKEN_FILE": "/gibt/es/nicht"}, "ABRECHNUNG_PM_TOKEN_FILE"),
+    ({"ABRECHNUNG_SALES_SCHEMA": "fremd"}, "ABRECHNUNG_SALES_SCHEMA"),
+    ({"ABRECHNUNG_DSN_FILE": ""}, "ABRECHNUNG_DSN_FILE"),
+    ({"VIBEMIND_ZUGANG_ORGANISATION": "Kein Kurzname"}, "VIBEMIND_ZUGANG_ORGANISATION"),
+])
+def test_quellen_probe_einstellungen_falsch(tmp_path, capsys, probe_pool, aenderung, name):
+    """Wie der Dienst: eine Zeile auf stderr mit dem Namen der Einstellung, Rueckgabe 2, nichts geprueft."""
+    assert quellen_probe.main({**_env(tmp_path), **aenderung}) == 2
+    ausgabe = capsys.readouterr()
+    assert ausgabe.out == "" and len(ausgabe.err.splitlines()) == 1 and name in ausgabe.err
+    assert "/gibt/es/nicht" not in ausgabe.err and PM_TOKEN not in ausgabe.err
+    assert probe_pool.gesehen == []
 
 
 # --- Rauchprobe ----------------------------------------------------------------------------------

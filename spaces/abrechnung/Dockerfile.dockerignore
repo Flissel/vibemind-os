@@ -25,6 +25,7 @@
 !spaces/abrechnung/deploy/einspielen.py
 !spaces/abrechnung/deploy/speicher_probe.py
 !spaces/abrechnung/deploy/rauchprobe.py
+!spaces/abrechnung/deploy/quellen_probe.py
 **/__pycache__/
 # Die echten Dateien des Betreibers (DSN, Schluessel, Aussteller, Preisliste) kommen nie hinein.
 spaces/abrechnung/laufzeit/

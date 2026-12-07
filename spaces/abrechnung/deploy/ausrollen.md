@@ -4,7 +4,7 @@ Schrittfolge mit Rückweg für den Dienst „Abrechnung“ (Preisliste und Angeb
 der Datenbank oder am Zugangsdienst etwas ändert, startet oder stoppt, trägt den Marker **Eigenes Ja des
 Betreibers:** und braucht sein eigenes Ja. Das gilt auch für jede Aktion des Rückwegs. Ein Ja für eine Stufe oder für
 einen anderen Schritt gilt nicht. Reine Lese- und Prüfschritte tragen keinen Marker; sie sagen das mit dem Satz
-„Dieser Schritt liest nur und ändert nichts.“ Drei Schritte gibt niemand aus der Hand: Sie tragen den Marker **Diesen
+„Dieser Schritt liest nur und ändert nichts.“ Vier Schritte gibt niemand aus der Hand: Sie tragen den Marker **Diesen
 Schritt führt der Betreiber selbst aus:**, weil dabei ein Schlüssel entsteht oder Angaben des Betriebs abgelegt
 werden, die nur der Betreiber kennt.
 
@@ -40,7 +40,8 @@ gebauten oder laufenden Abbilds (`docker ps --filter 'name=^abrechnung$' --forma
 
 Was nur auf dem Mini-PC liegt, im Ordner `laufzeit/` (git-ignoriert, nicht im Abbild, Modus 600): `werte.env`
 (Einstellungen ohne Geheimnis), `dsn` (Zugang zur Datenbank), `schluessel` (Dienst-Schlüssel), `aussteller.json`
-(wer das Angebot macht) und `preisliste.json` (die echten Preise).
+(wer das Angebot macht) und `preisliste.json` (die echten Preise), mit den Lesewegen dazu `pm-token` (das Token
+der pm-Rolle `abrechnung`).
 
 Vorab, für alle Stufen: Claim in `002_Koordination_Live.md` (Mini-PC, Supabase, Schema `abrechnung`, Port 8176) und
 im `WORKBOARD.md` setzen und sofort committen; bei fremdem aktivem Claim nichts anfassen und nachfragen.
@@ -299,7 +300,7 @@ Datenbank daran sperrt, steht in Stufe 2. Bei einem neuen Ausrollen gehört 002 
 dieser Abschnitt entfällt. Der Claim von oben gilt auch hier (Mini-PC, Supabase, Schema `abrechnung`, Port 8176). Von
 Schritt 2 bis Schritt 7 ist die Abrechnung nicht erreichbar. Die Datei 002 prüft zuerst und bricht ab, ehe sie etwas
 ändert, wenn 002 schon eingespielt ist oder ein Sales-Kontakt in einer Organisation bei zwei Kunden steht. Der Weg
-zurück steht unter „Rückweg“ (die ersten drei Punkte).
+zurück steht unter „Rückweg“ (der vierte bis sechste Punkt).
 
 1. **Eigenes Ja des Betreibers:** Code des neuen Stands auf den Mini-PC bringen, am PC im `<ZWEIG-CHECKOUT>` auf dem
    neuen `<commit>`:
@@ -316,13 +317,13 @@ zurück steht unter „Rückweg“ (die ersten drei Punkte).
    Erwartung: `Rückgabe 0`, und `ls -l laufzeit/sicherung-abrechnung-*.sql` zeigt eine Datei mit dem Datum im Namen,
    Modus `-rw-------` und mehr als null Bytes. Die Datei enthält Kunden und Angebote: Sie bleibt in `laufzeit/` auf dem
    Mini-PC und gehört nie ins Repo. Scheitert die Sicherung, anhalten und den Dienst mit `<voriger-Tag>` wieder starten
-   (Rückweg, dritter Punkt).
+   (Rückweg, sechster Punkt).
 4. **Eigenes Ja des Betreibers:** 002 einspielen, auf dem Mini-PC: `<psql> < db/002_projekt_und_vertrag.sql`, also
    `docker exec -i <db-container> psql -X -v ON_ERROR_STOP=1 -U supabase_admin -d <db-name>` mit der Datei auf
    stdin. Erwartung: kein Fehler, letzte Zeile `COMMIT`. Die Datei ist eine Transaktion: Bricht sie ab, hat sie nichts
    geändert. Meldet sie „schon eingespielt“, ist 002 schon da. Meldet sie „doppelte Sales-Kontakte“, steht in einer
    Organisation ein Sales-Kontakt bei zwei Kunden. In beiden Fällen anhalten, klären und den Dienst mit
-   `<voriger-Tag>` wieder starten (Rückweg, dritter Punkt).
+   `<voriger-Tag>` wieder starten (Rückweg, sechster Punkt).
 5. **Rechte prüfen:** der Befehl aus Stufe 2, Schritt 4. Erwartung genau wie dort, also für `abrechnung_dienst` neu
    `vertrag` mit `INSERT,SELECT` und keine Zeile für `anon`, `authenticated` oder `PUBLIC`. Steht dort mehr,
    anhalten und klären. Dieser Schritt liest nur und ändert nichts.
@@ -339,21 +340,127 @@ zurück steht unter „Rückweg“ (die ersten drei Punkte).
    Nach Stufe 4 und ohne Vertrag sind das neunzehn Zeilen mit `ok`, diese eine Zeile mit `OFFEN` und `Rückgabe 3`;
    sobald es einen Vertrag gibt, einundzwanzig Zeilen mit `ok` und `Rückgabe 0`. Steht dort irgendein `FEHLER`:
    anhalten und klären. `FEHLER schema_002 eingespielt` heißt, Schritt 4 hat 002 nicht eingespielt. Führt das Klären
-   nicht weiter, gelten unter „Rückweg“ die ersten drei Punkte (Dienst anhalten, 002 zurücknehmen, vorigen Stand
-   starten); bei `FEHLER schema_002 eingespielt` nur der erste und der dritte, denn dann gibt es kein 002
-   zurückzunehmen.
+   nicht weiter, gelten unter „Rückweg“ die drei Punkte der Migration 002 (vierter bis sechster): Dienst anhalten, 002
+   zurücknehmen, vorigen Stand starten; bei `FEHLER schema_002 eingespielt` nur der vierte und der sechste, denn dann
+   gibt es kein 002 zurückzunehmen.
 9. **Eigenes Ja des Betreibers:** Rauchprobe im laufenden Container:
    `docker exec abrechnung python -m spaces.abrechnung.deploy.rauchprobe` zeigt vier Zeilen mit `ok`. Auf den Stufen
    `aus` und `melden` zeigt `docker exec abrechnung python -m spaces.abrechnung.deploy.rauchprobe --mit-schluessel`
    neun Zeilen mit `ok`. `docker logs abrechnung 2>&1 | grep 'Abrechnung startet' | tail -n 1` nennt dieselbe Stufe
    wie vorher.
 
+## Lesewege
+
+Dieser Abschnitt schließt die Abrechnung lesend an Aufträge (pm-claw, über pm-mcp mit der Rolle `abrechnung`) und an
+Sales an (zwei Lesefunktionen in Sales, die nur `abrechnung_dienst` ausführen darf). Die Abrechnung schreibt dabei
+nichts in pm-claw oder Sales. Vorher muss die Abrechnung mit Migration 002 laufen; bei einem neuen Ausrollen folgt
+dieser Abschnitt nach Stufe 5. Der Claim von oben gilt auch hier, dazu für pm-claw (`<pm-claw-ordner>`) und das
+Schema `<sales-schema>`. Das Skript `db/abrechnung-bruecke.sql` und die Rauchprobe `smoke.sh` gehören zu sales-claw
+und pm-claw, nicht zu diesem Repo. Der Weg zurück steht unter „Rückweg“ (die ersten drei Punkte).
+
+Platzhalter dieses Abschnitts:
+
+- `<sales-schema>`: das Schema von Sales, `sales` oder `sales_` mit Kleinbuchstaben, Ziffern und `_`.
+- `<post-besitzer>`: der Besitzer der Post in Sales, dessen eingegangene Mails die Abrechnung sehen darf (die Spalte
+  `besitzer` in `post_mails`). Das Skript nimmt dafür nur Buchstaben ohne Umlaute, Ziffern, Punkt, Unterstrich, Plus,
+  Bindestrich und das At-Zeichen an, ohne Leerzeichen.
+- `<SALES-CHECKOUT>`: ein Checkout von sales-claw am PC, nicht der Betriebs-Checkout; `<sales-commit>`: der Commit von
+  sales-claw, dessen Skript eingespielt wird.
+- `<pm-claw-ordner>`: der Ordner von pm-claw auf dem Mini-PC (dort liegen seine Compose-Datei und seine `.env`);
+  `<pm-mcp-port>`: der Port, auf dem pm-mcp an `127.0.0.1` lauscht.
+
+1. **Gleiche Datenbank?**
+   `printf '%s\n' "SELECT string_agg(nspname, ',' ORDER BY nspname) FROM pg_namespace WHERE nspname IN ('abrechnung', '<sales-schema>');" | <psql> -At`
+   liefert genau `abrechnung,<sales-schema>`. Sonst anhalten: Sales liegt in einer anderen Datenbank als die
+   Abrechnung, und der Leseweg zu Sales (S3) trägt dann nicht. Dieser Schritt liest nur und ändert nichts.
+2. **Rolle da?** `printf '%s\n' "SELECT count(*) FROM pg_roles WHERE rolname = 'abrechnung_dienst';" | <psql> -At`
+   liefert `1`. Sonst anhalten: Die Rolle entsteht mit `db/001_abrechnung.sql`. Dieser Schritt liest nur und ändert
+   nichts.
+3. **Eigenes Ja des Betreibers:** das Skript aus sales-claw einspielen, am PC:
+   `git -C <SALES-CHECKOUT> cat-file blob <sales-commit>:db/abrechnung-bruecke.sql | ssh <mini-pc> 'docker exec -i <db-container> psql -X -v ON_ERROR_STOP=1 -U supabase_admin -d <db-name> -v schema=<sales-schema> -v besitzer=<post-besitzer>'`.
+   `cat-file blob` statt `show`, weil `show` die Zeilenenden nach autocrlf umwandeln kann; `cat-file` gibt die Datei so,
+   wie sie im Commit steht. Das Skript legt in `<sales-schema>` die beiden Funktionen `lead_fuer_abrechnung` und
+   `mails_fuer_abrechnung` an (oder ersetzt sie) und erlaubt nur `abrechnung_dienst`, sie auszuführen. Es ist eine
+   Transaktion: Bricht es ab, hat es nichts geändert. Erwartung: kein Fehler, letzte Zeile `COMMIT`. Jede Meldung des
+   Skripts beginnt mit „abrechnung-bruecke:“; jede davon heißt anhalten und klären. Es prüft zuerst und legt erst
+   danach etwas an: „Rolle abrechnung_dienst fehlt“ (zuerst die Abrechnung einspielen), „-v besitzer=<Post-Besitzer>
+   fehlt“, „-v besitzer= enthaelt unzulaessige Zeichen“ (erlaubt sind nur die Zeichen, die oben bei `<post-besitzer>`
+   stehen), „-v schema= ist kein zulaessiger Schemaname“, „<sales-schema>.leads fehlt“ und
+   „<sales-schema>.post_mails fehlt oder ist alt“ (dann fehlt in Sales der Stand der Post-Sammelstelle mit
+   `richtung`).
+4. **Rechte prüfen:**
+   - `printf '%s\n' "SELECT has_function_privilege('abrechnung_dienst', '<sales-schema>.lead_fuer_abrechnung(uuid)', 'EXECUTE'), has_function_privilege('sales_app', '<sales-schema>.lead_fuer_abrechnung(uuid)', 'EXECUTE'); SELECT has_function_privilege('abrechnung_dienst', '<sales-schema>.mails_fuer_abrechnung(uuid, integer)', 'EXECUTE'), has_function_privilege('sales_app', '<sales-schema>.mails_fuer_abrechnung(uuid, integer)', 'EXECUTE');" | <psql> -At`
+     liefert für beide Funktionen je eine Zeile `t|f`: Die Abrechnung darf sie ausführen, die Rolle von Sales nicht.
+   - `printf '%s\n' "SELECT has_table_privilege('abrechnung_dienst', '<sales-schema>.leads', 'SELECT');" | <psql> -At`
+     liefert `f`: Die Abrechnung liest die Tabellen von Sales nie direkt.
+   - `printf '%s\n' "SELECT routine_name, grantee FROM information_schema.routine_privileges WHERE routine_schema = '<sales-schema>' AND routine_name IN ('lead_fuer_abrechnung', 'mails_fuer_abrechnung') ORDER BY 1, 2;" | <psql> -At`
+     nennt für beide Funktionen nur `abrechnung_dienst` und den Eigentümer (den Benutzer, mit dem `<psql>` läuft),
+     keine Zeile für `PUBLIC`, `anon`, `authenticated`, `service_role` oder `sales_app`.
+
+   Weicht etwas ab, anhalten und den ersten und zweiten Punkt des Rückwegs erwägen. Dieser Schritt liest nur und
+   ändert nichts.
+5. **Diesen Schritt führt der Betreiber selbst aus:** das Token der pm-Rolle `abrechnung`, auf dem Mini-PC. Zuerst
+   zeigt `grep -c '^PM_TOKEN_ABRECHNUNG=' <pm-claw-ordner>/.env` die Zahl `0`; sonst steht dort schon ein Token, dann
+   anhalten und klären. Ist `laufzeit/pm-token` ein leeres Verzeichnis (Docker legt es an, solange die Datei fehlt,
+   siehe „Nicht geprüft, offene Punkte“), es zuerst mit `rmdir` entfernen. Dann
+   `( umask 077; openssl rand -hex 32 > laufzeit/pm-token )`, danach
+   `printf 'PM_TOKEN_ABRECHNUNG=%s\n' "$(cat laufzeit/pm-token)" >> <pm-claw-ordner>/.env`. Nichts davon erscheint in
+   einer Ausgabe. Das Token steht nur in diesen beiden Dateien; `laufzeit/pm-token` gehört nie ins Repo.
+6. **Eigenes Ja des Betreibers:** pm-mcp mit dem neuen Token neu erzeugen, auf dem Mini-PC:
+   `cd <pm-claw-ordner> && docker compose up -d --no-deps pm-mcp`. Das erzeugt nur den Container von pm-mcp neu; die
+   übrigen Dienste von pm-claw laufen weiter. Danach die Rauchprobe von pm-claw (`smoke.sh` aus pm-claw, in dessen
+   Ordner). Steht dort ein `FEHLER`, anhalten und klären.
+7. **pm-mcp antwortet am eigenen Rechner?**
+   `curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:<pm-mcp-port>/mcp` liefert `401` (ohne Token kommt
+   niemand hinein). Liefert es etwas anderes oder nichts, läuft pm-mcp nicht auf diesem Rechner oder nicht auf diesem
+   Port: anhalten. Eine Adresse zu einem anderen Rechner bräuchte https und ist nicht Teil dieser Anleitung. Dieser
+   Schritt liest nur und ändert nichts.
+8. **Eigenes Ja des Betreibers:** in `laufzeit/werte.env` eintragen:
+   `ABRECHNUNG_PM_URL=http://127.0.0.1:<pm-mcp-port>/mcp`. `ABRECHNUNG_SALES_SCHEMA=<sales-schema>` nur, wenn das
+   Schema nicht `sales` ist. Das ändert nur die Datei; der laufende Dienst liest sie erst beim nächsten Start.
+9. **Eigenes Ja des Betreibers:** Code des neuen Stands auf den Mini-PC bringen, wie Migration 002, Schritt 1. Der
+   laufende Container merkt davon nichts.
+10. **Eigenes Ja des Betreibers:** Abbild bauen, auf dem Mini-PC, während dort nichts anderes baut:
+    `ABRECHNUNG_TAG=<Git-Kurz-SHA> docker compose build abrechnung`. Das legt nur das Abbild
+    `abrechnung/dienst:<Git-Kurz-SHA>` an.
+11. **Eigenes Ja des Betreibers:** Container neu erzeugen:
+    `ABRECHNUNG_TAG=<Git-Kurz-SHA> docker compose up -d --no-deps abrechnung`. Der Dienst liest jetzt die Adresse von
+    pm-mcp und das Token. Ist eines davon falsch (Adresse ungültig, Token-Datei fehlt, ist leer oder kürzer als 32
+    Zeichen), startet er nicht und nennt nur den Namen der Einstellung. Stufe und übrige Einstellungen bleiben.
+12. **Probe der Quellen:**
+    `docker exec abrechnung python -m spaces.abrechnung.deploy.quellen_probe; echo "Rückgabe $?"`. Sie fragt pm-claw
+    nach `digest` und ruft beide Funktionen in Sales mit einer zufälligen Kennung auf, als Rolle des Dienstes, und gibt
+    nie einen Wert aus. Erwartet sind drei Zeilen mit `ok` (`ok pm-claw digest`, `ok sales kontakt lesen`,
+    `ok sales mails lesen`) und `Rückgabe 0`. `AUS pm-claw nicht eingerichtet` mit `Rückgabe 3` heißt, der Container
+    kennt `ABRECHNUNG_PM_URL` nicht (Schritt 8 oder 11 fehlt). `FEHLER pm-claw digest` heißt, pm-mcp antwortet nicht
+    oder nimmt das Token nicht an (Schritt 5 bis 7). `FEHLER sales kontakt lesen` oder `FEHLER sales mails lesen`
+    heißt, Funktion, Schema oder Recht fehlen (Schritt 3 und 4) oder die Datenbank antwortet nicht. Dazu nennt
+    `docker logs abrechnung 2>&1 | grep 'Abrechnung startet' | tail -n 1` am Ende `Aufträge an`. Steht dort `AUS` oder
+    `FEHLER`: anhalten und klären; führt das nicht weiter, gelten unter „Rückweg“ die ersten drei Punkte. Dieser
+    Schritt liest nur und ändert nichts.
+13. **Eigenes Ja des Betreibers:** Rauchprobe wie Migration 002, Schritt 9. Der Dienst nennt dieselbe Stufe wie
+    vorher.
+
 ## Rückweg
 
 Von hinten nach vorn, jeder Punkt für sich. Ein Punkt, dessen Stufe nie erreicht wurde, entfällt. Die ersten drei
-Punkte nehmen nur die Migration 002 zurück. Wer ganz zurück will, braucht sie nicht: Der Rückweg von 001 (weiter unten)
-entfernt das ganze Schema samt `vertrag`.
+Punkte nehmen nur die Lesewege zurück, die nächsten drei nur die Migration 002. Wer ganz zurück will, geht die drei der
+Lesewege trotzdem, denn die Rolle `abrechnung_dienst` lässt sich erst entfernen, wenn sie in Sales keine Rechte mehr
+hat. Die drei der Migration 002 braucht er nicht: Der Rückweg von 001 (weiter unten) entfernt das ganze Schema samt
+`vertrag`.
 
+- **Eigenes Ja des Betreibers:** Rückweg der Lesewege, zuerst pm-claw aus: in `laufzeit/werte.env` den Wert hinter
+  `ABRECHNUNG_PM_URL=` leeren und den Container neu erzeugen:
+  `ABRECHNUNG_TAG=<laufender-Tag> docker compose up -d --no-deps abrechnung`. Danach antworten die Projekte aus
+  Aufträgen mit 503; der Rest der Abrechnung läuft weiter.
+- **Eigenes Ja des Betreibers:** die Rechte in Sales zurücknehmen, auf dem Mini-PC:
+  `printf '%s\n' 'REVOKE EXECUTE ON FUNCTION <sales-schema>.lead_fuer_abrechnung(uuid), <sales-schema>.mails_fuer_abrechnung(uuid, integer) FROM abrechnung_dienst; REVOKE USAGE ON SCHEMA <sales-schema> FROM abrechnung_dienst;' | <psql>`.
+  Die beiden Funktionen bleiben in Sales stehen, nur `abrechnung_dienst` darf sie nicht mehr ausführen; die
+  Sales-Kontakte antworten in der Abrechnung dann mit 503.
+- **Eigenes Ja des Betreibers:** das Token zurücknehmen: in pm-claw die Zeile `PM_TOKEN_ABRECHNUNG` aus
+  `<pm-claw-ordner>/.env` nehmen (`sed -i '/^PM_TOKEN_ABRECHNUNG=/d' <pm-claw-ordner>/.env`) und pm-mcp neu erzeugen:
+  `cd <pm-claw-ordner> && docker compose up -d --no-deps pm-mcp`. Danach `rm laufzeit/pm-token`. Ohne das Token
+  nimmt pm-mcp die Rolle `abrechnung` nicht mehr an.
 - **Eigenes Ja des Betreibers:** Rückweg der Migration 002, zuerst den Dienst anhalten:
   `ABRECHNUNG_TAG=<laufender-Tag> docker compose stop abrechnung`.
 - **Eigenes Ja des Betreibers:** 002 zurücknehmen, auf dem Mini-PC:
@@ -429,3 +536,19 @@ entfernt das ganze Schema samt `vertrag`.
   der Dienst startet. Das Anlegen einer Fassung hängt nicht davon ab; es stellt READ COMMITTED selbst ein.
 - Der Dienst liest DSN, Dienst-Schlüssel und Aussteller nur beim Start. Nach `deploy/db_abrechnung.sh` oder einer
   neuen Datei braucht er `up -d --no-deps abrechnung` mit eigenem Ja.
+- Der Weg lief noch nie gegen pm-mcp und Sales auf dem Mini-PC. Lesewege, Probe der Quellen und das Skript aus
+  sales-claw liefen nur in den Tests (gegen eine Attrappe von pm-mcp und ein reines PostgreSQL), nie gegen die
+  Supabase des Mini-PC. Ob pm-mcp dort an `127.0.0.1` lauscht (Lesewege, Schritt 7), ist ungeprüft.
+- Fehlt `laufzeit/pm-token`, legt Docker beim Erzeugen des Containers dort ein Verzeichnis an, denn Compose hängt die
+  Datei immer ein. Das schadet nicht, solange `ABRECHNUNG_PM_URL` leer ist: Dann liest der Dienst das Token nicht. Mit
+  gesetzter Adresse bricht der Start ab und nennt `ABRECHNUNG_PM_TOKEN_FILE`. Vor Lesewege, Schritt 5 muss ein
+  solches leeres Verzeichnis weg.
+- `post_mails` braucht den Stand von `post-sammelstelle.sql` mit `richtung` (24.11.2026). Fehlt er, bricht das Skript
+  aus sales-claw ab, ehe es etwas anlegt.
+- Sales-Mails sieht die Abrechnung nur vom `<post-besitzer>`: nur eingegangene, nicht sensible Business-Mails, nie
+  gelöschte, und den Text nur, wenn die Mail geprüft ist und keine Anweisung an eine KI enthält. Für einen unklaren
+  Absender (mehrere Adressen, eine Adresse im Anzeigenamen vor der echten, Gruppen) ordnet Sales die Mail keinem
+  Kontakt zu; solche Mails zeigt die Abrechnung nicht.
+- Private Sales-Kontakte füllt die Abrechnung nicht vor: Für einen als privat markierten Kontakt, ebenso für einen mit
+  Löschantrag, liefern die Funktionen nichts, und die Abrechnung behandelt ihn wie einen unbekannten.
+- Bei einem neuen Ausrollen folgt „Lesewege“ nach Stufe 5; Stufe 1 bis 5 richten die Lesewege nicht ein.

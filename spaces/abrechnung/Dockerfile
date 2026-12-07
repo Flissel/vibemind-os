@@ -34,7 +34,7 @@ COPY spaces/abrechnung/web/ /app/spaces/abrechnung/web/
 # Einspielen und Proben laufen aus demselben Abbild.
 COPY spaces/abrechnung/deploy/__init__.py spaces/abrechnung/deploy/einspielen.py \
      spaces/abrechnung/deploy/speicher_probe.py spaces/abrechnung/deploy/rauchprobe.py \
-     /app/spaces/abrechnung/deploy/
+     spaces/abrechnung/deploy/quellen_probe.py /app/spaces/abrechnung/deploy/
 
 USER abrechnung
 EXPOSE 8176

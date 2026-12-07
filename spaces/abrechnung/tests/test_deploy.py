@@ -20,7 +20,7 @@ import yaml
 from fastapi.testclient import TestClient
 
 from spaces.abrechnung import beispiel, einstellungen, zutritt
-from spaces.abrechnung.deploy import db_abrechnung, einspielen, speicher_probe
+from spaces.abrechnung.deploy import db_abrechnung, einspielen, quellen_probe, speicher_probe
 from spaces.abrechnung.deploy import rauchprobe as rauch
 from spaces.abrechnung.dienst import app_bauen
 from spaces.abrechnung.druck import Aussteller
@@ -151,7 +151,7 @@ def test_abbild_ohne_tests_beispiel_und_laufzeit() -> None:
     assert not any("tests" in q or "beispiel" in q or "laufzeit" in q or "*" in q or "db_abrechnung" in q
                    for q in quellen), quellen
     assert "spaces/abrechnung/web/" in quellen and "spaces/__init__.py" in quellen
-    for probe in ("einspielen.py", "speicher_probe.py", "rauchprobe.py", "__init__.py"):
+    for probe in ("einspielen.py", "speicher_probe.py", "rauchprobe.py", "quellen_probe.py", "__init__.py"):
         assert f"spaces/abrechnung/deploy/{probe}" in quellen, probe
 
 
@@ -171,7 +171,8 @@ def _importe(pfad: Path) -> set[str]:
 def test_abbild_enthaelt_jedes_modul_das_der_dienst_und_die_proben_laden() -> None:
     quellen = set(_copy_quellen())
     offen = ["spaces.abrechnung.dienst", "spaces.abrechnung.deploy.einspielen",
-             "spaces.abrechnung.deploy.speicher_probe", "spaces.abrechnung.deploy.rauchprobe"]
+             "spaces.abrechnung.deploy.speicher_probe", "spaces.abrechnung.deploy.rauchprobe",
+             "spaces.abrechnung.deploy.quellen_probe"]
     gesehen: set[str] = set()
     while offen:
         modul = offen.pop()
@@ -345,10 +346,12 @@ def test_jede_datei_kommt_mit_lf_auf_dem_linux_rechner_an() -> None:
 # --- Anleitung -----------------------------------------------------------------------------------
 
 STUFEN = ["Stufe 1: Prüfen und Code übertragen", "Stufe 2: Datenbank", "Stufe 3: Aussteller, Schlüssel und Dienst",
-          "Stufe 4: Preisliste einspielen", "Stufe 5: Bereich und Einlass", "Migration 002", "Rückweg",
+          "Stufe 4: Preisliste einspielen", "Stufe 5: Bereich und Einlass", "Migration 002", "Lesewege", "Rückweg",
           "Nicht geprüft, offene Punkte"]
 # Abschnitte mit nummerierten Schritten, von denen jeder genau eine Kennzeichnung traegt.
-MIT_SCHRITTEN = ("Stufe", "Migration")
+MIT_SCHRITTEN = ("Stufe", "Migration", "Lesewege")
+# Dateien, die die Anleitung nennt, die aber in einem anderen Repo liegen (sales-claw).
+FREMDE_DATEIEN = {"db/abrechnung-bruecke.sql"}
 
 
 def _abschnitte() -> dict[str, str]:
@@ -406,19 +409,24 @@ def test_runbook_lese_schritte_aendern_wirklich_nichts() -> None:
 
 def test_runbook_schluessel_und_daten_des_betreibers_bleiben_bei_ihm() -> None:
     selbst = [s for text in _abschnitte().values() for s in _schritte(text, r"\d+\. ") if SELBST in s]
-    assert len(selbst) == 3
+    assert len(selbst) == 4
     assert "laufzeit/aussteller.json" in selbst[0]
     assert "laufzeit/schluessel" in selbst[1] and "openssl rand -hex 32" in selbst[1]
     assert "laufzeit/preisliste.json" in selbst[2]
+    assert "laufzeit/pm-token" in selbst[3] and "openssl rand -hex 32" in selbst[3]
     text = RUNBOOK.read_text(encoding="utf-8")
-    assert text.count("> laufzeit/schluessel") == 1
-    for datei in ("laufzeit/aussteller.json", "laufzeit/preisliste.json"):
+    assert text.count("> laufzeit/schluessel") == 1 and text.count("> laufzeit/pm-token") == 1
+    for datei in ("laufzeit/aussteller.json", "laufzeit/preisliste.json", "laufzeit/pm-token"):
         assert re.search(rf"{re.escape(datei)}[^.]*nie ins Repo|nie ins Repo[^.]*{re.escape(datei)}", text), datei
 
 
 def test_runbook_jeder_compose_befehl_setzt_den_tag() -> None:
     text = RUNBOOK.read_text(encoding="utf-8")
     befehle = re.findall(r"`([^`]*docker compose [a-z][^`]*)`", text)
+    # Befehle im Ordner von pm-claw gehoeren zu dessen Compose-Projekt, nicht zu diesem.
+    pm_claw = [b for b in befehle if "<pm-claw-ordner>" in b]
+    assert pm_claw and all(b.startswith("cd <pm-claw-ordner> && docker compose ") for b in pm_claw), pm_claw
+    befehle = [b for b in befehle if b not in pm_claw]
     assert len(befehle) >= 8
     for befehl in befehle:
         assert re.match(r"ABRECHNUNG_TAG=<[^>]+> docker compose ", befehl), befehl
@@ -688,13 +696,86 @@ def test_runbook_migration_002_schritte() -> None:
     # Genau der Container `abrechnung`, nicht jeder, dessen Name das Wort enthaelt.
     assert "`docker ps --filter 'name=^abrechnung$' --format '{{.Image}}'`" in stopp
     assert "--filter name=abrechnung" not in RUNBOOK.read_text(encoding="utf-8")
+    # Unter „Rückweg“ stehen zuerst die drei Punkte der Lesewege, dann die drei der Migration 002.
     probe = schritte[schritt("deploy.speicher_probe")]
-    assert "„Rückweg“" in probe and "die ersten drei Punkte" in probe
-    assert "`FEHLER schema_002 eingespielt`" in probe and "der erste und der dritte" in probe
+    assert "„Rückweg“" in probe and "die drei Punkte der Migration 002 (vierter bis sechster)" in probe
+    assert "`FEHLER schema_002 eingespielt`" in probe and "nur der vierte und der sechste" in probe
+    for i in (schritt("pg_dump"), schritt("<psql> < db/002_projekt_und_vertrag.sql")):
+        assert "(Rückweg, sechster Punkt)" in schritte[i] and "dritter Punkt" not in schritte[i], i
+    rueckweg = _schritte(_abschnitte()["Rückweg"], r"- ")
+    assert "docker compose stop abrechnung" in rueckweg[3] and "002_projekt_und_vertrag_zurueck.sql" in rueckweg[4]
+    assert "<voriger-Tag> docker compose up -d --no-deps abrechnung" in rueckweg[5]
     assert "Den Dienst vorher stoppen." in SCHEMA_002.read_text(encoding="utf-8")
     kopf = " ".join(_abschnitte()["Migration 002"].split("\n1. ")[0].split())
-    assert "Stufe 2 (Schritt 3)" in kopf and "„Rückweg“" in kopf
+    assert "Stufe 2 (Schritt 3)" in kopf and "„Rückweg“ (der vierte bis sechste Punkt)" in kopf
     assert f"Von Schritt {schritt('stop abrechnung') + 1} bis Schritt {schritt('up -d --no-deps') + 1}" in kopf
+
+
+def test_runbook_lesewege_schritte() -> None:
+    """Die Lesewege zu pm-claw und Sales: erst pruefen, ob Sales in derselben Datenbank liegt und die
+    Rolle da ist, dann das Skript aus sales-claw einspielen, Rechte pruefen, Token (vom Betreiber selbst),
+    pm-mcp neu erzeugen und pruefen, Adresse eintragen, Code, Abbild, Container, Probe der Quellen,
+    Rauchprobe. Jeder Schritt mit genau der Kennzeichnung, die zu ihm passt."""
+    schritte = _schritte(_abschnitte()["Lesewege"], r"\d+\. ")
+
+    def schritt(stelle: str) -> int:
+        [i] = [i for i, s in enumerate(schritte) if stelle in s]
+        return i
+
+    folge = [("pg_namespace", LIEST), ("pg_roles", LIEST), ("db/abrechnung-bruecke.sql", JA),
+             ("has_function_privilege", LIEST), ("laufzeit/pm-token", SELBST),
+             ("docker compose up -d --no-deps pm-mcp", JA), ("`401`", LIEST), ("ABRECHNUNG_PM_URL=", JA),
+             ("wie Migration 002, Schritt 1", JA),
+             ("`ABRECHNUNG_TAG=<Git-Kurz-SHA> docker compose build abrechnung`", JA),
+             ("`ABRECHNUNG_TAG=<Git-Kurz-SHA> docker compose up -d --no-deps abrechnung`", JA),
+             ("deploy.quellen_probe", LIEST), ("Rauchprobe wie Migration 002, Schritt 9", JA)]
+    assert [schritt(stelle) for stelle, _ in folge] == list(range(len(schritte)))
+    for (_, marke), s in zip(folge, schritte):
+        assert marke in s, s[:70]
+
+    datenbank = schritte[schritt("pg_namespace")]
+    assert "`abrechnung,<sales-schema>`" in datenbank and "| <psql> -At`" in datenbank
+    rolle = schritte[schritt("pg_roles")]
+    assert "rolname = 'abrechnung_dienst'" in rolle and "liefert `1`" in rolle
+
+    bruecke = schritte[schritt("db/abrechnung-bruecke.sql")]
+    assert ("`git -C <SALES-CHECKOUT> cat-file blob <sales-commit>:db/abrechnung-bruecke.sql | ssh <mini-pc> "
+            "'docker exec -i <db-container> psql -X -v ON_ERROR_STOP=1 -U supabase_admin -d <db-name> "
+            "-v schema=<sales-schema> -v besitzer=<post-besitzer>'`") in bruecke
+    assert "autocrlf" in bruecke and "`COMMIT`" in bruecke and "„abrechnung-bruecke:“" in bruecke
+    for meldung in ("Rolle abrechnung_dienst fehlt", "besitzer=<Post-Besitzer> fehlt", "unzulaessige Zeichen",
+                    "kein zulaessiger Schemaname", ".leads fehlt", "post_mails fehlt oder ist alt"):
+        assert meldung in bruecke, meldung
+
+    rechte = schritte[schritt("has_function_privilege")]
+    for teil in ("'abrechnung_dienst'", "'sales_app'", "`t|f`", "<sales-schema>.lead_fuer_abrechnung(uuid)",
+                 "<sales-schema>.mails_fuer_abrechnung(uuid, integer)",
+                 "has_table_privilege('abrechnung_dienst', '<sales-schema>.leads', 'SELECT')",
+                 "information_schema.routine_privileges"):
+        assert teil in rechte, teil
+
+    token = schritte[schritt("laufzeit/pm-token")]
+    assert "`( umask 077; openssl rand -hex 32 > laufzeit/pm-token )`" in token
+    assert "PM_TOKEN_ABRECHNUNG" in token and "<pm-claw-ordner>/.env" in token and "nie ins Repo" in token
+    pm_mcp = schritte[schritt("docker compose up -d --no-deps pm-mcp")]
+    assert "`cd <pm-claw-ordner> && docker compose up -d --no-deps pm-mcp`" in pm_mcp and "smoke.sh" in pm_mcp
+    antwortet = schritte[schritt("`401`")]
+    assert "http://127.0.0.1:<pm-mcp-port>/mcp" in antwortet
+    adresse = schritte[schritt("ABRECHNUNG_PM_URL=")]
+    assert "`ABRECHNUNG_PM_URL=http://127.0.0.1:<pm-mcp-port>/mcp`" in adresse
+    assert "`ABRECHNUNG_SALES_SCHEMA=<sales-schema>`" in adresse
+
+    probe = schritte[schritt("deploy.quellen_probe")]
+    assert "`docker exec abrechnung python -m spaces.abrechnung.deploy.quellen_probe; echo \"Rückgabe $?\"`" in probe
+    assert "drei Zeilen mit `ok`" in probe and "`Rückgabe 0`" in probe
+    # Die Zeilen, die die Anleitung nennt, gibt es in der Probe so.
+    for zeile in ("ok pm-claw digest", "AUS pm-claw nicht eingerichtet", "FEHLER pm-claw digest",
+                  "FEHLER sales kontakt lesen", "FEHLER sales mails lesen"):
+        assert f"`{zeile}`" in probe, zeile
+        wort, name = zeile.split(" ", 1)
+        assert (wort, name) in quellen_probe.ZEILEN, zeile
+    kopf = " ".join(_abschnitte()["Lesewege"].split("\n1. ")[0].split())
+    assert "Migration 002" in kopf and "„Rückweg“" in kopf and "Stufe 5" in kopf
 
 
 def test_runbook_prueft_die_isolation_der_dienst_rolle_vor_dem_start() -> None:
@@ -724,7 +805,18 @@ def test_runbook_pflege_ueber_die_seite_erste_preisliste_per_datei() -> None:
 
 def test_runbook_rueckweg_ist_eine_liste_mit_ja_an_jedem_punkt() -> None:
     punkte = _schritte(_abschnitte()["Rückweg"], r"- ")
-    assert len(punkte) >= 10 and all(p.startswith("- " + JA) for p in punkte), punkte
+    assert len(punkte) >= 13 and all(p.startswith("- " + JA) for p in punkte), punkte
+    # Zuerst die Lesewege (sie kamen zuletzt): pm-claw aus, Rechte in Sales zurueck, Token weg.
+    assert "`ABRECHNUNG_PM_URL=`" in punkte[0]
+    assert "`ABRECHNUNG_TAG=<laufender-Tag> docker compose up -d --no-deps abrechnung`" in punkte[0]
+    assert "REVOKE EXECUTE ON FUNCTION <sales-schema>.lead_fuer_abrechnung(uuid)" in punkte[1]
+    assert "<sales-schema>.mails_fuer_abrechnung(uuid, integer) FROM abrechnung_dienst" in punkte[1]
+    assert "REVOKE USAGE ON SCHEMA <sales-schema> FROM abrechnung_dienst" in punkte[1]
+    assert "PM_TOKEN_ABRECHNUNG" in punkte[2] and "pm-mcp" in punkte[2] and "`rm laufzeit/pm-token`" in punkte[2]
+    assert punkte[2].index("pm-mcp") < punkte[2].index("rm laufzeit/pm-token")
+    kopf = " ".join(_abschnitte()["Rückweg"].split("\n- ")[0].split())
+    assert "Die ersten drei Punkte nehmen nur die Lesewege zurück" in kopf
+    assert "die nächsten drei nur die Migration 002" in kopf
     folge = ["`ABRECHNUNG_TAG=<laufender-Tag> docker compose stop abrechnung`",
              "`<psql> < db/rueckweg/002_projekt_und_vertrag_zurueck.sql`",
              "`ABRECHNUNG_TAG=<voriger-Tag> docker compose up -d --no-deps abrechnung`",
@@ -753,14 +845,23 @@ def test_runbook_rueckweg_ist_eine_liste_mit_ja_an_jedem_punkt() -> None:
 def test_runbook_nennt_die_offenen_punkte() -> None:
     text = _abschnitte()["Nicht geprüft, offene Punkte"]
     for teil in ("kein Abbild gebaut", "kein Container gestartet", "PostgreSQL 17", "Supabase", "Passwort",
-                 "503", "VIBEMIND_ZUGANG_URL", "ABRECHNUNG_UI_URL", "Reiter", "Migration 002", "pg_dump"):
+                 "503", "VIBEMIND_ZUGANG_URL", "ABRECHNUNG_UI_URL", "Reiter", "Migration 002", "pg_dump",
+                 "pm-token", "post_mails"):
         assert teil in text, teil
+    offen = " ".join(text.split())
+    for teil in ("Der Weg lief noch nie gegen pm-mcp und Sales auf dem Mini-PC",
+                 "Fehlt `laufzeit/pm-token`, legt Docker", "ein Verzeichnis an", "`richtung`",
+                 "nur vom `<post-besitzer>`", "nach Stufe 5",
+                 "Private Sales-Kontakte", "unklaren Absender"):
+        assert teil in offen, teil
 
 
 def test_runbook_nennt_nur_dateien_die_es_gibt() -> None:
     text = RUNBOOK.read_text(encoding="utf-8")
     muster = r"(?<![\w/.-])((?:spaces/\w+/)?(?:db|deploy|tests)/[\w/.-]+\.(?:sql|sh|py|env|md|json))"
-    for pfad in set(re.findall(muster, text)):
+    genannt = set(re.findall(muster, text))
+    assert FREMDE_DATEIEN <= genannt and not (DIENST / "db" / "abrechnung-bruecke.sql").exists()
+    for pfad in genannt - FREMDE_DATEIEN:
         assert ((WURZEL if pfad.startswith("spaces/") else DIENST) / pfad).is_file(), pfad
     for modul in set(re.findall(r"python -m (spaces\.abrechnung[\w.]*)", text)):
         assert (WURZEL / (modul.replace(".", "/") + ".py")).is_file(), modul
