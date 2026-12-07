@@ -101,7 +101,7 @@ def test_plan_anlegen(s, pid):
 
 def test_plan_gruende_getrennt():
     assert PLAN_GRUENDE == ("nicht_angenommen", "plan_offen", "entsteht", "verworfen", "gilt", "gescheitert",
-                            "anteil_vorhanden", "plan_vor_beteiligen")
+                            "anteil_vorhanden", "plan_vor_beteiligen", "vertrag_fehlt")
     assert GRUENDE == ("laeuft_schon", "falscher_stand", "unveraendert", "heute_schon", "entschieden",
                        "keine_bewertung", "bewertung_veraltet", "unter_schwelle")
 

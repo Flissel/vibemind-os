@@ -286,7 +286,7 @@ class _Funktion:
             if isinstance(f, ast.Attribute) and isinstance(f.value, ast.Name):
                 if f.value.id == "speicher":
                     self.speicher.add(f.attr)
-                if f.value.id == "felder" and f.attr == "zeigen":
+                if f.value.id == "felder" and f.attr in ("zeigen", "zeigen_gemeldet"):
                     self.zeigt = True
             elif isinstance(f, ast.Name):
                 self.ruft.add(f.id)

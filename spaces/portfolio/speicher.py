@@ -10,8 +10,8 @@ Empfehlung einer Bewertung rechnet der Speicher selbst aus den Punkten (bewertun
 Aufruf nimmt sie von aussen an.
 
 Der Verlauf wird nur angehaengt: Jeder schreibende Aufruf ausser `kapazitaet_setzen`,
-`pruefauftrag_anlegen`, `lauf_buchen` und denen zum Gespraech haengt selbst genau einen Eintrag an,
-kein Aufruf aendert oder loescht einen. Ein Gespraech gehoert zu keinem Projekt, bis die Person es
+`pruefauftrag_anlegen`, `lauf_buchen`, `zugriff_festhalten` und denen zum Gespraech haengt selbst genau
+einen Eintrag an, kein Aufruf aendert oder loescht einen. Ein Gespraech gehoert zu keinem Projekt, bis die Person es
 uebernimmt; `gespraech_uebernehmen` haengt dann an das neue Vorhaben dieselben Eintraege wie
 `vorhaben_anlegen` und `beleg_anlegen` und zuletzt `aus_gespraech`. Auch `plan_anlegen` haengt nichts
 an; `plan_fuellen` und `plan_scheitern` schreiben der Agent, ihr Eintrag hat keinen Urheber. Die letzte
@@ -21,6 +21,11 @@ nicht loeschen. Ein Aufruf, der nichts aendert (derselbe Stand, derselbe Aufwand
 Angaben oder ein zweiter Haken noch einmal), haengt nichts an und laesst den ersten Eintrag stehen.
 Die Aufrufe nur zum Befuellen (Beispielfirma, bestehende Projekte) haengen nichts an, ausser
 `beleg_einspielen`; keiner davon ist ueber einen Weg des Dienstes erreichbar.
+
+Der Vertrag eines Projekts (`vertrag_setzen`) ist ein Stand mit einem Verweis, der vertraulich ist: Sein
+Verlaufseintrag nennt nur die Staende und bei einem neuen Verweis "Verweis geändert", nie den Wert.
+Ein externes Projekt kommt nur mit unterschriebenem Vertrag auf `laeuft`. Das Protokoll der Zugriffe auf
+vertrauliche Felder (`zugriff_festhalten`) wird wie der Verlauf nur angehaengt.
 
 Die Regeln, die auch bei gleichzeitigen Aufrufen halten muessen (ein Pruefauftrag zur Zeit,
 eine Entscheidung je Vorhaben, fortlaufende Kurzzeichen, die Tagesgrenze je Lauf, ein Gespraech
@@ -82,10 +87,12 @@ from spaces.portfolio.modell import (
     VerlaufsEintrag,
     Vorziehen,
     Ziel,
+    Zugriff,
     aufwand_gueltig,
     monat_gueltig,
     plan_anteile_fehler,
     plan_begruendung,
+    vertrag_fehler,
 )
 from spaces.portfolio.raster import RASTER_VERSION
 
@@ -95,9 +102,10 @@ GESPRAECH_GRUENDE = ("antwortet_noch", "uebernommen")  # Gruende fuer `Gesperrt`
 # Gruende fuer `Gesperrt` beim Plan-Vorschlag: das Projekt ist nicht (mehr) angenommen, ein Vorschlag
 # ist schon unterwegs, der Vorschlag steht nicht auf `offen` (dann sein Stand), oder bei der letzten
 # Bestaetigung hat eine Abteilung des Plans am Projekt schon einen Anteil (so kann er nie gelten), oder
-# ein Anteil von Hand fuer ein Projekt, das noch angenommen ist (vor dem Start nur ueber den Plan).
+# ein Anteil von Hand fuer ein Projekt, das noch angenommen ist (vor dem Start nur ueber den Plan), oder
+# bei der letzten Bestaetigung fehlt einem externen Projekt der unterschriebene Vertrag.
 PLAN_GRUENDE = ("nicht_angenommen", "plan_offen", "entsteht", "verworfen", "gilt", "gescheitert",
-                "anteil_vorhanden", "plan_vor_beteiligen")
+                "anteil_vorhanden", "plan_vor_beteiligen", "vertrag_fehlt")
 PRUEF_FRIST = timedelta(minutes=30)
 PLAN_FRIST = timedelta(minutes=30)  # so lange sperrt ein Vorschlag, der noch entsteht, einen neuen
 ANTWORT_FRIST = timedelta(minutes=5)  # so lange sperrt ein wartendes Gespraech die naechste Nachricht
@@ -114,11 +122,18 @@ _ENTSCHEIDUNGS_ARTEN = get_args(EntscheidungsArt)
 _EINGANG_OFFEN = ("vorhaben", "in_pruefung", "zurueckgestellt")  # Angaben und Belege sind noch aenderbar
 _VORZIEHBAR = ("angenommen", "laeuft")
 _NUR_UEBER_DEN_PLAN = ("angenommen",)  # vor dem Start: Anteile entstehen nur ueber den Plan-Vorschlag
+_VOR_DER_ANNAHME = ("vorhaben", "in_pruefung", "zurueckgestellt", "abgelehnt")  # noch kein Vertrag
+_ZUGRIFFE_MAX = 200  # so viele Eintraege liefert `zugriffe` hoechstens, wenn nichts anderes verlangt ist
 
 
 def von_hand_beteiligen(stand: str) -> bool:
     """Ob in diesem Stand ein Anteil von Hand (`anteil_anlegen`) entstehen darf. Vor dem Start nicht."""
     return stand not in _NUR_UEBER_DEN_PLAN
+
+
+def vertrag_setzbar(stand: str) -> bool:
+    """Ob in diesem Stand ein Vertrag gesetzt werden darf: ab `angenommen`, nicht fuer ein Vorhaben."""
+    return stand not in _VOR_DER_ANNAHME
 
 
 class NichtGefunden(LookupError):
@@ -228,6 +243,11 @@ class Speicher(Protocol):
     def plan_ganz_bestaetigen(self, org: str, plan_id: str, urheber_id: str, jetzt: datetime) -> PlanVorschlag: ...
     def plan_verwerfen(self, org: str, plan_id: str, grund: str, urheber_id: str,
                        jetzt: datetime) -> PlanVorschlag: ...
+    def vertrag_setzen(self, org: str, projekt_id: str, stand: Vertragsstand, verweis: str,
+                       urheber_id: str, jetzt: datetime) -> Projekt: ...
+    def zugriff_festhalten(self, org: str, mitglied_id: str, projekt_id: str, feld: str, weg: str,
+                           jetzt: datetime) -> None: ...
+    def zugriffe(self, org: str, hoechstens: int = _ZUGRIFFE_MAX) -> list[Zugriff]: ...
 
 
 @dataclass
@@ -251,6 +271,7 @@ class _Bestand:
     schwelle: int = SCHWELLE_VORGABE
     gespraeche: dict[str, Gespraech] = field(default_factory=dict)
     plaene: dict[str, PlanVorschlag] = field(default_factory=dict)
+    zugriffe: list[Zugriff] = field(default_factory=list)  # aeltester zuerst, nur angehaengt
 
 
 def _kennung() -> str:
@@ -1128,13 +1149,16 @@ class SpeicherImGedaechtnis:
         jeder Verlaufseintrag mit der bestaetigenden Person als Urheber. Vorher wird alles geprueft:
         ist das Projekt nicht mehr angenommen (`Gesperrt("nicht_angenommen")`) oder hat eine Abteilung
         schon einen Anteil (`Gesperrt("anteil_vorhanden")`; nicht `Doppelt`, das hiesse "schon
-        bestaetigt"), bleibt alles, wie es war, auch die Bestaetigung selbst.
+        bestaetigt") oder fehlt einem externen Projekt der unterschriebene Vertrag
+        (`Gesperrt("vertrag_fehlt")`), bleibt alles, wie es war, auch die Bestaetigung selbst.
         """
         fertig = neu.ganz_bestaetigt_von_id is not None and all(a.bestaetigt_von_id is not None for a in neu.anteile)
         if fertig:
             projekt = _gefunden(b.projekte, neu.projekt_id)
             if projekt.stand != "angenommen":
                 raise Gesperrt("nicht_angenommen")
+            if projekt.art == "extern" and projekt.vertragsstand != "unterschrieben":
+                raise Gesperrt("vertrag_fehlt")  # der Plan bleibt offen, bis der Vertrag eingetragen ist
             fehler = plan_anteile_fehler(neu.anteile)
             if fehler is not None:
                 raise Ungueltig(fehler)
@@ -1158,6 +1182,53 @@ class SpeicherImGedaechtnis:
         gilt = replace(neu, stand="gilt")
         b.plaene[neu.id] = gilt
         return gilt
+
+    # --- Vertrag und Protokoll der Zugriffe --------------------------------------------------
+    def vertrag_setzen(self, org: str, projekt_id: str, stand: Vertragsstand, verweis: str,
+                       urheber_id: str, jetzt: datetime) -> Projekt:
+        """Setzt Vertragsstand und Verweis zusammen. Rechte prueft der Dienst.
+
+        Vor `angenommen`: `Gesperrt("nicht_angenommen")`. Stand und Verweis prueft `modell.vertrag_fehler`
+        (`Ungueltig`); der Verweis wird ohne Rand gespeichert. Derselbe Stand mit demselben Verweis aendert
+        nichts. Sonst ein Eintrag `vertrag` mit altem und neuem Stand; ist der Verweis neu, steht hinter
+        dem neuen Stand nur "(Verweis geändert)", nie sein Wert.
+        """
+        with self._schloss:
+            b = self._bestand(org)
+            alt = _gefunden(b.projekte, projekt_id)
+            _gefunden(b.mitglieder, urheber_id)
+            if not vertrag_setzbar(alt.stand):
+                raise Gesperrt("nicht_angenommen")
+            text = verweis.strip() if isinstance(verweis, str) else verweis
+            fehler = vertrag_fehler(stand, text)
+            if fehler is not None:
+                raise Ungueltig(fehler)
+            if (stand, text) == (alt.vertragsstand, alt.vertrag_verweis):
+                return alt
+            neu = replace(alt, vertragsstand=stand, vertrag_verweis=text)
+            b.projekte[projekt_id] = neu
+            wert = stand if text == alt.vertrag_verweis else f"{stand} (Verweis geändert)"
+            self._anhaengen(b, projekt_id, urheber_id, jetzt, "vertrag", alt.vertragsstand, wert)
+            return neu
+
+    def zugriff_festhalten(self, org: str, mitglied_id: str, projekt_id: str, feld: str, weg: str,
+                           jetzt: datetime) -> None:
+        """Haelt fest, dass `mitglied_id` ueber `weg` das vertrauliche Feld `feld` des Projekts bekam."""
+        with self._schloss:
+            b = self._bestand(org)
+            _gefunden(b.mitglieder, mitglied_id)
+            _gefunden(b.projekte, projekt_id)
+            if not (isinstance(feld, str) and feld and isinstance(weg, str) and weg):
+                raise Ungueltig("Feld und Weg eines Zugriffs dürfen nicht leer sein")
+            b.zugriffe.append(Zugriff(id=_kennung(), zeit=jetzt, mitglied_id=mitglied_id, projekt_id=projekt_id,
+                                      feld=feld, weg=weg))
+
+    def zugriffe(self, org: str, hoechstens: int = _ZUGRIFFE_MAX) -> list[Zugriff]:
+        """Die juengsten `hoechstens` Zugriffe, der neueste zuerst."""
+        if not isinstance(hoechstens, int) or isinstance(hoechstens, bool) or hoechstens < 1:
+            raise Ungueltig("Höchstens muss eine ganze Zahl ab 1 sein")
+        with self._schloss:
+            return list(reversed(self._bestand(org).zugriffe))[:hoechstens]
 
     # --- Nur zum Befuellen, ohne Verlauf --------------------------------------------------
     def abteilung_anlegen(self, org: str, name: str) -> Abteilung:

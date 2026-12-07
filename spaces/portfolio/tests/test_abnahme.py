@@ -304,6 +304,12 @@ def _vorziehen_entfernen(v: TestClient) -> tuple[str, dict]:
     return f"/v1/projekte/{kennung}/vorziehen/entfernen", {"grund": "Der Termin ist verschoben."}
 
 
+def _vertrag_setzen(v: TestClient) -> tuple[str, dict]:
+    sicht_als(v, "Kira")  # Projektleitung des Handbuchs, eines externen Projekts
+    return (f"/v1/projekte/{projekt_id(v, HANDBUCH)}/vertrag",
+            {"stand": "unterschrieben", "verweis": "Abrechnung, Vertrag Nr. 2026-0042"})
+
+
 # Antworten fuer den Beispiel-Fuehrer der Vorschau, in der Reihenfolge seiner Fragen.
 _GESPRAECH = ("Ich möchte ein Vorhaben einreichen.", "Kunden melden Rücksendungen selbst an.", "Kundenservice",
               "Weniger Anrufe.", "Anrufstatistik 2026 | Ablage Kundenservice", "Marketing, 20, 2027-01, 2027-03",
@@ -398,6 +404,7 @@ GUELTIG: dict[tuple[str, str], Callable[[TestClient], tuple[str, dict]]] = {
     ("POST", "/v1/plaene/{plan_id}/anteil"): _plan_anteil,
     ("POST", "/v1/plaene/{plan_id}/ganz"): _plan_ganz,
     ("POST", "/v1/plaene/{plan_id}/verwerfen"): _plan_verwerfen,
+    ("POST", "/v1/projekte/{projekt_id}/vertrag"): _vertrag_setzen,
 }
 
 # Die Gegenprobe dieses Wegs haengt vom Stand ab, nicht vom Rumpf: Der Rumpf kommt durch, die

@@ -10,6 +10,9 @@ Geschaeftsfuehrung; aendern nur, wer es eingereicht hat. Entscheiden duerfen Lei
 Geschaeftsfuehrung, ueberstimmen nur die Geschaeftsfuehrung, beides nie ueber ein selbst
 eingereichtes Vorhaben. Kapazitaet pflegt die Leitung der jeweiligen Abteilung.
 
+Den Vertrag (Stand und Verweis) setzt die Projektleitung; das Protokoll der Zugriffe auf
+vertrauliche Felder sieht nur die Geschaeftsfuehrung.
+
 Beim Plan-Vorschlag des Agenten: das Ganze bestaetigt und einen neuen verlangt die Projektleitung,
 den Anteil einer Abteilung bestaetigt ihre Leitung (ohne Leitung die Geschaeftsfuehrung), verwerfen
 duerfen Projektleitung und Geschaeftsfuehrung.
@@ -83,6 +86,16 @@ def darf_bewertung_verlangen(wer: Mitglied, projekt: Projekt) -> bool:
 def darf_kapazitaet_pflegen(wer: Mitglied, abteilung_id: str) -> bool:
     """Nur die Leitung genau dieser Abteilung."""
     return wer.stufe == "leitung" and wer.abteilung_id == abteilung_id
+
+
+def darf_vertrag_setzen(wer: Mitglied, projekt: Projekt) -> bool:
+    """Vertragsstand und Verweis setzt nur die Projektleitung. Ohne Projektleitung niemand."""
+    return darf_fuehren(wer, projekt)
+
+
+def darf_zugriffe_sehen(wer: Mitglied) -> bool:
+    """Das Protokoll der Zugriffe auf vertrauliche Felder sieht nur die Geschaeftsfuehrung."""
+    return wer.stufe == "geschaeftsfuehrung"
 
 
 # --- Plan-Vorschlag des Agenten ---------------------------------------------------------------

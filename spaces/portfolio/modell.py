@@ -2,7 +2,8 @@
 
 Ein Projekt hat Anteile, je Abteilung einen. Ein Anteil hat Arbeitspakete mit Aufwand in
 Personentagen. Fortschritt ist kein Feld: er wird aus den Arbeitspaketen gerechnet
-(siehe fortschritt.py). Felder fuer Geld oder Bankdaten gibt es nicht. Die Angaben eines
+(siehe fortschritt.py). Felder fuer Geld oder Bankdaten gibt es nicht: Der Vertrag steht nur als
+Verweis da (`vertrag_verweis`, ein Text, der nie wie eine Kontonummer aussehen darf). Die Angaben eines
 eingereichten Vorhabens stehen in eingang.py. Der Plan-Vorschlag des Agenten hat seine
 Datenklassen und Grenzen hier (der Speicher braucht sie); Planer und das Lesen einer Antwort
 stehen in plan.py.
@@ -10,6 +11,7 @@ stehen in plan.py.
 from __future__ import annotations
 
 import re
+import unicodedata
 from dataclasses import dataclass
 from datetime import date, datetime
 from typing import Literal, get_args
@@ -20,6 +22,7 @@ ProjektStand = Literal["vorhaben", "in_pruefung", "angenommen", "laeuft", "abges
 PaketStand = Literal["offen", "in_arbeit", "erledigt"]
 Art = Literal["intern", "extern"]
 Vertragsstand = Literal["kein", "angebot", "beauftragt", "unterschrieben"]
+VERTRAGSSTAENDE: tuple[Vertragsstand, ...] = get_args(Vertragsstand)
 Sicht = Literal["nutzen", "dringlichkeit", "machbarkeit", "risiko", "passung"]
 SICHTEN: tuple[Sicht, ...] = get_args(Sicht)
 EntscheidungsArt = Literal["angenommen", "abgelehnt", "zurueckgestellt"]
@@ -44,6 +47,11 @@ PLAN_PAKETE_MAX = 20
 PLAN_TITEL_MAX = 200
 PLAN_PT_MAX = 2000
 PLAN_BEGRUENDUNG_MAX = 600
+VERTRAG_VERWEIS_MAX = 300
+# Was ein Verweis auf den Vertrag nicht enthalten darf: etwas, das wie eine Kontonummer (IBAN) aussieht.
+# Geprueft nach NFKC (Ziffern und Buchstaben in voller Breite werden ASCII) und ohne Leerraum, ohne
+# Ruecksicht auf Gross- und Kleinschreibung.
+_WIE_BANKVERBINDUNG = re.compile(r"[A-Z]{2}[0-9]{2}[A-Z0-9]{11,30}", re.IGNORECASE)
 
 
 @dataclass(frozen=True)
@@ -72,6 +80,7 @@ class Projekt:
     eingereicht_am: datetime
     vertragsstand: Vertragsstand = "kein"
     termin: date | None = None
+    vertrag_verweis: str = ""  # vertraulich (felder.py): wo der Vertrag liegt, etwa seine Nummer; nie der Vertrag
 
 
 @dataclass(frozen=True)
@@ -110,6 +119,18 @@ class VerlaufsEintrag:
     art: str
     alt: str
     neu: str
+
+
+@dataclass(frozen=True)
+class Zugriff:
+    """Ein Eintrag im Protokoll: wer wann ueber welchen Weg ein vertrauliches Feld eines Projekts bekam."""
+
+    id: str
+    zeit: datetime
+    mitglied_id: str
+    projekt_id: str
+    feld: str
+    weg: str
 
 
 @dataclass(frozen=True)
@@ -285,3 +306,23 @@ def plan_begruendung(wert: object) -> str | None:
         return None
     text = wert.strip()
     return text if 1 <= len(text) <= PLAN_BEGRUENDUNG_MAX else None
+
+
+def vertrag_fehler(stand: object, verweis: object) -> str | None:
+    """Ein deutscher Grund, warum Stand und Verweis so nicht zusammen gesetzt werden koennen, oder None.
+
+    `verweis` ist schon ohne Rand. Bei `kein` ist er leer, bei jedem anderen Stand hat er 1 bis 300
+    Zeichen. Er darf nichts enthalten, das wie eine Kontonummer aussieht (`_WIE_BANKVERBINDUNG`).
+    """
+    if not isinstance(stand, str) or stand not in VERTRAGSSTAENDE:
+        return f"Vertragsstand muss einer von {', '.join(VERTRAGSSTAENDE)} sein"
+    if not isinstance(verweis, str):
+        return "Verweis muss ein Text sein"
+    if stand == "kein":
+        return None if verweis == "" else "Ohne Vertrag gibt es keinen Verweis"
+    if not 1 <= len(verweis) <= VERTRAG_VERWEIS_MAX:
+        return f"Verweis auf den Vertrag muss 1 bis {VERTRAG_VERWEIS_MAX} Zeichen haben"
+    ohne_leerraum = "".join(unicodedata.normalize("NFKC", verweis).split())
+    if _WIE_BANKVERBINDUNG.search(ohne_leerraum):
+        return "Der Verweis sieht aus wie eine Kontonummer. Bankdaten gehören nicht hierher"
+    return None

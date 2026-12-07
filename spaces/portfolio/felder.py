@@ -12,6 +12,10 @@ Anteils) geht vorher selbst durch `zeigen`.
 Jeder Leseweg im Dienst gibt Projektdaten nur ueber `zeigen` heraus; ein Test liest alle
 `dienst*.py` und schlaegt an, wenn eine Route daran vorbeigeht. Ein Schluessel ohne Klasse wirft
 `KeyError`: Ein neues Feld faellt so im Test auf, statt ungefiltert durchzurutschen.
+
+Das einzige vertrauliche Feld ist heute `projekt.vertrag_verweis` (Entscheidung 1 des Plans: keine
+Geldwerte im Portfolio). `zeigen_gemeldet` sagt zusaetzlich, welche vertraulichen Felder mit Wert
+durchgingen; damit schreibt der Dienst das Protokoll der Zugriffe.
 """
 from __future__ import annotations
 
@@ -31,6 +35,7 @@ VORHABEN_STAENDE: frozenset[ProjektStand] = frozenset({"vorhaben", "in_pruefung"
 
 _O: Klasse = "offen"
 _I: Klasse = "intern"
+_V: Klasse = "vertraulich"
 
 # Entscheidung 2 des Plans: Arbeitspakete, Aufwand, Auftraggeber, Angaben des Vorhabens, Belege,
 # Begruendung der Bewertung, To-dos, Verlauf, Plan-Vorschlaege und Vertragsstand sind `intern`.
@@ -42,8 +47,9 @@ FELDKLASSE: dict[str, dict[str, Klasse]] = {
         "id": _O, "name": _O, "stand": _O, "art": _O, "termin": _O,
         "fortschritt": _O, "fortschritt.prozent": _O, "fortschritt.ungeplant": _O,
         "fortschritt.erledigt_pt": _I, "fortschritt.gesamt_pt": _I,
-        "anteile": _O, "projektleitung": _O, "darf_fuehren": _O, "darf_beteiligen": _O,
+        "anteile": _O, "projektleitung": _O, "darf_fuehren": _O, "darf_beteiligen": _O, "darf_vertrag": _O,
         "auftraggeber": _I, "vertragsstand": _I, "verlauf": _I,
+        "vertrag_verweis": _V,
     },
     "anteil": {
         "id": _O, "abteilung": _O, "prozent": _O, "geplant": _O, "eigen": _O, "start_monat": _O,
@@ -116,10 +122,30 @@ def zeigen(art: str, daten: Mapping[str, object], erlaubt: frozenset[Klasse]) ->
     Ein Schluessel, der fuer `art` nicht in `FELDKLASSE` steht, wirft `KeyError`, gleich ob die
     Person ihn saehe. Die einzige Stelle, an der ein Feld eine Antwort erreicht oder nicht.
     """
-    return _filtern(art, "", daten, erlaubt)
+    return zeigen_gemeldet(art, daten, erlaubt)[0]
 
 
-def _filtern(art: str, vorn: str, daten: Mapping[str, object], erlaubt: frozenset[Klasse]) -> dict:
+def zeigen_gemeldet(art: str, daten: Mapping[str, object],
+                    erlaubt: frozenset[Klasse]) -> tuple[dict, tuple[str, ...]]:
+    """Wie `zeigen`, dazu die Felder der Klasse `vertraulich`, die mit einem Wert durchgingen (ihr Pfad).
+
+    Ein leeres Feld (None, leerer Text, leere Liste) zaehlt nicht. Wer eine Antwort mit einem
+    gemeldeten Feld ausliefert, haelt den Zugriff im Protokoll fest (`dienst.zugriffe_festhalten`).
+    """
+    gemeldet: list[str] = []
+    return _filtern(art, "", daten, erlaubt, gemeldet), tuple(gemeldet)
+
+
+def _hat_wert(wert: object) -> bool:
+    if wert is None:
+        return False
+    if isinstance(wert, (str, Mapping, list, tuple, set, frozenset)):
+        return len(wert) > 0
+    return True
+
+
+def _filtern(art: str, vorn: str, daten: Mapping[str, object], erlaubt: frozenset[Klasse],
+             gemeldet: list[str]) -> dict:
     tabelle = FELDKLASSE[art]
     ergebnis: dict = {}
     for schluessel, wert in daten.items():
@@ -129,6 +155,8 @@ def _filtern(art: str, vorn: str, daten: Mapping[str, object], erlaubt: frozense
         if tabelle[pfad] not in erlaubt:
             continue
         if pfad in _MIT_UNTERFELDERN[art] and isinstance(wert, Mapping):
-            wert = _filtern(art, pfad + ".", wert, erlaubt)
+            wert = _filtern(art, pfad + ".", wert, erlaubt, gemeldet)
+        if tabelle[pfad] == _V and _hat_wert(wert):
+            gemeldet.append(pfad)
         ergebnis[schluessel] = wert
     return ergebnis

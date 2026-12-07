@@ -9,6 +9,11 @@ jemand sieht, entscheidet felder.py: Jeder Leseweg rechnet einmal je Projekt `kl
 jedes Objekt ueber `felder.zeigen` heraus. Schreiben prueft die Regeln aus rechte.py: erst das Ziel
 laden (404), dann das Recht (403), dann der Aufruf am Speicher.
 
+Vertraulich ist heute nur der Verweis auf den Vertrag (`vertrag_verweis`); ihn liefern Portfolio und
+Projektsicht. Jede Antwort, die ihn mit Wert ausliefert, haelt je Projekt einen Zugriff im Protokoll
+fest, mit dem Weg der Anfrage (`zugriffe_festhalten`); das Protokoll liest nur die Geschaeftsfuehrung
+(`GET /v1/zugriffe`). Den Vertrag setzt die Projektleitung (`POST /v1/projekte/{id}/vertrag`).
+
 Fortschritt wird nur gerechnet (fortschritt.py): kein Weg und kein Feld nimmt eine Prozentzahl
 an. Kein Weg legt ein Projekt oder ein Portfolio an, keiner loescht etwas. Fehler antworten
 immer mit `{"fehler": "<Satz>"}`. Die Wege des Eingangs (Vorhaben, Belege, Bewertung,
@@ -42,7 +47,16 @@ from spaces.portfolio.eingang import FEHLT_SATZ
 from spaces.portfolio.felder import Klasse
 from spaces.portfolio.fortschritt import Fortschritt, projekt_fortschritt
 from spaces.portfolio.gespraech import Fuehrer
-from spaces.portfolio.modell import Abteilung, Anteil, Arbeitspaket, Mitglied, PaketStand, Projekt, VerlaufsEintrag
+from spaces.portfolio.modell import (
+    Abteilung,
+    Anteil,
+    Arbeitspaket,
+    Mitglied,
+    PaketStand,
+    Projekt,
+    VerlaufsEintrag,
+    Vertragsstand,
+)
 from spaces.portfolio.plan import Planer
 from spaces.portfolio.pruefung import Pruefer
 from spaces.portfolio.speicher import (
@@ -53,6 +67,7 @@ from spaces.portfolio.speicher import (
     Ungueltig,
     Unvollstaendig,
     Veraltet,
+    vertrag_setzbar,
     von_hand_beteiligen,
 )
 
@@ -67,6 +82,7 @@ SCHON_DA = "Diese Abteilung hat an dem Projekt schon einen Anteil."
 RUMPF_FALSCH = "Die Angaben passen nicht: Ein Feld fehlt, hat einen falschen Wert oder ist unbekannt."
 UNERWARTET = "Da ist etwas schiefgegangen. Bitte später erneut versuchen."
 VERALTET = "Die Angaben haben sich inzwischen geändert. Bitte neu laden."
+VERTRAG_ERST_AB_ANGENOMMEN = "Einen Vertrag gibt es erst für ein angenommenes Projekt."
 PRUEFUNG = "Prüfung"  # Urheber im Verlauf, wenn kein Mitglied die Bewertung verlangt hat
 AGENT = "Agent"  # Urheber im Verlauf, wenn der Agent einen Plan vorgeschlagen hat oder daran gescheitert ist
 _VOM_AGENTEN = ("plan_vorgeschlagen", "plan_gescheitert")
@@ -104,6 +120,8 @@ PLAN_GRUND_SATZ: dict[str, str] = {
     "anteil_vorhanden": "Eine Abteilung dieses Vorschlags hat am Projekt schon einen Anteil. Deshalb kann dieser "
                         "Plan nicht gelten.",
     "plan_vor_beteiligen": "Vor dem Start entstehen die Anteile über den Plan-Vorschlag.",
+    "vertrag_fehlt": "Ein externes Projekt startet erst mit unterschriebenem Vertrag. Die Projektleitung trägt "
+                     "ihn beim Projekt unter Vertrag ein, danach geht die Bestätigung durch.",
 }
 
 WEB = Path(__file__).resolve().parent / "web"
@@ -169,6 +187,11 @@ class AufwandNeu(_Rumpf):
     aufwand_pt: int
 
 
+class VertragNeu(_Rumpf):
+    stand: Vertragsstand
+    verweis: str
+
+
 # --- Antworten bauen --------------------------------------------------------------------------
 def _zeit(wert: datetime | None) -> str | None:
     return wert.isoformat() if wert is not None else None
@@ -209,6 +232,17 @@ def sichtbares_projekt(speicher: Speicher, ich: Angemeldet, projekt_id: str) -> 
     if projekt is None or verborgen(ich.mitglied, projekt):
         raise _Fehler(404, NICHT_GEFUNDEN)
     return projekt
+
+
+def zugriffe_festhalten(speicher: Speicher, ich: Angemeldet, projekt_id: str, gemeldet: tuple[str, ...],
+                        weg: str, jetzt: datetime) -> None:
+    """Je vertraulichem Feld mit Wert, das eine Antwort zu diesem Projekt ausliefert, ein Eintrag im Protokoll.
+
+    `gemeldet` kommt aus `felder.zeigen_gemeldet`; heute ist es hoechstens `vertrag_verweis`, also ein
+    Eintrag je Projekt. Aufgerufen, bevor die Antwort hinausgeht: Scheitert das Festhalten, geht nichts hinaus.
+    """
+    for feld in gemeldet:
+        speicher.zugriff_festhalten(ich.org, ich.mitglied.id, projekt_id, feld, weg, jetzt)
 
 
 def klassen_fuer(speicher: Speicher, ich: Angemeldet, projekt: Projekt) -> frozenset[Klasse]:
@@ -258,9 +292,10 @@ def _anteil(anteil: Anteil, stand: Fortschritt, pakete: list[Arbeitspaket],
 
 
 def _projekt(speicher: Speicher, ich: Angemeldet, projekt: Projekt, abteilungen: dict[str, Abteilung],
-             klassen: frozenset[Klasse], namen: dict[str, str] | None = None) -> dict:
+             klassen: frozenset[Klasse], namen: dict[str, str] | None = None) -> tuple[dict, tuple[str, ...]]:
     """Ein Projekt mit gerechnetem Fortschritt, nur mit den Feldern aus `klassen`. Mit `namen` zusaetzlich
-    alle Einzelheiten."""
+    alle Einzelheiten. Dazu die vertraulichen Felder mit Wert, die durchgingen (`felder.zeigen_gemeldet`):
+    Wer die Antwort ausliefert, haelt sie mit `zugriffe_festhalten` fest."""
     # Erst die Pakete, dann die Anteile: entsteht dazwischen ein Anteil samt Paket, fehlt nur das
     # Paket, nie sein Anteil. Andersherum stuende ein Paket ohne Anteil da (ValueError, 500).
     # Das haelt, solange weder Anteile noch Pakete geloescht werden.
@@ -283,6 +318,7 @@ def _projekt(speicher: Speicher, ich: Angemeldet, projekt: Projekt, abteilungen:
                           for kennung in ergebnis.ungeplant],
         },
         "anteile": [],
+        "vertrag_verweis": projekt.vertrag_verweis,
     }
     for anteil in anteile:
         eintrag = _anteil(anteil, ergebnis.je_anteil[anteil.id], je_anteil[anteil.id], abteilungen, ich.mitglied)
@@ -292,7 +328,7 @@ def _projekt(speicher: Speicher, ich: Angemeldet, projekt: Projekt, abteilungen:
             eintrag["arbeitspakete"] = [_paket(p, namen, klassen) for p in je_anteil[anteil.id]]
         antwort["anteile"].append(felder.zeigen("anteil", eintrag, klassen))
     if namen is None:
-        return felder.zeigen("projekt", antwort, klassen)
+        return felder.zeigen_gemeldet("projekt", antwort, klassen)
 
     antwort.update({
         "art": projekt.art,
@@ -304,9 +340,11 @@ def _projekt(speicher: Speicher, ich: Angemeldet, projekt: Projekt, abteilungen:
         "darf_fuehren": rechte.darf_fuehren(ich.mitglied, projekt),
         # Das Formular "Beteiligen": Recht wie darf_fuehren, aber nicht vor dem Start (dann ueber den Plan).
         "darf_beteiligen": rechte.darf_fuehren(ich.mitglied, projekt) and von_hand_beteiligen(projekt.stand),
+        # Das Formular "Vertrag": nur die Projektleitung, erst ab `angenommen`.
+        "darf_vertrag": rechte.darf_vertrag_setzen(ich.mitglied, projekt) and vertrag_setzbar(projekt.stand),
         "verlauf": verlauf_von(speicher, ich, projekt.id, namen, klassen),
     })
-    return felder.zeigen("projekt", antwort, klassen)
+    return felder.zeigen_gemeldet("projekt", antwort, klassen)
 
 
 def _sofort(lauf: Callable[[], None]) -> None:
@@ -413,28 +451,62 @@ def app_bauen(speicher: Speicher, wer: Callable[[Request], Angemeldet],
         abteilungen = abteilungen_von(speicher, ich)
         if abteilung_id not in abteilungen:
             raise _Fehler(404, NICHT_GEFUNDEN)
-        reihe = rang_rechnen(speicher, ich.org, uhr().date())  # einmal je Anfrage, nicht je Projekt
+        jetzt = uhr()
+        reihe = rang_rechnen(speicher, ich.org, jetzt.date())  # einmal je Anfrage, nicht je Projekt
         namen = namen_von(speicher, ich)
         projekte = []
+        gemeldet_je_projekt: list[tuple[str, tuple[str, ...]]] = []
         for p in speicher.projekte_der_abteilung(ich.org, abteilung_id):
             if verborgen(ich.mitglied, p):  # fehlt ganz, wie ein unbekanntes
                 continue
             klassen = klassen_fuer(speicher, ich, p)
-            projekte.append({**_projekt(speicher, ich, p, abteilungen, klassen),
+            ansicht, gemeldet = _projekt(speicher, ich, p, abteilungen, klassen)
+            gemeldet_je_projekt.append((p.id, gemeldet))
+            projekte.append({**ansicht,
                              **felder.zeigen("rang", rang_felder(speicher, ich.org, reihe, p.id, namen), klassen)})
+        for kennung, gemeldet in gemeldet_je_projekt:
+            zugriffe_festhalten(speicher, ich, kennung, gemeldet, f"/v1/portfolios/{abteilung_id}", jetzt)
         return {"abteilung": _abteilung(abteilungen, abteilung_id), "projekte": projekte}
+
+    def projekt_ansicht(ich: Angemeldet, projekt: Projekt, weg: str) -> dict:
+        """Das Projekt mit allen Einzelheiten, die `ich` sieht; liefert es den Verweis aus, steht das im Protokoll."""
+        klassen = klassen_fuer(speicher, ich, projekt)
+        abteilungen, mitglieder = abteilungen_von(speicher, ich), mitglieder_von(speicher, ich)
+        namen = {m.id: m.name for m in mitglieder.values()}
+        antwort, gemeldet = _projekt(speicher, ich, projekt, abteilungen, klassen, namen)
+        jetzt = uhr()
+        reihe = rang_rechnen(speicher, ich.org, jetzt.date())
+        antwort.update(felder.zeigen("rang", rang_felder(speicher, ich.org, reihe, projekt.id, namen), klassen))
+        antwort.update(herkunft_felder(speicher, ich.org, projekt, mitglieder, abteilungen, klassen))
+        zugriffe_festhalten(speicher, ich, projekt.id, gemeldet, weg, jetzt)
+        return antwort
 
     @app.get("/v1/projekte/{projekt_id}")
     def projekt_lesen(projekt_id: str, ich: Angemeldet = Depends(angemeldet)):
         projekt = sichtbares_projekt(speicher, ich, projekt_id)
-        klassen = klassen_fuer(speicher, ich, projekt)
-        abteilungen, mitglieder = abteilungen_von(speicher, ich), mitglieder_von(speicher, ich)
-        namen = {m.id: m.name for m in mitglieder.values()}
-        antwort = _projekt(speicher, ich, projekt, abteilungen, klassen, namen)
-        reihe = rang_rechnen(speicher, ich.org, uhr().date())
-        antwort.update(felder.zeigen("rang", rang_felder(speicher, ich.org, reihe, projekt.id, namen), klassen))
-        antwort.update(herkunft_felder(speicher, ich.org, projekt, mitglieder, abteilungen, klassen))
-        return antwort
+        return projekt_ansicht(ich, projekt, f"/v1/projekte/{projekt.id}")
+
+    @app.get("/v1/zugriffe")
+    def zugriffe_lesen(ich: Angemeldet = Depends(angemeldet)):
+        """Das Protokoll der Zugriffe auf vertrauliche Felder, neuester zuerst; nur die Geschaeftsfuehrung.
+
+        Es nennt das Feld, nie seinen Wert. Die Namen der Projekte gehen wie jede Projektangabe ueber
+        `felder.zeigen`, mit den Klassen der lesenden Person.
+        """
+        erlaubt(rechte.darf_zugriffe_sehen(ich.mitglied))
+        namen = namen_von(speicher, ich)
+        projekte: dict[str, dict] = {}
+        eintraege = []
+        for z in speicher.zugriffe(ich.org):
+            if z.projekt_id not in projekte:
+                projekt = speicher.projekt(ich.org, z.projekt_id)
+                projekte[z.projekt_id] = ({"id": z.projekt_id, "name": UNBEKANNT} if projekt is None else
+                                          felder.zeigen("projekt", {"id": projekt.id, "name": projekt.name},
+                                                        klassen_fuer(speicher, ich, projekt)))
+            eintraege.append({"zeit": _zeit(z.zeit), "wer": {"id": z.mitglied_id,
+                                                             "name": namen.get(z.mitglied_id, UNBEKANNT)},
+                              "projekt": projekte[z.projekt_id], "feld": z.feld, "weg": z.weg})
+        return eintraege
 
     # --- Schreiben: Ziel laden (404), Recht pruefen (403), dann der Speicher ------------------
     @app.post("/v1/projekte/{projekt_id}/anteile", status_code=201)
@@ -443,8 +515,22 @@ def app_bauen(speicher: Speicher, wer: Callable[[Request], Angemeldet],
         erlaubt(rechte.darf_fuehren(ich.mitglied, projekt))
         neu = speicher.anteil_anlegen(ich.org, projekt.id, rumpf.abteilung_id, rumpf.start_monat,
                                       rumpf.end_monat, ich.mitglied.id, uhr())
-        sicht = _projekt(speicher, ich, projekt, abteilungen_von(speicher, ich), klassen_fuer(speicher, ich, projekt))
+        # Nur der Anteil geht hinaus, kein vertrauliches Feld: darum kein Eintrag im Protokoll.
+        sicht, _ = _projekt(speicher, ich, projekt, abteilungen_von(speicher, ich),
+                            klassen_fuer(speicher, ich, projekt))
         return next(a for a in sicht["anteile"] if a["id"] == neu.id)
+
+    @app.post("/v1/projekte/{projekt_id}/vertrag")
+    def vertrag_setzen(projekt_id: str, rumpf: VertragNeu, ich: Angemeldet = Depends(angemeldet)):
+        projekt = sichtbares_projekt(speicher, ich, projekt_id)
+        erlaubt(rechte.darf_vertrag_setzen(ich.mitglied, projekt))
+        try:
+            neu = speicher.vertrag_setzen(ich.org, projekt.id, rumpf.stand, rumpf.verweis, ich.mitglied.id, uhr())
+        except Gesperrt as f:
+            if f.grund != "nicht_angenommen":
+                raise
+            raise _Fehler(409, VERTRAG_ERST_AB_ANGENOMMEN) from None
+        return projekt_ansicht(ich, neu, f"/v1/projekte/{neu.id}/vertrag")
 
     def paket_antwort(ich: Angemeldet, paket: Arbeitspaket, anteil: Anteil) -> dict:
         """Ein Paket, wie das Projekt seines Anteils es `ich` zeigt."""
