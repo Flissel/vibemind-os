@@ -19,6 +19,8 @@ from zoneinfo import ZoneInfo
 
 import psycopg
 import pytest
+from psycopg import sql
+from psycopg.conninfo import conninfo_to_dict
 
 from spaces.abrechnung import pg_speicher
 from spaces.abrechnung.modell import Angebot, Fassung, Kunde, Paket, PaketZeile, Position, Urheber
@@ -653,6 +655,40 @@ def test_vertrag_und_berichtigen_gleichzeitig(s: PgSpeicher, datenbank: tuple[pg
     staende = {x.id: x.stand for x in s.angebote("o1")}
     assert all(staende[x.angebot_id] == "angenommen" for x in s.vertraege("o1"))
     assert len(s.vertraege("o1")) + sum(1 for x in staende.values() if x == "abgelehnt") == WIEDERHOLUNGEN + 2
+
+
+@pytest.mark.parametrize("weg", ["vertrag_unterschreiben", "angebot_berichtigen"])
+def test_vertrag_und_berichtigen_stellen_read_committed_selbst_ein(datenbank: tuple[pg.Dsn, pg.Dsn],  # noqa: F811
+                                                                   monkeypatch: pytest.MonkeyPatch, weg: str):
+    """Beide lesen den Vertrag erst nach der Sperre des Angebots und brauchen dafuer READ COMMITTED.
+    Stellt die Rolle des Dienstes REPEATABLE READ ein, stellen sie READ COMMITTED trotzdem selbst ein:
+    Beim Lesen des Vertrags gilt es in ihrer Transaktion."""
+    dienst = conninfo_to_dict(datenbank[1])
+    with pg.verbinden(datenbank[0]) as c:       # nur in dieser Wegwerf-Datenbank; geht mit ihr
+        c.execute(sql.SQL("ALTER ROLE {} IN DATABASE {} SET default_transaction_isolation = 'repeatable read'").format(
+            sql.Identifier(dienst["user"]), sql.Identifier(dienst["dbname"])))
+    gesehen: list[str] = []
+    echt = PgSpeicher._vertrag_lesen
+
+    def mitlesen(conn: psycopg.Connection, org: str, kennung: uuid.UUID) -> Any:
+        zeile = conn.execute("show transaction_isolation").fetchone()
+        assert zeile is not None
+        gesehen.append(zeile[0])
+        return echt(conn, org, kennung)
+
+    with pool_fuer(datenbank[1]) as pool:
+        with pool.connection() as conn:
+            assert conn.execute("show transaction_isolation").fetchone() == ("repeatable read",)
+        s = PgSpeicher(pool)
+        s.fassung_anlegen("o1", date(2026, 1, 1), [BERATUNG], M, T)
+        a = angenommenes_projekt(s, "o1", "lead-1")
+        monkeypatch.setattr(PgSpeicher, "_vertrag_lesen", staticmethod(mitlesen))
+        if weg == "vertrag_unterschreiben":
+            v, _ = s.vertrag_unterschreiben("o1", a.id, *PROBE, M, T)
+            assert s.vertraege("o1") == [v]
+        else:
+            assert s.angebot_berichtigen("o1", a.id, "abgelehnt", "Kunde sagt ab", M, T).stand == "abgelehnt"
+    assert gesehen == ["read committed"]
 
 
 def test_vertrag_laesst_nichts_halb(s: PgSpeicher, datenbank: tuple[pg.Dsn, pg.Dsn],  # noqa: F811

@@ -15,7 +15,8 @@ liest und dafuer mehrere Anweisungen braucht, liest in REPEATABLE READ, damit An
 zusammenpassen. Schreibende Transaktionen sind fuer READ COMMITTED gebaut, die Vorgabe von Postgres:
 Dort haelt die Sperre ein Angebot mit seinen Zeilen zusammen, und die Preisliste wird erst als
 Fassungen, dann als deren Positionen gelesen. Das Anlegen einer Fassung stellt READ COMMITTED selbst
-ein, weil die Pruefung der Datenbank beim Festschreiben nur dort arbeitet; die uebrigen uebernehmen
+ein, weil die Pruefung der Datenbank beim Festschreiben nur dort arbeitet, ebenso Vertrag und
+Berichtigen, die nach der Sperre des Angebots den Stand danach sehen muessen; die uebrigen uebernehmen
 die Vorgabe von Rolle und Datenbank (unter einer strengeren scheitert ein gleichzeitiges Schreiben
 oefter mit `Gesperrt`; die Probe des Speichers meldet eine solche Vorgabe). Eine Fassung entsteht mit
 ihren Positionen in einer Transaktion und aendert sich nie, darum hat jede gelesene Fassung alle
@@ -627,6 +628,9 @@ class PgSpeicher:
         jetzt = aufruf_pruefen(org, urheber, jetzt)
         kennung = _kennung(angebot_id)
         with self._verbindung() as conn:
+            # Den Vertrag nach der Sperre liest es nur in READ COMMITTED; als erste Anweisung gilt das,
+            # auch wenn Rolle oder Datenbank eine strengere Isolation vorgeben.
+            conn.execute("set transaction isolation level read committed")
             a = None if kennung is None else self._angebot_lesen(conn, org, kennung, sperren=True)
             # Erst nach der Sperre des Angebots gelesen: Hielt ein Vertrag das Angebot, sieht diese Anfrage
             # ihn (READ COMMITTED, jede Anweisung mit neuem Bild).
@@ -651,6 +655,9 @@ class PgSpeicher:
         jetzt = aufruf_pruefen(org, urheber, jetzt)
         kennung = _kennung(angebot_id)
         with self._verbindung() as conn:
+            # Vertrag und Kunde nach der Sperre liest es nur in READ COMMITTED; als erste Anweisung gilt
+            # das, auch wenn Rolle oder Datenbank eine strengere Isolation vorgeben.
+            conn.execute("set transaction isolation level read committed")
             a = None if kennung is None else self._angebot_lesen(conn, org, kennung, sperren=True)
             schon = None if kennung is None or a is None else self._vertrag_lesen(conn, org, kennung)
             vorhanden = None
