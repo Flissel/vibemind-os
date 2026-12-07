@@ -80,6 +80,7 @@ class Kunde:
     mail: str
     kontakt_ref: str
     version: int = 1
+    steuernummer: str = ""
 
 
 @dataclass(frozen=True)
@@ -104,10 +105,14 @@ class Angebot:
     wird wahr, sobald ein Mensch den Entwurf gespeichert hat, und bleibt es. `angelegt_von` ist,
     wer den Entwurf angelegt hat, mit Name und Art, ohne Kennung. `zurueckgezogen_am` und
     `rueckzug_grund` gibt es genau im Stand `zurueckgezogen`; `berichtigung_grund` ist der Grund
-    der letzten Berichtigung einer Entscheidung und bleibt danach stehen."""
+    der letzten Berichtigung einer Entscheidung und bleibt danach stehen.
+
+    Ein Angebot gehoert genau einem Kunden (`kunde_id`) oder genau einem Projekt (`projekt_ref`, der
+    Slug von pm-claw, dann `kunde_id` None). `kontakt_ref` ist der Sales-Kontakt und steht nur an einem
+    Angebot an ein Projekt; sonst sind beide leer."""
 
     id: str
-    kunde_id: str
+    kunde_id: str | None
     stand: AngebotStand
     zeilen: tuple[Zeile, ...]
     gueltig_tage: int
@@ -125,6 +130,8 @@ class Angebot:
     zurueckgezogen_am: datetime | None = None
     rueckzug_grund: str = ""
     berichtigung_grund: str = ""
+    projekt_ref: str = ""
+    kontakt_ref: str = ""
 
 
 @dataclass(frozen=True)

@@ -12,6 +12,9 @@ Aufruf, der etwas loescht. Welcher Tag gilt
 (geltende Fassung, Jahr der Nummer, Gueltigkeit, Ablauf), rechnet `geschaeftstag` in deutscher
 Zeit; Zeitpunkte selbst halten und liefern beide Speicher in UTC.
 
+Ein Angebot geht an genau einen Kunden oder an genau ein Projekt (Slug von pm-claw, noch ohne
+Kunden); ein Entwurf darf zwischen beiden wechseln, ab dem Senden steht der Empfaenger fest.
+
 Die Pruefungen und ihre Reihenfolge stehen in den Schritten ohne Zustand (`neue_fassung` bis
 `berichtigtes_angebot`, dazu `ausgeblendetes_paket`). Beide Speicher, `SpeicherImGedaechtnis` hier und `PgSpeicher` in
 pg_speicher.py, laden den Stand, rufen den Schritt und halten fest, was er zurueckgibt.
@@ -19,6 +22,7 @@ pg_speicher.py, laden den Stand, rufen den Schritt und halten fest, was er zurue
 from __future__ import annotations
 
 import dataclasses
+import re
 import threading
 import uuid
 from dataclasses import dataclass, field
@@ -50,6 +54,9 @@ NAME_MAX = 200
 TEXT_MAX = 500
 MAIL_MAX = 200
 KONTAKT_REF_MAX = 100
+STEUERNUMMER_MAX = 50
+PROJEKT_MUSTER = "^[a-z0-9][a-z0-9-]{0,79}$"   # Slug von pm-claw; 002_projekt_und_vertrag.sql prueft dasselbe
+_PROJEKT = re.compile(PROJEKT_MUSTER)
 GUELTIG_TAGE_MIN = 1
 GUELTIG_TAGE_MAX = 90
 VORLAUF_TAGE_MAX = 366          # so weit darf eine neue Fassung hoechstens in der Zukunft beginnen
@@ -75,6 +82,12 @@ _KUNDE_GEAENDERT = "Der Kunde wurde inzwischen geändert. Bitte neu laden."
 MENSCHEN_ENTWURF = "Diesen Entwurf hat ein Mensch bearbeitet. Ein Agent darf ihn nicht ändern."
 NUR_GESENDETES_ZURUECKZIEHEN = "Zurückziehen lässt sich nur ein gesendetes Angebot."
 NUR_ENTSCHEIDUNG_BERICHTIGEN = "Berichtigen lässt sich nur ein angenommenes oder abgelehntes Angebot."
+EMPFAENGER_GENAU_EINS = "Ein Angebot gehört zu genau einem Kunden oder einem Projekt."
+KONTAKT_NUR_PROJEKT = "Einen Sales-Kontakt trägt nur ein Angebot an ein Projekt."
+PROJEKT_UNGUELTIG = "Projekt: Kleinbuchstaben, Ziffern und Bindestriche, höchstens 80 Zeichen."
+EMPFAENGER_FEHLT = "Für ein Angebot an ein Projekt fehlt der Empfänger."
+EMPFAENGER_AUS_KUNDE = "Ein Angebot an einen Kunden nimmt den Empfänger aus dem Kunden."
+_KEINE_KUNDENVERSION = "Ein Angebot an ein Projekt hat keine Kundenversion."
 
 
 class NichtGefunden(LookupError):
@@ -125,16 +138,35 @@ class Speicher(Protocol):
     Angebot kommt unveraendert zurueck, gleich welche Versionen. Versionen sind ganze Zahlen (kein
     `bool`), sonst `Ungueltig`.
 
+    Empfaenger: Ein Angebot geht an genau einen Kunden (`kunde_id`, `projekt_ref` leer) oder an genau
+    ein Projekt (`kunde_id=None`, `projekt_ref` nach `PROJEKT_MUSTER`, nicht getrimmt); sonst
+    `Ungueltig` (`EMPFAENGER_GENAU_EINS`, `PROJEKT_UNGUELTIG`). Einen Sales-Kontakt (`kontakt_ref`,
+    getrimmt 0 bis `KONTAKT_REF_MAX` Zeichen) traegt nur ein Angebot an ein Projekt
+    (`KONTAKT_NUR_PROJEKT`). Ein Entwurf darf zwischen Kunde und Projekt wechseln; jeder Wechsel ist
+    eine Aenderung mit neuer Version. Ab dem Senden stehen Kunde, Projekt und Sales-Kontakt fest. Ein
+    Angebot an einen Kunden sendet mit `kunde_version` und ohne Empfaenger-Felder (beide None, sonst
+    `EMPFAENGER_AUS_KUNDE`); Name und Anschrift kommen aus dem Kunden. Ein Angebot an ein Projekt
+    sendet ohne `kunde_version` (None, sonst `Ungueltig`) und mit `empfaenger_name` (getrimmt 1 bis
+    `NAME_MAX`; None oder leer ist `EMPFAENGER_FEHLT`) und `empfaenger_anschrift` (getrimmt 0 bis
+    `TEXT_MAX`, None gilt als leer). Ein Kunde traegt eine `steuernummer` (getrimmt 0 bis
+    `STEUERNUMMER_MAX`); `kunde_aendern` setzt sie wie die anderen Felder, eine Aenderung nur der
+    Steuernummer zaehlt die Version hoch.
+
     Reihenfolge der Fehler: `angebot_speichern` prueft, dass ein neuer Entwurf keine Version
-    mitbringt (`Ungueltig`), dann die Kennung des Angebots und danach den Kunden (je
-    `NichtGefunden`), dann ob es noch ein Entwurf ist (`Gesperrt`), ob ein Agent einen
+    mitbringt (`Ungueltig`), dann die Kennung des Angebots (`NichtGefunden`), dann den Empfaenger:
+    genau einer (`EMPFAENGER_GENAU_EINS`), am Kunden kein Sales-Kontakt (`KONTAKT_NUR_PROJEKT`), das
+    Projekt und der Sales-Kontakt (je `Ungueltig`) und zuletzt, ob es den Kunden gibt
+    (`NichtGefunden`); dann ob es noch ein Entwurf ist (`Gesperrt`), ob ein Agent einen
     Menschen-Entwurf aendern will (`Verboten`), ob die Version eine ganze Zahl ist (`Ungueltig`) und
     ob sie passt (`Gesperrt`); erst danach den Inhalt (`Ungueltig`: keine Preisliste fuer heute,
     Zeilen, Gueltigkeit). `angebot_senden` prueft die Kennung (`NichtGefunden`), gibt ein schon
     gesendetes unveraendert zurueck, weist ein verworfenes ab (`Gesperrt`), prueft dann, dass
-    `version` und `kunde_version` ganze Zahlen sind (`Ungueltig`), danach die Version des Entwurfs
-    und die des Kunden (je `Gesperrt`) und zuletzt die Preise gegen die geltende Fassung
-    (`Ungueltig`). Erst wenn alles passt, zaehlt die Nummer hoch.
+    `version` und, bei einem Angebot an einen Kunden, `kunde_version` ganze Zahlen sind
+    (`Ungueltig`), danach die Version des Entwurfs (`Gesperrt`), dann an der Stelle des Kunden den
+    Empfaenger: bei einem Kunden keine Empfaenger-Felder (`Ungueltig`), den Kunden (`NichtGefunden`)
+    und seine Version (`Gesperrt`); bei einem Projekt keine Kundenversion, den Namen und die
+    Anschrift (je `Ungueltig`); zuletzt die Preise gegen die geltende Fassung (`Ungueltig`). Erst
+    wenn alles passt, zaehlt die Nummer hoch.
 
     `angebot_entscheiden` prueft die Kennung (`NichtGefunden`), gibt ein schon genau so
     entschiedenes Angebot unveraendert zurueck, weist jeden anderen Stand als `gesendet` ab
@@ -196,14 +228,15 @@ class Speicher(Protocol):
                       jetzt: datetime) -> Paket: ...
     def paket_ausblenden(self, org: str, paket_id: str, urheber: Urheber, jetzt: datetime) -> Paket: ...
     def kunde_anlegen(self, org: str, rechnungsname: str, anschrift: str, mail: str, kontakt_ref: str,
-                      urheber: Urheber, jetzt: datetime) -> Kunde: ...
+                      urheber: Urheber, jetzt: datetime, steuernummer: str = "") -> Kunde: ...
     def kunde_aendern(self, org: str, kunde_id: str, version: int, rechnungsname: str, anschrift: str, mail: str,
-                      urheber: Urheber, jetzt: datetime) -> Kunde: ...
-    def angebot_speichern(self, org: str, angebot_id: str | None, version: int | None, kunde_id: str,
+                      urheber: Urheber, jetzt: datetime, steuernummer: str = "") -> Kunde: ...
+    def angebot_speichern(self, org: str, angebot_id: str | None, version: int | None, kunde_id: str | None,
                           zeilen: Sequence[ZeilenEingabe], gueltig_tage: int, urheber: Urheber,
-                          jetzt: datetime) -> Angebot: ...
-    def angebot_senden(self, org: str, angebot_id: str, version: int, kunde_version: int, urheber: Urheber,
-                       jetzt: datetime) -> Angebot: ...
+                          jetzt: datetime, projekt_ref: str = "", kontakt_ref: str = "") -> Angebot: ...
+    def angebot_senden(self, org: str, angebot_id: str, version: int, kunde_version: int | None, urheber: Urheber,
+                       jetzt: datetime, empfaenger_name: str | None = None,
+                       empfaenger_anschrift: str | None = None) -> Angebot: ...
     def angebot_entscheiden(self, org: str, angebot_id: str, stand: Literal["angenommen", "abgelehnt"], grund: str,
                             urheber: Urheber, jetzt: datetime, ablauf_bestaetigt: bool = False) -> Angebot: ...
     def angebot_verwerfen(self, org: str, angebot_id: str, urheber: Urheber, jetzt: datetime) -> Angebot: ...
@@ -361,6 +394,32 @@ def _anzahl(folge: object, feld: str, maximum: int) -> tuple[object, ...]:
     return tuple(folge)
 
 
+def _empfaenger_des_entwurfs(kunde_id: object, projekt_ref: object, kontakt_ref: object) -> tuple[str, str]:
+    """Genau ein Kunde (`kunde_id` nicht None) oder ein Projekt (`projekt_ref` nicht leer), den
+    Sales-Kontakt nur am Projekt; sonst `Ungueltig`. Gibt Projekt und Sales-Kontakt zurueck, wie sie
+    gespeichert werden (am Kunden beide leer). Ob es den Kunden gibt, prueft der Schritt danach."""
+    an_kunde, an_projekt = kunde_id is not None, projekt_ref != ""
+    if an_kunde == an_projekt:
+        raise Ungueltig(EMPFAENGER_GENAU_EINS)
+    if an_kunde:
+        if kontakt_ref != "":
+            raise Ungueltig(KONTAKT_NUR_PROJEKT)
+        return "", ""
+    if not isinstance(projekt_ref, str) or _PROJEKT.fullmatch(projekt_ref) is None:
+        raise Ungueltig(PROJEKT_UNGUELTIG)
+    return projekt_ref, _text(kontakt_ref, "Kontakt", 0, KONTAKT_REF_MAX)
+
+
+def _empfaenger_des_projekts(kunde_version: object, name: object, anschrift: object) -> tuple[str, str]:
+    """Beim Senden an ein Projekt: keine Kundenversion, ein Name und eine Anschrift (None gilt als
+    leer); sonst `Ungueltig`. Gibt beide getrimmt zurueck."""
+    if kunde_version is not None:
+        raise Ungueltig(_KEINE_KUNDENVERSION)
+    if name is None or (isinstance(name, str) and not name.strip()):
+        raise Ungueltig(EMPFAENGER_FEHLT)
+    return _name(name, "Empfänger"), _text("" if anschrift is None else anschrift, "Anschrift", 0, TEXT_MAX)
+
+
 def _liste_am(fassungen: Sequence[Fassung], tag: date) -> dict[str, Position] | None:
     f = gueltige_fassung(fassungen, tag)
     return None if f is None else {p.schluessel: p for p in f.positionen}
@@ -446,19 +505,21 @@ def ausgeblendetes_paket(p: Paket | None, jetzt: datetime) -> tuple[Paket, Eintr
     return a, Eintrag("paket_ausgeblendet", a.id, "", a.name)
 
 
-def neuer_kunde(rechnungsname: str, anschrift: str, mail: str, kontakt_ref: str) -> tuple[Kunde, Eintrag]:
+def neuer_kunde(rechnungsname: str, anschrift: str, mail: str, kontakt_ref: str,
+                steuernummer: str = "") -> tuple[Kunde, Eintrag]:
     k = Kunde(
         id=uuid.uuid4().hex,
         rechnungsname=_name(rechnungsname, "Rechnungsname"),
         anschrift=_text(anschrift, "Anschrift", 0, TEXT_MAX),
         mail=_mail(mail),
         kontakt_ref=_text(kontakt_ref, "Kontakt", 0, KONTAKT_REF_MAX),
+        steuernummer=_text(steuernummer, "Steuernummer", 0, STEUERNUMMER_MAX),
     )
     return k, Eintrag("kunde_angelegt", k.id, "", k.rechnungsname)
 
 
 def geaenderter_kunde(alt: Kunde | None, version: int, rechnungsname: str, anschrift: str,
-                      mail: str) -> tuple[Kunde, Eintrag | None]:
+                      mail: str, steuernummer: str = "") -> tuple[Kunde, Eintrag | None]:
     """`alt` ist der Kunde zur Kennung, None wenn es ihn nicht gibt; `version` die Version, die der
     Aufrufer gesehen hat."""
     if alt is None:
@@ -470,6 +531,7 @@ def geaenderter_kunde(alt: Kunde | None, version: int, rechnungsname: str, ansch
         rechnungsname=_name(rechnungsname, "Rechnungsname"),
         anschrift=_text(anschrift, "Anschrift", 0, TEXT_MAX),
         mail=_mail(mail),
+        steuernummer=_text(steuernummer, "Steuernummer", 0, STEUERNUMMER_MAX),
     )
     if neu == alt:
         return alt, None
@@ -478,15 +540,17 @@ def geaenderter_kunde(alt: Kunde | None, version: int, rechnungsname: str, ansch
 
 
 def gespeicherter_entwurf(angebot_id: str | None, alt: Angebot | None, version: int | None, kunde_bekannt: bool,
-                          kunde_id: str, zeilen: Sequence[ZeilenEingabe], gueltig_tage: int, urheber: Urheber,
-                          jetzt: datetime, fassungen: Sequence[Fassung]) -> tuple[Angebot, Eintrag | None]:
+                          kunde_id: str | None, zeilen: Sequence[ZeilenEingabe], gueltig_tage: int, urheber: Urheber,
+                          jetzt: datetime, fassungen: Sequence[Fassung], projekt_ref: str = "",
+                          kontakt_ref: str = "") -> tuple[Angebot, Eintrag | None]:
     """`alt` ist das Angebot zu `angebot_id`, None wenn es keins gibt; `kunde_bekannt` sagt, ob es
-    den Kunden in dieser Organisation gibt."""
+    den Kunden in dieser Organisation gibt (bei einem Angebot an ein Projekt ohne Bedeutung)."""
     if angebot_id is None and version is not None:
         raise Ungueltig("Ein neuer Entwurf hat noch keine Version.")
     if angebot_id is not None and alt is None:
         raise NichtGefunden(ANGEBOT_FEHLT)
-    if not kunde_bekannt:
+    projekt, kontakt = _empfaenger_des_entwurfs(kunde_id, projekt_ref, kontakt_ref)
+    if kunde_id is not None and not kunde_bekannt:
         raise NichtGefunden(KUNDE_FEHLT)
     if alt is not None and alt.stand != "entwurf":
         raise Gesperrt("Nur ein Entwurf lässt sich ändern.")
@@ -504,9 +568,11 @@ def gespeicherter_entwurf(angebot_id: str | None, alt: Angebot | None, version: 
     mensch = urheber.art == "mensch"
     if alt is None:
         a = Angebot(uuid.uuid4().hex, kunde_id, "entwurf", neue_zeilen, gueltig_tage, jetzt,
-                    von_mensch_bearbeitet=mensch, angelegt_von=Urheber(urheber.name, urheber.art))
+                    von_mensch_bearbeitet=mensch, angelegt_von=Urheber(urheber.name, urheber.art),
+                    projekt_ref=projekt, kontakt_ref=kontakt)
         return a, Eintrag("angebot_angelegt", a.id, "", euro(summe(a.zeilen)))
-    inhalt = dataclasses.replace(alt, kunde_id=kunde_id, zeilen=neue_zeilen, gueltig_tage=gueltig_tage)
+    inhalt = dataclasses.replace(alt, kunde_id=kunde_id, projekt_ref=projekt, kontakt_ref=kontakt,
+                                 zeilen=neue_zeilen, gueltig_tage=gueltig_tage)
     if inhalt == alt:
         # Nichts geaendert: keine neue Version. Uebernimmt ein Mensch damit zum ersten Mal einen
         # Entwurf, den bisher nur der Agent gespeichert hat, merkt sich der Entwurf das, und es
@@ -519,11 +585,13 @@ def gespeicherter_entwurf(angebot_id: str | None, alt: Angebot | None, version: 
     return a, Eintrag("angebot_geaendert", a.id, euro(summe(alt.zeilen)), euro(summe(a.zeilen)))
 
 
-def gesendetes_angebot(a: Angebot | None, version: int, kunde_version: int,
+def gesendetes_angebot(a: Angebot | None, version: int, kunde_version: int | None,
                        kunde_von: Callable[[str], Kunde | None], fassungen: Sequence[Fassung],
-                       zaehlen: Callable[[int], int], jetzt: datetime) -> tuple[Angebot, Eintrag | None]:
+                       zaehlen: Callable[[int], int], jetzt: datetime, empfaenger_name: str | None = None,
+                       empfaenger_anschrift: str | None = None) -> tuple[Angebot, Eintrag | None]:
     """Schreibt den Entwurf fest. `kunde_von(kunde_id)` liest den Kunden erst, wenn er gebraucht
-    wird; `zaehlen(jahr)` zaehlt die Nummer des Jahres hoch und gibt sie, erst wenn alles passt."""
+    wird (nie bei einem Angebot an ein Projekt); `zaehlen(jahr)` zaehlt die Nummer des Jahres hoch
+    und gibt sie, erst wenn alles passt."""
     if a is None:
         raise NichtGefunden(ANGEBOT_FEHLT)
     if a.stand in FESTGESCHRIEBEN:
@@ -531,14 +599,21 @@ def gesendetes_angebot(a: Angebot | None, version: int, kunde_version: int,
     if a.stand != "entwurf":
         raise Gesperrt("Ein verworfenes Angebot lässt sich nicht senden.")
     _ganze_zahl(version, "Version")
-    _ganze_zahl(kunde_version, "Kundenversion")
+    if a.kunde_id is not None:
+        _ganze_zahl(kunde_version, "Kundenversion")
     if version != a.version:
         raise Gesperrt(_ENTWURF_GEAENDERT)
-    kunde = kunde_von(a.kunde_id)
-    if kunde is None:
-        raise NichtGefunden(KUNDE_FEHLT)
-    if kunde_version != kunde.version:
-        raise Gesperrt(_KUNDE_GEAENDERT)
+    if a.kunde_id is None:
+        name, anschrift = _empfaenger_des_projekts(kunde_version, empfaenger_name, empfaenger_anschrift)
+    else:
+        if empfaenger_name is not None or empfaenger_anschrift is not None:
+            raise Ungueltig(EMPFAENGER_AUS_KUNDE)
+        kunde = kunde_von(a.kunde_id)
+        if kunde is None:
+            raise NichtGefunden(KUNDE_FEHLT)
+        if kunde_version != kunde.version:
+            raise Gesperrt(_KUNDE_GEAENDERT)
+        name, anschrift = kunde.rechnungsname, kunde.anschrift
     tag = geschaeftstag(jetzt)
     liste = _liste_am(fassungen, tag) or {}
     for z in a.zeilen:
@@ -551,8 +626,8 @@ def gesendetes_angebot(a: Angebot | None, version: int, kunde_version: int,
         nummer=nummer(tag.year, zaehlen(tag.year)),
         gesendet_am=jetzt,
         gueltig_bis=tag + timedelta(days=a.gueltig_tage),
-        empfaenger_name=kunde.rechnungsname,
-        empfaenger_anschrift=kunde.anschrift,
+        empfaenger_name=name,
+        empfaenger_anschrift=anschrift,
     )
     return g, Eintrag("angebot_gesendet", g.id, "entwurf", g.nummer or "")
 
@@ -737,30 +812,30 @@ class SpeicherImGedaechtnis:
             return p
 
     def kunde_anlegen(self, org: str, rechnungsname: str, anschrift: str, mail: str, kontakt_ref: str,
-                      urheber: Urheber, jetzt: datetime) -> Kunde:
+                      urheber: Urheber, jetzt: datetime, steuernummer: str = "") -> Kunde:
         jetzt = aufruf_pruefen(org, urheber, jetzt)
         with self._schloss:
             d = self._daten(org)
-            k, e = neuer_kunde(rechnungsname, anschrift, mail, kontakt_ref)
+            k, e = neuer_kunde(rechnungsname, anschrift, mail, kontakt_ref, steuernummer)
             d.kunden[k.id] = k
             self._eintragen(d, jetzt, urheber, e)
             return k
 
     def kunde_aendern(self, org: str, kunde_id: str, version: int, rechnungsname: str, anschrift: str, mail: str,
-                      urheber: Urheber, jetzt: datetime) -> Kunde:
+                      urheber: Urheber, jetzt: datetime, steuernummer: str = "") -> Kunde:
         """Aendert den Kunden in der `version`, die der Aufrufer gesehen hat."""
         jetzt = aufruf_pruefen(org, urheber, jetzt)
         with self._schloss:
             d = self._daten(org)
-            k, e = geaenderter_kunde(d.kunden.get(kunde_id), version, rechnungsname, anschrift, mail)
+            k, e = geaenderter_kunde(d.kunden.get(kunde_id), version, rechnungsname, anschrift, mail, steuernummer)
             if e is not None:
                 d.kunden[k.id] = k
                 self._eintragen(d, jetzt, urheber, e)
             return k
 
-    def angebot_speichern(self, org: str, angebot_id: str | None, version: int | None, kunde_id: str,
+    def angebot_speichern(self, org: str, angebot_id: str | None, version: int | None, kunde_id: str | None,
                           zeilen: Sequence[ZeilenEingabe], gueltig_tage: int, urheber: Urheber,
-                          jetzt: datetime) -> Angebot:
+                          jetzt: datetime, projekt_ref: str = "", kontakt_ref: str = "") -> Angebot:
         """Legt mit `angebot_id=None` und `version=None` einen Entwurf an; sonst aendert es den
         Entwurf in der `version`, die der Aufrufer gesehen hat."""
         jetzt = aufruf_pruefen(org, urheber, jetzt)
@@ -768,17 +843,18 @@ class SpeicherImGedaechtnis:
             d = self._daten(org)
             alt = None if angebot_id is None else d.angebote.get(angebot_id)
             a, e = gespeicherter_entwurf(angebot_id, alt, version, kunde_id in d.kunden, kunde_id, zeilen,
-                                         gueltig_tage, urheber, jetzt, d.fassungen)
+                                         gueltig_tage, urheber, jetzt, d.fassungen, projekt_ref, kontakt_ref)
             if e is not None:
                 d.angebote[a.id] = a
                 self._eintragen(d, jetzt, urheber, e)
             return a
 
-    def angebot_senden(self, org: str, angebot_id: str, version: int, kunde_version: int, urheber: Urheber,
-                       jetzt: datetime) -> Angebot:
+    def angebot_senden(self, org: str, angebot_id: str, version: int, kunde_version: int | None, urheber: Urheber,
+                       jetzt: datetime, empfaenger_name: str | None = None,
+                       empfaenger_anschrift: str | None = None) -> Angebot:
         """Schreibt den Entwurf in der `version` fest, die der Aufrufer gesehen hat, an den Kunden in
-        der `kunde_version`, die er gesehen hat. Ein schon gesendetes Angebot kommt unveraendert
-        zurueck, gleich welche Versionen."""
+        der `kunde_version`, die er gesehen hat, oder an den genannten Empfaenger eines Projekts. Ein
+        schon gesendetes Angebot kommt unveraendert zurueck, gleich welche Versionen und Angaben."""
         jetzt = aufruf_pruefen(org, urheber, jetzt)
         with self._schloss:
             d = self._daten(org)
@@ -788,7 +864,7 @@ class SpeicherImGedaechtnis:
                 return d.zaehler[jahr]
 
             g, e = gesendetes_angebot(d.angebote.get(angebot_id), version, kunde_version, d.kunden.get,
-                                      d.fassungen, zaehlen, jetzt)
+                                      d.fassungen, zaehlen, jetzt, empfaenger_name, empfaenger_anschrift)
             if e is not None:
                 d.angebote[g.id] = g
                 self._eintragen(d, jetzt, urheber, e)

@@ -20,6 +20,12 @@ from spaces.abrechnung.modell import Angebot, Fassung, PaketZeile, Position, Urh
 from spaces.abrechnung.pg_speicher import PgSpeicher
 from spaces.abrechnung.regeln import gueltige_fassung
 from spaces.abrechnung.speicher import (
+    EMPFAENGER_AUS_KUNDE,
+    EMPFAENGER_FEHLT,
+    EMPFAENGER_GENAU_EINS,
+    KONTAKT_NUR_PROJEKT,
+    PROJEKT_UNGUELTIG,
+    STEUERNUMMER_MAX,
     Gesperrt,
     NichtGefunden,
     Speicher,
@@ -1224,3 +1230,215 @@ def test_kunde_aendern_prueft_version(w):
         w.s.kunde_aendern("o1", uuid.uuid4().hex, "2", "Andere GmbH", "", "", M, T)
     assert (w.s.kunden("o1"), w.s.verlauf("o1", ALLE)) == vorher
     assert w.s.kunde_aendern("o1", k.id, 2, "Andere GmbH", k.anschrift, k.mail, M, T).version == 3
+
+
+# --- Teil A: Angebot an ein Projekt, Steuernummer am Kunden ---------------------------------
+
+def _genau(text: str) -> str:
+    return f"^{re.escape(text)}$"
+
+
+def _projekt_entwurf(w: SimpleNamespace, urheber: Urheber = M, projekt: str = "probe-projekt",
+                     kontakt: str = "lead-1") -> Angebot:
+    """Ein Entwurf ueber 2 Stunden Beratung an ein Projekt, noch ohne Kunden."""
+    return w.s.angebot_speichern("o1", None, None, None, [E("beratung", 200)], 30, urheber, T, projekt_ref=projekt,
+                                 kontakt_ref=kontakt)
+
+
+def test_entwurf_an_projekt(w):
+    n = len(w.s.verlauf("o1", ALLE))
+    a = _projekt_entwurf(w)
+    assert (a.kunde_id, a.projekt_ref, a.kontakt_ref, a.stand, a.version) == (
+        None, "probe-projekt", "lead-1", "entwurf", 1)
+    assert w.s.angebote("o1") == [a] and w.s.angebot("o1", a.id) == a
+    assert _neue_eintraege(w, n) == [(M, "angebot_angelegt", a.id, "", euro(24000))]
+    # Auch der Agent entwirft an ein Projekt; Grenzen des Musters und des Sales-Kontakts.
+    for projekt, kontakt in [("a" * 80, ""), ("0-probe", "k" * 100), ("probe", "  lead-2 ")]:
+        b = _projekt_entwurf(w, AG, projekt, kontakt)
+        assert (b.kunde_id, b.projekt_ref, b.kontakt_ref) == (None, projekt, kontakt.strip())
+        assert w.s.angebot("o1", b.id) == b
+    # Ein Angebot an einen Kunden traegt weder Projekt noch Sales-Kontakt.
+    k = w.s.angebot_speichern("o1", None, None, w.kunde.id, [E("beratung", 100)], 30, M, T)
+    assert (k.kunde_id, k.projekt_ref, k.kontakt_ref) == (w.kunde.id, "", "")
+
+
+_FALSCHER_EMPFAENGER = [
+    pytest.param(True, "probe-projekt", "", EMPFAENGER_GENAU_EINS, id="kunde-und-projekt"),
+    pytest.param(True, None, "", EMPFAENGER_GENAU_EINS, id="kunde-und-projekt-none"),
+    pytest.param(False, "", "", EMPFAENGER_GENAU_EINS, id="keins"),
+    pytest.param(False, "", "lead-1", EMPFAENGER_GENAU_EINS, id="nur-kontakt"),
+    pytest.param(True, "", "lead-1", KONTAKT_NUR_PROJEKT, id="kontakt-am-kunden"),
+    pytest.param(False, "Ab_c", "", PROJEKT_UNGUELTIG, id="gross-und-unterstrich"),
+    pytest.param(False, "-vorne", "", PROJEKT_UNGUELTIG, id="strich-vorne"),
+    pytest.param(False, "mit leer", "", PROJEKT_UNGUELTIG, id="leerzeichen"),
+    pytest.param(False, " probe", "", PROJEKT_UNGUELTIG, id="nicht-getrimmt"),
+    pytest.param(False, "probe\n", "", PROJEKT_UNGUELTIG, id="zeilenende"),
+    pytest.param(False, "umlaut-ä", "", PROJEKT_UNGUELTIG, id="umlaut"),
+    pytest.param(False, "a" * 81, "", PROJEKT_UNGUELTIG, id="zu-lang"),
+    pytest.param(False, None, "", PROJEKT_UNGUELTIG, id="kein-text"),
+    pytest.param(False, "probe-projekt", "k" * 101, "Kontakt: 0 bis 100 Zeichen.", id="kontakt-zu-lang"),
+    pytest.param(False, "probe-projekt", "A\x00B", "Kontakt enthält ein unzulässiges Zeichen.", id="kontakt-nul"),
+]
+
+
+@pytest.mark.parametrize("an_kunde,projekt,kontakt,text", _FALSCHER_EMPFAENGER)
+def test_entwurf_genau_eins(w, an_kunde, projekt, kontakt, text):
+    """Ein Entwurf gehoert genau einem Kunden oder einem Projekt, beim Anlegen wie beim Aendern.
+    Nichts wird geschrieben."""
+    vorhanden = w.s.angebot_speichern("o1", None, None, w.kunde.id, [E("beratung", 100)], 30, M, T)
+    vorher = (w.s.angebote("o1"), w.s.verlauf("o1", ALLE))
+    kunde_id = w.kunde.id if an_kunde else None
+    for angebot_id, version in [(None, None), (vorhanden.id, vorhanden.version)]:
+        with pytest.raises(Ungueltig, match=_genau(text)):
+            w.s.angebot_speichern("o1", angebot_id, version, kunde_id, [E("beratung", 200)], 30, M, T,
+                                  projekt_ref=projekt, kontakt_ref=kontakt)
+    assert (w.s.angebote("o1"), w.s.verlauf("o1", ALLE)) == vorher
+
+
+def test_reihenfolge_der_pruefungen_beim_empfaenger(w):
+    """Die Pruefungen des Empfaengers stehen dort, wo der Kunde geprueft wird: nach der Kennung des
+    Angebots, vor Stand, Agent, Version und Inhalt. Kunde mit Sales-Kontakt vor unbekanntem Kunden."""
+    g = gesendetes(w)
+    mensch = _projekt_entwurf(w)
+    vorher = (w.s.angebote("o1"), w.s.verlauf("o1", ALLE))
+    with pytest.raises(NichtGefunden, match="^Angebot nicht gefunden.$"):
+        w.s.angebot_speichern("o1", uuid.uuid4().hex, 1, None, [], 30, M, T)
+    for angebot_id, version, urheber in [(g.id, g.version, M), (mensch.id, mensch.version, AG),
+                                         (mensch.id, 99, M), (mensch.id, None, M)]:
+        with pytest.raises(Ungueltig, match=_genau(EMPFAENGER_GENAU_EINS)):
+            w.s.angebot_speichern("o1", angebot_id, version, w.kunde.id, [], 0, urheber, T, projekt_ref="probe")
+        with pytest.raises(Ungueltig, match=_genau(PROJEKT_UNGUELTIG)):
+            w.s.angebot_speichern("o1", angebot_id, version, None, [], 0, urheber, T, projekt_ref="Ab_c")
+    with pytest.raises(Ungueltig, match=_genau(KONTAKT_NUR_PROJEKT)):
+        w.s.angebot_speichern("o1", None, None, uuid.uuid4().hex, [], 30, M, T, kontakt_ref="lead-1")
+    with pytest.raises(NichtGefunden, match="^Kunde nicht gefunden.$"):
+        w.s.angebot_speichern("o1", None, None, w.fremder_kunde.id, [E("beratung", 100)], 30, M, T)
+    # Gueltiger Empfaenger, dann wie bisher: Stand, Agent, Version, Inhalt.
+    with pytest.raises(Gesperrt):
+        w.s.angebot_speichern("o1", g.id, g.version, None, [], 30, M, T, projekt_ref="probe")
+    with pytest.raises(Verboten):
+        w.s.angebot_speichern("o1", mensch.id, 99, w.kunde.id, [], 30, AG, T)
+    with pytest.raises(Gesperrt):
+        w.s.angebot_speichern("o1", mensch.id, 99, w.kunde.id, [], 30, M, T)
+    with pytest.raises(Ungueltig, match="^Zeilen: 1 bis 50.$"):
+        w.s.angebot_speichern("o1", mensch.id, mensch.version, w.kunde.id, [], 30, M, T)
+    assert (w.s.angebote("o1"), w.s.verlauf("o1", ALLE)) == vorher
+
+
+def test_entwurf_wechselt_zu_kunde(w):
+    """Solange er Entwurf ist, wechselt ein Entwurf zwischen Projekt und Kunde; jeder Wechsel ist
+    eine neue Version. Ab dem Senden steht der Empfaenger fest."""
+    a = _projekt_entwurf(w, AG)
+    n = len(w.s.verlauf("o1", ALLE))
+    b = w.s.angebot_speichern("o1", a.id, a.version, w.kunde.id, [E("beratung", 200)], 30, AG, T, projekt_ref="")
+    assert (b.kunde_id, b.projekt_ref, b.kontakt_ref, b.version) == (w.kunde.id, "", "", 2)
+    assert w.s.angebot("o1", a.id) == b
+    c = w.s.angebot_speichern("o1", a.id, b.version, None, [E("beratung", 200)], 30, M, T,
+                              projekt_ref="anderes-projekt")
+    assert (c.kunde_id, c.projekt_ref, c.kontakt_ref, c.version, c.von_mensch_bearbeitet) == (
+        None, "anderes-projekt", "", 3, True)
+    d = w.s.angebot_speichern("o1", a.id, c.version, None, [E("beratung", 200)], 30, M, T,
+                              projekt_ref="anderes-projekt", kontakt_ref="lead-2")
+    assert (d.kontakt_ref, d.version) == ("lead-2", 4)
+    # Nichts geaendert: keine neue Version, kein Eintrag.
+    assert w.s.angebot_speichern("o1", a.id, d.version, None, [E("beratung", 200)], 30, M, T,
+                                 projekt_ref="anderes-projekt", kontakt_ref="lead-2") == d
+    assert _neue_eintraege(w, n) == [(u, "angebot_geaendert", a.id, euro(24000), euro(24000)) for u in (AG, M, M)]
+    # Den Entwurf hat jetzt ein Mensch bearbeitet: Der Agent wechselt ihn nicht mehr.
+    with pytest.raises(Verboten):
+        w.s.angebot_speichern("o1", a.id, d.version, w.kunde.id, [E("beratung", 200)], 30, AG, T)
+    g = w.s.angebot_senden("o1", a.id, d.version, None, M, T, empfaenger_name="Probe GmbH")
+    with pytest.raises(Gesperrt, match="^Nur ein Entwurf lässt sich ändern.$"):
+        w.s.angebot_speichern("o1", a.id, g.version, w.kunde.id, [E("beratung", 200)], 30, M, T)
+    assert w.s.angebot("o1", a.id) == g
+
+
+def test_projekt_angebot_senden(w):
+    a = _projekt_entwurf(w)
+    n = len(w.s.verlauf("o1", ALLE))
+    g = w.s.angebot_senden("o1", a.id, a.version, None, M, T, empfaenger_name=" Probe GmbH ",
+                           empfaenger_anschrift="Probeweg 1\n12345 Probestadt")
+    assert (g.stand, g.nummer, g.empfaenger_name, g.empfaenger_anschrift) == (
+        "gesendet", "AN-2026-0001", "Probe GmbH", "Probeweg 1\n12345 Probestadt")
+    assert (g.kunde_id, g.projekt_ref, g.kontakt_ref, g.gueltig_bis) == (None, "probe-projekt", "lead-1",
+                                                                       date(2027, 1, 4))
+    assert w.s.angebot("o1", a.id) == g
+    assert _neue_eintraege(w, n) == [(M, "angebot_gesendet", g.id, "entwurf", "AN-2026-0001")]
+    # Ein zweites Mal: unveraendert zurueck, gleich mit welchen Angaben.
+    assert w.s.angebot_senden("o1", a.id, a.version, 3, M, T) == g
+    assert len(w.s.verlauf("o1", ALLE)) == n + 1
+    # Die Anschrift darf fehlen; dann ist sie leer.
+    b = _projekt_entwurf(w)
+    h = w.s.angebot_senden("o1", b.id, b.version, None, M, T, empfaenger_name="Probe GmbH")
+    assert (h.nummer, h.empfaenger_name, h.empfaenger_anschrift) == ("AN-2026-0002", "Probe GmbH", "")
+
+
+@pytest.mark.parametrize("name,anschrift,kunde_version,text", [
+    pytest.param(None, "Probeweg 1", None, EMPFAENGER_FEHLT, id="ohne-name"),
+    pytest.param("", "", None, EMPFAENGER_FEHLT, id="leer"),
+    pytest.param("  \n", "Probeweg 1", None, EMPFAENGER_FEHLT, id="nur-leerraum"),
+    pytest.param("x" * 201, "", None, "Empfänger: 1 bis 200 Zeichen.", id="name-zu-lang"),
+    pytest.param(7, "", None, "Empfänger muss ein Text sein.", id="name-kein-text"),
+    pytest.param("Probe\x00 GmbH", "", None, "Empfänger enthält ein unzulässiges Zeichen.", id="name-nul"),
+    pytest.param("Probe GmbH", "x" * 501, None, "Anschrift: 0 bis 500 Zeichen.", id="anschrift-zu-lang"),
+    pytest.param("Probe GmbH", "A\udc80B", None, "Anschrift enthält ein unzulässiges Zeichen.",
+                 id="anschrift-surrogat"),
+    pytest.param("Probe GmbH", "Probeweg 1", 1, "Ein Angebot an ein Projekt hat keine Kundenversion.",
+                 id="mit-kundenversion"),
+])
+def test_projekt_angebot_senden_braucht_den_empfaenger(w, name, anschrift, kunde_version, text):
+    """Ohne gueltigen Empfaenger wird nichts festgeschrieben und keine Nummer verbraucht."""
+    a = _projekt_entwurf(w)
+    vorher = (w.s.angebote("o1"), w.s.verlauf("o1", ALLE))
+    with pytest.raises(Ungueltig, match=_genau(text)):
+        w.s.angebot_senden("o1", a.id, a.version, kunde_version, M, T, empfaenger_name=name,
+                           empfaenger_anschrift=anschrift)
+    assert (w.s.angebote("o1"), w.s.verlauf("o1", ALLE)) == vorher
+    # Die Version des Entwurfs vor dem Empfaenger.
+    with pytest.raises(Gesperrt):
+        w.s.angebot_senden("o1", a.id, a.version + 1, kunde_version, M, T, empfaenger_name=name,
+                           empfaenger_anschrift=anschrift)
+    assert w.s.angebot_senden("o1", a.id, a.version, None, M, T, empfaenger_name="Probe GmbH").nummer == "AN-2026-0001"
+
+
+@pytest.mark.parametrize("felder", [
+    {"empfaenger_name": "Probe GmbH"},
+    {"empfaenger_anschrift": "Probeweg 1"},
+    {"empfaenger_name": "", "empfaenger_anschrift": ""},
+])
+def test_kunden_angebot_senden_ohne_empfaenger_felder(w, felder):
+    """Ein Angebot an einen Kunden nimmt den Empfaenger aus dem Kunden; wer ihn mitgibt, bekommt
+    `Ungueltig` und es wird nichts festgeschrieben."""
+    a = w.s.angebot_speichern("o1", None, None, w.kunde.id, [E("beratung", 100)], 30, M, T)
+    vorher = (w.s.angebote("o1"), w.s.verlauf("o1", ALLE))
+    with pytest.raises(Ungueltig, match=_genau(EMPFAENGER_AUS_KUNDE)):
+        w.s.angebot_senden("o1", a.id, a.version, w.kunde.version, M, T, **felder)
+    assert (w.s.angebote("o1"), w.s.verlauf("o1", ALLE)) == vorher
+    g = w.s.angebot_senden("o1", a.id, a.version, w.kunde.version, M, T)
+    assert (g.nummer, g.empfaenger_name) == ("AN-2026-0001", "Beispiel GmbH")
+
+
+def test_steuernummer(w):
+    assert w.kunde.steuernummer == ""
+    k = w.s.kunde_anlegen("o1", "Probe GmbH", "Probeweg 1", "", "", M, T, steuernummer=" PROBE-STNR-1 ")
+    assert (k.steuernummer, k.version) == ("PROBE-STNR-1", 1)
+    assert w.s.kunde("o1", k.id) == k
+    n = len(w.s.verlauf("o1", ALLE))
+    # Nur die Steuernummer aendert sich: neue Version, ein Eintrag.
+    g = w.s.kunde_aendern("o1", k.id, 1, k.rechnungsname, k.anschrift, k.mail, M, T, steuernummer="PROBE-STNR-2")
+    assert (g.steuernummer, g.version) == ("PROBE-STNR-2", 2)
+    assert w.s.kunde("o1", k.id) == g and w.s.kunden("o1") == [w.kunde, g]
+    assert _neue_eintraege(w, n) == [(M, "kunde_geaendert", k.id, "Probe GmbH", "Probe GmbH")]
+    assert w.s.kunde_aendern("o1", k.id, 2, k.rechnungsname, k.anschrift, k.mail, M, T,
+                             steuernummer="PROBE-STNR-2") == g
+    lang = w.s.kunde_anlegen("o1", "Lang GmbH", "", "", "", M, T, steuernummer="x" * STEUERNUMMER_MAX)
+    assert lang.steuernummer == "x" * 50
+    vorher = (w.s.kunden("o1"), w.s.verlauf("o1", ALLE))
+    for falsch, text in [("x" * 51, "^Steuernummer: 0 bis 50 Zeichen.$"),
+                         ("A\x00B", "^Steuernummer enthält ein unzulässiges Zeichen.$"),
+                         (7, "^Steuernummer muss ein Text sein.$"), (None, "^Steuernummer muss ein Text sein.$")]:
+        with pytest.raises(Ungueltig, match=text):
+            w.s.kunde_anlegen("o1", "Probe GmbH", "", "", "", M, T, steuernummer=falsch)
+        with pytest.raises(Ungueltig, match=text):
+            w.s.kunde_aendern("o1", k.id, 2, k.rechnungsname, k.anschrift, k.mail, M, T, steuernummer=falsch)
+    assert (w.s.kunden("o1"), w.s.verlauf("o1", ALLE)) == vorher

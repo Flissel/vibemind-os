@@ -1,4 +1,5 @@
-"""Der Speicher in Postgres: `PgSpeicher` ueber das Schema `abrechnung` (db/001_abrechnung.sql).
+"""Der Speicher in Postgres: `PgSpeicher` ueber das Schema `abrechnung` (db/001_abrechnung.sql und
+db/002_projekt_und_vertrag.sql).
 
 Jeder Aufruf ist genau eine Transaktion auf einer Verbindung aus dem Pool, den der Dienst von
 aussen baut. Die Pruefungen und ihre Reihenfolge kommen aus den Schritten in speicher.py; hier
@@ -79,7 +80,8 @@ from spaces.abrechnung.speicher import (
     zurueckgezogenes_angebot,
 )
 
-# Spalten je Tabelle, in der Reihenfolge der SQL-Datei; tests/test_schema.py haelt beide gleich.
+# Spalten je Tabelle, in der Reihenfolge der SQL-Dateien: erst wie in 001 angelegt, dahinter, was 002 mit
+# ADD COLUMN anfuegt. tests/test_schema.py haelt beide gleich.
 SPALTEN: dict[str, tuple[str, ...]] = {
     "fassung": ("id", "org", "gueltig_ab", "angelegt_am", "folge"),
     "position": ("fassung_id", "platz", "schluessel", "name", "einheit", "preis_cent", "text"),
@@ -87,11 +89,11 @@ SPALTEN: dict[str, tuple[str, ...]] = {
     "paket": ("id", "org", "name", "angelegt_am", "folge"),
     "paket_zeile": ("paket_id", "platz", "schluessel", "menge_hundertstel"),
     "paket_ausgeblendet": ("paket_id", "org", "ausgeblendet_am"),
-    "kunde": ("id", "org", "rechnungsname", "anschrift", "mail", "kontakt_ref", "version", "folge"),
+    "kunde": ("id", "org", "rechnungsname", "anschrift", "mail", "kontakt_ref", "version", "folge", "steuernummer"),
     "angebot": ("id", "org", "kunde_id", "stand", "gueltig_tage", "angelegt_am", "angelegt_von_name",
                 "angelegt_von_art", "nummer", "jahr", "laufend", "gesendet_am", "gueltig_bis", "empfaenger_name",
                 "empfaenger_anschrift", "entschieden_am", "absage_grund", "zurueckgezogen_am", "rueckzug_grund",
-                "berichtigung_grund", "version", "von_mensch_bearbeitet", "folge"),
+                "berichtigung_grund", "version", "von_mensch_bearbeitet", "folge", "projekt_ref", "kontakt_ref"),
     "angebot_zeile": ("angebot_id", "platz", "schluessel", "name", "einheit", "text", "menge_hundertstel",
                       "einzelpreis_cent", "listenpreis_cent", "grund"),
     "zaehler": ("org", "jahr", "laufend"),
@@ -146,7 +148,7 @@ def _zeile(r: Reihe) -> Zeile:
 def _angebot(r: Reihe, zeilen: Sequence[Zeile]) -> Angebot:
     return Angebot(
         id=r["id"].hex,
-        kunde_id=r["kunde_id"].hex,
+        kunde_id=None if r["kunde_id"] is None else r["kunde_id"].hex,
         stand=r["stand"],
         zeilen=tuple(zeilen),
         gueltig_tage=r["gueltig_tage"],
@@ -164,11 +166,14 @@ def _angebot(r: Reihe, zeilen: Sequence[Zeile]) -> Angebot:
         zurueckgezogen_am=_utc_oder_nichts(r["zurueckgezogen_am"]),
         rueckzug_grund=r["rueckzug_grund"],
         berichtigung_grund=r["berichtigung_grund"],
+        projekt_ref=r["projekt_ref"],
+        kontakt_ref=r["kontakt_ref"],
     )
 
 
 def _kunde(r: Reihe) -> Kunde:
-    return Kunde(r["id"].hex, r["rechnungsname"], r["anschrift"], r["mail"], r["kontakt_ref"], r["version"])
+    return Kunde(r["id"].hex, r["rechnungsname"], r["anschrift"], r["mail"], r["kontakt_ref"], r["version"],
+                 r["steuernummer"])
 
 
 class PgSpeicher:
@@ -233,13 +238,15 @@ class PgSpeicher:
     def _angebot_lesen(conn: psycopg.Connection, org: str, kennung: uuid.UUID, sperren: bool) -> Angebot | None:
         """Mit `sperren` haelt FOR UPDATE das Angebot bis zum Ende der Transaktion fest."""
         if sperren:
-            r = _eine(conn, "select id, kunde_id, stand, gueltig_tage, angelegt_am, angelegt_von_name, angelegt_von_art,"
+            r = _eine(conn, "select id, kunde_id, projekt_ref, kontakt_ref, stand, gueltig_tage, angelegt_am,"
+                            " angelegt_von_name, angelegt_von_art,"
                             " nummer, gesendet_am, gueltig_bis, empfaenger_name, empfaenger_anschrift, entschieden_am,"
                             " absage_grund, zurueckgezogen_am, rueckzug_grund, berichtigung_grund, version,"
                             " von_mensch_bearbeitet from abrechnung.angebot"
                             " where org = %s and id = %s for update", (org, kennung))
         else:
-            r = _eine(conn, "select id, kunde_id, stand, gueltig_tage, angelegt_am, angelegt_von_name, angelegt_von_art,"
+            r = _eine(conn, "select id, kunde_id, projekt_ref, kontakt_ref, stand, gueltig_tage, angelegt_am,"
+                            " angelegt_von_name, angelegt_von_art,"
                             " nummer, gesendet_am, gueltig_bis, empfaenger_name, empfaenger_anschrift, entschieden_am,"
                             " absage_grund, zurueckgezogen_am, rueckzug_grund, berichtigung_grund, version,"
                             " von_mensch_bearbeitet from abrechnung.angebot"
@@ -255,14 +262,14 @@ class PgSpeicher:
     def _kunde_lesen(conn: psycopg.Connection, org: str, kennung: uuid.UUID,
                      sperre: Literal["", "aendern", "teilen"] = "") -> Kunde | None:
         if sperre == "aendern":
-            r = _eine(conn, "select id, rechnungsname, anschrift, mail, kontakt_ref, version from abrechnung.kunde"
-                            " where org = %s and id = %s for no key update", (org, kennung))
+            r = _eine(conn, "select id, rechnungsname, anschrift, mail, kontakt_ref, version, steuernummer"
+                            " from abrechnung.kunde where org = %s and id = %s for no key update", (org, kennung))
         elif sperre == "teilen":
-            r = _eine(conn, "select id, rechnungsname, anschrift, mail, kontakt_ref, version from abrechnung.kunde"
-                            " where org = %s and id = %s for share", (org, kennung))
+            r = _eine(conn, "select id, rechnungsname, anschrift, mail, kontakt_ref, version, steuernummer"
+                            " from abrechnung.kunde where org = %s and id = %s for share", (org, kennung))
         else:
-            r = _eine(conn, "select id, rechnungsname, anschrift, mail, kontakt_ref, version from abrechnung.kunde"
-                            " where org = %s and id = %s", (org, kennung))
+            r = _eine(conn, "select id, rechnungsname, anschrift, mail, kontakt_ref, version, steuernummer"
+                            " from abrechnung.kunde where org = %s and id = %s", (org, kennung))
         return None if r is None else _kunde(r)
 
     # --- schreiben, innerhalb einer offenen Transaktion -------------------------------------
@@ -309,8 +316,8 @@ class PgSpeicher:
         organisation_pruefen(org)
         with self._verbindung() as conn:
             kunden = [_kunde(r) for r in _alle(
-                conn, "select id, rechnungsname, anschrift, mail, kontakt_ref, version from abrechnung.kunde"
-                      " where org = %s order by folge", (org,))]
+                conn, "select id, rechnungsname, anschrift, mail, kontakt_ref, version, steuernummer"
+                      " from abrechnung.kunde where org = %s order by folge", (org,))]
         return sorted(kunden, key=lambda k: k.rechnungsname.casefold())
 
     def kunde(self, org: str, kunde_id: str) -> Kunde | None:
@@ -333,7 +340,8 @@ class PgSpeicher:
                                  " order by angebot_id, platz", (org,)):
                 zeilen.setdefault(r["angebot_id"], []).append(_zeile(r))
             return [_angebot(r, zeilen.get(r["id"], [])) for r in _alle(
-                conn, "select id, kunde_id, stand, gueltig_tage, angelegt_am, angelegt_von_name, angelegt_von_art,"
+                conn, "select id, kunde_id, projekt_ref, kontakt_ref, stand, gueltig_tage, angelegt_am,"
+                      " angelegt_von_name, angelegt_von_art,"
                       " nummer, gesendet_am, gueltig_bis, empfaenger_name, empfaenger_anschrift, entschieden_am,"
                       " absage_grund, zurueckgezogen_am, rueckzug_grund, berichtigung_grund, version,"
                       " von_mensch_bearbeitet from abrechnung.angebot"
@@ -427,36 +435,37 @@ class PgSpeicher:
             return p
 
     def kunde_anlegen(self, org: str, rechnungsname: str, anschrift: str, mail: str, kontakt_ref: str,
-                      urheber: Urheber, jetzt: datetime) -> Kunde:
+                      urheber: Urheber, jetzt: datetime, steuernummer: str = "") -> Kunde:
         jetzt = aufruf_pruefen(org, urheber, jetzt)
-        k, e = neuer_kunde(rechnungsname, anschrift, mail, kontakt_ref)
+        k, e = neuer_kunde(rechnungsname, anschrift, mail, kontakt_ref, steuernummer)
         with self._verbindung() as conn:
-            conn.execute("insert into abrechnung.kunde (id, org, rechnungsname, anschrift, mail, kontakt_ref, version)"
-                         " values (%s, %s, %s, %s, %s, %s, %s)",
-                         (uuid.UUID(hex=k.id), org, k.rechnungsname, k.anschrift, k.mail, k.kontakt_ref, k.version))
+            conn.execute("insert into abrechnung.kunde (id, org, rechnungsname, anschrift, mail, kontakt_ref, version,"
+                         " steuernummer) values (%s, %s, %s, %s, %s, %s, %s, %s)",
+                         (uuid.UUID(hex=k.id), org, k.rechnungsname, k.anschrift, k.mail, k.kontakt_ref, k.version,
+                          k.steuernummer))
             self._eintragen(conn, org, jetzt, urheber, e)
             return k
 
     def kunde_aendern(self, org: str, kunde_id: str, version: int, rechnungsname: str, anschrift: str, mail: str,
-                      urheber: Urheber, jetzt: datetime) -> Kunde:
+                      urheber: Urheber, jetzt: datetime, steuernummer: str = "") -> Kunde:
         """Aendert den Kunden in der `version`, die der Aufrufer gesehen hat; die Sperre der Zeile haelt
         die Version bis zum Schreiben fest."""
         jetzt = aufruf_pruefen(org, urheber, jetzt)
         kennung = _kennung(kunde_id)
         with self._verbindung() as conn:
             alt = None if kennung is None else self._kunde_lesen(conn, org, kennung, "aendern")
-            k, e = geaenderter_kunde(alt, version, rechnungsname, anschrift, mail)
+            k, e = geaenderter_kunde(alt, version, rechnungsname, anschrift, mail, steuernummer)
             if e is None:
                 return k
-            conn.execute("update abrechnung.kunde set rechnungsname = %s, anschrift = %s, mail = %s, version = %s"
-                         " where org = %s and id = %s",
-                         (k.rechnungsname, k.anschrift, k.mail, k.version, org, kennung))
+            conn.execute("update abrechnung.kunde set rechnungsname = %s, anschrift = %s, mail = %s, steuernummer = %s,"
+                         " version = %s where org = %s and id = %s",
+                         (k.rechnungsname, k.anschrift, k.mail, k.steuernummer, k.version, org, kennung))
             self._eintragen(conn, org, jetzt, urheber, e)
             return k
 
-    def angebot_speichern(self, org: str, angebot_id: str | None, version: int | None, kunde_id: str,
+    def angebot_speichern(self, org: str, angebot_id: str | None, version: int | None, kunde_id: str | None,
                           zeilen: Sequence[ZeilenEingabe], gueltig_tage: int, urheber: Urheber,
-                          jetzt: datetime) -> Angebot:
+                          jetzt: datetime, projekt_ref: str = "", kontakt_ref: str = "") -> Angebot:
         """Legt mit `angebot_id=None` und `version=None` einen Entwurf an; sonst aendert es den
         Entwurf in der `version`, die der Aufrufer gesehen hat."""
         jetzt = aufruf_pruefen(org, urheber, jetzt)
@@ -466,33 +475,36 @@ class PgSpeicher:
             alt = None if kennung is None else self._angebot_lesen(conn, org, kennung, sperren=True)
             bekannt = kunde is not None and self._kunde_lesen(conn, org, kunde) is not None
             a, e = gespeicherter_entwurf(angebot_id, alt, version, bekannt, kunde_id, zeilen, gueltig_tage, urheber,
-                                         jetzt, self._fassungen(conn, org))
+                                         jetzt, self._fassungen(conn, org), projekt_ref, kontakt_ref)
             if e is None:
                 return a
             neu = uuid.UUID(hex=a.id)
             if alt is None:
-                conn.execute("insert into abrechnung.angebot (id, org, kunde_id, stand, gueltig_tage, angelegt_am,"
-                             " angelegt_von_name, angelegt_von_art, version, von_mensch_bearbeitet)"
-                             " values (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
-                             (neu, org, kunde, a.stand, a.gueltig_tage, a.angelegt_am, urheber.name, urheber.art,
-                              a.version, a.von_mensch_bearbeitet))
+                conn.execute("insert into abrechnung.angebot (id, org, kunde_id, projekt_ref, kontakt_ref, stand,"
+                             " gueltig_tage, angelegt_am, angelegt_von_name, angelegt_von_art, version,"
+                             " von_mensch_bearbeitet) values (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+                             (neu, org, kunde, a.projekt_ref, a.kontakt_ref, a.stand, a.gueltig_tage, a.angelegt_am,
+                              urheber.name, urheber.art, a.version, a.von_mensch_bearbeitet))
                 self._zeilen_schreiben(conn, neu, a.zeilen)
             else:
-                conn.execute("update abrechnung.angebot set kunde_id = %s, gueltig_tage = %s, version = %s,"
-                             " von_mensch_bearbeitet = %s where org = %s and id = %s",
-                             (kunde, a.gueltig_tage, a.version, a.von_mensch_bearbeitet, org, neu))
+                conn.execute("update abrechnung.angebot set kunde_id = %s, projekt_ref = %s, kontakt_ref = %s,"
+                             " gueltig_tage = %s, version = %s, von_mensch_bearbeitet = %s where org = %s and id = %s",
+                             (kunde, a.projekt_ref, a.kontakt_ref, a.gueltig_tage, a.version,
+                              a.von_mensch_bearbeitet, org, neu))
                 if a.zeilen != alt.zeilen:
                     conn.execute("delete from abrechnung.angebot_zeile where angebot_id = %s", (neu,))
                     self._zeilen_schreiben(conn, neu, a.zeilen)
             self._eintragen(conn, org, jetzt, urheber, e)
             return a
 
-    def angebot_senden(self, org: str, angebot_id: str, version: int, kunde_version: int, urheber: Urheber,
-                       jetzt: datetime) -> Angebot:
+    def angebot_senden(self, org: str, angebot_id: str, version: int, kunde_version: int | None, urheber: Urheber,
+                       jetzt: datetime, empfaenger_name: str | None = None,
+                       empfaenger_anschrift: str | None = None) -> Angebot:
         """Schreibt den Entwurf in der `version` fest, die der Aufrufer gesehen hat, an den Kunden in
-        der `kunde_version`, die er gesehen hat. Ein schon gesendetes Angebot kommt unveraendert
-        zurueck, gleich welche Versionen. Die Nummer zaehlt `zaehler` in derselben Transaktion; die
-        Zeile des Zaehlers bleibt bis zum Ende gesperrt, darum senden zwei nacheinander."""
+        der `kunde_version`, die er gesehen hat, oder an den genannten Empfaenger eines Projekts. Ein
+        schon gesendetes Angebot kommt unveraendert zurueck, gleich welche Versionen und Angaben. Die
+        Nummer zaehlt `zaehler` in derselben Transaktion; die Zeile des Zaehlers bleibt bis zum Ende
+        gesperrt, darum senden zwei nacheinander."""
         jetzt = aufruf_pruefen(org, urheber, jetzt)
         kennung = _kennung(angebot_id)
         gezaehlt: list[tuple[int, int]] = []
@@ -509,7 +521,8 @@ class PgSpeicher:
                 return int(r["laufend"])
 
             a = None if kennung is None else self._angebot_lesen(conn, org, kennung, sperren=True)
-            g, e = gesendetes_angebot(a, version, kunde_version, kunde_von, self._fassungen(conn, org), zaehlen, jetzt)
+            g, e = gesendetes_angebot(a, version, kunde_version, kunde_von, self._fassungen(conn, org), zaehlen, jetzt,
+                                      empfaenger_name, empfaenger_anschrift)
             if e is None:
                 return g
             [(jahr, laufend)] = gezaehlt

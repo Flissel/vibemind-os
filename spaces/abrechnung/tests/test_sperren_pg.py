@@ -22,10 +22,10 @@ import psycopg
 import pytest
 from psycopg import errors, sql
 
-from spaces.abrechnung.modell import MENGE_MAX, PREIS_MAX_CENT, PaketZeile, Position, Urheber
+from spaces.abrechnung.modell import MENGE_MAX, PREIS_MAX_CENT
 from spaces.abrechnung.pg_speicher import PgSpeicher
 from spaces.abrechnung.regeln import nummer
-from spaces.abrechnung.speicher import GUELTIG_TAGE_MAX, NAME_MAX, ZeilenEingabe
+from spaces.abrechnung.speicher import GUELTIG_TAGE_MAX, NAME_MAX
 from spaces.abrechnung.tests import pg
 from spaces.abrechnung.tests.hilfen import pool_fuer
 from spaces.abrechnung.tests.pg import datenbank, vorlage  # noqa: F401  (Fixtures)
@@ -1039,8 +1039,6 @@ def test_angebot_nur_fuer_einen_kunden_derselben_organisation(s: Sitzung):
 
 # --- Migration 002: Angebot an ein Projekt und Vertrag --------------------------------------
 
-M = Urheber("Fenja", "mensch")
-T = datetime(2026, 12, 5, 9, 0, tzinfo=timezone.utc)
 SCHON_EINGESPIELT = "abrechnung 002: schon eingespielt."
 DOPPELTE_KONTAKTE = "abrechnung 002: doppelte Sales-Kontakte bei Kunden, bitte zuerst bereinigen."
 KUNDE_PASST_NICHT = "abrechnung.vertrag: der Kunde passt nicht zum Angebot."
@@ -1103,37 +1101,60 @@ def einspielen_scheitert(dsn: str, datei: Path, meldung: str) -> None:
     assert gefangen.value.diag.message_primary == meldung
 
 
+# Was 002 an Tabellen aus 001 anfuegt; ohne diese Spalten sieht jede Zeile aus wie vorher.
+NEU_IN_002 = {"kunde": ["steuernummer"], "angebot": ["projekt_ref", "kontakt_ref"]}
+
+
+def daten_bild(c: psycopg.Connection, ohne: dict[str, list[str]] | None = None) -> dict[str, list[Any]]:
+    """Je Tabelle aus 001 alle Zeilen als JSON, sortiert, ohne die Spalten aus `ohne`."""
+    return {name: [z[0] for z in c.execute(
+        sql.SQL("SELECT to_jsonb(t) - %s::text[] FROM abrechnung.{} t ORDER BY 1").format(sql.Identifier(name)),
+        ((ohne or {}).get(name, []),)).fetchall()] for name in TABELLEN if name != "vertrag"}
+
+
 def test_002_auf_datenbank_mit_daten(vorlage: pg.Vorlage):  # noqa: F811
-    """Eine Datenbank, die mit 001 schon gearbeitet hat, nimmt 002 an. Alles bleibt lesbar wie vorher,
-    und die alten Angebote zeigen auf kein Projekt."""
+    """Eine Datenbank, die mit 001 schon gearbeitet hat, nimmt 002 an. Jede Zeile bleibt, wie sie war,
+    die alten Angebote zeigen auf kein Projekt, kein Kunde hat eine Steuernummer, und der Speicher
+    liest alles. Angelegt wird mit SQL so, wie der Speicher vor 002 schrieb; der heutige Speicher
+    kennt schon die Spalten aus 002."""
     with pg.datenbank_mit(vorlage, pg.SCHEMA_SQL) as (verwalter, dienst):
-        with pool_fuer(dienst) as pool:
-            sp = PgSpeicher(pool)
-            sp.fassung_anlegen(ORG, date(2026, 1, 1), [Position("beratung", "Beratung", "stunde", 12000, "")], M, T)
-            sp.paket_anlegen(ORG, "Start", [PaketZeile("beratung", 100)], M, T)
-            k = sp.kunde_anlegen(ORG, "Beispiel GmbH", "<Anschrift>", "info@beispiel.test", "kontakt-1", M, T)
-            sp.kunde_anlegen(ORG, "Zweite GmbH", "", "", "", M, T)
-            sp.kunde_anlegen(ORG, "Dritte GmbH", "", "", "", M, T)                   # leer darf doppelt sein
-            sp.kunde_anlegen(ANDERE_ORG, "Beispiel GmbH", "", "", "kontakt-1", M, T)  # andere Organisation
-            gesendet, angenommen_ = (sp.angebot_speichern(ORG, None, None, k.id, [ZeilenEingabe("beratung", 100)], 30,
-                                                          M, T) for _ in range(2))
-            sp.angebot_senden(ORG, gesendet.id, gesendet.version, k.version, M, T)
-            sp.angebot_senden(ORG, angenommen_.id, angenommen_.version, k.version, M, T)
-            sp.angebot_entscheiden(ORG, angenommen_.id, "angenommen", "", M, T)
-            vorher = (sp.angebote(ORG), sp.kunden(ORG), sp.kunden(ANDERE_ORG), sp.pakete(ORG), sp.fassungen(ORG),
-                      sp.verlauf(ORG, 500))
-        assert sorted(a.stand for a in vorher[0]) == ["angenommen", "gesendet"] and vorher[-1]
+        with pg.verbinden(dienst) as c:
+            fassung(c)
+            with c.transaction():
+                paket = eins(c, "INSERT INTO abrechnung.paket (org, name, angelegt_am) VALUES (%s, 'Start', %s)"
+                                " RETURNING id", (ORG, JETZT))
+                c.execute("INSERT INTO abrechnung.paket_zeile (paket_id, platz, schluessel, menge_hundertstel)"
+                          " VALUES (%s, 1, 'beratung', 100)", (paket,))
+            k = kunde(c, kontakt_ref="kontakt-1")
+            kunde(c, name="Zweite GmbH")
+            kunde(c, name="Dritte GmbH")                       # leer darf doppelt sein
+            kunde(c, ANDERE_ORG, kontakt_ref="kontakt-1")       # andere Organisation
+            gesendet, angenommen_ = entwurf(c, k), entwurf(c, k)
+            senden(c, gesendet, 1)
+            senden(c, angenommen_, 2)
+            entscheiden(c, angenommen_, "angenommen")
+            c.execute("INSERT INTO abrechnung.verlauf (org, zeit, urheber_name, urheber_art, urheber_kennung, art,"
+                      " bezug, alt, neu) VALUES (%s, %s, 'Fenja', 'mensch', '', 'angebot_entschieden', %s,"
+                      " 'gesendet', 'angenommen')", (ORG, JETZT, angenommen_.hex))
+            vorher = daten_bild(c)
+        assert [len(vorher[name]) for name in ("fassung", "paket", "kunde", "angebot", "angebot_zeile", "verlauf")] == [
+            1, 1, 4, 2, 4, 1]
 
         pg.einspielen(verwalter, pg.SCHEMA_002_SQL)
 
-        with pool_fuer(dienst) as pool:
-            sp = PgSpeicher(pool)
-            assert (sp.angebote(ORG), sp.kunden(ORG), sp.kunden(ANDERE_ORG), sp.pakete(ORG), sp.fassungen(ORG),
-                    sp.verlauf(ORG, 500)) == vorher
         with pg.verbinden(verwalter) as c:
+            assert daten_bild(c, NEU_IN_002) == vorher
             assert c.execute("SELECT projekt_ref, kontakt_ref, kunde_id IS NOT NULL FROM abrechnung.angebot"
                              ).fetchall() == [("", "", True)] * 2
             assert c.execute("SELECT DISTINCT steuernummer FROM abrechnung.kunde").fetchall() == [("",)]
+        with pool_fuer(dienst) as pool:
+            sp = PgSpeicher(pool)
+            assert sorted((a.stand, a.kunde_id, a.projekt_ref, a.kontakt_ref, len(a.zeilen)) for a in sp.angebote(ORG)) == [
+                ("angenommen", k.hex, "", "", 2), ("gesendet", k.hex, "", "", 2)]
+            assert [(x.rechnungsname, x.kontakt_ref, x.steuernummer) for x in sp.kunden(ORG)] == [
+                ("Beispiel GmbH", "kontakt-1", ""), ("Dritte GmbH", "", ""), ("Zweite GmbH", "", "")]
+            assert [(x.kontakt_ref, x.steuernummer) for x in sp.kunden(ANDERE_ORG)] == [("kontakt-1", "")]
+            assert [len(sp.fassungen(ORG)), len(sp.pakete(ORG)), len(sp.verlauf(ORG, 500))] == [1, 1, 1]
 
 
 def test_002_zweimal_bricht_ab(datenbank: tuple[pg.Dsn, pg.Dsn]):  # noqa: F811

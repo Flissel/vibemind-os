@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import dataclasses
+from datetime import datetime, timezone
 
 import pytest
 
@@ -48,3 +49,13 @@ def test_menge_gueltig(w, ok):
 def test_kein_feld_ist_eine_kommazahl():
     klassen = (Position, Fassung, PaketZeile, Paket, Kunde, Zeile, Angebot, VerlaufsEintrag)
     assert not [f.name for k in klassen for f in dataclasses.fields(k) if "float" in str(f.type)]
+
+
+def test_angebot_an_projekt_und_steuernummer_am_kunden():
+    """Ein Angebot an ein Projekt hat keinen Kunden; Projekt, Sales-Kontakt und Steuernummer sind
+    sonst leer."""
+    k = Kunde("k1", "Probe GmbH", "Probeweg 1", "", "")
+    assert (k.steuernummer, k.version) == ("", 1)
+    a = Angebot("a1", None, "entwurf", (), 30, datetime(2026, 12, 5, tzinfo=timezone.utc), projekt_ref="probe-projekt")
+    assert (a.kunde_id, a.projekt_ref, a.kontakt_ref) == (None, "probe-projekt", "")
+    assert dataclasses.replace(a, kunde_id="k1", projekt_ref="").kontakt_ref == ""

@@ -25,10 +25,9 @@ SQL_002 = (DIENST / "db" / "002_projekt_und_vertrag.sql").read_text(encoding="ut
 ZURUECK_002 = (DIENST / "db" / "rueckweg" / "002_projekt_und_vertrag_zurueck.sql").read_text(encoding="utf-8")
 OHNE_KOMMENTAR_002 = "\n".join(z for z in SQL_002.splitlines() if not z.lstrip().startswith("--"))
 ZURUECK_002_OHNE_KOMMENTAR = "\n".join(z for z in ZURUECK_002.splitlines() if not z.lstrip().startswith("--"))
-# Das Muster eines Projekt-Verweises (Slug von pm-claw) und die Grenze der Steuernummer. Beide legt
-# Aufgabe 2 im Kern an; bis dahin stehen hier die festen Werte des Plans.
-PROJEKT_MUSTER = "^[a-z0-9][a-z0-9-]{0,79}$"
-STEUERNUMMER_MAX = 50
+# Das Muster eines Projekt-Verweises (Slug von pm-claw) und die Grenze der Steuernummer, wie im Kern.
+PROJEKT_MUSTER = speicher.PROJEKT_MUSTER
+STEUERNUMMER_MAX = speicher.STEUERNUMMER_MAX
 KIND_TABELLEN = {"position", "paket_zeile", "angebot_zeile"}
 _KEIN_SPALTENNAME = {"PRIMARY", "FOREIGN", "UNIQUE", "CHECK", "CONSTRAINT"}
 
@@ -51,8 +50,13 @@ def rumpfe(text: str = OHNE_KOMMENTAR) -> dict[str, list[str]]:
 
 
 def tabellen() -> dict[str, tuple[str, ...]]:
-    return {name: tuple(z.split()[0] for z in zeilen if z.split()[0] not in _KEIN_SPALTENNAME)
-            for name, zeilen in rumpfe().items()}
+    """Je Tabelle aus 001 ihre Spalten, dahinter die, die 002 mit ADD COLUMN anfuegt. Die neue Tabelle
+    `vertrag` aus 002 steht in test_002_vertrag_wie_vereinbart."""
+    spalten = {name: [z.split()[0] for z in zeilen if z.split()[0] not in _KEIN_SPALTENNAME]
+               for name, zeilen in rumpfe().items()}
+    for name, aenderung in re.findall(r"ALTER TABLE abrechnung\.(\w+)\s+(ADD COLUMN [^;]*);", OHNE_KOMMENTAR_002):
+        spalten[name] += re.findall(r"ADD COLUMN (\w+)", aenderung)
+    return {name: tuple(s) for name, s in spalten.items()}
 
 
 def spalte(tabelle: str, name: str) -> str:

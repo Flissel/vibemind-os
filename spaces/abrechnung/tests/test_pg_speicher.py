@@ -270,11 +270,20 @@ def test_daten_ueberleben_einen_neuen_pool(datenbank: tuple[pg.Dsn, pg.Dsn]):  #
         g = senden(s, "o1", entwurf(s, "o1", k))
         s.angebot_entscheiden("o1", g.id, "abgelehnt", "Zu teuer", M, T + timedelta(hours=1))
         s.angebot_speichern("o1", None, None, k, [E("beratung", 100, 9000, "Stammkunde")], 14, AG, T)
+        s.kunde_anlegen("o1", "Probe GmbH", "Probeweg 1", "", "lead-1", M, T, steuernummer="PROBE-STNR-1")
+        p = s.angebot_speichern("o1", None, None, None, [E("beratung", 200)], 30, AG, T, projekt_ref="probe-projekt",
+                                kontakt_ref="lead-1")
+        s.angebot_senden("o1", p.id, p.version, None, M, T, empfaenger_name="Probe GmbH",
+                         empfaenger_anschrift="Probeweg 1")
         vorher = alles(s)
     assert pool.closed
     with pool_fuer(datenbank[1]) as pool:
         assert alles(PgSpeicher(pool)) == vorher
-    assert [len(teil) for teil in vorher] == [1, 1, 1, 2, 7]       # type: ignore[arg-type]
+    assert [len(teil) for teil in vorher] == [1, 1, 2, 3, 10]       # type: ignore[arg-type]
+    kunden, angebote = vorher[2], vorher[3]
+    assert [x.steuernummer for x in kunden] == ["", "PROBE-STNR-1"]  # type: ignore[attr-defined]
+    assert [(x.kunde_id is None, x.projekt_ref, x.kontakt_ref) for x in angebote] == [  # type: ignore[attr-defined]
+        (True, "probe-projekt", "lead-1"), (False, "", ""), (False, "", "")]
 
 
 def test_fehler_laesst_nichts_halb(s: PgSpeicher, datenbank: tuple[pg.Dsn, pg.Dsn],  # noqa: F811
