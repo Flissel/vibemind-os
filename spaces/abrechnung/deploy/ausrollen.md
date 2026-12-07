@@ -360,7 +360,7 @@ entfernt das ganze Schema samt `vertrag`.
   `<psql> < db/rueckweg/002_projekt_und_vertrag_zurueck.sql`. Das entfernt `vertrag`, Projekt und Sales-Kontakt am
   Angebot und die Steuernummer am Kunden; die Daten aus der Zeit von 001 bleiben. Die Datei weigert sich, ehe sie etwas
   ändert, wenn es schon einen Vertrag, ein Angebot an ein Projekt oder einen Kunden mit Steuernummer gibt. Ein Angebot
-  an ein Projekt zählt in jedem Stand, auch ein verworfener Entwurf, und löschen lässt es sich nicht: Das Fenster für
+  an ein Projekt zählt in jedem Stand, auch ein verworfener Entwurf, der sich nicht löschen lässt: Das Fenster für
   diesen Punkt schließt sich mit dem ersten Angebot an ein Projekt. Weigert sie sich, anhalten und klären, ob diese
   Daten anderswo festgehalten sind. Die Sicherung aus Migration 002, Schritt 3 bleibt liegen.
 - **Eigenes Ja des Betreibers:** Abbild des vorigen Stands starten:
