@@ -13,7 +13,9 @@ Vertraulich ist heute nur der Verweis auf den Vertrag (`vertrag_verweis`); ihn l
 Projektsicht. Jede Antwort, die ihn mit Wert ausliefert, haelt je Projekt einen Zugriff im Protokoll
 fest, mit dem Weg der Anfrage (`zugriffe_festhalten`); das Protokoll liest nur die Geschaeftsfuehrung
 (`GET /v1/zugriffe`). Den Vertrag setzt die Projektleitung (`POST /v1/projekte/{id}/vertrag`); einen
-Vertrag hat nur ein externes Projekt (Entwurf 8.2).
+Vertrag hat nur ein externes Projekt (Entwurf 8.2). Nach der Annahme pflegt die Projektleitung Name, Termin
+und Auftraggeber (`POST /v1/projekte/{id}/angaben`), die Geschaeftsfuehrung benennt mit Begruendung eine neue
+Projektleitung (`POST /v1/projekte/{id}/projektleitung`); beide antworten mit der Projektsicht wie GET.
 
 Fortschritt wird nur gerechnet (fortschritt.py): kein Weg und kein Feld nimmt eine Prozentzahl
 an. Kein Weg legt ein Projekt oder ein Portfolio an, keiner loescht etwas. Fehler antworten
@@ -32,15 +34,16 @@ web/gemeinsam.js. Dazu kommt `/web/vm-chat.js`, das gemeinsame Chatfenster aus s
 from __future__ import annotations
 
 import logging
+import re
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from pathlib import Path
-from typing import Callable
+from typing import Callable, Literal
 
 from fastapi import Depends, FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, field_validator
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from spaces.portfolio import felder, rechte
@@ -68,6 +71,7 @@ from spaces.portfolio.speicher import (
     Ungueltig,
     Unvollstaendig,
     Veraltet,
+    pflegbar,
     vertrag_setzbar,
     von_hand_beteiligen,
 )
@@ -85,6 +89,9 @@ UNERWARTET = "Da ist etwas schiefgegangen. Bitte später erneut versuchen."
 VERALTET = "Die Angaben haben sich inzwischen geändert. Bitte neu laden."
 VERTRAG_ERST_AB_ANGENOMMEN = "Einen Vertrag gibt es erst für ein angenommenes Projekt."
 INTERN_OHNE_VERTRAG = "Ein internes Projekt hat keinen Vertrag."
+PFLEGE_ERST_AB_ANGENOMMEN = ("Name, Termin und Auftraggeber pflegt die Projektleitung erst nach der Annahme. "
+                             "Vorher ändert sie, wer eingereicht hat.")
+LEITUNG_ERST_AB_ANGENOMMEN = "Eine neue Projektleitung gibt es erst für ein angenommenes Projekt."
 PRUEFUNG = "Prüfung"  # Urheber im Verlauf, wenn kein Mitglied die Bewertung verlangt hat
 AGENT = "Agent"  # Urheber im Verlauf, wenn der Agent einen Plan vorgeschlagen hat oder daran gescheitert ist
 _VOM_AGENTEN = ("plan_vorgeschlagen", "plan_gescheitert")
@@ -192,6 +199,37 @@ class AufwandNeu(_Rumpf):
 class VertragNeu(_Rumpf):
     stand: Vertragsstand
     verweis: str
+
+
+_TAG = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$")  # nur JJJJ-MM-TT, keine Kurzform wie 20270630
+
+
+def tag_lesen(wert: object) -> date:
+    """Ein Tag aus einem Rumpf: genau `JJJJ-MM-TT`, sonst ValueError (pydantic macht daraus 422).
+
+    Der strenge Rumpf nimmt sonst gar keinen Text als Tag an. Auch fuer den Wunschtermin (dienst_eingang.py).
+    """
+    if not isinstance(wert, str) or _TAG.fullmatch(wert) is None:
+        raise ValueError("Ein Tag muss JJJJ-MM-TT sein")
+    return date.fromisoformat(wert)  # ValueError fuer einen Tag, den es nicht gibt
+
+
+class AngabenPflege(_Rumpf):
+    """Was nach der Annahme geaendert wird; ein fehlendes Feld oder null bleibt. `termin: "leer"` nimmt ihn weg."""
+
+    name: str | None = None
+    termin: date | Literal["leer"] | None = None
+    auftraggeber: str | None = None
+
+    @field_validator("termin", mode="before")
+    @classmethod
+    def _tag(cls, wert: object) -> object:
+        return wert if wert is None or wert == "leer" else tag_lesen(wert)
+
+
+class ProjektleitungNeu(_Rumpf):
+    mitglied_id: str
+    begruendung: str
 
 
 # --- Antworten bauen --------------------------------------------------------------------------
@@ -344,6 +382,9 @@ def _projekt(speicher: Speicher, ich: Angemeldet, projekt: Projekt, abteilungen:
         "darf_beteiligen": rechte.darf_fuehren(ich.mitglied, projekt) and von_hand_beteiligen(projekt.stand),
         # Das Formular "Vertrag": nur die Projektleitung, nur extern und erst ab `angenommen`.
         "darf_vertrag": rechte.darf_vertrag_setzen(ich.mitglied, projekt) and vertrag_setzbar(projekt),
+        # Die Formulare "Angaben" (Projektleitung) und "Projektleitung" (Geschaeftsfuehrung): erst ab `angenommen`.
+        "darf_pflegen": rechte.darf_angaben_pflegen(ich.mitglied, projekt) and pflegbar(projekt),
+        "darf_projektleitung": rechte.darf_projektleitung_benennen(ich.mitglied) and pflegbar(projekt),
         "verlauf": verlauf_von(speicher, ich, projekt.id, namen, klassen),
     })
     return felder.zeigen_gemeldet("projekt", antwort, klassen)
@@ -534,6 +575,35 @@ def app_bauen(speicher: Speicher, wer: Callable[[Request], Angemeldet],
                 raise
             raise _Fehler(409, satz[f.grund]) from None
         return projekt_ansicht(ich, neu, f"/v1/projekte/{neu.id}/vertrag")
+
+    def erst_nach_der_annahme(schreiben: Callable[[], Projekt], satz: str) -> Projekt:
+        """`schreiben` am Speicher; ist das Projekt noch ein Vorhaben, 409 mit `satz` statt des Plan-Satzes."""
+        try:
+            return schreiben()
+        except Gesperrt as f:
+            if f.grund != "nicht_angenommen":
+                raise
+            raise _Fehler(409, satz) from None
+
+    @app.post("/v1/projekte/{projekt_id}/angaben")
+    def angaben_pflegen(projekt_id: str, rumpf: AngabenPflege, ich: Angemeldet = Depends(angemeldet)):
+        projekt = sichtbares_projekt(speicher, ich, projekt_id)
+        erlaubt(rechte.darf_angaben_pflegen(ich.mitglied, projekt))
+        neu = erst_nach_der_annahme(
+            lambda: speicher.angaben_pflegen(ich.org, projekt.id, rumpf.name, rumpf.termin, rumpf.auftraggeber,
+                                             ich.mitglied.id, uhr()),
+            PFLEGE_ERST_AB_ANGENOMMEN)
+        return projekt_ansicht(ich, neu, f"/v1/projekte/{neu.id}/angaben")
+
+    @app.post("/v1/projekte/{projekt_id}/projektleitung")
+    def projektleitung_benennen(projekt_id: str, rumpf: ProjektleitungNeu, ich: Angemeldet = Depends(angemeldet)):
+        projekt = sichtbares_projekt(speicher, ich, projekt_id)
+        erlaubt(rechte.darf_projektleitung_benennen(ich.mitglied))
+        neu = erst_nach_der_annahme(
+            lambda: speicher.projektleitung_benennen(ich.org, projekt.id, rumpf.mitglied_id, rumpf.begruendung,
+                                                     ich.mitglied.id, uhr()),
+            LEITUNG_ERST_AB_ANGENOMMEN)
+        return projekt_ansicht(ich, neu, f"/v1/projekte/{neu.id}/projektleitung")
 
     def paket_antwort(ich: Angemeldet, paket: Arbeitspaket, anteil: Anteil) -> dict:
         """Ein Paket, wie das Projekt seines Anteils es `ich` zeigt."""

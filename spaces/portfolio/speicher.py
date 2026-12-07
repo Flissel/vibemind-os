@@ -27,6 +27,10 @@ Verlaufseintrag nennt nur die Staende und bei einem neuen Verweis "Verweis geän
 Einen Vertrag hat nur ein externes Projekt, und es kommt nur mit unterschriebenem Vertrag auf `laeuft`.
 Das Protokoll der Zugriffe auf vertrauliche Felder (`zugriff_festhalten`) wird wie der Verlauf nur angehaengt.
 
+Nach der Annahme haengt `angaben_pflegen` je geaendertem Feld (Name, Termin, Auftraggeber) einen Eintrag an,
+`projektleitung_benennen` einen mit Begruendung und dazu je offenem Plan, dessen Ganzes die alte
+Projektleitung schon bestaetigt hatte, einen `plan_ganz_aufgehoben`: Das Ganze bestaetigt dann die neue.
+
 Die Regeln, die auch bei gleichzeitigen Aufrufen halten muessen (ein Pruefauftrag zur Zeit,
 eine Entscheidung je Vorhaben, fortlaufende Kurzzeichen, die Tagesgrenze je Lauf, ein Gespraech
 wird nur einmal und nur ganz uebernommen, ein Plan wirkt nur einmal und nur ganz), stehen hier unter
@@ -39,7 +43,7 @@ import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta
-from typing import Protocol, get_args
+from typing import Literal, Protocol, get_args
 
 from spaces.portfolio.bewertung import (
     SCHWELLE_VORGABE,
@@ -109,6 +113,9 @@ PLAN_GRUENDE = ("nicht_angenommen", "plan_offen", "entsteht", "verworfen", "gilt
 # Gruende fuer `Gesperrt` beim Vertrag: das Projekt ist noch ein Vorhaben, oder es ist intern (Entwurf 8.2:
 # ein internes Projekt hat einen Auftraggeber im Haus und keinen Vertragsstand).
 VERTRAG_GRUENDE = ("nicht_angenommen", "intern_ohne_vertrag")
+# Gruende fuer `Gesperrt` beim Pflegen der Angaben und beim Benennen einer neuen Projektleitung: das Projekt
+# ist noch ein Vorhaben (dessen Angaben aendert, wer eingereicht hat, im Eingang).
+PFLEGE_GRUENDE = ("nicht_angenommen",)
 PRUEF_FRIST = timedelta(minutes=30)
 PLAN_FRIST = timedelta(minutes=30)  # so lange sperrt ein Vorschlag, der noch entsteht, einen neuen
 ANTWORT_FRIST = timedelta(minutes=5)  # so lange sperrt ein wartendes Gespraech die naechste Nachricht
@@ -139,6 +146,33 @@ def vertrag_setzbar(projekt: Projekt) -> bool:
     return projekt.art == "extern" and projekt.stand not in _VOR_DER_ANNAHME
 
 
+def pflegbar(projekt: Projekt) -> bool:
+    """Ob an diesem Projekt Angaben gepflegt und die Projektleitung neu benannt werden kann: ab `angenommen`."""
+    return projekt.stand not in _VOR_DER_ANNAHME
+
+
+def _tag_text(tag: date | None) -> str:
+    return tag.isoformat() if tag is not None else ""
+
+
+def _pflege_fehler(art: Art, name: object, termin: object, auftraggeber: object) -> str | None:
+    """Die Grenzen wie beim Einreichen (`eingang.angaben_pruefen`), nur fuer die Felder, die nicht None sind.
+
+    Texte kommen schon ohne Rand. Anders als im Entwurf darf der Auftraggeber nicht leer werden: ohne ihn
+    waere ein Vorhaben nie zur Bewertung gekommen. `termin` ist ein Tag oder "leer" (dann ohne Termin).
+    """
+    # Die Probe traegt nur, was geprueft werden soll; "-" steht fuer einen Namen, der bleibt, wie er ist.
+    probe = Angaben(name="-" if name is None else name, art=art,
+                    auftraggeber="" if auftraggeber is None else auftraggeber,
+                    ziel="", nutzen="", profiteure="", abbruchkriterien="",
+                    wunschtermin=None if termin is None or termin == "leer" else termin,
+                    aufwaende=())
+    grund = angaben_pruefen(probe)
+    if grund is None and auftraggeber == "":
+        grund = "Auftraggeber darf nicht leer sein"
+    return grund
+
+
 class NichtGefunden(LookupError):
     """Eine Kennung ist in dieser Organisation unbekannt."""
 
@@ -152,8 +186,8 @@ class Ungueltig(ValueError):
 
 
 class Gesperrt(Exception):
-    """Der Aufruf ist im jetzigen Stand nicht erlaubt. `grund` aus `GRUENDE`, `GESPRAECH_GRUENDE`, `PLAN_GRUENDE`
-    oder `VERTRAG_GRUENDE`."""
+    """Der Aufruf ist im jetzigen Stand nicht erlaubt. `grund` aus `GRUENDE`, `GESPRAECH_GRUENDE`, `PLAN_GRUENDE`,
+    `VERTRAG_GRUENDE` oder `PFLEGE_GRUENDE`."""
 
     def __init__(self, grund: str) -> None:
         super().__init__(grund)
@@ -252,6 +286,10 @@ class Speicher(Protocol):
     def zugriff_festhalten(self, org: str, mitglied_id: str, projekt_id: str, feld: str, weg: str,
                            jetzt: datetime) -> None: ...
     def zugriffe(self, org: str, hoechstens: int = _ZUGRIFFE_MAX) -> list[Zugriff]: ...
+    def angaben_pflegen(self, org: str, projekt_id: str, name: str | None, termin: date | None | Literal["leer"],
+                        auftraggeber: str | None, urheber_id: str, jetzt: datetime) -> Projekt: ...
+    def projektleitung_benennen(self, org: str, projekt_id: str, mitglied_id: str, begruendung: str,
+                                urheber_id: str, jetzt: datetime) -> Projekt: ...
 
 
 @dataclass
@@ -1236,6 +1274,79 @@ class SpeicherImGedaechtnis:
             raise Ungueltig("Höchstens muss eine ganze Zahl ab 1 sein")
         with self._schloss:
             return list(reversed(self._bestand(org).zugriffe))[:hoechstens]
+
+    # --- Nach der Annahme: Angaben pflegen, Projektleitung neu benennen ----------------------
+    def angaben_pflegen(self, org: str, projekt_id: str, name: str | None, termin: date | None | Literal["leer"],
+                        auftraggeber: str | None, urheber_id: str, jetzt: datetime) -> Projekt:
+        """Name, Termin und Auftraggeber eines angenommenen Projekts. Rechte prueft der Dienst.
+
+        None laesst ein Feld, wie es ist; `termin="leer"` nimmt den Termin weg. Vor `angenommen`:
+        `Gesperrt("nicht_angenommen")`. Die Grenzen sind die beim Einreichen (`_pflege_fehler`), Texte
+        werden ohne Rand gespeichert. Aendert sich dabei nichts: `Ungueltig`. Je geaendertem Feld ein
+        Eintrag (`name`, `termin`, `auftraggeber`) mit altem und neuem Wert. Die Einreichung bleibt, wie
+        sie war: Sie ist, was bewertet wurde.
+        """
+        with self._schloss:
+            b = self._bestand(org)
+            alt = _gefunden(b.projekte, projekt_id)
+            _gefunden(b.mitglieder, urheber_id)
+            if not pflegbar(alt):
+                raise Gesperrt("nicht_angenommen")
+            name = name.strip() if isinstance(name, str) else name
+            auftraggeber = auftraggeber.strip() if isinstance(auftraggeber, str) else auftraggeber
+            fehler = _pflege_fehler(alt.art, name, termin, auftraggeber)
+            if fehler is not None:
+                raise Ungueltig(fehler)
+            neu = replace(alt, name=alt.name if name is None else name,
+                          termin=alt.termin if termin is None else (None if termin == "leer" else termin),
+                          auftraggeber=alt.auftraggeber if auftraggeber is None else auftraggeber)
+            if neu == alt:
+                raise Ungueltig("An den Angaben ändert sich nichts")
+            b.projekte[projekt_id] = neu
+            if neu.name != alt.name:
+                self._anhaengen(b, projekt_id, urheber_id, jetzt, "name", alt.name, neu.name)
+            if neu.termin != alt.termin:
+                self._anhaengen(b, projekt_id, urheber_id, jetzt, "termin", _tag_text(alt.termin),
+                                _tag_text(neu.termin))
+            if neu.auftraggeber != alt.auftraggeber:
+                self._anhaengen(b, projekt_id, urheber_id, jetzt, "auftraggeber", alt.auftraggeber,
+                                neu.auftraggeber)
+            return neu
+
+    def projektleitung_benennen(self, org: str, projekt_id: str, mitglied_id: str, begruendung: str,
+                                urheber_id: str, jetzt: datetime) -> Projekt:
+        """Eine neue Projektleitung, mit Begruendung. Rechte prueft der Dienst.
+
+        Unbekanntes oder fremdes Mitglied: `NichtGefunden`. Vor `angenommen`: `Gesperrt("nicht_angenommen")`.
+        Begruendung 1 bis 1000 Zeichen, dieselbe Person noch einmal: `Ungueltig`. Ein Eintrag
+        `projektleitung` mit dem alten Namen und "<neuer Name>: <Begruendung>". Ein offener Plan-Vorschlag
+        wartet danach auf die Bestaetigung der neuen Projektleitung: Hatte die alte das Ganze schon
+        bestaetigt, faellt das weg, mit einem Eintrag `plan_ganz_aufgehoben` (neu: wer bestaetigt hatte).
+        """
+        with self._schloss:
+            b = self._bestand(org)
+            alt = _gefunden(b.projekte, projekt_id)
+            neue_leitung = _gefunden(b.mitglieder, mitglied_id)
+            _gefunden(b.mitglieder, urheber_id)
+            if not pflegbar(alt):
+                raise Gesperrt("nicht_angenommen")
+            text = _text(begruendung)
+            if text is None:
+                raise Ungueltig(f"Begründung muss 1 bis {_TEXT_MAX} Zeichen haben")
+            if neue_leitung.id == alt.projektleitung_id:
+                raise Ungueltig("Diese Person ist schon die Projektleitung")
+            neu = replace(alt, projektleitung_id=neue_leitung.id)
+            b.projekte[projekt_id] = neu
+            bisher = b.mitglieder.get(alt.projektleitung_id) if alt.projektleitung_id is not None else None
+            self._anhaengen(b, projekt_id, urheber_id, jetzt, "projektleitung", bisher.name if bisher else "",
+                            f"{neue_leitung.name}: {text}")
+            for plan in list(b.plaene.values()):
+                if plan.projekt_id == projekt_id and plan.stand == "offen" and plan.ganz_bestaetigt_von_id:
+                    bestaetigt = b.mitglieder.get(plan.ganz_bestaetigt_von_id)
+                    b.plaene[plan.id] = replace(plan, ganz_bestaetigt_von_id=None, ganz_bestaetigt_am=None)
+                    self._anhaengen(b, projekt_id, urheber_id, jetzt, "plan_ganz_aufgehoben", "",
+                                    bestaetigt.name if bestaetigt else "")
+            return neu
 
     # --- Nur zum Befuellen, ohne Verlauf --------------------------------------------------
     def abteilung_anlegen(self, org: str, name: str) -> Abteilung:

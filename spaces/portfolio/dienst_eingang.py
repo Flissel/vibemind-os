@@ -16,7 +16,6 @@ Plan-Vorschlag an (dienst_plan.py); scheitert das, gilt die Annahme trotzdem.
 from __future__ import annotations
 
 import logging
-import re
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import date, datetime
@@ -39,6 +38,7 @@ from spaces.portfolio.dienst import (
     klassen_fuer,
     mitglieder_von,
     sichtbares_projekt,
+    tag_lesen,
     verlauf_von,
 )
 from spaces.portfolio.eingang import (
@@ -71,7 +71,6 @@ log = logging.getLogger("portfolio")
 KEIN_PRUEFER = "Hier ist kein Prüfer angeschlossen."
 ABGELAUFEN = "abgelaufen"
 
-_TAG = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$")  # nur JJJJ-MM-TT, keine Kurzform wie 20270630
 _EINGANG_REIHENFOLGE = {"in_pruefung": 0, "vorhaben": 1, "zurueckgestellt": 2, "abgelehnt": 3}
 _AENDERBAR = ("vorhaben", "in_pruefung", "zurueckgestellt")
 _ENTSCHEIDBAR = ("in_pruefung", "zurueckgestellt")
@@ -107,11 +106,7 @@ class AngabenRumpf(_Rumpf):
     @classmethod
     def _tag(cls, wert: object) -> object:
         # Der strenge Rumpf nimmt sonst gar keinen Text als Tag an. Hier genau `JJJJ-MM-TT` oder null.
-        if wert is None:
-            return None
-        if not isinstance(wert, str) or _TAG.fullmatch(wert) is None:
-            raise ValueError("Wunschtermin muss JJJJ-MM-TT sein")
-        return date.fromisoformat(wert)  # ValueError fuer einen Tag, den es nicht gibt
+        return None if wert is None else tag_lesen(wert)
 
     def angaben(self) -> Angaben:
         return Angaben(

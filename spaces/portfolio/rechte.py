@@ -11,7 +11,8 @@ Geschaeftsfuehrung, ueberstimmen nur die Geschaeftsfuehrung, beides nie ueber ei
 eingereichtes Vorhaben. Kapazitaet pflegt die Leitung der jeweiligen Abteilung.
 
 Den Vertrag (Stand und Verweis) setzt die Projektleitung; das Protokoll der Zugriffe auf
-vertrauliche Felder sieht nur die Geschaeftsfuehrung.
+vertrauliche Felder sieht nur die Geschaeftsfuehrung. Nach der Annahme pflegt die Projektleitung
+Name, Termin und Auftraggeber; eine neue Projektleitung benennt die Geschaeftsfuehrung.
 
 Beim Plan-Vorschlag des Agenten: das Ganze bestaetigt und einen neuen verlangt die Projektleitung,
 den Anteil einer Abteilung bestaetigt ihre Leitung (ohne Leitung die Geschaeftsfuehrung), verwerfen
@@ -95,6 +96,16 @@ def darf_vertrag_setzen(wer: Mitglied, projekt: Projekt) -> bool:
 
 def darf_zugriffe_sehen(wer: Mitglied) -> bool:
     """Das Protokoll der Zugriffe auf vertrauliche Felder sieht nur die Geschaeftsfuehrung."""
+    return wer.stufe == "geschaeftsfuehrung"
+
+
+def darf_angaben_pflegen(wer: Mitglied, projekt: Projekt) -> bool:
+    """Name, Termin und Auftraggeber nach der Annahme pflegt nur die Projektleitung. Ohne Projektleitung niemand."""
+    return darf_fuehren(wer, projekt)
+
+
+def darf_projektleitung_benennen(wer: Mitglied) -> bool:
+    """Eine neue Projektleitung benennt nur die Geschaeftsfuehrung."""
     return wer.stufe == "geschaeftsfuehrung"
 
 

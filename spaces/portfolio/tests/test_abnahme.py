@@ -310,6 +310,18 @@ def _vertrag_setzen(v: TestClient) -> tuple[str, dict]:
             {"stand": "unterschrieben", "verweis": "Abrechnung, Vertrag Nr. 2026-0042"})
 
 
+def _angaben_pflegen(v: TestClient) -> tuple[str, dict]:
+    sicht_als(v, "Kira")  # Projektleitung des Handbuchs
+    return f"/v1/projekte/{projekt_id(v, HANDBUCH)}/angaben", {"termin": "2027-09-30"}
+
+
+def _projektleitung_benennen(v: TestClient) -> tuple[str, dict]:
+    sicht_als(v, "Gesa")  # Geschaeftsfuehrung
+    ida = next(p["id"] for p in v.get("/vorschau/personen").json() if p["name"] == "Ida")
+    return (f"/v1/projekte/{projekt_id(v, HANDBUCH)}/projektleitung",
+            {"mitglied_id": ida, "begruendung": "Kira übernimmt das Kundenportal."})
+
+
 # Antworten fuer den Beispiel-Fuehrer der Vorschau, in der Reihenfolge seiner Fragen.
 _GESPRAECH = ("Ich möchte ein Vorhaben einreichen.", "Kunden melden Rücksendungen selbst an.", "Kundenservice",
               "Weniger Anrufe.", "Anrufstatistik 2026 | Ablage Kundenservice", "Marketing, 20, 2027-01, 2027-03",
@@ -405,6 +417,8 @@ GUELTIG: dict[tuple[str, str], Callable[[TestClient], tuple[str, dict]]] = {
     ("POST", "/v1/plaene/{plan_id}/ganz"): _plan_ganz,
     ("POST", "/v1/plaene/{plan_id}/verwerfen"): _plan_verwerfen,
     ("POST", "/v1/projekte/{projekt_id}/vertrag"): _vertrag_setzen,
+    ("POST", "/v1/projekte/{projekt_id}/angaben"): _angaben_pflegen,
+    ("POST", "/v1/projekte/{projekt_id}/projektleitung"): _projektleitung_benennen,
 }
 
 # Die Gegenprobe dieses Wegs haengt vom Stand ab, nicht vom Rumpf: Der Rumpf kommt durch, die

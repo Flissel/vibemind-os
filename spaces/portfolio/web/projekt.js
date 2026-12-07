@@ -18,7 +18,9 @@
     vorziehen_entfernt: "Marke „vorgezogen“ entfernt", aus_gespraech: "Aus dem Gespräch übernommen",
     plan_vorgeschlagen: "Plan vorgeschlagen", plan_gescheitert: "Plan-Vorschlag gescheitert",
     plan_anteil_bestaetigt: "Anteil am Plan bestätigt", plan_bestaetigt: "Plan bestätigt (Projektleitung)",
-    plan_verworfen: "Plan verworfen", plan_gilt: "Plan gilt", vertrag: "Vertrag geändert" };
+    plan_verworfen: "Plan verworfen", plan_gilt: "Plan gilt", vertrag: "Vertrag geändert", name: "Name geändert",
+    termin: "Termin geändert", auftraggeber: "Auftraggeber geändert", projektleitung: "Neue Projektleitung",
+    plan_ganz_aufgehoben: "Bestätigung des Plans aufgehoben, die neue Projektleitung bestätigt" };
   const MIT_STAND = new Set(["angaben_geaendert", "einreichung_bestaetigt", "entscheidung", "plan_gilt"]);
   // Nur das Wort: der Wert ist leer, wiederholt das Wort oder ist ein Grundwort des Dienstes.
   const NUR_WORT = new Set(["aus_gespraech", "plan_gescheitert", "plan_bestaetigt"]);

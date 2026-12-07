@@ -48,6 +48,7 @@ FELDKLASSE: dict[str, dict[str, Klasse]] = {
         "fortschritt": _O, "fortschritt.prozent": _O, "fortschritt.ungeplant": _O,
         "fortschritt.erledigt_pt": _I, "fortschritt.gesamt_pt": _I,
         "anteile": _O, "projektleitung": _O, "darf_fuehren": _O, "darf_beteiligen": _O, "darf_vertrag": _O,
+        "darf_pflegen": _O, "darf_projektleitung": _O,
         "auftraggeber": _I, "vertragsstand": _I, "verlauf": _I,
         "vertrag_verweis": _V,
     },
