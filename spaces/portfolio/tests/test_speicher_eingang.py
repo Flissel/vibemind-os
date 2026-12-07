@@ -82,7 +82,7 @@ def test_vorhaben_mit_unbekanntem_ziel_oder_abteilung(s):
     with pytest.raises(Ungueltig):
         s.vorhaben_anlegen(ORG, replace(angaben, name=" "), k(s, "Milo"), T)
     assert s.projekte(ORG) == []
-    ziel = s.ziel_anlegen(ORG, "Weniger Anrufe")
+    ziel = s.ziel_einspielen(ORG, "Weniger Anrufe")
     p = s.vorhaben_anlegen(ORG, replace(angaben, ziel_id=ziel.id), k(s, "Milo"), T)
     assert s.ziele(ORG) == [ziel] and arten(s, p.id) == ["vorhaben_angelegt"]
 
@@ -552,7 +552,7 @@ def test_beleg_einspielen_nur_mit_einreichung_und_mitglied(s):
     p = _laufendes_mit_einreichung(s)
     ohne = s.projekt_anlegen(ORG, "Ohne Einreichung", "intern", "IT", k(s, "Ida"), k(s, "Ida"), T)
     gesa = k(s, "Gesa")
-    fremde_person = s.mitglied_anlegen(FREMD, "Vera", s.abteilung_anlegen(FREMD, "Vertrieb").id, "leitung").id
+    fremde_person = s.mitglied_anlegen(FREMD, "Vera", s.abteilung_einspielen(FREMD, "Vertrieb").id, "leitung").id
     for org, pid, seher in ((FREMD, p.id, gesa), ("unbekannt", p.id, gesa), (ORG, "gibtsnicht", gesa),
                             (ORG, ohne.id, gesa), (ORG, p.id, "niemand"), (ORG, p.id, fremde_person)):
         with pytest.raises(NichtGefunden):
@@ -608,7 +608,7 @@ def lage(v):
     _, vorne = vorhaben(s)
     angenommen(s, vorne)
     s.vorziehen_setzen(ORG, vorne, "Messe", k(s, "Gesa"), T)
-    fremde_abteilung = s.abteilung_anlegen(FREMD, "Vertrieb")
+    fremde_abteilung = s.abteilung_einspielen(FREMD, "Vertrieb")
     fremde_person = s.mitglied_anlegen(FREMD, "Vera", fremde_abteilung.id, "leitung")
     s.kapazitaet_setzen(ORG, k(s, "IT"), "2027-01", 40, k(s, "Ida"), T)
     return SimpleNamespace(s=s, pid=pid, beleg_id=s.belege(ORG, pid)[0].id, auftrag_id=auftrag.id, frei=frei,

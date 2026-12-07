@@ -392,6 +392,27 @@ def _plan_verwerfen(v: TestClient) -> tuple[str, dict]:
     return f"/v1/plaene/{plan_id}/verwerfen", {"grund": "Zu grob."}
 
 
+def _abteilung_anlegen(v: TestClient) -> tuple[str, dict]:
+    sicht_als(v, "Gesa")  # die Organisation pflegt die Geschaeftsfuehrung
+    return "/v1/abteilungen", {"name": "Einkauf"}
+
+
+def _abteilung_umbenennen(v: TestClient) -> tuple[str, dict]:
+    sicht_als(v, "Gesa")
+    return f"/v1/abteilungen/{abteilungen(v)['Marketing']}/name", {"name": "Marketing und Vertrieb"}
+
+
+def _ziel_anlegen(v: TestClient) -> tuple[str, dict]:
+    sicht_als(v, "Gesa")
+    return "/v1/ziele", {"text": "Jede Lieferung kommt pünktlich an."}
+
+
+def _ziel_beenden(v: TestClient) -> tuple[str, dict]:
+    sicht_als(v, "Gesa")
+    kennung = v.get("/v1/ziele").json()[0]["id"]
+    return f"/v1/ziele/{kennung}/beenden", {"grund": "Das Ziel ist erreicht."}
+
+
 GUELTIG: dict[tuple[str, str], Callable[[TestClient], tuple[str, dict]]] = {
     ("POST", "/v1/projekte/{projekt_id}/anteile"): _anteil_anlegen,
     ("POST", "/v1/anteile/{anteil_id}/arbeitspakete"): _paket_anlegen,
@@ -419,6 +440,10 @@ GUELTIG: dict[tuple[str, str], Callable[[TestClient], tuple[str, dict]]] = {
     ("POST", "/v1/projekte/{projekt_id}/vertrag"): _vertrag_setzen,
     ("POST", "/v1/projekte/{projekt_id}/angaben"): _angaben_pflegen,
     ("POST", "/v1/projekte/{projekt_id}/projektleitung"): _projektleitung_benennen,
+    ("POST", "/v1/abteilungen"): _abteilung_anlegen,
+    ("POST", "/v1/abteilungen/{abteilung_id}/name"): _abteilung_umbenennen,
+    ("POST", "/v1/ziele"): _ziel_anlegen,
+    ("POST", "/v1/ziele/{ziel_id}/beenden"): _ziel_beenden,
 }
 
 # Die Gegenprobe dieses Wegs haengt vom Stand ab, nicht vom Rumpf: Der Rumpf kommt durch, die

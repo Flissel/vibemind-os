@@ -118,8 +118,8 @@ def test_unterlage_nennt_weder_kennungen_noch_die_einreichende_person(v):
 
 def test_unterlage_ist_eine_abschrift_der_angaben_und_gueltigen_belege():
     s = firma()
-    ziel = s.ziel_anlegen(ORG, "Weniger Anrufe")
-    s.ziel_anlegen(ORG, "Mehr Umsatz")
+    ziel = s.ziel_einspielen(ORG, "Weniger Anrufe")
+    s.ziel_einspielen(ORG, "Mehr Umsatz")
     s, pid = vorhaben_mit(s, replace(milos_angaben(s), ziel_id=ziel.id, risiken="Portal fällt aus."))
     milo, mara = kennung(s, "Milo"), kennung(s, "Mara")
     b2 = s.beleg_anlegen(ORG, pid, "dringlichkeit", "Frist der Behörde", "Schreiben vom Amt", milo, T)
@@ -270,7 +270,7 @@ def test_gesperrter_auftrag_fragt_den_pruefer_nicht(v):
 # --- Gerechnete Kriterien ----------------------------------------------------------------
 def test_gerechnete_kriterien():
     s = firma()
-    ziel = s.ziel_anlegen(ORG, "Weniger Anrufe")
+    ziel = s.ziel_einspielen(ORG, "Weniger Anrufe")
     s, pid = vorhaben_mit(s, replace(milos_angaben(s), ziel_id=ziel.id))
     b = bewerten(s, BeispielPruefer(), ORG, pid, "eingang", None, JETZT)
     assert kriterium(b.sichten, "ziel_genannt").punkte == 5  # ziel_id gesetzt

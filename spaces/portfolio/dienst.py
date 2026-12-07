@@ -12,7 +12,7 @@ laden (404), dann das Recht (403), dann der Aufruf am Speicher.
 Vertraulich ist heute nur der Verweis auf den Vertrag (`vertrag_verweis`); ihn liefern Portfolio und
 Projektsicht. Jede Antwort, die ihn mit Wert ausliefert, haelt je Projekt einen Zugriff im Protokoll
 fest, mit dem Weg der Anfrage (`zugriffe_festhalten`); das Protokoll liest nur die Geschaeftsfuehrung
-(`GET /v1/zugriffe`). Den Vertrag setzt die Projektleitung (`POST /v1/projekte/{id}/vertrag`); einen
+(`GET /v1/zugriffe`, in dienst_verwaltung.py). Den Vertrag setzt die Projektleitung (`POST /v1/projekte/{id}/vertrag`); einen
 Vertrag hat nur ein externes Projekt (Entwurf 8.2). Nach der Annahme pflegt die Projektleitung Name, Termin
 und Auftraggeber (`POST /v1/projekte/{id}/angaben`), die Geschaeftsfuehrung benennt mit Begruendung eine neue
 Projektleitung (`POST /v1/projekte/{id}/projektleitung`); beide antworten mit der Projektsicht wie GET.
@@ -22,7 +22,8 @@ an. Kein Weg legt ein Projekt oder ein Portfolio an, keiner loescht etwas. Fehle
 immer mit `{"fehler": "<Satz>"}`. Die Wege des Eingangs (Vorhaben, Belege, Bewertung,
 Entscheidung) stehen in dienst_eingang.py, die der Rangfolge (Rangfolge, Kapazitaet, Vorziehen)
 in dienst_rang.py, die des Gespraechs mit dem Agenten in dienst_gespraech.py, die des Plan-Vorschlags
-und der Hinweise in dienst_plan.py; `app_bauen` haengt sie an. Jedes Projekt in Portfolio und Projektsicht traegt
+und der Hinweise in dienst_plan.py, die der Verwaltung (Abteilungen, Ziele, Verlauf der Organisation,
+Protokoll der Zugriffe) in dienst_verwaltung.py; `app_bauen` haengt sie an. Jedes Projekt in Portfolio und Projektsicht traegt
 dazu Rang und Bewertung, gerechnet einmal je Anfrage.
 
 Die fuenf Seiten (`/` Portfolio, `/projekt?id=` Projekt, `/eingang` Eingang mit dem Gespraech,
@@ -405,12 +406,13 @@ def app_bauen(speicher: Speicher, wer: Callable[[Request], Angemeldet],
     ohne `planer` entsteht kein Plan-Vorschlag. `starten` fuehrt einen Prueflauf, einen Schritt des
     Gespraechs oder einen Plan-Lauf aus; die Vorgabe sofort in der Anfrage, im Betrieb etwa in einem
     eigenen Thread."""
-    # Erst hier: dienst_eingang, dienst_rang, dienst_gespraech und dienst_plan bauen auf diesem Modul
-    # auf (Ruempfe, Antworten, Fehler).
+    # Erst hier: dienst_eingang, dienst_rang, dienst_gespraech, dienst_plan und dienst_verwaltung bauen
+    # auf diesem Modul auf (Ruempfe, Antworten, Fehler).
     from spaces.portfolio.dienst_eingang import eingang_wege
     from spaces.portfolio.dienst_gespraech import gespraech_wege
     from spaces.portfolio.dienst_plan import plan_wege, vorschlag_anstossen
     from spaces.portfolio.dienst_rang import herkunft_felder, rang_felder, rang_rechnen, rang_wege
+    from spaces.portfolio.dienst_verwaltung import verwaltung_wege
 
     app = FastAPI(title="portfolio", docs_url=None, redoc_url=None, openapi_url=None)
 
@@ -529,28 +531,6 @@ def app_bauen(speicher: Speicher, wer: Callable[[Request], Angemeldet],
         projekt = sichtbares_projekt(speicher, ich, projekt_id)
         return projekt_ansicht(ich, projekt, f"/v1/projekte/{projekt.id}")
 
-    @app.get("/v1/zugriffe")
-    def zugriffe_lesen(ich: Angemeldet = Depends(angemeldet)):
-        """Das Protokoll der Zugriffe auf vertrauliche Felder, neuester zuerst; nur die Geschaeftsfuehrung.
-
-        Es nennt das Feld, nie seinen Wert. Die Namen der Projekte gehen wie jede Projektangabe ueber
-        `felder.zeigen`, mit den Klassen der lesenden Person.
-        """
-        erlaubt(rechte.darf_zugriffe_sehen(ich.mitglied))
-        namen = namen_von(speicher, ich)
-        projekte: dict[str, dict] = {}
-        eintraege = []
-        for z in speicher.zugriffe(ich.org):
-            if z.projekt_id not in projekte:
-                projekt = speicher.projekt(ich.org, z.projekt_id)
-                projekte[z.projekt_id] = ({"id": z.projekt_id, "name": UNBEKANNT} if projekt is None else
-                                          felder.zeigen("projekt", {"id": projekt.id, "name": projekt.name},
-                                                        klassen_fuer(speicher, ich, projekt)))
-            eintraege.append({"zeit": _zeit(z.zeit), "wer": {"id": z.mitglied_id,
-                                                             "name": namen.get(z.mitglied_id, UNBEKANNT)},
-                              "projekt": projekte[z.projekt_id], "feld": z.feld, "weg": z.weg})
-        return eintraege
-
     # --- Schreiben: Ziel laden (404), Recht pruefen (403), dann der Speicher ------------------
     @app.post("/v1/projekte/{projekt_id}/anteile", status_code=201)
     def anteil_anlegen(projekt_id: str, rumpf: AnteilNeu, ich: Angemeldet = Depends(angemeldet)):
@@ -641,6 +621,7 @@ def app_bauen(speicher: Speicher, wer: Callable[[Request], Angemeldet],
     rang_wege(app, speicher, angemeldet, uhr)
     gespraech_wege(app, speicher, angemeldet, uhr, fuehrer, starten)
     plan_wege(app, speicher, angemeldet, uhr, planer, starten)
+    verwaltung_wege(app, speicher, angemeldet, uhr)
 
     # --- Seiten: nur die Dateien aus SEITEN, ohne Anmeldung (die Daten holt das Skript) -------
     dateien = {name: (WEB / name, art) for name, art in SEITEN.items()}  # fest, beim Bauen der App

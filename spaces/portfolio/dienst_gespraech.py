@@ -7,7 +7,8 @@ aus dem Rumpf. Kein Rumpf nimmt Stand, Prozent, Empfehlung oder Rang an.
 
 Eine Nachricht nimmt der Speicher an, das Gespraech wartet dann. Die Antwort holt ein Schritt, den
 der Dienst an `starten` gibt (im Betrieb etwa ein eigener Thread): Lauf `fuehren` buchen (ausser in
-der Vorfuehrung), die Unterlage bauen (nur dieses Gespraech, Namen der Abteilungen und Ziele), den
+der Vorfuehrung), die Unterlage bauen (nur dieses Gespraech, Namen der Abteilungen und der Ziele, die
+nicht beendet sind), den
 Fuehrer fragen, den Entwurf mit `entwurf_ergaenzen` ergaenzen und die Antwort speichern. So
 schreibt der Agent nur in den Entwurf; ein Vorhaben legt erst die Person mit `uebernehmen` an.
 
@@ -84,8 +85,13 @@ def _eindeutig(nach_kennung: Mapping[str, str]) -> dict[str, str]:
 
 
 def namen_der_organisation(speicher: Speicher, org: str) -> Namen:
+    """Die Namen fuer Unterlage, Antwort und Zuordnung; ein beendetes Ziel steht nicht mehr zur Auswahl.
+
+    Es fehlt darum in allen vier Richtungen: Der Agent bekommt es nicht, kann es nicht waehlen, und ein
+    Entwurf, der es noch nennt, zeigt kein Ziel (beim Uebernehmen faellt es weg, siehe speicher.py).
+    """
     abteilungen = {a.id: a.name for a in speicher.abteilungen(org)}
-    ziele = {z.id: z.text for z in speicher.ziele(org)}
+    ziele = {z.id: z.text for z in speicher.ziele(org) if z.beendet_am is None}
     return Namen(abteilungen, ziele, _eindeutig(abteilungen), _eindeutig(ziele))
 
 

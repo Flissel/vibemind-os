@@ -57,7 +57,7 @@ _PERSONEN = {
 def firma():
     """Ein Speicher mit drei Abteilungen und sieben Personen unter `ORG`; Kennungen liefert `kennung`."""
     s = SpeicherImGedaechtnis()
-    abteilung = {name: s.abteilung_anlegen(ORG, name).id for name in ("IT", "Kundenservice", "Marketing")}
+    abteilung = {name: s.abteilung_einspielen(ORG, name).id for name in ("IT", "Kundenservice", "Marketing")}
     for name, (abteilung_name, stufe) in _PERSONEN.items():
         s.mitglied_anlegen(ORG, name, abteilung[abteilung_name], stufe)
     return s

@@ -386,7 +386,7 @@ def test_kein_feld_fuer_geld():
 
 # --- Fremde Organisation ----------------------------------------------------------------------
 def test_fremde_organisation_ist_404(c, s):
-    abteilung = s.abteilung_anlegen(ANDERE, "IT").id
+    abteilung = s.abteilung_einspielen(ANDERE, "IT").id
     leitung = s.mitglied_anlegen(ANDERE, "Ida", abteilung, "leitung").id
     fremd = s.projekt_anlegen(ANDERE, "Fremd", "intern", "IT", leitung, leitung, T).id
     eigen = angenommen(s, "Eigen", 78)

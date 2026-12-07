@@ -88,7 +88,7 @@ def _wer(s):
 @pytest.fixture
 def s():
     speicher = firma()
-    fremd = speicher.abteilung_anlegen(ANDERE, "IT")
+    fremd = speicher.abteilung_einspielen(ANDERE, "IT")
     speicher.mitglied_anlegen(ANDERE, "Olga", fremd.id, "geschaeftsfuehrung")
     return speicher
 
@@ -303,7 +303,7 @@ def test_zweimal_bestaetigen(c, s):
 
 
 def test_abteilung_ohne_leitung_bestaetigt_die_geschaeftsfuehrung(c, s):
-    einkauf = s.abteilung_anlegen(ORG, "Einkauf").id
+    einkauf = s.abteilung_einspielen(ORG, "Einkauf").id
     _, plan_id = angenommen_mit_plan(c, s, zwei_abteilungen(s, AufwandsAngabe(einkauf, 10, "2027-01", "2027-01")))
     vorschlag = plaene(c, s.plan(ORG, plan_id).projekt_id, wer="Gesa")[0]
     assert [a["darf_bestaetigen"] for a in vorschlag["anteile"]] == [False, False, True]
@@ -656,7 +656,7 @@ def test_unterlage_nur_dieses_projekt_ohne_personen(bauen, s):
 
 
 def test_mehrdeutiger_name_ordnet_nichts_zu(bauen, s):
-    s.abteilung_anlegen(ORG, " it ")  # zweimal "IT" ohne Rand und Gross/Klein
+    s.abteilung_einspielen(ORG, " it ")  # zweimal "IT" ohne Rand und Gross/Klein
     c = bauen(planer=StubPlaner())
     pid = eingereicht(s)
     annehmen(c, s, pid)

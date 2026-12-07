@@ -111,8 +111,11 @@
     const oder = (text) => (text ? text : "–");
     const aufwand = a.aufwaende.map((x) => x.abteilung.name + ": " + x.aufwand_pt + " PT, "
       + monat(x.start_monat) + " bis " + monat(x.end_monat));
+    // Ein beendetes Unternehmensziel bleibt am Vorhaben stehen, mit dem Zusatz "beendet".
+    const unternehmensziel = !a.unternehmensziel ? "keins genannt"
+      : a.unternehmensziel.text + (a.unternehmensziel.beendet ? " (beendet)" : "");
     const zeilen = [["Art", ART[a.art] || a.art], ["Auftraggeber", oder(a.auftraggeber)],
-      ["Ziel", oder(a.ziel)], ["Unternehmensziel", a.unternehmensziel ? a.unternehmensziel.text : "keins genannt"],
+      ["Ziel", oder(a.ziel)], ["Unternehmensziel", unternehmensziel],
       ["Nutzen", oder(a.nutzen)], ["Wer profitiert", oder(a.profiteure)], ["Abbruchkriterien", oder(a.abbruchkriterien)],
       ["Wunschtermin", a.wunschtermin ? datum(a.wunschtermin) : "–"], ["Aufwand", aufwand.length ? aufwand.join("\n") : "–"],
       ["Folge bei Verzug", oder(a.folge_bei_verzug)], ["Risiken", oder(a.risiken)]];

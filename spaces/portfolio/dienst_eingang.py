@@ -60,6 +60,7 @@ from spaces.portfolio.modell import (
     Pruefauftrag,
     Sicht,
     Vorziehen,
+    Ziel,
 )
 from spaces.portfolio.pruefung import Pruefer, PruefungGescheitert
 from spaces.portfolio.rang import Kandidat, annahme_vorschau
@@ -217,7 +218,9 @@ def _kurz(v: _Vorhaben, ich: Angemeldet, mitglieder: dict[str, Mitglied],
     }
 
 
-def _angaben(angaben: Angaben, abteilungen: dict[str, Abteilung], ziel_text: dict[str, str]) -> dict:
+def _angaben(angaben: Angaben, abteilungen: dict[str, Abteilung], ziele: dict[str, Ziel]) -> dict:
+    """Die Angaben fuer die Seite; das Unternehmensziel mit `beendet`, denn ein Vorhaben behaelt sein Ziel."""
+    ziel = ziele.get(angaben.ziel_id) if angaben.ziel_id is not None else None
     return {
         "name": angaben.name,
         "art": angaben.art,
@@ -232,7 +235,8 @@ def _angaben(angaben: Angaben, abteilungen: dict[str, Abteilung], ziel_text: dic
         "folge_bei_verzug": angaben.folge_bei_verzug,
         "risiken": angaben.risiken,
         "unternehmensziel": (None if angaben.ziel_id is None else
-                             {"id": angaben.ziel_id, "text": ziel_text.get(angaben.ziel_id, UNBEKANNT)}),
+                             {"id": angaben.ziel_id, "text": ziel.text if ziel is not None else UNBEKANNT,
+                              "beendet": ziel is not None and ziel.beendet_am is not None}),
     }
 
 
@@ -372,8 +376,9 @@ def eingang_wege(app: FastAPI, speicher: Speicher, angemeldet: Callable[[Request
         klassen = klassen_fuer(speicher, ich, v.projekt)
         antwort = _kurz(v, ich, mitglieder, abteilungen)
         antwort.update({
-            "angaben": _angaben(v.einreichung.angaben, abteilungen, {z.id: z.text for z in ziele}),
-            "ziele": [{"id": z.id, "text": z.text} for z in ziele],
+            "angaben": _angaben(v.einreichung.angaben, abteilungen, {z.id: z for z in ziele}),
+            # Die Auswahl beim Einreichen: nur Ziele, die nicht beendet sind.
+            "ziele": [{"id": z.id, "text": z.text} for z in ziele if z.beendet_am is None],
             "belege": [felder.zeigen("beleg", _beleg(b, namen), klassen) for b in v.belege],
             "bewertungen": [felder.zeigen("bewertung", _bewertung(b, v.stand_jetzt, mit_sichten=i == 0), klassen)
                             for i, b in enumerate(v.bewertungen)],

@@ -177,7 +177,7 @@ def beispielfirma(jetzt: datetime) -> SpeicherImGedaechtnis:
     abteilung = {a.name: a.id for a in s.abteilungen(ORG)}
     person = {m.name: m.id for m in s.mitglieder(ORG)}
     projekt = {p.name: p for p in s.projekte(ORG)}
-    ziele = [s.ziel_anlegen(ORG, text).id for text in _ZIELE]
+    ziele = [s.ziel_einspielen(ORG, text).id for text in _ZIELE]
     s.schwelle_setzen(ORG, _SCHWELLE)
 
     # Kapazitaet, gepflegt von der Leitung der Abteilung.
@@ -323,7 +323,7 @@ def _stufe_1(jetzt: datetime) -> SpeicherImGedaechtnis:
     mitarbeit: dict[str, str] = {}
     person: dict[str, str] = {}
     for name, (leiter, mitarbeiter) in _ABTEILUNGEN.items():
-        abteilung[name] = s.abteilung_anlegen(ORG, name).id
+        abteilung[name] = s.abteilung_einspielen(ORG, name).id
         leitung[name] = person[leiter] = s.mitglied_anlegen(ORG, leiter, abteilung[name], "leitung").id
         mitarbeit[name] = person[mitarbeiter] = s.mitglied_anlegen(
             ORG, mitarbeiter, abteilung[name], "mitarbeit").id

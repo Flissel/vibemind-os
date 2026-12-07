@@ -266,7 +266,7 @@ def test_ohne_anmeldung_401(c):
 
 # --- Der Agent schreibt nur in den Entwurf ----------------------------------------------------
 def test_agent_schreibt_nur_entwurf(bauen, s):
-    s.ziel_anlegen(ORG, "Weniger Anrufe")
+    s.ziel_einspielen(ORG, "Weniger Anrufe")
     stub = Stub(teile={"stand": "angenommen", "prozent": 100, "bestaetigt": True, "empfehlung": "annehmen",
                        "rang": 1, "vorhaben_id": "x", "ziel_text": "Weniger Anrufe"})
     c = bauen(fuehrer=stub)
@@ -290,7 +290,7 @@ def leerer_entwurf() -> dict:
 
 
 def test_unterlage_nur_aus_diesem_gespraech(bauen, s):
-    s.ziel_anlegen(ORG, "Weniger Anrufe")
+    s.ziel_einspielen(ORG, "Weniger Anrufe")
     stub = Stub()
     c = bauen(fuehrer=stub)
     anderes = beginnen(c, "Kemal")["id"]
@@ -306,11 +306,11 @@ def test_unterlage_nur_aus_diesem_gespraech(bauen, s):
 
 
 def test_mehrdeutige_namen_ordnen_nichts_zu(bauen, s):
-    s.abteilung_anlegen(ORG, "IT")  # zweimal dieselbe Abteilung beim Namen
-    s.abteilung_anlegen(ORG, " kundenservice ")  # nur Rand und Gross/Klein anders
-    doppelt = s.ziel_anlegen(ORG, "Wachsen").id
-    s.ziel_anlegen(ORG, "Wachsen")
-    eindeutig = s.ziel_anlegen(ORG, "Weniger Anrufe").id
+    s.abteilung_einspielen(ORG, "IT")  # zweimal dieselbe Abteilung beim Namen
+    s.abteilung_einspielen(ORG, " kundenservice ")  # nur Rand und Gross/Klein anders
+    doppelt = s.ziel_einspielen(ORG, "Wachsen").id
+    s.ziel_einspielen(ORG, "Wachsen")
+    eindeutig = s.ziel_einspielen(ORG, "Weniger Anrufe").id
 
     namen = namen_der_organisation(s, ORG)
     assert len(namen.abteilung_name) == 5 and len(namen.ziel_text) == 3

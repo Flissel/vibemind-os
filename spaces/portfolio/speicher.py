@@ -31,6 +31,12 @@ Nach der Annahme haengt `angaben_pflegen` je geaendertem Feld (Name, Termin, Auf
 `projektleitung_benennen` einen mit Begruendung und dazu je offenem Plan, dessen Ganzes die alte
 Projektleitung schon bestaetigt hatte, einen `plan_ganz_aufgehoben`: Das Ganze bestaetigt dann die neue.
 
+Abteilungen und Ziele pflegt `abteilung_anlegen`, `abteilung_umbenennen`, `ziel_anlegen` und `ziel_beenden`;
+jeder haengt genau einen Eintrag an den Verlauf der Organisation (`org_verlauf`), der wie der Verlauf eines
+Projekts nur angehaengt wird und keine Projektdaten nennt. Ein beendetes Ziel nimmt kein neues Vorhaben an
+(`Ungueltig`); wer schon darauf einzahlt, behaelt es. Die Beispielfirma fuellt Abteilungen und Ziele mit
+`abteilung_einspielen` und `ziel_einspielen`, ohne Pruefung und ohne Verlauf der Organisation.
+
 Die Regeln, die auch bei gleichzeitigen Aufrufen halten muessen (ein Pruefauftrag zur Zeit,
 eine Entscheidung je Vorhaben, fortlaufende Kurzzeichen, die Tagesgrenze je Lauf, ein Gespraech
 wird nur einmal und nur ganz uebernommen, ein Plan wirkt nur einmal und nur ganz), stehen hier unter
@@ -77,8 +83,11 @@ from spaces.portfolio.modell import (
     Entscheidung,
     MONAT_FEHLER,
     PLAN_BEGRUENDUNG_MAX,
+    ABTEILUNG_NAME_MAX,
+    ZIEL_TEXT_MAX,
     Kapazitaet,
     Mitglied,
+    OrgEintrag,
     PaketStand,
     PlanAnteil,
     PlanVorschlag,
@@ -134,6 +143,10 @@ _VORZIEHBAR = ("angenommen", "laeuft")
 _NUR_UEBER_DEN_PLAN = ("angenommen",)  # vor dem Start: Anteile entstehen nur ueber den Plan-Vorschlag
 _VOR_DER_ANNAHME = ("vorhaben", "in_pruefung", "zurueckgestellt", "abgelehnt")  # noch kein Vertrag
 _ZUGRIFFE_MAX = 200  # so viele Eintraege liefert `zugriffe` hoechstens, wenn nichts anderes verlangt ist
+_ORG_VERLAUF_MAX = 200  # so viele Eintraege liefert `org_verlauf` hoechstens, wenn nichts anderes verlangt ist
+# Gruende fuer `Gesperrt` bei der Pflege der Organisation: das Ziel ist schon beendet.
+ORG_GRUENDE = ("schon_beendet",)
+ZIEL_BEENDET = "Dieses Unternehmensziel ist beendet und steht nicht mehr zur Auswahl"
 
 
 def von_hand_beteiligen(stand: str) -> bool:
@@ -290,6 +303,12 @@ class Speicher(Protocol):
                         auftraggeber: str | None, urheber_id: str, jetzt: datetime) -> Projekt: ...
     def projektleitung_benennen(self, org: str, projekt_id: str, mitglied_id: str, begruendung: str,
                                 urheber_id: str, jetzt: datetime) -> Projekt: ...
+    def abteilung_anlegen(self, org: str, name: str, urheber_id: str, jetzt: datetime) -> Abteilung: ...
+    def abteilung_umbenennen(self, org: str, abteilung_id: str, name: str, urheber_id: str,
+                             jetzt: datetime) -> Abteilung: ...
+    def ziel_anlegen(self, org: str, text: str, urheber_id: str, jetzt: datetime) -> Ziel: ...
+    def ziel_beenden(self, org: str, ziel_id: str, grund: str, urheber_id: str, jetzt: datetime) -> Ziel: ...
+    def org_verlauf(self, org: str, hoechstens: int = _ORG_VERLAUF_MAX) -> list[OrgEintrag]: ...
 
 
 @dataclass
@@ -314,6 +333,7 @@ class _Bestand:
     gespraeche: dict[str, Gespraech] = field(default_factory=dict)
     plaene: dict[str, PlanVorschlag] = field(default_factory=dict)
     zugriffe: list[Zugriff] = field(default_factory=list)  # aeltester zuerst, nur angehaengt
+    org_verlauf: list[OrgEintrag] = field(default_factory=list)  # aeltester zuerst, nur angehaengt
 
 
 def _kennung() -> str:
@@ -335,15 +355,31 @@ def _text(wert: object) -> str | None:
     return text if 1 <= len(text) <= _TEXT_MAX else None
 
 
-def _angaben_gueltig(b: _Bestand, angaben: object) -> None:
-    """Wirft `Ungueltig` fuer falsche Angaben und `NichtGefunden` fuer ein fremdes Ziel oder eine fremde Abteilung."""
+def _zeile(wert: object, bezeichnung: str, hoechstens: int) -> str:
+    """Der Text ohne Rand, wenn er 1 bis `hoechstens` Zeichen in einer Zeile hat, sonst `Ungueltig`."""
+    text = wert.strip() if isinstance(wert, str) else ""
+    if not 1 <= len(text) <= hoechstens:
+        raise Ungueltig(f"{bezeichnung} muss 1 bis {hoechstens} Zeichen haben")
+    if "\n" in text or "\r" in text:
+        raise Ungueltig(f"{bezeichnung} muss in einer Zeile stehen")
+    return text
+
+
+def _angaben_gueltig(b: _Bestand, angaben: object, bisheriges_ziel: str | None = None) -> None:
+    """Wirft `Ungueltig` fuer falsche Angaben und `NichtGefunden` fuer ein fremdes Ziel oder eine fremde Abteilung.
+
+    Ein beendetes Ziel ist `Ungueltig`, ausser es ist `bisheriges_ziel`: Ein Vorhaben, das es schon nennt,
+    behaelt es auch beim Aendern.
+    """
     if not isinstance(angaben, Angaben):
         raise Ungueltig("Angaben haben nicht die richtige Form")
     grund = angaben_pruefen(angaben)
     if grund is not None:
         raise Ungueltig(grund)
     if angaben.ziel_id is not None:
-        _gefunden(b.ziele, angaben.ziel_id)
+        ziel = _gefunden(b.ziele, angaben.ziel_id)
+        if ziel.beendet_am is not None and ziel.id != bisheriges_ziel:
+            raise Ungueltig(ZIEL_BEENDET)
     for aufwand in angaben.aufwaende:
         _gefunden(b.abteilungen, aufwand.abteilung_id)
 
@@ -702,7 +738,7 @@ class SpeicherImGedaechtnis:
             einreichung = _gefunden(b.einreichungen, projekt_id)
             if projekt.stand not in _EINGANG_OFFEN:
                 raise Gesperrt("entschieden")
-            _angaben_gueltig(b, angaben)
+            _angaben_gueltig(b, angaben, einreichung.angaben.ziel_id)
             if angaben == einreichung.angaben:
                 return einreichung  # dieselben Angaben noch einmal: nichts aendern, auch nicht den Stand
             self._zurueck_zum_vorhaben(b, projekt, einreichung, jetzt, angaben)
@@ -1028,7 +1064,9 @@ class SpeicherImGedaechtnis:
         """Legt aus dem Entwurf das Vorhaben der Person mit allen Belegen an, alles unter einem Schloss.
 
         Erst wird alles geprueft, dann wird geschrieben: scheitert eine Pruefung, bleibt nichts zurueck.
-        Das Vorhaben steht danach wie eines aus dem Formular im Stand `vorhaben`, unbestaetigt.
+        Das Vorhaben steht danach wie eines aus dem Formular im Stand `vorhaben`, unbestaetigt. Nennt der
+        Entwurf ein Ziel, das inzwischen beendet ist, faellt es weg: Das Gespraech zeigt nur Ziele, die
+        noch zur Auswahl stehen, also wird uebernommen, was die Person dort sieht.
         """
         with self._schloss:
             b = self._bestand(org)
@@ -1043,6 +1081,9 @@ class SpeicherImGedaechtnis:
             if fehlt:
                 raise Unvollstaendig(fehlt)
             angaben = angaben_aus(entwurf)
+            ziel = b.ziele.get(angaben.ziel_id) if angaben.ziel_id is not None else None
+            if ziel is not None and ziel.beendet_am is not None:
+                angaben = replace(angaben, ziel_id=None)
             _angaben_gueltig(b, angaben)
             for beleg in entwurf.belege:
                 grund = beleg_pruefen(beleg.zu, beleg.beschreibung, beleg.verweis)
@@ -1348,8 +1389,97 @@ class SpeicherImGedaechtnis:
                                     bestaetigt.name if bestaetigt else "")
             return neu
 
+    # --- Die Organisation pflegen: Abteilungen und Ziele, mit dem Verlauf der Organisation ------
+    def _org_anhaengen(self, b: _Bestand, urheber_id: str, jetzt: datetime, art: str, alt: str, neu: str) -> None:
+        b.org_verlauf.append(OrgEintrag(id=_kennung(), zeit=jetzt, urheber_id=urheber_id, art=art, alt=alt, neu=neu))
+
+    @staticmethod
+    def _abteilung_frei(b: _Bestand, name: str, ausser: str | None = None) -> None:
+        """`Doppelt`, wenn eine andere Abteilung so heisst, ohne Ruecksicht auf Gross- und Kleinschreibung."""
+        gesucht = name.casefold()
+        if any(a.name.strip().casefold() == gesucht for a in b.abteilungen.values() if a.id != ausser):
+            raise Doppelt(name)
+
+    def abteilung_anlegen(self, org: str, name: str, urheber_id: str, jetzt: datetime) -> Abteilung:
+        """Eine neue Abteilung. Rechte prueft der Dienst.
+
+        Name ohne Rand, 1 bis 80 Zeichen in einer Zeile (`Ungueltig`); heisst eine Abteilung schon so, ohne
+        Ruecksicht auf Gross- und Kleinschreibung: `Doppelt`. Ein Eintrag `abteilung_angelegt` (neu: der Name).
+        """
+        with self._schloss:
+            b = self._bestand(org)
+            _gefunden(b.mitglieder, urheber_id)  # legt auch keine Organisation an, die es nicht gibt
+            text = _zeile(name, "Name einer Abteilung", ABTEILUNG_NAME_MAX)
+            self._abteilung_frei(b, text)
+            abteilung = Abteilung(id=_kennung(), name=text)
+            b.abteilungen[abteilung.id] = abteilung
+            self._org_anhaengen(b, urheber_id, jetzt, "abteilung_angelegt", "", text)
+            return abteilung
+
+    def abteilung_umbenennen(self, org: str, abteilung_id: str, name: str, urheber_id: str,
+                             jetzt: datetime) -> Abteilung:
+        """Ein neuer Name fuer eine Abteilung. Rechte prueft der Dienst.
+
+        Grenzen und `Doppelt` wie beim Anlegen; die Abteilung selbst zaehlt nicht als Doppel (nur Gross und
+        Klein aendern geht). Derselbe Name noch einmal: `Ungueltig`. Ein Eintrag `abteilung_umbenannt`.
+        """
+        with self._schloss:
+            b = self._bestand(org)
+            alt = _gefunden(b.abteilungen, abteilung_id)
+            _gefunden(b.mitglieder, urheber_id)
+            text = _zeile(name, "Name einer Abteilung", ABTEILUNG_NAME_MAX)
+            if text == alt.name:
+                raise Ungueltig("Die Abteilung heißt schon so")
+            self._abteilung_frei(b, text, ausser=alt.id)
+            neu = replace(alt, name=text)
+            b.abteilungen[alt.id] = neu
+            self._org_anhaengen(b, urheber_id, jetzt, "abteilung_umbenannt", alt.name, text)
+            return neu
+
+    def ziel_anlegen(self, org: str, text: str, urheber_id: str, jetzt: datetime) -> Ziel:
+        """Ein neues Unternehmensziel. Rechte prueft der Dienst.
+
+        Text ohne Rand, 1 bis 300 Zeichen in einer Zeile (`Ungueltig`). Ein Eintrag `ziel_angelegt`.
+        """
+        with self._schloss:
+            b = self._bestand(org)
+            _gefunden(b.mitglieder, urheber_id)
+            wert = _zeile(text, "Text eines Ziels", ZIEL_TEXT_MAX)
+            ziel = Ziel(id=_kennung(), text=wert)
+            b.ziele[ziel.id] = ziel
+            self._org_anhaengen(b, urheber_id, jetzt, "ziel_angelegt", "", wert)
+            return ziel
+
+    def ziel_beenden(self, org: str, ziel_id: str, grund: str, urheber_id: str, jetzt: datetime) -> Ziel:
+        """Beendet ein Ziel, mit Grund. Rechte prueft der Dienst.
+
+        Grund 1 bis 1000 Zeichen (`Ungueltig`); schon beendet: `Gesperrt("schon_beendet")`. Ein Eintrag
+        `ziel_beendet` mit dem Text des Ziels und dem Grund. Vorhaben, die das Ziel nennen, behalten es.
+        """
+        with self._schloss:
+            b = self._bestand(org)
+            alt = _gefunden(b.ziele, ziel_id)
+            _gefunden(b.mitglieder, urheber_id)
+            if alt.beendet_am is not None:
+                raise Gesperrt("schon_beendet")
+            text = _text(grund)
+            if text is None:
+                raise Ungueltig(f"Grund muss 1 bis {_TEXT_MAX} Zeichen haben")
+            neu = replace(alt, beendet_am=jetzt)
+            b.ziele[alt.id] = neu
+            self._org_anhaengen(b, urheber_id, jetzt, "ziel_beendet", alt.text, text)
+            return neu
+
+    def org_verlauf(self, org: str, hoechstens: int = _ORG_VERLAUF_MAX) -> list[OrgEintrag]:
+        """Die juengsten `hoechstens` Eintraege im Verlauf der Organisation, der neueste zuerst."""
+        if not isinstance(hoechstens, int) or isinstance(hoechstens, bool) or hoechstens < 1:
+            raise Ungueltig("Höchstens muss eine ganze Zahl ab 1 sein")
+        with self._schloss:
+            return list(reversed(self._bestand(org).org_verlauf))[:hoechstens]
+
     # --- Nur zum Befuellen, ohne Verlauf --------------------------------------------------
-    def abteilung_anlegen(self, org: str, name: str) -> Abteilung:
+    def abteilung_einspielen(self, org: str, name: str) -> Abteilung:
+        """Eine Abteilung ohne Pruefung und ohne Verlauf der Organisation (Beispielfirma, Tests)."""
         with self._schloss:
             abteilung = Abteilung(id=_kennung(), name=name)
             self._orgs.setdefault(org, _Bestand()).abteilungen[abteilung.id] = abteilung
@@ -1376,7 +1506,8 @@ class SpeicherImGedaechtnis:
             b.projekte[projekt.id] = projekt
             return projekt
 
-    def ziel_anlegen(self, org: str, text: str) -> Ziel:
+    def ziel_einspielen(self, org: str, text: str) -> Ziel:
+        """Ein Ziel ohne Pruefung und ohne Verlauf der Organisation (Beispielfirma, Tests)."""
         with self._schloss:
             ziel = Ziel(id=_kennung(), text=text)
             self._orgs.setdefault(org, _Bestand()).ziele[ziel.id] = ziel

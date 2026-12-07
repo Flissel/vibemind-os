@@ -336,7 +336,7 @@ def test_unbekannte_kennung_ist_404(c):
 
 
 def test_voll_hat_alle_felder(c, s):
-    ziel = s.ziel_anlegen(ORG, "Weniger Anrufe")
+    ziel = s.ziel_einspielen(ORG, "Weniger Anrufe")
     pid = einreichen(c, s, ziel_id=ziel.id)
     v = voll(c, "Ida", pid)
     assert set(v) == {"id", "name", "stand", "eingereicht_von", "eingereicht_am", "prozent", "empfehlung",
@@ -350,7 +350,7 @@ def test_voll_hat_alle_felder(c, s):
         "wunschtermin": "2027-06-30", "folge_bei_verzug": "", "risiken": "",
         "aufwaende": [{"abteilung": {"id": kennung(s, "Marketing"), "name": "Marketing"}, "aufwand_pt": 20,
                        "start_monat": "2027-01", "end_monat": "2027-03"}],
-        "unternehmensziel": {"id": ziel.id, "text": "Weniger Anrufe"},
+        "unternehmensziel": {"id": ziel.id, "text": "Weniger Anrufe", "beendet": False},
     }
     assert v["ziele"] == [{"id": ziel.id, "text": "Weniger Anrufe"}]
     beleg = v["belege"][0]
@@ -813,10 +813,10 @@ def test_kein_feld_fuer_geld():
 # --- Fremde Organisation ----------------------------------------------------------------------
 def zweite_organisation(s):
     """Eine zweite Organisation im selben Speicher, mit einem bestaetigten Vorhaben samt Beleg."""
-    abteilung = s.abteilung_anlegen(ANDERE, "IT").id
+    abteilung = s.abteilung_einspielen(ANDERE, "IT").id
     leitung = s.mitglied_anlegen(ANDERE, "Ida", abteilung, "leitung").id
     milo = s.mitglied_anlegen(ANDERE, "Milo", abteilung, "mitarbeit").id
-    ziel = s.ziel_anlegen(ANDERE, "Wachsen").id
+    ziel = s.ziel_einspielen(ANDERE, "Wachsen").id
     angaben = Angaben(name="Fremdes Vorhaben", art="intern", auftraggeber="IT", ziel="Ein Ziel.", nutzen="Viel.",
                       profiteure="Alle", abbruchkriterien="Keins.", wunschtermin=date(2027, 6, 30),
                       aufwaende=(AufwandsAngabe(abteilung, 10, "2027-01", "2027-02"),), ziel_id=ziel)

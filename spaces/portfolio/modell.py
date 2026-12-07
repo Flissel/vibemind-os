@@ -48,6 +48,8 @@ PLAN_TITEL_MAX = 200
 PLAN_PT_MAX = 2000
 PLAN_BEGRUENDUNG_MAX = 600
 VERTRAG_VERWEIS_MAX = 300
+ABTEILUNG_NAME_MAX = 80
+ZIEL_TEXT_MAX = 300
 # Was ein Verweis auf den Vertrag nicht enthalten darf: etwas, das wie eine Kontonummer (IBAN) aussieht.
 # Geprueft nach NFKC (Ziffern und Buchstaben in voller Breite werden ASCII) und ohne Leerraum, ohne
 # Ruecksicht auf Gross- und Kleinschreibung.
@@ -135,10 +137,31 @@ class Zugriff:
 
 @dataclass(frozen=True)
 class Ziel:
-    """Ein Unternehmensziel, auf das ein Vorhaben einzahlen kann."""
+    """Ein Unternehmensziel, auf das ein Vorhaben einzahlen kann.
+
+    Ein beendetes Ziel (`beendet_am` gesetzt) steht beim Einreichen und im Gespraech nicht mehr zur
+    Auswahl; an Vorhaben, die es schon nennen, bleibt es stehen. Den Grund haelt der Verlauf der
+    Organisation fest.
+    """
 
     id: str
     text: str
+    beendet_am: datetime | None = None
+
+
+@dataclass(frozen=True)
+class OrgEintrag:
+    """Eine Aenderung an der Organisation (Abteilungen, Ziele): wer, wann, welche Art, alter und neuer Wert.
+
+    Wie der Verlauf eines Projekts wird er nur angehaengt. Er nennt keine Projektdaten.
+    """
+
+    id: str
+    zeit: datetime
+    urheber_id: str
+    art: str
+    alt: str
+    neu: str
 
 
 @dataclass(frozen=True)

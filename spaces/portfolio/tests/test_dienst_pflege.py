@@ -156,7 +156,7 @@ def test_pflege_erst_ab_angenommen(s):
 def test_pflege_unbekannt_oder_fremd(s):
     pid = laufend(s)
     kemal, gesa = kennung(s, "Kemal"), kennung(s, "Gesa")
-    fremd = s.mitglied_anlegen("andere", "Olga", s.abteilung_anlegen("andere", "IT").id, "mitarbeit")
+    fremd = s.mitglied_anlegen("andere", "Olga", s.abteilung_einspielen("andere", "IT").id, "mitarbeit")
     for aufruf in (lambda: s.angaben_pflegen(ORG, "unbekannt", "Neu", None, None, kemal, T),
                    lambda: s.angaben_pflegen("andere", pid, "Neu", None, None, kemal, T),
                    lambda: s.angaben_pflegen(ORG, pid, "Neu", None, None, "unbekannt", T),
@@ -287,7 +287,7 @@ def test_projektleitung_reihenfolge_404_403_speicher(c, s):
         antwort = benennen(c, wer, pid, "unbekannt", "")
         assert antwort.status_code == 403, wer
     assert benennen(c, "Gesa", pid, "unbekannt").status_code == 404
-    fremd = s.mitglied_anlegen("andere", "Olga", s.abteilung_anlegen("andere", "IT").id, "mitarbeit")
+    fremd = s.mitglied_anlegen("andere", "Olga", s.abteilung_einspielen("andere", "IT").id, "mitarbeit")
     assert benennen(c, "Gesa", pid, fremd.id).status_code == 404
     for text in ("", "   ", "x" * 1001):
         antwort = benennen(c, "Gesa", pid, ida, text)
