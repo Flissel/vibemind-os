@@ -1572,7 +1572,8 @@ class SpeicherImGedaechtnis:
                   jetzt: datetime) -> Mitglied:
         """Macht aus einem Anwaerter ein Mitglied mit Abteilung und Stufe. Rechte prueft der Dienst.
 
-        Unbekannter Anwaerter, unbekannte Abteilung: `NichtGefunden`; eine Stufe, die es nicht gibt: `Ungueltig`.
+        Unbekannter Anwaerter, unbekannte Abteilung: `NichtGefunden`; eine Stufe, die es nicht gibt: `Ungueltig`;
+        ist seine Kennung inzwischen schon ein Mitglied: `Doppelt` (eine Kennung gehoert hoechstens einem Mitglied).
         Das Mitglied behaelt Name und Zugangskennung des Anwaerters, der Anwaerter ist danach weg. Ein Eintrag
         `eingeordnet` mit "<Name>: <Abteilung>, <Stufe>".
         """
@@ -1582,6 +1583,8 @@ class SpeicherImGedaechtnis:
             abteilung = _gefunden(b.abteilungen, abteilung_id)
             _gefunden(b.mitglieder, urheber_id)
             _stufe(stufe)
+            if _mitglied_mit_kennung(b, anwaerter.kennung) is not None:
+                raise Doppelt(anwaerter.kennung)
             mitglied = Mitglied(id=_kennung(), name=anwaerter.name, abteilung_id=abteilung.id, stufe=stufe,
                                 zugang_kennung=anwaerter.kennung)
             del b.anwaerter[anwaerter.id]

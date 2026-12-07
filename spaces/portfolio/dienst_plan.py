@@ -34,7 +34,7 @@ from spaces.portfolio.abo import AboFehler
 from spaces.portfolio.dienst import (
     NICHT_GEFUNDEN,
     UNBEKANNT,
-    Angemeldet,
+    Eingeordnet,
     _abteilung,
     _Fehler,
     _Rumpf,
@@ -292,25 +292,25 @@ def vorschlag_anstossen(speicher: Speicher, planer: Planer, org: str, projekt_id
 
 
 # --- Die Wege ---------------------------------------------------------------------------------
-def plan_wege(app: FastAPI, speicher: Speicher, angemeldet: Callable[[Request], Angemeldet],
+def plan_wege(app: FastAPI, speicher: Speicher, angemeldet: Callable[[Request], Eingeordnet],
               uhr: Callable[[], datetime], planer: Planer | None,
               starten: Callable[[Callable[[], None]], None]) -> None:
     """Haengt die Wege des Plan-Vorschlags und der Hinweise an `app`. Fehler behandelt dienst.app_bauen."""
 
-    def plan_laden(ich: Angemeldet, plan_id: str) -> tuple[PlanVorschlag, Projekt]:
+    def plan_laden(ich: Eingeordnet, plan_id: str) -> tuple[PlanVorschlag, Projekt]:
         """Der Vorschlag und sein Projekt; unbekannt, fremd oder Projekt nicht sichtbar: 404."""
         plan = speicher.plan(ich.org, plan_id)
         if plan is None:
             raise _Fehler(404, NICHT_GEFUNDEN)
         return plan, sichtbares_projekt(speicher, ich, plan.projekt_id)
 
-    def antwort(ich: Angemeldet, plan: PlanVorschlag, projekt: Projekt) -> dict:
+    def antwort(ich: Eingeordnet, plan: PlanVorschlag, projekt: Projekt) -> dict:
         return plan_antwort(plan, projekt, ich.mitglied, abteilungen_von(speicher, ich), mitglieder_von(speicher, ich),
                             uhr(), klassen_fuer(speicher, ich, projekt))
 
     # --- Lesen ------------------------------------------------------------------------------
     @app.get("/v1/projekte/{projekt_id}/plaene")
-    def plaene_lesen(projekt_id: str, ich: Angemeldet = Depends(angemeldet)):
+    def plaene_lesen(projekt_id: str, ich: Eingeordnet = Depends(angemeldet)):
         projekt = sichtbares_projekt(speicher, ich, projekt_id)
         klassen = klassen_fuer(speicher, ich, projekt)
         abteilungen, mitglieder = abteilungen_von(speicher, ich), mitglieder_von(speicher, ich)
@@ -319,7 +319,7 @@ def plan_wege(app: FastAPI, speicher: Speicher, angemeldet: Callable[[Request], 
                 for i, p in enumerate(speicher.plaene(ich.org, projekt.id))]  # der neueste zuerst
 
     @app.get("/v1/hinweise")
-    def hinweise_lesen(ich: Angemeldet = Depends(angemeldet)):
+    def hinweise_lesen(ich: Eingeordnet = Depends(angemeldet)):
         jetzt = uhr()
         seit = jetzt - timedelta(days=HINWEIS_TAGE)
         abteilungen, mitglieder = abteilungen_von(speicher, ich), mitglieder_von(speicher, ich)
@@ -355,7 +355,7 @@ def plan_wege(app: FastAPI, speicher: Speicher, angemeldet: Callable[[Request], 
 
     # --- Schreiben: Ziel laden (404), Recht pruefen (403), dann der Speicher ------------------
     @app.post("/v1/projekte/{projekt_id}/plaene", status_code=202)
-    def plan_verlangen(projekt_id: str, rumpf: LeerRumpf, ich: Angemeldet = Depends(angemeldet)):
+    def plan_verlangen(projekt_id: str, rumpf: LeerRumpf, ich: Eingeordnet = Depends(angemeldet)):
         projekt = sichtbares_projekt(speicher, ich, projekt_id)
         erlaubt(rechte.darf_plan_verlangen(ich.mitglied, projekt))
         if planer is None:
@@ -366,7 +366,7 @@ def plan_wege(app: FastAPI, speicher: Speicher, angemeldet: Callable[[Request], 
         return ergebnis
 
     @app.post("/v1/plaene/{plan_id}/anteil")
-    def anteil_bestaetigen(plan_id: str, rumpf: AnteilRumpf, ich: Angemeldet = Depends(angemeldet)):
+    def anteil_bestaetigen(plan_id: str, rumpf: AnteilRumpf, ich: Eingeordnet = Depends(angemeldet)):
         plan, projekt = plan_laden(ich, plan_id)
         if plan.stand == "offen" and all(a.abteilung_id != rumpf.abteilung_id for a in plan.anteile):
             raise _Fehler(404, NICHT_GEFUNDEN)  # diese Abteilung hat im Vorschlag keinen Anteil
@@ -379,7 +379,7 @@ def plan_wege(app: FastAPI, speicher: Speicher, angemeldet: Callable[[Request], 
         return antwort(ich, neu, projekt)
 
     @app.post("/v1/plaene/{plan_id}/ganz")
-    def ganz_bestaetigen(plan_id: str, rumpf: LeerRumpf, ich: Angemeldet = Depends(angemeldet)):
+    def ganz_bestaetigen(plan_id: str, rumpf: LeerRumpf, ich: Eingeordnet = Depends(angemeldet)):
         plan, projekt = plan_laden(ich, plan_id)
         erlaubt(rechte.darf_plan_bestaetigen_ganz(ich.mitglied, projekt))
         try:
@@ -389,7 +389,7 @@ def plan_wege(app: FastAPI, speicher: Speicher, angemeldet: Callable[[Request], 
         return antwort(ich, neu, projekt)
 
     @app.post("/v1/plaene/{plan_id}/verwerfen")
-    def verwerfen(plan_id: str, rumpf: VerwerfenRumpf, ich: Angemeldet = Depends(angemeldet)):
+    def verwerfen(plan_id: str, rumpf: VerwerfenRumpf, ich: Eingeordnet = Depends(angemeldet)):
         plan, projekt = plan_laden(ich, plan_id)
         erlaubt(rechte.darf_plan_verwerfen(ich.mitglied, projekt))
         neu = speicher.plan_verwerfen(ich.org, plan.id, rumpf.grund, ich.mitglied.id, uhr())

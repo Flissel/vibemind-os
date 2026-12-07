@@ -166,11 +166,21 @@ class Angemeldet:
 
     `mitglied` ist None fuer einen Anwaerter oder eine Kennung, die sich noch nicht gemeldet hat. Die Wege
     bekommen es nur ueber die Abhaengigkeit `angemeldet` aus `app_bauen`; die liest das Mitglied je Anfrage
-    frisch aus dem Speicher und laesst nur Eingeordnete durch.
+    frisch aus dem Speicher, laesst nur Eingeordnete durch und gibt sie als `Eingeordnet` weiter.
     """
 
     org: str
     mitglied: Mitglied | None
+    kennung: str
+
+
+@dataclass(frozen=True)
+class Eingeordnet:
+    """Eine Anmeldung mit Mitglied: Das gibt die Abhaengigkeit `angemeldet` allen Wegen ausser `/v1/ich` und
+    `/v1/ich/melden`. Das Mitglied ist frisch aus dem Speicher gelesen und nie None."""
+
+    org: str
+    mitglied: Mitglied
     kennung: str
 
 
@@ -286,19 +296,19 @@ def erlaubt(ja: bool) -> None:
         raise _Fehler(403, NICHT_ERLAUBT)
 
 
-def abteilungen_von(speicher: Speicher, ich: Angemeldet) -> dict[str, Abteilung]:
+def abteilungen_von(speicher: Speicher, ich: Eingeordnet) -> dict[str, Abteilung]:
     return {a.id: a for a in speicher.abteilungen(ich.org)}
 
 
-def mitglieder_von(speicher: Speicher, ich: Angemeldet) -> dict[str, Mitglied]:
+def mitglieder_von(speicher: Speicher, ich: Eingeordnet) -> dict[str, Mitglied]:
     return {m.id: m for m in speicher.mitglieder(ich.org)}
 
 
-def namen_von(speicher: Speicher, ich: Angemeldet) -> dict[str, str]:
+def namen_von(speicher: Speicher, ich: Eingeordnet) -> dict[str, str]:
     return {m.id: m.name for m in speicher.mitglieder(ich.org)}
 
 
-def sichtbares_projekt(speicher: Speicher, ich: Angemeldet, projekt_id: str) -> Projekt:
+def sichtbares_projekt(speicher: Speicher, ich: Eingeordnet, projekt_id: str) -> Projekt:
     """Das Projekt, wie `GET /v1/projekte/{id}` es zeigt; unbekannt, fremd oder verborgen: 404."""
     projekt = speicher.projekt(ich.org, projekt_id)
     if projekt is None or verborgen(ich.mitglied, projekt):
@@ -306,7 +316,7 @@ def sichtbares_projekt(speicher: Speicher, ich: Angemeldet, projekt_id: str) -> 
     return projekt
 
 
-def zugriffe_festhalten(speicher: Speicher, ich: Angemeldet, projekt_id: str, gemeldet: tuple[str, ...],
+def zugriffe_festhalten(speicher: Speicher, ich: Eingeordnet, projekt_id: str, gemeldet: tuple[str, ...],
                         weg: str, jetzt: datetime) -> None:
     """Je vertraulichem Feld mit Wert, das eine Antwort zu diesem Projekt ausliefert, ein Eintrag im Protokoll.
 
@@ -317,13 +327,13 @@ def zugriffe_festhalten(speicher: Speicher, ich: Angemeldet, projekt_id: str, ge
         speicher.zugriff_festhalten(ich.org, ich.mitglied.id, projekt_id, feld, weg, jetzt)
 
 
-def klassen_fuer(speicher: Speicher, ich: Angemeldet, projekt: Projekt) -> frozenset[Klasse]:
+def klassen_fuer(speicher: Speicher, ich: Eingeordnet, projekt: Projekt) -> frozenset[Klasse]:
     """Die Klassen (felder.py), die `ich` bei `projekt` sieht; einmal je Projekt und Anfrage gerechnet."""
     anteile = speicher.anteile(ich.org, projekt.id)
     return felder.klassen(ich.mitglied, projekt, rechte.beteiligt(ich.mitglied, projekt, anteile))
 
 
-def verlauf_von(speicher: Speicher, ich: Angemeldet, projekt_id: str, namen: dict[str, str],
+def verlauf_von(speicher: Speicher, ich: Eingeordnet, projekt_id: str, namen: dict[str, str],
                 klassen: frozenset[Klasse]) -> list[dict]:
     """Der Verlauf eines Projekts, neuester Eintrag zuerst. Ohne Urheber war es die Pruefung oder der Agent."""
     def urheber(e: VerlaufsEintrag) -> str:
@@ -363,7 +373,7 @@ def _anteil(anteil: Anteil, stand: Fortschritt, pakete: list[Arbeitspaket],
     }
 
 
-def _projekt(speicher: Speicher, ich: Angemeldet, projekt: Projekt, abteilungen: dict[str, Abteilung],
+def _projekt(speicher: Speicher, ich: Eingeordnet, projekt: Projekt, abteilungen: dict[str, Abteilung],
              klassen: frozenset[Klasse], namen: dict[str, str] | None = None) -> tuple[dict, tuple[str, ...]]:
     """Ein Projekt mit gerechnetem Fortschritt, nur mit den Feldern aus `klassen`. Mit `namen` zusaetzlich
     alle Einzelheiten. Dazu die vertraulichen Felder mit Wert, die durchgingen (`felder.zeigen_gemeldet`):
@@ -514,20 +524,20 @@ def app_bauen(speicher: Speicher, wer: Callable[[Request], Angemeldet],
     def ist_anwaerter(ich: Angemeldet) -> bool:
         return any(a.kennung == ich.kennung for a in speicher.anwaerter(ich.org))
 
-    def angemeldet(request: Request) -> Angemeldet:
+    def angemeldet(request: Request) -> Eingeordnet:
         """Die Abhaengigkeit aller Wege ausser `/v1/ich` und `/v1/ich/melden`: nur Eingeordnete, sonst 403."""
         ich = anmeldung(request)
         if ich.mitglied is None:
             raise NichtEingeordnet(ist_anwaerter(ich))
-        return ich
+        return Eingeordnet(ich.org, ich.mitglied, ich.kennung)
 
-    def anteil_laden(ich: Angemeldet, anteil_id: str) -> Anteil:
+    def anteil_laden(ich: Eingeordnet, anteil_id: str) -> Anteil:
         anteil = speicher.anteil(ich.org, anteil_id)
         if anteil is None:
             raise _Fehler(404, NICHT_GEFUNDEN)
         return anteil
 
-    def paket_laden(ich: Angemeldet, paket_id: str) -> tuple[Arbeitspaket, Anteil]:
+    def paket_laden(ich: Eingeordnet, paket_id: str) -> tuple[Arbeitspaket, Anteil]:
         paket = speicher.paket(ich.org, paket_id)
         if paket is None:
             raise _Fehler(404, NICHT_GEFUNDEN)
@@ -560,11 +570,11 @@ def app_bauen(speicher: Speicher, wer: Callable[[Request], Angemeldet],
         return {"eingeordnet": False, "anwaerter": True}
 
     @app.get("/v1/abteilungen")
-    def abteilungen_lesen(ich: Angemeldet = Depends(angemeldet)):
+    def abteilungen_lesen(ich: Eingeordnet = Depends(angemeldet)):
         return [{"id": a.id, "name": a.name} for a in speicher.abteilungen(ich.org)]
 
     @app.get("/v1/portfolios/{abteilung_id}")
-    def portfolio_lesen(abteilung_id: str, ich: Angemeldet = Depends(angemeldet)):
+    def portfolio_lesen(abteilung_id: str, ich: Eingeordnet = Depends(angemeldet)):
         abteilungen = abteilungen_von(speicher, ich)
         if abteilung_id not in abteilungen:
             raise _Fehler(404, NICHT_GEFUNDEN)
@@ -585,7 +595,7 @@ def app_bauen(speicher: Speicher, wer: Callable[[Request], Angemeldet],
             zugriffe_festhalten(speicher, ich, kennung, gemeldet, f"/v1/portfolios/{abteilung_id}", jetzt)
         return {"abteilung": _abteilung(abteilungen, abteilung_id), "projekte": projekte}
 
-    def projekt_ansicht(ich: Angemeldet, projekt: Projekt, weg: str) -> dict:
+    def projekt_ansicht(ich: Eingeordnet, projekt: Projekt, weg: str) -> dict:
         """Das Projekt mit allen Einzelheiten, die `ich` sieht; liefert es den Verweis aus, steht das im Protokoll."""
         klassen = klassen_fuer(speicher, ich, projekt)
         abteilungen, mitglieder = abteilungen_von(speicher, ich), mitglieder_von(speicher, ich)
@@ -599,13 +609,13 @@ def app_bauen(speicher: Speicher, wer: Callable[[Request], Angemeldet],
         return antwort
 
     @app.get("/v1/projekte/{projekt_id}")
-    def projekt_lesen(projekt_id: str, ich: Angemeldet = Depends(angemeldet)):
+    def projekt_lesen(projekt_id: str, ich: Eingeordnet = Depends(angemeldet)):
         projekt = sichtbares_projekt(speicher, ich, projekt_id)
         return projekt_ansicht(ich, projekt, f"/v1/projekte/{projekt.id}")
 
     # --- Schreiben: Ziel laden (404), Recht pruefen (403), dann der Speicher ------------------
     @app.post("/v1/projekte/{projekt_id}/anteile", status_code=201)
-    def anteil_anlegen(projekt_id: str, rumpf: AnteilNeu, ich: Angemeldet = Depends(angemeldet)):
+    def anteil_anlegen(projekt_id: str, rumpf: AnteilNeu, ich: Eingeordnet = Depends(angemeldet)):
         projekt = sichtbares_projekt(speicher, ich, projekt_id)
         erlaubt(rechte.darf_fuehren(ich.mitglied, projekt))
         neu = speicher.anteil_anlegen(ich.org, projekt.id, rumpf.abteilung_id, rumpf.start_monat,
@@ -616,7 +626,7 @@ def app_bauen(speicher: Speicher, wer: Callable[[Request], Angemeldet],
         return next(a for a in sicht["anteile"] if a["id"] == neu.id)
 
     @app.post("/v1/projekte/{projekt_id}/vertrag")
-    def vertrag_setzen(projekt_id: str, rumpf: VertragNeu, ich: Angemeldet = Depends(angemeldet)):
+    def vertrag_setzen(projekt_id: str, rumpf: VertragNeu, ich: Eingeordnet = Depends(angemeldet)):
         projekt = sichtbares_projekt(speicher, ich, projekt_id)
         erlaubt(rechte.darf_vertrag_setzen(ich.mitglied, projekt))
         try:
@@ -638,7 +648,7 @@ def app_bauen(speicher: Speicher, wer: Callable[[Request], Angemeldet],
             raise _Fehler(409, satz) from None
 
     @app.post("/v1/projekte/{projekt_id}/angaben")
-    def angaben_pflegen(projekt_id: str, rumpf: AngabenPflege, ich: Angemeldet = Depends(angemeldet)):
+    def angaben_pflegen(projekt_id: str, rumpf: AngabenPflege, ich: Eingeordnet = Depends(angemeldet)):
         projekt = sichtbares_projekt(speicher, ich, projekt_id)
         erlaubt(rechte.darf_angaben_pflegen(ich.mitglied, projekt))
         neu = erst_nach_der_annahme(
@@ -648,7 +658,7 @@ def app_bauen(speicher: Speicher, wer: Callable[[Request], Angemeldet],
         return projekt_ansicht(ich, neu, f"/v1/projekte/{neu.id}/angaben")
 
     @app.post("/v1/projekte/{projekt_id}/projektleitung")
-    def projektleitung_benennen(projekt_id: str, rumpf: ProjektleitungNeu, ich: Angemeldet = Depends(angemeldet)):
+    def projektleitung_benennen(projekt_id: str, rumpf: ProjektleitungNeu, ich: Eingeordnet = Depends(angemeldet)):
         projekt = sichtbares_projekt(speicher, ich, projekt_id)
         erlaubt(rechte.darf_projektleitung_benennen(ich.mitglied))
         neu = erst_nach_der_annahme(
@@ -657,7 +667,7 @@ def app_bauen(speicher: Speicher, wer: Callable[[Request], Angemeldet],
             LEITUNG_ERST_AB_ANGENOMMEN)
         return projekt_ansicht(ich, neu, f"/v1/projekte/{neu.id}/projektleitung")
 
-    def paket_antwort(ich: Angemeldet, paket: Arbeitspaket, anteil: Anteil) -> dict:
+    def paket_antwort(ich: Eingeordnet, paket: Arbeitspaket, anteil: Anteil) -> dict:
         """Ein Paket, wie das Projekt seines Anteils es `ich` zeigt."""
         projekt = speicher.projekt(ich.org, anteil.projekt_id)
         if projekt is None:  # ein Anteil gehoert immer zu einem Projekt; geloescht wird nichts
@@ -665,21 +675,21 @@ def app_bauen(speicher: Speicher, wer: Callable[[Request], Angemeldet],
         return _paket(paket, namen_von(speicher, ich), klassen_fuer(speicher, ich, projekt))
 
     @app.post("/v1/anteile/{anteil_id}/arbeitspakete", status_code=201)
-    def paket_anlegen(anteil_id: str, rumpf: PaketNeu, ich: Angemeldet = Depends(angemeldet)):
+    def paket_anlegen(anteil_id: str, rumpf: PaketNeu, ich: Eingeordnet = Depends(angemeldet)):
         anteil = anteil_laden(ich, anteil_id)
         erlaubt(rechte.darf_planen(ich.mitglied, anteil))
         neu = speicher.paket_anlegen(ich.org, anteil.id, rumpf.titel, rumpf.aufwand_pt, ich.mitglied.id, uhr())
         return paket_antwort(ich, neu, anteil)
 
     @app.put("/v1/arbeitspakete/{paket_id}/stand")
-    def stand_setzen(paket_id: str, rumpf: StandNeu, ich: Angemeldet = Depends(angemeldet)):
+    def stand_setzen(paket_id: str, rumpf: StandNeu, ich: Eingeordnet = Depends(angemeldet)):
         paket, anteil = paket_laden(ich, paket_id)
         erlaubt(rechte.darf_stand_setzen(ich.mitglied, anteil))
         neu = speicher.paket_stand_setzen(ich.org, paket.id, rumpf.stand, ich.mitglied.id, uhr())
         return paket_antwort(ich, neu, anteil)
 
     @app.put("/v1/arbeitspakete/{paket_id}/aufwand")
-    def aufwand_setzen(paket_id: str, rumpf: AufwandNeu, ich: Angemeldet = Depends(angemeldet)):
+    def aufwand_setzen(paket_id: str, rumpf: AufwandNeu, ich: Eingeordnet = Depends(angemeldet)):
         paket, anteil = paket_laden(ich, paket_id)
         erlaubt(rechte.darf_planen(ich.mitglied, anteil))
         neu = speicher.paket_aufwand_setzen(ich.org, paket.id, rumpf.aufwand_pt, ich.mitglied.id, uhr())

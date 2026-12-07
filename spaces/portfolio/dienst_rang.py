@@ -26,7 +26,7 @@ from spaces.portfolio import felder, rechte
 from spaces.portfolio.dienst import (
     NICHT_GEFUNDEN,
     UNBEKANNT,
-    Angemeldet,
+    Eingeordnet,
     _abteilung,
     _Fehler,
     _Rumpf,
@@ -134,7 +134,7 @@ def herkunft_felder(speicher: Speicher, org: str, projekt: Projekt, mitglieder: 
     }, klassen)
 
 
-def _zeile(speicher: Speicher, ich: Angemeldet, r: Rangfolge, projekt: Projekt,
+def _zeile(speicher: Speicher, ich: Eingeordnet, r: Rangfolge, projekt: Projekt,
            mitglieder: dict[str, Mitglied], abteilungen: dict[str, Abteilung]) -> dict:
     """Die Zeile eines Projekts, nur mit den Feldern, die `ich` bei diesem Projekt sieht."""
     namen = {m.id: m.name for m in mitglieder.values()}
@@ -154,7 +154,7 @@ def _zeile(speicher: Speicher, ich: Angemeldet, r: Rangfolge, projekt: Projekt,
     }, klassen_fuer(speicher, ich, projekt))
 
 
-def _auslastung(speicher: Speicher, ich: Angemeldet, r: Rangfolge, monate: list[str],
+def _auslastung(speicher: Speicher, ich: Eingeordnet, r: Rangfolge, monate: list[str],
                 abteilungen: dict[str, Abteilung]) -> list[dict]:
     """Je Abteilung (nach Name) die Monate mit Kapazitaet und Last aller Projekte der Rangfolge."""
     geordnet = sorted(abteilungen.values(), key=lambda a: (a.name, a.id))
@@ -170,11 +170,11 @@ def _auslastung(speicher: Speicher, ich: Angemeldet, r: Rangfolge, monate: list[
 
 
 # --- Die Wege ---------------------------------------------------------------------------------
-def rang_wege(app: FastAPI, speicher: Speicher, angemeldet: Callable[[Request], Angemeldet],
+def rang_wege(app: FastAPI, speicher: Speicher, angemeldet: Callable[[Request], Eingeordnet],
               uhr: Callable[[], datetime]) -> None:
     """Haengt die Wege der Rangfolge an `app`. Die Fehlerbehandlung kommt von dienst.app_bauen."""
 
-    def zeile_fuer(ich: Angemeldet, projekt_id: str) -> dict:
+    def zeile_fuer(ich: Eingeordnet, projekt_id: str) -> dict:
         """Die Zeile eines Projekts aus einer frisch gerechneten Rangfolge (Rang None ausserhalb)."""
         projekt = sichtbares_projekt(speicher, ich, projekt_id)
         r = rang_rechnen(speicher, ich.org, uhr().date())
@@ -182,7 +182,7 @@ def rang_wege(app: FastAPI, speicher: Speicher, angemeldet: Callable[[Request], 
 
     # --- Lesen ------------------------------------------------------------------------------
     @app.get("/v1/rangfolge")
-    def rangfolge_lesen(ich: Angemeldet = Depends(angemeldet)):
+    def rangfolge_lesen(ich: Eingeordnet = Depends(angemeldet)):
         r = rang_rechnen(speicher, ich.org, uhr().date())
         mitglieder, abteilungen = mitglieder_von(speicher, ich), abteilungen_von(speicher, ich)
         monate = [monat_plus(r.ab_monat, i) for i in range(MONATE)]
@@ -193,7 +193,7 @@ def rang_wege(app: FastAPI, speicher: Speicher, angemeldet: Callable[[Request], 
 
     # --- Schreiben: Ziel laden (404), Recht pruefen (403), dann der Speicher ------------------
     @app.put("/v1/kapazitaet")
-    def kapazitaet_setzen(rumpf: KapazitaetRumpf, ich: Angemeldet = Depends(angemeldet)):
+    def kapazitaet_setzen(rumpf: KapazitaetRumpf, ich: Eingeordnet = Depends(angemeldet)):
         abteilungen = abteilungen_von(speicher, ich)
         if rumpf.abteilung_id not in abteilungen:  # unbekannt oder aus einer anderen Organisation
             raise _Fehler(404, NICHT_GEFUNDEN)
@@ -203,7 +203,7 @@ def rang_wege(app: FastAPI, speicher: Speicher, angemeldet: Callable[[Request], 
         return {"abteilung": _abteilung(abteilungen, neu.abteilung_id), "monat": neu.monat, "tage": neu.tage}
 
     @app.post("/v1/projekte/{projekt_id}/vorziehen")
-    def vorziehen(projekt_id: str, rumpf: GrundRumpf, ich: Angemeldet = Depends(angemeldet)):
+    def vorziehen(projekt_id: str, rumpf: GrundRumpf, ich: Eingeordnet = Depends(angemeldet)):
         projekt = sichtbares_projekt(speicher, ich, projekt_id)
         erlaubt(rechte.darf_ueberstimmen(ich.mitglied, projekt))
         try:
@@ -213,7 +213,7 @@ def rang_wege(app: FastAPI, speicher: Speicher, angemeldet: Callable[[Request], 
         return zeile_fuer(ich, projekt.id)
 
     @app.post("/v1/projekte/{projekt_id}/vorziehen/entfernen")
-    def vorziehen_entfernen(projekt_id: str, rumpf: GrundRumpf, ich: Angemeldet = Depends(angemeldet)):
+    def vorziehen_entfernen(projekt_id: str, rumpf: GrundRumpf, ich: Eingeordnet = Depends(angemeldet)):
         projekt = sichtbares_projekt(speicher, ich, projekt_id)
         erlaubt(rechte.darf_ueberstimmen(ich.mitglied, projekt))
         speicher.vorziehen_entfernen(ich.org, projekt.id, rumpf.grund, ich.mitglied.id, uhr())

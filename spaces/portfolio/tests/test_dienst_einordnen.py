@@ -21,7 +21,7 @@ with warnings.catch_warnings():
 
 from spaces.portfolio import rechte
 from spaces.portfolio.beispiel import BeispielPruefer
-from spaces.portfolio.dienst import Angemeldet, NichtAngemeldet, app_bauen
+from spaces.portfolio.dienst import Angemeldet, Eingeordnet, NichtAngemeldet, app_bauen
 from spaces.portfolio.gespraech import BeispielFuehrer
 from spaces.portfolio.modell import Anwaerter, Mitglied
 from spaces.portfolio.plan import BeispielPlaner
@@ -188,6 +188,18 @@ def test_einordnen_prueft(s):
     assert s.anwaerter(ORG) == [a] and len(s.org_verlauf(ORG)) == 1
 
 
+def test_einordnen_wenn_die_kennung_inzwischen_mitglied_ist(s, c):
+    a = gemeldet(s)
+    s.mitglied_anlegen(ORG, "Ole", kennung(s, "IT"), "mitarbeit", zugang_kennung=NEU)  # auf anderem Weg
+    with pytest.raises(Doppelt):
+        s.einordnen(ORG, a.id, kennung(s, "IT"), "leitung", gesa(s), T)
+    assert s.anwaerter(ORG) == [a] and len(s.mitglieder(ORG)) == 8 and len(s.org_verlauf(ORG)) == 1
+    antwort = c("Gesa").post(f"/v1/anwaerter/{a.id}/einordnen", json={"abteilung_id": kennung(s, "IT"),
+                                                                     "stufe": "leitung"})
+    assert antwort.status_code == 409
+    assert antwort.json() == {"fehler": "Diese Anmeldung gehört schon zu einem Mitglied."}
+
+
 def test_ablehnen_und_24_stunden_sperre(s):
     a = gemeldet(s)
     with pytest.raises(Ungueltig):
@@ -310,6 +322,18 @@ def test_anwaerter_bekommt_auf_jedem_weg_403(app, c, s):
         assert antwort.status_code == 403, (methode, pfad)
         assert antwort.json() == {"fehler": EINORDNEN_SATZ, "anwaerter": False}
     assert len(s.anwaerter(ORG)) == 1
+
+
+def test_wege_bekommen_eine_eingeordnete_anmeldung(app):
+    """Jeder Weg hinter `angemeldet` bekommt `Eingeordnet` (Mitglied nie None); nur /v1/ich* die `Angemeldet`."""
+    typen = {}
+    for route in app.routes:
+        if isinstance(route, APIRoute) and route.path.startswith("/v1/"):
+            for abhaengig in route.dependant.dependencies:
+                typen[(route.path, tuple(sorted(route.methods)))] = abhaengig.call.__annotations__["return"]
+    assert {k: v for k, v in typen.items() if v != "Eingeordnet"} == {
+        ("/v1/ich", ("GET",)): "Angemeldet", ("/v1/ich/melden", ("POST",)): "Angemeldet"}
+    assert Eingeordnet.__dataclass_fields__["mitglied"].type == "Mitglied"
 
 
 def test_ich_fuer_anwaerter_und_mitglied(c, s):

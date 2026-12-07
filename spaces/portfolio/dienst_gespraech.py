@@ -28,7 +28,7 @@ from datetime import date, datetime
 from fastapi import Depends, FastAPI, Request
 
 from spaces.portfolio.abo import AboFehler
-from spaces.portfolio.dienst import NICHT_GEFUNDEN, Angemeldet, _Fehler, _Rumpf, _zeit
+from spaces.portfolio.dienst import NICHT_GEFUNDEN, Eingeordnet, _Fehler, _Rumpf, _zeit
 from spaces.portfolio.dienst_eingang import LeerRumpf
 from spaces.portfolio.eingang import FEHLT_SATZ
 from spaces.portfolio.gespraech import (
@@ -189,38 +189,38 @@ def _schritt(speicher: Speicher, fuehrer: Fuehrer, org: str, gespraech_id: str, 
 
 
 # --- Die Wege ---------------------------------------------------------------------------------
-def gespraech_wege(app: FastAPI, speicher: Speicher, angemeldet: Callable[[Request], Angemeldet],
+def gespraech_wege(app: FastAPI, speicher: Speicher, angemeldet: Callable[[Request], Eingeordnet],
                    uhr: Callable[[], datetime], fuehrer: Fuehrer | None,
                    starten: Callable[[Callable[[], None]], None]) -> None:
     """Haengt die Wege des Gespraechs an `app`. Die Fehlerbehandlung kommt von dienst.app_bauen."""
 
-    def eigenes(ich: Angemeldet, gespraech_id: str) -> Gespraech:
+    def eigenes(ich: Eingeordnet, gespraech_id: str) -> Gespraech:
         """Das Gespraech der angemeldeten Person; ein fremdes ist wie ein unbekanntes 404."""
         gespraech = speicher.gespraech(ich.org, gespraech_id)
         if gespraech is None or gespraech.mitglied_id != ich.mitglied.id:
             raise _Fehler(404, NICHT_GEFUNDEN)
         return gespraech
 
-    def antwort(ich: Angemeldet, gespraech: Gespraech) -> dict:
+    def antwort(ich: Eingeordnet, gespraech: Gespraech) -> dict:
         return gespraech_antwort(gespraech, namen_der_organisation(speicher, ich.org), uhr())
 
     # --- Lesen ------------------------------------------------------------------------------
     @app.get("/v1/gespraeche")
-    def gespraeche_lesen(ich: Angemeldet = Depends(angemeldet)):
+    def gespraeche_lesen(ich: Eingeordnet = Depends(angemeldet)):
         return [{"id": g.id, "begonnen_am": _zeit(g.begonnen_am), "stand": g.stand, "vorhaben_id": g.vorhaben_id}
                 for g in speicher.gespraeche_von(ich.org, ich.mitglied.id)]
 
     @app.get("/v1/gespraeche/{gespraech_id}")
-    def gespraech_lesen(gespraech_id: str, ich: Angemeldet = Depends(angemeldet)):
+    def gespraech_lesen(gespraech_id: str, ich: Eingeordnet = Depends(angemeldet)):
         return antwort(ich, eigenes(ich, gespraech_id))
 
     # --- Schreiben: Ziel laden (404), dann der Speicher ---------------------------------------
     @app.post("/v1/gespraeche", status_code=201)
-    def gespraech_beginnen(rumpf: LeerRumpf, ich: Angemeldet = Depends(angemeldet)):
+    def gespraech_beginnen(rumpf: LeerRumpf, ich: Eingeordnet = Depends(angemeldet)):
         return antwort(ich, speicher.gespraech_beginnen(ich.org, ich.mitglied.id, uhr()))
 
     @app.post("/v1/gespraeche/{gespraech_id}/nachrichten", status_code=202)
-    def nachricht_senden(gespraech_id: str, rumpf: NachrichtRumpf, ich: Angemeldet = Depends(angemeldet)):
+    def nachricht_senden(gespraech_id: str, rumpf: NachrichtRumpf, ich: Eingeordnet = Depends(angemeldet)):
         eigenes(ich, gespraech_id)
         if fuehrer is None:
             raise _Fehler(409, KEIN_FUEHRER)
@@ -230,7 +230,7 @@ def gespraech_wege(app: FastAPI, speicher: Speicher, angemeldet: Callable[[Reque
         return ergebnis
 
     @app.post("/v1/gespraeche/{gespraech_id}/uebernehmen", status_code=201)
-    def uebernehmen(gespraech_id: str, rumpf: LeerRumpf, ich: Angemeldet = Depends(angemeldet)):
+    def uebernehmen(gespraech_id: str, rumpf: LeerRumpf, ich: Eingeordnet = Depends(angemeldet)):
         eigenes(ich, gespraech_id)
         projekt = speicher.gespraech_uebernehmen(ich.org, gespraech_id, ich.mitglied.id, uhr())
         return {"vorhaben_id": projekt.id}
