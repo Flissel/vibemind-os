@@ -439,6 +439,11 @@ def _ablehnen(v: TestClient) -> tuple[str, dict]:
     return f"/v1/anwaerter/{_anwaerter(v)}/ablehnen", {"grund": "Gehört nicht zur Firma."}
 
 
+def _auskunft(v: TestClient) -> tuple[str, dict]:
+    sicht_als(v, "Ilja")
+    return "/v1/auskunft", {"frage": "Was läuft gerade?", "verlauf": []}
+
+
 def _einordnung_aendern(v: TestClient) -> tuple[str, dict]:
     sicht_als(v, "Gesa")
     ilja = next(m["id"] for m in v.get("/v1/mitglieder").json() if m["name"] == "Ilja")
@@ -480,6 +485,7 @@ GUELTIG: dict[tuple[str, str], Callable[[TestClient], tuple[str, dict]]] = {
     ("POST", "/v1/anwaerter/{anwaerter_id}/einordnen"): _einordnen,
     ("POST", "/v1/anwaerter/{anwaerter_id}/ablehnen"): _ablehnen,
     ("POST", "/v1/mitglieder/{mitglied_id}/einordnung"): _einordnung_aendern,
+    ("POST", "/v1/auskunft"): _auskunft,
 }
 
 # Die Gegenprobe dieses Wegs haengt vom Stand ab, nicht vom Rumpf: Der Rumpf kommt durch, die

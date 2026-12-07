@@ -36,6 +36,7 @@ from pydantic import BaseModel, ConfigDict
 
 from spaces.portfolio.abo import anschluss_aus_umgebung
 from spaces.portfolio.abo_pruefer import AboPruefer
+from spaces.portfolio.auskunft import Auskunft, BeispielAuskunft
 from spaces.portfolio.beispiel import ORG, BeispielPruefer, beispielfirma
 from spaces.portfolio.dienst import Angemeldet, NichtAngemeldet, app_bauen
 from spaces.portfolio.gespraech import AboFuehrer, BeispielFuehrer, Fuehrer
@@ -74,12 +75,14 @@ def im_faden(lauf: Callable[[], None]) -> None:
 
 def vorschau_app(jetzt: datetime | None = None, pruefer: Pruefer | None = None,
                  fuehrer: Fuehrer | None = None, planer: Planer | None = None,
-                 starten: Callable[[Callable[[], None]], None] | None = None) -> FastAPI:
+                 starten: Callable[[Callable[[], None]], None] | None = None,
+                 auskunft: Auskunft | None = None) -> FastAPI:
     """Ein frischer Dienst auf einer frischen Beispielfirma, dazu die zwei Wege der Vorschau.
 
     Bewertet wird mit dem `BeispielPruefer` (Tests geben einen anderen als `pruefer`), durchs
     Gespraech fuehrt der `BeispielFuehrer` (oder `fuehrer`), den Plan nach einer Annahme schlaegt
-    der `BeispielPlaner` vor (oder `planer`). Ohne `starten` laeuft das alles in der Anfrage selbst
+    der `BeispielPlaner` vor (oder `planer`), Fragen beantwortet die `BeispielAuskunft` (oder `auskunft`;
+    sie laeuft immer in der Anfrage). Ohne `starten` laeuft das alles in der Anfrage selbst
     (Vorgabe des Dienstes), mit `--abo` in einem eigenen Faden (`im_faden`). Mit `jetzt` steht die Uhr
     des Dienstes auf diesem Zeitpunkt (fuer Tests); ohne laeuft sie mit.
     """
@@ -103,7 +106,8 @@ def vorschau_app(jetzt: datetime | None = None, pruefer: Pruefer | None = None,
 
     mehr = {"starten": starten} if starten is not None else {}
     app = app_bauen(speicher, wer, uhr=uhr, pruefer=pruefer or BeispielPruefer(),
-                    fuehrer=fuehrer or BeispielFuehrer(), planer=planer or BeispielPlaner(), **mehr)
+                    fuehrer=fuehrer or BeispielFuehrer(), planer=planer or BeispielPlaner(),
+                    auskunft=auskunft or BeispielAuskunft(), **mehr)
 
     @app.get("/vorschau/personen")
     def personen_lesen():

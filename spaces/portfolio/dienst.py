@@ -23,7 +23,8 @@ immer mit `{"fehler": "<Satz>"}`. Die Wege des Eingangs (Vorhaben, Belege, Bewer
 Entscheidung) stehen in dienst_eingang.py, die der Rangfolge (Rangfolge, Kapazitaet, Vorziehen)
 in dienst_rang.py, die des Gespraechs mit dem Agenten in dienst_gespraech.py, die des Plan-Vorschlags
 und der Hinweise in dienst_plan.py, die der Verwaltung (Abteilungen, Ziele, Verlauf der Organisation,
-Protokoll der Zugriffe) in dienst_verwaltung.py; `app_bauen` haengt sie an. Jedes Projekt in Portfolio und Projektsicht traegt
+Protokoll der Zugriffe) in dienst_verwaltung.py, die der Auskunft im Chat in dienst_auskunft.py; `app_bauen`
+haengt sie an. Jedes Projekt in Portfolio und Projektsicht traegt
 dazu Rang und Bewertung, gerechnet einmal je Anfrage.
 
 Wer fragt, kommt mit einer Kennung des Zugangsdienstes. Ist sie (noch) kein Mitglied, antwortet jeder Weg 403
@@ -44,7 +45,7 @@ import re
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
 from pathlib import Path
-from typing import Callable, Literal
+from typing import TYPE_CHECKING, Callable, Literal
 
 from fastapi import Depends, FastAPI, Request
 from fastapi.exceptions import RequestValidationError
@@ -53,6 +54,7 @@ from pydantic import BaseModel, ConfigDict, field_validator
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from spaces.portfolio import felder, rechte
+from spaces.portfolio.auskunft import Auskunft
 from spaces.portfolio.eingang import FEHLT_SATZ
 from spaces.portfolio.felder import Klasse
 from spaces.portfolio.fortschritt import Fortschritt, projekt_fortschritt
@@ -81,6 +83,9 @@ from spaces.portfolio.speicher import (
     vertrag_setzbar,
     von_hand_beteiligen,
 )
+
+if TYPE_CHECKING:
+    from spaces.portfolio.dienst_rang import Rangfolge
 
 log = logging.getLogger("portfolio")
 
@@ -432,6 +437,22 @@ def _projekt(speicher: Speicher, ich: Eingeordnet, projekt: Projekt, abteilungen
     return felder.zeigen_gemeldet("projekt", antwort, klassen)
 
 
+def projekt_sicht(speicher: Speicher, ich: Eingeordnet, projekt: Projekt, klassen: frozenset[Klasse],
+                  reihe: Rangfolge, abteilungen: dict[str, Abteilung],
+                  mitglieder: dict[str, Mitglied]) -> tuple[dict, tuple[str, ...]]:
+    """Das Projekt mit allen Einzelheiten, Rang und Herkunft, nur mit den Feldern aus `klassen`: die Antwort
+    von `GET /v1/projekte/{id}` und je Projekt die Unterlage der Auskunft. Dazu die vertraulichen Felder mit
+    Wert, die durchgingen; wer die Antwort ausliefert, haelt sie mit `zugriffe_festhalten` fest. Schreibt nichts.
+    """
+    from spaces.portfolio.dienst_rang import herkunft_felder, rang_felder  # baut auf diesem Modul auf
+
+    namen = {m.id: m.name for m in mitglieder.values()}
+    antwort, gemeldet = _projekt(speicher, ich, projekt, abteilungen, klassen, namen)
+    antwort.update(felder.zeigen("rang", rang_felder(speicher, ich.org, reihe, projekt.id, namen), klassen))
+    antwort.update(herkunft_felder(speicher, ich.org, projekt, mitglieder, abteilungen, klassen))
+    return antwort, gemeldet
+
+
 def _sofort(lauf: Callable[[], None]) -> None:
     lauf()
 
@@ -442,17 +463,19 @@ def app_bauen(speicher: Speicher, wer: Callable[[Request], Angemeldet],
               pruefer: Pruefer | None = None,
               starten: Callable[[Callable[[], None]], None] = _sofort,
               fuehrer: Fuehrer | None = None,
-              planer: Planer | None = None) -> FastAPI:
+              planer: Planer | None = None,
+              auskunft: Auskunft | None = None) -> FastAPI:
     """Die App. Ohne `pruefer` wird nichts bewertet, ohne `fuehrer` antwortet im Gespraech kein Agent,
-    ohne `planer` entsteht kein Plan-Vorschlag. `starten` fuehrt einen Prueflauf, einen Schritt des
-    Gespraechs oder einen Plan-Lauf aus; die Vorgabe sofort in der Anfrage, im Betrieb etwa in einem
-    eigenen Thread."""
-    # Erst hier: dienst_eingang, dienst_rang, dienst_gespraech, dienst_plan und dienst_verwaltung bauen
-    # auf diesem Modul auf (Ruempfe, Antworten, Fehler).
+    ohne `planer` entsteht kein Plan-Vorschlag, ohne `auskunft` antwortet `POST /v1/auskunft` mit 404.
+    `starten` fuehrt einen Prueflauf, einen Schritt des Gespraechs oder einen Plan-Lauf aus; die Vorgabe
+    sofort in der Anfrage, im Betrieb etwa in einem eigenen Thread. Die Auskunft laeuft immer in der Anfrage."""
+    # Erst hier: dienst_eingang, dienst_rang, dienst_gespraech, dienst_plan, dienst_verwaltung und
+    # dienst_auskunft bauen auf diesem Modul auf (Ruempfe, Antworten, Fehler).
+    from spaces.portfolio.dienst_auskunft import auskunft_wege
     from spaces.portfolio.dienst_eingang import eingang_wege
     from spaces.portfolio.dienst_gespraech import gespraech_wege
     from spaces.portfolio.dienst_plan import plan_wege, vorschlag_anstossen
-    from spaces.portfolio.dienst_rang import herkunft_felder, rang_felder, rang_rechnen, rang_wege
+    from spaces.portfolio.dienst_rang import rang_felder, rang_rechnen, rang_wege
     from spaces.portfolio.dienst_verwaltung import verwaltung_wege
 
     app = FastAPI(title="portfolio", docs_url=None, redoc_url=None, openapi_url=None)
@@ -598,13 +621,10 @@ def app_bauen(speicher: Speicher, wer: Callable[[Request], Angemeldet],
     def projekt_ansicht(ich: Eingeordnet, projekt: Projekt, weg: str) -> dict:
         """Das Projekt mit allen Einzelheiten, die `ich` sieht; liefert es den Verweis aus, steht das im Protokoll."""
         klassen = klassen_fuer(speicher, ich, projekt)
-        abteilungen, mitglieder = abteilungen_von(speicher, ich), mitglieder_von(speicher, ich)
-        namen = {m.id: m.name for m in mitglieder.values()}
-        antwort, gemeldet = _projekt(speicher, ich, projekt, abteilungen, klassen, namen)
         jetzt = uhr()
         reihe = rang_rechnen(speicher, ich.org, jetzt.date())
-        antwort.update(felder.zeigen("rang", rang_felder(speicher, ich.org, reihe, projekt.id, namen), klassen))
-        antwort.update(herkunft_felder(speicher, ich.org, projekt, mitglieder, abteilungen, klassen))
+        antwort, gemeldet = projekt_sicht(speicher, ich, projekt, klassen, reihe, abteilungen_von(speicher, ich),
+                                          mitglieder_von(speicher, ich))
         zugriffe_festhalten(speicher, ich, projekt.id, gemeldet, weg, jetzt)
         return antwort
 
@@ -704,6 +724,7 @@ def app_bauen(speicher: Speicher, wer: Callable[[Request], Angemeldet],
     gespraech_wege(app, speicher, angemeldet, uhr, fuehrer, starten)
     plan_wege(app, speicher, angemeldet, uhr, planer, starten)
     verwaltung_wege(app, speicher, angemeldet, uhr)
+    auskunft_wege(app, speicher, angemeldet, uhr, auskunft)
 
     # --- Seiten: nur die Dateien aus SEITEN, ohne Anmeldung (die Daten holt das Skript) -------
     dateien = {name: (WEB / name, art) for name, art in SEITEN.items()}  # fest, beim Bauen der App
