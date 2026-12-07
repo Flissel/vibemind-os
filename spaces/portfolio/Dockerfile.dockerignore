@@ -1,0 +1,44 @@
+# Eigene Ignore-Liste fuer Dockerfile (Build-Kontext ist die Repo-Wurzel, siehe docker-compose.yml).
+# Sie ersetzt die Wurzel-.dockerignore; ins Image kommt nur, was das Dockerfile braucht.
+*
+!spaces/__init__.py
+!spaces/zugang/__init__.py
+!spaces/zugang/einlass.py
+!spaces/coding/seite/vm-chat.js
+!spaces/portfolio/requirements.txt
+!spaces/portfolio/__init__.py
+!spaces/portfolio/abo.py
+!spaces/portfolio/abo_pruefer.py
+!spaces/portfolio/auskunft.py
+!spaces/portfolio/bewertung.py
+!spaces/portfolio/dienst.py
+!spaces/portfolio/dienst_auskunft.py
+!spaces/portfolio/dienst_eingang.py
+!spaces/portfolio/dienst_gespraech.py
+!spaces/portfolio/dienst_plan.py
+!spaces/portfolio/dienst_rang.py
+!spaces/portfolio/dienst_verwaltung.py
+!spaces/portfolio/eingang.py
+!spaces/portfolio/einstellungen.py
+!spaces/portfolio/felder.py
+!spaces/portfolio/fortschritt.py
+!spaces/portfolio/gespraech.py
+!spaces/portfolio/kapazitaet.py
+!spaces/portfolio/lauf.py
+!spaces/portfolio/modell.py
+!spaces/portfolio/pg_speicher.py
+!spaces/portfolio/plan.py
+!spaces/portfolio/pruefung.py
+!spaces/portfolio/rang.py
+!spaces/portfolio/raster.py
+!spaces/portfolio/rechte.py
+!spaces/portfolio/speicher.py
+!spaces/portfolio/verwalten.py
+!spaces/portfolio/zutritt.py
+!spaces/portfolio/web/*
+!spaces/portfolio/deploy/__init__.py
+!spaces/portfolio/deploy/speicher_probe.py
+!spaces/portfolio/deploy/rauchprobe.py
+**/__pycache__/
+# Die echten Dateien des Betreibers (DSN, Schluessel des Abos, Werte) kommen nie hinein.
+spaces/portfolio/laufzeit/
