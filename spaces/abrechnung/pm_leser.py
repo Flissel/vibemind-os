@@ -10,12 +10,20 @@ Status ausser 200 (auch 401 und Weiterleitungen, denen er nicht folgt) und bei e
 auf Protokollebene nicht taugt (JSON-RPC-`error`, `result.isError`, fehlender Inhalt, kein
 JSON-Objekt, mehr als `ANTWORT_MAX` Bytes). Eine Antwort `{"fehler": ...}` des Werkzeugs selbst
 kommt dagegen als Dict zurueck. Ins Log geht nur der Klassenname der Ursache, nie Adresse oder Token.
+
+Zeit: httpx misst `zeitlimit` je Phase (Verbinden, jedes einzelne Lesen). Ein Server, der tropfenweise
+Daten schickt, hielte jede Lesefrist ein und den Leser beliebig lange fest. Deshalb gilt zusaetzlich
+eine Gesamtfrist von `zeitlimit` ab dem Senden, geprueft beim Eintreffen der Kopfzeilen und nach jedem
+Stueck des Rumpfs. Schlimmster Fall bleibt damit etwa 2 x `zeitlimit`: Verbinden kurz vor Ablauf,
+dann eine Lesefrist, bis das naechste Stueck kommt oder httpx abbricht.
 """
 from __future__ import annotations
 
 import itertools
 import json
 import logging
+import re
+import time
 from typing import Mapping
 
 import httpx
@@ -50,6 +58,15 @@ class _OhneErgebnis(_Unbrauchbar):
 
 class _FehlerDesProtokolls(_Unbrauchbar):
     pass
+
+
+class _GesamtfristUeberschritten(_Unbrauchbar):
+    pass
+
+
+# SSE kennt als Zeilenende nur CRLF, CR und LF. str.splitlines() teilt auch an U+2028, U+2029, U+0085
+# und anderen, die pm-mcp roh im JSON eines Werts schickt.
+_SSE_ZEILENENDE = re.compile(r"\r\n|\r|\n")
 
 
 class PmLeser:
@@ -87,9 +104,12 @@ class PmLeser:
             raise PmNichtErreichbar() from None
 
     def _senden(self, rumpf: dict[str, object]) -> tuple[str, bytes]:
+        frist = time.monotonic() + self._zeitlimit
         with self._client.stream("POST", self._url, headers=self._kopf, content=json.dumps(rumpf)) as antwort:
             if antwort.status_code != 200:
                 raise _StatusNicht200()
+            if time.monotonic() > frist:
+                raise _GesamtfristUeberschritten()
             laenge = antwort.headers.get("Content-Length", "")
             if laenge.isdigit() and int(laenge) > ANTWORT_MAX:
                 raise _ZuGross()
@@ -98,6 +118,8 @@ class PmLeser:
                 roh += stueck
                 if len(roh) > ANTWORT_MAX:
                     raise _ZuGross()
+                if time.monotonic() > frist:
+                    raise _GesamtfristUeberschritten()
             art = antwort.headers.get("Content-Type", "").split(";", 1)[0].strip().lower()
         return art, bytes(roh)
 
@@ -140,7 +162,7 @@ def _ist_antwort_auf(nachricht: object, anfrage_id: int) -> bool:
 def _aus_sse(text: str, anfrage_id: int) -> dict[str, object]:
     """Die erste `data:`-Zeile, deren JSON-RPC-Nachricht die eigene `id` traegt. Andere Nachrichten
     (etwa Benachrichtigungen ohne `id`) werden uebersprungen."""
-    for zeile in text.splitlines():
+    for zeile in _SSE_ZEILENENDE.split(text):
         if not zeile.startswith("data:"):
             continue
         try:

@@ -127,6 +127,22 @@ def test_sse_nimmt_die_erste_data_zeile_mit_passender_id():
     assert pm.werkzeug("digest", {}) == {"a": 2}
 
 
+@pytest.mark.parametrize("zeichen", [" ", " ", "\u0085"], ids=["U+2028", "U+2029", "U+0085"])
+@pytest.mark.parametrize("art", ["sse", "json"])
+def test_unicode_zeilentrenner_im_wert_bleiben_im_wert(zeichen: str, art: str):
+    """SSE kennt als Zeilenende nur CR, LF und CRLF. pm-mcp schickt U+2028, U+2029 und U+0085 roh im
+    JSON; ein solcher Titel darf die `data:`-Zeile nicht teilen."""
+    antwort = {"titel": f"A{zeichen}B"}
+    attrappe = PmAttrappe(antworten={"digest": antwort}, art=art)
+    assert leser(attrappe).werkzeug("digest", {}) == antwort
+
+
+def test_sse_zeilenenden_cr_lf_und_crlf():
+    rumpf = ("event: message\rdata: {\"jsonrpc\": \"2.0\", \"method\": \"x\"}\r"
+             + "event: message\ndata: " + json.dumps(ergebnis("{\"a\": 1}"), ensure_ascii=False) + "\n\n")
+    assert PmLeser(URL, TOKEN, transport=roh("text/event-stream", rumpf)).werkzeug("digest", {}) == {"a": 1}
+
+
 def test_fehler_des_werkzeugs_kommt_durch():
     attrappe = PmAttrappe(antworten={"feld_lesen": {"fehler": "x"}})
     assert leser(attrappe).werkzeug("feld_lesen", {"slug": "beispiel-projekt"}) == {"fehler": "x"}
@@ -222,6 +238,28 @@ def test_zeitueberschreitung():
     attrappe = PmAttrappe(antworten={"digest": DIGEST}, ausnahme=httpx.ReadTimeout)
     gestoert(lambda: leser(attrappe).werkzeug("digest", {}))
     assert attrappe.aufrufe == []
+
+
+def test_tropfender_server_endet_nach_der_frist():
+    """Ein Server, der alle 0,2 s eine SSE-Kommentarzeile schickt, haelt jede Lesefrist einzeln ein.
+    Die Gesamtfrist beendet den Aufruf trotzdem, deutlich unter 2 x zeitlimit."""
+    zeitlimit = 0.5
+    gesendet: list[int] = []
+
+    def tropfen() -> Iterator[bytes]:
+        for i in range(50):                    # ohne Gesamtfrist 10 s
+            gesendet.append(i)
+            time.sleep(0.2)
+            yield b": ping\r\n"
+
+    transport = httpx.MockTransport(lambda a: httpx.Response(
+        200, headers={"Content-Type": "text/event-stream"}, content=tropfen()))
+    pm = PmLeser(URL, TOKEN, transport=transport, zeitlimit=zeitlimit)
+    start = time.monotonic()
+    gestoert(lambda: pm.werkzeug("digest", {}))
+    dauer = time.monotonic() - start
+    assert dauer < 2 * zeitlimit
+    assert len(gesendet) < 50
 
 
 def test_geschlossener_port():
