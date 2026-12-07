@@ -35,6 +35,7 @@ DOCKERFILE = DIENST / "Dockerfile"
 DOCKERIGNORE = DIENST / "Dockerfile.dockerignore"
 RUNBOOK = DIENST / "deploy" / "ausrollen.md"
 SCHEMA = DIENST / "db" / "001_abrechnung.sql"
+SCHEMA_002 = DIENST / "db" / "002_projekt_und_vertrag.sql"
 SKRIPT = DIENST / "deploy" / "db_abrechnung.sh"
 WERTE = DIENST / "deploy" / "werte.beispiel.env"
 PREISLISTE = DIENST / "deploy" / "preisliste.beispiel.json"
@@ -340,7 +341,10 @@ def test_jede_datei_kommt_mit_lf_auf_dem_linux_rechner_an() -> None:
 # --- Anleitung -----------------------------------------------------------------------------------
 
 STUFEN = ["Stufe 1: Prüfen und Code übertragen", "Stufe 2: Datenbank", "Stufe 3: Aussteller, Schlüssel und Dienst",
-          "Stufe 4: Preisliste einspielen", "Stufe 5: Bereich und Einlass", "Rückweg", "Nicht geprüft, offene Punkte"]
+          "Stufe 4: Preisliste einspielen", "Stufe 5: Bereich und Einlass", "Migration 002", "Rückweg",
+          "Nicht geprüft, offene Punkte"]
+# Abschnitte mit nummerierten Schritten, von denen jeder genau eine Kennzeichnung traegt.
+MIT_SCHRITTEN = ("Stufe", "Migration")
 
 
 def _abschnitte() -> dict[str, str]:
@@ -372,7 +376,7 @@ def test_runbook_stufen_in_der_richtigen_reihenfolge() -> None:
 def test_runbook_jeder_schritt_traegt_genau_eine_kennzeichnung() -> None:
     anzahl = 0
     for name, text in _abschnitte().items():
-        if not name.startswith("Stufe"):
+        if not name.startswith(MIT_SCHRITTEN):
             continue
         schritte = _schritte(text, r"\d+\. ")
         assert schritte, name
@@ -429,7 +433,8 @@ def test_runbook_nennt_keine_verbotenen_befehle() -> None:
 def test_runbook_reihenfolge_der_gefaehrlichen_schritte() -> None:
     text = RUNBOOK.read_text(encoding="utf-8")
     folge = ["ss -ltnH 'sport = :8176'", "git archive", "docker compose build abrechnung", "ROLLBACK;",
-             "<psql> < db/001_abrechnung.sql", "bash deploy/db_abrechnung.sh", "laufzeit/aussteller.json",
+             "<psql> < db/001_abrechnung.sql", "<psql> < db/002_projekt_und_vertrag.sql", "role_table_grants",
+             "bash deploy/db_abrechnung.sh", "laufzeit/aussteller.json",
              "openssl rand -hex 32", "speicher_probe", "docker compose up -d --no-deps abrechnung",
              "rauchprobe --mit-schluessel", "laufzeit/preisliste.json", "einspielen preisliste",
              "VIBEMIND_ZUGANG_STUFE_ABRECHNUNG=melden", "tailscale serve --bg --https=8176",
@@ -490,7 +495,10 @@ def test_runbook_einspielen_im_laufenden_container_ueber_stdin() -> None:
 def test_runbook_beschreibt_die_sperren_der_datenbank() -> None:
     stufe2 = " ".join(_abschnitte()["Stufe 2: Datenbank"].split())
     for teil in ("auch für den Verwalter", "nur in der Transaktion, die ihre Fassung anlegt",
-                 "nur als Entwurf in Version 1", "TRUNCATE", "nur, solange es ein Entwurf ist"):
+                 "nur als Entwurf in Version 1", "TRUNCATE", "nur, solange es ein Entwurf ist",
+                 "Ein Vertrag entsteht nur zu einem angenommenen Angebot", "nie geändert oder gelöscht",
+                 "Ein Angebot mit Vertrag ändert sich nicht mehr, auch nicht durch Berichtigen",
+                 "Angebotszeilen und Vertrag gesperrt"):
         assert teil in stufe2, teil
 
 
@@ -517,21 +525,23 @@ def test_runbook_datenbank_probelauf_vor_dem_einspielen_und_rechte_danach() -> N
     stufe2 = _schritte(_abschnitte()["Stufe 2: Datenbank"], r"\d+\. ")
     probelauf = next(i for i, s in enumerate(stufe2) if "ROLLBACK" in s)
     einspielen_ = next(i for i, s in enumerate(stufe2) if "<psql> < db/001_abrechnung.sql" in s)
+    einspielen_002 = next(i for i, s in enumerate(stufe2) if "<psql> < db/002_projekt_und_vertrag.sql" in s)
     rechte = next(i for i, s in enumerate(stufe2) if "role_table_grants" in s)
-    assert probelauf < einspielen_ < rechte
+    assert probelauf < einspielen_ < einspielen_002 < rechte
     assert JA in stufe2[probelauf] and JA in stufe2[einspielen_] and LIEST in stufe2[rechte]
+    assert stufe2[einspielen_002].split(". ", 1)[1].startswith(JA)
 
 
 ZAHLWORT = {4: "vier", 8: "acht", 9: "neun", 10: "zehn", 11: "elf", 12: "zwölf", 13: "dreizehn", 14: "vierzehn",
-            15: "fünfzehn", 16: "sechzehn"}
+            15: "fünfzehn", 16: "sechzehn", 19: "neunzehn", 21: "einundzwanzig"}
 
 
-def tabellen_im_schema() -> list[str]:
-    return re.findall(r"^CREATE TABLE abrechnung\.(\w+) \(", SCHEMA.read_text(encoding="utf-8"), flags=re.M)
+def tabellen_im_schema(datei: Path = SCHEMA) -> list[str]:
+    return re.findall(r"^CREATE TABLE abrechnung\.(\w+) \(", datei.read_text(encoding="utf-8"), flags=re.M)
 
 
 def rechte_im_schema() -> dict[str, str]:
-    """Die Rechte der Dienst-Rolle je Tabelle, wie die GRANT-Zeilen des Schemas sie vergeben, in der Form
+    """Die Rechte der Dienst-Rolle je Tabelle, wie die GRANT-Zeilen von 001 und 002 sie vergeben, in der Form
     der Abfrage aus der Anleitung (sortiert, mit Komma)."""
     text = SCHEMA.read_text(encoding="utf-8")
     grants = re.findall(r"^GRANT .+;$", text, flags=re.M)
@@ -543,6 +553,11 @@ def rechte_im_schema() -> dict[str, str]:
         assert treffer, grant
         for tabelle in treffer[2].split(","):
             rechte[tabelle.strip().removeprefix("abrechnung.")].add(treffer[1])
+    # 002 vergibt Rechte nur an seiner neuen Tabelle, je Tabelle in einer Zeile.
+    for grant in re.findall(r"^GRANT .+;$", SCHEMA_002.read_text(encoding="utf-8"), flags=re.M):
+        treffer = re.fullmatch(r"GRANT ([A-Z, ]+) ON abrechnung\.(\w+) TO abrechnung_dienst;", grant)
+        assert treffer and treffer[2] in tabellen_im_schema(SCHEMA_002) and treffer[2] not in rechte, grant
+        rechte[treffer[2]] = {r.strip() for r in treffer[1].split(",")}
     return {t: ",".join(sorted(r)) for t, r in rechte.items()}
 
 
@@ -560,10 +575,12 @@ def rechte_in_der_anleitung() -> dict[str, str]:
 
 
 def test_runbook_nennt_jede_tabelle_mit_den_rechten_der_dienst_rolle() -> None:
-    assert len(tabellen_im_schema()) == 11
+    assert len(tabellen_im_schema()) == 11 and tabellen_im_schema(SCHEMA_002) == ["vertrag"]
     assert rechte_in_der_anleitung() == rechte_im_schema()
+    assert rechte_im_schema()["vertrag"] == "INSERT,SELECT"
     stufe2 = " ".join(_abschnitte()["Stufe 2: Datenbank"].split())
     assert f"{ZAHLWORT[len(tabellen_im_schema())]} neue Tabellen" in stufe2
+    assert "eine weitere Tabelle `vertrag`" in stufe2
 
 
 def test_runbook_beschreibt_die_neuen_sperren_der_datenbank() -> None:
@@ -592,25 +609,80 @@ def test_runbook_und_schema_nennen_was_die_datenbank_nicht_prueft() -> None:
 def test_runbook_nennt_die_zeilen_der_proben() -> None:
     """Wie viele Zeilen die Proben ausgeben, steht in der Anleitung als Wort; gezaehlt aus den Proben selbst."""
     lesen = len(speicher_probe._lesen(None, "beispiel"))  # type: ignore[arg-type]  (ruft noch nichts)
-    leeren = len(speicher_probe._LEEREN)
-    abschnitte = {n: _schritte(t, r"\d+\. ") for n, t in _abschnitte().items() if n.startswith("Stufe")}
+    leeren = len(speicher_probe._LEEREN) + len(speicher_probe._LEEREN_002)
+    # Aendern und Loeschen je Tabelle mit Eintrag: Verlauf und Fassung nach der Preisliste, dazu der Vertrag.
+    aendern = 2 * len(speicher_probe._AENDERN)
+    aendern_002 = 2 * len(speicher_probe._AENDERN_002)
+    fest = 2        # Isolation und Schema 002
+    abschnitte = {n: _schritte(t, r"\d+\. ") for n, t in _abschnitte().items() if n.startswith(MIT_SCHRITTEN)}
     [erste] = [s for s in abschnitte["Stufe 3: Aussteller, Schlüssel und Dienst"] if "speicher_probe" in s]
-    assert f"{ZAHLWORT[lesen + 1 + leeren]} Zeilen mit `ok`, zwei Zeilen mit `OFFEN`" in erste
+    assert f"{ZAHLWORT[lesen + fest + leeren]} Zeilen mit `ok`, drei Zeilen mit `OFFEN`" in erste
+    assert "`ok schema_002 eingespielt`" in erste and "`FEHLER schema_002 eingespielt`" in erste
     [zweite] = [s for s in abschnitte["Stufe 4: Preisliste einspielen"] if "speicher_probe" in s]
-    assert f"{ZAHLWORT[lesen + 1 + 4 + leeren]} Zeilen mit `ok`" in zweite
-    for name in ("isolation read committed", "verlauf aendern gesperrt", "fassung loeschen gesperrt",
-                 "fassung_verworfen leeren gesperrt", "paket_ausgeblendet leeren gesperrt"):
+    offen_vertrag = f"`OFFEN {speicher_probe.NICHT_PRUEFBAR}vertrag aendern und loeschen (noch kein Eintrag)`"
+    assert f"{ZAHLWORT[lesen + fest + aendern + leeren]} Zeilen mit `ok`" in zweite
+    assert offen_vertrag in zweite and "`Rückgabe 3`" in zweite
+    for name in ("isolation read committed", "schema_002 eingespielt", "verlauf aendern gesperrt",
+                 "fassung loeschen gesperrt", "fassung_verworfen leeren gesperrt", "paket_ausgeblendet leeren gesperrt",
+                 "vertrag leeren gesperrt"):
         assert f"`{name}`" in zweite, name
+    [dritte] = [s for s in abschnitte["Migration 002"] if "speicher_probe" in s]
+    assert f"{ZAHLWORT[lesen + fest + aendern + leeren]} Zeilen mit `ok`" in dritte
+    assert f"{ZAHLWORT[lesen + fest + aendern + aendern_002 + leeren]} Zeilen mit `ok`" in dritte
+    assert offen_vertrag in dritte and "`Rückgabe 3`" in dritte and "`Rückgabe 0`" in dritte
 
     schluessel = "dienst-schluessel-0123456789abcdefghij"      # erfunden
     wer = zutritt.wer_bauen(einlass_fuer("aus", "beispiel", Holen()), "beispiel", schluessel)
     welt = TestClient(app_bauen(SpeicherImGedaechtnis(), wer, Aussteller("x", "", "", ""), seiten_offen=False))
     mit, ohne = len(rauch.rauchprobe(welt, "", schluessel)), len(rauch.rauchprobe(welt, "", None))
     schritte = [s for alle in abschnitte.values() for s in alle if "deploy.rauchprobe" in s]
-    assert len(schritte) == 4
+    assert len(schritte) == 5
     for schritt in schritte:
         n = mit if "rauchprobe --mit-schluessel" in schritt else ohne
         assert f"{ZAHLWORT[n]} Zeilen mit `ok`" in schritt, schritt[:80]
+
+
+def test_runbook_migration_002_schritte() -> None:
+    """Der Abschnitt fuer eine Abrechnung, die mit 001 schon laeuft: Sicherung, 002 einspielen, Abbild
+    bauen, Container neu erzeugen, Probe des Speichers, Rauchprobe, jeder Schritt mit eigenem Ja. Davor
+    der Code (das Abbild und die Datei 002 brauchen ihn) und das Anhalten des Dienstes (002 verlangt es)."""
+    schritte = _schritte(_abschnitte()["Migration 002"], r"\d+\. ")
+
+    def schritt(stelle: str) -> int:
+        [i] = [i for i, s in enumerate(schritte) if stelle in s]
+        return i
+
+    folge = ["git archive --format=tar <commit>", "pg_dump", "docker compose stop abrechnung",
+             "<psql> < db/002_projekt_und_vertrag.sql", "Stufe 2, Schritt 4",
+             "`ABRECHNUNG_TAG=<Git-Kurz-SHA> docker compose build abrechnung`",
+             "`ABRECHNUNG_TAG=<Git-Kurz-SHA> docker compose up -d --no-deps abrechnung`",
+             "deploy.speicher_probe", "deploy.rauchprobe"]
+    orte = [schritt(stelle) for stelle in folge]
+    assert orte == list(range(len(schritte)))
+    for i, s in enumerate(schritte):
+        if i == schritt("Stufe 2, Schritt 4"):
+            assert LIEST in s and JA not in s, s[:70]
+        else:
+            assert s.split(". ", 1)[1].startswith(JA), s[:70]
+    sicherung = schritte[schritt("pg_dump")]
+    for teil in ("--schema=abrechnung", "$(date +%F)", "umask 077", "> laufzeit/", "-U supabase_admin",
+                 "<db-container>", "<db-name>", "nie ins Repo"):
+        assert teil in sicherung, teil
+    einspielen_ = schritte[schritt("<psql> < db/002_projekt_und_vertrag.sql")]
+    assert "`docker exec -i <db-container> psql -X -v ON_ERROR_STOP=1 -U supabase_admin -d <db-name>`" in einspielen_
+    for teil in ("„schon eingespielt“", "„doppelte Sales-Kontakte“", "`COMMIT`"):
+        assert teil in einspielen_, teil
+    for text in (SCHEMA_002.read_text(encoding="utf-8"),):
+        assert "schon eingespielt" in text and "doppelte Sales-Kontakte" in text
+    rechte = schritte[schritt("Stufe 2, Schritt 4")]
+    assert "`vertrag` mit `INSERT,SELECT`" in rechte
+    stufe2 = _schritte(_abschnitte()["Stufe 2: Datenbank"], r"\d+\. ")
+    assert "role_table_grants" in stufe2[3]
+    stopp = schritte[schritt("docker compose stop abrechnung")]
+    assert "`ABRECHNUNG_TAG=<voriger-Tag> docker compose stop abrechnung`" in stopp and "<voriger-Tag>" in stopp
+    assert "Den Dienst vorher stoppen." in SCHEMA_002.read_text(encoding="utf-8")
+    kopf = " ".join(_abschnitte()["Migration 002"].split("\n1. ")[0].split())
+    assert "Stufe 2 (Schritt 3)" in kopf and "„Rückweg“" in kopf
 
 
 def test_runbook_prueft_die_isolation_der_dienst_rolle_vor_dem_start() -> None:
@@ -640,20 +712,25 @@ def test_runbook_pflege_ueber_die_seite_erste_preisliste_per_datei() -> None:
 
 def test_runbook_rueckweg_ist_eine_liste_mit_ja_an_jedem_punkt() -> None:
     punkte = _schritte(_abschnitte()["Rückweg"], r"- ")
-    assert len(punkte) >= 7 and all(p.startswith("- " + JA) for p in punkte), punkte
-    folge = ["STUFE_ABRECHNUNG=", "tailscale serve --https=8176 off", "abrechnung", "docker compose down",
+    assert len(punkte) >= 10 and all(p.startswith("- " + JA) for p in punkte), punkte
+    folge = ["`ABRECHNUNG_TAG=<laufender-Tag> docker compose stop abrechnung`",
+             "`<psql> < db/rueckweg/002_projekt_und_vertrag_zurueck.sql`",
+             "`ABRECHNUNG_TAG=<voriger-Tag> docker compose up -d --no-deps abrechnung`",
+             "STUFE_ABRECHNUNG=", "tailscale serve --https=8176 off", "abrechnung", "docker compose down",
              "NOLOGIN PASSWORD NULL", "db/rueckweg/001_abrechnung_zurueck.sql", "~/abrechnung-build"]
     ort = 0
     for stelle in folge:
         treffer = next(i for i in range(ort, len(punkte)) if stelle in punkte[i])
         ort = treffer
     assert any("**alle**" in p and "001_abrechnung_zurueck.sql" in p for p in punkte)
+    [zurueck_002] = [p for p in punkte if "002_projekt_und_vertrag_zurueck.sql" in p]
+    assert "weigert sich" in zurueck_002 and "Vertrag" in zurueck_002 and "Steuernummer" in zurueck_002
 
 
 def test_runbook_nennt_die_offenen_punkte() -> None:
     text = _abschnitte()["Nicht geprüft, offene Punkte"]
     for teil in ("kein Abbild gebaut", "kein Container gestartet", "PostgreSQL 17", "Supabase", "Passwort",
-                 "503", "VIBEMIND_ZUGANG_URL", "ABRECHNUNG_UI_URL", "Reiter"):
+                 "503", "VIBEMIND_ZUGANG_URL", "ABRECHNUNG_UI_URL", "Reiter", "Migration 002", "pg_dump"):
         assert teil in text, teil
 
 

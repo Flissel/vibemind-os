@@ -74,9 +74,13 @@ im `WORKBOARD.md` setzen und sofort committen; bei fremdem aktivem Claim nichts 
 ## Stufe 2: Datenbank
 
 Das Schema ist rein zusätzlich: elf neue Tabellen in einem neuen Schema `abrechnung` und eine neue Rolle
-`abrechnung_dienst` ohne Anmeldung. Bestehende Tabellen, Rechte und Rollen ändert es nicht; eine Sicherung fremder
-Schemas ist darum nicht Teil dieser Stufe. `db/001_abrechnung.sql` lässt sich nicht wiederholen: Ein zweiter Lauf
-scheitert am vorhandenen Schema.
+`abrechnung_dienst` ohne Anmeldung. `db/002_projekt_und_vertrag.sql` setzt darauf auf: eine weitere Tabelle
+`vertrag`, am Angebot Projekt und Sales-Kontakt (der Kunde darf dort leer sein) und am Kunden die Steuernummer.
+Bestehende Tabellen, Rechte und Rollen außerhalb des Schemas `abrechnung` ändern beide nicht; eine Sicherung fremder
+Schemas ist darum nicht Teil dieser Stufe. Keine der beiden Dateien lässt sich wiederholen: Ein zweiter Lauf von
+`db/001_abrechnung.sql` scheitert am vorhandenen Schema, einer von `db/002_projekt_und_vertrag.sql` bricht mit
+„schon eingespielt“ ab, ehe er etwas ändert. Diese Stufe gilt für ein neues Ausrollen. Läuft die Abrechnung schon mit
+001, bringt der Abschnitt „Migration 002“ sie auf den neuen Stand.
 
 Was die Datenbank selbst sperrt, mit Triggern für jede Rolle, auch für den Verwalter: Der Verlauf wird nur angehängt.
 Fassungen und ihre Positionen ändern sich nie und lassen sich nicht löschen; eine Position entsteht nur in der
@@ -94,10 +98,13 @@ in `paket_ausgeblendet`. An diese beiden Tabellen wird nur angehängt. Ein Angeb
 1, ohne Nummer und ohne Felder des Sendens; danach ändert es sich nur auf den Wegen des Kerns (Entwurf bearbeiten,
 senden, verwerfen; ein gesendetes nur noch annehmen, ablehnen oder zurückziehen; eine Entscheidung wird nur mit Grund
 berichtigt; ein zurückgezogenes ändert sich nie mehr), und seine Zeilen ändern sich nur, solange es ein Entwurf ist.
-Absage-, Rückzugs- und Berichtigungsgrund stehen ohne Leerzeichen am Rand. Leeren (TRUNCATE) ist bei Verlauf,
-Fassung, Position, Paket, Paketzeile, verworfenen Fassungen, ausgeblendeten Paketen, Angebot und Angebotszeilen
-gesperrt. Dazu kommen die Rechte der Rolle `abrechnung_dienst` (Schritt 3): Sie ändert nur Kunden, Angebote und den
-Zähler und löscht nur Zeilen eines Entwurfs.
+Absage-, Rückzugs- und Berichtigungsgrund stehen ohne Leerzeichen am Rand. Mit 002 kommt dazu: Ein Vertrag entsteht
+nur zu einem angenommenen Angebot und nur für den Kunden, der dazu gehört; er wird nie geändert oder gelöscht. Ein
+Angebot mit Vertrag ändert sich nicht mehr, auch nicht durch Berichtigen. Ein Entwurf darf zwischen Kunde und Projekt
+wechseln; ab dem Senden stehen Projekt und Sales-Kontakt fest wie der Kunde. Leeren (TRUNCATE) ist bei Verlauf,
+Fassung, Position, Paket, Paketzeile, verworfenen Fassungen, ausgeblendeten Paketen, Angebot, Angebotszeilen und Vertrag
+gesperrt. Dazu kommen die Rechte der Rolle `abrechnung_dienst` (Schritt 4): Sie ändert nur Kunden, Angebote und den
+Zähler, legt Verträge nur an und löscht nur Zeilen eines Entwurfs.
 
 Was die Datenbank nicht prüft, nur der Dienst (Kern und Schnittstelle): wer welchen Weg gehen darf (Mensch oder
 Agent), die Bestätigung beim Annehmen eines abgelaufenen Angebots (die Datenbank nimmt `angenommen` auch nach
@@ -112,15 +119,18 @@ Schnittstelle vorbei mit SQL schreibt, umgeht diese Regeln.
    bestehende Tabelle. Bei einem Fehler: anhalten, nichts einspielen.
 2. **Eigenes Ja des Betreibers:** `db/001_abrechnung.sql` einspielen, auf dem Mini-PC:
    `<psql> < db/001_abrechnung.sql`.
-3. **Rechte prüfen:**
+3. **Eigenes Ja des Betreibers:** `db/002_projekt_und_vertrag.sql` einspielen, auf dem Mini-PC:
+   `<psql> < db/002_projekt_und_vertrag.sql`. Erwartung: kein Fehler, letzte Zeile `COMMIT`. Die Datei ist eine
+   Transaktion: Bricht sie ab, hat sie nichts geändert. Dann anhalten und klären.
+4. **Rechte prüfen:**
    `printf '%s\n' "SELECT grantee, table_name, string_agg(privilege_type, ',' ORDER BY privilege_type) FROM information_schema.role_table_grants WHERE table_schema = 'abrechnung' GROUP BY 1, 2 ORDER BY 1, 2;" | <psql>`
    zeigt keine Zeile für `anon`, `authenticated` oder `PUBLIC`. Für `abrechnung_dienst` steht dort genau:
    `angebot` mit `INSERT,SELECT,UPDATE`, `angebot_zeile` mit `DELETE,INSERT,SELECT`, `kunde` und `zaehler` mit
    `INSERT,SELECT,UPDATE`, und `fassung`, `fassung_verworfen`, `paket`, `paket_ausgeblendet`, `paket_zeile`,
-   `position`, `verlauf` mit `INSERT,SELECT`. Zeilen
+   `position`, `verlauf` und `vertrag` mit `INSERT,SELECT`. Zeilen
    für den Besitzer der Tabellen (den Benutzer, mit dem `<psql>` läuft) sind normal. Steht dort mehr, den Rückweg
    dieser Stufe gehen und klären. Dieser Schritt liest nur und ändert nichts.
-4. **Eigenes Ja des Betreibers:** Datenbank-Zugang des Dienstes, auf dem Mini-PC: `bash deploy/db_abrechnung.sh`. Das
+5. **Eigenes Ja des Betreibers:** Datenbank-Zugang des Dienstes, auf dem Mini-PC: `bash deploy/db_abrechnung.sh`. Das
    erlaubt der Rolle `abrechnung_dienst` die Anmeldung, setzt ihr ein frisch erzeugtes Passwort und schreibt
    `laufzeit/dsn` (Modus 600). Das Passwort erscheint nirgends.
 
@@ -145,11 +155,13 @@ Dienst den Start ab und nennt den Namen der Einstellung.
 3. **Eigenes Ja des Betreibers:** Probe des Speichers auf der echten Datenbank:
    `ABRECHNUNG_TAG=<Git-Kurz-SHA> docker compose run --rm --no-deps abrechnung python -m spaces.abrechnung.deploy.speicher_probe; echo "Rückgabe $?"`.
    Sie ruft jede lesende Abfrage des Dienstes für `<kurzname>` auf, fragt als Rolle des Dienstes
-   `show default_transaction_isolation` ab und versucht in einer Transaktion, die immer zurückgerollt wird, Verlauf
-   und Fassung zu ändern und zu löschen und `paket`, `paket_zeile`, `fassung_verworfen` und `paket_ausgeblendet` zu
-   leeren. Sie schreibt nichts. Erwartung jetzt: zwölf Zeilen mit `ok`, zwei Zeilen mit `OFFEN` (noch kein Verlauf,
-   noch keine Fassung, also nichts, woran sich Ändern und Löschen prüfen ließen) und `Rückgabe 3`. Eine der Zeilen
-   mit `ok` ist `ok isolation read committed`: Die Rolle beginnt jede Transaktion in READ COMMITTED, wofür die
+   `show default_transaction_isolation` ab, prüft, ob 002 eingespielt ist, und versucht in einer Transaktion, die
+   immer zurückgerollt wird, Verlauf, Fassung und Vertrag zu ändern und zu löschen und `paket`, `paket_zeile`,
+   `fassung_verworfen`, `paket_ausgeblendet` und `vertrag` zu leeren. Sie schreibt nichts. Erwartung jetzt: fünfzehn
+   Zeilen mit `ok`, drei Zeilen mit `OFFEN` (noch kein Verlauf, keine Fassung und kein Vertrag, also nichts, woran
+   sich Ändern und Löschen prüfen ließen) und `Rückgabe 3`. Eine der Zeilen mit `ok` ist `ok schema_002 eingespielt`;
+   steht dort `FEHLER schema_002 eingespielt`, fehlt Schritt 3 von Stufe 2. Eine andere ist
+   `ok isolation read committed`: Die Rolle beginnt jede Transaktion in READ COMMITTED, wofür die
    schreibenden Wege des Dienstes gebaut sind. Steht dort `FEHLER isolation read committed`, stellen Rolle oder
    Datenbank REPEATABLE READ oder SERIALIZABLE ein; das Anlegen einer Fassung gelänge trotzdem (es stellt READ
    COMMITTED selbst ein), aber gleichzeitige Änderungen an Angeboten, Kunden und Paketen scheiterten öfter. Steht dort
@@ -201,10 +213,12 @@ Preis in einer schon geltenden wird nur durch eine neue Fassung mit einem späte
    und lässt die Fassung, wie sie ist.
 3. **Eigenes Ja des Betreibers:** die Probe des Speichers wiederholen, jetzt mit Verlauf und Fassung, im laufenden
    Container: `docker exec abrechnung python -m spaces.abrechnung.deploy.speicher_probe; echo "Rückgabe $?"`.
-   Erwartung: sechzehn Zeilen mit `ok`, darunter `isolation read committed`, `verlauf aendern gesperrt`,
-   `verlauf loeschen gesperrt`, `fassung aendern gesperrt`, `fassung loeschen gesperrt`,
-   `fassung_verworfen leeren gesperrt`, `paket_ausgeblendet leeren gesperrt`, `paket leeren gesperrt` und
-   `paket_zeile leeren gesperrt`, und `Rückgabe 0`. Sonst anhalten und nicht weiterschalten.
+   Erwartung: neunzehn Zeilen mit `ok`, darunter `isolation read committed`, `schema_002 eingespielt`,
+   `verlauf aendern gesperrt`, `verlauf loeschen gesperrt`, `fassung aendern gesperrt`, `fassung loeschen gesperrt`,
+   `fassung_verworfen leeren gesperrt`, `paket_ausgeblendet leeren gesperrt`, `paket leeren gesperrt`,
+   `paket_zeile leeren gesperrt` und `vertrag leeren gesperrt`, dazu genau eine Zeile
+   `OFFEN nicht pruefbar: vertrag aendern und loeschen (noch kein Eintrag)`, denn einen Vertrag gibt es noch nicht,
+   und `Rückgabe 3`. Steht dort ein `FEHLER`, anhalten und nicht weiterschalten.
 
 ## Stufe 5: Bereich und Einlass
 
@@ -275,9 +289,75 @@ braucht ein eigenes Ja und hat einen Rückweg (unten).
     `docker logs abrechnung 2>&1 | grep -c 'ohne gültige VIBEMIND_ZUGANG_URL'` zeigt `0`, und `docker exec abrechnung python -m spaces.abrechnung.deploy.rauchprobe` zeigt vier Zeilen mit `ok`. Dieser
     Schritt liest nur und ändert nichts.
 
+## Migration 002
+
+Dieser Abschnitt bringt eine Abrechnung, die mit 001 schon läuft (Stufe 1 bis 5), auf
+`db/002_projekt_und_vertrag.sql`: Angebote an ein Projekt, die Steuernummer am Kunden und den Vertrag. Was die
+Datenbank daran sperrt, steht in Stufe 2. Bei einem neuen Ausrollen gehört 002 schon zu Stufe 2 (Schritt 3), und
+dieser Abschnitt entfällt. Der Claim von oben gilt auch hier (Mini-PC, Supabase, Schema `abrechnung`, Port 8176). Von
+Schritt 3 bis Schritt 7 ist die Abrechnung nicht erreichbar. Die Datei 002 prüft zuerst und bricht ab, ehe sie etwas
+ändert, wenn 002 schon eingespielt ist oder ein Sales-Kontakt in einer Organisation bei zwei Kunden steht. Der Weg
+zurück steht unter „Rückweg“ (die ersten drei Punkte).
+
+1. **Eigenes Ja des Betreibers:** Code des neuen Stands auf den Mini-PC bringen, am PC im `<ZWEIG-CHECKOUT>` auf dem
+   neuen `<commit>`:
+   `git archive --format=tar <commit> spaces/__init__.py spaces/zugang/__init__.py spaces/zugang/einlass.py spaces/abrechnung | ssh <mini-pc> 'mkdir -p ~/abrechnung-build && tar -x -C ~/abrechnung-build'`.
+   Wie in Stufe 1 überschreibt das nur die Dateien des Dienstes; `laufzeit/` bleibt. Der laufende Container merkt
+   davon nichts, er läuft aus seinem Abbild.
+2. **Eigenes Ja des Betreibers:** Sicherung des Schemas, auf dem Mini-PC:
+   `( umask 077; docker exec <db-container> pg_dump -U supabase_admin -d <db-name> --schema=abrechnung > laufzeit/sicherung-abrechnung-$(date +%F).sql ); echo "Rückgabe $?"`.
+   Erwartung: `Rückgabe 0`, und `ls -l laufzeit/sicherung-abrechnung-*.sql` zeigt eine Datei mit dem Datum im Namen,
+   Modus `-rw-------` und mehr als null Bytes. Die Datei enthält Kunden und Angebote: Sie bleibt in `laufzeit/` auf dem
+   Mini-PC und gehört nie ins Repo.
+3. **Eigenes Ja des Betreibers:** Dienst anhalten, denn 002 verlangt das. Auf dem Mini-PC zuerst den laufenden Tag
+   notieren: `docker ps --filter name=abrechnung --format '{{.Image}}'` zeigt ihn hinter dem Doppelpunkt, er ist
+   `<voriger-Tag>` für den Rückweg. Dann `ABRECHNUNG_TAG=<voriger-Tag> docker compose stop abrechnung`. Das hält nur
+   den Container `abrechnung` an.
+4. **Eigenes Ja des Betreibers:** 002 einspielen, auf dem Mini-PC: `<psql> < db/002_projekt_und_vertrag.sql`, also
+   `docker exec -i <db-container> psql -X -v ON_ERROR_STOP=1 -U supabase_admin -d <db-name>` mit der Datei auf
+   stdin. Erwartung: kein Fehler, letzte Zeile `COMMIT`. Die Datei ist eine Transaktion: Bricht sie ab, hat sie nichts
+   geändert. Meldet sie „schon eingespielt“, ist 002 schon da. Meldet sie „doppelte Sales-Kontakte“, steht in einer
+   Organisation ein Sales-Kontakt bei zwei Kunden. In beiden Fällen anhalten, klären und den Dienst mit
+   `<voriger-Tag>` wieder starten (Rückweg, dritter Punkt).
+5. **Rechte prüfen:** der Befehl aus Stufe 2, Schritt 4. Erwartung genau wie dort, also für `abrechnung_dienst` neu
+   `vertrag` mit `INSERT,SELECT` und keine Zeile für `anon`, `authenticated` oder `PUBLIC`. Steht dort mehr,
+   anhalten und klären. Dieser Schritt liest nur und ändert nichts.
+6. **Eigenes Ja des Betreibers:** Abbild mit dem neuen Stand bauen, auf dem Mini-PC, während dort nichts anderes baut:
+   `ABRECHNUNG_TAG=<Git-Kurz-SHA> docker compose build abrechnung`. Das legt nur das Abbild
+   `abrechnung/dienst:<Git-Kurz-SHA>` an; das Abbild mit `<voriger-Tag>` bleibt für den Rückweg.
+7. **Eigenes Ja des Betreibers:** Container mit dem neuen Abbild neu erzeugen:
+   `ABRECHNUNG_TAG=<Git-Kurz-SHA> docker compose up -d --no-deps abrechnung`. Stufe und Einstellungen in
+   `laufzeit/werte.env` bleiben, wie sie sind.
+8. **Eigenes Ja des Betreibers:** Probe des Speichers im laufenden Container:
+   `docker exec abrechnung python -m spaces.abrechnung.deploy.speicher_probe; echo "Rückgabe $?"`. Erwartung: nur
+   Zeilen mit `ok`, darunter `ok schema_002 eingespielt`, `ok vertraege lesen` und `ok vertrag leeren gesperrt`,
+   außer `OFFEN nicht pruefbar: vertrag aendern und loeschen (noch kein Eintrag)`, solange es keinen Vertrag gibt.
+   Nach Stufe 4 und ohne Vertrag sind das neunzehn Zeilen mit `ok`, diese eine Zeile mit `OFFEN` und `Rückgabe 3`;
+   sobald es einen Vertrag gibt, einundzwanzig Zeilen mit `ok` und `Rückgabe 0`. Steht dort irgendein `FEHLER`:
+   anhalten und klären. `FEHLER schema_002 eingespielt` heißt, Schritt 4 hat 002 nicht eingespielt.
+9. **Eigenes Ja des Betreibers:** Rauchprobe im laufenden Container:
+   `docker exec abrechnung python -m spaces.abrechnung.deploy.rauchprobe` zeigt vier Zeilen mit `ok`. Auf den Stufen
+   `aus` und `melden` zeigt `docker exec abrechnung python -m spaces.abrechnung.deploy.rauchprobe --mit-schluessel`
+   neun Zeilen mit `ok`. `docker logs abrechnung 2>&1 | grep 'Abrechnung startet' | tail -n 1` nennt dieselbe Stufe
+   wie vorher.
+
 ## Rückweg
 
-Von hinten nach vorn, jeder Punkt für sich. Ein Punkt, dessen Stufe nie erreicht wurde, entfällt.
+Von hinten nach vorn, jeder Punkt für sich. Ein Punkt, dessen Stufe nie erreicht wurde, entfällt. Die ersten drei
+Punkte nehmen nur die Migration 002 zurück. Wer ganz zurück will, braucht sie nicht: Der Rückweg von 001 (weiter unten)
+entfernt das ganze Schema samt `vertrag`.
+
+- **Eigenes Ja des Betreibers:** Rückweg der Migration 002, zuerst den Dienst anhalten:
+  `ABRECHNUNG_TAG=<laufender-Tag> docker compose stop abrechnung`.
+- **Eigenes Ja des Betreibers:** 002 zurücknehmen, auf dem Mini-PC:
+  `<psql> < db/rueckweg/002_projekt_und_vertrag_zurueck.sql`. Das entfernt `vertrag`, Projekt und Sales-Kontakt am
+  Angebot und die Steuernummer am Kunden; die Daten aus der Zeit von 001 bleiben. Die Datei weigert sich, ehe sie etwas
+  ändert, wenn es schon einen Vertrag, ein Angebot an ein Projekt oder einen Kunden mit Steuernummer gibt. Dann
+  anhalten und klären, ob diese Daten anderswo festgehalten sind. Die Sicherung aus Migration 002, Schritt 2 bleibt
+  liegen.
+- **Eigenes Ja des Betreibers:** Abbild des vorigen Stands starten:
+  `ABRECHNUNG_TAG=<voriger-Tag> docker compose up -d --no-deps abrechnung` (`<voriger-Tag>` aus Migration 002,
+  Schritt 3). Danach mit der Rauchprobe wie in Migration 002, Schritt 9 prüfen, ob er läuft.
 
 - **Eigenes Ja des Betreibers:** eine Stufe zurück: in `laufzeit/werte.env` von `scharf` auf
   `VIBEMIND_ZUGANG_STUFE_ABRECHNUNG=melden` oder von `melden` auf `aus` stellen, dann
@@ -326,13 +406,16 @@ Von hinten nach vorn, jeder Punkt für sich. Ein Punkt, dessen Stufe nie erreich
   Menschen über die Seite `/pflege`; eine Preisliste per Datei geht nur über den Rückweg auf `melden`, Stufe 4 und
   wieder `scharf`, jeder Schritt mit eigenem Ja. Die Seite `/pflege` ist nur in den Tests im Browser gelaufen, nie
   über den Reiter der App.
-- Die Probe des Speichers prüft die Sperren nur an Verlauf und Fassung (ändern, löschen) und an `paket`,
-  `paket_zeile`, `fassung_verworfen` und `paket_ausgeblendet` (leeren), und das als Rolle des Dienstes: „gesperrt“
-  zeigt dort nur, dass der Rolle die Rechte fehlen (ändern, löschen und leeren darf sie dort nichts). Die Trigger
-  selbst, die auch den Verwalter sperren, sind nur durch die Tests gegen PostgreSQL 17 belegt, ebenso die Sperren
-  beim Einfügen (Positionen nur mit ihrer Fassung, Angebote nur als Entwurf, verworfen nur eine Fassung, die noch
-  nicht gilt, und je neue Fassung nur eine), die Prüfung der Fassungen beim Festschreiben und die Sperren
-  gesendeter, entschiedener und zurückgezogener Angebote.
+- Die Probe des Speichers prüft die Sperren nur an Verlauf, Fassung und Vertrag (ändern, löschen) und an `paket`,
+  `paket_zeile`, `fassung_verworfen`, `paket_ausgeblendet` und `vertrag` (leeren), und das als Rolle des Dienstes:
+  „gesperrt“ zeigt dort nur, dass der Rolle die Rechte fehlen (ändern, löschen und leeren darf sie dort nichts). Die
+  Trigger selbst, die auch den Verwalter sperren, sind nur durch die Tests gegen PostgreSQL 17 belegt, ebenso die
+  Sperren beim Einfügen (Positionen nur mit ihrer Fassung, Angebote nur als Entwurf, verworfen nur eine Fassung, die
+  noch nicht gilt, je neue Fassung nur eine, ein Vertrag nur zu einem angenommenen Angebot), die Prüfung der Fassungen
+  beim Festschreiben und die Sperren gesendeter, entschiedener, zurückgezogener Angebote und solcher mit Vertrag.
+- Migration 002 lief nur in den Tests gegen PostgreSQL 17, auch auf einer Datenbank mit Daten aus 001, nie gegen die
+  Supabase des Mini-PC. Die Sicherung per `pg_dump` aus Migration 002, Schritt 2 ist nie zurückgespielt worden; wie
+  sie zurückkäme, beschreibt diese Anleitung nicht. Das bräuchte eine Klärung und ein eigenes Ja.
 - Ob Rolle oder Datenbank auf der Supabase des Mini-PC eine andere `default_transaction_isolation` als READ
   COMMITTED einstellen, ist ungeprüft. Die Probe des Speichers in Stufe 3 fragt das als Rolle des Dienstes ab, bevor
   der Dienst startet. Das Anlegen einer Fassung hängt nicht davon ab; es stellt READ COMMITTED selbst ein.

@@ -41,9 +41,11 @@ M = Urheber("Fenja", "mensch")
 T = datetime(2026, 12, 5, 9, 0, tzinfo=timezone.utc)
 SCHLUESSEL = "dienst-schluessel-0123456789abcdefghij"      # erfunden, 38 Zeichen
 AU = Aussteller("Beispiel-Betrieb", "Am Hof 2\n00000 Beispielstadt", "", "Erfundener Hinweis zur Steuer.")
-# Was die Probe ohne vorhandene Zeile prueft: das Leeren der Pakete, ihrer Zeilen und der Anhaeng-Tabellen.
-LEEREN_GESPERRT = ["fassung_verworfen leeren gesperrt", "paket_ausgeblendet leeren gesperrt", "paket leeren gesperrt",
-                   "paket_zeile leeren gesperrt"]
+# Was die Probe ohne vorhandene Zeile prueft: das Leeren der Pakete, ihrer Zeilen, der Anhaeng-Tabellen und der Vertraege.
+LEEREN_001 = ["fassung_verworfen leeren gesperrt", "paket_ausgeblendet leeren gesperrt", "paket leeren gesperrt",
+              "paket_zeile leeren gesperrt"]
+LEEREN_GESPERRT = [*LEEREN_001, "vertrag leeren gesperrt"]
+SCHEMA_002 = "schema_002 eingespielt"
 LESEND = {n for n, w in vars(Speicher).items()
           if inspect.isfunction(w) and not n.startswith("_") and "urheber" not in inspect.signature(w).parameters}
 
@@ -54,10 +56,10 @@ def zeilen_je_tabelle(verwalter: str) -> dict[str, int]:
                 for t in pg_speicher.SPALTEN}
 
 
-def befuellen(s: PgSpeicher, org: str = ORG) -> None:
+def befuellen(s: PgSpeicher, org: str = ORG, vertrag: bool = True) -> None:
     """Eine Fassung, eine ersetzte kommende Fassung, ein Paket und ein ausgeblendetes, ein Kunde, ein
-    angenommenes Angebot mit Vertrag: in jeder Tabelle mindestens eine Zeile. Die kommende Fassung liegt nach der
-    Uhr der Datenbank in der Zukunft, sonst liesse sie sich nicht ersetzen."""
+    angenommenes Angebot mit Vertrag: in jeder Tabelle mindestens eine Zeile (ohne `vertrag` keinen Vertrag). Die
+    kommende Fassung liegt nach der Uhr der Datenbank in der Zukunft, sonst liesse sie sich nicht ersetzen."""
     beratung = [Position("beratung", "Beratung", "stunde", 12000, "")]
     s.fassung_anlegen(org, date(2026, 1, 1), beratung, M, T)
     jetzt = max(T, datetime.now(timezone.utc))
@@ -70,7 +72,8 @@ def befuellen(s: PgSpeicher, org: str = ORG) -> None:
     a = s.angebot_speichern(org, None, None, k.id, [ZeilenEingabe("beratung", 100)], 30, M, T)
     s.angebot_senden(org, a.id, a.version, k.version, M, T)
     s.angebot_entscheiden(org, a.id, "angenommen", "", M, T)
-    s.vertrag_unterschreiben(org, a.id, None, None, None, None, M, T)
+    if vertrag:
+        s.vertrag_unterschreiben(org, a.id, None, None, None, None, M, T)
 
 
 @pytest.fixture()
@@ -93,7 +96,8 @@ def test_speicher_probe_gruen_und_ohne_reste(datenbank, dienst_pool):  # noqa: F
     assert ergebnis and all(ok for _, ok in ergebnis), ergebnis
     assert [n for n, _ in ergebnis if "gesperrt" in n] == [
         "verlauf aendern gesperrt", "verlauf loeschen gesperrt", "fassung aendern gesperrt",
-        "fassung loeschen gesperrt", *LEEREN_GESPERRT]
+        "fassung loeschen gesperrt", "vertrag aendern gesperrt", "vertrag loeschen gesperrt", *LEEREN_GESPERRT]
+    assert (SCHEMA_002, True) in ergebnis and ("vertraege lesen", True) in ergebnis
     assert zeilen_je_tabelle(datenbank[0]) == vorher
 
 
@@ -121,6 +125,23 @@ def test_speicher_probe_meldet_eine_fehlende_sperre(datenbank):  # noqa: F811
     assert zeilen_je_tabelle(datenbank[0]) == vorher, "der Versuch wurde zurueckgerollt"
 
 
+def test_speicher_probe_meldet_eine_fehlende_sperre_des_vertrags(datenbank):  # noqa: F811
+    """Aendern, Loeschen und Leeren eines Vertrags: Fehlt die Sperre, meldet die Probe es, und jeder
+    Versuch wird zurueckgerollt."""
+    with pool_fuer(datenbank[1]) as pool:
+        befuellen(PgSpeicher(pool))
+    with pg.verbinden(datenbank[0]) as c:       # nur in dieser Wegwerf-Datenbank
+        c.execute("drop trigger nur_anhaengen on abrechnung.vertrag")
+        c.execute("drop trigger nie_leeren on abrechnung.vertrag")
+    vorher = zeilen_je_tabelle(datenbank[0])
+    with pool_fuer(datenbank[0]) as pool:
+        ergebnis = dict(speicher_probe.probe(pool, ORG))
+    assert ergebnis["vertrag aendern gesperrt"] is False and ergebnis["vertrag loeschen gesperrt"] is False
+    assert ergebnis["vertrag leeren gesperrt"] is False
+    assert ergebnis["verlauf aendern gesperrt"] is True and ergebnis["paket leeren gesperrt"] is True
+    assert zeilen_je_tabelle(datenbank[0]) == vorher, "der Versuch wurde zurueckgerollt"
+
+
 def test_speicher_probe_meldet_eine_fehlende_sperre_einer_anhaeng_tabelle(datenbank):  # noqa: F811
     """Leeren prueft die Probe ohne vorhandene Zeile: Fehlt die Sperre, meldet sie es, und der Versuch
     wird zurueckgerollt."""
@@ -139,8 +160,8 @@ def test_speicher_probe_meldet_eine_fehlende_sperre_einer_anhaeng_tabelle(datenb
 def test_speicher_probe_ohne_daten_ist_nicht_bestanden(datenbank, dienst_pool):  # noqa: F811
     ergebnis = speicher_probe.probe(dienst_pool, ORG)
     offen = [(n, ok) for n, ok in ergebnis if n.startswith(speicher_probe.NICHT_PRUEFBAR)]
-    assert [ok for _, ok in offen] == [False, False]
-    assert "verlauf" in offen[0][0] and "fassung" in offen[1][0]
+    assert [ok for _, ok in offen] == [False, False, False]
+    assert "verlauf" in offen[0][0] and "fassung" in offen[1][0] and "vertrag" in offen[2][0]
     assert all(ok for n, ok in ergebnis if not n.startswith(speicher_probe.NICHT_PRUEFBAR)), ergebnis
     # Nur das Leeren laesst sich ohne vorhandene Zeile pruefen.
     assert [n for n, ok in ergebnis if "gesperrt" in n and ok] == LEEREN_GESPERRT
@@ -153,14 +174,43 @@ def test_speicher_probe_main_gegen_die_datenbank(datenbank, tmp_path, capsys):  
     env = {"ABRECHNUNG_DSN_FILE": str(tmp_path / "dsn"), "VIBEMIND_ZUGANG_ORGANISATION": ORG}
     assert speicher_probe.main(env) == 3
     zeilen = capsys.readouterr().out.splitlines()
-    assert [z.split()[0] for z in zeilen] == ["ok"] * 8 + ["OFFEN"] * 2 + ["ok"] * 4
-    assert zeilen[7] == "ok isolation read committed"
+    assert [z.split()[0] for z in zeilen] == ["ok"] * 10 + ["OFFEN"] * 3 + ["ok"] * 5
+    assert zeilen[8:10] == ["ok isolation read committed", f"ok {SCHEMA_002}"]
     with pool_fuer(datenbank[1]) as pool:
         befuellen(PgSpeicher(pool))
     assert speicher_probe.main(env) == 0
     ausgabe = capsys.readouterr()
-    assert [z.split()[0] for z in ausgabe.out.splitlines()] == ["ok"] * 16
+    assert [z.split()[0] for z in ausgabe.out.splitlines()] == ["ok"] * 21
     assert "abrechnung_dienst" not in ausgabe.out + ausgabe.err and "127.0.0.1" not in ausgabe.out + ausgabe.err
+
+
+def test_speicher_probe_ohne_vertrag_ist_nur_der_vertrag_offen(datenbank, dienst_pool):  # noqa: F811
+    """Der Stand nach Migration 002, solange niemand einen Vertrag unterschrieben hat: alles ok ausser
+    Aendern und Loeschen eines Vertrags, Rueckgabe 3. Leeren ist auch ohne Vertrag gesperrt."""
+    befuellen(PgSpeicher(dienst_pool), vertrag=False)
+    ergebnis = speicher_probe.probe(dienst_pool, ORG)
+    assert [n for n, ok in ergebnis if not ok] == [
+        f"{speicher_probe.NICHT_PRUEFBAR}vertrag aendern und loeschen (noch kein Eintrag)"]
+    assert ("vertrag leeren gesperrt", True) in ergebnis and len(ergebnis) == 20
+    assert speicher_probe.ausgeben(ergebnis, io.StringIO()) == 3
+
+
+def test_speicher_probe_auf_001_ohne_002_meldet_das_schema(vorlage):  # noqa: F811
+    """Gegen eine Datenbank, die nur 001 hat: ein klarer FEHLER fuer das Schema, kein Absturz. Die
+    Sperren aus 001 prueft sie weiter, die des Vertrags nicht (die Tabelle fehlt)."""
+    with pg.datenbank_mit(vorlage, pg.SCHEMA_SQL) as (verwalter, dienst):
+        for dsn in (dienst, verwalter):
+            with pool_fuer(dsn) as pool:
+                ergebnis = speicher_probe.probe(pool, ORG)
+            namen = dict(ergebnis)
+            assert namen[SCHEMA_002] is False
+            assert namen["isolation read committed"] is True and namen["fassungen lesen"] is True
+            assert [n for n in namen if "gesperrt" in n] == LEEREN_001 and all(namen[n] for n in LEEREN_001)
+            assert not any("vertrag" in n for n in namen
+                           if "gesperrt" in n or n.startswith(speicher_probe.NICHT_PRUEFBAR))
+            aus = io.StringIO()
+            assert speicher_probe.ausgeben(ergebnis, aus) == 1
+            assert f"FEHLER {SCHEMA_002}\n" in aus.getvalue()
 
 
 @pytest.mark.parametrize("stufe", ["repeatable read", "serializable"])
@@ -215,14 +265,13 @@ def test_speicher_probe_ruft_jede_lesende_methode(dienst_pool, monkeypatch):
     befuellen(PgSpeicher(dienst_pool))
     monkeypatch.setattr(speicher_probe, "PgSpeicher", Mitschreiber)
     assert all(ok for _, ok in speicher_probe.probe(dienst_pool, ORG))
-    # `vertraege` nimmt Aufgabe 6 (Teil A) in die Probe auf, zusammen mit der Anleitung zu 002.
-    assert gerufen == LESEND - {"vertraege"}
+    assert gerufen == LESEND
 
 
 def test_speicher_probe_nur_in_der_eigenen_organisation(datenbank, dienst_pool):  # noqa: F811
     befuellen(PgSpeicher(dienst_pool), "andere")
     ergebnis = dict(speicher_probe.probe(dienst_pool, ORG))
-    assert sum(1 for n in ergebnis if n.startswith(speicher_probe.NICHT_PRUEFBAR)) == 2
+    assert sum(1 for n in ergebnis if n.startswith(speicher_probe.NICHT_PRUEFBAR)) == 3
 
 
 def test_speicher_probe_nennt_nur_schritt_und_art_des_fehlers(dienst_pool, monkeypatch):
@@ -251,6 +300,7 @@ def test_speicher_probe_ohne_datenbank_nennt_keinen_rohtext():
     assert "10.1.2.3" not in text and "geheim" not in text and "5432" not in text
     assert ("fassungen lesen: Gestoert", False) in ergebnis
     assert ("isolation pruefen: OperationalError", False) in ergebnis
+    assert ("schema_002 pruefen: OperationalError", False) in ergebnis
     assert ("sperren pruefen: OperationalError", False) in ergebnis
 
 
@@ -308,13 +358,14 @@ def test_speicher_probe_ausgabe_und_rueckgabe(ergebnis, code):
 
 def test_rechte_wie_in_der_anleitung(vorlage):  # noqa: F811
     """Der Pruefschritt der Rechte aus der Anleitung (Stufe 2), wortgleich gegen das Schema, das diese
-    Stufe einspielt (nur `db/001_abrechnung.sql`): Fuer die Rolle des Dienstes steht dort genau, was die
-    Anleitung erwartet, und nichts fuer PUBLIC, `anon` oder `authenticated`."""
+    Stufe einspielt (`db/001_abrechnung.sql`, dann `db/002_projekt_und_vertrag.sql`; auf denselben
+    Schritt verweist der Abschnitt „Migration 002“): Fuer die Rolle des Dienstes steht dort genau, was
+    die Anleitung erwartet, und nichts fuer PUBLIC, `anon` oder `authenticated`."""
     stufe2 = test_deploy._schritte(test_deploy._abschnitte()["Stufe 2: Datenbank"], r"\d+\. ")
     [schritt] = [s for s in stufe2 if "role_table_grants" in s]
     treffer = re.search(r"`printf '%s\\n' \"(SELECT [^\"]+)\" \| <psql>`", schritt)
     assert treffer, schritt[:80]
-    with pg.datenbank_mit(vorlage, pg.SCHEMA_SQL) as (verwalter, _), pg.verbinden(verwalter) as c:
+    with pg.datenbank_mit(vorlage, *pg.SCHEMA_DATEIEN) as (verwalter, _), pg.verbinden(verwalter) as c:
         zeilen = c.execute(treffer[1]).fetchall()  # type: ignore[arg-type]  (fester Text aus der Anleitung)
     assert {t: r for g, t, r in zeilen if g == pg.ROLLE} == test_deploy.rechte_in_der_anleitung()
     assert not {g for g, _, _ in zeilen} & {"PUBLIC", *pg.SUPABASE_ROLLEN}

@@ -11,10 +11,13 @@ diese Probe nichts:
   Anlegen einer Fassung stellt READ COMMITTED selbst ein und gelingt auch sonst; die uebrigen
   schreibenden Wege uebernehmen die Vorgabe, und unter REPEATABLE READ oder SERIALIZABLE scheitern
   gleichzeitige Aenderungen dort oefter mit "Bitte noch einmal versuchen".
+- Sie fragt, ob `db/002_projekt_und_vertrag.sql` eingespielt ist (`schema_002 eingespielt`). Fehlt
+  002, meldet sie das als FEHLER und laesst die Versuche am Vertrag aus (die Tabelle gibt es nicht);
+  die lesenden Methoden, die 002 brauchen, scheitern dann mit der Art ihres Fehlers.
 - In einer Transaktion, die immer zurueckgerollt wird, versucht sie, je einen vorhandenen Eintrag
-  im Verlauf und eine vorhandene Fassung zu aendern und zu loeschen, und Pakete, Paketzeilen und die
-  beiden Tabellen, an die nur angehaengt wird (verworfene Fassungen, ausgeblendete Pakete), zu
-  leeren. "Bestanden" heisst:
+  im Verlauf, eine vorhandene Fassung und einen vorhandenen Vertrag zu aendern und zu loeschen, und
+  Pakete, Paketzeilen, Vertraege und die beiden Tabellen, an die nur angehaengt wird (verworfene
+  Fassungen, ausgeblendete Pakete), zu leeren. "Bestanden" heisst:
   Die Datenbank hat abgelehnt (fehlendes Recht der Rolle oder Sperre durch einen Trigger). Gibt es
   noch keinen Eintrag, an dem sich das Aendern pruefen liesse, sagt die Probe das als eigenes
   Ergebnis (`nicht pruefbar: ...`) und meldet es nicht als bestanden; das Leeren braucht keinen.
@@ -51,6 +54,9 @@ _ABGELEHNT = (errors.InsufficientPrivilege, errors.RaiseException)
 _ZEITGRENZEN = "-c lock_timeout=5000 -c statement_timeout=15000"
 _ISOLATION = "show default_transaction_isolation"
 ISOLATION_NOETIG = "read committed"
+# Ob 002 eingespielt ist: Es legt die Tabelle `vertrag` an. to_regclass gibt NULL statt eines Fehlers.
+_SCHEMA_002 = "select to_regclass('abrechnung.vertrag') is not null"
+SCHEMA_002 = "schema_002 eingespielt"
 
 # Je Tabelle: die Zeile, an der geprueft wird, und die beiden Versuche. Feste Texte mit Platzhaltern.
 _VERLAUF_ZEILE = "select folge from abrechnung.verlauf where org = %s order by folge desc limit 1"
@@ -59,12 +65,21 @@ _VERLAUF_LOESCHEN = "delete from abrechnung.verlauf where org = %s and folge = %
 _FASSUNG_ZEILE = "select id from abrechnung.fassung where org = %s order by gueltig_ab limit 1"
 _FASSUNG_AENDERN = "update abrechnung.fassung set gueltig_ab = gueltig_ab where org = %s and id = %s"
 _FASSUNG_LOESCHEN = "delete from abrechnung.fassung where org = %s and id = %s"
+_VERTRAG_ZEILE = "select id from abrechnung.vertrag where org = %s order by folge limit 1"
+_VERTRAG_AENDERN = ("update abrechnung.vertrag set unterschrieben_am = unterschrieben_am"
+                    " where org = %s and id = %s")
+_VERTRAG_LOESCHEN = "delete from abrechnung.vertrag where org = %s and id = %s"
+# Je Tabelle: Name, Zeile, Aendern, Loeschen. Die Tabellen aus 002 nur, wenn 002 eingespielt ist.
+_AENDERN = (("verlauf", _VERLAUF_ZEILE, _VERLAUF_AENDERN, _VERLAUF_LOESCHEN),
+            ("fassung", _FASSUNG_ZEILE, _FASSUNG_AENDERN, _FASSUNG_LOESCHEN))
+_AENDERN_002 = (("vertrag", _VERTRAG_ZEILE, _VERTRAG_AENDERN, _VERTRAG_LOESCHEN),)
 # Leeren sperrt ein Trigger je Anweisung: pruefbar auch ohne Zeile, und fuer jede Organisation dieselbe Tabelle.
 # Ein Paket hat Zeilen und ausgeblendete Pakete, die auf es zeigen: Geleert wird es nur mit ihnen.
 _LEEREN = (("fassung_verworfen", "truncate abrechnung.fassung_verworfen"),
            ("paket_ausgeblendet", "truncate abrechnung.paket_ausgeblendet"),
            ("paket", "truncate abrechnung.paket, abrechnung.paket_zeile, abrechnung.paket_ausgeblendet"),
            ("paket_zeile", "truncate abrechnung.paket_zeile"))
+_LEEREN_002 = (("vertrag", "truncate abrechnung.vertrag"),)
 
 
 def _lesen(speicher: PgSpeicher, org: str) -> list[tuple[str, Callable[[], bool]]]:
@@ -90,6 +105,7 @@ def _lesen(speicher: PgSpeicher, org: str) -> list[tuple[str, Callable[[], bool]
         ("angebote lesen", lambda: isinstance(speicher.angebote(org), list)),
         ("angebot lesen", angebot),
         ("verlauf lesen", lambda: isinstance(speicher.verlauf(org, 1), list)),
+        ("vertraege lesen", lambda: isinstance(speicher.vertraege(org), list)),
     ]
 
 
@@ -111,20 +127,25 @@ def _isolation(pool: ConnectionPool) -> bool:
     return zeile is not None and zeile[0] == ISOLATION_NOETIG
 
 
-def _sperren(pool: ConnectionPool, org: str) -> list[tuple[str, bool]]:
+def _schema_002(pool: ConnectionPool) -> bool:
+    """Ob `db/002_projekt_und_vertrag.sql` eingespielt ist (die Tabelle `vertrag` gibt es)."""
+    with pool.connection() as conn:
+        zeile = conn.execute(_SCHEMA_002).fetchone()
+    return zeile is not None and zeile[0] is True
+
+
+def _sperren(pool: ConnectionPool, org: str, mit_002: bool) -> list[tuple[str, bool]]:
     ergebnis: list[tuple[str, bool]] = []
     with pool.connection() as conn:
         with conn.transaction(force_rollback=True):
-            for tabelle, zeile, aendern, loeschen in (
-                    ("verlauf", _VERLAUF_ZEILE, _VERLAUF_AENDERN, _VERLAUF_LOESCHEN),
-                    ("fassung", _FASSUNG_ZEILE, _FASSUNG_AENDERN, _FASSUNG_LOESCHEN)):
+            for tabelle, zeile, aendern, loeschen in _AENDERN + (_AENDERN_002 if mit_002 else ()):
                 gefunden = conn.execute(zeile, (org,)).fetchone()  # type: ignore[arg-type]
                 if gefunden is None:
                     ergebnis.append((f"{NICHT_PRUEFBAR}{tabelle} aendern und loeschen (noch kein Eintrag)", False))
                     continue
                 ergebnis.append((f"{tabelle} aendern gesperrt", _abgelehnt(conn, aendern, (org, gefunden[0]))))
                 ergebnis.append((f"{tabelle} loeschen gesperrt", _abgelehnt(conn, loeschen, (org, gefunden[0]))))
-            for tabelle, leeren in _LEEREN:
+            for tabelle, leeren in _LEEREN + (_LEEREN_002 if mit_002 else ()):
                 ergebnis.append((f"{tabelle} leeren gesperrt", _abgelehnt(conn, leeren, ())))
     return ergebnis
 
@@ -143,8 +164,14 @@ def probe(pool: ConnectionPool, org: str) -> list[tuple[str, bool]]:
         ergebnis.append(("isolation read committed", _isolation(pool)))
     except Exception as fehler:  # noqa: BLE001
         ergebnis.append((f"isolation pruefen: {type(fehler).__name__}", False))
+    mit_002 = False
     try:
-        ergebnis += _sperren(pool, org)
+        mit_002 = _schema_002(pool)
+        ergebnis.append((SCHEMA_002, mit_002))
+    except Exception as fehler:  # noqa: BLE001
+        ergebnis.append((f"schema_002 pruefen: {type(fehler).__name__}", False))
+    try:
+        ergebnis += _sperren(pool, org, mit_002)
     except Exception as fehler:  # noqa: BLE001
         ergebnis.append((f"sperren pruefen: {type(fehler).__name__}", False))
     return ergebnis
