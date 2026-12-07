@@ -13,13 +13,16 @@ gilt als nicht angemeldet (401). Jede Person der Beispielfirma kommt mit ihrer Z
 `member:vorschau-<n>`. Der Cookie `anwaerter` (auch ueber `POST /vorschau/sicht-als` mit
 `{"mitglied_id": "anwaerter"}`) zeigt eine neue Person mit der Kennung `member:vorschau-anwaerter`: Sie
 hat sich noch nicht gemeldet, sieht nichts und kann sich melden; danach ordnet die Geschaeftsfuehrung sie
-ein, und derselbe Cookie zeigt sie als Mitglied.
+ein, und derselbe Cookie zeigt sie als Mitglied. Ole, der in der Beispielfirma schon wartet, laesst sich
+ueber `POST /vorschau/sicht-als` mit seiner Kennung aus `/v1/anwaerter` waehlen; derselbe Wert zeigt ihn
+auch nach der Einordnung.
 
-Ohne `--abo` bewerten, fuehren und planen die Beispiel-Umsetzungen (kein Modell, kein Netz). Mit
-`--abo` kommen `AboPruefer`, `AboFuehrer` und `AboPlaner` ueber einen Anschluss aus der Umgebung
-(`PORTFOLIO_ABO_URL`, `PORTFOLIO_ABO_SCHLUESSEL`, freiwillig `PORTFOLIO_ABO_MODELL`); reicht sie
-nicht, bricht der Start mit einem Satz ab, der nur die Namen der fehlenden Variablen nennt. Mit
-`--abo` laufen Gespraechsschritt, Prueflauf und Plan in einem eigenen Faden, nicht in der Anfrage.
+Ohne `--abo` bewerten, fuehren, planen und antworten die Beispiel-Umsetzungen (kein Modell, kein Netz).
+Mit `--abo` kommen `AboPruefer`, `AboFuehrer`, `AboPlaner` und `AboAuskunft` ueber einen Anschluss aus der
+Umgebung (`PORTFOLIO_ABO_URL`, `PORTFOLIO_ABO_SCHLUESSEL`, freiwillig `PORTFOLIO_ABO_MODELL`); reicht
+sie nicht, bricht der Start mit einem Satz ab, der nur die Namen der fehlenden Variablen nennt. Mit
+`--abo` laufen Gespraechsschritt, Prueflauf und Plan in einem eigenen Faden, nicht in der Anfrage; die
+Auskunft antwortet immer in der Anfrage.
 """
 from __future__ import annotations
 
@@ -36,7 +39,7 @@ from pydantic import BaseModel, ConfigDict
 
 from spaces.portfolio.abo import anschluss_aus_umgebung
 from spaces.portfolio.abo_pruefer import AboPruefer
-from spaces.portfolio.auskunft import Auskunft, BeispielAuskunft
+from spaces.portfolio.auskunft import AboAuskunft, Auskunft, BeispielAuskunft
 from spaces.portfolio.beispiel import ORG, BeispielPruefer, beispielfirma
 from spaces.portfolio.dienst import Angemeldet, NichtAngemeldet, app_bauen
 from spaces.portfolio.gespraech import AboFuehrer, BeispielFuehrer, Fuehrer
@@ -81,13 +84,15 @@ def vorschau_app(jetzt: datetime | None = None, pruefer: Pruefer | None = None,
 
     Bewertet wird mit dem `BeispielPruefer` (Tests geben einen anderen als `pruefer`), durchs
     Gespraech fuehrt der `BeispielFuehrer` (oder `fuehrer`), den Plan nach einer Annahme schlaegt
-    der `BeispielPlaner` vor (oder `planer`), Fragen beantwortet die `BeispielAuskunft` (oder `auskunft`;
-    sie laeuft immer in der Anfrage). Ohne `starten` laeuft das alles in der Anfrage selbst
-    (Vorgabe des Dienstes), mit `--abo` in einem eigenen Faden (`im_faden`). Mit `jetzt` steht die Uhr
-    des Dienstes auf diesem Zeitpunkt (fuer Tests); ohne laeuft sie mit.
+    der `BeispielPlaner` vor (oder `planer`), Fragen beantwortet die `BeispielAuskunft` (oder `auskunft`,
+    mit `--abo` die `AboAuskunft`; sie laeuft immer in der Anfrage). Ohne `starten` laeuft das alles in der
+    Anfrage selbst (Vorgabe des Dienstes), mit `--abo` in einem eigenen Faden (`im_faden`). Mit `jetzt` steht
+    die Uhr des Dienstes auf diesem Zeitpunkt (fuer Tests); ohne laeuft sie mit.
     """
     speicher = beispielfirma(jetzt or _jetzt())
     uhr = (lambda: jetzt) if jetzt is not None else _jetzt
+    # Die Anwaerter der Beispielfirma (Ole): Kennung im Umschalter -> Zugangskennung, auch nach der Einordnung.
+    wartend = {a.id: a.kennung for a in speicher.anwaerter(ORG)}
 
     def personen() -> list[dict]:
         abteilung = {a.id: a.name for a in speicher.abteilungen(ORG)}
@@ -97,8 +102,9 @@ def vorschau_app(jetzt: datetime | None = None, pruefer: Pruefer | None = None,
 
     def wer(request: Request) -> Angemeldet:
         wahl = request.cookies.get(COOKIE)
-        if wahl == ANWAERTER:  # bis zur Einordnung ohne Mitglied
-            return Angemeldet(ORG, speicher.mitglied_zu_kennung(ORG, ANWAERTER_KENNUNG), ANWAERTER_KENNUNG)
+        if wahl == ANWAERTER or wahl in wartend:  # bis zur Einordnung ohne Mitglied
+            kennung = ANWAERTER_KENNUNG if wahl == ANWAERTER else wartend[wahl]
+            return Angemeldet(ORG, speicher.mitglied_zu_kennung(ORG, kennung), kennung)
         mitglied = speicher.mitglied(ORG, wahl if wahl is not None else personen()[0]["id"])
         if mitglied is None or mitglied.zugang_kennung is None:
             raise NichtAngemeldet()
@@ -117,6 +123,14 @@ def vorschau_app(jetzt: datetime | None = None, pruefer: Pruefer | None = None,
     def sicht_als(rumpf: SichtAls):
         if rumpf.mitglied_id == ANWAERTER:
             antwort = JSONResponse({"id": ANWAERTER, "name": ANWAERTER_NAME})
+        elif rumpf.mitglied_id in wartend:
+            kennung = wartend[rumpf.mitglied_id]
+            eingeordnet = speicher.mitglied_zu_kennung(ORG, kennung)
+            name = eingeordnet.name if eingeordnet is not None else next(
+                (a.name for a in speicher.anwaerter(ORG) if a.kennung == kennung), None)
+            if name is None:  # abgelehnt: die Kennung gehoert niemandem mehr
+                return JSONResponse(status_code=404, content={"fehler": PERSON_UNBEKANNT})
+            antwort = JSONResponse({"id": rumpf.mitglied_id, "name": name})
         else:
             mitglied = speicher.mitglied(ORG, rumpf.mitglied_id)
             if mitglied is None:
@@ -132,7 +146,8 @@ def parser_bauen() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Portfolio mit der Beispielfirma, nur auf 127.0.0.1")
     parser.add_argument("--port", type=int, default=PORT)
     parser.add_argument("--abo", action="store_true",
-                        help="Pruefer, Fuehrer und Planer ueber das Abo (PORTFOLIO_ABO_URL, PORTFOLIO_ABO_SCHLUESSEL)")
+                        help="Pruefer, Fuehrer, Planer und Auskunft ueber das Abo "
+                             "(PORTFOLIO_ABO_URL, PORTFOLIO_ABO_SCHLUESSEL)")
     return parser
 
 
@@ -148,13 +163,13 @@ def abo_fehlt(umgebung: Mapping[str, str]) -> tuple[str, ...]:
 
 
 def abo_teile(umgebung: Mapping[str, str]) -> dict | None:
-    """Pruefer, Fuehrer und Planer ueber einen Anschluss aus `umgebung`, dazu `starten` im eigenen Faden
-    (die Laeufe dauern mit einem Modell lange); oder None, wenn die Umgebung nicht reicht."""
+    """Pruefer, Fuehrer, Planer und Auskunft ueber einen Anschluss aus `umgebung`, dazu `starten` im eigenen
+    Faden (die Laeufe dauern mit einem Modell lange); oder None, wenn die Umgebung nicht reicht."""
     anschluss = anschluss_aus_umgebung(umgebung)
     if anschluss is None:
         return None
     return {"pruefer": AboPruefer(anschluss), "fuehrer": AboFuehrer(anschluss), "planer": AboPlaner(anschluss),
-            "starten": im_faden}
+            "auskunft": AboAuskunft(anschluss), "starten": im_faden}
 
 
 def main(argv: list[str] | None = None) -> None:

@@ -1731,23 +1731,52 @@ class SpeicherImGedaechtnis:
 
     def projekt_anlegen(self, org: str, name: str, art: Art, auftraggeber: str, projektleitung_id: str,
                         eingereicht_von_id: str, jetzt: datetime, stand: ProjektStand = "laeuft",
-                        vertragsstand: Vertragsstand = "kein", termin: date | None = None) -> Projekt:
+                        vertragsstand: Vertragsstand = "kein", termin: date | None = None,
+                        vertrag_verweis: str = "") -> Projekt:
+        """Ein Projekt ohne Verlauf (Beispielfirma, Tests). Ein Verweis wird wie bei `vertrag_setzen` geprueft
+        (`modell.vertrag_fehler`, `Ungueltig`) und ohne Rand gespeichert; ohne Verweis bleibt es wie bisher."""
         with self._schloss:
             b = self._bestand(org)
             _gefunden(b.mitglieder, projektleitung_id)
             _gefunden(b.mitglieder, eingereicht_von_id)
+            verweis = vertrag_verweis.strip()
+            if verweis:
+                fehler = vertrag_fehler(vertragsstand, verweis)
+                if fehler is not None:
+                    raise Ungueltig(fehler)
             projekt = Projekt(id=_kennung(), name=name, stand=stand, art=art, auftraggeber=auftraggeber,
                               projektleitung_id=projektleitung_id, eingereicht_von_id=eingereicht_von_id,
-                              eingereicht_am=jetzt, vertragsstand=vertragsstand, termin=termin)
+                              eingereicht_am=jetzt, vertragsstand=vertragsstand, termin=termin,
+                              vertrag_verweis=verweis)
             b.projekte[projekt.id] = projekt
             return projekt
 
-    def ziel_einspielen(self, org: str, text: str) -> Ziel:
-        """Ein Ziel ohne Pruefung und ohne Verlauf der Organisation (Beispielfirma, Tests)."""
+    def ziel_einspielen(self, org: str, text: str, beendet_am: datetime | None = None) -> Ziel:
+        """Ein Ziel ohne Pruefung und ohne Verlauf der Organisation (Beispielfirma, Tests), mit `beendet_am`
+        schon beendet (ohne Grund: den haelt nur der Verlauf fest)."""
         with self._schloss:
-            ziel = Ziel(id=_kennung(), text=text)
+            ziel = Ziel(id=_kennung(), text=text, beendet_am=beendet_am)
             self._orgs.setdefault(org, _Bestand()).ziele[ziel.id] = ziel
             return ziel
+
+    def anwaerter_einspielen(self, org: str, kennung: str, name: str, gemeldet_am: datetime) -> Anwaerter:
+        """Ein wartender Anwaerter ohne Verlauf der Organisation (Beispielfirma, Tests).
+
+        Kennung und Name prueft es wie `anwaerter_melden` (`Ungueltig`); ist die Kennung schon Mitglied oder
+        Anwaerter: `Doppelt`. Die Organisation muss es geben (`NichtGefunden`).
+        """
+        with self._schloss:
+            b = self._orgs.get(org)
+            if b is None:
+                raise NichtGefunden(org)
+            kennung = _zugang(kennung)
+            text = _zeile(name, "Name", MITGLIED_NAME_MAX)
+            if _mitglied_mit_kennung(b, kennung) is not None or any(a.kennung == kennung
+                                                                     for a in b.anwaerter.values()):
+                raise Doppelt(kennung)
+            anwaerter = Anwaerter(id=_kennung(), kennung=kennung, name=text, gemeldet_am=gemeldet_am)
+            b.anwaerter[anwaerter.id] = anwaerter
+            return anwaerter
 
     def schwelle_setzen(self, org: str, prozent: int) -> None:
         with self._schloss:
