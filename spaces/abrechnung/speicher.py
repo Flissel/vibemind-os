@@ -149,8 +149,9 @@ class Speicher(Protocol):
     sendet ohne `kunde_version` (None, sonst `Ungueltig`) und mit `empfaenger_name` (getrimmt 1 bis
     `NAME_MAX`; None oder leer ist `EMPFAENGER_FEHLT`) und `empfaenger_anschrift` (getrimmt 0 bis
     `TEXT_MAX`, None gilt als leer). Ein Kunde traegt eine `steuernummer` (getrimmt 0 bis
-    `STEUERNUMMER_MAX`); `kunde_aendern` setzt sie wie die anderen Felder, eine Aenderung nur der
-    Steuernummer zaehlt die Version hoch.
+    `STEUERNUMMER_MAX`). `kunde_aendern` laesst sie mit `steuernummer=None` (der Vorgabe) wie sie ist,
+    loescht sie mit "" und setzt sonst den neuen Wert; eine Aenderung nur der Steuernummer zaehlt die
+    Version hoch.
 
     Reihenfolge der Fehler: `angebot_speichern` prueft, dass ein neuer Entwurf keine Version
     mitbringt (`Ungueltig`), dann die Kennung des Angebots (`NichtGefunden`), dann den Empfaenger:
@@ -230,7 +231,7 @@ class Speicher(Protocol):
     def kunde_anlegen(self, org: str, rechnungsname: str, anschrift: str, mail: str, kontakt_ref: str,
                       urheber: Urheber, jetzt: datetime, steuernummer: str = "") -> Kunde: ...
     def kunde_aendern(self, org: str, kunde_id: str, version: int, rechnungsname: str, anschrift: str, mail: str,
-                      urheber: Urheber, jetzt: datetime, steuernummer: str = "") -> Kunde: ...
+                      urheber: Urheber, jetzt: datetime, steuernummer: str | None = None) -> Kunde: ...
     def angebot_speichern(self, org: str, angebot_id: str | None, version: int | None, kunde_id: str | None,
                           zeilen: Sequence[ZeilenEingabe], gueltig_tage: int, urheber: Urheber,
                           jetzt: datetime, projekt_ref: str = "", kontakt_ref: str = "") -> Angebot: ...
@@ -519,9 +520,9 @@ def neuer_kunde(rechnungsname: str, anschrift: str, mail: str, kontakt_ref: str,
 
 
 def geaenderter_kunde(alt: Kunde | None, version: int, rechnungsname: str, anschrift: str,
-                      mail: str, steuernummer: str = "") -> tuple[Kunde, Eintrag | None]:
+                      mail: str, steuernummer: str | None = None) -> tuple[Kunde, Eintrag | None]:
     """`alt` ist der Kunde zur Kennung, None wenn es ihn nicht gibt; `version` die Version, die der
-    Aufrufer gesehen hat."""
+    Aufrufer gesehen hat. `steuernummer=None` behaelt die vorhandene, "" loescht sie."""
     if alt is None:
         raise NichtGefunden(KUNDE_FEHLT)
     if _ganze_zahl(version, "Version") != alt.version:
@@ -531,7 +532,8 @@ def geaenderter_kunde(alt: Kunde | None, version: int, rechnungsname: str, ansch
         rechnungsname=_name(rechnungsname, "Rechnungsname"),
         anschrift=_text(anschrift, "Anschrift", 0, TEXT_MAX),
         mail=_mail(mail),
-        steuernummer=_text(steuernummer, "Steuernummer", 0, STEUERNUMMER_MAX),
+        steuernummer=(alt.steuernummer if steuernummer is None
+                      else _text(steuernummer, "Steuernummer", 0, STEUERNUMMER_MAX)),
     )
     if neu == alt:
         return alt, None
@@ -822,7 +824,7 @@ class SpeicherImGedaechtnis:
             return k
 
     def kunde_aendern(self, org: str, kunde_id: str, version: int, rechnungsname: str, anschrift: str, mail: str,
-                      urheber: Urheber, jetzt: datetime, steuernummer: str = "") -> Kunde:
+                      urheber: Urheber, jetzt: datetime, steuernummer: str | None = None) -> Kunde:
         """Aendert den Kunden in der `version`, die der Aufrufer gesehen hat."""
         jetzt = aufruf_pruefen(org, urheber, jetzt)
         with self._schloss:

@@ -1439,6 +1439,23 @@ def test_steuernummer(w):
                          (7, "^Steuernummer muss ein Text sein.$"), (None, "^Steuernummer muss ein Text sein.$")]:
         with pytest.raises(Ungueltig, match=text):
             w.s.kunde_anlegen("o1", "Probe GmbH", "", "", "", M, T, steuernummer=falsch)
-        with pytest.raises(Ungueltig, match=text):
-            w.s.kunde_aendern("o1", k.id, 2, k.rechnungsname, k.anschrift, k.mail, M, T, steuernummer=falsch)
+        if falsch is not None:                                  # None heisst beim Aendern: behalten
+            with pytest.raises(Ungueltig, match=text):
+                w.s.kunde_aendern("o1", k.id, 2, k.rechnungsname, k.anschrift, k.mail, M, T, steuernummer=falsch)
     assert (w.s.kunden("o1"), w.s.verlauf("o1", ALLE)) == vorher
+
+
+def test_steuernummer_bleibt_beim_aendern_ohne_angabe(w):
+    """Ohne Angabe (None) bleibt die Steuernummer, wie sie ist; leer loescht sie ausdruecklich."""
+    k = w.s.kunde_anlegen("o1", "Probe GmbH", "Probeweg 1", "", "", M, T, steuernummer="PROBE-STNR-1")
+    n = len(w.s.verlauf("o1", ALLE))
+    umbenannt = w.s.kunde_aendern("o1", k.id, 1, "Probe AG", k.anschrift, k.mail, M, T)
+    assert (umbenannt.rechnungsname, umbenannt.steuernummer, umbenannt.version) == ("Probe AG", "PROBE-STNR-1", 2)
+    assert w.s.kunde("o1", k.id) == umbenannt
+    # Nichts geaendert und keine Steuernummer genannt: keine Version, kein Eintrag.
+    assert w.s.kunde_aendern("o1", k.id, 2, "Probe AG", k.anschrift, k.mail, M, T, steuernummer=None) == umbenannt
+    geleert = w.s.kunde_aendern("o1", k.id, 2, "Probe AG", k.anschrift, k.mail, M, T, steuernummer="")
+    assert (geleert.steuernummer, geleert.version) == ("", 3)
+    assert w.s.kunde("o1", k.id) == geleert
+    assert _neue_eintraege(w, n) == [(M, "kunde_geaendert", k.id, "Probe GmbH", "Probe AG"),
+                                     (M, "kunde_geaendert", k.id, "Probe AG", "Probe AG")]

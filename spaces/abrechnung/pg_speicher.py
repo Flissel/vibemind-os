@@ -447,7 +447,7 @@ class PgSpeicher:
             return k
 
     def kunde_aendern(self, org: str, kunde_id: str, version: int, rechnungsname: str, anschrift: str, mail: str,
-                      urheber: Urheber, jetzt: datetime, steuernummer: str = "") -> Kunde:
+                      urheber: Urheber, jetzt: datetime, steuernummer: str | None = None) -> Kunde:
         """Aendert den Kunden in der `version`, die der Aufrufer gesehen hat; die Sperre der Zeile haelt
         die Version bis zum Schreiben fest."""
         jetzt = aufruf_pruefen(org, urheber, jetzt)
