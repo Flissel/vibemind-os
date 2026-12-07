@@ -48,6 +48,7 @@ from .openfang_runtime_authority import (
     RuntimeAuthorityPending,
     RuntimeInvocationContext,
 )
+from .zugang_kopf import kopf_fuer
 
 logger = logging.getLogger(__name__)
 
@@ -238,8 +239,19 @@ class HttpExecutor(_BaseRemoteExecutor):
             _riegel = bool(_custom_spaces.laden())
         except Exception:  # noqa: BLE001
             _riegel = False
+        # Zugangsschluessel der Organisation nur fuer Urspruenge aus VIBEMIND_ZUGANG_SCHLUESSEL_ZIELE,
+        # und dann keine Weiterleitung: der Kopf geht nur an die genannte Adresse. Ohne Kopf bleibt
+        # der Aufruf wie bisher.
+        kopf = kopf_fuer(self.url)
         if _riegel:
-            resp = self._senden_mit_riegel(payload, timeout, _custom_spaces)
+            resp = self._senden_mit_riegel(payload, timeout, _custom_spaces, kopf)
+        elif kopf:
+            if self.method in ("GET", "DELETE"):
+                resp = requests.request(self.method, self.url, params=payload, timeout=timeout,
+                                        headers=kopf, allow_redirects=False)
+            else:
+                resp = requests.request(self.method, self.url, json=payload, timeout=timeout,
+                                        headers=kopf, allow_redirects=False)
         elif self.method in ("GET", "DELETE"):
             resp = requests.request(self.method, self.url, params=payload, timeout=timeout)
         else:
@@ -251,13 +263,15 @@ class HttpExecutor(_BaseRemoteExecutor):
         return resp.text
 
 
-    def _senden_mit_riegel(self, payload: Dict[str, Any], timeout: float, custom_spaces: Any) -> Any:
+    def _senden_mit_riegel(self, payload: Dict[str, Any], timeout: float, custom_spaces: Any,
+                           kopf: Optional[Dict[str, str]] = None) -> Any:
         """Wie ``requests.request``, aber kein Sprung fuehrt auf einen Port der Custom Spaces.
 
         Geprueft wird die Adresse, die wirklich gerufen wird: erst die fertig vorbereitete Anfrage
         (nach dem Anhaengen der Abfrage), dann vor JEDEM weiteren Sprung das Ziel der Umleitung.
         Die Pruefung der Umleitung laeuft als Haken an der Antwort, bevor die Bibliothek ihr folgt.
-        Verglichen wird der Port, nicht der Name (``custom_spaces.ist_adresse_eines_custom_space``)."""
+        Verglichen wird der Port, nicht der Name (``custom_spaces.ist_adresse_eines_custom_space``).
+        Mit ``kopf`` (Zugangsschluessel) gehen die Koepfe mit, und es wird keiner Weiterleitung gefolgt."""
         def umleitung_pruefen(antwort: Any, *_a: Any, **_k: Any) -> Any:
             if antwort.is_redirect or antwort.is_permanent_redirect:
                 ziel = requests.compat.urljoin(antwort.url, antwort.headers.get("location") or "")
@@ -267,7 +281,14 @@ class HttpExecutor(_BaseRemoteExecutor):
 
         sitzung = requests.Session()
         try:
-            if self.method in ("GET", "DELETE"):
+            if kopf:
+                if self.method in ("GET", "DELETE"):
+                    anfrage = requests.Request(self.method, self.url, params=payload, headers=kopf,
+                                               hooks={"response": [umleitung_pruefen]})
+                else:
+                    anfrage = requests.Request(self.method, self.url, json=payload, headers=kopf,
+                                               hooks={"response": [umleitung_pruefen]})
+            elif self.method in ("GET", "DELETE"):
                 anfrage = requests.Request(self.method, self.url, params=payload,
                                            hooks={"response": [umleitung_pruefen]})
             else:
@@ -277,6 +298,8 @@ class HttpExecutor(_BaseRemoteExecutor):
             if custom_spaces.ist_adresse_eines_custom_space(vorbereitet.url):
                 raise PermissionError(custom_spaces.NUR_FESTER_WEG)
             umgebung = sitzung.merge_environment_settings(vorbereitet.url, {}, None, None, None)
+            if kopf:
+                return sitzung.send(vorbereitet, timeout=timeout, allow_redirects=False, **umgebung)
             return sitzung.send(vorbereitet, timeout=timeout, **umgebung)
         finally:
             sitzung.close()
