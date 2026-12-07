@@ -213,7 +213,10 @@ def test_nicht_angemeldet_ist_401(speicher):
 
 # --- Antworten --------------------------------------------------------------------------------
 def test_ungeplanter_anteil_wird_beim_namen_genannt(c):
-    assert handbuch(c)["fortschritt"] == {"prozent": 99, "erledigt_pt": 16, "gesamt_pt": 16, "ungeplant": ["Marketing"]}
+    # Kemal (Kundenservice) ist am Handbuch beteiligt und sieht den Aufwand; Ilja (IT) sieht ihn nicht.
+    kemal = c("Kemal").get(f"/v1/projekte/{handbuch(c)['id']}").json()
+    assert kemal["fortschritt"] == {"prozent": 99, "erledigt_pt": 16, "gesamt_pt": 16, "ungeplant": ["Marketing"]}
+    assert handbuch(c)["fortschritt"] == {"prozent": 99, "ungeplant": ["Marketing"]}
 
 
 def test_ich_und_abteilungen(c, speicher):

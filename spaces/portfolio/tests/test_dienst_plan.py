@@ -474,12 +474,12 @@ def test_darf_felder_je_person(c, s):
     pid, _ = angenommen_mit_plan(c, s)
     def felder(wer):
         p = plaene(c, pid, wer)[0]
-        return p["darf_ganz"], p["darf_verwerfen"], [a["darf_bestaetigen"] for a in p["anteile"]]
+        return p["darf_ganz"], p["darf_verwerfen"], [a["darf_bestaetigen"] for a in p.get("anteile", [])]
     assert felder("Kira") == (True, True, [False, False])
     assert felder("Ida") == (False, False, [True, False])
     assert felder("Mara") == (False, False, [False, True])
     assert felder("Gesa") == (False, True, [False, False])
-    assert felder("Milo") == (False, False, [False, False])
+    assert felder("Milo") == (False, False, [])  # nicht beteiligt: den Vorschlag selbst sieht er nicht
 
 
 # --- Der Lauf im Hintergrund ------------------------------------------------------------------

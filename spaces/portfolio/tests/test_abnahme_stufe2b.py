@@ -205,13 +205,14 @@ def test_9_plan_erst_nach_bestaetigung(v):
     portal = next(x["id"] for x in v.get("/v1/rangfolge").json()["projekte"] if x["name"] == KUNDENPORTAL)
 
     def stand_im_projekt() -> tuple:
+        # Was Ida und Kira gleich sehen: Ida ist vor der Bestaetigung nicht beteiligt und sieht keinen Aufwand.
         p = v.get(f"/v1/projekte/{kennung}").json()
         portal_prozent = v.get(f"/v1/projekte/{portal}").json()["fortschritt"]["prozent"]
-        return p["stand"], p["anteile"], p["fortschritt"], portal_prozent
+        return p["stand"], p["anteile"], p["fortschritt"]["prozent"], p["fortschritt"]["ungeplant"], portal_prozent
 
     angenommen = stand_im_projekt()
-    assert angenommen[:3] == ("angenommen", [], {"prozent": 0, "erledigt_pt": 0, "gesamt_pt": 0, "ungeplant": []})
-    assert angenommen[3] == 46
+    assert angenommen[:4] == ("angenommen", [], 0, [])
+    assert angenommen[4] == 46
 
     # Ida bestaetigt den Anteil der IT: noch immer nichts im Projekt, der Fortschritt bleibt.
     ab = abteilungen(v)

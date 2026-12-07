@@ -652,11 +652,11 @@ def test_lauf_nach_der_entscheidung_aendert_den_wert_nicht(bauen, s, caplog):
     antwort = entscheiden(c, "Gesa", pid, art="angenommen", projektleitung_id=kennung(s, "Kira"),
                           ueberstimmen=True, begruendung="Der Vertrag verlangt es bis Juni.")
     assert antwort.status_code == 200, antwort.text
-    vorher = c("Ida").get(f"/v1/projekte/{pid}").json()
+    vorher = c("Kira").get(f"/v1/projekte/{pid}").json()  # Projektleitung: sieht auch den Verlauf
     assert vorher["prozent_bewertung"] is None
     with caplog.at_level(logging.WARNING, logger="portfolio"):
         laeufe.pop()()  # der Lauf wird erst jetzt fertig
-    nachher = c("Ida").get(f"/v1/projekte/{pid}").json()
+    nachher = c("Kira").get(f"/v1/projekte/{pid}").json()
     assert nachher["prozent_bewertung"] is None and nachher["rang"] == vorher["rang"]
     assert s.bewertungen(ORG, pid) == [] and s.entscheidungen(ORG, pid)[0].prozent is None
     assert s.pruefauftrag(ORG, pid).stand == "veraltet"

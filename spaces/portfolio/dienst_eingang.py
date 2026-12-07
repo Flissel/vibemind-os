@@ -24,7 +24,7 @@ from datetime import date, datetime
 from fastapi import Depends, FastAPI, Request
 from pydantic import Field, field_validator
 
-from spaces.portfolio import pruefung, rechte
+from spaces.portfolio import felder, pruefung, rechte
 from spaces.portfolio.bewertung import Bewertung, SichtUrteil
 from spaces.portfolio.dienst import (
     NICHT_GEFUNDEN,
@@ -36,6 +36,7 @@ from spaces.portfolio.dienst import (
     _zeit,
     abteilungen_von,
     erlaubt,
+    klassen_fuer,
     mitglieder_von,
     sichtbares_projekt,
     verlauf_von,
@@ -205,6 +206,7 @@ def eingereicht_von(projekt: Projekt, mitglieder: dict[str, Mitglied], abteilung
 
 def _kurz(v: _Vorhaben, ich: Angemeldet, mitglieder: dict[str, Mitglied],
           abteilungen: dict[str, Abteilung]) -> dict:
+    """Die Kurzform eines Vorhabens (Liste des Eingangs, Anfang von `voll`); heraus nur ueber `felder.zeigen`."""
     letzte = v.letzte
     return {
         "id": v.projekt.id,
@@ -372,12 +374,14 @@ def eingang_wege(app: FastAPI, speicher: Speicher, angemeldet: Callable[[Request
         ziele = speicher.ziele(ich.org)
         jetzt = uhr()
         darf = _darf(ich.mitglied, v.projekt, pruefer is not None)
+        klassen = klassen_fuer(speicher, ich, v.projekt)
         antwort = _kurz(v, ich, mitglieder, abteilungen)
         antwort.update({
             "angaben": _angaben(v.einreichung.angaben, abteilungen, {z.id: z.text for z in ziele}),
             "ziele": [{"id": z.id, "text": z.text} for z in ziele],
-            "belege": [_beleg(b, namen) for b in v.belege],
-            "bewertungen": [_bewertung(b, v.stand_jetzt, mit_sichten=i == 0) for i, b in enumerate(v.bewertungen)],
+            "belege": [felder.zeigen("beleg", _beleg(b, namen), klassen) for b in v.belege],
+            "bewertungen": [felder.zeigen("bewertung", _bewertung(b, v.stand_jetzt, mit_sichten=i == 0), klassen)
+                            for i, b in enumerate(v.bewertungen)],
             "pruefung": _pruefung(speicher.pruefauftrag(ich.org, projekt_id), jetzt),
             "entscheidungen": [{"zeit": _zeit(e.zeit), "art": e.art, "von": namen.get(e.von_id, UNBEKANNT),
                                 "begruendung": e.begruendung, "ueberstimmt": e.ueberstimmt, "prozent": e.prozent,
@@ -387,8 +391,8 @@ def eingang_wege(app: FastAPI, speicher: Speicher, angemeldet: Callable[[Request
         })
         if darf["entscheiden"]:
             antwort["verdraengung"] = _verdraengung(speicher, ich.org, v, abteilungen, jetzt.date())
-        antwort["verlauf"] = verlauf_von(speicher, ich, projekt_id, namen)
-        return antwort
+        antwort["verlauf"] = verlauf_von(speicher, ich, projekt_id, namen, klassen)
+        return felder.zeigen("vorhaben", antwort, klassen)
 
     def bewertung_ausloesen(ich: Angemeldet, projekt: Projekt, verlangt_von_id: str | None,
                             pruefer: Pruefer) -> None:
@@ -413,7 +417,8 @@ def eingang_wege(app: FastAPI, speicher: Speicher, angemeldet: Callable[[Request
         mitglieder, abteilungen = mitglieder_von(speicher, ich), abteilungen_von(speicher, ich)
         return {"pruefer": pruefer.kennung if pruefer is not None else None,
                 "schwelle": speicher.schwelle(ich.org),
-                "vorhaben": [_kurz(v, ich, mitglieder, abteilungen) for v in vorhaben]}
+                "vorhaben": [felder.zeigen("vorhaben", _kurz(v, ich, mitglieder, abteilungen),
+                                           klassen_fuer(speicher, ich, v.projekt)) for v in vorhaben]}
 
     @app.get("/v1/vorhaben/{projekt_id}")
     def vorhaben_lesen(projekt_id: str, ich: Angemeldet = Depends(angemeldet)):
@@ -474,7 +479,9 @@ def eingang_wege(app: FastAPI, speicher: Speicher, angemeldet: Callable[[Request
             raise _Fehler(409, KEIN_PRUEFER)
         bewertung_ausloesen(ich, projekt, ich.mitglied.id, pruefer)
         auftrag = speicher.pruefauftrag(ich.org, projekt.id)
-        return {"pruefung": None if auftrag is None else {"stand": auftrag.stand, "grund": auftrag.grund}}
+        return felder.zeigen("vorhaben", {"pruefung": None if auftrag is None else {"stand": auftrag.stand,
+                                                                                    "grund": auftrag.grund}},
+                             klassen_fuer(speicher, ich, projekt))
 
     @app.post("/v1/vorhaben/{projekt_id}/entscheidung")
     def entscheiden(projekt_id: str, rumpf: EntscheidungRumpf, ich: Angemeldet = Depends(angemeldet)):

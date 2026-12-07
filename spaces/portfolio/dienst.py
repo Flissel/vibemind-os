@@ -2,9 +2,11 @@
 
 Wer fragt, sagt `wer` (eine Anmeldung mit Organisation und Mitglied). Jeder Aufruf am Speicher
 traegt diese Organisation; eine Kennung aus einer anderen Organisation ist hier unbekannt (404).
-Lesen darf jedes Mitglied alles seiner Organisation, ausser Vorhaben im Eingang (Stand `vorhaben`,
-`in_pruefung`, `zurueckgestellt`, `abgelehnt`): die sieht nur, wer `darf_vorhaben_sehen`, fuer
-alle anderen sind sie unbekannt (404). Schreiben prueft die Regeln aus rechte.py: erst das Ziel
+Lesen darf jedes Mitglied die Projekte seiner Organisation, ausser Vorhaben im Eingang (Stand
+`vorhaben`, `in_pruefung`, `zurueckgestellt`, `abgelehnt`): die sieht nur, wer `darf_vorhaben_sehen`,
+fuer alle anderen sind sie unbekannt (404) und fehlen in jeder Liste. Welche Felder eines Projekts
+jemand sieht, entscheidet felder.py: Jeder Leseweg rechnet einmal je Projekt `klassen_fuer` und gibt
+jedes Objekt ueber `felder.zeigen` heraus. Schreiben prueft die Regeln aus rechte.py: erst das Ziel
 laden (404), dann das Recht (403), dann der Aufruf am Speicher.
 
 Fortschritt wird nur gerechnet (fortschritt.py): kein Weg und kein Feld nimmt eine Prozentzahl
@@ -35,8 +37,9 @@ from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, ConfigDict
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from spaces.portfolio import rechte
+from spaces.portfolio import felder, rechte
 from spaces.portfolio.eingang import FEHLT_SATZ
+from spaces.portfolio.felder import Klasse
 from spaces.portfolio.fortschritt import Fortschritt, projekt_fortschritt
 from spaces.portfolio.gespraech import Fuehrer
 from spaces.portfolio.modell import Abteilung, Anteil, Arbeitspaket, Mitglied, PaketStand, Projekt, VerlaufsEintrag
@@ -67,7 +70,7 @@ VERALTET = "Die Angaben haben sich inzwischen geändert. Bitte neu laden."
 PRUEFUNG = "Prüfung"  # Urheber im Verlauf, wenn kein Mitglied die Bewertung verlangt hat
 AGENT = "Agent"  # Urheber im Verlauf, wenn der Agent einen Plan vorgeschlagen hat oder daran gescheitert ist
 _VOM_AGENTEN = ("plan_vorgeschlagen", "plan_gescheitert")
-_VERBORGEN = ("vorhaben", "in_pruefung", "zurueckgestellt", "abgelehnt")  # nur mit darf_vorhaben_sehen
+_VERBORGEN = felder.VORHABEN_STAENDE  # nur mit darf_vorhaben_sehen
 _TEXT_JE_STATUS = {401: NICHT_ANGEMELDET, 403: NICHT_ERLAUBT, 404: NICHT_GEFUNDEN,
                    405: "Diese Aktion gibt es hier nicht."}
 
@@ -208,25 +211,33 @@ def sichtbares_projekt(speicher: Speicher, ich: Angemeldet, projekt_id: str) -> 
     return projekt
 
 
-def verlauf_von(speicher: Speicher, ich: Angemeldet, projekt_id: str, namen: dict[str, str]) -> list[dict]:
+def klassen_fuer(speicher: Speicher, ich: Angemeldet, projekt: Projekt) -> frozenset[Klasse]:
+    """Die Klassen (felder.py), die `ich` bei `projekt` sieht; einmal je Projekt und Anfrage gerechnet."""
+    anteile = speicher.anteile(ich.org, projekt.id)
+    return felder.klassen(ich.mitglied, projekt, rechte.beteiligt(ich.mitglied, projekt, anteile))
+
+
+def verlauf_von(speicher: Speicher, ich: Angemeldet, projekt_id: str, namen: dict[str, str],
+                klassen: frozenset[Klasse]) -> list[dict]:
     """Der Verlauf eines Projekts, neuester Eintrag zuerst. Ohne Urheber war es die Pruefung oder der Agent."""
     def urheber(e: VerlaufsEintrag) -> str:
         if e.urheber_id:
             return namen.get(e.urheber_id, UNBEKANNT)
         return AGENT if e.art in _VOM_AGENTEN else PRUEFUNG
-    return [{"zeit": _zeit(e.zeit), "urheber": urheber(e), "art": e.art, "alt": e.alt, "neu": e.neu}
+    return [felder.zeigen("verlauf", {"zeit": _zeit(e.zeit), "urheber": urheber(e), "art": e.art, "alt": e.alt,
+                                      "neu": e.neu}, klassen)
             for e in speicher.verlauf(ich.org, projekt_id)]
 
 
-def _paket(paket: Arbeitspaket, namen: dict[str, str]) -> dict:
-    return {
+def _paket(paket: Arbeitspaket, namen: dict[str, str], klassen: frozenset[Klasse]) -> dict:
+    return felder.zeigen("paket", {
         "id": paket.id,
         "titel": paket.titel,
         "aufwand_pt": paket.aufwand_pt,
         "stand": paket.stand,
         "erledigt_von": namen.get(paket.erledigt_von_id, UNBEKANNT) if paket.erledigt_von_id else None,
         "erledigt_am": _zeit(paket.erledigt_am),
-    }
+    }, klassen)
 
 
 def _anteil(anteil: Anteil, stand: Fortschritt, pakete: list[Arbeitspaket],
@@ -247,8 +258,9 @@ def _anteil(anteil: Anteil, stand: Fortschritt, pakete: list[Arbeitspaket],
 
 
 def _projekt(speicher: Speicher, ich: Angemeldet, projekt: Projekt, abteilungen: dict[str, Abteilung],
-             namen: dict[str, str] | None = None) -> dict:
-    """Ein Projekt mit gerechnetem Fortschritt. Mit `namen` zusaetzlich alle Einzelheiten."""
+             klassen: frozenset[Klasse], namen: dict[str, str] | None = None) -> dict:
+    """Ein Projekt mit gerechnetem Fortschritt, nur mit den Feldern aus `klassen`. Mit `namen` zusaetzlich
+    alle Einzelheiten."""
     # Erst die Pakete, dann die Anteile: entsteht dazwischen ein Anteil samt Paket, fehlt nur das
     # Paket, nie sein Anteil. Andersherum stuende ein Paket ohne Anteil da (ValueError, 500).
     # Das haelt, solange weder Anteile noch Pakete geloescht werden.
@@ -270,16 +282,18 @@ def _projekt(speicher: Speicher, ich: Angemeldet, projekt: Projekt, abteilungen:
             "ungeplant": [_abteilung(abteilungen, abteilung_des_anteils[kennung])["name"]
                           for kennung in ergebnis.ungeplant],
         },
-        "anteile": [_anteil(anteil, ergebnis.je_anteil[anteil.id], je_anteil[anteil.id], abteilungen, ich.mitglied)
-                    for anteil in anteile],
+        "anteile": [],
     }
+    for anteil in anteile:
+        eintrag = _anteil(anteil, ergebnis.je_anteil[anteil.id], je_anteil[anteil.id], abteilungen, ich.mitglied)
+        if namen is not None:
+            eintrag["darf_planen"] = rechte.darf_planen(ich.mitglied, anteil)
+            eintrag["darf_stand_setzen"] = rechte.darf_stand_setzen(ich.mitglied, anteil)
+            eintrag["arbeitspakete"] = [_paket(p, namen, klassen) for p in je_anteil[anteil.id]]
+        antwort["anteile"].append(felder.zeigen("anteil", eintrag, klassen))
     if namen is None:
-        return antwort
+        return felder.zeigen("projekt", antwort, klassen)
 
-    for eintrag, anteil in zip(antwort["anteile"], anteile):
-        eintrag["darf_planen"] = rechte.darf_planen(ich.mitglied, anteil)
-        eintrag["darf_stand_setzen"] = rechte.darf_stand_setzen(ich.mitglied, anteil)
-        eintrag["arbeitspakete"] = [_paket(p, namen) for p in je_anteil[anteil.id]]
     antwort.update({
         "art": projekt.art,
         "auftraggeber": projekt.auftraggeber,
@@ -290,9 +304,9 @@ def _projekt(speicher: Speicher, ich: Angemeldet, projekt: Projekt, abteilungen:
         "darf_fuehren": rechte.darf_fuehren(ich.mitglied, projekt),
         # Das Formular "Beteiligen": Recht wie darf_fuehren, aber nicht vor dem Start (dann ueber den Plan).
         "darf_beteiligen": rechte.darf_fuehren(ich.mitglied, projekt) and von_hand_beteiligen(projekt.stand),
-        "verlauf": verlauf_von(speicher, ich, projekt.id, namen),
+        "verlauf": verlauf_von(speicher, ich, projekt.id, namen, klassen),
     })
-    return antwort
+    return felder.zeigen("projekt", antwort, klassen)
 
 
 def _sofort(lauf: Callable[[], None]) -> None:
@@ -401,20 +415,25 @@ def app_bauen(speicher: Speicher, wer: Callable[[Request], Angemeldet],
             raise _Fehler(404, NICHT_GEFUNDEN)
         reihe = rang_rechnen(speicher, ich.org, uhr().date())  # einmal je Anfrage, nicht je Projekt
         namen = namen_von(speicher, ich)
-        return {"abteilung": _abteilung(abteilungen, abteilung_id),
-                "projekte": [{**_projekt(speicher, ich, p, abteilungen),
-                              **rang_felder(speicher, ich.org, reihe, p.id, namen)}
-                             for p in speicher.projekte_der_abteilung(ich.org, abteilung_id)]}
+        projekte = []
+        for p in speicher.projekte_der_abteilung(ich.org, abteilung_id):
+            if verborgen(ich.mitglied, p):  # fehlt ganz, wie ein unbekanntes
+                continue
+            klassen = klassen_fuer(speicher, ich, p)
+            projekte.append({**_projekt(speicher, ich, p, abteilungen, klassen),
+                             **felder.zeigen("rang", rang_felder(speicher, ich.org, reihe, p.id, namen), klassen)})
+        return {"abteilung": _abteilung(abteilungen, abteilung_id), "projekte": projekte}
 
     @app.get("/v1/projekte/{projekt_id}")
     def projekt_lesen(projekt_id: str, ich: Angemeldet = Depends(angemeldet)):
         projekt = sichtbares_projekt(speicher, ich, projekt_id)
+        klassen = klassen_fuer(speicher, ich, projekt)
         abteilungen, mitglieder = abteilungen_von(speicher, ich), mitglieder_von(speicher, ich)
         namen = {m.id: m.name for m in mitglieder.values()}
-        antwort = _projekt(speicher, ich, projekt, abteilungen, namen)
+        antwort = _projekt(speicher, ich, projekt, abteilungen, klassen, namen)
         reihe = rang_rechnen(speicher, ich.org, uhr().date())
-        antwort.update(rang_felder(speicher, ich.org, reihe, projekt.id, namen))
-        antwort.update(herkunft_felder(speicher, ich.org, projekt, mitglieder, abteilungen))
+        antwort.update(felder.zeigen("rang", rang_felder(speicher, ich.org, reihe, projekt.id, namen), klassen))
+        antwort.update(herkunft_felder(speicher, ich.org, projekt, mitglieder, abteilungen, klassen))
         return antwort
 
     # --- Schreiben: Ziel laden (404), Recht pruefen (403), dann der Speicher ------------------
@@ -424,29 +443,36 @@ def app_bauen(speicher: Speicher, wer: Callable[[Request], Angemeldet],
         erlaubt(rechte.darf_fuehren(ich.mitglied, projekt))
         neu = speicher.anteil_anlegen(ich.org, projekt.id, rumpf.abteilung_id, rumpf.start_monat,
                                       rumpf.end_monat, ich.mitglied.id, uhr())
-        sicht = _projekt(speicher, ich, projekt, abteilungen_von(speicher, ich))
+        sicht = _projekt(speicher, ich, projekt, abteilungen_von(speicher, ich), klassen_fuer(speicher, ich, projekt))
         return next(a for a in sicht["anteile"] if a["id"] == neu.id)
+
+    def paket_antwort(ich: Angemeldet, paket: Arbeitspaket, anteil: Anteil) -> dict:
+        """Ein Paket, wie das Projekt seines Anteils es `ich` zeigt."""
+        projekt = speicher.projekt(ich.org, anteil.projekt_id)
+        if projekt is None:  # ein Anteil gehoert immer zu einem Projekt; geloescht wird nichts
+            raise _Fehler(404, NICHT_GEFUNDEN)
+        return _paket(paket, namen_von(speicher, ich), klassen_fuer(speicher, ich, projekt))
 
     @app.post("/v1/anteile/{anteil_id}/arbeitspakete", status_code=201)
     def paket_anlegen(anteil_id: str, rumpf: PaketNeu, ich: Angemeldet = Depends(angemeldet)):
         anteil = anteil_laden(ich, anteil_id)
         erlaubt(rechte.darf_planen(ich.mitglied, anteil))
         neu = speicher.paket_anlegen(ich.org, anteil.id, rumpf.titel, rumpf.aufwand_pt, ich.mitglied.id, uhr())
-        return _paket(neu, namen_von(speicher, ich))
+        return paket_antwort(ich, neu, anteil)
 
     @app.put("/v1/arbeitspakete/{paket_id}/stand")
     def stand_setzen(paket_id: str, rumpf: StandNeu, ich: Angemeldet = Depends(angemeldet)):
         paket, anteil = paket_laden(ich, paket_id)
         erlaubt(rechte.darf_stand_setzen(ich.mitglied, anteil))
         neu = speicher.paket_stand_setzen(ich.org, paket.id, rumpf.stand, ich.mitglied.id, uhr())
-        return _paket(neu, namen_von(speicher, ich))
+        return paket_antwort(ich, neu, anteil)
 
     @app.put("/v1/arbeitspakete/{paket_id}/aufwand")
     def aufwand_setzen(paket_id: str, rumpf: AufwandNeu, ich: Angemeldet = Depends(angemeldet)):
         paket, anteil = paket_laden(ich, paket_id)
         erlaubt(rechte.darf_planen(ich.mitglied, anteil))
         neu = speicher.paket_aufwand_setzen(ich.org, paket.id, rumpf.aufwand_pt, ich.mitglied.id, uhr())
-        return _paket(neu, namen_von(speicher, ich))
+        return paket_antwort(ich, neu, anteil)
 
     def nach_annahme(org: str, projekt_id: str) -> None:
         if planer is not None:

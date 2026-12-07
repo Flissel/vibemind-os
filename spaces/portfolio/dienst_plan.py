@@ -2,7 +2,9 @@
 
 `plan_wege` haengt die Wege an die App aus dienst.py (`app_bauen`). Es gelten dieselben Regeln wie
 dort: erst das Ziel laden (404), dann das Recht (403), dann der Aufruf am Speicher. Einen Vorschlag
-sieht, wer sein Projekt sieht (`dienst.sichtbares_projekt`); fuer alle anderen ist er unbekannt.
+gibt es fuer jeden, der sein Projekt sieht (`dienst.sichtbares_projekt`); fuer alle anderen ist er
+unbekannt. Sein Inhalt ist `intern` (felder.py): ihn sieht, wer beteiligt ist oder einen Anteil
+darin bestaetigen darf (`plan_antwort`).
 Wer bestaetigt, kommt aus der Anmeldung, nie aus dem Rumpf. Kein Rumpf nimmt Stand, Prozent,
 Empfehlung, Rang oder Fortschritt an; Anteile und Pakete schlaegt nur der Planer vor.
 
@@ -27,7 +29,7 @@ from datetime import date, datetime, timedelta
 
 from fastapi import Depends, FastAPI, Request
 
-from spaces.portfolio import rechte
+from spaces.portfolio import felder, rechte
 from spaces.portfolio.abo import AboFehler
 from spaces.portfolio.dienst import (
     NICHT_GEFUNDEN,
@@ -39,12 +41,14 @@ from spaces.portfolio.dienst import (
     _zeit,
     abteilungen_von,
     erlaubt,
+    klassen_fuer,
     mitglieder_von,
     sichtbares_projekt,
     verborgen,
 )
 from spaces.portfolio.dienst_eingang import ABGELAUFEN, LeerRumpf
 from spaces.portfolio.dienst_gespraech import namen_der_organisation
+from spaces.portfolio.felder import Klasse
 from spaces.portfolio.lauf import LaufErschoepft
 from spaces.portfolio.modell import Abteilung, Mitglied, PlanAnteil, PlanVorschlag, Projekt
 from spaces.portfolio.plan import Planer, plan_pruefen, unterlage_bauen
@@ -120,8 +124,14 @@ def plan_fehl_satz(grund: str) -> str:
 
 
 def plan_antwort(plan: PlanVorschlag, projekt: Projekt, wer: Mitglied, abteilungen: dict[str, Abteilung],
-                 mitglieder: dict[str, Mitglied], jetzt: datetime, juengster: bool = False) -> dict:
-    """Ein Vorschlag mit dem, was `wer` daran jetzt tun darf (nur, solange er `offen` ist).
+                 mitglieder: dict[str, Mitglied], jetzt: datetime, klassen: frozenset[Klasse],
+                 juengster: bool = False) -> dict:
+    """Ein Vorschlag mit dem, was `wer` daran jetzt tun darf (nur, solange er `offen` ist), ueber `felder.zeigen`.
+
+    `klassen` sind die Klassen, die `wer` beim Projekt sieht (`dienst.klassen_fuer`). Ein Plan-Vorschlag
+    ist `intern`. Wer einen Anteil des Vorschlags bestaetigen darf (oder schon bestaetigt hat), sieht ihn
+    trotzdem ganz: Die Leitung einer vorgeschlagenen Abteilung ist vor der Bestaetigung noch nicht
+    beteiligt (der Anteil entsteht erst, wenn der Plan gilt), muss aber sehen, was sie bestaetigt.
 
     Die `darf_...`-Felder rechnen mit denselben Regeln aus rechte.py wie die Wege. Ein liegen
     gebliebener Vorschlag steht als `gescheitert` mit Grund `nicht_erreichbar` da. `darf_verlangen`
@@ -135,7 +145,9 @@ def plan_antwort(plan: PlanVorschlag, projekt: Projekt, wer: Mitglied, abteilung
     stand = "gescheitert" if liegt else plan.stand
     grund = "nicht_erreichbar" if liegt else plan.verworfen_grund
     namen = {m.id: m.name for m in mitglieder.values()}
-    return {
+    zustaendig = {a.abteilung_id: rechte.darf_plan_bestaetigen_anteil(
+        wer, a.abteilung_id, leitungen_der_abteilung(mitglieder, a.abteilung_id)) for a in plan.anteile}
+    antwort = {
         "id": plan.id,
         "stand": stand,
         "begruendung": plan.begruendung,
@@ -145,8 +157,7 @@ def plan_antwort(plan: PlanVorschlag, projekt: Projekt, wer: Mitglied, abteilung
             "end_monat": a.end_monat,
             "pakete": [{"titel": p.titel, "aufwand_pt": p.aufwand_pt, "fuer_space": p.fuer_space} for p in a.pakete],
             "bestaetigt": _bestaetigt(a.bestaetigt_von_id, a.bestaetigt_am, namen),
-            "darf_bestaetigen": (offen and a.bestaetigt_von_id is None and rechte.darf_plan_bestaetigen_anteil(
-                wer, a.abteilung_id, leitungen_der_abteilung(mitglieder, a.abteilung_id))),
+            "darf_bestaetigen": offen and a.bestaetigt_von_id is None and zustaendig[a.abteilung_id],
         } for a in plan.anteile],
         "ganz": _bestaetigt(plan.ganz_bestaetigt_von_id, plan.ganz_bestaetigt_am, namen),
         "darf_ganz": (offen and plan.ganz_bestaetigt_von_id is None
@@ -157,10 +168,14 @@ def plan_antwort(plan: PlanVorschlag, projekt: Projekt, wer: Mitglied, abteilung
         "verworfen_grund": grund,
         "grund_satz": plan_fehl_satz(grund) if stand == "gescheitert" else "",
     }
+    if any(zustaendig.values()):
+        klassen = klassen | {"intern"}
+    return felder.zeigen("plan", antwort, klassen)
 
 
 def _kann_bestaetigen(eintrag: dict) -> bool:
-    return eintrag["darf_ganz"] or any(a["darf_bestaetigen"] for a in eintrag["anteile"])
+    """Ob `wer` am Vorschlag jetzt etwas bestaetigen darf. Ohne `intern` fehlen die Anteile: dann nichts."""
+    return eintrag["darf_ganz"] or any(a["darf_bestaetigen"] for a in eintrag.get("anteile", ()))
 
 
 # --- Was gescheitert ist (Hinweise) -----------------------------------------------------------
@@ -291,15 +306,16 @@ def plan_wege(app: FastAPI, speicher: Speicher, angemeldet: Callable[[Request], 
 
     def antwort(ich: Angemeldet, plan: PlanVorschlag, projekt: Projekt) -> dict:
         return plan_antwort(plan, projekt, ich.mitglied, abteilungen_von(speicher, ich), mitglieder_von(speicher, ich),
-                            uhr())
+                            uhr(), klassen_fuer(speicher, ich, projekt))
 
     # --- Lesen ------------------------------------------------------------------------------
     @app.get("/v1/projekte/{projekt_id}/plaene")
     def plaene_lesen(projekt_id: str, ich: Angemeldet = Depends(angemeldet)):
         projekt = sichtbares_projekt(speicher, ich, projekt_id)
+        klassen = klassen_fuer(speicher, ich, projekt)
         abteilungen, mitglieder = abteilungen_von(speicher, ich), mitglieder_von(speicher, ich)
         jetzt = uhr()
-        return [plan_antwort(p, projekt, ich.mitglied, abteilungen, mitglieder, jetzt, juengster=i == 0)
+        return [plan_antwort(p, projekt, ich.mitglied, abteilungen, mitglieder, jetzt, klassen, juengster=i == 0)
                 for i, p in enumerate(speicher.plaene(ich.org, projekt.id))]  # der neueste zuerst
 
     @app.get("/v1/hinweise")
@@ -310,16 +326,17 @@ def plan_wege(app: FastAPI, speicher: Speicher, angemeldet: Callable[[Request], 
         wartend: list[tuple[datetime, dict]] = []
         gescheitert: list[tuple[datetime, dict]] = []
         for projekt in speicher.projekte(ich.org):
-            if verborgen(ich.mitglied, projekt):
+            if verborgen(ich.mitglied, projekt):  # fehlt ganz
                 continue
+            klassen = klassen_fuer(speicher, ich, projekt)
             kurz = {"id": projekt.id, "name": projekt.name}
             plaene = speicher.plaene(ich.org, projekt.id)
             for p in plaene:
                 if p.stand != "offen":
                     continue
-                eintrag = plan_antwort(p, projekt, ich.mitglied, abteilungen, mitglieder, jetzt)
+                eintrag = plan_antwort(p, projekt, ich.mitglied, abteilungen, mitglieder, jetzt, klassen)
                 if _kann_bestaetigen(eintrag):
-                    wartend.append((p.angelegt_am, {"projekt": kurz, **eintrag}))
+                    wartend.append((p.angelegt_am, {**felder.zeigen("hinweis", {"projekt": kurz}, klassen), **eintrag}))
             if not (rechte.darf_entscheiden(ich.mitglied, projekt) or rechte.darf_fuehren(ich.mitglied, projekt)):
                 continue
             for was, satz_zu, fehlschlag in (
@@ -329,8 +346,9 @@ def plan_wege(app: FastAPI, speicher: Speicher, angemeldet: Callable[[Request], 
                 if fehlschlag is None or fehlschlag[1] < seit:
                     continue
                 grund, am = fehlschlag
-                gescheitert.append((am, {"projekt": kurz, "was": was, "grund_satz": satz_zu(grund),
-                                         "am": _zeit(am)}))
+                gescheitert.append((am, felder.zeigen("hinweis", {"projekt": kurz, "was": was,
+                                                                  "grund_satz": satz_zu(grund), "am": _zeit(am)},
+                                                      klassen)))
         wartend.sort(key=lambda x: x[0], reverse=True)
         gescheitert.sort(key=lambda x: x[0], reverse=True)
         return {"plaene": [e for _, e in wartend], "gescheitert": [e for _, e in gescheitert]}

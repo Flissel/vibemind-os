@@ -130,8 +130,10 @@ def test_rangfolge_nach_prozent(c, s):
     projekte = rangfolge(c)["projekte"]
     assert [(z["name"], z["rang"], z["prozent"]) for z in projekte] == [
         ("Projekt 78", 1, 78), ("Projekt 74", 2, 74), ("Projekt 71", 3, 71)]
-    assert set(projekte[0]) == {"rang", "id", "name", "stand", "prozent", "eingereicht_von", "profiteure",
-                                "vorgezogen", "ueberstimmt", "darf_vorziehen"}
+    alle = {"rang", "id", "name", "stand", "prozent", "eingereicht_von", "profiteure", "vorgezogen", "ueberstimmt",
+            "darf_vorziehen"}
+    assert set(rangfolge(c, "Gesa")["projekte"][0]) == alle
+    assert set(projekte[0]) == alle - {"profiteure"}  # Milo ist nicht beteiligt: keine Angaben des Vorhabens
     assert {z["stand"] for z in projekte} == {"angenommen"}
     assert {(z["vorgezogen"], z["ueberstimmt"], z["darf_vorziehen"]) for z in projekte} == {(None, None, False)}
     assert {z["darf_vorziehen"] for z in rangfolge(c, "Gesa")["projekte"]} == {True}
@@ -196,7 +198,7 @@ def test_marke_entfernen(c, s):
     assert (z["id"], z["vorgezogen"], z["rang"]) == (pid, None, 3)
     assert [x["name"] for x in rangfolge(c)["projekte"]] == ["Projekt 78", "Projekt 74", "Projekt 71"]
     # Nichts geloescht: der Verlauf haelt Setzen und Entfernen mit Person und Grund fest.
-    verlauf = c("Milo").get(f"/v1/projekte/{pid}").json()["verlauf"]
+    verlauf = c("Kira").get(f"/v1/projekte/{pid}").json()["verlauf"]  # Projektleitung
     assert [(e["art"], e["urheber"], e["neu"]) for e in verlauf[:2]] == [
         ("vorziehen_entfernt", "Gesa", "Der Kunde hat den Termin verschoben."), ("vorgezogen", "Gesa", GRUND)]
     antwort = entfernen(c, "Gesa", pid, grund="Noch einmal.")
@@ -310,7 +312,7 @@ def test_herkunft_steht_an_jeder_zeile(c, s):
     pid = angenommen(s, "Von Milo", 78)
     kira = kennung(s, "Kira")
     alt = s.projekt_anlegen(ORG, "Vor dem Eingang", "intern", "Geschäftsführung", kira, kira, T).id
-    projekte = {z["id"]: z for z in rangfolge(c)["projekte"]}
+    projekte = {z["id"]: z for z in rangfolge(c, "Gesa")["projekte"]}
     assert (projekte[pid]["eingereicht_von"], projekte[pid]["profiteure"]) == (
         {"name": "Milo", "abteilung": "Marketing"}, "Kundenservice und Kunden")
     assert (projekte[alt]["eingereicht_von"], projekte[alt]["profiteure"]) == (

@@ -24,6 +24,16 @@ from spaces.portfolio.modell import Anteil, Mitglied, Projekt, ProjektStand
 _IM_EINGANG: frozenset[ProjektStand] = frozenset({"vorhaben", "in_pruefung", "zurueckgestellt"})
 
 
+def beteiligt(wer: Mitglied, projekt: Projekt, anteile: Sequence[Anteil]) -> bool:
+    """Die eigene Abteilung hat einen Anteil am Projekt, oder `wer` ist dessen Projektleitung.
+
+    `anteile` sind die Anteile genau dieses Projekts. Was jemand sieht, rechnet felder.klassen daraus.
+    """
+    if projekt.projektleitung_id is not None and wer.id == projekt.projektleitung_id:
+        return True
+    return any(anteil.abteilung_id == wer.abteilung_id for anteil in anteile)
+
+
 def darf_stand_setzen(wer: Mitglied, anteil: Anteil) -> bool:
     """Jedes Mitglied der Abteilung des Anteils."""
     return wer.abteilung_id == anteil.abteilung_id
