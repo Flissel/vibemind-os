@@ -18,7 +18,14 @@ with warnings.catch_warnings():
     warnings.filterwarnings("ignore", message="Using `httpx` with `starlette.testclient` is deprecated")
     from fastapi.testclient import TestClient
 
-from spaces.portfolio.dienst import PLAN_GRUND_SATZ, VERTRAG_ERST_AB_ANGENOMMEN, Angemeldet, NichtAngemeldet, app_bauen
+from spaces.portfolio.dienst import (
+    INTERN_OHNE_VERTRAG,
+    PLAN_GRUND_SATZ,
+    VERTRAG_ERST_AB_ANGENOMMEN,
+    Angemeldet,
+    NichtAngemeldet,
+    app_bauen,
+)
 from spaces.portfolio.plan import BeispielPlaner
 from spaces.portfolio.tests.hilfen import ORG, T, bewertet, firma, kennung, milos_angaben, vorhaben_mit
 
@@ -54,9 +61,9 @@ def c(s):
     return client
 
 
-def laufend(s, name="Handbuch", leitung="Kemal", stand="laeuft"):
-    """Ein externes Projekt mit Anteil der IT; Projektleitung Kemal (Stufe mitarbeit). Gibt die Kennung."""
-    p = s.projekt_anlegen(ORG, name, "extern", "Beispielkunde", kennung(s, leitung), kennung(s, leitung), T,
+def laufend(s, name="Handbuch", leitung="Kemal", stand="laeuft", art="extern"):
+    """Ein Projekt (Vorgabe extern) mit Anteil der IT; Projektleitung Kemal (Stufe mitarbeit). Gibt die Kennung."""
+    p = s.projekt_anlegen(ORG, name, art, "Beispielkunde", kennung(s, leitung), kennung(s, leitung), T,
                           stand=stand)
     if stand == "laeuft":
         s.anteil_anlegen(ORG, p.id, kennung(s, "IT"), "2027-01", "2027-03", kennung(s, leitung), T)
@@ -96,7 +103,9 @@ def test_vertrag_setzen_reihenfolge_404_403_speicher(c, s):
     for wer in ("Ida", "Gesa", "Ilja"):  # nur die Projektleitung
         antwort = vertrag(c, wer, pid, verweis=IBAN)  # das Recht fehlt vor dem falschen Wert
         assert antwort.status_code == 403, wer
-    assert vertrag(c, "Kemal", pid, verweis=IBAN).status_code == 422
+    konto = vertrag(c, "Kemal", pid, verweis=IBAN)
+    assert konto.status_code == 422 and "Kontonummer" in konto.json()["fehler"]
+    assert IBAN not in konto.text
     assert vertrag(c, "Kemal", pid, verweis=IBAN.lower()).status_code == 422
     assert vertrag(c, "Kemal", pid, stand="kein", verweis=VERWEIS).status_code == 422
     assert vertrag(c, "Kemal", pid, verweis="").status_code == 422
@@ -114,6 +123,21 @@ def test_vertrag_erst_ab_angenommen(c, s):
     assert antwort.status_code == 409
     assert antwort.json() == {"fehler": VERTRAG_ERST_AB_ANGENOMMEN}
     assert s.projekt(ORG, pid).vertragsstand == "kein"
+
+
+def test_internes_projekt_hat_keinen_vertrag(c, s):
+    pid = laufend(s, name="Intern", art="intern")
+    for stand, verweis in (("unterschrieben", VERWEIS), ("kein", "")):
+        antwort = vertrag(c, "Kemal", pid, stand, verweis)
+        assert antwort.status_code == 409
+        assert antwort.json() == {"fehler": INTERN_OHNE_VERTRAG}
+    assert vertrag(c, "Ida", pid).status_code == 403  # das Recht vor dem Stand: nur die Projektleitung
+    p = c("Kemal").get(f"/v1/projekte/{pid}").json()
+    assert (p["darf_vertrag"], p["vertragsstand"], p["vertrag_verweis"]) == (False, "kein", "")
+    assert s.zugriffe(ORG) == []
+    extern = laufend(s)  # extern unveraendert
+    assert c("Kemal").get(f"/v1/projekte/{extern}").json()["darf_vertrag"] is True
+    assert vertrag(c, "Kemal", extern).status_code == 200
 
 
 # --- Wer sieht den Verweis ---------------------------------------------------------------------

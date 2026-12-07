@@ -12,7 +12,8 @@ laden (404), dann das Recht (403), dann der Aufruf am Speicher.
 Vertraulich ist heute nur der Verweis auf den Vertrag (`vertrag_verweis`); ihn liefern Portfolio und
 Projektsicht. Jede Antwort, die ihn mit Wert ausliefert, haelt je Projekt einen Zugriff im Protokoll
 fest, mit dem Weg der Anfrage (`zugriffe_festhalten`); das Protokoll liest nur die Geschaeftsfuehrung
-(`GET /v1/zugriffe`). Den Vertrag setzt die Projektleitung (`POST /v1/projekte/{id}/vertrag`).
+(`GET /v1/zugriffe`). Den Vertrag setzt die Projektleitung (`POST /v1/projekte/{id}/vertrag`); einen
+Vertrag hat nur ein externes Projekt (Entwurf 8.2).
 
 Fortschritt wird nur gerechnet (fortschritt.py): kein Weg und kein Feld nimmt eine Prozentzahl
 an. Kein Weg legt ein Projekt oder ein Portfolio an, keiner loescht etwas. Fehler antworten
@@ -83,6 +84,7 @@ RUMPF_FALSCH = "Die Angaben passen nicht: Ein Feld fehlt, hat einen falschen Wer
 UNERWARTET = "Da ist etwas schiefgegangen. Bitte später erneut versuchen."
 VERALTET = "Die Angaben haben sich inzwischen geändert. Bitte neu laden."
 VERTRAG_ERST_AB_ANGENOMMEN = "Einen Vertrag gibt es erst für ein angenommenes Projekt."
+INTERN_OHNE_VERTRAG = "Ein internes Projekt hat keinen Vertrag."
 PRUEFUNG = "Prüfung"  # Urheber im Verlauf, wenn kein Mitglied die Bewertung verlangt hat
 AGENT = "Agent"  # Urheber im Verlauf, wenn der Agent einen Plan vorgeschlagen hat oder daran gescheitert ist
 _VOM_AGENTEN = ("plan_vorgeschlagen", "plan_gescheitert")
@@ -340,8 +342,8 @@ def _projekt(speicher: Speicher, ich: Angemeldet, projekt: Projekt, abteilungen:
         "darf_fuehren": rechte.darf_fuehren(ich.mitglied, projekt),
         # Das Formular "Beteiligen": Recht wie darf_fuehren, aber nicht vor dem Start (dann ueber den Plan).
         "darf_beteiligen": rechte.darf_fuehren(ich.mitglied, projekt) and von_hand_beteiligen(projekt.stand),
-        # Das Formular "Vertrag": nur die Projektleitung, erst ab `angenommen`.
-        "darf_vertrag": rechte.darf_vertrag_setzen(ich.mitglied, projekt) and vertrag_setzbar(projekt.stand),
+        # Das Formular "Vertrag": nur die Projektleitung, nur extern und erst ab `angenommen`.
+        "darf_vertrag": rechte.darf_vertrag_setzen(ich.mitglied, projekt) and vertrag_setzbar(projekt),
         "verlauf": verlauf_von(speicher, ich, projekt.id, namen, klassen),
     })
     return felder.zeigen_gemeldet("projekt", antwort, klassen)
@@ -527,9 +529,10 @@ def app_bauen(speicher: Speicher, wer: Callable[[Request], Angemeldet],
         try:
             neu = speicher.vertrag_setzen(ich.org, projekt.id, rumpf.stand, rumpf.verweis, ich.mitglied.id, uhr())
         except Gesperrt as f:
-            if f.grund != "nicht_angenommen":
+            satz = {"intern_ohne_vertrag": INTERN_OHNE_VERTRAG, "nicht_angenommen": VERTRAG_ERST_AB_ANGENOMMEN}
+            if f.grund not in satz:
                 raise
-            raise _Fehler(409, VERTRAG_ERST_AB_ANGENOMMEN) from None
+            raise _Fehler(409, satz[f.grund]) from None
         return projekt_ansicht(ich, neu, f"/v1/projekte/{neu.id}/vertrag")
 
     def paket_antwort(ich: Angemeldet, paket: Arbeitspaket, anteil: Anteil) -> dict:

@@ -24,8 +24,8 @@ Die Aufrufe nur zum Befuellen (Beispielfirma, bestehende Projekte) haengen nicht
 
 Der Vertrag eines Projekts (`vertrag_setzen`) ist ein Stand mit einem Verweis, der vertraulich ist: Sein
 Verlaufseintrag nennt nur die Staende und bei einem neuen Verweis "Verweis geändert", nie den Wert.
-Ein externes Projekt kommt nur mit unterschriebenem Vertrag auf `laeuft`. Das Protokoll der Zugriffe auf
-vertrauliche Felder (`zugriff_festhalten`) wird wie der Verlauf nur angehaengt.
+Einen Vertrag hat nur ein externes Projekt, und es kommt nur mit unterschriebenem Vertrag auf `laeuft`.
+Das Protokoll der Zugriffe auf vertrauliche Felder (`zugriff_festhalten`) wird wie der Verlauf nur angehaengt.
 
 Die Regeln, die auch bei gleichzeitigen Aufrufen halten muessen (ein Pruefauftrag zur Zeit,
 eine Entscheidung je Vorhaben, fortlaufende Kurzzeichen, die Tagesgrenze je Lauf, ein Gespraech
@@ -106,6 +106,9 @@ GESPRAECH_GRUENDE = ("antwortet_noch", "uebernommen")  # Gruende fuer `Gesperrt`
 # bei der letzten Bestaetigung fehlt einem externen Projekt der unterschriebene Vertrag.
 PLAN_GRUENDE = ("nicht_angenommen", "plan_offen", "entsteht", "verworfen", "gilt", "gescheitert",
                 "anteil_vorhanden", "plan_vor_beteiligen", "vertrag_fehlt")
+# Gruende fuer `Gesperrt` beim Vertrag: das Projekt ist noch ein Vorhaben, oder es ist intern (Entwurf 8.2:
+# ein internes Projekt hat einen Auftraggeber im Haus und keinen Vertragsstand).
+VERTRAG_GRUENDE = ("nicht_angenommen", "intern_ohne_vertrag")
 PRUEF_FRIST = timedelta(minutes=30)
 PLAN_FRIST = timedelta(minutes=30)  # so lange sperrt ein Vorschlag, der noch entsteht, einen neuen
 ANTWORT_FRIST = timedelta(minutes=5)  # so lange sperrt ein wartendes Gespraech die naechste Nachricht
@@ -131,9 +134,9 @@ def von_hand_beteiligen(stand: str) -> bool:
     return stand not in _NUR_UEBER_DEN_PLAN
 
 
-def vertrag_setzbar(stand: str) -> bool:
-    """Ob in diesem Stand ein Vertrag gesetzt werden darf: ab `angenommen`, nicht fuer ein Vorhaben."""
-    return stand not in _VOR_DER_ANNAHME
+def vertrag_setzbar(projekt: Projekt) -> bool:
+    """Ob an diesem Projekt ein Vertrag gesetzt werden kann: nur extern, und erst ab `angenommen`."""
+    return projekt.art == "extern" and projekt.stand not in _VOR_DER_ANNAHME
 
 
 class NichtGefunden(LookupError):
@@ -149,7 +152,8 @@ class Ungueltig(ValueError):
 
 
 class Gesperrt(Exception):
-    """Der Aufruf ist im jetzigen Stand nicht erlaubt. `grund` aus `GRUENDE`, `GESPRAECH_GRUENDE` oder `PLAN_GRUENDE`."""
+    """Der Aufruf ist im jetzigen Stand nicht erlaubt. `grund` aus `GRUENDE`, `GESPRAECH_GRUENDE`, `PLAN_GRUENDE`
+    oder `VERTRAG_GRUENDE`."""
 
     def __init__(self, grund: str) -> None:
         super().__init__(grund)
@@ -1188,6 +1192,7 @@ class SpeicherImGedaechtnis:
                        urheber_id: str, jetzt: datetime) -> Projekt:
         """Setzt Vertragsstand und Verweis zusammen. Rechte prueft der Dienst.
 
+        Ein internes Projekt hat keinen Vertrag: `Gesperrt("intern_ohne_vertrag")`, auch fuer `kein`.
         Vor `angenommen`: `Gesperrt("nicht_angenommen")`. Stand und Verweis prueft `modell.vertrag_fehler`
         (`Ungueltig`); der Verweis wird ohne Rand gespeichert. Derselbe Stand mit demselben Verweis aendert
         nichts. Sonst ein Eintrag `vertrag` mit altem und neuem Stand; ist der Verweis neu, steht hinter
@@ -1197,7 +1202,9 @@ class SpeicherImGedaechtnis:
             b = self._bestand(org)
             alt = _gefunden(b.projekte, projekt_id)
             _gefunden(b.mitglieder, urheber_id)
-            if not vertrag_setzbar(alt.stand):
+            if alt.art != "extern":
+                raise Gesperrt("intern_ohne_vertrag")
+            if not vertrag_setzbar(alt):
                 raise Gesperrt("nicht_angenommen")
             text = verweis.strip() if isinstance(verweis, str) else verweis
             fehler = vertrag_fehler(stand, text)

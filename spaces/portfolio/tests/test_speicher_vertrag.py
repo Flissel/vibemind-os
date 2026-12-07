@@ -15,7 +15,7 @@ from spaces.portfolio import eingang, modell
 from spaces.portfolio.felder import FELDKLASSE
 from spaces.portfolio.modell import VERTRAG_VERWEIS_MAX, Zugriff
 from spaces.portfolio.plan import PlanAnteil, PlanPaket
-from spaces.portfolio.speicher import PLAN_GRUENDE, Gesperrt, NichtGefunden, Ungueltig
+from spaces.portfolio.speicher import PLAN_GRUENDE, VERTRAG_GRUENDE, Gesperrt, NichtGefunden, Ungueltig
 from spaces.portfolio.tests.hilfen import ORG, T, bewertet, firma, kennung, milos_angaben, vorhaben, vorhaben_mit
 
 FREMD = "fremd"
@@ -72,7 +72,7 @@ def test_verweis_regeln(s, pid):
 
 
 def test_vertrag_erst_ab_angenommen(s):
-    _, vid = vorhaben(s)  # in_pruefung
+    _, vid = vorhaben_mit(s, replace(milos_angaben(s), art="extern"))  # in_pruefung
     with pytest.raises(Gesperrt) as fehler:
         s.vertrag_setzen(ORG, vid, "angebot", VERWEIS, k(s, "Milo"), T)
     assert fehler.value.grund == "nicht_angenommen"
@@ -80,6 +80,26 @@ def test_vertrag_erst_ab_angenommen(s):
     bewertet(s, vid, 5)
     s.entscheiden(ORG, vid, "angenommen", "", k(s, "Kira"), False, k(s, "Ida"), T)
     assert s.vertrag_setzen(ORG, vid, "angebot", VERWEIS, k(s, "Kira"), T).vertragsstand == "angebot"
+
+
+def test_internes_projekt_hat_keinen_vertrag(s):
+    """Entwurf 8.2: Ein internes Projekt hat einen Auftraggeber im Haus und keinen Vertragsstand."""
+    pid = laufend(s, art="intern")
+    for stand, verweis in (("angebot", VERWEIS), ("unterschrieben", VERWEIS), ("kein", "")):
+        with pytest.raises(Gesperrt) as fehler:
+            s.vertrag_setzen(ORG, pid, stand, verweis, k(s, "Kira"), T)
+        assert fehler.value.grund == "intern_ohne_vertrag" and fehler.value.grund in VERTRAG_GRUENDE
+    with pytest.raises(Gesperrt) as fehler:  # auch ein ungueltiger Verweis: erst der Stand des Projekts
+        s.vertrag_setzen(ORG, pid, "angebot", IBAN, k(s, "Kira"), T)
+    assert fehler.value.grund == "intern_ohne_vertrag"
+    p = s.projekt(ORG, pid)
+    assert (p.vertragsstand, p.vertrag_verweis) == ("kein", "") and s.verlauf(ORG, pid) == []
+    _, vid = vorhaben(s)  # ein internes Vorhaben: intern geht vor
+    with pytest.raises(Gesperrt) as fehler:
+        s.vertrag_setzen(ORG, vid, "angebot", VERWEIS, k(s, "Milo"), T)
+    assert fehler.value.grund == "intern_ohne_vertrag"
+    with pytest.raises(NichtGefunden):  # erst das Ziel
+        s.vertrag_setzen(FREMD, pid, "angebot", VERWEIS, k(s, "Kira"), T)
 
 
 def test_vertrag_unbekannt_oder_fremd(s, pid):
