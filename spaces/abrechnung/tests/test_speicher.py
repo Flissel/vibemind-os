@@ -1512,7 +1512,7 @@ def test_vertrag_neuer_kunde(w):
     assert w.s.angebot("o1", a.id) == a and a.kunde_id is None
     assert _neue_eintraege(w, n) == [(MIT_KENNUNG, "kunde_angelegt", k.id, "", "Probe GmbH"),
                                      (MIT_KENNUNG, "vertrag_unterschrieben", v.id, a.nummer, "Probe GmbH")]
-    # Nur der Name ist Pflicht; ohne Angabe sind Anschrift, Mail und Steuernummer leer.
+    # Ohne Angabe kommt die Anschrift aus dem Angebot (hier leer), Mail und Steuernummer sind leer.
     b = _angenommenes_projekt(w, "lead-2")
     v2, k2 = w.s.vertrag_unterschreiben("o1", b.id, "Probe AG", None, None, None, M, T)
     assert (k2.rechnungsname, k2.anschrift, k2.mail, k2.steuernummer, k2.kontakt_ref) == (
@@ -1566,15 +1566,55 @@ def test_vertrag_angebot_an_kunden(w):
     assert _neue_eintraege(w, n) == [(M, "vertrag_unterschrieben", v.id, a.nummer, "Beispiel AG")]
 
 
-@pytest.mark.parametrize("name", [None, "", "  ", "\n\t"])
+@pytest.mark.parametrize("name", ["", "  ", "\n\t"])
 def test_vertrag_ohne_rechnungsname(w, name):
-    """Ohne festen Kunden ist der Rechnungsname Pflicht, mit und ohne Sales-Kontakt."""
+    """Ohne festen Kunden ist ein ausdruecklich leerer Rechnungsname ein Fehler, mit und ohne
+    Sales-Kontakt; der Empfaenger des Angebots springt dann nicht ein."""
     for kontakt in ("lead-1", ""):
         a = _angenommenes_projekt(w, kontakt)
         vorher = _stand(w.s, "o1")
         with pytest.raises(Ungueltig, match=_genau(RECHNUNGSNAME_FEHLT)):
             w.s.vertrag_unterschreiben("o1", a.id, name, "Probeweg 1", "probe@example.org", "DE000000000", M, T)
         assert _stand(w.s, "o1") == vorher
+
+
+def _angenommen_mit_empfaenger(w: SimpleNamespace, kontakt: str, name: str, anschrift: str) -> Angebot:
+    a = _projekt_entwurf(w, kontakt=kontakt)
+    w.s.angebot_senden("o1", a.id, a.version, None, M, T, empfaenger_name=name, empfaenger_anschrift=anschrift)
+    return w.s.angebot_entscheiden("o1", a.id, "angenommen", "", M, T)
+
+
+def test_vertrag_nimmt_die_rechnungsdaten_aus_dem_angebot(w):
+    """Ohne festen Kunden entsteht der Kunde aus dem festgeschriebenen Empfaenger des Angebots: Was der
+    Mensch nicht angibt (None), kommt von dort (Name und Anschrift) oder bleibt leer (Mail und
+    Steuernummer). Was er angibt, gilt."""
+    anschrift = "Empfängerweg 1\n00000 Probestadt"
+    a = _angenommen_mit_empfaenger(w, "lead-1", "Empfänger GmbH", anschrift)
+    assert (a.empfaenger_name, a.empfaenger_anschrift) == ("Empfänger GmbH", anschrift)
+    n = len(w.s.verlauf("o1", ALLE))
+    v, k = w.s.vertrag_unterschreiben("o1", a.id, *OHNE_DATEN, M, T)
+    assert (k.rechnungsname, k.anschrift, k.mail, k.steuernummer, k.kontakt_ref, k.version) == (
+        "Empfänger GmbH", anschrift, "", "", "lead-1", 1)
+    assert (v.angebot_id, v.kunde_id) == (a.id, k.id) and w.s.kunde("o1", k.id) == k
+    assert w.s.angebot("o1", a.id) == a
+    assert _neue_eintraege(w, n) == [(M, "kunde_angelegt", k.id, "", "Empfänger GmbH"),
+                                     (M, "vertrag_unterschrieben", v.id, a.nummer, "Empfänger GmbH")]
+    # Ohne Sales-Kontakt ebenso.
+    b = _angenommen_mit_empfaenger(w, "", "Ohne Kontakt GmbH", "")
+    _, kb = w.s.vertrag_unterschreiben("o1", b.id, *OHNE_DATEN, M, T)
+    assert (kb.rechnungsname, kb.anschrift, kb.kontakt_ref) == ("Ohne Kontakt GmbH", "", "")
+    # Angegebenes gilt, der Rest kommt aus dem Angebot; eine leere Anschrift bleibt leer.
+    c = _angenommen_mit_empfaenger(w, "lead-2", "Empfänger GmbH", anschrift)
+    _, kc = w.s.vertrag_unterschreiben("o1", c.id, None, "", "rechnung@example.org", "DE000000000", M, T)
+    assert (kc.rechnungsname, kc.anschrift, kc.mail, kc.steuernummer) == (
+        "Empfänger GmbH", "", "rechnung@example.org", "DE000000000")
+    d = _angenommen_mit_empfaenger(w, "lead-3", "Empfänger GmbH", anschrift)
+    _, kd = w.s.vertrag_unterschreiben("o1", d.id, " Rechnung AG ", None, None, None, M, T)
+    assert (kd.rechnungsname, kd.anschrift) == ("Rechnung AG", anschrift)
+    # Mit festem Kunden (derselbe Sales-Kontakt) bleibt es dabei: keine Daten, der Kunde kommt wieder.
+    e = _angenommen_mit_empfaenger(w, "lead-1", "Anderer Empfänger GmbH", "")
+    _, ke = w.s.vertrag_unterschreiben("o1", e.id, *OHNE_DATEN, M, T)
+    assert ke == k
 
 
 @pytest.mark.parametrize("stand", ["entwurf", "verworfen", "gesendet", "abgelehnt", "zurueckgezogen"])
@@ -1656,7 +1696,7 @@ def test_berichtigen_ohne_vertrag_wie_bisher(w):
 
 
 @pytest.mark.parametrize("daten,text", [
-    pytest.param((None, *PROBE[1:]), RECHNUNGSNAME_FEHLT, id="ohne-name"),
+    pytest.param(("  ", *PROBE[1:]), RECHNUNGSNAME_FEHLT, id="name-leer"),
     pytest.param(("x" * 201, None, None, None), "Rechnungsname: 1 bis 200 Zeichen.", id="name-zu-lang"),
     pytest.param((7, None, None, None), "Rechnungsname muss ein Text sein.", id="name-kein-text"),
     pytest.param(("Probe GmbH", "x" * 501, None, None), "Anschrift: 0 bis 500 Zeichen.", id="anschrift-zu-lang"),

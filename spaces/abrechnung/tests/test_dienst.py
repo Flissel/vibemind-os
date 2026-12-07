@@ -1673,15 +1673,33 @@ def test_vertrag_zum_projekt_nutzt_den_kunden_mit_demselben_sales_kontakt():
     assert len(m.get("/v1/kunden").json()) == len(vorher[3])
 
 
-def test_vertrag_zum_projekt_ohne_kunden_verlangt_den_rechnungsnamen():
+def test_vertrag_zum_projekt_ohne_kunden_mit_leerem_rechnungsnamen_ist_422():
+    """Ein ausdruecklich leerer Rechnungsname ist ein Fehler; der Empfaenger springt nur fuer einen
+    fehlenden ein."""
     a = angenommenes_projekt("lead-3")
     vorher = _stand()
-    for rumpf in ({}, {"rechnungsname": None, "anschrift": "Probeweg 1"}, {"rechnungsname": "   "}):
+    for rumpf in ({"rechnungsname": "   "}, {"rechnungsname": ""}, {"rechnungsname": "\n", "anschrift": "Probeweg 1"}):
         r = c("mensch").post(f"/v1/angebote/{a['id']}/vertrag", json=rumpf)
         assert (r.status_code, r.json()) == (422, {"fehler": _RECHNUNGSNAME_FEHLT}), rumpf
     assert vorher == _stand()
     r = c("mensch").post(f"/v1/angebote/{a['id']}/vertrag", json={"rechnungsname": "Nur Name GmbH"})
-    assert (r.status_code, r.json()["kunde"]["anschrift"], r.json()["kunde"]["steuernummer"]) == (200, "", "")
+    assert (r.status_code, r.json()["kunde"]["rechnungsname"], r.json()["kunde"]["anschrift"],
+            r.json()["kunde"]["steuernummer"]) == (200, "Nur Name GmbH", _EMPFAENGER["empfaenger_anschrift"], "")
+
+
+def test_vertrag_zum_projekt_ohne_kunden_nimmt_den_empfaenger_des_angebots():
+    """Rumpf `{}`: Der neue Kunde traegt Name und Anschrift des festgeschriebenen Empfaengers."""
+    m = c("mensch")
+    a = angenommenes_projekt("lead-5")
+    r = m.post(f"/v1/angebote/{a['id']}/vertrag", json={})
+    assert r.status_code == 200, r.text
+    k = r.json()["kunde"]
+    assert k == {"id": k["id"], "rechnungsname": a["empfaenger_name"], "anschrift": a["empfaenger_anschrift"],
+                 "mail": "", "kontakt_ref": "lead-5", "version": 1, "steuernummer": ""}
+    assert (k["rechnungsname"], k["anschrift"]) == (_EMPFAENGER["empfaenger_name"], _EMPFAENGER["empfaenger_anschrift"])
+    assert r.json()["vertrag"]["kunde_id"] == k["id"] and k in m.get("/v1/kunden").json()
+    assert [(x["art"], x["neu"]) for x in m.get("/v1/verlauf").json()[:2]] == [
+        ("vertrag_unterschrieben", _EMPFAENGER["empfaenger_name"]), ("kunde_angelegt", _EMPFAENGER["empfaenger_name"])]
 
 
 def test_vertrag_aus_anderer_organisation_ist_404_und_aendert_nichts():

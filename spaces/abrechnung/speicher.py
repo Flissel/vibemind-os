@@ -172,9 +172,12 @@ class Speicher(Protocol):
     es schon bei einem Angebot an einen Kunden (dieser) und bei einem Angebot an ein Projekt, wenn ein
     Kunde der Organisation denselben nicht leeren Sales-Kontakt traegt; dann duerfen keine
     Rechnungsdaten mitkommen (alle vier None, sonst `Ungueltig` mit `KUNDE_STEHT_FEST`). Sonst
-    entsteht ein neuer Kunde mit dem Sales-Kontakt des Angebots: Der Rechnungsname ist Pflicht (None
-    oder nur Leerraum ist `RECHNUNGSNAME_FEHLT`), Anschrift, Mail und Steuernummer folgen den Regeln
-    von `kunde_anlegen`, None gilt dort als leer. Der Verlauf haelt dann `kunde_angelegt` fest, danach
+    entsteht ein neuer Kunde mit dem Sales-Kontakt und den Rechnungsdaten des Angebots; was fehlt,
+    ergaenzt der Mensch im selben Schritt: `rechnungsname=None` nimmt den festgeschriebenen
+    `empfaenger_name`, `anschrift=None` die `empfaenger_anschrift`; Mail und Steuernummer sind bei None
+    leer. Angegebene Werte gelten und folgen den Regeln von `kunde_anlegen`; ein angegebener
+    Rechnungsname, der leer ist oder nur aus Leerraum besteht, ist `RECHNUNGSNAME_FEHLT`. Der Verlauf
+    haelt dann `kunde_angelegt` fest, danach
     in jedem Fall `vertrag_unterschrieben` (Bezug der Vertrag, alt die Angebotsnummer, neu der
     Rechnungsname des Kunden). Gibt es zum Angebot schon einen Vertrag, kommen er und sein Kunde
     unveraendert zurueck, gleich mit welchen Daten, ohne Eintrag. Reihenfolge: der Aufruf
@@ -782,6 +785,12 @@ def neuer_vertrag(a: Angebot | None, vorhanden: tuple[Vertrag, Kunde] | None,
     elif a.kunde_id is not None:            # kommt nicht vor: der Kunde eines Angebots bleibt bestehen
         raise NichtGefunden(KUNDE_FEHLT)
     else:
+        # Was der Mensch nicht angibt (None), kommt aus dem festgeschriebenen Empfaenger des Angebots;
+        # Angegebenes gilt, auch ein leerer Name (dann RECHNUNGSNAME_FEHLT).
+        if rechnungsname is None:
+            rechnungsname = a.empfaenger_name
+        if anschrift is None:
+            anschrift = a.empfaenger_anschrift
         if rechnungsname is None or (isinstance(rechnungsname, str) and not rechnungsname.strip()):
             raise Ungueltig(RECHNUNGSNAME_FEHLT)
         # Belegt ist der Sales-Kontakt hier nicht: `fester_kunde` hat ihn eben gesucht. Legt ein anderer
