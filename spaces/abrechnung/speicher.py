@@ -93,6 +93,7 @@ EMPFAENGER_FEHLT = "Für ein Angebot an ein Projekt fehlt der Empfänger."
 EMPFAENGER_AUS_KUNDE = "Ein Angebot an einen Kunden nimmt den Empfänger aus dem Kunden."
 _KEINE_KUNDENVERSION = "Ein Angebot an ein Projekt hat keine Kundenversion."
 BELEGT = "Gerade ändert jemand anderes denselben Stand. Bitte noch einmal versuchen."
+KONTAKT_BELEGT = "Diesen Sales-Kontakt trägt schon ein Kunde."
 NUR_ANGENOMMENES = "Einen Vertrag gibt es nur zu einem angenommenen Angebot."
 KUNDE_STEHT_FEST = "Zu diesem Angebot gibt es den Kunden schon. Rechnungsdaten bitte in der Pflege ändern."
 RECHNUNGSNAME_FEHLT = "Für den Vertrag fehlt der Rechnungsname."
@@ -163,7 +164,8 @@ class Speicher(Protocol):
     loescht sie mit "" und setzt sonst den neuen Wert; eine Aenderung nur der Steuernummer zaehlt die
     Version hoch. Einen nicht leeren Sales-Kontakt (`kontakt_ref`) traegt in einer Organisation
     hoechstens ein Kunde: `kunde_anlegen` prueft erst den Inhalt (`Ungueltig`), dann den Kontakt
-    (`Gesperrt` mit `BELEGT`).
+    (`Gesperrt` mit `KONTAKT_BELEGT`); legen zwei ihn zugleich an, bekommt der zweite `Gesperrt` mit
+    `BELEGT`.
 
     Vertrag: `vertrag_unterschreiben` legt zu einem angenommenen Angebot einen `Vertrag` an, der auf
     Angebot und Kunde zeigt, und gibt beide zurueck; das Angebot aendert sich nicht. Den Kunden gibt
@@ -555,7 +557,7 @@ def neuer_kunde(rechnungsname: str, anschrift: str, mail: str, kontakt_ref: str,
         steuernummer=_text(steuernummer, "Steuernummer", 0, STEUERNUMMER_MAX),
     )
     if k.kontakt_ref and belegt(k.kontakt_ref):
-        raise Gesperrt(BELEGT)
+        raise Gesperrt(KONTAKT_BELEGT)
     return k, Eintrag("kunde_angelegt", k.id, "", k.rechnungsname)
 
 

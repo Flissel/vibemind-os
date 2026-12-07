@@ -161,6 +161,7 @@ SCHREIBEND = [
     ("POST", "/v1/pakete/{paket}/ausblenden", {}),
     ("POST", "/v1/angebote", {"kunde_id": "{kunde}", "zeilen": _ABWEICHEND}),
     ("PUT", "/v1/angebote/{entwurf}", {"version": 1, "kunde_id": "{kunde}", "zeilen": _ABWEICHEND}),
+    ("POST", "/v1/angebote/{angenommen}/vertrag", {}),
 ]
 
 
@@ -260,7 +261,8 @@ def test_jeder_v1_weg_hat_eine_handlung():
                                          ("POST", "/v1/angebote/{gesendet}/entscheidung"),
                                          ("POST", "/v1/angebote/{gesendet}/zurueckziehen"),
                                          ("POST", "/v1/angebote/{angenommen}/berichtigen"),
-                                         ("POST", "/v1/pakete/{paket}/ausblenden")])
+                                         ("POST", "/v1/pakete/{paket}/ausblenden"),
+                                         ("POST", "/v1/angebote/{angenommen}/vertrag")])
 def test_agent_bekommt_403_auch_bei_kaputtem_rumpf(methode, weg):
     vorher = _stand()
     for rumpf in ({"content": b"kaputt"}, {"json": {"unbekannt": 1.5}}):
@@ -323,6 +325,7 @@ MIT_KENNUNG = [
     ("POST", "/v1/pakete/{paket}/ausblenden", {}),
     ("POST", "/v1/angebote", {"kunde_id": "{kunde}", "zeilen": _ZEILE}),
     ("POST", "/v1/angebote", {"kunde_id": "{kunde}", "paket_id": "{paket}"}),
+    ("POST", "/v1/angebote/{angenommen}/vertrag", {}),
 ]
 
 
@@ -677,7 +680,7 @@ def test_senden_nach_kundenaenderung_409():
 
 def test_bilder_tragen_version_und_angelegt_von():
     m = c("mensch")
-    assert all(set(k) == {"id", "rechnungsname", "anschrift", "mail", "kontakt_ref", "version"}
+    assert all(set(k) == {"id", "rechnungsname", "anschrift", "mail", "kontakt_ref", "version", "steuernummer"}
                and k["version"] == 1 for k in m.get("/v1/kunden").json())
     for a in m.get("/v1/angebote").json():
         assert a["angelegt_von"] in ({"name": "Fenja", "art": "mensch"}, {"name": "Agent", "art": "agent"})
@@ -755,6 +758,12 @@ def test_kennung_nicht_in_antworten():
     merken(m.post("/v1/preisliste/fassungen", json={"gueltig_ab": "2027-02-01", "ersetzt": kommend, "positionen": [
         {"schluessel": "beratung", "name": "Beratung", "einheit": "stunde", "preis_cent": 13500, "text": ""}]}))
     merken(m.post(f"/v1/pakete/{s.pakete(ORG)[0].id}/ausblenden", json={}))
+    projekt = merken(ag.post("/v1/angebote", json={"projekt_ref": "probe-projekt", "kontakt_ref": "lead-1",
+                                                   "zeilen": _ZEILE}))
+    merken(m.post(f"/v1/angebote/{projekt['id']}/senden", json={"version": projekt["version"],
+                                                                 "empfaenger_name": "Probe GmbH"}))
+    merken(m.post(f"/v1/angebote/{projekt['id']}/entscheidung", json={"stand": "angenommen"}))
+    merken(m.post(f"/v1/angebote/{projekt['id']}/vertrag", json={"rechnungsname": "Probe GmbH"}))
 
     gelesen = set()
     for route in kennung_app.routes:
@@ -765,7 +774,9 @@ def test_kennung_nicht_in_antworten():
                 assert r.status_code == 200, pfad
                 antworten.append(r)
             gelesen.add(route.path)
-    assert {"/v1/ich", "/v1/verlauf", "/v1/angebote/{angebot_id}", "/v1/angebote/{angebot_id}/druck"} <= gelesen
+    assert {"/v1/ich", "/v1/verlauf", "/v1/angebote/{angebot_id}", "/v1/angebote/{angebot_id}/druck",
+            "/v1/vertraege"} <= gelesen
+    assert [v["unterschrieben_von"] for v in m.get("/v1/vertraege").json()] == [{"name": "Fenja", "art": "mensch"}]
 
     for r in antworten:
         for verboten in ("kennung", _KENNUNG_MENSCH, _KENNUNG_AGENT):
@@ -1503,4 +1514,345 @@ def test_kunde_aendern_ohne_oder_mit_falscher_version_422(version, fehler):
     rumpf = {"rechnungsname": "x", "anschrift": "", "mail": ""} | ({} if version is None else {"version": version})
     r = c("mensch").put(f"/v1/kunden/{kunde()}", json=rumpf)
     assert (r.status_code, r.json()) == (422, {"fehler": fehler})
+    assert vorher == _stand()
+
+
+# --- Teil A, Aufgabe 4: Angebot an ein Projekt und Vertrag ------------------------------------
+
+_NUR_ANGENOMMENES = "Einen Vertrag gibt es nur zu einem angenommenen Angebot."
+_KUNDE_STEHT_FEST = "Zu diesem Angebot gibt es den Kunden schon. Rechnungsdaten bitte in der Pflege ändern."
+_RECHNUNGSNAME_FEHLT = "Für den Vertrag fehlt der Rechnungsname."
+_VERTRAG_SPERRT = "Zu diesem Angebot gibt es einen Vertrag. Es lässt sich nicht mehr ändern."
+_EMPFAENGER_GENAU_EINS = "Ein Angebot gehört zu genau einem Kunden oder einem Projekt."
+_KONTAKT_NUR_PROJEKT = "Einen Sales-Kontakt trägt nur ein Angebot an ein Projekt."
+_PROJEKT_UNGUELTIG = "Projekt: Kleinbuchstaben, Ziffern und Bindestriche, höchstens 80 Zeichen."
+_EMPFAENGER_FEHLT = "Für ein Angebot an ein Projekt fehlt der Empfänger."
+_EMPFAENGER_AUS_KUNDE = "Ein Angebot an einen Kunden nimmt den Empfänger aus dem Kunden."
+_KONTAKT_BELEGT = "Diesen Sales-Kontakt trägt schon ein Kunde."
+_VERBOTEN = {"fehler": "Das ist nicht erlaubt."}
+_PROJEKT = {"projekt_ref": "probe-projekt", "kontakt_ref": "lead-1", "zeilen": _ZEILE}
+_EMPFAENGER = {"empfaenger_name": "Probe GmbH", "empfaenger_anschrift": "Probeweg 1\n00000 Probestadt"}
+_RECHNUNG = {"rechnungsname": "Probe GmbH", "anschrift": "Probeweg 1\n00000 Probestadt", "mail": "rechnung@example.org",
+             "steuernummer": "00/000/00000"}
+
+
+def _vertraege() -> list:
+    return c("mensch").get("/v1/vertraege").json()
+
+
+def angenommenes_projekt(kontakt: str = "lead-1", wer: str = "mensch") -> dict:
+    """Ein Angebot an das Projekt `probe-projekt`, angelegt von `wer`, gesendet und angenommen vom Menschen."""
+    m = c("mensch")
+    a = c(wer).post("/v1/angebote", json={**_PROJEKT, "kontakt_ref": kontakt})
+    assert a.status_code == 201, a.text
+    g = m.post(f"/v1/angebote/{a.json()['id']}/senden", json={"version": a.json()["version"], **_EMPFAENGER})
+    assert g.status_code == 200, g.text
+    e = m.post(f"/v1/angebote/{a.json()['id']}/entscheidung", json={"stand": "angenommen"})
+    assert e.status_code == 200, e.text
+    return e.json()
+
+
+def test_mensch_durchlaeuft_die_kette_bis_zum_vertrag():
+    """Projekt-Entwurf, Senden mit Empfaenger, Annehmen, Vertrag: Das Angebot zeigt den Vertrag,
+    /v1/vertraege hat einen Eintrag und /v1/kunden den neuen Kunden."""
+    m = c("mensch")
+    entwurf = m.post("/v1/angebote", json=_PROJEKT)
+    assert entwurf.status_code == 201
+    e = entwurf.json()
+    assert (e["kunde"], e["projekt_ref"], e["kontakt_ref"], e["vertrag"], e["stand"]) == \
+        (None, "probe-projekt", "lead-1", None, "entwurf")
+    g = m.post(f"/v1/angebote/{e['id']}/senden", json={"version": e["version"], **_EMPFAENGER})
+    assert (g.status_code, g.json()["stand"], g.json()["nummer"]) == (200, "gesendet", "AN-2026-0006")
+    assert (g.json()["empfaenger_name"], g.json()["empfaenger_anschrift"]) == \
+        ("Probe GmbH", "Probeweg 1\n00000 Probestadt")
+    a = m.post(f"/v1/angebote/{e['id']}/entscheidung", json={"stand": "angenommen"})
+    assert (a.status_code, a.json()["stand"], a.json()["vertrag"]) == (200, "angenommen", None)
+    kunden_vorher = m.get("/v1/kunden").json()
+
+    r = m.post(f"/v1/angebote/{e['id']}/vertrag", json=_RECHNUNG)
+    assert r.status_code == 200
+    assert set(r.json()) == {"vertrag", "kunde"}
+    v, k = r.json()["vertrag"], r.json()["kunde"]
+    assert k == {"id": k["id"], "rechnungsname": "Probe GmbH", "anschrift": "Probeweg 1\n00000 Probestadt",
+                 "mail": "rechnung@example.org", "kontakt_ref": "lead-1", "version": 1, "steuernummer": "00/000/00000"}
+    assert v == {"id": v["id"], "angebot_id": e["id"], "kunde_id": k["id"], "unterschrieben_am": T.isoformat(),
+                 "unterschrieben_von": {"name": "Fenja", "art": "mensch"}}
+    assert re.fullmatch(r"[0-9a-f]{32}", v["id"]) and re.fullmatch(r"[0-9a-f]{32}", k["id"])
+
+    angebot = m.get(f"/v1/angebote/{e['id']}").json()
+    assert angebot["vertrag"] == {"id": v["id"], "kunde_id": k["id"], "unterschrieben_am": T.isoformat()}
+    assert (angebot["kunde"], angebot["stand"], angebot["projekt_ref"]) == (None, "angenommen", "probe-projekt")
+    in_der_liste = next(x for x in m.get("/v1/angebote").json() if x["id"] == e["id"])
+    assert (in_der_liste["vertrag"], in_der_liste["kunde"], in_der_liste["projekt_ref"], in_der_liste["kontakt_ref"]) \
+        == (angebot["vertrag"], None, "probe-projekt", "lead-1")
+    assert _vertraege() == [v]
+    assert m.get("/v1/kunden").json() == sorted(kunden_vorher + [k], key=lambda x: x["rechnungsname"])
+    assert [(x["art"], x["bezug"], x["alt"], x["neu"]) for x in m.get("/v1/verlauf").json()[:2]] == [
+        ("vertrag_unterschrieben", v["id"], "AN-2026-0006", "Probe GmbH"),
+        ("kunde_angelegt", k["id"], "", "Probe GmbH")]
+
+    # Zweimal unterschreiben gibt denselben Vertrag und Kunden zurueck, gleich mit welchen Daten.
+    vorher = _stand()
+    nochmal = m.post(f"/v1/angebote/{e['id']}/vertrag", json={"rechnungsname": "Andere AG"})
+    assert (nochmal.status_code, nochmal.json()) == (200, r.json())
+    assert vorher == _stand()
+    # Mit Vertrag ist das Angebot endgueltig.
+    b = m.post(f"/v1/angebote/{e['id']}/berichtigen", json={"stand": "abgelehnt", "grund": "widerrufen"})
+    assert (b.status_code, b.json()) == (409, {"fehler": _VERTRAG_SPERRT})
+    assert vorher == _stand()
+
+
+def test_agent_entwirft_fuer_ein_projekt_und_bekommt_beim_vertrag_403():   # Review Focus 5
+    """Ein Agent legt einen Entwurf an ein Projekt an (201). Beim Vertrag bekommt er 403 von den Rechten,
+    noch vor dem Rumpf, auch mit kaputtem Rumpf; der Verlauf bleibt, wie er war."""
+    r = c("agent").post("/v1/angebote", json=_PROJEKT)
+    assert r.status_code == 201
+    assert (r.json()["kunde"], r.json()["projekt_ref"], r.json()["angelegt_von"]) == \
+        (None, "probe-projekt", {"name": "Agent", "art": "agent"})
+    projekt = angenommenes_projekt(kontakt="lead-2", wer="agent")
+    vorher = _stand()
+    for ziel in (projekt["id"], angenommen_id(), r.json()["id"], "0" * 32):
+        for art in ({"json": {}}, {"json": _RECHNUNG}, {"json": {"unbekannt": 1.5}},
+                    {"content": b"kaputt", "headers": {"content-type": "application/json"}},
+                    {"content": b"{}", "headers": {"content-type": "text/plain"}}):
+            a = c("agent").post(f"/v1/angebote/{ziel}/vertrag", **art)
+            assert (a.status_code, a.json()) == (403, _VERBOTEN), (ziel, art)
+    assert vorher == _stand()
+    assert _vertraege() == []
+    assert "vertrag_unterschreiben" not in c("agent").get("/v1/ich").json()["darf"]
+    assert "vertrag_unterschreiben" in c("mensch").get("/v1/ich").json()["darf"]
+
+
+@pytest.mark.parametrize("ziel,art,status,fehler", [
+    ("{angenommen}", {"content": b"{}"}, 415, "Der Rumpf muss JSON sein."),
+    ("{angenommen}", {"content": b"{}", "headers": {"content-type": "text/plain"}}, 415, "Der Rumpf muss JSON sein."),
+    ("{angenommen}", {"json": {"rechnungsname": None, "grund": "x"}}, 422, "Unbekanntes Feld: grund."),
+    ("{angenommen}", {"json": []}, 422, "Der Rumpf muss ein JSON-Objekt sein."),
+    ("{angenommen}", {"content": b"kaputt", "headers": {"content-type": "application/json"}}, 422,
+     "Der Rumpf ist kein gültiges JSON."),
+    ("{angenommen}", {"json": {"rechnungsname": 3}}, 422, "Ungültiger Wert bei rechnungsname."),
+    ("{angenommen}", {"json": {"steuernummer": 12345}}, 422, "Ungültiger Wert bei steuernummer."),
+    ("{entwurf}", {"json": {}}, 409, _NUR_ANGENOMMENES),
+    ("{gesendet}", {"json": {}}, 409, _NUR_ANGENOMMENES),
+    ("{entwurf}", {"json": _RECHNUNG}, 409, _NUR_ANGENOMMENES),
+    ("0" * 32, {"json": {}}, 404, "Angebot nicht gefunden."),
+    ("gibtsnicht", {"json": {}}, 404, "Angebot nicht gefunden."),
+    ("{angenommen}", {"json": {"rechnungsname": "Probe GmbH"}}, 422, _KUNDE_STEHT_FEST),
+    ("{angenommen}", {"json": {"steuernummer": ""}}, 422, _KUNDE_STEHT_FEST),
+])
+def test_vertrag_fehlerbilder(ziel, art, status, fehler):
+    vorher = _stand()
+    r = c("mensch").post(f"/v1/angebote/{fuellen(ziel)}/vertrag", **art)
+    assert (r.status_code, r.json()) == (status, {"fehler": fehler})
+    assert vorher == _stand()
+    assert _vertraege() == []
+
+
+def test_vertrag_zum_angebot_an_einen_kunden_nutzt_diesen_kunden():
+    m = c("mensch")
+    kunden = m.get("/v1/kunden").json()
+    r = m.post(f"/v1/angebote/{angenommen_id()}/vertrag", json={})
+    assert r.status_code == 200
+    assert r.json()["kunde"] == next(k for k in kunden if k["id"] == r.json()["vertrag"]["kunde_id"])
+    assert r.json()["kunde"]["id"] == m.get(f"/v1/angebote/{angenommen_id()}").json()["kunde"]["id"]
+    assert m.get("/v1/kunden").json() == kunden
+
+
+def test_vertrag_zum_projekt_nutzt_den_kunden_mit_demselben_sales_kontakt():
+    """Gibt es den Kunden zum Sales-Kontakt schon, kommt er wieder, ohne Rechnungsdaten; mit ihnen 422."""
+    m = c("mensch")
+    vorhanden = m.post("/v1/kunden", json={"rechnungsname": "Probe GmbH", "anschrift": "", "mail": "",
+                                           "kontakt_ref": "lead-1"}).json()
+    a = angenommenes_projekt("lead-1")
+    vorher = _stand()
+    mit = m.post(f"/v1/angebote/{a['id']}/vertrag", json=_RECHNUNG)
+    assert (mit.status_code, mit.json()) == (422, {"fehler": _KUNDE_STEHT_FEST})
+    assert vorher == _stand()
+    ohne = m.post(f"/v1/angebote/{a['id']}/vertrag", json={})
+    assert (ohne.status_code, ohne.json()["kunde"]) == (200, vorhanden)
+    assert len(m.get("/v1/kunden").json()) == len(vorher[3])
+
+
+def test_vertrag_zum_projekt_ohne_kunden_verlangt_den_rechnungsnamen():
+    a = angenommenes_projekt("lead-3")
+    vorher = _stand()
+    for rumpf in ({}, {"rechnungsname": None, "anschrift": "Probeweg 1"}, {"rechnungsname": "   "}):
+        r = c("mensch").post(f"/v1/angebote/{a['id']}/vertrag", json=rumpf)
+        assert (r.status_code, r.json()) == (422, {"fehler": _RECHNUNGSNAME_FEHLT}), rumpf
+    assert vorher == _stand()
+    r = c("mensch").post(f"/v1/angebote/{a['id']}/vertrag", json={"rechnungsname": "Nur Name GmbH"})
+    assert (r.status_code, r.json()["kunde"]["anschrift"], r.json()["kunde"]["steuernummer"]) == (200, "", "")
+
+
+def test_vertrag_aus_anderer_organisation_ist_404_und_aendert_nichts():
+    a = angenommenes_projekt()
+    vorher, vorher_fremd = _stand(), _stand_fremd()
+    r = fremd().post(f"/v1/angebote/{a['id']}/vertrag", json=_RECHNUNG)
+    assert (r.status_code, r.json()) == (404, {"fehler": "Angebot nicht gefunden."})
+    assert (_stand(), _stand_fremd()) == (vorher, vorher_fremd)
+    assert fremd().get("/v1/vertraege").json() == []
+
+
+def test_vertraege_neuester_zuerst_und_nur_der_eigenen_organisation():
+    m = c("mensch")
+    erst = m.post(f"/v1/angebote/{angenommen_id()}/vertrag", json={}).json()["vertrag"]
+    a = angenommenes_projekt("lead-4")
+    zweit = m.post(f"/v1/angebote/{a['id']}/vertrag", json={"rechnungsname": "Zweite GmbH"}).json()["vertrag"]
+    assert _vertraege() == [zweit, erst]
+    assert c("agent").get("/v1/vertraege").json() == [zweit, erst]
+    assert nicht_angemeldet().get("/v1/vertraege").status_code == 401
+    assert fremd().get("/v1/vertraege").json() == []
+
+
+# --- Senden: Empfaenger am Projekt, Kunde am Kunden --------------------------------------------
+
+def test_senden_an_kunden_mit_empfaenger_ist_422():
+    a = c("mensch").get(f"/v1/angebote/{entwurf_id()}").json()
+    vorher = _stand()
+    for extra in ({"empfaenger_name": "Probe GmbH"}, {"empfaenger_anschrift": ""},
+                  {"empfaenger_name": "Probe GmbH", "empfaenger_anschrift": "Probeweg 1"}):
+        r = c("mensch").post(f"/v1/angebote/{a['id']}/senden", json={**senden_rumpf(a), **extra})
+        assert (r.status_code, r.json()) == (422, {"fehler": _EMPFAENGER_AUS_KUNDE}), extra
+    assert vorher == _stand()
+
+
+@pytest.mark.parametrize("rumpf,fehler", [
+    ({}, _EMPFAENGER_FEHLT),
+    ({"empfaenger_name": "   "}, _EMPFAENGER_FEHLT),
+    ({"empfaenger_name": None, "empfaenger_anschrift": "Probeweg 1"}, _EMPFAENGER_FEHLT),
+    ({"empfaenger_name": "Probe GmbH", "kunde_version": 1}, "Ein Angebot an ein Projekt hat keine Kundenversion."),
+    ({"empfaenger_name": "x" * 201}, "Empfänger: 1 bis 200 Zeichen."),
+    ({"empfaenger_name": "Probe GmbH", "empfaenger_anschrift": "x" * 501}, "Anschrift: 0 bis 500 Zeichen."),
+    ({"empfaenger_name": 3}, "Ungültiger Wert bei empfaenger_name."),
+    ({"empfaenger_name": "Probe GmbH", "empfaenger_anschrift": ["Probeweg 1"]},
+     "Ungültiger Wert bei empfaenger_anschrift."),
+])
+def test_senden_an_ein_projekt_verlangt_den_empfaenger(rumpf, fehler):
+    a = c("mensch").post("/v1/angebote", json=_PROJEKT).json()
+    vorher = _stand()
+    r = c("mensch").post(f"/v1/angebote/{a['id']}/senden", json={"version": a["version"], **rumpf})
+    assert (r.status_code, r.json()) == (422, {"fehler": fehler})
+    assert vorher == _stand()
+
+
+def test_senden_an_kunden_ohne_kundenversion_ist_422():
+    a = c("mensch").get(f"/v1/angebote/{entwurf_id()}").json()
+    vorher = _stand()
+    for rumpf in ({"version": a["version"]}, {"version": a["version"], "kunde_version": None}):
+        r = c("mensch").post(f"/v1/angebote/{a['id']}/senden", json=rumpf)
+        assert (r.status_code, r.json()) == (422, {"fehler": "Kundenversion muss eine ganze Zahl sein."}), rumpf
+    assert vorher == _stand()
+
+
+# --- Entwurf an Kunde oder Projekt --------------------------------------------------------------
+
+@pytest.mark.parametrize("rumpf,fehler", [
+    ({"zeilen": _ZEILE}, _EMPFAENGER_GENAU_EINS),
+    ({"kunde_id": None, "zeilen": _ZEILE}, _EMPFAENGER_GENAU_EINS),
+    ({"kunde_id": "{kunde}", "projekt_ref": "probe-projekt", "zeilen": _ZEILE}, _EMPFAENGER_GENAU_EINS),
+    ({"kunde_id": "{kunde}", "kontakt_ref": "lead-1", "zeilen": _ZEILE}, _KONTAKT_NUR_PROJEKT),
+    ({"projekt_ref": "Probe Projekt", "zeilen": _ZEILE}, _PROJEKT_UNGUELTIG),
+    ({"projekt_ref": "-probe", "zeilen": _ZEILE}, _PROJEKT_UNGUELTIG),
+    ({"projekt_ref": "p" * 81, "zeilen": _ZEILE}, _PROJEKT_UNGUELTIG),
+    ({"projekt_ref": "probe-projekt", "kontakt_ref": "x" * 101, "zeilen": _ZEILE}, "Kontakt: 0 bis 100 Zeichen."),
+    ({"kunde_id": "{kunde}", "projekt_ref": None, "zeilen": _ZEILE}, "Ungültiger Wert bei projekt_ref."),
+    ({"projekt_ref": "probe-projekt", "kontakt_ref": None, "zeilen": _ZEILE}, "Ungültiger Wert bei kontakt_ref."),
+    ({"projekt_ref": 7, "zeilen": _ZEILE}, "Ungültiger Wert bei projekt_ref."),
+])
+def test_entwurf_geht_an_genau_einen_kunden_oder_ein_projekt(rumpf, fehler):
+    vorher = _stand()
+    for art in ("mensch", "agent"):
+        r = c(art).post("/v1/angebote", json=fuellen(rumpf))
+        assert (r.status_code, r.json()) == (422, {"fehler": fehler}), art
+    assert vorher == _stand()
+
+
+def test_projekt_entwurf_aus_einem_paket():
+    r = c("agent").post("/v1/angebote", json={"projekt_ref": "probe-projekt", "paket_id": paket_id()})
+    assert (r.status_code, r.json()["summe_cent"], r.json()["kunde"], r.json()["kontakt_ref"]) == \
+        (201, 135000, None, "")
+
+
+def test_entwurf_wechselt_zwischen_kunde_und_projekt():
+    a = c("agent").get(f"/v1/angebote/{entwurf_id()}").json()
+    p = c("agent").put(f"/v1/angebote/{a['id']}", json={"version": a["version"], **_PROJEKT})
+    assert p.status_code == 200
+    assert (p.json()["kunde"], p.json()["projekt_ref"], p.json()["kontakt_ref"], p.json()["version"]) == \
+        (None, "probe-projekt", "lead-1", 2)
+    k = c("mensch").put(f"/v1/angebote/{a['id']}", json={"version": 2, "kunde_id": kunde(), "zeilen": _ZEILE})
+    assert k.status_code == 200
+    assert (k.json()["kunde"], k.json()["projekt_ref"], k.json()["kontakt_ref"]) == \
+        ({"id": kunde(), "rechnungsname": "Beispiel GmbH"}, "", "")
+
+
+def test_druck_eines_projekt_angebots():
+    a = c("mensch").post("/v1/angebote", json=_PROJEKT).json()
+    entwurf = c("agent").get(f"/v1/angebote/{a['id']}/druck")
+    assert (entwurf.status_code, "Entwurf" in entwurf.text) == (200, True)
+    g = angenommenes_projekt("lead-5")
+    druck = c("mensch").get(f"/v1/angebote/{g['id']}/druck")
+    assert druck.status_code == 200
+    assert "Probe GmbH" in druck.text and g["nummer"] in druck.text
+
+
+def test_wartet_nennt_auch_projekt_entwuerfe():
+    a = c("agent").post("/v1/angebote", json=_PROJEKT).json()
+    w = [x for x in c("mensch").get("/v1/wartet").json() if x["angebot"]["id"] == a["id"]]
+    assert [(x["art"], x["angebot"]["kunde"], x["angebot"]["projekt_ref"]) for x in w] == \
+        [("entwurf_senden", None, "probe-projekt")]
+
+
+def test_bild_eines_angebots_traegt_projekt_kontakt_und_vertrag():
+    m = c("mensch")
+    for a in m.get("/v1/angebote").json() + [m.get(f"/v1/angebote/{entwurf_id()}").json()]:
+        assert {"projekt_ref", "kontakt_ref", "vertrag"} <= set(a)
+        assert (a["projekt_ref"], a["kontakt_ref"], a["vertrag"]) == ("", "", None)
+        assert set(a["kunde"]) == {"id", "rechnungsname"}
+
+
+# --- Steuernummer am Kunden ----------------------------------------------------------------------
+
+def test_kunde_traegt_eine_steuernummer():
+    m = c("mensch")
+    neu = m.post("/v1/kunden", json={**_KUNDE_NEU, "steuernummer": " 00/000/00000 "})
+    assert (neu.status_code, neu.json()["steuernummer"]) == (201, "00/000/00000")
+    ohne = m.post("/v1/kunden", json={**_KUNDE_NEU, "rechnungsname": "Ohne AG"})
+    assert (ohne.status_code, ohne.json()["steuernummer"]) == (201, "")
+    k = neu.json()
+    rumpf = {"rechnungsname": "Neu AG & Co", "anschrift": "", "mail": ""}
+    # Ohne Angabe bleibt die Steuernummer, wie sie war (null ebenso).
+    r = m.put(f"/v1/kunden/{k['id']}", json={**rumpf, "version": k["version"]})
+    assert (r.status_code, r.json()["steuernummer"], r.json()["version"]) == (200, "00/000/00000", 2)
+    r = m.put(f"/v1/kunden/{k['id']}", json={**rumpf, "version": 2, "steuernummer": None})
+    assert (r.status_code, r.json()["steuernummer"], r.json()["version"]) == (200, "00/000/00000", 2)
+    # Eine andere setzt sie, "" loescht sie; beides zaehlt die Version hoch.
+    r = m.put(f"/v1/kunden/{k['id']}", json={**rumpf, "version": 2, "steuernummer": "11/111/11111"})
+    assert (r.status_code, r.json()["steuernummer"], r.json()["version"]) == (200, "11/111/11111", 3)
+    r = m.put(f"/v1/kunden/{k['id']}", json={**rumpf, "version": 3, "steuernummer": ""})
+    assert (r.status_code, r.json()["steuernummer"], r.json()["version"]) == (200, "", 4)
+    assert next(x for x in m.get("/v1/kunden").json() if x["id"] == k["id"]) == r.json()
+
+
+@pytest.mark.parametrize("weg,rumpf,fehler", [
+    ("/v1/kunden", {**_KUNDE_NEU, "steuernummer": None}, "Ungültiger Wert bei steuernummer."),
+    ("/v1/kunden", {**_KUNDE_NEU, "steuernummer": 12345}, "Ungültiger Wert bei steuernummer."),
+    ("/v1/kunden", {**_KUNDE_NEU, "steuernummer": "x" * 51}, "Steuernummer: 0 bis 50 Zeichen."),
+    ("/v1/kunden/{kunde}", {"version": 1, "rechnungsname": "x", "anschrift": "", "mail": "", "steuernummer": 1},
+     "Ungültiger Wert bei steuernummer."),
+    ("/v1/kunden/{kunde}", {"version": 1, "rechnungsname": "x", "anschrift": "", "mail": "",
+                            "steuernummer": "x" * 51}, "Steuernummer: 0 bis 50 Zeichen."),
+])
+def test_steuernummer_streng(weg, rumpf, fehler):
+    vorher = _stand()
+    r = c("mensch").request("POST" if weg == "/v1/kunden" else "PUT", fuellen(weg), json=rumpf)
+    assert (r.status_code, r.json()) == (422, {"fehler": fehler})
+    assert vorher == _stand()
+
+
+def test_doppelter_sales_kontakt_beim_anlegen_ist_409():
+    m = c("mensch")
+    assert m.post("/v1/kunden", json={**_KUNDE_NEU, "kontakt_ref": "lead-1"}).status_code == 201
+    vorher = _stand()
+    r = m.post("/v1/kunden", json={**_KUNDE_NEU, "rechnungsname": "Andere AG", "kontakt_ref": " lead-1 "})
+    assert (r.status_code, r.json()) == (409, {"fehler": _KONTAKT_BELEGT})
     assert vorher == _stand()

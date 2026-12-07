@@ -40,7 +40,8 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from spaces.abrechnung.beleg import Beleg, belege, preis_stand
 from spaces.abrechnung.druck import Aussteller, angebot_html
 from spaces.abrechnung.geld import summe, zeilenbetrag
-from spaces.abrechnung.modell import Angebot, Einheit, Fassung, Kunde, Paket, PaketZeile, Position, Urheber
+from spaces.abrechnung.modell import (Angebot, Einheit, Fassung, Kunde, Paket, PaketZeile, Position, Urheber,
+                                      Vertrag)
 from spaces.abrechnung.rechte import HANDLUNGEN, Handlung, darf
 from spaces.abrechnung.regeln import abweichungen, anzeige_stand, geschaeftstag, gueltige_fassung
 from spaces.abrechnung.speicher import (
@@ -152,15 +153,18 @@ class KundeNeu(_Rumpf):
     anschrift: StrictStr
     mail: StrictStr
     kontakt_ref: StrictStr
+    steuernummer: StrictStr = ""
 
 
 class KundeAendern(_Rumpf):
-    """`version` ist die Version, die der Mensch gesehen hat; weicht sie ab, 409."""
+    """`version` ist die Version, die der Mensch gesehen hat; weicht sie ab, 409. Ohne `steuernummer`
+    (oder mit null) bleibt sie, wie sie ist; "" loescht sie."""
 
     version: StrictInt
     rechnungsname: StrictStr
     anschrift: StrictStr
     mail: StrictStr
+    steuernummer: StrictStr | None = None
 
 
 class ZeileEin(_Rumpf):
@@ -171,7 +175,13 @@ class ZeileEin(_Rumpf):
 
 
 class AngebotNeu(_Rumpf):
-    kunde_id: StrictStr
+    """An genau einen Kunden (`kunde_id`) oder ein Projekt (`projekt_ref`, dazu der Sales-Kontakt
+    `kontakt_ref`); welche Paare gelten, prueft der Speicher. Ohne Projekt ist `projekt_ref` "", nie
+    null: Im Speicher hiesse None etwas anderes."""
+
+    kunde_id: StrictStr | None = None
+    projekt_ref: StrictStr = ""
+    kontakt_ref: StrictStr = ""
     gueltig_tage: StrictInt | None = None
     zeilen: list[ZeileEin] | None = None
     paket_id: StrictStr | None = None
@@ -184,15 +194,24 @@ class AngebotNeu(_Rumpf):
 
 
 class AngebotAendern(_Rumpf):
+    """Empfaenger wie bei `AngebotNeu`; ein Entwurf darf zwischen Kunde und Projekt wechseln."""
+
     version: StrictInt
-    kunde_id: StrictStr
+    kunde_id: StrictStr | None = None
+    projekt_ref: StrictStr = ""
+    kontakt_ref: StrictStr = ""
     gueltig_tage: StrictInt | None = None
     zeilen: list[ZeileEin]
 
 
 class SendenEin(_Rumpf):
+    """An einen Kunden mit `kunde_version` und ohne Empfaenger-Felder; an ein Projekt ohne
+    `kunde_version` und mit `empfaenger_name` (und `empfaenger_anschrift`). Was fehlt, prueft der Speicher."""
+
     version: StrictInt
-    kunde_version: StrictInt
+    kunde_version: StrictInt | None = None
+    empfaenger_name: StrictStr | None = None
+    empfaenger_anschrift: StrictStr | None = None
 
 
 class EntscheidungEin(_Rumpf):
@@ -213,6 +232,15 @@ class BerichtigenEin(_Rumpf):
     stand: StrictStr
     grund: StrictStr
     ablauf_bestaetigt: StrictBool = False
+
+
+class VertragEin(_Rumpf):
+    """Rechnungsdaten fuer einen neuen Kunden. Steht der Kunde schon fest, kommen alle vier nicht mit."""
+
+    rechnungsname: StrictStr | None = None
+    anschrift: StrictStr | None = None
+    mail: StrictStr | None = None
+    steuernummer: StrictStr | None = None
 
 
 class LeerEin(_Rumpf):
@@ -278,7 +306,7 @@ def _zeit(wert: datetime | date | None) -> str | None:
 
 def _kunde_bild(k: Kunde) -> dict[str, object]:
     return {"id": k.id, "rechnungsname": k.rechnungsname, "anschrift": k.anschrift, "mail": k.mail,
-            "kontakt_ref": k.kontakt_ref, "version": k.version}
+            "kontakt_ref": k.kontakt_ref, "version": k.version, "steuernummer": k.steuernummer}
 
 
 def _urheber_bild(u: Urheber | None) -> dict[str, object] | None:
@@ -311,11 +339,25 @@ def _fassung_bild(f: Fassung, alle_belege: Sequence[Beleg] | None) -> dict[str, 
     return {"id": f.id, "gueltig_ab": f.gueltig_ab.isoformat(), "positionen": positionen}
 
 
-def _angebot_bild(a: Angebot, kunde: Kunde | None, heute: date) -> dict[str, object]:
+def _vertrag_bild(v: Vertrag) -> dict[str, object]:
+    return {"id": v.id, "angebot_id": v.angebot_id, "kunde_id": v.kunde_id,
+            "unterschrieben_am": v.unterschrieben_am.isoformat(),
+            "unterschrieben_von": _urheber_bild(v.unterschrieben_von)}
+
+
+def _angebot_bild(a: Angebot, kunde: Kunde | None, vertrag: Vertrag | None, heute: date) -> dict[str, object]:
+    """Ein Angebot an ein Projekt hat `kunde: null`, auch mit Vertrag (das Angebot aendert sich nicht);
+    welcher Kunde dann dazugehoert, sagt `vertrag.kunde_id`."""
     return {
         "id": a.id,
         "nummer": a.nummer,
-        "kunde": {"id": a.kunde_id, "rechnungsname": kunde.rechnungsname if kunde else ""},
+        "kunde": (None if a.kunde_id is None
+                  else {"id": a.kunde_id, "rechnungsname": kunde.rechnungsname if kunde else ""}),
+        "projekt_ref": a.projekt_ref,
+        "kontakt_ref": a.kontakt_ref,
+        "vertrag": (None if vertrag is None
+                    else {"id": vertrag.id, "kunde_id": vertrag.kunde_id,
+                          "unterschrieben_am": vertrag.unterschrieben_am.isoformat()}),
         "stand": a.stand,
         "anzeige_stand": anzeige_stand(a, heute),
         "summe_cent": summe(a.zeilen),
@@ -328,7 +370,7 @@ def _angebot_bild(a: Angebot, kunde: Kunde | None, heute: date) -> dict[str, obj
     }
 
 
-def _angebot_voll(a: Angebot, kunde: Kunde | None, heute: date) -> dict[str, object]:
+def _angebot_voll(a: Angebot, kunde: Kunde | None, vertrag: Vertrag | None, heute: date) -> dict[str, object]:
     zeilen = [{
         "schluessel": z.schluessel, "name": z.name, "einheit": z.einheit, "text": z.text,
         "menge_hundertstel": z.menge_hundertstel, "einzelpreis_cent": z.einzelpreis_cent,
@@ -336,7 +378,7 @@ def _angebot_voll(a: Angebot, kunde: Kunde | None, heute: date) -> dict[str, obj
         "betrag_cent": zeilenbetrag(z.menge_hundertstel, z.einzelpreis_cent),
     } for z in a.zeilen]
     return {
-        **_angebot_bild(a, kunde, heute),
+        **_angebot_bild(a, kunde, vertrag, heute),
         "zeilen": zeilen,
         "gueltig_tage": a.gueltig_tage,
         "gesendet_am": _zeit(a.gesendet_am),
@@ -474,8 +516,19 @@ def app_bauen(speicher: Speicher, wer: Callable[[Request], Angemeldet], ausstell
         if a.von_mensch_bearbeitet and not darf(ich.urheber.art, "preis_abweichen"):
             raise Verboten(MENSCHEN_ENTWURF)
 
+    def kunde_von(ich: Angemeldet, a: Angebot) -> Kunde | None:
+        """Der Kunde des Angebots; None bei einem Angebot an ein Projekt."""
+        return None if a.kunde_id is None else speicher.kunde(ich.org, a.kunde_id)
+
+    def vertraege_nach_angebot(ich: Angemeldet) -> dict[str, Vertrag]:
+        return {v.angebot_id: v for v in speicher.vertraege(ich.org)}
+
+    def vertrag_von(ich: Angemeldet, a: Angebot) -> Vertrag | None:
+        """Einen Vertrag gibt es nur zu einem angenommenen Angebot, und danach bleibt es angenommen."""
+        return vertraege_nach_angebot(ich).get(a.id) if a.stand == "angenommen" else None
+
     def voll(ich: Angemeldet, a: Angebot, jetzt: datetime) -> dict[str, object]:
-        return _angebot_voll(a, speicher.kunde(ich.org, a.kunde_id), geschaeftstag(jetzt))
+        return _angebot_voll(a, kunde_von(ich, a), vertrag_von(ich, a), geschaeftstag(jetzt))
 
     def zeilen_von(ich: Angemeldet, jetzt: datetime, zeilen: Sequence[ZeileEin]) -> list[ZeilenEingabe]:
         """Prueft `preis_abweichen`. Ein Preis zu einer Position, die heute nicht gilt, zaehlt als
@@ -517,7 +570,9 @@ def app_bauen(speicher: Speicher, wer: Callable[[Request], Angemeldet], ausstell
     @weg("GET", "/v1/angebote", "lesen")
     def angebote(ich: Angemeldet, jetzt: datetime) -> list[dict[str, object]]:
         nach_id = {k.id: k for k in speicher.kunden(ich.org)}
-        return [_angebot_bild(a, nach_id.get(a.kunde_id), geschaeftstag(jetzt)) for a in speicher.angebote(ich.org)]
+        vertraege = vertraege_nach_angebot(ich)
+        return [_angebot_bild(a, None if a.kunde_id is None else nach_id.get(a.kunde_id), vertraege.get(a.id),
+                              geschaeftstag(jetzt)) for a in speicher.angebote(ich.org)]
 
     @weg("GET", "/v1/angebote/{angebot_id}", "lesen")
     def angebot(ich: Angemeldet, jetzt: datetime, angebot_id: str) -> dict[str, object]:
@@ -526,7 +581,7 @@ def app_bauen(speicher: Speicher, wer: Callable[[Request], Angemeldet], ausstell
     @weg("GET", "/v1/angebote/{angebot_id}/druck", "lesen")
     def druck(ich: Angemeldet, jetzt: datetime, angebot_id: str) -> Response:
         a = angebot_von(ich, angebot_id)
-        k = speicher.kunde(ich.org, a.kunde_id)
+        k = kunde_von(ich, a)
         blatt = angebot_html(a, aussteller, k.rechnungsname if k else "", k.anschrift if k else "")
         return HTMLResponse(blatt, headers={"Content-Security-Policy": CSP_DRUCK})
 
@@ -537,8 +592,15 @@ def app_bauen(speicher: Speicher, wer: Callable[[Request], Angemeldet], ausstell
         alle = sorted(speicher.angebote(ich.org), key=lambda a: a.angelegt_am)
         entwuerfe = [("entwurf_senden", a) for a in alle if a.stand == "entwurf"]
         offen = [("entscheidung_offen", a) for a in alle if anzeige_stand(a, heute) == "abgelaufen"]
-        return [{"art": art, "angebot": _angebot_bild(a, nach_id.get(a.kunde_id), heute)}
+        # Beide Arten sind nie angenommen und haben deshalb nie einen Vertrag.
+        return [{"art": art, "angebot": _angebot_bild(a, None if a.kunde_id is None else nach_id.get(a.kunde_id),
+                                                      None, heute)}
                 for art, a in entwuerfe + offen]
+
+    @weg("GET", "/v1/vertraege", "lesen")
+    def vertraege(ich: Angemeldet, jetzt: datetime) -> list[dict[str, object]]:
+        """Neuester zuerst."""
+        return [_vertrag_bild(v) for v in speicher.vertraege(ich.org)]
 
     @weg("GET", "/v1/verlauf", "lesen")
     def verlauf(ich: Angemeldet, jetzt: datetime) -> list[dict[str, object]]:
@@ -569,12 +631,12 @@ def app_bauen(speicher: Speicher, wer: Callable[[Request], Angemeldet], ausstell
     @weg("POST", "/v1/kunden", "kunde_pflegen", KundeNeu, 201)
     def kunde_anlegen(ich: Angemeldet, jetzt: datetime, ein: KundeNeu) -> dict[str, object]:
         return _kunde_bild(speicher.kunde_anlegen(ich.org, ein.rechnungsname, ein.anschrift, ein.mail,
-                                                  ein.kontakt_ref, ich.urheber, jetzt))
+                                                  ein.kontakt_ref, ich.urheber, jetzt, ein.steuernummer))
 
     @weg("PUT", "/v1/kunden/{kunde_id}", "kunde_pflegen", KundeAendern)
     def kunde_aendern(ich: Angemeldet, jetzt: datetime, kunde_id: str, ein: KundeAendern) -> dict[str, object]:
         return _kunde_bild(speicher.kunde_aendern(ich.org, kunde_id, ein.version, ein.rechnungsname, ein.anschrift,
-                                                  ein.mail, ich.urheber, jetzt))
+                                                  ein.mail, ich.urheber, jetzt, ein.steuernummer))
 
     # --- Angebote ------------------------------------------------------------------------------
     @weg("POST", "/v1/angebote", "angebot_entwerfen", AngebotNeu, 201)
@@ -590,7 +652,8 @@ def app_bauen(speicher: Speicher, wer: Callable[[Request], Angemeldet], ausstell
                 raise Gesperrt(PAKET_AUSGEBLENDET)
             zeilen = [ZeilenEingabe(z.schluessel, z.menge_hundertstel) for z in paket.zeilen]
         tage = GUELTIG_TAGE_VORGABE if ein.gueltig_tage is None else ein.gueltig_tage
-        a = speicher.angebot_speichern(ich.org, None, None, ein.kunde_id, zeilen, tage, ich.urheber, jetzt)
+        a = speicher.angebot_speichern(ich.org, None, None, ein.kunde_id, zeilen, tage, ich.urheber, jetzt,
+                                       ein.projekt_ref, ein.kontakt_ref)
         return voll(ich, a, jetzt)
 
     @weg("PUT", "/v1/angebote/{angebot_id}", "angebot_entwerfen", AngebotAendern, vorab=entwurf_aendern)
@@ -600,14 +663,15 @@ def app_bauen(speicher: Speicher, wer: Callable[[Request], Angemeldet], ausstell
         # seit dem Lesen geaendert, weist der Speicher die `version` ab.
         tage = angebot_von(ich, angebot_id).gueltig_tage if ein.gueltig_tage is None else ein.gueltig_tage
         a = speicher.angebot_speichern(ich.org, angebot_id, ein.version, ein.kunde_id, zeilen, tage, ich.urheber,
-                                       jetzt)
+                                       jetzt, ein.projekt_ref, ein.kontakt_ref)
         return voll(ich, a, jetzt)
 
     @weg("POST", "/v1/angebote/{angebot_id}/senden", "angebot_senden", SendenEin)
     def angebot_senden(ich: Angemeldet, jetzt: datetime, angebot_id: str, ein: SendenEin) -> dict[str, object]:
         """Festgeschrieben wird nur die `version` des Entwurfs und die `kunde_version` des Kunden,
-        die der Mensch gesehen hat."""
-        a = speicher.angebot_senden(ich.org, angebot_id, ein.version, ein.kunde_version, ich.urheber, jetzt)
+        die der Mensch gesehen hat; an ein Projekt mit dem Empfaenger, den er eingetragen hat."""
+        a = speicher.angebot_senden(ich.org, angebot_id, ein.version, ein.kunde_version, ich.urheber, jetzt,
+                                    ein.empfaenger_name, ein.empfaenger_anschrift)
         return voll(ich, a, jetzt)
 
     @weg("POST", "/v1/angebote/{angebot_id}/entscheidung", "angebot_entscheiden", EntscheidungEin)
@@ -630,6 +694,16 @@ def app_bauen(speicher: Speicher, wer: Callable[[Request], Angemeldet], ausstell
         a = speicher.angebot_berichtigen(ich.org, angebot_id, stand, ein.grund, ich.urheber, jetzt,
                                          ein.ablauf_bestaetigt)
         return voll(ich, a, jetzt)
+
+    @weg("POST", "/v1/angebote/{angebot_id}/vertrag", "vertrag_unterschreiben", VertragEin)
+    def vertrag_unterschreiben(ich: Angemeldet, jetzt: datetime, angebot_id: str,
+                               ein: VertragEin) -> dict[str, object]:
+        """„Vertrag unterschrieben“ zu einem angenommenen Angebot: legt den Kunden an oder nutzt den, der
+        feststeht. Ein Agent kommt nie bis hierher (403 aus den Rechten, vor dem Rumpf). Zweimal gibt
+        denselben Vertrag und Kunden zurueck."""
+        v, k = speicher.vertrag_unterschreiben(ich.org, angebot_id, ein.rechnungsname, ein.anschrift, ein.mail,
+                                               ein.steuernummer, ich.urheber, jetzt)
+        return {"vertrag": _vertrag_bild(v), "kunde": _kunde_bild(k)}
 
     @weg("POST", "/v1/angebote/{angebot_id}/verwerfen", "angebot_verwerfen", LeerEin)
     def angebot_verwerfen(ich: Angemeldet, jetzt: datetime, angebot_id: str, ein: LeerEin) -> dict[str, object]:

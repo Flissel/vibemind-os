@@ -481,8 +481,9 @@ class PgSpeicher:
 
     def kunde_anlegen(self, org: str, rechnungsname: str, anschrift: str, mail: str, kontakt_ref: str,
                       urheber: Urheber, jetzt: datetime, steuernummer: str = "") -> Kunde:
-        """Legen zwei zugleich einen Kunden mit demselben Sales-Kontakt an, haelt der Index
-        `kunde_org_kontakt` ihn eindeutig: Der zweite bekommt `Gesperrt` (BELEGT) wie aus dem Kern."""
+        """Traegt schon ein Kunde den Sales-Kontakt, kommt `Gesperrt` (KONTAKT_BELEGT) aus dem Kern. Legen
+        zwei zugleich einen Kunden mit demselben Sales-Kontakt an, haelt der Index `kunde_org_kontakt` ihn
+        eindeutig: Der zweite bekommt `Gesperrt` (BELEGT) und sieht beim naechsten Versuch den Kunden."""
         jetzt = aufruf_pruefen(org, urheber, jetzt)
         with self._verbindung() as conn:
             k, e = neuer_kunde(rechnungsname, anschrift, mail, kontakt_ref, steuernummer,

@@ -683,7 +683,8 @@ def test_vertrag_laesst_nichts_halb(s: PgSpeicher, datenbank: tuple[pg.Dsn, pg.D
 
 def test_belegter_kontakt_faengt_auch_die_datenbank(s: PgSpeicher, monkeypatch: pytest.MonkeyPatch):
     """Ohne die Pruefung des Kerns haelt der Index `kunde_org_kontakt` den Sales-Kontakt eindeutig: Es
-    kommt `Gesperrt` mit dem Text des Kerns, ohne Ursache, und nichts ist geschrieben."""
+    kommt `Gesperrt` mit BELEGT (der Text fuer das gleichzeitige Anlegen), ohne Ursache, und nichts ist
+    geschrieben."""
     s.kunde_anlegen("o1", "Probe GmbH", "", "", "lead-1", M, T)
     vorher = (s.kunden("o1"), s.verlauf("o1", ALLE))
     echt = pg_speicher.neuer_kunde

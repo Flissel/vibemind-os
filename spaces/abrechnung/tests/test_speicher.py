@@ -21,10 +21,10 @@ from spaces.abrechnung.pg_speicher import PgSpeicher
 from spaces.abrechnung.regeln import gueltige_fassung
 from spaces.abrechnung.speicher import (
     ANGEBOT_FEHLT,
-    BELEGT,
     EMPFAENGER_AUS_KUNDE,
     EMPFAENGER_FEHLT,
     EMPFAENGER_GENAU_EINS,
+    KONTAKT_BELEGT,
     KONTAKT_NUR_PROJEKT,
     KUNDE_STEHT_FEST,
     NUR_ANGENOMMENES,
@@ -1678,11 +1678,13 @@ def test_vertrag_scheitert_ohne_spuren(w, daten, text):
 
 def test_kunde_mit_belegtem_kontakt(w):
     """Ein Sales-Kontakt steht in einer Organisation bei hoechstens einem Kunden. Der Inhalt wird
-    zuerst geprueft, dann der Kontakt."""
+    zuerst geprueft, dann der Kontakt. Der Text sagt, dass es den Kunden schon gibt, und bittet nicht um
+    einen neuen Versuch (BELEGT bleibt dem gleichzeitigen Anlegen in der Datenbank)."""
+    assert KONTAKT_BELEGT == "Diesen Sales-Kontakt trägt schon ein Kunde."
     k = w.s.kunde_anlegen("o1", "Probe GmbH", "", "", "lead-1", M, T)
     vorher = _stand(w.s, "o1")
     for kontakt in ("lead-1", " lead-1 "):
-        with pytest.raises(Gesperrt, match=_genau(BELEGT)):
+        with pytest.raises(Gesperrt, match=_genau(KONTAKT_BELEGT)):
             w.s.kunde_anlegen("o1", "Probe AG", "", "", kontakt, M, T)
     with pytest.raises(Ungueltig, match="^Rechnungsname: 1 bis 200 Zeichen.$"):
         w.s.kunde_anlegen("o1", "", "", "", "lead-1", M, T)
