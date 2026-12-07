@@ -1,0 +1,4 @@
+# Diese Dateien gehen auf einen Linux-Rechner. SQL steht unabhaengig vom Rechner mit LF im Baum
+# (wie spaces/abrechnung/.gitattributes).
+*.sql text eol=lf
+*.sh  text eol=lf
