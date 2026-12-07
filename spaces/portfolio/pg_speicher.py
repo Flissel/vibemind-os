@@ -494,9 +494,8 @@ class PgSpeicher:
         Verweise, je Tabelle erst die Aenderungen, dann das Neue (ein abgelaufener Pruefauftrag ist nicht
         mehr offen, bevor ein neuer offen ist)."""
         if vorher is None:
-            conn.execute("insert into portfolio.organisation (org, schwelle) values (%s, %s)"
-                         " on conflict (org) do nothing", (org, nachher.schwelle))
-            vorher = _Bestand(schwelle=nachher.schwelle)
+            # Ohne Zeile der Organisation gab es nichts zu sperren; anlegen darf sie nur `_schreiben` vor der Sperre.
+            raise RuntimeError("PgSpeicher: Eine Organisation entsteht nur ueber einen Aufruf, der sie anlegt.")
         if nachher.schwelle != vorher.schwelle:
             conn.execute("update portfolio.organisation set schwelle = %s where org = %s", (nachher.schwelle, org))
         if nachher.gespraeche != vorher.gespraeche:
@@ -643,20 +642,22 @@ class PgSpeicher:
     @staticmethod
     def _anwaerter_festhalten(conn: psycopg.Connection, org: str, vorher: _Bestand, nachher: _Bestand,
                               jetzt: datetime | None) -> None:
-        """Wer im Gedaechtnis aus den Wartenden faellt, ist abgelehnt (dann steht seine Kennung mit neuem
-        Zeitpunkt in `abgelehnt`) oder eingeordnet (zum Zeitpunkt `jetzt` des Aufrufs)."""
+        """Wer im Gedaechtnis aus den Wartenden faellt, ist eingeordnet, wenn es danach ein Mitglied mit seiner
+        Kennung gibt (zum Zeitpunkt `jetzt` des Aufrufs), sonst abgelehnt (zum Zeitpunkt in `abgelehnt`). Nach
+        dem Zeitpunkt wird nicht unterschieden: Zwei Ablehnungen derselben Kennung koennen ihn teilen."""
         neu, geaendert, weg = _unterschied(vorher.anwaerter, nachher.anwaerter)
         if geaendert:
             raise RuntimeError("PgSpeicher: Ein Anwaerter aendert sich nur durch Einordnen oder Ablehnen.")
+        kennungen = {m.zugang_kennung for m in nachher.mitglieder.values()}
         entschieden = []
         for a in weg:
             abgelehnt_am = nachher.abgelehnt.get(a.kennung)
-            if abgelehnt_am is not None and abgelehnt_am != vorher.abgelehnt.get(a.kennung):
-                entschieden.append(("abgelehnt", abgelehnt_am, org, a.id))
-            elif jetzt is not None:
+            if a.kennung in kennungen and jetzt is not None:
                 entschieden.append(("eingeordnet", jetzt, org, a.id))
+            elif a.kennung not in kennungen and abgelehnt_am is not None:
+                entschieden.append(("abgelehnt", abgelehnt_am, org, a.id))
             else:
-                raise RuntimeError("PgSpeicher: Eingeordnet wird nur mit einem Zeitpunkt.")
+                raise RuntimeError("PgSpeicher: Ein Anwaerter faellt nur durch Einordnen oder Ablehnen weg.")
         _viele(conn, "update portfolio.anwaerter set stand = %s, entschieden_am = %s where org = %s and id = %s",
                entschieden)
         _viele(conn, "insert into portfolio.anwaerter (id, org, kennung, name, gemeldet_am)"

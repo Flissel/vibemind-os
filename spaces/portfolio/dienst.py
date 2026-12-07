@@ -511,6 +511,8 @@ def app_bauen(speicher: Speicher, wer: Callable[[Request], Angemeldet],
 
     @app.exception_handler(Gesperrt)
     async def gesperrt(request: Request, f: Gesperrt):
+        if f.grund == "nicht_projektleitung":  # das Recht galt beim Pruefen, unter dem Schloss nicht mehr
+            return _antwort(403, NICHT_ERLAUBT)
         satz = (GRUND_SATZ.get(f.grund) or GESPRAECH_GRUND_SATZ.get(f.grund) or PLAN_GRUND_SATZ.get(f.grund)
                 or GRUND_SATZ["falscher_stand"])
         return _antwort(409, satz)

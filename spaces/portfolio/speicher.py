@@ -69,6 +69,7 @@ from spaces.portfolio.bewertung import (
     prozent,
     punkte_gesamt,
     sperrgrund,
+    urteil_ohne_nullzeichen,
 )
 from spaces.portfolio.eingang import (
     Angaben,
@@ -94,6 +95,7 @@ from spaces.portfolio.modell import (
     PLAN_BEGRUENDUNG_MAX,
     ABTEILUNG_NAME_MAX,
     MITGLIED_NAME_MAX,
+    NULLZEICHEN,
     STUFEN,
     ZIEL_TEXT_MAX,
     ZUGANG_KENNUNG_MAX,
@@ -114,7 +116,9 @@ from spaces.portfolio.modell import (
     Ziel,
     Zugriff,
     aufwand_gueltig,
+    hat_nullzeichen,
     monat_gueltig,
+    ohne_nullzeichen,
     plan_anteile_fehler,
     plan_begruendung,
     vertrag_fehler,
@@ -132,11 +136,13 @@ GESPRAECH_GRUENDE = ("antwortet_noch", "uebernommen")  # Gruende fuer `Gesperrt`
 PLAN_GRUENDE = ("nicht_angenommen", "plan_offen", "entsteht", "verworfen", "gilt", "gescheitert",
                 "anteil_vorhanden", "plan_vor_beteiligen", "vertrag_fehlt")
 # Gruende fuer `Gesperrt` beim Vertrag: das Projekt ist noch ein Vorhaben, oder es ist intern (Entwurf 8.2:
-# ein internes Projekt hat einen Auftraggeber im Haus und keinen Vertragsstand).
-VERTRAG_GRUENDE = ("nicht_angenommen", "intern_ohne_vertrag")
+# ein internes Projekt hat einen Auftraggeber im Haus und keinen Vertragsstand), oder wer setzt, ist (inzwischen)
+# nicht die Projektleitung.
+VERTRAG_GRUENDE = ("nicht_angenommen", "intern_ohne_vertrag", "nicht_projektleitung")
 # Gruende fuer `Gesperrt` beim Pflegen der Angaben und beim Benennen einer neuen Projektleitung: das Projekt
-# ist noch ein Vorhaben (dessen Angaben aendert, wer eingereicht hat, im Eingang).
-PFLEGE_GRUENDE = ("nicht_angenommen",)
+# ist noch ein Vorhaben (dessen Angaben aendert, wer eingereicht hat, im Eingang), oder wer pflegt, ist
+# (inzwischen) nicht die Projektleitung.
+PFLEGE_GRUENDE = ("nicht_angenommen", "nicht_projektleitung")
 PRUEF_FRIST = timedelta(minutes=30)
 PLAN_FRIST = timedelta(minutes=30)  # so lange sperrt ein Vorschlag, der noch entsteht, einen neuen
 ANTWORT_FRIST = timedelta(minutes=5)  # so lange sperrt ein wartendes Gespraech die naechste Nachricht
@@ -173,6 +179,14 @@ def von_hand_beteiligen(stand: str) -> bool:
 def vertrag_setzbar(projekt: Projekt) -> bool:
     """Ob an diesem Projekt ein Vertrag gesetzt werden kann: nur extern, und erst ab `angenommen`."""
     return projekt.art == "extern" and projekt.stand not in _VOR_DER_ANNAHME
+
+
+def nur_die_projektleitung(projekt: Projekt, urheber_id: str) -> None:
+    """Unter dem Schloss noch einmal: Vertrag und Angaben setzt nur, wer jetzt die Projektleitung ist. Der Dienst
+    prueft das Recht vorher; benennt die Geschaeftsfuehrung inzwischen eine neue Projektleitung, landet der
+    Aufruf der alten so nie hinter dem Wechsel. Sonst `Gesperrt("nicht_projektleitung")`."""
+    if projekt.projektleitung_id is None or urheber_id != projekt.projektleitung_id:
+        raise Gesperrt("nicht_projektleitung")
 
 
 def pflegbar(projekt: Projekt) -> bool:
@@ -395,9 +409,11 @@ def _gefunden(werte: dict, kennung: str):
 
 
 def _text(wert: object) -> str | None:
-    """Der Text ohne Rand, wenn er 1 bis 1000 Zeichen hat, sonst None."""
+    """Der Text ohne Rand, wenn er 1 bis 1000 Zeichen hat, sonst None. Mit Nullzeichen: `Ungueltig`."""
     if not isinstance(wert, str):
         return None
+    if hat_nullzeichen(wert):
+        raise Ungueltig(NULLZEICHEN)
     text = wert.strip()
     return text if 1 <= len(text) <= _TEXT_MAX else None
 
@@ -409,6 +425,8 @@ def _zeile(wert: object, bezeichnung: str, hoechstens: int) -> str:
         raise Ungueltig(f"{bezeichnung} muss 1 bis {hoechstens} Zeichen haben")
     if "\n" in text or "\r" in text:
         raise Ungueltig(f"{bezeichnung} muss in einer Zeile stehen")
+    if hat_nullzeichen(text):
+        raise Ungueltig(NULLZEICHEN)
     return text
 
 
@@ -418,7 +436,7 @@ def _zugang(kennung: object) -> str:
     Sie wird nicht bereinigt, denn sie muss genau der Kennung der Anmeldung entsprechen.
     """
     if (not isinstance(kennung, str) or not 1 <= len(kennung) <= ZUGANG_KENNUNG_MAX
-            or any(zeichen.isspace() for zeichen in kennung)):
+            or any(zeichen.isspace() for zeichen in kennung) or hat_nullzeichen(kennung)):
         raise Ungueltig(f"Kennung muss 1 bis {ZUGANG_KENNUNG_MAX} Zeichen ohne Leerraum haben")
     return kennung
 
@@ -708,6 +726,8 @@ class SpeicherImGedaechtnis:
         titel = titel.strip() if isinstance(titel, str) else ""
         if not 1 <= len(titel) <= _TITEL_MAX:
             raise Ungueltig(f"Titel muss 1 bis {_TITEL_MAX} Zeichen haben")
+        if hat_nullzeichen(titel):
+            raise Ungueltig(NULLZEICHEN)
         if not aufwand_gueltig(aufwand_pt):
             raise Ungueltig("Aufwand muss eine ganze Zahl von 1 bis 5000 Personentagen sein")
         paket = Arbeitspaket(id=_kennung(), anteil_id=anteil_id, titel=titel, aufwand_pt=aufwand_pt)
@@ -921,6 +941,8 @@ class SpeicherImGedaechtnis:
             try:
                 sichten = tuple(sichten)
                 form_pruefen(sichten, aktiv)
+                sichten = urteil_ohne_nullzeichen(sichten)
+                form_pruefen(sichten, aktiv)  # ein Urteil nur aus Nullzeichen ist danach leer
             except (UrteilUngueltig, TypeError) as fehler:
                 raise Ungueltig(str(fehler)) from None
             wert = prozent(punkte_gesamt(sichten))
@@ -939,7 +961,7 @@ class SpeicherImGedaechtnis:
         with self._schloss:
             b = self._bestand(org)
             auftrag = _offener_auftrag(b, auftrag_id)
-            text = _text(grund)
+            text = _text(ohne_nullzeichen(grund) if isinstance(grund, str) else grund)  # der Grund kommt vom Lauf
             if text is None:
                 raise Ungueltig(f"Grund muss 1 bis {_TEXT_MAX} Zeichen haben")
             b.pruefauftraege[auftrag_id] = replace(auftrag, stand="gescheitert", grund=text, beendet_am=jetzt)
@@ -958,6 +980,8 @@ class SpeicherImGedaechtnis:
                 raise Ungueltig(f"Entscheidung muss eine von {', '.join(_ENTSCHEIDUNGS_ARTEN)} sein")
             if not isinstance(ueberstimmen, bool) or not isinstance(begruendung, str):
                 raise Ungueltig("Entscheidung hat nicht die richtige Form")
+            if hat_nullzeichen(begruendung):
+                raise Ungueltig(NULLZEICHEN)
             if projekt.stand == "vorhaben":
                 raise Gesperrt("falscher_stand")
             if projekt.stand not in ("in_pruefung", "zurueckgestellt"):
@@ -1365,7 +1389,8 @@ class SpeicherImGedaechtnis:
     # --- Vertrag und Protokoll der Zugriffe --------------------------------------------------
     def vertrag_setzen(self, org: str, projekt_id: str, stand: Vertragsstand, verweis: str,
                        urheber_id: str, jetzt: datetime) -> Projekt:
-        """Setzt Vertragsstand und Verweis zusammen. Rechte prueft der Dienst.
+        """Setzt Vertragsstand und Verweis zusammen. Rechte prueft der Dienst; ob `urheber_id` die
+        Projektleitung ist, prueft auch der Speicher unter dem Schloss (`nur_die_projektleitung`).
 
         Ein internes Projekt hat keinen Vertrag: `Gesperrt("intern_ohne_vertrag")`, auch fuer `kein`.
         Vor `angenommen`: `Gesperrt("nicht_angenommen")`. Stand und Verweis prueft `modell.vertrag_fehler`
@@ -1381,6 +1406,7 @@ class SpeicherImGedaechtnis:
                 raise Gesperrt("intern_ohne_vertrag")
             if not vertrag_setzbar(alt):
                 raise Gesperrt("nicht_angenommen")
+            nur_die_projektleitung(alt, urheber_id)
             text = verweis.strip() if isinstance(verweis, str) else verweis
             fehler = vertrag_fehler(stand, text)
             if fehler is not None:
@@ -1402,6 +1428,8 @@ class SpeicherImGedaechtnis:
             _gefunden(b.projekte, projekt_id)
             if not (isinstance(feld, str) and feld and isinstance(weg, str) and weg):
                 raise Ungueltig("Feld und Weg eines Zugriffs dürfen nicht leer sein")
+            if hat_nullzeichen(feld, weg):
+                raise Ungueltig(NULLZEICHEN)
             b.zugriffe.append(Zugriff(id=_kennung(), zeit=jetzt, mitglied_id=mitglied_id, projekt_id=projekt_id,
                                       feld=feld, weg=weg))
 
@@ -1414,7 +1442,8 @@ class SpeicherImGedaechtnis:
     # --- Nach der Annahme: Angaben pflegen, Projektleitung neu benennen ----------------------
     def angaben_pflegen(self, org: str, projekt_id: str, name: str | None, termin: date | None | Literal["leer"],
                         auftraggeber: str | None, urheber_id: str, jetzt: datetime) -> Projekt:
-        """Name, Termin und Auftraggeber eines angenommenen Projekts. Rechte prueft der Dienst.
+        """Name, Termin und Auftraggeber eines angenommenen Projekts. Rechte prueft der Dienst; ob `urheber_id`
+        die Projektleitung ist, prueft auch der Speicher unter dem Schloss (`nur_die_projektleitung`).
 
         None laesst ein Feld, wie es ist; `termin="leer"` nimmt den Termin weg. Vor `angenommen`:
         `Gesperrt("nicht_angenommen")`. Die Grenzen sind die beim Einreichen (`_pflege_fehler`), Texte
@@ -1428,6 +1457,7 @@ class SpeicherImGedaechtnis:
             _gefunden(b.mitglieder, urheber_id)
             if not pflegbar(alt):
                 raise Gesperrt("nicht_angenommen")
+            nur_die_projektleitung(alt, urheber_id)
             name = name.strip() if isinstance(name, str) else name
             auftraggeber = auftraggeber.strip() if isinstance(auftraggeber, str) else auftraggeber
             fehler = _pflege_fehler(alt.art, name, termin, auftraggeber)

@@ -23,7 +23,7 @@ from spaces.portfolio import rechte
 from spaces.portfolio.beispiel import BeispielPruefer
 from spaces.portfolio.dienst import Angemeldet, Eingeordnet, NichtAngemeldet, app_bauen
 from spaces.portfolio.gespraech import BeispielFuehrer
-from spaces.portfolio.modell import Anwaerter, Mitglied
+from spaces.portfolio.modell import NULLZEICHEN, Anwaerter, Mitglied
 from spaces.portfolio.plan import BeispielPlaner
 from spaces.portfolio.speicher import Doppelt, Gesperrt, NichtGefunden, Ungueltig
 from spaces.portfolio.tests.hilfen import ORG, T, firma, kennung, speicher_fixture
@@ -356,6 +356,9 @@ def test_melden_ueber_den_dienst(c, s):
         antwort = c(NEU).post("/v1/ich/melden", json=rumpf)
         assert antwort.status_code == 422, rumpf
         assert set(antwort.json()) == {"fehler"}
+    # Ein Nullzeichen weisen beide Speicher ab (Postgres speichert keins): 422 statt 500.
+    antwort = c(NEU).post("/v1/ich/melden", json={"name": "A\u0000"})
+    assert antwort.status_code == 422 and antwort.json() == {"fehler": f"{NULLZEICHEN}."}
     assert s.anwaerter(ORG) == []
     antwort = c(NEU).post("/v1/ich/melden", json={"name": " Ole "})
     assert antwort.status_code == 201

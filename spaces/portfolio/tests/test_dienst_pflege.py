@@ -20,13 +20,14 @@ with warnings.catch_warnings():
 from spaces.portfolio import rechte
 from spaces.portfolio.dienst import (
     LEITUNG_ERST_AB_ANGENOMMEN,
+    NICHT_ERLAUBT,
     PFLEGE_ERST_AB_ANGENOMMEN,
     Angemeldet,
     NichtAngemeldet,
     app_bauen,
 )
 from spaces.portfolio.plan import BeispielPlaner
-from spaces.portfolio.speicher import Gesperrt, NichtGefunden, Ungueltig
+from spaces.portfolio.speicher import PFLEGE_GRUENDE, Gesperrt, NichtGefunden, Ungueltig
 from spaces.portfolio.tests.hilfen import (
     NUR_GEDAECHTNIS,
     ORG,
@@ -196,6 +197,38 @@ def test_projektleitung_benennen_mit_begruendung(s):
             s.projektleitung_benennen(ORG, pid, mitglied, text, gesa, T)
     assert len(s.verlauf(ORG, pid)) == vorher and s.projekt(ORG, pid).projektleitung_id == ida
     s.projektleitung_benennen(ORG, pid, kennung(s, "Kira"), "x" * 1000, gesa, T)
+
+
+def test_alte_projektleitung_nach_dem_wechsel_gesperrt(s):
+    """Der Dienst prueft das Recht vorher. Benennt die Geschaeftsfuehrung inzwischen eine neue Projektleitung,
+    sperrt der Speicher unter seinem Schloss, was die alte noch schickt; fuer die neue geht es."""
+    pid = laufend(s)
+    kemal, kira, gesa = kennung(s, "Kemal"), kennung(s, "Kira"), kennung(s, "Gesa")
+    s.projektleitung_benennen(ORG, pid, kira, GRUND, gesa, T)
+    vorher = (s.projekt(ORG, pid), s.verlauf(ORG, pid))
+    for aufruf in (lambda: s.angaben_pflegen(ORG, pid, "Neu", None, None, kemal, T),
+                   lambda: s.vertrag_setzen(ORG, pid, "unterschrieben", VERWEIS, kemal, T),
+                   lambda: s.angaben_pflegen(ORG, pid, "Neu", None, None, gesa, T)):  # auch nicht die GF
+        with pytest.raises(Gesperrt) as fehler:
+            aufruf()
+        assert fehler.value.grund == "nicht_projektleitung" and fehler.value.grund in PFLEGE_GRUENDE
+    assert (s.projekt(ORG, pid), s.verlauf(ORG, pid)) == vorher
+    assert s.angaben_pflegen(ORG, pid, "Neu", None, None, kira, T).name == "Neu"
+    assert s.vertrag_setzen(ORG, pid, "unterschrieben", VERWEIS, kira, T).vertragsstand == "unterschrieben"
+
+
+def test_recht_beim_pruefen_aber_nicht_mehr_im_speicher_403(c, s, monkeypatch):
+    """Was zwischen der Pruefung im Dienst und dem Speicher die Projektleitung verliert, wird 403, nicht 409."""
+    pid = laufend(s)
+    assert benennen(c, "Gesa", pid, kennung(s, "Kira")).status_code == 200
+    # Als haette der Dienst noch vor dem Wechsel geprueft:
+    monkeypatch.setattr(rechte, "darf_angaben_pflegen", lambda *_: True)
+    monkeypatch.setattr(rechte, "darf_vertrag_setzen", lambda *_: True)
+    for antwort in (pflegen(c, "Kemal", pid, name="Neu"),
+                    c("Kemal").post(f"/v1/projekte/{pid}/vertrag", json={"stand": "unterschrieben",
+                                                                        "verweis": VERWEIS})):
+        assert antwort.status_code == 403 and antwort.json() == {"fehler": NICHT_ERLAUBT}
+    assert s.projekt(ORG, pid).name == "Handbuch"
 
 
 def test_rechte():

@@ -337,3 +337,60 @@ def test_doppelt_bleibt_doppelt(s: PgSpeicher):
     firma(s)
     with pytest.raises(Doppelt):
         s.mitglied_anlegen(ORG, "Ida II", kennung(s, "IT"), "mitarbeit", zugang_kennung="member:ida")
+
+
+# --- Recht unter der Sperre: die alte Projektleitung landet nie hinter dem Wechsel ------------------------
+
+def test_neue_projektleitung_gegen_pflege_der_alten_zugleich(s: PgSpeicher):
+    """Die Geschaeftsfuehrung benennt eine neue Projektleitung, waehrend die alte die Angaben pflegt (der Dienst
+    hat ihr Recht schon vorher geprueft). Entweder pflegt sie vor dem Wechsel, oder sie ist gesperrt; nie steht
+    ihre Pflege im Verlauf nach dem Wechsel."""
+    firma(s)
+    kemal, kira, gesa = kennung(s, "Kemal"), kennung(s, "Kira"), kennung(s, "Gesa")
+    gesehen = set()
+    for runde in range(WIEDERHOLUNGEN):
+        pid = s.projekt_anlegen(ORG, f"Projekt {runde}", "extern", "Kunde", kemal, kemal, T).id
+        benennen, pflegen = zugleich(
+            lambda pid=pid: s.projektleitung_benennen(ORG, pid, kira, GRUND, gesa, T),
+            lambda pid=pid, runde=runde: s.angaben_pflegen(ORG, pid, f"Neu {runde}", None, None, kemal, T))
+        assert not isinstance(benennen, Exception), benennen
+        arten = [e.art for e in reversed(s.verlauf(ORG, pid))]  # aeltester zuerst
+        if isinstance(pflegen, Exception):
+            assert isinstance(pflegen, Gesperrt) and pflegen.grund == "nicht_projektleitung", pflegen
+            assert arten == ["projektleitung"] and s.projekt(ORG, pid).name == f"Projekt {runde}"
+            gesehen.add("gesperrt")
+        else:
+            assert arten == ["name", "projektleitung"]
+            gesehen.add("davor")
+        assert s.projekt(ORG, pid).projektleitung_id == kira
+    assert gesehen  # welche Reihenfolge vorkommt, entscheidet die Datenbank
+
+
+def test_zwei_ablehnungen_derselben_kennung_zum_selben_zeitpunkt(
+        s: PgSpeicher, datenbank: tuple[pg.Dsn, pg.Dsn]):  # noqa: F811
+    """Abgelehnt oder eingeordnet entscheidet sich am Mitglied danach, nicht am Zeitpunkt: Wird dieselbe
+    Kennung zweimal mit demselben `jetzt` abgelehnt, ist sie beide Male abgelehnt, nie eingeordnet."""
+    firma(s)
+    gesa = kennung(s, "Gesa")
+    erster = s.anwaerter_melden(ORG, "member:ole", "Ole", T)
+    s.anwaerter_ablehnen(ORG, erster.id, "Unbekannt.", gesa, T)
+    zweiter = s.anwaerter_melden(ORG, "member:ole", "Ole", T + speicher_modul.ABGELEHNT_SPERRE)
+    s.anwaerter_ablehnen(ORG, zweiter.id, "Noch immer unbekannt.", gesa, T)
+    assert s.anwaerter(ORG) == [] and s.mitglied_zu_kennung(ORG, "member:ole") is None
+    with psycopg.connect(datenbank[1]) as conn:
+        staende = conn.execute("select id, stand, entschieden_am from portfolio.anwaerter"
+                               " where org = %s order by folge", (ORG,)).fetchall()
+    assert [(i, st) for i, st, _ in staende] == [(erster.id, "abgelehnt"), (zweiter.id, "abgelehnt")]
+    assert {am for *_, am in staende} == {T}
+    # Wer danach eingeordnet wird, ist eingeordnet (mit dem Zeitpunkt des Einordnens).
+    dritter = s.anwaerter_melden(ORG, "member:ole", "Ole", T + 2 * speicher_modul.ABGELEHNT_SPERRE)
+    s.einordnen(ORG, dritter.id, kennung(s, "IT"), "mitarbeit", gesa, T)
+    assert s.mitglied_zu_kennung(ORG, "member:ole") is not None
+
+
+def test_ohne_zeile_der_organisation_wird_nichts_festgehalten(s: PgSpeicher):
+    """Festhalten ohne gesperrte Zeile der Organisation ist ein Programmfehler, kein stilles Anlegen."""
+    with s._lesen() as conn:
+        with pytest.raises(RuntimeError):
+            s._festhalten(conn, "ohne-zeile", None, speicher_modul._Bestand(), T)
+    assert s.abteilungen("ohne-zeile") == [] and s.schwelle("ohne-zeile") == speicher_modul.SCHWELLE_VORGABE

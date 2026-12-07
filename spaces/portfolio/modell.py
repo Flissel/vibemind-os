@@ -53,6 +53,9 @@ ABTEILUNG_NAME_MAX = 80
 ZIEL_TEXT_MAX = 300
 MITGLIED_NAME_MAX = 80
 ZUGANG_KENNUNG_MAX = 200
+# Postgres speichert in keinem Text ein Nullzeichen. Was Menschen eingeben, wird darum in beiden Speichern
+# abgewiesen (`Ungueltig`); was ein Modell schreibt (Bewertung, Grund eines Fehlschlags), verliert es still.
+NULLZEICHEN = "Text darf kein Nullzeichen enthalten"
 # Was ein Verweis auf den Vertrag nicht enthalten darf: etwas, das wie eine Kontonummer (IBAN) aussieht.
 # Geprueft nach NFKC (Ziffern und Buchstaben in voller Breite werden ASCII) und ohne Leerraum, ohne
 # Ruecksicht auf Gross- und Kleinschreibung.
@@ -284,6 +287,16 @@ class PlanVorschlag:
     angelegt_am: datetime
 
 
+def hat_nullzeichen(*werte: object) -> bool:
+    """Ob einer der Werte ein Text mit Nullzeichen ist (andere Werte zaehlen nicht)."""
+    return any(isinstance(wert, str) and "\x00" in wert for wert in werte)
+
+
+def ohne_nullzeichen(wert: str) -> str:
+    """Der Text ohne Nullzeichen: fuer Texte eines Modells, die nicht scheitern sollen."""
+    return wert.replace("\x00", "")
+
+
 def monat_gueltig(wert: str) -> bool:
     """Ein Monat ist `JJJJ-MM` mit Jahr 2000 bis 2099 und Monat 01 bis 12."""
     return _MONAT.fullmatch(wert) is not None
@@ -361,6 +374,8 @@ def vertrag_fehler(stand: object, verweis: object) -> str | None:
         return f"Vertragsstand muss einer von {', '.join(VERTRAGSSTAENDE)} sein"
     if not isinstance(verweis, str):
         return "Verweis muss ein Text sein"
+    if hat_nullzeichen(verweis):
+        return NULLZEICHEN
     if stand == "kein":
         return None if verweis == "" else "Ohne Vertrag gibt es keinen Verweis"
     if not 1 <= len(verweis) <= VERTRAG_VERWEIS_MAX:

@@ -15,7 +15,16 @@ from dataclasses import dataclass
 from datetime import date, datetime
 from typing import get_args
 
-from spaces.portfolio.modell import MONAT_FEHLER, SICHTEN, Art, Sicht, aufwand_gueltig, monat_gueltig
+from spaces.portfolio.modell import (
+    MONAT_FEHLER,
+    NULLZEICHEN,
+    SICHTEN,
+    Art,
+    Sicht,
+    aufwand_gueltig,
+    hat_nullzeichen,
+    monat_gueltig,
+)
 
 _NAME_MAX = 120
 _ZIEL_MAX = 200
@@ -135,6 +144,11 @@ def _aufwaende_pruefen(aufwaende: object) -> str | None:
 
 def angaben_pruefen(angaben: Angaben) -> str | None:
     """Ein deutscher Grund, warum die Angaben nicht gespeichert werden koennen, oder None."""
+    aufwaende = angaben.aufwaende if isinstance(angaben.aufwaende, tuple) else ()
+    if hat_nullzeichen(*(getattr(angaben, feld.name) for feld in dataclasses.fields(Angaben)),
+                       *(getattr(a, feld, None) for a in aufwaende for feld in ("abteilung_id", "start_monat",
+                                                                                "end_monat"))):
+        return NULLZEICHEN
     name = angaben.name
     if not isinstance(name, str) or _leer(name) or len(name) > _NAME_MAX:
         return f"Name muss 1 bis {_NAME_MAX} Zeichen haben"
@@ -166,6 +180,8 @@ def beleg_pruefen(zu: object, beschreibung: object, verweis: object) -> str | No
     """Ein deutscher Grund, warum der Beleg nicht gespeichert werden kann, oder None."""
     if zu not in SICHTEN:
         return f"Beleg gehört zu einer dieser Sichten: {', '.join(SICHTEN)}"
+    if hat_nullzeichen(beschreibung, verweis):
+        return NULLZEICHEN
     for wert, bezeichnung in ((beschreibung, "Beschreibung"), (verweis, "Verweis")):
         if not isinstance(wert, str) or _leer(wert) or len(wert) > _BELEG_MAX:
             return f"{bezeichnung} muss 1 bis {_BELEG_MAX} Zeichen haben"
