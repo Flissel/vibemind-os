@@ -6,13 +6,18 @@
 -- ============================================================================
 -- Eine Tabelle je Objektart des Speichers (speicher.py); die Spalten heissen wie die
 -- Felder der Datenklassen (modell.py, eingang.py, bewertung.py, gespraech.py). Jede
--- Zeile traegt die Organisation (`org`), ausser in den zwei Kind-Tabellen
--- (`gespraech_nachricht`, `plan_anteil`), die an der Kennung ihres Elterneintrags
--- haengen; Verweise auf andere Eintraege gehen ueber (org, Kennung) und zeigen so
--- nie in eine andere Organisation. Kennungen sind 32 Zeichen hex (wie `uuid4().hex`
--- im Speicher). `folge` haelt die Reihenfolge des Einfuegens fest, wo sie eine Liste
--- ordnet (im Gedaechtnis: die Reihenfolge des Anlegens); sie steht in keiner Antwort.
--- `platz` zaehlt die Zeilen einer Kind-Tabelle ab 1.
+-- Zeile traegt die Organisation (`org`), ausser der Kind-Tabelle `gespraech_nachricht`:
+-- Sie verweist nur auf ihr Gespraech (das selbst die Organisation traegt) und auf
+-- nichts sonst, kann also nicht in eine andere Organisation zeigen. Alle anderen
+-- Verweise gehen ueber (org, Kennung) und zeigen so nie in eine andere Organisation,
+-- auch die der Plan-Anteile (Plan, Abteilung, wer bestaetigt hat). Kennungen sind 32
+-- Zeichen hex (wie `uuid4().hex` im Speicher). `folge` haelt die Reihenfolge des
+-- Einfuegens fest, wo sie eine Liste ordnet (im Gedaechtnis: die Reihenfolge des
+-- Anlegens); sie steht in keiner Antwort. `platz` zaehlt die Nachrichten eines
+-- Gespraechs und die Anteile eines Plans ab 1.
+--
+-- Braucht eine Datenbank mit Kodierung UTF8 (`normalize`) und Postgres ab 13
+-- (`gen_random_uuid`).
 --
 -- Werte, die der Speicher als ganze Einheit schreibt und nie einzeln aendert, stehen
 -- als jsonb: die Aufwandsangaben einer Einreichung, die Sichten einer Bewertung, der
@@ -385,19 +390,25 @@ CREATE TABLE portfolio.plan (
     FOREIGN KEY (org, ganz_bestaetigt_von_id) REFERENCES portfolio.mitglied (org, id)
 );
 
+-- Ein vorgeschlagener Anteil nennt eine Abteilung und spaeter, wer bestaetigt hat; damit beides nie in eine
+-- andere Organisation zeigt, traegt er die Organisation seines Plans und verweist ueber (org, Kennung).
 CREATE TABLE portfolio.plan_anteil (
-    plan_id text NOT NULL REFERENCES portfolio.plan (id),
+    plan_id text NOT NULL,
+    org text NOT NULL,
     platz integer NOT NULL CHECK (platz BETWEEN 1 AND 8),
-    abteilung_id text NOT NULL REFERENCES portfolio.abteilung (id),
+    abteilung_id text NOT NULL,
     start_monat text NOT NULL CHECK (start_monat ~ '^20[0-9]{2}-(0[1-9]|1[0-2])$'),
     end_monat text NOT NULL CHECK (end_monat ~ '^20[0-9]{2}-(0[1-9]|1[0-2])$'),
     pakete jsonb NOT NULL CHECK (CASE WHEN jsonb_typeof(pakete) = 'array' THEN jsonb_array_length(pakete) BETWEEN 1 AND 20 ELSE false END),
-    bestaetigt_von_id text NULL REFERENCES portfolio.mitglied (id),
+    bestaetigt_von_id text NULL,
     bestaetigt_am timestamptz NULL,
     CHECK (end_monat COLLATE "C" >= start_monat COLLATE "C"),
     CHECK ((bestaetigt_von_id IS NULL) = (bestaetigt_am IS NULL)),
     PRIMARY KEY (plan_id, platz),
-    UNIQUE (plan_id, abteilung_id)
+    UNIQUE (plan_id, abteilung_id),
+    FOREIGN KEY (org, plan_id) REFERENCES portfolio.plan (org, id),
+    FOREIGN KEY (org, abteilung_id) REFERENCES portfolio.abteilung (org, id),
+    FOREIGN KEY (org, bestaetigt_von_id) REFERENCES portfolio.mitglied (org, id)
 );
 
 -- Gebuchte Laeufe je Organisation, Lauf und Tag (UTC); nur die Zahl, hoechstens die Grenze des Laufs.

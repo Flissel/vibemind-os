@@ -87,8 +87,11 @@ ZUSAETZLICH: dict[str, tuple[str, ...]] = {
     "plan_anteil": ("plan_id", "platz"),
     "lauf": ("org", "lauf", "tag", "zahl"),
 }
-# Kind-Tabellen: ohne Organisation, sie gehen ueber die Kennung ihres Elterneintrags.
-KIND_TABELLEN = ("gespraech_nachricht", "plan_anteil")
+# Kind-Tabelle ohne Organisation: Sie geht nur ueber die Kennung ihres Elterneintrags und verweist auf nichts
+# sonst. Die Plan-Anteile nennen Abteilung und Mitglied und tragen darum die Organisation (Verweise ueber org).
+KIND_TABELLEN = ("gespraech_nachricht",)
+# Tabellen mit `platz`: je Elterneintrag ab 1 gezaehlt.
+MIT_PLATZ = ("gespraech_nachricht", "plan_anteil")
 # Wo die Reihenfolge des Einfuegens eine Liste ordnet (im Gedaechtnis: Reihenfolge des Anlegens).
 MIT_FOLGE = ("abteilung", "mitglied", "anwaerter", "ziel", "projekt", "anteil", "arbeitspaket", "verlauf",
              "org_verlauf", "zugriff", "beleg", "pruefauftrag", "bewertung", "entscheidung", "vorziehen",
@@ -180,9 +183,25 @@ def test_jede_tabelle_ausser_den_kindern_traegt_die_organisation():
 def test_kinder_haengen_an_ihrem_elterneintrag():
     assert spalte("gespraech_nachricht", "gespraech_id") == (
         "gespraech_id text NOT NULL REFERENCES portfolio.gespraech (id),")
-    assert spalte("plan_anteil", "plan_id") == "plan_id text NOT NULL REFERENCES portfolio.plan (id),"
-    for name in KIND_TABELLEN:
+    assert not [z for z in rumpfe()["gespraech_nachricht"] if "REFERENCES" in z and not z.startswith("gespraech_id ")]
+    assert spalte("plan_anteil", "plan_id") == "plan_id text NOT NULL,"
+    for name in MIT_PLATZ:
         assert "PRIMARY KEY (" + name.split("_")[0] + "_id, platz)" in [z.rstrip(",") for z in rumpfe()[name]], name
+
+
+def test_jeder_verweis_bleibt_in_der_organisation():
+    """Ausser dem Verweis der Nachricht auf ihr Gespraech geht jeder Verweis ueber (org, Kennung) oder nur auf die
+    Organisation; die Plan-Anteile verweisen so auf Plan, Abteilung und wer bestaetigt hat."""
+    for name, zeilen in rumpfe().items():
+        for zeile in zeilen:
+            if "REFERENCES" not in zeile or zeile.startswith("gespraech_id ") and name == "gespraech_nachricht":
+                continue
+            assert (zeile.startswith("FOREIGN KEY (org, ") and zeile.rstrip(",").endswith(" (org, id)")
+                    or zeile.startswith("org text NOT NULL REFERENCES portfolio.organisation (org)")), (name, zeile)
+    for satz in ("FOREIGN KEY (org, plan_id) REFERENCES portfolio.plan (org, id)",
+                 "FOREIGN KEY (org, abteilung_id) REFERENCES portfolio.abteilung (org, id)",
+                 "FOREIGN KEY (org, bestaetigt_von_id) REFERENCES portfolio.mitglied (org, id)"):
+        assert satz in [z.rstrip(",") for z in rumpfe()["plan_anteil"]], satz
 
 
 def test_keine_kommazahl():

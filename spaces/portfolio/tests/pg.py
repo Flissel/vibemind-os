@@ -103,14 +103,22 @@ def eigener_name(name: str) -> bool:
     return _MUSTER.fullmatch(name) is not None
 
 
+def _nur_eigener_name(name: str) -> None:
+    """Bricht ab, wenn der Name nicht dem eigenen Muster folgt; auch unter `python -O` (kein assert)."""
+    if not eigener_name(name):
+        raise ValueError(f"Kein Name der Portfolio-Tests: {name!r}")
+
+
 def neuer_name(art: str) -> str:
     name = f"portfolio_{art}_{secrets.token_hex(4)}"
-    assert eigener_name(name), name
+    _nur_eigener_name(name)
     return name
 
 
 def anlegen(verwalter: str, name: str, vorlage: str | None = None) -> None:
-    assert eigener_name(name), name
+    _nur_eigener_name(name)
+    if vorlage is not None:
+        _nur_eigener_name(vorlage)
     satz = sql.SQL("CREATE DATABASE {}").format(sql.Identifier(name))
     if vorlage is not None:
         satz = sql.SQL("CREATE DATABASE {} TEMPLATE {}").format(sql.Identifier(name), sql.Identifier(vorlage))
@@ -120,7 +128,7 @@ def anlegen(verwalter: str, name: str, vorlage: str | None = None) -> None:
 
 def loeschen(verwalter: str, name: str) -> None:
     """Loescht eine Datenbank mit dem eigenen Namensmuster, auch wenn noch jemand verbunden ist."""
-    assert eigener_name(name), name
+    _nur_eigener_name(name)
     with verbinden(verwalter) as c:
         c.execute(sql.SQL("DROP DATABASE IF EXISTS {} WITH (FORCE)").format(sql.Identifier(name)))
 

@@ -139,10 +139,10 @@ def bestand(c: psycopg.Connection, org: str = ORG, kennung: str = "member:1") ->
                                     (k["gespraech"], JETZT))
     k["plan"] = eins(c, "INSERT INTO portfolio.plan (org, projekt_id, stand, angelegt_am)"
                         " VALUES (%s, %s, 'entsteht', %s) RETURNING id", (org, k["projekt"], JETZT))
-    k["plan_anteil"] = eins(c, "INSERT INTO portfolio.plan_anteil (plan_id, platz, abteilung_id, start_monat,"
-                               " end_monat, pakete) VALUES (%s, 1, %s, '2026-01', '2026-03',"
+    k["plan_anteil"] = eins(c, "INSERT INTO portfolio.plan_anteil (plan_id, org, platz, abteilung_id, start_monat,"
+                               " end_monat, pakete) VALUES (%s, %s, 1, %s, '2026-01', '2026-03',"
                                " '[{\"titel\": \"Bauen\", \"aufwand_pt\": 5, \"fuer_space\": false}]') RETURNING platz",
-                            (k["plan"], k["abteilung"]))
+                            (k["plan"], org, k["abteilung"]))
     k["lauf"] = eins(c, "INSERT INTO portfolio.lauf (org, lauf, tag, zahl) VALUES (%s, 'fuehren', %s, 1)"
                         " RETURNING tag", (org, date(2026, 12, 7)))
     assert set(k) | {"organisation"} == set(TABELLEN)
@@ -442,6 +442,14 @@ def test_nichts_zeigt_in_eine_andere_organisation(s: Sitzung):
         ("INSERT INTO portfolio.zugriff (org, zeit, mitglied_id, projekt_id, feld, weg)"
          " VALUES (%s, %s, %s, %s, 'vertrag_verweis', 'seite')", (ANDERE_ORG, JETZT, a["mitglied"], b["projekt"])),
         ("UPDATE portfolio.projekt SET projektleitung_id = %s WHERE id = %s", (a["mitglied"], b["projekt"])),
+        # Plan-Anteile: kein Plan, keine Abteilung und keine bestaetigende Person einer anderen Organisation.
+        ("INSERT INTO portfolio.plan_anteil (plan_id, org, platz, abteilung_id, start_monat, end_monat, pakete)"
+         " VALUES (%s, %s, 2, %s, '2026-01', '2026-02', '[{}]')", (a["plan"], ANDERE_ORG, b["abteilung"])),
+        ("INSERT INTO portfolio.plan_anteil (plan_id, org, platz, abteilung_id, start_monat, end_monat, pakete)"
+         " VALUES (%s, %s, 2, %s, '2026-01', '2026-02', '[{}]')", (a["plan"], ORG, b["abteilung"])),
+        ("UPDATE portfolio.plan_anteil SET bestaetigt_von_id = %s, bestaetigt_am = now() WHERE plan_id = %s",
+         (b["mitglied"], a["plan"])),
+        ("UPDATE portfolio.plan_anteil SET org = %s WHERE plan_id = %s", (ANDERE_ORG, a["plan"])),
     ]:
         scheitert(s.c, satz, werte, errors.ForeignKeyViolation)
     scheitert(s.c, "INSERT INTO portfolio.abteilung (org, name) VALUES ('org-unbekannt', 'Neu')", (),
@@ -577,3 +585,16 @@ def test_nur_das_eigene_namensmuster():
     for name in ("postgres", "portfolio", "portfolio_test_0123abcde", "portfolio_test_0123ABCD",
                  "abrechnung_test_0123abcd", "portfolio_echt_0123abcd"):
         assert not pg.eigener_name(name), name
+
+
+def test_fremde_datenbank_wird_nie_angefasst(monkeypatch: pytest.MonkeyPatch):
+    """Anlegen und Loeschen brechen bei einem fremden Namen ab, bevor sie verbinden; auch unter `python -O`."""
+    def nie(*_: object, **__: object) -> None:
+        raise AssertionError("Es wurde verbunden.")
+
+    monkeypatch.setattr(pg, "verbinden", nie)
+    for aufruf in (lambda: pg.loeschen("host=127.0.0.1", "postgres"),
+                   lambda: pg.anlegen("host=127.0.0.1", "abrechnung_test_0123abcd"),
+                   lambda: pg.anlegen("host=127.0.0.1", "portfolio_test_0123abcd", "postgres")):
+        with pytest.raises(ValueError, match="^Kein Name der Portfolio-Tests"):
+            aufruf()
