@@ -22,7 +22,8 @@ from spaces.portfolio.bewertung import KriteriumUrteil, SichtUrteil, prozent
 from spaces.portfolio.dienst import Angemeldet, NichtAngemeldet, app_bauen
 from spaces.portfolio.eingang import AufwandsAngabe
 from spaces.portfolio.raster import RASTER
-from spaces.portfolio.tests.hilfen import ORG, T, firma, kennung, milos_angaben
+from spaces.portfolio.tests.hilfen import ORG, T, firma, kennung, milos_angaben, speicher_fixture, von_hand
+from spaces.portfolio.tests.pg import datenbank, vorlage  # noqa: F401  (Fixtures)
 
 KOPF = "X-Person"
 ANDERE = "andere"
@@ -38,9 +39,12 @@ def _wer(s):
     return wer
 
 
+speicher = speicher_fixture()
+
+
 @pytest.fixture
-def s():
-    return firma()
+def s(speicher):
+    return firma(speicher)
 
 
 @pytest.fixture
@@ -324,9 +328,8 @@ def test_portfolio_und_projekt_zeigen_rang_und_bewertung(c, s):
     it, kira = kennung(s, "IT"), kennung(s, "Kira")
     neu = angenommen(s, "Angenommen", 78)
     # Vor dem Start entsteht ein Anteil nur ueber den Plan (anteil_anlegen sperrt); damit das angenommene
-    # Projekt im IT-Portfolio steht, legt der Test ihn direkt unter dem Schloss an.
-    with s._schloss:
-        s._anteil_anlegen_ohne_schloss(s._orgs[ORG], neu, it, "2027-01", "2027-03", kira, T)
+    # Projekt im IT-Portfolio steht, legt der Test ihn am Weg vorbei an.
+    von_hand(s, neu, lambda kern, b: kern._anteil_anlegen_ohne_schloss(b, neu, it, "2027-01", "2027-03", kira, T))
     alt = s.projekt_anlegen(ORG, "Vor dem Eingang", "intern", "Geschäftsführung", kira, kira, T).id
     s.anteil_anlegen(ORG, alt, it, "2027-01", "2027-03", kira, T)
 

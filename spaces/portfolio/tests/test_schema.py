@@ -436,7 +436,7 @@ PG_QUELLE = Path(pg_speicher.__file__).read_text(encoding="utf-8")
 _SQL_WORTE = {
     "select", "from", "where", "and", "order", "by", "desc", "limit", "insert", "into", "values", "update", "set",
     "in", "on", "conflict", "do", "nothing", "for", "transaction", "isolation", "level", "read", "committed",
-    "portfolio", "s", "is", "null", "max", "as", "group", "join", "excluded",
+    "portfolio", "s", "is", "null", "max", "as", "group", "join", "excluded", "share",
 }
 # Wer schreibt, waehlt zuerst READ COMMITTED und sperrt dann die Zeile der Organisation.
 ISOLATION = "set transaction isolation level read committed"

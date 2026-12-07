@@ -46,8 +46,10 @@ from spaces.portfolio.gespraech import (
     entwurf_ergaenzen,
 )
 from spaces.portfolio.lauf import GRENZE
+from spaces.portfolio.modell import NULLZEICHEN
 from spaces.portfolio.speicher import ANTWORT_FRIST, GESPRAECH_GRUENDE
-from spaces.portfolio.tests.hilfen import ORG, T, firma, kennung
+from spaces.portfolio.tests.hilfen import ORG, T, firma, kennung, speicher_fixture
+from spaces.portfolio.tests.pg import datenbank, vorlage  # noqa: F401  (Fixtures)
 
 KOPF = "X-Person"
 GEHEIM = "GEHEIMER-MODELLTEXT"
@@ -120,9 +122,12 @@ def _wer(s):
     return wer
 
 
+speicher = speicher_fixture()
+
+
 @pytest.fixture
-def s():
-    return firma()
+def s(speicher):
+    return firma(speicher)
 
 
 @pytest.fixture
@@ -562,10 +567,10 @@ def test_unbrauchbare_antwort_eines_fuehrers(bauen, antwort):
 
 
 # --- Tagesgrenze -----------------------------------------------------------------------------
-def test_grenze_fuehren(bauen):
-    speicher = firma()  # frisch: der Zaehler beginnt bei 0
+def test_grenze_fuehren(bauen, s):
+    speicher = s  # je Test frisch: der Zaehler beginnt bei 0
     stub = Stub(text="Danke.")
-    c = bauen(speicher=speicher, fuehrer=stub)
+    c = bauen(fuehrer=stub)
     assert GRENZE["fuehren"] == 120
     gespraeche: list[str] = []
     for i in range(120):
@@ -710,3 +715,17 @@ def test_systemtext_sagt_dass_entfernen_erst_nach_dem_uebernehmen_geht():
     """Im Gespraech laesst sich nichts aus dem Entwurf entfernen (teile ergaenzt nur); das Modell sagt das."""
     assert ("- Aus dem Entwurf entfernen kannst du im Gespräch nichts. Will die Person etwas entfernt haben, "
             "sag ihr, dass sie das nach dem Übernehmen am Vorhaben korrigiert.") in FUEHR_AUFTRAG
+
+
+# --- Nullzeichen ------------------------------------------------------------------------------
+def test_nullzeichen_in_der_nachricht_422_und_in_der_antwort_still_weg(bauen, s):
+    """Was die Person schickt, weisen beide Speicher ab (Postgres speichert kein Nullzeichen): 422 statt 500.
+    Was der Agent antwortet, verliert es still."""
+    c = bauen(fuehrer=Stub(text="Dan\u0000ke."))
+    gid = beginnen(c)["id"]
+    antwort = sagen(c, gid, "Hal\u0000lo")
+    assert antwort.status_code == 422 and antwort.json() == {"fehler": f"{NULLZEICHEN}."}
+    assert lesen(c, gid)["nachrichten"] == []
+    assert sagen(c, gid, "Hallo").status_code == 202
+    assert [(n["rolle"], n["text"]) for n in lesen(c, gid)["nachrichten"]] == [("person", "Hallo"),
+                                                                               ("agent", "Danke.")]

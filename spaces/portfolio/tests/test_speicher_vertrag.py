@@ -17,7 +17,6 @@ from spaces.portfolio.modell import VERTRAG_VERWEIS_MAX, Zugriff
 from spaces.portfolio.plan import PlanAnteil, PlanPaket
 from spaces.portfolio.speicher import PLAN_GRUENDE, VERTRAG_GRUENDE, Gesperrt, NichtGefunden, Ungueltig
 from spaces.portfolio.tests.hilfen import (
-    NUR_GEDAECHTNIS,
     ORG,
     T,
     bewertet,
@@ -156,7 +155,6 @@ def _extern_mit_plan(s):
     return vid, plan.id
 
 
-@NUR_GEDAECHTNIS  # Plan: PgSpeicher ab Task 11b
 def test_extern_nur_unterschrieben_laeuft(s):
     vid, plan_id = _extern_mit_plan(s)
     assert "vertrag_fehlt" in PLAN_GRUENDE
@@ -177,7 +175,6 @@ def test_extern_nur_unterschrieben_laeuft(s):
     assert s.projekt(ORG, vid).stand == "laeuft"
 
 
-@NUR_GEDAECHTNIS  # Plan: PgSpeicher ab Task 11b
 def test_intern_laeuft_ohne_vertrag(s):
     _, vid = vorhaben(s)  # intern
     bewertet(s, vid, 5)

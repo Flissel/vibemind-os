@@ -30,7 +30,6 @@ from spaces.portfolio.gespraech import Entwurf, EntwurfBeleg, FuehrerAntwort
 from spaces.portfolio.modell import Mitglied, OrgEintrag
 from spaces.portfolio.speicher import Doppelt, Gesperrt, NichtGefunden, Ungueltig
 from spaces.portfolio.tests.hilfen import (
-    NUR_GEDAECHTNIS,
     ORG,
     T,
     firma,
@@ -323,7 +322,6 @@ def test_bestehendes_vorhaben_behaelt_beendetes_ziel(c, s):
     assert s.einreichung(ORG, pid).angaben.ziel_id == z.id
 
 
-@NUR_GEDAECHTNIS  # Gespraech: PgSpeicher ab Task 11b
 def test_beendetes_ziel_nicht_im_gespraech(bauen, s):
     alt, offen = ziel(s, "Weniger Anrufe"), ziel(s, "Wachsen")
     s.ziel_beenden(ORG, alt.id, GRUND, gesa(s), T)
@@ -350,7 +348,6 @@ def _voller_entwurf(s, **anders):
     return Entwurf(**werte)
 
 
-@NUR_GEDAECHTNIS  # Gespraech: PgSpeicher ab Task 11b
 def test_entwurf_mit_inzwischen_beendetem_ziel(c, s):
     """Was im Gespraech zu sehen ist, wird uebernommen: das beendete Ziel faellt weg, der Rest bleibt."""
     z = ziel(s)

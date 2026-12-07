@@ -27,7 +27,17 @@ from spaces.portfolio.dienst import (
     app_bauen,
 )
 from spaces.portfolio.plan import BeispielPlaner
-from spaces.portfolio.tests.hilfen import ORG, T, bewertet, firma, kennung, milos_angaben, vorhaben_mit
+from spaces.portfolio.tests.hilfen import (
+    ORG,
+    T,
+    bewertet,
+    firma,
+    kennung,
+    milos_angaben,
+    speicher_fixture,
+    vorhaben_mit,
+)
+from spaces.portfolio.tests.pg import datenbank, vorlage  # noqa: F401  (Fixtures)
 
 KOPF = "X-Person"
 VERWEIS = "Abrechnung, Vertrag Nr. 2026-0042"
@@ -44,9 +54,12 @@ def _wer(s):
     return wer
 
 
+speicher = speicher_fixture()
+
+
 @pytest.fixture
-def s():
-    return firma()
+def s(speicher):
+    return firma(speicher)
 
 
 @pytest.fixture

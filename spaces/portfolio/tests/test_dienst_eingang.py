@@ -27,7 +27,8 @@ from spaces.portfolio.eingang import Angaben, AufwandsAngabe
 from spaces.portfolio.pruefung import PrueferFehler
 from spaces.portfolio.raster import RASTER
 from spaces.portfolio.speicher import GRUENDE
-from spaces.portfolio.tests.hilfen import ORG, T, alles, firma, kennung
+from spaces.portfolio.tests.hilfen import ORG, T, alles, firma, kennung, speicher_fixture
+from spaces.portfolio.tests.pg import datenbank, vorlage  # noqa: F401  (Fixtures)
 
 KOPF = "X-Person"
 ANDERE = "andere"
@@ -69,9 +70,12 @@ def _wer(s):
     return wer
 
 
+speicher = speicher_fixture()
+
+
 @pytest.fixture
-def s():
-    return firma()
+def s(speicher):
+    return firma(speicher)
 
 
 @pytest.fixture

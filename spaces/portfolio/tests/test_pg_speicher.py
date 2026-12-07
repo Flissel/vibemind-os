@@ -1,13 +1,11 @@
 """Was nur der Speicher in Postgres zeigen kann: Gleichzeitigkeit, Transaktionen, Kennungen.
 
-Muster: spaces/abrechnung/tests/test_pg_speicher.py. Alles Uebrige pruefen die gemeinsamen Speicher-Tests
-(test_speicher*.py und die Speicher-Teile von test_dienst_einordnen.py, test_dienst_verwaltung.py und
-test_dienst_pflege.py), die gegen beide Speicher laufen. Jeder Test bekommt eine frische Datenbank aus
+Muster: spaces/abrechnung/tests/test_pg_speicher.py. Alles Uebrige pruefen die gemeinsamen Tests, die gegen
+beide Speicher laufen: test_speicher*.py, test_lauf.py und die Dienst-Tests zu Eingang, Einordnen, Verwaltung,
+Pflege, Vertrag, Rangfolge, Gespraech und Plan (test_dienst_*.py). Jeder Test bekommt eine frische Datenbank aus
 `pg.datenbank` und verbindet sich als Dienst-Rolle; ohne PORTFOLIO_TEST_DSN werden die Tests mit Grund
 uebersprungen. Faeden starten gemeinsam an einer Schranke, jeder hat eine Frist, und jeder Pool wird in
 jedem Fall geschlossen.
-
-Hier nur Kern und Eingang (Task 11a). Gespraech, Plan und Laeufe zugleich kommen mit Task 11b.
 """
 from __future__ import annotations
 
@@ -23,7 +21,10 @@ from psycopg.types.json import Jsonb
 
 from spaces.portfolio import beispiel, pg_speicher
 from spaces.portfolio import speicher as speicher_modul
+from spaces.portfolio.gespraech import Entwurf
+from spaces.portfolio.lauf import GRENZE, LaufErschoepft
 from spaces.portfolio.pg_speicher import PgSpeicher
+from spaces.portfolio.plan import PlanAnteil, PlanPaket
 from spaces.portfolio.speicher import Doppelt, Gesperrt, NichtGefunden, SpeicherImGedaechtnis, Veraltet
 from spaces.portfolio.tests import pg
 from spaces.portfolio.tests.hilfen import ORG, T, alles, bewertet, firma, kennung, milos_angaben, pool_fuer, vorhaben
@@ -157,6 +158,77 @@ def test_zwei_pruefauftraege_zugleich(s: PgSpeicher):
         assert len(gesperrt) == 3 and all(isinstance(e, Gesperrt) and e.grund == "laeuft_schon" for e in gesperrt)
 
 
+def _plan_mit_zwei_anteilen(s: PgSpeicher, name: str) -> tuple[str, str]:
+    """Ein angenommenes internes Projekt mit offenem Plan fuer IT und Marketing; IT hat bestaetigt.
+    Es fehlen also noch das Ganze (Kira) und Marketing (Mara). Gibt Projekt und Plan."""
+    kira = kennung(s, "Kira")
+    pid = s.projekt_anlegen(ORG, name, "intern", "Kundenservice", kira, kira, T, stand="angenommen").id
+    plan = s.plan_anlegen(ORG, pid, T)
+    anteile = (PlanAnteil(kennung(s, "IT"), "2027-01", "2027-03",
+                          (PlanPaket("Vorbereitung", 4, False), PlanPaket("Umsetzung", 12, True))),
+               PlanAnteil(kennung(s, "Marketing"), "2027-02", "2027-04", (PlanPaket("Kampagne", 8, False),)))
+    s.plan_fuellen(ORG, plan.id, anteile, "Je Abteilung ein Anteil.", T)
+    s.plan_anteil_bestaetigen(ORG, plan.id, kennung(s, "IT"), kennung(s, "Ida"), T)
+    return pid, plan.id
+
+
+def test_zwei_letzte_bestaetigungen_zugleich(s: PgSpeicher):
+    """Kommen die beiden fehlenden Bestaetigungen zugleich, ist genau eine die letzte: Anteile und Pakete
+    entstehen genau einmal, das Projekt laeuft, der Plan gilt. Kommt dieselbe letzte Bestaetigung zweimal
+    zugleich, gilt der Plan fuer die zweite schon (`Gesperrt("gilt")`)."""
+    firma(s)
+    kira, mara, marketing = kennung(s, "Kira"), kennung(s, "Mara"), kennung(s, "Marketing")
+    for runde in range(WIEDERHOLUNGEN):
+        pid, plan_id = _plan_mit_zwei_anteilen(s, f"Plan {runde}")
+        if runde % 2 == 0:
+            ergebnisse = zugleich(lambda plan_id=plan_id: s.plan_ganz_bestaetigen(ORG, plan_id, kira, T),
+                                  lambda plan_id=plan_id: s.plan_anteil_bestaetigen(ORG, plan_id, marketing,
+                                                                                    mara, T))
+            assert not any(isinstance(e, Exception) for e in ergebnisse), ergebnisse
+            assert sorted(e.stand for e in ergebnisse) == ["gilt", "offen"]
+        else:
+            s.plan_ganz_bestaetigen(ORG, plan_id, kira, T)
+            ergebnisse = zugleich(*(lambda plan_id=plan_id: s.plan_anteil_bestaetigen(ORG, plan_id, marketing,
+                                                                                      mara, T) for _ in range(2)))
+            gesperrt = [e for e in ergebnisse if isinstance(e, Exception)]
+            assert len(gesperrt) == 1 and isinstance(gesperrt[0], Gesperrt) and gesperrt[0].grund == "gilt"
+        assert len(s.anteile(ORG, pid)) == 2 and len(s.pakete(ORG, pid)) == 3
+        assert s.projekt(ORG, pid).stand == "laeuft" and s.plan(ORG, plan_id).stand == "gilt"
+        arten = [e.art for e in s.verlauf(ORG, pid)]
+        assert (arten.count("plan_gilt"), arten.count("anteil_angelegt"), arten.count("paket_angelegt")) == (1, 2, 3)
+
+
+def test_zwei_nachrichten_zugleich_im_selben_gespraech(s: PgSpeicher):
+    """Je Schritt nimmt ein Gespraech genau eine Nachricht an; fuer die zweite wartet es schon."""
+    firma(s)
+    milo = kennung(s, "Milo")
+    for runde in range(WIEDERHOLUNGEN):
+        g = s.gespraech_beginnen(ORG, milo, T)
+        assert g.nachrichten == ()  # das vorige hat eine Nachricht, also ist dies ein neues
+        ergebnisse = zugleich(*(lambda g=g, text=text: s.nachricht_annehmen(ORG, g.id, milo, text, T)
+                                for text in (f"Erste {runde}", f"Zweite {runde}")))
+        gesperrt = [e for e in ergebnisse if isinstance(e, Exception)]
+        assert len(gesperrt) == 1 and isinstance(gesperrt[0], Gesperrt), ergebnisse
+        assert gesperrt[0].grund == "antwortet_noch"
+        angenommen = next(e for e in ergebnisse if not isinstance(e, Exception))
+        assert s.gespraech(ORG, g.id) == angenommen
+        assert [(n.rolle, n.zeit) for n in angenommen.nachrichten] == [("person", T)]
+    assert len(s.gespraeche_von(ORG, milo)) == WIEDERHOLUNGEN
+
+
+def test_dreissigste_und_einunddreissigste_buchung_zugleich(s: PgSpeicher):
+    """Die Grenze des Laufs Pruefen ist 30 am Tag: Von der 30. und 31. Buchung zugleich scheitert genau eine."""
+    assert GRENZE["pruefen"] == 30
+    for runde in range(WIEDERHOLUNGEN):
+        org = f"lauf-{runde}"
+        for _ in range(GRENZE["pruefen"] - 1):
+            s.lauf_buchen(org, "pruefen", T)
+        ergebnisse = zugleich(*(lambda org=org: s.lauf_buchen(org, "pruefen", T) for _ in range(2)))
+        fehler = [e for e in ergebnisse if isinstance(e, Exception)]
+        assert len(fehler) == 1 and isinstance(fehler[0], LaufErschoepft), ergebnisse
+        assert s.lauf_stand(org, "pruefen", T) == 30 and s.lauf_stand(org, "fuehren", T) == 0
+
+
 # --- Transaktionen ---------------------------------------------------------------------------
 
 def bild(s: PgSpeicher, pid: str) -> tuple[object, ...]:
@@ -183,6 +255,51 @@ def test_daten_ueberleben_einen_neuen_pool(datenbank: tuple[pg.Dsn, pg.Dsn]):  #
         assert s.projekt(ORG, pid).stand == "angenommen" and len(vorher[4]) == 6 and vorher[13] == 75
     with pool_fuer(datenbank[1]) as pool:
         assert bild(PgSpeicher(pool), pid) == vorher
+
+
+def test_gespraech_plan_und_lauf_ueberleben_einen_neuen_pool(datenbank: tuple[pg.Dsn, pg.Dsn]):  # noqa: F811
+    with pool_fuer(datenbank[1]) as pool:
+        s = PgSpeicher(pool)
+        firma(s)
+        milo = kennung(s, "Milo")
+        pid, plan_id = _plan_mit_zwei_anteilen(s, "Bleibt")
+        g = s.gespraech_beginnen(ORG, milo, T)
+        w = s.nachricht_annehmen(ORG, g.id, milo, "Hallo", T)
+        s.antwort_speichern(ORG, g.id, "Wie heißt es?", Entwurf(name="Bleibt"), T,
+                            w.wartet_seit)
+        s.lauf_buchen(ORG, "fuehren", T)
+        vorher = (s.plan(ORG, plan_id), s.plaene(ORG, pid), s.gespraech(ORG, g.id), s.gespraeche_von(ORG, milo),
+                  s.lauf_stand(ORG, "fuehren", T))
+        assert vorher[2] is not None and len(vorher[2].nachrichten) == 2 and vorher[4] == 1
+    with pool_fuer(datenbank[1]) as pool:
+        s = PgSpeicher(pool)
+        assert (s.plan(ORG, plan_id), s.plaene(ORG, pid), s.gespraech(ORG, g.id), s.gespraeche_von(ORG, milo),
+                s.lauf_stand(ORG, "fuehren", T)) == vorher
+
+
+def test_fehler_bei_der_letzten_bestaetigung_laesst_nichts_halb(s: PgSpeicher, monkeypatch: pytest.MonkeyPatch):
+    """Scheitert das Schreiben des Verlaufs, nachdem Anteile, Pakete, Projekt und Plan schon in der offenen
+    Transaktion stehen, bleibt nichts davon, auch nicht die Bestaetigung selbst."""
+    firma(s)
+    pid, plan_id = _plan_mit_zwei_anteilen(s, "Halb")
+    s.plan_ganz_bestaetigen(ORG, plan_id, kennung(s, "Kira"), T)
+    vorher = (s.plan(ORG, plan_id), s.projekt(ORG, pid), s.verlauf(ORG, pid))
+    probe: list[int] = []
+
+    def kaputt(conn: psycopg.Connection, *_: object) -> None:
+        zeile = conn.execute("select count(*) from portfolio.anteil where org = %s", (ORG,)).fetchone()
+        assert zeile is not None
+        probe.append(int(zeile[0]))
+        raise RuntimeError("Der Verlauf scheitert.")
+
+    monkeypatch.setattr(pg_speicher, "_verlauf_schreiben", kaputt)
+    with pytest.raises(RuntimeError):
+        s.plan_anteil_bestaetigen(ORG, plan_id, kennung(s, "Marketing"), kennung(s, "Mara"), T)
+    assert probe == [2]                                             # geschrieben war es schon ...
+    assert (s.plan(ORG, plan_id), s.projekt(ORG, pid), s.verlauf(ORG, pid)) == vorher   # ... und ist fort
+    assert s.anteile(ORG, pid) == [] and s.pakete(ORG, pid) == []
+    monkeypatch.undo()
+    assert s.plan_anteil_bestaetigen(ORG, plan_id, kennung(s, "Marketing"), kennung(s, "Mara"), T).stand == "gilt"
 
 
 def test_fehler_laesst_nichts_halb(s: PgSpeicher, monkeypatch: pytest.MonkeyPatch):
@@ -252,10 +369,20 @@ def test_fremde_kennung_in_falscher_form(s: PgSpeicher, form: object):
                       lambda: s.vorziehen_setzen(ORG, k, "Grund", gesa, T),
                       lambda: s.kapazitaet_setzen(ORG, k, "2027-01", 10, gesa, T),
                       lambda: s.einordnen(ORG, k, it, "mitarbeit", gesa, T),
-                      lambda: s.einreichung_bestaetigen(ORG, pid, k, T)):
+                      lambda: s.einreichung_bestaetigen(ORG, pid, k, T),
+                      lambda: s.gespraech_beginnen(ORG, k, T),
+                      lambda: s.nachricht_annehmen(ORG, k, gesa, "Hallo", T),
+                      lambda: s.antwort_gescheitert(ORG, k, "Satz", T, T),
+                      lambda: s.gespraech_uebernehmen(ORG, k, gesa, T),
+                      lambda: s.plan_anlegen(ORG, k, T),
+                      lambda: s.plan_scheitern(ORG, k, "nicht_erreichbar", T),
+                      lambda: s.plan_ganz_bestaetigen(ORG, k, gesa, T),
+                      lambda: s.plan_verwerfen(ORG, k, "Grund", gesa, T)):
         with pytest.raises(NichtGefunden):
             schreiben()
     assert len(s.verlauf(ORG, pid)) == 3
+    assert s.gespraech(ORG, k) is None and s.plan(ORG, k) is None
+    assert s.gespraeche_von(ORG, k) == [] and s.plaene(ORG, k) == []
 
 
 def test_kennungen_32_zeichen_hex(s: PgSpeicher):
@@ -267,7 +394,7 @@ def test_kennungen_32_zeichen_hex(s: PgSpeicher):
     assert all(len(x) == 32 and int(x, 16) >= 0 and x == x.lower() for x in kennungen)
 
 
-# --- Projektleitung mit offenem Plan (der Plan selbst kommt mit Task 11b) -----------------------------
+# --- Projektleitung mit offenem Plan, den hier die Datenbank selbst anlegt -----------------------------
 
 def test_neue_projektleitung_hebt_die_ganz_bestaetigung_im_plan_auf(s: PgSpeicher,
                                                                      datenbank: tuple[pg.Dsn, pg.Dsn]):  # noqa: F811
@@ -311,16 +438,18 @@ def _alles(s: Any, org: str = beispiel.ORG) -> tuple[object, ...]:
                    s.belege(org, p.id), s.bewertungen(org, p.id), s.pruefauftrag(org, p.id),
                    s.entscheidungen(org, p.id)) for p in projekte]
     je_abteilung = [s.projekte_der_abteilung(org, a.id) for a in s.abteilungen(org)]
+    je_person = [(s.mitglied_zu_kennung(org, m.zugang_kennung), s.gespraeche_von(org, m.id))
+                 for m in s.mitglieder(org)]
+    plaene = [s.plaene(org, p.id) for p in projekte]
+    gespraeche = [s.gespraech(org, g.id) for _, von in je_person for g in von]
     return (s.abteilungen(org), s.mitglieder(org), projekte, je_projekt, je_abteilung, s.vorgezogen(org),
             s.kapazitaeten(org), s.ziele(org), s.schwelle(org), s.anwaerter(org), s.org_verlauf(org),
-            s.zugriffe(org), [s.mitglied_zu_kennung(org, m.zugang_kennung) for m in s.mitglieder(org)])
+            s.zugriffe(org), je_person, plaene, gespraeche)
 
 
 def test_beispielfirma_in_postgres_wie_im_gedaechtnis(s: PgSpeicher, monkeypatch: pytest.MonkeyPatch):
-    """Die Beispielfirma, einmal im Gedaechtnis und einmal in Postgres angelegt, liest sich gleich.
-
-    Bis Task 11b ohne Kemals Gespraech (Gespraeche kann PgSpeicher erst dann)."""
-    monkeypatch.setattr(beispiel, "_kemals_gespraech", lambda *_: None)  # Task 11b: diese Zeile streichen
+    """Die Beispielfirma, einmal im Gedaechtnis und einmal in Postgres angelegt, liest sich gleich, samt
+    Kemals Gespraech und den Plaenen."""
     _gezaehlte_kennungen(monkeypatch)
     im_gedaechtnis = beispiel.beispielfirma(T)
     _gezaehlte_kennungen(monkeypatch)
@@ -329,6 +458,7 @@ def test_beispielfirma_in_postgres_wie_im_gedaechtnis(s: PgSpeicher, monkeypatch
     assert in_postgres is s and isinstance(im_gedaechtnis, SpeicherImGedaechtnis)
     erwartet = _alles(im_gedaechtnis)
     assert len(erwartet[2]) >= 6 and erwartet[9] and erwartet[6]
+    assert erwartet[14] and erwartet[14][0].nachrichten  # Kemals Gespraech ist dabei
     assert _alles(s) == erwartet
 
 

@@ -34,7 +34,18 @@ from spaces.portfolio.lauf import GRENZE
 from spaces.portfolio.plan import BeispielPlaner, PlanUngueltig
 from spaces.portfolio.pruefung import PRUEFER_GRUENDE, PrueferFehler
 from spaces.portfolio.speicher import PLAN_FRIST, PLAN_GRUENDE, PRUEF_FRIST, Gesperrt
-from spaces.portfolio.tests.hilfen import ORG, T, bewertet, firma, kennung, milos_angaben, vorhaben_mit
+from spaces.portfolio.tests.hilfen import (
+    ORG,
+    T,
+    bewertet,
+    firma,
+    kennung,
+    milos_angaben,
+    speicher_fixture,
+    von_hand,
+    vorhaben_mit,
+)
+from spaces.portfolio.tests.pg import datenbank, vorlage  # noqa: F401  (Fixtures)
 
 KOPF = "X-Person"
 ANDERE = "andere"
@@ -85,9 +96,12 @@ def _wer(s):
     return wer
 
 
+speicher = speicher_fixture()
+
+
 @pytest.fixture
-def s():
-    speicher = firma()
+def s(speicher):
+    firma(speicher)
     fremd = speicher.abteilung_einspielen(ANDERE, "IT")
     speicher.mitglied_anlegen(ANDERE, "Olga", fremd.id, "geschaeftsfuehrung")
     return speicher
@@ -401,10 +415,10 @@ def test_vorhandener_anteil_verhindert_den_plan(c, s):
     pid, plan_id = angenommen_mit_plan(c, s)
     assert ganz(c, "Kira", plan_id).status_code == 200
     assert anteil(c, "Ida", plan_id, s, "IT").status_code == 200
-    # Der oeffentliche Weg sperrt das; hier legt der Test den alten Anteil direkt unter dem Schloss an.
-    marketing, kira = kennung(s, "Marketing"), kennung(s, "Kira")  # vor dem Schloss: es ist nicht reentrant
-    with s._schloss:
-        s._anteil_anlegen_ohne_schloss(s._orgs[ORG], pid, marketing, "2027-01", "2027-01", kira, T)
+    # Der oeffentliche Weg sperrt das; hier legt der Test den alten Anteil am Weg vorbei an.
+    marketing, kira = kennung(s, "Marketing"), kennung(s, "Kira")
+    von_hand(s, pid, lambda kern, b: kern._anteil_anlegen_ohne_schloss(b, pid, marketing, "2027-01", "2027-01",
+                                                                       kira, T))
     antwort = anteil(c, "Mara", plan_id, s, "Marketing")
     assert antwort.status_code == 409
     assert antwort.json() == {"fehler": PLAN_GRUND_SATZ["anteil_vorhanden"]}
@@ -501,9 +515,8 @@ def test_rechte(c, s):
 
 def test_plan_eines_verborgenen_projekts_ist_unbekannt(c, s):
     pid, plan_id = angenommen_mit_plan(c, s)
-    with s._schloss:  # in dieser Stufe fuehrt kein Weg dorthin; hier von Hand
-        b = s._orgs[ORG]
-        b.projekte[pid] = replace(b.projekte[pid], stand="zurueckgestellt")
+    # In dieser Stufe fuehrt kein Weg dorthin; hier von Hand.
+    von_hand(s, pid, lambda _, b: b.projekte.__setitem__(pid, replace(b.projekte[pid], stand="zurueckgestellt")))
     assert c("Kemal").get(f"/v1/projekte/{pid}/plaene").status_code == 404
     assert ganz(c, "Kemal", plan_id).status_code == 404
     assert c("Kira").get(f"/v1/projekte/{pid}/plaene").status_code == 200  # Leitung sieht es
@@ -573,9 +586,9 @@ def test_fehler_des_planers_ergeben_grundwort(bauen, s, fehler, grund, caplog):
 
 def test_fremdes_grundwort_ergibt_den_allgemeinen_satz(c, s):
     pid, plan_id = angenommen_mit_plan(c, s)
-    with s._schloss:  # ein Grundwort, das kein Satz kennt (etwa aus einer aelteren Fassung); hier von Hand
-        b = s._orgs[ORG]
-        b.plaene[plan_id] = replace(b.plaene[plan_id], stand="gescheitert", verworfen_grund=GEHEIM)
+    # Ein Grundwort, das kein Satz kennt (etwa aus einer aelteren Fassung); hier von Hand.
+    von_hand(s, pid, lambda _, b: b.plaene.__setitem__(
+        plan_id, replace(b.plaene[plan_id], stand="gescheitert", verworfen_grund=GEHEIM)))
     p = plaene(c, pid)[0]
     assert p["grund_satz"] == "Der Vorschlag ist gescheitert."
     assert hinweise(c, "Kira")["gescheitert"][0]["grund_satz"] == p["grund_satz"]

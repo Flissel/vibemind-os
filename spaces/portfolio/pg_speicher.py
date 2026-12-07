@@ -25,14 +25,28 @@ ein Pruefauftrag zu geaenderten Angaben verworfen), bleibt das Festgehaltene wie
 Fehler kommt erst nach dem Festschreiben. Jeder andere Fehler rollt alles zurueck.
 
 Geladen wird je Aufruf: Organisation (Schwelle), Abteilungen, Mitglieder, Ziele, wartende Anwaerter und die
-letzte Ablehnung je Kennung; geht der Aufruf um ein Projekt (auch ueber Anteil, Paket, Beleg oder
-Pruefauftrag), dazu dessen Zeile, Einreichung, Belege, Anteile, Pakete, Pruefauftraege, die juengste
-Bewertung, Vorziehen und Plaene. Verlaeufe, Zugriffe, Entscheidungen und Kapazitaeten liest kein schreibender
-Aufruf des Kerns; sie werden nur angehaengt oder ersetzt.
+letzte Ablehnung je Kennung; geht der Aufruf um ein Projekt (auch ueber Anteil, Paket, Beleg, Pruefauftrag
+oder Plan), dazu dessen Zeile, Einreichung, Belege, Anteile, Pakete, Pruefauftraege, die juengste Bewertung,
+Vorziehen und Plaene; geht er um ein Gespraech, dieses mit seinen Nachrichten; beginnt eine Person ein
+Gespraech, ihre offenen Gespraeche. Verlaeufe, Zugriffe, Entscheidungen und Kapazitaeten liest kein
+schreibender Aufruf des Kerns; sie werden nur angehaengt oder ersetzt. Mehr liest der Kern nicht: Jede seiner
+Methoden sucht nur in dem Projekt oder den Gespraechen, um die es geht (welche Methode was braucht, steht
+bei `_Umfang`).
+
+Gespraeche und Plaene: Die letzte Bestaetigung eines Plans legt Anteile und Pakete an, setzt Projekt und Plan
+und schreibt den Verlauf in derselben Transaktion unter derselben Sperre; zwei letzte Bestaetigungen laufen
+nacheinander, und fuer die zweite gilt der Plan schon. Ebenso nimmt ein Gespraech je Schritt genau eine
+Nachricht an. Wer ein Gespraech oder einen Plan liest, sperrt erst dessen Zeile zum Teilen (FOR SHARE) und
+liest dann die Nachrichten oder Anteile: Ein Aufruf, der diese aendert, aendert immer auch die Zeile, also
+passen beide zueinander. Nachrichten haben keine eigene Spalte `org`; jede Anweisung auf sie geht ueber ihr
+Gespraech in der Organisation.
+
+Laeufe: Eine Buchung ist eine einzige Anweisung (INSERT ... ON CONFLICT DO UPDATE ... WHERE zahl < Grenze) auf
+der Zeile je Organisation, Lauf und Tag (UTC). Zwei Buchungen zugleich warten aufeinander; ist die Grenze
+erreicht, aendert die Anweisung nichts, und `LaufErschoepft` folgt.
 
 Kennungen sind 32 kleine Hex-Zeichen; eine Kennung in anderer Form ist unbekannt und erreicht die Datenbank
-nie. Zeitpunkte kommen in UTC zurueck. Gespraech, Plan und Laeufe (Task 11b) sind noch nicht gebaut:
-Diese Methoden werfen `NotImplementedError`.
+nie. Zeitpunkte kommen in UTC zurueck.
 """
 from __future__ import annotations
 
@@ -51,8 +65,8 @@ from psycopg_pool import ConnectionPool
 
 from spaces.portfolio.bewertung import SCHWELLE_VORGABE, Bewertung, KriteriumUrteil, SichtUrteil
 from spaces.portfolio.eingang import Angaben, AufwandsAngabe, Beleg, Einreichung
-from spaces.portfolio.gespraech import Entwurf, Gespraech
-from spaces.portfolio.lauf import Lauf, LaufErschoepft
+from spaces.portfolio.gespraech import Entwurf, EntwurfBeleg, Gespraech, Nachricht
+from spaces.portfolio.lauf import GRENZE, Lauf, LaufErschoepft
 from spaces.portfolio.modell import (
     Abteilung,
     Anlass,
@@ -91,6 +105,7 @@ from spaces.portfolio.speicher import (
     Unvollstaendig,
     Veraltet,
     _Bestand,
+    _lauf_schluessel,
     hoechstens_pruefen,
 )
 
@@ -135,7 +150,6 @@ SPALTEN: dict[str, tuple[str, ...]] = {
 # Was der Kern wirft, nachdem er schon etwas festgehalten haben kann; das Festgehaltene bleibt.
 _FEHLER_DES_KERNS = (NichtGefunden, Doppelt, Ungueltig, Gesperrt, Unvollstaendig, Veraltet, LaufErschoepft)
 _KENNUNG = re.compile(r"[0-9a-f]{32}")
-_NOCH_NICHT = "PgSpeicher: Gespraech, Plan und Laeufe kommen mit Task 11b."
 Reihe = dict[str, Any]
 E = TypeVar("E")
 
@@ -267,6 +281,54 @@ def _plan(r: Reihe, anteile: Sequence[PlanAnteil]) -> PlanVorschlag:
                          r["verworfen_grund"], _utc(r["angelegt_am"]))
 
 
+def _nachricht(r: Reihe) -> Nachricht:
+    return Nachricht(r["rolle"], r["text"], _utc(r["zeit"]))
+
+
+def _entwurf(d: dict[str, Any]) -> Entwurf:
+    """Der Entwurf aus seiner Form in `_entwurf_json`; fehlende Schluessel (`{}`, wie die Spalte anfaengt)
+    haben den Wert eines leeren Entwurfs."""
+    termin = d.get("wunschtermin")
+    return Entwurf(**{**d, "wunschtermin": None if termin is None else date.fromisoformat(termin),
+                      "aufwaende": tuple(AufwandsAngabe(a["abteilung_id"], a["aufwand_pt"], a["start_monat"],
+                                                        a["end_monat"]) for a in d.get("aufwaende", ())),
+                      "belege": tuple(EntwurfBeleg(x["zu"], x["beschreibung"], x["verweis"])
+                                      for x in d.get("belege", ()))})
+
+
+def _entwurf_json(e: Entwurf) -> Jsonb:
+    """Ein Objekt mit allen Feldern des Entwurfs; der Wunschtermin als `JJJJ-MM-TT`."""
+    werte = asdict(e)
+    werte["wunschtermin"] = None if e.wunschtermin is None else e.wunschtermin.isoformat()
+    return Jsonb(werte)
+
+
+def _gespraech(r: Reihe, nachrichten: Sequence[Nachricht]) -> Gespraech:
+    return Gespraech(r["id"], r["mitglied_id"], _utc(r["begonnen_am"]), r["stand"], tuple(nachrichten),
+                     _entwurf(r["entwurf"]), r["vorhaben_id"], _utc_oder_nichts(r["wartet_seit"]))
+
+
+def _gespraeche_aus(koepfe: list[Reihe], reihen: list[Reihe]) -> dict[str, Gespraech]:
+    """Gespraeche in der Reihenfolge von `koepfe`, je Gespraech die Nachrichten aus `reihen` (nach `platz`)."""
+    nachrichten: dict[str, list[Nachricht]] = {}
+    for r in reihen:
+        nachrichten.setdefault(r["gespraech_id"], []).append(_nachricht(r))
+    return {r["id"]: _gespraech(r, nachrichten.get(r["id"], ())) for r in koepfe}
+
+
+def _plaene_aus(koepfe: list[Reihe], reihen: list[Reihe]) -> dict[str, PlanVorschlag]:
+    """Plaene in der Reihenfolge von `koepfe`, je Plan die Anteile aus `reihen` (nach `platz`)."""
+    anteile: dict[str, list[PlanAnteil]] = {}
+    for r in reihen:
+        anteile.setdefault(r["plan_id"], []).append(_plan_anteil(r))
+    return {r["id"]: _plan(r, anteile.get(r["id"], ())) for r in koepfe}
+
+
+def _neueste_zuerst(werte: list[E], zeit: Callable[[E], datetime]) -> list[E]:
+    """Wie im Gedaechtnis: nach der Zeit, die neueste zuerst; bei gleicher Zeit das spaeter angelegte zuerst."""
+    return sorted(reversed(werte), key=zeit, reverse=True)
+
+
 def _json(werte: Sequence[object]) -> Jsonb:
     """Datenklassen als Liste von Objekten (Tupel werden Listen); `_einreichung`, `_bewertung` und
     `_plan_anteil` machen daraus wieder dieselben Datenklassen."""
@@ -320,10 +382,21 @@ def _verlauf_schreiben(conn: psycopg.Connection, org: str, eintraege: Sequence[V
 
 @dataclass(frozen=True)
 class _Umfang:
-    """Was ein schreibender Aufruf ausser der Organisation laedt: das Projekt, gefunden ueber eine Kennung
-    der Art `art` (ohne Art kein Projekt). Mit `anlegen` entsteht die Organisation, wenn es sie nicht gibt."""
+    """Was ein schreibender Aufruf ausser der Organisation laedt. Mit `anlegen` entsteht die Organisation, wenn
+    es sie nicht gibt.
 
-    art: Literal["", "projekt", "anteil", "paket", "beleg", "auftrag"] = ""
+    - `projekt`, `anteil`, `paket`, `beleg`, `auftrag`, `plan`: das Projekt, gefunden ueber eine Kennung dieser
+      Art, mit allem, was daran haengt (auch seinen Plaenen). Plan-Aufrufe suchen nur in den Plaenen dieses
+      Projekts, die letzte Bestaetigung nur in seinen Anteilen.
+    - `gespraech`: das Gespraech mit seinen Nachrichten (Nachricht, Antwort, Scheitern, Uebernehmen). Das
+      Uebernehmen legt ein neues Projekt an und liest dafuer sonst nur Mitglieder, Ziele und Abteilungen.
+    - `offene_gespraeche`: die offenen Gespraeche der Person `kennung` mit ihren Nachrichten (Beginnen sucht
+      nur dort ein leeres).
+    - ohne Art: nur die Organisation.
+    """
+
+    art: Literal["", "projekt", "anteil", "paket", "beleg", "auftrag", "plan", "gespraech",
+                 "offene_gespraeche"] = ""
     kennung: object = None
     anlegen: bool = False
 
@@ -411,6 +484,17 @@ class PgSpeicher:
         projekt_id = self._projekt_zu(conn, org, umfang)
         if projekt_id is not None:
             self._projekt_laden(conn, org, projekt_id, b)
+        if umfang.art == "gespraech" and _ist_kennung(umfang.kennung):
+            b.gespraeche = self._gespraeche(conn, org, umfang.kennung)
+        elif umfang.art == "offene_gespraeche" and _ist_kennung(umfang.kennung):
+            b.gespraeche = _gespraeche_aus(
+                _alle(conn, "select id, mitglied_id, begonnen_am, stand, entwurf, vorhaben_id, wartet_seit"
+                            " from portfolio.gespraech where org = %s and mitglied_id = %s and stand = 'offen'"
+                            " order by folge for share", (org, umfang.kennung)),
+                _alle(conn, "select gespraech_id, rolle, text, zeit from portfolio.gespraech_nachricht"
+                            " where gespraech_id in (select id from portfolio.gespraech where org = %s"
+                            " and mitglied_id = %s and stand = 'offen') order by gespraech_id, platz",
+                      (org, umfang.kennung)))
         return b
 
     @staticmethod
@@ -418,7 +502,7 @@ class PgSpeicher:
         """Die Kennung des Projekts, um das es geht; None, wenn es keins gibt (dann findet der Kern nichts).
         Anteile, Pakete, Belege und Pruefauftraege wechseln nie das Projekt und werden nie geloescht."""
         kennung = umfang.kennung
-        if not umfang.art or not _ist_kennung(kennung):
+        if not _ist_kennung(kennung):
             return None
         if umfang.art == "projekt":
             return str(kennung)
@@ -430,9 +514,13 @@ class PgSpeicher:
                             " where arbeitspaket.org = %s and arbeitspaket.id = %s", (org, kennung))
         elif umfang.art == "beleg":
             r = _eine(conn, "select projekt_id from portfolio.beleg where org = %s and id = %s", (org, kennung))
-        else:
+        elif umfang.art == "auftrag":
             r = _eine(conn, "select projekt_id from portfolio.pruefauftrag where org = %s and id = %s",
                       (org, kennung))
+        elif umfang.art == "plan":
+            r = _eine(conn, "select projekt_id from portfolio.plan where org = %s and id = %s", (org, kennung))
+        else:
+            return None  # ohne Art oder um Gespraeche: kein Projekt
         return None if r is None else str(r["projekt_id"])
 
     def _projekt_laden(self, conn: psycopg.Connection, org: str, pid: str, b: _Bestand) -> None:
@@ -476,17 +564,27 @@ class PgSpeicher:
 
     @staticmethod
     def _plaene(conn: psycopg.Connection, org: str, pid: str) -> dict[str, PlanVorschlag]:
-        """Die Plaene des Projekts in der Reihenfolge des Anlegens, je Plan seine Anteile nach `platz`."""
-        anteile: dict[str, list[PlanAnteil]] = {}
-        for r in _alle(conn, "select plan_id, abteilung_id, start_monat, end_monat, pakete, bestaetigt_von_id,"
-                             " bestaetigt_am from portfolio.plan_anteil where org = %s and plan_id in"
-                             " (select id from portfolio.plan where org = %s and projekt_id = %s)"
-                             " order by plan_id, platz", (org, org, pid)):
-            anteile.setdefault(r["plan_id"], []).append(_plan_anteil(r))
-        return {r["id"]: _plan(r, anteile.get(r["id"], ())) for r in _alle(
-            conn, "select id, projekt_id, stand, begruendung, ganz_bestaetigt_von_id, ganz_bestaetigt_am,"
-                  " verworfen_grund, angelegt_am from portfolio.plan where org = %s and projekt_id = %s"
-                  " order by folge", (org, pid))}
+        """Die Plaene des Projekts in der Reihenfolge des Anlegens, je Plan seine Anteile nach `platz`. Erst die
+        Plaene, zum Teilen gesperrt, dann ihre Anteile: So passen beide zueinander, auch beim Lesen ohne die
+        Sperre der Organisation."""
+        koepfe = _alle(conn, "select id, projekt_id, stand, begruendung, ganz_bestaetigt_von_id, ganz_bestaetigt_am,"
+                             " verworfen_grund, angelegt_am from portfolio.plan where org = %s and projekt_id = %s"
+                             " order by folge for share", (org, pid))
+        return _plaene_aus(koepfe, _alle(
+            conn, "select plan_id, abteilung_id, start_monat, end_monat, pakete, bestaetigt_von_id, bestaetigt_am"
+                  " from portfolio.plan_anteil where org = %s and plan_id in"
+                  " (select id from portfolio.plan where org = %s and projekt_id = %s) order by plan_id, platz",
+            (org, org, pid)))
+
+    @staticmethod
+    def _gespraeche(conn: psycopg.Connection, org: str, gespraech_id: object) -> dict[str, Gespraech]:
+        """Das Gespraech (oder keins), erst zum Teilen gesperrt, dann mit seinen Nachrichten nach `platz`."""
+        return _gespraeche_aus(
+            _alle(conn, "select id, mitglied_id, begonnen_am, stand, entwurf, vorhaben_id, wartet_seit"
+                        " from portfolio.gespraech where org = %s and id = %s for share", (org, gespraech_id)),
+            _alle(conn, "select gespraech_id, rolle, text, zeit from portfolio.gespraech_nachricht"
+                        " where gespraech_id in (select id from portfolio.gespraech where org = %s and id = %s)"
+                        " order by platz", (org, gespraech_id)))
 
     def _festhalten(self, conn: psycopg.Connection, org: str, vorher: _Bestand | None, nachher: _Bestand,
                     jetzt: datetime | None) -> None:
@@ -498,8 +596,6 @@ class PgSpeicher:
             raise RuntimeError("PgSpeicher: Eine Organisation entsteht nur ueber einen Aufruf, der sie anlegt.")
         if nachher.schwelle != vorher.schwelle:
             conn.execute("update portfolio.organisation set schwelle = %s where org = %s", (nachher.schwelle, org))
-        if nachher.gespraeche != vorher.gespraeche:
-            raise NotImplementedError(_NOCH_NICHT)
 
         neu, geaendert, weg = _unterschied(vorher.abteilungen, nachher.abteilungen)
         if weg:
@@ -628,6 +724,7 @@ class PgSpeicher:
                [(org, k.abteilung_id, k.monat, k.tage, k.gesetzt_von_id, k.gesetzt_am) for k in [*neu, *geaendert]])
 
         self._plaene_festhalten(conn, org, vorher, nachher)
+        self._gespraeche_festhalten(conn, org, vorher, nachher)  # nach den Projekten: `vorhaben_id` zeigt darauf
 
         _verlauf_schreiben(conn, org, _angehaengt(vorher.verlauf, nachher.verlauf, "Der Verlauf"))
         _viele(conn, "insert into portfolio.org_verlauf (id, org, zeit, urheber_id, art, alt, neu)"
@@ -698,6 +795,33 @@ class PgSpeicher:
         _viele(conn, "insert into portfolio.plan_anteil (plan_id, org, platz, abteilung_id, start_monat, end_monat,"
                      " pakete, bestaetigt_von_id, bestaetigt_am) values (%s, %s, %s, %s, %s, %s, %s, %s, %s)",
                neue_anteile)
+
+    @staticmethod
+    def _gespraeche_festhalten(conn: psycopg.Connection, org: str, vorher: _Bestand, nachher: _Bestand) -> None:
+        """Ein Gespraech aendert Stand, Entwurf, Vorhaben und Wartezeit; seine Nachrichten werden nur angehaengt
+        (je Nachricht ein `platz` ab 1), ueber das Gespraech in der Organisation."""
+        neu, geaendert, weg = _unterschied(vorher.gespraeche, nachher.gespraeche)
+        if weg:
+            raise RuntimeError("PgSpeicher: Gespraeche werden nie geloescht.")
+        for g in geaendert:
+            alt = vorher.gespraeche[g.id]
+            if (g.mitglied_id, g.begonnen_am) != (alt.mitglied_id, alt.begonnen_am):
+                raise RuntimeError("PgSpeicher: Ein Gespraech wechselt nie Person oder Beginn.")
+        _viele(conn, "update portfolio.gespraech set stand = %s, entwurf = %s, vorhaben_id = %s, wartet_seit = %s"
+                     " where org = %s and id = %s",
+               [(g.stand, _entwurf_json(g.entwurf), g.vorhaben_id, g.wartet_seit, org, g.id) for g in geaendert])
+        _viele(conn, "insert into portfolio.gespraech (id, org, mitglied_id, begonnen_am, stand, entwurf,"
+                     " vorhaben_id, wartet_seit) values (%s, %s, %s, %s, %s, %s, %s, %s)",
+               [(g.id, org, g.mitglied_id, g.begonnen_am, g.stand, _entwurf_json(g.entwurf), g.vorhaben_id,
+                 g.wartet_seit) for g in neu])
+        for g in [*neu, *geaendert]:
+            bisher = list(vorher.gespraeche[g.id].nachrichten) if g.id in vorher.gespraeche else []
+            for platz, n in enumerate(_angehaengt(bisher, list(g.nachrichten), "Ein Gespraech"),
+                                      start=len(bisher) + 1):
+                if conn.execute("insert into portfolio.gespraech_nachricht (gespraech_id, platz, rolle, text, zeit)"
+                                " select id, %s, %s, %s, %s from portfolio.gespraech where org = %s and id = %s",
+                                (platz, n.rolle, n.text, n.zeit, org, g.id)).rowcount != 1:
+                    raise RuntimeError("PgSpeicher: Eine Nachricht gehoert zu einem Gespraech der Organisation.")
 
     # --- lesen ------------------------------------------------------------------------------
     # Ordnung wie im Gedaechtnis: in der Reihenfolge des Anlegens (`folge`); wo dort nach dem Namen sortiert
@@ -1093,61 +1217,122 @@ class PgSpeicher:
         return self._schreiben(org, _projekt_umfang(projekt_id), jetzt, lambda k: k.beleg_einspielen(
             org, projekt_id, zu, beschreibung, verweis, gesehen_von_id, jetzt))
 
-    # --- Task 11b: Gespraech, Plan-Vorschlag und Tagesgrenzen der Laeufe ------------------------
+    # --- Tagesgrenzen je Lauf ----------------------------------------------------------------
 
     def lauf_buchen(self, org: str, lauf: Lauf, jetzt: datetime) -> None:
-        raise NotImplementedError(_NOCH_NICHT)
+        """Zaehlt einen Aufruf in einer einzigen Anweisung; `LaufErschoepft`, wenn der Tag (UTC) schon voll ist,
+        dann zaehlt er nicht. Zwei Buchungen zugleich warten auf die Zeile und zaehlen nacheinander."""
+        _, art, tag = _lauf_schluessel(org, lauf, jetzt)
+        with self._lesen() as conn:
+            gezaehlt = conn.execute("insert into portfolio.lauf (org, lauf, tag, zahl) values (%s, %s, %s, 1)"
+                                    " on conflict (org, lauf, tag) do update set zahl = lauf.zahl + 1"
+                                    " where lauf.zahl < %s", (org, art, tag, GRENZE[lauf])).rowcount
+        if gezaehlt != 1:
+            raise LaufErschoepft(lauf)
 
     def lauf_stand(self, org: str, lauf: Lauf, jetzt: datetime) -> int:
-        raise NotImplementedError(_NOCH_NICHT)
+        _, art, tag = _lauf_schluessel(org, lauf, jetzt)
+        with self._lesen() as conn:
+            r = _eine(conn, "select zahl from portfolio.lauf where org = %s and lauf = %s and tag = %s",
+                      (org, art, tag))
+        return 0 if r is None else int(r["zahl"])
+
+    # --- Gespraech zum Einreichen -------------------------------------------------------------
 
     def gespraech_beginnen(self, org: str, mitglied_id: str, jetzt: datetime) -> Gespraech:
-        raise NotImplementedError(_NOCH_NICHT)
+        """Suchen und Anlegen unter der Sperre der Organisation: Zwei Klicks zugleich ergeben ein Gespraech."""
+        return self._schreiben(org, _Umfang("offene_gespraeche", mitglied_id), jetzt,
+                               lambda k: k.gespraech_beginnen(org, mitglied_id, jetzt))
 
     def gespraech(self, org: str, gespraech_id: str) -> Gespraech | None:
-        raise NotImplementedError(_NOCH_NICHT)
+        if not _ist_kennung(gespraech_id):
+            return None
+        with self._lesen() as conn:
+            return self._gespraeche(conn, org, gespraech_id).get(gespraech_id)
 
     def gespraeche_von(self, org: str, mitglied_id: str) -> list[Gespraech]:
-        raise NotImplementedError(_NOCH_NICHT)
+        """Die Gespraeche der Person, das neueste zuerst."""
+        if not _ist_kennung(mitglied_id):
+            return []
+        with self._lesen() as conn:
+            werte = list(_gespraeche_aus(
+                _alle(conn, "select id, mitglied_id, begonnen_am, stand, entwurf, vorhaben_id, wartet_seit"
+                            " from portfolio.gespraech where org = %s and mitglied_id = %s order by folge for share",
+                      (org, mitglied_id)),
+                _alle(conn, "select gespraech_id, rolle, text, zeit from portfolio.gespraech_nachricht"
+                            " where gespraech_id in (select id from portfolio.gespraech where org = %s"
+                            " and mitglied_id = %s) order by gespraech_id, platz", (org, mitglied_id))).values())
+        return _neueste_zuerst(werte, lambda g: g.begonnen_am)
 
     def nachricht_annehmen(self, org: str, gespraech_id: str, mitglied_id: str, text: str,
                            jetzt: datetime) -> Gespraech:
-        raise NotImplementedError(_NOCH_NICHT)
+        """Unter der Sperre der Organisation: Zwei Nachrichten zugleich im selben Gespraech laufen nacheinander,
+        und fuer die zweite wartet das Gespraech schon (`Gesperrt("antwortet_noch")`)."""
+        return self._schreiben(org, _Umfang("gespraech", gespraech_id), jetzt, lambda k: k.nachricht_annehmen(
+            org, gespraech_id, mitglied_id, text, jetzt))
 
     def antwort_speichern(self, org: str, gespraech_id: str, text: str, entwurf: Entwurf,
                           jetzt: datetime, seit: datetime) -> Gespraech:
-        raise NotImplementedError(_NOCH_NICHT)
+        return self._schreiben(org, _Umfang("gespraech", gespraech_id), jetzt, lambda k: k.antwort_speichern(
+            org, gespraech_id, text, entwurf, jetzt, seit))
 
     def antwort_gescheitert(self, org: str, gespraech_id: str, satz: str, jetzt: datetime,
                             seit: datetime) -> Gespraech:
-        raise NotImplementedError(_NOCH_NICHT)
+        return self._schreiben(org, _Umfang("gespraech", gespraech_id), jetzt, lambda k: k.antwort_gescheitert(
+            org, gespraech_id, satz, jetzt, seit))
 
     def gespraech_uebernehmen(self, org: str, gespraech_id: str, mitglied_id: str, jetzt: datetime) -> Projekt:
-        raise NotImplementedError(_NOCH_NICHT)
+        """Vorhaben, Belege, Verlauf und der Stand des Gespraechs in einer Transaktion: ganz oder gar nicht."""
+        return self._schreiben(org, _Umfang("gespraech", gespraech_id), jetzt, lambda k: k.gespraech_uebernehmen(
+            org, gespraech_id, mitglied_id, jetzt))
+
+    # --- Plan-Vorschlag ---------------------------------------------------------------------
 
     def plan(self, org: str, plan_id: str) -> PlanVorschlag | None:
-        raise NotImplementedError(_NOCH_NICHT)
+        if not _ist_kennung(plan_id):
+            return None
+        with self._lesen() as conn:
+            return _plaene_aus(
+                _alle(conn, "select id, projekt_id, stand, begruendung, ganz_bestaetigt_von_id, ganz_bestaetigt_am,"
+                            " verworfen_grund, angelegt_am from portfolio.plan where org = %s and id = %s for share",
+                      (org, plan_id)),
+                _alle(conn, "select plan_id, abteilung_id, start_monat, end_monat, pakete, bestaetigt_von_id,"
+                            " bestaetigt_am from portfolio.plan_anteil where org = %s and plan_id = %s"
+                            " order by platz", (org, plan_id))).get(plan_id)
 
     def plaene(self, org: str, projekt_id: str) -> list[PlanVorschlag]:
-        raise NotImplementedError(_NOCH_NICHT)
+        """Die Vorschlaege zum Projekt, der neueste zuerst."""
+        if not _ist_kennung(projekt_id):
+            return []
+        with self._lesen() as conn:
+            werte = list(self._plaene(conn, org, projekt_id).values())
+        return _neueste_zuerst(werte, lambda p: p.angelegt_am)
 
     def plan_anlegen(self, org: str, projekt_id: str, jetzt: datetime) -> PlanVorschlag:
-        raise NotImplementedError(_NOCH_NICHT)
+        return self._schreiben(org, _projekt_umfang(projekt_id), jetzt, lambda k: k.plan_anlegen(
+            org, projekt_id, jetzt))
 
     def plan_fuellen(self, org: str, plan_id: str, anteile: tuple[PlanAnteil, ...], begruendung: str,
                      jetzt: datetime) -> PlanVorschlag:
-        raise NotImplementedError(_NOCH_NICHT)
+        return self._schreiben(org, _Umfang("plan", plan_id), jetzt, lambda k: k.plan_fuellen(
+            org, plan_id, anteile, begruendung, jetzt))
 
     def plan_scheitern(self, org: str, plan_id: str, grund: str, jetzt: datetime) -> PlanVorschlag:
-        raise NotImplementedError(_NOCH_NICHT)
+        return self._schreiben(org, _Umfang("plan", plan_id), jetzt, lambda k: k.plan_scheitern(
+            org, plan_id, grund, jetzt))
 
     def plan_anteil_bestaetigen(self, org: str, plan_id: str, abteilung_id: str, urheber_id: str,
                                 jetzt: datetime) -> PlanVorschlag:
-        raise NotImplementedError(_NOCH_NICHT)
+        """Die letzte Bestaetigung wirkt in derselben Transaktion; die Sperre der Organisation ordnet zwei
+        letzte Bestaetigungen nacheinander, also entstehen Anteile und Pakete genau einmal."""
+        return self._schreiben(org, _Umfang("plan", plan_id), jetzt, lambda k: k.plan_anteil_bestaetigen(
+            org, plan_id, abteilung_id, urheber_id, jetzt))
 
     def plan_ganz_bestaetigen(self, org: str, plan_id: str, urheber_id: str, jetzt: datetime) -> PlanVorschlag:
-        raise NotImplementedError(_NOCH_NICHT)
+        return self._schreiben(org, _Umfang("plan", plan_id), jetzt, lambda k: k.plan_ganz_bestaetigen(
+            org, plan_id, urheber_id, jetzt))
 
     def plan_verwerfen(self, org: str, plan_id: str, grund: str, urheber_id: str,
                        jetzt: datetime) -> PlanVorschlag:
-        raise NotImplementedError(_NOCH_NICHT)
+        return self._schreiben(org, _Umfang("plan", plan_id), jetzt, lambda k: k.plan_verwerfen(
+            org, plan_id, grund, urheber_id, jetzt))

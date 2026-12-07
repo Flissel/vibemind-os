@@ -16,7 +16,7 @@ from spaces.portfolio.tests.hilfen import ORG, T, alles, firma, speicher_fixture
 from spaces.portfolio.tests.pg import datenbank, vorlage  # noqa: F401  (Fixtures)
 
 ANDERE = "andere-firma"
-speicher = speicher_fixture("gedaechtnis")  # Task 11b: speicher_fixture() (auch "pg")
+speicher = speicher_fixture()
 
 
 class Spion:

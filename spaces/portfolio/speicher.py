@@ -55,7 +55,7 @@ from __future__ import annotations
 import threading
 import uuid
 from collections.abc import Sequence
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field, fields, is_dataclass, replace
 from datetime import date, datetime, timedelta
 from typing import Literal, Protocol, get_args
 
@@ -104,6 +104,7 @@ from spaces.portfolio.modell import (
     OrgEintrag,
     PaketStand,
     PlanAnteil,
+    PlanPaket,
     PlanVorschlag,
     Projekt,
     ProjektStand,
@@ -572,11 +573,42 @@ def _offener_plan(b: _Bestand, plan_id: str) -> PlanVorschlag:
 
 
 def _nachricht_text(wert: object, bezeichnung: str) -> str:
-    """Der Text ohne Rand, wenn er 1 bis 2000 Zeichen hat, sonst `Ungueltig`."""
+    """Der Text ohne Rand, wenn er 1 bis 2000 Zeichen hat, sonst `Ungueltig`. Mit Nullzeichen: `Ungueltig`
+    (Text des Agenten verliert sie vorher still, siehe `_vom_modell`)."""
+    if hat_nullzeichen(wert):
+        raise Ungueltig(NULLZEICHEN)
     text = wert.strip() if isinstance(wert, str) else ""
     if not 1 <= len(text) <= _NACHRICHT_MAX:
         raise Ungueltig(f"{bezeichnung} muss 1 bis {_NACHRICHT_MAX} Zeichen haben")
     return text
+
+
+def _vom_modell(wert: object) -> object:
+    """Text, den ein Modell geschrieben hat, ohne Nullzeichen (Postgres speichert keins); alles andere, wie es
+    ist, fuer die Pruefung danach. Was Menschen eingeben, wird dagegen mit `NULLZEICHEN` abgewiesen."""
+    return ohne_nullzeichen(wert) if isinstance(wert, str) else wert
+
+
+def _plan_vom_modell(anteile: tuple[PlanAnteil, ...]) -> tuple[PlanAnteil, ...]:
+    """Die vorgeschlagenen Anteile mit Pakettiteln ohne Nullzeichen, soweit sie die Form eines Plans haben;
+    was nicht passt, bleibt, wie es ist, fuer `plan_anteile_fehler`."""
+    if not isinstance(anteile, tuple):
+        return anteile
+    return tuple(replace(a, pakete=tuple(replace(p, titel=ohne_nullzeichen(p.titel))
+                                         if isinstance(p, PlanPaket) and isinstance(p.titel, str) else p
+                                         for p in a.pakete))
+                 if isinstance(a, PlanAnteil) and isinstance(a.pakete, tuple) else a for a in anteile)
+
+
+def _irgendwo_nullzeichen(wert: object) -> bool:
+    """Ob ein Text in `wert` ein Nullzeichen hat, auch in Tupeln und Datenklassen darin (etwa einem Entwurf)."""
+    if isinstance(wert, str):
+        return hat_nullzeichen(wert)
+    if isinstance(wert, (tuple, list)):
+        return any(_irgendwo_nullzeichen(w) for w in wert)
+    if is_dataclass(wert) and not isinstance(wert, type):
+        return any(_irgendwo_nullzeichen(getattr(wert, f.name)) for f in fields(wert))
+    return False
 
 
 class SpeicherImGedaechtnis:
@@ -1147,9 +1179,11 @@ class SpeicherImGedaechtnis:
         with self._schloss:
             b = self._bestand(org)
             alt = _laufender_schritt(b, gespraech_id, seit)
-            inhalt = _nachricht_text(text, "Antwort")
+            inhalt = _nachricht_text(_vom_modell(text), "Antwort")
             if not isinstance(entwurf, Entwurf):
                 raise Ungueltig("Entwurf hat nicht die richtige Form")
+            if _irgendwo_nullzeichen(entwurf):  # `entwurf_ergaenzen` laesst keins durch; der Speicher haelt es auch
+                raise Ungueltig(NULLZEICHEN)
             neu = replace(alt, nachrichten=(*alt.nachrichten, Nachricht("agent", inhalt, jetzt)), entwurf=entwurf,
                           stand="offen", wartet_seit=None)
             b.gespraeche[gespraech_id] = neu
@@ -1164,7 +1198,7 @@ class SpeicherImGedaechtnis:
         with self._schloss:
             b = self._bestand(org)
             alt = _laufender_schritt(b, gespraech_id, seit)
-            inhalt = _nachricht_text(satz, "Satz")
+            inhalt = _nachricht_text(_vom_modell(satz), "Satz")
             neu = replace(alt, nachrichten=(*alt.nachrichten, Nachricht("agent", inhalt, jetzt)), stand="offen",
                           wartet_seit=None)
             b.gespraeche[gespraech_id] = neu
@@ -1258,12 +1292,13 @@ class SpeicherImGedaechtnis:
         with self._schloss:
             b = self._bestand(org)
             alt = _entstehender_plan(b, plan_id)
+            anteile = _plan_vom_modell(anteile)  # Titel und Begruendung schrieb der Planer
             fehler = plan_anteile_fehler(anteile)
             if fehler is not None:
                 raise Ungueltig(fehler)
             for anteil in anteile:
                 _gefunden(b.abteilungen, anteil.abteilung_id)
-            text = plan_begruendung(begruendung)
+            text = plan_begruendung(_vom_modell(begruendung))
             if text is None:
                 raise Ungueltig(f"Begründung muss 1 bis {PLAN_BEGRUENDUNG_MAX} Zeichen haben")
             # Bestaetigt wird nur hier im Speicher, nie mit dem Vorschlag.
@@ -1280,7 +1315,7 @@ class SpeicherImGedaechtnis:
         with self._schloss:
             b = self._bestand(org)
             alt = _entstehender_plan(b, plan_id)
-            text = _text(grund)
+            text = _text(_vom_modell(grund))  # ein Grundwort des Dienstes, wie beim Pruefauftrag ohne Nullzeichen
             if text is None:
                 raise Ungueltig(f"Grund muss 1 bis {_TEXT_MAX} Zeichen haben")
             neu = replace(alt, stand="gescheitert", verworfen_grund=text)
