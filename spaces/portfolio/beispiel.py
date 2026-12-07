@@ -1,6 +1,7 @@
 """Die Beispielfirma: eine erfundene Organisation, die den Speicher im Arbeitsspeicher fuellt.
 
-Vorschau und Abnahmetests laufen auf ihr. Firma und Personen sind erfunden, nur Vornamen.
+Vorschau und Abnahmetests laufen auf ihr. Firma und Personen sind erfunden, nur Vornamen. Jede Person hat
+die Zugangskennung `member:vorschau-<n>`, gezaehlt in der Reihenfolge des Anlegens.
 Alles entsteht ueber die Aufrufe des Speichers: Die Projektleitung legt die Anteile an, die
 Leitung einer Abteilung ihre Arbeitspakete, und erledigt hat sie die Mitarbeit der Abteilung.
 Fortschritt wird nicht eingegeben, er ergibt sich aus den erledigten Paketen.
@@ -20,12 +21,13 @@ Kundenportal bleibt `in_pruefung`, damit sich die Annahme mit Plan-Vorschlag vor
 from __future__ import annotations
 
 from datetime import date, datetime, timedelta
+from itertools import count
 
 from spaces.portfolio.bewertung import OHNE_BELEG, KriteriumUrteil, SichtUrteil, urteil_bereinigen
 from spaces.portfolio.eingang import Angaben, AufwandsAngabe
 from spaces.portfolio.gespraech import FERTIG, FRAGE, entwurf_ergaenzen, entwurf_fehlt
 from spaces.portfolio.kapazitaet import monat_plus, monat_von
-from spaces.portfolio.modell import Anlass, Art, Sicht, Vertragsstand
+from spaces.portfolio.modell import Anlass, Art, Sicht, Stufe, Vertragsstand
 from spaces.portfolio.pruefung import Unterlage, unterlage_bauen
 from spaces.portfolio.raster import RASTER
 from spaces.portfolio.speicher import SpeicherImGedaechtnis
@@ -322,12 +324,16 @@ def _stufe_1(jetzt: datetime) -> SpeicherImGedaechtnis:
     leitung: dict[str, str] = {}
     mitarbeit: dict[str, str] = {}
     person: dict[str, str] = {}
+    nummer = count(1)  # Zugangskennung `member:vorschau-<n>` in der Reihenfolge des Anlegens
+
+    def anlegen(name: str, abteilung_id: str, stufe: Stufe) -> str:
+        return s.mitglied_anlegen(ORG, name, abteilung_id, stufe, zugang_kennung=f"member:vorschau-{next(nummer)}").id
+
     for name, (leiter, mitarbeiter) in _ABTEILUNGEN.items():
         abteilung[name] = s.abteilung_einspielen(ORG, name).id
-        leitung[name] = person[leiter] = s.mitglied_anlegen(ORG, leiter, abteilung[name], "leitung").id
-        mitarbeit[name] = person[mitarbeiter] = s.mitglied_anlegen(
-            ORG, mitarbeiter, abteilung[name], "mitarbeit").id
-    s.mitglied_anlegen(ORG, "Gesa", abteilung["IT"], "geschaeftsfuehrung")
+        leitung[name] = person[leiter] = anlegen(leiter, abteilung[name], "leitung")
+        mitarbeit[name] = person[mitarbeiter] = anlegen(mitarbeiter, abteilung[name], "mitarbeit")
+    anlegen("Gesa", abteilung["IT"], "geschaeftsfuehrung")
 
     for name, (art, auftraggeber, vertragsstand, projektleitung, anteile) in _PROJEKTE.items():
         leiter_id = person[projektleitung]

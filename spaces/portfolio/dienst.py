@@ -26,6 +26,11 @@ und der Hinweise in dienst_plan.py, die der Verwaltung (Abteilungen, Ziele, Verl
 Protokoll der Zugriffe) in dienst_verwaltung.py; `app_bauen` haengt sie an. Jedes Projekt in Portfolio und Projektsicht traegt
 dazu Rang und Bewertung, gerechnet einmal je Anfrage.
 
+Wer fragt, kommt mit einer Kennung des Zugangsdienstes. Ist sie (noch) kein Mitglied, antwortet jeder Weg 403
+mit `{"fehler": "Die Geschäftsführung ordnet dich noch ein.", "anwaerter": ...}`, ausser `GET /v1/ich` und
+`POST /v1/ich/melden` (die Person nennt ihren Namen und wartet als Anwaerter). Das Mitglied und damit Abteilung
+und Stufe liest der Dienst je Anfrage frisch aus dem Speicher. Einordnen und Ablehnen stehen in dienst_verwaltung.py.
+
 Die fuenf Seiten (`/` Portfolio, `/projekt?id=` Projekt, `/eingang` Eingang mit dem Gespraech,
 `/rangfolge` Rangfolge, `/hinweise` Hinweise) und ihre Dateien kommen aus web/, nur aus der festen
 Liste `SEITEN`; ein Pfad aus der Anfrage wird nie zum Dateipfad. Die Helfer aller Seiten stehen in
@@ -84,6 +89,10 @@ UNBEKANNT = "?"
 NICHT_ANGEMELDET = "Nicht angemeldet."
 NICHT_ERLAUBT = "Dafür fehlt die Berechtigung."
 NICHT_GEFUNDEN = "Das gibt es hier nicht."
+NICHT_EINGEORDNET = "Die Geschäftsführung ordnet dich noch ein."
+SCHON_EINGEORDNET = "Du bist schon eingeordnet."
+SCHON_GEMELDET = "Du hast dich schon gemeldet. Die Geschäftsführung ordnet dich noch ein."
+MELDUNG_ABGELEHNT = "Deine Meldung wurde abgelehnt. Neu melden kannst du dich erst 24 Stunden danach."
 SCHON_DA = "Diese Abteilung hat an dem Projekt schon einen Anteil."
 RUMPF_FALSCH = "Die Angaben passen nicht: Ein Feld fehlt, hat einen falschen Wert oder ist unbekannt."
 UNERWARTET = "Da ist etwas schiefgegangen. Bitte später erneut versuchen."
@@ -153,12 +162,28 @@ _SEITEN_KOEPFE = {
 
 @dataclass(frozen=True)
 class Angemeldet:
+    """Wer fragt: die Organisation, die Kennung des Zugangsdienstes (`member:<id>`) und das Mitglied dazu.
+
+    `mitglied` ist None fuer einen Anwaerter oder eine Kennung, die sich noch nicht gemeldet hat. Die Wege
+    bekommen es nur ueber die Abhaengigkeit `angemeldet` aus `app_bauen`; die liest das Mitglied je Anfrage
+    frisch aus dem Speicher und laesst nur Eingeordnete durch.
+    """
+
     org: str
-    mitglied: Mitglied
+    mitglied: Mitglied | None
+    kennung: str
 
 
 class NichtAngemeldet(Exception):
     """`wer` findet keine gueltige Anmeldung; die App antwortet 401."""
+
+
+class NichtEingeordnet(Exception):
+    """Angemeldet, aber (noch) kein Mitglied; die App antwortet 403 mit `anwaerter`."""
+
+    def __init__(self, anwaerter: bool) -> None:
+        super().__init__("nicht eingeordnet")
+        self.anwaerter = anwaerter
 
 
 class _Fehler(Exception):
@@ -231,6 +256,12 @@ class AngabenPflege(_Rumpf):
 class ProjektleitungNeu(_Rumpf):
     mitglied_id: str
     begruendung: str
+
+
+class MeldenRumpf(_Rumpf):
+    """Der Name, mit dem sich eine neue Person meldet; die Grenzen prueft der Speicher (422)."""
+
+    name: str
 
 
 # --- Antworten bauen --------------------------------------------------------------------------
@@ -424,6 +455,10 @@ def app_bauen(speicher: Speicher, wer: Callable[[Request], Angemeldet],
     async def nicht_angemeldet(request: Request, f: NichtAngemeldet):
         return _antwort(401, NICHT_ANGEMELDET)
 
+    @app.exception_handler(NichtEingeordnet)
+    async def nicht_eingeordnet(request: Request, f: NichtEingeordnet):
+        return JSONResponse(status_code=403, content={"fehler": NICHT_EINGEORDNET, "anwaerter": f.anwaerter})
+
     @app.exception_handler(RequestValidationError)
     async def rumpf_falsch(request: Request, f: RequestValidationError):
         return _antwort(422, RUMPF_FALSCH)
@@ -465,8 +500,26 @@ def app_bauen(speicher: Speicher, wer: Callable[[Request], Angemeldet],
         log.exception("Unerwarteter Fehler bei %s %s", request.method, request.url.path)
         return _antwort(500, UNERWARTET)
 
+    def anmeldung(request: Request) -> Angemeldet:
+        """Die Anmeldung aus `wer`, das Mitglied je Anfrage frisch aus dem Speicher: Ein Wechsel von Abteilung oder
+        Stufe wirkt so in der naechsten Anfrage, auch wenn `wer` ein Mitglied von frueher traegt. Ohne Mitglied
+        sucht der Dienst es ueber die Kennung; findet er keins, bleibt es None (Anwaerter oder unbekannt)."""
+        ich = wer(request)
+        if ich.mitglied is not None:
+            mitglied = speicher.mitglied(ich.org, ich.mitglied.id)
+        else:
+            mitglied = speicher.mitglied_zu_kennung(ich.org, ich.kennung)
+        return Angemeldet(ich.org, mitglied, ich.kennung)
+
+    def ist_anwaerter(ich: Angemeldet) -> bool:
+        return any(a.kennung == ich.kennung for a in speicher.anwaerter(ich.org))
+
     def angemeldet(request: Request) -> Angemeldet:
-        return wer(request)
+        """Die Abhaengigkeit aller Wege ausser `/v1/ich` und `/v1/ich/melden`: nur Eingeordnete, sonst 403."""
+        ich = anmeldung(request)
+        if ich.mitglied is None:
+            raise NichtEingeordnet(ist_anwaerter(ich))
+        return ich
 
     def anteil_laden(ich: Angemeldet, anteil_id: str) -> Anteil:
         anteil = speicher.anteil(ich.org, anteil_id)
@@ -482,10 +535,29 @@ def app_bauen(speicher: Speicher, wer: Callable[[Request], Angemeldet],
 
     # --- Lesen ------------------------------------------------------------------------------
     @app.get("/v1/ich")
-    def ich_lesen(ich: Angemeldet = Depends(angemeldet)):
+    def ich_lesen(ich: Angemeldet = Depends(anmeldung)):
+        """Wer fragt; auch fuer einen Anwaerter oder eine Kennung, die sich noch nicht gemeldet hat."""
         m = ich.mitglied
-        return {"mitglied": {"id": m.id, "name": m.name, "stufe": m.stufe,
+        if m is None:
+            return {"eingeordnet": False, "anwaerter": ist_anwaerter(ich)}
+        return {"eingeordnet": True, "anwaerter": False,
+                "mitglied": {"id": m.id, "name": m.name, "stufe": m.stufe,
                              "abteilung": _abteilung(abteilungen_von(speicher, ich), m.abteilung_id)}}
+
+    @app.post("/v1/ich/melden", status_code=201)
+    def ich_melden(rumpf: MeldenRumpf, ich: Angemeldet = Depends(anmeldung)):
+        """Eine neue Person nennt ihren Namen und wartet dann als Anwaerter auf die Einordnung."""
+        if ich.mitglied is not None:
+            raise _Fehler(409, SCHON_EINGEORDNET)
+        try:
+            speicher.anwaerter_melden(ich.org, ich.kennung, rumpf.name, uhr())
+        except Doppelt:
+            raise _Fehler(409, SCHON_GEMELDET) from None
+        except Gesperrt as f:
+            if f.grund != "abgelehnt":
+                raise
+            raise _Fehler(409, MELDUNG_ABGELEHNT) from None
+        return {"eingeordnet": False, "anwaerter": True}
 
     @app.get("/v1/abteilungen")
     def abteilungen_lesen(ich: Angemeldet = Depends(angemeldet)):

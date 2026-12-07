@@ -127,8 +127,8 @@ def c(speicher):
     def client(name: str) -> TestClient:
         if name not in clients:
             mitglied = person(speicher, name)
-            app = app_bauen(speicher, lambda r: Angemeldet(ORG, mitglied), uhr=lambda: SPAETER,
-                            planer=BeispielPlaner())
+            anmeldung = Angemeldet(ORG, mitglied, f"member:{mitglied.id}")
+            app = app_bauen(speicher, lambda r: anmeldung, uhr=lambda: SPAETER, planer=BeispielPlaner())
             clients[name] = TestClient(app, raise_server_exceptions=False)
         return clients[name]
 

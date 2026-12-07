@@ -55,11 +55,14 @@ _PERSONEN = {
 
 
 def firma():
-    """Ein Speicher mit drei Abteilungen und sieben Personen unter `ORG`; Kennungen liefert `kennung`."""
+    """Ein Speicher mit drei Abteilungen und sieben Personen unter `ORG`; Kennungen liefert `kennung`.
+
+    Jede Person hat die Zugangskennung `member:<vorname klein>` (etwa `member:ida`).
+    """
     s = SpeicherImGedaechtnis()
     abteilung = {name: s.abteilung_einspielen(ORG, name).id for name in ("IT", "Kundenservice", "Marketing")}
     for name, (abteilung_name, stufe) in _PERSONEN.items():
-        s.mitglied_anlegen(ORG, name, abteilung[abteilung_name], stufe)
+        s.mitglied_anlegen(ORG, name, abteilung[abteilung_name], stufe, zugang_kennung=f"member:{name.lower()}")
     return s
 
 

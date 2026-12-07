@@ -97,12 +97,16 @@ def schreibende_wege(v: TestClient) -> set[tuple[str, str]]:
 
 def alles_sichtbare(v: TestClient) -> dict:
     """Was die gewaehlte Person sieht: sich selbst, alle Portfolios und jedes Projekt mit Verlauf,
-    dazu den Eingang und jedes Vorhaben darin, die eigenen Gespraeche und die Hinweise (Plan-Vorschlaege)."""
+    dazu den Eingang und jedes Vorhaben darin, die eigenen Gespraeche und die Hinweise (Plan-Vorschlaege).
+    Wer noch nicht eingeordnet ist, sieht nur `/v1/ich`."""
+    ich = v.get("/v1/ich").json()
+    if not ich["eingeordnet"]:
+        return {"ich": ich}
     portfolios = {name: v.get(f"/v1/portfolios/{kennung}").json() for name, kennung in abteilungen(v).items()}
     kennungen = sorted({p["id"] for pf in portfolios.values() for p in pf["projekte"]})
     eingang = v.get("/v1/eingang").json()
     gespraeche = v.get("/v1/gespraeche").json()
-    return {"ich": v.get("/v1/ich").json(), "portfolios": portfolios,
+    return {"ich": ich, "portfolios": portfolios,
             "projekte": {k: v.get(f"/v1/projekte/{k}").json() for k in kennungen},
             "eingang": eingang,
             "vorhaben": {e["id"]: v.get(f"/v1/vorhaben/{e['id']}").json() for e in eingang["vorhaben"]},
@@ -413,6 +417,34 @@ def _ziel_beenden(v: TestClient) -> tuple[str, dict]:
     return f"/v1/ziele/{kennung}/beenden", {"grund": "Das Ziel ist erreicht."}
 
 
+def _melden(v: TestClient) -> tuple[str, dict]:
+    assert v.post("/vorschau/sicht-als", json={"mitglied_id": "anwaerter"}).status_code == 200
+    return "/v1/ich/melden", {"name": "Ole"}
+
+
+def _anwaerter(v: TestClient) -> str:
+    """Eine neue Person meldet sich; danach ist die Geschaeftsfuehrung gewaehlt. Gibt die Kennung des Anwaerters."""
+    path, rumpf = _melden(v)
+    assert v.post(path, json=rumpf).status_code == 201
+    sicht_als(v, "Gesa")  # einordnen darf nur die Geschaeftsfuehrung
+    return v.get("/v1/anwaerter").json()[0]["id"]
+
+
+def _einordnen(v: TestClient) -> tuple[str, dict]:
+    kennung = _anwaerter(v)
+    return f"/v1/anwaerter/{kennung}/einordnen", {"abteilung_id": abteilungen(v)["IT"], "stufe": "mitarbeit"}
+
+
+def _ablehnen(v: TestClient) -> tuple[str, dict]:
+    return f"/v1/anwaerter/{_anwaerter(v)}/ablehnen", {"grund": "Gehört nicht zur Firma."}
+
+
+def _einordnung_aendern(v: TestClient) -> tuple[str, dict]:
+    sicht_als(v, "Gesa")
+    ilja = next(m["id"] for m in v.get("/v1/mitglieder").json() if m["name"] == "Ilja")
+    return f"/v1/mitglieder/{ilja}/einordnung", {"abteilung_id": abteilungen(v)["Marketing"], "stufe": "mitarbeit"}
+
+
 GUELTIG: dict[tuple[str, str], Callable[[TestClient], tuple[str, dict]]] = {
     ("POST", "/v1/projekte/{projekt_id}/anteile"): _anteil_anlegen,
     ("POST", "/v1/anteile/{anteil_id}/arbeitspakete"): _paket_anlegen,
@@ -444,6 +476,10 @@ GUELTIG: dict[tuple[str, str], Callable[[TestClient], tuple[str, dict]]] = {
     ("POST", "/v1/abteilungen/{abteilung_id}/name"): _abteilung_umbenennen,
     ("POST", "/v1/ziele"): _ziel_anlegen,
     ("POST", "/v1/ziele/{ziel_id}/beenden"): _ziel_beenden,
+    ("POST", "/v1/ich/melden"): _melden,
+    ("POST", "/v1/anwaerter/{anwaerter_id}/einordnen"): _einordnen,
+    ("POST", "/v1/anwaerter/{anwaerter_id}/ablehnen"): _ablehnen,
+    ("POST", "/v1/mitglieder/{mitglied_id}/einordnung"): _einordnung_aendern,
 }
 
 # Die Gegenprobe dieses Wegs haengt vom Stand ab, nicht vom Rumpf: Der Rumpf kommt durch, die

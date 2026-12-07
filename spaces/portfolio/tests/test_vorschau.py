@@ -117,6 +117,40 @@ def test_vorschau_rangfolge_und_auslastung(v):
     assert [m["kapazitaet"] for m in marketing["monate"]] == [25] * 10 + [None, None]
 
 
+# --- Stufe 3: Zugangskennungen und die Sicht als Anwaerter ------------------------------------
+def test_jede_beispielperson_hat_eine_vorschau_kennung(v):
+    from spaces.portfolio.beispiel import ORG, beispielfirma
+
+    kennungen = [m.zugang_kennung for m in beispielfirma(T).mitglieder(ORG)]
+    assert sorted(kennungen) == sorted(f"member:vorschau-{n}" for n in range(1, 8))
+
+
+def test_sicht_als_anwaerter_bis_zur_einordnung(v):
+    antwort = v.post("/vorschau/sicht-als", json={"mitglied_id": "anwaerter"})
+    assert antwort.status_code == 200 and antwort.json() == {"id": "anwaerter", "name": "Neue Person"}
+    assert v.get("/v1/ich").json() == {"eingeordnet": False, "anwaerter": False}
+    for weg in ("/v1/abteilungen", "/v1/mitglieder", "/v1/rangfolge", "/v1/ziele", "/v1/eingang"):
+        antwort = v.get(weg)
+        assert antwort.status_code == 403, weg
+        assert antwort.json() == {"fehler": "Die Geschäftsführung ordnet dich noch ein.", "anwaerter": False}
+    assert v.post("/v1/ich/melden", json={"name": "Ole"}).status_code == 201
+    assert v.get("/v1/abteilungen").json() == {"fehler": "Die Geschäftsführung ordnet dich noch ein.",
+                                               "anwaerter": True}
+    assert v.get("/").status_code == 200, "die Seite selbst bleibt erreichbar, die Daten nicht"
+
+    sicht_als(v, "Gesa")
+    [ole] = v.get("/v1/anwaerter").json()
+    assert (ole["name"], ole["zugang_kennung"]) == ("Ole", "member:vorschau-anwaerter")
+    it = next(a["id"] for a in v.get("/v1/abteilungen").json() if a["name"] == "IT")
+    assert v.post(f"/v1/anwaerter/{ole['id']}/einordnen",
+                  json={"abteilung_id": it, "stufe": "mitarbeit"}).status_code == 200
+
+    v.post("/vorschau/sicht-als", json={"mitglied_id": "anwaerter"})
+    ich = v.get("/v1/ich").json()
+    assert ich["eingeordnet"] is True and ich["mitglied"]["name"] == "Ole"
+    assert v.get(f"/v1/portfolios/{it}").status_code == 200
+
+
 def test_vorschau_bindet_nur_loopback():
     assert vorschau.HOST == "127.0.0.1"
 

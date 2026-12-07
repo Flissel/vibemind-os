@@ -65,7 +65,7 @@ def _wer(s):
         mitglied = next((m for m in s.mitglieder(ORG) if m.name == request.headers.get(KOPF)), None)
         if mitglied is None:
             raise NichtAngemeldet()
-        return Angemeldet(ORG, mitglied)
+        return Angemeldet(ORG, mitglied, f"member:{mitglied.id}")
     return wer
 
 

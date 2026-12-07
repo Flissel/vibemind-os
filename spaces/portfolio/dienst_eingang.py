@@ -402,12 +402,6 @@ def eingang_wege(app: FastAPI, speicher: Speicher, angemeldet: Callable[[Request
         starten(_lauf(speicher, pruefer, ich.org, auftrag, uhr))
 
     # --- Lesen ------------------------------------------------------------------------------
-    @app.get("/v1/mitglieder")
-    def mitglieder_lesen(ich: Angemeldet = Depends(angemeldet)):
-        abteilungen = abteilungen_von(speicher, ich)
-        return [{"id": m.id, "name": m.name, "stufe": m.stufe, "abteilung": _abteilung(abteilungen, m.abteilung_id)}
-                for m in speicher.mitglieder(ich.org)]
-
     @app.get("/v1/eingang")
     def eingang_lesen(ich: Angemeldet = Depends(angemeldet)):
         sichtbar = [p for p in speicher.projekte(ich.org)

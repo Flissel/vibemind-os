@@ -22,6 +22,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Literal, get_args
 
+from spaces.portfolio import rechte
 from spaces.portfolio.modell import Mitglied, Projekt, ProjektStand
 
 Klasse = Literal["offen", "intern", "vertraulich"]
@@ -88,6 +89,9 @@ FELDKLASSE: dict[str, dict[str, Klasse]] = {
     "herkunft": {"eingereicht_von": _O, "bewertung": _O, "profiteure": _I},
     # Ein Eintrag der Hinweise: welches Projekt, was gescheitert ist (ein fester Satz), wann.
     "hinweis": {"projekt": _O, "was": _O, "grund_satz": _O, "am": _O},
+    # Ein Mitglied in `GET /v1/mitglieder` und den Wegen der Einordnung. Kein Projekt: `intern` sieht hier
+    # nur, wer einordnen darf (`klassen_mitglieder`).
+    "mitglied": {"id": _O, "name": _O, "stufe": _O, "abteilung": _O, "zugang_kennung": _I},
 }
 
 # Je Objektart die Felder, die Unterfelder in der Tabelle haben (`fortschritt` fuer `fortschritt.prozent`).
@@ -115,6 +119,12 @@ def klassen(wer: Mitglied, projekt: Projekt, beteiligt: bool) -> frozenset[Klass
     if projekt.stand in VORHABEN_STAENDE and (wer.id == projekt.eingereicht_von_id or wer.stufe == "leitung"):
         return sicht | _OFFEN_INTERN
     return sicht
+
+
+def klassen_mitglieder(wer: Mitglied) -> frozenset[Klasse]:
+    """Die Klassen, die `wer` an den Mitgliedern der Organisation sieht: `intern` (die Zugangskennung) nur die
+    Geschaeftsfuehrung, alle anderen Name, Abteilung und Stufe."""
+    return _OFFEN_INTERN if rechte.darf_einordnen(wer) else _OFFEN
 
 
 def zeigen(art: str, daten: Mapping[str, object], erlaubt: frozenset[Klasse]) -> dict:

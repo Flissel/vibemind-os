@@ -37,6 +37,14 @@ Projekts nur angehaengt wird und keine Projektdaten nennt. Ein beendetes Ziel ni
 (`Ungueltig`); wer schon darauf einzahlt, behaelt es. Die Beispielfirma fuellt Abteilungen und Ziele mit
 `abteilung_einspielen` und `ziel_einspielen`, ohne Pruefung und ohne Verlauf der Organisation.
 
+Wer neu kommt, hat nur eine Kennung des Zugangsdienstes (`member:<id>`). Er meldet sich mit seinem Namen
+(`anwaerter_melden`) und wartet als Anwaerter, bis die Geschaeftsfuehrung ihn einordnet (`einordnen`, dann ein
+Mitglied mit `zugang_kennung`) oder ablehnt (`anwaerter_ablehnen`; neu melden erst nach `ABGELEHNT_SPERRE`).
+`einordnung_aendern` laesst die Organisation nie ohne Geschaeftsfuehrung, geprueft unter demselben Schloss wie das
+Schreiben. `erste_geschaeftsfuehrung` richtet eine Organisation ohne Mitglieder ein (nur ueber die Kommandozeile).
+Jeder dieser Aufrufe haengt einen Eintrag an den Verlauf der Organisation; der einer Meldung hat keinen Urheber.
+Geloescht wird niemand: Wer gehen soll, verliert den Bereich beim Zugangsdienst.
+
 Die Regeln, die auch bei gleichzeitigen Aufrufen halten muessen (ein Pruefauftrag zur Zeit,
 eine Entscheidung je Vorhaben, fortlaufende Kurzzeichen, die Tagesgrenze je Lauf, ein Gespraech
 wird nur einmal und nur ganz uebernommen, ein Plan wirkt nur einmal und nur ganz), stehen hier unter
@@ -77,6 +85,7 @@ from spaces.portfolio.modell import (
     Abteilung,
     Anlass,
     Anteil,
+    Anwaerter,
     Arbeitspaket,
     Art,
     EntscheidungsArt,
@@ -84,7 +93,10 @@ from spaces.portfolio.modell import (
     MONAT_FEHLER,
     PLAN_BEGRUENDUNG_MAX,
     ABTEILUNG_NAME_MAX,
+    MITGLIED_NAME_MAX,
+    STUFEN,
     ZIEL_TEXT_MAX,
+    ZUGANG_KENNUNG_MAX,
     Kapazitaet,
     Mitglied,
     OrgEintrag,
@@ -146,6 +158,10 @@ _ZUGRIFFE_MAX = 200  # so viele Eintraege liefert `zugriffe` hoechstens, wenn ni
 _ORG_VERLAUF_MAX = 200  # so viele Eintraege liefert `org_verlauf` hoechstens, wenn nichts anderes verlangt ist
 # Gruende fuer `Gesperrt` bei der Pflege der Organisation: das Ziel ist schon beendet.
 ORG_GRUENDE = ("schon_beendet",)
+# Gruende fuer `Gesperrt` beim Melden und Einordnen: eine abgelehnte Kennung meldet sich zu frueh neu, die letzte
+# Geschaeftsfuehrung wuerde herabgestuft, oder die Organisation hat schon Mitglieder (erste Geschaeftsfuehrung).
+EINORDNEN_GRUENDE = ("abgelehnt", "letzte_geschaeftsfuehrung", "schon_eingerichtet")
+ABGELEHNT_SPERRE = timedelta(hours=24)  # so lange nimmt eine abgelehnte Kennung keine neue Meldung an
 ZIEL_BEENDET = "Dieses Unternehmensziel ist beendet und steht nicht mehr zur Auswahl"
 
 
@@ -200,7 +216,7 @@ class Ungueltig(ValueError):
 
 class Gesperrt(Exception):
     """Der Aufruf ist im jetzigen Stand nicht erlaubt. `grund` aus `GRUENDE`, `GESPRAECH_GRUENDE`, `PLAN_GRUENDE`,
-    `VERTRAG_GRUENDE` oder `PFLEGE_GRUENDE`."""
+    `VERTRAG_GRUENDE`, `PFLEGE_GRUENDE`, `ORG_GRUENDE` oder `EINORDNEN_GRUENDE`."""
 
     def __init__(self, grund: str) -> None:
         super().__init__(grund)
@@ -309,6 +325,16 @@ class Speicher(Protocol):
     def ziel_anlegen(self, org: str, text: str, urheber_id: str, jetzt: datetime) -> Ziel: ...
     def ziel_beenden(self, org: str, ziel_id: str, grund: str, urheber_id: str, jetzt: datetime) -> Ziel: ...
     def org_verlauf(self, org: str, hoechstens: int = _ORG_VERLAUF_MAX) -> list[OrgEintrag]: ...
+    def mitglied_zu_kennung(self, org: str, kennung: str) -> Mitglied | None: ...
+    def anwaerter_melden(self, org: str, kennung: str, name: str, jetzt: datetime) -> Anwaerter: ...
+    def anwaerter(self, org: str) -> list[Anwaerter]: ...
+    def einordnen(self, org: str, anwaerter_id: str, abteilung_id: str, stufe: Stufe, urheber_id: str,
+                  jetzt: datetime) -> Mitglied: ...
+    def anwaerter_ablehnen(self, org: str, anwaerter_id: str, grund: str, urheber_id: str, jetzt: datetime) -> None: ...
+    def einordnung_aendern(self, org: str, mitglied_id: str, abteilung_id: str, stufe: Stufe, urheber_id: str,
+                           jetzt: datetime) -> Mitglied: ...
+    def erste_geschaeftsfuehrung(self, org: str, kennung: str, name: str, abteilung_name: str,
+                                 jetzt: datetime) -> Mitglied: ...
 
 
 @dataclass
@@ -334,6 +360,8 @@ class _Bestand:
     plaene: dict[str, PlanVorschlag] = field(default_factory=dict)
     zugriffe: list[Zugriff] = field(default_factory=list)  # aeltester zuerst, nur angehaengt
     org_verlauf: list[OrgEintrag] = field(default_factory=list)  # aeltester zuerst, nur angehaengt
+    anwaerter: dict[str, Anwaerter] = field(default_factory=dict)  # nur die wartenden, in der Reihenfolge der Meldung
+    abgelehnt: dict[str, datetime] = field(default_factory=dict)  # je Zugangskennung die letzte Ablehnung
 
 
 def _kennung() -> str:
@@ -363,6 +391,33 @@ def _zeile(wert: object, bezeichnung: str, hoechstens: int) -> str:
     if "\n" in text or "\r" in text:
         raise Ungueltig(f"{bezeichnung} muss in einer Zeile stehen")
     return text
+
+
+def _zugang(kennung: object) -> str:
+    """Eine Kennung des Zugangsdienstes: 1 bis 200 Zeichen ohne Leerraum, sonst `Ungueltig`.
+
+    Sie wird nicht bereinigt, denn sie muss genau der Kennung der Anmeldung entsprechen.
+    """
+    if (not isinstance(kennung, str) or not 1 <= len(kennung) <= ZUGANG_KENNUNG_MAX
+            or any(zeichen.isspace() for zeichen in kennung)):
+        raise Ungueltig(f"Kennung muss 1 bis {ZUGANG_KENNUNG_MAX} Zeichen ohne Leerraum haben")
+    return kennung
+
+
+def _stufe(stufe: object) -> None:
+    if not isinstance(stufe, str) or stufe not in STUFEN:
+        raise Ungueltig(f"Stufe muss eine von {', '.join(STUFEN)} sein")
+
+
+def _mitglied_mit_kennung(b: _Bestand, kennung: object) -> Mitglied | None:
+    if not isinstance(kennung, str) or not kennung:
+        return None
+    return next((m for m in b.mitglieder.values() if m.zugang_kennung == kennung), None)
+
+
+def _einordnung_text(mitglied: Mitglied, abteilung: Abteilung | None) -> str:
+    """Wie der Verlauf der Organisation eine Einordnung nennt: "<Name>: <Abteilung>, <Stufe>"."""
+    return f"{mitglied.name}: {abteilung.name if abteilung else '?'}, {mitglied.stufe}"
 
 
 def _angaben_gueltig(b: _Bestand, angaben: object, bisheriges_ziel: str | None = None) -> None:
@@ -1477,6 +1532,144 @@ class SpeicherImGedaechtnis:
         with self._schloss:
             return list(reversed(self._bestand(org).org_verlauf))[:hoechstens]
 
+    # --- Anwaerter und Einordnung: wer neu kommt, meldet sich; die Geschaeftsfuehrung ordnet ein ---
+    def mitglied_zu_kennung(self, org: str, kennung: str) -> Mitglied | None:
+        """Das Mitglied mit dieser Zugangskennung, oder None (Anwaerter, unbekannt oder andere Organisation)."""
+        with self._schloss:
+            return _mitglied_mit_kennung(self._bestand(org), kennung)
+
+    def anwaerter(self, org: str) -> list[Anwaerter]:
+        """Die wartenden Anwaerter, in der Reihenfolge ihrer Meldung."""
+        with self._schloss:
+            return list(self._bestand(org).anwaerter.values())
+
+    def anwaerter_melden(self, org: str, kennung: str, name: str, jetzt: datetime) -> Anwaerter:
+        """Eine Kennung des Zugangsdienstes meldet sich mit ihrem Namen und wartet dann auf die Einordnung.
+
+        Die Organisation muss es geben (`NichtGefunden`). Kennung und Name pruefen `_zugang` und `_zeile`
+        (`Ungueltig`; der Name ohne Rand, 1 bis 80 Zeichen in einer Zeile). Ist die Kennung schon Mitglied oder
+        Anwaerter: `Doppelt`. Wurde sie vor weniger als `ABGELEHNT_SPERRE` abgelehnt: `Gesperrt("abgelehnt")`.
+        Ein Eintrag `anwaerter_gemeldet` (neu: der Name) ohne Urheber, denn ein Anwaerter ist kein Mitglied.
+        """
+        with self._schloss:
+            b = self._orgs.get(org)
+            if b is None:
+                raise NichtGefunden(org)
+            kennung = _zugang(kennung)
+            text = _zeile(name, "Name", MITGLIED_NAME_MAX)
+            if _mitglied_mit_kennung(b, kennung) is not None or any(a.kennung == kennung
+                                                                     for a in b.anwaerter.values()):
+                raise Doppelt(kennung)
+            abgelehnt_am = b.abgelehnt.get(kennung)
+            if abgelehnt_am is not None and jetzt - abgelehnt_am < ABGELEHNT_SPERRE:
+                raise Gesperrt("abgelehnt")
+            anwaerter = Anwaerter(id=_kennung(), kennung=kennung, name=text, gemeldet_am=jetzt)
+            b.anwaerter[anwaerter.id] = anwaerter
+            self._org_anhaengen(b, "", jetzt, "anwaerter_gemeldet", "", text)
+            return anwaerter
+
+    def einordnen(self, org: str, anwaerter_id: str, abteilung_id: str, stufe: Stufe, urheber_id: str,
+                  jetzt: datetime) -> Mitglied:
+        """Macht aus einem Anwaerter ein Mitglied mit Abteilung und Stufe. Rechte prueft der Dienst.
+
+        Unbekannter Anwaerter, unbekannte Abteilung: `NichtGefunden`; eine Stufe, die es nicht gibt: `Ungueltig`.
+        Das Mitglied behaelt Name und Zugangskennung des Anwaerters, der Anwaerter ist danach weg. Ein Eintrag
+        `eingeordnet` mit "<Name>: <Abteilung>, <Stufe>".
+        """
+        with self._schloss:
+            b = self._bestand(org)
+            anwaerter = _gefunden(b.anwaerter, anwaerter_id)
+            abteilung = _gefunden(b.abteilungen, abteilung_id)
+            _gefunden(b.mitglieder, urheber_id)
+            _stufe(stufe)
+            mitglied = Mitglied(id=_kennung(), name=anwaerter.name, abteilung_id=abteilung.id, stufe=stufe,
+                                zugang_kennung=anwaerter.kennung)
+            del b.anwaerter[anwaerter.id]
+            b.mitglieder[mitglied.id] = mitglied
+            self._org_anhaengen(b, urheber_id, jetzt, "eingeordnet", "", _einordnung_text(mitglied, abteilung))
+            return mitglied
+
+    def anwaerter_ablehnen(self, org: str, anwaerter_id: str, grund: str, urheber_id: str, jetzt: datetime) -> None:
+        """Lehnt einen Anwaerter ab, mit Grund (1 bis 1000 Zeichen, `Ungueltig`). Rechte prueft der Dienst.
+
+        Der Anwaerter ist danach weg; seine Kennung meldet sich erst nach `ABGELEHNT_SPERRE` neu. Ein Eintrag
+        `anwaerter_abgelehnt` mit dem Namen und dem Grund.
+        """
+        with self._schloss:
+            b = self._bestand(org)
+            anwaerter = _gefunden(b.anwaerter, anwaerter_id)
+            _gefunden(b.mitglieder, urheber_id)
+            text = _text(grund)
+            if text is None:
+                raise Ungueltig(f"Grund muss 1 bis {_TEXT_MAX} Zeichen haben")
+            del b.anwaerter[anwaerter.id]
+            b.abgelehnt[anwaerter.kennung] = jetzt
+            self._org_anhaengen(b, urheber_id, jetzt, "anwaerter_abgelehnt", anwaerter.name, text)
+
+    def einordnung_aendern(self, org: str, mitglied_id: str, abteilung_id: str, stufe: Stufe, urheber_id: str,
+                           jetzt: datetime) -> Mitglied:
+        """Neue Abteilung oder Stufe fuer ein Mitglied. Rechte prueft der Dienst.
+
+        Unbekanntes Mitglied oder unbekannte Abteilung: `NichtGefunden`; falsche Stufe oder nichts geaendert:
+        `Ungueltig`. Wuerde die Organisation dadurch ohne Geschaeftsfuehrung sein:
+        `Gesperrt("letzte_geschaeftsfuehrung")`, geprueft unter demselben Schloss wie das Schreiben. Ein Eintrag
+        `einordnung_geaendert` mit alter und neuer Einordnung.
+        """
+        with self._schloss:
+            b = self._bestand(org)
+            alt = _gefunden(b.mitglieder, mitglied_id)
+            abteilung = _gefunden(b.abteilungen, abteilung_id)
+            _gefunden(b.mitglieder, urheber_id)
+            _stufe(stufe)
+            if (alt.abteilung_id, alt.stufe) == (abteilung.id, stufe):
+                raise Ungueltig("An der Einordnung ändert sich nichts")
+            if alt.stufe == "geschaeftsfuehrung" and stufe != "geschaeftsfuehrung" and not any(
+                    m.stufe == "geschaeftsfuehrung" for m in b.mitglieder.values() if m.id != alt.id):
+                raise Gesperrt("letzte_geschaeftsfuehrung")
+            neu = replace(alt, abteilung_id=abteilung.id, stufe=stufe)
+            b.mitglieder[alt.id] = neu
+            bisher = b.abteilungen.get(alt.abteilung_id)
+            self._org_anhaengen(b, urheber_id, jetzt, "einordnung_geaendert", _einordnung_text(alt, bisher),
+                                _einordnung_text(neu, abteilung))
+            return neu
+
+    def erste_geschaeftsfuehrung(self, org: str, kennung: str, name: str, abteilung_name: str,
+                                 jetzt: datetime) -> Mitglied:
+        """Die erste Geschaeftsfuehrung einer Organisation; nur der Befehl auf der Kommandozeile ruft das.
+
+        Nur solange die Organisation kein Mitglied hat, sonst `Gesperrt("schon_eingerichtet")`; die Organisation
+        selbst entsteht dabei, wenn es sie noch nicht gibt. Kennung, Name und Name der Abteilung pruefen `_zugang`
+        und `_zeile` (`Ungueltig`). Die Abteilung wird gesucht wie beim Anlegen (ohne Ruecksicht auf Gross- und
+        Kleinschreibung) und nur angelegt, wenn es sie nicht gibt (dann ein Eintrag `abteilung_angelegt`). Wartet
+        die Kennung schon als Anwaerter, ist sie danach keiner mehr. Ein Eintrag `erste_geschaeftsfuehrung` mit
+        "<Name>: <Abteilung>"; Urheber beider Eintraege ist die neue Geschaeftsfuehrung.
+        """
+        with self._schloss:
+            kennung = _zugang(kennung)
+            text = _zeile(name, "Name", MITGLIED_NAME_MAX)
+            abteilung_text = _zeile(abteilung_name, "Name einer Abteilung", ABTEILUNG_NAME_MAX)
+            b = self._orgs.get(org) or _Bestand()
+            if b.mitglieder:
+                raise Gesperrt("schon_eingerichtet")
+            abteilung = next((a for a in b.abteilungen.values()
+                              if a.name.strip().casefold() == abteilung_text.casefold()), None)
+            neue_abteilung = abteilung is None
+            if abteilung is None:
+                abteilung = Abteilung(id=_kennung(), name=abteilung_text)
+            mitglied = Mitglied(id=_kennung(), name=text, abteilung_id=abteilung.id, stufe="geschaeftsfuehrung",
+                                zugang_kennung=kennung)
+            # Ab hier wird geschrieben; nichts davon kann noch scheitern.
+            self._orgs[org] = b
+            b.abteilungen[abteilung.id] = abteilung
+            b.mitglieder[mitglied.id] = mitglied
+            for a in [a for a in b.anwaerter.values() if a.kennung == kennung]:
+                del b.anwaerter[a.id]
+            if neue_abteilung:
+                self._org_anhaengen(b, mitglied.id, jetzt, "abteilung_angelegt", "", abteilung.name)
+            self._org_anhaengen(b, mitglied.id, jetzt, "erste_geschaeftsfuehrung", "",
+                                f"{mitglied.name}: {abteilung.name}")
+            return mitglied
+
     # --- Nur zum Befuellen, ohne Verlauf --------------------------------------------------
     def abteilung_einspielen(self, org: str, name: str) -> Abteilung:
         """Eine Abteilung ohne Pruefung und ohne Verlauf der Organisation (Beispielfirma, Tests)."""
@@ -1485,11 +1678,17 @@ class SpeicherImGedaechtnis:
             self._orgs.setdefault(org, _Bestand()).abteilungen[abteilung.id] = abteilung
             return abteilung
 
-    def mitglied_anlegen(self, org: str, name: str, abteilung_id: str, stufe: Stufe) -> Mitglied:
+    def mitglied_anlegen(self, org: str, name: str, abteilung_id: str, stufe: Stufe,
+                         zugang_kennung: str | None = None) -> Mitglied:
+        """Ein Mitglied ohne Verlauf der Organisation (Beispielfirma, Tests). Eine Zugangskennung gibt es nur einmal
+        (`Doppelt`)."""
         with self._schloss:
             b = self._bestand(org)
             _gefunden(b.abteilungen, abteilung_id)
-            mitglied = Mitglied(id=_kennung(), name=name, abteilung_id=abteilung_id, stufe=stufe)
+            if zugang_kennung is not None and _mitglied_mit_kennung(b, zugang_kennung) is not None:
+                raise Doppelt(zugang_kennung)
+            mitglied = Mitglied(id=_kennung(), name=name, abteilung_id=abteilung_id, stufe=stufe,
+                                zugang_kennung=zugang_kennung)
             b.mitglieder[mitglied.id] = mitglied
             return mitglied
 

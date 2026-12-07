@@ -13,7 +13,7 @@ eingereichtes Vorhaben. Kapazitaet pflegt die Leitung der jeweiligen Abteilung.
 Den Vertrag (Stand und Verweis) setzt die Projektleitung; das Protokoll der Zugriffe auf
 vertrauliche Felder sieht nur die Geschaeftsfuehrung. Nach der Annahme pflegt die Projektleitung
 Name, Termin und Auftraggeber; eine neue Projektleitung benennt die Geschaeftsfuehrung. Die Organisation
-(Abteilungen, Ziele) pflegt nur die Geschaeftsfuehrung.
+(Abteilungen, Ziele) pflegt nur die Geschaeftsfuehrung; sie ordnet auch neue Personen (Anwaerter) ein.
 
 Beim Plan-Vorschlag des Agenten: das Ganze bestaetigt und einen neuen verlangt die Projektleitung,
 den Anteil einer Abteilung bestaetigt ihre Leitung (ohne Leitung die Geschaeftsfuehrung), verwerfen
@@ -112,6 +112,12 @@ def darf_projektleitung_benennen(wer: Mitglied) -> bool:
 
 def darf_organisation_pflegen(wer: Mitglied) -> bool:
     """Abteilungen anlegen und umbenennen, Ziele anlegen und beenden, den Verlauf der Organisation lesen:
+    nur die Geschaeftsfuehrung."""
+    return wer.stufe == "geschaeftsfuehrung"
+
+
+def darf_einordnen(wer: Mitglied) -> bool:
+    """Anwaerter sehen, einordnen und ablehnen, die Einordnung eines Mitglieds aendern, Zugangskennungen sehen:
     nur die Geschaeftsfuehrung."""
     return wer.stufe == "geschaeftsfuehrung"
 

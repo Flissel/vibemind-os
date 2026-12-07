@@ -40,7 +40,8 @@ def c(speicher):
     def client(name: str) -> TestClient:
         if name not in clients:
             mitglied = person(speicher, name)
-            clients[name] = TestClient(app_bauen(speicher, lambda r: Angemeldet(ORG, mitglied), uhr=lambda: SPAETER))
+            anmeldung = Angemeldet(ORG, mitglied, f"member:{mitglied.id}")
+            clients[name] = TestClient(app_bauen(speicher, lambda r: anmeldung, uhr=lambda: SPAETER))
         return clients[name]
 
     return client
@@ -48,7 +49,7 @@ def c(speicher):
 
 @pytest.fixture
 def app(speicher):
-    return app_bauen(speicher, lambda r: Angemeldet(ORG, person(speicher, "Ilja")))
+    return app_bauen(speicher, lambda r: Angemeldet(ORG, person(speicher, "Ilja"), "member:ilja"))
 
 
 @pytest.fixture
@@ -180,7 +181,10 @@ def test_unbekannt_und_fremd_sind_404(c, speicher, ilja):
         antwort = c("Ilja").get(weg)
         assert antwort.status_code == 404
         assert set(antwort.json()) == {"fehler"}
-    fremd = TestClient(app_bauen(speicher, lambda r: Angemeldet("andere", ilja)))
+    # Eine Leitung der anderen Organisation; ein Mitglied gibt es nur in seiner eigenen.
+    olga = speicher.mitglied_anlegen("andere", "Olga", speicher.abteilung_einspielen("andere", "Vertrieb").id,
+                                     "leitung")
+    fremd = TestClient(app_bauen(speicher, lambda r: Angemeldet("andere", olga, "member:olga")))
     assert fremd.get(f"/v1/projekte/{kp(c)['id']}").status_code == 404
     assert fremd.get(f"/v1/portfolios/{ilja.abteilung_id}").status_code == 404
     assert fremd.put(f"/v1/arbeitspakete/{ein_it_paket(c)}/stand", json={"stand": "erledigt"}).status_code == 404
@@ -190,7 +194,10 @@ def test_unbekannt_und_fremd_sind_404(c, speicher, ilja):
     neu = {"abteilung_id": abteilung_von(speicher, "Kemal"), "start_monat": "2026-12", "end_monat": "2027-01"}
     assert fremd.post(f"/v1/projekte/{newsletter(c)}/anteile", json=neu).status_code == 404
     assert kp(c)["fortschritt"]["prozent"] == 46
-    assert fremd.get("/v1/abteilungen").json() == []
+    assert [a["name"] for a in fremd.get("/v1/abteilungen").json()] == ["Vertrieb"]
+    # Ein Mitglied, als stamme es aus der anderen Organisation, ist dort nicht eingeordnet.
+    fremd_mit_ilja = TestClient(app_bauen(speicher, lambda r: Angemeldet("andere", ilja, "member:ilja")))
+    assert fremd_mit_ilja.get("/v1/abteilungen").status_code == 403
 
 
 def test_unbekannte_abteilung_beim_anteil_ist_404(c):
@@ -221,7 +228,8 @@ def test_ungeplanter_anteil_wird_beim_namen_genannt(c):
 
 def test_ich_und_abteilungen(c, speicher):
     ich = c("Ida").get("/v1/ich").json()
-    assert ich == {"mitglied": {"id": person(speicher, "Ida").id, "name": "Ida", "stufe": "leitung",
+    assert ich == {"eingeordnet": True, "anwaerter": False,
+                   "mitglied": {"id": person(speicher, "Ida").id, "name": "Ida", "stufe": "leitung",
                                 "abteilung": {"id": abteilung_von(speicher, "Ida"), "name": "IT"}}}
     assert [a["name"] for a in c("Ida").get("/v1/abteilungen").json()] == ["IT", "Kundenservice", "Marketing"]
 
@@ -336,7 +344,8 @@ def test_unerwarteter_fehler_verraet_nichts(speicher, ilja):
         def __getattr__(self, name):
             raise RuntimeError("geheime Einzelheit")
 
-    client = TestClient(app_bauen(Kaputt(), lambda r: Angemeldet(ORG, ilja)), raise_server_exceptions=False)
+    client = TestClient(app_bauen(Kaputt(), lambda r: Angemeldet(ORG, ilja, "member:ilja")),
+                        raise_server_exceptions=False)
     antwort = client.get("/v1/abteilungen")
     assert antwort.status_code == 500
     assert set(antwort.json()) == {"fehler"}
@@ -376,7 +385,8 @@ def test_projekt_laedt_auch_wenn_dazwischen_ein_anteil_entsteht(c, speicher):
     projekt_id = newsletter(c)
     mara = person(speicher, "Mara")
     doppel = _NeuerAnteilZwischenDenLesern(speicher, abteilung_von(speicher, "Kemal"), mara.id)
-    client = TestClient(app_bauen(doppel, lambda r: Angemeldet(ORG, mara)), raise_server_exceptions=False)
+    client = TestClient(app_bauen(doppel, lambda r: Angemeldet(ORG, mara, "member:mara")),
+                        raise_server_exceptions=False)
     doppel.scharf = True
     antwort = client.get(f"/v1/projekte/{projekt_id}")
     assert doppel.scharf is False  # der neue Anteil ist wirklich zwischen den Lesern entstanden

@@ -9,7 +9,11 @@ steht bei den Tests.
     python -m spaces.portfolio.tests.vorschau --port 8184 --abo
 
 Ohne Cookie gilt die erste Person aus `/vorschau/personen`; ein Cookie mit unbekannter Kennung
-gilt als nicht angemeldet (401).
+gilt als nicht angemeldet (401). Jede Person der Beispielfirma kommt mit ihrer Zugangskennung
+`member:vorschau-<n>`. Der Cookie `anwaerter` (auch ueber `POST /vorschau/sicht-als` mit
+`{"mitglied_id": "anwaerter"}`) zeigt eine neue Person mit der Kennung `member:vorschau-anwaerter`: Sie
+hat sich noch nicht gemeldet, sieht nichts und kann sich melden; danach ordnet die Geschaeftsfuehrung sie
+ein, und derselbe Cookie zeigt sie als Mitglied.
 
 Ohne `--abo` bewerten, fuehren und planen die Beispiel-Umsetzungen (kein Modell, kein Netz). Mit
 `--abo` kommen `AboPruefer`, `AboFuehrer` und `AboPlaner` ueber einen Anschluss aus der Umgebung
@@ -43,6 +47,9 @@ PORT = 8184
 COOKIE = "portfolio_sicht_als"
 
 PERSON_UNBEKANNT = "Diese Person gibt es hier nicht."
+ANWAERTER = "anwaerter"  # Wert des Cookies fuer die Sicht als neue Person
+ANWAERTER_KENNUNG = "member:vorschau-anwaerter"
+ANWAERTER_NAME = "Neue Person"
 ABO_VARIABLEN = ("PORTFOLIO_ABO_URL", "PORTFOLIO_ABO_SCHLUESSEL")
 ABO_FEHLT_SATZ = "Mit --abo startet die Vorschau nur mit vollständiger Umgebung, es fehlt: {namen}."
 
@@ -86,13 +93,13 @@ def vorschau_app(jetzt: datetime | None = None, pruefer: Pruefer | None = None,
         return sorted(liste, key=lambda p: (p["abteilung"], p["name"]))
 
     def wer(request: Request) -> Angemeldet:
-        kennung = request.cookies.get(COOKIE)
-        if kennung is None:
-            return Angemeldet(ORG, speicher.mitglied(ORG, personen()[0]["id"]))
-        mitglied = speicher.mitglied(ORG, kennung)
-        if mitglied is None:
+        wahl = request.cookies.get(COOKIE)
+        if wahl == ANWAERTER:  # bis zur Einordnung ohne Mitglied
+            return Angemeldet(ORG, speicher.mitglied_zu_kennung(ORG, ANWAERTER_KENNUNG), ANWAERTER_KENNUNG)
+        mitglied = speicher.mitglied(ORG, wahl if wahl is not None else personen()[0]["id"])
+        if mitglied is None or mitglied.zugang_kennung is None:
             raise NichtAngemeldet()
-        return Angemeldet(ORG, mitglied)
+        return Angemeldet(ORG, mitglied, mitglied.zugang_kennung)
 
     mehr = {"starten": starten} if starten is not None else {}
     app = app_bauen(speicher, wer, uhr=uhr, pruefer=pruefer or BeispielPruefer(),
@@ -104,11 +111,14 @@ def vorschau_app(jetzt: datetime | None = None, pruefer: Pruefer | None = None,
 
     @app.post("/vorschau/sicht-als")
     def sicht_als(rumpf: SichtAls):
-        mitglied = speicher.mitglied(ORG, rumpf.mitglied_id)
-        if mitglied is None:
-            return JSONResponse(status_code=404, content={"fehler": PERSON_UNBEKANNT})
-        antwort = JSONResponse({"id": mitglied.id, "name": mitglied.name})
-        antwort.set_cookie(COOKIE, mitglied.id, path="/", httponly=True, samesite="lax")
+        if rumpf.mitglied_id == ANWAERTER:
+            antwort = JSONResponse({"id": ANWAERTER, "name": ANWAERTER_NAME})
+        else:
+            mitglied = speicher.mitglied(ORG, rumpf.mitglied_id)
+            if mitglied is None:
+                return JSONResponse(status_code=404, content={"fehler": PERSON_UNBEKANNT})
+            antwort = JSONResponse({"id": mitglied.id, "name": mitglied.name})
+        antwort.set_cookie(COOKIE, rumpf.mitglied_id, path="/", httponly=True, samesite="lax")
         return antwort
 
     return app

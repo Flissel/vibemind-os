@@ -159,8 +159,8 @@ def test_jede_verlaufsart_hat_ein_wort():
     """Jede Art, die der Speicher in den Verlauf schreibt, hat auf der Seite Projekt ein Wort."""
     speicher = (WEB.parent / "speicher.py").read_text(encoding="utf-8")
     # Ohne die Arten des Verlaufs der Organisation (`_org_anhaengen`): die stehen an keinem Projekt.
-    org_arten = set(re.findall(r'_org_anhaengen\([^"()]*?jetzt,\s*"([a-z_]+)",', speicher))
-    assert {"abteilung_angelegt", "ziel_beendet"} <= org_arten
+    org_arten = set(re.findall(r'_org_anhaengen\([^()]*?jetzt,\s*"([a-z_]+)",', speicher))
+    assert {"abteilung_angelegt", "ziel_beendet", "anwaerter_gemeldet", "eingeordnet"} <= org_arten
     arten = set(re.findall(r'jetzt,\s*"([a-z_]+)",', speicher)) - org_arten
     assert {"aus_gespraech", "plan_vorgeschlagen", "plan_gescheitert", "plan_anteil_bestaetigt", "plan_bestaetigt",
             "plan_verworfen", "plan_gilt", "entscheidung"} <= arten

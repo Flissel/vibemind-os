@@ -17,6 +17,7 @@ from datetime import date, datetime
 from typing import Literal, get_args
 
 Stufe = Literal["mitarbeit", "leitung", "geschaeftsfuehrung"]
+STUFEN: tuple[Stufe, ...] = get_args(Stufe)
 ProjektStand = Literal["vorhaben", "in_pruefung", "angenommen", "laeuft", "abgeschlossen",
                        "abgelehnt", "zurueckgestellt", "ruht", "abgebrochen"]
 PaketStand = Literal["offen", "in_arbeit", "erledigt"]
@@ -50,6 +51,8 @@ PLAN_BEGRUENDUNG_MAX = 600
 VERTRAG_VERWEIS_MAX = 300
 ABTEILUNG_NAME_MAX = 80
 ZIEL_TEXT_MAX = 300
+MITGLIED_NAME_MAX = 80
+ZUGANG_KENNUNG_MAX = 200
 # Was ein Verweis auf den Vertrag nicht enthalten darf: etwas, das wie eine Kontonummer (IBAN) aussieht.
 # Geprueft nach NFKC (Ziffern und Buchstaben in voller Breite werden ASCII) und ohne Leerraum, ohne
 # Ruecksicht auf Gross- und Kleinschreibung.
@@ -64,10 +67,27 @@ class Abteilung:
 
 @dataclass(frozen=True)
 class Mitglied:
+    """Eine eingeordnete Person. `zugang_kennung` ist die Kennung des Zugangsdienstes (`member:<id>`), ueber
+    die der Dienst sie bei jeder Anfrage findet; sie sieht nur die Geschaeftsfuehrung (felder.py)."""
+
     id: str
     name: str
     abteilung_id: str
     stufe: Stufe
+    zugang_kennung: str | None = None
+
+
+@dataclass(frozen=True)
+class Anwaerter:
+    """Wer sich mit einer Kennung des Zugangsdienstes gemeldet hat und auf die Einordnung wartet.
+
+    Ein Anwaerter sieht nichts ausser dem Satz, dass die Geschaeftsfuehrung ihn noch einordnet.
+    """
+
+    id: str
+    kennung: str
+    name: str
+    gemeldet_am: datetime
 
 
 @dataclass(frozen=True)
