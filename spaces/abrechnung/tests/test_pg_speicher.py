@@ -26,6 +26,8 @@ from spaces.abrechnung.pg_speicher import PgSpeicher
 from spaces.abrechnung.speicher import (
     FASSUNG_VERWORFEN,
     GESTOERT,
+    NUR_ANGENOMMENES,
+    VERTRAG_SPERRT,
     Eintrag,
     Gesperrt,
     Gestoert,
@@ -501,3 +503,192 @@ def test_neue_fassung_zwischen_den_anfragen_bleibt_ungesehen(datenbank: tuple[pg
         monkeypatch.undo()
         assert len(dazwischen) == 1 and [x.id for x in s.pakete("o1")] == [p.id]
         assert [len(f.positionen) for f in s.fassungen("o1")] == [1, 1]
+
+
+# --- Vertrag unterschrieben ------------------------------------------------------------------------
+
+PROBE = ("Probe GmbH", "Probeweg 1", "probe@example.org", "DE000000000")
+
+
+def angenommenes_projekt(s: PgSpeicher, org: str, kontakt: str) -> Angebot:
+    """Ein Angebot an ein Projekt mit dem Sales-Kontakt `kontakt`, gesendet und angenommen."""
+    a = s.angebot_speichern(org, None, None, None, [E("beratung", 100)], 30, M, T, projekt_ref="probe-projekt",
+                            kontakt_ref=kontakt)
+    s.angebot_senden(org, a.id, a.version, None, M, T, empfaenger_name="Probe GmbH")
+    return s.angebot_entscheiden(org, a.id, "angenommen", "", M, T)
+
+
+def warten_bis_einer_wartet(verwalter: pg.Dsn) -> None:
+    """Bis eine Verbindung der Dienst-Rolle auf eine Sperre wartet."""
+    with pg.verbinden(verwalter) as beobachter:
+        ende = time.monotonic() + FRIST
+        while not beobachter.execute(
+                "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database()"
+                " AND usename = %s AND wait_event_type = 'Lock'", (pg.ROLLE,)).fetchone()[0]:  # type: ignore[index]
+            assert time.monotonic() < ende, "Niemand wartet auf die Sperre."
+            time.sleep(0.01)
+
+
+def erst_haelt_einer(monkeypatch: pytest.MonkeyPatch, verwalter: pg.Dsn, schritt: str,
+                     halter: Callable[[], Any], wartender: Callable[[], Any]) -> list[Any]:
+    """`halter` laeuft bis hinter den Schritt `schritt` (das Angebot ist dann gesperrt) und haelt dort an,
+    bis `wartender` auf die Sperre wartet; dann laufen beide zu Ende. Je Aufgabe Ergebnis oder Ausnahme."""
+    im_schritt, weiter = threading.Event(), threading.Event()
+    echt = getattr(pg_speicher, schritt)
+
+    def gebremst(*args: Any, **kwargs: Any) -> Any:
+        ergebnis = echt(*args, **kwargs)
+        im_schritt.set()
+        assert weiter.wait(FRIST)
+        return ergebnis
+
+    ergebnisse: list[Any] = [None, None]
+
+    def lauf(i: int, aufgabe: Callable[[], Any]) -> None:
+        ergebnisse[i] = versuch(aufgabe)
+
+    with monkeypatch.context() as m:
+        m.setattr(pg_speicher, schritt, gebremst)
+        erster = threading.Thread(target=lauf, args=(0, halter), daemon=True)
+        zweiter = threading.Thread(target=lauf, args=(1, wartender), daemon=True)
+        erster.start()
+        try:
+            assert im_schritt.wait(FRIST), ergebnisse
+            zweiter.start()
+            warten_bis_einer_wartet(verwalter)
+        finally:
+            weiter.set()
+        erster.join(FRIST)
+        zweiter.join(FRIST)
+    assert not erster.is_alive() and not zweiter.is_alive()
+    return ergebnisse
+
+
+def test_vertrag_gleichzeitig_selbes_angebot(s: PgSpeicher):                     # Review Focus 1
+    """Zwei klicken zugleich „Vertrag unterschrieben“ am selben Angebot, mit verschiedenen Daten: genau
+    ein Vertrag und ein Kunde; beide bekommen denselben zurueck."""
+    for i in range(WIEDERHOLUNGEN):
+        org = f"o{i}"
+        s.fassung_anlegen(org, date(2026, 1, 1), [BERATUNG], M, T)
+        a = angenommenes_projekt(s, org, "lead-1")
+        eins, zwei = zugleich(
+            lambda a=a: s.vertrag_unterschreiben(org, a.id, *PROBE, M, T),                      # type: ignore[misc]
+            lambda a=a: s.vertrag_unterschreiben(org, a.id, "Probe AG", None, None, None, M, T))  # type: ignore[misc]
+        assert isinstance(eins, tuple) and eins == zwei, (eins, zwei)
+        vertrag, kunde = eins
+        assert s.vertraege(org) == [vertrag] and s.kunden(org) == [kunde] and kunde.kontakt_ref == "lead-1"
+        assert sorted(e.art for e in s.verlauf(org, ALLE) if e.art in ("kunde_angelegt", "vertrag_unterschrieben")) == [
+            "kunde_angelegt", "vertrag_unterschrieben"]
+
+
+def test_vertrag_gleichzeitig_selber_kontakt(s: PgSpeicher, monkeypatch: pytest.MonkeyPatch):  # Review Focus 2
+    """Zwei angenommene Angebote desselben Sales-Kontakts bekommen zugleich einen Vertrag. Beide haben
+    gelesen, dass es noch keinen Kunden gibt (eine Schranke hinter dem Schritt haelt sie dort zusammen);
+    beide legen einen an. Der Index haelt den Kontakt eindeutig: Der Verlierer bekommt `Gesperrt`
+    (BELEGT), nichts von ihm bleibt stehen, und sein zweiter Versuch ohne Daten nutzt den Kunden des
+    Gewinners."""
+    for i in range(5):
+        org = f"o{i}"
+        s.fassung_anlegen(org, date(2026, 1, 1), [BERATUNG], M, T)
+        a, b = angenommenes_projekt(s, org, "lead-1"), angenommenes_projekt(s, org, "lead-1")
+        schranke = threading.Barrier(2, timeout=FRIST)
+        echt = pg_speicher.neuer_vertrag
+
+        def zusammen(*args: Any) -> Any:
+            ergebnis = echt(*args)
+            schranke.wait()
+            return ergebnis
+
+        with monkeypatch.context() as m:
+            m.setattr(pg_speicher, "neuer_vertrag", zusammen)
+            ergebnisse = zugleich(lambda a=a: s.vertrag_unterschreiben(org, a.id, *PROBE, M, T),  # type: ignore[misc]
+                                  lambda b=b: s.vertrag_unterschreiben(org, b.id, *PROBE, M, T))  # type: ignore[misc]
+        gewonnen = [e for e in ergebnisse if isinstance(e, tuple)]
+        verloren = [e for e in ergebnisse if isinstance(e, Gesperrt)]
+        assert (len(gewonnen), len(verloren)) == (1, 1), ergebnisse
+        assert str(verloren[0]) == pg_speicher.BELEGT and verloren[0].__cause__ is None
+        [(vertrag, kunde)] = gewonnen
+        assert s.kunden(org) == [kunde] and s.vertraege(org) == [vertrag]
+        assert [e.art for e in s.verlauf(org, 2)] == ["vertrag_unterschrieben", "kunde_angelegt"]
+        verlierer = b if vertrag.angebot_id == a.id else a
+        zweiter, derselbe = s.vertrag_unterschreiben(org, verlierer.id, None, None, None, None, M, T)
+        assert derselbe == kunde and zweiter.kunde_id == kunde.id and s.kunden(org) == [kunde]
+        assert s.vertraege(org) == [zweiter, vertrag]
+
+
+def test_vertrag_und_berichtigen_gleichzeitig(s: PgSpeicher, datenbank: tuple[pg.Dsn, pg.Dsn],  # noqa: F811
+                                              monkeypatch: pytest.MonkeyPatch):
+    """Vertrag und Berichtigen am selben Angebot zugleich (READ COMMITTED, wie der Dienst schreibt): genau
+    einer gewinnt. Kommt der Vertrag zuerst, wartet das Berichtigen auf das Angebot, sieht danach den
+    Vertrag und bekommt VERTRAG_SPERRT. Kommt das Berichtigen zuerst, sieht der Vertrag danach den neuen
+    Stand und bekommt NUR_ANGENOMMENES. Nie steht ein Vertrag an einem Angebot, das nicht angenommen ist."""
+    s.fassung_anlegen("o1", date(2026, 1, 1), [BERATUNG], M, T)
+
+    def vertrag(a: Angebot) -> Callable[[], Any]:
+        return lambda: s.vertrag_unterschreiben("o1", a.id, *PROBE, M, T)
+
+    def berichtigen(a: Angebot) -> Callable[[], Any]:
+        return lambda: s.angebot_berichtigen("o1", a.id, "abgelehnt", "Kunde sagt ab", M, T)
+
+    # Der Vertrag haelt das Angebot, das Berichtigen wartet darauf.
+    a = angenommenes_projekt(s, "o1", "lead-a")
+    v, b = erst_haelt_einer(monkeypatch, datenbank[0], "neuer_vertrag", vertrag(a), berichtigen(a))
+    assert isinstance(v, tuple) and isinstance(b, Gesperrt) and str(b) == VERTRAG_SPERRT, (v, b)
+    assert s.angebot("o1", a.id) == a and [x.angebot_id for x in s.vertraege("o1")] == [a.id]
+    # Das Berichtigen haelt das Angebot, der Vertrag wartet darauf.
+    c = angenommenes_projekt(s, "o1", "lead-c")
+    b, v = erst_haelt_einer(monkeypatch, datenbank[0], "berichtigtes_angebot", berichtigen(c), vertrag(c))
+    assert isinstance(b, Angebot) and b.stand == "abgelehnt", b
+    assert isinstance(v, Gesperrt) and str(v) == NUR_ANGENOMMENES, v
+    assert s.angebot("o1", c.id) == b and [x.angebot_id for x in s.vertraege("o1")] == [a.id]
+    assert "lead-c" not in [k.kontakt_ref for k in s.kunden("o1")]
+    # Ohne Bremse, wie es kommt: immer genau einer.
+    for i in range(WIEDERHOLUNGEN):
+        x = angenommenes_projekt(s, "o1", f"lead-{i}")
+        v, b = zugleich(vertrag(x), berichtigen(x))
+        if isinstance(v, tuple):
+            assert isinstance(b, Gesperrt) and str(b) == VERTRAG_SPERRT, (v, b)
+        else:
+            assert isinstance(b, Angebot) and isinstance(v, Gesperrt) and str(v) == NUR_ANGENOMMENES, (v, b)
+    staende = {x.id: x.stand for x in s.angebote("o1")}
+    assert all(staende[x.angebot_id] == "angenommen" for x in s.vertraege("o1"))
+    assert len(s.vertraege("o1")) + sum(1 for x in staende.values() if x == "abgelehnt") == WIEDERHOLUNGEN + 2
+
+
+def test_vertrag_laesst_nichts_halb(s: PgSpeicher, datenbank: tuple[pg.Dsn, pg.Dsn],  # noqa: F811
+                                    monkeypatch: pytest.MonkeyPatch):
+    """Scheitert der Verlauf, nachdem Kunde und Vertrag geschrieben sind, bleibt nichts davon stehen."""
+    s.fassung_anlegen("o1", date(2026, 1, 1), [BERATUNG], M, T)
+    a = angenommenes_projekt(s, "o1", "lead-1")
+    vorher = (s.kunden("o1"), s.vertraege("o1"), s.verlauf("o1", ALLE))
+    geschrieben: list[int] = []
+    zaehlen = "SELECT (SELECT count(*) FROM abrechnung.kunde) + (SELECT count(*) FROM abrechnung.vertrag)"
+    echt = PgSpeicher._eintragen
+
+    def eintragen(selbst: PgSpeicher, conn: psycopg.Connection, org: str, jetzt: datetime, urheber: Urheber,
+                  e: Eintrag) -> None:
+        if e.art != "vertrag_unterschrieben":
+            return echt(selbst, conn, org, jetzt, urheber, e)
+        return kaputter_verlauf(geschrieben, zaehlen)(selbst, conn)
+
+    with monkeypatch.context() as m:
+        m.setattr(PgSpeicher, "_eintragen", eintragen)
+        with pytest.raises(RuntimeError):
+            s.vertrag_unterschreiben("o1", a.id, *PROBE, M, T)
+    assert geschrieben == [2]
+    assert (s.kunden("o1"), s.vertraege("o1"), s.verlauf("o1", ALLE)) == vorher
+    with pg.verbinden(datenbank[0]) as c:
+        assert c.execute("SELECT count(*) FROM abrechnung.vertrag").fetchone() == (0,)
+
+
+def test_belegter_kontakt_faengt_auch_die_datenbank(s: PgSpeicher, monkeypatch: pytest.MonkeyPatch):
+    """Ohne die Pruefung des Kerns haelt der Index `kunde_org_kontakt` den Sales-Kontakt eindeutig: Es
+    kommt `Gesperrt` mit dem Text des Kerns, ohne Ursache, und nichts ist geschrieben."""
+    s.kunde_anlegen("o1", "Probe GmbH", "", "", "lead-1", M, T)
+    vorher = (s.kunden("o1"), s.verlauf("o1", ALLE))
+    echt = pg_speicher.neuer_kunde
+    monkeypatch.setattr(pg_speicher, "neuer_kunde", lambda *args: echt(*args[:5], lambda _kontakt: False))
+    with pytest.raises(Gesperrt, match=f"^{re.escape(pg_speicher.BELEGT)}$") as fehler:
+        s.kunde_anlegen("o1", "Probe AG", "", "", "lead-1", M, T)
+    assert fehler.value.__cause__ is None and fehler.value.__suppress_context__
+    assert (s.kunden("o1"), s.verlauf("o1", ALLE)) == vorher

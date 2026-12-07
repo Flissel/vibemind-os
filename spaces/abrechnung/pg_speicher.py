@@ -21,6 +21,10 @@ oefter mit `Gesperrt`; die Probe des Speichers meldet eine solche Vorgabe). Eine
 ihren Positionen in einer Transaktion und aendert sich nie, darum hat jede gelesene Fassung alle
 ihre Positionen. Ein UPDATE, das nichts aendert, wird nie geschickt.
 
+Ein Vertrag sperrt zuerst sein Angebot (FOR UPDATE) wie das Berichtigen; beide laufen nacheinander,
+und das Berichtigen liest den Vertrag erst nach der Sperre. Den Kunden, der zum Angebot feststeht,
+liest der Vertrag geteilt (FOR SHARE).
+
 Kennungen haelt die Datenbank als uuid; nach aussen sind es 32 Hex-Zeichen ohne Striche. Eine
 Kennung in anderer Form ist unbekannt, wie im Speicher im Gedaechtnis. Zeitpunkte kommen in UTC
 zurueck, auf die Mikrosekunde. Organisation, Urheber und `jetzt` prueft `aufruf_pruefen` aus
@@ -52,9 +56,11 @@ from spaces.abrechnung.modell import (
     Position,
     Urheber,
     VerlaufsEintrag,
+    Vertrag,
     Zeile,
 )
 from spaces.abrechnung.speicher import (
+    BELEGT,
     FASSUNG_VERWORFEN,
     FASSUNG_ZU_FRUEH,
     GESTOERT,
@@ -73,6 +79,7 @@ from spaces.abrechnung.speicher import (
     gespeicherter_entwurf,
     neue_fassung,
     neuer_kunde,
+    neuer_vertrag,
     neues_paket,
     organisation_pruefen,
     verlauf_grenze,
@@ -99,14 +106,17 @@ SPALTEN: dict[str, tuple[str, ...]] = {
     "zaehler": ("org", "jahr", "laufend"),
     "verlauf": ("folge", "id", "org", "zeit", "urheber_name", "urheber_art", "urheber_kennung", "art", "bezug",
                 "alt", "neu"),
+    "vertrag": ("id", "org", "angebot_id", "kunde_id", "unterschrieben_am", "unterschrieben_von_name",
+                "unterschrieben_von_art", "folge"),
 }
-BELEGT = "Gerade ändert jemand anderes denselben Stand. Bitte noch einmal versuchen."
 # Eindeutigkeit und Reihe, die schon der Kern prueft; faengt sie erst die Datenbank, kommt derselbe
-# Fehler. `fassung_reihe` meldet die Pruefung beim Festschreiben (exclusion_violation).
+# Fehler. `fassung_reihe` meldet die Pruefung beim Festschreiben (exclusion_violation). Einen Sales-Kontakt
+# legen zwei zugleich an, wenn beide noch keinen Kunden damit gesehen haben: Der zweite bekommt BELEGT.
 _EINDEUTIG: dict[str, tuple[type[Ungueltig] | type[Gesperrt], str]] = {
     "fassung_reihe": (Ungueltig, FASSUNG_ZU_FRUEH),
     "position_fassung_id_schluessel_key": (Ungueltig, SCHLUESSEL_DOPPELT),
     "fassung_verworfen_pkey": (Gesperrt, FASSUNG_VERWORFEN),
+    "kunde_org_kontakt": (Gesperrt, BELEGT),
 }
 _KENNUNG = re.compile(r"[0-9a-f]{32}")
 Reihe = dict[str, Any]
@@ -174,6 +184,11 @@ def _angebot(r: Reihe, zeilen: Sequence[Zeile]) -> Angebot:
 def _kunde(r: Reihe) -> Kunde:
     return Kunde(r["id"].hex, r["rechnungsname"], r["anschrift"], r["mail"], r["kontakt_ref"], r["version"],
                  r["steuernummer"])
+
+
+def _vertrag(r: Reihe) -> Vertrag:
+    return Vertrag(r["id"].hex, r["angebot_id"].hex, r["kunde_id"].hex, _utc(r["unterschrieben_am"]),
+                   Urheber(r["unterschrieben_von_name"], r["unterschrieben_von_art"]))
 
 
 class PgSpeicher:
@@ -272,12 +287,33 @@ class PgSpeicher:
                             " from abrechnung.kunde where org = %s and id = %s", (org, kennung))
         return None if r is None else _kunde(r)
 
+    @staticmethod
+    def _kunde_mit_kontakt(conn: psycopg.Connection, org: str, kontakt_ref: str) -> Kunde | None:
+        """Der Kunde mit dem nicht leeren Sales-Kontakt, geteilt gesperrt wie beim Senden."""
+        r = _eine(conn, "select id, rechnungsname, anschrift, mail, kontakt_ref, version, steuernummer"
+                        " from abrechnung.kunde where org = %s and kontakt_ref = %s for share", (org, kontakt_ref))
+        return None if r is None else _kunde(r)
+
+    @staticmethod
+    def _vertrag_lesen(conn: psycopg.Connection, org: str, angebot_id: uuid.UUID) -> Vertrag | None:
+        r = _eine(conn, "select id, angebot_id, kunde_id, unterschrieben_am, unterschrieben_von_name,"
+                        " unterschrieben_von_art from abrechnung.vertrag where org = %s and angebot_id = %s",
+                  (org, angebot_id))
+        return None if r is None else _vertrag(r)
+
     # --- schreiben, innerhalb einer offenen Transaktion -------------------------------------
 
     def _eintragen(self, conn: psycopg.Connection, org: str, jetzt: datetime, urheber: Urheber, e: Eintrag) -> None:
         conn.execute("insert into abrechnung.verlauf (org, zeit, urheber_name, urheber_art, urheber_kennung, art,"
                      " bezug, alt, neu) values (%s, %s, %s, %s, %s, %s, %s, %s, %s)",
                      (org, jetzt, urheber.name, urheber.art, urheber.kennung, e.art, e.bezug, e.alt, e.neu))
+
+    @staticmethod
+    def _kunde_schreiben(conn: psycopg.Connection, org: str, k: Kunde) -> None:
+        conn.execute("insert into abrechnung.kunde (id, org, rechnungsname, anschrift, mail, kontakt_ref, version,"
+                     " steuernummer) values (%s, %s, %s, %s, %s, %s, %s, %s)",
+                     (uuid.UUID(hex=k.id), org, k.rechnungsname, k.anschrift, k.mail, k.kontakt_ref, k.version,
+                      k.steuernummer))
 
     @staticmethod
     def _zeilen_schreiben(conn: psycopg.Connection, angebot_id: uuid.UUID, zeilen: Sequence[Zeile]) -> None:
@@ -367,6 +403,15 @@ class PgSpeicher:
                                                                       r["urheber_kennung"]),
                                 r["art"], r["bezug"], r["alt"], r["neu"]) for r in reihen]
 
+    def vertraege(self, org: str) -> list[Vertrag]:
+        """Neuester zuerst; bei gleicher Zeit der zuletzt eingetragene zuerst."""
+        organisation_pruefen(org)
+        with self._verbindung() as conn:
+            return [_vertrag(r) for r in _alle(
+                conn, "select id, angebot_id, kunde_id, unterschrieben_am, unterschrieben_von_name,"
+                      " unterschrieben_von_art from abrechnung.vertrag"
+                      " where org = %s order by unterschrieben_am desc, folge desc", (org,))]
+
     # --- schreiben --------------------------------------------------------------------------
 
     def fassung_anlegen(self, org: str, gueltig_ab: date, positionen: Sequence[Position], urheber: Urheber,
@@ -436,13 +481,13 @@ class PgSpeicher:
 
     def kunde_anlegen(self, org: str, rechnungsname: str, anschrift: str, mail: str, kontakt_ref: str,
                       urheber: Urheber, jetzt: datetime, steuernummer: str = "") -> Kunde:
+        """Legen zwei zugleich einen Kunden mit demselben Sales-Kontakt an, haelt der Index
+        `kunde_org_kontakt` ihn eindeutig: Der zweite bekommt `Gesperrt` (BELEGT) wie aus dem Kern."""
         jetzt = aufruf_pruefen(org, urheber, jetzt)
-        k, e = neuer_kunde(rechnungsname, anschrift, mail, kontakt_ref, steuernummer)
         with self._verbindung() as conn:
-            conn.execute("insert into abrechnung.kunde (id, org, rechnungsname, anschrift, mail, kontakt_ref, version,"
-                         " steuernummer) values (%s, %s, %s, %s, %s, %s, %s, %s)",
-                         (uuid.UUID(hex=k.id), org, k.rechnungsname, k.anschrift, k.mail, k.kontakt_ref, k.version,
-                          k.steuernummer))
+            k, e = neuer_kunde(rechnungsname, anschrift, mail, kontakt_ref, steuernummer,
+                               lambda kontakt: self._kunde_mit_kontakt(conn, org, kontakt) is not None)
+            self._kunde_schreiben(conn, org, k)
             self._eintragen(conn, org, jetzt, urheber, e)
             return k
 
@@ -582,7 +627,10 @@ class PgSpeicher:
         kennung = _kennung(angebot_id)
         with self._verbindung() as conn:
             a = None if kennung is None else self._angebot_lesen(conn, org, kennung, sperren=True)
-            b, e = berichtigtes_angebot(a, stand, grund, jetzt, ablauf_bestaetigt)
+            # Erst nach der Sperre des Angebots gelesen: Hielt ein Vertrag das Angebot, sieht diese Anfrage
+            # ihn (READ COMMITTED, jede Anweisung mit neuem Bild).
+            vertrag = None if kennung is None or a is None else self._vertrag_lesen(conn, org, kennung)
+            b, e = berichtigtes_angebot(a, stand, grund, jetzt, ablauf_bestaetigt, hat_vertrag=vertrag is not None)
             if e is None:
                 return b
             conn.execute("update abrechnung.angebot set stand = %s, entschieden_am = %s, absage_grund = %s,"
@@ -590,3 +638,42 @@ class PgSpeicher:
                          (b.stand, b.entschieden_am, b.absage_grund, b.berichtigung_grund, org, kennung))
             self._eintragen(conn, org, jetzt, urheber, e)
             return b
+
+    def vertrag_unterschreiben(self, org: str, angebot_id: str, rechnungsname: str | None, anschrift: str | None,
+                               mail: str | None, steuernummer: str | None, urheber: Urheber,
+                               jetzt: datetime) -> tuple[Vertrag, Kunde]:
+        """Sperrt zuerst das Angebot (FOR UPDATE): Zwei am selben Angebot und ein gleichzeitiges Berichtigen
+        laufen nacheinander, und wer danach kommt, sieht den Vertrag oder den neuen Stand. Dann der
+        vorhandene Vertrag, dann der Kunde, der feststeht (der des Angebots oder der mit demselben
+        Sales-Kontakt, beide geteilt gesperrt). Kunde, Vertrag und Verlauf in derselben Transaktion; legt
+        ein anderer zugleich einen Kunden mit demselben Sales-Kontakt an, kommt `Gesperrt` (BELEGT)."""
+        jetzt = aufruf_pruefen(org, urheber, jetzt)
+        kennung = _kennung(angebot_id)
+        with self._verbindung() as conn:
+            a = None if kennung is None else self._angebot_lesen(conn, org, kennung, sperren=True)
+            schon = None if kennung is None or a is None else self._vertrag_lesen(conn, org, kennung)
+            vorhanden = None
+            if schon is not None:
+                sein_kunde = self._kunde_lesen(conn, org, uuid.UUID(hex=schon.kunde_id))
+                if sein_kunde is None:      # kommt nicht vor: der Fremdschluessel haelt den Kunden
+                    raise Gestoert(GESTOERT)
+                vorhanden = (schon, sein_kunde)
+
+            def fester_kunde(x: Angebot) -> Kunde | None:
+                if x.kunde_id is not None:
+                    return self._kunde_lesen(conn, org, uuid.UUID(hex=x.kunde_id), "teilen")
+                return self._kunde_mit_kontakt(conn, org, x.kontakt_ref) if x.kontakt_ref else None
+
+            v, k, kunde_eintrag, vertrag_eintrag = neuer_vertrag(a, vorhanden, fester_kunde, rechnungsname, anschrift,
+                                                                 mail, steuernummer, urheber, jetzt)
+            if vertrag_eintrag is None:
+                return v, k
+            if kunde_eintrag is not None:
+                self._kunde_schreiben(conn, org, k)
+                self._eintragen(conn, org, jetzt, urheber, kunde_eintrag)
+            conn.execute("insert into abrechnung.vertrag (id, org, angebot_id, kunde_id, unterschrieben_am,"
+                         " unterschrieben_von_name, unterschrieben_von_art) values (%s, %s, %s, %s, %s, %s, %s)",
+                         (uuid.UUID(hex=v.id), org, kennung, uuid.UUID(hex=k.id), v.unterschrieben_am,
+                          v.unterschrieben_von.name, v.unterschrieben_von.art))
+            self._eintragen(conn, org, jetzt, urheber, vertrag_eintrag)
+            return v, k

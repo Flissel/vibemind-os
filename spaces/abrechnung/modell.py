@@ -135,6 +135,20 @@ class Angebot:
 
 
 @dataclass(frozen=True)
+class Vertrag:
+    """„Vertrag unterschrieben“ zu genau einem angenommenen Angebot. Zeigt auf das Angebot und auf den
+    Kunden, der dazu gehoert; das Angebot selbst aendert sich dabei nicht (ein Angebot an ein Projekt
+    behaelt `kunde_id` None). `unterschrieben_von` ist Name und Art, ohne Kennung. Ein Vertrag aendert
+    sich nie."""
+
+    id: str
+    angebot_id: str
+    kunde_id: str
+    unterschrieben_am: datetime
+    unterschrieben_von: Urheber
+
+
+@dataclass(frozen=True)
 class VerlaufsEintrag:
     """Ein Eintrag im Verlauf. Der Verlauf wird nur angehaengt."""
 

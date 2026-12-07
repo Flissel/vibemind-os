@@ -20,12 +20,19 @@ from spaces.abrechnung.modell import Angebot, Fassung, PaketZeile, Position, Urh
 from spaces.abrechnung.pg_speicher import PgSpeicher
 from spaces.abrechnung.regeln import gueltige_fassung
 from spaces.abrechnung.speicher import (
+    ANGEBOT_FEHLT,
+    BELEGT,
     EMPFAENGER_AUS_KUNDE,
     EMPFAENGER_FEHLT,
     EMPFAENGER_GENAU_EINS,
     KONTAKT_NUR_PROJEKT,
+    KUNDE_STEHT_FEST,
+    NUR_ANGENOMMENES,
+    NUR_MENSCH_VERTRAG,
     PROJEKT_UNGUELTIG,
+    RECHNUNGSNAME_FEHLT,
     STEUERNUMMER_MAX,
+    VERTRAG_SPERRT,
     Gesperrt,
     NichtGefunden,
     Speicher,
@@ -691,11 +698,13 @@ def _schreibende(org: str, u: Urheber, t: datetime) -> list:
                                                                                          "")], u, t,
                                                     ersetzt=c.kommend.id), id="fassung_ersetzen"),
         pytest.param(lambda s, c: s.paket_ausblenden(org, c.paket.id, u, t), id="paket_ausblenden"),
+        pytest.param(lambda s, c: s.vertrag_unterschreiben(org, c.entschieden.id, None, None, None, None, u, t),
+                     id="vertrag_unterschreiben"),
     ]
 
 
 def _stand(s: Speicher, org: str) -> tuple[object, ...]:
-    return (s.fassungen(org), s.pakete(org), s.kunden(org), s.angebote(org), s.verlauf(org, ALLE))
+    return (s.fassungen(org), s.pakete(org), s.kunden(org), s.angebote(org), s.vertraege(org), s.verlauf(org, ALLE))
 
 
 def _fehler_des_aufrufers(w: SimpleNamespace, aufruf, text: str) -> None:
@@ -734,7 +743,7 @@ def test_organisation_und_urheber_pruefen_beide_speicher_gleich(w, aufruf):
 @pytest.mark.parametrize("lesen", [
     lambda s, org: s.fassungen(org), lambda s, org: s.pakete(org), lambda s, org: s.kunden(org),
     lambda s, org: s.kunde(org, "0" * 32), lambda s, org: s.angebote(org), lambda s, org: s.angebot(org, "0" * 32),
-    lambda s, org: s.verlauf(org, 1),
+    lambda s, org: s.verlauf(org, 1), lambda s, org: s.vertraege(org),
 ])
 @pytest.mark.parametrize("org", ["o1\x00", "o1\udc80", 1])
 def test_lesen_mit_unzulaessiger_organisation(speicher, lesen, org):
@@ -1459,3 +1468,228 @@ def test_steuernummer_bleibt_beim_aendern_ohne_angabe(w):
     assert w.s.kunde("o1", k.id) == geleert
     assert _neue_eintraege(w, n) == [(M, "kunde_geaendert", k.id, "Probe GmbH", "Probe AG"),
                                      (M, "kunde_geaendert", k.id, "Probe AG", "Probe AG")]
+
+
+# --- Teil A: Vertrag unterschrieben -----------------------------------------------------------
+
+MIT_KENNUNG = Urheber("Fenja", "mensch", "0123456789abcdef0123456789abcdef")
+PROBE = ("Probe GmbH", "Probeweg 1", "probe@example.org", "DE000000000")
+OHNE_DATEN = (None, None, None, None)
+# Rechnungsdaten, von denen jede einzelne zu viel ist, wenn der Kunde schon feststeht.
+_EINZELNE_DATEN = [("Probe GmbH", None, None, None), (None, "Probeweg 1", None, None),
+                   (None, None, "probe@example.org", None), (None, None, None, "DE000000000"),
+                   ("", None, None, None), (None, "", "", "")]
+
+
+def _angenommenes_projekt(w: SimpleNamespace, kontakt: str = "lead-1") -> Angebot:
+    """Ein Angebot an ein Projekt mit dem Sales-Kontakt `kontakt`, gesendet und angenommen."""
+    a = _projekt_entwurf(w, kontakt=kontakt)
+    w.s.angebot_senden("o1", a.id, a.version, None, M, T, empfaenger_name="Probe GmbH")
+    return w.s.angebot_entscheiden("o1", a.id, "angenommen", "", M, T)
+
+
+def _angenommen_an_kunden(w: SimpleNamespace) -> Angebot:
+    return w.s.angebot_entscheiden("o1", gesendetes(w).id, "angenommen", "", M, T)
+
+
+def test_vertrag_neuer_kunde(w):
+    """Ohne festen Kunden legt der Vertrag einen an, mit dem Sales-Kontakt des Angebots. Der Vertrag
+    zeigt auf Angebot und Kunde; das Angebot bleibt, wie es ist (auch ohne Kunden)."""
+    w.s.kunde_anlegen("o2", "Fremde Probe KG", "", "", "lead-1", M, T)         # andere Organisation zaehlt nicht
+    a = _angenommenes_projekt(w)
+    n = len(w.s.verlauf("o1", ALLE))
+    jetzt = (T + timedelta(hours=3)).astimezone(BERLIN).replace(microsecond=654321)
+    v, k = w.s.vertrag_unterschreiben("o1", a.id, " Probe GmbH ", "Probeweg 1", "probe@example.org", "DE000000000",
+                                      MIT_KENNUNG, jetzt)
+    assert re.fullmatch(r"[0-9a-f]{32}", k.id) and re.fullmatch(r"[0-9a-f]{32}", v.id)
+    assert (k.rechnungsname, k.anschrift, k.mail, k.steuernummer, k.kontakt_ref, k.version) == (
+        *PROBE, "lead-1", 1)
+    assert (v.angebot_id, v.kunde_id, v.unterschrieben_von) == (a.id, k.id, M)
+    assert _utc_genau(v.unterschrieben_am) == (jetzt, timedelta(0))
+    assert w.s.kunde("o1", k.id) == k and w.s.kunden("o1") == [w.kunde, k]
+    assert w.s.vertraege("o1") == [v] and w.s.vertraege("o2") == []
+    assert _utc_genau(w.s.vertraege("o1")[0].unterschrieben_am) == (jetzt, timedelta(0))
+    assert w.s.angebot("o1", a.id) == a and a.kunde_id is None
+    assert _neue_eintraege(w, n) == [(MIT_KENNUNG, "kunde_angelegt", k.id, "", "Probe GmbH"),
+                                     (MIT_KENNUNG, "vertrag_unterschrieben", v.id, a.nummer, "Probe GmbH")]
+    # Nur der Name ist Pflicht; ohne Angabe sind Anschrift, Mail und Steuernummer leer.
+    b = _angenommenes_projekt(w, "lead-2")
+    v2, k2 = w.s.vertrag_unterschreiben("o1", b.id, "Probe AG", None, None, None, M, T)
+    assert (k2.rechnungsname, k2.anschrift, k2.mail, k2.steuernummer, k2.kontakt_ref) == (
+        "Probe AG", "", "", "", "lead-2")
+    # Ohne Sales-Kontakt gibt es keinen festen Kunden: Jeder Vertrag legt einen neuen an.
+    c = _angenommenes_projekt(w, "")
+    v3, k3 = w.s.vertrag_unterschreiben("o1", c.id, "Probe GmbH", None, None, None, M, T)
+    assert k3.kontakt_ref == "" and k3.id not in (k.id, k2.id)
+    assert w.s.vertraege("o1") == [v, v3, v2]          # neuester zuerst: v um 12 Uhr, v3 nach v2 um 9 Uhr
+
+
+def test_vertraege_neuester_zuerst(w):
+    """Nach dem Zeitpunkt der Unterschrift, bei gleichem Zeitpunkt der zuletzt eingetragene zuerst."""
+    a, b, c = (_angenommenes_projekt(w, f"lead-{i}") for i in range(3))
+    va, _ = w.s.vertrag_unterschreiben("o1", a.id, "Probe A", None, None, None, M, T + timedelta(hours=2))
+    vb, _ = w.s.vertrag_unterschreiben("o1", b.id, "Probe B", None, None, None, M, T)
+    vc, _ = w.s.vertrag_unterschreiben("o1", c.id, "Probe C", None, None, None, M, T)
+    assert w.s.vertraege("o1") == [va, vc, vb]
+
+
+def test_vertrag_vorhandener_kunde_ueber_kontakt(w):
+    """Gibt es in der Organisation schon einen Kunden mit dem Sales-Kontakt des Angebots, nutzt der
+    Vertrag ihn; Rechnungsdaten duerfen dann nicht mitkommen."""
+    vorhanden = w.s.kunde_anlegen("o1", "Probe GmbH", "Probeweg 1", "", "lead-1", M, T)
+    a = _angenommenes_projekt(w)
+    vorher = _stand(w.s, "o1")
+    for daten in [PROBE, *_EINZELNE_DATEN]:
+        with pytest.raises(Ungueltig, match=_genau(KUNDE_STEHT_FEST)):
+            w.s.vertrag_unterschreiben("o1", a.id, *daten, M, T)
+    assert _stand(w.s, "o1") == vorher
+    n = len(w.s.verlauf("o1", ALLE))
+    v, k = w.s.vertrag_unterschreiben("o1", a.id, *OHNE_DATEN, M, T)
+    assert k == vorhanden and v.kunde_id == vorhanden.id and v.angebot_id == a.id
+    assert w.s.kunden("o1") == [w.kunde, vorhanden] and w.s.vertraege("o1") == [v]
+    assert _neue_eintraege(w, n) == [(M, "vertrag_unterschrieben", v.id, a.nummer, "Probe GmbH")]
+
+
+def test_vertrag_angebot_an_kunden(w):
+    """Ein Angebot an einen Kunden nutzt diesen Kunden, mit seinem heutigen Rechnungsnamen."""
+    a = _angenommen_an_kunden(w)
+    geaendert = w.s.kunde_aendern("o1", w.kunde.id, w.kunde.version, "Beispiel AG", "", "", M, T)
+    vorher = _stand(w.s, "o1")
+    for daten in [PROBE, *_EINZELNE_DATEN]:
+        with pytest.raises(Ungueltig, match=_genau(KUNDE_STEHT_FEST)):
+            w.s.vertrag_unterschreiben("o1", a.id, *daten, M, T)
+    assert _stand(w.s, "o1") == vorher
+    n = len(w.s.verlauf("o1", ALLE))
+    v, k = w.s.vertrag_unterschreiben("o1", a.id, *OHNE_DATEN, M, T)
+    assert k == geaendert and (v.angebot_id, v.kunde_id) == (a.id, w.kunde.id)
+    assert w.s.kunden("o1") == [geaendert] and w.s.angebot("o1", a.id) == a
+    assert _neue_eintraege(w, n) == [(M, "vertrag_unterschrieben", v.id, a.nummer, "Beispiel AG")]
+
+
+@pytest.mark.parametrize("name", [None, "", "  ", "\n\t"])
+def test_vertrag_ohne_rechnungsname(w, name):
+    """Ohne festen Kunden ist der Rechnungsname Pflicht, mit und ohne Sales-Kontakt."""
+    for kontakt in ("lead-1", ""):
+        a = _angenommenes_projekt(w, kontakt)
+        vorher = _stand(w.s, "o1")
+        with pytest.raises(Ungueltig, match=_genau(RECHNUNGSNAME_FEHLT)):
+            w.s.vertrag_unterschreiben("o1", a.id, name, "Probeweg 1", "probe@example.org", "DE000000000", M, T)
+        assert _stand(w.s, "o1") == vorher
+
+
+@pytest.mark.parametrize("stand", ["entwurf", "verworfen", "gesendet", "abgelehnt", "zurueckgezogen"])
+def test_vertrag_nur_angenommen(w, stand):
+    """Nur ein angenommenes Angebot bekommt einen Vertrag. Der Stand kommt vor den Rechnungsdaten
+    (hier stehen sie zu einem Kunden zu viel da)."""
+    a = _im_stand(w, stand)
+    vorher = _stand(w.s, "o1")
+    for daten in (PROBE, OHNE_DATEN):
+        with pytest.raises(Gesperrt, match=_genau(NUR_ANGENOMMENES)):
+            w.s.vertrag_unterschreiben("o1", a.id, *daten, M, T)
+    assert _stand(w.s, "o1") == vorher
+
+
+def test_vertrag_unbekanntes_angebot(w):
+    fremd = w.s.angebot_speichern("o2", None, None, w.fremder_kunde.id, [E("beratung", 100)], 30, M, T)
+    vorher = _stand(w.s, "o1"), _stand(w.s, "o2")
+    for kennung in (uuid.uuid4().hex, fremd.id, "nicht-hex", 7):
+        with pytest.raises(NichtGefunden, match=_genau(ANGEBOT_FEHLT)):
+            w.s.vertrag_unterschreiben("o1", kennung, *PROBE, M, T)
+    # Der Aufruf vor der Kennung: ein Fehler des Aufrufers, kein Ungueltig.
+    with pytest.raises(ValueError, match="Zeitzone") as info:
+        w.s.vertrag_unterschreiben("o1", uuid.uuid4().hex, *PROBE, M, T.replace(tzinfo=None))
+    assert type(info.value) is ValueError
+    assert (_stand(w.s, "o1"), _stand(w.s, "o2")) == vorher
+
+
+def test_vertrag_nur_ein_mensch(w):
+    """Einen Vertrag traegt nur ein Mensch ein (die Datenbank nimmt nur `mensch` an). Den Agenten weist
+    schon der Kern ab, gleich um welches Angebot es geht."""
+    a = _angenommenes_projekt(w)
+    vorher = _stand(w.s, "o1")
+    for kennung in (a.id, uuid.uuid4().hex):
+        with pytest.raises(Verboten, match=_genau(NUR_MENSCH_VERTRAG)):
+            w.s.vertrag_unterschreiben("o1", kennung, *PROBE, AG, T)
+    assert _stand(w.s, "o1") == vorher
+
+
+def test_vertrag_zweimal(w):
+    """Der zweite Aufruf liefert denselben Vertrag und den Kunden, gleich mit welchen Daten, und
+    schreibt nichts."""
+    a = _angenommenes_projekt(w)
+    v, k = w.s.vertrag_unterschreiben("o1", a.id, *PROBE, M, T)
+    vorher = _stand(w.s, "o1")
+    for daten in (("Andere GmbH", "Anderswo 2", "", ""), OHNE_DATEN, ("", None, None, "x" * 51)):
+        assert w.s.vertrag_unterschreiben("o1", a.id, *daten, M, T + timedelta(days=1)) == (v, k)
+    assert w.s.vertrag_unterschreiben("o1", a.id, *PROBE, MIT_KENNUNG, T) == (v, k)
+    assert _stand(w.s, "o1") == vorher
+    # Den Kunden pflegt man danach in der Abrechnung; der Vertrag bringt ihn so zurueck, wie er heute ist.
+    neu = w.s.kunde_aendern("o1", k.id, k.version, "Probe AG", k.anschrift, k.mail, M, T)
+    assert w.s.vertrag_unterschreiben("o1", a.id, *PROBE, M, T) == (v, neu)
+
+
+@pytest.mark.parametrize("nach,grund", [("abgelehnt", "zu teuer"), ("gesendet", "Versehen"),
+                                        ("angenommen", "Versehen"), ("abgelehnt", "")])
+def test_berichtigen_nach_vertrag(w, nach, grund):
+    """Mit Vertrag ist das Angebot endgueltig: Berichtigen ist gesperrt, vor Ziel und Grund."""
+    a = _angenommenes_projekt(w)
+    w.s.vertrag_unterschreiben("o1", a.id, *PROBE, M, T)
+    vorher = _stand(w.s, "o1")
+    with pytest.raises(Gesperrt, match=_genau(VERTRAG_SPERRT)):
+        w.s.angebot_berichtigen("o1", a.id, nach, grund, M, T)
+    assert _stand(w.s, "o1") == vorher and w.s.angebot("o1", a.id) == a
+    # Ein Angebot an einen Kunden ebenso.
+    b = _angenommen_an_kunden(w)
+    w.s.vertrag_unterschreiben("o1", b.id, *OHNE_DATEN, M, T)
+    with pytest.raises(Gesperrt, match=_genau(VERTRAG_SPERRT)):
+        w.s.angebot_berichtigen("o1", b.id, nach, grund, M, T)
+    assert w.s.angebot("o1", b.id) == b
+
+
+def test_berichtigen_ohne_vertrag_wie_bisher(w):
+    """Ein angenommenes Angebot ohne Vertrag laesst sich weiter berichtigen; danach gibt es keinen
+    Vertrag mehr dazu."""
+    a = _angenommenes_projekt(w)
+    assert w.s.angebot_berichtigen("o1", a.id, "abgelehnt", "zu teuer", M, T).stand == "abgelehnt"
+    with pytest.raises(Gesperrt, match=_genau(NUR_ANGENOMMENES)):
+        w.s.vertrag_unterschreiben("o1", a.id, *PROBE, M, T)
+
+
+@pytest.mark.parametrize("daten,text", [
+    pytest.param((None, *PROBE[1:]), RECHNUNGSNAME_FEHLT, id="ohne-name"),
+    pytest.param(("x" * 201, None, None, None), "Rechnungsname: 1 bis 200 Zeichen.", id="name-zu-lang"),
+    pytest.param((7, None, None, None), "Rechnungsname muss ein Text sein.", id="name-kein-text"),
+    pytest.param(("Probe GmbH", "x" * 501, None, None), "Anschrift: 0 bis 500 Zeichen.", id="anschrift-zu-lang"),
+    pytest.param(("Probe GmbH", None, "kein-at", None), "Mail ist keine gültige Adresse.", id="mail"),
+    pytest.param(("Probe GmbH", None, None, "x" * 51), "Steuernummer: 0 bis 50 Zeichen.", id="steuernummer"),
+    pytest.param(("Probe\x00 GmbH", None, None, None), "Rechnungsname enthält ein unzulässiges Zeichen.",
+                 id="name-nul"),
+])
+def test_vertrag_scheitert_ohne_spuren(w, daten, text):
+    """Scheitert der Aufruf an den Rechnungsdaten, gibt es weder Kunde noch Vertrag noch Eintrag."""
+    a = _angenommenes_projekt(w)
+    vorher = _stand(w.s, "o1")
+    with pytest.raises(Ungueltig, match=_genau(text)):
+        w.s.vertrag_unterschreiben("o1", a.id, *daten, M, T)
+    assert _stand(w.s, "o1") == vorher
+    v, k = w.s.vertrag_unterschreiben("o1", a.id, *PROBE, M, T)
+    assert w.s.vertraege("o1") == [v] and k.kontakt_ref == "lead-1"
+
+
+def test_kunde_mit_belegtem_kontakt(w):
+    """Ein Sales-Kontakt steht in einer Organisation bei hoechstens einem Kunden. Der Inhalt wird
+    zuerst geprueft, dann der Kontakt."""
+    k = w.s.kunde_anlegen("o1", "Probe GmbH", "", "", "lead-1", M, T)
+    vorher = _stand(w.s, "o1")
+    for kontakt in ("lead-1", " lead-1 "):
+        with pytest.raises(Gesperrt, match=_genau(BELEGT)):
+            w.s.kunde_anlegen("o1", "Probe AG", "", "", kontakt, M, T)
+    with pytest.raises(Ungueltig, match="^Rechnungsname: 1 bis 200 Zeichen.$"):
+        w.s.kunde_anlegen("o1", "", "", "", "lead-1", M, T)
+    assert _stand(w.s, "o1") == vorher
+    # In einer anderen Organisation, mit anderem oder ohne Kontakt geht es.
+    assert w.s.kunde_anlegen("o2", "Probe AG", "", "", "lead-1", M, T).kontakt_ref == "lead-1"
+    assert w.s.kunde_anlegen("o1", "Probe AG", "", "", "lead-2", M, T).kontakt_ref == "lead-2"
+    assert w.s.kunde_anlegen("o1", "Ohne Kontakt", "", "", "", M, T).kontakt_ref == ""
+    assert w.s.kunde_anlegen("o1", "Ohne Kontakt", "", "", "", M, T).kontakt_ref == ""
+    assert [x.kontakt_ref for x in w.s.kunden("o1")].count("lead-1") == 1 and k in w.s.kunden("o1")

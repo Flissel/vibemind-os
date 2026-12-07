@@ -56,7 +56,7 @@ def zeilen_je_tabelle(verwalter: str) -> dict[str, int]:
 
 def befuellen(s: PgSpeicher, org: str = ORG) -> None:
     """Eine Fassung, eine ersetzte kommende Fassung, ein Paket und ein ausgeblendetes, ein Kunde, ein
-    gesendetes Angebot: in jeder Tabelle mindestens eine Zeile. Die kommende Fassung liegt nach der
+    angenommenes Angebot mit Vertrag: in jeder Tabelle mindestens eine Zeile. Die kommende Fassung liegt nach der
     Uhr der Datenbank in der Zukunft, sonst liesse sie sich nicht ersetzen."""
     beratung = [Position("beratung", "Beratung", "stunde", 12000, "")]
     s.fassung_anlegen(org, date(2026, 1, 1), beratung, M, T)
@@ -69,6 +69,8 @@ def befuellen(s: PgSpeicher, org: str = ORG) -> None:
     k = s.kunde_anlegen(org, "Beispiel GmbH", "<Anschrift>", "", "", M, T)
     a = s.angebot_speichern(org, None, None, k.id, [ZeilenEingabe("beratung", 100)], 30, M, T)
     s.angebot_senden(org, a.id, a.version, k.version, M, T)
+    s.angebot_entscheiden(org, a.id, "angenommen", "", M, T)
+    s.vertrag_unterschreiben(org, a.id, None, None, None, None, M, T)
 
 
 @pytest.fixture()
@@ -79,8 +81,8 @@ def dienst_pool(datenbank) -> Iterator:  # noqa: F811
 
 # --- Speicher-Probe gegen das Test-Postgres ------------------------------------------------------
 
-def test_lesend_sind_die_sieben_lese_methoden():
-    assert LESEND == {"fassungen", "pakete", "kunden", "kunde", "angebote", "angebot", "verlauf"}
+def test_lesend_sind_die_acht_lese_methoden():
+    assert LESEND == {"fassungen", "pakete", "kunden", "kunde", "angebote", "angebot", "verlauf", "vertraege"}
 
 
 def test_speicher_probe_gruen_und_ohne_reste(datenbank, dienst_pool):  # noqa: F811
@@ -213,7 +215,8 @@ def test_speicher_probe_ruft_jede_lesende_methode(dienst_pool, monkeypatch):
     befuellen(PgSpeicher(dienst_pool))
     monkeypatch.setattr(speicher_probe, "PgSpeicher", Mitschreiber)
     assert all(ok for _, ok in speicher_probe.probe(dienst_pool, ORG))
-    assert gerufen == LESEND
+    # `vertraege` nimmt Aufgabe 6 (Teil A) in die Probe auf, zusammen mit der Anleitung zu 002.
+    assert gerufen == LESEND - {"vertraege"}
 
 
 def test_speicher_probe_nur_in_der_eigenen_organisation(datenbank, dienst_pool):  # noqa: F811

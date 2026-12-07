@@ -49,19 +49,24 @@ def rumpfe(text: str = OHNE_KOMMENTAR) -> dict[str, list[str]]:
     return gefunden
 
 
+def alle_rumpfe() -> dict[str, list[str]]:
+    """Die Tabellen aus 001, dahinter die, die 002 neu anlegt (`vertrag`)."""
+    return {**rumpfe(), **rumpfe(OHNE_KOMMENTAR_002)}
+
+
 def tabellen() -> dict[str, tuple[str, ...]]:
-    """Je Tabelle aus 001 ihre Spalten, dahinter die, die 002 mit ADD COLUMN anfuegt. Die neue Tabelle
-    `vertrag` aus 002 steht in test_002_vertrag_wie_vereinbart."""
+    """Je Tabelle aus 001 ihre Spalten, dahinter die, die 002 mit ADD COLUMN anfuegt, und die neue
+    Tabelle `vertrag` aus 002 (im Einzelnen in test_002_vertrag_wie_vereinbart)."""
     spalten = {name: [z.split()[0] for z in zeilen if z.split()[0] not in _KEIN_SPALTENNAME]
-               for name, zeilen in rumpfe().items()}
+               for name, zeilen in alle_rumpfe().items()}
     for name, aenderung in re.findall(r"ALTER TABLE abrechnung\.(\w+)\s+(ADD COLUMN [^;]*);", OHNE_KOMMENTAR_002):
         spalten[name] += re.findall(r"ADD COLUMN (\w+)", aenderung)
     return {name: tuple(s) for name, s in spalten.items()}
 
 
 def spalte(tabelle: str, name: str) -> str:
-    """Die Zeile, die die Spalte anlegt."""
-    treffer = [z for z in rumpfe()[tabelle] if z.split()[0] == name]
+    """Die Zeile, die die Spalte anlegt (in CREATE TABLE von 001 oder 002)."""
+    treffer = [z for z in alle_rumpfe()[tabelle] if z.split()[0] == name]
     assert len(treffer) == 1, (tabelle, name)
     return treffer[0]
 
@@ -110,7 +115,7 @@ def test_kennungen_und_zeitpunkte():
     for name, feld in [("fassung", "angelegt_am"), ("fassung_verworfen", "verworfen_am"), ("paket", "angelegt_am"),
                        ("paket_ausgeblendet", "ausgeblendet_am"), ("angebot", "angelegt_am"),
                        ("angebot", "gesendet_am"), ("angebot", "entschieden_am"),
-                       ("angebot", "zurueckgezogen_am"), ("verlauf", "zeit")]:
+                       ("angebot", "zurueckgezogen_am"), ("verlauf", "zeit"), ("vertrag", "unterschrieben_am")]:
         assert spalte(name, feld).startswith(f"{feld} timestamptz "), (name, feld)
     for name, feld in [("fassung", "gueltig_ab"), ("angebot", "gueltig_bis")]:
         assert spalte(name, feld).startswith(f"{feld} date "), (name, feld)
@@ -315,7 +320,7 @@ def test_beide_speicher_haben_die_methoden_des_protokolls():
                 for n, f in inspect.getmembers(klasse, inspect.isfunction) if not n.startswith("_")}
 
     protokoll = methoden(speicher.Speicher)
-    assert len(protokoll) == 18
+    assert len(protokoll) == 20
     assert methoden(speicher.SpeicherImGedaechtnis) == protokoll
     assert methoden(pg_speicher.PgSpeicher) == protokoll
 

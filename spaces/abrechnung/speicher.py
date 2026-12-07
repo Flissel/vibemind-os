@@ -13,11 +13,14 @@ Aufruf, der etwas loescht. Welcher Tag gilt
 Zeit; Zeitpunkte selbst halten und liefern beide Speicher in UTC.
 
 Ein Angebot geht an genau einen Kunden oder an genau ein Projekt (Slug von pm-claw, noch ohne
-Kunden); ein Entwurf darf zwischen beiden wechseln, ab dem Senden steht der Empfaenger fest.
+Kunden); ein Entwurf darf zwischen beiden wechseln, ab dem Senden steht der Empfaenger fest. Zu
+einem angenommenen Angebot traegt ein Mensch „Vertrag unterschrieben“ ein; erst dann steht der
+Kunde in der Abrechnung, und das Angebot ist endgueltig.
 
 Die Pruefungen und ihre Reihenfolge stehen in den Schritten ohne Zustand (`neue_fassung` bis
-`berichtigtes_angebot`, dazu `ausgeblendetes_paket`). Beide Speicher, `SpeicherImGedaechtnis` hier und `PgSpeicher` in
-pg_speicher.py, laden den Stand, rufen den Schritt und halten fest, was er zurueckgibt.
+`berichtigtes_angebot`, dazu `ausgeblendetes_paket` und `neuer_vertrag`). Beide Speicher,
+`SpeicherImGedaechtnis` hier und `PgSpeicher` in pg_speicher.py, laden den Stand, rufen den
+Schritt und halten fest, was er zurueckgibt.
 """
 from __future__ import annotations
 
@@ -41,6 +44,7 @@ from spaces.abrechnung.modell import (
     Position,
     Urheber,
     VerlaufsEintrag,
+    Vertrag,
     Zeile,
     menge_gueltig,
     preis_gueltig,
@@ -88,6 +92,12 @@ PROJEKT_UNGUELTIG = "Projekt: Kleinbuchstaben, Ziffern und Bindestriche, höchst
 EMPFAENGER_FEHLT = "Für ein Angebot an ein Projekt fehlt der Empfänger."
 EMPFAENGER_AUS_KUNDE = "Ein Angebot an einen Kunden nimmt den Empfänger aus dem Kunden."
 _KEINE_KUNDENVERSION = "Ein Angebot an ein Projekt hat keine Kundenversion."
+BELEGT = "Gerade ändert jemand anderes denselben Stand. Bitte noch einmal versuchen."
+NUR_ANGENOMMENES = "Einen Vertrag gibt es nur zu einem angenommenen Angebot."
+KUNDE_STEHT_FEST = "Zu diesem Angebot gibt es den Kunden schon. Rechnungsdaten bitte in der Pflege ändern."
+RECHNUNGSNAME_FEHLT = "Für den Vertrag fehlt der Rechnungsname."
+VERTRAG_SPERRT = "Zu diesem Angebot gibt es einen Vertrag. Es lässt sich nicht mehr ändern."
+NUR_MENSCH_VERTRAG = "Einen Vertrag trägt nur ein Mensch ein."
 
 
 class NichtGefunden(LookupError):
@@ -151,7 +161,29 @@ class Speicher(Protocol):
     `TEXT_MAX`, None gilt als leer). Ein Kunde traegt eine `steuernummer` (getrimmt 0 bis
     `STEUERNUMMER_MAX`). `kunde_aendern` laesst sie mit `steuernummer=None` (der Vorgabe) wie sie ist,
     loescht sie mit "" und setzt sonst den neuen Wert; eine Aenderung nur der Steuernummer zaehlt die
-    Version hoch.
+    Version hoch. Einen nicht leeren Sales-Kontakt (`kontakt_ref`) traegt in einer Organisation
+    hoechstens ein Kunde: `kunde_anlegen` prueft erst den Inhalt (`Ungueltig`), dann den Kontakt
+    (`Gesperrt` mit `BELEGT`).
+
+    Vertrag: `vertrag_unterschreiben` legt zu einem angenommenen Angebot einen `Vertrag` an, der auf
+    Angebot und Kunde zeigt, und gibt beide zurueck; das Angebot aendert sich nicht. Den Kunden gibt
+    es schon bei einem Angebot an einen Kunden (dieser) und bei einem Angebot an ein Projekt, wenn ein
+    Kunde der Organisation denselben nicht leeren Sales-Kontakt traegt; dann duerfen keine
+    Rechnungsdaten mitkommen (alle vier None, sonst `Ungueltig` mit `KUNDE_STEHT_FEST`). Sonst
+    entsteht ein neuer Kunde mit dem Sales-Kontakt des Angebots: Der Rechnungsname ist Pflicht (None
+    oder nur Leerraum ist `RECHNUNGSNAME_FEHLT`), Anschrift, Mail und Steuernummer folgen den Regeln
+    von `kunde_anlegen`, None gilt dort als leer. Der Verlauf haelt dann `kunde_angelegt` fest, danach
+    in jedem Fall `vertrag_unterschrieben` (Bezug der Vertrag, alt die Angebotsnummer, neu der
+    Rechnungsname des Kunden). Gibt es zum Angebot schon einen Vertrag, kommen er und sein Kunde
+    unveraendert zurueck, gleich mit welchen Daten, ohne Eintrag. Reihenfolge: der Aufruf
+    (`ValueError`), ein Agent (`Verboten`, einen Vertrag traegt nur ein Mensch ein), die Kennung des
+    Angebots (`NichtGefunden`), ein vorhandener Vertrag (zurueck), der Stand (`Gesperrt` mit
+    `NUR_ANGENOMMENES`), zuletzt Kunde und Rechnungsdaten (`Ungueltig`). Zwei, die zugleich einen
+    neuen Kunden mit demselben Sales-Kontakt anlegen wuerden: einer gewinnt, der andere bekommt
+    `Gesperrt` (`BELEGT`) und findet beim naechsten Versuch den Kunden. Ein Angebot mit Vertrag laesst
+    sich nicht mehr berichtigen: `angebot_berichtigen` prueft das gleich nach der Kennung (`Gesperrt`
+    mit `VERTRAG_SPERRT`). `vertraege` liefert die Vertraege der Organisation, neuester zuerst (nach
+    `unterschrieben_am`, bei gleichem Zeitpunkt der zuletzt eingetragene zuerst).
 
     Reihenfolge der Fehler: `angebot_speichern` prueft, dass ein neuer Entwurf keine Version
     mitbringt (`Ungueltig`), dann die Kennung des Angebots (`NichtGefunden`), dann den Empfaenger:
@@ -223,6 +255,7 @@ class Speicher(Protocol):
     def angebote(self, org: str) -> list[Angebot]: ...                  # neuestes zuerst
     def angebot(self, org: str, angebot_id: str) -> Angebot | None: ...
     def verlauf(self, org: str, hoechstens: int) -> list[VerlaufsEintrag]: ...   # neuester zuerst
+    def vertraege(self, org: str) -> list[Vertrag]: ...                 # neuester zuerst
     def fassung_anlegen(self, org: str, gueltig_ab: date, positionen: Sequence[Position], urheber: Urheber,
                         jetzt: datetime, ersetzt: str | None = None) -> Fassung: ...
     def paket_anlegen(self, org: str, name: str, zeilen: Sequence[PaketZeile], urheber: Urheber,
@@ -246,6 +279,9 @@ class Speicher(Protocol):
     def angebot_berichtigen(self, org: str, angebot_id: str, stand: Literal["angenommen", "abgelehnt", "gesendet"],
                             grund: str, urheber: Urheber, jetzt: datetime,
                             ablauf_bestaetigt: bool = False) -> Angebot: ...
+    def vertrag_unterschreiben(self, org: str, angebot_id: str, rechnungsname: str | None, anschrift: str | None,
+                               mail: str | None, steuernummer: str | None, urheber: Urheber,
+                               jetzt: datetime) -> tuple[Vertrag, Kunde]: ...
 
 
 # --- Pruefungen, ohne Zustand --------------------------------------------------------------
@@ -506,8 +542,10 @@ def ausgeblendetes_paket(p: Paket | None, jetzt: datetime) -> tuple[Paket, Eintr
     return a, Eintrag("paket_ausgeblendet", a.id, "", a.name)
 
 
-def neuer_kunde(rechnungsname: str, anschrift: str, mail: str, kontakt_ref: str,
-                steuernummer: str = "") -> tuple[Kunde, Eintrag]:
+def neuer_kunde(rechnungsname: str, anschrift: str, mail: str, kontakt_ref: str, steuernummer: str,
+                belegt: Callable[[str], bool]) -> tuple[Kunde, Eintrag]:
+    """`belegt(kontakt_ref)` sagt, ob ein Kunde der Organisation den Sales-Kontakt schon traegt.
+    Gefragt wird erst, wenn der Inhalt stimmt, und nur bei einem nicht leeren Kontakt."""
     k = Kunde(
         id=uuid.uuid4().hex,
         rechnungsname=_name(rechnungsname, "Rechnungsname"),
@@ -516,6 +554,8 @@ def neuer_kunde(rechnungsname: str, anschrift: str, mail: str, kontakt_ref: str,
         kontakt_ref=_text(kontakt_ref, "Kontakt", 0, KONTAKT_REF_MAX),
         steuernummer=_text(steuernummer, "Steuernummer", 0, STEUERNUMMER_MAX),
     )
+    if k.kontakt_ref and belegt(k.kontakt_ref):
+        raise Gesperrt(BELEGT)
     return k, Eintrag("kunde_angelegt", k.id, "", k.rechnungsname)
 
 
@@ -682,11 +722,15 @@ def zurueckgezogenes_angebot(a: Angebot | None, grund: str, jetzt: datetime) -> 
 
 
 def berichtigtes_angebot(a: Angebot | None, stand: Literal["angenommen", "abgelehnt", "gesendet"], grund: str,
-                         jetzt: datetime, ablauf_bestaetigt: bool = False) -> tuple[Angebot, Eintrag | None]:
+                         jetzt: datetime, ablauf_bestaetigt: bool = False, *,
+                         hat_vertrag: bool = False) -> tuple[Angebot, Eintrag | None]:
     """Berichtigt eine Entscheidung: zur anderen Entscheidung oder zurueck nach `gesendet` (aufheben).
-    Nach `angenommen` gilt nach Ablauf dieselbe Bestaetigung wie beim Entscheiden."""
+    Nach `angenommen` gilt nach Ablauf dieselbe Bestaetigung wie beim Entscheiden. `hat_vertrag` sagt,
+    ob es zum Angebot einen Vertrag gibt; dann ist es endgueltig."""
     if a is None:
         raise NichtGefunden(ANGEBOT_FEHLT)
+    if hat_vertrag:
+        raise Gesperrt(VERTRAG_SPERRT)
     if a.stand not in _ENTSCHEIDUNGEN:
         raise Gesperrt(NUR_ENTSCHEIDUNG_BERICHTIGEN)
     if stand not in _BERICHTIGUNGEN:
@@ -706,6 +750,46 @@ def berichtigtes_angebot(a: Angebot | None, stand: Literal["angenommen", "abgele
     return b, Eintrag("angebot_berichtigt", b.id, a.stand, f"{neu}: {getrimmt}")
 
 
+def _oder_leer(wert: str | None) -> str:
+    return "" if wert is None else wert
+
+
+def neuer_vertrag(a: Angebot | None, vorhanden: tuple[Vertrag, Kunde] | None,
+                  fester_kunde: Callable[[Angebot], Kunde | None], rechnungsname: str | None,
+                  anschrift: str | None, mail: str | None, steuernummer: str | None, urheber: Urheber,
+                  jetzt: datetime) -> tuple[Vertrag, Kunde, Eintrag | None, Eintrag | None]:
+    """„Vertrag unterschrieben“. `vorhanden` ist der Vertrag zum Angebot mit seinem Kunden, None wenn es
+    keinen gibt; `fester_kunde(a)` liest den Kunden, der zum Angebot schon feststeht (der Kunde des
+    Angebots oder einer mit demselben nicht leeren Sales-Kontakt), erst wenn er gebraucht wird.
+
+    Gibt Vertrag und Kunde zurueck, dazu den Eintrag fuer einen neuen Kunden (None, wenn er schon
+    feststand: dann wird kein Kunde geschrieben) und den Eintrag des Vertrags (None, wenn es den Vertrag
+    schon gab: dann aendert sich nichts)."""
+    if urheber.art != "mensch":
+        raise Verboten(NUR_MENSCH_VERTRAG)
+    if a is None:
+        raise NichtGefunden(ANGEBOT_FEHLT)
+    if vorhanden is not None:
+        return vorhanden[0], vorhanden[1], None, None
+    if a.stand != "angenommen":
+        raise Gesperrt(NUR_ANGENOMMENES)
+    kunde, kunde_eintrag = fester_kunde(a), None
+    if kunde is not None:
+        if (rechnungsname, anschrift, mail, steuernummer) != (None, None, None, None):
+            raise Ungueltig(KUNDE_STEHT_FEST)
+    elif a.kunde_id is not None:            # kommt nicht vor: der Kunde eines Angebots bleibt bestehen
+        raise NichtGefunden(KUNDE_FEHLT)
+    else:
+        if rechnungsname is None or (isinstance(rechnungsname, str) and not rechnungsname.strip()):
+            raise Ungueltig(RECHNUNGSNAME_FEHLT)
+        # Belegt ist der Sales-Kontakt hier nicht: `fester_kunde` hat ihn eben gesucht. Legt ein anderer
+        # ihn zugleich an, haelt die Datenbank ihn eindeutig (Gesperrt mit BELEGT).
+        kunde, kunde_eintrag = neuer_kunde(rechnungsname, _oder_leer(anschrift), _oder_leer(mail), a.kontakt_ref,
+                                           _oder_leer(steuernummer), lambda _kontakt: False)
+    v = Vertrag(uuid.uuid4().hex, a.id, kunde.id, jetzt, Urheber(urheber.name, urheber.art))
+    return v, kunde, kunde_eintrag, Eintrag("vertrag_unterschrieben", v.id, a.nummer or "", kunde.rechnungsname)
+
+
 # --- Ablage --------------------------------------------------------------------------------
 
 @dataclass
@@ -718,6 +802,10 @@ class _Daten:
     angebote: dict[str, Angebot] = field(default_factory=dict)
     eintraege: list[VerlaufsEintrag] = field(default_factory=list)
     zaehler: dict[int, int] = field(default_factory=dict)      # Jahr -> letzte laufende Nummer
+    vertraege: dict[str, Vertrag] = field(default_factory=dict)    # Kennung des Angebots -> Vertrag
+
+    def kunde_mit_kontakt(self, kontakt_ref: str) -> Kunde | None:
+        return next((k for k in self.kunden.values() if kontakt_ref and k.kontakt_ref == kontakt_ref), None)
 
 
 class SpeicherImGedaechtnis:
@@ -772,6 +860,13 @@ class SpeicherImGedaechtnis:
             eintraege = self._lesen(org).eintraege
             return list(reversed(eintraege[-anzahl:]))
 
+    def vertraege(self, org: str) -> list[Vertrag]:
+        """Neuester zuerst; bei gleicher Zeit der zuletzt eingetragene zuerst."""
+        organisation_pruefen(org)
+        with self._schloss:
+            juengste_zuerst = list(reversed(self._lesen(org).vertraege.values()))
+            return sorted(juengste_zuerst, key=lambda v: v.unterschrieben_am, reverse=True)
+
     # -- schreiben --
 
     def _daten(self, org: str) -> _Daten:
@@ -818,7 +913,8 @@ class SpeicherImGedaechtnis:
         jetzt = aufruf_pruefen(org, urheber, jetzt)
         with self._schloss:
             d = self._daten(org)
-            k, e = neuer_kunde(rechnungsname, anschrift, mail, kontakt_ref, steuernummer)
+            k, e = neuer_kunde(rechnungsname, anschrift, mail, kontakt_ref, steuernummer,
+                               lambda kontakt: d.kunde_mit_kontakt(kontakt) is not None)
             d.kunden[k.id] = k
             self._eintragen(d, jetzt, urheber, e)
             return k
@@ -910,8 +1006,35 @@ class SpeicherImGedaechtnis:
         jetzt = aufruf_pruefen(org, urheber, jetzt)
         with self._schloss:
             d = self._daten(org)
-            a, e = berichtigtes_angebot(d.angebote.get(angebot_id), stand, grund, jetzt, ablauf_bestaetigt)
+            alt = d.angebote.get(angebot_id)
+            a, e = berichtigtes_angebot(alt, stand, grund, jetzt, ablauf_bestaetigt,
+                                        hat_vertrag=alt is not None and alt.id in d.vertraege)
             if e is not None:
                 d.angebote[a.id] = a
                 self._eintragen(d, jetzt, urheber, e)
             return a
+
+    def vertrag_unterschreiben(self, org: str, angebot_id: str, rechnungsname: str | None, anschrift: str | None,
+                               mail: str | None, steuernummer: str | None, urheber: Urheber,
+                               jetzt: datetime) -> tuple[Vertrag, Kunde]:
+        """„Vertrag unterschrieben“ zum angenommenen Angebot; legt den Kunden an, wenn keiner feststeht.
+        Gibt es den Vertrag schon, kommen er und sein Kunde unveraendert zurueck."""
+        jetzt = aufruf_pruefen(org, urheber, jetzt)
+        with self._schloss:
+            d = self._daten(org)
+            a = d.angebote.get(angebot_id)
+            schon = None if a is None else d.vertraege.get(a.id)
+
+            def fester_kunde(x: Angebot) -> Kunde | None:
+                return d.kunden.get(x.kunde_id) if x.kunde_id is not None else d.kunde_mit_kontakt(x.kontakt_ref)
+
+            v, k, kunde_eintrag, vertrag_eintrag = neuer_vertrag(
+                a, None if schon is None else (schon, d.kunden[schon.kunde_id]), fester_kunde, rechnungsname,
+                anschrift, mail, steuernummer, urheber, jetzt)
+            if kunde_eintrag is not None:
+                d.kunden[k.id] = k
+                self._eintragen(d, jetzt, urheber, kunde_eintrag)
+            if vertrag_eintrag is not None:
+                d.vertraege[v.angebot_id] = v
+                self._eintragen(d, jetzt, urheber, vertrag_eintrag)
+            return v, k
