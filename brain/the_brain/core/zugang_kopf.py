@@ -97,7 +97,7 @@ def kopf_fuer(url: str, umgebung: Optional[Mapping[str, str]] = None) -> Dict[st
     except ValueError:  # Datei nicht in UTF-8 (UnicodeDecodeError)
         _einmal_warnen("zugang-kopf: Schluesseldatei nicht lesbar")
         return {}
-    schluessel = roh.lstrip("﻿").strip()
+    schluessel = roh.lstrip("\ufeff").strip()
     if not schluessel:
         return {}
     if not SCHLUESSEL_FORM.fullmatch(schluessel):

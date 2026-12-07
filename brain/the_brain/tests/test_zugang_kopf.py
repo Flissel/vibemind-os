@@ -96,7 +96,7 @@ def test_ohne_umgebung_liest_prozess(monkeypatch):
 
 
 def test_schluessel_mit_rand_und_bom():
-    u = _umgebung(VIBEMIND_ZUGANG_SCHLUESSEL="﻿" + SCHLUESSEL + "\r\n")
+    u = _umgebung(VIBEMIND_ZUGANG_SCHLUESSEL="\ufeff" + SCHLUESSEL + "\r\n")
     assert zk.kopf_fuer(ZIEL + "/x", u) == {"Authorization": "Bearer vmk_" + 43 * "a"}
 
 
@@ -135,7 +135,7 @@ def test_ziel_mit_anderem_schema_zaehlt_nicht():
 
 def test_schluessel_aus_datei(tmp_path):
     datei = tmp_path / "schluessel"
-    datei.write_bytes(("﻿" + SCHLUESSEL + "\r\n").encode("utf-8"))
+    datei.write_bytes(("\ufeff" + SCHLUESSEL + "\r\n").encode("utf-8"))
     u = {"VIBEMIND_ZUGANG_SCHLUESSEL_FILE": str(datei),
          "VIBEMIND_ZUGANG_SCHLUESSEL": "vmk_" + 43 * "b",
          "VIBEMIND_ZUGANG_SCHLUESSEL_ZIELE": ZIEL}
