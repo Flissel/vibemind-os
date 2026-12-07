@@ -236,6 +236,41 @@ def test_scharf_post_der_seite_braucht_die_anmeldung(laufend: Tuple[str, dienst.
     assert koepfe["Content-Type"].startswith("application/json")
 
 
+def test_scharf_post_der_seite_mit_anmeldung(laufend: Tuple[str, dienst.Aufsicht],
+                                             monkeypatch: pytest.MonkeyPatch) -> None:
+    url, _ = laufend
+    holen = Holen(_auskunft(["projects"]))
+    _setzen("scharf", holen)
+    port = url.rsplit(":", 1)[1]
+    seite = {"Origin": f"http://127.0.0.1:{port}", dienst.KOPF_SEITE: dienst.SEITEN_ZUFALL,
+             "Sec-Fetch-Site": "same-origin"}
+    aufgerufen: List[str] = []
+    monkeypatch.setattr(dienst.vorschau_modul, "fuer_lauf",
+                        lambda auftrag, *a, **k: aufgerufen.append(auftrag) or {"angestossen": True})
+
+    status, _, koerper = _frage(url + "/seite/vorschau", {"auftrag": "c-einlass-0001"}, {**seite, **ANGEMELDET})
+    assert status == 202 and json.loads(koerper) == {"angestossen": True}
+    assert aufgerufen == ["c-einlass-0001"]
+    assert [a[:2] for a in holen.aufrufe] == [(ADRESSE, ORGANISATION)]
+    assert WERT not in koerper.decode("utf-8")
+
+
+@pytest.mark.parametrize("stufe", ["aus", "melden"])
+def test_post_auftrag_mit_schreibschluessel_ohne_anmeldung(laufend: Tuple[str, dienst.Aufsicht],
+                                                          monkeypatch: pytest.MonkeyPatch, stufe: str) -> None:
+    """Auf melden nimmt der Dienst einen Bauauftrag mit Schreibschluessel ohne Anmeldung an wie auf aus."""
+    url, aufsicht = laufend
+    monkeypatch.setenv("CODING_DIENST_SCHLUESSEL", SCHLUESSEL)
+    _setzen(stufe, Holen((401, b'{"error": "unbekannt"}')))
+
+    status, _, koerper = _frage(url + "/api/auftrag", {"aufgabe": "Schreib hallo.js", "titel": "Hallo"},
+                                {dienst.KOPF_SCHLUESSEL: SCHLUESSEL})
+    sicht = json.loads(koerper)
+    assert status == 200 and sicht["angestossen"] is True
+    assert aufsicht.lage()["laeuft"] == sicht["auftrag"]
+    assert SCHLUESSEL not in koerper.decode("utf-8")
+
+
 def test_scharf_ohne_einstellungen_zu(laufend: Tuple[str, dienst.Aufsicht]) -> None:
     url, _ = laufend
     holen = Holen(_auskunft(["projects"]))
