@@ -645,14 +645,15 @@ def test_runbook_nennt_die_zeilen_der_proben() -> None:
 def test_runbook_migration_002_schritte() -> None:
     """Der Abschnitt fuer eine Abrechnung, die mit 001 schon laeuft: Sicherung, 002 einspielen, Abbild
     bauen, Container neu erzeugen, Probe des Speichers, Rauchprobe, jeder Schritt mit eigenem Ja. Davor
-    der Code (das Abbild und die Datei 002 brauchen ihn) und das Anhalten des Dienstes (002 verlangt es)."""
+    der Code (das Abbild und die Datei 002 brauchen ihn) und das Anhalten des Dienstes (002 verlangt es),
+    noch vor der Sicherung: Dann schreibt zwischen Sicherung und 002 niemand mehr."""
     schritte = _schritte(_abschnitte()["Migration 002"], r"\d+\. ")
 
     def schritt(stelle: str) -> int:
         [i] = [i for i, s in enumerate(schritte) if stelle in s]
         return i
 
-    folge = ["git archive --format=tar <commit>", "pg_dump", "docker compose stop abrechnung",
+    folge = ["git archive --format=tar <commit>", "docker compose stop abrechnung", "pg_dump",
              "<psql> < db/002_projekt_und_vertrag.sql", "Stufe 2, Schritt 4",
              "`ABRECHNUNG_TAG=<Git-Kurz-SHA> docker compose build abrechnung`",
              "`ABRECHNUNG_TAG=<Git-Kurz-SHA> docker compose up -d --no-deps abrechnung`",
@@ -680,9 +681,16 @@ def test_runbook_migration_002_schritte() -> None:
     assert "role_table_grants" in stufe2[3]
     stopp = schritte[schritt("docker compose stop abrechnung")]
     assert "`ABRECHNUNG_TAG=<voriger-Tag> docker compose stop abrechnung`" in stopp and "<voriger-Tag>" in stopp
+    # Genau der Container `abrechnung`, nicht jeder, dessen Name das Wort enthaelt.
+    assert "`docker ps --filter 'name=^abrechnung$' --format '{{.Image}}'`" in stopp
+    assert "--filter name=abrechnung" not in RUNBOOK.read_text(encoding="utf-8")
+    probe = schritte[schritt("deploy.speicher_probe")]
+    assert "„Rückweg“" in probe and "die ersten drei Punkte" in probe
+    assert "`FEHLER schema_002 eingespielt`" in probe and "der erste und der dritte" in probe
     assert "Den Dienst vorher stoppen." in SCHEMA_002.read_text(encoding="utf-8")
     kopf = " ".join(_abschnitte()["Migration 002"].split("\n1. ")[0].split())
     assert "Stufe 2 (Schritt 3)" in kopf and "„Rückweg“" in kopf
+    assert f"Von Schritt {schritt('stop abrechnung') + 1} bis Schritt {schritt('up -d --no-deps') + 1}" in kopf
 
 
 def test_runbook_prueft_die_isolation_der_dienst_rolle_vor_dem_start() -> None:
@@ -725,6 +733,17 @@ def test_runbook_rueckweg_ist_eine_liste_mit_ja_an_jedem_punkt() -> None:
     assert any("**alle**" in p and "001_abrechnung_zurueck.sql" in p for p in punkte)
     [zurueck_002] = [p for p in punkte if "002_projekt_und_vertrag_zurueck.sql" in p]
     assert "weigert sich" in zurueck_002 and "Vertrag" in zurueck_002 and "Steuernummer" in zurueck_002
+    # Das Fenster fuer diesen Punkt schliesst das erste Angebot an ein Projekt, auch ein verworfener Entwurf.
+    assert "verworfener Entwurf" in zurueck_002 and "mit dem ersten Angebot an ein Projekt" in zurueck_002
+    # Die Verweise auf Migration 002 zeigen auf die Schritte, die es dort tun.
+    m002 = _schritte(_abschnitte()["Migration 002"], r"\d+\. ")
+    sicherung = next(i for i, s in enumerate(m002) if "pg_dump" in s) + 1
+    stopp = next(i for i, s in enumerate(m002) if "docker compose stop abrechnung" in s) + 1
+    assert f"Die Sicherung aus Migration 002, Schritt {sicherung} bleibt" in zurueck_002
+    [start] = [p for p in punkte if "`ABRECHNUNG_TAG=<voriger-Tag> docker compose up -d --no-deps abrechnung`" in p]
+    assert f"aus Migration 002, Schritt {stopp})" in start
+    offen = " ".join(_abschnitte()["Nicht geprüft, offene Punkte"].split())
+    assert f"aus Migration 002, Schritt {sicherung} " in offen
 
 
 def test_runbook_nennt_die_offenen_punkte() -> None:

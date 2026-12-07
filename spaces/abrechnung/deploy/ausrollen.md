@@ -36,7 +36,7 @@ Platzhalter:
 
 Compose liest `ABRECHNUNG_TAG` bei **jedem** Befehl; ohne Wert bricht schon `down` ab. Darum steht vor jedem
 Compose-Befehl die Zuweisung `ABRECHNUNG_TAG=<Tag>`: bei `build` der neue Tag (`<Git-Kurz-SHA>`), sonst der Tag des
-gebauten oder laufenden Abbilds (`docker ps --filter name=abrechnung --format '{{.Image}}'` zeigt ihn).
+gebauten oder laufenden Abbilds (`docker ps --filter 'name=^abrechnung$' --format '{{.Image}}'` zeigt ihn).
 
 Was nur auf dem Mini-PC liegt, im Ordner `laufzeit/` (git-ignoriert, nicht im Abbild, Modus 600): `werte.env`
 (Einstellungen ohne Geheimnis), `dsn` (Zugang zur Datenbank), `schluessel` (Dienst-Schlüssel), `aussteller.json`
@@ -90,9 +90,11 @@ in der Transaktion, die die ersetzende anlegt, und nur, solange sie nach der Uhr
 neue ersetzt höchstens eine. Unter den nicht verworfenen Fassungen kommt jeder Tag höchstens einmal vor, und eine neue
 gilt nach allen anderen; das prüft die Datenbank beim Festschreiben, und zwar nur in READ COMMITTED. Das Anlegen einer
 Fassung stellt READ COMMITTED darum selbst ein, gleich was Rolle oder Datenbank als
-`default_transaction_isolation` vorgeben. Die übrigen schreibenden Wege des Dienstes übernehmen die Vorgabe und sind
-für READ COMMITTED gebaut, die Vorgabe von PostgreSQL; unter REPEATABLE READ oder SERIALIZABLE scheitern gleichzeitige
-Änderungen dort öfter mit „Bitte noch einmal versuchen“ (die Probe des Speichers in Stufe 3 prüft die Vorgabe). Ein
+`default_transaction_isolation` vorgeben; ebenso „Vertrag unterschrieben“ und das Berichtigen eines Angebots, die
+nach der Sperre des Angebots den Stand danach sehen müssen. Die übrigen schreibenden Wege des Dienstes übernehmen die
+Vorgabe und sind für READ COMMITTED gebaut, die Vorgabe von PostgreSQL; unter REPEATABLE READ oder SERIALIZABLE
+scheitern gleichzeitige Änderungen dort öfter mit „Bitte noch einmal versuchen“ (die Probe des Speichers in Stufe 3
+prüft die Vorgabe). Ein
 Paket und seine Zeilen ändern sich nie und lassen sich nicht löschen; ausgeblendet wird ein Paket nur durch eine Zeile
 in `paket_ausgeblendet`. An diese beiden Tabellen wird nur angehängt. Ein Angebot entsteht nur als Entwurf in Version
 1, ohne Nummer und ohne Felder des Sendens; danach ändert es sich nur auf den Wegen des Kerns (Entwurf bearbeiten,
@@ -295,7 +297,7 @@ Dieser Abschnitt bringt eine Abrechnung, die mit 001 schon läuft (Stufe 1 bis 5
 `db/002_projekt_und_vertrag.sql`: Angebote an ein Projekt, die Steuernummer am Kunden und den Vertrag. Was die
 Datenbank daran sperrt, steht in Stufe 2. Bei einem neuen Ausrollen gehört 002 schon zu Stufe 2 (Schritt 3), und
 dieser Abschnitt entfällt. Der Claim von oben gilt auch hier (Mini-PC, Supabase, Schema `abrechnung`, Port 8176). Von
-Schritt 3 bis Schritt 7 ist die Abrechnung nicht erreichbar. Die Datei 002 prüft zuerst und bricht ab, ehe sie etwas
+Schritt 2 bis Schritt 7 ist die Abrechnung nicht erreichbar. Die Datei 002 prüft zuerst und bricht ab, ehe sie etwas
 ändert, wenn 002 schon eingespielt ist oder ein Sales-Kontakt in einer Organisation bei zwei Kunden steht. Der Weg
 zurück steht unter „Rückweg“ (die ersten drei Punkte).
 
@@ -304,15 +306,17 @@ zurück steht unter „Rückweg“ (die ersten drei Punkte).
    `git archive --format=tar <commit> spaces/__init__.py spaces/zugang/__init__.py spaces/zugang/einlass.py spaces/abrechnung | ssh <mini-pc> 'mkdir -p ~/abrechnung-build && tar -x -C ~/abrechnung-build'`.
    Wie in Stufe 1 überschreibt das nur die Dateien des Dienstes; `laufzeit/` bleibt. Der laufende Container merkt
    davon nichts, er läuft aus seinem Abbild.
-2. **Eigenes Ja des Betreibers:** Sicherung des Schemas, auf dem Mini-PC:
+2. **Eigenes Ja des Betreibers:** Dienst anhalten, denn 002 verlangt das, und zwar vor der Sicherung: Dann schreibt
+   zwischen Sicherung und 002 niemand mehr. Auf dem Mini-PC zuerst den laufenden Tag notieren:
+   `docker ps --filter 'name=^abrechnung$' --format '{{.Image}}'` zeigt ihn hinter dem Doppelpunkt (der Filter trifft
+   genau den Container `abrechnung`), er ist `<voriger-Tag>` für den Rückweg. Dann
+   `ABRECHNUNG_TAG=<voriger-Tag> docker compose stop abrechnung`. Das hält nur den Container `abrechnung` an.
+3. **Eigenes Ja des Betreibers:** Sicherung des Schemas, auf dem Mini-PC:
    `( umask 077; docker exec <db-container> pg_dump -U supabase_admin -d <db-name> --schema=abrechnung > laufzeit/sicherung-abrechnung-$(date +%F).sql ); echo "Rückgabe $?"`.
    Erwartung: `Rückgabe 0`, und `ls -l laufzeit/sicherung-abrechnung-*.sql` zeigt eine Datei mit dem Datum im Namen,
    Modus `-rw-------` und mehr als null Bytes. Die Datei enthält Kunden und Angebote: Sie bleibt in `laufzeit/` auf dem
-   Mini-PC und gehört nie ins Repo.
-3. **Eigenes Ja des Betreibers:** Dienst anhalten, denn 002 verlangt das. Auf dem Mini-PC zuerst den laufenden Tag
-   notieren: `docker ps --filter name=abrechnung --format '{{.Image}}'` zeigt ihn hinter dem Doppelpunkt, er ist
-   `<voriger-Tag>` für den Rückweg. Dann `ABRECHNUNG_TAG=<voriger-Tag> docker compose stop abrechnung`. Das hält nur
-   den Container `abrechnung` an.
+   Mini-PC und gehört nie ins Repo. Scheitert die Sicherung, anhalten und den Dienst mit `<voriger-Tag>` wieder starten
+   (Rückweg, dritter Punkt).
 4. **Eigenes Ja des Betreibers:** 002 einspielen, auf dem Mini-PC: `<psql> < db/002_projekt_und_vertrag.sql`, also
    `docker exec -i <db-container> psql -X -v ON_ERROR_STOP=1 -U supabase_admin -d <db-name>` mit der Datei auf
    stdin. Erwartung: kein Fehler, letzte Zeile `COMMIT`. Die Datei ist eine Transaktion: Bricht sie ab, hat sie nichts
@@ -334,7 +338,10 @@ zurück steht unter „Rückweg“ (die ersten drei Punkte).
    außer `OFFEN nicht pruefbar: vertrag aendern und loeschen (noch kein Eintrag)`, solange es keinen Vertrag gibt.
    Nach Stufe 4 und ohne Vertrag sind das neunzehn Zeilen mit `ok`, diese eine Zeile mit `OFFEN` und `Rückgabe 3`;
    sobald es einen Vertrag gibt, einundzwanzig Zeilen mit `ok` und `Rückgabe 0`. Steht dort irgendein `FEHLER`:
-   anhalten und klären. `FEHLER schema_002 eingespielt` heißt, Schritt 4 hat 002 nicht eingespielt.
+   anhalten und klären. `FEHLER schema_002 eingespielt` heißt, Schritt 4 hat 002 nicht eingespielt. Führt das Klären
+   nicht weiter, gelten unter „Rückweg“ die ersten drei Punkte (Dienst anhalten, 002 zurücknehmen, vorigen Stand
+   starten); bei `FEHLER schema_002 eingespielt` nur der erste und der dritte, denn dann gibt es kein 002
+   zurückzunehmen.
 9. **Eigenes Ja des Betreibers:** Rauchprobe im laufenden Container:
    `docker exec abrechnung python -m spaces.abrechnung.deploy.rauchprobe` zeigt vier Zeilen mit `ok`. Auf den Stufen
    `aus` und `melden` zeigt `docker exec abrechnung python -m spaces.abrechnung.deploy.rauchprobe --mit-schluessel`
@@ -352,12 +359,13 @@ entfernt das ganze Schema samt `vertrag`.
 - **Eigenes Ja des Betreibers:** 002 zurücknehmen, auf dem Mini-PC:
   `<psql> < db/rueckweg/002_projekt_und_vertrag_zurueck.sql`. Das entfernt `vertrag`, Projekt und Sales-Kontakt am
   Angebot und die Steuernummer am Kunden; die Daten aus der Zeit von 001 bleiben. Die Datei weigert sich, ehe sie etwas
-  ändert, wenn es schon einen Vertrag, ein Angebot an ein Projekt oder einen Kunden mit Steuernummer gibt. Dann
-  anhalten und klären, ob diese Daten anderswo festgehalten sind. Die Sicherung aus Migration 002, Schritt 2 bleibt
-  liegen.
+  ändert, wenn es schon einen Vertrag, ein Angebot an ein Projekt oder einen Kunden mit Steuernummer gibt. Ein Angebot
+  an ein Projekt zählt in jedem Stand, auch ein verworfener Entwurf, und löschen lässt es sich nicht: Das Fenster für
+  diesen Punkt schließt sich mit dem ersten Angebot an ein Projekt. Weigert sie sich, anhalten und klären, ob diese
+  Daten anderswo festgehalten sind. Die Sicherung aus Migration 002, Schritt 3 bleibt liegen.
 - **Eigenes Ja des Betreibers:** Abbild des vorigen Stands starten:
   `ABRECHNUNG_TAG=<voriger-Tag> docker compose up -d --no-deps abrechnung` (`<voriger-Tag>` aus Migration 002,
-  Schritt 3). Danach mit der Rauchprobe wie in Migration 002, Schritt 9 prüfen, ob er läuft.
+  Schritt 2). Danach mit der Rauchprobe wie in Migration 002, Schritt 9 prüfen, ob er läuft.
 
 - **Eigenes Ja des Betreibers:** eine Stufe zurück: in `laufzeit/werte.env` von `scharf` auf
   `VIBEMIND_ZUGANG_STUFE_ABRECHNUNG=melden` oder von `melden` auf `aus` stellen, dann
@@ -414,7 +422,7 @@ entfernt das ganze Schema samt `vertrag`.
   noch nicht gilt, je neue Fassung nur eine, ein Vertrag nur zu einem angenommenen Angebot), die Prüfung der Fassungen
   beim Festschreiben und die Sperren gesendeter, entschiedener, zurückgezogener Angebote und solcher mit Vertrag.
 - Migration 002 lief nur in den Tests gegen PostgreSQL 17, auch auf einer Datenbank mit Daten aus 001, nie gegen die
-  Supabase des Mini-PC. Die Sicherung per `pg_dump` aus Migration 002, Schritt 2 ist nie zurückgespielt worden; wie
+  Supabase des Mini-PC. Die Sicherung per `pg_dump` aus Migration 002, Schritt 3 ist nie zurückgespielt worden; wie
   sie zurückkäme, beschreibt diese Anleitung nicht. Das bräuchte eine Klärung und ein eigenes Ja.
 - Ob Rolle oder Datenbank auf der Supabase des Mini-PC eine andere `default_transaction_isolation` als READ
   COMMITTED einstellen, ist ungeprüft. Die Probe des Speichers in Stufe 3 fragt das als Rolle des Dienstes ab, bevor
