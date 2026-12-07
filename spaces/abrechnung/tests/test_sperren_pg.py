@@ -1043,6 +1043,7 @@ M = Urheber("Fenja", "mensch")
 T = datetime(2026, 12, 5, 9, 0, tzinfo=timezone.utc)
 SCHON_EINGESPIELT = "abrechnung 002: schon eingespielt."
 DOPPELTE_KONTAKTE = "abrechnung 002: doppelte Sales-Kontakte bei Kunden, bitte zuerst bereinigen."
+KUNDE_PASST_NICHT = "abrechnung.vertrag: der Kunde passt nicht zum Angebot."
 NEUES_ANGEBOT: LiteralString = (
     "INSERT INTO abrechnung.angebot (org, kunde_id, projekt_ref, kontakt_ref, stand, gueltig_tage, angelegt_am,"
     " angelegt_von_name, angelegt_von_art) VALUES (%s, %s, %s, %s, 'entwurf', 30, %s, 'Agent', 'agent') RETURNING id")
@@ -1208,13 +1209,48 @@ def test_vertrag_nur_zu_angenommenem(s: Sitzung):
     # Nur ein Mensch unterschreibt; Angebot und Kunde gehoeren zur Organisation des Vertrags.
     scheitert(s.c, VERTRAG, (ORG, aid, k, JETZT, "agent"), errors.CheckViolation)
     scheitert(s.c, VERTRAG, (ANDERE_ORG, aid, kunde(s.c, ANDERE_ORG), JETZT, "mensch"), errors.RaiseException)
-    scheitert(s.c, VERTRAG, (ORG, aid, kunde(s.c, ANDERE_ORG), JETZT, "mensch"), errors.ForeignKeyViolation)
+    fehler = scheitert(s.c, VERTRAG, (ORG, aid, kunde(s.c, ANDERE_ORG), JETZT, "mensch"), errors.RaiseException)
+    assert fehler.diag.message_primary == KUNDE_PASST_NICHT
     assert eins(s.c, "SELECT count(*) FROM abrechnung.vertrag") == 0
     vid = vertrag(s.c, aid, k)
     fehler = scheitert(s.c, VERTRAG, (ORG, aid, k, JETZT, "mensch"), errors.UniqueViolation)  # einer je Angebot
     assert fehler.diag.constraint_name == "vertrag_angebot_id_key"
     assert eins(s.c, "SELECT (id, kunde_id, unterschrieben_von_art)::text FROM abrechnung.vertrag") == (
         f"({vid},{k},mensch)")
+
+
+def projekt_angenommen(c: psycopg.Connection, kontakt_ref: str, laufend: int = 1) -> UUID:
+    aid = projekt_entwurf(c, kontakt_ref=kontakt_ref)
+    senden(c, aid, laufend)
+    entscheiden(c, aid, "angenommen")
+    return aid
+
+
+def vertraege(c: psycopg.Connection) -> list[tuple[UUID, UUID]]:
+    """Je Vertrag Angebot und Kunde, sortiert."""
+    return sorted((z[0], z[1]) for z in c.execute("SELECT angebot_id, kunde_id FROM abrechnung.vertrag").fetchall())
+
+
+def test_vertrag_nur_fuer_den_kunden_des_angebots(s: Sitzung):
+    """Ein Angebot an einen Kunden: nur dieser Kunde. Ein Angebot an ein Projekt: ein Kunde der Organisation
+    mit demselben Sales-Kontakt wie das Angebot, ohne Kontakt also einer ohne Kontakt."""
+    k, anderer = kunde(s.c, kontakt_ref="k-1"), kunde(s.c, name="Zweite GmbH")
+    an_kunde = angenommen(s.c, k, laufend=1)
+    fehler = scheitert(s.c, VERTRAG, (ORG, an_kunde, anderer, JETZT, "mensch"), errors.RaiseException)
+    assert fehler.diag.message_primary == KUNDE_PASST_NICHT
+
+    mit_kontakt = projekt_angenommen(s.c, "k-1", laufend=2)
+    ohne_kontakt = projekt_angenommen(s.c, "", laufend=3)
+    k2 = kunde(s.c, name="Dritte GmbH", kontakt_ref="k-2")
+    for aid, falsch in [(mit_kontakt, anderer), (mit_kontakt, k2), (ohne_kontakt, k), (ohne_kontakt, k2)]:
+        fehler = scheitert(s.c, VERTRAG, (ORG, aid, falsch, JETZT, "mensch"), errors.RaiseException)
+        assert fehler.diag.message_primary == KUNDE_PASST_NICHT
+    assert eins(s.c, "SELECT count(*) FROM abrechnung.vertrag") == 0
+
+    vertrag(s.c, an_kunde, k)
+    vertrag(s.c, mit_kontakt, k)            # derselbe Sales-Kontakt
+    vertrag(s.c, ohne_kontakt, anderer)     # beide ohne Kontakt
+    assert vertraege(s.c) == sorted([(an_kunde, k), (mit_kontakt, k), (ohne_kontakt, anderer)])
 
 
 def test_vertrag_unveraenderlich(s: Sitzung):

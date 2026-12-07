@@ -87,6 +87,11 @@ CREATE TABLE abrechnung.vertrag (
 -- Wie in 001, mit zwei Aenderungen: Ein Angebot mit Vertrag aendert sich auf keinem Weg mehr (das
 -- Loeschen trifft hoechstens einen Entwurf, und ein Entwurf hat keinen Vertrag). Ein Entwurf darf
 -- zusaetzlich Projekt und Sales-Kontakt wechseln; ab dem Senden stehen sie fest wie der Kunde.
+-- Gegen einen gleichzeitig entstehenden Vertrag schuetzt das nur in READ COMMITTED, der Vorgabe, in
+-- der der Dienst schreibt: Dort wartet das Berichtigen auf die Sperre des Vertrags (siehe
+-- `vertrag_neu_sperre`) und sieht danach den Vertrag. Eine Sitzung in REPEATABLE READ (etwa eines
+-- Verwalters von Hand) sieht einen Vertrag, der nach ihrem Beginn festgeschrieben wurde, nicht; das
+-- deckt die Sperre nicht ab (in Kauf genommen).
 CREATE OR REPLACE FUNCTION abrechnung.angebot_sperre() RETURNS trigger
     LANGUAGE plpgsql SET search_path = pg_catalog AS $$
 DECLARE
@@ -138,19 +143,36 @@ CREATE TRIGGER nur_anhaengen BEFORE UPDATE OR DELETE ON abrechnung.vertrag
 CREATE TRIGGER nie_leeren BEFORE TRUNCATE ON abrechnung.vertrag
     FOR EACH STATEMENT EXECUTE FUNCTION abrechnung.unveraenderlich();
 
--- Ein Vertrag entsteht nur zu einem angenommenen Angebot derselben Organisation. FOR SHARE haelt das
--- Angebot fest, bis die Transaktion endet: Ein gleichzeitiges Berichtigen wartet darauf und sieht
--- danach den Vertrag (in READ COMMITTED, wie der Speicher schreibt).
+-- Ein Vertrag entsteht nur zu einem angenommenen Angebot derselben Organisation und nur fuer den
+-- Kunden, der dazu gehoert: Hat das Angebot einen Kunden, ist es dieser. Geht es an ein Projekt, ist
+-- es ein Kunde der Organisation mit demselben Sales-Kontakt wie das Angebot (ohne Kontakt also einer
+-- ohne Kontakt), so wie der Kern ihn findet oder anlegt. Stand, Kunde und Sales-Kontakt des Angebots
+-- kommen aus einer Abfrage unter FOR SHARE: Das haelt das Angebot fest, bis die Transaktion endet, und
+-- ein gleichzeitiges Berichtigen wartet darauf (in READ COMMITTED, siehe `angebot_sperre`).
 CREATE FUNCTION abrechnung.vertrag_neu_sperre() RETURNS trigger
     LANGUAGE plpgsql SET search_path = pg_catalog AS $$
 DECLARE
     stand_jetzt text;
+    angebot_kunde uuid;
+    angebot_kontakt text;
+    kunde_kontakt text;
 BEGIN
-    SELECT a.stand INTO stand_jetzt FROM abrechnung.angebot a
-        WHERE a.id = NEW.angebot_id AND a.org = NEW.org FOR SHARE;
+    SELECT a.stand, a.kunde_id, a.kontakt_ref INTO stand_jetzt, angebot_kunde, angebot_kontakt
+        FROM abrechnung.angebot a WHERE a.id = NEW.angebot_id AND a.org = NEW.org FOR SHARE;
     IF stand_jetzt IS DISTINCT FROM 'angenommen' THEN
         RAISE EXCEPTION 'abrechnung.vertrag: nur zu einem angenommenen Angebot (Stand %).',
             coalesce(stand_jetzt, 'unbekannt');
+    END IF;
+    IF angebot_kunde IS NOT NULL THEN
+        IF NEW.kunde_id IS DISTINCT FROM angebot_kunde THEN
+            RAISE EXCEPTION 'abrechnung.vertrag: der Kunde passt nicht zum Angebot.';
+        END IF;
+    ELSE
+        SELECT k.kontakt_ref INTO kunde_kontakt FROM abrechnung.kunde k
+            WHERE k.id = NEW.kunde_id AND k.org = NEW.org;
+        IF kunde_kontakt IS DISTINCT FROM angebot_kontakt THEN
+            RAISE EXCEPTION 'abrechnung.vertrag: der Kunde passt nicht zum Angebot.';
+        END IF;
     END IF;
     RETURN NEW;
 END

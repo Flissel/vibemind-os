@@ -488,8 +488,13 @@ def test_002_vertrag_nur_anhaengen_und_nur_zu_angenommenem():
             " FOR EACH ROW EXECUTE FUNCTION abrechnung.vertrag_neu_sperre();") in flach
     sperre = " ".join(_funktion(OHNE_KOMMENTAR_002, "vertrag_neu_sperre").split())
     assert "LANGUAGE plpgsql SET search_path = pg_catalog AS" in sperre
-    assert "WHERE a.id = NEW.angebot_id AND a.org = NEW.org FOR SHARE;" in sperre
+    assert ("SELECT a.stand, a.kunde_id, a.kontakt_ref INTO stand_jetzt, angebot_kunde, angebot_kontakt"
+            " FROM abrechnung.angebot a WHERE a.id = NEW.angebot_id AND a.org = NEW.org FOR SHARE;") in sperre
     assert "IF stand_jetzt IS DISTINCT FROM 'angenommen' THEN" in sperre
+    assert "IF NEW.kunde_id IS DISTINCT FROM angebot_kunde THEN" in sperre
+    assert "WHERE k.id = NEW.kunde_id AND k.org = NEW.org;" in sperre
+    assert "IF kunde_kontakt IS DISTINCT FROM angebot_kontakt THEN" in sperre
+    assert sperre.count("RAISE EXCEPTION 'abrechnung.vertrag: der Kunde passt nicht zum Angebot.';") == 2
 
 
 def test_002_sperre_des_angebots_nur_mit_den_zwei_aenderungen():
