@@ -9,7 +9,8 @@ Schema-Dateien ein (`db/001_abrechnung.sql`, dann `db/002_projekt_und_vertrag.sq
 Rolle `abrechnung_dienst` ein zufaelliges Passwort. Die Fixture `datenbank` kopiert daraus fuer
 jeden Test eine frische Datenbank und raeumt sie danach ab. `datenbank_mit` legt statt einer Kopie
 eine Datenbank nur mit den genannten Schema-Dateien an, etwa nur mit 001, um 002 auf einem alten
-Stand einzuspielen. Geleert wird nie: Die Sperren verbieten auch das Leeren, und kein Test schaltet
+Stand einzuspielen. `datenbank_mit_sales` ist eine Kopie der Vorlage mit dem Ersatz des
+Sales-Schemas (`tests/sales_ersatz.sql`). Geleert wird nie: Die Sperren verbieten auch das Leeren, und kein Test schaltet
 Trigger ab.
 
 Die Rolle gilt fuer den ganzen Server. Darum laufen die Tests nacheinander, nie parallel, und
@@ -48,6 +49,8 @@ SCHEMA_002_SQL = _DB / "002_projekt_und_vertrag.sql"
 RUECKWEG_002_SQL = _DB / "rueckweg" / "002_projekt_und_vertrag_zurueck.sql"
 # Alle Schema-Dateien in der Reihenfolge, in der sie eingespielt werden.
 SCHEMA_DATEIEN = (SCHEMA_SQL, SCHEMA_002_SQL)
+# Ersatz des Sales-Schemas (Schema `sales_ersatz`); nur in einer Kopie der Vorlage, nie in der Vorlage.
+SALES_ERSATZ_SQL = Path(__file__).resolve().parent / "sales_ersatz.sql"
 EIGENER_RECHNER = frozenset({"127.0.0.1", "localhost", "::1"})
 # libpq nimmt fehlende Angaben aus der Umgebung; diese beiden koennten einen anderen Rechner nennen.
 _FREMDE_UMGEBUNG = ("PGHOSTADDR", "PGSERVICE")
@@ -259,6 +262,22 @@ def datenbank(vorlage: Vorlage) -> Iterator[tuple[Dsn, Dsn]]:
     name = neuer_name("test")
     anlegen(vorlage.verwalter_dsn, name, vorlage.name)
     try:
+        yield (dsn_fuer(vorlage.verwalter_dsn, dbname=name),
+               dsn_fuer(vorlage.verwalter_dsn, dbname=name, user=ROLLE, password=vorlage.passwort))
+    finally:
+        loeschen(vorlage.verwalter_dsn, name)
+
+
+@pytest.fixture()
+def datenbank_mit_sales(vorlage: Vorlage) -> Iterator[tuple[Dsn, Dsn]]:
+    """Eine frische Kopie der Vorlage und darin der Ersatz des Sales-Schemas: `(verwalter_dsn,
+    dienst_dsn)`. Der Ersatz gibt `abrechnung_dienst` Rechte; er liegt darum nur in dieser Kopie, die
+    danach in jedem Fall abgeraeumt wird, nie in der Vorlage (sonst liesse sich die Rolle im Rueckweg
+    nicht mehr entfernen)."""
+    name = neuer_name("test")
+    anlegen(vorlage.verwalter_dsn, name, vorlage.name)
+    try:
+        einspielen(dsn_fuer(vorlage.verwalter_dsn, dbname=name), SALES_ERSATZ_SQL)
         yield (dsn_fuer(vorlage.verwalter_dsn, dbname=name),
                dsn_fuer(vorlage.verwalter_dsn, dbname=name, user=ROLLE, password=vorlage.passwort))
     finally:
