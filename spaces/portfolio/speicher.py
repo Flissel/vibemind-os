@@ -289,7 +289,16 @@ class Speicher(Protocol):
                           urheber_id: str, jetzt: datetime) -> Kapazitaet: ...
     def lauf_buchen(self, org: str, lauf: Lauf, jetzt: datetime) -> None: ...
     def lauf_stand(self, org: str, lauf: Lauf, jetzt: datetime) -> int: ...
-    def gespraech_beginnen(self, org: str, mitglied_id: str, jetzt: datetime) -> Gespraech: ...
+    def gespraech_beginnen(self, org: str, mitglied_id: str, jetzt: datetime) -> Gespraech:
+        """Ein neues Gespraech im Stand `offen`, ohne Nachricht.
+
+        Hat dieselbe Person in derselben Organisation schon ein Gespraech im Stand `offen` ohne jede
+        Nachricht, kommt dieses unveraendert zurueck (auch `begonnen_am`); so ergeben zwei schnelle
+        Klicks ein Gespraech. Suchen und Anlegen geschehen unter einem Schloss (in Postgres in einer
+        Transaktion, die gleichzeitige Aufrufe derselben Person nacheinander ordnet).
+        """
+        ...
+
     def gespraech(self, org: str, gespraech_id: str) -> Gespraech | None: ...
     def gespraeche_von(self, org: str, mitglied_id: str) -> list[Gespraech]: ...
     def nachricht_annehmen(self, org: str, gespraech_id: str, mitglied_id: str, text: str,
@@ -309,7 +318,17 @@ class Speicher(Protocol):
                                 jetzt: datetime) -> PlanVorschlag: ...
     def plan_ganz_bestaetigen(self, org: str, plan_id: str, urheber_id: str, jetzt: datetime) -> PlanVorschlag: ...
     def plan_verwerfen(self, org: str, plan_id: str, grund: str, urheber_id: str,
-                       jetzt: datetime) -> PlanVorschlag: ...
+                       jetzt: datetime) -> PlanVorschlag:
+        """Eine Person verwirft einen Vorschlag im Stand `offen` mit Grund (Verlauf `plan_verworfen`).
+
+        Auch ein Vorschlag, der seit `PLAN_FRIST` oder laenger `entsteht` (liegen geblieben), ist
+        verwerfbar: Er wird erst wie in `plan_anlegen` gescheitert gesetzt (Grund `nicht_erreichbar`,
+        Verlauf `plan_gescheitert` ohne Urheber), dann verworfen (Verlauf `plan_verworfen`, alt
+        `gescheitert`). Beides oder nichts: erst werden Person und Grund geprueft. Ein juengerer
+        entstehender Vorschlag bleibt `Gesperrt("entsteht")`, jeder andere Stand `Gesperrt(<stand>)`.
+        """
+        ...
+
     def vertrag_setzen(self, org: str, projekt_id: str, stand: Vertragsstand, verweis: str,
                        urheber_id: str, jetzt: datetime) -> Projekt: ...
     def zugriff_festhalten(self, org: str, mitglied_id: str, projekt_id: str, feld: str, weg: str,
@@ -1045,9 +1064,14 @@ class SpeicherImGedaechtnis:
 
     # --- Gespraech zum Einreichen (gespraech.py), ohne Verlauf bis zum Uebernehmen --------------
     def gespraech_beginnen(self, org: str, mitglied_id: str, jetzt: datetime) -> Gespraech:
+        """Siehe `Speicher.gespraech_beginnen`: ein leeres offenes Gespraech der Person wird wiederverwendet."""
         with self._schloss:
             b = self._bestand(org)
             _gefunden(b.mitglieder, mitglied_id)
+            leer = next((g for g in b.gespraeche.values()
+                         if g.mitglied_id == mitglied_id and g.stand == "offen" and not g.nachrichten), None)
+            if leer is not None:
+                return leer
             gespraech = Gespraech(id=_kennung(), mitglied_id=mitglied_id, begonnen_am=jetzt, stand="offen",
                                   nachrichten=(), entwurf=Entwurf(), vorhaben_id=None, wartet_seit=None)
             b.gespraeche[gespraech.id] = gespraech
@@ -1266,14 +1290,24 @@ class SpeicherImGedaechtnis:
             return self._bestaetigung_eintragen(b, neu, urheber_id, jetzt, "plan_bestaetigt", "")
 
     def plan_verwerfen(self, org: str, plan_id: str, grund: str, urheber_id: str, jetzt: datetime) -> PlanVorschlag:
-        """Eine Person verwirft einen offenen Vorschlag mit Grund; danach ist ein neuer moeglich."""
+        """Eine Person verwirft einen offenen Vorschlag mit Grund; danach ist ein neuer moeglich.
+
+        Ein liegen gebliebener (seit `PLAN_FRIST` entstehender) Vorschlag wird erst gescheitert gesetzt
+        wie in `plan_anlegen`, dann verworfen; siehe `Speicher.plan_verwerfen`.
+        """
         with self._schloss:
             b = self._bestand(org)
-            alt = _offener_plan(b, plan_id)
+            plan = _gefunden(b.plaene, plan_id)
+            liegt = plan.stand == "entsteht" and jetzt - plan.angelegt_am >= PLAN_FRIST
+            alt = plan if liegt else _offener_plan(b, plan_id)
             _gefunden(b.mitglieder, urheber_id)
             text = _text(grund)
             if text is None:
                 raise Ungueltig(f"Grund muss 1 bis {_TEXT_MAX} Zeichen haben")
+            if liegt:  # erst hier wird geschrieben: alles oben ist geprueft
+                alt = replace(alt, stand="gescheitert", verworfen_grund="nicht_erreichbar")
+                b.plaene[plan_id] = alt
+                self._anhaengen(b, alt.projekt_id, "", jetzt, "plan_gescheitert", "", "nicht_erreichbar")
             neu = replace(alt, stand="verworfen", verworfen_grund=text)
             b.plaene[plan_id] = neu
             self._anhaengen(b, alt.projekt_id, urheber_id, jetzt, "plan_verworfen", alt.stand, text)

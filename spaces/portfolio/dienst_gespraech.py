@@ -102,7 +102,8 @@ def gespraech_antwort(gespraech: Gespraech, namen: Namen, jetzt: datetime) -> di
     `darf_senden`: der Dienst nimmt jetzt eine Nachricht an, also `offen` oder ein Warten, das seit
     ANTWORT_FRIST liegt (dieselbe Regel wie im Speicher, `wartet_noch`); `darf_uebernehmen` ebenso,
     wenn nichts mehr fehlt. `letzte_gescheitert`: der letzte Schritt endete mit einem der festen
-    Saetze (die Seite zeigt ihn als Fehler, ohne die Saetze selbst zu kennen).
+    Saetze (die Seite zeigt ihn als Fehler, ohne die Saetze selbst zu kennen); `gescheitert` je
+    Nachricht sagt dasselbe fuer jede Antwort, auch fuer aeltere.
     """
     fehlt = entwurf_fehlt(gespraech.entwurf)
     letzte = gespraech.nachrichten[-1] if gespraech.nachrichten else None
@@ -110,13 +111,19 @@ def gespraech_antwort(gespraech: Gespraech, namen: Namen, jetzt: datetime) -> di
     return {
         "id": gespraech.id,
         "stand": gespraech.stand,
-        "nachrichten": [{"rolle": n.rolle, "text": n.text, "zeit": _zeit(n.zeit)} for n in gespraech.nachrichten],
+        "nachrichten": [{"rolle": n.rolle, "text": n.text, "zeit": _zeit(n.zeit),
+                         "gescheitert": _gescheitert(n.rolle, n.text)} for n in gespraech.nachrichten],
         "entwurf": entwurf_als_teile(gespraech.entwurf, namen.abteilung_name, namen.ziel_text),
         "fehlt": [FEHLT_SATZ[schluessel] for schluessel in fehlt],
         "darf_uebernehmen": darf_senden and not fehlt,
         "darf_senden": darf_senden,
-        "letzte_gescheitert": letzte is not None and letzte.rolle == "agent" and letzte.text in _FEHL_SAETZE,
+        "letzte_gescheitert": letzte is not None and _gescheitert(letzte.rolle, letzte.text),
     }
+
+
+def _gescheitert(rolle: str, text: str) -> bool:
+    """Eine Nachricht des Agenten, die einer der festen Saetze eines gescheiterten Schritts ist."""
+    return rolle == "agent" and text in _FEHL_SAETZE
 
 
 # --- Der Schritt im Hintergrund ---------------------------------------------------------------

@@ -408,6 +408,31 @@ def test_verwerfen(s, pid, plan):
     assert neu.stand == "entsteht" and [p.id for p in s.plaene(ORG, pid)] == [neu.id, plan.id]
 
 
+def test_verwerfen_liegen_gebliebener_vorschlag(s, pid):
+    """Ab PLAN_FRIST gilt ein entstehender Vorschlag als gescheitert: erst so markiert (wie in plan_anlegen),
+    dann verworfen. Vorher bleibt er gesperrt wie bisher."""
+    p = s.plan_anlegen(ORG, pid, T)
+    verlauf = s.verlauf(ORG, pid)
+    with gesperrt("entsteht"):
+        s.plan_verwerfen(ORG, p.id, "Hängt.", k(s, "Kira"), T + PLAN_FRIST - timedelta(seconds=1))
+    assert s.plan(ORG, p.id) == p and s.verlauf(ORG, pid) == verlauf
+    with pytest.raises(Ungueltig):  # erst alles pruefen: ein leerer Grund laesst auch das Scheitern weg
+        s.plan_verwerfen(ORG, p.id, "  ", k(s, "Kira"), T + PLAN_FRIST)
+    assert s.plan(ORG, p.id) == p and s.verlauf(ORG, pid) == verlauf
+
+    spaeter = T + PLAN_FRIST
+    verworfen = s.plan_verwerfen(ORG, p.id, "  Hängt seit gestern.  ", k(s, "Kira"), spaeter)
+    assert (verworfen.stand, verworfen.verworfen_grund) == ("verworfen", "Hängt seit gestern.")
+    assert s.plan(ORG, p.id) == verworfen
+    neu = s.verlauf(ORG, pid)[:len(s.verlauf(ORG, pid)) - len(verlauf)]
+    assert [(e.art, e.urheber_id, e.alt, e.neu, e.zeit) for e in reversed(neu)] == [
+        ("plan_gescheitert", "", "", "nicht_erreichbar", spaeter),
+        ("plan_verworfen", k(s, "Kira"), "gescheitert", "Hängt seit gestern.", spaeter)]
+    with pytest.raises(Veraltet):  # ein spaeter Lauf aendert nichts mehr
+        s.plan_fuellen(ORG, p.id, zwei_anteile(s), "Zu spät.", spaeter)
+    assert s.plan_anlegen(ORG, pid, spaeter).stand == "entsteht"
+
+
 # --- Gleichzeitig ---------------------------------------------------------------------------
 
 def _gleichzeitig(*aufrufe):

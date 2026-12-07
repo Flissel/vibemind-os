@@ -231,6 +231,8 @@ def test_uebernehmen_mit_fehlendem_sagt_was_fehlt(c):
 
 def test_liste_nur_eigene_neueste_zuerst(c, uhr):
     erstes = beginnen(c)["id"]
+    assert beginnen(c)["id"] == erstes  # ein Doppelklick ergibt ein Gespraech
+    assert sagen(c, erstes, "Hallo").status_code == 202
     uhr.jetzt = T + timedelta(minutes=1)
     zweites = beginnen(c)["id"]
     beginnen(c, "Kemal")
@@ -277,7 +279,7 @@ def test_agent_schreibt_nur_entwurf(bauen, s):
     g = lesen(c, gid)
     assert g["entwurf"] == {**leerer_entwurf(), "ziel_text": "Weniger Anrufe"}
     assert g["stand"] == "offen" and g["nachrichten"][-1] == {"rolle": "agent", "text": stub.text,
-                                                              "zeit": T.isoformat()}
+                                                              "zeit": T.isoformat(), "gescheitert": False}
     assert s.projekte(ORG) == projekte_vorher
     assert c("Milo").get("/v1/eingang").json()["vorhaben"] == []
     assert s.gespraech(ORG, gid).vorhaben_id is None
@@ -418,7 +420,7 @@ def test_abo_fuehrer_im_dienst_unbrauchbar_heisst_wieder_offen(bauen, s, caplog)
         assert sagen(c, gid, "Hallo").status_code == 202
     g = lesen(c, gid)
     assert g["stand"] == "offen" and g["nachrichten"][-1] == {"rolle": "agent", "text": UNBRAUCHBAR,
-                                                              "zeit": T.isoformat()}
+                                                              "zeit": T.isoformat(), "gescheitert": True}
     assert "unbrauchbar" in g["nachrichten"][-1]["text"]
     assert g["entwurf"] == leerer_entwurf()
     assert GEHEIM not in caplog.text and "Hallo" not in caplog.text
@@ -527,6 +529,21 @@ def test_letzte_gescheitert_nur_nach_festem_satz(bauen, satz):
     assert lesen(c, gid)["letzte_gescheitert"] is False
 
 
+def test_jede_nachricht_sagt_ob_sie_gescheitert_ist(bauen):
+    """Auch aeltere gescheiterte Schritte erkennt die Seite (Marke `fehler`), ohne die Saetze zu kennen."""
+    stub = Stub(text="Danke. Was ist das Ziel?", fehler=AboFehler("nicht_erreichbar"))
+    c = bauen(fuehrer=stub)
+    gid = beginnen(c)["id"]
+    assert sagen(c, gid, "Hallo").status_code == 202
+    stub.fehler = None
+    assert sagen(c, gid, "Noch einmal.").status_code == 202
+    g = lesen(c, gid)
+    assert [(n["rolle"], n["text"], n["gescheitert"]) for n in g["nachrichten"]] == [
+        ("person", "Hallo", False), ("agent", NICHT_ERREICHBAR, True),
+        ("person", "Noch einmal.", False), ("agent", "Danke. Was ist das Ziel?", False)]
+    assert g["letzte_gescheitert"] is False
+
+
 @pytest.mark.parametrize("antwort", [
     FuehrerAntwort("", {}), FuehrerAntwort("x" * 2001, {}), FuehrerAntwort(None, {}),
     FuehrerAntwort("Gut.", ["ziel"]), FuehrerAntwort("Gut.", None), None, "Gut.",
@@ -550,9 +567,13 @@ def test_grenze_fuehren(bauen):
     stub = Stub(text="Danke.")
     c = bauen(speicher=speicher, fuehrer=stub)
     assert GRENZE["fuehren"] == 120
-    gespraeche = [beginnen(c)["id"] for _ in range(4)]
+    gespraeche: list[str] = []
     for i in range(120):
+        if i % 40 == 0:  # ein neues erst, wenn das vorige eine Nachricht hat (sonst kaeme dasselbe zurueck)
+            gespraeche.append(beginnen(c)["id"])
         assert sagen(c, gespraeche[i // 40], f"Nachricht {i}").status_code == 202
+    gespraeche.append(beginnen(c)["id"])
+    assert len(set(gespraeche)) == 4
     assert speicher.lauf_stand(ORG, "fuehren", T) == 120 and len(stub.unterlagen) == 120
     for gid in gespraeche[:3]:
         assert lesen(c, gid)["nachrichten"][-1]["text"] == "Danke."

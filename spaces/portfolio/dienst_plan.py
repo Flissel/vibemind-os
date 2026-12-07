@@ -362,7 +362,17 @@ def plan_wege(app: FastAPI, speicher: Speicher, angemeldet: Callable[[Request], 
             raise _Fehler(409, KEIN_PLANER)
         plan = speicher.plan_anlegen(ich.org, projekt.id, uhr())
         ergebnis = antwort(ich, plan, projekt)  # so, wie er angelegt ist, auch wenn `starten` sofort laeuft
-        starten(_lauf(speicher, planer, ich.org, plan.id, uhr))
+        try:
+            starten(_lauf(speicher, planer, ich.org, plan.id, uhr))
+        except Exception as fehler:
+            # Kein Lauf, also haengt der Vorschlag nicht bis PLAN_FRIST: gleich gescheitert. Im Protokoll
+            # nur die Art des Fehlers, kein Text.
+            log.error("Plan %s: Lauf nicht gestartet (%s).", plan.id, type(fehler).__name__)
+            try:
+                speicher.plan_scheitern(ich.org, plan.id, "nicht_erreichbar", uhr())
+            except (Veraltet, NichtGefunden):
+                pass  # der Lauf lief doch schon und hat den Vorschlag gesetzt
+            raise _Fehler(503, plan_fehl_satz("nicht_erreichbar")) from None
         return ergebnis
 
     @app.post("/v1/plaene/{plan_id}/anteil")

@@ -40,14 +40,16 @@ window.gespraech = (function () {
   }
 
   // Nachrichten als Paare fuer vm-chat: der Satz der Person, darunter die Antwort des Agenten.
-  // Frueher beantwortete Paare tragen „Rückfrage“, das juengste die Marke des jetzigen Stands.
+  // Frueher beantwortete Paare tragen „Rückfrage“, ein gescheiterter Schritt (Feld `gescheitert` des
+  // Dienstes) „fehler“; das juengste die Marke des jetzigen Stands.
   function paare(g) {
     const liste = [];
     for (const n of g.nachrichten) {
       const letztes = liste[liste.length - 1];
+      const m = n.gescheitert ? "fehler" : "rueckfrage";
       if (n.rolle === "person") liste.push({ satz: n.text, text: "", marke: "angenommen", beantwortet: false });
-      else if (letztes && !letztes.beantwortet) Object.assign(letztes, { text: n.text, marke: "rueckfrage", beantwortet: true });
-      else liste.push({ satz: "", text: n.text, marke: "rueckfrage", beantwortet: true });
+      else if (letztes && !letztes.beantwortet) Object.assign(letztes, { text: n.text, marke: m, beantwortet: true });
+      else liste.push({ satz: "", text: n.text, marke: m, beantwortet: true });
     }
     const juengstes = liste[liste.length - 1];
     if (juengstes && juengstes.beantwortet) juengstes.marke = marke(g);

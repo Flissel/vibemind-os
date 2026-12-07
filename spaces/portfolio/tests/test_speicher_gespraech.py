@@ -72,11 +72,46 @@ def test_beginnen_und_lesen(s):
     assert (g.mitglied_id, g.begonnen_am, g.stand, g.nachrichten, g.entwurf, g.vorhaben_id, g.wartet_seit) == (
         milo, T, "offen", (), Entwurf(), None, None)
     assert s.gespraech(ORG, g.id) == g
+    s.nachricht_annehmen(ORG, g.id, milo, "Hallo", T)  # sonst gaebe beginnen dasselbe Gespraech zurueck
     zweites = s.gespraech_beginnen(ORG, milo, T + timedelta(minutes=1))
+    s.nachricht_annehmen(ORG, zweites.id, milo, "Hallo", T + timedelta(minutes=1))
     drittes = s.gespraech_beginnen(ORG, milo, T + timedelta(minutes=1))
     assert [x.id for x in s.gespraeche_von(ORG, milo)] == [drittes.id, zweites.id, g.id]  # neueste zuerst
     # Kein Gespraech ist ein Eintrag im Verlauf eines Projekts, und es legt kein Projekt an.
     assert s.projekte(ORG) == []
+
+
+def test_doppelklick_ergibt_ein_gespraech(s):
+    """Ein offenes Gespraech derselben Person ohne Nachricht wird wiederverwendet, statt ein neues anzulegen."""
+    milo, ida = k(s, "Milo"), k(s, "Ida")
+    g = s.gespraech_beginnen(ORG, milo, T)
+    assert s.gespraech_beginnen(ORG, milo, T + timedelta(seconds=1)) == g  # unveraendert, auch begonnen_am
+    assert [x.id for x in s.gespraeche_von(ORG, milo)] == [g.id]
+    # Eine andere Person bekommt ihr eigenes.
+    fremdes = s.gespraech_beginnen(ORG, ida, T)
+    assert fremdes.id != g.id and fremdes.mitglied_id == ida
+    # Hat das Gespraech eine Nachricht, ist es nicht mehr leer: dann entsteht ein neues.
+    s.nachricht_annehmen(ORG, g.id, milo, "Hallo", T)
+    neu = s.gespraech_beginnen(ORG, milo, T + timedelta(minutes=1))
+    assert neu.id != g.id and (neu.nachrichten, neu.stand) == ((), "offen")
+    assert [x.id for x in s.gespraeche_von(ORG, milo)] == [neu.id, g.id]
+
+
+def test_beginnen_gleichzeitig_ein_gespraech(s):
+    milo = k(s, "Milo")
+    start = threading.Barrier(8)
+    ergebnisse: list[str] = []
+
+    def los():
+        start.wait()
+        ergebnisse.append(s.gespraech_beginnen(ORG, milo, T).id)
+
+    faeden = [threading.Thread(target=los) for _ in range(8)]
+    for f in faeden:
+        f.start()
+    for f in faeden:
+        f.join()
+    assert len(set(ergebnisse)) == 1 and len(s.gespraeche_von(ORG, milo)) == 1
 
 
 def test_andere_organisation_sieht_nichts(s):

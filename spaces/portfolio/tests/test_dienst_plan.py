@@ -250,6 +250,35 @@ def test_starten_scheitert_annahme_gilt_trotzdem(bauen, s):
     assert annehmen(c, s, pid).json()["stand"] == "angenommen"
 
 
+def test_starten_scheitert_beim_verlangen_503_und_gescheitert(bauen, s, uhr, caplog):
+    """Wirft `starten` bei POST .../plaene, ist der Vorschlag gescheitert (`nicht_erreichbar`), keine 500."""
+    weiche = {"kaputt": False}
+
+    def starten(lauf):
+        if weiche["kaputt"]:
+            raise RuntimeError(GEHEIM)
+        lauf()
+    c = bauen(planer=StubPlaner(fehler=AboFehler("nicht_erreichbar")), starten=starten)
+    pid = eingereicht(s)
+    annehmen(c, s, pid)  # der erste Vorschlag scheitert regulaer; Kira darf einen neuen verlangen
+    weiche["kaputt"] = True
+    uhr.jetzt = T + timedelta(minutes=1)
+    with caplog.at_level(logging.DEBUG, logger="portfolio"):
+        antwort = TestClient(c("Kira").app, headers={KOPF: "Kira"}, raise_server_exceptions=False).post(
+            f"/v1/projekte/{pid}/plaene", json={})
+    assert antwort.status_code == 503, antwort.text
+    assert antwort.json() == {"fehler": PLAN_FEHL_SATZ["nicht_erreichbar"]}
+    neu = s.plaene(ORG, pid)[0]
+    assert (neu.stand, neu.verworfen_grund) == ("gescheitert", "nicht_erreichbar")
+    eintrag = s.verlauf(ORG, pid)[0]
+    assert (eintrag.art, eintrag.urheber_id, eintrag.neu, eintrag.zeit) == (
+        "plan_gescheitert", "", "nicht_erreichbar", uhr.jetzt)
+    assert GEHEIM not in caplog.text
+    # Nichts haengt: ein neuer Vorschlag geht sofort wieder.
+    weiche["kaputt"] = False
+    assert c("Kira").post(f"/v1/projekte/{pid}/plaene", json={}).status_code == 202
+
+
 # --- Bestaetigen ueber die Wege ---------------------------------------------------------------
 def test_bestaetigen_ueber_wege(c, s):
     pid, plan_id = angenommen_mit_plan(c, s)
