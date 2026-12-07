@@ -15,6 +15,9 @@ Nur Standardbibliothek. Gebunden an ``127.0.0.1``.
   ungetesteten Auftrags ohne neuen Bau; nur mit Autotest und wenn sonst nichts laeuft). Nur mit dem Kopf
   ``X-Coding-Schluessel``, dessen Wert der Dienst aus ``CODING_DIENST_SCHLUESSEL``
   liest. Ist die Variable nicht gesetzt, sind die POST-Wege aus.
+- Anmeldung: jeder Weg ausser ``/health`` geht durch den Einlass (``spaces.zugang.einlass``, Dienst ``coding``,
+  Bereich ``projects``). Stufe ``VIBEMIND_ZUGANG_STUFE_CODING``; fehlt sie, aendert sich nichts. Auf ``scharf``
+  braucht ein Schreibweg die Anmeldung und danach den Schreibschluessel.
 - Anstoss: dieser Dienst ist die eine Stelle, die den Erzeuger der Engine
   startet - als Kindprozess mit sauberer Umgebung, hoechstens einer zugleich.
 - Aufsicht: er kennt den Prozess. Endet der Erzeuger ohne Abschluss, gilt der
@@ -51,6 +54,7 @@ from spaces.coding import vorschau as vorschau_modul
 from spaces.coding import custom_ablage, custom_space
 from spaces.coding import engine_huelle, laufsicht, melden, oberflaechen, pipeline, pruefschleife, vibe
 from spaces.coding import prozess as prozesse
+from spaces.zugang import einlass as einlass_modul
 
 logger = logging.getLogger(__name__)
 
@@ -728,6 +732,58 @@ def seite_schreiben(pfad: str, koerper: bytes,
     return _json(404, {"error": "unbekannter_pfad"})
 
 
+# ── Einlass: Anmeldung ueber den Zugangsdienst (Stufen aus, melden, scharf) ───────────────────
+
+EINLASS_DIENST = "coding"       # VIBEMIND_ZUGANG_STUFE_CODING
+EINLASS_BEREICH = "projects"    # der Bereich, den die Auskunft nennen muss
+OFFEN = frozenset({"/health"})  # nie durch den Einlass: der Waechter startet den Dienst sonst immer wieder neu
+SEITEN_WEGE = frozenset({"/", "/seite.js", "/seite.css"})   # Ablehnung als Satz statt JSON
+_einlass_stueck: Optional[einlass_modul.Einlass] = None
+_einlass_sperre = threading.Lock()
+
+_ABLEHNUNG_JSON = {401: "anmeldung_fehlt", 403: "kein_zugang", 503: "zugang_nicht_pruefbar"}
+_ABLEHNUNG_SATZ = {
+    401: "Anmeldung fehlt. Bitte in der VibeMind-App anmelden.",
+    403: "Mit dieser Anmeldung gibt es keinen Zugang zum Project Space.",
+    503: "Der Zugang lässt sich gerade nicht prüfen. Bitte später neu laden.",
+}
+
+
+def einlass_setzen(einlass: Optional[einlass_modul.Einlass]) -> None:
+    """Fuer Tests: ein vorbereitetes Stueck setzen; None laesst das naechste Mal neu aus der Umgebung lesen."""
+    global _einlass_stueck
+    with _einlass_sperre:
+        _einlass_stueck = einlass
+
+
+def _einlass() -> einlass_modul.Einlass:
+    """Ein Stueck je Prozess, beim ersten Gebrauch aus der Umgebung gelesen."""
+    global _einlass_stueck
+    with _einlass_sperre:
+        if _einlass_stueck is None:
+            _einlass_stueck = einlass_modul.Einlass(einlass_modul.einstellungen_lesen(os.environ, EINLASS_DIENST))
+        return _einlass_stueck
+
+
+def zugang(pfad: str, kopf: Optional[str], *, seite: bool) -> Optional[Tuple[int, str, bytes]]:
+    """None = durch; sonst die fertige Ablehnung (Status, Art, Koerper). ``kopf`` ist ``Authorization``.
+
+    Heute ist jeder Weg ohne Anmeldung offen, deshalb gilt der bisherige Weg immer als erlaubt
+    (``alt_erlaubt``): auf ``aus`` und ``melden`` kommt alles durch, nur ``scharf`` lehnt ab.
+    Die Ablehnung nennt nie den Wert der Anmeldung."""
+    if (urllib.parse.urlsplit(pfad).path.rstrip("/") or "/") in OFFEN:
+        return None
+    urteil = _einlass().entscheiden(einlass_modul.bearer_aus(kopf), EINLASS_BEREICH, alt_erlaubt=True)
+    if urteil.durch:
+        return None
+    status = urteil.status if urteil.status in _ABLEHNUNG_JSON else 503
+    if seite:
+        satz = _ABLEHNUNG_SATZ[status]
+        koerper = f"<!doctype html>\n<meta charset=\"utf-8\">\n<p>{satz}</p>\n".encode("utf-8")
+        return status, "text/html; charset=utf-8", koerper
+    return _json(status, {"error": _ABLEHNUNG_JSON[status]})
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "coding-dienst/1"
     aufsicht: Aufsicht
@@ -744,6 +800,9 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(koerper)
 
     def _ablehnen(self, status: int, fehler: str) -> None:
+        self._abweisen(_json(status, {"error": fehler}))
+
+    def _abweisen(self, antwort: Tuple[int, str, bytes]) -> None:
         """Ablehnung eines POST: erst den Rumpf verwerfen, dann antworten.
 
         Bleibt ungelesener Rumpf im Puffer, schickt Windows beim Schliessen ein RST, und der Client
@@ -763,7 +822,7 @@ class Handler(BaseHTTPRequestHandler):
             except OSError:
                 pass
         self.close_connection = True
-        self._antwort(*_json(status, {"error": fehler}))
+        self._antwort(*antwort)
 
     def _eigener_host(self) -> bool:
         return host_erlaubt(self.headers.get("Host"), self.server.server_address[1])
@@ -771,9 +830,15 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:  # noqa: N802
         if not self._eigener_host():
             return self._antwort(*_json(403, {"error": "fremder_host"}))
+        weg = urllib.parse.urlsplit(self.path).path.rstrip("/") or "/"
+        if weg in OFFEN:
+            return self._antwort(*lesen(self.path))
         # Die Seite traegt den Zufall der Seiten-POSTs: nur lokal ausliefern, nie an Container.
-        if (urllib.parse.urlsplit(self.path).path.rstrip("/") or "/") == "/" and not self._lokal():
+        if weg == "/" and not self._lokal():
             return self._antwort(*_json(403, {"error": "seite_nur_lokal"}))
+        abgelehnt = zugang(self.path, self.headers.get("Authorization"), seite=weg in SEITEN_WEGE)
+        if abgelehnt is not None:
+            return self._antwort(*abgelehnt)
         self._antwort(*lesen(self.path))
 
     def _lokal(self) -> bool:
@@ -802,6 +867,9 @@ class Handler(BaseHTTPRequestHandler):
             laenge = int(self.headers.get("Content-Length") or "0") if (self.headers.get("Content-Length") or "0").isdigit() else -1
             if laenge < 0 or laenge > GROESSTER_KOERPER:
                 return self._ablehnen(413, "koerper_zu_gross")
+            abgelehnt = zugang(self.path, self.headers.get("Authorization"), seite=False)
+            if abgelehnt is not None:
+                return self._abweisen(abgelehnt)
             return self._antwort(*seite_schreiben(self.path, self.rfile.read(laenge)))
         # Eine Seite in einem Browser schickt "Origin" mit; dieser Weg ist fuer Dienste, nicht fuer Seiten.
         if self.headers.get("Origin") or "application/json" not in (self.headers.get("Content-Type") or ""):
@@ -812,6 +880,10 @@ class Handler(BaseHTTPRequestHandler):
             laenge = -1
         if laenge < 0 or laenge > GROESSTER_KOERPER:
             return self._ablehnen(413, "koerper_zu_gross")
+        # Auf scharf braucht ein Schreibweg beides: die Anmeldung hier, danach den Schreibschluessel.
+        abgelehnt = zugang(self.path, self.headers.get("Authorization"), seite=False)
+        if abgelehnt is not None:
+            return self._abweisen(abgelehnt)
         self._antwort(*schreiben(self.path, self.rfile.read(laenge), self.headers.get(KOPF_SCHLUESSEL), self.aufsicht))
 
     def log_message(self, format: str, *args: Any) -> None:  # noqa: A002

@@ -60,6 +60,26 @@ Arbeitsordner ist die Wurzel von vibemind-os, also der Ordner, in dem `spaces/` 
 
 Der Erzeuger bekommt eine saubere Umgebung: die Systemvariablen von Windows, OpenFang und die Grenzen des Auftrags, sonst nichts. Andere Schlüssel aus der Umgebung des Dienstes gehen nicht an ihn weiter.
 
+## Anmeldung
+
+Der Dienst prüft die VibeMind-Anmeldung über den Einlass (`spaces/zugang/einlass.py`). Die Anmeldung kommt im Kopf `Authorization: Bearer <wert>`. Verlangt wird der Bereich `projects`.
+
+| Name | Wofür |
+|---|---|
+| `VIBEMIND_ZUGANG_STUFE_CODING` | `aus`, `melden` oder `scharf`. Fehlt sie oder ist sie leer, gilt `aus`; ein unbekannter Wert gilt als `scharf` |
+| `VIBEMIND_ZUGANG_URL` | Adresse des Zugangsdienstes (https, oder http nur zum eigenen Rechner) |
+| `VIBEMIND_ZUGANG_ORGANISATION` | Kurzname der Organisation |
+
+Der Dienst liest sie einmal beim ersten Aufruf. Eine Änderung wirkt erst nach einem Neustart.
+
+- `aus`: Alles bleibt wie bisher, und der Einlass fragt nie das Netz.
+- `melden`: Alles bleibt offen. Was `scharf` ablehnen würde, steht gebündelt als Meldezeile im Log.
+- `scharf`: Nur was die Auskunft erlaubt, kommt hinein. Ohne Anmeldung gibt es 401, ohne den Bereich 403. Antwortet der Zugangsdienst nicht, gibt es nach höchstens etwa 3 Sekunden 503. Fehlt eine der Einstellungen oder ist sie falsch, ist der Dienst zu (503), nie offen.
+- `GET /health` geht nie durch den Einlass, auf keiner Stufe. Sonst würde der Wächter den Dienst immer wieder neu starten.
+- Wege unter `/api/` und jeder POST antworten bei einer Ablehnung mit JSON: `anmeldung_fehlt` (401), `kein_zugang` (403) oder `zugang_nicht_pruefbar` (503). Die Seite (`/`, `/seite.js`, `/seite.css`) antwortet mit einem Satz als HTML.
+- Auf `scharf` braucht ein POST auf `/api/…` beides: zuerst die Anmeldung, danach wie bisher `X-Coding-Schluessel`. Die Seitenwege unter `/seite/…` brauchen die Anmeldung zusätzlich zu ihren bisherigen Prüfungen.
+- Meldezeilen stehen in `logs\project-space\dienst.err.log`. Sie nennen nur Dienst, Stufe, Art und Anzahl, nie einen Wert der Anmeldung oder eine Adresse.
+
 ## Speicher (gemessen am 2026-11-23)
 
 | Teil | Bedarf |
