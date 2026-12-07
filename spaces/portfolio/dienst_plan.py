@@ -134,7 +134,8 @@ def plan_antwort(plan: PlanVorschlag, projekt: Projekt, wer: Mitglied, abteilung
     beteiligt (der Anteil entsteht erst, wenn der Plan gilt), muss aber sehen, was sie bestaetigt.
 
     Die `darf_...`-Felder rechnen mit denselben Regeln aus rechte.py wie die Wege. Ein liegen
-    gebliebener Vorschlag steht als `gescheitert` mit Grund `nicht_erreichbar` da. `darf_verlangen`
+    gebliebener Vorschlag steht als `gescheitert` mit Grund `nicht_erreichbar` da; verwerfen laesst er
+    sich wie ein offener (`darf_verwerfen`, der Speicher setzt ihn dabei erst gescheitert). `darf_verlangen`
     (einen neuen Vorschlag) gilt nur am juengsten Vorschlag eines Projekts, wenn er gescheitert
     (auch liegen geblieben) oder verworfen ist: dann nimmt `plan_anlegen` einen neuen an.
     `grund_satz` ist bei einem gescheiterten Vorschlag der feste Satz zu seinem Grund (`plan_fehl_satz`),
@@ -162,7 +163,7 @@ def plan_antwort(plan: PlanVorschlag, projekt: Projekt, wer: Mitglied, abteilung
         "ganz": _bestaetigt(plan.ganz_bestaetigt_von_id, plan.ganz_bestaetigt_am, namen),
         "darf_ganz": (offen and plan.ganz_bestaetigt_von_id is None
                       and rechte.darf_plan_bestaetigen_ganz(wer, projekt)),
-        "darf_verwerfen": offen and rechte.darf_plan_verwerfen(wer, projekt),
+        "darf_verwerfen": (offen or liegt) and rechte.darf_plan_verwerfen(wer, projekt),
         "darf_verlangen": (juengster and stand in ("gescheitert", "verworfen")
                            and rechte.darf_plan_verlangen(wer, projekt)),
         "verworfen_grund": grund,
@@ -277,18 +278,39 @@ def _lauf(speicher: Speicher, planer: Planer, org: str, plan_id: str,
     return lauf
 
 
+def lauf_starten(speicher: Speicher, planer: Planer, org: str, plan_id: str, uhr: Callable[[], datetime],
+                 starten: Callable[[Callable[[], None]], None]) -> bool:
+    """Gibt den Lauf fuer einen eben angelegten Vorschlag an `starten`; False, wenn das nicht ging.
+
+    Wirft `starten`, gibt es keinen Lauf, also haengt der Vorschlag nicht bis PLAN_FRIST: Er ist gleich
+    gescheitert (`nicht_erreichbar`). Im Protokoll steht nur die Art des Fehlers, kein Text. Beide Wege,
+    die einen Vorschlag anstossen (Verlangen und Annahme), gehen hier durch.
+    """
+    try:
+        starten(_lauf(speicher, planer, org, plan_id, uhr))
+        return True
+    except Exception as fehler:
+        log.error("Plan %s: Lauf nicht gestartet (%s).", plan_id, type(fehler).__name__)
+    try:
+        speicher.plan_scheitern(org, plan_id, "nicht_erreichbar", uhr())
+    except (Veraltet, NichtGefunden):
+        pass  # der Lauf lief doch schon und hat den Vorschlag gesetzt
+    return False
+
+
 def vorschlag_anstossen(speicher: Speicher, planer: Planer, org: str, projekt_id: str,
                         uhr: Callable[[], datetime], starten: Callable[[Callable[[], None]], None]) -> None:
-    """Nach einer Annahme: einen Vorschlag anlegen und den Lauf an `starten` geben.
+    """Nach einer Annahme: einen Vorschlag anlegen und den Lauf ueber `lauf_starten` geben.
 
     Entsteht schon einer oder wartet einer auf Bestaetigung (`Gesperrt`), geschieht still nichts.
-    Andere Fehler gehen hoch; der Aufrufer (die Entscheidung) faengt sie, die Annahme gilt trotzdem.
+    Wirft `starten`, ist der Vorschlag gescheitert (`lauf_starten`). Andere Fehler gehen hoch; der
+    Aufrufer (die Entscheidung) faengt sie, die Annahme gilt trotzdem.
     """
     try:
         plan = speicher.plan_anlegen(org, projekt_id, uhr())
     except Gesperrt:
         return
-    starten(_lauf(speicher, planer, org, plan.id, uhr))
+    lauf_starten(speicher, planer, org, plan.id, uhr, starten)
 
 
 # --- Die Wege ---------------------------------------------------------------------------------
@@ -362,17 +384,8 @@ def plan_wege(app: FastAPI, speicher: Speicher, angemeldet: Callable[[Request], 
             raise _Fehler(409, KEIN_PLANER)
         plan = speicher.plan_anlegen(ich.org, projekt.id, uhr())
         ergebnis = antwort(ich, plan, projekt)  # so, wie er angelegt ist, auch wenn `starten` sofort laeuft
-        try:
-            starten(_lauf(speicher, planer, ich.org, plan.id, uhr))
-        except Exception as fehler:
-            # Kein Lauf, also haengt der Vorschlag nicht bis PLAN_FRIST: gleich gescheitert. Im Protokoll
-            # nur die Art des Fehlers, kein Text.
-            log.error("Plan %s: Lauf nicht gestartet (%s).", plan.id, type(fehler).__name__)
-            try:
-                speicher.plan_scheitern(ich.org, plan.id, "nicht_erreichbar", uhr())
-            except (Veraltet, NichtGefunden):
-                pass  # der Lauf lief doch schon und hat den Vorschlag gesetzt
-            raise _Fehler(503, plan_fehl_satz("nicht_erreichbar")) from None
+        if not lauf_starten(speicher, planer, ich.org, plan.id, uhr, starten):
+            raise _Fehler(503, plan_fehl_satz("nicht_erreichbar"))  # gescheitert gesetzt, keine 500
         return ergebnis
 
     @app.post("/v1/plaene/{plan_id}/anteil")

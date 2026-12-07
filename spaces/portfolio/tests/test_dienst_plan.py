@@ -242,12 +242,22 @@ def test_scheitert_der_vorschlag_gilt_die_annahme_trotzdem(bauen, s, fehler, cap
     assert GEHEIM not in caplog.text
 
 
-def test_starten_scheitert_annahme_gilt_trotzdem(bauen, s):
+def test_starten_scheitert_annahme_gilt_trotzdem(bauen, s, caplog):
+    """Wie beim Verlangen: wirft `starten`, ist der Vorschlag gleich gescheitert (`nicht_erreichbar`)."""
     def kaputt(lauf):
-        raise RuntimeError("kein Thread")
+        raise RuntimeError(GEHEIM)
     c = bauen(starten=kaputt)
     pid = eingereicht(s)
-    assert annehmen(c, s, pid).json()["stand"] == "angenommen"
+    with caplog.at_level(logging.DEBUG, logger="portfolio"):
+        assert annehmen(c, s, pid).json()["stand"] == "angenommen"
+    plan = s.plaene(ORG, pid)[0]
+    assert (plan.stand, plan.verworfen_grund) == ("gescheitert", "nicht_erreichbar")
+    eintrag = s.verlauf(ORG, pid)[0]
+    assert (eintrag.art, eintrag.urheber_id, eintrag.neu) == ("plan_gescheitert", "", "nicht_erreichbar")
+    assert GEHEIM not in caplog.text
+    p = plaene(c, pid)[0]
+    assert (p["stand"], p["grund_satz"], p["darf_verlangen"]) == (
+        "gescheitert", PLAN_FEHL_SATZ["nicht_erreichbar"], True)  # nichts haengt bis PLAN_FRIST
 
 
 def test_starten_scheitert_beim_verlangen_503_und_gescheitert(bauen, s, uhr, caplog):
@@ -645,6 +655,27 @@ def test_liegen_gebliebener_vorschlag_gilt_als_gescheitert(bauen, s, uhr):
     antwort = c("Kira").post(f"/v1/projekte/{pid}/plaene", json={})
     assert antwort.status_code == 202, antwort.text
     assert [p["stand"] for p in plaene(c, pid)] == ["entsteht", "gescheitert"]
+
+
+def test_liegen_gebliebener_vorschlag_laesst_sich_verwerfen(bauen, s, uhr):
+    """Sobald ein haengender Vorschlag als gescheitert gilt, bietet die Antwort Verwerfen an, und es geht."""
+    c = bauen(starten=Schlange())
+    pid = eingereicht(s)
+    annehmen(c, s, pid)
+    plan_id = plaene(c, pid)[0]["id"]
+    uhr.jetzt = T + PLAN_FRIST - timedelta(seconds=1)
+    assert [plaene(c, pid, wer)[0]["darf_verwerfen"] for wer in ("Kira", "Gesa", "Milo")] == [False, False, False]
+    assert verwerfen(c, "Kira", plan_id).status_code == 409
+
+    uhr.jetzt = T + PLAN_FRIST
+    # Wer einen offenen Vorschlag verwerfen darf (Projektleitung, Geschaeftsfuehrung), darf es jetzt auch hier.
+    assert [plaene(c, pid, wer)[0]["darf_verwerfen"] for wer in ("Kira", "Gesa", "Milo")] == [True, True, False]
+    assert verwerfen(c, "Milo", plan_id).status_code == 403
+    antwort = verwerfen(c, "Kira", plan_id, "Hängt.")
+    assert antwort.status_code == 200, antwort.text
+    p = antwort.json()
+    assert (p["stand"], p["verworfen_grund"], p["darf_verwerfen"], p["grund_satz"]) == ("verworfen", "Hängt.", False, "")
+    assert [e.art for e in s.verlauf(ORG, pid)[:2]] == ["plan_verworfen", "plan_gescheitert"]
 
 
 def test_budget_erschoepft(bauen, s):
