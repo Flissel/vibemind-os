@@ -9,6 +9,7 @@ Projektleitung. Der Dienst speichert nichts von Frage und Antwort.
 from __future__ import annotations
 
 import copy
+import json
 import logging
 import warnings
 from dataclasses import replace
@@ -22,7 +23,7 @@ with warnings.catch_warnings():
     from fastapi.testclient import TestClient
 
 from spaces.portfolio.abo import AboFehler, json_objekt
-from spaces.portfolio.auskunft import AboAuskunft, AuskunftsUnterlage, BeispielAuskunft
+from spaces.portfolio.auskunft import UNTERLAGE_ZEICHEN_MAX, AboAuskunft, AuskunftsUnterlage, BeispielAuskunft
 from spaces.portfolio.beispiel import ORG, beispielfirma
 from spaces.portfolio.dienst import Angemeldet, NichtAngemeldet, app_bauen
 from spaces.portfolio.dienst_auskunft import AUSGESCHOEPFT, NICHT_EINGERICHTET, SATZ_JE_GRUND
@@ -224,6 +225,53 @@ def test_hoechstens_60_projekte_nach_rang_dann_name(bauen):
     projekte = stub.unterlagen[0].projekte
     assert [p["name"] for p in projekte] == ["Z3", "Z1", "Z2", *(f"P{i:02d}" for i in range(57))]
     assert [p["rang"] for p in projekte[:4]] == [1, 2, 3, None]
+
+
+class Mitschreiber:
+    """Ein Anschluss, der die Nachrichten festhaelt und fest antwortet."""
+
+    def __init__(self):
+        self.nachrichten: tuple[tuple[str, str], ...] = ()
+
+    def json_fragen(self, system, nachrichten):
+        self.nachrichten = tuple(nachrichten)
+        return {"antwort": "Gut."}
+
+
+def _stand(anschluss: Mitschreiber) -> tuple[str, dict]:
+    rolle, text = anschluss.nachrichten[-1]
+    assert rolle == "user" and text.startswith("STAND:\n")
+    return text, json.loads(text.removeprefix("STAND:\n"))
+
+
+def test_stand_einer_grossen_organisation_gedeckelt(bauen):
+    s = firma()
+    org = "firma"
+    gesa = next(m for m in s.mitglieder(org) if m.name == "Gesa")  # Geschaeftsfuehrung: sieht den Auftraggeber
+    for i in range(60):
+        s.projekt_anlegen(org, f"P{i:02d}", "intern", "Kundenservice " + "x" * 3000, gesa.id, gesa.id, T,
+                          stand="abgeschlossen")
+
+    def wer(request):
+        return Angemeldet(org, gesa, "member:gesa")
+    anschluss, stub = Mitschreiber(), Stub()
+    for auskunft in (AboAuskunft(anschluss), stub):
+        app = app_bauen(s, wer, uhr=lambda: T, auskunft=auskunft)
+        assert TestClient(app).post("/v1/auskunft", json={"frage": FRAGE, "verlauf": []}).status_code == 200
+    text, daten = _stand(anschluss)
+    assert len(text) <= UNTERLAGE_ZEICHEN_MAX
+    behalten = len(daten["projekte"])
+    assert daten["weggelassen"] == 60 - behalten > 0
+    assert daten["projekte"] == list(stub.unterlagen[0].projekte[:behalten])  # die ersten in der Reihe
+    assert [p["name"] for p in daten["projekte"]] == [f"P{i:02d}" for i in range(behalten)]
+
+
+def test_stand_einer_kleinen_organisation_vollstaendig(bauen, s):
+    anschluss = Mitschreiber()
+    assert fragen(bauen(auskunft=AboAuskunft(anschluss)), "Gesa").status_code == 200
+    text, daten = _stand(anschluss)
+    assert daten["weggelassen"] == 0 and len(text) <= UNTERLAGE_ZEICHEN_MAX
+    assert daten["projekte"] == list(unterlage_von(bauen, "Gesa").projekte)
 
 
 def test_unterlage_nach_rang(bauen):

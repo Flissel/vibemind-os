@@ -149,6 +149,8 @@ def auskunft_wege(app: FastAPI, speicher: Speicher, angemeldet: Callable[[Reques
                 raise _Fehler(429, AUSGESCHOEPFT) from None
         text, grund = _fragen(auskunft, unterlage)
         if text is None:
+            # Auch `budget` ist 503, nicht 429: Die Tagesgrenze (429) zaehlt der Dienst selbst; `budget` meldet der
+            # Shim, der Anschluss also, der gerade nicht liefert. Der Satz ist fuer die Person derselbe.
             log.warning("Auskunft gescheitert (%s).", grund)  # nur das Grundwort
             raise _Fehler(503, SATZ_JE_GRUND[grund])
         return {"antwort": text}

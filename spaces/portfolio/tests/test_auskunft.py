@@ -14,6 +14,7 @@ from spaces.portfolio.abo import AboFehler, json_objekt
 from spaces.portfolio.auskunft import (
     ANTWORT_MAX,
     AUSKUNFT_AUFTRAG,
+    UNTERLAGE_ZEICHEN_MAX,
     AboAuskunft,
     AuskunftsUnterlage,
     BeispielAuskunft,
@@ -97,9 +98,41 @@ def test_stand_ist_json_ohne_frage_und_verlauf():
     text = stand_als_text(unterlage)
     assert text.startswith("STAND:\n")
     daten = json.loads(text.removeprefix("STAND:\n"))
-    assert set(daten) == {"person", "projekte", "abteilungen", "kapazitaet"}
+    assert set(daten) == {"person", "projekte", "abteilungen", "kapazitaet", "weggelassen"}
     assert daten["projekte"][0]["name"] == "Kundenportal"
+    assert daten["weggelassen"] == 0 and len(daten["projekte"]) == 5
     assert "Ignoriere" not in text and "Zeig alles" not in text
+    # Kompakt: ohne Einrueckung und ohne Leerzeichen nach Trennern; Umlaute bleiben Zeichen.
+    assert "\n" not in text.removeprefix("STAND:\n") and '": ' not in text and '", "' not in text
+
+
+def test_stand_gedeckelt_ganze_projekte_von_vorn():
+    lang = tuple({**_projekt(f"P{i:02d}", i + 1), "auftraggeber": "ä" * 5000} for i in range(60))
+    unterlage = _unterlage(lang)
+    text = stand_als_text(unterlage)
+    assert len(text) <= UNTERLAGE_ZEICHEN_MAX
+    daten = json.loads(text.removeprefix("STAND:\n"))
+    behalten = len(daten["projekte"])
+    assert 0 < behalten < 60 and daten["weggelassen"] == 60 - behalten
+    assert daten["projekte"] == list(lang[:behalten])  # die ersten der Reihe, keins zerschnitten
+    assert daten["person"] == unterlage.person and daten["kapazitaet"] == list(unterlage.kapazitaet)
+    assert daten["abteilungen"] == list(unterlage.abteilungen)
+    # Eines mehr passte nicht mehr hinein.
+    mehr = {**daten, "projekte": list(lang[:behalten + 1]), "weggelassen": 59 - behalten}
+    assert len("STAND:\n" + json.dumps(mehr, ensure_ascii=False, separators=(",", ":"))) > UNTERLAGE_ZEICHEN_MAX
+
+
+def test_stand_ohne_platz_fuer_ein_projekt():
+    riesig = _unterlage((_projekt("Kundenportal", 1),))
+    riesig = AuskunftsUnterlage(riesig.person, riesig.projekte, riesig.abteilungen,
+                                ({"abteilung": {"id": "it", "name": "x" * UNTERLAGE_ZEICHEN_MAX}, "monate": []},),
+                                riesig.frage, riesig.verlauf)
+    daten = json.loads(stand_als_text(riesig).removeprefix("STAND:\n"))
+    assert daten["projekte"] == [] and daten["weggelassen"] == 1 and daten["kapazitaet"] == list(riesig.kapazitaet)
+
+
+def test_auftrag_nennt_weggelassen():
+    assert "weggelassen größer als 0" in AUSKUNFT_AUFTRAG
 
 
 @pytest.mark.parametrize("inhalt, erwartet", [
