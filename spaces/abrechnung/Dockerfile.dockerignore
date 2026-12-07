@@ -13,8 +13,11 @@
 !spaces/abrechnung/geld.py
 !spaces/abrechnung/modell.py
 !spaces/abrechnung/pg_speicher.py
+!spaces/abrechnung/pm_leser.py
+!spaces/abrechnung/quellen.py
 !spaces/abrechnung/rechte.py
 !spaces/abrechnung/regeln.py
+!spaces/abrechnung/sales_leser.py
 !spaces/abrechnung/speicher.py
 !spaces/abrechnung/zutritt.py
 !spaces/abrechnung/web/*

@@ -22,9 +22,13 @@ from spaces.abrechnung.dienst import Angemeldet, NichtAngemeldet, app_bauen
 from spaces.abrechnung.druck import Aussteller
 from spaces.abrechnung.modell import Position, Urheber
 from spaces.abrechnung.pg_speicher import PgSpeicher
+from spaces.abrechnung.pm_leser import PmLeser
+from spaces.abrechnung.quellen import Quellen
+from spaces.abrechnung.sales_leser import SalesLeser
 from spaces.abrechnung.rechte import HANDLUNGEN
 from spaces.abrechnung.speicher import GESTOERT, Gesperrt, Gestoert, SpeicherImGedaechtnis, Ungueltig
 from spaces.abrechnung.tests.hilfen import Holen, auskunft, einlass_fuer
+from spaces.abrechnung.tests.test_quellen_wege import KONTAKT, quellen_attrappen
 
 T = datetime(2026, 12, 5, 9, 0, tzinfo=timezone.utc)
 AU = Aussteller("Beispiel-Betrieb", "Am Hof 2\n00000 Beispielstadt", "", "Erfundener Hinweis zur Steuer.")
@@ -727,7 +731,8 @@ _MIT_KENNUNG = {"mensch": Angemeldet(ORG, Urheber("Fenja", "mensch", _KENNUNG_ME
 def test_kennung_nicht_in_antworten():
     """Mensch und Agent tragen eine Kennung; keine Antwort unter /v1 nennt das Feld oder den Wert."""
     s = beispiel(T)
-    kennung_app = app_bauen(s, lambda r: _MIT_KENNUNG[r.headers["x-test-wer"]], AU, uhr=lambda: T)
+    kennung_app = app_bauen(s, lambda r: _MIT_KENNUNG[r.headers["x-test-wer"]], AU, uhr=lambda: T,
+                            quellen=quellen_attrappen())
     m = TestClient(kennung_app, headers={"x-test-wer": "mensch"})
     ag = TestClient(kennung_app, headers={"x-test-wer": "agent"})
     antworten = []
@@ -768,14 +773,16 @@ def test_kennung_nicht_in_antworten():
     gelesen = set()
     for route in kennung_app.routes:
         if isinstance(route, APIRoute) and route.path.startswith("/v1") and "GET" in route.methods:
-            pfad = route.path.replace("{angebot_id}", a["id"])
+            pfad = (route.path.replace("{angebot_id}", a["id"]).replace("{slug}", "probe-projekt")
+                    .replace("{kontakt_ref}", KONTAKT))
             for client in (m, ag):
                 r = client.get(pfad)
                 assert r.status_code == 200, pfad
                 antworten.append(r)
             gelesen.add(route.path)
     assert {"/v1/ich", "/v1/verlauf", "/v1/angebote/{angebot_id}", "/v1/angebote/{angebot_id}/druck",
-            "/v1/vertraege"} <= gelesen
+            "/v1/vertraege", "/v1/quellen/projekte/{slug}", "/v1/quellen/kontakte/{kontakt_ref}",
+            "/v1/quellen/kontakte/{kontakt_ref}/mails"} <= gelesen
     assert [v["unterschrieben_von"] for v in m.get("/v1/vertraege").json()] == [{"name": "Fenja", "art": "mensch"}]
 
     for r in antworten:
@@ -1015,7 +1022,11 @@ _DSN = "postgresql://abrechnung_dienst:geheimes-wort@127.0.0.1:5432/postgres"
 _AUSSTELLER = {"name": "<Betrieb>", "anschrift": "<Strasse 1>", "mail": "", "hinweis": "<Satz zur Umsatzsteuer>"}
 _UMGEBUNG = ("ABRECHNUNG_DSN_FILE", "ABRECHNUNG_AUSSTELLER_FILE", "ABRECHNUNG_SCHLUESSEL_FILE", "ABRECHNUNG_HOST",
              "ABRECHNUNG_PORT", "VIBEMIND_ZUGANG_ORGANISATION", "VIBEMIND_ZUGANG_URL",
-             "VIBEMIND_ZUGANG_STUFE_ABRECHNUNG")
+             "VIBEMIND_ZUGANG_STUFE_ABRECHNUNG", "ABRECHNUNG_PM_URL", "ABRECHNUNG_PM_TOKEN_FILE",
+             "ABRECHNUNG_SALES_SCHEMA")
+_PM_TOKEN = "pm-token-abrechnung-main-0123456789abcdef"      # erfunden
+_GEDAEMPFT = {"httpx": logging.WARNING, "httpcore": logging.WARNING, "psycopg": logging.CRITICAL,
+              "psycopg.pool": logging.CRITICAL}
 
 
 @pytest.fixture()
@@ -1081,7 +1092,11 @@ def ersetzt(monkeypatch):
     monkeypatch.setattr(uvicorn, "run", _run)
     monkeypatch.setattr(einlass_modul, "Einlass", _Einlass)
     monkeypatch.setattr(dienst, "app_bauen", _app_bauen)
-    return gebaut
+    # main stellt Logger dieses Prozesses um; danach gelten wieder die Stufen von vorher.
+    stufen = {name: logging.getLogger(name).level for name in _GEDAEMPFT}
+    yield gebaut
+    for name, stufe in stufen.items():
+        logging.getLogger(name).setLevel(stufe)
 
 
 def test_main_baut_alles_zusammen(umgebung, ersetzt, capsys):
@@ -1103,6 +1118,59 @@ def test_main_baut_alles_zusammen(umgebung, ersetzt, capsys):
     assert ersetzt["holen"].werte == [MITGLIED]          # der Dienst-Schluessel ging nie an den Einlass
     ausgabe = capsys.readouterr()
     assert SCHLUESSEL not in ausgabe.out + ausgabe.err and "geheimes-wort" not in ausgabe.out + ausgabe.err
+    # Ohne ABRECHNUNG_PM_URL ist pm aus; Sales liest ueber denselben Pool im Schema der Vorgabe.
+    quellen = kwargs["quellen"]
+    assert isinstance(quellen, Quellen) and quellen.pm is None
+    assert isinstance(quellen.sales, SalesLeser) and quellen.sales._pool is pool
+    assert quellen.sales.kontakt_satz == SalesLeser(pool, "sales").kontakt_satz   # type: ignore[arg-type]
+
+
+def test_main_baut_die_quellen_mit_pm_und_schliesst_den_pm_leser(umgebung, ersetzt, monkeypatch, capsys):
+    (umgebung / "pm-token").write_text(_PM_TOKEN + "\n", encoding="utf-8")
+    monkeypatch.setenv("ABRECHNUNG_PM_URL", "https://pm.example.invalid/mcp")
+    monkeypatch.setenv("ABRECHNUNG_PM_TOKEN_FILE", str(umgebung / "pm-token"))
+    monkeypatch.setenv("ABRECHNUNG_SALES_SCHEMA", "sales_probe")
+    assert dienst.main([]) == 0
+    [pool] = _Pool.gebaut
+    [(_args, kwargs)] = ersetzt["app_bauen"]
+    quellen = kwargs["quellen"]
+    assert isinstance(quellen.pm, PmLeser)
+    assert quellen.pm._client.is_closed                  # im finally geschlossen
+    assert isinstance(quellen.sales, SalesLeser) and quellen.sales._pool is pool
+    assert quellen.sales.kontakt_satz == SalesLeser(pool, "sales_probe").kontakt_satz   # type: ignore[arg-type]
+    assert quellen.sales.mails_satz == SalesLeser(pool, "sales_probe").mails_satz       # type: ignore[arg-type]
+    assert quellen.sales.kontakt_satz != SalesLeser(pool, "sales").kontakt_satz          # type: ignore[arg-type]
+    ausgabe = capsys.readouterr()
+    assert _PM_TOKEN not in ausgabe.out + ausgabe.err and "pm.example.invalid" not in ausgabe.out + ausgabe.err
+
+
+def test_main_schliesst_den_pm_leser_auch_wenn_der_server_scheitert(umgebung, ersetzt, monkeypatch):
+    import uvicorn
+
+    (umgebung / "pm-token").write_text(_PM_TOKEN + "\n", encoding="utf-8")
+    monkeypatch.setenv("ABRECHNUNG_PM_URL", "https://pm.example.invalid/mcp")
+    monkeypatch.setenv("ABRECHNUNG_PM_TOKEN_FILE", str(umgebung / "pm-token"))
+
+    def _scheitert(a, **angaben):
+        raise RuntimeError("Server gescheitert")
+
+    monkeypatch.setattr(uvicorn, "run", _scheitert)
+    with pytest.raises(RuntimeError):
+        dienst.main([])
+    [(_args, kwargs)] = ersetzt["app_bauen"]
+    assert kwargs["quellen"].pm._client.is_closed and _Pool.gebaut[-1].geschlossen
+
+
+def test_main_daempft_die_logger_von_httpx_und_psycopg(umgebung, ersetzt):
+    """Diese Logger nennten Adresse von pm-claw oder Texte der Datenbank (libpq); main laesst sie nur
+    noch bei Warnungen (httpx) bzw. gar nicht mehr (psycopg) ins Log."""
+    for name in _GEDAEMPFT:
+        logging.getLogger(name).setLevel(logging.NOTSET)
+    assert dienst.main([]) == 0
+    assert {name: logging.getLogger(name).level for name in _GEDAEMPFT} == _GEDAEMPFT
+    assert not logging.getLogger("psycopg.pool").isEnabledFor(logging.ERROR)
+    assert not logging.getLogger("psycopg").isEnabledFor(logging.ERROR)
+    assert not logging.getLogger("httpx").isEnabledFor(logging.INFO)
 
 
 def test_main_gibt_dem_pool_zeitgrenzen_fuer_sperren_und_anweisungen(umgebung, ersetzt):

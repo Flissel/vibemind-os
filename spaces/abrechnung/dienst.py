@@ -16,6 +16,10 @@ verlangen sie dieselbe Pruefung wie /v1. `GET /gesund` geht immer ohne Pruefung.
 Fehler des Speichers: `Gestoert` wird 503 mit dem festen Text, ein schlichtes `ValueError` ist ein
 Fehler im Dienst und wird 500 mit einem neutralen Text; nach aussen und ins Log geht nie die Ursache.
 
+Die Lesewege `/v1/quellen/...` fragen pm-claw und Sales (quellen.py). Ist eine Quelle nicht
+eingerichtet oder gestoert (`QuelleNichtDa`), wird das 503 mit ihrem festen Text; ins Log gehen nur
+die Quelle und der Klassenname. Der Rest der Abrechnung laeuft dabei weiter.
+
 Start als Dienst: `python -m spaces.abrechnung.dienst`, Einstellungen siehe einstellungen.py.
 """
 from __future__ import annotations
@@ -42,6 +46,8 @@ from spaces.abrechnung.druck import Aussteller, angebot_html
 from spaces.abrechnung.geld import summe, zeilenbetrag
 from spaces.abrechnung.modell import (Angebot, Einheit, Fassung, Kunde, Paket, PaketZeile, Position, Urheber,
                                       Vertrag)
+from spaces.abrechnung.quellen import (PM_AUS, PM_GESTOERT, Quellen, QuelleNichtDa, kontakt_lesen, mails_lesen,
+                                       projekt_lesen)
 from spaces.abrechnung.rechte import HANDLUNGEN, Handlung, darf
 from spaces.abrechnung.regeln import abweichungen, anzeige_stand, geschaeftstag, gueltige_fassung
 from spaces.abrechnung.speicher import (
@@ -400,9 +406,12 @@ _HTTP_TEXTE = {404: "Nicht gefunden.", 405: "Diese Methode gibt es hier nicht."}
 
 def app_bauen(speicher: Speicher, wer: Callable[[Request], Angemeldet], aussteller: Aussteller,
               uhr: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
-              seiten_offen: bool = True) -> FastAPI:
-    """`seiten_offen=False`: die Seiten und ihre Dateien verlangen dieselbe Pruefung wie /v1."""
+              seiten_offen: bool = True, quellen: Quellen | None = None) -> FastAPI:
+    """`seiten_offen=False`: die Seiten und ihre Dateien verlangen dieselbe Pruefung wie /v1.
+    `quellen`: die Zugaenge zu pm-claw und Sales fuer `/v1/quellen/...`; ohne sie sind beide nicht
+    eingerichtet (503)."""
     app = FastAPI(title="abrechnung", docs_url=None, redoc_url=None, openapi_url=None)
+    q = quellen if quellen is not None else Quellen()
 
     @app.middleware("http")
     async def koepfe(request: Request, call_next):
@@ -439,6 +448,15 @@ def app_bauen(speicher: Speicher, wer: Callable[[Request], Angemeldet], ausstell
         # Die Ursache haengt noch am Fehler; ins Log und nach aussen geht nur sein fester Text.
         _log.warning("Speicher gestoert: %s", str(fehler))
         return _fehler(503, GESTOERT)
+
+    @app.exception_handler(QuelleNichtDa)
+    async def _503_quelle(request: Request, fehler: Exception) -> JSONResponse:
+        # Der Text ist immer einer der vier festen Saetze (QuelleNichtDa nimmt keinen anderen an). Ins
+        # Log gehen nur die Quelle und der Klassenname, nie die Ursache und kein exc_info.
+        text = str(fehler)
+        _log.warning("Quelle %s nicht da: %s", "pm" if text in (PM_AUS, PM_GESTOERT) else "sales",
+                     type(fehler).__name__)
+        return _fehler(503, text)
 
     @app.exception_handler(ValueError)
     async def _500_im_dienst(request: Request, fehler: Exception) -> JSONResponse:
@@ -608,6 +626,19 @@ def app_bauen(speicher: Speicher, wer: Callable[[Request], Angemeldet], ausstell
                  "art": e.art, "bezug": e.bezug, "alt": e.alt, "neu": e.neu}
                 for e in speicher.verlauf(ich.org, VERLAUF_HOECHSTENS)]
 
+    # --- Quellen: pm-claw und Sales, nur lesend, fuer jede Organisation dieselben (Entscheidung 10) --
+    @weg("GET", "/v1/quellen/projekte/{slug}", "lesen")
+    def quelle_projekt(ich: Angemeldet, jetzt: datetime, slug: str) -> dict[str, object]:
+        return projekt_lesen(q.pm, slug)
+
+    @weg("GET", "/v1/quellen/kontakte/{kontakt_ref}", "lesen")
+    def quelle_kontakt(ich: Angemeldet, jetzt: datetime, kontakt_ref: str) -> dict[str, object]:
+        return kontakt_lesen(q.sales, kontakt_ref)
+
+    @weg("GET", "/v1/quellen/kontakte/{kontakt_ref}/mails", "lesen")
+    def quelle_mails(ich: Angemeldet, jetzt: datetime, kontakt_ref: str) -> dict[str, object]:
+        return mails_lesen(q.sales, kontakt_ref)
+
     # --- Preisliste und Kunden pflegen ----------------------------------------------------------
     @weg("POST", "/v1/preisliste/fassungen", "preisliste_aendern", FassungEin, 201)
     def fassung_anlegen(ich: Angemeldet, jetzt: datetime, ein: FassungEin) -> dict[str, object]:
@@ -754,15 +785,30 @@ def parser_bauen() -> argparse.ArgumentParser:
                                    description="Die Abrechnung als Dienst; Einstellungen siehe einstellungen.py.")
 
 
+# Fremde Logger, die sonst die Adresse von pm-claw (httpx und httpcore auf INFO und DEBUG) oder Texte
+# der Datenbank (libpq-Meldungen des Pools, "error ignored in rollback" von psycopg, beides auf WARNING
+# und ERROR) ins Log schrieben. psycopg loggt nichts auf CRITICAL; die Stufe schaltet es also ganz ab.
+FREMDE_LOGGER = {"httpx": logging.WARNING, "httpcore": logging.WARNING, "psycopg": logging.CRITICAL,
+                 "psycopg.pool": logging.CRITICAL}
+
+
+def _fremde_logger_daempfen() -> None:
+    for name, stufe in FREMDE_LOGGER.items():
+        logging.getLogger(name).setLevel(stufe)
+
+
 def main(argv: list[str] | None = None) -> int:
     """Liest die Einstellungen, oeffnet den Pool, baut den Einlass einmal je Prozess und startet
     uvicorn ohne Zugriffslog (es schriebe Wege und Abfragen mit). Scheitert der Start an den
-    Einstellungen: eine Zeile auf stderr, Rueckgabe 2. Der Pool wird beim Beenden geschlossen."""
+    Einstellungen: eine Zeile auf stderr, Rueckgabe 2. Pool und pm-Leser werden beim Beenden
+    geschlossen."""
     import psycopg_pool
     import uvicorn
 
     from spaces.abrechnung.einstellungen import Einstellungen
     from spaces.abrechnung.pg_speicher import PgSpeicher
+    from spaces.abrechnung.pm_leser import PmLeser
+    from spaces.abrechnung.sales_leser import SalesLeser
     from spaces.abrechnung.zutritt import DIENST, wer_bauen
     from spaces.zugang import einlass
 
@@ -774,6 +820,7 @@ def main(argv: list[str] | None = None) -> int:
         sys.stderr.flush()
         return 2
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
+    _fremde_logger_daempfen()
     zugang = einlass.einstellungen_lesen(os.environ, DIENST)
     if zugang.stufe in ("melden", "scharf") and not zugang.vollstaendig:
         # Ohne Wert und ohne Pfad: nur, dass die Adresse fehlt oder nicht gilt, und was daraus folgt.
@@ -783,12 +830,21 @@ def main(argv: list[str] | None = None) -> int:
     # Zeitgrenzen je Verbindung: Eine belegte Sperre wird nach 5 s zu LockNotAvailable (Gesperrt, 409),
     # eine haengende Anweisung nach 15 s abgebrochen; dieselben Werte wie die Probe des Speichers.
     pool = psycopg_pool.ConnectionPool(e.dsn, min_size=1, max_size=4, open=True, kwargs={"options": ZEITGRENZEN})
+    pm: PmLeser | None = None
     try:
+        # pm ist an, sobald ABRECHNUNG_PM_URL gesetzt ist; dann gibt es auch das Token (einstellungen.py).
+        if e.pm_url is not None and e.pm_token is not None:
+            pm = PmLeser(e.pm_url, e.pm_token)
+        # Sales liest ueber denselben Pool, nur ueber die Lesefunktionen im Schema aus den Einstellungen.
+        quellen = Quellen(pm=pm, sales=SalesLeser(pool, e.sales_schema))
         wer = wer_bauen(einlass.Einlass(zugang), e.organisation, e.schluessel)
-        app = app_bauen(PgSpeicher(pool), wer, e.aussteller, seiten_offen=False)
-        _log.info("Abrechnung startet: %s:%d, Stufe %s", e.host, e.port, zugang.stufe)
+        app = app_bauen(PgSpeicher(pool), wer, e.aussteller, seiten_offen=False, quellen=quellen)
+        _log.info("Abrechnung startet: %s:%d, Stufe %s, Aufträge %s", e.host, e.port, zugang.stufe,
+                  "an" if pm is not None else "aus")
         uvicorn.run(app, host=e.host, port=e.port, access_log=False, server_header=False)
     finally:
+        if pm is not None:
+            pm.schliessen()
         pool.close()
     return 0
 
