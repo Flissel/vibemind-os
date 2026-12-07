@@ -50,6 +50,7 @@ from spaces.portfolio.modell import NULLZEICHEN
 from spaces.portfolio.speicher import ANTWORT_FRIST, GESPRAECH_GRUENDE
 from spaces.portfolio.tests.hilfen import ORG, T, firma, kennung, speicher_fixture
 from spaces.portfolio.tests.pg import datenbank, vorlage  # noqa: F401  (Fixtures)
+from spaces.portfolio.tests.hilfen import zeichen  # noqa: F401  (Fixture)
 
 KOPF = "X-Person"
 GEHEIM = "GEHEIMER-MODELLTEXT"
@@ -718,12 +719,14 @@ def test_systemtext_sagt_dass_entfernen_erst_nach_dem_uebernehmen_geht():
 
 
 # --- Nullzeichen ------------------------------------------------------------------------------
-def test_nullzeichen_in_der_nachricht_422_und_in_der_antwort_still_weg(bauen, s):
-    """Was die Person schickt, weisen beide Speicher ab (Postgres speichert kein Nullzeichen): 422 statt 500.
-    Was der Agent antwortet, verliert es still."""
-    c = bauen(fuehrer=Stub(text="Dan\u0000ke."))
+def test_nullzeichen_in_der_nachricht_422_und_in_der_antwort_still_weg(bauen, s, zeichen):
+    """Was die Person schickt, weisen beide Speicher ab (Postgres speichert kein Nullzeichen und kein einzelnes
+    Surrogat): 422 statt 500. Was der Agent antwortet, verliert es still."""
+    c = bauen(fuehrer=Stub(text=f"Dan{zeichen}ke."))
     gid = beginnen(c)["id"]
-    antwort = sagen(c, gid, "Hal\u0000lo")
+    # JSON-Text mit `\\u....`, wie ihn ein Client schickt; ein einzelnes Surrogat liesse sich nicht als UTF-8 senden.
+    antwort = c("Milo").post(f"/v1/gespraeche/{gid}/nachrichten", content=json.dumps({"text": f"Hal{zeichen}lo"}),
+                             headers={"content-type": "application/json"})
     assert antwort.status_code == 422 and antwort.json() == {"fehler": f"{NULLZEICHEN}."}
     assert lesen(c, gid)["nachrichten"] == []
     assert sagen(c, gid, "Hallo").status_code == 202

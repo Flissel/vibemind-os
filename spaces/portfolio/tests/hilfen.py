@@ -54,6 +54,17 @@ def speicher_fixture(*arten: str) -> Callable[..., Any]:
     return speicher
 
 
+# Was Postgres in keinem Text speichert: das Nullzeichen und ein einzelnes Surrogat (U+D800 bis U+DFFF; ein
+# gueltiges Paar kommt in Python nie als zwei Zeichen an). JSON und pydantic lassen beides durch.
+UNSPEICHERBAR = {"nul": "\x00", "surrogat_hoch": "\ud800", "surrogat_tief": "\udfff"}
+
+
+@pytest.fixture(params=list(UNSPEICHERBAR.values()), ids=list(UNSPEICHERBAR))
+def zeichen(request: pytest.FixtureRequest) -> str:
+    """Je ein Zeichen, das kein Speicher annimmt, wenn ein Mensch es schreibt, und das ein Modell still verliert."""
+    return request.param
+
+
 def von_hand(s: Any, projekt_id: str, aendern: Callable[[SpeicherImGedaechtnis, Any], object]) -> None:
     """Aendert den Bestand von `ORG` am oeffentlichen Weg vorbei, fuer Zustaende, zu denen in dieser Stufe kein
     Aufruf fuehrt (etwa ein angenommenes Projekt, das ruht). `aendern(kern, bestand)` laeuft im Gedaechtnis

@@ -53,9 +53,12 @@ ABTEILUNG_NAME_MAX = 80
 ZIEL_TEXT_MAX = 300
 MITGLIED_NAME_MAX = 80
 ZUGANG_KENNUNG_MAX = 200
-# Postgres speichert in keinem Text ein Nullzeichen. Was Menschen eingeben, wird darum in beiden Speichern
-# abgewiesen (`Ungueltig`); was ein Modell schreibt (Bewertung, Grund eines Fehlschlags), verliert es still.
-NULLZEICHEN = "Text darf kein Nullzeichen enthalten"
+# Postgres speichert in keinem Text ein Nullzeichen, und ein einzelnes Surrogat (U+D800 bis U+DFFF) laesst sich
+# nicht als UTF-8 schreiben. JSON und pydantic lassen beides durch (`"\ud800"`); ein gueltiges Paar kommt in
+# Python nie als zwei Zeichen an. Was Menschen eingeben, wird darum in beiden Speichern abgewiesen (`Ungueltig`);
+# was ein Modell schreibt (Bewertung, Antwort, Plan, Grund eines Fehlschlags), verliert es still.
+NULLZEICHEN = "Text darf kein Nullzeichen und kein einzelnes Surrogat enthalten"
+_NICHT_SPEICHERBAR = re.compile(r"[\x00\ud800-\udfff]")
 # Was ein Verweis auf den Vertrag nicht enthalten darf: etwas, das wie eine Kontonummer (IBAN) aussieht.
 # Geprueft nach NFKC (Ziffern und Buchstaben in voller Breite werden ASCII) und ohne Leerraum, ohne
 # Ruecksicht auf Gross- und Kleinschreibung.
@@ -288,13 +291,13 @@ class PlanVorschlag:
 
 
 def hat_nullzeichen(*werte: object) -> bool:
-    """Ob einer der Werte ein Text mit Nullzeichen ist (andere Werte zaehlen nicht)."""
-    return any(isinstance(wert, str) and "\x00" in wert for wert in werte)
+    """Ob einer der Werte ein Text mit Nullzeichen oder einzelnem Surrogat ist (andere Werte zaehlen nicht)."""
+    return any(isinstance(wert, str) and _NICHT_SPEICHERBAR.search(wert) is not None for wert in werte)
 
 
 def ohne_nullzeichen(wert: str) -> str:
-    """Der Text ohne Nullzeichen: fuer Texte eines Modells, die nicht scheitern sollen."""
-    return wert.replace("\x00", "")
+    """Der Text ohne Nullzeichen und einzelne Surrogate: fuer Texte eines Modells, die nicht scheitern sollen."""
+    return _NICHT_SPEICHERBAR.sub("", wert)
 
 
 def monat_gueltig(wert: str) -> bool:

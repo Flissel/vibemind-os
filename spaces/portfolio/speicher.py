@@ -584,7 +584,7 @@ def _nachricht_text(wert: object, bezeichnung: str) -> str:
 
 
 def _vom_modell(wert: object) -> object:
-    """Text, den ein Modell geschrieben hat, ohne Nullzeichen (Postgres speichert keins); alles andere, wie es
+    """Text, den ein Modell geschrieben hat, ohne Nullzeichen und einzelne Surrogate (`ohne_nullzeichen`); sonst wie es
     ist, fuer die Pruefung danach. Was Menschen eingeben, wird dagegen mit `NULLZEICHEN` abgewiesen."""
     return ohne_nullzeichen(wert) if isinstance(wert, str) else wert
 
@@ -601,7 +601,7 @@ def _plan_vom_modell(anteile: tuple[PlanAnteil, ...]) -> tuple[PlanAnteil, ...]:
 
 
 def _irgendwo_nullzeichen(wert: object) -> bool:
-    """Ob ein Text in `wert` ein Nullzeichen hat, auch in Tupeln und Datenklassen darin (etwa einem Entwurf)."""
+    """Ob ein Text in `wert` ein Nullzeichen oder einzelnes Surrogat hat, auch in Tupeln und Datenklassen darin."""
     if isinstance(wert, str):
         return hat_nullzeichen(wert)
     if isinstance(wert, (tuple, list)):

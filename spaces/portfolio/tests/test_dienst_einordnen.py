@@ -8,6 +8,7 @@ Anfrage frisch aus dem Speicher: Ein Wechsel von Abteilung oder Stufe wirkt in d
 """
 from __future__ import annotations
 
+import json
 import warnings
 from datetime import timedelta
 
@@ -28,6 +29,7 @@ from spaces.portfolio.plan import BeispielPlaner
 from spaces.portfolio.speicher import Doppelt, Gesperrt, NichtGefunden, Ungueltig
 from spaces.portfolio.tests.hilfen import ORG, T, firma, kennung, speicher_fixture
 from spaces.portfolio.tests.pg import datenbank, vorlage  # noqa: F401  (Fixtures)
+from spaces.portfolio.tests.hilfen import zeichen  # noqa: F401  (Fixture)
 
 KOPF = "X-Kennung"
 FREMD = "andere"
@@ -350,14 +352,15 @@ def test_ich_fuer_anwaerter_und_mitglied(c, s):
                                 "abteilung": {"id": kennung(s, "IT"), "name": "IT"}}}
 
 
-def test_melden_ueber_den_dienst(c, s):
+def test_melden_ueber_den_dienst(c, s, zeichen):
     for rumpf in ({"name": ""}, {"name": "   "}, {"name": "x" * 81}, {}, {"name": 5},
                   {"name": "Ole", "stufe": "leitung"}):
         antwort = c(NEU).post("/v1/ich/melden", json=rumpf)
         assert antwort.status_code == 422, rumpf
         assert set(antwort.json()) == {"fehler"}
-    # Ein Nullzeichen weisen beide Speicher ab (Postgres speichert keins): 422 statt 500.
-    antwort = c(NEU).post("/v1/ich/melden", json={"name": "A\u0000"})
+    # Ein Nullzeichen oder einzelnes Surrogat weisen beide Speicher ab (Postgres speichert keins): 422 statt 500.
+    antwort = c(NEU).post("/v1/ich/melden", content=json.dumps({"name": f"A{zeichen}"}),
+                          headers={"content-type": "application/json"})
     assert antwort.status_code == 422 and antwort.json() == {"fehler": f"{NULLZEICHEN}."}
     assert s.anwaerter(ORG) == []
     antwort = c(NEU).post("/v1/ich/melden", json={"name": " Ole "})

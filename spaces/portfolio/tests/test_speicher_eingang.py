@@ -41,6 +41,7 @@ from spaces.portfolio.tests.hilfen import (
     vorhaben,
 )
 from spaces.portfolio.tests.pg import datenbank, vorlage  # noqa: F401  (Fixtures)
+from spaces.portfolio.tests.hilfen import zeichen  # noqa: F401  (Fixture)
 
 FREMD = "fremd"
 VH = ["vorhaben_angelegt", "beleg_angelegt", "einreichung_bestaetigt"]  # was `vorhaben()` hinterlaesst
@@ -710,8 +711,7 @@ def test_gruende_vollstaendig(s):
     assert geworfen == set(GRUENDE) and len(GRUENDE) == 8
 
 
-# --- Nullzeichen: Postgres speichert keins, darum weisen beide Speicher es gleich ab -----------------------
-NUL = "A\x00B"
+# --- Nullzeichen und einzelne Surrogate: Postgres speichert keins, darum weisen beide Speicher sie gleich ab --
 
 
 def _stand_lesen(s, *pids):
@@ -722,7 +722,8 @@ def _stand_lesen(s, *pids):
               s.einreichung(ORG, p)) for p in pids])
 
 
-def test_nullzeichen_in_eingegebenem_text_ist_ungueltig(s):
+def test_nullzeichen_in_eingegebenem_text_ist_ungueltig(s, zeichen):
+    NUL = f"A{zeichen}B"  # noqa: N806
     milo, kemal, gesa, kira = (kennung(s, n) for n in ("Milo", "Kemal", "Gesa", "Kira"))
     it = kennung(s, "IT")
     _, pid = vorhaben(s)                                                      # in_pruefung
@@ -753,10 +754,10 @@ def test_nullzeichen_in_eingegebenem_text_ist_ungueltig(s):
         "ziel_anlegen": lambda: s.ziel_anlegen(ORG, NUL, gesa, T),
         "ziel_beenden": lambda: s.ziel_beenden(ORG, ziel, NUL, gesa, T),
         "melden_name": lambda: s.anwaerter_melden(ORG, "member:neu", NUL, T),
-        "melden_kennung": lambda: s.anwaerter_melden(ORG, "member:\x00", "Neu", T),
+        "melden_kennung": lambda: s.anwaerter_melden(ORG, f"member:{zeichen}", "Neu", T),
         "ablehnen": lambda: s.anwaerter_ablehnen(ORG, ole, NUL, gesa, T),
         "zugriff": lambda: s.zugriff_festhalten(ORG, kemal, laeuft, NUL, "auskunft", T),
-        "monat": lambda: s.kapazitaet_setzen(ORG, it, "2027-01\x00", 5, gesa, T),
+        "monat": lambda: s.kapazitaet_setzen(ORG, it, f"2027-01{zeichen}", 5, gesa, T),
     }
     for was, aufruf in aufrufe.items():
         with pytest.raises(Ungueltig) as fehler:
@@ -770,19 +771,19 @@ def test_nullzeichen_in_eingegebenem_text_ist_ungueltig(s):
     assert _stand_lesen(s, pid, offen, laeuft) == vorher
 
 
-def test_nullzeichen_vom_modell_faellt_still_weg(v):
+def test_nullzeichen_vom_modell_faellt_still_weg(v, zeichen):
     """Was das Modell schreibt (Urteil, Begruendungen, To-dos, Grund eines Fehlschlags), scheitert nicht."""
     s, pid = v
     auftrag = s.pruefauftrag_anlegen(ORG, pid, "eingang", None, T)
-    sichten = tuple(replace(sicht, urteil="Ur\x00teil", todos=("To\x00do",),
-                            kriterien=tuple(replace(k, begruendung="Gr\x00und") for k in sicht.kriterien))
+    sichten = tuple(replace(sicht, urteil=f"Ur{zeichen}teil", todos=(f"To{zeichen}do",),
+                            kriterien=tuple(replace(k, begruendung=f"Gr{zeichen}und") for k in sicht.kriterien))
                     for sicht in alles(4, ("B1",)))
     bewertung = s.bewertung_speichern(ORG, auftrag.id, sichten, T)
     gelesen = s.bewertungen(ORG, pid)[0]
-    assert gelesen == bewertung and "\x00" not in repr(gelesen)
+    assert gelesen == bewertung
     assert {(x.urteil, x.todos) for x in gelesen.sichten} == {("Urteil", ("Todo",))}
     assert "Grund" in {k.begruendung for x in gelesen.sichten for k in x.kriterien}
     _, zweites = vorhaben(s)
     auftrag = s.pruefauftrag_anlegen(ORG, zweites, "eingang", None, T)
-    s.pruefauftrag_scheitern(ORG, auftrag.id, "Mo\x00dell", T)
+    s.pruefauftrag_scheitern(ORG, auftrag.id, f"Mo{zeichen}dell", T)
     assert s.pruefauftrag(ORG, zweites).grund == "Modell"

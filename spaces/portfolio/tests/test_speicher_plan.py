@@ -27,6 +27,7 @@ from spaces.portfolio.speicher import (
 )
 from spaces.portfolio.tests.hilfen import ORG, T, bewertet, firma, kennung, speicher_fixture, von_hand, vorhaben
 from spaces.portfolio.tests.pg import datenbank, vorlage  # noqa: F401  (Fixtures)
+from spaces.portfolio.tests.hilfen import zeichen  # noqa: F401  (Fixture)
 
 FREMD = "fremd"
 
@@ -493,11 +494,11 @@ def test_parallel_zwei_letzte_stellen(s, runde):
 
 # --- Nullzeichen: Text des Planers verliert sie still, der Grund einer Person wird abgewiesen -------------
 
-def test_nullzeichen_vom_planer_faellt_still_weg(s, pid):
+def test_nullzeichen_vom_planer_faellt_still_weg(s, pid, zeichen):
     p = s.plan_anlegen(ORG, pid, T)
-    anteile = (PlanAnteil(k(s, "IT"), "2027-01", "2027-03", (PlanPaket("Vor\x00bereitung", 4, False),)),
-               PlanAnteil(k(s, "Marketing"), "2027-02", "2027-04", (PlanPaket(" Kam\x00pagne ", 8, False),)))
-    voll = s.plan_fuellen(ORG, p.id, anteile, "Je Abteilung\x00 ein Anteil.", T)
+    anteile = (PlanAnteil(k(s, "IT"), "2027-01", "2027-03", (PlanPaket(f"Vor{zeichen}bereitung", 4, False),)),
+               PlanAnteil(k(s, "Marketing"), "2027-02", "2027-04", (PlanPaket(f" Kam{zeichen}pagne ", 8, False),)))
+    voll = s.plan_fuellen(ORG, p.id, anteile, f"Je Abteilung{zeichen} ein Anteil.", T)
     assert [x.titel for a in voll.anteile for x in a.pakete] == ["Vorbereitung", "Kampagne"]
     assert voll.begruendung == "Je Abteilung ein Anteil." and s.plan(ORG, p.id) == voll
     assert alle_bestaetigen(s, p.id).stand == "gilt"
@@ -506,18 +507,18 @@ def test_nullzeichen_vom_planer_faellt_still_weg(s, pid):
     zweites = angenommen(s)
     q = s.plan_anlegen(ORG, zweites, T)
     with pytest.raises(Ungueltig):
-        s.plan_fuellen(ORG, q.id, (PlanAnteil(k(s, "IT"), "2027-01", "2027-01", (PlanPaket("\x00", 4, False),)),),
+        s.plan_fuellen(ORG, q.id, (PlanAnteil(k(s, "IT"), "2027-01", "2027-01", (PlanPaket(zeichen, 4, False),)),),
                        "Begründung.", T)
     with pytest.raises(Ungueltig):
-        s.plan_fuellen(ORG, q.id, zwei_anteile(s), "\x00", T)
+        s.plan_fuellen(ORG, q.id, zwei_anteile(s), zeichen, T)
     assert s.plan(ORG, q.id) == q
-    assert s.plan_scheitern(ORG, q.id, "nicht\x00_erreichbar", T).verworfen_grund == "nicht_erreichbar"
+    assert s.plan_scheitern(ORG, q.id, f"nicht{zeichen}_erreichbar", T).verworfen_grund == "nicht_erreichbar"
     assert s.verlauf(ORG, zweites)[0].neu == "nicht_erreichbar"
 
 
-def test_nullzeichen_im_grund_einer_person_ist_ungueltig(s, pid, plan):
+def test_nullzeichen_im_grund_einer_person_ist_ungueltig(s, pid, plan, zeichen):
     verlauf = s.verlauf(ORG, pid)
     with pytest.raises(Ungueltig) as fehler:
-        s.plan_verwerfen(ORG, plan.id, "Zu\x00 knapp.", k(s, "Kira"), T)
+        s.plan_verwerfen(ORG, plan.id, f"Zu{zeichen} knapp.", k(s, "Kira"), T)
     assert str(fehler.value) == NULLZEICHEN
     assert s.plan(ORG, plan.id) == plan and s.verlauf(ORG, pid) == verlauf

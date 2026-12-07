@@ -26,6 +26,7 @@ from spaces.portfolio.speicher import (
 )
 from spaces.portfolio.tests.hilfen import ORG, T, firma, kennung, speicher_fixture
 from spaces.portfolio.tests.pg import datenbank, vorlage  # noqa: F401  (Fixtures)
+from spaces.portfolio.tests.hilfen import zeichen  # noqa: F401  (Fixture)
 
 FREMD = "fremd"
 
@@ -382,32 +383,32 @@ def test_uebernehmen_bleibt_bei_der_person(s):
 
 # --- Nullzeichen: was die Person schreibt, wird abgewiesen; was der Agent schreibt, verliert sie still ------
 
-def test_nullzeichen_in_der_nachricht_ist_ungueltig(s):
+def test_nullzeichen_in_der_nachricht_ist_ungueltig(s, zeichen):
     milo = k(s, "Milo")
     g = s.gespraech_beginnen(ORG, milo, T)
-    for text in ("Hal\x00lo", "\x00", "  Hallo\x00  "):
+    for text in (f"Hal{zeichen}lo", zeichen, f"  Hallo{zeichen}  "):
         with pytest.raises(Ungueltig) as fehler:
             s.nachricht_annehmen(ORG, g.id, milo, text, T)
         assert str(fehler.value) == NULLZEICHEN
     assert s.gespraech(ORG, g.id) == g
 
 
-def test_nullzeichen_vom_agenten_faellt_still_weg(s):
+def test_nullzeichen_vom_agenten_faellt_still_weg(s, zeichen):
     milo = k(s, "Milo")
     g = s.gespraech_beginnen(ORG, milo, T)
     w = s.nachricht_annehmen(ORG, g.id, milo, "Hallo", T)
-    a = s.antwort_speichern(ORG, g.id, " Was ist\x00 das Ziel? ", voll(s, ziel=""), T, w.wartet_seit)
+    a = s.antwort_speichern(ORG, g.id, f" Was ist{zeichen} das Ziel? ", voll(s, ziel=""), T, w.wartet_seit)
     assert a.nachrichten[-1].text == "Was ist das Ziel?" and s.gespraech(ORG, g.id) == a
     w = s.nachricht_annehmen(ORG, g.id, milo, "Weiter", T)
-    a = s.antwort_gescheitert(ORG, g.id, "Nicht\x00 erreichbar.", T, w.wartet_seit)
+    a = s.antwort_gescheitert(ORG, g.id, f"Nicht{zeichen} erreichbar.", T, w.wartet_seit)
     assert a.nachrichten[-1].text == "Nicht erreichbar." and s.gespraech(ORG, g.id) == a
     # Nur Nullzeichen ist leer, also ungueltig; der Schritt laeuft weiter.
     w = s.nachricht_annehmen(ORG, g.id, milo, "Noch einmal", T)
     with pytest.raises(Ungueltig):
-        s.antwort_speichern(ORG, g.id, "\x00\x00", Entwurf(), T, w.wartet_seit)
+        s.antwort_speichern(ORG, g.id, zeichen * 2, Entwurf(), T, w.wartet_seit)
     # Ein Entwurf mit Nullzeichen kommt aus `entwurf_ergaenzen` nie; kaeme er, bleibt alles, wie es war.
-    for entwurf in (voll(s, nutzen="Weniger\x00 Anrufe."),
-                    voll(s, belege=(EntwurfBeleg("nutzen", "Statistik", "Ab\x00lage"),))):
+    for entwurf in (voll(s, nutzen=f"Weniger{zeichen} Anrufe."),
+                    voll(s, belege=(EntwurfBeleg("nutzen", "Statistik", f"Ab{zeichen}lage"),))):
         with pytest.raises(Ungueltig) as fehler:
             s.antwort_speichern(ORG, g.id, "Bitte prüfen.", entwurf, T, w.wartet_seit)
         assert str(fehler.value) == NULLZEICHEN
