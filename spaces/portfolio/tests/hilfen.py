@@ -7,6 +7,7 @@ PORTFOLIO_TEST_DSN wird die Art `pg` mit Grund uebersprungen.
 """
 from __future__ import annotations
 
+import json
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from datetime import date, datetime, timezone
@@ -21,6 +22,8 @@ from spaces.portfolio.eingang import Angaben, AufwandsAngabe
 from spaces.portfolio.raster import GERECHNET, RASTER
 from spaces.portfolio.pg_speicher import PgSpeicher, _Umfang
 from spaces.portfolio.speicher import SpeicherImGedaechtnis
+from spaces.zugang.einlass import Einlass
+from spaces.zugang.einlass import Einstellungen as EinlassEinstellungen
 
 ARTEN = ("gedaechtnis", "pg")
 
@@ -169,3 +172,38 @@ def bewertet(s, pid, punkte, jetzt=T):
     """Legt einen Pruefauftrag an und speichert `alles(punkte, ("B1",))`. Gibt die Bewertung zurueck."""
     auftrag = s.pruefauftrag_anlegen(ORG, pid, "eingang", None, jetzt)
     return s.bewertung_speichern(ORG, auftrag.id, alles(punkte, ("B1",)), jetzt)
+
+
+# --- Einlass ohne Netz (Muster: spaces/abrechnung/tests/hilfen.py) ------------------------------
+ZUGANG_ADRESSE = "http://127.0.0.1:1"  # nie gefragt: `holen` ersetzt das Netz
+
+
+def auskunft(org: str = ORG, art: str = "member", kennung: str = "ida",
+             bereiche: tuple[str, ...] = ("portfolio",), gesperrt: bool = False) -> tuple[int, bytes]:
+    """Eine Antwort der Auskunft des Zugangsdienstes, wie der Einlass sie liest. Das Subjekt ist `<art>:<kennung>`;
+    mit der Vorgabe also `member:ida`, die Zugangskennung von Ida in `firma`."""
+    return 200, json.dumps({
+        "organization": {"slug": org},
+        "subject": {"kind": art, "id": kennung},
+        "access": {"spaces": list(bereiche), "blocked": {"seit": "2026-01-01"} if gesperrt else None},
+    }).encode()
+
+
+class Holen:
+    """Die `holen`-Funktion des Einlass in Tests: eine feste Antwort je Wert, sonst nicht erreichbar.
+    Merkt sich jeden Wert, nach dem gefragt wurde."""
+
+    def __init__(self, antworten: dict[str, tuple[int, bytes]] | None = None) -> None:
+        self.antworten = dict(antworten or {})
+        self.werte: list[str] = []
+
+    def __call__(self, adresse: str, organisation: str, wert: str) -> tuple[int, bytes]:
+        self.werte.append(wert)
+        if wert not in self.antworten:
+            raise OSError("nicht erreichbar")
+        return self.antworten[wert]
+
+
+def einlass_fuer(holen: Holen, stufe: str = "scharf", org: str = ORG) -> Einlass:
+    """Ein Einlass des Dienstes `portfolio` auf `stufe`, der nur `holen` fragt."""
+    return Einlass(EinlassEinstellungen("portfolio", stufe, ZUGANG_ADRESSE, org), holen=holen)

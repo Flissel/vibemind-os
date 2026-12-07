@@ -36,22 +36,33 @@ Die sieben Seiten (`/` Portfolio, `/projekt?id=` Projekt, `/eingang` Eingang mit
 `/rangfolge` Rangfolge, `/hinweise` Hinweise, `/fragen` Fragen an den Agenten, `/verwaltung` Verwaltung) und
 ihre Dateien kommen aus web/, nur aus der festen Liste `SEITEN`; ein Pfad aus der Anfrage wird nie zum
 Dateipfad. Die Helfer aller Seiten stehen in web/gemeinsam.js. Dazu kommt `/web/vm-chat.js`, das gemeinsame
-Chatfenster aus spaces/coding/seite (Pfad `VM_CHAT`, fest beim Bauen der App).
+Chatfenster aus spaces/coding/seite (Pfad `VM_CHAT`, fest beim Bauen der App). Mit `seiten_offen=True` (Vorgabe,
+so in der Vorschau) kommen die Seiten ohne `wer`, sonst verlangen sie dieselbe Anmeldung wie /v1; eingeordnet
+muss dafuer niemand sein, denn eine neue Person meldet sich ueber die Seiten. `GET /gesund` antwortet immer.
+
+Im Betrieb sagt `wer` der Zutritt (zutritt.py) ueber den Einlass des Zugangsdienstes. Er wirft `Abgelehnt`:
+401 mit `WWW-Authenticate`, 403 oder 503, jeweils mit festem Satz. Ein Rumpf ueber `RUMPF_MAX` Bytes wird
+nicht weiter gelesen (413). Gestartet wird der Dienst mit `main` (Einstellungen siehe einstellungen.py).
 """
 from __future__ import annotations
 
+import argparse
 import logging
+import os
 import re
+import sys
+import threading
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Callable, Literal
 
-from fastapi import Depends, FastAPI, Request
+from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, ConfigDict, field_validator
 from starlette.exceptions import HTTPException as StarletteHTTPException
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from spaces.portfolio import felder, rechte
 from spaces.portfolio.auskunft import Auskunft
@@ -92,6 +103,10 @@ log = logging.getLogger("portfolio")
 UNBEKANNT = "?"
 
 NICHT_ANGEMELDET = "Nicht angemeldet."
+KEIN_ZUGANG = "Kein Zugang zum Portfolio."
+NICHT_PRUEFBAR = "Anmeldung gerade nicht prüfbar."
+RUMPF_ZU_GROSS = "Der Rumpf ist zu groß."
+RUMPF_MAX = 262144  # Bytes; mehr wird nie gelesen
 NICHT_ERLAUBT = "Dafür fehlt die Berechtigung."
 NICHT_GEFUNDEN = "Das gibt es hier nicht."
 NICHT_EINGEORDNET = "Die Geschäftsführung ordnet dich noch ein."
@@ -112,7 +127,13 @@ AGENT = "Agent"  # Urheber im Verlauf, wenn der Agent einen Plan vorgeschlagen h
 _VOM_AGENTEN = ("plan_vorgeschlagen", "plan_gescheitert")
 _VERBORGEN = felder.VORHABEN_STAENDE  # nur mit darf_vorhaben_sehen
 _TEXT_JE_STATUS = {401: NICHT_ANGEMELDET, 403: NICHT_ERLAUBT, 404: NICHT_GEFUNDEN,
-                   405: "Diese Aktion gibt es hier nicht."}
+                   405: "Diese Aktion gibt es hier nicht.", 413: RUMPF_ZU_GROSS}
+# Text und Kopf je Status, mit dem `Abgelehnt` antwortet; jeder andere Status wird 503.
+_ABGELEHNT: dict[int, tuple[str, dict[str, str] | None]] = {
+    401: (NICHT_ANGEMELDET, {"WWW-Authenticate": 'Bearer realm="portfolio"'}),
+    403: (KEIN_ZUGANG, None),
+    503: (NICHT_PRUEFBAR, None),
+}
 
 # Ein Satz je Grund aus speicher.GRUENDE, wenn der Speicher `Gesperrt(grund)` wirft (409).
 GRUND_SATZ: dict[str, str] = {
@@ -190,8 +211,22 @@ class Eingeordnet:
     kennung: str
 
 
-class NichtAngemeldet(Exception):
-    """`wer` findet keine gueltige Anmeldung; die App antwortet 401."""
+class Abgelehnt(Exception):
+    """`wer` wirft das, wenn die Anfrage nicht hinein darf: 401 (nicht angemeldet), 403 (kein Zugang) oder 503
+    (Anmeldung gerade nicht pruefbar). Jeder andere Status wird 503: zu, nie offen. `text` ersetzt den festen
+    Satz des Status (etwa fuer Programm-Schluessel); er kommt nur aus dem Code, nie aus der Anfrage."""
+
+    def __init__(self, status: int = 401, text: str | None = None) -> None:
+        super().__init__()
+        self.status = status if status in _ABGELEHNT else 503
+        self.text = text or _ABGELEHNT[self.status][0]
+
+
+class NichtAngemeldet(Abgelehnt):
+    """Die 401-Form von `Abgelehnt`: `wer` findet keine gueltige Anmeldung."""
+
+    def __init__(self) -> None:
+        super().__init__(401)
 
 
 class NichtEingeordnet(Exception):
@@ -458,6 +493,46 @@ def _sofort(lauf: Callable[[], None]) -> None:
     lauf()
 
 
+def im_faden(lauf: Callable[[], None]) -> None:
+    """`starten` im Betrieb und in der Vorschau mit `--abo`: der Lauf geht in einen eigenen Daemon-Faden, nicht in
+    die Anfrage.
+
+    Ein Modell braucht fuer einen Schritt des Gespraechs, einen Prueflauf oder einen Plan bis zu
+    Minuten; so wartet die Anfrage nicht darauf, und die Seite fragt den Stand nach.
+    """
+    threading.Thread(target=lauf, daemon=True).start()
+
+
+class _RumpfGrenze:
+    """Liest von keinem Rumpf mehr als `RUMPF_MAX` Bytes: Eine zu grosse oder unlesbare Content-Length endet sofort
+    mit 413, ohne den Rumpf zu lesen; ohne (oder mit falscher) Angabe endet das Lesen knapp ueber der Grenze."""
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        laenge = next((wert for name, wert in scope["headers"] if name.lower() == b"content-length"), None)
+        if laenge is not None and not (laenge.isdigit() and len(laenge) <= 9 and int(laenge) <= RUMPF_MAX):
+            await _antwort(413, RUMPF_ZU_GROSS)(scope, receive, send)
+            return
+        gelesen = 0
+
+        async def begrenzt() -> Message:
+            nonlocal gelesen
+            nachricht = await receive()
+            if nachricht["type"] == "http.request":
+                gelesen += len(nachricht.get("body", b""))
+                if gelesen > RUMPF_MAX:
+                    # fastapi.HTTPException: FastAPI reicht sie beim Lesen des Rumpfs unveraendert weiter.
+                    raise HTTPException(status_code=413)
+            return nachricht
+
+        await self.app(scope, begrenzt, send)
+
+
 # --- Die App ----------------------------------------------------------------------------------
 def app_bauen(speicher: Speicher, wer: Callable[[Request], Angemeldet],
               uhr: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
@@ -465,11 +540,13 @@ def app_bauen(speicher: Speicher, wer: Callable[[Request], Angemeldet],
               starten: Callable[[Callable[[], None]], None] = _sofort,
               fuehrer: Fuehrer | None = None,
               planer: Planer | None = None,
-              auskunft: Auskunft | None = None) -> FastAPI:
+              auskunft: Auskunft | None = None,
+              seiten_offen: bool = True) -> FastAPI:
     """Die App. Ohne `pruefer` wird nichts bewertet, ohne `fuehrer` antwortet im Gespraech kein Agent,
     ohne `planer` entsteht kein Plan-Vorschlag, ohne `auskunft` antwortet `POST /v1/auskunft` mit 404.
     `starten` fuehrt einen Prueflauf, einen Schritt des Gespraechs oder einen Plan-Lauf aus; die Vorgabe
-    sofort in der Anfrage, im Betrieb etwa in einem eigenen Thread. Die Auskunft laeuft immer in der Anfrage."""
+    sofort in der Anfrage, im Betrieb in einem eigenen Faden (`im_faden`). Die Auskunft laeuft immer in der
+    Anfrage. `seiten_offen=False`: die Seiten und ihre Dateien verlangen dieselbe Anmeldung wie /v1."""
     # Erst hier: dienst_eingang, dienst_rang, dienst_gespraech, dienst_plan, dienst_verwaltung und
     # dienst_auskunft bauen auf diesem Modul auf (Ruempfe, Antworten, Fehler).
     from spaces.portfolio.dienst_auskunft import auskunft_wege
@@ -480,14 +557,15 @@ def app_bauen(speicher: Speicher, wer: Callable[[Request], Angemeldet],
     from spaces.portfolio.dienst_verwaltung import verwaltung_wege
 
     app = FastAPI(title="portfolio", docs_url=None, redoc_url=None, openapi_url=None)
+    app.add_middleware(_RumpfGrenze)
+
+    @app.exception_handler(Abgelehnt)
+    async def abgelehnt(request: Request, f: Abgelehnt):
+        return JSONResponse(status_code=f.status, content={"fehler": f.text}, headers=_ABGELEHNT[f.status][1])
 
     @app.exception_handler(_Fehler)
     async def fehler(request: Request, f: _Fehler):
         return _antwort(f.status, f.text)
-
-    @app.exception_handler(NichtAngemeldet)
-    async def nicht_angemeldet(request: Request, f: NichtAngemeldet):
-        return _antwort(401, NICHT_ANGEMELDET)
 
     @app.exception_handler(NichtEingeordnet)
     async def nicht_eingeordnet(request: Request, f: NichtEingeordnet):
@@ -729,52 +807,133 @@ def app_bauen(speicher: Speicher, wer: Callable[[Request], Angemeldet],
     verwaltung_wege(app, speicher, angemeldet, uhr)
     auskunft_wege(app, speicher, angemeldet, uhr, auskunft)
 
-    # --- Seiten: nur die Dateien aus SEITEN, ohne Anmeldung (die Daten holt das Skript) -------
+    # --- Seiten: nur die Dateien aus SEITEN; leere Huellen, die Daten holt das Skript --------------
+    # Offen ohne `wer` oder mit derselben Anmeldung wie /v1; eingeordnet muss niemand sein (melden geht ueber sie).
     dateien = {name: (WEB / name, art) for name, art in SEITEN.items()}  # fest, beim Bauen der App
     vm_chat = VM_CHAT
+
+    def seiten_zutritt(request: Request) -> None:
+        if not seiten_offen:
+            wer(request)
+
+    nur_angemeldet = [Depends(seiten_zutritt)]
 
     def seite(name: str) -> FileResponse:
         pfad, art = dateien[name]
         return FileResponse(pfad, media_type=art, headers=_SEITEN_KOEPFE)
 
-    @app.get("/web/vm-chat.js")  # vor /web/{datei}: die Datei steht nicht in SEITEN, sie kommt aus spaces/coding
+    # vor /web/{datei}: die Datei steht nicht in SEITEN, sie kommt aus spaces/coding
+    @app.get("/web/vm-chat.js", dependencies=nur_angemeldet)
     def seite_vm_chat():
         if not vm_chat.is_file():
             raise _Fehler(404, VM_CHAT_FEHLT)
         return FileResponse(vm_chat, media_type=_JS, headers=_SEITEN_KOEPFE)
 
-    @app.get("/")
+    @app.get("/", dependencies=nur_angemeldet)
     def seite_portfolio():
         return seite("portfolio.html")
 
-    @app.get("/projekt")
+    @app.get("/projekt", dependencies=nur_angemeldet)
     def seite_projekt():
         return seite("projekt.html")
 
-    @app.get("/eingang")
+    @app.get("/eingang", dependencies=nur_angemeldet)
     def seite_eingang():
         return seite("eingang.html")
 
-    @app.get("/rangfolge")
+    @app.get("/rangfolge", dependencies=nur_angemeldet)
     def seite_rangfolge():
         return seite("rangfolge.html")
 
-    @app.get("/hinweise")
+    @app.get("/hinweise", dependencies=nur_angemeldet)
     def seite_hinweise():
         return seite("hinweise.html")
 
-    @app.get("/fragen")
+    @app.get("/fragen", dependencies=nur_angemeldet)
     def seite_fragen():
         return seite("fragen.html")
 
-    @app.get("/verwaltung")
+    @app.get("/verwaltung", dependencies=nur_angemeldet)
     def seite_verwaltung():
         return seite("verwaltung.html")
 
-    @app.get("/web/{datei}")
+    @app.get("/web/{datei}", dependencies=nur_angemeldet)
     def seite_datei(datei: str):
         if datei not in SEITEN:
             raise _Fehler(404, NICHT_GEFUNDEN)
         return seite(datei)
 
+    @app.get("/gesund")
+    def gesund():
+        """Ohne Anmeldung und ohne Speicher: nur, dass der Dienst antwortet."""
+        return {"gesund": True}
+
     return app
+
+
+# --- Start ------------------------------------------------------------------------------------
+ZEITGRENZEN = "-c lock_timeout=5000 -c statement_timeout=15000"  # Startoptionen jeder Verbindung (ms)
+OHNE_ZUGANG_WARNUNG = ("Portfolio startet ohne gültige VIBEMIND_ZUGANG_URL: "
+                       "der Dienst antwortet auf jede Anfrage mit 503.")
+
+
+def parser_bauen() -> argparse.ArgumentParser:
+    """Keine Angaben auf der Befehlszeile: alles kommt aus der Umgebung, Geheimnisse aus Dateien."""
+    return argparse.ArgumentParser(prog="python -m spaces.portfolio.dienst",
+                                   description="Der Portfolio-Space als Dienst; Einstellungen siehe einstellungen.py.")
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Liest die Einstellungen, oeffnet den Pool, baut den Einlass einmal je Prozess und startet uvicorn ohne
+    Zugriffslog (es schriebe Wege und Abfragen mit). Mit Abo-Einstellungen bewerten, fuehren, planen und antworten
+    `AboPruefer`, `AboFuehrer`, `AboPlaner` und `AboAuskunft` ueber einen Anschluss, die Laeufe in einem eigenen
+    Faden; ohne gibt es keine Laeufe des Agenten. Scheitert der Start an den Einstellungen: eine Zeile auf
+    stderr, Rueckgabe 2. Der Pool wird beim Beenden geschlossen."""
+    import psycopg_pool
+    import uvicorn
+
+    from spaces.portfolio.abo_pruefer import AboPruefer
+    from spaces.portfolio.auskunft import AboAuskunft
+    from spaces.portfolio.einstellungen import Einstellungen
+    from spaces.portfolio.gespraech import AboFuehrer
+    from spaces.portfolio.pg_speicher import PgSpeicher
+    from spaces.portfolio.plan import AboPlaner
+    from spaces.portfolio.zutritt import DIENST, wer_bauen
+    from spaces.zugang import einlass
+
+    parser_bauen().parse_args(argv)
+    try:
+        e = Einstellungen.aus_umgebung(os.environ)
+    except ValueError as fehler:  # die Meldung nennt nur den Namen der Einstellung
+        sys.stderr.write(f"portfolio: Start abgebrochen: {fehler}\n")
+        sys.stderr.flush()
+        return 2
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
+    zugang = einlass.einstellungen_lesen(os.environ, DIENST)
+    if not zugang.vollstaendig:  # ohne Wert und ohne Pfad: nur, dass die Adresse fehlt oder nicht gilt
+        log.warning(OHNE_ZUGANG_WARNUNG)
+    teile: dict = {}
+    if e.abo is not None:
+        teile = {"pruefer": AboPruefer(e.abo), "fuehrer": AboFuehrer(e.abo), "planer": AboPlaner(e.abo),
+                 "auskunft": AboAuskunft(e.abo), "starten": im_faden}
+    # Zeitgrenzen je Verbindung: eine belegte Sperre nach 5 s, eine haengende Anweisung nach 15 s.
+    pool = psycopg_pool.ConnectionPool(e.dsn, min_size=1, max_size=4, open=True, kwargs={"options": ZEITGRENZEN})
+    try:
+        speicher = PgSpeicher(pool)
+        wer = wer_bauen(einlass.Einlass(zugang), e.organisation, speicher)
+        app = app_bauen(speicher, wer, seiten_offen=False, **teile)
+        log.info("Portfolio startet: %s:%d, %s", e.host, e.port,
+                 "mit dem Agenten" if teile else "ohne Läufe des Agenten")
+        uvicorn.run(app, host=e.host, port=e.port, access_log=False, server_header=False)
+    finally:
+        pool.close()
+    return 0
+
+
+if __name__ == "__main__":
+    # Als `python -m` laeuft diese Datei als `__main__`; zutritt.py wirft aber `Abgelehnt` aus
+    # `spaces.portfolio.dienst`. Darum startet das Modul unter seinem eigenen Namen, damit App,
+    # Fehlerbilder und Zutritt dieselben Klassen sehen.
+    from spaces.portfolio.dienst import main as _main
+
+    sys.exit(_main())

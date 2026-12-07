@@ -1,4 +1,4 @@
-"""Abnahme Stufe 3, Teil A (Entwurf, Abschnitt 10, Stufe 3, Punkte 1 bis 4): ein Test je Punkt, ueber die Vorschau.
+"""Abnahme Stufe 3 (Entwurf, Abschnitt 10, Stufe 3, Punkte 1 bis 5): ein Test je Punkt; 1 bis 4 ueber die Vorschau.
 
 Alles laeuft so, wie eine Person im Browser es tut: Person im Umschalter "Sicht als" waehlen, dann die Wege
 unter /v1 aufrufen. Jeder Test baut seine eigene Vorschau mit frischer Beispielfirma. Die Auskunft ist die
@@ -9,7 +9,9 @@ Beteiligt sind Kundenservice und Marketing; Projektleitung ist Kira. Den Verweis
 (Leitung Marketing, beteiligt) und Gesa (Geschaeftsfuehrung), nicht aber Kemal (Mitarbeit, beteiligt) und
 nicht Ida (Leitung IT, nicht beteiligt). Ole hat sich gemeldet und wartet auf die Einordnung.
 
-Punkt 5 (ohne den Bereich `portfolio` keine Antwort) haengt an der Anmeldung und kommt mit Teil B.
+Punkt 5 (ohne den Bereich `portfolio` keine Antwort) laeuft nicht ueber die Vorschau, sondern ueber den echten
+Zutritt (zutritt.py) mit einem Einlass, dessen Auskunft ohne Netz antwortet: Ida ist angemeldet, hat aber den
+Bereich `portfolio` nicht.
 
     python -m pytest spaces/portfolio/tests/test_abnahme_stufe3.py -q -p no:cacheprovider
 """
@@ -27,9 +29,13 @@ with warnings.catch_warnings():
     warnings.filterwarnings("ignore", message="Using `httpx` with `starlette.testclient` is deprecated")
     from fastapi.testclient import TestClient
 
+from fastapi.routing import APIRoute
+
 from spaces.portfolio.auskunft import AuskunftsUnterlage, BeispielAuskunft
-from spaces.portfolio.dienst import NICHT_EINGEORDNET
+from spaces.portfolio.dienst import KEIN_ZUGANG, NICHT_EINGEORDNET, app_bauen
+from spaces.portfolio.tests import hilfen
 from spaces.portfolio.tests.vorschau import vorschau_app
+from spaces.portfolio.zutritt import wer_bauen
 
 T = datetime(2026, 12, 5, 9, 0, tzinfo=timezone.utc)
 
@@ -259,3 +265,38 @@ def test_anwaerter_bis_zur_einordnung(v):
     assert antwort.status_code == 200
     assert [p["name"] for p in antwort.json()["projekte"]] == [p["name"] for p in portfolio_ilja["projekte"]]
     assert {"Neues Kundenportal", "Newsletter-Umzug"} <= {p["name"] for p in antwort.json()["projekte"]}
+
+
+def test_ohne_bereich_keine_antwort(monkeypatch, tmp_path):
+    """Punkt 5: Ein Mitglied ohne den Bereich `portfolio` bekommt auf jedem Weg 403 und keine Projektdaten, auch auf
+    `/v1/auskunft` und den Seiten. Die Wege kommen aus `app.routes`; ein neuer Weg ist so von selbst dabei."""
+    (tmp_path / "vm-chat.js").write_text("// leer", encoding="utf-8")
+    monkeypatch.setattr("spaces.portfolio.dienst.VM_CHAT", tmp_path / "vm-chat.js")
+    s = hilfen.firma()
+    _, pid = hilfen.vorhaben(s)
+    ohne, mit = "ohne-bereich-wert", "mit-bereich-wert"
+    holen = hilfen.Holen({ohne: hilfen.auskunft(kennung="gesa", bereiche=("marketing", "abrechnung")),
+                          mit: hilfen.auskunft(kennung="gesa")})
+    app = app_bauen(s, wer_bauen(hilfen.einlass_fuer(holen), hilfen.ORG, s), uhr=lambda: hilfen.T,
+                    auskunft=SpionAuskunft(), seiten_offen=False)
+    kennungen = {"projekt_id": pid, "abteilung_id": hilfen.kennung(s, "IT")}
+    wege = sorted((methode, "/".join(kennungen.get(teil.strip("{}"), "x") if teil.startswith("{") else teil
+                                    for teil in route.path.split("/")))
+                  for route in app.routes if isinstance(route, APIRoute) and route.path != "/gesund"
+                  for methode in route.methods)
+    pfade = {pfad for _, pfad in wege}
+    assert {"/", "/projekt", "/fragen", "/web/vm-chat.js", "/v1/ich", "/v1/ich/melden", "/v1/auskunft",
+            f"/v1/projekte/{pid}", "/v1/rangfolge", "/v1/eingang"} <= pfade, "der Test laeuft nicht leer"
+
+    # Zur Gegenprobe: mit dem Bereich sieht die Geschaeftsfuehrung das Projekt.
+    mit_bereich = TestClient(app, headers={"authorization": f"Bearer {mit}"})
+    assert mit_bereich.get(f"/v1/projekte/{pid}").json()["name"] == "Rücksendung im Kundenportal"
+
+    client = TestClient(app, headers={"authorization": f"Bearer {ohne}"})
+    vorher = (s.mitglieder(hilfen.ORG), s.anwaerter(hilfen.ORG), s.projekt(hilfen.ORG, pid), s.zugriffe(hilfen.ORG))
+    for methode, pfad in wege:
+        antwort = client.request(methode, pfad, json={"frage": FRAGE, "verlauf": [], "name": "Gesa"})
+        assert (antwort.status_code, antwort.json()) == (403, {"fehler": KEIN_ZUGANG}), (methode, pfad)
+        assert "Rücksendung" not in antwort.text and pid not in antwort.text, (methode, pfad)
+    assert vorher == (s.mitglieder(hilfen.ORG), s.anwaerter(hilfen.ORG), s.projekt(hilfen.ORG, pid),
+                      s.zugriffe(hilfen.ORG)), "nichts hat sich geaendert"

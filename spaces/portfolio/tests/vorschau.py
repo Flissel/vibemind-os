@@ -29,7 +29,6 @@ from __future__ import annotations
 import argparse
 import os
 import sys
-import threading
 from collections.abc import Callable, Mapping
 from datetime import datetime, timezone
 
@@ -41,7 +40,7 @@ from spaces.portfolio.abo import anschluss_aus_umgebung
 from spaces.portfolio.abo_pruefer import AboPruefer
 from spaces.portfolio.auskunft import AboAuskunft, Auskunft, BeispielAuskunft
 from spaces.portfolio.beispiel import ORG, BeispielPruefer, beispielfirma
-from spaces.portfolio.dienst import Angemeldet, NichtAngemeldet, app_bauen
+from spaces.portfolio.dienst import Angemeldet, NichtAngemeldet, app_bauen, im_faden  # im_faden: `starten` fuer --abo
 from spaces.portfolio.gespraech import AboFuehrer, BeispielFuehrer, Fuehrer
 from spaces.portfolio.plan import AboPlaner, BeispielPlaner, Planer
 from spaces.portfolio.pruefung import Pruefer
@@ -65,15 +64,6 @@ class SichtAls(BaseModel):
 
 def _jetzt() -> datetime:
     return datetime.now(timezone.utc)
-
-
-def im_faden(lauf: Callable[[], None]) -> None:
-    """`starten` fuer `--abo`: der Lauf geht in einen eigenen Daemon-Faden, nicht in die Anfrage.
-
-    Ein Modell braucht fuer einen Schritt des Gespraechs, einen Prueflauf oder einen Plan bis zu
-    Minuten; so wartet die Anfrage nicht darauf, und die Seite fragt den Stand nach.
-    """
-    threading.Thread(target=lauf, daemon=True).start()
 
 
 def vorschau_app(jetzt: datetime | None = None, pruefer: Pruefer | None = None,
