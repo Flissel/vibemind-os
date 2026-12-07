@@ -615,3 +615,141 @@ def test_echter_http_weg_sendet_schluessel_und_satz(dienst) -> None:
 def test_echter_http_weg_falscher_schluessel_wird_abgelehnt(dienst, monkeypatch) -> None:
     monkeypatch.setenv("CODING_DIENST_SCHLUESSEL", "falsch")
     assert ca.auftrag_senden(SATZ)[0] == 403
+
+# ── Teil 4: Zugangsschluessel der Organisation (Authorization) ───────────────
+
+ORG_SCHLUESSEL = "vmk_" + 43 * "k"  # erfunden, nur im Test
+
+
+class _Zugangsdienst:
+    """Kleiner Dienst auf 127.0.0.1: merkt sich die Koepfe, antwortet fest oder leitet mit 302 weiter."""
+
+    def __init__(self):
+        self.koepfe = []                 # je Anfrage {name klein: wert}
+        self.antwort = (200, {"auftrag": KENNUNG, "angestossen": True})
+        self.weiter_nach = None
+        dienst = self
+
+        class _Halter(BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def _beantworten(self):
+                laenge = int(self.headers.get("Content-Length") or 0)
+                if laenge:
+                    self.rfile.read(laenge)
+                dienst.koepfe.append({k.lower(): v for k, v in self.headers.items()})
+                if dienst.weiter_nach:
+                    self.send_response(302)
+                    self.send_header("Location", dienst.weiter_nach)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                status, daten = dienst.antwort
+                roh = json.dumps(daten).encode("utf-8")
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(roh)))
+                self.end_headers()
+                self.wfile.write(roh)
+
+            do_GET = do_POST = _beantworten  # noqa: N815
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), _Halter)
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.port = self.server.server_address[1]
+
+    def schliessen(self):
+        self.server.shutdown()
+        self.server.server_close()
+
+
+@pytest.fixture()
+def zugang(monkeypatch):
+    """Der Project Space als Testdienst; nur sein Ursprung steht in der Liste. ``neu()`` macht einen weiteren."""
+    dienste = []
+
+    def neu():
+        dienste.append(_Zugangsdienst())
+        return dienste[-1]
+
+    erster = neu()
+    monkeypatch.setenv("CODING_DIENST_URL", f"http://127.0.0.1:{erster.port}")
+    monkeypatch.setenv("VIBEMIND_ZUGANG_SCHLUESSEL", ORG_SCHLUESSEL)
+    monkeypatch.setenv("VIBEMIND_ZUGANG_SCHLUESSEL_ZIELE", f"http://127.0.0.1:{erster.port}")
+    monkeypatch.delenv("VIBEMIND_ZUGANG_SCHLUESSEL_FILE", raising=False)
+    yield erster, neu
+    for d in dienste:
+        d.schliessen()
+
+
+def test_auftrag_schickt_den_schluessel(zugang) -> None:
+    dienst, _ = zugang
+    status, antwort = ca.auftrag_senden(SATZ)
+    assert status == 200 and antwort["auftrag"] == KENNUNG
+    (kopf,) = dienst.koepfe
+    assert kopf["authorization"] == f"Bearer {ORG_SCHLUESSEL}"
+    assert kopf[ca.KOPF_SCHLUESSEL.lower()] == "nur-im-test"
+
+
+def test_stand_und_gesundheit_schicken_den_schluessel(zugang) -> None:
+    dienst, _ = zugang
+    dienst.antwort = (200, {"zustand": "laeuft"})
+    assert ca.stand_abfragen(KENNUNG)[0] == 200
+    assert ca.gesundheit()[0] == 200
+    assert [k.get("authorization") for k in dienst.koepfe] == [f"Bearer {ORG_SCHLUESSEL}"] * 2
+
+
+def test_ohne_liste_kein_kopf(zugang, monkeypatch) -> None:
+    dienst, _ = zugang
+    monkeypatch.setenv("VIBEMIND_ZUGANG_SCHLUESSEL_ZIELE", "")
+    assert ca.auftrag_senden(SATZ)[0] == 200
+    assert ca.stand_abfragen(KENNUNG)[0] == 200
+    assert len(dienst.koepfe) == 2 and all("authorization" not in k for k in dienst.koepfe)
+    assert dienst.koepfe[0][ca.KOPF_SCHLUESSEL.lower()] == "nur-im-test"
+
+
+def test_weiterleitung_ohne_kopf(zugang) -> None:
+    dienst, neu = zugang
+    fremd = neu()
+    fremd.antwort = (200, {"auftrag": KENNUNG, "angestossen": True})
+    dienst.weiter_nach = f"http://localhost:{fremd.port}/api/auftrag"
+    ca.auftrag_senden(SATZ)
+    assert dienst.koepfe[0]["authorization"] == f"Bearer {ORG_SCHLUESSEL}"
+    assert len(fremd.koepfe) == 1 and "authorization" not in fremd.koepfe[0]
+
+
+@pytest.mark.parametrize("antwort", [
+    (401, {"error": "anmeldung_fehlt"}),
+    (403, {"error": "kein_zugang"}),
+    (401, {"error": "kein_zugang"}),
+])
+def test_abgelehnt_sagt_ohne_zugang(antwort) -> None:
+    tabelle = _Tabelle()
+    with pytest.raises(ca.CodingFehler) as fehler:
+        ca.starten(_bestaetigt(), tabelle=tabelle, trace_id="t", senden=lambda s: antwort)
+    assert str(fehler.value) == ca.OHNE_ZUGANG
+    (zeile,) = tabelle.zeilen.values()
+    assert zeile["status"] == "fehler" and zeile["pruefung"]["meldung"] == ca.OHNE_ZUGANG
+
+
+@pytest.mark.parametrize("antwort", [
+    (503, {"error": "zugang_nicht_pruefbar"}),
+    (403, {"error": "schreiben_aus"}),
+    (401, None),
+    (401, {"error": ["anmeldung_fehlt"]}),
+    (500, {"error": "kein_zugang"}),
+])
+def test_andere_ablehnung_bleibt_nicht_gestartet(antwort) -> None:
+    with pytest.raises(ca.CodingFehler) as fehler:
+        ca.starten(_bestaetigt(), tabelle=_Tabelle(), trace_id="t", senden=lambda s: antwort)
+    assert str(fehler.value) == ca.NICHT_GESTARTET
+
+
+def test_abgelehnt_ueber_http_sagt_ohne_zugang(zugang) -> None:
+    dienst, _ = zugang
+    dienst.antwort = (401, {"error": "anmeldung_fehlt"})
+    with pytest.raises(ca.CodingFehler) as fehler:
+        ca.starten(_bestaetigt(), tabelle=_Tabelle(), trace_id="t")
+    assert str(fehler.value) == ca.OHNE_ZUGANG
+    assert dienst.koepfe[0]["authorization"] == f"Bearer {ORG_SCHLUESSEL}"

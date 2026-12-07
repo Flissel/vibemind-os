@@ -6,7 +6,11 @@ machen aus seiner Antwort einen deutschen Satz. Geschrieben oder gestartet wird 
 
 Adresse: ``CODING_DIENST_URL``; ohne sie ``http://host.docker.internal:8163`` (das Gehirn laeuft
 im Container, der Dienst auf dem Rechner des Betreibers). Laeuft der Dienst nicht, sagt jeder
-Satz genau das. Das Modul ist eigenstaendig, weil im Container nur ``core/`` liegt.
+Satz genau das. Das Modul braucht nur ``core/``, weil im Container nur ``core/`` liegt.
+
+Jede Anfrage traegt den Schluessel der Organisation als ``Authorization`` (``core/zugang_kopf.py``),
+aber nur, wenn der Ursprung in ``VIBEMIND_ZUGANG_SCHLUESSEL_ZIELE`` steht, und nie ueber eine
+Weiterleitung.
 """
 from __future__ import annotations
 
@@ -16,6 +20,8 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from typing import Any, Dict, List, Mapping, Optional, Tuple
+
+from .zugang_kopf import kopf_fuer
 
 VORGABE_URL = "http://host.docker.internal:8163"
 WARTEN_S = 5.0
@@ -40,7 +46,11 @@ def _holen(pfad: str, **parameter: Any) -> Tuple[int, Optional[Dict[str, Any]]]:
     frage = {k: v for k, v in parameter.items() if v is not None}
     url = _basis() + pfad + (("?" + urllib.parse.urlencode(frage)) if frage else "")
     try:
-        with urllib.request.urlopen(url, timeout=WARTEN_S) as antwort:
+        anfrage = urllib.request.Request(url)
+        # Schluessel der Organisation nie ueber eine Weiterleitung (urllib reicht ihn dann nicht weiter).
+        for name, wert in kopf_fuer(url).items():
+            anfrage.add_unredirected_header(name, wert)
+        with urllib.request.urlopen(anfrage, timeout=WARTEN_S) as antwort:
             return antwort.status, json.loads(antwort.read().decode("utf-8"))
     except urllib.error.HTTPError as fehler:
         try:

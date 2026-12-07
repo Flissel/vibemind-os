@@ -142,6 +142,21 @@ def test_schluessel_aus_datei(tmp_path):
     assert zk.kopf_fuer(ZIEL + "/x", u) == {"Authorization": f"Bearer {SCHLUESSEL}"}
 
 
+def test_schluesseldatei_kein_utf8_gibt_nichts(tmp_path, caplog):
+    datei = tmp_path / "schluessel"
+    datei.write_bytes(b"\x80\xff" + SCHLUESSEL.encode("ascii") + b"\r\n")
+    u = {"VIBEMIND_ZUGANG_SCHLUESSEL_FILE": str(datei),
+         "VIBEMIND_ZUGANG_SCHLUESSEL": SCHLUESSEL,
+         "VIBEMIND_ZUGANG_SCHLUESSEL_ZIELE": ZIEL}
+    with caplog.at_level(logging.WARNING, logger="brain.zugang_kopf"):
+        assert zk.kopf_fuer(ZIEL + "/x", u) == {}
+        assert zk.kopf_fuer(ZIEL + "/x", u) == {}
+    zeilen = [r for r in caplog.records if r.name == "brain.zugang_kopf"]
+    assert len(zeilen) == 1
+    assert zeilen[0].getMessage() == "zugang-kopf: Schluesseldatei nicht lesbar"
+    assert SCHLUESSEL not in caplog.text and str(datei) not in caplog.text
+
+
 def test_schluessel_datei_fehlt_kein_kopf(tmp_path):
     u = {"VIBEMIND_ZUGANG_SCHLUESSEL_FILE": str(tmp_path / "fehlt"),
          "VIBEMIND_ZUGANG_SCHLUESSEL": SCHLUESSEL,

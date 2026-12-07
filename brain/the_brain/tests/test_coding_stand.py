@@ -7,6 +7,7 @@ erfunden.
 from __future__ import annotations
 
 import json
+import os
 import sys
 import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -172,10 +173,19 @@ def test_antworten_und_fehlersaetze() -> None:
 class _Dienst(BaseHTTPRequestHandler):
     antworten: dict = {}
     pfade: list = []
+    koepfe: list = []          # je Anfrage {name klein: wert}
+    weiter: dict = {}          # Pfad -> Adresse fuer 302
 
     def do_GET(self):  # noqa: N802
         teile = urlparse(self.path)
         self.pfade.append((teile.path, parse_qs(teile.query)))
+        self.koepfe.append({k.lower(): v for k, v in self.headers.items()})
+        if teile.path in self.weiter:
+            self.send_response(302)
+            self.send_header("Location", self.weiter[teile.path])
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
         status, daten = self.antworten.get(teile.path, (404, {"error": "kein_lauf"}))
         roh = json.dumps(daten).encode("utf-8")
         self.send_response(status)
@@ -190,7 +200,7 @@ class _Dienst(BaseHTTPRequestHandler):
 
 @pytest.fixture
 def dienst(monkeypatch):
-    _Dienst.antworten, _Dienst.pfade = {}, []
+    _Dienst.antworten, _Dienst.pfade, _Dienst.koepfe, _Dienst.weiter = {}, [], [], {}
     server = HTTPServer(("127.0.0.1", 0), _Dienst)
     faden = threading.Thread(target=server.serve_forever, daemon=True)
     faden.start()
@@ -236,6 +246,67 @@ def test_dienst_aus(monkeypatch) -> None:
     monkeypatch.setenv("CODING_DIENST_URL", "http://127.0.0.1:9")
     monkeypatch.setattr(cs, "WARTEN_S", 0.5)
     assert cs.stand_lesen() == {"success": False, "error": "nicht_erreichbar"}
+
+
+# ── Zugangsschluessel der Organisation (Authorization) ─────────────────────
+
+ORG_SCHLUESSEL = "vmk_" + 43 * "k"  # erfunden, nur im Test
+
+
+class _Fremd(BaseHTTPRequestHandler):
+    """Ein zweiter Dienst unter einem anderen Namen; merkt sich nur die Koepfe."""
+    koepfe: list = []
+
+    def do_GET(self):  # noqa: N802
+        self.koepfe.append({k.lower(): v for k, v in self.headers.items()})
+        roh = json.dumps(LAUFEND).encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(roh)))
+        self.end_headers()
+        self.wfile.write(roh)
+
+    def log_message(self, *a):
+        pass
+
+
+@pytest.fixture
+def mit_schluessel(dienst, monkeypatch):
+    """Der Testdienst steht als einziger Ursprung in der Liste."""
+    monkeypatch.setenv("VIBEMIND_ZUGANG_SCHLUESSEL", ORG_SCHLUESSEL)
+    monkeypatch.setenv("VIBEMIND_ZUGANG_SCHLUESSEL_ZIELE", os.environ["CODING_DIENST_URL"])
+    monkeypatch.delenv("VIBEMIND_ZUGANG_SCHLUESSEL_FILE", raising=False)
+    return dienst
+
+
+def test_stand_schickt_den_schluessel(mit_schluessel) -> None:
+    mit_schluessel.antworten = {"/api/stand": (200, FERTIG), "/api/ergebnis": (200, ERGEBNIS)}
+    assert cs.stand_lesen()["success"] is True
+    assert cs.laeufe_lesen()["success"] is True
+    assert cs.ergebnis_lesen()["ergebnis"] == ERGEBNIS
+    assert len(mit_schluessel.koepfe) == 4
+    assert all(k.get("authorization") == f"Bearer {ORG_SCHLUESSEL}" for k in mit_schluessel.koepfe)
+
+
+def test_ohne_liste_kein_kopf(mit_schluessel, monkeypatch) -> None:
+    monkeypatch.setenv("VIBEMIND_ZUGANG_SCHLUESSEL_ZIELE", "")
+    mit_schluessel.antworten = {"/api/stand": (200, LAUFEND)}
+    assert cs.stand_lesen() == {"success": True, "daten": LAUFEND}
+    assert len(mit_schluessel.koepfe) == 1 and "authorization" not in mit_schluessel.koepfe[0]
+
+
+def test_weiterleitung_ohne_kopf(mit_schluessel) -> None:
+    _Fremd.koepfe = []
+    fremd = HTTPServer(("127.0.0.1", 0), _Fremd)
+    threading.Thread(target=fremd.serve_forever, daemon=True).start()
+    try:
+        mit_schluessel.weiter = {"/api/stand": f"http://localhost:{fremd.server_port}/api/stand"}
+        assert cs.stand_lesen() == {"success": True, "daten": LAUFEND}
+    finally:
+        fremd.shutdown()
+        fremd.server_close()
+    assert mit_schluessel.koepfe[0]["authorization"] == f"Bearer {ORG_SCHLUESSEL}"
+    assert len(_Fremd.koepfe) == 1 and "authorization" not in _Fremd.koepfe[0]
 
 
 # ── Ende-zu-Ende am Router (Planer und Ausfuehrer als Attrappen) ─────────

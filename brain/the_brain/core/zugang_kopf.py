@@ -25,13 +25,19 @@ _NAME = "VIBEMIND_ZUGANG_SCHLUESSEL"
 _ZIELE = "VIBEMIND_ZUGANG_SCHLUESSEL_ZIELE"
 _STANDARDPORT = {"http": 80, "https": 443}
 
-_gewarnt = False
+_gewarnt: set = set()
 
 
 def _warnung_zuruecksetzen() -> None:
-    """Nur fuer Tests: die einmalige Warnung wieder scharf machen."""
-    global _gewarnt
-    _gewarnt = False
+    """Nur fuer Tests: die einmaligen Warnungen wieder scharf machen."""
+    _gewarnt.clear()
+
+
+def _einmal_warnen(zeile: str) -> None:
+    """Je Prozess jede Zeile hoechstens einmal; nie mit einem Wert."""
+    if zeile not in _gewarnt:
+        _gewarnt.add(zeile)
+        logger.warning(zeile)
 
 
 def ursprung(url: str) -> str:
@@ -66,17 +72,19 @@ def _ziele(u: Mapping[str, str]) -> set:
 
 def kopf_fuer(url: str, umgebung: Optional[Mapping[str, str]] = None) -> Dict[str, str]:
     """``{"Authorization": "Bearer vmk_..."}`` fuer gelistete Urspruenge, sonst ``{}``."""
-    global _gewarnt
     u = os.environ if umgebung is None else umgebung
     ziel = ursprung(url)
     if not ziel or ziel not in _ziele(u):
         return {}
-    schluessel = geheimnis(_NAME, u).lstrip("﻿").strip()
+    try:
+        roh = geheimnis(_NAME, u)
+    except ValueError:  # Datei nicht in UTF-8 (UnicodeDecodeError)
+        _einmal_warnen("zugang-kopf: Schluesseldatei nicht lesbar")
+        return {}
+    schluessel = roh.lstrip("﻿").strip()
     if not schluessel:
         return {}
     if not SCHLUESSEL_FORM.fullmatch(schluessel):
-        if not _gewarnt:
-            _gewarnt = True
-            logger.warning("zugang-kopf: Schluessel hat nicht die erwartete Form")
+        _einmal_warnen("zugang-kopf: Schluessel hat nicht die erwartete Form")
         return {}
     return {"Authorization": f"Bearer {schluessel}"}

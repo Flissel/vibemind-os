@@ -27,6 +27,11 @@ antwortet CORS fuer jeden Ursprung. Darum:
   ``eingabe_zeichen(VIBEMIND_EINGABE_SCHLUESSEL, "coding-bauen <frage_id>", <unix-sekunden>)``,
   60 s gueltig, jedes Zeichen einmal. Ohne Schluessel im Gehirn startet nie ein Bau (fail-closed).
 * Schluessel lassen sich als Docker-Secret uebergeben: ``<NAME>_FILE`` (Pfad) geht vor ``<NAME>``.
+
+Zugang (Anmeldung Abschnitt 3 Teil 2): Jede Anfrage an den Dienst traegt zusaetzlich den Schluessel
+der Organisation als ``Authorization`` (``core/zugang_kopf.py``), aber nur, wenn der Ursprung in
+``VIBEMIND_ZUGANG_SCHLUESSEL_ZIELE`` steht, und nie ueber eine Weiterleitung. Lehnt der Dienst den
+Bauauftrag mit 401/403 ``anmeldung_fehlt``/``kein_zugang`` ab, sagt das Gehirn ``OHNE_ZUGANG``.
 """
 from __future__ import annotations
 
@@ -44,6 +49,7 @@ import urllib.request
 from typing import Any, Callable, Dict, Mapping, Optional, Tuple
 
 from .geheimnis import geheimnis
+from .zugang_kopf import kopf_fuer
 
 logger = logging.getLogger("brain.coding_auftrag")
 
@@ -94,6 +100,8 @@ OHNE_SCHLUESSEL = "Mir fehlt der Schreibschlüssel für den Project Space; gesta
 TABELLE_FEHLT = "Die Auftragstabelle ist nicht erreichbar; ohne sie starte ich keinen Bau."
 NICHT_GESTARTET = "Der Project Space hat den Bau nicht angenommen; geändert habe ich nichts."
 BESCHAEFTIGT = "Der Project Space baut gerade etwas anderes. Versuch es, wenn der Lauf fertig ist."
+OHNE_ZUGANG = "Der Project Space hat den Zugang des Gehirns abgelehnt; gestartet habe ich nichts."
+_ZUGANG_ABGELEHNT = ("anmeldung_fehlt", "kein_zugang")   # Antwort des Einlasses auf 401/403
 NUR_AUS_DER_APP = ("Bauaufträge nehme ich nur aus der VibeMind-App auf diesem Rechner an; "
                    "gestartet habe ich nichts.")
 NICHT_BELEGT = ("Die Bestätigung kam ohne gültiges Zeichen der App; gestartet habe ich nichts. "
@@ -122,8 +130,12 @@ def _anfrage(methode: str, pfad: str, koerper: Optional[Dict[str, Any]] = None,
              kopf: Optional[Dict[str, str]] = None) -> Tuple[int, Optional[Dict[str, Any]]]:
     """(HTTP-Status, JSON) am Dienst; (0, None) ohne Verbindung. Wirft nie."""
     daten = json.dumps(koerper).encode("utf-8") if koerper is not None else None
-    frage = urllib.request.Request(_basis() + pfad, data=daten, method=methode,
+    url = _basis() + pfad
+    frage = urllib.request.Request(url, data=daten, method=methode,
                                    headers={"Content-Type": "application/json", **(kopf or {})})
+    # Schluessel der Organisation nie ueber eine Weiterleitung (urllib reicht ihn dann nicht weiter).
+    for name, wert in kopf_fuer(url).items():
+        frage.add_unredirected_header(name, wert)
     try:
         with urllib.request.urlopen(frage, timeout=WARTEN_S) as antwort:
             return antwort.status, json.loads(antwort.read().decode("utf-8"))
@@ -333,6 +345,9 @@ def starten(offen: Mapping[str, Any], *, tabelle: Any, trace_id: str,
     if status != 200 or kennung is None or not antwort.get("angestossen"):
         # Angenommen, aber nicht angestossen: der Dienst baut gerade einen anderen Auftrag.
         satz_fehler = BESCHAEFTIGT if status == 200 and kennung is not None else NICHT_GESTARTET
+        art = antwort.get("error") if isinstance(antwort, dict) else None
+        if status in (401, 403) and isinstance(art, str) and art in _ZUGANG_ABGELEHNT:
+            satz_fehler = OHNE_ZUGANG
         logger.warning(f"[coding] Start abgelehnt: HTTP {status}")
         _schliessen(tabelle, auftrag_id, "fehler", False, satz_fehler, f"start: HTTP {status}",
                     coding_auftrag=kennung)
