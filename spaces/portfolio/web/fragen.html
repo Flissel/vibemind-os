@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Fragen</title>
+<link rel="stylesheet" href="/web/stil.css">
+</head>
+<body>
+<header>
+  <nav class="navigation"><a href="/">Portfolio</a> <a href="/eingang">Eingang</a> <a href="/rangfolge">Rangfolge</a> <a href="/hinweise">Hinweise</a> <a href="/fragen" aria-current="page">Fragen</a> <a href="/verwaltung" id="nav-verwaltung" hidden>Verwaltung</a></nav>
+  <h1>Fragen</h1>
+  <p class="hinweis">Vorschau mit Beispieldaten. Der Umschalter ist kein Schutz.</p>
+  <div class="reihe">
+    <label id="sicht-als-feld">Sicht als <select id="sicht-als"></select></label>
+  </div>
+  <p id="wer" class="klein"></p>
+</header>
+<p id="meldung" class="meldung" hidden></p>
+
+<section id="fragen-teil" class="fragen" hidden>
+  <p class="klein">Der Agent antwortet aus dem, was du auf den Seiten sehen kannst. Vertrauliche Angaben kennt er nicht.
+    Das Gespräch bleibt nur in dieser Seite: Neu laden beginnt von vorn.</p>
+  <vm-chat id="chat" titel="Fragen an den Agenten" leer="Frag nach Projekten, Rangfolge oder Kapazität." platzhalter="Deine Frage"></vm-chat>
+</section>
+<script src="/web/gemeinsam.js"></script>
+<script src="/web/vm-chat.js"></script>
+<script src="/web/fragen.js"></script>
+</body>
+</html>

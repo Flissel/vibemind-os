@@ -71,14 +71,16 @@
       el("table", null, el("tbody", null, ...p.anteile.map(anteilZeile))));
   }
 
+  // Personentage je Anteil sieht nur, wer beteiligt ist; ohne sie bleibt die Zelle leer wie bei „nicht geplant“.
   function anteilZeile(a) {
     const wert = a.geplant
       ? el("td", { className: "zahl", textContent: a.prozent + " %" })
       : el("td", { className: "zahl ungeplant", textContent: "nicht geplant" });
+    const tage = a.geplant && "erledigt_pt" in a && "gesamt_pt" in a ? a.erledigt_pt + " von " + a.gesamt_pt + " PT" : "";
     return el("tr", { className: a.eigen ? "eigen" : "" },
       el("td", { textContent: a.abteilung.name }),
       wert,
-      el("td", { className: "zahl klein", textContent: a.geplant ? a.erledigt_pt + " von " + a.gesamt_pt + " PT" : "" }),
+      el("td", { className: "zahl klein", textContent: tage }),
       el("td", { className: "klein", textContent: a.zuletzt ? "zuletzt: " + zeit(a.zuletzt) : "" }),
       el("td", null, a.eigen ? el("span", { className: "marke", textContent: "unser Anteil" }) : ""));
   }

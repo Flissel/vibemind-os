@@ -1,9 +1,15 @@
 "use strict";
-// Gemeinsame Helfer der fuenf Seiten (Portfolio, Projekt, Eingang, Rangfolge, Hinweise). Die Navigation
-// steht in jeder Seite gleich: Portfolio, Eingang, Rangfolge, Hinweise. Jede Seite laedt diese
-// Datei vor ihrem eigenen Skript und nimmt sich die Helfer aus `window.gemeinsam`. Alle Daten kommen
-// nur ueber textContent und value in die Seite, nie als HTML. Den Umschalter „Sicht als“ gibt es nur
-// in der Vorschau: ohne den Weg /vorschau/personen bleibt er verborgen.
+// Gemeinsame Helfer der sieben Seiten (Portfolio, Projekt, Eingang, Rangfolge, Hinweise, Fragen, Verwaltung).
+// Die Navigation steht in jeder Seite gleich: Portfolio, Eingang, Rangfolge, Hinweise, Fragen und, nur fuer
+// die Geschaeftsfuehrung sichtbar, Verwaltung. Jede Seite laedt diese Datei vor ihrem eigenen Skript und
+// nimmt sich die Helfer aus `window.gemeinsam`. Alle Daten kommen nur ueber textContent und value in die
+// Seite, nie als HTML. Den Umschalter „Sicht als“ gibt es nur in der Vorschau: ohne den Weg
+// /vorschau/personen bleibt er verborgen.
+//
+// Wer noch nicht eingeordnet ist (`/v1/ich` ohne Mitglied, jeder andere Weg 403 mit `anwaerter`), sieht
+// keinen Inhalt der Seite: ohne Meldung das Formular „Wie heißt du?“, als Anwaerter nur den Satz, dass die
+// Geschaeftsfuehrung noch einordnet. Antworten tragen nur die Felder, die jemand sehen darf; die Seiten
+// zeigen, was da ist, und lassen weg, was fehlt.
 window.gemeinsam = (function () {
   const $ = (id) => document.getElementById(id);
   const STUFE = { mitarbeit: "Mitarbeit", leitung: "Leitung", geschaeftsfuehrung: "Geschäftsführung" };
@@ -18,6 +24,10 @@ window.gemeinsam = (function () {
   const OHNE_GRUND = "Bitte einen Grund angeben, warum der Vorschlag verworfen wird.";
   const PUNKTE_JE_KRITERIUM = 5;
   const OHNE_SICHT = "Nicht angemeldet. Bitte oben unter „Sicht als“ eine Person wählen.";
+  const WARTEN = "Die Geschäftsführung ordnet dich noch ein.";
+  const OHNE_NAME = "Bitte deinen Namen angeben.";
+  const NAME_MAX = 80;
+  const ANWAERTER = "anwaerter"; // Wert im Umschalter der Vorschau fuer eine neue Person
   const zeitFormat = new Intl.DateTimeFormat("de-DE",
     { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" });
   const tagFormat = new Intl.DateTimeFormat("de-DE", { day: "2-digit", month: "2-digit", year: "numeric" });
@@ -91,26 +101,87 @@ window.gemeinsam = (function () {
     try { daten = await antwort.json(); } catch (f) { daten = null; }
     if (!antwort.ok) {
       const text = daten && typeof daten.fehler === "string" ? daten.fehler : "Das hat nicht geklappt (" + antwort.status + ").";
-      throw fehlerMit(text, antwort.status);
+      const f = fehlerMit(text, antwort.status);
+      // 403 mit `anwaerter`: noch nicht eingeordnet (true: schon gemeldet, false: noch nicht).
+      if (daten && typeof daten.anwaerter === "boolean") f.anwaerter = daten.anwaerter;
+      throw f;
     }
     return daten;
   }
 
-  // Fuehrt `tun` aus und zeigt jeden Fehler als Meldung. Ohne Anmeldung (401) leert die Seite sich.
+  function anwaerterFehler(anwaerter) {
+    const f = fehlerMit(WARTEN, 403);
+    f.anwaerter = anwaerter;
+    return f;
+  }
+
+  // Ohne Anmeldung oder Einordnung: niemand steht mehr im Kopf, die Seite leert sich.
+  function niemand() {
+    $("wer").textContent = "";
+    $("nav-verwaltung").hidden = true;
+    if (seite) seite.leeren();
+  }
+
+  // Zeigt einen Fehler: ohne Anmeldung (401) leert die Seite sich; ist die Person noch nicht eingeordnet
+  // (403 mit `anwaerter`), verschwindet der Inhalt, und es steht nur Melden oder Warten da.
+  function fehlerZeigen(f) {
+    if (f.status === 401) {
+      $("sicht-als").value = "";
+      niemand();
+      anmeldungZeigen(null);
+      melden($("sicht-als-feld").hidden ? f.message : OHNE_SICHT, true);
+    } else if (f.status === 403 && typeof f.anwaerter === "boolean") {
+      niemand();
+      anmeldungZeigen(f.anwaerter);
+    } else {
+      melden(f.message, true);
+    }
+  }
+
+  // Fuehrt `tun` aus und zeigt jeden Fehler (fehlerZeigen).
   async function versuchen(tun) {
     melden("", false);
     try {
       await tun();
     } catch (f) {
-      if (f.status === 401) {
-        $("sicht-als").value = "";
-        $("wer").textContent = "";
-        if (seite) seite.leeren();
-        melden($("sicht-als-feld").hidden ? f.message : OHNE_SICHT, true);
-      } else {
-        melden(f.message, true);
-      }
+      fehlerZeigen(f);
     }
+  }
+
+  // --- Noch nicht eingeordnet: Melden oder Warten -----------------------------------------------
+  // Ein eigener Block unter dem Kopf; die Klasse `nur-anmeldung` am body blendet alles andere aus
+  // (stil.css), ohne die `hidden` der Seite anzufassen. `anwaerter` null raeumt ihn wieder weg.
+  let anmeldung = null;
+
+  function anmeldungZeigen(anwaerter) {
+    document.body.classList.toggle("nur-anmeldung", anwaerter !== null);
+    if (anwaerter === null) {
+      if (anmeldung) anmeldung.replaceChildren();
+      return;
+    }
+    if (!anmeldung) {
+      anmeldung = el("section", { className: "anmeldung" });
+      document.querySelector("header").after(anmeldung);
+    }
+    if ($("sicht-als").querySelector('option[value="' + ANWAERTER + '"]')) $("sicht-als").value = ANWAERTER;
+    if (anwaerter) {
+      anmeldung.replaceChildren(el("p", { className: "bewertung-kopf", textContent: WARTEN }));
+      return;
+    }
+    const name = el("input", { type: "text", maxLength: NAME_MAX, required: true, autocomplete: "name" });
+    const formular = el("form", { className: "reihe" }, el("label", null, "Wie heißt du?", name),
+      el("button", { type: "submit", textContent: "Melden" }));
+    formular.addEventListener("submit", (ereignis) => {
+      ereignis.preventDefault();
+      versuchen(async () => {
+        if (!name.value.trim()) throw fehlerMit(OHNE_NAME, 0);
+        await ruf("POST", "/v1/ich/melden", { name: name.value.trim() });
+        anmeldungZeigen(true);
+      });
+    });
+    anmeldung.replaceChildren(el("h2", { textContent: "Willkommen" }),
+      el("p", { textContent: "Du bist angemeldet, aber noch keiner Abteilung zugeordnet. Nenne deinen Namen; "
+        + "danach ordnet dich die Geschäftsführung ein." }), formular);
   }
 
   function knopf(text, klasse, tun) {
@@ -119,10 +190,15 @@ window.gemeinsam = (function () {
     return k;
   }
 
-  // Wer gerade angemeldet ist; steht im Kopf und im Umschalter.
+  // Wer gerade angemeldet ist; steht im Kopf und im Umschalter. Den Punkt „Verwaltung“ sieht nur die
+  // Geschaeftsfuehrung. Ohne Einordnung wirft es wie ein Weg, der mit 403 und `anwaerter` antwortet.
   async function ichLaden() {
-    const ich = (await ruf("GET", "/v1/ich")).mitglied;
+    const antwort = await ruf("GET", "/v1/ich");
+    if (!antwort.eingeordnet || !antwort.mitglied) throw anwaerterFehler(antwort.anwaerter === true);
+    const ich = antwort.mitglied;
+    anmeldungZeigen(null);
     $("sicht-als").value = ich.id;
+    $("nav-verwaltung").hidden = ich.stufe !== "geschaeftsfuehrung";
     $("wer").textContent = "Du siehst die Seite als " + ich.name + " (" + ich.abteilung.name + ", "
       + (STUFE[ich.stufe] || ich.stufe) + ").";
     return ich;
@@ -139,7 +215,8 @@ window.gemeinsam = (function () {
     }
     $("sicht-als").replaceChildren(el("option", { value: "", textContent: "bitte wählen", disabled: true }),
       ...personen.map((p) => el("option", { value: p.id,
-        textContent: p.name + " – " + p.abteilung + ", " + (STUFE[p.stufe] || p.stufe) })));
+        textContent: p.name + " – " + p.abteilung + ", " + (STUFE[p.stufe] || p.stufe) })),
+      el("option", { value: ANWAERTER, textContent: "Neue Person – noch nicht eingeordnet" }));
   }
 
   // Startet eine Seite: `neueSeite.laden` holt ihre Daten, `neueSeite.leeren` raeumt sie ohne Anmeldung ab.
@@ -209,7 +286,9 @@ window.gemeinsam = (function () {
     if (p.stand === "gescheitert" && p.grund_satz) {
       teil.append(el("p", { className: "ungeplant", textContent: p.grund_satz }));
     }
-    for (const a of p.anteile) {
+    // Pakete, Anteile und Bestaetigungen eines Vorschlags sieht nur, wer beteiligt ist; sonst fehlen sie.
+    const anteile = p.anteile || [];
+    for (const a of anteile) {
       teil.append(el("h4", { textContent: a.abteilung.name + ", " + monat(a.start_monat) + " bis " + monat(a.end_monat) }),
         el("ul", null, ...a.pakete.map((paket) => {
           const zeile = el("li", null, paket.titel + ": " + paket.aufwand_pt + " PT");
@@ -224,7 +303,7 @@ window.gemeinsam = (function () {
         })));
       }
     }
-    if (p.anteile.length) {
+    if (anteile.length && "ganz" in p) {
       teil.append(el("p", { className: p.ganz ? "klein" : "klein ungeplant",
         textContent: "Ganzer Plan (Projektleitung): " + bestaetigtText(p.ganz) }));
     }
@@ -248,6 +327,6 @@ window.gemeinsam = (function () {
     return teil;
   }
 
-  return { $, el, melden, zeit, tag, kurzTag, datum, monat, fehlerMit, ganzeZahl, ruf, versuchen, knopf, laden,
-    ichLaden, prozentText, empfehlungText, sichtDetails, planTeil, STUFE, STAND, SICHT };
+  return { $, el, melden, zeit, tag, kurzTag, datum, monat, fehlerMit, ganzeZahl, ruf, versuchen, fehlerZeigen,
+    knopf, laden, ichLaden, prozentText, empfehlungText, sichtDetails, planTeil, STUFE, STAND, SICHT };
 })();

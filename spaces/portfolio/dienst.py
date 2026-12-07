@@ -32,11 +32,11 @@ mit `{"fehler": "Die Geschäftsführung ordnet dich noch ein.", "anwaerter": ...
 `POST /v1/ich/melden` (die Person nennt ihren Namen und wartet als Anwaerter). Das Mitglied und damit Abteilung
 und Stufe liest der Dienst je Anfrage frisch aus dem Speicher. Einordnen und Ablehnen stehen in dienst_verwaltung.py.
 
-Die fuenf Seiten (`/` Portfolio, `/projekt?id=` Projekt, `/eingang` Eingang mit dem Gespraech,
-`/rangfolge` Rangfolge, `/hinweise` Hinweise) und ihre Dateien kommen aus web/, nur aus der festen
-Liste `SEITEN`; ein Pfad aus der Anfrage wird nie zum Dateipfad. Die Helfer aller Seiten stehen in
-web/gemeinsam.js. Dazu kommt `/web/vm-chat.js`, das gemeinsame Chatfenster aus spaces/coding/seite
-(Pfad `VM_CHAT`, fest beim Bauen der App).
+Die sieben Seiten (`/` Portfolio, `/projekt?id=` Projekt, `/eingang` Eingang mit dem Gespraech,
+`/rangfolge` Rangfolge, `/hinweise` Hinweise, `/fragen` Fragen an den Agenten, `/verwaltung` Verwaltung) und
+ihre Dateien kommen aus web/, nur aus der festen Liste `SEITEN`; ein Pfad aus der Anfrage wird nie zum
+Dateipfad. Die Helfer aller Seiten stehen in web/gemeinsam.js. Dazu kommt `/web/vm-chat.js`, das gemeinsame
+Chatfenster aus spaces/coding/seite (Pfad `VM_CHAT`, fest beim Bauen der App).
 """
 from __future__ import annotations
 
@@ -156,7 +156,8 @@ VM_CHAT_FEHLT = "Das Chat-Bauteil fehlt in diesem Checkout."
 _HTML, _JS, _CSS = "text/html; charset=utf-8", "text/javascript; charset=utf-8", "text/css; charset=utf-8"
 SEITEN = {"portfolio.html": _HTML, "projekt.html": _HTML, "portfolio.js": _JS, "projekt.js": _JS, "stil.css": _CSS,
           "gemeinsam.js": _JS, "eingang.html": _HTML, "eingang.js": _JS, "rangfolge.html": _HTML,
-          "rangfolge.js": _JS, "gespraech.js": _JS, "hinweise.html": _HTML, "hinweise.js": _JS}
+          "rangfolge.js": _JS, "gespraech.js": _JS, "hinweise.html": _HTML, "hinweise.js": _JS,
+          "fragen.html": _HTML, "fragen.js": _JS, "verwaltung.html": _HTML, "verwaltung.js": _JS}
 _SEITEN_KOEPFE = {
     "Content-Security-Policy": "default-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
     "X-Content-Type-Options": "nosniff",
@@ -759,6 +760,14 @@ def app_bauen(speicher: Speicher, wer: Callable[[Request], Angemeldet],
     @app.get("/hinweise")
     def seite_hinweise():
         return seite("hinweise.html")
+
+    @app.get("/fragen")
+    def seite_fragen():
+        return seite("fragen.html")
+
+    @app.get("/verwaltung")
+    def seite_verwaltung():
+        return seite("verwaltung.html")
 
     @app.get("/web/{datei}")
     def seite_datei(datei: str):

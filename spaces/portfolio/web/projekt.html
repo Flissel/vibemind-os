@@ -9,7 +9,7 @@
 </head>
 <body>
 <header>
-  <nav class="navigation"><a href="/">Portfolio</a> <a href="/eingang">Eingang</a> <a href="/rangfolge">Rangfolge</a> <a href="/hinweise">Hinweise</a></nav>
+  <nav class="navigation"><a href="/">Portfolio</a> <a href="/eingang">Eingang</a> <a href="/rangfolge">Rangfolge</a> <a href="/hinweise">Hinweise</a> <a href="/fragen">Fragen</a> <a href="/verwaltung" id="nav-verwaltung" hidden>Verwaltung</a></nav>
   <h1 id="name">Projekt</h1>
   <p class="hinweis">Vorschau mit Beispieldaten. Der Umschalter ist kein Schutz.</p>
   <div class="reihe">
@@ -19,6 +19,22 @@
 </header>
 <dl id="angaben" class="angaben" hidden></dl>
 <p id="meldung" class="meldung" hidden></p>
+
+<section id="vertrag-teil" hidden>
+  <h2>Vertrag</h2>
+  <dl id="vertrag" class="angaben"></dl>
+  <form id="vertrag-formular" class="reihe" hidden>
+    <label>Stand <select id="vertrag-stand">
+      <option value="kein">kein Vertrag</option>
+      <option value="angebot">Angebot</option>
+      <option value="beauftragt">beauftragt</option>
+      <option value="unterschrieben">unterschrieben</option>
+    </select></label>
+    <label class="breit">Verweis, etwa die Nummer in der Abrechnung oder der Ort des Dokuments (keine Bankdaten)
+      <input id="vertrag-verweis" type="text" maxlength="300" class="breit"></label>
+    <button type="submit">Vertrag speichern</button>
+  </form>
+</section>
 
 <section id="bewertung-teil" hidden>
   <h2>Bewertung</h2>
@@ -39,6 +55,26 @@
     <label>Startmonat <input id="beteiligen-start" type="month" placeholder="JJJJ-MM" pattern="[0-9]{4}-[0-9]{2}" required></label>
     <label>Endmonat <input id="beteiligen-ende" type="month" placeholder="JJJJ-MM" pattern="[0-9]{4}-[0-9]{2}" required></label>
     <button id="beteiligen-knopf" type="submit">Abteilung beteiligen</button>
+  </form>
+</section>
+
+<section id="pflege-teil" hidden>
+  <h2>Angaben pflegen</h2>
+  <p class="klein">Ein leeres Feld „Termin“ nimmt den Termin weg. Die Änderungen stehen im Verlauf.</p>
+  <form id="pflege" class="reihe">
+    <label>Name <input id="pflege-name" type="text" maxlength="120" required></label>
+    <label>Termin <input id="pflege-termin" type="date"></label>
+    <label id="pflege-auftraggeber-feld">Auftraggeber <input id="pflege-auftraggeber" type="text" maxlength="200"></label>
+    <button type="submit">Angaben speichern</button>
+  </form>
+</section>
+
+<section id="leitung-teil" hidden>
+  <h2>Projektleitung benennen</h2>
+  <form id="leitung" class="reihe">
+    <label>Neue Projektleitung <select id="leitung-mitglied" required></select></label>
+    <label class="breit">Begründung (Pflicht) <textarea id="leitung-begruendung" rows="2" maxlength="1000" required></textarea></label>
+    <button type="submit">Projektleitung benennen</button>
   </form>
 </section>
 
