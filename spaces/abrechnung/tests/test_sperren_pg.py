@@ -14,6 +14,7 @@ import time
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
 from typing import Any, LiteralString
 from uuid import UUID
 
@@ -21,17 +22,19 @@ import psycopg
 import pytest
 from psycopg import errors, sql
 
-from spaces.abrechnung.modell import MENGE_MAX, PREIS_MAX_CENT
+from spaces.abrechnung.modell import MENGE_MAX, PREIS_MAX_CENT, PaketZeile, Position, Urheber
+from spaces.abrechnung.pg_speicher import PgSpeicher
 from spaces.abrechnung.regeln import nummer
-from spaces.abrechnung.speicher import GUELTIG_TAGE_MAX, NAME_MAX
+from spaces.abrechnung.speicher import GUELTIG_TAGE_MAX, NAME_MAX, ZeilenEingabe
 from spaces.abrechnung.tests import pg
+from spaces.abrechnung.tests.hilfen import pool_fuer
 from spaces.abrechnung.tests.pg import datenbank, vorlage  # noqa: F401  (Fixtures)
 
 ORG = "org-a"
 ANDERE_ORG = "org-b"
 JETZT = datetime(2026, 3, 2, 10, 0, tzinfo=timezone.utc)
 TABELLEN = ("fassung", "position", "fassung_verworfen", "paket", "paket_zeile", "paket_ausgeblendet", "kunde", "angebot",
-            "angebot_zeile", "zaehler", "verlauf")
+            "angebot_zeile", "zaehler", "verlauf", "vertrag")
 
 
 @dataclass
@@ -104,9 +107,12 @@ POSITION: LiteralString = ("INSERT INTO abrechnung.position (fassung_id, platz, 
                            " text) VALUES (%s, %s, %s, 'Beratung', 'stunde', %s, '')")
 
 
-def kunde(c: psycopg.Connection, org: str = ORG, name: str = "Beispiel GmbH") -> UUID:
-    return eins(c, "INSERT INTO abrechnung.kunde (org, rechnungsname, anschrift, mail, kontakt_ref) "
-                   "VALUES (%s, %s, '<Anschrift>', 'info@beispiel.test', '') RETURNING id", (org, name))
+KUNDE: LiteralString = ("INSERT INTO abrechnung.kunde (org, rechnungsname, anschrift, mail, kontakt_ref) "
+                        "VALUES (%s, %s, '<Anschrift>', 'info@beispiel.test', %s) RETURNING id")
+
+
+def kunde(c: psycopg.Connection, org: str = ORG, name: str = "Beispiel GmbH", kontakt_ref: str = "") -> UUID:
+    return eins(c, KUNDE, (org, name, kontakt_ref))
 
 
 ZEILE: LiteralString = ("INSERT INTO abrechnung.angebot_zeile (angebot_id, platz, schluessel, name, einheit, text,"
@@ -306,8 +312,10 @@ def test_zeilen_nur_in_einen_entwurf(s: Sitzung, ende: str):
     ("TRUNCATE abrechnung.paket_ausgeblendet", "paket_ausgeblendet"),
     ("TRUNCATE abrechnung.paket, abrechnung.paket_zeile, abrechnung.paket_ausgeblendet", "paket"),
     ("TRUNCATE abrechnung.paket_zeile", "paket_zeile"),
-    ("TRUNCATE abrechnung.angebot, abrechnung.angebot_zeile", "angebot"),
+    # Ohne Vertraege verbietet es schon deren Fremdschluessel auf das Angebot.
+    ("TRUNCATE abrechnung.angebot, abrechnung.angebot_zeile, abrechnung.vertrag", "angebot"),
     ("TRUNCATE abrechnung.angebot_zeile", "angebot_zeile"),
+    ("TRUNCATE abrechnung.vertrag", "vertrag"),
 ])
 def test_leeren_gesperrt(s: Sitzung, satz: LiteralString, zuerst: str):
     """Leeren scheitert fuer den Dienst am Recht, fuer den Verwalter an der Sperre der ersten Tabelle."""
@@ -1029,6 +1037,280 @@ def test_angebot_nur_fuer_einen_kunden_derselben_organisation(s: Sitzung):
               errors.ForeignKeyViolation)
 
 
+# --- Migration 002: Angebot an ein Projekt und Vertrag --------------------------------------
+
+M = Urheber("Fenja", "mensch")
+T = datetime(2026, 12, 5, 9, 0, tzinfo=timezone.utc)
+SCHON_EINGESPIELT = "abrechnung 002: schon eingespielt."
+DOPPELTE_KONTAKTE = "abrechnung 002: doppelte Sales-Kontakte bei Kunden, bitte zuerst bereinigen."
+NEUES_ANGEBOT: LiteralString = (
+    "INSERT INTO abrechnung.angebot (org, kunde_id, projekt_ref, kontakt_ref, stand, gueltig_tage, angelegt_am,"
+    " angelegt_von_name, angelegt_von_art) VALUES (%s, %s, %s, %s, 'entwurf', 30, %s, 'Agent', 'agent') RETURNING id")
+VERTRAG: LiteralString = ("INSERT INTO abrechnung.vertrag (org, angebot_id, kunde_id, unterschrieben_am,"
+                          " unterschrieben_von_name, unterschrieben_von_art) VALUES (%s, %s, %s, %s, 'Fenja', %s)"
+                          " RETURNING id")
+
+
+def projekt_entwurf(c: psycopg.Connection, projekt_ref: str = "probe-projekt", kontakt_ref: str = "",
+                    org: str = ORG) -> UUID:
+    """Ein Entwurf an ein Projekt, ohne Kunden, mit einer Zeile."""
+    aid = eins(c, NEUES_ANGEBOT, (org, None, projekt_ref, kontakt_ref, JETZT))
+    c.execute(ZEILE, (aid, 1, 150, 12000, ""))
+    return aid
+
+
+def angenommen(c: psycopg.Connection, kunde_id: UUID, laufend: int = 1) -> UUID:
+    aid = entwurf(c, kunde_id)
+    senden(c, aid, laufend)
+    entscheiden(c, aid, "angenommen")
+    return aid
+
+
+def vertrag(c: psycopg.Connection, aid: UUID, kunde_id: UUID, org: str = ORG) -> UUID:
+    return eins(c, VERTRAG, (org, aid, kunde_id, JETZT, "mensch"))
+
+
+def schema_bild(c: psycopg.Connection) -> dict[str, list[tuple[Any, ...]]]:
+    """Alles, was 002 und sein Rueckweg anfassen: Spalten, Pruefungen und Schluessel, Indizes, Trigger,
+    Funktionen samt Text, Rechte an Tabellen, Folgen und Funktionen."""
+    return {
+        "spalten": c.execute(
+            "SELECT table_name::text, column_name::text, ordinal_position, data_type::text, is_nullable::text,"
+            " column_default::text, is_identity::text FROM information_schema.columns"
+            " WHERE table_schema = 'abrechnung' ORDER BY 1, 3").fetchall(),
+        "pruefungen": c.execute(
+            "SELECT conrelid::regclass::text, conname::text, pg_get_constraintdef(oid) FROM pg_constraint"
+            " WHERE connamespace = 'abrechnung'::regnamespace ORDER BY 1, 2").fetchall(),
+        "indizes": c.execute("SELECT indexname::text, indexdef FROM pg_indexes WHERE schemaname = 'abrechnung'"
+                             " ORDER BY 1").fetchall(),
+        "trigger": c.execute(
+            "SELECT tgrelid::regclass::text, tgname::text, pg_get_triggerdef(oid) FROM pg_trigger"
+            " WHERE NOT tgisinternal AND tgrelid IN (SELECT oid FROM pg_class"
+            " WHERE relnamespace = 'abrechnung'::regnamespace) ORDER BY 1, 2").fetchall(),
+        "funktionen": c.execute(
+            "SELECT proname::text, pg_get_functiondef(oid), proacl::text FROM pg_proc"
+            " WHERE pronamespace = 'abrechnung'::regnamespace ORDER BY 1").fetchall(),
+        "rechte": c.execute("SELECT relname::text, relkind::text, relacl::text FROM pg_class"
+                            " WHERE relnamespace = 'abrechnung'::regnamespace ORDER BY 1").fetchall(),
+    }
+
+
+def einspielen_scheitert(dsn: str, datei: Path, meldung: str) -> None:
+    """Die Datei bricht mit genau dieser Meldung ab; ihre Transaktion endet ohne Wirkung."""
+    with pytest.raises(errors.RaiseException) as gefangen:
+        pg.einspielen(dsn, datei)
+    assert gefangen.value.diag.message_primary == meldung
+
+
+def test_002_auf_datenbank_mit_daten(vorlage: pg.Vorlage):  # noqa: F811
+    """Eine Datenbank, die mit 001 schon gearbeitet hat, nimmt 002 an. Alles bleibt lesbar wie vorher,
+    und die alten Angebote zeigen auf kein Projekt."""
+    with pg.datenbank_mit(vorlage, pg.SCHEMA_SQL) as (verwalter, dienst):
+        with pool_fuer(dienst) as pool:
+            sp = PgSpeicher(pool)
+            sp.fassung_anlegen(ORG, date(2026, 1, 1), [Position("beratung", "Beratung", "stunde", 12000, "")], M, T)
+            sp.paket_anlegen(ORG, "Start", [PaketZeile("beratung", 100)], M, T)
+            k = sp.kunde_anlegen(ORG, "Beispiel GmbH", "<Anschrift>", "info@beispiel.test", "kontakt-1", M, T)
+            sp.kunde_anlegen(ORG, "Zweite GmbH", "", "", "", M, T)
+            sp.kunde_anlegen(ORG, "Dritte GmbH", "", "", "", M, T)                   # leer darf doppelt sein
+            sp.kunde_anlegen(ANDERE_ORG, "Beispiel GmbH", "", "", "kontakt-1", M, T)  # andere Organisation
+            gesendet, angenommen_ = (sp.angebot_speichern(ORG, None, None, k.id, [ZeilenEingabe("beratung", 100)], 30,
+                                                          M, T) for _ in range(2))
+            sp.angebot_senden(ORG, gesendet.id, gesendet.version, k.version, M, T)
+            sp.angebot_senden(ORG, angenommen_.id, angenommen_.version, k.version, M, T)
+            sp.angebot_entscheiden(ORG, angenommen_.id, "angenommen", "", M, T)
+            vorher = (sp.angebote(ORG), sp.kunden(ORG), sp.kunden(ANDERE_ORG), sp.pakete(ORG), sp.fassungen(ORG),
+                      sp.verlauf(ORG, 500))
+        assert sorted(a.stand for a in vorher[0]) == ["angenommen", "gesendet"] and vorher[-1]
+
+        pg.einspielen(verwalter, pg.SCHEMA_002_SQL)
+
+        with pool_fuer(dienst) as pool:
+            sp = PgSpeicher(pool)
+            assert (sp.angebote(ORG), sp.kunden(ORG), sp.kunden(ANDERE_ORG), sp.pakete(ORG), sp.fassungen(ORG),
+                    sp.verlauf(ORG, 500)) == vorher
+        with pg.verbinden(verwalter) as c:
+            assert c.execute("SELECT projekt_ref, kontakt_ref, kunde_id IS NOT NULL FROM abrechnung.angebot"
+                             ).fetchall() == [("", "", True)] * 2
+            assert c.execute("SELECT DISTINCT steuernummer FROM abrechnung.kunde").fetchall() == [("",)]
+
+
+def test_002_zweimal_bricht_ab(datenbank: tuple[pg.Dsn, pg.Dsn]):  # noqa: F811
+    verwalter = datenbank[0]
+    with pg.verbinden(verwalter) as c:
+        vorher = schema_bild(c)
+    einspielen_scheitert(verwalter, pg.SCHEMA_002_SQL, SCHON_EINGESPIELT)
+    with pg.verbinden(verwalter) as c:
+        assert schema_bild(c) == vorher
+
+
+def test_002_doppelte_kontakte_brechen_ab(vorlage: pg.Vorlage):  # noqa: F811
+    """Zwei Kunden einer Organisation mit demselben Sales-Kontakt: 002 aendert nichts. Nach dem
+    Bereinigen nimmt dieselbe Datenbank 002 an."""
+    with pg.datenbank_mit(vorlage, pg.SCHEMA_SQL) as (verwalter, _):
+        with pg.verbinden(verwalter) as c:
+            kunde(c, kontakt_ref="kontakt-1")
+            doppelt = kunde(c, name="Zweite GmbH", kontakt_ref="kontakt-1")
+            kunde(c, ANDERE_ORG, kontakt_ref="kontakt-1")
+            vorher = schema_bild(c)
+        einspielen_scheitert(verwalter, pg.SCHEMA_002_SQL, DOPPELTE_KONTAKTE)
+        with pg.verbinden(verwalter) as c:
+            assert schema_bild(c) == vorher
+            assert eins(c, "SELECT count(*) FROM abrechnung.kunde") == 3
+            c.execute("DELETE FROM abrechnung.kunde WHERE id = %s", (doppelt,))
+        pg.einspielen(verwalter, pg.SCHEMA_002_SQL)
+        with pg.verbinden(verwalter) as c:
+            assert eins(c, "SELECT count(*) FROM abrechnung.kunde WHERE steuernummer = ''") == 2
+
+
+def test_angebot_braucht_kunde_oder_projekt(s: Sitzung):
+    k = kunde(s.c)
+    for kunde_id, projekt, kontakt in [(k, "probe-projekt", ""), (None, "", ""), (k, "", "kontakt-1"),
+                                       (None, "", "kontakt-1")]:
+        fehler = scheitert(s.c, NEUES_ANGEBOT, (ORG, kunde_id, projekt, kontakt, JETZT), errors.CheckViolation)
+        assert fehler.diag.constraint_name == "angebot_empfaenger", (kunde_id, projekt, kontakt)
+    for projekt in ("Gross_Buchstaben", "-vorne", "mit leer", "umlaut-ä", "a" * 81):
+        fehler = scheitert(s.c, NEUES_ANGEBOT, (ORG, None, projekt, "", JETZT), errors.CheckViolation)
+        assert fehler.diag.constraint_name == "angebot_projekt_ref_check", projekt
+    fehler = scheitert(s.c, NEUES_ANGEBOT, (ORG, None, "probe-projekt", "k" * 101, JETZT), errors.CheckViolation)
+    assert fehler.diag.constraint_name == "angebot_kontakt_ref_check"
+    assert eins(s.c, "SELECT count(*) FROM abrechnung.angebot") == 0
+
+    projekt_entwurf(s.c, "a" * 80)
+    projekt_entwurf(s.c, "0-probe")
+    aid = projekt_entwurf(s.c, "probe-projekt", "k" * 100)
+    # Ein Entwurf wechselt zwischen Kunde und Projekt, solange er Entwurf ist.
+    s.c.execute("UPDATE abrechnung.angebot SET kunde_id = %s, projekt_ref = '', kontakt_ref = '' WHERE id = %s",
+                (k, aid))
+    s.c.execute("UPDATE abrechnung.angebot SET kunde_id = NULL, projekt_ref = 'probe-projekt',"
+                " kontakt_ref = 'kontakt-1' WHERE id = %s", (aid,))
+    assert eins(s.c, "SELECT (kunde_id, projekt_ref, kontakt_ref)::text FROM abrechnung.angebot WHERE id = %s",
+                (aid,)) == "(,probe-projekt,kontakt-1)"
+    # Gesendet steht das Projekt so fest wie sonst der Kunde.
+    senden(s.c, aid)
+    for satz in ("UPDATE abrechnung.angebot SET projekt_ref = 'anderes-projekt' WHERE id = %s",
+                 "UPDATE abrechnung.angebot SET kontakt_ref = 'kontakt-2' WHERE id = %s"):
+        scheitert(s.c, satz, (aid,), errors.RaiseException)
+
+
+def test_vertrag_nur_zu_angenommenem(s: Sitzung):
+    k = kunde(s.c)
+    aid = entwurf(s.c, k)
+    scheitert(s.c, VERTRAG, (ORG, aid, k, JETZT, "mensch"), errors.RaiseException)      # Entwurf
+    senden(s.c, aid)
+    fehler = scheitert(s.c, VERTRAG, (ORG, aid, k, JETZT, "mensch"), errors.RaiseException)
+    assert fehler.diag.message_primary == "abrechnung.vertrag: nur zu einem angenommenen Angebot (Stand gesendet)."
+    abgelehnt = entwurf(s.c, k)
+    senden(s.c, abgelehnt, laufend=2)
+    entscheiden(s.c, abgelehnt, "abgelehnt", "Zu teuer")
+    scheitert(s.c, VERTRAG, (ORG, abgelehnt, k, JETZT, "mensch"), errors.RaiseException)
+    entscheiden(s.c, aid, "angenommen")
+    # Nur ein Mensch unterschreibt; Angebot und Kunde gehoeren zur Organisation des Vertrags.
+    scheitert(s.c, VERTRAG, (ORG, aid, k, JETZT, "agent"), errors.CheckViolation)
+    scheitert(s.c, VERTRAG, (ANDERE_ORG, aid, kunde(s.c, ANDERE_ORG), JETZT, "mensch"), errors.RaiseException)
+    scheitert(s.c, VERTRAG, (ORG, aid, kunde(s.c, ANDERE_ORG), JETZT, "mensch"), errors.ForeignKeyViolation)
+    assert eins(s.c, "SELECT count(*) FROM abrechnung.vertrag") == 0
+    vid = vertrag(s.c, aid, k)
+    fehler = scheitert(s.c, VERTRAG, (ORG, aid, k, JETZT, "mensch"), errors.UniqueViolation)  # einer je Angebot
+    assert fehler.diag.constraint_name == "vertrag_angebot_id_key"
+    assert eins(s.c, "SELECT (id, kunde_id, unterschrieben_von_art)::text FROM abrechnung.vertrag") == (
+        f"({vid},{k},mensch)")
+
+
+def test_vertrag_unveraenderlich(s: Sitzung):
+    k, anderer = kunde(s.c), kunde(s.c, name="Zweite GmbH")
+    aid = angenommen(s.c, k)
+    vid = vertrag(s.c, aid, k)
+    for satz, werte in [("UPDATE abrechnung.vertrag SET kunde_id = %s WHERE id = %s", (anderer, vid)),
+                        ("UPDATE abrechnung.vertrag SET unterschrieben_von_name = 'Jemand' WHERE id = %s", (vid,)),
+                        ("DELETE FROM abrechnung.vertrag WHERE id = %s", (vid,)),
+                        ("TRUNCATE abrechnung.vertrag", ())]:
+        fehler = scheitert(s.c, satz, werte, s.ohne_recht)
+        if s.wer == "verwalter":
+            assert str(fehler).startswith("abrechnung.vertrag: ") and "ist gesperrt" in str(fehler), str(fehler)
+    assert eins(s.c, "SELECT (id, kunde_id, unterschrieben_von_name)::text FROM abrechnung.vertrag") == (
+        f"({vid},{k},Fenja)")
+
+
+def test_angebot_mit_vertrag_gesperrt(s: Sitzung):
+    k, anderer = kunde(s.c), kunde(s.c, name="Zweite GmbH")
+    ohne, mit = angenommen(s.c, k, laufend=1), angenommen(s.c, k, laufend=2)
+    vertrag(s.c, mit, k)
+    for nach, absage in [("gesendet", ""), ("abgelehnt", "Mail vom Kunden")]:
+        fehler = scheitert(s.c, BERICHTIGEN, (nach, None if nach == "gesendet" else JETZT, absage, "Mail vom Kunden",
+                                              mit), errors.RaiseException)
+        assert fehler.diag.message_primary == "abrechnung.angebot: zu diesem Angebot gibt es einen Vertrag."
+    gesperrtes_angebot_bleibt(s, mit, anderer)
+    assert stand(s.c, mit) == "angenommen"
+    berichtigen(s.c, ohne, "gesendet")
+    assert stand(s.c, ohne) == "gesendet"
+
+
+def test_kunde_kontakt_eindeutig(s: Sitzung):
+    kunde(s.c, kontakt_ref="kontakt-1")
+    fehler = scheitert(s.c, KUNDE, (ORG, "Zweite GmbH", "kontakt-1"), errors.UniqueViolation)
+    assert fehler.diag.constraint_name == "kunde_org_kontakt"
+    kunde(s.c, ANDERE_ORG, kontakt_ref="kontakt-1")
+    kunde(s.c), kunde(s.c)                                     # ohne Sales-Kontakt beliebig oft
+    zweiter = kunde(s.c, kontakt_ref="kontakt-2")
+    scheitert(s.c, "UPDATE abrechnung.kunde SET kontakt_ref = 'kontakt-1' WHERE id = %s", (zweiter,),
+              errors.UniqueViolation)
+    assert eins(s.c, "SELECT count(*) FROM abrechnung.kunde") == 5
+    # Die Steuernummer haelt die Grenze des Kerns.
+    s.c.execute("UPDATE abrechnung.kunde SET steuernummer = %s WHERE id = %s", ("1" * 50, zweiter))
+    fehler = scheitert(s.c, "UPDATE abrechnung.kunde SET steuernummer = %s WHERE id = %s", ("1" * 51, zweiter),
+                       errors.CheckViolation)
+    assert fehler.diag.constraint_name == "kunde_steuernummer_check"
+
+
+def test_rueckweg_002(vorlage: pg.Vorlage):  # noqa: F811
+    """Ohne Vertrag, Projekt-Angebot und Steuernummer fuehrt der Rueckweg genau auf den Stand von 001
+    zurueck. Die Daten aus der Zeit von 001 bleiben."""
+    with pg.datenbank_mit(vorlage, pg.SCHEMA_SQL) as (nur_001, _):
+        with pg.verbinden(nur_001) as c:
+            bild_001 = schema_bild(c)
+    with pg.datenbank_mit(vorlage, *pg.SCHEMA_DATEIEN) as (verwalter, _):
+        with pg.verbinden(verwalter) as c:
+            k = kunde(c, kontakt_ref="kontakt-1")
+            aid = angenommen(c, k)
+            assert schema_bild(c) != bild_001
+        pg.einspielen(verwalter, pg.RUECKWEG_002_SQL)
+        with pg.verbinden(verwalter) as c:
+            bild = schema_bild(c)
+            assert bild["spalten"] == bild_001["spalten"]
+            assert bild["funktionen"] == bild_001["funktionen"]           # angebot_sperre wieder wie in 001
+            assert bild == bild_001
+            assert eins(c, "SELECT (id, kunde_id, stand)::text FROM abrechnung.angebot") == f"({aid},{k},angenommen)"
+
+
+@pytest.mark.parametrize("was, meldung", [
+    ("vertrag", "abrechnung 002 zurueck: verweigert, es gibt Vertraege."),
+    ("projekt", "abrechnung 002 zurueck: verweigert, es gibt Angebote an ein Projekt."),
+    ("steuernummer", "abrechnung 002 zurueck: verweigert, es gibt Kunden mit Steuernummer."),
+])
+def test_rueckweg_002_weigert_sich(datenbank: tuple[pg.Dsn, pg.Dsn], was: str, meldung: str):  # noqa: F811
+    verwalter = datenbank[0]
+
+    def daten(c: psycopg.Connection) -> Any:
+        return c.execute("SELECT 'vertrag', id::text, '' FROM abrechnung.vertrag"
+                         " UNION ALL SELECT 'angebot', id::text, projekt_ref FROM abrechnung.angebot"
+                         " UNION ALL SELECT 'kunde', id::text, steuernummer FROM abrechnung.kunde ORDER BY 1, 2"
+                         ).fetchall()
+
+    with pg.verbinden(verwalter) as c:
+        k = kunde(c)
+        if was == "vertrag":
+            vertrag(c, angenommen(c, k), k)
+        elif was == "projekt":
+            projekt_entwurf(c)
+        else:
+            c.execute("UPDATE abrechnung.kunde SET steuernummer = 'probe-nummer' WHERE id = %s", (k,))
+        vorher = (schema_bild(c), daten(c))
+    einspielen_scheitert(verwalter, pg.RUECKWEG_002_SQL, meldung)
+    with pg.verbinden(verwalter) as c:
+        assert (schema_bild(c), daten(c)) == vorher
+
+
 # --- Rueckweg und Supabase-Rollen -----------------------------------------------------------
 
 def _schema_und_rolle(c: psycopg.Connection) -> tuple[bool, bool]:
@@ -1037,16 +1319,16 @@ def _schema_und_rolle(c: psycopg.Connection) -> tuple[bool, bool]:
 
 
 def test_rueckweg(vorlage: pg.Vorlage):  # noqa: F811
-    """Die Rolle gilt fuer den ganzen Server und laesst sich nur loeschen, wenn keine andere Datenbank
+    """Der Rueckweg von 001 auf einer Datenbank mit 001 und 002. Die Rolle gilt fuer den ganzen Server und laesst sich nur loeschen, wenn keine andere Datenbank
     Rechte fuer sie haelt: darum erst die Vorlage abbauen und danach wieder aufbauen."""
     name = pg.neuer_name("test")
     vorlage.abbauen()
     try:
         pg.anlegen(vorlage.verwalter_dsn, name)
+        pg.einspielen(pg.dsn_fuer(vorlage.verwalter_dsn, dbname=name), *pg.SCHEMA_DATEIEN)
         with pg.verbinden(pg.dsn_fuer(vorlage.verwalter_dsn, dbname=name)) as c:
-            c.execute(pg.SCHEMA_SQL.read_bytes())
             assert _schema_und_rolle(c) == (True, True)
-            c.execute(pg.RUECKWEG_SQL.read_bytes())
+            c.execute(pg.RUECKWEG_SQL.read_bytes())       # nimmt mit dem Schema auch alles aus 002 mit
             assert _schema_und_rolle(c) == (False, False)
     finally:
         pg.loeschen(vorlage.verwalter_dsn, name)
@@ -1069,7 +1351,8 @@ def test_supabase_rollen_bekommen_nichts(vorlage: pg.Vorlage):  # noqa: F811
                 for art in ("TABLES", "SEQUENCES", "FUNCTIONS"):
                     c.execute(sql.SQL("ALTER DEFAULT PRIVILEGES GRANT ALL ON {} TO anon, authenticated, PUBLIC")
                               .format(sql.SQL(art)))
-                c.execute(pg.SCHEMA_SQL.read_bytes())
+            pg.einspielen(pg.dsn_fuer(vorlage.verwalter_dsn, dbname=name), *pg.SCHEMA_DATEIEN)
+            with pg.verbinden(pg.dsn_fuer(vorlage.verwalter_dsn, dbname=name)) as c:
                 for rolle in (*pg.SUPABASE_ROLLEN, "public"):
                     assert not eins(c, "SELECT has_schema_privilege(%s, 'abrechnung', 'USAGE')", (rolle,)), rolle
                     for tabelle in TABELLEN:
@@ -1078,6 +1361,9 @@ def test_supabase_rollen_bekommen_nichts(vorlage: pg.Vorlage):  # noqa: F811
                     assert not eins(c, "SELECT bool_or(has_function_privilege(%s, p.oid, 'EXECUTE')) FROM pg_proc p"
                                        " JOIN pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname = 'abrechnung'",
                                     (rolle,)), rolle
+                    assert not eins(c, "SELECT bool_or(has_sequence_privilege(%s, k.oid, 'USAGE, SELECT, UPDATE'))"
+                                       " FROM pg_class k WHERE k.relkind = 'S'"
+                                       " AND k.relnamespace = 'abrechnung'::regnamespace", (rolle,)), rolle
         finally:
             pg.loeschen(vorlage.verwalter_dsn, name)
 

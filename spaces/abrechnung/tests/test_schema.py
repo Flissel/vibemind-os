@@ -12,6 +12,8 @@ import textwrap
 from pathlib import Path
 from typing import get_args
 
+import pytest
+
 from spaces.abrechnung import modell, pg_speicher, speicher
 from spaces.abrechnung.modell import AngebotStand, Einheit, HandelndeArt
 
@@ -19,6 +21,14 @@ DIENST = Path(__file__).resolve().parents[1]
 SQL = (DIENST / "db" / "001_abrechnung.sql").read_text(encoding="utf-8")
 ZURUECK = (DIENST / "db" / "rueckweg" / "001_abrechnung_zurueck.sql").read_text(encoding="utf-8")
 OHNE_KOMMENTAR = "\n".join(z for z in SQL.splitlines() if not z.lstrip().startswith("--"))
+SQL_002 = (DIENST / "db" / "002_projekt_und_vertrag.sql").read_text(encoding="utf-8")
+ZURUECK_002 = (DIENST / "db" / "rueckweg" / "002_projekt_und_vertrag_zurueck.sql").read_text(encoding="utf-8")
+OHNE_KOMMENTAR_002 = "\n".join(z for z in SQL_002.splitlines() if not z.lstrip().startswith("--"))
+ZURUECK_002_OHNE_KOMMENTAR = "\n".join(z for z in ZURUECK_002.splitlines() if not z.lstrip().startswith("--"))
+# Das Muster eines Projekt-Verweises (Slug von pm-claw) und die Grenze der Steuernummer. Beide legt
+# Aufgabe 2 im Kern an; bis dahin stehen hier die festen Werte des Plans.
+PROJEKT_MUSTER = "^[a-z0-9][a-z0-9-]{0,79}$"
+STEUERNUMMER_MAX = 50
 KIND_TABELLEN = {"position", "paket_zeile", "angebot_zeile"}
 _KEIN_SPALTENNAME = {"PRIMARY", "FOREIGN", "UNIQUE", "CHECK", "CONSTRAINT"}
 
@@ -32,10 +42,10 @@ ANHAENG_TABELLEN = ("fassung_verworfen", "paket_ausgeblendet")
 UNVERAENDERLICH = ("verlauf", "fassung", "position", "paket", "paket_zeile", *ANHAENG_TABELLEN)
 
 
-def rumpfe() -> dict[str, list[str]]:
+def rumpfe(text: str = OHNE_KOMMENTAR) -> dict[str, list[str]]:
     """Je Tabelle die Zeilen ihres CREATE TABLE, ohne Leerraum am Rand."""
     gefunden: dict[str, list[str]] = {}
-    for name, rumpf in re.findall(r"CREATE TABLE abrechnung\.(\w+) \((.*?)\n\);", OHNE_KOMMENTAR, flags=re.S):
+    for name, rumpf in re.findall(r"CREATE TABLE abrechnung\.(\w+) \((.*?)\n\);", text, flags=re.S):
         gefunden[name] = [z.strip() for z in rumpf.splitlines() if z.strip()]
     return gefunden
 
@@ -156,11 +166,12 @@ def test_listen_und_schluessel_wie_im_kern():
     assert f"CHECK (urheber_art IN ({arten}))" in spalte("verlauf", "urheber_art")
 
 
-def test_keine_rechte_fuer_die_daten_schnittstelle():
+@pytest.mark.parametrize("text", [OHNE_KOMMENTAR, OHNE_KOMMENTAR_002], ids=["001", "002"])
+def test_keine_rechte_fuer_die_daten_schnittstelle(text: str):
     """`anon`, `authenticated` und `PUBLIC` stehen nur in REVOKE; die Supabase-Rollen nur in einem
     Block, der sie erst nennt, wenn es sie gibt (ein reines Postgres kennt sie nicht)."""
     geschuetzt: str | None = None
-    for zeile in (z.strip() for z in OHNE_KOMMENTAR.splitlines()):
+    for zeile in (z.strip() for z in text.splitlines()):
         pruefung = re.fullmatch(r"IF EXISTS \(SELECT 1 FROM pg_roles WHERE rolname = '(anon|authenticated)'\) THEN",
                                 zeile)
         if pruefung:
@@ -175,7 +186,7 @@ def test_keine_rechte_fuer_die_daten_schnittstelle():
     for rolle in ("PUBLIC", "anon", "authenticated"):
         for was in ("SCHEMA abrechnung", "ALL TABLES IN SCHEMA abrechnung", "ALL SEQUENCES IN SCHEMA abrechnung",
                     "ALL FUNCTIONS IN SCHEMA abrechnung"):
-            assert f"REVOKE ALL ON {was} FROM {rolle};" in OHNE_KOMMENTAR, (rolle, was)
+            assert f"REVOKE ALL ON {was} FROM {rolle};" in text, (rolle, was)
 
 
 def test_kein_passwort_und_rolle_ohne_anmeldung():
@@ -310,9 +321,9 @@ def test_sperre_haelt_merkmal_und_version_des_entwurfs():
     assert "(OLD.von_mensch_bearbeitet AND NOT NEW.von_mensch_bearbeitet) OR NEW.version < OLD.version" in OHNE_KOMMENTAR
 
 
-def _ausdruck(name: str) -> str:
+def _ausdruck(name: str, text: str = OHNE_KOMMENTAR) -> str:
     """Der Ausdruck einer benannten Pruefung in einer Zeile, ohne Leerraum am Rand der Zeilen."""
-    treffer = re.search(rf"ADD CONSTRAINT {name} CHECK \((.*?)\n\);", OHNE_KOMMENTAR, flags=re.S)
+    treffer = re.search(rf"ADD CONSTRAINT {name} CHECK \((.*?)\n\);", text, flags=re.S)
     assert treffer is not None, name
     return " ".join(z.strip() for z in treffer.group(1).splitlines() if z.strip())
 
@@ -398,3 +409,121 @@ def test_fassungen_nach_tag_und_folge():
     wie im Speicher im Gedaechtnis."""
     quelle = textwrap.dedent(inspect.getsource(pg_speicher.PgSpeicher._fassungen))
     assert " order by fassung.gueltig_ab, fassung.folge\"" in quelle
+
+
+# --- 002: Angebot an ein Projekt und Vertrag ------------------------------------------------
+
+def _flach_002() -> str:
+    return " ".join(OHNE_KOMMENTAR_002.split())
+
+
+def _funktion(text: str, name: str) -> str:
+    """Der ganze Text einer Funktion, von CREATE bis zum schliessenden `$$;`."""
+    treffer = re.findall(rf"CREATE (?:OR REPLACE )?FUNCTION abrechnung\.{name}\(\).*?\n\$\$;", text, flags=re.S)
+    assert len(treffer) == 1, name
+    return treffer[0]
+
+
+def _erster_do_block(text: str) -> str:
+    """Der Rumpf des DO-Blocks, der gleich nach BEGIN steht."""
+    treffer = re.match(r"BEGIN;\s*DO \$\$\n(.*?)\n\$\$;", text.strip(), flags=re.S)
+    assert treffer is not None
+    return treffer.group(1)
+
+
+def test_002_eine_transaktion_und_zuerst_die_pruefung():
+    """Zuerst bricht ein DO-Block ab, wenn 002 schon eingespielt ist oder ein Sales-Kontakt bei zwei
+    Kunden einer Organisation steht; erst danach aendert 002 etwas."""
+    befehle = OHNE_KOMMENTAR_002.strip()
+    assert befehle.startswith("BEGIN;") and befehle.endswith("COMMIT;")
+    pruefung = _erster_do_block(befehle)
+    assert "RAISE EXCEPTION 'abrechnung 002: schon eingespielt.';" in pruefung
+    assert "RAISE EXCEPTION 'abrechnung 002: doppelte Sales-Kontakte bei Kunden, bitte zuerst bereinigen.';" in pruefung
+    assert pruefung.index("schon eingespielt") < pruefung.index("doppelte Sales-Kontakte")
+
+
+def test_002_grenzen_wie_im_kern():
+    flach = _flach_002()
+    assert (f"ADD COLUMN projekt_ref text NOT NULL DEFAULT '' CHECK (projekt_ref = '' OR projekt_ref ~ "
+            f"'{PROJEKT_MUSTER}')") in flach
+    assert (f"ADD COLUMN kontakt_ref text NOT NULL DEFAULT '' CHECK (char_length(kontakt_ref) BETWEEN 0 AND "
+            f"{speicher.KONTAKT_REF_MAX})") in flach
+    assert (f"ADD COLUMN steuernummer text NOT NULL DEFAULT '' CHECK (char_length(steuernummer) BETWEEN 0 AND "
+            f"{STEUERNUMMER_MAX})") in flach
+    assert len(re.findall(r"\bBETWEEN\b", OHNE_KOMMENTAR_002)) == 2
+    assert len(re.findall(r"\bADD COLUMN\b", OHNE_KOMMENTAR_002)) == 3
+
+
+def test_002_empfaenger_genau_eins():
+    """Ein Angebot gehoert zu genau einem Kunden oder einem Projekt; einen Sales-Kontakt traegt nur
+    ein Angebot an ein Projekt."""
+    assert _ausdruck("angebot_empfaenger", OHNE_KOMMENTAR_002) == (
+        "(kunde_id IS NULL) <> (projekt_ref = '') AND (kontakt_ref = '' OR kunde_id IS NULL)")
+    flach = _flach_002()
+    assert "ALTER TABLE abrechnung.angebot ALTER COLUMN kunde_id DROP NOT NULL;" in flach
+    assert "ALTER TABLE abrechnung.angebot ADD CONSTRAINT angebot_org_id UNIQUE (org, id);" in flach
+    assert ("CREATE UNIQUE INDEX kunde_org_kontakt ON abrechnung.kunde (org, kontakt_ref)"
+            " WHERE kontakt_ref <> '';") in flach
+
+
+def test_002_vertrag_wie_vereinbart():
+    assert set(rumpfe(OHNE_KOMMENTAR_002)) == {"vertrag"}
+    assert rumpfe(OHNE_KOMMENTAR_002)["vertrag"] == [
+        "id uuid PRIMARY KEY DEFAULT gen_random_uuid(),", "org text NOT NULL,", "angebot_id uuid NOT NULL UNIQUE,",
+        "kunde_id uuid NOT NULL,", "unterschrieben_am timestamptz NOT NULL,", "unterschrieben_von_name text NOT NULL,",
+        "unterschrieben_von_art text NOT NULL CHECK (unterschrieben_von_art = 'mensch'),",
+        "folge bigint GENERATED ALWAYS AS IDENTITY,",
+        "FOREIGN KEY (org, angebot_id) REFERENCES abrechnung.angebot (org, id),",
+        "FOREIGN KEY (org, kunde_id) REFERENCES abrechnung.kunde (org, id)"]
+    assert not re.search(r"\b(numeric|decimal|real|double|float\w*|money)\b", OHNE_KOMMENTAR_002, flags=re.I)
+
+
+def test_002_vertrag_nur_anhaengen_und_nur_zu_angenommenem():
+    flach = _flach_002()
+    assert ("CREATE TRIGGER nur_anhaengen BEFORE UPDATE OR DELETE ON abrechnung.vertrag"
+            " FOR EACH ROW EXECUTE FUNCTION abrechnung.unveraenderlich();") in flach
+    assert ("CREATE TRIGGER nie_leeren BEFORE TRUNCATE ON abrechnung.vertrag"
+            " FOR EACH STATEMENT EXECUTE FUNCTION abrechnung.unveraenderlich();") in flach
+    assert ("CREATE TRIGGER nur_zu_angenommenem BEFORE INSERT ON abrechnung.vertrag"
+            " FOR EACH ROW EXECUTE FUNCTION abrechnung.vertrag_neu_sperre();") in flach
+    sperre = " ".join(_funktion(OHNE_KOMMENTAR_002, "vertrag_neu_sperre").split())
+    assert "LANGUAGE plpgsql SET search_path = pg_catalog AS" in sperre
+    assert "WHERE a.id = NEW.angebot_id AND a.org = NEW.org FOR SHARE;" in sperre
+    assert "IF stand_jetzt IS DISTINCT FROM 'angenommen' THEN" in sperre
+
+
+def test_002_sperre_des_angebots_nur_mit_den_zwei_aenderungen():
+    """`angebot_sperre` aus 002 ist die aus 001 mit genau zwei Aenderungen: Ein Angebot mit Vertrag
+    aendert sich nicht mehr, und ein Entwurf darf auch Projekt und Sales-Kontakt wechseln."""
+    alt = _funktion(SQL, "angebot_sperre")
+    erwartet = alt.replace("CREATE FUNCTION", "CREATE OR REPLACE FUNCTION", 1)
+    erwartet = erwartet.replace(
+        "            THEN ARRAY['kunde_id', 'gueltig_tage', 'version', 'von_mensch_bearbeitet']\n",
+        "            THEN ARRAY['kunde_id', 'projekt_ref', 'kontakt_ref', 'gueltig_tage', 'version',\n"
+        "                       'von_mensch_bearbeitet']\n", 1)
+    erwartet = erwartet.replace(
+        "        RETURN OLD;\n    END IF;\n",
+        "        RETURN OLD;\n    END IF;\n"
+        "    IF EXISTS (SELECT 1 FROM abrechnung.vertrag v WHERE v.angebot_id = OLD.id) THEN\n"
+        "        RAISE EXCEPTION 'abrechnung.angebot: zu diesem Angebot gibt es einen Vertrag.';\n"
+        "    END IF;\n", 1)
+    assert erwartet.count("abrechnung.vertrag") == 1 and "projekt_ref" in erwartet
+    assert _funktion(SQL_002, "angebot_sperre") == erwartet
+
+
+def test_002_rechte_genau_so():
+    rechte = [z.strip() for z in OHNE_KOMMENTAR_002.splitlines() if z.strip().startswith("GRANT")]
+    assert rechte == ["GRANT SELECT, INSERT ON abrechnung.vertrag TO abrechnung_dienst;"]
+    assert "DEFAULT PRIVILEGES" not in OHNE_KOMMENTAR_002
+    assert not re.search(r"password|CREATE ROLE|DROP ROLE", SQL_002, flags=re.I)
+
+
+def test_rueckweg_002_prueft_zuerst_und_stellt_die_sperre_wie_in_001_her():
+    befehle = ZURUECK_002_OHNE_KOMMENTAR.strip()
+    assert befehle.startswith("BEGIN;") and befehle.endswith("COMMIT;")
+    pruefung = _erster_do_block(befehle)
+    for meldung in ("es gibt Vertraege.", "es gibt Angebote an ein Projekt.", "es gibt Kunden mit Steuernummer."):
+        assert f"RAISE EXCEPTION 'abrechnung 002 zurueck: verweigert, {meldung}';" in pruefung, meldung
+    wie_in_001 = _funktion(SQL, "angebot_sperre").replace("CREATE FUNCTION", "CREATE OR REPLACE FUNCTION", 1)
+    assert _funktion(ZURUECK_002, "angebot_sperre") == wie_in_001
+    assert not re.search(r"\b(CASCADE|DROP SCHEMA|ROLE)\b", ZURUECK_002_OHNE_KOMMENTAR)

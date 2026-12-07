@@ -303,15 +303,15 @@ def test_speicher_probe_ausgabe_und_rueckgabe(ergebnis, code):
         assert zeile.startswith(wort + " ")
 
 
-def test_rechte_wie_in_der_anleitung(datenbank):  # noqa: F811
-    """Der Pruefschritt der Rechte aus der Anleitung (Stufe 2), wortgleich gegen das eingespielte Schema:
-    Fuer die Rolle des Dienstes steht dort genau, was die Anleitung erwartet, und nichts fuer PUBLIC,
-    `anon` oder `authenticated`."""
+def test_rechte_wie_in_der_anleitung(vorlage):  # noqa: F811
+    """Der Pruefschritt der Rechte aus der Anleitung (Stufe 2), wortgleich gegen das Schema, das diese
+    Stufe einspielt (nur `db/001_abrechnung.sql`): Fuer die Rolle des Dienstes steht dort genau, was die
+    Anleitung erwartet, und nichts fuer PUBLIC, `anon` oder `authenticated`."""
     stufe2 = test_deploy._schritte(test_deploy._abschnitte()["Stufe 2: Datenbank"], r"\d+\. ")
     [schritt] = [s for s in stufe2 if "role_table_grants" in s]
     treffer = re.search(r"`printf '%s\\n' \"(SELECT [^\"]+)\" \| <psql>`", schritt)
     assert treffer, schritt[:80]
-    with pg.verbinden(datenbank[0]) as c:
+    with pg.datenbank_mit(vorlage, pg.SCHEMA_SQL) as (verwalter, _), pg.verbinden(verwalter) as c:
         zeilen = c.execute(treffer[1]).fetchall()  # type: ignore[arg-type]  (fester Text aus der Anleitung)
     assert {t: r for g, t, r in zeilen if g == pg.ROLLE} == test_deploy.rechte_in_der_anleitung()
     assert not {g for g, _, _ in zeilen} & {"PUBLIC", *pg.SUPABASE_ROLLEN}

@@ -4,10 +4,13 @@
 Fehlt sie, werden die Tests mit Grund uebersprungen; nennt sie einen anderen Rechner, bricht der
 Lauf ab, bevor irgendetwas verbunden wird.
 
-Die Fixture `vorlage` legt einmal je Lauf eine Vorlagen-Datenbank an, spielt dort
-`db/001_abrechnung.sql` ein und gibt der Rolle `abrechnung_dienst` ein zufaelliges Passwort. Die
-Fixture `datenbank` kopiert daraus fuer jeden Test eine frische Datenbank und raeumt sie danach
-ab. Geleert wird nie: Die Sperren verbieten auch das Leeren, und kein Test schaltet Trigger ab.
+Die Fixture `vorlage` legt einmal je Lauf eine Vorlagen-Datenbank an, spielt dort alle
+Schema-Dateien ein (`db/001_abrechnung.sql`, dann `db/002_projekt_und_vertrag.sql`) und gibt der
+Rolle `abrechnung_dienst` ein zufaelliges Passwort. Die Fixture `datenbank` kopiert daraus fuer
+jeden Test eine frische Datenbank und raeumt sie danach ab. `datenbank_mit` legt statt einer Kopie
+eine Datenbank nur mit den genannten Schema-Dateien an, etwa nur mit 001, um 002 auf einem alten
+Stand einzuspielen. Geleert wird nie: Die Sperren verbieten auch das Leeren, und kein Test schaltet
+Trigger ab.
 
 Die Rolle gilt fuer den ganzen Server. Darum laufen die Tests nacheinander, nie parallel, und
 abgeraeumt werden nur Datenbanken mit dem eigenen Namensmuster (`abrechnung_vorlage_<8 hex>`,
@@ -41,6 +44,10 @@ ROLLE = "abrechnung_dienst"
 _DB = Path(__file__).resolve().parents[1] / "db"
 SCHEMA_SQL = _DB / "001_abrechnung.sql"
 RUECKWEG_SQL = _DB / "rueckweg" / "001_abrechnung_zurueck.sql"
+SCHEMA_002_SQL = _DB / "002_projekt_und_vertrag.sql"
+RUECKWEG_002_SQL = _DB / "rueckweg" / "002_projekt_und_vertrag_zurueck.sql"
+# Alle Schema-Dateien in der Reihenfolge, in der sie eingespielt werden.
+SCHEMA_DATEIEN = (SCHEMA_SQL, SCHEMA_002_SQL)
 EIGENER_RECHNER = frozenset({"127.0.0.1", "localhost", "::1"})
 # libpq nimmt fehlende Angaben aus der Umgebung; diese beiden koennten einen anderen Rechner nennen.
 _FREMDE_UMGEBUNG = ("PGHOSTADDR", "PGSERVICE")
@@ -113,6 +120,15 @@ def anlegen(verwalter: str, name: str, vorlage: str | None = None) -> None:
         satz = sql.SQL("CREATE DATABASE {} TEMPLATE {}").format(sql.Identifier(name), sql.Identifier(vorlage))
     with verbinden(verwalter) as c:
         c.execute(satz)
+
+
+def einspielen(dsn: str, *dateien: Path) -> None:
+    """Spielt die SQL-Dateien nacheinander in die Datenbank der DSN ein. Jede Datei ist ihre eigene
+    Transaktion; scheitert eine, kommen die folgenden nicht mehr dran, und die Verbindung geht zu
+    (die offene Transaktion der gescheiterten Datei endet damit ohne Wirkung)."""
+    with verbinden(dsn) as c:
+        for datei in dateien:
+            c.execute(datei.read_bytes())
 
 
 def loeschen(verwalter: str, name: str) -> None:
@@ -192,8 +208,8 @@ class Vorlage:
         self.name = name
         try:
             rollen_anlegen(self.verwalter_dsn, (ROLLE,))      # mit Vermerk; das Schema nimmt sie, wie sie ist
+            einspielen(dsn_fuer(self.verwalter_dsn, dbname=name), *SCHEMA_DATEIEN)
             with verbinden(dsn_fuer(self.verwalter_dsn, dbname=name)) as c:
-                c.execute(SCHEMA_SQL.read_bytes())
                 c.execute(sql.SQL("ALTER ROLE {} WITH LOGIN PASSWORD {}").format(
                     sql.Identifier(ROLLE), sql.Literal(passwort)))
         except BaseException:
@@ -243,6 +259,21 @@ def datenbank(vorlage: Vorlage) -> Iterator[tuple[Dsn, Dsn]]:
     name = neuer_name("test")
     anlegen(vorlage.verwalter_dsn, name, vorlage.name)
     try:
+        yield (dsn_fuer(vorlage.verwalter_dsn, dbname=name),
+               dsn_fuer(vorlage.verwalter_dsn, dbname=name, user=ROLLE, password=vorlage.passwort))
+    finally:
+        loeschen(vorlage.verwalter_dsn, name)
+
+
+@contextmanager
+def datenbank_mit(vorlage: Vorlage, *dateien: Path) -> Iterator[tuple[Dsn, Dsn]]:
+    """Eine frische Datenbank nur mit den genannten Schema-Dateien statt einer Kopie der Vorlage:
+    `(verwalter_dsn, dienst_dsn)`. Die Rolle des Dienstes und ihr Passwort sind die der Vorlage.
+    Abgeraeumt wird sie danach in jedem Fall."""
+    name = neuer_name("test")
+    anlegen(vorlage.verwalter_dsn, name)
+    try:
+        einspielen(dsn_fuer(vorlage.verwalter_dsn, dbname=name), *dateien)
         yield (dsn_fuer(vorlage.verwalter_dsn, dbname=name),
                dsn_fuer(vorlage.verwalter_dsn, dbname=name, user=ROLLE, password=vorlage.passwort))
     finally:
