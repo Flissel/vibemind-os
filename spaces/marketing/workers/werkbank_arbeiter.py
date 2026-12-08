@@ -626,7 +626,8 @@ def erklaer_marke(werk: dict) -> tuple[str, str, str] | None:
 def erklaer_rahmen(werk: dict, zeile: dict) -> dict | None:
     """Rahmen des Erklaervideos fuer eine Szene ({firma, titel, stufe, stufe_nr, stufen, figur, ...}) oder None.
     Eingeschaltet je Auftrag mit eingabe.stil = "erklaer" oder fuer alle mit WERKBANK_ERKLAER=1 (Vorgabe: aus).
-    Die Figur kommt aus eingabe.figur, sonst WERKBANK_FIGUR, sonst "tux"; in der ersten und letzten Szene ist sie gross."""
+    Die Figur kommt aus eingabe.figur, sonst WERKBANK_FIGUR, sonst "tux"; in der ersten und letzten Szene
+    und in Szenen mit der Bildart "avatar_gross" ist sie gross."""
     eingabe = werk.get("eingabe") if isinstance(werk.get("eingabe"), dict) else {}
     if eingabe.get("stil") != "erklaer" and os.environ.get("WERKBANK_ERKLAER", "").strip() != "1":
         return None
@@ -640,7 +641,8 @@ def erklaer_rahmen(werk: dict, zeile: dict) -> dict | None:
             "titel": str(gliederung.get("titel") or eingabe.get("thema") or "")[:60],
             "stufe": stufe[:60], "stufe_nr": namen.index(stufe) + 1 if stufe in namen else None, "stufen": len(namen),
             "figur": figur, "figur_name": figur.capitalize(),
-            "figur_gross": bool(nummern) and zeile.get("nr") in (nummern[0], nummern[-1])}
+            "figur_gross": (bool(nummern) and zeile.get("nr") in (nummern[0], nummern[-1]))
+                           or zeile.get("bildart") == "avatar_gross"}
 
 
 def _erzeugen(c: _Lauf, werk: dict) -> str | None:

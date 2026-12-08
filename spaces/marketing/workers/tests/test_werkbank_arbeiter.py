@@ -1301,6 +1301,16 @@ def test_erklaer_rahmen_nur_wenn_eingeschaltet(monkeypatch):
     assert erklaer_rahmen(_werk_erklaer(), zeile(3, stufe="Unbekannt"))["stufe_nr"] is None
 
 
+def test_figur_gross_bei_avatar_gross(monkeypatch):
+    from spaces.marketing.workers.werkbank_arbeiter import erklaer_rahmen
+    monkeypatch.setenv("WERKBANK_ERKLAER", "1")
+    w = _werk_erklaer()
+    assert erklaer_rahmen(w, zeile(2, stufe="Die Lösung", bildart="avatar_gross"))["figur_gross"] is True
+    assert erklaer_rahmen(w, zeile(2, stufe="Die Lösung", bildart="slide"))["figur_gross"] is False
+    assert erklaer_rahmen(w, zeile(1, stufe="Das Problem", bildart="slide"))["figur_gross"] is True
+    assert erklaer_rahmen(w, zeile(3, stufe="Die Lösung", bildart="slide"))["figur_gross"] is True
+
+
 def test_erklaer_rahmen_geht_an_den_render(F, monkeypatch):
     monkeypatch.delenv("WERKBANK_ERKLAER", raising=False)
     gesehen = []

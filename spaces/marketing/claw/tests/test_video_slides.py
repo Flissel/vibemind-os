@@ -110,6 +110,18 @@ def test_variante_aendert_das_layout():
     assert html_fuer([S("titel", 0), S("zahl", 2)], variante=3) == a      # variante % 3
 
 
+def test_layout_wechselt_mit_der_szenennummer():
+    for nr, erwartet in ((1, "v0"), (2, "v1"), (3, "v2")):
+        assert f'class="clip schritt {erwartet} ' in html_fuer([S("titel", 0), S("zahl", 2)], nr=nr, variante=0)
+    assert video_slides.layout_variante({"nr": 4, "variante": 0}) == 0
+    assert video_slides.layout_variante({}) == 0                                 # ohne Nummer wie Szene 1
+
+
+def test_layout_nochmal_verschiebt_weiter():
+    assert 'class="clip schritt v1 ' in html_fuer([S("titel", 0), S("zahl", 2)], nr=1, variante=1)
+    assert video_slides.layout_variante({"nr": 3, "variante": 1}) == 0
+
+
 def test_uebergang_blende_hat_ein_und_ausblendung():
     assert 'class="blende ein"' in html_fuer([S("titel", 0), S("zahl", 2)], uebergang="blende")
     assert "blende ein" not in html_fuer([S("titel", 0), S("zahl", 2)], uebergang="schnitt")
