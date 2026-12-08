@@ -16,11 +16,12 @@ from fastapi.responses import RedirectResponse, Response
 
 from spaces.marketing.api.oberflaeche import (assistent, bestellen, editor, entwuerfe, huelle, marke, medien, newsletter,
                                               plan, podcast, reels, teilen, vorlagen, werkbank)
+from spaces.marketing.api.oberflaeche import marke_ansicht                              # Marke (08.12.)
 
 SEITEN = (("/newsletter", newsletter), ("/entwuerfe", entwuerfe), ("/editor", editor), ("/vorlagen", vorlagen), ("/plan", plan), ("/marke", marke), ("/reels", reels),
           ("/podcast", podcast), ("/werkbank", werkbank))
 # Module mit eigenem Woerterbuch (der Sprachtest prueft jedes)
-MODULE_MIT_TEXTEN = (huelle, assistent, bestellen, teilen) + tuple(m for _, m in SEITEN)
+MODULE_MIT_TEXTEN = (huelle, assistent, bestellen, teilen, marke_ansicht) + tuple(m for _, m in SEITEN)
 
 router = APIRouter(prefix=huelle.PFAD, include_in_schema=False, dependencies=[Depends(huelle.zugang_vorab)])
 

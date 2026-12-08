@@ -1,0 +1,274 @@
+"""Markenseite (08.12.2026): oben das Markenblatt, darunter vier Gruppen statt 16 gleicher Kaesten.
+
+Das Markenblatt zeigt auf einen Blick, wie die Marke aussieht: Logo, die vier Farben gross, die Schriften mit
+ihrem lesbaren Namen, Sprechstimme und Webseite. Darunter die Gruppen Auftritt, Stimme, Inhalt und Recht und
+Kontakt, je mit "x von y": gefuellte Punkte offen, alle leeren Punkte einer Gruppe in genau einer Zeile mit
+Aufforderung, die Rechtsangaben eingeklappt. Abschnittsnamen sind Inhalt und bleiben in ihrer Sprache.
+
+Modell (GRUPPEN, stand, vollstaendig) und Darstellung (markenblatt_html, gruppen_html). marke.py ruft beides
+ueber profil_html; profil_quelle und formular_werte bleiben dort (Import im Rumpf gegen Kreisimporte)."""
+from __future__ import annotations
+
+from typing import Callable
+
+from spaces.marketing.api.oberflaeche.huelle import Kontext, e, farbfeld
+from spaces.marketing.claw.markenprofil import ABSCHNITT_REIHENFOLGE
+from spaces.marketing.claw.schriften import REGISTER as SCHRIFTEN
+
+# (Schluessel, Wert-Felder des Formulars, Abschnitte der Marke.md): jeder Abschnitt und jedes Feld genau einmal
+GRUPPEN: tuple[tuple[str, tuple[str, ...], tuple[str, ...]], ...] = (
+    ("auftritt", ("akzent", "zweitfarbe", "grund", "text", "schrift_anzeige", "schrift_text", "webseite"),
+     ("Bildstil",)),
+    ("stimme", ("stimme",), ("Ton", "Wörter", "Do & Don'ts", "Stimme")),
+    ("inhalt", (), ("Kurz gesagt", "Wer wir sind", "Menschen", "Zielgruppe", "Angebote", "Abgrenzung",
+                    "Fakten und Zahlen", "Kanäle")),
+    ("recht", (), ("Kontakt und Impressum",)),
+)
+FARBEN = ("akzent", "zweitfarbe", "grund", "text")
+SCHRIFT_ARTEN = (("schrift_anzeige", "s_anzeige"), ("schrift_text", "s_text"))
+FARBE_KANTE = 56
+
+TEXTE = {
+    "de": {
+        "blatt": "Markenblatt",
+        "kein_profil": "Noch kein Branding für diese Firma.",
+        "logo": "Logo",
+        "logo_dunkel": "Logo für dunkle Flächen",
+        "f_akzent": "Akzent", "f_zweitfarbe": "Fläche", "f_grund": "Grund", "f_text": "Text",
+        "s_anzeige": "Überschriften: {name}",
+        "s_text": "Fließtext: {name}",
+        "sprechstimme": "Sprechstimme: {name}",
+        "webseite": "Webseite: {adresse}",
+        "stand": "Stand: {stand}",
+        "spiegel_nie": "Spiegel noch nie gesetzt: {grund}",
+        "spiegel_alt": "Spiegel veraltet seit {datum}: {grund}",
+        "g_auftritt": "Auftritt", "g_stimme": "Stimme", "g_inhalt": "Inhalt", "g_recht": "Recht und Kontakt",
+        "x_von_y": "{fertig} von {gesamt}",
+        "p_logo": "Logo", "p_farben": "Farben", "p_schriften": "Schriften", "p_webseite": "Webseite",
+        "p_stimme": "Sprechstimme", "p_impressum": "Impressum", "p_abmelde_hinweis": "Abmeldehinweis",
+        "p_vermittlerangaben": "Vermittlerangaben",
+        "oben_im_blatt": "Steht oben im Markenblatt.",
+        "offen": "Noch offen: {was} → {ruf}",
+        "ruf_auftritt": "Erzähl dem Assistenten im Chat, wie deine Marke aussieht.",
+        "ruf_stimme": "Erzähl dem Assistenten im Chat, wie deine Marke spricht.",
+        "ruf_inhalt": "Erzähl dem Assistenten im Chat, wer ihr seid und was ihr anbietet.",
+        "ruf_recht": "Gib die Angaben dem Assistenten im Chat.",
+        "recht_voll": "Rechtsangaben ansehen (vollständig)",
+        "recht_offen": "Rechtsangaben ansehen (noch nicht vollständig)",
+    },
+    "en": {
+        "blatt": "Brand sheet",
+        "kein_profil": "No branding for this company yet.",
+        "logo": "Logo",
+        "logo_dunkel": "Logo for dark backgrounds",
+        "f_akzent": "Accent", "f_zweitfarbe": "Surface", "f_grund": "Background", "f_text": "Text",
+        "s_anzeige": "Headings: {name}",
+        "s_text": "Body text: {name}",
+        "sprechstimme": "Speaking voice: {name}",
+        "webseite": "Website: {adresse}",
+        "stand": "As of: {stand}",
+        "spiegel_nie": "Mirror never set: {grund}",
+        "spiegel_alt": "Mirror out of date since {datum}: {grund}",
+        "g_auftritt": "Look", "g_stimme": "Voice", "g_inhalt": "Content", "g_recht": "Legal and contact",
+        "x_von_y": "{fertig} of {gesamt}",
+        "p_logo": "Logo", "p_farben": "Colours", "p_schriften": "Fonts", "p_webseite": "Website",
+        "p_stimme": "Speaking voice", "p_impressum": "Imprint", "p_abmelde_hinweis": "Unsubscribe notice",
+        "p_vermittlerangaben": "Intermediary details",
+        "oben_im_blatt": "Shown above in the brand sheet.",
+        "offen": "Still missing: {was} → {ruf}",
+        "ruf_auftritt": "Tell the assistant in the chat what your brand looks like.",
+        "ruf_stimme": "Tell the assistant in the chat how your brand speaks.",
+        "ruf_inhalt": "Tell the assistant in the chat who you are and what you offer.",
+        "ruf_recht": "Give the details to the assistant in the chat.",
+        "recht_voll": "Show legal details (complete)",
+        "recht_offen": "Show legal details (not complete yet)",
+    },
+}
+
+
+def _dict(wert) -> dict:
+    return wert if isinstance(wert, dict) else {}
+
+
+def _text(quelle, name: str) -> str:
+    """Getrimmter Text oder "", fremde Typen zaehlen als leer."""
+    wert = quelle.get(name) if isinstance(quelle, dict) else None
+    return wert.strip() if isinstance(wert, str) else ""
+
+
+def _absatz(text: str) -> str:
+    return e(text).replace("\n", "<br>")
+
+
+# --- Modell -------------------------------------------------------------------------------------
+
+def stand(werte: dict, abschnitte: dict, pflichtteil: dict, hat_logo: bool) -> list[dict]:
+    """Je Gruppe ihre Punkte (gefuellt oder nicht) und "fertig von gesamt". Rein, wirft nie."""
+    def punkt(schluessel: str, art: str, gefuellt) -> dict:
+        return {"schluessel": schluessel, "art": art, "gefuellt": bool(gefuellt)}
+
+    aus = []
+    for schluessel, _felder, namen in GRUPPEN:
+        teile = [punkt(n, "abschnitt", _text(abschnitte, n)) for n in namen]
+        if schluessel == "auftritt":
+            punkte = [punkt("logo", "logo", hat_logo is True), punkt("farben", "farben", _text(werte, "akzent")),
+                      punkt("schriften", "schriften", _text(werte, "schrift_anzeige") or _text(werte, "schrift_text")),
+                      *teile, punkt("webseite", "wert", _text(werte, "webseite"))]
+        elif schluessel == "stimme":
+            punkte = [*teile, punkt("stimme", "wert", _text(werte, "stimme"))]
+        elif schluessel == "recht":
+            punkte = [punkt("impressum", "pflicht", _text(pflichtteil, "impressum")),
+                      punkt("abmelde_hinweis", "pflicht", _text(pflichtteil, "abmelde_hinweis")), *teile]
+            if _text(pflichtteil, "vermittlerangaben"):        # nicht jede Marke braucht sie
+                punkte.append(punkt("vermittlerangaben", "pflicht", True))
+        else:
+            punkte = teile
+        aus.append({"gruppe": schluessel, "punkte": punkte, "fertig": sum(p["gefuellt"] for p in punkte),
+                    "gesamt": len(punkte)})
+    return aus
+
+
+def vollstaendig(gruppen: list[dict]) -> tuple[int, int]:
+    """(fertig, gesamt) ueber alle Gruppen."""
+    def zahl(g, name: str) -> int:
+        wert = g.get(name) if isinstance(g, dict) else 0
+        return wert if isinstance(wert, int) else 0
+    liste = gruppen if isinstance(gruppen, list) else []
+    return sum(zahl(g, "fertig") for g in liste), sum(zahl(g, "gesamt") for g in liste)
+
+
+# --- Daten aus der Antwort von daten.marke ------------------------------------------------------
+
+def _logos(d: dict) -> list[tuple[str, str]]:
+    """(Schluessel, data-URL) der Logos, die die Pruefung aus marke.py bestehen."""
+    from spaces.marketing.api.oberflaeche import marke     # im Rumpf: marke importiert dieses Modul
+    g = _dict(_dict(d.get("spiegel")).get("gestalt"))
+    bilder = [(s, str(g.get(s) or "")) for s in ("logo", "logo_dunkel")]
+    return [(s, bild) for s, bild in bilder if marke._BILD_DATEN.fullmatch(bild)]
+
+
+def _schrift(name: str) -> str:
+    """Lesbarer Familienname ("Playfair Display"); eine unbekannte, aber gueltige Kennung bleibt stehen."""
+    from spaces.marketing.api.oberflaeche import marke
+    if not isinstance(name, str) or not marke._SCHRIFT.fullmatch(name):
+        return ""
+    return str(_dict(SCHRIFTEN.get(name)).get("familie") or name)
+
+
+def _werte(d: dict) -> tuple[dict, dict, dict]:
+    """(Werte mit Ersatz aus dem Spiegel, Abschnitte wie im Profil, Pflichtteil)."""
+    from spaces.marketing.api.oberflaeche import marke
+    werte, _ = marke.formular_werte(d)
+    _, abschnitte = marke.profil_quelle(d)
+    return werte, abschnitte, _dict(d.get("pflichtteil"))
+
+
+# --- Markenblatt --------------------------------------------------------------------------------
+
+def _farbe_gross(k: Kontext, name: str, wert: str) -> str:
+    if not farbfeld(wert):                                  # dieselbe Pruefung wie das kleine Farbfeld
+        return ""
+    n = FARBE_KANTE
+    return (f'<figure class="farbe-blatt"><svg class="farbe-gross" width="{n}" height="{n}" viewBox="0 0 {n} {n}" '
+            f'aria-hidden="true"><rect width="{n}" height="{n}" rx="10" fill="{wert}" stroke="#8888"/></svg>'
+            f'<figcaption>{e(k.t(TEXTE, "f_" + name))}<span class="meta">{e(wert)}</span></figcaption></figure>')
+
+
+def markenblatt_html(k: Kontext, d: dict) -> str:
+    d = _dict(d)
+    sp = _dict(d.get("spiegel"))
+    g = _dict(sp.get("gestalt"))
+    stand_text = str(sp.get("stand") or "")
+    werte, _, _ = _werte(d)
+    inhalt = []
+    klasse = {"logo": "", "logo_dunkel": ' class="dunkel"'}
+    logos = "".join(f'<div{klasse[s]}><img src="{e(bild)}" alt="{e(k.t(TEXTE, s))}"></div>' for s, bild in _logos(d))
+    if logos:
+        inhalt.append(f'<div class="logos">{logos}</div>')
+    farben = "".join(_farbe_gross(k, n, werte.get(n, "")) for n in FARBEN)
+    if farben:
+        inhalt.append(f'<div class="farben-blatt">{farben}</div>')
+    zeilen = [k.t(TEXTE, art, name=_schrift(werte.get(feld, ""))) for feld, art in SCHRIFT_ARTEN
+              if _schrift(werte.get(feld, ""))]
+    if werte.get("stimme"):
+        zeilen.append(k.t(TEXTE, "sprechstimme", name=werte["stimme"]))
+    if werte.get("webseite"):
+        zeilen.append(k.t(TEXTE, "webseite", adresse=werte["webseite"]))
+    if zeilen:
+        inhalt.append('<ul class="blatt-angaben">' + "".join(f"<li>{e(z)}</li>" for z in zeilen) + "</ul>")
+    teile = [f'<h2>{e(k.t(TEXTE, "blatt"))}</h2>']
+    if not inhalt and not g and not stand_text:
+        teile.append(f'<p><b>{e(k.t(TEXTE, "kein_profil"))}</b></p>')
+    teile += inhalt
+    if stand_text:
+        teile.append(f'<p class="meta">{e(k.t(TEXTE, "stand", stand=stand_text))}</p>')
+    if sp.get("fehler"):
+        grund = str(sp["fehler"])
+        satz = (k.t(TEXTE, "spiegel_alt", datum=k.datum(sp.get("gespiegelt_am")), grund=grund)
+                if sp.get("gespiegelt_am") else k.t(TEXTE, "spiegel_nie", grund=grund))
+        teile.append(f'<p class="fehler">{e(satz)}</p>')
+    roh = d.get("profil_hinweise")
+    hinweise = [str(h) for h in roh if str(h).strip()] if isinstance(roh, list) else []
+    if hinweise:
+        teile.append('<ul class="fehler">' + "".join(f"<li>{e(h)}</li>" for h in hinweise) + "</ul>")
+    return '<section class="markenblatt">' + "".join(teile) + "</section>"
+
+
+# --- Gruppen ------------------------------------------------------------------------------------
+
+def _punkt_name(k: Kontext, p: dict) -> str:
+    return p["schluessel"] if p["art"] == "abschnitt" else k.t(TEXTE, "p_" + p["schluessel"])
+
+
+def _punkt_text(k: Kontext, p: dict, werte: dict, abschnitte: dict, pflicht: dict) -> str:
+    """Was zu einem gefuellten Punkt auf der Seite steht (schon maskiert)."""
+    art, s = p["art"], p["schluessel"]
+    if art == "logo":
+        return e(k.t(TEXTE, "oben_im_blatt"))
+    if art == "farben":                         # nur gueltige Farben, wie im Markenblatt
+        return e(", ".join(f'{k.t(TEXTE, "f_" + n)} {werte[n]}' for n in FARBEN if farbfeld(werte.get(n))))
+    if art == "schriften":                      # nur gueltige Kennungen, als Familienname
+        return e(", ".join(k.t(TEXTE, a, name=_schrift(werte.get(f, ""))) for f, a in SCHRIFT_ARTEN
+                           if _schrift(werte.get(f, ""))))
+    if art == "wert":
+        return _absatz(_text(werte, s))
+    if art == "pflicht":
+        return _absatz(_text(pflicht, s))
+    return _absatz(_text(abschnitte, s))
+
+
+def _weitere_abschnitte(d: dict, abschnitte: dict) -> list[str]:
+    """Abschnitte ausserhalb der 14 bekannten (etwa von Hand in die Marke.md geschrieben): sie zaehlen nicht mit,
+    bleiben aber sichtbar, wenn sie Text haben. Reihenfolge wie in der Marke.md."""
+    roh = d.get("abschnitt_namen")
+    namen = [n for n in roh if isinstance(n, str) and n.strip()] if isinstance(roh, list) else []
+    namen += [n for n in abschnitte if isinstance(n, str) and n not in namen]
+    return [n for n in namen if n not in ABSCHNITT_REIHENFOLGE and _text(abschnitte, n)]
+
+
+def gruppen_html(k: Kontext, d: dict, aendern: str | None = None,
+                 formular: Callable[[str], str] | None = None) -> str:
+    """Die vier Gruppen. Mit `formular` haengt die Gruppe, die `aendern` nennt, ihr Formular an (Rechtsangaben
+    haben keins); ohne `formular` zeigt jede Gruppe nur an."""
+    d = _dict(d)
+    werte, abschnitte, pflicht = _werte(d)
+    teile = []
+    for g in stand(werte, abschnitte, pflicht, bool(_logos(d))):
+        s = g["gruppe"]
+        eintraege = [f'<dt>{e(_punkt_name(k, p))}</dt><dd>{_punkt_text(k, p, werte, abschnitte, pflicht)}</dd>'
+                     for p in g["punkte"] if p["gefuellt"]]
+        if s == "inhalt":
+            eintraege += [f'<dt>{e(n)}</dt><dd>{_absatz(_text(abschnitte, n))}</dd>'
+                          for n in _weitere_abschnitte(d, abschnitte)]
+        liste = f'<dl class="punkte">{"".join(eintraege)}</dl>' if eintraege else ""
+        if s == "recht" and liste:
+            kopf = k.t(TEXTE, "recht_voll" if g["fertig"] == g["gesamt"] else "recht_offen")
+            liste = f'<details class="aufklapp recht"><summary>{e(kopf)}</summary>{liste}</details>'
+        leer = ", ".join(_punkt_name(k, p) for p in g["punkte"] if not p["gefuellt"])
+        offen = (f'<p class="offen">{e(k.t(TEXTE, "offen", was=leer, ruf=k.t(TEXTE, "ruf_" + s)))}</p>'
+                 if leer else "")
+        extra = formular(s) if formular is not None and aendern == s and s != "recht" else ""
+        zahl = k.t(TEXTE, "x_von_y", fertig=g["fertig"], gesamt=g["gesamt"])
+        teile.append(f'<section class="gruppe" id="gruppe-{s}"><h2>{e(k.t(TEXTE, "g_" + s))} '
+                     f'<span class="stand">{e(zahl)}</span></h2>{liste}{offen}{extra}</section>')
+    return "".join(teile)

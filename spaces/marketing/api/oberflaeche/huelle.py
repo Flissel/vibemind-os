@@ -840,6 +840,24 @@ ol.verlauf li { border-left: 3px solid var(--akzent); background: var(--flaeche2
   .chat-leiste { position: static; }
   .vm-chat { height: 60vh; }
 }
+/* Marke (08.12.): Markenblatt, Gruppen, Liste aller Marken */
+section.markenblatt, section.gruppe { display: block; background: var(--flaeche); border: 1px solid var(--linie-leise);
+  border-radius: 14px; padding: 14px 18px; margin: 0 0 1rem; }
+section.markenblatt { margin-top: 1.4rem; }
+section.markenblatt > h2 { margin: 0 0 .7rem; }
+.farben-blatt { display: flex; flex-wrap: wrap; gap: 12px 20px; margin: 12px 0; }
+.farben-blatt figure { margin: 0; display: flex; flex-direction: column; gap: 6px; font-size: .85rem; }
+.farben-blatt figcaption .meta { display: block; font-variant-numeric: tabular-nums; }
+svg.farbe-gross { display: block; }
+ul.blatt-angaben { list-style: none; padding: 0; margin: 8px 0; } ul.blatt-angaben li { margin: 2px 0; }
+section.gruppe > h2 { display: flex; flex-wrap: wrap; align-items: baseline; gap: .6rem; margin: 0 0 .5rem;
+  font-size: 1rem; font-weight: 600; text-transform: none; letter-spacing: 0; color: var(--text); }
+section.gruppe .stand { font-size: .8rem; font-weight: 600; color: var(--leise); font-variant-numeric: tabular-nums; }
+dl.punkte { margin: 0; } dl.punkte dt { font-weight: 600; margin-top: 8px; }
+dl.punkte dd { margin: 2px 0 0; color: var(--leise); max-width: 72ch; }
+p.offen { margin: 10px 0 0; padding: .5rem .8rem; border-left: 3px solid var(--linie); background: var(--flaeche2);
+  border-radius: 0 10px 10px 0; font-size: .9rem; color: var(--leise); }
+details.aufklapp.recht { margin: 4px 0 0; }
 """
 
 
