@@ -869,6 +869,14 @@ a.knopf.leise { min-height: 32px; padding: 3px 12px; font-size: .85rem; color: v
 a.knopf.leise:hover { color: var(--text); border-color: var(--linie); }
 section.gruppe .editor { margin: 6px 0 0; }
 .editor p.knoepfe { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.marke-reiter .reiter { margin-top: 0; }
+section.neue-marke { margin: 0 0 1.2rem; } section.neue-marke > h2 { margin: 0 0 .4rem; }
+.neue-marke .anlegen input[type=url] { font: inherit; padding: 6px 10px; min-width: 260px; border: 1px solid var(--linie);
+  border-radius: 10px; background: var(--flaeche2); color: var(--text); }
+ul.marken-liste { list-style: none; padding: 0; margin: 0; display: flex; flex-direction: column; gap: .7rem; }
+.marke-zeile p.titel { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; }
+.marke-aktionen { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 8px; }
+.marke-aktionen .anlegen { margin: 0; }
 """
 
 

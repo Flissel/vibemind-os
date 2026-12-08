@@ -46,6 +46,7 @@ def d(monkeypatch):
 
     monkeypatch.setattr(daten, "marke", _marke)
     monkeypatch.setattr(daten, "einrichtungen", lambda: OFFEN)
+    monkeypatch.setattr(daten, "marken_alle", lambda: [{**FIRMEN[0], "einrichtung": None}, *OFFEN])   # 09.12.
     monkeypatch.setattr(daten, "marke_neu", lambda n, w, v: gerufen["neu"].append((n, w, v)) or NEU)
     monkeypatch.setattr(daten, "einrichtung_abschliessen", lambda m, v: gerufen["ab"].append(m))
     monkeypatch.setattr(daten, "einrichtung_abbrechen", lambda m, v: gerufen["abbr"].append(m))
@@ -69,11 +70,12 @@ def _post(c, pfad, felder, csrf=True):
 
 
 def test_marke_seite_hat_neue_marke_und_liste_in_einrichtung(c, d):
-    r = c.get("/oberflaeche/marke", headers=H)
+    # seit 09.12. stehen "Neue Marke" und der Weg in die Einrichtung im Reiter "Alle Marken"
+    r = c.get("/oberflaeche/marke?ansicht=alle", headers=H)
     assert r.status_code == 200
     assert 'action="/oberflaeche/marke/neu"' in r.text and 'name="name"' in r.text
     assert f'href="/oberflaeche/marke?einrichtung={NEU}"' in r.text and "Beispiel Werkstatt" in r.text
-    assert d["marke"] == ["alpha"]
+    assert d["marke"] == []                                           # die Liste liest kein Profil
 
 
 def test_neue_marke_startet_einrichtung_und_fuehrt_hin(c, d):
@@ -120,7 +122,9 @@ def test_anlegen_nur_wenn_erlaubt_und_assistent_frei(c, d):
 
 def test_unbekannte_einrichtung_zeigt_die_gewaehlte_firma(c, d):
     r = c.get("/oberflaeche/marke?einrichtung=gibt-es-nicht", headers=H)
-    assert r.status_code == 200 and "in Einrichtung" not in r.text and d["marke"] == ["alpha"]
+    # "– in Einrichtung" ist der Kopf der Einrichtungsseite (der Hinweis "1 Marke ist in Einrichtung" bleibt)
+    assert r.status_code == 200 and "– in Einrichtung" not in r.text and d["marke"] == ["alpha"]
+    assert "einrichtung/abbrechen" not in r.text
 
 
 def test_anlegen_setzt_firma_und_abbrechen_loescht_nichts(c, d):
@@ -128,7 +132,7 @@ def test_anlegen_setzt_firma_und_abbrechen_loescht_nichts(c, d):
     assert r.status_code == 303 and r.headers["location"] == "/oberflaeche/marke?angelegt=1"
     assert f"{huelle.COOKIE_FIRMA}={NEU}" in r.headers["set-cookie"] and d["ab"] == [NEU]
     r = _post(c, "/oberflaeche/marke/einrichtung/abbrechen", {"einrichtung": NEU})
-    assert r.status_code == 303 and r.headers["location"] == "/oberflaeche/marke?abgebrochen=1"
+    assert r.status_code == 303 and r.headers["location"] == "/oberflaeche/marke?ansicht=alle&abgebrochen=1"
     assert "set-cookie" not in r.headers and d["abbr"] == [NEU]
 
 

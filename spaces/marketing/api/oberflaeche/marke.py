@@ -18,7 +18,10 @@ Seit Stufe B, Tag 3 (25.11.2026) auch bearbeitbar, ohne Skript und wie in Sales 
 - Seit 08.12.2026 zeigt das Profil oben das Markenblatt und darunter vier Gruppen statt 16 Kaesten
   (marke_ansicht.py). Das lange Formular "Profil bearbeiten" ist weg: Hauptweg ist der Chat, still daneben
   "Von Hand ändern" je Gruppe mit nur ihren Feldern. Der Server setzt daraus das ganze Formular zusammen
-  (formular_lesen), weil die API fehlende Abschnitte sonst leert."""
+  (formular_lesen), weil die API fehlende Abschnitte sonst leert.
+- Seit 09.12.2026 zwei Reiter: "Diese Marke" (Profil wie bisher) und "Alle Marken" (?ansicht=alle,
+  marken_liste.py) mit jeder Marke, ihrem Stand und Oeffnen/Fortsetzen/Abbrechen. "Neue Marke" steht dort offen;
+  Abbrechen fuehrt dorthin, die Einrichtungsseite fuehrt dorthin zurueck."""
 from __future__ import annotations
 
 import re
@@ -89,10 +92,13 @@ TEXTE = {
         "n_name": "Firmenname",
         "n_webseite": "Webseite (optional)",
         "n_starten": "Einrichtung starten",
-        "in_einrichtung": "In Einrichtung:",
+        "in_einrichtung_1": "1 Marke ist in Einrichtung",
+        "in_einrichtung_n": "{n} Marken sind in Einrichtung",
+        # Reiter (09.12.)
+        "r_diese": "Diese Marke", "r_alle": "Alle Marken", "r_beschriftung": "Ansicht der Marken",
         "e_titel": "Neue Marke",
         "e_kopf": "{name} – in Einrichtung",
-        "e_zurueck": "Zurück zu {name}",
+        "e_zurueck": "Zurück zu allen Marken",
         "e_schritt": "Schritt {n} von {gesamt}",
         "e_fehlt": "fehlt: {was}",
         "e_hinweis": "Der Assistent rechts fragt nach, was noch fehlt. Was er einträgt, steht unten im Profil.",
@@ -101,8 +107,6 @@ TEXTE = {
         "e_anlegen": "Marke anlegen",
         "e_abbrechen": "Einrichtung abbrechen",
         "angelegt": "Die Marke ist angelegt und jetzt die gewählte Firma.",
-        "abgebrochen": "Die Einrichtung ist abgebrochen. Gelöscht wurde nichts: mit „Neue Marke“ und "
-                       "demselben Namen geht es später weiter.",
         "f_name": "Bitte einen Firmennamen angeben (höchstens {max} Zeichen).",
         "f_webseite": "Bitte eine Webseite mit https:// angeben oder das Feld leer lassen.",
         "f_einrichtung": "Diese Einrichtung läuft nicht mehr. Bitte die Seite neu laden.",
@@ -143,10 +147,12 @@ TEXTE = {
         "n_name": "Company name",
         "n_webseite": "Website (optional)",
         "n_starten": "Start setup",
-        "in_einrichtung": "In setup:",
+        "in_einrichtung_1": "1 brand is in setup",
+        "in_einrichtung_n": "{n} brands are in setup",
+        "r_diese": "This brand", "r_alle": "All brands", "r_beschriftung": "Brand view",
         "e_titel": "New brand",
         "e_kopf": "{name} – in setup",
-        "e_zurueck": "Back to {name}",
+        "e_zurueck": "Back to all brands",
         "e_schritt": "Step {n} of {gesamt}",
         "e_fehlt": "missing: {was}",
         "e_hinweis": "The assistant on the right asks for what is still missing. What it fills in shows up in "
@@ -156,8 +162,6 @@ TEXTE = {
         "e_anlegen": "Create brand",
         "e_abbrechen": "Cancel setup",
         "angelegt": "The brand has been created and is now the selected company.",
-        "abgebrochen": "The setup has been cancelled. Nothing was deleted: use “New brand” with the same name "
-                       "to continue later.",
         "f_name": "Please enter a company name (at most {max} characters).",
         "f_webseite": "Please enter a website starting with https:// or leave the field empty.",
         "f_einrichtung": "This setup is no longer running. Please reload the page.",
@@ -301,31 +305,37 @@ async def einrichtung_finden(wert: object) -> dict | None:
 
 
 def neue_marke_html(k: Kontext) -> str:
-    return (huelle.neu_bereich(k, "marke", "neue-marke") + f'<summary>{e(k.t(TEXTE, "neue_marke"))}</summary>'
+    """Formular "Neue Marke"; seit 09.12. offen oben im Reiter "Alle Marken" statt aufklappbar."""
+    return (f'<section class="karte neue-marke" id="neue-marke"><h2>{e(k.t(TEXTE, "neue_marke"))}</h2>'
             f'<form method="post" action="{SEITE}/neu" class="anlegen">{_csrf()}'
             f'<p class="meta">{e(k.t(TEXTE, "neue_marke_hinweis"))}</p>'
             f'<label><span>{e(k.t(TEXTE, "n_name"))}</span> '
             f'<input type="text" name="name" maxlength="{NAME_MAX}" required></label>'
             f'<label><span>{e(k.t(TEXTE, "n_webseite"))}</span> '
             f'<input type="url" name="webseite" maxlength="{WEBSEITE_MAX}" placeholder="https://…"></label>'
-            f'<p><button type="submit">{e(k.t(TEXTE, "n_starten"))}</button></p></form></details>')
+            f'<p><button type="submit">{e(k.t(TEXTE, "n_starten"))}</button></p></form></section>')
 
 
-def in_einrichtung_html(k: Kontext, offene: list[dict]) -> str:
-    links = " · ".join(f'<a href="{e(_adresse(x["id"]))}">{e(str(x.get("name") or x["id"]))}</a>' for x in offene)
-    return f'<p class="meta">{e(k.t(TEXTE, "in_einrichtung"))} {links}</p>' if links else ""
+def in_einrichtung_html(k: Kontext, anzahl: int) -> str:
+    """Seit 09.12. nur die Zahl laufender Einrichtungen; der Verweis fuehrt in den Reiter "Alle Marken"."""
+    from spaces.marketing.api.oberflaeche import marken_liste     # im Rumpf: marken_liste importiert marke
+    if anzahl < 1:
+        return ""
+    text = k.t(TEXTE, "in_einrichtung_1") if anzahl == 1 else k.t(TEXTE, "in_einrichtung_n", n=anzahl)
+    return f'<p class="meta"><a href="{e(marken_liste.adresse())}">{e(text)}</a></p>'
 
 
 def einrichtung_kopf_html(k: Kontext, d: dict, eintrag: dict) -> str:
-    """Ueber dem Profil einer Einrichtung: Name, Rueckweg, Fortschritt je Schritt, Anlegen nur wenn die API es
-    erlaubt und der Assistent nicht arbeitet, Abbrechen immer (wie sales-claw einrichtung_kopf_html)."""
+    """Ueber dem Profil einer Einrichtung: Name, Rueckweg (seit 09.12. in den Reiter "Alle Marken"), Fortschritt
+    je Schritt, Anlegen nur wenn die API es erlaubt und der Assistent nicht arbeitet, Abbrechen immer (wie
+    sales-claw einrichtung_kopf_html)."""
+    from spaces.marketing.api.oberflaeche import marken_liste     # im Rumpf: marken_liste importiert marke
     ein = eintrag["id"]
     name = str(d.get("name") or eintrag.get("name") or ein)
-    bisher = next((str(f.get("name") or f["id"]) for f in k.firmen if f.get("id") == k.firma), k.firma or "")
     stand = _dict(d.get("einrichtung_stand"))
     roh = stand.get("schritte")
     schritte = [s for s in roh if isinstance(s, dict)] if isinstance(roh, list) else []
-    teile = [f'<p><a href="{SEITE}">{e(k.t(TEXTE, "e_zurueck", name=bisher))}</a></p>',
+    teile = [f'<p><a href="{e(marken_liste.adresse())}">{e(k.t(TEXTE, "e_zurueck"))}</a></p>',
              f'<h2>{e(k.t(TEXTE, "e_kopf", name=name))}</h2>']
     if schritte:
         n = stand.get("naechster") if isinstance(stand.get("naechster"), int) else len(schritte)
@@ -355,13 +365,34 @@ def einrichtung_kopf_html(k: Kontext, d: dict, eintrag: dict) -> str:
 
 def _meldung(k: Kontext) -> str:
     q = k.request.query_params
-    for schluessel in ("gesendet", "unveraendert", "uebernommen", "verworfen", "angelegt", "abgebrochen"):
+    for schluessel in ("gesendet", "unveraendert", "uebernommen", "verworfen", "angelegt"):
         if q.get(schluessel) == "1":
             return f'<p class="erfolg">{e(k.t(TEXTE, schluessel))}</p>'
     return ""
 
 
+async def reiter_html(k: Kontext, aktiv: str) -> tuple[str, list[dict] | None]:
+    """Reiter "Diese Marke" und "Alle Marken (n)" und die gelesenen Marken; ein Lesefehler kostet nur die Zahl."""
+    from spaces.marketing.api.oberflaeche import marken_liste
+    try:
+        marken = await marken_liste.alle(k)
+    except daten.DatenFehler:
+        marken = None
+    eintraege = [("diese", k.t(TEXTE, "r_diese"), None),
+                 (marken_liste.ANSICHT, k.t(TEXTE, "r_alle"), len(marken) if marken is not None else None)]
+    nav = huelle.reiter(eintraege, aktiv, lambda s: marken_liste.adresse() if s == marken_liste.ANSICHT else SEITE,
+                        k.t(TEXTE, "r_beschriftung"))
+    return f'<div class="marke-reiter">{nav}</div>', marken
+
+
 async def bauen(k: Kontext) -> tuple[str, str]:
+    from spaces.marketing.api.oberflaeche import marken_liste
+    if k.request.query_params.get("ansicht") == marken_liste.ANSICHT:
+        # Reiter "Alle Marken" (09.12.): keine eigene Chat-Leiste, kein Profil gelesen
+        k.hinweis = k.t(marken_liste.TEXTE, "hinweis")
+        liste = await marken_liste.liste_html(k)
+        reiter, _ = await reiter_html(k, marken_liste.ANSICHT)
+        return k.t(marken_liste.TEXTE, "titel"), reiter + liste
     k.hinweis = k.t(TEXTE, "hinweis")
     eintrag = await einrichtung_finden(k.request.query_params.get("einrichtung"))
     ein = eintrag["id"] if eintrag else None
@@ -376,23 +407,22 @@ async def bauen(k: Kontext) -> tuple[str, str]:
     if d.get("uebernahme") == "laeuft":
         stand.append(f'<p class="meta">{e(k.t(TEXTE, "uebernahme_laeuft"))}</p>')
     from spaces.marketing.api.oberflaeche import assistent   # im Rumpf wie in entwuerfe
+    reiter = ""
     if ein:
         haupt = (einrichtung_kopf_html(k, d, eintrag) + "".join(stand) + vorschlag_html(k, d, ein)
                  + profil_html(k, d))
     else:
-        try:
-            offene = await run_in_threadpool(daten.einrichtungen)
-        except daten.DatenFehler:
-            offene = []                       # die Liste ist Beiwerk: ein Fehler blendet sie nur aus
+        reiter, marken = await reiter_html(k, "diese")
+        laufend = sum(1 for m in marken or [] if m.get("einrichtung") == "laeuft")  # Lesefehler: kein Hinweis
         # Seit 08.12. kein "Profil bearbeiten" mehr: der Weg ist der Chat rechts, still daneben "Von Hand ändern"
-        # je Gruppe. Im Kopf bleibt nur "Neue Marke" (oeffnet sein Formular oben).
-        k.aktionen = [(k.t(TEXTE, "neue_marke"), k.neu_ziel("marke"), False)]
-        haupt = (_meldung(k) + neue_marke_html(k) + in_einrichtung_html(k, offene)
+        # je Gruppe. Im Kopf bleibt nur "Neue Marke"; seit 09.12. fuehrt es in den Reiter "Alle Marken".
+        k.aktionen = [(k.t(TEXTE, "neue_marke"), marken_liste.adresse(), False)]
+        haupt = (_meldung(k) + in_einrichtung_html(k, laufend)
                  + "".join(stand) + vorschlag_html(k, d) + profil_html(k, d, von_hand=True))
     leiste = assistent.leiste(k, "marke", ein)
     if not leiste:
-        return titel, haupt
-    return titel, f'<div class="mit-chat"><div class="haupt">{haupt}</div>{leiste}</div>'
+        return titel, reiter + haupt
+    return titel, f'{reiter}<div class="mit-chat"><div class="haupt">{haupt}</div>{leiste}</div>'
 
 
 # --- Formulare ----------------------------------------------------------------------------------
@@ -517,8 +547,9 @@ def _einrichtung_aktion(aktion: str):
                 await run_in_threadpool(daten.einrichtung_abbrechen, eintrag["id"], VON)
         except daten.DatenFehler as f:
             return huelle.daten_fehlerseite(s, f)
-        if aktion == "abbrechen":
-            return RedirectResponse(_adresse(None, "abgebrochen"), status_code=303)
+        if aktion == "abbrechen":                 # seit 09.12. in den Reiter "Alle Marken"
+            from spaces.marketing.api.oberflaeche import marken_liste
+            return RedirectResponse(marken_liste.adresse(abgebrochen=1), status_code=303)
         # Jetzt aktiv: sie wird die gewaehlte Firma (wie in Sales)
         antwort = RedirectResponse(_adresse(None, "angelegt"), status_code=303)
         antwort.set_cookie(huelle.COOKIE_FIRMA, eintrag["id"], max_age=huelle.COOKIE_JAHR, httponly=True,

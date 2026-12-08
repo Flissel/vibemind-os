@@ -522,10 +522,11 @@ def test_plan_hat_einen_hauptknopf_marke_keinen(c, a):
     assert 'id="neu-eintrag">' in r.text and 'id="neu-kampagne">' in r.text
     assert 'id="neu-kampagne" open>' in c.get(f"{PLAN}?monat=2026-12&neu=kampagne", headers=H).text
     # Marke seit 08.12.: kein "Profil bearbeiten" mehr (Hauptweg ist der Chat), im Kopf nur "Neue Marke";
-    # ein alter Verweis ?neu=profil zeigt einfach die Seite
+    # ein alter Verweis ?neu=profil zeigt einfach die Seite. Seit 09.12. fuehrt "Neue Marke" in den Reiter
+    # "Alle Marken" (dort steht das Formular offen); ein alter Verweis ?neu=marke zeigt ebenfalls die Seite.
     r = c.get(f"{MARKE}?neu=profil", headers=H)
     kopf = r.text.split("</header>")[0]
     assert kopf.count('class="knopf primaer"') == 0 and 'href="/oberflaeche/marke?neu=profil"' not in kopf
-    assert '<a class="knopf" href="/oberflaeche/marke?neu=marke">Neue Marke</a>' in kopf
-    assert 'id="neu-profil"' not in r.text and 'id="neu-marke">' in r.text
-    assert 'id="neu-marke" open>' in c.get(f"{MARKE}?neu=marke", headers=H).text
+    assert '<a class="knopf" href="/oberflaeche/marke?ansicht=alle">Neue Marke</a>' in kopf
+    assert 'id="neu-profil"' not in r.text and 'id="neu-marke"' not in r.text
+    assert c.get(f"{MARKE}?neu=marke", headers=H).status_code == 200

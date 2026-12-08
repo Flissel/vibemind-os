@@ -261,6 +261,13 @@ def marke_verwerfen(mandant: str, vid: str, von: str) -> None:
     _rufen(_marke.marke_verwerfen, vid=vid, payload={"von": von, "mandant": mandant})
 
 
+def marken_alle() -> list[dict]:
+    """Alle Marken mit Stand fuer den Reiter "Alle Marken" (09.12.): aktive, in Einrichtung, abgebrochene und
+    ruhende (GET /api/pult/marken). Nur Eintraege mit Kennung als Text."""
+    from spaces.marketing.api import marke as _marke
+    return [m for m in _liste(_rufen(_marke.marken_uebersicht), "marken") if isinstance(m.get("id"), str)]
+
+
 # --- Stufe B, Tag 5: Bilder zuordnen und Collagen bearbeiten (speichert Fassungen, versendet nichts) --
 
 def _bilder_lesen(mandant: str, x_pult_key: str | None) -> list[str]:
