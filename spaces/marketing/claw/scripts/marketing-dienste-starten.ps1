@@ -256,6 +256,9 @@ $Dienste = @(
                   TON_ELEVENLABS_STIMMEN = '{"standard": "onwK4e9ZLuTAKqWW03F9"}'
                   WERKBANK_FIGUR = 'tux'
                   WERKBANK_CODE_WURZELN = 'la_fungus_search=C:\Users\User\ClaudeWork\wt-fungus-gate1'
+                  # Bildordner fuer Bildschirm-Folien, gleiches Format (leer oder leerer Ordner = keine Bildschirm-Folien).
+                  # Eingeschaltet 08.12.2026 (Felix 'Ja, ausrollen'): eigener Ordner, nur was dort liegt, darf ins Video.
+                  WERKBANK_BILD_WURZELN = 'vibemind=C:\Users\User\AppData\Local\VibeMind\werkbank\bilder'
                   # Aussehen einer anderen Firma je Konzeptname (Felix 27.11.2026: die Reihe laeuft im Pexon-Aussehen):
                   # 'Muster=Firmenordner|Anzeigename|Logo-Datei;...', Muster passt auf den Namen des Konzepts aus Rowboat.
                   # Eigene Logo-Datei, weil companys\Pexon\logo.png am 27.11.2026 ein fremdes Logo war.
