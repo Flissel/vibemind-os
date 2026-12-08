@@ -1398,7 +1398,9 @@ def weitergabe(c: psycopg.Connection, vid: UUID) -> tuple[bool, bool, str | None
 
 def test_003_auf_datenbank_mit_vertrag(vorlage: pg.Vorlage):  # noqa: F811
     """Eine Datenbank mit 001 und 002 und einem Vertrag zu einem Projekt-Angebot nimmt 003 an. Die
-    Weitergabe ist danach leer, und der Speicher liest den Vertrag wie vorher."""
+    Weitergabe ist danach leer; der Speicher liest den Vertrag und kann ihn weitergeben. Der Speicher
+    dieses Stands liest die Spalten aus 003 und braucht sie darum: Den Vertrag legt hier das SQL von 002
+    an, wie ihn der Speicher davor angelegt hat."""
     with pg.datenbank_mit(vorlage, pg.SCHEMA_SQL, pg.SCHEMA_002_SQL) as (verwalter, dienst):
         with pool_fuer(dienst) as pool:
             sp = PgSpeicher(pool)
@@ -1408,9 +1410,9 @@ def test_003_auf_datenbank_mit_vertrag(vorlage: pg.Vorlage):  # noqa: F811
                                      projekt_ref="probe-projekt", kontakt_ref="kontakt-1")
             sp.angebot_senden(ORG, a.id, a.version, None, MENSCH, T_SPEICHER, empfaenger_name="Probe GmbH")
             sp.angebot_entscheiden(ORG, a.id, "angenommen", "", MENSCH, T_SPEICHER)
-            v, _ = sp.vertrag_unterschreiben(ORG, a.id, "Probe GmbH", "Probeweg 1", "probe@example.org", None,
-                                             MENSCH, T_SPEICHER)
-            assert sp.vertraege(ORG) == [v]
+            k = sp.kunde_anlegen(ORG, "Probe GmbH", "Probeweg 1", "probe@example.org", "kontakt-1", MENSCH, T_SPEICHER)
+        with pg.verbinden(verwalter) as c:
+            vid = vertrag(c, UUID(hex=a.id), UUID(hex=k.id))
 
         pg.einspielen(verwalter, pg.SCHEMA_003_SQL)
 
@@ -1418,7 +1420,12 @@ def test_003_auf_datenbank_mit_vertrag(vorlage: pg.Vorlage):  # noqa: F811
             assert c.execute("SELECT weitergegeben_am, weitergabe_abgelehnt_am, weitergabe_abgelehnt_grund"
                              " FROM abrechnung.vertrag").fetchall() == [(None, None, None)]
         with pool_fuer(dienst) as pool:
-            assert PgSpeicher(pool).vertraege(ORG) == [v]
+            sp = PgSpeicher(pool)
+            [v] = sp.vertraege(ORG)
+            assert (v.id, v.angebot_id, v.kunde_id, v.unterschrieben_am, v.unterschrieben_von) == (
+                vid.hex, a.id, k.id, JETZT, MENSCH)
+            assert (v.weitergegeben_am, v.weitergabe_abgelehnt_am, v.weitergabe_abgelehnt_grund) == (None, None, None)
+            assert sp.vertrag_weitergegeben(ORG, v.id, MENSCH, T_SPEICHER).weitergegeben_am == T_SPEICHER
 
 
 def test_003_zweimal_bricht_ab(datenbank: tuple[pg.Dsn, pg.Dsn]):  # noqa: F811

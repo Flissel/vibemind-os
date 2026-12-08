@@ -11,13 +11,13 @@ from spaces.abrechnung.modell import HandelndeArt
 
 Handlung = Literal["lesen", "angebot_entwerfen", "preis_abweichen", "preisliste_aendern", "kunde_pflegen",
                    "angebot_senden", "angebot_entscheiden", "angebot_verwerfen", "angebot_zurueckziehen",
-                   "angebot_berichtigen", "vertrag_unterschreiben"]
+                   "angebot_berichtigen", "vertrag_unterschreiben", "weitergabe_nachholen"]
 HANDLUNGEN: tuple[str, ...] = get_args(Handlung)
 
 _ERLAUBT: dict[str, frozenset[str]] = {
     "mensch": frozenset(HANDLUNGEN),
-    # Der Agent entwirft nur. Alles andere, auch Zurueckziehen, Berichtigen und „Vertrag unterschrieben“,
-    # ist dem Menschen vorbehalten.
+    # Der Agent entwirft nur. Alles andere, auch Zurueckziehen, Berichtigen, „Vertrag unterschrieben“ und
+    # das Nachholen der Weitergabe, ist dem Menschen vorbehalten.
     "agent": frozenset({"lesen", "angebot_entwerfen"}),
 }
 

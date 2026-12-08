@@ -1,5 +1,5 @@
-"""Der Speicher in Postgres: `PgSpeicher` ueber das Schema `abrechnung` (db/001_abrechnung.sql und
-db/002_projekt_und_vertrag.sql).
+"""Der Speicher in Postgres: `PgSpeicher` ueber das Schema `abrechnung` (db/001_abrechnung.sql,
+db/002_projekt_und_vertrag.sql und db/003_vertrag_weitergabe.sql).
 
 Jeder Aufruf ist genau eine Transaktion auf einer Verbindung aus dem Pool, den der Dienst von
 aussen baut. Die Pruefungen und ihre Reihenfolge kommen aus den Schritten in speicher.py; hier
@@ -26,6 +26,11 @@ Ein Vertrag sperrt zuerst sein Angebot (FOR UPDATE) wie das Berichtigen; beide l
 und das Berichtigen liest den Vertrag erst nach der Sperre. Den Kunden, der zum Angebot feststeht,
 liest der Vertrag geteilt (FOR SHARE).
 
+Den Ausgang der Weitergabe traegt ein, wer den Vertrag zuerst sperrt (FOR UPDATE, in READ COMMITTED wie
+der Vertrag); wer danach kommt, sieht den Ausgang und bekommt ihn ohne Eintrag zurueck. Das UPDATE
+traegt nur dort ein, wo noch kein Ausgang steht: Der Trigger aus 003 lehnt jedes wertgleiche und jedes
+zweite Eintragen ab, ein veralteter Stand trifft so keine Zeile, statt zu scheitern.
+
 Kennungen haelt die Datenbank als uuid; nach aussen sind es 32 Hex-Zeichen ohne Striche. Eine
 Kennung in anderer Form ist unbekannt, wie im Speicher im Gedaechtnis. Zeitpunkte kommen in UTC
 zurueck, auf die Mikrosekunde. Organisation, Urheber und `jetzt` prueft `aufruf_pruefen` aus
@@ -38,7 +43,7 @@ from __future__ import annotations
 
 import re
 import uuid
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from datetime import date, datetime, timezone
 from typing import Any, Literal, LiteralString
@@ -71,6 +76,7 @@ from spaces.abrechnung.speicher import (
     Gestoert,
     Ungueltig,
     ZeilenEingabe,
+    abgelehnter_vertrag,
     aufruf_pruefen,
     ausgeblendetes_paket,
     berichtigtes_angebot,
@@ -85,11 +91,12 @@ from spaces.abrechnung.speicher import (
     organisation_pruefen,
     verlauf_grenze,
     verworfenes_angebot,
+    weitergegebener_vertrag,
     zurueckgezogenes_angebot,
 )
 
-# Spalten je Tabelle, in der Reihenfolge der SQL-Dateien: erst wie in 001 angelegt, dahinter, was 002 mit
-# ADD COLUMN anfuegt. tests/test_schema.py haelt beide gleich.
+# Spalten je Tabelle, in der Reihenfolge der SQL-Dateien: erst wie in 001 angelegt, dahinter, was 002 und 003
+# mit ADD COLUMN anfuegen. tests/test_schema.py haelt beide gleich.
 SPALTEN: dict[str, tuple[str, ...]] = {
     "fassung": ("id", "org", "gueltig_ab", "angelegt_am", "folge"),
     "position": ("fassung_id", "platz", "schluessel", "name", "einheit", "preis_cent", "text"),
@@ -108,7 +115,8 @@ SPALTEN: dict[str, tuple[str, ...]] = {
     "verlauf": ("folge", "id", "org", "zeit", "urheber_name", "urheber_art", "urheber_kennung", "art", "bezug",
                 "alt", "neu"),
     "vertrag": ("id", "org", "angebot_id", "kunde_id", "unterschrieben_am", "unterschrieben_von_name",
-                "unterschrieben_von_art", "folge"),
+                "unterschrieben_von_art", "folge", "weitergegeben_am", "weitergabe_abgelehnt_am",
+                "weitergabe_abgelehnt_grund"),
 }
 # Eindeutigkeit und Reihe, die schon der Kern prueft; faengt sie erst die Datenbank, kommt derselbe
 # Fehler. `fassung_reihe` meldet die Pruefung beim Festschreiben (exclusion_violation). Einen Sales-Kontakt
@@ -189,7 +197,9 @@ def _kunde(r: Reihe) -> Kunde:
 
 def _vertrag(r: Reihe) -> Vertrag:
     return Vertrag(r["id"].hex, r["angebot_id"].hex, r["kunde_id"].hex, _utc(r["unterschrieben_am"]),
-                   Urheber(r["unterschrieben_von_name"], r["unterschrieben_von_art"]))
+                   Urheber(r["unterschrieben_von_name"], r["unterschrieben_von_art"]),
+                   _utc_oder_nichts(r["weitergegeben_am"]), _utc_oder_nichts(r["weitergabe_abgelehnt_am"]),
+                   r["weitergabe_abgelehnt_grund"])
 
 
 class PgSpeicher:
@@ -298,8 +308,24 @@ class PgSpeicher:
     @staticmethod
     def _vertrag_lesen(conn: psycopg.Connection, org: str, angebot_id: uuid.UUID) -> Vertrag | None:
         r = _eine(conn, "select id, angebot_id, kunde_id, unterschrieben_am, unterschrieben_von_name,"
-                        " unterschrieben_von_art from abrechnung.vertrag where org = %s and angebot_id = %s",
-                  (org, angebot_id))
+                        " unterschrieben_von_art, weitergegeben_am, weitergabe_abgelehnt_am, weitergabe_abgelehnt_grund"
+                        " from abrechnung.vertrag where org = %s and angebot_id = %s", (org, angebot_id))
+        return None if r is None else _vertrag(r)
+
+    @staticmethod
+    def _vertrag_sperren(conn: psycopg.Connection, org: str, kennung: uuid.UUID) -> Vertrag | None:
+        """Der Vertrag mit dieser Kennung, bis zum Ende der Transaktion gesperrt (FOR UPDATE)."""
+        r = _eine(conn, "select id, angebot_id, kunde_id, unterschrieben_am, unterschrieben_von_name,"
+                        " unterschrieben_von_art, weitergegeben_am, weitergabe_abgelehnt_am, weitergabe_abgelehnt_grund"
+                        " from abrechnung.vertrag where org = %s and id = %s for update", (org, kennung))
+        return None if r is None else _vertrag(r)
+
+    @staticmethod
+    def _vertrag_nachlesen(conn: psycopg.Connection, org: str, kennung: uuid.UUID) -> Vertrag | None:
+        """Der Vertrag mit dieser Kennung, wie er jetzt steht (READ COMMITTED: ein neues Bild)."""
+        r = _eine(conn, "select id, angebot_id, kunde_id, unterschrieben_am, unterschrieben_von_name,"
+                        " unterschrieben_von_art, weitergegeben_am, weitergabe_abgelehnt_am, weitergabe_abgelehnt_grund"
+                        " from abrechnung.vertrag where org = %s and id = %s", (org, kennung))
         return None if r is None else _vertrag(r)
 
     # --- schreiben, innerhalb einer offenen Transaktion -------------------------------------
@@ -410,8 +436,8 @@ class PgSpeicher:
         with self._verbindung() as conn:
             return [_vertrag(r) for r in _alle(
                 conn, "select id, angebot_id, kunde_id, unterschrieben_am, unterschrieben_von_name,"
-                      " unterschrieben_von_art from abrechnung.vertrag"
-                      " where org = %s order by unterschrieben_am desc, folge desc", (org,))]
+                      " unterschrieben_von_art, weitergegeben_am, weitergabe_abgelehnt_am, weitergabe_abgelehnt_grund"
+                      " from abrechnung.vertrag where org = %s order by unterschrieben_am desc, folge desc", (org,))]
 
     # --- schreiben --------------------------------------------------------------------------
 
@@ -685,3 +711,65 @@ class PgSpeicher:
                           v.unterschrieben_von.name, v.unterschrieben_von.art))
             self._eintragen(conn, org, jetzt, urheber, vertrag_eintrag)
             return v, k
+
+    # --- Weitergabe an Auftraege ------------------------------------------------------------
+
+    def _vertrag_mit_angebot(self, conn: psycopg.Connection, org: str,
+                             kennung: uuid.UUID | None) -> tuple[Vertrag | None, Angebot | None]:
+        """Der Vertrag, gesperrt, und sein Angebot. Das Angebot braucht keine Sperre: Mit Vertrag aendert
+        es sich nicht mehr (die Sperre des Angebots in 002)."""
+        v = None if kennung is None else self._vertrag_sperren(conn, org, kennung)
+        a = None if v is None else self._angebot_lesen(conn, org, uuid.UUID(hex=v.angebot_id), sperren=False)
+        return v, a
+
+    def _schon_eingetragen(self, conn: psycopg.Connection, org: str, kennung: uuid.UUID,
+                           schritt: Callable[[Vertrag | None], tuple[Vertrag, Eintrag | None]]) -> Vertrag:
+        """Das UPDATE hat keine Zeile getroffen: Ein Ausgang stand schon da. Der Schritt auf dem Stand von
+        jetzt gibt ihn zurueck (oder wirft wie beim zweiten Aufruf); wollte er noch etwas eintragen, ist der
+        Stand nicht zu fassen."""
+        v, e = schritt(self._vertrag_nachlesen(conn, org, kennung))
+        if e is not None:               # kommt nicht vor: ohne Ausgang haette das UPDATE getroffen
+            raise Gesperrt(BELEGT)
+        return v
+
+    def vertrag_weitergegeben(self, org: str, vertrag_id: str, urheber: Urheber, jetzt: datetime) -> Vertrag:
+        """Sperrt den Vertrag (FOR UPDATE) und liest sein Angebot; dann der Schritt. Eingetragen wird nur, wo
+        noch kein Ausgang steht (der Trigger lehnt jedes wertgleiche und jedes zweite Eintragen ab), und der
+        Eintrag im Verlauf nur, wenn genau diese eine Zeile getroffen ist."""
+        jetzt = aufruf_pruefen(org, urheber, jetzt)
+        kennung = _kennung(vertrag_id)
+        with self._verbindung() as conn:
+            # Nach der Sperre den Stand danach sehen: nur in READ COMMITTED; als erste Anweisung gilt das,
+            # auch wenn Rolle oder Datenbank eine strengere Isolation vorgeben.
+            conn.execute("set transaction isolation level read committed")
+            v, a = self._vertrag_mit_angebot(conn, org, kennung)
+            w, e = weitergegebener_vertrag(v, a, jetzt)
+            if e is None or kennung is None:
+                return w
+            getroffen = conn.execute("update abrechnung.vertrag set weitergegeben_am = %s where org = %s and id = %s"
+                                     " and weitergegeben_am is null and weitergabe_abgelehnt_am is null",
+                                     (w.weitergegeben_am, org, kennung)).rowcount
+            if getroffen != 1:
+                return self._schon_eingetragen(conn, org, kennung, lambda n: weitergegebener_vertrag(n, a, jetzt))
+            self._eintragen(conn, org, jetzt, urheber, e)
+            return w
+
+    def vertrag_weitergabe_abgelehnt(self, org: str, vertrag_id: str, grund: str, urheber: Urheber,
+                                     jetzt: datetime) -> Vertrag:
+        """Wie `vertrag_weitergegeben`, mit Zeitpunkt und Grund der Ablehnung."""
+        jetzt = aufruf_pruefen(org, urheber, jetzt)
+        kennung = _kennung(vertrag_id)
+        with self._verbindung() as conn:
+            conn.execute("set transaction isolation level read committed")
+            v, a = self._vertrag_mit_angebot(conn, org, kennung)
+            x, e = abgelehnter_vertrag(v, a, grund, jetzt)
+            if e is None or kennung is None:
+                return x
+            getroffen = conn.execute("update abrechnung.vertrag set weitergabe_abgelehnt_am = %s,"
+                                     " weitergabe_abgelehnt_grund = %s where org = %s and id = %s"
+                                     " and weitergegeben_am is null and weitergabe_abgelehnt_am is null",
+                                     (x.weitergabe_abgelehnt_am, x.weitergabe_abgelehnt_grund, org, kennung)).rowcount
+            if getroffen != 1:
+                return self._schon_eingetragen(conn, org, kennung, lambda n: abgelehnter_vertrag(n, a, grund, jetzt))
+            self._eintragen(conn, org, jetzt, urheber, e)
+            return x

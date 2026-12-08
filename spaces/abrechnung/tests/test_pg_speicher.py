@@ -23,13 +23,14 @@ from psycopg import sql
 from psycopg.conninfo import conninfo_to_dict
 
 from spaces.abrechnung import pg_speicher
-from spaces.abrechnung.modell import Angebot, Fassung, Kunde, Paket, PaketZeile, Position, Urheber
+from spaces.abrechnung.modell import Angebot, Fassung, Kunde, Paket, PaketZeile, Position, Urheber, Vertrag
 from spaces.abrechnung.pg_speicher import PgSpeicher
 from spaces.abrechnung.speicher import (
     FASSUNG_VERWORFEN,
     GESTOERT,
     NUR_ANGENOMMENES,
     VERTRAG_SPERRT,
+    WEITERGABE_ABGELEHNT,
     Eintrag,
     Gesperrt,
     Gestoert,
@@ -729,3 +730,108 @@ def test_belegter_kontakt_faengt_auch_die_datenbank(s: PgSpeicher, monkeypatch: 
         s.kunde_anlegen("o1", "Probe AG", "", "", "lead-1", M, T)
     assert fehler.value.__cause__ is None and fehler.value.__suppress_context__
     assert (s.kunden("o1"), s.verlauf("o1", ALLE)) == vorher
+
+
+# --- Teil D: Weitergabe an Auftraege --------------------------------------------------------------
+
+NACHHOLER = Urheber("Weitergabe (Dienst)", "agent", "dienst:weitergabe")
+
+
+def projekt_vertrag(s: PgSpeicher, org: str, kontakt: str = "lead-1") -> Vertrag:
+    """Eine Preisliste (beim ersten Mal) und ein Vertrag zu einem Angebot an ein Projekt, ohne Weitergabe."""
+    if not s.fassungen(org):
+        s.fassung_anlegen(org, date(2026, 1, 1), [BERATUNG], M, T)
+    v, _ = s.vertrag_unterschreiben(org, angenommenes_projekt(s, org, kontakt).id, *PROBE, M, T)
+    return v
+
+
+def arten(s: PgSpeicher, org: str) -> list[str]:
+    """Die Eintraege der Weitergabe im Verlauf, neuester zuerst."""
+    return [e.art for e in s.verlauf(org, ALLE) if e.art in ("vertrag_weitergegeben", "vertrag_weitergabe_abgelehnt")]
+
+
+@pytest.mark.parametrize("stufe", ["read committed", "repeatable read"])
+def test_weitergabe_gleichzeitig(datenbank: tuple[pg.Dsn, pg.Dsn], stufe: str):  # noqa: F811   Review Focus 1
+    """Zwei tragen zugleich die Weitergabe desselben Vertrags ein (Nachholer und Knopf, oder zwei Prozesse):
+    genau ein Eintrag, und beide liefern denselben Zeitpunkt. Gibt die Rolle REPEATABLE READ vor, gilt das
+    auch: Die Weitergabe stellt READ COMMITTED selbst ein, sonst scheiterte der zweite an der Sperre."""
+    dienst = conninfo_to_dict(datenbank[1])
+    with pg.verbinden(datenbank[0]) as c:       # nur in dieser Wegwerf-Datenbank; geht mit ihr
+        c.execute(sql.SQL("ALTER ROLE {} IN DATABASE {} SET default_transaction_isolation = {}").format(
+            sql.Identifier(dienst["user"]), sql.Identifier(dienst["dbname"]), sql.Literal(stufe)))
+    with pool_fuer(datenbank[1]) as pool:
+        with pool.connection() as conn:
+            assert conn.execute("show transaction_isolation").fetchone() == (stufe,)
+        s = PgSpeicher(pool)
+        for i in range(WIEDERHOLUNGEN):
+            org = f"o{i}"
+            v = projekt_vertrag(s, org)
+            eins, zwei = zugleich(
+                lambda v=v, org=org: s.vertrag_weitergegeben(org, v.id, M, T + timedelta(minutes=1)),  # type: ignore[misc]
+                lambda v=v, org=org: s.vertrag_weitergegeben(org, v.id, NACHHOLER,                     # type: ignore[misc]
+                                                             T + timedelta(minutes=2)))
+            assert isinstance(eins, Vertrag) and isinstance(zwei, Vertrag), (eins, zwei)
+            assert eins == zwei and eins.weitergegeben_am in (T + timedelta(minutes=1), T + timedelta(minutes=2))
+            assert s.vertraege(org) == [eins] and arten(s, org) == ["vertrag_weitergegeben"]
+
+
+def test_weitergabe_und_ablehnung_gleichzeitig(s: PgSpeicher):                    # Review Focus 6
+    """Weitergabe und Ablehnung desselben Vertrags zugleich: Der erste Ausgang gilt, genau ein Eintrag.
+    Kommt die Weitergabe zuerst, liefert die Ablehnung den weitergegebenen Vertrag; kommt die Ablehnung
+    zuerst, bekommt die Weitergabe WEITERGABE_ABGELEHNT."""
+    for i in range(WIEDERHOLUNGEN):
+        org = f"o{i}"
+        v = projekt_vertrag(s, org)
+        weiter, ab = zugleich(lambda v=v, org=org: s.vertrag_weitergegeben(org, v.id, M, T),   # type: ignore[misc]
+                              lambda v=v, org=org: s.vertrag_weitergabe_abgelehnt(               # type: ignore[misc]
+                                  org, v.id, "andere Nummer", NACHHOLER, T))
+        assert isinstance(ab, Vertrag), ab
+        if isinstance(weiter, Vertrag):
+            assert ab == weiter and weiter.weitergegeben_am == T and weiter.weitergabe_abgelehnt_am is None
+            assert arten(s, org) == ["vertrag_weitergegeben"]
+        else:
+            assert isinstance(weiter, Gesperrt) and str(weiter) == WEITERGABE_ABGELEHNT, weiter
+            assert (ab.weitergegeben_am, ab.weitergabe_abgelehnt_am) == (None, T)
+            assert arten(s, org) == ["vertrag_weitergabe_abgelehnt"]
+        assert s.vertraege(org) == [ab]
+
+
+def test_weitergabe_traegt_nur_ein_wo_noch_kein_ausgang_steht(s: PgSpeicher, monkeypatch: pytest.MonkeyPatch):
+    """Sieht ein Aufruf einen veralteten Stand ohne Ausgang, obwohl einer eingetragen ist, scheitert er nicht
+    am Trigger (der jedes wertgleiche oder zweite Eintragen ablehnt): Das UPDATE traegt nur ein, wo noch kein
+    Ausgang steht, trifft keine Zeile, und der Aufruf liefert den eingetragenen Stand, ohne Eintrag."""
+    weiter, ab = projekt_vertrag(s, "o1"), projekt_vertrag(s, "o1", "lead-2")
+    g = s.vertrag_weitergegeben("o1", weiter.id, M, T + timedelta(minutes=1))
+    x = s.vertrag_weitergabe_abgelehnt("o1", ab.id, "andere Nummer", M, T + timedelta(minutes=1))
+    vorher = (s.vertraege("o1"), s.verlauf("o1", ALLE))
+    veraltet = {uuid.UUID(hex=weiter.id): weiter, uuid.UUID(hex=ab.id): ab}      # beide noch ohne Ausgang
+    monkeypatch.setattr(PgSpeicher, "_vertrag_sperren",
+                        staticmethod(lambda _conn, _org, kennung: veraltet[kennung]))
+    spaeter = T + timedelta(days=1)
+    assert s.vertrag_weitergegeben("o1", weiter.id, M, spaeter) == g
+    assert s.vertrag_weitergabe_abgelehnt("o1", weiter.id, "zu spaet", M, spaeter) == g
+    assert s.vertrag_weitergabe_abgelehnt("o1", ab.id, "noch einmal", M, spaeter) == x
+    with pytest.raises(Gesperrt, match=f"^{re.escape(WEITERGABE_ABGELEHNT)}$"):
+        s.vertrag_weitergegeben("o1", ab.id, M, spaeter)
+    assert (s.vertraege("o1"), s.verlauf("o1", ALLE)) == vorher
+
+
+@pytest.mark.parametrize("weg,spalte", [("weitergeben", "weitergegeben_am"),
+                                        ("ablehnen", "weitergabe_abgelehnt_am")])
+def test_weitergabe_laesst_nichts_halb(s: PgSpeicher, monkeypatch: pytest.MonkeyPatch, weg: str, spalte: str):
+    """Scheitert der Verlauf, nachdem der Ausgang eingetragen ist, bleibt der Vertrag ohne Ausgang."""
+    v = projekt_vertrag(s, "o1")
+    vorher = (s.vertraege("o1"), s.verlauf("o1", ALLE))
+    geschrieben: list[int] = []
+    zaehlen = {"weitergegeben_am": "SELECT count(*) FROM abrechnung.vertrag WHERE weitergegeben_am IS NOT NULL",
+               "weitergabe_abgelehnt_am": "SELECT count(*) FROM abrechnung.vertrag"
+                                          " WHERE weitergabe_abgelehnt_am IS NOT NULL"}[spalte]
+    with monkeypatch.context() as m:
+        m.setattr(PgSpeicher, "_eintragen", kaputter_verlauf(geschrieben, zaehlen))
+        with pytest.raises(RuntimeError):
+            if weg == "weitergeben":
+                s.vertrag_weitergegeben("o1", v.id, M, T)
+            else:
+                s.vertrag_weitergabe_abgelehnt("o1", v.id, "andere Nummer", M, T)
+    assert geschrieben == [1]
+    assert (s.vertraege("o1"), s.verlauf("o1", ALLE)) == vorher

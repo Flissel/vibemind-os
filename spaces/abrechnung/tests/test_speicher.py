@@ -16,7 +16,7 @@ from zoneinfo import ZoneInfo
 import pytest
 
 from spaces.abrechnung.geld import euro
-from spaces.abrechnung.modell import Angebot, Fassung, PaketZeile, Position, Urheber
+from spaces.abrechnung.modell import Angebot, Fassung, PaketZeile, Position, Urheber, Vertrag
 from spaces.abrechnung.pg_speicher import PgSpeicher
 from spaces.abrechnung.regeln import gueltige_fassung
 from spaces.abrechnung.speicher import (
@@ -32,7 +32,11 @@ from spaces.abrechnung.speicher import (
     PROJEKT_UNGUELTIG,
     RECHNUNGSNAME_FEHLT,
     STEUERNUMMER_MAX,
+    VERTRAG_FEHLT,
     VERTRAG_SPERRT,
+    WEITERGABE_ABGELEHNT,
+    WEITERGABE_GRUND_MAX,
+    WEITERGABE_NICHT_NOETIG,
     Gesperrt,
     NichtGefunden,
     Speicher,
@@ -700,6 +704,9 @@ def _schreibende(org: str, u: Urheber, t: datetime) -> list:
         pytest.param(lambda s, c: s.paket_ausblenden(org, c.paket.id, u, t), id="paket_ausblenden"),
         pytest.param(lambda s, c: s.vertrag_unterschreiben(org, c.entschieden.id, None, None, None, None, u, t),
                      id="vertrag_unterschreiben"),
+        pytest.param(lambda s, c: s.vertrag_weitergegeben(org, c.vertrag.id, u, t), id="vertrag_weitergegeben"),
+        pytest.param(lambda s, c: s.vertrag_weitergabe_abgelehnt(org, c.vertrag.id, "abgelehnt", u, t),
+                     id="vertrag_weitergabe_abgelehnt"),
     ]
 
 
@@ -715,6 +722,7 @@ def _fehler_des_aufrufers(w: SimpleNamespace, aufruf, text: str) -> None:
     c.entschieden = w.s.angebot_entscheiden("o1", gesendetes(w).id, "angenommen", "", M, T)
     c.kommend = w.s.fassung_anlegen("o1", date(2027, 2, 1), [Position("beratung", "B", "stunde", 1, "")], M, T)
     c.paket = w.s.paket_anlegen("o1", "Paket", [PaketZeile("beratung", 100)], M, T)
+    c.vertrag, _ = w.s.vertrag_unterschreiben("o1", _angenommenes_projekt(w).id, None, None, None, None, M, T)
     vorher = _stand(w.s, "o1")
     with pytest.raises(ValueError, match=text) as info:
         aufruf(w.s, c)
@@ -1735,3 +1743,170 @@ def test_kunde_mit_belegtem_kontakt(w):
     assert w.s.kunde_anlegen("o1", "Ohne Kontakt", "", "", "", M, T).kontakt_ref == ""
     assert w.s.kunde_anlegen("o1", "Ohne Kontakt", "", "", "", M, T).kontakt_ref == ""
     assert [x.kontakt_ref for x in w.s.kunden("o1")].count("lead-1") == 1 and k in w.s.kunden("o1")
+
+
+# --- Teil D: Weitergabe an Auftraege --------------------------------------------------------------
+
+NACHHOLER = Urheber("Weitergabe (Dienst)", "agent", "dienst:weitergabe")
+KEINE_WEITERGABE = (None, None, None)
+
+
+def _ausgang(v: Vertrag) -> tuple[object, object, object]:
+    return (v.weitergegeben_am, v.weitergabe_abgelehnt_am, v.weitergabe_abgelehnt_grund)
+
+
+def _projekt_vertrag(w: SimpleNamespace, kontakt: str = "lead-1") -> tuple[Angebot, Vertrag]:
+    """Ein Vertrag zu einem Angebot an das Projekt `probe-projekt`, noch ohne Ausgang der Weitergabe."""
+    a = _angenommenes_projekt(w, kontakt)
+    v, _ = w.s.vertrag_unterschreiben("o1", a.id, *OHNE_DATEN, M, T)
+    assert _ausgang(v) == KEINE_WEITERGABE
+    return a, v
+
+
+def _kunden_vertrag(w: SimpleNamespace) -> Vertrag:
+    v, _ = w.s.vertrag_unterschreiben("o1", _angenommen_an_kunden(w).id, *OHNE_DATEN, M, T)
+    return v
+
+
+def test_fehlertexte_der_weitergabe():                                         # Plan Teil D, Fehlertexte
+    assert VERTRAG_FEHLT == "Vertrag nicht gefunden."
+    assert WEITERGABE_NICHT_NOETIG == ("Dieser Vertrag gehört zu keinem Projekt. An Aufträge gibt es nichts "
+                                       "weiterzugeben.")
+    assert WEITERGABE_ABGELEHNT == ("Aufträge hat die Weitergabe abgelehnt. Sie wird nicht erneut versucht, bitte "
+                                    "von Hand klären.")
+    assert WEITERGABE_GRUND_MAX == 300
+
+
+def test_vertrag_weitergegeben(w):
+    """Die Weitergabe traegt den Zeitpunkt am Vertrag ein (in UTC) und haelt sie im Verlauf fest: Bezug der
+    Vertrag, alt die Angebotsnummer, neu das Projekt. Auch `vertrag_unterschreiben` bringt ihn danach so."""
+    a, v = _projekt_vertrag(w)
+    n = len(w.s.verlauf("o1", ALLE))
+    jetzt = (T + timedelta(minutes=5)).astimezone(BERLIN).replace(microsecond=654321)
+    g = w.s.vertrag_weitergegeben("o1", v.id, M, jetzt)
+    assert g == dataclasses.replace(v, weitergegeben_am=jetzt) and g.weitergegeben_am == jetzt
+    assert _utc_genau(g.weitergegeben_am) == (jetzt, timedelta(0))
+    assert w.s.vertraege("o1") == [g] and w.s.vertraege("o1")[0].weitergegeben_am == jetzt
+    assert _utc_genau(w.s.vertraege("o1")[0].weitergegeben_am) == (jetzt, timedelta(0))
+    neuester = w.s.verlauf("o1", 1)[0]
+    assert (neuester.art, neuester.bezug, neuester.alt, neuester.neu) == (
+        "vertrag_weitergegeben", v.id, a.nummer, "probe-projekt")
+    assert _neue_eintraege(w, n) == [(M, "vertrag_weitergegeben", v.id, a.nummer, "probe-projekt")]
+    assert w.s.vertrag_unterschreiben("o1", a.id, *OHNE_DATEN, M, T)[0] == g
+    assert w.s.angebot("o1", a.id) == a
+
+
+def test_vertrag_weitergegeben_zweimal(w):
+    """Der zweite Aufruf, auch spaeter und von einem anderen, liefert den ersten Zeitpunkt und schreibt nichts."""
+    _, v = _projekt_vertrag(w)
+    g = w.s.vertrag_weitergegeben("o1", v.id, M, T + timedelta(minutes=5))
+    vorher = _stand(w.s, "o1")
+    assert w.s.vertrag_weitergegeben("o1", v.id, M, T + timedelta(days=1)) == g
+    assert w.s.vertrag_weitergegeben("o1", v.id, NACHHOLER, T + timedelta(days=2)) == g
+    assert g.weitergegeben_am == T + timedelta(minutes=5)
+    assert _stand(w.s, "o1") == vorher
+
+
+def test_vertrag_weitergegeben_ohne_projekt(w):
+    """Ein Vertrag zu einem Angebot an einen Kunden hat nichts weiterzugeben. Eine unbekannte Kennung und
+    der Vertrag einer anderen Organisation sind nicht gefunden. Nichts aendert sich, auch nicht im Verlauf."""
+    kunden_vertrag = _kunden_vertrag(w)
+    _, projekt_vertrag = _projekt_vertrag(w)
+    vorher = _stand(w.s, "o1"), _stand(w.s, "o2")
+    with pytest.raises(Gesperrt, match=_genau(WEITERGABE_NICHT_NOETIG)):
+        w.s.vertrag_weitergegeben("o1", kunden_vertrag.id, M, T)
+    for kennung in (uuid.uuid4().hex, "nicht-hex", 7):
+        with pytest.raises(NichtGefunden, match=_genau(VERTRAG_FEHLT)):
+            w.s.vertrag_weitergegeben("o1", kennung, M, T)
+    with pytest.raises(NichtGefunden, match=_genau(VERTRAG_FEHLT)):
+        w.s.vertrag_weitergegeben("o2", projekt_vertrag.id, M, T)
+    # Der Aufruf kommt vor der Kennung: ein Fehler des Aufrufers.
+    with pytest.raises(ValueError, match="Zeitzone") as info:
+        w.s.vertrag_weitergegeben("o1", uuid.uuid4().hex, M, T.replace(tzinfo=None))
+    assert type(info.value) is ValueError
+    assert (_stand(w.s, "o1"), _stand(w.s, "o2")) == vorher
+    assert _ausgang(w.s.vertraege("o1")[0]) == KEINE_WEITERGABE
+
+
+def test_vertrag_weitergegeben_durch_den_dienst(w):
+    """Die Weitergabe darf jeder Urheber eintragen, auch ein Agent; die Handlung prueft der Dienst."""
+    a, v = _projekt_vertrag(w)
+    g = w.s.vertrag_weitergegeben("o1", v.id, NACHHOLER, T + timedelta(minutes=5))
+    assert g.weitergegeben_am == T + timedelta(minutes=5)
+    neuester = w.s.verlauf("o1", 1)[0]
+    assert neuester.urheber.art == "agent" and neuester.urheber == NACHHOLER
+    assert (neuester.art, neuester.bezug, neuester.alt, neuester.neu) == (
+        "vertrag_weitergegeben", v.id, a.nummer, "probe-projekt")
+
+
+def test_weitergabe_nicht_vor_der_unterschrift(w):
+    """Ein Zeitpunkt vor der Unterschrift (eine nachgehende Uhr) wird zur Unterschrift: Der Ausgang liegt nie
+    davor, in beiden Speichern gleich (die Datenbank prueft es)."""
+    _, v = _projekt_vertrag(w)
+    g = w.s.vertrag_weitergegeben("o1", v.id, M, T - timedelta(seconds=3))
+    assert g.weitergegeben_am == v.unterschrieben_am == w.s.vertraege("o1")[0].weitergegeben_am
+    _, b = _projekt_vertrag(w, "lead-2")
+    x = w.s.vertrag_weitergabe_abgelehnt("o1", b.id, "abgelehnt", M, T - timedelta(seconds=3))
+    assert x.weitergabe_abgelehnt_am == b.unterschrieben_am
+    assert {y.id: _ausgang(y) for y in w.s.vertraege("o1")} == {g.id: _ausgang(g), x.id: _ausgang(x)}
+
+
+def test_vertrag_weitergabe_abgelehnt(w):                                         # Review Focus 6
+    """Der Endstand `abgelehnt`: Zeitpunkt und Grund (auf 300 Zeichen gekuerzt) am Vertrag, ein Eintrag im
+    Verlauf ohne den Grund. Danach gilt dieser Ausgang: kein zweiter Eintrag, keine Weitergabe mehr."""
+    a, v = _projekt_vertrag(w)
+    n = len(w.s.verlauf("o1", ALLE))
+    jetzt = T + timedelta(minutes=5)
+    x = w.s.vertrag_weitergabe_abgelehnt("o1", v.id, "x" * 400, M, jetzt)
+    assert _ausgang(x) == (None, jetzt, "x" * 300)
+    assert x == dataclasses.replace(v, weitergabe_abgelehnt_am=jetzt, weitergabe_abgelehnt_grund="x" * 300)
+    assert w.s.vertraege("o1") == [x]
+    assert _neue_eintraege(w, n) == [(M, "vertrag_weitergabe_abgelehnt", v.id, a.nummer, "probe-projekt")]
+    vorher = _stand(w.s, "o1")
+    # Ein zweites Ablehnen, auch mit anderem Grund und von einem anderen, aendert nichts.
+    assert w.s.vertrag_weitergabe_abgelehnt("o1", v.id, "anders", NACHHOLER, jetzt + timedelta(days=1)) == x
+    # Weitergeben geht nicht mehr.
+    for urheber in (M, NACHHOLER):
+        with pytest.raises(Gesperrt, match=_genau(WEITERGABE_ABGELEHNT)):
+            w.s.vertrag_weitergegeben("o1", v.id, urheber, jetzt + timedelta(days=1))
+    assert _stand(w.s, "o1") == vorher and w.s.vertraege("o1")[0].weitergegeben_am is None
+    # Auf einem schon weitergegebenen Vertrag bleibt das Ablehnen ohne Wirkung: Der erste Ausgang gilt.
+    _, b = _projekt_vertrag(w, "lead-2")
+    g = w.s.vertrag_weitergegeben("o1", b.id, M, jetzt)
+    vorher = _stand(w.s, "o1")
+    assert w.s.vertrag_weitergabe_abgelehnt("o1", b.id, "zu spaet", M, jetzt + timedelta(days=1)) == g
+    assert _ausgang(g) == (jetzt, None, None) and _stand(w.s, "o1") == vorher
+    # Ohne Projekt nichts weiterzugeben, unbekannt oder fremd nicht gefunden.
+    kunden_vertrag = _kunden_vertrag(w)
+    vorher = _stand(w.s, "o1"), _stand(w.s, "o2")
+    with pytest.raises(Gesperrt, match=_genau(WEITERGABE_NICHT_NOETIG)):
+        w.s.vertrag_weitergabe_abgelehnt("o1", kunden_vertrag.id, "abgelehnt", M, jetzt)
+    for org, kennung in (("o1", uuid.uuid4().hex), ("o1", "nicht-hex"), ("o2", v.id)):
+        with pytest.raises(NichtGefunden, match=_genau(VERTRAG_FEHLT)):
+            w.s.vertrag_weitergabe_abgelehnt(org, kennung, "abgelehnt", M, jetzt)
+    assert (_stand(w.s, "o1"), _stand(w.s, "o2")) == vorher
+
+
+def test_grund_der_ablehnung(w):
+    """Den Grund gibt der Dienst weiter (der Text von Auftraege): getrimmt, hoechstens 300 Zeichen. Leer,
+    kein Text oder nicht haltbar ist ein Fehler des Aufrufers (`ValueError`), geprueft nach Kennung und
+    Stand."""
+    _, v = _projekt_vertrag(w)
+    vorher = _stand(w.s, "o1")
+    for grund in ("", "   ", None, 7, "A\x00B", "A\udc80B"):
+        with pytest.raises(ValueError, match="Grund") as info:
+            w.s.vertrag_weitergabe_abgelehnt("o1", v.id, grund, M, T)
+        assert type(info.value) is ValueError
+    assert _stand(w.s, "o1") == vorher
+    with pytest.raises(NichtGefunden, match=_genau(VERTRAG_FEHLT)):
+        w.s.vertrag_weitergabe_abgelehnt("o1", uuid.uuid4().hex, "", M, T)
+    with pytest.raises(Gesperrt, match=_genau(WEITERGABE_NICHT_NOETIG)):
+        w.s.vertrag_weitergabe_abgelehnt("o1", _kunden_vertrag(w).id, None, M, T)
+    x = w.s.vertrag_weitergabe_abgelehnt("o1", v.id, "  Projekt 'probe-projekt' hat schon einen Vertrag.\n", M, T)
+    assert x.weitergabe_abgelehnt_grund == "Projekt 'probe-projekt' hat schon einen Vertrag."
+    assert w.s.vertrag_weitergabe_abgelehnt("o1", v.id, None, M, T) == x        # schon abgelehnt: zurueck
+    # Gekuerzt wird nach Zeichen, und am Ende steht kein Leerraum.
+    _, b = _projekt_vertrag(w, "lead-2")
+    lang = w.s.vertrag_weitergabe_abgelehnt("o1", b.id, " " + "ä" * 299 + "  b", M, T)
+    assert lang.weitergabe_abgelehnt_grund == "ä" * 299
+    assert {y.id: y.weitergabe_abgelehnt_grund for y in w.s.vertraege("o1")}[b.id] == "ä" * 299

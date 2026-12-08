@@ -15,10 +15,12 @@ Zeit; Zeitpunkte selbst halten und liefern beide Speicher in UTC.
 Ein Angebot geht an genau einen Kunden oder an genau ein Projekt (Slug von pm-claw, noch ohne
 Kunden); ein Entwurf darf zwischen beiden wechseln, ab dem Senden steht der Empfaenger fest. Zu
 einem angenommenen Angebot traegt ein Mensch „Vertrag unterschrieben“ ein; erst dann steht der
-Kunde in der Abrechnung, und das Angebot ist endgueltig.
+Kunde in der Abrechnung, und das Angebot ist endgueltig. Am Vertrag zu einem Projekt steht danach
+einmal der Ausgang seiner Weitergabe an Auftraege.
 
 Die Pruefungen und ihre Reihenfolge stehen in den Schritten ohne Zustand (`neue_fassung` bis
-`berichtigtes_angebot`, dazu `ausgeblendetes_paket` und `neuer_vertrag`). Beide Speicher,
+`berichtigtes_angebot`, dazu `ausgeblendetes_paket`, `neuer_vertrag`, `weitergegebener_vertrag` und
+`abgelehnter_vertrag`). Beide Speicher,
 `SpeicherImGedaechtnis` hier und `PgSpeicher` in pg_speicher.py, laden den Stand, rufen den
 Schritt und halten fest, was er zurueckgibt.
 """
@@ -99,6 +101,11 @@ KUNDE_STEHT_FEST = "Zu diesem Angebot gibt es den Kunden schon. Rechnungsdaten b
 RECHNUNGSNAME_FEHLT = "Für den Vertrag fehlt der Rechnungsname."
 VERTRAG_SPERRT = "Zu diesem Angebot gibt es einen Vertrag. Es lässt sich nicht mehr ändern."
 NUR_MENSCH_VERTRAG = "Einen Vertrag trägt nur ein Mensch ein."
+VERTRAG_FEHLT = "Vertrag nicht gefunden."
+WEITERGABE_NICHT_NOETIG = "Dieser Vertrag gehört zu keinem Projekt. An Aufträge gibt es nichts weiterzugeben."
+WEITERGABE_ABGELEHNT = ("Aufträge hat die Weitergabe abgelehnt. Sie wird nicht erneut versucht, bitte von Hand "
+                        "klären.")
+WEITERGABE_GRUND_MAX = 300      # so viele Zeichen des Grundes einer Ablehnung bleiben; 003 prueft dasselbe
 
 
 class NichtGefunden(LookupError):
@@ -188,7 +195,24 @@ class Speicher(Protocol):
     `Gesperrt` (`BELEGT`) und findet beim naechsten Versuch den Kunden. Ein Angebot mit Vertrag laesst
     sich nicht mehr berichtigen: `angebot_berichtigen` prueft das gleich nach der Kennung (`Gesperrt`
     mit `VERTRAG_SPERRT`). `vertraege` liefert die Vertraege der Organisation, neuester zuerst (nach
-    `unterschrieben_am`, bei gleichem Zeitpunkt der zuletzt eingetragene zuerst).
+    `unterschrieben_am`, bei gleichem Zeitpunkt der zuletzt eingetragene zuerst), mit dem Ausgang ihrer
+    Weitergabe.
+
+    Weitergabe: Ein Vertrag zu einem Angebot an ein Projekt wird an Auftraege (pm-claw) weitergegeben;
+    das tut der Dienst, der Speicher haelt nur den Ausgang fest, genau einen und genau einmal.
+    `vertrag_weitergegeben` traegt `weitergegeben_am` ein, `vertrag_weitergabe_abgelehnt` den Endstand
+    `abgelehnt` mit `weitergabe_abgelehnt_am` und dem Grund (dem Text von Auftraege, getrimmt und auf
+    `WEITERGABE_GRUND_MAX` Zeichen gekuerzt). Der Verlauf haelt `vertrag_weitergegeben` bzw.
+    `vertrag_weitergabe_abgelehnt` fest (Bezug der Vertrag, alt die Angebotsnummer, neu das Projekt; der
+    Grund steht nur am Vertrag). Jeder Urheber darf das, auch ein Agent; die Handlung prueft der Dienst.
+    Ein Zeitpunkt vor der Unterschrift wird zur Unterschrift. Reihenfolge: der Aufruf (`ValueError`), die
+    Kennung des Vertrags (`NichtGefunden` mit `VERTRAG_FEHLT`, auch fuer eine fremde Organisation), ein
+    schon eingetragener Ausgang (unveraendert zurueck, ohne Eintrag: `vertrag_weitergegeben` gibt einen
+    weitergegebenen zurueck, `vertrag_weitergabe_abgelehnt` jeden mit Ausgang, denn der erste gilt), dann
+    das Projekt (ohne `projekt_ref` `Gesperrt` mit `WEITERGABE_NICHT_NOETIG`), dann nur beim Weitergeben
+    ein abgelehnter (`Gesperrt` mit `WEITERGABE_ABGELEHNT`), beim Ablehnen zuletzt der Grund (leer, kein
+    Text oder nicht haltbar: `ValueError`, ein Fehler des Aufrufers). Zwei zugleich am selben Vertrag:
+    einer traegt ein, der andere bekommt dessen Stand wie beim zweiten Aufruf.
 
     Reihenfolge der Fehler: `angebot_speichern` prueft, dass ein neuer Entwurf keine Version
     mitbringt (`Ungueltig`), dann die Kennung des Angebots (`NichtGefunden`), dann den Empfaenger:
@@ -287,6 +311,9 @@ class Speicher(Protocol):
     def vertrag_unterschreiben(self, org: str, angebot_id: str, rechnungsname: str | None, anschrift: str | None,
                                mail: str | None, steuernummer: str | None, urheber: Urheber,
                                jetzt: datetime) -> tuple[Vertrag, Kunde]: ...
+    def vertrag_weitergegeben(self, org: str, vertrag_id: str, urheber: Urheber, jetzt: datetime) -> Vertrag: ...
+    def vertrag_weitergabe_abgelehnt(self, org: str, vertrag_id: str, grund: str, urheber: Urheber,
+                                     jetzt: datetime) -> Vertrag: ...
 
 
 # --- Pruefungen, ohne Zustand --------------------------------------------------------------
@@ -801,6 +828,54 @@ def neuer_vertrag(a: Angebot | None, vorhanden: tuple[Vertrag, Kunde] | None,
     return v, kunde, kunde_eintrag, Eintrag("vertrag_unterschrieben", v.id, a.nummer or "", kunde.rechnungsname)
 
 
+def _zum_projekt(v: Vertrag | None, a: Angebot | None) -> tuple[Vertrag, Angebot]:
+    """Kennung und Projekt eines Vertrags, den es weiterzugeben gilt, in dieser Reihenfolge geprueft."""
+    if v is None:
+        raise NichtGefunden(VERTRAG_FEHLT)
+    if a is None or not a.projekt_ref:      # ohne Angebot kommt nicht vor: der Fremdschluessel haelt es
+        raise Gesperrt(WEITERGABE_NICHT_NOETIG)
+    return v, a
+
+
+def _ausgang_am(v: Vertrag, jetzt: datetime) -> datetime:
+    """Der Zeitpunkt eines Ausgangs: `jetzt`, aber nie vor der Unterschrift (eine nachgehende Uhr)."""
+    return max(jetzt, v.unterschrieben_am)
+
+
+def weitergegebener_vertrag(v: Vertrag | None, a: Angebot | None,
+                            jetzt: datetime) -> tuple[Vertrag, Eintrag | None]:
+    """Die Weitergabe an Auftraege ist gelungen. `a` ist das Angebot des Vertrags. Gibt den Vertrag mit
+    `weitergegeben_am` zurueck und den Eintrag; ist er schon weitergegeben, ihn unveraendert ohne Eintrag."""
+    if v is not None and v.weitergegeben_am is not None:
+        return v, None
+    v, a = _zum_projekt(v, a)
+    if v.weitergabe_abgelehnt_am is not None:
+        raise Gesperrt(WEITERGABE_ABGELEHNT)
+    w = dataclasses.replace(v, weitergegeben_am=_ausgang_am(v, jetzt))
+    return w, Eintrag("vertrag_weitergegeben", v.id, a.nummer or "", a.projekt_ref)
+
+
+def _grund(grund: object) -> str:
+    """Der Grund einer Ablehnung, wie ihn der Dienst von Auftraege weitergibt: getrimmt, auf
+    `WEITERGABE_GRUND_MAX` Zeichen gekuerzt. Leer, kein Text oder nicht haltbar ist ein Fehler des
+    Aufrufers (`ValueError`), keine Eingabe eines Menschen."""
+    if not isinstance(grund, str) or not _haltbar(grund) or not grund.strip():
+        raise ValueError("Der Grund der Ablehnung muss ein nicht leerer Text ohne unzulässige Zeichen sein.")
+    return grund.strip()[:WEITERGABE_GRUND_MAX].rstrip()
+
+
+def abgelehnter_vertrag(v: Vertrag | None, a: Angebot | None, grund: str,
+                        jetzt: datetime) -> tuple[Vertrag, Eintrag | None]:
+    """Auftraege hat die Weitergabe endgueltig abgelehnt. Gibt den Vertrag mit Zeitpunkt und Grund der
+    Ablehnung zurueck und den Eintrag; hat er schon einen Ausgang (abgelehnt oder weitergegeben), ihn
+    unveraendert ohne Eintrag: Der erste Ausgang gilt."""
+    if v is not None and (v.weitergegeben_am is not None or v.weitergabe_abgelehnt_am is not None):
+        return v, None
+    v, a = _zum_projekt(v, a)
+    x = dataclasses.replace(v, weitergabe_abgelehnt_am=_ausgang_am(v, jetzt), weitergabe_abgelehnt_grund=_grund(grund))
+    return x, Eintrag("vertrag_weitergabe_abgelehnt", v.id, a.nummer or "", a.projekt_ref)
+
+
 # --- Ablage --------------------------------------------------------------------------------
 
 @dataclass
@@ -1049,3 +1124,31 @@ class SpeicherImGedaechtnis:
                 d.vertraege[v.angebot_id] = v
                 self._eintragen(d, jetzt, urheber, vertrag_eintrag)
             return v, k
+
+    @staticmethod
+    def _vertrag_und_angebot(d: _Daten, vertrag_id: str) -> tuple[Vertrag | None, Angebot | None]:
+        v = next((x for x in d.vertraege.values() if x.id == vertrag_id), None)
+        return v, None if v is None else d.angebote.get(v.angebot_id)
+
+    def vertrag_weitergegeben(self, org: str, vertrag_id: str, urheber: Urheber, jetzt: datetime) -> Vertrag:
+        """Traegt die gelungene Weitergabe ein; ein schon weitergegebener Vertrag kommt unveraendert zurueck."""
+        jetzt = aufruf_pruefen(org, urheber, jetzt)
+        with self._schloss:
+            d = self._daten(org)
+            w, e = weitergegebener_vertrag(*self._vertrag_und_angebot(d, vertrag_id), jetzt)
+            if e is not None:
+                d.vertraege[w.angebot_id] = w
+                self._eintragen(d, jetzt, urheber, e)
+            return w
+
+    def vertrag_weitergabe_abgelehnt(self, org: str, vertrag_id: str, grund: str, urheber: Urheber,
+                                     jetzt: datetime) -> Vertrag:
+        """Traegt den Endstand `abgelehnt` ein; ein Vertrag mit Ausgang kommt unveraendert zurueck."""
+        jetzt = aufruf_pruefen(org, urheber, jetzt)
+        with self._schloss:
+            d = self._daten(org)
+            x, e = abgelehnter_vertrag(*self._vertrag_und_angebot(d, vertrag_id), grund, jetzt)
+            if e is not None:
+                d.vertraege[x.angebot_id] = x
+                self._eintragen(d, jetzt, urheber, e)
+            return x

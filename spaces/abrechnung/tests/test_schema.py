@@ -25,6 +25,10 @@ SQL_002 = (DIENST / "db" / "002_projekt_und_vertrag.sql").read_text(encoding="ut
 ZURUECK_002 = (DIENST / "db" / "rueckweg" / "002_projekt_und_vertrag_zurueck.sql").read_text(encoding="utf-8")
 OHNE_KOMMENTAR_002 = "\n".join(z for z in SQL_002.splitlines() if not z.lstrip().startswith("--"))
 ZURUECK_002_OHNE_KOMMENTAR = "\n".join(z for z in ZURUECK_002.splitlines() if not z.lstrip().startswith("--"))
+SQL_003 = (DIENST / "db" / "003_vertrag_weitergabe.sql").read_text(encoding="utf-8")
+ZURUECK_003 = (DIENST / "db" / "rueckweg" / "003_vertrag_weitergabe_zurueck.sql").read_text(encoding="utf-8")
+OHNE_KOMMENTAR_003 = "\n".join(z for z in SQL_003.splitlines() if not z.lstrip().startswith("--"))
+ZURUECK_003_OHNE_KOMMENTAR = "\n".join(z for z in ZURUECK_003.splitlines() if not z.lstrip().startswith("--"))
 # Das Muster eines Projekt-Verweises (Slug von pm-claw) und die Grenze der Steuernummer, wie im Kern.
 PROJEKT_MUSTER = speicher.PROJEKT_MUSTER
 STEUERNUMMER_MAX = speicher.STEUERNUMMER_MAX
@@ -56,11 +60,13 @@ def alle_rumpfe() -> dict[str, list[str]]:
 
 def tabellen() -> dict[str, tuple[str, ...]]:
     """Je Tabelle aus 001 ihre Spalten, dahinter die, die 002 mit ADD COLUMN anfuegt, und die neue
-    Tabelle `vertrag` aus 002 (im Einzelnen in test_002_vertrag_wie_vereinbart)."""
+    Tabelle `vertrag` aus 002 (im Einzelnen in test_002_vertrag_wie_vereinbart), dahinter, was 003 an
+    den Vertrag anfuegt."""
     spalten = {name: [z.split()[0] for z in zeilen if z.split()[0] not in _KEIN_SPALTENNAME]
                for name, zeilen in alle_rumpfe().items()}
-    for name, aenderung in re.findall(r"ALTER TABLE abrechnung\.(\w+)\s+(ADD COLUMN [^;]*);", OHNE_KOMMENTAR_002):
-        spalten[name] += re.findall(r"ADD COLUMN (\w+)", aenderung)
+    for text in (OHNE_KOMMENTAR_002, OHNE_KOMMENTAR_003):
+        for name, aenderung in re.findall(r"ALTER TABLE abrechnung\.(\w+)\s+(ADD COLUMN [^;]*);", text):
+            spalten[name] += re.findall(r"ADD COLUMN (\w+)", aenderung)
     return {name: tuple(s) for name, s in spalten.items()}
 
 
@@ -237,7 +243,7 @@ _SQL_WORTE = {
     "update",
     "set", "delete", "in", "on", "conflict", "do", "for", "share", "no", "key", "transaction", "isolation",
     "level", "repeatable", "read", "committed", "pg_advisory_xact_lock", "hashtext", "abrechnung", "s", "left", "join",
-    "nothing",
+    "nothing", "is", "null",
 }
 # Die Sperre beim Anlegen einer Fassung; ihr Parameter ist die Organisation.
 SPERRE_FASSUNG = "select pg_advisory_xact_lock(hashtext('abrechnung.fassung'), hashtext(%s))"
@@ -320,7 +326,7 @@ def test_beide_speicher_haben_die_methoden_des_protokolls():
                 for n, f in inspect.getmembers(klasse, inspect.isfunction) if not n.startswith("_")}
 
     protokoll = methoden(speicher.Speicher)
-    assert len(protokoll) == 20
+    assert len(protokoll) == 22
     assert methoden(speicher.SpeicherImGedaechtnis) == protokoll
     assert methoden(pg_speicher.PgSpeicher) == protokoll
 
@@ -541,3 +547,10 @@ def test_rueckweg_002_prueft_zuerst_und_stellt_die_sperre_wie_in_001_her():
     wie_in_001 = _funktion(SQL, "angebot_sperre").replace("CREATE FUNCTION", "CREATE OR REPLACE FUNCTION", 1)
     assert _funktion(ZURUECK_002, "angebot_sperre") == wie_in_001
     assert not re.search(r"\b(CASCADE|DROP SCHEMA|ROLE)\b", ZURUECK_002_OHNE_KOMMENTAR)
+
+
+# --- 003: Weitergabe des Vertrags --------------------------------------------------------------
+
+def test_003_spalten_der_weitergabe():
+    assert tabellen()["vertrag"][-3:] == ("weitergegeben_am", "weitergabe_abgelehnt_am", "weitergabe_abgelehnt_grund")
+    assert len(re.findall(r"\bADD COLUMN\b", OHNE_KOMMENTAR_003)) == 3
