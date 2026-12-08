@@ -48,6 +48,7 @@
     events: { name: "Events", symbol: "\u{1F3AA}" },
     orders: { name: "Aufträge", symbol: "\u{1F4CB}" },
     abrechnung: { name: "Abrechnung", symbol: "\u{1F9FE}" },
+    portfolio: { name: "Portfolio", symbol: "\u{1F4BC}" },
   });
   const bereichName = (kennung) => (BEREICHE[kennung] ? BEREICHE[kennung].name : kennung);
 

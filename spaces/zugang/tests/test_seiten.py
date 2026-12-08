@@ -163,7 +163,7 @@ def _bereiche_tabelle(skript: str) -> dict[str, str]:
 def test_bereiche_haben_namen_und_symbol():
     skript = (WEB / "verwaltung.js").read_text(encoding="utf-8")
     tabelle = _bereiche_tabelle(skript)
-    for kennung in ("ideas", "sales", "marketing", "learning", "events", "abrechnung"):
+    for kennung in ("ideas", "sales", "marketing", "learning", "events", "abrechnung", "portfolio"):
         assert kennung in tabelle, kennung
     assert "verwaltung" not in tabelle
     # auch nicht in anderer Schreibweise (einfache Anfuehrungszeichen, ohne Symbol ...), die die Zeilen-
