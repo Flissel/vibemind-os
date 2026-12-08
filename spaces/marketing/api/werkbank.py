@@ -921,7 +921,13 @@ def pult_liste(mandant: str = Query(...), limit: int = Query(50, ge=1, le=LISTE_
         f"SELECT id, stand, eingabe->>'thema' AS thema, eingabe->>'titel' AS titel, angelegt, "
         f"ergebnis->'werkbank' AS werkbank, ergebnis->>'datei' AS datei, ergebnis->'dauer_s' AS dauer_s, "
         f"ergebnis->>'titel' AS video_titel, ergebnis->>'beschreibung' AS beschreibung, "
-        f"ergebnis->'zeitmarken' AS zeitmarken FROM auftrag.auftraege "
+        f"ergebnis->'zeitmarken' AS zeitmarken, "
+        # vorschau_clip: Clip der Szene mit der kleinsten Nummer, die schon einen hat (clip_wartet oder fertig)
+        f"(SELECT s.clip_datei FROM marketing.video_szenen s WHERE s.auftrag = auftraege.id "
+        f"AND s.clip_datei IS NOT NULL AND s.stand IN ('clip_wartet', 'fertig') "
+        f"ORDER BY s.nr LIMIT 1) AS vorschau_clip, "
+        f"(SELECT w.gliederung_stand FROM marketing.video_werke w WHERE w.auftrag = auftraege.id) AS gliederung_stand "
+        f"FROM auftrag.auftraege "
         f"WHERE an = {lit(AN)} AND art = {lit(ART)} AND mandant = {lit(m)} "
         f"ORDER BY angelegt DESC LIMIT {int(limit)}")
     return {"werke": [z for z in zeilen if isinstance(z, dict)]}
@@ -982,11 +988,17 @@ def pult_werk(aid: str, mandant: str = Query(...), x_pult_key: str | None = Head
         f"SELECT marketing._video_werk_json({lit(a)}::uuid) AS w, "
         f"(SELECT v.kennung FROM marketing.video_vorschlaege v WHERE v.auftrag = {lit(a)}::uuid "
         f"AND v.szene IS NULL AND v.tor = 'gliederung' AND v.stand IN ('wartend', 'offen') "
-        f"ORDER BY v.angelegt DESC LIMIT 1) AS gliederung_kennung")
+        f"ORDER BY v.angelegt DESC LIMIT 1) AS gliederung_kennung, "
+        # kennungen: je Szene (nr) der juengste lebende Vorschlag
+        f"(SELECT coalesce(jsonb_object_agg(k.nr::text, k.kennung), '{{}}'::jsonb) FROM ("
+        f"SELECT DISTINCT ON (s.nr) s.nr, v.kennung FROM marketing.video_vorschlaege v "
+        f"JOIN marketing.video_szenen s ON s.id = v.szene "
+        f"WHERE v.auftrag = {lit(a)}::uuid AND v.stand IN ('wartend', 'offen') "
+        f"ORDER BY s.nr, v.angelegt DESC) k) AS kennungen")
     if not zeile or not zeile.get("w"):
         raise HTTPException(404, "Der Auftrag hat noch kein Werk")
     return {"werk": zeile["w"], "stand": kopf.get("stand"), "werkbank": kopf.get("werkbank"),
-            "gliederung_kennung": zeile.get("gliederung_kennung")}
+            "gliederung_kennung": zeile.get("gliederung_kennung"), "kennungen": zeile.get("kennungen") or {}}
 
 
 @pult_router.get("/{aid}/szene/{nr}")
@@ -1094,6 +1106,24 @@ def pult_oeffnen(aid: str, nr: int, payload: dict = Body(...), x_pult_key: str |
     zeile = _schreiben(lambda: f"SELECT marketing.video_szene_oeffnen({lit(sid)}::uuid, {lit(wunsch)}) AS ok")
     if not _bool(zeile):
         raise HTTPException(409, "Die Szene kann gerade nicht geöffnet werden")
+    return {"ok": True}
+
+
+@pult_router.post("/{aid}/szene/{nr}/text")
+def pult_text_selbst(aid: str, nr: int, payload: dict = Body(...), x_pult_key: str | None = Header(None)):
+    """Eigener Sprechtext des Inhabers (Migration 106): {mandant, von, text, fassung}. `fassung` ist die Fassung, die
+    der Inhaber gesehen hat; hat sich die Szene inzwischen geaendert, lehnt die Datenbank ab (409)."""
+    _schluessel(x_pult_key)
+    a = _uuid_oder_404(aid)
+    mandant = _kopf(payload)
+    text = _text(payload.get("text"), "text", SPRECHTEXT_MAX)
+    fassung = _ganz(payload.get("fassung"), "fassung", 0, 100000)
+    _pult_werk(a, mandant)
+    sid = _szene_id(a, nr)
+    zeile = _schreiben(lambda:
+        f"SELECT marketing.video_szene_text_selbst({lit(sid)}::uuid, {lit(text)}, {int(fassung)}) AS ok")
+    if not _bool(zeile):
+        raise HTTPException(409, "Der Text kann gerade nicht geändert werden")
     return {"ok": True}
 
 
