@@ -238,6 +238,110 @@ def test_zeilenende_in_der_variable_ist_harmlos(tmp_path, monkeypatch):
     assert "Schulungen/Angebot" in _rowboat_namen(k)
 
 
+# --- Konzeptdatei aus Rowboat (eingabe.konzept.pfad) ------------------------------------------
+
+KONZEPT_REL = "knowledge/Konzepte/Technologie 1 Chunking erklärt.html"
+
+
+def _ablage(tmp_path, monkeypatch):
+    """Rowboat-Ablage im tmp_path: <ablage>/knowledge/companys/Acme und <ablage>/knowledge/Konzepte/."""
+    ablage = tmp_path / "ablage"
+    wurzel = ablage / "knowledge" / "companys"
+    (wurzel / "Acme").mkdir(parents=True)
+    (wurzel / "Acme" / "Marke.md").write_text("# Marke\nWir bauen Schulungen für den Mittelstand." + LANG,
+                                              encoding="utf-8")
+    konzepte = ablage / "knowledge" / "Konzepte"
+    konzepte.mkdir(parents=True)
+    (konzepte / "Technologie 1 Chunking erklärt.html").write_text(
+        "<html><head><style>p {color: red}</style><script>alert('x')</script></head>"
+        "<body><h1>Titel</h1><p>Mehr Text</p><p>Chunking &amp; Suche</p></body></html>", encoding="utf-8")
+    (ablage / "knowledge" / "Diary").mkdir()
+    (ablage / "knowledge" / "Diary" / "x.md").write_text("Tagebuch geheim." + LANG, encoding="utf-8")
+    (ablage / "x.html").write_text("<p>Ausserhalb</p>", encoding="utf-8")
+    monkeypatch.setattr(video_kontext.markenwissen, "wurzel", lambda: str(wurzel))
+    return ablage
+
+
+def test_konzept_datei_wird_gelesen(tmp_path, monkeypatch):
+    _ablage(tmp_path, monkeypatch)
+    d = video_kontext.konzept_datei(KONZEPT_REL)
+    assert d is not None and d.name == "konzept-datei" and d.herkunft == "rowboat-konzept"
+    assert "Titel" in d.text and "Mehr Text" in d.text and "<" not in d.text
+    assert "Chunking & Suche" in d.text and "alert" not in d.text and "color" not in d.text
+    assert "  " not in d.text and "\n" not in d.text                    # Leerraum zusammengefasst
+
+
+def test_konzept_datei_markdown_und_backslash(tmp_path, monkeypatch):
+    ablage = _ablage(tmp_path, monkeypatch)
+    (ablage / "knowledge" / "Konzepte" / "Plan.md").write_text("# Plan\nErst lesen, dann bauen.", encoding="utf-8")
+    d = video_kontext.konzept_datei("knowledge\\Konzepte\\Plan.md")
+    assert d is not None and "Erst lesen, dann bauen." in d.text
+
+
+def test_konzept_datei_ausserhalb_wird_ignoriert(tmp_path, monkeypatch):
+    ablage = _ablage(tmp_path, monkeypatch)
+    konzepte = ablage / "knowledge" / "Konzepte"
+    (konzepte / "notiz.txt").write_text("Falsche Endung." + LANG, encoding="utf-8")
+    (konzepte / "gross.md").write_text("x" * 200_001, encoding="utf-8")
+    (konzepte / "Ordner.md").mkdir()
+    for pfad in ("knowledge/Diary/x.md", "../x.html", "knowledge/Konzepte/../../x.html",
+                 "knowledge/Konzepte/../Diary/x.md", str(ablage / "x.html"), str(konzepte / KONZEPT_REL.rsplit("/", 1)[1]),
+                 "/knowledge/Konzepte/Technologie 1 Chunking erklärt.html", "C:" + KONZEPT_REL, "\\\\server\\share\\" + KONZEPT_REL,
+                 "knowledge/Konzepte/fehlt.html", "knowledge/Konzepte/notiz.txt", "knowledge/Konzepte/gross.md",
+                 "knowledge/Konzepte/Ordner.md", "knowledge/Konzepte", "knowledge/Konzepte/", "", "   ", None, 42):
+        assert video_kontext.konzept_datei(pfad) is None, pfad
+
+
+def test_konzept_datei_verknuepfung_nach_aussen_wird_ignoriert(tmp_path, monkeypatch):
+    ablage = _ablage(tmp_path, monkeypatch)
+    try:
+        os.symlink(ablage / "knowledge" / "Diary" / "x.md", ablage / "knowledge" / "Konzepte" / "link.md")
+    except (OSError, NotImplementedError):
+        pytest.skip("Symlinks brauchen auf diesem System erhoehte Rechte (Windows ohne Entwicklermodus)")
+    assert video_kontext.konzept_datei("knowledge/Konzepte/link.md") is None
+
+
+def test_konzept_datei_wird_gekappt(tmp_path, monkeypatch):
+    ablage = _ablage(tmp_path, monkeypatch)
+    (ablage / "knowledge" / "Konzepte" / "lang.md").write_text("Wort " * 10_000, encoding="utf-8")
+    d = video_kontext.konzept_datei("knowledge/Konzepte/lang.md")
+    assert d is not None and d.text.endswith(video_kontext._VERMERK)
+    assert len(d.text) == video_kontext.DOKUMENT_MAX + len(video_kontext._VERMERK)
+
+
+def test_holen_haengt_konzept_datei_an(tmp_path, monkeypatch):
+    _ablage(tmp_path, monkeypatch)
+    k = holen("Acme", "Schulung Mittelstand", konzept_pfad=KONZEPT_REL, **_leer())
+    assert k.dokumente[0].name == "konzept-datei" and "Marke.md" in _namen(k)
+    konzept = k.dokumente[0]
+    # die Konzeptdatei zaehlt gegen das Budget: ein Budget, das nur sie und die Marke fasst, laesst nichts weiter zu
+    ablage_md = tmp_path / "ablage" / "knowledge" / "companys" / "Acme" / "Video-Material"
+    ablage_md.mkdir()
+    (ablage_md / "thema.md").write_text("Schulung Mittelstand Thema." + LANG, encoding="utf-8")
+    marke = next(x for x in k.dokumente if x.name == "Marke.md")
+    knapp = holen("Acme", "Schulung Mittelstand Thema", budget=len(konzept.text) + len(marke.text) + 5,
+                  konzept_pfad=KONZEPT_REL, **_leer())
+    assert [x.name for x in knapp.dokumente] == ["konzept-datei", "Marke.md"]
+    weit = holen("Acme", "Schulung Mittelstand Thema", budget=100_000, konzept_pfad=KONZEPT_REL, **_leer())
+    assert "Video-Material/thema.md" in _namen(weit)
+
+
+def test_holen_ohne_pfad_wie_bisher(tmp_path, monkeypatch):
+    _ablage(tmp_path, monkeypatch)
+    ohne = holen("Acme", "Schulung Mittelstand", **_leer())
+    mit_none = holen("Acme", "Schulung Mittelstand", konzept_pfad=None, **_leer())
+    assert [x.name for x in ohne.dokumente] == [x.name for x in mit_none.dokumente] == ["Marke.md"]
+    assert ohne.hinweise == mit_none.hinweise
+    assert not any("Konzept" in h for h in ohne.hinweise)
+
+
+def test_holen_mit_unlesbarem_pfad_vermerkt_ohne_pfadnamen(tmp_path, monkeypatch):
+    _ablage(tmp_path, monkeypatch)
+    k = holen("Acme", "Schulung Mittelstand", konzept_pfad="knowledge/Diary/x.md", **_leer())
+    assert "konzept-datei" not in _namen(k) and "Marke.md" in _namen(k)
+    assert any("Konzeptdatei" in h for h in k.hinweise) and not any("Diary" in h for h in k.hinweise)
+
+
 def test_reservierter_name_wird_abgelehnt_vermerkt_und_aehnliche_namen_bleiben(tmp_path, monkeypatch, caplog):
     firma(tmp_path, monkeypatch)
     (tmp_path / "companys" / "Acme" / "Video-Material" / "konzept.md").write_text("Schulung Konzeptdatei." + LANG, encoding="utf-8")

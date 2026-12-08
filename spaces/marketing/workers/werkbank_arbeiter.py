@@ -280,6 +280,14 @@ def _eingebaute_wuensche(werk: dict) -> int:
     return max(0, min(wuensche, int(werk.get("gliederung_fassung") or 0) - 1))
 
 
+def _konzept_pfad(eingabe: dict) -> str | None:
+    """eingabe.konzept.pfad: die Konzeptdatei, die Rowboat mit dem Auftrag nennt (relativ zur Rowboat-Ablage).
+    Gelesen wird sie nur in `video_kontext.konzept_datei`, das den Pfad auf knowledge/Konzepte/ begrenzt."""
+    konzept = eingabe.get("konzept") if isinstance(eingabe, dict) else None
+    pfad = konzept.get("pfad") if isinstance(konzept, dict) else None
+    return pfad if isinstance(pfad, str) and pfad.strip() else None
+
+
 def _gliederung(c: _Lauf, werk: dict) -> str | None:
     aid, eingabe = str(werk["auftrag"]), werk.get("eingabe") or {}
     fassung = int(werk.get("gliederung_fassung") or 0)
@@ -310,7 +318,7 @@ def _gliederung(c: _Lauf, werk: dict) -> str | None:
     c.lease(aid)
     try:
         auftrag = video_texte.auftragstext(eingabe)
-        ktx = c.kontext(str(werk.get("mandant") or ""), auftrag)
+        ktx = c.kontext(str(werk.get("mandant") or ""), auftrag, konzept_pfad=_konzept_pfad(eingabe))
         vorige = werk.get("gliederung") if wunsch and isinstance(werk.get("gliederung"), dict) and werk["gliederung"] else None
         system, nachricht = video_texte.gliederung_prompt(eingabe, ktx, c.brief(), wunsch, vorige,
                                                       _eingebaute_wuensche(werk))
@@ -496,7 +504,8 @@ def _texte(c: _Lauf, werk: dict) -> str | None:
     konzept = video_texte.konzepttext(werk.get("eingabe") or {})
     abgegeben = 0
     try:
-        ktx = c.kontext(str(werk.get("mandant") or ""), auftrag)
+        ktx = c.kontext(str(werk.get("mandant") or ""), auftrag,
+                        konzept_pfad=_konzept_pfad(werk.get("eingabe") or {}))
         neu = [s for s in zeilen if not s.get("rueckgabe_von")]
         gruppen = [neu[i:i + BLOCK] for i in range(0, len(neu), BLOCK)] + [[s] for s in zeilen if s.get("rueckgabe_von")]
         durchgefallen: list[tuple[dict, list[str]]] = []
