@@ -914,6 +914,7 @@ def test_datei_einer_bildschirm_folie_braucht_keinen_beleg():
     texte = video_texte._bild_texte(bild)
     assert "Die Startseite" in texte and not any("2026" in t for t in texte)
 
+
 def test_bildschirm_regel_widerspricht_nicht_der_pflichtzeile(tmp_path, monkeypatch):
     """Mit Bildordnern ist `ueberschrift` an bildschirm freiwillig; der Satz danach sagt nicht mehr "Alle Felder"."""
     (tmp_path / "bilder").mkdir()
@@ -940,6 +941,23 @@ def test_ziel_woerter():
     for falsch in (0, -2, True, None, float("nan"), float("inf")):
         assert video_texte.ziel_woerter({"minuten": falsch}, 9) is None
     assert video_texte.ziel_woerter({"minuten": 4}, 0) is None
+
+
+def test_ziel_woerter_mit_minuten_als_text():
+    """Uebergaben aus Sales tragen `minuten` als Text ("8"): das Ziel gilt auch dann."""
+    assert video_texte.ziel_woerter({"minuten": "8"}, 16) == 100
+    assert video_texte.ziel_woerter({"minuten": " 8 "}, 16) == 100
+    assert video_texte.ziel_woerter({"minuten": "7.5"}, 15) == 100
+    assert video_texte.ziel_woerter({"minuten": "7,5"}, 15) == 100
+    assert video_texte.ziel_woerter({"konzept": {"minuten": "4"}}, 9) == 89
+    assert video_texte.ziel_woerter({"minuten": "vier", "konzept": {"minuten": "4"}}, 9) == 89
+    for falsch in ("", "  ", "vier", "8 Minuten", "0", "-3", "nan", "inf", "1e999", "True", "1.5.2", "7,5,1"):
+        assert video_texte.ziel_woerter({"minuten": falsch}, 9) is None, falsch
+
+
+def test_szenen_prompt_nennt_minuten_wie_im_auftrag():
+    _, mit = szenen_prompt({**_E1, "minuten": " 7,5 "}, _G1, szenen_liste(_G1)[:3], _KTX1, "Brief", ziel=100)
+    assert "(das ganze Video etwa 7,5 Minuten)" in mit
 
 
 LAENGE_ZEILE = ("Länge: Jede Szene hat etwa 89 Wörter (das ganze Video etwa 4 Minuten). Fülle die Länge mit Inhalt "
