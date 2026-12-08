@@ -35,6 +35,8 @@ import argparse
 import logging
 import os
 import sys
+import threading
+import time
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
 from pathlib import Path
@@ -95,6 +97,10 @@ _DATEIEN: dict[str, tuple[Path, str]] = {
 }
 _GENAU_EINS = "zeilen_oder_paket"
 PAKET_AUSGEBLENDET = "Dieses Paket ist ausgeblendet."
+# So lange darf das Lesen von K4 fuer die Vorschlaege einer Anfrage zusammen hoechstens dauern (Sekunden).
+# Sales bricht seine Anfrage nach 8 s ab; eine haengende pm-claw (PmLeser: bis 2 x 5 s je Aufruf) haelt den
+# Reiter Angebote so nicht auf. Danach ist die Steuernummer "", und pm wird in dieser Anfrage nicht mehr gefragt.
+K4_BUDGET_S = 2.0
 WER_MAX = 100           # so viele Zeichen hat der Name des Menschen in Sales hoechstens, getrimmt
 WER_UNGUELTIG = f"wer: der Name des angemeldeten Menschen, 1 bis {WER_MAX} Zeichen."
 KONTAKT_UNGUELTIG = f"Kontakt: 1 bis {KONTAKT_REF_MAX} Zeichen."
@@ -381,12 +387,24 @@ def _fassung_bild(f: Fassung, alle_belege: Sequence[Beleg] | None) -> dict[str, 
     return {"id": f.id, "gueltig_ab": f.gueltig_ab.isoformat(), "positionen": positionen}
 
 
-def _vertrag_bild(v: Vertrag, a: Angebot) -> dict[str, object]:
-    """`a` ist das Angebot des Vertrags; aus ihm folgt, ob es an Auftraege etwas weiterzugeben gibt."""
+def _weitergabe_ohne_angebot(v: Vertrag) -> Weitergabe:
+    """Der Stand der Weitergabe, wenn sich das Angebot gerade nicht lesen laesst: der Ausgang am Vertrag,
+    sonst "offen" (der Nachholer prueft es spaeter mit dem Angebot)."""
+    if v.weitergegeben_am is not None:
+        return "erledigt"
+    if v.weitergabe_abgelehnt_am is not None:
+        return "abgelehnt"
+    return "offen"
+
+
+def _vertrag_bild(v: Vertrag, a: Angebot | None) -> dict[str, object]:
+    """`a` ist das Angebot des Vertrags; aus ihm folgt, ob es an Auftraege etwas weiterzugeben gibt. Ohne
+    Angebot (gerade nicht lesbar) steht die Weitergabe, wie sie am Vertrag steht, sonst offen."""
     return {"id": v.id, "angebot_id": v.angebot_id, "kunde_id": v.kunde_id,
             "unterschrieben_am": v.unterschrieben_am.isoformat(),
             "unterschrieben_von": _urheber_bild(v.unterschrieben_von),
-            "weitergabe": weitergabe_stand(v, a), "weitergegeben_am": _zeit(v.weitergegeben_am)}
+            "weitergabe": _weitergabe_ohne_angebot(v) if a is None else weitergabe_stand(v, a),
+            "weitergegeben_am": _zeit(v.weitergegeben_am)}
 
 
 def _sales_vertrag_bild(v: Vertrag, weitergabe: Weitergabe) -> dict[str, object]:
@@ -416,6 +434,53 @@ def fester_kunde_von(a: Angebot, kunden: Sequence[Kunde]) -> Kunde | None:
     if not a.kontakt_ref:
         return None
     return next((k for k in kunden if k.kontakt_ref == a.kontakt_ref), None)
+
+
+class _SteuernummerMitFrist:
+    """K4 aus Auftraege fuer die Vorschlaege einer Anfrage, zusammen hoechstens `budget_s` Sekunden ab dem
+    Anlegen. Jeder Aufruf laeuft in einem Daemon-Faden, auf den nur bis zur Frist gewartet wird; haengt pm-claw,
+    endet der Faden spaetestens mit dem Zeitlimit von `PmLeser`. Ist die Frist um, ist die Steuernummer "" und
+    Auftraege wird in dieser Anfrage nicht mehr gefragt. Ohne Auftraege, bei einem Fehler (den
+    `Auftraege.steuernummer` nie werfen soll) oder einem Wert, der kein Text ist, ebenfalls "". Wirft nie."""
+
+    def __init__(self, auftraege: Auftraege | None, budget_s: float) -> None:
+        self._auftraege = auftraege
+        self._frist = time.monotonic() + budget_s
+        self._aus = auftraege is None
+
+    def __call__(self, slug: str) -> str:
+        if self._aus or not slug:
+            return ""
+        rest = self._frist - time.monotonic()
+        if rest <= 0:
+            self._verbraucht()
+            return ""
+        ergebnis: list[object] = []
+        auftraege = self._auftraege
+
+        def fragen() -> None:
+            try:
+                ergebnis.append(auftraege.steuernummer(slug) if auftraege is not None else "")
+            except Exception as fehler:             # noqa: BLE001  (ein Vorschlag ist nur ein Vorschlag)
+                ergebnis.append(fehler)
+
+        faden = threading.Thread(target=fragen, name="k4-vorschlag", daemon=True)
+        faden.start()
+        faden.join(rest)
+        if faden.is_alive() or not ergebnis:
+            self._verbraucht()
+            return ""
+        wert = ergebnis[0]
+        if isinstance(wert, BaseException):
+            _log.warning("Steuernummer fuer den Vorschlag nicht gelesen (%s)", type(wert).__name__)
+            return ""
+        return wert if isinstance(wert, str) else ""
+
+    def _verbraucht(self) -> None:
+        if not self._aus:
+            self._aus = True
+            _log.warning("Steuernummer fuer den Vorschlag: Zeitbudget von %.1f s verbraucht, Rest bleibt leer",
+                         K4_BUDGET_S)
 
 
 def _haltbar(text: str) -> bool:
@@ -855,28 +920,24 @@ def app_bauen(speicher: Speicher, wer: Callable[[Request], Angemeldet], ausstell
         denselben Vertrag und Kunden zurueck."""
         v, k = speicher.vertrag_unterschreiben(ich.org, angebot_id, ein.rechnungsname, ein.anschrift, ein.mail,
                                                ein.steuernummer, ich.urheber, jetzt)
-        return {"vertrag": _vertrag_bild(v, angebot_von(ich, v.angebot_id)), "kunde": _kunde_bild(k)}
+        # Der Vertrag steht schon: Laesst sich das Angebot danach nicht lesen, bleibt es 200, und die Weitergabe
+        # steht, wie sie am Vertrag steht (offen).
+        try:
+            a = speicher.angebot(ich.org, v.angebot_id)
+        except Gestoert:
+            _log.warning("Angebot nach dem Vertrag nicht gelesen: Vertrag %s (Gestoert)", v.id)
+            a = None
+        return {"vertrag": _vertrag_bild(v, a), "kunde": _kunde_bild(k)}
 
     @weg("POST", "/v1/angebote/{angebot_id}/verwerfen", "angebot_verwerfen", LeerEin)
     def angebot_verwerfen(ich: Angemeldet, jetzt: datetime, angebot_id: str, ein: LeerEin) -> dict[str, object]:
         return voll(ich, speicher.angebot_verwerfen(ich.org, angebot_id, ich.urheber, jetzt), jetzt)
 
     # --- Sales: nur der Programm-Schluessel von Sales, nur diese Wege (Teil D) -------------------
-    def steuernummer_von(slug: str) -> str:
-        """K4 aus Auftraege fuer den Vorschlag, oder "". Ein Vorschlag ist nur ein Vorschlag: Ohne
-        Auftraege oder bei einem Fehler (den `Auftraege.steuernummer` nie werfen soll) bleibt sie leer."""
-        if auftraege is None or not slug:
-            return ""
-        try:
-            wert = auftraege.steuernummer(slug)
-        except Exception as fehler:                 # noqa: BLE001
-            _log.warning("Steuernummer fuer den Vorschlag nicht gelesen (%s)", type(fehler).__name__)
-            return ""
-        return wert if isinstance(wert, str) else ""
-
-    def vorschlag(a: Angebot, kunden: Sequence[Kunde]) -> dict[str, object]:
+    def vorschlag(a: Angebot, kunden: Sequence[Kunde], steuernummer_von: Callable[[str], str]) -> dict[str, object]:
         """Die Rechnungsdaten, die Sales vorausfuellt (Entscheidung 4): steht der Kunde fest, seine (Sales
-        zeigt sie nur an); sonst Name und Anschrift aus dem festgeschriebenen Empfaenger und K4."""
+        zeigt sie nur an); sonst Name und Anschrift aus dem festgeschriebenen Empfaenger und K4 ueber
+        `steuernummer_von` (mit dem Zeitbudget der Anfrage)."""
         k = fester_kunde_von(a, kunden)
         if k is not None:
             return {"kunde_steht_fest": True, "rechnungsname": k.rechnungsname, "anschrift": k.anschrift,
@@ -911,6 +972,7 @@ def app_bauen(speicher: Speicher, wer: Callable[[Request], Angemeldet], ausstell
         alle = speicher.angebote(ich.org)
         kunden_hier = speicher.kunden(ich.org)
         nach_id = {k.id: k for k in kunden_hier}
+        steuernummer_von = _SteuernummerMitFrist(auftraege, K4_BUDGET_S)
         eintraege: list[dict[str, object]] = []
         for a in alle:
             if a.stand not in FESTGESCHRIEBEN or not gehoert_zu_kontakt(a, nach_id, kontakt):
@@ -923,7 +985,7 @@ def app_bauen(speicher: Speicher, wer: Callable[[Request], Angemeldet], ausstell
                 "gesendet_am": _zeit(a.gesendet_am), "projekt_ref": a.projekt_ref,
                 "vertrag": None if v is None else _sales_vertrag_bild(v, weitergabe_stand(v, a)),
                 "unterschreibbar": unterschreibbar,
-                "vorschlag": vorschlag(a, kunden_hier) if unterschreibbar else None,
+                "vorschlag": vorschlag(a, kunden_hier, steuernummer_von) if unterschreibbar else None,
             })
         return {"angebote": eintraege}
 
@@ -936,7 +998,10 @@ def app_bauen(speicher: Speicher, wer: Callable[[Request], Angemeldet], ausstell
         kontakt = _kontakt_pruefen(ein.kontakt_ref)
         name = _wer_pruefen(ein.wer)
         a = speicher.angebot(ich.org, angebot_id)
-        if a is None or not gehoert_zu_kontakt(a, {k.id: k for k in speicher.kunden(ich.org)}, kontakt):
+        # Was Sales nicht sieht (ohne Nummer: Entwurf, verworfen; Entscheidung 3), gibt es hier auch nicht:
+        # 404 wie fremd oder unbekannt, nicht 409.
+        if (a is None or a.stand not in FESTGESCHRIEBEN
+                or not gehoert_zu_kontakt(a, {k.id: k for k in speicher.kunden(ich.org)}, kontakt)):
             raise NichtGefunden(ANGEBOT_FEHLT)
         urheber = Urheber(name, "mensch", ich.urheber.kennung)
         v, k = speicher.vertrag_unterschreiben(ich.org, a.id, ein.rechnungsname, ein.anschrift, ein.mail,

@@ -63,9 +63,11 @@ class AuftraegeAttrappe:
     """`Auftraege` fuer die Tests: zaehlt die Meldungen, wirft auf Wunsch einen Fehler und wartet auf
     Wunsch je Aufruf. Sicher fuer mehrere Faeden."""
 
-    def __init__(self, fehler: Exception | None = None, warten_s: float = 0.0, steuer: str = "") -> None:
+    def __init__(self, fehler: Exception | None = None, warten_s: float = 0.0, steuer: str = "",
+                 schranke: threading.Barrier | None = None) -> None:
         self.fehler = fehler
         self.warten_s = warten_s
+        self.schranke = schranke
         self.steuer = steuer
         self.meldungen: list[tuple[str, str]] = []
         self._schloss = threading.Lock()
@@ -76,6 +78,8 @@ class AuftraegeAttrappe:
     def vertrag_melden(self, slug: str, angebotsnummer: str) -> None:
         with self._schloss:
             self.meldungen.append((slug, angebotsnummer))
+        if self.schranke is not None:       # wartet, bis alle Melder da sind
+            self.schranke.wait()
         if self.warten_s:
             time.sleep(self.warten_s)
         if self.fehler is not None:
@@ -462,7 +466,9 @@ def test_nachholen_ein_vertrag_haelt_den_lauf_nicht_auf(w, caplog):
 
 def test_nachholen_zweimal_parallel(pg_w):
     _, v = _projekt_vertrag(pg_w)
-    att = AuftraegeAttrappe(warten_s=0.2)
+    # Die Schranke in der Attrappe haelt den ersten Melder auf, bis auch der zweite Lauf gemeldet hat: Beide haben
+    # den Vertrag dann sicher offen gelesen, bevor einer schreibt, gleich wie langsam die Maschine ist.
+    att = AuftraegeAttrappe(schranke=threading.Barrier(2, timeout=10))
     ergebnisse = zugleich(lambda: nachholen(pg_w.s, att, "o1", T), lambda: nachholen(pg_w.s, att, "o1", T))
     assert all(e in ((1, 0), (0, 0)) for e in ergebnisse), ergebnisse
     assert _vertrag(pg_w.s, v.id).weitergegeben_am == T
@@ -470,6 +476,7 @@ def test_nachholen_zweimal_parallel(pg_w):
     # Beide Laeufe haben den Vertrag offen gelesen und gemeldet, sich also wirklich ueberschnitten; trotzdem
     # steht die Weitergabe nur einmal da (pm-claw bekommt die gleiche Nummer zweimal und bleibt idempotent).
     assert len(att.meldungen) == 2
+    assert ergebnisse == [(1, 0), (1, 0)]
 
 
 # --- Nachholer -------------------------------------------------------------------------------------

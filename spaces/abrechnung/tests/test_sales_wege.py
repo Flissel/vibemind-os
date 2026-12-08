@@ -7,6 +7,8 @@ zwei Wege, und kein anderer kommt darauf. Auftraege (pm-claw) ist eine Attrappe.
 from __future__ import annotations
 
 import json
+import threading
+import time
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -16,10 +18,11 @@ from fastapi.testclient import TestClient
 
 from spaces.abrechnung.auftraege import AuftraegeAndereNummer, AuftraegeNichtErreichbar
 from spaces.abrechnung.beispiel import MENSCH, ORG, beispiel
-from spaces.abrechnung.dienst import (KONTAKT_UNGUELTIG, WER_MAX, WER_UNGUELTIG, Angemeldet, NichtAngemeldet,
-                                      SalesVertragEin, app_bauen, fester_kunde_von, gehoert_zu_kontakt)
+from spaces.abrechnung.dienst import (K4_BUDGET_S, KONTAKT_UNGUELTIG, WER_MAX, WER_UNGUELTIG, Angemeldet,
+                                      NichtAngemeldet, SalesVertragEin, app_bauen, fester_kunde_von,
+                                      gehoert_zu_kontakt)
 from spaces.abrechnung.modell import Angebot, Urheber
-from spaces.abrechnung.speicher import (KUNDE_STEHT_FEST, NUR_ANGENOMMENES, SpeicherImGedaechtnis,
+from spaces.abrechnung.speicher import (KUNDE_STEHT_FEST, NUR_ANGENOMMENES, Gestoert, SpeicherImGedaechtnis,
                                         ZeilenEingabe)
 from spaces.abrechnung.tests.test_auftraege import AuftraegeAttrappe
 from spaces.abrechnung.tests.test_dienst import AU, _WER as _WER_DIENST
@@ -449,3 +452,98 @@ def test_sales_vertrag_ein_behandelt_leeres_wie_nichts():
     ein = SalesVertragEin.model_validate_json(json.dumps({"kontakt_ref": "lead-1", "wer": "x", "rechnungsname": "",
                                                           "anschrift": " ", "mail": "", "steuernummer": "\t"}))
     assert (ein.rechnungsname, ein.anschrift, ein.mail, ein.steuernummer) == ("", None, None, None)
+
+
+# --- Korrekturrunde 1: Zeitbudget fuer K4, Vertrag bleibt 200, nur Festgeschriebenes ----------------
+
+class Haengt(Attrappe):
+    """pm-claw haengt: `steuernummer` kehrt erst zurueck, wenn der Test `los` setzt."""
+
+    def __init__(self) -> None:
+        super().__init__(steuer="DE000000000")
+        self.los = threading.Event()
+
+    def steuernummer(self, slug: str) -> str:
+        self.gefragt.append(slug)
+        self.los.wait(30)
+        return self.steuer
+
+
+def test_sales_steuernummer_hat_ein_zeitbudget_je_anfrage():
+    """Eine haengende pm-claw haelt den Reiter in Sales nicht auf: Nach K4_BUDGET_S ist die Steuernummer "",
+    und fuer den Rest der Anfrage wird pm nicht mehr gefragt."""
+    att = Haengt()
+    w = Welt(att)
+    try:
+        w.projekt("lead-1", "angenommen", vor_min=10)
+        w.projekt("lead-1", "angenommen", vor_min=5, projekt="zweites-projekt")
+        anfang = time.monotonic()
+        r = w.c("sales").get("/v1/sales/kontakte/lead-1/angebote")
+        dauer = time.monotonic() - anfang
+        assert r.status_code == 200
+        assert dauer < K4_BUDGET_S + 2.0, dauer
+        assert [x["vorschlag"]["steuernummer"] for x in r.json()["angebote"]] == ["", ""]
+        assert [x["vorschlag"]["rechnungsname"] for x in r.json()["angebote"]] == ["Probe GmbH", "Probe GmbH"]
+        assert len(att.gefragt) == 1
+    finally:
+        att.los.set()
+    assert K4_BUDGET_S == 2.0
+
+
+def test_sales_steuernummer_im_budget_fuer_jedes_angebot():
+    w = Welt(Attrappe(steuer="DE000000000"))
+    w.projekt("lead-1", "angenommen", vor_min=10)
+    w.projekt("lead-1", "angenommen", vor_min=5, projekt="zweites-projekt")
+    assert [x["vorschlag"]["steuernummer"] for x in w.liste()] == ["DE000000000", "DE000000000"]
+    assert sorted(w.att.gefragt) == sorted([SLUG, "zweites-projekt"])
+
+
+def _gestoert_nach_dem_vertrag(w: Welt) -> None:
+    """Nach dem Vertrag liest der Speicher kein Angebot mehr (`Gestoert`); der Vertrag steht da schon."""
+    echt_vertrag, echt_angebot = w.s.vertrag_unterschreiben, w.s.angebot
+    stoerung = {"an": False}
+
+    def vertrag_unterschreiben(*args, **kwargs):
+        ergebnis = echt_vertrag(*args, **kwargs)
+        stoerung["an"] = True
+        return ergebnis
+
+    def angebot(*args, **kwargs):
+        if stoerung["an"]:
+            raise Gestoert("Geheimtext")
+        return echt_angebot(*args, **kwargs)
+
+    w.s.vertrag_unterschreiben = vertrag_unterschreiben      # type: ignore[method-assign]
+    w.s.angebot = angebot                                    # type: ignore[method-assign]
+
+
+def test_sales_vertrag_bleibt_200_wenn_das_lesen_danach_gestoert_ist(w):
+    a = w.projekt("lead-1", "angenommen")
+    _gestoert_nach_dem_vertrag(w)
+    r = w.vertrag(a.id)
+    assert (r.status_code, r.json()["weitergabe"], r.json()["vertrag"]["weitergabe"]) == (200, "offen", "offen")
+    assert "Geheimtext" not in r.text
+    assert w.att.meldungen == []
+    assert [v.angebot_id for v in w.s.vertraege(ORG)] == [a.id]
+
+
+def test_menschen_vertrag_bleibt_200_wenn_das_lesen_danach_gestoert_ist(w):
+    a = w.projekt("lead-1", "angenommen")
+    _gestoert_nach_dem_vertrag(w)
+    r = w.c("mensch").post(f"/v1/angebote/{a.id}/vertrag", json={})
+    assert r.status_code == 200, r.text
+    assert (r.json()["vertrag"]["angebot_id"], r.json()["vertrag"]["weitergabe"]) == (a.id, "offen")
+    assert "Geheimtext" not in r.text
+    assert [v.angebot_id for v in w.s.vertraege(ORG)] == [a.id]
+
+
+def test_sales_vertrag_auf_entwurf_oder_verworfenes_ist_404(w):
+    """Was Sales in der Liste nicht sieht (Entscheidung 3), gibt es fuer seinen Vertragsweg auch nicht."""
+    entwurf = w.projekt("lead-1", "entwurf")
+    verworfen = w.projekt("lead-1", "entwurf", projekt="zweites-projekt")
+    w.s.angebot_verwerfen(ORG, verworfen.id, MENSCH, T)
+    vorher = w.stand()
+    for angebot_id in (entwurf.id, verworfen.id):
+        r = w.vertrag(angebot_id)
+        assert (r.status_code, r.json()) == (404, _FEHLT), angebot_id
+    assert w.stand() == vorher
