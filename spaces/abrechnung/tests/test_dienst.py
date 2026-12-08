@@ -103,11 +103,12 @@ def senden_rumpf(a: dict) -> dict:
 
 def fuellen(wert):
     """Setzt {kunde}, {entwurf}, {gesendet}, {angenommen} und {paket} durch echte Kennungen aus ORG,
-    auch in Rumpf-Dicts und -Listen."""
+    auch in Rumpf-Dicts und -Listen. {vertrag} wird eine erfundene Kennung: Die Beispieldaten haben keinen
+    Vertrag, und die Pruefungen, um die es in diesen Listen geht (401, 403, 415), kommen vor dem Speicher."""
     if isinstance(wert, str):
         return (wert.replace("{kunde}", kunde()).replace("{entwurf}", entwurf_id())
                 .replace("{gesendet}", gesendet_id()).replace("{angenommen}", angenommen_id())
-                .replace("{paket}", paket_id()))
+                .replace("{paket}", paket_id()).replace("{vertrag}", "0" * 32))
     if isinstance(wert, dict):
         return {k: fuellen(v) for k, v in wert.items()}
     if isinstance(wert, list):
@@ -169,6 +170,7 @@ SCHREIBEND = [
     ("PUT", "/v1/angebote/{entwurf}", {"version": 1, "kunde_id": "{kunde}", "zeilen": _ABWEICHEND}),
     ("POST", "/v1/angebote/{angenommen}/vertrag", {}),
     ("POST", "/v1/sales/angebote/{angenommen}/vertrag", {"kontakt_ref": "lead-1", "wer": "Probe Mensch"}),
+    ("POST", "/v1/vertraege/{vertrag}/weitergabe", {}),
 ]
 
 
@@ -1671,11 +1673,12 @@ def test_mensch_durchlaeuft_die_kette_bis_zum_vertrag():
                  "mail": "rechnung@example.org", "kontakt_ref": "lead-1", "version": 1, "steuernummer": "00/000/00000"}
     assert v == {"id": v["id"], "angebot_id": e["id"], "kunde_id": k["id"], "unterschrieben_am": T.isoformat(),
                  "unterschrieben_von": {"name": "Fenja", "art": "mensch"}, "weitergabe": "offen",
-                 "weitergegeben_am": None}
+                 "weitergegeben_am": None, "weitergabe_abgelehnt_grund": None}
     assert re.fullmatch(r"[0-9a-f]{32}", v["id"]) and re.fullmatch(r"[0-9a-f]{32}", k["id"])
 
     angebot = m.get(f"/v1/angebote/{e['id']}").json()
-    assert angebot["vertrag"] == {"id": v["id"], "kunde_id": k["id"], "unterschrieben_am": T.isoformat()}
+    assert angebot["vertrag"] == {"id": v["id"], "kunde_id": k["id"], "unterschrieben_am": T.isoformat(),
+                                  "weitergabe": "offen"}
     assert (angebot["kunde"], angebot["stand"], angebot["projekt_ref"]) == (None, "angenommen", "probe-projekt")
     in_der_liste = next(x for x in m.get("/v1/angebote").json() if x["id"] == e["id"])
     assert (in_der_liste["vertrag"], in_der_liste["kunde"], in_der_liste["projekt_ref"], in_der_liste["kontakt_ref"]) \
@@ -2018,3 +2021,383 @@ def test_main_sagt_beim_start_ob_sales_an_ist(umgebung, ersetzt, monkeypatch, ca
     zeilen = [r.getMessage() for r in caplog.records if r.name == "abrechnung"]
     assert [z for z in zeilen if z.startswith("Sales-Schlüssel:")] == [zeile]
     assert _KEY not in " ".join(r.getMessage() for r in caplog.records)
+
+
+# --- Teil D, Aufgabe 8: Weitergabe nachholen, „Wartet“, Dienststart mit Nachholer -------------------
+
+from spaces.abrechnung.auftraege import (  # noqa: E402
+    AuftraegeAbgelehnt,
+    AuftraegeAndereNummer,
+    AuftraegeNichtErreichbar,
+    PmAuftraege,
+    nachholen,
+)
+from spaces.abrechnung.tests.test_auftraege import AuftraegeAttrappe  # noqa: E402
+
+_NICHT_EINGERICHTET = "Die Weitergabe an Aufträge ist nicht eingerichtet."
+_NICHT_ERREICHT = ("Aufträge ist gerade nicht erreichbar. Die Weitergabe bleibt offen; der Dienst versucht es alle "
+                   "fünf Minuten wieder.")
+_NICHT_NOETIG = "Dieser Vertrag gehört zu keinem Projekt. An Aufträge gibt es nichts weiterzugeben."
+_SCHON_ABGELEHNT = "Aufträge hat die Weitergabe abgelehnt. Sie wird nicht erneut versucht, bitte von Hand klären."
+_VERTRAG_FEHLT = "Vertrag nicht gefunden."
+_PM_UNBEKANNT = "Projekt 'x' nicht gefunden. Nichts gemeldet."
+_PM_ANDERE_NUMMER = ("Projekt 'probe-projekt' hat schon den Vertrag zu Angebot AN-2026-0001. Ein anderes Angebot "
+                     "meldet die Abrechnung hier nicht. Nichts geändert.")
+_SALES_RUMPF = {"kontakt_ref": "lead-1", "wer": "Probe Mensch", "rechnungsname": "Probe GmbH"}
+
+
+def _mit(att: AuftraegeAttrappe | None) -> FastAPI:
+    """Die App ueber dem Speicher dieses Tests, mit der Attrappe als Anschluss an Auftraege."""
+    return app_bauen(speicher, _wer, AU, uhr=lambda: T, auftraege=att)
+
+
+def _als(a: FastAPI, art: str) -> TestClient:
+    return TestClient(a, headers={"x-test-wer": art})
+
+
+def _kunden_vertrag() -> dict:
+    """„Vertrag unterschrieben“ zum angenommenen Beispielangebot an einen Kunden: nichts weiterzugeben."""
+    beispiel_angebot = next(a.id for a in speicher.angebote(ORG) if a.stand == "angenommen" and a.kunde_id)
+    r = c("mensch").post(f"/v1/angebote/{beispiel_angebot}/vertrag", json={})
+    assert r.status_code == 200, r.text
+    return r.json()["vertrag"]
+
+
+def _projekt_vertrag_vom_menschen(kontakt: str = "lead-1") -> tuple[dict, dict]:
+    """Ein Vertrag zu einem Angebot an das Projekt, eingetragen auf der Seite der Abrechnung: Dieser Weg
+    versucht die Weitergabe nicht, sie steht also offen. Je Sales-Kontakt entsteht dabei ein neuer Kunde."""
+    p = angenommenes_projekt(kontakt)
+    r = c("mensch").post(f"/v1/angebote/{p['id']}/vertrag", json=_RECHNUNG)
+    assert r.status_code == 200, r.text
+    return p, r.json()["vertrag"]
+
+
+def _weitergabe(a: FastAPI, vertrag_id: str, art: str = "mensch", **rumpf):
+    return _als(a, art).post(f"/v1/vertraege/{vertrag_id}/weitergabe", **(rumpf or {"json": {}}))
+
+
+def _vertrag_in_der_liste(vertrag_id: str) -> dict:
+    return next(v for v in _vertraege() if v["id"] == vertrag_id)
+
+
+def test_wartet_nennt_weitergabe_offen():
+    att = AuftraegeAttrappe(fehler=AuftraegeNichtErreichbar())
+    a = _mit(att)
+    kunden = _kunden_vertrag()
+    p = angenommenes_projekt()
+    r = _als(a, "sales").post(f"/v1/sales/angebote/{p['id']}/vertrag", json=_SALES_RUMPF)
+    assert (r.status_code, r.json()["weitergabe"]) == (200, "offen")
+    vertrag_id = r.json()["vertrag"]["id"]
+
+    liste = _als(a, "mensch").get("/v1/wartet").json()
+    [eintrag] = [w for w in liste if w["art"] == "weitergabe_offen"]
+    assert set(eintrag) == {"art", "angebot", "vertrag"}
+    assert eintrag["vertrag"] == _vertrag_in_der_liste(vertrag_id)
+    assert (eintrag["vertrag"]["id"], eintrag["vertrag"]["weitergabe"]) == (vertrag_id, "offen")
+    assert (eintrag["angebot"]["id"], eintrag["angebot"]["vertrag"]["weitergabe"]) == (p["id"], "offen")
+    # Nach den bisherigen Arten (Entwurf senden, Entscheidung offen), die es in den Beispieldaten gibt.
+    arten = [w["art"] for w in liste]
+    assert {"entwurf_senden", "entscheidung_offen"} <= set(arten) and arten[-1] == "weitergabe_offen"
+    assert not [w for w in liste if w.get("vertrag", {}).get("id") == kunden["id"]]
+    assert _als(a, "agent").get("/v1/wartet").json() == liste            # lesen darf auch der Agent
+
+    att.fehler = None
+    assert nachholen(speicher, att, ORG, T) == (1, 0)
+    neu = _als(a, "mensch").get("/v1/wartet").json()
+    assert [w for w in neu if w["art"].startswith("weitergabe_")] == []
+    assert [w["art"] for w in neu] == arten[:-1]
+
+
+def test_weitergabe_nachholen_weg_mensch():
+    att = AuftraegeAttrappe()
+    a = _mit(att)
+    p, v = _projekt_vertrag_vom_menschen()
+    assert v["weitergabe"] == "offen" and att.meldungen == []
+    r = _weitergabe(a, v["id"])
+    assert r.status_code == 200, r.text
+    assert set(r.json()) == {"vertrag"}
+    assert r.json()["vertrag"] == {**v, "weitergabe": "erledigt", "weitergegeben_am": T.isoformat()}
+    assert r.json()["vertrag"] == _vertrag_in_der_liste(v["id"])
+    assert att.meldungen == [("probe-projekt", p["nummer"])]
+    [eintrag] = [e for e in c("mensch").get("/v1/verlauf").json() if e["art"] == "vertrag_weitergegeben"]
+    assert eintrag == {"zeit": T.isoformat(), "urheber": "Fenja", "urheber_art": "mensch",
+                       "art": "vertrag_weitergegeben", "bezug": v["id"], "alt": p["nummer"], "neu": "probe-projekt"}
+    assert next(e for e in speicher.verlauf(ORG, 5) if e.art == "vertrag_weitergegeben").urheber == MENSCH
+
+    # Schon erledigt: 200 unveraendert, Auftraege wird nicht gerufen, kein zweiter Eintrag.
+    zweit = _weitergabe(a, v["id"])
+    assert (zweit.status_code, zweit.json()) == (200, r.json())
+    assert len(att.meldungen) == 1
+    assert len([e for e in speicher.verlauf(ORG, 50) if e.art == "vertrag_weitergegeben"]) == 1
+
+
+def test_weitergabe_nachholen_weg_agent_und_sales_403_vor_dem_rumpf():
+    att = AuftraegeAttrappe()
+    a = _mit(att)
+    _, v = _projekt_vertrag_vom_menschen()
+    vorher = (_stand(), _vertraege())
+    for art in ("agent", "sales"):
+        for rumpf in ({"json": {}}, {"content": b"kaputt", "headers": {"content-type": "application/json"}},
+                      {"json": {"unbekannt": 1.5}}):
+            r = _weitergabe(a, v["id"], art, **rumpf)
+            assert (r.status_code, r.json()) == (403, {"fehler": "Das ist nicht erlaubt."}), (art, rumpf)
+    assert _weitergabe(a, v["id"], "niemand").status_code == 401
+    assert att.meldungen == [] and (_stand(), _vertraege()) == vorher
+
+
+def test_weitergabe_nachholen_weg_auftraege_nicht_erreichbar():
+    att = AuftraegeAttrappe(fehler=AuftraegeNichtErreichbar())
+    _, v = _projekt_vertrag_vom_menschen()
+    vorher = _stand()
+    r = _weitergabe(_mit(att), v["id"])
+    assert (r.status_code, r.json()) == (503, {"fehler": _NICHT_ERREICHT})
+    assert len(att.meldungen) == 1 and _vertrag_in_der_liste(v["id"])["weitergabe"] == "offen"
+    assert _stand() == vorher
+
+
+def test_weitergabe_nachholen_weg_auftraege_lehnt_ab():
+    """Eine andere Ablehnung als die andere Nummer ist kein Endstand: 409 mit dem Satz von pm-claw, offen."""
+    att = AuftraegeAttrappe(fehler=AuftraegeAbgelehnt(_PM_UNBEKANNT))
+    _, v = _projekt_vertrag_vom_menschen()
+    vorher = _stand()
+    r = _weitergabe(_mit(att), v["id"])
+    assert (r.status_code, r.json()) == (409, {"fehler": "Aufträge hat die Weitergabe abgelehnt: " + _PM_UNBEKANNT})
+    assert _vertrag_in_der_liste(v["id"])["weitergabe"] == "offen" and _stand() == vorher
+
+
+def test_weitergabe_nachholen_weg_andere_nummer_ist_endstand():
+    att = AuftraegeAttrappe(fehler=AuftraegeAndereNummer(_PM_ANDERE_NUMMER))
+    a = _mit(att)
+    p, v = _projekt_vertrag_vom_menschen()
+    r = _weitergabe(a, v["id"])
+    assert (r.status_code, r.json()) == (409, {"fehler": "Aufträge hat die Weitergabe abgelehnt: " + _PM_ANDERE_NUMMER})
+    nachher = _vertrag_in_der_liste(v["id"])
+    assert (nachher["weitergabe"], nachher["weitergabe_abgelehnt_grund"], nachher["weitergegeben_am"]) == \
+        ("abgelehnt", _PM_ANDERE_NUMMER, None)
+    [eintrag] = [e for e in c("mensch").get("/v1/verlauf").json() if e["art"] == "vertrag_weitergabe_abgelehnt"]
+    assert (eintrag["urheber"], eintrag["bezug"], eintrag["alt"], eintrag["neu"]) == \
+        ("Fenja", v["id"], p["nummer"], "probe-projekt")
+
+    vorher = _stand()
+    zweit = _weitergabe(a, v["id"])
+    assert (zweit.status_code, zweit.json()) == (409, {"fehler": _SCHON_ABGELEHNT})
+    assert len(att.meldungen) == 1 and _stand() == vorher
+
+
+def test_weitergabe_nachholen_weg_ohne_auftraege_kunden_angebot_und_unbekannt():
+    _, v = _projekt_vertrag_vom_menschen()
+    kunden = _kunden_vertrag()
+    att = AuftraegeAttrappe()
+    vorher = _stand()
+    r = _weitergabe(app, v["id"])                                      # die App dieses Tests hat keinen Anschluss
+    assert (r.status_code, r.json()) == (503, {"fehler": _NICHT_EINGERICHTET})
+    r = _weitergabe(_mit(att), kunden["id"])
+    assert (r.status_code, r.json()) == (409, {"fehler": _NICHT_NOETIG})
+    assert kunden["weitergabe"] == "nicht_noetig"
+    for unbekannt in ("0" * 32, "gibtsnicht"):
+        r = _weitergabe(_mit(att), unbekannt)
+        assert (r.status_code, r.json()) == (404, {"fehler": _VERTRAG_FEHLT}), unbekannt
+    r = _weitergabe(_mit(att), v["id"], "fremd")                       # eine andere Organisation
+    assert (r.status_code, r.json()) == (404, {"fehler": _VERTRAG_FEHLT})
+    assert att.meldungen == [] and _stand() == vorher
+
+
+def test_weitergabe_nachholen_liest_das_angebot_ueber_den_vertrag(monkeypatch, caplog):
+    """Das Angebot kommt ueber `v.angebot_id` aus dem Speicher. Liefert der Speicher dort ein anderes (er ist
+    dann gestoert), wird nichts gemeldet und nichts geschrieben, und es wird kein 500."""
+    att = AuftraegeAttrappe()
+    _, v = _projekt_vertrag_vom_menschen()
+    fremdes = speicher.angebot(ORG, gesendet_id())
+    gelesen: list[str] = []
+
+    def angebot(org: str, angebot_id: str):
+        gelesen.append(angebot_id)
+        return fremdes
+
+    vorher = _stand()
+    monkeypatch.setattr(speicher, "angebot", angebot)
+    with caplog.at_level(logging.WARNING, logger="abrechnung"):
+        r = _weitergabe(_mit(att), v["id"])
+    assert (r.status_code, r.json()) == (503, {"fehler": GESTOERT})
+    assert gelesen == [v["angebot_id"]] and att.meldungen == []
+    monkeypatch.undo()
+    assert _stand() == vorher and _vertrag_in_der_liste(v["id"])["weitergabe"] == "offen"
+    assert fremdes.nummer not in caplog.text
+
+
+def test_dienst_kennt_die_saetze_der_weitergabe():
+    assert (dienst.WEITERGABE_NICHT_EINGERICHTET, dienst.WEITERGABE_NICHT_ERREICHT) == \
+        (_NICHT_EINGERICHTET, _NICHT_ERREICHT)
+
+
+def test_wartet_nennt_weitergabe_abgelehnt():
+    att = AuftraegeAttrappe(fehler=AuftraegeAndereNummer(_PM_ANDERE_NUMMER))
+    a = _mit(att)
+    p = angenommenes_projekt()
+    r = _als(a, "sales").post(f"/v1/sales/angebote/{p['id']}/vertrag", json=_SALES_RUMPF)
+    assert (r.status_code, r.json()["weitergabe"]) == (200, "abgelehnt")
+    vertrag_id = r.json()["vertrag"]["id"]
+    meldungen = len(att.meldungen)
+
+    def nur_abgelehnt() -> list[dict]:
+        liste = _als(a, "mensch").get("/v1/wartet").json()
+        [abgelehnt] = [w for w in liste if w["art"] == "weitergabe_abgelehnt"]
+        assert set(abgelehnt) == {"art", "angebot", "vertrag"}
+        assert (abgelehnt["vertrag"]["id"], abgelehnt["vertrag"]["weitergabe"],
+                abgelehnt["vertrag"]["weitergabe_abgelehnt_grund"]) == (vertrag_id, "abgelehnt", _PM_ANDERE_NUMMER)
+        assert (abgelehnt["angebot"]["id"], abgelehnt["angebot"]["vertrag"]["weitergabe"]) == (p["id"], "abgelehnt")
+        assert [w for w in liste if w["art"] == "weitergabe_offen"] == []
+        assert liste[-1] == abgelehnt
+        return liste
+
+    vorher = nur_abgelehnt()
+    assert nachholen(speicher, att, ORG, T) == (0, 0)
+    assert len(att.meldungen) == meldungen                  # der abgelehnte wird nie wieder versucht
+    assert nur_abgelehnt() == vorher
+
+    # Mit einem offenen daneben: erst die offenen, dann die abgelehnten.
+    _, offen = _projekt_vertrag_vom_menschen("lead-2")
+    liste = _als(a, "mensch").get("/v1/wartet").json()
+    assert [(w["art"], w["vertrag"]["id"]) for w in liste if w["art"].startswith("weitergabe_")] == [
+        ("weitergabe_offen", offen["id"]), ("weitergabe_abgelehnt", vertrag_id)]
+
+
+def test_vertraege_und_angebot_zeigen_weitergabe():
+    att = AuftraegeAttrappe()
+    kunden = _kunden_vertrag()
+    p, v = _projekt_vertrag_vom_menschen()
+    m = c("mensch")
+    for eintrag in _vertraege():
+        assert {"weitergabe", "weitergegeben_am", "weitergabe_abgelehnt_grund"} <= set(eintrag)
+    assert (_vertrag_in_der_liste(kunden["id"])["weitergabe"], _vertrag_in_der_liste(v["id"])["weitergabe"]) == \
+        ("nicht_noetig", "offen")
+    kunden_angebot = kunden["angebot_id"]
+    assert m.get(f"/v1/angebote/{p['id']}").json()["vertrag"]["weitergabe"] == "offen"
+    assert m.get(f"/v1/angebote/{kunden_angebot}").json()["vertrag"]["weitergabe"] == "nicht_noetig"
+    assert _weitergabe(_mit(att), v["id"]).status_code == 200
+    assert _vertrag_in_der_liste(v["id"])["weitergegeben_am"] == T.isoformat()
+    for angebot in (m.get(f"/v1/angebote/{p['id']}").json(),
+                    next(x for x in m.get("/v1/angebote").json() if x["id"] == p["id"])):
+        assert angebot["vertrag"] == {"id": v["id"], "kunde_id": v["kunde_id"], "unterschrieben_am": T.isoformat(),
+                                      "weitergabe": "erledigt"}
+
+
+class _NachholerAttrappe:
+    """Statt `auftraege.Nachholer`: merkt sich den Schritt und ob er gestartet und gehalten wurde."""
+
+    gebaut: list[_NachholerAttrappe] = []
+    ereignisse: list[str] = []
+
+    def __init__(self, schritt, **angaben) -> None:
+        self.schritt, self.angaben, self.gestartet, self.gehalten = schritt, angaben, False, False
+        _NachholerAttrappe.gebaut.append(self)
+
+    def start(self) -> None:
+        self.gestartet = True
+        _NachholerAttrappe.ereignisse.append("nachholer.start")
+
+    def stop(self) -> None:
+        self.gehalten = True
+        _NachholerAttrappe.ereignisse.append("nachholer.stop")
+
+
+@pytest.fixture()
+def nachholer_ersetzt(monkeypatch, ersetzt):
+    """Dazu: Nachholer, `nachholen` und `wer_bauen` ersetzt; der Pool meldet sein Schliessen in die Ereignisse."""
+    import psycopg_pool
+
+    _NachholerAttrappe.gebaut, _NachholerAttrappe.ereignisse = [], []
+    gerufen: dict = {"nachholen": [], "wer_bauen": []}
+    echt_wer_bauen = zutritt.wer_bauen
+
+    class _PoolMitEreignis(_Pool):
+        def close(self, *args, **kwargs) -> None:
+            _NachholerAttrappe.ereignisse.append("pool.close")
+            super().close(*args, **kwargs)
+
+    def _nachholen(*werte):
+        gerufen["nachholen"].append(werte)
+        return (0, 0)
+
+    def _wer_bauen(*werte, **benannt):
+        gerufen["wer_bauen"].append((werte, benannt))
+        return echt_wer_bauen(*werte, **benannt)
+
+    monkeypatch.setattr(psycopg_pool, "ConnectionPool", _PoolMitEreignis)
+    monkeypatch.setattr(dienst, "Nachholer", _NachholerAttrappe)
+    monkeypatch.setattr(dienst, "nachholen", _nachholen)
+    monkeypatch.setattr(zutritt, "wer_bauen", _wer_bauen)
+    return gerufen
+
+
+def _pm_einstellen(umgebung: Path, monkeypatch) -> None:
+    (umgebung / "pm-token").write_text(_PM_TOKEN + "\n", encoding="utf-8")
+    monkeypatch.setenv("ABRECHNUNG_PM_URL", "https://pm.example.invalid/mcp")
+    monkeypatch.setenv("ABRECHNUNG_PM_TOKEN_FILE", str(umgebung / "pm-token"))
+
+
+def _sales_kennung_an_wer_bauen(gerufen: dict) -> object:
+    [(werte, benannt)] = gerufen["wer_bauen"]
+    return benannt["sales_kennung"] if "sales_kennung" in benannt else werte[3]
+
+
+def test_main_baut_nachholer_und_sales(umgebung, ersetzt, nachholer_ersetzt, monkeypatch):
+    _pm_einstellen(umgebung, monkeypatch)
+    monkeypatch.setenv("ABRECHNUNG_SALES_KENNUNG", _KEY)
+    assert dienst.main([]) == 0
+    [(args, kwargs)] = ersetzt["app_bauen"]
+    quellen, auftraege = kwargs["quellen"], kwargs["auftraege"]
+    # Der Anschluss an Auftraege nimmt den pm-Leser der Quellen: kein zweiter pm-Client.
+    assert isinstance(quellen.pm, PmLeser) and isinstance(auftraege, PmAuftraege) and auftraege._pm is quellen.pm
+    [nachholer] = _NachholerAttrappe.gebaut
+    assert nachholer.gestartet and nachholer.gehalten and nachholer.angaben == {}
+    nachholer.schritt()
+    [(speicher_, auftraege_, org, jetzt)] = nachholer_ersetzt["nachholen"]
+    assert (speicher_, auftraege_, org) == (args[0], auftraege, ORG) and isinstance(speicher_, PgSpeicher)
+    assert jetzt.tzinfo is not None and abs((datetime.now(timezone.utc) - jetzt).total_seconds()) < 60
+    # Erst der Nachholer, dann der Pool (M4 aus Aufgabe 6): kein Lauf mehr auf einem geschlossenen Pool.
+    assert _NachholerAttrappe.ereignisse == ["nachholer.start", "nachholer.stop", "pool.close"]
+    assert _sales_kennung_an_wer_bauen(nachholer_ersetzt) == _KEY
+
+
+def test_main_ohne_pm_kein_nachholer(umgebung, ersetzt, nachholer_ersetzt):
+    assert dienst.main([]) == 0
+    [(_args, kwargs)] = ersetzt["app_bauen"]
+    assert kwargs["quellen"].pm is None and kwargs["auftraege"] is None
+    assert _NachholerAttrappe.gebaut == [] and _NachholerAttrappe.ereignisse == ["pool.close"]
+    assert nachholer_ersetzt["nachholen"] == []
+    assert _sales_kennung_an_wer_bauen(nachholer_ersetzt) is None
+
+
+def test_main_haelt_den_nachholer_vor_dem_pool_auch_wenn_der_server_scheitert(umgebung, ersetzt, nachholer_ersetzt,
+                                                                             monkeypatch):
+    import uvicorn
+
+    _pm_einstellen(umgebung, monkeypatch)
+
+    def _scheitert(a, **angaben):
+        raise RuntimeError("Server gescheitert")
+
+    monkeypatch.setattr(uvicorn, "run", _scheitert)
+    with pytest.raises(RuntimeError):
+        dienst.main([])
+    assert _NachholerAttrappe.ereignisse == ["nachholer.start", "nachholer.stop", "pool.close"]
+    [(_args, kwargs)] = ersetzt["app_bauen"]
+    assert kwargs["quellen"].pm._client.is_closed
+
+
+def test_main_mit_echtem_nachholer_haelt_ihn_an(umgebung, ersetzt, monkeypatch):
+    """Ohne Attrappe: Der echte Nachholer laeuft waehrend des Servers als Faden und ist nach main beendet."""
+    import threading
+    import uvicorn
+
+    _pm_einstellen(umgebung, monkeypatch)
+    laeuft: list[bool] = []
+
+    def _run(a, **angaben):
+        laeuft.append(any(f.name == "weitergabe-nachholer" and f.is_alive() for f in threading.enumerate()))
+
+    monkeypatch.setattr(uvicorn, "run", _run)
+    assert dienst.main([]) == 0
+    assert laeuft == [True]
+    assert not [f for f in threading.enumerate() if f.name == "weitergabe-nachholer" and f.is_alive()]

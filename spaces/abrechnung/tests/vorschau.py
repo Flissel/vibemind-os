@@ -36,6 +36,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import RedirectResponse
 from psycopg_pool import ConnectionPool, PoolTimeout
 
+from spaces.abrechnung.auftraege import Auftraege
 from spaces.abrechnung.beispiel import AGENT, MENSCH, ORG, beispiel, fuellen
 from spaces.abrechnung.dienst import Angemeldet, NichtAngemeldet, app_bauen
 from spaces.abrechnung.druck import Aussteller
@@ -86,18 +87,20 @@ def beispieldaten_sichern(speicher: Speicher, jetzt: datetime, ersetzte_fassung:
 
 
 def vorschau_app(jetzt: datetime | None = None, speicher: Speicher | None = None,
-                 ersetzte_fassung: bool = False, quellen: Quellen | None = None) -> FastAPI:
+                 ersetzte_fassung: bool = False, quellen: Quellen | None = None,
+                 auftraege: Auftraege | None = None) -> FastAPI:
     """Mit `jetzt` stehen Daten und Uhr fest auf diesem Zeitpunkt, ohne gilt die echte Zeit. Ohne
     `speicher` ein frischer Speicher im Gedaechtnis mit den Beispieldaten; mit `speicher` dieser,
     leer einmal gefuellt (`beispieldaten_sichern`). `ersetzte_fassung` wie bei `beispiel.fuellen`.
     `quellen` gehen an `app_bauen` (die Tests geben Attrappen hinein); ohne sind pm-claw und Sales
-    nicht eingerichtet."""
+    nicht eingerichtet. `auftraege` ebenso (die Tests geben eine Attrappe hinein); ohne ist die Weitergabe an
+    Auftraege nicht eingerichtet."""
     uhr = _jetzt if jetzt is None else (lambda: jetzt)
     if speicher is None:
         speicher = beispiel(uhr(), ersetzte_fassung)
     else:
         beispieldaten_sichern(speicher, uhr(), ersetzte_fassung)
-    app = app_bauen(speicher, _wer, AUSSTELLER, uhr, quellen=quellen)
+    app = app_bauen(speicher, _wer, AUSSTELLER, uhr, quellen=quellen, auftraege=auftraege)
 
     @app.get("/sicht")
     def sicht(request: Request) -> dict[str, str]:

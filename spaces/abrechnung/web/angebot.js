@@ -123,6 +123,9 @@
   const KEINE_LISTE = "Heute gilt keine Preisliste. Speichern geht erst wieder, wenn eine gilt.";
   // Wortgleich mit dem Satz, mit dem der Dienst das Berichtigen sperrt, sobald es einen Vertrag gibt.
   const VERTRAG_SPERRT = "Zu diesem Angebot gibt es einen Vertrag. Es lässt sich nicht mehr ändern.";
+  // Die Marke neben „Vertrag seit …“, je Stand der Weitergabe an Auftraege: Art der Marke und Text.
+  const WEITERGABE_MARKE = { offen: ["gesendet", "Weitergabe offen"],
+    abgelehnt: ["abgelehnt", "Weitergabe abgelehnt – bitte von Hand klären"] };
   const NEU_LADEN_GING_NICHT = "Der neue Stand ließ sich nicht laden; bitte die Seite neu laden.";
   // Berichtigen geht von einer Entscheidung zur anderen oder zurueck nach gesendet (aufheben).
   const BERICHTIGEN_NACH = { angenommen: ["abgelehnt", "gesendet"], abgelehnt: ["angenommen", "gesendet"] };
@@ -206,6 +209,10 @@
     $("vertrag-marke").replaceChildren(vertrag
       ? el("span", { className: "marke angenommen", textContent: "Vertrag seit " + tagVon(vertrag.unterschrieben_am) })
       : "");
+    // Nur zu einem Projekt gibt es eine Weitergabe an Auftraege; erledigt braucht keine Marke.
+    const weitergabe = vertrag ? WEITERGABE_MARKE[vertrag.weitergabe] : undefined;
+    $("weitergabe-marke").replaceChildren(weitergabe ? el("span", { className: "marke " + weitergabe[0],
+      textContent: weitergabe[1] }) : "");
     const paare = [["Nummer", angebot.nummer || "noch keine – die Nummer entsteht beim Senden"]];
     if (angebot.kunde) {
       paare.push(["Kunde", angebot.empfaenger_name || angebot.kunde.rechnungsname]);

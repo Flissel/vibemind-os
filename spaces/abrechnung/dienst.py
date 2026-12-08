@@ -25,7 +25,9 @@ die es in den Rechten nicht gibt: Auf sie kommt nur der Programm-Schluessel von 
 jede andere Anmeldung bekommt 403, und Sales bekommt auf jedem anderen Weg 403, beides vor dem Rumpf.
 Sales liest die festgeschriebenen Angebote eines Kontakts und traegt „Vertrag unterschrieben“ ein; ein
 Angebot, das nicht zum Kontakt gehoert, ist 404 wie ein unbekanntes. Nach dem Vertrag wird er an Auftraege
-weitergegeben (auftraege.py); ihr Ausgang steht in der Antwort und aendert nie deren 200.
+weitergegeben (auftraege.py); ihr Ausgang steht in der Antwort und aendert nie deren 200. Bleibt sie offen,
+holt sie ein Mensch mit `POST /v1/vertraege/{id}/weitergabe` nach, und mit pm-claw holt sie der Nachholer
+alle fuenf Minuten nach; `/v1/wartet` nennt offene und abgelehnte Weitergaben.
 
 Start als Dienst: `python -m spaces.abrechnung.dienst`, Einstellungen siehe einstellungen.py.
 """
@@ -51,7 +53,9 @@ from pydantic_core import PydanticCustomError
 from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from spaces.abrechnung.auftraege import Auftraege, Weitergabe, weitergabe_stand, weitergabe_versuchen
+from spaces.abrechnung.auftraege import (Auftraege, AuftraegeAbgelehnt, AuftraegeNichtErreichbar, Nachholer,
+                                         PmAuftraege, Weitergabe, nachholen, weitergabe_stand, weitergabe_versuchen,
+                                         weitergeben)
 from spaces.abrechnung.beleg import Beleg, belege, preis_stand
 from spaces.abrechnung.druck import Aussteller, angebot_html
 from spaces.abrechnung.geld import summe, zeilenbetrag
@@ -68,6 +72,9 @@ from spaces.abrechnung.speicher import (
     KONTAKT_REF_MAX,
     MENSCHEN_ENTWURF,
     PAKET_FEHLT,
+    VERTRAG_FEHLT,
+    WEITERGABE_ABGELEHNT,
+    WEITERGABE_NICHT_NOETIG,
     Gesperrt,
     Gestoert,
     NichtGefunden,
@@ -104,6 +111,12 @@ K4_BUDGET_S = 2.0
 WER_MAX = 100           # so viele Zeichen hat der Name des Menschen in Sales hoechstens, getrimmt
 WER_UNGUELTIG = f"wer: der Name des angemeldeten Menschen, 1 bis {WER_MAX} Zeichen."
 KONTAKT_UNGUELTIG = f"Kontakt: 1 bis {KONTAKT_REF_MAX} Zeichen."
+# Die Saetze des Knopfs „Weitergabe nachholen“, wenn Auftraege nicht mitspielt. Eine Ablehnung durch pm-claw
+# traegt deren Text: f"{WEITERGABE_ABGELEHNT_VON}{text}".
+WEITERGABE_NICHT_EINGERICHTET = "Die Weitergabe an Aufträge ist nicht eingerichtet."
+WEITERGABE_NICHT_ERREICHT = ("Aufträge ist gerade nicht erreichbar. Die Weitergabe bleibt offen; der Dienst versucht "
+                             "es alle fünf Minuten wieder.")
+WEITERGABE_ABGELEHNT_VON = "Aufträge hat die Weitergabe abgelehnt: "
 Entscheidung = Literal["angenommen", "abgelehnt"]
 Berichtigung = Literal["angenommen", "abgelehnt", "gesendet"]
 _ABGELEHNT: dict[int, tuple[str, dict[str, str] | None]] = {
@@ -404,7 +417,8 @@ def _vertrag_bild(v: Vertrag, a: Angebot | None) -> dict[str, object]:
             "unterschrieben_am": v.unterschrieben_am.isoformat(),
             "unterschrieben_von": _urheber_bild(v.unterschrieben_von),
             "weitergabe": _weitergabe_ohne_angebot(v) if a is None else weitergabe_stand(v, a),
-            "weitergegeben_am": _zeit(v.weitergegeben_am)}
+            "weitergegeben_am": _zeit(v.weitergegeben_am),
+            "weitergabe_abgelehnt_grund": v.weitergabe_abgelehnt_grund}
 
 
 def _sales_vertrag_bild(v: Vertrag, weitergabe: Weitergabe) -> dict[str, object]:
@@ -519,7 +533,8 @@ def _angebot_bild(a: Angebot, kunde: Kunde | None, vertrag: Vertrag | None, heut
         "kontakt_ref": a.kontakt_ref,
         "vertrag": (None if vertrag is None
                     else {"id": vertrag.id, "kunde_id": vertrag.kunde_id,
-                          "unterschrieben_am": vertrag.unterschrieben_am.isoformat()}),
+                          "unterschrieben_am": vertrag.unterschrieben_am.isoformat(),
+                          "weitergabe": weitergabe_stand(vertrag, a)}),
         "stand": a.stand,
         "anzeige_stand": anzeige_stand(a, heute),
         "summe_cent": summe(a.zeilen),
@@ -788,15 +803,33 @@ def app_bauen(speicher: Speicher, wer: Callable[[Request], Angemeldet], ausstell
 
     @weg("GET", "/v1/wartet", "lesen")
     def wartet(ich: Angemeldet, jetzt: datetime) -> list[dict[str, object]]:
+        """Erst die Entwuerfe zum Senden, dann die abgelaufenen ohne Entscheidung, je aeltestes zuerst. Danach
+        die Vertraege, deren Weitergabe an Auftraege offen ist, und zuletzt die, die Auftraege abgelehnt hat
+        (Entscheidung 16), je aeltester zuerst. Die Vertraege vor den Angeboten gelesen: Das Angebot jedes
+        Vertrags steht dann sicher in der Liste."""
         heute = geschaeftstag(jetzt)
+        alle_vertraege = speicher.vertraege(ich.org)
         nach_id = {k.id: k for k in speicher.kunden(ich.org)}
         alle = sorted(speicher.angebote(ich.org), key=lambda a: a.angelegt_am)
         entwuerfe = [("entwurf_senden", a) for a in alle if a.stand == "entwurf"]
         offen = [("entscheidung_offen", a) for a in alle if anzeige_stand(a, heute) == "abgelaufen"]
+
+        def kunde_zu(a: Angebot) -> Kunde | None:
+            return None if a.kunde_id is None else nach_id.get(a.kunde_id)
+
         # Beide Arten sind nie angenommen und haben deshalb nie einen Vertrag.
-        return [{"art": art, "angebot": _angebot_bild(a, None if a.kunde_id is None else nach_id.get(a.kunde_id),
-                                                      None, heute)}
-                for art, a in entwuerfe + offen]
+        eintraege: list[dict[str, object]] = [{"art": art, "angebot": _angebot_bild(a, kunde_zu(a), None, heute)}
+                                              for art, a in entwuerfe + offen]
+        angebote_nach_id = {a.id: a for a in alle}
+        weitergabe: dict[str, list[dict[str, object]]] = {"offen": [], "abgelehnt": []}
+        for v in reversed(alle_vertraege):                 # aeltester zuerst
+            a = angebote_nach_id.get(v.angebot_id)
+            stand = None if a is None else weitergabe_stand(v, a)
+            if a is not None and stand in weitergabe:
+                weitergabe[stand].append({"art": "weitergabe_" + stand,
+                                          "angebot": _angebot_bild(a, kunde_zu(a), v, heute),
+                                          "vertrag": _vertrag_bild(v, a)})
+        return eintraege + weitergabe["offen"] + weitergabe["abgelehnt"]
 
     @weg("GET", "/v1/vertraege", "lesen")
     def vertraege(ich: Angemeldet, jetzt: datetime) -> list[dict[str, object]]:
@@ -932,6 +965,44 @@ def app_bauen(speicher: Speicher, wer: Callable[[Request], Angemeldet], ausstell
     @weg("POST", "/v1/angebote/{angebot_id}/verwerfen", "angebot_verwerfen", LeerEin)
     def angebot_verwerfen(ich: Angemeldet, jetzt: datetime, angebot_id: str, ein: LeerEin) -> dict[str, object]:
         return voll(ich, speicher.angebot_verwerfen(ich.org, angebot_id, ich.urheber, jetzt), jetzt)
+
+    # --- Weitergabe an Auftraege nachholen (Teil D) ---------------------------------------------
+    @weg("POST", "/v1/vertraege/{vertrag_id}/weitergabe", "weitergabe_nachholen", LeerEin)
+    def weitergabe_nachholen(ich: Angemeldet, jetzt: datetime, vertrag_id: str,
+                             ein: LeerEin) -> dict[str, object] | Response:
+        """Der Knopf „Weitergabe nachholen“: meldet einen Vertrag, dessen Weitergabe offen ist, an Auftraege,
+        mit dem Menschen als Urheber. Ein schon weitergegebener kommt unveraendert zurueck, ohne Aufruf.
+        Abgelehnt (Endstand) und ohne Projekt ist 409, ebenfalls ohne Aufruf; unbekannt oder fremd 404.
+        Ohne Anschluss an Auftraege 503. Was Auftraege antwortet, bildet der Weg selbst ab: eine Ablehnung
+        409 mit dem Satz von pm-claw (die andere Nummer ist danach der Endstand), nicht erreichbar 503.
+
+        Das Angebot kommt ueber `v.angebot_id` aus dem Speicher, nie aus der Anfrage. Liefert der Speicher
+        dort keines oder ein anderes, ist er gestoert: 503, gemeldet wird nichts."""
+        v = next((x for x in speicher.vertraege(ich.org) if x.id == vertrag_id), None)
+        if v is None:
+            raise NichtGefunden(VERTRAG_FEHLT)
+        a = speicher.angebot(ich.org, v.angebot_id)
+        if a is None or a.id != v.angebot_id:
+            _log.error("Weitergabe nachholen: Angebot zum Vertrag %s nicht gelesen", v.id)
+            return _fehler(503, GESTOERT)
+        stand = weitergabe_stand(v, a)
+        if stand == "erledigt":
+            return {"vertrag": _vertrag_bild(v, a)}
+        if stand == "abgelehnt":
+            raise Gesperrt(WEITERGABE_ABGELEHNT)
+        if stand == "nicht_noetig":
+            raise Gesperrt(WEITERGABE_NICHT_NOETIG)
+        if auftraege is None:
+            return _fehler(503, WEITERGABE_NICHT_EINGERICHTET)
+        try:
+            v = weitergeben(speicher, auftraege, ich.org, v, a, ich.urheber, jetzt)
+        except AuftraegeAbgelehnt as fehler:        # auch die andere Nummer; deren Endstand steht schon fest
+            _log.warning("Weitergabe nachholen abgelehnt: Vertrag %s (%s)", v.id, type(fehler).__name__)
+            return _fehler(409, f"{WEITERGABE_ABGELEHNT_VON}{fehler}")
+        except AuftraegeNichtErreichbar:
+            _log.warning("Weitergabe nachholen: Auftraege nicht erreichbar, Vertrag %s", v.id)
+            return _fehler(503, WEITERGABE_NICHT_ERREICHT)
+        return {"vertrag": _vertrag_bild(v, a)}
 
     # --- Sales: nur der Programm-Schluessel von Sales, nur diese Wege (Teil D) -------------------
     def vorschlag(a: Angebot, kunden: Sequence[Kunde], steuernummer_von: Callable[[str], str]) -> dict[str, object]:
@@ -1069,9 +1140,10 @@ def _fremde_logger_daempfen() -> None:
 
 def main(argv: list[str] | None = None) -> int:
     """Liest die Einstellungen, oeffnet den Pool, baut den Einlass einmal je Prozess und startet
-    uvicorn ohne Zugriffslog (es schriebe Wege und Abfragen mit). Scheitert der Start an den
-    Einstellungen: eine Zeile auf stderr, Rueckgabe 2. Pool und pm-Leser werden beim Beenden
-    geschlossen."""
+    uvicorn ohne Zugriffslog (es schriebe Wege und Abfragen mit). Mit pm startet dazu der Nachholer, der
+    offene Weitergaben der Organisation alle `NACHHOLEN_S` Sekunden an Auftraege meldet. Scheitert der Start
+    an den Einstellungen: eine Zeile auf stderr, Rueckgabe 2. Beim Beenden wird erst der Nachholer gehalten,
+    dann werden pm-Leser und Pool geschlossen."""
     import psycopg_pool
     import uvicorn
 
@@ -1101,14 +1173,23 @@ def main(argv: list[str] | None = None) -> int:
     # eine haengende Anweisung nach 15 s abgebrochen; dieselben Werte wie die Probe des Speichers.
     pool = psycopg_pool.ConnectionPool(e.dsn, min_size=1, max_size=4, open=True, kwargs={"options": ZEITGRENZEN})
     pm: PmLeser | None = None
+    nachholer: Nachholer | None = None
     try:
         # pm ist an, sobald ABRECHNUNG_PM_URL gesetzt ist; dann gibt es auch das Token (einstellungen.py).
         if e.pm_url is not None and e.pm_token is not None:
             pm = PmLeser(e.pm_url, e.pm_token)
         # Sales liest ueber denselben Pool, nur ueber die Lesefunktionen im Schema aus den Einstellungen.
         quellen = Quellen(pm=pm, sales=SalesLeser(pool, e.sales_schema))
+        speicher = PgSpeicher(pool)
+        # Die Weitergabe an Auftraege spricht ueber denselben pm-Leser wie die Quellen; einen zweiten Client
+        # gibt es nicht. Ohne pm keine Weitergabe und kein Nachholer.
+        auftraege = None if quellen.pm is None else PmAuftraege(quellen.pm)
         wer = wer_bauen(einlass.Einlass(zugang), e.organisation, e.schluessel, e.sales_kennung)
-        app = app_bauen(PgSpeicher(pool), wer, e.aussteller, seiten_offen=False, quellen=quellen)
+        app = app_bauen(speicher, wer, e.aussteller, seiten_offen=False, quellen=quellen, auftraege=auftraege)
+        if auftraege is not None:
+            anschluss, organisation = auftraege, e.organisation
+            nachholer = Nachholer(lambda: nachholen(speicher, anschluss, organisation, datetime.now(timezone.utc)))
+            nachholer.start()
         _log.info("Abrechnung startet: %s:%d, Stufe %s, Aufträge %s", e.host, e.port, zugang.stufe,
                   "an" if pm is not None else "aus")
         # Nur an oder aus, nie die Kennung. Aus heisst nicht zu: der Schluessel von Sales ist dann ein
@@ -1117,6 +1198,9 @@ def main(argv: list[str] | None = None) -> int:
                   "aus – ABRECHNUNG_SALES_KENNUNG leer, der Schlüssel von Sales gilt wie jeder Agent")
         uvicorn.run(app, host=e.host, port=e.port, access_log=False, server_header=False)
     finally:
+        # Zuerst der Nachholer: Nach `stop` beginnt kein Lauf mehr, ein laufender bekommt noch Pool und pm-Leser.
+        if nachholer is not None:
+            nachholer.stop()
         if pm is not None:
             pm.schliessen()
         pool.close()

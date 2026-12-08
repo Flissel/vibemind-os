@@ -34,6 +34,7 @@ from spaces.abrechnung.tests.pg import datenbank, vorlage  # noqa: F401  (Fixtur
 from spaces.abrechnung.tests.pm_attrappe import TOKEN as PM_TOKEN
 from spaces.abrechnung.tests.pm_attrappe import URL as PM_URL
 from spaces.abrechnung.tests.pm_attrappe import PmAttrappe
+from spaces.abrechnung.tests.test_auftraege import AuftraegeAttrappe
 from spaces.abrechnung.tests.test_quellen_wege import (KONTAKT, SalesAttrappe, feld, projekt_antwort,
                                                        steckbrief_antwort)
 from spaces.abrechnung.tests.vorschau import vorschau_app
@@ -595,10 +596,12 @@ class _Tab:
     die App (kein Port); was nicht GET ist, steht mit Rumpf und Status in `anfragen`, der Pfad jedes GET
     in `gelesen`. Rueckfragen (`window.confirm`) beantwortet der Tab der Reihe nach aus `antworten`
     (ohne Antwort: Abbrechen) und merkt sich ihren Text in `dialoge`. `mensch` schreibt am Browser
-    vorbei vor. `quellen` sind die Zugaenge der Vorschau zu pm-claw und Sales (ohne: nicht eingerichtet)."""
+    vorbei vor. `quellen` sind die Zugaenge der Vorschau zu pm-claw und Sales (ohne: nicht eingerichtet),
+    `auftraege` ihr Anschluss an Auftraege (ohne: nicht eingerichtet)."""
 
-    def __init__(self, browser: Any, sicht: str, quellen: Quellen | None = None) -> None:
-        app = vorschau_app(T, quellen=quellen)
+    def __init__(self, browser: Any, sicht: str, quellen: Quellen | None = None,
+                 auftraege: AuftraegeAttrappe | None = None) -> None:
+        app = vorschau_app(T, quellen=quellen, auftraege=auftraege)
         self.mensch = TestClient(app)
         self._client = TestClient(app, cookies={"sicht": sicht})
         self.anfragen: list[tuple[str, str, object, int]] = []
@@ -678,8 +681,9 @@ def browser() -> Iterator[Any]:
         b.close()
 
 
-def _tab(browser: Any, sicht: str, quellen: Quellen | None = None) -> Iterator[_Tab]:
-    t = _Tab(browser, sicht, quellen)
+def _tab(browser: Any, sicht: str, quellen: Quellen | None = None,
+         auftraege: AuftraegeAttrappe | None = None) -> Iterator[_Tab]:
+    t = _Tab(browser, sicht, quellen, auftraege)
     yield t
     t.page.close()
     assert not t.fehler, t.fehler                       # auch kein Verstoss gegen die CSP
@@ -1549,3 +1553,155 @@ def test_browser_pflege_agent_sieht_die_steuernummer(agent_tab):
     agent_tab.oeffnen("/pflege")
     assert "00/000/00000" in _zeile(agent_tab, "kunden", kunde["rechnungsname"]).inner_text()
     assert agent_tab.page.get_by_label("Steuernummer").count() == 0
+
+
+# --- Teil D: Weitergabe an Auftraege offen, abgelehnt, nachholen (Aufgabe 8) ------------------------
+
+from spaces.abrechnung.auftraege import AuftraegeAndereNummer, AuftraegeNichtErreichbar  # noqa: E402
+from spaces.abrechnung.dienst import WEITERGABE_NICHT_ERREICHT  # noqa: E402
+
+ABGELEHNT_MARKE = "Weitergabe abgelehnt – bitte von Hand klären"
+PM_ANDERE_NUMMER = ("Projekt 'probe-projekt' hat schon den Vertrag zu Angebot AN-2026-0001. Ein anderes Angebot "
+                    "meldet die Abrechnung hier nicht. Nichts geändert.")
+
+
+def test_startseite_nennt_die_weitergabe():
+    start = (WEB / "abrechnung.js").read_text(encoding="utf-8")
+    for teil in ('"weitergabe_offen"', '"weitergabe_abgelehnt"', '"Weitergabe nachholen"',
+                 'case "vertrag_weitergegeben"', 'case "vertrag_weitergabe_abgelehnt"', 'darf("weitergabe_nachholen")',
+                 '"Weitergabe an Aufträge offen"', '"' + ABGELEHNT_MARKE + '"'):
+        assert teil in start, teil
+    # Der Knopf ruft genau den Weg des Dienstes, mit POST und dem leeren Objekt als Rumpf.
+    weg = re.findall(r'function weitergabeWeg\((\w+)\) \{\n\s+return "(/v1/[a-z]+)" \+ "/" \+ '
+                     r'encodeURIComponent\((\w+)\) \+ "(/[a-z]+)";', start)
+    assert weg == [("vertragId", "/v1/vertraege", "vertragId", "/weitergabe")], weg
+    assert re.findall(r'ruf\("([A-Z]+)", weitergabeWeg\(\w+\), (\{\})\)', start) == [("POST", "{}")]
+    assert start.count("weitergabeWeg(") == 2
+    wege = {(m, r.path) for r in vorschau_app(T).routes if isinstance(r, APIRoute) for m in r.methods}
+    assert ("POST", "/v1/vertraege/{vertrag_id}/weitergabe") in wege
+    angebot = (WEB / "angebot.js").read_text(encoding="utf-8")
+    assert '"Weitergabe offen"' in angebot and '"' + ABGELEHNT_MARKE + '"' in angebot
+
+
+def _projekt_mit_vertrag(m: TestClient) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Ein Angebot an das Projekt mit Vertrag, eingetragen ueber den Weg der Abrechnung (er versucht die
+    Weitergabe nicht): Sie steht offen."""
+    projekt = _projekt_gesendet(m)
+    assert m.post(f"/v1/angebote/{projekt['id']}/entscheidung", json={"stand": "angenommen", "grund": ""}).status_code \
+        == 200
+    r = m.post(f"/v1/angebote/{projekt['id']}/vertrag", json={"rechnungsname": "Probe GmbH"})
+    assert r.status_code == 200, r.text
+    assert r.json()["vertrag"]["weitergabe"] == "offen"
+    return projekt, r.json()["vertrag"]
+
+
+def _wartet_eintrag(tab: _Tab, text: str) -> Any:
+    return tab.page.locator("#wartet li").filter(has_text=text)
+
+
+def test_browser_weitergabe_nachholen(browser):
+    att = AuftraegeAttrappe(fehler=AuftraegeNichtErreichbar())
+    with contextmanager(_tab)(browser, "mensch", None, att) as tab:
+        projekt, vertrag = _projekt_mit_vertrag(tab.mensch)
+        tab.oeffnen("/")
+        eintrag = _wartet_eintrag(tab, "Weitergabe an Aufträge offen")
+        assert eintrag.count() == 1
+        text = eintrag.inner_text()
+        assert "Vertrag seit 05.12.2026, Weitergabe an Aufträge offen" in text and projekt["nummer"] in text, text
+        knopf = eintrag.get_by_role("button", name="Weitergabe nachholen", exact=True)
+
+        # Auftraege nicht erreichbar: der Satz des Dienstes, der Eintrag bleibt.
+        knopf.click()
+        tab.warten_auf_meldung(WEITERGABE_NICHT_ERREICHT)
+        assert tab.page.inner_text("#meldung") == WEITERGABE_NICHT_ERREICHT
+        assert tab.anfragen == [("POST", f"/v1/vertraege/{vertrag['id']}/weitergabe", {}, 503)]
+        assert eintrag.count() == 1 and knopf.is_enabled()
+
+        # Erreichbar: Die Seite laedt neu, der Eintrag ist weg, der Verlauf nennt die Weitergabe.
+        att.fehler = None
+        knopf.click()
+        tab.warten_bis(lambda: _wartet_eintrag(tab, "Weitergabe an Aufträge offen").count() == 0)
+        assert tab.anfragen[1:] == [("POST", f"/v1/vertraege/{vertrag['id']}/weitergabe", {}, 200)]
+        assert tab.page.locator("#meldung").is_hidden()
+        tab.page.locator("#verlauf").filter(has_text="an Aufträge gemeldet").wait_for()
+        verlauf = tab.page.inner_text("#verlauf")
+        assert (f"hat den Vertrag zu {projekt['nummer']} an Aufträge gemeldet (Projekt „{PROJEKT}“)"
+                in verlauf), verlauf
+        assert "vertrag_" not in verlauf
+        assert att.meldungen == [(PROJEKT, projekt["nummer"])] * 2
+        assert tab.dialoge == []
+
+
+def test_browser_agent_sieht_die_offene_weitergabe_ohne_knopf(browser):
+    att = AuftraegeAttrappe()
+    with contextmanager(_tab)(browser, "agent", None, att) as tab:
+        projekt, _ = _projekt_mit_vertrag(tab.mensch)
+        tab.oeffnen("/")
+        eintrag = _wartet_eintrag(tab, "Weitergabe an Aufträge offen")
+        assert eintrag.count() == 1 and projekt["nummer"] in eintrag.inner_text()
+        assert tab.page.get_by_role("button", name="Weitergabe nachholen").count() == 0
+        assert tab.anfragen == [] and att.meldungen == []
+
+
+def test_browser_wartet_weitergabe_abgelehnt(browser):
+    att = AuftraegeAttrappe(fehler=AuftraegeAndereNummer(PM_ANDERE_NUMMER))
+    with contextmanager(_tab)(browser, "mensch", None, att) as tab:
+        projekt, vertrag = _projekt_mit_vertrag(tab.mensch)
+        r = tab.mensch.post(f"/v1/vertraege/{vertrag['id']}/weitergabe", json={})
+        assert r.status_code == 409, r.text
+        tab.oeffnen("/")
+        eintrag = _wartet_eintrag(tab, ABGELEHNT_MARKE)
+        assert eintrag.count() == 1
+        text = eintrag.inner_text()
+        assert f"Vertrag seit 05.12.2026: {ABGELEHNT_MARKE}" in text and projekt["nummer"] in text, text
+        assert PM_ANDERE_NUMMER in text, text
+        assert _wartet_eintrag(tab, "Weitergabe an Aufträge offen").count() == 0
+        assert tab.page.get_by_role("button", name="Weitergabe nachholen").count() == 0
+        verlauf = tab.page.inner_text("#verlauf")
+        assert (f"Aufträge hat die Weitergabe des Vertrags zu {projekt['nummer']} abgelehnt (Projekt „{PROJEKT}“)"
+                in verlauf), verlauf
+        assert tab.anfragen == []
+
+
+def test_browser_wartet_zeigt_den_grund_nur_als_text(browser):
+    """Der Grund kommt von pm-claw: Er steht als Text da, auch wenn er wie HTML aussieht."""
+    grund = "<b>fett</b> <img src=x> Nichts geändert."
+    att = AuftraegeAttrappe(fehler=AuftraegeAndereNummer(grund))
+    with contextmanager(_tab)(browser, "mensch", None, att) as tab:
+        _, vertrag = _projekt_mit_vertrag(tab.mensch)
+        assert tab.mensch.post(f"/v1/vertraege/{vertrag['id']}/weitergabe", json={}).status_code == 409
+        tab.oeffnen("/")
+        assert grund in _wartet_eintrag(tab, ABGELEHNT_MARKE).inner_text()
+        assert tab.page.locator("#wartet b, #wartet img").count() == 0
+
+
+def test_browser_angebotsseite_weitergabe_offen(browser):
+    att = AuftraegeAttrappe(fehler=AuftraegeAndereNummer(PM_ANDERE_NUMMER))
+    with contextmanager(_tab)(browser, "mensch", None, att) as tab:
+        projekt, vertrag = _projekt_mit_vertrag(tab.mensch)
+        tab.angebot(projekt["nummer"])
+        assert tab.page.inner_text("#vertrag-marke") == "Vertrag seit 05.12.2026"
+        assert tab.page.inner_text("#weitergabe-marke") == "Weitergabe offen"
+
+        assert tab.mensch.post(f"/v1/vertraege/{vertrag['id']}/weitergabe", json={}).status_code == 409
+        tab.angebot(projekt["nummer"])
+        assert tab.page.inner_text("#vertrag-marke") == "Vertrag seit 05.12.2026"
+        assert tab.page.inner_text("#weitergabe-marke") == ABGELEHNT_MARKE
+
+        # Zu einem Kunden gibt es nichts weiterzugeben: keine Marke; ohne Vertrag ebenso.
+        kunden_angebot = tab.ids()["AN-2026-0001"]
+        assert tab.mensch.post(f"/v1/angebote/{kunden_angebot}/vertrag", json={}).status_code == 200
+        for nummer in ("AN-2026-0001", "AN-2026-0003"):
+            tab.angebot(nummer)
+            assert tab.page.inner_text("#weitergabe-marke") == "", nummer
+        assert tab.anfragen == []
+
+
+def test_browser_angebotsseite_ohne_marke_nach_der_weitergabe(browser):
+    att = AuftraegeAttrappe()
+    with contextmanager(_tab)(browser, "mensch", None, att) as tab:
+        projekt, vertrag = _projekt_mit_vertrag(tab.mensch)
+        assert tab.mensch.post(f"/v1/vertraege/{vertrag['id']}/weitergabe", json={}).status_code == 200
+        tab.angebot(projekt["nummer"])
+        assert tab.page.inner_text("#vertrag-marke") == "Vertrag seit 05.12.2026"
+        assert tab.page.inner_text("#weitergabe-marke") == ""
