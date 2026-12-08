@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import logging
 import threading
+from dataclasses import replace as dataclasses_replace
 import time
 from collections.abc import Callable, Iterator
 from datetime import date, datetime, timedelta, timezone
@@ -260,6 +261,42 @@ def test_weitergeben_wirft_die_fehler_von_auftraege(w):
         T + timedelta(minutes=1), "Anderes Angebot", None)
     g = weitergeben(w.s, AuftraegeAttrappe(), "o1", *_projekt_vertrag(w, "probe-zwei")[::-1], M, T)
     assert g.weitergegeben_am == T
+
+
+def test_weitergeben_prueft_dass_angebot_und_vertrag_zusammengehoeren(w):
+    """Ein fremdes Angebot neben dem Vertrag ist ein Fehler des Aufrufers: nichts gemeldet, nichts geschrieben,
+    auch nicht bei einem schon weitergegebenen oder abgelehnten Vertrag."""
+    a, v = _projekt_vertrag(w)
+    b, u = _projekt_vertrag(w, "probe-fremd", "lead-2")
+    g = w.s.vertrag_weitergegeben("o1", u.id, M, T)
+    _, k = _kunden_vertrag(w)
+    vorher = (w.s.vertraege("o1"), w.s.verlauf("o1", ALLE))
+    for fehler in (None, AuftraegeAndereNummer("x")):
+        att = AuftraegeAttrappe(fehler)
+        for vertrag, angebot in ((v, b), (g, a), (k, a), (v, dataclasses_replace(a, id="fremd"))):
+            with pytest.raises(ValueError, match="gehören nicht zusammen") as info:
+                weitergeben(w.s, att, "o1", vertrag, angebot, M, T)
+            assert type(info.value) is ValueError
+        assert att.meldungen == []
+    assert (w.s.vertraege("o1"), w.s.verlauf("o1", ALLE)) == vorher
+
+
+def test_weitergabe_versuchen_prueft_dass_angebot_und_vertrag_zusammengehoeren(w, caplog):
+    """`weitergabe_versuchen` wirft auch hier nicht (der Vertrag selbst bleibt gueltig, Entscheidung 6): Es
+    meldet nichts, schreibt nichts, gibt `offen` und loggt einmal, ohne Nummer oder Projekt."""
+    caplog.set_level(logging.DEBUG)
+    a, v = _projekt_vertrag(w)
+    b, _ = _projekt_vertrag(w, "probe-fremd", "lead-2")
+    att = AuftraegeAttrappe()
+    vorher = (w.s.vertraege("o1"), w.s.verlauf("o1", ALLE))
+    assert weitergabe_versuchen(w.s, att, "o1", v, b, M, T) == "offen"
+    assert weitergabe_versuchen(w.s, att, "o1", v, b, M, T) == "offen"
+    assert weitergabe_versuchen(w.s, None, "o1", v, b, M, T) == "offen"
+    assert att.meldungen == [] and (w.s.vertraege("o1"), w.s.verlauf("o1", ALLE)) == vorher
+    zeilen = [r for r in caplog.records if r.name == LOGGER]
+    assert len(zeilen) == 1 and v.id in zeilen[0].getMessage()
+    assert "probe-fremd" not in caplog.text and str(b.nummer) not in caplog.text
+    assert weitergabe_versuchen(w.s, att, "o1", v, a, M, T) == "erledigt" and att.meldungen == [(SLUG, a.nummer)]
 
 
 def test_weitergabe_andere_nummer_wird_abgelehnt(w):

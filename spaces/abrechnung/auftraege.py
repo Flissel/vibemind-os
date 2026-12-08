@@ -172,6 +172,15 @@ def _nicht_vor_unterschrift(v: Vertrag, jetzt: datetime) -> datetime:
     return max(jetzt, v.unterschrieben_am)
 
 
+PAARUNG_FALSCH = "Angebot und Vertrag gehören nicht zusammen."
+
+
+def _gehoeren_zusammen(v: Vertrag, a: Angebot) -> bool:
+    """`a` ist das Angebot des Vertrags. Sonst gingen Nummer und Projekt eines fremden Angebots an pm-claw,
+    und der Vertrag stuende als weitergegeben da."""
+    return a.id == v.angebot_id
+
+
 def weitergeben(speicher: Speicher, auftraege: Auftraege, org: str, v: Vertrag, a: Angebot, urheber: Urheber,
                 jetzt: datetime) -> Vertrag:
     """Meldet den Vertrag an Auftraege und haelt die gelungene Weitergabe im Speicher fest; gibt den
@@ -182,7 +191,12 @@ def weitergeben(speicher: Speicher, auftraege: Auftraege, org: str, v: Vertrag, 
     `abgelehnt` im Speicher fest (Grund: der Text von pm-claw, ohne brauchbaren Text `ERSATZGRUND`).
 
     Der Zeitpunkt geht gehoben an den Speicher: nie vor `v.unterschrieben_am`, damit Vertrag und Verlauf
-    denselben tragen, auch wenn die Uhr des Aufrufers nachgeht."""
+    denselben tragen, auch wenn die Uhr des Aufrufers nachgeht.
+
+    Zuerst prueft es, dass `a` das Angebot des Vertrags ist; sonst `ValueError` mit `PAARUNG_FALSCH`, ein
+    Fehler des Aufrufers (wie im Speicher), ohne Aufruf und ohne zu schreiben."""
+    if not _gehoeren_zusammen(v, a):
+        raise ValueError(PAARUNG_FALSCH)
     stand = weitergabe_stand(v, a)
     if stand == "erledigt":
         return v
@@ -203,13 +217,14 @@ _offen_geloggt: set[tuple[str, str]] = set()
 _offen_schloss = threading.Lock()
 
 
-def _offen_loggen(org: str, v: Vertrag, fehler: Exception) -> None:
-    """Eine Zeile je Vertrag und Prozess, nur mit dem Namen der Ausnahme, nie mit ihrem Text."""
+def _offen_loggen(org: str, v: Vertrag, grund: str) -> None:
+    """Eine Zeile je Vertrag und Prozess, nur mit der Kennung des Vertrags und einem festen Grund (dem Namen
+    der Ausnahme), nie mit einem Text der Gegenstelle, einer Nummer oder einem Projekt."""
     with _offen_schloss:
         if (org, v.id) in _offen_geloggt:
             return
         _offen_geloggt.add((org, v.id))
-    _log.warning("Weitergabe an Auftraege offen: Vertrag %s (%s)", v.id, type(fehler).__name__)
+    _log.warning("Weitergabe an Auftraege offen: Vertrag %s (%s)", v.id, grund)
 
 
 def weitergabe_versuchen(speicher: Speicher, auftraege: Auftraege | None, org: str, v: Vertrag, a: Angebot,
@@ -217,7 +232,14 @@ def weitergabe_versuchen(speicher: Speicher, auftraege: Auftraege | None, org: s
     """Versucht die Weitergabe, wenn sie offen ist, und sagt, wie sie danach steht. Wirft nie wegen
     Auftraege oder einer gestoerten Ablage: `AuftraegeAndereNummer` ergibt den Endstand `"abgelehnt"`
     (im Speicher festgehalten), jeder andere Fehler laesst sie `"offen"` und steht einmal im Log. Ohne
-    `auftraege` (nicht eingerichtet) bleibt sie offen, ohne Logzeile."""
+    `auftraege` (nicht eingerichtet) bleibt sie offen, ohne Logzeile.
+
+    Ist `a` nicht das Angebot des Vertrags, wird nichts gemeldet und nichts geschrieben: `"offen"` und
+    einmal eine Logzeile. Es wirft hier nicht, weil der Aufruf nach dem Vertrag kommt und dessen Antwort
+    nie aendern darf (Entscheidung 6); `weitergeben` (der Knopf) wirft dafuer `ValueError`."""
+    if not _gehoeren_zusammen(v, a):
+        _offen_loggen(org, v, "Angebot gehoert nicht zum Vertrag")
+        return "offen"
     stand = weitergabe_stand(v, a)
     if stand != "offen" or auftraege is None:
         return stand
@@ -230,7 +252,7 @@ def weitergabe_versuchen(speicher: Speicher, auftraege: Auftraege | None, org: s
             return "abgelehnt"
         raise
     except (AuftraegeAbgelehnt, AuftraegeNichtErreichbar, Gestoert) as fehler:
-        _offen_loggen(org, v, fehler)
+        _offen_loggen(org, v, type(fehler).__name__)
         return "offen"
 
 
