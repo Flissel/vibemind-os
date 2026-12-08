@@ -98,4 +98,5 @@ def test_szenen_prompt_nennt_die_verlinkung_nur_bei_einem_konzept():
 
 def test_langes_wort_im_titel_wird_kleiner_statt_umzubrechen():
     html = html_fuer([S("titel", 0), S("ausgaenge", 1, zurueck="Roast: la_fungus_search")], saetze=SAETZE, dauer=9.0)
-    assert 'style="--s:0.75">Roast: la_fungus_search' in html and 'style="--s:1.00">Embeddings erklärt' in html
+    # eine Groesse fuer alle drei Karten (T7: verschieden grosse Titel sahen unruhig aus)
+    assert 'style="--s:0.75">Roast: la_fungus_search' in html and 'style="--s:0.75">Embeddings erklärt' in html

@@ -330,6 +330,94 @@ def _skala(text: object, ziel: int, kleinste: float = 0.5, kuerzel: int = 18) ->
     return f"{max(kleinste, faktor):.2f}"
 
 
+# --- Dichte (08.12.2026, Sichtprobe T7): viel Text wird kleiner ----------------------------------------
+# Vier lange Stichpunkte oder zwei gestapelte Vergleichsbloecke waren hoeher als der Platz zwischen Kopf und
+# Leuchtlinie; `_skala` sieht nur die Laenge eines Feldes. Die Dichte `--k` (1,0 bis DICHTE_MIN) schaetzt die Hoehe
+# des ganzen Inhalts aus Zeilenumbruch und Schriftgroessen von stil.css und waehlt den groessten Faktor, der passt.
+# Platz je Modus (ohne Rahmen, Erklaervideo, Erklaervideo mit grosser Figur) und Layout v0/v1/v2, aus stil.css und
+# erklaer.css abgelesen: Breite der Inhaltsspalte und nutzbare Hoehe des Blocks .inhalt. Die Hoehe haelt Abstand
+# zu Rand, Logo, Schild der Stufe und Leuchtlinie und rechnet den langsamen Zoom (1,04) ein.
+_BREITE = {"ohne": (1410, 1440, 1192), "erklaer": (1310, 1340, 1120), "gross": (1150, 1220, 920)}
+_HOEHE = {"ohne": (860, 860, 860), "erklaer": (780, 750, 780), "gross": (780, 750, 780)}
+_ZUSATZ = (24, 72, 0)       # v0: Innenabstand oben und unten; v1: Akzentstrich ueber dem Block (8 + 64)
+_ZEICHEN_EM = 0.53          # mittlere Zeichenbreite je Schriftgroesse; gemessen 0,48 bis 0,49, mit Reserve
+DICHTE_MIN = 0.5
+_DICHTE_VORLAGEN = ("stichpunkte", "vergleich", "agenda")
+
+
+def _s_kopf(ueberschrift: object) -> float:
+    """Skala der Stichpunkt-Ueberschrift: lange Zeilen werden kleiner, aber nie kleiner als die Punkte (0,85)."""
+    return float(_skala(ueberschrift, 40, 0.85))
+
+
+def _s_spalte(titel: object) -> float:
+    """Skala eines Vergleichstitels: nie kleiner als die Punkte der Spalte (66 * 0,75 > 48, 60 * 0,75 >= 46 - 1)."""
+    return float(_skala(titel, 20, 0.75, 14))
+
+
+def _zeilen(text: object, breite: float, px: float) -> int:
+    """Zeilen, die `text` bei Schriftgroesse `px` in `breite` braucht (Umbruch nach Woertern, ueberlange Woerter
+    brechen irgendwo, wie overflow-wrap: anywhere)."""
+    pro = max(1, int(breite / (px * _ZEICHEN_EM)))
+    zeilen, laenge = 1, 0
+    for wort in str(text or "").split():
+        n = len(wort)
+        if laenge and laenge + 1 + n <= pro:
+            laenge += 1 + n
+            continue
+        if laenge:
+            zeilen += 1
+        rest = (n - 1) // pro
+        zeilen += rest
+        laenge = n - rest * pro
+    return zeilen
+
+
+def _liste(wert: object) -> list[str]:
+    return [str(x) for x in wert] if isinstance(wert, list) else []
+
+
+def _hoehe(vorlage: str, f: dict, variante: int, modus: str, k: float) -> float:
+    """Geschaetzte Hoehe (px) des Blocks .inhalt bei Dichte `k`; die Zahlen sind die Groessen aus stil.css."""
+    b = _BREITE[modus][variante]
+    if vorlage == "stichpunkte":
+        ue, pk = f.get("ueberschrift"), _liste(f.get("punkte"))
+        fu = (76 if variante == 2 else 80) * _s_kopf(ue) * k
+        fp = (52 if variante == 2 else 64) * k
+        h = _zeilen(ue, b, fu) * fu * 1.1 + 72 * k
+        h += sum(_zeilen(t, b - 68 * k, fp) * fp * 1.22 for t in pk) + 38 * k * max(0, len(pk) - 1)
+        return h + _ZUSATZ[variante]
+    if vorlage == "vergleich":
+        neben = variante != 2                       # v2 stapelt die beiden Seiten
+        titel_px, abstand, oben, punkt_px, luecke = (66, 48, 36, 48, 30) if neben else (60, 28, 28, 46, 20)
+        spalte = (b - 96) / 2 if neben else b
+
+        def seite(s: dict) -> float:
+            t, pk = s.get("titel"), _liste(s.get("punkte"))
+            ft, fp = titel_px * _s_spalte(t) * k, punkt_px * k
+            return (oben * k + 8 + _zeilen(t, spalte, ft) * ft * 1.1 + abstand * k
+                    + sum(_zeilen(x, spalte - 48 * k, fp) * fp * 1.22 for x in pk) + luecke * k * max(0, len(pk) - 1))
+        hs = [seite(f.get(s) if isinstance(f.get(s), dict) else {}) for s in ("links", "rechts")]
+        return (max(hs) if neben else sum(hs) + 56 * k) + (24 if variante == 0 else 0)
+    if vorlage == "agenda":
+        pk = _liste(f.get("punkte"))
+        breite = min(b, 1240) if variante == 1 else b          # .v1 .agenda: 1240px, mit grosser Figur 100 %
+        fa = (64 if variante == 2 else 76) * k
+        h = sum(_zeilen(t, breite - 152 * k, fa) * fa * 1.12 + 60 * k + 6 for t in pk) + 22 * k * max(0, len(pk) - 1)
+        return h + _ZUSATZ[variante]
+    return 0.0
+
+
+def _dichte(vorlage: str, f: dict, variante: int, modus: str) -> float:
+    """Groesster Faktor in Schritten von 0,02, bei dem der Inhalt in den Platz passt; wenig Text bleibt bei 1,0."""
+    if vorlage not in _DICHTE_VORLAGEN:
+        return 1.0
+    k = 1.0
+    while k > DICHTE_MIN and _hoehe(vorlage, f, variante, modus, k) > _HOEHE[modus][variante]:
+        k = round(k - 0.02, 2)
+    return k
+
+
 def _punkte(punkte: list, zeiten: list[float]) -> str:
     return "".join(f'<li class="rein" style="--d:{z:.2f}s"><span class="marke"></span><span>{_e(p)}</span></li>'
                    for p, z in zip(punkte, zeiten))
@@ -348,8 +436,9 @@ def _punkt_zeiten(n: int, p: Schritt, erste: float = 0.45) -> list[float]:
     return [min(z, spaet) for z in zeiten]
 
 
-def _inhalt(p: Schritt) -> str:
+def _inhalt(p: Schritt, variante: int = 0, modus: str = "ohne") -> str:
     f, v = p.felder, p.vorlage
+    k = f"{_dichte(v, f, variante, modus):.2f}"
     if v == "titel":
         return _fuellen(_baustein("titel.html"), {
             "zeile": _e(f.get("zeile")), "unterzeile": _e(f.get("unterzeile")),
@@ -357,8 +446,8 @@ def _inhalt(p: Schritt) -> str:
     if v == "stichpunkte":
         pk = list(f.get("punkte") or [])
         return _fuellen(_baustein("stichpunkte.html"), {
-            "ueberschrift": _e(f.get("ueberschrift")), "s_ueberschrift": _skala(f.get("ueberschrift"), 40),
-            "punkte": _punkte(pk, _punkt_zeiten(len(pk), p))})
+            "ueberschrift": _e(f.get("ueberschrift")), "s_ueberschrift": f"{_s_kopf(f.get('ueberschrift')):.2f}",
+            "punkte": _punkte(pk, _punkt_zeiten(len(pk), p)), "k": k})
     if v == "zahl":
         return _fuellen(_baustein("zahl.html"), {
             "zahl": _e(f.get("zahl")), "einheit": _e(f.get("einheit")), "erklaerung": _e(f.get("erklaerung")),
@@ -370,32 +459,38 @@ def _inhalt(p: Schritt) -> str:
         zeilen = [str(z) for z in (f.get("zeilen") or [])]
         ab = f.get("ab_zeile") if isinstance(f.get("ab_zeile"), int) and not isinstance(f.get("ab_zeile"), bool) else 1
         markiert = set(f.get("markiert") or []) if isinstance(f.get("markiert"), list) else set()
+        # die Hoehe skaliert hier (mehr als 11 Zeilen); die Breite passt erklaer.css an die laengste Zeile an
+        # (--zeichen, gemessen an der Breite der Codekarte), damit keine Zeile ueber den Rand laeuft
         laengste = max((len(z) for z in zeilen), default=0)
-        skala = min(1.0, 62 / laengste if laengste > 62 else 1.0, 11 / len(zeilen) if len(zeilen) > 11 else 1.0)
+        skala = min(1.0, 11 / len(zeilen) if len(zeilen) > 11 else 1.0)
         html_zeilen = "".join(
             f'<li class="{"markiert" if i in markiert else ""}" style="--d:{0.3 + 0.05 * i:.2f}s">'
             f'<span class="nr">{ab + i}</span><span class="text">{_e(z) or "&nbsp;"}</span></li>'
             for i, z in enumerate(zeilen))
         return _fuellen(_baustein("code.html"), {
             "ueberschrift": _e(f.get("ueberschrift")), "s_ueberschrift": _skala(f.get("ueberschrift"), 40),
-            "datei": _e(f.get("datei")), "zeilen": html_zeilen, "s_code": f"{max(0.6, skala):.2f}"})
+            "datei": _e(f.get("datei")), "zeilen": html_zeilen, "s_code": f"{max(0.6, skala):.2f}",
+            "zeichen": str(max(1, laengste)), "datei_zeichen": str(max(1, len(str(f.get("datei") or ""))))})
     if v == "vergleich":
         seiten = {s: (f.get(s) if isinstance(f.get(s), dict) else {}) for s in ("links", "rechts")}
         links, rechts = (list(seiten[s].get("punkte") or []) for s in ("links", "rechts"))
         rechts_ab = (p.einblendungen[0] - p.start_s) if p.einblendungen else min(1.4, max(0.0, p.dauer_s - 0.6))
         return _fuellen(_baustein("vergleich.html"), {
             "links_titel": _e(seiten["links"].get("titel")), "rechts_titel": _e(seiten["rechts"].get("titel")),
-            "s_links": _skala(seiten["links"].get("titel"), 20, 0.5, 14),
-            "s_rechts": _skala(seiten["rechts"].get("titel"), 20, 0.5, 14),
+            "s_links": f"{_s_spalte(seiten['links'].get('titel')):.2f}",
+            "s_rechts": f"{_s_spalte(seiten['rechts'].get('titel')):.2f}",
             "rechts_d": f"{rechts_ab:.2f}",
             "links_punkte": _punkte(links, [0.3 + 0.12 * i for i in range(len(links))]),
-            "rechts_punkte": _punkte(rechts, [rechts_ab + 0.3 + 0.12 * i for i in range(len(rechts))])})
+            "rechts_punkte": _punkte(rechts, [rechts_ab + 0.3 + 0.12 * i for i in range(len(rechts))]), "k": k})
     if v == "ausgaenge":
         zeiten = _punkt_zeiten(len(AUSGAENGE), p)
+        # eine Schriftgroesse fuer alle drei Karten: der Titel bricht um, nur ein langes Wort (ueber 12 Zeichen,
+        # die fette Anzeigeschrift ist ~0,57 em breit) verkleinert, damit es in der schmalen v2-Karte ganz bleibt
+        s_ziel = f"{min(float(_skala(f.get(name), 10_000, 0.6, 12)) for name, _, _ in AUSGAENGE):.2f}"
         bei = f.get("zurueck_bei") if isinstance(f.get("zurueck_bei"), str) else ""
         karten = "".join(
             f'<section class="ausgang {name} rein" style="--d:{z:.2f}s"><p class="richtung"><span class="pfeil">{pfeil}</span>'
-            f'{_e(wort)}</p><h3 class="ziel" style="--s:{_skala(f.get(name), 30, 0.6, 12)}">{_e(f.get(name))}</h3>'
+            f'{_e(wort)}</p><h3 class="ziel" style="--s:{s_ziel}">{_e(f.get(name))}</h3>'
             + (f'<p class="bei">ab {_e(bei)}</p>' if name == "zurueck" and bei else "") + "</section>"
             for (name, wort, pfeil), z in zip(AUSGAENGE, zeiten))
         return _fuellen(_baustein("ausgaenge.html"), {
@@ -417,7 +512,7 @@ def _inhalt(p: Schritt) -> str:
     zeilen = "".join(
         f'<li class="{"aktiv" if i + 1 == aktiv else "erledigt" if i + 1 < aktiv else ""}" style="--d:{0.1 * i:.2f}s">'
         f'<span class="nr">{i + 1:02d}</span><span>{_e(t)}</span></li>' for i, t in enumerate(pk))
-    return _fuellen(_baustein("agenda.html"), {"punkte": zeilen})
+    return _fuellen(_baustein("agenda.html"), {"punkte": zeilen, "k": k})
 
 
 def _als_titel(f: dict) -> dict:
@@ -485,6 +580,15 @@ def komposition(szene: dict, plan: list[Schritt], marke: dict, ton_datei: str, d
                  f"--akzent-text: {_hex(_aufhellen(akzent))}; --auf-akzent: {auf_akzent}; "
                  f"--linie: rgba(255,255,255,.12); --linie-stark: rgba(255,255,255,.34); {schrift_variablen}")
 
+    erklaer = erklaer if isinstance(erklaer, dict) else None
+    gross = False
+    if erklaer is not None:
+        if any(p.vorlage == "ausgaenge" for p in plan):   # neben den drei Karten bleibt die Figur klein
+            erklaer = {**erklaer, "figur_gross": False}
+        # die grosse Figur ragt in jedem Layout in den Inhalt: mit figur-gross ruecken die Layouts von ihr weg
+        gross = bool(erklaer.get("figur_gross") and figur_dateien(erklaer.get("figur")))
+    modus = "ohne" if erklaer is None else "gross" if gross else "erklaer"     # Platz fuer die Dichte (_HOEHE)
+
     teile = []
     for i, p in enumerate(plan):
         deko = ""
@@ -502,18 +606,13 @@ def komposition(szene: dict, plan: list[Schritt], marke: dict, ton_datei: str, d
         teile.append(
             f'<div id="schritt{i + 1}" class="clip schritt v{variante} t-{p.vorlage}" data-start="{p.start_s:.3f}" '
             f'data-duration="{p.dauer_s:.3f}" data-track-index="1">{deko}'
-            f'<div{zoom}>{_inhalt(p)}</div>{karte}</div>')
+            f'<div{zoom}>{_inhalt(p, variante, modus)}</div>{karte}</div>')
 
     logo = logo_name(marke)
-    erklaer = erklaer if isinstance(erklaer, dict) else None
     klasse = ""
     if erklaer is not None:
-        if any(p.vorlage == "ausgaenge" for p in plan):   # neben den drei Karten bleibt die Figur klein
-            erklaer = {**erklaer, "figur_gross": False}
         teile.append(_erklaer_rahmen(erklaer, logo))
         logo = ""                 # das Logo steht in der Kopfzeile
-        # die grosse Figur ragt in jedem Layout in den Inhalt: mit figur-gross ruecken die Layouts von ihr weg
-        gross = erklaer.get("figur_gross") and figur_dateien(erklaer.get("figur"))
         klasse = " erklaer figur-gross" if gross else " erklaer"
     blende = ""
     if szene.get("uebergang") == "blende":
