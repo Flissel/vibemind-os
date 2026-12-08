@@ -227,13 +227,120 @@ def test_kampagnen_runde_fragt_claude_nur_bei_offenen_kampagnen():
         return "Herbst: 4 Beitraege", True
 
     # zu frueh: nichts
-    assert tb.kampagnen_runde(t, 1, "s", 100.0, 50.0, offen=lambda: 1 / 0, holen=holen) == 50.0
+    assert tb.kampagnen_runde(t, 1, "s", 100.0, 50.0, offen=lambda: 1 / 0, holen=holen, merker={}) == 50.0
     # keine offene Kampagne: kein Claude-Aufruf
     assert tb.kampagnen_runde(t, 1, "s", 10_000.0, 0.0, offen=lambda: {"ok": True, "daten": []},
-                              holen=holen) == 10_000.0
+                              holen=holen, merker={}) == 10_000.0
     assert gefragt == [] and t.gesendet == []
     # offene Kampagne: Claude plant, der Betreiber bekommt die Meldung
     tb.kampagnen_runde(t, 7, "s", 20_000.0, 0.0, offen=lambda: {"ok": True, "daten": [{"id": "k"}]},
-                       holen=holen)
+                       holen=holen, merker={})
     assert "kampagnen_offen()" in gefragt[0] and "kampagne_geplant" in gefragt[0]
-    assert t.gesendet == [(7, "Kampagnen geplant:\nHerbst: 4 Beitraege")]
+    assert t.gesendet == [(7, "Kampagnen vorbereitet, sie warten auf dein Ja:\nHerbst: 4 Beitraege")]
+
+
+# ─── Kampagnenplan Stufe 1 (08.12.2026): Auftragstext und Bremse fuer das Abo ────
+
+T = _TelegramSammler
+
+
+def test_kampagnen_bremse_fragt_bei_gleichem_stand_erst_nach_der_pause():
+    offen = lambda: {"ok": True, "daten": [{"id": "k", "wunsch": "", "beitraege": []}]}  # noqa: E731
+    gefragt, m = [], {}
+    holen = lambda a, v, s: (gefragt.append(a) or ("ok", True))  # noqa: E731
+    tb.kampagnen_runde(T(), 1, "s", 1000.0, 0.0, offen=offen, holen=holen, merker=m)
+    tb.kampagnen_runde(T(), 1, "s", 1700.0, 1000.0, offen=offen, holen=holen, merker=m)   # gleicher Abdruck, 700 s
+    assert len(gefragt) == 1
+    tb.kampagnen_runde(T(), 1, "s", 4700.0, 1700.0, offen=offen, holen=holen, merker=m)   # 3700 s seit der Frage
+    assert len(gefragt) == 2
+
+
+def test_kampagnen_bremse_loest_sich_bei_aenderung():
+    """Neuer Wunsch, neuer Beitrag, neue Kampagne, eine Kampagne weg: jeweils sofort im normalen Takt."""
+    k1 = {"id": "k1", "name": "Winteraktion", "wunsch": "", "beitraege": []}
+    stand = {"ok": True, "daten": [k1]}
+    gefragt, m, t = [], {}, T()
+    holen = lambda a, v, s: (gefragt.append(a) or ("ok", True))  # noqa: E731
+
+    def runde(jetzt):
+        tb.kampagnen_runde(t, 1, "s", jetzt, jetzt - tb.KAMPAGNEN_TAKT_S, offen=lambda: stand, holen=holen, merker=m)
+        return len(gefragt)
+
+    assert runde(1000.0) == 1
+    assert runde(1600.0) == 1                                   # nichts geaendert: gebremst
+    k1["wunsch"] = "Bitte ruhig, nicht laut"
+    assert runde(2200.0) == 2                                   # neuer Wunsch
+    assert runde(2800.0) == 2
+    k1["beitraege"] = [{"datum": "2027-01-10", "art": "post"}]
+    assert runde(3400.0) == 3                                   # neuer Beitrag
+    stand["daten"] = [k1, {"id": "k2", "wunsch": "", "beitraege": []}]
+    assert runde(4000.0) == 4                                   # neue Kampagne
+    stand["daten"] = [k1]
+    assert runde(4600.0) == 5                                   # eine Kampagne weg
+    assert runde(5200.0) == 5
+    # Liste nicht lesbar: nicht fragen, Merker bleibt (kein Fragesturm danach)
+    stand = {"ok": False, "fehler": "API weg"}
+    assert runde(5800.0) == 5 and m.get("gefragt") == 4600.0
+    stand = {"ok": True, "daten": [k1]}
+    assert runde(6400.0) == 5                                   # wieder lesbar, gleicher Abdruck: gebremst
+    # leer: Merker geleert, dieselbe Kampagne kommt zurueck (neu planen lassen) -> sofort fragen
+    stand = {"ok": True, "daten": []}
+    assert runde(7000.0) == 5 and m == {}
+    stand = {"ok": True, "daten": [k1]}
+    assert runde(7600.0) == 6
+
+
+def test_kampagnen_bremse_ohne_merker_nutzt_den_des_moduls(monkeypatch):
+    """Die Hauptschleife gibt keinen Merker mit; dann gilt das Modul-dict (lebt im Prozess)."""
+    monkeypatch.setattr(tb, "_KAMPAGNEN_MERKER", {})
+    gefragt = []
+    offen = lambda: {"ok": True, "daten": [{"id": "k"}]}  # noqa: E731
+    holen = lambda a, v, s: (gefragt.append(a) or ("ok", True))  # noqa: E731
+    tb.kampagnen_runde(T(), 1, "s", 1000.0, 0.0, offen=offen, holen=holen)
+    tb.kampagnen_runde(T(), 1, "s", 1700.0, 1000.0, offen=offen, holen=holen)
+    assert len(gefragt) == 1 and tb._KAMPAGNEN_MERKER["gefragt"] == 1000.0
+
+
+def test_kampagnen_abdruck_ist_reihenfolge_egal():
+    a = {"id": "a", "wunsch": "laut", "beitraege": [{"art": "post"}, {"art": "sales"}]}
+    b = {"id": "b", "wunsch": "", "beitraege": []}
+    assert tb.kampagnen_abdruck([a, b]) == tb.kampagnen_abdruck([b, a])
+    assert tb.kampagnen_abdruck([a, b]) == (("a", "laut", 2), ("b", "", 0))
+    # aeltere API-Antwort ohne wunsch/beitraege (oder mit null): zaehlt als leer, kein Absturz
+    assert tb.kampagnen_abdruck([{"id": "b"}]) == tb.kampagnen_abdruck([b])
+    assert tb.kampagnen_abdruck([{"id": "b", "wunsch": None, "beitraege": None}]) == tb.kampagnen_abdruck([b])
+    assert tb.kampagnen_abdruck([]) == ()
+
+
+def test_arbeiter_sieht_nur_in_planung(monkeypatch):
+    """Wartende Kampagnen (Stand vorschlag) loesen keine Runde aus: der Arbeiter fragt nur in_planung."""
+    from spaces.marketing.claw import werkzeuge
+    from spaces.marketing.claw.tests.test_versand_beauftragen import Rekorder
+
+    monkeypatch.setenv("MARKETING_API_URL", "http://x:5510")
+    rekorder = Rekorder([(200, json.dumps({"kampagnen": []})),
+                         (200, json.dumps({"kampagnen": [{"id": "k1", "status": "in_planung"}]}))])
+    monkeypatch.setattr(werkzeuge, "_roh_anfrage", rekorder)
+    gefragt = []
+    holen = lambda a, v, s: (gefragt.append(a) or ("ok", True))  # noqa: E731
+    tb.kampagnen_runde(T(), 1, "s", 1000.0, 0.0, holen=holen, merker={})     # offen = werkzeuge.kampagnen_offen
+    assert gefragt == []
+    tb.kampagnen_runde(T(), 1, "s", 2000.0, 1000.0, holen=holen, merker={})
+    assert len(gefragt) == 1
+    for aufruf in rekorder.aufrufe:
+        assert aufruf["url"] == "http://x:5510/api/plan/kampagnen?status=in_planung"
+        assert aufruf["daten"] is None                                       # nur lesen
+
+
+def test_auftragstext_nennt_die_werkzeuge():
+    for wort in ("kampagnen_offen", "wunsch", "zielgruppe_zaehlen", "kampagne_ausschreiben",
+                 "kampagne_beitrag_vorschlagen", "sales", "kampagne_geplant", "nicht in Planung"):
+        assert wort in tb.KAMPAGNEN_AUFTRAG
+    assert "versendest nichts" in tb.KAMPAGNEN_AUFTRAG and "Ja" in tb.KAMPAGNEN_AUFTRAG
+
+
+def test_telegram_prompt_nennt_dieselbe_abfolge():
+    text = tb.systemprompt()
+    for wort in ("kampagnen_offen", "wunsch", "zielgruppe_zaehlen", "kampagne_ausschreiben",
+                 "kampagne_beitrag_vorschlagen", "kampagne_geplant", "nicht in Planung"):
+        assert wort in text
