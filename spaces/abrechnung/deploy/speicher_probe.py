@@ -66,7 +66,9 @@ _FASSUNG_ZEILE = "select id from abrechnung.fassung where org = %s order by guel
 _FASSUNG_AENDERN = "update abrechnung.fassung set gueltig_ab = gueltig_ab where org = %s and id = %s"
 _FASSUNG_LOESCHEN = "delete from abrechnung.fassung where org = %s and id = %s"
 _VERTRAG_ZEILE = "select id from abrechnung.vertrag where org = %s order by folge limit 1"
-_VERTRAG_AENDERN = ("update abrechnung.vertrag set unterschrieben_am = unterschrieben_am"
+# Ein echter Wertwechsel einer Spalte ausserhalb der Weitergabe: Ein wertgleiches UPDATE lehnte die Sperre aus
+# 003 nur ueber ihren Zweig „aendert die Weitergabe nicht“ ab und pruefte die Sperre fremder Spalten nicht.
+_VERTRAG_AENDERN = ("update abrechnung.vertrag set unterschrieben_von_name = unterschrieben_von_name || '.'"
                     " where org = %s and id = %s")
 _VERTRAG_LOESCHEN = "delete from abrechnung.vertrag where org = %s and id = %s"
 # Je Tabelle: Name, Zeile, Aendern, Loeschen. Die Tabellen aus 002 nur, wenn 002 eingespielt ist.

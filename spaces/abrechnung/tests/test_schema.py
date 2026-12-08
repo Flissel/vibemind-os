@@ -551,6 +551,16 @@ def test_rueckweg_002_prueft_zuerst_und_stellt_die_sperre_wie_in_001_her():
 
 # --- 003: Weitergabe des Vertrags --------------------------------------------------------------
 
+def test_003_grund_hoechstens_wie_im_kern():
+    """Der Grund einer abgelehnten Weitergabe hat 1 bis `WEITERGABE_GRUND_MAX` Zeichen, wie der Kern ihn
+    kuerzt; der Rueckweg nimmt die Pruefung mit den Spalten wieder weg."""
+    flach = " ".join(OHNE_KOMMENTAR_003.split())
+    assert ("ADD CONSTRAINT vertrag_abgelehnt_grund_laenge CHECK (weitergabe_abgelehnt_grund IS NULL"
+            f" OR char_length(weitergabe_abgelehnt_grund) BETWEEN 1 AND {speicher.WEITERGABE_GRUND_MAX})") in flach
+    assert len(re.findall(r"\bBETWEEN\b", OHNE_KOMMENTAR_003)) == 1
+    assert "DROP CONSTRAINT vertrag_abgelehnt_grund_laenge," in " ".join(ZURUECK_003_OHNE_KOMMENTAR.split())
+
+
 def test_003_spalten_der_weitergabe():
     assert tabellen()["vertrag"][-3:] == ("weitergegeben_am", "weitergabe_abgelehnt_am", "weitergabe_abgelehnt_grund")
     assert len(re.findall(r"\bADD COLUMN\b", OHNE_KOMMENTAR_003)) == 3

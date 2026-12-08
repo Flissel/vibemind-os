@@ -38,6 +38,7 @@ REVOKE UPDATE (weitergegeben_am, weitergabe_abgelehnt_am, weitergabe_abgelehnt_g
 
 ALTER TABLE abrechnung.vertrag
     DROP CONSTRAINT vertrag_ein_ausgang,
+    DROP CONSTRAINT vertrag_abgelehnt_grund_laenge,
     DROP CONSTRAINT vertrag_abgelehnt_mit_grund,
     DROP CONSTRAINT vertrag_abgelehnt_nach_unterschrift,
     DROP CONSTRAINT vertrag_weitergabe_nach_unterschrift,

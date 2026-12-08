@@ -151,6 +151,30 @@ def test_speicher_probe_meldet_eine_fehlende_sperre_des_vertrags(datenbank):  # 
     assert zeilen_je_tabelle(datenbank[0]) == vorher, "der Versuch wurde zurueckgerollt"
 
 
+def test_speicher_probe_aendert_am_vertrag_wirklich_einen_wert(datenbank):  # noqa: F811
+    """Die Probe versucht am Vertrag einen echten Wertwechsel einer fremden Spalte, kein wertgleiches UPDATE:
+    Auch gegen eine Sperre, die wertgleiche UPDATEs durchliesse, meldet sie das Aendern als gesperrt, weil
+    der Zweig „fremde Spalte“ greift. Der Versuch wird zurueckgerollt."""
+    with pool_fuer(datenbank[1]) as pool:
+        befuellen(PgSpeicher(pool))
+    [funktion] = re.findall(r"CREATE FUNCTION abrechnung\.vertrag_weitergabe_sperre\(\).*?\n\$\$;",
+                            pg.SCHEMA_003_SQL.read_text(encoding="utf-8"), flags=re.S)
+    ohne_wertgleich, anzahl = re.subn(
+        r"\n\s+OR \(NEW\.weitergegeben_am, NEW\.weitergabe_abgelehnt_am, NEW\.weitergabe_abgelehnt_grund\)"
+        r"\n\s+IS NOT DISTINCT FROM \([^)]*\)", "", funktion)
+    assert anzahl == 1
+    with pg.verbinden(datenbank[0]) as c:       # nur in dieser Wegwerf-Datenbank
+        c.execute(ohne_wertgleich.replace("CREATE FUNCTION", "CREATE OR REPLACE FUNCTION", 1).encode())
+        # So liesse die Sperre ein wertgleiches UPDATE durch (die alte Probe hielte das fuer eine Luecke).
+        c.execute("update abrechnung.vertrag set unterschrieben_am = unterschrieben_am")
+    vorher = zeilen_je_tabelle(datenbank[0])
+    with pool_fuer(datenbank[0]) as pool:
+        ergebnis = dict(speicher_probe.probe(pool, ORG))
+    assert ergebnis["vertrag aendern gesperrt"] is True and ergebnis["vertrag loeschen gesperrt"] is True
+    assert "unterschrieben_am" not in speicher_probe._VERTRAG_AENDERN
+    assert zeilen_je_tabelle(datenbank[0]) == vorher
+
+
 def test_speicher_probe_meldet_eine_fehlende_sperre_einer_anhaeng_tabelle(datenbank):  # noqa: F811
     """Leeren prueft die Probe ohne vorhandene Zeile: Fehlt die Sperre, meldet sie es, und der Versuch
     wird zurueckgerollt."""

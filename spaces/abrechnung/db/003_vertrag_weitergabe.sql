@@ -13,7 +13,8 @@
 -- Sonst bleibt der Vertrag, wie er ist, fuer jede Rolle, auch fuer den Verwalter (Trigger):
 -- Eingetragen wird nur ein Ausgang, und nur einmal. Ein eingetragener Ausgang aendert sich nicht mehr
 -- und wird nicht zurueckgesetzt; ein Vertrag wird nie geloescht oder geleert. Die Ausgaenge liegen
--- nicht vor der Unterschrift, und nie sind beide gesetzt (Pruefungen).
+-- nicht vor der Unterschrift, nie sind beide gesetzt, und der Grund hat 1 bis 300 Zeichen, wie der
+-- Kern ihn kuerzt (Pruefungen).
 --
 -- Rechte wie in 002: `PUBLIC` und, wo es sie gibt, `anon` und `authenticated` bekommen nichts. Die
 -- Rolle `abrechnung_dienst` darf zusaetzlich die drei Spalten der Weitergabe schreiben, sonst nichts.
@@ -49,6 +50,8 @@ ALTER TABLE abrechnung.vertrag
         CHECK (weitergabe_abgelehnt_am IS NULL OR weitergabe_abgelehnt_am >= unterschrieben_am),
     ADD CONSTRAINT vertrag_abgelehnt_mit_grund
         CHECK ((weitergabe_abgelehnt_am IS NULL) = (weitergabe_abgelehnt_grund IS NULL)),
+    ADD CONSTRAINT vertrag_abgelehnt_grund_laenge
+        CHECK (weitergabe_abgelehnt_grund IS NULL OR char_length(weitergabe_abgelehnt_grund) BETWEEN 1 AND 300),
     ADD CONSTRAINT vertrag_ein_ausgang
         CHECK (weitergegeben_am IS NULL OR weitergabe_abgelehnt_am IS NULL);
 

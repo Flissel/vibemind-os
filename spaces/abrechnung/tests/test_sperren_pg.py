@@ -8,6 +8,7 @@ keine Datenbank.
 """
 from __future__ import annotations
 
+import re
 import secrets
 import threading
 import time
@@ -1514,6 +1515,70 @@ def test_vertrag_nur_weitergabe_aenderbar(s: Sitzung):
     # Der offene nimmt seinen Ausgang noch an.
     s.c.execute(WEITERGEBEN, (offen,))
     assert weitergabe(s.c, offen) == (True, False, None)
+
+
+def sperre_ohne_schon_gesetzt() -> bytes:
+    """Die Sperre `vertrag_weitergabe_sperre` aus 003 ohne ihren Zweig „schon gesetzt“ (ein eingetragener
+    Ausgang aendert sich): Was sie dann durchlaesst, hielt nur dieser Zweig auf."""
+    [funktion] = re.findall(r"CREATE FUNCTION abrechnung\.vertrag_weitergabe_sperre\(\).*?\n\$\$;",
+                            pg.SCHEMA_003_SQL.read_text(encoding="utf-8"), flags=re.S)
+    ohne, anzahl = re.subn(r"IF \(OLD\.weitergegeben_am IS NOT NULL.*?\)\)\n\s+OR \(NEW\.weitergegeben_am,",
+                           "IF (NEW.weitergegeben_am,", funktion, flags=re.S)
+    assert anzahl == 1 and "OLD.weitergegeben_am IS NOT NULL" not in ohne
+    assert "OLD.weitergabe_abgelehnt_am IS NOT NULL" not in ohne and "to_jsonb(NEW)" in ohne
+    return ohne.replace("CREATE FUNCTION", "CREATE OR REPLACE FUNCTION", 1).encode()
+
+
+def test_zweites_setzen_scheitert_am_zweig_schon_gesetzt(als_verwalter: psycopg.Connection):
+    """Ein zweites Setzen mit anderem Wert, nur in den Spalten der Weitergabe: Es ist kein wertgleiches
+    UPDATE und aendert keine fremde Spalte, also haelt es nur der Zweig „schon gesetzt“ auf. Das zeigt die
+    Gegenprobe: Ohne diesen Zweig (in einer zurueckgerollten Transaktion) geht jeder Fall durch. Dazu der
+    Fall, in dem sich nur `weitergabe_abgelehnt_am` aendert."""
+    c = als_verwalter
+    k = kunde(c)
+    weiter = vertrag(c, angenommen(c, k, 1), k)
+    abgelehnt = vertrag(c, angenommen(c, k, 2), k)
+    c.execute(WEITERGEBEN, (weiter,))
+    c.execute(ABLEHNEN, ("x", abgelehnt))
+    vorher = [weitergabe(c, v) for v in (weiter, abgelehnt)]
+    stand: LiteralString = ("SELECT weitergegeben_am, weitergabe_abgelehnt_am, weitergabe_abgelehnt_grund"
+                            " FROM abrechnung.vertrag ORDER BY folge")
+    genau_vorher = c.execute(stand).fetchall()
+    # Jeder Fall aendert einen Wert gegenueber dem Stand davor, auch nacheinander in der Gegenprobe.
+    faelle: list[tuple[LiteralString, tuple[Any, ...]]] = [
+        ("UPDATE abrechnung.vertrag SET weitergegeben_am = unterschrieben_am + interval '5 minutes' WHERE id = %s",
+         (weiter,)),
+        ("UPDATE abrechnung.vertrag SET weitergabe_abgelehnt_am = weitergabe_abgelehnt_am + interval '1 minute'"
+         " WHERE id = %s", (abgelehnt,)),
+        ("UPDATE abrechnung.vertrag SET weitergabe_abgelehnt_grund = 'y' WHERE id = %s", (abgelehnt,)),
+        ("UPDATE abrechnung.vertrag SET weitergabe_abgelehnt_am = unterschrieben_am + interval '5 minutes',"
+         " weitergabe_abgelehnt_grund = 'z' WHERE id = %s", (abgelehnt,)),
+    ]
+    for satz, werte in faelle:
+        fehler = scheitert(c, satz, werte, errors.RaiseException)
+        assert fehler.diag.message_primary == NUR_WEITERGABE, satz
+    assert c.execute(stand).fetchall() == genau_vorher
+    with c.transaction(force_rollback=True):
+        c.execute(sperre_ohne_schon_gesetzt())
+        for satz, werte in faelle:
+            assert c.execute(satz, werte).rowcount == 1, satz
+    # Zurueckgerollt: die Sperre wie in 003, die Vertraege wie vorher.
+    assert c.execute(stand).fetchall() == genau_vorher
+    assert [weitergabe(c, v) for v in (weiter, abgelehnt)] == vorher
+    fehler = scheitert(c, faelle[1][0], faelle[1][1], errors.RaiseException)
+    assert fehler.diag.message_primary == NUR_WEITERGABE
+
+
+def test_grund_der_ablehnung_hoechstens_300_zeichen(s: Sitzung):
+    """Der Grund hat 1 bis 300 Zeichen (gezaehlt in Zeichen, nicht in Bytes), wie der Kern ihn kuerzt."""
+    k = kunde(s.c)
+    v = vertrag(s.c, angenommen(s.c, k, 1), k)
+    for grund in ("", "x" * 301, "ä" * 301):
+        fehler = scheitert(s.c, ABLEHNEN, (grund, v), errors.CheckViolation)
+        assert fehler.diag.constraint_name == "vertrag_abgelehnt_grund_laenge", grund
+    assert weitergabe(s.c, v) == (False, False, None)
+    s.c.execute(ABLEHNEN, ("ä" * 300, v))
+    assert weitergabe(s.c, v) == (False, True, "ä" * 300)
 
 
 def test_dienst_darf_nur_die_weitergabe_schreiben(als_verwalter: psycopg.Connection):
