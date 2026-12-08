@@ -46,8 +46,8 @@ END $f$;
 DO $$
 DECLARE r jsonb;
 BEGIN
-  INSERT INTO marketing.mandanten (id, name, aktiv, verteiler) VALUES
-    ('probe_107', 'Probe 107', true, '{}'), ('probe_107b', 'Probe 107b', true, '{}');
+  INSERT INTO marketing.mandanten (id, name, aktiv, verteiler, pflichtteil, einrichtung_stand) VALUES
+    ('probe_107', 'Probe 107', true, '{}', '{}', '{}'), ('probe_107b', 'Probe 107b', true, '{}', '{}', '{}');
   r := pg_temp.b107('probe_107', 'Eins', 100);
   IF r->>'status' IS DISTINCT FROM 'offen' OR NOT (r ? 'weitergereicht') OR r->>'weitergereicht' IS NOT NULL THEN
     RAISE EXCEPTION '107.1: erste Bitte nicht offen: %', r; END IF;
@@ -376,22 +376,31 @@ END $$;
 DO $$
 DECLARE v jsonb; k jsonb; v_inhalt uuid; v_inhalt_b uuid; e1 uuid; e2 uuid; eb uuid; mb uuid; e jsonb;
 BEGIN
-  INSERT INTO marketing.inhalte (mandant, art, titel) VALUES ('probe_107', 'newsletter', 'Probe-Entwurf')
+  -- Jede Pflichtspalte ausdruecklich (die echte Datenbank hat nicht ueberall die Vorgaben des Repos); nur id,
+  -- erstellt_am und geaendert_am bleiben bei gen_random_uuid()/now(), wo die Reihenfolge sie nicht braucht.
+  INSERT INTO marketing.inhalte (mandant, art, titel, status)
+  VALUES ('probe_107', 'newsletter', 'Probe-Entwurf', 'entwurf')
   RETURNING id INTO v_inhalt;
-  INSERT INTO marketing.chat_auftraege (inhalt, art, nachricht, status, antwort, erstellt_am)
-  VALUES (v_inhalt, 'chat', 'Editor eins', 'fertig', 'Editor fertig', now() - interval '25 seconds')
+  INSERT INTO marketing.chat_auftraege (inhalt, art, nachricht, kontext, status, antwort, hinweise, ergebnis, versuche,
+                                        schritt, schritt_nr, erstellt_am)
+  VALUES (v_inhalt, 'chat', 'Editor eins', '{}', 'fertig', 'Editor fertig', '[]', '{}', 0, '', 0,
+          now() - interval '25 seconds')
   RETURNING id INTO e1;
-  INSERT INTO marketing.chat_auftraege (inhalt, art, nachricht, status, versuche, vergeben_bis, erstellt_am)
-  VALUES (v_inhalt, 'chat', 'Editor zwei', 'in_arbeit', 1, now() + interval '5 minutes', now() - interval '1 second')
+  INSERT INTO marketing.chat_auftraege (inhalt, art, nachricht, kontext, status, antwort, hinweise, ergebnis, versuche,
+                                        schritt, schritt_nr, vergeben_bis, erstellt_am)
+  VALUES (v_inhalt, 'chat', 'Editor zwei', '{}', 'in_arbeit', '', '[]', '{}', 1, '', 0,
+          now() + interval '5 minutes', now() - interval '1 second')
   RETURNING id INTO e2;
   -- probe_107b: je eine Marken- und Editor-Runde (die Bitte "Fremd" steht seit 107.3 in chat_bitten)
-  INSERT INTO marketing.marken_auftraege (mandant, art, nachricht, status, antwort)
-  VALUES ('probe_107b', 'chat', 'Marke fremd', 'fertig', 'Marke fremd fertig')
+  INSERT INTO marketing.marken_auftraege (mandant, art, nachricht, kontext, status, antwort, hinweise, versuche)
+  VALUES ('probe_107b', 'chat', 'Marke fremd', '{}', 'fertig', 'Marke fremd fertig', '[]', 0)
   RETURNING id INTO mb;
-  INSERT INTO marketing.inhalte (mandant, art, titel) VALUES ('probe_107b', 'newsletter', 'Probe-Entwurf b')
+  INSERT INTO marketing.inhalte (mandant, art, titel, status)
+  VALUES ('probe_107b', 'newsletter', 'Probe-Entwurf b', 'entwurf')
   RETURNING id INTO v_inhalt_b;
-  INSERT INTO marketing.chat_auftraege (inhalt, art, nachricht, status, antwort)
-  VALUES (v_inhalt_b, 'chat', 'Editor fremd', 'fertig', 'Editor fremd fertig')
+  INSERT INTO marketing.chat_auftraege (inhalt, art, nachricht, kontext, status, antwort, hinweise, ergebnis, versuche,
+                                        schritt, schritt_nr)
+  VALUES (v_inhalt_b, 'chat', 'Editor fremd', '{}', 'fertig', 'Editor fremd fertig', '[]', '{}', 0, '', 0)
   RETURNING id INTO eb;
   v := marketing.chat_verlauf('probe_107', 100);
   IF jsonb_typeof(v) IS DISTINCT FROM 'array'
