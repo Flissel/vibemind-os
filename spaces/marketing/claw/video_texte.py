@@ -543,12 +543,22 @@ WOERTER_JE_MINUTE = 200       # gesprochene Woerter je Minute Video, Grundlage d
 ZIEL_ANTEIL = 0.75            # unter diesem Anteil des Ziels geht eine Szene in der ersten Runde einmal zurueck
 
 
-def _minuten(eingabe: object) -> int | float | None:
-    """Geplante Laenge aus `eingabe["minuten"]`, sonst aus `eingabe["konzept"]["minuten"]`: Zahl > 0, sonst None."""
+_MINUTEN_TEXT = re.compile(r"\d+(?:[.,]\d+)?")     # "8", "7.5", "7,5" (Uebergaben aus Sales tragen Text)
+
+
+def _minuten(eingabe: object) -> tuple[str, float] | None:
+    """Geplante Laenge aus `eingabe["minuten"]`, sonst aus `eingabe["konzept"]["minuten"]`: (wie geschrieben, Zahl).
+    Gilt fuer eine Zahl > 0 oder einen Text, der nur eine solche Zahl ist ("8", " 7,5 "); sonst None."""
     for quelle in ((eingabe if isinstance(eingabe, dict) else {}), _konzept(eingabe)):
         m = quelle.get("minuten")
-        if isinstance(m, (int, float)) and not isinstance(m, bool) and math.isfinite(m) and m > 0:
-            return m
+        if isinstance(m, str) and _MINUTEN_TEXT.fullmatch(m.strip()):
+            m, anzeige = float(m.strip().replace(",", ".")), m.strip()
+        elif isinstance(m, (int, float)) and not isinstance(m, bool):
+            anzeige = str(m)
+        else:
+            continue
+        if math.isfinite(m) and m > 0:
+            return anzeige, float(m)
     return None
 
 
@@ -558,12 +568,12 @@ def ziel_woerter(eingabe: dict, anzahl_szenen: int) -> int | None:
     minuten = _minuten(eingabe)
     if minuten is None or not isinstance(anzahl_szenen, int) or anzahl_szenen <= 0:
         return None
-    return max(WOERTER_MIN, min(WOERTER_MAX, round(minuten * WOERTER_JE_MINUTE / anzahl_szenen)))
+    return max(WOERTER_MIN, min(WOERTER_MAX, round(minuten[1] * WOERTER_JE_MINUTE / anzahl_szenen)))
 
 
 def _laengenregel(eingabe: dict, ziel: int) -> str:
     minuten = _minuten(eingabe)
-    gesamt = f" (das ganze Video etwa {minuten} Minuten)" if minuten is not None else ""
+    gesamt = f" (das ganze Video etwa {minuten[0]} Minuten)" if minuten is not None else ""
     return (f"Länge: Jede Szene hat etwa {ziel} Wörter{gesamt}. Fülle die Länge mit Inhalt aus dem Material, "
             "nicht mit Wiederholungen.")
 
