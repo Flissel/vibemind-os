@@ -150,7 +150,7 @@ class Server:
         if methode == "initialize":
             version = params.get("protocolVersion")
             return _ergebnis(nummer, {
-                "protocolVersion": version if isinstance(version, str) and version in PROTOKOLLE else PROTOKOLLE[0],
+                "protocolVersion": version if isinstance(version, str) and version in PROTOKOLLE else PROTOKOLLE[-1],
                 "capabilities": {"tools": {}},
                 "serverInfo": dict(SERVER_INFO),
             })

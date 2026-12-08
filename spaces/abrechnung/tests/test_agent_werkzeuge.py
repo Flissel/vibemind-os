@@ -429,6 +429,70 @@ def test_entwurf_rumpf_ohne_kunde():
         "zeilen": [{"schluessel": "beratung", "menge_hundertstel": 100}]})]
 
 
+_AENDERN = {"angebot_id": A1, "version": 2, "projekt_ref": "probe-projekt",
+            "zeilen": [{"schluessel": "beratung", "menge_hundertstel": 100}]}
+
+
+def test_aendern_ohne_kontakt_behaelt_den_gespeicherten():
+    """PUT ersetzt den ganzen Entwurf. Fehlt `kontakt_ref`, liest das Werkzeug den gespeicherten Wert
+    und sendet ihn mit, statt die Verbindung zu Sales still zu leeren."""
+    a = Attrappe({("GET", f"/v1/angebote/{A1}"): (200, {"id": A1, "version": 2, "kontakt_ref": "lead-7"}),
+                  ("PUT", f"/v1/angebote/{A1}"): (200, {"id": A1})})
+    lauf("angebotsentwurf_aendern", dict(_AENDERN), a)
+    assert a.anfragen == [("GET", f"/v1/angebote/{A1}", None), ("PUT", f"/v1/angebote/{A1}", {
+        "version": 2, "projekt_ref": "probe-projekt", "kontakt_ref": "lead-7",
+        "zeilen": [{"schluessel": "beratung", "menge_hundertstel": 100}]})]
+
+
+@pytest.mark.parametrize("gespeichert", ["", None])
+def test_aendern_ohne_kontakt_gespeichert_leer(gespeichert):
+    a = Attrappe({("GET", f"/v1/angebote/{A1}"): (200, {"id": A1, "kontakt_ref": gespeichert}),
+                  ("PUT", f"/v1/angebote/{A1}"): (200, {"id": A1})})
+    lauf("angebotsentwurf_aendern", dict(_AENDERN), a)
+    assert a.anfragen[-1][2]["kontakt_ref"] == ""
+
+
+def test_aendern_mit_leerem_kontakt_entfernt_ihn():
+    a = Attrappe({("PUT", f"/v1/angebote/{A1}"): (200, {"id": A1})})
+    lauf("angebotsentwurf_aendern", {**_AENDERN, "kontakt_ref": ""}, a)
+    assert [(m, p) for m, p, _ in a.anfragen] == [("PUT", f"/v1/angebote/{A1}")]
+    assert a.anfragen[0][2]["kontakt_ref"] == ""
+
+
+@pytest.mark.parametrize("antwort, text", [
+    ((404, {"fehler": "Angebot nicht gefunden."}), "Angebot nicht gefunden."),
+    ((503, {"fehler": "Speicher gestört."}), NICHT_ERREICHBAR),
+    ((200, ["keine", "Form"]), NICHT_ERREICHBAR),
+    ((200, {"id": A1, "kontakt_ref": 7}), NICHT_ERREICHBAR),
+])
+def test_aendern_lesefehler_sendet_nichts(antwort, text):
+    a = Attrappe({("GET", f"/v1/angebote/{A1}"): antwort, ("PUT", f"/v1/angebote/{A1}"): (200, {"id": A1})})
+    assert abgelehnt("angebotsentwurf_aendern", dict(_AENDERN), a) == text
+    assert [m for m, _, _ in a.anfragen] == ["GET"]
+
+
+def test_aendern_ohne_kontakt_behaelt_ihn_ende_zu_ende():
+    d = Dienst()
+    neu = d.lauf("angebotsentwurf_anlegen", {"projekt_ref": "probe-projekt", "kontakt_ref": "lead-1",
+                                             "zeilen": [{"schluessel": "beratung", "menge_hundertstel": 100}]})
+    r = d.lauf("angebotsentwurf_aendern", {"angebot_id": neu["id"], "version": neu["version"],
+                                           "projekt_ref": "probe-projekt",
+                                           "zeilen": [{"schluessel": "betrieb", "menge_hundertstel": 1200}]})
+    assert d.sender.status == [201, 200, 200]
+    assert r["kontakt_ref"] == "lead-1"
+    r = d.lauf("angebotsentwurf_aendern", {"angebot_id": neu["id"], "version": r["version"],
+                                           "projekt_ref": "probe-projekt", "kontakt_ref": "",
+                                           "zeilen": [{"schluessel": "betrieb", "menge_hundertstel": 1200}]})
+    assert r["kontakt_ref"] == ""
+
+
+def test_aendern_katalog_beschreibt_kontakt():
+    (aendern,) = [w for w in katalog() if w["name"] == "angebotsentwurf_aendern"]
+    beschreibung = aendern["inputSchema"]["properties"]["kontakt_ref"]["description"]
+    assert "weglassen" in beschreibung and "bleibt wie gespeichert" in beschreibung
+    assert "leerer Text" in beschreibung and "entfernen" in beschreibung
+
+
 def test_entwurf_aus_paket_ende_zu_ende():
     d = Dienst()
     paket = next(p for p in d.speicher.pakete(ORG) if p.name == "Einstieg")
@@ -542,16 +606,49 @@ def test_mails_pruefen_hoechstens_zwanzig():
 
 
 def test_mails_pruefen_quelle_faellt_aus():
+    """Faellt Sales aus, bricht das Werkzeug ab: Die uebrigen Kontakte zaehlen als ausgelassen."""
+    angebote = ANGEBOTE + [_angebot("9" * 32, "AN-2026-0009", "lead-9")]
+    a = Attrappe({
+        ("GET", "/v1/angebote"): (200, angebote),
+        ("GET", "/v1/quellen/kontakte/lead-1/mails"): (200, _mails(("Wir sagen ab", T - timedelta(days=1), None))),
+        ("GET", "/v1/quellen/kontakte/lead-2/mails"): (503, {"fehler": "Sales ist gerade nicht erreichbar."}),
+        ("GET", "/v1/quellen/kontakte/lead-9/mails"): (200, _mails()),
+    })
+    r = lauf("mails_pruefen", {}, a)
+    assert r["fehler"] == [{"kontakt_ref": "lead-2", "text": NICHT_ERREICHBAR}]
+    assert [h["kontakt_ref"] for h in r["hinweise"]] == ["lead-1"]
+    assert r["geprueft"] == {"kontakte": 1, "mails": 1}
+    assert r["ausgelassen"] == 1
+    assert r["abgebrochen"] == werkzeuge.ABGEBROCHEN.format(text=NICHT_ERREICHBAR, anzahl=1)
+    assert _mail_wege(a) == [("GET", "/v1/quellen/kontakte/lead-1/mails", None),
+                             ("GET", "/v1/quellen/kontakte/lead-2/mails", None)]
+
+
+def test_mails_pruefen_abbruch_zaehlt_auch_ueber_zwanzig():
+    angebote = [_angebot(f"{i:032x}", f"AN-2026-{i:04d}", f"lead-{i}") for i in range(25)]
+    antworten: dict = {("GET", "/v1/angebote"): (200, angebote)}
+    for i in range(25):
+        antworten[("GET", f"/v1/quellen/kontakte/lead-{i}/mails")] = (200, _mails())
+    antworten[("GET", "/v1/quellen/kontakte/lead-0/mails")] = (401, {})
+    a = Attrappe(antworten)
+    r = lauf("mails_pruefen", {}, a)
+    assert len(_mail_wege(a)) == 1
+    assert r["ausgelassen"] == 24 and r["geprueft"] == {"kontakte": 0, "mails": 0}
+    assert r["fehler"] == [{"kontakt_ref": "lead-0", "text": "Die Abrechnung lehnt den Schlüssel ab."}]
+    assert "24" in r["abgebrochen"]
+
+
+def test_mails_pruefen_kontakt_unbekannt_macht_weiter():
+    """Ein 404 betrifft nur diesen Kontakt; die anderen werden weiter geprueft."""
     a = Attrappe({
         ("GET", "/v1/angebote"): (200, ANGEBOTE),
-        ("GET", "/v1/quellen/kontakte/lead-1/mails"): (503, {"fehler": "Sales ist gerade nicht erreichbar."}),
+        ("GET", "/v1/quellen/kontakte/lead-1/mails"): (404, {"fehler": "Kontakt nicht gefunden."}),
         ("GET", "/v1/quellen/kontakte/lead-2/mails"): (200, _mails(("Wir sagen ab", T - timedelta(days=1), None))),
     })
     r = lauf("mails_pruefen", {}, a)
-    assert r["fehler"] == [{"kontakt_ref": "lead-1", "text": NICHT_ERREICHBAR}]
+    assert r["fehler"] == [{"kontakt_ref": "lead-1", "text": "Kontakt nicht gefunden."}]
     assert [h["kontakt_ref"] for h in r["hinweise"]] == ["lead-2"]
-    assert r["geprueft"] == {"kontakte": 1, "mails": 1}
-    assert len(_mail_wege(a)) == 2
+    assert r["ausgelassen"] == 0 and "abgebrochen" not in r
 
 
 def test_mails_pruefen_kontakt_in_falscher_form():

@@ -158,7 +158,6 @@ def test_mails_aus_ist_streng() -> None:
         {"betreff": 5, "datum": DATUM, "anfang": None},
         {"betreff": "Zahl", "datum": DATUM, "anfang": 7},
         {"betreff": "Datum", "datum": "gestern", "anfang": None},
-        {"betreff": "Datum", "datum": None, "anfang": None},
         {"betreff": "Datum", "datum": 20261201, "anfang": None},
         "keine Mail",
         None,
@@ -186,6 +185,26 @@ def test_mails_aus_mit_seit() -> None:
     assert mails_aus(antwort, seit) == [grenze, neu, ohne_zone]
     assert mails_aus(antwort, datetime(2026, 11, 20)) == [grenze, neu, ohne_zone]
     assert mails_aus(antwort) == [alt, grenze, neu, ohne_zone]
+
+
+def test_mails_aus_ohne_datum_bleiben_hinten() -> None:
+    """Teil B liefert `datum: null`, wenn Sales keins kennt. Alter unbekannt: Die Mail bleibt, wird nicht
+    nach Alter gefiltert und steht nach den datierten."""
+    alt = _mail("Alt", datum="2026-11-01T08:00:00+00:00")
+    ohne = {"betreff": "Ohne Datum", "datum": None, "anfang": None}
+    fehlt = {"betreff": "Datum fehlt", "anfang": "Text"}
+    neu = _mail("Neu", datum="2026-12-01T08:00:00+00:00")
+    antwort = {"mails": [ohne, alt, fehlt, neu]}
+    seit = datetime(2026, 11, 20, tzinfo=timezone.utc)
+    assert mails_aus(antwort, seit) == [neu, ohne, {"betreff": "Datum fehlt", "datum": None, "anfang": "Text"}]
+    assert [m["betreff"] for m in mails_aus(antwort)] == ["Alt", "Neu", "Ohne Datum", "Datum fehlt"]
+
+
+def test_ruecknahme_ohne_datum_ergibt_hinweis() -> None:
+    mails = mails_aus({"mails": [{"betreff": "Wir sagen ab", "datum": None, "anfang": None}]},
+                      seit=datetime(2026, 11, 20, tzinfo=timezone.utc))
+    (h,) = hinweise("lead-1", ANGEBOTE, mails)
+    assert (h["art"], h["datum"], h["grund"]) == ("zurueckziehen", None, "„sagen ab“ im Betreff")
 
 
 def test_ohne_anfang_nur_betreff() -> None:

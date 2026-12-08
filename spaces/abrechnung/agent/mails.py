@@ -121,27 +121,35 @@ def mails_aus(antwort: object, seit: datetime | None = None) -> list[dict]:
     """Die Mails aus der Antwort von `GET /v1/quellen/kontakte/{ref}/mails` (Teil B).
 
     Die einzige Stelle, die diese Form kennt: `{"kontakt_ref", "tage", "mails": [{"betreff": str,
-    "datum": str (ISO), "anfang": str | null}]}`. Ungueltige Eintraege fallen weg, ebenso mit `seit`
-    Mails mit aelterem `datum`. Zeitpunkte ohne Zone gelten als UTC. Es bleiben nur die drei Felder."""
+    "datum": str (ISO) | null, "anfang": str | null}]}`. Ungueltige Eintraege fallen weg, ebenso mit
+    `seit` Mails mit aelterem `datum`. Zeitpunkte ohne Zone gelten als UTC. Eine Mail ohne `datum`
+    (null oder fehlend) hat ein unbekanntes Alter: Sie bleibt, wird nicht nach Alter gefiltert und steht
+    nach den datierten (beide Gruppen in gelieferter Reihenfolge). Es bleiben nur die drei Felder."""
     if not isinstance(antwort, dict) or not isinstance(antwort.get("mails"), list):
         return []
     grenze = None
     if seit is not None:
         grenze = seit if seit.tzinfo is not None else seit.replace(tzinfo=timezone.utc)
     mails: list[dict] = []
+    ohne_datum: list[dict] = []
     for m in antwort["mails"]:
         if not isinstance(m, dict):
             continue
         betreff, datum, anfang = m.get("betreff"), m.get("datum"), m.get("anfang")
-        if not isinstance(betreff, str) or not isinstance(datum, str):
+        if not isinstance(betreff, str):
             continue
         if anfang is not None and not isinstance(anfang, str):
+            continue
+        if datum is None:
+            ohne_datum.append({"betreff": betreff, "datum": None, "anfang": anfang})
+            continue
+        if not isinstance(datum, str):
             continue
         zeitpunkt = _zeitpunkt(datum)
         if zeitpunkt is None or (grenze is not None and zeitpunkt < grenze):
             continue
         mails.append({"betreff": betreff, "datum": datum, "anfang": anfang})
-    return mails
+    return mails + ohne_datum
 
 
 def hinweise(kontakt_ref: str, angebote: list[dict], mails: list[dict]) -> list[dict]:

@@ -47,7 +47,7 @@ Deine Werkzeuge sind genau diese sieben: `preisliste_lesen`, `projekt_lesen`, `k
 
 Passt keine Position, sagst du das und fragst den Menschen, statt etwas zu erfinden. Lehnt der Dienst ab (etwa „Diesen Entwurf hat ein Mensch bearbeitet“), gibst du den Satz weiter und legst keinen neuen Entwurf an.
 
-Einen bestehenden Entwurf änderst du mit `angebotsentwurf_aendern`, mit der Kennung und der Version aus `angebote_lesen`. Meldet ein Werkzeug einen Fehler, gibst du seinen Text weiter und versuchst keinen anderen Weg.
+Einen bestehenden Entwurf änderst du mit `angebotsentwurf_aendern`, mit der Kennung und der Version aus `angebote_lesen`. `zeilen` ersetzt alle Zeilen; übernimm die Zeilen aus `angebote_lesen`, die bleiben sollen. Meldet ein Werkzeug einen Fehler, gibst du seinen Text weiter und versuchst keinen anderen Weg.
 '''
 
 [resources]

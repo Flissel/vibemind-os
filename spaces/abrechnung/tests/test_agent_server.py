@@ -116,7 +116,8 @@ def test_ablauf_wie_claude_code(umgebung: dict[str, str]) -> None:
 
 @pytest.mark.parametrize("version, erwartet", [
     ("2024-11-05", "2024-11-05"), ("2025-03-26", "2025-03-26"), ("2025-06-18", "2025-06-18"),
-    ("2099-01-01", "2024-11-05"), (None, "2024-11-05"), (17, "2024-11-05"),
+    # unbekannt -> die neueste unterstuetzte Fassung
+    ("2099-01-01", "2025-06-18"), ("2024-01-01", "2025-06-18"), (None, "2025-06-18"), (17, "2025-06-18"),
 ])
 def test_protokoll_version(version: object, erwartet: str) -> None:
     assert PROTOKOLLE == ("2024-11-05", "2025-03-26", "2025-06-18")

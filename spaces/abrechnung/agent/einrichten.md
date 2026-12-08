@@ -50,7 +50,10 @@ committen; bei fremdem aktivem Claim nichts anfassen und nachfragen. Befehle am 
    `Get-Clipboard | Set-Content -NoNewline -Encoding ascii $datei`. Danach die Datei auf den eigenen Benutzer
    beschränken: `icacls $datei /inheritance:r /grant:r "${env:USERNAME}:(R)"` (mit geschweiften Klammern; ohne sie
    macht PowerShell aus dem Doppelpunkt einen Teil des Namens). Zum Schluss die Zwischenablage leeren
-   (`Set-Clipboard -Value ' '`). Der Klartext erscheint dabei in keiner Ausgabe; die Datei liegt nie im Repo.
+   (`Set-Clipboard -Value ' '`). Das leert nicht den Verlauf der Zwischenablage (Win+V): Den Eintrag dort
+   löschen. Ist der Cloud-Abgleich der Zwischenablage an, den Schlüssel nicht über die Zwischenablage kopieren,
+   sondern abtippen oder den Abgleich vorher ausschalten. Der Klartext erscheint dabei in keiner Ausgabe; die Datei
+   liegt nie im Repo.
 4. **Eigenes Ja des Betreibers:** Root-`.env` des äußeren Repos ergänzen. Vorher die Sicherung:
    `Copy-Item .env .env.vor-abrechnung-agent`. Dann mit einem Editor je eine Zeile ohne Anführungszeichen eintragen:
    `ABRECHNUNG_AGENT_URL=https://<name-des-mini-pc-im-tailnet>:8176` und
@@ -81,12 +84,14 @@ committen; bei fremdem aktivem Claim nichts anfassen und nachfragen. Befehle am 
 8. **Agent prüfen:** `$of` wie in Schritt 7 lesen, dann
    `Invoke-RestMethod -Uri http://127.0.0.1:4200/api/agents -Headers @{ Authorization = "Bearer $of" } | ConvertTo-Json -Depth 3 | Select-String abrechnung`
    nennt `abrechnung`. Danach `Remove-Variable of`. Dieser Schritt liest nur und ändert nichts.
-9. **Eigenes Ja des Betreibers:** die App auf einem Stand mit der Chat-Spalte im Reiter „Abrechnung“ neu starten,
-   über die Desktop-Verknüpfung. Läuft die App noch auf einem Stand ohne die Spalte, ist ihr Ausrollen ein eigener
-   Schritt mit eigenem Ja.
-10. **Eigenes Ja des Betreibers:** (ein Abo-Aufruf) im Reiter „Abrechnung“ in der Chat-Spalte fragen: „Lies die
-    Preisliste und nenne die Pakete.“ Erwartet: die Pakete aus der Preisliste, und im Verlauf der Abrechnung kein
-    neuer Eintrag (der Agent hat nur gelesen).
+9. **Eigenes Ja des Betreibers:** (erst nach Aufgabe 8, der Chat-Spalte in der App) die App auf einem Stand mit
+   der Chat-Spalte im Reiter „Abrechnung“ neu starten, über die Desktop-Verknüpfung. Läuft die App noch auf einem
+   Stand ohne die Spalte, ist ihr Ausrollen ein eigener Schritt mit eigenem Ja. Bis dahin endet die Einrichtung mit
+   Schritt 8 und der Probe aus Schritt 5 (`python -m spaces.abrechnung.agent.probe`) als Zwischenprobe.
+10. **Eigenes Ja des Betreibers:** (erst nach Aufgabe 8, der Chat-Spalte in der App) (ein Abo-Aufruf) im Reiter
+    „Abrechnung“ in der Chat-Spalte fragen: „Lies die Preisliste und nenne die Pakete.“ Erwartet: die Pakete aus der
+    Preisliste, und im Verlauf der Abrechnung kein neuer Eintrag (der Agent hat nur gelesen). Bis dahin gelten
+    Schritt 8 und die Probe `python -m spaces.abrechnung.agent.probe` (Schritt 5) als Zwischenprobe.
 
 ## Rückweg
 

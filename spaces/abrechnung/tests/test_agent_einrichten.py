@@ -216,6 +216,27 @@ def test_einrichten_kennzeichen() -> None:
     assert "Lies die Preisliste und nenne die Pakete." in schritte[9]
 
 
+def test_einrichten_chat_schritte_warten_auf_aufgabe_8() -> None:
+    """Schritte 9 und 10 brauchen die Chat-Spalte der App (Aufgabe 8); bis dahin gibt es eine Zwischenprobe."""
+    schritte = _schritte(_abschnitte()["Schritte"], r"\d+\. ")
+    for schritt in schritte[8:10]:
+        assert "(erst nach Aufgabe 8, der Chat-Spalte in der App)" in schritt, schritt[:70]
+        assert "Schritt 8" in schritt and "spaces.abrechnung.agent.probe" in schritt, schritt[:70]
+    assert all("Aufgabe 8" not in s for s in schritte[:8])
+
+
+def test_einrichten_zwischenablage_verlauf() -> None:
+    schritt = _schritte(_abschnitte()["Schritte"], r"\d+\. ")[2]
+    assert "Set-Clipboard" in schritt and "Win+V" in schritt and "Verlauf" in schritt
+    assert "Cloud" in schritt
+
+
+def test_anleitung_zeilen_ersetzen_alle() -> None:
+    satz = "`zeilen` ersetzt alle Zeilen; übernimm die Zeilen aus `angebote_lesen`, die bleiben sollen."
+    assert satz in ANLEITUNG.read_text(encoding="utf-8")
+    assert satz in tomllib.loads(VORLAGE.read_text(encoding="utf-8"))["model"]["system_prompt"]
+
+
 def test_einrichten_nennt_namen_ohne_werte() -> None:
     text = EINRICHTEN.read_text(encoding="utf-8")
     for name in (URL_VAR, SCHLUESSEL_DATEI_VAR, CA_DATEI_VAR):
