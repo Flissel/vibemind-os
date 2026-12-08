@@ -2166,12 +2166,26 @@ def test_weitergabe_nachholen_weg_auftraege_lehnt_ab():
     assert _vertrag_in_der_liste(v["id"])["weitergabe"] == "offen" and _stand() == vorher
 
 
-@pytest.mark.parametrize("fehler", [AuftraegeAbgelehnt(""), AuftraegeAbgelehnt("  \n\t "), AuftraegeAndereNummer(" ")])
+@pytest.mark.parametrize("fehler", [AuftraegeAbgelehnt(""), AuftraegeAbgelehnt("  \n\t ")])
 def test_weitergabe_nachholen_weg_leerer_ablehnungstext(fehler):
-    """Ohne Text von pm-claw endet der Satz nicht auf „abgelehnt: “; an seiner Stelle steht der Ersatzgrund."""
+    """Eine Ablehnung ohne Text und ohne andere Nummer ist kein Endstand: Die 409 sagt das neutral, nicht
+    `ERSATZGRUND` (der gilt nur fuer die andere Nummer), und die Weitergabe bleibt offen."""
     _, v = _projekt_vertrag_vom_menschen()
+    vorher = _stand()
     r = _weitergabe(_mit(AuftraegeAttrappe(fehler=fehler)), v["id"])
+    assert (r.status_code, r.json()) == (409, {"fehler": dienst.ABGELEHNT_OHNE_TEXT})
+    assert dienst.ABGELEHNT_OHNE_TEXT == ("pm-claw hat die Weitergabe abgelehnt und keinen Grund genannt. "
+                                         "Sie bleibt offen.")
+    assert ERSATZGRUND not in r.text
+    assert _vertrag_in_der_liste(v["id"])["weitergabe"] == "offen" and _stand() == vorher
+
+
+def test_weitergabe_nachholen_weg_andere_nummer_ohne_text():
+    """Die andere Nummer ohne Text ist der Endstand: 409 mit `ERSATZGRUND`, wie er gespeichert ist."""
+    _, v = _projekt_vertrag_vom_menschen()
+    r = _weitergabe(_mit(AuftraegeAttrappe(fehler=AuftraegeAndereNummer(" "))), v["id"])
     assert (r.status_code, r.json()) == (409, {"fehler": "Aufträge hat die Weitergabe abgelehnt: " + ERSATZGRUND})
+    assert _vertrag_in_der_liste(v["id"])["weitergabe"] == "abgelehnt"
 
 
 def test_weitergabe_alter_weg_unter_vertraege_gibt_es_nicht():

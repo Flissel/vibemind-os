@@ -53,9 +53,9 @@ from pydantic_core import PydanticCustomError
 from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from spaces.abrechnung.auftraege import (ERSATZGRUND, Auftraege, AuftraegeAbgelehnt, AuftraegeNichtErreichbar,
-                                         Nachholer, PmAuftraege, Weitergabe, nachholen, weitergabe_stand,
-                                         weitergabe_versuchen, weitergeben)
+from spaces.abrechnung.auftraege import (ERSATZGRUND, Auftraege, AuftraegeAbgelehnt, AuftraegeAndereNummer,
+                                         AuftraegeNichtErreichbar, Nachholer, PmAuftraege, Weitergabe, nachholen,
+                                         weitergabe_stand, weitergabe_versuchen, weitergeben)
 from spaces.abrechnung.beleg import Beleg, belege, preis_stand
 from spaces.abrechnung.druck import Aussteller, angebot_html
 from spaces.abrechnung.geld import summe, zeilenbetrag
@@ -117,6 +117,9 @@ WEITERGABE_NICHT_EINGERICHTET = "Die Weitergabe an Aufträge ist nicht eingerich
 WEITERGABE_NICHT_ERREICHT = ("Aufträge ist gerade nicht erreichbar. Die Weitergabe bleibt offen; der Dienst versucht "
                              "es alle fünf Minuten wieder.")
 WEITERGABE_ABGELEHNT_VON = "Aufträge hat die Weitergabe abgelehnt: "
+# Lehnt pm-claw ohne Text und ohne andere Nummer ab, ist das kein Endstand: Die Weitergabe bleibt offen.
+# `ERSATZGRUND` gilt nur fuer die andere Nummer, deren Endstand gespeichert ist.
+ABGELEHNT_OHNE_TEXT = "pm-claw hat die Weitergabe abgelehnt und keinen Grund genannt. Sie bleibt offen."
 Entscheidung = Literal["angenommen", "abgelehnt"]
 Berichtigung = Literal["angenommen", "abgelehnt", "gesendet"]
 _ABGELEHNT: dict[int, tuple[str, dict[str, str] | None]] = {
@@ -974,7 +977,8 @@ def app_bauen(speicher: Speicher, wer: Callable[[Request], Angemeldet], ausstell
         mit dem Menschen als Urheber. Ein schon weitergegebener kommt unveraendert zurueck, ohne Aufruf.
         Abgelehnt (Endstand) und ohne Projekt ist 409, ebenfalls ohne Aufruf; unbekannt oder fremd 404.
         Ohne Anschluss an Auftraege 503. Was Auftraege antwortet, bildet der Weg selbst ab: eine Ablehnung
-        409 mit dem Satz von pm-claw (die andere Nummer ist danach der Endstand; ohne Satz `ERSATZGRUND`),
+        409 mit dem Satz von pm-claw (die andere Nummer ist danach der Endstand; ohne Satz `ERSATZGRUND`; jede
+        andere Ablehnung ohne Satz `ABGELEHNT_OHNE_TEXT`, sie bleibt offen),
         nicht erreichbar 503. Der Weg steht nicht unter /v1/vertraege: Die Seiten rufen dort nie etwas
         Schreibendes (Entscheidung 8, Waechter in test_seiten.py).
 
@@ -1000,9 +1004,13 @@ def app_bauen(speicher: Speicher, wer: Callable[[Request], Angemeldet], ausstell
             v = weitergeben(speicher, auftraege, ich.org, v, a, ich.urheber, jetzt)
         except AuftraegeAbgelehnt as fehler:        # auch die andere Nummer; deren Endstand steht schon fest
             _log.warning("Weitergabe nachholen abgelehnt: Vertrag %s (%s)", v.id, type(fehler).__name__)
-            # Ohne Text von pm-claw endete der Satz auf „abgelehnt: “; dann steht der Ersatzgrund da.
-            text = str(fehler) if str(fehler).strip() else ERSATZGRUND
-            return _fehler(409, f"{WEITERGABE_ABGELEHNT_VON}{text}")
+            if str(fehler).strip():
+                return _fehler(409, f"{WEITERGABE_ABGELEHNT_VON}{fehler}")
+            # Ohne Text: die andere Nummer ist der gespeicherte Endstand (`ERSATZGRUND`); jede andere Ablehnung
+            # laesst die Weitergabe offen und sagt das neutral.
+            if isinstance(fehler, AuftraegeAndereNummer):
+                return _fehler(409, f"{WEITERGABE_ABGELEHNT_VON}{ERSATZGRUND}")
+            return _fehler(409, ABGELEHNT_OHNE_TEXT)
         except AuftraegeNichtErreichbar:
             _log.warning("Weitergabe nachholen: Auftraege nicht erreichbar, Vertrag %s", v.id)
             return _fehler(503, WEITERGABE_NICHT_ERREICHT)
