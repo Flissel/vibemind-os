@@ -4,6 +4,7 @@
 !spaces/__init__.py
 !spaces/zugang/__init__.py
 !spaces/zugang/einlass.py
+!spaces/zugang/vertrauen.py
 !spaces/abrechnung/requirements.txt
 !spaces/abrechnung/__init__.py
 !spaces/abrechnung/auftraege.py

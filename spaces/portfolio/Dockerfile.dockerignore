@@ -4,6 +4,7 @@
 !spaces/__init__.py
 !spaces/zugang/__init__.py
 !spaces/zugang/einlass.py
+!spaces/zugang/vertrauen.py
 !spaces/coding/seite/vm-chat.js
 !spaces/portfolio/requirements.txt
 !spaces/portfolio/__init__.py

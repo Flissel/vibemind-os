@@ -29,6 +29,7 @@ from spaces.abrechnung.agent.anschluss import (
     einstellung,
     http_senden,
 )
+from spaces.zugang.tests import tls_hilfen
 
 SCHLUESSEL = "vmk_" + "A" * 43
 ANGEBOT_ID = "0123456789abcdef0123456789abcdef"
@@ -417,3 +418,33 @@ def test_ca_datei_nur_diese_datei_hostname_an(monkeypatch: pytest.MonkeyPatch) -
     assert kontext.verify_mode == ssl.CERT_REQUIRED
     assert kontext.check_hostname is True
     assert kontext.cert_store_stats()["x509_ca"] > 0
+
+
+def test_ohne_ca_datei_zaehlen_unter_windows_nur_die_wurzeln(monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+                                                             schluessel_datei: Path) -> None:
+    """Der Fall vom 08.12.2026: Im Speicher CA liegt eine abgelaufene Kopie des Zwischenzertifikats, das der
+    Dienst gueltig mitschickt. Der Anschluss liest den Speicher CA nicht und kommt durch."""
+    kette = tls_hilfen.kette_bauen()
+    gefragt = tls_hilfen.windows_nachstellen(monkeypatch, root=[tls_hilfen.eintrag(kette.wurzel)],
+                                             ca=[tls_hilfen.eintrag(kette.quer_abgelaufen)])
+    with tls_hilfen.https_dienst(kette, tmp_path / "tls", b'{"art": "agent"}') as dienst:
+        assert _abrechnung(dienst.adresse, schluessel_datei).anfragen("GET", "/v1/ich") == {"art": "agent"}
+        assert dienst.gesehen == [("/v1/ich", f"Bearer {SCHLUESSEL}")]
+    assert gefragt == ["ROOT"]
+
+
+def test_feste_ca_datei_gewinnt(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, schluessel_datei: Path) -> None:
+    """Mit `ABRECHNUNG_AGENT_CA_DATEI` zaehlt nur die Datei: Kein Speicher von Windows wird gelesen, und eine
+    Wurzel, die nur im Speicher liegt, reicht nicht."""
+    kette = tls_hilfen.kette_bauen()
+    passend, fremd = tmp_path / "passend.pem", tmp_path / "fremd.pem"
+    passend.write_text(ssl.DER_cert_to_PEM_cert(kette.wurzel), encoding="ascii")
+    fremd.write_text(ssl.DER_cert_to_PEM_cert(kette.fremde_wurzel), encoding="ascii")
+    gefragt = tls_hilfen.windows_nachstellen(monkeypatch, root=[tls_hilfen.eintrag(kette.wurzel)])
+    with tls_hilfen.https_dienst(kette, tmp_path / "tls", b'{"art": "agent"}') as dienst:
+        mit_passender = Abrechnung(http_senden(Einstellung(dienst.adresse, str(schluessel_datei), str(passend)), 5.0))
+        assert mit_passender.anfragen("GET", "/v1/ich") == {"art": "agent"}
+        mit_fremder = Abrechnung(http_senden(Einstellung(dienst.adresse, str(schluessel_datei), str(fremd)), 5.0))
+        assert _abgelehnt(mit_fremder) == NICHT_ERREICHBAR
+        assert len(dienst.gesehen) == 1
+    assert gefragt == []

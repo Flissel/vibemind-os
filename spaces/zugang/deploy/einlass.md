@@ -18,6 +18,10 @@ In der Umgebung des Marketing-Dienstes:
   Rechner (`127.0.0.1`, `localhost`, `::1`). Eine andere Adresse gilt als leer. Für den eigenen Rechner besser
   `127.0.0.1` als `localhost` schreiben: `localhost` muss erst aufgelöst werden, und die Zeit dafür zählt gegen die
   Zeitgrenze von 3 Sekunden.
+  Läuft der Dienst unter Windows, prüft der Einlass das Zertifikat des Zugangsdienstes nur gegen die Wurzeln des
+  Rechners (Speicher ROOT), nicht gegen die dort abgelegten Zwischenzertifikate (Speicher CA). Windows lässt in CA
+  abgelaufene Kopien liegen; Python lehnte damit am 08.12.2026 ein gültiges Zertifikat als abgelaufen ab. Das steckt
+  in `spaces/zugang/vertrauen.py`. Der Einlass lädt diese Datei; wer ihn einzeln einpackt, nimmt beide mit.
 - `VIBEMIND_ZUGANG_ORGANISATION`: der Kurzname der Organisation, für die der Dienst läuft. Ein ungültiger Kurzname
   gilt als leer.
 - `VIBEMIND_ZUGANG_STUFE_MARKETING`: `aus`, `melden` oder `scharf`.
