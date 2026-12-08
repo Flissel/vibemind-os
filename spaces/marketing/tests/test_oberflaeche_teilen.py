@@ -63,6 +63,7 @@ class Attrappe:
         mach("podcast", lambda m: self.folgen)
         mach("geteilt", geteilt)
         mach("teilen", teilen_)
+        mach("reels_bleiben_bei_sales", lambda m: set())      # Rueckfrage beim Loeschen (105)
 
     def von(self, name: str) -> list[tuple]:
         return [x[1:] for x in self.aufrufe if x[0] == name]

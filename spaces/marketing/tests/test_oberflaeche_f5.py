@@ -54,6 +54,7 @@ class Attrappe:
         mach("reel_bestellen_art", lambda m, art, t, b: NEU)
         mach("reel_ki_neu", lambda m, aid, bild, idee: None)
         mach("reel_ki_freigeben", lambda m, aid: True)
+        mach("reels_bleiben_bei_sales", lambda m: set())      # Rueckfrage beim Loeschen (105)
 
     def von(self, name: str) -> list[tuple]:
         return [x[1:] for x in self.aufrufe if x[0] == name]
