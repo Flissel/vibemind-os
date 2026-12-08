@@ -8,13 +8,16 @@ Umgebung (nur Namen werden je genannt, nie Werte):
   Anfrage neu gelesen; Leerraum und Zeilenenden fallen weg, die Form prueft
   `spaces.zugang.schluessel.form_gueltig`.
 - `ABRECHNUNG_AGENT_CA_DATEI` (optional): PEM-Datei. Ist sie gesetzt, prueft der Anschluss TLS nur gegen
-  diese Datei (Hostname-Pruefung an), nicht gegen den Zertifikatsspeicher des Systems.
+  diese Datei (Hostname-Pruefung an), nicht gegen den Zertifikatsspeicher des Systems. Ohne sie zaehlen unter
+  Windows nur die Wurzeln des Rechners, nicht die dort abgelegten Zwischenzertifikate
+  (`spaces.zugang.vertrauen`); auf anderen Systemen gilt der Standard von Python.
 
 Was nicht in `WEGE` steht, verlaesst den Rechner nicht (`ValueError` vor dem Senden). Das ist die
 zweite Sperre neben den Rechten des Dienstes. Kein Proxy, keine Weiterleitung, Zeitlimit je Anfrage,
 Antwort hoechstens `ANTWORT_MAX` Bytes. Dieses Modul schreibt nichts auf stdout oder stderr.
 
-Nur Standardbibliothek und `spaces.zugang.schluessel` (laeuft unter dem Python des PC).
+Nur Standardbibliothek, `spaces.zugang.schluessel` und `spaces.zugang.vertrauen` (laeuft unter dem Python
+des PC).
 """
 from __future__ import annotations
 
@@ -28,6 +31,7 @@ import urllib.request
 from collections.abc import Callable, Mapping
 from typing import Any, NamedTuple
 
+from spaces.zugang import vertrauen
 from spaces.zugang.schluessel import form_gueltig
 
 ZEITLIMIT_S = 30
@@ -166,10 +170,15 @@ class _KeinRedirect(urllib.request.HTTPRedirectHandler):
 
 
 def _opener(ca_datei: str | None) -> urllib.request.OpenerDirector:
-    """Eigener Opener ohne Proxy (Umgebung, Registry) und ohne Weiterleitung."""
+    """Eigener Opener ohne Proxy (Umgebung, Registry) und ohne Weiterleitung.
+
+    Mit `ca_datei` zaehlt nur die Datei. Ohne sie zaehlen unter Windows nur die Wurzeln des Rechners
+    (spaces/zugang/vertrauen.py), sonst gilt der Standard von Python.
+    """
     handler: list[Any] = [urllib.request.ProxyHandler({}), _KeinRedirect()]
-    if ca_datei:
-        handler.append(urllib.request.HTTPSHandler(context=_ca_kontext(ca_datei)))
+    kontext = _ca_kontext(ca_datei) if ca_datei else vertrauen.system_kontext()
+    if kontext is not None:
+        handler.append(urllib.request.HTTPSHandler(context=kontext))
     return urllib.request.build_opener(*handler)
 
 

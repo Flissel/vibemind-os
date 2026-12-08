@@ -67,7 +67,7 @@ nichts anfassen und nachfragen.
    `docker inspect <rest-container> --format '{{range .Config.Env}}{{println .}}{{end}}' | grep '^PGRST_DB_SCHEMAS='`
    nennt `portfolio` nicht, und das bleibt so. Dieser Schritt liest nur und ändert nichts.
 4. **Eigenes Ja des Betreibers:** Code auf den Mini-PC bringen, am PC im `<ZWEIG-CHECKOUT>`:
-   `git archive --format=tar <commit> spaces/__init__.py spaces/zugang/__init__.py spaces/zugang/einlass.py spaces/coding/seite/vm-chat.js spaces/portfolio | ssh <mini-pc> 'mkdir -p ~/portfolio-build && tar -x -C ~/portfolio-build'`.
+   `git archive --format=tar <commit> spaces/__init__.py spaces/zugang/__init__.py spaces/zugang/einlass.py spaces/zugang/vertrauen.py spaces/coding/seite/vm-chat.js spaces/portfolio | ssh <mini-pc> 'mkdir -p ~/portfolio-build && tar -x -C ~/portfolio-build'`.
    Das legt nur den Ordner `~/portfolio-build` an oder überschreibt darin die Dateien des Dienstes; `laufzeit/` und
    `./.env` sind nicht Teil des Archivs und bleiben. Von außerhalb des Portfolios kommen nur der Einlass und das
    gemeinsame Chatfenster `spaces/coding/seite/vm-chat.js` mit.

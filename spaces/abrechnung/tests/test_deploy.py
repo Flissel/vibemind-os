@@ -141,9 +141,10 @@ def test_uid_hat_kein_anderes_dockerfile_unter_spaces() -> None:
 
 
 def test_abbild_nimmt_aus_dem_zugangsdienst_nur_den_einlass() -> None:
+    """Der Einlass und das eine Modul, das er laedt (vertrauen.py: gegen welche Wurzeln er TLS prueft)."""
     quellen = _copy_quellen()
     assert sorted(q for q in quellen if q.startswith("spaces/zugang")) == [
-        "spaces/zugang/__init__.py", "spaces/zugang/einlass.py"]
+        "spaces/zugang/__init__.py", "spaces/zugang/einlass.py", "spaces/zugang/vertrauen.py"]
 
 
 def test_abbild_ohne_tests_beispiel_und_laufzeit() -> None:

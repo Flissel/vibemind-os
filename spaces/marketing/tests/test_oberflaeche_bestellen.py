@@ -55,6 +55,7 @@ class Attrappe:
         mach("reel_abbrechen", lambda m, aid: None)
         mach("folge_bestellen", lambda m, t, s, sk: NEU)
         mach("folge_abbrechen", lambda aid: None)
+        mach("reels_bleiben_bei_sales", lambda m: set())      # Rueckfrage beim Loeschen (105)
 
     def namen(self) -> list[str]:
         return [x[0] for x in self.aufrufe]

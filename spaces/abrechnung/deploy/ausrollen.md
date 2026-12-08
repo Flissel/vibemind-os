@@ -60,7 +60,7 @@ im `WORKBOARD.md` setzen und sofort committen; bei fremdem aktivem Claim nichts 
    nennt `abrechnung` nicht, und das bleibt so. (Im Container selbst gibt es kein `printenv`; der Befehl zeigt nur
    diese eine Zeile.) Dieser Schritt liest nur und ändert nichts.
 4. **Eigenes Ja des Betreibers:** Code auf den Mini-PC bringen, am PC im `<ZWEIG-CHECKOUT>`:
-   `git archive --format=tar <commit> spaces/__init__.py spaces/zugang/__init__.py spaces/zugang/einlass.py spaces/abrechnung | ssh <mini-pc> 'mkdir -p ~/abrechnung-build && tar -x -C ~/abrechnung-build'`.
+   `git archive --format=tar <commit> spaces/__init__.py spaces/zugang/__init__.py spaces/zugang/einlass.py spaces/zugang/vertrauen.py spaces/abrechnung | ssh <mini-pc> 'mkdir -p ~/abrechnung-build && tar -x -C ~/abrechnung-build'`.
    Das legt nur den Ordner `~/abrechnung-build` an oder überschreibt darin die Dateien des Dienstes; `laufzeit/` ist
    nicht Teil des Archivs und bleibt. Aus dem Zugangsdienst kommt nur der Einlass mit.
 5. **Eigenes Ja des Betreibers:** Einstellungen anlegen, auf dem Mini-PC:
@@ -323,7 +323,7 @@ Projekt, mit je einem Telegram aus pm-claw. Sales kommt erst mit „Migration 00
 
 1. **Eigenes Ja des Betreibers:** Code des neuen Stands auf den Mini-PC bringen, am PC im `<ZWEIG-CHECKOUT>` auf dem
    neuen `<commit>`:
-   `git archive --format=tar <commit> spaces/__init__.py spaces/zugang/__init__.py spaces/zugang/einlass.py spaces/abrechnung | ssh <mini-pc> 'mkdir -p ~/abrechnung-build && tar -x -C ~/abrechnung-build'`.
+   `git archive --format=tar <commit> spaces/__init__.py spaces/zugang/__init__.py spaces/zugang/einlass.py spaces/zugang/vertrauen.py spaces/abrechnung | ssh <mini-pc> 'mkdir -p ~/abrechnung-build && tar -x -C ~/abrechnung-build'`.
    Wie in Stufe 1 überschreibt das nur die Dateien des Dienstes; `laufzeit/` bleibt. Der laufende Container merkt
    davon nichts, er läuft aus seinem Abbild.
 2. **Eigenes Ja des Betreibers:** Dienst anhalten, denn 002 verlangt das, und zwar vor der Sicherung: Dann schreibt
@@ -536,7 +536,7 @@ Platzhalter dieses Abschnitts:
    zusätzlich; solange die Abrechnung nichts meldet, bleibt sie leer.
 2. **Eigenes Ja des Betreibers:** Code des neuen Stands auf den Mini-PC bringen, am PC im `<ZWEIG-CHECKOUT>` auf dem
    neuen `<commit>`:
-   `git archive --format=tar <commit> spaces/__init__.py spaces/zugang/__init__.py spaces/zugang/einlass.py spaces/abrechnung | ssh <mini-pc> 'mkdir -p ~/abrechnung-build && tar -x -C ~/abrechnung-build'`.
+   `git archive --format=tar <commit> spaces/__init__.py spaces/zugang/__init__.py spaces/zugang/einlass.py spaces/zugang/vertrauen.py spaces/abrechnung | ssh <mini-pc> 'mkdir -p ~/abrechnung-build && tar -x -C ~/abrechnung-build'`.
    Wie in Stufe 1 überschreibt das nur die Dateien des Dienstes; `laufzeit/` und `.env` bleiben. Der laufende
    Container merkt davon nichts, er läuft aus seinem Abbild.
 3. **Eigenes Ja des Betreibers:** Dienst anhalten, und zwar vor der Sicherung: 003 verlangt es, und dann schreibt
@@ -729,7 +729,7 @@ Der Claim von oben gilt auch hier. Die Platzhalter sind die der Abschnitte davor
 
 1. **Eigenes Ja des Betreibers:** Code des neuen Stands auf den Mini-PC bringen, am PC im `<ZWEIG-CHECKOUT>` auf dem
    neuen `<commit>`:
-   `git archive --format=tar <commit> spaces/__init__.py spaces/zugang/__init__.py spaces/zugang/einlass.py spaces/abrechnung | ssh <mini-pc> 'mkdir -p ~/abrechnung-build && tar -x -C ~/abrechnung-build'`.
+   `git archive --format=tar <commit> spaces/__init__.py spaces/zugang/__init__.py spaces/zugang/einlass.py spaces/zugang/vertrauen.py spaces/abrechnung | ssh <mini-pc> 'mkdir -p ~/abrechnung-build && tar -x -C ~/abrechnung-build'`.
    Wie in Stufe 1 überschreibt das nur die Dateien des Dienstes; `laufzeit/` und `.env` bleiben. Vorher den laufenden
    Tag notieren (`docker ps --filter 'name=^abrechnung$' --format '{{.Image}}'`); er ist `<voriger-Tag>` für den
    Rückweg.

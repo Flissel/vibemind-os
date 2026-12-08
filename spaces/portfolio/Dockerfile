@@ -30,8 +30,8 @@ COPY spaces/portfolio/requirements.txt /tmp/requirements.txt
 RUN pip install -r /tmp/requirements.txt && rm /tmp/requirements.txt
 
 COPY spaces/__init__.py /app/spaces/__init__.py
-# Aus dem Zugangsdienst nur der Einlass.
-COPY spaces/zugang/__init__.py spaces/zugang/einlass.py /app/spaces/zugang/
+# Aus dem Zugangsdienst nur der Einlass und vertrauen.py, das er laedt.
+COPY spaces/zugang/__init__.py spaces/zugang/einlass.py spaces/zugang/vertrauen.py /app/spaces/zugang/
 # Das gemeinsame Chatfenster <vm-chat>; dienst.VM_CHAT sucht es unter <Wurzel>/spaces/coding/seite/.
 COPY spaces/coding/seite/vm-chat.js /app/spaces/coding/seite/vm-chat.js
 COPY spaces/portfolio/__init__.py spaces/portfolio/abo.py spaces/portfolio/abo_pruefer.py \

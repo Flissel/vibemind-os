@@ -844,6 +844,10 @@ ol.verlauf li { border-left: 3px solid var(--akzent); background: var(--flaeche2
   .chat-leiste { position: static; }
   .vm-chat { height: 60vh; }
 }
+/* Loeschen bei Reels und Podcast (cc-mk-loeschen): Rueckfrage in der Karte, Knopf in der Warnfarbe */
+details.loeschen .anlegen { display: block; margin: 4px 0 0; }
+.anlegen button.gefahr { background: transparent; color: var(--schlecht); border-color: var(--schlecht); }
+.anlegen button.gefahr:hover { background: var(--schlecht); color: #fff; }
 /* --- Lange Videos: Pruefseite (08.12.) --- */
 /* body ohne overflow-x: sonst ist body ein Scroll-Container und position: sticky greift nie (html schneidet weiter) */
 body:has(.pruefen) { overflow-x: visible; }

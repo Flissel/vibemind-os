@@ -39,9 +39,10 @@ SELBST = "**Diesen Schritt führt der Betreiber selbst aus:**"
 LIEST = "Dieser Schritt liest nur und ändert nichts."
 GEHEIM = {"PORTFOLIO_DSN_FILE": "/run/secrets/portfolio-dsn",
           "PORTFOLIO_ABO_SCHLUESSEL_FILE": "/run/secrets/portfolio-abo-schluessel"}
-# Von aussen nach spaces/portfolio: nur das Paket, der Einlass und das gemeinsame Chatfenster.
+# Von aussen nach spaces/portfolio: nur das Paket, der Einlass (mit vertrauen.py, das er laedt) und das
+# gemeinsame Chatfenster.
 VON_AUSSEN = ["spaces/__init__.py", "spaces/coding/seite/vm-chat.js", "spaces/zugang/__init__.py",
-              "spaces/zugang/einlass.py"]
+              "spaces/zugang/einlass.py", "spaces/zugang/vertrauen.py"]
 
 
 @pytest.fixture(scope="module")

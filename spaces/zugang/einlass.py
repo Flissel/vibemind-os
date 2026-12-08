@@ -19,8 +19,9 @@ Was der Einlass aus der Antwort der Auskunft (GET /v1/zugang) uebernimmt:
     access.spaces       die Bereiche, die der Zugang hat
     access.blocked      null, oder die Sperre
 
-Nur Standardbibliothek, damit jeder Dienst das Modul laden kann. Kein Wert, keine Adresse und
-kein Weg einer Anfrage steht in einer Meldung.
+Nur Standardbibliothek und das Nachbarmodul `vertrauen.py` (auch nur Standardbibliothek), damit jeder
+Dienst das Modul laden kann; wer den Einlass einzeln einpackt, nimmt beide Dateien. Kein Wert, keine
+Adresse und kein Weg einer Anfrage steht in einer Meldung.
 
 Einstellungen (Umgebung des Dienstes):
     VIBEMIND_ZUGANG_URL             Adresse des Zugangsdienstes (https, oder http nur zum eigenen Rechner)
@@ -42,6 +43,8 @@ import urllib.request
 from collections import OrderedDict
 from dataclasses import dataclass, field, replace
 from typing import Callable, Mapping
+
+from spaces.zugang import vertrauen
 
 STUFEN = ("aus", "melden", "scharf")
 MERKEN_S = 60                       # so lange gilt eine Antwort der Auskunft ohne neue Frage
@@ -136,8 +139,24 @@ class _KeineWeiterleitung(urllib.request.HTTPRedirectHandler):
         return None
 
 
-# Ohne Zwischenrechner aus der Umgebung: der Wert geht direkt an den Zugangsdienst.
-_OEFFNER = urllib.request.build_opener(_KeineWeiterleitung, urllib.request.ProxyHandler({}))
+_oeffner_stueck: "urllib.request.OpenerDirector | None" = None
+
+
+def _oeffner() -> urllib.request.OpenerDirector:
+    """Der Oeffner fuer die Frage an die Auskunft, je Prozess einmal gebaut.
+
+    Ohne Zwischenrechner aus der Umgebung: der Wert geht direkt an den Zugangsdienst. Unter Windows prueft er
+    TLS nur gegen die Wurzeln des Rechners (spaces/zugang/vertrauen.py), sonst gilt der Standard von Python.
+    Bauen zwei Faeden zugleich, gewinnt einer; beide Oeffner sind gleich.
+    """
+    global _oeffner_stueck
+    if _oeffner_stueck is None:
+        teile: list = [_KeineWeiterleitung, urllib.request.ProxyHandler({})]
+        kontext = vertrauen.system_kontext()
+        if kontext is not None:
+            teile.append(urllib.request.HTTPSHandler(context=kontext))
+        _oeffner_stueck = urllib.request.build_opener(*teile)
+    return _oeffner_stueck
 
 
 def _koerper_lesen(datei, frist: float) -> bytes:
@@ -164,7 +183,7 @@ def http_holen(adresse: str, organisation: str, wert: str) -> "tuple[int, bytes]
     anfrage = urllib.request.Request(url, method="GET", headers={
         "Authorization": "Bearer " + wert, "Accept": "application/json"})
     try:
-        with _OEFFNER.open(anfrage, timeout=ZEITGRENZE_S) as antwort:
+        with _oeffner().open(anfrage, timeout=ZEITGRENZE_S) as antwort:
             return antwort.status, _koerper_lesen(antwort, frist)
     except urllib.error.HTTPError as fehler:
         with fehler:
