@@ -449,8 +449,11 @@ Platzhalter dieses Abschnitts:
    gehört nie ins Repo.
 7. **Eigenes Ja des Betreibers:** pm-mcp aus dem Stand von pm-claw bauen und mit dem neuen Token neu erzeugen, auf
    dem Mini-PC, während dort nichts anderes baut: zuerst `cd <pm-claw-ordner> && docker compose build pm-mcp`, danach
-   `cd <pm-claw-ordner> && docker compose up -d --no-deps pm-mcp`. Ohne den Bau startete `up` nur das alte Abbild,
-   und das kennt die Rolle `abrechnung` nicht. Der Bau ersetzt nur das Abbild von pm-mcp; `up` erzeugt nur dessen
+   `cd <pm-claw-ordner> && docker compose up -d --no-deps pm-mcp`. **Reihenfolge:** pm-mcp aus `main` von pm-claw
+   erst neu erzeugen, wenn der Ablauf in pm-claw `docs/ausrollen-pipeline-teil-f.md` fertig ist (dort bis
+   Schritt 3), also wenn die Spalte aus Teil D in der Datenbank steht. Die Rolle `abrechnung` (Teil B) kommt in
+   `main` nur zusammen mit Teil D bis F, und der Server aus Teil D liest diese Spalte. Davor bricht der Betrieb.
+   Ohne den Bau startete `up` nur das alte Abbild, und das kennt die Rolle `abrechnung` nicht. Der Bau ersetzt nur das Abbild von pm-mcp; `up` erzeugt nur dessen
    Container neu, die übrigen Dienste von pm-claw laufen weiter. Danach die Rauchprobe von pm-claw (`smoke.sh` aus
    pm-claw, in dessen Ordner). Steht dort ein `FEHLER`, anhalten und klären. Rückweg dafür, mit eigenem Ja:
    `<pm-claw-ordner>` zurück auf `<voriger-pm-claw-stand>` bringen und mit denselben beiden Befehlen bauen und neu
