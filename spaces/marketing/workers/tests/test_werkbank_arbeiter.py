@@ -205,7 +205,7 @@ def rendern_fake(szene, gesprochen, marke, ordner, ziel):
 @pytest.fixture
 def F(tmp_path):
     sprechen_fake.gerufen.clear()
-    return dict(kontext=lambda mandant, frage: KONTEXT, sprechen=sprechen_fake, rendern=rendern_fake,
+    return dict(kontext=lambda mandant, frage, konzept_pfad=None: KONTEXT, sprechen=sprechen_fake, rendern=rendern_fake,
                 warte=lambda s: None, marke=lambda m: {}, ordner=lambda aid8, nr: tmp_path / aid8 / f"s{nr}",
                 brief=lambda: "Brief")
 
@@ -1022,13 +1022,41 @@ def _konzept_werk(konzept, **kw):
 def test_konzept_auftrag_bekommt_gliederung_ohne_kontext_und_modell(F):
     api = FakeApi([_konzept_werk(_konzept())], naechster={"id": AID_A})
     f, ktx = Fragen(), []
-    F["kontext"] = lambda mandant, frage: ktx.append(1) or KONTEXT
+    F["kontext"] = lambda mandant, frage, konzept_pfad=None: ktx.append(1) or KONTEXT
     assert ein_durchlauf(api, fragen=f, **F) == "gliederung"
     assert f.nachrichten == [] and ktx == [] and api.zaehlt("aufruf") == 0
     g = api.rufe("gliederung")[0]
     assert g["quellen"] == []                                           # "konzept" ist kein Dokument (wie "auftrag")
     assert g["gliederung"]["titel"] == "Konzeptthema" and len(wa.video_texte.szenen_liste(g["gliederung"])) == 9
     assert all(s["quellen"] == ["konzept"] for s in wa.video_texte.szenen_liste(g["gliederung"]))
+
+
+def test_kontext_bekommt_konzept_pfad(F):
+    """Gliederung (Modellweg) und Szenentexte geben eingabe.konzept.pfad an den Kontext; ohne Konzept kommt None."""
+    pfad = "knowledge/Konzepte/Technologie 1 Chunking erklärt.html"
+    gesehen = []
+
+    def kontext(mandant, frage, konzept_pfad=None):
+        gesehen.append(konzept_pfad)
+        return KONTEXT
+    F["kontext"] = kontext
+    # Gliederung: Konzept nicht eins zu eins verwertbar (zu wenige Szenen) -> Modellweg mit Kontext
+    api = FakeApi([_konzept_werk(dict(_konzept(stufen=1, je=2), pfad=pfad))])
+    assert ein_durchlauf(api, fragen=Fragen(), **F) == "gliederung"
+    assert gesehen == [pfad]
+    # Szenentexte
+    gesehen.clear()
+    api = FakeApi([_konzept_werk(dict(_konzept(), pfad=pfad), stand="text_ok", gliederung=GLIEDERUNG,
+                                 szenen=[zeile(1), zeile(2)])])
+    ein_durchlauf(api, fragen=Fragen(), **F)
+    assert gesehen == [pfad] and api.zaehlt("szene_text") == 2
+    # ohne Konzept, mit Konzept ohne Pfad, mit kaputtem Konzept: None
+    for eingabe in ({"thema": "Thema", "beschreibung": "Text", "minuten": 4},
+                    {"thema": "Thema", "beschreibung": "Text", "minuten": 4, "konzept": {"name": "x"}},
+                    {"thema": "Thema", "beschreibung": "Text", "minuten": 4, "konzept": "kaputt"}):
+        gesehen.clear()
+        ein_durchlauf(FakeApi([werk(eingabe=eingabe)]), fragen=Fragen(), **F)
+        assert gesehen == [None], eingabe
 
 
 def test_konzept_auftrag_mit_wunsch_nimmt_den_heutigen_weg(F):

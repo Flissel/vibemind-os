@@ -22,8 +22,14 @@ ohne Rand-Leerraum, ohne Gross-/Kleinschreibung; Standard leer = nichts aus Rowb
 Aufruf gelesen. Innerhalb einer freigegebenen Quelle sperrt `_GESPERRT` weiter (Quellen- und Dokumentnamen).
 Nicht freigegebene Quellen stehen nur als Anzahl in `hinweise`, ohne Namen.
 
-Material fuer Videos kommt damit aus genau drei Stellen: Marke.md/Markenhandbuch.md/Newsletter/ der Firma,
-`Video-Material/` im Firmenordner und die in WERKBANK_ROWBOAT_QUELLEN freigegebenen Rowboat-Quellen.
+KONZEPTDATEI (vierte Quelle, `konzept_datei`): Gibt Rowboat einem Video-Auftrag eine Konzeptdatei mit
+(eingabe.konzept.pfad, relativ zur Rowboat-Ablage = zwei Ebenen ueber dem Firmen-Wurzelordner), kommt sie als
+Dokument "konzept-datei" vorn in den Kontext. Gelesen wird nur eine .html/.md-Datei bis 200 KB, die real (nach
+Aufloesen von Verknuepfungen) unter <ablage>/knowledge/Konzepte/ liegt; absolute Pfade und `..` gelten nie.
+
+Material fuer Videos kommt damit aus genau vier Stellen: Marke.md/Markenhandbuch.md/Newsletter/ der Firma,
+`Video-Material/` im Firmenordner, die in WERKBANK_ROWBOAT_QUELLEN freigegebenen Rowboat-Quellen und die
+Konzeptdatei des Auftrags unter knowledge/Konzepte/.
 Kundennamen darf ein Video nur nennen, wenn sie im Auftrag stehen.
 
 `holen` wirft nie. Rowboat ist fail-soft: ist es nicht erreichbar, steht das in `hinweise`.
@@ -38,11 +44,15 @@ from __future__ import annotations
 import logging
 import os
 from dataclasses import dataclass, field
+from html.parser import HTMLParser
 
 from spaces.marketing.claw import markenwissen, werkzeuge, wissen
 
 BUDGET_VORGABE = 60_000
 RESERVIERT = "konzept"           # Quellenname des Konzepts im Auftrag; kein Dokument darf so heissen
+KONZEPT_DATEI = "konzept-datei"  # Dokumentname der Konzeptdatei aus Rowboat (eingabe.konzept.pfad)
+KONZEPTE_REL = os.path.join("knowledge", "Konzepte")   # einziger Ordner der Ablage, aus dem sie gelesen wird
+KONZEPT_ENDUNGEN = (".html", ".md")
 LOG = logging.getLogger("video_kontext")
 DOKUMENT_MAX = 20_000            # Obergrenze je Dokument (Zeichen)
 _VERMERK = " … (gekürzt)"
@@ -62,7 +72,7 @@ _LISTEN = ("quellen", "sources", "items", "dokumente", "documents", "daten")
 class Dokument:
     name: str
     text: str
-    herkunft: str      # "marke" | "rowboat"
+    herkunft: str      # "marke" | "rowboat" | "rowboat-konzept"
 
 
 @dataclass
@@ -201,12 +211,102 @@ def _rowboat(quellen, dokumente, hinweise: list[str]) -> list[Dokument]:
     return ergebnis
 
 
+# --- Konzeptdatei aus Rowboat -----------------------------------------------------------------
+
+class _HtmlText(HTMLParser):
+    """Sichtbarer Text eines HTML-Dokuments: ohne Tags, ohne script/style; Blockgrenzen werden Leerraum."""
+
+    _UNSICHTBAR = frozenset({"script", "style", "head", "title", "noscript", "template", "svg"})
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.teile: list[str] = []
+        self._tiefe = 0                  # > 0: innerhalb eines unsichtbaren Elements
+
+    def handle_starttag(self, tag, attrs):
+        if tag in self._UNSICHTBAR:
+            self._tiefe += 1
+        self.teile.append(" ")           # ein Tag trennt (Absatz, Zeile, Zelle); das Zusammenfassen raeumt auf
+
+    def handle_endtag(self, tag):
+        if tag in self._UNSICHTBAR and self._tiefe:
+            self._tiefe -= 1
+        self.teile.append(" ")
+
+    def handle_data(self, data):
+        if not self._tiefe:
+            self.teile.append(data)
+
+
+def _html_text(html: str) -> str:
+    p = _HtmlText()
+    p.feed(html)
+    p.close()
+    return " ".join("".join(p.teile).split())
+
+
+def _konzepte_ordner() -> str:
+    """<ablage>/knowledge/Konzepte/, die Ablage ist die Rowboat-Ablage ueber .../knowledge/companys."""
+    ablage = os.path.dirname(os.path.dirname(os.path.normpath(markenwissen.wurzel())))
+    return os.path.join(ablage, KONZEPTE_REL)
+
+
+def konzept_datei(pfad: str | None) -> Dokument | None:
+    """Die Konzeptdatei, die Rowboat mit dem Auftrag nennt (eingabe.konzept.pfad, relativ zur Ablage), als Dokument
+    "konzept-datei". None, wenn der Pfad fehlt, nicht relativ ist, `..` enthaelt, real (Verknuepfungen aufgeloest)
+    nicht unter <ablage>/knowledge/Konzepte/ liegt, keine .html/.md-Datei ist, groesser als 200 KB oder leer ist.
+    Der Pfad kommt aus Auftragsdaten: er wird nie ausserhalb dieses Ordners gelesen. Wirft nie."""
+    if not isinstance(pfad, str) or not pfad.strip():
+        return None
+    rel = pfad.strip().replace("\\", "/")
+    if (rel.startswith("/") or os.path.isabs(rel) or os.path.splitdrive(rel)[0]
+            or any(teil == ".." for teil in rel.split("/"))):
+        return None
+    if not rel.casefold().endswith(KONZEPT_ENDUNGEN):
+        return None
+    try:
+        konzepte = _konzepte_ordner()
+        ablage = os.path.dirname(os.path.dirname(konzepte))
+        basis = os.path.normcase(os.path.realpath(konzepte))
+        ziel = os.path.realpath(os.path.join(ablage, *rel.split("/")))     # Verknuepfungen aufgeloest
+        ziel_n = os.path.normcase(ziel)
+        if ziel_n == basis or os.path.commonpath([ziel_n, basis]) != basis:
+            return None
+        if not ziel.casefold().endswith(KONZEPT_ENDUNGEN) or not os.path.isfile(ziel):
+            return None              # auch das reale Ziel einer Verknuepfung im Ordner muss .html/.md sein
+        text = markenwissen._lesen(rel, ziel, [])      # utf-8/latin-1, None ueber 200 KB oder unlesbar
+    except (OSError, ValueError):
+        return None
+    if text is None:
+        return None
+    if ziel.casefold().endswith(".html"):
+        text = _html_text(text)
+    text = text.strip()
+    if not text:
+        return None
+    return Dokument(KONZEPT_DATEI, _kappen(text, DOKUMENT_MAX), "rowboat-konzept")
+
+
 # --- Auswahl ----------------------------------------------------------------------------------
 
 def holen(mandant: str, frage: str, budget: int = BUDGET_VORGABE,
-          quellen=werkzeuge.wissensquellen, dokumente=werkzeuge.dokumente) -> Kontext:
-    """Kontext zur Frage: Marke.md immer, alles andere nach Bezug zur Frage bis `budget` Zeichen. Wirft nie."""
+          quellen=werkzeuge.wissensquellen, dokumente=werkzeuge.dokumente,
+          konzept_pfad: str | None = None) -> Kontext:
+    """Kontext zur Frage: die Konzeptdatei des Auftrags (falls `konzept_pfad`) vorn, Marke.md immer, alles andere
+    nach Bezug zur Frage bis `budget` Zeichen; die Konzeptdatei zaehlt gegen das Budget. Wirft nie."""
     hinweise: list[str] = []
+    vorn: list[Dokument] = []
+    if konzept_pfad is not None:
+        try:
+            datei = konzept_datei(konzept_pfad)
+        except Exception:  # noqa: BLE001 - die Konzeptdatei darf nie den Auftrag kippen
+            datei = None
+        if datei is not None:
+            vorn.append(datei)
+        elif str(konzept_pfad).strip():
+            # ohne Pfadnamen: der Name koennte Personen nennen
+            hinweise.append("Konzeptdatei des Auftrags nicht gelesen (nur .html/.md bis 200 KB unter "
+                            "knowledge/Konzepte/)")
     alle: list[Dokument] = []
     try:
         alle += _marke(mandant, hinweise)
@@ -225,7 +325,7 @@ def holen(mandant: str, frage: str, budget: int = BUDGET_VORGABE,
     gesehen: set[str] = set()
     einzig = []
     for d in alle:               # Rowboat legt gleichnamige Dokumente doppelt an: der Name zaehlt einmal
-        if d.name not in gesehen:
+        if d.name not in gesehen and not (vorn and d.name == KONZEPT_DATEI):
             gesehen.add(d.name)
             einzig.append(d)
 
@@ -233,7 +333,7 @@ def holen(mandant: str, frage: str, budget: int = BUDGET_VORGABE,
     rest = [d for d in einzig if d not in marke]
     stuecke = [{"quelle": mandant if d.herkunft == "marke" else d.name.split("/", 1)[0],
                 "dokument": d.name, "text": d.text, "_d": d} for d in rest]
-    platz = budget - sum(len(d.text) for d in marke)
+    platz = budget - sum(len(d.text) for d in vorn + marke)
     try:
         gewaehlt = [s["_d"] for s in wissen.auswaehlen(frage, stuecke, budget=max(platz, 0))] if stuecke else []
     except Exception:  # noqa: BLE001
@@ -249,4 +349,4 @@ def holen(mandant: str, frage: str, budget: int = BUDGET_VORGABE,
     gewaehlt = genommen
     if stuecke and not gewaehlt and not any("Budget" in h for h in hinweise):
         hinweise.append("Kein Material mit Bezug zum Thema gefunden")
-    return Kontext(marke + gewaehlt, hinweise)
+    return Kontext(vorn + marke + gewaehlt, hinweise)
