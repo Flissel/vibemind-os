@@ -3508,6 +3508,8 @@ app.include_router(_ton.router)
 app.include_router(_ton.pult_router)
 from spaces.marketing.api import teilen as _teilen  # noqa: E402
 app.include_router(_teilen.pult_router)
+from spaces.marketing.api import loeschen as _loeschen  # noqa: E402
+app.include_router(_loeschen.pult_router)
 from spaces.marketing.api import plan as _plan  # noqa: E402
 app.include_router(_plan.pult_router)
 app.include_router(_plan.agent_router)

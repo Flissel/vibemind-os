@@ -100,6 +100,8 @@ TEXTE = {
         "f_skript": "Skript: jede Zeile beginnt mit „Sprecher: “, höchstens {n} Zeichen insgesamt.",
         "f_auftrag": "Diesen Auftrag gibt es bei dieser Firma nicht.",
         "f_status": "Dieser Auftrag lässt sich so nicht mehr ändern.",
+        "f_reel_geloescht": "Dieses Reel wurde gerade gelöscht. Es wurde nichts neu gebaut.",
+        "f_fassung_geloescht": "Die frühere Fassung dieses Reels wurde gerade gelöscht. Es wurde nichts neu gebaut.",
     },
     "en": {
         "aus": "Ordering is switched off (cost switch). Orders cost computing time and services; it is only "
@@ -160,6 +162,8 @@ TEXTE = {
         "f_skript": "Script: every line starts with “Speaker: ”, at most {n} characters in total.",
         "f_auftrag": "This job doesn't exist for this company.",
         "f_status": "This job can no longer be changed this way.",
+        "f_reel_geloescht": "This reel was just deleted. Nothing was rebuilt.",
+        "f_fassung_geloescht": "The earlier version of this reel was just deleted. Nothing was rebuilt.",
     },
 }
 
@@ -528,6 +532,7 @@ async def reel_nochmal(request: Request, aid: str) -> Response:
     fehler, s, form, firma = await _anfang(request, kostet=True)
     if fehler is not None:
         return fehler
+    a = None
     try:
         a = await _reel_der_firma(str(firma), aid, s)
         if a.get("status") not in ("fertig", "fehler"):
@@ -537,7 +542,8 @@ async def reel_nochmal(request: Request, aid: str) -> Response:
     except Abgelehnt as f:
         return huelle.abgelehnt(s, str(f))
     except daten.DatenFehler as f:
-        return huelle.daten_fehlerseite(s, f)
+        text = await _nochmal_geloescht(str(firma), a, s) if f.art == "abgelehnt" and a is not None else None
+        return huelle.abgelehnt(s, text) if text else huelle.daten_fehlerseite(s, f)
     return RedirectResponse(f"{REELS}?reiter=arbeit&neu_gebaut=1", status_code=303)
 
 
@@ -635,3 +641,25 @@ async def reel_ki_freigeben(request: Request, aid: str) -> Response:
     except daten.DatenFehler as f:
         return huelle.daten_fehlerseite(s, f)
     return RedirectResponse(f"{REELS}?reiter=arbeit&ki_frei_ok=1", status_code=303)
+
+
+async def _nochmal_geloescht(firma: str, a: dict, s: str) -> str | None:
+    """Neu bauen abgelehnt: wurde das Reel (oder seine fruehere Fassung) im selben Augenblick geloescht (105)?
+    Dann ein klarer Satz statt der rohen Datenbank-Meldung; unabhaengig von deren Wortlaut. Sonst None."""
+    try:
+        jetzt = await run_in_threadpool(daten.reels, firma, False)
+    except daten.DatenFehler:
+        return None
+    b = next((x for x in jetzt if str(x.get("id")) == str(a.get("id"))), None)
+    if b is None:
+        # im selben Augenblick archiviert ist nicht geloescht: nur wenn es auch im Archiv fehlt
+        try:
+            archiv = await run_in_threadpool(daten.reels, firma, True)
+        except daten.DatenFehler:
+            return None
+        if any(str(x.get("id")) == str(a.get("id")) for x in archiv):
+            return None
+        return tx(s, "f_reel_geloescht")
+    if a.get("vorgaenger") and not b.get("vorgaenger"):
+        return tx(s, "f_fassung_geloescht")
+    return None
