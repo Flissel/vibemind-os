@@ -36,6 +36,9 @@ class Attrappe:
         self.antwort: dict = {"ok": True, "grund": "", "dateien_entfernt": 2, "sales_behaelt": False}
         self.anzahl = 3
         self.stand: list[dict] = []
+        self.bei_sales: set[str] = set()      # Reels, deren Datei bei Sales bleibt (video_sales_behaelt)
+        self.beim_nochmal = None              # laeuft im Augenblick von reel_nochmal ("gleichzeitig" geloescht)
+        self.nochmal_fehler: daten.DatenFehler | None = None
         self.reels = [
             {"id": R_OFFEN, "titel": "Probe-Reel offen", "status": "offen", "art": "bilder", "briefing": {}},
             {"id": R_ARBEIT, "titel": "Probe-Reel in Arbeit", "status": "in_arbeit", "art": "bilder", "briefing": {}},
@@ -73,6 +76,15 @@ class Attrappe:
         mach("folge_loeschen", lambda m, aid: self.antwort)
         mach("reels_aufraeumen", lambda m: self.anzahl)
         mach("folgen_aufraeumen", lambda m: self.anzahl)
+        mach("reels_bleiben_bei_sales", lambda m: set(self.bei_sales))
+        mach("reel_nochmal", self._nochmal)
+
+    def _nochmal(self, m, aid, wunsch):
+        if self.beim_nochmal is not None:
+            self.beim_nochmal()
+        if self.nochmal_fehler is not None:
+            raise self.nochmal_fehler
+        return "cccccccc-1111-4111-8111-111111111111"
 
     def namen(self) -> list[str]:
         return [x[0] for x in self.aufrufe]
@@ -450,6 +462,180 @@ def test_loeschen_steht_im_sprachtest():
     assert set(loeschen.TEXTE["de"]) == set(loeschen.TEXTE["en"])
 
 
+# --- Rueckfrage: die Datei bleibt bei Sales auch bei einem Sales-Auftrag (video_sales_behaelt) ---------------
+
+SALES_SATZ = {"de": "Die Datei bei Sales bleibt, damit der Entwurf dort weiter geht.",
+              "en": "The file at Sales stays so the draft there keeps working."}
+
+
+@pytest.mark.parametrize("sprache", ["de", "en"])
+def test_knopf_bei_sales_zeigt_den_satz(a, sprache):
+    k = huelle.Kontext(request=None, sprache=sprache)
+    for st in loeschen.LOESCHBAR:
+        html = loeschen.knopf(k, "reel", {"id": R_FERTIG, "status": st}, bei_sales=frozenset({R_FERTIG}))
+        assert html and SALES_SATZ[sprache] in html
+
+
+def test_knopf_ohne_sales_und_ohne_teilen_kein_satz(a):
+    k = huelle.Kontext(request=None, sprache="de")
+    html = loeschen.knopf(k, "reel", {"id": R_FERTIG, "status": "fertig"}, bei_sales=frozenset({R_FEHLER}))
+    assert html and SALES_SATZ["de"] not in html
+    assert SALES_SATZ["de"] not in loeschen.knopf(k, "reel", {"id": R_FERTIG, "status": "fertig"})
+    # geteilt allein reicht weiter
+    stand = {R_FERTIG: [{"status": "offen"}]}
+    assert SALES_SATZ["de"] in loeschen.knopf(k, "reel", {"id": R_FERTIG, "status": "fertig"}, stand)
+
+
+def test_knopf_unbekannte_menge_kein_knopf_fuer_reels(a):
+    # Datenbank gab keine Auskunft: niemand loescht endgueltig, ohne zu wissen, was liegen bleibt
+    k = huelle.Kontext(request=None, sprache="de")
+    for st in loeschen.LOESCHBAR:
+        assert loeschen.knopf(k, "reel", {"id": R_FERTIG, "status": st}, None, "fertig", None) == ""
+        assert loeschen.knopf(k, "reel", {"id": R_FERTIG, "status": st}, bei_sales=None) == ""
+
+
+def test_knopf_folgen_unveraendert(a):
+    k = huelle.Kontext(request=None, sprache="de")
+    html = loeschen.knopf(k, "folge", {"id": F_FERTIG, "status": "fertig"})
+    assert _ziel(F_FERTIG, "podcast") in html and SALES_SATZ["de"] not in html
+    assert SALES_SATZ["de"] in loeschen.knopf(k, "folge", {"id": F_FERTIG, "status": "fertig"},
+                                              {F_FERTIG: [{"status": "angenommen"}]})
+
+
+@pytest.mark.parametrize("cookies, sprache", [(ALPHA, "de"), (EN, "en")], ids=["de", "en"])
+def test_seite_reel_aus_sales_auftrag_zeigt_den_satz(c, a, cookies, sprache):
+    a.bei_sales = {R_FERTIG}
+    (block,) = _bloecke(_seite(c, "/oberflaeche/reels?reiter=fertig", cookies=cookies))
+    assert SALES_SATZ[sprache] in block
+    assert a.von("reels_bleiben_bei_sales") == [("alpha",)]
+
+
+def test_seite_satz_nur_fuer_die_reels_in_der_menge(c, a):
+    a.bei_sales = {R_FEHLER, R_ARCHIV}
+    seite = _seite(c, "/oberflaeche/reels?reiter=fehler")
+    (fehler,) = [b for b in _bloecke(seite) if _ziel(R_FEHLER) in b]
+    (abgebrochen,) = [b for b in _bloecke(seite) if _ziel(R_ABGEBROCHEN) in b]
+    assert SALES_SATZ["de"] in fehler and SALES_SATZ["de"] not in abgebrochen
+    archiv = _seite(c, "/oberflaeche/reels?reiter=archiv")
+    (block,) = [b for b in _bloecke(archiv) if _ziel(R_ARCHIV) in b]
+    assert SALES_SATZ["de"] in block
+
+
+def test_seite_menge_nur_bei_loeschbaren_karten(c, a):
+    _seite(c, "/oberflaeche/reels?reiter=arbeit")
+    assert "reels_bleiben_bei_sales" not in a.namen()
+    a.reels = [r for r in a.reels if r["status"] not in ("fehler", "abgebrochen")]
+    _seite(c, "/oberflaeche/reels?reiter=fehler")
+    assert "reels_bleiben_bei_sales" not in a.namen()
+    _seite(c, "/oberflaeche/reels?reiter=fertig")
+    assert a.von("reels_bleiben_bei_sales") == [("alpha",)]
+
+
+@pytest.mark.parametrize("art", ["nicht_erreichbar", "nicht_verbunden", "abgelehnt"])
+def test_seite_ohne_auskunft_keine_knoepfe_aber_200(c, a, art):
+    a.fehler["reels_bleiben_bei_sales"] = daten.DatenFehler(art)
+    for reiter, aids in (("fertig", (R_FERTIG,)), ("fehler", (R_FEHLER, R_ABGEBROCHEN)), ("archiv", (R_ARCHIV,))):
+        seite = _seite(c, f"/oberflaeche/reels?reiter={reiter}")
+        for aid in aids:
+            assert _ziel(aid) not in seite
+        assert all("/aufraeumen" in b for b in _bloecke(seite))      # hoechstens der Sammelknopf
+    assert "Probe-Reel Fehler" in _seite(c, "/oberflaeche/reels?reiter=fehler")
+
+
+# --- Neu bauen gegen gleichzeitiges Loeschen (bestellen.reel_nochmal) ----------------------------------------
+
+ROH = "insert or update on table video_auftraege violates foreign key constraint probe_vorgaenger_fkey"
+REEL_WEG = {"de": "Dieses Reel wurde gerade gelöscht. Es wurde nichts neu gebaut.",
+            "en": "This reel was just deleted. Nothing was rebuilt."}
+FASSUNG_WEG = {"de": "Die frühere Fassung dieses Reels wurde gerade gelöscht. Es wurde nichts neu gebaut.",
+               "en": "The earlier version of this reel was just deleted. Nothing was rebuilt."}
+VORGAENGER = "aaaaaaaa-7777-4777-8777-777777777777"
+
+
+@pytest.fixture
+def an(a, monkeypatch):
+    """Neu bauen kostet: nur hier im Test eingeschaltet."""
+    monkeypatch.setenv(bestellen.SCHALTER_ENV, "an")
+    return a
+
+
+def _nochmal(c, aid=R_FERTIG, cookies=None):
+    return _post(c, f"/oberflaeche/reels/{aid}/nochmal", {"wunsch": "Bitte heller"}, cookies=cookies)
+
+
+def _ohne(an, aid):
+    an.reels = [r for r in an.reels if r["id"] != aid]
+
+
+@pytest.mark.parametrize("cookies, sprache", [(ALPHA, "de"), (EN, "en")], ids=["de", "en"])
+def test_nochmal_reel_gerade_geloescht(c, an, cookies, sprache):
+    an.beim_nochmal = lambda: _ohne(an, R_FERTIG)
+    an.nochmal_fehler = daten.DatenFehler("abgelehnt", ROH)
+    r = _nochmal(c, cookies=cookies)
+    assert r.status_code == 422 and REEL_WEG[sprache] in r.text and "location" not in r.headers
+    assert ROH not in r.text and "fkey" not in r.text
+    assert an.von("reels") == [("alpha", False), ("alpha", False)]
+
+
+@pytest.mark.parametrize("cookies, sprache", [(ALPHA, "de"), (EN, "en")], ids=["de", "en"])
+def test_nochmal_fruehere_fassung_gerade_geloescht(c, an, cookies, sprache):
+    # "Neu versuchen" eines fehlgeschlagenen Reels: im selben Augenblick wird sein Vorgaenger geloescht
+    an.reels = [dict(r, vorgaenger=VORGAENGER) if r["id"] == R_FEHLER else r for r in an.reels]
+    an.beim_nochmal = lambda: setattr(an, "reels", [dict(r, vorgaenger=None) if r["id"] == R_FEHLER else r
+                                                    for r in an.reels])
+    an.nochmal_fehler = daten.DatenFehler("abgelehnt", ROH)
+    r = _post(c, f"/oberflaeche/reels/{R_FEHLER}/nochmal", {}, cookies=cookies)
+    assert r.status_code == 422 and FASSUNG_WEG[sprache] in r.text and REEL_WEG[sprache] not in r.text
+    assert ROH not in r.text
+
+
+@pytest.mark.parametrize("vorgaenger", [None, VORGAENGER])
+def test_nochmal_andere_ablehnung_wie_bisher(c, an, vorgaenger):
+    grund = "Es läuft schon ein neuer Bau für dieses Reel"
+    an.reels = [dict(r, vorgaenger=vorgaenger) for r in an.reels]
+    an.nochmal_fehler = daten.DatenFehler("abgelehnt", grund)
+    r = _nochmal(c)
+    assert r.status_code == 422 and grund in r.text
+    assert REEL_WEG["de"] not in r.text and FASSUNG_WEG["de"] not in r.text
+
+
+def test_nochmal_nachlesen_scheitert_wie_bisher(c, an):
+    an.beim_nochmal = lambda: an.fehler.__setitem__("reels", daten.DatenFehler("nicht_erreichbar"))
+    an.nochmal_fehler = daten.DatenFehler("abgelehnt", ROH)
+    r = _nochmal(c)
+    assert r.status_code == 422 and ROH in r.text and REEL_WEG["de"] not in r.text
+
+
+@pytest.mark.parametrize("art, code", [("nicht_erreichbar", 503), ("nicht_verbunden", 503)])
+def test_nochmal_nicht_erreichbar_ohne_zweites_lesen(c, an, art, code):
+    an.beim_nochmal = lambda: _ohne(an, R_FERTIG)
+    an.nochmal_fehler = daten.DatenFehler(art)
+    r = _nochmal(c)
+    assert r.status_code == code and REEL_WEG["de"] not in r.text
+    assert an.von("reels") == [("alpha", False)]
+
+
+def test_nochmal_erstes_lesen_scheitert_wie_bisher(c, an):
+    an.fehler["reels"] = daten.DatenFehler("abgelehnt", "Unbekannter Mandant")
+    r = _nochmal(c)
+    assert r.status_code == 422 and "Unbekannter Mandant" in r.text
+    assert an.von("reels") == [("alpha", False)] and "reel_nochmal" not in an.namen()
+
+
+def test_nochmal_ohne_wettlauf_leitet_weiter(c, an):
+    r = _nochmal(c)
+    assert r.status_code == 303 and an.von("reel_nochmal") == [("alpha", R_FERTIG, "Bitte heller")]
+    assert an.von("reels") == [("alpha", False)]
+
+
+def test_neue_saetze_im_sprachtest():
+    assert bestellen in oberflaeche.MODULE_MIT_TEXTEN
+    for s in ("de", "en"):
+        assert bestellen.TEXTE[s]["f_reel_geloescht"] == REEL_WEG[s]
+        assert bestellen.TEXTE[s]["f_fassung_geloescht"] == FASSUNG_WEG[s]
+    assert set(bestellen.TEXTE["de"]) == set(bestellen.TEXTE["en"])
+
+
 # --- Datenwege gegen gefaelschte Pult-Funktionen ------------------------------------------------------------
 
 @pytest.fixture
@@ -492,6 +678,26 @@ def test_daten_loeschen_absage_bleibt_antwort(monkeypatch):
     assert daten.reel_loeschen("alpha", R_FERTIG) == {"ok": False, "grund": "laeuft"}
     monkeypatch.setattr(api_loeschen, "pult_folge_loeschen", lambda aid, payload, x_pult_key: None)
     assert daten.folge_loeschen("alpha", F_FERTIG) == {"ok": False, "grund": ""}
+
+
+def test_daten_bleiben_bei_sales_ruft_den_pult_weg(monkeypatch):
+    monkeypatch.setenv(daten.PULT_ENV, "test-pult-schluessel")
+    gesehen = []
+
+    def weg(mandant, x_pult_key):
+        gesehen.append((mandant, x_pult_key))
+        return {"ids": [R_FERTIG, R_FEHLER]}
+    monkeypatch.setattr(api_loeschen, "pult_reels_bleiben_bei_sales", weg)
+    assert daten.reels_bleiben_bei_sales("alpha") == {R_FERTIG, R_FEHLER}
+    assert gesehen == [("alpha", "test-pult-schluessel")]
+
+
+@pytest.mark.parametrize("antwort", [None, {}, {"ids": None}, {"ids": "x"}, {"ids": [R_FERTIG, 7]}, [R_FERTIG]])
+def test_daten_bleiben_bei_sales_unbrauchbar(monkeypatch, antwort):
+    monkeypatch.setattr(api_loeschen, "pult_reels_bleiben_bei_sales", lambda mandant, x_pult_key: antwort)
+    with pytest.raises(daten.DatenFehler) as fehler:
+        daten.reels_bleiben_bei_sales("alpha")
+    assert fehler.value.art == "nicht_erreichbar"
 
 
 @pytest.mark.parametrize("antwort", [{"anzahl": True}, {"anzahl": -1}, {"anzahl": "3"}, {}, None, [3]])

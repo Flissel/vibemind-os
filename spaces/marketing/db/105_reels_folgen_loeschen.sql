@@ -17,15 +17,41 @@
 --   * Sammelfunktionen: alle fehlgeschlagenen (fehler, abgebrochen) des Mandanten, aelteste zuerst, je Zeile
 --     ueber die Einzelfunktion; Reels im Archiv bleiben. Antwort {"anzahl", "eintraege"}; in eintraege nur
 --     geloeschte Zeilen mit mindestens einer Datei.
+--   * video_bleibt_bei_sales(id, datei): die Regel fuer sales_behaelt an genau einer Stelle (video_loeschen ruft
+--     sie). video_sales_behaelt(mandant), lesend: jsonb-Liste der IDs (Text) aller erledigten Reels der Firma
+--     (archiviert oder nicht), fuer die sie gilt, nie NULL. Damit sagt die Rueckfrage vor dem Loeschen immer,
+--     wenn die Datei bei Sales bleibt, auch bei einem Reel aus einem Sales-Auftrag.
 -- Rechte: kein SECURITY DEFINER, keine GRANTs (die Pult-API laeuft als Eigentuemerin), PUBLIC entzogen.
 BEGIN;
 SET LOCAL lock_timeout = '5s';
+
+-- Braucht Sales die Datei dieses Reels noch? Auftragsbuch erzeugt/wartet_freigabe/fertig (ergebnis.video als Text
+-- verglichen, ein kaputter Wert wirft keinen Cast-Fehler) oder ein Versandauftrag offen/angenommen mit der Datei.
+CREATE OR REPLACE FUNCTION marketing.video_bleibt_bei_sales(p_id uuid, p_datei text) RETURNS boolean
+LANGUAGE sql STABLE AS $$
+  SELECT EXISTS (SELECT 1 FROM auftrag.auftraege
+                  WHERE ergebnis->>'video' = p_id::text AND stand IN ('erzeugt', 'wartet_freigabe', 'fertig'))
+         OR (p_datei IS NOT NULL
+             AND EXISTS (SELECT 1 FROM marketing.versandauftraege
+                          WHERE medien_datei = p_datei AND status IN ('offen', 'angenommen')));
+$$;
+
+-- Lesend fuer die Rueckfrage: IDs der erledigten Reels der Firma, deren Datei bei Sales bleibt; leer = [].
+CREATE OR REPLACE FUNCTION marketing.video_sales_behaelt(p_mandant text) RETURNS jsonb
+LANGUAGE sql STABLE AS $$
+  SELECT coalesce(jsonb_agg(id::text ORDER BY id), '[]'::jsonb)
+    FROM marketing.video_auftraege
+   WHERE mandant = p_mandant AND status IN ('fertig', 'fehler', 'abgebrochen')
+     AND marketing.video_bleibt_bei_sales(id, datei);
+$$;
 
 CREATE OR REPLACE FUNCTION marketing.video_loeschen(p_id uuid, p_mandant text) RETURNS jsonb
 LANGUAGE plpgsql AS $$
 DECLARE a marketing.video_auftraege; d text[]; behaelt boolean;
 BEGIN
-  -- Sperre auf die Zeile: video_nochmal sperrt denselben Vorgaenger, ein Neubau kann nicht dazwischenkommen.
+  -- Sperre auf die Zeile: video_nochmal sperrt denselben Vorgaenger. Gewinnt der Neubau, sagt das Loeschen
+  -- 'neubau' ab. Gewinnt das Loeschen, scheitert der Neubau am Fremdschluessel; dafuer zeigt die Oberflaeche
+  -- einen klaren Satz (bestellen.reel_nochmal).
   SELECT * INTO a FROM marketing.video_auftraege WHERE id = p_id AND mandant = p_mandant FOR UPDATE;
   IF NOT FOUND THEN RETURN jsonb_build_object('ok', false, 'grund', 'unbekannt'); END IF;
   IF a.status NOT IN ('fertig', 'fehler', 'abgebrochen') THEN
@@ -38,11 +64,7 @@ BEGIN
               WHERE ergebnis->>'video' = a.id::text AND stand IN ('offen', 'in_arbeit')) THEN
     RETURN jsonb_build_object('ok', false, 'grund', 'auftrag'); END IF;
   d := array_remove(ARRAY[a.datei, a.poster], NULL);
-  behaelt := EXISTS (SELECT 1 FROM auftrag.auftraege
-                      WHERE ergebnis->>'video' = a.id::text AND stand IN ('erzeugt', 'wartet_freigabe', 'fertig'))
-             OR (a.datei IS NOT NULL
-                 AND EXISTS (SELECT 1 FROM marketing.versandauftraege
-                              WHERE medien_datei = a.datei AND status IN ('offen', 'angenommen')));
+  behaelt := marketing.video_bleibt_bei_sales(a.id, a.datei);
   INSERT INTO marketing.audit_log (actor, action, target_table, target_id, payload)
   VALUES ('pult', 'video_geloescht', 'marketing.video_auftraege', a.id::text,
           jsonb_build_object('mandant', a.mandant, 'status', a.status, 'dateien', to_jsonb(d),
@@ -114,5 +136,7 @@ REVOKE ALL ON FUNCTION marketing.video_loeschen(uuid, text) FROM PUBLIC;
 REVOKE ALL ON FUNCTION marketing.ton_loeschen(uuid, text) FROM PUBLIC;
 REVOKE ALL ON FUNCTION marketing.video_loeschen_fehlgeschlagene(text) FROM PUBLIC;
 REVOKE ALL ON FUNCTION marketing.ton_loeschen_fehlgeschlagene(text) FROM PUBLIC;
+REVOKE ALL ON FUNCTION marketing.video_bleibt_bei_sales(uuid, text) FROM PUBLIC;
+REVOKE ALL ON FUNCTION marketing.video_sales_behaelt(text) FROM PUBLIC;
 
 COMMIT;

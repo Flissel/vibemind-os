@@ -536,3 +536,13 @@ def folgen_aufraeumen(mandant: str) -> int:
     if not isinstance(n, int) or isinstance(n, bool) or n < 0:
         raise DatenFehler("nicht_erreichbar")
     return n
+
+
+def reels_bleiben_bei_sales(mandant: str) -> set[str]:
+    """IDs der erledigten Reels, deren Datei beim Loeschen bei Sales bleibt (fuer die Rueckfrage)."""
+    from spaces.marketing.api import loeschen as _loeschen
+    antwort = _rufen(_loeschen.pult_reels_bleiben_bei_sales, mandant=mandant)
+    ids = antwort.get("ids") if isinstance(antwort, dict) else None
+    if not isinstance(ids, list) or not all(isinstance(i, str) for i in ids):
+        raise DatenFehler("nicht_erreichbar")
+    return set(ids)

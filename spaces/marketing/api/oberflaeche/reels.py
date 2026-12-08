@@ -4,7 +4,8 @@ Reiter Fertig, In Arbeit, Fehlgeschlagen, Archiv mit Karten (Titel, Status, Art,
 Datum). Seit Stufe B, Tag 4 spielen fertige Reels direkt in der Karte (medien.py, eigene Medienablage
 je Firma). Seit Punkt 2 bestellen, neu bauen und abbrechen (bestellen.py, Kosten-Schalter); seit Punkt 5
 teilen als Versandauftrag an Sales (teilen.py, derselbe Schalter).
-Seit 105 loeschen, was nicht laeuft, einzeln und alle fehlgeschlagenen (loeschen.py, kostet nichts, ohne Schalter).
+Seit 105 loeschen, was nicht laeuft, einzeln und alle fehlgeschlagenen (loeschen.py, kostet nichts, ohne Schalter);
+die Rueckfrage sagt, wenn die Datei bei Sales bleibt (ohne diese Auskunft kein Einzelknopf).
 Daten: GET /api/pult/video."""
 from __future__ import annotations
 
@@ -85,7 +86,8 @@ def dauer(k: Kontext, sekunden) -> str:
     return k.t(TEXTE, "sekunden", n=text)
 
 
-def karte(k: Kontext, a: dict, stand: dict | None = None, reiter: str = "") -> str:
+def karte(k: Kontext, a: dict, stand: dict | None = None, reiter: str = "",
+          bei_sales: frozenset | set | None = frozenset()) -> str:
     st = str(a.get("status") or "")
     chip = (f'<span class="chip {CHIP.get(st, "warn")}">{e(k.t(TEXTE, "st_" + st))}</span>' if st in STATUS else "")
     art = art_von(a)
@@ -105,7 +107,7 @@ def karte(k: Kontext, a: dict, stand: dict | None = None, reiter: str = "") -> s
             + bestellen.ki_pruefen(k, a)
             + bestellen.reel_knoepfe(k, a)
             + teilen.formular(k, "reel", a, stand)
-            + loeschen.knopf(k, "reel", a, stand, reiter)
+            + loeschen.knopf(k, "reel", a, stand, reiter, bei_sales)
             + '</article>')
 
 
@@ -127,7 +129,15 @@ async def bauen(k: Kontext) -> tuple[str, str]:
             stand = teilen.je_auftrag(await run_in_threadpool(daten.geteilt, str(k.firma), "reel"))
         except daten.DatenFehler:
             stand = None
-    karten = "".join(karte(k, a, stand, gewaehlt) for a in je[gewaehlt])
+    # welche Dateien beim Loeschen bei Sales bleiben; nur holen, wenn eine Karte "Löschen" zeigt (None = unbekannt)
+    bei_sales: set[str] | None = set()
+    if any(a.get("status") in loeschen.LOESCHBAR and bestellen._gueltige_id(str(a.get("id") or ""))
+           for a in je[gewaehlt]):
+        try:
+            bei_sales = await run_in_threadpool(daten.reels_bleiben_bei_sales, str(k.firma))
+        except daten.DatenFehler:
+            bei_sales = None
+    karten = "".join(karte(k, a, stand, gewaehlt, bei_sales) for a in je[gewaehlt])
     inhalt = f'<div class="karten">{karten}</div>' if karten else f'<p class="leer">{e(k.t(TEXTE, "leer"))}</p>'
     try:
         namen = await run_in_threadpool(daten.bilder, str(k.firma)) if bestellen.an() else []

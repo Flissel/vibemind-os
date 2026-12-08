@@ -432,4 +432,76 @@ def test_server_haengt_die_wege_ein():
     for pfad in ("/api/pult/video/{aid}/loeschen", "/api/pult/ton/{aid}/loeschen",
                  "/api/pult/video/loeschen-fehlgeschlagene", "/api/pult/ton/loeschen-fehlgeschlagene"):
         assert (pfad, "POST") in wege
+    assert ("/api/pult/video/loeschen/bleibt-bei-sales", "GET") in wege
     assert loeschen.ARTEN == {"reel": "video", "folge": "ton"}
+
+
+# --- Lesend: welche Reels bleiben bei Sales (fuer die Rueckfrage vor dem Loeschen) ---------------------
+
+BLEIBT = "/api/pult/video/loeschen/bleibt-bei-sales"
+R1, R2 = "0123abcd-1111-4111-8111-111111111111", "0123abcd-2222-4222-8222-222222222222"
+
+
+def test_bleibt_schluessel_pflicht(db, c):
+    for kopf in ({}, {"X-Pult-Key": "falsch"}):
+        assert c.get(BLEIBT, headers=kopf, params={"mandant": FIRMA}).status_code == 401
+    assert not db.sql
+
+
+@pytest.mark.parametrize("params", [{}, {"mandant": ""}, {"mandant": "../x"}, {"mandant": "a b"}])
+def test_bleibt_firma_pflicht_ohne_sql(db, c, params):
+    assert c.get(BLEIBT, headers=P, params=params).status_code == 422
+    assert not db.sql
+
+
+def test_bleibt_ein_aufruf_der_lesenden_funktion(db, c):
+    db.antworten = [[{"ergebnis": [R1, R2]}]]
+    r = c.get(BLEIBT, headers=P, params={"mandant": FIRMA})
+    assert r.status_code == 200 and r.json() == {"ids": [R1, R2]}
+    (sql,) = db.sql                                       # genau ein Aufruf, kein eigenes SQL auf Tabellen
+    assert sql.startswith(f"SELECT marketing.video_sales_behaelt('{FIRMA}')")
+    assert not any(w in sql.upper() for w in ("DELETE", "INSERT", "UPDATE", " FROM ", "_LOESCHEN("))
+
+
+def test_bleibt_leere_liste(db, c):
+    db.antworten = [[{"ergebnis": []}]]
+    r = c.get(BLEIBT, headers=P, params={"mandant": FIRMA})
+    assert r.status_code == 200 and r.json() == {"ids": []}
+
+
+def test_bleibt_json_als_text(db, c):
+    db.antworten = [[{"ergebnis": json.dumps([R2])}]]
+    r = c.get(BLEIBT, headers=P, params={"mandant": FIRMA})
+    assert r.status_code == 200 and r.json() == {"ids": [R2]}
+
+
+@pytest.mark.parametrize("roh", [None, "kein json", '{"ids": []}', {"ids": [R1]}, 7, [R1, 7], [None], [[R1]],
+                                 "null"])
+def test_bleibt_unbrauchbar_503(db, c, roh):
+    db.antworten = [[{"ergebnis": roh}]]
+    r = c.get(BLEIBT, headers=P, params={"mandant": FIRMA})
+    assert r.status_code == 503 and r.json()["detail"] == "Marketing-Datenbank nicht erreichbar"
+
+
+def test_bleibt_keine_zeile_oder_db_fehler_503(db, c):
+    db.antworten = [[]]
+    assert c.get(BLEIBT, headers=P, params={"mandant": FIRMA}).status_code == 503
+    db.fehler = [RuntimeError("Verbindung weg")]
+    r = c.get(BLEIBT, headers=P, params={"mandant": FIRMA})
+    assert r.status_code == 503 and "Verbindung" not in r.text
+
+
+def test_bleibt_kein_anderer_weg_faengt_den_pfad(db, c):
+    # /api/pult/video/... gehoert sonst video.py (GET "", /bilder, /material; POST /{aid}/...): der Pfad
+    # muss in der echten App bei diesem Weg ankommen, nicht als {aid} oder 405 woanders
+    treffer = [r for r in server.app.routes
+               if getattr(r, "path", None) == BLEIBT and "GET" in (getattr(r, "methods", None) or ())]
+    assert len(treffer) == 1 and treffer[0].endpoint is loeschen.pult_reels_bleiben_bei_sales
+    db.antworten = [[{"ergebnis": [R1]}]]
+    r = c.get(BLEIBT, headers=P, params={"mandant": FIRMA})
+    assert r.status_code == 200 and r.json() == {"ids": [R1]} and len(db.sql) == 1
+
+
+def test_bleibt_aufruf_im_prozess(db):
+    db.antworten = [[{"ergebnis": [R1]}]]
+    assert loeschen.pult_reels_bleiben_bei_sales(mandant=FIRMA, x_pult_key=PK) == {"ids": [R1]}

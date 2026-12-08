@@ -2,8 +2,8 @@
 
 Die Regeln stehen in Migration 105 (db/105_reels_folgen_loeschen.sql): nur der eigene Mandant, nur Erledigtes,
 kein laufender Neubau oder offener Auftrag; eine Absage ist ``{"ok": false, "grund": ...}`` (HTTP 200, keine
-Datei wird angefasst). Diese Schicht ruft nur die vier Loeschfunktionen der Migration auf, nie eigenes SQL auf
-Tabellen, und je Anfrage genau eine.
+Datei wird angefasst). Diese Schicht ruft nur die Funktionen der Migration auf (die vier Loeschfunktionen und
+lesend ``video_sales_behaelt`` fuer die Rueckfrage), nie eigenes SQL auf Tabellen, und je Anfrage genau eine.
 
 Danach entfernt ``medienablage.entfernen`` die Dateien aus der Liste ``dateien``: immer aus der eigenen Ablage der
 Firma, aus der Ablage der Laeden nur, wenn Sales sie nicht mehr braucht (``sales_behaelt`` ausdruecklich falsch).
@@ -27,7 +27,7 @@ import os
 from fastapi import APIRouter, Body, Header, HTTPException
 
 from spaces.marketing.api import medienablage
-from spaces.marketing.api.pult import _mandant_pflicht, _schluessel, _schreiben, _uuid_oder_404, lit
+from spaces.marketing.api.pult import _lesen_einer, _mandant_pflicht, _schluessel, _schreiben, _uuid_oder_404, lit
 
 log = logging.getLogger(__name__)
 
@@ -147,3 +147,22 @@ def pult_reels_aufraeumen(payload: dict = Body(...), x_pult_key: str | None = He
 def pult_folgen_aufraeumen(payload: dict = Body(...), x_pult_key: str | None = Header(None)):
     """Alle fehlgeschlagenen Folgen (fehler, abgebrochen) der Firma loeschen. Antwort {anzahl, dateien_entfernt}."""
     return _aufraeumen("folge", payload, x_pult_key)
+
+
+# GET mit zwei festen Teilen: trifft keinen Weg aus video.py (GET "", /bilder, /material; POST /{aid}/...)
+@pult_router.get("/video/loeschen/bleibt-bei-sales")
+def pult_reels_bleiben_bei_sales(mandant: str | None = None, x_pult_key: str | None = Header(None)):
+    """Lesend: erledigte Reels der Firma, deren Datei beim Loeschen bei Sales bleibt. Antwort {ids: [uuid, ...]}.
+    Eine unbrauchbare Antwort der Datenbank ist 503, nie eine geratene (leere) Liste."""
+    _schluessel(x_pult_key)
+    m = _mandant_pflicht(mandant)
+    zeile = _lesen_einer(lambda: f"SELECT marketing.video_sales_behaelt({lit(m)}) AS ergebnis")
+    roh = zeile.get("ergebnis") if isinstance(zeile, dict) else None
+    if isinstance(roh, str):
+        try:
+            roh = json.loads(roh)
+        except ValueError:
+            roh = None
+    if not isinstance(roh, list) or not all(isinstance(i, str) for i in roh):
+        raise HTTPException(503, _NICHT_ERREICHBAR)
+    return {"ids": roh}

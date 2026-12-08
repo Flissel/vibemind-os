@@ -16,7 +16,11 @@ FUNKTIONEN = {
     "marketing.ton_loeschen": "marketing.ton_loeschen(uuid, text)",
     "marketing.video_loeschen_fehlgeschlagene": "marketing.video_loeschen_fehlgeschlagene(text)",
     "marketing.ton_loeschen_fehlgeschlagene": "marketing.ton_loeschen_fehlgeschlagene(text)",
+    "marketing.video_bleibt_bei_sales": "marketing.video_bleibt_bei_sales(uuid, text)",
+    "marketing.video_sales_behaelt": "marketing.video_sales_behaelt(text)",
 }
+LOESCHFUNKTIONEN = ("marketing.video_loeschen", "marketing.ton_loeschen", "marketing.video_loeschen_fehlgeschlagene",
+                    "marketing.ton_loeschen_fehlgeschlagene")
 GRUENDE = ("unbekannt", "laeuft", "neubau", "auftrag")
 
 
@@ -53,15 +57,42 @@ def test_ohne_drop_grant_definer_und_tabellenaenderung():
     assert not re.search(r"CREATE\s+FUNCTION", s, flags=re.IGNORECASE)
 
 
-def test_genau_die_vier_funktionen_in_plpgsql():
+def test_genau_die_sechs_funktionen():
     s = _sql()
     f = _funktionen(s)
     assert set(f) == set(FUNKTIONEN)
-    assert len(re.findall(r"CREATE\s+OR\s+REPLACE\s+FUNCTION", s)) == 4
-    for name, teil in f.items():
-        kopf = teil.split("AS $$", 1)[0]
+    assert len(re.findall(r"CREATE\s+OR\s+REPLACE\s+FUNCTION", s)) == 6
+    # die vier Loeschfunktionen schreiben (plpgsql, jsonb)
+    for name in LOESCHFUNKTIONEN:
+        kopf = f[name].split("AS $$", 1)[0]
         assert "LANGUAGE plpgsql" in kopf, name
         assert re.search(r"RETURNS\s+jsonb\b", kopf), name
+        assert "STABLE" not in kopf, name
+
+
+def test_lesende_funktionen_fuer_die_rueckfrage():
+    s = _sql()
+    kopfkommentar = s.split("BEGIN;", 1)[0]
+    assert "video_bleibt_bei_sales" in kopfkommentar and "video_sales_behaelt" in kopfkommentar
+    f = _funktionen(s)
+    h = f["marketing.video_bleibt_bei_sales"]
+    kopf = h.split("AS $$", 1)[0]
+    assert h.startswith("marketing.video_bleibt_bei_sales(p_id uuid, p_datei text)")
+    assert re.search(r"RETURNS\s+boolean\b", kopf) and "STABLE" in kopf
+    # genau die Regel fuer sales_behaelt: Auftragsbuch erzeugt/wartet_freigabe/fertig oder Versand offen/angenommen
+    assert "auftrag.auftraege" in h and "ergebnis->>'video' = p_id::text" in h
+    assert "stand IN ('erzeugt', 'wartet_freigabe', 'fertig')" in h
+    assert "p_datei IS NOT NULL" in h and "medien_datei = p_datei" in h
+    assert "marketing.versandauftraege" in h and "status IN ('offen', 'angenommen')" in h
+    assert "::uuid" not in h and "DELETE" not in h.upper() and "INSERT" not in h.upper()
+    lst = f["marketing.video_sales_behaelt"]
+    kopf = lst.split("AS $$", 1)[0]
+    assert lst.startswith("marketing.video_sales_behaelt(p_mandant text)")
+    assert re.search(r"RETURNS\s+jsonb\b", kopf) and "STABLE" in kopf
+    assert "mandant = p_mandant" in lst and "status IN ('fertig', 'fehler', 'abgebrochen')" in lst
+    assert "archiviert" not in lst                       # archiviert oder nicht: beide zaehlen
+    assert "marketing.video_bleibt_bei_sales(" in lst and "'[]'::jsonb" in lst
+    assert "DELETE" not in lst.upper() and "INSERT" not in lst.upper()
 
 
 def test_zuordnung_bleibt_immer():
@@ -105,9 +136,13 @@ def test_video_regeln():
     assert "ergebnis->>'video' = " in v and "::text" in v
     assert "::uuid" not in v
     assert "stand IN ('offen', 'in_arbeit')" in v
-    assert "stand IN ('erzeugt', 'wartet_freigabe', 'fertig')" in v
-    assert "marketing.versandauftraege" in v and "status IN ('offen', 'angenommen')" in v
+    # die Regel fuer sales_behaelt steht nur im Helfer (an genau einer Stelle)
+    assert "behaelt := marketing.video_bleibt_bei_sales(a.id, a.datei);" in v
+    assert "'erzeugt'" not in v and "marketing.versandauftraege" not in v
     assert "medien_mandant" not in v
+    # der Kommentar zum Wettlauf mit dem Neubau nennt beide Ausgaenge
+    assert "kann nicht dazwischenkommen" not in v
+    assert "'neubau'" in v and "Fremdschluessel" in v and "bestellen.reel_nochmal" in v
     assert "INSERT INTO marketing.audit_log (actor, action, target_table, target_id, payload)" in v
     assert "'video_geloescht'" in v and "'marketing.video_auftraege'" in v and "'pult'" in v
     assert "DELETE FROM marketing.video_auftraege WHERE id = " in v
@@ -148,9 +183,16 @@ def test_verify_105_inhalt():
     assert "nie gegen die echte Datenbank" in v
     assert not re.search(r"^[ \t]*(BEGIN|COMMIT|ROLLBACK)[ \t]*;[ \t]*$", v, flags=re.IGNORECASE | re.MULTILINE)
     assert v.count("DO $$") == v.count("END $$;")
-    for n in range(1, 10):
+    for n in range(1, 11):
         assert f"105.{n}:" in v, n
-    assert "105.10:" not in v and "medien_zuordnung_loeschen" not in v
+    assert "105.11:" not in v and "medien_zuordnung_loeschen" not in v
+    # 10: die Liste fuer die Rueckfrage deckt sich mit sales_behaelt aus video_loeschen
+    zehn = v.split("-- 10:", 1)[1]
+    assert "marketing.video_sales_behaelt(" in zehn and "marketing.video_loeschen(" in zehn
+    assert "'[]'::jsonb" in zehn and "'abgebrochen'" in zehn and "'p105b'" in zehn
+    for f in ("marketing.video_bleibt_bei_sales(uuid,text)", "marketing.video_sales_behaelt(text)"):
+        assert f"'{f}'" in v, f
+    assert v.index("-- 10:") < v.index("SELECT 'verify_105 ok'")
     # nach jedem erfolgreichen Loeschen ist die Zuordnung noch da: Video und Ton, mit und ohne sales_behaelt
     for teil in ("105.3: Medien-Zuordnung", "105.4: Medien-Zuordnung", "105.6: Medien-Zuordnung",
                  "105.8: Medien-Zuordnung", "105.8: Versand"):

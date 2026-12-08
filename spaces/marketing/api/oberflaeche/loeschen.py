@@ -85,14 +85,22 @@ def _geteilt(stand: dict | None, aid: str) -> bool:
     return any(isinstance(z, dict) and z.get("status") in GETEILT_LAEUFT for z in stand.get(aid) or [])
 
 
-def knopf(k: Kontext, art: str, a: dict, stand: dict | None = None, reiter: str = "") -> str:
-    """In der Karte: "Löschen" als Aufklapper mit Rueckfrage, nur fuer Eintraege, die nicht laufen."""
+def knopf(k: Kontext, art: str, a: dict, stand: dict | None = None, reiter: str = "",
+          bei_sales: frozenset | set | None = frozenset()) -> str:
+    """In der Karte: "Löschen" als Aufklapper mit Rueckfrage, nur fuer Eintraege, die nicht laufen.
+
+    bei_sales: IDs, deren Datei bei Sales bleibt (marketing.video_sales_behaelt, z. B. Reel aus einem
+    Sales-Auftrag). None heisst "unbekannt": dann fuer Reels gar kein Knopf, denn niemand soll endgueltig
+    loeschen, ohne zu wissen, was liegen bleibt (faengt auch ab, dass Migration 105 noch fehlt)."""
     aid, st = str(a.get("id") or ""), str(a.get("status") or "")
     if not bestellen._gueltige_id(aid) or st not in LOESCHBAR:
         return ""
+    if art == "reel" and bei_sales is None:
+        return ""
     feld = (f'<input type="hidden" name="reiter" value="{e(reiter)}">'
             if art == "reel" and reiter in REITER else "")
-    sales = f'<p class="meta">{e(k.t(TEXTE, "frage_sales"))}</p>' if _geteilt(stand, aid) else ""
+    bleibt = _geteilt(stand, aid) or aid in (bei_sales or ())
+    sales = f'<p class="meta">{e(k.t(TEXTE, "frage_sales"))}</p>' if bleibt else ""
     return (f'<details class="aufklapp loeschen"><summary>{e(k.t(TEXTE, "loeschen"))}</summary>'
             f'<form method="post" action="{e(_seite(art))}/{e(aid)}/loeschen" class="anlegen">{bestellen._csrf()}'
             f'{feld}<p class="meta">{e(k.t(TEXTE, "frage"))}</p>{sales}'
