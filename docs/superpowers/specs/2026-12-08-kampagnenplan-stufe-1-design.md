@@ -107,7 +107,9 @@ meeting, won, lost`.
 | `geplant` | Ein Mensch hat Ja gesagt. |
 | `laeuft`, `abgeschlossen`, `abgesagt` | wie bisher |
 
-Der Stand `geplant` wird nur über das Ja erreicht (`kampagne_entscheiden('bestaetigen')`).
+In der Marketing-Oberfläche und für den Agenten wird der Stand `geplant` nur über das Ja erreicht
+(`kampagne_entscheiden('bestaetigen')`). `kampagne_status` (Pult-Route, alte Sales-Seite) kann einen Stand
+weiter direkt setzen; das bleibt so.
 
 Erlaubte Übergänge und wo sie durchgesetzt werden (alles in den DB-Funktionen, nicht nur auf der Seite):
 
@@ -183,9 +185,10 @@ Wegwerf-Datenbank läuft.
 
 `scripts/migration_probe.py` läuft gegen die echte Datenbank (in ROLLBACK). Das ist in diesem Bau nicht
 erlaubt. Stattdessen: ein Wegwerf-Postgres am eigenen Rechner (PostgreSQL 16 ist installiert:
-`C:\Program Files\PostgreSQL\16\bin`, eigener Datenordner im Temp-Verzeichnis über `initdb`, eigener freier
-Port auf 127.0.0.1, nach dem Lauf gestoppt und gelöscht). Der laufende Dienst auf Port 5432 wird nicht
-berührt. Eingespielt wird ein kleiner Unterbau (`tests/hilfen/unterbau_103.sql`: Schema `marketing`,
+`C:\Program Files\PostgreSQL\16\bin`, eigener Datenordner auf C: über `initdb`, nur 127.0.0.1, freier Port zur Laufzeit
+gesucht, nach dem Lauf gestoppt und gelöscht). Gestoppt wird nur mit `pg_ctl -D <eigener Ordner> stop`, nie
+über Prozessnamen oder Muster: Der Dienst `postgresql-x64-16` auf Port 5432 und die Wegwerf-Datenbanken der
+Geschwister-Sitzungen gehören nicht zu diesem Bau. Eingespielt wird ein kleiner Unterbau (`tests/hilfen/unterbau_103.sql`: Schema `marketing`,
 `mandanten` und `inhalte` mit den Spalten, die 071 und 095 brauchen), dann 071, 095, 103, dann `verify_103`.
 Ein Test `tests/test_migration_103.py` macht das, wenn `MARKETING_TEST_PG_BIN` auf den bin-Ordner zeigt, und
 überspringt sich sonst mit Grund. Die Probe gegen die echte Datenbank gehört zum Ausrollen.
@@ -251,7 +254,9 @@ Sales).
 ## Agent-Werkzeuge (`claw/werkzeuge.py`)
 
 Angemeldet an zwei Stellen, die ein Test gleich hält (`claw/tests/test_shim_freigabeliste.py`): im Tupel
-`WERKZEUGE` in `claw/server.py` und in `allowedTools` in `claw/shim/marketing-mcp.json`.
+`WERKZEUGE` in `claw/server.py` und in `allowedTools` in `claw/shim/marketing-mcp.json`. Die vier neuen
+Werkzeuge stehen in beiden Listen direkt hinter `kampagne_geplant`, nicht am Listenende (Auflage der
+Koordination: am Ende hängen andere Sitzungen an).
 
 | Werkzeug | Tut |
 |---|---|
@@ -267,8 +272,22 @@ Angemeldet an zwei Stellen, die ein Test gleich hält (`claw/tests/test_shim_fre
 dieselbe Abfolge): Der Auftragstext des Kampagnen-Arbeiters wird ergänzt: `wunsch` beachten, dann
 `zielgruppe_zaehlen` (bei Zielgruppe `sales`), `kampagne_ausschreiben` (nur leere Felder füllen, außer der
 Wunsch verlangt anderes), Beiträge vorschlagen (auch `sales`-Schritte, etwa für Kontakte ohne Einwilligung),
-dann `kampagne_geplant`. In Tests wird kein Modell gerufen; geprüft wird nur, dass der Text die Werkzeuge
-nennt.
+dann `kampagne_geplant`. Der Text sagt auch: Lehnt `kampagne_geplant` ab, weil die Kampagne nicht mehr in
+Planung ist, wird nicht wiederholt. In Tests wird kein Modell gerufen; geprüft wird nur, dass der Text die
+Werkzeuge nennt. Ein echter Lauf des Arbeiters braucht ein eigenes Ja des Betreibers.
+
+**Bremse für das Abo (`kampagnen_runde`), vorbehaltlich des Ja des Betreibers.** Heute fragt der Arbeiter das
+Modell alle 600 s, solange irgendeine Kampagne `in_planung` ist. Bleibt eine hängen (Lauf bricht ab,
+`kampagne_geplant` wird nicht erreicht), kostet das alle zehn Minuten einen Aufruf. Neu kommen über „Neu planen
+lassen“ und das Anlegen durch den Agenten mehr Kampagnen dorthin. Die Bremse: Der Arbeiter merkt sich einen
+Abdruck der offenen Kampagnen (je Kampagne Kennung, `wunsch` und Zahl der Beiträge) und wann er dafür zuletzt
+das Modell gefragt hat. Ist der Abdruck unverändert, fragt er frühestens nach
+`MARKETING_KAMPAGNEN_PAUSE_S` (Vorgabe 3600) erneut. Ändert sich etwas (neue Kampagne, neuer Wunsch, neue
+Beiträge), gilt wieder der normale Takt. Der Abdruck lebt im Prozess; nach einem Neustart wird einmal gefragt.
+
+**Der Arbeiter sieht nur `in_planung`.** `kampagnen_offen` fragt `?status=in_planung`, und die Vorgabe der
+Agent-Route bleibt `in_planung`. Wartende Kampagnen im Stand `vorschlag` lösen keine neue Runde aus. Ein Test
+hält beides fest.
 
 ## Schnittstelle zum gemeinsamen Marketing-Chat
 
@@ -372,10 +391,13 @@ Mi 16.12.  Video       Kurzfilm aus der Backstube  Vorschlag
 ### `daten.py`, `__init__.py`, `huelle.py` (geteilte Dateien, nur anfügen)
 
 - `daten.py`: `kampagne`, `kampagne_aendern`, `kampagne_entscheiden`, `kampagne_beitrag`,
-  `zielgruppe_zahlen` am Ende des Plan-Abschnitts.
-- `__init__.py`: Import von `kampagne`, vier Routen in einem eigenen Block, Eintrag in `MODULE_MIT_TEXTEN`.
+  `zielgruppe_zahlen` am Ende des Plan-Abschnitts (hinter `kampagne_status`), nicht am Dateiende.
+- `__init__.py`: Import von `kampagne`, vier Routen direkt hinter den vorhandenen Plan-Routen (heute Zeilen 63
+  bis 66), Eintrag in `MODULE_MIT_TEXTEN`. Nicht am Dateiende: dort haben `cc/mk-loeschen` und
+  `cc/mk-lange-videos` schon angefügt.
 - `huelle.py`: ein benannter CSS-Block `/* mk-kampagnenplan */` am Ende von `STIL` (Steckbrief als zweispaltige
-  Liste, Zeile eines Beitrags, Bereich „Wartet auf dich“).
+  Liste, Zeile eines Beitrags, Bereich „Wartet auf dich“). Zwei Geschwister-Zweige haben dort ebenfalls
+  angefügt; den Konflikt löst die Koordination beim Zusammenführen.
 
 ## Tests (alle mit erfundenen Daten, kein Modell, keine echte Datenbank)
 
@@ -395,9 +417,10 @@ Mi 16.12.  Video       Kurzfilm aus der Backstube  Vorschlag
 
 1. Erst die Probe gegen die echte Datenbank in ROLLBACK (`migration_probe` mit 103 und `verify_103`), dann
    Migration 103.
-2. Neustart der Marketing-API (Seite und Routen).
-3. Neustart von marketing-claw und des Telegram-Arbeiters (neue Werkzeuge, neuer Auftragstext).
-4. Kein Schritt in Sales nötig.
+2. Neustart der Marketing-API (Seite und Routen), von marketing-claw und des Telegram-Arbeiters (neue
+   Werkzeuge, neuer Auftragstext), **alle drei zusammen**. Läuft der alte Auftragstext gegen die neue API,
+   meldet er „geplant“, obwohl die Kampagne auf das Ja wartet.
+3. Kein Schritt in Sales nötig.
 
 Reihenfolge: erst die Migration, dann die Dienste. Die neue API liest die neuen Spalten; vor der Migration
 gestartet, schlägt das Lesen der Kampagnen fehl.
@@ -429,6 +452,13 @@ gestartet, schlägt das Lesen der Kampagnen fehl.
 - Unbestätigte Sales-Schritte erscheinen im Morgen-Bericht als Vorschlag (bestehendes Verhalten).
 - Die Migration wird an einem Wegwerf-Postgres geprobt, nicht an der echten Datenbank.
 - Zahlen zur Zielgruppe zählen Archivierte nicht mit.
+
+## Abstimmung mit der Koordination (08.12.2026)
+
+Die Koordination hat den Entwurf gelesen und zugestimmt, mit Auflagen, die oben eingearbeitet sind: Platz der
+Werkzeuge und Routen in den geteilten Dateien, Bedingungen für das Wegwerf-Postgres, gemeinsamer Neustart der
+drei Dienste, Test für „der Arbeiter sieht nur `in_planung`“. Die Bremse in `kampagnen_runde` ist ihre
+Empfehlung; ob sie in Stufe 1 kommt, entscheidet der Betreiber.
 - Streichen je Beitrag statt einer Abwahlliste beim Bestätigen.
 - Stufen sind `leads.status`; Art ist `firma`, `person` oder alle.
 - Die zwei Formulare bleiben als Notweg.
