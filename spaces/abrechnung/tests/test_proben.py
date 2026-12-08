@@ -298,14 +298,14 @@ class _KaputterPool:
     """Ein Pool, dessen Verbindung mit dem Text der Datenbank-Bibliothek scheitert (ohne Netz)."""
 
     def connection(self, *args, **kwargs):
-        raise psycopg.OperationalError('connection to server at "10.1.2.3", port 5432 failed: user "geheim"')
+        raise psycopg.OperationalError('connection to server at "192.0.2.10", port 5432 failed: user "geheim"')
 
 
 def test_speicher_probe_ohne_datenbank_nennt_keinen_rohtext():
     ergebnis = speicher_probe.probe(_KaputterPool(), ORG)  # type: ignore[arg-type]
     assert ergebnis and not any(ok for _, ok in ergebnis)
     text = json.dumps(ergebnis)
-    assert "10.1.2.3" not in text and "geheim" not in text and "5432" not in text
+    assert "192.0.2.10" not in text and "geheim" not in text and "5432" not in text
     assert ("fassungen lesen: Gestoert", False) in ergebnis
     assert ("isolation pruefen: OperationalError", False) in ergebnis
     assert ("schema_002 pruefen: OperationalError", False) in ergebnis
@@ -314,15 +314,15 @@ def test_speicher_probe_ohne_datenbank_nennt_keinen_rohtext():
 
 def test_speicher_probe_main_ohne_rohtext_im_log(tmp_path, monkeypatch, capsys):
     """Der Pool schreibt Verbindungsfehler ins Log, mit Rechner, Port und Benutzer; main schweigt ihn."""
-    (tmp_path / "dsn").write_text("postgresql://abrechnung_dienst:wort@10.1.2.3:5432/db\r\n", encoding="utf-8")
+    (tmp_path / "dsn").write_text("postgresql://abrechnung_dienst:wort@192.0.2.10:5432/db\r\n", encoding="utf-8")
 
     class Pool:
         def __init__(self, dsn, **kwargs):
-            assert dsn == "postgresql://abrechnung_dienst:wort@10.1.2.3:5432/db"
+            assert dsn == "postgresql://abrechnung_dienst:wort@192.0.2.10:5432/db"
             assert kwargs.get("open") is False
 
         def open(self, wait=False, timeout=0.0):
-            logging.getLogger("psycopg.pool").warning('error connecting: server at "10.1.2.3", user "geheim"')
+            logging.getLogger("psycopg.pool").warning('error connecting: server at "192.0.2.10", user "geheim"')
             raise speicher_probe.PoolTimeout("pool initialization incomplete after 10.0 sec")
 
         def close(self, timeout=0.0):
@@ -333,7 +333,7 @@ def test_speicher_probe_main_ohne_rohtext_im_log(tmp_path, monkeypatch, capsys):
     code = speicher_probe.main(env)
     ausgabe = "".join(capsys.readouterr())
     assert code == 1 and "Datenbank" in ausgabe
-    assert "10.1.2.3" not in ausgabe and "geheim" not in ausgabe and "wort" not in ausgabe
+    assert "192.0.2.10" not in ausgabe and "geheim" not in ausgabe and "wort" not in ausgabe
 
 
 @pytest.mark.parametrize("env,name", [
@@ -382,7 +382,7 @@ def test_rechte_wie_in_der_anleitung(vorlage):  # noqa: F811
 # --- Probe der Quellen (Attrappen, kein Netz, keine Datenbank) -----------------------------------
 
 DEPLOY = test_deploy.DIENST / "deploy"
-DSN_ERFUNDEN = "postgresql://abrechnung_dienst:wort-geheim@10.1.2.3:5432/db"
+DSN_ERFUNDEN = "postgresql://abrechnung_dienst:wort-geheim@192.0.2.10:5432/db"
 PM_URL_HTTPS = "https://pm.example.invalid/mcp"            # die Einstellung verlangt https zu einem fremden Rechner
 
 
@@ -439,7 +439,7 @@ class _SalesPoolOhneFunktion:
 
     def connection(self, *args, **kwargs):
         raise psycopg.errors.UndefinedFunction(
-            'function sales.lead_fuer_abrechnung(uuid) does not exist at "10.1.2.3" user "geheim"')
+            'function sales.lead_fuer_abrechnung(uuid) does not exist at "192.0.2.10" user "geheim"')
 
 
 def test_quellen_probe_fehler(caplog):
@@ -453,7 +453,7 @@ def test_quellen_probe_fehler(caplog):
     zeilen = aus.getvalue().splitlines()
     assert zeilen == ["FEHLER pm-claw digest", "FEHLER sales kontakt lesen", "FEHLER sales mails lesen"]
     text = aus.getvalue() + json.dumps(ergebnis) + caplog.text
-    for geheim in (PM_TOKEN, PM_URL, "pm.example.invalid", "10.1.2.3", "geheim", "does not exist"):
+    for geheim in (PM_TOKEN, PM_URL, "pm.example.invalid", "192.0.2.10", "geheim", "does not exist"):
         assert geheim not in text, geheim
 
 
@@ -494,7 +494,7 @@ class _ProbePool:
 
     def open(self, wait=False, timeout=0.0):
         if _ProbePool.oeffnen_scheitert:
-            logging.getLogger("psycopg.pool").warning('error connecting: server at "10.1.2.3", user "geheim"')
+            logging.getLogger("psycopg.pool").warning('error connecting: server at "192.0.2.10", user "geheim"')
             raise quellen_probe.PoolTimeout("pool initialization incomplete after 10.0 sec")
 
     def connection(self, *args, **kwargs):
@@ -533,7 +533,7 @@ def test_quellen_probe_main_ganz_durch(tmp_path, monkeypatch, capsys, probe_pool
     [(dsn, kwargs)] = probe_pool.gesehen
     assert dsn == DSN_ERFUNDEN and kwargs["kwargs"] == {"options": ZEITGRENZEN} and kwargs["open"] is False
     assert kwargs["max_size"] == 1
-    for geheim in (PM_TOKEN, "pm.example.invalid", "10.1.2.3", "geheim", "does not exist"):
+    for geheim in (PM_TOKEN, "pm.example.invalid", "192.0.2.10", "geheim", "does not exist"):
         assert geheim not in ausgabe.out + ausgabe.err, geheim
 
 

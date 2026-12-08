@@ -497,8 +497,11 @@
     // Wie bei einer Eingabe: Der Knopf richtet sich nach dem Namen.
     nameFeld.dispatchEvent(new Event("input"));
 
+    // Hat ein Weg gefuellt und der andere ist gescheitert, sagt der Hinweis beides: Die Felder sind
+    // nicht leer, also darf er nicht nur „nicht moeglich“ sagen.
     const fehler = [kontakt.fehler, projekt.fehler].filter(Boolean);
-    hinweis.textContent = fehler.length ? "Vorausfüllen nicht möglich: " + fehler.join(" ")
+    hinweis.textContent = fehler.length && gefuellt ? "Teilweise vorausgefüllt, bitte prüfen. Nicht möglich: " + fehler.join(" ")
+      : fehler.length ? "Vorausfüllen nicht möglich: " + fehler.join(" ")
       : gefuellt ? "Vorausgefüllt aus Sales und Aufträge. Bitte prüfen." : "";
     hinweis.hidden = !hinweis.textContent;
   }

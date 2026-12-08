@@ -376,6 +376,8 @@ Platzhalter dieses Abschnitts:
 - `<pm-claw-ordner>`: der Ordner von pm-claw auf dem Mini-PC (dort liegen seine Compose-Datei und seine `.env`);
   `<pm-mcp-port>`: der Port, auf dem pm-mcp an `127.0.0.1` lauscht.
 - `<voriger-pm-claw-stand>`: der Commit von pm-claw, aus dem das laufende pm-mcp vor diesem Abschnitt gebaut war.
+- `<bekannter-projekt-slug>`: der Slug eines Projekts in pm-claw, zu dem es in der Abrechnung schon einen Entwurf
+  an ein Projekt mit Sales-Kontakt gibt (die Spalte `projekt_ref` des Angebots).
 
 1. **Gleiche Datenbank?**
    `printf '%s\n' "SELECT string_agg(nspname, ',' ORDER BY nspname) FROM pg_namespace WHERE nspname IN ('abrechnung', '<sales-schema>');" | <psql> -At`
@@ -415,8 +417,10 @@ Platzhalter dieses Abschnitts:
    anhalten und klären. Ist `laufzeit/pm-token` ein leeres Verzeichnis (Docker legt es an, solange die Datei fehlt,
    siehe „Nicht geprüft, offene Punkte“), es zuerst mit `rmdir` entfernen. Dann
    `( umask 077; openssl rand -hex 32 > laufzeit/pm-token )`, danach
-   `printf 'PM_TOKEN_ABRECHNUNG=%s\n' "$(cat laufzeit/pm-token)" >> <pm-claw-ordner>/.env`. Nichts davon erscheint in
-   einer Ausgabe. Das Token steht nur in diesen beiden Dateien; `laufzeit/pm-token` gehört nie ins Repo.
+   `[ -z "$(tail -c1 <pm-claw-ordner>/.env)" ] || echo >> <pm-claw-ordner>/.env; printf 'PM_TOKEN_ABRECHNUNG=%s\n' "$(cat laufzeit/pm-token)" >> <pm-claw-ordner>/.env`.
+   Der erste Teil setzt ein Zeilenende, falls die `.env` ohne eines endet; sonst klebte das Token an der letzten
+   Zeile. Nichts davon erscheint in einer Ausgabe. Das Token steht nur in diesen beiden Dateien; `laufzeit/pm-token`
+   gehört nie ins Repo.
 7. **Eigenes Ja des Betreibers:** pm-mcp aus dem Stand von pm-claw bauen und mit dem neuen Token neu erzeugen, auf
    dem Mini-PC, während dort nichts anderes baut: zuerst `cd <pm-claw-ordner> && docker compose build pm-mcp`, danach
    `cd <pm-claw-ordner> && docker compose up -d --no-deps pm-mcp`. Ohne den Bau startete `up` nur das alte Abbild,
@@ -455,7 +459,17 @@ Platzhalter dieses Abschnitts:
     `docker logs abrechnung 2>&1 | grep 'Abrechnung startet' | tail -n 1` am Ende `Aufträge an`. Steht dort `AUS` oder
     `FEHLER`: anhalten und klären; führt das nicht weiter, gelten unter „Rückweg“ die ersten drei Punkte. Dieser
     Schritt liest nur und ändert nichts.
-14. **Eigenes Ja des Betreibers:** Rauchprobe wie Migration 002, Schritt 9. Der Dienst nennt dieselbe Stufe wie
+14. **Vorausfüllen in der Seite:** Die Probe der Quellen fragt pm-claw nur nach `digest`; ob die Seite Kontakt und
+    Projekt wirklich liest, zeigt erst ein Angebot. Der Betreiber öffnet von Hand in der Abrechnung, angemeldet als
+    Mitglied, das Angebote senden darf, einen vorhandenen Entwurf mit Sales-Kontakt an das Projekt
+    `<bekannter-projekt-slug>` (in der Liste „Projekt `<bekannter-projekt-slug>`“). Erwartet: Unter den Feldern steht
+    „Vorausgefüllt aus Sales und Aufträge. Bitte prüfen.“, der Name des Empfängers ist gefüllt (aus dem Sales-Kontakt),
+    und die Anschrift trägt die Rechnungsadresse des Projekts aus Aufträgen (K3, wenn sie dort beantwortet ist). Nicht
+    auf „Senden“ klicken und nichts speichern; die Seite danach ohne Speichern verlassen. Steht dort „Vorausfüllen
+    nicht möglich“ oder „Teilweise vorausgefüllt“, nennt der Hinweis den Satz des Dienstes: anhalten und mit den
+    Hinweisen zu den `FEHLER`-Zeilen aus Schritt 13 klären. Gibt es keinen solchen Entwurf, entfällt dieser Schritt;
+    ein Entwurf wird dafür nicht angelegt. Dieser Schritt liest nur und ändert nichts.
+15. **Eigenes Ja des Betreibers:** Rauchprobe wie Migration 002, Schritt 9. Der Dienst nennt dieselbe Stufe wie
     vorher.
 
 ## Rückweg

@@ -731,7 +731,8 @@ def test_runbook_lesewege_schritte() -> None:
              ("wie Migration 002, Schritt 1", JA),
              ("`ABRECHNUNG_TAG=<Git-Kurz-SHA> docker compose build abrechnung`", JA),
              ("`ABRECHNUNG_TAG=<Git-Kurz-SHA> docker compose up -d --no-deps abrechnung`", JA),
-             ("deploy.quellen_probe", LIEST), ("Rauchprobe wie Migration 002, Schritt 9", JA)]
+             ("deploy.quellen_probe", LIEST), ("<bekannter-projekt-slug>", LIEST),
+             ("Rauchprobe wie Migration 002, Schritt 9", JA)]
     assert [schritt(stelle) for stelle, _ in folge] == list(range(len(schritte)))
     for (_, marke), s in zip(folge, schritte):
         assert marke in s, s[:70]
@@ -760,6 +761,10 @@ def test_runbook_lesewege_schritte() -> None:
     token = schritte[schritt("laufzeit/pm-token")]
     assert "`( umask 077; openssl rand -hex 32 > laufzeit/pm-token )`" in token
     assert "PM_TOKEN_ABRECHNUNG" in token and "<pm-claw-ordner>/.env" in token and "nie ins Repo" in token
+    # Endet die `.env` ohne Zeilenende, klebte das Token an der letzten Zeile: erst das Zeilenende, dann das
+    # Token, in einem Befehl, der nichts ausgibt.
+    assert ("`[ -z \"$(tail -c1 <pm-claw-ordner>/.env)\" ] || echo >> <pm-claw-ordner>/.env; "
+            "printf 'PM_TOKEN_ABRECHNUNG=%s\\n' \"$(cat laufzeit/pm-token)\" >> <pm-claw-ordner>/.env`") in token
     # Der Hinweis in der Rechtepruefung nennt nur den zweiten Punkt des Rueckwegs (REVOKE).
     assert "den zweiten Punkt des Rückwegs (`REVOKE`)" in rechte and "ersten und zweiten" not in rechte
 
@@ -800,6 +805,16 @@ def test_runbook_lesewege_schritte() -> None:
     assert "pm-claw `main` nach dem Merge von Teil B" in kopf and "`<voriger-pm-claw-stand>`" in kopf
     assert f"pm-mcp wird aus diesem Stand gebaut (Schritt {bau_nr})" in kopf
     assert f"Schritt {stand_nr} prüft den Stand, bevor ein Token entsteht" in kopf
+    # Die Seite von Hand: ein vorhandener Entwurf an ein Projekt, nichts senden oder speichern, bei einem
+    # Fehler die Hinweise der Probe der Quellen.
+    seite = schritte[schritt("<bekannter-projekt-slug>")]
+    assert "von Hand" in seite and "„Vorausgefüllt aus Sales und Aufträge. Bitte prüfen.“" in seite
+    assert "„Teilweise vorausgefüllt“" in seite and "Nicht auf „Senden“ klicken und nichts speichern" in seite
+    assert f"`FEHLER`-Zeilen aus Schritt {schritt('deploy.quellen_probe') + 1} klären" in seite
+    assert "ein Entwurf wird dafür nicht angelegt" in seite
+    assert "- `<bekannter-projekt-slug>`:" in _abschnitte()["Lesewege"]
+    rueckweg = " ".join(_abschnitte()["Rückweg"].split())
+    assert f"den Bau aus Lesewege, Schritt {bau_nr} nimmt" in rueckweg
     # Verweise aus den offenen Punkten zeigen auf die richtigen Schritte.
     offen = " ".join(_abschnitte()["Nicht geprüft, offene Punkte"].split())
     assert f"(Lesewege, Schritt {schritt('`401`') + 1})" in offen

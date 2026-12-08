@@ -1407,6 +1407,21 @@ def test_browser_vorausfuellen_scheitert_leise(tab):
     assert tab.fehler == []
 
 
+def test_browser_vorausfuellen_teilweise(browser):
+    """Sales antwortet, pm-claw ist nicht eingerichtet: Der Name steht da, die Anschrift bleibt leer, und
+    der Hinweis sagt beides, statt den gefuellten Namen mit „nicht möglich“ zu bestreiten."""
+    sales = _quellen_attrappen().sales
+    with contextmanager(_tab)(browser, "mensch", Quellen(pm=None, sales=sales)) as tab:
+        neu = _projekt_entwurf(tab.mensch, KONTAKT)
+        tab.oeffnen("/angebot?id=" + neu["id"])
+        hinweis = _vorausfuellen_hinweis(tab, PM_AUS)
+        assert hinweis.inner_text() == "Teilweise vorausgefüllt, bitte prüfen. Nicht möglich: " + PM_AUS
+        assert tab.page.get_by_label("Name des Empfängers", exact=True).input_value() == "Probe GmbH"
+        assert tab.page.get_by_label("Anschrift des Empfängers", exact=True).input_value() == "Erika Probe"
+        assert tab.knopf("Senden").is_enabled()
+        assert tab.page.locator("#meldung").is_hidden()
+
+
 def test_browser_vorausfuellen_ueberschreibt_keine_eingabe(tab_mit_quellen):
     """Gefuellt wird nur, was leer ist, wenn die Antwort ankommt: Die Antworten halten wir an, bis der
     Mensch den Namen getippt hat."""
