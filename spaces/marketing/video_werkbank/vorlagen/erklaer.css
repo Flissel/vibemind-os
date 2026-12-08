@@ -95,3 +95,9 @@
 .erklaer.figur-gross .v2 .inhalt { width: 1060px; }                                     /* Inhalt x 420-1340 */
 .erklaer.figur-gross .codezeilen { font-size: calc(26px * var(--s, 1)); }
 .erklaer.figur-gross .v2 .codezeilen { font-size: calc(22px * var(--s, 1)); }
+
+/* Bildschirm im Erklaervideo (08.12.2026): hoechstens 1300x620, damit Kopf, Bild und Unterschrift unter das Schild
+   passen; die Breite folgt dem Inhalt des Layouts oben und endet so in jeder Variante links vor der Figur. */
+.erklaer .bildschirm-bild { max-width: min(100%, 1300px); max-height: 620px; }
+.erklaer .t-bildschirm .kopf.mittel { font-size: calc(46px * var(--s, 1)); margin-bottom: 20px; }
+.erklaer .unterschrift { margin-top: 18px; font-size: 32px; }

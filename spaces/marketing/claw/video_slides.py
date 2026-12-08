@@ -18,11 +18,12 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from spaces.marketing.claw.schriften import REGISTER
+from spaces.marketing.claw.video_bild import DATEI_MAX as BILD_DATEI_MAX
 
 if TYPE_CHECKING:  # nur fuer Typen; zur Laufzeit kein Import des Sprech-Moduls
     from spaces.marketing.workers.video_stimme import Satz
 
-VORLAGEN = ("titel", "stichpunkte", "zahl", "zitat", "vergleich", "agenda", "code", "ausgaenge")
+VORLAGEN = ("titel", "stichpunkte", "zahl", "zitat", "vergleich", "agenda", "code", "ausgaenge", "bildschirm")
 FELDER: dict[str, tuple[str, ...]] = {
     "titel": ("zeile", "unterzeile"),
     "stichpunkte": ("ueberschrift", "punkte"),
@@ -32,6 +33,7 @@ FELDER: dict[str, tuple[str, ...]] = {
     "agenda": ("punkte", "aktiv"),
     "code": ("ueberschrift", "datei", "zeilen", "ab_zeile", "markiert"),
     "ausgaenge": ("ueberschrift", "tiefer", "seitlich", "zurueck", "zurueck_bei"),
+    "bildschirm": ("datei", "unterschrift", "ueberschrift"),     # ueberschrift freiwillig
 }
 CODE_ZEILEN_MIN, CODE_ZEILEN_MAX, CODE_ZEILE_MAX, CODE_DATEI_MAX = 2, 14, 92, 80
 SCHRITTE_MIN, SCHRITTE_MAX = 2, 5
@@ -57,6 +59,7 @@ _FARBE = re.compile(r"#[0-9A-Fa-f]{6}")
 _LOGO_ENDUNG = (".png", ".jpg", ".jpeg")
 GRUND, TEXT, LEISE = "#0D1117", "#F3F5F8", "#A9B2BF"
 _PUNKT_FELDER = {"punkte", "erklaerung", "zitat"}        # Obergrenze PUNKT_MAX; alle anderen Textfelder ZEILE_MAX
+_BILD_NAME = re.compile(r"[A-Za-z0-9_-]{1,40}\.(png|jpg|jpeg|webp)")   # Bild der Bildschirm-Folie neben der HTML-Datei
 
 
 @dataclass
@@ -134,6 +137,11 @@ def _felder_fehler(vorlage: str, f: dict) -> list[str]:
         bei = f.get("zurueck_bei")
         if bei not in (None, "") and not (isinstance(bei, str) and ZEITMARKE.fullmatch(bei)):
             fehler.append(f"{vorlage}: zurueck_bei ist eine Zeitmarke wie 4:10")
+    elif vorlage == "bildschirm":
+        _text_fehler(vorlage, "datei", f.get("datei"), BILD_DATEI_MAX, fehler)
+        _text_fehler(vorlage, "unterschrift", f.get("unterschrift"), PUNKT_MAX, fehler)
+        if f.get("ueberschrift") not in (None, ""):         # freiwillig; steht sie da, ist sie eine kurze Zeile
+            _text_fehler(vorlage, "ueberschrift", f.get("ueberschrift"), ZEILE_MAX, fehler)
     elif vorlage == "agenda":
         _punkte_fehler(vorlage, "punkte", f.get("punkte"), 3, 3, fehler)
         aktiv = f.get("aktiv")
@@ -393,6 +401,17 @@ def _inhalt(p: Schritt) -> str:
         return _fuellen(_baustein("ausgaenge.html"), {
             "ueberschrift": _e(f.get("ueberschrift")), "s_ueberschrift": _skala(f.get("ueberschrift"), 40),
             "karten": karten})
+    if v == "bildschirm":
+        # das Bild liegt als `bild_name` neben der HTML-Datei (video_rendern.szene_rendern kopiert es dorthin);
+        # ohne einen schlichten Dateinamen gibt es kein <img>, nur die Texte
+        name = f.get("bild_name")
+        bild = (f'<img class="bildschirm-bild" src="{_e(name)}" alt="">'
+                if isinstance(name, str) and _BILD_NAME.fullmatch(name) else "")
+        ueber = f.get("ueberschrift")
+        kopf = (f'<h2 class="kopf mittel rein" style="--s:{_skala(ueber, 40)}">{_e(ueber)}</h2>'
+                if isinstance(ueber, str) and ueber.strip() else "")
+        return _fuellen(_baustein("bildschirm.html"), {
+            "kopf": kopf, "bild": bild, "unterschrift": _e(f.get("unterschrift"))})
     pk = list(f.get("punkte") or [])
     aktiv = f.get("aktiv") if isinstance(f.get("aktiv"), int) else 1
     zeilen = "".join(
@@ -474,7 +493,9 @@ def komposition(szene: dict, plan: list[Schritt], marke: dict, ton_datei: str, d
         elif variante == 2:
             nummer = "" if p.vorlage == "agenda" else f'<div class="nummer">{i + 1:02d}</div>'   # Agenda hat eigene Nummern
             deko = f'<div class="deko">{nummer}</div>'
-        zoom = f' class="bewegung zoom" style="--zoom-dauer:{p.dauer_s:.2f}s"' if _steht_still(p) else ' class="bewegung"'
+        # ein Bildschirmbild faehrt immer langsam heran; andere Folien nur, wenn sie lange stillstehen
+        zoom = (f' class="bewegung zoom" style="--zoom-dauer:{p.dauer_s:.2f}s"'
+                if p.vorlage == "bildschirm" or _steht_still(p) else ' class="bewegung"')
         mehr = p.felder.get("mehr") if p.vorlage != "ausgaenge" else None
         karte = (f'<div class="mehr"><span>Mehr dazu im Video</span><b>{_e(mehr)}</b></div>'
                  if isinstance(mehr, str) and mehr.strip() else "")

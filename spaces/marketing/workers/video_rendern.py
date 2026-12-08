@@ -17,7 +17,7 @@ import tempfile
 import uuid
 from pathlib import Path
 
-from spaces.marketing.claw import video_mund, video_slides
+from spaces.marketing.claw import video_bild, video_mund, video_slides
 
 LOG = logging.getLogger("video_rendern")
 
@@ -178,6 +178,17 @@ def szene_rendern(szene: dict, gesprochen, marke: dict, ordner: Path, ziel: Path
             shutil.copyfile(quelle, ordner / name)
         if bilder:
             mund_css = video_mund.keyframes(video_mund.wechsel(gesprochen.wav), gesprochen.dauer_s)
+    # Bildschirm-Folien: das Bild aus dem freigegebenen Ordner liegt als bild<i><endung> neben der HTML-Datei
+    # (gesetzt wird `bild_name` nur im Zeitplan, die Szene selbst bleibt unveraendert)
+    for i, p in enumerate(plan, 1):
+        if p.vorlage != "bildschirm":
+            continue
+        quelle = video_bild.finden(p.felder.get("datei"))
+        if quelle is None:
+            raise RenderFehler(f"Das Bild nennt eine Bilddatei, die es nicht gibt (Schritt {i}).")
+        name = f"bild{i}{quelle.suffix.lower()}"
+        shutil.copyfile(quelle, ordner / name)
+        p.felder = {**p.felder, "bild_name": name}
     komposition, roh = ordner / "index.html", ordner / "roh.mp4"
     komposition.write_text(video_slides.komposition(szene, plan, marke, "ton.wav", gesprochen.dauer_s,
                                                     erklaer=erklaer, mund_css=mund_css), encoding="utf-8")

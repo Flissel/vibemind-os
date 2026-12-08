@@ -488,7 +488,7 @@ def _bildregeln(verlinkung: bool = False) -> str:
         f"- zitat: zitat (höchstens {p}), von (höchstens {z})\n"
         f"- vergleich: links und rechts, je {{\"titel\": höchstens {z} Zeichen, \"punkte\": 1 bis 4 Texte, je höchstens {p}}}\n"
         f"- agenda: punkte (genau 3 Texte, je höchstens {p}), aktiv (1, 2 oder 3: welcher Punkt gerade dran ist)\n"
-        + _coderegel(z) + (_linkregel(z) if verlinkung else "") +
+        + _coderegel(z) + _bildregel_bildschirm(z, p) + (_linkregel(z) if verlinkung else "") +
         ("Alle anderen Felder sind Pflicht und nicht leer. Beispiel: " if verlinkung else
          "Alle Felder sind Pflicht und nicht leer. Beispiel: ") +
         "{\"vorlage\": \"zahl\", \"ab_satz\": 2, \"zahl\": \"40\", \"einheit\": \"%\", \"erklaerung\": \"…\"}")
@@ -514,6 +514,19 @@ def _coderegel(z: int) -> str:
             f"markiert (Liste von Positionen ab 0). Nur wenn die Notiz aus dem Konzept eine Code-Stelle mit Datei und "
             f"Zeilen nennt. Schreibe keinen Code: die Zeilen liest die Werkbank selbst aus der Datei. "
             f"Code-Ordner: {ordner}.\n")
+
+
+def _bildregel_bildschirm(z: int, p: int) -> str:
+    """Die Vorlage `bildschirm` nur, wenn am PC Bildordner freigegeben sind (WERKBANK_BILD_WURZELN) und darin Bilder
+    liegen; ohne sie bleibt der Prompt Zeichen fuer Zeichen wie bisher."""
+    from spaces.marketing.claw import video_bild
+    bilder = video_bild.liste() if video_bild.erlaubt() else []
+    if not bilder:
+        return ""
+    return (f"- bildschirm: datei (genau ein Eintrag aus der Liste unten), unterschrift (höchstens {p}: was man auf "
+            f"dem Bild sieht), ueberschrift (freiwillig, höchstens {z}). Zeigt ein echtes Bildschirmbild. Nimm es, "
+            "wenn der Sprechtext genau das beschreibt, was auf dem Bild zu sehen ist. Erfinde keine Dateinamen.\n"
+            "Bilder:\n" + "".join(f"  {b}\n" for b in bilder))
 
 
 ABWECHSLUNG = ("Abwechslung im Bild: Jede Szene nutzt mindestens zwei verschiedene Vorlagen. Zwei Szenen "
@@ -630,6 +643,7 @@ def _bild_texte(bild: object) -> list[str]:
         return []
     return [t for st in schritte if isinstance(st, dict)
             for k, v in st.items() if k != "vorlage" and not (st.get("vorlage") == "code" and k in _CODE_FELDER)
+            and not (st.get("vorlage") == "bildschirm" and k in _BILDSCHIRM_FELDER)
             and not (st.get("vorlage") == "ausgaenge" and k == "zurueck_bei")   # Zeitmarke: Verweis, keine Behauptung
             for t in _texte(v)]
 
@@ -637,6 +651,9 @@ def _bild_texte(bild: object) -> list[str]:
 # Auf einer Code-Folie kommen Zeilen, Dateiname und Zeilennummern aus der Datei selbst (claw/video_code.py liest sie
 # am PC): sie sind ihr eigener Beleg. Die Ueberschrift der Folie wird wie jeder andere Text geprueft.
 _CODE_FELDER = ("zeilen", "datei", "quelle", "ab_zeile", "markiert")
+# Auf einer Bildschirm-Folie ist `datei` nur der Name des Bilds aus einem freigegebenen Ordner (claw/video_bild.py),
+# keine Behauptung: eine Jahreszahl im Dateinamen braucht keinen Beleg. Unterschrift und Ueberschrift schon.
+_BILDSCHIRM_FELDER = ("datei",)
 
 
 def _kurz(wert: object) -> str:
