@@ -2,7 +2,8 @@
 
 Hier liegt die Grenze zwischen Mensch und Agent. Jeder Weg unter /v1 entsteht ueber `weg(...)`
 und nennt dort seine Handlung; geprueft wird vor allem anderen, auch vor dem Rumpf: erst
-angemeldet (sonst 401, 403 oder 503), dann `rechte.darf` (sonst 403), dann was ein Weg vorab
+angemeldet (sonst 401, 403 oder 503), dann nicht Sales (sonst 403; Sales hat eigene Wege), dann
+`rechte.darf` (sonst 403), dann was ein Weg vorab
 prueft, dann der Rumpf (ueber RUMPF_MAX 413, sonst 422), dann der Speicher. Einen abweichenden
 Preis prueft der Weg selbst, weil er dafuer den Rumpf braucht. Wer nicht abweichen darf,
 speichert immer zum Listenpreis und aendert keinen Entwurf, den ein Mensch gespeichert hat. Eine
@@ -95,10 +96,12 @@ _log = logging.getLogger("abrechnung")
 
 @dataclass(frozen=True)
 class Angemeldet:
-    """Wer fragt: die Organisation und der Mensch oder Agent dahinter."""
+    """Wer fragt: die Organisation und der Mensch oder Agent dahinter. `sales` ist wahr nur fuer den
+    Programm-Schluessel von Sales (zutritt.py); er kommt auf keinen Weg ausser den Sales-Wegen."""
 
     org: str
     urheber: Urheber
+    sales: bool = False
 
 
 class Abgelehnt(Exception):
@@ -482,8 +485,11 @@ def app_bauen(speicher: Speicher, wer: Callable[[Request], Angemeldet], ausstell
 
     # --- Wege: nur ueber `weg`, damit keiner ohne Handlung entsteht ------------------------------
     async def pruefen(request: Request, handlung: Handlung) -> Angemeldet:
-        """Angemeldet (sonst 401, 403 oder 503 aus `wer`), dann `rechte.darf` (sonst 403)."""
+        """Angemeldet (sonst 401, 403 oder 503 aus `wer`), dann `rechte.darf` (sonst 403). Sales
+        bekommt hier immer 403, noch vor `darf`: die Art `agent` ist nur die sichere Vorgabe."""
         ich = await run_in_threadpool(wer, request)
+        if ich.sales:
+            raise _Verboten()
         if not darf(ich.urheber.art, handlung):
             raise _Verboten()
         return ich
@@ -837,7 +843,7 @@ def main(argv: list[str] | None = None) -> int:
             pm = PmLeser(e.pm_url, e.pm_token)
         # Sales liest ueber denselben Pool, nur ueber die Lesefunktionen im Schema aus den Einstellungen.
         quellen = Quellen(pm=pm, sales=SalesLeser(pool, e.sales_schema))
-        wer = wer_bauen(einlass.Einlass(zugang), e.organisation, e.schluessel)
+        wer = wer_bauen(einlass.Einlass(zugang), e.organisation, e.schluessel, e.sales_kennung)
         app = app_bauen(PgSpeicher(pool), wer, e.aussteller, seiten_offen=False, quellen=quellen)
         _log.info("Abrechnung startet: %s:%d, Stufe %s, Aufträge %s", e.host, e.port, zugang.stufe,
                   "an" if pm is not None else "aus")

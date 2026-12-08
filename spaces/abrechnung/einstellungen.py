@@ -14,6 +14,9 @@ Dienst nicht.
                                     ABRECHNUNG_PM_URL gesetzt ist, dann Pflicht, mindestens 32 Zeichen,
                                     nur sichtbares ASCII
     ABRECHNUNG_SALES_SCHEMA         Schema von Sales mit den Lesefunktionen, Vorgabe `sales`
+    ABRECHNUNG_SALES_KENNUNG        Kennung des Programm-Schluessels von Sales beim Zugangsdienst, ohne
+                                    `key:`; 1 bis 100 Zeichen aus Buchstaben, Ziffern, _ und -. Leer
+                                    heisst: kein Schluessel ist Sales (zutritt.py)
 
 Die Stufe liest der Einlass (`VIBEMIND_ZUGANG_STUFE_ABRECHNUNG`); hier wird sie nur gebraucht, um
 zu wissen, ob der eigene Schluessel Pflicht ist. Geheimnisse kommen nur aus Dateien (`*_FILE`), ihr
@@ -44,6 +47,7 @@ _AUSSTELLER_FELDER = ("name", "anschrift", "mail", "hinweis")
 _EIGENER_RECHNER = {"127.0.0.1", "localhost", "::1"}   # wie der Einlass (spaces/zugang/einlass.py)
 SALES_SCHEMA_VORGABE = "sales"
 _SALES_SCHEMA = re.compile(r"sales(_[a-z][a-z0-9_]{0,30})?")   # wie sales-claw selbst
+_SALES_KENNUNG = re.compile(r"[A-Za-z0-9_-]{1,100}")
 
 
 def _pflicht(env: Mapping[str, str], name: str) -> str:
@@ -149,6 +153,16 @@ def _sales_schema(env: Mapping[str, str]) -> str:
     return schema
 
 
+def _sales_kennung(env: Mapping[str, str]) -> str | None:
+    name = "ABRECHNUNG_SALES_KENNUNG"
+    kennung = (env.get(name) or "").strip()
+    if not kennung:
+        return None
+    if not _SALES_KENNUNG.fullmatch(kennung):
+        raise ValueError(f"{name}: 1 bis 100 Zeichen aus Buchstaben, Ziffern, _ und -, ohne key:")
+    return kennung
+
+
 def _organisation(env: Mapping[str, str], gelesen: str) -> str:
     name = "VIBEMIND_ZUGANG_ORGANISATION"
     _pflicht(env, name)
@@ -179,6 +193,7 @@ class Einstellungen:
     pm_url: str | None                    # None heisst pm aus
     pm_token: str | None = field(repr=False)
     sales_schema: str
+    sales_kennung: str | None             # None heisst: kein Schluessel ist Sales
 
     @classmethod
     def aus_umgebung(cls, env: Mapping[str, str]) -> Einstellungen:
@@ -194,4 +209,5 @@ class Einstellungen:
             pm_url=pm_url,
             pm_token=_pm_token(env, pm_url),
             sales_schema=_sales_schema(env),
+            sales_kennung=_sales_kennung(env),
         )

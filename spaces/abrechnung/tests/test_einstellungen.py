@@ -277,3 +277,25 @@ def test_repr_zeigt_kein_token(env, tmp_path):
     env.update(ABRECHNUNG_PM_URL=PM_URL, ABRECHNUNG_PM_TOKEN_FILE=str(tmp_path / "pm-token"))
     text = repr(Einstellungen.aus_umgebung(env))
     assert PM_TOKEN not in text and str(tmp_path) not in text
+
+
+# --- Sales-Kennung (Teil D, Entscheidung 1) ---------------------------------------------------
+
+@pytest.mark.parametrize("wert", [None, "", "  "])
+def test_sales_kennung_optional(env, wert):
+    if wert is not None:
+        env["ABRECHNUNG_SALES_KENNUNG"] = wert
+    assert Einstellungen.aus_umgebung(env).sales_kennung is None
+
+
+@pytest.mark.parametrize("wert", ["key:abc", "a b", "x" * 101, "ä"])
+def test_sales_kennung_form(env, wert):
+    env["ABRECHNUNG_SALES_KENNUNG"] = wert
+    assert "ABRECHNUNG_SALES_KENNUNG" in fehler(env)
+
+
+def test_sales_kennung_gilt(env):
+    env["ABRECHNUNG_SALES_KENNUNG"] = "a1_B-2"
+    assert Einstellungen.aus_umgebung(env).sales_kennung == "a1_B-2"
+    env["ABRECHNUNG_SALES_KENNUNG"] = " " + "x" * 100 + "\r\n"
+    assert Einstellungen.aus_umgebung(env).sales_kennung == "x" * 100

@@ -34,8 +34,10 @@ T = datetime(2026, 12, 5, 9, 0, tzinfo=timezone.utc)
 AU = Aussteller("Beispiel-Betrieb", "Am Hof 2\n00000 Beispielstadt", "", "Erfundener Hinweis zur Steuer.")
 
 # Wer fragt, steht im Test in einer Kopfzeile; ohne sie ist niemand angemeldet.
+_SALES_KENNUNG = "sales-programm-1"        # erfunden
 _WER = {"mensch": Angemeldet(ORG, MENSCH), "agent": Angemeldet(ORG, AGENT), "fremd": Angemeldet("andere", MENSCH),
-        "kollegin": Angemeldet(ORG, Urheber("Kollegin", "mensch"))}
+        "kollegin": Angemeldet(ORG, Urheber("Kollegin", "mensch")),
+        "sales": Angemeldet(ORG, Urheber("Sales", "agent", f"key:{_SALES_KENNUNG}"), sales=True)}
 
 app: FastAPI
 speicher: SpeicherImGedaechtnis
@@ -1023,7 +1025,7 @@ _AUSSTELLER = {"name": "<Betrieb>", "anschrift": "<Strasse 1>", "mail": "", "hin
 _UMGEBUNG = ("ABRECHNUNG_DSN_FILE", "ABRECHNUNG_AUSSTELLER_FILE", "ABRECHNUNG_SCHLUESSEL_FILE", "ABRECHNUNG_HOST",
              "ABRECHNUNG_PORT", "VIBEMIND_ZUGANG_ORGANISATION", "VIBEMIND_ZUGANG_URL",
              "VIBEMIND_ZUGANG_STUFE_ABRECHNUNG", "ABRECHNUNG_PM_URL", "ABRECHNUNG_PM_TOKEN_FILE",
-             "ABRECHNUNG_SALES_SCHEMA")
+             "ABRECHNUNG_SALES_SCHEMA", "ABRECHNUNG_SALES_KENNUNG")
 _PM_TOKEN = "pm-token-abrechnung-main-0123456789abcdef"      # erfunden
 _GEDAEMPFT = {"httpx": logging.WARNING, "httpcore": logging.WARNING, "psycopg": logging.CRITICAL,
               "psycopg.pool": logging.CRITICAL}
@@ -1942,3 +1944,33 @@ def test_doppelter_sales_kontakt_beim_anlegen_ist_409():
     r = m.post("/v1/kunden", json={**_KUNDE_NEU, "rechnungsname": "Andere AG", "kontakt_ref": " lead-1 "})
     assert (r.status_code, r.json()) == (409, {"fehler": _KONTAKT_BELEGT})
     assert vorher == _stand()
+
+
+# --- Teil D, Aufgabe 5: der Sales-Schluessel kommt auf keinen alten Weg ----------------------
+
+def test_sales_kommt_auf_keinen_alten_weg():
+    """Sales ist ein Agent mit eigener Sperre: 403 vor `darf` und vor dem Rumpf, auch auf den Wegen,
+    die jeder Agent darf. Den Durchlauf ueber alle Wege macht Aufgabe 7."""
+    vorher = _stand()
+    s = c("sales")
+    for r in (s.get("/v1/ich"), s.get("/v1/angebote"),
+              s.post(f"/v1/angebote/{angenommen_id()}/vertrag", content=b"kaputt",
+                     headers={"content-type": "application/json"})):
+        assert (r.status_code, r.json()) == (403, _VERBOTEN), r.request.url
+    assert vorher == _stand()
+    assert _vertraege() == []
+    assert c("agent").get("/v1/ich").status_code == 200          # ein anderer Agent bleibt, wie er war
+
+
+def test_sales_kommt_auf_keine_geschlossene_seite():
+    zu = TestClient(app_bauen(speicher, _wer, AU, uhr=lambda: T, seiten_offen=False), headers={"x-test-wer": "sales"})
+    for weg in ("/", "/angebot", "/pflege"):
+        assert zu.get(weg).status_code == 403, weg
+
+
+def test_main_reicht_die_sales_kennung_an_den_zutritt(umgebung, ersetzt, monkeypatch):
+    monkeypatch.setenv("ABRECHNUNG_SALES_KENNUNG", _KEY)
+    assert dienst.main([]) == 0
+    # Das Subjekt `key:<_KEY>` ist jetzt Sales und kommt nicht auf /v1/ich; ein Mitglied schon.
+    assert mit_wert(ersetzt["app"], PROGRAMM).get("/v1/ich").status_code == 403
+    assert ersetzt["mitglied"]["name"] == "Konto 5a7c0e11"
