@@ -580,3 +580,47 @@ def reel_ki_freigeben(mandant: str, aid: str) -> bool:
     from spaces.marketing.api import reel_bilder
     antwort = _rufen(reel_bilder.pult_ki_freigeben, aid=aid, payload={"mandant": mandant})
     return bool(isinstance(antwort, dict) and antwort.get("ok"))
+
+
+# --- Loeschen (105): Reels und Folgen endgueltig loeschen ---
+
+def reel_loeschen(mandant: str, aid: str) -> dict:
+    """{ok, grund, dateien_entfernt, sales_behaelt}: eine Absage der DB-Funktion ist ok=False mit Grund."""
+    from spaces.marketing.api import loeschen as _loeschen
+    antwort = _rufen(_loeschen.pult_reel_loeschen, aid=aid, payload={"mandant": mandant})
+    return antwort if isinstance(antwort, dict) else {"ok": False, "grund": ""}
+
+
+def folge_loeschen(mandant: str, aid: str) -> dict:
+    from spaces.marketing.api import loeschen as _loeschen
+    antwort = _rufen(_loeschen.pult_folge_loeschen, aid=aid, payload={"mandant": mandant})
+    return antwort if isinstance(antwort, dict) else {"ok": False, "grund": ""}
+
+
+def reels_aufraeumen(mandant: str) -> int:
+    """Alle fehlgeschlagenen Reels (fehler, abgebrochen) der Firma loeschen; gibt ihre Zahl zurueck."""
+    from spaces.marketing.api import loeschen as _loeschen
+    antwort = _rufen(_loeschen.pult_reels_aufraeumen, payload={"mandant": mandant})
+    n = antwort.get("anzahl") if isinstance(antwort, dict) else None
+    if not isinstance(n, int) or isinstance(n, bool) or n < 0:
+        raise DatenFehler("nicht_erreichbar")
+    return n
+
+
+def folgen_aufraeumen(mandant: str) -> int:
+    from spaces.marketing.api import loeschen as _loeschen
+    antwort = _rufen(_loeschen.pult_folgen_aufraeumen, payload={"mandant": mandant})
+    n = antwort.get("anzahl") if isinstance(antwort, dict) else None
+    if not isinstance(n, int) or isinstance(n, bool) or n < 0:
+        raise DatenFehler("nicht_erreichbar")
+    return n
+
+
+def reels_bleiben_bei_sales(mandant: str) -> set[str]:
+    """IDs der erledigten Reels, deren Datei beim Loeschen bei Sales bleibt (fuer die Rueckfrage)."""
+    from spaces.marketing.api import loeschen as _loeschen
+    antwort = _rufen(_loeschen.pult_reels_bleiben_bei_sales, mandant=mandant)
+    ids = antwort.get("ids") if isinstance(antwort, dict) else None
+    if not isinstance(ids, list) or not all(isinstance(i, str) for i in ids):
+        raise DatenFehler("nicht_erreichbar")
+    return set(ids)

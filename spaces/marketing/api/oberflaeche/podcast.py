@@ -3,12 +3,13 @@
 Je Folge Status, Titel, Datum, Inhaltssprache, Sprecher, Laenge, Befund und das Skript zum
 Aufklappen. Seit Stufe B, Tag 4 spielen fertige Folgen direkt in der Karte (medien.py, eigene
 Medienablage je Firma); seit Punkt 2 bestellen und abbrechen (bestellen.py, Kosten-Schalter); seit Punkt 5
-teilen als Versandauftrag an Sales mit Stand je Folge (teilen.py, derselbe Schalter). Daten: GET /api/pult/ton."""
+teilen als Versandauftrag an Sales mit Stand je Folge (teilen.py, derselbe Schalter). Daten: GET /api/pult/ton.
+Seit 105 loeschen, was nicht laeuft, einzeln und alle fehlgeschlagenen (loeschen.py, kostet nichts, ohne Schalter)."""
 from __future__ import annotations
 
 from starlette.concurrency import run_in_threadpool
 
-from spaces.marketing.api.oberflaeche import bestellen, daten, medien, teilen
+from spaces.marketing.api.oberflaeche import bestellen, daten, loeschen, medien, teilen
 from spaces.marketing.api.oberflaeche.huelle import Kontext, e
 
 STATUS = ("offen", "in_arbeit", "fertig", "fehler", "abgebrochen")
@@ -83,6 +84,7 @@ def karte(k: Kontext, a: dict, stand: dict | None = None) -> str:
             + (f'<details><summary>{e(k.t(TEXTE, "skript"))}</summary><pre>{e(text)}</pre></details>' if text else "")
             + bestellen.folge_knoepfe(k, a)
             + teilen.formular(k, "folge", a, stand)
+            + loeschen.knopf(k, "folge", a, stand)
             + '</article>')
 
 
@@ -98,6 +100,9 @@ async def bauen(k: Kontext) -> tuple[str, str]:
             stand = None
     karten = "".join(karte(k, a, stand) for a in folgen)
     inhalt = f'<div class="karten">{karten}</div>' if karten else f'<p class="leer">{e(k.t(TEXTE, "leer"))}</p>'
-    return k.t(TEXTE, "titel"), (bestellen.meldung(k) + teilen.meldung(k) + bestellen.folge_formular(k)
+    fehlgeschlagen = sum(1 for a in folgen if a.get("status") in loeschen.FEHLGESCHLAGEN)
+    return k.t(TEXTE, "titel"), (bestellen.meldung(k) + teilen.meldung(k) + loeschen.meldung(k)
+                                 + bestellen.folge_formular(k)
                                  + f'<p class="meta">{e(k.t(TEXTE, "anhoeren"))}</p>'
-                                 f'<h2>{e(k.t(TEXTE, "folgen"))}</h2>{inhalt}')
+                                 f'<h2>{e(k.t(TEXTE, "folgen"))}</h2>'
+                                 + loeschen.sammel(k, "folge", fehlgeschlagen) + inhalt)

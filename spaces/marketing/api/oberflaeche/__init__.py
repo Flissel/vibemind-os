@@ -15,13 +15,13 @@ from fastapi import APIRouter, Depends, Request
 from fastapi.responses import RedirectResponse, Response
 
 from spaces.marketing.api.oberflaeche import (assistent, bestellen, editor, entwuerfe, huelle, marke, medien, newsletter,
-                                              plan, podcast, reels, teilen, vorlagen, werkbank)
+                                              plan, podcast, reels, teilen, vorlagen, werkbank, loeschen)
 from spaces.marketing.api.oberflaeche import kampagne
 
 SEITEN = (("/newsletter", newsletter), ("/entwuerfe", entwuerfe), ("/editor", editor), ("/vorlagen", vorlagen), ("/plan", plan), ("/marke", marke), ("/reels", reels),
           ("/podcast", podcast), ("/werkbank", werkbank))
 # Module mit eigenem Woerterbuch (der Sprachtest prueft jedes)
-MODULE_MIT_TEXTEN = (huelle, assistent, bestellen, teilen, kampagne) + tuple(m for _, m in SEITEN)
+MODULE_MIT_TEXTEN = (huelle, assistent, bestellen, teilen, loeschen, kampagne) + tuple(m for _, m in SEITEN)
 
 router = APIRouter(prefix=huelle.PFAD, include_in_schema=False, dependencies=[Depends(huelle.zugang_vorab)])
 
@@ -107,6 +107,11 @@ router.add_api_route("/podcast/{aid}/teilen", teilen.folge_teilen, methods=["POS
 # F5: KI-Bilder eines Reels pruefen (neu erzeugen, freigeben; beides hinter dem Kosten-Schalter)
 router.add_api_route("/reels/{aid}/ki/{bild}/neu", bestellen.reel_ki_neu, methods=["POST"])
 router.add_api_route("/reels/{aid}/ki/freigeben", bestellen.reel_ki_freigeben, methods=["POST"])
+# Loeschen (105): Reels und Folgen endgueltig loeschen, einzeln und alle fehlgeschlagenen (kostet nichts)
+router.add_api_route("/reels/aufraeumen", loeschen.reels_aufraeumen, methods=["POST"])
+router.add_api_route("/reels/{aid}/loeschen", loeschen.reel_loeschen, methods=["POST"])
+router.add_api_route("/podcast/aufraeumen", loeschen.folgen_aufraeumen, methods=["POST"])
+router.add_api_route("/podcast/{aid}/loeschen", loeschen.folge_loeschen, methods=["POST"])
 
 # M1: Newsletter-Editor aus Sales (einzige Seite mit Skript, CSP nur dort; versendet nichts)
 for _pfad, _funktion, _methode in editor.ROUTEN:
