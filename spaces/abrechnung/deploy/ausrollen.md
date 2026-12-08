@@ -748,6 +748,9 @@ Der Claim von oben gilt auch hier. Die Platzhalter sind die der Abschnitte davor
 5. **Eigenes Ja des Betreibers:** die übrigen Repos nach dem Runbook von sales-claw (Abschnitt „Angebot per Mail
    (Pipeline Teil E)“): pm-claw, die Datenbank und die Abbilder von sales-claw, die Anbindung an pm-mcp, die
    Rauchprobe von sales-claw, die Probe von Hand und zuletzt die App. Jeder dieser Schritte hat dort sein eigenes Ja.
+   Zwischen den Abbildern und der Anbindung enthält das Runbook dort auch das Kopieren von `config/workspace/AGENTS.md`
+   ins laufende Volume von sales-claw (mit Prüfung per `md5sum`), sonst bekommt der Agent das neue Werkzeug, aber
+   nicht seine Regeln; der Rückweg dort legt die vorige Datei zurück.
 
 Rückweg, jeder Punkt für sich und mit eigenem Ja:
 
