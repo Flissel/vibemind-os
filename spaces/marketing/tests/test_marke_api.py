@@ -1838,11 +1838,14 @@ def test_marken_uebersicht_liefert_stand_je_marke(umg):
     assert marken[0]["einrichtung_stand"] is None and marken[2]["einrichtung_stand"] is None
     stand = marken[1]["einrichtung_stand"]
     assert stand["abschliessbar"] is False and "impressum" in stand["schritte"][1]["offen"]
+    assert "logo" in stand["schritte"][3]["offen"]                          # hat_logo False reicht bis in den Stand
     assert len(f.sql) == 1                                                  # eine Abfrage fuer alle
     sql = f.sql[0]
     assert "FROM marketing.mandanten m LEFT JOIN marketing.marken_spiegel s ON s.mandant = m.id" in sql
-    assert ("(SELECT l.gestalt->>'logo' IS NOT NULL FROM marketing.layout_vorlagen l WHERE l.mandant = m.id AND "
-            "l.standard AND l.inhaltsart = 'newsletter' AND l.art = 'layout') AS hat_logo") in sql
+    # leerer Logo-Text zaehlt nicht als Logo (wie bool(gestalt.get("logo")) in marke_stand)
+    assert ("(SELECT coalesce(l.gestalt->>'logo', '') <> '' FROM marketing.layout_vorlagen l WHERE l.mandant = m.id "
+            "AND l.standard AND l.inhaltsart = 'newsletter' AND l.art = 'layout') AS hat_logo") in sql
+    assert "IS NOT NULL" not in sql
     assert "ORDER BY m.aktiv DESC, m.name" in sql
     assert "_marke_aufraeumen" not in sql
 
@@ -1858,14 +1861,14 @@ def test_marken_uebersicht_braucht_schluessel(umg):
 def test_loeschen_vorschau_zaehlt(umg):
     f, _, c = umg
     f.antworten.append([{"name": "Alpha GmbH", "aktiv": "t", "inhalte": "3", "plan": 2, "kampagnen": "1",
-                         "reels": 0, "folgen": "4", "lange_videos": "5", "vorlagen": "6",
+                         "reels": 0, "folgen": "4", "lange_videos": "5", "vorlagen": "6", "auftraege_offen": "7",
                          "verteiler": "f", "laeuft": True}])
     r = c.get("/api/pult/marke/loeschen/vorschau?mandant=alpha_gmbh", headers=H)
     assert r.status_code == 200, r.text
     j = r.json()
     assert j == {"mandant": "alpha_gmbh", "name": "Alpha GmbH", "aktiv": True,
                  "zahlen": {"inhalte": 3, "plan": 2, "kampagnen": 1, "reels": 0, "folgen": 4, "lange_videos": 5,
-                            "vorlagen": 6},
+                            "vorlagen": 6, "auftraege_offen": 7},
                  "verteiler": False, "laeuft": True}
     assert all(type(v) is int for v in j["zahlen"].values())
     assert type(j["aktiv"]) is bool and type(j["verteiler"]) is bool and type(j["laeuft"]) is bool
@@ -1874,22 +1877,28 @@ def test_loeschen_vorschau_zaehlt(umg):
     for tabelle in ("inhalte", "kampagnen_plan", "kampagnen", "video_auftraege", "ton_auftraege", "video_werke",
                     "newsletter_vorlagen", "layout_vorlagen"):
         assert f"FROM marketing.{tabelle} " in sql, tabelle
-    # umgekehrt: verteiler, laeuft und aktiv als Text wahr
+    assert ("(SELECT count(*) FROM auftrag.auftraege WHERE mandant = 'alpha_gmbh' AND an = 'marketing'"
+            in re.sub(r"\s+", " ", sql))
+    # umgekehrt: verteiler, laeuft und aktiv als Text wahr; ein fehlender Zaehler ist 0
     f.antworten.append([{"name": "Alpha GmbH", "aktiv": False, "inhalte": None, "plan": "0", "kampagnen": 0,
                          "reels": 0, "folgen": 0, "lange_videos": 0, "vorlagen": 0,
                          "verteiler": "t", "laeuft": "f"}])
     j = c.get("/api/pult/marke/loeschen/vorschau?mandant=alpha_gmbh", headers=H).json()
     assert j["aktiv"] is False and j["verteiler"] is True and j["laeuft"] is False
-    assert j["zahlen"]["inhalte"] == 0 and j["zahlen"]["plan"] == 0
+    assert j["zahlen"]["inhalte"] == 0 and j["zahlen"]["plan"] == 0 and j["zahlen"]["auftraege_offen"] == 0
 
 
 def test_loeschen_vorschau_gleiche_sperren_wie_104(umg):
     """verteiler und laeuft pruefen dieselben Tabellen mit denselben Bedingungen wie pult_mandant_loeschen (104):
-    die Vorschau sagt nie "geht", wo die DB dann ablehnt."""
+    die Vorschau sagt nie "geht", wo die DB dann ablehnt. auftraege_offen zaehlt genau die Zeilen, die das UPDATE
+    in 104 schliesst (gleiche Bedingung, gleiche Staende)."""
     f, _, c = umg
     sql_104 = (MARKE / "db" / "104_marke_loeschen_videos.sql").read_text(encoding="utf-8")
     laeuft = re.search(r"IF (EXISTS .*?) THEN\s+RAISE EXCEPTION 'Ein Auftrag dieser Marke", sql_104, re.S).group(1)
     verteiler = re.search(r"IF (coalesce\(cardinality\(m\.verteiler\), 0\) > 0) THEN", sql_104).group(1)
+    schliessen = re.search(r"UPDATE auftrag\.auftraege\s+SET stand = 'fehler'.*?WHERE (mandant = p_mandant .*?\));",
+                           sql_104, re.S).group(1)
+    assert "stand IN (" in schliessen                                       # die Staendeliste ist mit im Vergleich
 
     def flach(text):
         return re.sub(r"\s+", " ", text).strip()
@@ -1898,6 +1907,8 @@ def test_loeschen_vorschau_gleiche_sperren_wie_104(umg):
     sql = flach(f.sql[0])
     assert flach(laeuft.replace("p_mandant", "'alpha_gmbh'")) + ") AS laeuft" in sql
     assert flach(verteiler) + " AS verteiler" in sql
+    assert ("(SELECT count(*) FROM auftrag.auftraege WHERE " + flach(schliessen.replace("p_mandant", "'alpha_gmbh'"))
+            + ") AS auftraege_offen") in sql
 
 
 def test_loeschen_vorschau_unbekannt_404(umg):

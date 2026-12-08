@@ -552,8 +552,8 @@ def marken_uebersicht(x_pult_key: str | None = Header(None)) -> dict:
     _schluessel(x_pult_key)
     zeilen = _lesen(lambda:
         "SELECT m.id, m.name, m.aktiv, m.einrichtung, m.einrichtung_stand, m.pflichtteil, s.profil, "
-        "(SELECT l.gestalt->>'logo' IS NOT NULL FROM marketing.layout_vorlagen l WHERE l.mandant = m.id AND "
-        "l.standard AND l.inhaltsart = 'newsletter' AND l.art = 'layout') AS hat_logo "
+        "(SELECT coalesce(l.gestalt->>'logo', '') <> '' FROM marketing.layout_vorlagen l WHERE l.mandant = m.id "
+        "AND l.standard AND l.inhaltsart = 'newsletter' AND l.art = 'layout') AS hat_logo "
         "FROM marketing.mandanten m LEFT JOIN marketing.marken_spiegel s ON s.mandant = m.id "
         "ORDER BY m.aktiv DESC, m.name")
     marken = []
@@ -594,6 +594,9 @@ def marke_loeschen_vorschau(mandant: str | None = None, x_pult_key: str | None =
             f"(SELECT count(*) FROM marketing.video_werke WHERE mandant = {k}) AS lange_videos, "
             f"(SELECT count(*) FROM marketing.newsletter_vorlagen WHERE mandant = {k}) "
             f"+ (SELECT count(*) FROM marketing.layout_vorlagen WHERE mandant = {k}) AS vorlagen, "
+            # die Zeilen, die das UPDATE in 104 schliesst (gleiche Bedingung, gleiche fuenf Staende)
+            f"(SELECT count(*) FROM auftrag.auftraege WHERE mandant = {k} AND an = 'marketing' "
+            "AND stand IN ('offen', 'in_arbeit', 'werkbank', 'erzeugt', 'wartet_freigabe')) AS auftraege_offen, "
             "coalesce(cardinality(m.verteiler), 0) > 0 AS verteiler, "
             "(EXISTS (SELECT 1 FROM marketing.bild_auftraege b JOIN marketing.inhalte i ON i.id = b.inhalt "
             f"WHERE i.mandant = {k} AND b.status = 'in_arbeit') "
@@ -606,13 +609,16 @@ def marke_loeschen_vorschau(mandant: str | None = None, x_pult_key: str | None =
             "OR EXISTS (SELECT 1 FROM marketing.video_szenen s JOIN marketing.video_werke w ON w.auftrag = s.auftrag "
             f"WHERE w.mandant = {k} AND s.vergeben_bis > now()) "
             "OR EXISTS (SELECT 1 FROM marketing.video_hf_clips h JOIN marketing.video_werke w ON w.auftrag = h.auftrag "
-            f"WHERE w.mandant = {k} AND h.vergeben_bis > now())) AS laeuft "
+            f"WHERE w.mandant = {k} AND (h.vergeben_bis > now() OR h.stand = 'bestellt')) "
+            f"OR EXISTS (SELECT 1 FROM auftrag.auftraege WHERE mandant = {k} AND an = 'marketing' "
+            "AND stand = 'in_arbeit' AND vergeben_bis > now())) AS laeuft "
             f"FROM marketing.mandanten m WHERE m.id = {k}")
     z = _lesen_einer(abfrage)
     if not z:
         raise HTTPException(404, "Unbekannter Mandant")
     zahlen = {feld: _anzahl(z.get(feld))
-              for feld in ("inhalte", "plan", "kampagnen", "reels", "folgen", "lange_videos", "vorlagen")}
+              for feld in ("inhalte", "plan", "kampagnen", "reels", "folgen", "lange_videos", "vorlagen",
+                           "auftraege_offen")}
     return {"mandant": m, "name": str(z.get("name") or m), "aktiv": _wahr(z.get("aktiv")), "zahlen": zahlen,
             "verteiler": _wahr(z.get("verteiler")), "laeuft": _wahr(z.get("laeuft"))}
 
