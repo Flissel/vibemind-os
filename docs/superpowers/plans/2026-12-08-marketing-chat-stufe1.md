@@ -55,9 +55,10 @@ Der Ausführende liest sie vor seinem Task.
   und nie ein Feld aus dem Browser.
 - Kein bestellendes Werkzeug im Chat: `reel_beauftragen`, `podcast_beauftragen`, `newsletter_bild_beauftragen`,
   `versand_beauftragen`, `kampagne_pruefen` stehen auf der Sperrliste.
-- Reihenfolge der Migrationen ist fest 104, dann 107, dann 108. 104 (Marken-Sitzung) liegt noch nicht vor: 107
-  entsteht hier ohne `pult_mandant_loeschen`, der offene Teil steht als Vermerk in der Migration (Spec Abschnitt 5,
-  „Löschen einer Firma“).
+- Reihenfolge der Migrationen ist fest 104, dann 107, dann 108. 104 liegt auf dem Zweig `cc/mk-marke` vor
+  (e378552e, nur lesen mit `git show cc/mk-marke:spaces/marketing/db/104_marke_loeschen_videos.sql`, nichts von dort
+  in diesen Zweig kopieren). 107 zieht `pult_mandant_loeschen` auf dem Rumpf aus 104 nach (Spec Abschnitt 5,
+  „Löschen einer Firma“), aber erst in Task 1b, wenn 104 fertig ist (siehe dort).
 
 ## Review Focus
 
@@ -169,6 +170,27 @@ Regeln (der Rest folgt aus Spec Abschnitt 4 bis 6):
   `CREATE OR REPLACE FUNCTION`, kein `DROP`, kein `SECURITY DEFINER`, kein `GRANT`; für jede Funktion
   `REVOKE ALL ON FUNCTION <signatur> FROM PUBLIC;`. Sperrreihenfolge: `mandanten` → `marken_auftraege` →
   `chat_bitten`.
+
+**Task 1b (Festlegung der Koordination vom 09.12.) – eigener, späterer Schritt:** Die Marken-Sitzung ändert 104
+noch. Task 1 endet deshalb wie oben beschrieben (ohne die Funktion, mit dem Vermerk `-- OFFEN:`). Sobald die
+Koordination die Kennung des Fix-Commits auf 104 meldet, zieht Task 1b die Lösch-Funktion als letzten Block der
+Migration nach, gelesen vom Kopf von `cc/mk-marke`; erst danach ist der Zweig zusammenführbar. Für Task 1b gilt:
+
+- 107 legt zusätzlich `marketing.pult_mandant_loeschen(p_mandant text, p_bestaetigung text, p_von text)` neu an:
+  Rumpf aus 104 unverändert, dazu (1) als weitere Bedingung der vorhandenen Sperre eine Zeile der Firma in
+  `chat_bitten` mit `status = 'in_arbeit'` (gleiche Meldung `Ein Auftrag dieser Marke laeuft gerade - danach erneut
+  versuchen`), (2) `DELETE FROM marketing.chat_bitten WHERE mandant = p_mandant` mit Zählung unter `chat_bitten`,
+  vor dem Löschen der Firma. Rechte wie in 104. Der Vermerk `-- OFFEN:` entfällt.
+- Statischer Test: dreizehn Funktionen; der Rumpf der Lösch-Funktion nennt jede Tabelle aus 104 und `chat_bitten`
+  (vor `mandanten`) in einem `DELETE FROM marketing.<tabelle>` und prüft `chat_bitten` auf `in_arbeit`; `OFFEN:`
+  kommt nicht vor; `verify_107.sql` hat `107.1:` bis `107.10:`.
+- `verify_107`, Abschnitt 107.10: Bitte in `in_arbeit` sperrt das Löschen; danach geht es durch, das Ergebnis zählt
+  `chat_bitten`, keine Bitte der Firma bleibt, die von `probe_107b` bleiben.
+- Wegwerf-Datenbank: 104 wird nach 102 fest eingespielt (Inhalt nur lesend aus dem anderen Zweig, Ablage außerhalb
+  des Repos).
+- Probe: nach 107 laufen `verify_107` und zusätzlich `verify_104` vom Kopf von `cc/mk-marke` (die Sperren und das
+  Schließen offener Aufträge mit `auftraege_geschlossen` sind keine DELETE-Zeilen und fielen sonst nicht auf).
+  Passt `verify_104` nach 107 an einer Stelle bewusst nicht mehr, geht das an die Koordination.
 
 - [ ] **Step 1: Wegwerf-Datenbank.** Container `mk-chat-pg` aus `postgres:16` starten (ohne veröffentlichten
   Port, `--memory 512m`), die Migrationen `db/NNN_*.sql` bis 102 der Reihe nach einspielen (fehlende Rollen wie
@@ -682,6 +704,10 @@ Verhalten der Leiste:
 - [ ] **Step 6: Commit** `feat(marketing): Chat-Leiste sendet ohne Sperre, zeigt Etikett und Uebergabe, klappt ein`.
 
 ### Task 9: Marken-Assistent kann übergeben (nur nach Freigabe der Marken-Sitzung über die Koordination)
+
+**Entfällt in Stufe 1 (Nein der Koordination vom 09.12.):** zwei Schreiber auf Dateien der Marken-Sitzung, und eine
+Prompt-Änderung lässt sich ohne Modelllauf nicht prüfen. Der Punkt bleibt als Folgepunkt bei der Marken-Sitzung,
+sobald das Grundgerüst steht. Der Text unten bleibt als Vorlage dafür stehen.
 
 Ohne Freigabe entfällt dieser Task; Stufe 1 ist auch ohne ihn vollständig, der Marken-Assistent kann dann nur noch
 nicht selbst übergeben.
