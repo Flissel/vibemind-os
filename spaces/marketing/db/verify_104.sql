@@ -1,10 +1,13 @@
 -- verify_104: Marke loeschen raeumt die Video-Werkbank mit. LAEUFT NUR in der zurueckgerollten migration_probe
 -- (104 + verify_104 in einer Transaktion mit ROLLBACK) - nie gegen die echte Datenbank ausfuehren.
 -- Probe-Marke probe_104 mit einem Werk-Auftrag im Auftragsbuch, einem Werk, einer Szene, einem Vorschlag und einem
--- Clip; dazu Auftraege der Marke (offen, in_arbeit mit abgelaufener Leihe, an sales) und einer anderen Marke
--- (probe_104_andere). now() steht in der Transaktion still: die Leihen werden per UPDATE gesetzt und wieder entfernt.
+-- Clip; dazu Auftraege der Marke (offen, in_arbeit mit abgelaufener Leihe, erzeugt, wartet_freigabe, an sales) und
+-- einer anderen Marke (probe_104_andere). now() steht in der Transaktion still: die Leihen werden per UPDATE gesetzt
+-- und wieder entfernt. Laeuft als Rolle supabase_admin wie die Pult-API (dort Superuser: beweist nichts fuer
+-- schwaechere Rollen).
 DO $$
 DECLARE a uuid := gen_random_uuid(); o_offen uuid := gen_random_uuid(); o_alt uuid := gen_random_uuid();
+        o_erzeugt uuid := gen_random_uuid(); o_frei uuid := gen_random_uuid();
         o_sales uuid := gen_random_uuid(); o_andere uuid := gen_random_uuid();
         s uuid; v text; h uuid; r jsonb; n_verlauf int;
 BEGIN
@@ -17,6 +20,10 @@ BEGIN
     (o_offen, 'sales', 'marketing', 'p104', 'probe_104', 'video', o_offen, now() + interval '1 day', 'offen', NULL),
     (o_alt, 'sales', 'marketing', 'p104', 'probe_104', 'reel', o_alt, now() + interval '1 day', 'in_arbeit',
      now() - interval '1 min'),
+    (o_erzeugt, 'sales', 'marketing', 'p104', 'probe_104', 'video', o_erzeugt, now() + interval '1 day', 'erzeugt',
+     NULL),
+    (o_frei, 'sales', 'marketing', 'p104', 'probe_104', 'reel', o_frei, now() + interval '1 day', 'wartet_freigabe',
+     NULL),
     (o_sales, 'marketing', 'sales', 'p104', 'probe_104', 'reel', o_sales, now() + interval '1 day', 'offen', NULL),
     (o_andere, 'sales', 'marketing', 'p104', 'probe_104_andere', 'video', o_andere, now() + interval '1 day',
      'offen', NULL);
@@ -84,7 +91,7 @@ BEGIN
   r := marketing.pult_mandant_loeschen('probe_104', 'probe_104', 'verify_104');
   IF (r->>'video_hf_clips')::int <> 1 OR (r->>'video_vorschlaege')::int <> 1
      OR (r->>'video_szenen')::int <> 1 OR (r->>'video_werke')::int <> 1
-     OR (r->>'auftraege_geschlossen')::int <> 2 THEN
+     OR (r->>'auftraege_geschlossen')::int <> 4 THEN
     RAISE EXCEPTION '104: Zaehlung falsch: %', r;
   END IF;
   IF EXISTS (SELECT 1 FROM marketing.video_hf_clips WHERE auftrag = a)
@@ -108,6 +115,12 @@ BEGIN
   END IF;
   IF (SELECT stand || '/' || fehler FROM auftrag.auftraege WHERE id = o_alt) <> 'fehler/Marke geloescht' THEN
     RAISE EXCEPTION '104: in_arbeit-Auftrag mit abgelaufener Leihe nicht geschlossen';
+  END IF;
+  -- erzeugt und wartet_freigabe: ebenfalls geschlossen, mit Eintrag im Verlauf
+  IF (SELECT count(*) FROM auftrag.auftraege WHERE id IN (o_erzeugt, o_frei) AND stand = 'fehler'
+        AND fehler = 'Marke geloescht' AND cardinality(verlauf) = 1
+        AND verlauf[1]->>'stand' = 'fehler' AND verlauf[1]->>'fehler' = 'Marke geloescht') <> 2 THEN
+    RAISE EXCEPTION '104: erzeugt/wartet_freigabe nicht geschlossen';
   END IF;
   -- Auftrag der Marke an einen anderen Empfaenger und Auftrag einer anderen Marke: unberuehrt
   IF NOT EXISTS (SELECT 1 FROM auftrag.auftraege WHERE id = o_sales AND stand = 'offen' AND fehler IS NULL
