@@ -19,7 +19,12 @@
 --       - erzeugt, wartet_freigabe: sonst legt der Auftrags-Bote in Sales fuer ein Video einen Freigabe-Eintrag an
 --         bzw. wartet auf ihn, dessen Seite das Werk liest (api/werkbank.py:986-987 antwortet dann 404), und prueft
 --         ein Reel gegen die Reels der Marke, die hier geloescht werden (sales-claw auftrag_bote.py:158-161,
---         reel_teilen.py:45-55). 096/098 erlauben erzeugt -> fehler und wartet_freigabe -> fehler.
+--         reel_teilen.py:45-55). 096/098 erlauben erzeugt -> fehler und wartet_freigabe -> fehler;
+--       - werkbank: das Werk wird hier mit der Marke geloescht, der Auftrag stuende sonst zwischen den Toren und
+--         zeigte ins Leere (098:164 erlaubt werkbank -> fehler).
+--     Endstaende (fertig, abgebrochen, fehler, abgelaufen) bleiben unberuehrt. Das Schliessen laeuft vor dem
+--     Umschalten auf replica: auf auftrag.auftraege liegen nur interne Fremdschluessel-Trigger (eltern_id und
+--     video_werke.auftrag), keine eigenen Trigger, keine Regeln, kein RLS - der replica-Modus braeuchte es nicht.
 -- Rechte: wie 094 - kein SECURITY DEFINER, keine eigenen GRANTs. Aufgerufen wird die Funktion von der Pult-API als
 -- Rolle supabase_admin (SUPABASE_DB_USER, Standard in sync/_db.py:134; laut 094 die Eigentuemerin).
 BEGIN;
@@ -56,6 +61,15 @@ BEGIN
               AND stand = 'in_arbeit' AND vergeben_bis > now()) THEN
     RAISE EXCEPTION 'Ein Auftrag dieser Marke laeuft gerade - danach erneut versuchen';
   END IF;
+
+  -- Nicht abgeschlossene Auftraege der Marke an Marketing schliessen (nicht loeschen), noch vor dem replica-Modus
+  UPDATE auftrag.auftraege
+     SET stand = 'fehler', fehler = 'Marke geloescht', vergeben_bis = NULL, geaendert = now(),
+         verlauf = array_append(verlauf, jsonb_build_object('stand', 'fehler', 'zeit', now(),
+                                                            'fehler', 'Marke geloescht'))
+   WHERE mandant = p_mandant AND an = 'marketing'
+     AND stand IN ('offen', 'in_arbeit', 'werkbank', 'erzeugt', 'wartet_freigabe');
+  GET DIAGNOSTICS k = ROW_COUNT; n := n || jsonb_build_object('auftraege_geschlossen', k);
 
   PERFORM set_config('session_replication_role', 'replica', true);
 
@@ -112,14 +126,6 @@ BEGIN
   GET DIAGNOSTICS k = ROW_COUNT; n := n || jsonb_build_object('video_auftraege', k);
   DELETE FROM marketing.medien_mandant WHERE mandant = p_mandant;
   GET DIAGNOSTICS k = ROW_COUNT; n := n || jsonb_build_object('medien_mandant', k);
-
-  -- Offene Auftraege der Marke an Marketing schliessen (nicht loeschen), sonst baut der Arbeiter die Werkbank neu
-  UPDATE auftrag.auftraege
-     SET stand = 'fehler', fehler = 'Marke geloescht', vergeben_bis = NULL, geaendert = now(),
-         verlauf = array_append(verlauf, jsonb_build_object('stand', 'fehler', 'zeit', now(),
-                                                            'fehler', 'Marke geloescht'))
-   WHERE mandant = p_mandant AND an = 'marketing' AND stand IN ('offen', 'in_arbeit', 'erzeugt', 'wartet_freigabe');
-  GET DIAGNOSTICS k = ROW_COUNT; n := n || jsonb_build_object('auftraege_geschlossen', k);
 
   -- Video-Werkbank (099, 102), Kinder vor Eltern; die Zeilen im Auftragsbuch bleiben
   DELETE FROM marketing.video_hf_clips h USING marketing.video_werke w

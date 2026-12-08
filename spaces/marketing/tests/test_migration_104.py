@@ -138,15 +138,19 @@ def _schliessen(r: str) -> str:
 def test_offene_auftraege_der_marke_werden_geschlossen_nicht_geloescht():
     r = re.sub(r"\s+", " ", _rumpf(_sql()))
     u = _schliessen(r)
-    # erzeugt/wartet_freigabe: die Freigabe in Sales liest das geloeschte Werk bzw. die geloeschten Reels (Bericht 1b)
+    # jeder nicht-abschliessende Stand; fertig, abgebrochen, fehler, abgelaufen bleiben
     assert ("WHERE mandant = p_mandant AND an = 'marketing' "
-            "AND stand IN ('offen', 'in_arbeit', 'erzeugt', 'wartet_freigabe')") in u
+            "AND stand IN ('offen', 'in_arbeit', 'werkbank', 'erzeugt', 'wartet_freigabe')") in u
+    for endstand in ("fertig", "abgebrochen", "abgelaufen"):
+        assert f"'{endstand}'" not in u, endstand
     assert "SET stand = 'fehler', fehler = 'Marke geloescht', vergeben_bis = NULL, geaendert = now()" in u
     assert ("verlauf = array_append(verlauf, jsonb_build_object('stand', 'fehler', 'zeit', now(), "
             "'fehler', 'Marke geloescht'))") in u
+    # nach der Sperre, vor dem replica-Schalter: wie jedes andere Schreiben ins Auftragsbuch (Trigger, Fremdschluessel)
     stelle = r.index(u)
+    assert r.index("Ein Auftrag dieser Marke laeuft gerade") < stelle
+    assert stelle < r.index("PERFORM set_config('session_replication_role', 'replica', true)")
     assert stelle < r.index("DELETE FROM marketing.video_hf_clips") < r.index("DELETE FROM marketing.mandanten")
-    assert stelle > r.index("set_config('session_replication_role', 'replica', true)")
     nach = r[stelle + len(u):]
     assert nach.lstrip().startswith(
         "GET DIAGNOSTICS k = ROW_COUNT; n := n || jsonb_build_object('auftraege_geschlossen', k);")
@@ -170,3 +174,4 @@ def test_verify_104_inhalt():
     assert "probe_104_andere" in v               # Auftrag einer anderen Marke bleibt unberuehrt
     assert "'marketing', 'sales'" in v           # Auftrag der Marke an einen anderen Empfaenger bleibt
     assert "'erzeugt'" in v and "'wartet_freigabe'" in v
+    assert "o_fertig" in v                       # abgeschlossener Auftrag der Marke bleibt unberuehrt
