@@ -29,7 +29,7 @@ ARTEN = ("newsletter", "post", "podcast", "video", "aktion", "sales", "sonstiges
 STATUS = ("vorschlag", "geplant", "verschoben", "erledigt", "abgesagt")
 STATUS_BETREIBER = ("geplant", "verschoben", "erledigt", "abgesagt")
 STATUS_CHIP = {"vorschlag": "akzent", "geplant": "", "verschoben": "warn", "erledigt": "gut", "abgesagt": "schlecht"}
-K_STATUS = ("in_planung", "geplant", "laeuft", "abgeschlossen", "abgesagt")
+K_STATUS = ("in_planung", "vorschlag", "geplant", "laeuft", "abgeschlossen", "abgesagt")
 ZIELGRUPPEN = ("sales", "oeffentlich", "verteiler")
 VON = "Betreiber (Marketing-Reiter)"
 TITEL_MAX, NOTIZ_MAX, NAME_MAX, ZIEL_MAX = 120, 1000, 120, 2000
@@ -49,7 +49,7 @@ TEXTE = {
         "st_vorschlag": "Vorschlag vom Agenten", "st_geplant": "geplant", "st_verschoben": "verschoben",
         "st_erledigt": "erledigt", "st_abgesagt": "abgesagt",
         "k_in_planung": "in Planung", "k_geplant": "geplant", "k_laeuft": "läuft",
-        "k_abgeschlossen": "abgeschlossen", "k_abgesagt": "abgesagt",
+        "k_abgeschlossen": "abgeschlossen", "k_abgesagt": "abgesagt", "k_vorschlag": "wartet auf dein Ja",
         "z_sales": "Sales-Kontakte", "z_oeffentlich": "öffentlich", "z_verteiler": "Verteiler",
         "zeitraum": "{von} bis {bis}",
         "zielgruppe": "Zielgruppe: {gruppe}",
@@ -116,7 +116,7 @@ TEXTE = {
         "st_vorschlag": "Suggested by the agent", "st_geplant": "planned", "st_verschoben": "postponed",
         "st_erledigt": "done", "st_abgesagt": "cancelled",
         "k_in_planung": "being planned", "k_geplant": "planned", "k_laeuft": "running",
-        "k_abgeschlossen": "finished", "k_abgesagt": "cancelled",
+        "k_abgeschlossen": "finished", "k_abgesagt": "cancelled", "k_vorschlag": "waiting for your yes",
         "z_sales": "Sales contacts", "z_oeffentlich": "public", "z_verteiler": "mailing list",
         "zeitraum": "{von} to {bis}",
         "zielgruppe": "Audience: {gruppe}",
