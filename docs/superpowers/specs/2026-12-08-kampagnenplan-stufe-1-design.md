@@ -227,6 +227,11 @@ Ein Test `tests/test_migration_103.py` macht das, wenn `MARKETING_TEST_PG_BIN` a
     Agenten nicht brechen; die Antwort nennt den neuen Stand. Der vorhandene Test
     (`tests/test_kampagnen_api.py`, erwartet `geplant`) wird angepasst.
   - `GET /api/plan/kampagnen?status=` nimmt `vorschlag` an.
+  - **Firma an jeder Agent-Route (Nachtrag der Koordination, 08.12., für den gemeinsamen Chat):** Alle
+    Agent-Routen zu Kampagnen nehmen freiwillig `firma` an (bei GET als Abfrage-Parameter, bei POST als Feld).
+    Ist sie gesetzt, muss die Kampagne zu dieser Firma gehören, sonst 404; die Liste
+    `GET /api/plan/kampagnen` zeigt dann nur Kampagnen dieser Firma. Ohne Angabe bleibt alles wie heute
+    (der Kampagnen-Arbeiter liest über alle Firmen).
 
 ### Zahlen zur Zielgruppe (`api/fakten.py`, angefügt)
 
@@ -261,12 +266,18 @@ Koordination: am Ende hängen andere Sitzungen an).
 | Werkzeug | Tut |
 |---|---|
 | `kampagne_vorschlagen(name, wunsch, von, bis, zielgruppe, ziel, kernbotschaft, anlass, kanaele, stufen, art, firma)` | Legt eine Kampagne an (`in_planung`). Geplant wird sie vom Kampagnen-Arbeiter, nicht vom Aufrufer. Texte gehen durch `stil.hausstil`. |
-| `kampagne_ausschreiben(kampagne, kernbotschaft, anlass, kanaele, ziel, stufen, art)` | Schreibt eine Kampagne aus, nur solange sie `in_planung` ist. |
-| `kampagne_lesen(kampagne)` | Eine Kampagne mit Beiträgen. |
+| `kampagne_ausschreiben(kampagne, kernbotschaft, anlass, kanaele, ziel, stufen, art, firma)` | Schreibt eine Kampagne aus, nur solange sie `in_planung` ist. |
+| `kampagne_lesen(kampagne, firma)` | Eine Kampagne mit Beiträgen. |
 | `zielgruppe_zaehlen(firma, stufen, art)` | Zahlen aus Sales zu einer Auswahl. Nur Zahlen. |
-| `kampagne_beitrag_vorschlagen` (vorhanden) | Docstring nennt die Art `sales` und sagt, wann sie passt (Kontakte ohne Einwilligung persönlich ansprechen, nachfassen). |
-| `kampagne_geplant` (vorhanden) | Docstring: die Kampagne wartet danach auf das Ja des Menschen. |
-| `kampagnen_offen` (vorhanden) | Docstring nennt die neuen Felder und `wunsch`. |
+| `kampagne_beitrag_vorschlagen` (vorhanden) | Neuer freiwilliger Parameter `firma`. Docstring nennt die Art `sales` und sagt, wann sie passt (Kontakte ohne Einwilligung persönlich ansprechen, nachfassen). |
+| `kampagne_geplant` (vorhanden) | Neuer freiwilliger Parameter `firma`. Docstring: die Kampagne wartet danach auf das Ja des Menschen. |
+| `kampagnen_offen` (vorhanden) | Neuer freiwilliger Parameter `firma` (ohne Angabe alle Firmen, wie heute). Docstring nennt die neuen Felder und `wunsch`. |
+
+**`firma` an jedem Werkzeug des Satzes „plan“** (Nachtrag der Koordination vom 08.12. aus dem Entwurf der
+Chat-Sitzung): Die vier neuen Werkzeuge haben `firma` von Anfang an, die drei vorhandenen bekommen ihn als
+freiwilligen Parameter. Ohne Angabe verhalten sie sich wie heute, damit der Kampagnen-Arbeiter nicht bricht.
+Mit Angabe prüft die API, dass die Kampagne zu dieser Firma gehört. Den Seitenbezug `k.chat` auf `/plan` und
+`/plan/kampagne/{id}` setzt eine spätere Arbeit, wenn das Grundgerüst des Chats steht; Stufe 1 setzt ihn nicht.
 
 `workers/telegram_bot.py` (`KAMPAGNEN_AUFTRAG`, um Zeile 300) und `claw/telegram_prompt.md` (Zeilen 12-13,
 dieselbe Abfolge): Der Auftragstext des Kampagnen-Arbeiters wird ergänzt: `wunsch` beachten, dann

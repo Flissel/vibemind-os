@@ -160,7 +160,8 @@
   - `pult_eine(kid, mandant, x_pult_key)` → `{"kampagne": {... , "beitraege": [...]}}`, 404 bei fremdem Mandanten
   - `pult_aendern(kid, payload, x_pult_key)` → `{"status": ...}`; Felder `mandant` (Pflicht), `name, ziel, kernbotschaft, anlass, kanaele, zielgruppe, stufen, art, von, bis` (fehlend = unverändert)
   - `pult_entscheiden(kid, payload, x_pult_key)` → `{"status","bestaetigt","abgesagt"}`; Felder `mandant` (Pflicht), `wahl`, `wunsch`
-  - Agent: `agent_vorschlagen(payload)` → `{"id","status":"in_planung"}` (Felder `firma, name, wunsch, von, bis, zielgruppe, ziel, kernbotschaft, anlass, kanaele, stufen, art`), `agent_eine(kid)`, `agent_ausschreiben(kid, payload)` → `{"status"}`, `agent_zielgruppe(firma, stufen, art)`, `agent_geplant(kid)` → `{"status": "vorschlag"}`
+  - Agent: `agent_vorschlagen(payload)` → `{"id","status":"in_planung"}` (Felder `firma, name, wunsch, von, bis, zielgruppe, ziel, kernbotschaft, anlass, kanaele, stufen, art`), `agent_eine(kid, firma="")`, `agent_ausschreiben(kid, payload)` → `{"status"}`, `agent_zielgruppe(firma, stufen, art)`, `agent_geplant(kid, payload=None)` → `{"status": "vorschlag"}`
+  - **Freiwillige `firma` an jeder Agent-Route** (Entwurf, Nachtrag der Koordination): `agent_lesen(status, firma="")` (Abfrage-Parameter; gesetzt: nur Kampagnen dieser Firma), `agent_eine` (Abfrage-Parameter), `agent_ausschreiben`, `agent_beitrag`, `agent_geplant` (Feld `firma` im Rumpf; `agent_geplant` nimmt künftig einen freiwilligen Rumpf an, ein leerer oder fehlender Rumpf bleibt gültig). Ist `firma` gesetzt und die Kampagne gehört nicht dazu: 404 vor jedem Schreiben. Ohne `firma` Verhalten wie heute.
 - Routen: genau die im Entwurf, Abschnitt „`api/kampagnen.py`“. Die beiden `zielgruppe`-Routen stehen im Code vor den `/{kid}`-Routen.
 
 - [ ] **Step 1: Tests schreiben** (gegen `FalscheDB` wie die vorhandenen Tests der Datei; die DB-Regeln selbst prüft Task 1, hier: richtige Funktion, richtige Argumente, Formprüfung, Statuscodes)
@@ -174,6 +175,7 @@
   - `pult_entscheiden`: unbekannte `wahl` 422; `wunsch` wird nur bei `neu_planen` weitergegeben; fremder Mandant 404.
   - `GET /api/pult/kampagnen/zielgruppe?mandant=beispiel&stufen=contacted` über `TestClient` trifft `pult_zielgruppe` und nicht `pult_eine` (Reihenfolge der Routen); ebenso die Agent-Route.
   - Text mit Hochkomma (`"Wir sind's"`) landet über `lit` im SQL, nicht roh.
+  - `firma`: `agent_lesen(firma="beispiel")` hängt `mandant = 'beispiel'` an die Abfrage, ohne `firma` steht kein `mandant =` darin; `agent_eine`, `agent_ausschreiben`, `agent_beitrag`, `agent_geplant` mit fremder `firma` antworten 404 und rufen keine schreibende Funktion; ohne `firma` laufen sie wie bisher (kein zusätzlicher Lese-Aufruf bei `agent_beitrag` und `agent_geplant`); `POST .../geplant` ohne Rumpf bleibt gültig.
 
 - [ ] **Step 2: Lauf, erwartet FAIL.**
 - [ ] **Step 3: Umsetzen.** Hilfen `_kanaele(wert) -> list[str] | None`, `_filter(payload) -> dict | None`, `_kurztext(wert, feld, hoechstens) -> str | None`, `_gehoert(kid, mandant) -> dict` (liest die Kampagne oder 404) und `_schreiben_stand(bauen)` (ruft `_schreiben`, macht aus einer 422, deren Text mit „Kampagne ist “ beginnt, eine 409 mit demselben Text). SQL-Arrays als `ARRAY[...]::text[]` aus `lit`-Werten.
@@ -192,8 +194,9 @@
 - Consumes: Agent-Routen aus Task 3.
 - Produces (alle liefern `{"ok": bool, "daten"|"fehler": ...}` wie die Nachbarn):
   - `kampagne_vorschlagen(name: str, wunsch: str, von: str, bis: str, zielgruppe: str = "oeffentlich", ziel: str = "", kernbotschaft: str = "", anlass: str = "", kanaele: list | str = "", stufen: list | str = "", art: str = "alle", firma: str = "vibemind") -> dict`
-  - `kampagne_ausschreiben(kampagne: str, kernbotschaft: str = "", anlass: str = "", kanaele: list | str = "", ziel: str = "", stufen: list | str = "", art: str = "") -> dict` (leere Angaben werden nicht mitgeschickt)
-  - `kampagne_lesen(kampagne: str) -> dict`
+  - `kampagne_ausschreiben(kampagne: str, kernbotschaft: str = "", anlass: str = "", kanaele: list | str = "", ziel: str = "", stufen: list | str = "", art: str = "", firma: str = "") -> dict` (leere Angaben werden nicht mitgeschickt)
+  - `kampagne_lesen(kampagne: str, firma: str = "") -> dict`
+  - Vorhandene Werkzeuge, neuer freiwilliger letzter Parameter `firma: str = ""`: `kampagnen_offen(firma="")`, `kampagne_beitrag_vorschlagen(kampagne, datum, art, titel, notiz="", firma="")`, `kampagne_geplant(kampagne, firma="")`. Ohne Angabe genau der heutige Aufruf (gleiche Adresse, gleiche Nutzlast).
   - `zielgruppe_zaehlen(firma: str = "vibemind", stufen: list | str = "", art: str = "alle") -> dict`
 
 - [ ] **Step 1: Tests schreiben** (mit `Rekorder` wie in der Datei)
@@ -203,6 +206,7 @@
   - Review Focus 3: `kanaele="newsletter, video"` und `kanaele=["newsletter", "video"]` ergeben dieselbe Nutzlast `["newsletter", "video"]`; ebenso `stufen`.
   - Review Focus 4: antwortet die API 409 mit `Kampagne ist nicht in Planung`, liefern `kampagne_ausschreiben` und `kampagne_geplant` `ok: False` und der Satz steht im `fehler`.
   - `kampagne_ausschreiben(kampagne="k-1", kernbotschaft="X")` schickt nur `kernbotschaft`.
+  - `firma`: ohne Angabe sind Adresse und Nutzlast von `kampagnen_offen()`, `kampagne_beitrag_vorschlagen(...)` und `kampagne_geplant(...)` genau wie vor der Änderung (`/api/plan/kampagnen?status=in_planung`, kein Feld `firma`); mit `firma="beispiel"` hängt `kampagnen_offen` `&firma=beispiel` an, `kampagne_lesen` ebenso als Abfrage-Parameter, und `kampagne_beitrag_vorschlagen`, `kampagne_geplant`, `kampagne_ausschreiben` schicken das Feld `firma` mit.
   - Die vier Namen stehen in `server.WERKZEUGE` direkt hinter `kampagne_geplant` und in `allowedTools` direkt hinter `mcp__marketing__kampagne_geplant`; `test_shim_freigabeliste.py` bleibt grün.
   - Docstrings: `kampagne_vorschlagen` enthält „Kampagnen-Arbeiter“ und „versendet nichts“; `kampagne_beitrag_vorschlagen` nennt `sales`; `kampagne_geplant` sagt, dass die Kampagne danach auf das Ja eines Menschen wartet; `zielgruppe_zaehlen` sagt, dass Archivierte nicht mitzählen (anders als `geschaeftsfakten`); `kampagnen_offen` nennt `wunsch`.
 
