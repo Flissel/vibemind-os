@@ -19,6 +19,12 @@ BILD = {"schritte": [{"vorlage": "titel", "ab_satz": 0, "zeile": "Die Schulung",
                      {"vorlage": "stichpunkte", "ab_satz": 2, "ueberschrift": "Ablauf", "punkte": ["Eins", "Zwei"]}]}
 
 
+@pytest.fixture(autouse=True)
+def _ohne_bild_wurzeln(monkeypatch):
+    """Die Regel fuer `bildschirm` steht nur mit freigegebenen Bildordnern im Prompt: die Goldens gelten ohne sie."""
+    monkeypatch.delenv("WERKBANK_BILD_WURZELN", raising=False)
+
+
 def SZENE(**kw):
     s = {"nr": 1, "sprechtext": LANG, "bildart": "slide", "bild": BILD, "uebergang": "schnitt",
          "belege": [], "ohne_sachaussage": True, "aendert_text": True}
@@ -172,6 +178,17 @@ def test_prompts_tragen_regeln_brief_und_form():
     assert "ALTER TEXT" in nutzer and "Bild-Tor" in nutzer and "Bild anders" in nutzer
     assert "Szene 10:" in nutzer and "Szene 11:" not in nutzer and BLOCK == 10
     assert "höchstens 60" in nutzer and "höchstens 80" in nutzer and "agenda" in nutzer and "aktiv" in nutzer
+
+
+def test_szenen_form_zeigt_kein_festes_muster():
+    assert '"vorlage": "titel|stichpunkte|zahl|zitat|vergleich|agenda"' in video_texte.SZENEN_FORM
+    assert '"vorlage": "titel", "ab_satz": 0' not in video_texte.SZENEN_FORM
+
+
+def test_szenen_prompt_verlangt_abwechslung():
+    ein = {"thema": "Schulung", "beschreibung": "Beschreibung X", "minuten": 4, "zielgruppe": "Chefs"}
+    gl, _ = gliederung_lesen(GLIEDERUNG_MIT("auftrag", 12), set())
+    assert video_texte.ABWECHSLUNG in szenen_prompt(ein, gl, szenen_liste(gl), KONTEXT, "BRIEFTEXT")[1]
 
 
 # --- Runde 2: Robustheit, Gliederungsnummern (R15), Folienzahlen, Einheiten, JSON, Kopf ----------
@@ -813,3 +830,184 @@ def test_rangfolge_waehlt_nach_wunsch_und_bisheriger_gliederung(wunsch, bisherig
     assert [n for n, t in alle.items() if t in nutzer] == [erwartet]
     if wunsch and not bisherige:
         assert "bleiben wie dort" not in nutzer
+
+
+# --- Pruefung ueber alle Szenen eines Blocks ---------------------------------------------------
+
+def _folge(nr, *vorlagen):
+    return SZENE(nr=nr, bild={"schritte": [{"vorlage": v, "ab_satz": i} for i, v in enumerate(vorlagen)]})
+
+
+def test_vorlagen_folge_liest_die_vorlagen_der_schritte():
+    assert video_texte.vorlagen_folge(_folge(1, "titel", "zahl", "titel")) == ["titel", "zahl", "titel"]
+    assert video_texte.vorlagen_folge({"nr": 2, "bild": None}) == []
+
+
+def test_video_pruefen_findet_gleiche_folge():
+    szenen = {n: _folge(n, "titel", "stichpunkte", "titel") for n in (1, 2, 3)}
+    fehler = video_texte.video_pruefen(szenen)
+    assert sorted(fehler) == [2, 3]
+    assert fehler[2] == ["Das Bild hat dieselbe Folge von Vorlagen wie Szene 1 (titel, stichpunkte, titel); "
+                         "wähle eine andere."]
+    assert fehler[3] == ["Das Bild hat dieselbe Folge von Vorlagen wie Szene 2 (titel, stichpunkte, titel); "
+                         "wähle eine andere."]
+
+
+def test_video_pruefen_eine_vorlage():
+    fehler = video_texte.video_pruefen({1: _folge(1, "stichpunkte", "stichpunkte")})
+    assert fehler == {1: ["Das Bild nutzt nur die Vorlage stichpunkte; nimm mindestens zwei verschiedene."]}
+
+
+def test_video_pruefen_wenig_vorlagen_im_block():
+    szenen = {1: _folge(1, "titel", "stichpunkte"), 2: _folge(2, "agenda", "stichpunkte"),
+              3: _folge(3, "titel", "stichpunkte"), 4: _folge(4, "agenda", "titel")}
+    satz = ("Das Bild: im ganzen Video kommen nur 3 Vorlagen vor (titel, stichpunkte, agenda); nutze auch zahl, "
+            "zitat oder vergleich, wo das Material es hergibt.")
+    assert video_texte.video_pruefen(szenen) == {n: [satz] for n in (1, 2, 3, 4)}
+
+
+def test_video_pruefen_abwechslungsreich_ohne_fehler():
+    szenen = {1: _folge(1, "titel", "stichpunkte"), 2: _folge(2, "zahl", "zitat"),
+              3: _folge(3, "vergleich", "stichpunkte"), 4: _folge(4, "zitat", "titel")}
+    assert video_texte.video_pruefen(szenen) == {}
+    assert video_texte.video_pruefen(szenen, vorher=["stichpunkte", "titel"], ziel_woerter=len(LANG.split())) == {}
+
+
+def test_video_pruefen_vorher_zaehlt():
+    fehler = video_texte.video_pruefen({7: _folge(7, "zahl", "stichpunkte")}, vorher=["zahl", "stichpunkte"])
+    assert fehler == {7: ["Das Bild hat dieselbe Folge von Vorlagen wie Szene 6 (zahl, stichpunkte); "
+                          "wähle eine andere."]}
+
+
+def test_video_pruefen_vergleicht_nur_direkte_nachbarn():
+    szenen = {1: _folge(1, "titel", "zahl"), 3: _folge(3, "titel", "zahl")}       # Szene 2 fehlt im Block
+    assert video_texte.video_pruefen(szenen) == {}
+    assert video_texte.video_pruefen({5: _folge(5, "titel", "zahl")}, vorher=["titel", "zahl"]) != {}
+
+
+# --- Vorlage bildschirm (08.12.2026): Regel nur mit freigegebenen Bildordnern ----------------------
+
+def test_bildregel_nur_mit_wurzeln(tmp_path, monkeypatch):
+    from spaces.marketing.claw import video_bild
+    _, ohne = szenen_prompt(_E1, _G1, szenen_liste(_G1)[:3], _KTX1, "Brief")
+    assert "bildschirm" not in ohne and [_, ohne] == GOLDEN["s1"]                  # Golden unveraendert
+    (tmp_path / "bilder" / "unter").mkdir(parents=True)
+    (tmp_path / "bilder" / "start.png").write_bytes(b"\x89PNG")
+    (tmp_path / "bilder" / "unter" / "menue.jpg").write_bytes(b"\xff\xd8")
+    monkeypatch.setenv("WERKBANK_BILD_WURZELN", f"app={tmp_path / 'bilder'}")
+    _, mit = szenen_prompt(_E1, _G1, szenen_liste(_G1)[:3], _KTX1, "Brief")
+    z, p = video_texte.video_slides.ZEILE_MAX, video_texte.video_slides.PUNKT_MAX
+    assert (f"- bildschirm: datei (genau ein Eintrag aus der Liste unten), unterschrift (höchstens {p}: was man auf "
+            f"dem Bild sieht), ueberschrift (freiwillig, höchstens {z}). Zeigt ein echtes Bildschirmbild. Nimm es, "
+            "wenn der Sprechtext genau das beschreibt, was auf dem Bild zu sehen ist. Erfinde keine Dateinamen.\n"
+            "Bilder:\n") in mit
+    assert video_bild.liste() == ["app/start.png", "app/unter/menue.jpg"]
+    for eintrag in video_bild.liste():
+        assert f"\n  {eintrag}\n" in mit
+    assert str(tmp_path) not in mit                                                 # kein Pfad vom PC im Prompt
+
+
+def test_datei_einer_bildschirm_folie_braucht_keinen_beleg():
+    bild = {"schritte": [{"vorlage": "titel", "ab_satz": 0, "zeile": "A", "unterzeile": "B"},
+                         {"vorlage": "bildschirm", "ab_satz": 1, "datei": "app/2026-12-04-start.png",
+                          "unterschrift": "Die Startseite"}]}
+    texte = video_texte._bild_texte(bild)
+    assert "Die Startseite" in texte and not any("2026" in t for t in texte)
+
+
+def test_bildschirm_regel_widerspricht_nicht_der_pflichtzeile(tmp_path, monkeypatch):
+    """Mit Bildordnern ist `ueberschrift` an bildschirm freiwillig; der Satz danach sagt nicht mehr "Alle Felder"."""
+    (tmp_path / "bilder").mkdir()
+    (tmp_path / "bilder" / "start.png").write_bytes(b"\x89PNG")
+    monkeypatch.setenv("WERKBANK_BILD_WURZELN", f"app={tmp_path / 'bilder'}")
+    for verlinkung in (False, True):
+        regeln = video_texte._bildregeln(verlinkung)
+        assert "Alle Felder sind Pflicht" not in regeln and "Alle anderen Felder sind Pflicht" not in regeln
+        assert ("Felder mit „freiwillig“ oder „optional“ dürfen fehlen, alle anderen sind Pflicht und nicht leer. "
+                "Beispiel: ") in regeln
+    monkeypatch.delenv("WERKBANK_BILD_WURZELN")
+    assert "Alle Felder sind Pflicht und nicht leer. Beispiel: " in video_texte._bildregeln(False)
+
+
+# --- Laengenziel je Szene aus `minuten` (08.12.2026) ---------------------------------------------
+
+def test_ziel_woerter():
+    assert video_texte.WOERTER_JE_MINUTE == 150                                   # gemessen: ~350 Woerter in 2:19
+    assert video_texte.ziel_woerter({"minuten": 4}, 9) == 67
+    assert video_texte.ziel_woerter({"minuten": 3}, 30) == 35                     # 15 -> untere Grenze
+    assert video_texte.ziel_woerter({"minuten": 10}, 8) == 90                     # 188 -> obere Grenze des Ziels
+    assert video_texte.ziel_woerter({"thema": "T"}, 9) is None
+    assert video_texte.ziel_woerter({"minuten": "vier"}, 9) is None
+    assert video_texte.ziel_woerter({"konzept": {"minuten": 4.5}}, 10) == 68
+    for falsch in (0, -2, True, None, float("nan"), float("inf")):
+        assert video_texte.ziel_woerter({"minuten": falsch}, 9) is None
+    assert video_texte.ziel_woerter({"minuten": 4}, 0) is None
+
+
+
+def test_ziel_woerter_bleibt_klar_unter_der_harten_grenze():
+    """Das Ziel ("etwa N Wörter") darf nie die harte Grenze von szene_pruefen sein: ein Ueberschiessen um ein paar
+    Woerter ist der erwartete Modellfehler und darf nicht zur Laengen-Ablehnung fuehren."""
+    assert video_texte.ZIEL_WOERTER_MAX == video_texte.WOERTER_MAX - 20 == 90
+    for minuten in (1, 3, 4, 5, 6, 8, 10, 30, 120):
+        for szenen in range(1, 31):
+            ziel = video_texte.ziel_woerter({"minuten": minuten}, szenen)
+            assert video_texte.WOERTER_MIN <= ziel <= video_texte.ZIEL_WOERTER_MAX, (minuten, szenen, ziel)
+    assert video_texte.ziel_woerter({"minuten": 5}, 9) == 83                       # vorher 111 -> 110 = harte Grenze
+    assert video_texte.ziel_woerter({"minuten": 6}, 9) == 90                       # 100 -> gekappt
+
+def test_ziel_woerter_mit_minuten_als_text():
+    """Uebergaben aus Sales tragen `minuten` als Text ("8"): das Ziel gilt auch dann."""
+    assert video_texte.ziel_woerter({"minuten": "8"}, 16) == 75
+    assert video_texte.ziel_woerter({"minuten": " 8 "}, 16) == 75
+    assert video_texte.ziel_woerter({"minuten": "7.5"}, 15) == 75
+    assert video_texte.ziel_woerter({"minuten": "7,5"}, 15) == 75
+    assert video_texte.ziel_woerter({"konzept": {"minuten": "4"}}, 9) == 67
+    assert video_texte.ziel_woerter({"minuten": "vier", "konzept": {"minuten": "4"}}, 9) == 67
+    for falsch in ("", "  ", "vier", "8 Minuten", "0", "-3", "nan", "inf", "1e999", "True", "1.5.2", "7,5,1"):
+        assert video_texte.ziel_woerter({"minuten": falsch}, 9) is None, falsch
+
+
+def test_szenen_prompt_nennt_minuten_wie_im_auftrag():
+    _, mit = szenen_prompt({**_E1, "minuten": " 7,5 "}, _G1, szenen_liste(_G1)[:3], _KTX1, "Brief", ziel=100)
+    assert "(das ganze Video etwa 7,5 Minuten)" in mit
+
+
+LAENGE_ZEILE = ("Länge: Jede Szene hat etwa 89 Wörter (das ganze Video etwa 4 Minuten). Fülle die Länge mit Inhalt "
+                "aus dem Material, nicht mit Wiederholungen.")
+
+
+def test_szenen_prompt_mit_ziel():
+    _, ohne = szenen_prompt(_E1, _G1, szenen_liste(_G1)[:3], _KTX1, "Brief")
+    _, mit = szenen_prompt(_E1, _G1, szenen_liste(_G1)[:3], _KTX1, "Brief", ziel=89)
+    assert LAENGE_ZEILE not in ohne and mit.count(LAENGE_ZEILE) == 1
+    assert mit.index(video_texte.ABWECHSLUNG) < mit.index(LAENGE_ZEILE) < mit.index("# Antwortform")
+    assert mit.replace("\n- " + LAENGE_ZEILE, "") == ohne                         # sonst Zeichen fuer Zeichen gleich
+
+
+def test_szenen_prompt_ohne_ziel_unveraendert():
+    assert szenen_prompt(_E1, _G1, szenen_liste(_G1)[:3], _KTX1, "Brief", ziel=None) == \
+        szenen_prompt(_E1, _G1, szenen_liste(_G1)[:3], _KTX1, "Brief")
+    assert list(szenen_prompt(_E1, _G1, szenen_liste(_G1)[:3], _KTX1, "Brief", ziel=None)) == GOLDEN["s1"]
+
+
+def test_auftrag_ohne_minuten_kein_ziel_keine_zeile_keine_pruefung():
+    ein = {k: v for k, v in _E1.items() if k != "minuten"}
+    ziel = video_texte.ziel_woerter(ein, 8)
+    assert ziel is None
+    assert szenen_prompt(ein, _G1, szenen_liste(_G1)[:3], _KTX1, "Brief", ziel=ziel) == \
+        szenen_prompt(ein, _G1, szenen_liste(_G1)[:3], _KTX1, "Brief")
+    kurz = _folge(1, "titel", "zahl")
+    kurz["sprechtext"] = " ".join(["Wort"] * 40)
+    assert video_texte.video_pruefen({1: kurz}, ziel_woerter=ziel) == {}
+
+
+def test_video_pruefen_zu_kurz():
+    kurz = _folge(1, "titel", "zahl")
+    kurz["sprechtext"] = " ".join(["Wort"] * 40)
+    assert video_texte.video_pruefen({1: kurz}, ziel_woerter=89) == {
+        1: ["Der Sprechtext hat 40 Wörter; Ziel sind etwa 89. Nimm mehr aus dem Material dazu."]}
+    genug = _folge(1, "titel", "zahl")
+    genug["sprechtext"] = " ".join(["Wort"] * 70)
+    assert video_texte.video_pruefen({1: genug}, ziel_woerter=89) == {}
+    assert video_texte.video_pruefen({1: kurz}) == {}                               # ohne Ziel keine Laengenpruefung

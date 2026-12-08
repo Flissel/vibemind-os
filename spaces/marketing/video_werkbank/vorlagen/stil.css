@@ -17,13 +17,14 @@ html, body { margin: 0; background: var(--grund); }
 .kopf, .zitat, .unter, .punkte, .agenda { margin: 0; }
 .kopf { font-family: var(--schrift-anzeige); font-weight: var(--gewicht-anzeige); font-size: calc(112px * var(--s, 1));
   line-height: 1.06; letter-spacing: -.015em; overflow-wrap: anywhere; }
-.kopf.mittel { font-size: calc(80px * var(--s, 1)); line-height: 1.1; margin-bottom: 72px; }
-.unter { margin-top: 44px; font-size: 52px; line-height: 1.3; color: var(--leise); overflow-wrap: anywhere; }
+.kopf.mittel { font-size: calc(80px * var(--s, 1) * var(--k, 1)); line-height: 1.1; margin-bottom: calc(72px * var(--k, 1)); }
+.unter { margin-top: 44px; font-size: 60px; line-height: 1.3; color: var(--leise); overflow-wrap: anywhere; }
 
-.punkte { list-style: none; padding: 0; display: flex; flex-direction: column; gap: 38px; }
-.punkte li { display: flex; align-items: flex-start; gap: 34px; font-size: 56px; line-height: 1.22; overflow-wrap: anywhere; }
+/* --k: Dichte aus video_slides._dichte (viel Text wird kleiner, damit er in den Platz passt; sonst 1) */
+.punkte { list-style: none; padding: 0; display: flex; flex-direction: column; gap: calc(38px * var(--k, 1)); }
+.punkte li { display: flex; align-items: flex-start; gap: calc(34px * var(--k, 1)); font-size: calc(64px * var(--k, 1)); line-height: 1.22; overflow-wrap: anywhere; }
 .punkte li > span:last-child { min-width: 0; }
-.punkte .marke { flex: 0 0 34px; height: 8px; margin-top: .6em; background: var(--akzent); }
+.punkte .marke { flex: 0 0 calc(34px * var(--k, 1)); height: 8px; margin-top: .6em; background: var(--akzent); }
 
 .zahlzeile { display: flex; flex-direction: column; align-items: flex-start; gap: 20px; }
 .zahl { font-family: var(--schrift-anzeige); font-weight: var(--gewicht-anzeige); font-size: calc(300px * var(--s, 1)); line-height: .95;
@@ -36,27 +37,39 @@ html, body { margin: 0; background: var(--grund); }
 .von::before { content: "\2014\00a0"; }
 
 .spalten { display: flex; gap: 96px; }
-.spalte { flex: 1 1 0; min-width: 0; padding-top: 36px; border-top: 8px solid var(--linie-stark); }
+.spalte { flex: 1 1 0; min-width: 0; padding-top: calc(36px * var(--k, 1)); border-top: 8px solid var(--linie-stark); }
 .spalte.rechts { border-top-color: var(--akzent); }
-.spaltentitel { margin: 0 0 48px; font-family: var(--schrift-anzeige); font-weight: var(--gewicht-anzeige);
-  font-size: calc(66px * var(--s, 1)); line-height: 1.1; overflow-wrap: anywhere; }
+.spaltentitel { margin: 0 0 calc(48px * var(--k, 1)); font-family: var(--schrift-anzeige); font-weight: var(--gewicht-anzeige);
+  font-size: calc(66px * var(--s, 1) * var(--k, 1)); line-height: 1.1; overflow-wrap: anywhere; }
 .spalte.links .spaltentitel { color: var(--leise); }
-.spalte .punkte { gap: 30px; }
-.spalte .punkte li { font-size: 48px; gap: 26px; }
-.spalte .punkte .marke { flex-basis: 22px; }
+.spalte .punkte { gap: calc(30px * var(--k, 1)); }
+.spalte .punkte li { font-size: calc(48px * var(--k, 1)); gap: calc(26px * var(--k, 1)); }
+.spalte .punkte .marke { flex-basis: calc(22px * var(--k, 1)); }
 .spalte.links .marke { background: var(--linie-stark); }
 
-.agenda { list-style: none; padding: 0; display: flex; flex-direction: column; gap: 22px; }
-.agenda li { display: flex; align-items: baseline; gap: 56px; padding: 30px 0; border-bottom: 2px solid var(--linie);
-  font-size: 72px; line-height: 1.12; color: var(--leise); opacity: .62; overflow-wrap: anywhere;
+.agenda { list-style: none; padding: 0; display: flex; flex-direction: column; gap: calc(22px * var(--k, 1)); }
+.agenda li { display: flex; align-items: baseline; gap: calc(56px * var(--k, 1)); padding: calc(30px * var(--k, 1)) 0; border-bottom: 2px solid var(--linie);
+  font-size: calc(76px * var(--k, 1)); line-height: 1.12; color: var(--leise); opacity: .62; overflow-wrap: anywhere;
   animation: rein .4s ease-out both; animation-delay: var(--d, 0s); }
 .agenda li > span:last-child { min-width: 0; }
 .agenda li .nr { flex: 0 0 auto; font-family: var(--schrift-anzeige); font-weight: var(--gewicht-anzeige);
-  font-size: 56px; letter-spacing: .02em; color: var(--leise); min-width: 96px; }
+  font-size: calc(56px * var(--k, 1)); letter-spacing: .02em; color: var(--leise); min-width: calc(96px * var(--k, 1)); }
 .agenda li.aktiv { color: var(--text); opacity: 1; font-family: var(--schrift-anzeige); font-weight: var(--gewicht-anzeige);
   border-bottom-color: var(--akzent); border-bottom-width: 6px; }
 .agenda li.aktiv .nr { color: var(--akzent-text); }
 .agenda li.erledigt { opacity: .4; }
+
+/* Bildschirm (08.12.2026): ein echtes Bild aus einem freigegebenen Ordner, ganz sichtbar (contain), hoechstens
+   1500x760, abgerundet mit Schatten; darunter die Unterschrift. Die Folie faehrt immer langsam heran (.zoom). */
+.schritt.t-bildschirm .kopf.mittel { font-size: calc(56px * var(--s, 1)); margin-bottom: 28px; }   /* vor .v2 .kopf.mittel */
+.bildschirm { margin: 0; width: 100%; min-width: 0; display: flex; flex-direction: column; align-items: flex-start; }
+.bildschirm-bild { display: block; width: auto; height: auto; max-width: min(100%, 1500px); max-height: 760px;
+  object-fit: contain; border-radius: 18px; box-shadow: 0 28px 70px rgba(0,0,0,.55), 0 0 0 1px var(--linie); }
+.unterschrift { margin: 28px 0 0; max-width: 100%; font-size: 40px; line-height: 1.3; color: var(--leise);
+  overflow-wrap: anywhere; }
+.v1 .bildschirm { align-items: center; }
+.v1.t-bildschirm .inhalt::before { display: none; }     /* der Strich ueber dem Block kostet dem Bild 72px Hoehe */
+.v1 .bildschirm-bild { max-height: 680px; }             /* bleibt mit Zoom innerhalb des Rahmens (inset 56px) */
 
 .fortschritt { position: absolute; left: 0; right: 0; bottom: 0; height: 6px; background: var(--linie); z-index: 5; }
 .fortschritt i { display: block; height: 100%; background: var(--akzent); transform-origin: 0 50%;
@@ -89,14 +102,15 @@ html, body { margin: 0; background: var(--grund); }
   font-weight: var(--gewicht-anzeige); font-size: 200px; line-height: 1; letter-spacing: -.03em; }
 .v2 .inhalt { margin: 0 0 0 440px; width: 1480px; padding: 0 160px 0 128px; align-self: center; }
 .v2 .kopf { font-size: calc(100px * var(--s, 1)); }
-.v2 .kopf.mittel { font-size: calc(76px * var(--s, 1)); }
+.v2 .kopf.mittel { font-size: calc(76px * var(--s, 1) * var(--k, 1)); }
 .v2 .zahl { font-size: calc(260px * var(--s, 1)); }
 .v2 .zitat { font-size: calc(72px * var(--s, 1)); }
-.v2 .punkte li { font-size: 52px; }
-.v2 .spalten { flex-direction: column; gap: 56px; }
-.v2 .spalte { padding-top: 28px; }
-.v2 .spaltentitel { margin-bottom: 28px; font-size: calc(60px * var(--s, 1)); }
-.v2 .spalte .punkte { gap: 20px; }
-.v2 .spalte .punkte li { font-size: 46px; }
-.v2 .agenda li { font-size: 64px; }
+.v2 .punkte li { font-size: calc(52px * var(--k, 1)); }
+.v2 .spalten { flex-direction: column; gap: calc(56px * var(--k, 1)); }
+.v2 .spalte { padding-top: calc(28px * var(--k, 1)); }
+.v2 .spaltentitel { margin-bottom: calc(28px * var(--k, 1)); font-size: calc(60px * var(--s, 1) * var(--k, 1)); }
+.v2 .spalte .punkte { gap: calc(20px * var(--k, 1)); }
+.v2 .spalte .punkte li { font-size: calc(46px * var(--k, 1)); }
+.v2 .agenda li { font-size: calc(64px * var(--k, 1)); }
 .v2 .logo { right: 160px; }
+.v2 .bildschirm-bild { max-height: 700px; }   /* schmalere Spalte: die Ueberschrift bricht eher um */

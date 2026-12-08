@@ -1,5 +1,6 @@
 """Erklaervideo in der Werkbank (26.11.2026): Code-Folie, Rahmen mit Stufe und Figur, Mund im Takt der Tonspur."""
 import math
+import re
 import struct
 import wave
 
@@ -57,7 +58,8 @@ def test_code_folie_gute_form_und_lange_zeilen_werden_kleiner():
     assert bild_pruefen({"schritte": [S("titel", 0), S("code", 1)]}, 3) == []
     kurz = html_fuer([S("titel", 0), S("code", 1)])
     lang = html_fuer([S("titel", 0), S("code", 1, zeilen=["x" * 92] * 14, markiert=[])])
-    assert 'style="--s:1.00"' in kurz and 'style="--s:0.67"' in lang
+    # die Hoehe (14 Zeilen) verkleinert hier, die Breite (92 Zeichen) erklaer.css ueber --zeichen
+    assert 'style="--s:1.00;--zeichen:23"' in kurz and 'style="--s:0.79;--zeichen:92"' in lang
 
 
 # --- Rahmen des Erklaervideos ------------------------------------------------------------------
@@ -95,6 +97,24 @@ def test_tux_hat_seine_drei_mundbilder():
     bilder = figur_dateien("tux")
     assert sorted(bilder) == ["figur_halb.png", "figur_offen.png", "figur_zu.png"]
     assert all(q.is_file() and q.stat().st_size > 10_000 for q in bilder.values())
+
+
+def test_grosse_figur_macht_platz_im_layout():
+    """Die grosse Figur (erste/letzte Szene, avatar_gross) traegt die Wurzel als figur-gross: stil.css/erklaer.css
+    ruecken den Inhalt dann in jedem Layout von ihr weg. Neben den Ausgaengen und ohne Figur bleibt die Klasse weg."""
+    from spaces.marketing.claw.tests.slide_hilfen import SAETZE_1_2_3
+    plan = video_slides.zeitplan({"schritte": [S("titel", 0), S("zahl", 2)]}, SAETZE_1_2_3, 6.0)
+    def wurzel(erklaer, szene=None):
+        html = video_slides.komposition(szene or {"variante": 0}, plan, {}, "ton.wav", 6.0, erklaer=erklaer)
+        return re.search(r'<div id="szene" class="([^"]*)"', html).group(1)
+    assert wurzel({**ERKLAER, "figur_gross": True}) == "wurzel erklaer figur-gross"
+    assert wurzel({**ERKLAER, "figur_gross": False}) == "wurzel erklaer"
+    assert wurzel({**ERKLAER, "figur_gross": True, "figur": "gibtsnicht"}) == "wurzel erklaer"
+    ende = video_slides.zeitplan({"schritte": [S("titel", 0), S("ausgaenge", 2)]}, SAETZE_1_2_3, 6.0)
+    html = video_slides.komposition({"variante": 0}, ende, {}, "ton.wav", 6.0, erklaer={**ERKLAER, "figur_gross": True})
+    assert 'class="wurzel erklaer"' in html
+    css = (video_slides._ORDNER / "erklaer.css").read_text(encoding="utf-8")
+    assert all(f".erklaer.figur-gross .v{v} .inhalt" in css for v in (0, 1, 2))
 
 
 @pytest.mark.parametrize("anders", [{"stufe_nr": 0}, {"stufe_nr": 5}, {"stufen": 13}, {"stufe_nr": True}, {"stufen": None}])

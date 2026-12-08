@@ -18,11 +18,12 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from spaces.marketing.claw.schriften import REGISTER
+from spaces.marketing.claw.video_bild import DATEI_MAX as BILD_DATEI_MAX
 
 if TYPE_CHECKING:  # nur fuer Typen; zur Laufzeit kein Import des Sprech-Moduls
     from spaces.marketing.workers.video_stimme import Satz
 
-VORLAGEN = ("titel", "stichpunkte", "zahl", "zitat", "vergleich", "agenda", "code", "ausgaenge")
+VORLAGEN = ("titel", "stichpunkte", "zahl", "zitat", "vergleich", "agenda", "code", "ausgaenge", "bildschirm")
 FELDER: dict[str, tuple[str, ...]] = {
     "titel": ("zeile", "unterzeile"),
     "stichpunkte": ("ueberschrift", "punkte"),
@@ -32,6 +33,7 @@ FELDER: dict[str, tuple[str, ...]] = {
     "agenda": ("punkte", "aktiv"),
     "code": ("ueberschrift", "datei", "zeilen", "ab_zeile", "markiert"),
     "ausgaenge": ("ueberschrift", "tiefer", "seitlich", "zurueck", "zurueck_bei"),
+    "bildschirm": ("datei", "unterschrift", "ueberschrift"),     # ueberschrift freiwillig
 }
 CODE_ZEILEN_MIN, CODE_ZEILEN_MAX, CODE_ZEILE_MAX, CODE_DATEI_MAX = 2, 14, 92, 80
 SCHRITTE_MIN, SCHRITTE_MAX = 2, 5
@@ -57,6 +59,7 @@ _FARBE = re.compile(r"#[0-9A-Fa-f]{6}")
 _LOGO_ENDUNG = (".png", ".jpg", ".jpeg")
 GRUND, TEXT, LEISE = "#0D1117", "#F3F5F8", "#A9B2BF"
 _PUNKT_FELDER = {"punkte", "erklaerung", "zitat"}        # Obergrenze PUNKT_MAX; alle anderen Textfelder ZEILE_MAX
+_BILD_NAME = re.compile(r"[A-Za-z0-9_-]{1,40}\.(png|jpg|jpeg|webp)")   # Bild der Bildschirm-Folie neben der HTML-Datei
 
 
 @dataclass
@@ -134,6 +137,11 @@ def _felder_fehler(vorlage: str, f: dict) -> list[str]:
         bei = f.get("zurueck_bei")
         if bei not in (None, "") and not (isinstance(bei, str) and ZEITMARKE.fullmatch(bei)):
             fehler.append(f"{vorlage}: zurueck_bei ist eine Zeitmarke wie 4:10")
+    elif vorlage == "bildschirm":
+        _text_fehler(vorlage, "datei", f.get("datei"), BILD_DATEI_MAX, fehler)
+        _text_fehler(vorlage, "unterschrift", f.get("unterschrift"), PUNKT_MAX, fehler)
+        if f.get("ueberschrift") not in (None, ""):         # freiwillig; steht sie da, ist sie eine kurze Zeile
+            _text_fehler(vorlage, "ueberschrift", f.get("ueberschrift"), ZEILE_MAX, fehler)
     elif vorlage == "agenda":
         _punkte_fehler(vorlage, "punkte", f.get("punkte"), 3, 3, fehler)
         aktiv = f.get("aktiv")
@@ -322,6 +330,94 @@ def _skala(text: object, ziel: int, kleinste: float = 0.5, kuerzel: int = 18) ->
     return f"{max(kleinste, faktor):.2f}"
 
 
+# --- Dichte (08.12.2026, Sichtprobe T7): viel Text wird kleiner ----------------------------------------
+# Vier lange Stichpunkte oder zwei gestapelte Vergleichsbloecke waren hoeher als der Platz zwischen Kopf und
+# Leuchtlinie; `_skala` sieht nur die Laenge eines Feldes. Die Dichte `--k` (1,0 bis DICHTE_MIN) schaetzt die Hoehe
+# des ganzen Inhalts aus Zeilenumbruch und Schriftgroessen von stil.css und waehlt den groessten Faktor, der passt.
+# Platz je Modus (ohne Rahmen, Erklaervideo, Erklaervideo mit grosser Figur) und Layout v0/v1/v2, aus stil.css und
+# erklaer.css abgelesen: Breite der Inhaltsspalte und nutzbare Hoehe des Blocks .inhalt. Die Hoehe haelt Abstand
+# zu Rand, Logo, Schild der Stufe und Leuchtlinie und rechnet den langsamen Zoom (1,04) ein.
+_BREITE = {"ohne": (1410, 1440, 1192), "erklaer": (1310, 1340, 1120), "gross": (1150, 1220, 920)}
+_HOEHE = {"ohne": (860, 860, 860), "erklaer": (780, 750, 780), "gross": (780, 750, 780)}
+_ZUSATZ = (24, 72, 0)       # v0: Innenabstand oben und unten; v1: Akzentstrich ueber dem Block (8 + 64)
+_ZEICHEN_EM = 0.53          # mittlere Zeichenbreite je Schriftgroesse; gemessen 0,48 bis 0,49, mit Reserve
+DICHTE_MIN = 0.5
+_DICHTE_VORLAGEN = ("stichpunkte", "vergleich", "agenda")
+
+
+def _s_kopf(ueberschrift: object) -> float:
+    """Skala der Stichpunkt-Ueberschrift: lange Zeilen werden kleiner, aber nie kleiner als die Punkte (0,85)."""
+    return float(_skala(ueberschrift, 40, 0.85))
+
+
+def _s_spalte(titel: object) -> float:
+    """Skala eines Vergleichstitels: nie kleiner als die Punkte der Spalte (66 * 0,75 > 48, 60 * 0,75 >= 46 - 1)."""
+    return float(_skala(titel, 20, 0.75, 14))
+
+
+def _zeilen(text: object, breite: float, px: float) -> int:
+    """Zeilen, die `text` bei Schriftgroesse `px` in `breite` braucht (Umbruch nach Woertern, ueberlange Woerter
+    brechen irgendwo, wie overflow-wrap: anywhere)."""
+    pro = max(1, int(breite / (px * _ZEICHEN_EM)))
+    zeilen, laenge = 1, 0
+    for wort in str(text or "").split():
+        n = len(wort)
+        if laenge and laenge + 1 + n <= pro:
+            laenge += 1 + n
+            continue
+        if laenge:
+            zeilen += 1
+        rest = (n - 1) // pro
+        zeilen += rest
+        laenge = n - rest * pro
+    return zeilen
+
+
+def _liste(wert: object) -> list[str]:
+    return [str(x) for x in wert] if isinstance(wert, list) else []
+
+
+def _hoehe(vorlage: str, f: dict, variante: int, modus: str, k: float) -> float:
+    """Geschaetzte Hoehe (px) des Blocks .inhalt bei Dichte `k`; die Zahlen sind die Groessen aus stil.css."""
+    b = _BREITE[modus][variante]
+    if vorlage == "stichpunkte":
+        ue, pk = f.get("ueberschrift"), _liste(f.get("punkte"))
+        fu = (76 if variante == 2 else 80) * _s_kopf(ue) * k
+        fp = (52 if variante == 2 else 64) * k
+        h = _zeilen(ue, b, fu) * fu * 1.1 + 72 * k
+        h += sum(_zeilen(t, b - 68 * k, fp) * fp * 1.22 for t in pk) + 38 * k * max(0, len(pk) - 1)
+        return h + _ZUSATZ[variante]
+    if vorlage == "vergleich":
+        neben = variante != 2                       # v2 stapelt die beiden Seiten
+        titel_px, abstand, oben, punkt_px, luecke = (66, 48, 36, 48, 30) if neben else (60, 28, 28, 46, 20)
+        spalte = (b - 96) / 2 if neben else b
+
+        def seite(s: dict) -> float:
+            t, pk = s.get("titel"), _liste(s.get("punkte"))
+            ft, fp = titel_px * _s_spalte(t) * k, punkt_px * k
+            return (oben * k + 8 + _zeilen(t, spalte, ft) * ft * 1.1 + abstand * k
+                    + sum(_zeilen(x, spalte - 48 * k, fp) * fp * 1.22 for x in pk) + luecke * k * max(0, len(pk) - 1))
+        hs = [seite(f.get(s) if isinstance(f.get(s), dict) else {}) for s in ("links", "rechts")]
+        return (max(hs) if neben else sum(hs) + 56 * k) + (24 if variante == 0 else 0)
+    if vorlage == "agenda":
+        pk = _liste(f.get("punkte"))
+        breite = min(b, 1240) if variante == 1 else b          # .v1 .agenda: 1240px, mit grosser Figur 100 %
+        fa = (64 if variante == 2 else 76) * k
+        h = sum(_zeilen(t, breite - 152 * k, fa) * fa * 1.12 + 60 * k + 6 for t in pk) + 22 * k * max(0, len(pk) - 1)
+        return h + _ZUSATZ[variante]
+    return 0.0
+
+
+def _dichte(vorlage: str, f: dict, variante: int, modus: str) -> float:
+    """Groesster Faktor in Schritten von 0,02, bei dem der Inhalt in den Platz passt; wenig Text bleibt bei 1,0."""
+    if vorlage not in _DICHTE_VORLAGEN:
+        return 1.0
+    k = 1.0
+    while k > DICHTE_MIN and _hoehe(vorlage, f, variante, modus, k) > _HOEHE[modus][variante]:
+        k = round(k - 0.02, 2)
+    return k
+
+
 def _punkte(punkte: list, zeiten: list[float]) -> str:
     return "".join(f'<li class="rein" style="--d:{z:.2f}s"><span class="marke"></span><span>{_e(p)}</span></li>'
                    for p, z in zip(punkte, zeiten))
@@ -340,8 +436,9 @@ def _punkt_zeiten(n: int, p: Schritt, erste: float = 0.45) -> list[float]:
     return [min(z, spaet) for z in zeiten]
 
 
-def _inhalt(p: Schritt) -> str:
+def _inhalt(p: Schritt, variante: int = 0, modus: str = "ohne") -> str:
     f, v = p.felder, p.vorlage
+    k = f"{_dichte(v, f, variante, modus):.2f}"
     if v == "titel":
         return _fuellen(_baustein("titel.html"), {
             "zeile": _e(f.get("zeile")), "unterzeile": _e(f.get("unterzeile")),
@@ -349,8 +446,8 @@ def _inhalt(p: Schritt) -> str:
     if v == "stichpunkte":
         pk = list(f.get("punkte") or [])
         return _fuellen(_baustein("stichpunkte.html"), {
-            "ueberschrift": _e(f.get("ueberschrift")), "s_ueberschrift": _skala(f.get("ueberschrift"), 40),
-            "punkte": _punkte(pk, _punkt_zeiten(len(pk), p))})
+            "ueberschrift": _e(f.get("ueberschrift")), "s_ueberschrift": f"{_s_kopf(f.get('ueberschrift')):.2f}",
+            "punkte": _punkte(pk, _punkt_zeiten(len(pk), p)), "k": k})
     if v == "zahl":
         return _fuellen(_baustein("zahl.html"), {
             "zahl": _e(f.get("zahl")), "einheit": _e(f.get("einheit")), "erklaerung": _e(f.get("erklaerung")),
@@ -362,43 +459,60 @@ def _inhalt(p: Schritt) -> str:
         zeilen = [str(z) for z in (f.get("zeilen") or [])]
         ab = f.get("ab_zeile") if isinstance(f.get("ab_zeile"), int) and not isinstance(f.get("ab_zeile"), bool) else 1
         markiert = set(f.get("markiert") or []) if isinstance(f.get("markiert"), list) else set()
+        # die Hoehe skaliert hier (mehr als 11 Zeilen); die Breite passt erklaer.css an die laengste Zeile an
+        # (--zeichen, gemessen an der Breite der Codekarte), damit keine Zeile ueber den Rand laeuft
         laengste = max((len(z) for z in zeilen), default=0)
-        skala = min(1.0, 62 / laengste if laengste > 62 else 1.0, 11 / len(zeilen) if len(zeilen) > 11 else 1.0)
+        skala = min(1.0, 11 / len(zeilen) if len(zeilen) > 11 else 1.0)
         html_zeilen = "".join(
             f'<li class="{"markiert" if i in markiert else ""}" style="--d:{0.3 + 0.05 * i:.2f}s">'
             f'<span class="nr">{ab + i}</span><span class="text">{_e(z) or "&nbsp;"}</span></li>'
             for i, z in enumerate(zeilen))
         return _fuellen(_baustein("code.html"), {
             "ueberschrift": _e(f.get("ueberschrift")), "s_ueberschrift": _skala(f.get("ueberschrift"), 40),
-            "datei": _e(f.get("datei")), "zeilen": html_zeilen, "s_code": f"{max(0.6, skala):.2f}"})
+            "datei": _e(f.get("datei")), "zeilen": html_zeilen, "s_code": f"{max(0.6, skala):.2f}",
+            "zeichen": str(max(1, laengste)), "datei_zeichen": str(max(1, len(str(f.get("datei") or ""))))})
     if v == "vergleich":
         seiten = {s: (f.get(s) if isinstance(f.get(s), dict) else {}) for s in ("links", "rechts")}
         links, rechts = (list(seiten[s].get("punkte") or []) for s in ("links", "rechts"))
         rechts_ab = (p.einblendungen[0] - p.start_s) if p.einblendungen else min(1.4, max(0.0, p.dauer_s - 0.6))
         return _fuellen(_baustein("vergleich.html"), {
             "links_titel": _e(seiten["links"].get("titel")), "rechts_titel": _e(seiten["rechts"].get("titel")),
-            "s_links": _skala(seiten["links"].get("titel"), 20, 0.5, 14),
-            "s_rechts": _skala(seiten["rechts"].get("titel"), 20, 0.5, 14),
+            "s_links": f"{_s_spalte(seiten['links'].get('titel')):.2f}",
+            "s_rechts": f"{_s_spalte(seiten['rechts'].get('titel')):.2f}",
             "rechts_d": f"{rechts_ab:.2f}",
             "links_punkte": _punkte(links, [0.3 + 0.12 * i for i in range(len(links))]),
-            "rechts_punkte": _punkte(rechts, [rechts_ab + 0.3 + 0.12 * i for i in range(len(rechts))])})
+            "rechts_punkte": _punkte(rechts, [rechts_ab + 0.3 + 0.12 * i for i in range(len(rechts))]), "k": k})
     if v == "ausgaenge":
         zeiten = _punkt_zeiten(len(AUSGAENGE), p)
+        # eine Schriftgroesse fuer alle drei Karten: der Titel bricht um, nur ein langes Wort (ueber 12 Zeichen,
+        # die fette Anzeigeschrift ist ~0,57 em breit) verkleinert, damit es in der schmalen v2-Karte ganz bleibt
+        s_ziel = f"{min(float(_skala(f.get(name), 10_000, 0.6, 12)) for name, _, _ in AUSGAENGE):.2f}"
         bei = f.get("zurueck_bei") if isinstance(f.get("zurueck_bei"), str) else ""
         karten = "".join(
             f'<section class="ausgang {name} rein" style="--d:{z:.2f}s"><p class="richtung"><span class="pfeil">{pfeil}</span>'
-            f'{_e(wort)}</p><h3 class="ziel" style="--s:{_skala(f.get(name), 30, 0.6, 12)}">{_e(f.get(name))}</h3>'
+            f'{_e(wort)}</p><h3 class="ziel" style="--s:{s_ziel}">{_e(f.get(name))}</h3>'
             + (f'<p class="bei">ab {_e(bei)}</p>' if name == "zurueck" and bei else "") + "</section>"
             for (name, wort, pfeil), z in zip(AUSGAENGE, zeiten))
         return _fuellen(_baustein("ausgaenge.html"), {
             "ueberschrift": _e(f.get("ueberschrift")), "s_ueberschrift": _skala(f.get("ueberschrift"), 40),
             "karten": karten})
+    if v == "bildschirm":
+        # das Bild liegt als `bild_name` neben der HTML-Datei (video_rendern.szene_rendern kopiert es dorthin);
+        # ohne einen schlichten Dateinamen gibt es kein <img>, nur die Texte
+        name = f.get("bild_name")
+        bild = (f'<img class="bildschirm-bild" src="{_e(name)}" alt="">'
+                if isinstance(name, str) and _BILD_NAME.fullmatch(name) else "")
+        ueber = f.get("ueberschrift")
+        kopf = (f'<h2 class="kopf mittel rein" style="--s:{_skala(ueber, 40)}">{_e(ueber)}</h2>'
+                if isinstance(ueber, str) and ueber.strip() else "")
+        return _fuellen(_baustein("bildschirm.html"), {
+            "kopf": kopf, "bild": bild, "unterschrift": _e(f.get("unterschrift"))})
     pk = list(f.get("punkte") or [])
     aktiv = f.get("aktiv") if isinstance(f.get("aktiv"), int) else 1
     zeilen = "".join(
         f'<li class="{"aktiv" if i + 1 == aktiv else "erledigt" if i + 1 < aktiv else ""}" style="--d:{0.1 * i:.2f}s">'
         f'<span class="nr">{i + 1:02d}</span><span>{_e(t)}</span></li>' for i, t in enumerate(pk))
-    return _fuellen(_baustein("agenda.html"), {"punkte": zeilen})
+    return _fuellen(_baustein("agenda.html"), {"punkte": zeilen, "k": k})
 
 
 def _als_titel(f: dict) -> dict:
@@ -440,6 +554,12 @@ def _erklaer_rahmen(erklaer: dict, logo: str) -> str:
     return "\n".join(teile)
 
 
+def layout_variante(szene: dict) -> int:
+    """Layout der Szene (0, 1, 2): wechselt mit der Szenennummer, damit aufeinanderfolgende Szenen nicht gleich
+    aussehen; "nochmal" (variante + 1) schiebt es eine Stufe weiter. Ohne Nummer zaehlt die Szene als Nummer 1."""
+    return (int(szene.get("nr") or 1) - 1 + int(szene.get("variante") or 0)) % VARIANTEN
+
+
 def komposition(szene: dict, plan: list[Schritt], marke: dict, ton_datei: str, dauer_s: float,
                 erklaer: dict | None = None, mund_css: str = "") -> str:
     """Komplettes HTML der Szene (siehe README der video_werkbank fuer das Schema). `ton_datei` steht relativ zur
@@ -452,13 +572,22 @@ def komposition(szene: dict, plan: list[Schritt], marke: dict, ton_datei: str, d
     plan = list(plan)
     if szene.get("bildart") == "clip" and plan and plan[0].vorlage != "titel":
         plan[0] = Schritt("titel", _als_titel(plan[0].felder), plan[0].start_s, plan[0].dauer_s, [])
-    variante = int(szene.get("variante") or 0) % VARIANTEN
+    variante = layout_variante(szene)
     akzent = _farbe(marke.get("akzent")) or _farbe(VORGABE_AKZENT)
     schriften, schrift_variablen = _schriften_css(marke)
     auf_akzent = GRUND if _helligkeit(akzent) > 0.30 else "#FFFFFF"
     variablen = (f"--grund: {GRUND}; --text: {TEXT}; --leise: {LEISE}; --akzent: {_hex(akzent)}; "
                  f"--akzent-text: {_hex(_aufhellen(akzent))}; --auf-akzent: {auf_akzent}; "
                  f"--linie: rgba(255,255,255,.12); --linie-stark: rgba(255,255,255,.34); {schrift_variablen}")
+
+    erklaer = erklaer if isinstance(erklaer, dict) else None
+    gross = False
+    if erklaer is not None:
+        if any(p.vorlage == "ausgaenge" for p in plan):   # neben den drei Karten bleibt die Figur klein
+            erklaer = {**erklaer, "figur_gross": False}
+        # die grosse Figur ragt in jedem Layout in den Inhalt: mit figur-gross ruecken die Layouts von ihr weg
+        gross = bool(erklaer.get("figur_gross") and figur_dateien(erklaer.get("figur")))
+    modus = "ohne" if erklaer is None else "gross" if gross else "erklaer"     # Platz fuer die Dichte (_HOEHE)
 
     teile = []
     for i, p in enumerate(plan):
@@ -468,28 +597,29 @@ def komposition(szene: dict, plan: list[Schritt], marke: dict, ton_datei: str, d
         elif variante == 2:
             nummer = "" if p.vorlage == "agenda" else f'<div class="nummer">{i + 1:02d}</div>'   # Agenda hat eigene Nummern
             deko = f'<div class="deko">{nummer}</div>'
-        zoom = f' class="bewegung zoom" style="--zoom-dauer:{p.dauer_s:.2f}s"' if _steht_still(p) else ' class="bewegung"'
+        # ein Bildschirmbild faehrt immer langsam heran; andere Folien nur, wenn sie lange stillstehen
+        zoom = (f' class="bewegung zoom" style="--zoom-dauer:{p.dauer_s:.2f}s"'
+                if p.vorlage == "bildschirm" or _steht_still(p) else ' class="bewegung"')
         mehr = p.felder.get("mehr") if p.vorlage != "ausgaenge" else None
         karte = (f'<div class="mehr"><span>Mehr dazu im Video</span><b>{_e(mehr)}</b></div>'
                  if isinstance(mehr, str) and mehr.strip() else "")
         teile.append(
             f'<div id="schritt{i + 1}" class="clip schritt v{variante} t-{p.vorlage}" data-start="{p.start_s:.3f}" '
             f'data-duration="{p.dauer_s:.3f}" data-track-index="1">{deko}'
-            f'<div{zoom}>{_inhalt(p)}</div>{karte}</div>')
+            f'<div{zoom}>{_inhalt(p, variante, modus)}</div>{karte}</div>')
 
     logo = logo_name(marke)
-    erklaer = erklaer if isinstance(erklaer, dict) else None
+    klasse = ""
     if erklaer is not None:
-        if any(p.vorlage == "ausgaenge" for p in plan):   # neben den drei Karten bleibt die Figur klein
-            erklaer = {**erklaer, "figur_gross": False}
         teile.append(_erklaer_rahmen(erklaer, logo))
         logo = ""                 # das Logo steht in der Kopfzeile
+        klasse = " erklaer figur-gross" if gross else " erklaer"
     blende = ""
     if szene.get("uebergang") == "blende":
         blende = (f'<div class="blende ein"></div>'
                   f'<div class="blende aus" style="animation-delay:{max(0.0, dauer_s - BLENDE_S):.3f}s"></div>')
     return _fuellen(_baustein("rahmen.html"), {
-        "schriften": schriften, "variablen": variablen, "klasse": " erklaer" if erklaer is not None else "",
+        "schriften": schriften, "variablen": variablen, "klasse": klasse,
         "stil": _baustein("stil.css") + "\n" + _baustein("erklaer.css") + ("\n" + mund_css if erklaer is not None and mund_css else ""),
         "dauer": f"{dauer_s:.3f}", "schritte": "\n".join(teile),
         "fortschritt": f'<div class="fortschritt"><i style="animation-duration:{dauer_s:.3f}s"></i></div>',

@@ -23,10 +23,19 @@ SATZ = ("Das ist der erste Satz über das Thema der Szene und er ist lang genug.
 BILD = {"schritte": [{"vorlage": "titel", "ab_satz": 0, "zeile": "Titel", "unterzeile": "Unter"},
                      {"vorlage": "stichpunkte", "ab_satz": 1, "ueberschrift": "Punkte", "punkte": ["eins", "zwei"]}]}
 KONTEXT = Kontext([Dokument("Marke.md", "Wir sind VibeMind. Bei uns kostet es 30 % weniger.", "marke")], [])
+# Abwechselnde Bilder: Nachbarszenen haben nie dieselbe Vorlagen-Folge, je zwei zusammen mindestens vier Vorlagen
+# (sonst schickt die Pruefung ueber den Block jede Szene einmal zurueck). Szene 1, 4, 7, ... bekommt BILD.
+BILDER = (BILD,
+          {"schritte": [{"vorlage": "zitat", "ab_satz": 0, "zitat": "Gut erklärt ist halb gewonnen", "von": "Team"},
+                        {"vorlage": "agenda", "ab_satz": 1, "punkte": ["Start", "Mitte", "Ende"], "aktiv": 2}]},
+          {"schritte": [{"vorlage": "vergleich", "ab_satz": 0, "links": {"titel": "Vorher", "punkte": ["langsam"]},
+                         "rechts": {"titel": "Nachher", "punkte": ["schnell"]}},
+                        {"vorlage": "stichpunkte", "ab_satz": 1, "ueberschrift": "Punkte", "punkte": ["eins", "zwei"]},
+                        {"vorlage": "zitat", "ab_satz": 2, "zitat": "Weniger ist mehr", "von": "Team"}]})
 
 
 def szene_dict(nr, **kw):
-    s = {"nr": nr, "sprechtext": SATZ, "bildart": "slide", "bild": BILD, "uebergang": "schnitt",
+    s = {"nr": nr, "sprechtext": SATZ, "bildart": "slide", "bild": BILDER[(nr - 1) % len(BILDER)], "uebergang": "schnitt",
          "belege": [], "ohne_sachaussage": True, "aendert_text": True}
     s.update(kw)
     return s
@@ -48,7 +57,8 @@ def zeile(nr, aid=AID_A, stand="geplant", **kw):
 
 
 def werk(aid=AID_A, stand="geplant", szenen=(), **kw):
-    w = {"auftrag": aid, "mandant": "VibeMind", "eingabe": {"thema": "Thema", "beschreibung": "Text", "minuten": 4},
+    # ohne `minuten`: kein Laengenziel je Szene (sonst gingen die kurzen Testszenen alle einmal zurueck)
+    w = {"auftrag": aid, "mandant": "VibeMind", "eingabe": {"thema": "Thema", "beschreibung": "Text"},
          "gliederung_stand": stand, "gliederung_fassung": 0, "gliederung": None, "gliederung_wunsch": None,
          "quellen": [], "stimme": "anna", "szenen": list(szenen), "alle_fertig": False, "video_fassung": 0,
          "video_veraltet": False, "aufrufe": 0}
@@ -196,7 +206,7 @@ def rendern_fake(szene, gesprochen, marke, ordner, ziel):
 @pytest.fixture
 def F(tmp_path):
     sprechen_fake.gerufen.clear()
-    return dict(kontext=lambda mandant, frage: KONTEXT, sprechen=sprechen_fake, rendern=rendern_fake,
+    return dict(kontext=lambda mandant, frage, konzept_pfad=None: KONTEXT, sprechen=sprechen_fake, rendern=rendern_fake,
                 warte=lambda s: None, marke=lambda m: {}, ordner=lambda aid8, nr: tmp_path / aid8 / f"s{nr}",
                 brief=lambda: "Brief")
 
@@ -286,6 +296,123 @@ def test_rueckgaben_gehen_je_szene_einzeln_ans_modell(F):
     api = FakeApi([werk(stand="text_ok", gliederung=GLIEDERUNG, szenen=zs)])
     ein_durchlauf(api, fragen=Fragen(), **F)
     assert api.zaehlt("aufruf") == 3
+
+
+GLEICHE_FOLGE = "Das Bild hat dieselbe Folge von Vorlagen wie Szene 1 (titel, stichpunkte); wähle eine andere."
+
+
+def test_gleiche_vorlagenfolge_geht_einmal_zurueck(F):
+    def szene(nr, nachricht):
+        if "Deine letzte Antwort" not in nachricht:
+            return szene_dict(nr, bild=BILD)            # Szene 1 und 2 mit derselben Folge
+        return szene_dict(nr)                           # Szene 2 jetzt mit einer anderen
+    api = FakeApi([werk(stand="text_ok", gliederung=GLIEDERUNG, szenen=[zeile(1), zeile(2)])])
+    f = Fragen(szene=szene)
+    assert ein_durchlauf(api, fragen=f, **F) == "texte"
+    assert [r["nr"] for r in api.rufe("szene_text")] == [1, 2] and api.zaehlt("aufruf") == 2
+    assert api.rufe("szene_text")[1]["bild"] == BILDER[1] and not api.rufe("szene_aufgegeben")
+    nachfrage = f.nachrichten[1].split("# Deine letzte Antwort")[1]
+    assert f"Szene 2: {GLEICHE_FOLGE}" in nachfrage and "Szene 1:" not in nachfrage
+
+
+def test_muster_in_runde_zwei_gibt_nicht_auf(F):
+    api = FakeApi([werk(stand="text_ok", gliederung=GLIEDERUNG, szenen=[zeile(1), zeile(2)])])
+    f = Fragen(szene=lambda nr, n: szene_dict(nr, bild=BILD))
+    ein_durchlauf(api, fragen=f, **F)
+    assert sorted(r["nr"] for r in api.rufe("szene_text")) == [1, 2] and api.zaehlt("aufruf") == 2
+    assert not api.rufe("szene_aufgegeben") and not api.rufe("hinweis")
+
+
+@pytest.mark.parametrize("nachfrage", ["fehlt", "faellt_durch", "422"])
+def test_muster_nachfrage_ohne_abgebbare_antwort_gibt_die_erste_ab(F, nachfrage):
+    def szene(nr, nachricht):
+        if "Deine letzte Antwort" not in nachricht:
+            return szene_dict(nr, bild=BILD)            # gueltig, aber Szene 2 hat dieselbe Folge wie Szene 1
+        if nachfrage == "fehlt":
+            return szene_dict(99)                       # Szene 2 fehlt in der Nachfrage
+        if nachfrage == "faellt_durch":
+            return szene_dict(nr, sprechtext=SATZ + " Es spart 40 % Kosten.")
+        return szene_dict(nr)                           # gueltig, aber die API nimmt dieses Bild nicht (422)
+    api = FakeApi([werk(stand="text_ok", gliederung=GLIEDERUNG, szenen=[zeile(1), zeile(2)])])
+    echt = api.szene_text
+
+    def szene_text(sid, koerper):
+        if koerper["bild"] == BILDER[1]:
+            api._("szene_text_422", sid=sid)
+            raise ApiFehler(422, "bild: abgelehnt")
+        return echt(sid, koerper)
+    api.szene_text = szene_text
+    f = Fragen(szene=szene)
+    assert ein_durchlauf(api, fragen=f, **F) == "texte"
+    assert len(f.nachrichten) == 2 and f"Szene 2: {GLEICHE_FOLGE}" in f.nachrichten[1]
+    assert [(r["nr"], r["bild"]) for r in api.rufe("szene_text")] == [(1, BILD), (2, BILD)]   # die erste Antwort
+    assert not api.rufe("szene_aufgegeben") and not api.rufe("hinweis")
+    assert api.zaehlt("szene_text_422") == (1 if nachfrage == "422" else 0)
+
+
+def test_vorlagenfolge_der_fertigen_szene_davor_zaehlt(F):
+    fertig = zeile(1, stand="wird_erzeugt", sprechtext=SATZ, bild=BILD)
+    api = FakeApi([werk(stand="text_ok", gliederung=GLIEDERUNG, szenen=[fertig, zeile(2)])])
+    f = Fragen(szene=lambda nr, n: szene_dict(nr, bild=BILD))
+    ein_durchlauf(api, fragen=f, **F)
+    assert len(f.nachrichten) == 2 and f"Szene 2: {GLEICHE_FOLGE}" in f.nachrichten[1]
+    assert [r["nr"] for r in api.rufe("szene_text")] == [2]
+
+
+def test_vorlagenfolge_eines_frueheren_blocks_im_selben_lauf_zaehlt(F):
+    def szene(nr, nachricht):                           # Szene 10 und 11 mit derselben Folge, ueber die Blockgrenze
+        return szene_dict(nr, bild=BILDER[0]) if nr in (10, 11) else szene_dict(nr)
+    api = FakeApi([werk(stand="text_ok", gliederung=GLIEDERUNG, szenen=[zeile(n) for n in range(1, 13)])])
+    f = Fragen(szene=szene)
+    ein_durchlauf(api, fragen=f, **F)
+    assert len(f.nachrichten) == 3 and "Szene 11: Das Bild hat dieselbe Folge von Vorlagen wie Szene 10" in f.nachrichten[2]
+    assert len(api.rufe("szene_text")) == 12 and not api.rufe("szene_aufgegeben")
+
+
+# Laengenziel aus `minuten` (08.12.2026): 4 Minuten auf 9 Szenen sind etwa 67 Woerter je Szene (150 je Minute); unter
+# 0,75 davon (50,25) geht eine Szene in der ersten Runde einmal zurueck.
+LANG = SATZ + (" Damit ist dieser Teil gut verständlich erklärt und alle wissen, worauf es ankommt."
+               " Im nächsten Teil schauen wir uns gemeinsam an, wie es danach weitergeht.")      # 74 Woerter
+KURZ = "Hier steht ein kurzer Satz. " * 8                                                         # 40 Woerter
+LAENGE_ZEILE = ("Länge: Jede Szene hat etwa 67 Wörter (das ganze Video etwa 4 Minuten). Fülle die Länge mit "
+                "Inhalt aus dem Material, nicht mit Wiederholungen.")
+
+
+def test_zu_kurze_szene_geht_einmal_zurueck_und_wird_dann_abgegeben(F):
+    def szene(nr, nachricht):
+        return szene_dict(nr, sprechtext=KURZ.strip() if nr == 3 else LANG)
+    api = FakeApi([werk(stand="text_ok", gliederung=GLIEDERUNG, szenen=[zeile(n) for n in range(1, 10)],
+                        eingabe={"thema": "Thema", "beschreibung": "Text", "minuten": 4})])
+    f = Fragen(szene=szene)
+    assert ein_durchlauf(api, fragen=f, **F) == "texte"
+    assert len(f.nachrichten) == 2 and all(LAENGE_ZEILE in n for n in f.nachrichten)
+    nachfrage = f.nachrichten[1].split("# Deine letzte Antwort")[1]
+    assert ("Szene 3: Der Sprechtext hat 40 Wörter; Ziel sind etwa 67. Nimm mehr aus dem Material dazu."
+            in nachfrage) and "Szene 1:" not in nachfrage
+    assert sorted(r["nr"] for r in api.rufe("szene_text")) == list(range(1, 10))
+    assert [r["sprechtext"] for r in api.rufe("szene_text") if r["nr"] == 3] == [KURZ.strip()]   # abgegeben
+    assert not api.rufe("szene_aufgegeben") and not api.rufe("hinweis")
+
+
+def test_zurueckgegebene_szene_bekommt_kein_laengenziel(F):
+    """Der Wunsch des Auftraggebers ("kürzer", nur ein neues Bild) geht vor: keine Laengenzeile, keine Nachfrage."""
+    zs = [zeile(n, stand="wird_erzeugt", sprechtext=LANG, bild=BILD) for n in range(1, 10) if n != 3]
+    zs.append(zeile(3, wunsch="bitte kürzer", rueckgabe_von="text", sprechtext=LANG, bild=BILD))
+    api = FakeApi([werk(stand="text_ok", gliederung=GLIEDERUNG, szenen=zs,
+                        eingabe={"thema": "Thema", "beschreibung": "Text", "minuten": 4})])
+    f = Fragen(szene=lambda nr, n: szene_dict(nr, sprechtext=KURZ.strip()))
+    assert ein_durchlauf(api, fragen=f, **F) == "texte"
+    assert len(f.nachrichten) == 1 and "Länge: Jede Szene" not in f.nachrichten[0]
+    assert [r["nr"] for r in api.rufe("szene_text")] == [3]
+
+
+def test_auftrag_ohne_minuten_hat_kein_laengenziel(F):
+    api = FakeApi([werk(stand="text_ok", gliederung=GLIEDERUNG, szenen=[zeile(n) for n in range(1, 10)],
+                        eingabe={"thema": "Thema", "beschreibung": "Text"})])
+    f = Fragen(szene=lambda nr, n: szene_dict(nr, sprechtext=KURZ.strip()))
+    assert ein_durchlauf(api, fragen=f, **F) == "texte"
+    assert len(f.nachrichten) == 1 and "Länge: Jede Szene" not in f.nachrichten[0]
+    assert len(api.rufe("szene_text")) == 9 and not api.rufe("szene_aufgegeben")
 
 
 # --- Erzeugen ---------------------------------------------------------------------------------
@@ -942,13 +1069,41 @@ def _konzept_werk(konzept, **kw):
 def test_konzept_auftrag_bekommt_gliederung_ohne_kontext_und_modell(F):
     api = FakeApi([_konzept_werk(_konzept())], naechster={"id": AID_A})
     f, ktx = Fragen(), []
-    F["kontext"] = lambda mandant, frage: ktx.append(1) or KONTEXT
+    F["kontext"] = lambda mandant, frage, konzept_pfad=None: ktx.append(1) or KONTEXT
     assert ein_durchlauf(api, fragen=f, **F) == "gliederung"
     assert f.nachrichten == [] and ktx == [] and api.zaehlt("aufruf") == 0
     g = api.rufe("gliederung")[0]
     assert g["quellen"] == []                                           # "konzept" ist kein Dokument (wie "auftrag")
     assert g["gliederung"]["titel"] == "Konzeptthema" and len(wa.video_texte.szenen_liste(g["gliederung"])) == 9
     assert all(s["quellen"] == ["konzept"] for s in wa.video_texte.szenen_liste(g["gliederung"]))
+
+
+def test_kontext_bekommt_konzept_pfad(F):
+    """Gliederung (Modellweg) und Szenentexte geben eingabe.konzept.pfad an den Kontext; ohne Konzept kommt None."""
+    pfad = "knowledge/Konzepte/Technologie 1 Chunking erklärt.html"
+    gesehen = []
+
+    def kontext(mandant, frage, konzept_pfad=None):
+        gesehen.append(konzept_pfad)
+        return KONTEXT
+    F["kontext"] = kontext
+    # Gliederung: Konzept nicht eins zu eins verwertbar (zu wenige Szenen) -> Modellweg mit Kontext
+    api = FakeApi([_konzept_werk(dict(_konzept(stufen=1, je=2), pfad=pfad))])
+    assert ein_durchlauf(api, fragen=Fragen(), **F) == "gliederung"
+    assert gesehen == [pfad]
+    # Szenentexte
+    gesehen.clear()
+    api = FakeApi([_konzept_werk(dict(_konzept(), pfad=pfad), stand="text_ok", gliederung=GLIEDERUNG,
+                                 szenen=[zeile(1), zeile(2)])])
+    ein_durchlauf(api, fragen=Fragen(), **F)
+    assert gesehen == [pfad] and api.zaehlt("szene_text") == 2
+    # ohne Konzept, mit Konzept ohne Pfad, mit kaputtem Konzept: None
+    for eingabe in ({"thema": "Thema", "beschreibung": "Text", "minuten": 4},
+                    {"thema": "Thema", "beschreibung": "Text", "minuten": 4, "konzept": {"name": "x"}},
+                    {"thema": "Thema", "beschreibung": "Text", "minuten": 4, "konzept": "kaputt"}):
+        gesehen.clear()
+        ein_durchlauf(FakeApi([werk(eingabe=eingabe)]), fragen=Fragen(), **F)
+        assert gesehen == [None], eingabe
 
 
 def test_konzept_auftrag_mit_wunsch_nimmt_den_heutigen_weg(F):
@@ -1221,6 +1376,16 @@ def test_erklaer_rahmen_nur_wenn_eingeschaltet(monkeypatch):
     assert erklaer_rahmen(_werk_erklaer(), zeile(3, stufe="Unbekannt"))["stufe_nr"] is None
 
 
+def test_figur_gross_bei_avatar_gross(monkeypatch):
+    from spaces.marketing.workers.werkbank_arbeiter import erklaer_rahmen
+    monkeypatch.setenv("WERKBANK_ERKLAER", "1")
+    w = _werk_erklaer()
+    assert erklaer_rahmen(w, zeile(2, stufe="Die Lösung", bildart="avatar_gross"))["figur_gross"] is True
+    assert erklaer_rahmen(w, zeile(2, stufe="Die Lösung", bildart="slide"))["figur_gross"] is False
+    assert erklaer_rahmen(w, zeile(1, stufe="Das Problem", bildart="slide"))["figur_gross"] is True
+    assert erklaer_rahmen(w, zeile(3, stufe="Die Lösung", bildart="slide"))["figur_gross"] is True
+
+
 def test_erklaer_rahmen_geht_an_den_render(F, monkeypatch):
     monkeypatch.delenv("WERKBANK_ERKLAER", raising=False)
     gesehen = []
@@ -1365,3 +1530,17 @@ def test_hf_stellen(monkeypatch):
     assert hf_stellen(szenen) == {3, 5}
     monkeypatch.setenv("WERKBANK_HF_UEBERGAENGE", "alle")
     assert hf_stellen(szenen) == set()
+
+
+# --- Vorlage bildschirm (08.12.2026): die genannte Bilddatei muss es in einem freigegebenen Ordner geben ----------
+
+def test_bewerten_meldet_bild_das_es_nicht_gibt(tmp_path, monkeypatch):
+    (tmp_path / "bilder").mkdir()
+    (tmp_path / "bilder" / "start.png").write_bytes(b"\x89PNG")
+    monkeypatch.setenv("WERKBANK_BILD_WURZELN", f"app={tmp_path / 'bilder'}")
+    def mit(datei):
+        bild = {"schritte": [BILD["schritte"][0], {"vorlage": "bildschirm", "ab_satz": 1, "datei": datei,
+                                                    "unterschrift": "Die Startseite"}]}
+        return wa._bewerten({}, szene_dict(1, bild=bild), "Auftrag", KONTEXT)
+    assert mit("app/start.png") == []
+    assert "Das Bild nennt eine Bilddatei, die es nicht gibt: app/erfunden.png" in mit("app/erfunden.png")

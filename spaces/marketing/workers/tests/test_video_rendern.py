@@ -188,3 +188,29 @@ def test_szene_dauerfehler_loescht_den_falschen_clip(monkeypatch, tmp_path):
     with pytest.raises(video_rendern.RenderFehler):
         video_rendern.szene_rendern({"bild": _bild("titel", "zahl")}, _sprache(tmp_path), {}, tmp_path / "o", ziel)
     assert not ziel.exists()
+
+
+def test_szene_kopiert_das_bild_der_bildschirm_folie(monkeypatch, tmp_path):
+    """Das Bild liegt als bild<i><endung> neben der HTML-Datei; die Komposition zeigt es ohne Pfad vom PC."""
+    (tmp_path / "bilder").mkdir()
+    (tmp_path / "bilder" / "start.png").write_bytes(b"\x89PNG-start")
+    monkeypatch.setenv("WERKBANK_BILD_WURZELN", f"app={tmp_path / 'bilder'}")
+    monkeypatch.setattr(video_rendern, "rendern", lambda k, z, ton=None, zeitlimit_s=900: Path(z).write_bytes(b"x"))
+    monkeypatch.setattr(video_rendern, "_lauf", lambda args, *a, **k: (Path(args[-1]).write_bytes(b"x"), 0)[1])
+    monkeypatch.setattr(video_rendern, "pruefen", lambda p: {"dauer_s": 9.0})
+    bild = _bild("titel", "bildschirm")
+    bild["schritte"][1]["datei"] = "app/start.png"
+    szene = {"bild": bild}
+    with pytest.raises(video_rendern.RenderFehler, match="nicht so lang"):
+        video_rendern.szene_rendern(szene, _sprache(tmp_path), {}, tmp_path / "o", tmp_path / "z.mp4")
+    assert (tmp_path / "o" / "bild2.png").read_bytes() == b"\x89PNG-start"
+    html = (tmp_path / "o" / "index.html").read_text(encoding="utf-8")
+    assert 'src="bild2.png"' in html and str(tmp_path / "bilder") not in html
+    assert "bild_name" not in bild["schritte"][1]                                  # die Szene selbst bleibt unberuehrt
+
+
+def test_szene_mit_bild_das_es_nicht_gibt_wirft_renderfehler(monkeypatch, tmp_path):
+    monkeypatch.setenv("WERKBANK_BILD_WURZELN", "")
+    bild = _bild("titel", "bildschirm")
+    with pytest.raises(video_rendern.RenderFehler, match="Bilddatei"):
+        video_rendern.szene_rendern({"bild": bild}, _sprache(tmp_path), {}, tmp_path / "o", tmp_path / "z.mp4")

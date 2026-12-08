@@ -9,7 +9,8 @@
 .erklaer > .logo { display: none; }
 .erklaer .schild { position: absolute; left: 160px; top: 104px; z-index: 6; padding: 6px 22px; border-radius: 999px;
   background: var(--akzent); color: var(--auf-akzent); font-family: var(--schrift-anzeige);
-  font-weight: var(--gewicht-anzeige); font-size: 24px; }
+  font-weight: var(--gewicht-anzeige); font-size: 24px;
+  box-shadow: 0 0 0 4px var(--grund); }     /* dunkler Ring: in v2 hebt sich das Schild von der Akzentflaeche ab */
 .erklaer .stufen { position: absolute; right: 160px; top: 108px; z-index: 6; display: flex; align-items: center; gap: 10px;
   font-size: 20px; letter-spacing: .1em; text-transform: uppercase; color: var(--leise); }
 .erklaer .stufen i { display: block; width: 14px; height: 14px; border: 2px solid var(--linie-stark); }
@@ -41,11 +42,16 @@
 
 /* Code-Folie: Dateiname, Zeilennummern, markierte Zeilen */
 .code .inhalt, .t-code .inhalt { width: 1380px; }
+/* Breite (08.12.2026, Sichtprobe T7): die Schrift ist hoechstens so gross, dass die laengste Zeile (--zeichen aus
+   video_slides) in die Karte passt. 100cqw = Innenbreite der Karte, 92px = Zeilennummer (70) und Abstand (22),
+   0,61 = Zeichenbreite der Monospace-Schrift (JetBrains Mono 0,6) mit Reserve. Ohne Ligaturen bleibt -> ein ->. */
 .codekarte { margin: 0; padding: 28px 34px; border-radius: 18px; background: rgba(255,255,255,.06);
-  border: 1px solid var(--linie); }
-.codekarte .datei { margin: 0 0 18px; font-size: 26px; color: var(--leise); }
-.codezeilen { margin: 0; padding: 0; list-style: none; font-family: Consolas, "Cascadia Mono", "Courier New", monospace;
-  font-size: calc(30px * var(--s, 1)); line-height: 1.5; }
+  border: 1px solid var(--linie); width: 100%; container-type: inline-size; }
+.codekarte .datei { margin: 0 0 18px; font-size: min(26px, calc(100cqw / (var(--datei, 40) * 0.56))); color: var(--leise);
+  overflow-wrap: anywhere; }                 /* ein langer Dateiname wird kleiner statt dreimal umzubrechen */
+.codezeilen { --code-px: 30px; margin: 0; padding: 0; list-style: none; font-family: Consolas, "Cascadia Mono", "Courier New", monospace;
+  font-size: min(calc(var(--code-px) * var(--s, 1)), calc((100cqw - 92px) / (var(--zeichen, 60) * 0.61))); line-height: 1.5;
+  font-variant-ligatures: none; font-feature-settings: "liga" 0, "calt" 0; }
 .codezeilen li { display: flex; gap: 22px; white-space: pre; animation: rein .3s ease-out both; animation-delay: var(--d, 0s); }
 .codezeilen .nr { flex: 0 0 70px; text-align: right; color: var(--leise); opacity: .6; }
 .codezeilen li.markiert { background: rgba(255,255,255,.10); box-shadow: inset 5px 0 0 var(--akzent); }
@@ -82,3 +88,22 @@
    unter das Schild der Stufe passen; die zentrierte Variante rueckt im Erklaervideo nach links, weg von der Figur. */
 .t-code .kopf.mittel { font-size: calc(60px * var(--s, 1)); margin-bottom: 36px; }
 .erklaer .v1 .inhalt { margin: 0 auto 0 150px; width: 1340px; }
+
+/* Layout je Szene (08.12.2026): das Layout wechselt mit der Szenennummer, v2 und die grosse Figur mitten im Film
+   (avatar_gross) kommen jetzt regelmaessig vor. Der Inhalt endet vor der kleinen Figur (ab x 1594) und, wenn die
+   Wurzel figur-gross traegt, vor der grossen (ab x 1410). In v2 ist die Akzentflaeche dafuer schmaler. */
+.erklaer .v2 .deko { width: 320px; }
+.erklaer .v2 .inhalt { margin-left: 320px; width: 1260px; padding: 0 40px 0 100px; }    /* Inhalt x 420-1540 */
+.erklaer .v2 .codezeilen { --code-px: 28px; }
+.erklaer.figur-gross .v0 .inhalt { width: 1220px; }                                     /* x 160-1380 */
+.erklaer.figur-gross .v1 .inhalt { width: 1220px; }                                     /* x 150-1370 */
+.erklaer.figur-gross .v1 .agenda { width: 100%; }
+.erklaer.figur-gross .v2 .inhalt { width: 1060px; }                                     /* Inhalt x 420-1340 */
+.erklaer.figur-gross .codezeilen { --code-px: 26px; }
+.erklaer.figur-gross .v2 .codezeilen { --code-px: 22px; }
+
+/* Bildschirm im Erklaervideo (08.12.2026): hoechstens 1300x620, damit Kopf, Bild und Unterschrift unter das Schild
+   passen; die Breite folgt dem Inhalt des Layouts oben und endet so in jeder Variante links vor der Figur. */
+.erklaer .bildschirm-bild { max-width: min(100%, 1300px); max-height: 620px; }
+.erklaer .t-bildschirm .kopf.mittel { font-size: calc(46px * var(--s, 1)); margin-bottom: 20px; }
+.erklaer .unterschrift { margin-top: 18px; font-size: 32px; }

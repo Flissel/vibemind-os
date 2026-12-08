@@ -28,7 +28,7 @@ from datetime import date
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
-from spaces.marketing.claw import video_code, video_kontext, video_slides, video_texte
+from spaces.marketing.claw import video_bild, video_code, video_kontext, video_slides, video_texte
 from spaces.marketing.workers.bild_worker import ApiFehler, umgebung_laden
 from spaces.marketing.workers.chat_worker import MODELL, LlmFehler
 from spaces.marketing.workers.video_rendern import szene_rendern
@@ -280,6 +280,14 @@ def _eingebaute_wuensche(werk: dict) -> int:
     return max(0, min(wuensche, int(werk.get("gliederung_fassung") or 0) - 1))
 
 
+def _konzept_pfad(eingabe: dict) -> str | None:
+    """eingabe.konzept.pfad: die Konzeptdatei, die Rowboat mit dem Auftrag nennt (relativ zur Rowboat-Ablage).
+    Gelesen wird sie nur in `video_kontext.konzept_datei`, das den Pfad auf knowledge/Konzepte/ begrenzt."""
+    konzept = eingabe.get("konzept") if isinstance(eingabe, dict) else None
+    pfad = konzept.get("pfad") if isinstance(konzept, dict) else None
+    return pfad if isinstance(pfad, str) and pfad.strip() else None
+
+
 def _gliederung(c: _Lauf, werk: dict) -> str | None:
     aid, eingabe = str(werk["auftrag"]), werk.get("eingabe") or {}
     fassung = int(werk.get("gliederung_fassung") or 0)
@@ -310,7 +318,7 @@ def _gliederung(c: _Lauf, werk: dict) -> str | None:
     c.lease(aid)
     try:
         auftrag = video_texte.auftragstext(eingabe)
-        ktx = c.kontext(str(werk.get("mandant") or ""), auftrag)
+        ktx = c.kontext(str(werk.get("mandant") or ""), auftrag, konzept_pfad=_konzept_pfad(eingabe))
         vorige = werk.get("gliederung") if wunsch and isinstance(werk.get("gliederung"), dict) and werk["gliederung"] else None
         system, nachricht = video_texte.gliederung_prompt(eingabe, ktx, c.brief(), wunsch, vorige,
                                                       _eingebaute_wuensche(werk))
@@ -366,11 +374,20 @@ def _belegquellen(szene: dict) -> list[str]:
     return gesehen
 
 
-def _szenen_fragen(c: _Lauf, werk: dict, ktx, zeilen: list[dict], fehler_je_nr: dict[int, list[str]] | None):
+def _ziel_fuer(zeilen: list[dict], ziel: int | None) -> int | None:
+    """Das Laengenziel gilt nur fuer neue Szenen: bei einer zurueckgegebenen geht der Wunsch vor ("kürzer", nur
+    ein neues Bild)."""
+    return None if any(z.get("rueckgabe_von") for z in zeilen) else ziel
+
+
+def _szenen_fragen(c: _Lauf, werk: dict, ktx, zeilen: list[dict], fehler_je_nr: dict[int, list[str]] | None,
+                   ziel: int | None = None):
     """Eine Frage fuer bis zu BLOCK Szenen. Rueckgabe {nr: Szene} der lesbaren Antwort ({} bei Muell).
-    Mit `fehler_je_nr` ist es die Nachfrage: Fehlersaetze und die bisherigen Szenen gehen mit."""
+    Mit `fehler_je_nr` ist es die Nachfrage: Fehlersaetze und die bisherigen Szenen gehen mit. `ziel` ist das
+    Laengenziel je Szene (Woerter) oder None; mit einer zurueckgegebenen Szene im Stapel faellt es weg."""
+    ziel = _ziel_fuer(zeilen, ziel)
     system, nachricht = video_texte.szenen_prompt(werk.get("eingabe") or {}, werk.get("gliederung") or {},
-                                                  zeilen, ktx, c.brief())
+                                                  zeilen, ktx, c.brief(), ziel=ziel)
     if fehler_je_nr:
         zeilen_text = "\n".join(f"Szene {nr}: " + " ".join(f) for nr, f in sorted(fehler_je_nr.items()))
         nachricht += ("\n\n# Deine letzte Antwort war bei diesen Szenen nicht brauchbar\n" + zeilen_text
@@ -387,8 +404,10 @@ def _bewerten(zeile: dict, szene: dict | None, auftrag: str, ktx, konzept: str =
         return ["Die Szene fehlt in der Antwort oder ist nicht lesbar."]
     if zeile.get("rueckgabe_von") == "clip" and szene.get("aendert_text") is False:
         szene["sprechtext"] = str(zeile.get("sprechtext") or "")     # nur das Bild ist neu: der Text bleibt, wie er war
-    # Code-Folien: die Zeilen kommen aus der Datei, nicht vom Modell (vor der Pruefung, damit die Form stimmt)
-    return video_code.aufloesen(szene) + video_texte.szene_pruefen(szene, auftrag, ktx, konzept)
+    # Code-Folien: die Zeilen kommen aus der Datei, nicht vom Modell (vor der Pruefung, damit die Form stimmt);
+    # Bildschirm-Folien: das genannte Bild muss es in einem freigegebenen Bildordner geben
+    return (video_code.aufloesen(szene) + video_bild.aufloesen(szene)
+            + video_texte.szene_pruefen(szene, auftrag, ktx, konzept))
 
 
 def hf_stellen(szenen: list[dict]) -> set[int]:
@@ -464,6 +483,19 @@ def _problem(fehler: list[str]) -> tuple[str, str]:
     return "text", SAETZE_PROBLEM["text"]
 
 
+def _fertige_folgen(werk: dict) -> dict[int, list[str]]:
+    """Vorlagen-Folgen der Szenen, deren Text schon am Tor ist (nicht mehr `geplant`) und die ein Bild haben: die
+    Szene direkt vor einem Block zaehlt bei der Pruefung ueber den Block mit."""
+    folgen: dict[int, list[str]] = {}
+    for s in werk.get("szenen") or []:
+        nr = s.get("nr") if isinstance(s, dict) else None
+        if isinstance(nr, int) and not isinstance(nr, bool) and s.get("stand") != "geplant":
+            folge = video_texte.vorlagen_folge(s)
+            if folge:
+                folgen[nr] = folge
+    return folgen
+
+
 def _texte(c: _Lauf, werk: dict) -> str | None:
     if werk.get("gliederung_stand") != "text_ok":
         return None
@@ -479,34 +511,53 @@ def _texte(c: _Lauf, werk: dict) -> str | None:
     c.hf_stellen = hf_stellen(werk.get("szenen") or [])
     auftrag = video_texte.auftragstext(werk.get("eingabe") or {})
     konzept = video_texte.konzepttext(werk.get("eingabe") or {})
+    ziel = video_texte.ziel_woerter(werk.get("eingabe") or {}, len(werk.get("szenen") or []))   # None ohne minuten
     abgegeben = 0
     try:
-        ktx = c.kontext(str(werk.get("mandant") or ""), auftrag)
+        ktx = c.kontext(str(werk.get("mandant") or ""), auftrag,
+                        konzept_pfad=_konzept_pfad(werk.get("eingabe") or {}))
         neu = [s for s in zeilen if not s.get("rueckgabe_von")]
         gruppen = [neu[i:i + BLOCK] for i in range(0, len(neu), BLOCK)] + [[s] for s in zeilen if s.get("rueckgabe_von")]
         durchgefallen: list[tuple[dict, list[str]]] = []
+        folgen = _fertige_folgen(werk)                     # nr -> Vorlagen-Folge der Szenen mit Text am Tor
+        # Szenen, die nur die Pruefung ueber den Block zurueckschickte: ihre erste Antwort hat `_bewerten` bestanden
+        # und bleibt als Ersatz, falls die Nachfrage nichts Abgebbares bringt. Diese Pruefung gibt nie eine Szene auf.
+        ersatz: dict[str, dict] = {}
         for gruppe in gruppen:
-            antworten = _szenen_fragen(c, werk, ktx, gruppe, None)
+            antworten = _szenen_fragen(c, werk, ktx, gruppe, None, ziel)
+            fehler_je = {z["nr"]: _bewerten(z, antworten.get(z["nr"]), auftrag, ktx, konzept) for z in gruppe}
+            bestanden = {nr: antworten[nr] for nr, f in fehler_je.items() if not f}
+            if bestanden:                                  # nur in der ersten Runde: Abwechslung und Laenge
+                fehler_je.update(video_texte.video_pruefen(bestanden, vorher=folgen.get(min(bestanden) - 1),
+                                                           ziel_woerter=_ziel_fuer(gruppe, ziel)))
             for zeile in gruppe:
-                szene = antworten.get(zeile["nr"])
-                fehler = _bewerten(zeile, szene, auftrag, ktx, konzept)
-                if not fehler:
-                    abgegeben += _abgeben_oder_durchfallen(c, zeile, szene, durchgefallen)
-                else:
-                    durchgefallen.append((zeile, fehler))
+                nr = zeile["nr"]
+                if fehler_je[nr]:
+                    if nr in bestanden:
+                        ersatz[str(zeile["id"])] = bestanden[nr]
+                    durchgefallen.append((zeile, fehler_je[nr]))
+                elif _abgeben_oder_durchfallen(c, zeile, bestanden[nr], durchgefallen):
+                    abgegeben += 1
+                    folgen[nr] = video_texte.vorlagen_folge(bestanden[nr])
         endgueltig: list[tuple[dict, list[str]]] = []
         for i in range(0, len(durchgefallen), BLOCK):       # alle Durchfaller gesammelt, einmal zurueck
             c.warte(NOCH_EINMAL_PAUSE_S)
             c.lease(aid)
             stapel = durchgefallen[i:i + BLOCK]
-            antworten = _szenen_fragen(c, werk, ktx, [z for z, _ in stapel], {z["nr"]: f for z, f in stapel})
+            antworten = _szenen_fragen(c, werk, ktx, [z for z, _ in stapel], {z["nr"]: f for z, f in stapel}, ziel)
             for zeile, _alt in stapel:
                 szene = antworten.get(zeile["nr"])
                 fehler = _bewerten(zeile, szene, auftrag, ktx, konzept)
+                versuch: list[tuple[dict, list[str]]] = []
                 if not fehler:
-                    abgegeben += _abgeben_oder_durchfallen(c, zeile, szene, endgueltig)
+                    abgegeben += _abgeben_oder_durchfallen(c, zeile, szene, versuch)
                 else:
-                    endgueltig.append((zeile, fehler))
+                    versuch.append((zeile, fehler))
+                erste = ersatz.get(str(zeile["id"]))
+                if versuch and erste is not None:          # Nachfrage fehlt, faellt durch oder 422: erste Antwort
+                    versuch = []
+                    abgegeben += _abgeben_oder_durchfallen(c, zeile, erste, versuch)
+                endgueltig += versuch
     except BudgetErschoepft:
         _budget_getroffen(c, werk)
         return "budget"
@@ -597,7 +648,8 @@ def erklaer_marke(werk: dict) -> tuple[str, str, str] | None:
 def erklaer_rahmen(werk: dict, zeile: dict) -> dict | None:
     """Rahmen des Erklaervideos fuer eine Szene ({firma, titel, stufe, stufe_nr, stufen, figur, ...}) oder None.
     Eingeschaltet je Auftrag mit eingabe.stil = "erklaer" oder fuer alle mit WERKBANK_ERKLAER=1 (Vorgabe: aus).
-    Die Figur kommt aus eingabe.figur, sonst WERKBANK_FIGUR, sonst "tux"; in der ersten und letzten Szene ist sie gross."""
+    Die Figur kommt aus eingabe.figur, sonst WERKBANK_FIGUR, sonst "tux"; in der ersten und letzten Szene
+    und in Szenen mit der Bildart "avatar_gross" ist sie gross."""
     eingabe = werk.get("eingabe") if isinstance(werk.get("eingabe"), dict) else {}
     if eingabe.get("stil") != "erklaer" and os.environ.get("WERKBANK_ERKLAER", "").strip() != "1":
         return None
@@ -611,7 +663,8 @@ def erklaer_rahmen(werk: dict, zeile: dict) -> dict | None:
             "titel": str(gliederung.get("titel") or eingabe.get("thema") or "")[:60],
             "stufe": stufe[:60], "stufe_nr": namen.index(stufe) + 1 if stufe in namen else None, "stufen": len(namen),
             "figur": figur, "figur_name": figur.capitalize(),
-            "figur_gross": bool(nummern) and zeile.get("nr") in (nummern[0], nummern[-1])}
+            "figur_gross": (bool(nummern) and zeile.get("nr") in (nummern[0], nummern[-1]))
+                           or zeile.get("bildart") == "avatar_gross"}
 
 
 def _erzeugen(c: _Lauf, werk: dict) -> str | None:

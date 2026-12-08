@@ -17,6 +17,8 @@ def S(vorlage, ab, **felder):
                  "zeilen": ["def teile(text):", "    return text.split()", ""], "ab_zeile": 84, "markiert": [1]},
         "ausgaenge": {"ueberschrift": "Wie geht es weiter?", "tiefer": "Chunking am Beispiel",
                       "seitlich": "Embeddings erklärt", "zurueck": "Der Roast"},
+        "bildschirm": {"datei": "test/a.png", "unterschrift": "Die Startseite nach dem Anmelden",
+                       "ueberschrift": "So sieht es aus"},
     }[vorlage]
     return {"vorlage": vorlage, "ab_satz": ab, **{**standard, **felder}}
 
