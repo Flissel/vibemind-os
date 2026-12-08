@@ -212,9 +212,40 @@ def test_ueberbucht_steht_als_wort_da():
 
 @pytest.mark.parametrize("weg", ["/", "/projekt", "/eingang", "/rangfolge", "/hinweise", "/fragen", "/verwaltung"])
 def test_hinweis_auf_vorschau_und_umschalter_auf_jeder_seite(v, weg):
+    """Der Hinweis der Vorschau steht auf jeder Seite, aber nur verborgen; sichtbar macht ihn gemeinsam.js."""
     text = v.get(weg).text
-    assert "Der Umschalter ist kein Schutz." in text
+    assert re.search(r'<p id="vorschau-hinweis" class="hinweis" hidden>[^<]*Der Umschalter ist kein Schutz\.</p>',
+                     text), weg
+    # Kein sichtbarer fester Vorschau-Text mehr: jedes `class="hinweis"` traegt eine Kennung und `hidden`.
+    for absatz in re.findall(r'<p\b[^>]*\bclass="hinweis"[^>]*>', text):
+        assert re.search(r'\bid="[\w-]+"', absatz) and re.search(r'\bhidden\b', absatz), (weg, absatz)
+    assert text.count("Der Umschalter ist kein Schutz.") == 1, weg
     assert 'id="sicht-als"' in text and 'id="sicht-als-feld"' in text
+
+
+def test_vorschau_hinweis_nur_wenn_die_vorschau_antwortet():
+    """Wie der Umschalter: Antwortet /vorschau/personen, zeigt gemeinsam.js den Hinweis; scheitert der Weg
+    (im Betrieb gibt es ihn nicht), bleibt er verborgen."""
+    gemeinsam = _text("gemeinsam.js")
+    teil = gemeinsam[gemeinsam.index("async function personenLaden("):gemeinsam.index("\n  }\n", gemeinsam.index(
+        "async function personenLaden("))]
+    fehler = teil[teil.index("} catch (f) {"):teil.index("return;", teil.index("} catch (f) {"))]
+    erfolg = teil[teil.index("return;", teil.index("} catch (f) {")):]
+    assert '$("vorschau-hinweis").hidden = false;' in erfolg
+    assert '$("vorschau-hinweis").hidden = true;' in fehler
+    assert gemeinsam.count('$("vorschau-hinweis").hidden = false;') == 1
+    # Nur der Eingang hat noch einen zweiten Hinweis (die Vorfuehrung); der bleibt wie er war.
+    assert '<p id="vorfuehrung" class="hinweis" hidden></p>' in _text("eingang.html")
+
+
+def test_seite_hat_eigenen_hellen_hintergrund():
+    """In der App steht die Seite in einer durchsichtigen Ansicht ueber der dunklen 3D-Welt: ohne eigenen
+    Hintergrund schiene sie durch. Wie die Abrechnung: html mit Canvas und CanvasText; das Farbschema bleibt
+    fest hell, weil stil.css helle Farben fest setzt (Hinweis, Tabellen)."""
+    stil = _text("stil.css")
+    assert re.search(r"(?m)^html\s*\{\s*background:\s*Canvas;\s*color:\s*CanvasText;\s*\}", stil)
+    assert re.search(r":root\s*\{[^}]*color-scheme:\s*light;", stil)
+    assert "light dark" not in stil
 
 
 @pytest.mark.parametrize("name", SEITEN_NAMEN)

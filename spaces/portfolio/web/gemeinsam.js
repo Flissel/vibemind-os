@@ -3,8 +3,9 @@
 // Die Navigation steht in jeder Seite gleich: Portfolio, Eingang, Rangfolge, Hinweise, Fragen und, nur fuer
 // die Geschaeftsfuehrung sichtbar, Verwaltung. Jede Seite laedt diese Datei vor ihrem eigenen Skript und
 // nimmt sich die Helfer aus `window.gemeinsam`. Alle Daten kommen nur ueber textContent und value in die
-// Seite, nie als HTML. Den Umschalter „Sicht als“ gibt es nur in der Vorschau: ohne den Weg
-// /vorschau/personen bleibt er verborgen.
+// Seite, nie als HTML. Den Umschalter „Sicht als“ und den Hinweis auf die Vorschau gibt es nur in der
+// Vorschau: ohne den Weg /vorschau/personen bleibt der Umschalter verborgen, der Hinweis steht verborgen in der
+// Seite und erscheint erst, wenn der Weg antwortet.
 //
 // Wer noch nicht eingeordnet ist (`/v1/ich` ohne Mitglied, jeder andere Weg 403 mit `anwaerter`), sieht
 // keinen Inhalt der Seite: ohne Meldung das Formular „Wie heißt du?“, als Anwaerter nur den Satz, dass die
@@ -211,8 +212,10 @@ window.gemeinsam = (function () {
       personen = await ruf("GET", "/vorschau/personen");
     } catch (f) {
       $("sicht-als-feld").hidden = true;
+      $("vorschau-hinweis").hidden = true;
       return;
     }
+    $("vorschau-hinweis").hidden = false;
     $("sicht-als").replaceChildren(el("option", { value: "", textContent: "bitte wählen", disabled: true }),
       ...personen.map((p) => el("option", { value: p.id,
         textContent: p.name + " – " + p.abteilung + ", " + (STUFE[p.stufe] || p.stufe) })),
