@@ -47,15 +47,15 @@ def gesperrt(grund):
     assert fehler.value.grund == grund and grund in RECHT_GRUENDE
 
 
-def angenommen_mit_plan(s):
-    """Milos Vorhaben, von Ida angenommen, Projektleitung Kira, mit offenem Plan fuer IT und Marketing.
+def angenommen_mit_plan(s, zweite="Marketing"):
+    """Milos Vorhaben, von Ida angenommen, Projektleitung Kira, mit offenem Plan fuer IT und die Abteilung `zweite`.
     Gibt (Projekt-Kennung, Plan-Kennung)."""
     _, pid = vorhaben(s)
     bewertet(s, pid, 5)
     s.entscheiden(ORG, pid, "angenommen", "", k(s, "Kira"), False, k(s, "Ida"), T)
     plan = s.plan_anlegen(ORG, pid, T)
     anteile = (PlanAnteil(k(s, "IT"), "2027-01", "2027-03", (PlanPaket("Vorbereitung", 4, False),)),
-               PlanAnteil(k(s, "Marketing"), "2027-02", "2027-04", (PlanPaket("Kampagne", 8, False),)))
+               PlanAnteil(k(s, zweite), "2027-02", "2027-04", (PlanPaket("Kampagne", 8, False),)))
     s.plan_fuellen(ORG, plan.id, anteile, "Je Abteilung ein Anteil.", T)
     return pid, plan.id
 
@@ -72,6 +72,24 @@ def stand_des_projekts(s, pid):
 
 def stand_der_organisation(s):
     return (s.abteilungen(ORG), s.mitglieder(ORG), s.ziele(ORG), s.anwaerter(ORG), s.org_verlauf(ORG))
+
+
+def stand_im_eingang(s, pid):
+    return (*stand_des_projekts(s, pid), s.entscheidungen(ORG, pid), s.bewertungen(ORG, pid),
+            s.pruefauftrag(ORG, pid))
+
+
+def eingereicht(s, punkte):
+    """Milos Vorhaben, bewertet mit `punkte` (5: ueber der Schwelle, 1: darunter). Gibt die Projekt-Kennung."""
+    _, pid = vorhaben(s)
+    bewertet(s, pid, punkte)
+    return pid
+
+
+def gf_wechselt_zu_ida(s):
+    """Gesa macht Ida zur Geschaeftsfuehrung, Ida stuft Gesa zur Leitung der IT herab."""
+    s.einordnung_aendern(ORG, k(s, "Ida"), k(s, "IT"), "geschaeftsfuehrung", k(s, "Gesa"), T)
+    s.einordnung_aendern(ORG, k(s, "Gesa"), k(s, "IT"), "leitung", k(s, "Ida"), T)
 
 
 # --- Plan und Anteile: nur wer jetzt die Projektleitung ist ----------------------------------------
@@ -142,6 +160,131 @@ def test_anteil_von_hand_nur_die_projektleitung(s):
             s.anteil_anlegen(ORG, pid, k(s, "IT"), "2027-01", "2027-03", k(s, wer), T)
     assert stand_des_projekts(s, pid) == vorher
     assert s.anteil_anlegen(ORG, pid, k(s, "IT"), "2027-01", "2027-03", k(s, "Kemal"), T).abteilung_id == k(s, "IT")
+
+
+# --- Den Anteil am Plan: die Leitung der Abteilung, hat sie keine, die Geschaeftsfuehrung -----------
+def test_herabgestufte_leitung_bestaetigt_den_letzten_anteil_nicht(s):
+    """Ida hat das Recht beim Dienst noch, dann stuft die Geschaeftsfuehrung sie herab, dann kommt ihre Bestaetigung
+    am Speicher an. Es waere die letzte: Anteile und Pakete entstuenden, der Plan gaelte, das Projekt liefe. Sie wirkt
+    nicht. Danach hat die IT keine Leitung mehr, also bestaetigt die Geschaeftsfuehrung, und der Plan gilt."""
+    pid, plan_id = angenommen_mit_plan(s)
+    s.plan_ganz_bestaetigen(ORG, plan_id, k(s, "Kira"), T)
+    s.plan_anteil_bestaetigen(ORG, plan_id, k(s, "Marketing"), k(s, "Mara"), T)
+    s.einordnung_aendern(ORG, k(s, "Ida"), k(s, "IT"), "mitarbeit", k(s, "Gesa"), T)
+    vorher = stand_des_projekts(s, pid)
+    with gesperrt("nicht_leitung_der_abteilung"):
+        s.plan_anteil_bestaetigen(ORG, plan_id, k(s, "IT"), k(s, "Ida"), T)
+    assert stand_des_projekts(s, pid) == vorher
+    assert s.anteile(ORG, pid) == [] and s.pakete(ORG, pid) == []
+    plan = s.plan(ORG, plan_id)
+    assert plan.stand == "offen" and s.projekt(ORG, pid).stand == "angenommen"
+    assert next(a for a in plan.anteile if a.abteilung_id == k(s, "IT")).bestaetigt_von_id is None
+    # Gegenprobe: wer das Recht jetzt hat, bestaetigt.
+    assert s.plan_anteil_bestaetigen(ORG, plan_id, k(s, "IT"), k(s, "Gesa"), T).stand == "gilt"
+    assert s.projekt(ORG, pid).stand == "laeuft" and len(s.anteile(ORG, pid)) == 2
+
+
+def test_versetzte_leitung_bestaetigt_ihre_alte_abteilung_nicht(s):
+    """Ida wird Leitung im Kundenservice, bevor ihre Bestaetigung fuer die IT ankommt: Sie wirkt nicht."""
+    pid, plan_id = angenommen_mit_plan(s)
+    s.einordnung_aendern(ORG, k(s, "Ida"), k(s, "Kundenservice"), "leitung", k(s, "Gesa"), T)
+    vorher = stand_des_projekts(s, pid)
+    with gesperrt("nicht_leitung_der_abteilung"):
+        s.plan_anteil_bestaetigen(ORG, plan_id, k(s, "IT"), k(s, "Ida"), T)
+    assert stand_des_projekts(s, pid) == vorher
+
+
+def test_anteil_nur_die_leitung_der_abteilung(s):
+    """Die IT hat eine Leitung (Ida): weder die Geschaeftsfuehrung noch die Mitarbeit noch eine fremde Leitung
+    bestaetigt ihren Anteil. Ida selbst darf es."""
+    pid, plan_id = angenommen_mit_plan(s)
+    vorher = stand_des_projekts(s, pid)
+    for wer in ("Gesa", "Ilja", "Kira", "Mara"):  # Geschaeftsfuehrung, Mitarbeit, Projektleitung, fremde Leitung
+        with gesperrt("nicht_leitung_der_abteilung"):
+            s.plan_anteil_bestaetigen(ORG, plan_id, k(s, "IT"), k(s, wer), T)
+    assert stand_des_projekts(s, pid) == vorher
+    plan = s.plan_anteil_bestaetigen(ORG, plan_id, k(s, "IT"), k(s, "Ida"), T)
+    assert next(a for a in plan.anteile if a.abteilung_id == k(s, "IT")).bestaetigt_von_id == k(s, "Ida")
+
+
+def test_geschaeftsfuehrung_bestaetigt_nicht_mehr_wenn_die_abteilung_inzwischen_eine_leitung_hat(s):
+    """Der Spiegelfall: Der Einkauf hat keine Leitung, also darf die Geschaeftsfuehrung beim Dienst bestaetigen.
+    Bevor ihre Bestaetigung ankommt, wird Ilja Leitung des Einkaufs: Sie wirkt nicht, Ilja bestaetigt."""
+    s.abteilung_einspielen(ORG, "Einkauf")
+    pid, plan_id = angenommen_mit_plan(s, zweite="Einkauf")
+    s.plan_ganz_bestaetigen(ORG, plan_id, k(s, "Kira"), T)
+    s.plan_anteil_bestaetigen(ORG, plan_id, k(s, "IT"), k(s, "Ida"), T)
+    s.einordnung_aendern(ORG, k(s, "Ilja"), k(s, "Einkauf"), "leitung", k(s, "Gesa"), T)
+    vorher = stand_des_projekts(s, pid)
+    with gesperrt("nicht_leitung_der_abteilung"):
+        s.plan_anteil_bestaetigen(ORG, plan_id, k(s, "Einkauf"), k(s, "Gesa"), T)
+    assert stand_des_projekts(s, pid) == vorher
+    assert s.anteile(ORG, pid) == [] and s.plan(ORG, plan_id).stand == "offen"
+    assert s.plan_anteil_bestaetigen(ORG, plan_id, k(s, "Einkauf"), k(s, "Ilja"), T).stand == "gilt"
+
+
+def test_herabgestufte_geschaeftsfuehrung_bestaetigt_eine_abteilung_ohne_leitung_nicht(s):
+    s.abteilung_einspielen(ORG, "Einkauf")
+    pid, plan_id = angenommen_mit_plan(s, zweite="Einkauf")
+    gf_wechselt_zu_ida(s)
+    vorher = stand_des_projekts(s, pid)
+    with gesperrt("nicht_leitung_der_abteilung"):
+        s.plan_anteil_bestaetigen(ORG, plan_id, k(s, "Einkauf"), k(s, "Gesa"), T)
+    assert stand_des_projekts(s, pid) == vorher
+    plan = s.plan_anteil_bestaetigen(ORG, plan_id, k(s, "Einkauf"), k(s, "Ida"), T)
+    assert next(a for a in plan.anteile if a.abteilung_id == k(s, "Einkauf")).bestaetigt_von_id == k(s, "Ida")
+
+
+# --- Entscheiden und Ueberstimmen im Eingang ------------------------------------------------------
+def test_herabgestufte_leitung_entscheidet_nicht(s):
+    """Ida ist beim Dienst noch Leitung, am Speicher nur noch Mitarbeit: keine Entscheidung wirkt, auch keine Annahme
+    mit Projektleitung (sie wuerde die Planung ausloesen). Mara, Leitung, entscheidet danach."""
+    pid = eingereicht(s, 5)
+    s.einordnung_aendern(ORG, k(s, "Ida"), k(s, "IT"), "mitarbeit", k(s, "Gesa"), T)
+    vorher = stand_im_eingang(s, pid)
+    for art, leitung in (("angenommen", k(s, "Kira")), ("abgelehnt", None), ("zurueckgestellt", None)):
+        with gesperrt("nicht_entscheidungsberechtigt"):
+            s.entscheiden(ORG, pid, art, "Passt gerade.", leitung, False, k(s, "Ida"), T)
+    assert stand_im_eingang(s, pid) == vorher
+    assert s.entscheidungen(ORG, pid) == [] and s.projekt(ORG, pid).stand == "in_pruefung"
+    assert s.projekt(ORG, pid).projektleitung_id is None
+    s.entscheiden(ORG, pid, "angenommen", "", k(s, "Kira"), False, k(s, "Mara"), T)
+    assert s.projekt(ORG, pid).stand == "angenommen" and s.projekt(ORG, pid).projektleitung_id == k(s, "Kira")
+
+
+def test_wer_eingereicht_hat_oder_mitarbeitet_entscheidet_nicht(s):
+    pid = eingereicht(s, 5)
+    vorher = stand_im_eingang(s, pid)
+    for wer in ("Milo", "Ilja", "Kemal"):  # eingereicht, Mitarbeit, Mitarbeit
+        with gesperrt("nicht_entscheidungsberechtigt"):
+            s.entscheiden(ORG, pid, "abgelehnt", "Passt nicht.", None, False, k(s, wer), T)
+    assert stand_im_eingang(s, pid) == vorher
+
+
+def test_herabgestufte_geschaeftsfuehrung_ueberstimmt_nicht(s):
+    """Unter der Schwelle: Gesa ist beim Dienst noch Geschaeftsfuehrung, am Speicher nur noch Leitung. Ihr
+    Ueberstimmen wirkt nicht; als Leitung entscheidet sie ohne Ueberstimmen weiter. Ida, jetzt Geschaeftsfuehrung,
+    ueberstimmt."""
+    pid = eingereicht(s, 1)
+    gf_wechselt_zu_ida(s)
+    vorher = stand_im_eingang(s, pid)
+    with gesperrt("nicht_geschaeftsfuehrung"):
+        s.entscheiden(ORG, pid, "angenommen", "Strategisch wichtig.", k(s, "Kira"), True, k(s, "Gesa"), T)
+    assert stand_im_eingang(s, pid) == vorher and s.projekt(ORG, pid).stand == "in_pruefung"
+    entscheidung = s.entscheiden(ORG, pid, "angenommen", "Strategisch wichtig.", k(s, "Kira"), True, k(s, "Ida"), T)
+    assert entscheidung.ueberstimmt and s.projekt(ORG, pid).projektleitung_id == k(s, "Kira")
+
+
+def test_ueberstimmen_verlangt_die_geschaeftsfuehrung_auch_ohne_noetiges_ueberstimmen(s):
+    """Wie die Route: Wer `ueberstimmen` mitschickt, braucht das Recht dazu, auch wenn die Bewertung die Annahme
+    deckt oder gar nicht angenommen wird."""
+    pid = eingereicht(s, 5)
+    vorher = stand_im_eingang(s, pid)
+    for art, leitung in (("angenommen", k(s, "Kira")), ("abgelehnt", None)):
+        with gesperrt("nicht_geschaeftsfuehrung"):
+            s.entscheiden(ORG, pid, art, "Passt.", leitung, True, k(s, "Ida"), T)
+    assert stand_im_eingang(s, pid) == vorher
+    assert s.entscheiden(ORG, pid, "abgelehnt", "Passt nicht.", None, False, k(s, "Ida"), T).art == "abgelehnt"
 
 
 # --- Die Organisation: nur wer jetzt zur Geschaeftsfuehrung gehoert --------------------------------
@@ -254,3 +397,32 @@ def test_dienst_403_wenn_die_geschaeftsfuehrung_inzwischen_herabgestuft_ist(c, s
                              json={"abteilung_id": it, "stufe": "mitarbeit"})):
         assert (antwort.status_code, antwort.json()) == (403, {"fehler": NICHT_ERLAUBT}), antwort.text
     assert (stand_der_organisation(s), stand_des_projekts(s, pid)) == vorher
+
+
+def test_dienst_403_wenn_die_leitung_der_abteilung_inzwischen_herabgestuft_ist(c, s, monkeypatch):
+    pid, plan_id = angenommen_mit_plan(s)
+    s.plan_ganz_bestaetigen(ORG, plan_id, k(s, "Kira"), T)
+    s.plan_anteil_bestaetigen(ORG, plan_id, k(s, "Marketing"), k(s, "Mara"), T)
+    s.einordnung_aendern(ORG, k(s, "Ida"), k(s, "IT"), "mitarbeit", k(s, "Gesa"), T)
+    # Als haette der Dienst noch vor dem Herabstufen geprueft:
+    monkeypatch.setattr(rechte, "darf_plan_bestaetigen_anteil", lambda *_: True)
+    vorher = stand_des_projekts(s, pid)
+    antwort = c("Ida").post(f"/v1/plaene/{plan_id}/anteil", json={"abteilung_id": k(s, "IT")})
+    assert (antwort.status_code, antwort.json()) == (403, {"fehler": NICHT_ERLAUBT}), antwort.text
+    assert stand_des_projekts(s, pid) == vorher and s.anteile(ORG, pid) == []
+
+
+def test_dienst_403_wenn_wer_entscheidet_inzwischen_herabgestuft_ist(c, s, monkeypatch):
+    pid = eingereicht(s, 1)
+    gf_wechselt_zu_ida(s)
+    s.einordnung_aendern(ORG, k(s, "Mara"), k(s, "Marketing"), "mitarbeit", k(s, "Ida"), T)
+    # Als haette der Dienst geprueft, bevor Gesa und Mara ihr Recht verloren:
+    for name in ("darf_vorhaben_sehen", "darf_entscheiden", "darf_ueberstimmen"):
+        monkeypatch.setattr(rechte, name, lambda *_: True)
+    vorher = stand_im_eingang(s, pid)
+    for wer, rumpf in (("Gesa", {"art": "angenommen", "begruendung": "Strategisch wichtig.",
+                                 "projektleitung_id": k(s, "Kira"), "ueberstimmen": True}),
+                       ("Mara", {"art": "abgelehnt", "begruendung": "Passt nicht."})):
+        antwort = c(wer).post(f"/v1/vorhaben/{pid}/entscheidung", json=rumpf)
+        assert (antwort.status_code, antwort.json()) == (403, {"fehler": NICHT_ERLAUBT}), antwort.text
+    assert stand_im_eingang(s, pid) == vorher and s.projekt(ORG, pid).stand == "in_pruefung"

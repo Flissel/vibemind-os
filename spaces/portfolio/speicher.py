@@ -125,6 +125,7 @@ from spaces.portfolio.modell import (
     vertrag_fehler,
 )
 from spaces.portfolio.raster import RASTER_VERSION
+from spaces.portfolio.rechte import darf_entscheiden, darf_plan_bestaetigen_anteil, darf_ueberstimmen
 
 GRUENDE = ("laeuft_schon", "falscher_stand", "unveraendert", "heute_schon", "entschieden",
            "keine_bewertung", "bewertung_veraltet", "unter_schwelle")
@@ -169,9 +170,11 @@ ORG_GRUENDE = ("schon_beendet",)
 # Geschaeftsfuehrung wuerde herabgestuft, oder die Organisation hat schon Mitglieder (erste Geschaeftsfuehrung).
 EINORDNEN_GRUENDE = ("abgelehnt", "letzte_geschaeftsfuehrung", "schon_eingerichtet")
 # Gruende fuer `Gesperrt`, wenn ein Recht beim Pruefen im Dienst galt, unter dem Schloss aber nicht mehr: wer handelt,
-# ist (inzwischen) nicht die Projektleitung, oder (inzwischen) nicht in der Geschaeftsfuehrung. Der Dienst antwortet
-# darauf 403 wie auf ein fehlendes Recht.
-RECHT_GRUENDE = ("nicht_projektleitung", "nicht_geschaeftsfuehrung")
+# ist (inzwischen) nicht die Projektleitung, (inzwischen) nicht in der Geschaeftsfuehrung, (inzwischen) nicht die
+# Leitung der Abteilung eines Plan-Anteils (oder die Abteilung hat inzwischen eine), oder darf (inzwischen) nicht
+# entscheiden. Der Dienst antwortet darauf 403 wie auf ein fehlendes Recht.
+RECHT_GRUENDE = ("nicht_projektleitung", "nicht_geschaeftsfuehrung", "nicht_leitung_der_abteilung",
+                 "nicht_entscheidungsberechtigt")
 ABGELEHNT_SPERRE = timedelta(hours=24)  # so lange nimmt eine abgelehnte Kennung keine neue Meldung an
 ZIEL_BEENDET = "Dieses Unternehmensziel ist beendet und steht nicht mehr zur Auswahl"
 
@@ -206,6 +209,32 @@ def _nur_die_geschaeftsfuehrung(b: _Bestand, urheber_id: str) -> None:
     Dienst und dem Speicher herabgestuft, wirkt sein Aufruf nicht. Sonst `Gesperrt("nicht_geschaeftsfuehrung")`.
     Laeuft nach dem Suchen des Mitglieds (`NichtGefunden` bleibt `NichtGefunden`)."""
     if not _in_der_geschaeftsfuehrung(b, urheber_id):
+        raise Gesperrt("nicht_geschaeftsfuehrung")
+
+
+# Die Regeln unten sind dieselben Funktionen wie in der Route (rechte.py), beim Import gebunden: Ein Test, der die
+# Pruefung im Dienst ersetzt (`monkeypatch.setattr(rechte, ...)`), laesst die unter dem Schloss stehen.
+def _nur_wer_den_anteil_bestaetigen_darf(b: _Bestand, abteilung_id: str, urheber_id: str) -> None:
+    """Unter dem Schloss noch einmal, genau wie `rechte.darf_plan_bestaetigen_anteil` in der Route: die Leitung dieser
+    Abteilung; hat sie jetzt keine Leitung, die Geschaeftsfuehrung. Wer zwischen Route und Speicher herabgestuft oder
+    versetzt wird, oder wenn die Abteilung inzwischen eine Leitung bekam, wirkt die Bestaetigung nicht (auch nicht als
+    letzte, die den Plan gelten liesse). Sonst `Gesperrt("nicht_leitung_der_abteilung")`. Laeuft nach dem Suchen des
+    Mitglieds (`NichtGefunden` bleibt `NichtGefunden`)."""
+    leitungen = [m for m in b.mitglieder.values() if m.abteilung_id == abteilung_id and m.stufe == "leitung"]
+    if not darf_plan_bestaetigen_anteil(b.mitglieder[urheber_id], abteilung_id, leitungen):
+        raise Gesperrt("nicht_leitung_der_abteilung")
+
+
+def _nur_wer_entscheiden_darf(b: _Bestand, projekt: Projekt, ueberstimmen: bool, urheber_id: str) -> None:
+    """Unter dem Schloss noch einmal, genau wie die Route: `rechte.darf_entscheiden` (Leitung oder
+    Geschaeftsfuehrung, nie wer eingereicht hat), sonst `Gesperrt("nicht_entscheidungsberechtigt")`; mit
+    `ueberstimmen` dazu `rechte.darf_ueberstimmen` (nur die Geschaeftsfuehrung), sonst
+    `Gesperrt("nicht_geschaeftsfuehrung")`. Wie in der Route zaehlt, ob `ueberstimmen` verlangt ist, nicht, ob die
+    Annahme es braucht. Laeuft nach dem Suchen des Mitglieds."""
+    wer = b.mitglieder[urheber_id]
+    if not darf_entscheiden(wer, projekt):
+        raise Gesperrt("nicht_entscheidungsberechtigt")
+    if ueberstimmen and not darf_ueberstimmen(wer, projekt):
         raise Gesperrt("nicht_geschaeftsfuehrung")
 
 
@@ -1036,6 +1065,7 @@ class SpeicherImGedaechtnis:
                 raise Ungueltig(f"Entscheidung muss eine von {', '.join(_ENTSCHEIDUNGS_ARTEN)} sein")
             if not isinstance(ueberstimmen, bool) or not isinstance(begruendung, str):
                 raise Ungueltig("Entscheidung hat nicht die richtige Form")
+            _nur_wer_entscheiden_darf(b, projekt, ueberstimmen, urheber_id)  # wie die Route: 403 vor Inhalt und Stand
             if hat_nullzeichen(begruendung):
                 raise Ungueltig(NULLZEICHEN)
             if projekt.stand == "vorhaben":
@@ -1349,7 +1379,9 @@ class SpeicherImGedaechtnis:
 
     def plan_anteil_bestaetigen(self, org: str, plan_id: str, abteilung_id: str, urheber_id: str,
                                 jetzt: datetime) -> PlanVorschlag:
-        """Die Leitung der Abteilung bestaetigt ihren Anteil. Rechte prueft der Dienst.
+        """Die Leitung der Abteilung bestaetigt ihren Anteil (hat die Abteilung keine Leitung, die
+        Geschaeftsfuehrung). Rechte prueft der Dienst; unter dem Schloss auch der Speicher
+        (`_nur_wer_den_anteil_bestaetigen_darf`), nach dem Wechsel einer Einordnung also mit dem Stand von jetzt.
 
         Eine Abteilung ohne Anteil im Plan: `NichtGefunden`; schon bestaetigt: `Doppelt`. Ist es die
         letzte fehlende Bestaetigung, wirkt der Plan (siehe `_bestaetigung_eintragen`).
@@ -1361,6 +1393,7 @@ class SpeicherImGedaechtnis:
             stelle = next((i for i, a in enumerate(alt.anteile) if a.abteilung_id == abteilung_id), None)
             if stelle is None:
                 raise NichtGefunden(abteilung_id)
+            _nur_wer_den_anteil_bestaetigen_darf(b, abteilung_id, urheber_id)  # wie die Route: 404, dann 403, dann 409
             if alt.anteile[stelle].bestaetigt_von_id is not None:
                 raise Doppelt(abteilung_id)
             anteile = list(alt.anteile)

@@ -314,7 +314,7 @@ def test_doppelt_bestaetigen(s, pid, plan):
     stand = s.plan(ORG, plan.id)
     verlauf = s.verlauf(ORG, pid)
     with pytest.raises(Doppelt):
-        s.plan_anteil_bestaetigen(ORG, plan.id, k(s, "IT"), k(s, "Ilja"), T + timedelta(minutes=1))
+        s.plan_anteil_bestaetigen(ORG, plan.id, k(s, "IT"), k(s, "Ida"), T + timedelta(minutes=1))  # die Leitung
     with pytest.raises(Doppelt):
         s.plan_ganz_bestaetigen(ORG, plan.id, k(s, "Kira"), T + timedelta(minutes=1))  # nur die Projektleitung
     assert s.plan(ORG, plan.id) == stand and s.verlauf(ORG, pid) == verlauf
@@ -468,6 +468,8 @@ def test_parallel(s, runde):
     s.plan_fuellen(ORG, p.id, zwei_anteile(s), "Begründung.", T)
     alle_bestaetigen(s, p.id, ("ganz", "IT"))
     marketing, mara, milo = k(s, "Marketing"), k(s, "Mara"), k(s, "Milo")
+    # Zwei Leitungen des Marketing: beide duerfen bestaetigen (der Speicher prueft das unter dem Schloss).
+    s.einordnung_aendern(ORG, milo, marketing, "leitung", k(s, "Gesa"), T)
     ergebnisse = _gleichzeitig(lambda: s.plan_anteil_bestaetigen(ORG, p.id, marketing, mara, T),
                                lambda: s.plan_anteil_bestaetigen(ORG, p.id, marketing, milo, T))
     gelungen = [e for e in ergebnisse if not isinstance(e, Exception)]

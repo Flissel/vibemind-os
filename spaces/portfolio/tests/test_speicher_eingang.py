@@ -382,7 +382,8 @@ def test_ueberstimmen_braucht_begruendung_und_bleibt_sichtbar(v):
 def test_ueberstimmen_ohne_not_gilt_als_normale_annahme(v):
     s, pid = v
     bewertet(s, pid, 4)
-    e = s.entscheiden(ORG, pid, "angenommen", "", k(s, "Kira"), True, k(s, "Mara"), T)
+    # Ueberstimmen verlangen darf nur die Geschaeftsfuehrung, auch wenn es nicht noetig ist (wie die Route).
+    e = s.entscheiden(ORG, pid, "angenommen", "", k(s, "Kira"), True, k(s, "Gesa"), T)
     assert e.ueberstimmt is False and s.verlauf(ORG, pid)[0].neu == "angenommen"
     assert arten(s, pid) == VH + ["bewertung", "entscheidung"]
 
