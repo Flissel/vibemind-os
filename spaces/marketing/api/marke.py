@@ -26,7 +26,7 @@ from spaces.marketing.api.chat import (_ARBEITER_DATEI, SPUR_KOERPER_MAX, _json_
                                        _nachricht_und_kontext, spur_pruefen)
 from spaces.marketing.api.gestaltung import quellen
 from spaces.marketing.api.medien_mandant import _mandant_pflicht, ist_fremd, sicht
-from spaces.marketing.api.pult import (_auswahl, _bild_basis, _bloecke_html, _lesen,
+from spaces.marketing.api.pult import (_NICHT_ERREICHBAR, _auswahl, _bild_basis, _bloecke_html, _lesen,
                                        _lesen_einer, _schluessel, _schreiben, _uuid_oder_404,
                                        _vorlage_fuellen, lit)
 from spaces.marketing.claw import einrichtung, marken_prompt, markenprofil, schriften, skills
@@ -537,12 +537,16 @@ def _wahr(wert) -> bool:
     return wert is True or (isinstance(wert, str) and wert.strip().lower() in ("t", "true"))
 
 
-def _anzahl(wert) -> int:
-    """Zaehler aus der DB als int (auch als Text); Fehlendes oder Unlesbares ist 0."""
-    try:
-        return int(wert) if wert is not None and not isinstance(wert, bool) else 0
-    except (TypeError, ValueError):
-        return 0
+def _anzahl(zeile: dict, feld: str) -> int:
+    """Zaehler `feld` aus der DB als int (auch als Text aus Ziffern). Fehlt er oder ist er keine ganze Zahl >= 0,
+    ist die Antwort nicht verlaesslich: 503 (fail closed) statt einer stillen 0 auf der Bestaetigungsseite."""
+    wert = zeile.get(feld)
+    if isinstance(wert, int) and not isinstance(wert, bool) and wert >= 0:
+        return wert
+    if isinstance(wert, str) and re.fullmatch(r"[0-9]+", wert.strip()):
+        return int(wert.strip())
+    log.warning("Loesch-Vorschau: Zaehler %s fehlt oder ist unlesbar (%r)", feld, type(wert).__name__)
+    raise HTTPException(503, _NICHT_ERREICHBAR)
 
 
 @pult_router.get("/marken")
@@ -574,15 +578,19 @@ def marken_uebersicht(x_pult_key: str | None = Header(None)) -> dict:
 
 @pult_router.get("/marke/loeschen/vorschau")
 def marke_loeschen_vorschau(mandant: str | None = None, x_pult_key: str | None = Header(None)) -> dict:
-    """Was beim Loeschen einer Marke wegfaellt (08.12.), nur lesend: Zahlen je Art und ob die DB das Loeschen
-    gerade ablehnen wuerde (Verteiler, laufender Auftrag). Unbekannte Marke 404."""
+    """Was beim Loeschen einer Marke wegfaellt (08.12.): Zahlen je Art und ob die DB das Loeschen gerade ablehnen
+    wuerde (Verteiler, laufender Auftrag). Geschrieben wird nur das Aufraeumen wie in marke_stand: ein haengender
+    in_arbeit-Marken-Auftrag stuende sonst als "laeuft gerade" hier. Unbekannte Marke 404 (_marke_aufraeumen ist
+    fuer eine unbekannte Kennung harmlos); ein fehlender oder unlesbarer Zaehler 503."""
     _schluessel(x_pult_key)
     m = _mandant_pflicht(mandant)
+    _schreiben(lambda: f"SELECT marketing._marke_aufraeumen({lit(m)}) IS NULL AS ok")
 
     def abfrage() -> str:
         k = lit(m)
         # verteiler und laeuft: gleiche Bedingungen wie 104 (pult_mandant_loeschen), Text gleich bis auf die
-        # Kennung - test_loeschen_vorschau_gleiche_sperren_wie_104 haelt beides gleich.
+        # Kennung - test_loeschen_vorschau_gleiche_sperren_wie_die_loesch_funktion haelt beides gleich mit der
+        # neuesten Definition der Funktion.
         return (
             "SELECT m.name, m.aktiv, "
             f"(SELECT count(*) FROM marketing.inhalte WHERE mandant = {k}) AS inhalte, "
@@ -616,7 +624,7 @@ def marke_loeschen_vorschau(mandant: str | None = None, x_pult_key: str | None =
     z = _lesen_einer(abfrage)
     if not z:
         raise HTTPException(404, "Unbekannter Mandant")
-    zahlen = {feld: _anzahl(z.get(feld))
+    zahlen = {feld: _anzahl(z, feld)
               for feld in ("inhalte", "plan", "kampagnen", "reels", "folgen", "lange_videos", "vorlagen",
                            "auftraege_offen")}
     return {"mandant": m, "name": str(z.get("name") or m), "aktiv": _wahr(z.get("aktiv")), "zahlen": zahlen,

@@ -11,6 +11,7 @@ from PIL import Image
 
 from spaces.marketing.api import server
 from spaces.marketing.claw import marken_prompt, markenprofil, schriften
+from spaces.marketing.tests.test_marke_loeschen_waechter import _UNSICHTBAR, hoechste_loesch_migration
 from spaces.marketing.tests.test_medien_mandant import FalschePsql
 from spaces.marketing.tests.test_pult_api import FalscheDB
 
@@ -1858,11 +1859,17 @@ def test_marken_uebersicht_braucht_schluessel(umg):
     assert f.sql == []
 
 
+AUFGERAEUMT = [{"ok": True}]          # Antwort auf marketing._marke_aufraeumen (erste Abfrage der Vorschau)
+VORSCHAU_ZEILE = {"name": "Alpha GmbH", "aktiv": True, "inhalte": 0, "plan": 0, "kampagnen": 0, "reels": 0,
+                  "folgen": 0, "lange_videos": 0, "vorlagen": 0, "auftraege_offen": 0,
+                  "verteiler": False, "laeuft": False}
+
+
 def test_loeschen_vorschau_zaehlt(umg):
     f, _, c = umg
-    f.antworten.append([{"name": "Alpha GmbH", "aktiv": "t", "inhalte": "3", "plan": 2, "kampagnen": "1",
-                         "reels": 0, "folgen": "4", "lange_videos": "5", "vorlagen": "6", "auftraege_offen": "7",
-                         "verteiler": "f", "laeuft": True}])
+    f.antworten += [AUFGERAEUMT, [{"name": "Alpha GmbH", "aktiv": "t", "inhalte": "3", "plan": 2, "kampagnen": "1",
+                                   "reels": 0, "folgen": "4", "lange_videos": "5", "vorlagen": "6",
+                                   "auftraege_offen": "7", "verteiler": "f", "laeuft": True}]]
     r = c.get("/api/pult/marke/loeschen/vorschau?mandant=alpha_gmbh", headers=H)
     assert r.status_code == 200, r.text
     j = r.json()
@@ -1872,64 +1879,120 @@ def test_loeschen_vorschau_zaehlt(umg):
                  "verteiler": False, "laeuft": True}
     assert all(type(v) is int for v in j["zahlen"].values())
     assert type(j["aktiv"]) is bool and type(j["verteiler"]) is bool and type(j["laeuft"]) is bool
-    sql = f.sql[0]
-    assert len(f.sql) == 1 and "WHERE m.id = 'alpha_gmbh'" in sql
+    sql = f.sql[1]
+    assert len(f.sql) == 2 and "WHERE m.id = 'alpha_gmbh'" in sql
     for tabelle in ("inhalte", "kampagnen_plan", "kampagnen", "video_auftraege", "ton_auftraege", "video_werke",
                     "newsletter_vorlagen", "layout_vorlagen"):
         assert f"FROM marketing.{tabelle} " in sql, tabelle
     assert ("(SELECT count(*) FROM auftrag.auftraege WHERE mandant = 'alpha_gmbh' AND an = 'marketing'"
             in re.sub(r"\s+", " ", sql))
-    # umgekehrt: verteiler, laeuft und aktiv als Text wahr; ein fehlender Zaehler ist 0
-    f.antworten.append([{"name": "Alpha GmbH", "aktiv": False, "inhalte": None, "plan": "0", "kampagnen": 0,
-                         "reels": 0, "folgen": 0, "lange_videos": 0, "vorlagen": 0,
-                         "verteiler": "t", "laeuft": "f"}])
+    # umgekehrt: verteiler, laeuft und aktiv als Text wahr; "0" als Text ist 0
+    f.antworten += [AUFGERAEUMT, [{**VORSCHAU_ZEILE, "aktiv": False, "plan": "0", "verteiler": "t", "laeuft": "f"}]]
     j = c.get("/api/pult/marke/loeschen/vorschau?mandant=alpha_gmbh", headers=H).json()
     assert j["aktiv"] is False and j["verteiler"] is True and j["laeuft"] is False
-    assert j["zahlen"]["inhalte"] == 0 and j["zahlen"]["plan"] == 0 and j["zahlen"]["auftraege_offen"] == 0
+    assert j["zahlen"]["plan"] == 0 and j["zahlen"]["auftraege_offen"] == 0
 
 
-def test_loeschen_vorschau_gleiche_sperren_wie_104(umg):
-    """verteiler und laeuft pruefen dieselben Tabellen mit denselben Bedingungen wie pult_mandant_loeschen (104):
-    die Vorschau sagt nie "geht", wo die DB dann ablehnt. auftraege_offen zaehlt genau die Zeilen, die das UPDATE
-    in 104 schliesst (gleiche Bedingung, gleiche Staende)."""
+@pytest.mark.parametrize("wert", [None, "", "x", "-1", -1, "3.5", 3.5, True, "１"])
+def test_loeschen_vorschau_unlesbarer_zaehler_503(umg, wert):
+    """Fail closed: eine Bestaetigungsseite zeigt nie still eine 0, wenn die DB keine lesbare Zahl liefert."""
     f, _, c = umg
-    sql_104 = (MARKE / "db" / "104_marke_loeschen_videos.sql").read_text(encoding="utf-8")
-    laeuft = re.search(r"IF (EXISTS .*?) THEN\s+RAISE EXCEPTION 'Ein Auftrag dieser Marke", sql_104, re.S).group(1)
-    verteiler = re.search(r"IF (coalesce\(cardinality\(m\.verteiler\), 0\) > 0) THEN", sql_104).group(1)
-    schliessen = re.search(r"UPDATE auftrag\.auftraege\s+SET stand = 'fehler'.*?WHERE (mandant = p_mandant .*?\));",
-                           sql_104, re.S).group(1)
-    assert "stand IN (" in schliessen                                       # die Staendeliste ist mit im Vergleich
+    f.antworten += [AUFGERAEUMT, [{**VORSCHAU_ZEILE, "reels": wert}]]
+    r = c.get("/api/pult/marke/loeschen/vorschau?mandant=alpha_gmbh", headers=H)
+    assert r.status_code == 503 and r.json()["detail"] == "Marketing-Datenbank nicht erreichbar"
 
-    def flach(text):
-        return re.sub(r"\s+", " ", text).strip()
-    f.antworten.append([{"name": "Alpha GmbH", "aktiv": True}])
-    c.get("/api/pult/marke/loeschen/vorschau?mandant=alpha_gmbh", headers=H)
-    sql = flach(f.sql[0])
-    assert flach(laeuft.replace("p_mandant", "'alpha_gmbh'")) + ") AS laeuft" in sql
-    assert flach(verteiler) + " AS verteiler" in sql
-    assert ("(SELECT count(*) FROM auftrag.auftraege WHERE " + flach(schliessen.replace("p_mandant", "'alpha_gmbh'"))
-            + ") AS auftraege_offen") in sql
+
+def test_loeschen_vorschau_fehlender_zaehler_503(umg):
+    f, _, c = umg
+    zeile = {k: v for k, v in VORSCHAU_ZEILE.items() if k != "auftraege_offen"}
+    f.antworten += [AUFGERAEUMT, [zeile]]
+    r = c.get("/api/pult/marke/loeschen/vorschau?mandant=alpha_gmbh", headers=H)
+    assert r.status_code == 503 and r.json()["detail"] == "Marketing-Datenbank nicht erreichbar"
+
+
+def test_marken_uebersicht_db_weg_503(umg):
+    f, _, c = umg
+    f.fehler += [RuntimeError("db weg")]
+    r = c.get("/api/pult/marken", headers=H)
+    assert r.status_code == 503 and "marken" not in r.json()
+
+
+def _flach(text):
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def _ohne_kommentare(sql):
+    """Nur Kommentare durch Leerzeichen ersetzen. _UNSICHTBAR des Waechters erkennt Zeichenketten zuerst ('--' in
+    einer Zeichenkette ist kein Kommentar); die Zeichenketten selbst bleiben stehen, denn die Staende und
+    'marketing' sind Zeichenketten und gehoeren zum Vergleich (darum nicht _ausblenden)."""
+    return _UNSICHTBAR.sub(lambda t: re.sub(r"[^\n]", " ", t.group(0)) if t.group(0).startswith(("--", "/*"))
+                           else t.group(0), sql)
+
+
+def _sperren_der_loesch_funktion(rumpf, mandant):
+    """(laeuft, verteiler, schliessen) aus dem Rumpf von pult_mandant_loeschen, flach, p_mandant -> Kennung."""
+    sauber = _ohne_kommentare(rumpf).replace("p_mandant", mandant)
+    laeuft = re.search(r"IF (EXISTS .*?) THEN\s+RAISE EXCEPTION 'Ein Auftrag dieser Marke", sauber, re.S)
+    verteiler = re.search(r"IF (coalesce\(cardinality\(m\.verteiler\), 0\) > 0) THEN", sauber)
+    schliessen = re.search(r"UPDATE auftrag\.auftraege\s+SET stand = 'fehler'.*?WHERE (mandant = \S+ .*?\));",
+                           sauber, re.S)
+    assert laeuft and verteiler and schliessen, "Sperre, Verteiler-Regel oder Schliessen nicht gefunden"
+    return _flach(laeuft.group(1)), _flach(verteiler.group(1)), _flach(schliessen.group(1))
+
+
+def test_loeschen_vorschau_gleiche_sperren_wie_die_loesch_funktion(umg):
+    """verteiler und laeuft pruefen dieselben Tabellen mit denselben Bedingungen wie die neueste Definition von
+    pult_mandant_loeschen (hoechste Migration, die sie definiert): die Vorschau sagt nie "geht", wo die DB dann
+    ablehnt. auftraege_offen zaehlt genau die Zeilen, die das UPDATE dort schliesst (gleiche Bedingung, gleiche
+    Staende)."""
+    f, _, c = umg
+    datei, rumpf = hoechste_loesch_migration()
+    laeuft, verteiler, schliessen = _sperren_der_loesch_funktion(rumpf, "'alpha_gmbh'")
+    assert "stand IN (" in schliessen, datei                                # die Staendeliste ist mit im Vergleich
+    # ein Kommentar mitten in Sperre oder UPDATE einer spaeteren Migration stoert den Vergleich nicht
+    mit_kommentar = (rumpf.replace("\n     OR EXISTS", "\n     -- Hinweis; mit 'Text' und ) THEN\n     OR EXISTS", 1)
+                     .replace("AND an = 'marketing'\n", "AND an = 'marketing' /* offen; ) */\n"))
+    assert mit_kommentar != rumpf
+    assert _sperren_der_loesch_funktion(mit_kommentar, "'alpha_gmbh'") == (laeuft, verteiler, schliessen)
+    f.antworten += [AUFGERAEUMT, [VORSCHAU_ZEILE]]
+    assert c.get("/api/pult/marke/loeschen/vorschau?mandant=alpha_gmbh", headers=H).status_code == 200
+    sql = _flach(f.sql[1])
+    assert laeuft + ") AS laeuft" in sql, datei
+    assert verteiler + " AS verteiler" in sql, datei
+    assert "(SELECT count(*) FROM auftrag.auftraege WHERE " + schliessen + ") AS auftraege_offen" in sql, datei
 
 
 def test_loeschen_vorschau_unbekannt_404(umg):
+    """_marke_aufraeumen (066) ist fuer eine unbekannte Kennung harmlos (aendert keine Zeile, wirft nicht): wie in
+    marke_stand erst aufraeumen, dann lesen; keine Zeile -> 404."""
     f, _, c = umg
-    f.antworten.append([])
+    f.antworten += [AUFGERAEUMT, []]
     assert c.get("/api/pult/marke/loeschen/vorschau?mandant=gibtsnicht", headers=H).status_code == 404
+    assert "_marke_aufraeumen('gibtsnicht')" in f.sql[0] and len(f.sql) == 2
     n = len(f.sql)
     assert c.get("/api/pult/marke/loeschen/vorschau", headers=H).status_code == 422
     assert c.get("/api/pult/marke/loeschen/vorschau?mandant=x y", headers=H).status_code == 422
     assert len(f.sql) == n
-    f.fehler += [RuntimeError("db weg")]
+    f.fehler += [RuntimeError("db weg")]                                    # schon das Aufraeumen scheitert
+    assert c.get("/api/pult/marke/loeschen/vorschau?mandant=alpha_gmbh", headers=H).status_code == 503
+    f.antworten += [AUFGERAEUMT]
+    f.fehler += [None, RuntimeError("db weg")]                              # erst das Lesen scheitert
     assert c.get("/api/pult/marke/loeschen/vorschau?mandant=alpha_gmbh", headers=H).status_code == 503
 
 
-def test_loeschen_vorschau_schreibt_nicht(umg):
+def test_loeschen_vorschau_raeumt_nur_auf(umg):
+    """Die Vorschau raeumt wie marke_stand zuerst verwaiste Marken-Auftraege auf (sonst stuende ein haengender
+    in_arbeit-Auftrag als "laeuft gerade" auf der Loeschseite) - das ist ihr einziger Schreibvorgang. Die Liste aller
+    Marken schreibt gar nicht."""
     f, _, c = umg
-    f.antworten.append([{"name": "Alpha GmbH", "aktiv": True, "inhalte": 1}])
+    f.antworten += [AUFGERAEUMT, [VORSCHAU_ZEILE]]
     assert c.get("/api/pult/marke/loeschen/vorschau?mandant=alpha_gmbh", headers=H).status_code == 200
+    assert len(f.sql) == 2
+    assert f.sql[0] == "SELECT marketing._marke_aufraeumen('alpha_gmbh') IS NULL AS ok"   # zuerst, nur diese Marke
+    assert "_marke_aufraeumen" not in f.sql[1]
     f.antworten.append([{"id": "alpha_gmbh", "name": "Alpha GmbH", "aktiv": True}])
     assert c.get("/api/pult/marken", headers=H).status_code == 200
-    assert len(f.sql) == 2
+    assert len(f.sql) == 3 and "_marke_aufraeumen" not in f.sql[2]
     for sql in f.sql:
-        assert "DELETE" not in sql.upper() and "UPDATE" not in sql.upper() and "_marke_aufraeumen" not in sql
+        assert "DELETE" not in sql.upper() and "UPDATE" not in sql.upper()
         assert "pult_mandant_loeschen" not in sql
