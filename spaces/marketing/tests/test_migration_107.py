@@ -11,7 +11,19 @@ DB = Path(__file__).resolve().parents[1] / "db"
 MIGRATION = DB / "107_chat_bitten.sql"
 VERIFY = DB / "verify_107.sql"
 
-KOPF = "-- RUNBOOK: nach 104 (Reihenfolge 104, 107, 108). Idempotent, eine Transaktion. Danach verify_107 (in ROLLBACK)."
+KOPF = "-- RUNBOOK: nach 105 (Reihenfolge 104, 105, 107, 108). Idempotent, eine Transaktion. Danach verify_107 (in ROLLBACK)."
+
+# Loesch-Funktion: Rumpf aus 104 plus chat_bitten; diese Tabellen loescht sie (chat_bitten vor mandanten)
+LOESCHEN = "pult_mandant_loeschen"
+LOESCH_TABELLEN = (
+    "seite_mailfassungen", "inhalt_fassungen", "rueckmeldungen", "bild_auftraege", "chat_auftraege", "kampagnen_plan",
+    "kampagnen", "inhalte", "layout_fassungen", "layout_vorlagen", "newsletter_vorlagen_fassungen",
+    "newsletter_vorlagen", "marken_vorschlaege", "marken_auftraege", "marken_spiegel", "ton_auftraege", "reel_bilder",
+    "video_auftraege", "medien_mandant", "video_hf_clips", "video_vorschlaege", "video_szenen", "video_werke",
+    "chat_bitten", "mandanten",
+)
+LAEUFT = "Ein Auftrag dieser Marke laeuft gerade - danach erneut versuchen"
+NICHT_IN_ARBEIT = "RAISE EXCEPTION 'Bitte ist nicht (mehr) in Arbeit'"
 
 # Name -> Signatur (fuer REVOKE und has_function_privilege)
 OEFFENTLICH = {
@@ -74,10 +86,51 @@ def test_kopf_transaktion_und_sperrwunsch():
     assert zeilen.count("BEGIN;") == 1 and zeilen.count("COMMIT;") == 1
 
 
-def test_vermerk_offen_und_keine_loeschfunktion():
+def test_kein_vermerk_offen_und_loeschfunktion_raeumt_jede_tabelle():
     s = _sql()
-    assert "-- OFFEN: pult_mandant_loeschen" in s
-    assert "pult_mandant_loeschen" not in _ohne_kommentare(s)
+    assert "OFFEN:" not in s
+    rumpf = _ohne_kommentare(_funktionen(s)[LOESCHEN])
+    stellen = {}
+    for tabelle in LOESCH_TABELLEN:
+        treffer = [m.start() for m in re.finditer(rf"DELETE FROM marketing\.{tabelle}\b", rumpf)]
+        assert len(treffer) == 1, tabelle
+        stellen[tabelle] = treffer[0]
+    assert set(re.findall(r"DELETE FROM marketing\.(\w+)", rumpf)) == set(LOESCH_TABELLEN)
+    assert stellen["video_werke"] < stellen["chat_bitten"] < stellen["mandanten"]
+    assert "jsonb_build_object('chat_bitten', k)" in rumpf
+
+
+def test_loeschfunktion_traegt_alles_aus_104_und_sperrt_bei_bitte_in_arbeit():
+    rumpf = _ohne_kommentare(_funktionen(_sql())[LOESCHEN])
+    assert rumpf.startswith("marketing.pult_mandant_loeschen(p_mandant text, p_bestaetigung text, p_von text)\n"
+                            "RETURNS jsonb LANGUAGE plpgsql AS $$")
+    assert re.search(r"PERFORM 1 FROM auftrag\.auftraege WHERE mandant = p_mandant AND an = 'marketing'\s+"
+                     r"AND stand IN \('offen', 'in_arbeit', 'werkbank', 'erzeugt', 'wartet_freigabe'\) FOR UPDATE;",
+                     rumpf)
+    for teil in ("auftraege_geschlossen", "'Marke geloescht'", "h.stand = 'bestellt'",
+                 "SELECT * INTO m FROM marketing.mandanten WHERE id = p_mandant FOR UPDATE;"):
+        assert teil in rumpf, teil
+    # die Bitte in Arbeit ist eine weitere Bedingung derselben Sperre, mit derselben Meldung
+    sperre = rumpf.split("IF EXISTS (SELECT 1 FROM marketing.bild_auftraege", 1)[1].split(" THEN\n", 1)[0]
+    assert re.search(r"OR EXISTS \(SELECT 1 FROM marketing\.chat_bitten WHERE mandant = p_mandant "
+                     r"AND status = 'in_arbeit'\)", sperre)
+    assert rumpf.count(LAEUFT) == 1
+    assert rumpf.index("FOR UPDATE;") < rumpf.index("FROM marketing.chat_bitten WHERE mandant = p_mandant AND status")
+    # Firma zuerst gesperrt (Sperrreihenfolge mandanten -> chat_bitten)
+    assert rumpf.index("FROM marketing.mandanten WHERE id = p_mandant FOR UPDATE") < rumpf.index("chat_bitten")
+
+
+def test_fertig_und_zurueck_werfen_bei_fehlender_zeile():
+    f = _funktionen(_sql())
+    fertig = _ohne_kommentare(f["chat_bitte_fertig"])
+    sperre = fertig.index("SELECT * INTO b FROM marketing.chat_bitten WHERE id = p_bitte FOR UPDATE;")
+    assert fertig.index(f"IF NOT FOUND OR b.status IS DISTINCT FROM 'in_arbeit' THEN {NICHT_IN_ARBEIT}", sperre) > sperre
+    zurueck = _ohne_kommentare(f["chat_bitte_zurueck"])
+    sperre = zurueck.index("SELECT * INTO b FROM marketing.chat_bitten WHERE id = p_bitte FOR UPDATE;")
+    nach = zurueck[sperre:]
+    assert nach.index(f"IF NOT FOUND THEN {NICHT_IN_ARBEIT}") < nach.index("IF b.status")
+    assert "IF b.status IS DISTINCT FROM 'in_arbeit' THEN RETURN b.status;" in nach
+    assert "b.status <> " not in fertig and "b.status <> " not in zurueck
 
 
 def test_idempotent_ohne_drop_grant_security_definer():
@@ -110,17 +163,24 @@ def test_tabelle_spalten_und_regeln():
     assert re.search(r"ON marketing\.chat_bitten \(status, erstellt_am\)", s)
 
 
-def test_definierte_funktionen_sind_genau_die_zwoelf():
+def test_definierte_funktionen_sind_genau_die_dreizehn():
     s = _sql()
-    assert set(_funktionen(s)) == set(OEFFENTLICH) | set(HILFEN)
-    assert len(re.findall(r"CREATE\s+OR\s+REPLACE\s+FUNCTION", s)) == 12
+    f = _funktionen(s)
+    assert set(f) == set(OEFFENTLICH) | set(HILFEN) | {LOESCHEN}
+    assert len(re.findall(r"CREATE\s+OR\s+REPLACE\s+FUNCTION", s)) == 13
+    assert list(f)[-1] == LOESCHEN
+    # die Loesch-Funktion ist der letzte Block vor COMMIT (die Rechte der zwoelf stehen davor)
+    assert _code_zeilen(s.split(f[LOESCHEN], 1)[1]) == ["$$;", "COMMIT;"]
 
 
-def test_revoke_public_fuer_jede_funktion():
+def test_revoke_public_fuer_jede_neue_funktion_loeschen_wie_104():
     s = _sql()
     for sig in (*OEFFENTLICH.values(), *HILFEN.values()):
         assert f"REVOKE ALL ON FUNCTION {sig} FROM PUBLIC;" in s, sig
     assert len(re.findall(r"^REVOKE ALL ON FUNCTION ", s, flags=re.MULTILINE)) == 12
+    # 104 (wie 094): kein REVOKE, kein GRANT, kein SECURITY DEFINER fuer die Loesch-Funktion
+    code = _ohne_kommentare(s)
+    assert not re.search(r"(REVOKE|GRANT)[^;]*pult_mandant_loeschen", code, flags=re.IGNORECASE)
 
 
 def test_naechster_nimmt_mit_skip_locked_und_raeumt_nicht_auf():
@@ -159,8 +219,9 @@ def test_verify_107_inhalt():
     v = VERIFY.read_text(encoding="utf-8")
     assert not re.search(r"^[ \t]*(BEGIN|COMMIT|ROLLBACK)[ \t]*;[ \t]*$", v, flags=re.IGNORECASE | re.MULTILINE)
     assert v.count("DO $$") == v.count("END $$;") >= 1
-    for n in range(1, 10):
+    for n in range(1, 11):
         assert f"107.{n}:" in v, n
+    assert "pult_mandant_loeschen('probe_107', 'probe_107', 'verify_107')" in v
     assert "RAISE NOTICE 'verify_107 ok'" in v
     assert "probe_107" in v and "probe_107b" in v
     assert "has_function_privilege('public'" in v

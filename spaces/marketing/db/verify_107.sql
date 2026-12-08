@@ -163,6 +163,21 @@ BEGIN
     RAISE EXCEPTION '107.2: zweites zurueck aendert etwas'; END IF;
   IF (SELECT status FROM marketing.chat_bitten WHERE id = pg_temp.i107('Drei')) IS DISTINCT FROM 'offen' THEN
     RAISE EXCEPTION '107.2: nach zurueck nicht nachgerueckt'; END IF;
+  -- Bitte nicht (mehr) da (z. B. mit der Firma geloescht): fertig und zurueck werfen, kein Erfolgswert
+  s := NULL;
+  BEGIN
+    s := marketing.chat_bitte_fertig(gen_random_uuid(), 'weg', NULL, false);
+    RAISE EXCEPTION '107.2: fertig auf fehlender Bitte meldet %', coalesce(s, '(NULL)');
+  EXCEPTION WHEN raise_exception THEN
+    IF SQLERRM IS DISTINCT FROM 'Bitte ist nicht (mehr) in Arbeit' THEN RAISE; END IF;
+  END;
+  BEGIN
+    s := marketing.chat_bitte_zurueck(gen_random_uuid(), 'weg');
+    RAISE EXCEPTION '107.2: zurueck auf fehlender Bitte meldet %', coalesce(s, '(NULL)');
+  EXCEPTION WHEN raise_exception THEN
+    IF SQLERRM IS DISTINCT FROM 'Bitte ist nicht (mehr) in Arbeit' THEN RAISE; END IF;
+  END;
+  IF s IS NOT NULL THEN RAISE EXCEPTION '107.2: fehlende Bitte lieferte einen Wert: %', s; END IF;
   -- dritte: der Verlauf traegt die fertige erste Runde
   n := marketing.chat_bitte_naechster('5 minutes');
   IF (n->>'id')::uuid IS DISTINCT FROM pg_temp.i107('Drei')
@@ -520,5 +535,96 @@ BEGIN
               WHERE n.nspname = 'marketing' AND p.prosecdef
                 AND (p.proname LIKE 'chat_bitte%' OR p.proname LIKE '_chat_bitten%' OR p.proname = 'chat_verlauf')) THEN
     RAISE EXCEPTION '107.9: SECURITY DEFINER gefunden'; END IF;
+END $$;
+
+-- 107.10 Firma loeschen (Rumpf aus 104 plus chat_bitten): eine Bitte in Arbeit sperrt; nach fertig und mit einer
+-- offenen und einer wartenden Bitte geht das Loeschen durch, zaehlt chat_bitten, laesst keine Bitte der Firma stehen
+-- und laesst probe_107b unberuehrt. Kommt zuletzt, weil es probe_107 abraeumt.
+DO $$
+DECLARE r jsonb; n jsonb; s text; a uuid; z uuid; d uuid; f uuid; v jsonb;
+        v_anzahl bigint; v_b_vorher jsonb; v_b_nachher jsonb;
+BEGIN
+  IF EXISTS (SELECT 1 FROM marketing.chat_bitten WHERE mandant IN ('probe_107','probe_107b')
+              AND status IN ('wartet','offen','in_arbeit')) THEN
+    RAISE EXCEPTION '107.10: Ausgangslage hat noch laufende Bitten'; END IF;
+  PERFORM pg_temp.b107('probe_107', 'Loeschen eins', 30);
+  a := pg_temp.i107('Loeschen eins');
+  n := marketing.chat_bitte_naechster('5 minutes');
+  IF a IS NULL OR (n->>'id')::uuid IS DISTINCT FROM a THEN
+    RAISE EXCEPTION '107.10: Bitte nicht abgeholt: %', n; END IF;
+  PERFORM pg_temp.b107('probe_107', 'Loeschen zwei', 20);
+  PERFORM pg_temp.b107('probe_107', 'Loeschen drei', 10);
+  PERFORM pg_temp.b107('probe_107b', 'Fremd offen', 0);
+  z := pg_temp.i107('Loeschen zwei');
+  d := pg_temp.i107('Loeschen drei');
+  f := pg_temp.i107('Fremd offen');
+  IF (SELECT string_agg(nachricht || '=' || status, ',' ORDER BY nachricht) FROM marketing.chat_bitten
+       WHERE id IN (a, z, d, f)) IS DISTINCT FROM 'Fremd offen=offen,Loeschen drei=wartet,Loeschen eins=in_arbeit,Loeschen zwei=wartet' THEN
+    RAISE EXCEPTION '107.10: Bitten nicht wie erwartet angelegt'; END IF;
+  v_anzahl := (SELECT count(*) FROM marketing.chat_bitten WHERE mandant = 'probe_107');
+  v_b_vorher := (SELECT jsonb_agg(to_jsonb(x) ORDER BY x.id) FROM marketing.chat_bitten x WHERE mandant = 'probe_107b');
+  IF jsonb_array_length(v_b_vorher) IS DISTINCT FROM 2 THEN
+    RAISE EXCEPTION '107.10: probe_107b hat nicht zwei Bitten: %', v_b_vorher; END IF;
+
+  -- Bitte in Arbeit: abgelehnt, nichts weg
+  BEGIN
+    PERFORM marketing.pult_mandant_loeschen('probe_107', 'probe_107', 'verify_107');
+    RAISE EXCEPTION '107.10: Firma mit Bitte in Arbeit wurde geloescht';
+  EXCEPTION WHEN raise_exception THEN
+    IF SQLERRM NOT LIKE 'Ein Auftrag dieser Marke laeuft gerade%' THEN RAISE; END IF;
+  END;
+  IF NOT EXISTS (SELECT 1 FROM marketing.mandanten WHERE id = 'probe_107')
+     OR (SELECT count(*) FROM marketing.chat_bitten WHERE mandant = 'probe_107') IS DISTINCT FROM v_anzahl
+     OR (SELECT status FROM marketing.chat_bitten WHERE id = a) IS DISTINCT FROM 'in_arbeit' THEN
+    RAISE EXCEPTION '107.10: abgelehntes Loeschen hat etwas veraendert'; END IF;
+
+  -- fertig: die aelteste wartende rueckt nach, eine bleibt wartend
+  s := marketing.chat_bitte_fertig(a, 'Loeschen fertig', NULL, false);
+  IF s IS DISTINCT FROM 'fertig'
+     OR (SELECT status FROM marketing.chat_bitten WHERE id = z) IS DISTINCT FROM 'offen'
+     OR (SELECT status FROM marketing.chat_bitten WHERE id = d) IS DISTINCT FROM 'wartet' THEN
+    RAISE EXCEPTION '107.10: nach fertig nicht eine offene und eine wartende'; END IF;
+
+  r := marketing.pult_mandant_loeschen('probe_107', 'probe_107', 'verify_107');
+  IF NOT (r ? 'chat_bitten') OR (r->>'chat_bitten')::bigint IS DISTINCT FROM v_anzahl
+     OR (r->>'marken_auftraege')::int IS DISTINCT FROM 2 OR (r->>'chat_auftraege')::int IS DISTINCT FROM 2
+     OR (r->>'inhalte')::int IS DISTINCT FROM 1 OR (r->>'auftraege_geschlossen')::int IS DISTINCT FROM 0
+     OR r->>'mandant' IS DISTINCT FROM 'probe_107' OR r->>'von' IS DISTINCT FROM 'verify_107' THEN
+    RAISE EXCEPTION '107.10: Zaehlung falsch (% Bitten erwartet): %', v_anzahl, r; END IF;
+  IF v_anzahl < 3 THEN RAISE EXCEPTION '107.10: zu wenige Bitten gezaehlt: %', v_anzahl; END IF;
+  IF EXISTS (SELECT 1 FROM marketing.chat_bitten WHERE mandant = 'probe_107' OR id IN (a, z, d))
+     OR EXISTS (SELECT 1 FROM marketing.mandanten WHERE id = 'probe_107')
+     OR EXISTS (SELECT 1 FROM marketing.marken_auftraege WHERE mandant = 'probe_107')
+     OR EXISTS (SELECT 1 FROM marketing.inhalte WHERE mandant = 'probe_107') THEN
+    RAISE EXCEPTION '107.10: Reste der Firma stehen noch'; END IF;
+  IF current_setting('session_replication_role') IS DISTINCT FROM 'origin' THEN
+    RAISE EXCEPTION '107.10: Trigger bleiben nach dem Loeschen aus'; END IF;
+
+  -- probe_107b unberuehrt: Bitten Zeile fuer Zeile gleich, Firma, Marken- und Editor-Runde da, Verlauf liest sie
+  v_b_nachher := (SELECT jsonb_agg(to_jsonb(x) ORDER BY x.id) FROM marketing.chat_bitten x WHERE mandant = 'probe_107b');
+  IF v_b_nachher IS DISTINCT FROM v_b_vorher
+     OR NOT EXISTS (SELECT 1 FROM marketing.mandanten WHERE id = 'probe_107b')
+     OR (SELECT count(*) FROM marketing.marken_auftraege WHERE mandant = 'probe_107b') IS DISTINCT FROM 1::bigint
+     OR (SELECT count(*) FROM marketing.chat_auftraege c JOIN marketing.inhalte i ON i.id = c.inhalt
+          WHERE i.mandant = 'probe_107b') IS DISTINCT FROM 1::bigint THEN
+    RAISE EXCEPTION '107.10: probe_107b wurde veraendert'; END IF;
+  v := marketing.chat_verlauf('probe_107b', 100);
+  IF pg_temp.da107(v, 'bitte:' || f, '107.10')->>'status' IS DISTINCT FROM 'offen'
+     OR jsonb_array_length(v) IS DISTINCT FROM 4 THEN
+    RAISE EXCEPTION '107.10: Verlauf von probe_107b nach dem Loeschen falsch: %', v; END IF;
+
+  -- der Arbeiter meldet sich zu einer mit der Firma geloeschten Bitte: Fehler statt Erfolgswert
+  BEGIN
+    s := marketing.chat_bitte_fertig(z, 'zu spaet', NULL, false);
+    RAISE EXCEPTION '107.10: fertig auf geloeschter Bitte meldet %', s;
+  EXCEPTION WHEN raise_exception THEN
+    IF SQLERRM IS DISTINCT FROM 'Bitte ist nicht (mehr) in Arbeit' THEN RAISE; END IF;
+  END;
+  BEGIN
+    s := marketing.chat_bitte_zurueck(z, 'zu spaet');
+    RAISE EXCEPTION '107.10: zurueck auf geloeschter Bitte meldet %', s;
+  EXCEPTION WHEN raise_exception THEN
+    IF SQLERRM IS DISTINCT FROM 'Bitte ist nicht (mehr) in Arbeit' THEN RAISE; END IF;
+  END;
   RAISE NOTICE 'verify_107 ok';
 END $$;

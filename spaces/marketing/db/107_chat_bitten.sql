@@ -1,4 +1,4 @@
--- RUNBOOK: nach 104 (Reihenfolge 104, 107, 108). Idempotent, eine Transaktion. Danach verify_107 (in ROLLBACK).
+-- RUNBOOK: nach 105 (Reihenfolge 104, 105, 107, 108). Idempotent, eine Transaktion. Danach verify_107 (in ROLLBACK).
 -- 107: Ein gemeinsamer Chat auf allen Seiten der Oberflaeche (Spec 2026-12-08-marketing-chat-gemeinsam-design.md
 -- Abschnitt 4 bis 6). Verlaufsbuch und neuer Platz "bereich":
 --   1) marketing.chat_bitten: Bitten der Bereiche ohne eigenen Assistenten (Platz "bereich" im Chat-Dienst) und die
@@ -20,10 +20,14 @@
 --      und chat_bitten (ohne die weitergereichten), neueste zuletzt.
 -- Sperrreihenfolge: mandanten -> marken_auftraege -> chat_bitten. Wer Zeilen einer Firma in chat_bitten aendert,
 -- haelt zuerst die Firma (FOR NO KEY UPDATE, bei mehreren nach id sortiert); nur naechster, weiter und angelegt
--- fassen allein die eigene Zeile an.
+-- fassen allein die eigene Zeile an. Das Loeschen einer Firma sperrt sie ebenfalls zuerst (FOR UPDATE, wie in 104).
 -- Rechte: kein SECURITY DEFINER, keine eigenen GRANTs (Default Privileges aus 003); REVOKE ... FROM PUBLIC je
--- Funktion.
--- OFFEN: pult_mandant_loeschen wird hier nachgezogen, sobald 104 vorliegt (Rumpf aus 104 plus chat_bitten; in_arbeit sperrt das Loeschen).
+-- neuer Funktion. Die Loesch-Funktion behaelt die Rechte wie in 104: kein REVOKE, kein GRANT.
+-- Firma loeschen: 107 zieht die Loesch-Funktion auf dem Rumpf aus 104 nach, weil chat_bitten eine neue Tabelle mit
+-- Firmenbezug ist (im replica-Modus greift kein Fremdschluessel, sonst blieben Bitten als Waisen stehen). Zwei
+-- Ergaenzungen: eine Bitte in Arbeit sperrt das Loeschen wie ein laufender Auftrag, und die Bitten der Firma werden
+-- vor der Firma geloescht (Zahl unter dem Schluessel chat_bitten). Weil eine Bitte so verschwinden kann, werfen
+-- fertig und zurueck auch, wenn die Zeile nicht mehr da ist.
 BEGIN;
 SET LOCAL lock_timeout = '5s';
 
@@ -331,7 +335,8 @@ BEGIN
   IF NOT FOUND THEN RAISE EXCEPTION 'Bitte ist nicht (mehr) in Arbeit'; END IF;
   PERFORM 1 FROM marketing.mandanten WHERE id = v_mandant FOR NO KEY UPDATE;
   SELECT * INTO b FROM marketing.chat_bitten WHERE id = p_bitte FOR UPDATE;
-  IF b.status <> 'in_arbeit' THEN RAISE EXCEPTION 'Bitte ist nicht (mehr) in Arbeit'; END IF;
+  -- zwischen Lesen und Sperre kann die Zeile mit ihrer Firma geloescht worden sein
+  IF NOT FOUND OR b.status IS DISTINCT FROM 'in_arbeit' THEN RAISE EXCEPTION 'Bitte ist nicht (mehr) in Arbeit'; END IF;
   v_status := CASE WHEN b.stopp IS NOT NULL THEN 'fehler' ELSE 'fertig' END;
   UPDATE marketing.chat_bitten
      SET status = v_status,
@@ -353,7 +358,9 @@ BEGIN
   IF NOT FOUND THEN RAISE EXCEPTION 'Bitte ist nicht (mehr) in Arbeit'; END IF;
   PERFORM 1 FROM marketing.mandanten WHERE id = v_mandant FOR NO KEY UPDATE;
   SELECT * INTO b FROM marketing.chat_bitten WHERE id = p_bitte FOR UPDATE;
-  IF b.status <> 'in_arbeit' THEN RETURN b.status; END IF;
+  -- zwischen Lesen und Sperre kann die Zeile mit ihrer Firma geloescht worden sein: kein Erfolgswert
+  IF NOT FOUND THEN RAISE EXCEPTION 'Bitte ist nicht (mehr) in Arbeit'; END IF;
+  IF b.status IS DISTINCT FROM 'in_arbeit' THEN RETURN b.status; END IF;
   UPDATE marketing.chat_bitten
      SET status = 'fehler',
          antwort = left(coalesce(nullif(btrim(p_antwort), ''), 'Der Assistent ist nicht fertig geworden'), 4000),
@@ -458,5 +465,130 @@ REVOKE ALL ON FUNCTION marketing.chat_bitte_fertig(uuid, text, jsonb, boolean) F
 REVOKE ALL ON FUNCTION marketing.chat_bitte_zurueck(uuid, text) FROM PUBLIC;
 REVOKE ALL ON FUNCTION marketing.chat_bitte_stoppen(text, uuid) FROM PUBLIC;
 REVOKE ALL ON FUNCTION marketing.chat_verlauf(text, int) FROM PUBLIC;
+
+-- 15) Firma loeschen: Rumpf aus 104 (Sperre, Auftragsbuch schliessen, Video-Werkbank), dazu sperrt eine Bitte in
+--     Arbeit, und die Bitten der Firma gehen vor der Firma mit. Rechte wie 104 (kein REVOKE, kein GRANT).
+CREATE OR REPLACE FUNCTION marketing.pult_mandant_loeschen(p_mandant text, p_bestaetigung text, p_von text)
+RETURNS jsonb LANGUAGE plpgsql AS $$
+DECLARE
+  m marketing.mandanten;
+  n jsonb := '{}'::jsonb;
+  k int;
+BEGIN
+  IF length(btrim(coalesce(p_von, ''))) = 0 THEN RAISE EXCEPTION 'Ohne Namen kein Loeschen'; END IF;
+  IF p_bestaetigung IS DISTINCT FROM p_mandant THEN
+    RAISE EXCEPTION 'Bestaetigung stimmt nicht - die Kennung der Marke woertlich eingeben';
+  END IF;
+  SELECT * INTO m FROM marketing.mandanten WHERE id = p_mandant FOR UPDATE;
+  IF NOT FOUND THEN RAISE EXCEPTION 'Unbekannte Firma'; END IF;
+  IF coalesce(cardinality(m.verteiler), 0) > 0 THEN
+    RAISE EXCEPTION 'Marke versendet ueber einen Laden (Verteiler %) - erst den Verteiler leeren', m.verteiler;
+  END IF;
+  -- Auftragszeilen sperren, bevor geprueft wird: naechster/video_naechster ueberspringen sie dann (SKIP LOCKED)
+  PERFORM 1 FROM auftrag.auftraege WHERE mandant = p_mandant AND an = 'marketing'
+     AND stand IN ('offen', 'in_arbeit', 'werkbank', 'erzeugt', 'wartet_freigabe') FOR UPDATE;
+  IF EXISTS (SELECT 1 FROM marketing.bild_auftraege b JOIN marketing.inhalte i ON i.id = b.inhalt
+              WHERE i.mandant = p_mandant AND b.status = 'in_arbeit')
+     OR EXISTS (SELECT 1 FROM marketing.chat_auftraege c JOIN marketing.inhalte i ON i.id = c.inhalt
+              WHERE i.mandant = p_mandant AND c.status = 'in_arbeit')
+     OR EXISTS (SELECT 1 FROM marketing.ton_auftraege WHERE mandant = p_mandant AND status = 'in_arbeit')
+     OR EXISTS (SELECT 1 FROM marketing.video_auftraege WHERE mandant = p_mandant AND status IN ('in_arbeit', 'bilder_laufen'))
+     OR EXISTS (SELECT 1 FROM marketing.marken_auftraege WHERE mandant = p_mandant AND status = 'in_arbeit')
+     OR EXISTS (SELECT 1 FROM marketing.chat_bitten WHERE mandant = p_mandant AND status = 'in_arbeit')
+     OR EXISTS (SELECT 1 FROM marketing.video_szenen s JOIN marketing.video_werke w ON w.auftrag = s.auftrag
+              WHERE w.mandant = p_mandant AND s.vergeben_bis > now())
+     OR EXISTS (SELECT 1 FROM marketing.video_hf_clips h JOIN marketing.video_werke w ON w.auftrag = h.auftrag
+              WHERE w.mandant = p_mandant AND (h.vergeben_bis > now() OR h.stand = 'bestellt'))
+     OR EXISTS (SELECT 1 FROM auftrag.auftraege WHERE mandant = p_mandant AND an = 'marketing'
+              AND stand = 'in_arbeit' AND vergeben_bis > now()) THEN
+    RAISE EXCEPTION 'Ein Auftrag dieser Marke laeuft gerade - danach erneut versuchen';
+  END IF;
+
+  -- Nicht abgeschlossene Auftraege der Marke an Marketing schliessen (nicht loeschen), noch vor dem replica-Modus
+  UPDATE auftrag.auftraege
+     SET stand = 'fehler', fehler = 'Marke geloescht', vergeben_bis = NULL, geaendert = now(),
+         verlauf = array_append(verlauf, jsonb_build_object('stand', 'fehler', 'zeit', now(),
+                                                            'fehler', 'Marke geloescht'))
+   WHERE mandant = p_mandant AND an = 'marketing'
+     AND stand IN ('offen', 'in_arbeit', 'werkbank', 'erzeugt', 'wartet_freigabe');
+  GET DIAGNOSTICS k = ROW_COUNT; n := n || jsonb_build_object('auftraege_geschlossen', k);
+
+  PERFORM set_config('session_replication_role', 'replica', true);
+
+  DELETE FROM marketing.seite_mailfassungen s USING marketing.inhalte i
+   WHERE s.inhalt = i.id AND i.mandant = p_mandant;
+  GET DIAGNOSTICS k = ROW_COUNT; n := n || jsonb_build_object('seite_mailfassungen', k);
+  DELETE FROM marketing.inhalt_fassungen f USING marketing.inhalte i
+   WHERE f.inhalt = i.id AND i.mandant = p_mandant;
+  GET DIAGNOSTICS k = ROW_COUNT; n := n || jsonb_build_object('inhalt_fassungen', k);
+  DELETE FROM marketing.rueckmeldungen r USING marketing.inhalte i
+   WHERE r.inhalt = i.id AND i.mandant = p_mandant;
+  GET DIAGNOSTICS k = ROW_COUNT; n := n || jsonb_build_object('rueckmeldungen', k);
+  DELETE FROM marketing.bild_auftraege b USING marketing.inhalte i
+   WHERE b.inhalt = i.id AND i.mandant = p_mandant;
+  GET DIAGNOSTICS k = ROW_COUNT; n := n || jsonb_build_object('bild_auftraege', k);
+  DELETE FROM marketing.chat_auftraege c USING marketing.inhalte i
+   WHERE c.inhalt = i.id AND i.mandant = p_mandant;
+  GET DIAGNOSTICS k = ROW_COUNT; n := n || jsonb_build_object('chat_auftraege', k);
+  DELETE FROM marketing.kampagnen_plan WHERE mandant = p_mandant
+     OR inhalt IN (SELECT id FROM marketing.inhalte WHERE mandant = p_mandant);
+  GET DIAGNOSTICS k = ROW_COUNT; n := n || jsonb_build_object('kampagnen_plan', k);
+  DELETE FROM marketing.kampagnen WHERE mandant = p_mandant;
+  GET DIAGNOSTICS k = ROW_COUNT; n := n || jsonb_build_object('kampagnen', k);
+  DELETE FROM marketing.inhalte WHERE mandant = p_mandant;
+  GET DIAGNOSTICS k = ROW_COUNT; n := n || jsonb_build_object('inhalte', k);
+
+  DELETE FROM marketing.layout_fassungen f USING marketing.layout_vorlagen l
+   WHERE f.layout = l.name AND l.mandant = p_mandant;
+  GET DIAGNOSTICS k = ROW_COUNT; n := n || jsonb_build_object('layout_fassungen', k);
+  DELETE FROM marketing.layout_vorlagen WHERE mandant = p_mandant;
+  GET DIAGNOSTICS k = ROW_COUNT; n := n || jsonb_build_object('layout_vorlagen', k);
+  DELETE FROM marketing.newsletter_vorlagen_fassungen f USING marketing.newsletter_vorlagen v
+   WHERE f.vorlage = v.name AND v.mandant = p_mandant;
+  GET DIAGNOSTICS k = ROW_COUNT; n := n || jsonb_build_object('newsletter_vorlagen_fassungen', k);
+  DELETE FROM marketing.newsletter_vorlagen WHERE mandant = p_mandant;
+  GET DIAGNOSTICS k = ROW_COUNT; n := n || jsonb_build_object('newsletter_vorlagen', k);
+
+  DELETE FROM marketing.marken_vorschlaege WHERE mandant = p_mandant;
+  GET DIAGNOSTICS k = ROW_COUNT; n := n || jsonb_build_object('marken_vorschlaege', k);
+  DELETE FROM marketing.marken_auftraege WHERE mandant = p_mandant;
+  GET DIAGNOSTICS k = ROW_COUNT; n := n || jsonb_build_object('marken_auftraege', k);
+  DELETE FROM marketing.marken_spiegel WHERE mandant = p_mandant;
+  GET DIAGNOSTICS k = ROW_COUNT; n := n || jsonb_build_object('marken_spiegel', k);
+
+  DELETE FROM marketing.ton_auftraege WHERE mandant = p_mandant;
+  GET DIAGNOSTICS k = ROW_COUNT; n := n || jsonb_build_object('ton_auftraege', k);
+  DELETE FROM marketing.reel_bilder r USING marketing.video_auftraege v
+   WHERE r.video_auftrag = v.id AND v.mandant = p_mandant;
+  GET DIAGNOSTICS k = ROW_COUNT; n := n || jsonb_build_object('reel_bilder', k);
+  UPDATE marketing.video_auftraege SET vorgaenger = NULL
+   WHERE vorgaenger IN (SELECT id FROM marketing.video_auftraege WHERE mandant = p_mandant)
+     AND mandant IS DISTINCT FROM p_mandant;
+  DELETE FROM marketing.video_auftraege WHERE mandant = p_mandant;
+  GET DIAGNOSTICS k = ROW_COUNT; n := n || jsonb_build_object('video_auftraege', k);
+  DELETE FROM marketing.medien_mandant WHERE mandant = p_mandant;
+  GET DIAGNOSTICS k = ROW_COUNT; n := n || jsonb_build_object('medien_mandant', k);
+
+  -- Video-Werkbank (099, 102), Kinder vor Eltern; die Zeilen im Auftragsbuch bleiben
+  DELETE FROM marketing.video_hf_clips h USING marketing.video_werke w
+   WHERE h.auftrag = w.auftrag AND w.mandant = p_mandant;
+  GET DIAGNOSTICS k = ROW_COUNT; n := n || jsonb_build_object('video_hf_clips', k);
+  DELETE FROM marketing.video_vorschlaege v USING marketing.video_werke w
+   WHERE v.auftrag = w.auftrag AND w.mandant = p_mandant;
+  GET DIAGNOSTICS k = ROW_COUNT; n := n || jsonb_build_object('video_vorschlaege', k);
+  DELETE FROM marketing.video_szenen s USING marketing.video_werke w
+   WHERE s.auftrag = w.auftrag AND w.mandant = p_mandant;
+  GET DIAGNOSTICS k = ROW_COUNT; n := n || jsonb_build_object('video_szenen', k);
+  DELETE FROM marketing.video_werke WHERE mandant = p_mandant;
+  GET DIAGNOSTICS k = ROW_COUNT; n := n || jsonb_build_object('video_werke', k);
+
+  -- Bitten des gemeinsamen Chats (107)
+  DELETE FROM marketing.chat_bitten WHERE mandant = p_mandant;
+  GET DIAGNOSTICS k = ROW_COUNT; n := n || jsonb_build_object('chat_bitten', k);
+
+  DELETE FROM marketing.mandanten WHERE id = p_mandant;
+  PERFORM set_config('session_replication_role', 'origin', true);
+  RETURN n || jsonb_build_object('mandant', p_mandant, 'von', p_von);
+END $$;
 
 COMMIT;
