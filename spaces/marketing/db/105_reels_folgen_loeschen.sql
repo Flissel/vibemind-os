@@ -6,8 +6,10 @@
 --   * Reel: laeuft ein Neubau (Nachfolger mit vorgaenger = id, noch nicht erledigt) -> "neubau";
 --     wartet ein Auftrag im Auftragsbuch (ergebnis.video = id, stand offen oder in_arbeit) -> "auftrag".
 --   * sales_behaelt: Sales braucht die Datei noch (Auftragsbuch erzeugt/wartet_freigabe/fertig, oder ein
---     Versandauftrag offen/angenommen mit dieser Datei). Dann bleiben die Dateien und ihre Medien-Zuordnung
---     liegen; sonst geht die Zuordnung in marketing.medien_mandant mit weg.
+--     Versandauftrag offen/angenommen mit dieser Datei). Dann laesst die API die Dateien liegen.
+--   * Die Medien-Zuordnung (marketing.medien_mandant) fassen die Loeschfunktionen NICHT an: keine Zeile hiesse
+--     "Gemeinsam", also fuer alle Firmen sichtbar. Sie bleibt, bis die API die Datei nachweislich entfernt hat;
+--     erst dann ruft die API medien_zuordnung_loeschen (nur Zeilen des eigenen Mandanten).
 --   * Spur im audit_log ohne Titel (Mandant, Status, Dateien, sales_behaelt).
 --   * Reel-Bilder gehen per CASCADE mit, Nachfolger behalten ihre Zeile (vorgaenger wird per SET NULL leer).
 --   * Sammelfunktionen: alle fehlgeschlagenen (fehler, abgebrochen) des Mandanten, aelteste zuerst, je Zeile
@@ -39,9 +41,6 @@ BEGIN
              OR (a.datei IS NOT NULL
                  AND EXISTS (SELECT 1 FROM marketing.versandauftraege
                               WHERE medien_datei = a.datei AND status IN ('offen', 'angenommen')));
-  IF NOT behaelt THEN
-    DELETE FROM marketing.medien_mandant WHERE dateiname = ANY(d);
-  END IF;
   INSERT INTO marketing.audit_log (actor, action, target_table, target_id, payload)
   VALUES ('pult', 'video_geloescht', 'marketing.video_auftraege', a.id::text,
           jsonb_build_object('mandant', a.mandant, 'status', a.status, 'dateien', to_jsonb(d),
@@ -62,9 +61,6 @@ BEGIN
   behaelt := a.datei IS NOT NULL
              AND EXISTS (SELECT 1 FROM marketing.versandauftraege
                           WHERE medien_datei = a.datei AND status IN ('offen', 'angenommen'));
-  IF NOT behaelt THEN
-    DELETE FROM marketing.medien_mandant WHERE dateiname = ANY(d);
-  END IF;
   INSERT INTO marketing.audit_log (actor, action, target_table, target_id, payload)
   VALUES ('pult', 'ton_geloescht', 'marketing.ton_auftraege', a.id::text,
           jsonb_build_object('mandant', a.mandant, 'status', a.status, 'dateien', to_jsonb(d),
@@ -84,7 +80,8 @@ BEGIN
     IF (r->>'ok')::boolean THEN
       n := n + 1;
       IF jsonb_array_length(r->'dateien') > 0 THEN
-        e := e || jsonb_build_array(jsonb_build_object('dateien', r->'dateien', 'sales_behaelt', r->'sales_behaelt'));
+        e := e || jsonb_build_array(jsonb_build_object('dateien', r->'dateien',
+                                                       'sales_behaelt', r->'sales_behaelt'));
       END IF;
     END IF;
   END LOOP;
@@ -102,11 +99,24 @@ BEGIN
     IF (r->>'ok')::boolean THEN
       n := n + 1;
       IF jsonb_array_length(r->'dateien') > 0 THEN
-        e := e || jsonb_build_array(jsonb_build_object('dateien', r->'dateien', 'sales_behaelt', r->'sales_behaelt'));
+        e := e || jsonb_build_array(jsonb_build_object('dateien', r->'dateien',
+                                                       'sales_behaelt', r->'sales_behaelt'));
       END IF;
     END IF;
   END LOOP;
   RETURN jsonb_build_object('anzahl', n, 'eintraege', e);
+END $$;
+
+-- Medien-Zuordnung erst loeschen, wenn die Datei nachweislich weg ist (ruft die API danach). Nur Zeilen des
+-- eigenen Mandanten; NULL oder leere Liste -> 0. Rueckgabe: Zahl der geloeschten Zeilen.
+CREATE OR REPLACE FUNCTION marketing.medien_zuordnung_loeschen(p_mandant text, p_namen text[]) RETURNS integer
+LANGUAGE plpgsql AS $$
+DECLARE n integer;
+BEGIN
+  IF p_mandant IS NULL OR coalesce(cardinality(p_namen), 0) = 0 THEN RETURN 0; END IF;
+  DELETE FROM marketing.medien_mandant WHERE dateiname = ANY(p_namen) AND mandant = p_mandant;
+  GET DIAGNOSTICS n = ROW_COUNT;
+  RETURN n;
 END $$;
 
 -- Funktionen sind standardmaessig fuer PUBLIC ausfuehrbar: nur die Marketing-API (Eigentuemerin) loescht.
@@ -114,5 +124,6 @@ REVOKE ALL ON FUNCTION marketing.video_loeschen(uuid, text) FROM PUBLIC;
 REVOKE ALL ON FUNCTION marketing.ton_loeschen(uuid, text) FROM PUBLIC;
 REVOKE ALL ON FUNCTION marketing.video_loeschen_fehlgeschlagene(text) FROM PUBLIC;
 REVOKE ALL ON FUNCTION marketing.ton_loeschen_fehlgeschlagene(text) FROM PUBLIC;
+REVOKE ALL ON FUNCTION marketing.medien_zuordnung_loeschen(text, text[]) FROM PUBLIC;
 
 COMMIT;

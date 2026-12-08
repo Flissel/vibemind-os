@@ -16,7 +16,9 @@ FUNKTIONEN = {
     "marketing.ton_loeschen": "marketing.ton_loeschen(uuid, text)",
     "marketing.video_loeschen_fehlgeschlagene": "marketing.video_loeschen_fehlgeschlagene(text)",
     "marketing.ton_loeschen_fehlgeschlagene": "marketing.ton_loeschen_fehlgeschlagene(text)",
+    "marketing.medien_zuordnung_loeschen": "marketing.medien_zuordnung_loeschen(text, text[])",
 }
+RUECKGABE = {name: "jsonb" for name in FUNKTIONEN} | {"marketing.medien_zuordnung_loeschen": "integer"}
 GRUENDE = ("unbekannt", "laeuft", "neubau", "auftrag")
 
 
@@ -41,6 +43,7 @@ def test_kopf_transaktion_und_sperrwunsch():
     assert zeilen[1] == "SET LOCAL lock_timeout = '5s';"
     assert zeilen[-1] == "COMMIT;"
     assert zeilen.count("BEGIN;") == 1 and zeilen.count("COMMIT;") == 1
+    assert max(len(z) for z in s.splitlines()) <= 120
 
 
 def test_ohne_drop_grant_definer_und_tabellenaenderung():
@@ -52,15 +55,35 @@ def test_ohne_drop_grant_definer_und_tabellenaenderung():
     assert not re.search(r"CREATE\s+FUNCTION", s, flags=re.IGNORECASE)
 
 
-def test_genau_die_vier_funktionen_in_plpgsql():
+def test_genau_die_fuenf_funktionen_in_plpgsql():
     s = _sql()
     f = _funktionen(s)
     assert set(f) == set(FUNKTIONEN)
-    assert len(re.findall(r"CREATE\s+OR\s+REPLACE\s+FUNCTION", s)) == 4
+    assert len(re.findall(r"CREATE\s+OR\s+REPLACE\s+FUNCTION", s)) == 5
     for name, teil in f.items():
         kopf = teil.split("AS $$", 1)[0]
         assert "LANGUAGE plpgsql" in kopf, name
-        assert re.search(r"RETURNS\s+jsonb\b", kopf), name
+        assert re.search(rf"RETURNS\s+{RUECKGABE[name]}\b", kopf), name
+
+
+def test_zuordnung_nur_ueber_eigene_funktion_und_eigenen_mandanten():
+    # Keine Zeile in medien_mandant heisst "Gemeinsam" (fuer alle Firmen sichtbar): die Loeschfunktionen
+    # duerfen die Zuordnung nicht anfassen, nur medien_zuordnung_loeschen, und nur fuer den eigenen Mandanten.
+    s = _sql()
+    f = _funktionen(s)
+    code = "\n".join(_code_zeilen(s))
+    deletes = re.findall(r"DELETE\s+FROM\s+marketing\.medien_mandant\b[^;]*;", code)
+    assert len(deletes) == 1, deletes
+    assert "mandant = p_mandant" in deletes[0]
+    assert "dateiname = ANY(p_namen)" in deletes[0]
+    for name in ("marketing.video_loeschen", "marketing.ton_loeschen",
+                 "marketing.video_loeschen_fehlgeschlagene", "marketing.ton_loeschen_fehlgeschlagene"):
+        assert "medien_mandant" not in f[name], name
+    z = f["marketing.medien_zuordnung_loeschen"]
+    assert "DELETE FROM marketing.medien_mandant" in z
+    assert "GET DIAGNOSTICS" in z and "ROW_COUNT" in z
+    assert "cardinality(p_namen)" in z
+    assert "audit_log" not in z
 
 
 def test_signaturen():
@@ -69,6 +92,7 @@ def test_signaturen():
     assert "marketing.ton_loeschen(p_id uuid, p_mandant text)" in s
     assert "marketing.video_loeschen_fehlgeschlagene(p_mandant text)" in s
     assert "marketing.ton_loeschen_fehlgeschlagene(p_mandant text)" in s
+    assert "marketing.medien_zuordnung_loeschen(p_mandant text, p_namen text[])" in s
 
 
 def test_revoke_public_fuer_jede_funktion():
@@ -95,7 +119,7 @@ def test_video_regeln():
     assert "stand IN ('offen', 'in_arbeit')" in v
     assert "stand IN ('erzeugt', 'wartet_freigabe', 'fertig')" in v
     assert "marketing.versandauftraege" in v and "status IN ('offen', 'angenommen')" in v
-    assert "DELETE FROM marketing.medien_mandant" in v
+    assert "medien_mandant" not in v
     assert "INSERT INTO marketing.audit_log (actor, action, target_table, target_id, payload)" in v
     assert "'video_geloescht'" in v and "'marketing.video_auftraege'" in v and "'pult'" in v
     assert "DELETE FROM marketing.video_auftraege WHERE id = " in v
@@ -136,8 +160,10 @@ def test_verify_105_inhalt():
     assert "nie gegen die echte Datenbank" in v
     assert not re.search(r"^[ \t]*(BEGIN|COMMIT|ROLLBACK)[ \t]*;[ \t]*$", v, flags=re.IGNORECASE | re.MULTILINE)
     assert v.count("DO $$") == v.count("END $$;")
-    for n in range(1, 10):
+    for n in range(1, 11):
         assert f"105.{n}:" in v, n
+    assert "marketing.medien_zuordnung_loeschen(text,text[])" in v
+    assert max(len(z) for z in v.splitlines()) <= 120
     assert "'p105a'" in v and "'p105b'" in v
     for rolle in ("anon", "authenticated", "sales_app"):
         assert f"'{rolle}'" in v, rolle

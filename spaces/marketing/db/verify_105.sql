@@ -1,7 +1,9 @@
 -- verify_105: Reels und Podcast-Folgen loeschen. LAEUFT NUR in der zurueckgerollten Probe (105 + verify_105):
 -- die Bloecke legen Probe-Mandanten, Auftraege, Versandauftraege und Medien-Zuordnungen an -
--- nie gegen die echte Datenbank ausfuehren. Fremde Zeilen werden nicht angefasst: alles laeuft ueber die Probe-Mandanten p105a und p105b
--- und eigene Dateinamen (vid-01050..., pod-01050...). Jeder Abschnitt wirft '105.N: ...', wenn er scheitert.
+-- nie gegen die echte Datenbank ausfuehren. Fremde Zeilen werden nicht angefasst: alles laeuft ueber die
+-- Probe-Mandanten p105a und p105b und eigene Dateinamen (vid-01050..., pod-01050...). Jeder Abschnitt wirft
+-- '105.N: ...', wenn er scheitert. Die Loeschfunktionen lassen die Medien-Zuordnung stehen (keine Zeile hiesse
+-- "fuer alle Firmen sichtbar"); sie geht erst ueber medien_zuordnung_loeschen (105.10).
 -- Funktionen werden jeweils in eine Variable gerufen und erst danach geprueft (eine Unterabfrage im selben Ausdruck
 -- saehe die Aenderung der Funktion nicht).
 
@@ -40,7 +42,8 @@ LANGUAGE sql AS $$ SELECT count(*)::int FROM marketing.medien_mandant WHERE date
 
 -- 0: Probe-Mandanten
 DO $$ BEGIN
-  INSERT INTO marketing.mandanten (id, name, aktiv) VALUES ('p105a', 'Probe 105 a', true), ('p105b', 'Probe 105 b', true);
+  INSERT INTO marketing.mandanten (id, name, aktiv)
+  VALUES ('p105a', 'Probe 105 a', true), ('p105b', 'Probe 105 b', true);
 END $$;
 
 -- 1: unbekannte id und fremder Mandant -> unbekannt, Zeile bleibt
@@ -73,7 +76,8 @@ BEGIN
   END LOOP;
 END $$;
 
--- 3: fertig mit Datei und Vorschaubild, nie geteilt -> alles weg, Nachfolger bleibt ohne Vorgaenger, eine Spur
+-- 3: fertig mit Datei und Vorschaubild, nie geteilt -> Zeile weg, Medien-Zuordnung bleibt (bis die API die Datei
+-- entfernt hat), Nachfolger bleibt ohne Vorgaenger, eine Spur
 DO $$
 DECLARE v uuid; n uuid; r jsonb; p jsonb;
 BEGIN
@@ -84,15 +88,16 @@ BEGIN
   PERFORM pg_temp.m105('vid-01050003-drei.mp4');
   PERFORM pg_temp.m105('vid-01050003-drei.jpg');
   r := marketing.video_loeschen(v, 'p105a');
-  IF r <> '{"ok": true, "dateien": ["vid-01050003-drei.mp4", "vid-01050003-drei.jpg"], "sales_behaelt": false}'::jsonb THEN
+  IF r <> '{"ok": true, "dateien": ["vid-01050003-drei.mp4", "vid-01050003-drei.jpg"],
+            "sales_behaelt": false}'::jsonb THEN
     RAISE EXCEPTION '105.3: Antwort %', r; END IF;
   IF EXISTS (SELECT 1 FROM marketing.video_auftraege WHERE id = v) THEN RAISE EXCEPTION '105.3: Zeile noch da'; END IF;
   IF EXISTS (SELECT 1 FROM marketing.reel_bilder WHERE video_auftrag = v) THEN
     RAISE EXCEPTION '105.3: Reel-Bilder noch da'; END IF;
-  IF pg_temp.medien('vid-01050003-drei.mp4') + pg_temp.medien('vid-01050003-drei.jpg') <> 0 THEN
-    RAISE EXCEPTION '105.3: Medien-Zuordnung noch da'; END IF;
-  IF (SELECT vorgaenger FROM marketing.video_auftraege WHERE id = n) IS NOT NULL THEN
-    RAISE EXCEPTION '105.3: Nachfolger zeigt noch auf das geloeschte Reel'; END IF;
+  IF pg_temp.medien('vid-01050003-drei.mp4') <> 1 OR pg_temp.medien('vid-01050003-drei.jpg') <> 1 THEN
+    RAISE EXCEPTION '105.3: Medien-Zuordnung vor dem Entfernen der Datei geloescht'; END IF;
+  IF NOT EXISTS (SELECT 1 FROM marketing.video_auftraege WHERE id = n AND vorgaenger IS NULL) THEN
+    RAISE EXCEPTION '105.3: Nachfolger fehlt oder zeigt noch auf das geloeschte Reel'; END IF;
   IF (SELECT count(*) FROM marketing.audit_log WHERE action = 'video_geloescht' AND target_id = v::text) <> 1 THEN
     RAISE EXCEPTION '105.3: nicht genau eine Spur'; END IF;
   SELECT payload INTO p FROM marketing.audit_log WHERE action = 'video_geloescht' AND target_id = v::text;
@@ -107,7 +112,8 @@ BEGIN
   IF r->'dateien' <> '["vid-01050003-ohne.mp4"]'::jsonb THEN RAISE EXCEPTION '105.3: ohne Poster %', r; END IF;
   v := pg_temp.v105('p105a', 'fehler');
   r := marketing.video_loeschen(v, 'p105a');
-  IF r <> '{"ok": true, "dateien": [], "sales_behaelt": false}'::jsonb THEN RAISE EXCEPTION '105.3: fehler %', r; END IF;
+  IF r <> '{"ok": true, "dateien": [], "sales_behaelt": false}'::jsonb THEN
+    RAISE EXCEPTION '105.3: fehler %', r; END IF;
 END $$;
 
 -- 4: Versandauftrag offen oder angenommen -> Sales behaelt die Datei; nur abgelehnt -> nicht
@@ -135,7 +141,7 @@ BEGIN
   PERFORM pg_temp.s105(d, 'abgelehnt');
   r := marketing.video_loeschen(v, 'p105a');
   IF r->>'ok' <> 'true' OR r->>'sales_behaelt' <> 'false' THEN RAISE EXCEPTION '105.4: nur abgelehnt %', r; END IF;
-  IF pg_temp.medien(d) <> 0 THEN RAISE EXCEPTION '105.4: Medien-Zuordnung bei abgelehnt noch da'; END IF;
+  IF pg_temp.medien(d) <> 1 THEN RAISE EXCEPTION '105.4: Medien-Zuordnung bei abgelehnt geloescht'; END IF;
 END $$;
 
 -- 5: laufender Neubau (Nachfolger nicht erledigt) -> neubau, Zeile bleibt; erledigter Nachfolger sperrt nicht
@@ -193,7 +199,7 @@ BEGIN
   r := marketing.video_loeschen(v, 'p105a');
   IF r <> jsonb_build_object('ok', true, 'dateien', jsonb_build_array(d), 'sales_behaelt', false) THEN
     RAISE EXCEPTION '105.6: stand fehler ergab %', r; END IF;
-  IF pg_temp.medien(d) <> 0 THEN RAISE EXCEPTION '105.6: Medien-Zuordnung bei stand fehler noch da'; END IF;
+  IF pg_temp.medien(d) <> 1 THEN RAISE EXCEPTION '105.6: Medien-Zuordnung bei stand fehler geloescht'; END IF;
 END $$;
 
 -- 7: Sammelfunktion Video: nur fehler/abgebrochen des Mandanten, nicht archiviert, nicht mit laufendem Neubau
@@ -227,34 +233,41 @@ BEGIN
   IF r <> '{"anzahl": 0, "eintraege": []}'::jsonb THEN RAISE EXCEPTION '105.7: nichts mehr da %', r; END IF;
 END $$;
 
--- 8: Ton: unbekannt/fremd, laeuft, fertig ohne/mit Versandauftrag, Sammelfunktion, Spur ton_geloescht
+-- 8: Ton: unbekannt/fremd, laeuft, fertig ohne/mit Versandauftrag, ohne Datei, Sammelfunktion, Spur ton_geloescht
 DO $$
-DECLARE t uuid; r jsonb; s text; d text; f1 uuid; f2 uuid; bleibt uuid[]; fremd uuid;
+DECLARE t uuid; r jsonb; s text; d text; f1 uuid; f2 uuid; bleibt uuid[]; fremd uuid; p jsonb;
 BEGIN
   t := pg_temp.t105('p105a', 'fertig', 'pod-01050008-eins.mp3');
   r := marketing.ton_loeschen(gen_random_uuid(), 'p105a');
   IF r <> '{"ok": false, "grund": "unbekannt"}'::jsonb THEN RAISE EXCEPTION '105.8: unbekannte id %', r; END IF;
   r := marketing.ton_loeschen(t, 'p105b');
-  IF r <> '{"ok": false, "grund": "unbekannt"}'::jsonb OR NOT EXISTS (SELECT 1 FROM marketing.ton_auftraege WHERE id = t) THEN
+  IF r <> '{"ok": false, "grund": "unbekannt"}'::jsonb
+     OR NOT EXISTS (SELECT 1 FROM marketing.ton_auftraege WHERE id = t) THEN
     RAISE EXCEPTION '105.8: fremder Mandant %', r; END IF;
   FOREACH s IN ARRAY ARRAY['offen', 'in_arbeit'] LOOP
     f1 := pg_temp.t105('p105a', s);
     r := marketing.ton_loeschen(f1, 'p105a');
-    IF r <> '{"ok": false, "grund": "laeuft"}'::jsonb OR NOT EXISTS (SELECT 1 FROM marketing.ton_auftraege WHERE id = f1) THEN
+    IF r <> '{"ok": false, "grund": "laeuft"}'::jsonb
+       OR NOT EXISTS (SELECT 1 FROM marketing.ton_auftraege WHERE id = f1) THEN
       RAISE EXCEPTION '105.8: Status % ergab %', s, r; END IF;
   END LOOP;
-  -- fertig, nie geteilt
+  -- fertig, nie geteilt: Zeile weg, Medien-Zuordnung bleibt, eine vollstaendige Spur
   PERFORM pg_temp.m105('pod-01050008-eins.mp3');
   r := marketing.ton_loeschen(t, 'p105a');
   IF r <> '{"ok": true, "dateien": ["pod-01050008-eins.mp3"], "sales_behaelt": false}'::jsonb THEN
     RAISE EXCEPTION '105.8: fertig ohne Versand %', r; END IF;
-  IF EXISTS (SELECT 1 FROM marketing.ton_auftraege WHERE id = t) OR pg_temp.medien('pod-01050008-eins.mp3') <> 0 THEN
-    RAISE EXCEPTION '105.8: Zeile oder Medien-Zuordnung noch da'; END IF;
-  IF (SELECT count(*) FROM marketing.audit_log
-       WHERE action = 'ton_geloescht' AND target_id = t::text AND actor = 'pult'
-         AND target_table = 'marketing.ton_auftraege' AND payload->>'mandant' = 'p105a') <> 1 THEN
+  IF EXISTS (SELECT 1 FROM marketing.ton_auftraege WHERE id = t) THEN RAISE EXCEPTION '105.8: Zeile noch da'; END IF;
+  IF pg_temp.medien('pod-01050008-eins.mp3') <> 1 THEN
+    RAISE EXCEPTION '105.8: Medien-Zuordnung vor dem Entfernen der Datei geloescht'; END IF;
+  IF (SELECT count(*) FROM marketing.audit_log WHERE action = 'ton_geloescht' AND target_id = t::text) <> 1 THEN
     RAISE EXCEPTION '105.8: nicht genau eine Spur ton_geloescht'; END IF;
-  -- fertig mit Versandauftrag offen / angenommen
+  SELECT payload INTO p FROM marketing.audit_log WHERE action = 'ton_geloescht' AND target_id = t::text;
+  IF p <> '{"mandant": "p105a", "status": "fertig", "dateien": ["pod-01050008-eins.mp3"],
+            "sales_behaelt": false}'::jsonb
+     OR (SELECT actor || '|' || target_table FROM marketing.audit_log
+          WHERE action = 'ton_geloescht' AND target_id = t::text) <> 'pult|marketing.ton_auftraege' THEN
+    RAISE EXCEPTION '105.8: Spur %', p; END IF;
+  -- fertig mit Versandauftrag offen / angenommen -> Sales behaelt; nur abgelehnt -> nicht
   FOREACH s IN ARRAY ARRAY['offen', 'angenommen'] LOOP
     d := 'pod-01050008-' || s || '.mp3';
     t := pg_temp.t105('p105a', 'fertig', d);
@@ -265,6 +278,19 @@ BEGIN
        OR pg_temp.medien(d) <> 1 THEN
       RAISE EXCEPTION '105.8: Versand % ergab %', s, r; END IF;
   END LOOP;
+  d := 'pod-01050008-abgelehnt.mp3';
+  t := pg_temp.t105('p105a', 'fertig', d);
+  PERFORM pg_temp.m105(d);
+  PERFORM pg_temp.s105(d, 'abgelehnt');
+  r := marketing.ton_loeschen(t, 'p105a');
+  IF r <> jsonb_build_object('ok', true, 'dateien', jsonb_build_array(d), 'sales_behaelt', false)
+     OR pg_temp.medien(d) <> 1 THEN
+    RAISE EXCEPTION '105.8: nur abgelehnt ergab %', r; END IF;
+  -- ohne Datei (fehler): leere Liste
+  t := pg_temp.t105('p105a', 'fehler');
+  r := marketing.ton_loeschen(t, 'p105a');
+  IF r <> '{"ok": true, "dateien": [], "sales_behaelt": false}'::jsonb THEN
+    RAISE EXCEPTION '105.8: fehler ohne Datei %', r; END IF;
   -- Sammelfunktion
   DELETE FROM marketing.ton_auftraege WHERE mandant IN ('p105a', 'p105b');
   f1 := pg_temp.t105('p105a', 'fehler', 'pod-01050008-fehler.mp3');
@@ -273,7 +299,8 @@ BEGIN
                   pg_temp.t105('p105a', 'in_arbeit')];
   fremd := pg_temp.t105('p105b', 'fehler');
   r := marketing.ton_loeschen_fehlgeschlagene('p105a');
-  IF r <> '{"anzahl": 2, "eintraege": [{"dateien": ["pod-01050008-fehler.mp3"], "sales_behaelt": false}]}'::jsonb THEN
+  IF r <> '{"anzahl": 2,
+            "eintraege": [{"dateien": ["pod-01050008-fehler.mp3"], "sales_behaelt": false}]}'::jsonb THEN
     RAISE EXCEPTION '105.8: Sammelfunktion %', r; END IF;
   IF EXISTS (SELECT 1 FROM marketing.ton_auftraege WHERE id IN (f1, f2))
      OR (SELECT count(*) FROM marketing.ton_auftraege WHERE id = ANY(bleibt)) <> 3
@@ -288,11 +315,37 @@ BEGIN
   FOREACH rolle IN ARRAY ARRAY['anon', 'authenticated', 'sales_app'] LOOP
     FOREACH f IN ARRAY ARRAY['marketing.video_loeschen(uuid,text)', 'marketing.ton_loeschen(uuid,text)',
                              'marketing.video_loeschen_fehlgeschlagene(text)',
-                             'marketing.ton_loeschen_fehlgeschlagene(text)'] LOOP
+                             'marketing.ton_loeschen_fehlgeschlagene(text)',
+                             'marketing.medien_zuordnung_loeschen(text,text[])'] LOOP
       IF has_function_privilege(rolle, f, 'EXECUTE') THEN
         RAISE EXCEPTION '105.9: % darf % ausfuehren', rolle, f; END IF;
     END LOOP;
   END LOOP;
+END $$;
+
+-- 10: Medien-Zuordnung loeschen (ruft die API erst, wenn die Datei weg ist): nur Zeilen des eigenen Mandanten
+DO $$
+DECLARE n int; spuren bigint := (SELECT count(*) FROM marketing.audit_log);
+BEGIN
+  PERFORM pg_temp.m105('vid-01050010-eins.mp4');
+  PERFORM pg_temp.m105('vid-01050010-andere.mp4');
+  n := marketing.medien_zuordnung_loeschen('p105b', ARRAY['vid-01050010-eins.mp4']);
+  IF n <> 0 OR pg_temp.medien('vid-01050010-eins.mp4') <> 1 THEN
+    RAISE EXCEPTION '105.10: fremder Mandant loeschte % Zeilen', n; END IF;
+  n := marketing.medien_zuordnung_loeschen('p105a', ARRAY[]::text[]);
+  IF n <> 0 THEN RAISE EXCEPTION '105.10: leere Liste ergab %', n; END IF;
+  n := marketing.medien_zuordnung_loeschen('p105a', NULL);
+  IF n <> 0 THEN RAISE EXCEPTION '105.10: Liste NULL ergab %', n; END IF;
+  n := marketing.medien_zuordnung_loeschen(NULL, ARRAY['vid-01050010-eins.mp4']);
+  IF n <> 0 OR pg_temp.medien('vid-01050010-eins.mp4') <> 1 THEN
+    RAISE EXCEPTION '105.10: Mandant NULL ergab %', n; END IF;
+  n := marketing.medien_zuordnung_loeschen('p105a', ARRAY['vid-01050010-eins.mp4', 'vid-01050010-gibtsnicht.mp4']);
+  IF n <> 1 OR pg_temp.medien('vid-01050010-eins.mp4') <> 0 THEN
+    RAISE EXCEPTION '105.10: eigener Mandant ergab %', n; END IF;
+  IF pg_temp.medien('vid-01050010-andere.mp4') <> 1 THEN
+    RAISE EXCEPTION '105.10: unbeteiligte Zeile desselben Mandanten geloescht'; END IF;
+  IF (SELECT count(*) FROM marketing.audit_log) <> spuren THEN
+    RAISE EXCEPTION '105.10: Spur fuer die Medien-Zuordnung geschrieben'; END IF;
 END $$;
 
 SELECT 'verify_105 ok' AS ergebnis;
