@@ -57,7 +57,8 @@ def zeile(nr, aid=AID_A, stand="geplant", **kw):
 
 
 def werk(aid=AID_A, stand="geplant", szenen=(), **kw):
-    w = {"auftrag": aid, "mandant": "VibeMind", "eingabe": {"thema": "Thema", "beschreibung": "Text", "minuten": 4},
+    # ohne `minuten`: kein Laengenziel je Szene (sonst gingen die kurzen Testszenen alle einmal zurueck)
+    w = {"auftrag": aid, "mandant": "VibeMind", "eingabe": {"thema": "Thema", "beschreibung": "Text"},
          "gliederung_stand": stand, "gliederung_fassung": 0, "gliederung": None, "gliederung_wunsch": None,
          "quellen": [], "stimme": "anna", "szenen": list(szenen), "alle_fertig": False, "video_fassung": 0,
          "video_veraltet": False, "aufrufe": 0}
@@ -366,6 +367,52 @@ def test_vorlagenfolge_eines_frueheren_blocks_im_selben_lauf_zaehlt(F):
     ein_durchlauf(api, fragen=f, **F)
     assert len(f.nachrichten) == 3 and "Szene 11: Das Bild hat dieselbe Folge von Vorlagen wie Szene 10" in f.nachrichten[2]
     assert len(api.rufe("szene_text")) == 12 and not api.rufe("szene_aufgegeben")
+
+
+# Laengenziel aus `minuten` (08.12.2026): 4 Minuten auf 9 Szenen sind etwa 89 Woerter je Szene; unter 0,75 davon
+# (66,75) geht eine Szene in der ersten Runde einmal zurueck.
+LANG = SATZ + (" Damit ist dieser Teil gut verständlich erklärt und alle wissen, worauf es ankommt."
+               " Im nächsten Teil schauen wir uns gemeinsam an, wie es danach weitergeht.")      # 74 Woerter
+KURZ = "Hier steht ein kurzer Satz. " * 8                                                         # 40 Woerter
+LAENGE_ZEILE = ("Länge: Jede Szene hat etwa 89 Wörter (das ganze Video etwa 4 Minuten). Fülle die Länge mit "
+                "Inhalt aus dem Material, nicht mit Wiederholungen.")
+
+
+def test_zu_kurze_szene_geht_einmal_zurueck_und_wird_dann_abgegeben(F):
+    def szene(nr, nachricht):
+        return szene_dict(nr, sprechtext=KURZ.strip() if nr == 3 else LANG)
+    api = FakeApi([werk(stand="text_ok", gliederung=GLIEDERUNG, szenen=[zeile(n) for n in range(1, 10)],
+                        eingabe={"thema": "Thema", "beschreibung": "Text", "minuten": 4})])
+    f = Fragen(szene=szene)
+    assert ein_durchlauf(api, fragen=f, **F) == "texte"
+    assert len(f.nachrichten) == 2 and all(LAENGE_ZEILE in n for n in f.nachrichten)
+    nachfrage = f.nachrichten[1].split("# Deine letzte Antwort")[1]
+    assert ("Szene 3: Der Sprechtext hat 40 Wörter; Ziel sind etwa 89. Nimm mehr aus dem Material dazu."
+            in nachfrage) and "Szene 1:" not in nachfrage
+    assert sorted(r["nr"] for r in api.rufe("szene_text")) == list(range(1, 10))
+    assert [r["sprechtext"] for r in api.rufe("szene_text") if r["nr"] == 3] == [KURZ.strip()]   # abgegeben
+    assert not api.rufe("szene_aufgegeben") and not api.rufe("hinweis")
+
+
+def test_zurueckgegebene_szene_bekommt_kein_laengenziel(F):
+    """Der Wunsch des Auftraggebers ("kürzer", nur ein neues Bild) geht vor: keine Laengenzeile, keine Nachfrage."""
+    zs = [zeile(n, stand="wird_erzeugt", sprechtext=LANG, bild=BILD) for n in range(1, 10) if n != 3]
+    zs.append(zeile(3, wunsch="bitte kürzer", rueckgabe_von="text", sprechtext=LANG, bild=BILD))
+    api = FakeApi([werk(stand="text_ok", gliederung=GLIEDERUNG, szenen=zs,
+                        eingabe={"thema": "Thema", "beschreibung": "Text", "minuten": 4})])
+    f = Fragen(szene=lambda nr, n: szene_dict(nr, sprechtext=KURZ.strip()))
+    assert ein_durchlauf(api, fragen=f, **F) == "texte"
+    assert len(f.nachrichten) == 1 and "Länge: Jede Szene" not in f.nachrichten[0]
+    assert [r["nr"] for r in api.rufe("szene_text")] == [3]
+
+
+def test_auftrag_ohne_minuten_hat_kein_laengenziel(F):
+    api = FakeApi([werk(stand="text_ok", gliederung=GLIEDERUNG, szenen=[zeile(n) for n in range(1, 10)],
+                        eingabe={"thema": "Thema", "beschreibung": "Text"})])
+    f = Fragen(szene=lambda nr, n: szene_dict(nr, sprechtext=KURZ.strip()))
+    assert ein_durchlauf(api, fragen=f, **F) == "texte"
+    assert len(f.nachrichten) == 1 and "Länge: Jede Szene" not in f.nachrichten[0]
+    assert len(api.rufe("szene_text")) == 9 and not api.rufe("szene_aufgegeben")
 
 
 # --- Erzeugen ---------------------------------------------------------------------------------
