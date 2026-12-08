@@ -870,7 +870,7 @@ def test_video_pruefen_abwechslungsreich_ohne_fehler():
     szenen = {1: _folge(1, "titel", "stichpunkte"), 2: _folge(2, "zahl", "zitat"),
               3: _folge(3, "vergleich", "stichpunkte"), 4: _folge(4, "zitat", "titel")}
     assert video_texte.video_pruefen(szenen) == {}
-    assert video_texte.video_pruefen(szenen, vorher=["stichpunkte", "titel"], ziel_woerter=900) == {}
+    assert video_texte.video_pruefen(szenen, vorher=["stichpunkte", "titel"], ziel_woerter=len(LANG.split())) == {}
 
 
 def test_video_pruefen_vorher_zaehlt():
@@ -913,3 +913,70 @@ def test_datei_einer_bildschirm_folie_braucht_keinen_beleg():
                           "unterschrift": "Die Startseite"}]}
     texte = video_texte._bild_texte(bild)
     assert "Die Startseite" in texte and not any("2026" in t for t in texte)
+
+def test_bildschirm_regel_widerspricht_nicht_der_pflichtzeile(tmp_path, monkeypatch):
+    """Mit Bildordnern ist `ueberschrift` an bildschirm freiwillig; der Satz danach sagt nicht mehr "Alle Felder"."""
+    (tmp_path / "bilder").mkdir()
+    (tmp_path / "bilder" / "start.png").write_bytes(b"\x89PNG")
+    monkeypatch.setenv("WERKBANK_BILD_WURZELN", f"app={tmp_path / 'bilder'}")
+    for verlinkung in (False, True):
+        regeln = video_texte._bildregeln(verlinkung)
+        assert "Alle Felder sind Pflicht" not in regeln and "Alle anderen Felder sind Pflicht" not in regeln
+        assert ("Felder mit „freiwillig“ oder „optional“ dürfen fehlen, alle anderen sind Pflicht und nicht leer. "
+                "Beispiel: ") in regeln
+    monkeypatch.delenv("WERKBANK_BILD_WURZELN")
+    assert "Alle Felder sind Pflicht und nicht leer. Beispiel: " in video_texte._bildregeln(False)
+
+
+# --- Laengenziel je Szene aus `minuten` (08.12.2026) ---------------------------------------------
+
+def test_ziel_woerter():
+    assert video_texte.ziel_woerter({"minuten": 4}, 9) == 89
+    assert video_texte.ziel_woerter({"minuten": 3}, 30) == 35                     # 20 -> untere Grenze
+    assert video_texte.ziel_woerter({"minuten": 10}, 8) == 110                    # 250 -> obere Grenze
+    assert video_texte.ziel_woerter({"thema": "T"}, 9) is None
+    assert video_texte.ziel_woerter({"minuten": "vier"}, 9) is None
+    assert video_texte.ziel_woerter({"konzept": {"minuten": 4.5}}, 10) == 90
+    for falsch in (0, -2, True, None, float("nan"), float("inf")):
+        assert video_texte.ziel_woerter({"minuten": falsch}, 9) is None
+    assert video_texte.ziel_woerter({"minuten": 4}, 0) is None
+
+
+LAENGE_ZEILE = ("Länge: Jede Szene hat etwa 89 Wörter (das ganze Video etwa 4 Minuten). Fülle die Länge mit Inhalt "
+                "aus dem Material, nicht mit Wiederholungen.")
+
+
+def test_szenen_prompt_mit_ziel():
+    _, ohne = szenen_prompt(_E1, _G1, szenen_liste(_G1)[:3], _KTX1, "Brief")
+    _, mit = szenen_prompt(_E1, _G1, szenen_liste(_G1)[:3], _KTX1, "Brief", ziel=89)
+    assert LAENGE_ZEILE not in ohne and mit.count(LAENGE_ZEILE) == 1
+    assert mit.index(video_texte.ABWECHSLUNG) < mit.index(LAENGE_ZEILE) < mit.index("# Antwortform")
+    assert mit.replace("\n- " + LAENGE_ZEILE, "") == ohne                         # sonst Zeichen fuer Zeichen gleich
+
+
+def test_szenen_prompt_ohne_ziel_unveraendert():
+    assert szenen_prompt(_E1, _G1, szenen_liste(_G1)[:3], _KTX1, "Brief", ziel=None) == \
+        szenen_prompt(_E1, _G1, szenen_liste(_G1)[:3], _KTX1, "Brief")
+    assert list(szenen_prompt(_E1, _G1, szenen_liste(_G1)[:3], _KTX1, "Brief", ziel=None)) == GOLDEN["s1"]
+
+
+def test_auftrag_ohne_minuten_kein_ziel_keine_zeile_keine_pruefung():
+    ein = {k: v for k, v in _E1.items() if k != "minuten"}
+    ziel = video_texte.ziel_woerter(ein, 8)
+    assert ziel is None
+    assert szenen_prompt(ein, _G1, szenen_liste(_G1)[:3], _KTX1, "Brief", ziel=ziel) == \
+        szenen_prompt(ein, _G1, szenen_liste(_G1)[:3], _KTX1, "Brief")
+    kurz = _folge(1, "titel", "zahl")
+    kurz["sprechtext"] = " ".join(["Wort"] * 40)
+    assert video_texte.video_pruefen({1: kurz}, ziel_woerter=ziel) == {}
+
+
+def test_video_pruefen_zu_kurz():
+    kurz = _folge(1, "titel", "zahl")
+    kurz["sprechtext"] = " ".join(["Wort"] * 40)
+    assert video_texte.video_pruefen({1: kurz}, ziel_woerter=89) == {
+        1: ["Der Sprechtext hat 40 Wörter; Ziel sind etwa 89. Nimm mehr aus dem Material dazu."]}
+    genug = _folge(1, "titel", "zahl")
+    genug["sprechtext"] = " ".join(["Wort"] * 70)
+    assert video_texte.video_pruefen({1: genug}, ziel_woerter=89) == {}
+    assert video_texte.video_pruefen({1: kurz}) == {}                               # ohne Ziel keine Laengenpruefung

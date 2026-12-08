@@ -11,6 +11,7 @@ Fehlersaetze sind deutsch: sie gehen an das Modell zurueck und werden dem Auftra
 from __future__ import annotations
 
 import json
+import math
 import unicodedata
 import re
 
@@ -476,6 +477,11 @@ def _bildregeln(verlinkung: bool = False) -> str:
     """Die Vorlagen fuer das Modell. `verlinkung` (nur bei Auftraegen mit Konzept) nennt zusaetzlich die Folie
     mit drei Ausgaengen und die Karte "Mehr dazu im Video"; ohne sie bleibt der Text wie bisher."""
     z, p = video_slides.ZEILE_MAX, video_slides.PUNKT_MAX
+    bildschirm = _bildregel_bildschirm(z, p)
+    # Mit bildschirm (ueberschrift freiwillig) sagt der Satz nicht mehr "Alle Felder"; ohne bleibt er wie bisher
+    pflicht = ("Felder mit „freiwillig“ oder „optional“ dürfen fehlen, alle anderen sind Pflicht und nicht leer. "
+               "Beispiel: " if bildschirm else "Alle anderen Felder sind Pflicht und nicht leer. Beispiel: "
+               if verlinkung else "Alle Felder sind Pflicht und nicht leer. Beispiel: ")
     return (
         f"Das Bild ist `{{\"schritte\": [...]}}` mit {video_slides.SCHRITTE_MIN} bis {video_slides.SCHRITTE_MAX} "
         "Schritten, auch bei Avatar-Szenen. Jeder Schritt: `vorlage`, `ab_satz` und die Felder der Vorlage flach "
@@ -488,9 +494,7 @@ def _bildregeln(verlinkung: bool = False) -> str:
         f"- zitat: zitat (höchstens {p}), von (höchstens {z})\n"
         f"- vergleich: links und rechts, je {{\"titel\": höchstens {z} Zeichen, \"punkte\": 1 bis 4 Texte, je höchstens {p}}}\n"
         f"- agenda: punkte (genau 3 Texte, je höchstens {p}), aktiv (1, 2 oder 3: welcher Punkt gerade dran ist)\n"
-        + _coderegel(z) + _bildregel_bildschirm(z, p) + (_linkregel(z) if verlinkung else "") +
-        ("Alle anderen Felder sind Pflicht und nicht leer. Beispiel: " if verlinkung else
-         "Alle Felder sind Pflicht und nicht leer. Beispiel: ") +
+        + _coderegel(z) + bildschirm + (_linkregel(z) if verlinkung else "") + pflicht +
         "{\"vorlage\": \"zahl\", \"ab_satz\": 2, \"zahl\": \"40\", \"einheit\": \"%\", \"erklaerung\": \"…\"}")
 
 
@@ -535,6 +539,35 @@ ABWECHSLUNG = ("Abwechslung im Bild: Jede Szene nutzt mindestens zwei verschiede
                "einen Gegensatz hergibt. Ein reiner Titel steht höchstens am Anfang oder Ende einer Szene.")
 
 
+WOERTER_JE_MINUTE = 200       # gesprochene Woerter je Minute Video, Grundlage des Laengenziels je Szene
+ZIEL_ANTEIL = 0.75            # unter diesem Anteil des Ziels geht eine Szene in der ersten Runde einmal zurueck
+
+
+def _minuten(eingabe: object) -> int | float | None:
+    """Geplante Laenge aus `eingabe["minuten"]`, sonst aus `eingabe["konzept"]["minuten"]`: Zahl > 0, sonst None."""
+    for quelle in ((eingabe if isinstance(eingabe, dict) else {}), _konzept(eingabe)):
+        m = quelle.get("minuten")
+        if isinstance(m, (int, float)) and not isinstance(m, bool) and math.isfinite(m) and m > 0:
+            return m
+    return None
+
+
+def ziel_woerter(eingabe: dict, anzahl_szenen: int) -> int | None:
+    """Etwa so viele Woerter je Szene fuellen die geplanten Minuten (WOERTER_JE_MINUTE), begrenzt auf
+    [WOERTER_MIN, WOERTER_MAX]. None ohne gueltige `minuten` oder ohne Szenen."""
+    minuten = _minuten(eingabe)
+    if minuten is None or not isinstance(anzahl_szenen, int) or anzahl_szenen <= 0:
+        return None
+    return max(WOERTER_MIN, min(WOERTER_MAX, round(minuten * WOERTER_JE_MINUTE / anzahl_szenen)))
+
+
+def _laengenregel(eingabe: dict, ziel: int) -> str:
+    minuten = _minuten(eingabe)
+    gesamt = f" (das ganze Video etwa {minuten} Minuten)" if minuten is not None else ""
+    return (f"Länge: Jede Szene hat etwa {ziel} Wörter{gesamt}. Fülle die Länge mit Inhalt aus dem Material, "
+            "nicht mit Wiederholungen.")
+
+
 SZENEN_FORM = """{"szenen": [{"nr": 1, "sprechtext": "2 bis 8 Sätze, 35 bis 110 Wörter",
  "bildart": "slide|avatar_gross|avatar_slide|clip", "bild": {"schritte": [{"vorlage": "titel|stichpunkte|zahl|zitat|vergleich|agenda", "ab_satz": 0, "…": "…"}, {"vorlage": "titel|stichpunkte|zahl|zitat|vergleich|agenda", "ab_satz": 1, "…": "…"}]},
  "uebergang": "schnitt|blende", "belege": [{"aussage": "Satz aus der Quelle, mit ihrer Zahl", "quelle": "Dokumentname oder auftrag"}],
@@ -542,9 +575,10 @@ SZENEN_FORM = """{"szenen": [{"nr": 1, "sprechtext": "2 bis 8 Sätze, 35 bis 110
 
 
 def szenen_prompt(eingabe: dict, gliederung: dict, szenen: list[dict], kontext: Kontext,
-                  brief: str) -> tuple[str, str]:
+                  brief: str, ziel: int | None = None) -> tuple[str, str]:
     """(system, nutzer) fuer bis zu BLOCK Szenen. Zurueckgegebene Szenen tragen `wunsch`, `rueckgabe_von` und
-    den alten Text (`sprechtext`, `bild`)."""
+    den alten Text (`sprechtext`, `bild`). `ziel` (aus `ziel_woerter`) setzt nach den Bildregeln eine Zeile mit
+    dem Laengenziel je Szene; ohne `ziel` bleibt der Prompt Zeichen fuer Zeichen wie bisher."""
     block = szenen[:BLOCK]
     konzept = _konzept(eingabe)
     k = bool(konzept)                 # bei einem Konzept-Auftrag jeder Wert einzeilig und abgegrenzt (_fd)
@@ -589,6 +623,7 @@ def szenen_prompt(eingabe: dict, gliederung: dict, szenen: list[dict], kontext: 
         "- `aendert_text` ist true, wenn der Sprechtext neu oder geändert ist; bei einer zurückgegebenen Szene, "
         "deren Wunsch nur das Bild betrifft, bleibt der Sprechtext Wort für Wort gleich und `aendert_text` ist false.\n"
         f"- `uebergang` ist {' oder '.join(UEBERGAENGE)}.\n- " + _bildregeln(bool(konzept)) + "\n- " + ABWECHSLUNG
+        + ("\n- " + _laengenregel(eingabe, ziel) if ziel else "")
         + (f"\n- Für diesen Auftrag ist `{KONZEPT}` eine weitere erlaubte `quelle`: für Aussagen, die im Konzept des "
            "Auftraggebers stehen (Kernaussage, Abschluss, Notizen der Szenen)." if konzept else ""),
         "# Antwortform (nur dieses JSON, genau eine Zeile je angefragter Szene, `nr` wie oben)\n" + SZENEN_FORM,
@@ -755,11 +790,18 @@ VIELFALT_BLOCK, VIELFALT_VORLAGEN = 4, 4    # ab so vielen Szenen im Block so vi
 
 def video_pruefen(szenen: dict[int, dict], vorher: list[str] | None = None,
                   ziel_woerter: int | None = None) -> dict[int, list[str]]:
-    """Pruefung ueber alle bestandenen Szenen eines Blocks ({nr: szene}): Abwechslung der Vorlagen. `vorher` ist
-    die Vorlagen-Folge der Szene direkt vor dem Block (oder None). `ziel_woerter` ist fuer die Laenge des ganzen
-    Videos vorgesehen und wird noch nicht benutzt. Rueckgabe: nur Szenen mit Fehlern. Die Saetze beginnen mit
-    "Das Bild", damit der Arbeiter sie als Bildproblem einordnet."""
+    """Pruefung ueber alle bestandenen Szenen eines Blocks ({nr: szene}): Abwechslung der Vorlagen und, mit
+    `ziel_woerter` (aus `ziel_woerter()`), die Laenge. `vorher` ist die Vorlagen-Folge der Szene direkt vor dem
+    Block (oder None). Rueckgabe: nur Szenen mit Fehlern. Die Bildsaetze beginnen mit "Das Bild", der Laengensatz
+    mit "Der Sprechtext hat", damit der Arbeiter die Art des Problems erkennt."""
     fehler: dict[int, list[str]] = {}
+    if ziel_woerter:
+        for nr, s in sorted(szenen.items()):
+            sprech = s.get("sprechtext") if isinstance(s, dict) else None
+            woerter = len(sprech.split()) if isinstance(sprech, str) else 0
+            if woerter < ZIEL_ANTEIL * ziel_woerter:
+                fehler.setdefault(nr, []).append(f"Der Sprechtext hat {woerter} Wörter; Ziel sind etwa "
+                                                 f"{ziel_woerter}. Nimm mehr aus dem Material dazu.")
     folgen = {nr: vorlagen_folge(s) for nr, s in sorted(szenen.items())}
     davor = (min(folgen) - 1, list(vorher)) if folgen and vorher else None
     for nr, folge in folgen.items():
