@@ -532,6 +532,91 @@ def marke_loeschen(payload: dict = Body(...), x_pult_key: str | None = Header(No
     return {"ok": True, "geloescht": zeile["ergebnis"]}
 
 
+def _wahr(wert) -> bool:
+    """Wahrheitswert aus der DB: JSON-true oder der Text 't'/'true'; alles andere ist falsch."""
+    return wert is True or (isinstance(wert, str) and wert.strip().lower() in ("t", "true"))
+
+
+def _anzahl(wert) -> int:
+    """Zaehler aus der DB als int (auch als Text); Fehlendes oder Unlesbares ist 0."""
+    try:
+        return int(wert) if wert is not None and not isinstance(wert, bool) else 0
+    except (TypeError, ValueError):
+        return 0
+
+
+@pult_router.get("/marken")
+def marken_uebersicht(x_pult_key: str | None = Header(None)) -> dict:
+    """Alle Marken mit Stand (08.12.): aktiv zuerst, dann nach Name. Eine Abfrage, nur lesend; den Stand der
+    Einrichtung gibt es wie in marke_stand nur, solange sie laeuft."""
+    _schluessel(x_pult_key)
+    zeilen = _lesen(lambda:
+        "SELECT m.id, m.name, m.aktiv, m.einrichtung, m.einrichtung_stand, m.pflichtteil, s.profil, "
+        "(SELECT l.gestalt->>'logo' IS NOT NULL FROM marketing.layout_vorlagen l WHERE l.mandant = m.id AND "
+        "l.standard AND l.inhaltsart = 'newsletter' AND l.art = 'layout') AS hat_logo "
+        "FROM marketing.mandanten m LEFT JOIN marketing.marken_spiegel s ON s.mandant = m.id "
+        "ORDER BY m.aktiv DESC, m.name")
+    marken = []
+    for z in zeilen:
+        if not isinstance(z, dict) or not z.get("id"):
+            continue
+        e_status = z.get("einrichtung") if z.get("einrichtung") in ("laeuft", "abgebrochen") else None
+        pflichtteil = z.get("pflichtteil") if isinstance(z.get("pflichtteil"), dict) else {}
+        hat_logo, profil = _wahr(z.get("hat_logo")), _profil_lesen(z.get("profil"))
+        e_stand = (einrichtung.stand(str(z.get("name") or ""), profil, hat_logo, pflichtteil,
+                                     z.get("einrichtung_stand") or {})
+                   if e_status == "laeuft" else None)
+        marken.append({"id": str(z["id"]), "name": str(z.get("name") or z["id"]), "aktiv": _wahr(z.get("aktiv")),
+                       "einrichtung": e_status, "profil": profil,
+                       "pflichtteil": pflichtteil, "hat_logo": hat_logo, "einrichtung_stand": e_stand})
+    return {"marken": marken}
+
+
+@pult_router.get("/marke/loeschen/vorschau")
+def marke_loeschen_vorschau(mandant: str | None = None, x_pult_key: str | None = Header(None)) -> dict:
+    """Was beim Loeschen einer Marke wegfaellt (08.12.), nur lesend: Zahlen je Art und ob die DB das Loeschen
+    gerade ablehnen wuerde (Verteiler, laufender Auftrag). Unbekannte Marke 404."""
+    _schluessel(x_pult_key)
+    m = _mandant_pflicht(mandant)
+
+    def abfrage() -> str:
+        k = lit(m)
+        # verteiler und laeuft: gleiche Bedingungen wie 104 (pult_mandant_loeschen), Text gleich bis auf die
+        # Kennung - test_loeschen_vorschau_gleiche_sperren_wie_104 haelt beides gleich.
+        return (
+            "SELECT m.name, m.aktiv, "
+            f"(SELECT count(*) FROM marketing.inhalte WHERE mandant = {k}) AS inhalte, "
+            f"(SELECT count(*) FROM marketing.kampagnen_plan WHERE mandant = {k} "
+            f"OR inhalt IN (SELECT id FROM marketing.inhalte WHERE mandant = {k})) AS plan, "
+            f"(SELECT count(*) FROM marketing.kampagnen WHERE mandant = {k}) AS kampagnen, "
+            f"(SELECT count(*) FROM marketing.video_auftraege WHERE mandant = {k}) AS reels, "
+            f"(SELECT count(*) FROM marketing.ton_auftraege WHERE mandant = {k}) AS folgen, "
+            f"(SELECT count(*) FROM marketing.video_werke WHERE mandant = {k}) AS lange_videos, "
+            f"(SELECT count(*) FROM marketing.newsletter_vorlagen WHERE mandant = {k}) "
+            f"+ (SELECT count(*) FROM marketing.layout_vorlagen WHERE mandant = {k}) AS vorlagen, "
+            "coalesce(cardinality(m.verteiler), 0) > 0 AS verteiler, "
+            "(EXISTS (SELECT 1 FROM marketing.bild_auftraege b JOIN marketing.inhalte i ON i.id = b.inhalt "
+            f"WHERE i.mandant = {k} AND b.status = 'in_arbeit') "
+            "OR EXISTS (SELECT 1 FROM marketing.chat_auftraege c JOIN marketing.inhalte i ON i.id = c.inhalt "
+            f"WHERE i.mandant = {k} AND c.status = 'in_arbeit') "
+            f"OR EXISTS (SELECT 1 FROM marketing.ton_auftraege WHERE mandant = {k} AND status = 'in_arbeit') "
+            f"OR EXISTS (SELECT 1 FROM marketing.video_auftraege WHERE mandant = {k} "
+            "AND status IN ('in_arbeit', 'bilder_laufen')) "
+            f"OR EXISTS (SELECT 1 FROM marketing.marken_auftraege WHERE mandant = {k} AND status = 'in_arbeit') "
+            "OR EXISTS (SELECT 1 FROM marketing.video_szenen s JOIN marketing.video_werke w ON w.auftrag = s.auftrag "
+            f"WHERE w.mandant = {k} AND s.vergeben_bis > now()) "
+            "OR EXISTS (SELECT 1 FROM marketing.video_hf_clips h JOIN marketing.video_werke w ON w.auftrag = h.auftrag "
+            f"WHERE w.mandant = {k} AND h.vergeben_bis > now())) AS laeuft "
+            f"FROM marketing.mandanten m WHERE m.id = {k}")
+    z = _lesen_einer(abfrage)
+    if not z:
+        raise HTTPException(404, "Unbekannter Mandant")
+    zahlen = {feld: _anzahl(z.get(feld))
+              for feld in ("inhalte", "plan", "kampagnen", "reels", "folgen", "lange_videos", "vorlagen")}
+    return {"mandant": m, "name": str(z.get("name") or m), "aktiv": _wahr(z.get("aktiv")), "zahlen": zahlen,
+            "verteiler": _wahr(z.get("verteiler")), "laeuft": _wahr(z.get("laeuft"))}
+
+
 @pult_router.post("/inhalte/{iid}/marke_hinweis_aus")
 def marke_hinweis_aus(iid: str, x_pult_key: str | None = Header(None)):
     _schluessel(x_pult_key)

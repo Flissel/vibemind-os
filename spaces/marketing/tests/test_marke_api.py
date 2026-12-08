@@ -1807,3 +1807,118 @@ def test_vorschlag_direkt_text_mit_unveraenderten_werten(umg):
     f.antworten += [[{"id": VID}], [{"mandant": "radhaus", "einrichtung": None}]]
     r = c.post(f"/api/marke/arbeiter/{AID}/vorschlag", headers=HB, json={"vorschlag": v2, "antwort": "a", "direkt": True})
     assert r.json() == {"vorschlag": VID, "direkt": False}
+
+
+# ─── Pult: alle Marken, Vorschau fuers Loeschen (08.12.) ────────────────
+
+
+def test_marken_uebersicht_liefert_stand_je_marke(umg):
+    f, _, c = umg
+    ton = markenprofil.ABSCHNITT_REIHENFOLGE[0]
+    profil = {"werte": {"akzent": "#b45309", "fremd": "x", "grund": 7}, "abschnitte": {ton: "warm", "Fremd": "y"}}
+    f.antworten.append([
+        {"id": "alpha_gmbh", "name": "Alpha GmbH", "aktiv": True, "einrichtung": None, "einrichtung_stand": None,
+         "pflichtteil": {"impressum": "Alpha GmbH, Musterweg 1"}, "profil": profil, "hat_logo": True},
+        {"id": "beispiel_werkstatt", "name": "Beispiel Werkstatt", "aktiv": False, "einrichtung": "laeuft",
+         "einrichtung_stand": {"vermittler": False}, "pflichtteil": {}, "profil": None, "hat_logo": False},
+        {"id": "gamma_laden", "name": "Gamma Laden", "aktiv": False, "einrichtung": "abgebrochen",
+         "einrichtung_stand": {"vermittler": False}, "pflichtteil": None, "profil": None, "hat_logo": None},
+    ])
+    r = c.get("/api/pult/marken", headers=H)
+    assert r.status_code == 200, r.text
+    marken = r.json()["marken"]
+    assert [m["id"] for m in marken] == ["alpha_gmbh", "beispiel_werkstatt", "gamma_laden"]   # Reihenfolge der DB
+    assert [m["name"] for m in marken] == ["Alpha GmbH", "Beispiel Werkstatt", "Gamma Laden"]
+    assert [m["aktiv"] for m in marken] == [True, False, False]
+    assert [m["hat_logo"] for m in marken] == [True, False, False]
+    assert [m["einrichtung"] for m in marken] == [None, "laeuft", "abgebrochen"]
+    assert marken[0]["profil"] == {"werte": {"akzent": "#b45309"}, "abschnitte": {ton: "warm"}}
+    assert marken[1]["profil"] is None and marken[2]["profil"] is None
+    assert [m["pflichtteil"] for m in marken] == [{"impressum": "Alpha GmbH, Musterweg 1"}, {}, {}]
+    assert marken[0]["einrichtung_stand"] is None and marken[2]["einrichtung_stand"] is None
+    stand = marken[1]["einrichtung_stand"]
+    assert stand["abschliessbar"] is False and "impressum" in stand["schritte"][1]["offen"]
+    assert len(f.sql) == 1                                                  # eine Abfrage fuer alle
+    sql = f.sql[0]
+    assert "FROM marketing.mandanten m LEFT JOIN marketing.marken_spiegel s ON s.mandant = m.id" in sql
+    assert ("(SELECT l.gestalt->>'logo' IS NOT NULL FROM marketing.layout_vorlagen l WHERE l.mandant = m.id AND "
+            "l.standard AND l.inhaltsart = 'newsletter' AND l.art = 'layout') AS hat_logo") in sql
+    assert "ORDER BY m.aktiv DESC, m.name" in sql
+    assert "_marke_aufraeumen" not in sql
+
+
+def test_marken_uebersicht_braucht_schluessel(umg):
+    f, _, c = umg
+    for pfad in ("/api/pult/marken", "/api/pult/marke/loeschen/vorschau?mandant=alpha_gmbh"):
+        assert c.get(pfad).status_code == 401
+        assert c.get(pfad, headers={"X-Pult-Key": "falsch"}).status_code == 401
+    assert f.sql == []
+
+
+def test_loeschen_vorschau_zaehlt(umg):
+    f, _, c = umg
+    f.antworten.append([{"name": "Alpha GmbH", "aktiv": "t", "inhalte": "3", "plan": 2, "kampagnen": "1",
+                         "reels": 0, "folgen": "4", "lange_videos": "5", "vorlagen": "6",
+                         "verteiler": "f", "laeuft": True}])
+    r = c.get("/api/pult/marke/loeschen/vorschau?mandant=alpha_gmbh", headers=H)
+    assert r.status_code == 200, r.text
+    j = r.json()
+    assert j == {"mandant": "alpha_gmbh", "name": "Alpha GmbH", "aktiv": True,
+                 "zahlen": {"inhalte": 3, "plan": 2, "kampagnen": 1, "reels": 0, "folgen": 4, "lange_videos": 5,
+                            "vorlagen": 6},
+                 "verteiler": False, "laeuft": True}
+    assert all(type(v) is int for v in j["zahlen"].values())
+    assert type(j["aktiv"]) is bool and type(j["verteiler"]) is bool and type(j["laeuft"]) is bool
+    sql = f.sql[0]
+    assert len(f.sql) == 1 and "WHERE m.id = 'alpha_gmbh'" in sql
+    for tabelle in ("inhalte", "kampagnen_plan", "kampagnen", "video_auftraege", "ton_auftraege", "video_werke",
+                    "newsletter_vorlagen", "layout_vorlagen"):
+        assert f"FROM marketing.{tabelle} " in sql, tabelle
+    # umgekehrt: verteiler, laeuft und aktiv als Text wahr
+    f.antworten.append([{"name": "Alpha GmbH", "aktiv": False, "inhalte": None, "plan": "0", "kampagnen": 0,
+                         "reels": 0, "folgen": 0, "lange_videos": 0, "vorlagen": 0,
+                         "verteiler": "t", "laeuft": "f"}])
+    j = c.get("/api/pult/marke/loeschen/vorschau?mandant=alpha_gmbh", headers=H).json()
+    assert j["aktiv"] is False and j["verteiler"] is True and j["laeuft"] is False
+    assert j["zahlen"]["inhalte"] == 0 and j["zahlen"]["plan"] == 0
+
+
+def test_loeschen_vorschau_gleiche_sperren_wie_104(umg):
+    """verteiler und laeuft pruefen dieselben Tabellen mit denselben Bedingungen wie pult_mandant_loeschen (104):
+    die Vorschau sagt nie "geht", wo die DB dann ablehnt."""
+    f, _, c = umg
+    sql_104 = (MARKE / "db" / "104_marke_loeschen_videos.sql").read_text(encoding="utf-8")
+    laeuft = re.search(r"IF (EXISTS .*?) THEN\s+RAISE EXCEPTION 'Ein Auftrag dieser Marke", sql_104, re.S).group(1)
+    verteiler = re.search(r"IF (coalesce\(cardinality\(m\.verteiler\), 0\) > 0) THEN", sql_104).group(1)
+
+    def flach(text):
+        return re.sub(r"\s+", " ", text).strip()
+    f.antworten.append([{"name": "Alpha GmbH", "aktiv": True}])
+    c.get("/api/pult/marke/loeschen/vorschau?mandant=alpha_gmbh", headers=H)
+    sql = flach(f.sql[0])
+    assert flach(laeuft.replace("p_mandant", "'alpha_gmbh'")) + ") AS laeuft" in sql
+    assert flach(verteiler) + " AS verteiler" in sql
+
+
+def test_loeschen_vorschau_unbekannt_404(umg):
+    f, _, c = umg
+    f.antworten.append([])
+    assert c.get("/api/pult/marke/loeschen/vorschau?mandant=gibtsnicht", headers=H).status_code == 404
+    n = len(f.sql)
+    assert c.get("/api/pult/marke/loeschen/vorschau", headers=H).status_code == 422
+    assert c.get("/api/pult/marke/loeschen/vorschau?mandant=x y", headers=H).status_code == 422
+    assert len(f.sql) == n
+    f.fehler += [RuntimeError("db weg")]
+    assert c.get("/api/pult/marke/loeschen/vorschau?mandant=alpha_gmbh", headers=H).status_code == 503
+
+
+def test_loeschen_vorschau_schreibt_nicht(umg):
+    f, _, c = umg
+    f.antworten.append([{"name": "Alpha GmbH", "aktiv": True, "inhalte": 1}])
+    assert c.get("/api/pult/marke/loeschen/vorschau?mandant=alpha_gmbh", headers=H).status_code == 200
+    f.antworten.append([{"id": "alpha_gmbh", "name": "Alpha GmbH", "aktiv": True}])
+    assert c.get("/api/pult/marken", headers=H).status_code == 200
+    assert len(f.sql) == 2
+    for sql in f.sql:
+        assert "DELETE" not in sql.upper() and "UPDATE" not in sql.upper() and "_marke_aufraeumen" not in sql
+        assert "pult_mandant_loeschen" not in sql
