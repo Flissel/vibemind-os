@@ -259,14 +259,24 @@ def weitergabe_versuchen(speicher: Speicher, auftraege: Auftraege | None, org: s
 def nachholen(speicher: Speicher, auftraege: Auftraege, org: str, jetzt: datetime) -> tuple[int, int]:
     """Versucht jeden offenen Vertrag der Organisation, mit dem Urheber `NACHHOLER`. Gibt zurueck, wie viele
     dabei weitergegeben wurden und wie viele offen bleiben. Abgelehnte werden nie versucht und nicht
-    gezaehlt, ebenso einer, den pm-claw jetzt wegen der anderen Nummer ablehnt."""
+    gezaehlt, ebenso einer, den pm-claw jetzt wegen der anderen Nummer ablehnt.
+
+    Wirft die Weitergabe eines Vertrags etwas, das `weitergabe_versuchen` nicht abfaengt (etwa eine belegte
+    Sperre oder einen Fehler im Dienst), steht das mit dem Typnamen im Log, ohne Inhalt; der Vertrag zaehlt
+    als offen, und der Lauf geht mit dem naechsten weiter. Nur ein Fehler beim Lesen der Listen geht an den
+    Aufrufer."""
     angebote = {a.id: a for a in speicher.angebote(org)}
     erledigt = offen = 0
     for v in reversed(speicher.vertraege(org)):            # aelteste zuerst
         a = angebote.get(v.angebot_id)
         if a is None or weitergabe_stand(v, a) != "offen":
             continue
-        stand = weitergabe_versuchen(speicher, auftraege, org, v, a, NACHHOLER, jetzt)
+        try:
+            stand = weitergabe_versuchen(speicher, auftraege, org, v, a, NACHHOLER, jetzt)
+        except Exception as fehler:                 # noqa: BLE001  (ein Vertrag haelt den Lauf nicht auf)
+            _log.warning("Nachholen: Vertrag %s uebersprungen (%s)", v.id, type(fehler).__name__)
+            offen += 1
+            continue
         if stand == "erledigt":
             erledigt += 1
         elif stand == "offen":

@@ -435,6 +435,29 @@ def test_nachholen_zaehlt_offene_und_abgelehnte(w):
     assert _eintraege(w.s, "vertrag_weitergabe_abgelehnt")[0].urheber == NACHHOLER
 
 
+def test_nachholen_ein_vertrag_haelt_den_lauf_nicht_auf(w, caplog):
+    """Wirft die Weitergabe eines Vertrags etwas Unerwartetes, steht es mit dem Typnamen im Log, der Vertrag
+    bleibt offen, und der Lauf geht mit dem naechsten weiter."""
+    a1, v1 = _projekt_vertrag(w, "probe-kaputt", "lead-1")
+    a2, v2 = _projekt_vertrag(w, "probe-heil", "lead-2")
+
+    class Kaputt(AuftraegeAttrappe):
+        def vertrag_melden(self, slug: str, angebotsnummer: str) -> None:
+            super().vertrag_melden(slug, angebotsnummer)
+            if slug == "probe-kaputt":
+                raise RuntimeError("Geheimtext probe-kaputt")
+
+    att = Kaputt()
+    caplog.set_level(logging.DEBUG)
+    assert nachholen(w.s, att, "o1", T) == (1, 1)
+    assert sorted(att.meldungen) == sorted([("probe-kaputt", a1.nummer), ("probe-heil", a2.nummer)])
+    assert (_vertrag(w.s, v1.id).weitergegeben_am, _vertrag(w.s, v2.id).weitergegeben_am) == (None, T)
+    zeilen = [r.getMessage() for r in caplog.records if r.name == LOGGER]
+    assert len([z for z in zeilen if v1.id in z and "RuntimeError" in z]) == 1, zeilen
+    assert "Geheimtext" not in caplog.text and "probe-kaputt" not in caplog.text
+    assert str(a1.nummer) not in caplog.text
+
+
 # --- Nur pg ----------------------------------------------------------------------------------------
 
 def test_nachholen_zweimal_parallel(pg_w):
@@ -444,6 +467,9 @@ def test_nachholen_zweimal_parallel(pg_w):
     assert all(e in ((1, 0), (0, 0)) for e in ergebnisse), ergebnisse
     assert _vertrag(pg_w.s, v.id).weitergegeben_am == T
     assert len(_eintraege(pg_w.s, "vertrag_weitergegeben")) == 1
+    # Beide Laeufe haben den Vertrag offen gelesen und gemeldet, sich also wirklich ueberschnitten; trotzdem
+    # steht die Weitergabe nur einmal da (pm-claw bekommt die gleiche Nummer zweimal und bleibt idempotent).
+    assert len(att.meldungen) == 2
 
 
 # --- Nachholer -------------------------------------------------------------------------------------
