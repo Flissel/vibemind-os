@@ -72,10 +72,54 @@ def test_stichpunkte_zwei_bis_fuenf_und_agenda_drei():
 
 
 def test_jede_vorlage_hat_pflichtfelder_und_html():
-    assert set(FELDER) == set(VORLAGEN) == {"titel", "stichpunkte", "zahl", "zitat", "vergleich", "agenda", "code", "ausgaenge"}
+    assert set(FELDER) == set(VORLAGEN) == {"titel", "stichpunkte", "zahl", "zitat", "vergleich", "agenda", "code",
+                                            "ausgaenge", "bildschirm"}
     for v in VORLAGEN:
         html = html_fuer([S("titel", 0), S(v, 1)])
         assert f"t-{v}" in html
+
+
+# --- Vorlage bildschirm (08.12.2026): ein echtes Bild aus einem freigegebenen Ordner -----------------
+
+def test_bildschirm_gueltig_und_pflichtfelder():
+    assert bild_pruefen({"schritte": [S("titel", 0), S("bildschirm", 1)]}, 3) == []
+    ohne_ueberschrift = S("bildschirm", 1)
+    del ohne_ueberschrift["ueberschrift"]                                   # freiwillig
+    assert bild_pruefen({"schritte": [S("titel", 0), ohne_ueberschrift]}, 3) == []
+    ohne = S("bildschirm", 1)
+    del ohne["unterschrift"]
+    assert any("bildschirm: unterschrift fehlt" in f for f in bild_pruefen({"schritte": [S("titel", 0), ohne]}, 3))
+    assert any("bildschirm: datei fehlt" in f for f in bild_pruefen({"schritte": [S("titel", 0), S("bildschirm", 1, datei="")]}, 3))
+    assert bild_pruefen({"schritte": [S("titel", 0), S("bildschirm", 1, datei="t/" + "x" * 119)]}, 3)
+    assert bild_pruefen({"schritte": [S("titel", 0), S("bildschirm", 1, unterschrift="x" * 81)]}, 3)
+    assert bild_pruefen({"schritte": [S("titel", 0), S("bildschirm", 1, ueberschrift="x" * 61)]}, 3)
+
+
+def test_bildschirm_zeigt_das_bild_neben_der_html_datei():
+    html = html_fuer([S("titel", 0), S("bildschirm", 1, bild_name="bild2.png")])
+    assert '<img class="bildschirm-bild" src="bild2.png"' in html and "Die Startseite nach dem Anmelden" in html
+    assert "http://" not in html and "https://" not in html and "test/a.png" not in html
+
+
+def test_bildschirm_komposition_mit_bild1():
+    plan = zeitplan({"schritte": [S("bildschirm", 0, bild_name="bild1.png"), S("zahl", 2)]}, SAETZE_1_2_3, 6.0)
+    html = komposition(szene(), plan, {}, "ton.wav", 6.0)
+    assert '<img' in html and 'src="bild1.png"' in html and "http" not in html
+
+
+def test_bildschirm_ohne_bild_name_nur_texte():
+    html = html_fuer([S("titel", 0), S("bildschirm", 1)])
+    assert '<img class="bildschirm-bild"' not in html
+    assert "Die Startseite nach dem Anmelden" in html and "So sieht es aus" in html
+    for fremd in ("http://x/y.png", "../a.png", "a/b.png", '"><script>'):           # nur ein schlichter Dateiname
+        assert '<img class="bildschirm-bild"' not in html_fuer([S("titel", 0), S("bildschirm", 1, bild_name=fremd)])
+
+
+def test_bildschirm_faehrt_langsam_heran():
+    html = html_fuer([S("titel", 0), S("bildschirm", 1, bild_name="bild2.png")],
+                     saetze=[Satz("a", 0.0, 1.0), Satz("b", 1.2, 1.0), Satz("c", 2.4, 1.0)], dauer=3.5)
+    teil = html[html.index('id="schritt2"'):]
+    assert 'class="bewegung zoom"' in teil[:400]
 
 
 def test_text_wird_maskiert():

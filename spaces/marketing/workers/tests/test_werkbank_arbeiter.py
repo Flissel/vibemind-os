@@ -1455,3 +1455,17 @@ def test_hf_stellen(monkeypatch):
     assert hf_stellen(szenen) == {3, 5}
     monkeypatch.setenv("WERKBANK_HF_UEBERGAENGE", "alle")
     assert hf_stellen(szenen) == set()
+
+
+# --- Vorlage bildschirm (08.12.2026): die genannte Bilddatei muss es in einem freigegebenen Ordner geben ----------
+
+def test_bewerten_meldet_bild_das_es_nicht_gibt(tmp_path, monkeypatch):
+    (tmp_path / "bilder").mkdir()
+    (tmp_path / "bilder" / "start.png").write_bytes(b"\x89PNG")
+    monkeypatch.setenv("WERKBANK_BILD_WURZELN", f"app={tmp_path / 'bilder'}")
+    def mit(datei):
+        bild = {"schritte": [BILD["schritte"][0], {"vorlage": "bildschirm", "ab_satz": 1, "datei": datei,
+                                                    "unterschrift": "Die Startseite"}]}
+        return wa._bewerten({}, szene_dict(1, bild=bild), "Auftrag", KONTEXT)
+    assert mit("app/start.png") == []
+    assert "Das Bild nennt eine Bilddatei, die es nicht gibt: app/erfunden.png" in mit("app/erfunden.png")

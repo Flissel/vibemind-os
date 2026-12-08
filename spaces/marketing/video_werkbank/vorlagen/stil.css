@@ -58,6 +58,18 @@ html, body { margin: 0; background: var(--grund); }
 .agenda li.aktiv .nr { color: var(--akzent-text); }
 .agenda li.erledigt { opacity: .4; }
 
+/* Bildschirm (08.12.2026): ein echtes Bild aus einem freigegebenen Ordner, ganz sichtbar (contain), hoechstens
+   1500x760, abgerundet mit Schatten; darunter die Unterschrift. Die Folie faehrt immer langsam heran (.zoom). */
+.schritt.t-bildschirm .kopf.mittel { font-size: calc(56px * var(--s, 1)); margin-bottom: 28px; }   /* vor .v2 .kopf.mittel */
+.bildschirm { margin: 0; width: 100%; min-width: 0; display: flex; flex-direction: column; align-items: flex-start; }
+.bildschirm-bild { display: block; width: auto; height: auto; max-width: min(100%, 1500px); max-height: 760px;
+  object-fit: contain; border-radius: 18px; box-shadow: 0 28px 70px rgba(0,0,0,.55), 0 0 0 1px var(--linie); }
+.unterschrift { margin: 28px 0 0; max-width: 100%; font-size: 40px; line-height: 1.3; color: var(--leise);
+  overflow-wrap: anywhere; }
+.v1 .bildschirm { align-items: center; }
+.v1.t-bildschirm .inhalt::before { display: none; }     /* der Strich ueber dem Block kostet dem Bild 72px Hoehe */
+.v1 .bildschirm-bild { max-height: 680px; }             /* bleibt mit Zoom innerhalb des Rahmens (inset 56px) */
+
 .fortschritt { position: absolute; left: 0; right: 0; bottom: 0; height: 6px; background: var(--linie); z-index: 5; }
 .fortschritt i { display: block; height: 100%; background: var(--akzent); transform-origin: 0 50%;
   animation: lauf linear both; }
@@ -100,3 +112,4 @@ html, body { margin: 0; background: var(--grund); }
 .v2 .spalte .punkte li { font-size: 46px; }
 .v2 .agenda li { font-size: 64px; }
 .v2 .logo { right: 160px; }
+.v2 .bildschirm-bild { max-height: 700px; }   /* schmalere Spalte: die Ueberschrift bricht eher um */

@@ -19,6 +19,12 @@ BILD = {"schritte": [{"vorlage": "titel", "ab_satz": 0, "zeile": "Die Schulung",
                      {"vorlage": "stichpunkte", "ab_satz": 2, "ueberschrift": "Ablauf", "punkte": ["Eins", "Zwei"]}]}
 
 
+@pytest.fixture(autouse=True)
+def _ohne_bild_wurzeln(monkeypatch):
+    """Die Regel fuer `bildschirm` steht nur mit freigegebenen Bildordnern im Prompt: die Goldens gelten ohne sie."""
+    monkeypatch.delenv("WERKBANK_BILD_WURZELN", raising=False)
+
+
 def SZENE(**kw):
     s = {"nr": 1, "sprechtext": LANG, "bildart": "slide", "bild": BILD, "uebergang": "schnitt",
          "belege": [], "ohne_sachaussage": True, "aendert_text": True}
@@ -877,3 +883,33 @@ def test_video_pruefen_vergleicht_nur_direkte_nachbarn():
     szenen = {1: _folge(1, "titel", "zahl"), 3: _folge(3, "titel", "zahl")}       # Szene 2 fehlt im Block
     assert video_texte.video_pruefen(szenen) == {}
     assert video_texte.video_pruefen({5: _folge(5, "titel", "zahl")}, vorher=["titel", "zahl"]) != {}
+
+
+# --- Vorlage bildschirm (08.12.2026): Regel nur mit freigegebenen Bildordnern ----------------------
+
+def test_bildregel_nur_mit_wurzeln(tmp_path, monkeypatch):
+    from spaces.marketing.claw import video_bild
+    _, ohne = szenen_prompt(_E1, _G1, szenen_liste(_G1)[:3], _KTX1, "Brief")
+    assert "bildschirm" not in ohne and [_, ohne] == GOLDEN["s1"]                  # Golden unveraendert
+    (tmp_path / "bilder" / "unter").mkdir(parents=True)
+    (tmp_path / "bilder" / "start.png").write_bytes(b"\x89PNG")
+    (tmp_path / "bilder" / "unter" / "menue.jpg").write_bytes(b"\xff\xd8")
+    monkeypatch.setenv("WERKBANK_BILD_WURZELN", f"app={tmp_path / 'bilder'}")
+    _, mit = szenen_prompt(_E1, _G1, szenen_liste(_G1)[:3], _KTX1, "Brief")
+    z, p = video_texte.video_slides.ZEILE_MAX, video_texte.video_slides.PUNKT_MAX
+    assert (f"- bildschirm: datei (genau ein Eintrag aus der Liste unten), unterschrift (höchstens {p}: was man auf "
+            f"dem Bild sieht), ueberschrift (freiwillig, höchstens {z}). Zeigt ein echtes Bildschirmbild. Nimm es, "
+            "wenn der Sprechtext genau das beschreibt, was auf dem Bild zu sehen ist. Erfinde keine Dateinamen.\n"
+            "Bilder:\n") in mit
+    assert video_bild.liste() == ["app/start.png", "app/unter/menue.jpg"]
+    for eintrag in video_bild.liste():
+        assert f"\n  {eintrag}\n" in mit
+    assert str(tmp_path) not in mit                                                 # kein Pfad vom PC im Prompt
+
+
+def test_datei_einer_bildschirm_folie_braucht_keinen_beleg():
+    bild = {"schritte": [{"vorlage": "titel", "ab_satz": 0, "zeile": "A", "unterzeile": "B"},
+                         {"vorlage": "bildschirm", "ab_satz": 1, "datei": "app/2026-12-04-start.png",
+                          "unterschrift": "Die Startseite"}]}
+    texte = video_texte._bild_texte(bild)
+    assert "Die Startseite" in texte and not any("2026" in t for t in texte)
