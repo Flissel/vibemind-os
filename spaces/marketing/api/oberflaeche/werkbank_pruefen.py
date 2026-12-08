@@ -5,12 +5,15 @@ pruefseite-design.md.
 
 - GET /oberflaeche/werkbank/{aid}: die Seite (lesen geht immer; Abgeben hinter dem Kosten-Schalter).
 - GET /oberflaeche/werkbank/{aid}/szene/{nr}: alte Szenenadresse, leitet auf /{aid}#szene-{nr} um.
+- POST /oberflaeche/werkbank/{aid}/abgabe und /wuensche: werkbank_abgabe.py (hier nur weitergereicht).
 
 Die Seite ist ohne Skript benutzbar: der Player zeigt die erste Quelle mit Bedienleiste, jede Szene hat einen
 Verweis auf ihren Clip. Das Skript (/oberflaeche/werkbank/pruefen.js) liest nur data-Angaben aus diesem HTML
 (Modus, Start, Laenge, Quelle je Szene) und ruft selbst nichts ab: darum script-src 'self' ohne connect-src.
 Kennungen der Vorschlaege stehen nicht im Formular; die Abgabe liest sie frisch aus der API."""
 from __future__ import annotations
+
+import re
 
 from fastapi import Request
 from fastapi.responses import RedirectResponse, Response
@@ -20,8 +23,11 @@ from spaces.marketing.api.oberflaeche import bestellen, daten, huelle, medien, w
 from spaces.marketing.api.oberflaeche.huelle import Kontext, e
 from spaces.marketing.api.oberflaeche.werkbank import (MIT_CLIP, SEITE, WARTET, WUNSCH_MAX, _CLIP, _KENNUNG, _ganz,
                                                        _kurz, _liste)
+# Die Abgabe lebt in werkbank_abgabe.py; die Namen bleiben auch hier erreichbar
+from spaces.marketing.api.oberflaeche.werkbank_abgabe import FORM_GRENZE, abgabe, gleich, wuensche  # noqa: F401
 
 SKRIPT = f"{SEITE}/pruefen.js"
+_ZAHL = re.compile(r"^[0-9]{1,3}$")
 TEXT_MAX = 4000
 SCHRITTE = ("gliederung", "texte", "clips", "video")
 SELBST_STAENDE = ("text_wartet", "text_ok", "clip_wartet", "fertig")
@@ -55,6 +61,22 @@ TEXTE = {
         "n_passt": "passt", "n_nochmal": "nochmal", "n_selbst": "eigener Text", "n_offen": "noch offen",
         "abgeben": "Abgeben", "wuensche_speichern": "Wünsche speichern",
         "abgeben_hinweis": "Erst „Abgeben“ schickt alles los. „Wünsche speichern“ löst nichts aus.",
+        "p_gliederung_wunsch": "Die Gliederung braucht deinen Wunsch. Danach entstehen Texte und Clips.",
+        "p_wunsch": "Eine Szene braucht deinen Wunsch. Danach geht es weiter.",
+        # Abgabe (werkbank_abgabe.py)
+        "m_abgabe": "{n} abgegeben.", "m_wuensche": "{n} Wünsche gespeichert.",
+        "f_gross": "Die Eingabe ist zu groß. Bitte kürzen.",
+        "f_feld": "{wo}: Diese Angabe passt nicht. Bitte die Seite neu laden.",
+        "f_wunsch_lang": "{wo}: Der Wunsch darf höchstens {n} Zeichen haben.",
+        "f_text_lang": "{wo}: Dein Text darf höchstens {n} Zeichen haben.",
+        "f_wunsch_leer": "{wo}: Schreib bitte auf, was anders werden soll.",
+        "e_titel": "Nicht alles ist durchgegangen", "e_titel_abbruch": "Die Verbindung ist abgebrochen",
+        "e_satz": "Was du geschrieben hast, steht hier zum Kopieren. Lade danach die Seite neu.",
+        "e_abgelehnt": "Inzwischen anders entschieden oder gerade nicht möglich.",
+        "e_nicht_gesendet": "Nicht sicher angekommen: Die Verbindung ist abgebrochen.",
+        "e_nicht_uebernommen": "Nicht übernommen: Ein eigener Text zählt erst mit „Abgeben“. Ein Wunsch an dieser "
+                               "Stelle zählt nur, wenn sie neu gemacht werden soll.",
+        "e_wahl": "Deine Wahl: {wahl}", "e_wunsch": "Dein Wunsch", "e_text": "Dein Text",
     },
     "en": {
         "hinweis": "Watch the video, read the texts and decide scene by scene. Everything is handed in at once.",
@@ -83,6 +105,21 @@ TEXTE = {
         "n_passt": "looks good", "n_nochmal": "again", "n_selbst": "own text", "n_offen": "still open",
         "abgeben": "Hand in", "wuensche_speichern": "Save wishes",
         "abgeben_hinweis": "Nothing is sent off until you press “Hand in”. “Save wishes” triggers nothing.",
+        "p_gliederung_wunsch": "The outline needs your wish. Texts and clips follow.",
+        "p_wunsch": "A scene needs your wish before things can go on.",
+        "m_abgabe": "{n} handed in.", "m_wuensche": "{n} wishes saved.",
+        "f_gross": "The input is too large. Please shorten it.",
+        "f_feld": "{wo}: this entry doesn't fit. Please reload the page.",
+        "f_wunsch_lang": "{wo}: the wish may have at most {n} characters.",
+        "f_text_lang": "{wo}: your text may have at most {n} characters.",
+        "f_wunsch_leer": "{wo}: please write down what should change.",
+        "e_titel": "Not everything went through", "e_titel_abbruch": "The connection was interrupted",
+        "e_satz": "What you wrote is here to copy. Then reload the page.",
+        "e_abgelehnt": "Decided differently in the meantime or not possible right now.",
+        "e_nicht_gesendet": "May not have arrived: the connection was interrupted.",
+        "e_nicht_uebernommen": "Not taken over: your own text only counts with “Hand in”. A wish here only counts if "
+                               "it is to be made again.",
+        "e_wahl": "Your choice: {wahl}", "e_wunsch": "Your wish", "e_text": "Your text",
     },
 }
 
@@ -146,6 +183,18 @@ def bedienung(szene: dict, kennung: str | None) -> str:
     return "neu" if stand == "geplant" and _kurz(szene.get("aufgegeben")) else ""
 
 
+def gliederung_bedienung(werk: dict, kennung: str | None) -> str:
+    """Wie bedienung, fuer die Gliederung: urteil (wartet, mit lebendem Vorschlag), neu (aufgegeben) oder nichts."""
+    stand = werk.get("gliederung_stand")
+    if stand == "text_wartet":
+        return "urteil" if isinstance(kennung, str) and _KENNUNG.fullmatch(kennung) else ""
+    return "neu" if stand == "geplant" and _kurz(werk.get("gliederung_aufgegeben")) else ""
+
+
+def _aufgegeben(szene: dict) -> bool:
+    return szene.get("stand") == "geplant" and bool(_kurz(szene.get("aufgegeben")))
+
+
 def selbst_erlaubt(szene: dict) -> bool:
     return szene.get("stand") in SELBST_STAENDE and bool(str(szene.get("sprechtext") or "").strip())
 
@@ -156,14 +205,15 @@ def _selbst_geaendert(szene: dict) -> bool:
 
 
 def schritte(werk: dict, szenen: list[dict], m: str) -> list[tuple[str, str, int]]:
-    """Leiste: (schritt, zustand, zahl) mit zustand fertig | wartet | laeuft | spaeter."""
+    """Leiste: (schritt, zustand, zahl) mit zustand fertig | wartet | laeuft | spaeter. Aufgegebenes wartet auf
+    deinen Wunsch und zaehlt darum als wartet, nicht als in Arbeit."""
     staende = [s.get("stand") for s in szenen]
     gl = werk.get("gliederung_stand")
-    if gl == "text_wartet":
+    if gl == "text_wartet" or (gl == "geplant" and _kurz(werk.get("gliederung_aufgegeben"))):
         gliederung = ("wartet", 1)
     else:
         gliederung = ("fertig", 0) if staende or gl == "text_ok" else ("laeuft", 0)
-    n = staende.count("text_wartet")
+    n = staende.count("text_wartet") + sum(1 for s in szenen if _aufgegeben(s))
     texte = ("wartet", n) if n else ("spaeter", 0) if not staende else (
         ("laeuft", 0) if "geplant" in staende else ("fertig", 0))
     n = staende.count("clip_wartet")
@@ -197,8 +247,12 @@ def _platzhalter_grund(werk: dict, szenen: list[dict]) -> str:
     staende = {s.get("stand") for s in szenen}
     if werk.get("gliederung_stand") == "text_wartet":
         return "p_gliederung"
+    if werk.get("gliederung_stand") == "geplant" and _kurz(werk.get("gliederung_aufgegeben")):
+        return "p_gliederung_wunsch"
     if "text_wartet" in staende:
         return "p_texte"
+    if any(_aufgegeben(s) for s in szenen):
+        return "p_wunsch"
     return "p_entstehen" if {"text_ok", "wird_erzeugt"} & staende else "p_vorbereitet"
 
 
@@ -241,9 +295,9 @@ def _urteil_html(k: Kontext, s: dict, art: str) -> str:
         werte = [("passt", _wt(k, "passt")), ("nochmal", _wt(k, "nochmal")), ("offen", k.t(TEXTE, "offen"))]
         frage = _wt(k, "text_frage" if stand == "text_wartet" else "clip_frage")
         wunsch_text = _wt(k, "wunsch", n=WUNSCH_MAX)
-    elif art == "oeffnen":
+    elif art == "oeffnen":     # Wieder oeffnen braucht einen Wunsch (Pult-Route), darum nicht "freiwillig"
         werte = [("nochmal", _wt(k, "oeffnen")), ("offen", k.t(TEXTE, "lassen"))]
-        frage, wunsch_text = k.t(TEXTE, "frage_oeffnen"), _wt(k, "wunsch", n=WUNSCH_MAX)
+        frage, wunsch_text = k.t(TEXTE, "frage_oeffnen"), _wt(k, "anders")
     else:
         werte = [("nochmal", _wt(k, "neu_schreiben")), ("offen", k.t(TEXTE, "offen"))]
         frage, wunsch_text = k.t(TEXTE, "frage_neu"), _wt(k, "anders")
@@ -301,11 +355,14 @@ def _selbst_html(k: Kontext, s: dict) -> str:
             f'<p class="meta">{e(k.t(TEXTE, "selbst_hinweis"))}</p></details>')
 
 
-def szene_html(k: Kontext, s: dict, kennung: str | None, m: str, start: float | None, sperre: str) -> str:
+def szene_html(k: Kontext, s: dict, kennung: str | None, m: str, start: float | None, sperre: str,
+               meldung: str = "") -> str:
+    """meldung: Rueckmeldung eines Einzel-Formulars dieser Szene (?s=nr), oben in der Szene statt oben auf der Seite."""
     nr = s["nr"]
     name = _clip_name(s)
     quelle = (medien.adresse(str(k.firma or ""), name) if name else None) or ""
-    teile = [_szene_kopf(k, s)]
+    teile = [f'<p class="meldung">{e(meldung)}</p>'] if meldung else []
+    teile.append(_szene_kopf(k, s))
     if _selbst_geaendert(s):
         teile.append(f'<p class="meta vermerk">{e(k.t(TEXTE, "selbst_satz"))}</p>')
     if s.get("fehler"):
@@ -329,15 +386,16 @@ def szene_html(k: Kontext, s: dict, kennung: str | None, m: str, start: float | 
             f'data-dauer="{_sek(s.get("dauer_s"))}" data-src="{e(quelle)}">{"".join(teile)}</li>')
 
 
-def gliederung_html(k: Kontext, werk: dict, kennung: str | None) -> tuple[str, bool]:
+def gliederung_abschnitt(k: Kontext, werk: dict, kennung: str | None) -> tuple[str, bool]:
     """Erster Abschnitt der Liste; -> (HTML, hat ein Urteil). Offen, solange sie auf dich wartet."""
     stand = werk.get("gliederung_stand")
     grund = _kurz(werk.get("gliederung_aufgegeben"))
     wunsch = str(werk.get("gliederung_wunsch") or "")
-    if stand == "text_wartet" and isinstance(kennung, str) and _KENNUNG.fullmatch(kennung):
+    art = gliederung_bedienung(werk, kennung)
+    if art == "urteil":
         werte = [("passt", _wt(k, "passt")), ("nochmal", _wt(k, "nochmal")), ("offen", k.t(TEXTE, "offen"))]
         urteil = _wahl("u-g", werte, _wt(k, "gliederung_frage"), "w-g", wunsch, _wt(k, "wunsch", n=WUNSCH_MAX))
-    elif stand == "geplant" and grund:
+    elif art == "neu":
         werte = [("nochmal", _wt(k, "neu_schreiben")), ("offen", k.t(TEXTE, "offen"))]
         urteil = (f'<p class="fehler">{e(grund)}</p>'
                   + _wahl("u-g", werte, k.t(TEXTE, "frage_neu"), "w-g", wunsch, _wt(k, "anders")))
@@ -352,16 +410,18 @@ def gliederung_html(k: Kontext, werk: dict, kennung: str | None) -> tuple[str, b
             f'</summary>{inhalt}{urteil}</details>'), bool(urteil)
 
 
-def fuss_html(k: Kontext, aid: str, offen: int) -> str:
+def fuss_html(k: Kontext, aid: str, offen: int, an: bool) -> str:
+    """Zaehlung und beide Knoepfe. "Wuensche speichern" steht im HTML zuerst: Enter in einem Feld loest den ersten
+    Absendeknopf aus, und das darf nie das kostende Abgeben sein. Sichtbar vorn steht Abgeben (CSS order)."""
     zahlen = " · ".join(f'<span data-zahl="{z}">{offen if z == "offen" else 0}</span> {e(k.t(TEXTE, "n_" + z))}'
                         for z in ZAHLEN)
-    gesperrt = "" if bestellen.an() else f'<p class="gesperrt">{e(_wt(k, "aus"))}</p>'
-    sperre = "" if bestellen.an() else " disabled"
+    gesperrt = "" if an else f'<p class="gesperrt">{e(_wt(k, "aus"))}</p>'
+    sperre = "" if an else " disabled"
     return (f'<div class="abgabe-fuss"><p class="zaehlung" aria-label="{e(k.t(TEXTE, "zaehlung"))}">{zahlen}</p>'
             f'{gesperrt}<div class="knoepfe">'
-            f'<button type="submit" name="weg" value="abgabe"{sperre}>{e(k.t(TEXTE, "abgeben"))}</button>'
             f'<button type="submit" formaction="{SEITE}/{aid}/wuensche" class="leise">'
-            f'{e(k.t(TEXTE, "wuensche_speichern"))}</button></div>'
+            f'{e(k.t(TEXTE, "wuensche_speichern"))}</button>'
+            f'<button type="submit" name="weg" value="abgabe"{sperre}>{e(k.t(TEXTE, "abgeben"))}</button></div>'
             f'<p class="meta">{e(k.t(TEXTE, "abgeben_hinweis"))}</p></div>')
 
 
@@ -387,6 +447,21 @@ def _kleine_formulare(aid: str, szenen: list[dict], werk: dict) -> str:
 
 # --- Seite und Umleitung -----------------------------------------------------------------------------
 
+def meldung_text(k: Kontext) -> str:
+    """Rueckmeldung nach einem POST (?m=...): Abgabe und Wuensche mit Zahl (?n=, nur Ziffern, hoechstens drei),
+    sonst die bekannten Meldungen der Werkbank; alles andere zeigt nichts."""
+    m, n = k.request.query_params.get("m", ""), k.request.query_params.get("n", "")
+    if m in ("abgabe", "wuensche"):
+        return k.t(TEXTE, "m_" + m, n=int(n)) if _ZAHL.fullmatch(n) else ""
+    return k.t(werkbank.TEXTE, "m_" + m) if m in werkbank.MELDUNGEN else ""
+
+
+def _meldung_szene(k: Kontext, szenen: list[dict]) -> int | None:
+    """?s=nr: die Szene, in der die Meldung steht (nur Ziffern, hoechstens drei, eine Szene dieses Videos)."""
+    roh = k.request.query_params.get("s", "")
+    return int(roh) if _ZAHL.fullmatch(roh) and int(roh) in {s["nr"] for s in szenen} else None
+
+
 async def seite_bauen(k: Kontext) -> tuple[str, str]:
     k.hinweis = k.t(TEXTE, "hinweis")
     aid = werkbank._aid(k.request, k.sprache)
@@ -399,20 +474,25 @@ async def seite_bauen(k: Kontext) -> tuple[str, str]:
     szenen = _szenen(werk)
     m = modus(werk, zeile)
     starts = zeitplan(szenen, werk.get("hf_uebergaenge")) if m == "video" else {}
-    sperre = "" if bestellen.an() else " disabled"
+    an = bestellen.an()     # einmal je Seite lesen: Fuss und Einzelknoepfe zeigen denselben Stand
+    sperre = "" if an else " disabled"
     titel = (_kurz(zeile.get("thema")) or _kurz(zeile.get("titel")) if zeile else "") or _wt(k, "titel")
+    meldung = meldung_text(k)
+    bei = _meldung_szene(k, szenen) if meldung else None
 
-    kopf = [werkbank._meldung(k), f'<p class="zurueck"><a href="{SEITE}">{e(_wt(k, "alle"))}</a></p>',
+    kopf = [f'<p class="erfolg">{e(meldung)}</p>' if meldung and bei is None else "",
+            f'<p class="zurueck"><a href="{SEITE}">{e(_wt(k, "alle"))}</a></p>',
             leiste_html(k, schritte(werk, szenen, m))]
     hf = _ganz(zaehler.get("hf_wartet"))
     if hf and hf > 0:
         kopf.append(f'<p class="hinweis">{e(k.t(TEXTE, "ue_wartet", n=hf))}</p>')
-    gliederung, gl_urteil = gliederung_html(k, werk, d.get("gliederung_kennung"))
-    liste = [szene_html(k, s, kennungen.get(str(s["nr"])), m, starts.get(s["nr"]), sperre) for s in szenen]
+    gliederung, gl_urteil = gliederung_abschnitt(k, werk, d.get("gliederung_kennung"))
+    liste = [szene_html(k, s, kennungen.get(str(s["nr"])), m, starts.get(s["nr"]), sperre,
+                        meldung if s["nr"] == bei else "") for s in szenen]
     leer = "" if gliederung or liste else f'<p class="leer">{e(_wt(k, "noch_kein_werk"))}</p>'
     offen = int(gl_urteil) + sum(1 for s in szenen if bedienung(s, kennungen.get(str(s["nr"]))))
     formular = (f'<form id="wb-abgabe" method="post" action="{SEITE}/{aid}/abgabe">{werkbank._csrf()}'
-                f'{gliederung}{leer}<ol class="szenen">{"".join(liste)}</ol>{fuss_html(k, aid, offen)}</form>')
+                f'{gliederung}{leer}<ol class="szenen">{"".join(liste)}</ol>{fuss_html(k, aid, offen, an)}</form>')
     flaeche = f'<div class="flaeche">{player_html(k, werk, szenen, zeile, m)}{formular}</div>'
     rumpf = (f'<div class="werkbank pruefen" data-modus="{m}" data-aid="{aid}">{"".join(kopf)}{flaeche}'
              f'{_fertig_html(k, werk, zeile, sperre)}{_kleine_formulare(aid, szenen, werk)}'

@@ -461,6 +461,13 @@ def werk_neu_bauen(mandant: str, aid: str) -> bool:
     return _ok(_rufen(werkbank.pult_neu_bauen, aid=aid, payload={"mandant": mandant, "von": VON}))
 
 
+def werk_text_selbst(mandant: str, aid: str, nr: int, text: str, fassung: int) -> bool:
+    """Eigener Sprechtext (lange Videos, 08.12.): gilt sofort als abgenommen; `fassung` ist die, die der Inhaber sah."""
+    from spaces.marketing.api import werkbank
+    return _ok(_rufen(werkbank.pult_text_selbst, aid=aid, nr=nr,
+                      payload={"mandant": mandant, "von": VON, "text": text, "fassung": fassung}))
+
+
 # --- Stufe C, Punkt 5: Teilen als Versandauftrag (hinter dem Kosten-Schalter in teilen.py; versendet nichts) ---
 
 def teilen(mandant: str, art: str, aid: str, kanal: str, empfaenger: str, betreff: str, nachricht: str) -> dict:

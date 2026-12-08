@@ -1,16 +1,19 @@
 """Marketing-Oberflaeche, lange Videos (08.12.): eine Pruefseite je Video mit Leiste, Player, Szenenliste und einem
-Formular fuer alle Urteile. Hier nur Lesen (Abgabe: eigene Aufgabe). Ohne Datenbank: daten.* sind die Attrappen aus
-test_oberflaeche_werkbank. Alle Firmen, Videos und Texte sind erfunden; ausgeloest oder versendet wird nichts."""
+Formular fuer alle Urteile, dazu die Abgabe (einmal abgeben, Wuensche speichern). Ohne Datenbank: daten.* sind die
+Attrappen aus test_oberflaeche_werkbank. Alle Firmen, Videos und Texte sind erfunden; ausgeloest oder versendet wird
+nichts."""
 from __future__ import annotations
 
 import re
 
 import pytest
+from fastapi import HTTPException
 
 from spaces.marketing.api import medienablage
-from spaces.marketing.api.oberflaeche import bestellen, daten, werkbank_pruefen
+from spaces.marketing.api import werkbank as werkbank_api
+from spaces.marketing.api.oberflaeche import bestellen, daten, huelle, werkbank_abgabe, werkbank_pruefen
 from spaces.marketing.tests.test_oberflaeche_werkbank import (  # noqa: F401 (Fixtures a, an, c)
-    AID, C, CLIP, FREMD, H, KENNUNG, SZENE, VIDEO, _get, a, an, c)
+    AID, C, CLIP, FREMD, H, KENNUNG, SZENE, VIDEO, _get, _post, a, an, c)
 
 CLIP3 = "wb-aaaaaaaa-s03-f1.mp4"
 EN = {**H, "cookie": "mk_firma=alpha; sprache=en"}
@@ -173,6 +176,31 @@ def test_leiste_je_stand():
     assert s({"alle_fertig": True}, fertig, "clips")[3] == ("video", "laeuft", 0)
 
 
+def test_leiste_aufgegeben_wartet_auf_dich():
+    s = werkbank_pruefen.schritte
+    aufgegeben = {"gliederung_stand": "geplant", "gliederung_aufgegeben": "Zu wenig Quellen."}
+    assert s(aufgegeben, [], "leer")[0] == ("gliederung", "wartet", 1)
+    leer = {"gliederung_stand": "geplant", "gliederung_aufgegeben": "  "}
+    assert s(leer, [], "leer")[0] == ("gliederung", "laeuft", 0)
+    szenen = [{"stand": "geplant", "aufgegeben": "Zweimal durchgefallen."}, {"stand": "text_wartet"},
+              {"stand": "geplant"}]
+    assert s({"gliederung_stand": "text_ok"}, szenen, "leer")[1] == ("texte", "wartet", 2)
+    szenen = [{"stand": "geplant", "aufgegeben": "Leer."}, {"stand": "text_ok"}]
+    assert s({}, szenen, "leer")[1] == ("texte", "wartet", 1)
+
+
+def test_platzhalter_aufgegeben_wartet_auf_deinen_wunsch(c, a):
+    a.werk.update({"gliederung_stand": "geplant", "gliederung_aufgegeben": "Zu wenig Quellen.", "szenen": []})
+    t = _seite(c)
+    assert "Die Gliederung braucht deinen Wunsch." in t and "wird vorbereitet" not in t
+    assert "Als Nächstes wartet auf dich: Gliederung." in t
+    a.werk.update({"gliederung_stand": "text_ok", "szenen": [
+        {"nr": 1, "stand": "geplant", "aufgegeben": "Zweimal durchgefallen."}, {"nr": 2, "stand": "text_ok"}]})
+    t = _seite(c)
+    assert "Eine Szene braucht deinen Wunsch." in t and "Die ersten Clips entstehen" not in t
+    assert "Als Nächstes wartet auf dich: Texte." in t
+
+
 def test_leiste_satz_auf_der_seite(c, a):
     t = _seite(c)
     leiste = t[t.index('<ol class="ablauf"'):]
@@ -202,6 +230,7 @@ def test_knoepfe_je_stand(c, an):
     drei, zwei = _li(t, 3), _li(t, 2)
     assert "Nochmal versuchen" in drei and 'form="wb-nochmal-3"' in drei and "Clip zu kurz" in drei
     assert 'name="u-3" value="nochmal"' in drei and "Szene wieder öffnen" in drei and 'value="passt"' not in drei
+    assert "Was soll anders werden?" in drei and "freiwillig" not in drei     # oeffnen braucht einen Wunsch
     assert "Zweimal durchgefallen." in zwei and "Nochmal schreiben" in zwei
     assert 'name="u-2" value="nochmal"' in zwei and 'value="passt"' not in zwei and 'name="w-2"' in zwei
     form = t[t.index('<form id="wb-abgabe"'):]
@@ -250,6 +279,32 @@ def test_schalter_aus_abgeben_gesperrt_wuensche_frei(c, a, monkeypatch):
     assert "Abnehmen ist ausgeschaltet" not in t and 'form="wb-nochmal-3" class="leise">' in t
 
 
+def test_enter_loest_nie_abgeben_aus(c, an):
+    """Enter in einem Feld schickt das Formular mit seinem ersten Absendeknopf: das muss "Wuensche speichern" sein."""
+    t = _seite(c)
+    form = t[t.index('<form id="wb-abgabe"'):]
+    form = form[:form.index("</form>")]
+    knoepfe = [b for b in re.findall(r"<button\b[^>]*>", form) if 'type="submit"' in b and " form=" not in b]
+    assert len(knoepfe) == 2
+    assert f'formaction="/oberflaeche/werkbank/{AID}/wuensche"' in knoepfe[0] and 'value="abgabe"' in knoepfe[1]
+    assert ".pruefen .abgabe-fuss .knoepfe button[value=abgabe] { order: -1; }" in huelle.STIL
+
+
+def test_meldung_steht_in_der_szene(c, an):
+    r = _post(c, f"/oberflaeche/werkbank/{AID}/szene/3/nochmal", {})
+    assert r.status_code == 303 and r.headers["location"] == f"/oberflaeche/werkbank/{AID}?m=versucht&s=3#szene-3"
+    t = _get(c, r.headers["location"].split("#", 1)[0]).text
+    li = _li(t, 3)
+    assert li.split(">", 1)[1].startswith('<p class="meldung">Die Szene wird noch einmal versucht.</p>')
+    assert t.count("Die Szene wird noch einmal versucht.") == 1 and 'class="erfolg"' not in t
+    for s in ("9", "abc", "0003", ""):
+        t = _get(c, f"/oberflaeche/werkbank/{AID}?m=versucht&s={s}").text
+        assert '<p class="erfolg">Die Szene wird noch einmal versucht.</p>' in t and 'class="meldung"' not in t, s
+    assert 'class="meldung"' not in _get(c, f"/oberflaeche/werkbank/{AID}?m=unsinn&s=3").text
+    r = _post(c, f"/oberflaeche/werkbank/{AID}/neu-bauen", {})
+    assert r.headers["location"] == f"/oberflaeche/werkbank/{AID}?m=neu_bauen"
+
+
 def test_zaehlung_anfangswerte(c, a):
     zaehlung = _seite(c).split('<p class="zaehlung"', 1)[1].split("</p>", 1)[0]
     assert '<span data-zahl="passt">0</span>' in zaehlung and '<span data-zahl="nochmal">0</span>' in zaehlung
@@ -284,10 +339,17 @@ def test_uebergaenge_warten_hinweis(c, a, monkeypatch):
 def test_alles_maskiert(c, a):
     a.werk["szenen"][0].update({"kurz": '<b>"Kopf"</b>', "sprechtext": '<b>Fett</b> "Zitat"', "wunsch": "<b>w</b>",
                                 "stufe": "<i>Stufe</i>"})
+    a.werk["szenen"][1]["aufgegeben"] = "<i>weg</i>"
+    a.werk["szenen"][2]["fehler"] = "<u>kurz</u>"
+    a.werk.update({"gliederung_stand": "geplant", "gliederung_aufgegeben": "<s>dünn</s>"})
     t = _seite(c)
     assert '<b>"Kopf"' not in t and "<b>Fett" not in t and "<b>w</b>" not in t and "<i>Stufe" not in t
     assert "&lt;b&gt;&quot;Kopf&quot;&lt;/b&gt;" in t and "&lt;b&gt;Fett&lt;/b&gt; &quot;Zitat&quot;" in t
     assert "&lt;b&gt;w&lt;/b&gt;" in t and "&lt;i&gt;Stufe&lt;/i&gt;" in t
+    assert "<i>weg" not in t and "&lt;i&gt;weg&lt;/i&gt;" in t
+    assert "<u>kurz" not in t and "&lt;u&gt;kurz&lt;/u&gt;" in t
+    assert "<s>dünn" not in t and "&lt;s&gt;dünn&lt;/s&gt;" in t
+    assert '<textarea name="t-1" maxlength="4000" rows="6">&lt;b&gt;Fett&lt;/b&gt; &quot;Zitat&quot;</textarea>' in t
 
 
 def test_csp_skript_ohne_abrufe(c, a):
@@ -318,7 +380,7 @@ def test_szenenseite_leitet_um(c, a):
 @pytest.mark.parametrize("nr", ["0", "1000", "x"])
 def test_szenenseite_falsche_nummer(c, a, nr):
     r = c.get(f"/oberflaeche/werkbank/{AID}/szene/{nr}", headers={**H, **C}, follow_redirects=False)
-    assert r.status_code in (404, 422)
+    assert r.status_code == 422
     assert _get(c, "/oberflaeche/werkbank/kein-auftrag/szene/1").status_code == 422
     assert not {"werk", "werk_szene"} & {x[0] for x in a.aufrufe}
 
@@ -328,3 +390,272 @@ def test_englisch(c, a):
     assert ">Hand in</button>" in t and ">Save wishes</button>" in t and "Next up for you: Outline." in t
     assert "Outline" in t and "Texts" in t and "Finished video" in t and "Looks good" in t
     assert "no clip yet" in t and "Reviewing is switched off" in t and "Abgeben" not in t
+
+
+# --- Abgabe und Wuensche speichern ----------------------------------------------------------------------
+
+ABGABE = f"/oberflaeche/werkbank/{AID}/abgabe"
+WUENSCHE = f"/oberflaeche/werkbank/{AID}/wuensche"
+K2, K4, KG = "wb-bbbbbbbbbb", "wb-dddddddddd", "wb-gggggggggg"
+
+
+def _vier(a):
+    """Vier Szenen in verschiedenen Staenden; die Gliederung ist schon abgenommen."""
+    a.werk.update({"gliederung_stand": "text_ok", "szenen": [
+        {"nr": 1, "stand": "clip_wartet", "fassung": 2, "sprechtext": "Alt eins.", "clip_datei": CLIP},
+        {"nr": 2, "stand": "text_wartet", "fassung": 1, "sprechtext": "Alt zwei."},
+        {"nr": 3, "stand": "fertig", "fassung": 4, "sprechtext": "Alt drei."},
+        {"nr": 4, "stand": "text_wartet", "fassung": 1, "sprechtext": "Alt vier."}]})
+    a.kennungen = {"1": KENNUNG, "2": K2, "4": K4}
+    a.kennung = KG
+
+
+def test_abgabe_schickt_je_szene_eine_handlung(c, an):
+    an.werk["szenen"] = [
+        {"nr": 1, "stand": "clip_wartet", "fassung": 2, "sprechtext": "Alt eins.", "clip_datei": CLIP},
+        {"nr": 2, "stand": "text_wartet", "fassung": 1, "sprechtext": "Alt zwei."},
+        {"nr": 3, "stand": "fertig", "fassung": 4, "sprechtext": "Alt drei."},
+        {"nr": 4, "stand": "text_wartet", "fassung": 1, "sprechtext": "Alt vier."}]
+    an.kennungen = {"1": KENNUNG, "2": "wb-bbbbbbbbbb", "4": "wb-dddddddddd"}
+    r = _post(c, f"/oberflaeche/werkbank/{AID}/abgabe", {
+        "u-1": "passt", "w-1": "", "f-1": "2", "t-1": "Alt eins.\r\n",
+        "u-2": "nochmal", "w-2": "kürzer", "f-2": "1", "t-2": "Alt zwei.",
+        "u-3": "offen", "w-3": "", "f-3": "4", "t-3": "Neu drei.",
+        "u-4": "offen", "w-4": "später ansehen", "f-4": "1", "t-4": "Alt vier."})
+    assert r.status_code == 303 and r.headers["location"] == f"/oberflaeche/werkbank/{AID}?m=abgabe&n=4"
+    assert an.von("werk_urteil") == [("alpha", KENNUNG, "passt", ""), ("alpha", "wb-bbbbbbbbbb", "nochmal", "kürzer")]
+    assert an.von("werk_text_selbst") == [("alpha", AID, 3, "Neu drei.", 4)]
+    assert an.von("werk_wunsch") == [("alpha", "wb-dddddddddd", "später ansehen")]
+
+
+def test_abgabe_eigener_text_hat_vorrang_eine_handlung(c, an):
+    _vier(an)
+    r = _post(c, ABGABE, {"u-1": "nochmal", "w-1": "ruhiger", "f-1": "2", "t-1": "Eigener Text eins.\r\nZeile zwei.",
+                          "u-2": "offen", "w-2": "", "f-2": "1", "t-2": "Alt zwei."})
+    assert r.status_code == 303 and r.headers["location"] == f"/oberflaeche/werkbank/{AID}?m=abgabe&n=1"
+    assert an.von("werk_text_selbst") == [("alpha", AID, 1, "Eigener Text eins.\nZeile zwei.", 2)]
+    assert an.schreibend() == {"werk_text_selbst"}
+
+
+def test_abgabe_schalter_aus_422_nichts_gerufen(c, a):
+    _vier(a)
+    r = _post(c, ABGABE, {"u-1": "passt", "f-1": "2", "u-3": "offen", "f-3": "4", "t-3": "Neu drei.",
+                          "u-4": "offen", "w-4": "später", "f-4": "1"})
+    assert r.status_code == 422 and "Kosten-Schalter" in r.text
+    assert not a.schreibend() and "werk" not in {x[0] for x in a.aufrufe}
+
+
+def test_abgabe_eine_abgelehnt_rest_geht_wunsch_bleibt_lesbar(c, an):
+    _vier(an)
+    an.fehler["werk_text_selbst"] = daten.DatenFehler("abgelehnt", "Der Text kann gerade nicht geändert werden")
+    werte = {"u-1": "nochmal", "w-1": "<b>ruhiger</b>", "f-1": "2", "t-1": "Mein <i>eins</i>.",
+             "u-2": "passt", "f-2": "1", "t-2": "Alt zwei.",
+             "u-4": "offen", "w-4": "später ansehen", "f-4": "1"}
+    r = _post(c, ABGABE, werte)
+    assert r.status_code == 409
+    assert an.von("werk_text_selbst") == [("alpha", AID, 1, "Mein <i>eins</i>.", 2)]
+    assert an.von("werk_urteil") == [("alpha", K2, "passt", "")]
+    assert an.von("werk_wunsch") == [("alpha", K4, "später ansehen")]
+    t = r.text
+    assert "2 abgegeben." in t and "<h2>Szene 1</h2>" in t and "<h2>Szene 2</h2>" not in t and "Seite neu laden" in t
+    assert "<textarea readonly" in t and ">&lt;b&gt;ruhiger&lt;/b&gt;</textarea>" in t
+    assert ">Mein &lt;i&gt;eins&lt;/i&gt;.</textarea>" in t and "<b>ruhiger" not in t and "<i>eins" not in t
+    assert f'href="/oberflaeche/werkbank/{AID}"' in t and "Inzwischen anders entschieden" in t
+    an.aufrufe.clear()
+    r = c.post(ABGABE, headers={**H, **EN}, data={"csrf": huelle.csrf_marke(), **werte}, follow_redirects=False)
+    assert r.status_code == 409 and "2 handed in." in r.text and "<h2>Scene 1</h2>" in r.text
+    assert "Reload page" in r.text and ">&lt;b&gt;ruhiger&lt;/b&gt;</textarea>" in r.text
+
+
+def test_abgabe_alte_fassung_zaehlt_als_abgelehnt_ohne_aufruf(c, an):
+    _vier(an)
+    an.werk["szenen"][0]["fassung"] = 3          # inzwischen neu geschrieben
+    an.werk["szenen"][1]["stand"] = "text_ok"     # inzwischen abgenommen: Passt passt nicht mehr
+    an.werk["szenen"][2]["fassung"] = 5           # der eigene Text bezog sich auf die alte Fassung
+    an.kennungen = {"1": KENNUNG, "4": K4}
+    r = _post(c, ABGABE, {"u-1": "passt", "w-1": "lauter", "f-1": "2", "t-1": "Alt eins.",
+                          "u-2": "passt", "f-2": "1",
+                          "u-3": "offen", "f-3": "4", "t-3": "Neu drei.",
+                          "u-4": "offen", "w-4": "später", "f-4": "1"})
+    assert r.status_code == 409
+    assert an.schreibend() == {"werk_wunsch"} and an.von("werk_wunsch") == [("alpha", K4, "später")]
+    t = r.text
+    assert "1 abgegeben." in t and "<h2>Szene 1</h2>" in t and "<h2>Szene 2</h2>" in t and "<h2>Szene 3</h2>" in t
+    assert ">lauter</textarea>" in t and ">Neu drei.</textarea>" in t and "Deine Wahl: Passt" in t
+    assert "<h2>Szene 4</h2>" not in t
+
+
+def test_abgabe_ohne_fassung_oder_unbekannte_szene_abgelehnt(c, an):
+    _vier(an)
+    r = _post(c, ABGABE, {"u-1": "passt", "u-7": "offen", "w-7": "neue Szene?", "f-7": "1"})
+    assert r.status_code == 409 and not an.schreibend()
+    assert "<h2>Szene 1</h2>" in r.text and ">neue Szene?</textarea>" in r.text
+
+
+@pytest.mark.parametrize("falsch", [{"u-1": "egal"}, {"w-4": "x" * 2001}, {"t-3": "x" * 4001}, {"f-1": "x"},
+                                    {"f-4": "1" * 7}, {"u-5": "nochmal", "w-5": " \r\n", "f-5": ""},
+                                    {"u-3": "nochmal", "w-3": "", "f-3": "4"}, {"u-g": "vielleicht"}])
+def test_abgabe_ungueltig_422_nichts_gerufen(c, an, falsch):
+    _vier(an)
+    an.werk["szenen"].append({"nr": 5, "stand": "geplant", "aufgegeben": "Zweimal durchgefallen."})
+    werte = {"u-1": "passt", "f-1": "2", "u-2": "nochmal", "w-2": "kürzer", "f-2": "1",
+             "u-4": "offen", "w-4": "später", "f-4": "1", **falsch}
+    r = _post(c, ABGABE, werte)
+    assert r.status_code == 422 and not an.schreibend()
+
+
+def test_abgabe_zeilenenden_zaehlen_wie_im_browser(c, an):
+    _vier(an)
+    wunsch = "x\r\n" * 1000                       # 3000 Zeichen roh, 1999 nach CRLF -> LF und Rand
+    r = _post(c, ABGABE, {"u-2": "nochmal", "w-2": wunsch, "f-2": "1"})
+    assert r.status_code == 303
+    assert an.von("werk_urteil") == [("alpha", K2, "nochmal", ("x\n" * 1000).strip())]
+
+
+def test_abgabe_verbindung_weg_bricht_ab_503(c, an):
+    _vier(an)
+    an.fehler["werk_urteil"] = daten.DatenFehler("nicht_erreichbar")
+    r = _post(c, ABGABE, {"u-1": "offen", "f-1": "2", "t-1": "Neu eins.",
+                          "u-2": "passt", "f-2": "1",
+                          "u-4": "offen", "w-4": "später ansehen", "f-4": "1"})
+    assert r.status_code == 503
+    assert an.von("werk_text_selbst") == [("alpha", AID, 1, "Neu eins.", 2)]
+    assert len(an.von("werk_urteil")) == 1 and not an.von("werk_wunsch")
+    t = r.text
+    assert "1 abgegeben." in t and "<h2>Szene 2</h2>" in t and "<h2>Szene 4</h2>" in t and "<h2>Szene 1</h2>" not in t
+    assert ">später ansehen</textarea>" in t and "Verbindung" in t
+
+
+def test_abgabe_gliederung_zuerst(c, an):
+    _vier(an)
+    an.werk["gliederung_stand"] = "text_wartet"
+    r = _post(c, ABGABE, {"u-1": "passt", "f-1": "2", "u-g": "passt", "w-g": "gut so"})
+    assert r.status_code == 303 and r.headers["location"] == f"/oberflaeche/werkbank/{AID}?m=abgabe&n=2"
+    assert an.von("werk_urteil") == [("alpha", KG, "passt", "gut so"), ("alpha", KENNUNG, "passt", "")]
+    an.aufrufe.clear()
+    an.werk.update({"gliederung_stand": "geplant", "gliederung_aufgegeben": "Zu wenig Quellen."})
+    assert _post(c, ABGABE, {"u-g": "nochmal", "w-g": ""}).status_code == 422 and not an.schreibend()
+    r = _post(c, ABGABE, {"u-g": "nochmal", "w-g": "eine Szene weniger", "u-1": "passt", "f-1": "2"})
+    assert r.status_code == 303 and [x[0] for x in an.aufrufe if x[0].startswith("werk_")][-2:] == [
+        "werk_neu_schreiben", "werk_urteil"]
+    assert an.von("werk_neu_schreiben") == [("alpha", AID, None, "eine Szene weniger")]
+
+
+def test_abgabe_fertige_szene_nochmal_oeffnet(c, an):
+    _vier(an)
+    r = _post(c, ABGABE, {"u-3": "nochmal", "w-3": "heller", "f-3": "4", "t-3": "Alt drei."})
+    assert r.status_code == 303 and r.headers["location"] == f"/oberflaeche/werkbank/{AID}?m=abgabe&n=1"
+    assert an.von("werk_szene_oeffnen") == [("alpha", AID, 3, "heller")] and an.schreibend() == {"werk_szene_oeffnen"}
+
+
+def test_abgabe_aufgegebene_szene_neu_schreiben(c, an):
+    r = _post(c, ABGABE, {"u-2": "nochmal", "w-2": "kürzer", "f-2": "", "u-3": "offen", "f-3": ""})
+    assert r.status_code == 303 and r.headers["location"] == f"/oberflaeche/werkbank/{AID}?m=abgabe&n=1"
+    assert an.von("werk_neu_schreiben") == [("alpha", AID, 2, "kürzer")] and an.schreibend() == {"werk_neu_schreiben"}
+
+
+def test_abgabe_offen_mit_wunsch_ohne_ablage_bleibt_lesbar(c, an):
+    """Aufgegebene Szene, Wunsch geschrieben, aber "noch offen": dafuer gibt es keinen Speicherort, also zum
+    Kopieren."""
+    r = _post(c, ABGABE, {"u-2": "offen", "w-2": "mehr Brot", "f-2": ""})
+    assert r.status_code == 409 and not an.schreibend()
+    assert "<h2>Szene 2</h2>" in r.text and ">mehr Brot</textarea>" in r.text and "0 abgegeben." in r.text
+
+
+def test_abgabe_grosses_formular_15_szenen(c, an):
+    an.werk.update({"gliederung_stand": "text_ok", "szenen": [
+        {"nr": nr, "stand": "text_wartet", "fassung": 1, "sprechtext": "Alt."} for nr in range(1, 16)]})
+    an.kennungen = {str(nr): "wb-" + "abcdefghij"[nr % 10] * 10 for nr in range(1, 16)}
+    werte = {}
+    for nr in range(1, 16):
+        werte.update({f"u-{nr}": "nochmal", f"w-{nr}": "w" * 2000, f"f-{nr}": "1", f"t-{nr}": "ä" * 4000})
+    r = _post(c, ABGABE, werte)
+    assert r.status_code == 303 and r.headers["location"] == f"/oberflaeche/werkbank/{AID}?m=abgabe&n=15"
+    assert [x[2] for x in an.von("werk_text_selbst")] == list(range(1, 16))
+    assert all(x[3] == "ä" * 4000 for x in an.von("werk_text_selbst")) and an.schreibend() == {"werk_text_selbst"}
+
+
+def test_abgabe_zu_gross_klare_ablehnung(c, an):
+    _vier(an)
+    for csrf in (True, False):
+        r = _post(c, ABGABE, {"u-1": "passt", "f-1": "2", "w-4": "x" * (512 * 1024)}, csrf=csrf)
+        assert r.status_code == 422 and "Die Eingabe ist zu groß. Bitte kürzen." in r.text
+    assert not an.schreibend() and "werk" not in {x[0] for x in an.aufrufe}
+
+
+def test_abgabe_ohne_csrf_403_ohne_schluessel_401(c, an):
+    _vier(an)
+    werte = {"u-1": "passt", "f-1": "2"}
+    assert _post(c, ABGABE, werte, csrf=False).status_code == 403
+    assert c.post(ABGABE, headers=C, data={"csrf": huelle.csrf_marke(), **werte},
+                  follow_redirects=False).status_code == 401
+    assert _post(c, WUENSCHE, werte, csrf=False).status_code == 403
+    assert _post(c, "/oberflaeche/werkbank/kein-auftrag/abgabe", werte).status_code == 422
+    assert not an.schreibend()
+
+
+def test_wuensche_speichert_nur_wuensche_auch_bei_schalter_aus(c, a):
+    _vier(a)
+    a.werk["gliederung_stand"] = "text_wartet"
+    werte = {"u-g": "passt", "w-g": "mehr Zahlen",
+             "u-1": "passt", "w-1": "", "f-1": "2", "t-1": "Alt eins.",
+             "u-2": "nochmal", "w-2": "kürzer", "f-2": "1",
+             "u-3": "nochmal", "w-3": "", "f-3": "4",
+             "u-4": "offen", "w-4": "später ansehen", "f-4": "1"}
+    r = _post(c, WUENSCHE, werte)
+    assert r.status_code == 303 and r.headers["location"] == f"/oberflaeche/werkbank/{AID}?m=wuensche&n=3"
+    assert a.von("werk_wunsch") == [("alpha", KG, "mehr Zahlen"), ("alpha", K2, "kürzer"),
+                                    ("alpha", K4, "später ansehen")]
+    assert a.schreibend() == {"werk_wunsch"}
+    a.aufrufe.clear()
+    r = _post(c, WUENSCHE, {**werte, "t-3": "Neu drei."})       # eigener Text geht nur mit Abgeben
+    assert r.status_code == 409 and a.schreibend() == {"werk_wunsch"}
+    assert "<h2>Szene 3</h2>" in r.text and ">Neu drei.</textarea>" in r.text and "3 Wünsche gespeichert." in r.text
+
+
+def test_gleich_ignoriert_zeilenenden_und_rand():
+    g = werkbank_pruefen.gleich
+    assert g("Eins.\r\nZwei.  \r\n", "Eins.\nZwei.") and g("  Text ", "Text") and g("a \nb", "a\nb")
+    assert g("", "  \r\n") and g("Eins.\rZwei.", "Eins.\nZwei.")
+    assert not g("Eins. Zwei.", "Eins.\nZwei.") and not g("Text", "Text!") and not g("a\n\nb", "a\nb")
+    assert g(" a", "a ")
+
+
+def test_planen_rein_ohne_http():
+    d = {"werk": {"gliederung_stand": "text_ok", "szenen": [
+        {"nr": 1, "stand": "text_wartet", "fassung": 1, "sprechtext": "Alt."},
+        {"nr": 2, "stand": "fertig", "fassung": 3, "sprechtext": "Zwei."}]}, "kennungen": {"1": KENNUNG}}
+    plan = werkbank_abgabe.planen({"csrf": "x", "weg": "abgabe", "u-1": "nochmal", "w-1": "kürzer\r\n", "f-1": "1",
+                                   "u-2": "offen", "f-2": "3", "u-01": "passt"}, d, AID, False, "de")
+    assert [(h.weg, h.werte) for h in plan.handlungen] == [("werk_urteil", (KENNUNG, "nochmal", "kürzer"))]
+    assert plan.posten == []
+    plan = werkbank_abgabe.planen({"u-1": "passt", "f-1": "1", "u-2": "nochmal", "f-2": "3"},
+                                  d, AID, True, "de")
+    assert plan.handlungen == [] and plan.posten == []        # Wuensche speichern: Markierungen loesen nichts aus
+    with pytest.raises(werkbank_abgabe.Ungueltig):
+        werkbank_abgabe.planen({"u-2": "nochmal", "w-2": "", "f-2": "3"}, d, AID, False, "de")
+
+
+def test_daten_werk_text_selbst_ruft_die_pult_route(monkeypatch):
+    gesehen = []
+    monkeypatch.setattr(werkbank_api, "pult_text_selbst", lambda **w: gesehen.append(w) or {"ok": True})
+    assert daten.werk_text_selbst("alpha", AID, 3, "Neu drei.", 4) is True
+    assert gesehen[0]["aid"] == AID and gesehen[0]["nr"] == 3
+    assert gesehen[0]["payload"] == {"mandant": "alpha", "von": daten.VON, "text": "Neu drei.", "fassung": 4}
+
+    def besetzt(**w):
+        raise HTTPException(409, "Der Text kann gerade nicht geändert werden")
+    monkeypatch.setattr(werkbank_api, "pult_text_selbst", besetzt)
+    with pytest.raises(daten.DatenFehler) as f:
+        daten.werk_text_selbst("alpha", AID, 3, "Neu drei.", 4)
+    assert f.value.art == "abgelehnt"
+
+
+def test_meldung_nach_abgabe(c, a):
+    assert '<p class="erfolg">4 abgegeben.</p>' in _get(c, f"/oberflaeche/werkbank/{AID}?m=abgabe&n=4").text
+    assert "2 Wünsche gespeichert." in _get(c, f"/oberflaeche/werkbank/{AID}?m=wuensche&n=2").text
+    for n in ("abc", "", "1234", "-1"):
+        t = _get(c, f"/oberflaeche/werkbank/{AID}?m=abgabe&n={n}").text
+        assert "abgegeben." not in t and 'class="erfolg"' not in t, n
+    t = c.get(f"/oberflaeche/werkbank/{AID}?m=wuensche&n=5", headers=EN).text
+    assert "5 wishes saved." in t

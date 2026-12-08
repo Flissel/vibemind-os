@@ -193,9 +193,11 @@ def seite_url(aid: str, nr: int | None = None, meldung: str | None = None) -> st
 
 
 def _mit_meldung(ziel: str, meldung: str) -> str:
-    """Meldung an eine Adresse haengen; ein Sprungziel (#...) bleibt am Ende."""
+    """Meldung an eine Adresse haengen; ein Sprungziel (#...) bleibt am Ende. Ist es eine Szene, steht ihre Nummer
+    als s dabei: die Pruefseite zeigt die Meldung dann in dieser Szene statt oben ausser Sicht."""
     pfad, raute, anker = ziel.partition("#")
-    return pfad + ("&" if "?" in pfad else "?") + f"m={meldung}" + raute + anker
+    szene = f"&s={anker[len('szene-'):]}" if anker.startswith("szene-") else ""
+    return pfad + ("&" if "?" in pfad else "?") + f"m={meldung}{szene}" + raute + anker
 
 
 def _meldung(k: Kontext) -> str:

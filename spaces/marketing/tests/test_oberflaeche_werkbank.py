@@ -72,7 +72,7 @@ class Attrappe:
                                    "kennungen": self.kennungen})
         mach("werk_szene", lambda m, a, n: {"szene": self.szene, "kennung": self.kennung})
         for name in ("werk_wunsch", "werk_urteil", "werk_szene_nochmal", "werk_szene_oeffnen", "werk_neu_schreiben",
-                     "werk_neu_bauen"):
+                     "werk_neu_bauen", "werk_text_selbst"):
             mach(name, lambda *w: self.ok)
 
     def von(self, name: str) -> list[tuple]:
@@ -147,7 +147,7 @@ def test_aus_lehnt_jede_abnahme_ab(c, a, pfad, werte):
 
 def test_aus_wunsch_speichern_geht(c, a):
     r = _post(c, f"/oberflaeche/werkbank/{AID}/wunsch", {"kennung": KENNUNG, "wunsch": "ruhiger", "nr": "1"})
-    assert r.status_code == 303 and r.headers["location"] == f"/oberflaeche/werkbank/{AID}?m=gespeichert#szene-1"
+    assert r.status_code == 303 and r.headers["location"] == f"/oberflaeche/werkbank/{AID}?m=gespeichert&s=1#szene-1"
     assert a.von("werk_wunsch") == [("alpha", KENNUNG, "ruhiger")]
 
 
@@ -155,7 +155,7 @@ def test_aus_wunsch_speichern_geht(c, a):
 
 def test_urteil_passt_und_nochmal(c, an):
     r = _post(c, f"/oberflaeche/werkbank/{AID}/urteil", {"kennung": KENNUNG, "urteil": "passt", "nr": "1"})
-    assert r.status_code == 303 and r.headers["location"] == f"/oberflaeche/werkbank/{AID}?m=passt#szene-1"
+    assert r.status_code == 303 and r.headers["location"] == f"/oberflaeche/werkbank/{AID}?m=passt&s=1#szene-1"
     r = _post(c, f"/oberflaeche/werkbank/{AID}/urteil", {"kennung": KENNUNG, "urteil": "nochmal", "wunsch": "mehr Zahl"})
     assert r.headers["location"] == f"/oberflaeche/werkbank/{AID}?m=nochmal"
     assert an.von("werk_urteil") == [("alpha", KENNUNG, "passt", ""), ("alpha", KENNUNG, "nochmal", "mehr Zahl")]
@@ -171,7 +171,7 @@ def test_urteil_falsche_eingaben(c, an, werte):
 def test_schon_entschieden_ohne_und_mit_wunsch(c, an):
     an.fehler["werk_urteil"] = daten.DatenFehler("abgelehnt", "Der Vorschlag ist nicht mehr aktuell")
     r = _post(c, f"/oberflaeche/werkbank/{AID}/urteil", {"kennung": KENNUNG, "urteil": "passt", "nr": "1"})
-    assert r.status_code == 303 and r.headers["location"] == f"/oberflaeche/werkbank/{AID}?m=entschieden#szene-1"
+    assert r.status_code == 303 and r.headers["location"] == f"/oberflaeche/werkbank/{AID}?m=entschieden&s=1#szene-1"
     r = _post(c, f"/oberflaeche/werkbank/{AID}/urteil", {"kennung": KENNUNG, "urteil": "nochmal", "wunsch": "Mein Text"})
     assert r.status_code == 409 and "Mein Text" in r.text and "Seite neu laden" in r.text
 
@@ -179,7 +179,7 @@ def test_schon_entschieden_ohne_und_mit_wunsch(c, an):
 def test_ok_false_heisst_schon_entschieden(c, an):
     an.ok = False
     r = _post(c, f"/oberflaeche/werkbank/{AID}/szene/3/nochmal", {})
-    assert r.status_code == 303 and r.headers["location"] == f"/oberflaeche/werkbank/{AID}?m=entschieden#szene-3"
+    assert r.status_code == 303 and r.headers["location"] == f"/oberflaeche/werkbank/{AID}?m=entschieden&s=3#szene-3"
 
 
 def test_nicht_erreichbar_zeigt_fehlerseite(c, an):

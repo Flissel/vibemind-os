@@ -950,6 +950,8 @@ body:has(.pruefen) { overflow-x: visible; }
   font-variant-numeric: tabular-nums; }
 .pruefen .zaehlung span { color: var(--text); font-weight: 700; }
 .pruefen .abgabe-fuss .knoepfe { display: flex; flex-wrap: wrap; gap: 8px; }
+.pruefen .abgabe-fuss .knoepfe button[value=abgabe] { order: -1; }
+.pruefen li.szene .meldung { margin: 0 0 8px; color: var(--gut); font-weight: 600; }
 .pruefen .abgabe-fuss .gesperrt { flex: 1 1 100%; max-width: none; margin: 0; }
 .pruefen .abgabe-fuss > p.meta { flex: 1 1 100%; margin: 0; font-size: .8rem; }
 .pruefen .fertig-video { margin-top: 1.6rem; }
