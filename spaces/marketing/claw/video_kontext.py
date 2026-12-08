@@ -32,7 +32,11 @@ Rowboat schreibt das Konzept als JSON-Block <script type="application/json" id="
 BEZUEGE (fuenfte Quelle, `konzept_bezuege`): Die Links "bezuege" dieses Blocks ([[pfad]] oder [[pfad|Alias]],
 relativ zu <ablage>/knowledge/, erst wie angegeben, dann mit ".md") kommen als Dokumente "bezug/<pfad>" nach
 Marke.md in den Kontext, hoechstens drei, mit denselben Grenzen wie die Konzeptdatei (real unter knowledge/) und
-den Datenschutz-Regeln oben (`_GESPERRT`; aus companys/<Firma>/ nur die Erlaubt-Liste). Sie zaehlen gegen das Budget.
+den Datenschutz-Regeln oben (`_GESPERRT`; aus companys/<Firma>/ nur die Erlaubt-Liste). Erlaubt sind nur die Ordner
+knowledge/Konzepte/ und knowledge/companys/ (`_BEZUG_ORDNER`); alles andere (People/, Diary/, Voice Memos/,
+Agent Notes/, ...) wird still uebersprungen, ohne Hinweis. Aus companys/ nur der Ordner des eigenen Mandanten
+(real aufgeloest, wie beim Markenwissen ueber `markenwissen.ordner_finden`); ein fremder Mandant oder kein
+Mandantenordner: still uebersprungen. Sie zaehlen gegen das Budget.
 
 Material fuer Videos kommt damit aus genau fuenf Stellen: Marke.md/Markenhandbuch.md/Newsletter/ der Firma,
 `Video-Material/` im Firmenordner, die in WERKBANK_ROWBOAT_QUELLEN freigegebenen Rowboat-Quellen, die
@@ -67,6 +71,7 @@ BEZUG = "rowboat-bezug"          # Herkunft der Bezugs-Dokumente
 BEZUG_PRAEFIX = "bezug/"         # Dokumentname eines Bezugs: "bezug/<pfad unter knowledge/>"
 BEZUEGE_MAX = 3                  # so viele Bezuege kommen hoechstens in den Kontext
 _BEZUEGE_ANSEHEN = 20            # so viele Eintraege von "bezuege" werden hoechstens angesehen
+_BEZUG_ORDNER = ("konzepte", "companys")   # einzige Ordner unter knowledge/, aus denen Bezuege kommen (casefold)
 _KONZEPT_JSON = re.compile(r"""<script\b[^>]*\bid\s*=\s*["']rowboat-konzept["'][^>]*>(.*?)</script\s*>""",
                            re.S | re.I)
 LOG = logging.getLogger("video_kontext")
@@ -402,10 +407,16 @@ def _bezug_pfad(eintrag: object) -> str:
     return t.split("|", 1)[0].strip().replace("\\", "/")
 
 
+def _bezug_ordner(rel: str) -> bool:
+    """Liegt der Bezug in einem der erlaubten Ordner unter knowledge/ (Konzepte/, companys/)?"""
+    return rel.replace("\\", "/").split("/")[0].casefold() in _BEZUG_ORDNER
+
+
 def _bezug_erlaubt(rel: str) -> bool:
-    """Die Datenschutz-Regeln des Moduls gelten auch fuer Bezuege: nichts mit Kontakten, Notizen oder Verlauf im
-    Pfad, und aus einem Firmenordner (companys/<Firma>/...) nur die Erlaubt-Liste des Markenwissens."""
-    if _gesperrt(rel):
+    """Die Datenschutz-Regeln des Moduls gelten auch fuer Bezuege: nur aus Konzepte/ und companys/, nichts mit
+    Kontakten, Notizen oder Verlauf im Pfad, und aus einem Firmenordner (companys/<Firma>/...) nur die Erlaubt-Liste
+    des Markenwissens."""
+    if not _bezug_ordner(rel) or _gesperrt(rel):
         return False
     teile = rel.split("/")
     if teile[0].casefold() == "companys":
@@ -413,12 +424,23 @@ def _bezug_erlaubt(rel: str) -> bool:
     return True
 
 
-def _bezuege(daten: dict | None, selbst: str | None) -> tuple[list[Dokument], int]:
+def _mandant_ordner(mandant: str | None) -> str | None:
+    """Firmenordner des Mandanten, gefunden wie beim Markenwissen (`_marke`); None ohne Mandant oder Ordner."""
+    if not isinstance(mandant, str) or not mandant.strip():
+        return None
+    try:
+        return markenwissen.ordner_finden(markenwissen.wurzel(), mandant, mandant)
+    except (OSError, ValueError):
+        return None
+
+
+def _bezuege(daten: dict | None, selbst: str | None, mandant: str | None = None) -> tuple[list[Dokument], int]:
     """Die Bezuege des JSON-Blocks ("bezuege": ["[[pfad]]", ...], pfad relativ zu <ablage>/knowledge/, erst wie
     angegeben, dann mit ".md") als Dokumente "bezug/<pfad>" (Herkunft "rowboat-bezug"), hoechstens BEZUEGE_MAX,
     ohne die Konzeptdatei selbst und ohne Doppel. Es gelten dieselben Grenzen wie fuer die Konzeptdatei (nur
     .html/.md bis 200 KB, real unter knowledge/, keine Verknuepfung nach aussen) und die Datenschutz-Regeln
-    (`_bezug_erlaubt`). Liefert (Dokumente, Anzahl nicht lesbarer Bezuege). Wirft nie."""
+    (`_bezug_erlaubt`). Aus companys/ nur, was real im Ordner von `mandant` liegt (`_mandant_ordner`); ohne
+    Mandantenordner gar nichts aus companys/. Liefert (Dokumente, Anzahl nicht lesbarer Bezuege). Wirft nie."""
     roh = daten.get("bezuege") if isinstance(daten, dict) else None
     if not isinstance(roh, list):
         return [], 0
@@ -427,6 +449,7 @@ def _bezuege(daten: dict | None, selbst: str | None) -> tuple[list[Dokument], in
         basis = os.path.realpath(knowledge)
     except (OSError, ValueError):
         return [], 0
+    firma = _mandant_ordner(mandant)
     gesehen = {os.path.normcase(selbst)} if selbst else set()
     ergebnis: list[Dokument] = []
     fehlt = 0
@@ -435,6 +458,8 @@ def _bezuege(daten: dict | None, selbst: str | None) -> tuple[list[Dokument], in
             break
         try:
             rel = _bezug_pfad(eintrag)
+            if not _bezug_ordner(rel):
+                continue                 # People/, Diary/, ...: still uebersprungen, kein Hinweis
             ziel = None
             for kandidat in (rel, rel + ".md"):
                 if _bezug_erlaubt(kandidat) and (ziel := _aufloesen(knowledge, knowledge, kandidat)):
@@ -445,7 +470,12 @@ def _bezuege(daten: dict | None, selbst: str | None) -> tuple[list[Dokument], in
                 continue
             if os.path.normcase(ziel) in gesehen:
                 continue                 # die Konzeptdatei selbst oder ein Doppel
-            if not _bezug_erlaubt(os.path.relpath(ziel, basis).replace("\\", "/")):
+            echt = os.path.relpath(ziel, basis).replace("\\", "/")
+            if not _bezug_ordner(echt):
+                continue                 # eine Verknuepfung in einen nicht erlaubten Ordner: still
+            if echt.split("/")[0].casefold() == "companys" and not (firma and _im_ordner(ziel, firma)):
+                continue                 # anderer Mandant oder kein Mandantenordner: still
+            if not _bezug_erlaubt(echt):
                 fehlt += 1               # eine Verknuepfung in einen gesperrten Ordner
                 continue
             text = markenwissen._lesen(rel, ziel, [])
@@ -460,10 +490,11 @@ def _bezuege(daten: dict | None, selbst: str | None) -> tuple[list[Dokument], in
     return ergebnis, fehlt
 
 
-def konzept_bezuege(pfad: str | None) -> list[Dokument]:
-    """Die Bezuege der Konzeptdatei `pfad` (siehe `_bezuege`); [] ohne lesbare Datei oder ohne JSON-Block."""
+def konzept_bezuege(pfad: str | None, mandant: str | None = None) -> list[Dokument]:
+    """Die Bezuege der Konzeptdatei `pfad` fuer `mandant` (siehe `_bezuege`); [] ohne lesbare Datei oder ohne
+    JSON-Block. Ohne Mandant kommt nichts aus companys/."""
     _, daten, selbst = _konzept_lesen(pfad)
-    return _bezuege(daten, selbst)[0]
+    return _bezuege(daten, selbst, mandant)[0]
 
 
 # --- Auswahl ----------------------------------------------------------------------------------
@@ -490,7 +521,7 @@ def holen(mandant: str, frage: str, budget: int = BUDGET_VORGABE,
     if konzept_pfad is not None:
         try:
             datei, daten, selbst = _konzept_lesen(konzept_pfad)
-            bezuege, fehlt = _bezuege(daten, selbst)
+            bezuege, fehlt = _bezuege(daten, selbst, mandant)
         except Exception:  # noqa: BLE001 - die Konzeptdatei darf nie den Auftrag kippen
             datei, bezuege, fehlt = None, [], 0
         if datei is not None:
