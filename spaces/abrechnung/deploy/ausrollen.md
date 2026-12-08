@@ -709,6 +709,55 @@ hat. Die drei der Migration 002 braucht er nicht: Der Rückweg von 001 (weiter u
 - **Eigenes Ja des Betreibers:** `rm laufzeit/schluessel laufzeit/aussteller.json laufzeit/preisliste.json`, danach
   den Ordner `~/abrechnung-build` und das Abbild `abrechnung/dienst:<Tag>` entfernen.
 
+## Teil E: Druck für Sales
+
+Dieser Abschnitt ist der Anteil der Abrechnung an Pipeline Teil E („Angebot per Mail“). Teil E hat in der Abrechnung
+**keine Migration**; es kommt nur ein neuer Weg dazu: `GET /v1/sales/angebote/<angebot-id>/druck?kontakt_ref=<lead>`.
+Er liefert das Druck-Blatt eines gesendeten Angebots als HTML, damit Sales daraus das PDF für die Mail erzeugt. Er ist
+wie jeder Weg unter `/v1/sales/` nur mit dem Schlüssel von Sales erreichbar. Vorher müssen Migration 003 und die
+Sales-Anbindung ausgerollt sein (Schlüssel und Kennung von Sales). Die Reihenfolge über alle Repos steht im Runbook
+von sales-claw, `docs/03_RUNBOOK.md`, Abschnitt „Angebot per Mail (Pipeline Teil E)“; dieser Abschnitt hier ist
+Schritt 1 davon. Jeder Schritt ändert etwas im Betrieb und braucht sein eigenes Ja, ebenso jeder Punkt des Rückwegs.
+Der Claim von oben gilt auch hier. Die Platzhalter sind die der Abschnitte davor (`<pfad>`, `<TAILNET-NAME>`,
+`<erfundene-uuid>`, `<voriger-Tag>`, `<Git-Kurz-SHA>`, `<commit>`, `<ZWEIG-CHECKOUT>`, `<mini-pc>`), dazu:
+
+- `<angebot-id>`: die Kennung eines gesendeten Angebots, das zum Testkontakt gehört; `<lead>`: die Kennung dieses
+  Kontakts in Sales. Beide stammen aus einem Probe-Angebot, nie aus echten Daten.
+
+1. **Eigenes Ja des Betreibers:** Code des neuen Stands auf den Mini-PC bringen, am PC im `<ZWEIG-CHECKOUT>` auf dem
+   neuen `<commit>`:
+   `git archive --format=tar <commit> spaces/__init__.py spaces/zugang/__init__.py spaces/zugang/einlass.py spaces/abrechnung | ssh <mini-pc> 'mkdir -p ~/abrechnung-build && tar -x -C ~/abrechnung-build'`.
+   Wie in Stufe 1 überschreibt das nur die Dateien des Dienstes; `laufzeit/` und `.env` bleiben. Vorher den laufenden
+   Tag notieren (`docker ps --filter 'name=^abrechnung$' --format '{{.Image}}'`); er ist `<voriger-Tag>` für den
+   Rückweg.
+2. **Eigenes Ja des Betreibers:** Abbild bauen, auf dem Mini-PC, während dort nichts anderes baut:
+   `ABRECHNUNG_TAG=<Git-Kurz-SHA> docker compose build abrechnung`. Das legt nur das Abbild
+   `abrechnung/dienst:<Git-Kurz-SHA>` an; das Abbild von `<voriger-Tag>` bleibt für den Rückweg.
+3. **Eigenes Ja des Betreibers:** Container neu erzeugen:
+   `ABRECHNUNG_TAG=<Git-Kurz-SHA> docker compose up -d --no-deps abrechnung`. Das betrifft nur den Container
+   `abrechnung`; kurz ist die Abrechnung nicht erreichbar. Danach die Rauchprobe wie in Migration 002, Schritt 9
+   (`rauchprobe` und `docker logs abrechnung 2>&1 | grep 'Abrechnung startet' | tail -n 1` nennen dieselbe Stufe wie
+   vorher).
+4. **Eigenes Ja des Betreibers:** Rauchprobe des neuen Wegs, auf dem Rechner von sales-claw, mit dem Schlüssel aus
+   `<pfad>`, der dabei auf keiner Kommandozeile steht, mit einem gesendeten Probe-Angebot:
+   `printf 'header = "Authorization: Bearer %s"\n' "$(sudo cat <pfad>)" | curl -sS -K - -o /dev/null -w '%{http_code}\n' 'https://<TAILNET-NAME>:8176/v1/sales/angebote/<angebot-id>/druck?kontakt_ref=<lead>'`.
+   Erwartet: der Status `200`. Mit `<erfundene-uuid>` als `<angebot-id>`: `404`; derselbe Status gilt für ein
+   Angebot eines anderen Kontakts, damit Sales nichts über fremde Angebote erfährt. Ein Angebot im Stand Entwurf
+   oder verworfen gibt `409`, denn ein Angebot ohne Nummer gibt es für Sales nicht als Druck. Ohne Schlüssel kommt
+   `401`, mit der Anmeldung eines Menschen `403`. Kommt etwas anderes, anhalten und klären.
+5. **Eigenes Ja des Betreibers:** die übrigen Repos nach dem Runbook von sales-claw (Abschnitt „Angebot per Mail
+   (Pipeline Teil E)“): pm-claw, die Datenbank und die Abbilder von sales-claw, die Anbindung an pm-mcp, die
+   Rauchprobe von sales-claw, die Probe von Hand und zuletzt die App. Jeder dieser Schritte hat dort sein eigenes Ja.
+
+Rückweg, jeder Punkt für sich und mit eigenem Ja:
+
+- **Eigenes Ja des Betreibers:** Abbild des vorigen Stands starten:
+  `ABRECHNUNG_TAG=<voriger-Tag> docker compose up -d --no-deps abrechnung`. Danach die Rauchprobe wie in
+  Migration 002, Schritt 9. Der Weg `…/druck` entfällt damit; Sales kann dann keine Angebots-Mail mehr
+  vorbereiten, alles andere läuft weiter.
+- Die Datenbank bleibt, wie sie ist: Teil E hat in der Abrechnung nichts eingespielt und braucht keinen Rückweg dafür.
+- Den Rückweg der übrigen Repos nennt das Runbook von sales-claw.
+
 ## Nicht geprüft, offene Punkte
 
 - Diese Anleitung ist noch nie gelaufen. Es wurde kein Abbild gebaut und kein Container gestartet; Dockerfile,

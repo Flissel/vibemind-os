@@ -348,7 +348,7 @@ def test_jede_datei_kommt_mit_lf_auf_dem_linux_rechner_an() -> None:
 STUFEN = ["Stufe 1: Prüfen und Code übertragen", "Stufe 2: Datenbank", "Stufe 3: Aussteller, Schlüssel und Dienst",
           "Stufe 4: Preisliste einspielen", "Stufe 5: Bereich und Einlass", "Migration 002", "Lesewege",
           "Migration 003 und Sales-Anbindung", "Rückweg der Migration 003 und der Sales-Anbindung", "Rückweg",
-          "Nicht geprüft, offene Punkte"]
+          "Teil E: Druck für Sales", "Nicht geprüft, offene Punkte"]
 MIGRATION_003 = "Migration 003 und Sales-Anbindung"
 RUECKWEG_003 = "Rückweg der Migration 003 und der Sales-Anbindung"
 # Abschnitte mit nummerierten Schritten, von denen jeder genau eine Kennzeichnung traegt.
