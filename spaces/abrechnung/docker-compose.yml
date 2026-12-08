@@ -46,6 +46,10 @@ services:
       # gesetzt ist. Fehlt ./laufzeit/pm-token, legt Docker dort ein leeres Verzeichnis an; das
       # schadet nicht, solange ABRECHNUNG_PM_URL leer ist.
       ABRECHNUNG_PM_TOKEN_FILE: /run/secrets/abrechnung-pm-token
+      # Kennung des Programm-Schluessels von Sales (ohne key:, kein Geheimnis). Kommt aus ./.env
+      # (wie ABRECHNUNG_UID), nicht aus laufzeit/werte.env: ein Eintrag hier ueberdeckt env_file.
+      # Leer heisst: kein Schluessel ist Sales.
+      ABRECHNUNG_SALES_KENNUNG: ${ABRECHNUNG_SALES_KENNUNG:-}
     volumes:
       - ./laufzeit/dsn:/run/secrets/abrechnung-dsn:ro
       - ./laufzeit/schluessel:/run/secrets/abrechnung-schluessel:ro
