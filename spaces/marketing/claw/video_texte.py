@@ -539,7 +539,10 @@ ABWECHSLUNG = ("Abwechslung im Bild: Jede Szene nutzt mindestens zwei verschiede
                "einen Gegensatz hergibt. Ein reiner Titel steht höchstens am Anfang oder Ende einer Szene.")
 
 
-WOERTER_JE_MINUTE = 200       # gesprochene Woerter je Minute Video, Grundlage des Laengenziels je Szene
+WOERTER_JE_MINUTE = 150       # gesprochene Woerter je Minute Video (gemessen: ~350 Woerter in 2:19), Grundlage des
+                              # Laengenziels je Szene
+ZIEL_WOERTER_MAX = WOERTER_MAX - 20   # Obergrenze des Ziels, klar unter der harten Grenze von szene_pruefen:
+                              # ein paar Woerter zu viel duerfen nicht zur Laengen-Ablehnung fuehren
 ZIEL_ANTEIL = 0.75            # unter diesem Anteil des Ziels geht eine Szene in der ersten Runde einmal zurueck
 
 
@@ -564,11 +567,11 @@ def _minuten(eingabe: object) -> tuple[str, float] | None:
 
 def ziel_woerter(eingabe: dict, anzahl_szenen: int) -> int | None:
     """Etwa so viele Woerter je Szene fuellen die geplanten Minuten (WOERTER_JE_MINUTE), begrenzt auf
-    [WOERTER_MIN, WOERTER_MAX]. None ohne gueltige `minuten` oder ohne Szenen."""
+    [WOERTER_MIN, ZIEL_WOERTER_MAX]. None ohne gueltige `minuten` oder ohne Szenen."""
     minuten = _minuten(eingabe)
     if minuten is None or not isinstance(anzahl_szenen, int) or anzahl_szenen <= 0:
         return None
-    return max(WOERTER_MIN, min(WOERTER_MAX, round(minuten[1] * WOERTER_JE_MINUTE / anzahl_szenen)))
+    return max(WOERTER_MIN, min(ZIEL_WOERTER_MAX, round(minuten[1] * WOERTER_JE_MINUTE / anzahl_szenen)))
 
 
 def _laengenregel(eingabe: dict, ziel: int) -> str:
