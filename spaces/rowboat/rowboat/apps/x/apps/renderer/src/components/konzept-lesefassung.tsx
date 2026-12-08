@@ -89,7 +89,16 @@ export const ZEICHNEN_HINWEIS = {
   fehler: 'Konnte nicht gezeichnet werden, hier die Lesefassung.',
 } as const
 
-export function KonzeptLesefassung({ html, path }: { html: string; path?: string }) {
+export function KonzeptLesefassung({
+  html,
+  path,
+  active = true,
+}: {
+  html: string
+  path?: string
+  /** Vorn sichtbar? Bereitgehaltene Ansichten (Zwischenspeicher) bleiben eingehängt, sind aber nicht vorn. */
+  active?: boolean
+}) {
   const [hinweis, setHinweis] = useState<string | null>(null)
   // Nur der Pfad geht hinaus; die voice-App liest die Datei selbst und zeigt sie abgeschottet über dieser Fläche.
   const zeichnen = (vonHand: boolean) => {
@@ -100,12 +109,15 @@ export function KonzeptLesefassung({ html, path }: { html: string; path?: string
       .then((r) => setHinweis(r.gezeigt || !vonHand ? null : ZEICHNEN_HINWEIS.eigenesFenster))
       .catch(() => setHinweis(ZEICHNEN_HINWEIS.fehler))
   }
-  // Konzept geöffnet: gleich gezeichnet zeigen (einmal je Pfad; zurück zur Lesefassung bleibt hier).
+  // Konzept vorn: gleich gezeichnet zeigen — beim Öffnen und jedes Mal, wenn ein bereitgehaltenes
+  // Konzept wieder nach vorn kommt (sonst bliebe das zuletzt gezeichnete stehen). Im Hintergrund nie;
+  // zurück zur Lesefassung bleibt hier.
   useEffect(() => {
+    if (!active) return
     setHinweis(null)
     zeichnen(false)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [path])
+  }, [path, active])
   const knoten = useMemo(() => lesefassung(html), [html])
   const daten = useMemo(() => konzept.readKonzept(html).daten, [html])
   const bezuege = (daten?.bezuege ?? []).filter((b): b is string => typeof b === 'string')

@@ -79,6 +79,34 @@ it('ohne Gastbereich: Lesefassung statt Seite, weder Gast noch Rahmen, Kopfzeile
   expect(container.querySelector('iframe')).toBeNull()
 })
 
+it('ohne Gastbereich: verborgen wird nicht gezeichnet, wieder vorn erneut (Zwischenspeicher)', async () => {
+  mitGast(undefined)
+  const pfade: string[] = []
+  ;(window as unknown as { ipc: { invoke: (c: string, a: { path: string }) => Promise<unknown> } }).ipc = {
+    invoke: async (_c, a) => {
+      pfade.push(a.path)
+      return { gezeigt: true }
+    },
+  }
+  try {
+    const mit = (active: boolean) => (
+      <FileViewerSourceContext.Provider value={quelle()}>
+        <HtmlFileViewer path="knowledge/Konzepte/k.html" active={active} />
+      </FileViewerSourceContext.Provider>
+    )
+    const { rerender } = render(mit(false))
+    expect(await screen.findByTestId('konzept-lesefassung')).toBeInTheDocument()
+    expect(pfade).toEqual([])
+    rerender(mit(true))
+    await waitFor(() => expect(pfade).toEqual(['knowledge/Konzepte/k.html']))
+    rerender(mit(false))
+    rerender(mit(true))
+    await waitFor(() => expect(pfade).toEqual(['knowledge/Konzepte/k.html', 'knowledge/Konzepte/k.html']))
+  } finally {
+    delete (window as unknown as { ipc?: unknown }).ipc
+  }
+})
+
 it('Gast beendet: Element weg, Hinweis, "Neu laden" hängt einen neuen Gast mit ?v=1 ein', async () => {
   mitGast(true)
   const { container } = zeige('knowledge/Konzepte/k.html')
