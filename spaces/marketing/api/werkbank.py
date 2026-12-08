@@ -1100,7 +1100,7 @@ def pult_oeffnen(aid: str, nr: int, payload: dict = Body(...), x_pult_key: str |
     _schluessel(x_pult_key)
     a = _uuid_oder_404(aid)
     mandant = _kopf(payload)
-    wunsch = _text(payload.get("wunsch"), "wunsch", WUNSCH_MAX)
+    wunsch = _text(payload.get("wunsch"), "wunsch", WUNSCH_MAX, pflicht=False)
     _pult_werk(a, mandant)
     sid = _szene_id(a, nr)
     zeile = _schreiben(lambda: f"SELECT marketing.video_szene_oeffnen({lit(sid)}::uuid, {lit(wunsch)}) AS ok")

@@ -5,7 +5,7 @@ pruefseite-design.md.
 
 - GET /oberflaeche/werkbank/{aid}: die Seite (lesen geht immer; Abgeben hinter dem Kosten-Schalter).
 - GET /oberflaeche/werkbank/{aid}/szene/{nr}: alte Szenenadresse, leitet auf /{aid}#szene-{nr} um.
-- POST /oberflaeche/werkbank/{aid}/abgabe und /wuensche: werkbank_abgabe.py (hier nur weitergereicht).
+- POST /oberflaeche/werkbank/{aid}/abgabe und /wuensche: werkbank_abgabe.py (nutzt die Regeln von hier).
 
 Die Seite ist ohne Skript benutzbar: der Player zeigt die erste Quelle mit Bedienleiste, jede Szene hat einen
 Verweis auf ihren Clip. Das Skript (/oberflaeche/werkbank/pruefen.js) liest nur data-Angaben aus diesem HTML
@@ -23,8 +23,6 @@ from spaces.marketing.api.oberflaeche import bestellen, daten, huelle, medien, w
 from spaces.marketing.api.oberflaeche.huelle import Kontext, e
 from spaces.marketing.api.oberflaeche.werkbank import (MIT_CLIP, SEITE, WARTET, WUNSCH_MAX, _CLIP, _KENNUNG, _ganz,
                                                        _kurz, _liste)
-# Die Abgabe lebt in werkbank_abgabe.py; die Namen bleiben auch hier erreichbar
-from spaces.marketing.api.oberflaeche.werkbank_abgabe import FORM_GRENZE, abgabe, gleich, wuensche  # noqa: F401
 
 SKRIPT = f"{SEITE}/pruefen.js"
 _ZAHL = re.compile(r"^[0-9]{1,3}$")
@@ -54,6 +52,7 @@ TEXTE = {
         "mehr": "Aussagen, Bildidee und Belege",
         "frage_oeffnen": "Soll die Szene noch einmal gemacht werden?", "frage_neu": "Nochmal schreiben lassen?",
         "offen": "noch offen", "lassen": "So lassen",
+        "oeffnen_ohne": "Ohne Wunsch entsteht nur der Clip neu, der Text bleibt.",
         "selbst": "Text selbst ändern", "selbst_feld": "Dein Wortlaut (bis {n} Zeichen)",
         "selbst_hinweis": "Dein Text gilt beim Abgeben sofort als abgenommen, und der Clip entsteht damit neu.",
         "selbst_chip": "selbst geändert", "selbst_satz": "Aussagen nicht neu gegen die Quellen geprüft.",
@@ -98,6 +97,7 @@ TEXTE = {
         "mehr": "Claims, visual idea and evidence",
         "frage_oeffnen": "Should this scene be made again?", "frage_neu": "Have it written again?",
         "offen": "still open", "lassen": "Leave as is",
+        "oeffnen_ohne": "Without a wish only the clip is made again; the text stays.",
         "selbst": "Change the text yourself", "selbst_feld": "Your wording (up to {n} characters)",
         "selbst_hinweis": "When handed in, your text counts as approved right away and the clip is made again from it.",
         "selbst_chip": "changed by you", "selbst_satz": "Claims not re-checked against the sources.",
@@ -295,13 +295,16 @@ def _urteil_html(k: Kontext, s: dict, art: str) -> str:
         werte = [("passt", _wt(k, "passt")), ("nochmal", _wt(k, "nochmal")), ("offen", k.t(TEXTE, "offen"))]
         frage = _wt(k, "text_frage" if stand == "text_wartet" else "clip_frage")
         wunsch_text = _wt(k, "wunsch", n=WUNSCH_MAX)
-    elif art == "oeffnen":     # Wieder oeffnen braucht einen Wunsch (Pult-Route), darum nicht "freiwillig"
+    elif art == "oeffnen":     # Wunsch freiwillig: ohne ihn entsteht nur der Clip neu (Entwurf, video_szene_oeffnen)
         werte = [("nochmal", _wt(k, "oeffnen")), ("offen", k.t(TEXTE, "lassen"))]
-        frage, wunsch_text = k.t(TEXTE, "frage_oeffnen"), _wt(k, "anders")
+        frage, wunsch_text = k.t(TEXTE, "frage_oeffnen"), _wt(k, "wunsch", n=WUNSCH_MAX)
     else:
         werte = [("nochmal", _wt(k, "neu_schreiben")), ("offen", k.t(TEXTE, "offen"))]
         frage, wunsch_text = k.t(TEXTE, "frage_neu"), _wt(k, "anders")
-    return _wahl(f"u-{nr}", werte, frage, f"w-{nr}", str(s.get("wunsch") or ""), wunsch_text)
+    html = _wahl(f"u-{nr}", werte, frage, f"w-{nr}", str(s.get("wunsch") or ""), wunsch_text)
+    if art == "oeffnen":
+        html += f'<p class="meta">{e(k.t(TEXTE, "oeffnen_ohne"))}</p>'
+    return html
 
 
 def _mehr_html(k: Kontext, s: dict) -> str:

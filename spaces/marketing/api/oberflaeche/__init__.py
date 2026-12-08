@@ -16,6 +16,7 @@ from fastapi.responses import RedirectResponse, Response
 
 from spaces.marketing.api.oberflaeche import (assistent, bestellen, editor, entwuerfe, huelle, marke, medien, newsletter,
                                               plan, podcast, reels, teilen, vorlagen, werkbank, werkbank_pruefen)
+from spaces.marketing.api.oberflaeche import werkbank_abgabe
 
 SEITEN = (("/newsletter", newsletter), ("/entwuerfe", entwuerfe), ("/editor", editor), ("/vorlagen", vorlagen), ("/plan", plan), ("/marke", marke), ("/reels", reels),
           ("/podcast", podcast), ("/werkbank", werkbank))
@@ -97,8 +98,8 @@ router.add_api_route("/werkbank/{aid}/szene/{nr}/oeffnen", werkbank.szene_oeffne
 router.add_api_route("/werkbank/{aid}/neu-schreiben", werkbank.neu_schreiben, methods=["POST"])
 router.add_api_route("/werkbank/{aid}/neu-bauen", werkbank.neu_bauen, methods=["POST"])
 # Lange Videos (08.12.): einmal abgeben (Kosten-Schalter), Wuensche speichern (immer)
-router.add_api_route("/werkbank/{aid}/abgabe", werkbank_pruefen.abgabe, methods=["POST"])
-router.add_api_route("/werkbank/{aid}/wuensche", werkbank_pruefen.wuensche, methods=["POST"])
+router.add_api_route("/werkbank/{aid}/abgabe", werkbank_abgabe.abgabe, methods=["POST"])
+router.add_api_route("/werkbank/{aid}/wuensche", werkbank_abgabe.wuensche, methods=["POST"])
 # Stufe C, Punkt 5: Teilen als Versandauftrag an Sales (nur mit MARKETING_BESTELLEN=an; versendet nichts)
 router.add_api_route("/reels/{aid}/teilen", teilen.reel_teilen, methods=["POST"])
 router.add_api_route("/podcast/{aid}/teilen", teilen.folge_teilen, methods=["POST"])

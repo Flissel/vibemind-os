@@ -669,6 +669,22 @@ def test_nochmal_versuchen_und_oeffnen(db, c):
     assert c.post(f"{PW}/{AID}/szene/2/oeffnen", json={**body, "wunsch": "a"}, headers=P).status_code == 409
 
 
+@pytest.mark.parametrize("wunsch", ["", "   ", None])
+def test_oeffnen_ohne_wunsch_neuer_clip_gleicher_text(db, c, wunsch):
+    """Entwurf 08.12.: ohne Wunsch nur ein neuer Clip; die SQL-Funktion nimmt leer/NULL (nullif(btrim(...)))."""
+    body = {"mandant": "fin2gether", "von": "felix", **({} if wunsch is None else {"wunsch": wunsch})}
+    db.antworten = [[KOPF_OK], [{"id": SID}], [{"ok": True}]]
+    r = c.post(f"{PW}/{AID}/szene/2/oeffnen", json=body, headers=P)
+    assert r.status_code == 200 and r.json() == {"ok": True}
+    assert "video_szene_oeffnen" in db.sql[2]
+    assert db.sql[2].endswith("NULL) AS ok") if wunsch is None else "''" in db.sql[2]
+
+
+def test_oeffnen_wunsch_zu_lang_422(db, c):
+    body = {"mandant": "fin2gether", "von": "felix", "wunsch": "x" * 2001}
+    assert c.post(f"{PW}/{AID}/szene/2/oeffnen", json=body, headers=P).status_code == 422 and db.sql == []
+
+
 def test_aufgegebene_szene_grund_sichtbar_dann_neuer_wunsch(db, c):
     """C1 an der API: der Arbeiter meldet die Aufgabe, die Szenenseite sieht den Grund, der Wunsch geht an die
     SQL-Funktion (die den Grund loescht; danach fragt der Arbeiter einmal neu)."""

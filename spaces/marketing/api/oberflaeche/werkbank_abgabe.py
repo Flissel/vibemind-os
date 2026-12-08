@@ -22,7 +22,7 @@ from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from starlette.concurrency import run_in_threadpool
 
 from spaces.marketing.api.oberflaeche import bestellen, daten, huelle, werkbank
-from spaces.marketing.api.oberflaeche import werkbank_pruefen as pruefen   # zyklisch: nur zur Laufzeit benutzen
+from spaces.marketing.api.oberflaeche import werkbank_pruefen as pruefen
 from spaces.marketing.api.oberflaeche.huelle import e
 
 FORM_GRENZE = 512 * 1024          # 15 Szenen mit eigenem Text (4000) und Wunsch (2000), urlencodiert
@@ -147,7 +147,7 @@ def _eine(plan: Plan, s: str, aid: str, nur_wuensche: bool, wo: int, f: dict[str
     if wahl not in ANGEBOT[art]:
         plan.posten.append(posten)
         return
-    if wahl == "nochmal" and art in ("oeffnen", "neu") and not wunsch:
+    if wahl == "nochmal" and art == "neu" and not wunsch:        # oeffnen ohne Wunsch: neuer Clip, gleicher Text
         raise Ungueltig(_tx(s, "f_wunsch_leer", wo=_ort(s, wo)))
     nr = None if wo == GLIEDERUNG else wo
     if art == "urteil" and wahl != "offen":                       # (b), (c) wartend

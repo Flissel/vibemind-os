@@ -230,7 +230,8 @@ def test_knoepfe_je_stand(c, an):
     drei, zwei = _li(t, 3), _li(t, 2)
     assert "Nochmal versuchen" in drei and 'form="wb-nochmal-3"' in drei and "Clip zu kurz" in drei
     assert 'name="u-3" value="nochmal"' in drei and "Szene wieder öffnen" in drei and 'value="passt"' not in drei
-    assert "Was soll anders werden?" in drei and "freiwillig" not in drei     # oeffnen braucht einen Wunsch
+    assert "freiwillig" in drei and "Ohne Wunsch entsteht nur der Clip neu, der Text bleibt." in drei
+    assert "Ohne Wunsch entsteht" not in zwei
     assert "Zweimal durchgefallen." in zwei and "Nochmal schreiben" in zwei
     assert 'name="u-2" value="nochmal"' in zwei and 'value="passt"' not in zwei and 'name="w-2"' in zwei
     form = t[t.index('<form id="wb-abgabe"'):]
@@ -494,7 +495,7 @@ def test_abgabe_ohne_fassung_oder_unbekannte_szene_abgelehnt(c, an):
 
 @pytest.mark.parametrize("falsch", [{"u-1": "egal"}, {"w-4": "x" * 2001}, {"t-3": "x" * 4001}, {"f-1": "x"},
                                     {"f-4": "1" * 7}, {"u-5": "nochmal", "w-5": " \r\n", "f-5": ""},
-                                    {"u-3": "nochmal", "w-3": "", "f-3": "4"}, {"u-g": "vielleicht"}])
+                                    {"u-g": "vielleicht"}])
 def test_abgabe_ungueltig_422_nichts_gerufen(c, an, falsch):
     _vier(an)
     an.werk["szenen"].append({"nr": 5, "stand": "geplant", "aufgegeben": "Zweimal durchgefallen."})
@@ -548,6 +549,14 @@ def test_abgabe_fertige_szene_nochmal_oeffnet(c, an):
     assert an.von("werk_szene_oeffnen") == [("alpha", AID, 3, "heller")] and an.schreibend() == {"werk_szene_oeffnen"}
 
 
+def test_abgabe_fertige_szene_ohne_wunsch_neuer_clip(c, an):
+    """Entwurf: ohne Wunsch entsteht nur der Clip neu, der Text bleibt; der leere Wunsch geht so an den Datenweg."""
+    _vier(an)
+    r = _post(c, ABGABE, {"u-3": "nochmal", "w-3": " \r\n", "f-3": "4", "t-3": "Alt drei."})
+    assert r.status_code == 303 and r.headers["location"] == f"/oberflaeche/werkbank/{AID}?m=abgabe&n=1"
+    assert an.von("werk_szene_oeffnen") == [("alpha", AID, 3, "")] and an.schreibend() == {"werk_szene_oeffnen"}
+
+
 def test_abgabe_aufgegebene_szene_neu_schreiben(c, an):
     r = _post(c, ABGABE, {"u-2": "nochmal", "w-2": "kürzer", "f-2": "", "u-3": "offen", "f-3": ""})
     assert r.status_code == 303 and r.headers["location"] == f"/oberflaeche/werkbank/{AID}?m=abgabe&n=1"
@@ -578,7 +587,7 @@ def test_abgabe_grosses_formular_15_szenen(c, an):
 def test_abgabe_zu_gross_klare_ablehnung(c, an):
     _vier(an)
     for csrf in (True, False):
-        r = _post(c, ABGABE, {"u-1": "passt", "f-1": "2", "w-4": "x" * (512 * 1024)}, csrf=csrf)
+        r = _post(c, ABGABE, {"u-1": "passt", "f-1": "2", "w-4": "x" * werkbank_abgabe.FORM_GRENZE}, csrf=csrf)
         assert r.status_code == 422 and "Die Eingabe ist zu groß. Bitte kürzen." in r.text
     assert not an.schreibend() and "werk" not in {x[0] for x in an.aufrufe}
 
@@ -614,7 +623,7 @@ def test_wuensche_speichert_nur_wuensche_auch_bei_schalter_aus(c, a):
 
 
 def test_gleich_ignoriert_zeilenenden_und_rand():
-    g = werkbank_pruefen.gleich
+    g = werkbank_abgabe.gleich
     assert g("Eins.\r\nZwei.  \r\n", "Eins.\nZwei.") and g("  Text ", "Text") and g("a \nb", "a\nb")
     assert g("", "  \r\n") and g("Eins.\rZwei.", "Eins.\nZwei.")
     assert not g("Eins. Zwei.", "Eins.\nZwei.") and not g("Text", "Text!") and not g("a\n\nb", "a\nb")
@@ -632,8 +641,12 @@ def test_planen_rein_ohne_http():
     plan = werkbank_abgabe.planen({"u-1": "passt", "f-1": "1", "u-2": "nochmal", "f-2": "3"},
                                   d, AID, True, "de")
     assert plan.handlungen == [] and plan.posten == []        # Wuensche speichern: Markierungen loesen nichts aus
-    with pytest.raises(werkbank_abgabe.Ungueltig):
-        werkbank_abgabe.planen({"u-2": "nochmal", "w-2": "", "f-2": "3"}, d, AID, False, "de")
+    plan = werkbank_abgabe.planen({"u-2": "nochmal", "w-2": "", "f-2": "3"}, d, AID, False, "de")
+    assert [(h.weg, h.werte) for h in plan.handlungen] == [("werk_szene_oeffnen", (AID, 2, ""))]
+    d["werk"]["szenen"].append({"nr": 3, "stand": "geplant", "aufgegeben": "Zweimal durchgefallen."})
+    with pytest.raises(werkbank_abgabe.Ungueltig):                # aufgegeben: neu schreiben braucht den Wunsch
+        werkbank_abgabe.planen({"u-3": "nochmal", "w-3": "", "f-3": ""}, d, AID, False, "de")
+    assert not hasattr(werkbank_pruefen, "werkbank_abgabe") and not hasattr(werkbank_pruefen, "abgabe")  # ohne Ring
 
 
 def test_daten_werk_text_selbst_ruft_die_pult_route(monkeypatch):
