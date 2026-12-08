@@ -1,6 +1,7 @@
 """Geschaeftsfakten fuer den Marketing-Agenten (Paket D2, 19.10.2026) - ohne echte DB.
 User-Entscheid D1: nur Zahlen (keine Namen, keine Texte), Zahlen immer exakt."""
 import pytest
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
 from spaces.marketing.api import fakten, server
@@ -101,3 +102,90 @@ def test_gruppen_nur_aus_festen_listen(db, c):
     assert "l.source IN ('recherche'" in sql and "l.status IN ('new'" in sql
     assert "l.consent_status IN ('opt_in'" in sql and "b IN ('bav'" in sql
     assert "coalesce(l.source, 'ohne') k" not in sql
+
+
+# --- Zahlen zur Zielgruppe einer Kampagne (Kampagnenplan Stufe 1, 08.12.2026) ---------------------------------
+
+
+def test_zielgruppe_sql_nur_aus_festen_listen():
+    s = fakten.zielgruppe_sql("laden_a", ("contacted", "replied"), "firma")
+    assert "l.status IN ('contacted', 'replied')" in s
+    assert "enrichment->>'art' = 'firma'" in s
+    assert "? '_privat'" in s and "? 'archiviert'" in s
+    assert "name" not in s.lower() and "email" in s      # E-Mail nur als Bedingung, nie ausgegeben
+    assert "laden_a.leads" in s and "consent_status = 'opt_in'" in s
+
+
+def test_zielgruppe_sql_ohne_auswahl_zaehlt_alle_stufen():
+    s = fakten.zielgruppe_sql("laden_a", (), "alle")
+    assert "l.status IN" not in s and "enrichment->>'art' =" not in s
+    assert "? '_privat'" in s and "? 'archiviert'" in s
+
+
+@pytest.mark.parametrize("schema, stufen, art", [
+    ("laden_a; DROP", (), "alle"),
+    ("laden_a", ("contacted'; DROP",), "alle"),
+    ("laden_a", (), "firma' OR '1'='1"),
+])
+def test_zielgruppe_sql_lehnt_fremde_werte_ab(schema, stufen, art):
+    with pytest.raises(ValueError):
+        fakten.zielgruppe_sql(schema, stufen, art)
+
+
+def test_stufen_lesen():
+    assert fakten.stufen_lesen("replied, contacted,contacted") == ("contacted", "replied")
+    assert fakten.stufen_lesen(["meeting"]) == ("meeting",) and fakten.stufen_lesen("") == ()
+    assert fakten.stufen_lesen(None) == () and fakten.stufen_lesen([]) == ()
+    with pytest.raises(HTTPException) as e:
+        fakten.stufen_lesen("contacted'; DROP")
+    assert e.value.status_code == 422
+    with pytest.raises(HTTPException) as e:
+        fakten.stufen_lesen(["contacted", 3])
+    assert e.value.status_code == 422
+
+
+def test_arten_kontakt():
+    assert fakten.ARTEN_KONTAKT == ("alle", "firma", "person")
+
+
+def _falsches_lesen(monkeypatch, zeile):
+    gesehen = []
+
+    def lesen(bauen):
+        gesehen.append(bauen())
+        return zeile
+    monkeypatch.setattr(fakten, "_lesen_einer", lesen)
+    return gesehen
+
+
+def test_zielgruppe_zahlen_rechnet_ohne_einwilligung(monkeypatch):
+    monkeypatch.setenv("MARKETING_FAKTEN_SCHEMAS", "probe_103:laden_a")
+    gesehen = _falsches_lesen(monkeypatch, {"f": {"kontakte": 84, "newsletter_hoechstens": 51}})
+    zahlen = fakten.zielgruppe_zahlen("probe_103", ("contacted", "replied"), "alle")
+    assert zahlen == {"kontakte": 84, "newsletter_hoechstens": 51, "ohne_einwilligung": 33}
+    assert "laden_a.leads" in gesehen[0] and "l.status IN ('contacted', 'replied')" in gesehen[0]
+
+
+def test_zielgruppe_zahlen_gibt_nur_zahlen_heraus(monkeypatch):
+    """Aus Sales kommen nur Zahlen: was die Abfrage sonst noch liefern mag, verlaesst die Funktion nicht."""
+    monkeypatch.setenv("MARKETING_FAKTEN_SCHEMAS", "probe_103:laden_a")
+    _falsches_lesen(monkeypatch, {"f": {"kontakte": 2, "newsletter_hoechstens": 1, "name": "Beispiel"}})
+    zahlen = fakten.zielgruppe_zahlen("probe_103", (), "person")
+    assert zahlen == {"kontakte": 2, "newsletter_hoechstens": 1, "ohne_einwilligung": 1}
+
+
+def test_zielgruppe_zahlen_ohne_laden_404(monkeypatch):
+    monkeypatch.setenv("MARKETING_FAKTEN_SCHEMAS", "probe_103:laden_a")
+    gesehen = _falsches_lesen(monkeypatch, {"f": {"kontakte": 1, "newsletter_hoechstens": 1}})
+    with pytest.raises(HTTPException) as e:
+        fakten.zielgruppe_zahlen("beispiel", (), "alle")
+    assert e.value.status_code == 404 and gesehen == []
+
+
+@pytest.mark.parametrize("stufen, art", [(("contacted'; DROP",), "alle"), ((), "firma'--"), ((), "")])
+def test_zielgruppe_zahlen_unbekannte_auswahl_422(monkeypatch, stufen, art):
+    monkeypatch.setenv("MARKETING_FAKTEN_SCHEMAS", "probe_103:laden_a")
+    gesehen = _falsches_lesen(monkeypatch, {"f": {"kontakte": 1, "newsletter_hoechstens": 1}})
+    with pytest.raises(HTTPException) as e:
+        fakten.zielgruppe_zahlen("probe_103", stufen, art)
+    assert e.value.status_code == 422 and gesehen == []

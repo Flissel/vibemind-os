@@ -25,7 +25,7 @@ from spaces.marketing.api.oberflaeche import daten, huelle
 from spaces.marketing.api.oberflaeche.huelle import PFAD, Kontext, e, reiter, tag
 
 SEITE = f"{PFAD}/plan"
-ARTEN = ("newsletter", "post", "podcast", "video", "aktion", "sonstiges")
+ARTEN = ("newsletter", "post", "podcast", "video", "aktion", "sales", "sonstiges")
 STATUS = ("vorschlag", "geplant", "verschoben", "erledigt", "abgesagt")
 STATUS_BETREIBER = ("geplant", "verschoben", "erledigt", "abgesagt")
 STATUS_CHIP = {"vorschlag": "akzent", "geplant": "", "verschoben": "warn", "erledigt": "gut", "abgesagt": "schlecht"}
@@ -45,7 +45,7 @@ TEXTE = {
         "art": "Art",
         "alle": "Alle",
         "art_newsletter": "Newsletter", "art_post": "Post", "art_podcast": "Podcast", "art_video": "Video",
-        "art_aktion": "Aktion", "art_sonstiges": "Sonstiges",
+        "art_aktion": "Aktion", "art_sales": "Sales", "art_sonstiges": "Sonstiges",
         "st_vorschlag": "Vorschlag vom Agenten", "st_geplant": "geplant", "st_verschoben": "verschoben",
         "st_erledigt": "erledigt", "st_abgesagt": "abgesagt",
         "k_in_planung": "in Planung", "k_geplant": "geplant", "k_laeuft": "läuft",
@@ -112,7 +112,7 @@ TEXTE = {
         "art": "Type",
         "alle": "All",
         "art_newsletter": "Newsletter", "art_post": "Post", "art_podcast": "Podcast", "art_video": "Video",
-        "art_aktion": "Promotion", "art_sonstiges": "Other",
+        "art_aktion": "Promotion", "art_sales": "Sales", "art_sonstiges": "Other",
         "st_vorschlag": "Suggested by the agent", "st_geplant": "planned", "st_verschoben": "postponed",
         "st_erledigt": "done", "st_abgesagt": "cancelled",
         "k_in_planung": "being planned", "k_geplant": "planned", "k_laeuft": "running",

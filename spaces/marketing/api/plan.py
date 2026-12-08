@@ -15,11 +15,11 @@ from spaces.marketing.api.pult import _lesen, _schluessel, _schreiben, _uuid_ode
 
 pult_router = APIRouter(prefix="/api/pult/plan")
 agent_router = APIRouter(prefix="/api/plan")
-ARTEN = ("newsletter", "post", "podcast", "video", "aktion", "sonstiges")
+ARTEN = ("newsletter", "post", "podcast", "video", "aktion", "sales", "sonstiges")
 STATUS_BETREIBER = ("geplant", "erledigt", "verschoben", "abgesagt")
 TITEL_MAX, NOTIZ_MAX = 120, 1000
 _MANDANT = re.compile(r"^[a-z][a-z0-9_-]{0,40}$")
-_SPALTEN = ("id, mandant, datum, art, titel, notiz, inhalt, status, angelegt_von, erstellt_am, geaendert_am")
+_SPALTEN = ("id, mandant, datum, art, titel, notiz, inhalt, status, angelegt_von, erstellt_am, geaendert_am, kampagne")
 
 
 def _datum(wert, feld: str = "datum") -> str:
@@ -76,8 +76,23 @@ def pult_lesen(mandant: str = Query(...), von: str = Query(""), bis: str = Query
 
 @pult_router.post("")
 def pult_anlegen(payload: dict = Body(...), x_pult_key: str | None = Header(None)):
+    """Mit `kampagne`: Beitrag zu dieser Kampagne (marketing.kampagne_beitrag, als Betreiber). Die Kampagne muss
+    zum angegebenen Mandanten gehoeren, sonst 404. Ohne `kampagne` ein freier Planeintrag wie bisher."""
     _schluessel(x_pult_key)
-    return {"id": _anlegen(payload, "mandant", "betreiber")}
+    kampagne = payload.get("kampagne")
+    if not kampagne:
+        return {"id": _anlegen(payload, "mandant", "betreiber")}
+    mandant, datum, art, titel, notiz, inhalt_sql = _eintrag_pruefen(payload, "mandant")
+    k = _uuid_oder_404(kampagne if isinstance(kampagne, str) else "")
+    if inhalt_sql != "NULL":
+        raise HTTPException(422, "inhalt geht nicht zusammen mit kampagne")
+    if not _lesen(lambda:
+            f"SELECT id FROM marketing.kampagnen WHERE id = {lit(k)}::uuid AND mandant = {lit(mandant)}"):
+        raise HTTPException(404, "Diese Kampagne gibt es bei diesem Mandanten nicht")
+    zeile = _schreiben(lambda:
+        f"SELECT marketing.kampagne_beitrag({lit(k)}::uuid, {lit(datum)}::date, {lit(art)}, {lit(titel)}, "
+        f"{lit(notiz)}, 'betreiber') AS id")
+    return {"id": str(zeile.get("id"))}
 
 
 @pult_router.post("/{pid}")
