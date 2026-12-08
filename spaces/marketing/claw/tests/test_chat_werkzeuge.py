@@ -1,0 +1,301 @@
+"""Werkzeug-Server je Chat-Runde (Spec 2026-12-08-marketing-chat-gemeinsam-design.md Abschnitt 5 und 6).
+
+Die Firma ist fest gebunden und fuer das Modell unsichtbar, der Server meldet nur den Satz eines Bereichs an, und
+Schluessel stehen nie in einer Ausgabe. Alles mit erfundenen Werten (Firmen alpha/beta), ohne Netz und ohne Modell.
+"""
+from __future__ import annotations
+
+import inspect
+import io
+import json
+import logging
+import sys
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+import pytest
+
+from spaces.marketing.chat import arbeiter_api
+from spaces.marketing.chat.arbeiter_api import ApiFehler, BittenApi
+from spaces.marketing.claw import chat_werkzeuge
+from spaces.marketing.claw.chat_werkzeuge import SERVER, UEBERGEBEN, gebunden, namen, werkzeuge
+
+WURZEL = Path(__file__).resolve().parents[4]
+SCHLUESSEL = "erfundener-schluessel-7f3a"
+BITTE_ID = "00000000-0000-4000-8000-000000000001"
+KEINE_ANTWORT = "Das Werkzeug hat gerade nicht geantwortet."
+
+
+def _probe(firma: str, tage: int = 30) -> dict:
+    """Liest etwas Erfundenes."""
+    return {"ok": True, "firma": firma, "tage": tage}
+
+
+class FalscheApi:
+    """Steht fuer BittenApi; merkt sich jeden Aufruf."""
+
+    def __init__(self, uebergeben_fehler: Exception | None = None):
+        self.aufrufe: list[tuple] = []
+        self.uebergeben_fehler = uebergeben_fehler
+
+    def angelegt(self, bid, eintrag: dict) -> int:
+        self.aufrufe.append(("angelegt", bid, eintrag))
+        return 1
+
+    def uebergeben(self, bid, bereich: str, bitte: str) -> str:
+        self.aufrufe.append(("uebergeben", bid, bereich, bitte))
+        if self.uebergeben_fehler is not None:
+            raise self.uebergeben_fehler
+        return "bitte:00000000-0000-4000-8000-000000000002"
+
+
+# ─── gebunden ───────────────────────────────────────────────────────────
+
+
+def test_firma_ist_gebunden_und_unsichtbar():
+    fn = gebunden(_probe, "alpha")
+    assert fn.__name__ == "_probe" and fn.__doc__ == _probe.__doc__
+    sig = inspect.signature(fn)
+    assert list(sig.parameters) == ["tage"]
+    assert sig.parameters["tage"].default == 30 and sig.parameters["tage"].annotation is int
+    assert "firma" not in fn.__annotations__
+    assert fn.__annotations__.get("return") is dict
+    assert fn(tage=7) == {"ok": True, "firma": "alpha", "tage": 7}
+    assert fn() == {"ok": True, "firma": "alpha", "tage": 30}
+    # Das Modell kann die Firma nicht setzen: ein mitgegebenes `firma` ist kein Aufruf mit beta.
+    falsch = fn(firma="beta", tage=7)
+    assert falsch["ok"] is False and "beta" not in json.dumps(falsch)
+
+
+def test_werkzeug_das_wirft_antwortet_ok_false(caplog):
+    def wirft(firma: str) -> dict:
+        """Wirft."""
+        raise RuntimeError(f"Verbindung mit X-Bild-Key {SCHLUESSEL} gescheitert")
+
+    def kein_objekt(firma: str) -> dict:
+        """Liefert eine Liste."""
+        return ["nicht", "ein", "objekt"]
+
+    with caplog.at_level(logging.DEBUG):
+        a = gebunden(wirft, "alpha")()
+        b = gebunden(kein_objekt, "alpha")()
+    assert a == {"ok": False, "fehler": KEINE_ANTWORT}
+    assert b == {"ok": False, "fehler": KEINE_ANTWORT}
+    assert SCHLUESSEL not in caplog.text
+    assert "RuntimeError" in caplog.text
+
+
+def test_angelegt_wird_gemeldet():
+    eintrag = {"bereich": "plan", "bezug": {"bereich": "plan", "monat": "2027-05"}, "titel": "Probe"}
+
+    def legt_an(firma: str) -> dict:
+        """Legt etwas an."""
+        return {"ok": True, "angelegt": eintrag}
+
+    def scheitert(firma: str) -> dict:
+        """Legt nichts an."""
+        return {"ok": False, "fehler": "nein", "angelegt": eintrag}
+
+    gemeldet: list[dict] = []
+    assert gebunden(legt_an, "alpha", gemeldet.append)() == {"ok": True, "angelegt": eintrag}
+    assert gemeldet == [eintrag]
+    gebunden(scheitert, "alpha", gemeldet.append)()
+    assert gemeldet == [eintrag]          # ohne ok kein Melden
+
+    def melden_wirft(_eintrag: dict) -> None:
+        raise OSError(f"Netz weg {SCHLUESSEL}")
+
+    assert gebunden(legt_an, "alpha", melden_wirft)() == {"ok": True, "angelegt": eintrag}
+
+
+def test_angelegt_geht_ueber_die_api_zur_bitte(monkeypatch):
+    from spaces.marketing.claw import werkzeuge as claw
+
+    gesehen: dict = {}
+
+    def plan_vorschlagen(**kw) -> dict:
+        gesehen.update(kw)
+        return {"ok": True, "id": "p1"}
+
+    monkeypatch.setattr(claw, "plan_vorschlagen", plan_vorschlagen)
+    api = FalscheApi()
+    fns = {f.__name__: f for f in werkzeuge("alpha", "plan", BITTE_ID, "leiste", api)}
+    antwort = fns["plan_vorschlagen"](datum="2027-05-03", art="post", titel="Probe")
+    assert antwort["ok"] is True
+    assert gesehen["firma"] == "alpha"
+    assert api.aufrufe == [("angelegt", BITTE_ID, {"bereich": "plan",
+                                                   "bezug": {"bereich": "plan", "monat": "2027-05"},
+                                                   "titel": "Probe"})]
+
+
+# ─── namen / werkzeuge ──────────────────────────────────────────────────
+
+
+def test_nur_der_satz_des_bereichs():
+    plan, reels = namen("plan"), namen("reels")
+    assert "plan_vorschlagen" in plan and "plan_vorschlagen" not in reels
+    for n in ("plan_lesen", "marke_lesen", UEBERGEBEN):
+        assert n in plan and n in reels
+    assert plan[-1] == UEBERGEBEN
+    with pytest.raises(KeyError):
+        namen("gibt_es_nicht")
+    fns = werkzeuge("alpha", "plan", BITTE_ID, "leiste", FalscheApi())
+    assert tuple(f.__name__ for f in fns) == plan
+    for f in fns:
+        assert "firma" not in inspect.signature(f).parameters
+
+
+def test_uebergabe_runde_kann_nicht_uebergeben():
+    assert UEBERGEBEN not in namen("plan", "uebergabe")
+    assert namen("plan", "uebergabe") == namen("plan")[:-1]
+    fns = werkzeuge("alpha", "plan", BITTE_ID, "uebergabe", FalscheApi())
+    assert UEBERGEBEN not in [f.__name__ for f in fns]
+
+
+def test_uebergeben_ruft_die_api_mit_der_bitte():
+    api = FalscheApi()
+    fns = {f.__name__: f for f in werkzeuge("alpha", "allgemein", BITTE_ID, "leiste", api)}
+    ueb = fns[UEBERGEBEN]
+    assert list(inspect.signature(ueb).parameters) == ["bereich", "bitte"]
+    for name in ("plan", "reels", "podcast"):
+        assert name in ueb.__doc__
+    assert "höchstens einmal je Antwort" in ueb.__doc__
+    antwort = ueb(bereich="plan", bitte="Einen Post zum Sommerfest vorschlagen")
+    assert antwort["ok"] is True and "Vorschlag" in antwort["hinweis"]
+    assert api.aufrufe == [("uebergeben", BITTE_ID, "plan", "Einen Post zum Sommerfest vorschlagen")]
+
+    abgelehnt = FalscheApi(ApiFehler(422, "Dorthin kann diese Runde nicht übergeben"))
+    ueb = {f.__name__: f for f in werkzeuge("alpha", "allgemein", BITTE_ID, "leiste", abgelehnt)}[UEBERGEBEN]
+    assert ueb(bereich="plan", bitte="x") == {"ok": False, "fehler": "Dorthin kann diese Runde nicht übergeben"}
+
+    kaputt = FalscheApi(OSError(f"Netz weg {SCHLUESSEL}"))
+    ueb = {f.__name__: f for f in werkzeuge("alpha", "allgemein", BITTE_ID, "leiste", kaputt)}[UEBERGEBEN]
+    assert ueb(bereich="plan", bitte="x") == {"ok": False, "fehler": KEINE_ANTWORT}
+
+
+# ─── main ───────────────────────────────────────────────────────────────
+
+_VOLL = {"MK_CHAT_FIRMA": "alpha", "MK_CHAT_BEREICH": "plan", "MK_CHAT_BEZUG": '{"bereich": "plan"}',
+         "MK_CHAT_BITTE": BITTE_ID}
+
+
+@pytest.mark.parametrize("aenderung", [
+    {"MK_CHAT_FIRMA": None}, {"MK_CHAT_BEREICH": None}, {"MK_CHAT_BEZUG": None}, {"MK_CHAT_BITTE": None},
+    {"MK_CHAT_FIRMA": "  "}, {"MK_CHAT_BEREICH": "gibt_es_nicht"},
+    {"MARKETING_BILD_URL": None}, {"MARKETING_BILD_KEY": None},
+])
+def test_main_ohne_angaben_endet_mit_2(monkeypatch, capsys, aenderung):
+    monkeypatch.setattr(chat_werkzeuge, "umgebung_laden", lambda: None)
+    angemeldet: list = []
+    monkeypatch.setattr(chat_werkzeuge, "werkzeuge", lambda *a, **k: angemeldet.append(a) or [])
+    umgebung = {**_VOLL, "MK_CHAT_QUELLE": None, "MARKETING_BILD_URL": "http://127.0.0.1:9",
+                "MARKETING_BILD_KEY": SCHLUESSEL, **aenderung}
+    for k, v in umgebung.items():
+        if v is None:
+            monkeypatch.delenv(k, raising=False)
+        else:
+            monkeypatch.setenv(k, v)
+    with pytest.raises(SystemExit) as ende:
+        chat_werkzeuge.main()
+    assert ende.value.code == 2
+    assert angemeldet == []
+    aus = capsys.readouterr()
+    assert aus.out == ""
+    assert len(aus.err.strip().splitlines()) == 1
+    assert SCHLUESSEL not in aus.err
+
+
+# ─── Server als eigener Prozess ─────────────────────────────────────────
+
+
+def test_server_meldet_genau_die_namen(tmp_path):
+    pytest.importorskip("mcp")
+    import anyio
+    from mcp import ClientSession, StdioServerParameters
+    from mcp.client.stdio import stdio_client
+
+    umgebung = {**_VOLL, "MK_CHAT_QUELLE": "leiste",
+                "MARKETING_BILD_URL": "http://127.0.0.1:9", "MARKETING_BILD_KEY": SCHLUESSEL,
+                # alle Namen, die umgebung_laden sucht: dann liest der Prozess keine .env
+                "FASTEMBED_CACHE_PATH": str(tmp_path), "MARKETING_BILDMODELL": "probe",
+                "MARKETING_BILD_ZEITLIMIT_S": "60", "PYTHONIOENCODING": "utf-8"}
+    parameter = StdioServerParameters(command=sys.executable, args=["-m", "spaces.marketing.claw.chat_werkzeuge"],
+                                      env=umgebung, cwd=str(WURZEL))
+    fehlerlog = tmp_path / "stderr.txt"
+
+    async def liste():
+        with anyio.fail_after(90):      # ein haengender Kindprozess haelt die Suite nicht auf
+            with fehlerlog.open("w", encoding="utf-8") as log:
+                async with stdio_client(parameter, errlog=log) as (lesen, schreiben):
+                    async with ClientSession(lesen, schreiben) as sitzung:
+                        init = await sitzung.initialize()
+                        return init, (await sitzung.list_tools()).tools
+
+    init, tools = anyio.run(liste)
+    assert init.serverInfo.name == SERVER
+    assert tuple(t.name for t in tools) == namen("plan", "leiste")
+    for t in tools:
+        assert "firma" not in json.dumps(t.inputSchema), t.name
+        assert "firma" not in (t.description or ""), t.name
+    assert SCHLUESSEL not in fehlerlog.read_text(encoding="utf-8")
+
+
+# ─── BittenApi ──────────────────────────────────────────────────────────
+
+
+class _Antwort(io.BytesIO):
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+
+def test_bitten_api_schickt_den_schluessel_nur_im_kopf(monkeypatch):
+    gesendet: list[urllib.request.Request] = []
+    antworten = {
+        "/naechster": {"bitte": {"id": BITTE_ID, "mandant": "alpha"}},
+        f"/{BITTE_ID}/weiter": {"ok": True, "stopp": True},
+        f"/{BITTE_ID}/angelegt": {"n": 2},
+        f"/{BITTE_ID}/uebergeben": {"kennung": "bitte:x"},
+        f"/{BITTE_ID}/fertig": {"status": "fertig"},
+        f"/{BITTE_ID}/zurueck": {"status": "offen"},
+    }
+
+    def urlopen(req, timeout=None, context=None):
+        gesendet.append(req)
+        pfad = req.full_url.split(BittenApi.PFAD, 1)[1]
+        return _Antwort(json.dumps(antworten[pfad]).encode("utf-8"))
+
+    monkeypatch.setattr(arbeiter_api.urllib.request, "urlopen", urlopen)
+    api = BittenApi("http://127.0.0.1:9/", SCHLUESSEL)
+    assert api.naechster() == {"id": BITTE_ID, "mandant": "alpha"}
+    assert api.weiter(BITTE_ID) is False                 # Stopp des Betreibers
+    assert api.angelegt(BITTE_ID, {"bereich": "plan"}) == 2
+    assert api.uebergeben(BITTE_ID, "plan", "Ein Wunsch") == "bitte:x"
+    assert api.fertig(BITTE_ID, {"antwort": "a", "hinweise": [], "fremdtext": False}) == "fertig"
+    assert api.zurueck(BITTE_ID, "nicht erreichbar") == "offen"
+
+    koerper = [json.loads(r.data) if r.data else None for r in gesendet]
+    assert koerper[2] == {"eintrag": {"bereich": "plan"}}
+    assert koerper[3] == {"bereich": "plan", "bitte": "Ein Wunsch"}
+    assert koerper[4] == {"antwort": "a", "hinweise": [], "fremdtext": False}
+    assert koerper[5] == {"antwort": "nicht erreichbar"}
+    for r in gesendet:
+        assert r.get_method() == "POST"
+        assert r.full_url.startswith("http://127.0.0.1:9/api/chat/arbeiter/bitten/")
+        assert SCHLUESSEL not in r.full_url
+        assert SCHLUESSEL not in (r.data or b"").decode("utf-8")
+        assert r.get_header("X-bild-key") == SCHLUESSEL
+        assert "X-bild-key" not in r.headers            # nicht weitergereicht bei einer Umleitung
+
+    def abgelehnt(req, timeout=None, context=None):
+        raise urllib.error.HTTPError(req.full_url, 422, "Unprocessable", {},
+                                     io.BytesIO(json.dumps({"detail": "Grund der API"}).encode("utf-8")))
+
+    monkeypatch.setattr(arbeiter_api.urllib.request, "urlopen", abgelehnt)
+    with pytest.raises(ApiFehler) as fehler:
+        api.uebergeben(BITTE_ID, "plan", "x")
+    assert fehler.value.code == 422 and fehler.value.grund == "Grund der API"
+    assert SCHLUESSEL not in str(fehler.value)
