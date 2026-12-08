@@ -29,28 +29,29 @@ END $$;
 
 -- 0: ein Video-Auftrag mit Gliederung und vier Szenen (alle geplant)
 DO $$
-DECLARE a uuid; r jsonb; k text;
+DECLARE a uuid; r jsonb; kg text;
 BEGIN
   a := auftrag.anlegen('sales', 'marketing', 'p106a', 'probe', 'video', '{"thema":"Sauerteig"}');
   UPDATE auftrag.auftraege SET stand = 'in_arbeit', vergeben_bis = now() + interval '10 min' WHERE id = a;
   INSERT INTO t106 VALUES ('o1', a);
   PERFORM marketing.video_werk_beginnen(a);
-  k := marketing.video_gliederung_setzen(a,
+  kg := marketing.video_gliederung_setzen(a,
     '{"titel":"Probe","stufen":[{"name":"Anfang","szenen":[{"kurz":"s1"},{"kurz":"s2"}]},'
     '{"name":"Ende","szenen":[{"kurz":"s3"},{"kurz":"s4"}]}]}', '[]');
-  r := marketing.video_entscheiden(k, 'passt', 'seite');
+  r := marketing.video_entscheiden(kg, 'passt', 'seite');
   IF r->>'ok' IS DISTINCT FROM 'true' THEN RAISE EXCEPTION '106.0: Gliederung %', r; END IF;
   INSERT INTO t106 SELECT 's' || nr, id FROM marketing.video_szenen WHERE auftrag = a;
-  IF (SELECT count(*) FROM t106 WHERE k LIKE 's%') IS DISTINCT FROM 4 THEN RAISE EXCEPTION '106.0: Szenen'; END IF;
+  IF (SELECT count(*) FROM t106 WHERE t106.k LIKE 's%') IS DISTINCT FROM 4 THEN RAISE EXCEPTION '106.0: Szenen'; END IF;
   IF (SELECT stand FROM auftrag.auftraege WHERE id = a) IS DISTINCT FROM 'werkbank' THEN
     RAISE EXCEPTION '106.0: Auftrag nicht werkbank'; END IF;
 END $$;
 
 -- 1: aus text_wartet (Vorschlag wartend bzw. offen); dazu die Formgrenzen (4) an einer Szene in text_wartet
 DO $$
-DECLARE a uuid := (SELECT v FROM t106 WHERE k = 'o1');
-        s1 uuid := (SELECT v FROM t106 WHERE k = 's1'); s2 uuid := (SELECT v FROM t106 WHERE k = 's2');
-        k1 text; k2 text;
+DECLARE a uuid := (SELECT t106.v FROM t106 WHERE t106.k = 'o1');
+        s1 uuid := (SELECT t106.v FROM t106 WHERE t106.k = 's1');
+        s2 uuid := (SELECT t106.v FROM t106 WHERE t106.k = 's2');
+        k1 text; k2 text; w2 jsonb[];
 BEGIN
   -- 4: geplant wird abgelehnt
   IF marketing.video_szene_text_selbst(s1, 'Neu', 0) THEN RAISE EXCEPTION '106.4: geplant angenommen'; END IF;
@@ -79,8 +80,18 @@ BEGIN
      OR (SELECT stand FROM marketing.video_vorschlaege WHERE kennung = k1) IS DISTINCT FROM 'wartend' THEN
     RAISE EXCEPTION '106.4: abgelehnter Text hat etwas veraendert'; END IF;
 
+  -- 1: offener Wunsch an s1 (s2 ohne Wunsch); er darf beim eigenen Text nicht verloren gehen
+  IF NOT marketing.video_wunsch_setzen(k1, 'Bitte kuerzer') THEN RAISE EXCEPTION '106.1: Vorbereitung Wunsch'; END IF;
+  w2 := (SELECT wuensche FROM marketing.video_szenen WHERE id = s2);
+  IF (SELECT wunsch FROM marketing.video_szenen WHERE id = s2) IS NOT NULL THEN
+    RAISE EXCEPTION '106.1: Vorbereitung s2 hat einen Wunsch'; END IF;
+
   -- 1: wartend -> erledigt
   IF NOT marketing.video_szene_text_selbst(s1, '  Eigener Satz.  ', 1) THEN RAISE EXCEPTION '106.1: abgelehnt'; END IF;
+  IF (SELECT coalesce(wunsch, '-') || ':' || cardinality(wuensche) || ':' || (wuensche[cardinality(wuensche)]->>'text')
+             || ':' || (wuensche[cardinality(wuensche)]->>'tor')
+        FROM marketing.video_szenen WHERE id = s1) IS DISTINCT FROM '-:1:Bitte kuerzer:text' THEN
+    RAISE EXCEPTION '106.1: offener Wunsch nicht in der Historie'; END IF;
   IF (SELECT stand || ':' || fassung || ':' || text_selbst_fassung || ':' || sprechtext || ':' || variante
              || ':' || bildart
         FROM marketing.video_szenen WHERE id = s1) IS DISTINCT FROM 'text_ok:2:2:Eigener Satz.:1:slide' THEN
@@ -93,6 +104,9 @@ BEGIN
     RAISE EXCEPTION '106.1: offen abgelehnt'; END IF;
   IF (SELECT stand FROM marketing.video_vorschlaege WHERE kennung = k2) IS DISTINCT FROM 'zurueckziehen' THEN
     RAISE EXCEPTION '106.1: offener Vorschlag nicht zurueckziehen'; END IF;
+  IF (SELECT wuensche FROM marketing.video_szenen WHERE id = s2) IS DISTINCT FROM w2
+     OR (SELECT wunsch FROM marketing.video_szenen WHERE id = s2) IS NOT NULL THEN
+    RAISE EXCEPTION '106.1: Historie ohne offenen Wunsch veraendert'; END IF;
   IF EXISTS (SELECT 1 FROM marketing.video_vorschlaege WHERE szene IN (s1, s2) AND stand IN ('wartend', 'offen')) THEN
     RAISE EXCEPTION '106.1: lebender Vorschlag uebrig'; END IF;
   -- 4000 Zeichen sind erlaubt
@@ -111,7 +125,8 @@ END $$;
 
 -- 2: aus clip_wartet: neue Variante, Clip weg, Clip-Vorschlag erledigt; wird_erzeugt wird abgelehnt (4)
 DO $$
-DECLARE a uuid := (SELECT v FROM t106 WHERE k = 'o1'); s1 uuid := (SELECT v FROM t106 WHERE k = 's1');
+DECLARE a uuid := (SELECT t106.v FROM t106 WHERE t106.k = 'o1');
+        s1 uuid := (SELECT t106.v FROM t106 WHERE t106.k = 's1');
         r jsonb; c1 text;
 BEGIN
   r := marketing.video_szene_nehmen(a, interval '20 min');
@@ -139,16 +154,17 @@ END $$;
 
 -- 3: aus fertig bei Auftrag erzeugt: Video veraltet, Auftrag wieder werkbank, Uebergang daneben ueberholt
 DO $$
-DECLARE a uuid := (SELECT v FROM t106 WHERE k = 'o1');
-        s1 uuid := (SELECT v FROM t106 WHERE k = 's1'); s2 uuid := (SELECT v FROM t106 WHERE k = 's2');
-        s3 uuid := (SELECT v FROM t106 WHERE k = 's3'); c text; r jsonb; h uuid; f int;
+DECLARE a uuid := (SELECT t106.v FROM t106 WHERE t106.k = 'o1');
+        s1 uuid := (SELECT t106.v FROM t106 WHERE t106.k = 's1');
+        s2 uuid := (SELECT t106.v FROM t106 WHERE t106.k = 's2');
+        s3 uuid := (SELECT t106.v FROM t106 WHERE t106.k = 's3'); c text; r jsonb; h uuid; f int;
 BEGIN
   c := marketing.video_szene_clip_setzen(s1, 2, 'p1b.mp4', 4, 'standard', 'chatterbox');
   r := marketing.video_entscheiden(c, 'passt', 'seite');
   IF r->>'stand' IS DISTINCT FROM 'fertig' THEN RAISE EXCEPTION '106.3: Vorbereitung s1 %', r; END IF;
   PERFORM pg_temp.szene_fertig(s2);
   PERFORM pg_temp.szene_fertig(s3);
-  PERFORM pg_temp.szene_fertig((SELECT v FROM t106 WHERE k = 's4'));
+  PERFORM pg_temp.szene_fertig((SELECT t106.v FROM t106 WHERE t106.k = 's4'));
   IF NOT marketing.video_fertig_setzen(a, '{"datei":"v.mp4"}') THEN
     RAISE EXCEPTION '106.3: Video nicht gemeldet'; END IF;
   IF (SELECT stand FROM auftrag.auftraege WHERE id = a) IS DISTINCT FROM 'erzeugt' THEN
@@ -182,8 +198,9 @@ END $$;
 -- 4: abgelehnte Staende und Eingaben (dazu Teile in 1 und 2): wird_erzeugt, falsche Fassung, leerer und zu
 -- langer Text an einer fertigen Szene, Auftrag fertig, geplant (nach Rueckgabe vom Clip-Tor)
 DO $$
-DECLARE a uuid := (SELECT v FROM t106 WHERE k = 'o1');
-        s2 uuid := (SELECT v FROM t106 WHERE k = 's2'); s3 uuid := (SELECT v FROM t106 WHERE k = 's3');
+DECLARE a uuid := (SELECT t106.v FROM t106 WHERE t106.k = 'o1');
+        s2 uuid := (SELECT t106.v FROM t106 WHERE t106.k = 's2');
+        s3 uuid := (SELECT t106.v FROM t106 WHERE t106.k = 's3');
         r jsonb; c text; f2 int; f3 int;
 BEGIN
   f3 := (SELECT fassung FROM marketing.video_szenen WHERE id = s3);
@@ -220,11 +237,11 @@ END $$;
 
 -- 5: schreibt der Agent neu (video_szene_text_setzen), faellt der Vermerk weg
 DO $$
-DECLARE s3 uuid := (SELECT v FROM t106 WHERE k = 's3'); f3 int; k text;
+DECLARE s3 uuid := (SELECT t106.v FROM t106 WHERE t106.k = 's3'); f3 int; ka text;
 BEGIN
   f3 := (SELECT fassung FROM marketing.video_szenen WHERE id = s3);
-  k := marketing.video_szene_text_setzen(s3, '{"sprechtext":"Agententext"}');
-  IF k IS NULL THEN RAISE EXCEPTION '106.5: Agententext abgelehnt'; END IF;
+  ka := marketing.video_szene_text_setzen(s3, '{"sprechtext":"Agententext"}');
+  IF ka IS NULL THEN RAISE EXCEPTION '106.5: Agententext abgelehnt'; END IF;
   IF (SELECT text_selbst_fassung = fassung FROM marketing.video_szenen WHERE id = s3) IS DISTINCT FROM false
      OR (SELECT fassung || ':' || text_selbst_fassung FROM marketing.video_szenen WHERE id = s3)
         IS DISTINCT FROM (f3 + 1) || ':' || f3 THEN
@@ -233,7 +250,7 @@ END $$;
 
 -- 6: _video_werk_json traegt text_selbst_fassung in jeder Szene (auch NULL bei nie selbst geaenderten)
 DO $$
-DECLARE a uuid := (SELECT v FROM t106 WHERE k = 'o1'); w jsonb;
+DECLARE a uuid := (SELECT t106.v FROM t106 WHERE t106.k = 'o1'); w jsonb;
 BEGIN
   w := marketing._video_werk_json(a);
   IF (SELECT x->>'text_selbst_fassung' FROM jsonb_array_elements(w->'szenen') x WHERE (x->>'nr')::int = 1)

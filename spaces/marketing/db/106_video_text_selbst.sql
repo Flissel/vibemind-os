@@ -1,4 +1,4 @@
--- RUNBOOK: nach 105. Idempotent, eine Transaktion. Danach verify_106 (in ROLLBACK).
+-- RUNBOOK: nach 102 (braucht 099 und 102; 103 bis 105 der Nachbarn sind unabhaengig). Idempotent, eine Transaktion. Danach verify_106 (in ROLLBACK).
 -- 106: Eigener Sprechtext des Ladeninhabers in der Video-Werkbank. Er ersetzt den Text einer Szene selbst; die
 -- Szene geht ohne Text-Tor auf text_ok und wird neu erzeugt. text_selbst_fassung merkt sich die Fassung, die der
 -- Inhaber geschrieben hat: solange text_selbst_fassung = fassung gilt, ist der Text "selbst geaendert, nicht gegen
@@ -13,7 +13,8 @@ ALTER TABLE marketing.video_szenen ADD COLUMN IF NOT EXISTS text_selbst_fassung 
 -- Auftrag in werkbank, erzeugt oder wartet_freigabe steht, nur fuer die Fassung, die der Inhaber gesehen hat
 -- (p_fassung), und nur mit 1 bis 4000 Zeichen (nach dem Trimmen). Sonst false und nichts aendert sich.
 -- Danach: neue Fassung, Stand text_ok, neue Variante (der alte Clip gehoert zum alten Text); Bild, Bildart,
--- Quellen, Belege und die Wunsch-Historie bleiben. Lebende Vorschlaege der Szene werden geschlossen wie beim
+-- Quellen und Belege bleiben. Ein offener Wunsch geht nicht verloren: er kommt ans Ende der Wunsch-Historie
+-- (tor = rueckgabe_von, sonst text), danach ist wunsch leer. Lebende Vorschlaege der Szene werden geschlossen wie beim
 -- Entscheiden auf der Seite (offen -> zurueckziehen, wartend -> erledigt). War die Szene fertig, ist das Video
 -- veraltet und der Auftrag geht zurueck auf werkbank (wie video_szene_oeffnen).
 CREATE OR REPLACE FUNCTION marketing.video_szene_text_selbst(p_szene uuid, p_text text, p_fassung int)
@@ -37,6 +38,8 @@ BEGIN
            text_selbst_fassung = v_s.fassung + 1,
            stand = 'text_ok',
            variante = variante + 1,
+           -- SET sieht die alten Werte: der offene Wunsch kommt in die Historie, bevor wunsch leer wird
+           wuensche = marketing._video_wunsch_anhaengen(wuensche, wunsch, coalesce(rueckgabe_von, 'text')),
            clip_datei = NULL, dauer_s = NULL, fehler = NULL, aufgegeben = NULL, wunsch = NULL,
            rueckgabe_von = NULL, vergeben_bis = NULL,
            geaendert = now()
