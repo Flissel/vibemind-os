@@ -196,7 +196,7 @@ def test_zaehlung_folgt_den_markierungen(lauf, seite):
     seite.click("#szene-4 details.selbst summary")
     seite.fill("textarea[name='t-4']", "Ich falte den Teig viermal.")
     assert _zahlen(seite) == {"passt": "1", "nochmal": "1", "selbst": "1", "offen": "3"}
-    seite.fill("textarea[name='t-4']", "Ich falte den Teig dreimal, mit nassen Haenden.\n")
+    seite.fill("textarea[name='t-4']", "Ich falte den Teig dreimal, mit nassen Händen.\n")
     assert _zahlen(seite)["selbst"] == "0"
 
 
@@ -234,7 +234,7 @@ def test_wiederherstellen_nur_was_die_seite_anbietet(lauf, seite):
     assert seite.is_checked("input[name='u-2'][value='nochmal']")
     assert seite.input_value("textarea[name='w-2']") == "ruhiger"
     assert seite.is_checked("input[name='u-3'][value='offen']") and seite.input_value("textarea[name='w-3']") == ""
-    assert seite.input_value("textarea[name='t-4']") == "Ich falte den Teig dreimal, mit nassen Haenden."
+    assert seite.input_value("textarea[name='t-4']") == "Ich falte den Teig dreimal, mit nassen Händen."
     assert not seite.locator("input[name='u-g']").count() and not seite.locator("textarea[name='w-99']").count()
     assert not [m for m in seite.konsole if "pageerror" in m]
 
@@ -267,6 +267,41 @@ def test_eingaben_ueberstehen_ablehnung_bis_zur_abgabe(lauf, seite, monkeypatch)
     assert szenen[1]["stand"] == "fertig" and szenen[4]["text_selbst_fassung"] == 2 and szenen[5]["aufgegeben"] is None
 
 
+def test_markierungen_ueberstehen_das_speichern_der_wuensche(lauf, seite, monkeypatch):
+    """"Wuensche speichern" schickt keine Markierungen: nach ?m=wuensche stehen Passt und eigener Text noch da,
+    erst die gelungene Abgabe leert den Speicher. (Ein eigener Text im Formular fuehrt beim Wuensche-Speichern auf
+    die Liste "nicht uebernommen" statt zurueck; deshalb steht er hier vorher nur im Speicher des Tabs.)"""
+    monkeypatch.setenv(bestellen.SCHALTER_ENV, "an")
+    _oeffnen(seite, lauf["url"]["gemischt"])
+    schluessel = SPEICHER + probelauf.GEMISCHT
+    seite.check("input[name='u-2'][value='passt']")
+    seite.fill("textarea[name='w-3']", "kürzer und ruhiger")
+    with seite.expect_navigation():
+        seite.click("button[formaction$='/wuensche']")
+    _warte(seite, "document.querySelector('.pruefen').dataset.bereit")
+    assert "?m=wuensche" in seite.url
+    szenen = lauf["app"].state.probe.werke[probelauf.GEMISCHT]["werk"]["szenen"]
+    assert szenen[2]["wunsch"] == "kürzer und ruhiger" and szenen[1]["stand"] == "clip_wartet"
+    assert seite.is_checked("input[name='u-2'][value='passt']")
+    assert seite.input_value("textarea[name='w-3']") == "kürzer und ruhiger"
+    gemerkt = seite.evaluate(f"JSON.parse(sessionStorage.getItem('{schluessel}'))")
+    gemerkt["t-5"] = {"w": "Dampf im Ofen macht die Kruste.", "f": "1"}
+    seite.evaluate("([k, v]) => sessionStorage.setItem(k, JSON.stringify(v))", [schluessel, gemerkt])
+    seite.reload()                                                     # weiter mit ?m=wuensche in der Adresse
+    _warte(seite, "document.querySelector('.pruefen').dataset.bereit")
+    assert "?m=wuensche" in seite.url and seite.is_checked("input[name='u-2'][value='passt']")
+    assert seite.input_value("textarea[name='t-5']") == "Dampf im Ofen macht die Kruste."
+    assert _zahlen(seite)["passt"] == "1" and _zahlen(seite)["selbst"] == "1"
+    with seite.expect_navigation():
+        seite.click("button[value='abgabe']")
+    _warte(seite, "document.querySelector('.pruefen').dataset.bereit")
+    assert "?m=abgabe" in seite.url
+    assert seite.evaluate(f"sessionStorage.getItem('{SPEICHER}{probelauf.GEMISCHT}')") is None
+    assert seite.is_checked("input[name='u-2'][value='offen']") or not seite.locator("input[name='u-2']").count()
+    szenen = lauf["app"].state.probe.werke[probelauf.GEMISCHT]["werk"]["szenen"]
+    assert szenen[1]["stand"] == "fertig" and szenen[4]["text_selbst_fassung"] == 2
+
+
 # --- Ruhe ohne Player und Inhaltsrichtlinie -------------------------------------------------------------
 
 def test_ohne_player_bleibt_die_seite_ruhig(lauf, seite):
@@ -276,6 +311,13 @@ def test_ohne_player_bleibt_die_seite_ruhig(lauf, seite):
     seite.check("input[name='u-1'][value='passt']")
     assert _zahlen(seite)["passt"] == "1"
     assert not [m for m in seite.konsole if "pageerror" in m]
+
+
+def test_umlaute_anfuehrungszeichen_und_und_kommen_unverfaelscht_an(lauf, seite):
+    _oeffnen(seite, lauf["url"]["gemischt"])
+    assert probelauf.ANSCHNITT in seite.text_content("#szene-8")
+    assert "Eine große Schüssel und ein Tuch reichen." in seite.text_content("#szene-2")
+    assert "&amp;" in seite.content() and "&amp;amp;" not in seite.content()
 
 
 def test_keine_csp_verletzung(lauf, seite):

@@ -139,7 +139,8 @@
     if (!form) return;
     const schluessel = SPEICHER + wurzel.dataset.aid;
     const meldung = new URLSearchParams(window.location.search).get("m");
-    if (meldung === "abgabe" || meldung === "wuensche") {
+    // Nur die gelungene Abgabe leert; "Wuensche speichern" schickt keine Markierungen, die bleiben stehen.
+    if (meldung === "abgabe") {
       try { sessionStorage.removeItem(schluessel); } catch (_) { /* nichts zu leeren */ }
     } else {
       einsetzen(form, lesen(schluessel));

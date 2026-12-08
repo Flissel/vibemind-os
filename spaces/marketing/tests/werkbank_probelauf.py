@@ -70,6 +70,9 @@ def kennung(aid: str, wo) -> str:
 
 # --- Erfundene Daten -----------------------------------------------------------------------------------
 
+# Texte mit echten Umlauten; dieser zeigt zusaetzlich, dass Anfuehrungszeichen und & escaped ankommen.
+ANSCHNITT = 'Der erste Anschnitt zeigt, ob alles gepasst hat: "Brot & Butter" genügt.'
+
 def _szene(aid: str, nr: int, kurz: str, stand: str, sprechtext: str = "", dauer: float | None = None,
            **mehr) -> dict:
     fassung = mehr.pop("fassung", 1)
@@ -87,36 +90,36 @@ def _szene(aid: str, nr: int, kurz: str, stand: str, sprechtext: str = "", dauer
 def _gliederung(titel: str) -> dict:
     return {"titel": titel, "hook": "Gutes Brot braucht Zeit, aber keine Zauberei.",
             "stufen": [{"name": "Einstieg", "szenen": [{"kurz": "Was Sauerteig ist"}]},
-                       {"name": "Hauptteil", "szenen": [{"kurz": "Fuettern, ruhen, backen"}]}]}
+                       {"name": "Hauptteil", "szenen": [{"kurz": "Füttern, ruhen, backen"}]}]}
 
 
 def erfinden() -> dict[str, dict]:
     """aid -> {zeile, werk}: drei erfundene Videos der Firma alpha."""
     a = FERTIG
     fertig = [_szene(a, 1, "Der Ansatz", "fertig", "Mehl und Wasser, mehr braucht der Ansatz nicht.", 4),
-              _szene(a, 2, "Fuettern", "fertig", "Jeden Tag ein Loeffel Mehl, und der Ansatz wird kraeftig.", 5),
-              _szene(a, 3, "Die Ruhe", "fertig", "Zwoelf Stunden Ruhe geben dem Teig seinen Geschmack.", 6),
-              _szene(a, 4, "Backen", "fertig", "Heiss anbacken, dann sanft fertig backen.", 5)]
+              _szene(a, 2, "Füttern", "fertig", "Jeden Tag ein Löffel Mehl, und der Ansatz wird kräftig.", 5),
+              _szene(a, 3, "Die Ruhe", "fertig", "Zwölf Stunden Ruhe geben dem Teig seinen Geschmack.", 6),
+              _szene(a, 4, "Backen", "fertig", "Heiß anbacken, dann sanft fertig backen.", 5)]
     g = GEMISCHT
     gemischt = [
         _szene(g, 1, "Roggen oder Weizen", "fertig", "Roggen will Sauerteig, Weizen kommt auch ohne aus.", 5),
-        _szene(g, 2, "Die Schuessel", "clip_wartet", "Eine grosse Schuessel und ein Tuch reichen.", 4),
-        _szene(g, 3, "Die Temperatur", "text_wartet", "Bei warmer Kueche geht der Teig schneller."),
-        _szene(g, 4, "Das Falten", "clip_wartet", "Ich falte den Teig dreimal, mit nassen Haenden.", 6,
+        _szene(g, 2, "Die Schüssel", "clip_wartet", "Eine große Schüssel und ein Tuch reichen.", 4),
+        _szene(g, 3, "Die Temperatur", "text_wartet", "Bei warmer Küche geht der Teig schneller."),
+        _szene(g, 4, "Das Falten", "clip_wartet", "Ich falte den Teig dreimal, mit nassen Händen.", 6,
                fassung=2, text_selbst_fassung=2),
         _szene(g, 5, "Die Kruste", "text_ok", "Ein Schuss Wasser im Ofen macht die Kruste.",
                fehler="Der Clip wurde zu kurz."),
         _szene(g, 6, "Die Krume", "geplant", aufgegeben="Zweimal durchgefallen: die Zahl hatte keine Quelle."),
-        _szene(g, 7, "Das Abkuehlen", "wird_erzeugt", "Erst abkuehlen lassen, dann anschneiden."),
-        _szene(g, 8, "Der Anschnitt", "fertig", "Der erste Anschnitt zeigt, ob alles gepasst hat.", 5),
+        _szene(g, 7, "Das Abkühlen", "wird_erzeugt", "Erst abkühlen lassen, dann anschneiden."),
+        _szene(g, 8, "Der Anschnitt", "fertig", ANSCHNITT, 5),
         _szene(g, 9, "Aufbewahren", "geplant")]
     gemischt[1]["wuensche"] = [{"text": "etwas ruhiger sprechen"}]
     t = TEXTE
     texte = [_szene(t, nr, kurz, "text_wartet", satz) for nr, kurz, satz in (
-        (1, "Warum Sauerteig", "Sauerteig macht Brot bekoemmlich und haltbar."),
+        (1, "Warum Sauerteig", "Sauerteig macht Brot bekömmlich und haltbar."),
         (2, "Der erste Tag", "Am ersten Tag passiert scheinbar nichts."),
         (3, "Blasen", "Ab dem dritten Tag zeigen sich Blasen."),
-        (4, "Bereit zum Backen", "Riecht er saeuerlich und frisch, ist er bereit."))]
+        (4, "Bereit zum Backen", "Riecht er säuerlich und frisch, ist er bereit."))]
     grund = {"gliederung_stand": "text_ok", "gliederung_wunsch": "", "gliederung_aufgegeben": None,
              "quellen": [{"titel": "Backbuch", "stelle": "S. 12"}], "alle_fertig": False, "video_veraltet": False,
              "video_fehler": None, "hf_uebergaenge": []}
