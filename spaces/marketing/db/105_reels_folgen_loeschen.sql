@@ -7,10 +7,12 @@
 --     wartet ein Auftrag im Auftragsbuch (ergebnis.video = id, stand offen oder in_arbeit) -> "auftrag".
 --   * sales_behaelt: Sales braucht die Datei noch (Auftragsbuch erzeugt/wartet_freigabe/fertig, oder ein
 --     Versandauftrag offen/angenommen mit dieser Datei). Dann laesst die API die Dateien liegen.
---   * Die Medien-Zuordnung (marketing.medien_mandant) fassen die Loeschfunktionen NICHT an: keine Zeile hiesse
---     "Gemeinsam", also fuer alle Firmen sichtbar. Sie bleibt, bis die API die Datei nachweislich entfernt hat;
---     erst dann ruft die API medien_zuordnung_loeschen (nur Zeilen des eigenen Mandanten).
---   * Spur im audit_log ohne Titel (Mandant, Status, Dateien, sales_behaelt).
+--   * Die Medien-Zuordnung (marketing.medien_mandant) bleibt beim Loeschen IMMER stehen: keine Zeile hiesse
+--     "fuer alle Firmen sichtbar", und eine zweite API-Instanz auf einem anderen Rechner (eigener Medienordner,
+--     dieselbe Datenbank) kann noch eine Kopie der Datei haben. Eine verwaiste Zeile schadet nicht. Zeilen gehen
+--     nur weg, wenn die Firma selbst geloescht wird (094).
+--   * Spur im audit_log: Mandant, Status, Dateien, sales_behaelt. Der Titel steht nicht im payload, die
+--     Dateinamen enthalten aber das kurze Kennwort (slug) des Titels.
 --   * Reel-Bilder gehen per CASCADE mit, Nachfolger behalten ihre Zeile (vorgaenger wird per SET NULL leer).
 --   * Sammelfunktionen: alle fehlgeschlagenen (fehler, abgebrochen) des Mandanten, aelteste zuerst, je Zeile
 --     ueber die Einzelfunktion; Reels im Archiv bleiben. Antwort {"anzahl", "eintraege"}; in eintraege nur
@@ -107,23 +109,10 @@ BEGIN
   RETURN jsonb_build_object('anzahl', n, 'eintraege', e);
 END $$;
 
--- Medien-Zuordnung erst loeschen, wenn die Datei nachweislich weg ist (ruft die API danach). Nur Zeilen des
--- eigenen Mandanten; NULL oder leere Liste -> 0. Rueckgabe: Zahl der geloeschten Zeilen.
-CREATE OR REPLACE FUNCTION marketing.medien_zuordnung_loeschen(p_mandant text, p_namen text[]) RETURNS integer
-LANGUAGE plpgsql AS $$
-DECLARE n integer;
-BEGIN
-  IF p_mandant IS NULL OR coalesce(cardinality(p_namen), 0) = 0 THEN RETURN 0; END IF;
-  DELETE FROM marketing.medien_mandant WHERE dateiname = ANY(p_namen) AND mandant = p_mandant;
-  GET DIAGNOSTICS n = ROW_COUNT;
-  RETURN n;
-END $$;
-
 -- Funktionen sind standardmaessig fuer PUBLIC ausfuehrbar: nur die Marketing-API (Eigentuemerin) loescht.
 REVOKE ALL ON FUNCTION marketing.video_loeschen(uuid, text) FROM PUBLIC;
 REVOKE ALL ON FUNCTION marketing.ton_loeschen(uuid, text) FROM PUBLIC;
 REVOKE ALL ON FUNCTION marketing.video_loeschen_fehlgeschlagene(text) FROM PUBLIC;
 REVOKE ALL ON FUNCTION marketing.ton_loeschen_fehlgeschlagene(text) FROM PUBLIC;
-REVOKE ALL ON FUNCTION marketing.medien_zuordnung_loeschen(text, text[]) FROM PUBLIC;
 
 COMMIT;

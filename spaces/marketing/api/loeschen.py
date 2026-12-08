@@ -2,18 +2,27 @@
 
 Die Regeln stehen in Migration 105 (db/105_reels_folgen_loeschen.sql): nur der eigene Mandant, nur Erledigtes,
 kein laufender Neubau oder offener Auftrag; eine Absage ist ``{"ok": false, "grund": ...}`` (HTTP 200, keine
-Datei wird angefasst). Diese Schicht ruft nur die fuenf Funktionen der Migration auf, nie eigenes SQL auf Tabellen.
+Datei wird angefasst). Diese Schicht ruft nur die vier Loeschfunktionen der Migration auf, nie eigenes SQL auf
+Tabellen, und je Anfrage genau eine.
 
 Danach entfernt ``medienablage.entfernen`` die Dateien aus der Liste ``dateien``: immer aus der eigenen Ablage der
 Firma, aus der Ablage der Laeden nur, wenn Sales sie nicht mehr braucht (``sales_behaelt`` ausdruecklich falsch).
-Erst wenn eine Datei nachweislich nicht mehr bei den Laeden liegt, geht ihre Zuordnung Datei -> Firma weg
-(``medien_zuordnung_loeschen``) - keine Zeile hiesse dort "fuer alle Firmen sichtbar".
+
+Die Zuordnung Datei -> Firma (``marketing.medien_mandant``) bleibt IMMER stehen: keine Zeile hiesse "fuer alle
+Firmen sichtbar", und eine zweite API-Instanz auf einem anderen Rechner (eigener Medienordner, dieselbe Datenbank)
+kann noch eine Kopie der Datei haben - "hier nicht mehr da" beweist dort nichts. Eine verwaiste Zeile schadet nicht;
+Zeilen gehen nur mit der Firma selbst (094).
+
+Spur bei Teilfehlern (nur Art, Kurz-id oder Firma und Zahlen, nie Titel, Dateiname oder Pfad): fehlt eine Datei im
+vorhandenen Ordner der Firma, obwohl sie dort liegen sollte, und wenn die Antwort der DB-Funktion unbrauchbar ist,
+nachdem sie schon gelaufen ist (503).
 
 Schluessel: X-Pult-Key (MARKETING_PULT_KEY) wie alle Pult-Wege."""
 from __future__ import annotations
 
 import json
 import logging
+import os
 
 from fastapi import APIRouter, Body, Header, HTTPException
 
@@ -29,7 +38,14 @@ ARTEN = {"reel": "video", "folge": "ton"}
 _NICHT_ERREICHBAR = "Marketing-Datenbank nicht erreichbar"
 
 
-def _ergebnis(roh) -> dict:
+def _unbrauchbar(art: str, m: str) -> HTTPException:
+    """Die DB-Funktion ist gelaufen, ihre Antwort aber unbrauchbar: Eintraege koennen weg sein, Dateien liegen
+    noch. Eine Spur (Art und Firma), damit sich Reste finden lassen; dann 503."""
+    log.warning("Loeschen: %s der Firma %s - Antwort der Datenbank unbrauchbar, Dateien nicht angefasst", art, m)
+    return HTTPException(503, _NICHT_ERREICHBAR)
+
+
+def _ergebnis(roh, art: str, m: str) -> dict:
     """jsonb der DB-Funktion als dict (psql liefert es auch als JSON-Text); alles andere -> 503."""
     if isinstance(roh, str):
         try:
@@ -37,7 +53,7 @@ def _ergebnis(roh) -> dict:
         except ValueError:
             roh = None
     if not isinstance(roh, dict):
-        raise HTTPException(503, _NICHT_ERREICHBAR)
+        raise _unbrauchbar(art, m)
     return roh
 
 
@@ -50,21 +66,20 @@ def _behaelt(eintrag: dict) -> bool:
     return eintrag.get("sales_behaelt") is not False
 
 
-def _entfernen(m: str, dateien: list[str], behaelt: bool) -> int:
-    return sum(medienablage.entfernen(m, name, auch_laeden=not behaelt) for name in dateien)
+def _entfernen(m: str, dateien: list[str], behaelt: bool) -> tuple[int, int]:
+    """(entfernte Dateien insgesamt, Namen mit mindestens einem Treffer)."""
+    zahl = getroffen = 0
+    for name in dateien:
+        k = medienablage.entfernen(m, name, auch_laeden=not behaelt)
+        zahl += k
+        getroffen += k > 0
+    return zahl, getroffen
 
 
-def _zuordnung_freigeben(m: str, kandidaten: list[str]) -> None:
-    """Zuordnung Datei -> Firma nur fuer Dateien, die nachweislich nicht mehr bei den Laeden liegen. Scheitert der
-    Aufruf, bleibt die Zeile stehen (Datei bleibt firmenprivat); der Eintrag ist schon geloescht, also kein Fehler."""
-    frei = [n for n in dict.fromkeys(kandidaten) if medienablage.fehlt_in_laeden(n)]
-    if not frei:
-        return
-    try:
-        _schreiben(lambda: f"SELECT marketing.medien_zuordnung_loeschen({lit(m)}, "
-                           f"ARRAY[{', '.join(lit(n) for n in frei)}]::text[]) AS ergebnis")
-    except Exception:  # auch HTTPException aus _schreiben
-        log.warning("Loeschen: Zuordnung von %d Datei(en) der Firma %s nicht entfernt", len(frei), m)
+def _eigener_ordner_da(m: str) -> bool:
+    """Gibt es den Ordner der Firma in der eigenen Ablage? Nur dann muss dort je Name eine Kopie gelegen haben."""
+    w = medienablage.wurzel()
+    return w is not None and medienablage.firma_ok(m) and os.path.isdir(os.path.join(w, m))
 
 
 def _einzeln(art: str, aid: str, payload: dict, x_pult_key: str | None) -> dict:
@@ -73,14 +88,15 @@ def _einzeln(art: str, aid: str, payload: dict, x_pult_key: str | None) -> dict:
     a = _uuid_oder_404(aid)
     vorsatz = ARTEN[art]
     zeile = _schreiben(lambda: f"SELECT marketing.{vorsatz}_loeschen({lit(a)}::uuid, {lit(m)}) AS ergebnis")
-    erg = _ergebnis(zeile.get("ergebnis"))
+    erg = _ergebnis(zeile.get("ergebnis"), art, m)
     if erg.get("ok") is not True:
         return {"ok": False, "grund": str(erg.get("grund") or "")}
     behaelt = _behaelt(erg)
     dateien = _namen(erg.get("dateien"))
-    n = _entfernen(m, dateien, behaelt)
-    if not behaelt:
-        _zuordnung_freigeben(m, dateien)
+    n, getroffen = _entfernen(m, dateien, behaelt)
+    if getroffen < len(dateien) and _eigener_ordner_da(m):
+        log.warning("Loeschen: %s %s der Firma %s - Dateien erwartet %d, entfernt %d", art, a[:8], m,
+                    len(dateien), getroffen)
     log.info("Loeschen: %s %s der Firma %s, %d Datei(en) entfernt", art, a[:8], m, n)
     return {"ok": True, "grund": "", "dateien_entfernt": n, "sales_behaelt": behaelt}
 
@@ -90,21 +106,21 @@ def _aufraeumen(art: str, payload: dict, x_pult_key: str | None) -> dict:
     m = _mandant_pflicht(payload.get("mandant"))
     vorsatz = ARTEN[art]
     zeile = _schreiben(lambda: f"SELECT marketing.{vorsatz}_loeschen_fehlgeschlagene({lit(m)}) AS ergebnis")
-    erg = _ergebnis(zeile.get("ergebnis"))
+    erg = _ergebnis(zeile.get("ergebnis"), art, m)
     anzahl, eintraege = erg.get("anzahl"), erg.get("eintraege")
     # erst pruefen, dann Dateien anfassen: ein unklares Ergebnis entfernt nichts
     if isinstance(anzahl, bool) or not isinstance(anzahl, int) or not isinstance(eintraege, list):
-        raise HTTPException(503, _NICHT_ERREICHBAR)
-    k, kandidaten = 0, []
+        raise _unbrauchbar(art, m)
+    k = erwartet = getroffen = 0
     for e in eintraege:
         if not isinstance(e, dict):
             continue
-        behaelt = _behaelt(e)
         dateien = _namen(e.get("dateien"))
-        k += _entfernen(m, dateien, behaelt)
-        if not behaelt:
-            kandidaten.extend(dateien)
-    _zuordnung_freigeben(m, kandidaten)
+        n, g = _entfernen(m, dateien, _behaelt(e))
+        k, erwartet, getroffen = k + n, erwartet + len(dateien), getroffen + g
+    if getroffen < erwartet and _eigener_ordner_da(m):
+        log.warning("Loeschen: fehlgeschlagene %s der Firma %s - Dateien erwartet %d, entfernt %d", art, m,
+                    erwartet, getroffen)
     log.info("Loeschen: %d fehlgeschlagene %s der Firma %s, %d Datei(en) entfernt", anzahl, art, m, k)
     return {"anzahl": anzahl, "dateien_entfernt": k}
 

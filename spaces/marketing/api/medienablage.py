@@ -158,21 +158,6 @@ def entfernen(firma: str, name: str, auch_laeden: bool) -> int:
     return zahl
 
 
-def fehlt_in_laeden(name: str) -> bool:
-    """True nur, wenn nachweislich KEINE Datei dieses Namens mehr in der Ablage der Laeden liegt. Erst dann darf
-    die Zuordnung Datei -> Firma weg (keine Zeile heisst dort: fuer alle Firmen sichtbar). Im Zweifel False."""
-    if not name_ok(name):
-        return False
-    try:
-        laeden = _ordner_aus(LAEDEN_ENV)  # None auch, wenn der Ordner fehlt: dann nicht beweisbar
-        if laeden is None:
-            return False
-        # lexists: auch ein Link (selbst ein kaputter) zaehlt als "liegt noch da"
-        return not os.path.lexists(os.path.join(laeden, name))
-    except OSError:
-        return False
-
-
 def uebernehmen(paare: list[tuple[str, str]], ausfuehren: bool = False) -> dict:
     """(firma, name)-Paare aus der Ablage der Laeden in die eigene kopieren. Zaehlt kopiert/schon_da/fehlt/
     ungueltig; ohne `ausfuehren` wird nur gezaehlt (kopiert = wuerde kopiert)."""

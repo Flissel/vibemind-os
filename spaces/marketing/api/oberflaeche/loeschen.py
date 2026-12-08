@@ -6,7 +6,8 @@ erst der zweite Klick "Endgültig löschen" schickt das Formular. Der Reiter "Fe
 Podcast-Seite haben dazu einen Sammelknopf, dessen Rueckfrage die Zahl nennt. Kein Skript, keine neue Seite.
 
 Loeschen kostet nichts: es steht NICHT hinter dem Kosten-Schalter (MARKETING_BESTELLEN), aber hinter
-denselben Schutz wie jedes andere Formular (Schluessel, CSRF, Firma aus dem Cookie). Geschrieben wird nur
+denselben Schutz wie jedes andere Formular (Schluessel, CSRF, Firma aus dem Cookie). Der Sammelknopf ist dazu an
+die Firma gebunden, fuer die seine Rueckfrage gezeigt wurde (verstecktes Feld "firma"). Geschrieben wird nur
 ueber die Pult-Wege in api/loeschen.py; welche Eintraege sich loeschen lassen, entscheidet dort die
 Datenbank (Migration 105). Eine Absage (ok false mit Grund) zeigt diese Seite als Ablehnung mit dem
 uebersetzten Grund, nicht als Fehler."""
@@ -45,6 +46,7 @@ TEXTE = {
         "g_neubau": "Für dieses Reel läuft gerade ein neuer Bau. Danach lässt es sich löschen.",
         "g_auftrag": "Das Reel gehört zu einem laufenden Auftrag aus Sales. Danach lässt es sich löschen.",
         "g_sonst": "Das Löschen hat nicht geklappt. Bitte noch einmal versuchen.",
+        "g_firma": "Die Firma wurde inzwischen gewechselt. Bitte die Seite neu laden und noch einmal bestätigen.",
     },
     "en": {
         "loeschen": "Delete",
@@ -63,6 +65,7 @@ TEXTE = {
         "g_neubau": "A rebuild of this reel is in progress. You can delete it afterwards.",
         "g_auftrag": "This reel belongs to a running Sales job. You can delete it afterwards.",
         "g_sonst": "Deleting didn't work. Please try again.",
+        "g_firma": "The company was switched in the meantime. Please reload the page and confirm again.",
     },
 }
 
@@ -97,11 +100,14 @@ def knopf(k: Kontext, art: str, a: dict, stand: dict | None = None, reiter: str 
 
 
 def sammel(k: Kontext, art: str, anzahl: int) -> str:
-    """Sammelknopf "Alle fehlgeschlagenen löschen"; die Rueckfrage nennt die Zahl."""
+    """Sammelknopf "Alle fehlgeschlagenen löschen"; die Rueckfrage nennt die Zahl. Das Formular traegt die Firma,
+    fuer die die Seite gezeigt wurde: wechselt sie inzwischen (anderer Tab), lehnt der POST ab, statt die
+    fehlgeschlagenen der anderen Firma zu loeschen."""
     if anzahl <= 0:
         return ""
     return (f'<details class="aufklapp loeschen alle"><summary>{e(k.t(TEXTE, "alle"))}</summary>'
             f'<form method="post" action="{e(_seite(art))}/aufraeumen" class="anlegen">{bestellen._csrf()}'
+            f'<input type="hidden" name="firma" value="{e(str(k.firma or ""))}">'
             f'<p class="meta">{e(k.t(TEXTE, "alle_frage", n=anzahl))}</p>'
             f'<button type="submit" class="gefahr">{e(k.t(TEXTE, "alle_los", n=anzahl))}</button></form></details>')
 
@@ -165,9 +171,13 @@ async def folge_loeschen(request: Request, aid: str) -> Response:
 
 
 async def _aufraeumen(request: Request, art: str) -> tuple[Response | None, int]:
-    fehler, s, _form, firma = await _anfang(request)
+    fehler, s, form, firma = await _anfang(request)
     if fehler is not None:
         return fehler, 0
+    # nur fuer die Firma, fuer die die Rueckfrage gezeigt wurde; fehlt das Feld oder ist es leer: auch ablehnen
+    gezeigt = form.get("firma")
+    if not isinstance(gezeigt, str) or not gezeigt or gezeigt != firma:
+        return huelle.abgelehnt(s, tx(s, "g_firma")), 0
     try:
         n = await run_in_threadpool(daten.reels_aufraeumen if art == "reel" else daten.folgen_aufraeumen,
                                     str(firma))

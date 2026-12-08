@@ -1,8 +1,9 @@
 """Marketing, Loeschen von Reels und Folgen: Dateien eines geloeschten Auftrags aus der Medienablage entfernen
-(api/medienablage.py, `entfernen` und `fehlt_in_laeden`). Nur erfundene Dateien unter tmp_path."""
+(api/medienablage.py, `entfernen`). Nur erfundene Dateien unter tmp_path."""
 from __future__ import annotations
 
 import logging
+import os
 
 import pytest
 
@@ -106,44 +107,25 @@ def test_entfernen_legt_keinen_firmenordner_an(ordner):
     assert not (eigen / "beta").exists() and not (laeden / REEL).exists()
 
 
-def test_fehlt_in_laeden_datei_liegt_oder_ist_weg(ordner):
-    laeden, _ = ordner
-    _anlegen(laeden / FOLGE)
-    assert medienablage.fehlt_in_laeden(FOLGE) is False
-    (laeden / FOLGE).unlink()
-    assert medienablage.fehlt_in_laeden(FOLGE) is True
-
-
-def test_fehlt_in_laeden_ohne_ordner_nicht_beweisbar(ordner, tmp_path, monkeypatch):
-    monkeypatch.delenv(medienablage.LAEDEN_ENV)
-    assert medienablage.fehlt_in_laeden(FOLGE) is False
-    monkeypatch.setenv(medienablage.LAEDEN_ENV, str(tmp_path / "gibt-es-nicht"))
-    assert medienablage.fehlt_in_laeden(FOLGE) is False
-    (tmp_path / "eine-datei").write_bytes(b"probe")
-    monkeypatch.setenv(medienablage.LAEDEN_ENV, str(tmp_path / "eine-datei"))
-    assert medienablage.fehlt_in_laeden(FOLGE) is False
-
-
-@pytest.mark.parametrize("name", ["../x.mp4", "foto.png", REEL + "/..", None])
-def test_fehlt_in_laeden_ungueltiger_name(ordner, name):
-    assert medienablage.fehlt_in_laeden(name) is False
-
-
-def test_fehlt_in_laeden_oserror_ist_false(ordner, monkeypatch):
-    def wirft(pfad):
-        raise OSError("kaputt")
-    monkeypatch.setattr(medienablage.os.path, "lexists", wirft)
-    assert medienablage.fehlt_in_laeden(FOLGE) is False
-
-
-def test_fehlt_in_laeden_nach_entfernen(ordner, monkeypatch):
+def test_entfernen_laesst_ordner_mit_dateinamen_stehen(ordner):
+    # ein Ordner, der wie eine gueltige Datei heisst, ist keine Datei: bleibt stehen, zaehlt 0
     laeden, eigen = ordner
-    _anlegen(laeden / REEL, eigen / "alpha" / REEL, laeden / POSTER)
-    assert medienablage.entfernen("alpha", REEL, True) == 2
-    assert medienablage.fehlt_in_laeden(REEL) is True
+    for o in (laeden / REEL, eigen / "alpha" / REEL):
+        o.mkdir()
+        (o / "drin.txt").write_bytes(b"probe")
+    assert medienablage.entfernen("alpha", REEL, True) == 0
+    assert (laeden / REEL / "drin.txt").is_file() and (eigen / "alpha" / REEL / "drin.txt").is_file()
 
-    def wirft(pfad):
-        raise PermissionError(13, "verweigert", str(pfad))
-    monkeypatch.setattr(medienablage.os, "remove", wirft)
-    assert medienablage.entfernen("alpha", POSTER, True) == 0
-    assert medienablage.fehlt_in_laeden(POSTER) is False
+
+def test_entfernen_laesst_link_mit_dateinamen_stehen(ordner, tmp_path):
+    # ein Link mit gueltigem Namen wird nicht entfernt, sein Ziel auch nicht
+    laeden, eigen = ordner
+    ziel = tmp_path / "ziel.mp4"
+    ziel.write_bytes(b"probe")
+    try:
+        os.symlink(ziel, laeden / REEL)
+        os.symlink(ziel, eigen / "alpha" / REEL)
+    except (OSError, NotImplementedError) as f:
+        pytest.skip(f"Links lassen sich hier nicht anlegen ({type(f).__name__})")
+    assert medienablage.entfernen("alpha", REEL, True) == 0
+    assert (laeden / REEL).is_symlink() and (eigen / "alpha" / REEL).is_symlink() and ziel.is_file()

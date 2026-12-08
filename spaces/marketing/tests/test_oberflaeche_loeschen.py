@@ -262,18 +262,64 @@ def test_reels_ohne_fehlgeschlagene_kein_sammelknopf(c, a):
 
 def test_reels_aufraeumen(c, a):
     a.anzahl = 12
-    r = _post(c, "/oberflaeche/reels/aufraeumen", {})
+    r = _post(c, "/oberflaeche/reels/aufraeumen", {"firma": "alpha"})
     assert r.status_code == 303 and r.headers["location"] == "/oberflaeche/reels?reiter=fehler&aufgeraeumt=12"
     assert a.von("reels_aufraeumen") == [("alpha",)]
 
 
 def test_reels_aufraeumen_schutz_und_fehler(c, a):
-    assert _post(c, "/oberflaeche/reels/aufraeumen", {}, csrf=False).status_code == 403
-    assert c.post("/oberflaeche/reels/aufraeumen", data={"csrf": huelle.csrf_marke()},
+    assert _post(c, "/oberflaeche/reels/aufraeumen", {"firma": "alpha"}, csrf=False).status_code == 403
+    assert c.post("/oberflaeche/reels/aufraeumen", data={"csrf": huelle.csrf_marke(), "firma": "alpha"},
                   follow_redirects=False).status_code == 401
     assert "reels_aufraeumen" not in a.namen()
     a.fehler["reels_aufraeumen"] = daten.DatenFehler("nicht_erreichbar")
-    assert _post(c, "/oberflaeche/reels/aufraeumen", {}).status_code == 503
+    assert _post(c, "/oberflaeche/reels/aufraeumen", {"firma": "alpha"}).status_code == 503
+
+
+# Sammelknopf an die Firma gebunden, fuer die die Rueckfrage gezeigt wurde (Firma in einem anderen Tab gewechselt)
+FIRMA_GEWECHSELT = ("Die Firma wurde inzwischen gewechselt. Bitte die Seite neu laden und noch einmal bestätigen.",
+                    "The company was switched in the meantime. Please reload the page and confirm again.")
+ZWEI_FIRMEN = [{"id": "alpha", "name": "Alpha", "aktiv": True}, {"id": "beta", "name": "Beta", "aktiv": True}]
+SAMMELWEGE = [("/oberflaeche/reels/aufraeumen", "reels_aufraeumen"),
+              ("/oberflaeche/podcast/aufraeumen", "folgen_aufraeumen")]
+
+
+@pytest.mark.parametrize("pfad, art", [("/oberflaeche/reels?reiter=fehler", "reels"),
+                                       ("/oberflaeche/podcast", "podcast")])
+@pytest.mark.parametrize("firma", ["alpha", "beta"])
+def test_sammelknopf_traegt_die_firma_der_seite(c, a, pfad, art, firma):
+    a.firmen = ZWEI_FIRMEN
+    seite = _seite(c, pfad, cookies={"mk_firma": firma})
+    (block,) = [b for b in _bloecke(seite) if f"/oberflaeche/{art}/aufraeumen" in b]
+    assert re.search(rf'<form method="post" action="/oberflaeche/{art}/aufraeumen"[^>]*>.*?'
+                     rf'<input type="hidden" name="firma" value="{firma}">.*?</form>', block, re.S)
+    # die Einzelknoepfe bleiben ohne Firmenfeld (die id bindet sie)
+    assert all('name="firma"' not in b for b in _bloecke(seite) if "/aufraeumen" not in b)
+
+
+def test_sammelknopf_firma_maskiert(a):
+    k = huelle.Kontext(request=None, sprache="de", firma='a"><script>')
+    html = loeschen.sammel(k, "reel", 2)
+    assert "<script" not in html and 'name="firma" value="a&quot;&gt;&lt;script&gt;"' in html
+
+
+@pytest.mark.parametrize("pfad, name", SAMMELWEGE)
+def test_sammelweg_mit_passender_firma(c, a, pfad, name):
+    a.firmen = ZWEI_FIRMEN
+    r = _post(c, pfad, {"firma": "beta"}, cookies={"mk_firma": "beta"})
+    assert r.status_code == 303 and a.von(name) == [("beta",)]
+
+
+@pytest.mark.parametrize("pfad, name", SAMMELWEGE)
+@pytest.mark.parametrize("werte", [{"firma": "beta"}, {"firma": ""}, {}, {"firma": "Alpha"}])
+@pytest.mark.parametrize("cookies, text", [(ALPHA, FIRMA_GEWECHSELT[0]), (EN, FIRMA_GEWECHSELT[1])],
+                         ids=["de", "en"])
+def test_sammelweg_andere_firma_wird_abgelehnt(c, a, pfad, name, werte, cookies, text):
+    # Rueckfrage im alten Tab fuer beta gezeigt, inzwischen alpha gewaehlt (oder Feld leer/fehlt): nichts loeschen
+    a.firmen = ZWEI_FIRMEN
+    r = _post(c, pfad, werte, cookies=cookies)
+    assert r.status_code == 422 and text in r.text and "location" not in r.headers
+    assert name not in a.namen()
 
 
 @pytest.mark.parametrize("abfrage, satz", [("aufgeraeumt=0", "Es gab nichts zu löschen."),
@@ -353,7 +399,7 @@ def test_folge_loeschen_daten_fehler(c, a):
 @pytest.mark.parametrize("n", [0, 1, 12])
 def test_folgen_aufraeumen_und_meldung(c, a, n):
     a.anzahl = n
-    r = _post(c, "/oberflaeche/podcast/aufraeumen", {})
+    r = _post(c, "/oberflaeche/podcast/aufraeumen", {"firma": "alpha"})
     assert r.status_code == 303 and r.headers["location"] == f"/oberflaeche/podcast?aufgeraeumt={n}"
     assert a.von("folgen_aufraeumen") == [("alpha",)]
     satz = {0: "Es gab nichts zu löschen.", 1: "1 Eintrag gelöscht.", 12: "12 Einträge gelöscht."}[n]
