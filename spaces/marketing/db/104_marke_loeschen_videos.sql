@@ -3,10 +3,17 @@
 -- erweitert; die Werkbank-Tabellen kamen danach (099: video_werke, video_szenen, video_vorschlaege; 102:
 -- video_hf_clips). Die Funktion loescht im replica-Modus, dort greift kein Fremdschluessel - ohne diese Zeilen
 -- blieben nach dem Loeschen einer Marke Waisen in der Werkbank stehen.
---   * Rumpf = Stand 095, dazu: abgelehnt, solange eine Szene oder ein Higgsfield-Clip eines Werks der Marke
---     ausgeliehen ist (vergeben_bis in der Zukunft: ein Arbeiter erzeugt oder bestellt gerade).
+--   * Rumpf = Stand 095, dazu abgelehnt, solange
+--       - eine Szene oder ein Higgsfield-Clip eines Werks der Marke ausgeliehen ist (vergeben_bis in der Zukunft:
+--         ein Arbeiter erzeugt oder bestellt gerade),
+--       - ein Higgsfield-Clip auf bestellt steht (bei Higgsfield bezahlt und in Arbeit; 102 legt die Leihe nach dem
+--         Vermerken der Nummer absichtlich in die Vergangenheit),
+--       - ein Auftrag der Marke an Marketing im Auftragsbuch ausgeliehen ist (in_arbeit, vergeben_bis in der Zukunft).
 --   * Geloescht werden Clips, Vorschlaege, Szenen und Werke der Marke, Kinder vor Eltern. Die Zeilen im
---     Auftragsbuch (auftrag.auftraege) bleiben stehen: das Buch gehoert allen Laeden, nicht der Marke.
+--     Auftragsbuch (auftrag.auftraege) bleiben stehen: das Buch gehoert allen Laeden, nicht der Marke. Offene und
+--     laufende Auftraege der Marke an Marketing werden aber mit dem Grund 'Marke geloescht' auf fehler gesetzt
+--     (Zahl unter auftraege_geschlossen) - sonst nimmt der Arbeiter sie wieder und legt ueber video_werk_beginnen
+--     Werkbank-Zeilen fuer eine Marke an, die es nicht mehr gibt.
 -- Rechte: wie 094 - kein SECURITY DEFINER, keine eigenen GRANTs (die Pult-API laeuft als Eigentuemerin).
 BEGIN;
 
@@ -37,7 +44,9 @@ BEGIN
      OR EXISTS (SELECT 1 FROM marketing.video_szenen s JOIN marketing.video_werke w ON w.auftrag = s.auftrag
               WHERE w.mandant = p_mandant AND s.vergeben_bis > now())
      OR EXISTS (SELECT 1 FROM marketing.video_hf_clips h JOIN marketing.video_werke w ON w.auftrag = h.auftrag
-              WHERE w.mandant = p_mandant AND h.vergeben_bis > now()) THEN
+              WHERE w.mandant = p_mandant AND (h.vergeben_bis > now() OR h.stand = 'bestellt'))
+     OR EXISTS (SELECT 1 FROM auftrag.auftraege WHERE mandant = p_mandant AND an = 'marketing'
+              AND stand = 'in_arbeit' AND vergeben_bis > now()) THEN
     RAISE EXCEPTION 'Ein Auftrag dieser Marke laeuft gerade - danach erneut versuchen';
   END IF;
 
@@ -96,6 +105,14 @@ BEGIN
   GET DIAGNOSTICS k = ROW_COUNT; n := n || jsonb_build_object('video_auftraege', k);
   DELETE FROM marketing.medien_mandant WHERE mandant = p_mandant;
   GET DIAGNOSTICS k = ROW_COUNT; n := n || jsonb_build_object('medien_mandant', k);
+
+  -- Offene Auftraege der Marke an Marketing schliessen (nicht loeschen), sonst baut der Arbeiter die Werkbank neu
+  UPDATE auftrag.auftraege
+     SET stand = 'fehler', fehler = 'Marke geloescht', vergeben_bis = NULL, geaendert = now(),
+         verlauf = array_append(verlauf, jsonb_build_object('stand', 'fehler', 'zeit', now(),
+                                                            'fehler', 'Marke geloescht'))
+   WHERE mandant = p_mandant AND an = 'marketing' AND stand IN ('offen', 'in_arbeit');
+  GET DIAGNOSTICS k = ROW_COUNT; n := n || jsonb_build_object('auftraege_geschlossen', k);
 
   -- Video-Werkbank (099, 102), Kinder vor Eltern; die Zeilen im Auftragsbuch bleiben
   DELETE FROM marketing.video_hf_clips h USING marketing.video_werke w

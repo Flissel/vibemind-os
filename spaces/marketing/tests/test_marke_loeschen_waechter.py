@@ -11,12 +11,14 @@ Firmenbezug hat eine Tabelle des Schemas marketing, die
     099 bei video_werke), oder
   * mittelbar: eine Spalte mit REFERENCES marketing.<tabelle>, wobei <tabelle> Firmenbezug hat (Huelle).
 Tabellen, die eine spaetere Migration mit DROP TABLE entfernt, zaehlen nicht.
+Nicht sehen kann der Leser: ALTER TABLE ... RENAME TO, Verweise, die in DO-Bloecken oder per dynamischem SQL
+entstehen, Kind-Tabellen, die ohne Fremdschluessel an einer Tabelle mit Firmenbezug haengen, und Firmen-Spalten,
+die nicht mandant heissen.
 """
 import re
 from pathlib import Path
 
 DB = Path(__file__).resolve().parents[1] / "db"
-FUNKTION = "CREATE OR REPLACE FUNCTION marketing.pult_mandant_loeschen"
 
 # {tabelle: grund}. Nur fuer Tabellen, die nachweislich bleiben sollen oder anders geraeumt werden; der Grund
 # belegt das aus dem Kommentar der Migration. mandanten selbst braucht keinen Eintrag (wird am Ende geloescht).
@@ -29,7 +31,8 @@ _KOPF_ALTER = re.compile(r"\s*ALTER\s+TABLE\s+(?:IF\s+EXISTS\s+)?(?:ONLY\s+)?mar
 _KOPF_DROP = re.compile(r"\s*DROP\s+TABLE\s+(?:IF\s+EXISTS\s+)?(.*)", re.I | re.DOTALL)
 _VERWEIS = re.compile(r"REFERENCES\s+marketing\.(\w+)", re.I)
 _MANDANT_CREATE = re.compile(r"[(,]\s*mandant\s+\w", re.I)
-_MANDANT_ALTER = re.compile(r"ADD\s+COLUMN\s+(?:IF\s+NOT\s+EXISTS\s+)?mandant\s+\w", re.I)
+_MANDANT_ALTER = re.compile(r"ADD\s+(?:COLUMN\s+)?(?:IF\s+NOT\s+EXISTS\s+)?mandant\s+\w", re.I)
+_FUNKTION_KOPF = re.compile(r"\bCREATE\s+(?:OR\s+REPLACE\s+)?FUNCTION\s+marketing\.pult_mandant_loeschen\s*\(", re.I)
 
 
 def _migrationen() -> list[Path]:
@@ -87,16 +90,26 @@ def tabellen_mit_firmenbezug() -> dict[str, str]:
     return firmenbezug(lesen([(p.name, p.read_text(encoding="utf-8")) for p in _migrationen()]))
 
 
-def hoechste_loesch_migration() -> tuple[Path, str]:
-    """(Datei, Rumpf) der hoechsten Migration, die pult_mandant_loeschen (neu) definiert."""
-    treffer = [p for p in _migrationen() if FUNKTION in p.read_text(encoding="utf-8")]
+def loesch_rumpf(text: str) -> str | None:
+    """Rumpf der letzten Definition von pult_mandant_loeschen in einer Datei (bis zum schliessenden $tag$), sonst None.
+    Gesucht wird im Text ohne Kommentare und Zeichenketten; eine blosse Erwaehnung im Kommentar zaehlt nicht."""
+    koepfe = list(_FUNKTION_KOPF.finditer(_ausblenden(text)))
+    if not koepfe:
+        return None
+    for m in _UNSICHTBAR.finditer(text, koepfe[-1].end()):
+        if m.group(0).startswith("$"):
+            tag = "$" + (m.group(1) or "") + "$"
+            return m.group(0)[len(tag):-len(tag)]
+    return None
+
+
+def hoechste_loesch_migration(dateien: list[tuple[str, str]] | None = None) -> tuple[str, str]:
+    """(Dateiname, Rumpf) der hoechsten Migration, die pult_mandant_loeschen (neu) definiert."""
+    if dateien is None:
+        dateien = [(p.name, p.read_text(encoding="utf-8")) for p in _migrationen()]
+    treffer = [(name, rumpf) for name, text in dateien if (rumpf := loesch_rumpf(text)) is not None]
     assert treffer, "keine Migration definiert pult_mandant_loeschen"
-    datei = treffer[-1]
-    text = datei.read_text(encoding="utf-8")
-    start = text.index(FUNKTION)
-    tag = re.compile(r"\$(\w*)\$").search(text, start)
-    ende = text.index(tag.group(0), tag.end())
-    return datei, text[tag.end():ende]
+    return treffer[-1]
 
 
 def _geloescht(rumpf: str) -> set[str]:
@@ -108,11 +121,25 @@ def _geloescht(rumpf: str) -> set[str]:
 def test_hoechste_loesch_migration_wird_gefunden_und_gelesen():
     datei, rumpf = hoechste_loesch_migration()
     nummern = [int(p.name.split("_", 1)[0]) for p in _migrationen()
-               if FUNKTION in p.read_text(encoding="utf-8")]
-    assert int(datei.name.split("_", 1)[0]) == max(nummern) >= 104
+               if loesch_rumpf(p.read_text(encoding="utf-8")) is not None]
+    assert nummern[:2] == [94, 95]
+    assert int(datei.split("_", 1)[0]) == max(nummern) >= 104
     assert "DELETE FROM marketing.mandanten WHERE id = p_mandant" in rumpf
     assert rumpf.rstrip().endswith("END")      # bis zum schliessenden $$, nicht weiter
     assert "COMMIT" not in rumpf
+
+
+def test_hoechste_loesch_migration_zaehlt_keine_kommentare_und_kennt_jede_schreibweise():
+    echt = "CREATE OR REPLACE FUNCTION marketing.pult_mandant_loeschen(p text) RETURNS jsonb AS $$ alt $$;"
+    nur_kommentar = "-- spaeter: CREATE OR REPLACE FUNCTION marketing.pult_mandant_loeschen(p text) $$ x $$\nSELECT 1;"
+    klein = "create function  marketing.pult_mandant_loeschen (p text) returns jsonb\nas $f$ neu $f$;"
+    assert hoechste_loesch_migration([("901_a.sql", echt), ("902_b.sql", nur_kommentar)]) == ("901_a.sql", " alt ")
+    assert hoechste_loesch_migration([("901_a.sql", echt), ("903_c.sql", klein)]) == ("903_c.sql", " neu ")
+
+
+def test_leser_sieht_add_ohne_column():
+    sql = "ALTER TABLE marketing.gamma ADD mandant text;\nCREATE TABLE marketing.gamma_teil (g uuid REFERENCES marketing.gamma(id));"
+    assert set(firmenbezug(lesen([("904_d.sql", sql)]))) == {"gamma", "gamma_teil"}
 
 
 def test_leser_findet_direkt_mittelbar_und_alter_table():
@@ -164,7 +191,7 @@ def test_jede_tabelle_mit_firmenbezug_wird_geloescht():
     geloescht = _geloescht(rumpf)
     fehlend = {t: s for t, s in tabellen_mit_firmenbezug().items() if t not in geloescht and t not in AUSNAHMEN}
     assert not fehlend, (
-        f"pult_mandant_loeschen ({datei.name}) loescht diese Tabellen mit Firmenbezug nicht: "
+        f"pult_mandant_loeschen ({datei}) loescht diese Tabellen mit Firmenbezug nicht: "
         + ", ".join(f"{t} ({s})" for t, s in fehlend.items())
         + ". Loesche sie in einer neuen Migration mit erweiterter pult_mandant_loeschen (Kinder vor Eltern) "
         "oder nimm sie mit belegtem Grund in AUSNAHMEN auf.")

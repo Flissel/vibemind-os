@@ -100,13 +100,48 @@ def test_auftragsbuch_bleibt():
         assert "auftrag.auftraege" not in anweisung, anweisung
 
 
-def test_laufende_leihe_sperrt():
+def _sperre() -> str:
     r = re.sub(r"\s+", " ", _rumpf(_sql()))
-    sperre = r[:r.index("Ein Auftrag dieser Marke laeuft gerade - danach erneut versuchen")]
+    return r[:r.index("Ein Auftrag dieser Marke laeuft gerade - danach erneut versuchen")]
+
+
+def test_laufende_leihe_sperrt():
+    sperre = _sperre()
     assert re.search(r"EXISTS \(SELECT 1 FROM marketing\.video_szenen s JOIN marketing\.video_werke w "
                      r"ON w\.auftrag = s\.auftrag WHERE w\.mandant = p_mandant AND s\.vergeben_bis > now\(\)\)", sperre)
+
+
+def test_bestellter_clip_sperrt_auch_ohne_leihe():
+    # 102: video_hf_auftrag_merken legt die Leihe absichtlich in die Vergangenheit; bestellt ist bezahlt.
     assert re.search(r"EXISTS \(SELECT 1 FROM marketing\.video_hf_clips h JOIN marketing\.video_werke w "
-                     r"ON w\.auftrag = h\.auftrag WHERE w\.mandant = p_mandant AND h\.vergeben_bis > now\(\)\)", sperre)
+                     r"ON w\.auftrag = h\.auftrag WHERE w\.mandant = p_mandant "
+                     r"AND \(h\.vergeben_bis > now\(\) OR h\.stand = 'bestellt'\)\)", _sperre())
+
+
+def test_ausgeliehener_auftrag_im_auftragsbuch_sperrt():
+    assert ("EXISTS (SELECT 1 FROM auftrag.auftraege WHERE mandant = p_mandant AND an = 'marketing' "
+            "AND stand = 'in_arbeit' AND vergeben_bis > now())") in _sperre()
+
+
+def _schliessen(r: str) -> str:
+    treffer = re.findall(r"UPDATE auftrag\.auftraege\b[^;]*;", r)
+    assert len(treffer) == 1, treffer
+    return treffer[0]
+
+
+def test_offene_auftraege_der_marke_werden_geschlossen_nicht_geloescht():
+    r = re.sub(r"\s+", " ", _rumpf(_sql()))
+    u = _schliessen(r)
+    assert "WHERE mandant = p_mandant AND an = 'marketing' AND stand IN ('offen', 'in_arbeit')" in u
+    assert "SET stand = 'fehler', fehler = 'Marke geloescht', vergeben_bis = NULL, geaendert = now()" in u
+    assert ("verlauf = array_append(verlauf, jsonb_build_object('stand', 'fehler', 'zeit', now(), "
+            "'fehler', 'Marke geloescht'))") in u
+    stelle = r.index(u)
+    assert stelle < r.index("DELETE FROM marketing.video_hf_clips") < r.index("DELETE FROM marketing.mandanten")
+    assert stelle > r.index("set_config('session_replication_role', 'replica', true)")
+    nach = r[stelle + len(u):]
+    assert nach.lstrip().startswith(
+        "GET DIAGNOSTICS k = ROW_COUNT; n := n || jsonb_build_object('auftraege_geschlossen', k);")
 
 
 def test_verify_104_inhalt():
@@ -121,3 +156,8 @@ def test_verify_104_inhalt():
         assert tabelle in v, tabelle
     assert "auftrag.auftraege" in v
     assert "interval '5 min'" in v
+    assert "auftraege_geschlossen" in v
+    assert "Marke geloescht" in v
+    assert "cardinality(verlauf)" in v
+    assert "probe_104_andere" in v               # Auftrag einer anderen Marke bleibt unberuehrt
+    assert "'marketing', 'sales'" in v           # Auftrag der Marke an einen anderen Empfaenger bleibt
