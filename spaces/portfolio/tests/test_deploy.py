@@ -447,6 +447,14 @@ def test_runbook_schluessel_bleibt_beim_betreiber() -> None:
     text = RUNBOOK.read_text(encoding="utf-8")
     assert text.count("> laufzeit/abo-schluessel") == 1
     assert "nie ins Repo" in selbst[0]
+    # Beim Einfuegen steht der Wert nicht auf dem Bildschirm: `read -s` statt `cat >` oder einer Eingabe mit Echo, und
+    # weiter nur ueber das eingebaute `printf` (in keiner Prozessliste).
+    lesen = r"""IFS= read -rs w; printf '%s\n' "$w" """
+    for schritt in selbst:
+        assert lesen in schritt and "unset w )" in schritt, schritt[:80]
+    assert lesen + "> laufzeit/abo-schluessel" in selbst[0]
+    assert lesen + "| docker exec -i portfolio python -m spaces.portfolio.deploy.rauchprobe" in selbst[1]
+    assert "cat >" not in text and "Strg-D" not in text
 
 
 def test_runbook_jeder_compose_befehl_setzt_den_tag() -> None:
@@ -487,11 +495,19 @@ def test_runbook_scharf_mit_eigenem_ja_und_ohne_melden() -> None:
     stufe5 = _stufe(STUFEN[4])
     [scharf] = [i for i, s in enumerate(stufe5) if "STUFE_PORTFOLIO=scharf" in s]
     assert stufe5[scharf].split(". ", 1)[1].startswith(JA)
-    assert "up -d --no-deps portfolio" in stufe5[scharf]
     davor = stufe5[scharf - 1]
     assert LIEST in davor and "VIBEMIND_ZUGANG_URL" in davor and "/gesund" in davor
+    # Wechsel und Start sind zwei Schritte, jeder mit eigenem Ja und eigenem Rueckweg.
+    [start] = [i for i, s in enumerate(stufe5) if "up -d --no-deps portfolio" in s]
+    assert start == scharf + 1 and stufe5[start].split(". ", 1)[1].startswith(JA)
+    assert "docker compose" not in stufe5[scharf] and "=scharf" not in stufe5[start]
     rueckweg = _schritte(abschnitte["Rückweg"], r"- ")
-    assert any("STUFE_PORTFOLIO=aus" in p and "docker compose down" in p for p in rueckweg)
+    [stoppen] = [i for i, p in enumerate(rueckweg) if "docker compose down" in p]
+    [aus] = [i for i, p in enumerate(rueckweg) if "STUFE_PORTFOLIO=aus" in p]
+    assert stoppen < aus and "STUFE_PORTFOLIO" not in rueckweg[stoppen] and "docker compose" not in rueckweg[aus]
+    assert f"der {('erste', 'zweite', 'dritte', 'vierte')[aus]} Punkt unter „Rückweg“" in stufe5[scharf]
+    assert f"der {('erste', 'zweite', 'dritte', 'vierte')[stoppen]} Punkt unter „Rückweg“" in stufe5[start]
+    assert "Stufe 5, Schritt 5" in rueckweg[aus] and "Stufe 5, Schritt 6" in rueckweg[stoppen]
     werte = db_portfolio.werte_lesen(WERTE)
     assert werte["VIBEMIND_ZUGANG_STUFE_PORTFOLIO"] == "aus"
 
@@ -529,6 +545,21 @@ def test_runbook_weg_zum_agenten_nur_mit_platzhaltern() -> None:
     assert "Seiten und Daten" in flach and "nicht_erreichbar" in flach and "ohne Läufe des Agenten" in flach
     assert not re.search(r"\d{3,}", text.replace("127.0.0.1", "").replace("umask 077", ""))
     from spaces.portfolio.dienst_gespraech import NICHT_ERREICHBAR  # noqa: F401  (der Grund ist gebaut)
+
+
+def test_runbook_platzhalter_der_datenbank_gelten_vor_den_werten() -> None:
+    """`<psql>` braucht `<db-container>` und `<db-name>` schon in Stufe 1, Schritt 2; `laufzeit/werte.env` gibt es erst
+    ab Schritt 5. Die Platzhalter sind darum selbst erklaert (die Datenbank der Supabase), Schritt 5 traegt sie ein."""
+    kopf = " ".join(_abschnitte()[""].split())
+    erklaerung = kopf.split("- `<db-container>`", 1)[1].split("- `<rest-container>`", 1)[0]
+    assert "dieselben Werte wie" not in erklaerung and "`docker ps` zeigt ihn" in erklaerung
+    assert "Supabase" in erklaerung and "Stufe 1, Schritt 2" in erklaerung and "erst Schritt 5" in erklaerung
+    stufe1 = _stufe(STUFEN[0])
+    zuerst = next(i for i, s in enumerate(stufe1) if "<psql>" in s)
+    [werte] = [i for i, s in enumerate(stufe1) if "cp -n deploy/werte.beispiel.env laufzeit/werte.env" in s]
+    assert zuerst < werte
+    flach = " ".join(stufe1[werte].split())
+    assert "`PORTFOLIO_DB_CONTAINER` ist `<db-container>`" in flach and "`PORTFOLIO_DB_NAME` ist `<db-name>`" in flach
 
 
 def test_runbook_erste_pruefung_der_datenbank_mit_fester_ausgabe() -> None:

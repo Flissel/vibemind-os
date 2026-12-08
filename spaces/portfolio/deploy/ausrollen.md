@@ -34,8 +34,9 @@ Platzhalter:
   `<name-des-pc-im-tailnet>`: der Name des PC im Tailnet.
 - `<commit>`: der Commit von vibemind-os, der ausgerollt wird; `<Git-Kurz-SHA>` ist seine Kurzform.
 - `<ZWEIG-CHECKOUT>`: ein Checkout von vibemind-os am PC auf `<commit>`, nicht der Betriebs-Checkout.
-- `<db-container>`, `<db-name>`: dieselben Werte wie `PORTFOLIO_DB_CONTAINER` und `PORTFOLIO_DB_NAME` in
-  `laufzeit/werte.env`. `<psql>` steht für
+- `<db-container>`: der Container der Datenbank (PostgreSQL) der Supabase auf dem Mini-PC (`docker ps` zeigt ihn);
+  `<db-name>`: der Name der Datenbank darin. Beide gelten ab Stufe 1, Schritt 2; erst Schritt 5 schreibt sie als
+  `PORTFOLIO_DB_CONTAINER` und `PORTFOLIO_DB_NAME` in `laufzeit/werte.env`. `<psql>` steht für
   `docker exec -i <db-container> psql -X -v ON_ERROR_STOP=1 -U supabase_admin -d <db-name>` auf dem Mini-PC; SQL
   kommt immer über stdin.
 - `<rest-container>`: der Container der Daten-Schnittstelle der Supabase (`docker ps` zeigt ihn).
@@ -74,7 +75,8 @@ nichts anfassen und nachfragen.
    `( umask 077; mkdir -p laufzeit; cp -n deploy/werte.beispiel.env laufzeit/werte.env; printf 'PORTFOLIO_UID=%s\nPORTFOLIO_GID=%s\nPORTFOLIO_PORT=%s\n' "$(id -u)" "$(id -g)" '<Portfolio-Port>' > .env )`,
    dann in `laufzeit/werte.env` jeden Platzhalter ersetzen: `VIBEMIND_ZUGANG_ORGANISATION` ist `<kurzname>`, die vier
    Werte `PORTFOLIO_DB_CONTAINER`, `PORTFOLIO_DB_HOST`, `PORTFOLIO_DB_PORT` und `PORTFOLIO_DB_NAME` beschreiben die
-   Datenbank der Supabase (Host `127.0.0.1`, weil der Dienst im Host-Netz läuft). `VIBEMIND_ZUGANG_STUFE_PORTFOLIO`
+   Datenbank der Supabase (`PORTFOLIO_DB_CONTAINER` ist `<db-container>`, `PORTFOLIO_DB_NAME` ist `<db-name>`, Host
+   `127.0.0.1`, weil der Dienst im Host-Netz läuft). `VIBEMIND_ZUGANG_STUFE_PORTFOLIO`
    bleibt auf `aus`, `VIBEMIND_ZUGANG_URL` und `PORTFOLIO_ABO_URL` bleiben leer.
 6. **Eigenes Ja des Betreibers:** Abbild bauen, auf dem Mini-PC, während dort nichts anderes baut:
    `PORTFOLIO_TAG=<Git-Kurz-SHA> docker compose build portfolio`. Das legt nur das Abbild
@@ -170,10 +172,11 @@ Mini-PC derselbe.
    als dauerhafter Dienst des Betriebs, der einen Neustart des Mini-PC übersteht.
 3. **Weg prüfen**, auf dem Mini-PC: `curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:<Shim-Port>/` zeigt
    eine Antwort des Shims (einen Status über null, gleich welchen). Dieser Schritt liest nur und ändert nichts.
-4. **Diesen Schritt führt der Betreiber selbst aus:** den Schlüssel des Shims ablegen, auf dem Mini-PC:
-   `( umask 077; cat > laufzeit/abo-schluessel )`, den Schlüssel als eine Zeile einfügen und mit Strg-D abschließen.
-   Der Wert erscheint nirgends und gehört nie ins Repo. Er verlässt `laufzeit/` auf dem Mini-PC nie: Gelesen wird er
-   nur im Container `portfolio` über `PORTFOLIO_ABO_SCHLUESSEL_FILE`.
+4. **Diesen Schritt führt der Betreiber selbst aus:** den Schlüssel des Shims ablegen, auf dem Mini-PC (bash):
+   `( umask 077; IFS= read -rs w; printf '%s\n' "$w" > laufzeit/abo-schluessel; unset w )`, den Schlüssel als eine
+   Zeile einfügen und mit Enter abschließen. `read -s` zeigt ihn beim Einfügen nicht an, `printf` ist in bash
+   eingebaut (er steht in keiner Prozessliste). Der Wert erscheint nirgends und gehört nie ins Repo. Er verlässt
+   `laufzeit/` auf dem Mini-PC nie: Gelesen wird er nur im Container `portfolio` über `PORTFOLIO_ABO_SCHLUESSEL_FILE`.
 5. **Eigenes Ja des Betreibers:** in `laufzeit/werte.env` `PORTFOLIO_ABO_URL=http://127.0.0.1:<Shim-Port>` eintragen.
    Das ändert nur die Datei; der Dienst liest sie beim Start in Stufe 5. Mit Adresse und ohne Schlüssel startet er
    nicht.
@@ -205,35 +208,37 @@ Programm-Schlüssel bekommen 403. Die drei Einstellungen stehen in `laufzeit/wer
    `PORTFOLIO_ABO_URL` leer oder wie in Stufe 4. Und
    `curl -fsS "$(grep -m1 '^VIBEMIND_ZUGANG_URL=' laufzeit/werte.env | cut -d= -f2-)/gesund"` zeigt
    `{"gesund":true}`. Sonst nicht wechseln. Dieser Schritt liest nur und ändert nichts.
-5. **Eigenes Ja des Betreibers:** auf `scharf` wechseln und den Dienst starten: in `laufzeit/werte.env`
-   `VIBEMIND_ZUGANG_STUFE_PORTFOLIO=scharf` setzen, dann
+5. **Eigenes Ja des Betreibers:** auf `scharf` wechseln: in `laufzeit/werte.env`
+   `VIBEMIND_ZUGANG_STUFE_PORTFOLIO=scharf` setzen. Das ändert nur die Datei; es läuft noch kein Dienst, der sie
+   liest. Rückweg: der dritte Punkt unter „Rückweg“ (die Stufe wieder auf `aus`).
+6. **Eigenes Ja des Betreibers:** den Dienst starten:
    `PORTFOLIO_TAG=<Git-Kurz-SHA> docker compose up -d --no-deps portfolio`. Das startet nur den Container
    `portfolio`. Hinein kommt, wen der Zugangsdienst mit dem Bereich `portfolio` kennt; wer noch kein Mitglied ist,
-   kann nur seinen Namen melden und wartet. Rückweg: der zweite Punkt unter „Rückweg“.
-6. **Läuft er?** `PORTFOLIO_TAG=<Git-Kurz-SHA> docker compose ps portfolio` zeigt `healthy`,
+   kann nur seinen Namen melden und wartet. Rückweg: der zweite Punkt unter „Rückweg“ (den Dienst stoppen).
+7. **Läuft er?** `PORTFOLIO_TAG=<Git-Kurz-SHA> docker compose ps portfolio` zeigt `healthy`,
    `docker logs portfolio 2>&1 | grep 'Portfolio startet' | tail -n 1` nennt `mit dem Agenten` (oder
    `ohne Läufe des Agenten`, wenn Stufe 4 fehlt), `docker logs portfolio 2>&1 | grep -c 'ohne gültige VIBEMIND_ZUGANG_URL'`
    zeigt `0`, und `docker exec portfolio python -m spaces.portfolio.deploy.rauchprobe` zeigt vier Zeilen mit `ok`.
    Dieser Schritt liest nur und ändert nichts.
-7. **Eigenes Ja des Betreibers:** die erste Geschäftsführung anlegen, auf dem Mini-PC:
+8. **Eigenes Ja des Betreibers:** die erste Geschäftsführung anlegen, auf dem Mini-PC:
    `docker exec portfolio python -m spaces.portfolio.verwalten erste-geschaeftsfuehrung --kennung <member:…> --name <Name> --abteilung <Abteilung>`.
    `<member:…>` ist die Kennung der Person beim Zugangsdienst, `<Name>` ihr Name im Portfolio und `<Abteilung>` die
    Abteilung, die dabei angelegt wird, falls es sie noch nicht gibt. Erwartung: „Erste Geschäftsführung angelegt: …“.
    Das geht nur, solange die Organisation kein Mitglied hat; jede weitere Person meldet sich im Dienst und wird dort
    eingeordnet.
-8. **Eigenes Ja des Betreibers:** Netzweg öffnen, auf dem Mini-PC:
+9. **Eigenes Ja des Betreibers:** Netzweg öffnen, auf dem Mini-PC:
    `tailscale serve --bg --https=<Portfolio-Port> http://127.0.0.1:<Portfolio-Port>` (ggf. mit `sudo`). Danach zeigt
    `tailscale serve status` den Eintrag neben den bisherigen Freigaben; die Freigaben der anderen Dienste bleiben, wie
    sie sind. Wer vorher und nachher vergleicht, vergleicht sortiert.
-9. **Rauchprobe über das private Netz**, am PC im `<ZWEIG-CHECKOUT>` (Python mit `httpx`):
-   `PORTFOLIO_ADRESSE=https://<name-des-mini-pc-im-tailnet>:<Portfolio-Port> python -m spaces.portfolio.deploy.rauchprobe`.
-   Erwartung: vier Zeilen mit `ok`. Dieser Schritt liest nur und ändert nichts.
-10. **Diesen Schritt führt der Betreiber selbst aus:** Rauchprobe mit der eigenen Anmeldung, auf dem Mini-PC:
-    `docker exec -i portfolio python -m spaces.portfolio.deploy.rauchprobe --mit-anmeldung`, dann den Wert einer
-    eigenen Anmeldung beim Zugangsdienst (wie die App ihn als Bearer schickt) als eine Zeile einfügen und mit Enter
-    abschließen. Er steht in keinem Argument und in keiner Ausgabe. Erwartung: vierzehn Zeilen mit `ok`, darunter
-    die Kopfzeilen jeder Seite (`frame-ancestors 'none'`, `nosniff`, `no-referrer`, `no-store`) und des
-    Chatfensters. Die Probe ändert nichts.
+10. **Rauchprobe über das private Netz**, am PC im `<ZWEIG-CHECKOUT>` (Python mit `httpx`):
+    `PORTFOLIO_ADRESSE=https://<name-des-mini-pc-im-tailnet>:<Portfolio-Port> python -m spaces.portfolio.deploy.rauchprobe`.
+    Erwartung: vier Zeilen mit `ok`. Dieser Schritt liest nur und ändert nichts.
+11. **Diesen Schritt führt der Betreiber selbst aus:** Rauchprobe mit der eigenen Anmeldung, auf dem Mini-PC (bash):
+    `( IFS= read -rs w; printf '%s\n' "$w" | docker exec -i portfolio python -m spaces.portfolio.deploy.rauchprobe --mit-anmeldung; unset w )`,
+    dann den Wert einer eigenen Anmeldung beim Zugangsdienst (wie die App ihn als Bearer schickt) als eine Zeile
+    einfügen und mit Enter abschließen. `read -s` zeigt ihn beim Einfügen nicht an; er steht in keinem Argument und in
+    keiner Ausgabe. Erwartung: vierzehn Zeilen mit `ok`, darunter die Kopfzeilen jeder Seite
+    (`frame-ancestors 'none'`, `nosniff`, `no-referrer`, `no-store`) und des Chatfensters. Die Probe ändert nichts.
 
 ## Rückweg
 
@@ -241,10 +246,12 @@ Von hinten nach vorn, jeder Punkt für sich. Ein Punkt, dessen Stufe nie erreich
 
 - **Eigenes Ja des Betreibers:** Netzweg schließen, auf dem Mini-PC: `tailscale serve --https=<Portfolio-Port> off`.
   Das nimmt nur diese eine Freigabe weg.
-- **Eigenes Ja des Betreibers:** die Stufe `scharf` zurücknehmen und den Dienst stoppen:
-  `PORTFOLIO_TAG=<laufender-Tag> docker compose down`, danach in `laufzeit/werte.env`
-  `VIBEMIND_ZUGANG_STUFE_PORTFOLIO=aus` setzen. Das betrifft nur den Container `portfolio`; Dateien unter `laufzeit/`
-  und alle Daten bleiben. Auf `aus` startet der Dienst nicht mehr.
+- **Eigenes Ja des Betreibers:** den Dienst stoppen (Rückweg von Stufe 5, Schritt 6):
+  `PORTFOLIO_TAG=<laufender-Tag> docker compose down`. Das betrifft nur den Container `portfolio`; Dateien unter
+  `laufzeit/` und alle Daten bleiben.
+- **Eigenes Ja des Betreibers:** die Stufe `scharf` zurücknehmen (Rückweg von Stufe 5, Schritt 5): in
+  `laufzeit/werte.env` `VIBEMIND_ZUGANG_STUFE_PORTFOLIO=aus` setzen. Das ändert nur die Datei; auf `aus` startet der
+  Dienst nicht mehr.
 - **Eigenes Ja des Betreibers:** den Bereich `portfolio` auf der Verwaltungsseite des Zugangsdienstes wieder aus der
   Organisation `<kurzname>` nehmen (und aus eigenen Listen von Mitgliedern). Wer den Bereich verliert, kommt nicht
   mehr hinein; das Portfolio löscht niemanden.
