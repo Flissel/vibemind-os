@@ -871,3 +871,9 @@ def test_video_pruefen_vorher_zaehlt():
     fehler = video_texte.video_pruefen({7: _folge(7, "zahl", "stichpunkte")}, vorher=["zahl", "stichpunkte"])
     assert fehler == {7: ["Das Bild hat dieselbe Folge von Vorlagen wie Szene 6 (zahl, stichpunkte); "
                           "wähle eine andere."]}
+
+
+def test_video_pruefen_vergleicht_nur_direkte_nachbarn():
+    szenen = {1: _folge(1, "titel", "zahl"), 3: _folge(3, "titel", "zahl")}       # Szene 2 fehlt im Block
+    assert video_texte.video_pruefen(szenen) == {}
+    assert video_texte.video_pruefen({5: _folge(5, "titel", "zahl")}, vorher=["titel", "zahl"]) != {}

@@ -322,6 +322,33 @@ def test_muster_in_runde_zwei_gibt_nicht_auf(F):
     assert not api.rufe("szene_aufgegeben") and not api.rufe("hinweis")
 
 
+@pytest.mark.parametrize("nachfrage", ["fehlt", "faellt_durch", "422"])
+def test_muster_nachfrage_ohne_abgebbare_antwort_gibt_die_erste_ab(F, nachfrage):
+    def szene(nr, nachricht):
+        if "Deine letzte Antwort" not in nachricht:
+            return szene_dict(nr, bild=BILD)            # gueltig, aber Szene 2 hat dieselbe Folge wie Szene 1
+        if nachfrage == "fehlt":
+            return szene_dict(99)                       # Szene 2 fehlt in der Nachfrage
+        if nachfrage == "faellt_durch":
+            return szene_dict(nr, sprechtext=SATZ + " Es spart 40 % Kosten.")
+        return szene_dict(nr)                           # gueltig, aber die API nimmt dieses Bild nicht (422)
+    api = FakeApi([werk(stand="text_ok", gliederung=GLIEDERUNG, szenen=[zeile(1), zeile(2)])])
+    echt = api.szene_text
+
+    def szene_text(sid, koerper):
+        if koerper["bild"] == BILDER[1]:
+            api._("szene_text_422", sid=sid)
+            raise ApiFehler(422, "bild: abgelehnt")
+        return echt(sid, koerper)
+    api.szene_text = szene_text
+    f = Fragen(szene=szene)
+    assert ein_durchlauf(api, fragen=f, **F) == "texte"
+    assert len(f.nachrichten) == 2 and f"Szene 2: {GLEICHE_FOLGE}" in f.nachrichten[1]
+    assert [(r["nr"], r["bild"]) for r in api.rufe("szene_text")] == [(1, BILD), (2, BILD)]   # die erste Antwort
+    assert not api.rufe("szene_aufgegeben") and not api.rufe("hinweis")
+    assert api.zaehlt("szene_text_422") == (1 if nachfrage == "422" else 0)
+
+
 def test_vorlagenfolge_der_fertigen_szene_davor_zaehlt(F):
     fertig = zeile(1, stand="wird_erzeugt", sprechtext=SATZ, bild=BILD)
     api = FakeApi([werk(stand="text_ok", gliederung=GLIEDERUNG, szenen=[fertig, zeile(2)])])
