@@ -1,6 +1,7 @@
 """Die Beispielfirma: eine erfundene Organisation, die den Speicher im Arbeitsspeicher fuellt.
 
-Vorschau und Abnahmetests laufen auf ihr. Firma und Personen sind erfunden, nur Vornamen.
+Vorschau und Abnahmetests laufen auf ihr. Firma und Personen sind erfunden, nur Vornamen. Jede Person hat
+die Zugangskennung `member:vorschau-<n>`, gezaehlt in der Reihenfolge des Anlegens.
 Alles entsteht ueber die Aufrufe des Speichers: Die Projektleitung legt die Anteile an, die
 Leitung einer Abteilung ihre Arbeitspakete, und erledigt hat sie die Mitarbeit der Abteilung.
 Fortschritt wird nicht eingegeben, er ergibt sich aus den erledigten Paketen.
@@ -16,16 +17,21 @@ Dazu (Stufe 2b) ein offenes Gespraech von Kemal, "Lieferstatus per SMS": drei Na
 auf jede eine Antwort des Agenten, der Entwurf halb voll. Es entsteht ueber dieselben Aufrufe wie im
 Dienst (annehmen, `entwurf_ergaenzen`, Antwort speichern) und bucht keinen Lauf. Die Ruecksendung im
 Kundenportal bleibt `in_pruefung`, damit sich die Annahme mit Plan-Vorschlag vorfuehren laesst.
+
+Dazu (Stufe 3) der Vertrag des Handbuchs mit seinem Verweis (`vertraulich`), ein beendetes viertes Ziel und Ole,
+der sich mit der Kennung `member:vorschau-8` gemeldet hat und auf die Einordnung wartet. Das alles wird
+eingespielt: kein Eintrag im Verlauf des Projekts oder der Organisation, kein Zugriff im Protokoll.
 """
 from __future__ import annotations
 
 from datetime import date, datetime, timedelta
+from itertools import count
 
 from spaces.portfolio.bewertung import OHNE_BELEG, KriteriumUrteil, SichtUrteil, urteil_bereinigen
 from spaces.portfolio.eingang import Angaben, AufwandsAngabe
 from spaces.portfolio.gespraech import FERTIG, FRAGE, entwurf_ergaenzen, entwurf_fehlt
 from spaces.portfolio.kapazitaet import monat_plus, monat_von
-from spaces.portfolio.modell import Anlass, Art, Sicht, Vertragsstand
+from spaces.portfolio.modell import Anlass, Art, Sicht, Stufe, Vertragsstand
 from spaces.portfolio.pruefung import Unterlage, unterlage_bauen
 from spaces.portfolio.raster import RASTER
 from spaces.portfolio.speicher import SpeicherImGedaechtnis
@@ -65,6 +71,13 @@ _PROJEKTE: dict[str, tuple[Art, str, Vertragsstand, str, dict[str, list[tuple[st
 _ZIELE = ("Kunden erledigen Standardfälle selbst.", "Partner arbeiten ohne Rückfragen.",
           "Jede Kampagne ist messbar.")
 _SCHWELLE = 70
+
+# Stufe 3. Der Verweis ist erfunden; nur er ist `vertraulich`. Das beendete Ziel nennt kein Vorhaben.
+_VERTRAG_VERWEIS = {"Handbuch für Partner": "Vertrag V-2026-014, Ablage Verträge"}
+_BEENDETES_ZIEL = "Der Katalog erscheint gedruckt."
+_BEENDET_VOR = timedelta(days=30)
+_ANWAERTER = "Ole"  # gemeldet, wartet auf die Einordnung
+_GEMELDET_VOR = timedelta(hours=3)
 
 # Personentage je Monat fuer die zwoelf Monate ab dem Monat von `jetzt`; Marketing hat die
 # letzten zwei nicht gepflegt.
@@ -177,7 +190,8 @@ def beispielfirma(jetzt: datetime) -> SpeicherImGedaechtnis:
     abteilung = {a.name: a.id for a in s.abteilungen(ORG)}
     person = {m.name: m.id for m in s.mitglieder(ORG)}
     projekt = {p.name: p for p in s.projekte(ORG)}
-    ziele = [s.ziel_anlegen(ORG, text).id for text in _ZIELE]
+    ziele = [s.ziel_einspielen(ORG, text).id for text in _ZIELE]
+    s.ziel_einspielen(ORG, _BEENDETES_ZIEL, beendet_am=jetzt - _BEENDET_VOR)
     s.schwelle_setzen(ORG, _SCHWELLE)
 
     # Kapazitaet, gepflegt von der Leitung der Abteilung.
@@ -209,6 +223,8 @@ def beispielfirma(jetzt: datetime) -> SpeicherImGedaechtnis:
 
     _neue_vorhaben(s, jetzt, abteilung, person, ziele)
     _kemals_gespraech(s, jetzt, person["Kemal"])
+    # Die naechste Kennung nach den Mitgliedern (`member:vorschau-<n>` in der Reihenfolge des Anlegens).
+    s.anwaerter_einspielen(ORG, f"member:vorschau-{len(person) + 1}", _ANWAERTER, jetzt - _GEMELDET_VOR)
     return s
 
 
@@ -322,17 +338,22 @@ def _stufe_1(jetzt: datetime) -> SpeicherImGedaechtnis:
     leitung: dict[str, str] = {}
     mitarbeit: dict[str, str] = {}
     person: dict[str, str] = {}
+    nummer = count(1)  # Zugangskennung `member:vorschau-<n>` in der Reihenfolge des Anlegens
+
+    def anlegen(name: str, abteilung_id: str, stufe: Stufe) -> str:
+        return s.mitglied_anlegen(ORG, name, abteilung_id, stufe, zugang_kennung=f"member:vorschau-{next(nummer)}").id
+
     for name, (leiter, mitarbeiter) in _ABTEILUNGEN.items():
-        abteilung[name] = s.abteilung_anlegen(ORG, name).id
-        leitung[name] = person[leiter] = s.mitglied_anlegen(ORG, leiter, abteilung[name], "leitung").id
-        mitarbeit[name] = person[mitarbeiter] = s.mitglied_anlegen(
-            ORG, mitarbeiter, abteilung[name], "mitarbeit").id
-    s.mitglied_anlegen(ORG, "Gesa", abteilung["IT"], "geschaeftsfuehrung")
+        abteilung[name] = s.abteilung_einspielen(ORG, name).id
+        leitung[name] = person[leiter] = anlegen(leiter, abteilung[name], "leitung")
+        mitarbeit[name] = person[mitarbeiter] = anlegen(mitarbeiter, abteilung[name], "mitarbeit")
+    anlegen("Gesa", abteilung["IT"], "geschaeftsfuehrung")
 
     for name, (art, auftraggeber, vertragsstand, projektleitung, anteile) in _PROJEKTE.items():
         leiter_id = person[projektleitung]
         projekt = s.projekt_anlegen(ORG, name, art, auftraggeber, leiter_id, leiter_id, jetzt,
-                                    stand="laeuft", vertragsstand=vertragsstand)
+                                    stand="laeuft", vertragsstand=vertragsstand,
+                                    vertrag_verweis=_VERTRAG_VERWEIS.get(name, ""))
         for abteilung_name, pakete in anteile.items():
             anteil = s.anteil_anlegen(ORG, projekt.id, abteilung[abteilung_name], _START, _ENDE, leiter_id, jetzt)
             for titel, aufwand_pt, erledigt in pakete:

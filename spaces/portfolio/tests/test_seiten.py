@@ -1,4 +1,4 @@
-"""Tests der fuenf Seiten: Auslieferung, nichts von aussen, nichts als HTML, kein Feld fuer Prozent oder Rang."""
+"""Tests der sieben Seiten: Auslieferung, nichts von aussen, nichts als HTML, kein Feld fuer Prozent oder Rang."""
 from __future__ import annotations
 
 import re
@@ -16,10 +16,10 @@ from spaces.portfolio import dienst
 from spaces.portfolio.dienst import SEITEN, WEB
 from spaces.portfolio.tests.vorschau import vorschau_app
 
-SEITEN_NAMEN = ("portfolio", "projekt", "eingang", "rangfolge", "hinweise")
-NAVIGATION = ("/", "/eingang", "/rangfolge", "/hinweise")
+SEITEN_NAMEN = ("portfolio", "projekt", "eingang", "rangfolge", "hinweise", "fragen", "verwaltung")
+NAVIGATION = ("/", "/eingang", "/rangfolge", "/hinweise", "/fragen", "/verwaltung")
 # Skripte, die eine Seite zwischen gemeinsam.js und ihrem eigenen laedt (in dieser Reihenfolge).
-DAZWISCHEN = {"eingang": ("/web/vm-chat.js", "/web/gespraech.js")}
+DAZWISCHEN = {"eingang": ("/web/vm-chat.js", "/web/gespraech.js"), "fragen": ("/web/vm-chat.js",)}
 VM_CHAT_IM_CHECKOUT = Path(__file__).resolve().parents[3] / "spaces" / "coding" / "seite" / "vm-chat.js"
 SKRIPTE = tuple(d for d in SEITEN if d.endswith(".js"))
 HTML = tuple(d for d in SEITEN if d.endswith(".html"))
@@ -45,12 +45,13 @@ def _koepfe_stimmen(antwort) -> None:
 
 
 def test_seiten_werden_ausgeliefert(v):
-    assert len(SEITEN) == 13
+    assert len(SEITEN) == 17
     assert set(SEITEN) == {f"{n}.html" for n in SEITEN_NAMEN} | {f"{n}.js" for n in SEITEN_NAMEN} | {
         "gemeinsam.js", "gespraech.js", "stil.css"}
     assert "Portfolio" in v.get("/").text
     for weg, datei in (("/", "portfolio.html"), ("/projekt", "projekt.html"), ("/eingang", "eingang.html"),
-                       ("/rangfolge", "rangfolge.html"), ("/hinweise", "hinweise.html")):
+                       ("/rangfolge", "rangfolge.html"), ("/hinweise", "hinweise.html"),
+                       ("/fragen", "fragen.html"), ("/verwaltung", "verwaltung.html")):
         antwort = v.get(weg)
         assert antwort.status_code == 200, weg
         assert antwort.headers["content-type"].startswith("text/html"), weg
@@ -132,6 +133,8 @@ def test_gespraech_nutzt_vm_chat():
     assert "connect(" in skript and "verlauf(" in skript
     # Ein Scheitern erkennt die Seite am Feld des Dienstes, nie an dessen Saetzen (die blieben sonst doppelt).
     assert "letzte_gescheitert" in skript and "ausgeschöpft" not in skript and "nicht erreichbar" not in skript
+    # Auch aeltere gescheiterte Schritte tragen die Marke `fehler`, nicht `rueckfrage` (Feld je Nachricht).
+    assert 'n.gescheitert ? "fehler" : "rueckfrage"' in skript
     # Ob das Feld frei ist, sagt der Dienst (darf_senden, auch nach einem liegen gebliebenen Schritt), nicht der Stand.
     assert "chat.gesperrt = !g.darf_senden" in skript and 'stand !== "offen"' not in skript
 
@@ -158,7 +161,10 @@ def test_hinweis_auf_die_vorfuehrung():
 def test_jede_verlaufsart_hat_ein_wort():
     """Jede Art, die der Speicher in den Verlauf schreibt, hat auf der Seite Projekt ein Wort."""
     speicher = (WEB.parent / "speicher.py").read_text(encoding="utf-8")
-    arten = set(re.findall(r'jetzt,\s*"([a-z_]+)",', speicher))
+    # Ohne die Arten des Verlaufs der Organisation (`_org_anhaengen`): die stehen an keinem Projekt.
+    org_arten = set(re.findall(r'_org_anhaengen\([^()]*?jetzt,\s*"([a-z_]+)",', speicher))
+    assert {"abteilung_angelegt", "ziel_beendet", "anwaerter_gemeldet", "eingeordnet"} <= org_arten
+    arten = set(re.findall(r'jetzt,\s*"([a-z_]+)",', speicher)) - org_arten
     assert {"aus_gespraech", "plan_vorgeschlagen", "plan_gescheitert", "plan_anteil_bestaetigt", "plan_bestaetigt",
             "plan_verworfen", "plan_gilt", "entscheidung"} <= arten
     projekt = _text("projekt.js")
@@ -204,7 +210,7 @@ def test_ueberbucht_steht_als_wort_da():
     assert "überbucht" in text and "nicht gepflegt" in text
 
 
-@pytest.mark.parametrize("weg", ["/", "/projekt", "/eingang", "/rangfolge", "/hinweise"])
+@pytest.mark.parametrize("weg", ["/", "/projekt", "/eingang", "/rangfolge", "/hinweise", "/fragen", "/verwaltung"])
 def test_hinweis_auf_vorschau_und_umschalter_auf_jeder_seite(v, weg):
     text = v.get(weg).text
     assert "Der Umschalter ist kein Schutz." in text
@@ -229,3 +235,66 @@ def test_jeder_weg_im_skript_ist_ein_weg_der_vorschau():
         assert anfaenge, name
         for anfang in anfaenge:
             assert any(weg.startswith(anfang.rstrip("/")) for weg in wege), (name, anfang)
+
+
+def test_verwaltung_nur_fuer_die_geschaeftsfuehrung_in_der_navigation():
+    """Der Punkt "Verwaltung" steht auf jeder Seite, verborgen; sichtbar macht ihn nur die Stufe aus /v1/ich."""
+    for name in SEITEN_NAMEN:
+        assert re.search(r'<a href="/verwaltung"[^>]*\bid="nav-verwaltung"[^>]*\bhidden\b', _text(f"{name}.html")), name
+    assert '$("nav-verwaltung").hidden = ich.stufe !== "geschaeftsfuehrung";' in _text("gemeinsam.js")
+
+
+def test_fragen_nutzt_vm_chat():
+    fragen = _text("fragen.html")
+    assert '<vm-chat id="chat" titel="Fragen an den Agenten" leer="Frag nach Projekten, Rangfolge oder Kapazität." ' \
+        'platzhalter="Deine Frage">' in fragen
+    skript = _text("fragen.js")
+    assert "connect(" in skript and '"/v1/auskunft"' in skript
+    # Frage und hoechstens die letzten 6 Nachrichten; der Verlauf lebt nur in der Seite.
+    assert "VERLAUF_MAX = 6" in skript and ".slice(-VERLAUF_MAX)" in skript
+    assert 'marke: "fertig"' in skript and 'marke: "fehler"' in skript
+    assert "localStorage" not in skript and "sessionStorage" not in skript
+
+
+def test_vertraulicher_verweis_nur_auf_der_seite_projekt():
+    for datei in SKRIPTE:
+        if datei != "projekt.js":
+            assert "vertrag_verweis" not in _text(datei), datei
+    assert "vertrag_verweis" in _text("projekt.js")
+
+
+def test_anwaerter_sieht_nur_melden_oder_warten():
+    """403 mit `anwaerter`: der Inhalt verschwindet; ohne Meldung das Formular, sonst der Satz."""
+    skript = _text("gemeinsam.js")
+    for wort in ("Wie heißt du?", "Melden", '"/v1/ich/melden"', "Die Geschäftsführung ordnet dich noch ein.",
+                 'typeof daten.anwaerter === "boolean"', "seite.leeren()"):
+        assert wort in skript, wort
+    assert "nur-anmeldung" in skript and "body.nur-anmeldung" in _text("stil.css")
+
+
+def test_projekt_vertrag_und_pflege_nur_nach_darf():
+    skript = _text("projekt.js")
+    for wort in ("p.darf_vertrag", "p.darf_pflegen", "p.darf_projektleitung", '"/vertrag"', '"/angaben"',
+                 '"/projektleitung"', '"leer"', "kein Termin"):
+        assert wort in skript, wort
+    seite = _text("projekt.html")
+    for kennung in ("vertrag-teil", "pflege-teil", "leitung-teil"):
+        assert f'id="{kennung}" hidden' in seite, kennung
+
+
+def test_jede_art_im_verlauf_der_organisation_hat_ein_wort():
+    speicher = (WEB.parent / "speicher.py").read_text(encoding="utf-8")
+    arten = set(re.findall(r'_org_anhaengen\([^()]*?jetzt,\s*"([a-z_]+)",', speicher))
+    assert {"abteilung_angelegt", "ziel_beendet", "anwaerter_gemeldet", "eingeordnet",
+            "erste_geschaeftsfuehrung"} <= arten
+    skript = _text("verwaltung.js")
+    woerter = skript[skript.index("const ORG_AENDERUNG"):skript.index("};", skript.index("const ORG_AENDERUNG"))]
+    for art in arten:
+        assert re.search(rf"\b{art}:", woerter), art
+
+
+def test_verwaltung_nutzt_die_wege_der_verwaltung():
+    skript = _text("verwaltung.js")
+    for weg in ('"/v1/anwaerter"', '"/v1/mitglieder"', '"/v1/abteilungen"', '"/v1/ziele"', '"/v1/zugriffe"',
+                '"/v1/verwaltung/verlauf"', '"/einordnen"', '"/ablehnen"', '"/einordnung"', '"/name"', '"/beenden"'):
+        assert weg in skript, weg

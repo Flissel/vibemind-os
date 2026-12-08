@@ -13,18 +13,35 @@ from types import SimpleNamespace
 
 import pytest
 
+from spaces.portfolio import pg_speicher
 from spaces.portfolio.bewertung import SCHWELLE_VORGABE
+from spaces.portfolio.eingang import AufwandsAngabe
+from spaces.portfolio.modell import NULLZEICHEN, Pruefauftrag
+from spaces.portfolio.pg_speicher import PgSpeicher
 from spaces.portfolio.speicher import (
     GRUENDE,
     PRUEF_FRIST,
     Doppelt,
     Gesperrt,
     NichtGefunden,
+    SpeicherImGedaechtnis,
     Ungueltig,
     Unvollstaendig,
     Veraltet,
 )
-from spaces.portfolio.tests.hilfen import ORG, T, alles, bewertet, firma, kennung, milos_angaben, vorhaben
+from spaces.portfolio.tests.hilfen import (
+    ORG,
+    T,
+    alles,
+    bewertet,
+    firma,
+    kennung,
+    milos_angaben,
+    speicher_fixture,
+    vorhaben,
+)
+from spaces.portfolio.tests.pg import datenbank, vorlage  # noqa: F401  (Fixtures)
+from spaces.portfolio.tests.hilfen import zeichen  # noqa: F401  (Fixture)
 
 FREMD = "fremd"
 VH = ["vorhaben_angelegt", "beleg_angelegt", "einreichung_bestaetigt"]  # was `vorhaben()` hinterlaesst
@@ -41,9 +58,12 @@ def gesperrt(grund):
     assert fehler.value.grund == grund and grund in GRUENDE
 
 
+speicher = speicher_fixture()
+
+
 @pytest.fixture
-def s():
-    return firma()
+def s(speicher):
+    return firma(speicher)
 
 
 @pytest.fixture
@@ -82,7 +102,7 @@ def test_vorhaben_mit_unbekanntem_ziel_oder_abteilung(s):
     with pytest.raises(Ungueltig):
         s.vorhaben_anlegen(ORG, replace(angaben, name=" "), k(s, "Milo"), T)
     assert s.projekte(ORG) == []
-    ziel = s.ziel_anlegen(ORG, "Weniger Anrufe")
+    ziel = s.ziel_einspielen(ORG, "Weniger Anrufe")
     p = s.vorhaben_anlegen(ORG, replace(angaben, ziel_id=ziel.id), k(s, "Milo"), T)
     assert s.ziele(ORG) == [ziel] and arten(s, p.id) == ["vorhaben_angelegt"]
 
@@ -234,6 +254,18 @@ def test_zwei_auftraege_gleichzeitig(v):
     assert arten(s, pid) == VH
 
 
+def _auftrag_im_bestand(s: object, auftrag_id: str) -> Pruefauftrag:
+    if isinstance(s, PgSpeicher):
+        with s._lesen() as conn:
+            zeile = pg_speicher._eine(
+                conn, "select id, projekt_id, anlass, verlangt_von_id, angaben_stand, angelegt_am, stand, grund,"
+                      " beendet_am from portfolio.pruefauftrag where org = %s and id = %s", (ORG, auftrag_id))
+        assert zeile is not None
+        return pg_speicher._auftrag(zeile)
+    assert isinstance(s, SpeicherImGedaechtnis)
+    return s._bestand(ORG).pruefauftraege[auftrag_id]
+
+
 def test_haengender_auftrag_sperrt_nach_30_minuten_nicht_mehr(v):
     s, pid = v
     alt = s.pruefauftrag_anlegen(ORG, pid, "eingang", None, T)
@@ -242,8 +274,8 @@ def test_haengender_auftrag_sperrt_nach_30_minuten_nicht_mehr(v):
     assert s.pruefauftrag(ORG, pid) == alt  # Lesen aendert nichts
     neu = s.pruefauftrag_anlegen(ORG, pid, "eingang", None, T + timedelta(minutes=31))
     assert neu.id != alt.id and s.pruefauftrag(ORG, pid) == neu
-    # Aeltere Auftraege haben keinen Leseweg; nur hier wird in den Bestand geschaut.
-    alter = s._bestand(ORG).pruefauftraege[alt.id]
+    # Aeltere Auftraege haben keinen Leseweg; nur hier wird in den Bestand (die Tabelle) geschaut.
+    alter = _auftrag_im_bestand(s, alt.id)
     assert (alter.stand, alter.grund, alter.beendet_am) == ("gescheitert", "abgelaufen", T + timedelta(minutes=31))
     for spaet in (lambda: s.bewertung_speichern(ORG, alt.id, alles(4, ("B1",)), T + timedelta(minutes=32)),
                   lambda: s.pruefauftrag_scheitern(ORG, alt.id, "zu spaet", T + timedelta(minutes=32))):
@@ -350,7 +382,8 @@ def test_ueberstimmen_braucht_begruendung_und_bleibt_sichtbar(v):
 def test_ueberstimmen_ohne_not_gilt_als_normale_annahme(v):
     s, pid = v
     bewertet(s, pid, 4)
-    e = s.entscheiden(ORG, pid, "angenommen", "", k(s, "Kira"), True, k(s, "Mara"), T)
+    # Ueberstimmen verlangen darf nur die Geschaeftsfuehrung, auch wenn es nicht noetig ist (wie die Route).
+    e = s.entscheiden(ORG, pid, "angenommen", "", k(s, "Kira"), True, k(s, "Gesa"), T)
     assert e.ueberstimmt is False and s.verlauf(ORG, pid)[0].neu == "angenommen"
     assert arten(s, pid) == VH + ["bewertung", "entscheidung"]
 
@@ -552,7 +585,7 @@ def test_beleg_einspielen_nur_mit_einreichung_und_mitglied(s):
     p = _laufendes_mit_einreichung(s)
     ohne = s.projekt_anlegen(ORG, "Ohne Einreichung", "intern", "IT", k(s, "Ida"), k(s, "Ida"), T)
     gesa = k(s, "Gesa")
-    fremde_person = s.mitglied_anlegen(FREMD, "Vera", s.abteilung_anlegen(FREMD, "Vertrieb").id, "leitung").id
+    fremde_person = s.mitglied_anlegen(FREMD, "Vera", s.abteilung_einspielen(FREMD, "Vertrieb").id, "leitung").id
     for org, pid, seher in ((FREMD, p.id, gesa), ("unbekannt", p.id, gesa), (ORG, "gibtsnicht", gesa),
                             (ORG, ohne.id, gesa), (ORG, p.id, "niemand"), (ORG, p.id, fremde_person)):
         with pytest.raises(NichtGefunden):
@@ -608,7 +641,7 @@ def lage(v):
     _, vorne = vorhaben(s)
     angenommen(s, vorne)
     s.vorziehen_setzen(ORG, vorne, "Messe", k(s, "Gesa"), T)
-    fremde_abteilung = s.abteilung_anlegen(FREMD, "Vertrieb")
+    fremde_abteilung = s.abteilung_einspielen(FREMD, "Vertrieb")
     fremde_person = s.mitglied_anlegen(FREMD, "Vera", fremde_abteilung.id, "leitung")
     s.kapazitaet_setzen(ORG, k(s, "IT"), "2027-01", 40, k(s, "Ida"), T)
     return SimpleNamespace(s=s, pid=pid, beleg_id=s.belege(ORG, pid)[0].id, auftrag_id=auftrag.id, frei=frei,
@@ -677,3 +710,81 @@ def test_gruende_vollstaendig(s):
     s.entscheiden(ORG, pid, "abgelehnt", "Nein", None, False, mara, T)
     grund(lambda: s.einreichung_setzen(ORG, pid, milos_angaben(s), milo, T))                 # entschieden
     assert geworfen == set(GRUENDE) and len(GRUENDE) == 8
+
+
+# --- Nullzeichen und einzelne Surrogate: Postgres speichert keins, darum weisen beide Speicher sie gleich ab --
+
+
+def _stand_lesen(s, *pids):
+    """Was ein abgewiesener Aufruf nicht aendern darf."""
+    return (s.abteilungen(ORG), s.mitglieder(ORG), s.projekte(ORG), s.ziele(ORG), s.anwaerter(ORG),
+            s.org_verlauf(ORG), s.zugriffe(ORG), s.vorgezogen(ORG), s.kapazitaeten(ORG),
+            [(s.verlauf(ORG, p), s.belege(ORG, p), s.anteile(ORG, p), s.pakete(ORG, p), s.entscheidungen(ORG, p),
+              s.einreichung(ORG, p)) for p in pids])
+
+
+def test_nullzeichen_in_eingegebenem_text_ist_ungueltig(s, zeichen):
+    NUL = f"A{zeichen}B"  # noqa: N806
+    milo, kemal, gesa, kira = (kennung(s, n) for n in ("Milo", "Kemal", "Gesa", "Kira"))
+    it = kennung(s, "IT")
+    _, pid = vorhaben(s)                                                      # in_pruefung
+    offen = s.vorhaben_anlegen(ORG, milos_angaben(s), milo, T).id             # noch ein Vorhaben
+    laeuft = s.projekt_anlegen(ORG, "Laufend", "extern", "Kunde", kemal, kemal, T).id
+    anteil = s.anteil_anlegen(ORG, laeuft, it, "2027-01", "2027-03", kemal, T).id
+    ziel = s.ziel_anlegen(ORG, "Mehr Kunden", gesa, T).id
+    ole = s.anwaerter_melden(ORG, "member:ole", "Ole", T).id
+    angaben = milos_angaben(s)
+    vorher = _stand_lesen(s, pid, offen, laeuft)
+    aufrufe = {
+        "name": lambda: s.vorhaben_anlegen(ORG, replace(angaben, name=NUL), milo, T),
+        "ziel": lambda: s.vorhaben_anlegen(ORG, replace(angaben, ziel=NUL), milo, T),
+        "nutzen": lambda: s.einreichung_setzen(ORG, offen, replace(angaben, nutzen=NUL), milo, T),
+        "aufwand": lambda: s.einreichung_setzen(ORG, offen, replace(angaben, aufwaende=(
+            AufwandsAngabe(NUL, 20, "2027-01", "2027-03"),)), milo, T),
+        "beleg": lambda: s.beleg_anlegen(ORG, offen, "nutzen", NUL, "Ablage", milo, T),
+        "beleg_verweis": lambda: s.beleg_anlegen(ORG, offen, "nutzen", "Statistik", NUL, milo, T),
+        "entscheidung": lambda: s.entscheiden(ORG, pid, "zurueckgestellt", NUL, None, False, gesa, T),
+        "vorziehen": lambda: s.vorziehen_setzen(ORG, laeuft, NUL, gesa, T),
+        "vertrag": lambda: s.vertrag_setzen(ORG, laeuft, "unterschrieben", NUL, kemal, T),
+        "pflege_name": lambda: s.angaben_pflegen(ORG, laeuft, NUL, None, None, kemal, T),
+        "pflege_auftraggeber": lambda: s.angaben_pflegen(ORG, laeuft, None, None, NUL, kemal, T),
+        "projektleitung": lambda: s.projektleitung_benennen(ORG, laeuft, kira, NUL, gesa, T),
+        "paket": lambda: s.paket_anlegen(ORG, anteil, NUL, 5, kemal, T),
+        "abteilung": lambda: s.abteilung_anlegen(ORG, NUL, gesa, T),
+        "abteilung_umbenennen": lambda: s.abteilung_umbenennen(ORG, it, NUL, gesa, T),
+        "ziel_anlegen": lambda: s.ziel_anlegen(ORG, NUL, gesa, T),
+        "ziel_beenden": lambda: s.ziel_beenden(ORG, ziel, NUL, gesa, T),
+        "melden_name": lambda: s.anwaerter_melden(ORG, "member:neu", NUL, T),
+        "melden_kennung": lambda: s.anwaerter_melden(ORG, f"member:{zeichen}", "Neu", T),
+        "ablehnen": lambda: s.anwaerter_ablehnen(ORG, ole, NUL, gesa, T),
+        "zugriff": lambda: s.zugriff_festhalten(ORG, kemal, laeuft, NUL, "auskunft", T),
+        "monat": lambda: s.kapazitaet_setzen(ORG, it, f"2027-01{zeichen}", 5, gesa, T),
+    }
+    for was, aufruf in aufrufe.items():
+        with pytest.raises(Ungueltig) as fehler:
+            aufruf()
+        assert was in ("monat", "melden_kennung") or str(fehler.value) == NULLZEICHEN, (was, fehler.value)
+    for org, aufruf in (("neu-a", lambda: s.erste_geschaeftsfuehrung("neu-a", "member:x", NUL, "Betrieb", T)),
+                        ("neu-b", lambda: s.erste_geschaeftsfuehrung("neu-b", "member:x", "Xaver", NUL, T))):
+        with pytest.raises(Ungueltig):
+            aufruf()
+        assert s.mitglieder(org) == [] and s.abteilungen(org) == []
+    assert _stand_lesen(s, pid, offen, laeuft) == vorher
+
+
+def test_nullzeichen_vom_modell_faellt_still_weg(v, zeichen):
+    """Was das Modell schreibt (Urteil, Begruendungen, To-dos, Grund eines Fehlschlags), scheitert nicht."""
+    s, pid = v
+    auftrag = s.pruefauftrag_anlegen(ORG, pid, "eingang", None, T)
+    sichten = tuple(replace(sicht, urteil=f"Ur{zeichen}teil", todos=(f"To{zeichen}do",),
+                            kriterien=tuple(replace(k, begruendung=f"Gr{zeichen}und") for k in sicht.kriterien))
+                    for sicht in alles(4, ("B1",)))
+    bewertung = s.bewertung_speichern(ORG, auftrag.id, sichten, T)
+    gelesen = s.bewertungen(ORG, pid)[0]
+    assert gelesen == bewertung
+    assert {(x.urteil, x.todos) for x in gelesen.sichten} == {("Urteil", ("Todo",))}
+    assert "Grund" in {k.begruendung for x in gelesen.sichten for k in x.kriterien}
+    _, zweites = vorhaben(s)
+    auftrag = s.pruefauftrag_anlegen(ORG, zweites, "eingang", None, T)
+    s.pruefauftrag_scheitern(ORG, auftrag.id, f"Mo{zeichen}dell", T)
+    assert s.pruefauftrag(ORG, zweites).grund == "Modell"

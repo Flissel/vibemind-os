@@ -16,7 +16,6 @@ Plan-Vorschlag an (dienst_plan.py); scheitert das, gilt die Annahme trotzdem.
 from __future__ import annotations
 
 import logging
-import re
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import date, datetime
@@ -24,20 +23,22 @@ from datetime import date, datetime
 from fastapi import Depends, FastAPI, Request
 from pydantic import Field, field_validator
 
-from spaces.portfolio import pruefung, rechte
+from spaces.portfolio import felder, pruefung, rechte
 from spaces.portfolio.bewertung import Bewertung, SichtUrteil
 from spaces.portfolio.dienst import (
     NICHT_GEFUNDEN,
     UNBEKANNT,
-    Angemeldet,
+    Eingeordnet,
     _abteilung,
     _Fehler,
     _Rumpf,
     _zeit,
     abteilungen_von,
     erlaubt,
+    klassen_fuer,
     mitglieder_von,
     sichtbares_projekt,
+    tag_lesen,
     verlauf_von,
 )
 from spaces.portfolio.eingang import (
@@ -59,6 +60,7 @@ from spaces.portfolio.modell import (
     Pruefauftrag,
     Sicht,
     Vorziehen,
+    Ziel,
 )
 from spaces.portfolio.pruefung import Pruefer, PruefungGescheitert
 from spaces.portfolio.rang import Kandidat, annahme_vorschau
@@ -70,7 +72,6 @@ log = logging.getLogger("portfolio")
 KEIN_PRUEFER = "Hier ist kein Prüfer angeschlossen."
 ABGELAUFEN = "abgelaufen"
 
-_TAG = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$")  # nur JJJJ-MM-TT, keine Kurzform wie 20270630
 _EINGANG_REIHENFOLGE = {"in_pruefung": 0, "vorhaben": 1, "zurueckgestellt": 2, "abgelehnt": 3}
 _AENDERBAR = ("vorhaben", "in_pruefung", "zurueckgestellt")
 _ENTSCHEIDBAR = ("in_pruefung", "zurueckgestellt")
@@ -106,11 +107,7 @@ class AngabenRumpf(_Rumpf):
     @classmethod
     def _tag(cls, wert: object) -> object:
         # Der strenge Rumpf nimmt sonst gar keinen Text als Tag an. Hier genau `JJJJ-MM-TT` oder null.
-        if wert is None:
-            return None
-        if not isinstance(wert, str) or _TAG.fullmatch(wert) is None:
-            raise ValueError("Wunschtermin muss JJJJ-MM-TT sein")
-        return date.fromisoformat(wert)  # ValueError fuer einen Tag, den es nicht gibt
+        return None if wert is None else tag_lesen(wert)
 
     def angaben(self) -> Angaben:
         return Angaben(
@@ -203,8 +200,9 @@ def eingereicht_von(projekt: Projekt, mitglieder: dict[str, Mitglied], abteilung
     return {"name": einreicher.name, "abteilung": _abteilung(abteilungen, einreicher.abteilung_id)["name"]}
 
 
-def _kurz(v: _Vorhaben, ich: Angemeldet, mitglieder: dict[str, Mitglied],
+def _kurz(v: _Vorhaben, ich: Eingeordnet, mitglieder: dict[str, Mitglied],
           abteilungen: dict[str, Abteilung]) -> dict:
+    """Die Kurzform eines Vorhabens (Liste des Eingangs, Anfang von `voll`); heraus nur ueber `felder.zeigen`."""
     letzte = v.letzte
     return {
         "id": v.projekt.id,
@@ -220,7 +218,9 @@ def _kurz(v: _Vorhaben, ich: Angemeldet, mitglieder: dict[str, Mitglied],
     }
 
 
-def _angaben(angaben: Angaben, abteilungen: dict[str, Abteilung], ziel_text: dict[str, str]) -> dict:
+def _angaben(angaben: Angaben, abteilungen: dict[str, Abteilung], ziele: dict[str, Ziel]) -> dict:
+    """Die Angaben fuer die Seite; das Unternehmensziel mit `beendet`, denn ein Vorhaben behaelt sein Ziel."""
+    ziel = ziele.get(angaben.ziel_id) if angaben.ziel_id is not None else None
     return {
         "name": angaben.name,
         "art": angaben.art,
@@ -235,7 +235,8 @@ def _angaben(angaben: Angaben, abteilungen: dict[str, Abteilung], ziel_text: dic
         "folge_bei_verzug": angaben.folge_bei_verzug,
         "risiken": angaben.risiken,
         "unternehmensziel": (None if angaben.ziel_id is None else
-                             {"id": angaben.ziel_id, "text": ziel_text.get(angaben.ziel_id, UNBEKANNT)}),
+                             {"id": angaben.ziel_id, "text": ziel.text if ziel is not None else UNBEKANNT,
+                              "beendet": ziel is not None and ziel.beendet_am is not None}),
     }
 
 
@@ -339,7 +340,7 @@ def _lauf(speicher: Speicher, pruefer: Pruefer, org: str, auftrag: Pruefauftrag,
 
 
 # --- Die Wege ---------------------------------------------------------------------------------
-def eingang_wege(app: FastAPI, speicher: Speicher, angemeldet: Callable[[Request], Angemeldet],
+def eingang_wege(app: FastAPI, speicher: Speicher, angemeldet: Callable[[Request], Eingeordnet],
                  uhr: Callable[[], datetime], pruefer: Pruefer | None,
                  starten: Callable[[Callable[[], None]], None],
                  nach_annahme: Callable[[str, str], None] | None = None) -> None:
@@ -349,7 +350,7 @@ def eingang_wege(app: FastAPI, speicher: Speicher, angemeldet: Callable[[Request
     stoesst dienst.app_bauen den Plan-Vorschlag an). Was darin scheitert, aendert die Antwort nicht.
     """
 
-    def projekt_laden(ich: Angemeldet, projekt_id: str) -> Projekt:
+    def projekt_laden(ich: Eingeordnet, projekt_id: str) -> Projekt:
         """Das Projekt eines Vorhabens, das `ich` sehen darf; sonst, oder ohne Einreichung, 404."""
         projekt = speicher.projekt(ich.org, projekt_id)
         if (projekt is None or not rechte.darf_vorhaben_sehen(ich.mitglied, projekt)
@@ -357,13 +358,13 @@ def eingang_wege(app: FastAPI, speicher: Speicher, angemeldet: Callable[[Request
             raise _Fehler(404, NICHT_GEFUNDEN)
         return projekt
 
-    def beleg_laden(ich: Angemeldet, beleg_id: str) -> tuple[Beleg, Projekt]:
+    def beleg_laden(ich: Eingeordnet, beleg_id: str) -> tuple[Beleg, Projekt]:
         beleg = speicher.beleg(ich.org, beleg_id)
         if beleg is None:
             raise _Fehler(404, NICHT_GEFUNDEN)
         return beleg, projekt_laden(ich, beleg.projekt_id)
 
-    def voll(ich: Angemeldet, projekt_id: str) -> dict:
+    def voll(ich: Eingeordnet, projekt_id: str) -> dict:
         v = _vorhaben_lesen(speicher, ich.org, projekt_laden(ich, projekt_id))
         if v is None:  # die Einreichung gibt es; Einreichungen werden nie geloescht
             raise _Fehler(404, NICHT_GEFUNDEN)
@@ -372,12 +373,15 @@ def eingang_wege(app: FastAPI, speicher: Speicher, angemeldet: Callable[[Request
         ziele = speicher.ziele(ich.org)
         jetzt = uhr()
         darf = _darf(ich.mitglied, v.projekt, pruefer is not None)
+        klassen = klassen_fuer(speicher, ich, v.projekt)
         antwort = _kurz(v, ich, mitglieder, abteilungen)
         antwort.update({
-            "angaben": _angaben(v.einreichung.angaben, abteilungen, {z.id: z.text for z in ziele}),
-            "ziele": [{"id": z.id, "text": z.text} for z in ziele],
-            "belege": [_beleg(b, namen) for b in v.belege],
-            "bewertungen": [_bewertung(b, v.stand_jetzt, mit_sichten=i == 0) for i, b in enumerate(v.bewertungen)],
+            "angaben": _angaben(v.einreichung.angaben, abteilungen, {z.id: z for z in ziele}),
+            # Die Auswahl beim Einreichen: nur Ziele, die nicht beendet sind.
+            "ziele": [{"id": z.id, "text": z.text} for z in ziele if z.beendet_am is None],
+            "belege": [felder.zeigen("beleg", _beleg(b, namen), klassen) for b in v.belege],
+            "bewertungen": [felder.zeigen("bewertung", _bewertung(b, v.stand_jetzt, mit_sichten=i == 0), klassen)
+                            for i, b in enumerate(v.bewertungen)],
             "pruefung": _pruefung(speicher.pruefauftrag(ich.org, projekt_id), jetzt),
             "entscheidungen": [{"zeit": _zeit(e.zeit), "art": e.art, "von": namen.get(e.von_id, UNBEKANNT),
                                 "begruendung": e.begruendung, "ueberstimmt": e.ueberstimmt, "prozent": e.prozent,
@@ -387,10 +391,10 @@ def eingang_wege(app: FastAPI, speicher: Speicher, angemeldet: Callable[[Request
         })
         if darf["entscheiden"]:
             antwort["verdraengung"] = _verdraengung(speicher, ich.org, v, abteilungen, jetzt.date())
-        antwort["verlauf"] = verlauf_von(speicher, ich, projekt_id, namen)
-        return antwort
+        antwort["verlauf"] = verlauf_von(speicher, ich, projekt_id, namen, klassen)
+        return felder.zeigen("vorhaben", antwort, klassen)
 
-    def bewertung_ausloesen(ich: Angemeldet, projekt: Projekt, verlangt_von_id: str | None,
+    def bewertung_ausloesen(ich: Eingeordnet, projekt: Projekt, verlangt_von_id: str | None,
                             pruefer: Pruefer) -> None:
         """Legt den Pruefauftrag an (ein `Gesperrt` geht hoch) und gibt den Lauf an `starten`."""
         anlass = "eingang" if projekt.stand == "in_pruefung" else "leitung"
@@ -398,14 +402,8 @@ def eingang_wege(app: FastAPI, speicher: Speicher, angemeldet: Callable[[Request
         starten(_lauf(speicher, pruefer, ich.org, auftrag, uhr))
 
     # --- Lesen ------------------------------------------------------------------------------
-    @app.get("/v1/mitglieder")
-    def mitglieder_lesen(ich: Angemeldet = Depends(angemeldet)):
-        abteilungen = abteilungen_von(speicher, ich)
-        return [{"id": m.id, "name": m.name, "stufe": m.stufe, "abteilung": _abteilung(abteilungen, m.abteilung_id)}
-                for m in speicher.mitglieder(ich.org)]
-
     @app.get("/v1/eingang")
-    def eingang_lesen(ich: Angemeldet = Depends(angemeldet)):
+    def eingang_lesen(ich: Eingeordnet = Depends(angemeldet)):
         sichtbar = [p for p in speicher.projekte(ich.org)
                     if p.stand in _EINGANG_REIHENFOLGE and rechte.darf_vorhaben_sehen(ich.mitglied, p)]
         vorhaben = [v for v in (_vorhaben_lesen(speicher, ich.org, p) for p in sichtbar) if v is not None]
@@ -413,27 +411,28 @@ def eingang_wege(app: FastAPI, speicher: Speicher, angemeldet: Callable[[Request
         mitglieder, abteilungen = mitglieder_von(speicher, ich), abteilungen_von(speicher, ich)
         return {"pruefer": pruefer.kennung if pruefer is not None else None,
                 "schwelle": speicher.schwelle(ich.org),
-                "vorhaben": [_kurz(v, ich, mitglieder, abteilungen) for v in vorhaben]}
+                "vorhaben": [felder.zeigen("vorhaben", _kurz(v, ich, mitglieder, abteilungen),
+                                           klassen_fuer(speicher, ich, v.projekt)) for v in vorhaben]}
 
     @app.get("/v1/vorhaben/{projekt_id}")
-    def vorhaben_lesen(projekt_id: str, ich: Angemeldet = Depends(angemeldet)):
+    def vorhaben_lesen(projekt_id: str, ich: Eingeordnet = Depends(angemeldet)):
         return voll(ich, projekt_id)
 
     # --- Schreiben: Ziel laden (404), Recht pruefen (403), dann der Speicher ------------------
     @app.post("/v1/vorhaben", status_code=201)
-    def vorhaben_anlegen(rumpf: AngabenRumpf, ich: Angemeldet = Depends(angemeldet)):
+    def vorhaben_anlegen(rumpf: AngabenRumpf, ich: Eingeordnet = Depends(angemeldet)):
         neu = speicher.vorhaben_anlegen(ich.org, rumpf.angaben(), ich.mitglied.id, uhr())
         return voll(ich, neu.id)
 
     @app.put("/v1/vorhaben/{projekt_id}")
-    def vorhaben_aendern(projekt_id: str, rumpf: AngabenRumpf, ich: Angemeldet = Depends(angemeldet)):
+    def vorhaben_aendern(projekt_id: str, rumpf: AngabenRumpf, ich: Eingeordnet = Depends(angemeldet)):
         projekt = projekt_laden(ich, projekt_id)
         erlaubt(rechte.darf_vorhaben_aendern(ich.mitglied, projekt))
         speicher.einreichung_setzen(ich.org, projekt.id, rumpf.angaben(), ich.mitglied.id, uhr())
         return voll(ich, projekt.id)
 
     @app.post("/v1/vorhaben/{projekt_id}/belege", status_code=201)
-    def beleg_anlegen(projekt_id: str, rumpf: BelegRumpf, ich: Angemeldet = Depends(angemeldet)):
+    def beleg_anlegen(projekt_id: str, rumpf: BelegRumpf, ich: Eingeordnet = Depends(angemeldet)):
         projekt = projekt_laden(ich, projekt_id)
         erlaubt(rechte.darf_vorhaben_aendern(ich.mitglied, projekt))
         speicher.beleg_anlegen(ich.org, projekt.id, rumpf.zu, rumpf.beschreibung,
@@ -441,21 +440,21 @@ def eingang_wege(app: FastAPI, speicher: Speicher, angemeldet: Callable[[Request
         return voll(ich, projekt.id)
 
     @app.post("/v1/belege/{beleg_id}/zurueckziehen")
-    def beleg_zurueckziehen(beleg_id: str, rumpf: LeerRumpf, ich: Angemeldet = Depends(angemeldet)):
+    def beleg_zurueckziehen(beleg_id: str, rumpf: LeerRumpf, ich: Eingeordnet = Depends(angemeldet)):
         beleg, projekt = beleg_laden(ich, beleg_id)
         erlaubt(rechte.darf_vorhaben_aendern(ich.mitglied, projekt))
         speicher.beleg_zurueckziehen(ich.org, beleg.id, ich.mitglied.id, uhr())
         return voll(ich, projekt.id)
 
     @app.post("/v1/belege/{beleg_id}/gesehen")
-    def beleg_gesehen(beleg_id: str, rumpf: LeerRumpf, ich: Angemeldet = Depends(angemeldet)):
+    def beleg_gesehen(beleg_id: str, rumpf: LeerRumpf, ich: Eingeordnet = Depends(angemeldet)):
         beleg, projekt = beleg_laden(ich, beleg_id)
         erlaubt(rechte.darf_entscheiden(ich.mitglied, projekt))
         speicher.beleg_gesehen(ich.org, beleg.id, ich.mitglied.id, uhr())
         return voll(ich, projekt.id)
 
     @app.post("/v1/vorhaben/{projekt_id}/bestaetigen")
-    def bestaetigen(projekt_id: str, rumpf: LeerRumpf, ich: Angemeldet = Depends(angemeldet)):
+    def bestaetigen(projekt_id: str, rumpf: LeerRumpf, ich: Eingeordnet = Depends(angemeldet)):
         projekt = projekt_laden(ich, projekt_id)
         erlaubt(rechte.darf_vorhaben_aendern(ich.mitglied, projekt))
         bestaetigt = speicher.einreichung_bestaetigen(ich.org, projekt.id, ich.mitglied.id, uhr())
@@ -467,17 +466,19 @@ def eingang_wege(app: FastAPI, speicher: Speicher, angemeldet: Callable[[Request
         return voll(ich, projekt.id)
 
     @app.post("/v1/projekte/{projekt_id}/bewertung", status_code=202)
-    def bewertung_verlangen(projekt_id: str, rumpf: LeerRumpf, ich: Angemeldet = Depends(angemeldet)):
+    def bewertung_verlangen(projekt_id: str, rumpf: LeerRumpf, ich: Eingeordnet = Depends(angemeldet)):
         projekt = sichtbares_projekt(speicher, ich, projekt_id)
         erlaubt(rechte.darf_bewertung_verlangen(ich.mitglied, projekt))
         if pruefer is None:
             raise _Fehler(409, KEIN_PRUEFER)
         bewertung_ausloesen(ich, projekt, ich.mitglied.id, pruefer)
         auftrag = speicher.pruefauftrag(ich.org, projekt.id)
-        return {"pruefung": None if auftrag is None else {"stand": auftrag.stand, "grund": auftrag.grund}}
+        return felder.zeigen("vorhaben", {"pruefung": None if auftrag is None else {"stand": auftrag.stand,
+                                                                                    "grund": auftrag.grund}},
+                             klassen_fuer(speicher, ich, projekt))
 
     @app.post("/v1/vorhaben/{projekt_id}/entscheidung")
-    def entscheiden(projekt_id: str, rumpf: EntscheidungRumpf, ich: Angemeldet = Depends(angemeldet)):
+    def entscheiden(projekt_id: str, rumpf: EntscheidungRumpf, ich: Eingeordnet = Depends(angemeldet)):
         projekt = projekt_laden(ich, projekt_id)
         erlaubt(rechte.darf_entscheiden(ich.mitglied, projekt))
         if rumpf.ueberstimmen:

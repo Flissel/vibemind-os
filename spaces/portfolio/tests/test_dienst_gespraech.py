@@ -46,8 +46,11 @@ from spaces.portfolio.gespraech import (
     entwurf_ergaenzen,
 )
 from spaces.portfolio.lauf import GRENZE
+from spaces.portfolio.modell import NULLZEICHEN
 from spaces.portfolio.speicher import ANTWORT_FRIST, GESPRAECH_GRUENDE
-from spaces.portfolio.tests.hilfen import ORG, T, firma, kennung
+from spaces.portfolio.tests.hilfen import ORG, T, firma, kennung, speicher_fixture
+from spaces.portfolio.tests.pg import datenbank, vorlage  # noqa: F401  (Fixtures)
+from spaces.portfolio.tests.hilfen import zeichen  # noqa: F401  (Fixture)
 
 KOPF = "X-Person"
 GEHEIM = "GEHEIMER-MODELLTEXT"
@@ -116,13 +119,16 @@ def _wer(s):
         mitglied = next((m for m in s.mitglieder(ORG) if m.name == request.headers.get(KOPF)), None)
         if mitglied is None:
             raise NichtAngemeldet()
-        return Angemeldet(ORG, mitglied)
+        return Angemeldet(ORG, mitglied, f"member:{mitglied.id}")
     return wer
 
 
+speicher = speicher_fixture()
+
+
 @pytest.fixture
-def s():
-    return firma()
+def s(speicher):
+    return firma(speicher)
 
 
 @pytest.fixture
@@ -231,6 +237,8 @@ def test_uebernehmen_mit_fehlendem_sagt_was_fehlt(c):
 
 def test_liste_nur_eigene_neueste_zuerst(c, uhr):
     erstes = beginnen(c)["id"]
+    assert beginnen(c)["id"] == erstes  # ein Doppelklick ergibt ein Gespraech
+    assert sagen(c, erstes, "Hallo").status_code == 202
     uhr.jetzt = T + timedelta(minutes=1)
     zweites = beginnen(c)["id"]
     beginnen(c, "Kemal")
@@ -266,7 +274,7 @@ def test_ohne_anmeldung_401(c):
 
 # --- Der Agent schreibt nur in den Entwurf ----------------------------------------------------
 def test_agent_schreibt_nur_entwurf(bauen, s):
-    s.ziel_anlegen(ORG, "Weniger Anrufe")
+    s.ziel_einspielen(ORG, "Weniger Anrufe")
     stub = Stub(teile={"stand": "angenommen", "prozent": 100, "bestaetigt": True, "empfehlung": "annehmen",
                        "rang": 1, "vorhaben_id": "x", "ziel_text": "Weniger Anrufe"})
     c = bauen(fuehrer=stub)
@@ -277,7 +285,7 @@ def test_agent_schreibt_nur_entwurf(bauen, s):
     g = lesen(c, gid)
     assert g["entwurf"] == {**leerer_entwurf(), "ziel_text": "Weniger Anrufe"}
     assert g["stand"] == "offen" and g["nachrichten"][-1] == {"rolle": "agent", "text": stub.text,
-                                                              "zeit": T.isoformat()}
+                                                              "zeit": T.isoformat(), "gescheitert": False}
     assert s.projekte(ORG) == projekte_vorher
     assert c("Milo").get("/v1/eingang").json()["vorhaben"] == []
     assert s.gespraech(ORG, gid).vorhaben_id is None
@@ -290,7 +298,7 @@ def leerer_entwurf() -> dict:
 
 
 def test_unterlage_nur_aus_diesem_gespraech(bauen, s):
-    s.ziel_anlegen(ORG, "Weniger Anrufe")
+    s.ziel_einspielen(ORG, "Weniger Anrufe")
     stub = Stub()
     c = bauen(fuehrer=stub)
     anderes = beginnen(c, "Kemal")["id"]
@@ -306,11 +314,11 @@ def test_unterlage_nur_aus_diesem_gespraech(bauen, s):
 
 
 def test_mehrdeutige_namen_ordnen_nichts_zu(bauen, s):
-    s.abteilung_anlegen(ORG, "IT")  # zweimal dieselbe Abteilung beim Namen
-    s.abteilung_anlegen(ORG, " kundenservice ")  # nur Rand und Gross/Klein anders
-    doppelt = s.ziel_anlegen(ORG, "Wachsen").id
-    s.ziel_anlegen(ORG, "Wachsen")
-    eindeutig = s.ziel_anlegen(ORG, "Weniger Anrufe").id
+    s.abteilung_einspielen(ORG, "IT")  # zweimal dieselbe Abteilung beim Namen
+    s.abteilung_einspielen(ORG, " kundenservice ")  # nur Rand und Gross/Klein anders
+    doppelt = s.ziel_einspielen(ORG, "Wachsen").id
+    s.ziel_einspielen(ORG, "Wachsen")
+    eindeutig = s.ziel_einspielen(ORG, "Weniger Anrufe").id
 
     namen = namen_der_organisation(s, ORG)
     assert len(namen.abteilung_name) == 5 and len(namen.ziel_text) == 3
@@ -418,7 +426,7 @@ def test_abo_fuehrer_im_dienst_unbrauchbar_heisst_wieder_offen(bauen, s, caplog)
         assert sagen(c, gid, "Hallo").status_code == 202
     g = lesen(c, gid)
     assert g["stand"] == "offen" and g["nachrichten"][-1] == {"rolle": "agent", "text": UNBRAUCHBAR,
-                                                              "zeit": T.isoformat()}
+                                                              "zeit": T.isoformat(), "gescheitert": True}
     assert "unbrauchbar" in g["nachrichten"][-1]["text"]
     assert g["entwurf"] == leerer_entwurf()
     assert GEHEIM not in caplog.text and "Hallo" not in caplog.text
@@ -527,6 +535,21 @@ def test_letzte_gescheitert_nur_nach_festem_satz(bauen, satz):
     assert lesen(c, gid)["letzte_gescheitert"] is False
 
 
+def test_jede_nachricht_sagt_ob_sie_gescheitert_ist(bauen):
+    """Auch aeltere gescheiterte Schritte erkennt die Seite (Marke `fehler`), ohne die Saetze zu kennen."""
+    stub = Stub(text="Danke. Was ist das Ziel?", fehler=AboFehler("nicht_erreichbar"))
+    c = bauen(fuehrer=stub)
+    gid = beginnen(c)["id"]
+    assert sagen(c, gid, "Hallo").status_code == 202
+    stub.fehler = None
+    assert sagen(c, gid, "Noch einmal.").status_code == 202
+    g = lesen(c, gid)
+    assert [(n["rolle"], n["text"], n["gescheitert"]) for n in g["nachrichten"]] == [
+        ("person", "Hallo", False), ("agent", NICHT_ERREICHBAR, True),
+        ("person", "Noch einmal.", False), ("agent", "Danke. Was ist das Ziel?", False)]
+    assert g["letzte_gescheitert"] is False
+
+
 @pytest.mark.parametrize("antwort", [
     FuehrerAntwort("", {}), FuehrerAntwort("x" * 2001, {}), FuehrerAntwort(None, {}),
     FuehrerAntwort("Gut.", ["ziel"]), FuehrerAntwort("Gut.", None), None, "Gut.",
@@ -545,14 +568,18 @@ def test_unbrauchbare_antwort_eines_fuehrers(bauen, antwort):
 
 
 # --- Tagesgrenze -----------------------------------------------------------------------------
-def test_grenze_fuehren(bauen):
-    speicher = firma()  # frisch: der Zaehler beginnt bei 0
+def test_grenze_fuehren(bauen, s):
+    speicher = s  # je Test frisch: der Zaehler beginnt bei 0
     stub = Stub(text="Danke.")
-    c = bauen(speicher=speicher, fuehrer=stub)
+    c = bauen(fuehrer=stub)
     assert GRENZE["fuehren"] == 120
-    gespraeche = [beginnen(c)["id"] for _ in range(4)]
+    gespraeche: list[str] = []
     for i in range(120):
+        if i % 40 == 0:  # ein neues erst, wenn das vorige eine Nachricht hat (sonst kaeme dasselbe zurueck)
+            gespraeche.append(beginnen(c)["id"])
         assert sagen(c, gespraeche[i // 40], f"Nachricht {i}").status_code == 202
+    gespraeche.append(beginnen(c)["id"])
+    assert len(set(gespraeche)) == 4
     assert speicher.lauf_stand(ORG, "fuehren", T) == 120 and len(stub.unterlagen) == 120
     for gid in gespraeche[:3]:
         assert lesen(c, gid)["nachrichten"][-1]["text"] == "Danke."
@@ -689,3 +716,19 @@ def test_systemtext_sagt_dass_entfernen_erst_nach_dem_uebernehmen_geht():
     """Im Gespraech laesst sich nichts aus dem Entwurf entfernen (teile ergaenzt nur); das Modell sagt das."""
     assert ("- Aus dem Entwurf entfernen kannst du im Gespräch nichts. Will die Person etwas entfernt haben, "
             "sag ihr, dass sie das nach dem Übernehmen am Vorhaben korrigiert.") in FUEHR_AUFTRAG
+
+
+# --- Nullzeichen ------------------------------------------------------------------------------
+def test_nullzeichen_in_der_nachricht_422_und_in_der_antwort_still_weg(bauen, s, zeichen):
+    """Was die Person schickt, weisen beide Speicher ab (Postgres speichert kein Nullzeichen und kein einzelnes
+    Surrogat): 422 statt 500. Was der Agent antwortet, verliert es still."""
+    c = bauen(fuehrer=Stub(text=f"Dan{zeichen}ke."))
+    gid = beginnen(c)["id"]
+    # JSON-Text mit `\\u....`, wie ihn ein Client schickt; ein einzelnes Surrogat liesse sich nicht als UTF-8 senden.
+    antwort = c("Milo").post(f"/v1/gespraeche/{gid}/nachrichten", content=json.dumps({"text": f"Hal{zeichen}lo"}),
+                             headers={"content-type": "application/json"})
+    assert antwort.status_code == 422 and antwort.json() == {"fehler": f"{NULLZEICHEN}."}
+    assert lesen(c, gid)["nachrichten"] == []
+    assert sagen(c, gid, "Hallo").status_code == 202
+    assert [(n["rolle"], n["text"]) for n in lesen(c, gid)["nachrichten"]] == [("person", "Hallo"),
+                                                                               ("agent", "Danke.")]

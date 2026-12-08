@@ -88,4 +88,14 @@ aside.entwurf h3 { margin-top: 0; }
 div.plan h4 { margin-top: 16px; }
 div.plan ul { margin: 4px 0; }
 .marke.space { background: #1e7a3c; }
+/* Noch nicht eingeordnet: nur Kopf, Meldung und Melden oder Warten (gemeinsam.js) */
+body.nur-anmeldung > :not(header):not(.meldung):not(.anmeldung):not(script) { display: none !important; }
+section.anmeldung { border: 1px solid var(--rand); border-radius: 8px; margin: 16px 0; padding: 4px 14px 10px; }
+section.anmeldung h2 { margin-top: 12px; }
+/* Projekt: Vertrag und Pflege; Verwaltung; Fragen */
+input[type=date] { border: 1px solid var(--rand); border-radius: 6px; font: inherit; padding: 6px 8px; width: 170px; }
+input.breit { min-width: 320px; }
+td.code { font-family: ui-monospace, monospace; font-size: 13px; word-break: break-all; }
+tr.beendet td { color: #777; }
+section.fragen .vm-chat { height: 600px; }
 [hidden] { display: none !important; }

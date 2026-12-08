@@ -1,7 +1,8 @@
 """Tests fuer den Plan-Vorschlag im Speicher: anlegen, fuellen, bestaetigen, verwerfen.
 
-Von der Repo-Wurzel: python -m pytest spaces/portfolio/tests -q. Rechte prueft der Speicher nicht,
-nur den Stand; ein Vorschlag wirkt erst, wenn alle Stellen bestaetigt haben.
+Von der Repo-Wurzel: python -m pytest spaces/portfolio/tests -q. Rechte prueft der Dienst; der Speicher prueft den
+Stand und nur, wer das Ganze bestaetigt und verwirft (test_rechte_unter_dem_schloss.py). Ein Vorschlag wirkt erst,
+wenn alle Stellen bestaetigt haben.
 """
 from __future__ import annotations
 
@@ -13,6 +14,7 @@ from datetime import timedelta
 import pytest
 
 from spaces.portfolio.fortschritt import projekt_fortschritt
+from spaces.portfolio.modell import NULLZEICHEN
 from spaces.portfolio.plan import PlanAnteil, PlanPaket
 from spaces.portfolio.speicher import (
     GRUENDE,
@@ -24,7 +26,9 @@ from spaces.portfolio.speicher import (
     Ungueltig,
     Veraltet,
 )
-from spaces.portfolio.tests.hilfen import ORG, T, bewertet, firma, kennung, vorhaben
+from spaces.portfolio.tests.hilfen import ORG, T, bewertet, firma, kennung, speicher_fixture, von_hand, vorhaben
+from spaces.portfolio.tests.pg import datenbank, vorlage  # noqa: F401  (Fixtures)
+from spaces.portfolio.tests.hilfen import zeichen  # noqa: F401  (Fixture)
 
 FREMD = "fremd"
 
@@ -54,9 +58,12 @@ def zwei_anteile(s, fuer_space=False):
             PlanAnteil(k(s, "Marketing"), "2027-02", "2027-04", (PlanPaket("Kampagne", 8, False),)))
 
 
+speicher = speicher_fixture()
+
+
 @pytest.fixture
-def s():
-    return firma()
+def s(speicher):
+    return firma(speicher)
 
 
 @pytest.fixture
@@ -82,6 +89,11 @@ def alle_bestaetigen(s, plan_id, reihenfolge=("ganz", "IT", "Marketing"), jetzt=
     return ergebnis
 
 
+def ruhen(s, pid):
+    """In dieser Stufe aendert kein Aufruf ein angenommenes Projekt; hier ruht es von Hand."""
+    von_hand(s, pid, lambda _, b: b.projekte.__setitem__(pid, replace(b.projekte[pid], stand="ruht")))
+
+
 def angelegt(s, pid):
     """Anteile und Pakete des Projekts ohne Kennungen, zum Vergleichen."""
     name = {a.id: a.name for a in s.abteilungen(ORG)}
@@ -101,7 +113,7 @@ def test_plan_anlegen(s, pid):
 
 def test_plan_gruende_getrennt():
     assert PLAN_GRUENDE == ("nicht_angenommen", "plan_offen", "entsteht", "verworfen", "gilt", "gescheitert",
-                            "anteil_vorhanden", "plan_vor_beteiligen")
+                            "anteil_vorhanden", "plan_vor_beteiligen", "vertrag_fehlt")
     assert GRUENDE == ("laeuft_schon", "falscher_stand", "unveraendert", "heute_schon", "entschieden",
                        "keine_bewertung", "bewertung_veraltet", "unter_schwelle")
 
@@ -149,16 +161,14 @@ def test_liegengebliebener_vorschlag_steht_im_verlauf_wie_ein_gescheiterter(s, p
     assert [(e.art, e.urheber_id, e.alt, e.neu, e.zeit) for e in neu] == [
         ("plan_gescheitert", "", "", "nicht_erreichbar", T + PLAN_FRIST)]
     # Auch wenn der neue Vorschlag danach gesperrt ist: abgelaufen ist abgelaufen, mit Eintrag.
-    zweites = firma()
-    zweites_pid = angenommen(zweites)
-    zweites.plan_anlegen(ORG, zweites_pid, T)
-    with zweites._schloss:  # in dieser Stufe aendert kein Aufruf ein angenommenes Projekt; hier von Hand
-        b = zweites._orgs[ORG]
-        b.projekte[zweites_pid] = replace(b.projekte[zweites_pid], stand="ruht")
+    zweites_pid = angenommen(s)
+    s.plan_anlegen(ORG, zweites_pid, T)
+    ruhen(s, zweites_pid)
     with gesperrt("nicht_angenommen"):
-        zweites.plan_anlegen(ORG, zweites_pid, T + PLAN_FRIST)
-    eintrag = zweites.verlauf(ORG, zweites_pid)[0]
+        s.plan_anlegen(ORG, zweites_pid, T + PLAN_FRIST)
+    eintrag = s.verlauf(ORG, zweites_pid)[0]
     assert (eintrag.art, eintrag.urheber_id, eintrag.neu) == ("plan_gescheitert", "", "nicht_erreichbar")
+    assert s.plaene(ORG, zweites_pid)[0].stand == "gescheitert"
 
 
 def test_plan_fuellen(s, pid):
@@ -287,13 +297,12 @@ def test_verlauf_nennt_wer_bestaetigt_hat(s, pid, plan):
 
 def test_reihenfolge_egal(s, pid, plan):
     alle_bestaetigen(s, plan.id, ("Marketing", "IT", "ganz"))
-    zweites = firma()
-    zweites_pid = angenommen(zweites)
-    p = zweites.plan_anlegen(ORG, zweites_pid, T)
-    zweites.plan_fuellen(ORG, p.id, zwei_anteile(zweites), "Je Abteilung ein Anteil.", T)
-    alle_bestaetigen(zweites, p.id, ("ganz", "IT", "Marketing"))
-    assert angelegt(s, pid) == angelegt(zweites, zweites_pid)
-    assert s.projekt(ORG, pid).stand == zweites.projekt(ORG, zweites_pid).stand == "laeuft"
+    zweites_pid = angenommen(s)  # ein zweites Projekt derselben Firma, andere Reihenfolge
+    p = s.plan_anlegen(ORG, zweites_pid, T)
+    s.plan_fuellen(ORG, p.id, zwei_anteile(s), "Je Abteilung ein Anteil.", T)
+    alle_bestaetigen(s, p.id, ("ganz", "IT", "Marketing"))
+    assert angelegt(s, pid) == angelegt(s, zweites_pid)
+    assert s.projekt(ORG, pid).stand == s.projekt(ORG, zweites_pid).stand == "laeuft"
     kira = k(s, "Kira")
     assert {e.urheber_id for e in s.verlauf(ORG, pid) if e.art in ("anteil_angelegt", "paket_angelegt",
                                                                    "plan_gilt")} == {kira}
@@ -305,9 +314,9 @@ def test_doppelt_bestaetigen(s, pid, plan):
     stand = s.plan(ORG, plan.id)
     verlauf = s.verlauf(ORG, pid)
     with pytest.raises(Doppelt):
-        s.plan_anteil_bestaetigen(ORG, plan.id, k(s, "IT"), k(s, "Ilja"), T + timedelta(minutes=1))
+        s.plan_anteil_bestaetigen(ORG, plan.id, k(s, "IT"), k(s, "Ida"), T + timedelta(minutes=1))  # die Leitung
     with pytest.raises(Doppelt):
-        s.plan_ganz_bestaetigen(ORG, plan.id, k(s, "Gesa"), T + timedelta(minutes=1))
+        s.plan_ganz_bestaetigen(ORG, plan.id, k(s, "Kira"), T + timedelta(minutes=1))  # nur die Projektleitung
     assert s.plan(ORG, plan.id) == stand and s.verlauf(ORG, pid) == verlauf
 
 
@@ -336,9 +345,7 @@ def test_bestaetigen_waehrend_es_entsteht(s, pid):
 
 def test_projekt_inzwischen_anders_entschieden(s, pid, plan):
     alle_bestaetigen(s, plan.id, ("ganz", "IT"))
-    with s._schloss:  # in dieser Stufe aendert kein Aufruf ein angenommenes Projekt; hier von Hand
-        b = s._orgs[ORG]
-        b.projekte[pid] = replace(b.projekte[pid], stand="ruht")
+    ruhen(s, pid)
     stand, verlauf = s.plan(ORG, plan.id), s.verlauf(ORG, pid)
     with gesperrt("nicht_angenommen"):
         s.plan_anteil_bestaetigen(ORG, plan.id, k(s, "Marketing"), k(s, "Mara"), T)
@@ -366,10 +373,10 @@ def test_vor_dem_start_kein_anteil_von_hand(s, pid, plan):
 def test_vorhandener_anteil_laesst_nichts_halb_angelegt(s, pid, plan):
     alle_bestaetigen(s, plan.id, ("ganz", "IT"))
     # Ein Anteil aus der Zeit vor Regel R12 (von Hand, waehrend das Projekt angenommen war). Der
-    # oeffentliche Weg sperrt das inzwischen; hier legt ihn der Test direkt unter dem Schloss an.
-    marketing, mara = k(s, "Marketing"), k(s, "Mara")  # vor dem Schloss: es ist nicht reentrant
-    with s._schloss:
-        s._anteil_anlegen_ohne_schloss(s._orgs[ORG], pid, marketing, "2027-01", "2027-01", mara, T)
+    # oeffentliche Weg sperrt das inzwischen; hier legt ihn der Test am Weg vorbei an.
+    marketing, mara = k(s, "Marketing"), k(s, "Mara")
+    von_hand(s, pid, lambda kern, b: kern._anteil_anlegen_ohne_schloss(b, pid, marketing, "2027-01", "2027-01",
+                                                                       mara, T))
     stand, verlauf = s.plan(ORG, plan.id), s.verlauf(ORG, pid)
     # Nicht `Doppelt` (das hiesse: diese Stelle ist schon bestaetigt): der Plan kann so nicht mehr gelten.
     with gesperrt("anteil_vorhanden"):
@@ -408,6 +415,31 @@ def test_verwerfen(s, pid, plan):
     assert neu.stand == "entsteht" and [p.id for p in s.plaene(ORG, pid)] == [neu.id, plan.id]
 
 
+def test_verwerfen_liegen_gebliebener_vorschlag(s, pid):
+    """Ab PLAN_FRIST gilt ein entstehender Vorschlag als gescheitert: erst so markiert (wie in plan_anlegen),
+    dann verworfen. Vorher bleibt er gesperrt wie bisher."""
+    p = s.plan_anlegen(ORG, pid, T)
+    verlauf = s.verlauf(ORG, pid)
+    with gesperrt("entsteht"):
+        s.plan_verwerfen(ORG, p.id, "Hängt.", k(s, "Kira"), T + PLAN_FRIST - timedelta(seconds=1))
+    assert s.plan(ORG, p.id) == p and s.verlauf(ORG, pid) == verlauf
+    with pytest.raises(Ungueltig):  # erst alles pruefen: ein leerer Grund laesst auch das Scheitern weg
+        s.plan_verwerfen(ORG, p.id, "  ", k(s, "Kira"), T + PLAN_FRIST)
+    assert s.plan(ORG, p.id) == p and s.verlauf(ORG, pid) == verlauf
+
+    spaeter = T + PLAN_FRIST
+    verworfen = s.plan_verwerfen(ORG, p.id, "  Hängt seit gestern.  ", k(s, "Kira"), spaeter)
+    assert (verworfen.stand, verworfen.verworfen_grund) == ("verworfen", "Hängt seit gestern.")
+    assert s.plan(ORG, p.id) == verworfen
+    neu = s.verlauf(ORG, pid)[:len(s.verlauf(ORG, pid)) - len(verlauf)]
+    assert [(e.art, e.urheber_id, e.alt, e.neu, e.zeit) for e in reversed(neu)] == [
+        ("plan_gescheitert", "", "", "nicht_erreichbar", spaeter),
+        ("plan_verworfen", k(s, "Kira"), "gescheitert", "Hängt seit gestern.", spaeter)]
+    with pytest.raises(Veraltet):  # ein spaeter Lauf aendert nichts mehr
+        s.plan_fuellen(ORG, p.id, zwei_anteile(s), "Zu spät.", spaeter)
+    assert s.plan_anlegen(ORG, pid, spaeter).stand == "entsteht"
+
+
 # --- Gleichzeitig ---------------------------------------------------------------------------
 
 def _gleichzeitig(*aufrufe):
@@ -430,13 +462,14 @@ def _gleichzeitig(*aufrufe):
 
 
 @pytest.mark.parametrize("runde", range(20))
-def test_parallel(runde):
-    s = firma()
+def test_parallel(s, runde):
     pid = angenommen(s)
     p = s.plan_anlegen(ORG, pid, T)
     s.plan_fuellen(ORG, p.id, zwei_anteile(s), "Begründung.", T)
     alle_bestaetigen(s, p.id, ("ganz", "IT"))
     marketing, mara, milo = k(s, "Marketing"), k(s, "Mara"), k(s, "Milo")
+    # Zwei Leitungen des Marketing: beide duerfen bestaetigen (der Speicher prueft das unter dem Schloss).
+    s.einordnung_aendern(ORG, milo, marketing, "leitung", k(s, "Gesa"), T)
     ergebnisse = _gleichzeitig(lambda: s.plan_anteil_bestaetigen(ORG, p.id, marketing, mara, T),
                                lambda: s.plan_anteil_bestaetigen(ORG, p.id, marketing, milo, T))
     gelungen = [e for e in ergebnisse if not isinstance(e, Exception)]
@@ -448,8 +481,7 @@ def test_parallel(runde):
 
 
 @pytest.mark.parametrize("runde", range(20))
-def test_parallel_zwei_letzte_stellen(runde):
-    s = firma()
+def test_parallel_zwei_letzte_stellen(s, runde):
     pid = angenommen(s)
     p = s.plan_anlegen(ORG, pid, T)
     s.plan_fuellen(ORG, p.id, zwei_anteile(s), "Begründung.", T)
@@ -461,3 +493,35 @@ def test_parallel_zwei_letzte_stellen(runde):
     assert sorted(e.stand for e in ergebnisse) == ["gilt", "offen"]
     assert len(s.anteile(ORG, pid)) == 2 and len(s.pakete(ORG, pid)) == 3
     assert s.projekt(ORG, pid).stand == "laeuft"
+
+
+# --- Nullzeichen: Text des Planers verliert sie still, der Grund einer Person wird abgewiesen -------------
+
+def test_nullzeichen_vom_planer_faellt_still_weg(s, pid, zeichen):
+    p = s.plan_anlegen(ORG, pid, T)
+    anteile = (PlanAnteil(k(s, "IT"), "2027-01", "2027-03", (PlanPaket(f"Vor{zeichen}bereitung", 4, False),)),
+               PlanAnteil(k(s, "Marketing"), "2027-02", "2027-04", (PlanPaket(f" Kam{zeichen}pagne ", 8, False),)))
+    voll = s.plan_fuellen(ORG, p.id, anteile, f"Je Abteilung{zeichen} ein Anteil.", T)
+    assert [x.titel for a in voll.anteile for x in a.pakete] == ["Vorbereitung", "Kampagne"]
+    assert voll.begruendung == "Je Abteilung ein Anteil." and s.plan(ORG, p.id) == voll
+    assert alle_bestaetigen(s, p.id).stand == "gilt"
+    assert sorted(x.titel for x in s.pakete(ORG, pid)) == ["Kampagne", "Vorbereitung"]
+    # Ein Titel nur aus Nullzeichen ist leer, also ungueltig; der Grund eines Scheiterns verliert sie.
+    zweites = angenommen(s)
+    q = s.plan_anlegen(ORG, zweites, T)
+    with pytest.raises(Ungueltig):
+        s.plan_fuellen(ORG, q.id, (PlanAnteil(k(s, "IT"), "2027-01", "2027-01", (PlanPaket(zeichen, 4, False),)),),
+                       "Begründung.", T)
+    with pytest.raises(Ungueltig):
+        s.plan_fuellen(ORG, q.id, zwei_anteile(s), zeichen, T)
+    assert s.plan(ORG, q.id) == q
+    assert s.plan_scheitern(ORG, q.id, f"nicht{zeichen}_erreichbar", T).verworfen_grund == "nicht_erreichbar"
+    assert s.verlauf(ORG, zweites)[0].neu == "nicht_erreichbar"
+
+
+def test_nullzeichen_im_grund_einer_person_ist_ungueltig(s, pid, plan, zeichen):
+    verlauf = s.verlauf(ORG, pid)
+    with pytest.raises(Ungueltig) as fehler:
+        s.plan_verwerfen(ORG, plan.id, f"Zu{zeichen} knapp.", k(s, "Kira"), T)
+    assert str(fehler.value) == NULLZEICHEN
+    assert s.plan(ORG, plan.id) == plan and s.verlauf(ORG, pid) == verlauf

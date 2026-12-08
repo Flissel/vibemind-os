@@ -7,7 +7,8 @@ aus dem Rumpf. Kein Rumpf nimmt Stand, Prozent, Empfehlung oder Rang an.
 
 Eine Nachricht nimmt der Speicher an, das Gespraech wartet dann. Die Antwort holt ein Schritt, den
 der Dienst an `starten` gibt (im Betrieb etwa ein eigener Thread): Lauf `fuehren` buchen (ausser in
-der Vorfuehrung), die Unterlage bauen (nur dieses Gespraech, Namen der Abteilungen und Ziele), den
+der Vorfuehrung), die Unterlage bauen (nur dieses Gespraech, Namen der Abteilungen und der Ziele, die
+nicht beendet sind), den
 Fuehrer fragen, den Entwurf mit `entwurf_ergaenzen` ergaenzen und die Antwort speichern. So
 schreibt der Agent nur in den Entwurf; ein Vorhaben legt erst die Person mit `uebernehmen` an.
 
@@ -27,7 +28,7 @@ from datetime import date, datetime
 from fastapi import Depends, FastAPI, Request
 
 from spaces.portfolio.abo import AboFehler
-from spaces.portfolio.dienst import NICHT_GEFUNDEN, Angemeldet, _Fehler, _Rumpf, _zeit
+from spaces.portfolio.dienst import NICHT_GEFUNDEN, Eingeordnet, _Fehler, _Rumpf, _zeit
 from spaces.portfolio.dienst_eingang import LeerRumpf
 from spaces.portfolio.eingang import FEHLT_SATZ
 from spaces.portfolio.gespraech import (
@@ -84,8 +85,13 @@ def _eindeutig(nach_kennung: Mapping[str, str]) -> dict[str, str]:
 
 
 def namen_der_organisation(speicher: Speicher, org: str) -> Namen:
+    """Die Namen fuer Unterlage, Antwort und Zuordnung; ein beendetes Ziel steht nicht mehr zur Auswahl.
+
+    Es fehlt darum in allen vier Richtungen: Der Agent bekommt es nicht, kann es nicht waehlen, und ein
+    Entwurf, der es noch nennt, zeigt kein Ziel (beim Uebernehmen faellt es weg, siehe speicher.py).
+    """
     abteilungen = {a.id: a.name for a in speicher.abteilungen(org)}
-    ziele = {z.id: z.text for z in speicher.ziele(org)}
+    ziele = {z.id: z.text for z in speicher.ziele(org) if z.beendet_am is None}
     return Namen(abteilungen, ziele, _eindeutig(abteilungen), _eindeutig(ziele))
 
 
@@ -96,7 +102,8 @@ def gespraech_antwort(gespraech: Gespraech, namen: Namen, jetzt: datetime) -> di
     `darf_senden`: der Dienst nimmt jetzt eine Nachricht an, also `offen` oder ein Warten, das seit
     ANTWORT_FRIST liegt (dieselbe Regel wie im Speicher, `wartet_noch`); `darf_uebernehmen` ebenso,
     wenn nichts mehr fehlt. `letzte_gescheitert`: der letzte Schritt endete mit einem der festen
-    Saetze (die Seite zeigt ihn als Fehler, ohne die Saetze selbst zu kennen).
+    Saetze (die Seite zeigt ihn als Fehler, ohne die Saetze selbst zu kennen); `gescheitert` je
+    Nachricht sagt dasselbe fuer jede Antwort, auch fuer aeltere.
     """
     fehlt = entwurf_fehlt(gespraech.entwurf)
     letzte = gespraech.nachrichten[-1] if gespraech.nachrichten else None
@@ -104,13 +111,19 @@ def gespraech_antwort(gespraech: Gespraech, namen: Namen, jetzt: datetime) -> di
     return {
         "id": gespraech.id,
         "stand": gespraech.stand,
-        "nachrichten": [{"rolle": n.rolle, "text": n.text, "zeit": _zeit(n.zeit)} for n in gespraech.nachrichten],
+        "nachrichten": [{"rolle": n.rolle, "text": n.text, "zeit": _zeit(n.zeit),
+                         "gescheitert": _gescheitert(n.rolle, n.text)} for n in gespraech.nachrichten],
         "entwurf": entwurf_als_teile(gespraech.entwurf, namen.abteilung_name, namen.ziel_text),
         "fehlt": [FEHLT_SATZ[schluessel] for schluessel in fehlt],
         "darf_uebernehmen": darf_senden and not fehlt,
         "darf_senden": darf_senden,
-        "letzte_gescheitert": letzte is not None and letzte.rolle == "agent" and letzte.text in _FEHL_SAETZE,
+        "letzte_gescheitert": letzte is not None and _gescheitert(letzte.rolle, letzte.text),
     }
+
+
+def _gescheitert(rolle: str, text: str) -> bool:
+    """Eine Nachricht des Agenten, die einer der festen Saetze eines gescheiterten Schritts ist."""
+    return rolle == "agent" and text in _FEHL_SAETZE
 
 
 # --- Der Schritt im Hintergrund ---------------------------------------------------------------
@@ -183,38 +196,38 @@ def _schritt(speicher: Speicher, fuehrer: Fuehrer, org: str, gespraech_id: str, 
 
 
 # --- Die Wege ---------------------------------------------------------------------------------
-def gespraech_wege(app: FastAPI, speicher: Speicher, angemeldet: Callable[[Request], Angemeldet],
+def gespraech_wege(app: FastAPI, speicher: Speicher, angemeldet: Callable[[Request], Eingeordnet],
                    uhr: Callable[[], datetime], fuehrer: Fuehrer | None,
                    starten: Callable[[Callable[[], None]], None]) -> None:
     """Haengt die Wege des Gespraechs an `app`. Die Fehlerbehandlung kommt von dienst.app_bauen."""
 
-    def eigenes(ich: Angemeldet, gespraech_id: str) -> Gespraech:
+    def eigenes(ich: Eingeordnet, gespraech_id: str) -> Gespraech:
         """Das Gespraech der angemeldeten Person; ein fremdes ist wie ein unbekanntes 404."""
         gespraech = speicher.gespraech(ich.org, gespraech_id)
         if gespraech is None or gespraech.mitglied_id != ich.mitglied.id:
             raise _Fehler(404, NICHT_GEFUNDEN)
         return gespraech
 
-    def antwort(ich: Angemeldet, gespraech: Gespraech) -> dict:
+    def antwort(ich: Eingeordnet, gespraech: Gespraech) -> dict:
         return gespraech_antwort(gespraech, namen_der_organisation(speicher, ich.org), uhr())
 
     # --- Lesen ------------------------------------------------------------------------------
     @app.get("/v1/gespraeche")
-    def gespraeche_lesen(ich: Angemeldet = Depends(angemeldet)):
+    def gespraeche_lesen(ich: Eingeordnet = Depends(angemeldet)):
         return [{"id": g.id, "begonnen_am": _zeit(g.begonnen_am), "stand": g.stand, "vorhaben_id": g.vorhaben_id}
                 for g in speicher.gespraeche_von(ich.org, ich.mitglied.id)]
 
     @app.get("/v1/gespraeche/{gespraech_id}")
-    def gespraech_lesen(gespraech_id: str, ich: Angemeldet = Depends(angemeldet)):
+    def gespraech_lesen(gespraech_id: str, ich: Eingeordnet = Depends(angemeldet)):
         return antwort(ich, eigenes(ich, gespraech_id))
 
     # --- Schreiben: Ziel laden (404), dann der Speicher ---------------------------------------
     @app.post("/v1/gespraeche", status_code=201)
-    def gespraech_beginnen(rumpf: LeerRumpf, ich: Angemeldet = Depends(angemeldet)):
+    def gespraech_beginnen(rumpf: LeerRumpf, ich: Eingeordnet = Depends(angemeldet)):
         return antwort(ich, speicher.gespraech_beginnen(ich.org, ich.mitglied.id, uhr()))
 
     @app.post("/v1/gespraeche/{gespraech_id}/nachrichten", status_code=202)
-    def nachricht_senden(gespraech_id: str, rumpf: NachrichtRumpf, ich: Angemeldet = Depends(angemeldet)):
+    def nachricht_senden(gespraech_id: str, rumpf: NachrichtRumpf, ich: Eingeordnet = Depends(angemeldet)):
         eigenes(ich, gespraech_id)
         if fuehrer is None:
             raise _Fehler(409, KEIN_FUEHRER)
@@ -224,7 +237,7 @@ def gespraech_wege(app: FastAPI, speicher: Speicher, angemeldet: Callable[[Reque
         return ergebnis
 
     @app.post("/v1/gespraeche/{gespraech_id}/uebernehmen", status_code=201)
-    def uebernehmen(gespraech_id: str, rumpf: LeerRumpf, ich: Angemeldet = Depends(angemeldet)):
+    def uebernehmen(gespraech_id: str, rumpf: LeerRumpf, ich: Eingeordnet = Depends(angemeldet)):
         eigenes(ich, gespraech_id)
         projekt = speicher.gespraech_uebernehmen(ich.org, gespraech_id, ich.mitglied.id, uhr())
         return {"vorhaben_id": projekt.id}

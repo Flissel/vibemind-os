@@ -9,20 +9,25 @@ from types import SimpleNamespace
 import pytest
 
 from spaces.portfolio.speicher import Doppelt, NichtGefunden, SpeicherImGedaechtnis, Ungueltig
+from spaces.portfolio.tests.hilfen import speicher_fixture
+from spaces.portfolio.tests.pg import datenbank, vorlage  # noqa: F401  (Fixtures)
 
 T = datetime(2026, 12, 5, 9, 0, tzinfo=timezone.utc)
 
 
+speicher = speicher_fixture()
+
+
 @pytest.fixture
-def w():
-    s = SpeicherImGedaechtnis()
-    it = s.abteilung_anlegen("o1", "IT")
-    mk = s.abteilung_anlegen("o1", "Marketing")
+def w(speicher):
+    s = speicher
+    it = s.abteilung_einspielen("o1", "IT")
+    mk = s.abteilung_einspielen("o1", "Marketing")
     leitung_it = s.mitglied_anlegen("o1", "Leitung IT", it.id, "leitung")
     leitung_mk = s.mitglied_anlegen("o1", "Leitung Marketing", mk.id, "leitung")
     P = s.projekt_anlegen("o1", "Kundenportal", "intern", "intern", leitung_it.id, leitung_it.id, T)
     anteil_it = s.anteil_anlegen("o1", P.id, it.id, "2026-12", "2027-03", leitung_it.id, T)
-    fremde_abteilung = s.abteilung_anlegen("o2", "Vertrieb")
+    fremde_abteilung = s.abteilung_einspielen("o2", "Vertrieb")
     fremde_leitung = s.mitglied_anlegen("o2", "Leitung Vertrieb", fremde_abteilung.id, "leitung")
     fremdes_projekt = s.projekt_anlegen("o2", "Messe", "intern", "intern", fremde_leitung.id, fremde_leitung.id, T)
     s.anteil_anlegen("o2", fremdes_projekt.id, fremde_abteilung.id, "2026-12", "2027-01", fremde_leitung.id, T)
@@ -104,10 +109,10 @@ def test_verlauf_laesst_sich_nicht_aendern():
 # --- Verlauf im Einzelnen --------------------------------------------------------------------
 
 def test_anteil_anlegen_schreibt_name_der_abteilung_in_den_verlauf(w):
-    w.s.anteil_anlegen("o1", w.P.id, w.mk.id, "2026-12", "2027-02", w.leitung_mk.id, T + timedelta(minutes=1))
+    w.s.anteil_anlegen("o1", w.P.id, w.mk.id, "2026-12", "2027-02", w.leitung_it.id, T + timedelta(minutes=1))
     e = w.s.verlauf("o1", w.P.id)[0]
     assert (e.projekt_id, e.zeit, e.urheber_id, e.art, e.alt, e.neu) == (
-        w.P.id, T + timedelta(minutes=1), w.leitung_mk.id, "anteil_angelegt", "", "Marketing")
+        w.P.id, T + timedelta(minutes=1), w.leitung_it.id, "anteil_angelegt", "", "Marketing")
 
 
 def test_verlauf_neuester_zuerst(w):

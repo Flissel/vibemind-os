@@ -246,7 +246,7 @@ def test_umgebung() -> None:
     assert anschluss_aus_umgebung({"PORTFOLIO_ABO_URL": url}) is None
     assert anschluss_aus_umgebung({"PORTFOLIO_ABO_SCHLUESSEL": SCHLUESSEL}) is None
     assert anschluss_aus_umgebung({"PORTFOLIO_ABO_URL": url, "PORTFOLIO_ABO_SCHLUESSEL": "  "}) is None
-    for fremd in ("http://192.168.1.5:8165/v1", "https://127.0.0.1:8165/v1", "http://localhost:8165/v1",
+    for fremd in ("http://192.0.2.5:8165/v1", "https://127.0.0.1:8165/v1", "http://localhost:8165/v1",
                   "http://127.0.0.1.beispiel.invalid:8165/v1", "http://127.0.0.1:8165@beispiel.invalid/v1",
                   "http://127.0.0.1/v1", "http://127.0.0.1:/v1"):
         assert anschluss_aus_umgebung({"PORTFOLIO_ABO_URL": fremd, "PORTFOLIO_ABO_SCHLUESSEL": SCHLUESSEL}) is None, fremd

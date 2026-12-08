@@ -117,6 +117,41 @@ def test_vorschau_rangfolge_und_auslastung(v):
     assert [m["kapazitaet"] for m in marketing["monate"]] == [25] * 10 + [None, None]
 
 
+# --- Stufe 3: Zugangskennungen und die Sicht als Anwaerter ------------------------------------
+def test_jede_beispielperson_hat_eine_vorschau_kennung(v):
+    from spaces.portfolio.beispiel import ORG, beispielfirma
+
+    kennungen = [m.zugang_kennung for m in beispielfirma(T).mitglieder(ORG)]
+    assert sorted(kennungen) == sorted(f"member:vorschau-{n}" for n in range(1, 8))
+
+
+def test_sicht_als_anwaerter_bis_zur_einordnung(v):
+    antwort = v.post("/vorschau/sicht-als", json={"mitglied_id": "anwaerter"})
+    assert antwort.status_code == 200 and antwort.json() == {"id": "anwaerter", "name": "Neue Person"}
+    assert v.get("/v1/ich").json() == {"eingeordnet": False, "anwaerter": False}
+    for weg in ("/v1/abteilungen", "/v1/mitglieder", "/v1/rangfolge", "/v1/ziele", "/v1/eingang"):
+        antwort = v.get(weg)
+        assert antwort.status_code == 403, weg
+        assert antwort.json() == {"fehler": "Die Geschäftsführung ordnet dich noch ein.", "anwaerter": False}
+    assert v.post("/v1/ich/melden", json={"name": "Nele"}).status_code == 201
+    assert v.get("/v1/abteilungen").json() == {"fehler": "Die Geschäftsführung ordnet dich noch ein.",
+                                               "anwaerter": True}
+    assert v.get("/").status_code == 200, "die Seite selbst bleibt erreichbar, die Daten nicht"
+
+    sicht_als(v, "Gesa")
+    # Ole aus der Beispielfirma wartet schon; die neue Person steht hinter ihm.
+    ole, nele = v.get("/v1/anwaerter").json()
+    assert (ole["name"], nele["name"], nele["zugang_kennung"]) == ("Ole", "Nele", "member:vorschau-anwaerter")
+    it = next(a["id"] for a in v.get("/v1/abteilungen").json() if a["name"] == "IT")
+    assert v.post(f"/v1/anwaerter/{nele['id']}/einordnen",
+                  json={"abteilung_id": it, "stufe": "mitarbeit"}).status_code == 200
+
+    v.post("/vorschau/sicht-als", json={"mitglied_id": "anwaerter"})
+    ich = v.get("/v1/ich").json()
+    assert ich["eingeordnet"] is True and ich["mitglied"]["name"] == "Nele"
+    assert v.get(f"/v1/portfolios/{it}").status_code == 200
+
+
 def test_vorschau_bindet_nur_loopback():
     assert vorschau.HOST == "127.0.0.1"
 
@@ -213,6 +248,7 @@ def test_vorschau_app_reicht_starten_durch(monkeypatch):
 def test_mit_abo_kommen_pruefer_fuehrer_und_planer_aus_einem_anschluss(gestartet, monkeypatch, capsys):
     from spaces.portfolio.abo import AboAnschluss
     from spaces.portfolio.abo_pruefer import AboPruefer
+    from spaces.portfolio.auskunft import AboAuskunft
     from spaces.portfolio.gespraech import AboFuehrer
     from spaces.portfolio.plan import AboPlaner
 
@@ -220,12 +256,13 @@ def test_mit_abo_kommen_pruefer_fuehrer_und_planer_aus_einem_anschluss(gestartet
     monkeypatch.setenv("PORTFOLIO_ABO_SCHLUESSEL", _ABO_SCHLUESSEL + "\r")  # CRLF-Umgebung
     vorschau.main(["--port", "8184", "--abo"])
     teile = gestartet["app"]
-    assert set(teile) == {"pruefer", "fuehrer", "planer", "starten"}
+    assert set(teile) == {"pruefer", "fuehrer", "planer", "auskunft", "starten"}
     # Ein Modell braucht bis zu Minuten: die Laeufe gehen in einen eigenen Faden, nicht in die Anfrage.
     assert teile["starten"] is vorschau.im_faden
-    assert tuple(type(teile[x]) for x in ("pruefer", "fuehrer", "planer")) == (AboPruefer, AboFuehrer, AboPlaner)
+    assert tuple(type(teile[x]) for x in ("pruefer", "fuehrer", "planer", "auskunft")) == (
+        AboPruefer, AboFuehrer, AboPlaner, AboAuskunft)
     anschluss = teile["pruefer"]._anschluss
-    assert anschluss is teile["fuehrer"]._anschluss is teile["planer"]._anschluss
+    assert anschluss is teile["fuehrer"]._anschluss is teile["planer"]._anschluss is teile["auskunft"]._anschluss
     assert anschluss == AboAnschluss(url=_ABO_URL, schluessel=_ABO_SCHLUESSEL)
     assert (gestartet["lauf"]["host"], gestartet["lauf"]["port"]) == ("127.0.0.1", 8184)
     ausgabe = capsys.readouterr()
@@ -255,3 +292,62 @@ def test_mit_abo_ohne_vollstaendige_umgebung_ein_satz_und_abbruch(gestartet, mon
     for wert in umgebung.values():
         if wert.strip():
             assert wert not in ausgabe.err
+
+
+# --- Stufe 3: Auskunft, Vertrag mit Verweis und Ole ---------------------------------------------
+
+def test_vorschau_antwortet_mit_der_beispiel_auskunft(v):
+    sicht_als(v, "Kemal")
+    antwort = v.post("/v1/auskunft", json={"frage": "Was läuft gerade?", "verlauf": []})
+    assert antwort.status_code == 200
+    assert antwort.json()["antwort"].startswith("Ich sehe ")
+
+
+def test_vorschau_app_gibt_die_auskunft_weiter(monkeypatch):
+    """Ohne `auskunft` die BeispielAuskunft, sonst die gegebene."""
+    from spaces.portfolio.auskunft import BeispielAuskunft
+
+    gebaut: list = []
+    echt = vorschau.app_bauen
+    monkeypatch.setattr(vorschau, "app_bauen", lambda *a, **k: gebaut.append(k) or echt(*a, **k))
+    eigene = BeispielAuskunft()
+    vorschau.vorschau_app(T)
+    vorschau.vorschau_app(T, auskunft=eigene)
+    assert type(gebaut[0]["auskunft"]) is BeispielAuskunft and gebaut[1]["auskunft"] is eigene
+
+
+def test_abo_teile_bringen_die_abo_auskunft():
+    from spaces.portfolio.auskunft import AboAuskunft
+
+    teile = vorschau.abo_teile({"PORTFOLIO_ABO_URL": _ABO_URL, "PORTFOLIO_ABO_SCHLUESSEL": _ABO_SCHLUESSEL})
+    assert type(teile["auskunft"]) is AboAuskunft
+    assert teile["auskunft"]._anschluss is teile["pruefer"]._anschluss
+    assert _ABO_SCHLUESSEL not in repr(teile["auskunft"])
+
+
+def test_handbuch_verweis_sehen_projektleitung_beteiligte_leitung_und_geschaeftsfuehrung(v):
+    sicht_als(v, "Gesa")
+    handbuch = next(p["id"] for p in v.get("/v1/rangfolge").json()["projekte"]
+                    if p["name"] == "Handbuch für Partner")
+    for name, sieht in (("Kira", True), ("Mara", True), ("Gesa", True), ("Kemal", False), ("Ida", False),
+                        ("Ilja", False), ("Milo", False)):
+        sicht_als(v, name)
+        p = v.get(f"/v1/projekte/{handbuch}").json()
+        assert (p.get("vertrag_verweis") == "Vertrag V-2026-014, Ablage Verträge") is sieht, name
+
+
+def test_sicht_als_ole_bis_zur_einordnung(v):
+    sicht_als(v, "Gesa")
+    [ole] = v.get("/v1/anwaerter").json()
+    antwort = v.post("/vorschau/sicht-als", json={"mitglied_id": ole["id"]})
+    assert antwort.status_code == 200 and antwort.json() == {"id": ole["id"], "name": "Ole"}
+    assert v.get("/v1/ich").json() == {"eingeordnet": False, "anwaerter": True}
+    sicht_als(v, "Gesa")
+    it = next(a["id"] for a in v.get("/v1/abteilungen").json() if a["name"] == "IT")
+    assert v.post(f"/v1/anwaerter/{ole['id']}/einordnen",
+                  json={"abteilung_id": it, "stufe": "mitarbeit"}).status_code == 200
+    # Derselbe Eintrag im Umschalter zeigt ihn danach als Mitglied.
+    assert v.post("/vorschau/sicht-als", json={"mitglied_id": ole["id"]}).json() == {"id": ole["id"], "name": "Ole"}
+    ich = v.get("/v1/ich").json()
+    assert ich["eingeordnet"] is True and ich["mitglied"]["name"] == "Ole"
+    assert ich["mitglied"]["id"] != ole["id"]

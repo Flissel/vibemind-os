@@ -22,7 +22,8 @@ from spaces.portfolio.bewertung import KriteriumUrteil, SichtUrteil, prozent
 from spaces.portfolio.dienst import Angemeldet, NichtAngemeldet, app_bauen
 from spaces.portfolio.eingang import AufwandsAngabe
 from spaces.portfolio.raster import RASTER
-from spaces.portfolio.tests.hilfen import ORG, T, firma, kennung, milos_angaben
+from spaces.portfolio.tests.hilfen import ORG, T, firma, kennung, milos_angaben, speicher_fixture, von_hand
+from spaces.portfolio.tests.pg import datenbank, vorlage  # noqa: F401  (Fixtures)
 
 KOPF = "X-Person"
 ANDERE = "andere"
@@ -34,13 +35,16 @@ def _wer(s):
         mitglied = next((m for m in s.mitglieder(ORG) if m.name == request.headers.get(KOPF)), None)
         if mitglied is None:
             raise NichtAngemeldet()
-        return Angemeldet(ORG, mitglied)
+        return Angemeldet(ORG, mitglied, f"member:{mitglied.id}")
     return wer
 
 
+speicher = speicher_fixture()
+
+
 @pytest.fixture
-def s():
-    return firma()
+def s(speicher):
+    return firma(speicher)
 
 
 @pytest.fixture
@@ -130,8 +134,10 @@ def test_rangfolge_nach_prozent(c, s):
     projekte = rangfolge(c)["projekte"]
     assert [(z["name"], z["rang"], z["prozent"]) for z in projekte] == [
         ("Projekt 78", 1, 78), ("Projekt 74", 2, 74), ("Projekt 71", 3, 71)]
-    assert set(projekte[0]) == {"rang", "id", "name", "stand", "prozent", "eingereicht_von", "profiteure",
-                                "vorgezogen", "ueberstimmt", "darf_vorziehen"}
+    alle = {"rang", "id", "name", "stand", "prozent", "eingereicht_von", "profiteure", "vorgezogen", "ueberstimmt",
+            "darf_vorziehen"}
+    assert set(rangfolge(c, "Gesa")["projekte"][0]) == alle
+    assert set(projekte[0]) == alle - {"profiteure"}  # Milo ist nicht beteiligt: keine Angaben des Vorhabens
     assert {z["stand"] for z in projekte} == {"angenommen"}
     assert {(z["vorgezogen"], z["ueberstimmt"], z["darf_vorziehen"]) for z in projekte} == {(None, None, False)}
     assert {z["darf_vorziehen"] for z in rangfolge(c, "Gesa")["projekte"]} == {True}
@@ -196,7 +202,7 @@ def test_marke_entfernen(c, s):
     assert (z["id"], z["vorgezogen"], z["rang"]) == (pid, None, 3)
     assert [x["name"] for x in rangfolge(c)["projekte"]] == ["Projekt 78", "Projekt 74", "Projekt 71"]
     # Nichts geloescht: der Verlauf haelt Setzen und Entfernen mit Person und Grund fest.
-    verlauf = c("Milo").get(f"/v1/projekte/{pid}").json()["verlauf"]
+    verlauf = c("Kira").get(f"/v1/projekte/{pid}").json()["verlauf"]  # Projektleitung
     assert [(e["art"], e["urheber"], e["neu"]) for e in verlauf[:2]] == [
         ("vorziehen_entfernt", "Gesa", "Der Kunde hat den Termin verschoben."), ("vorgezogen", "Gesa", GRUND)]
     antwort = entfernen(c, "Gesa", pid, grund="Noch einmal.")
@@ -310,7 +316,7 @@ def test_herkunft_steht_an_jeder_zeile(c, s):
     pid = angenommen(s, "Von Milo", 78)
     kira = kennung(s, "Kira")
     alt = s.projekt_anlegen(ORG, "Vor dem Eingang", "intern", "Geschäftsführung", kira, kira, T).id
-    projekte = {z["id"]: z for z in rangfolge(c)["projekte"]}
+    projekte = {z["id"]: z for z in rangfolge(c, "Gesa")["projekte"]}
     assert (projekte[pid]["eingereicht_von"], projekte[pid]["profiteure"]) == (
         {"name": "Milo", "abteilung": "Marketing"}, "Kundenservice und Kunden")
     assert (projekte[alt]["eingereicht_von"], projekte[alt]["profiteure"]) == (
@@ -322,9 +328,8 @@ def test_portfolio_und_projekt_zeigen_rang_und_bewertung(c, s):
     it, kira = kennung(s, "IT"), kennung(s, "Kira")
     neu = angenommen(s, "Angenommen", 78)
     # Vor dem Start entsteht ein Anteil nur ueber den Plan (anteil_anlegen sperrt); damit das angenommene
-    # Projekt im IT-Portfolio steht, legt der Test ihn direkt unter dem Schloss an.
-    with s._schloss:
-        s._anteil_anlegen_ohne_schloss(s._orgs[ORG], neu, it, "2027-01", "2027-03", kira, T)
+    # Projekt im IT-Portfolio steht, legt der Test ihn am Weg vorbei an.
+    von_hand(s, neu, lambda kern, b: kern._anteil_anlegen_ohne_schloss(b, neu, it, "2027-01", "2027-03", kira, T))
     alt = s.projekt_anlegen(ORG, "Vor dem Eingang", "intern", "Geschäftsführung", kira, kira, T).id
     s.anteil_anlegen(ORG, alt, it, "2027-01", "2027-03", kira, T)
 
@@ -384,7 +389,7 @@ def test_kein_feld_fuer_geld():
 
 # --- Fremde Organisation ----------------------------------------------------------------------
 def test_fremde_organisation_ist_404(c, s):
-    abteilung = s.abteilung_anlegen(ANDERE, "IT").id
+    abteilung = s.abteilung_einspielen(ANDERE, "IT").id
     leitung = s.mitglied_anlegen(ANDERE, "Ida", abteilung, "leitung").id
     fremd = s.projekt_anlegen(ANDERE, "Fremd", "intern", "IT", leitung, leitung, T).id
     eigen = angenommen(s, "Eigen", 78)

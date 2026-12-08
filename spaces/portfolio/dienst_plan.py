@@ -2,7 +2,9 @@
 
 `plan_wege` haengt die Wege an die App aus dienst.py (`app_bauen`). Es gelten dieselben Regeln wie
 dort: erst das Ziel laden (404), dann das Recht (403), dann der Aufruf am Speicher. Einen Vorschlag
-sieht, wer sein Projekt sieht (`dienst.sichtbares_projekt`); fuer alle anderen ist er unbekannt.
+gibt es fuer jeden, der sein Projekt sieht (`dienst.sichtbares_projekt`); fuer alle anderen ist er
+unbekannt. Sein Inhalt ist `intern` (felder.py): ihn sieht, wer beteiligt ist oder einen Anteil
+darin bestaetigen darf (`plan_antwort`).
 Wer bestaetigt, kommt aus der Anmeldung, nie aus dem Rumpf. Kein Rumpf nimmt Stand, Prozent,
 Empfehlung, Rang oder Fortschritt an; Anteile und Pakete schlaegt nur der Planer vor.
 
@@ -27,24 +29,26 @@ from datetime import date, datetime, timedelta
 
 from fastapi import Depends, FastAPI, Request
 
-from spaces.portfolio import rechte
+from spaces.portfolio import felder, rechte
 from spaces.portfolio.abo import AboFehler
 from spaces.portfolio.dienst import (
     NICHT_GEFUNDEN,
     UNBEKANNT,
-    Angemeldet,
+    Eingeordnet,
     _abteilung,
     _Fehler,
     _Rumpf,
     _zeit,
     abteilungen_von,
     erlaubt,
+    klassen_fuer,
     mitglieder_von,
     sichtbares_projekt,
     verborgen,
 )
 from spaces.portfolio.dienst_eingang import ABGELAUFEN, LeerRumpf
 from spaces.portfolio.dienst_gespraech import namen_der_organisation
+from spaces.portfolio.felder import Klasse
 from spaces.portfolio.lauf import LaufErschoepft
 from spaces.portfolio.modell import Abteilung, Mitglied, PlanAnteil, PlanVorschlag, Projekt
 from spaces.portfolio.plan import Planer, plan_pruefen, unterlage_bauen
@@ -120,11 +124,18 @@ def plan_fehl_satz(grund: str) -> str:
 
 
 def plan_antwort(plan: PlanVorschlag, projekt: Projekt, wer: Mitglied, abteilungen: dict[str, Abteilung],
-                 mitglieder: dict[str, Mitglied], jetzt: datetime, juengster: bool = False) -> dict:
-    """Ein Vorschlag mit dem, was `wer` daran jetzt tun darf (nur, solange er `offen` ist).
+                 mitglieder: dict[str, Mitglied], jetzt: datetime, klassen: frozenset[Klasse],
+                 juengster: bool = False) -> dict:
+    """Ein Vorschlag mit dem, was `wer` daran jetzt tun darf (nur, solange er `offen` ist), ueber `felder.zeigen`.
+
+    `klassen` sind die Klassen, die `wer` beim Projekt sieht (`dienst.klassen_fuer`). Ein Plan-Vorschlag
+    ist `intern`. Wer einen Anteil des Vorschlags bestaetigen darf (oder schon bestaetigt hat), sieht ihn
+    trotzdem ganz: Die Leitung einer vorgeschlagenen Abteilung ist vor der Bestaetigung noch nicht
+    beteiligt (der Anteil entsteht erst, wenn der Plan gilt), muss aber sehen, was sie bestaetigt.
 
     Die `darf_...`-Felder rechnen mit denselben Regeln aus rechte.py wie die Wege. Ein liegen
-    gebliebener Vorschlag steht als `gescheitert` mit Grund `nicht_erreichbar` da. `darf_verlangen`
+    gebliebener Vorschlag steht als `gescheitert` mit Grund `nicht_erreichbar` da; verwerfen laesst er
+    sich wie ein offener (`darf_verwerfen`, der Speicher setzt ihn dabei erst gescheitert). `darf_verlangen`
     (einen neuen Vorschlag) gilt nur am juengsten Vorschlag eines Projekts, wenn er gescheitert
     (auch liegen geblieben) oder verworfen ist: dann nimmt `plan_anlegen` einen neuen an.
     `grund_satz` ist bei einem gescheiterten Vorschlag der feste Satz zu seinem Grund (`plan_fehl_satz`),
@@ -135,7 +146,9 @@ def plan_antwort(plan: PlanVorschlag, projekt: Projekt, wer: Mitglied, abteilung
     stand = "gescheitert" if liegt else plan.stand
     grund = "nicht_erreichbar" if liegt else plan.verworfen_grund
     namen = {m.id: m.name for m in mitglieder.values()}
-    return {
+    zustaendig = {a.abteilung_id: rechte.darf_plan_bestaetigen_anteil(
+        wer, a.abteilung_id, leitungen_der_abteilung(mitglieder, a.abteilung_id)) for a in plan.anteile}
+    antwort = {
         "id": plan.id,
         "stand": stand,
         "begruendung": plan.begruendung,
@@ -145,22 +158,25 @@ def plan_antwort(plan: PlanVorschlag, projekt: Projekt, wer: Mitglied, abteilung
             "end_monat": a.end_monat,
             "pakete": [{"titel": p.titel, "aufwand_pt": p.aufwand_pt, "fuer_space": p.fuer_space} for p in a.pakete],
             "bestaetigt": _bestaetigt(a.bestaetigt_von_id, a.bestaetigt_am, namen),
-            "darf_bestaetigen": (offen and a.bestaetigt_von_id is None and rechte.darf_plan_bestaetigen_anteil(
-                wer, a.abteilung_id, leitungen_der_abteilung(mitglieder, a.abteilung_id))),
+            "darf_bestaetigen": offen and a.bestaetigt_von_id is None and zustaendig[a.abteilung_id],
         } for a in plan.anteile],
         "ganz": _bestaetigt(plan.ganz_bestaetigt_von_id, plan.ganz_bestaetigt_am, namen),
         "darf_ganz": (offen and plan.ganz_bestaetigt_von_id is None
                       and rechte.darf_plan_bestaetigen_ganz(wer, projekt)),
-        "darf_verwerfen": offen and rechte.darf_plan_verwerfen(wer, projekt),
+        "darf_verwerfen": (offen or liegt) and rechte.darf_plan_verwerfen(wer, projekt),
         "darf_verlangen": (juengster and stand in ("gescheitert", "verworfen")
                            and rechte.darf_plan_verlangen(wer, projekt)),
         "verworfen_grund": grund,
         "grund_satz": plan_fehl_satz(grund) if stand == "gescheitert" else "",
     }
+    if any(zustaendig.values()):
+        klassen = klassen | {"intern"}
+    return felder.zeigen("plan", antwort, klassen)
 
 
 def _kann_bestaetigen(eintrag: dict) -> bool:
-    return eintrag["darf_ganz"] or any(a["darf_bestaetigen"] for a in eintrag["anteile"])
+    """Ob `wer` am Vorschlag jetzt etwas bestaetigen darf. Ohne `intern` fehlen die Anteile: dann nichts."""
+    return eintrag["darf_ganz"] or any(a["darf_bestaetigen"] for a in eintrag.get("anteile", ()))
 
 
 # --- Was gescheitert ist (Hinweise) -----------------------------------------------------------
@@ -262,64 +278,87 @@ def _lauf(speicher: Speicher, planer: Planer, org: str, plan_id: str,
     return lauf
 
 
+def lauf_starten(speicher: Speicher, planer: Planer, org: str, plan_id: str, uhr: Callable[[], datetime],
+                 starten: Callable[[Callable[[], None]], None]) -> bool:
+    """Gibt den Lauf fuer einen eben angelegten Vorschlag an `starten`; False, wenn das nicht ging.
+
+    Wirft `starten`, gibt es keinen Lauf, also haengt der Vorschlag nicht bis PLAN_FRIST: Er ist gleich
+    gescheitert (`nicht_erreichbar`). Im Protokoll steht nur die Art des Fehlers, kein Text. Beide Wege,
+    die einen Vorschlag anstossen (Verlangen und Annahme), gehen hier durch.
+    """
+    try:
+        starten(_lauf(speicher, planer, org, plan_id, uhr))
+        return True
+    except Exception as fehler:
+        log.error("Plan %s: Lauf nicht gestartet (%s).", plan_id, type(fehler).__name__)
+    try:
+        speicher.plan_scheitern(org, plan_id, "nicht_erreichbar", uhr())
+    except (Veraltet, NichtGefunden):
+        pass  # der Lauf lief doch schon und hat den Vorschlag gesetzt
+    return False
+
+
 def vorschlag_anstossen(speicher: Speicher, planer: Planer, org: str, projekt_id: str,
                         uhr: Callable[[], datetime], starten: Callable[[Callable[[], None]], None]) -> None:
-    """Nach einer Annahme: einen Vorschlag anlegen und den Lauf an `starten` geben.
+    """Nach einer Annahme: einen Vorschlag anlegen und den Lauf ueber `lauf_starten` geben.
 
     Entsteht schon einer oder wartet einer auf Bestaetigung (`Gesperrt`), geschieht still nichts.
-    Andere Fehler gehen hoch; der Aufrufer (die Entscheidung) faengt sie, die Annahme gilt trotzdem.
+    Wirft `starten`, ist der Vorschlag gescheitert (`lauf_starten`). Andere Fehler gehen hoch; der
+    Aufrufer (die Entscheidung) faengt sie, die Annahme gilt trotzdem.
     """
     try:
         plan = speicher.plan_anlegen(org, projekt_id, uhr())
     except Gesperrt:
         return
-    starten(_lauf(speicher, planer, org, plan.id, uhr))
+    lauf_starten(speicher, planer, org, plan.id, uhr, starten)
 
 
 # --- Die Wege ---------------------------------------------------------------------------------
-def plan_wege(app: FastAPI, speicher: Speicher, angemeldet: Callable[[Request], Angemeldet],
+def plan_wege(app: FastAPI, speicher: Speicher, angemeldet: Callable[[Request], Eingeordnet],
               uhr: Callable[[], datetime], planer: Planer | None,
               starten: Callable[[Callable[[], None]], None]) -> None:
     """Haengt die Wege des Plan-Vorschlags und der Hinweise an `app`. Fehler behandelt dienst.app_bauen."""
 
-    def plan_laden(ich: Angemeldet, plan_id: str) -> tuple[PlanVorschlag, Projekt]:
+    def plan_laden(ich: Eingeordnet, plan_id: str) -> tuple[PlanVorschlag, Projekt]:
         """Der Vorschlag und sein Projekt; unbekannt, fremd oder Projekt nicht sichtbar: 404."""
         plan = speicher.plan(ich.org, plan_id)
         if plan is None:
             raise _Fehler(404, NICHT_GEFUNDEN)
         return plan, sichtbares_projekt(speicher, ich, plan.projekt_id)
 
-    def antwort(ich: Angemeldet, plan: PlanVorschlag, projekt: Projekt) -> dict:
+    def antwort(ich: Eingeordnet, plan: PlanVorschlag, projekt: Projekt) -> dict:
         return plan_antwort(plan, projekt, ich.mitglied, abteilungen_von(speicher, ich), mitglieder_von(speicher, ich),
-                            uhr())
+                            uhr(), klassen_fuer(speicher, ich, projekt))
 
     # --- Lesen ------------------------------------------------------------------------------
     @app.get("/v1/projekte/{projekt_id}/plaene")
-    def plaene_lesen(projekt_id: str, ich: Angemeldet = Depends(angemeldet)):
+    def plaene_lesen(projekt_id: str, ich: Eingeordnet = Depends(angemeldet)):
         projekt = sichtbares_projekt(speicher, ich, projekt_id)
+        klassen = klassen_fuer(speicher, ich, projekt)
         abteilungen, mitglieder = abteilungen_von(speicher, ich), mitglieder_von(speicher, ich)
         jetzt = uhr()
-        return [plan_antwort(p, projekt, ich.mitglied, abteilungen, mitglieder, jetzt, juengster=i == 0)
+        return [plan_antwort(p, projekt, ich.mitglied, abteilungen, mitglieder, jetzt, klassen, juengster=i == 0)
                 for i, p in enumerate(speicher.plaene(ich.org, projekt.id))]  # der neueste zuerst
 
     @app.get("/v1/hinweise")
-    def hinweise_lesen(ich: Angemeldet = Depends(angemeldet)):
+    def hinweise_lesen(ich: Eingeordnet = Depends(angemeldet)):
         jetzt = uhr()
         seit = jetzt - timedelta(days=HINWEIS_TAGE)
         abteilungen, mitglieder = abteilungen_von(speicher, ich), mitglieder_von(speicher, ich)
         wartend: list[tuple[datetime, dict]] = []
         gescheitert: list[tuple[datetime, dict]] = []
         for projekt in speicher.projekte(ich.org):
-            if verborgen(ich.mitglied, projekt):
+            if verborgen(ich.mitglied, projekt):  # fehlt ganz
                 continue
+            klassen = klassen_fuer(speicher, ich, projekt)
             kurz = {"id": projekt.id, "name": projekt.name}
             plaene = speicher.plaene(ich.org, projekt.id)
             for p in plaene:
                 if p.stand != "offen":
                     continue
-                eintrag = plan_antwort(p, projekt, ich.mitglied, abteilungen, mitglieder, jetzt)
+                eintrag = plan_antwort(p, projekt, ich.mitglied, abteilungen, mitglieder, jetzt, klassen)
                 if _kann_bestaetigen(eintrag):
-                    wartend.append((p.angelegt_am, {"projekt": kurz, **eintrag}))
+                    wartend.append((p.angelegt_am, {**felder.zeigen("hinweis", {"projekt": kurz}, klassen), **eintrag}))
             if not (rechte.darf_entscheiden(ich.mitglied, projekt) or rechte.darf_fuehren(ich.mitglied, projekt)):
                 continue
             for was, satz_zu, fehlschlag in (
@@ -329,26 +368,28 @@ def plan_wege(app: FastAPI, speicher: Speicher, angemeldet: Callable[[Request], 
                 if fehlschlag is None or fehlschlag[1] < seit:
                     continue
                 grund, am = fehlschlag
-                gescheitert.append((am, {"projekt": kurz, "was": was, "grund_satz": satz_zu(grund),
-                                         "am": _zeit(am)}))
+                gescheitert.append((am, felder.zeigen("hinweis", {"projekt": kurz, "was": was,
+                                                                  "grund_satz": satz_zu(grund), "am": _zeit(am)},
+                                                      klassen)))
         wartend.sort(key=lambda x: x[0], reverse=True)
         gescheitert.sort(key=lambda x: x[0], reverse=True)
         return {"plaene": [e for _, e in wartend], "gescheitert": [e for _, e in gescheitert]}
 
     # --- Schreiben: Ziel laden (404), Recht pruefen (403), dann der Speicher ------------------
     @app.post("/v1/projekte/{projekt_id}/plaene", status_code=202)
-    def plan_verlangen(projekt_id: str, rumpf: LeerRumpf, ich: Angemeldet = Depends(angemeldet)):
+    def plan_verlangen(projekt_id: str, rumpf: LeerRumpf, ich: Eingeordnet = Depends(angemeldet)):
         projekt = sichtbares_projekt(speicher, ich, projekt_id)
         erlaubt(rechte.darf_plan_verlangen(ich.mitglied, projekt))
         if planer is None:
             raise _Fehler(409, KEIN_PLANER)
         plan = speicher.plan_anlegen(ich.org, projekt.id, uhr())
         ergebnis = antwort(ich, plan, projekt)  # so, wie er angelegt ist, auch wenn `starten` sofort laeuft
-        starten(_lauf(speicher, planer, ich.org, plan.id, uhr))
+        if not lauf_starten(speicher, planer, ich.org, plan.id, uhr, starten):
+            raise _Fehler(503, plan_fehl_satz("nicht_erreichbar"))  # gescheitert gesetzt, keine 500
         return ergebnis
 
     @app.post("/v1/plaene/{plan_id}/anteil")
-    def anteil_bestaetigen(plan_id: str, rumpf: AnteilRumpf, ich: Angemeldet = Depends(angemeldet)):
+    def anteil_bestaetigen(plan_id: str, rumpf: AnteilRumpf, ich: Eingeordnet = Depends(angemeldet)):
         plan, projekt = plan_laden(ich, plan_id)
         if plan.stand == "offen" and all(a.abteilung_id != rumpf.abteilung_id for a in plan.anteile):
             raise _Fehler(404, NICHT_GEFUNDEN)  # diese Abteilung hat im Vorschlag keinen Anteil
@@ -361,7 +402,7 @@ def plan_wege(app: FastAPI, speicher: Speicher, angemeldet: Callable[[Request], 
         return antwort(ich, neu, projekt)
 
     @app.post("/v1/plaene/{plan_id}/ganz")
-    def ganz_bestaetigen(plan_id: str, rumpf: LeerRumpf, ich: Angemeldet = Depends(angemeldet)):
+    def ganz_bestaetigen(plan_id: str, rumpf: LeerRumpf, ich: Eingeordnet = Depends(angemeldet)):
         plan, projekt = plan_laden(ich, plan_id)
         erlaubt(rechte.darf_plan_bestaetigen_ganz(ich.mitglied, projekt))
         try:
@@ -371,7 +412,7 @@ def plan_wege(app: FastAPI, speicher: Speicher, angemeldet: Callable[[Request], 
         return antwort(ich, neu, projekt)
 
     @app.post("/v1/plaene/{plan_id}/verwerfen")
-    def verwerfen(plan_id: str, rumpf: VerwerfenRumpf, ich: Angemeldet = Depends(angemeldet)):
+    def verwerfen(plan_id: str, rumpf: VerwerfenRumpf, ich: Eingeordnet = Depends(angemeldet)):
         plan, projekt = plan_laden(ich, plan_id)
         erlaubt(rechte.darf_plan_verwerfen(ich.mitglied, projekt))
         neu = speicher.plan_verwerfen(ich.org, plan.id, rumpf.grund, ich.mitglied.id, uhr())

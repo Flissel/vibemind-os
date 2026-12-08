@@ -27,7 +27,8 @@ from spaces.portfolio.eingang import Angaben, AufwandsAngabe
 from spaces.portfolio.pruefung import PrueferFehler
 from spaces.portfolio.raster import RASTER
 from spaces.portfolio.speicher import GRUENDE
-from spaces.portfolio.tests.hilfen import ORG, T, alles, firma, kennung
+from spaces.portfolio.tests.hilfen import ORG, T, alles, firma, kennung, speicher_fixture
+from spaces.portfolio.tests.pg import datenbank, vorlage  # noqa: F401  (Fixtures)
 
 KOPF = "X-Person"
 ANDERE = "andere"
@@ -65,13 +66,16 @@ def _wer(s):
         mitglied = next((m for m in s.mitglieder(ORG) if m.name == request.headers.get(KOPF)), None)
         if mitglied is None:
             raise NichtAngemeldet()
-        return Angemeldet(ORG, mitglied)
+        return Angemeldet(ORG, mitglied, f"member:{mitglied.id}")
     return wer
 
 
+speicher = speicher_fixture()
+
+
 @pytest.fixture
-def s():
-    return firma()
+def s(speicher):
+    return firma(speicher)
 
 
 @pytest.fixture
@@ -336,7 +340,7 @@ def test_unbekannte_kennung_ist_404(c):
 
 
 def test_voll_hat_alle_felder(c, s):
-    ziel = s.ziel_anlegen(ORG, "Weniger Anrufe")
+    ziel = s.ziel_einspielen(ORG, "Weniger Anrufe")
     pid = einreichen(c, s, ziel_id=ziel.id)
     v = voll(c, "Ida", pid)
     assert set(v) == {"id", "name", "stand", "eingereicht_von", "eingereicht_am", "prozent", "empfehlung",
@@ -350,7 +354,7 @@ def test_voll_hat_alle_felder(c, s):
         "wunschtermin": "2027-06-30", "folge_bei_verzug": "", "risiken": "",
         "aufwaende": [{"abteilung": {"id": kennung(s, "Marketing"), "name": "Marketing"}, "aufwand_pt": 20,
                        "start_monat": "2027-01", "end_monat": "2027-03"}],
-        "unternehmensziel": {"id": ziel.id, "text": "Weniger Anrufe"},
+        "unternehmensziel": {"id": ziel.id, "text": "Weniger Anrufe", "beendet": False},
     }
     assert v["ziele"] == [{"id": ziel.id, "text": "Weniger Anrufe"}]
     beleg = v["belege"][0]
@@ -652,11 +656,11 @@ def test_lauf_nach_der_entscheidung_aendert_den_wert_nicht(bauen, s, caplog):
     antwort = entscheiden(c, "Gesa", pid, art="angenommen", projektleitung_id=kennung(s, "Kira"),
                           ueberstimmen=True, begruendung="Der Vertrag verlangt es bis Juni.")
     assert antwort.status_code == 200, antwort.text
-    vorher = c("Ida").get(f"/v1/projekte/{pid}").json()
+    vorher = c("Kira").get(f"/v1/projekte/{pid}").json()  # Projektleitung: sieht auch den Verlauf
     assert vorher["prozent_bewertung"] is None
     with caplog.at_level(logging.WARNING, logger="portfolio"):
         laeufe.pop()()  # der Lauf wird erst jetzt fertig
-    nachher = c("Ida").get(f"/v1/projekte/{pid}").json()
+    nachher = c("Kira").get(f"/v1/projekte/{pid}").json()
     assert nachher["prozent_bewertung"] is None and nachher["rang"] == vorher["rang"]
     assert s.bewertungen(ORG, pid) == [] and s.entscheidungen(ORG, pid)[0].prozent is None
     assert s.pruefauftrag(ORG, pid).stand == "veraltet"
@@ -813,10 +817,10 @@ def test_kein_feld_fuer_geld():
 # --- Fremde Organisation ----------------------------------------------------------------------
 def zweite_organisation(s):
     """Eine zweite Organisation im selben Speicher, mit einem bestaetigten Vorhaben samt Beleg."""
-    abteilung = s.abteilung_anlegen(ANDERE, "IT").id
+    abteilung = s.abteilung_einspielen(ANDERE, "IT").id
     leitung = s.mitglied_anlegen(ANDERE, "Ida", abteilung, "leitung").id
     milo = s.mitglied_anlegen(ANDERE, "Milo", abteilung, "mitarbeit").id
-    ziel = s.ziel_anlegen(ANDERE, "Wachsen").id
+    ziel = s.ziel_einspielen(ANDERE, "Wachsen").id
     angaben = Angaben(name="Fremdes Vorhaben", art="intern", auftraggeber="IT", ziel="Ein Ziel.", nutzen="Viel.",
                       profiteure="Alle", abbruchkriterien="Keins.", wunschtermin=date(2027, 6, 30),
                       aufwaende=(AufwandsAngabe(abteilung, 10, "2027-01", "2027-02"),), ziel_id=ziel)

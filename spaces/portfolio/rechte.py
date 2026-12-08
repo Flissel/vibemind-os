@@ -10,6 +10,11 @@ Geschaeftsfuehrung; aendern nur, wer es eingereicht hat. Entscheiden duerfen Lei
 Geschaeftsfuehrung, ueberstimmen nur die Geschaeftsfuehrung, beides nie ueber ein selbst
 eingereichtes Vorhaben. Kapazitaet pflegt die Leitung der jeweiligen Abteilung.
 
+Den Vertrag (Stand und Verweis) setzt die Projektleitung; das Protokoll der Zugriffe auf
+vertrauliche Felder sieht nur die Geschaeftsfuehrung. Nach der Annahme pflegt die Projektleitung
+Name, Termin und Auftraggeber; eine neue Projektleitung benennt die Geschaeftsfuehrung. Die Organisation
+(Abteilungen, Ziele) pflegt nur die Geschaeftsfuehrung; sie ordnet auch neue Personen (Anwaerter) ein.
+
 Beim Plan-Vorschlag des Agenten: das Ganze bestaetigt und einen neuen verlangt die Projektleitung,
 den Anteil einer Abteilung bestaetigt ihre Leitung (ohne Leitung die Geschaeftsfuehrung), verwerfen
 duerfen Projektleitung und Geschaeftsfuehrung.
@@ -22,6 +27,16 @@ from spaces.portfolio.modell import Anteil, Mitglied, Projekt, ProjektStand
 
 # Staende, in denen auch wer eingereicht hat eine (neue) Bewertung verlangen darf.
 _IM_EINGANG: frozenset[ProjektStand] = frozenset({"vorhaben", "in_pruefung", "zurueckgestellt"})
+
+
+def beteiligt(wer: Mitglied, projekt: Projekt, anteile: Sequence[Anteil]) -> bool:
+    """Die eigene Abteilung hat einen Anteil am Projekt, oder `wer` ist dessen Projektleitung.
+
+    `anteile` sind die Anteile genau dieses Projekts. Was jemand sieht, rechnet felder.klassen daraus.
+    """
+    if projekt.projektleitung_id is not None and wer.id == projekt.projektleitung_id:
+        return True
+    return any(anteil.abteilung_id == wer.abteilung_id for anteil in anteile)
 
 
 def darf_stand_setzen(wer: Mitglied, anteil: Anteil) -> bool:
@@ -73,6 +88,38 @@ def darf_bewertung_verlangen(wer: Mitglied, projekt: Projekt) -> bool:
 def darf_kapazitaet_pflegen(wer: Mitglied, abteilung_id: str) -> bool:
     """Nur die Leitung genau dieser Abteilung."""
     return wer.stufe == "leitung" and wer.abteilung_id == abteilung_id
+
+
+def darf_vertrag_setzen(wer: Mitglied, projekt: Projekt) -> bool:
+    """Vertragsstand und Verweis setzt nur die Projektleitung. Ohne Projektleitung niemand."""
+    return darf_fuehren(wer, projekt)
+
+
+def darf_zugriffe_sehen(wer: Mitglied) -> bool:
+    """Das Protokoll der Zugriffe auf vertrauliche Felder sieht nur die Geschaeftsfuehrung."""
+    return wer.stufe == "geschaeftsfuehrung"
+
+
+def darf_angaben_pflegen(wer: Mitglied, projekt: Projekt) -> bool:
+    """Name, Termin und Auftraggeber nach der Annahme pflegt nur die Projektleitung. Ohne Projektleitung niemand."""
+    return darf_fuehren(wer, projekt)
+
+
+def darf_projektleitung_benennen(wer: Mitglied) -> bool:
+    """Eine neue Projektleitung benennt nur die Geschaeftsfuehrung."""
+    return wer.stufe == "geschaeftsfuehrung"
+
+
+def darf_organisation_pflegen(wer: Mitglied) -> bool:
+    """Abteilungen anlegen und umbenennen, Ziele anlegen und beenden, den Verlauf der Organisation lesen:
+    nur die Geschaeftsfuehrung."""
+    return wer.stufe == "geschaeftsfuehrung"
+
+
+def darf_einordnen(wer: Mitglied) -> bool:
+    """Anwaerter sehen, einordnen und ablehnen, die Einordnung eines Mitglieds aendern, Zugangskennungen sehen:
+    nur die Geschaeftsfuehrung."""
+    return wer.stufe == "geschaeftsfuehrung"
 
 
 # --- Plan-Vorschlag des Agenten ---------------------------------------------------------------

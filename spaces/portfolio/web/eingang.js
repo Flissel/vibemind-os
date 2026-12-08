@@ -76,17 +76,19 @@
         textContent: empfehlung }));
     }
     const teil = el("article", { className: aufgeklappt ? "karte offen" : "karte" }, kopf);
-    if (v.fehlt.length) {
+    if (v.fehlt && v.fehlt.length) {
       teil.append(el("p", { className: "ungeplant", textContent: "Es fehlt noch: " + v.fehlt.join(", ") + "." }));
     }
     if (aufgeklappt) teil.append(...einzelheiten(v, mitglieder));
     return teil;
   }
 
+  // Angaben und Belege sieht nur, wer beteiligt ist (oder eingereicht hat); sonst fehlen die Abschnitte.
   function einzelheiten(v, mitglieder) {
-    const teile = [el("h3", { textContent: "Angaben" }), angabenTeil(v.angaben),
-      el("h3", { textContent: "Belege" }), belegeTeil(v),
-      el("h3", { textContent: "Bewertung" }), ...bewertungTeile(v)];
+    const teile = [];
+    if (v.angaben) teile.push(el("h3", { textContent: "Angaben" }), angabenTeil(v.angaben));
+    if (v.belege) teile.push(el("h3", { textContent: "Belege" }), belegeTeil(v));
+    teile.push(el("h3", { textContent: "Bewertung" }), ...bewertungTeile(v));
     const knoepfe = el("div", { className: "reihe" });
     if (v.darf.bestaetigen) {
       knoepfe.append(knopf("Bestätigen", "", async () => {
@@ -111,8 +113,11 @@
     const oder = (text) => (text ? text : "–");
     const aufwand = a.aufwaende.map((x) => x.abteilung.name + ": " + x.aufwand_pt + " PT, "
       + monat(x.start_monat) + " bis " + monat(x.end_monat));
+    // Ein beendetes Unternehmensziel bleibt am Vorhaben stehen, mit dem Zusatz "beendet".
+    const unternehmensziel = !a.unternehmensziel ? "keins genannt"
+      : a.unternehmensziel.text + (a.unternehmensziel.beendet ? " (beendet)" : "");
     const zeilen = [["Art", ART[a.art] || a.art], ["Auftraggeber", oder(a.auftraggeber)],
-      ["Ziel", oder(a.ziel)], ["Unternehmensziel", a.unternehmensziel ? a.unternehmensziel.text : "keins genannt"],
+      ["Ziel", oder(a.ziel)], ["Unternehmensziel", unternehmensziel],
       ["Nutzen", oder(a.nutzen)], ["Wer profitiert", oder(a.profiteure)], ["Abbruchkriterien", oder(a.abbruchkriterien)],
       ["Wunschtermin", a.wunschtermin ? datum(a.wunschtermin) : "–"], ["Aufwand", aufwand.length ? aufwand.join("\n") : "–"],
       ["Folge bei Verzug", oder(a.folge_bei_verzug)], ["Risiken", oder(a.risiken)]];
@@ -166,7 +171,7 @@
       if (!juengste.aktuell) {
         teile.push(el("p", { className: "ungeplant", textContent: "Die Angaben wurden seit dieser Bewertung geändert." }));
       }
-      teile.push(...juengste.sichten.map((s) => sichtDetails(s, true)));
+      if (juengste.sichten) teile.push(...juengste.sichten.map((s) => sichtDetails(s, true)));
       if (v.bewertungen.length > 1) {
         // Der Dienst liefert die neueste zuerst; die Zeile liest sich von alt nach neu.
         teile.push(el("p", { className: "klein", textContent: "Bewertungen bisher: " + v.bewertungen.slice().reverse()

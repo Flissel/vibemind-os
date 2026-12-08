@@ -6,6 +6,7 @@ from datetime import datetime
 
 from spaces.portfolio.modell import Anteil, Mitglied, Projekt
 from spaces.portfolio.rechte import (
+    beteiligt,
     darf_bewertung_verlangen,
     darf_entscheiden,
     darf_fuehren,
@@ -116,6 +117,19 @@ def test_plan_anteil_bestaetigt_die_leitung_der_abteilung():
     assert darf_plan_bestaetigen_anteil(gesa, "einkauf", [])
     assert not darf_plan_bestaetigen_anteil(ida, "einkauf", [])
     assert not darf_plan_bestaetigen_anteil(Mitglied("e", "E", "einkauf", "mitarbeit"), "einkauf", [])
+
+
+def test_beteiligt_ueber_einen_anteil_der_eigenen_abteilung():
+    assert beteiligt(it_m, projekt, [it]) and beteiligt(it_l, projekt, [it])
+    assert not beteiligt(it_m, projekt, []) and not beteiligt(gf, projekt, [])
+    marketing = Anteil(id="a-mk", projekt_id="p1", abteilung_id="mk", start_monat="2026-12", end_monat="2027-03")
+    assert not beteiligt(it_m, projekt, [marketing])
+
+
+def test_beteiligt_ist_auch_die_projektleitung():
+    assert beteiligt(mk_l, projekt, [])  # Projektleitung, ihre Abteilung hat keinen Anteil
+    assert beteiligt(replace(it_m, abteilung_id="einkauf"), replace(projekt, projektleitung_id=it_m.id), [it])
+    assert not beteiligt(it_l, replace(projekt, projektleitung_id=None), [])
 
 
 def test_kapazitaet_pflegt_nur_die_leitung_der_abteilung():

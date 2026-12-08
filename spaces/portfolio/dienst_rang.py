@@ -22,19 +22,21 @@ from datetime import date, datetime
 
 from fastapi import Depends, FastAPI, Request
 
-from spaces.portfolio import rechte
+from spaces.portfolio import felder, rechte
 from spaces.portfolio.dienst import (
     NICHT_GEFUNDEN,
     UNBEKANNT,
-    Angemeldet,
+    Eingeordnet,
     _abteilung,
     _Fehler,
     _Rumpf,
     _zeit,
     abteilungen_von,
     erlaubt,
+    klassen_fuer,
     mitglieder_von,
     sichtbares_projekt,
+    verborgen,
 )
 from spaces.portfolio.dienst_eingang import (
     IN_DER_RANGFOLGE,
@@ -45,6 +47,7 @@ from spaces.portfolio.dienst_eingang import (
     juengster_prozent,
     rang_daten,
 )
+from spaces.portfolio.felder import Klasse
 from spaces.portfolio.kapazitaet import auslastung, monat_plus, monat_von
 from spaces.portfolio.modell import Abteilung, Mitglied, Projekt, Vorziehen
 from spaces.portfolio.rang import rangfolge
@@ -118,37 +121,40 @@ def rang_felder(speicher: Speicher, org: str, r: Rangfolge, projekt_id: str, nam
 
 
 def herkunft_felder(speicher: Speicher, org: str, projekt: Projekt, mitglieder: dict[str, Mitglied],
-                    abteilungen: dict[str, Abteilung]) -> dict:
-    """Wer eingereicht hat, wer profitiert, und die juengste Bewertung mit Sichten (oder None)."""
+                    abteilungen: dict[str, Abteilung], klassen: frozenset[Klasse]) -> dict:
+    """Wer eingereicht hat, wer profitiert, und die juengste Bewertung mit Sichten (oder None); nur `klassen`."""
     v = _vorhaben_lesen(speicher, org, projekt)  # None: angelegt vor dem Eingang, ohne Einreichung
     letzte = v.letzte if v is not None else None
-    return {
+    bewertung = (felder.zeigen("bewertung", _bewertung(letzte, v.stand_jetzt, mit_sichten=True), klassen)
+                 if v is not None and letzte else None)
+    return felder.zeigen("herkunft", {
         "eingereicht_von": eingereicht_von(projekt, mitglieder, abteilungen),
         "profiteure": v.einreichung.angaben.profiteure if v is not None else "",
-        "bewertung": _bewertung(letzte, v.stand_jetzt, mit_sichten=True) if v is not None and letzte else None,
-    }
+        "bewertung": bewertung,
+    }, klassen)
 
 
-def _zeile(speicher: Speicher, ich: Angemeldet, r: Rangfolge, projekt: Projekt,
+def _zeile(speicher: Speicher, ich: Eingeordnet, r: Rangfolge, projekt: Projekt,
            mitglieder: dict[str, Mitglied], abteilungen: dict[str, Abteilung]) -> dict:
+    """Die Zeile eines Projekts, nur mit den Feldern, die `ich` bei diesem Projekt sieht."""
     namen = {m.id: m.name for m in mitglieder.values()}
-    felder = rang_felder(speicher, ich.org, r, projekt.id, namen)
+    rang = rang_felder(speicher, ich.org, r, projekt.id, namen)
     einreichung = speicher.einreichung(ich.org, projekt.id)
-    return {
-        "rang": felder["rang"],
+    return felder.zeigen("rang", {
+        "rang": rang["rang"],
         "id": projekt.id,
         "name": projekt.name,
         "stand": projekt.stand,
-        "prozent": felder["prozent_bewertung"],
+        "prozent": rang["prozent_bewertung"],
         "eingereicht_von": eingereicht_von(projekt, mitglieder, abteilungen),
         "profiteure": einreichung.angaben.profiteure if einreichung is not None else "",
-        "vorgezogen": felder["vorgezogen"],
-        "ueberstimmt": felder["ueberstimmt"],
+        "vorgezogen": rang["vorgezogen"],
+        "ueberstimmt": rang["ueberstimmt"],
         "darf_vorziehen": projekt.stand in IN_DER_RANGFOLGE and rechte.darf_ueberstimmen(ich.mitglied, projekt),
-    }
+    }, klassen_fuer(speicher, ich, projekt))
 
 
-def _auslastung(speicher: Speicher, ich: Angemeldet, r: Rangfolge, monate: list[str],
+def _auslastung(speicher: Speicher, ich: Eingeordnet, r: Rangfolge, monate: list[str],
                 abteilungen: dict[str, Abteilung]) -> list[dict]:
     """Je Abteilung (nach Name) die Monate mit Kapazitaet und Last aller Projekte der Rangfolge."""
     geordnet = sorted(abteilungen.values(), key=lambda a: (a.name, a.id))
@@ -164,11 +170,11 @@ def _auslastung(speicher: Speicher, ich: Angemeldet, r: Rangfolge, monate: list[
 
 
 # --- Die Wege ---------------------------------------------------------------------------------
-def rang_wege(app: FastAPI, speicher: Speicher, angemeldet: Callable[[Request], Angemeldet],
+def rang_wege(app: FastAPI, speicher: Speicher, angemeldet: Callable[[Request], Eingeordnet],
               uhr: Callable[[], datetime]) -> None:
     """Haengt die Wege der Rangfolge an `app`. Die Fehlerbehandlung kommt von dienst.app_bauen."""
 
-    def zeile_fuer(ich: Angemeldet, projekt_id: str) -> dict:
+    def zeile_fuer(ich: Eingeordnet, projekt_id: str) -> dict:
         """Die Zeile eines Projekts aus einer frisch gerechneten Rangfolge (Rang None ausserhalb)."""
         projekt = sichtbares_projekt(speicher, ich, projekt_id)
         r = rang_rechnen(speicher, ich.org, uhr().date())
@@ -176,18 +182,18 @@ def rang_wege(app: FastAPI, speicher: Speicher, angemeldet: Callable[[Request], 
 
     # --- Lesen ------------------------------------------------------------------------------
     @app.get("/v1/rangfolge")
-    def rangfolge_lesen(ich: Angemeldet = Depends(angemeldet)):
+    def rangfolge_lesen(ich: Eingeordnet = Depends(angemeldet)):
         r = rang_rechnen(speicher, ich.org, uhr().date())
         mitglieder, abteilungen = mitglieder_von(speicher, ich), abteilungen_von(speicher, ich)
         monate = [monat_plus(r.ab_monat, i) for i in range(MONATE)]
         return {"monate": monate,
                 "projekte": [_zeile(speicher, ich, r, r.daten.projekte[pid], mitglieder, abteilungen)
-                             for pid in r.reihe],
+                             for pid in r.reihe if not verborgen(ich.mitglied, r.daten.projekte[pid])],
                 "auslastung": _auslastung(speicher, ich, r, monate, abteilungen)}
 
     # --- Schreiben: Ziel laden (404), Recht pruefen (403), dann der Speicher ------------------
     @app.put("/v1/kapazitaet")
-    def kapazitaet_setzen(rumpf: KapazitaetRumpf, ich: Angemeldet = Depends(angemeldet)):
+    def kapazitaet_setzen(rumpf: KapazitaetRumpf, ich: Eingeordnet = Depends(angemeldet)):
         abteilungen = abteilungen_von(speicher, ich)
         if rumpf.abteilung_id not in abteilungen:  # unbekannt oder aus einer anderen Organisation
             raise _Fehler(404, NICHT_GEFUNDEN)
@@ -197,7 +203,7 @@ def rang_wege(app: FastAPI, speicher: Speicher, angemeldet: Callable[[Request], 
         return {"abteilung": _abteilung(abteilungen, neu.abteilung_id), "monat": neu.monat, "tage": neu.tage}
 
     @app.post("/v1/projekte/{projekt_id}/vorziehen")
-    def vorziehen(projekt_id: str, rumpf: GrundRumpf, ich: Angemeldet = Depends(angemeldet)):
+    def vorziehen(projekt_id: str, rumpf: GrundRumpf, ich: Eingeordnet = Depends(angemeldet)):
         projekt = sichtbares_projekt(speicher, ich, projekt_id)
         erlaubt(rechte.darf_ueberstimmen(ich.mitglied, projekt))
         try:
@@ -207,7 +213,7 @@ def rang_wege(app: FastAPI, speicher: Speicher, angemeldet: Callable[[Request], 
         return zeile_fuer(ich, projekt.id)
 
     @app.post("/v1/projekte/{projekt_id}/vorziehen/entfernen")
-    def vorziehen_entfernen(projekt_id: str, rumpf: GrundRumpf, ich: Angemeldet = Depends(angemeldet)):
+    def vorziehen_entfernen(projekt_id: str, rumpf: GrundRumpf, ich: Eingeordnet = Depends(angemeldet)):
         projekt = sichtbares_projekt(speicher, ich, projekt_id)
         erlaubt(rechte.darf_ueberstimmen(ich.mitglied, projekt))
         speicher.vorziehen_entfernen(ich.org, projekt.id, rumpf.grund, ich.mitglied.id, uhr())

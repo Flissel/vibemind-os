@@ -118,8 +118,10 @@ def test_fortschritt_aus_stufe_1_bleibt():
 
 def test_ziele_und_schwelle():
     s = beispielfirma(T)
-    assert [z.text for z in s.ziele(ORG)] == [
-        "Kunden erledigen Standardfälle selbst.", "Partner arbeiten ohne Rückfragen.", "Jede Kampagne ist messbar."]
+    # Stufe 3: dazu ein viertes Ziel, das beendet ist.
+    assert [(z.text, z.beendet_am is None) for z in s.ziele(ORG)] == [
+        ("Kunden erledigen Standardfälle selbst.", True), ("Partner arbeiten ohne Rückfragen.", True),
+        ("Jede Kampagne ist messbar.", True), ("Der Katalog erscheint gedruckt.", False)]
     assert s.schwelle(ORG) == 70
 
 
@@ -290,3 +292,69 @@ def test_nur_kemal_hat_ein_gespraech():
         "Ida": 0, "Ilja": 0, "Gesa": 0, "Kira": 0, "Kemal": 1, "Mara": 0, "Milo": 0}
     assert _nach_name(s)["Rücksendung im Kundenportal"].stand == "in_pruefung"
     assert "Lieferstatus per SMS" not in _nach_name(s), "aus dem Gespraech entsteht kein Vorhaben"
+
+
+# --- Stufe 3: Vertrag mit Verweis, ein Anwaerter, ein beendetes Ziel ----------------------------
+
+def test_handbuch_ist_extern_unterschrieben_mit_verweis():
+    s = beispielfirma(T)
+    p = _nach_name(s)["Handbuch für Partner"]
+    assert (p.art, p.vertragsstand, p.vertrag_verweis) == ("extern", "unterschrieben",
+                                                            "Vertrag V-2026-014, Ablage Verträge")
+    # Nur das Handbuch hat einen Vertrag; eingespielt, nicht gesetzt: kein Eintrag im Verlauf, kein Zugriff.
+    assert [x.name for x in s.projekte(ORG) if x.vertrag_verweis] == ["Handbuch für Partner"]
+    assert [e for e in s.verlauf(ORG, p.id) if e.art == "vertrag"] == []
+    assert s.zugriffe(ORG) == []
+
+
+def test_ole_wartet_auf_einordnung():
+    s = beispielfirma(T)
+    [ole] = s.anwaerter(ORG)
+    assert (ole.name, ole.kennung) == ("Ole", "member:vorschau-8")
+    assert ole.gemeldet_am < T
+    assert s.mitglied_zu_kennung(ORG, ole.kennung) is None
+    assert "Ole" not in [m.name for m in s.mitglieder(ORG)]
+
+
+def test_beendetes_ziel_steht_an_keinem_vorhaben():
+    s = beispielfirma(T)
+    [beendet] = [z for z in s.ziele(ORG) if z.beendet_am is not None]
+    assert beendet.beendet_am < T
+    assert all(e.angaben.ziel_id != beendet.id for p in s.projekte(ORG) if (e := s.einreichung(ORG, p.id)))
+
+
+def test_eingespielt_ohne_verlauf_der_organisation():
+    assert beispielfirma(T).org_verlauf(ORG) == []
+
+
+def test_eingespielter_verweis_haelt_die_regeln_des_vertrags():
+    from spaces.portfolio.modell import vertrag_fehler
+
+    s = beispielfirma(T)
+    p = _nach_name(s)["Handbuch für Partner"]
+    assert vertrag_fehler(p.vertragsstand, p.vertrag_verweis) is None
+
+
+def test_einspielen_prueft_verweis_und_anwaerter():
+    import pytest
+
+    from spaces.portfolio.speicher import Doppelt, NichtGefunden, Ungueltig
+
+    s = beispielfirma(T)
+    kira = _kennung_von(s, "Kira")
+    with pytest.raises(Ungueltig):  # sieht aus wie eine Kontonummer (das bekannte oeffentliche Beispiel)
+        s.projekt_anlegen(ORG, "X", "extern", "Kunde", kira, kira, T, vertragsstand="beauftragt",
+                          vertrag_verweis="DE89 3704 0044 0532 0130 00")
+    with pytest.raises(Ungueltig):  # `kein` hat keinen Verweis
+        s.projekt_anlegen(ORG, "X", "extern", "Kunde", kira, kira, T, vertrag_verweis="Ordner 7")
+    assert s.projekt_anlegen(ORG, "Y", "extern", "Kunde", kira, kira, T, vertragsstand="beauftragt",
+                             vertrag_verweis="  Ordner 7 ").vertrag_verweis == "Ordner 7"
+    with pytest.raises(Doppelt):  # schon Anwaerter
+        s.anwaerter_einspielen(ORG, "member:vorschau-8", "Ole", T)
+    with pytest.raises(Doppelt):  # schon Mitglied
+        s.anwaerter_einspielen(ORG, "member:vorschau-1", "Ida", T)
+    with pytest.raises(Ungueltig):
+        s.anwaerter_einspielen(ORG, "member:vorschau-9", " ", T)
+    with pytest.raises(NichtGefunden):
+        s.anwaerter_einspielen("gibtsnicht", "member:vorschau-9", "Pia", T)
+    assert [a.name for a in s.anwaerter(ORG)] == ["Ole"] and s.org_verlauf(ORG) == []

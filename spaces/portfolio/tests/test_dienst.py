@@ -40,7 +40,8 @@ def c(speicher):
     def client(name: str) -> TestClient:
         if name not in clients:
             mitglied = person(speicher, name)
-            clients[name] = TestClient(app_bauen(speicher, lambda r: Angemeldet(ORG, mitglied), uhr=lambda: SPAETER))
+            anmeldung = Angemeldet(ORG, mitglied, f"member:{mitglied.id}")
+            clients[name] = TestClient(app_bauen(speicher, lambda r: anmeldung, uhr=lambda: SPAETER))
         return clients[name]
 
     return client
@@ -48,7 +49,7 @@ def c(speicher):
 
 @pytest.fixture
 def app(speicher):
-    return app_bauen(speicher, lambda r: Angemeldet(ORG, person(speicher, "Ilja")))
+    return app_bauen(speicher, lambda r: Angemeldet(ORG, person(speicher, "Ilja"), "member:ilja"))
 
 
 @pytest.fixture
@@ -180,7 +181,10 @@ def test_unbekannt_und_fremd_sind_404(c, speicher, ilja):
         antwort = c("Ilja").get(weg)
         assert antwort.status_code == 404
         assert set(antwort.json()) == {"fehler"}
-    fremd = TestClient(app_bauen(speicher, lambda r: Angemeldet("andere", ilja)))
+    # Eine Leitung der anderen Organisation; ein Mitglied gibt es nur in seiner eigenen.
+    olga = speicher.mitglied_anlegen("andere", "Olga", speicher.abteilung_einspielen("andere", "Vertrieb").id,
+                                     "leitung")
+    fremd = TestClient(app_bauen(speicher, lambda r: Angemeldet("andere", olga, "member:olga")))
     assert fremd.get(f"/v1/projekte/{kp(c)['id']}").status_code == 404
     assert fremd.get(f"/v1/portfolios/{ilja.abteilung_id}").status_code == 404
     assert fremd.put(f"/v1/arbeitspakete/{ein_it_paket(c)}/stand", json={"stand": "erledigt"}).status_code == 404
@@ -190,7 +194,10 @@ def test_unbekannt_und_fremd_sind_404(c, speicher, ilja):
     neu = {"abteilung_id": abteilung_von(speicher, "Kemal"), "start_monat": "2026-12", "end_monat": "2027-01"}
     assert fremd.post(f"/v1/projekte/{newsletter(c)}/anteile", json=neu).status_code == 404
     assert kp(c)["fortschritt"]["prozent"] == 46
-    assert fremd.get("/v1/abteilungen").json() == []
+    assert [a["name"] for a in fremd.get("/v1/abteilungen").json()] == ["Vertrieb"]
+    # Ein Mitglied, als stamme es aus der anderen Organisation, ist dort nicht eingeordnet.
+    fremd_mit_ilja = TestClient(app_bauen(speicher, lambda r: Angemeldet("andere", ilja, "member:ilja")))
+    assert fremd_mit_ilja.get("/v1/abteilungen").status_code == 403
 
 
 def test_unbekannte_abteilung_beim_anteil_ist_404(c):
@@ -213,12 +220,16 @@ def test_nicht_angemeldet_ist_401(speicher):
 
 # --- Antworten --------------------------------------------------------------------------------
 def test_ungeplanter_anteil_wird_beim_namen_genannt(c):
-    assert handbuch(c)["fortschritt"] == {"prozent": 99, "erledigt_pt": 16, "gesamt_pt": 16, "ungeplant": ["Marketing"]}
+    # Kemal (Kundenservice) ist am Handbuch beteiligt und sieht den Aufwand; Ilja (IT) sieht ihn nicht.
+    kemal = c("Kemal").get(f"/v1/projekte/{handbuch(c)['id']}").json()
+    assert kemal["fortschritt"] == {"prozent": 99, "erledigt_pt": 16, "gesamt_pt": 16, "ungeplant": ["Marketing"]}
+    assert handbuch(c)["fortschritt"] == {"prozent": 99, "ungeplant": ["Marketing"]}
 
 
 def test_ich_und_abteilungen(c, speicher):
     ich = c("Ida").get("/v1/ich").json()
-    assert ich == {"mitglied": {"id": person(speicher, "Ida").id, "name": "Ida", "stufe": "leitung",
+    assert ich == {"eingeordnet": True, "anwaerter": False,
+                   "mitglied": {"id": person(speicher, "Ida").id, "name": "Ida", "stufe": "leitung",
                                 "abteilung": {"id": abteilung_von(speicher, "Ida"), "name": "IT"}}}
     assert [a["name"] for a in c("Ida").get("/v1/abteilungen").json()] == ["IT", "Kundenservice", "Marketing"]
 
@@ -333,11 +344,61 @@ def test_unerwarteter_fehler_verraet_nichts(speicher, ilja):
         def __getattr__(self, name):
             raise RuntimeError("geheime Einzelheit")
 
-    client = TestClient(app_bauen(Kaputt(), lambda r: Angemeldet(ORG, ilja)), raise_server_exceptions=False)
+    client = TestClient(app_bauen(Kaputt(), lambda r: Angemeldet(ORG, ilja, "member:ilja")),
+                        raise_server_exceptions=False)
     antwort = client.get("/v1/abteilungen")
     assert antwort.status_code == 500
     assert set(antwort.json()) == {"fehler"}
     assert "geheim" not in antwort.text
+
+
+ZEILE = "Kundin Beispiel, Vertrag V-geheim-7"  # steht so in keinem Log
+
+
+@pytest.mark.parametrize("als_ursache", [False, True], ids=["direkt", "als_ursache"])
+def test_datenbankfehler_bringt_keine_zeile_ins_log(speicher, ilja, caplog, als_ursache):
+    """Ein Fehler der Datenbank kann die Werte einer Zeile tragen (`DETAIL: Failing row contains (...)`). Ins Log kommen
+    nur seine Art und sein SQLSTATE, ohne Text und ohne Traceback, auch wenn er nur die Ursache eines anderen Fehlers
+    ist; und der Fehler geht nicht weiter an Starlette oder uvicorn, die ihn sonst mit Traceback noch einmal schrieben
+    (der Testclient wuerfe ihn dann hier)."""
+    import logging
+
+    import psycopg
+
+    class Kaputt:
+        def __getattr__(self, name):
+            db = psycopg.errors.CheckViolation("new row violates check constraint\n"
+                                               f"DETAIL: Failing row contains ({ZEILE}).")
+            if not als_ursache:
+                raise db
+            raise RuntimeError(f"weiter: {db}") from db
+
+    client = TestClient(app_bauen(Kaputt(), lambda r: Angemeldet(ORG, ilja, "member:ilja")))
+    with caplog.at_level(logging.DEBUG):
+        antwort = client.get("/v1/abteilungen")
+    assert antwort.status_code == 500 and set(antwort.json()) == {"fehler"} and ZEILE not in antwort.text
+    zeilen = caplog.text + "".join(str(z.exc_info) + str(z.exc_text) + str(z.args) for z in caplog.records)
+    assert ZEILE not in zeilen and "Failing row" not in zeilen
+    assert all(z.exc_info is None for z in caplog.records)
+    [zeile] = [z.getMessage() for z in caplog.records if z.name == "portfolio"]
+    assert "CheckViolation" in zeile and "23514" in zeile and "/v1/abteilungen" in zeile
+    assert "weiter" not in zeile
+
+
+def test_anderer_unerwarteter_fehler_geht_nicht_an_den_server(speicher, ilja, caplog):
+    """Auch ein anderer unerwarteter Fehler endet als 500 beim Dienst: Er steht einmal im eigenen Log (mit Traceback),
+    der Server bekommt ihn nicht noch einmal."""
+    import logging
+
+    class Kaputt:
+        def __getattr__(self, name):
+            raise RuntimeError("kaputt")
+
+    client = TestClient(app_bauen(Kaputt(), lambda r: Angemeldet(ORG, ilja, "member:ilja")))
+    with caplog.at_level(logging.DEBUG):
+        antwort = client.get("/v1/abteilungen")
+    assert antwort.status_code == 500 and set(antwort.json()) == {"fehler"}
+    assert [z.name for z in caplog.records if z.exc_info is not None] == ["portfolio"]
 
 
 class _NeuerAnteilZwischenDenLesern:
@@ -373,7 +434,8 @@ def test_projekt_laedt_auch_wenn_dazwischen_ein_anteil_entsteht(c, speicher):
     projekt_id = newsletter(c)
     mara = person(speicher, "Mara")
     doppel = _NeuerAnteilZwischenDenLesern(speicher, abteilung_von(speicher, "Kemal"), mara.id)
-    client = TestClient(app_bauen(doppel, lambda r: Angemeldet(ORG, mara)), raise_server_exceptions=False)
+    client = TestClient(app_bauen(doppel, lambda r: Angemeldet(ORG, mara, "member:mara")),
+                        raise_server_exceptions=False)
     doppel.scharf = True
     antwort = client.get(f"/v1/projekte/{projekt_id}")
     assert doppel.scharf is False  # der neue Anteil ist wirklich zwischen den Lesern entstanden

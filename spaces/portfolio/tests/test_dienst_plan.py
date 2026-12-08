@@ -34,7 +34,18 @@ from spaces.portfolio.lauf import GRENZE
 from spaces.portfolio.plan import BeispielPlaner, PlanUngueltig
 from spaces.portfolio.pruefung import PRUEFER_GRUENDE, PrueferFehler
 from spaces.portfolio.speicher import PLAN_FRIST, PLAN_GRUENDE, PRUEF_FRIST, Gesperrt
-from spaces.portfolio.tests.hilfen import ORG, T, bewertet, firma, kennung, milos_angaben, vorhaben_mit
+from spaces.portfolio.tests.hilfen import (
+    ORG,
+    T,
+    bewertet,
+    firma,
+    kennung,
+    milos_angaben,
+    speicher_fixture,
+    von_hand,
+    vorhaben_mit,
+)
+from spaces.portfolio.tests.pg import datenbank, vorlage  # noqa: F401  (Fixtures)
 
 KOPF = "X-Person"
 ANDERE = "andere"
@@ -80,15 +91,18 @@ def _wer(s):
         for org in (ORG, ANDERE):
             mitglied = next((m for m in s.mitglieder(org) if m.name == request.headers.get(KOPF)), None)
             if mitglied is not None:
-                return Angemeldet(org, mitglied)
+                return Angemeldet(org, mitglied, f"member:{mitglied.id}")
         raise NichtAngemeldet()
     return wer
 
 
+speicher = speicher_fixture()
+
+
 @pytest.fixture
-def s():
-    speicher = firma()
-    fremd = speicher.abteilung_anlegen(ANDERE, "IT")
+def s(speicher):
+    firma(speicher)
+    fremd = speicher.abteilung_einspielen(ANDERE, "IT")
     speicher.mitglied_anlegen(ANDERE, "Olga", fremd.id, "geschaeftsfuehrung")
     return speicher
 
@@ -242,12 +256,51 @@ def test_scheitert_der_vorschlag_gilt_die_annahme_trotzdem(bauen, s, fehler, cap
     assert GEHEIM not in caplog.text
 
 
-def test_starten_scheitert_annahme_gilt_trotzdem(bauen, s):
+def test_starten_scheitert_annahme_gilt_trotzdem(bauen, s, caplog):
+    """Wie beim Verlangen: wirft `starten`, ist der Vorschlag gleich gescheitert (`nicht_erreichbar`)."""
     def kaputt(lauf):
-        raise RuntimeError("kein Thread")
+        raise RuntimeError(GEHEIM)
     c = bauen(starten=kaputt)
     pid = eingereicht(s)
-    assert annehmen(c, s, pid).json()["stand"] == "angenommen"
+    with caplog.at_level(logging.DEBUG, logger="portfolio"):
+        assert annehmen(c, s, pid).json()["stand"] == "angenommen"
+    plan = s.plaene(ORG, pid)[0]
+    assert (plan.stand, plan.verworfen_grund) == ("gescheitert", "nicht_erreichbar")
+    eintrag = s.verlauf(ORG, pid)[0]
+    assert (eintrag.art, eintrag.urheber_id, eintrag.neu) == ("plan_gescheitert", "", "nicht_erreichbar")
+    assert GEHEIM not in caplog.text
+    p = plaene(c, pid)[0]
+    assert (p["stand"], p["grund_satz"], p["darf_verlangen"]) == (
+        "gescheitert", PLAN_FEHL_SATZ["nicht_erreichbar"], True)  # nichts haengt bis PLAN_FRIST
+
+
+def test_starten_scheitert_beim_verlangen_503_und_gescheitert(bauen, s, uhr, caplog):
+    """Wirft `starten` bei POST .../plaene, ist der Vorschlag gescheitert (`nicht_erreichbar`), keine 500."""
+    weiche = {"kaputt": False}
+
+    def starten(lauf):
+        if weiche["kaputt"]:
+            raise RuntimeError(GEHEIM)
+        lauf()
+    c = bauen(planer=StubPlaner(fehler=AboFehler("nicht_erreichbar")), starten=starten)
+    pid = eingereicht(s)
+    annehmen(c, s, pid)  # der erste Vorschlag scheitert regulaer; Kira darf einen neuen verlangen
+    weiche["kaputt"] = True
+    uhr.jetzt = T + timedelta(minutes=1)
+    with caplog.at_level(logging.DEBUG, logger="portfolio"):
+        antwort = TestClient(c("Kira").app, headers={KOPF: "Kira"}, raise_server_exceptions=False).post(
+            f"/v1/projekte/{pid}/plaene", json={})
+    assert antwort.status_code == 503, antwort.text
+    assert antwort.json() == {"fehler": PLAN_FEHL_SATZ["nicht_erreichbar"]}
+    neu = s.plaene(ORG, pid)[0]
+    assert (neu.stand, neu.verworfen_grund) == ("gescheitert", "nicht_erreichbar")
+    eintrag = s.verlauf(ORG, pid)[0]
+    assert (eintrag.art, eintrag.urheber_id, eintrag.neu, eintrag.zeit) == (
+        "plan_gescheitert", "", "nicht_erreichbar", uhr.jetzt)
+    assert GEHEIM not in caplog.text
+    # Nichts haengt: ein neuer Vorschlag geht sofort wieder.
+    weiche["kaputt"] = False
+    assert c("Kira").post(f"/v1/projekte/{pid}/plaene", json={}).status_code == 202
 
 
 # --- Bestaetigen ueber die Wege ---------------------------------------------------------------
@@ -303,7 +356,7 @@ def test_zweimal_bestaetigen(c, s):
 
 
 def test_abteilung_ohne_leitung_bestaetigt_die_geschaeftsfuehrung(c, s):
-    einkauf = s.abteilung_anlegen(ORG, "Einkauf").id
+    einkauf = s.abteilung_einspielen(ORG, "Einkauf").id
     _, plan_id = angenommen_mit_plan(c, s, zwei_abteilungen(s, AufwandsAngabe(einkauf, 10, "2027-01", "2027-01")))
     vorschlag = plaene(c, s.plan(ORG, plan_id).projekt_id, wer="Gesa")[0]
     assert [a["darf_bestaetigen"] for a in vorschlag["anteile"]] == [False, False, True]
@@ -362,10 +415,10 @@ def test_vorhandener_anteil_verhindert_den_plan(c, s):
     pid, plan_id = angenommen_mit_plan(c, s)
     assert ganz(c, "Kira", plan_id).status_code == 200
     assert anteil(c, "Ida", plan_id, s, "IT").status_code == 200
-    # Der oeffentliche Weg sperrt das; hier legt der Test den alten Anteil direkt unter dem Schloss an.
-    marketing, kira = kennung(s, "Marketing"), kennung(s, "Kira")  # vor dem Schloss: es ist nicht reentrant
-    with s._schloss:
-        s._anteil_anlegen_ohne_schloss(s._orgs[ORG], pid, marketing, "2027-01", "2027-01", kira, T)
+    # Der oeffentliche Weg sperrt das; hier legt der Test den alten Anteil am Weg vorbei an.
+    marketing, kira = kennung(s, "Marketing"), kennung(s, "Kira")
+    von_hand(s, pid, lambda kern, b: kern._anteil_anlegen_ohne_schloss(b, pid, marketing, "2027-01", "2027-01",
+                                                                       kira, T))
     antwort = anteil(c, "Mara", plan_id, s, "Marketing")
     assert antwort.status_code == 409
     assert antwort.json() == {"fehler": PLAN_GRUND_SATZ["anteil_vorhanden"]}
@@ -462,9 +515,8 @@ def test_rechte(c, s):
 
 def test_plan_eines_verborgenen_projekts_ist_unbekannt(c, s):
     pid, plan_id = angenommen_mit_plan(c, s)
-    with s._schloss:  # in dieser Stufe fuehrt kein Weg dorthin; hier von Hand
-        b = s._orgs[ORG]
-        b.projekte[pid] = replace(b.projekte[pid], stand="zurueckgestellt")
+    # In dieser Stufe fuehrt kein Weg dorthin; hier von Hand.
+    von_hand(s, pid, lambda _, b: b.projekte.__setitem__(pid, replace(b.projekte[pid], stand="zurueckgestellt")))
     assert c("Kemal").get(f"/v1/projekte/{pid}/plaene").status_code == 404
     assert ganz(c, "Kemal", plan_id).status_code == 404
     assert c("Kira").get(f"/v1/projekte/{pid}/plaene").status_code == 200  # Leitung sieht es
@@ -474,12 +526,12 @@ def test_darf_felder_je_person(c, s):
     pid, _ = angenommen_mit_plan(c, s)
     def felder(wer):
         p = plaene(c, pid, wer)[0]
-        return p["darf_ganz"], p["darf_verwerfen"], [a["darf_bestaetigen"] for a in p["anteile"]]
+        return p["darf_ganz"], p["darf_verwerfen"], [a["darf_bestaetigen"] for a in p.get("anteile", [])]
     assert felder("Kira") == (True, True, [False, False])
     assert felder("Ida") == (False, False, [True, False])
     assert felder("Mara") == (False, False, [False, True])
     assert felder("Gesa") == (False, True, [False, False])
-    assert felder("Milo") == (False, False, [False, False])
+    assert felder("Milo") == (False, False, [])  # nicht beteiligt: den Vorschlag selbst sieht er nicht
 
 
 # --- Der Lauf im Hintergrund ------------------------------------------------------------------
@@ -534,9 +586,9 @@ def test_fehler_des_planers_ergeben_grundwort(bauen, s, fehler, grund, caplog):
 
 def test_fremdes_grundwort_ergibt_den_allgemeinen_satz(c, s):
     pid, plan_id = angenommen_mit_plan(c, s)
-    with s._schloss:  # ein Grundwort, das kein Satz kennt (etwa aus einer aelteren Fassung); hier von Hand
-        b = s._orgs[ORG]
-        b.plaene[plan_id] = replace(b.plaene[plan_id], stand="gescheitert", verworfen_grund=GEHEIM)
+    # Ein Grundwort, das kein Satz kennt (etwa aus einer aelteren Fassung); hier von Hand.
+    von_hand(s, pid, lambda _, b: b.plaene.__setitem__(
+        plan_id, replace(b.plaene[plan_id], stand="gescheitert", verworfen_grund=GEHEIM)))
     p = plaene(c, pid)[0]
     assert p["grund_satz"] == "Der Vorschlag ist gescheitert."
     assert hinweise(c, "Kira")["gescheitert"][0]["grund_satz"] == p["grund_satz"]
@@ -618,6 +670,27 @@ def test_liegen_gebliebener_vorschlag_gilt_als_gescheitert(bauen, s, uhr):
     assert [p["stand"] for p in plaene(c, pid)] == ["entsteht", "gescheitert"]
 
 
+def test_liegen_gebliebener_vorschlag_laesst_sich_verwerfen(bauen, s, uhr):
+    """Sobald ein haengender Vorschlag als gescheitert gilt, bietet die Antwort Verwerfen an, und es geht."""
+    c = bauen(starten=Schlange())
+    pid = eingereicht(s)
+    annehmen(c, s, pid)
+    plan_id = plaene(c, pid)[0]["id"]
+    uhr.jetzt = T + PLAN_FRIST - timedelta(seconds=1)
+    assert [plaene(c, pid, wer)[0]["darf_verwerfen"] for wer in ("Kira", "Gesa", "Milo")] == [False, False, False]
+    assert verwerfen(c, "Kira", plan_id).status_code == 409
+
+    uhr.jetzt = T + PLAN_FRIST
+    # Wer einen offenen Vorschlag verwerfen darf (Projektleitung, Geschaeftsfuehrung), darf es jetzt auch hier.
+    assert [plaene(c, pid, wer)[0]["darf_verwerfen"] for wer in ("Kira", "Gesa", "Milo")] == [True, True, False]
+    assert verwerfen(c, "Milo", plan_id).status_code == 403
+    antwort = verwerfen(c, "Kira", plan_id, "Hängt.")
+    assert antwort.status_code == 200, antwort.text
+    p = antwort.json()
+    assert (p["stand"], p["verworfen_grund"], p["darf_verwerfen"], p["grund_satz"]) == ("verworfen", "Hängt.", False, "")
+    assert [e.art for e in s.verlauf(ORG, pid)[:2]] == ["plan_verworfen", "plan_gescheitert"]
+
+
 def test_budget_erschoepft(bauen, s):
     for _ in range(GRENZE["fuehren"]):
         s.lauf_buchen(ORG, "fuehren", T)
@@ -656,7 +729,7 @@ def test_unterlage_nur_dieses_projekt_ohne_personen(bauen, s):
 
 
 def test_mehrdeutiger_name_ordnet_nichts_zu(bauen, s):
-    s.abteilung_anlegen(ORG, " it ")  # zweimal "IT" ohne Rand und Gross/Klein
+    s.abteilung_einspielen(ORG, " it ")  # zweimal "IT" ohne Rand und Gross/Klein
     c = bauen(planer=StubPlaner())
     pid = eingereicht(s)
     annehmen(c, s, pid)

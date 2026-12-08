@@ -16,7 +16,7 @@ from dataclasses import dataclass, replace
 from datetime import date, datetime
 from typing import Literal
 
-from spaces.portfolio.modell import SICHTEN, Anlass, ProjektStand, Sicht
+from spaces.portfolio.modell import SICHTEN, Anlass, ProjektStand, Sicht, ohne_nullzeichen
 from spaces.portfolio.raster import RASTER
 
 SCHWELLE_VORGABE = 70
@@ -127,6 +127,14 @@ def form_pruefen(sichten: Sequence[SichtUrteil], belege_aktiv: Collection[str]) 
     gesehen = [_sicht_pruefen(s, belege_aktiv) for s in sichten]
     if len(gesehen) != len(SICHTEN) or set(gesehen) != set(SICHTEN):
         raise UrteilUngueltig(f"Das Urteil braucht genau die Sichten {', '.join(SICHTEN)}")
+
+
+def urteil_ohne_nullzeichen(sichten: Sequence[SichtUrteil]) -> tuple[SichtUrteil, ...]:
+    """Das Urteil ohne Nullzeichen in Urteilen, To-dos und Begruendungen. Was das Modell schreibt, verliert sie
+    still, denn Postgres speichert keins. Nur nach `form_pruefen` (dann sind alle diese Felder Texte)."""
+    return tuple(replace(s, urteil=ohne_nullzeichen(s.urteil), todos=tuple(ohne_nullzeichen(t) for t in s.todos),
+                         kriterien=tuple(replace(k, begruendung=ohne_nullzeichen(k.begruendung))
+                                         for k in s.kriterien)) for s in sichten)
 
 
 def urteil_bereinigen(sichten: Sequence[SichtUrteil], belege_aktiv: Mapping[str, Sicht],

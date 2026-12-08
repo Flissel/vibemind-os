@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Verwaltung</title>
+<link rel="stylesheet" href="/web/stil.css">
+</head>
+<body>
+<header>
+  <nav class="navigation"><a href="/">Portfolio</a> <a href="/eingang">Eingang</a> <a href="/rangfolge">Rangfolge</a> <a href="/hinweise">Hinweise</a> <a href="/fragen">Fragen</a> <a href="/verwaltung" id="nav-verwaltung" aria-current="page" hidden>Verwaltung</a></nav>
+  <h1>Verwaltung</h1>
+  <p class="hinweis">Vorschau mit Beispieldaten. Der Umschalter ist kein Schutz.</p>
+  <div class="reihe">
+    <label id="sicht-als-feld">Sicht als <select id="sicht-als"></select></label>
+  </div>
+  <p id="wer" class="klein"></p>
+</header>
+<p id="meldung" class="meldung" hidden></p>
+
+<section id="anwaerter-teil" hidden>
+  <h2>Anwärter</h2>
+  <p class="klein">Personen, die sich angemeldet und ihren Namen genannt haben. Bis zur Einordnung sehen sie nichts.</p>
+  <div id="anwaerter"></div>
+</section>
+
+<section id="mitglieder-teil" hidden>
+  <h2>Mitglieder</h2>
+  <table>
+    <thead><tr><th>Name</th><th>Abteilung</th><th>Stufe</th><th>Einordnung ändern</th></tr></thead>
+    <tbody id="mitglieder"></tbody>
+  </table>
+</section>
+
+<section id="abteilungen-teil" hidden>
+  <h2>Abteilungen</h2>
+  <form id="abteilung-neu" class="reihe">
+    <label>Name der neuen Abteilung <input id="abteilung-name" type="text" maxlength="80" required></label>
+    <button type="submit">Abteilung anlegen</button>
+  </form>
+  <table>
+    <thead><tr><th>Abteilung</th><th>Umbenennen</th></tr></thead>
+    <tbody id="abteilungen"></tbody>
+  </table>
+</section>
+
+<section id="ziele-teil" hidden>
+  <h2>Ziele</h2>
+  <p class="klein">Ein beendetes Ziel bleibt an den Vorhaben stehen, die es nennen.</p>
+  <form id="ziel-neu" class="reihe">
+    <label class="breit">Neues Ziel <input id="ziel-text" type="text" maxlength="300" class="breit" required></label>
+    <button type="submit">Ziel anlegen</button>
+  </form>
+  <table>
+    <thead><tr><th>Ziel</th><th>Stand</th><th>Beenden</th></tr></thead>
+    <tbody id="ziele"></tbody>
+  </table>
+</section>
+
+<section id="zugriffe-teil" hidden>
+  <h2>Protokoll der Zugriffe</h2>
+  <p class="klein">Wer einen vertraulichen Wert bekommen hat, über welchen Weg. Das Protokoll nennt das Feld, nie den Wert.</p>
+  <table>
+    <thead><tr><th>Zeit</th><th>Wer</th><th>Projekt</th><th>Feld</th><th>Weg</th></tr></thead>
+    <tbody id="zugriffe"></tbody>
+  </table>
+</section>
+
+<section id="org-verlauf-teil" hidden>
+  <h2>Verlauf der Organisation</h2>
+  <table>
+    <thead><tr><th>Zeit</th><th>Wer</th><th>Was</th></tr></thead>
+    <tbody id="org-verlauf"></tbody>
+  </table>
+</section>
+<script src="/web/gemeinsam.js"></script>
+<script src="/web/verwaltung.js"></script>
+</body>
+</html>
