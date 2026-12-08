@@ -23,10 +23,19 @@ SATZ = ("Das ist der erste Satz über das Thema der Szene und er ist lang genug.
 BILD = {"schritte": [{"vorlage": "titel", "ab_satz": 0, "zeile": "Titel", "unterzeile": "Unter"},
                      {"vorlage": "stichpunkte", "ab_satz": 1, "ueberschrift": "Punkte", "punkte": ["eins", "zwei"]}]}
 KONTEXT = Kontext([Dokument("Marke.md", "Wir sind VibeMind. Bei uns kostet es 30 % weniger.", "marke")], [])
+# Abwechselnde Bilder: Nachbarszenen haben nie dieselbe Vorlagen-Folge, je zwei zusammen mindestens vier Vorlagen
+# (sonst schickt die Pruefung ueber den Block jede Szene einmal zurueck). Szene 1, 4, 7, ... bekommt BILD.
+BILDER = (BILD,
+          {"schritte": [{"vorlage": "zitat", "ab_satz": 0, "zitat": "Gut erklärt ist halb gewonnen", "von": "Team"},
+                        {"vorlage": "agenda", "ab_satz": 1, "punkte": ["Start", "Mitte", "Ende"], "aktiv": 2}]},
+          {"schritte": [{"vorlage": "vergleich", "ab_satz": 0, "links": {"titel": "Vorher", "punkte": ["langsam"]},
+                         "rechts": {"titel": "Nachher", "punkte": ["schnell"]}},
+                        {"vorlage": "stichpunkte", "ab_satz": 1, "ueberschrift": "Punkte", "punkte": ["eins", "zwei"]},
+                        {"vorlage": "zitat", "ab_satz": 2, "zitat": "Weniger ist mehr", "von": "Team"}]})
 
 
 def szene_dict(nr, **kw):
-    s = {"nr": nr, "sprechtext": SATZ, "bildart": "slide", "bild": BILD, "uebergang": "schnitt",
+    s = {"nr": nr, "sprechtext": SATZ, "bildart": "slide", "bild": BILDER[(nr - 1) % len(BILDER)], "uebergang": "schnitt",
          "belege": [], "ohne_sachaussage": True, "aendert_text": True}
     s.update(kw)
     return s
@@ -286,6 +295,50 @@ def test_rueckgaben_gehen_je_szene_einzeln_ans_modell(F):
     api = FakeApi([werk(stand="text_ok", gliederung=GLIEDERUNG, szenen=zs)])
     ein_durchlauf(api, fragen=Fragen(), **F)
     assert api.zaehlt("aufruf") == 3
+
+
+GLEICHE_FOLGE = "Das Bild hat dieselbe Folge von Vorlagen wie Szene 1 (titel, stichpunkte); wähle eine andere."
+
+
+def test_gleiche_vorlagenfolge_geht_einmal_zurueck(F):
+    def szene(nr, nachricht):
+        if "Deine letzte Antwort" not in nachricht:
+            return szene_dict(nr, bild=BILD)            # Szene 1 und 2 mit derselben Folge
+        return szene_dict(nr)                           # Szene 2 jetzt mit einer anderen
+    api = FakeApi([werk(stand="text_ok", gliederung=GLIEDERUNG, szenen=[zeile(1), zeile(2)])])
+    f = Fragen(szene=szene)
+    assert ein_durchlauf(api, fragen=f, **F) == "texte"
+    assert [r["nr"] for r in api.rufe("szene_text")] == [1, 2] and api.zaehlt("aufruf") == 2
+    assert api.rufe("szene_text")[1]["bild"] == BILDER[1] and not api.rufe("szene_aufgegeben")
+    nachfrage = f.nachrichten[1].split("# Deine letzte Antwort")[1]
+    assert f"Szene 2: {GLEICHE_FOLGE}" in nachfrage and "Szene 1:" not in nachfrage
+
+
+def test_muster_in_runde_zwei_gibt_nicht_auf(F):
+    api = FakeApi([werk(stand="text_ok", gliederung=GLIEDERUNG, szenen=[zeile(1), zeile(2)])])
+    f = Fragen(szene=lambda nr, n: szene_dict(nr, bild=BILD))
+    ein_durchlauf(api, fragen=f, **F)
+    assert sorted(r["nr"] for r in api.rufe("szene_text")) == [1, 2] and api.zaehlt("aufruf") == 2
+    assert not api.rufe("szene_aufgegeben") and not api.rufe("hinweis")
+
+
+def test_vorlagenfolge_der_fertigen_szene_davor_zaehlt(F):
+    fertig = zeile(1, stand="wird_erzeugt", sprechtext=SATZ, bild=BILD)
+    api = FakeApi([werk(stand="text_ok", gliederung=GLIEDERUNG, szenen=[fertig, zeile(2)])])
+    f = Fragen(szene=lambda nr, n: szene_dict(nr, bild=BILD))
+    ein_durchlauf(api, fragen=f, **F)
+    assert len(f.nachrichten) == 2 and f"Szene 2: {GLEICHE_FOLGE}" in f.nachrichten[1]
+    assert [r["nr"] for r in api.rufe("szene_text")] == [2]
+
+
+def test_vorlagenfolge_eines_frueheren_blocks_im_selben_lauf_zaehlt(F):
+    def szene(nr, nachricht):                           # Szene 10 und 11 mit derselben Folge, ueber die Blockgrenze
+        return szene_dict(nr, bild=BILDER[0]) if nr in (10, 11) else szene_dict(nr)
+    api = FakeApi([werk(stand="text_ok", gliederung=GLIEDERUNG, szenen=[zeile(n) for n in range(1, 13)])])
+    f = Fragen(szene=szene)
+    ein_durchlauf(api, fragen=f, **F)
+    assert len(f.nachrichten) == 3 and "Szene 11: Das Bild hat dieselbe Folge von Vorlagen wie Szene 10" in f.nachrichten[2]
+    assert len(api.rufe("szene_text")) == 12 and not api.rufe("szene_aufgegeben")
 
 
 # --- Erzeugen ---------------------------------------------------------------------------------

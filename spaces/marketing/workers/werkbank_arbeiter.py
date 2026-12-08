@@ -464,6 +464,19 @@ def _problem(fehler: list[str]) -> tuple[str, str]:
     return "text", SAETZE_PROBLEM["text"]
 
 
+def _fertige_folgen(werk: dict) -> dict[int, list[str]]:
+    """Vorlagen-Folgen der Szenen, deren Text schon am Tor ist (nicht mehr `geplant`) und die ein Bild haben: die
+    Szene direkt vor einem Block zaehlt bei der Pruefung ueber den Block mit."""
+    folgen: dict[int, list[str]] = {}
+    for s in werk.get("szenen") or []:
+        nr = s.get("nr") if isinstance(s, dict) else None
+        if isinstance(nr, int) and not isinstance(nr, bool) and s.get("stand") != "geplant":
+            folge = video_texte.vorlagen_folge(s)
+            if folge:
+                folgen[nr] = folge
+    return folgen
+
+
 def _texte(c: _Lauf, werk: dict) -> str | None:
     if werk.get("gliederung_stand") != "text_ok":
         return None
@@ -485,15 +498,20 @@ def _texte(c: _Lauf, werk: dict) -> str | None:
         neu = [s for s in zeilen if not s.get("rueckgabe_von")]
         gruppen = [neu[i:i + BLOCK] for i in range(0, len(neu), BLOCK)] + [[s] for s in zeilen if s.get("rueckgabe_von")]
         durchgefallen: list[tuple[dict, list[str]]] = []
+        folgen = _fertige_folgen(werk)                     # nr -> Vorlagen-Folge der Szenen mit Text am Tor
         for gruppe in gruppen:
             antworten = _szenen_fragen(c, werk, ktx, gruppe, None)
+            fehler_je = {z["nr"]: _bewerten(z, antworten.get(z["nr"]), auftrag, ktx, konzept) for z in gruppe}
+            bestanden = {nr: antworten[nr] for nr, f in fehler_je.items() if not f}
+            if bestanden:                                  # nur in der ersten Runde: Abwechslung ueber den Block
+                fehler_je.update(video_texte.video_pruefen(bestanden, vorher=folgen.get(min(bestanden) - 1)))
             for zeile in gruppe:
-                szene = antworten.get(zeile["nr"])
-                fehler = _bewerten(zeile, szene, auftrag, ktx, konzept)
-                if not fehler:
-                    abgegeben += _abgeben_oder_durchfallen(c, zeile, szene, durchgefallen)
-                else:
-                    durchgefallen.append((zeile, fehler))
+                nr = zeile["nr"]
+                if fehler_je[nr]:
+                    durchgefallen.append((zeile, fehler_je[nr]))
+                elif _abgeben_oder_durchfallen(c, zeile, bestanden[nr], durchgefallen):
+                    abgegeben += 1
+                    folgen[nr] = video_texte.vorlagen_folge(bestanden[nr])
         endgueltig: list[tuple[dict, list[str]]] = []
         for i in range(0, len(durchgefallen), BLOCK):       # alle Durchfaller gesammelt, einmal zurueck
             c.warte(NOCH_EINMAL_PAUSE_S)
