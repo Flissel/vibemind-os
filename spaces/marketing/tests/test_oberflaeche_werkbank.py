@@ -119,7 +119,7 @@ def test_menue_und_liste(c, a):
     r = _get(c, "/oberflaeche/werkbank")
     assert r.status_code == 200 and "Lange Videos" in r.text
     assert f'href="/oberflaeche/werkbank/{AID}"' in r.text and "Sauerteig erklärt" in r.text
-    assert "1 warten auf dich" in r.text and "Wochenmarkt" in r.text and "Video ist fertig" in r.text
+    assert "1 wartet auf dich" in r.text and "Wochenmarkt" in r.text and "Video ist fertig" in r.text
 
 
 def test_liste_leer(c, a):
@@ -348,9 +348,14 @@ def test_uebergaben_englisch(c, a, monkeypatch):
 
 
 def test_uebergaben_csp_unveraendert(c, a, monkeypatch):
+    """Der Abschnitt der Uebergaben aendert die CSP nicht (die Vorschau der Karten darf es, er nicht)."""
     monkeypatch.setenv(werkbank.SALES_URL_ENV, SALES)
+    ohne = _get(c, "/oberflaeche/werkbank")
     a.uebergaben = {"uebergaben": [_ue()], "ohne_firma": 0, "nicht_eingerichtet": 0}
-    assert _get(c, "/oberflaeche/werkbank").headers["content-security-policy"] == huelle.CSP
+    mit = _get(c, "/oberflaeche/werkbank")
+    assert 'id="uebergaben"' not in ohne.text and 'id="uebergaben"' in mit.text
+    assert mit.headers["content-security-policy"] == ohne.headers["content-security-policy"]
+    assert "connect-src" not in mit.headers["content-security-policy"]
 
 
 def test_menue_zahl_an_lange_videos(c, a):
@@ -376,3 +381,202 @@ def test_daten_uebergaben_ruft_die_pult_route(monkeypatch):
     d = daten.uebergaben("alpha")
     assert d == {"uebergaben": [{"id": UID}], "ohne_firma": 0, "nicht_eingerichtet": 0}
     assert gesehen[0]["mandant"] == "alpha"
+
+
+# --- Lange Videos (08.12.): Uebersicht mit Vorschau, Platzhalter und Fortschritt ---------------------------
+
+AID_2 = "bbbbbbbb-2222-4222-8222-222222222222"
+AID_3 = "cccccccc-3333-4333-8333-333333333333"
+SKRIPT_TAG = '<script src="/oberflaeche/werkbank/pruefen.js" defer></script>'
+
+
+def _je(**zahlen) -> dict:
+    return {stand: zahlen.get(stand, 0) for stand in werkbank.STAENDE}
+
+
+def _zeile(**anders) -> dict:
+    """Eine Zeile wie daten.werke sie liefert, ohne Quelle fuer die Vorschau (die setzen die Tests)."""
+    z = {"id": AID, "stand": "werkbank", "thema": "Sauerteig erklärt", "angelegt": "2026-11-24T09:00:00",
+         "gliederung_stand": "text_ok", "vorschau_clip": None, "datei": None, "dauer_s": None,
+         "werkbank": {"szenen": 9, "je_stand": _je(geplant=9), "wartet": 0}}
+    z.update(anders)
+    return z
+
+
+def _karte(t: str, aid: str = AID) -> str:
+    anfang = t.index(f'<a class="karte" href="/oberflaeche/werkbank/{aid}">')
+    return t[anfang:t.index("</a>", anfang) + 4]
+
+
+def _video(karte: str) -> str:
+    return karte[karte.index("<video"):karte.index("</video>")]
+
+
+@pytest.mark.parametrize("stand", ["erzeugt", "wartet_freigabe", "fertig"])
+def test_karte_mit_video_vorschau(c, a, stand):
+    a.liste = [_zeile(stand=stand, datei=VIDEO, dauer_s=125, vorschau_clip=CLIP,
+                      werkbank={"szenen": 4, "je_stand": _je(fertig=4), "wartet": 0})]
+    r = _get(c, "/oberflaeche/werkbank")
+    karte = _karte(r.text)
+    assert karte.startswith(f'<a class="karte" href="/oberflaeche/werkbank/{AID}"><div class="vorschau"><video ')
+    assert f'data-src="/oberflaeche/medien/{VIDEO}?' in karte and CLIP not in karte
+    video = _video(karte)
+    assert " src=" not in video and "controls" not in video
+    for teil in (" muted", " playsinline", ' preload="none"', ' aria-label="Sauerteig erklärt"'):
+        assert teil in video
+    assert "Länge 2:05" in karte and "Clips da" not in karte and "auf dich" not in karte
+
+
+def test_karte_titel_im_aria_label_maskiert(c, a):
+    a.liste = [_zeile(stand="erzeugt", datei=VIDEO, thema='<b>"Brot"</b> & Butter')]
+    video = _video(_karte(_get(c, "/oberflaeche/werkbank").text))
+    assert 'aria-label="&lt;b&gt;&quot;Brot&quot;&lt;/b&gt; &amp; Butter"' in video
+
+
+def test_karte_mit_erstem_clip_und_fortschritt(c, a):
+    """Ohne fertiges Video der erste Clip; ein altes Video eines Auftrags in der Werkbank zaehlt nicht."""
+    a.liste = [_zeile(datei=VIDEO, vorschau_clip=CLIP,
+                      werkbank={"szenen": 9, "je_stand": _je(fertig=1, clip_wartet=3, text_wartet=2, text_ok=3),
+                                "wartet": 1})]
+    karte = _karte(_get(c, "/oberflaeche/werkbank").text)
+    assert f'data-src="/oberflaeche/medien/{CLIP}?' in karte and VIDEO not in karte
+    assert "4 von 9 Clips da" in karte and "Länge" not in karte
+    assert '<span class="chip akzent">5 warten auf dich</span>' in karte
+
+
+def test_karte_ohne_szenen_kein_fortschritt(c, a):
+    a.liste = [_zeile(werkbank={"szenen": 0, "je_stand": _je(), "wartet": 0})]
+    karte = _karte(_get(c, "/oberflaeche/werkbank").text)
+    assert "Clips da" not in karte and "von 0" not in karte
+
+
+@pytest.mark.parametrize("anders, grund", [
+    ({"gliederung_stand": "text_wartet", "werkbank": {"szenen": 0, "je_stand": _je(), "wartet": 1}},
+     "Gliederung wartet auf dein Ja"),
+    ({"werkbank": {"szenen": 4, "je_stand": _je(text_wartet=3, text_ok=1), "wartet": 3}}, "3 Texte warten auf dein Ja"),
+    ({"werkbank": {"szenen": 4, "je_stand": _je(text_wartet=1, geplant=3), "wartet": 1}}, "1 Text wartet auf dein Ja"),
+    ({"werkbank": {"szenen": 4, "je_stand": _je(text_ok=2, geplant=2), "wartet": 0}}, "Clips entstehen"),
+    ({"werkbank": {"szenen": 4, "je_stand": _je(wird_erzeugt=1, geplant=3), "wartet": 0}}, "Clips entstehen"),
+    ({"stand": "offen", "werkbank": {}}, "Wird vorbereitet"),
+])
+def test_karte_platzhalter_je_grund(c, a, anders, grund):
+    a.liste = [_zeile(**anders)]
+    r = _get(c, "/oberflaeche/werkbank")
+    karte = _karte(r.text)
+    assert karte.startswith(f'<a class="karte" href="/oberflaeche/werkbank/{AID}"><div class="vorschau">'
+                            f'<div class="platzhalter"><p class="platzhalter-titel">Noch kein Bild</p>'
+                            f'<p>{grund}</p></div></div>')
+    assert "<video" not in r.text and "data-src" not in r.text
+
+
+@pytest.mark.parametrize("stand, text", [("fehler", "fehlgeschlagen"), ("abgebrochen", "abgebrochen"),
+                                         ("abgelaufen", "abgelaufen")])
+def test_karte_platzhalter_ohne_grund_bei_ende(c, a, stand, text):
+    a.liste = [_zeile(stand=stand, werkbank={"szenen": 4, "je_stand": _je(text_wartet=2, text_ok=2), "wartet": 2})]
+    karte = _karte(_get(c, "/oberflaeche/werkbank").text)
+    assert '<div class="platzhalter"><p class="platzhalter-titel">Noch kein Bild</p></div>' in karte
+    assert "warten auf dein Ja" not in karte and f'<p class="meta">{text} · ' in karte
+
+
+@pytest.mark.parametrize("anders", [
+    {"stand": "erzeugt", "datei": "../" + VIDEO},
+    {"stand": "erzeugt", "datei": VIDEO[:-4] + ".mov"},
+    {"vorschau_clip": "wb-xyz-s01-f1.mp4"},
+    {"vorschau_clip": CLIP + '"><x'},
+    {"vorschau_clip": [CLIP]},
+])
+def test_karte_ungueltiger_name_platzhalter(c, a, anders):
+    a.liste = [_zeile(**anders)]
+    r = _get(c, "/oberflaeche/werkbank")
+    assert "<video" not in r.text and "data-src" not in r.text and "<x" not in r.text
+    assert "Noch kein Bild" in _karte(r.text)
+    assert r.headers["content-security-policy"] == huelle.CSP and SKRIPT_TAG not in r.text
+
+
+@pytest.mark.parametrize("ergebnis", [None, ""])
+def test_karte_ohne_signierte_adresse_platzhalter(c, a, monkeypatch, ergebnis):
+    """Kann keine Adresse signiert werden (kein Schluessel, ungueltige Firma): Platzhalter, nie ein leeres data-src."""
+    from spaces.marketing.api.oberflaeche import medien
+    monkeypatch.setattr(medien, "adresse", lambda firma, name, jetzt=None: ergebnis)
+    a.liste = [_zeile(stand="erzeugt", datei=VIDEO, vorschau_clip=CLIP)]
+    r = _get(c, "/oberflaeche/werkbank")
+    assert "<video" not in r.text and "data-src" not in r.text and "Noch kein Bild" in _karte(r.text)
+    assert r.headers["content-security-policy"] == huelle.CSP and SKRIPT_TAG not in r.text
+
+
+def test_wartet_zahl_zaehlt_texte_clips_gliederung():
+    je = _je(text_wartet=2, clip_wartet=3, fertig=4)
+    assert werkbank.wartet_zahl({"gliederung_stand": "text_wartet", "werkbank": {"je_stand": je, "wartet": 1}}) == 6
+    assert werkbank.wartet_zahl({"gliederung_stand": "text_ok",
+                                 "werkbank": {"je_stand": _je(text_wartet=2, clip_wartet=3), "wartet": 9}}) == 5
+    assert werkbank.wartet_zahl({"gliederung_stand": "text_wartet", "werkbank": {"je_stand": {}, "wartet": 9}}) == 1
+    # ohne je_stand (oder kaputt) der alte Wert, der die Gliederung schon enthaelt
+    assert werkbank.wartet_zahl({"gliederung_stand": "text_wartet", "werkbank": {"wartet": 3}}) == 3
+    assert werkbank.wartet_zahl({"werkbank": {"je_stand": [1, 2], "wartet": 2}}) == 2
+    # Zahlen, die keine ganzen Zahlen sind, zaehlen nicht
+    assert werkbank.wartet_zahl({"werkbank": {"je_stand": {"text_wartet": "2", "clip_wartet": True}, "wartet": 4}}) == 0
+    assert werkbank.wartet_zahl({"werkbank": {"je_stand": {"text_wartet": -2, "clip_wartet": 1.5}}}) == 0
+    assert werkbank.wartet_zahl({"werkbank": {"wartet": "3"}}) == 0
+    assert werkbank.wartet_zahl({"werkbank": None}) == 0 and werkbank.wartet_zahl({}) == 0
+
+
+def test_karte_chip_einzahl(c, a):
+    a.liste = [_zeile(werkbank={"szenen": 4, "je_stand": _je(clip_wartet=1, geplant=3), "wartet": 0})]
+    karte = _karte(_get(c, "/oberflaeche/werkbank").text)
+    assert '<span class="chip akzent">1 wartet auf dich</span>' in karte and "1 warten" not in karte
+
+
+def test_liste_ohne_vorschau_ohne_skript(c, a):
+    a.liste = [_zeile(), _zeile(id=AID_2, gliederung_stand="text_wartet")]
+    r = _get(c, "/oberflaeche/werkbank")
+    assert r.headers["content-security-policy"] == huelle.CSP
+    assert "pruefen.js" not in r.text and "<script" not in r.text and "<video" not in r.text
+    a.liste = []
+    assert _get(c, "/oberflaeche/werkbank").headers["content-security-policy"] == huelle.CSP
+
+
+def test_liste_mit_vorschau_skript_ohne_abrufe(c, a):
+    from spaces.marketing.api.oberflaeche import werkbank_pruefen
+    a.liste = [_zeile(), _zeile(id=AID_2, stand="erzeugt", datei=VIDEO), _zeile(id=AID_3, vorschau_clip=CLIP)]
+    r = _get(c, "/oberflaeche/werkbank")
+    csp = r.headers["content-security-policy"]
+    assert csp == huelle.CSP + "; script-src 'self'" and "connect-src" not in csp
+    assert r.text.count("<script") == 1 and r.text.count(SKRIPT_TAG) == 1
+    assert r.text.count("<video") == 2 and 'data-src=""' not in r.text
+    skript = werkbank_pruefen.SKRIPT_DATEI.read_text(encoding="utf-8")
+    for verboten in ("fetch", "XMLHttpRequest", "WebSocket", "sendBeacon", "EventSource", "import("):
+        assert verboten not in skript
+    assert '.vorschau video[data-src]:not([data-src=""])' in skript      # leeres data-src nie laden
+
+
+def test_uebersicht_uebergaben_bleiben_wie_sie_sind(c, a, monkeypatch):
+    """Die Karten der Uebergaben bekommen keine Vorschau und stehen ausserhalb der Werkbank-Karten."""
+    monkeypatch.setenv(werkbank.SALES_URL_ENV, SALES)
+    a.uebergaben = {"uebergaben": [_ue()], "ohne_firma": 0, "nicht_eingerichtet": 0}
+    a.liste = [_zeile(stand="erzeugt", datei=VIDEO)]
+    t = _get(c, "/oberflaeche/werkbank").text
+    abschnitt = t[t.index('id="uebergaben"'):]
+    abschnitt = abschnitt[:abschnitt.index("</section>")]
+    assert "vorschau" not in abschnitt and "platzhalter" not in abschnitt
+    assert t.index("</section>") < t.index('<div class="werkbank uebersicht">')
+
+
+def test_karte_englisch(c, a):
+    a.liste = [_zeile(stand="erzeugt", datei=VIDEO, dauer_s=65, werkbank={"szenen": 4, "je_stand": _je(fertig=4)}),
+               _zeile(id=AID_2, vorschau_clip=CLIP,
+                      werkbank={"szenen": 9, "je_stand": _je(fertig=1, clip_wartet=3, text_wartet=2, text_ok=3)}),
+               _zeile(id=AID_3, werkbank={"szenen": 3, "je_stand": _je(text_wartet=1, clip_wartet=0, geplant=2)}),
+               _zeile(id=FREMD, gliederung_stand="text_wartet", werkbank={"szenen": 0, "je_stand": _je()})]
+    t = c.get("/oberflaeche/werkbank", headers={**H, "cookie": "mk_firma=alpha; sprache=en"}).text
+    assert "Length 1:05" in _karte(t)
+    assert "4 of 9 clips ready" in _karte(t, AID_2) and "5 waiting for you" in _karte(t, AID_2)
+    karte = _karte(t, AID_3)
+    assert "No picture yet" in karte and "1 text waiting for your yes" in karte and "1 waiting for you" in karte
+    assert "0 of 3 clips ready" in karte
+    assert "Outline waiting for your yes" in _karte(t, FREMD)
+    a.liste = [_zeile(werkbank={"szenen": 4, "je_stand": _je(text_wartet=2, geplant=2)}),
+               _zeile(id=AID_2, werkbank={"szenen": 4, "je_stand": _je(text_ok=4)}),
+               _zeile(id=AID_3, stand="offen", werkbank={})]
+    t = c.get("/oberflaeche/werkbank", headers={**H, "cookie": "mk_firma=alpha; sprache=en"}).text
+    assert "2 texts waiting for your yes" in _karte(t) and "Clips are being made" in _karte(t, AID_2)
+    assert "Being prepared" in _karte(t, AID_3)

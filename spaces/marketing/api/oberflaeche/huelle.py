@@ -973,6 +973,21 @@ body:has(.pruefen) { overflow-x: visible; }
   .pruefen .buehne { margin: 0 -1rem; padding: 8px 1rem; }
   .pruefen ol.szenen li.szene { scroll-margin-top: calc(26vh + 5rem); }
 }
+/* Uebersicht (Task 5): je Karte eine Bildflaeche 16:9 oben (Video oder Platzhalter, gleich hoch); die ganze Karte
+   bleibt ein Link, das Video faengt keinen Klick. Schmal eine Spalte, breit zwei oder drei. */
+.werkbank .karten { grid-template-columns: repeat(auto-fill, minmax(min(100%, 300px), 1fr)); gap: 1rem; }
+.werkbank .karten > a.karte { display: flex; flex-direction: column; overflow: hidden; color: var(--text);
+  text-decoration: none; }
+.werkbank .karten > a.karte:hover { border-color: var(--linie); text-decoration: none; }
+.werkbank .karten > a.karte:focus-visible { outline: 2px solid var(--akzent); outline-offset: 2px; }
+.werkbank .vorschau { aspect-ratio: 16 / 9; margin: -14px -16px 10px; overflow: hidden; background: var(--flaeche2);
+  border-bottom: 1px solid var(--linie-leise); }
+.werkbank .vorschau video { display: block; width: 100%; height: 100%; object-fit: cover; background: #000;
+  pointer-events: none; }
+.werkbank .vorschau .platzhalter { height: 100%; display: flex; flex-direction: column; justify-content: center;
+  align-items: center; gap: 4px; padding: .8rem 1rem; text-align: center; }
+.werkbank .vorschau .platzhalter p { margin: 0; max-width: 34ch; }
+.werkbank .vorschau p.platzhalter-titel { color: var(--text); font-size: .95rem; font-weight: 600; }
 """
 
 

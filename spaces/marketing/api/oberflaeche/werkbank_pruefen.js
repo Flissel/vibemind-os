@@ -32,7 +32,7 @@
   }
 
   function uebersicht() {
-    const videos = alle(document, ".vorschau video[data-src]");
+    const videos = alle(document, '.vorschau video[data-src]:not([data-src=""])');   // leere Quelle nie laden
     if (!videos.length) return;
     const beobachter = "IntersectionObserver" in window ? new IntersectionObserver((eintraege) => {
       eintraege.forEach((e) => {

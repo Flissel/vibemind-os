@@ -377,6 +377,50 @@ def test_umlaute_anfuehrungszeichen_und_und_kommen_unverfaelscht_an(lauf, seite)
     assert "&amp;" in seite.content() and "&amp;amp;" not in seite.content()
 
 
+# --- Uebersicht: Vorschau der Karten (Task 5) ------------------------------------------------------------
+
+def _karte(aid: str) -> str:
+    return f"a.karte[href$='/{aid}']"
+
+
+def _vorschau(aid: str) -> str:
+    """Ausdruck: das Vorschauvideo der Karte dieses Videos."""
+    return f"document.querySelector(\"a.karte[href$='/{aid}'] .vorschau video\")"
+
+
+def test_karte_spielt_beim_drueberfahren(lauf, seite):
+    seite.goto(lauf["url"]["uebersicht"])
+    v = _vorschau(probelauf.GEMISCHT)
+    _warte(seite, f"{v}.readyState >= 2")                          # Quelle erst vom Skript, im Bild geladen
+    assert seite.evaluate(f"{v}.getAttribute('src').startsWith({v}.dataset.src)")
+    assert seite.evaluate(f"{v}.paused")
+    seite.hover(_karte(probelauf.GEMISCHT))
+    _warte(seite, f"!{v}.paused")
+    seite.mouse.move(2, 2)                                          # weg von der Karte (Seitenleiste)
+    _warte(seite, f"{v}.paused")
+    assert not [m for m in seite.konsole if "pageerror" in m]
+
+
+def test_karten_zeigen_vorschau_oder_platzhalter(lauf, seite):
+    seite.goto(lauf["url"]["uebersicht"])
+    assert seite.locator(f"{_karte(probelauf.FERTIG)} .vorschau video").count() == 1
+    assert seite.locator(f"{_karte(probelauf.GEMISCHT)} .vorschau video").count() == 1
+    platzhalter = seite.locator(f"{_karte(probelauf.TEXTE)} .vorschau .platzhalter")
+    assert platzhalter.count() == 1 and "4 Texte warten auf dein Ja" in platzhalter.text_content()
+    hoehen = seite.evaluate("[...document.querySelectorAll('.werkbank .karte .vorschau')]"
+                            ".map(v => Math.round(v.getBoundingClientRect().height))")
+    assert len(hoehen) == 3 and len(set(hoehen)) == 1 and hoehen[0] > 0   # gleiche Bildflaeche, auch ohne Bild
+
+
+def test_klick_auf_die_vorschau_oeffnet_die_pruefseite(lauf, seite):
+    seite.goto(lauf["url"]["uebersicht"])
+    _warte(seite, f"{_vorschau(probelauf.FERTIG)}.readyState >= 1")
+    with seite.expect_navigation():
+        seite.click(f"{_karte(probelauf.FERTIG)} .vorschau")
+    _warte(seite, "document.querySelector('.pruefen') && document.querySelector('.pruefen').dataset.bereit")
+    assert seite.url == lauf["url"]["fertig"]
+
+
 def test_keine_csp_verletzung(lauf, seite):
     for name in ("fertig", "gemischt", "texte", "uebersicht"):
         seite.goto(lauf["url"][name])

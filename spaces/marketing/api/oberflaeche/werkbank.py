@@ -1,7 +1,8 @@
 """Werkbank im Marketing-Reiter (Stufe B, Punkt 3): lange Videos Szene fuer Szene abnehmen.
 Vorbild: sales-claw ui_werkbank (Liste, Uebersicht, Szenenseite, fertiges Video).
 
-- /oberflaeche/werkbank: die langen Videos der gewaehlten Firma mit Stand und "warten auf dich".
+- /oberflaeche/werkbank: die langen Videos der gewaehlten Firma als Karten mit Vorschau (seit 08.12.: stummes Video
+  oder Platzhalter mit Grund), Stand, Fortschritt und "warten auf dich".
 - /oberflaeche/werkbank/{aid}: seit 08.12. eine Pruefseite je Video (werkbank_pruefen.py: Player, alle Szenen,
   ein Formular); die alte Szenenseite /{aid}/szene/{nr} leitet auf /{aid}#szene-{nr} um. Hier bleiben die
   Liste, die POST-Wege und die Helfer, die die Pruefseite mitbenutzt.
@@ -24,7 +25,7 @@ from fastapi import Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from starlette.concurrency import run_in_threadpool
 
-from spaces.marketing.api.oberflaeche import bestellen, daten, huelle
+from spaces.marketing.api.oberflaeche import bestellen, daten, huelle, medien
 from spaces.marketing.api.oberflaeche.huelle import PFAD, Kontext, e
 
 SEITE = f"{PFAD}/werkbank"
@@ -41,6 +42,9 @@ WARTET = ("text_wartet", "clip_wartet")
 MIT_CLIP = ("clip_wartet", "fertig")
 AUFTRAG = ("offen", "in_arbeit", "werkbank", "erzeugt", "wartet_freigabe", "fertig", "abgebrochen", "fehler",
            "abgelaufen")
+# Uebersicht (08.12.): Auftraege mit fertigem Video (Vorschau aus datei) und solche, die nicht mehr weiterlaufen
+MIT_VIDEO = ("erzeugt", "wartet_freigabe", "fertig")
+ENDE = ("fehler", "abgebrochen", "abgelaufen")
 BILDARTEN = ("slide", "avatar_gross", "avatar_slide", "clip")
 VORLAGEN = ("titel", "stichpunkte", "zahl", "zitat", "vergleich", "agenda", "code", "ausgaenge", "bildschirm")
 # Plan 04.12.: Adresse der Sales-Oberflaeche fuer den Verweis "In Sales entscheiden"; ohne sie nur ein Satz
@@ -54,7 +58,10 @@ TEXTE = {
         "hinweis": "Lange Videos Szene für Szene abnehmen. Versendet wird hier nichts.",
         "leer": "Noch kein langes Video für diese Firma. Bestellt wird es vorerst über den Salesman.",
         "ohne_titel": "Video ohne Titel",
-        "warten": "{n} warten auf dich",
+        "warten": "{n} warten auf dich", "warten_eins": "1 wartet auf dich",
+        "kein_bild": "Noch kein Bild", "pl_gliederung": "Gliederung wartet auf dein Ja",
+        "pl_texte": "{n} Texte warten auf dein Ja", "pl_text": "1 Text wartet auf dein Ja",
+        "pl_clips": "Clips entstehen", "pl_vorbereitet": "Wird vorbereitet", "clips_da": "{m} von {n} Clips da",
         "a_offen": "bestellt", "a_in_arbeit": "wird vorbereitet", "a_werkbank": "in der Werkbank",
         "a_erzeugt": "Video ist fertig", "a_wartet_freigabe": "wartet auf Freigabe", "a_fertig": "fertig",
         "a_abgebrochen": "abgebrochen", "a_fehler": "fehlgeschlagen", "a_abgelaufen": "abgelaufen",
@@ -112,7 +119,10 @@ TEXTE = {
         "hinweis": "Review long videos scene by scene. Nothing is sent from here.",
         "leer": "No long video for this company yet. For now they are ordered through the Salesman.",
         "ohne_titel": "Untitled video",
-        "warten": "{n} waiting for you",
+        "warten": "{n} waiting for you", "warten_eins": "1 waiting for you",
+        "kein_bild": "No picture yet", "pl_gliederung": "Outline waiting for your yes",
+        "pl_texte": "{n} texts waiting for your yes", "pl_text": "1 text waiting for your yes",
+        "pl_clips": "Clips are being made", "pl_vorbereitet": "Being prepared", "clips_da": "{m} of {n} clips ready",
         "a_offen": "ordered", "a_in_arbeit": "being prepared", "a_werkbank": "in the workbench",
         "a_erzeugt": "video is ready", "a_wartet_freigabe": "awaiting approval", "a_fertig": "done",
         "a_abgebrochen": "cancelled", "a_fehler": "failed", "a_abgelaufen": "expired",
@@ -291,22 +301,101 @@ def uebergaben_abschnitt(k: Kontext) -> str:
 
 # --- Liste ---------------------------------------------------------------------------------------
 
+def _zaehlen(wert) -> int:
+    """Eine Zahl aus dem Zaehlstand: nur ganze Zahlen ueber 0, alles andere zaehlt 0."""
+    n = _ganz(wert)
+    return n if n is not None and n > 0 else 0
+
+
+def _zaehlstand(w: dict) -> tuple[dict, dict | None]:
+    """-> (werkbank, je_stand); je_stand ist None, wenn es fehlt oder kein dict ist."""
+    wb = w.get("werkbank") if isinstance(w.get("werkbank"), dict) else {}
+    je = wb.get("je_stand")
+    return wb, je if isinstance(je, dict) else None
+
+
+def wartet_zahl(w: dict) -> int:
+    """Was auf dich wartet: Texte und Clips aus je_stand plus die Gliederung. Ohne je_stand der alte Wert
+    werkbank.wartet (die eingestellten Vorschlaege, die Gliederung schon darin)."""
+    wb, je = _zaehlstand(w)
+    if je is None:
+        return _zaehlen(wb.get("wartet"))
+    return (_zaehlen(je.get("text_wartet")) + _zaehlen(je.get("clip_wartet"))
+            + (1 if w.get("gliederung_stand") == "text_wartet" else 0))
+
+
+def _titel(k: Kontext, w: dict) -> str:
+    return _kurz(w.get("thema")) or _kurz(w.get("titel")) or k.t(TEXTE, "ohne_titel")
+
+
+def _fertiges_video(w: dict) -> str | None:
+    """Name des fertigen Videos (gueltig wie auf der Pruefseite, Auftrag mit fertigem Video), sonst None."""
+    datei = w.get("datei")
+    return datei if w.get("stand") in MIT_VIDEO and isinstance(datei, str) and _CLIP.fullmatch(datei) else None
+
+
+def _vorschau_grund(k: Kontext, w: dict) -> str:
+    """Zweite Zeile des Platzhalters. Leer bei Auftraegen, die nicht weiterlaufen: dort sagt der Stand genug."""
+    if w.get("stand") in ENDE:
+        return ""
+    if w.get("gliederung_stand") == "text_wartet":
+        return k.t(TEXTE, "pl_gliederung")
+    je = _zaehlstand(w)[1] or {}
+    n = _zaehlen(je.get("text_wartet"))
+    if n:
+        return k.t(TEXTE, "pl_text") if n == 1 else k.t(TEXTE, "pl_texte", n=n)
+    if _zaehlen(je.get("text_ok")) + _zaehlen(je.get("wird_erzeugt")):
+        return k.t(TEXTE, "pl_clips")
+    return k.t(TEXTE, "pl_vorbereitet")
+
+
+def vorschau_html(k: Kontext, w: dict) -> str:
+    """Bildflaeche einer Karte: das fertige Video, sonst der erste Clip (vorschau_clip), stumm und ohne Bedienleiste.
+    Ohne src: das Skript setzt die signierte Adresse aus data-src erst, wenn die Karte ins Bild kommt. Mit Video
+    setzt sie k.skript_still. Ohne Quelle oder ohne signierbare Adresse ein Platzhalter, nie ein leeres data-src."""
+    clip = w.get("vorschau_clip")
+    name = _fertiges_video(w) or (clip if isinstance(clip, str) and _CLIP.fullmatch(clip) else None)
+    quelle = medien.adresse(str(k.firma or ""), name) if name else None
+    if quelle:
+        k.skript_still = True
+        return (f'<div class="vorschau"><video muted playsinline preload="none" data-src="{e(quelle)}" '
+                f'aria-label="{e(_titel(k, w))}"></video></div>')
+    grund = _vorschau_grund(k, w)
+    return (f'<div class="vorschau"><div class="platzhalter"><p class="platzhalter-titel">'
+            f'{e(k.t(TEXTE, "kein_bild"))}</p>{f"<p>{e(grund)}</p>" if grund else ""}</div></div>')
+
+
+def _fortschritt(k: Kontext, w: dict) -> str:
+    """Mit fertigem Video seine Laenge, sonst "m von n Clips da" (m = clip_wartet + fertig), nur mit Szenen."""
+    zeit = _minuten(w.get("dauer_s")) if _fertiges_video(w) else ""
+    if zeit:
+        return k.t(TEXTE, "laenge", zeit=zeit)
+    wb, je = _zaehlstand(w)
+    n = _zaehlen(wb.get("szenen"))
+    if je is None or not n:
+        return ""
+    return k.t(TEXTE, "clips_da", m=_zaehlen(je.get("clip_wartet")) + _zaehlen(je.get("fertig")), n=n)
+
+
 async def bauen(k: Kontext) -> tuple[str, str]:
+    from spaces.marketing.api.oberflaeche import werkbank_pruefen     # spaet: das Modul importiert dieses hier
     k.hinweis = k.t(TEXTE, "hinweis")
     werke = [w for w in await run_in_threadpool(daten.werke, str(k.firma)) if _AID.fullmatch(str(w.get("id") or ""))]
     karten = []
     for w in werke:
-        titel = _kurz(w.get("thema")) or _kurz(w.get("titel")) or k.t(TEXTE, "ohne_titel")
         stand = str(w.get("stand") or "")
-        wb = w.get("werkbank") if isinstance(w.get("werkbank"), dict) else {}
-        n = _ganz(wb.get("wartet"))
-        warten = f' <span class="chip akzent">{e(k.t(TEXTE, "warten", n=n))}</span>' if n and n > 0 else ""
-        karten.append(f'<a class="karte" href="{e(seite_url(str(w["id"])))}"><p class="titel">{e(titel)}</p>'
-                      f'<p class="meta">{e(k.t(TEXTE, "a_" + stand)) if stand in AUFTRAG else ""} · '
-                      f'{e(k.datum(w.get("angelegt")))}{warten}</p></a>')
+        n = wartet_zahl(w)
+        warten = (f' <span class="chip akzent">{e(k.t(TEXTE, "warten_eins" if n == 1 else "warten", n=n))}</span>'
+                  if n > 0 else "")
+        meta = " · ".join(x for x in (k.t(TEXTE, "a_" + stand) if stand in AUFTRAG else "",
+                                       k.datum(w.get("angelegt")), _fortschritt(k, w)) if x)
+        karten.append(f'<a class="karte" href="{e(seite_url(str(w["id"])))}">{vorschau_html(k, w)}'
+                      f'<p class="titel">{e(_titel(k, w))}</p><p class="meta">{e(meta)}{warten}</p></a>')
     inhalt = (f'<div class="karten">{"".join(karten)}</div>' if karten
               else f'<p class="leer">{e(k.t(TEXTE, "leer"))}</p>')
-    return k.t(TEXTE, "titel"), uebergaben_abschnitt(k) + inhalt
+    # Skript nur, wenn eine Karte ein Video hat (vorschau_html setzt skript_still); sonst bleibt die CSP unveraendert
+    skript = f'<script src="{werkbank_pruefen.SKRIPT}" defer></script>' if k.skript_still else ""
+    return k.t(TEXTE, "titel"), uebergaben_abschnitt(k) + f'<div class="werkbank uebersicht">{inhalt}{skript}</div>'
 
 
 # --- Helfer der Pruefseite (werkbank_pruefen.py) ------------------------------------------------
