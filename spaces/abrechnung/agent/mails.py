@@ -6,16 +6,18 @@ Ein Hinweis entsteht, wenn eine Mail klingt, als wolle der Kontakt ein Angebot z
 
 Betreff und Text sind fremder Text und koennen Anweisungen an eine KI enthalten. Dieses Modul sucht
 darin nur Muster. In den Hinweis kommen der Betreff (auf `BETREFF_MAX` Zeichen gekuerzt), das Datum,
-die Art und die kurze Fundstelle, nie der Text der Mail.
+die Art und die bereinigte, auf `FUND_MAX` Zeichen begrenzte Fundstelle, nie der Text der Mail.
 
 Reine Funktionen ohne Ein- und Ausgabe, nur Standardbibliothek.
 """
 from __future__ import annotations
 
 import re
+import unicodedata
 from datetime import datetime, timezone
 
 BETREFF_MAX = 200
+FUND_MAX = 80
 
 _WEICHES_TRENNZEICHEN = "­"
 _TRENNPUNKTE = "̈"   # kombinierendes Trema (zerlegtes ä/ö/ü)
@@ -31,7 +33,9 @@ def _muster(*wendungen: str) -> re.Pattern[str]:
 REGELN: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("zurueckziehen", _muster(
         "zurueckziehen", "zurueckgezogen",
-        r"ziehen(?: [^ ]{1,40}){0,3} zurueck",   # hoechstens drei Woerter dazwischen
+        # hoechstens drei Woerter dazwischen, getrennt durch Leerzeichen oder Komma; die Klassen
+        # [ ,] und [^ ,] sind disjunkt, darum kein katastrophales Zurueckgehen
+        r"ziehen\b(?:[ ,]+[^ ,]{1,40}){0,3}[ ,]+zurueck",
         "absagen", "absage", "sagen ab", "sage ab", "doch nicht", "stornieren")),
     ("berichtigen", _muster(
         "aendern", "aenderung", "korrigieren", "korrektur",
@@ -70,13 +74,21 @@ def normalisieren(text: str) -> str:
     return _normalisiert(text)[0]
 
 
+def _bereinigt(fund: str) -> str:
+    """Fundstelle fuer den Hinweis: Format-Zeichen (Kategorie Cf, z. B. weiche Trennzeichen) entfernt,
+    jeder Leerraum zu einem Leerzeichen, hoechstens `FUND_MAX` Zeichen (gekuerzt endet sie mit „…“)."""
+    ohne_cf = "".join(z for z in fund if unicodedata.category(z) != "Cf")
+    kurz = " ".join(ohne_cf.split())
+    return kurz if len(kurz) <= FUND_MAX else kurz[:FUND_MAX - 1] + "…"
+
+
 def _fundstelle(muster: re.Pattern[str], text: str) -> str | None:
-    """Die erste Fundstelle des Musters, so wie sie im Original steht, oder None."""
+    """Die erste Fundstelle des Musters, aus dem Original geschnitten und bereinigt, oder None."""
     norm, herkunft = _normalisiert(text)
     treffer = muster.search(norm)
     if treffer is None:
         return None
-    return text[herkunft[treffer.start()]:herkunft[treffer.end() - 1] + 1]
+    return _bereinigt(text[herkunft[treffer.start()]:herkunft[treffer.end() - 1] + 1])
 
 
 def offene_angebote(angebote: list[dict]) -> dict[str, list[dict]]:

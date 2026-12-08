@@ -90,7 +90,7 @@ def test_grund_nennt_fundstelle() -> None:
     (h,) = hinweise("lead-1", ANGEBOTE, [_mail("Doch nicht")])
     assert h["grund"] == "„Doch nicht“ im Betreff"
     (h,) = hinweise("lead-1", ANGEBOTE, [_mail("Rückfrage", "Hallo, wir ziehen   das Ganze Zurück. Gruß")])
-    assert h["grund"] == "„ziehen   das Ganze Zurück“ im Text"
+    assert h["grund"] == "„ziehen das Ganze Zurück“ im Text"
     (h,) = hinweise("lead-1", ANGEBOTE, [_mail("Rückfrage", "Die Summe ist FALSCH Berechnet worden")])
     assert (h["art"], h["grund"]) == ("berichtigen", "„FALSCH Berechnet“ im Text")
 
@@ -98,6 +98,37 @@ def test_grund_nennt_fundstelle() -> None:
 def test_ziehen_zurueck_hoechstens_drei_woerter_dazwischen() -> None:
     assert _arten("Wir ziehen das ganze Angebot zurück") == ["zurueckziehen"]
     assert _arten("Wir ziehen das ganze alte Angebot zurück") == []
+
+
+def test_ziehen_zurueck_mit_komma() -> None:
+    assert _arten("ziehen, wir zurück") == ["zurueckziehen"]
+    assert _arten("Wir ziehen, wie besprochen, zurück") == ["zurueckziehen"]
+    assert _arten("Wir ziehen, das, ganze, alte, Angebot zurück") == []
+
+
+def _grund(betreff: str, anfang: str | None = None) -> str:
+    (h,) = hinweise("lead-1", ANGEBOTE, [_mail(betreff, anfang)])
+    return h["grund"]
+
+
+def test_grund_ist_begrenzt() -> None:
+    grund = _grund("Rückfrage", "ziehen" + " " * 5000 + "zurück")
+    assert grund == "„ziehen zurück“ im Text"
+    assert len(grund) <= 100
+    lang = "ziehen " + " ".join(c * 40 for c in "abc") + " zurück"
+    grund = _grund(lang)
+    assert len(grund) <= 100 and grund.endswith("…“ im Betreff")
+    assert len(grund.removeprefix("„").removesuffix("“ im Betreff")) == 80
+
+
+def test_grund_ohne_trennzeichen_und_steuerzeichen() -> None:
+    assert _grund("Rückfrage", "Wir möchten das Angebot Zurück\xadziehen.") == "„Zurückziehen“ im Text"
+    assert _grund("Wir ziehen da​s zurück") == "„ziehen das zurück“ im Betreff"   # U+200B ist Cf
+
+
+def test_grund_zeilenumbruch_und_tab_werden_ein_leerzeichen() -> None:
+    assert _grund("Rückfrage", "wir ziehen\r\n\tdas  zurück") == "„ziehen das zurück“ im Text"
+    assert _grund("doch\tnicht") == "„doch nicht“ im Betreff"
 
 
 def test_hinweis_ohne_mailtext() -> None:
