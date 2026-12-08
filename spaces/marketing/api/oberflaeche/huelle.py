@@ -840,6 +840,21 @@ ol.verlauf li { border-left: 3px solid var(--akzent); background: var(--flaeche2
   .chat-leiste { position: static; }
   .vm-chat { height: 60vh; }
 }
+/* mk-kampagnenplan */
+dl.kp-steckbrief { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 6px 18px; max-width: 900px;
+  margin: 12px 0 18px; } dl.kp-steckbrief dt { color: var(--leise); font-weight: 600; }
+dl.kp-steckbrief dd { margin: 0; white-space: pre-wrap; } .kp-offen { color: var(--still); font-style: italic; }
+.kp-knoepfe { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; } .kp-knoepfe .anlegen { margin: 8px 0 0; }
+.kp-beitraege { display: flex; flex-direction: column; gap: 8px; max-width: 900px; margin: 0 0 16px; }
+.kp-beitrag { background: var(--flaeche); border: 1px solid var(--linie-leise); border-radius: 12px; padding: 10px 14px; }
+.kp-beitrag p { margin: 2px 0; } .kp-wann { font-variant-numeric: tabular-nums; color: var(--leise); margin-right: 6px; }
+.kp-beitrag .kp-sagt { color: var(--leise); font-size: .9rem; } .kp-beitrag .anlegen { margin: 6px 0 0; }
+.kp-beitrag details.aufklapp > summary { padding: 2px 0; border: 0; background: none; font-size: .88rem; color: var(--leise); }
+.kp-beitrag.kp-abgesagt { opacity: .5; } .kp-abgesagt .kp-titel { text-decoration: line-through; }
+.editor fieldset.kp-wahl { border: 1px solid var(--linie-leise); border-radius: 12px; padding: 8px 12px; margin: 0;
+  display: flex; flex-wrap: wrap; gap: 6px 16px; } .editor fieldset.kp-wahl p.meta { flex-basis: 100%; margin: 0; }
+.editor fieldset.kp-wahl label { flex-direction: row; align-items: center; gap: 6px; font-weight: 400; }
+@media (max-width: 767px) { dl.kp-steckbrief { grid-template-columns: minmax(0, 1fr); } dl.kp-steckbrief dd { margin-bottom: 6px; } }
 """
 
 

@@ -488,6 +488,15 @@ def _zurueck(form: dict, meldung: str, datum: str | None = None) -> RedirectResp
     return RedirectResponse(f"{pfad(erster, None, False)}&{meldung}=1", status_code=303)
 
 
+def _zurueck_oder_kampagne(form: dict, meldung: str, datum: str | None = None) -> RedirectResponse:
+    """Wie _zurueck; mit gueltigem Feld zurueck_kampagne (nur eine UUID) zurueck auf die Seite der Kampagne."""
+    kid = form.get("zurueck_kampagne")
+    if not kid or not _uuid_ok(kid):
+        return _zurueck(form, meldung, datum)
+    from spaces.marketing.api.oberflaeche import kampagne      # spaet: kampagne importiert dieses Modul
+    return RedirectResponse(f"{kampagne.pfad(str(uuid.UUID(str(kid))))}?ok={meldung}", status_code=303)
+
+
 async def anlegen(request: Request) -> Response:
     fehler, s, form, firma = await huelle.formular_mit_firma(request)
     if fehler is not None:
@@ -526,12 +535,12 @@ async def aendern(request: Request) -> Response:
     except Abgelehnt as f:
         return huelle.abgelehnt(s, str(f))
     if not aenderung:
-        return _zurueck(form, "unveraendert")
+        return _zurueck_oder_kampagne(form, "unveraendert")
     try:
         await run_in_threadpool(daten.plan_aendern, pid, aenderung)
     except daten.DatenFehler as f:
         return huelle.daten_fehlerseite(s, f)
-    return _zurueck(form, "geaendert", aenderung.get("datum"))
+    return _zurueck_oder_kampagne(form, "geaendert", aenderung.get("datum"))
 
 
 async def kampagne_anlegen(request: Request) -> Response:
@@ -567,9 +576,9 @@ async def kampagne_status(request: Request) -> Response:
     if alt is None:
         return huelle.abgelehnt(s, tx(s, "f_kampagne_weg"))
     if alt.get("status") == status:
-        return _zurueck(form, "unveraendert")
+        return _zurueck_oder_kampagne(form, "unveraendert")
     try:
         await run_in_threadpool(daten.kampagne_status, kid, status)
     except daten.DatenFehler as f:
         return huelle.daten_fehlerseite(s, f)
-    return _zurueck(form, "k_geaendert")
+    return _zurueck_oder_kampagne(form, "k_geaendert")
