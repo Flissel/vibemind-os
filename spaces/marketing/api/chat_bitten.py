@@ -1,0 +1,241 @@
+"""Wege des gemeinsamen Chats (Spec 2026-12-08-marketing-chat-gemeinsam-design.md Abschnitt 3 bis 6, Migration 107).
+  /api/pult/chat/...                    Oberflaeche (X-Pult-Key, pult._schluessel): Verlauf lesen, Bitte anlegen
+  /api/chat/arbeiter/bitten/...         Platz "bereich" im Chat-Dienst und Werkzeug-Server je Runde
+                                        (X-Bild-Key, bilder._bild_schluessel; in server.py ohne X-API-Key)
+  /api/agent/chat/marke                 schmaler Lese-Weg der Marke fuer `marke_lesen` (X-Agent-Key)
+Die Regeln (eine laufende und fuenf wartende Bitten je Firma, Uebergabe hoechstens einmal, Nachreichen an die
+Marke, Aufraeumen) stehen in den DB-Funktionen aus 107; hier nur Formen und Weitergabe. Die Firma einer Bitte des
+Arbeiters kommt immer aus ihrer Zeile, nie aus dem Koerper. Kein Titel und kein Text einer Bitte in Logzeilen."""
+from __future__ import annotations
+
+import json
+import logging
+
+from fastapi import APIRouter, Body, Header, HTTPException, Query
+
+from spaces.marketing.api.bilder import _agent_schluessel, _bild_schluessel
+from spaces.marketing.api.marke import _antwort, _hinweise, _profil_lesen
+from spaces.marketing.api.medien_mandant import _mandant_pflicht
+from spaces.marketing.api.plan import _mandant as _firma_pruefen
+from spaces.marketing.api.pult import _lesen_einer, _schluessel, _schreiben, _uuid_oder_404, lit
+from spaces.marketing.chat import bereiche, verteiler
+
+log = logging.getLogger(__name__)
+pult_router = APIRouter(prefix="/api/pult/chat")
+arbeiter_router = APIRouter(prefix="/api/chat/arbeiter/bitten")
+agent_router = APIRouter(prefix="/api/agent/chat")
+
+FRIST = "5 minutes"
+VERLAUF_MAX = 100
+EINTRAG_TITEL_MAX = 120
+FELDER = ("mandant", "bereich", "bezug", "quelle", "nachricht", "eltern", "ziel", "fremdtext")
+# Saetze zu den Ablehnungen des Verteilers (verteiler.Abgelehnt.grund) bei einer Uebergabe
+UEBERGABE_ABGELEHNT = {
+    "f_leer": "Ohne Text gibt es keine Übergabe",
+    "f_zu_lang": f"Die Bitte ist zu lang (höchstens {verteiler.NACHRICHT_MAX} Zeichen)",
+    "f_befehl": "Befehle mit / gibt es bei einer Übergabe nicht",
+    "f_bezug": "Der Bezug der Übergabe ist ungültig",
+    "f_ziel": "Dorthin kann diese Runde nicht übergeben",
+    "f_weiter": "Aus einer Übergabe wird nicht weiter übergeben",
+}
+UEBERGABE_SONST = "Die Übergabe wurde abgelehnt"
+
+
+def _bitte_id(wert: str) -> str:
+    try:
+        return _uuid_oder_404(wert)
+    except HTTPException:
+        raise HTTPException(404, "Unbekannte Bitte")
+
+
+def _text_oder_leer(payload: dict, feld: str) -> str | None:
+    wert = payload.get(feld)
+    if wert is not None and not isinstance(wert, str):
+        raise HTTPException(422, f"{feld} muss Text sein")
+    return wert
+
+
+def _felder_pruefen(payload: dict) -> dict:
+    """Genau die Felder aus verteiler.annehmen, nur die Form; Inhalt und Grenzen prueft chat_bitte_anlegen."""
+    fremd = set(payload) - set(FELDER)
+    if fremd:
+        raise HTTPException(422, f"Unbekannte Felder: {', '.join(sorted(fremd))}")
+    m = _mandant_pflicht(payload.get("mandant"))
+    for feld in ("bereich", "quelle", "nachricht"):
+        if not isinstance(payload.get(feld), str):
+            raise HTTPException(422, f"{feld} muss Text sein")
+    bezug = payload.get("bezug")
+    if not isinstance(bezug, dict):
+        raise HTTPException(422, "bezug muss ein Objekt sein")
+    fremdtext = payload.get("fremdtext", False)
+    if not isinstance(fremdtext, bool):
+        raise HTTPException(422, "fremdtext muss wahr oder falsch sein")
+    return {"mandant": m, "bereich": payload["bereich"], "bezug": bezug, "quelle": payload["quelle"],
+            "nachricht": payload["nachricht"], "eltern": _text_oder_leer(payload, "eltern"),
+            "ziel": _text_oder_leer(payload, "ziel") or "", "fremdtext": fremdtext}
+
+
+def _anlegen(payload: dict) -> dict:
+    """chat_bitte_anlegen mit allen acht Argumenten -> {id, status, weitergereicht}; Ablehnung 422 mit Grund."""
+    f = _felder_pruefen(payload)
+    zeile = _schreiben(lambda:
+        f"SELECT marketing.chat_bitte_anlegen({lit(f['mandant'])}, {lit(f['bereich'])}, "
+        f"{lit(json.dumps(f['bezug'], ensure_ascii=False))}::jsonb, {lit(f['quelle'])}, {lit(f['nachricht'])}, "
+        f"{lit(f['eltern'])}::text, {lit(f['ziel'])}, {lit(f['fremdtext'])}) AS b")
+    b = zeile.get("b")
+    if not (isinstance(b, dict) and b.get("id")):
+        raise HTTPException(503, "Marketing-Datenbank nicht erreichbar")
+    return {"id": str(b["id"]), "status": b.get("status"), "weitergereicht": b.get("weitergereicht")}
+
+
+# ─── Pult ───────────────────────────────────────────────────────────────
+
+
+@pult_router.get("/verlauf")
+def verlauf(mandant: str | None = None, limit: int = 40, x_pult_key: str | None = Header(None)):
+    """Ein Verlauf je Firma aus Marke, Newsletter-Editor und Bitten, neueste zuletzt (chat_verlauf raeumt auf)."""
+    _schluessel(x_pult_key)
+    m = _mandant_pflicht(mandant)
+    if not 1 <= limit <= VERLAUF_MAX:
+        raise HTTPException(422, f"limit muss zwischen 1 und {VERLAUF_MAX} liegen")
+    zeile = _schreiben(lambda: f"SELECT marketing.chat_verlauf({lit(m)}, {lit(int(limit))}) AS v")
+    v = zeile.get("v")
+    return {"verlauf": v if isinstance(v, list) else []}
+
+
+@pult_router.post("/bitten")
+def bitte_anlegen(payload: dict = Body(...), x_pult_key: str | None = Header(None)):
+    """Bitte aus der Leiste (der Oberflaeche ruft verteiler.annehmen mit diesem Weg als `anlegen`)."""
+    _schluessel(x_pult_key)
+    b = _anlegen(payload)
+    return {**b, "kennung": str(b["weitergereicht"]) if b["weitergereicht"] else f"bitte:{b['id']}"}
+
+
+# ─── Arbeiter ───────────────────────────────────────────────────────────
+
+
+def _in_arbeit(b: str) -> dict:
+    """Bitte lesen; nur in_arbeit mit gueltiger Vergabe zaehlt (sonst 404/409)."""
+    z = _lesen_einer(lambda:
+        "SELECT id, mandant, bereich, quelle, fremdtext, status, coalesce(vergeben_bis > now(), false) AS gueltig "
+        f"FROM marketing.chat_bitten WHERE id = {lit(b)}::uuid")
+    if not z:
+        raise HTTPException(404, "Unbekannte Bitte")
+    if z.get("status") != "in_arbeit" or z.get("gueltig") is not True:
+        raise HTTPException(409, "Bitte ist nicht (mehr) in Arbeit")
+    return z
+
+
+def _eintrag_pruefen(roh: object) -> dict:
+    """Was eine Runde angelegt hat: bekannter Bereich, gepruefter Bezug (Bereich des Eintrags), Titel; sonst nichts."""
+    if not isinstance(roh, dict):
+        raise HTTPException(422, "eintrag muss ein Objekt sein")
+    bereich = roh.get("bereich")
+    if not isinstance(bereich, str) or bereich not in bereiche.BEREICHE:
+        raise HTTPException(422, "Unbekannter Bereich")
+    bezug = roh.get("bezug", {})
+    if bezug is None:
+        bezug = {}
+    if not isinstance(bezug, dict):
+        raise HTTPException(422, "bezug muss ein Objekt sein")
+    try:
+        geprueft = bereiche.bezug_pruefen({**bezug, "bereich": bereich})
+    except bereiche.BezugFehler:
+        raise HTTPException(422, "Der Bezug ist zu groß oder nennt mehr als ein Stück")
+    eintrag = {"bereich": bereich, "bezug": geprueft}
+    titel = roh.get("titel")
+    if titel is not None:
+        if not isinstance(titel, str) or len(titel.strip()) > EINTRAG_TITEL_MAX:
+            raise HTTPException(422, f"titel muss Text mit höchstens {EINTRAG_TITEL_MAX} Zeichen sein")
+        if titel.strip():
+            eintrag["titel"] = titel.strip()
+    return eintrag
+
+
+@arbeiter_router.post("/naechster")
+def arbeiter_naechster(x_bild_key: str | None = Header(None)):
+    _bild_schluessel(x_bild_key)
+    zeile = _schreiben(lambda: f"SELECT marketing.chat_bitte_naechster({lit(FRIST)}::interval) AS b")
+    b = zeile.get("b")
+    return {"bitte": b if isinstance(b, dict) and b.get("id") else None}
+
+
+@arbeiter_router.post("/{bid}/weiter")
+def arbeiter_weiter(bid: str, x_bild_key: str | None = Header(None)):
+    """Vergabe verlaengern; `stopp` meldet einen Stopp des Betreibers (der Arbeiter bricht ab und ruft fertig)."""
+    _bild_schluessel(x_bild_key)
+    b = _bitte_id(bid)
+    zeile = _schreiben(lambda:
+        f"SELECT marketing.chat_bitte_weiter({lit(b)}::uuid, {lit(FRIST)}::interval) AS w")
+    w = zeile.get("w") if isinstance(zeile.get("w"), dict) else {}
+    return {"ok": w.get("ok") is True, "stopp": w.get("stopp") is True}
+
+
+@arbeiter_router.post("/{bid}/angelegt")
+def arbeiter_angelegt(bid: str, payload: dict = Body(...), x_bild_key: str | None = Header(None)):
+    """Ein Eintrag fuer den Knopf "dort ansehen"; nicht mehr in Arbeit ist 422 mit dem Grund der DB."""
+    _bild_schluessel(x_bild_key)
+    b = _bitte_id(bid)
+    eintrag = _eintrag_pruefen(payload.get("eintrag"))
+    zeile = _schreiben(lambda:
+        f"SELECT marketing.chat_bitte_angelegt({lit(b)}::uuid, "
+        f"{lit(json.dumps(eintrag, ensure_ascii=False))}::jsonb) AS n")
+    return {"n": int(zeile.get("n") or 0)}
+
+
+@arbeiter_router.post("/{bid}/uebergeben")
+def arbeiter_uebergeben(bid: str, payload: dict = Body(...), x_bild_key: str | None = Header(None)):
+    """Die laufende Bitte gibt einen Wunsch an `bereich` weiter. Firma, Bereich, Quelle und fremdtext kommen aus der
+    Zeile, nie aus dem Koerper (ein mitgeschicktes `mandant` wird nicht gelesen)."""
+    _bild_schluessel(x_bild_key)
+    b = _bitte_id(bid)
+    z = _in_arbeit(b)
+    eltern = {"id": b, "mandant": str(z.get("mandant") or ""), "bereich": z.get("bereich"),
+              "quelle": z.get("quelle"), "fremdtext": z.get("fremdtext") is True}
+    try:
+        kennung = verteiler.uebergeben(_anlegen, eltern, payload.get("bereich"), payload.get("bitte"))
+    except verteiler.Abgelehnt as e:
+        log.info("Uebergabe aus Bitte %s abgelehnt (%s)", b, e.grund)
+        raise HTTPException(422, UEBERGABE_ABGELEHNT.get(e.grund, UEBERGABE_SONST))
+    return {"kennung": kennung}
+
+
+@arbeiter_router.post("/{bid}/fertig")
+def arbeiter_fertig(bid: str, payload: dict = Body(...), x_bild_key: str | None = Header(None)):
+    _bild_schluessel(x_bild_key)
+    b = _bitte_id(bid)
+    antwort, hinweise = _antwort(payload), _hinweise(payload)
+    fremdtext = payload.get("fremdtext", False)
+    if not isinstance(fremdtext, bool):
+        raise HTTPException(422, "fremdtext muss wahr oder falsch sein")
+    zeile = _schreiben(lambda:
+        f"SELECT marketing.chat_bitte_fertig({lit(b)}::uuid, {lit(antwort)}, "
+        f"{lit(json.dumps(hinweise, ensure_ascii=False))}::jsonb, {lit(fremdtext)}) AS s")
+    return {"status": zeile.get("s")}
+
+
+@arbeiter_router.post("/{bid}/zurueck")
+def arbeiter_zurueck(bid: str, payload: dict = Body(...), x_bild_key: str | None = Header(None)):
+    _bild_schluessel(x_bild_key)
+    b = _bitte_id(bid)
+    antwort = _antwort(payload)
+    zeile = _schreiben(lambda: f"SELECT marketing.chat_bitte_zurueck({lit(b)}::uuid, {lit(antwort)}) AS s")
+    return {"status": zeile.get("s")}
+
+
+# ─── Agent ──────────────────────────────────────────────────────────────
+
+
+@agent_router.get("/marke")
+def agent_marke(firma: str = Query(...), x_agent_key: str | None = Header(None)):
+    """Nur das geltende Profil der aktiven Firma (Werte und Abschnitte): kein Verlauf, kein offener Vorschlag, keine
+    Pflichtangaben, kein Aufraeumen wie in marke_stand, nichts Schreibendes. Unbekannt oder inaktiv -> 404."""
+    _agent_schluessel(x_agent_key)
+    m = _firma_pruefen(firma, "firma")
+    z = _lesen_einer(lambda:
+        "SELECT m.name, s.profil FROM marketing.mandanten m "
+        "LEFT JOIN marketing.marken_spiegel s ON s.mandant = m.id "
+        f"WHERE m.id = {lit(m)} AND m.aktiv")
+    if not z:
+        raise HTTPException(404, "Unbekannte Firma")
+    return {"firma": m, "name": z.get("name"), "profil": _profil_lesen(z.get("profil"))}
