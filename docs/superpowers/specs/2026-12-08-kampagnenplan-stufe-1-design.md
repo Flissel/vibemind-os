@@ -276,7 +276,7 @@ dann `kampagne_geplant`. Der Text sagt auch: Lehnt `kampagne_geplant` ab, weil d
 Planung ist, wird nicht wiederholt. In Tests wird kein Modell gerufen; geprüft wird nur, dass der Text die
 Werkzeuge nennt. Ein echter Lauf des Arbeiters braucht ein eigenes Ja des Betreibers.
 
-**Bremse für das Abo (`kampagnen_runde`), vorbehaltlich des Ja des Betreibers.** Heute fragt der Arbeiter das
+**Bremse für das Abo (`kampagnen_runde`), vom Betreiber am 08.12. entschieden: mit Bremse.** Heute fragt der Arbeiter das
 Modell alle 600 s, solange irgendeine Kampagne `in_planung` ist. Bleibt eine hängen (Lauf bricht ab,
 `kampagne_geplant` wird nicht erreicht), kostet das alle zehn Minuten einen Aufruf. Neu kommen über „Neu planen
 lassen“ und das Anlegen durch den Agenten mehr Kampagnen dorthin. Die Bremse: Der Arbeiter merkt sich einen
@@ -458,7 +458,7 @@ gestartet, schlägt das Lesen der Kampagnen fehl.
 Die Koordination hat den Entwurf gelesen und zugestimmt, mit Auflagen, die oben eingearbeitet sind: Platz der
 Werkzeuge und Routen in den geteilten Dateien, Bedingungen für das Wegwerf-Postgres, gemeinsamer Neustart der
 drei Dienste, Test für „der Arbeiter sieht nur `in_planung`“. Die Bremse in `kampagnen_runde` ist ihre
-Empfehlung; ob sie in Stufe 1 kommt, entscheidet der Betreiber.
+Empfehlung; der Betreiber hat am 08.12. entschieden, dass Stufe 1 mit der Bremse gebaut wird.
 - Streichen je Beitrag statt einer Abwahlliste beim Bestätigen.
 - Stufen sind `leads.status`; Art ist `firma`, `person` oder alle.
 - Die zwei Formulare bleiben als Notweg.
