@@ -54,6 +54,10 @@ LEEREN_001 = ["fassung_verworfen leeren gesperrt", "paket_ausgeblendet leeren ge
               "paket_zeile leeren gesperrt"]
 LEEREN_GESPERRT = [*LEEREN_001, "vertrag leeren gesperrt"]
 SCHEMA_002 = "schema_002 eingespielt"
+SCHEMA_003 = "schema_003 eingespielt"
+# Die Spaltenrechte der Dienst-Rolle am Vertrag nach 003: die drei Spalten der Weitergabe ja, den Kunden nicht.
+RECHTE_003 = ["recht weitergegeben_am schreiben", "recht weitergabe_abgelehnt_am schreiben",
+              "recht weitergabe_abgelehnt_grund schreiben", "kein recht kunde_id schreiben"]
 LESEND = {n for n, w in vars(Speicher).items()
           if inspect.isfunction(w) and not n.startswith("_") and "urheber" not in inspect.signature(w).parameters}
 
@@ -104,8 +108,10 @@ def test_speicher_probe_gruen_und_ohne_reste(datenbank, dienst_pool):  # noqa: F
     assert ergebnis and all(ok for _, ok in ergebnis), ergebnis
     assert [n for n, _ in ergebnis if "gesperrt" in n] == [
         "verlauf aendern gesperrt", "verlauf loeschen gesperrt", "fassung aendern gesperrt",
-        "fassung loeschen gesperrt", "vertrag aendern gesperrt", "vertrag loeschen gesperrt", *LEEREN_GESPERRT]
+        "fassung loeschen gesperrt", "vertrag aendern gesperrt", "vertrag loeschen gesperrt",
+        "vertrag kunde aendern gesperrt", *LEEREN_GESPERRT]
     assert (SCHEMA_002, True) in ergebnis and ("vertraege lesen", True) in ergebnis
+    assert (SCHEMA_003, True) in ergebnis and [n for n, _ in ergebnis if "recht" in n] == RECHTE_003
     assert zeilen_je_tabelle(datenbank[0]) == vorher
 
 
@@ -175,6 +181,65 @@ def test_speicher_probe_aendert_am_vertrag_wirklich_einen_wert(datenbank):  # no
     assert zeilen_je_tabelle(datenbank[0]) == vorher
 
 
+def test_speicher_probe_versucht_am_vertrag_den_kunden_zu_wechseln(datenbank):  # noqa: F811
+    """Zusaetzlich zum Namen versucht die Probe, am Vertrag `kunde_id` zu wechseln, in der zurueckgerollten
+    Transaktion. Laesst die Sperre aus 003 gerade diese Spalte durch, meldet die Probe genau das als FEHLER,
+    auch wenn das Aendern des Namens weiter gesperrt ist. (Die Sperre wird dafuer an zwei Stellen geoeffnet:
+    Ohne den Zweig „aendert die Weitergabe nicht“ geht ein UPDATE ohne Weitergabe bis zum Vergleich der
+    uebrigen Spalten, und aus diesem Vergleich faellt `kunde_id` heraus.)"""
+    with pool_fuer(datenbank[1]) as pool:
+        befuellen(PgSpeicher(pool))
+    [funktion] = re.findall(r"CREATE FUNCTION abrechnung\.vertrag_weitergabe_sperre\(\).*?\n\$\$;",
+                            pg.SCHEMA_003_SQL.read_text(encoding="utf-8"), flags=re.S)
+    ohne_wertgleich, anzahl = re.subn(
+        r"\n\s+OR \(NEW\.weitergegeben_am, NEW\.weitergabe_abgelehnt_am, NEW\.weitergabe_abgelehnt_grund\)"
+        r"\n\s+IS NOT DISTINCT FROM \([^)]*\)", "", funktion)
+    assert anzahl == 1
+    weitergabe = "- 'weitergegeben_am' - 'weitergabe_abgelehnt_am' - 'weitergabe_abgelehnt_grund'"
+    ohne_kunde = ohne_wertgleich.replace(weitergabe, weitergabe + " - 'kunde_id'")
+    assert ohne_kunde.count("'kunde_id'") == 2
+    with pg.verbinden(datenbank[0]) as c:       # nur in dieser Wegwerf-Datenbank
+        c.execute(ohne_kunde.replace("CREATE FUNCTION", "CREATE OR REPLACE FUNCTION", 1).encode())
+    vorher = zeilen_je_tabelle(datenbank[0])
+    with pg.verbinden(datenbank[0]) as c:
+        kunden_vorher = c.execute("select id, kunde_id from abrechnung.vertrag order by id").fetchall()
+    with pool_fuer(datenbank[0]) as pool:
+        ergebnis = speicher_probe.probe(pool, ORG)
+    namen = dict(ergebnis)
+    assert namen["vertrag kunde aendern gesperrt"] is False
+    assert namen["vertrag aendern gesperrt"] is True and namen["vertrag loeschen gesperrt"] is True
+    aus = io.StringIO()
+    assert speicher_probe.ausgeben(ergebnis, aus) == 1
+    assert "FEHLER vertrag kunde aendern gesperrt\n" in aus.getvalue()
+    assert "kunde_id" in speicher_probe._VERTRAG_KUNDE_AENDERN
+    assert zeilen_je_tabelle(datenbank[0]) == vorher
+    with pg.verbinden(datenbank[0]) as c:
+        assert c.execute("select id, kunde_id from abrechnung.vertrag order by id").fetchall() == kunden_vorher
+
+
+def test_speicher_probe_prueft_die_spaltenrechte_der_weitergabe(datenbank):  # noqa: F811
+    """Die Dienst-Rolle darf nach 003 genau die drei Spalten der Weitergabe schreiben, den Kunden nicht.
+    Fehlt ein Recht oder kommt eines dazu, meldet die Probe es; sie schreibt dabei nichts."""
+    with pool_fuer(datenbank[1]) as pool:
+        befuellen(PgSpeicher(pool))
+    with pg.verbinden(datenbank[0]) as c:       # nur in dieser Wegwerf-Datenbank
+        c.execute("revoke update (weitergabe_abgelehnt_grund) on abrechnung.vertrag from abrechnung_dienst")
+        c.execute("grant update (kunde_id) on abrechnung.vertrag to abrechnung_dienst")
+    vorher = zeilen_je_tabelle(datenbank[0])
+    for dsn in (datenbank[1], datenbank[0]):    # als Dienst und als Verwalter: gefragt wird nach der Dienst-Rolle
+        with pool_fuer(dsn) as pool:
+            ergebnis = speicher_probe.probe(pool, ORG)
+        namen = dict(ergebnis)
+        assert [n for n, _ in ergebnis if "recht" in n] == RECHTE_003
+        assert namen["recht weitergegeben_am schreiben"] is True and namen["recht weitergabe_abgelehnt_am schreiben"]
+        assert namen["recht weitergabe_abgelehnt_grund schreiben"] is False
+        assert namen["kein recht kunde_id schreiben"] is False
+        # Die Sperre aus 003 haelt den Wechsel des Kunden trotzdem auf.
+        assert namen["vertrag kunde aendern gesperrt"] is True
+        assert speicher_probe.ausgeben(ergebnis, io.StringIO()) == 1
+    assert zeilen_je_tabelle(datenbank[0]) == vorher
+
+
 def test_speicher_probe_meldet_eine_fehlende_sperre_einer_anhaeng_tabelle(datenbank):  # noqa: F811
     """Leeren prueft die Probe ohne vorhandene Zeile: Fehlt die Sperre, meldet sie es, und der Versuch
     wird zurueckgerollt."""
@@ -207,13 +272,14 @@ def test_speicher_probe_main_gegen_die_datenbank(datenbank, tmp_path, capsys):  
     env = {"ABRECHNUNG_DSN_FILE": str(tmp_path / "dsn"), "VIBEMIND_ZUGANG_ORGANISATION": ORG}
     assert speicher_probe.main(env) == 3
     zeilen = capsys.readouterr().out.splitlines()
-    assert [z.split()[0] for z in zeilen] == ["ok"] * 10 + ["OFFEN"] * 3 + ["ok"] * 5
+    assert [z.split()[0] for z in zeilen] == ["ok"] * 15 + ["OFFEN"] * 3 + ["ok"] * 5
     assert zeilen[8:10] == ["ok isolation read committed", f"ok {SCHEMA_002}"]
+    assert zeilen[10:15] == [f"ok {SCHEMA_003}", *(f"ok {n}" for n in RECHTE_003)]
     with pool_fuer(datenbank[1]) as pool:
         befuellen(PgSpeicher(pool))
     assert speicher_probe.main(env) == 0
     ausgabe = capsys.readouterr()
-    assert [z.split()[0] for z in ausgabe.out.splitlines()] == ["ok"] * 21
+    assert [z.split()[0] for z in ausgabe.out.splitlines()] == ["ok"] * 27
     assert "abrechnung_dienst" not in ausgabe.out + ausgabe.err and "127.0.0.1" not in ausgabe.out + ausgabe.err
 
 
@@ -224,8 +290,37 @@ def test_speicher_probe_ohne_vertrag_ist_nur_der_vertrag_offen(datenbank, dienst
     ergebnis = speicher_probe.probe(dienst_pool, ORG)
     assert [n for n, ok in ergebnis if not ok] == [
         f"{speicher_probe.NICHT_PRUEFBAR}vertrag aendern und loeschen (noch kein Eintrag)"]
-    assert ("vertrag leeren gesperrt", True) in ergebnis and len(ergebnis) == 20
+    assert ("vertrag leeren gesperrt", True) in ergebnis and len(ergebnis) == 25
     assert speicher_probe.ausgeben(ergebnis, io.StringIO()) == 3
+
+
+def test_speicher_probe_auf_002_ohne_003_meldet_das_schema(vorlage):  # noqa: F811
+    """Gegen eine Datenbank mit 001 und 002, aber ohne 003: ein klarer FEHLER fuer das Schema 003, kein
+    Absturz. Die Spaltenrechte der Weitergabe fragt sie dann nicht (die Spalten fehlen); die Sperren des
+    Vertrags aus 002 prueft sie weiter."""
+    with pg.datenbank_mit(vorlage, pg.SCHEMA_SQL, pg.SCHEMA_002_SQL) as (verwalter, dienst):
+        for dsn in (dienst, verwalter):
+            with pool_fuer(dsn) as pool:
+                ergebnis = speicher_probe.probe(pool, ORG)
+            namen = dict(ergebnis)
+            assert namen[SCHEMA_002] is True and namen[SCHEMA_003] is False
+            assert namen["isolation read committed"] is True and namen["vertrag leeren gesperrt"] is True
+            assert not any("recht" in n for n in namen)
+            aus = io.StringIO()
+            assert speicher_probe.ausgeben(ergebnis, aus) == 1
+            assert f"FEHLER {SCHEMA_003}\n" in aus.getvalue()
+
+
+def test_spaltenrechte_wie_in_der_anleitung(vorlage):  # noqa: F811
+    """Der Pruefschritt der Spaltenrechte aus „Migration 003 und Sales-Anbindung“, wortgleich gegen die
+    Schema-Dateien: genau die Zeile, die die Anleitung erwartet."""
+    schritte = test_deploy._schritte(test_deploy._abschnitte()[test_deploy.MIGRATION_003], r"\d+\. ")
+    [schritt] = [s for s in schritte if "has_column_privilege" in s]
+    treffer = re.search(r"`printf '%s\\n' \"(SELECT [^\"]+)\" \| <psql> -At` liefert `([tf|]+)`", schritt)
+    assert treffer, schritt[:80]
+    with pg.datenbank_mit(vorlage, *pg.SCHEMA_DATEIEN) as (verwalter, _), pg.verbinden(verwalter) as c:
+        zeile = c.execute(treffer[1]).fetchone()  # type: ignore[arg-type]  (fester Text aus der Anleitung)
+    assert zeile is not None and "|".join("t" if w else "f" for w in zeile) == treffer[2] == "t|t|t|f"
 
 
 def test_speicher_probe_auf_001_ohne_002_meldet_das_schema(vorlage):  # noqa: F811
