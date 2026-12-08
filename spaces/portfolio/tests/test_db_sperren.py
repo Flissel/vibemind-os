@@ -545,8 +545,8 @@ GEHEIM = "geheim-0815"
 
 @pytest.mark.parametrize("dsn", [
     f"postgresql://verwalter:{GEHEIM}@db.example.invalid:5432/postgres",
-    f"host=10.0.0.5 port=5432 user=verwalter password={GEHEIM} dbname=postgres",
-    f"host=127.0.0.1 hostaddr=10.0.0.5 user=verwalter password={GEHEIM}",
+    f"host=192.0.2.5 port=5432 user=verwalter password={GEHEIM} dbname=postgres",
+    f"host=127.0.0.1 hostaddr=192.0.2.5 user=verwalter password={GEHEIM}",
     f"host=localhost,db.example.invalid user=verwalter password={GEHEIM}",
     f"host=127.0.0.1, user=verwalter password={GEHEIM}",
     f"user=verwalter password={GEHEIM} dbname=postgres",
@@ -573,7 +573,7 @@ def test_pg_eigener_rechner_und_umgebung(monkeypatch: pytest.MonkeyPatch):
         monkeypatch.setenv(pg.TEST_DSN_NAME, dsn)
         geprueft = pg.verwalter_dsn()
         assert geprueft == dsn and repr(geprueft) == "<DSN>" and GEHEIM not in repr((geprueft, geprueft))
-    monkeypatch.setenv("PGHOSTADDR", "10.0.0.5")
+    monkeypatch.setenv("PGHOSTADDR", "192.0.2.5")
     with pytest.raises(pg.NichtLokal):
         pg.verwalter_dsn()
     monkeypatch.delenv(pg.TEST_DSN_NAME)

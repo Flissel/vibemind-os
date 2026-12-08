@@ -18,6 +18,7 @@ Bereich `portfolio` nicht.
 from __future__ import annotations
 
 import dataclasses
+import itertools
 import warnings
 from datetime import datetime, timezone
 from typing import Iterator
@@ -92,13 +93,23 @@ def alle_projekte(v: TestClient) -> dict[str, str]:
 
 
 def lesewege(v: TestClient, projekte: dict[str, str]) -> list[str]:
-    """Jeder lesende Weg unter /v1, fuer jede Abteilung, jedes Projekt und jedes eigene Gespraech."""
-    wege = ["/v1/ich", "/v1/abteilungen", "/v1/rangfolge", "/v1/hinweise", "/v1/eingang", "/v1/ziele",
-            "/v1/mitglieder", "/v1/gespraeche", "/v1/anwaerter", "/v1/verwaltung/verlauf", "/v1/zugriffe"]
-    wege += [f"/v1/portfolios/{a}" for a in abteilungen(v).values()]
-    for kennung in projekte.values():
-        wege += [f"/v1/projekte/{kennung}", f"/v1/projekte/{kennung}/plaene", f"/v1/vorhaben/{kennung}"]
-    wege += [f"/v1/gespraeche/{g['id']}" for g in v.get("/v1/gespraeche").json()]
+    """Jeder lesende Weg unter /v1, fuer jede Abteilung, jedes Projekt und jedes eigene Gespraech. Die Wege kommen aus
+    `app.routes` (wie in Punkt 5); ein neuer GET-Weg ist so von selbst dabei. Hat er eine Kennung im Pfad, fuer die es
+    hier keine Werte gibt, scheitert der Test, statt den Weg auszulassen."""
+    werte = {"abteilung_id": list(abteilungen(v).values()), "projekt_id": list(projekte.values()),
+             "gespraech_id": [g["id"] for g in v.get("/v1/gespraeche").json()]}
+    wege: list[str] = []
+    for route in v.app.routes:
+        if not (isinstance(route, APIRoute) and "GET" in route.methods and route.path.startswith("/v1/")):
+            continue
+        teile = route.path.split("/")
+        namen = [t.strip("{}") for t in teile if t.startswith("{")]
+        fehlt = [n for n in namen if n not in werte]
+        assert not fehlt, f"keine Werte fuer {fehlt} in {route.path}: in `lesewege` ergaenzen"
+        for belegung in itertools.product(*(werte[n] for n in namen)):
+            wert = dict(zip(namen, belegung))
+            wege.append("/".join(wert[t.strip("{}")] if t.startswith("{") else t for t in teile))
+    assert {"/v1/ich", "/v1/zugriffe", "/v1/verwaltung/verlauf"} <= set(wege), "der Test laeuft nicht leer"
     return wege
 
 
@@ -117,6 +128,18 @@ def schluessel(wert: object) -> set[str]:
     if isinstance(wert, list):
         return {s for x in wert for s in schluessel(x)}
     return set()
+
+
+def test_lesewege_kommen_aus_den_routen():
+    """Ein neuer GET-Weg ist in Punkt 1 und 3 von selbst dabei; mit einer Kennung ohne Werte scheitert der Test."""
+    app = vorschau_app(T)
+    app.get("/v1/neu")(lambda: {})
+    with TestClient(app) as v:
+        projekte = alle_projekte(v)
+        assert "/v1/neu" in lesewege(v, projekte)
+        app.get("/v1/neu/{unbekannt_id}")(lambda unbekannt_id: {})
+        with pytest.raises(AssertionError, match="unbekannt_id"):
+            lesewege(v, projekte)
 
 
 # --- Abnahme ----------------------------------------------------------------------------------
