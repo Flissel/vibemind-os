@@ -26,10 +26,17 @@ KONZEPTDATEI (vierte Quelle, `konzept_datei`): Gibt Rowboat einem Video-Auftrag 
 (eingabe.konzept.pfad, relativ zur Rowboat-Ablage = zwei Ebenen ueber dem Firmen-Wurzelordner), kommt sie als
 Dokument "konzept-datei" vorn in den Kontext. Gelesen wird nur eine .html/.md-Datei bis 200 KB, die real (nach
 Aufloesen von Verknuepfungen) unter <ablage>/knowledge/Konzepte/ liegt; absolute Pfade und `..` gelten nie.
+Rowboat schreibt das Konzept als JSON-Block <script type="application/json" id="rowboat-konzept"> in den <head>
+(der Koerper wird per JavaScript gefuellt); traegt der Block ein Videokonzept, wird er als lesbarer Text gelesen.
 
-Material fuer Videos kommt damit aus genau vier Stellen: Marke.md/Markenhandbuch.md/Newsletter/ der Firma,
-`Video-Material/` im Firmenordner, die in WERKBANK_ROWBOAT_QUELLEN freigegebenen Rowboat-Quellen und die
-Konzeptdatei des Auftrags unter knowledge/Konzepte/.
+BEZUEGE (fuenfte Quelle, `konzept_bezuege`): Die Links "bezuege" dieses Blocks ([[pfad]] oder [[pfad|Alias]],
+relativ zu <ablage>/knowledge/, erst wie angegeben, dann mit ".md") kommen als Dokumente "bezug/<pfad>" nach
+Marke.md in den Kontext, hoechstens drei, mit denselben Grenzen wie die Konzeptdatei (real unter knowledge/) und
+den Datenschutz-Regeln oben (`_GESPERRT`; aus companys/<Firma>/ nur die Erlaubt-Liste). Sie zaehlen gegen das Budget.
+
+Material fuer Videos kommt damit aus genau fuenf Stellen: Marke.md/Markenhandbuch.md/Newsletter/ der Firma,
+`Video-Material/` im Firmenordner, die in WERKBANK_ROWBOAT_QUELLEN freigegebenen Rowboat-Quellen, die
+Konzeptdatei des Auftrags unter knowledge/Konzepte/ und deren Bezuege unter knowledge/.
 Kundennamen darf ein Video nur nennen, wenn sie im Auftrag stehen.
 
 `holen` wirft nie. Rowboat ist fail-soft: ist es nicht erreichbar, steht das in `hinweise`.
@@ -41,8 +48,10 @@ sourceId/_id, title, inhalt/text/body und ein Umschlag {quellen|sources|items|do
 """
 from __future__ import annotations
 
+import json
 import logging
 import os
+import re
 from dataclasses import dataclass, field
 from html.parser import HTMLParser
 
@@ -53,6 +62,13 @@ RESERVIERT = "konzept"           # Quellenname des Konzepts im Auftrag; kein Dok
 KONZEPT_DATEI = "konzept-datei"  # Dokumentname der Konzeptdatei aus Rowboat (eingabe.konzept.pfad)
 KONZEPTE_REL = os.path.join("knowledge", "Konzepte")   # einziger Ordner der Ablage, aus dem sie gelesen wird
 KONZEPT_ENDUNGEN = (".html", ".md")
+KNOWLEDGE_REL = "knowledge"      # Wurzel der Bezuege einer Konzeptdatei ([[pfad]] ist relativ dazu)
+BEZUG = "rowboat-bezug"          # Herkunft der Bezugs-Dokumente
+BEZUG_PRAEFIX = "bezug/"         # Dokumentname eines Bezugs: "bezug/<pfad unter knowledge/>"
+BEZUEGE_MAX = 3                  # so viele Bezuege kommen hoechstens in den Kontext
+_BEZUEGE_ANSEHEN = 20            # so viele Eintraege von "bezuege" werden hoechstens angesehen
+_KONZEPT_JSON = re.compile(r"""<script\b[^>]*\bid\s*=\s*["']rowboat-konzept["'][^>]*>(.*?)</script\s*>""",
+                           re.S | re.I)
 LOG = logging.getLogger("video_kontext")
 DOKUMENT_MAX = 20_000            # Obergrenze je Dokument (Zeichen)
 _VERMERK = " … (gekürzt)"
@@ -72,7 +88,8 @@ _LISTEN = ("quellen", "sources", "items", "dokumente", "documents", "daten")
 class Dokument:
     name: str
     text: str
-    herkunft: str      # "marke" | "rowboat" | "rowboat-konzept"
+    herkunft: str      # "marke" | "rowboat" | "rowboat-konzept" | "rowboat-bezug"
+    pfad: str = field(default="", repr=False, compare=False)   # realer Dateipfad, nur zum Erkennen von Doppeln
 
 
 @dataclass
@@ -146,7 +163,7 @@ def _marke(mandant: str, hinweise: list[str]) -> list[Dokument]:
         if text is None or markenwissen.ist_leer(text):
             continue
         grenze = markenwissen.MARKE_MAX if rel.casefold() == "marke.md" else DOKUMENT_MAX
-        dokumente.append(Dokument(rel, _kappen(text, grenze), "marke"))
+        dokumente.append(Dokument(rel, _kappen(text, grenze), "marke", pfad=pfad))
     # interne Hinweise nennen Dateinamen: nur die zu erlaubten Dateien bleiben, der Rest zaehlt nur als Anzahl
     for h in intern:
         if _erlaubt(h.split(" übersprungen")[0]):
@@ -214,28 +231,43 @@ def _rowboat(quellen, dokumente, hinweise: list[str]) -> list[Dokument]:
 # --- Konzeptdatei aus Rowboat -----------------------------------------------------------------
 
 class _HtmlText(HTMLParser):
-    """Sichtbarer Text eines HTML-Dokuments: ohne Tags, ohne script/style; Blockgrenzen werden Leerraum."""
+    """Sichtbarer Text eines HTML-Dokuments: ohne Tags, ohne script/style/title; Blockgrenzen werden Leerraum.
+    <head> ist nur unsichtbar, solange er offen ist: wie im Browser endet er bei </head>, <body>, dem ersten
+    Inhalts-Element oder sichtbarem Text. Eine Datei ohne </head> bleibt so nicht leer."""
 
-    _UNSICHTBAR = frozenset({"script", "style", "head", "title", "noscript", "template", "svg"})
+    _UNSICHTBAR = frozenset({"script", "style", "title", "noscript", "template", "svg"})
+    _IM_KOPF = frozenset({"html", "head", "title", "meta", "link", "base", "style", "script", "noscript", "template"})
 
     def __init__(self) -> None:
         super().__init__(convert_charrefs=True)
         self.teile: list[str] = []
         self._tiefe = 0                  # > 0: innerhalb eines unsichtbaren Elements
+        self._kopf = False               # True: innerhalb eines offenen <head>
 
     def handle_starttag(self, tag, attrs):
+        if tag == "head":
+            self._kopf = True
+        elif self._kopf and not self._tiefe and tag not in self._IM_KOPF:
+            self._kopf = False           # <body> oder ein Inhalts-Element: der Kopf ist zu Ende
         if tag in self._UNSICHTBAR:
             self._tiefe += 1
         self.teile.append(" ")           # ein Tag trennt (Absatz, Zeile, Zelle); das Zusammenfassen raeumt auf
 
     def handle_endtag(self, tag):
+        if tag == "head":
+            self._kopf = False
         if tag in self._UNSICHTBAR and self._tiefe:
             self._tiefe -= 1
         self.teile.append(" ")
 
     def handle_data(self, data):
-        if not self._tiefe:
-            self.teile.append(data)
+        if self._tiefe:
+            return
+        if self._kopf:
+            if not data.strip():
+                return
+            self._kopf = False           # sichtbarer Text beendet den Kopf (wie im Browser)
+        self.teile.append(data)
 
 
 def _html_text(html: str) -> str:
@@ -245,68 +277,230 @@ def _html_text(html: str) -> str:
     return " ".join("".join(p.teile).split())
 
 
+def _konzept_daten(html: str) -> dict | None:
+    """Der JSON-Block <script type="application/json" id="rowboat-konzept"> einer Rowboat-Konzeptdatei, falls er da
+    ist und ein Objekt enthaelt; sonst None."""
+    m = _KONZEPT_JSON.search(html)
+    if m is None:
+        return None
+    try:
+        daten = json.loads(m.group(1))
+    except (ValueError, RecursionError):
+        return None
+    return daten if isinstance(daten, dict) else None
+
+
+def _wert(x: object) -> str:
+    return " ".join(x.split()) if isinstance(x, str) else ""
+
+
+def _konzept_text(daten: dict | None) -> str:
+    """Lesbarer Text aus dem Videokonzept des JSON-Blocks: Thema, Zielgruppe, Hook, Kernaussage, je Stufe ihre
+    Szenen (kurz: notiz) und der Abschluss. Leer, wenn der Block kein Videokonzept traegt. Es kommen keine Zahlen
+    dazu, die nicht im Konzept stehen (szene_pruefen vergleicht Zahlen woertlich gegen diesen Text)."""
+    video = daten.get("video") if isinstance(daten, dict) else None
+    if not isinstance(video, dict):
+        return ""
+    zeilen = [f"{titel}: {w}" for titel, schluessel in (("Thema", "thema"), ("Zielgruppe", "zielgruppe"),
+                                                         ("Hook", "hook"), ("Kernaussage", "kernaussage"))
+              if (w := _wert(video.get(schluessel)))]
+    stufen = video.get("stufen")
+    for stufe in stufen if isinstance(stufen, list) else []:
+        if not isinstance(stufe, dict):
+            continue
+        szenen = stufe.get("szenen")
+        unter = []
+        for szene in szenen if isinstance(szenen, list) else []:
+            if not isinstance(szene, dict):
+                continue
+            kurz, notiz = _wert(szene.get("kurz")), _wert(szene.get("notiz"))
+            if kurz and notiz:
+                unter.append(f"- {kurz}{' ' if kurz[-1] in '.!?:;' else ': '}{notiz}")
+            elif kurz or notiz:
+                unter.append(f"- {kurz or notiz}")
+        name = _wert(stufe.get("name"))
+        if name or unter:
+            zeilen.append(f"Stufe: {name}" if name else "Stufe:")
+            zeilen += unter
+    if abschluss := _wert(video.get("abschluss")):
+        zeilen.append(f"Abschluss: {abschluss}")
+    return "\n".join(zeilen)
+
+
+def _datei_text(roh: str, ist_html: bool) -> tuple[str, dict | None]:
+    """(Text, JSON-Block) einer gelesenen Datei: HTML mit Videokonzept-Block ergibt dessen lesbaren Text, sonst den
+    sichtbaren HTML-Text; Markdown bleibt, wie es ist."""
+    if not ist_html:
+        return roh.strip(), None
+    daten = _konzept_daten(roh)
+    return (_konzept_text(daten) or _html_text(roh)).strip(), daten
+
+
+def _ablage() -> str:
+    """Die Rowboat-Ablage: zwei Ebenen ueber dem Firmen-Wurzelordner (.../knowledge/companys)."""
+    return os.path.dirname(os.path.dirname(os.path.normpath(markenwissen.wurzel())))
+
+
 def _konzepte_ordner() -> str:
     """<ablage>/knowledge/Konzepte/, die Ablage ist die Rowboat-Ablage ueber .../knowledge/companys."""
-    ablage = os.path.dirname(os.path.dirname(os.path.normpath(markenwissen.wurzel())))
-    return os.path.join(ablage, KONZEPTE_REL)
+    return os.path.join(_ablage(), KONZEPTE_REL)
+
+
+def _aufloesen(start: str, basis: str, rel: str) -> str | None:
+    """Realer Pfad (Verknuepfungen aufgeloest) von `start`/`rel`, wenn das eine .html/.md-Datei echt unter `basis`
+    ist. None fuer absolute Pfade, Laufwerke, `..`, falsche Endungen, Ordner und alles ausserhalb. Wirft nie."""
+    if (not rel or rel.startswith("/") or os.path.isabs(rel) or os.path.splitdrive(rel)[0]
+            or any(teil == ".." for teil in rel.split("/")) or not rel.casefold().endswith(KONZEPT_ENDUNGEN)):
+        return None
+    try:
+        basis_n = os.path.normcase(os.path.realpath(basis))
+        ziel = os.path.realpath(os.path.join(start, *rel.split("/")))
+        ziel_n = os.path.normcase(ziel)
+        if ziel_n == basis_n or os.path.commonpath([ziel_n, basis_n]) != basis_n:
+            return None
+        if not ziel.casefold().endswith(KONZEPT_ENDUNGEN) or not os.path.isfile(ziel):
+            return None              # auch das reale Ziel einer Verknuepfung muss .html/.md sein
+    except (OSError, ValueError):
+        return None
+    return ziel
+
+
+def _konzept_lesen(pfad: object) -> tuple[Dokument | None, dict | None, str | None]:
+    """(Dokument "konzept-datei", JSON-Block, realer Pfad) der Konzeptdatei; was fehlt, ist None. Wirft nie."""
+    if not isinstance(pfad, str) or not pfad.strip():
+        return None, None, None
+    rel = pfad.strip().replace("\\", "/")
+    try:
+        ziel = _aufloesen(_ablage(), _konzepte_ordner(), rel)
+        roh = markenwissen._lesen(rel, ziel, []) if ziel else None   # utf-8/latin-1, None ueber 200 KB
+    except (OSError, ValueError):
+        return None, None, None
+    if ziel is None or roh is None:
+        return None, None, None
+    text, daten = _datei_text(roh, ziel.casefold().endswith(".html"))
+    datei = Dokument(KONZEPT_DATEI, _kappen(text, DOKUMENT_MAX), "rowboat-konzept", pfad=ziel) if text else None
+    return datei, daten, ziel
 
 
 def konzept_datei(pfad: str | None) -> Dokument | None:
     """Die Konzeptdatei, die Rowboat mit dem Auftrag nennt (eingabe.konzept.pfad, relativ zur Ablage), als Dokument
-    "konzept-datei". None, wenn der Pfad fehlt, nicht relativ ist, `..` enthaelt, real (Verknuepfungen aufgeloest)
-    nicht unter <ablage>/knowledge/Konzepte/ liegt, keine .html/.md-Datei ist, groesser als 200 KB oder leer ist.
+    "konzept-datei". Traegt sie den JSON-Block "rowboat-konzept" mit einem Videokonzept (so schreibt Rowboat sie: der
+    Koerper ist leer und wird per JavaScript gefuellt), ist der Text dessen lesbare Fassung; sonst der sichtbare
+    HTML-Text. None, wenn der Pfad fehlt, nicht relativ ist, `..` enthaelt, real (Verknuepfungen aufgeloest) nicht
+    unter <ablage>/knowledge/Konzepte/ liegt, keine .html/.md-Datei ist, groesser als 200 KB oder leer ist.
     Der Pfad kommt aus Auftragsdaten: er wird nie ausserhalb dieses Ordners gelesen. Wirft nie."""
-    if not isinstance(pfad, str) or not pfad.strip():
-        return None
-    rel = pfad.strip().replace("\\", "/")
-    if (rel.startswith("/") or os.path.isabs(rel) or os.path.splitdrive(rel)[0]
-            or any(teil == ".." for teil in rel.split("/"))):
-        return None
-    if not rel.casefold().endswith(KONZEPT_ENDUNGEN):
-        return None
+    return _konzept_lesen(pfad)[0]
+
+
+def _bezug_pfad(eintrag: object) -> str:
+    """"[[pfad]]" oder "[[pfad|Alias]]" -> "pfad" (Schraegstriche vereinheitlicht); "" fuer alles andere."""
+    if not isinstance(eintrag, str):
+        return ""
+    t = eintrag.strip()
+    if t.startswith("[[") and t.endswith("]]"):
+        t = t[2:-2]
+    return t.split("|", 1)[0].strip().replace("\\", "/")
+
+
+def _bezug_erlaubt(rel: str) -> bool:
+    """Die Datenschutz-Regeln des Moduls gelten auch fuer Bezuege: nichts mit Kontakten, Notizen oder Verlauf im
+    Pfad, und aus einem Firmenordner (companys/<Firma>/...) nur die Erlaubt-Liste des Markenwissens."""
+    if _gesperrt(rel):
+        return False
+    teile = rel.split("/")
+    if teile[0].casefold() == "companys":
+        return len(teile) >= 3 and _erlaubt("/".join(teile[2:]))
+    return True
+
+
+def _bezuege(daten: dict | None, selbst: str | None) -> tuple[list[Dokument], int]:
+    """Die Bezuege des JSON-Blocks ("bezuege": ["[[pfad]]", ...], pfad relativ zu <ablage>/knowledge/, erst wie
+    angegeben, dann mit ".md") als Dokumente "bezug/<pfad>" (Herkunft "rowboat-bezug"), hoechstens BEZUEGE_MAX,
+    ohne die Konzeptdatei selbst und ohne Doppel. Es gelten dieselben Grenzen wie fuer die Konzeptdatei (nur
+    .html/.md bis 200 KB, real unter knowledge/, keine Verknuepfung nach aussen) und die Datenschutz-Regeln
+    (`_bezug_erlaubt`). Liefert (Dokumente, Anzahl nicht lesbarer Bezuege). Wirft nie."""
+    roh = daten.get("bezuege") if isinstance(daten, dict) else None
+    if not isinstance(roh, list):
+        return [], 0
     try:
-        konzepte = _konzepte_ordner()
-        ablage = os.path.dirname(os.path.dirname(konzepte))
-        basis = os.path.normcase(os.path.realpath(konzepte))
-        ziel = os.path.realpath(os.path.join(ablage, *rel.split("/")))     # Verknuepfungen aufgeloest
-        ziel_n = os.path.normcase(ziel)
-        if ziel_n == basis or os.path.commonpath([ziel_n, basis]) != basis:
-            return None
-        if not ziel.casefold().endswith(KONZEPT_ENDUNGEN) or not os.path.isfile(ziel):
-            return None              # auch das reale Ziel einer Verknuepfung im Ordner muss .html/.md sein
-        text = markenwissen._lesen(rel, ziel, [])      # utf-8/latin-1, None ueber 200 KB oder unlesbar
+        knowledge = os.path.join(_ablage(), KNOWLEDGE_REL)
+        basis = os.path.realpath(knowledge)
     except (OSError, ValueError):
-        return None
-    if text is None:
-        return None
-    if ziel.casefold().endswith(".html"):
-        text = _html_text(text)
-    text = text.strip()
-    if not text:
-        return None
-    return Dokument(KONZEPT_DATEI, _kappen(text, DOKUMENT_MAX), "rowboat-konzept")
+        return [], 0
+    gesehen = {os.path.normcase(selbst)} if selbst else set()
+    ergebnis: list[Dokument] = []
+    fehlt = 0
+    for eintrag in roh[:_BEZUEGE_ANSEHEN]:
+        if len(ergebnis) >= BEZUEGE_MAX:
+            break
+        try:
+            rel = _bezug_pfad(eintrag)
+            ziel = None
+            for kandidat in (rel, rel + ".md"):
+                if _bezug_erlaubt(kandidat) and (ziel := _aufloesen(knowledge, knowledge, kandidat)):
+                    rel = kandidat
+                    break
+            if ziel is None:
+                fehlt += 1
+                continue
+            if os.path.normcase(ziel) in gesehen:
+                continue                 # die Konzeptdatei selbst oder ein Doppel
+            if not _bezug_erlaubt(os.path.relpath(ziel, basis).replace("\\", "/")):
+                fehlt += 1               # eine Verknuepfung in einen gesperrten Ordner
+                continue
+            text = markenwissen._lesen(rel, ziel, [])
+            text = _datei_text(text, ziel.casefold().endswith(".html"))[0] if text is not None else ""
+            if not text:
+                fehlt += 1
+                continue
+            gesehen.add(os.path.normcase(ziel))
+            ergebnis.append(Dokument(BEZUG_PRAEFIX + rel, _kappen(text, DOKUMENT_MAX), BEZUG, pfad=ziel))
+        except Exception:  # noqa: BLE001 - ein kaputter Bezug darf nie den Auftrag kippen
+            fehlt += 1
+    return ergebnis, fehlt
+
+
+def konzept_bezuege(pfad: str | None) -> list[Dokument]:
+    """Die Bezuege der Konzeptdatei `pfad` (siehe `_bezuege`); [] ohne lesbare Datei oder ohne JSON-Block."""
+    _, daten, selbst = _konzept_lesen(pfad)
+    return _bezuege(daten, selbst)[0]
 
 
 # --- Auswahl ----------------------------------------------------------------------------------
 
+def _datei_schluessel(d: Dokument) -> str:
+    """Vergleichbarer realer Pfad eines Dokuments aus einer Datei ("" ohne Datei oder bei einem Fehler)."""
+    if not d.pfad:
+        return ""
+    try:
+        return os.path.normcase(os.path.realpath(d.pfad))
+    except (OSError, ValueError):
+        return ""
+
+
 def holen(mandant: str, frage: str, budget: int = BUDGET_VORGABE,
           quellen=werkzeuge.wissensquellen, dokumente=werkzeuge.dokumente,
           konzept_pfad: str | None = None) -> Kontext:
-    """Kontext zur Frage: die Konzeptdatei des Auftrags (falls `konzept_pfad`) vorn, Marke.md immer, alles andere
-    nach Bezug zur Frage bis `budget` Zeichen; die Konzeptdatei zaehlt gegen das Budget. Wirft nie."""
+    """Kontext zur Frage: die Konzeptdatei des Auftrags (falls `konzept_pfad`) vorn, Marke.md immer, dann die
+    Bezuege der Konzeptdatei, solange sie ins Budget passen, alles andere nach Bezug zur Frage bis `budget` Zeichen;
+    Konzeptdatei und Bezuege zaehlen gegen das Budget. Wirft nie."""
     hinweise: list[str] = []
     vorn: list[Dokument] = []
+    bezuege: list[Dokument] = []
     if konzept_pfad is not None:
         try:
-            datei = konzept_datei(konzept_pfad)
+            datei, daten, selbst = _konzept_lesen(konzept_pfad)
+            bezuege, fehlt = _bezuege(daten, selbst)
         except Exception:  # noqa: BLE001 - die Konzeptdatei darf nie den Auftrag kippen
-            datei = None
+            datei, bezuege, fehlt = None, [], 0
         if datei is not None:
             vorn.append(datei)
         elif str(konzept_pfad).strip():
             # ohne Pfadnamen: der Name koennte Personen nennen
             hinweise.append("Konzeptdatei des Auftrags nicht gelesen (nur .html/.md bis 200 KB unter "
                             "knowledge/Konzepte/)")
+        if fehlt:
+            hinweise.append(f"{fehlt} Bezug/Bezüge des Konzepts nicht gelesen")
     alle: list[Dokument] = []
     try:
         alle += _marke(mandant, hinweise)
@@ -330,10 +524,23 @@ def holen(mandant: str, frage: str, budget: int = BUDGET_VORGABE,
             einzig.append(d)
 
     marke = [d for d in einzig if d.herkunft == "marke" and d.name.casefold() == "marke.md"]
-    rest = [d for d in einzig if d not in marke]
+    platz = budget - sum(len(d.text) for d in vorn + marke)
+    # Bezuege: Marke.md ist immer da und kommt nicht doppelt; die anderen der Reihe nach, solange sie passen
+    marke_pfade = {_datei_schluessel(d) for d in marke} - {""}
+    bezuege = [b for b in bezuege if _datei_schluessel(b) not in marke_pfade]
+    genommen_b: list[Dokument] = []
+    for b in bezuege:
+        if len(b.text) <= platz:
+            genommen_b.append(b)
+            platz -= len(b.text)
+    if len(genommen_b) < len(bezuege):
+        hinweise.append(f"{len(bezuege) - len(genommen_b)} Bezug/Bezüge des Konzepts passen nicht ins Budget "
+                        "und fehlen")
+    schon_da = {_datei_schluessel(b) for b in genommen_b} - {""}
+    namen_b = {b.name for b in genommen_b}
+    rest = [d for d in einzig if d not in marke and _datei_schluessel(d) not in schon_da and d.name not in namen_b]
     stuecke = [{"quelle": mandant if d.herkunft == "marke" else d.name.split("/", 1)[0],
                 "dokument": d.name, "text": d.text, "_d": d} for d in rest]
-    platz = budget - sum(len(d.text) for d in vorn + marke)
     try:
         gewaehlt = [s["_d"] for s in wissen.auswaehlen(frage, stuecke, budget=max(platz, 0))] if stuecke else []
     except Exception:  # noqa: BLE001
@@ -349,4 +556,4 @@ def holen(mandant: str, frage: str, budget: int = BUDGET_VORGABE,
     gewaehlt = genommen
     if stuecke and not gewaehlt and not any("Budget" in h for h in hinweise):
         hinweise.append("Kein Material mit Bezug zum Thema gefunden")
-    return Kontext(vorn + marke + gewaehlt, hinweise)
+    return Kontext(vorn + marke + genommen_b + gewaehlt, hinweise)

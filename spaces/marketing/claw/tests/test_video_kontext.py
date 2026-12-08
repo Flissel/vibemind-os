@@ -1,4 +1,5 @@
 """Kontext der Video-Werkbank: Markenwissen (nur Erlaubt-Liste) + Rowboat, ohne Kontakte und Notizen, wirft nie."""
+import json
 import os
 
 import pytest
@@ -341,6 +342,201 @@ def test_holen_mit_unlesbarem_pfad_vermerkt_ohne_pfadnamen(tmp_path, monkeypatch
     assert "konzept-datei" not in _namen(k) and "Marke.md" in _namen(k)
     assert any("Konzeptdatei" in h for h in k.hinweise) and not any("Diary" in h for h in k.hinweise)
 
+
+
+# --- Konzeptdateien wie Rowboat sie schreibt (final review I1) --------------------------------
+# Echte Dateien unter knowledge/Konzepte/ tragen den Inhalt als JSON in <head>
+# (<script type="application/json" id="rowboat-konzept">); der Koerper ist nur <h1> und ein leerer Behaelter, den
+# JavaScript fuellt. Die Fixture bildet diese Form nach, mit erfundenem Inhalt.
+
+def _rowboat_html(titel: str, daten: dict) -> str:
+    return ('<!DOCTYPE html>\n<html lang="de">\n<head>\n<meta charset="utf-8">\n'
+            f"<title>{titel}</title>\n"
+            '<script type="application/json" id="rowboat-konzept">\n'
+            + json.dumps(daten, ensure_ascii=False, indent=2) +
+            "\n</script>\n<style>body { color: #222 } .stufe { margin: 1em }</style>\n"
+            "<script>document.getElementById('inhalt').textContent = 'aus JavaScript';</script>\n"
+            f'</head>\n<body>\n<h1>{titel}</h1>\n<div id="inhalt"></div>\n</body>\n</html>\n')
+
+
+def _video(thema="Würfel erklärt", bezuege=()):
+    return {"art": "videokonzept", "bezuege": list(bezuege), "video": {
+        "thema": thema, "zielgruppe": "Einsteiger ohne Vorwissen", "minuten": 4,
+        "hook": "Warum fällt der Würfel immer auf die Sechs?", "kernaussage": "Zufall lässt sich messen.",
+        "stufen": [
+            {"name": "Einstieg", "szenen": [
+                {"kurz": "Der Wurf", "bildart": "folien", "notiz": "Ein Würfel rollt über den Tisch."},
+                {"kurz": "Die Frage", "bildart": "folien"}]},
+            {"name": "Erklärung", "szenen": [
+                {"kurz": "Sechs Seiten", "bildart": "bildschirm", "notiz": "Jede Seite kommt in 1 von 6 Würfen."}]}],
+        "abschluss": "Probier es selbst mit 60 Würfen.", "auftrag": None}}
+
+
+def _konzept_schreiben(ablage, name: str, inhalt: str) -> str:
+    (ablage / "knowledge" / "Konzepte" / name).write_text(inhalt, encoding="utf-8")
+    return "knowledge/Konzepte/" + name
+
+
+def test_konzept_datei_liest_den_json_block_wie_rowboat_ihn_schreibt(tmp_path, monkeypatch):
+    ablage = _ablage(tmp_path, monkeypatch)
+    rel = _konzept_schreiben(ablage, "Würfel.html", _rowboat_html("Würfel erklärt", _video()))
+    d = video_kontext.konzept_datei(rel)
+    assert d is not None and d.name == "konzept-datei" and d.herkunft == "rowboat-konzept"
+    for teil in ("Thema: Würfel erklärt", "Zielgruppe: Einsteiger ohne Vorwissen",
+                 "Hook: Warum fällt der Würfel immer auf die Sechs?", "Kernaussage: Zufall lässt sich messen.",
+                 "Einstieg", "Der Wurf: Ein Würfel rollt über den Tisch.", "Die Frage", "Erklärung",
+                 "Sechs Seiten: Jede Seite kommt in 1 von 6 Würfen.", "Abschluss: Probier es selbst mit 60 Würfen."):
+        assert teil in d.text, teil
+    assert (d.text.index("Stufe: Einstieg") < d.text.index("- Der Wurf") < d.text.index("Stufe: Erklärung")
+            < d.text.index("- Sechs Seiten") < d.text.index("Abschluss:"))
+    for fremd in ("{", '"art"', "videokonzept", "color", "aus JavaScript", "bildschirm", "None"):
+        assert fremd not in d.text, fremd
+    assert len(d.text) > 200                                              # mehr als nur der Titel
+    satz = {"video": {"stufen": [{"szenen": [{"kurz": "Ein ganzer Satz.", "notiz": "Mehr dazu."}, "kaputt",
+                                             {"notiz": "Nur Notiz."}]}, None]}}
+    assert video_kontext._konzept_text(satz) == "Stufe:\n- Ein ganzer Satz. Mehr dazu.\n- Nur Notiz."
+
+
+def test_konzept_datei_json_ohne_video_oder_kaputt_nimmt_den_html_text(tmp_path, monkeypatch):
+    ablage = _ablage(tmp_path, monkeypatch)
+    ohne = _konzept_schreiben(ablage, "Ohne.html", (
+        '<html><head><title>T</title><script type="application/json" id="rowboat-konzept">'
+        '{"art": "konzept", "bezuege": []}</script></head><body><h1>Produkt</h1><p>Echter Text im Körper.</p>'
+        "</body></html>"))
+    kaputt = _konzept_schreiben(ablage, "Kaputt.html", (
+        '<html><head><script type="application/json" id="rowboat-konzept">{"art": kaputt</script></head>'
+        "<body><p>Text trotz kaputtem Block.</p></body></html>"))
+    liste = _konzept_schreiben(ablage, "Liste.html", (
+        '<html><head><script type="application/json" id="rowboat-konzept">[1, 2]</script></head>'
+        "<body><p>Text trotz Liste.</p></body></html>"))
+    assert video_kontext.konzept_datei(ohne).text == "Produkt Echter Text im Körper."
+    assert video_kontext.konzept_datei(kaputt).text == "Text trotz kaputtem Block."
+    assert video_kontext.konzept_datei(liste).text == "Text trotz Liste."
+
+
+def test_html_ohne_head_ende_gibt_text(tmp_path, monkeypatch):
+    assert video_kontext._html_text("<html><head><title>T</title><p>Text im Körper</p>") == "Text im Körper"
+    assert video_kontext._html_text("<html><head><meta charset=utf-8><body><p>Mit Body</p>") == "Mit Body"
+    assert video_kontext._html_text("<head><title>T</title>Lose im Kopf") == "Lose im Kopf"
+    assert video_kontext._html_text("<head><title>T</title><style>p {}</style></head><p>Normal</p>") == "Normal"
+    ablage = _ablage(tmp_path, monkeypatch)
+    rel = _konzept_schreiben(ablage, "Offen.html", "<html><head><title>Titel</title><h1>Kopf offen</h1><p>Inhalt.</p>")
+    assert video_kontext.konzept_datei(rel).text == "Kopf offen Inhalt."
+
+
+# --- Bezuege der Konzeptdatei ([[pfad]] relativ zu knowledge/) ---------------------------------
+
+def _mit_bezuegen(tmp_path, monkeypatch, bezuege, name="Haupt.html"):
+    ablage = _ablage(tmp_path, monkeypatch)
+    knowledge = ablage / "knowledge"
+    _konzept_schreiben(ablage, "Anderes.html", _rowboat_html("Anderes", _video(thema="Münzen erklärt")))
+    (knowledge / "Konzepte" / "Zweiter.md").write_text("# Plan\nZweiter Bezug als Markdown.", encoding="utf-8")
+    (knowledge / "Konzepte" / "Dritter.md").write_text("Dritter Bezug.", encoding="utf-8")
+    (knowledge / "Konzepte" / "Vierter.md").write_text("Vierter Bezug.", encoding="utf-8")
+    (knowledge / "Konzepte" / "falsch.txt").write_text("Falsche Endung.", encoding="utf-8")
+    (knowledge / "Konzepte" / "gross.md").write_text("x" * 200_001, encoding="utf-8")
+    (knowledge / "companys" / "Acme" / "Markenhandbuch.md").write_text("# Handbuch\nSchreib klar.", encoding="utf-8")
+    (knowledge / "companys" / "Acme" / "Kontakte").mkdir()
+    (knowledge / "companys" / "Acme" / "Kontakte" / "Max.md").write_text("Max, Telefon 0123.", encoding="utf-8")
+    (knowledge / "companys" / "Acme" / "Termine").mkdir()
+    (knowledge / "companys" / "Acme" / "Termine" / "Mo.md").write_text("Termin geheim.", encoding="utf-8")
+    (tmp_path / "x.md").write_text("Ganz ausserhalb geheim.", encoding="utf-8")
+    (ablage / "x.md").write_text("Ablage ausserhalb geheim.", encoding="utf-8")
+    rel = _konzept_schreiben(ablage, name, _rowboat_html("Haupt", _video(bezuege=bezuege)))
+    return ablage, rel
+
+
+def test_bezuege_werden_gelesen_mit_md_endung_und_json_block(tmp_path, monkeypatch):
+    _, rel = _mit_bezuegen(tmp_path, monkeypatch, ["[[Konzepte/Anderes.html]]", "[[companys/Acme/Markenhandbuch]]"])
+    b = video_kontext.konzept_bezuege(rel)
+    assert [x.name for x in b] == ["bezug/Konzepte/Anderes.html", "bezug/companys/Acme/Markenhandbuch.md"]
+    assert {x.herkunft for x in b} == {"rowboat-bezug"}
+    assert "Thema: Münzen erklärt" in b[0].text and "{" not in b[0].text          # HTML-Bezug ueber den JSON-Block
+    assert b[1].text == "# Handbuch\nSchreib klar."                                 # .md angehaengt
+
+
+def test_bezuege_mit_alias_und_backslash(tmp_path, monkeypatch):
+    _, rel = _mit_bezuegen(tmp_path, monkeypatch, ["[[Konzepte/Dritter|Der Dritte]]", "[[Konzepte\\Vierter.md]]"])
+    assert [x.name for x in video_kontext.konzept_bezuege(rel)] == ["bezug/Konzepte/Dritter.md",
+                                                                    "bezug/Konzepte/Vierter.md"]
+
+
+def test_bezuege_ausserhalb_fehlend_oder_ungueltig_werden_uebersprungen(tmp_path, monkeypatch):
+    _, rel = _mit_bezuegen(tmp_path, monkeypatch, [
+        "[[../../x]]", "[[../x]]", "[[../x.md]]", "[[Konzepte/../../x]]", "[[/x]]",
+        "[[" + str(tmp_path / "x.md") + "]]", "[[" + str(tmp_path / "x") + "]]", "[[C:x.md]]", "[[\\\\server\\share\\x.md]]", "[[Fehlt]]",
+        "[[Konzepte/fehlt.html]]", "[[Konzepte/falsch.txt]]", "[[Konzepte/gross]]", "[[Konzepte]]", "[[]]",
+        "[[ | nur Alias]]", "", 42, None, {"pfad": "x"},
+        "[[companys/Acme/Kontakte/Max]]", "[[companys/Acme/Termine/Mo]]"])
+    assert video_kontext.konzept_bezuege(rel) == []
+    k = holen("Acme", "Schulung Mittelstand", konzept_pfad=rel, **_leer())
+    alles = " ".join(x.text for x in k.dokumente)
+    assert "geheim" not in alles and "Telefon" not in alles and "Falsche Endung" not in alles
+    assert [x.name for x in k.dokumente] == ["konzept-datei", "Marke.md"]
+
+
+def test_bezuege_hoechstens_drei_ohne_sich_selbst_und_doppelte(tmp_path, monkeypatch):
+    _, rel = _mit_bezuegen(tmp_path, monkeypatch, [
+        "[[Konzepte/Haupt.html]]", "[[Konzepte/Anderes.html]]", "[[Konzepte/Anderes.html|nochmal]]",
+        "[[Konzepte/Zweiter]]", "[[Konzepte/Zweiter.md]]", "[[Konzepte/Dritter]]", "[[Konzepte/Vierter]]"])
+    assert [x.name for x in video_kontext.konzept_bezuege(rel)] == [
+        "bezug/Konzepte/Anderes.html", "bezug/Konzepte/Zweiter.md", "bezug/Konzepte/Dritter.md"]
+
+
+def test_bezuege_ohne_block_oder_ohne_datei(tmp_path, monkeypatch):
+    ablage = _ablage(tmp_path, monkeypatch)
+    (ablage / "knowledge" / "Konzepte" / "Plan.md").write_text("[[Konzepte/Plan.md]] als Text.", encoding="utf-8")
+    assert video_kontext.konzept_bezuege("knowledge/Konzepte/Plan.md") == []
+    assert video_kontext.konzept_bezuege(KONZEPT_REL) == []
+    for falsch in (None, "", "../x.html", "knowledge/Konzepte/fehlt.html", 42):
+        assert video_kontext.konzept_bezuege(falsch) == []
+
+
+def test_bezug_verknuepfung_nach_aussen_wird_ignoriert(tmp_path, monkeypatch):
+    ablage, rel = _mit_bezuegen(tmp_path, monkeypatch, ["[[Konzepte/link]]"])
+    try:
+        os.symlink(tmp_path / "x.md", ablage / "knowledge" / "Konzepte" / "link.md")
+    except (OSError, NotImplementedError):
+        pytest.skip("Symlinks brauchen auf diesem System erhoehte Rechte (Windows ohne Entwicklermodus)")
+    assert video_kontext.konzept_bezuege(rel) == []
+
+
+def test_holen_haengt_bezuege_nach_der_marke_an(tmp_path, monkeypatch):
+    _, rel = _mit_bezuegen(tmp_path, monkeypatch, ["[[Konzepte/Anderes.html]]", "[[Konzepte/Dritter]]"])
+    k = holen("Acme", "Schulung Mittelstand", konzept_pfad=rel, **_leer())
+    assert [x.name for x in k.dokumente][:4] == ["konzept-datei", "Marke.md", "bezug/Konzepte/Anderes.html",
+                                                 "bezug/Konzepte/Dritter.md"]
+    assert "Thema: Würfel erklärt" in k.dokumente[0].text
+
+
+def test_holen_bezuege_halten_das_budget(tmp_path, monkeypatch):
+    _, rel = _mit_bezuegen(tmp_path, monkeypatch, ["[[Konzepte/Anderes.html]]", "[[Konzepte/Dritter]]"])
+    weit = holen("Acme", "Schulung Mittelstand", konzept_pfad=rel, **_leer())
+    laenge = {x.name: len(x.text) for x in weit.dokumente}
+    # Platz fuer Konzept, Marke und den zweiten Bezug, nicht fuer den ersten: der erste faellt weg, der zweite bleibt
+    budget = laenge["konzept-datei"] + laenge["Marke.md"] + laenge["bezug/Konzepte/Dritter.md"] + 3
+    assert laenge["bezug/Konzepte/Anderes.html"] > 3
+    k = holen("Acme", "Schulung Mittelstand", budget=budget, konzept_pfad=rel, **_leer())
+    assert [x.name for x in k.dokumente] == ["konzept-datei", "Marke.md", "bezug/Konzepte/Dritter.md"]
+    assert sum(len(x.text) for x in k.dokumente) <= budget
+    assert "1 Bezug/Bezüge des Konzepts passen nicht ins Budget und fehlen" in k.hinweise
+    assert not any("Anderes" in h for h in k.hinweise)                             # ohne Namen
+
+
+def test_holen_bezug_auf_markenwissen_doppelt_nicht(tmp_path, monkeypatch):
+    _, rel = _mit_bezuegen(tmp_path, monkeypatch, ["[[companys/Acme/Marke]]", "[[companys/Acme/Markenhandbuch]]"])
+    k = holen("Acme", "Schulung Mittelstand Handbuch klar", budget=100_000, konzept_pfad=rel, **_leer())
+    namen = [x.name for x in k.dokumente]
+    assert namen.count("Marke.md") == 1 and "bezug/companys/Acme/Marke.md" not in namen    # Marke.md ist immer da
+    assert "bezug/companys/Acme/Markenhandbuch.md" in namen and "Markenhandbuch.md" not in namen
+
+
+def test_holen_mit_unlesbarem_bezug_vermerkt_ohne_namen(tmp_path, monkeypatch):
+    _, rel = _mit_bezuegen(tmp_path, monkeypatch, ["[[Konzepte/Fehlt Person]]", "[[Konzepte/Dritter]]"])
+    k = holen("Acme", "Schulung Mittelstand", konzept_pfad=rel, **_leer())
+    assert "bezug/Konzepte/Dritter.md" in _namen(k)
+    assert "1 Bezug/Bezüge des Konzepts nicht gelesen" in k.hinweise
+    assert not any("Person" in h for h in k.hinweise)
 
 def test_reservierter_name_wird_abgelehnt_vermerkt_und_aehnliche_namen_bleiben(tmp_path, monkeypatch, caplog):
     firma(tmp_path, monkeypatch)
