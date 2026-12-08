@@ -752,7 +752,9 @@ def app_bauen(speicher: Speicher, wer: Callable[[Request], Angemeldet],
                 continue
             klassen = klassen_fuer(speicher, ich, p)
             # Die kurze Form traegt kein vertrauliches Feld: nichts fuers Protokoll (sonst ein Eintrag je Laden).
-            ansicht, _ = _projekt(speicher, ich, p, abteilungen, klassen)
+            ansicht, gemeldet = _projekt(speicher, ich, p, abteilungen, klassen)
+            if gemeldet:  # nie ungeprotokolliert ausliefern; wie die Unterlage der Auskunft (500)
+                raise RuntimeError("Die kurze Form eines Projekts traegt ein vertrauliches Feld")
             projekte.append({**ansicht,
                              **felder.zeigen("rang", rang_felder(speicher, ich.org, reihe, p.id, namen), klassen)})
         return {"abteilung": _abteilung(abteilungen, abteilung_id), "projekte": projekte}

@@ -173,10 +173,11 @@ Mini-PC derselbe.
 3. **Weg prüfen**, auf dem Mini-PC: `curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:<Shim-Port>/` zeigt
    eine Antwort des Shims (einen Status über null, gleich welchen). Dieser Schritt liest nur und ändert nichts.
 4. **Diesen Schritt führt der Betreiber selbst aus:** den Schlüssel des Shims ablegen, auf dem Mini-PC (bash):
-   `( umask 077; IFS= read -rs w; printf '%s\n' "$w" > laufzeit/abo-schluessel; unset w )`, den Schlüssel als eine
+   `( umask 077; IFS= read -rs w && printf '%s\n' "$w" > laufzeit/abo-schluessel; unset w )`, den Schlüssel als eine
    Zeile einfügen und mit Enter abschließen. `read -s` zeigt ihn beim Einfügen nicht an, `printf` ist in bash
-   eingebaut (er steht in keiner Prozessliste). Der Wert erscheint nirgends und gehört nie ins Repo. Er verlässt
-   `laufzeit/` auf dem Mini-PC nie: Gelesen wird er nur im Container `portfolio` über `PORTFOLIO_ABO_SCHLUESSEL_FILE`.
+   eingebaut (er steht in keiner Prozessliste). Scheitert `read` (abgebrochen, keine Zeile), läuft wegen `&&` nichts
+   weiter, und keine leere Zeile überschreibt die Datei. Der Wert erscheint nirgends und gehört nie ins Repo.
+   Er verlässt `laufzeit/` auf dem Mini-PC nie: Gelesen wird er nur im Container `portfolio` über `PORTFOLIO_ABO_SCHLUESSEL_FILE`.
 5. **Eigenes Ja des Betreibers:** in `laufzeit/werte.env` `PORTFOLIO_ABO_URL=http://127.0.0.1:<Shim-Port>` eintragen.
    Das ändert nur die Datei; der Dienst liest sie beim Start in Stufe 5. Mit Adresse und ohne Schlüssel startet er
    nicht.
@@ -234,7 +235,7 @@ Programm-Schlüssel bekommen 403. Die drei Einstellungen stehen in `laufzeit/wer
     `PORTFOLIO_ADRESSE=https://<name-des-mini-pc-im-tailnet>:<Portfolio-Port> python -m spaces.portfolio.deploy.rauchprobe`.
     Erwartung: vier Zeilen mit `ok`. Dieser Schritt liest nur und ändert nichts.
 11. **Diesen Schritt führt der Betreiber selbst aus:** Rauchprobe mit der eigenen Anmeldung, auf dem Mini-PC (bash):
-    `( IFS= read -rs w; printf '%s\n' "$w" | docker exec -i portfolio python -m spaces.portfolio.deploy.rauchprobe --mit-anmeldung; unset w )`,
+    `( IFS= read -rs w && printf '%s\n' "$w" | docker exec -i portfolio python -m spaces.portfolio.deploy.rauchprobe --mit-anmeldung; unset w )`,
     dann den Wert einer eigenen Anmeldung beim Zugangsdienst (wie die App ihn als Bearer schickt) als eine Zeile
     einfügen und mit Enter abschließen. `read -s` zeigt ihn beim Einfügen nicht an; er steht in keinem Argument und in
     keiner Ausgabe. Erwartung: vierzehn Zeilen mit `ok`, darunter die Kopfzeilen jeder Seite

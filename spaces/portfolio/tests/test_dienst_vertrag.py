@@ -212,6 +212,27 @@ def test_zugriff_steht_im_protokoll(c, s):
     assert protokoll(s)[1:] == [(ida, weitere[0], "vertrag_verweis", f"/v1/projekte/{weitere[0]}")]
 
 
+def test_kurze_form_mit_vertraulichem_feld_scheitert(c, s, monkeypatch):
+    """Die kurze Form schreibt nichts ins Protokoll, weil sie kein vertrauliches Feld traegt. Ginge doch eines
+    durch (etwa nach einer Aenderung an `_projekt`), liefert der Dienst es nicht ungeprotokolliert aus, sondern
+    scheitert (500), wie die Unterlage der Auskunft."""
+    from spaces.portfolio import dienst
+    pid = mit_verweis(s)
+    echt = dienst._projekt
+
+    def mit_verweis_auch_kurz(speicher, ich, projekt, abteilungen, klassen, namen=None):
+        antwort, gemeldet = echt(speicher, ich, projekt, abteilungen, klassen, namen)
+        if namen is None and "vertraulich" in klassen and projekt.id == pid:
+            return {**antwort, "vertrag_verweis": projekt.vertrag_verweis}, (*gemeldet, "vertrag_verweis")
+        return antwort, gemeldet
+    monkeypatch.setattr(dienst, "_projekt", mit_verweis_auch_kurz)
+    for wer in ("Ida", "Gesa"):  # beteiligte Leitung, Geschaeftsfuehrung: beide duerften ihn sehen
+        liste = c(wer).get(f"/v1/portfolios/{kennung(s, 'IT')}")
+        assert liste.status_code == 500 and VERWEIS not in liste.text, liste.text
+    assert protokoll(s) == []
+    assert c("Ilja").get(f"/v1/portfolios/{kennung(s, 'IT')}").status_code == 200  # ohne `vertraulich`: nichts gemeldet
+
+
 def test_zugriffe_nur_geschaeftsfuehrung(c, s):
     pid = mit_verweis(s)
     for wer in ("Ida", "Kira", "Kemal", "Ilja"):  # Leitung, auch die Projektleitung: 403

@@ -163,6 +163,13 @@ def test_mitglied_zu_kennung(s):
     assert s.mitglied_zu_kennung(ORG, "member:unbekannt") is None
 
 
+def test_mitglied_zu_kennung_mit_unspeicherbarem_zeichen(s, zeichen):
+    """Nullzeichen und einzelne Surrogate: beide Speicher geben None, keiner scheitert an der Datenbank."""
+    for wert in (zugang("Ida") + zeichen, zeichen, f"member:{zeichen}ida"):
+        assert s.mitglied_zu_kennung(ORG, wert) is None, repr(wert)
+    assert s.mitglied_zu_kennung(ORG, zugang("Ida")).name == "Ida"
+
+
 def test_mitglied_anlegen_kennung_nur_einmal(s):
     with pytest.raises(Doppelt):
         s.mitglied_anlegen(ORG, "Zweite Ida", kennung(s, "IT"), "mitarbeit", zugang_kennung=zugang("Ida"))

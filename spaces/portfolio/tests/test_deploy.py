@@ -448,8 +448,10 @@ def test_runbook_schluessel_bleibt_beim_betreiber() -> None:
     assert text.count("> laufzeit/abo-schluessel") == 1
     assert "nie ins Repo" in selbst[0]
     # Beim Einfuegen steht der Wert nicht auf dem Bildschirm: `read -s` statt `cat >` oder einer Eingabe mit Echo, und
-    # weiter nur ueber das eingebaute `printf` (in keiner Prozessliste).
-    lesen = r"""IFS= read -rs w; printf '%s\n' "$w" """
+    # weiter nur ueber das eingebaute `printf` (in keiner Prozessliste). `&&`: scheitert `read` (abgebrochen, keine
+    # Eingabe), laeuft nichts weiter, und keine leere Zeile ueberschreibt die Datei.
+    lesen = r"""IFS= read -rs w && printf '%s\n' "$w" """
+    assert "read -rs w;" not in text
     for schritt in selbst:
         assert lesen in schritt and "unset w )" in schritt, schritt[:80]
     assert lesen + "> laufzeit/abo-schluessel" in selbst[0]

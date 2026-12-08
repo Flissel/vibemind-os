@@ -93,6 +93,7 @@ from spaces.portfolio.modell import (
     Vorziehen,
     Ziel,
     Zugriff,
+    hat_nullzeichen,
 )
 from spaces.portfolio.speicher import (
     _ORG_VERLAUF_MAX,
@@ -1017,7 +1018,7 @@ class PgSpeicher:
 
     def mitglied_zu_kennung(self, org: str, kennung: str) -> Mitglied | None:
         """Das Mitglied mit dieser Zugangskennung, oder None (Anwaerter, unbekannt oder andere Organisation)."""
-        if not isinstance(kennung, str) or not kennung or "\x00" in kennung:
+        if not isinstance(kennung, str) or not kennung or hat_nullzeichen(kennung):  # auch einzelne Surrogate
             return None
         with self._lesen() as conn:
             r = _eine(conn, "select id, name, abteilung_id, stufe, zugang_kennung from portfolio.mitglied"
