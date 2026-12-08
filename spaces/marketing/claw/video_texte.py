@@ -749,7 +749,7 @@ def video_pruefen(szenen: dict[int, dict], vorher: list[str] | None = None,
         if len(set(folge)) == 1:
             fehler.setdefault(nr, []).append(f"Das Bild nutzt nur die Vorlage {folge[0]}; nimm mindestens zwei "
                                              "verschiedene.")
-        if folge and davor and folge == davor[1]:
+        if folge and davor and davor[0] == nr - 1 and folge == davor[1]:     # nur direkte Nachbarn, keine Luecke
             fehler.setdefault(nr, []).append(f"Das Bild hat dieselbe Folge von Vorlagen wie Szene {davor[0]} "
                                              f"({', '.join(folge)}); wähle eine andere.")
         davor = (nr, folge)

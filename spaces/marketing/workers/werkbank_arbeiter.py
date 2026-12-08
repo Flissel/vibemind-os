@@ -499,6 +499,9 @@ def _texte(c: _Lauf, werk: dict) -> str | None:
         gruppen = [neu[i:i + BLOCK] for i in range(0, len(neu), BLOCK)] + [[s] for s in zeilen if s.get("rueckgabe_von")]
         durchgefallen: list[tuple[dict, list[str]]] = []
         folgen = _fertige_folgen(werk)                     # nr -> Vorlagen-Folge der Szenen mit Text am Tor
+        # Szenen, die nur die Pruefung ueber den Block zurueckschickte: ihre erste Antwort hat `_bewerten` bestanden
+        # und bleibt als Ersatz, falls die Nachfrage nichts Abgebbares bringt. Diese Pruefung gibt nie eine Szene auf.
+        ersatz: dict[str, dict] = {}
         for gruppe in gruppen:
             antworten = _szenen_fragen(c, werk, ktx, gruppe, None)
             fehler_je = {z["nr"]: _bewerten(z, antworten.get(z["nr"]), auftrag, ktx, konzept) for z in gruppe}
@@ -508,6 +511,8 @@ def _texte(c: _Lauf, werk: dict) -> str | None:
             for zeile in gruppe:
                 nr = zeile["nr"]
                 if fehler_je[nr]:
+                    if nr in bestanden:
+                        ersatz[str(zeile["id"])] = bestanden[nr]
                     durchgefallen.append((zeile, fehler_je[nr]))
                 elif _abgeben_oder_durchfallen(c, zeile, bestanden[nr], durchgefallen):
                     abgegeben += 1
@@ -521,10 +526,16 @@ def _texte(c: _Lauf, werk: dict) -> str | None:
             for zeile, _alt in stapel:
                 szene = antworten.get(zeile["nr"])
                 fehler = _bewerten(zeile, szene, auftrag, ktx, konzept)
+                versuch: list[tuple[dict, list[str]]] = []
                 if not fehler:
-                    abgegeben += _abgeben_oder_durchfallen(c, zeile, szene, endgueltig)
+                    abgegeben += _abgeben_oder_durchfallen(c, zeile, szene, versuch)
                 else:
-                    endgueltig.append((zeile, fehler))
+                    versuch.append((zeile, fehler))
+                erste = ersatz.get(str(zeile["id"]))
+                if versuch and erste is not None:          # Nachfrage fehlt, faellt durch oder 422: erste Antwort
+                    versuch = []
+                    abgegeben += _abgeben_oder_durchfallen(c, zeile, erste, versuch)
+                endgueltig += versuch
     except BudgetErschoepft:
         _budget_getroffen(c, werk)
         return "budget"
