@@ -11,6 +11,8 @@ der unmaskiert auf der Seite landet; deutsche Gruppennamen auf der englischen Se
 """
 from __future__ import annotations
 
+import re
+
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -87,6 +89,9 @@ def test_stand_zaehlt():
     offen = [p["schluessel"] for p in g["auftritt"]["punkte"] if not p["gefuellt"]]
     assert offen == ["Bildstil"]
     assert [p["art"] for p in g["auftritt"]["punkte"]] == ["logo", "farben", "schriften", "abschnitt", "wert"]
+    assert [p["im_blatt"] for p in g["auftritt"]["punkte"]] == [True, True, True, False, True]
+    assert [p["im_blatt"] for p in g["stimme"]["punkte"]] == [False, False, False, False, True]
+    assert not any(p["im_blatt"] for s in ("inhalt", "recht") for p in g[s]["punkte"])
     assert (g["stimme"]["fertig"], g["stimme"]["gesamt"]) == (2, 5)
     assert (g["inhalt"]["fertig"], g["inhalt"]["gesamt"]) == (5, 8)
     assert (g["recht"]["fertig"], g["recht"]["gesamt"]) == (2, 3)
@@ -107,6 +112,27 @@ def test_stand_wirft_nie():
                                 {"impressum": {"a": 1}}, True)
     assert sum(g["fertig"] for g in fremd) == 1                  # nur das Logo
     assert marke_ansicht.vollstaendig([]) == (0, 0)
+
+
+def test_ungueltige_werte_zaehlen_nicht(c, d):
+    def gefuellt(werte: dict) -> dict:
+        auftritt = marke_ansicht.stand(werte, {}, {}, False)[0]
+        return {p["schluessel"]: p["gefuellt"] for p in auftritt["punkte"]}
+    # Farbe nur nach der Regel von huelle.farbfeld, Schrift nur als bekannte Kennung
+    assert gefuellt({"akzent": "red", "schrift_anzeige": "inter", "schrift_text": "<b>"}) == {
+        "logo": False, "farben": False, "schriften": False, "Bildstil": False, "webseite": False}
+    erkannt = gefuellt({"akzent": " #C2185B ", "schrift_text": "dm-sans"})
+    assert erkannt["farben"] and erkannt["schriften"]
+    roh = beispiel()
+    roh["spiegel"]["gestalt"] = {"akzent": "red", "schriften": {"anzeige": "inter"}}
+    d["marke"] = roh
+    r = c.get(SEITE, headers=H)
+    auftritt = _gruppe_html(r.text, "auftritt")
+    assert '<span class="stand">1 von 5</span>' in auftritt                    # nur die Webseite
+    offen = auftritt.split('<p class="offen">', 1)[1]
+    assert "Logo" in offen and "Farben" in offen and "Schriften" in offen
+    blatt = r.text.split('class="markenblatt"', 1)[1].split("</section>", 1)[0]
+    assert "inter" not in blatt and 'fill="red"' not in r.text
 
 
 # --- Seite --------------------------------------------------------------------------------------
@@ -154,13 +180,60 @@ def test_rechtsangaben_eingeklappt(c, d):
     recht = _gruppe_html(r.text, "recht")
     assert '<details class="aufklapp recht">' in recht and '<details class="aufklapp recht" open' not in recht
     assert "Alpha GmbH, Beispielweg 1" in recht.split('<details class="aufklapp recht">', 1)[1]
-    assert "noch nicht vollständig" in recht.split("<summary>", 1)[1].split("</summary>", 1)[0]
+
+
+def _summary(text: str) -> str:
+    return _gruppe_html(text, "recht").split("<summary>", 1)[1].split("</summary>", 1)[0]
+
+
+def test_rechtsangaben_ueberschrift_nur_pflichtteil(c, d):
+    # Pflichtteil vollstaendig, nur der Profil-Abschnitt "Kontakt und Impressum" fehlt
+    r = c.get(SEITE, headers=H)
+    assert _summary(r.text) == "Rechtsangaben ansehen (vollständig)"
+    recht = _gruppe_html(r.text, "recht")
+    assert '<span class="stand">2 von 3</span>' in recht
+    assert "Kontakt und Impressum" in recht.split('<p class="offen">', 1)[1]
+    c.cookies.set(sprache.COOKIE, "en")
+    assert _summary(c.get(SEITE, headers=H).text) == "Show legal details (complete)"
+    # Impressum fehlt: die Ueberschrift nennt es
     roh = beispiel()
-    roh["profil"]["abschnitte"]["Kontakt und Impressum"] = "Telefon im Laden."
+    roh["pflichtteil"]["impressum"] = ""
     d["marke"] = roh
-    recht = _gruppe_html(c.get(SEITE, headers=H).text, "recht")
-    summary = recht.split("<summary>", 1)[1].split("</summary>", 1)[0]
-    assert "vollständig" in summary and "nicht" not in summary
+    assert _summary(c.get(SEITE, headers=H).text) == "Show legal details (missing: Imprint)"
+    c.cookies.set(sprache.COOKIE, "de")
+    assert _summary(c.get(SEITE, headers=H).text) == "Rechtsangaben ansehen (es fehlt: Impressum)"
+
+
+def test_auftritt_wiederholt_das_markenblatt_nicht(c, d):
+    roh = beispiel()
+    roh["profil"]["abschnitte"].update({n: "Text" for n in ABSCHNITT_REIHENFOLGE})
+    d["marke"] = roh
+    r = c.get(SEITE, headers=H)
+    auftritt = _gruppe_html(r.text, "auftritt")
+    assert auftritt.count('class="vorhanden"') == 1
+    assert '<p class="vorhanden">Im Markenblatt: Logo, Farben, Schriften, Webseite</p>' in auftritt
+    assert re.search(r"#[0-9A-Fa-f]{6}", auftritt) is None
+    for wiederholt in ("Playfair Display", "DM Sans", "https://beispiel.test", "<dt>Logo", "<dt>Farben"):
+        assert wiederholt not in auftritt, wiederholt
+    assert "<dt>Bildstil</dt>" in auftritt                                  # Textpunkte bleiben
+    stimme = _gruppe_html(r.text, "stimme")
+    assert '<p class="vorhanden">Im Markenblatt: Sprechstimme</p>' in stimme and "warm und ruhig" not in stimme
+    assert "<dt>Ton</dt>" in stimme
+    blatt = r.text.split('class="markenblatt"', 1)[1].split("</section>", 1)[0]
+    for gezeigt in ("Playfair Display", "DM Sans", "https://beispiel.test", "#c2185b", "warm und ruhig", LOGO):
+        assert gezeigt in blatt, gezeigt
+    # nur die gefuellten werden genannt, offene stehen weiter in "Noch offen"
+    roh["spiegel"]["gestalt"].pop("logo")
+    roh["profil"]["werte"]["webseite"] = ""
+    r = c.get(SEITE, headers=H)
+    auftritt = _gruppe_html(r.text, "auftritt")
+    assert '<p class="vorhanden">Im Markenblatt: Farben, Schriften</p>' in auftritt
+    assert "Logo, Webseite" in auftritt.split('<p class="offen">', 1)[1]
+    c.cookies.set(sprache.COOKIE, "en")
+    auftritt = _gruppe_html(c.get(SEITE, headers=H).text, "auftritt")
+    assert '<p class="vorhanden">On the brand sheet: Colours, Fonts</p>' in auftritt
+    d["marke"] = {}
+    assert 'class="vorhanden"' not in c.get(SEITE, headers=H).text
 
 
 def test_marke_ohne_profil_laedt(c, d):

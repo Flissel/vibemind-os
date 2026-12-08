@@ -2,8 +2,9 @@
 
 Das Markenblatt zeigt auf einen Blick, wie die Marke aussieht: Logo, die vier Farben gross, die Schriften mit
 ihrem lesbaren Namen, Sprechstimme und Webseite. Darunter die Gruppen Auftritt, Stimme, Inhalt und Recht und
-Kontakt, je mit "x von y": gefuellte Punkte offen, alle leeren Punkte einer Gruppe in genau einer Zeile mit
-Aufforderung, die Rechtsangaben eingeklappt. Abschnittsnamen sind Inhalt und bleiben in ihrer Sprache.
+Kontakt, je mit "x von y": gefuellte Textpunkte offen, was das Markenblatt schon zeigt nur in einer Zeile genannt,
+alle leeren Punkte einer Gruppe in genau einer Zeile mit Aufforderung, die Rechtsangaben eingeklappt (ihre
+Ueberschrift spricht nur vom Pflichtteil). Abschnittsnamen sind Inhalt und bleiben in ihrer Sprache.
 
 Modell (GRUPPEN, stand, vollstaendig) und Darstellung (markenblatt_html, gruppen_html). marke.py ruft beides
 ueber profil_html; profil_quelle und formular_werte bleiben dort (Import im Rumpf gegen Kreisimporte)."""
@@ -24,6 +25,8 @@ GRUPPEN: tuple[tuple[str, tuple[str, ...], tuple[str, ...]], ...] = (
                     "Fakten und Zahlen", "Kanäle")),
     ("recht", (), ("Kontakt und Impressum",)),
 )
+# Punkte, deren Inhalt das Markenblatt oben zeigt: die Gruppe nennt sie nur in einer Zeile, statt sie zu wiederholen
+IM_BLATT_ARTEN = frozenset({"logo", "farben", "schriften", "wert"})
 FARBEN = ("akzent", "zweitfarbe", "grund", "text")
 SCHRIFT_ARTEN = (("schrift_anzeige", "s_anzeige"), ("schrift_text", "s_text"))
 FARBE_KANTE = 56
@@ -47,14 +50,14 @@ TEXTE = {
         "p_logo": "Logo", "p_farben": "Farben", "p_schriften": "Schriften", "p_webseite": "Webseite",
         "p_stimme": "Sprechstimme", "p_impressum": "Impressum", "p_abmelde_hinweis": "Abmeldehinweis",
         "p_vermittlerangaben": "Vermittlerangaben",
-        "oben_im_blatt": "Steht oben im Markenblatt.",
+        "im_blatt": "Im Markenblatt: {was}",
         "offen": "Noch offen: {was} → {ruf}",
         "ruf_auftritt": "Erzähl dem Assistenten im Chat, wie deine Marke aussieht.",
         "ruf_stimme": "Erzähl dem Assistenten im Chat, wie deine Marke spricht.",
         "ruf_inhalt": "Erzähl dem Assistenten im Chat, wer ihr seid und was ihr anbietet.",
         "ruf_recht": "Gib die Angaben dem Assistenten im Chat.",
         "recht_voll": "Rechtsangaben ansehen (vollständig)",
-        "recht_offen": "Rechtsangaben ansehen (noch nicht vollständig)",
+        "recht_fehlt": "Rechtsangaben ansehen (es fehlt: {was})",
     },
     "en": {
         "blatt": "Brand sheet",
@@ -74,14 +77,14 @@ TEXTE = {
         "p_logo": "Logo", "p_farben": "Colours", "p_schriften": "Fonts", "p_webseite": "Website",
         "p_stimme": "Speaking voice", "p_impressum": "Imprint", "p_abmelde_hinweis": "Unsubscribe notice",
         "p_vermittlerangaben": "Intermediary details",
-        "oben_im_blatt": "Shown above in the brand sheet.",
+        "im_blatt": "On the brand sheet: {was}",
         "offen": "Still missing: {was} → {ruf}",
         "ruf_auftritt": "Tell the assistant in the chat what your brand looks like.",
         "ruf_stimme": "Tell the assistant in the chat how your brand speaks.",
         "ruf_inhalt": "Tell the assistant in the chat who you are and what you offer.",
         "ruf_recht": "Give the details to the assistant in the chat.",
         "recht_voll": "Show legal details (complete)",
-        "recht_offen": "Show legal details (not complete yet)",
+        "recht_fehlt": "Show legal details (missing: {was})",
     },
 }
 
@@ -103,16 +106,19 @@ def _absatz(text: str) -> str:
 # --- Modell -------------------------------------------------------------------------------------
 
 def stand(werte: dict, abschnitte: dict, pflichtteil: dict, hat_logo: bool) -> list[dict]:
-    """Je Gruppe ihre Punkte (gefuellt oder nicht) und "fertig von gesamt". Rein, wirft nie."""
+    """Je Gruppe ihre Punkte (gefuellt oder nicht, im Markenblatt gezeigt oder nicht) und "fertig von gesamt".
+    Farben und Schriften zaehlen nur, wenn das Markenblatt sie auch zeigen kann. Rein, wirft nie."""
     def punkt(schluessel: str, art: str, gefuellt) -> dict:
-        return {"schluessel": schluessel, "art": art, "gefuellt": bool(gefuellt)}
+        return {"schluessel": schluessel, "art": art, "gefuellt": bool(gefuellt), "im_blatt": art in IM_BLATT_ARTEN}
 
+    schriften = [_schrift(_text(werte, feld)) for feld, _ in SCHRIFT_ARTEN]
     aus = []
     for schluessel, _felder, namen in GRUPPEN:
         teile = [punkt(n, "abschnitt", _text(abschnitte, n)) for n in namen]
         if schluessel == "auftritt":
-            punkte = [punkt("logo", "logo", hat_logo is True), punkt("farben", "farben", _text(werte, "akzent")),
-                      punkt("schriften", "schriften", _text(werte, "schrift_anzeige") or _text(werte, "schrift_text")),
+            punkte = [punkt("logo", "logo", hat_logo is True),
+                      punkt("farben", "farben", farbfeld(_text(werte, "akzent"))),
+                      punkt("schriften", "schriften", any(schriften)),
                       *teile, punkt("webseite", "wert", _text(werte, "webseite"))]
         elif schluessel == "stimme":
             punkte = [*teile, punkt("stimme", "wert", _text(werte, "stimme"))]
@@ -148,11 +154,10 @@ def _logos(d: dict) -> list[tuple[str, str]]:
 
 
 def _schrift(name: str) -> str:
-    """Lesbarer Familienname ("Playfair Display"); eine unbekannte, aber gueltige Kennung bleibt stehen."""
-    from spaces.marketing.api.oberflaeche import marke
-    if not isinstance(name, str) or not marke._SCHRIFT.fullmatch(name):
+    """Lesbarer Familienname ("Playfair Display") einer bekannten Kennung, sonst ""."""
+    if not isinstance(name, str) or name not in SCHRIFTEN:
         return ""
-    return str(_dict(SCHRIFTEN.get(name)).get("familie") or name)
+    return str(_dict(SCHRIFTEN[name]).get("familie") or "")
 
 
 def _werte(d: dict) -> tuple[dict, dict, dict]:
@@ -171,7 +176,7 @@ def _farbe_gross(k: Kontext, name: str, wert: str) -> str:
     n = FARBE_KANTE
     return (f'<figure class="farbe-blatt"><svg class="farbe-gross" width="{n}" height="{n}" viewBox="0 0 {n} {n}" '
             f'aria-hidden="true"><rect width="{n}" height="{n}" rx="10" fill="{wert}" stroke="#8888"/></svg>'
-            f'<figcaption>{e(k.t(TEXTE, "f_" + name))}<span class="meta">{e(wert)}</span></figcaption></figure>')
+            f'<figcaption>{e(k.t(TEXTE, "f_" + name))} <span class="meta">{e(wert)}</span></figcaption></figure>')
 
 
 def markenblatt_html(k: Kontext, d: dict) -> str:
@@ -220,21 +225,9 @@ def _punkt_name(k: Kontext, p: dict) -> str:
     return p["schluessel"] if p["art"] == "abschnitt" else k.t(TEXTE, "p_" + p["schluessel"])
 
 
-def _punkt_text(k: Kontext, p: dict, werte: dict, abschnitte: dict, pflicht: dict) -> str:
-    """Was zu einem gefuellten Punkt auf der Seite steht (schon maskiert)."""
-    art, s = p["art"], p["schluessel"]
-    if art == "logo":
-        return e(k.t(TEXTE, "oben_im_blatt"))
-    if art == "farben":                         # nur gueltige Farben, wie im Markenblatt
-        return e(", ".join(f'{k.t(TEXTE, "f_" + n)} {werte[n]}' for n in FARBEN if farbfeld(werte.get(n))))
-    if art == "schriften":                      # nur gueltige Kennungen, als Familienname
-        return e(", ".join(k.t(TEXTE, a, name=_schrift(werte.get(f, ""))) for f, a in SCHRIFT_ARTEN
-                           if _schrift(werte.get(f, ""))))
-    if art == "wert":
-        return _absatz(_text(werte, s))
-    if art == "pflicht":
-        return _absatz(_text(pflicht, s))
-    return _absatz(_text(abschnitte, s))
+def _punkt_text(p: dict, abschnitte: dict, pflicht: dict) -> str:
+    """Text eines gefuellten Punkts, der nicht im Markenblatt steht (schon maskiert)."""
+    return _absatz(_text(pflicht if p["art"] == "pflicht" else abschnitte, p["schluessel"]))
 
 
 def _weitere_abschnitte(d: dict, abschnitte: dict) -> list[str]:
@@ -255,14 +248,18 @@ def gruppen_html(k: Kontext, d: dict, aendern: str | None = None,
     teile = []
     for g in stand(werte, abschnitte, pflicht, bool(_logos(d))):
         s = g["gruppe"]
-        eintraege = [f'<dt>{e(_punkt_name(k, p))}</dt><dd>{_punkt_text(k, p, werte, abschnitte, pflicht)}</dd>'
-                     for p in g["punkte"] if p["gefuellt"]]
+        im_blatt = ", ".join(_punkt_name(k, p) for p in g["punkte"] if p["gefuellt"] and p["im_blatt"])
+        vorhanden = f'<p class="vorhanden">{e(k.t(TEXTE, "im_blatt", was=im_blatt))}</p>' if im_blatt else ""
+        eintraege = [f'<dt>{e(_punkt_name(k, p))}</dt><dd>{_punkt_text(p, abschnitte, pflicht)}</dd>'
+                     for p in g["punkte"] if p["gefuellt"] and not p["im_blatt"]]
         if s == "inhalt":
             eintraege += [f'<dt>{e(n)}</dt><dd>{_absatz(_text(abschnitte, n))}</dd>'
                           for n in _weitere_abschnitte(d, abschnitte)]
         liste = f'<dl class="punkte">{"".join(eintraege)}</dl>' if eintraege else ""
         if s == "recht" and liste:
-            kopf = k.t(TEXTE, "recht_voll" if g["fertig"] == g["gesamt"] else "recht_offen")
+            # Die Ueberschrift spricht nur vom Pflichtteil; der Profil-Abschnitt zaehlt im Stand und in "Noch offen"
+            fehlt = ", ".join(_punkt_name(k, p) for p in g["punkte"] if p["art"] == "pflicht" and not p["gefuellt"])
+            kopf = k.t(TEXTE, "recht_fehlt", was=fehlt) if fehlt else k.t(TEXTE, "recht_voll")
             liste = f'<details class="aufklapp recht"><summary>{e(kopf)}</summary>{liste}</details>'
         leer = ", ".join(_punkt_name(k, p) for p in g["punkte"] if not p["gefuellt"])
         offen = (f'<p class="offen">{e(k.t(TEXTE, "offen", was=leer, ruf=k.t(TEXTE, "ruf_" + s)))}</p>'
@@ -270,5 +267,5 @@ def gruppen_html(k: Kontext, d: dict, aendern: str | None = None,
         extra = formular(s) if formular is not None and aendern == s and s != "recht" else ""
         zahl = k.t(TEXTE, "x_von_y", fertig=g["fertig"], gesamt=g["gesamt"])
         teile.append(f'<section class="gruppe" id="gruppe-{s}"><h2>{e(k.t(TEXTE, "g_" + s))} '
-                     f'<span class="stand">{e(zahl)}</span></h2>{liste}{offen}{extra}</section>')
+                     f'<span class="stand">{e(zahl)}</span></h2>{vorhanden}{liste}{offen}{extra}</section>')
     return "".join(teile)

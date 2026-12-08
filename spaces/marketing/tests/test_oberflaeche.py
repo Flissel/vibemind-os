@@ -592,9 +592,10 @@ def test_marke_profil(c, a):
     r = c.get("/oberflaeche/marke", headers=H)
     assert ("marke", "alpha") in a.aufrufe
     assert "<h1>Marke · Alpha GmbH</h1>" in r.text
-    assert 'fill="#c2185b"' in r.text and "Akzent #c2185b" in r.text and "Fläche #fce4ec" in r.text
-    assert "Text red" not in r.text                         # keine gueltige Farbe, kein Feld
-    assert "Überschriften: inter" in r.text and "&lt;b&gt;" not in r.text
+    assert 'fill="#c2185b"' in r.text and 'Akzent <span class="meta">#c2185b</span>' in r.text  # Markenblatt
+    assert 'Fläche <span class="meta">#fce4ec</span>' in r.text
+    assert "Text red" not in r.text and ">red<" not in r.text   # keine gueltige Farbe, kein Feld
+    assert "Überschriften: " not in r.text and "&lt;b&gt;" not in r.text   # unbekannte Schrift, kaputte Kennung
     assert f'<img src="{LOGO}"' in r.text and "javascript:" not in r.text
     assert "Stand: 2026-11-20" in r.text and "Marke.md: text ungültig" in r.text
     assert "warm" in r.text and "Alpha GmbH, Musterweg 1" in r.text
@@ -611,14 +612,17 @@ def test_marke_englisch_und_spiegelfehler(c, a):
     d["spiegel"]["fehler"] = "Logo zu gross"
     a.marke = d
     r = c.get("/oberflaeche/marke", headers={**H, "Accept-Language": "en"})
-    assert "Accent #c2185b" in r.text and "Legal and contact" in r.text and "Imprint" in r.text
+    assert 'Accent <span class="meta">#c2185b</span>' in r.text and "Legal and contact" in r.text
+    assert "Imprint" in r.text
     assert "Mirror out of date since 20 Nov 2026: Logo zu gross" in r.text
 
 
 def test_marke_leer(c, a):
     a.marke = {"name": "Beta AG"}
     r = c.get("/oberflaeche/marke", headers=H)
-    assert r.status_code == 200 and "Noch kein Branding" in r.text and "Stimme, Sprechstimme → " in r.text
+    assert r.status_code == 200 and "Noch kein Branding" in r.text
+    stimme = r.text.split('id="gruppe-stimme"', 1)[1].split("</section>", 1)[0]
+    assert "Sprechstimme" in stimme.split('<p class="offen">Noch offen: ', 1)[1].split("</p>", 1)[0]
 
 
 def _reel(titel, status, **mehr):

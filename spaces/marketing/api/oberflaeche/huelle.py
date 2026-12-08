@@ -858,6 +858,7 @@ dl.punkte dd { margin: 2px 0 0; color: var(--leise); max-width: 72ch; }
 p.offen { margin: 10px 0 0; padding: .5rem .8rem; border-left: 3px solid var(--linie); background: var(--flaeche2);
   border-radius: 0 10px 10px 0; font-size: .9rem; color: var(--leise); }
 details.aufklapp.recht { margin: 4px 0 0; }
+p.vorhanden { margin: 0 0 6px; font-size: .88rem; color: var(--leise); }
 """
 
 
