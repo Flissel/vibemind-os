@@ -9,6 +9,10 @@
 --       - ein Higgsfield-Clip auf bestellt steht (bei Higgsfield bezahlt und in Arbeit; 102 legt die Leihe nach dem
 --         Vermerken der Nummer absichtlich in die Vergangenheit),
 --       - ein Auftrag der Marke an Marketing im Auftragsbuch ausgeliehen ist (in_arbeit, vergeben_bis in der Zukunft).
+--     Vor dieser Pruefung sperrt die Funktion die Auftragszeilen der Marke an Marketing in denselben Staenden, die sie
+--     spaeter schliesst (FOR UPDATE): auftrag.naechster/video_naechster vergeben mit SKIP LOCKED (096:115, 101:189)
+--     und koennen so zwischen Pruefung und Schliessen keine Leihe mehr vergeben; eine schon vergebene sieht die
+--     Pruefung.
 --   * Geloescht werden Clips, Vorschlaege, Szenen und Werke der Marke, Kinder vor Eltern. Die Zeilen im
 --     Auftragsbuch (auftrag.auftraege) bleiben stehen: das Buch gehoert allen Laeden, nicht der Marke.
 --   * Offene Auftraege der Marke an Marketing werden aber mit dem Grund 'Marke geloescht' auf fehler gesetzt, mit
@@ -46,6 +50,9 @@ BEGIN
   IF coalesce(cardinality(m.verteiler), 0) > 0 THEN
     RAISE EXCEPTION 'Marke versendet ueber einen Laden (Verteiler %) - erst den Verteiler leeren', m.verteiler;
   END IF;
+  -- Auftragszeilen sperren, bevor geprueft wird: naechster/video_naechster ueberspringen sie dann (SKIP LOCKED)
+  PERFORM 1 FROM auftrag.auftraege WHERE mandant = p_mandant AND an = 'marketing'
+     AND stand IN ('offen', 'in_arbeit', 'werkbank', 'erzeugt', 'wartet_freigabe') FOR UPDATE;
   IF EXISTS (SELECT 1 FROM marketing.bild_auftraege b JOIN marketing.inhalte i ON i.id = b.inhalt
               WHERE i.mandant = p_mandant AND b.status = 'in_arbeit')
      OR EXISTS (SELECT 1 FROM marketing.chat_auftraege c JOIN marketing.inhalte i ON i.id = c.inhalt

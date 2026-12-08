@@ -2,9 +2,10 @@
 -- (104 + verify_104 in einer Transaktion mit ROLLBACK) - nie gegen die echte Datenbank ausfuehren.
 -- Probe-Marke probe_104 mit einem Werk-Auftrag im Auftragsbuch (werkbank), einem Werk, einer Szene, einem Vorschlag
 -- und einem Clip; dazu Auftraege der Marke (offen, in_arbeit mit abgelaufener Leihe, erzeugt, wartet_freigabe,
--- fertig, an sales) und einer anderen Marke (probe_104_andere). now() steht in der Transaktion still: die Leihen werden per UPDATE gesetzt
--- und wieder entfernt. Laeuft als Rolle supabase_admin wie die Pult-API (dort Superuser: beweist nichts fuer
--- schwaechere Rollen).
+-- fertig, an sales) und einer anderen Marke (probe_104_andere). now() steht in der Transaktion still: die Leihen
+-- werden per UPDATE gesetzt und wieder entfernt. Laeuft als Rolle supabase_admin wie die Pult-API (dort
+-- Superuser: beweist nichts fuer schwaechere Rollen). Die Zeilensperre vor der Pruefung (FOR UPDATE) braucht
+-- eine zweite Sitzung und ist hier nicht pruefbar; sie steht im statischen Test.
 DO $$
 DECLARE a uuid := gen_random_uuid(); o_offen uuid := gen_random_uuid(); o_alt uuid := gen_random_uuid();
         o_erzeugt uuid := gen_random_uuid(); o_frei uuid := gen_random_uuid();

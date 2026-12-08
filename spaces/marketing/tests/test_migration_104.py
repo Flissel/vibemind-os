@@ -156,6 +156,31 @@ def test_offene_auftraege_der_marke_werden_geschlossen_nicht_geloescht():
         "GET DIAGNOSTICS k = ROW_COUNT; n := n || jsonb_build_object('auftraege_geschlossen', k);")
 
 
+def _staende(anweisung: str) -> list[str]:
+    m = re.search(r"stand IN \(([^)]*)\)", anweisung)
+    assert m, anweisung
+    return re.findall(r"'(\w+)'", m.group(1))
+
+
+def test_auftragszeilen_werden_vor_der_pruefung_gesperrt():
+    # Sonst vergibt auftrag.naechster / video_naechster (FOR UPDATE SKIP LOCKED) zwischen Pruefung und UPDATE
+    # eine Leihe, und das UPDATE schliesst einen Auftrag, an dem gerade gearbeitet wird.
+    r = re.sub(r"\s+", " ", _rumpf(_sql()))
+    sperren = re.findall(r"PERFORM 1 FROM auftrag\.auftraege\b[^;]*;", r)
+    assert len(sperren) == 1, sperren
+    p = sperren[0]
+    assert p.startswith(
+        "PERFORM 1 FROM auftrag.auftraege WHERE mandant = p_mandant AND an = 'marketing' AND stand IN (")
+    assert p.endswith(") FOR UPDATE;")
+    assert "SKIP LOCKED" not in p and "NOWAIT" not in p
+    # dieselben Staende wie das Schliessen
+    assert _staende(p) == _staende(_schliessen(r))
+    # nach der Verteiler-Pruefung, direkt vor dem IF EXISTS der Sperre
+    stelle = r.index(p)
+    assert r.index("erst den Verteiler leeren") < stelle
+    assert r[stelle + len(p):].lstrip().startswith("IF EXISTS (SELECT 1 FROM marketing.bild_auftraege")
+
+
 def test_verify_104_inhalt():
     v = VERIFY.read_text(encoding="utf-8")
     kopf = v.split("DO $$", 1)[0]
