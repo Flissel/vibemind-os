@@ -10,11 +10,18 @@
 --         Vermerken der Nummer absichtlich in die Vergangenheit),
 --       - ein Auftrag der Marke an Marketing im Auftragsbuch ausgeliehen ist (in_arbeit, vergeben_bis in der Zukunft).
 --   * Geloescht werden Clips, Vorschlaege, Szenen und Werke der Marke, Kinder vor Eltern. Die Zeilen im
---     Auftragsbuch (auftrag.auftraege) bleiben stehen: das Buch gehoert allen Laeden, nicht der Marke. Offene und
---     laufende Auftraege der Marke an Marketing werden aber mit dem Grund 'Marke geloescht' auf fehler gesetzt
---     (Zahl unter auftraege_geschlossen) - sonst nimmt der Arbeiter sie wieder und legt ueber video_werk_beginnen
---     Werkbank-Zeilen fuer eine Marke an, die es nicht mehr gibt.
--- Rechte: wie 094 - kein SECURITY DEFINER, keine eigenen GRANTs (die Pult-API laeuft als Eigentuemerin).
+--     Auftragsbuch (auftrag.auftraege) bleiben stehen: das Buch gehoert allen Laeden, nicht der Marke.
+--   * Offene Auftraege der Marke an Marketing werden aber mit dem Grund 'Marke geloescht' auf fehler gesetzt, mit
+--     Eintrag im Verlauf wie auftrag.naechster in 096 (Zahl unter auftraege_geschlossen). Auftraege der Marke an
+--     andere Bereiche bleiben unberuehrt. Geschlossen werden die Staende
+--       - offen, in_arbeit: sonst nimmt der Arbeiter sie wieder und legt ueber video_werk_beginnen (099:192-196)
+--         Werkbank-Zeilen fuer eine Marke an, die es nicht mehr gibt;
+--       - erzeugt, wartet_freigabe: sonst legt der Auftrags-Bote in Sales fuer ein Video einen Freigabe-Eintrag an
+--         bzw. wartet auf ihn, dessen Seite das Werk liest (api/werkbank.py:986-987 antwortet dann 404), und prueft
+--         ein Reel gegen die Reels der Marke, die hier geloescht werden (sales-claw auftrag_bote.py:158-161,
+--         reel_teilen.py:45-55). 096/098 erlauben erzeugt -> fehler und wartet_freigabe -> fehler.
+-- Rechte: wie 094 - kein SECURITY DEFINER, keine eigenen GRANTs. Aufgerufen wird die Funktion von der Pult-API als
+-- Rolle supabase_admin (SUPABASE_DB_USER, Standard in sync/_db.py:134; laut 094 die Eigentuemerin).
 BEGIN;
 
 -- 095 erweitert: Video-Werkbank der Marke mit loeschen (sonst Waisen im replica-Modus).
@@ -111,7 +118,7 @@ BEGIN
      SET stand = 'fehler', fehler = 'Marke geloescht', vergeben_bis = NULL, geaendert = now(),
          verlauf = array_append(verlauf, jsonb_build_object('stand', 'fehler', 'zeit', now(),
                                                             'fehler', 'Marke geloescht'))
-   WHERE mandant = p_mandant AND an = 'marketing' AND stand IN ('offen', 'in_arbeit');
+   WHERE mandant = p_mandant AND an = 'marketing' AND stand IN ('offen', 'in_arbeit', 'erzeugt', 'wartet_freigabe');
   GET DIAGNOSTICS k = ROW_COUNT; n := n || jsonb_build_object('auftraege_geschlossen', k);
 
   -- Video-Werkbank (099, 102), Kinder vor Eltern; die Zeilen im Auftragsbuch bleiben

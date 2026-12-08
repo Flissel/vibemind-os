@@ -59,6 +59,12 @@ def test_rechte_wie_094():
     assert not re.search(r"\bGRANT\b", s)
 
 
+def test_kopf_nennt_aufrufende_rolle_und_auftragsbuch():
+    kopf = _sql().split("BEGIN;", 1)[0]
+    assert "supabase_admin" in kopf
+    assert "bleiben stehen" in kopf and "Marke geloescht" in kopf
+
+
 def test_alles_aus_095_wird_weiter_geloescht():
     alt = _geloeschte(_rumpf(VORGAENGER.read_text(encoding="utf-8")))
     assert "kampagnen" in alt and "medien_mandant" in alt and "mandanten" in alt
@@ -132,7 +138,9 @@ def _schliessen(r: str) -> str:
 def test_offene_auftraege_der_marke_werden_geschlossen_nicht_geloescht():
     r = re.sub(r"\s+", " ", _rumpf(_sql()))
     u = _schliessen(r)
-    assert "WHERE mandant = p_mandant AND an = 'marketing' AND stand IN ('offen', 'in_arbeit')" in u
+    # erzeugt/wartet_freigabe: die Freigabe in Sales liest das geloeschte Werk bzw. die geloeschten Reels (Bericht 1b)
+    assert ("WHERE mandant = p_mandant AND an = 'marketing' "
+            "AND stand IN ('offen', 'in_arbeit', 'erzeugt', 'wartet_freigabe')") in u
     assert "SET stand = 'fehler', fehler = 'Marke geloescht', vergeben_bis = NULL, geaendert = now()" in u
     assert ("verlauf = array_append(verlauf, jsonb_build_object('stand', 'fehler', 'zeit', now(), "
             "'fehler', 'Marke geloescht'))") in u
@@ -161,3 +169,4 @@ def test_verify_104_inhalt():
     assert "cardinality(verlauf)" in v
     assert "probe_104_andere" in v               # Auftrag einer anderen Marke bleibt unberuehrt
     assert "'marketing', 'sales'" in v           # Auftrag der Marke an einen anderen Empfaenger bleibt
+    assert "'erzeugt'" in v and "'wartet_freigabe'" in v
