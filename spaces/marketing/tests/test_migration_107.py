@@ -142,6 +142,48 @@ def test_loeschfunktion_traegt_alles_aus_104_und_sperrt_bei_bitte_in_arbeit():
     assert rumpf.index("SET vorgaenger = NULL") < rumpf.index("DELETE FROM marketing.video_auftraege")
 
 
+FIRMENSPERRE = re.compile(r"FROM marketing\.mandanten\b[^;]*\bFOR (NO KEY )?UPDATE\b")
+# Funktionen, die eine Bitte offen machen (anlegen: INSERT als offen; nachruecken: wartet -> offen; aufraeumen:
+# abgelaufene Vergabe -> offen). Hilfen, die die Firma sperren und dann offen schreiben, gibt es keine weiteren.
+MACHEN_OFFEN = {"chat_bitte_anlegen", "_chat_bitten_nachruecken", "_chat_bitten_aufraeumen"}
+
+
+def _offen_schreiben(rumpf: str) -> list[int]:
+    """Stellen der Anweisungen, die in chat_bitten eine Zeile offen schreiben (INSERT oder UPDATE ... 'offen')."""
+    stellen = []
+    for m in re.finditer(r"\b(INSERT INTO|UPDATE) marketing\.chat_bitten\b[^;]*;", rumpf):
+        anweisung = m.group(0)
+        if m.group(1) == "INSERT INTO":
+            assert re.search(r"\(\s*[^)]*\bstatus\b", anweisung), "INSERT ohne status faellt auf die Vorgabe 'offen'"
+        teil = anweisung.split(" WHERE ", 1)[0] if m.group(1) == "UPDATE" else anweisung
+        if "'offen'" in teil:
+            stellen.append(m.start())
+    return stellen
+
+
+def test_wer_eine_bitte_offen_macht_sperrt_vorher_die_firma():
+    """Grund, warum die Loesch-Funktion wartende Bitten nicht sperren muss: jeder Weg nach offen haelt die Firma."""
+    f = {n: _ohne_kommentare(r) for n, r in _funktionen(_sql()).items()}
+    gefunden = {n for n, r in f.items() if _offen_schreiben(r)}
+    assert gefunden == MACHEN_OFFEN
+    for name in MACHEN_OFFEN:
+        sperre = FIRMENSPERRE.search(f[name])
+        assert sperre, name
+        assert all(sperre.end() <= stelle for stelle in _offen_schreiben(f[name])), name
+    # anlegen und nachruecken sperren genau die Firma, fuer die sie schreiben
+    assert "FROM marketing.mandanten WHERE id = p_mandant AND aktiv FOR NO KEY UPDATE" in f["chat_bitte_anlegen"]
+    assert "FROM marketing.mandanten WHERE id = p_mandant FOR NO KEY UPDATE" in f["_chat_bitten_nachruecken"]
+    # aufraeumen sperrt die Firmen genau der Zeilen, deren Vergabe abgelaufen ist (dieselbe Bedingung wie das UPDATE)
+    a = f["_chat_bitten_aufraeumen"]
+    assert "(status = 'in_arbeit' AND vergeben_bis < now())" in FIRMENSPERRE.search(a).group(0)
+    assert re.search(r"WHERE status = 'in_arbeit' AND vergeben_bis < now\(\)\s+AND \(p_mandant IS NULL OR "
+                     r"mandant = p_mandant\);", a[FIRMENSPERRE.search(a).end():])
+    # die Loesch-Funktion haelt die Firma von Anfang bis Ende (FOR UPDATE, erste Sperre im Rumpf)
+    loeschen = f[LOESCHEN]
+    assert FIRMENSPERRE.search(loeschen).group(0).endswith("FOR UPDATE")
+    assert FIRMENSPERRE.search(loeschen).start() < loeschen.index("PERFORM 1 FROM auftrag.auftraege")
+
+
 def test_fertig_und_zurueck_werfen_bei_fehlender_zeile():
     f = _funktionen(_sql())
     fertig = _ohne_kommentare(f["chat_bitte_fertig"])
