@@ -933,3 +933,84 @@ def test_uhr_zurueck_macht_nichts_frisch():
     uhr.t = 50
     assert e.fragen(w, "marketing").art == "bereich_fehlt"
     assert len(holen.rufe) == 2
+
+
+# --- Die hinterlegte Adresse des Mitglieds ------------------------------------------------------
+
+def _mit_subjekt(subjekt: dict) -> tuple[int, bytes]:
+    return 200, json.dumps({"organization": {"slug": ORG}, "subject": subjekt,
+                            "access": {"blocked": None, "spaces": ["marketing"]}}).encode()
+
+
+def test_einlass_mail_vom_mitglied():
+    holen = Holen(_mit_subjekt({"kind": "member", "id": "m-1", "mail": "Ada@Example.Invalid"}))
+    a = bauen(holen).fragen(anmeldung(), "marketing")
+    assert a == einlass.Auskunft("erlaubt", "member:m-1", False, "Ada@Example.Invalid")
+
+
+def test_einlass_mail_auch_bei_bereich_fehlt_und_gesperrt():
+    holen = Holen(_mit_subjekt({"kind": "member", "id": "m-1", "mail": "ada@example.invalid"}))
+    e, w = bauen(holen), anmeldung()
+    assert e.fragen(w, "sales") == einlass.Auskunft("bereich_fehlt", "member:m-1", False, "ada@example.invalid")
+    gesperrt = json.dumps({"organization": {"slug": ORG},
+                           "subject": {"kind": "member", "id": "m-1", "mail": "ada@example.invalid"},
+                           "access": {"blocked": {"reason": "blocked"}, "spaces": []}}).encode()
+    assert bauen(Holen((200, gesperrt))).fragen(w, "marketing").mail == "ada@example.invalid"
+
+
+_FEHLT = object()
+
+
+@pytest.mark.parametrize("mail", [_FEHLT, None, 7, True, ["a@b.c"], "", "ohne-at", "@b", "a@" + "b" * 319],
+                         ids=["fehlt", "none", "zahl", "bool", "liste", "leer", "ohne-at", "zu-kurz", "321-zeichen"])
+def test_einlass_mail_ungueltig_wird_leer(mail):
+    subjekt: dict = {"kind": "member", "id": "m-1"}
+    if mail is not _FEHLT:
+        subjekt["mail"] = mail
+    a = bauen(Holen(_mit_subjekt(subjekt))).fragen(anmeldung(), "marketing")
+    assert (a.art, a.subjekt, a.mail) == ("erlaubt", "member:m-1", "")
+
+
+@pytest.mark.parametrize("mail", ["a@b", "a@" + "b" * 318], ids=["3-zeichen", "320-zeichen"])
+def test_einlass_mail_an_den_grenzen(mail):
+    a = bauen(Holen(_mit_subjekt({"kind": "member", "id": "m-1", "mail": mail}))).fragen(anmeldung(), "marketing")
+    assert a.mail == mail
+
+
+def test_einlass_mail_nie_beim_schluessel():
+    holen = Holen(_mit_subjekt({"kind": "key", "id": "k-1", "mail": "ada@example.invalid"}))
+    a = bauen(holen).fragen("vmk_" + "a" * 43, "marketing")
+    assert (a.art, a.subjekt, a.mail) == ("erlaubt", "key:k-1", "")
+
+
+def test_einlass_mail_aus_dem_gedaechtnis():
+    holen, uhr = Holen(_mit_subjekt({"kind": "member", "id": "m-1", "mail": "ada@example.invalid"})), Uhr()
+    e, w = bauen(holen, uhr), anmeldung(exp=3600)
+    assert e.fragen(w, "marketing").mail == "ada@example.invalid"
+    uhr.t = 30
+    a = e.fragen(w, "marketing")
+    assert (a.art, a.alt, a.mail) == ("erlaubt", False, "ada@example.invalid")
+    assert len(holen.rufe) == 1
+    holen.ergebnis = OSError("weg")
+    uhr.t = 200
+    a = e.fragen(w, "marketing")
+    assert (a.art, a.alt, a.mail) == ("erlaubt", True, "ada@example.invalid")
+
+
+def test_einlass_mail_steht_in_keiner_darstellung():
+    holen = Holen(_mit_subjekt({"kind": "member", "id": "m-1", "mail": "ada@example.invalid"}))
+    e = bauen(holen)
+    entscheidung = e.entscheiden(anmeldung(), "marketing", alt_erlaubt=False)
+    assert entscheidung.auskunft is not None and entscheidung.auskunft.mail == "ada@example.invalid"
+    assert "ada@example.invalid" not in repr(entscheidung)
+    assert "ada@example.invalid" not in repr(e._antworten)
+
+
+def test_ablehnung_hat_keine_mail():
+    assert bauen(Holen((401, b"{}"))).fragen(anmeldung(), "marketing").mail == ""
+
+
+def test_auskunft_positionsaufrufe_bleiben():
+    # Andere Dienste bauen die Auskunft mit Positionen und vergleichen sie; das Feld kam als letztes dazu.
+    assert einlass.Auskunft("erlaubt", "member:m-1") == einlass.Auskunft("erlaubt", "member:m-1", False, "")
+    assert bauen(Holen(antwort())).fragen(anmeldung(), "marketing") == einlass.Auskunft("erlaubt", "member:m-1")

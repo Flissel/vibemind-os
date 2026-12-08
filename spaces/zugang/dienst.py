@@ -328,10 +328,12 @@ def app_bauen(speicher: Speicher, pruefer: Pruefer, auth: SupabaseAuth, einstell
             kette = kette_von(speicher, org.id, wer.konto_kennung, wer.id)
             subjekt = {"kind": "key", "id": wer.id}
         else:
-            if speicher.mitglied(org.id, wer.kennung) is None:
+            mitglied = speicher.mitglied(org.id, wer.kennung)
+            if mitglied is None:
                 raise _fehler(403, KEIN_ZUGANG)
             kette = kette_von(speicher, org.id, wer.kennung, None)
-            subjekt = {"kind": "member", "id": wer.kennung}
+            # Die hinterlegte Adresse, nicht die aus der Anmeldung: die kann der Mensch selbst aendern.
+            subjekt = {"kind": "member", "id": wer.kennung, "mail": mitglied.mail}
         zugang = wirksam(kette)
         gesperrt = None
         if zugang.gesperrt is not None:

@@ -9,6 +9,16 @@ merkt sich der Einlass kurz. Ob eine Ablehnung wirkt, sagt die Stufe des Dienste
              was `scharf` ablehnen wuerde, steht gebuendelt im Log
     scharf   nur was die Auskunft erlaubt, kommt hinein
 
+Was der Einlass aus der Antwort der Auskunft (GET /v1/zugang) uebernimmt:
+
+    organization.slug   muss die eingestellte Organisation sein
+    subject.kind        member | key
+    subject.id          Kennung des Mitglieds oder des Schluessels
+    subject.mail        nur bei member: die hinterlegte Adresse, unveraendert; fehlt sie oder passt sie nicht
+                        (kein Text mit @, 3 bis 320 Zeichen), gilt "" und die Antwort bleibt gueltig
+    access.spaces       die Bereiche, die der Zugang hat
+    access.blocked      null, oder die Sperre
+
 Nur Standardbibliothek, damit jeder Dienst das Modul laden kann. Kein Wert, keine Adresse und
 kein Weg einer Anfrage steht in einer Meldung.
 
@@ -30,7 +40,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from collections import OrderedDict
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from typing import Callable, Mapping
 
 STUFEN = ("aus", "melden", "scharf")
@@ -42,6 +52,7 @@ GLEICHZEITIG_MAX = 8                # so viele Fragen sind hoechstens zugleich u
 GEDAECHTNIS_MAX = 2000              # je Gedaechtnis (Antworten, Ablehnungen)
 WERT_MAX = 8192
 KOERPER_MAX = 65536
+MAIL_MIN, MAIL_MAX = 3, 320         # Laenge einer Adresse, die der Einlass uebernimmt
 _STUECK = 4096
 SCHLUESSEL_VORSATZ = "vmk_"
 
@@ -111,6 +122,8 @@ class Auskunft:
                         # | alter_schluessel (der eigene alte Schluessel des Dienstes; nie gefragt)
     subjekt: str = ""   # "member:<id>" oder "key:<id>", sonst ""
     alt: bool = False   # True: aus dem Gedaechtnis jenseits der Merkzeit, weil die Auskunft nicht antwortete
+    mail: str = field(default="", repr=False)   # die hinterlegte Adresse des Mitglieds, unveraendert;
+                                                # bei einem Schluessel immer ""; steht in keiner Darstellung
 
 
 Holen = Callable[[str, str, str], "tuple[int, bytes]"]
@@ -173,6 +186,7 @@ class _Eintrag:
     gesperrt: bool = False
     subjekt: str = ""
     gnade_seit: "float | None" = None   # wann die EIGENE Frage zu diesem Wert zuletzt scheiterte
+    mail: str = field(default="", repr=False)   # nur bei einem Mitglied, sonst ""
 
 
 class _Laufend:
@@ -232,17 +246,26 @@ def _lesen(status: int, koerper: bytes, organisation: str, wert: str, jetzt: flo
     else:
         ablauf = _ablauf(wert)
         grenze = min(ablauf, hoechstens) if ablauf is not None else 0.0
-    return _Eintrag("antwort", jetzt, grenze, frozenset(bereiche), sperre is not None, f"{art}:{kennung}")
+    return _Eintrag("antwort", jetzt, grenze, frozenset(bereiche), sperre is not None, f"{art}:{kennung}",
+                    mail=_mail(wer.get("mail")) if art == "member" else "")
+
+
+def _mail(roh: object) -> str:
+    """Die Adresse eines Mitglieds, unveraendert; "" wenn sie fehlt oder nicht passt. Daran scheitert die Antwort
+    nie: ein aelterer Zugangsdienst nennt keine Adresse."""
+    if isinstance(roh, str) and "@" in roh and MAIL_MIN <= len(roh) <= MAIL_MAX:
+        return roh
+    return ""
 
 
 def _auswerten(eintrag: _Eintrag, bereich: "str | None", alt: bool) -> Auskunft:
     if eintrag.art != "antwort":
         return Auskunft(eintrag.art)
     if eintrag.gesperrt:
-        return Auskunft("gesperrt", eintrag.subjekt, alt)
+        return Auskunft("gesperrt", eintrag.subjekt, alt, eintrag.mail)
     if bereich is None or bereich in eintrag.bereiche:
-        return Auskunft("erlaubt", eintrag.subjekt, alt)
-    return Auskunft("bereich_fehlt", eintrag.subjekt, alt)
+        return Auskunft("erlaubt", eintrag.subjekt, alt, eintrag.mail)
+    return Auskunft("bereich_fehlt", eintrag.subjekt, alt, eintrag.mail)
 
 
 @dataclass(frozen=True)

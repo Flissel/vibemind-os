@@ -31,10 +31,23 @@ def test_mitglied_mit_eigener_regel(w):
     assert antwort.status_code == 200
     assert antwort.json() == {
         "organization": {"id": w.acme.id, "slug": "acme"},
-        "subject": {"kind": "member", "id": w.ben},
+        "subject": {"kind": "member", "id": w.ben, "mail": "ben@example.invalid"},
         "access": {"blocked": None, "spaces": ["ideas", "sales"]},
     }
     assert antwort.headers["cache-control"] == "no-store"
+
+
+def test_mail_kommt_aus_dem_mitglied_nicht_aus_der_anmeldung(w):
+    # Die Adresse in der Anmeldung kann der Mensch selbst aendern; genannt wird die hinterlegte.
+    kopf = w.mit(w.paar.token(w.ben, email="anders@example.invalid"))
+    assert frage(w, kopf).json()["subject"]["mail"] == "ben@example.invalid"
+
+
+def test_schluessel_eines_mitglieds_hat_keine_mail(w):
+    klartext, sid = schluessel_fuer(w, w.acme, konto=w.ben)
+    koerper = frage(w, w.mit(klartext)).json()
+    assert koerper["subject"] == {"kind": "key", "id": sid}
+    assert "mail" not in koerper["subject"]
 
 
 def test_mitglied_ohne_regel_bekommt_die_der_organisation(w):
