@@ -16,7 +16,9 @@ Seit Stufe B, Tag 3 (25.11.2026) auch bearbeitbar, ohne Skript und wie in Sales 
   (?einrichtung=<id>) zeigt Fortschritt, Profil und die Leiste mit dem Einrichtungs-Assistenten; "Marke
   anlegen" setzt sie aktiv (die DB prueft die Pflichtangaben), "Einrichtung abbrechen" loescht nichts.
 - Seit 08.12.2026 zeigt das Profil oben das Markenblatt und darunter vier Gruppen statt 16 Kaesten
-  (marke_ansicht.py)."""
+  (marke_ansicht.py). Das lange Formular "Profil bearbeiten" ist weg: Hauptweg ist der Chat, still daneben
+  "Von Hand ändern" je Gruppe mit nur ihren Feldern. Der Server setzt daraus das ganze Formular zusammen
+  (formular_lesen), weil die API fehlende Abschnitte sonst leert."""
 from __future__ import annotations
 
 import re
@@ -50,13 +52,16 @@ _WEBSEITE = re.compile(r"https?://\S+", re.IGNORECASE)
 TEXTE = {
     "de": {
         "titel": "Marke",
-        "abschnitte": "Profil",
         # Stufe B, Tag 3
         "hinweis": "Hier bearbeitest du das Markenprofil. Jede Änderung geht als Auftrag an den "
                    "Marken-Assistenten; du übernimmst oder verwirfst seinen Vorschlag.",
-        "bearbeiten": "Profil bearbeiten",
         "bearbeiten_hinweis": "Der Assistent prüft die Angaben und macht daraus einen Vorschlag. Reine "
                               "Textänderungen übernimmt er selbst, alles andere wartet hier auf dich.",
+        # Von Hand aendern je Gruppe (08.12.)
+        "abbrechen": "Abbrechen",
+        "recht_beleg": "Die Rechtsangaben selbst (Impressum, Abmeldehinweis, Vermittlerangaben) änderst du über "
+                       "den Assistenten im Chat, mit Beleg.",
+        "f_gruppe": "Diesen Bereich gibt es nicht. Bitte die Seite neu laden.",
         "w_akzent": "Akzentfarbe", "w_zweitfarbe": "Flächenfarbe", "w_grund": "Grundfarbe", "w_text": "Textfarbe",
         "w_schrift_anzeige": "Schrift für Überschriften", "w_schrift_text": "Schrift für Text",
         "w_webseite": "Webseite", "w_stimme": "Stimme für Reels und Podcast",
@@ -104,12 +109,14 @@ TEXTE = {
     },
     "en": {
         "titel": "Brand",
-        "abschnitte": "Profile",
         "hinweis": "Edit the brand profile here. Every change goes to the brand assistant as a task; you "
                    "accept or discard its suggestion.",
-        "bearbeiten": "Edit profile",
         "bearbeiten_hinweis": "The assistant checks the details and turns them into a suggestion. It applies pure "
                               "text changes itself; everything else waits here for you.",
+        "abbrechen": "Cancel",
+        "recht_beleg": "You change the legal details themselves (imprint, unsubscribe notice, intermediary details) "
+                       "through the assistant in the chat, with proof.",
+        "f_gruppe": "This section does not exist. Please reload the page.",
         "w_akzent": "Accent colour", "w_zweitfarbe": "Surface colour", "w_grund": "Background colour",
         "w_text": "Text colour", "w_schrift_anzeige": "Heading font", "w_schrift_text": "Body font",
         "w_webseite": "Website", "w_stimme": "Voice for reels and podcast",
@@ -168,9 +175,12 @@ def profil_quelle(d: dict) -> tuple[dict, dict]:
     return _dict(p.get("werte")), _dict(p.get("abschnitte"))
 
 
-def profil_html(k: Kontext, d: dict) -> str:
-    """Seit 08.12.: Markenblatt oben, darunter die vier Gruppen (marke_ansicht)."""
-    return marke_ansicht.markenblatt_html(k, d) + marke_ansicht.gruppen_html(k, d)
+def profil_html(k: Kontext, d: dict, von_hand: bool = False) -> str:
+    """Seit 08.12.: Markenblatt oben, darunter die vier Gruppen (marke_ansicht). Mit von_hand (nur ausserhalb einer
+    Einrichtung) hat jede Gruppe "Von Hand ändern", und ?aendern=<gruppe> zeigt dort ihr Formular."""
+    aendern = k.request.query_params.get("aendern") if von_hand else None
+    formular = (lambda gruppe: gruppe_formular_html(k, d, gruppe)) if von_hand else None
+    return marke_ansicht.markenblatt_html(k, d) + marke_ansicht.gruppen_html(k, d, aendern, formular)
 
 
 def tx(s: str, schluessel: str, **werte) -> str:
@@ -205,25 +215,37 @@ def _schrift_wahl(k: Kontext, name: str, aktuell: str) -> str:
         + "</select>")
 
 
-def bearbeiten_html(k: Kontext, d: dict) -> str:
+def _gruppe(name: object) -> tuple[str, tuple[str, ...], tuple[str, ...]] | None:
+    return next((g for g in marke_ansicht.GRUPPEN if g[0] == name), None)
+
+
+def gruppe_formular_html(k: Kontext, d: dict, gruppe: str) -> str:
+    """"Von Hand ändern" einer Gruppe (08.12., statt des langen Formulars): nur ihre Felder, vorbefuellt wie
+    formular_werte; das Logo hat kein Feld (es geht ueber den Assistenten). Abschnitte heissen ab{i} mit i = Index
+    in ABSCHNITT_REIHENFOLGE. formular_lesen setzt daraus wieder das ganze Formular zusammen."""
+    eintrag = _gruppe(gruppe)
+    if eintrag is None:
+        return ""
+    _, felder, namen = eintrag
     werte, ab = formular_werte(d)
-    felder = []
-    for name, grenze in WERTE.items():
+    zeile = []
+    for name in felder:
         if name.startswith("schrift_"):
             eingabe = _schrift_wahl(k, name, werte[name])
         else:
-            eingabe = f'<input type="text" name="{name}" value="{e(werte[name])}" maxlength="{grenze}">'
+            eingabe = f'<input type="text" name="{name}" value="{e(werte[name])}" maxlength="{WERTE[name]}">'
         vorschau = farbfeld(werte[name]) if name in FARBEN else ""
-        felder.append(f'<label><span>{vorschau} {e(k.t(TEXTE, "w_" + name))}</span> {eingabe}</label>')
+        zeile.append(f'<label><span>{vorschau} {e(k.t(TEXTE, "w_" + name))}</span> {eingabe}</label>')
     abschnitte = "".join(
-        f'<label>{e(n)} <textarea name="ab{i}" rows="4" maxlength="{ABSCHNITT_MAX}">{e(ab[n])}</textarea></label>'
-        for i, n in enumerate(ABSCHNITT_REIHENFOLGE))
-    return (huelle.neu_bereich(k, "profil") + f'<summary>{e(k.t(TEXTE, "bearbeiten"))}</summary>'
-            f'<form method="post" action="{SEITE}/bearbeiten" class="editor">{_csrf()}'
-            f'<p class="meta">{e(k.t(TEXTE, "bearbeiten_hinweis"))}</p>'
-            f'<div class="zeile">{"".join(felder)}</div>'
-            f'<h3>{e(k.t(TEXTE, "abschnitte"))}</h3>{abschnitte}'
-            f'<p><button type="submit">{e(k.t(TEXTE, "senden"))}</button></p></form></details>')
+        f'<label>{e(n)} <textarea name="ab{ABSCHNITT_REIHENFOLGE.index(n)}" rows="4" maxlength="{ABSCHNITT_MAX}">'
+        f'{e(ab[n])}</textarea></label>' for n in namen)
+    recht = f'<p class="meta">{e(k.t(TEXTE, "recht_beleg"))}</p>' if gruppe == "recht" else ""
+    return (f'<form method="post" action="{SEITE}/bearbeiten" class="editor">{_csrf()}'
+            f'<input type="hidden" name="gruppe" value="{e(gruppe)}">'
+            f'<p class="meta">{e(k.t(TEXTE, "bearbeiten_hinweis"))}</p>{recht}'
+            + (f'<div class="zeile">{"".join(zeile)}</div>' if zeile else "") + abschnitte
+            + f'<p class="knoepfe"><button type="submit">{e(k.t(TEXTE, "senden"))}</button> '
+            f'<a class="knopf leise" href="{SEITE}#gruppe-{e(gruppe)}">{e(k.t(TEXTE, "abbrechen"))}</a></p></form>')
 
 
 def _aenderungen(inhalt: dict) -> list[dict]:
@@ -362,11 +384,11 @@ async def bauen(k: Kontext) -> tuple[str, str]:
             offene = await run_in_threadpool(daten.einrichtungen)
         except daten.DatenFehler:
             offene = []                       # die Liste ist Beiwerk: ein Fehler blendet sie nur aus
-        # Hauptknopf (30.11.): Profil bearbeiten; Neue Marke daneben. Beide Formulare oeffnen sich oben.
-        k.aktionen = [(k.t(TEXTE, "neue_marke"), k.neu_ziel("marke"), False),
-                      (k.t(TEXTE, "bearbeiten"), k.neu_ziel("profil"), True)]
-        haupt = (_meldung(k) + neue_marke_html(k) + bearbeiten_html(k, d) + in_einrichtung_html(k, offene)
-                 + "".join(stand) + vorschlag_html(k, d) + profil_html(k, d))
+        # Seit 08.12. kein "Profil bearbeiten" mehr: der Weg ist der Chat rechts, still daneben "Von Hand ändern"
+        # je Gruppe. Im Kopf bleibt nur "Neue Marke" (oeffnet sein Formular oben).
+        k.aktionen = [(k.t(TEXTE, "neue_marke"), k.neu_ziel("marke"), False)]
+        haupt = (_meldung(k) + neue_marke_html(k) + in_einrichtung_html(k, offene)
+                 + "".join(stand) + vorschlag_html(k, d) + profil_html(k, d, von_hand=True))
     leiste = assistent.leiste(k, "marke", ein)
     if not leiste:
         return titel, haupt
@@ -379,22 +401,32 @@ class Abgelehnt(ValueError):
     """Eingabe passt nicht; die Nachricht ist schon der Satz fuer die Seite."""
 
 
-def formular_lesen(form: dict, s: str) -> dict:
-    """Das Formular in der Form, die /api/pult/marke/bearbeiten erwartet. Fehlende Felder sind leer."""
-    aus: dict = {}
+def formular_lesen(form: dict, s: str, d: dict) -> dict:
+    """Das GANZE Formular, wie /api/pult/marke/bearbeiten es erwartet. Die API fuellt fehlende Abschnitte mit
+    leerem Text, ein Teilformular loeschte also alle anderen: Ausgang ist deshalb der jetzige Stand
+    (formular_werte(d), alle Werte, alle 14 Abschnitte), ueberschrieben werden nur die Felder der Gruppe
+    form["gruppe"]. Fremde Felder zaehlen nicht; ein Feld der Gruppe, das gar nicht mitkommt, bleibt wie es ist.
+    Unbekannte Gruppe: Abgelehnt. Die Grenzen gelten fuer das ganze Ergebnis, damit nie mehr an die API geht, als
+    sie annimmt."""
+    eintrag = _gruppe(form.get("gruppe"))
+    if eintrag is None:
+        raise Abgelehnt(tx(s, "f_gruppe"))
+    _, felder, namen = eintrag
+    werte, ab = formular_werte(d)
+    for name in felder:
+        if name in form:
+            werte[name] = " ".join(str(form.get(name) or "").split())
+    for n in namen:
+        feld = f"ab{ABSCHNITT_REIHENFOLGE.index(n)}"
+        if feld in form:
+            ab[n] = str(form.get(feld) or "").replace("\r\n", "\n").replace("\r", "\n").strip()
     for name, grenze in WERTE.items():
-        wert = " ".join(str(form.get(name) or "").split())
-        if len(wert) > grenze:
+        if len(werte[name]) > grenze:
             raise Abgelehnt(tx(s, "f_zu_lang", feld=tx(s, "w_" + name), max=grenze))
-        aus[name] = wert
-    ab = {}
-    for i, n in enumerate(ABSCHNITT_REIHENFOLGE):
-        text = str(form.get(f"ab{i}") or "").replace("\r\n", "\n").replace("\r", "\n").strip()
-        if len(text) > ABSCHNITT_MAX:
+    for n in ABSCHNITT_REIHENFOLGE:
+        if len(ab[n]) > ABSCHNITT_MAX:
             raise Abgelehnt(tx(s, "f_zu_lang", feld=n, max=ABSCHNITT_MAX))
-        ab[n] = text
-    aus["abschnitte"] = ab
-    return aus
+    return {**werte, "abschnitte": ab}
 
 
 def unveraendert(neu: dict, d: dict) -> bool:
@@ -408,11 +440,11 @@ async def bearbeiten(request: Request) -> Response:
     if fehler is not None:
         return fehler
     try:
-        neu = formular_lesen(form, s)
-    except Abgelehnt as f:
-        return huelle.abgelehnt(s, str(f))
-    try:
-        d = await run_in_threadpool(daten.marke, firma)
+        d = await run_in_threadpool(daten.marke, firma)       # einmal: Ausgang des Formulars und Vergleich
+        try:
+            neu = formular_lesen(form, s, d)
+        except Abgelehnt as f:
+            return huelle.abgelehnt(s, str(f))
         if unveraendert(neu, d):
             return RedirectResponse(f"{SEITE}?unveraendert=1", status_code=303)
         await run_in_threadpool(daten.marke_bearbeiten, firma, neu)

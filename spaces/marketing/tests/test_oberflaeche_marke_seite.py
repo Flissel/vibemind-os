@@ -11,6 +11,7 @@ der unmaskiert auf der Seite landet; deutsche Gruppennamen auf der englischen Se
 """
 from __future__ import annotations
 
+import html
 import re
 
 import pytest
@@ -285,3 +286,166 @@ def test_einrichtung_zeigt_die_neue_ansicht(c, d, monkeypatch):
 def test_texte_beider_sprachen():
     assert set(marke_ansicht.TEXTE["de"]) == set(marke_ansicht.TEXTE["en"])
     assert marke_ansicht in oberflaeche.MODULE_MIT_TEXTEN
+
+
+# --- Von Hand aendern je Gruppe (Task 4) --------------------------------------------------------
+# Das lange Formular (14 Textfelder, 8 Werte) ist weg. Jede Gruppe hat leise "Von Hand ändern" mit nur ihren
+# Feldern. Die API (/api/pult/marke/bearbeiten) erwartet das GANZE Formular und fuellt fehlende Abschnitte mit
+# leerem Text: der Server setzt deshalb den jetzigen Stand zusammen und ueberschreibt nur die Felder der Gruppe.
+# Faengt: ein Teilformular, das die anderen Abschnitte loescht; ein fremdes Feld, das mitgeht; ein Auftrag ohne
+# Aenderung; ein Formular in der Einrichtung; das lange Formular, das wieder auftaucht.
+
+def _ab(name: str) -> str:
+    return f"ab{ABSCHNITT_REIHENFOLGE.index(name)}"
+
+
+def _felder(text: str) -> dict:
+    """Alle Felder des Bearbeiten-Formulars, wie ein Browser sie (ohne Knopf) schicken wuerde."""
+    teil = text.split(f'action="{SEITE}/bearbeiten"', 1)[1].split("</form>", 1)[0]
+    werte = {n: html.unescape(v) for n, v in re.findall(r'<input[^>]* name="([^"]+)" value="([^"]*)"', teil)}
+    for n, v in re.findall(r'<textarea name="([^"]+)"[^>]*>(.*?)</textarea>', teil, flags=re.S):
+        werte[n] = html.unescape(v)
+    for n, auswahl in re.findall(r'<select name="([^"]+)">(.*?)</select>', teil, flags=re.S):
+        gewaehlt = re.search(r'<option value="([^"]*)" selected>', auswahl)
+        werte[n] = html.unescape(gewaehlt.group(1)) if gewaehlt else ""
+    return werte
+
+
+@pytest.fixture
+def auftraege(monkeypatch):
+    liste: list[tuple] = []
+    monkeypatch.setattr(daten, "marke_bearbeiten", lambda m, formular: liste.append((m, formular)) or "auftrag-1")
+    return liste
+
+
+def _post(c, werte: dict):
+    return c.post(f"{SEITE}/bearbeiten", headers=H, data=werte, follow_redirects=False)
+
+
+def test_gruppe_formular_zeigt_nur_ihre_felder(c, d):
+    r = c.get(f"{SEITE}?aendern=stimme", headers=H)
+    assert r.status_code == 200 and r.text.count(f'action="{SEITE}/bearbeiten"') == 1
+    stimme = _gruppe_html(r.text, "stimme")
+    assert 'name="gruppe" value="stimme"' in stimme and 'name="stimme" value="warm und ruhig"' in stimme
+    eigene = {_ab(n) for n in ("Ton", "Wörter", "Do & Don'ts", "Stimme")}
+    assert set(re.findall(r'name="(ab\d+)"', r.text)) == eigene
+    assert 'name="akzent"' not in r.text and "<select" not in r.text
+    for n in [n for s, _, liste in marke_ansicht.GRUPPEN if s == "inhalt" for n in liste]:
+        assert f'name="{_ab(n)}"' not in r.text, n
+    assert "Ruhig und klar.</textarea>" in stimme                             # vorbefuellt
+    # das Formular steht statt der Anzeige; die anderen Gruppen haben den leisen Verweis
+    assert 'class="offen"' not in stimme and 'class="vorhanden"' not in stimme and "Von Hand ändern" not in stimme
+    assert "An den Assistenten geben" in stimme and f'<a class="knopf leise" href="{SEITE}#gruppe-stimme">' in stimme
+    for s in ("auftritt", "inhalt", "recht"):
+        verweis = f'<a class="knopf leise" href="{SEITE}?aendern={s}#gruppe-{s}">Von Hand ändern</a>'
+        assert verweis in _gruppe_html(r.text, s), s
+    assert 'class="offen"' in _gruppe_html(r.text, "inhalt")
+
+
+def test_auftritt_und_recht_formular(c, d):
+    r = c.get(f"{SEITE}?aendern=auftritt", headers=H)
+    werte = _felder(r.text)
+    assert set(werte) == {"csrf", "gruppe", "akzent", "zweitfarbe", "grund", "text", "schrift_anzeige",
+                          "schrift_text", "webseite", _ab("Bildstil")}                  # kein Logo-Feld
+    assert werte["akzent"] == "#c2185b" and werte["schrift_anzeige"] == "playfair" and werte["grund"] == "#ffffff"
+    assert werte["webseite"] == "https://beispiel.test" and werte["gruppe"] == "auftritt"
+    r = c.get(f"{SEITE}?aendern=recht", headers=H)
+    recht = _gruppe_html(r.text, "recht")
+    assert set(_felder(r.text)) == {"csrf", "gruppe", _ab("Kontakt und Impressum")}
+    assert "Rechtsangaben" in recht and "Beleg" in recht and "<details" not in recht
+    c.cookies.set(sprache.COOKIE, "en")
+    r = c.get(SEITE, headers=H)
+    assert ">Change by hand</a>" in r.text and "Von Hand" not in r.text
+    assert "Send to the assistant" in c.get(f"{SEITE}?aendern=inhalt", headers=H).text
+
+
+def test_aendern_einer_gruppe_laesst_andere_unberuehrt(c, d, auftraege):
+    roh = beispiel()
+    roh["profil"]["abschnitte"] = {n: f"Text {i}: {n}" for i, n in enumerate(ABSCHNITT_REIHENFOLGE)}
+    d["marke"] = roh
+    vorher_werte, vorher_ab = marke.formular_werte(roh)
+    werte = _felder(c.get(f"{SEITE}?aendern=stimme", headers=H).text)
+    werte[_ab("Ton")] = "Neu:\r\nkurz und herzlich.  "
+    werte["akzent"] = "#000000"                                   # fremdes Feld (Auftritt): wird ignoriert
+    werte[_ab("Kurz gesagt")] = "Fremd"                           # fremder Abschnitt (Inhalt): wird ignoriert
+    r = _post(c, werte)
+    assert r.status_code == 303 and r.headers["location"] == f"{SEITE}?gesendet=1"
+    (firma, formular), = auftraege
+    assert firma == "alpha" and set(formular) == set(marke.WERTE) | {"abschnitte"}
+    assert list(formular["abschnitte"]) == list(ABSCHNITT_REIHENFOLGE)          # alle 14
+    assert formular["abschnitte"] == {**vorher_ab, "Ton": "Neu:\nkurz und herzlich."}
+    assert formular["abschnitte"]["Kurz gesagt"] == "Text 0: Kurz gesagt"
+    assert {n: formular[n] for n in marke.WERTE} == vorher_werte
+    assert formular["akzent"] == "#c2185b" and formular["stimme"] == "warm und ruhig"
+    from spaces.marketing.api import marke as api_marke                    # die API nimmt es so an
+    assert api_marke._formular(formular)["abschnitte"] == formular["abschnitte"]
+
+
+def test_unveraendert_legt_keinen_auftrag_an(c, d, auftraege):
+    for s, _, _ in marke_ansicht.GRUPPEN:
+        werte = _felder(c.get(f"{SEITE}?aendern={s}", headers=H).text)
+        assert werte["gruppe"] == s
+        r = _post(c, werte)
+        assert r.status_code == 303 and r.headers["location"] == f"{SEITE}?unveraendert=1", s
+    werte = _felder(c.get(f"{SEITE}?aendern=auftritt", headers=H).text)
+    assert _post(c, {**werte, "akzent": "#C2185B"}).headers["location"] == f"{SEITE}?unveraendert=1"  # gross/klein
+    assert auftraege == []
+
+
+def test_unbekannte_gruppe_422(c, d, auftraege):
+    werte = _felder(c.get(f"{SEITE}?aendern=auftritt", headers=H).text)
+    for gruppe in ("logo", "", "Auftritt", None):
+        daten_ = {**werte, "akzent": "#000000"}
+        if gruppe is None:
+            daten_.pop("gruppe")
+        else:
+            daten_["gruppe"] = gruppe
+        r = _post(c, daten_)
+        assert r.status_code == 422 and "Diesen Bereich gibt es nicht" in r.text, gruppe
+    assert auftraege == []
+    # ?aendern mit unbekannter Gruppe zeigt einfach die Seite
+    r = c.get(f"{SEITE}?aendern=logo", headers=H)
+    assert r.status_code == 200 and "<form" in r.text and f'action="{SEITE}/bearbeiten"' not in r.text
+    assert r.text.count(">Von Hand ändern</a>") == 4
+
+
+def test_zu_langer_abschnitt_422(c, d, auftraege):
+    werte = _felder(c.get(f"{SEITE}?aendern=inhalt", headers=H).text)
+    r = _post(c, {**werte, _ab("Angebote"): "x" * 8001})
+    assert r.status_code == 422 and "Angebote, höchstens 8000 Zeichen" in r.text
+    werte = _felder(c.get(f"{SEITE}?aendern=auftritt", headers=H).text)
+    r = _post(c, {**werte, "webseite": "https://beispiel.test/" + "x" * 300})
+    assert r.status_code == 422 and "Webseite, höchstens 300 Zeichen" in r.text
+    assert auftraege == []
+
+
+def test_kein_langes_formular_mehr(c, d):
+    for adresse in (SEITE, f"{SEITE}?neu=profil"):                           # alter Verweis: normale Ansicht
+        r = c.get(adresse, headers=H)
+        assert r.status_code == 200 and r.text.count('class="gruppe"') == 4, adresse
+        assert "<textarea" not in r.text and f'action="{SEITE}/bearbeiten"' not in r.text
+        assert 'id="neu-profil"' not in r.text and "Profil bearbeiten" not in r.text
+        assert f'href="{SEITE}?neu=profil"' not in r.text
+        assert r.text.count(">Von Hand ändern</a>") == 4
+
+
+def test_gruppe_formular_maskiert(c, d):
+    roh = beispiel()
+    roh["profil"]["abschnitte"]["Kurz gesagt"] = "</textarea><script>x</script>"
+    roh["profil"]["werte"]["webseite"] = '"><img src=x>'
+    d["marke"] = roh
+    for s in ("inhalt", "auftritt"):
+        r = c.get(f"{SEITE}?aendern={s}", headers=H)
+        assert "<script>x</script>" not in r.text and "<img src=x>" not in r.text and " style=" not in r.text
+    assert _felder(c.get(f"{SEITE}?aendern=inhalt", headers=H).text)[_ab("Kurz gesagt")] == \
+        "</textarea><script>x</script>"
+
+
+def test_einrichtung_hat_kein_von_hand_aendern(c, d, monkeypatch):
+    monkeypatch.setattr(daten, "einrichtungen", lambda: [{"id": "neu-1", "name": "Beispiel Werkstatt"}])
+    for adresse in (f"{SEITE}?einrichtung=neu-1", f"{SEITE}?einrichtung=neu-1&aendern=stimme"):
+        r = c.get(adresse, headers=H)
+        assert r.status_code == 200 and r.text.count('class="gruppe"') == 4, adresse
+        assert "Von Hand ändern" not in r.text and f'href="{SEITE}?aendern=' not in r.text
+        assert f'action="{SEITE}/bearbeiten"' not in r.text and 'name="gruppe"' not in r.text
+        assert 'class="offen"' in _gruppe_html(r.text, "stimme")              # die Anzeige bleibt

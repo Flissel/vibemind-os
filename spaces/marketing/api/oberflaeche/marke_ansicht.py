@@ -4,7 +4,8 @@ Das Markenblatt zeigt auf einen Blick, wie die Marke aussieht: Logo, die vier Fa
 ihrem lesbaren Namen, Sprechstimme und Webseite. Darunter die Gruppen Auftritt, Stimme, Inhalt und Recht und
 Kontakt, je mit "x von y": gefuellte Textpunkte offen, was das Markenblatt schon zeigt nur in einer Zeile genannt,
 alle leeren Punkte einer Gruppe in genau einer Zeile mit Aufforderung, die Rechtsangaben eingeklappt (ihre
-Ueberschrift spricht nur vom Pflichtteil). Abschnittsnamen sind Inhalt und bleiben in ihrer Sprache.
+Ueberschrift spricht nur vom Pflichtteil). Abschnittsnamen sind Inhalt und bleiben in ihrer Sprache. Jede Gruppe
+hat leise "Von Hand ändern" (?aendern=<gruppe>); ihr kleines Formular kommt aus marke.gruppe_formular_html.
 
 Modell (GRUPPEN, stand, vollstaendig) und Darstellung (markenblatt_html, gruppen_html). marke.py ruft beides
 ueber profil_html; profil_quelle und formular_werte bleiben dort (Import im Rumpf gegen Kreisimporte)."""
@@ -12,7 +13,7 @@ from __future__ import annotations
 
 from typing import Callable
 
-from spaces.marketing.api.oberflaeche.huelle import Kontext, e, farbfeld
+from spaces.marketing.api.oberflaeche.huelle import PFAD, Kontext, e, farbfeld
 from spaces.marketing.claw.markenprofil import ABSCHNITT_REIHENFOLGE
 from spaces.marketing.claw.schriften import REGISTER as SCHRIFTEN
 
@@ -58,6 +59,7 @@ TEXTE = {
         "ruf_recht": "Gib die Angaben dem Assistenten im Chat.",
         "recht_voll": "Rechtsangaben ansehen (vollständig)",
         "recht_fehlt": "Rechtsangaben ansehen (es fehlt: {was})",
+        "von_hand": "Von Hand ändern",
     },
     "en": {
         "blatt": "Brand sheet",
@@ -85,6 +87,7 @@ TEXTE = {
         "ruf_recht": "Give the details to the assistant in the chat.",
         "recht_voll": "Show legal details (complete)",
         "recht_fehlt": "Show legal details (missing: {was})",
+        "von_hand": "Change by hand",
     },
 }
 
@@ -241,8 +244,9 @@ def _weitere_abschnitte(d: dict, abschnitte: dict) -> list[str]:
 
 def gruppen_html(k: Kontext, d: dict, aendern: str | None = None,
                  formular: Callable[[str], str] | None = None) -> str:
-    """Die vier Gruppen. Mit `formular` haengt die Gruppe, die `aendern` nennt, ihr Formular an (Rechtsangaben
-    haben keins); ohne `formular` zeigt jede Gruppe nur an."""
+    """Die vier Gruppen. Mit `formular` (nur ausserhalb einer Einrichtung) zeigt die Gruppe, die `aendern` nennt,
+    ihr Formular statt der Anzeige und jede andere den leisen Verweis "Von Hand ändern"; ohne `formular` zeigt
+    jede Gruppe nur an. Der Pflichtteil der Rechtsangaben hat nie ein Formular (nur ihr Profil-Abschnitt)."""
     d = _dict(d)
     werte, abschnitte, pflicht = _werte(d)
     teile = []
@@ -264,8 +268,14 @@ def gruppen_html(k: Kontext, d: dict, aendern: str | None = None,
         leer = ", ".join(_punkt_name(k, p) for p in g["punkte"] if not p["gefuellt"])
         offen = (f'<p class="offen">{e(k.t(TEXTE, "offen", was=leer, ruf=k.t(TEXTE, "ruf_" + s)))}</p>'
                  if leer else "")
-        extra = formular(s) if formular is not None and aendern == s and s != "recht" else ""
+        if formular is not None and aendern == s:
+            rumpf = formular(s)
+        else:
+            ziel = f"{PFAD}/marke?aendern={s}#gruppe-{s}"
+            verweis = (f'<p class="von-hand"><a class="knopf leise" href="{e(ziel)}">{e(k.t(TEXTE, "von_hand"))}</a></p>'
+                       if formular is not None else "")
+            rumpf = f"{vorhanden}{liste}{offen}{verweis}"
         zahl = k.t(TEXTE, "x_von_y", fertig=g["fertig"], gesamt=g["gesamt"])
         teile.append(f'<section class="gruppe" id="gruppe-{s}"><h2>{e(k.t(TEXTE, "g_" + s))} '
-                     f'<span class="stand">{e(zahl)}</span></h2>{vorhanden}{liste}{offen}{extra}</section>')
+                     f'<span class="stand">{e(zahl)}</span></h2>{rumpf}</section>')
     return "".join(teile)
