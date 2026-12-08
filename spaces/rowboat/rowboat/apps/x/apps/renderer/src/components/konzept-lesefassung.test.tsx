@@ -192,6 +192,31 @@ describe('Lesefassung: Gezeichnet | Lesefassung', () => {
     expect(screen.queryByRole('status')).toBeNull()
   })
 
+  it('bereitgehaltenes Konzept wieder vorn (A → B → A): A wird erneut gezeichnet, im Hintergrund nie', async () => {
+    const pfade: unknown[] = []
+    setzeIpc(async (_channel, args) => {
+      pfade.push((args as { path: string }).path)
+      return { gezeigt: true }
+    })
+    const A = 'knowledge/Konzepte/A.html'
+    const B = 'knowledge/Konzepte/B.html'
+    // Wie im Zwischenspeicher der Ansichten: beide bleiben eingehängt, nur eine ist vorn.
+    const Beide = ({ vorn }: { vorn: string }) => (
+      <>
+        <KonzeptLesefassung html={HTML} path={A} active={vorn === A} />
+        <KonzeptLesefassung html={HTML} path={B} active={vorn === B} />
+      </>
+    )
+    const { rerender } = render(<Beide vorn={A} />)
+    await waitFor(() => expect(pfade).toEqual([A]))
+    rerender(<Beide vorn={B} />)
+    await waitFor(() => expect(pfade).toEqual([A, B]))
+    rerender(<Beide vorn={A} />)
+    await waitFor(() => expect(pfade).toEqual([A, B, A]))
+    await new Promise((r) => setTimeout(r, 0))
+    expect(pfade).toEqual([A, B, A])
+  })
+
   it('der Umschalter: Lesefassung ist gewählt, Gezeichnet zeichnet erneut', async () => {
     const calls: unknown[] = []
     setzeIpc(async (...a) => {

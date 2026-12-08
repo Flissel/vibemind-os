@@ -460,7 +460,7 @@ function FlaecheViewer({ path, active }: { path: string; active: boolean }) {
         {!guestOk && state.kind === 'loaded' && fileText !== null ? (
           // No guest area (e.g. an embedding host that does not set one up): a reading version from the file
           // text already read above, as React text -- nothing from the file runs or loads.
-          <KonzeptLesefassung html={fileText} path={path} />
+          <KonzeptLesefassung html={fileText} path={path} active={active} />
         ) : guestUrl === null ? (
           <GuestNotice text={guestNoticeText('missing')} />
         ) : goneKind !== null ? (
