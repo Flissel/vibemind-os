@@ -571,35 +571,133 @@ def plan_vorschlagen(datum: str, art: str, titel: str, notiz: str = "", firma: s
     return {"ok": True, "daten": antwort.get("daten") or {}}
 
 
-def kampagnen_offen() -> dict:
+def kampagnen_offen(firma: str = "") -> dict:
     """Kampagnen, die auf deine Planung warten (28.10.2026, Status in_planung): Name, Ziel, Zielgruppe
     (sales = Kontakte aus Sales, oeffentlich = Kanaele, verteiler = Newsletter-Verteiler), Zeitraum und was
     schon vorgeschlagen ist. Du planst eine Kampagne KOMPLETT: Beitraege mit Datum vorschlagen, dann
-    kampagne_geplant."""
-    antwort = _api("/api/plan/kampagnen?status=in_planung")
+    kampagne_geplant. Seit 08.12.2026 auch kernbotschaft, anlass, kanaele, filter (stufen, art) und `wunsch`:
+    was der Mensch will, in seinen Worten - das hat Vorrang. firma: leer = alle Firmen."""
+    pfad = "/api/plan/kampagnen?status=in_planung"
+    if (firma or "").strip():
+        pfad += "&firma=" + urllib.parse.quote(firma.strip(), safe="")
+    antwort = _api(pfad)
     if not antwort["ok"]:
         return antwort
     return {"ok": True, "daten": (antwort.get("daten") or {}).get("kampagnen") or []}
 
 
-def kampagne_beitrag_vorschlagen(kampagne: str, datum: str, art: str, titel: str, notiz: str = "") -> dict:
+def kampagne_beitrag_vorschlagen(kampagne: str, datum: str, art: str, titel: str, notiz: str = "",
+                                 firma: str = "") -> dict:
     """Einen Beitrag zu einer Kampagne vorschlagen. datum JJJJ-MM-TT im Zeitraum der Kampagne,
-    art: newsletter | post | podcast | video | aktion | sonstiges. In `notiz` steht, was der Beitrag
-    sagen soll und fuer wen (Kanal bei oeffentlich). Steht als VORSCHLAG im Plan; versendet nichts."""
+    art: newsletter | post | podcast | video | aktion | sales | sonstiges. In `notiz` steht, was der Beitrag
+    sagen soll und fuer wen (Kanal bei oeffentlich). `sales` ist ein Schritt fuer Sales: Kontakte persoenlich
+    ansprechen, etwa solche ohne Einwilligung (kein Newsletter), oder nachfassen. Steht als VORSCHLAG im Plan;
+    versendet nichts. firma: freiwillig, dann muss die Kampagne zu ihr gehoeren."""
     titel_sauber, _ = stil.hausstil(titel or "")
     if not titel_sauber.strip():
         return {"ok": False, "fehler": "Der Titel ist leer."}
     notiz_sauber, _ = stil.hausstil(notiz or "")
-    antwort = _api(f"/api/plan/kampagnen/{urllib.parse.quote(kampagne or '', safe='')}/beitrag",
-                   {"datum": datum, "art": art, "titel": titel_sauber.strip(), "notiz": notiz_sauber})
+    nutzlast = {"datum": datum, "art": art, "titel": titel_sauber.strip(), "notiz": notiz_sauber}
+    if (firma or "").strip():
+        nutzlast["firma"] = firma.strip()
+    antwort = _api(f"/api/plan/kampagnen/{urllib.parse.quote(kampagne or '', safe='')}/beitrag", nutzlast)
     if not antwort["ok"]:
         return antwort
     return {"ok": True, "daten": antwort.get("daten") or {}}
 
 
-def kampagne_geplant(kampagne: str) -> dict:
-    """Planung einer Kampagne abschliessen, nachdem alle Beitraege vorgeschlagen sind."""
-    antwort = _api(f"/api/plan/kampagnen/{urllib.parse.quote(kampagne or '', safe='')}/geplant", {})
+def kampagne_geplant(kampagne: str, firma: str = "") -> dict:
+    """Planung einer Kampagne abschliessen, nachdem alle Beitraege vorgeschlagen sind. Die Kampagne wartet
+    danach auf das Ja eines Menschen (Stand vorschlag); du bestaetigst nichts. Sagt die Antwort "Kampagne ist
+    nicht in Planung", hat ein Mensch schon entschieden: nicht wiederholen. firma: freiwillig."""
+    nutzlast = {"firma": firma.strip()} if (firma or "").strip() else {}
+    antwort = _api(f"/api/plan/kampagnen/{urllib.parse.quote(kampagne or '', safe='')}/geplant", nutzlast)
+    if not antwort["ok"]:
+        return antwort
+    return {"ok": True, "daten": antwort.get("daten") or {}}
+
+
+def _als_liste(wert) -> list[str]:
+    """Listen kommen vom Agenten als Liste oder als Komma-Text ("newsletter, video") - beides gilt."""
+    if not wert:
+        return []
+    teile = wert.split(",") if isinstance(wert, str) else wert if isinstance(wert, (list, tuple)) else [wert]
+    return [str(t).strip() for t in teile if str(t).strip()]
+
+
+def kampagne_vorschlagen(name: str, wunsch: str, von: str, bis: str, zielgruppe: str = "oeffentlich",
+                         ziel: str = "", kernbotschaft: str = "", anlass: str = "", kanaele: list | str = "",
+                         stufen: list | str = "", art: str = "alle", firma: str = "vibemind") -> dict:
+    """Legt eine Kampagne an (Stand in_planung), wenn ein Mensch eine will. Nur anlegen: gib in `wunsch`
+    WOERTLICH mit, was der Mensch will. Geplant wird die Kampagne danach vom Kampagnen-Arbeiter; schlag
+    selbst keine Beitraege vor und rufe nicht kampagne_geplant.
+    von, bis: JJJJ-MM-TT. zielgruppe: oeffentlich | sales | verteiler. Was du schon weisst, gib mit:
+    ziel, kernbotschaft (hoechstens 500 Zeichen), anlass (300), kanaele (Arten wie newsletter, post, video;
+    hoechstens 7). Bei zielgruppe sales: stufen (z. B. contacted, replied; leer = alle) und art
+    (alle | firma | person). Die Kampagne ist ein Vorschlag und versendet nichts."""
+    name_sauber, _ = stil.hausstil(name or "")
+    if not name_sauber.strip():
+        return {"ok": False, "fehler": "Der Name ist leer."}
+    ziel_sauber, _ = stil.hausstil(ziel or "")
+    kern_sauber, _ = stil.hausstil(kernbotschaft or "")
+    anlass_sauber, _ = stil.hausstil(anlass or "")
+    antwort = _api("/api/plan/kampagnen", {
+        "firma": firma, "name": name_sauber.strip(), "wunsch": wunsch or "", "von": von, "bis": bis,
+        "zielgruppe": zielgruppe, "ziel": ziel_sauber, "kernbotschaft": kern_sauber, "anlass": anlass_sauber,
+        "kanaele": _als_liste(kanaele), "stufen": _als_liste(stufen), "art": art})
+    if not antwort["ok"]:
+        return antwort
+    return {"ok": True, "daten": antwort.get("daten") or {}}
+
+
+def kampagne_ausschreiben(kampagne: str, kernbotschaft: str = "", anlass: str = "", kanaele: list | str = "",
+                          ziel: str = "", stufen: list | str = "", art: str = "", firma: str = "") -> dict:
+    """Schreibt eine Kampagne aus, nur solange sie in_planung ist: kernbotschaft (hoechstens 500 Zeichen),
+    anlass (300), kanaele (hoechstens 7), ziel, bei Zielgruppe sales stufen und art (alle | firma | person).
+    Leere Angaben bleiben, wie sie sind. Fuelle nur leere Felder, ausser der wunsch verlangt anderes. Sagt die
+    Antwort "Kampagne ist nicht in Planung", hat ein Mensch schon entschieden: nicht wiederholen."""
+    nutzlast: dict = {}
+    for feld, wert in (("kernbotschaft", kernbotschaft), ("anlass", anlass)):
+        sauber, _ = stil.hausstil(wert or "")
+        if sauber.strip():
+            nutzlast[feld] = sauber
+    if _als_liste(kanaele):
+        nutzlast["kanaele"] = _als_liste(kanaele)
+    ziel_sauber, _ = stil.hausstil(ziel or "")
+    if ziel_sauber.strip():
+        nutzlast["ziel"] = ziel_sauber
+    if _als_liste(stufen):
+        nutzlast["stufen"] = _als_liste(stufen)
+    if (art or "").strip():
+        nutzlast["art"] = art.strip()
+    if not nutzlast:
+        return {"ok": False, "fehler": "Nichts zum Ausschreiben angegeben."}
+    if (firma or "").strip():
+        nutzlast["firma"] = firma.strip()
+    antwort = _api(f"/api/plan/kampagnen/{urllib.parse.quote(kampagne or '', safe='')}/ausschreiben", nutzlast)
+    if not antwort["ok"]:
+        return antwort
+    return {"ok": True, "daten": antwort.get("daten") or {}}
+
+
+def kampagne_lesen(kampagne: str, firma: str = "") -> dict:
+    """Eine Kampagne mit allem, was ausgeschrieben ist, und ihren Beitraegen (Stand je Beitrag). Nur lesen."""
+    pfad = f"/api/plan/kampagnen/{urllib.parse.quote(kampagne or '', safe='')}"
+    if (firma or "").strip():
+        pfad += "?firma=" + urllib.parse.quote(firma.strip(), safe="")
+    antwort = _api(pfad)
+    if not antwort["ok"]:
+        return antwort
+    return {"ok": True, "daten": (antwort.get("daten") or {}).get("kampagne") or {}}
+
+
+def zielgruppe_zaehlen(firma: str = "vibemind", stufen: list | str = "", art: str = "alle") -> dict:
+    """Wie viele Kontakte aus Sales zu einer Auswahl passen: kontakte, newsletter_hoechstens (so viele erreicht
+    ein Newsletter hoechstens) und ohne_einwilligung (nur persoenlich ansprechbar, Art sales). Nur Zahlen.
+    stufen: z. B. contacted, replied (leer = alle); art: alle | firma | person. Archivierte zaehlen hier nicht
+    mit (anders als bei geschaeftsfakten): eine Kampagne spricht niemanden im Archiv an."""
+    abfrage = {"firma": firma, "stufen": ",".join(_als_liste(stufen)), "art": art or "alle"}
+    antwort = _api("/api/plan/kampagnen/zielgruppe?" + urllib.parse.urlencode(abfrage, safe=","))
     if not antwort["ok"]:
         return antwort
     return {"ok": True, "daten": antwort.get("daten") or {}}
