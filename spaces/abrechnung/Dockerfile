@@ -24,8 +24,8 @@ RUN pip install -r /tmp/requirements.txt && rm /tmp/requirements.txt
 COPY spaces/__init__.py /app/spaces/__init__.py
 # Aus dem Zugangsdienst nur der Einlass.
 COPY spaces/zugang/__init__.py spaces/zugang/einlass.py /app/spaces/zugang/
-COPY spaces/abrechnung/__init__.py spaces/abrechnung/beleg.py spaces/abrechnung/dienst.py \
-     spaces/abrechnung/druck.py spaces/abrechnung/einstellungen.py spaces/abrechnung/geld.py \
+COPY spaces/abrechnung/__init__.py spaces/abrechnung/auftraege.py spaces/abrechnung/beleg.py \
+     spaces/abrechnung/dienst.py spaces/abrechnung/druck.py spaces/abrechnung/einstellungen.py spaces/abrechnung/geld.py \
      spaces/abrechnung/modell.py spaces/abrechnung/pg_speicher.py spaces/abrechnung/pm_leser.py \
      spaces/abrechnung/quellen.py spaces/abrechnung/rechte.py spaces/abrechnung/regeln.py \
      spaces/abrechnung/sales_leser.py spaces/abrechnung/speicher.py spaces/abrechnung/zutritt.py \

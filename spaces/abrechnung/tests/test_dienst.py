@@ -168,6 +168,7 @@ SCHREIBEND = [
     ("POST", "/v1/angebote", {"kunde_id": "{kunde}", "zeilen": _ABWEICHEND}),
     ("PUT", "/v1/angebote/{entwurf}", {"version": 1, "kunde_id": "{kunde}", "zeilen": _ABWEICHEND}),
     ("POST", "/v1/angebote/{angenommen}/vertrag", {}),
+    ("POST", "/v1/sales/angebote/{angenommen}/vertrag", {"kontakt_ref": "lead-1", "wer": "Probe Mensch"}),
 ]
 
 
@@ -259,7 +260,14 @@ def test_jeder_v1_weg_hat_eine_handlung():
     """Kein Weg unter /v1 ohne Rechtepruefung: jeder traegt eine bekannte Handlung."""
     v1 = [r for r in app.routes if isinstance(r, APIRoute) and r.path.startswith("/v1")]
     assert v1
-    assert [r.path for r in v1 if getattr(r.endpoint, "handlung", None) not in HANDLUNGEN] == []
+    # Die Wege von Sales tragen "sales": eine Handlung, die es in den Rechten nicht gibt, weil sie ihr
+    # eigener Pfad prueft (nur der Programm-Schluessel von Sales, kein Mensch, kein Agent).
+    assert "sales" not in HANDLUNGEN
+    assert [r.path for r in v1 if r.path.startswith("/v1/sales/")]
+    assert [r.path for r in v1
+            if r.path.startswith("/v1/sales/") and getattr(r.endpoint, "handlung", None) != "sales"] == []
+    assert [r.path for r in v1
+            if not r.path.startswith("/v1/sales/") and getattr(r.endpoint, "handlung", None) not in HANDLUNGEN] == []
 
 
 @pytest.mark.parametrize("methode,weg", [("POST", "/v1/kunden"), ("PUT", "/v1/kunden/{kunde}"),
@@ -580,7 +588,9 @@ def test_schreibender_weg_ohne_json_ist_415_und_aendert_nichts(methode, weg, rum
     """Die Abwehr gegen Formulare fremder Seiten: ohne application/json kein Rumpf und keine Aenderung."""
     vorher = _stand()
     kopf = {} if art is None else {"content-type": art}
-    r = c("mensch").request(methode, fuellen(weg), content=b"{}", headers=kopf)
+    # Auf einen Sales-Weg kommt nur Sales; ein Mensch bekaeme dort schon vorher 403.
+    wer = "sales" if weg.startswith("/v1/sales/") else "mensch"
+    r = c(wer).request(methode, fuellen(weg), content=b"{}", headers=kopf)
     assert (r.status_code, r.json()) == (415, _KEIN_JSON)
     assert vorher == _stand()
 
@@ -726,8 +736,10 @@ def test_angelegt_von_bleibt_wenn_der_eintrag_aus_dem_verlauf_faellt():
 
 _KENNUNG_MENSCH = "7e57" * 8
 _KENNUNG_AGENT = "a9e7" * 8
+_KENNUNG_SALES = "5a1e" * 8
 _MIT_KENNUNG = {"mensch": Angemeldet(ORG, Urheber("Fenja", "mensch", _KENNUNG_MENSCH)),
-                "agent": Angemeldet(ORG, Urheber("Agent", "agent", _KENNUNG_AGENT))}
+                "agent": Angemeldet(ORG, Urheber("Agent", "agent", _KENNUNG_AGENT)),
+                "sales": Angemeldet(ORG, Urheber("Sales", "agent", f"key:{_KENNUNG_SALES}"), sales=True)}
 
 
 def test_kennung_nicht_in_antworten():
@@ -737,6 +749,7 @@ def test_kennung_nicht_in_antworten():
                             quellen=quellen_attrappen())
     m = TestClient(kennung_app, headers={"x-test-wer": "mensch"})
     ag = TestClient(kennung_app, headers={"x-test-wer": "agent"})
+    sa = TestClient(kennung_app, headers={"x-test-wer": "sales"})
     antworten = []
 
     def merken(r):
@@ -771,27 +784,38 @@ def test_kennung_nicht_in_antworten():
                                                                  "empfaenger_name": "Probe GmbH"}))
     merken(m.post(f"/v1/angebote/{projekt['id']}/entscheidung", json={"stand": "angenommen"}))
     merken(m.post(f"/v1/angebote/{projekt['id']}/vertrag", json={"rechnungsname": "Probe GmbH"}))
+    folge = merken(ag.post("/v1/angebote", json={"projekt_ref": "probe-projekt", "kontakt_ref": "lead-1",
+                                                 "zeilen": _ZEILE}))
+    merken(m.post(f"/v1/angebote/{folge['id']}/senden", json={"version": folge["version"],
+                                                               "empfaenger_name": "Probe GmbH"}))
+    merken(m.post(f"/v1/angebote/{folge['id']}/entscheidung", json={"stand": "angenommen"}))
+    merken(sa.post(f"/v1/sales/angebote/{folge['id']}/vertrag", json={"kontakt_ref": "lead-1",
+                                                                       "wer": "Probe Mensch"}))
 
     gelesen = set()
     for route in kennung_app.routes:
         if isinstance(route, APIRoute) and route.path.startswith("/v1") and "GET" in route.methods:
+            # Die Sales-Wege liest nur Sales (mit seiner Kennung), alle anderen lesen Mensch und Agent.
+            von_sales = route.path.startswith("/v1/sales/")
             pfad = (route.path.replace("{angebot_id}", a["id"]).replace("{slug}", "probe-projekt")
-                    .replace("{kontakt_ref}", KONTAKT))
-            for client in (m, ag):
+                    .replace("{kontakt_ref}", "lead-1" if von_sales else KONTAKT))
+            for client in ((sa,) if von_sales else (m, ag)):
                 r = client.get(pfad)
                 assert r.status_code == 200, pfad
                 antworten.append(r)
             gelesen.add(route.path)
     assert {"/v1/ich", "/v1/verlauf", "/v1/angebote/{angebot_id}", "/v1/angebote/{angebot_id}/druck",
             "/v1/vertraege", "/v1/quellen/projekte/{slug}", "/v1/quellen/kontakte/{kontakt_ref}",
-            "/v1/quellen/kontakte/{kontakt_ref}/mails"} <= gelesen
-    assert [v["unterschrieben_von"] for v in m.get("/v1/vertraege").json()] == [{"name": "Fenja", "art": "mensch"}]
+            "/v1/quellen/kontakte/{kontakt_ref}/mails", "/v1/sales/kontakte/{kontakt_ref}/angebote"} <= gelesen
+    assert [v["unterschrieben_von"] for v in m.get("/v1/vertraege").json()] == [
+        {"name": "Probe Mensch", "art": "mensch"}, {"name": "Fenja", "art": "mensch"}]
 
     for r in antworten:
-        for verboten in ("kennung", _KENNUNG_MENSCH, _KENNUNG_AGENT):
+        for verboten in ("kennung", _KENNUNG_MENSCH, _KENNUNG_AGENT, _KENNUNG_SALES):
             assert verboten not in r.text, (r.request.url, verboten)
     # Die Kennungen sind wirklich angekommen: im Verlauf des Speichers stehen sie.
-    assert {e.urheber.kennung for e in s.verlauf(ORG, 500)} >= {_KENNUNG_MENSCH, _KENNUNG_AGENT}
+    assert {e.urheber.kennung for e in s.verlauf(ORG, 500)} >= {_KENNUNG_MENSCH, _KENNUNG_AGENT,
+                                                                 f"key:{_KENNUNG_SALES}"}
 
 
 # --- Aufgabe 5: Zutritt ueber den Einlass, Fehlerbilder des Speichers, Grenze des Rumpfs ------
@@ -1646,7 +1670,8 @@ def test_mensch_durchlaeuft_die_kette_bis_zum_vertrag():
     assert k == {"id": k["id"], "rechnungsname": "Probe GmbH", "anschrift": "Probeweg 1\n00000 Probestadt",
                  "mail": "rechnung@example.org", "kontakt_ref": "lead-1", "version": 1, "steuernummer": "00/000/00000"}
     assert v == {"id": v["id"], "angebot_id": e["id"], "kunde_id": k["id"], "unterschrieben_am": T.isoformat(),
-                 "unterschrieben_von": {"name": "Fenja", "art": "mensch"}}
+                 "unterschrieben_von": {"name": "Fenja", "art": "mensch"}, "weitergabe": "offen",
+                 "weitergegeben_am": None}
     assert re.fullmatch(r"[0-9a-f]{32}", v["id"]) and re.fullmatch(r"[0-9a-f]{32}", k["id"])
 
     angebot = m.get(f"/v1/angebote/{e['id']}").json()

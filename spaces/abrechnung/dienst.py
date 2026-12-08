@@ -20,6 +20,13 @@ Die Lesewege `/v1/quellen/...` fragen pm-claw und Sales (quellen.py). Ist eine Q
 eingerichtet oder gestoert (`QuelleNichtDa`), wird das 503 mit ihrem festen Text; ins Log gehen nur
 die Quelle und der Klassenname. Der Rest der Abrechnung laeuft dabei weiter.
 
+Sales hat eigene Wege unter /v1/sales (Teil D), eingetragen ueber `sales_weg` mit der Handlung "sales",
+die es in den Rechten nicht gibt: Auf sie kommt nur der Programm-Schluessel von Sales (`Angemeldet.sales`),
+jede andere Anmeldung bekommt 403, und Sales bekommt auf jedem anderen Weg 403, beides vor dem Rumpf.
+Sales liest die festgeschriebenen Angebote eines Kontakts und traegt „Vertrag unterschrieben“ ein; ein
+Angebot, das nicht zum Kontakt gehoert, ist 404 wie ein unbekanntes. Nach dem Vertrag wird er an Auftraege
+weitergegeben (auftraege.py); ihr Ausgang steht in der Antwort und aendert nie deren 200.
+
 Start als Dienst: `python -m spaces.abrechnung.dienst`, Einstellungen siehe einstellungen.py.
 """
 from __future__ import annotations
@@ -31,16 +38,18 @@ import sys
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
 from pathlib import Path
-from typing import Callable, Literal, Sequence, cast
+from typing import Awaitable, Callable, Literal, Mapping, Sequence, cast
 
 from fastapi import FastAPI, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
-from pydantic import BaseModel, ConfigDict, StrictBool, StrictInt, StrictStr, ValidationError, model_validator
+from pydantic import (BaseModel, ConfigDict, StrictBool, StrictInt, StrictStr, ValidationError, field_validator,
+                      model_validator)
 from pydantic_core import PydanticCustomError
 from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
+from spaces.abrechnung.auftraege import Auftraege, Weitergabe, weitergabe_stand, weitergabe_versuchen
 from spaces.abrechnung.beleg import Beleg, belege, preis_stand
 from spaces.abrechnung.druck import Aussteller, angebot_html
 from spaces.abrechnung.geld import summe, zeilenbetrag
@@ -51,7 +60,10 @@ from spaces.abrechnung.quellen import (PM_AUS, PM_GESTOERT, Quellen, QuelleNicht
 from spaces.abrechnung.rechte import HANDLUNGEN, Handlung, darf
 from spaces.abrechnung.regeln import abweichungen, anzeige_stand, geschaeftstag, gueltige_fassung
 from spaces.abrechnung.speicher import (
+    ANGEBOT_FEHLT,
+    FESTGESCHRIEBEN,
     GESTOERT,
+    KONTAKT_REF_MAX,
     MENSCHEN_ENTWURF,
     PAKET_FEHLT,
     Gesperrt,
@@ -83,6 +95,9 @@ _DATEIEN: dict[str, tuple[Path, str]] = {
 }
 _GENAU_EINS = "zeilen_oder_paket"
 PAKET_AUSGEBLENDET = "Dieses Paket ist ausgeblendet."
+WER_MAX = 100           # so viele Zeichen hat der Name des Menschen in Sales hoechstens, getrimmt
+WER_UNGUELTIG = f"wer: der Name des angemeldeten Menschen, 1 bis {WER_MAX} Zeichen."
+KONTAKT_UNGUELTIG = f"Kontakt: 1 bis {KONTAKT_REF_MAX} Zeichen."
 Entscheidung = Literal["angenommen", "abgelehnt"]
 Berichtigung = Literal["angenommen", "abgelehnt", "gesendet"]
 _ABGELEHNT: dict[int, tuple[str, dict[str, str] | None]] = {
@@ -255,6 +270,25 @@ class LeerEin(_Rumpf):
     """Ein Weg ohne Angaben verlangt trotzdem ein JSON-Objekt, und zwar `{}`."""
 
 
+class SalesVertragEin(_Rumpf):
+    """„Vertrag unterschrieben“ aus Sales: der Kontakt, zu dem das Angebot gehoeren muss, der angemeldete
+    Mensch in Sales (`wer`) und die Rechnungsdaten wie bei `VertragEin`. Sales schickt ein leeres Feld als
+    "" statt null; bei Anschrift, Mail und Steuernummer heisst "" (auch nur Leerraum) deshalb „nicht
+    angegeben“. Der Rechnungsname bleibt, wie er kommt: "" ist fuer einen neuen Kunden kein Name."""
+
+    kontakt_ref: StrictStr
+    wer: StrictStr
+    rechnungsname: StrictStr | None = None
+    anschrift: StrictStr | None = None
+    mail: StrictStr | None = None
+    steuernummer: StrictStr | None = None
+
+    @field_validator("anschrift", "mail", "steuernummer")
+    @classmethod
+    def _leer_ist_nicht_angegeben(cls, wert: str | None) -> str | None:
+        return None if wert is not None and not wert.strip() else wert
+
+
 def _ist_json(request: Request) -> bool:
     """Ob die Anfrage `Content-Type: application/json` traegt (mit oder ohne Zeichensatz). Ein
     Formular einer fremden Seite kann das nicht setzen, ohne dass der Browser vorher fragt."""
@@ -347,10 +381,65 @@ def _fassung_bild(f: Fassung, alle_belege: Sequence[Beleg] | None) -> dict[str, 
     return {"id": f.id, "gueltig_ab": f.gueltig_ab.isoformat(), "positionen": positionen}
 
 
-def _vertrag_bild(v: Vertrag) -> dict[str, object]:
+def _vertrag_bild(v: Vertrag, a: Angebot) -> dict[str, object]:
+    """`a` ist das Angebot des Vertrags; aus ihm folgt, ob es an Auftraege etwas weiterzugeben gibt."""
     return {"id": v.id, "angebot_id": v.angebot_id, "kunde_id": v.kunde_id,
             "unterschrieben_am": v.unterschrieben_am.isoformat(),
-            "unterschrieben_von": _urheber_bild(v.unterschrieben_von)}
+            "unterschrieben_von": _urheber_bild(v.unterschrieben_von),
+            "weitergabe": weitergabe_stand(v, a), "weitergegeben_am": _zeit(v.weitergegeben_am)}
+
+
+def _sales_vertrag_bild(v: Vertrag, weitergabe: Weitergabe) -> dict[str, object]:
+    """Was Sales von einem Vertrag sieht: Kennung, Zeitpunkt und den Stand der Weitergabe."""
+    return {"id": v.id, "unterschrieben_am": v.unterschrieben_am.isoformat(), "weitergabe": weitergabe}
+
+
+# --- Sales: welches Angebot zu einem Kontakt gehoert und wer schon als Kunde feststeht -------------
+
+def gehoert_zu_kontakt(a: Angebot, kunden_nach_id: Mapping[str, Kunde], kontakt_ref: str) -> bool:
+    """Ob `a` zum Sales-Kontakt `kontakt_ref` gehoert (Entscheidung 2): ein Angebot an ein Projekt mit diesem
+    Kontakt, oder ein Angebot an einen Kunden, der diesen Kontakt traegt (Folgeauftrag). `kunden_nach_id`
+    sind die Kunden der Organisation nach Kennung. Ein leerer Kontakt gehoert zu nichts."""
+    if not kontakt_ref:
+        return False
+    if a.kontakt_ref == kontakt_ref:
+        return True
+    k = None if a.kunde_id is None else kunden_nach_id.get(a.kunde_id)
+    return k is not None and k.kontakt_ref == kontakt_ref
+
+
+def fester_kunde_von(a: Angebot, kunden: Sequence[Kunde]) -> Kunde | None:
+    """Der Kunde, der zu `a` schon feststeht, wie ihn „Vertrag unterschrieben“ nimmt: der Kunde des Angebots,
+    sonst der mit demselben nicht leeren Sales-Kontakt, sonst None (dann entsteht beim Vertrag ein neuer)."""
+    if a.kunde_id is not None:
+        return next((k for k in kunden if k.id == a.kunde_id), None)
+    if not a.kontakt_ref:
+        return None
+    return next((k for k in kunden if k.kontakt_ref == a.kontakt_ref), None)
+
+
+def _haltbar(text: str) -> bool:
+    """Ohne NUL-Zeichen und als UTF-8 schreibbar (kein halbes Ersatzzeichen)."""
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return "\x00" not in text
+
+
+def _kontakt_pruefen(kontakt_ref: str) -> str:
+    """Der Sales-Kontakt, 1 bis `KONTAKT_REF_MAX` haltbare Zeichen; sonst `Ungueltig` mit `KONTAKT_UNGUELTIG`."""
+    if not 1 <= len(kontakt_ref) <= KONTAKT_REF_MAX or not _haltbar(kontakt_ref):
+        raise Ungueltig(KONTAKT_UNGUELTIG)
+    return kontakt_ref
+
+
+def _wer_pruefen(wer: str) -> str:
+    """Der Name des Menschen in Sales, getrimmt 1 bis `WER_MAX` haltbare Zeichen; sonst `Ungueltig`."""
+    name = wer.strip()
+    if not _haltbar(wer) or not 1 <= len(name) <= WER_MAX:
+        raise Ungueltig(WER_UNGUELTIG)
+    return name
 
 
 def _angebot_bild(a: Angebot, kunde: Kunde | None, vertrag: Vertrag | None, heute: date) -> dict[str, object]:
@@ -408,10 +497,13 @@ _HTTP_TEXTE = {404: "Nicht gefunden.", 405: "Diese Methode gibt es hier nicht."}
 
 def app_bauen(speicher: Speicher, wer: Callable[[Request], Angemeldet], aussteller: Aussteller,
               uhr: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
-              seiten_offen: bool = True, quellen: Quellen | None = None) -> FastAPI:
+              seiten_offen: bool = True, quellen: Quellen | None = None,
+              auftraege: Auftraege | None = None) -> FastAPI:
     """`seiten_offen=False`: die Seiten und ihre Dateien verlangen dieselbe Pruefung wie /v1.
     `quellen`: die Zugaenge zu pm-claw und Sales fuer `/v1/quellen/...`; ohne sie sind beide nicht
-    eingerichtet (503)."""
+    eingerichtet (503). `auftraege`: der Anschluss an Auftraege (pm-claw) fuer die Weitergabe eines
+    Vertrags und die Steuernummer im Vorschlag; ohne ihn bleibt die Weitergabe offen und die Steuernummer
+    leer."""
     app = FastAPI(title="abrechnung", docs_url=None, redoc_url=None, openapi_url=None)
     q = quellen if quellen is not None else Quellen()
 
@@ -493,6 +585,14 @@ def app_bauen(speicher: Speicher, wer: Callable[[Request], Angemeldet], ausstell
             raise _Verboten()
         return ich
 
+    async def pruefen_sales(request: Request) -> Angemeldet:
+        """Angemeldet (sonst 401, 403 oder 503 aus `wer`), dann Sales (sonst 403): Auf die Sales-Wege kommt
+        nur der Programm-Schluessel von Sales, kein Mensch und kein anderer Agent."""
+        ich = await run_in_threadpool(wer, request)
+        if not ich.sales:
+            raise _Verboten()
+        return ich
+
     def weg(methode: str, pfad: str, handlung: Handlung, rumpf: type[BaseModel] | None = None,
             status: int = 200, vorab: Callable[..., None] | None = None,
             ) -> Callable[[Callable[..., object]], Callable[..., object]]:
@@ -500,9 +600,22 @@ def app_bauen(speicher: Speicher, wer: Callable[[Request], Angemeldet], ausstell
         `Content-Type: application/json` (sonst 415), `vorab`, Rumpf (ueber RUMPF_MAX: 413), Speicher.
         `vorab` bekommt `ich` und die Pfad-Parameter und prueft, was vor dem Rumpf feststehen muss.
         Der Weg bekommt `ich`, `jetzt`, die Pfad-Parameter und, wenn es einen gibt, `ein`."""
+        async def pruefung(request: Request) -> Angemeldet:
+            return await pruefen(request, handlung)
+        return _eintragen(methode, pfad, handlung, pruefung, rumpf, status, vorab)
+
+    def sales_weg(methode: str, pfad: str, rumpf: type[BaseModel] | None = None, status: int = 200,
+                  ) -> Callable[[Callable[..., object]], Callable[..., object]]:
+        """Wie `weg`, aber fuer Sales: angemeldet, dann Sales (sonst 403, vor 415 und vor dem Rumpf), dann
+        dieselbe Reihenfolge. Am Endpunkt steht die Handlung "sales"; die Rechte kennen sie nicht."""
+        return _eintragen(methode, pfad, "sales", pruefen_sales, rumpf, status, None)
+
+    def _eintragen(methode: str, pfad: str, handlung: str, pruefung: Callable[[Request], Awaitable[Angemeldet]],
+                   rumpf: type[BaseModel] | None, status: int, vorab: Callable[..., None] | None,
+                   ) -> Callable[[Callable[..., object]], Callable[..., object]]:
         def eintragen(funktion: Callable[..., object]) -> Callable[..., object]:
             async def endpunkt(request: Request) -> Response:
-                ich = await pruefen(request, handlung)
+                ich = await pruefung(request)
                 if methode in ("POST", "PUT") and not _ist_json(request):
                     return _fehler(415, "Der Rumpf muss JSON sein.")
                 werte: dict[str, object] = dict(request.path_params)
@@ -622,8 +735,11 @@ def app_bauen(speicher: Speicher, wer: Callable[[Request], Angemeldet], ausstell
 
     @weg("GET", "/v1/vertraege", "lesen")
     def vertraege(ich: Angemeldet, jetzt: datetime) -> list[dict[str, object]]:
-        """Neuester zuerst."""
-        return [_vertrag_bild(v) for v in speicher.vertraege(ich.org)]
+        """Neuester zuerst. Die Vertraege vor den Angeboten gelesen: Das Angebot jedes Vertrags steht dann
+        sicher in der Liste (ein Angebot verschwindet nie)."""
+        alle = speicher.vertraege(ich.org)
+        angebote_nach_id = {a.id: a for a in speicher.angebote(ich.org)}
+        return [_vertrag_bild(v, angebote_nach_id[v.angebot_id]) for v in alle]
 
     @weg("GET", "/v1/verlauf", "lesen")
     def verlauf(ich: Angemeldet, jetzt: datetime) -> list[dict[str, object]]:
@@ -739,11 +855,95 @@ def app_bauen(speicher: Speicher, wer: Callable[[Request], Angemeldet], ausstell
         denselben Vertrag und Kunden zurueck."""
         v, k = speicher.vertrag_unterschreiben(ich.org, angebot_id, ein.rechnungsname, ein.anschrift, ein.mail,
                                                ein.steuernummer, ich.urheber, jetzt)
-        return {"vertrag": _vertrag_bild(v), "kunde": _kunde_bild(k)}
+        return {"vertrag": _vertrag_bild(v, angebot_von(ich, v.angebot_id)), "kunde": _kunde_bild(k)}
 
     @weg("POST", "/v1/angebote/{angebot_id}/verwerfen", "angebot_verwerfen", LeerEin)
     def angebot_verwerfen(ich: Angemeldet, jetzt: datetime, angebot_id: str, ein: LeerEin) -> dict[str, object]:
         return voll(ich, speicher.angebot_verwerfen(ich.org, angebot_id, ich.urheber, jetzt), jetzt)
+
+    # --- Sales: nur der Programm-Schluessel von Sales, nur diese Wege (Teil D) -------------------
+    def steuernummer_von(slug: str) -> str:
+        """K4 aus Auftraege fuer den Vorschlag, oder "". Ein Vorschlag ist nur ein Vorschlag: Ohne
+        Auftraege oder bei einem Fehler (den `Auftraege.steuernummer` nie werfen soll) bleibt sie leer."""
+        if auftraege is None or not slug:
+            return ""
+        try:
+            wert = auftraege.steuernummer(slug)
+        except Exception as fehler:                 # noqa: BLE001
+            _log.warning("Steuernummer fuer den Vorschlag nicht gelesen (%s)", type(fehler).__name__)
+            return ""
+        return wert if isinstance(wert, str) else ""
+
+    def vorschlag(a: Angebot, kunden: Sequence[Kunde]) -> dict[str, object]:
+        """Die Rechnungsdaten, die Sales vorausfuellt (Entscheidung 4): steht der Kunde fest, seine (Sales
+        zeigt sie nur an); sonst Name und Anschrift aus dem festgeschriebenen Empfaenger und K4."""
+        k = fester_kunde_von(a, kunden)
+        if k is not None:
+            return {"kunde_steht_fest": True, "rechnungsname": k.rechnungsname, "anschrift": k.anschrift,
+                    "steuernummer": k.steuernummer}
+        return {"kunde_steht_fest": False, "rechnungsname": a.empfaenger_name, "anschrift": a.empfaenger_anschrift,
+                "steuernummer": steuernummer_von(a.projekt_ref)}
+
+    def weitergabe_nach_vertrag(org: str, v: Vertrag, a: Angebot, urheber: Urheber,
+                                jetzt: datetime) -> Weitergabe:
+        """Die Weitergabe gleich nach der Transaktion des Vertrags, mit demselben Urheber (Entscheidung 6).
+        Das Angebot dazu kommt ueber `v.angebot_id` aus dem Speicher, nie aus der Anfrage. Ein Fehler aendert
+        die Antwort nie: Er steht mit dem Typnamen im Log, und die Weitergabe heisst, wie sie am Vertrag steht
+        (dafuer, und nur dafuer, dient `a`, das Angebot, das der Weg schon gelesen hat)."""
+        try:
+            zum_vertrag = speicher.angebot(org, v.angebot_id)
+            if zum_vertrag is None:                 # kommt nicht vor: der Fremdschluessel haelt das Angebot
+                raise NichtGefunden(ANGEBOT_FEHLT)
+            return weitergabe_versuchen(speicher, auftraege, org, v, zum_vertrag, urheber, jetzt)
+        except Exception as fehler:                 # noqa: BLE001  (der Vertrag gilt, die Antwort bleibt 200)
+            _log.warning("Weitergabe nach dem Vertrag nicht versucht: Vertrag %s (%s)", v.id, type(fehler).__name__)
+            return weitergabe_stand(v, a) if a.id == v.angebot_id else "offen"
+
+    @sales_weg("GET", "/v1/sales/kontakte/{kontakt_ref}/angebote")
+    def sales_angebote(ich: Angemeldet, jetzt: datetime, kontakt_ref: str) -> dict[str, object]:
+        """Die Angebote mit Nummer zum Kontakt (Entscheidung 3), neuestes zuerst, ohne Zeilen. Unterschreibbar
+        ist ein angenommenes ohne Vertrag; nur dazu gibt es einen Vorschlag fuer die Rechnungsdaten."""
+        kontakt = _kontakt_pruefen(kontakt_ref)
+        heute = geschaeftstag(jetzt)
+        # Vertraege, dann Angebote, dann Kunden: Was spaeter gelesen wird, enthaelt alles, worauf das Fruehere
+        # zeigt (der Kunde eines Angebots, das Angebot eines Vertrags).
+        vertraege_hier = vertraege_nach_angebot(ich)
+        alle = speicher.angebote(ich.org)
+        kunden_hier = speicher.kunden(ich.org)
+        nach_id = {k.id: k for k in kunden_hier}
+        eintraege: list[dict[str, object]] = []
+        for a in alle:
+            if a.stand not in FESTGESCHRIEBEN or not gehoert_zu_kontakt(a, nach_id, kontakt):
+                continue
+            v = vertraege_hier.get(a.id)
+            unterschreibbar = a.stand == "angenommen" and v is None
+            eintraege.append({
+                "id": a.id, "nummer": a.nummer, "stand": a.stand, "anzeige_stand": anzeige_stand(a, heute),
+                "summe_cent": summe(a.zeilen), "gueltig_bis": _zeit(a.gueltig_bis),
+                "gesendet_am": _zeit(a.gesendet_am), "projekt_ref": a.projekt_ref,
+                "vertrag": None if v is None else _sales_vertrag_bild(v, weitergabe_stand(v, a)),
+                "unterschreibbar": unterschreibbar,
+                "vorschlag": vorschlag(a, kunden_hier) if unterschreibbar else None,
+            })
+        return {"angebote": eintraege}
+
+    @sales_weg("POST", "/v1/sales/angebote/{angebot_id}/vertrag", SalesVertragEin)
+    def sales_vertrag(ich: Angemeldet, jetzt: datetime, angebot_id: str, ein: SalesVertragEin) -> dict[str, object]:
+        """„Vertrag unterschrieben“ aus Sales. Erst Kontakt und `wer` (422), dann Angebot und Kontakt (404,
+        fremd wie unbekannt), dann der Speicher wie beim Menschen hier, mit dem Menschen aus Sales als Urheber
+        und der Kennung des Sales-Schluessels. Danach die Weitergabe; ihr Ausgang steht in `weitergabe`.
+        Zweimal gibt denselben Vertrag zurueck, ohne zweite Meldung."""
+        kontakt = _kontakt_pruefen(ein.kontakt_ref)
+        name = _wer_pruefen(ein.wer)
+        a = speicher.angebot(ich.org, angebot_id)
+        if a is None or not gehoert_zu_kontakt(a, {k.id: k for k in speicher.kunden(ich.org)}, kontakt):
+            raise NichtGefunden(ANGEBOT_FEHLT)
+        urheber = Urheber(name, "mensch", ich.urheber.kennung)
+        v, k = speicher.vertrag_unterschreiben(ich.org, a.id, ein.rechnungsname, ein.anschrift, ein.mail,
+                                               ein.steuernummer, urheber, jetzt)
+        weitergabe = weitergabe_nach_vertrag(ich.org, v, a, urheber, jetzt)
+        return {"vertrag": _sales_vertrag_bild(v, weitergabe), "nummer": a.nummer or "",
+                "kunde": {"rechnungsname": k.rechnungsname}, "weitergabe": weitergabe}
 
     # --- Seiten: leere Huellen; offen ohne `wer`, sonst mit derselben Pruefung wie /v1 ----------
     async def datei(request: Request, name: str) -> FileResponse:
