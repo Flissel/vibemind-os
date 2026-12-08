@@ -168,7 +168,7 @@ class Server:
             return None
         try:
             nachricht = json.loads(zeile)
-        except ValueError:
+        except (ValueError, RecursionError):        # tief verschachtelt: `json` wirft RecursionError
             return _zeile(_fehler(None, _PARSE_ERROR, "Parse error"))
         if not isinstance(nachricht, dict):
             return _zeile(_fehler(None, _INVALID_REQUEST, "Invalid Request"))
@@ -183,27 +183,31 @@ class Server:
 
 
 def main() -> int:
-    """Liest stdin zeilenweise als UTF-8, schreibt je Antwort eine ASCII-Zeile; 0, wenn stdin endet."""
+    """Liest stdin zeilenweise als UTF-8, schreibt je Antwort eine ASCII-Zeile; 0, wenn stdin endet,
+    130 bei Strg+C (ohne Ausgabe)."""
     server = Server(os.environ)
     eingabe = sys.stdin.buffer
     ausgabe = sys.stdout.buffer
-    while True:
-        roh = eingabe.readline()
-        if not roh:
-            return 0
-        try:
-            zeile = roh.decode("utf-8")
-        except UnicodeDecodeError:
-            antwort: str | None = _zeile(_fehler(None, _PARSE_ERROR, "Parse error"))
-        else:
-            antwort = server.antwort(zeile)
-        if antwort is None:
-            continue
-        try:
-            ausgabe.write(antwort.encode("ascii") + b"\n")
-            ausgabe.flush()
-        except OSError:      # Aufrufer weg: still enden
-            return 0
+    try:
+        while True:
+            roh = eingabe.readline()
+            if not roh:
+                return 0
+            try:
+                antwort = server.antwort(roh.decode("utf-8"))
+            except UnicodeDecodeError:
+                antwort = _zeile(_fehler(None, _PARSE_ERROR, "Parse error"))
+            except Exception:    # letzte Sperre: `antwort` wirft nie, und wenn doch, ohne Text weiter
+                antwort = _zeile(_fehler(None, _INTERNAL_ERROR, "Internal error"))
+            if antwort is None:
+                continue
+            try:
+                ausgabe.write(antwort.encode("ascii") + b"\n")
+                ausgabe.flush()
+            except OSError:      # Aufrufer weg: still enden
+                return 0
+    except KeyboardInterrupt:
+        return 130
 
 
 if __name__ == "__main__":

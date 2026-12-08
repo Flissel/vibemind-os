@@ -142,6 +142,81 @@ def test_jsonrpc_ränder() -> None:
     assert server.antwort(json.dumps({"jsonrpc": "2.0", "id": 3, "result": {}})) is None
 
 
+@pytest.mark.parametrize("tief", ["[" * 100000, '{"a":' * 100000, "[" * 100000 + "]" * 100000],
+                         ids=["liste-offen", "objekt-offen", "liste-zu"])
+def test_tief_verschachtelte_zeile_ist_kaputt(tief: str, capfd: pytest.CaptureFixture[str]) -> None:
+    server = Server({})
+    antwort = server.antwort(tief)
+    assert antwort is not None
+    assert json.loads(antwort) == {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "Parse error"}}
+    assert json.loads(server.antwort(zeile("ping", None, 9))) == {"jsonrpc": "2.0", "id": 9, "result": {}}
+    assert capfd.readouterr().err == ""
+
+
+class _Ein:
+    def __init__(self, zeilen: list[bytes], ende: BaseException | None = None) -> None:
+        self.zeilen, self.ende = list(zeilen), ende
+
+    def readline(self) -> bytes:
+        if self.zeilen:
+            return self.zeilen.pop(0)
+        if self.ende is not None:
+            raise self.ende
+        return b""
+
+
+class _Aus:
+    def __init__(self) -> None:
+        self.daten = b""
+
+    def write(self, b: bytes) -> int:
+        self.daten += b
+        return len(b)
+
+    def flush(self) -> None:
+        pass
+
+
+class _Strom:
+    def __init__(self, puffer: object) -> None:
+        self.buffer = puffer
+
+
+def _main(monkeypatch: pytest.MonkeyPatch, zeilen: list[bytes],
+          ende: BaseException | None = None) -> tuple[int, bytes]:
+    aus = _Aus()
+    monkeypatch.setattr(sys, "stdin", _Strom(_Ein(zeilen, ende)))
+    monkeypatch.setattr(sys, "stdout", _Strom(aus))
+    monkeypatch.setattr(server_modul.os, "environ", {})
+    return server_modul.main(), aus.daten
+
+
+def test_main_letzte_sperre_bei_fehler_in_antwort(monkeypatch: pytest.MonkeyPatch,
+                                                 capfd: pytest.CaptureFixture[str]) -> None:
+    echt = Server.antwort
+
+    def antwort(self: Server, z: str) -> str | None:
+        if "kaputt" in z:
+            raise RuntimeError("geheim-123")
+        return echt(self, z)
+
+    monkeypatch.setattr(Server, "antwort", antwort)
+    code, daten = _main(monkeypatch, [zeile("ping", {"x": "kaputt"}, 1).encode() + b"\n",
+                                      zeile("ping", None, 2).encode() + b"\n"])
+    assert code == 0
+    assert [json.loads(z) for z in daten.decode("ascii").splitlines()] == [
+        {"jsonrpc": "2.0", "id": None, "error": {"code": -32603, "message": "Internal error"}},
+        {"jsonrpc": "2.0", "id": 2, "result": {}}]
+    assert "geheim-123" not in daten.decode("ascii") + capfd.readouterr().err
+
+
+def test_main_strg_c_endet_still(monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str]) -> None:
+    code, daten = _main(monkeypatch, [zeile("ping", None, 1).encode() + b"\n"], KeyboardInterrupt())
+    assert code == 130
+    assert daten == b'{"jsonrpc":"2.0","id":1,"result":{}}\n'
+    assert capfd.readouterr().err == ""
+
+
 # --- Review Focus 2: nur ein Agent-Schluessel -------------------------------------------------------
 
 def test_kein_agent_schluessel_sperrt_alles(umgebung: dict[str, str], capfd: pytest.CaptureFixture[str]) -> None:
@@ -158,11 +233,18 @@ def test_kein_agent_schluessel_sperrt_alles(umgebung: dict[str, str], capfd: pyt
     assert len(log) == len(NAMEN) and all(LOG_ZEILE.fullmatch(z) and "ergebnis=abgelehnt" in z for z in log)
 
 
-@pytest.mark.parametrize("ich", [{"name": "Agent"}, {"name": "Agent", "art": "Agent"}, ["agent"], None])
-def test_ich_ohne_art_agent_sperrt(umgebung: dict[str, str], ich: object) -> None:
+@pytest.mark.parametrize("ich, erwartet", [
+    ({"name": "Agent"}, NICHT_ERREICHBAR),                # ohne `art`: Antwort in falscher Form
+    ({"name": "Agent", "art": "Agent"}, KEIN_AGENT),       # Gross-/Kleinschreibung zaehlt
+    ({"name": "Agent", "art": "dienst"}, KEIN_AGENT),
+    ({"name": "Agent", "art": 1}, NICHT_ERREICHBAR),
+    (["agent"], NICHT_ERREICHBAR),
+    (None, NICHT_ERREICHBAR),
+])
+def test_ich_ohne_art_agent_sperrt(umgebung: dict[str, str], ich: object, erwartet: str) -> None:
     attrappe = Attrappe({("GET", "/v1/ich"): (200, ich), ("GET", "/v1/angebote"): (200, [])})
     ergebnis = aufruf(mit_attrappe(umgebung, attrappe), "angebote_lesen", {})
-    assert ergebnis["isError"] is True and text(ergebnis) in (KEIN_AGENT, NICHT_ERREICHBAR)
+    assert ergebnis["isError"] is True and text(ergebnis) == erwartet
     assert [a[1] for a in attrappe.anfragen] == ["/v1/ich"]
 
 
@@ -365,12 +447,14 @@ def test_stdio_robust(tmp_path: Path) -> None:
         json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"}),
         zeile("tools/call", {"name": "preisliste_lesen", "arguments": {}}, 1),
         "kein json",
+        "\udcff",                                                    # wird beim Kodieren zum rohen Byte 0xFF
+        "[" * 100000,
         zeile("tools/call", {"name": "projekt_lesen", "arguments": {"slug": "Prüfung → ✅"}}, 2),
         zeile("ping", None, 3),
     ]
     try:
         lauf = subprocess.run([sys.executable, "-m", "spaces.abrechnung.agent.server"],
-                              input=("\n".join(zeilen) + "\n").encode("utf-8"), capture_output=True,
+                              input=("\n".join(zeilen) + "\n").encode("utf-8", "surrogateescape"), capture_output=True,
                               cwd=str(WURZEL), env=env, check=False, timeout=60)
     finally:
         httpd.shutdown()
@@ -380,17 +464,17 @@ def test_stdio_robust(tmp_path: Path) -> None:
     assert lauf.returncode == 0, fehler[-600:]
     assert lauf.stdout.isascii()
     ausgabe = lauf.stdout.decode("ascii").split("\n")
-    assert ausgabe[-1] == "" and len(ausgabe) == 6           # fuenf Antwortzeilen, jede mit "\n"
+    assert ausgabe[-1] == "" and len(ausgabe) == 8           # sieben Antwortzeilen, jede mit "\n"
     antworten = [json.loads(z) for z in ausgabe[:-1]]
-    assert [a.get("id") for a in antworten] == [0, 1, None, 2, 3]
+    assert [a.get("id") for a in antworten] == [0, 1, None, None, None, 2, 3]
     assert len(ausgabe[1]) > 65536
     preise = json.loads(antworten[1]["result"]["content"][0]["text"])
     assert antworten[1]["result"]["isError"] is False
     assert preise["fassung"]["positionen"][0]["name"] == SCHWIERIG
     assert preise["fassung"]["positionen"][0]["text"] == LANG
-    assert antworten[2]["error"]["code"] == -32700
-    assert antworten[3]["result"]["isError"] is True                 # Form geprueft, nichts gesendet
-    assert antworten[4] == {"jsonrpc": "2.0", "id": 3, "result": {}}
+    assert [a["error"]["code"] for a in antworten[2:5]] == [-32700] * 3  # kein JSON, kein UTF-8, zu tief
+    assert antworten[5]["result"]["isError"] is True                 # Form geprueft, nichts gesendet
+    assert antworten[6] == {"jsonrpc": "2.0", "id": 3, "result": {}}
     assert _Abrechnung.kopf == [f"Bearer {SCHLUESSEL}"] * 2          # /v1/ich einmal, dann /v1/preisliste
     assert SCHLUESSEL not in fehler and "Traceback" not in fehler
     assert [LOG_ZEILE.fullmatch(z) is not None for z in fehler.splitlines()] == [True, True]
