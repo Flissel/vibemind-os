@@ -58,7 +58,8 @@ def test_code_folie_gute_form_und_lange_zeilen_werden_kleiner():
     assert bild_pruefen({"schritte": [S("titel", 0), S("code", 1)]}, 3) == []
     kurz = html_fuer([S("titel", 0), S("code", 1)])
     lang = html_fuer([S("titel", 0), S("code", 1, zeilen=["x" * 92] * 14, markiert=[])])
-    assert 'style="--s:1.00"' in kurz and 'style="--s:0.67"' in lang
+    # die Hoehe (14 Zeilen) verkleinert hier, die Breite (92 Zeichen) erklaer.css ueber --zeichen
+    assert 'style="--s:1.00;--zeichen:23"' in kurz and 'style="--s:0.79;--zeichen:92"' in lang
 
 
 # --- Rahmen des Erklaervideos ------------------------------------------------------------------
