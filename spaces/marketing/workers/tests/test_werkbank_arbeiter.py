@@ -369,12 +369,12 @@ def test_vorlagenfolge_eines_frueheren_blocks_im_selben_lauf_zaehlt(F):
     assert len(api.rufe("szene_text")) == 12 and not api.rufe("szene_aufgegeben")
 
 
-# Laengenziel aus `minuten` (08.12.2026): 4 Minuten auf 9 Szenen sind etwa 89 Woerter je Szene; unter 0,75 davon
-# (66,75) geht eine Szene in der ersten Runde einmal zurueck.
+# Laengenziel aus `minuten` (08.12.2026): 4 Minuten auf 9 Szenen sind etwa 67 Woerter je Szene (150 je Minute); unter
+# 0,75 davon (50,25) geht eine Szene in der ersten Runde einmal zurueck.
 LANG = SATZ + (" Damit ist dieser Teil gut verständlich erklärt und alle wissen, worauf es ankommt."
                " Im nächsten Teil schauen wir uns gemeinsam an, wie es danach weitergeht.")      # 74 Woerter
 KURZ = "Hier steht ein kurzer Satz. " * 8                                                         # 40 Woerter
-LAENGE_ZEILE = ("Länge: Jede Szene hat etwa 89 Wörter (das ganze Video etwa 4 Minuten). Fülle die Länge mit "
+LAENGE_ZEILE = ("Länge: Jede Szene hat etwa 67 Wörter (das ganze Video etwa 4 Minuten). Fülle die Länge mit "
                 "Inhalt aus dem Material, nicht mit Wiederholungen.")
 
 
@@ -387,7 +387,7 @@ def test_zu_kurze_szene_geht_einmal_zurueck_und_wird_dann_abgegeben(F):
     assert ein_durchlauf(api, fragen=f, **F) == "texte"
     assert len(f.nachrichten) == 2 and all(LAENGE_ZEILE in n for n in f.nachrichten)
     nachfrage = f.nachrichten[1].split("# Deine letzte Antwort")[1]
-    assert ("Szene 3: Der Sprechtext hat 40 Wörter; Ziel sind etwa 89. Nimm mehr aus dem Material dazu."
+    assert ("Szene 3: Der Sprechtext hat 40 Wörter; Ziel sind etwa 67. Nimm mehr aus dem Material dazu."
             in nachfrage) and "Szene 1:" not in nachfrage
     assert sorted(r["nr"] for r in api.rufe("szene_text")) == list(range(1, 10))
     assert [r["sprechtext"] for r in api.rufe("szene_text") if r["nr"] == 3] == [KURZ.strip()]   # abgegeben

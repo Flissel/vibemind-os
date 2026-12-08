@@ -932,25 +932,38 @@ def test_bildschirm_regel_widerspricht_nicht_der_pflichtzeile(tmp_path, monkeypa
 # --- Laengenziel je Szene aus `minuten` (08.12.2026) ---------------------------------------------
 
 def test_ziel_woerter():
-    assert video_texte.ziel_woerter({"minuten": 4}, 9) == 89
-    assert video_texte.ziel_woerter({"minuten": 3}, 30) == 35                     # 20 -> untere Grenze
-    assert video_texte.ziel_woerter({"minuten": 10}, 8) == 110                    # 250 -> obere Grenze
+    assert video_texte.WOERTER_JE_MINUTE == 150                                   # gemessen: ~350 Woerter in 2:19
+    assert video_texte.ziel_woerter({"minuten": 4}, 9) == 67
+    assert video_texte.ziel_woerter({"minuten": 3}, 30) == 35                     # 15 -> untere Grenze
+    assert video_texte.ziel_woerter({"minuten": 10}, 8) == 90                     # 188 -> obere Grenze des Ziels
     assert video_texte.ziel_woerter({"thema": "T"}, 9) is None
     assert video_texte.ziel_woerter({"minuten": "vier"}, 9) is None
-    assert video_texte.ziel_woerter({"konzept": {"minuten": 4.5}}, 10) == 90
+    assert video_texte.ziel_woerter({"konzept": {"minuten": 4.5}}, 10) == 68
     for falsch in (0, -2, True, None, float("nan"), float("inf")):
         assert video_texte.ziel_woerter({"minuten": falsch}, 9) is None
     assert video_texte.ziel_woerter({"minuten": 4}, 0) is None
 
 
+
+def test_ziel_woerter_bleibt_klar_unter_der_harten_grenze():
+    """Das Ziel ("etwa N Wörter") darf nie die harte Grenze von szene_pruefen sein: ein Ueberschiessen um ein paar
+    Woerter ist der erwartete Modellfehler und darf nicht zur Laengen-Ablehnung fuehren."""
+    assert video_texte.ZIEL_WOERTER_MAX == video_texte.WOERTER_MAX - 20 == 90
+    for minuten in (1, 3, 4, 5, 6, 8, 10, 30, 120):
+        for szenen in range(1, 31):
+            ziel = video_texte.ziel_woerter({"minuten": minuten}, szenen)
+            assert video_texte.WOERTER_MIN <= ziel <= video_texte.ZIEL_WOERTER_MAX, (minuten, szenen, ziel)
+    assert video_texte.ziel_woerter({"minuten": 5}, 9) == 83                       # vorher 111 -> 110 = harte Grenze
+    assert video_texte.ziel_woerter({"minuten": 6}, 9) == 90                       # 100 -> gekappt
+
 def test_ziel_woerter_mit_minuten_als_text():
     """Uebergaben aus Sales tragen `minuten` als Text ("8"): das Ziel gilt auch dann."""
-    assert video_texte.ziel_woerter({"minuten": "8"}, 16) == 100
-    assert video_texte.ziel_woerter({"minuten": " 8 "}, 16) == 100
-    assert video_texte.ziel_woerter({"minuten": "7.5"}, 15) == 100
-    assert video_texte.ziel_woerter({"minuten": "7,5"}, 15) == 100
-    assert video_texte.ziel_woerter({"konzept": {"minuten": "4"}}, 9) == 89
-    assert video_texte.ziel_woerter({"minuten": "vier", "konzept": {"minuten": "4"}}, 9) == 89
+    assert video_texte.ziel_woerter({"minuten": "8"}, 16) == 75
+    assert video_texte.ziel_woerter({"minuten": " 8 "}, 16) == 75
+    assert video_texte.ziel_woerter({"minuten": "7.5"}, 15) == 75
+    assert video_texte.ziel_woerter({"minuten": "7,5"}, 15) == 75
+    assert video_texte.ziel_woerter({"konzept": {"minuten": "4"}}, 9) == 67
+    assert video_texte.ziel_woerter({"minuten": "vier", "konzept": {"minuten": "4"}}, 9) == 67
     for falsch in ("", "  ", "vier", "8 Minuten", "0", "-3", "nan", "inf", "1e999", "True", "1.5.2", "7,5,1"):
         assert video_texte.ziel_woerter({"minuten": falsch}, 9) is None, falsch
 
