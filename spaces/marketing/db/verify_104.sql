@@ -1,16 +1,25 @@
 -- verify_104: Marke loeschen raeumt die Video-Werkbank mit. LAEUFT NUR in der zurueckgerollten migration_probe
 -- (104 + verify_104 in einer Transaktion mit ROLLBACK) - nie gegen die echte Datenbank ausfuehren.
--- Probe-Marke probe_104 mit einem Auftrag im Auftragsbuch, einem Werk, einer Szene, einem Vorschlag und einem
--- Clip. now() steht in der Transaktion still: die Leihen werden per UPDATE gesetzt und wieder entfernt.
+-- Probe-Marke probe_104 mit einem Werk-Auftrag im Auftragsbuch, einem Werk, einer Szene, einem Vorschlag und einem
+-- Clip; dazu Auftraege der Marke (offen, in_arbeit mit abgelaufener Leihe, an sales) und einer anderen Marke
+-- (probe_104_andere). now() steht in der Transaktion still: die Leihen werden per UPDATE gesetzt und wieder entfernt.
 DO $$
-DECLARE a uuid := gen_random_uuid(); s uuid; v text; h uuid; r jsonb;
+DECLARE a uuid := gen_random_uuid(); o_offen uuid := gen_random_uuid(); o_alt uuid := gen_random_uuid();
+        o_sales uuid := gen_random_uuid(); o_andere uuid := gen_random_uuid();
+        s uuid; v text; h uuid; r jsonb; n_verlauf int;
 BEGIN
   IF to_regprocedure('marketing.pult_mandant_loeschen(text, text, text)') IS NULL THEN
     RAISE EXCEPTION '104: pult_mandant_loeschen fehlt';
   END IF;
   INSERT INTO marketing.mandanten (id, name, aktiv, verteiler) VALUES ('probe_104', 'Probe 104', false, '{}');
-  INSERT INTO auftrag.auftraege (id, von, an, laden, mandant, art, wurzel_id, frist_bis, stand)
-    VALUES (a, 'sales', 'marketing', 'p104', 'probe_104', 'video', a, now() + interval '1 day', 'werkbank');
+  INSERT INTO auftrag.auftraege (id, von, an, laden, mandant, art, wurzel_id, frist_bis, stand, vergeben_bis) VALUES
+    (a, 'sales', 'marketing', 'p104', 'probe_104', 'video', a, now() + interval '1 day', 'werkbank', NULL),
+    (o_offen, 'sales', 'marketing', 'p104', 'probe_104', 'video', o_offen, now() + interval '1 day', 'offen', NULL),
+    (o_alt, 'sales', 'marketing', 'p104', 'probe_104', 'reel', o_alt, now() + interval '1 day', 'in_arbeit',
+     now() - interval '1 min'),
+    (o_sales, 'marketing', 'sales', 'p104', 'probe_104', 'reel', o_sales, now() + interval '1 day', 'offen', NULL),
+    (o_andere, 'sales', 'marketing', 'p104', 'probe_104_andere', 'video', o_andere, now() + interval '1 day',
+     'offen', NULL);
   INSERT INTO marketing.video_werke (auftrag, mandant) VALUES (a, 'probe_104');
   INSERT INTO marketing.video_szenen (auftrag, nr, stand) VALUES (a, 1, 'fertig') RETURNING id INTO s;
   v := marketing._video_kennung();
@@ -35,16 +44,47 @@ BEGIN
   EXCEPTION WHEN raise_exception THEN
     IF SQLERRM NOT LIKE 'Ein Auftrag dieser Marke laeuft gerade%' THEN RAISE; END IF;
   END;
-  UPDATE marketing.video_hf_clips SET stand = 'fertig', vergeben_bis = NULL WHERE id = h;
-  IF NOT EXISTS (SELECT 1 FROM marketing.video_werke WHERE auftrag = a)
-     OR NOT EXISTS (SELECT 1 FROM marketing.mandanten WHERE id = 'probe_104') THEN
-    RAISE EXCEPTION '104: abgelehntes Loeschen hat etwas entfernt';
-  END IF;
 
-  -- ohne Leihe: alles weg, je Tabelle genau eine Zeile gezaehlt
+  -- Clip bestellt, Leihe abgelaufen (Nummer vermerkt, bei Higgsfield bezahlt): abgelehnt
+  UPDATE marketing.video_hf_clips SET vergeben_bis = now() - interval '1 min', hf_auftrag = 'probe104nummer'
+   WHERE id = h;
+  BEGIN PERFORM marketing.pult_mandant_loeschen('probe_104', 'probe_104', 'verify_104');
+    RAISE EXCEPTION '104: Marke mit bestelltem Clip ohne Leihe wurde geloescht';
+  EXCEPTION WHEN raise_exception THEN
+    IF SQLERRM NOT LIKE 'Ein Auftrag dieser Marke laeuft gerade%' THEN RAISE; END IF;
+  END;
+
+  -- Clip nicht bestellt, aber ausgeliehen: abgelehnt
+  UPDATE marketing.video_hf_clips SET stand = 'fertig', hf_auftrag = NULL, vergeben_bis = now() + interval '5 min'
+   WHERE id = h;
+  BEGIN PERFORM marketing.pult_mandant_loeschen('probe_104', 'probe_104', 'verify_104');
+    RAISE EXCEPTION '104: Marke mit ausgeliehenem fertigem Clip wurde geloescht';
+  EXCEPTION WHEN raise_exception THEN
+    IF SQLERRM NOT LIKE 'Ein Auftrag dieser Marke laeuft gerade%' THEN RAISE; END IF;
+  END;
+  UPDATE marketing.video_hf_clips SET vergeben_bis = NULL WHERE id = h;
+
+  -- Auftrag der Marke im Auftragsbuch ausgeliehen (der Arbeiter haelt ihn): abgelehnt
+  UPDATE auftrag.auftraege SET stand = 'in_arbeit', vergeben_bis = now() + interval '5 min' WHERE id = o_offen;
+  BEGIN PERFORM marketing.pult_mandant_loeschen('probe_104', 'probe_104', 'verify_104');
+    RAISE EXCEPTION '104: Marke mit ausgeliehenem Auftrag im Auftragsbuch wurde geloescht';
+  EXCEPTION WHEN raise_exception THEN
+    IF SQLERRM NOT LIKE 'Ein Auftrag dieser Marke laeuft gerade%' THEN RAISE; END IF;
+  END;
+  UPDATE auftrag.auftraege SET stand = 'offen', vergeben_bis = NULL WHERE id = o_offen;
+
+  IF NOT EXISTS (SELECT 1 FROM marketing.video_werke WHERE auftrag = a)
+     OR NOT EXISTS (SELECT 1 FROM marketing.mandanten WHERE id = 'probe_104')
+     OR (SELECT stand FROM auftrag.auftraege WHERE id = o_alt) <> 'in_arbeit' THEN
+    RAISE EXCEPTION '104: abgelehntes Loeschen hat etwas veraendert';
+  END IF;
+  n_verlauf := (SELECT cardinality(verlauf) FROM auftrag.auftraege WHERE id = o_offen);
+
+  -- ohne Leihe: alles weg, je Tabelle genau eine Zeile gezaehlt, offene Auftraege geschlossen
   r := marketing.pult_mandant_loeschen('probe_104', 'probe_104', 'verify_104');
   IF (r->>'video_hf_clips')::int <> 1 OR (r->>'video_vorschlaege')::int <> 1
-     OR (r->>'video_szenen')::int <> 1 OR (r->>'video_werke')::int <> 1 THEN
+     OR (r->>'video_szenen')::int <> 1 OR (r->>'video_werke')::int <> 1
+     OR (r->>'auftraege_geschlossen')::int <> 2 THEN
     RAISE EXCEPTION '104: Zaehlung falsch: %', r;
   END IF;
   IF EXISTS (SELECT 1 FROM marketing.video_hf_clips WHERE auftrag = a)
@@ -54,8 +94,27 @@ BEGIN
      OR EXISTS (SELECT 1 FROM marketing.mandanten WHERE id = 'probe_104') THEN
     RAISE EXCEPTION '104: Reste der Werkbank stehen noch';
   END IF;
-  IF NOT EXISTS (SELECT 1 FROM auftrag.auftraege WHERE id = a AND mandant = 'probe_104') THEN
-    RAISE EXCEPTION '104: Zeile im Auftragsbuch wurde mitgeloescht';
+  IF NOT EXISTS (SELECT 1 FROM auftrag.auftraege WHERE id = a AND mandant = 'probe_104' AND stand = 'werkbank') THEN
+    RAISE EXCEPTION '104: Zeile im Auftragsbuch wurde mitgeloescht oder veraendert';
+  END IF;
+  -- vorher offener Auftrag an Marketing: steht noch, geschlossen mit Grund und einem Eintrag mehr im Verlauf
+  IF NOT EXISTS (SELECT 1 FROM auftrag.auftraege WHERE id = o_offen AND stand = 'fehler'
+                   AND fehler = 'Marke geloescht' AND vergeben_bis IS NULL
+                   AND cardinality(verlauf) = n_verlauf + 1
+                   AND verlauf[cardinality(verlauf)]->>'stand' = 'fehler'
+                   AND verlauf[cardinality(verlauf)]->>'fehler' = 'Marke geloescht') THEN
+    RAISE EXCEPTION '104: offener Auftrag nicht geschlossen: %',
+      (SELECT to_jsonb(x) FROM auftrag.auftraege x WHERE id = o_offen);
+  END IF;
+  IF (SELECT stand || '/' || fehler FROM auftrag.auftraege WHERE id = o_alt) <> 'fehler/Marke geloescht' THEN
+    RAISE EXCEPTION '104: in_arbeit-Auftrag mit abgelaufener Leihe nicht geschlossen';
+  END IF;
+  -- Auftrag der Marke an einen anderen Empfaenger und Auftrag einer anderen Marke: unberuehrt
+  IF NOT EXISTS (SELECT 1 FROM auftrag.auftraege WHERE id = o_sales AND stand = 'offen' AND fehler IS NULL
+                   AND cardinality(verlauf) = 0)
+     OR NOT EXISTS (SELECT 1 FROM auftrag.auftraege WHERE id = o_andere AND stand = 'offen' AND fehler IS NULL
+                   AND cardinality(verlauf) = 0) THEN
+    RAISE EXCEPTION '104: fremder Auftrag wurde veraendert';
   END IF;
   IF current_setting('session_replication_role') <> 'origin' THEN
     RAISE EXCEPTION '104: Trigger bleiben nach dem Loeschen aus';
