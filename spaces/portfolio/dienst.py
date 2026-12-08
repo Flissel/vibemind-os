@@ -9,9 +9,10 @@ jemand sieht, entscheidet felder.py: Jeder Leseweg rechnet einmal je Projekt `kl
 jedes Objekt ueber `felder.zeigen` heraus. Schreiben prueft die Regeln aus rechte.py: erst das Ziel
 laden (404), dann das Recht (403), dann der Aufruf am Speicher.
 
-Vertraulich ist heute nur der Verweis auf den Vertrag (`vertrag_verweis`); ihn liefern Portfolio und
-Projektsicht. Jede Antwort, die ihn mit Wert ausliefert, haelt je Projekt einen Zugriff im Protokoll
-fest, mit dem Weg der Anfrage (`zugriffe_festhalten`); das Protokoll liest nur die Geschaeftsfuehrung
+Vertraulich ist heute nur der Verweis auf den Vertrag (`vertrag_verweis`); ihn liefert nur die Projektsicht,
+nie die Liste eines Portfolios (die Seite braucht ihn dort nicht, und jedes Laden der Liste schriebe sonst je
+Projekt einen Eintrag ins Protokoll). Jede Antwort, die ihn mit Wert ausliefert, haelt je Projekt einen Zugriff im
+Protokoll fest, mit dem Weg der Anfrage (`zugriffe_festhalten`); das Protokoll liest nur die Geschaeftsfuehrung
 (`GET /v1/zugriffe`, in dienst_verwaltung.py). Den Vertrag setzt die Projektleitung (`POST /v1/projekte/{id}/vertrag`); einen
 Vertrag hat nur ein externes Projekt (Entwurf 8.2). Nach der Annahme pflegt die Projektleitung Name, Termin
 und Auftraggeber (`POST /v1/projekte/{id}/angaben`), die Geschaeftsfuehrung benennt mit Begruendung eine neue
@@ -83,6 +84,7 @@ from spaces.portfolio.modell import (
 from spaces.portfolio.plan import Planer
 from spaces.portfolio.pruefung import Pruefer
 from spaces.portfolio.speicher import (
+    RECHT_GRUENDE,
     Doppelt,
     Gesperrt,
     NichtGefunden,
@@ -417,8 +419,9 @@ def _anteil(anteil: Anteil, stand: Fortschritt, pakete: list[Arbeitspaket],
 def _projekt(speicher: Speicher, ich: Eingeordnet, projekt: Projekt, abteilungen: dict[str, Abteilung],
              klassen: frozenset[Klasse], namen: dict[str, str] | None = None) -> tuple[dict, tuple[str, ...]]:
     """Ein Projekt mit gerechnetem Fortschritt, nur mit den Feldern aus `klassen`. Mit `namen` zusaetzlich
-    alle Einzelheiten. Dazu die vertraulichen Felder mit Wert, die durchgingen (`felder.zeigen_gemeldet`):
-    Wer die Antwort ausliefert, haelt sie mit `zugriffe_festhalten` fest."""
+    alle Einzelheiten, darunter der Verweis auf den Vertrag; die kurze Form (Liste eines Portfolios, Antwort auf einen
+    neuen Anteil) traegt kein vertrauliches Feld. Dazu die vertraulichen Felder mit Wert, die durchgingen
+    (`felder.zeigen_gemeldet`): Wer die Antwort ausliefert, haelt sie mit `zugriffe_festhalten` fest."""
     # Erst die Pakete, dann die Anteile: entsteht dazwischen ein Anteil samt Paket, fehlt nur das
     # Paket, nie sein Anteil. Andersherum stuende ein Paket ohne Anteil da (ValueError, 500).
     # Das haelt, solange weder Anteile noch Pakete geloescht werden.
@@ -441,7 +444,6 @@ def _projekt(speicher: Speicher, ich: Eingeordnet, projekt: Projekt, abteilungen
                           for kennung in ergebnis.ungeplant],
         },
         "anteile": [],
-        "vertrag_verweis": projekt.vertrag_verweis,
     }
     for anteil in anteile:
         eintrag = _anteil(anteil, ergebnis.je_anteil[anteil.id], je_anteil[anteil.id], abteilungen, ich.mitglied)
@@ -457,6 +459,7 @@ def _projekt(speicher: Speicher, ich: Eingeordnet, projekt: Projekt, abteilungen
         "art": projekt.art,
         "auftraggeber": projekt.auftraggeber,
         "vertragsstand": projekt.vertragsstand,
+        "vertrag_verweis": projekt.vertrag_verweis,
         "projektleitung": ({"id": None, "name": None} if projekt.projektleitung_id is None else
                            {"id": projekt.projektleitung_id,
                             "name": namen.get(projekt.projektleitung_id, UNBEKANNT)}),
@@ -533,6 +536,62 @@ class _RumpfGrenze:
         await self.app(scope, begrenzt, send)
 
 
+def _datenbankfehler(f: BaseException) -> BaseException | None:
+    """Der erste Fehler der Datenbank-Bibliothek in `f` und seinen Ursachen, sonst None. Importiert psycopg nicht:
+    Ist es nicht geladen, kann auch keiner seiner Fehler unterwegs sein."""
+    psycopg = sys.modules.get("psycopg")
+    gesehen: set[int] = set()
+    fehler: BaseException | None = f
+    while psycopg is not None and fehler is not None and id(fehler) not in gesehen:
+        if isinstance(fehler, psycopg.Error):
+            return fehler
+        gesehen.add(id(fehler))
+        fehler = fehler.__cause__ or fehler.__context__
+    return None
+
+
+def unerwartet_festhalten(methode: str, pfad: str, f: BaseException) -> None:
+    """Ein unerwarteter Fehler einer Anfrage, einmal im Log. Ein Fehler der Datenbank (auch als Ursache) kann Werte
+    einer Zeile tragen (`DETAIL: Failing row contains (...)`): Von ihm stehen nur Art und SQLSTATE im Log, ohne Text
+    und ohne Traceback. Jeder andere steht mit Traceback da."""
+    db = _datenbankfehler(f)
+    if db is None:
+        log.error("Unerwarteter Fehler bei %s %s", methode, pfad, exc_info=f)
+        return
+    log.error("Fehler der Datenbank bei %s %s: %s, SQLSTATE %s", methode, pfad, type(db).__name__,
+              getattr(db, "sqlstate", None) or "-")
+
+
+class _Auffangen:
+    """Faengt einen unerwarteten Fehler ab, bevor er Starlette und uvicorn erreicht: Die schrieben ihn sonst noch einmal
+    mit Traceback ins Log (`ServerErrorMiddleware` wirft ihn nach der Antwort weiter), auch einen Fehler der Datenbank
+    mit den Werten seiner Zeile. Hier steht er einmal im Log (`unerwartet_festhalten`), die Antwort ist 500 mit festem
+    Satz. Hat die Antwort schon begonnen, geht das nicht mehr; dann geht der Fehler weiter wie bisher."""
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        begonnen = False
+
+        async def senden(nachricht: Message) -> None:
+            nonlocal begonnen
+            if nachricht["type"] == "http.response.start":
+                begonnen = True
+            await send(nachricht)
+
+        try:
+            await self.app(scope, receive, senden)
+        except Exception as f:
+            if begonnen:
+                raise
+            unerwartet_festhalten(scope.get("method", ""), scope.get("path", ""), f)
+            await _antwort(500, UNERWARTET)(scope, receive, send)
+
+
 # --- Die App ----------------------------------------------------------------------------------
 def app_bauen(speicher: Speicher, wer: Callable[[Request], Angemeldet],
               uhr: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
@@ -558,6 +617,7 @@ def app_bauen(speicher: Speicher, wer: Callable[[Request], Angemeldet],
 
     app = FastAPI(title="portfolio", docs_url=None, redoc_url=None, openapi_url=None)
     app.add_middleware(_RumpfGrenze)
+    app.add_middleware(_Auffangen)  # zuletzt angehaengt, also aussen: faengt auch, was in _RumpfGrenze geschieht
 
     @app.exception_handler(Abgelehnt)
     async def abgelehnt(request: Request, f: Abgelehnt):
@@ -589,7 +649,7 @@ def app_bauen(speicher: Speicher, wer: Callable[[Request], Angemeldet],
 
     @app.exception_handler(Gesperrt)
     async def gesperrt(request: Request, f: Gesperrt):
-        if f.grund == "nicht_projektleitung":  # das Recht galt beim Pruefen, unter dem Schloss nicht mehr
+        if f.grund in RECHT_GRUENDE:  # das Recht galt beim Pruefen, unter dem Schloss nicht mehr
             return _antwort(403, NICHT_ERLAUBT)
         satz = (GRUND_SATZ.get(f.grund) or GESPRAECH_GRUND_SATZ.get(f.grund) or PLAN_GRUND_SATZ.get(f.grund)
                 or GRUND_SATZ["falscher_stand"])
@@ -611,7 +671,8 @@ def app_bauen(speicher: Speicher, wer: Callable[[Request], Angemeldet],
 
     @app.exception_handler(Exception)
     async def unerwartet(request: Request, f: Exception):
-        log.exception("Unerwarteter Fehler bei %s %s", request.method, request.url.path)
+        # Nur noch, wenn `_Auffangen` ihn nicht fangen konnte (die Antwort hatte schon begonnen).
+        unerwartet_festhalten(request.method, request.url.path, f)
         return _antwort(500, UNERWARTET)
 
     def anmeldung(request: Request) -> Angemeldet:
@@ -686,17 +747,14 @@ def app_bauen(speicher: Speicher, wer: Callable[[Request], Angemeldet],
         reihe = rang_rechnen(speicher, ich.org, jetzt.date())  # einmal je Anfrage, nicht je Projekt
         namen = namen_von(speicher, ich)
         projekte = []
-        gemeldet_je_projekt: list[tuple[str, tuple[str, ...]]] = []
         for p in speicher.projekte_der_abteilung(ich.org, abteilung_id):
             if verborgen(ich.mitglied, p):  # fehlt ganz, wie ein unbekanntes
                 continue
             klassen = klassen_fuer(speicher, ich, p)
-            ansicht, gemeldet = _projekt(speicher, ich, p, abteilungen, klassen)
-            gemeldet_je_projekt.append((p.id, gemeldet))
+            # Die kurze Form traegt kein vertrauliches Feld: nichts fuers Protokoll (sonst ein Eintrag je Laden).
+            ansicht, _ = _projekt(speicher, ich, p, abteilungen, klassen)
             projekte.append({**ansicht,
                              **felder.zeigen("rang", rang_felder(speicher, ich.org, reihe, p.id, namen), klassen)})
-        for kennung, gemeldet in gemeldet_je_projekt:
-            zugriffe_festhalten(speicher, ich, kennung, gemeldet, f"/v1/portfolios/{abteilung_id}", jetzt)
         return {"abteilung": _abteilung(abteilungen, abteilung_id), "projekte": projekte}
 
     def projekt_ansicht(ich: Eingeordnet, projekt: Projekt, weg: str) -> dict:

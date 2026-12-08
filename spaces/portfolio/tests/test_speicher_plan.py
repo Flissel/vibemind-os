@@ -1,7 +1,8 @@
 """Tests fuer den Plan-Vorschlag im Speicher: anlegen, fuellen, bestaetigen, verwerfen.
 
-Von der Repo-Wurzel: python -m pytest spaces/portfolio/tests -q. Rechte prueft der Speicher nicht,
-nur den Stand; ein Vorschlag wirkt erst, wenn alle Stellen bestaetigt haben.
+Von der Repo-Wurzel: python -m pytest spaces/portfolio/tests -q. Rechte prueft der Dienst; der Speicher prueft den
+Stand und nur, wer das Ganze bestaetigt und verwirft (test_rechte_unter_dem_schloss.py). Ein Vorschlag wirkt erst,
+wenn alle Stellen bestaetigt haben.
 """
 from __future__ import annotations
 
@@ -315,7 +316,7 @@ def test_doppelt_bestaetigen(s, pid, plan):
     with pytest.raises(Doppelt):
         s.plan_anteil_bestaetigen(ORG, plan.id, k(s, "IT"), k(s, "Ilja"), T + timedelta(minutes=1))
     with pytest.raises(Doppelt):
-        s.plan_ganz_bestaetigen(ORG, plan.id, k(s, "Gesa"), T + timedelta(minutes=1))
+        s.plan_ganz_bestaetigen(ORG, plan.id, k(s, "Kira"), T + timedelta(minutes=1))  # nur die Projektleitung
     assert s.plan(ORG, plan.id) == stand and s.verlauf(ORG, pid) == verlauf
 
 

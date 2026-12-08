@@ -168,6 +168,10 @@ ORG_GRUENDE = ("schon_beendet",)
 # Gruende fuer `Gesperrt` beim Melden und Einordnen: eine abgelehnte Kennung meldet sich zu frueh neu, die letzte
 # Geschaeftsfuehrung wuerde herabgestuft, oder die Organisation hat schon Mitglieder (erste Geschaeftsfuehrung).
 EINORDNEN_GRUENDE = ("abgelehnt", "letzte_geschaeftsfuehrung", "schon_eingerichtet")
+# Gruende fuer `Gesperrt`, wenn ein Recht beim Pruefen im Dienst galt, unter dem Schloss aber nicht mehr: wer handelt,
+# ist (inzwischen) nicht die Projektleitung, oder (inzwischen) nicht in der Geschaeftsfuehrung. Der Dienst antwortet
+# darauf 403 wie auf ein fehlendes Recht.
+RECHT_GRUENDE = ("nicht_projektleitung", "nicht_geschaeftsfuehrung")
 ABGELEHNT_SPERRE = timedelta(hours=24)  # so lange nimmt eine abgelehnte Kennung keine neue Meldung an
 ZIEL_BEENDET = "Dieses Unternehmensziel ist beendet und steht nicht mehr zur Auswahl"
 
@@ -183,11 +187,26 @@ def vertrag_setzbar(projekt: Projekt) -> bool:
 
 
 def nur_die_projektleitung(projekt: Projekt, urheber_id: str) -> None:
-    """Unter dem Schloss noch einmal: Vertrag und Angaben setzt nur, wer jetzt die Projektleitung ist. Der Dienst
-    prueft das Recht vorher; benennt die Geschaeftsfuehrung inzwischen eine neue Projektleitung, landet der
-    Aufruf der alten so nie hinter dem Wechsel. Sonst `Gesperrt("nicht_projektleitung")`."""
+    """Unter dem Schloss noch einmal: Vertrag, Angaben, Anteile von Hand und die Bestaetigung des ganzen Plans setzt
+    nur, wer jetzt die Projektleitung ist. Der Dienst prueft das Recht vorher; benennt die Geschaeftsfuehrung
+    inzwischen eine neue Projektleitung, landet der Aufruf der alten so nie hinter dem Wechsel. Sonst
+    `Gesperrt("nicht_projektleitung")`."""
     if projekt.projektleitung_id is None or urheber_id != projekt.projektleitung_id:
         raise Gesperrt("nicht_projektleitung")
+
+
+def _in_der_geschaeftsfuehrung(b: _Bestand, urheber_id: str) -> bool:
+    mitglied = b.mitglieder.get(urheber_id)
+    return mitglied is not None and mitglied.stufe == "geschaeftsfuehrung"
+
+
+def _nur_die_geschaeftsfuehrung(b: _Bestand, urheber_id: str) -> None:
+    """Unter dem Schloss noch einmal, wie `rechte.darf_organisation_pflegen`, `darf_einordnen` und
+    `darf_projektleitung_benennen`: nur wer jetzt in der Geschaeftsfuehrung ist. Wird jemand zwischen der Pruefung im
+    Dienst und dem Speicher herabgestuft, wirkt sein Aufruf nicht. Sonst `Gesperrt("nicht_geschaeftsfuehrung")`.
+    Laeuft nach dem Suchen des Mitglieds (`NichtGefunden` bleibt `NichtGefunden`)."""
+    if not _in_der_geschaeftsfuehrung(b, urheber_id):
+        raise Gesperrt("nicht_geschaeftsfuehrung")
 
 
 def pflegbar(projekt: Projekt) -> bool:
@@ -231,7 +250,7 @@ class Ungueltig(ValueError):
 
 class Gesperrt(Exception):
     """Der Aufruf ist im jetzigen Stand nicht erlaubt. `grund` aus `GRUENDE`, `GESPRAECH_GRUENDE`, `PLAN_GRUENDE`,
-    `VERTRAG_GRUENDE`, `PFLEGE_GRUENDE`, `ORG_GRUENDE` oder `EINORDNEN_GRUENDE`."""
+    `VERTRAG_GRUENDE`, `PFLEGE_GRUENDE`, `ORG_GRUENDE`, `EINORDNEN_GRUENDE` oder `RECHT_GRUENDE`."""
 
     def __init__(self, grund: str) -> None:
         super().__init__(grund)
@@ -772,10 +791,15 @@ class SpeicherImGedaechtnis:
                        urheber_id: str, jetzt: datetime) -> Anteil:
         """Ein Anteil von Hand. Fuer ein angenommenes Projekt nicht: vor dem Start entstehen die Anteile
         nur ueber den Plan-Vorschlag (`Gesperrt("plan_vor_beteiligen")`); sonst liefe ein Plan mit
-        derselben Abteilung bei der letzten Bestaetigung immer wieder in `anteil_vorhanden`."""
+        derselben Abteilung bei der letzten Bestaetigung immer wieder in `anteil_vorhanden`. Nur die Projektleitung,
+        geprueft unter dem Schloss vor dem Stand, wie im Dienst (`nur_die_projektleitung`)."""
         with self._schloss:
             b = self._bestand(org)
-            if not von_hand_beteiligen(_gefunden(b.projekte, projekt_id).stand):
+            projekt = _gefunden(b.projekte, projekt_id)
+            _gefunden(b.abteilungen, abteilung_id)
+            _gefunden(b.mitglieder, urheber_id)  # erst suchen (`NichtGefunden`), dann das Recht
+            nur_die_projektleitung(projekt, urheber_id)
+            if not von_hand_beteiligen(projekt.stand):
                 raise Gesperrt("plan_vor_beteiligen")
             return self._anteil_anlegen_ohne_schloss(b, projekt_id, abteilung_id, start_monat,
                                                      end_monat, urheber_id, jetzt)
@@ -1345,11 +1369,14 @@ class SpeicherImGedaechtnis:
                                                 "plan_anteil_bestaetigt", b.abteilungen[abteilung_id].name)
 
     def plan_ganz_bestaetigen(self, org: str, plan_id: str, urheber_id: str, jetzt: datetime) -> PlanVorschlag:
-        """Die Projektleitung bestaetigt den ganzen Plan. Rechte prueft der Dienst; zweimal: `Doppelt`."""
+        """Die Projektleitung bestaetigt den ganzen Plan; zweimal: `Doppelt`. Rechte prueft der Dienst; ob `urheber_id`
+        jetzt die Projektleitung ist, auch der Speicher unter dem Schloss (`nur_die_projektleitung`): Hat die
+        Geschaeftsfuehrung inzwischen eine neue benannt, wirkt die Bestaetigung der alten nicht."""
         with self._schloss:
             b = self._bestand(org)
             alt = _offener_plan(b, plan_id)
             _gefunden(b.mitglieder, urheber_id)
+            nur_die_projektleitung(_gefunden(b.projekte, alt.projekt_id), urheber_id)
             if alt.ganz_bestaetigt_von_id is not None:
                 raise Doppelt(plan_id)
             neu = replace(alt, ganz_bestaetigt_von_id=urheber_id, ganz_bestaetigt_am=jetzt)
@@ -1359,7 +1386,9 @@ class SpeicherImGedaechtnis:
         """Eine Person verwirft einen offenen Vorschlag mit Grund; danach ist ein neuer moeglich.
 
         Ein liegen gebliebener (seit `PLAN_FRIST` entstehender) Vorschlag wird erst gescheitert gesetzt
-        wie in `plan_anlegen`, dann verworfen; siehe `Speicher.plan_verwerfen`.
+        wie in `plan_anlegen`, dann verworfen; siehe `Speicher.plan_verwerfen`. Verwerfen darf, wer jetzt die
+        Projektleitung ist oder in der Geschaeftsfuehrung (wie `rechte.darf_plan_verwerfen`), geprueft auch unter dem
+        Schloss; sonst `Gesperrt("nicht_projektleitung")`.
         """
         with self._schloss:
             b = self._bestand(org)
@@ -1367,6 +1396,8 @@ class SpeicherImGedaechtnis:
             liegt = plan.stand == "entsteht" and jetzt - plan.angelegt_am >= PLAN_FRIST
             alt = plan if liegt else _offener_plan(b, plan_id)
             _gefunden(b.mitglieder, urheber_id)
+            if not _in_der_geschaeftsfuehrung(b, urheber_id):
+                nur_die_projektleitung(_gefunden(b.projekte, alt.projekt_id), urheber_id)
             text = _text(grund)
             if text is None:
                 raise Ungueltig(f"Grund muss 1 bis {_TEXT_MAX} Zeichen haben")
@@ -1516,7 +1547,8 @@ class SpeicherImGedaechtnis:
 
     def projektleitung_benennen(self, org: str, projekt_id: str, mitglied_id: str, begruendung: str,
                                 urheber_id: str, jetzt: datetime) -> Projekt:
-        """Eine neue Projektleitung, mit Begruendung. Rechte prueft der Dienst.
+        """Eine neue Projektleitung, mit Begruendung. Rechte prueft der Dienst,
+        die Geschaeftsfuehrung auch der Speicher unter dem Schloss (`_nur_die_geschaeftsfuehrung`).
 
         Unbekanntes oder fremdes Mitglied: `NichtGefunden`. Vor `angenommen`: `Gesperrt("nicht_angenommen")`.
         Begruendung 1 bis 1000 Zeichen, dieselbe Person noch einmal: `Ungueltig`. Ein Eintrag
@@ -1529,6 +1561,7 @@ class SpeicherImGedaechtnis:
             alt = _gefunden(b.projekte, projekt_id)
             neue_leitung = _gefunden(b.mitglieder, mitglied_id)
             _gefunden(b.mitglieder, urheber_id)
+            _nur_die_geschaeftsfuehrung(b, urheber_id)
             if not pflegbar(alt):
                 raise Gesperrt("nicht_angenommen")
             text = _text(begruendung)
@@ -1561,7 +1594,8 @@ class SpeicherImGedaechtnis:
             raise Doppelt(name)
 
     def abteilung_anlegen(self, org: str, name: str, urheber_id: str, jetzt: datetime) -> Abteilung:
-        """Eine neue Abteilung. Rechte prueft der Dienst.
+        """Eine neue Abteilung. Rechte prueft der Dienst,
+        die Geschaeftsfuehrung auch der Speicher unter dem Schloss (`_nur_die_geschaeftsfuehrung`).
 
         Name ohne Rand, 1 bis 80 Zeichen in einer Zeile (`Ungueltig`); heisst eine Abteilung schon so, ohne
         Ruecksicht auf Gross- und Kleinschreibung: `Doppelt`. Ein Eintrag `abteilung_angelegt` (neu: der Name).
@@ -1569,6 +1603,7 @@ class SpeicherImGedaechtnis:
         with self._schloss:
             b = self._bestand(org)
             _gefunden(b.mitglieder, urheber_id)  # legt auch keine Organisation an, die es nicht gibt
+            _nur_die_geschaeftsfuehrung(b, urheber_id)
             text = _zeile(name, "Name einer Abteilung", ABTEILUNG_NAME_MAX)
             self._abteilung_frei(b, text)
             abteilung = Abteilung(id=_kennung(), name=text)
@@ -1578,7 +1613,8 @@ class SpeicherImGedaechtnis:
 
     def abteilung_umbenennen(self, org: str, abteilung_id: str, name: str, urheber_id: str,
                              jetzt: datetime) -> Abteilung:
-        """Ein neuer Name fuer eine Abteilung. Rechte prueft der Dienst.
+        """Ein neuer Name fuer eine Abteilung. Rechte prueft der Dienst,
+        die Geschaeftsfuehrung auch der Speicher unter dem Schloss (`_nur_die_geschaeftsfuehrung`).
 
         Grenzen und `Doppelt` wie beim Anlegen; die Abteilung selbst zaehlt nicht als Doppel (nur Gross und
         Klein aendern geht). Derselbe Name noch einmal: `Ungueltig`. Ein Eintrag `abteilung_umbenannt`.
@@ -1587,6 +1623,7 @@ class SpeicherImGedaechtnis:
             b = self._bestand(org)
             alt = _gefunden(b.abteilungen, abteilung_id)
             _gefunden(b.mitglieder, urheber_id)
+            _nur_die_geschaeftsfuehrung(b, urheber_id)
             text = _zeile(name, "Name einer Abteilung", ABTEILUNG_NAME_MAX)
             if text == alt.name:
                 raise Ungueltig("Die Abteilung heißt schon so")
@@ -1597,13 +1634,15 @@ class SpeicherImGedaechtnis:
             return neu
 
     def ziel_anlegen(self, org: str, text: str, urheber_id: str, jetzt: datetime) -> Ziel:
-        """Ein neues Unternehmensziel. Rechte prueft der Dienst.
+        """Ein neues Unternehmensziel. Rechte prueft der Dienst,
+        die Geschaeftsfuehrung auch der Speicher unter dem Schloss (`_nur_die_geschaeftsfuehrung`).
 
         Text ohne Rand, 1 bis 300 Zeichen in einer Zeile (`Ungueltig`). Ein Eintrag `ziel_angelegt`.
         """
         with self._schloss:
             b = self._bestand(org)
             _gefunden(b.mitglieder, urheber_id)
+            _nur_die_geschaeftsfuehrung(b, urheber_id)
             wert = _zeile(text, "Text eines Ziels", ZIEL_TEXT_MAX)
             ziel = Ziel(id=_kennung(), text=wert)
             b.ziele[ziel.id] = ziel
@@ -1611,7 +1650,8 @@ class SpeicherImGedaechtnis:
             return ziel
 
     def ziel_beenden(self, org: str, ziel_id: str, grund: str, urheber_id: str, jetzt: datetime) -> Ziel:
-        """Beendet ein Ziel, mit Grund. Rechte prueft der Dienst.
+        """Beendet ein Ziel, mit Grund. Rechte prueft der Dienst,
+        die Geschaeftsfuehrung auch der Speicher unter dem Schloss (`_nur_die_geschaeftsfuehrung`).
 
         Grund 1 bis 1000 Zeichen (`Ungueltig`); schon beendet: `Gesperrt("schon_beendet")`. Ein Eintrag
         `ziel_beendet` mit dem Text des Ziels und dem Grund. Vorhaben, die das Ziel nennen, behalten es.
@@ -1620,6 +1660,7 @@ class SpeicherImGedaechtnis:
             b = self._bestand(org)
             alt = _gefunden(b.ziele, ziel_id)
             _gefunden(b.mitglieder, urheber_id)
+            _nur_die_geschaeftsfuehrung(b, urheber_id)
             if alt.beendet_am is not None:
                 raise Gesperrt("schon_beendet")
             text = _text(grund)
@@ -1674,7 +1715,8 @@ class SpeicherImGedaechtnis:
 
     def einordnen(self, org: str, anwaerter_id: str, abteilung_id: str, stufe: Stufe, urheber_id: str,
                   jetzt: datetime) -> Mitglied:
-        """Macht aus einem Anwaerter ein Mitglied mit Abteilung und Stufe. Rechte prueft der Dienst.
+        """Macht aus einem Anwaerter ein Mitglied mit Abteilung und Stufe. Rechte prueft der Dienst,
+        die Geschaeftsfuehrung auch der Speicher unter dem Schloss (`_nur_die_geschaeftsfuehrung`).
 
         Unbekannter Anwaerter, unbekannte Abteilung: `NichtGefunden`; eine Stufe, die es nicht gibt: `Ungueltig`;
         ist seine Kennung inzwischen schon ein Mitglied: `Doppelt` (eine Kennung gehoert hoechstens einem Mitglied).
@@ -1686,6 +1728,7 @@ class SpeicherImGedaechtnis:
             anwaerter = _gefunden(b.anwaerter, anwaerter_id)
             abteilung = _gefunden(b.abteilungen, abteilung_id)
             _gefunden(b.mitglieder, urheber_id)
+            _nur_die_geschaeftsfuehrung(b, urheber_id)
             _stufe(stufe)
             if _mitglied_mit_kennung(b, anwaerter.kennung) is not None:
                 raise Doppelt(anwaerter.kennung)
@@ -1697,7 +1740,8 @@ class SpeicherImGedaechtnis:
             return mitglied
 
     def anwaerter_ablehnen(self, org: str, anwaerter_id: str, grund: str, urheber_id: str, jetzt: datetime) -> None:
-        """Lehnt einen Anwaerter ab, mit Grund (1 bis 1000 Zeichen, `Ungueltig`). Rechte prueft der Dienst.
+        """Lehnt einen Anwaerter ab, mit Grund (1 bis 1000 Zeichen, `Ungueltig`). Rechte prueft der Dienst,
+        die Geschaeftsfuehrung auch der Speicher unter dem Schloss (`_nur_die_geschaeftsfuehrung`).
 
         Der Anwaerter ist danach weg; seine Kennung meldet sich erst nach `ABGELEHNT_SPERRE` neu. Ein Eintrag
         `anwaerter_abgelehnt` mit dem Namen und dem Grund.
@@ -1706,6 +1750,7 @@ class SpeicherImGedaechtnis:
             b = self._bestand(org)
             anwaerter = _gefunden(b.anwaerter, anwaerter_id)
             _gefunden(b.mitglieder, urheber_id)
+            _nur_die_geschaeftsfuehrung(b, urheber_id)
             text = _text(grund)
             if text is None:
                 raise Ungueltig(f"Grund muss 1 bis {_TEXT_MAX} Zeichen haben")
@@ -1715,7 +1760,8 @@ class SpeicherImGedaechtnis:
 
     def einordnung_aendern(self, org: str, mitglied_id: str, abteilung_id: str, stufe: Stufe, urheber_id: str,
                            jetzt: datetime) -> Mitglied:
-        """Neue Abteilung oder Stufe fuer ein Mitglied. Rechte prueft der Dienst.
+        """Neue Abteilung oder Stufe fuer ein Mitglied. Rechte prueft der Dienst,
+        die Geschaeftsfuehrung auch der Speicher unter dem Schloss (`_nur_die_geschaeftsfuehrung`).
 
         Unbekanntes Mitglied oder unbekannte Abteilung: `NichtGefunden`; falsche Stufe oder nichts geaendert:
         `Ungueltig`. Wuerde die Organisation dadurch ohne Geschaeftsfuehrung sein:
@@ -1727,6 +1773,7 @@ class SpeicherImGedaechtnis:
             alt = _gefunden(b.mitglieder, mitglied_id)
             abteilung = _gefunden(b.abteilungen, abteilung_id)
             _gefunden(b.mitglieder, urheber_id)
+            _nur_die_geschaeftsfuehrung(b, urheber_id)
             _stufe(stufe)
             if (alt.abteilung_id, alt.stufe) == (abteilung.id, stufe):
                 raise Ungueltig("An der Einordnung ändert sich nichts")

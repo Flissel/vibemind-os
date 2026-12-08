@@ -109,10 +109,10 @@ def test_verlauf_laesst_sich_nicht_aendern():
 # --- Verlauf im Einzelnen --------------------------------------------------------------------
 
 def test_anteil_anlegen_schreibt_name_der_abteilung_in_den_verlauf(w):
-    w.s.anteil_anlegen("o1", w.P.id, w.mk.id, "2026-12", "2027-02", w.leitung_mk.id, T + timedelta(minutes=1))
+    w.s.anteil_anlegen("o1", w.P.id, w.mk.id, "2026-12", "2027-02", w.leitung_it.id, T + timedelta(minutes=1))
     e = w.s.verlauf("o1", w.P.id)[0]
     assert (e.projekt_id, e.zeit, e.urheber_id, e.art, e.alt, e.neu) == (
-        w.P.id, T + timedelta(minutes=1), w.leitung_mk.id, "anteil_angelegt", "", "Marketing")
+        w.P.id, T + timedelta(minutes=1), w.leitung_it.id, "anteil_angelegt", "", "Marketing")
 
 
 def test_verlauf_neuester_zuerst(w):

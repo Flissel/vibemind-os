@@ -352,6 +352,55 @@ def test_unerwarteter_fehler_verraet_nichts(speicher, ilja):
     assert "geheim" not in antwort.text
 
 
+ZEILE = "Kundin Beispiel, Vertrag V-geheim-7"  # steht so in keinem Log
+
+
+@pytest.mark.parametrize("als_ursache", [False, True], ids=["direkt", "als_ursache"])
+def test_datenbankfehler_bringt_keine_zeile_ins_log(speicher, ilja, caplog, als_ursache):
+    """Ein Fehler der Datenbank kann die Werte einer Zeile tragen (`DETAIL: Failing row contains (...)`). Ins Log kommen
+    nur seine Art und sein SQLSTATE, ohne Text und ohne Traceback, auch wenn er nur die Ursache eines anderen Fehlers
+    ist; und der Fehler geht nicht weiter an Starlette oder uvicorn, die ihn sonst mit Traceback noch einmal schrieben
+    (der Testclient wuerfe ihn dann hier)."""
+    import logging
+
+    import psycopg
+
+    class Kaputt:
+        def __getattr__(self, name):
+            db = psycopg.errors.CheckViolation("new row violates check constraint\n"
+                                               f"DETAIL: Failing row contains ({ZEILE}).")
+            if not als_ursache:
+                raise db
+            raise RuntimeError(f"weiter: {db}") from db
+
+    client = TestClient(app_bauen(Kaputt(), lambda r: Angemeldet(ORG, ilja, "member:ilja")))
+    with caplog.at_level(logging.DEBUG):
+        antwort = client.get("/v1/abteilungen")
+    assert antwort.status_code == 500 and set(antwort.json()) == {"fehler"} and ZEILE not in antwort.text
+    zeilen = caplog.text + "".join(str(z.exc_info) + str(z.exc_text) + str(z.args) for z in caplog.records)
+    assert ZEILE not in zeilen and "Failing row" not in zeilen
+    assert all(z.exc_info is None for z in caplog.records)
+    [zeile] = [z.getMessage() for z in caplog.records if z.name == "portfolio"]
+    assert "CheckViolation" in zeile and "23514" in zeile and "/v1/abteilungen" in zeile
+    assert "weiter" not in zeile
+
+
+def test_anderer_unerwarteter_fehler_geht_nicht_an_den_server(speicher, ilja, caplog):
+    """Auch ein anderer unerwarteter Fehler endet als 500 beim Dienst: Er steht einmal im eigenen Log (mit Traceback),
+    der Server bekommt ihn nicht noch einmal."""
+    import logging
+
+    class Kaputt:
+        def __getattr__(self, name):
+            raise RuntimeError("kaputt")
+
+    client = TestClient(app_bauen(Kaputt(), lambda r: Angemeldet(ORG, ilja, "member:ilja")))
+    with caplog.at_level(logging.DEBUG):
+        antwort = client.get("/v1/abteilungen")
+    assert antwort.status_code == 500 and set(antwort.json()) == {"fehler"}
+    assert [z.name for z in caplog.records if z.exc_info is not None] == ["portfolio"]
+
+
 class _NeuerAnteilZwischenDenLesern:
     """Wickelt den Speicher ein. Nach dem ersten der zwei Lesezugriffe (Anteile oder Pakete) eines
     Projekts legt eine andere Anfrage einen neuen Anteil samt Paket an, bevor der zweite kommt."""

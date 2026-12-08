@@ -164,11 +164,12 @@ def test_wer_sieht_den_verweis(c, s):
         liste = c(wer).get(f"/v1/portfolios/{it}")
         assert projekt.status_code == liste.status_code == 200
         eintrag = next(p for p in liste.json()["projekte"] if p["id"] == pid)
+        # Die Liste zeigt den Verweis nie (die Seite braucht ihn nicht), auch wer ihn sehen darf, bekommt ihn nicht.
+        assert "vertrag_verweis" not in eintrag and VERWEIS not in liste.text, wer
         if wer in sehen:
-            assert projekt.json()["vertrag_verweis"] == VERWEIS == eintrag["vertrag_verweis"], wer
+            assert projekt.json()["vertrag_verweis"] == VERWEIS, wer
         else:
-            assert "vertrag_verweis" not in projekt.json() and "vertrag_verweis" not in eintrag, wer
-            assert VERWEIS not in projekt.text and VERWEIS not in liste.text, wer
+            assert "vertrag_verweis" not in projekt.json() and VERWEIS not in projekt.text, wer
         assert projekt.json()["darf_vertrag"] is (wer == "Kemal")
         # Wege ohne vertrauliche Felder liefern ihn niemandem.
         for weg in ("/v1/rangfolge", "/v1/hinweise", "/v1/eingang", f"/v1/projekte/{pid}/plaene",
@@ -194,16 +195,21 @@ def test_zugriff_steht_im_protokoll(c, s):
     leer = laufend(s, name="Ohne Vertrag")
     assert c("Ida").get(f"/v1/projekte/{leer}").json()["vertrag_verweis"] == ""  # leer: kein Eintrag
     assert len(s.zugriffe(ORG)) == 1
-    # Die Portfolio-Liste der IT mit drei Projekten mit Verweis (und einem ohne): drei Eintraege.
+    # Die Portfolio-Liste der IT mit drei Projekten mit Verweis (und einem ohne) liefert keinen Verweis aus und
+    # schreibt darum nichts ins Protokoll, wie oft sie auch geladen wird.
     weitere = [mit_verweis(s, name, f"Abrechnung, Vertrag Nr. 2026-00{i}") for i, name in ((43, "Zwei"), (44, "Drei"))]
     it = kennung(s, "IT")
-    assert c("Ida").get(f"/v1/portfolios/{it}").status_code == 200
-    neu = protokoll(s)[1:]
-    assert sorted(neu) == sorted((ida, p, "vertrag_verweis", f"/v1/portfolios/{it}") for p in (pid, *weitere))
+    for _ in range(3):
+        liste = c("Ida").get(f"/v1/portfolios/{it}")
+        assert liste.status_code == 200 and len(liste.json()["projekte"]) == 4
+        assert "vertrag_verweis" not in liste.text
     # Wege ohne den Verweis schreiben nichts.
     for weg in ("/v1/rangfolge", "/v1/hinweise", "/v1/eingang", f"/v1/projekte/{pid}/plaene"):
         assert c("Ida").get(weg).status_code == 200
-    assert len(s.zugriffe(ORG)) == 4
+    assert protokoll(s) == [(ida, pid, "vertrag_verweis", f"/v1/projekte/{pid}")]
+    # Die Projektsicht eines der weiteren Projekte liefert ihn aus: genau ein neuer Eintrag.
+    assert c("Ida").get(f"/v1/projekte/{weitere[0]}").json()["vertrag_verweis"] == "Abrechnung, Vertrag Nr. 2026-0043"
+    assert protokoll(s)[1:] == [(ida, weitere[0], "vertrag_verweis", f"/v1/projekte/{weitere[0]}")]
 
 
 def test_zugriffe_nur_geschaeftsfuehrung(c, s):
