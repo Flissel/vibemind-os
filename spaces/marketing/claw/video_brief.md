@@ -56,6 +56,7 @@ Tricks, sondern durch Reihenfolge, Tempo und Ehrlichkeit.
 - `avatar_slide`: Sprecher klein neben der Folie. Für Erklärungen mit Stichpunkten.
 - `clip`: Titel über einem Stimmungsbild. Für Übergänge zwischen Stufen und für Pausen zum Durchatmen.
 - Der Wechsel der Bildart ist selbst ein Schnitt. Wechsle sie öfter als alle zwei Szenen, aber nie ohne Grund.
+  Auch innerhalb der Folien wechseln: nicht jede Szene als Titel und Stichpunkte.
 
 ## 5. Übergänge
 

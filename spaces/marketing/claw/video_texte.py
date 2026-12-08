@@ -516,8 +516,14 @@ def _coderegel(z: int) -> str:
             f"Code-Ordner: {ordner}.\n")
 
 
+ABWECHSLUNG = ("Abwechslung im Bild: Jede Szene nutzt mindestens zwei verschiedene Vorlagen. Zwei Szenen "
+               "hintereinander haben nie dieselbe Folge von Vorlagen. Über das ganze Video kommen mindestens vier "
+               "verschiedene Vorlagen vor; nimm zahl, zitat und vergleich, wo das Material eine Zahl, ein Zitat oder "
+               "einen Gegensatz hergibt. Ein reiner Titel steht höchstens am Anfang oder Ende einer Szene.")
+
+
 SZENEN_FORM = """{"szenen": [{"nr": 1, "sprechtext": "2 bis 8 Sätze, 35 bis 110 Wörter",
- "bildart": "slide|avatar_gross|avatar_slide|clip", "bild": {"schritte": [{"vorlage": "titel", "ab_satz": 0, "zeile": "…", "unterzeile": "…"}, {"vorlage": "stichpunkte", "ab_satz": 1, "ueberschrift": "…", "punkte": ["…", "…"]}]},
+ "bildart": "slide|avatar_gross|avatar_slide|clip", "bild": {"schritte": [{"vorlage": "titel|stichpunkte|zahl|zitat|vergleich|agenda", "ab_satz": 0, "…": "…"}, {"vorlage": "titel|stichpunkte|zahl|zitat|vergleich|agenda", "ab_satz": 1, "…": "…"}]},
  "uebergang": "schnitt|blende", "belege": [{"aussage": "Satz aus der Quelle, mit ihrer Zahl", "quelle": "Dokumentname oder auftrag"}],
  "ohne_sachaussage": false, "aendert_text": true}]}"""
 
@@ -569,7 +575,7 @@ def szenen_prompt(eingabe: dict, gliederung: dict, szenen: list[dict], kontext: 
         "- Zahlen in einer Folie der Vorlage `zahl` kommen aus den Belegen derselben Szene.\n"
         "- `aendert_text` ist true, wenn der Sprechtext neu oder geändert ist; bei einer zurückgegebenen Szene, "
         "deren Wunsch nur das Bild betrifft, bleibt der Sprechtext Wort für Wort gleich und `aendert_text` ist false.\n"
-        f"- `uebergang` ist {' oder '.join(UEBERGAENGE)}.\n- " + _bildregeln(bool(konzept))
+        f"- `uebergang` ist {' oder '.join(UEBERGAENGE)}.\n- " + _bildregeln(bool(konzept)) + "\n- " + ABWECHSLUNG
         + (f"\n- Für diesen Auftrag ist `{KONZEPT}` eine weitere erlaubte `quelle`: für Aussagen, die im Konzept des "
            "Auftraggebers stehen (Kernaussage, Abschluss, Notizen der Szenen)." if konzept else ""),
         "# Antwortform (nur dieses JSON, genau eine Zeile je angefragter Szene, `nr` wie oben)\n" + SZENEN_FORM,

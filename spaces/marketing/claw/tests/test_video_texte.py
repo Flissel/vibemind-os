@@ -174,6 +174,17 @@ def test_prompts_tragen_regeln_brief_und_form():
     assert "höchstens 60" in nutzer and "höchstens 80" in nutzer and "agenda" in nutzer and "aktiv" in nutzer
 
 
+def test_szenen_form_zeigt_kein_festes_muster():
+    assert '"vorlage": "titel|stichpunkte|zahl|zitat|vergleich|agenda"' in video_texte.SZENEN_FORM
+    assert '"vorlage": "titel", "ab_satz": 0' not in video_texte.SZENEN_FORM
+
+
+def test_szenen_prompt_verlangt_abwechslung():
+    ein = {"thema": "Schulung", "beschreibung": "Beschreibung X", "minuten": 4, "zielgruppe": "Chefs"}
+    gl, _ = gliederung_lesen(GLIEDERUNG_MIT("auftrag", 12), set())
+    assert video_texte.ABWECHSLUNG in szenen_prompt(ein, gl, szenen_liste(gl), KONTEXT, "BRIEFTEXT")[1]
+
+
 # --- Runde 2: Robustheit, Gliederungsnummern (R15), Folienzahlen, Einheiten, JSON, Kopf ----------
 
 def _belege(*paare):
