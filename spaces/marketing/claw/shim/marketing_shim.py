@@ -240,6 +240,92 @@ def _hat_bildteile(messages: Any) -> bool:
     )
 
 
+# --- Chat-Runde: Koerperfeld marketing_chat (Spec 2026-12-08-marketing-chat-gemeinsam-design.md Abschnitt 5) ---
+CHAT_QUELLEN = ("leiste", "sprache", "uebergabe")
+_CHAT_PFLICHT = ("firma", "bereich", "bezug", "bitte")
+_CHAT_FIRMA = re.compile(r"[a-z][a-z0-9_-]{0,40}")
+_CHAT_BITTE = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", re.IGNORECASE)
+_CHAT_MODUL = "spaces.marketing.claw.chat_werkzeuge"
+_CHAT_NICHT_MIT = ("marketing_stream", "marketing_websuche", "marketing_ohne_werkzeuge")
+_CHAT_CACHE: dict[str, Any] = {}
+
+
+def _chat_module() -> dict[str, Any]:
+    """Laedt `claw.chat_werkzeuge` und `chat.bereiche` erst bei der ersten Chat-Runde (wie `_budget_modul`):
+    Anfragen ohne `marketing_chat` haengen nie an diesem Import. Die Tuer laeuft auch als Datei, deshalb kommt die
+    Wurzel von vibemind-os in sys.path. Scheitert das Laden, scheitert nur diese Anfrage (ShimError)."""
+    if not _CHAT_CACHE:
+        try:
+            wurzel = next(p.parent for p in pathlib.Path(__file__).resolve().parents if p.name == "spaces")
+            if str(wurzel) not in sys.path:
+                sys.path.insert(0, str(wurzel))
+            werkzeuge = importlib.import_module(_CHAT_MODUL)
+            bereiche = importlib.import_module("spaces.marketing.chat.bereiche")
+        except Exception as exc:  # noqa: BLE001 -- ein kaputter Import darf den Dienst nicht kippen
+            sys.stderr.write(f"chat tools unavailable: {type(exc).__name__}: {exc}\n")
+            raise ShimError(f"chat tools unavailable ({type(exc).__name__})") from exc
+        _CHAT_CACHE.update(werkzeuge=werkzeuge, bereiche=bereiche, wurzel=str(wurzel))
+    return _CHAT_CACHE
+
+
+def chat_runde(body: dict) -> dict | None:
+    """Prueft das Koerperfeld `marketing_chat`. Fehlt es: None. Sonst die fuenf Angaben der Runde (firma, bereich,
+    bezug, bitte, quelle; quelle Vorgabe leiste). Alles Ungueltige -> ShimEingabeFehler (400): die Tuer lehnt ab,
+    statt mit der grossen Werkzeugliste zu laufen. Werte aus dem Feld stehen nie in einer Meldung."""
+    if "marketing_chat" not in body:
+        return None
+    feld = body["marketing_chat"]
+    if not isinstance(feld, dict):
+        raise ShimEingabeFehler("marketing_chat muss ein Objekt sein")
+    fehlend = [k for k in _CHAT_PFLICHT if k not in feld]
+    if fehlend:
+        raise ShimEingabeFehler("marketing_chat: es fehlt " + ", ".join(fehlend))
+    firma, bereich, bezug, bitte = (feld[k] for k in _CHAT_PFLICHT)
+    quelle = feld.get("quelle", "leiste")
+    if not isinstance(firma, str) or not _CHAT_FIRMA.fullmatch(firma):
+        raise ShimEingabeFehler("marketing_chat: firma ungueltig")
+    if not isinstance(bitte, str) or not _CHAT_BITTE.fullmatch(bitte):
+        raise ShimEingabeFehler("marketing_chat: bitte ist keine uuid")
+    if not isinstance(bezug, dict):
+        raise ShimEingabeFehler("marketing_chat: bezug muss ein Objekt sein")
+    if not isinstance(quelle, str) or quelle not in CHAT_QUELLEN:
+        raise ShimEingabeFehler("marketing_chat: quelle ungueltig")
+    for flag in _CHAT_NICHT_MIT:
+        if body.get(flag):
+            raise ShimEingabeFehler(f"marketing_chat nicht zusammen mit {flag}")
+    if _hat_bildteile(body.get("messages")):
+        raise ShimEingabeFehler("marketing_chat nicht zusammen mit Bildteilen")
+    modul = _chat_module()
+    if not isinstance(bereich, str) or bereich not in modul["bereiche"].BEREICHE:
+        raise ShimEingabeFehler("marketing_chat: bereich unbekannt")
+    # Der Bezug geht als JSON in die Umgebung des Servers; die Seite schickt ihn bereits geprueft und klein.
+    if len(json.dumps(bezug, ensure_ascii=False).encode("utf-8")) > modul["bereiche"].BEZUG_MAX_BYTES:
+        raise ShimEingabeFehler("marketing_chat: bezug zu gross")
+    return {"firma": firma, "bereich": bereich, "bezug": bezug, "bitte": bitte, "quelle": quelle}
+
+
+def _chat_server(chat: dict) -> tuple[dict[str, Any], list[str]]:
+    """Der eine MCP-Server einer Chat-Runde und die Namen fuer --allowedTools. In `env` stehen nur die Angaben der
+    Runde und PYTHONPATH, nie ein Schluessel (die Kommandozeile ist in Prozesslisten sichtbar); die Schluessel laedt
+    der Server selbst."""
+    modul = _chat_module()
+    werkzeuge = modul["werkzeuge"]
+    spec = {
+        "command": os.environ.get("MARKETING_CHAT_MCP_PYTHON", "").strip() or sys.executable,
+        "args": ["-m", _CHAT_MODUL],
+        "env": {
+            "MK_CHAT_FIRMA": chat["firma"],
+            "MK_CHAT_BEREICH": chat["bereich"],
+            "MK_CHAT_BEZUG": json.dumps(chat["bezug"]),
+            "MK_CHAT_BITTE": chat["bitte"],
+            "MK_CHAT_QUELLE": chat["quelle"],
+            "PYTHONPATH": modul["wurzel"],
+        },
+    }
+    namen = [f"mcp__{werkzeuge.SERVER}__{n}" for n in werkzeuge.namen(chat["bereich"], chat["quelle"])]
+    return {werkzeuge.SERVER: spec}, namen
+
+
 def schema_instruction(response_format: Any) -> str:
     """Turn an OpenAI ``response_format`` into an instruction the CLI can honour.
 
@@ -317,6 +403,7 @@ def _build_command(
     ohne_werkzeuge: bool = False,
     denken: bool = False,
     websuche: bool = False,
+    chat: dict | None = None,
 ) -> tuple[list[str], str | None, dict[str, str]]:
     """Baut (argv, system_prompt_file, environment) -- gemeinsam fuer beide Pfade."""
 
@@ -343,7 +430,7 @@ def _build_command(
         "CAPTAIN_ARTIFACT_MCP",
         str(pathlib.Path(__file__).resolve().parent / "captain_artifact_mcp.py"),
     )
-    if store_root and os.path.isfile(mcp_script):
+    if store_root and os.path.isfile(mcp_script) and chat is None:
         # get_contract_schema imports Captain's Pydantic contracts, so the server
         # needs an interpreter that has them -- usually the repo venv, not this
         # process's own interpreter.
@@ -375,7 +462,7 @@ def _build_command(
     extra_pfad = os.environ.get("SHIM_EXTRA_MCP_CONFIG", "").strip()
     # ohne_werkzeuge (Body-Flag marketing_ohne_werkzeuge): der Chat-Agent antwortet nur mit JSON und
     # liest fremden Text (Unterlagen, Bilder) -- er bekommt die Marketing-Werkzeuge nicht.
-    if extra_pfad and os.path.isfile(extra_pfad) and not ohne_werkzeuge:
+    if extra_pfad and os.path.isfile(extra_pfad) and not ohne_werkzeuge and chat is None:
         try:
             extra = json.loads(pathlib.Path(extra_pfad).read_text(encoding="utf-8"))
         except Exception as exc:  # noqa: BLE001 -- eine kaputte Datei darf den Dienst nicht kippen
@@ -385,11 +472,19 @@ def _build_command(
                 mcp_servers[name] = spec
             allowed_tools += [t for t in (extra.get("allowedTools") or []) if isinstance(t, str)]
 
+    # Chat-Runde (Koerperfeld marketing_chat): genau ein Server, der Werkzeug-Server dieser Runde. Captain und
+    # SHIM_EXTRA_MCP_CONFIG (dort stehen bestellende Werkzeuge) bleiben oben aus. Die Namen gehen nur an
+    # --allowedTools, nicht in allowed_tools, denn daran haengt der Captain-Zusatz am Systemprompt.
+    chat_namen: list[str] = []
+    if chat is not None:
+        mcp_servers, chat_namen = _chat_server(chat)
+
     argv += ["--strict-mcp-config", "--mcp-config", json.dumps({"mcpServers": mcp_servers})]
     argv += ["--setting-sources", ""]
     # Bilder: Ordner freigeben und Read erlauben. allowed_tools bleibt bewusst
     # unberuehrt, denn der Captain-Systemprompt-Zusatz unten haengt daran.
     cli_tools = list(allowed_tools)
+    cli_tools += chat_namen
     if bilder_ordner:
         argv += ["--add-dir", bilder_ordner]
         # Nie das nackte "Read": es liesse die CLI jede Datei des PCs lesen
@@ -397,7 +492,7 @@ def _build_command(
         cli_tools.append(f"Read({bilder_ordner}/**)")
     if websuche:
         cli_tools.append(WEBSUCHE)          # nur Suchen; Seiten liest der gesicherte Leser des Arbeiters
-    if ohne_werkzeuge:
+    if ohne_werkzeuge or chat is not None:   # Chat-Runde (ohne Bilder, ohne Websuche): "--tools", ""
         # Eingebaute CLI-Werkzeuge hart auf den Bedarf begrenzen (sonst hat die CLI Bash, Write, WebFetch, ...).
         # Leere Liste = die zwei argv-Stuecke "--tools", "".
         eingebaut = (["Read"] if bilder_ordner else []) + ([WEBSUCHE] if websuche else [])
@@ -505,6 +600,7 @@ def run_claude(
     response_format: Any = None,
     bilder_ordner: str | None = None,
     ohne_werkzeuge: bool = False,
+    chat: dict | None = None,
 ) -> dict[str, Any]:
     argv, system_prompt_file, environment = _build_command(
         system_prompt=system_prompt,
@@ -513,6 +609,7 @@ def run_claude(
         streaming=False,
         bilder_ordner=bilder_ordner,
         ohne_werkzeuge=ohne_werkzeuge,
+        chat=chat,
     )
 
     try:
@@ -916,6 +1013,11 @@ class Handler(BaseHTTPRequestHandler):
     ) -> None:
         system_prompt, transcript = render_messages(messages)
         ohne_werkzeuge = body.get("marketing_ohne_werkzeuge") is True
+        try:
+            chat = chat_runde(body)            # ungueltiges Feld -> ShimEingabeFehler -> 400 in do_POST
+        except ShimError as exc:               # Werkzeug-Modul nicht ladbar: nur diese Anfrage scheitert
+            self._send_error(502, str(exc))
+            return
 
         roles = [str(m.get("role", "?")) for m in messages]
         tool_names = [
@@ -987,6 +1089,7 @@ class Handler(BaseHTTPRequestHandler):
                 response_format=body.get("response_format"),
                 bilder_ordner=bilder_ordner,
                 ohne_werkzeuge=ohne_werkzeuge,
+                chat=chat,
             )
             completion = to_completion(payload, model)
         except ShimError as exc:

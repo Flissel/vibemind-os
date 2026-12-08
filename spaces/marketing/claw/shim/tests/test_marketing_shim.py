@@ -761,3 +761,264 @@ def test_stream_zeitlimit_beendet_den_ganzen_baum(tmp_path, monkeypatch):
     with pytest.raises(shim.ShimError, match="timed out"):
         list(shim.stream_claude(system_prompt="s", transcript="t", model="claude-code-sonnet", timeout=3))
     assert time.monotonic() - start < 30
+
+
+# --- Chat-Runde: Koerperfeld marketing_chat (Spec 2026-12-08-marketing-chat-gemeinsam-design.md Abschnitt 5) ----
+WURZEL = SHIM_DIR.parents[3]                     # vibemind-os
+BITTE = "0f8e2a4c-1b3d-4e5f-9a6b-7c8d9e0f1a2b"   # erfunden
+BEZUG = {"bereich": "plan", "monat": "2027-05", "titel": "Mai 2027"}
+CHAT_PFLICHT = ("firma", "bereich", "bezug", "bitte")
+
+
+def _chat(**anders) -> dict:
+    return {"firma": "alpha", "bereich": "plan", "bezug": dict(BEZUG), "bitte": BITTE, **anders}
+
+
+def _chat_body(**extra) -> dict:
+    return {"messages": [{"role": "user", "content": "hi"}], "marketing_chat": _chat(), **extra}
+
+
+def _cw():
+    if str(WURZEL) not in sys.path:
+        sys.path.insert(0, str(WURZEL))
+    from spaces.marketing.claw import chat_werkzeuge
+    return chat_werkzeuge
+
+
+def _volle_umgebung(tmp_path: Path, monkeypatch) -> Path:
+    """Zusatzliste mit zwei Servern und ein aktiver Captain-Server: beides darf eine Chat-Runde nicht sehen."""
+    datei = tmp_path / "extra-zwei.json"
+    datei.write_text(json.dumps({
+        "mcpServers": {"marketing": {"command": "x"}, "zweiter": {"command": "y"}},
+        "allowedTools": ["mcp__marketing__versand_beauftragen", "mcp__zweiter__reel_beauftragen"]}), encoding="utf-8")
+    captain = tmp_path / "captain_mcp.py"
+    captain.write_text("", encoding="utf-8")
+    monkeypatch.setenv("SHIM_EXTRA_MCP_CONFIG", str(datei))
+    monkeypatch.setenv("CAPTAIN_ARTIFACT_ROOT", str(tmp_path))
+    monkeypatch.setenv("CAPTAIN_ARTIFACT_MCP", str(captain))
+    monkeypatch.delenv("CAPTAIN_MCP_PYTHON", raising=False)
+    monkeypatch.delenv("CAPTAIN_REPO_ROOT", raising=False)
+    monkeypatch.delenv("MARKETING_CHAT_MCP_PYTHON", raising=False)
+    monkeypatch.setattr(shim, "resolve_cli", lambda: "cli")
+    return captain
+
+
+def _bauen_mit_system(**kw) -> tuple[list[str], str]:
+    argv, datei, _ = shim._build_command(system_prompt="S", model=None, response_format=None, streaming=False, **kw)
+    system = ""
+    if datei:
+        system = Path(datei).read_text(encoding="utf-8")
+        os.unlink(datei)
+    return argv, system
+
+
+def test_chat_runde_ohne_feld_ist_none():
+    assert shim.chat_runde({"messages": [], "marketing_ohne_werkzeuge": True}) is None
+    assert shim.chat_runde({}) is None
+
+
+def test_chat_runde_gibt_die_fuenf_angaben():
+    assert shim.chat_runde({"marketing_chat": _chat()}) == {
+        "firma": "alpha", "bereich": "plan", "bezug": BEZUG, "bitte": BITTE, "quelle": "leiste"}
+    for quelle in ("leiste", "sprache", "uebergabe"):
+        assert shim.chat_runde({"marketing_chat": _chat(quelle=quelle)})["quelle"] == quelle
+    assert shim.chat_runde({"marketing_chat": _chat(firma="a", bereich="allgemein", bezug={})})["firma"] == "a"
+    assert shim.chat_runde({"marketing_chat": _chat(firma="b" + "x_-9" * 10)})["firma"] == "b" + "x_-9" * 10
+
+
+def _ohne(feld: str) -> dict:
+    chat = _chat()
+    del chat[feld]
+    return chat
+
+
+@pytest.mark.parametrize("feld", [
+    *[_ohne(f) for f in CHAT_PFLICHT],
+    "kein-objekt", ["alpha"], None, 7,
+    _chat(bereich="gibt_es_nicht"), _chat(bereich=None), _chat(bereich=["plan"]),
+    _chat(bitte="keine-uuid"), _chat(bitte=BITTE[:-1]), _chat(bitte=BITTE + "\n"), _chat(bitte="{" + BITTE + "}"),
+    _chat(bitte=BITTE.replace("-", "")), _chat(bitte=7),
+    _chat(firma="Alpha"), _chat(firma="1alpha"), _chat(firma="al pha"), _chat(firma="alpha\n"),
+    _chat(firma="a" * 42), _chat(firma=""), _chat(firma=None),
+    _chat(bezug="plan"), _chat(bezug=["plan"]), _chat(bezug=None),
+    _chat(bezug={"bereich": "plan", "titel": "x" * 3000}),
+    _chat(quelle="telegram"), _chat(quelle=None),
+])
+def test_chat_runde_lehnt_unvollstaendiges_ab(feld):
+    with pytest.raises(shim.ShimEingabeFehler):
+        shim.chat_runde({"marketing_chat": feld})
+
+
+@pytest.mark.parametrize("extra", [
+    {"marketing_stream": True, "stream": True},
+    {"marketing_websuche": True},
+    {"marketing_ohne_werkzeuge": True},
+    {"messages": [{"role": "user", "content": [{"type": "text", "text": "Schau"}, _bild()]}]},
+])
+def test_chat_runde_nicht_mit_strom_websuche_bildern(extra):
+    with pytest.raises(shim.ShimEingabeFehler):
+        shim.chat_runde(_chat_body(**extra))
+
+
+def test_chat_befehl_hat_genau_einen_server(tmp_path, monkeypatch):
+    _volle_umgebung(tmp_path, monkeypatch)
+    cw = _cw()
+    argv, system = _bauen_mit_system(chat=shim.chat_runde({"marketing_chat": _chat()}))
+    konfig = json.loads(argv[argv.index("--mcp-config") + 1])
+    assert konfig == {"mcpServers": {cw.SERVER: {
+        "command": sys.executable,
+        "args": ["-m", "spaces.marketing.claw.chat_werkzeuge"],
+        "env": {"MK_CHAT_FIRMA": "alpha", "MK_CHAT_BEREICH": "plan", "MK_CHAT_BEZUG": json.dumps(BEZUG),
+                "MK_CHAT_BITTE": BITTE, "MK_CHAT_QUELLE": "leiste", "PYTHONPATH": str(WURZEL)}}}}
+    assert cw.SERVER == "mkchat"
+    assert json.loads(konfig["mcpServers"]["mkchat"]["env"]["MK_CHAT_BEZUG"]) == BEZUG
+    assert "--strict-mcp-config" in argv
+    # keine eingebauten Werkzeuge: dasselbe Muster wie bei ohne_werkzeuge
+    assert argv[argv.index("--tools") + 1] == "" and _tools(argv) == [""]
+    erwartet = [f"mcp__mkchat__{n}" for n in cw.namen("plan", "leiste")]
+    assert "mcp__mkchat__uebergeben" in erwartet
+    assert _liste(argv, "--allowedTools") == erwartet
+    assert argv.count("--allowedTools") == 1 and argv.count("--mcp-config") == 1
+    assert not any(a.startswith(("mcp__marketing", "mcp__captain", "mcp__zweiter")) for a in argv)
+    assert "--add-dir" not in argv and "--disallowedTools" not in argv
+    # Captain-Zusatz am Systemprompt entfaellt
+    assert system == "S"
+
+
+def test_chat_befehl_python_aus_umgebung(tmp_path, monkeypatch):
+    _volle_umgebung(tmp_path, monkeypatch)
+    monkeypatch.setenv("MARKETING_CHAT_MCP_PYTHON", r"C:\erfunden\python.exe")
+    argv = _bauen(chat=shim.chat_runde({"marketing_chat": _chat()}))
+    assert json.loads(argv[argv.index("--mcp-config") + 1])["mcpServers"]["mkchat"]["command"] == \
+        r"C:\erfunden\python.exe"
+
+
+def test_chat_befehl_ohne_schluessel(tmp_path, monkeypatch):
+    _volle_umgebung(tmp_path, monkeypatch)
+    werte = {"MARKETING_BILD_KEY": "bild-erfunden-7f3a91", "MARKETING_AGENT_KEY": "agent-erfunden-2c84d0",
+             "MARKETING_API_KEY": "api-erfunden-5e61b7"}
+    for name, wert in werte.items():
+        monkeypatch.setenv(name, wert)
+    argv = _bauen(chat=shim.chat_runde({"marketing_chat": _chat()}))
+    for name, wert in werte.items():
+        assert not any(wert in a for a in argv), name
+        assert not any(name in a for a in argv), name
+    env = json.loads(argv[argv.index("--mcp-config") + 1])["mcpServers"]["mkchat"]["env"]
+    assert sorted(env) == sorted(["MK_CHAT_FIRMA", "MK_CHAT_BEREICH", "MK_CHAT_BEZUG", "MK_CHAT_BITTE",
+                                  "MK_CHAT_QUELLE", "PYTHONPATH"])
+
+
+def test_uebergabe_runde_ohne_uebergeben(tmp_path, monkeypatch):
+    _volle_umgebung(tmp_path, monkeypatch)
+    cw = _cw()
+    argv = _bauen(chat=shim.chat_runde({"marketing_chat": _chat(quelle="uebergabe")}))
+    erlaubt = _liste(argv, "--allowedTools")
+    assert erlaubt == [f"mcp__mkchat__{n}" for n in cw.namen("plan", "uebergabe")]
+    assert "mcp__mkchat__uebergeben" not in erlaubt and erlaubt
+    env = json.loads(argv[argv.index("--mcp-config") + 1])["mcpServers"]["mkchat"]["env"]
+    assert env["MK_CHAT_QUELLE"] == "uebergabe"
+
+
+def test_ohne_feld_bleibt_der_befehl_wie_bisher(tmp_path, monkeypatch):
+    """argv gegen die Aufnahme vor der Aenderung (Task 5): ohne marketing_chat bleibt alles, wie es war."""
+    captain = _volle_umgebung(tmp_path, monkeypatch)
+    captain_cfg = {"captain": {"command": sys.executable, "args": [str(captain)],
+                               "env": {"CAPTAIN_ARTIFACT_ROOT": str(tmp_path)}}}
+    captain_tools = ["mcp__captain__write_artifact", "mcp__captain__read_artifact", "mcp__captain__get_contract_schema"]
+    kopf = ["cli", "-p", "--output-format", "json", "--strict-mcp-config", "--mcp-config"]
+    for kw in ({"ohne_werkzeuge": True}, {"ohne_werkzeuge": True, "chat": None}):
+        argv, system = _bauen_mit_system(**kw)
+        assert argv[:-1] == kopf + [json.dumps({"mcpServers": captain_cfg}), "--setting-sources", "",
+                                    "--tools", "", "--allowedTools", *captain_tools, "--system-prompt-file"]
+        assert system.startswith("S\n\nTooling for this backend.")
+    argv, _ = _bauen_mit_system(chat=None)
+    alles = {**captain_cfg, "marketing": {"command": "x"}, "zweiter": {"command": "y"}}
+    assert argv[:-1] == kopf + [json.dumps({"mcpServers": alles}), "--setting-sources", "", "--allowedTools",
+                                *captain_tools, "mcp__marketing__versand_beauftragen",
+                                "mcp__zweiter__reel_beauftragen", "--system-prompt-file"]
+    monkeypatch.delenv("SHIM_EXTRA_MCP_CONFIG")
+    monkeypatch.delenv("CAPTAIN_ARTIFACT_ROOT")
+    argv, _ = _bauen_mit_system(ohne_werkzeuge=True, chat=None)
+    assert argv[:-1] == kopf + ['{"mcpServers": {}}', "--setting-sources", "", "--tools", "", "--system-prompt-file"]
+
+
+def test_run_claude_reicht_chat_durch(tmp_path, monkeypatch):
+    gebaut = []
+    echt = shim._build_command
+
+    def merke(**kw):
+        gebaut.append(kw.get("chat"))
+        return echt(**kw)
+    monkeypatch.setenv("CLAUDE_CODE_CLI", _cli_huelle(tmp_path))
+    monkeypatch.setattr(shim, "_build_command", merke)
+    runde = shim.chat_runde({"marketing_chat": _chat()})
+    shim.run_claude(system_prompt="s", transcript="t", model=None, timeout=30, chat=runde)
+    shim.run_claude(system_prompt="s", transcript="t", model=None, timeout=30)
+    assert gebaut == [runde, None]
+
+
+def _post_body(port: int, body: dict):
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=30)
+    conn.request("POST", "/v1/chat/completions", json.dumps(body), {"Content-Type": "application/json"})
+    return conn.getresponse()
+
+
+def test_chat_runde_erreicht_die_cli(server, protokoll, tmp_path, monkeypatch):
+    _extra_config(tmp_path, monkeypatch)
+    resp = _post_body(server(), _chat_body())
+    assert resp.status == 200
+    resp.read()
+    argv = _geladen(protokoll)["argv"]
+    konfig = json.loads(argv[argv.index("--mcp-config") + 1])["mcpServers"]
+    assert list(konfig) == ["mkchat"]
+    assert konfig["mkchat"]["env"]["MK_CHAT_BITTE"] == BITTE
+    assert not any(a.startswith("mcp__marketing") for a in argv)
+    assert _tools(argv) == [""]
+
+
+@pytest.mark.parametrize("body", [
+    _chat_body(marketing_chat=_ohne("bitte")),
+    _chat_body(marketing_chat=_chat(bereich="gibt_es_nicht")),
+    _chat_body(marketing_stream=True, stream=True),
+    _chat_body(marketing_websuche=True),
+])
+def test_chat_feld_ungueltig_ist_400_ohne_cli(server, protokoll, body):
+    resp = _post_body(server(), body)
+    assert resp.status == 400
+    assert json.loads(resp.read())["error"]["type"] == "shim_error"
+    assert not protokoll.exists()
+
+
+class _HandlerAttrappe(shim.Handler):
+    def __init__(self):  # kein Socket
+        self.gesendet: list[tuple[int, dict]] = []
+
+    def _send_json(self, status, body):
+        self.gesendet.append((status, body))
+
+
+def test_chat_modul_nicht_ladbar_ist_sauberer_fehler(monkeypatch):
+    monkeypatch.setattr(shim, "_CHAT_CACHE", {})
+
+    def kaputt(name, *a, **kw):
+        raise ImportError("erfunden: Modul fehlt")
+    monkeypatch.setattr(shim.importlib, "import_module", kaputt)
+    aufrufe = []
+
+    def run_claude(**kw):
+        aufrufe.append(kw.get("chat"))
+        return {"result": "eins zwei drei"}
+    monkeypatch.setattr(shim, "run_claude", run_claude)
+    monkeypatch.setattr(shim, "budget_buchen", lambda *a: None)
+    with pytest.raises(shim.ShimError):
+        shim.chat_runde({"marketing_chat": _chat()})
+    # Chat-Runde: nur diese Anfrage scheitert, ohne die CLI zu starten
+    h = _HandlerAttrappe()
+    h._antworten(_chat_body(), _chat_body()["messages"], "claude-code", None, time.monotonic())
+    assert [s for s, _ in h.gesendet] == [502] and aufrufe == []
+    assert h.gesendet[0][1]["error"]["type"] == "shim_error"
+    # Anfragen ohne das Feld laufen wie bisher
+    h = _HandlerAttrappe()
+    body = {"messages": [{"role": "user", "content": "hi"}]}
+    h._antworten(body, body["messages"], "claude-code", None, time.monotonic())
+    assert [s for s, _ in h.gesendet] == [200] and aufrufe == [None]
