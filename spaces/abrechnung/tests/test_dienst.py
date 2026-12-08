@@ -1952,14 +1952,18 @@ def test_sales_kommt_auf_keinen_alten_weg():
     """Sales ist ein Agent mit eigener Sperre: 403 vor `darf` und vor dem Rumpf, auch auf den Wegen,
     die jeder Agent darf. Den Durchlauf ueber alle Wege macht Aufgabe 7."""
     vorher = _stand()
-    s = c("sales")
-    for r in (s.get("/v1/ich"), s.get("/v1/angebote"),
+    mit_quellen = app_bauen(speicher, _wer, AU, uhr=lambda: T, quellen=quellen_attrappen())
+    s = TestClient(mit_quellen, headers={"x-test-wer": "sales"})
+    quelle = f"/v1/quellen/kontakte/{KONTAKT}"
+    for r in (s.get("/v1/ich"), s.get("/v1/angebote"), s.get(quelle),
               s.post(f"/v1/angebote/{angenommen_id()}/vertrag", content=b"kaputt",
                      headers={"content-type": "application/json"})):
         assert (r.status_code, r.json()) == (403, _VERBOTEN), r.request.url
     assert vorher == _stand()
     assert _vertraege() == []
-    assert c("agent").get("/v1/ich").status_code == 200          # ein anderer Agent bleibt, wie er war
+    # Ein anderer Agent bleibt, wie er war, auch auf dem Leseweg der Quellen.
+    agent = TestClient(mit_quellen, headers={"x-test-wer": "agent"})
+    assert (agent.get("/v1/ich").status_code, agent.get(quelle).status_code) == (200, 200)
 
 
 def test_sales_kommt_auf_keine_geschlossene_seite():
@@ -1974,3 +1978,18 @@ def test_main_reicht_die_sales_kennung_an_den_zutritt(umgebung, ersetzt, monkeyp
     # Das Subjekt `key:<_KEY>` ist jetzt Sales und kommt nicht auf /v1/ich; ein Mitglied schon.
     assert mit_wert(ersetzt["app"], PROGRAMM).get("/v1/ich").status_code == 403
     assert ersetzt["mitglied"]["name"] == "Konto 5a7c0e11"
+
+
+@pytest.mark.parametrize("kennung, zeile", [
+    (_KEY, "Sales-Schlüssel: an (Kennung gesetzt)"),
+    ("", "Sales-Schlüssel: aus – ABRECHNUNG_SALES_KENNUNG leer, der Schlüssel von Sales gilt wie jeder Agent"),
+])
+def test_main_sagt_beim_start_ob_sales_an_ist(umgebung, ersetzt, monkeypatch, caplog, kennung, zeile):
+    """Eine leere Kennung ist nicht zu: Sales waere dann ein gewoehnlicher Agent. Der Start sagt es,
+    ohne die Kennung zu nennen."""
+    monkeypatch.setenv("ABRECHNUNG_SALES_KENNUNG", kennung)
+    with caplog.at_level(logging.INFO, logger="abrechnung"):
+        assert dienst.main([]) == 0
+    zeilen = [r.getMessage() for r in caplog.records if r.name == "abrechnung"]
+    assert [z for z in zeilen if z.startswith("Sales-Schlüssel:")] == [zeile]
+    assert _KEY not in " ".join(r.getMessage() for r in caplog.records)

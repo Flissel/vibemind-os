@@ -284,3 +284,11 @@ def test_sales_braucht_die_ganze_kennung():
     for kennung in (KEY[:8], KEY + "0", KEY.upper(), f"key:{KEY}"):
         wer = zutritt.wer_bauen(einlass_fuer("scharf", ORG, holen_mit()), ORG, None, kennung)
         assert wer(bearer(PROGRAMM)).sales is False, kennung
+
+
+def test_sales_schluessel_auf_aus_ist_401():
+    """Auf `aus` gilt nur der Dienst-Schluessel; Sales kommt nicht hinein und geht nicht an die Auskunft."""
+    holen = holen_mit()
+    wer = zutritt.wer_bauen(einlass_fuer("aus", ORG, holen), ORG, SCHLUESSEL, KEY)
+    assert abgelehnt(wer, bearer(PROGRAMM)) == 401
+    assert holen.werte == []

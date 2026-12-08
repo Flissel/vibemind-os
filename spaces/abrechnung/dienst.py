@@ -3,12 +3,11 @@
 Hier liegt die Grenze zwischen Mensch und Agent. Jeder Weg unter /v1 entsteht ueber `weg(...)`
 und nennt dort seine Handlung; geprueft wird vor allem anderen, auch vor dem Rumpf: erst
 angemeldet (sonst 401, 403 oder 503), dann nicht Sales (sonst 403; Sales hat eigene Wege), dann
-`rechte.darf` (sonst 403), dann was ein Weg vorab
-prueft, dann der Rumpf (ueber RUMPF_MAX 413, sonst 422), dann der Speicher. Einen abweichenden
-Preis prueft der Weg selbst, weil er dafuer den Rumpf braucht. Wer nicht abweichen darf,
-speichert immer zum Listenpreis und aendert keinen Entwurf, den ein Mensch gespeichert hat. Eine
-verweigerte Anfrage aendert nichts. Die Regeln zum Speichern stehen im Speicher; hier werden sie
-nur auf HTTP abgebildet.
+`rechte.darf` (sonst 403), dann was ein Weg vorab prueft, dann der Rumpf (ueber RUMPF_MAX 413,
+sonst 422), dann der Speicher. Einen abweichenden Preis prueft der Weg selbst, weil er dafuer den
+Rumpf braucht. Wer nicht abweichen darf, speichert immer zum Listenpreis und aendert keinen
+Entwurf, den ein Mensch gespeichert hat. Eine verweigerte Anfrage aendert nichts. Die Regeln zum
+Speichern stehen im Speicher; hier werden sie nur auf HTTP abgebildet.
 
 Die drei Seiten und ihre Dateien sind leere Huellen ohne Daten; alles, was sie zeigen, holen sie
 ueber /v1. Mit `seiten_offen=True` (Vorgabe, so in der Vorschau) kommen sie ohne `wer`, sonst
@@ -497,7 +496,7 @@ def app_bauen(speicher: Speicher, wer: Callable[[Request], Angemeldet], ausstell
     def weg(methode: str, pfad: str, handlung: Handlung, rumpf: type[BaseModel] | None = None,
             status: int = 200, vorab: Callable[..., None] | None = None,
             ) -> Callable[[Callable[..., object]], Callable[..., object]]:
-        """Traegt einen Weg ein. Reihenfolge je Anfrage: angemeldet, darf, bei POST und PUT
+        """Traegt einen Weg ein. Reihenfolge je Anfrage: angemeldet, nicht Sales, darf, bei POST und PUT
         `Content-Type: application/json` (sonst 415), `vorab`, Rumpf (ueber RUMPF_MAX: 413), Speicher.
         `vorab` bekommt `ich` und die Pfad-Parameter und prueft, was vor dem Rumpf feststehen muss.
         Der Weg bekommt `ich`, `jetzt`, die Pfad-Parameter und, wenn es einen gibt, `ein`."""
@@ -847,6 +846,10 @@ def main(argv: list[str] | None = None) -> int:
         app = app_bauen(PgSpeicher(pool), wer, e.aussteller, seiten_offen=False, quellen=quellen)
         _log.info("Abrechnung startet: %s:%d, Stufe %s, Aufträge %s", e.host, e.port, zugang.stufe,
                   "an" if pm is not None else "aus")
+        # Nur an oder aus, nie die Kennung. Aus heisst nicht zu: der Schluessel von Sales ist dann ein
+        # gewoehnlicher Agent mit den Rechten jedes Agenten auf den alten Wegen.
+        _log.info("Sales-Schlüssel: %s", "an (Kennung gesetzt)" if e.sales_kennung else
+                  "aus – ABRECHNUNG_SALES_KENNUNG leer, der Schlüssel von Sales gilt wie jeder Agent")
         uvicorn.run(app, host=e.host, port=e.port, access_log=False, server_header=False)
     finally:
         if pm is not None:
