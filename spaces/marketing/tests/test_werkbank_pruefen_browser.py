@@ -138,6 +138,29 @@ def test_klick_auf_szene_springt(lauf, seite):
     assert abs(seite.evaluate("document.getElementById('wb-player').currentTime") - 4.0) < 0.5
 
 
+def _im_bild(nr: str) -> str:
+    """Ausdruck: das li der Szene liegt ganz im sichtbaren Fenster (1 px Spiel fuer Bruchteile)."""
+    return (f"(() => {{ const r = document.getElementById('szene-{nr}').getBoundingClientRect();"
+            " return r.top >= -1 && r.bottom <= window.innerHeight + 1; })()")
+
+
+@pytest.mark.parametrize("name, nr", [("fertig", "4"), ("gemischt", "8")])
+def test_spur_klick_holt_die_szene_ins_bild(lauf, seite, name, nr):
+    """In beiden Arten gleich (fertig = video, gemischt = clips): ein Spurabschnitt holt seine Szene ins Bild,
+    auch wenn sie schon laeuft."""
+    seite.set_viewport_size({"width": 1400, "height": 600})
+    _oeffnen(seite, lauf["url"][name])
+    seite.evaluate("window.scrollTo(0, 0)")
+    assert not seite.evaluate(_im_bild(nr))
+    seite.click(f".spur span[data-nr='{nr}']")
+    _warte(seite, f"document.querySelector('li.szene.laeuft').dataset.nr === '{nr}'")
+    _warte(seite, _im_bild(nr))
+    seite.evaluate("window.scrollTo(0, 0)")                           # laeuft schon, liegt aber ausser Sicht
+    assert not seite.evaluate(_im_bild(nr))
+    seite.click(f".spur span[data-nr='{nr}']")
+    _warte(seite, _im_bild(nr))
+
+
 def test_markierung_folgt_der_zeit_im_video(lauf, seite):
     _oeffnen(seite, lauf["url"]["fertig"])
     seite.evaluate("(() => { const v = document.getElementById('wb-player'); v.muted = true; v.currentTime = 15.2;"
@@ -261,10 +284,44 @@ def test_eingaben_ueberstehen_ablehnung_bis_zur_abgabe(lauf, seite, monkeypatch)
     with seite.expect_navigation():
         seite.click("button[value='abgabe']")
     _warte(seite, "document.querySelector('.pruefen').dataset.bereit")
-    assert "?m=abgabe&n=3" in seite.url and "3 abgegeben." in seite.content()
+    assert "3 abgegeben." in seite.content()                          # Meldung des Servers aus ?m=abgabe&n=3
+    assert seite.url == lauf["url"]["gemischt"]                       # m/n danach aus der Adresse genommen
     assert seite.evaluate(f"sessionStorage.getItem('{SPEICHER}{probelauf.GEMISCHT}')") is None
     szenen = lauf["app"].state.probe.werke[probelauf.GEMISCHT]["werk"]["szenen"]
     assert szenen[1]["stand"] == "fertig" and szenen[4]["text_selbst_fassung"] == 2 and szenen[5]["aufgegeben"] is None
+
+
+def test_markierungen_bleiben_nach_dem_abgeben(lauf, seite, monkeypatch):
+    """Geleert wird einmal beim Ankommen nach der Abgabe; danach ist ?m=abgabe aus der Adresse, und was auf der
+    Seite danach markiert wird, uebersteht Neuladen und das Zurueck nach einer abgelehnten zweiten Abgabe."""
+    monkeypatch.setenv(bestellen.SCHALTER_ENV, "an")
+    schluessel = SPEICHER + probelauf.GEMISCHT
+    _oeffnen(seite, lauf["url"]["gemischt"])
+    seite.check("input[name='u-2'][value='passt']")
+    with seite.expect_navigation():
+        seite.click("button[value='abgabe']")
+    _warte(seite, "document.querySelector('.pruefen').dataset.bereit")
+    assert "1 abgegeben." in seite.content() and seite.url == lauf["url"]["gemischt"]
+    assert seite.evaluate(f"sessionStorage.getItem('{schluessel}')") is None
+    seite.check("input[name='u-3'][value='passt']")
+    seite.check("input[name='u-6'][value='nochmal']")                  # ohne Wunsch: die zweite Abgabe scheitert
+    seite.reload()
+    _warte(seite, "document.querySelector('.pruefen').dataset.bereit")
+    assert seite.is_checked("input[name='u-3'][value='passt']")
+    assert seite.is_checked("input[name='u-6'][value='nochmal']")
+    with seite.expect_navigation():
+        seite.click("button[value='abgabe']")
+    assert "Schreib bitte auf" in seite.content()
+    seite.go_back()
+    _warte(seite, "document.querySelector('.pruefen').dataset.bereit")
+    assert seite.is_checked("input[name='u-3'][value='passt']")
+    assert seite.is_checked("input[name='u-6'][value='nochmal']")
+
+
+def test_nach_der_abgabe_bleiben_hash_und_andere_angaben(lauf, seite):
+    _oeffnen(seite, lauf["url"]["gemischt"] + "?x=1&m=abgabe&n=2#szene-4")
+    assert seite.url == lauf["url"]["gemischt"] + "?x=1#szene-4"
+    assert "2 abgegeben." in seite.content() and _laeuft(seite) == "4"
 
 
 def test_markierungen_ueberstehen_das_speichern_der_wuensche(lauf, seite, monkeypatch):
@@ -295,7 +352,7 @@ def test_markierungen_ueberstehen_das_speichern_der_wuensche(lauf, seite, monkey
     with seite.expect_navigation():
         seite.click("button[value='abgabe']")
     _warte(seite, "document.querySelector('.pruefen').dataset.bereit")
-    assert "?m=abgabe" in seite.url
+    assert "abgegeben." in seite.content() and "?m=" not in seite.url
     assert seite.evaluate(f"sessionStorage.getItem('{SPEICHER}{probelauf.GEMISCHT}')") is None
     assert seite.is_checked("input[name='u-2'][value='offen']") or not seite.locator("input[name='u-2']").count()
     szenen = lauf["app"].state.probe.werke[probelauf.GEMISCHT]["werk"]["szenen"]

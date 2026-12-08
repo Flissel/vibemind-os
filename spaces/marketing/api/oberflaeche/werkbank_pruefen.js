@@ -139,9 +139,16 @@
     if (!form) return;
     const schluessel = SPEICHER + wurzel.dataset.aid;
     const meldung = new URLSearchParams(window.location.search).get("m");
-    // Nur die gelungene Abgabe leert; "Wuensche speichern" schickt keine Markierungen, die bleiben stehen.
+    // Nur die gelungene Abgabe leert, und nur einmal beim Ankommen: danach verschwinden m/n/s aus der Adresse
+    // (Hash und andere Angaben bleiben), damit Neuladen oder Zurueck neue Markierungen nicht wieder loescht.
+    // "Wuensche speichern" schickt keine Markierungen, die bleiben stehen.
     if (meldung === "abgabe") {
       try { sessionStorage.removeItem(schluessel); } catch (_) { /* nichts zu leeren */ }
+      const adresse = new URL(window.location.href);
+      ["m", "n", "s"].forEach((k) => adresse.searchParams.delete(k));
+      try {
+        history.replaceState(history.state, "", adresse.pathname + adresse.search + adresse.hash);
+      } catch (_) { /* Adresse bleibt, nur Neuladen leert dann noch einmal */ }
     } else {
       einsetzen(form, lesen(schluessel));
     }
@@ -212,17 +219,20 @@
       player.addEventListener("loadedmetadata", () => { player.currentTime = sekunden; }, { once: true });
     }
 
-    function clipLaden(i, abspielen) {
+    function clipLaden(i, abspielen, rollen) {
       const s = ziele[i];
       if (!s) return;
       if (player.getAttribute("src") !== s.src) player.src = s.src;
-      markieren(s, abspielen);
+      markieren(s, rollen);
       if (abspielen) spielen();
     }
 
-    function springen(s) {
+    // Klick auf Knopf oder Spur, in beiden Arten gleich: die Szene laeuft. Der Knopf steht schon in der Szene,
+    // ein Spurabschnitt holt sie ins Bild (auch wenn sie schon laeuft), ausser ein Feld der Liste hat den Fokus.
+    function springen(s, insBild) {
       if (modus === "video") { spulen(s.start); markieren(s, false); spielen(); }
-      else clipLaden(ziele.indexOf(s), true);
+      else clipLaden(ziele.indexOf(s), true, false);
+      if (insBild && !feldHatFokus(liste)) s.li.scrollIntoView({ block: "nearest" });
     }
 
     function abspielfehler() {
@@ -231,13 +241,13 @@
       const i = ziele.indexOf(aktuell);
       if (i < 0 || versucht.has(i)) return;
       versucht.add(i);
-      if (i + 1 < ziele.length) clipLaden(i + 1, gestartet);
+      if (i + 1 < ziele.length) clipLaden(i + 1, gestartet, gestartet);
     }
 
     if (!player || !ziele.length) return;
     ziele.forEach((s) => {
-      if (s.knopf) s.knopf.addEventListener("click", () => springen(s));
-      if (s.abschnitt) s.abschnitt.addEventListener("click", () => springen(s));
+      if (s.knopf) s.knopf.addEventListener("click", () => springen(s, false));
+      if (s.abschnitt) s.abschnitt.addEventListener("click", () => springen(s, true));
     });
     player.addEventListener("play", () => { gestartet = true; });
     player.addEventListener("error", abspielfehler);
@@ -251,7 +261,7 @@
     } else {
       player.addEventListener("ended", () => {
         const i = ziele.indexOf(aktuell);
-        if (i + 1 < ziele.length) clipLaden(i + 1, true); else clipLaden(0, false);
+        if (i + 1 < ziele.length) clipLaden(i + 1, true, true); else clipLaden(0, false, false);
       });
     }
 
@@ -263,7 +273,7 @@
     } else {
       const quelle = player.getAttribute("src");
       const i = anfang ? ziele.indexOf(anfang) : Math.max(0, ziele.findIndex((s) => s.src === quelle));
-      clipLaden(i, false);
+      clipLaden(i, false, false);
     }
     if (player.error) abspielfehler();          // Fehler kam schon vor diesem Skript
   }

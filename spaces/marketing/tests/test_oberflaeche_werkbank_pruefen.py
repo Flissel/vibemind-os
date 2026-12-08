@@ -678,6 +678,10 @@ def test_skript_kopf_und_ohne_daten(c, a):
     assert r.headers["cache-control"] == "no-cache" and r.headers["x-content-type-options"] == "nosniff"
     assert "innerHTML" not in r.text and "style=" not in r.text and '"use strict"' in r.text
     assert not a.aufrufe                                         # das Skript liest keine Daten
+    # Adresse nur ersetzen (kein neuer Verlaufseintrag, kein Laden), nach der gelungenen Abgabe
+    assert "history.replaceState(" in r.text
+    assert not [w for w in ("pushState", "location.assign", "location.replace", "location.reload", "location.href =")
+                if w in r.text]
 
 
 def _ohne_signatur(monkeypatch):
