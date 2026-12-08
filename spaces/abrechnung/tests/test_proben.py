@@ -139,7 +139,8 @@ def test_speicher_probe_meldet_eine_fehlende_sperre_des_vertrags(datenbank):  # 
     with pool_fuer(datenbank[1]) as pool:
         befuellen(PgSpeicher(pool))
     with pg.verbinden(datenbank[0]) as c:       # nur in dieser Wegwerf-Datenbank
-        c.execute("drop trigger nur_anhaengen on abrechnung.vertrag")
+        c.execute("drop trigger nur_weitergabe on abrechnung.vertrag")      # 003
+        c.execute("drop trigger nie_loeschen on abrechnung.vertrag")
         c.execute("drop trigger nie_leeren on abrechnung.vertrag")
     vorher = zeilen_je_tabelle(datenbank[0])
     with pool_fuer(datenbank[0]) as pool:

@@ -22,10 +22,10 @@ import psycopg
 import pytest
 from psycopg import errors, sql
 
-from spaces.abrechnung.modell import MENGE_MAX, PREIS_MAX_CENT
+from spaces.abrechnung.modell import MENGE_MAX, PREIS_MAX_CENT, Position, Urheber
 from spaces.abrechnung.pg_speicher import PgSpeicher
 from spaces.abrechnung.regeln import nummer
-from spaces.abrechnung.speicher import GUELTIG_TAGE_MAX, NAME_MAX
+from spaces.abrechnung.speicher import GUELTIG_TAGE_MAX, NAME_MAX, ZeilenEingabe
 from spaces.abrechnung.tests import pg
 from spaces.abrechnung.tests.hilfen import pool_fuer
 from spaces.abrechnung.tests.pg import datenbank, vorlage  # noqa: F401  (Fixtures)
@@ -1275,16 +1275,20 @@ def test_vertrag_nur_fuer_den_kunden_des_angebots(s: Sitzung):
 
 
 def test_vertrag_unveraenderlich(s: Sitzung):
+    """Bis auf die Weitergabe (003, siehe `test_vertrag_nur_weitergabe_aenderbar`) aendert sich ein
+    Vertrag nicht."""
     k, anderer = kunde(s.c), kunde(s.c, name="Zweite GmbH")
     aid = angenommen(s.c, k)
     vid = vertrag(s.c, aid, k)
-    for satz, werte in [("UPDATE abrechnung.vertrag SET kunde_id = %s WHERE id = %s", (anderer, vid)),
-                        ("UPDATE abrechnung.vertrag SET unterschrieben_von_name = 'Jemand' WHERE id = %s", (vid,)),
-                        ("DELETE FROM abrechnung.vertrag WHERE id = %s", (vid,)),
-                        ("TRUNCATE abrechnung.vertrag", ())]:
+    for satz, werte, meldung in [
+        ("UPDATE abrechnung.vertrag SET kunde_id = %s WHERE id = %s", (anderer, vid), NUR_WEITERGABE),
+        ("UPDATE abrechnung.vertrag SET unterschrieben_von_name = 'Jemand' WHERE id = %s", (vid,), NUR_WEITERGABE),
+        ("DELETE FROM abrechnung.vertrag WHERE id = %s", (vid,), "ist gesperrt"),
+        ("TRUNCATE abrechnung.vertrag", (), "ist gesperrt"),
+    ]:
         fehler = scheitert(s.c, satz, werte, s.ohne_recht)
         if s.wer == "verwalter":
-            assert str(fehler).startswith("abrechnung.vertrag: ") and "ist gesperrt" in str(fehler), str(fehler)
+            assert str(fehler).startswith("abrechnung.vertrag: ") and meldung in str(fehler), str(fehler)
     assert eins(s.c, "SELECT (id, kunde_id, unterschrieben_von_name)::text FROM abrechnung.vertrag") == (
         f"({vid},{k},Fenja)")
 
@@ -1322,7 +1326,7 @@ def test_kunde_kontakt_eindeutig(s: Sitzung):
 
 def test_rueckweg_002(vorlage: pg.Vorlage):  # noqa: F811
     """Ohne Vertrag, Projekt-Angebot und Steuernummer fuehrt der Rueckweg genau auf den Stand von 001
-    zurueck. Die Daten aus der Zeit von 001 bleiben."""
+    zurueck. Die Daten aus der Zeit von 001 bleiben. Die Vorlage hat auch 003: vorher dessen Rueckweg."""
     with pg.datenbank_mit(vorlage, pg.SCHEMA_SQL) as (nur_001, _):
         with pg.verbinden(nur_001) as c:
             bild_001 = schema_bild(c)
@@ -1331,7 +1335,7 @@ def test_rueckweg_002(vorlage: pg.Vorlage):  # noqa: F811
             k = kunde(c, kontakt_ref="kontakt-1")
             aid = angenommen(c, k)
             assert schema_bild(c) != bild_001
-        pg.einspielen(verwalter, pg.RUECKWEG_002_SQL)
+        pg.einspielen(verwalter, pg.RUECKWEG_003_SQL, pg.RUECKWEG_002_SQL)
         with pg.verbinden(verwalter) as c:
             bild = schema_bild(c)
             assert bild["spalten"] == bild_001["spalten"]
@@ -1354,6 +1358,7 @@ def test_rueckweg_002_weigert_sich(datenbank: tuple[pg.Dsn, pg.Dsn], was: str, m
                          " UNION ALL SELECT 'kunde', id::text, steuernummer FROM abrechnung.kunde ORDER BY 1, 2"
                          ).fetchall()
 
+    pg.einspielen(verwalter, pg.RUECKWEG_003_SQL)       # die Vorlage hat auch 003
     with pg.verbinden(verwalter) as c:
         k = kunde(c)
         if was == "vertrag":
@@ -1366,6 +1371,214 @@ def test_rueckweg_002_weigert_sich(datenbank: tuple[pg.Dsn, pg.Dsn], was: str, m
     einspielen_scheitert(verwalter, pg.RUECKWEG_002_SQL, meldung)
     with pg.verbinden(verwalter) as c:
         assert (schema_bild(c), daten(c)) == vorher
+
+
+# --- Migration 003: Weitergabe des Vertrags ---------------------------------------------------
+
+SCHON_EINGESPIELT_003 = "abrechnung 003: schon eingespielt."
+OHNE_002 = "abrechnung 003: zuerst 002 einspielen."
+NUR_WEITERGABE = "abrechnung.vertrag: nur die Weitergabe laesst sich eintragen, und nur einmal."
+ERST_RUECKWEG_003 = "abrechnung 002 zurueck: zuerst den Rueckweg 003 einspielen."
+WEITERGABE_SPALTEN = ("weitergegeben_am", "weitergabe_abgelehnt_am", "weitergabe_abgelehnt_grund")
+WEITERGEBEN: LiteralString = ("UPDATE abrechnung.vertrag SET weitergegeben_am = unterschrieben_am + interval '1 minute'"
+                              " WHERE id = %s")
+ABLEHNEN: LiteralString = ("UPDATE abrechnung.vertrag SET weitergabe_abgelehnt_am = unterschrieben_am"
+                           " + interval '2 minutes', weitergabe_abgelehnt_grund = %s WHERE id = %s")
+MENSCH = Urheber("Fenja", "mensch")
+T_SPEICHER = datetime(2026, 12, 5, 9, 0, tzinfo=timezone.utc)
+
+
+def weitergabe(c: psycopg.Connection, vid: UUID) -> tuple[bool, bool, str | None]:
+    """Ob weitergegeben, ob abgelehnt, und der Grund der Ablehnung."""
+    zeile = c.execute("SELECT weitergegeben_am IS NOT NULL, weitergabe_abgelehnt_am IS NOT NULL,"
+                      " weitergabe_abgelehnt_grund FROM abrechnung.vertrag WHERE id = %s", (vid,)).fetchone()
+    assert zeile is not None
+    return (zeile[0], zeile[1], zeile[2])
+
+
+def test_003_auf_datenbank_mit_vertrag(vorlage: pg.Vorlage):  # noqa: F811
+    """Eine Datenbank mit 001 und 002 und einem Vertrag zu einem Projekt-Angebot nimmt 003 an. Die
+    Weitergabe ist danach leer, und der Speicher liest den Vertrag wie vorher."""
+    with pg.datenbank_mit(vorlage, pg.SCHEMA_SQL, pg.SCHEMA_002_SQL) as (verwalter, dienst):
+        with pool_fuer(dienst) as pool:
+            sp = PgSpeicher(pool)
+            sp.fassung_anlegen(ORG, date(2026, 1, 1), [Position("beratung", "Beratung", "stunde", 12000, "")],
+                               MENSCH, T_SPEICHER)
+            a = sp.angebot_speichern(ORG, None, None, None, [ZeilenEingabe("beratung", 100)], 30, MENSCH, T_SPEICHER,
+                                     projekt_ref="probe-projekt", kontakt_ref="kontakt-1")
+            sp.angebot_senden(ORG, a.id, a.version, None, MENSCH, T_SPEICHER, empfaenger_name="Probe GmbH")
+            sp.angebot_entscheiden(ORG, a.id, "angenommen", "", MENSCH, T_SPEICHER)
+            v, _ = sp.vertrag_unterschreiben(ORG, a.id, "Probe GmbH", "Probeweg 1", "probe@example.org", None,
+                                             MENSCH, T_SPEICHER)
+            assert sp.vertraege(ORG) == [v]
+
+        pg.einspielen(verwalter, pg.SCHEMA_003_SQL)
+
+        with pg.verbinden(verwalter) as c:
+            assert c.execute("SELECT weitergegeben_am, weitergabe_abgelehnt_am, weitergabe_abgelehnt_grund"
+                             " FROM abrechnung.vertrag").fetchall() == [(None, None, None)]
+        with pool_fuer(dienst) as pool:
+            assert PgSpeicher(pool).vertraege(ORG) == [v]
+
+
+def test_003_zweimal_bricht_ab(datenbank: tuple[pg.Dsn, pg.Dsn]):  # noqa: F811
+    verwalter = datenbank[0]
+    with pg.verbinden(verwalter) as c:
+        vorher = schema_bild(c)
+    einspielen_scheitert(verwalter, pg.SCHEMA_003_SQL, SCHON_EINGESPIELT_003)
+    with pg.verbinden(verwalter) as c:
+        assert schema_bild(c) == vorher
+
+
+def test_003_ohne_002_bricht_ab(vorlage: pg.Vorlage):  # noqa: F811
+    with pg.datenbank_mit(vorlage, pg.SCHEMA_SQL) as (verwalter, _):
+        with pg.verbinden(verwalter) as c:
+            vorher = schema_bild(c)
+        einspielen_scheitert(verwalter, pg.SCHEMA_003_SQL, OHNE_002)
+        with pg.verbinden(verwalter) as c:
+            assert schema_bild(c) == vorher
+
+
+def test_vertrag_nur_weitergabe_aenderbar(s: Sitzung):
+    """Eingetragen wird genau ein Ausgang der Weitergabe, und nur einmal: weitergegeben oder abgelehnt
+    (mit Grund). Danach aendert sich nichts mehr, auch kein Zuruecksetzen; alles andere am Vertrag
+    bleibt gesperrt."""
+    k = kunde(s.c)
+    weiter = vertrag(s.c, angenommen(s.c, k, 1), k)
+    abgelehnt = vertrag(s.c, angenommen(s.c, k, 2), k)
+    offen = vertrag(s.c, angenommen(s.c, k, 3), k)
+
+    s.c.execute(WEITERGEBEN, (weiter,))
+    s.c.execute(ABLEHNEN, ("x", abgelehnt))
+
+    # Ein Ausgang gilt einmal und endgueltig.
+    for satz, werte in [
+        (WEITERGEBEN, (weiter,)),
+        ("UPDATE abrechnung.vertrag SET weitergegeben_am = weitergegeben_am + interval '1 minute' WHERE id = %s",
+         (weiter,)),
+        ("UPDATE abrechnung.vertrag SET weitergegeben_am = NULL WHERE id = %s", (weiter,)),
+        (ABLEHNEN, ("x", abgelehnt)),
+        (ABLEHNEN, ("y", abgelehnt)),
+        ("UPDATE abrechnung.vertrag SET weitergabe_abgelehnt_grund = 'y' WHERE id = %s", (abgelehnt,)),
+        ("UPDATE abrechnung.vertrag SET weitergabe_abgelehnt_am = NULL, weitergabe_abgelehnt_grund = NULL"
+         " WHERE id = %s", (abgelehnt,)),
+        ("UPDATE abrechnung.vertrag SET weitergabe_abgelehnt_am = NULL, weitergabe_abgelehnt_grund = NULL,"
+         " weitergegeben_am = unterschrieben_am WHERE id = %s", (abgelehnt,)),
+    ]:
+        fehler = scheitert(s.c, satz, werte, errors.RaiseException)
+        assert fehler.diag.message_primary == NUR_WEITERGABE, satz
+
+    # Alles andere am Vertrag bleibt gesperrt; dem Dienst fehlt schon das Recht.
+    for satz, werte in [("UPDATE abrechnung.vertrag SET kunde_id = kunde_id WHERE id = %s", (offen,)),
+                        ("UPDATE abrechnung.vertrag SET unterschrieben_am = unterschrieben_am - interval '1 day'"
+                         " WHERE id = %s", (offen,)),
+                        ("DELETE FROM abrechnung.vertrag WHERE id = %s", (weiter,)),
+                        ("TRUNCATE abrechnung.vertrag", ())]:
+        fehler = scheitert(s.c, satz, werte, s.ohne_recht)
+        if s.wer == "verwalter" and satz.startswith("UPDATE"):
+            assert fehler.diag.message_primary == NUR_WEITERGABE, satz
+    # Ohne Aenderung an der Weitergabe ist es kein Eintragen (auch nicht fuer den Dienst).
+    fehler = scheitert(s.c, "UPDATE abrechnung.vertrag SET weitergegeben_am = weitergegeben_am WHERE id = %s",
+                       (offen,), errors.RaiseException)
+    assert fehler.diag.message_primary == NUR_WEITERGABE
+
+    # Die Pruefungen: nach der Unterschrift, Zeitpunkt und Grund zusammen, nie beide Ausgaenge.
+    for satz, werte, pruefung in [
+        ("UPDATE abrechnung.vertrag SET weitergegeben_am = unterschrieben_am - interval '1 minute' WHERE id = %s",
+         (offen,), "vertrag_weitergabe_nach_unterschrift"),
+        ("UPDATE abrechnung.vertrag SET weitergabe_abgelehnt_am = unterschrieben_am - interval '1 minute',"
+         " weitergabe_abgelehnt_grund = 'x' WHERE id = %s", (offen,), "vertrag_abgelehnt_nach_unterschrift"),
+        ("UPDATE abrechnung.vertrag SET weitergabe_abgelehnt_am = unterschrieben_am WHERE id = %s", (offen,),
+         "vertrag_abgelehnt_mit_grund"),
+        ("UPDATE abrechnung.vertrag SET weitergabe_abgelehnt_grund = 'x' WHERE id = %s", (offen,),
+         "vertrag_abgelehnt_mit_grund"),
+        (WEITERGEBEN, (abgelehnt,), "vertrag_ein_ausgang"),
+        (ABLEHNEN, ("x", weiter), "vertrag_ein_ausgang"),
+        ("UPDATE abrechnung.vertrag SET weitergegeben_am = unterschrieben_am,"
+         " weitergabe_abgelehnt_am = unterschrieben_am, weitergabe_abgelehnt_grund = 'x' WHERE id = %s", (offen,),
+         "vertrag_ein_ausgang"),
+    ]:
+        fehler = scheitert(s.c, satz, werte, errors.CheckViolation)
+        assert fehler.diag.constraint_name == pruefung, satz
+
+    assert [weitergabe(s.c, v) for v in (weiter, abgelehnt, offen)] == [
+        (True, False, None), (False, True, "x"), (False, False, None)]
+    assert eins(s.c, "SELECT count(*) FROM abrechnung.vertrag") == 3
+    # Der offene nimmt seinen Ausgang noch an.
+    s.c.execute(WEITERGEBEN, (offen,))
+    assert weitergabe(s.c, offen) == (True, False, None)
+
+
+def test_dienst_darf_nur_die_weitergabe_schreiben(als_verwalter: psycopg.Connection):
+    c = als_verwalter
+    spalten = [z[0] for z in c.execute("SELECT column_name::text FROM information_schema.columns"
+                                       " WHERE table_schema = 'abrechnung' AND table_name = 'vertrag'").fetchall()]
+    assert set(WEITERGABE_SPALTEN) < set(spalten) and "kunde_id" in spalten
+    for spalte in spalten:
+        assert eins(c, "SELECT has_column_privilege(%s, 'abrechnung.vertrag', %s, 'UPDATE')",
+                    (pg.ROLLE, spalte)) == (spalte in WEITERGABE_SPALTEN), spalte
+    assert not eins(c, "SELECT has_table_privilege(%s, 'abrechnung.vertrag', 'UPDATE')", (pg.ROLLE,))
+    assert not eins(c, "SELECT has_table_privilege(%s, 'abrechnung.vertrag', 'DELETE, TRUNCATE')", (pg.ROLLE,))
+
+
+def rueckweg_003_bild(c: psycopg.Connection) -> dict[str, list[tuple[Any, ...]]]:
+    """Was der Rueckweg 003 wiederherstellt: Spalten und Trigger des Vertrags, Funktionen im Schema."""
+    return {
+        "spalten": c.execute(
+            "SELECT column_name::text, ordinal_position, data_type::text, is_nullable::text FROM"
+            " information_schema.columns WHERE table_schema = 'abrechnung' AND table_name = 'vertrag'"
+            " ORDER BY 2").fetchall(),
+        "trigger": c.execute("SELECT tgname::text FROM pg_trigger WHERE NOT tgisinternal"
+                             " AND tgrelid = 'abrechnung.vertrag'::regclass ORDER BY 1").fetchall(),
+        "funktionen": c.execute("SELECT proname::text FROM pg_proc WHERE pronamespace = 'abrechnung'::regnamespace"
+                                " ORDER BY 1").fetchall(),
+    }
+
+
+def test_rueckweg_003(vorlage: pg.Vorlage):  # noqa: F811
+    """Auch mit Weitergaben fuehrt der Rueckweg auf den Stand von 002 zurueck (Entscheidung 9) und
+    nennt die Zahl der Weitergaben, die dabei verloren gehen. Die Vertraege bleiben."""
+    with pg.datenbank_mit(vorlage, pg.SCHEMA_SQL, pg.SCHEMA_002_SQL) as (nur_002, _):
+        with pg.verbinden(nur_002) as c:
+            bild_002, ganz_002 = rueckweg_003_bild(c), schema_bild(c)
+    with pg.datenbank_mit(vorlage, *pg.SCHEMA_DATEIEN) as (verwalter, _):
+        with pg.verbinden(verwalter) as c:
+            k = kunde(c)
+            weiter = vertrag(c, angenommen(c, k, 1), k)
+            abgelehnt = vertrag(c, angenommen(c, k, 2), k)
+            vertrag(c, angenommen(c, k, 3), k)
+            c.execute(WEITERGEBEN, (weiter,))
+            c.execute(ABLEHNEN, ("x", abgelehnt))
+            vorher = vertraege(c)
+            assert rueckweg_003_bild(c) != bild_002
+
+        hinweise: list[str] = []
+        with pg.verbinden(verwalter) as c:
+            c.add_notice_handler(lambda d: hinweise.append(str(d.message_primary)))
+            c.execute(pg.RUECKWEG_003_SQL.read_bytes())
+        assert hinweise == ["abrechnung 003 zurueck: Vertraege mit Weitergabe: 1, mit abgelehnter Weitergabe: 1."
+                            " Beide Marken gehen verloren."], hinweise
+
+        with pg.verbinden(verwalter) as c:
+            bild = rueckweg_003_bild(c)
+            assert bild["spalten"] == bild_002["spalten"]
+            assert bild["trigger"] == bild_002["trigger"]
+            assert bild["funktionen"] == bild_002["funktionen"]
+            assert schema_bild(c) == ganz_002
+            assert vertraege(c) == vorher and len(vorher) == 3
+            # Die Sperre ist wieder die aus 002.
+            fehler = scheitert(c, "UPDATE abrechnung.vertrag SET kunde_id = kunde_id WHERE angebot_id = %s",
+                               (vorher[0][0],), errors.RaiseException)
+            assert "ist gesperrt" in str(fehler)
+
+
+def test_rueckweg_002_verlangt_erst_rueckweg_003(datenbank: tuple[pg.Dsn, pg.Dsn]):  # noqa: F811
+    verwalter = datenbank[0]
+    with pg.verbinden(verwalter) as c:
+        vorher = schema_bild(c)
+    einspielen_scheitert(verwalter, pg.RUECKWEG_002_SQL, ERST_RUECKWEG_003)
+    with pg.verbinden(verwalter) as c:
+        assert schema_bild(c) == vorher
 
 
 # --- Rueckweg und Supabase-Rollen -----------------------------------------------------------
