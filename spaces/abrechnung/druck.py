@@ -1,8 +1,9 @@
 """Druckansicht eines Angebots: ein in sich geschlossenes HTML-Blatt im Format A4.
 
-Das Blatt ist fuer den Kunden. Es laedt nichts von aussen, und jeder Wert kommt nur ueber
-`_text` hinein, also als Text, nie als HTML; kein Wert steht in einem Attribut, im Stil oder
-in einer Adresse. Grund einer Abweichung, Listenpreis, Absage- und Rueckzugsgrund stehen nicht drauf.
+Das Blatt ist fuer den Kunden. Es traegt seine CSP selbst (`CSP_BLATT`), laedt nichts von aussen,
+und jeder Wert kommt nur ueber `_text` hinein, also als Text, nie als HTML; kein Wert steht in einem
+Attribut, im Stil oder in einer Adresse. Grund einer Abweichung, Listenpreis, Absage- und Rueckzugsgrund
+stehen nicht drauf.
 """
 from __future__ import annotations
 
@@ -13,6 +14,11 @@ from datetime import date
 from spaces.abrechnung.geld import euro, menge_text, summe, zeilenbetrag
 from spaces.abrechnung.modell import Angebot, Einheit, Zeile
 from spaces.abrechnung.regeln import geschaeftstag
+
+# Die CSP steht im Blatt selbst (Pipeline Teil E, Entscheidung 3): Der Kopf der HTTP-Antwort reist nicht mit,
+# wenn Sales das Blatt weiterreicht (sales-auge druckt es als PDF). So bleibt es ueberall ohne Skript und Netz.
+CSP_BLATT = "default-src 'none'; style-src 'unsafe-inline'"
+# Ein fester Wert, kein Datum: Er steht ohne `_text` im Attribut (ohne Anfuehrungszeichen, <, > und &).
 
 _EINHEIT: dict[Einheit, str] = {"stunde": "Std.", "einmalig": "einmalig", "monat": "Monat(e)"}
 
@@ -161,6 +167,7 @@ def angebot_html(a: Angebot, aussteller: Aussteller, kunde_name: str, kunde_ansc
 <html lang="de">
 <head>
 <meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="{CSP_BLATT}">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{_text(titel)}</title>
 <style>{_STIL}</style>

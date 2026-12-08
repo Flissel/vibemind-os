@@ -230,3 +230,65 @@ def test_haengende_auskunft_haelt_nicht_laenger_als_die_zeitgrenze(stufe, status
     finally:
         frei.set()                      # der Arbeiter-Thread des Einlass endet
     assert 0.15 <= dauer < 2.0, dauer
+
+
+# --- Sales: ein eigener Programm-Schluessel (Teil D, Entscheidung 1) --------------------------
+
+SALES = Urheber("Sales", "agent", f"key:{KEY}")
+
+
+@pytest.mark.parametrize("stufe", ["melden", "scharf"])
+def test_sales_schluessel_ist_sales(stufe):
+    wer = zutritt.wer_bauen(einlass_fuer(stufe, ORG, holen_mit()), ORG, None, KEY)
+    assert wer(bearer(PROGRAMM)) == Angemeldet(ORG, SALES, sales=True)
+    assert zutritt.SALES_NAME == "Sales"
+
+
+def test_anderer_schluessel_bleibt_agent():
+    wer = zutritt.wer_bauen(einlass_fuer("scharf", ORG, holen_mit()), ORG, None, "anderer")
+    ich = wer(bearer(PROGRAMM))
+    assert ich == Angemeldet(ORG, Urheber("Schlüssel 9f8e7d6c", "agent", f"key:{KEY}"))
+    assert ich.sales is False
+
+
+def test_mitglied_ist_nie_sales():
+    """Dieselbe Kennung als Mitglied (`member:`) ist ein Mensch, nie Sales."""
+    wer = zutritt.wer_bauen(einlass_fuer("scharf", ORG, Holen({MITGLIED: auskunft(ORG, "member", KEY)})), ORG,
+                            None, KEY)
+    ich = wer(bearer(MITGLIED))
+    assert ich == Angemeldet(ORG, Urheber("Konto 9f8e7d6c", "mensch", f"member:{KEY}"))
+    assert ich.sales is False
+
+
+@pytest.mark.parametrize("stufe", ["aus", "melden"])
+def test_dienst_schluessel_ist_nie_sales(stufe):
+    holen = holen_mit()
+    wer = zutritt.wer_bauen(einlass_fuer(stufe, ORG, holen), ORG, SCHLUESSEL, KEY)
+    ich = wer(bearer(SCHLUESSEL))
+    assert ich == Angemeldet(ORG, zutritt.BETREIBER)
+    assert ich.sales is False
+    assert holen.werte == []
+
+
+@pytest.mark.parametrize("kennung", [None, ""])
+def test_ohne_sales_kennung_kein_sales(kennung):
+    wer = zutritt.wer_bauen(einlass_fuer("scharf", ORG, holen_mit()), ORG, None, kennung)
+    ich = wer(bearer(PROGRAMM))
+    assert ich == Angemeldet(ORG, Urheber("Schlüssel 9f8e7d6c", "agent", f"key:{KEY}"))
+    assert ich.sales is False
+    assert zutritt.wer_bauen(einlass_fuer("scharf", ORG, holen_mit()), ORG, None)(bearer(PROGRAMM)).sales is False
+
+
+def test_sales_braucht_die_ganze_kennung():
+    """Nur genau `key:<kennung>` ist Sales: kein Anfang, kein Ende, keine andere Schreibung."""
+    for kennung in (KEY[:8], KEY + "0", KEY.upper(), f"key:{KEY}"):
+        wer = zutritt.wer_bauen(einlass_fuer("scharf", ORG, holen_mit()), ORG, None, kennung)
+        assert wer(bearer(PROGRAMM)).sales is False, kennung
+
+
+def test_sales_schluessel_auf_aus_ist_401():
+    """Auf `aus` gilt nur der Dienst-Schluessel; Sales kommt nicht hinein und geht nicht an die Auskunft."""
+    holen = holen_mit()
+    wer = zutritt.wer_bauen(einlass_fuer("aus", ORG, holen), ORG, SCHLUESSEL, KEY)
+    assert abgelehnt(wer, bearer(PROGRAMM)) == 401
+    assert holen.werte == []

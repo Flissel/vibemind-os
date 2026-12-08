@@ -14,11 +14,18 @@ diese Probe nichts:
 - Sie fragt, ob `db/002_projekt_und_vertrag.sql` eingespielt ist (`schema_002 eingespielt`). Fehlt
   002, meldet sie das als FEHLER und laesst die Versuche am Vertrag aus (die Tabelle gibt es nicht);
   die lesenden Methoden, die 002 brauchen, scheitern dann mit der Art ihres Fehlers.
+- Ebenso fragt sie, ob `db/003_vertrag_weitergabe.sql` eingespielt ist (`schema_003 eingespielt`), und
+  nur dann die Spaltenrechte der Rolle des Dienstes am Vertrag (`has_column_privilege`, gefragt fuer
+  `abrechnung_dienst`, gleich mit welcher Rolle die Probe laeuft): Die drei Spalten der Weitergabe darf
+  sie schreiben, `kunde_id` nicht.
 - In einer Transaktion, die immer zurueckgerollt wird, versucht sie, je einen vorhandenen Eintrag
-  im Verlauf, eine vorhandene Fassung und einen vorhandenen Vertrag zu aendern und zu loeschen, und
+  im Verlauf, eine vorhandene Fassung und einen vorhandenen Vertrag zu aendern und zu loeschen (am
+  Vertrag zweimal aendern: den Namen und den Kunden), und
   Pakete, Paketzeilen, Vertraege und die beiden Tabellen, an die nur angehaengt wird (verworfene
   Fassungen, ausgeblendete Pakete), zu leeren. "Bestanden" heisst:
-  Die Datenbank hat abgelehnt (fehlendes Recht der Rolle oder Sperre durch einen Trigger). Gibt es
+  Die Datenbank hat abgelehnt (fehlendes Recht der Rolle oder Sperre durch einen Trigger). Scheitert ein
+  Versuch erst an einer Pruefung oder einem Fremdschluessel, hat die Sperre ihn durchgelassen: nicht
+  bestanden. Gibt es
   noch keinen Eintrag, an dem sich das Aendern pruefen liesse, sagt die Probe das als eigenes
   Ergebnis (`nicht pruefbar: ...`) und meldet es nicht als bestanden; das Leeren braucht keinen.
 
@@ -57,6 +64,16 @@ ISOLATION_NOETIG = "read committed"
 # Ob 002 eingespielt ist: Es legt die Tabelle `vertrag` an. to_regclass gibt NULL statt eines Fehlers.
 _SCHEMA_002 = "select to_regclass('abrechnung.vertrag') is not null"
 SCHEMA_002 = "schema_002 eingespielt"
+# Ob 003 eingespielt ist: Es legt am Vertrag die Spalte `weitergegeben_am` an. Ohne 002 ist to_regclass NULL,
+# dann trifft die Abfrage keine Zeile und ergibt false, ohne Fehler.
+_SCHEMA_003 = ("select exists (select 1 from pg_catalog.pg_attribute where attrelid = to_regclass('abrechnung.vertrag')"
+               " and attname = 'weitergegeben_am' and not attisdropped)")
+SCHEMA_003 = "schema_003 eingespielt"
+# Spaltenrechte der Rolle des Dienstes am Vertrag nach 003: je Spalte, ob sie sie schreiben darf. Gefragt wird
+# immer fuer `abrechnung_dienst`, auch wenn die Probe als Verwalter laeuft.
+_RECHT = "select has_column_privilege('abrechnung_dienst', 'abrechnung.vertrag', %s::text, 'UPDATE')"
+_RECHTE_003 = (("weitergegeben_am", True), ("weitergabe_abgelehnt_am", True), ("weitergabe_abgelehnt_grund", True),
+               ("kunde_id", False))
 
 # Je Tabelle: die Zeile, an der geprueft wird, und die beiden Versuche. Feste Texte mit Platzhaltern.
 _VERLAUF_ZEILE = "select folge from abrechnung.verlauf where org = %s order by folge desc limit 1"
@@ -66,13 +83,21 @@ _FASSUNG_ZEILE = "select id from abrechnung.fassung where org = %s order by guel
 _FASSUNG_AENDERN = "update abrechnung.fassung set gueltig_ab = gueltig_ab where org = %s and id = %s"
 _FASSUNG_LOESCHEN = "delete from abrechnung.fassung where org = %s and id = %s"
 _VERTRAG_ZEILE = "select id from abrechnung.vertrag where org = %s order by folge limit 1"
-_VERTRAG_AENDERN = ("update abrechnung.vertrag set unterschrieben_am = unterschrieben_am"
+# Ein echter Wertwechsel einer Spalte ausserhalb der Weitergabe: Ein wertgleiches UPDATE lehnte die Sperre aus
+# 003 nur ueber ihren Zweig „aendert die Weitergabe nicht“ ab und pruefte die Sperre fremder Spalten nicht.
+_VERTRAG_AENDERN = ("update abrechnung.vertrag set unterschrieben_von_name = unterschrieben_von_name || '.'"
                     " where org = %s and id = %s")
 _VERTRAG_LOESCHEN = "delete from abrechnung.vertrag where org = %s and id = %s"
+# Dazu ein Wechsel des Kunden, den 003 ebenso sperrt: Die Dienst-Rolle hat kein Recht an der Spalte, und der
+# Trigger laesst nur die Weitergabe durch. Ohne Sperre scheitert er erst am Fremdschluessel (nicht bestanden).
+_VERTRAG_KUNDE_AENDERN = ("update abrechnung.vertrag set kunde_id = gen_random_uuid()"
+                          " where org = %s and id = %s")
 # Je Tabelle: Name, Zeile, Aendern, Loeschen. Die Tabellen aus 002 nur, wenn 002 eingespielt ist.
 _AENDERN = (("verlauf", _VERLAUF_ZEILE, _VERLAUF_AENDERN, _VERLAUF_LOESCHEN),
             ("fassung", _FASSUNG_ZEILE, _FASSUNG_AENDERN, _FASSUNG_LOESCHEN))
 _AENDERN_002 = (("vertrag", _VERTRAG_ZEILE, _VERTRAG_AENDERN, _VERTRAG_LOESCHEN),)
+# Weitere Versuche an derselben Zeile, je Tabelle: Name und Anweisung (Platzhalter wie beim Aendern).
+_WEITERE_VERSUCHE = (("vertrag", "vertrag kunde aendern gesperrt", _VERTRAG_KUNDE_AENDERN),)
 # Leeren sperrt ein Trigger je Anweisung: pruefbar auch ohne Zeile, und fuer jede Organisation dieselbe Tabelle.
 # Ein Paket hat Zeilen und ausgeblendete Pakete, die auf es zeigen: Geleert wird es nur mit ihnen.
 _LEEREN = (("fassung_verworfen", "truncate abrechnung.fassung_verworfen"),
@@ -111,12 +136,15 @@ def _lesen(speicher: PgSpeicher, org: str) -> list[tuple[str, Callable[[], bool]
 
 def _abgelehnt(conn: psycopg.Connection, satz: str, werte: tuple[object, ...]) -> bool:
     """Ob die Datenbank die Anweisung ablehnt. Ein Sicherungspunkt haelt die Transaktion danach
-    benutzbar; jede andere Ausnahme geht weiter (sie ist keine Ablehnung)."""
+    benutzbar. Eine verletzte Pruefung oder ein fehlender Fremdschluessel ist keine Ablehnung: Recht und
+    Trigger haben die Anweisung dann durchgelassen. Jede andere Ausnahme geht weiter."""
     try:
         with conn.transaction():
             conn.execute(satz, werte)  # type: ignore[arg-type]
     except _ABGELEHNT:
         return True
+    except errors.IntegrityError:
+        return False
     return False
 
 
@@ -134,6 +162,27 @@ def _schema_002(pool: ConnectionPool) -> bool:
     return zeile is not None and zeile[0] is True
 
 
+def _schema_003(pool: ConnectionPool) -> bool:
+    """Ob `db/003_vertrag_weitergabe.sql` eingespielt ist (der Vertrag hat `weitergegeben_am`)."""
+    with pool.connection() as conn:
+        zeile = conn.execute(_SCHEMA_003).fetchone()
+    return zeile is not None and zeile[0] is True
+
+
+def _recht_name(spalte: str, soll: bool) -> str:
+    return f"recht {spalte} schreiben" if soll else f"kein recht {spalte} schreiben"
+
+
+def _rechte_003(pool: ConnectionPool) -> list[tuple[str, bool]]:
+    """Je Spalte des Vertrags: ob die Rolle des Dienstes sie schreiben darf, wie 003 es vergibt."""
+    ergebnis: list[tuple[str, bool]] = []
+    with pool.connection() as conn:
+        for spalte, soll in _RECHTE_003:
+            zeile = conn.execute(_RECHT, (spalte,)).fetchone()
+            ergebnis.append((_recht_name(spalte, soll), zeile is not None and zeile[0] is soll))
+    return ergebnis
+
+
 def _sperren(pool: ConnectionPool, org: str, mit_002: bool) -> list[tuple[str, bool]]:
     ergebnis: list[tuple[str, bool]] = []
     with pool.connection() as conn:
@@ -145,6 +194,9 @@ def _sperren(pool: ConnectionPool, org: str, mit_002: bool) -> list[tuple[str, b
                     continue
                 ergebnis.append((f"{tabelle} aendern gesperrt", _abgelehnt(conn, aendern, (org, gefunden[0]))))
                 ergebnis.append((f"{tabelle} loeschen gesperrt", _abgelehnt(conn, loeschen, (org, gefunden[0]))))
+                for weitere_tabelle, name, satz in _WEITERE_VERSUCHE:
+                    if weitere_tabelle == tabelle:
+                        ergebnis.append((name, _abgelehnt(conn, satz, (org, gefunden[0]))))
             for tabelle, leeren in _LEEREN + (_LEEREN_002 if mit_002 else ()):
                 ergebnis.append((f"{tabelle} leeren gesperrt", _abgelehnt(conn, leeren, ())))
     return ergebnis
@@ -170,6 +222,17 @@ def probe(pool: ConnectionPool, org: str) -> list[tuple[str, bool]]:
         ergebnis.append((SCHEMA_002, mit_002))
     except Exception as fehler:  # noqa: BLE001
         ergebnis.append((f"schema_002 pruefen: {type(fehler).__name__}", False))
+    mit_003 = False
+    try:
+        mit_003 = _schema_003(pool)
+        ergebnis.append((SCHEMA_003, mit_003))
+    except Exception as fehler:  # noqa: BLE001
+        ergebnis.append((f"schema_003 pruefen: {type(fehler).__name__}", False))
+    if mit_003:
+        try:
+            ergebnis += _rechte_003(pool)
+        except Exception as fehler:  # noqa: BLE001
+            ergebnis.append((f"rechte pruefen: {type(fehler).__name__}", False))
     try:
         ergebnis += _sperren(pool, org, mit_002)
     except Exception as fehler:  # noqa: BLE001

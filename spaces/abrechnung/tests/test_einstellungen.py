@@ -205,3 +205,97 @@ def test_kurzname_in_falscher_form(env, org):
 def test_kurzname_mit_rand_gilt(env):
     env["VIBEMIND_ZUGANG_ORGANISATION"] = "  beispiel-2 "
     assert Einstellungen.aus_umgebung(env).organisation == "beispiel-2"
+
+
+# --- Lesewege zu pm-claw und Sales ---------------------------------------------------------------
+
+PM_URL = "http://127.0.0.1:18766/mcp"
+PM_TOKEN = "0123456789abcdef" * 4                    # erfunden, 64 Hex-Zeichen
+
+
+@pytest.mark.parametrize("url", [None, "", "  "])
+def test_pm_aus_ohne_url(env, tmp_path, url):
+    if url is not None:
+        env["ABRECHNUNG_PM_URL"] = url
+    env["ABRECHNUNG_PM_TOKEN_FILE"] = str(tmp_path / "gibtsnicht")    # ohne URL wird nichts gelesen
+    e = Einstellungen.aus_umgebung(env)
+    assert (e.pm_url, e.pm_token) == (None, None)
+
+
+def test_pm_mit_url_und_token(env, tmp_path):
+    (tmp_path / "pm-token").write_text(PM_TOKEN + "\r\n", encoding="utf-8")
+    env.update(ABRECHNUNG_PM_URL=PM_URL, ABRECHNUNG_PM_TOKEN_FILE=str(tmp_path / "pm-token"))
+    e = Einstellungen.aus_umgebung(env)
+    assert (e.pm_url, e.pm_token) == (PM_URL, PM_TOKEN)        # ohne Zeilenende, auch bei CRLF
+
+
+@pytest.mark.parametrize("url", ["http://example.invalid/mcp", "ftp://127.0.0.1/mcp", "http://nutzer:pw@127.0.0.1/mcp",
+                                 "kein-url"])
+def test_pm_url_nur_https_oder_eigener_rechner(env, tmp_path, url):
+    (tmp_path / "pm-token").write_text(PM_TOKEN, encoding="utf-8")
+    env.update(ABRECHNUNG_PM_URL=url, ABRECHNUNG_PM_TOKEN_FILE=str(tmp_path / "pm-token"))
+    text = fehler(env)
+    assert "ABRECHNUNG_PM_URL" in text
+    assert url not in text and "nutzer:pw" not in text and "example.invalid" not in text
+    ohne_geheimes(text, tmp_path)
+
+
+@pytest.mark.parametrize("url", ["https://pm.example.invalid/mcp", "http://[::1]:9/mcp"])
+def test_pm_url_https_und_eigener_rechner_gehen(env, tmp_path, url):
+    (tmp_path / "pm-token").write_text(PM_TOKEN, encoding="utf-8")
+    env.update(ABRECHNUNG_PM_URL=url, ABRECHNUNG_PM_TOKEN_FILE=str(tmp_path / "pm-token"))
+    assert Einstellungen.aus_umgebung(env).pm_url == url
+
+
+@pytest.mark.parametrize("fall", ["fehlt", "unlesbar", "leer", "kurz", "leerzeichen"])
+def test_pm_token_fehlt_leer_oder_kurz(env, tmp_path, fall):
+    datei = tmp_path / "pm-token"
+    inhalt = {"leer": "  \r\n", "kurz": "a" * 31, "leerzeichen": "0123456789abcdef 0123456789abcdef"}
+    if fall in inhalt:
+        datei.write_text(inhalt[fall], encoding="utf-8")
+    env["ABRECHNUNG_PM_URL"] = PM_URL
+    if fall != "fehlt":
+        env["ABRECHNUNG_PM_TOKEN_FILE"] = str(datei)       # bei "unlesbar" gibt es die Datei nicht
+    text = fehler(env)
+    assert "ABRECHNUNG_PM_TOKEN_FILE" in text
+    for verboten in (inhalt["kurz"], "0123456789abcdef", PM_TOKEN):
+        assert verboten not in text, verboten
+    ohne_geheimes(text, tmp_path)
+
+
+def test_sales_schema_vorgabe_und_muster(env):
+    assert Einstellungen.aus_umgebung(env).sales_schema == "sales"
+    env["ABRECHNUNG_SALES_SCHEMA"] = " sales_laden1 "
+    assert Einstellungen.aus_umgebung(env).sales_schema == "sales_laden1"
+    for schema in ("Sales", "public", "sales_", "sales;drop", 'sales_test"x'):
+        env["ABRECHNUNG_SALES_SCHEMA"] = schema
+        assert "ABRECHNUNG_SALES_SCHEMA" in fehler(env), schema
+
+
+def test_repr_zeigt_kein_token(env, tmp_path):
+    (tmp_path / "pm-token").write_text(PM_TOKEN, encoding="utf-8")
+    env.update(ABRECHNUNG_PM_URL=PM_URL, ABRECHNUNG_PM_TOKEN_FILE=str(tmp_path / "pm-token"))
+    text = repr(Einstellungen.aus_umgebung(env))
+    assert PM_TOKEN not in text and str(tmp_path) not in text
+
+
+# --- Sales-Kennung (Teil D, Entscheidung 1) ---------------------------------------------------
+
+@pytest.mark.parametrize("wert", [None, "", "  "])
+def test_sales_kennung_optional(env, wert):
+    if wert is not None:
+        env["ABRECHNUNG_SALES_KENNUNG"] = wert
+    assert Einstellungen.aus_umgebung(env).sales_kennung is None
+
+
+@pytest.mark.parametrize("wert", ["key:abc", "a b", "x" * 101, "ä"])
+def test_sales_kennung_form(env, wert):
+    env["ABRECHNUNG_SALES_KENNUNG"] = wert
+    assert "ABRECHNUNG_SALES_KENNUNG" in fehler(env)
+
+
+def test_sales_kennung_gilt(env):
+    env["ABRECHNUNG_SALES_KENNUNG"] = "a1_B-2"
+    assert Einstellungen.aus_umgebung(env).sales_kennung == "a1_B-2"
+    env["ABRECHNUNG_SALES_KENNUNG"] = " " + "x" * 100 + "\r\n"
+    assert Einstellungen.aus_umgebung(env).sales_kennung == "x" * 100

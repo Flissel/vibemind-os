@@ -138,14 +138,20 @@ class Angebot:
 class Vertrag:
     """„Vertrag unterschrieben“ zu genau einem angenommenen Angebot. Zeigt auf das Angebot und auf den
     Kunden, der dazu gehoert; das Angebot selbst aendert sich dabei nicht (ein Angebot an ein Projekt
-    behaelt `kunde_id` None). `unterschrieben_von` ist Name und Art, ohne Kennung. Ein Vertrag aendert
-    sich nie."""
+    behaelt `kunde_id` None). `unterschrieben_von` ist Name und Art, ohne Kennung.
+
+    Ein Vertrag aendert sich nie, bis auf den Ausgang der Weitergabe an Auftraege (pm-claw), der genau
+    einmal eingetragen wird: `weitergegeben_am` (angenommen) oder `weitergabe_abgelehnt_am` mit
+    `weitergabe_abgelehnt_grund` (endgueltig abgelehnt). Beide leer heisst offen oder nicht noetig."""
 
     id: str
     angebot_id: str
     kunde_id: str
     unterschrieben_am: datetime
     unterschrieben_von: Urheber
+    weitergegeben_am: datetime | None = None
+    weitergabe_abgelehnt_am: datetime | None = None
+    weitergabe_abgelehnt_grund: str | None = None
 
 
 @dataclass(frozen=True)

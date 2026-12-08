@@ -12,6 +12,12 @@ Ein Mitglied handelt als Mensch ("Konto <8 Zeichen>"), ein Programm-Schluessel a
 ("Schluessel <8 Zeichen>"); die volle Kennung (`member:<id>`, `key:<id>`) steht in
 `Urheber.kennung`. Jeder Angemeldete arbeitet in der Organisation des Dienstes. Was der Einlass
 durchlaesst, aber zu keinem Urheber passt, bleibt zu (503), nie offen.
+
+Sales ruft die Abrechnung mit einem eigenen Programm-Schluessel. Ist `sales_kennung` gesetzt
+(ABRECHNUNG_SALES_KENNUNG, ohne `key:`), wird genau das Subjekt `key:<sales_kennung>` zu
+`Angemeldet(org, Urheber("Sales", "agent", "key:<kennung>"), sales=True)`. `dienst.pruefen` sperrt
+Sales auf allen anderen Wegen und Seiten; die Art `agent` ist nur die sichere Vorgabe, falls ein
+Fehler diese Sperre umgeht. Ein Mitglied (`member:`) und der eigene Schluessel sind nie Sales.
 """
 from __future__ import annotations
 
@@ -30,6 +36,7 @@ from spaces.zugang.einlass import Einlass, Entscheidung, bearer_aus
 BEREICH = "abrechnung"
 DIENST = "abrechnung"
 BETREIBER = Urheber("Betreiber", "mensch", "schluessel")
+SALES_NAME = "Sales"
 _ARTEN: dict[str, tuple[str, HandelndeArt]] = {"member": ("Konto", "mensch"), "key": ("Schlüssel", "agent")}
 
 _log = logging.getLogger("abrechnung.zutritt")
@@ -51,21 +58,29 @@ def _urheber(organisation: str, subjekt: str) -> Urheber | None:
     return urheber
 
 
-def _angemeldet(entscheidung: Entscheidung, eigener: bool, organisation: str) -> Angemeldet:
+def _angemeldet(entscheidung: Entscheidung, eigener: bool, organisation: str,
+                sales_subjekt: str | None) -> Angemeldet:
     if not entscheidung.durch:
         raise Abgelehnt(entscheidung.status)
     if eigener and entscheidung.ueber == "alt":
         return Angemeldet(organisation, BETREIBER)
     if not eigener and entscheidung.ueber == "zugang" and entscheidung.auskunft is not None:
-        urheber = _urheber(organisation, entscheidung.auskunft.subjekt)
+        subjekt = entscheidung.auskunft.subjekt
+        urheber = _urheber(organisation, subjekt)
         if urheber is not None:
+            if sales_subjekt is not None and subjekt == sales_subjekt:
+                return Angemeldet(organisation, Urheber(SALES_NAME, "agent", subjekt), sales=True)
             return Angemeldet(organisation, urheber)
     _log.warning("Zutritt: Die Auskunft passt zu keinem Urheber; abgelehnt mit 503.")
     raise Abgelehnt(503)
 
 
-def wer_bauen(einlass: Einlass, organisation: str, schluessel: str | None) -> Callable[[Request], Angemeldet]:
-    """`wer` fuer `dienst.app_bauen`. `schluessel` ist der eigene Schluessel des Dienstes (None: keiner)."""
+def wer_bauen(einlass: Einlass, organisation: str, schluessel: str | None,
+              sales_kennung: str | None = None) -> Callable[[Request], Angemeldet]:
+    """`wer` fuer `dienst.app_bauen`. `schluessel` ist der eigene Schluessel des Dienstes (None: keiner),
+    `sales_kennung` die Kennung des Programm-Schluessels von Sales ohne `key:` (None oder leer: keiner)."""
+    # Nur ein Programm-Schluessel (`key:`) kann Sales sein; ein Mitglied mit derselben Kennung nie.
+    sales_subjekt = f"key:{sales_kennung}" if sales_kennung else None
 
     def wer(request: Request) -> Angemeldet:
         wert = bearer_aus(request.headers.get("authorization"))
@@ -75,6 +90,6 @@ def wer_bauen(einlass: Einlass, organisation: str, schluessel: str | None) -> Ca
             entscheidung = einlass.entscheiden(None, BEREICH, alt_erlaubt=True, wert_ist_alt=True)
         else:
             entscheidung = einlass.entscheiden(wert, BEREICH, alt_erlaubt=False)
-        return _angemeldet(entscheidung, eigener, organisation)
+        return _angemeldet(entscheidung, eigener, organisation, sales_subjekt)
 
     return wer

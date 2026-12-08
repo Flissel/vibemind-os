@@ -6,6 +6,7 @@
 !spaces/zugang/einlass.py
 !spaces/abrechnung/requirements.txt
 !spaces/abrechnung/__init__.py
+!spaces/abrechnung/auftraege.py
 !spaces/abrechnung/beleg.py
 !spaces/abrechnung/dienst.py
 !spaces/abrechnung/druck.py
@@ -13,8 +14,11 @@
 !spaces/abrechnung/geld.py
 !spaces/abrechnung/modell.py
 !spaces/abrechnung/pg_speicher.py
+!spaces/abrechnung/pm_leser.py
+!spaces/abrechnung/quellen.py
 !spaces/abrechnung/rechte.py
 !spaces/abrechnung/regeln.py
+!spaces/abrechnung/sales_leser.py
 !spaces/abrechnung/speicher.py
 !spaces/abrechnung/zutritt.py
 !spaces/abrechnung/web/*
@@ -22,6 +26,7 @@
 !spaces/abrechnung/deploy/einspielen.py
 !spaces/abrechnung/deploy/speicher_probe.py
 !spaces/abrechnung/deploy/rauchprobe.py
+!spaces/abrechnung/deploy/quellen_probe.py
 **/__pycache__/
 # Die echten Dateien des Betreibers (DSN, Schluessel, Aussteller, Preisliste) kommen nie hinein.
 spaces/abrechnung/laufzeit/

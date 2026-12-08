@@ -5,6 +5,8 @@ import dataclasses
 import re
 from datetime import date, datetime, timezone
 
+import pytest
+
 from spaces.abrechnung.druck import Aussteller, angebot_html
 from spaces.abrechnung.geld import euro
 from spaces.abrechnung.modell import Angebot, Zeile
@@ -144,3 +146,73 @@ def test_zurueckgezogenes_zeigt_oben_dass_es_nicht_mehr_gilt():
     assert h.index(satz) < h.index('<header class="kopf">')
     assert "Kunde hat abgesagt" not in h                 # der Grund ist intern wie der Absagegrund
     assert "Zurückgezogen" not in angebot_html(gesendet(), AU, "", "")
+
+
+# --- Pipeline Teil E, Aufgabe 1: das Blatt traegt seine CSP, als PDF wie in sales-auge ---------------
+
+_META_CSP = '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\'">'
+
+
+def test_blatt_traegt_seine_csp():
+    """Die CSP steht im Blatt selbst (Entscheidung 3), genau einmal und vor dem Stil; derselbe Wert wie im
+    Kopf der Antwort."""
+    from spaces.abrechnung import dienst, druck
+
+    for h in (angebot_html(gesendet(), AU, "", ""), angebot_html(entwurf(), AU, "Kunde", "")):
+        assert h.count(_META_CSP) == 1
+        assert h.count("Content-Security-Policy") == 1
+        assert h.index('<meta charset="utf-8">') < h.index(_META_CSP) < h.index("<style>")
+    assert druck.CSP_BLATT == dienst.CSP_DRUCK == "default-src 'none'; style-src 'unsafe-inline'"
+    assert not set('"<>&') & set(druck.CSP_BLATT)        # steht ohne `_text` im Attribut
+
+
+def _seiten(pdf: bytes) -> int:
+    return len(re.findall(rb"/Type\s*/Page\b", pdf))
+
+
+def _als_pdf_wie_sales_auge(blaetter: list[str]) -> tuple[list[bytes], list[str]]:
+    """Wie `sales-mcp/auge.py:_pdf_ausfuehren`: eigener Kontext ohne JavaScript, jede Anfrage wird gezaehlt
+    und abgebrochen, A4 mit Hintergrund und 15 mm Rand."""
+    sync_api = pytest.importorskip("playwright.sync_api")
+    abgefangen: list[str] = []
+    pdfs: list[bytes] = []
+
+    def abbrechen(route) -> None:
+        abgefangen.append(route.request.url)
+        route.abort()
+
+    with sync_api.sync_playwright() as p:
+        try:
+            b = p.chromium.launch()
+        except sync_api.Error as fehler:                 # Chromium fehlt: `playwright install chromium`
+            pytest.skip(f"Kein Chromium für Playwright: {type(fehler).__name__}")
+        try:
+            for html_blatt in blaetter:
+                kontext = b.new_context(java_script_enabled=False)
+                kontext.route("**/*", abbrechen)
+                seite = kontext.new_page()
+                seite.set_content(html_blatt, wait_until="load")
+                pdfs.append(seite.pdf(format="A4", print_background=True,
+                                      margin={"top": "15mm", "right": "15mm", "bottom": "15mm", "left": "15mm"}))
+                kontext.close()
+        finally:
+            b.close()
+    return pdfs, abgefangen
+
+
+def probe_blatt(zeilen: int) -> str:
+    """Ein gesendetes Angebot mit `zeilen` Zeilen; Umlaute, „€“, „–“ und „×“ stehen drauf."""
+    vorlage = [z("beratung", 200, 12000), z("einrichtung", 200, 90000, einheit="einmalig"),
+               z("betrieb", 300, 15000, einheit="monat")]
+    liste = [dataclasses.replace(vorlage[i % 3], name=f"Leistung {i + 1}: Prüfung & Übergabe",
+                                 text="Größere Änderungen – nach Absprache.") for i in range(zeilen)]
+    return angebot_html(gesendet(zeilen=liste), AU, "", "")
+
+
+def test_blatt_als_pdf_wie_sales_auge():
+    pytest.importorskip("playwright.sync_api")
+    (kurz, lang), abgefangen = _als_pdf_wie_sales_auge([probe_blatt(3), probe_blatt(40)])
+    assert abgefangen == []
+    assert kurz.startswith(b"%PDF") and lang.startswith(b"%PDF")
+    assert _seiten(kurz) == 1
+    assert _seiten(lang) >= 2

@@ -12,6 +12,7 @@ import io
 import json
 import logging
 import re
+import uuid
 from datetime import date, datetime, timedelta, timezone
 from typing import Iterator
 
@@ -24,17 +25,24 @@ from fastapi.testclient import TestClient
 from starlette.responses import Response
 
 from spaces.abrechnung import pg_speicher, zutritt
+from spaces.abrechnung.deploy import quellen_probe, speicher_probe
 from spaces.abrechnung.deploy import rauchprobe as rauch
-from spaces.abrechnung.deploy import speicher_probe
-from spaces.abrechnung.dienst import app_bauen
+from spaces.abrechnung.dienst import ZEITGRENZEN, app_bauen
 from spaces.abrechnung.druck import Aussteller
 from spaces.abrechnung.modell import PaketZeile, Position, Urheber
 from spaces.abrechnung.pg_speicher import PgSpeicher
+from spaces.abrechnung.pm_leser import PmLeser
+from spaces.abrechnung.quellen import MAILS_TAGE
 from spaces.abrechnung.regeln import geschaeftstag
+from spaces.abrechnung.sales_leser import SalesLeser
 from spaces.abrechnung.speicher import Gestoert, Speicher, SpeicherImGedaechtnis, ZeilenEingabe
 from spaces.abrechnung.tests import pg, test_deploy
 from spaces.abrechnung.tests.hilfen import Holen, einlass_fuer, pool_fuer
 from spaces.abrechnung.tests.pg import datenbank, vorlage  # noqa: F401  (Fixtures)
+from spaces.abrechnung.tests.pm_attrappe import TOKEN as PM_TOKEN
+from spaces.abrechnung.tests.pm_attrappe import URL as PM_URL
+from spaces.abrechnung.tests.pm_attrappe import PmAttrappe
+from spaces.abrechnung.tests.test_quellen_wege import SalesAttrappe
 
 ORG = "beispiel"
 M = Urheber("Fenja", "mensch")
@@ -46,6 +54,10 @@ LEEREN_001 = ["fassung_verworfen leeren gesperrt", "paket_ausgeblendet leeren ge
               "paket_zeile leeren gesperrt"]
 LEEREN_GESPERRT = [*LEEREN_001, "vertrag leeren gesperrt"]
 SCHEMA_002 = "schema_002 eingespielt"
+SCHEMA_003 = "schema_003 eingespielt"
+# Die Spaltenrechte der Dienst-Rolle am Vertrag nach 003: die drei Spalten der Weitergabe ja, den Kunden nicht.
+RECHTE_003 = ["recht weitergegeben_am schreiben", "recht weitergabe_abgelehnt_am schreiben",
+              "recht weitergabe_abgelehnt_grund schreiben", "kein recht kunde_id schreiben"]
 LESEND = {n for n, w in vars(Speicher).items()
           if inspect.isfunction(w) and not n.startswith("_") and "urheber" not in inspect.signature(w).parameters}
 
@@ -96,8 +108,10 @@ def test_speicher_probe_gruen_und_ohne_reste(datenbank, dienst_pool):  # noqa: F
     assert ergebnis and all(ok for _, ok in ergebnis), ergebnis
     assert [n for n, _ in ergebnis if "gesperrt" in n] == [
         "verlauf aendern gesperrt", "verlauf loeschen gesperrt", "fassung aendern gesperrt",
-        "fassung loeschen gesperrt", "vertrag aendern gesperrt", "vertrag loeschen gesperrt", *LEEREN_GESPERRT]
+        "fassung loeschen gesperrt", "vertrag aendern gesperrt", "vertrag loeschen gesperrt",
+        "vertrag kunde aendern gesperrt", *LEEREN_GESPERRT]
     assert (SCHEMA_002, True) in ergebnis and ("vertraege lesen", True) in ergebnis
+    assert (SCHEMA_003, True) in ergebnis and [n for n, _ in ergebnis if "recht" in n] == RECHTE_003
     assert zeilen_je_tabelle(datenbank[0]) == vorher
 
 
@@ -131,7 +145,8 @@ def test_speicher_probe_meldet_eine_fehlende_sperre_des_vertrags(datenbank):  # 
     with pool_fuer(datenbank[1]) as pool:
         befuellen(PgSpeicher(pool))
     with pg.verbinden(datenbank[0]) as c:       # nur in dieser Wegwerf-Datenbank
-        c.execute("drop trigger nur_anhaengen on abrechnung.vertrag")
+        c.execute("drop trigger nur_weitergabe on abrechnung.vertrag")      # 003
+        c.execute("drop trigger nie_loeschen on abrechnung.vertrag")
         c.execute("drop trigger nie_leeren on abrechnung.vertrag")
     vorher = zeilen_je_tabelle(datenbank[0])
     with pool_fuer(datenbank[0]) as pool:
@@ -140,6 +155,89 @@ def test_speicher_probe_meldet_eine_fehlende_sperre_des_vertrags(datenbank):  # 
     assert ergebnis["vertrag leeren gesperrt"] is False
     assert ergebnis["verlauf aendern gesperrt"] is True and ergebnis["paket leeren gesperrt"] is True
     assert zeilen_je_tabelle(datenbank[0]) == vorher, "der Versuch wurde zurueckgerollt"
+
+
+def test_speicher_probe_aendert_am_vertrag_wirklich_einen_wert(datenbank):  # noqa: F811
+    """Die Probe versucht am Vertrag einen echten Wertwechsel einer fremden Spalte, kein wertgleiches UPDATE:
+    Auch gegen eine Sperre, die wertgleiche UPDATEs durchliesse, meldet sie das Aendern als gesperrt, weil
+    der Zweig „fremde Spalte“ greift. Der Versuch wird zurueckgerollt."""
+    with pool_fuer(datenbank[1]) as pool:
+        befuellen(PgSpeicher(pool))
+    [funktion] = re.findall(r"CREATE FUNCTION abrechnung\.vertrag_weitergabe_sperre\(\).*?\n\$\$;",
+                            pg.SCHEMA_003_SQL.read_text(encoding="utf-8"), flags=re.S)
+    ohne_wertgleich, anzahl = re.subn(
+        r"\n\s+OR \(NEW\.weitergegeben_am, NEW\.weitergabe_abgelehnt_am, NEW\.weitergabe_abgelehnt_grund\)"
+        r"\n\s+IS NOT DISTINCT FROM \([^)]*\)", "", funktion)
+    assert anzahl == 1
+    with pg.verbinden(datenbank[0]) as c:       # nur in dieser Wegwerf-Datenbank
+        c.execute(ohne_wertgleich.replace("CREATE FUNCTION", "CREATE OR REPLACE FUNCTION", 1).encode())
+        # So liesse die Sperre ein wertgleiches UPDATE durch (die alte Probe hielte das fuer eine Luecke).
+        c.execute("update abrechnung.vertrag set unterschrieben_am = unterschrieben_am")
+    vorher = zeilen_je_tabelle(datenbank[0])
+    with pool_fuer(datenbank[0]) as pool:
+        ergebnis = dict(speicher_probe.probe(pool, ORG))
+    assert ergebnis["vertrag aendern gesperrt"] is True and ergebnis["vertrag loeschen gesperrt"] is True
+    assert "unterschrieben_am" not in speicher_probe._VERTRAG_AENDERN
+    assert zeilen_je_tabelle(datenbank[0]) == vorher
+
+
+def test_speicher_probe_versucht_am_vertrag_den_kunden_zu_wechseln(datenbank):  # noqa: F811
+    """Zusaetzlich zum Namen versucht die Probe, am Vertrag `kunde_id` zu wechseln, in der zurueckgerollten
+    Transaktion. Laesst die Sperre aus 003 gerade diese Spalte durch, meldet die Probe genau das als FEHLER,
+    auch wenn das Aendern des Namens weiter gesperrt ist. (Die Sperre wird dafuer an zwei Stellen geoeffnet:
+    Ohne den Zweig „aendert die Weitergabe nicht“ geht ein UPDATE ohne Weitergabe bis zum Vergleich der
+    uebrigen Spalten, und aus diesem Vergleich faellt `kunde_id` heraus.)"""
+    with pool_fuer(datenbank[1]) as pool:
+        befuellen(PgSpeicher(pool))
+    [funktion] = re.findall(r"CREATE FUNCTION abrechnung\.vertrag_weitergabe_sperre\(\).*?\n\$\$;",
+                            pg.SCHEMA_003_SQL.read_text(encoding="utf-8"), flags=re.S)
+    ohne_wertgleich, anzahl = re.subn(
+        r"\n\s+OR \(NEW\.weitergegeben_am, NEW\.weitergabe_abgelehnt_am, NEW\.weitergabe_abgelehnt_grund\)"
+        r"\n\s+IS NOT DISTINCT FROM \([^)]*\)", "", funktion)
+    assert anzahl == 1
+    weitergabe = "- 'weitergegeben_am' - 'weitergabe_abgelehnt_am' - 'weitergabe_abgelehnt_grund'"
+    ohne_kunde = ohne_wertgleich.replace(weitergabe, weitergabe + " - 'kunde_id'")
+    assert ohne_kunde.count("'kunde_id'") == 2
+    with pg.verbinden(datenbank[0]) as c:       # nur in dieser Wegwerf-Datenbank
+        c.execute(ohne_kunde.replace("CREATE FUNCTION", "CREATE OR REPLACE FUNCTION", 1).encode())
+    vorher = zeilen_je_tabelle(datenbank[0])
+    with pg.verbinden(datenbank[0]) as c:
+        kunden_vorher = c.execute("select id, kunde_id from abrechnung.vertrag order by id").fetchall()
+    with pool_fuer(datenbank[0]) as pool:
+        ergebnis = speicher_probe.probe(pool, ORG)
+    namen = dict(ergebnis)
+    assert namen["vertrag kunde aendern gesperrt"] is False
+    assert namen["vertrag aendern gesperrt"] is True and namen["vertrag loeschen gesperrt"] is True
+    aus = io.StringIO()
+    assert speicher_probe.ausgeben(ergebnis, aus) == 1
+    assert "FEHLER vertrag kunde aendern gesperrt\n" in aus.getvalue()
+    assert "kunde_id" in speicher_probe._VERTRAG_KUNDE_AENDERN
+    assert zeilen_je_tabelle(datenbank[0]) == vorher
+    with pg.verbinden(datenbank[0]) as c:
+        assert c.execute("select id, kunde_id from abrechnung.vertrag order by id").fetchall() == kunden_vorher
+
+
+def test_speicher_probe_prueft_die_spaltenrechte_der_weitergabe(datenbank):  # noqa: F811
+    """Die Dienst-Rolle darf nach 003 genau die drei Spalten der Weitergabe schreiben, den Kunden nicht.
+    Fehlt ein Recht oder kommt eines dazu, meldet die Probe es; sie schreibt dabei nichts."""
+    with pool_fuer(datenbank[1]) as pool:
+        befuellen(PgSpeicher(pool))
+    with pg.verbinden(datenbank[0]) as c:       # nur in dieser Wegwerf-Datenbank
+        c.execute("revoke update (weitergabe_abgelehnt_grund) on abrechnung.vertrag from abrechnung_dienst")
+        c.execute("grant update (kunde_id) on abrechnung.vertrag to abrechnung_dienst")
+    vorher = zeilen_je_tabelle(datenbank[0])
+    for dsn in (datenbank[1], datenbank[0]):    # als Dienst und als Verwalter: gefragt wird nach der Dienst-Rolle
+        with pool_fuer(dsn) as pool:
+            ergebnis = speicher_probe.probe(pool, ORG)
+        namen = dict(ergebnis)
+        assert [n for n, _ in ergebnis if "recht" in n] == RECHTE_003
+        assert namen["recht weitergegeben_am schreiben"] is True and namen["recht weitergabe_abgelehnt_am schreiben"]
+        assert namen["recht weitergabe_abgelehnt_grund schreiben"] is False
+        assert namen["kein recht kunde_id schreiben"] is False
+        # Die Sperre aus 003 haelt den Wechsel des Kunden trotzdem auf.
+        assert namen["vertrag kunde aendern gesperrt"] is True
+        assert speicher_probe.ausgeben(ergebnis, io.StringIO()) == 1
+    assert zeilen_je_tabelle(datenbank[0]) == vorher
 
 
 def test_speicher_probe_meldet_eine_fehlende_sperre_einer_anhaeng_tabelle(datenbank):  # noqa: F811
@@ -174,13 +272,14 @@ def test_speicher_probe_main_gegen_die_datenbank(datenbank, tmp_path, capsys):  
     env = {"ABRECHNUNG_DSN_FILE": str(tmp_path / "dsn"), "VIBEMIND_ZUGANG_ORGANISATION": ORG}
     assert speicher_probe.main(env) == 3
     zeilen = capsys.readouterr().out.splitlines()
-    assert [z.split()[0] for z in zeilen] == ["ok"] * 10 + ["OFFEN"] * 3 + ["ok"] * 5
+    assert [z.split()[0] for z in zeilen] == ["ok"] * 15 + ["OFFEN"] * 3 + ["ok"] * 5
     assert zeilen[8:10] == ["ok isolation read committed", f"ok {SCHEMA_002}"]
+    assert zeilen[10:15] == [f"ok {SCHEMA_003}", *(f"ok {n}" for n in RECHTE_003)]
     with pool_fuer(datenbank[1]) as pool:
         befuellen(PgSpeicher(pool))
     assert speicher_probe.main(env) == 0
     ausgabe = capsys.readouterr()
-    assert [z.split()[0] for z in ausgabe.out.splitlines()] == ["ok"] * 21
+    assert [z.split()[0] for z in ausgabe.out.splitlines()] == ["ok"] * 27
     assert "abrechnung_dienst" not in ausgabe.out + ausgabe.err and "127.0.0.1" not in ausgabe.out + ausgabe.err
 
 
@@ -191,8 +290,37 @@ def test_speicher_probe_ohne_vertrag_ist_nur_der_vertrag_offen(datenbank, dienst
     ergebnis = speicher_probe.probe(dienst_pool, ORG)
     assert [n for n, ok in ergebnis if not ok] == [
         f"{speicher_probe.NICHT_PRUEFBAR}vertrag aendern und loeschen (noch kein Eintrag)"]
-    assert ("vertrag leeren gesperrt", True) in ergebnis and len(ergebnis) == 20
+    assert ("vertrag leeren gesperrt", True) in ergebnis and len(ergebnis) == 25
     assert speicher_probe.ausgeben(ergebnis, io.StringIO()) == 3
+
+
+def test_speicher_probe_auf_002_ohne_003_meldet_das_schema(vorlage):  # noqa: F811
+    """Gegen eine Datenbank mit 001 und 002, aber ohne 003: ein klarer FEHLER fuer das Schema 003, kein
+    Absturz. Die Spaltenrechte der Weitergabe fragt sie dann nicht (die Spalten fehlen); die Sperren des
+    Vertrags aus 002 prueft sie weiter."""
+    with pg.datenbank_mit(vorlage, pg.SCHEMA_SQL, pg.SCHEMA_002_SQL) as (verwalter, dienst):
+        for dsn in (dienst, verwalter):
+            with pool_fuer(dsn) as pool:
+                ergebnis = speicher_probe.probe(pool, ORG)
+            namen = dict(ergebnis)
+            assert namen[SCHEMA_002] is True and namen[SCHEMA_003] is False
+            assert namen["isolation read committed"] is True and namen["vertrag leeren gesperrt"] is True
+            assert not any("recht" in n for n in namen)
+            aus = io.StringIO()
+            assert speicher_probe.ausgeben(ergebnis, aus) == 1
+            assert f"FEHLER {SCHEMA_003}\n" in aus.getvalue()
+
+
+def test_spaltenrechte_wie_in_der_anleitung(vorlage):  # noqa: F811
+    """Der Pruefschritt der Spaltenrechte aus „Migration 003 und Sales-Anbindung“, wortgleich gegen die
+    Schema-Dateien: genau die Zeile, die die Anleitung erwartet."""
+    schritte = test_deploy._schritte(test_deploy._abschnitte()[test_deploy.MIGRATION_003], r"\d+\. ")
+    [schritt] = [s for s in schritte if "has_column_privilege" in s]
+    treffer = re.search(r"`printf '%s\\n' \"(SELECT [^\"]+)\" \| <psql> -At` liefert `([tf|]+)`", schritt)
+    assert treffer, schritt[:80]
+    with pg.datenbank_mit(vorlage, *pg.SCHEMA_DATEIEN) as (verwalter, _), pg.verbinden(verwalter) as c:
+        zeile = c.execute(treffer[1]).fetchone()  # type: ignore[arg-type]  (fester Text aus der Anleitung)
+    assert zeile is not None and "|".join("t" if w else "f" for w in zeile) == treffer[2] == "t|t|t|f"
 
 
 def test_speicher_probe_auf_001_ohne_002_meldet_das_schema(vorlage):  # noqa: F811
@@ -290,14 +418,14 @@ class _KaputterPool:
     """Ein Pool, dessen Verbindung mit dem Text der Datenbank-Bibliothek scheitert (ohne Netz)."""
 
     def connection(self, *args, **kwargs):
-        raise psycopg.OperationalError('connection to server at "10.1.2.3", port 5432 failed: user "geheim"')
+        raise psycopg.OperationalError('connection to server at "192.0.2.10", port 5432 failed: user "geheim"')
 
 
 def test_speicher_probe_ohne_datenbank_nennt_keinen_rohtext():
     ergebnis = speicher_probe.probe(_KaputterPool(), ORG)  # type: ignore[arg-type]
     assert ergebnis and not any(ok for _, ok in ergebnis)
     text = json.dumps(ergebnis)
-    assert "10.1.2.3" not in text and "geheim" not in text and "5432" not in text
+    assert "192.0.2.10" not in text and "geheim" not in text and "5432" not in text
     assert ("fassungen lesen: Gestoert", False) in ergebnis
     assert ("isolation pruefen: OperationalError", False) in ergebnis
     assert ("schema_002 pruefen: OperationalError", False) in ergebnis
@@ -306,15 +434,15 @@ def test_speicher_probe_ohne_datenbank_nennt_keinen_rohtext():
 
 def test_speicher_probe_main_ohne_rohtext_im_log(tmp_path, monkeypatch, capsys):
     """Der Pool schreibt Verbindungsfehler ins Log, mit Rechner, Port und Benutzer; main schweigt ihn."""
-    (tmp_path / "dsn").write_text("postgresql://abrechnung_dienst:wort@10.1.2.3:5432/db\r\n", encoding="utf-8")
+    (tmp_path / "dsn").write_text("postgresql://abrechnung_dienst:wort@192.0.2.10:5432/db\r\n", encoding="utf-8")
 
     class Pool:
         def __init__(self, dsn, **kwargs):
-            assert dsn == "postgresql://abrechnung_dienst:wort@10.1.2.3:5432/db"
+            assert dsn == "postgresql://abrechnung_dienst:wort@192.0.2.10:5432/db"
             assert kwargs.get("open") is False
 
         def open(self, wait=False, timeout=0.0):
-            logging.getLogger("psycopg.pool").warning('error connecting: server at "10.1.2.3", user "geheim"')
+            logging.getLogger("psycopg.pool").warning('error connecting: server at "192.0.2.10", user "geheim"')
             raise speicher_probe.PoolTimeout("pool initialization incomplete after 10.0 sec")
 
         def close(self, timeout=0.0):
@@ -325,7 +453,7 @@ def test_speicher_probe_main_ohne_rohtext_im_log(tmp_path, monkeypatch, capsys):
     code = speicher_probe.main(env)
     ausgabe = "".join(capsys.readouterr())
     assert code == 1 and "Datenbank" in ausgabe
-    assert "10.1.2.3" not in ausgabe and "geheim" not in ausgabe and "wort" not in ausgabe
+    assert "192.0.2.10" not in ausgabe and "geheim" not in ausgabe and "wort" not in ausgabe
 
 
 @pytest.mark.parametrize("env,name", [
@@ -369,6 +497,187 @@ def test_rechte_wie_in_der_anleitung(vorlage):  # noqa: F811
         zeilen = c.execute(treffer[1]).fetchall()  # type: ignore[arg-type]  (fester Text aus der Anleitung)
     assert {t: r for g, t, r in zeilen if g == pg.ROLLE} == test_deploy.rechte_in_der_anleitung()
     assert not {g for g, _, _ in zeilen} & {"PUBLIC", *pg.SUPABASE_ROLLEN}
+
+
+# --- Probe der Quellen (Attrappen, kein Netz, keine Datenbank) -----------------------------------
+
+DEPLOY = test_deploy.DIENST / "deploy"
+DSN_ERFUNDEN = "postgresql://abrechnung_dienst:wort-geheim@192.0.2.10:5432/db"
+PM_URL_HTTPS = "https://pm.example.invalid/mcp"            # die Einstellung verlangt https zu einem fremden Rechner
+
+
+def pm_leser(attrappe: PmAttrappe) -> PmLeser:
+    return PmLeser(PM_URL, PM_TOKEN, transport=attrappe.transport)
+
+
+def test_quellen_probe_alles_ok():
+    pm = PmAttrappe(antworten={"digest": {"projekte": []}})
+    sales = SalesAttrappe()
+    ergebnis = quellen_probe.probe(pm_leser(pm), sales)
+    aus = io.StringIO()
+    assert quellen_probe.ausgeben(ergebnis, aus) == 0
+    assert aus.getvalue().splitlines() == ["ok pm-claw digest", "ok sales kontakt lesen", "ok sales mails lesen"]
+    # Sie liest nur: digest ohne Argumente, beide Sales-Funktionen mit einer zufaelligen Kennung.
+    assert pm.aufrufe == [("digest", {})]
+    [(art_k, lead_k), (art_m, lead_m, tage)] = sales.aufrufe
+    assert (art_k, art_m, tage) == ("kontakt", "mails", MAILS_TAGE)
+    assert isinstance(lead_k, uuid.UUID) and lead_k.version == 4 and isinstance(lead_m, uuid.UUID)
+
+
+def test_quellen_probe_ein_kontakt_unter_der_zufallskennung_ist_auch_ok():
+    """Was Sales zur Kennung liefert, ist egal: Es zaehlt nur, dass der Weg antwortet."""
+    sales = SalesAttrappe()
+    sales.kontakte = KeinerFehlt()  # type: ignore[assignment]
+    ergebnis = quellen_probe.probe(None, sales)
+    assert ("ok", "sales kontakt lesen") in ergebnis
+
+
+class KeinerFehlt(dict):
+    def get(self, schluessel, vorgabe=None):  # type: ignore[override]
+        return {"name": "Erika Probe", "firma": None, "mail": None, "bereiche": [], "stufe": "new"}
+
+
+def test_quellen_probe_pm_aus():
+    ergebnis = quellen_probe.probe(None, SalesAttrappe())
+    aus = io.StringIO()
+    assert quellen_probe.ausgeben(ergebnis, aus) == 3
+    assert aus.getvalue().splitlines() == ["AUS pm-claw nicht eingerichtet", "ok sales kontakt lesen",
+                                           "ok sales mails lesen"]
+
+
+@pytest.mark.parametrize("antwort", [{"fehler": "Dieses Werkzeug darf die Abrechnung nicht aufrufen."},
+                                     {"projekte": "keine Liste"}])
+def test_quellen_probe_pm_antwortet_mit_fehler(antwort):
+    """Eine Antwort, die kein Ueberblick ist (etwa das Rollentor von pm-claw), ist ein FEHLER."""
+    ergebnis = quellen_probe.probe(pm_leser(PmAttrappe(antworten={"digest": antwort})), SalesAttrappe())
+    assert ergebnis[0] == ("FEHLER", "pm-claw digest")
+    assert quellen_probe.ausgeben(ergebnis, io.StringIO()) == 1
+
+
+class _SalesPoolOhneFunktion:
+    """Ein Pool, an dem die Lesefunktion fehlt; der Text der Datenbank nennt Rechner und Benutzer."""
+
+    def connection(self, *args, **kwargs):
+        raise psycopg.errors.UndefinedFunction(
+            'function sales.lead_fuer_abrechnung(uuid) does not exist at "192.0.2.10" user "geheim"')
+
+
+def test_quellen_probe_fehler(caplog):
+    """pm-claw gestoert, Sales aus (Funktion fehlt): drei FEHLER-Zeilen, Rueckgabe 1, kein Token, keine
+    Adresse und kein Text der Datenbank in der Ausgabe."""
+    pm = PmAttrappe(ausfall=True)
+    sales = SalesLeser(_SalesPoolOhneFunktion(), "sales")  # type: ignore[arg-type]
+    ergebnis = quellen_probe.probe(pm_leser(pm), sales)
+    aus = io.StringIO()
+    assert quellen_probe.ausgeben(ergebnis, aus) == 1
+    zeilen = aus.getvalue().splitlines()
+    assert zeilen == ["FEHLER pm-claw digest", "FEHLER sales kontakt lesen", "FEHLER sales mails lesen"]
+    text = aus.getvalue() + json.dumps(ergebnis) + caplog.text
+    for geheim in (PM_TOKEN, PM_URL, "pm.example.invalid", "192.0.2.10", "geheim", "does not exist"):
+        assert geheim not in text, geheim
+
+
+def test_quellen_probe_eine_unerwartete_ausnahme_ist_ein_fehler_ohne_text():
+    class Kaputt:
+        def kontakt(self, lead_id):
+            raise RuntimeError("geheimer text")
+
+        def mails(self, lead_id, tage):
+            return "keine Liste"
+
+    ergebnis = quellen_probe.probe(None, Kaputt())  # type: ignore[arg-type]
+    assert ergebnis[1:] == [("FEHLER", "sales kontakt lesen"), ("FEHLER", "sales mails lesen")]
+    assert "geheim" not in json.dumps(ergebnis)
+
+
+def _env(tmp_path, pm_url: str = PM_URL_HTTPS, **mehr: str) -> dict[str, str]:
+    (tmp_path / "dsn").write_text(DSN_ERFUNDEN + "\r\n", encoding="utf-8")
+    (tmp_path / "schluessel").write_text(SCHLUESSEL + "\n", encoding="utf-8")
+    (tmp_path / "pm-token").write_text(PM_TOKEN + "\r\n", encoding="utf-8")
+    env = {"ABRECHNUNG_DSN_FILE": str(tmp_path / "dsn"), "ABRECHNUNG_SCHLUESSEL_FILE": str(tmp_path / "schluessel"),
+           "ABRECHNUNG_AUSSTELLER_FILE": str(DEPLOY / "aussteller.beispiel.json"),
+           "VIBEMIND_ZUGANG_ORGANISATION": ORG, "ABRECHNUNG_PM_URL": pm_url,
+           "ABRECHNUNG_PM_TOKEN_FILE": str(tmp_path / "pm-token")}
+    env.update(mehr)
+    return env
+
+
+class _ProbePool:
+    """Statt des Pools: nimmt DSN und Zeitgrenzen entgegen; `oeffnen_scheitert` laesst open scheitern
+    (mit einem Log der Datenbank-Bibliothek, das Rechner und Benutzer nennt)."""
+    oeffnen_scheitert = False
+    gesehen: list[tuple[str, dict]] = []
+
+    def __init__(self, dsn, **kwargs):
+        _ProbePool.gesehen.append((dsn, kwargs))
+        self.geschlossen = False
+
+    def open(self, wait=False, timeout=0.0):
+        if _ProbePool.oeffnen_scheitert:
+            logging.getLogger("psycopg.pool").warning('error connecting: server at "192.0.2.10", user "geheim"')
+            raise quellen_probe.PoolTimeout("pool initialization incomplete after 10.0 sec")
+
+    def connection(self, *args, **kwargs):
+        raise psycopg.errors.UndefinedFunction("function sales.lead_fuer_abrechnung(uuid) does not exist")
+
+    def close(self, timeout=0.0):
+        self.geschlossen = True
+
+
+@pytest.fixture()
+def probe_pool(monkeypatch):
+    _ProbePool.oeffnen_scheitert = False
+    _ProbePool.gesehen = []
+    monkeypatch.setattr(quellen_probe, "ConnectionPool", _ProbePool)
+    return _ProbePool
+
+
+@pytest.mark.parametrize("oeffnen_scheitert", [False, True])
+def test_quellen_probe_main_ganz_durch(tmp_path, monkeypatch, capsys, probe_pool, oeffnen_scheitert):
+    """Einstellungen aus der Umgebung, eigener kleiner Pool mit den Zeitgrenzen des Dienstes, pm-Leser
+    mit URL und Token aus den Einstellungen. Nichts davon steht in der Ausgabe."""
+    pm = PmAttrappe(antworten={"digest": {"projekte": []}})
+    gebaut: list[tuple[str, str]] = []
+
+    def leser(url, token):
+        gebaut.append((url, token))
+        return PmLeser(url, token, transport=pm.transport)
+
+    monkeypatch.setattr(quellen_probe, "PmLeser", leser)
+    probe_pool.oeffnen_scheitert = oeffnen_scheitert
+    assert quellen_probe.main(_env(tmp_path)) == 1
+    ausgabe = capsys.readouterr()
+    assert ausgabe.out.splitlines() == ["ok pm-claw digest", "FEHLER sales kontakt lesen", "FEHLER sales mails lesen"]
+    assert ausgabe.err == ""
+    assert gebaut == [(PM_URL_HTTPS, PM_TOKEN)]
+    [(dsn, kwargs)] = probe_pool.gesehen
+    assert dsn == DSN_ERFUNDEN and kwargs["kwargs"] == {"options": ZEITGRENZEN} and kwargs["open"] is False
+    assert kwargs["max_size"] == 1
+    for geheim in (PM_TOKEN, "pm.example.invalid", "192.0.2.10", "geheim", "does not exist"):
+        assert geheim not in ausgabe.out + ausgabe.err, geheim
+
+
+def test_quellen_probe_main_ohne_pm_url(tmp_path, capsys, probe_pool):
+    """Ohne ABRECHNUNG_PM_URL wird die Token-Datei nicht gelesen (sie darf fehlen) und pm-claw ist AUS."""
+    env = _env(tmp_path, pm_url="", ABRECHNUNG_PM_TOKEN_FILE=str(tmp_path / "gibt-es-nicht"))
+    assert quellen_probe.main(env) == 1
+    assert capsys.readouterr().out.splitlines()[0] == "AUS pm-claw nicht eingerichtet"
+
+
+@pytest.mark.parametrize("aenderung,name", [
+    ({"ABRECHNUNG_PM_URL": "http://pm.example.invalid/mcp"}, "ABRECHNUNG_PM_URL"),
+    ({"ABRECHNUNG_PM_TOKEN_FILE": "/gibt/es/nicht"}, "ABRECHNUNG_PM_TOKEN_FILE"),
+    ({"ABRECHNUNG_SALES_SCHEMA": "fremd"}, "ABRECHNUNG_SALES_SCHEMA"),
+    ({"ABRECHNUNG_DSN_FILE": ""}, "ABRECHNUNG_DSN_FILE"),
+    ({"VIBEMIND_ZUGANG_ORGANISATION": "Kein Kurzname"}, "VIBEMIND_ZUGANG_ORGANISATION"),
+])
+def test_quellen_probe_einstellungen_falsch(tmp_path, capsys, probe_pool, aenderung, name):
+    """Wie der Dienst: eine Zeile auf stderr mit dem Namen der Einstellung, Rueckgabe 2, nichts geprueft."""
+    assert quellen_probe.main({**_env(tmp_path), **aenderung}) == 2
+    ausgabe = capsys.readouterr()
+    assert ausgabe.out == "" and len(ausgabe.err.splitlines()) == 1 and name in ausgabe.err
+    assert "/gibt/es/nicht" not in ausgabe.err and PM_TOKEN not in ausgabe.err
+    assert probe_pool.gesehen == []
 
 
 # --- Rauchprobe ----------------------------------------------------------------------------------

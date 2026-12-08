@@ -251,13 +251,13 @@ def test_auf_scharf_oeffnet_der_schluessel_nicht(tmp_path, schluessel_datei, cap
 
 def test_dienst_nicht_erreichbar(tmp_path, schluessel_datei, capsys):
     def weg(anfrage: httpx.Request) -> httpx.Response:
-        raise httpx.ConnectError("Verbindung zu 10.1.2.3 abgelehnt")
+        raise httpx.ConnectError("Verbindung zu 192.0.2.10 abgelehnt")
 
     env = {"ABRECHNUNG_SCHLUESSEL_FILE": str(schluessel_datei)}
     code = einspielen.main(["preisliste", str(datei_mit(tmp_path, GUELTIG))], env=env,
                            client=httpx.Client(transport=httpx.MockTransport(weg)))
     ausgabe = "".join(capsys.readouterr())
-    assert code == 1 and "nicht erreichbar" in ausgabe and "10.1.2.3" not in ausgabe and SCHLUESSEL not in ausgabe
+    assert code == 1 and "nicht erreichbar" in ausgabe and "192.0.2.10" not in ausgabe and SCHLUESSEL not in ausgabe
 
 
 def test_scheitert_ein_paket_sagt_die_ausgabe_was_steht_und_was_fehlt(tmp_path, schluessel_datei, capsys,
@@ -308,7 +308,7 @@ def test_pakete_ohne_geltende_fassung_scheitert_lesbar(tmp_path, schluessel_date
 
 def _ohne_antwort(art: type[httpx.TransportError]):
     def weg(anfrage: httpx.Request) -> httpx.Response:
-        raise art("Verbindung zu 10.1.2.3 abgebrochen")
+        raise art("Verbindung zu 192.0.2.10 abgebrochen")
     return weg
 
 
@@ -323,7 +323,7 @@ def test_fassung_ohne_antwort_ist_nicht_bestaetigt(tmp_path, schluessel_datei, c
     assert code == 1
     assert "Fassung ab 2026-01-01 nicht bestätigt" in ausgabe and "Angelegt ist nichts" not in ausgabe
     assert "Prüfen: denselben Aufruf wiederholen" in ausgabe and "Eine neue Fassung muss nach allen vorhandenen gelten."         in ausgabe and "„pakete“" in ausgabe                           # wie man prueft und wie es weitergeht
-    assert "10.1.2.3" not in ausgabe and SCHLUESSEL not in ausgabe
+    assert "192.0.2.10" not in ausgabe and SCHLUESSEL not in ausgabe
 
 
 def test_ohne_verbindung_ist_nichts_angelegt(tmp_path, schluessel_datei, capsys):
@@ -341,7 +341,7 @@ def test_paket_ohne_antwort_ist_nicht_bestaetigt(tmp_path, schluessel_datei, cap
     def weg(anfrage: httpx.Request) -> httpx.Response:
         if anfrage.url.path == "/v1/preisliste/fassungen":
             return httpx.Response(201, json={})
-        raise httpx.ReadTimeout("keine Antwort von 10.1.2.3")
+        raise httpx.ReadTimeout("keine Antwort von 192.0.2.10")
 
     env = {"ABRECHNUNG_SCHLUESSEL_FILE": str(schluessel_datei)}
     code = einspielen.main(["preisliste", str(datei_mit(tmp_path, GUELTIG))], env=env,
@@ -350,7 +350,7 @@ def test_paket_ohne_antwort_ist_nicht_bestaetigt(tmp_path, schluessel_datei, cap
     assert code == 1
     assert "Paket „Start“ nicht bestätigt" in ausgabe and "„Start“ nicht angelegt" not in ausgabe
     assert "Es fehlen: „Start“, „Laufend“" in ausgabe and "pakete" in ausgabe
-    assert "10.1.2.3" not in ausgabe
+    assert "192.0.2.10" not in ausgabe
 
 
 # --- pakete: derselbe Namensvergleich wie die Pruefung der Datei -------------------------------------

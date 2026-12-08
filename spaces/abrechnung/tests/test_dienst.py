@@ -22,16 +22,22 @@ from spaces.abrechnung.dienst import Angemeldet, NichtAngemeldet, app_bauen
 from spaces.abrechnung.druck import Aussteller
 from spaces.abrechnung.modell import Position, Urheber
 from spaces.abrechnung.pg_speicher import PgSpeicher
+from spaces.abrechnung.pm_leser import PmLeser
+from spaces.abrechnung.quellen import Quellen
+from spaces.abrechnung.sales_leser import SalesLeser
 from spaces.abrechnung.rechte import HANDLUNGEN
 from spaces.abrechnung.speicher import GESTOERT, Gesperrt, Gestoert, SpeicherImGedaechtnis, Ungueltig
 from spaces.abrechnung.tests.hilfen import Holen, auskunft, einlass_fuer
+from spaces.abrechnung.tests.test_quellen_wege import KONTAKT, quellen_attrappen
 
 T = datetime(2026, 12, 5, 9, 0, tzinfo=timezone.utc)
 AU = Aussteller("Beispiel-Betrieb", "Am Hof 2\n00000 Beispielstadt", "", "Erfundener Hinweis zur Steuer.")
 
 # Wer fragt, steht im Test in einer Kopfzeile; ohne sie ist niemand angemeldet.
+_SALES_KENNUNG = "sales-programm-1"        # erfunden
 _WER = {"mensch": Angemeldet(ORG, MENSCH), "agent": Angemeldet(ORG, AGENT), "fremd": Angemeldet("andere", MENSCH),
-        "kollegin": Angemeldet(ORG, Urheber("Kollegin", "mensch"))}
+        "kollegin": Angemeldet(ORG, Urheber("Kollegin", "mensch")),
+        "sales": Angemeldet(ORG, Urheber("Sales", "agent", f"key:{_SALES_KENNUNG}"), sales=True)}
 
 app: FastAPI
 speicher: SpeicherImGedaechtnis
@@ -97,11 +103,12 @@ def senden_rumpf(a: dict) -> dict:
 
 def fuellen(wert):
     """Setzt {kunde}, {entwurf}, {gesendet}, {angenommen} und {paket} durch echte Kennungen aus ORG,
-    auch in Rumpf-Dicts und -Listen."""
+    auch in Rumpf-Dicts und -Listen. {vertrag} wird eine erfundene Kennung: Die Beispieldaten haben keinen
+    Vertrag, und die Pruefungen, um die es in diesen Listen geht (401, 403, 415), kommen vor dem Speicher."""
     if isinstance(wert, str):
         return (wert.replace("{kunde}", kunde()).replace("{entwurf}", entwurf_id())
                 .replace("{gesendet}", gesendet_id()).replace("{angenommen}", angenommen_id())
-                .replace("{paket}", paket_id()))
+                .replace("{paket}", paket_id()).replace("{vertrag}", "0" * 32))
     if isinstance(wert, dict):
         return {k: fuellen(v) for k, v in wert.items()}
     if isinstance(wert, list):
@@ -162,6 +169,8 @@ SCHREIBEND = [
     ("POST", "/v1/angebote", {"kunde_id": "{kunde}", "zeilen": _ABWEICHEND}),
     ("PUT", "/v1/angebote/{entwurf}", {"version": 1, "kunde_id": "{kunde}", "zeilen": _ABWEICHEND}),
     ("POST", "/v1/angebote/{angenommen}/vertrag", {}),
+    ("POST", "/v1/sales/angebote/{angenommen}/vertrag", {"kontakt_ref": "lead-1", "wer": "Probe Mensch"}),
+    ("POST", "/v1/weitergabe/{vertrag}", {}),
 ]
 
 
@@ -253,7 +262,14 @@ def test_jeder_v1_weg_hat_eine_handlung():
     """Kein Weg unter /v1 ohne Rechtepruefung: jeder traegt eine bekannte Handlung."""
     v1 = [r for r in app.routes if isinstance(r, APIRoute) and r.path.startswith("/v1")]
     assert v1
-    assert [r.path for r in v1 if getattr(r.endpoint, "handlung", None) not in HANDLUNGEN] == []
+    # Die Wege von Sales tragen "sales": eine Handlung, die es in den Rechten nicht gibt, weil sie ihr
+    # eigener Pfad prueft (nur der Programm-Schluessel von Sales, kein Mensch, kein Agent).
+    assert "sales" not in HANDLUNGEN
+    assert [r.path for r in v1 if r.path.startswith("/v1/sales/")]
+    assert [r.path for r in v1
+            if r.path.startswith("/v1/sales/") and getattr(r.endpoint, "handlung", None) != "sales"] == []
+    assert [r.path for r in v1
+            if not r.path.startswith("/v1/sales/") and getattr(r.endpoint, "handlung", None) not in HANDLUNGEN] == []
 
 
 @pytest.mark.parametrize("methode,weg", [("POST", "/v1/kunden"), ("PUT", "/v1/kunden/{kunde}"),
@@ -574,7 +590,9 @@ def test_schreibender_weg_ohne_json_ist_415_und_aendert_nichts(methode, weg, rum
     """Die Abwehr gegen Formulare fremder Seiten: ohne application/json kein Rumpf und keine Aenderung."""
     vorher = _stand()
     kopf = {} if art is None else {"content-type": art}
-    r = c("mensch").request(methode, fuellen(weg), content=b"{}", headers=kopf)
+    # Auf einen Sales-Weg kommt nur Sales; ein Mensch bekaeme dort schon vorher 403.
+    wer = "sales" if weg.startswith("/v1/sales/") else "mensch"
+    r = c(wer).request(methode, fuellen(weg), content=b"{}", headers=kopf)
     assert (r.status_code, r.json()) == (415, _KEIN_JSON)
     assert vorher == _stand()
 
@@ -720,16 +738,20 @@ def test_angelegt_von_bleibt_wenn_der_eintrag_aus_dem_verlauf_faellt():
 
 _KENNUNG_MENSCH = "7e57" * 8
 _KENNUNG_AGENT = "a9e7" * 8
+_KENNUNG_SALES = "5a1e" * 8
 _MIT_KENNUNG = {"mensch": Angemeldet(ORG, Urheber("Fenja", "mensch", _KENNUNG_MENSCH)),
-                "agent": Angemeldet(ORG, Urheber("Agent", "agent", _KENNUNG_AGENT))}
+                "agent": Angemeldet(ORG, Urheber("Agent", "agent", _KENNUNG_AGENT)),
+                "sales": Angemeldet(ORG, Urheber("Sales", "agent", f"key:{_KENNUNG_SALES}"), sales=True)}
 
 
 def test_kennung_nicht_in_antworten():
     """Mensch und Agent tragen eine Kennung; keine Antwort unter /v1 nennt das Feld oder den Wert."""
     s = beispiel(T)
-    kennung_app = app_bauen(s, lambda r: _MIT_KENNUNG[r.headers["x-test-wer"]], AU, uhr=lambda: T)
+    kennung_app = app_bauen(s, lambda r: _MIT_KENNUNG[r.headers["x-test-wer"]], AU, uhr=lambda: T,
+                            quellen=quellen_attrappen())
     m = TestClient(kennung_app, headers={"x-test-wer": "mensch"})
     ag = TestClient(kennung_app, headers={"x-test-wer": "agent"})
+    sa = TestClient(kennung_app, headers={"x-test-wer": "sales"})
     antworten = []
 
     def merken(r):
@@ -764,25 +786,40 @@ def test_kennung_nicht_in_antworten():
                                                                  "empfaenger_name": "Probe GmbH"}))
     merken(m.post(f"/v1/angebote/{projekt['id']}/entscheidung", json={"stand": "angenommen"}))
     merken(m.post(f"/v1/angebote/{projekt['id']}/vertrag", json={"rechnungsname": "Probe GmbH"}))
+    folge = merken(ag.post("/v1/angebote", json={"projekt_ref": "probe-projekt", "kontakt_ref": "lead-1",
+                                                 "zeilen": _ZEILE}))
+    merken(m.post(f"/v1/angebote/{folge['id']}/senden", json={"version": folge["version"],
+                                                               "empfaenger_name": "Probe GmbH"}))
+    merken(m.post(f"/v1/angebote/{folge['id']}/entscheidung", json={"stand": "angenommen"}))
+    merken(sa.post(f"/v1/sales/angebote/{folge['id']}/vertrag", json={"kontakt_ref": "lead-1",
+                                                                       "wer": "Probe Mensch"}))
 
     gelesen = set()
     for route in kennung_app.routes:
         if isinstance(route, APIRoute) and route.path.startswith("/v1") and "GET" in route.methods:
-            pfad = route.path.replace("{angebot_id}", a["id"])
-            for client in (m, ag):
-                r = client.get(pfad)
+            # Die Sales-Wege liest nur Sales (mit seiner Kennung), alle anderen lesen Mensch und Agent.
+            # Sales liest nur Angebote seines Kontakts (lead-1): das Folgeangebot an das Projekt.
+            von_sales = route.path.startswith("/v1/sales/")
+            pfad = (route.path.replace("{angebot_id}", folge["id"] if von_sales else a["id"])
+                    .replace("{slug}", "probe-projekt").replace("{kontakt_ref}", "lead-1" if von_sales else KONTAKT))
+            for client in ((sa,) if von_sales else (m, ag)):
+                r = client.get(pfad, params={"kontakt_ref": "lead-1"} if von_sales else None)
                 assert r.status_code == 200, pfad
                 antworten.append(r)
             gelesen.add(route.path)
     assert {"/v1/ich", "/v1/verlauf", "/v1/angebote/{angebot_id}", "/v1/angebote/{angebot_id}/druck",
-            "/v1/vertraege"} <= gelesen
-    assert [v["unterschrieben_von"] for v in m.get("/v1/vertraege").json()] == [{"name": "Fenja", "art": "mensch"}]
+            "/v1/vertraege", "/v1/quellen/projekte/{slug}", "/v1/quellen/kontakte/{kontakt_ref}",
+            "/v1/quellen/kontakte/{kontakt_ref}/mails", "/v1/sales/kontakte/{kontakt_ref}/angebote",
+            "/v1/sales/angebote/{angebot_id}/druck"} <= gelesen
+    assert [v["unterschrieben_von"] for v in m.get("/v1/vertraege").json()] == [
+        {"name": "Probe Mensch", "art": "mensch"}, {"name": "Fenja", "art": "mensch"}]
 
     for r in antworten:
-        for verboten in ("kennung", _KENNUNG_MENSCH, _KENNUNG_AGENT):
+        for verboten in ("kennung", _KENNUNG_MENSCH, _KENNUNG_AGENT, _KENNUNG_SALES):
             assert verboten not in r.text, (r.request.url, verboten)
     # Die Kennungen sind wirklich angekommen: im Verlauf des Speichers stehen sie.
-    assert {e.urheber.kennung for e in s.verlauf(ORG, 500)} >= {_KENNUNG_MENSCH, _KENNUNG_AGENT}
+    assert {e.urheber.kennung for e in s.verlauf(ORG, 500)} >= {_KENNUNG_MENSCH, _KENNUNG_AGENT,
+                                                                 f"key:{_KENNUNG_SALES}"}
 
 
 # --- Aufgabe 5: Zutritt ueber den Einlass, Fehlerbilder des Speichers, Grenze des Rumpfs ------
@@ -1015,7 +1052,11 @@ _DSN = "postgresql://abrechnung_dienst:geheimes-wort@127.0.0.1:5432/postgres"
 _AUSSTELLER = {"name": "<Betrieb>", "anschrift": "<Strasse 1>", "mail": "", "hinweis": "<Satz zur Umsatzsteuer>"}
 _UMGEBUNG = ("ABRECHNUNG_DSN_FILE", "ABRECHNUNG_AUSSTELLER_FILE", "ABRECHNUNG_SCHLUESSEL_FILE", "ABRECHNUNG_HOST",
              "ABRECHNUNG_PORT", "VIBEMIND_ZUGANG_ORGANISATION", "VIBEMIND_ZUGANG_URL",
-             "VIBEMIND_ZUGANG_STUFE_ABRECHNUNG")
+             "VIBEMIND_ZUGANG_STUFE_ABRECHNUNG", "ABRECHNUNG_PM_URL", "ABRECHNUNG_PM_TOKEN_FILE",
+             "ABRECHNUNG_SALES_SCHEMA", "ABRECHNUNG_SALES_KENNUNG")
+_PM_TOKEN = "pm-token-abrechnung-main-0123456789abcdef"      # erfunden
+_GEDAEMPFT = {"httpx": logging.WARNING, "httpcore": logging.WARNING, "psycopg": logging.CRITICAL,
+              "psycopg.pool": logging.CRITICAL}
 
 
 @pytest.fixture()
@@ -1081,7 +1122,11 @@ def ersetzt(monkeypatch):
     monkeypatch.setattr(uvicorn, "run", _run)
     monkeypatch.setattr(einlass_modul, "Einlass", _Einlass)
     monkeypatch.setattr(dienst, "app_bauen", _app_bauen)
-    return gebaut
+    # main stellt Logger dieses Prozesses um; danach gelten wieder die Stufen von vorher.
+    stufen = {name: logging.getLogger(name).level for name in _GEDAEMPFT}
+    yield gebaut
+    for name, stufe in stufen.items():
+        logging.getLogger(name).setLevel(stufe)
 
 
 def test_main_baut_alles_zusammen(umgebung, ersetzt, capsys):
@@ -1103,6 +1148,59 @@ def test_main_baut_alles_zusammen(umgebung, ersetzt, capsys):
     assert ersetzt["holen"].werte == [MITGLIED]          # der Dienst-Schluessel ging nie an den Einlass
     ausgabe = capsys.readouterr()
     assert SCHLUESSEL not in ausgabe.out + ausgabe.err and "geheimes-wort" not in ausgabe.out + ausgabe.err
+    # Ohne ABRECHNUNG_PM_URL ist pm aus; Sales liest ueber denselben Pool im Schema der Vorgabe.
+    quellen = kwargs["quellen"]
+    assert isinstance(quellen, Quellen) and quellen.pm is None
+    assert isinstance(quellen.sales, SalesLeser) and quellen.sales._pool is pool
+    assert quellen.sales.kontakt_satz == SalesLeser(pool, "sales").kontakt_satz   # type: ignore[arg-type]
+
+
+def test_main_baut_die_quellen_mit_pm_und_schliesst_den_pm_leser(umgebung, ersetzt, monkeypatch, capsys):
+    (umgebung / "pm-token").write_text(_PM_TOKEN + "\n", encoding="utf-8")
+    monkeypatch.setenv("ABRECHNUNG_PM_URL", "https://pm.example.invalid/mcp")
+    monkeypatch.setenv("ABRECHNUNG_PM_TOKEN_FILE", str(umgebung / "pm-token"))
+    monkeypatch.setenv("ABRECHNUNG_SALES_SCHEMA", "sales_probe")
+    assert dienst.main([]) == 0
+    [pool] = _Pool.gebaut
+    [(_args, kwargs)] = ersetzt["app_bauen"]
+    quellen = kwargs["quellen"]
+    assert isinstance(quellen.pm, PmLeser)
+    assert quellen.pm._client.is_closed                  # im finally geschlossen
+    assert isinstance(quellen.sales, SalesLeser) and quellen.sales._pool is pool
+    assert quellen.sales.kontakt_satz == SalesLeser(pool, "sales_probe").kontakt_satz   # type: ignore[arg-type]
+    assert quellen.sales.mails_satz == SalesLeser(pool, "sales_probe").mails_satz       # type: ignore[arg-type]
+    assert quellen.sales.kontakt_satz != SalesLeser(pool, "sales").kontakt_satz          # type: ignore[arg-type]
+    ausgabe = capsys.readouterr()
+    assert _PM_TOKEN not in ausgabe.out + ausgabe.err and "pm.example.invalid" not in ausgabe.out + ausgabe.err
+
+
+def test_main_schliesst_den_pm_leser_auch_wenn_der_server_scheitert(umgebung, ersetzt, monkeypatch):
+    import uvicorn
+
+    (umgebung / "pm-token").write_text(_PM_TOKEN + "\n", encoding="utf-8")
+    monkeypatch.setenv("ABRECHNUNG_PM_URL", "https://pm.example.invalid/mcp")
+    monkeypatch.setenv("ABRECHNUNG_PM_TOKEN_FILE", str(umgebung / "pm-token"))
+
+    def _scheitert(a, **angaben):
+        raise RuntimeError("Server gescheitert")
+
+    monkeypatch.setattr(uvicorn, "run", _scheitert)
+    with pytest.raises(RuntimeError):
+        dienst.main([])
+    [(_args, kwargs)] = ersetzt["app_bauen"]
+    assert kwargs["quellen"].pm._client.is_closed and _Pool.gebaut[-1].geschlossen
+
+
+def test_main_daempft_die_logger_von_httpx_und_psycopg(umgebung, ersetzt):
+    """Diese Logger nennten Adresse von pm-claw oder Texte der Datenbank (libpq); main laesst sie nur
+    noch bei Warnungen (httpx) bzw. gar nicht mehr (psycopg) ins Log."""
+    for name in _GEDAEMPFT:
+        logging.getLogger(name).setLevel(logging.NOTSET)
+    assert dienst.main([]) == 0
+    assert {name: logging.getLogger(name).level for name in _GEDAEMPFT} == _GEDAEMPFT
+    assert not logging.getLogger("psycopg.pool").isEnabledFor(logging.ERROR)
+    assert not logging.getLogger("psycopg").isEnabledFor(logging.ERROR)
+    assert not logging.getLogger("httpx").isEnabledFor(logging.INFO)
 
 
 def test_main_gibt_dem_pool_zeitgrenzen_fuer_sperren_und_anweisungen(umgebung, ersetzt):
@@ -1576,11 +1674,13 @@ def test_mensch_durchlaeuft_die_kette_bis_zum_vertrag():
     assert k == {"id": k["id"], "rechnungsname": "Probe GmbH", "anschrift": "Probeweg 1\n00000 Probestadt",
                  "mail": "rechnung@example.org", "kontakt_ref": "lead-1", "version": 1, "steuernummer": "00/000/00000"}
     assert v == {"id": v["id"], "angebot_id": e["id"], "kunde_id": k["id"], "unterschrieben_am": T.isoformat(),
-                 "unterschrieben_von": {"name": "Fenja", "art": "mensch"}}
+                 "unterschrieben_von": {"name": "Fenja", "art": "mensch"}, "weitergabe": "offen",
+                 "weitergegeben_am": None, "weitergabe_abgelehnt_grund": None}
     assert re.fullmatch(r"[0-9a-f]{32}", v["id"]) and re.fullmatch(r"[0-9a-f]{32}", k["id"])
 
     angebot = m.get(f"/v1/angebote/{e['id']}").json()
-    assert angebot["vertrag"] == {"id": v["id"], "kunde_id": k["id"], "unterschrieben_am": T.isoformat()}
+    assert angebot["vertrag"] == {"id": v["id"], "kunde_id": k["id"], "unterschrieben_am": T.isoformat(),
+                                  "weitergabe": "offen"}
     assert (angebot["kunde"], angebot["stand"], angebot["projekt_ref"]) == (None, "angenommen", "probe-projekt")
     in_der_liste = next(x for x in m.get("/v1/angebote").json() if x["id"] == e["id"])
     assert (in_der_liste["vertrag"], in_der_liste["kunde"], in_der_liste["projekt_ref"], in_der_liste["kontakt_ref"]) \
@@ -1874,3 +1974,580 @@ def test_doppelter_sales_kontakt_beim_anlegen_ist_409():
     r = m.post("/v1/kunden", json={**_KUNDE_NEU, "rechnungsname": "Andere AG", "kontakt_ref": " lead-1 "})
     assert (r.status_code, r.json()) == (409, {"fehler": _KONTAKT_BELEGT})
     assert vorher == _stand()
+
+
+# --- Teil D, Aufgabe 5: der Sales-Schluessel kommt auf keinen alten Weg ----------------------
+
+def test_sales_kommt_auf_keinen_alten_weg():
+    """Sales ist ein Agent mit eigener Sperre: 403 vor `darf` und vor dem Rumpf, auch auf den Wegen,
+    die jeder Agent darf. Den Durchlauf ueber alle Wege macht Aufgabe 7."""
+    vorher = _stand()
+    mit_quellen = app_bauen(speicher, _wer, AU, uhr=lambda: T, quellen=quellen_attrappen())
+    s = TestClient(mit_quellen, headers={"x-test-wer": "sales"})
+    quelle = f"/v1/quellen/kontakte/{KONTAKT}"
+    for r in (s.get("/v1/ich"), s.get("/v1/angebote"), s.get(quelle),
+              s.post(f"/v1/angebote/{angenommen_id()}/vertrag", content=b"kaputt",
+                     headers={"content-type": "application/json"})):
+        assert (r.status_code, r.json()) == (403, _VERBOTEN), r.request.url
+    assert vorher == _stand()
+    assert _vertraege() == []
+    # Ein anderer Agent bleibt, wie er war, auch auf dem Leseweg der Quellen.
+    agent = TestClient(mit_quellen, headers={"x-test-wer": "agent"})
+    assert (agent.get("/v1/ich").status_code, agent.get(quelle).status_code) == (200, 200)
+
+
+def test_sales_kommt_auf_keine_geschlossene_seite():
+    zu = TestClient(app_bauen(speicher, _wer, AU, uhr=lambda: T, seiten_offen=False), headers={"x-test-wer": "sales"})
+    for weg in ("/", "/angebot", "/pflege"):
+        assert zu.get(weg).status_code == 403, weg
+
+
+def test_main_reicht_die_sales_kennung_an_den_zutritt(umgebung, ersetzt, monkeypatch):
+    monkeypatch.setenv("ABRECHNUNG_SALES_KENNUNG", _KEY)
+    assert dienst.main([]) == 0
+    # Das Subjekt `key:<_KEY>` ist jetzt Sales und kommt nicht auf /v1/ich; ein Mitglied schon.
+    assert mit_wert(ersetzt["app"], PROGRAMM).get("/v1/ich").status_code == 403
+    assert ersetzt["mitglied"]["name"] == "Konto 5a7c0e11"
+
+
+@pytest.mark.parametrize("kennung, zeile", [
+    (_KEY, "Sales-Schlüssel: an (Kennung gesetzt)"),
+    ("", "Sales-Schlüssel: aus – ABRECHNUNG_SALES_KENNUNG leer, der Schlüssel von Sales gilt wie jeder Agent"),
+])
+def test_main_sagt_beim_start_ob_sales_an_ist(umgebung, ersetzt, monkeypatch, caplog, kennung, zeile):
+    """Eine leere Kennung ist nicht zu: Sales waere dann ein gewoehnlicher Agent. Der Start sagt es,
+    ohne die Kennung zu nennen."""
+    monkeypatch.setenv("ABRECHNUNG_SALES_KENNUNG", kennung)
+    with caplog.at_level(logging.INFO, logger="abrechnung"):
+        assert dienst.main([]) == 0
+    zeilen = [r.getMessage() for r in caplog.records if r.name == "abrechnung"]
+    assert [z for z in zeilen if z.startswith("Sales-Schlüssel:")] == [zeile]
+    assert _KEY not in " ".join(r.getMessage() for r in caplog.records)
+
+
+# --- Teil D, Aufgabe 8: Weitergabe nachholen, „Wartet“, Dienststart mit Nachholer -------------------
+
+from spaces.abrechnung.auftraege import (  # noqa: E402
+    AuftraegeAbgelehnt,
+    AuftraegeAndereNummer,
+    AuftraegeNichtErreichbar,
+    ERSATZGRUND,
+    PmAuftraege,
+    nachholen,
+)
+from spaces.abrechnung.tests.test_auftraege import AuftraegeAttrappe  # noqa: E402
+
+_NICHT_EINGERICHTET = "Die Weitergabe an Aufträge ist nicht eingerichtet."
+_NICHT_ERREICHT = ("Aufträge ist gerade nicht erreichbar. Die Weitergabe bleibt offen; der Dienst versucht es alle "
+                   "fünf Minuten wieder.")
+_NICHT_NOETIG = "Dieser Vertrag gehört zu keinem Projekt. An Aufträge gibt es nichts weiterzugeben."
+_SCHON_ABGELEHNT = "Aufträge hat die Weitergabe abgelehnt. Sie wird nicht erneut versucht, bitte von Hand klären."
+_VERTRAG_FEHLT = "Vertrag nicht gefunden."
+_PM_UNBEKANNT = "Projekt 'x' nicht gefunden. Nichts gemeldet."
+_PM_ANDERE_NUMMER = ("Projekt 'probe-projekt' hat schon den Vertrag zu Angebot AN-2026-0001. Ein anderes Angebot "
+                     "meldet die Abrechnung hier nicht. Nichts geändert.")
+_SALES_RUMPF = {"kontakt_ref": "lead-1", "wer": "Probe Mensch", "rechnungsname": "Probe GmbH"}
+
+
+def _mit(att: AuftraegeAttrappe | None) -> FastAPI:
+    """Die App ueber dem Speicher dieses Tests, mit der Attrappe als Anschluss an Auftraege."""
+    return app_bauen(speicher, _wer, AU, uhr=lambda: T, auftraege=att)
+
+
+def _als(a: FastAPI, art: str) -> TestClient:
+    return TestClient(a, headers={"x-test-wer": art})
+
+
+def _kunden_vertrag() -> dict:
+    """„Vertrag unterschrieben“ zum angenommenen Beispielangebot an einen Kunden: nichts weiterzugeben."""
+    beispiel_angebot = next(a.id for a in speicher.angebote(ORG) if a.stand == "angenommen" and a.kunde_id)
+    r = c("mensch").post(f"/v1/angebote/{beispiel_angebot}/vertrag", json={})
+    assert r.status_code == 200, r.text
+    return r.json()["vertrag"]
+
+
+def _projekt_vertrag_vom_menschen(kontakt: str = "lead-1") -> tuple[dict, dict]:
+    """Ein Vertrag zu einem Angebot an das Projekt, eingetragen auf der Seite der Abrechnung: Dieser Weg
+    versucht die Weitergabe nicht, sie steht also offen. Je Sales-Kontakt entsteht dabei ein neuer Kunde."""
+    p = angenommenes_projekt(kontakt)
+    r = c("mensch").post(f"/v1/angebote/{p['id']}/vertrag", json=_RECHNUNG)
+    assert r.status_code == 200, r.text
+    return p, r.json()["vertrag"]
+
+
+def _weitergabe(a: FastAPI, vertrag_id: str, art: str = "mensch", **rumpf):
+    return _als(a, art).post(f"/v1/weitergabe/{vertrag_id}", **(rumpf or {"json": {}}))
+
+
+def _vertrag_in_der_liste(vertrag_id: str) -> dict:
+    return next(v for v in _vertraege() if v["id"] == vertrag_id)
+
+
+def test_wartet_nennt_weitergabe_offen():
+    att = AuftraegeAttrappe(fehler=AuftraegeNichtErreichbar())
+    a = _mit(att)
+    kunden = _kunden_vertrag()
+    p = angenommenes_projekt()
+    r = _als(a, "sales").post(f"/v1/sales/angebote/{p['id']}/vertrag", json=_SALES_RUMPF)
+    assert (r.status_code, r.json()["weitergabe"]) == (200, "offen")
+    vertrag_id = r.json()["vertrag"]["id"]
+
+    liste = _als(a, "mensch").get("/v1/wartet").json()
+    [eintrag] = [w for w in liste if w["art"] == "weitergabe_offen"]
+    assert set(eintrag) == {"art", "angebot", "vertrag"}
+    assert eintrag["vertrag"] == _vertrag_in_der_liste(vertrag_id)
+    assert (eintrag["vertrag"]["id"], eintrag["vertrag"]["weitergabe"]) == (vertrag_id, "offen")
+    assert (eintrag["angebot"]["id"], eintrag["angebot"]["vertrag"]["weitergabe"]) == (p["id"], "offen")
+    # Nach den bisherigen Arten (Entwurf senden, Entscheidung offen), die es in den Beispieldaten gibt.
+    arten = [w["art"] for w in liste]
+    assert {"entwurf_senden", "entscheidung_offen"} <= set(arten) and arten[-1] == "weitergabe_offen"
+    assert not [w for w in liste if w.get("vertrag", {}).get("id") == kunden["id"]]
+    assert _als(a, "agent").get("/v1/wartet").json() == liste            # lesen darf auch der Agent
+
+    att.fehler = None
+    assert nachholen(speicher, att, ORG, T) == (1, 0)
+    neu = _als(a, "mensch").get("/v1/wartet").json()
+    assert [w for w in neu if w["art"].startswith("weitergabe_")] == []
+    assert [w["art"] for w in neu] == arten[:-1]
+
+
+def test_weitergabe_nachholen_weg_mensch():
+    att = AuftraegeAttrappe()
+    a = _mit(att)
+    p, v = _projekt_vertrag_vom_menschen()
+    assert v["weitergabe"] == "offen" and att.meldungen == []
+    r = _weitergabe(a, v["id"])
+    assert r.status_code == 200, r.text
+    assert set(r.json()) == {"vertrag"}
+    assert r.json()["vertrag"] == {**v, "weitergabe": "erledigt", "weitergegeben_am": T.isoformat()}
+    assert r.json()["vertrag"] == _vertrag_in_der_liste(v["id"])
+    assert att.meldungen == [("probe-projekt", p["nummer"])]
+    [eintrag] = [e for e in c("mensch").get("/v1/verlauf").json() if e["art"] == "vertrag_weitergegeben"]
+    assert eintrag == {"zeit": T.isoformat(), "urheber": "Fenja", "urheber_art": "mensch",
+                       "art": "vertrag_weitergegeben", "bezug": v["id"], "alt": p["nummer"], "neu": "probe-projekt"}
+    assert next(e for e in speicher.verlauf(ORG, 5) if e.art == "vertrag_weitergegeben").urheber == MENSCH
+
+    # Schon erledigt: 200 unveraendert, Auftraege wird nicht gerufen, kein zweiter Eintrag.
+    zweit = _weitergabe(a, v["id"])
+    assert (zweit.status_code, zweit.json()) == (200, r.json())
+    assert len(att.meldungen) == 1
+    assert len([e for e in speicher.verlauf(ORG, 50) if e.art == "vertrag_weitergegeben"]) == 1
+
+
+def test_weitergabe_nachholen_weg_agent_und_sales_403_vor_dem_rumpf():
+    att = AuftraegeAttrappe()
+    a = _mit(att)
+    _, v = _projekt_vertrag_vom_menschen()
+    vorher = (_stand(), _vertraege())
+    for art in ("agent", "sales"):
+        for rumpf in ({"json": {}}, {"content": b"kaputt", "headers": {"content-type": "application/json"}},
+                      {"json": {"unbekannt": 1.5}}):
+            r = _weitergabe(a, v["id"], art, **rumpf)
+            assert (r.status_code, r.json()) == (403, {"fehler": "Das ist nicht erlaubt."}), (art, rumpf)
+    assert _weitergabe(a, v["id"], "niemand").status_code == 401
+    assert att.meldungen == [] and (_stand(), _vertraege()) == vorher
+
+
+def test_weitergabe_nachholen_weg_auftraege_nicht_erreichbar():
+    att = AuftraegeAttrappe(fehler=AuftraegeNichtErreichbar())
+    _, v = _projekt_vertrag_vom_menschen()
+    vorher = _stand()
+    r = _weitergabe(_mit(att), v["id"])
+    assert (r.status_code, r.json()) == (503, {"fehler": _NICHT_ERREICHT})
+    assert len(att.meldungen) == 1 and _vertrag_in_der_liste(v["id"])["weitergabe"] == "offen"
+    assert _stand() == vorher
+
+
+def test_weitergabe_nachholen_weg_auftraege_lehnt_ab():
+    """Eine andere Ablehnung als die andere Nummer ist kein Endstand: 409 mit dem Satz von pm-claw, offen."""
+    att = AuftraegeAttrappe(fehler=AuftraegeAbgelehnt(_PM_UNBEKANNT))
+    _, v = _projekt_vertrag_vom_menschen()
+    vorher = _stand()
+    r = _weitergabe(_mit(att), v["id"])
+    assert (r.status_code, r.json()) == (409, {"fehler": "Aufträge hat die Weitergabe abgelehnt: " + _PM_UNBEKANNT})
+    assert _vertrag_in_der_liste(v["id"])["weitergabe"] == "offen" and _stand() == vorher
+
+
+@pytest.mark.parametrize("fehler", [AuftraegeAbgelehnt(""), AuftraegeAbgelehnt("  \n\t ")])
+def test_weitergabe_nachholen_weg_leerer_ablehnungstext(fehler):
+    """Eine Ablehnung ohne Text und ohne andere Nummer ist kein Endstand: Die 409 sagt das neutral, nicht
+    `ERSATZGRUND` (der gilt nur fuer die andere Nummer), und die Weitergabe bleibt offen."""
+    _, v = _projekt_vertrag_vom_menschen()
+    vorher = _stand()
+    r = _weitergabe(_mit(AuftraegeAttrappe(fehler=fehler)), v["id"])
+    assert (r.status_code, r.json()) == (409, {"fehler": dienst.ABGELEHNT_OHNE_TEXT})
+    assert dienst.ABGELEHNT_OHNE_TEXT == ("pm-claw hat die Weitergabe abgelehnt und keinen Grund genannt. "
+                                         "Sie bleibt offen.")
+    assert ERSATZGRUND not in r.text
+    assert _vertrag_in_der_liste(v["id"])["weitergabe"] == "offen" and _stand() == vorher
+
+
+def test_weitergabe_nachholen_weg_andere_nummer_ohne_text():
+    """Die andere Nummer ohne Text ist der Endstand: 409 mit `ERSATZGRUND`, wie er gespeichert ist."""
+    _, v = _projekt_vertrag_vom_menschen()
+    r = _weitergabe(_mit(AuftraegeAttrappe(fehler=AuftraegeAndereNummer(" "))), v["id"])
+    assert (r.status_code, r.json()) == (409, {"fehler": "Aufträge hat die Weitergabe abgelehnt: " + ERSATZGRUND})
+    assert _vertrag_in_der_liste(v["id"])["weitergabe"] == "abgelehnt"
+
+
+def test_weitergabe_alter_weg_unter_vertraege_gibt_es_nicht():
+    """Der Knopf ruft /v1/weitergabe/{id}; unter /v1/vertraege gibt es keinen schreibenden Weg."""
+    att = AuftraegeAttrappe()
+    _, v = _projekt_vertrag_vom_menschen()
+    r = _als(_mit(att), "mensch").post(f"/v1/vertraege/{v['id']}/weitergabe", json={})
+    assert r.status_code == 404 and att.meldungen == []
+    assert _vertrag_in_der_liste(v["id"])["weitergabe"] == "offen"
+
+
+def test_weitergabe_nachholen_weg_andere_nummer_ist_endstand():
+    att = AuftraegeAttrappe(fehler=AuftraegeAndereNummer(_PM_ANDERE_NUMMER))
+    a = _mit(att)
+    p, v = _projekt_vertrag_vom_menschen()
+    r = _weitergabe(a, v["id"])
+    assert (r.status_code, r.json()) == (409, {"fehler": "Aufträge hat die Weitergabe abgelehnt: " + _PM_ANDERE_NUMMER})
+    nachher = _vertrag_in_der_liste(v["id"])
+    assert (nachher["weitergabe"], nachher["weitergabe_abgelehnt_grund"], nachher["weitergegeben_am"]) == \
+        ("abgelehnt", _PM_ANDERE_NUMMER, None)
+    [eintrag] = [e for e in c("mensch").get("/v1/verlauf").json() if e["art"] == "vertrag_weitergabe_abgelehnt"]
+    assert (eintrag["urheber"], eintrag["bezug"], eintrag["alt"], eintrag["neu"]) == \
+        ("Fenja", v["id"], p["nummer"], "probe-projekt")
+
+    vorher = _stand()
+    zweit = _weitergabe(a, v["id"])
+    assert (zweit.status_code, zweit.json()) == (409, {"fehler": _SCHON_ABGELEHNT})
+    assert len(att.meldungen) == 1 and _stand() == vorher
+
+
+def test_weitergabe_nachholen_weg_ohne_auftraege_kunden_angebot_und_unbekannt():
+    _, v = _projekt_vertrag_vom_menschen()
+    kunden = _kunden_vertrag()
+    att = AuftraegeAttrappe()
+    vorher = _stand()
+    r = _weitergabe(app, v["id"])                                      # die App dieses Tests hat keinen Anschluss
+    assert (r.status_code, r.json()) == (503, {"fehler": _NICHT_EINGERICHTET})
+    r = _weitergabe(_mit(att), kunden["id"])
+    assert (r.status_code, r.json()) == (409, {"fehler": _NICHT_NOETIG})
+    assert kunden["weitergabe"] == "nicht_noetig"
+    for unbekannt in ("0" * 32, "gibtsnicht"):
+        r = _weitergabe(_mit(att), unbekannt)
+        assert (r.status_code, r.json()) == (404, {"fehler": _VERTRAG_FEHLT}), unbekannt
+    r = _weitergabe(_mit(att), v["id"], "fremd")                       # eine andere Organisation
+    assert (r.status_code, r.json()) == (404, {"fehler": _VERTRAG_FEHLT})
+    assert att.meldungen == [] and _stand() == vorher
+
+
+def test_weitergabe_nachholen_liest_das_angebot_ueber_den_vertrag(monkeypatch, caplog):
+    """Das Angebot kommt ueber `v.angebot_id` aus dem Speicher. Liefert der Speicher dort ein anderes (er ist
+    dann gestoert), wird nichts gemeldet und nichts geschrieben, und es wird kein 500."""
+    att = AuftraegeAttrappe()
+    _, v = _projekt_vertrag_vom_menschen()
+    fremdes = speicher.angebot(ORG, gesendet_id())
+    gelesen: list[str] = []
+
+    def angebot(org: str, angebot_id: str):
+        gelesen.append(angebot_id)
+        return fremdes
+
+    vorher = _stand()
+    monkeypatch.setattr(speicher, "angebot", angebot)
+    with caplog.at_level(logging.WARNING, logger="abrechnung"):
+        r = _weitergabe(_mit(att), v["id"])
+    assert (r.status_code, r.json()) == (503, {"fehler": GESTOERT})
+    assert gelesen == [v["angebot_id"]] and att.meldungen == []
+    monkeypatch.undo()
+    assert _stand() == vorher and _vertrag_in_der_liste(v["id"])["weitergabe"] == "offen"
+    assert fremdes.nummer not in caplog.text
+
+
+def test_dienst_kennt_die_saetze_der_weitergabe():
+    assert (dienst.WEITERGABE_NICHT_EINGERICHTET, dienst.WEITERGABE_NICHT_ERREICHT) == \
+        (_NICHT_EINGERICHTET, _NICHT_ERREICHT)
+
+
+def test_wartet_nennt_weitergabe_abgelehnt():
+    att = AuftraegeAttrappe(fehler=AuftraegeAndereNummer(_PM_ANDERE_NUMMER))
+    a = _mit(att)
+    p = angenommenes_projekt()
+    r = _als(a, "sales").post(f"/v1/sales/angebote/{p['id']}/vertrag", json=_SALES_RUMPF)
+    assert (r.status_code, r.json()["weitergabe"]) == (200, "abgelehnt")
+    vertrag_id = r.json()["vertrag"]["id"]
+    meldungen = len(att.meldungen)
+
+    def nur_abgelehnt() -> list[dict]:
+        liste = _als(a, "mensch").get("/v1/wartet").json()
+        [abgelehnt] = [w for w in liste if w["art"] == "weitergabe_abgelehnt"]
+        assert set(abgelehnt) == {"art", "angebot", "vertrag"}
+        assert (abgelehnt["vertrag"]["id"], abgelehnt["vertrag"]["weitergabe"],
+                abgelehnt["vertrag"]["weitergabe_abgelehnt_grund"]) == (vertrag_id, "abgelehnt", _PM_ANDERE_NUMMER)
+        assert (abgelehnt["angebot"]["id"], abgelehnt["angebot"]["vertrag"]["weitergabe"]) == (p["id"], "abgelehnt")
+        assert [w for w in liste if w["art"] == "weitergabe_offen"] == []
+        assert liste[-1] == abgelehnt
+        return liste
+
+    vorher = nur_abgelehnt()
+    assert nachholen(speicher, att, ORG, T) == (0, 0)
+    assert len(att.meldungen) == meldungen                  # der abgelehnte wird nie wieder versucht
+    assert nur_abgelehnt() == vorher
+
+    # Mit einem offenen daneben: erst die offenen, dann die abgelehnten.
+    _, offen = _projekt_vertrag_vom_menschen("lead-2")
+    liste = _als(a, "mensch").get("/v1/wartet").json()
+    assert [(w["art"], w["vertrag"]["id"]) for w in liste if w["art"].startswith("weitergabe_")] == [
+        ("weitergabe_offen", offen["id"]), ("weitergabe_abgelehnt", vertrag_id)]
+
+
+def test_vertraege_und_angebot_zeigen_weitergabe():
+    att = AuftraegeAttrappe()
+    kunden = _kunden_vertrag()
+    p, v = _projekt_vertrag_vom_menschen()
+    m = c("mensch")
+    for eintrag in _vertraege():
+        assert {"weitergabe", "weitergegeben_am", "weitergabe_abgelehnt_grund"} <= set(eintrag)
+    assert (_vertrag_in_der_liste(kunden["id"])["weitergabe"], _vertrag_in_der_liste(v["id"])["weitergabe"]) == \
+        ("nicht_noetig", "offen")
+    kunden_angebot = kunden["angebot_id"]
+    assert m.get(f"/v1/angebote/{p['id']}").json()["vertrag"]["weitergabe"] == "offen"
+    assert m.get(f"/v1/angebote/{kunden_angebot}").json()["vertrag"]["weitergabe"] == "nicht_noetig"
+    assert _weitergabe(_mit(att), v["id"]).status_code == 200
+    assert _vertrag_in_der_liste(v["id"])["weitergegeben_am"] == T.isoformat()
+    for angebot in (m.get(f"/v1/angebote/{p['id']}").json(),
+                    next(x for x in m.get("/v1/angebote").json() if x["id"] == p["id"])):
+        assert angebot["vertrag"] == {"id": v["id"], "kunde_id": v["kunde_id"], "unterschrieben_am": T.isoformat(),
+                                      "weitergabe": "erledigt"}
+
+
+class _NachholerAttrappe:
+    """Statt `auftraege.Nachholer`: merkt sich den Schritt und ob er gestartet und gehalten wurde."""
+
+    gebaut: list[_NachholerAttrappe] = []
+    ereignisse: list[str] = []
+
+    def __init__(self, schritt, **angaben) -> None:
+        self.schritt, self.angaben, self.gestartet, self.gehalten = schritt, angaben, False, False
+        _NachholerAttrappe.gebaut.append(self)
+
+    def start(self) -> None:
+        self.gestartet = True
+        _NachholerAttrappe.ereignisse.append("nachholer.start")
+
+    def stop(self) -> None:
+        self.gehalten = True
+        _NachholerAttrappe.ereignisse.append("nachholer.stop")
+
+
+@pytest.fixture()
+def nachholer_ersetzt(monkeypatch, ersetzt):
+    """Dazu: Nachholer, `nachholen` und `wer_bauen` ersetzt; der Pool meldet sein Schliessen in die Ereignisse."""
+    import psycopg_pool
+
+    _NachholerAttrappe.gebaut, _NachholerAttrappe.ereignisse = [], []
+    gerufen: dict = {"nachholen": [], "wer_bauen": []}
+    echt_wer_bauen = zutritt.wer_bauen
+
+    class _PoolMitEreignis(_Pool):
+        def close(self, *args, **kwargs) -> None:
+            _NachholerAttrappe.ereignisse.append("pool.close")
+            super().close(*args, **kwargs)
+
+    def _nachholen(*werte):
+        gerufen["nachholen"].append(werte)
+        return (0, 0)
+
+    def _wer_bauen(*werte, **benannt):
+        gerufen["wer_bauen"].append((werte, benannt))
+        return echt_wer_bauen(*werte, **benannt)
+
+    monkeypatch.setattr(psycopg_pool, "ConnectionPool", _PoolMitEreignis)
+    monkeypatch.setattr(dienst, "Nachholer", _NachholerAttrappe)
+    monkeypatch.setattr(dienst, "nachholen", _nachholen)
+    monkeypatch.setattr(zutritt, "wer_bauen", _wer_bauen)
+    return gerufen
+
+
+def _pm_einstellen(umgebung: Path, monkeypatch) -> None:
+    (umgebung / "pm-token").write_text(_PM_TOKEN + "\n", encoding="utf-8")
+    monkeypatch.setenv("ABRECHNUNG_PM_URL", "https://pm.example.invalid/mcp")
+    monkeypatch.setenv("ABRECHNUNG_PM_TOKEN_FILE", str(umgebung / "pm-token"))
+
+
+def _sales_kennung_an_wer_bauen(gerufen: dict) -> object:
+    [(werte, benannt)] = gerufen["wer_bauen"]
+    return benannt["sales_kennung"] if "sales_kennung" in benannt else werte[3]
+
+
+def test_main_baut_nachholer_und_sales(umgebung, ersetzt, nachholer_ersetzt, monkeypatch):
+    _pm_einstellen(umgebung, monkeypatch)
+    monkeypatch.setenv("ABRECHNUNG_SALES_KENNUNG", _KEY)
+    assert dienst.main([]) == 0
+    [(args, kwargs)] = ersetzt["app_bauen"]
+    quellen, auftraege = kwargs["quellen"], kwargs["auftraege"]
+    # Der Anschluss an Auftraege nimmt den pm-Leser der Quellen: kein zweiter pm-Client.
+    assert isinstance(quellen.pm, PmLeser) and isinstance(auftraege, PmAuftraege) and auftraege._pm is quellen.pm
+    [nachholer] = _NachholerAttrappe.gebaut
+    assert nachholer.gestartet and nachholer.gehalten and nachholer.angaben == {}
+    nachholer.schritt()
+    [(speicher_, auftraege_, org, jetzt)] = nachholer_ersetzt["nachholen"]
+    assert (speicher_, auftraege_, org) == (args[0], auftraege, ORG) and isinstance(speicher_, PgSpeicher)
+    assert jetzt.tzinfo is not None and abs((datetime.now(timezone.utc) - jetzt).total_seconds()) < 60
+    # Erst der Nachholer, dann der Pool (M4 aus Aufgabe 6): kein Lauf mehr auf einem geschlossenen Pool.
+    assert _NachholerAttrappe.ereignisse == ["nachholer.start", "nachholer.stop", "pool.close"]
+    assert _sales_kennung_an_wer_bauen(nachholer_ersetzt) == _KEY
+
+
+def test_main_ohne_pm_kein_nachholer(umgebung, ersetzt, nachholer_ersetzt):
+    assert dienst.main([]) == 0
+    [(_args, kwargs)] = ersetzt["app_bauen"]
+    assert kwargs["quellen"].pm is None and kwargs["auftraege"] is None
+    assert _NachholerAttrappe.gebaut == [] and _NachholerAttrappe.ereignisse == ["pool.close"]
+    assert nachholer_ersetzt["nachholen"] == []
+    assert _sales_kennung_an_wer_bauen(nachholer_ersetzt) is None
+
+
+def test_main_haelt_den_nachholer_vor_dem_pool_auch_wenn_der_server_scheitert(umgebung, ersetzt, nachholer_ersetzt,
+                                                                             monkeypatch):
+    import uvicorn
+
+    _pm_einstellen(umgebung, monkeypatch)
+
+    def _scheitert(a, **angaben):
+        raise RuntimeError("Server gescheitert")
+
+    monkeypatch.setattr(uvicorn, "run", _scheitert)
+    with pytest.raises(RuntimeError):
+        dienst.main([])
+    assert _NachholerAttrappe.ereignisse == ["nachholer.start", "nachholer.stop", "pool.close"]
+    [(_args, kwargs)] = ersetzt["app_bauen"]
+    assert kwargs["quellen"].pm._client.is_closed
+
+
+def test_main_mit_echtem_nachholer_haelt_ihn_an(umgebung, ersetzt, monkeypatch):
+    """Ohne Attrappe: Der echte Nachholer laeuft waehrend des Servers als Faden und ist nach main beendet."""
+    import threading
+    import uvicorn
+
+    _pm_einstellen(umgebung, monkeypatch)
+    laeuft: list[bool] = []
+
+    def _run(a, **angaben):
+        laeuft.append(any(f.name == "weitergabe-nachholer" and f.is_alive() for f in threading.enumerate()))
+
+    monkeypatch.setattr(uvicorn, "run", _run)
+    assert dienst.main([]) == 0
+    assert laeuft == [True]
+    assert not [f for f in threading.enumerate() if f.name == "weitergabe-nachholer" and f.is_alive()]
+
+
+# --- Pipeline Teil E, Aufgabe 1: Sales holt das Druck-HTML eines gesendeten Angebots ----------------
+
+_DRUCK_ERST_NACH_SENDEN = "Ein Angebot ohne Nummer gibt es für Sales nicht als Druck."
+_FEHLT = {"fehler": "Angebot nicht gefunden."}
+
+
+def _sales_druck(angebot_id: str, kontakt: str | None = "lead-1", art: str = "sales"):
+    weg = f"/v1/sales/angebote/{angebot_id}/druck"
+    return c(art).get(weg, params=None if kontakt is None else {"kontakt_ref": kontakt})
+
+
+def gesendetes_projekt(kontakt: str = "lead-1") -> dict:
+    """Ein Angebot an das Projekt `probe-projekt` mit dem Sales-Kontakt `kontakt`, gesendet vom Menschen."""
+    m = c("mensch")
+    a = m.post("/v1/angebote", json={**_PROJEKT, "kontakt_ref": kontakt})
+    assert a.status_code == 201, a.text
+    g = m.post(f"/v1/angebote/{a.json()['id']}/senden", json={"version": a.json()["version"], **_EMPFAENGER})
+    assert g.status_code == 200, g.text
+    return g.json()
+
+
+def gesendet_an_kunden_mit_kontakt(kontakt: str = "lead-2") -> dict:
+    """Ein Angebot an einen Kunden, der den Sales-Kontakt `kontakt` traegt (Folgeauftrag), gesendet."""
+    m = c("mensch")
+    k = m.post("/v1/kunden", json={**_KUNDE_NEU, "rechnungsname": "Folge GmbH", "kontakt_ref": kontakt})
+    assert k.status_code == 201, k.text
+    a = m.post("/v1/angebote", json={"kunde_id": k.json()["id"], "zeilen": _ZEILE})
+    assert a.status_code == 201, a.text
+    g = m.post(f"/v1/angebote/{a.json()['id']}/senden",
+               json={"version": a.json()["version"], "kunde_version": k.json()["version"]})
+    assert g.status_code == 200, g.text
+    return g.json()
+
+
+def test_sales_druck_gesendet():
+    g = gesendetes_projekt()
+    r = _sales_druck(g["id"])
+    assert r.status_code == 200, r.text
+    assert r.headers["content-type"] == "text/html; charset=utf-8"
+    assert r.headers["content-security-policy"] == dienst.CSP_DRUCK == "default-src 'none'; style-src 'unsafe-inline'"
+    assert r.headers["cache-control"] == "no-store"
+    assert g["nummer"] in r.text and "Probe GmbH" in r.text
+    # Inhalt wie die Druckansicht der Abrechnung
+    assert r.text == c("mensch").get(f"/v1/angebote/{g['id']}/druck").text
+
+
+def test_sales_druck_kunden_angebot_ueber_kontakt():
+    g = gesendet_an_kunden_mit_kontakt("lead-2")
+    r = _sales_druck(g["id"], "lead-2")
+    assert r.status_code == 200, r.text
+    assert g["nummer"] in r.text and "Folge GmbH" in r.text
+
+
+def test_sales_druck_fremder_kontakt_404():
+    g = gesendet_an_kunden_mit_kontakt("lead-2")
+    fremd_ = _sales_druck(g["id"], "lead-9")
+    unbekannt = _sales_druck("0" * 32, "lead-2")
+    assert (fremd_.status_code, fremd_.json()) == (404, _FEHLT)
+    assert (unbekannt.status_code, unbekannt.json()) == (404, _FEHLT)
+    assert fremd_.content == unbekannt.content
+    # Auch ein Angebot an ein Projekt mit anderem Kontakt ist fremd.
+    p = gesendetes_projekt("lead-1")
+    assert (_sales_druck(p["id"], "lead-2").status_code, _sales_druck(p["id"], "lead-2").json()) == (404, _FEHLT)
+
+
+def test_sales_druck_entwurf_409():
+    m = c("mensch")
+    entwurf = m.post("/v1/angebote", json=_PROJEKT).json()
+    weg = m.post("/v1/angebote", json=_PROJEKT).json()
+    assert m.post(f"/v1/angebote/{weg['id']}/verwerfen", json={}).status_code == 200
+    for a in (entwurf, weg):
+        r = _sales_druck(a["id"])
+        assert (r.status_code, r.json()) == (409, {"fehler": _DRUCK_ERST_NACH_SENDEN}), a["id"]
+    assert dienst.DRUCK_ERST_NACH_SENDEN == _DRUCK_ERST_NACH_SENDEN
+
+    angenommen = angenommenes_projekt()
+    abgelehnt = gesendetes_projekt()
+    assert m.post(f"/v1/angebote/{abgelehnt['id']}/entscheidung", json={"stand": "abgelehnt",
+                                                                       "grund": "Probe"}).status_code == 200
+    zurueck = gesendetes_projekt()
+    assert m.post(f"/v1/angebote/{zurueck['id']}/zurueckziehen", json={"grund": "Probe"}).status_code == 200
+    for a in (angenommen, abgelehnt, zurueck):
+        r = _sales_druck(a["id"])
+        assert r.status_code == 200, (a["id"], r.text)
+        assert a["nummer"] in r.text
+    assert "Zurückgezogen am" in _sales_druck(zurueck["id"]).text
+
+
+def test_sales_druck_ohne_kontakt_422():
+    g = gesendetes_projekt()
+    ohne = _sales_druck(g["id"], None)
+    assert (ohne.status_code, ohne.json()) == (422, {"fehler": "Die Anfrage ist ungültig."})
+    for kontakt in ("", "x" * 101):
+        r = _sales_druck(g["id"], kontakt)
+        assert (r.status_code, r.json()) == (422, {"fehler": dienst.KONTAKT_UNGUELTIG}), kontakt
+    # Zweimal genannt ist nicht eindeutig.
+    zweimal = c("sales").get(f"/v1/sales/angebote/{g['id']}/druck?kontakt_ref=lead-1&kontakt_ref=lead-9")
+    assert zweimal.status_code == 422
+    # Die Pruefung des Kontakts kommt vor dem Lesen: auch zu einem unbekannten Angebot 422, nicht 404.
+    assert _sales_druck("0" * 32, "").status_code == 422
+
+
+def test_sales_druck_nur_sales():
+    g = gesendetes_projekt()
+    for art in ("mensch", "agent", "fremd", "kollegin"):
+        r = _sales_druck(g["id"], art=art)
+        assert (r.status_code, r.json()) == (403, _VERBOTEN), art
+    assert nicht_angemeldet().get(f"/v1/sales/angebote/{g['id']}/druck",
+                                  params={"kontakt_ref": "lead-1"}).status_code == 401
+    # Teil Ds Sperre gilt auch hier: der Sales-Schluessel kommt nicht auf den Druck der Abrechnung.
+    r = c("sales").get(f"/v1/angebote/{g['id']}/druck")
+    assert (r.status_code, r.json()) == (403, _VERBOTEN)
+    routen = {r.path: getattr(r.endpoint, "handlung", None) for r in app.routes if isinstance(r, APIRoute)}
+    assert routen["/v1/sales/angebote/{angebot_id}/druck"] == "sales"

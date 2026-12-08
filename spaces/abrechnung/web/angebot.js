@@ -123,6 +123,9 @@
   const KEINE_LISTE = "Heute gilt keine Preisliste. Speichern geht erst wieder, wenn eine gilt.";
   // Wortgleich mit dem Satz, mit dem der Dienst das Berichtigen sperrt, sobald es einen Vertrag gibt.
   const VERTRAG_SPERRT = "Zu diesem Angebot gibt es einen Vertrag. Es lässt sich nicht mehr ändern.";
+  // Die Marke neben „Vertrag seit …“, je Stand der Weitergabe an Auftraege: Art der Marke und Text.
+  const WEITERGABE_MARKE = { offen: ["gesendet", "Weitergabe offen"],
+    abgelehnt: ["abgelehnt", "Weitergabe abgelehnt – bitte von Hand klären"] };
   const NEU_LADEN_GING_NICHT = "Der neue Stand ließ sich nicht laden; bitte die Seite neu laden.";
   // Berichtigen geht von einer Entscheidung zur anderen oder zurueck nach gesendet (aufheben).
   const BERICHTIGEN_NACH = { angenommen: ["abgelehnt", "gesendet"], abgelehnt: ["angenommen", "gesendet"] };
@@ -206,6 +209,10 @@
     $("vertrag-marke").replaceChildren(vertrag
       ? el("span", { className: "marke angenommen", textContent: "Vertrag seit " + tagVon(vertrag.unterschrieben_am) })
       : "");
+    // Nur zu einem Projekt gibt es eine Weitergabe an Auftraege; erledigt braucht keine Marke.
+    const weitergabe = vertrag ? WEITERGABE_MARKE[vertrag.weitergabe] : undefined;
+    $("weitergabe-marke").replaceChildren(weitergabe ? el("span", { className: "marke " + weitergabe[0],
+      textContent: weitergabe[1] }) : "");
     const paare = [["Nummer", angebot.nummer || "noch keine – die Nummer entsteht beim Senden"]];
     if (angebot.kunde) {
       paare.push(["Kunde", angebot.empfaenger_name || angebot.kunde.rechnungsname]);
@@ -457,6 +464,55 @@
     return b;
   }
 
+  // Ein Leseweg: { daten } oder { fehler } mit dem Satz des Dienstes; wirft nie.
+  async function quelleLesen(pfad) {
+    try {
+      return { daten: await ruf("GET", pfad), fehler: null };
+    } catch (f) {
+      return { daten: null, fehler: f.message };
+    }
+  }
+
+  function textOderLeer(wert) {
+    return typeof wert === "string" ? wert.trim() : "";
+  }
+
+  // Der Empfaenger eines Angebots an ein Projekt aus Sales (Kontakt) und Auftraegen (K3, die
+  // Rechnungsadresse): Name ist die Firma, sonst der Name; die Anschrift ist der Name (nur neben einer
+  // Firma) und K3, wenn es beantwortet oder bestaetigt ist. Gefuellt wird nur ein Feld, das noch leer
+  // ist, wenn die Antworten ankommen, gekuerzt auf seine Laenge; danach bleibt alles bearbeitbar.
+  // Scheitert ein Weg, bleibt sein Teil leer, und ein ruhiger Hinweis nennt den Satz des Dienstes.
+  async function empfaengerVorausfuellen(nameFeld, anschriftFeld, hinweis, los) {
+    const [kontakt, projekt] = await Promise.all([
+      angebot.kontakt_ref ? quelleLesen("/v1/quellen/kontakte/" + encodeURIComponent(angebot.kontakt_ref))
+        : { daten: null, fehler: null },
+      quelleLesen("/v1/quellen/projekte/" + encodeURIComponent(angebot.projekt_ref))]);
+    const k = kontakt.daten || {};
+    const felder = projekt.daten && Array.isArray(projekt.daten.felder) ? projekt.daten.felder : [];
+    const k3 = felder.find((f) => f && f.feld_id === "K3" && (f.status === "beantwortet" || f.status === "bestaetigt"));
+    const firma = textOderLeer(k.firma);
+    const person = textOderLeer(k.name);
+    const empfaenger = firma || person;
+    const anschrift = [firma ? person : "", k3 ? textOderLeer(k3.antwort) : ""].filter(Boolean).join("\n");
+
+    let gefuellt = false;
+    for (const [feld, wert] of [[nameFeld, empfaenger], [anschriftFeld, anschrift]]) {
+      if (!wert || feld.value.trim()) continue;
+      feld.value = wert.slice(0, feld.maxLength);
+      gefuellt = true;
+    }
+    // Wie bei einer Eingabe: Der Knopf richtet sich nach dem Namen.
+    nameFeld.dispatchEvent(new Event("input"));
+
+    // Hat ein Weg gefuellt und der andere ist gescheitert, sagt der Hinweis beides: Die Felder sind
+    // nicht leer, also darf er nicht nur „nicht moeglich“ sagen.
+    const fehler = [kontakt.fehler, projekt.fehler].filter(Boolean);
+    hinweis.textContent = fehler.length && gefuellt ? "Teilweise vorausgefüllt, bitte prüfen. Nicht möglich: " + fehler.join(" ")
+      : fehler.length ? "Vorausfüllen nicht möglich: " + fehler.join(" ")
+      : gefuellt ? "Vorausgefüllt aus Sales und Aufträge. Bitte prüfen." : "";
+    hinweis.hidden = !hinweis.textContent;
+  }
+
   function aktionenZeigen() {
     const teile = [];
     const offen = bearbeitbar();
@@ -468,15 +524,19 @@
     if (offen && angebot !== null && darf("angebot_senden") && angebot.kunde) {
       teile.push(el("span", { className: "aktion" }, knopf("Senden", "", () => senden(null))));
     } else if (offen && angebot !== null && darf("angebot_senden")) {
-      // An ein Projekt: Den Empfaenger nennt der Mensch beim Senden; ohne Namen geht es nicht.
+      // An ein Projekt: Den Empfaenger nennt der Mensch beim Senden; ohne Namen geht es nicht. Die Seite
+      // fuellt ihn aus Sales und Auftraegen vor, der Mensch prueft und aendert.
       const name = el("input", { type: "text", className: "grund", maxLength: 200, ariaLabel: "Name des Empfängers" });
-      const anschrift = el("textarea", { maxLength: 500, rows: 2, ariaLabel: "Anschrift des Empfängers" });
+      // Drei Zeilen: Name, Strasse und Ort der vorausgefuellten Anschrift stehen ohne Blaettern da.
+      const anschrift = el("textarea", { maxLength: 500, rows: 3, ariaLabel: "Anschrift des Empfängers" });
       const los = knopf("Senden", "", () => senden({ name: name.value.trim(), anschrift: anschrift.value }));
+      const hinweis = el("p", { className: "erklaerung", hidden: true });
       los.disabled = true;
       name.addEventListener("input", () => { los.disabled = !name.value.trim(); });
       teile.push(el("span", { className: "aktion" },
         el("label", {}, "Name des Empfängers", name),
-        el("label", {}, "Anschrift des Empfängers", anschrift), los));
+        el("label", {}, "Anschrift des Empfängers", anschrift), los), hinweis);
+      empfaengerVorausfuellen(name, anschrift, hinweis, los);
     }
     if (offen && angebot !== null && darf("angebot_verwerfen")) {
       teile.push(knopf("Verwerfen", "warn", verwerfen));

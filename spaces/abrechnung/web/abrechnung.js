@@ -108,6 +108,8 @@
 
   const PREIS_STAND = { annahme: "Annahme", angeboten: "Angeboten", angenommen: "Angenommen", bezahlt: "Bezahlt" };
   const VERLAUF_ZEIGEN = 20;
+  const WEITERGABE_OFFEN = "Weitergabe an Aufträge offen";
+  const WEITERGABE_ABGELEHNT = "Weitergabe abgelehnt – bitte von Hand klären";
 
   function marke(art, text) {
     return el("span", { className: "marke " + art, textContent: text });
@@ -151,10 +153,44 @@
     return el("a", { href: "/angebot?id=" + encodeURIComponent(a.id), textContent: a.nummer || "Entwurf" });
   }
 
+  // Der Weg, ueber den ein Mensch die Weitergabe eines Vertrags an Auftraege nachholt
+  // (POST /v1/weitergabe/{vertrag_id}); der feste Teil ist der Weg der Weitergabe.
+  function weitergabeWeg(vertragId) {
+    return "/v1/weitergabe/" + encodeURIComponent(vertragId);
+  }
+
+  // Meldet den Vertrag an Auftraege. Gelingt es, laedt die Seite neu (der Eintrag ist dann weg); sonst steht
+  // der Satz des Dienstes oben, und der Knopf geht wieder.
+  async function weitergabeNachholen(knopf, vertragId) {
+    knopf.disabled = true;
+    try {
+      await ruf("POST", weitergabeWeg(vertragId), {});
+    } catch (fehler) {
+      melden(fehler.message);
+      knopf.disabled = false;
+      return;
+    }
+    melden("");
+    await inhaltLaden();
+  }
+
+  // Was ein Eintrag in „Wartet“ sagt; bei offener Weitergabe dazu der Knopf, wenn man nachholen darf.
+  function wartetText(w, agent) {
+    const a = w.angebot;
+    if (w.art === "entwurf_senden") return agent ? "Entwurf wartet auf einen Menschen zum Senden" : "Entwurf wartet aufs Senden";
+    if (w.art === "entscheidung_offen") return "Abgelaufen am " + datum(a.gueltig_bis) + ", Entscheidung offen";
+    // `vertrag` erst lesen, wenn die Art einen hat: Eine kuenftige Art ohne ihn leert sonst die ganze Seite.
+    const seit = () => "Vertrag seit " + tagVon(w.vertrag.unterschrieben_am);
+    if (w.art === "weitergabe_offen") return seit() + ", " + WEITERGABE_OFFEN;
+    if (w.art === "weitergabe_abgelehnt") return seit() + ": " + WEITERGABE_ABGELEHNT;
+    return w.art;
+  }
+
   // --- Abschnitte -----------------------------------------------------------------------------
   function wartetZeigen(liste, ich, kundeNachId) {
+    const darf = (handlung) => ich.darf.includes(handlung);
     // Der Agent sendet nicht selbst: fuer ihn wartet ein Entwurf auf einen Menschen.
-    const agent = !ich.darf.includes("angebot_senden");
+    const agent = !darf("angebot_senden");
     $("wartet-titel").textContent = agent ? "Wartet auf einen Menschen" : "Wartet auf dich";
     if (!liste.length) {
       $("wartet").replaceChildren(leer("Nichts offen. Alle Entwürfe sind gesendet, alle Angebote entschieden."));
@@ -162,14 +198,20 @@
     }
     const punkte = liste.map((w) => {
       const a = w.angebot;
-      const was = w.art !== "entwurf_senden"
-        ? "Abgelaufen am " + datum(a.gueltig_bis) + ", Entscheidung offen"
-        : agent ? "Entwurf wartet auf einen Menschen zum Senden" : "Entwurf wartet aufs Senden";
+      let knopf = null;
+      if (w.art === "weitergabe_offen" && darf("weitergabe_nachholen")) {
+        knopf = el("button", { type: "button", className: "still klein", textContent: "Weitergabe nachholen" });
+        knopf.addEventListener("click", () => weitergabeNachholen(knopf, w.vertrag.id));
+      }
+      // Den Grund einer Ablehnung nennt pm-claw; er steht nur als Text da.
+      const grund = w.art === "weitergabe_abgelehnt" && w.vertrag.weitergabe_abgelehnt_grund
+        ? el("span", { className: "klein", textContent: "Grund: " + w.vertrag.weitergabe_abgelehnt_grund }) : null;
       return el("li", {},
         angebotLink(a),
         fuerWenZelle("span", a, kundeNachId),
         el("span", { className: "zahl", textContent: euro(a.summe_cent) }),
-        el("span", { className: "klein", textContent: was }));
+        el("span", { className: "klein", textContent: wartetText(w, agent) }),
+        grund, knopf);
     });
     $("wartet").replaceChildren(el("ul", { className: "liste" }, ...punkte));
   }
@@ -298,6 +340,11 @@
       case "paket_ausgeblendet": return "hat das Paket „" + e.neu + "“ ausgeblendet";
       // `bezug` ist der Vertrag, `alt` die Nummer des Angebots, `neu` der Rechnungsname des Kunden.
       case "vertrag_unterschrieben": return "hat den Vertrag zu " + e.alt + " festgehalten (Kunde „" + e.neu + "“)";
+      // `bezug` ist der Vertrag, `alt` die Nummer des Angebots, `neu` das Projekt.
+      case "vertrag_weitergegeben":
+        return "hat den Vertrag zu " + e.alt + " an Aufträge gemeldet (Projekt „" + e.neu + "“)";
+      case "vertrag_weitergabe_abgelehnt":
+        return "Aufträge hat die Weitergabe des Vertrags zu " + e.alt + " abgelehnt (Projekt „" + e.neu + "“)";
       default: return e.art;
     }
   }
@@ -320,8 +367,8 @@
   }
 
   // --- Laden ----------------------------------------------------------------------------------
-  async function laden() {
-    sichtZeigen();
+  // Alles, was von /v1 kommt; auch nach „Weitergabe nachholen“ noch einmal.
+  async function inhaltLaden() {
     try {
       const ich = await ruf("GET", "/v1/ich");
       $("wer").textContent = "Du arbeitest als " + ich.name + " (" + (ART[ich.art] || ich.art) + ").";
@@ -344,5 +391,6 @@
     }
   }
 
-  laden();
+  sichtZeigen();
+  inhaltLaden();
 })();

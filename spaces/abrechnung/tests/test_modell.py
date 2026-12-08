@@ -13,7 +13,9 @@ from spaces.abrechnung.modell import (
     Paket,
     PaketZeile,
     Position,
+    Urheber,
     VerlaufsEintrag,
+    Vertrag,
     Zeile,
     menge_gueltig,
     preis_gueltig,
@@ -47,7 +49,7 @@ def test_menge_gueltig(w, ok):
 
 
 def test_kein_feld_ist_eine_kommazahl():
-    klassen = (Position, Fassung, PaketZeile, Paket, Kunde, Zeile, Angebot, VerlaufsEintrag)
+    klassen = (Position, Fassung, PaketZeile, Paket, Kunde, Zeile, Angebot, Vertrag, VerlaufsEintrag)
     assert not [f.name for k in klassen for f in dataclasses.fields(k) if "float" in str(f.type)]
 
 
@@ -59,3 +61,11 @@ def test_angebot_an_projekt_und_steuernummer_am_kunden():
     a = Angebot("a1", None, "entwurf", (), 30, datetime(2026, 12, 5, tzinfo=timezone.utc), projekt_ref="probe-projekt")
     assert (a.kunde_id, a.projekt_ref, a.kontakt_ref) == (None, "probe-projekt", "")
     assert dataclasses.replace(a, kunde_id="k1", projekt_ref="").kontakt_ref == ""
+
+
+def test_vertrag_ohne_ausgang_der_weitergabe():
+    """Ein neuer Vertrag hat keinen Ausgang der Weitergabe: weder weitergegeben noch abgelehnt."""
+    v = Vertrag("v1", "a1", "k1", datetime(2026, 12, 5, tzinfo=timezone.utc), Urheber("Fenja", "mensch"))
+    assert (v.weitergegeben_am, v.weitergabe_abgelehnt_am, v.weitergabe_abgelehnt_grund) == (None, None, None)
+    jetzt = datetime(2026, 12, 6, tzinfo=timezone.utc)
+    assert dataclasses.replace(v, weitergegeben_am=jetzt).weitergegeben_am == jetzt

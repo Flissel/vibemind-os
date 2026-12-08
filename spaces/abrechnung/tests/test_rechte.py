@@ -34,7 +34,7 @@ def test_handlungen_folgen_dem_literal():
     assert HANDLUNGEN == (
         "lesen", "angebot_entwerfen", "preis_abweichen", "preisliste_aendern", "kunde_pflegen",
         "angebot_senden", "angebot_entscheiden", "angebot_verwerfen", "angebot_zurueckziehen",
-        "angebot_berichtigen", "vertrag_unterschreiben",
+        "angebot_berichtigen", "vertrag_unterschreiben", "weitergabe_nachholen",
     )
 
 
@@ -47,3 +47,8 @@ def test_zurueckziehen_und_berichtigen_nur_der_mensch(handlung):     # Entscheid
 def test_vertrag_unterschreiben_nur_der_mensch():                     # Plan Teil A, feste Werte
     assert darf("mensch", "vertrag_unterschreiben") is True
     assert darf("agent", "vertrag_unterschreiben") is False
+
+
+def test_weitergabe_nachholen_nur_der_mensch():                       # Plan Teil D, Neue Handlung
+    assert darf("mensch", "weitergabe_nachholen") is True
+    assert darf("agent", "weitergabe_nachholen") is False

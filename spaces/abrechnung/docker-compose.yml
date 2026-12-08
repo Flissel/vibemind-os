@@ -42,7 +42,16 @@ services:
       ABRECHNUNG_DSN_FILE: /run/secrets/abrechnung-dsn
       ABRECHNUNG_SCHLUESSEL_FILE: /run/secrets/abrechnung-schluessel
       ABRECHNUNG_AUSSTELLER_FILE: /run/secrets/abrechnung-aussteller
+      # Token der pm-Rolle `abrechnung`. Gelesen nur, wenn ABRECHNUNG_PM_URL in laufzeit/werte.env
+      # gesetzt ist. Fehlt ./laufzeit/pm-token, legt Docker dort ein leeres Verzeichnis an; das
+      # schadet nicht, solange ABRECHNUNG_PM_URL leer ist.
+      ABRECHNUNG_PM_TOKEN_FILE: /run/secrets/abrechnung-pm-token
+      # Kennung des Programm-Schluessels von Sales (ohne key:, kein Geheimnis). Kommt aus ./.env
+      # (wie ABRECHNUNG_UID), nicht aus laufzeit/werte.env: ein Eintrag hier ueberdeckt env_file.
+      # Leer heisst nicht zu: der Schluessel von Sales gilt dann wie jeder Agent. Der Start sagt an/aus.
+      ABRECHNUNG_SALES_KENNUNG: ${ABRECHNUNG_SALES_KENNUNG:-}
     volumes:
       - ./laufzeit/dsn:/run/secrets/abrechnung-dsn:ro
       - ./laufzeit/schluessel:/run/secrets/abrechnung-schluessel:ro
       - ./laufzeit/aussteller.json:/run/secrets/abrechnung-aussteller:ro
+      - ./laufzeit/pm-token:/run/secrets/abrechnung-pm-token:ro

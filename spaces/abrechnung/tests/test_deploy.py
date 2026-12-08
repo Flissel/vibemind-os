@@ -20,7 +20,7 @@ import yaml
 from fastapi.testclient import TestClient
 
 from spaces.abrechnung import beispiel, einstellungen, zutritt
-from spaces.abrechnung.deploy import db_abrechnung, einspielen, speicher_probe
+from spaces.abrechnung.deploy import db_abrechnung, einspielen, quellen_probe, speicher_probe
 from spaces.abrechnung.deploy import rauchprobe as rauch
 from spaces.abrechnung.dienst import app_bauen
 from spaces.abrechnung.druck import Aussteller
@@ -47,7 +47,8 @@ SELBST = "**Diesen Schritt führt der Betreiber selbst aus:**"
 LIEST = "Dieser Schritt liest nur und ändert nichts."
 GEHEIM = {"ABRECHNUNG_DSN_FILE": "/run/secrets/abrechnung-dsn",
           "ABRECHNUNG_SCHLUESSEL_FILE": "/run/secrets/abrechnung-schluessel",
-          "ABRECHNUNG_AUSSTELLER_FILE": "/run/secrets/abrechnung-aussteller"}
+          "ABRECHNUNG_AUSSTELLER_FILE": "/run/secrets/abrechnung-aussteller",
+          "ABRECHNUNG_PM_TOKEN_FILE": "/run/secrets/abrechnung-pm-token"}
 
 
 @pytest.fixture(scope="module")
@@ -85,7 +86,8 @@ def test_compose_geheimnisse_nur_als_datei(dienst_compose: dict) -> None:
         ziele[ziel] = quelle
     assert ziele == {GEHEIM["ABRECHNUNG_DSN_FILE"]: "./laufzeit/dsn",
                      GEHEIM["ABRECHNUNG_SCHLUESSEL_FILE"]: "./laufzeit/schluessel",
-                     GEHEIM["ABRECHNUNG_AUSSTELLER_FILE"]: "./laufzeit/aussteller.json"}
+                     GEHEIM["ABRECHNUNG_AUSSTELLER_FILE"]: "./laufzeit/aussteller.json",
+                     GEHEIM["ABRECHNUNG_PM_TOKEN_FILE"]: "./laufzeit/pm-token"}
     assert dienst_compose["env_file"] == ["./laufzeit/werte.env"]
     assert umgebung["TZ"] == "Europe/Berlin"
 
@@ -149,7 +151,7 @@ def test_abbild_ohne_tests_beispiel_und_laufzeit() -> None:
     assert not any("tests" in q or "beispiel" in q or "laufzeit" in q or "*" in q or "db_abrechnung" in q
                    for q in quellen), quellen
     assert "spaces/abrechnung/web/" in quellen and "spaces/__init__.py" in quellen
-    for probe in ("einspielen.py", "speicher_probe.py", "rauchprobe.py", "__init__.py"):
+    for probe in ("einspielen.py", "speicher_probe.py", "rauchprobe.py", "quellen_probe.py", "__init__.py"):
         assert f"spaces/abrechnung/deploy/{probe}" in quellen, probe
 
 
@@ -169,7 +171,8 @@ def _importe(pfad: Path) -> set[str]:
 def test_abbild_enthaelt_jedes_modul_das_der_dienst_und_die_proben_laden() -> None:
     quellen = set(_copy_quellen())
     offen = ["spaces.abrechnung.dienst", "spaces.abrechnung.deploy.einspielen",
-             "spaces.abrechnung.deploy.speicher_probe", "spaces.abrechnung.deploy.rauchprobe"]
+             "spaces.abrechnung.deploy.speicher_probe", "spaces.abrechnung.deploy.rauchprobe",
+             "spaces.abrechnung.deploy.quellen_probe"]
     gesehen: set[str] = set()
     while offen:
         modul = offen.pop()
@@ -218,9 +221,11 @@ def test_gitignore_haelt_laufzeit_und_compose_env_fern() -> None:
 def test_werte_beispiel_nennt_alle_werte_mit_platzhaltern(dienst_compose: dict) -> None:
     werte = db_abrechnung.werte_lesen(WERTE)
     assert set(werte) == {"VIBEMIND_ZUGANG_ORGANISATION", "VIBEMIND_ZUGANG_URL", "VIBEMIND_ZUGANG_STUFE_ABRECHNUNG",
-                          *db_abrechnung.DB_WERTE}
+                          "ABRECHNUNG_PM_URL", "ABRECHNUNG_SALES_SCHEMA", *db_abrechnung.DB_WERTE}
     assert werte.pop("VIBEMIND_ZUGANG_STUFE_ABRECHNUNG") == "aus"
     assert werte.pop("VIBEMIND_ZUGANG_URL") == ""
+    assert werte.pop("ABRECHNUNG_PM_URL") == ""                  # leer = pm-claw aus
+    assert werte.pop("ABRECHNUNG_SALES_SCHEMA") == "sales"
     assert all(re.fullmatch(r"<[A-Z-]+>", w) for w in werte.values()), werte
     # Was der Dienst liest, setzt Compose, die Werte-Datei oder die Vorgabe im Code.
     gelesen = set(re.findall(r'"((?:ABRECHNUNG|VIBEMIND)_[A-Z_]+)"', (DIENST / "einstellungen.py").read_text(
@@ -341,10 +346,15 @@ def test_jede_datei_kommt_mit_lf_auf_dem_linux_rechner_an() -> None:
 # --- Anleitung -----------------------------------------------------------------------------------
 
 STUFEN = ["Stufe 1: Prüfen und Code übertragen", "Stufe 2: Datenbank", "Stufe 3: Aussteller, Schlüssel und Dienst",
-          "Stufe 4: Preisliste einspielen", "Stufe 5: Bereich und Einlass", "Migration 002", "Rückweg",
-          "Nicht geprüft, offene Punkte"]
+          "Stufe 4: Preisliste einspielen", "Stufe 5: Bereich und Einlass", "Migration 002", "Lesewege",
+          "Migration 003 und Sales-Anbindung", "Rückweg der Migration 003 und der Sales-Anbindung", "Rückweg",
+          "Teil E: Druck für Sales", "Nicht geprüft, offene Punkte"]
+MIGRATION_003 = "Migration 003 und Sales-Anbindung"
+RUECKWEG_003 = "Rückweg der Migration 003 und der Sales-Anbindung"
 # Abschnitte mit nummerierten Schritten, von denen jeder genau eine Kennzeichnung traegt.
-MIT_SCHRITTEN = ("Stufe", "Migration")
+MIT_SCHRITTEN = ("Stufe", "Migration", "Lesewege", "Teil")
+# Dateien, die die Anleitung nennt, die aber in einem anderen Repo liegen (sales-claw).
+FREMDE_DATEIEN = {"db/abrechnung-bruecke.sql"}
 
 
 def _abschnitte() -> dict[str, str]:
@@ -390,6 +400,17 @@ def test_runbook_jeder_schritt_traegt_genau_eine_kennzeichnung() -> None:
     assert anzahl >= 25
 
 
+def test_runbook_teil_e_druck_fuer_sales() -> None:
+    text = " ".join(_abschnitte()["Teil E: Druck für Sales"].split())
+    assert "keine Migration" in text
+    assert "„Angebot per Mail (Pipeline Teil E)“" in text and "docs/03_RUNBOOK.md" in text
+    probe = next(s for s in _schritte(_abschnitte()["Teil E: Druck für Sales"], r"\d+\. ") if "Rauchprobe des neuen Wegs" in s)
+    for status in ("`200`", "`401`", "`403`"):
+        assert status in probe, status
+    rueckweg = text.split("Rückweg, jeder Punkt")[1]
+    assert "Abbild des vorigen Stands" in rueckweg and "ABRECHNUNG_TAG=<voriger-Tag>" in rueckweg
+
+
 def test_runbook_lese_schritte_aendern_wirklich_nichts() -> None:
     aendert = re.compile(r"docker compose (?:up|build|run|down)|docker run|tailscale serve --|<psql> <|"
                          r"db_abrechnung\.sh|\brm \b|\bcp \b|>\s*laufzeit/|\bINSERT INTO\b|\bUPDATE \w|\bDELETE FROM\b|"
@@ -402,19 +423,24 @@ def test_runbook_lese_schritte_aendern_wirklich_nichts() -> None:
 
 def test_runbook_schluessel_und_daten_des_betreibers_bleiben_bei_ihm() -> None:
     selbst = [s for text in _abschnitte().values() for s in _schritte(text, r"\d+\. ") if SELBST in s]
-    assert len(selbst) == 3
+    assert len(selbst) == 4
     assert "laufzeit/aussteller.json" in selbst[0]
     assert "laufzeit/schluessel" in selbst[1] and "openssl rand -hex 32" in selbst[1]
     assert "laufzeit/preisliste.json" in selbst[2]
+    assert "laufzeit/pm-token" in selbst[3] and "openssl rand -hex 32" in selbst[3]
     text = RUNBOOK.read_text(encoding="utf-8")
-    assert text.count("> laufzeit/schluessel") == 1
-    for datei in ("laufzeit/aussteller.json", "laufzeit/preisliste.json"):
+    assert text.count("> laufzeit/schluessel") == 1 and text.count("> laufzeit/pm-token") == 1
+    for datei in ("laufzeit/aussteller.json", "laufzeit/preisliste.json", "laufzeit/pm-token"):
         assert re.search(rf"{re.escape(datei)}[^.]*nie ins Repo|nie ins Repo[^.]*{re.escape(datei)}", text), datei
 
 
 def test_runbook_jeder_compose_befehl_setzt_den_tag() -> None:
     text = RUNBOOK.read_text(encoding="utf-8")
     befehle = re.findall(r"`([^`]*docker compose [a-z][^`]*)`", text)
+    # Befehle im Ordner von pm-claw gehoeren zu dessen Compose-Projekt, nicht zu diesem.
+    pm_claw = [b for b in befehle if "<pm-claw-ordner>" in b]
+    assert pm_claw and all(b.startswith("cd <pm-claw-ordner> && docker compose ") for b in pm_claw), pm_claw
+    befehle = [b for b in befehle if b not in pm_claw]
     assert len(befehle) >= 8
     for befehl in befehle:
         assert re.match(r"ABRECHNUNG_TAG=<[^>]+> docker compose ", befehl), befehl
@@ -533,7 +559,8 @@ def test_runbook_datenbank_probelauf_vor_dem_einspielen_und_rechte_danach() -> N
 
 
 ZAHLWORT = {4: "vier", 8: "acht", 9: "neun", 10: "zehn", 11: "elf", 12: "zwölf", 13: "dreizehn", 14: "vierzehn",
-            15: "fünfzehn", 16: "sechzehn", 19: "neunzehn", 21: "einundzwanzig"}
+            15: "fünfzehn", 16: "sechzehn", 19: "neunzehn", 20: "zwanzig", 21: "einundzwanzig", 24: "vierundzwanzig",
+            27: "siebenundzwanzig"}
 
 
 def tabellen_im_schema(datei: Path = SCHEMA) -> list[str]:
@@ -612,12 +639,14 @@ def test_runbook_nennt_die_zeilen_der_proben() -> None:
     leeren = len(speicher_probe._LEEREN) + len(speicher_probe._LEEREN_002)
     # Aendern und Loeschen je Tabelle mit Eintrag: Verlauf und Fassung nach der Preisliste, dazu der Vertrag.
     aendern = 2 * len(speicher_probe._AENDERN)
-    aendern_002 = 2 * len(speicher_probe._AENDERN_002)
-    fest = 2        # Isolation und Schema 002
+    # Am Vertrag dazu der Wechsel des Kunden (zusaetzlich zu Aendern und Loeschen).
+    aendern_002 = 2 * len(speicher_probe._AENDERN_002) + len(speicher_probe._WEITERE_VERSUCHE)
+    fest = 3 + len(speicher_probe._RECHTE_003)      # Isolation, Schema 002, Schema 003, Spaltenrechte aus 003
     abschnitte = {n: _schritte(t, r"\d+\. ") for n, t in _abschnitte().items() if n.startswith(MIT_SCHRITTEN)}
     [erste] = [s for s in abschnitte["Stufe 3: Aussteller, Schlüssel und Dienst"] if "speicher_probe" in s]
     assert f"{ZAHLWORT[lesen + fest + leeren]} Zeilen mit `ok`, drei Zeilen mit `OFFEN`" in erste
     assert "`ok schema_002 eingespielt`" in erste and "`FEHLER schema_002 eingespielt`" in erste
+    assert "`ok schema_003 eingespielt`" in erste and "`FEHLER schema_003 eingespielt`" in erste
     [zweite] = [s for s in abschnitte["Stufe 4: Preisliste einspielen"] if "speicher_probe" in s]
     offen_vertrag = f"`OFFEN {speicher_probe.NICHT_PRUEFBAR}vertrag aendern und loeschen (noch kein Eintrag)`"
     assert f"{ZAHLWORT[lesen + fest + aendern + leeren]} Zeilen mit `ok`" in zweite
@@ -630,6 +659,13 @@ def test_runbook_nennt_die_zeilen_der_proben() -> None:
     assert f"{ZAHLWORT[lesen + fest + aendern + leeren]} Zeilen mit `ok`" in dritte
     assert f"{ZAHLWORT[lesen + fest + aendern + aendern_002 + leeren]} Zeilen mit `ok`" in dritte
     assert offen_vertrag in dritte and "`Rückgabe 3`" in dritte and "`Rückgabe 0`" in dritte
+    [vierte] = [s for s in abschnitte[MIGRATION_003] if "speicher_probe" in s]
+    assert f"{ZAHLWORT[lesen + fest + aendern + leeren]} Zeilen mit `ok`" in vierte
+    assert f"{ZAHLWORT[lesen + fest + aendern + aendern_002 + leeren]} Zeilen mit `ok`" in vierte
+    assert offen_vertrag in vierte and "`Rückgabe 3`" in vierte and "`Rückgabe 0`" in vierte
+    for name in ("schema_003 eingespielt", *(speicher_probe._recht_name(s, d) for s, d in speicher_probe._RECHTE_003),
+                 "vertrag kunde aendern gesperrt"):
+        assert f"`ok {name}`" in vierte, name
 
     schluessel = "dienst-schluessel-0123456789abcdefghij"      # erfunden
     wer = zutritt.wer_bauen(einlass_fuer("aus", "beispiel", Holen()), "beispiel", schluessel)
@@ -684,13 +720,129 @@ def test_runbook_migration_002_schritte() -> None:
     # Genau der Container `abrechnung`, nicht jeder, dessen Name das Wort enthaelt.
     assert "`docker ps --filter 'name=^abrechnung$' --format '{{.Image}}'`" in stopp
     assert "--filter name=abrechnung" not in RUNBOOK.read_text(encoding="utf-8")
+    # Unter „Rückweg“ stehen zuerst die drei Punkte der Lesewege, dann die drei der Migration 002.
     probe = schritte[schritt("deploy.speicher_probe")]
-    assert "„Rückweg“" in probe and "die ersten drei Punkte" in probe
-    assert "`FEHLER schema_002 eingespielt`" in probe and "der erste und der dritte" in probe
+    assert "„Rückweg“" in probe and "die drei Punkte der Migration 002 (vierter bis sechster)" in probe
+    assert "`FEHLER schema_002 eingespielt`" in probe and "nur der vierte und der sechste" in probe
+    for i in (schritt("pg_dump"), schritt("<psql> < db/002_projekt_und_vertrag.sql")):
+        assert "(Rückweg, sechster Punkt)" in schritte[i] and "dritter Punkt" not in schritte[i], i
+    rueckweg = _schritte(_abschnitte()["Rückweg"], r"- ")
+    assert "docker compose stop abrechnung" in rueckweg[3] and "002_projekt_und_vertrag_zurueck.sql" in rueckweg[4]
+    assert "<voriger-Tag> docker compose up -d --no-deps abrechnung" in rueckweg[5]
     assert "Den Dienst vorher stoppen." in SCHEMA_002.read_text(encoding="utf-8")
     kopf = " ".join(_abschnitte()["Migration 002"].split("\n1. ")[0].split())
-    assert "Stufe 2 (Schritt 3)" in kopf and "„Rückweg“" in kopf
+    assert "Stufe 2 (Schritt 3)" in kopf and "„Rückweg“ (der vierte bis sechste Punkt)" in kopf
     assert f"Von Schritt {schritt('stop abrechnung') + 1} bis Schritt {schritt('up -d --no-deps') + 1}" in kopf
+
+
+def test_runbook_lesewege_schritte() -> None:
+    """Die Lesewege zu pm-claw und Sales: erst pruefen, ob Sales in derselben Datenbank liegt und die
+    Rolle da ist, dann das Skript aus sales-claw einspielen, Rechte pruefen, Stand von pm-claw pruefen,
+    Token (vom Betreiber selbst), pm-mcp bauen, neu erzeugen und pruefen, Adresse eintragen, Code, Abbild,
+    Container, Probe der Quellen, Rauchprobe. Jeder Schritt mit genau der Kennzeichnung, die zu ihm passt.
+    Ohne Bau erzeugte `up` pm-mcp nur aus dem alten Abbild, und ein zu alter Stand von pm-claw reicht das
+    Token nicht an den Container weiter: Die Voraussetzung und die Pruefung der Compose-Datei stehen vor
+    dem Token."""
+    schritte = _schritte(_abschnitte()["Lesewege"], r"\d+\. ")
+
+    def schritt(stelle: str) -> int:
+        [i] = [i for i, s in enumerate(schritte) if stelle in s]
+        return i
+
+    folge = [("pg_namespace", LIEST), ("pg_roles", LIEST), ("db/abrechnung-bruecke.sql", JA),
+             ("has_function_privilege", LIEST), ("<pm-claw-ordner>/docker-compose.yml", LIEST),
+             ("laufzeit/pm-token", SELBST), ("docker compose up -d --no-deps pm-mcp", JA), ("`401`", LIEST), ("ABRECHNUNG_PM_URL=", JA),
+             ("wie Migration 002, Schritt 1", JA),
+             ("`ABRECHNUNG_TAG=<Git-Kurz-SHA> docker compose build abrechnung`", JA),
+             ("`ABRECHNUNG_TAG=<Git-Kurz-SHA> docker compose up -d --no-deps abrechnung`", JA),
+             ("deploy.quellen_probe", LIEST), ("<bekannter-projekt-slug>", LIEST),
+             ("Rauchprobe wie Migration 002, Schritt 9", JA)]
+    assert [schritt(stelle) for stelle, _ in folge] == list(range(len(schritte)))
+    for (_, marke), s in zip(folge, schritte):
+        assert marke in s, s[:70]
+
+    datenbank = schritte[schritt("pg_namespace")]
+    assert "`abrechnung,<sales-schema>`" in datenbank and "| <psql> -At`" in datenbank
+    rolle = schritte[schritt("pg_roles")]
+    assert "rolname = 'abrechnung_dienst'" in rolle and "liefert `1`" in rolle
+
+    bruecke = schritte[schritt("db/abrechnung-bruecke.sql")]
+    assert ("`git -C <SALES-CHECKOUT> cat-file blob <sales-commit>:db/abrechnung-bruecke.sql | ssh <mini-pc> "
+            "'docker exec -i <db-container> psql -X -v ON_ERROR_STOP=1 -U supabase_admin -d <db-name> "
+            "-v schema=<sales-schema> -v besitzer=<post-besitzer>'`") in bruecke
+    assert "autocrlf" in bruecke and "`COMMIT`" in bruecke and "„abrechnung-bruecke:“" in bruecke
+    for meldung in ("Rolle abrechnung_dienst fehlt", "besitzer=<Post-Besitzer> fehlt", "unzulaessige Zeichen",
+                    "kein zulaessiger Schemaname", ".leads fehlt", "post_mails fehlt oder ist alt"):
+        assert meldung in bruecke, meldung
+
+    rechte = schritte[schritt("has_function_privilege")]
+    for teil in ("'abrechnung_dienst'", "'sales_app'", "`t|f`", "<sales-schema>.lead_fuer_abrechnung(uuid)",
+                 "<sales-schema>.mails_fuer_abrechnung(uuid, integer)",
+                 "has_table_privilege('abrechnung_dienst', '<sales-schema>.leads', 'SELECT')",
+                 "information_schema.routine_privileges"):
+        assert teil in rechte, teil
+
+    token = schritte[schritt("laufzeit/pm-token")]
+    assert "`( umask 077; openssl rand -hex 32 > laufzeit/pm-token )`" in token
+    assert "PM_TOKEN_ABRECHNUNG" in token and "<pm-claw-ordner>/.env" in token and "nie ins Repo" in token
+    # Endet die `.env` ohne Zeilenende, klebte das Token an der letzten Zeile: erst das Zeilenende, dann das
+    # Token, in einem Befehl, der nichts ausgibt.
+    assert ("`[ -z \"$(tail -c1 <pm-claw-ordner>/.env)\" ] || echo >> <pm-claw-ordner>/.env; "
+            "printf 'PM_TOKEN_ABRECHNUNG=%s\\n' \"$(cat laufzeit/pm-token)\" >> <pm-claw-ordner>/.env`") in token
+    # Der Hinweis in der Rechtepruefung nennt nur den zweiten Punkt des Rueckwegs (REVOKE).
+    assert "den zweiten Punkt des Rückwegs (`REVOKE`)" in rechte and "ersten und zweiten" not in rechte
+
+    stand = schritte[schritt("<pm-claw-ordner>/docker-compose.yml")]
+    assert "`grep -c '^ *PM_TOKEN_ABRECHNUNG:' <pm-claw-ordner>/docker-compose.yml` liefert `1`" in stand
+    assert "zu alt" in stand and "anhalten" in stand
+    pm_mcp = schritte[schritt("docker compose up -d --no-deps pm-mcp")]
+    bau = "`cd <pm-claw-ordner> && docker compose build pm-mcp`"
+    up = "`cd <pm-claw-ordner> && docker compose up -d --no-deps pm-mcp`"
+    assert bau in pm_mcp and up in pm_mcp and pm_mcp.index(bau) < pm_mcp.index(up) and "smoke.sh" in pm_mcp
+    assert "Rückweg dafür" in pm_mcp and "<voriger-pm-claw-stand>" in pm_mcp
+    antwortet = schritte[schritt("`401`")]
+    assert "http://127.0.0.1:<pm-mcp-port>/mcp" in antwortet
+    adresse = schritte[schritt("ABRECHNUNG_PM_URL=")]
+    assert "`ABRECHNUNG_PM_URL=http://127.0.0.1:<pm-mcp-port>/mcp`" in adresse
+    assert "`ABRECHNUNG_SALES_SCHEMA=<sales-schema>`" in adresse
+
+    probe = schritte[schritt("deploy.quellen_probe")]
+    assert "`docker exec abrechnung python -m spaces.abrechnung.deploy.quellen_probe; echo \"Rückgabe $?\"`" in probe
+    assert "drei Zeilen mit `ok`" in probe and "`Rückgabe 0`" in probe
+    # Die Zeilen, die die Anleitung nennt, gibt es in der Probe so.
+    for zeile in ("ok pm-claw digest", "AUS pm-claw nicht eingerichtet", "FEHLER pm-claw digest",
+                  "FEHLER sales kontakt lesen", "FEHLER sales mails lesen"):
+        assert f"`{zeile}`" in probe, zeile
+        wort, name = zeile.split(" ", 1)
+        assert (wort, name) in quellen_probe.ZEILEN, zeile
+    # Der Fehler bei pm-claw nennt auch Stand und Bau von pm-claw als Ursache, nicht nur das Token.
+    pm_fehler = probe[probe.index("`FEHLER pm-claw digest`"):probe.index("`FEHLER sales kontakt lesen`")]
+    stand_nr, bau_nr = schritt("<pm-claw-ordner>/docker-compose.yml") + 1, schritt("build pm-mcp") + 1
+    assert f"Schritt {stand_nr} und {bau_nr}: Stand zu alt oder nicht neu gebaut" in pm_fehler
+    assert "Voraussetzung oben" in pm_fehler
+    url_nr, up_nr = schritt("ABRECHNUNG_PM_URL=") + 1, schritt("up -d --no-deps abrechnung") + 1
+    assert f"(Schritt {url_nr} oder {up_nr} fehlt)" in probe
+    kopf = " ".join(_abschnitte()["Lesewege"].split("\n1. ")[0].split())
+    assert "Migration 002" in kopf and "„Rückweg“" in kopf and "Stufe 5" in kopf
+    # Voraussetzung: pm-claw auf einem Stand mit der Rolle `abrechnung`, pm-mcp daraus gebaut.
+    assert "Voraussetzung für pm-claw" in kopf and "Stand mit der Rolle `abrechnung`" in kopf
+    assert "pm-claw `main` nach dem Merge von Teil B" in kopf and "`<voriger-pm-claw-stand>`" in kopf
+    assert f"pm-mcp wird aus diesem Stand gebaut (Schritt {bau_nr})" in kopf
+    assert f"Schritt {stand_nr} prüft den Stand, bevor ein Token entsteht" in kopf
+    # Die Seite von Hand: ein vorhandener Entwurf an ein Projekt, nichts senden oder speichern, bei einem
+    # Fehler die Hinweise der Probe der Quellen.
+    seite = schritte[schritt("<bekannter-projekt-slug>")]
+    assert "von Hand" in seite and "„Vorausgefüllt aus Sales und Aufträge. Bitte prüfen.“" in seite
+    assert "„Teilweise vorausgefüllt“" in seite and "Nicht auf „Senden“ klicken und nichts speichern" in seite
+    assert f"`FEHLER`-Zeilen aus Schritt {schritt('deploy.quellen_probe') + 1} klären" in seite
+    assert "ein Entwurf wird dafür nicht angelegt" in seite
+    assert "- `<bekannter-projekt-slug>`:" in _abschnitte()["Lesewege"]
+    rueckweg = " ".join(_abschnitte()["Rückweg"].split())
+    assert f"den Bau aus Lesewege, Schritt {bau_nr} nimmt" in rueckweg
+    # Verweise aus den offenen Punkten zeigen auf die richtigen Schritte.
+    offen = " ".join(_abschnitte()["Nicht geprüft, offene Punkte"].split())
+    assert f"(Lesewege, Schritt {schritt('`401`') + 1})" in offen
+    assert f"Vor Lesewege, Schritt {schritt('laufzeit/pm-token') + 1} muss" in offen
 
 
 def test_runbook_prueft_die_isolation_der_dienst_rolle_vor_dem_start() -> None:
@@ -720,7 +872,18 @@ def test_runbook_pflege_ueber_die_seite_erste_preisliste_per_datei() -> None:
 
 def test_runbook_rueckweg_ist_eine_liste_mit_ja_an_jedem_punkt() -> None:
     punkte = _schritte(_abschnitte()["Rückweg"], r"- ")
-    assert len(punkte) >= 10 and all(p.startswith("- " + JA) for p in punkte), punkte
+    assert len(punkte) >= 13 and all(p.startswith("- " + JA) for p in punkte), punkte
+    # Zuerst die Lesewege (sie kamen zuletzt): pm-claw aus, Rechte in Sales zurueck, Token weg.
+    assert "`ABRECHNUNG_PM_URL=`" in punkte[0]
+    assert "`ABRECHNUNG_TAG=<laufender-Tag> docker compose up -d --no-deps abrechnung`" in punkte[0]
+    assert "REVOKE EXECUTE ON FUNCTION <sales-schema>.lead_fuer_abrechnung(uuid)" in punkte[1]
+    assert "<sales-schema>.mails_fuer_abrechnung(uuid, integer) FROM abrechnung_dienst" in punkte[1]
+    assert "REVOKE USAGE ON SCHEMA <sales-schema> FROM abrechnung_dienst" in punkte[1]
+    assert "PM_TOKEN_ABRECHNUNG" in punkte[2] and "pm-mcp" in punkte[2] and "`rm laufzeit/pm-token`" in punkte[2]
+    assert punkte[2].index("pm-mcp") < punkte[2].index("rm laufzeit/pm-token")
+    kopf = " ".join(_abschnitte()["Rückweg"].split("\n- ")[0].split())
+    assert "Die ersten drei Punkte nehmen nur die Lesewege zurück" in kopf
+    assert "die nächsten drei nur die Migration 002" in kopf
     folge = ["`ABRECHNUNG_TAG=<laufender-Tag> docker compose stop abrechnung`",
              "`<psql> < db/rueckweg/002_projekt_und_vertrag_zurueck.sql`",
              "`ABRECHNUNG_TAG=<voriger-Tag> docker compose up -d --no-deps abrechnung`",
@@ -749,14 +912,23 @@ def test_runbook_rueckweg_ist_eine_liste_mit_ja_an_jedem_punkt() -> None:
 def test_runbook_nennt_die_offenen_punkte() -> None:
     text = _abschnitte()["Nicht geprüft, offene Punkte"]
     for teil in ("kein Abbild gebaut", "kein Container gestartet", "PostgreSQL 17", "Supabase", "Passwort",
-                 "503", "VIBEMIND_ZUGANG_URL", "ABRECHNUNG_UI_URL", "Reiter", "Migration 002", "pg_dump"):
+                 "503", "VIBEMIND_ZUGANG_URL", "ABRECHNUNG_UI_URL", "Reiter", "Migration 002", "pg_dump",
+                 "pm-token", "post_mails"):
         assert teil in text, teil
+    offen = " ".join(text.split())
+    for teil in ("Der Weg lief noch nie gegen pm-mcp und Sales auf dem Mini-PC",
+                 "Fehlt `laufzeit/pm-token`, legt Docker", "ein Verzeichnis an", "`richtung`",
+                 "nur vom `<post-besitzer>`", "nach Stufe 5",
+                 "Private Sales-Kontakte", "unklaren Absender"):
+        assert teil in offen, teil
 
 
 def test_runbook_nennt_nur_dateien_die_es_gibt() -> None:
     text = RUNBOOK.read_text(encoding="utf-8")
     muster = r"(?<![\w/.-])((?:spaces/\w+/)?(?:db|deploy|tests)/[\w/.-]+\.(?:sql|sh|py|env|md|json))"
-    for pfad in set(re.findall(muster, text)):
+    genannt = set(re.findall(muster, text))
+    assert FREMDE_DATEIEN <= genannt and not (DIENST / "db" / "abrechnung-bruecke.sql").exists()
+    for pfad in genannt - FREMDE_DATEIEN:
         assert ((WURZEL if pfad.startswith("spaces/") else DIENST) / pfad).is_file(), pfad
     for modul in set(re.findall(r"python -m (spaces\.abrechnung[\w.]*)", text)):
         assert (WURZEL / (modul.replace(".", "/") + ".py")).is_file(), modul
@@ -769,7 +941,9 @@ def test_runbook_nennt_nur_variablen_die_es_gibt(dienst_compose: dict) -> None:
     bekannt |= {"ABRECHNUNG_ADRESSE"}                                          # einspielen.py, rauchprobe.py
     bekannt |= {"ABRECHNUNG_UI_URL", "VIBEMIND_ANMELDUNG"}                     # liest die App (voice)
     genannt = set(re.findall(r"\b((?:ABRECHNUNG|VIBEMIND)_[A-Z_]*[A-Z])\b", text))
-    assert genannt - bekannt == set()
+    # Die Einstellungen des Basis-Ladens von sales-claw liest die Abrechnung nie: Sie stehen nur dort, wo sales-claw
+    # sie braucht (test_runbook_sales_claw_variablen_nur_bei_sales_claw).
+    assert genannt - bekannt - SALES_CLAW_VARIABLEN == set()
     for name in ("ABRECHNUNG_ADRESSE",):
         assert f'"{name}"' in (DIENST / "deploy" / "einspielen.py").read_text(encoding="utf-8")
 
@@ -780,3 +954,185 @@ def test_runbook_ohne_echte_werte() -> None:
     assert ".ts.net" not in text and "@" not in text.replace("`@`", "")
     for zahl in re.findall(r"\b\d{4,}\b", text):
         assert zahl in {"8176", "8173", "2026", "10004", "0600"} or zahl.startswith("001"), zahl
+
+
+# --- Migration 003 und Sales-Anbindung -----------------------------------------------------------
+
+def test_runbook_migration_003_jeder_schritt_mit_eigenem_ja() -> None:
+    """Jeder nummerierte Schritt des Abschnitts aendert etwas im Betrieb und braucht ein eigenes Ja."""
+    schritte = _schritte(_abschnitte()[MIGRATION_003], r"\d+\. ")
+    assert len(schritte) >= 10
+    for s in schritte:
+        assert "eigenes ja des betreibers" in s.lower(), s[:70]
+        assert s.split(". ", 1)[1].startswith(JA), s[:70]
+        assert SELBST not in s and LIEST not in s, s[:70]
+
+
+def test_runbook_migration_003_ohne_echte_werte() -> None:
+    """Keine Rechnernamen, keine Adressen ausser dem eigenen Rechner, kein Schluessel, keine Kennung."""
+    text = _abschnitte()[MIGRATION_003] + _abschnitte()[RUECKWEG_003]
+    assert "ts.net" not in text
+    assert not re.search(r"\b(?:\d{1,3}\.){3}\d{1,3}\b", text.replace("127.0.0.1", ""))
+    assert not re.search(r"[A-Za-z0-9_-]{40,}", text) and "vmk_" not in text
+    for platzhalter in ("<TAILNET-NAME>", "<pm-claw-ordner>"):
+        assert platzhalter in text, platzhalter
+    assert "ABRECHNUNG_SALES_KENNUNG" in WERTE.read_text(encoding="utf-8")
+
+
+def test_runbook_migration_003_reihenfolge() -> None:
+    """pm-claw zuerst, dann Dienst anhalten, Sicherung, 003 mit Rechten, Abbild und Container, Probe, dann
+    der Schluessel von Sales, seine Kennung, sales-claw und zuletzt die App."""
+    schritte = _schritte(_abschnitte()[MIGRATION_003], r"\d+\. ")
+
+    def schritt(stelle: str) -> int:
+        [i] = [i for i, s in enumerate(schritte) if stelle in s]
+        return i
+
+    folge = ["`provision.sql`", "git archive --format=tar <commit>", "docker compose stop abrechnung", "pg_dump",
+             "db/003_vertrag_weitergabe.sql", "docker compose build abrechnung", "deploy.speicher_probe",
+             "Programm-Schlüssel", "`ABRECHNUNG_SALES_KENNUNG=", "ABRECHNUNG_SCHLUESSEL_HOST", "die App"]
+    orte = [schritt(stelle) for stelle in folge]
+    assert orte == sorted(orte) and len(set(orte)) == len(orte), orte
+
+    pm = schritte[schritt("`provision.sql`")]
+    for teil in ("`pm_test`", "`pm`", "Teil D", "Teil F", "<pm-claw-ordner>",
+                 "`cd <pm-claw-ordner> && docker compose build pm-mcp`",
+                 "`cd <pm-claw-ordner> && docker compose up -d --no-deps pm-mcp`",
+                 "`grep -c '^PM_TOKEN_ABRECHNUNG=.\\+' <pm-claw-ordner>/.env` liefert `1`"):
+        assert teil in pm, teil
+    sicherung = schritte[schritt("pg_dump")]
+    for teil in ("--schema=abrechnung", "$(date +%F)", "umask 077", "nie ins Repo"):
+        assert teil in sicherung, teil
+    einspielen_ = schritte[schritt("db/003_vertrag_weitergabe.sql")]
+    assert ("`docker exec -i <db-container> psql -X -v ON_ERROR_STOP=1 -U supabase_admin -d <db-name>`"
+            in einspielen_)
+    for teil in ("`<psql> < db/003_vertrag_weitergabe.sql`", "`COMMIT`", "„schon eingespielt“",
+                 "„zuerst 002 einspielen“", "Stufe 2, Schritt 4", "has_column_privilege", "`t|t|t|f`"):
+        assert teil in einspielen_, teil
+    bau = schritte[schritt("docker compose build abrechnung")]
+    assert "`ABRECHNUNG_TAG=<Git-Kurz-SHA> docker compose build abrechnung`" in bau
+    assert "`ABRECHNUNG_TAG=<Git-Kurz-SHA> docker compose up -d --no-deps abrechnung`" in bau
+
+    schluessel = schritte[schritt("Programm-Schlüssel")]
+    for teil in ("`abrechnung`", "nur einmal", "Modus 400", "sales-ui", "nie in ein Log", "Ticket"):
+        assert teil in schluessel, teil
+    kennung = schritte[schritt("`ABRECHNUNG_SALES_KENNUNG=")]
+    # Die Kennung steht in ./.env neben ABRECHNUNG_UID (Compose ueberdeckt laufzeit/werte.env), und der Schritt
+    # ersetzt nur seine eigene Zeile.
+    for teil in ("`.env`", "ABRECHNUNG_UID", "laufzeit/werte.env", "sed -i '/^ABRECHNUNG_SALES_KENNUNG=/d' .env",
+                 ">> .env", "`grep -c '^ABRECHNUNG_SALES_KENNUNG=.\\+' .env` liefert `1`",
+                 "`Sales-Schlüssel: an (Kennung gesetzt)`",
+                 "`GET /v1/sales/kontakte/<erfundene-uuid>/angebote`", "`200`", "`{\"angebote\":[]}`",
+                 "`GET /v1/ich`", "`403`"):
+        assert teil in kennung, teil
+    assert "Sales-Schlüssel: %s" in (DIENST / "dienst.py").read_text(encoding="utf-8")
+    sales = schritte[schritt("ABRECHNUNG_SCHLUESSEL_HOST")]
+    for teil in ("`ABRECHNUNG_URL=https://<TAILNET-NAME>:8176`", "`ABRECHNUNG_SCHLUESSEL_HOST=<pfad>`",
+                 "Basis-Laden", "sales-ui", "„Angebote“"):
+        assert teil in sales, teil
+
+
+def test_runbook_env_wird_nie_ueberschrieben() -> None:
+    """`./.env` haelt UID, GID und die Kennung von Sales; kein Schritt schreibt sie mit `>` neu, sonst
+    loeschte ein wiederholter Schritt eine gesetzte Kennung. Auch nicht ohne Leerzeichen oder mit `./`."""
+    text = RUNBOOK.read_text(encoding="utf-8")
+    ueberschreibt = re.compile(r"(?<!>)>\s*(?:\./)?\.env\b")
+    for beispiel in ("x > .env", "x >.env", "x > ./.env", "x >./.env"):
+        assert ueberschreibt.search(beispiel), beispiel
+    for beispiel in ("x >> .env", "x >>.env", "x >> ./.env", "echo >> <pm-claw-ordner>/.env"):
+        assert not ueberschreibt.search(beispiel), beispiel
+    assert not ueberschreibt.search(text)
+    [stufe1] = [s for s in _schritte(_abschnitte()["Stufe 1: Prüfen und Code übertragen"], r"\d+\. ")
+                if "ABRECHNUNG_UID" in s]
+    assert "sed -i '/^ABRECHNUNG_[UG]ID=/d' .env" in stufe1 and ">> .env" in stufe1
+
+
+def test_runbook_rueckweg_der_migration_003() -> None:
+    """Erst sales-ui ohne die beiden Variablen, dann Kennung leeren und Schluessel widerrufen, dann den Dienst
+    anhalten, erst danach Rueckweg 003 (das neue Abbild liefert ohne 003 `Gestoert`), dann das vorige Abbild."""
+    punkte = _schritte(_abschnitte()[RUECKWEG_003], r"- ")
+    assert punkte and all(p.startswith("- " + JA) for p in punkte), punkte
+    folge = ["sales-ui", "ABRECHNUNG_SALES_KENNUNG", "docker compose stop abrechnung",
+             "`<psql> < db/rueckweg/003_vertrag_weitergabe_zurueck.sql`",
+             "`ABRECHNUNG_TAG=<voriger-Tag> docker compose up -d --no-deps abrechnung`", "pm-claw"]
+    orte = [next(i for i, p in enumerate(punkte) if stelle in p) for stelle in folge]
+    assert orte == sorted(orte) and len(set(orte)) == len(orte), orte
+    assert "widerrufen" in punkte[orte[1]]
+    zurueck = punkte[orte[3]]
+    assert "auch mit Daten" in zurueck and "noch einmal" in zurueck and "`neu: false`" in zurueck
+    assert "Spalte bleibt" in punkte[orte[5]]
+    kopf = " ".join(_abschnitte()["Rückweg"].split("\n- ")[0].split())
+    assert f"„{RUECKWEG_003}“" in kopf
+
+
+# --- Korrekturrunde 1 (Review Aufgabe 9) ---------------------------------------------------------
+
+SALES_CLAW_VARIABLEN = {"ABRECHNUNG_URL", "ABRECHNUNG_SCHLUESSEL_HOST"}
+
+
+def test_runbook_sales_claw_variablen_nur_bei_sales_claw(dienst_compose: dict) -> None:
+    """Die beiden Einstellungen von sales-claw stehen nur im Schritt, der sales-claw anschliesst, und im Punkt des
+    Rueckwegs, der es trennt; nie in der Umgebung der Abrechnung und nie in ihrer Vorlage `werte.beispiel.env`."""
+    text = RUNBOOK.read_text(encoding="utf-8")
+    [anschluss] = [s for s in _schritte(_abschnitte()[MIGRATION_003], r"\d+\. ") if "Basis-Ladens" in s]
+    trennen = _schritte(_abschnitte()[RUECKWEG_003], r"- ")[0]
+    werte = WERTE.read_text(encoding="utf-8")
+    for name in sorted(SALES_CLAW_VARIABLEN):
+        muster = rf"\b{name}\b"
+        assert len(re.findall(muster, anschluss)) == 1 and len(re.findall(muster, trennen)) == 1, name
+        assert len(re.findall(muster, text)) == 2, name
+        assert name not in dienst_compose["environment"] and not re.search(muster, werte), name
+
+
+def test_runbook_migration_002_rueckweg_mit_003() -> None:
+    """Migration 002 spielt 003 mit ein. Scheitert die Probe, nennt Schritt 8 zuerst den Rueckweg von 003 und erst
+    dann den von 002 (die Datei 002 verweigert sich sonst), und sagt, was bei `FEHLER schema_003` gilt."""
+    schritte = _schritte(_abschnitte()["Migration 002"], r"\d+\. ")
+    [probe] = [s for s in schritte if "deploy.speicher_probe" in s]
+    assert "`FEHLER schema_003 eingespielt`" in probe
+    zuerst = probe.index(f"„{RUECKWEG_003}“")
+    assert zuerst < probe.index("die drei Punkte der Migration 002 (vierter bis sechster)")
+    assert "verweigert sich" in probe
+    nach_003 = probe[probe.index("Bei `FEHLER schema_003 eingespielt`"):]
+    assert "entfällt der Rückweg von 003" in nach_003
+    # Bricht 003 in Schritt 4 ab, startet der vorige Stand wieder, wie beim Abbruch von 002.
+    [einspielen_] = [s for s in schritte if "<psql> < db/002_projekt_und_vertrag.sql" in s]
+    nach_003 = einspielen_[einspielen_.index("`<psql> < db/003_vertrag_weitergabe.sql`"):]
+    assert "`<voriger-Tag>` wieder starten (Rückweg, sechster Punkt)" in nach_003
+    # Der Kopf sagt, wann der Nachholer startet, dass eine offene Weitergabe harmlos ist und dass der Rueckstand
+    # mit je einem Telegram nachgemeldet wird.
+    kopf = " ".join(_abschnitte()["Migration 002"].split("\n1. ")[0].split())
+    for teil in ("`ABRECHNUNG_PM_URL`", "Nachholer", "offen", "harmlos", "Telegram", "Schritt 1"):
+        assert teil in kopf, teil
+    assert "kommen erst mit" not in kopf
+    m003_kopf = " ".join(_abschnitte()[MIGRATION_003].split("\n1. ")[0].split())
+    assert "lässt Schritt 2 bis 7 aus" in m003_kopf and "Telegram" in m003_kopf
+
+
+def test_runbook_rueckweg_003_auch_nach_migration_002() -> None:
+    """Der Rueckweg von 003 gilt auch, wenn 003 mit Migration 002 kam: Nie erreichte Punkte entfallen, und
+    `<voriger-Tag>` und die Sicherung kommen dann aus Migration 002."""
+    abschnitt = _abschnitte()[RUECKWEG_003]
+    kopf = " ".join(abschnitt.split("\n- ")[0].split())
+    assert "nie erreicht" in kopf and "entfällt" in kopf
+    m002 = _schritte(_abschnitte()["Migration 002"], r"\d+\. ")
+    stopp = next(i for i, s in enumerate(m002) if "docker compose stop abrechnung" in s) + 1
+    sicherung = next(i for i, s in enumerate(m002) if "pg_dump" in s) + 1
+    m003 = _schritte(_abschnitte()[MIGRATION_003], r"\d+\. ")
+    stopp_003 = next(i for i, s in enumerate(m003) if "docker compose stop abrechnung" in s) + 1
+    sicherung_003 = next(i for i, s in enumerate(m003) if "pg_dump" in s) + 1
+    punkte = _schritte(abschnitt, r"- ")
+    [start] = [p for p in punkte if "`ABRECHNUNG_TAG=<voriger-Tag> docker compose up -d --no-deps abrechnung`" in p]
+    assert f"„{MIGRATION_003}“, Schritt {stopp_003}" in start and f"Migration 002, Schritt {stopp}" in start
+    [zurueck] = [p for p in punkte if "003_vertrag_weitergabe_zurueck.sql" in p]
+    assert f"„{MIGRATION_003}“, Schritt {sicherung_003}" in zurueck and f"Migration 002, Schritt {sicherung}" in zurueck
+
+
+def test_runbook_schluessel_ohne_echo() -> None:
+    """Der Klartext des Sales-Schluessels kommt ohne Echo in eine Variable (`read -rs`), von dort per Builtin in die
+    Datei und wird danach geloescht: Er steht weder im Scrollback noch auf einer Kommandozeile."""
+    [schluessel] = [s for s in _schritte(_abschnitte()[MIGRATION_003], r"\d+\. ") if "Programm-Schlüssel" in s]
+    for teil in ("`sudo -v`", "read -rs schluessel", "printf '%s' \"$schluessel\" | sudo sh -c 'umask 377; cat > <pfad>'",
+                 "sudo chown <sales-ui-uid> <pfad>", "unset schluessel", "Scrollback"):
+        assert teil in schluessel, teil
+    assert "Strg-D" not in schluessel and "einfügen und mit" not in schluessel
