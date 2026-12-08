@@ -448,7 +448,7 @@ def _mit_bezuegen(tmp_path, monkeypatch, bezuege, name="Haupt.html"):
 
 def test_bezuege_werden_gelesen_mit_md_endung_und_json_block(tmp_path, monkeypatch):
     _, rel = _mit_bezuegen(tmp_path, monkeypatch, ["[[Konzepte/Anderes.html]]", "[[companys/Acme/Markenhandbuch]]"])
-    b = video_kontext.konzept_bezuege(rel)
+    b = video_kontext.konzept_bezuege(rel, "Acme")
     assert [x.name for x in b] == ["bezug/Konzepte/Anderes.html", "bezug/companys/Acme/Markenhandbuch.md"]
     assert {x.herkunft for x in b} == {"rowboat-bezug"}
     assert "Thema: Münzen erklärt" in b[0].text and "{" not in b[0].text          # HTML-Bezug ueber den JSON-Block
@@ -473,6 +473,84 @@ def test_bezuege_ausserhalb_fehlend_oder_ungueltig_werden_uebersprungen(tmp_path
     alles = " ".join(x.text for x in k.dokumente)
     assert "geheim" not in alles and "Telefon" not in alles and "Falsche Endung" not in alles
     assert [x.name for x in k.dokumente] == ["konzept-datei", "Marke.md"]
+
+
+def test_bezuege_nur_aus_konzepte_und_companys_der_rest_still_uebersprungen(tmp_path, monkeypatch):
+    """Erlaubt sind nur knowledge/Konzepte/ und knowledge/companys/ (dort weiter nur die Erlaubt-Liste). People/,
+    Diary/, Voice Memos/, Agent Notes/ und Dateien direkt unter knowledge/ werden still uebersprungen: kein Text,
+    kein Hinweis."""
+    ablage, rel = _mit_bezuegen(tmp_path, monkeypatch, [
+        "[[People/x.md]]", "[[People/x]]", "[[Diary/x]]", "[[Voice Memos/memo]]", "[[Agent Notes/a]]",
+        "[[Lose]]", "[[Konzepte/Dritter]]", "[[companys/Acme/Markenhandbuch]]"])
+    knowledge = ablage / "knowledge"
+    for ordner, name in (("People", "x.md"), ("Voice Memos", "memo.md"), ("Agent Notes", "a.md"), ("", "Lose.md")):
+        (knowledge / ordner).mkdir(exist_ok=True)
+        (knowledge / ordner / name).write_text(f"Privat geheim aus {ordner or 'knowledge'}.", encoding="utf-8")
+    assert [x.name for x in video_kontext.konzept_bezuege(rel, "Acme")] == [
+        "bezug/Konzepte/Dritter.md", "bezug/companys/Acme/Markenhandbuch.md"]
+    k = holen("Acme", "Schulung Mittelstand", budget=100_000, konzept_pfad=rel, **_leer())
+    assert "geheim" not in " ".join(x.text for x in k.dokumente)
+    assert "bezug/Konzepte/Dritter.md" in _namen(k) and "bezug/companys/Acme/Markenhandbuch.md" in _namen(k)
+    assert not any("Bezug" in h for h in k.hinweise)                                # still, ohne Hinweis
+
+
+def test_bezug_nur_people_liefert_nichts(tmp_path, monkeypatch):
+    ablage, rel = _mit_bezuegen(tmp_path, monkeypatch, ["[[People/x.md]]"])
+    (ablage / "knowledge" / "People").mkdir()
+    (ablage / "knowledge" / "People" / "x.md").write_text("Max Muster, privat.", encoding="utf-8")
+    assert video_kontext.konzept_bezuege(rel) == []
+    assert video_kontext._bezug_erlaubt("People/x.md") is False
+    assert video_kontext._bezug_erlaubt("Konzepte/x.md") is True
+    assert video_kontext._bezug_erlaubt("companys/Acme/Markenhandbuch.md") is True
+
+
+def _zweiter_mandant(ablage):
+    beta = ablage / "knowledge" / "companys" / "Beta"
+    beta.mkdir()
+    (beta / "Marke.md").write_text("# Beta\nFremde Marke geheim.", encoding="utf-8")
+    (beta / "Markenhandbuch.md").write_text("# Beta Handbuch\nFremdes Handbuch geheim.", encoding="utf-8")
+
+
+def test_bezug_auf_den_eigenen_mandanten_wird_gelesen(tmp_path, monkeypatch):
+    _, rel = _mit_bezuegen(tmp_path, monkeypatch, ["[[companys/Acme/Markenhandbuch]]"])
+    assert [x.name for x in video_kontext.konzept_bezuege(rel, "Acme")] == ["bezug/companys/Acme/Markenhandbuch.md"]
+    k = holen("Acme", "Schulung Mittelstand Handbuch", budget=100_000, konzept_pfad=rel, **_leer())
+    assert "bezug/companys/Acme/Markenhandbuch.md" in _namen(k)
+
+
+def test_bezug_auf_einen_anderen_mandanten_wird_still_uebersprungen(tmp_path, monkeypatch):
+    """Sicherheits-Review bec0b7d8: ein Konzept von Mandant A durfte [[companys/B/Marke]] einbinden."""
+    ablage, rel = _mit_bezuegen(tmp_path, monkeypatch, [
+        "[[companys/Beta/Marke]]", "[[companys/Beta/Markenhandbuch.md]]", "[[companys/Acme/../Beta/Marke]]",
+        "[[Konzepte/Dritter]]"])
+    _zweiter_mandant(ablage)
+    assert [x.name for x in video_kontext.konzept_bezuege(rel, "Acme")] == ["bezug/Konzepte/Dritter.md"]
+    k = holen("Acme", "Schulung Mittelstand Handbuch", budget=100_000, konzept_pfad=rel, **_leer())
+    assert "geheim" not in " ".join(x.text for x in k.dokumente)
+    # der fremde Mandant still; nur der Pfad mit ".." zaehlt wie jeder ungueltige Pfad als nicht gelesen, ohne Namen
+    assert [h for h in k.hinweise if "Bezug" in h] == ["1 Bezug/Bezüge des Konzepts nicht gelesen"]
+    assert not any("Beta" in h for h in k.hinweise)
+    # fuer Beta selbst ist derselbe Bezug erlaubt
+    assert "bezug/companys/Beta/Markenhandbuch.md" in [x.name for x in video_kontext.konzept_bezuege(rel, "Beta")]
+
+
+@pytest.mark.parametrize("mandant", [None, "", "Gibtsnicht"])
+def test_ohne_mandantenordner_kein_bezug_aus_companys(tmp_path, monkeypatch, mandant):
+    _, rel = _mit_bezuegen(tmp_path, monkeypatch, ["[[companys/Acme/Markenhandbuch]]", "[[Konzepte/Dritter]]"])
+    assert [x.name for x in video_kontext.konzept_bezuege(rel, mandant)] == ["bezug/Konzepte/Dritter.md"]
+    assert [x.name for x in video_kontext.konzept_bezuege(rel)] == ["bezug/Konzepte/Dritter.md"]
+
+
+def test_mandantenordner_ohne_gross_klein_aber_nicht_der_fremde(tmp_path, monkeypatch):
+    """ordner_finden vergleicht ohne Gross-/Kleinschreibung und Rand-Leerraum; entscheidend ist der reale Pfad."""
+    ablage, rel = _mit_bezuegen(tmp_path, monkeypatch, [
+        "[[companys/ACME/Markenhandbuch]]", "[[companys/beta/Markenhandbuch]]", "[[companys/BETA/Marke]]"])
+    _zweiter_mandant(ablage)
+    if not (ablage / "knowledge" / "companys" / "ACME").exists():
+        pytest.skip("Dateisystem unterscheidet Gross-/Kleinschreibung")
+    for mandant in ("acme", " ACME "):
+        assert [x.name for x in video_kontext.konzept_bezuege(rel, mandant)] == [
+            "bezug/companys/ACME/Markenhandbuch.md"]
 
 
 def test_bezuege_hoechstens_drei_ohne_sich_selbst_und_doppelte(tmp_path, monkeypatch):
