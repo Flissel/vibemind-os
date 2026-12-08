@@ -840,6 +840,10 @@ ol.verlauf li { border-left: 3px solid var(--akzent); background: var(--flaeche2
   .chat-leiste { position: static; }
   .vm-chat { height: 60vh; }
 }
+/* Loeschen bei Reels und Podcast (cc-mk-loeschen): Rueckfrage in der Karte, Knopf in der Warnfarbe */
+details.loeschen .anlegen { display: block; margin: 4px 0 0; }
+.anlegen button.gefahr { background: transparent; color: var(--schlecht); border-color: var(--schlecht); }
+.anlegen button.gefahr:hover { background: var(--schlecht); color: #fff; }
 /* Marke (08.12.): Markenblatt, Gruppen, Liste aller Marken */
 section.markenblatt, section.gruppe { display: block; background: var(--flaeche); border: 1px solid var(--linie-leise);
   border-radius: 14px; padding: 14px 18px; margin: 0 0 1rem; }
