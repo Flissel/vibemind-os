@@ -358,6 +358,13 @@ dieser Abschnitt nach Stufe 5. Der Claim von oben gilt auch hier, dazu für pm-c
 Schema `<sales-schema>`. Das Skript `db/abrechnung-bruecke.sql` und die Rauchprobe `smoke.sh` gehören zu sales-claw
 und pm-claw, nicht zu diesem Repo. Der Weg zurück steht unter „Rückweg“ (die ersten drei Punkte).
 
+Voraussetzung für pm-claw: Der Checkout `<pm-claw-ordner>` auf dem Mini-PC steht auf einem Stand mit der Rolle
+`abrechnung` (pm-claw `main` nach dem Merge von Teil B). Erst dieser Stand kennt die Rolle und reicht
+`PM_TOKEN_ABRECHNUNG` aus seiner `.env` an pm-mcp weiter; ein älterer Stand lässt das Token draußen, auch wenn es in
+der `.env` steht. pm-mcp wird aus diesem Stand gebaut (Schritt 7); Schritt 5 prüft den Stand, bevor ein Token
+entsteht. Den Checkout bringt diese Anleitung nicht auf den neuen Stand. Wer ihn bewegt, notiert vorher den Stand, aus
+dem das laufende pm-mcp gebaut ist (`<voriger-pm-claw-stand>`).
+
 Platzhalter dieses Abschnitts:
 
 - `<sales-schema>`: das Schema von Sales, `sales` oder `sales_` mit Kleinbuchstaben, Ziffern und `_`.
@@ -368,6 +375,7 @@ Platzhalter dieses Abschnitts:
   sales-claw, dessen Skript eingespielt wird.
 - `<pm-claw-ordner>`: der Ordner von pm-claw auf dem Mini-PC (dort liegen seine Compose-Datei und seine `.env`);
   `<pm-mcp-port>`: der Port, auf dem pm-mcp an `127.0.0.1` lauscht.
+- `<voriger-pm-claw-stand>`: der Commit von pm-claw, aus dem das laufende pm-mcp vor diesem Abschnitt gebaut war.
 
 1. **Gleiche Datenbank?**
    `printf '%s\n' "SELECT string_agg(nspname, ',' ORDER BY nspname) FROM pg_namespace WHERE nspname IN ('abrechnung', '<sales-schema>');" | <psql> -At`
@@ -397,48 +405,57 @@ Platzhalter dieses Abschnitts:
      nennt für beide Funktionen nur `abrechnung_dienst` und den Eigentümer (den Benutzer, mit dem `<psql>` läuft),
      keine Zeile für `PUBLIC`, `anon`, `authenticated`, `service_role` oder `sales_app`.
 
-   Weicht etwas ab, anhalten und den ersten und zweiten Punkt des Rückwegs erwägen. Dieser Schritt liest nur und
+   Weicht etwas ab, anhalten und den zweiten Punkt des Rückwegs (`REVOKE`) erwägen. Dieser Schritt liest nur und
    ändert nichts.
-5. **Diesen Schritt führt der Betreiber selbst aus:** das Token der pm-Rolle `abrechnung`, auf dem Mini-PC. Zuerst
+5. **Stand von pm-claw?** `grep -c '^ *PM_TOKEN_ABRECHNUNG:' <pm-claw-ordner>/docker-compose.yml` liefert `1`: Die
+   Compose-Datei von pm-claw reicht das Token an pm-mcp weiter. Liefert es `0`, ist der Stand von pm-claw zu alt
+   (siehe Voraussetzung oben): anhalten, noch kein Token anlegen. Dieser Schritt liest nur und ändert nichts.
+6. **Diesen Schritt führt der Betreiber selbst aus:** das Token der pm-Rolle `abrechnung`, auf dem Mini-PC. Zuerst
    zeigt `grep -c '^PM_TOKEN_ABRECHNUNG=' <pm-claw-ordner>/.env` die Zahl `0`; sonst steht dort schon ein Token, dann
    anhalten und klären. Ist `laufzeit/pm-token` ein leeres Verzeichnis (Docker legt es an, solange die Datei fehlt,
    siehe „Nicht geprüft, offene Punkte“), es zuerst mit `rmdir` entfernen. Dann
    `( umask 077; openssl rand -hex 32 > laufzeit/pm-token )`, danach
    `printf 'PM_TOKEN_ABRECHNUNG=%s\n' "$(cat laufzeit/pm-token)" >> <pm-claw-ordner>/.env`. Nichts davon erscheint in
    einer Ausgabe. Das Token steht nur in diesen beiden Dateien; `laufzeit/pm-token` gehört nie ins Repo.
-6. **Eigenes Ja des Betreibers:** pm-mcp mit dem neuen Token neu erzeugen, auf dem Mini-PC:
-   `cd <pm-claw-ordner> && docker compose up -d --no-deps pm-mcp`. Das erzeugt nur den Container von pm-mcp neu; die
-   übrigen Dienste von pm-claw laufen weiter. Danach die Rauchprobe von pm-claw (`smoke.sh` aus pm-claw, in dessen
-   Ordner). Steht dort ein `FEHLER`, anhalten und klären.
-7. **pm-mcp antwortet am eigenen Rechner?**
+7. **Eigenes Ja des Betreibers:** pm-mcp aus dem Stand von pm-claw bauen und mit dem neuen Token neu erzeugen, auf
+   dem Mini-PC, während dort nichts anderes baut: zuerst `cd <pm-claw-ordner> && docker compose build pm-mcp`, danach
+   `cd <pm-claw-ordner> && docker compose up -d --no-deps pm-mcp`. Ohne den Bau startete `up` nur das alte Abbild,
+   und das kennt die Rolle `abrechnung` nicht. Der Bau ersetzt nur das Abbild von pm-mcp; `up` erzeugt nur dessen
+   Container neu, die übrigen Dienste von pm-claw laufen weiter. Danach die Rauchprobe von pm-claw (`smoke.sh` aus
+   pm-claw, in dessen Ordner). Steht dort ein `FEHLER`, anhalten und klären. Rückweg dafür, mit eigenem Ja:
+   `<pm-claw-ordner>` zurück auf `<voriger-pm-claw-stand>` bringen und mit denselben beiden Befehlen bauen und neu
+   erzeugen.
+8. **pm-mcp antwortet am eigenen Rechner?**
    `curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:<pm-mcp-port>/mcp` liefert `401` (ohne Token kommt
    niemand hinein). Liefert es etwas anderes oder nichts, läuft pm-mcp nicht auf diesem Rechner oder nicht auf diesem
    Port: anhalten. Eine Adresse zu einem anderen Rechner bräuchte https und ist nicht Teil dieser Anleitung. Dieser
    Schritt liest nur und ändert nichts.
-8. **Eigenes Ja des Betreibers:** in `laufzeit/werte.env` eintragen:
+9. **Eigenes Ja des Betreibers:** in `laufzeit/werte.env` eintragen:
    `ABRECHNUNG_PM_URL=http://127.0.0.1:<pm-mcp-port>/mcp`. `ABRECHNUNG_SALES_SCHEMA=<sales-schema>` nur, wenn das
    Schema nicht `sales` ist. Das ändert nur die Datei; der laufende Dienst liest sie erst beim nächsten Start.
-9. **Eigenes Ja des Betreibers:** Code des neuen Stands auf den Mini-PC bringen, wie Migration 002, Schritt 1. Der
-   laufende Container merkt davon nichts.
-10. **Eigenes Ja des Betreibers:** Abbild bauen, auf dem Mini-PC, während dort nichts anderes baut:
+10. **Eigenes Ja des Betreibers:** Code des neuen Stands auf den Mini-PC bringen, wie Migration 002, Schritt 1. Der
+    laufende Container merkt davon nichts.
+11. **Eigenes Ja des Betreibers:** Abbild bauen, auf dem Mini-PC, während dort nichts anderes baut:
     `ABRECHNUNG_TAG=<Git-Kurz-SHA> docker compose build abrechnung`. Das legt nur das Abbild
     `abrechnung/dienst:<Git-Kurz-SHA>` an.
-11. **Eigenes Ja des Betreibers:** Container neu erzeugen:
+12. **Eigenes Ja des Betreibers:** Container neu erzeugen:
     `ABRECHNUNG_TAG=<Git-Kurz-SHA> docker compose up -d --no-deps abrechnung`. Der Dienst liest jetzt die Adresse von
     pm-mcp und das Token. Ist eines davon falsch (Adresse ungültig, Token-Datei fehlt, ist leer oder kürzer als 32
     Zeichen), startet er nicht und nennt nur den Namen der Einstellung. Stufe und übrige Einstellungen bleiben.
-12. **Probe der Quellen:**
+13. **Probe der Quellen:**
     `docker exec abrechnung python -m spaces.abrechnung.deploy.quellen_probe; echo "Rückgabe $?"`. Sie fragt pm-claw
     nach `digest` und ruft beide Funktionen in Sales mit einer zufälligen Kennung auf, als Rolle des Dienstes, und gibt
     nie einen Wert aus. Erwartet sind drei Zeilen mit `ok` (`ok pm-claw digest`, `ok sales kontakt lesen`,
     `ok sales mails lesen`) und `Rückgabe 0`. `AUS pm-claw nicht eingerichtet` mit `Rückgabe 3` heißt, der Container
-    kennt `ABRECHNUNG_PM_URL` nicht (Schritt 8 oder 11 fehlt). `FEHLER pm-claw digest` heißt, pm-mcp antwortet nicht
-    oder nimmt das Token nicht an (Schritt 5 bis 7). `FEHLER sales kontakt lesen` oder `FEHLER sales mails lesen`
-    heißt, Funktion, Schema oder Recht fehlen (Schritt 3 und 4) oder die Datenbank antwortet nicht. Dazu nennt
+    kennt `ABRECHNUNG_PM_URL` nicht (Schritt 9 oder 12 fehlt). `FEHLER pm-claw digest` heißt, pm-mcp antwortet nicht
+    oder nimmt das Token nicht an: Token oder Adresse (Schritt 6, 8 und 9), oder pm-mcp läuft nicht aus dem Stand von
+    pm-claw mit der Rolle `abrechnung` (Voraussetzung oben, Schritt 5 und 7: Stand zu alt oder nicht neu gebaut).
+    `FEHLER sales kontakt lesen` oder `FEHLER sales mails lesen` heißt, Funktion, Schema oder Recht fehlen (Schritt 3
+    und 4) oder die Datenbank antwortet nicht. Dazu nennt
     `docker logs abrechnung 2>&1 | grep 'Abrechnung startet' | tail -n 1` am Ende `Aufträge an`. Steht dort `AUS` oder
     `FEHLER`: anhalten und klären; führt das nicht weiter, gelten unter „Rückweg“ die ersten drei Punkte. Dieser
     Schritt liest nur und ändert nichts.
-13. **Eigenes Ja des Betreibers:** Rauchprobe wie Migration 002, Schritt 9. Der Dienst nennt dieselbe Stufe wie
+14. **Eigenes Ja des Betreibers:** Rauchprobe wie Migration 002, Schritt 9. Der Dienst nennt dieselbe Stufe wie
     vorher.
 
 ## Rückweg
@@ -460,7 +477,8 @@ hat. Die drei der Migration 002 braucht er nicht: Der Rückweg von 001 (weiter u
 - **Eigenes Ja des Betreibers:** das Token zurücknehmen: in pm-claw die Zeile `PM_TOKEN_ABRECHNUNG` aus
   `<pm-claw-ordner>/.env` nehmen (`sed -i '/^PM_TOKEN_ABRECHNUNG=/d' <pm-claw-ordner>/.env`) und pm-mcp neu erzeugen:
   `cd <pm-claw-ordner> && docker compose up -d --no-deps pm-mcp`. Danach `rm laufzeit/pm-token`. Ohne das Token
-  nimmt pm-mcp die Rolle `abrechnung` nicht mehr an.
+  nimmt pm-mcp die Rolle `abrechnung` nicht mehr an, auch im neuen Stand von pm-claw; den Bau aus Lesewege, Schritt 7
+  nimmt dieser Punkt darum nicht zurück (dessen eigener Rückweg steht dort).
 - **Eigenes Ja des Betreibers:** Rückweg der Migration 002, zuerst den Dienst anhalten:
   `ABRECHNUNG_TAG=<laufender-Tag> docker compose stop abrechnung`.
 - **Eigenes Ja des Betreibers:** 002 zurücknehmen, auf dem Mini-PC:
@@ -538,10 +556,10 @@ hat. Die drei der Migration 002 braucht er nicht: Der Rückweg von 001 (weiter u
   neuen Datei braucht er `up -d --no-deps abrechnung` mit eigenem Ja.
 - Der Weg lief noch nie gegen pm-mcp und Sales auf dem Mini-PC. Lesewege, Probe der Quellen und das Skript aus
   sales-claw liefen nur in den Tests (gegen eine Attrappe von pm-mcp und ein reines PostgreSQL), nie gegen die
-  Supabase des Mini-PC. Ob pm-mcp dort an `127.0.0.1` lauscht (Lesewege, Schritt 7), ist ungeprüft.
+  Supabase des Mini-PC. Ob pm-mcp dort an `127.0.0.1` lauscht (Lesewege, Schritt 8), ist ungeprüft.
 - Fehlt `laufzeit/pm-token`, legt Docker beim Erzeugen des Containers dort ein Verzeichnis an, denn Compose hängt die
   Datei immer ein. Das schadet nicht, solange `ABRECHNUNG_PM_URL` leer ist: Dann liest der Dienst das Token nicht. Mit
-  gesetzter Adresse bricht der Start ab und nennt `ABRECHNUNG_PM_TOKEN_FILE`. Vor Lesewege, Schritt 5 muss ein
+  gesetzter Adresse bricht der Start ab und nennt `ABRECHNUNG_PM_TOKEN_FILE`. Vor Lesewege, Schritt 6 muss ein
   solches leeres Verzeichnis weg.
 - `post_mails` braucht den Stand von `post-sammelstelle.sql` mit `richtung` (24.11.2026). Fehlt er, bricht das Skript
   aus sales-claw ab, ehe es etwas anlegt.

@@ -713,9 +713,12 @@ def test_runbook_migration_002_schritte() -> None:
 
 def test_runbook_lesewege_schritte() -> None:
     """Die Lesewege zu pm-claw und Sales: erst pruefen, ob Sales in derselben Datenbank liegt und die
-    Rolle da ist, dann das Skript aus sales-claw einspielen, Rechte pruefen, Token (vom Betreiber selbst),
-    pm-mcp neu erzeugen und pruefen, Adresse eintragen, Code, Abbild, Container, Probe der Quellen,
-    Rauchprobe. Jeder Schritt mit genau der Kennzeichnung, die zu ihm passt."""
+    Rolle da ist, dann das Skript aus sales-claw einspielen, Rechte pruefen, Stand von pm-claw pruefen,
+    Token (vom Betreiber selbst), pm-mcp bauen, neu erzeugen und pruefen, Adresse eintragen, Code, Abbild,
+    Container, Probe der Quellen, Rauchprobe. Jeder Schritt mit genau der Kennzeichnung, die zu ihm passt.
+    Ohne Bau erzeugte `up` pm-mcp nur aus dem alten Abbild, und ein zu alter Stand von pm-claw reicht das
+    Token nicht an den Container weiter: Die Voraussetzung und die Pruefung der Compose-Datei stehen vor
+    dem Token."""
     schritte = _schritte(_abschnitte()["Lesewege"], r"\d+\. ")
 
     def schritt(stelle: str) -> int:
@@ -723,8 +726,8 @@ def test_runbook_lesewege_schritte() -> None:
         return i
 
     folge = [("pg_namespace", LIEST), ("pg_roles", LIEST), ("db/abrechnung-bruecke.sql", JA),
-             ("has_function_privilege", LIEST), ("laufzeit/pm-token", SELBST),
-             ("docker compose up -d --no-deps pm-mcp", JA), ("`401`", LIEST), ("ABRECHNUNG_PM_URL=", JA),
+             ("has_function_privilege", LIEST), ("<pm-claw-ordner>/docker-compose.yml", LIEST),
+             ("laufzeit/pm-token", SELBST), ("docker compose up -d --no-deps pm-mcp", JA), ("`401`", LIEST), ("ABRECHNUNG_PM_URL=", JA),
              ("wie Migration 002, Schritt 1", JA),
              ("`ABRECHNUNG_TAG=<Git-Kurz-SHA> docker compose build abrechnung`", JA),
              ("`ABRECHNUNG_TAG=<Git-Kurz-SHA> docker compose up -d --no-deps abrechnung`", JA),
@@ -757,8 +760,17 @@ def test_runbook_lesewege_schritte() -> None:
     token = schritte[schritt("laufzeit/pm-token")]
     assert "`( umask 077; openssl rand -hex 32 > laufzeit/pm-token )`" in token
     assert "PM_TOKEN_ABRECHNUNG" in token and "<pm-claw-ordner>/.env" in token and "nie ins Repo" in token
+    # Der Hinweis in der Rechtepruefung nennt nur den zweiten Punkt des Rueckwegs (REVOKE).
+    assert "den zweiten Punkt des Rückwegs (`REVOKE`)" in rechte and "ersten und zweiten" not in rechte
+
+    stand = schritte[schritt("<pm-claw-ordner>/docker-compose.yml")]
+    assert "`grep -c '^ *PM_TOKEN_ABRECHNUNG:' <pm-claw-ordner>/docker-compose.yml` liefert `1`" in stand
+    assert "zu alt" in stand and "anhalten" in stand
     pm_mcp = schritte[schritt("docker compose up -d --no-deps pm-mcp")]
-    assert "`cd <pm-claw-ordner> && docker compose up -d --no-deps pm-mcp`" in pm_mcp and "smoke.sh" in pm_mcp
+    bau = "`cd <pm-claw-ordner> && docker compose build pm-mcp`"
+    up = "`cd <pm-claw-ordner> && docker compose up -d --no-deps pm-mcp`"
+    assert bau in pm_mcp and up in pm_mcp and pm_mcp.index(bau) < pm_mcp.index(up) and "smoke.sh" in pm_mcp
+    assert "Rückweg dafür" in pm_mcp and "<voriger-pm-claw-stand>" in pm_mcp
     antwortet = schritte[schritt("`401`")]
     assert "http://127.0.0.1:<pm-mcp-port>/mcp" in antwortet
     adresse = schritte[schritt("ABRECHNUNG_PM_URL=")]
@@ -774,8 +786,24 @@ def test_runbook_lesewege_schritte() -> None:
         assert f"`{zeile}`" in probe, zeile
         wort, name = zeile.split(" ", 1)
         assert (wort, name) in quellen_probe.ZEILEN, zeile
+    # Der Fehler bei pm-claw nennt auch Stand und Bau von pm-claw als Ursache, nicht nur das Token.
+    pm_fehler = probe[probe.index("`FEHLER pm-claw digest`"):probe.index("`FEHLER sales kontakt lesen`")]
+    stand_nr, bau_nr = schritt("<pm-claw-ordner>/docker-compose.yml") + 1, schritt("build pm-mcp") + 1
+    assert f"Schritt {stand_nr} und {bau_nr}: Stand zu alt oder nicht neu gebaut" in pm_fehler
+    assert "Voraussetzung oben" in pm_fehler
+    url_nr, up_nr = schritt("ABRECHNUNG_PM_URL=") + 1, schritt("up -d --no-deps abrechnung") + 1
+    assert f"(Schritt {url_nr} oder {up_nr} fehlt)" in probe
     kopf = " ".join(_abschnitte()["Lesewege"].split("\n1. ")[0].split())
     assert "Migration 002" in kopf and "„Rückweg“" in kopf and "Stufe 5" in kopf
+    # Voraussetzung: pm-claw auf einem Stand mit der Rolle `abrechnung`, pm-mcp daraus gebaut.
+    assert "Voraussetzung für pm-claw" in kopf and "Stand mit der Rolle `abrechnung`" in kopf
+    assert "pm-claw `main` nach dem Merge von Teil B" in kopf and "`<voriger-pm-claw-stand>`" in kopf
+    assert f"pm-mcp wird aus diesem Stand gebaut (Schritt {bau_nr})" in kopf
+    assert f"Schritt {stand_nr} prüft den Stand, bevor ein Token entsteht" in kopf
+    # Verweise aus den offenen Punkten zeigen auf die richtigen Schritte.
+    offen = " ".join(_abschnitte()["Nicht geprüft, offene Punkte"].split())
+    assert f"(Lesewege, Schritt {schritt('`401`') + 1})" in offen
+    assert f"Vor Lesewege, Schritt {schritt('laufzeit/pm-token') + 1} muss" in offen
 
 
 def test_runbook_prueft_die_isolation_der_dienst_rolle_vor_dem_start() -> None:
