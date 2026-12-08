@@ -724,6 +724,44 @@ def szene_pruefen(szene: dict, auftragstext: str, kontext: Kontext, konzepttext:
     return fehler
 
 
+def vorlagen_folge(szene: dict) -> list[str]:
+    """Die `vorlage`-Werte der Bildschritte einer Szene, in ihrer Reihenfolge; leer ohne lesbaren Bildplan."""
+    bild = szene.get("bild") if isinstance(szene, dict) else None
+    schritte = bild.get("schritte") if isinstance(bild, dict) else None
+    if not isinstance(schritte, list):
+        return []
+    return [st["vorlage"] for st in schritte if isinstance(st, dict) and isinstance(st.get("vorlage"), str)]
+
+
+VIELFALT_BLOCK, VIELFALT_VORLAGEN = 4, 4    # ab so vielen Szenen im Block so viele verschiedene Vorlagen
+
+
+def video_pruefen(szenen: dict[int, dict], vorher: list[str] | None = None,
+                  ziel_woerter: int | None = None) -> dict[int, list[str]]:
+    """Pruefung ueber alle bestandenen Szenen eines Blocks ({nr: szene}): Abwechslung der Vorlagen. `vorher` ist
+    die Vorlagen-Folge der Szene direkt vor dem Block (oder None). `ziel_woerter` ist fuer die Laenge des ganzen
+    Videos vorgesehen und wird noch nicht benutzt. Rueckgabe: nur Szenen mit Fehlern. Die Saetze beginnen mit
+    "Das Bild", damit der Arbeiter sie als Bildproblem einordnet."""
+    fehler: dict[int, list[str]] = {}
+    folgen = {nr: vorlagen_folge(s) for nr, s in sorted(szenen.items())}
+    davor = (min(folgen) - 1, list(vorher)) if folgen and vorher else None
+    for nr, folge in folgen.items():
+        if len(set(folge)) == 1:
+            fehler.setdefault(nr, []).append(f"Das Bild nutzt nur die Vorlage {folge[0]}; nimm mindestens zwei "
+                                             "verschiedene.")
+        if folge and davor and folge == davor[1]:
+            fehler.setdefault(nr, []).append(f"Das Bild hat dieselbe Folge von Vorlagen wie Szene {davor[0]} "
+                                             f"({', '.join(folge)}); wähle eine andere.")
+        davor = (nr, folge)
+    vorlagen = list(dict.fromkeys(v for folge in folgen.values() for v in folge))
+    if len(folgen) >= VIELFALT_BLOCK and len(vorlagen) < VIELFALT_VORLAGEN:
+        satz = (f"Das Bild: im ganzen Video kommen nur {len(vorlagen)} Vorlagen vor ({', '.join(vorlagen)}); "
+                "nutze auch zahl, zitat oder vergleich, wo das Material es hergibt.")
+        for nr in folgen:
+            fehler.setdefault(nr, []).append(satz)
+    return fehler
+
+
 def belege_grenzen(belege: list) -> list[str]:
     """Fehlersaetze, wenn Belege die Grenzen der API (werkbank_grenzen) sprengen. Die Saetze beginnen fest mit
     GRENZE_VIELE / GRENZE_AUSSAGE / GRENZE_QUELLE; daran erkennt der Arbeiter die Art des Problems."""

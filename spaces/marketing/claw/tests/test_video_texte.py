@@ -824,3 +824,50 @@ def test_rangfolge_waehlt_nach_wunsch_und_bisheriger_gliederung(wunsch, bisherig
     assert [n for n, t in alle.items() if t in nutzer] == [erwartet]
     if wunsch and not bisherige:
         assert "bleiben wie dort" not in nutzer
+
+
+# --- Pruefung ueber alle Szenen eines Blocks ---------------------------------------------------
+
+def _folge(nr, *vorlagen):
+    return SZENE(nr=nr, bild={"schritte": [{"vorlage": v, "ab_satz": i} for i, v in enumerate(vorlagen)]})
+
+
+def test_vorlagen_folge_liest_die_vorlagen_der_schritte():
+    assert video_texte.vorlagen_folge(_folge(1, "titel", "zahl", "titel")) == ["titel", "zahl", "titel"]
+    assert video_texte.vorlagen_folge({"nr": 2, "bild": None}) == []
+
+
+def test_video_pruefen_findet_gleiche_folge():
+    szenen = {n: _folge(n, "titel", "stichpunkte", "titel") for n in (1, 2, 3)}
+    fehler = video_texte.video_pruefen(szenen)
+    assert sorted(fehler) == [2, 3]
+    assert fehler[2] == ["Das Bild hat dieselbe Folge von Vorlagen wie Szene 1 (titel, stichpunkte, titel); "
+                         "wähle eine andere."]
+    assert fehler[3] == ["Das Bild hat dieselbe Folge von Vorlagen wie Szene 2 (titel, stichpunkte, titel); "
+                         "wähle eine andere."]
+
+
+def test_video_pruefen_eine_vorlage():
+    fehler = video_texte.video_pruefen({1: _folge(1, "stichpunkte", "stichpunkte")})
+    assert fehler == {1: ["Das Bild nutzt nur die Vorlage stichpunkte; nimm mindestens zwei verschiedene."]}
+
+
+def test_video_pruefen_wenig_vorlagen_im_block():
+    szenen = {1: _folge(1, "titel", "stichpunkte"), 2: _folge(2, "agenda", "stichpunkte"),
+              3: _folge(3, "titel", "stichpunkte"), 4: _folge(4, "agenda", "titel")}
+    satz = ("Das Bild: im ganzen Video kommen nur 3 Vorlagen vor (titel, stichpunkte, agenda); nutze auch zahl, "
+            "zitat oder vergleich, wo das Material es hergibt.")
+    assert video_texte.video_pruefen(szenen) == {n: [satz] for n in (1, 2, 3, 4)}
+
+
+def test_video_pruefen_abwechslungsreich_ohne_fehler():
+    szenen = {1: _folge(1, "titel", "stichpunkte"), 2: _folge(2, "zahl", "zitat"),
+              3: _folge(3, "vergleich", "stichpunkte"), 4: _folge(4, "zitat", "titel")}
+    assert video_texte.video_pruefen(szenen) == {}
+    assert video_texte.video_pruefen(szenen, vorher=["stichpunkte", "titel"], ziel_woerter=900) == {}
+
+
+def test_video_pruefen_vorher_zaehlt():
+    fehler = video_texte.video_pruefen({7: _folge(7, "zahl", "stichpunkte")}, vorher=["zahl", "stichpunkte"])
+    assert fehler == {7: ["Das Bild hat dieselbe Folge von Vorlagen wie Szene 6 (zahl, stichpunkte); "
+                          "wähle eine andere."]}
