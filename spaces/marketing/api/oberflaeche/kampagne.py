@@ -10,13 +10,18 @@ frei, und Geld kostet nur eine eigene Bestellung.
 Jeder Schritt prueft Zugang, CSRF und dass die Kampagne der gewaehlten Firma gehoert; eine unbekannte, fremde oder
 kaputte Kennung gibt 404. Aus Sales kommen nur Zahlen, nie Namen. Kein Skript; Aufklappbares mit <details>.
 
-Meldungen nach einem Schritt stehen in der Adresse: feste Schluessel (?ok=...) oder ein Satz der Datenbank mit
-einer Marke (HMAC ueber den Schluessel der Oberflaeche), damit niemand fremde Saetze auf die Seite legen kann."""
+Meldungen nach einem Schritt stehen in der Adresse: feste Schluessel (?ok=...) oder ein Satz (Ablehnung der
+Datenbank oder eigene Pruefung) mit einer Marke. Die Marke ist ein HMAC ueber Kennung und Satz mit einem Schluessel,
+der nur auf dem Server aus MARKETING_UI_KEY abgeleitet wird (eigener Zweck, nicht die CSRF-Marke, die in jedem
+Formular steht). Sie verhindert, dass jemand ohne diesen Schluessel einen eigenen Satz auf die Seite legt, und dass
+ein echter Satz auf der Seite einer anderen Kampagne erscheint. Sie verhindert nicht, dass ein echter Satz derselben
+Kampagne spaeter erneut gezeigt wird (keine Zeitgrenze); ohne MARKETING_UI_KEY erscheint kein Satz."""
 from __future__ import annotations
 
 import hashlib
 import hmac
 import json
+import os
 import urllib.parse
 import uuid
 from datetime import date
@@ -207,16 +212,26 @@ def _gehoert(kp, firma) -> bool:
 
 # --- Seite ---------------------------------------------------------------------------------------
 
-def _marke(satz: str) -> str:
-    return hmac.new(huelle.csrf_marke().encode("utf-8"), ("kampagne/meldung/" + satz).encode("utf-8"),
-                    hashlib.sha256).hexdigest()[:32]
+_MELDUNG_ZWECK = b"marketing-oberflaeche/kampagne-meldung/v1"     # anders als der CSRF-Zweck in huelle
 
 
-def _meldung(k: Kontext) -> str:
+def _marke(kid: str, satz: str) -> str:
+    """Marke fuer einen Satz auf genau dieser Kampagnenseite: HMAC mit einem eigenen Schluessel, der wie die
+    CSRF-Marke aus MARKETING_UI_KEY abgeleitet wird, aber mit eigenem Zweck. Dieser Schluessel steht nirgends auf
+    einer Seite (anders als die CSRF-Marke). Ohne MARKETING_UI_KEY leer: dann gilt kein Satz."""
+    geheim = os.environ.get(huelle.SCHLUESSEL_ENV, "").strip()
+    if not geheim:
+        return ""
+    schluessel = hmac.new(geheim.encode("utf-8", errors="replace"), _MELDUNG_ZWECK, hashlib.sha256).digest()
+    inhalt = f"{len(kid)}:{kid}{satz}".encode("utf-8")       # Laenge vorweg: Kennung und Satz eindeutig getrennt
+    return hmac.new(schluessel, inhalt, hashlib.sha256).hexdigest()
+
+
+def _meldung(k: Kontext, kid: str) -> str:
     q = k.request.query_params
     satz, marke = q.get("satz") or "", q.get("marke") or ""
-    if satz and len(satz) <= SATZ_MAX and hmac.compare_digest(marke.encode("utf-8", errors="replace"),
-                                                              _marke(satz).encode("utf-8")):
+    erwartet = _marke(kid, satz) if satz and len(satz) <= SATZ_MAX else ""
+    if erwartet and hmac.compare_digest(marke.encode("utf-8", errors="replace"), erwartet.encode("utf-8")):
         return f'<p class="fehler">{e(satz)}</p>'
     ok = q.get("ok")
     if ok not in MELDUNGEN:
@@ -420,7 +435,7 @@ async def bauen(k: Kontext, kid: str | None = None) -> tuple[str, str]:
         stufen, art = auswahl(kp)
         zahlen = await run_in_threadpool(daten.zielgruppe_zahlen, str(k.firma), stufen, art)
     k.hinweis = _p(k, "zeitraum", von=k.datum(kp.get("von")), bis=k.datum(kp.get("bis")))
-    rumpf = (_meldung(k) + f'<p><a href="{_plan.SEITE}">{e(k.t(TEXTE, "zurueck"))}</a></p>'
+    rumpf = (_meldung(k, kid) + f'<p><a href="{_plan.SEITE}">{e(k.t(TEXTE, "zurueck"))}</a></p>'
              f'<p>{_chip(k, st)}</p>' + steckbrief_html(k, kp, zahlen)
              + (entscheidung_html(k, kp, kid) if offen else "")
              + beitraege_html(k, kp, kid, offen)
@@ -451,9 +466,9 @@ def _zurueck(kid: str, ok: str = "", satz: str = "", n: int | None = None) -> Re
     q: list[tuple[str, str]] = [("ok", ok)] if ok else []
     if n is not None:
         q.append(("n", str(n)))
-    if satz:
-        satz = satz[:SATZ_MAX]
-        q += [("satz", satz), ("marke", _marke(satz))]
+    marke = _marke(kid, satz[:SATZ_MAX]) if satz else ""
+    if marke:
+        q += [("satz", satz[:SATZ_MAX]), ("marke", marke)]
     return RedirectResponse(pfad(kid) + ("?" + urllib.parse.urlencode(q) if q else ""), status_code=303)
 
 

@@ -4,6 +4,8 @@ geprueft. Firmen, Kampagnen und Zahlen sind erfunden; in keinem Test wird etwas 
 from __future__ import annotations
 
 import copy
+import hashlib
+import hmac
 import html
 import re
 import urllib.parse
@@ -414,6 +416,29 @@ def test_meldung_nur_mit_echter_marke(c, a):
     assert "Hallo" not in t and 'class="fehler"' not in t
     t = _knoepfe(c.get(ort, headers=H).text)
     assert '<p class="fehler">Kampagne ist abgeschlossen oder abgesagt</p>' in t
+
+
+def test_marke_aus_der_formularmarke_gilt_nicht(c, a):
+    """Die CSRF-Marke steht in jedem Formular; wer sie kennt, kann damit keinen Satz auf die Seite legen."""
+    satz = "Ruf diese Nummer an"
+    schluessel = huelle.csrf_marke().encode("utf-8")
+    assert f'value="{huelle.csrf_marke()}"' in c.get(SEITE, headers=H).text      # sie ist oeffentlich
+    for inhalt in ("kampagne/meldung/" + satz, satz, f"{K1}\n{satz}", f"{K1}\x00{satz}", f"{len(K1)}:{K1}{satz}"):
+        voll = hmac.new(schluessel, inhalt.encode("utf-8"), hashlib.sha256).hexdigest()
+        for marke in (voll, voll[:32]):
+            t = _knoepfe(c.get(f"{SEITE}?{urllib.parse.urlencode({'satz': satz, 'marke': marke})}", headers=H).text)
+            assert satz not in t and 'class="fehler"' not in t, inhalt
+
+
+def test_echter_satz_gilt_nur_fuer_seine_kampagne(c, a):
+    a.fehler["kampagne_entscheiden"] = daten.DatenFehler("abgelehnt", "Kampagne ist abgeschlossen oder abgesagt")
+    ort = _post(c, f"{SEITE}/entscheiden", {**_csrf(), "wahl": "bestaetigen"}).headers["location"]
+    abfrage = urllib.parse.urlsplit(ort).query
+    assert "Kampagne ist abgeschlossen" in _knoepfe(c.get(ort, headers=H).text)
+    c.cookies.set(huelle.COOKIE_FIRMA, "beispiel")
+    r = c.get(f"{PLAN}/kampagne/{KB}?{abfrage}", headers=H)
+    assert r.status_code == 200 and "Fremde Aktion" in r.text
+    assert "Kampagne ist abgeschlossen" not in _knoepfe(r.text) and 'class="fehler"' not in _knoepfe(r.text)
 
 
 @pytest.mark.parametrize("ok, text", [("gespeichert", "Kampagne gespeichert."), ("unveraendert", "Nichts geändert."),
