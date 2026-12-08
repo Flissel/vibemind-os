@@ -23,11 +23,12 @@ die Quelle und der Klassenname. Der Rest der Abrechnung laeuft dabei weiter.
 Sales hat eigene Wege unter /v1/sales (Teil D), eingetragen ueber `sales_weg` mit der Handlung "sales",
 die es in den Rechten nicht gibt: Auf sie kommt nur der Programm-Schluessel von Sales (`Angemeldet.sales`),
 jede andere Anmeldung bekommt 403, und Sales bekommt auf jedem anderen Weg 403, beides vor dem Rumpf.
-Sales liest die festgeschriebenen Angebote eines Kontakts und traegt „Vertrag unterschrieben“ ein; ein
-Angebot, das nicht zum Kontakt gehoert, ist 404 wie ein unbekanntes. Nach dem Vertrag wird er an Auftraege
-weitergegeben (auftraege.py); ihr Ausgang steht in der Antwort und aendert nie deren 200. Bleibt sie offen,
-holt sie ein Mensch mit `POST /v1/weitergabe/{id}` nach, und mit pm-claw holt sie der Nachholer
-alle fuenf Minuten nach; `/v1/wartet` nennt offene und abgelehnte Weitergaben.
+Sales liest die festgeschriebenen Angebote eines Kontakts, holt das Druck-HTML eines Angebots mit Nummer
+(Teil E) und traegt „Vertrag unterschrieben“ ein; ein Angebot, das nicht zum Kontakt gehoert, ist 404 wie
+ein unbekanntes. Nach dem Vertrag wird er an Auftraege weitergegeben (auftraege.py); ihr Ausgang steht in
+der Antwort und aendert nie deren 200. Bleibt sie offen, holt sie ein Mensch mit `POST /v1/weitergabe/{id}`
+nach, und mit pm-claw holt sie der Nachholer alle fuenf Minuten nach; `/v1/wartet` nennt offene und
+abgelehnte Weitergaben.
 
 Start als Dienst: `python -m spaces.abrechnung.dienst`, Einstellungen siehe einstellungen.py.
 """
@@ -57,7 +58,7 @@ from spaces.abrechnung.auftraege import (ERSATZGRUND, Auftraege, AuftraegeAbgele
                                          AuftraegeNichtErreichbar, Nachholer, PmAuftraege, Weitergabe, nachholen,
                                          weitergabe_stand, weitergabe_versuchen, weitergeben)
 from spaces.abrechnung.beleg import Beleg, belege, preis_stand
-from spaces.abrechnung.druck import Aussteller, angebot_html
+from spaces.abrechnung.druck import CSP_BLATT, Aussteller, angebot_html
 from spaces.abrechnung.geld import summe, zeilenbetrag
 from spaces.abrechnung.modell import (Angebot, Einheit, Fassung, Kunde, Paket, PaketZeile, Position, Urheber,
                                       Vertrag)
@@ -87,7 +88,7 @@ from spaces.abrechnung.speicher import (
 GUELTIG_TAGE_VORGABE = 30
 VERLAUF_HOECHSTENS = 100
 RUMPF_MAX = 262144      # Bytes; mehr wird nie gelesen
-CSP_DRUCK = "default-src 'none'; style-src 'unsafe-inline'"
+CSP_DRUCK = CSP_BLATT      # derselbe Wert im Kopf der Antwort und im Blatt
 CSP_SEITE = ("default-src 'none'; style-src 'self'; script-src 'self'; connect-src 'self'; "
              "base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
 WEB = Path(__file__).resolve().parent / "web"
@@ -111,6 +112,8 @@ K4_BUDGET_S = 2.0
 WER_MAX = 100           # so viele Zeichen hat der Name des Menschen in Sales hoechstens, getrimmt
 WER_UNGUELTIG = f"wer: der Name des angemeldeten Menschen, 1 bis {WER_MAX} Zeichen."
 KONTAKT_UNGUELTIG = f"Kontakt: 1 bis {KONTAKT_REF_MAX} Zeichen."
+# Den Druck gibt es fuer Sales nur zu einem Angebot mit Nummer (Pipeline Teil E, Entscheidung 2).
+DRUCK_ERST_NACH_SENDEN = "Ein Angebot ohne Nummer gibt es für Sales nicht als Druck."
 # Die Saetze des Knopfs „Weitergabe nachholen“, wenn Auftraege nicht mitspielt. Eine Ablehnung durch pm-claw
 # traegt deren Text: f"{WEITERGABE_ABGELEHNT_VON}{text}".
 WEITERGABE_NICHT_EINGERICHTET = "Die Weitergabe an Aufträge ist nicht eingerichtet."
@@ -688,13 +691,16 @@ def app_bauen(speicher: Speicher, wer: Callable[[Request], Angemeldet], ausstell
         return _eintragen(methode, pfad, handlung, pruefung, rumpf, status, vorab)
 
     def sales_weg(methode: str, pfad: str, rumpf: type[BaseModel] | None = None, status: int = 200,
-                  ) -> Callable[[Callable[..., object]], Callable[..., object]]:
+                  abfrage: tuple[str, ...] = ()) -> Callable[[Callable[..., object]], Callable[..., object]]:
         """Wie `weg`, aber fuer Sales: angemeldet, dann Sales (sonst 403, vor 415 und vor dem Rumpf), dann
-        dieselbe Reihenfolge. Am Endpunkt steht die Handlung "sales"; die Rechte kennen sie nicht."""
-        return _eintragen(methode, pfad, "sales", pruefen_sales, rumpf, status, None)
+        dieselbe Reihenfolge. Am Endpunkt steht die Handlung "sales"; die Rechte kennen sie nicht. `abfrage`
+        nennt Pflicht-Parameter der Adresse (`?name=`): Jeder muss genau einmal da sein (sonst 422), der Weg
+        bekommt ihn als Text unter seinem Namen."""
+        return _eintragen(methode, pfad, "sales", pruefen_sales, rumpf, status, None, abfrage)
 
     def _eintragen(methode: str, pfad: str, handlung: str, pruefung: Callable[[Request], Awaitable[Angemeldet]],
                    rumpf: type[BaseModel] | None, status: int, vorab: Callable[..., None] | None,
+                   abfrage: tuple[str, ...] = (),
                    ) -> Callable[[Callable[..., object]], Callable[..., object]]:
         def eintragen(funktion: Callable[..., object]) -> Callable[..., object]:
             async def endpunkt(request: Request) -> Response:
@@ -702,6 +708,11 @@ def app_bauen(speicher: Speicher, wer: Callable[[Request], Angemeldet], ausstell
                 if methode in ("POST", "PUT") and not _ist_json(request):
                     return _fehler(415, "Der Rumpf muss JSON sein.")
                 werte: dict[str, object] = dict(request.path_params)
+                for name in abfrage:
+                    genannt = request.query_params.getlist(name)
+                    if len(genannt) != 1:
+                        return _fehler(422, "Die Anfrage ist ungültig.")
+                    werte[name] = genannt[0]
                 if vorab is not None:
                     await run_in_threadpool(vorab, ich, **werte)
                 if rumpf is not None:
@@ -734,6 +745,10 @@ def app_bauen(speicher: Speicher, wer: Callable[[Request], Angemeldet], ausstell
         a = angebot_von(ich, angebot_id)
         if a.von_mensch_bearbeitet and not darf(ich.urheber.art, "preis_abweichen"):
             raise Verboten(MENSCHEN_ENTWURF)
+
+    def blatt_von(a: Angebot, k: Kunde | None) -> str:
+        """Die Druckansicht von `a`; `k` ist sein Kunde (None bei einem Angebot an ein Projekt)."""
+        return angebot_html(a, aussteller, k.rechnungsname if k else "", k.anschrift if k else "")
 
     def kunde_von(ich: Angemeldet, a: Angebot) -> Kunde | None:
         """Der Kunde des Angebots; None bei einem Angebot an ein Projekt."""
@@ -800,9 +815,7 @@ def app_bauen(speicher: Speicher, wer: Callable[[Request], Angemeldet], ausstell
     @weg("GET", "/v1/angebote/{angebot_id}/druck", "lesen")
     def druck(ich: Angemeldet, jetzt: datetime, angebot_id: str) -> Response:
         a = angebot_von(ich, angebot_id)
-        k = kunde_von(ich, a)
-        blatt = angebot_html(a, aussteller, k.rechnungsname if k else "", k.anschrift if k else "")
-        return HTMLResponse(blatt, headers={"Content-Security-Policy": CSP_DRUCK})
+        return HTMLResponse(blatt_von(a, kunde_von(ich, a)), headers={"Content-Security-Policy": CSP_DRUCK})
 
     @weg("GET", "/v1/wartet", "lesen")
     def wartet(ich: Angemeldet, jetzt: datetime) -> list[dict[str, object]]:
@@ -1092,6 +1105,22 @@ def app_bauen(speicher: Speicher, wer: Callable[[Request], Angemeldet], ausstell
         weitergabe = weitergabe_nach_vertrag(ich.org, v, a, urheber, jetzt)
         return {"vertrag": _sales_vertrag_bild(v, weitergabe), "nummer": a.nummer or "",
                 "kunde": {"rechnungsname": k.rechnungsname}, "weitergabe": weitergabe}
+
+    @sales_weg("GET", "/v1/sales/angebote/{angebot_id}/druck", abfrage=("kontakt_ref",))
+    def sales_druck(ich: Angemeldet, jetzt: datetime, angebot_id: str, kontakt_ref: str) -> Response:
+        """Das Druck-HTML eines Angebots fuer Sales (Pipeline Teil E), dasselbe Blatt wie `druck`. Erst der
+        Kontakt (422), dann Angebot und Kontakt (404, fremd wie unbekannt; Entscheidung 1), dann die Nummer
+        (409 ohne: Entwurf und verworfen; Entscheidung 2). `no-store`: Das Blatt traegt Preise."""
+        kontakt = _kontakt_pruefen(kontakt_ref)
+        a = angebot_von(ich, angebot_id)
+        nach_id = {k.id: k for k in speicher.kunden(ich.org)}
+        if not gehoert_zu_kontakt(a, nach_id, kontakt):
+            raise NichtGefunden(ANGEBOT_FEHLT)
+        if a.nummer is None:
+            raise Gesperrt(DRUCK_ERST_NACH_SENDEN)
+        k = None if a.kunde_id is None else nach_id.get(a.kunde_id)
+        return HTMLResponse(blatt_von(a, k), headers={"Content-Security-Policy": CSP_DRUCK,
+                                                      "Cache-Control": "no-store"})
 
     # --- Seiten: leere Huellen; offen ohne `wer`, sonst mit derselben Pruefung wie /v1 ----------
     async def datei(request: Request, name: str) -> FileResponse:

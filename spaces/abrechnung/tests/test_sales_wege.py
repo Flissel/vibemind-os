@@ -158,7 +158,8 @@ def test_sales_wege_tragen_die_handlung_sales(w):
     wege = {r.path: getattr(r.endpoint, "handlung", None) for r in w.app.routes
             if isinstance(r, APIRoute) and r.path.startswith("/v1/sales/")}
     assert wege == {"/v1/sales/kontakte/{kontakt_ref}/angebote": "sales",
-                    "/v1/sales/angebote/{angebot_id}/vertrag": "sales"}
+                    "/v1/sales/angebote/{angebot_id}/vertrag": "sales",
+                    "/v1/sales/angebote/{angebot_id}/druck": "sales"}
 
 
 # --- Angebote eines Kontakts ------------------------------------------------------------------------

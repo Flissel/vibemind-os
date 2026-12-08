@@ -798,17 +798,19 @@ def test_kennung_nicht_in_antworten():
     for route in kennung_app.routes:
         if isinstance(route, APIRoute) and route.path.startswith("/v1") and "GET" in route.methods:
             # Die Sales-Wege liest nur Sales (mit seiner Kennung), alle anderen lesen Mensch und Agent.
+            # Sales liest nur Angebote seines Kontakts (lead-1): das Folgeangebot an das Projekt.
             von_sales = route.path.startswith("/v1/sales/")
-            pfad = (route.path.replace("{angebot_id}", a["id"]).replace("{slug}", "probe-projekt")
-                    .replace("{kontakt_ref}", "lead-1" if von_sales else KONTAKT))
+            pfad = (route.path.replace("{angebot_id}", folge["id"] if von_sales else a["id"])
+                    .replace("{slug}", "probe-projekt").replace("{kontakt_ref}", "lead-1" if von_sales else KONTAKT))
             for client in ((sa,) if von_sales else (m, ag)):
-                r = client.get(pfad)
+                r = client.get(pfad, params={"kontakt_ref": "lead-1"} if von_sales else None)
                 assert r.status_code == 200, pfad
                 antworten.append(r)
             gelesen.add(route.path)
     assert {"/v1/ich", "/v1/verlauf", "/v1/angebote/{angebot_id}", "/v1/angebote/{angebot_id}/druck",
             "/v1/vertraege", "/v1/quellen/projekte/{slug}", "/v1/quellen/kontakte/{kontakt_ref}",
-            "/v1/quellen/kontakte/{kontakt_ref}/mails", "/v1/sales/kontakte/{kontakt_ref}/angebote"} <= gelesen
+            "/v1/quellen/kontakte/{kontakt_ref}/mails", "/v1/sales/kontakte/{kontakt_ref}/angebote",
+            "/v1/sales/angebote/{angebot_id}/druck"} <= gelesen
     assert [v["unterschrieben_von"] for v in m.get("/v1/vertraege").json()] == [
         {"name": "Probe Mensch", "art": "mensch"}, {"name": "Fenja", "art": "mensch"}]
 
@@ -2433,3 +2435,119 @@ def test_main_mit_echtem_nachholer_haelt_ihn_an(umgebung, ersetzt, monkeypatch):
     assert dienst.main([]) == 0
     assert laeuft == [True]
     assert not [f for f in threading.enumerate() if f.name == "weitergabe-nachholer" and f.is_alive()]
+
+
+# --- Pipeline Teil E, Aufgabe 1: Sales holt das Druck-HTML eines gesendeten Angebots ----------------
+
+_DRUCK_ERST_NACH_SENDEN = "Ein Angebot ohne Nummer gibt es für Sales nicht als Druck."
+_FEHLT = {"fehler": "Angebot nicht gefunden."}
+
+
+def _sales_druck(angebot_id: str, kontakt: str | None = "lead-1", art: str = "sales"):
+    weg = f"/v1/sales/angebote/{angebot_id}/druck"
+    return c(art).get(weg, params=None if kontakt is None else {"kontakt_ref": kontakt})
+
+
+def gesendetes_projekt(kontakt: str = "lead-1") -> dict:
+    """Ein Angebot an das Projekt `probe-projekt` mit dem Sales-Kontakt `kontakt`, gesendet vom Menschen."""
+    m = c("mensch")
+    a = m.post("/v1/angebote", json={**_PROJEKT, "kontakt_ref": kontakt})
+    assert a.status_code == 201, a.text
+    g = m.post(f"/v1/angebote/{a.json()['id']}/senden", json={"version": a.json()["version"], **_EMPFAENGER})
+    assert g.status_code == 200, g.text
+    return g.json()
+
+
+def gesendet_an_kunden_mit_kontakt(kontakt: str = "lead-2") -> dict:
+    """Ein Angebot an einen Kunden, der den Sales-Kontakt `kontakt` traegt (Folgeauftrag), gesendet."""
+    m = c("mensch")
+    k = m.post("/v1/kunden", json={**_KUNDE_NEU, "rechnungsname": "Folge GmbH", "kontakt_ref": kontakt})
+    assert k.status_code == 201, k.text
+    a = m.post("/v1/angebote", json={"kunde_id": k.json()["id"], "zeilen": _ZEILE})
+    assert a.status_code == 201, a.text
+    g = m.post(f"/v1/angebote/{a.json()['id']}/senden",
+               json={"version": a.json()["version"], "kunde_version": k.json()["version"]})
+    assert g.status_code == 200, g.text
+    return g.json()
+
+
+def test_sales_druck_gesendet():
+    g = gesendetes_projekt()
+    r = _sales_druck(g["id"])
+    assert r.status_code == 200, r.text
+    assert r.headers["content-type"] == "text/html; charset=utf-8"
+    assert r.headers["content-security-policy"] == dienst.CSP_DRUCK == "default-src 'none'; style-src 'unsafe-inline'"
+    assert r.headers["cache-control"] == "no-store"
+    assert g["nummer"] in r.text and "Probe GmbH" in r.text
+    # Inhalt wie die Druckansicht der Abrechnung
+    assert r.text == c("mensch").get(f"/v1/angebote/{g['id']}/druck").text
+
+
+def test_sales_druck_kunden_angebot_ueber_kontakt():
+    g = gesendet_an_kunden_mit_kontakt("lead-2")
+    r = _sales_druck(g["id"], "lead-2")
+    assert r.status_code == 200, r.text
+    assert g["nummer"] in r.text and "Folge GmbH" in r.text
+
+
+def test_sales_druck_fremder_kontakt_404():
+    g = gesendet_an_kunden_mit_kontakt("lead-2")
+    fremd_ = _sales_druck(g["id"], "lead-9")
+    unbekannt = _sales_druck("0" * 32, "lead-2")
+    assert (fremd_.status_code, fremd_.json()) == (404, _FEHLT)
+    assert (unbekannt.status_code, unbekannt.json()) == (404, _FEHLT)
+    assert fremd_.content == unbekannt.content
+    # Auch ein Angebot an ein Projekt mit anderem Kontakt ist fremd.
+    p = gesendetes_projekt("lead-1")
+    assert (_sales_druck(p["id"], "lead-2").status_code, _sales_druck(p["id"], "lead-2").json()) == (404, _FEHLT)
+
+
+def test_sales_druck_entwurf_409():
+    m = c("mensch")
+    entwurf = m.post("/v1/angebote", json=_PROJEKT).json()
+    weg = m.post("/v1/angebote", json=_PROJEKT).json()
+    assert m.post(f"/v1/angebote/{weg['id']}/verwerfen", json={}).status_code == 200
+    for a in (entwurf, weg):
+        r = _sales_druck(a["id"])
+        assert (r.status_code, r.json()) == (409, {"fehler": _DRUCK_ERST_NACH_SENDEN}), a["id"]
+    assert dienst.DRUCK_ERST_NACH_SENDEN == _DRUCK_ERST_NACH_SENDEN
+
+    angenommen = angenommenes_projekt()
+    abgelehnt = gesendetes_projekt()
+    assert m.post(f"/v1/angebote/{abgelehnt['id']}/entscheidung", json={"stand": "abgelehnt",
+                                                                       "grund": "Probe"}).status_code == 200
+    zurueck = gesendetes_projekt()
+    assert m.post(f"/v1/angebote/{zurueck['id']}/zurueckziehen", json={"grund": "Probe"}).status_code == 200
+    for a in (angenommen, abgelehnt, zurueck):
+        r = _sales_druck(a["id"])
+        assert r.status_code == 200, (a["id"], r.text)
+        assert a["nummer"] in r.text
+    assert "Zurückgezogen am" in _sales_druck(zurueck["id"]).text
+
+
+def test_sales_druck_ohne_kontakt_422():
+    g = gesendetes_projekt()
+    ohne = _sales_druck(g["id"], None)
+    assert (ohne.status_code, ohne.json()) == (422, {"fehler": "Die Anfrage ist ungültig."})
+    for kontakt in ("", "x" * 101):
+        r = _sales_druck(g["id"], kontakt)
+        assert (r.status_code, r.json()) == (422, {"fehler": dienst.KONTAKT_UNGUELTIG}), kontakt
+    # Zweimal genannt ist nicht eindeutig.
+    zweimal = c("sales").get(f"/v1/sales/angebote/{g['id']}/druck?kontakt_ref=lead-1&kontakt_ref=lead-9")
+    assert zweimal.status_code == 422
+    # Die Pruefung des Kontakts kommt vor dem Lesen: auch zu einem unbekannten Angebot 422, nicht 404.
+    assert _sales_druck("0" * 32, "").status_code == 422
+
+
+def test_sales_druck_nur_sales():
+    g = gesendetes_projekt()
+    for art in ("mensch", "agent", "fremd", "kollegin"):
+        r = _sales_druck(g["id"], art=art)
+        assert (r.status_code, r.json()) == (403, _VERBOTEN), art
+    assert nicht_angemeldet().get(f"/v1/sales/angebote/{g['id']}/druck",
+                                  params={"kontakt_ref": "lead-1"}).status_code == 401
+    # Teil Ds Sperre gilt auch hier: der Sales-Schluessel kommt nicht auf den Druck der Abrechnung.
+    r = c("sales").get(f"/v1/angebote/{g['id']}/druck")
+    assert (r.status_code, r.json()) == (403, _VERBOTEN)
+    routen = {r.path: getattr(r.endpoint, "handlung", None) for r in app.routes if isinstance(r, APIRoute)}
+    assert routen["/v1/sales/angebote/{angebot_id}/druck"] == "sales"
