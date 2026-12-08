@@ -314,8 +314,12 @@ dieser Abschnitt entfällt. Der Claim von oben gilt auch hier (Mini-PC, Supabase
 Schritt 2 bis Schritt 7 ist die Abrechnung nicht erreichbar. Die Datei 002 prüft zuerst und bricht ab, ehe sie etwas
 ändert, wenn 002 schon eingespielt ist oder ein Sales-Kontakt in einer Organisation bei zwei Kunden steht. Der Weg
 zurück steht unter „Rückweg“ (der vierte bis sechste Punkt). Das Abbild dieses Stands braucht auch 003: Schritt 4
-spielt darum nach 002 gleich `db/003_vertrag_weitergabe.sql` ein. Sales und die Weitergabe an Aufträge kommen erst mit
-„Migration 003 und Sales-Anbindung“ (dort ab Schritt 8, nach den Lesewegen); deren Rückweg geht vor dem von 002.
+spielt darum nach 002 gleich `db/003_vertrag_weitergabe.sql` ein; der Rückweg von 003 geht dann vor dem von 002. Die
+Weitergabe an Aufträge beginnt, sobald dieses Abbild läuft und die Lesewege `ABRECHNUNG_PM_URL` gesetzt haben: Dann
+startet der Nachholer. Solange pm-claw den Stand aus „Migration 003 und Sales-Anbindung“, Schritt 1 noch nicht hat,
+bleibt jede Weitergabe offen und hinterlässt nur eine Zeile im Log; das ist harmlos, endgültig abgelehnt wird so nichts.
+Gleich nach jenem Schritt 1 meldet der Nachholer den ganzen Rückstand nach, also jeden Vertrag zu einem Angebot an ein
+Projekt, mit je einem Telegram aus pm-claw. Sales kommt erst mit „Migration 003 und Sales-Anbindung“ ab Schritt 8.
 
 1. **Eigenes Ja des Betreibers:** Code des neuen Stands auf den Mini-PC bringen, am PC im `<ZWEIG-CHECKOUT>` auf dem
    neuen `<commit>`:
@@ -339,8 +343,9 @@ spielt darum nach 002 gleich `db/003_vertrag_weitergabe.sql` ein. Sales und die 
    geändert. Meldet sie „schon eingespielt“, ist 002 schon da. Meldet sie „doppelte Sales-Kontakte“, steht in einer
    Organisation ein Sales-Kontakt bei zwei Kunden. In beiden Fällen anhalten, klären und den Dienst mit
    `<voriger-Tag>` wieder starten (Rückweg, sechster Punkt). Steht 002, danach ebenso
-   `<psql> < db/003_vertrag_weitergabe.sql`, mit derselben Erwartung; bricht 003 ab, hat es nichts geändert, dann
-   anhalten und klären.
+   `<psql> < db/003_vertrag_weitergabe.sql`, mit derselben Erwartung. Bricht 003 ab, hat es nichts geändert; dann
+   ebenso anhalten, klären und den Dienst mit `<voriger-Tag>` wieder starten (Rückweg, sechster Punkt). 002 bleibt
+   dabei eingespielt; soll es zurück, gilt der fünfte Punkt unter „Rückweg“.
 5. **Rechte prüfen:** der Befehl aus Stufe 2, Schritt 4. Erwartung genau wie dort, also für `abrechnung_dienst` neu
    `vertrag` mit `INSERT,SELECT` und keine Zeile für `anon`, `authenticated` oder `PUBLIC`. Steht dort mehr,
    anhalten und klären. Dieser Schritt liest nur und ändert nichts.
@@ -357,10 +362,13 @@ spielt darum nach 002 gleich `db/003_vertrag_weitergabe.sql` ein. Sales und die 
    solange es keinen Vertrag gibt. Nach Stufe 4 und ohne Vertrag sind das vierundzwanzig Zeilen mit `ok`, diese eine
    Zeile mit `OFFEN` und `Rückgabe 3`; sobald es einen Vertrag gibt, siebenundzwanzig Zeilen mit `ok` und
    `Rückgabe 0`. Steht dort irgendein `FEHLER`: anhalten und klären. `FEHLER schema_002 eingespielt` heißt, Schritt 4
-   hat 002 nicht eingespielt, `FEHLER schema_003 eingespielt`, er hat 003 nicht eingespielt. Führt das Klären
-   nicht weiter, gelten unter „Rückweg“ die drei Punkte der Migration 002 (vierter bis sechster): Dienst anhalten, 002
-   zurücknehmen, vorigen Stand starten; bei `FEHLER schema_002 eingespielt` nur der vierte und der sechste, denn dann
-   gibt es kein 002 zurückzunehmen.
+   hat 002 nicht eingespielt, `FEHLER schema_003 eingespielt`, er hat 003 nicht eingespielt. Führt das Klären nicht
+   weiter und ist 003 eingespielt, zuerst unter „Rückweg der Migration 003 und der Sales-Anbindung“ die beiden
+   Punkte, die den Dienst anhalten und 003 zurücknehmen; die Datei 002 verweigert sich sonst. Danach gelten unter
+   „Rückweg“ die drei Punkte der Migration 002 (vierter bis sechster): Dienst anhalten (steht er schon, entfällt das),
+   002 zurücknehmen, vorigen Stand starten. Bei `FEHLER schema_003 eingespielt` entfällt der Rückweg von 003, es
+   bleiben diese drei Punkte; bei `FEHLER schema_002 eingespielt` nur der vierte und der sechste, denn dann gibt es
+   weder 002 noch 003 zurückzunehmen.
 9. **Eigenes Ja des Betreibers:** Rauchprobe im laufenden Container:
    `docker exec abrechnung python -m spaces.abrechnung.deploy.rauchprobe` zeigt vier Zeilen mit `ok`. Auf den Stufen
    `aus` und `melden` zeigt `docker exec abrechnung python -m spaces.abrechnung.deploy.rauchprobe --mit-schluessel`
@@ -499,7 +507,8 @@ unterschrieben“ ein, und die Abrechnung gibt den Vertrag an Aufträge (pm-claw
 nur die Wege unter `/v1/sales/`, keinen anderen und keine Seite. Jeder Schritt ändert etwas im Betrieb und braucht
 sein eigenes Ja; das gilt auch für jeden Punkt des Rückwegs. Der Claim von oben gilt auch hier, dazu für pm-claw
 (`<pm-claw-ordner>`), sales-claw und die App. Von Schritt 3 bis Schritt 6 ist die Abrechnung nicht erreichbar. Wer
-003 schon mit Stufe 2 oder Migration 002 eingespielt hat, lässt Schritt 2 bis 7 aus. Der Weg zurück steht unter
+003 schon mit Stufe 2 oder Migration 002 eingespielt hat, lässt Schritt 2 bis 7 aus; der Nachholer meldet dann gleich
+nach Schritt 1 den Rückstand an Aufträge, mit je einem Telegram aus pm-claw (siehe Schritt 6). Der Weg zurück steht unter
 „Rückweg der Migration 003 und der Sales-Anbindung“.
 
 Platzhalter dieses Abschnitts:
@@ -572,9 +581,11 @@ Platzhalter dieses Abschnitts:
    (`https://<TAILNET-NAME>:8173/verwaltung`, als Betreiber angemeldet) in der Organisation `<kurzname>` unter
    „Schlüssel“ mit „+ Schlüssel anlegen“ einen Schlüssel „Sales“ ohne Mitglied anlegen und danach in seiner Zeile
    als eigene Bereiche nur `abrechnung` wählen und speichern. Der Klartext erscheint nur einmal. Er geht direkt als
-   Datei auf den Rechner von sales-claw und nie in ein Log, ein Ticket, einen Chat oder auf eine Kommandozeile: dort
-   `sudo sh -c 'umask 377; cat > <pfad>' && sudo chown <sales-ui-uid> <pfad>`, den Klartext einfügen und mit Strg-D
-   abschließen. Die Datei hat dann Modus 400 und gehört der UID des Containers sales-ui:
+   Datei auf den Rechner von sales-claw und nie in ein Log, ein Ticket, einen Chat, auf eine Kommandozeile oder in den
+   Scrollback des Terminals. Dort zuerst `sudo -v` (damit keine Frage nach dem Passwort dazwischenkommt), dann
+   `read -rs schluessel && printf '%s' "$schluessel" | sudo sh -c 'umask 377; cat > <pfad>' && sudo chown <sales-ui-uid> <pfad>; unset schluessel`:
+   `read -rs` zeigt den eingefügten Klartext nicht an, Eingabe mit der Eingabetaste abschließen; `printf` ist in die
+   Shell eingebaut, der Wert steht so auf keiner Kommandozeile; `unset` löscht ihn danach. Die Datei hat dann Modus 400 und gehört der UID des Containers sales-ui:
    `sudo stat -c '%a %u %s' <pfad>` zeigt `400`, `<sales-ui-uid>` und mehr als null Bytes. Den angezeigten Klartext
    danach schließen; gespeichert ist beim Zugangsdienst nur sein Fingerabdruck.
 9. **Eigenes Ja des Betreibers:** die Kennung des Schlüssels in der Abrechnung eintragen. Die Kennung ist das Feld
@@ -608,9 +619,11 @@ Platzhalter dieses Abschnitts:
 
 ## Rückweg der Migration 003 und der Sales-Anbindung
 
-Von hinten nach vorn, jeder Punkt für sich und jeder mit eigenem Ja. Diese Punkte kommen vor denen unter „Rückweg“:
-Der Rückweg von 002 weigert sich, solange 003 eingespielt ist. Wer nur Sales trennen will, geht die ersten beiden
-Punkte; 003 und die Weitergabe an Aufträge bleiben dann, und der Dienst läuft weiter.
+Von hinten nach vorn, jeder Punkt für sich und jeder mit eigenem Ja. Ein Punkt, dessen Schritt nie erreicht wurde,
+entfällt; kam 003 mit Stufe 2 oder Migration 002 und wurde Sales nie angeschlossen, entfallen die ersten beiden.
+Diese Punkte kommen vor denen unter „Rückweg“: Der Rückweg von 002 weigert sich, solange 003 eingespielt ist. Wer nur
+Sales trennen will, geht die ersten beiden Punkte; 003 und die Weitergabe an Aufträge bleiben dann, und der Dienst
+läuft weiter.
 
 - **Eigenes Ja des Betreibers:** Sales trennen, auf dem Rechner von sales-claw: in der `.env` des Basis-Ladens die
   Zeilen `ABRECHNUNG_URL=` und `ABRECHNUNG_SCHLUESSEL_HOST=` entfernen und den Container sales-ui nach der Anleitung
@@ -631,10 +644,10 @@ Punkte; 003 und die Weitergabe an Aufträge bleiben dann, und der Dienst läuft 
   meldet der Nachholer alle Verträge zu Angeboten an ein Projekt noch einmal, und Aufträge antwortet bei gleicher
   Nummer mit `neu: false`, ohne neue Aktivität und ohne Telegram. Ein Rückweg, der sich wie der von 002 weigerte,
   wäre nach der ersten Weitergabe unbrauchbar. Die Sicherung aus „Migration 003 und Sales-Anbindung“, Schritt 4
-  bleibt liegen.
+  (oder, kam 003 mit Migration 002, die aus Migration 002, Schritt 3) bleibt liegen.
 - **Eigenes Ja des Betreibers:** Abbild des vorigen Stands starten:
   `ABRECHNUNG_TAG=<voriger-Tag> docker compose up -d --no-deps abrechnung` (`<voriger-Tag>` aus „Migration 003 und
-  Sales-Anbindung“, Schritt 3). Danach mit der Rauchprobe wie in Migration 002, Schritt 9 prüfen, ob er läuft.
+  Sales-Anbindung“, Schritt 3, oder, kam 003 mit Migration 002, aus Migration 002, Schritt 2). Danach mit der Rauchprobe wie in Migration 002, Schritt 9 prüfen, ob er läuft.
 - **Eigenes Ja des Betreibers:** pm-claw: Die Spalte bleibt, ebenso das Werkzeug, das die Abrechnung ruft; ohne die
   Abrechnung sind beide harmlos (die Spalte bleibt leer, das Werkzeug ruft niemand). Nur wer pm-mcp trotzdem auf den
   vorigen Stand bringen will: `<pm-claw-ordner>` zurück auf `<voriger-pm-claw-stand>` bringen und mit
