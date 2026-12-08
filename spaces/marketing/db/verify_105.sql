@@ -331,21 +331,24 @@ END $$;
 
 -- 10: video_sales_behaelt (Rueckfrage vor dem Loeschen) listet genau die Reels, fuer die video_loeschen danach
 -- sales_behaelt = true meldet: Auftragsbuch und Versandauftrag, auch archiviert; nicht laufende Reels, nicht
--- Auftragsbuch abgebrochen, nicht die andere Firma; leere Firma -> []; PUBLIC darf beide Funktionen nicht
+-- Auftragsbuch abgebrochen, nicht die andere Firma; leere Firma -> []; PUBLIC darf beide Funktionen nicht.
+-- Eigener Probe-Laden: die Tagesgrenze im Auftragsbuch (5 je Absender und Laden) zaehlt Abschnitt 6 mit.
 DO $$
-DECLARE a1 uuid; a2 uuid; a3 uuid; buch uuid; buch2 uuid; versand uuid; frei uuid; laeuft uuid; abgebr uuid;
-        fremd uuid; l jsonb; r jsonb; z record; n int := 0; rolle text; f text;
+DECLARE a1 uuid; a2 uuid; a3 uuid; a4 uuid; buch uuid; buch2 uuid; buch3 uuid; versand uuid; frei uuid;
+        laeuft uuid; abgebr uuid; fremd uuid; l jsonb; r jsonb; z record; n int := 0; rolle text; f text;
 BEGIN
   DELETE FROM marketing.video_auftraege WHERE mandant IN ('p105a', 'p105b');
   l := marketing.video_sales_behaelt('p105b');
   IF l IS DISTINCT FROM '[]'::jsonb THEN RAISE EXCEPTION '105.10: leere Firma %', l; END IF;
   l := marketing.video_sales_behaelt(NULL);
   IF l IS DISTINCT FROM '[]'::jsonb THEN RAISE EXCEPTION '105.10: Firma NULL %', l; END IF;
-  a1 := auftrag.anlegen('sales', 'marketing', 'p105a', 'p105a', 'reel', '{"thema":"Probe drei"}');
-  a2 := auftrag.anlegen('sales', 'marketing', 'p105a', 'p105a', 'reel', '{"thema":"Probe vier"}');
-  a3 := auftrag.anlegen('sales', 'marketing', 'p105a', 'p105a', 'reel', '{"thema":"Probe fuenf"}');
+  a1 := auftrag.anlegen('sales', 'marketing', 'p105-laden10', 'p105a', 'reel', '{"thema":"Probe drei"}');
+  a2 := auftrag.anlegen('sales', 'marketing', 'p105-laden10', 'p105a', 'reel', '{"thema":"Probe vier"}');
+  a3 := auftrag.anlegen('sales', 'marketing', 'p105-laden10', 'p105a', 'reel', '{"thema":"Probe fuenf"}');
+  a4 := auftrag.anlegen('sales', 'marketing', 'p105-laden10', 'p105a', 'reel', '{"thema":"Probe sechs"}');
   buch := pg_temp.v105('p105a', 'fertig', 'vid-01050010-buch.mp4');
   buch2 := pg_temp.v105('p105a', 'fehler');
+  buch3 := pg_temp.v105('p105a', 'fertig', 'vid-01050010-buch-fertig.mp4');
   versand := pg_temp.v105('p105a', 'fertig', 'vid-01050010-versand.mp4', NULL, NULL, true);
   frei := pg_temp.v105('p105a', 'abgebrochen', 'vid-01050010-frei.mp4');
   laeuft := pg_temp.v105('p105a', 'in_arbeit', 'vid-01050010-laeuft.mp4');
@@ -355,6 +358,8 @@ BEGIN
          ergebnis = jsonb_build_object('video', buch::text) WHERE id = a1;
   UPDATE auftrag.auftraege SET stand = 'erzeugt', vergeben_bis = NULL,
          ergebnis = jsonb_build_object('video', buch2::text) WHERE id = a2;
+  UPDATE auftrag.auftraege SET stand = 'fertig', vergeben_bis = NULL,
+         ergebnis = jsonb_build_object('video', buch3::text) WHERE id = a4;
   UPDATE auftrag.auftraege SET stand = 'abgebrochen', vergeben_bis = NULL,
          ergebnis = jsonb_build_object('video', abgebr::text) WHERE id = a3;
   PERFORM pg_temp.s105('vid-01050010-versand.mp4', 'angenommen');
@@ -362,8 +367,8 @@ BEGIN
   PERFORM pg_temp.s105('vid-01050010-laeuft.mp4', 'offen');
   PERFORM pg_temp.s105('vid-01050010-fremd.mp4', 'offen');
   l := marketing.video_sales_behaelt('p105a');
-  IF jsonb_typeof(l) <> 'array' OR jsonb_array_length(l) <> 3
-     OR NOT (l ? buch::text AND l ? buch2::text AND l ? versand::text) THEN
+  IF jsonb_typeof(l) <> 'array' OR jsonb_array_length(l) <> 4
+     OR NOT (l ? buch::text AND l ? buch2::text AND l ? buch3::text AND l ? versand::text) THEN
     RAISE EXCEPTION '105.10: Liste %', l; END IF;
   l := marketing.video_sales_behaelt('p105b');
   IF l <> jsonb_build_array(fremd::text) THEN RAISE EXCEPTION '105.10: andere Firma %', l; END IF;
@@ -376,7 +381,7 @@ BEGIN
       RAISE EXCEPTION '105.10: % meldet %, Liste %', z.id, r, l; END IF;
     n := n + 1;
   END LOOP;
-  IF n <> 5 THEN RAISE EXCEPTION '105.10: % statt 5 Reels verglichen', n; END IF;
+  IF n <> 6 THEN RAISE EXCEPTION '105.10: % statt 6 Reels verglichen', n; END IF;
   IF NOT EXISTS (SELECT 1 FROM marketing.video_auftraege WHERE id = laeuft) THEN
     RAISE EXCEPTION '105.10: laufendes Reel geloescht'; END IF;
   FOREACH rolle IN ARRAY ARRAY['anon', 'authenticated', 'sales_app'] LOOP

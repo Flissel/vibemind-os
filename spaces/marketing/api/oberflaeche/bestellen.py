@@ -652,6 +652,13 @@ async def _nochmal_geloescht(firma: str, a: dict, s: str) -> str | None:
         return None
     b = next((x for x in jetzt if str(x.get("id")) == str(a.get("id"))), None)
     if b is None:
+        # im selben Augenblick archiviert ist nicht geloescht: nur wenn es auch im Archiv fehlt
+        try:
+            archiv = await run_in_threadpool(daten.reels, firma, True)
+        except daten.DatenFehler:
+            return None
+        if any(str(x.get("id")) == str(a.get("id")) for x in archiv):
+            return None
         return tx(s, "f_reel_geloescht")
     if a.get("vorgaenger") and not b.get("vorgaenger"):
         return tx(s, "f_fassung_geloescht")

@@ -36,6 +36,7 @@ TEXTE = {
         "los": "Endgültig löschen",
         "alle": "Alle fehlgeschlagenen löschen",
         "alle_frage": "{n} fehlgeschlagene und abgebrochene Einträge löschen? Das lässt sich nicht zurückholen.",
+        "alle_frage_sales": "Dateien, die Sales noch braucht, bleiben dort.",
         "alle_los": "Alle {n} endgültig löschen",
         "geloescht": "Gelöscht.",
         "aufgeraeumt_0": "Es gab nichts zu löschen.",
@@ -55,6 +56,7 @@ TEXTE = {
         "los": "Delete for good",
         "alle": "Delete all failed",
         "alle_frage": "Delete {n} failed and cancelled items? This can't be undone.",
+        "alle_frage_sales": "Files that Sales still needs stay there.",
         "alle_los": "Delete all {n} for good",
         "geloescht": "Deleted.",
         "aufgeraeumt_0": "There was nothing to delete.",
@@ -107,16 +109,18 @@ def knopf(k: Kontext, art: str, a: dict, stand: dict | None = None, reiter: str 
             f'<button type="submit" class="gefahr">{e(k.t(TEXTE, "los"))}</button></form></details>')
 
 
-def sammel(k: Kontext, art: str, anzahl: int) -> str:
+def sammel(k: Kontext, art: str, anzahl: int, sales: bool | None = False) -> str:
     """Sammelknopf "Alle fehlgeschlagenen löschen"; die Rueckfrage nennt die Zahl. Das Formular traegt die Firma,
     fuer die die Seite gezeigt wurde: wechselt sie inzwischen (anderer Tab), lehnt der POST ab, statt die
-    fehlgeschlagenen der anderen Firma zu loeschen."""
-    if anzahl <= 0:
+    fehlgeschlagenen der anderen Firma zu loeschen. sales wie bei knopf: True = mindestens eine Datei bleibt bei
+    Sales (ein Satz mehr), None = unbekannt, dann fuer Reels kein Sammelknopf."""
+    if anzahl <= 0 or (art == "reel" and sales is None):
         return ""
+    satz = f'<p class="meta">{e(k.t(TEXTE, "alle_frage_sales"))}</p>' if sales else ""
     return (f'<details class="aufklapp loeschen alle"><summary>{e(k.t(TEXTE, "alle"))}</summary>'
             f'<form method="post" action="{e(_seite(art))}/aufraeumen" class="anlegen">{bestellen._csrf()}'
             f'<input type="hidden" name="firma" value="{e(str(k.firma or ""))}">'
-            f'<p class="meta">{e(k.t(TEXTE, "alle_frage", n=anzahl))}</p>'
+            f'<p class="meta">{e(k.t(TEXTE, "alle_frage", n=anzahl))}</p>{satz}'
             f'<button type="submit" class="gefahr">{e(k.t(TEXTE, "alle_los", n=anzahl))}</button></form></details>')
 
 

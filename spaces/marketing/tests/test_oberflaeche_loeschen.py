@@ -39,6 +39,7 @@ class Attrappe:
         self.bei_sales: set[str] = set()      # Reels, deren Datei bei Sales bleibt (video_sales_behaelt)
         self.beim_nochmal = None              # laeuft im Augenblick von reel_nochmal ("gleichzeitig" geloescht)
         self.nochmal_fehler: daten.DatenFehler | None = None
+        self.archiv_fehler: daten.DatenFehler | None = None   # nur das Lesen des Archivs scheitert
         self.reels = [
             {"id": R_OFFEN, "titel": "Probe-Reel offen", "status": "offen", "art": "bilder", "briefing": {}},
             {"id": R_ARBEIT, "titel": "Probe-Reel in Arbeit", "status": "in_arbeit", "art": "bilder", "briefing": {}},
@@ -69,7 +70,7 @@ class Attrappe:
         mach("uebergaben", lambda m: {"uebergaben": [], "ohne_firma": 0, "nicht_eingerichtet": 0})
         mach("bilder", lambda m: [])
         mach("material", lambda: {"videos": []})
-        mach("reels", lambda m, archiv: self.archiv if archiv else self.reels)
+        mach("reels", self._reels)
         mach("podcast", lambda m: self.folgen)
         mach("geteilt", lambda m, art: self.stand)
         mach("reel_loeschen", lambda m, aid: self.antwort)
@@ -78,6 +79,11 @@ class Attrappe:
         mach("folgen_aufraeumen", lambda m: self.anzahl)
         mach("reels_bleiben_bei_sales", lambda m: set(self.bei_sales))
         mach("reel_nochmal", self._nochmal)
+
+    def _reels(self, m, archiv):
+        if archiv and self.archiv_fehler is not None:
+            raise self.archiv_fehler
+        return self.archiv if archiv else self.reels
 
     def _nochmal(self, m, aid, wunsch):
         if self.beim_nochmal is not None:
@@ -531,15 +537,68 @@ def test_seite_menge_nur_bei_loeschbaren_karten(c, a):
     assert a.von("reels_bleiben_bei_sales") == [("alpha",)]
 
 
+REITER_KARTEN = (("fertig", (R_FERTIG,)), ("fehler", (R_FEHLER, R_ABGEBROCHEN)), ("archiv", (R_ARCHIV,)))
+
+
 @pytest.mark.parametrize("art", ["nicht_erreichbar", "nicht_verbunden", "abgelehnt"])
-def test_seite_ohne_auskunft_keine_knoepfe_aber_200(c, a, art):
+@pytest.mark.parametrize("reiter, aids", REITER_KARTEN, ids=[r for r, _ in REITER_KARTEN])
+def test_seite_ohne_auskunft_keine_knoepfe_aber_200(c, a, art, reiter, aids):
+    pfad = f"/oberflaeche/reels?reiter={reiter}"
+    # mit Auskunft zeigt dieselbe Seite die Knoepfe (der Vergleich belegt, dass die Auskunft sie wegnimmt)
+    mit = _seite(c, pfad)
+    assert len(_bloecke(mit)) == len(aids) + (reiter == "fehler")
+    for aid in aids:
+        assert _ziel(aid) in mit
     a.fehler["reels_bleiben_bei_sales"] = daten.DatenFehler(art)
-    for reiter, aids in (("fertig", (R_FERTIG,)), ("fehler", (R_FEHLER, R_ABGEBROCHEN)), ("archiv", (R_ARCHIV,))):
-        seite = _seite(c, f"/oberflaeche/reels?reiter={reiter}")
-        for aid in aids:
-            assert _ziel(aid) not in seite
-        assert all("/aufraeumen" in b for b in _bloecke(seite))      # hoechstens der Sammelknopf
-    assert "Probe-Reel Fehler" in _seite(c, "/oberflaeche/reels?reiter=fehler")
+    ohne = _seite(c, pfad)                                         # _seite prueft 200
+    assert _bloecke(ohne) == [] and "/aufraeumen" not in ohne
+    for aid in aids:
+        assert _ziel(aid) not in ohne
+    titel = {R_FERTIG: "Probe-Reel", R_FEHLER: "Probe-Reel Fehler", R_ABGEBROCHEN: "Probe-Reel abgebrochen",
+             R_ARCHIV: "Probe-Reel alt"}
+    assert all(f'<p class="titel">{titel[aid]}</p>' in ohne for aid in aids)   # die Karten selbst bleiben
+
+
+# --- Sammelknopf: nennt Sales, ohne Auskunft keiner -------------------------------------------------------------
+
+ALLE_SALES = {"de": "Dateien, die Sales noch braucht, bleiben dort.", "en": "Files that Sales still needs stay there."}
+
+
+def _sammel_block(seite: str) -> str:
+    (block,) = [b for b in _bloecke(seite) if "/aufraeumen" in b]
+    return block
+
+
+@pytest.mark.parametrize("cookies, sprache", [(ALPHA, "de"), (EN, "en")], ids=["de", "en"])
+@pytest.mark.parametrize("menge", [{R_FEHLER}, {R_ABGEBROCHEN}, {R_FEHLER, R_FERTIG}])
+def test_sammelknopf_nennt_sales(c, a, cookies, sprache, menge):
+    a.bei_sales = menge
+    block = _sammel_block(_seite(c, "/oberflaeche/reels?reiter=fehler", cookies=cookies))
+    assert f'<p class="meta">{ALLE_SALES[sprache]}</p>' in block
+    assert block.index("<p class=\"meta\">") < block.index('<button type="submit"')
+
+
+@pytest.mark.parametrize("menge", [set(), {R_FERTIG}, {R_ARCHIV}])
+def test_sammelknopf_ohne_sales_kein_satz(c, a, menge):
+    a.bei_sales = menge
+    block = _sammel_block(_seite(c, "/oberflaeche/reels?reiter=fehler"))
+    assert ALLE_SALES["de"] not in block and ALLE_SALES["en"] not in block
+
+
+def test_sammel_regel_direkt(a):
+    k = huelle.Kontext(request=None, sprache="de")
+    assert loeschen.sammel(k, "reel", 2, None) == ""
+    assert ALLE_SALES["de"] in loeschen.sammel(k, "reel", 2, True)
+    assert ALLE_SALES["de"] not in loeschen.sammel(k, "reel", 2, False)
+    assert ALLE_SALES["de"] not in loeschen.sammel(k, "reel", 2)
+    assert loeschen.sammel(k, "reel", 0, True) == ""
+
+
+def test_podcast_sammelknopf_unveraendert(c, a):
+    a.bei_sales = {F_FEHLER, F_ABGEBROCHEN}
+    block = _sammel_block(_seite(c, "/oberflaeche/podcast"))
+    assert ALLE_SALES["de"] not in block and "Alle 2 endgültig löschen" in block
+    assert "reels_bleiben_bei_sales" not in a.namen()
 
 
 # --- Neu bauen gegen gleichzeitiges Loeschen (bestellen.reel_nochmal) ----------------------------------------
@@ -574,6 +633,37 @@ def test_nochmal_reel_gerade_geloescht(c, an, cookies, sprache):
     r = _nochmal(c, cookies=cookies)
     assert r.status_code == 422 and REEL_WEG[sprache] in r.text and "location" not in r.headers
     assert ROH not in r.text and "fkey" not in r.text
+    # nicht mehr in der Liste ohne Archiv, und auch nicht im Archiv
+    assert an.von("reels") == [("alpha", False), ("alpha", False), ("alpha", True)]
+
+
+def test_nochmal_im_selben_augenblick_archiviert_ist_nicht_geloescht(c, an):
+    def archivieren():
+        (reel,) = [r for r in an.reels if r["id"] == R_FERTIG]
+        _ohne(an, R_FERTIG)
+        an.archiv = an.archiv + [dict(reel, archiviert=True)]
+    an.beim_nochmal = archivieren
+    an.nochmal_fehler = daten.DatenFehler("abgelehnt", ROH)
+    r = _nochmal(c)
+    # die bisherige Seite: Ablehnung mit dem Grund, kein "gerade geloescht"
+    assert r.status_code == 422 and ROH in r.text
+    assert REEL_WEG["de"] not in r.text and FASSUNG_WEG["de"] not in r.text
+    assert an.von("reels") == [("alpha", False), ("alpha", False), ("alpha", True)]
+
+
+def test_nochmal_archiv_lesen_scheitert_wie_bisher(c, an):
+    an.beim_nochmal = lambda: _ohne(an, R_FERTIG)
+    an.archiv_fehler = daten.DatenFehler("nicht_erreichbar")
+    an.nochmal_fehler = daten.DatenFehler("abgelehnt", ROH)
+    r = _nochmal(c)
+    assert r.status_code == 422 and ROH in r.text and REEL_WEG["de"] not in r.text
+    assert an.von("reels") == [("alpha", False), ("alpha", False), ("alpha", True)]
+
+
+def test_nochmal_reel_noch_da_liest_kein_archiv(c, an):
+    an.nochmal_fehler = daten.DatenFehler("abgelehnt", ROH)
+    r = _nochmal(c)
+    assert r.status_code == 422 and ROH in r.text
     assert an.von("reels") == [("alpha", False), ("alpha", False)]
 
 

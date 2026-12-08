@@ -190,6 +190,9 @@ def test_verify_105_inhalt():
     zehn = v.split("-- 10:", 1)[1]
     assert "marketing.video_sales_behaelt(" in zehn and "marketing.video_loeschen(" in zehn
     assert "'[]'::jsonb" in zehn and "'abgebrochen'" in zehn and "'p105b'" in zehn
+    # alle drei Auftragsbuch-Staende, bei denen Sales die Datei behaelt
+    for stand in ("erzeugt", "wartet_freigabe", "fertig"):
+        assert f"SET stand = '{stand}'" in zehn, stand
     for f in ("marketing.video_bleibt_bei_sales(uuid,text)", "marketing.video_sales_behaelt(text)"):
         assert f"'{f}'" in v, f
     assert v.index("-- 10:") < v.index("SELECT 'verify_105 ok'")

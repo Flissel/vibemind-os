@@ -138,6 +138,8 @@ async def bauen(k: Kontext) -> tuple[str, str]:
         except daten.DatenFehler:
             bei_sales = None
     karten = "".join(karte(k, a, stand, gewaehlt, bei_sales) for a in je[gewaehlt])
+    # Sammelknopf (nur Reiter "fehler", dort ist bei_sales geholt): unbekannt -> None, sonst ob eine Datei bleibt
+    sales = None if bei_sales is None else any(str(a.get("id") or "") in bei_sales for a in je["fehler"])
     inhalt = f'<div class="karten">{karten}</div>' if karten else f'<p class="leer">{e(k.t(TEXTE, "leer"))}</p>'
     try:
         namen = await run_in_threadpool(daten.bilder, str(k.firma)) if bestellen.an() else []
@@ -150,7 +152,8 @@ async def bauen(k: Kontext) -> tuple[str, str]:
     return k.t(TEXTE, "titel"), (bestellen.meldung(k) + teilen.meldung(k) + loeschen.meldung(k)
                                  + bestellen.reel_formular(k, namen)
                                  + bestellen.weitere_formulare(k, material) + nav
-                                 + (loeschen.sammel(k, "reel", len(je["fehler"])) if gewaehlt == "fehler" else "")
+                                 + (loeschen.sammel(k, "reel", len(je["fehler"]), sales) if gewaehlt == "fehler"
+                                    else "")
                                  # der Satz zum Abspielen und Teilen gilt nur fuer fertige Reels
                                  + (f'<p class="meta">{e(k.t(TEXTE, "abspielen"))}</p>' if gewaehlt == "fertig"
                                     else "") + inhalt)
