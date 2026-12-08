@@ -170,7 +170,7 @@ SCHREIBEND = [
     ("PUT", "/v1/angebote/{entwurf}", {"version": 1, "kunde_id": "{kunde}", "zeilen": _ABWEICHEND}),
     ("POST", "/v1/angebote/{angenommen}/vertrag", {}),
     ("POST", "/v1/sales/angebote/{angenommen}/vertrag", {"kontakt_ref": "lead-1", "wer": "Probe Mensch"}),
-    ("POST", "/v1/vertraege/{vertrag}/weitergabe", {}),
+    ("POST", "/v1/weitergabe/{vertrag}", {}),
 ]
 
 
@@ -2029,6 +2029,7 @@ from spaces.abrechnung.auftraege import (  # noqa: E402
     AuftraegeAbgelehnt,
     AuftraegeAndereNummer,
     AuftraegeNichtErreichbar,
+    ERSATZGRUND,
     PmAuftraege,
     nachholen,
 )
@@ -2073,7 +2074,7 @@ def _projekt_vertrag_vom_menschen(kontakt: str = "lead-1") -> tuple[dict, dict]:
 
 
 def _weitergabe(a: FastAPI, vertrag_id: str, art: str = "mensch", **rumpf):
-    return _als(a, art).post(f"/v1/vertraege/{vertrag_id}/weitergabe", **(rumpf or {"json": {}}))
+    return _als(a, art).post(f"/v1/weitergabe/{vertrag_id}", **(rumpf or {"json": {}}))
 
 
 def _vertrag_in_der_liste(vertrag_id: str) -> dict:
@@ -2163,6 +2164,23 @@ def test_weitergabe_nachholen_weg_auftraege_lehnt_ab():
     r = _weitergabe(_mit(att), v["id"])
     assert (r.status_code, r.json()) == (409, {"fehler": "Aufträge hat die Weitergabe abgelehnt: " + _PM_UNBEKANNT})
     assert _vertrag_in_der_liste(v["id"])["weitergabe"] == "offen" and _stand() == vorher
+
+
+@pytest.mark.parametrize("fehler", [AuftraegeAbgelehnt(""), AuftraegeAbgelehnt("  \n\t "), AuftraegeAndereNummer(" ")])
+def test_weitergabe_nachholen_weg_leerer_ablehnungstext(fehler):
+    """Ohne Text von pm-claw endet der Satz nicht auf „abgelehnt: “; an seiner Stelle steht der Ersatzgrund."""
+    _, v = _projekt_vertrag_vom_menschen()
+    r = _weitergabe(_mit(AuftraegeAttrappe(fehler=fehler)), v["id"])
+    assert (r.status_code, r.json()) == (409, {"fehler": "Aufträge hat die Weitergabe abgelehnt: " + ERSATZGRUND})
+
+
+def test_weitergabe_alter_weg_unter_vertraege_gibt_es_nicht():
+    """Der Knopf ruft /v1/weitergabe/{id}; unter /v1/vertraege gibt es keinen schreibenden Weg."""
+    att = AuftraegeAttrappe()
+    _, v = _projekt_vertrag_vom_menschen()
+    r = _als(_mit(att), "mensch").post(f"/v1/vertraege/{v['id']}/weitergabe", json={})
+    assert r.status_code == 404 and att.meldungen == []
+    assert _vertrag_in_der_liste(v["id"])["weitergabe"] == "offen"
 
 
 def test_weitergabe_nachholen_weg_andere_nummer_ist_endstand():

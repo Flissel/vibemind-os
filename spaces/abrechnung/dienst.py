@@ -26,7 +26,7 @@ jede andere Anmeldung bekommt 403, und Sales bekommt auf jedem anderen Weg 403, 
 Sales liest die festgeschriebenen Angebote eines Kontakts und traegt „Vertrag unterschrieben“ ein; ein
 Angebot, das nicht zum Kontakt gehoert, ist 404 wie ein unbekanntes. Nach dem Vertrag wird er an Auftraege
 weitergegeben (auftraege.py); ihr Ausgang steht in der Antwort und aendert nie deren 200. Bleibt sie offen,
-holt sie ein Mensch mit `POST /v1/vertraege/{id}/weitergabe` nach, und mit pm-claw holt sie der Nachholer
+holt sie ein Mensch mit `POST /v1/weitergabe/{id}` nach, und mit pm-claw holt sie der Nachholer
 alle fuenf Minuten nach; `/v1/wartet` nennt offene und abgelehnte Weitergaben.
 
 Start als Dienst: `python -m spaces.abrechnung.dienst`, Einstellungen siehe einstellungen.py.
@@ -53,9 +53,9 @@ from pydantic_core import PydanticCustomError
 from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from spaces.abrechnung.auftraege import (Auftraege, AuftraegeAbgelehnt, AuftraegeNichtErreichbar, Nachholer,
-                                         PmAuftraege, Weitergabe, nachholen, weitergabe_stand, weitergabe_versuchen,
-                                         weitergeben)
+from spaces.abrechnung.auftraege import (ERSATZGRUND, Auftraege, AuftraegeAbgelehnt, AuftraegeNichtErreichbar,
+                                         Nachholer, PmAuftraege, Weitergabe, nachholen, weitergabe_stand,
+                                         weitergabe_versuchen, weitergeben)
 from spaces.abrechnung.beleg import Beleg, belege, preis_stand
 from spaces.abrechnung.druck import Aussteller, angebot_html
 from spaces.abrechnung.geld import summe, zeilenbetrag
@@ -967,14 +967,16 @@ def app_bauen(speicher: Speicher, wer: Callable[[Request], Angemeldet], ausstell
         return voll(ich, speicher.angebot_verwerfen(ich.org, angebot_id, ich.urheber, jetzt), jetzt)
 
     # --- Weitergabe an Auftraege nachholen (Teil D) ---------------------------------------------
-    @weg("POST", "/v1/vertraege/{vertrag_id}/weitergabe", "weitergabe_nachholen", LeerEin)
+    @weg("POST", "/v1/weitergabe/{vertrag_id}", "weitergabe_nachholen", LeerEin)
     def weitergabe_nachholen(ich: Angemeldet, jetzt: datetime, vertrag_id: str,
                              ein: LeerEin) -> dict[str, object] | Response:
         """Der Knopf „Weitergabe nachholen“: meldet einen Vertrag, dessen Weitergabe offen ist, an Auftraege,
         mit dem Menschen als Urheber. Ein schon weitergegebener kommt unveraendert zurueck, ohne Aufruf.
         Abgelehnt (Endstand) und ohne Projekt ist 409, ebenfalls ohne Aufruf; unbekannt oder fremd 404.
         Ohne Anschluss an Auftraege 503. Was Auftraege antwortet, bildet der Weg selbst ab: eine Ablehnung
-        409 mit dem Satz von pm-claw (die andere Nummer ist danach der Endstand), nicht erreichbar 503.
+        409 mit dem Satz von pm-claw (die andere Nummer ist danach der Endstand; ohne Satz `ERSATZGRUND`),
+        nicht erreichbar 503. Der Weg steht nicht unter /v1/vertraege: Die Seiten rufen dort nie etwas
+        Schreibendes (Entscheidung 8, Waechter in test_seiten.py).
 
         Das Angebot kommt ueber `v.angebot_id` aus dem Speicher, nie aus der Anfrage. Liefert der Speicher
         dort keines oder ein anderes, ist er gestoert: 503, gemeldet wird nichts."""
@@ -998,7 +1000,9 @@ def app_bauen(speicher: Speicher, wer: Callable[[Request], Angemeldet], ausstell
             v = weitergeben(speicher, auftraege, ich.org, v, a, ich.urheber, jetzt)
         except AuftraegeAbgelehnt as fehler:        # auch die andere Nummer; deren Endstand steht schon fest
             _log.warning("Weitergabe nachholen abgelehnt: Vertrag %s (%s)", v.id, type(fehler).__name__)
-            return _fehler(409, f"{WEITERGABE_ABGELEHNT_VON}{fehler}")
+            # Ohne Text von pm-claw endete der Satz auf „abgelehnt: “; dann steht der Ersatzgrund da.
+            text = str(fehler) if str(fehler).strip() else ERSATZGRUND
+            return _fehler(409, f"{WEITERGABE_ABGELEHNT_VON}{text}")
         except AuftraegeNichtErreichbar:
             _log.warning("Weitergabe nachholen: Auftraege nicht erreichbar, Vertrag %s", v.id)
             return _fehler(503, WEITERGABE_NICHT_ERREICHT)

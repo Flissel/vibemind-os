@@ -154,9 +154,9 @@
   }
 
   // Der Weg, ueber den ein Mensch die Weitergabe eines Vertrags an Auftraege nachholt
-  // (POST /v1/vertraege/{vertrag_id}/weitergabe); der feste Teil ist der Weg der Vertraege.
+  // (POST /v1/weitergabe/{vertrag_id}); der feste Teil ist der Weg der Weitergabe.
   function weitergabeWeg(vertragId) {
-    return "/v1/vertraege" + "/" + encodeURIComponent(vertragId) + "/weitergabe";
+    return "/v1/weitergabe/" + encodeURIComponent(vertragId);
   }
 
   // Meldet den Vertrag an Auftraege. Gelingt es, laedt die Seite neu (der Eintrag ist dann weg); sonst steht
@@ -179,9 +179,10 @@
     const a = w.angebot;
     if (w.art === "entwurf_senden") return agent ? "Entwurf wartet auf einen Menschen zum Senden" : "Entwurf wartet aufs Senden";
     if (w.art === "entscheidung_offen") return "Abgelaufen am " + datum(a.gueltig_bis) + ", Entscheidung offen";
-    const seit = "Vertrag seit " + tagVon(w.vertrag.unterschrieben_am);
-    if (w.art === "weitergabe_offen") return seit + ", " + WEITERGABE_OFFEN;
-    if (w.art === "weitergabe_abgelehnt") return seit + ": " + WEITERGABE_ABGELEHNT;
+    // `vertrag` erst lesen, wenn die Art einen hat: Eine kuenftige Art ohne ihn leert sonst die ganze Seite.
+    const seit = () => "Vertrag seit " + tagVon(w.vertrag.unterschrieben_am);
+    if (w.art === "weitergabe_offen") return seit() + ", " + WEITERGABE_OFFEN;
+    if (w.art === "weitergabe_abgelehnt") return seit() + ": " + WEITERGABE_ABGELEHNT;
     return w.art;
   }
 
