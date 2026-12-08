@@ -440,6 +440,12 @@ def _erklaer_rahmen(erklaer: dict, logo: str) -> str:
     return "\n".join(teile)
 
 
+def layout_variante(szene: dict) -> int:
+    """Layout der Szene (0, 1, 2): wechselt mit der Szenennummer, damit aufeinanderfolgende Szenen nicht gleich
+    aussehen; "nochmal" (variante + 1) schiebt es eine Stufe weiter. Ohne Nummer zaehlt die Szene als Nummer 1."""
+    return (int(szene.get("nr") or 1) - 1 + int(szene.get("variante") or 0)) % VARIANTEN
+
+
 def komposition(szene: dict, plan: list[Schritt], marke: dict, ton_datei: str, dauer_s: float,
                 erklaer: dict | None = None, mund_css: str = "") -> str:
     """Komplettes HTML der Szene (siehe README der video_werkbank fuer das Schema). `ton_datei` steht relativ zur
@@ -452,7 +458,7 @@ def komposition(szene: dict, plan: list[Schritt], marke: dict, ton_datei: str, d
     plan = list(plan)
     if szene.get("bildart") == "clip" and plan and plan[0].vorlage != "titel":
         plan[0] = Schritt("titel", _als_titel(plan[0].felder), plan[0].start_s, plan[0].dauer_s, [])
-    variante = int(szene.get("variante") or 0) % VARIANTEN
+    variante = layout_variante(szene)
     akzent = _farbe(marke.get("akzent")) or _farbe(VORGABE_AKZENT)
     schriften, schrift_variablen = _schriften_css(marke)
     auf_akzent = GRUND if _helligkeit(akzent) > 0.30 else "#FFFFFF"
@@ -479,17 +485,21 @@ def komposition(szene: dict, plan: list[Schritt], marke: dict, ton_datei: str, d
 
     logo = logo_name(marke)
     erklaer = erklaer if isinstance(erklaer, dict) else None
+    klasse = ""
     if erklaer is not None:
         if any(p.vorlage == "ausgaenge" for p in plan):   # neben den drei Karten bleibt die Figur klein
             erklaer = {**erklaer, "figur_gross": False}
         teile.append(_erklaer_rahmen(erklaer, logo))
         logo = ""                 # das Logo steht in der Kopfzeile
+        # die grosse Figur ragt in jedem Layout in den Inhalt: mit figur-gross ruecken die Layouts von ihr weg
+        gross = erklaer.get("figur_gross") and figur_dateien(erklaer.get("figur"))
+        klasse = " erklaer figur-gross" if gross else " erklaer"
     blende = ""
     if szene.get("uebergang") == "blende":
         blende = (f'<div class="blende ein"></div>'
                   f'<div class="blende aus" style="animation-delay:{max(0.0, dauer_s - BLENDE_S):.3f}s"></div>')
     return _fuellen(_baustein("rahmen.html"), {
-        "schriften": schriften, "variablen": variablen, "klasse": " erklaer" if erklaer is not None else "",
+        "schriften": schriften, "variablen": variablen, "klasse": klasse,
         "stil": _baustein("stil.css") + "\n" + _baustein("erklaer.css") + ("\n" + mund_css if erklaer is not None and mund_css else ""),
         "dauer": f"{dauer_s:.3f}", "schritte": "\n".join(teile),
         "fortschritt": f'<div class="fortschritt"><i style="animation-duration:{dauer_s:.3f}s"></i></div>',

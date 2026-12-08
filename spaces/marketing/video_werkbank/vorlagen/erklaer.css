@@ -82,3 +82,16 @@
    unter das Schild der Stufe passen; die zentrierte Variante rueckt im Erklaervideo nach links, weg von der Figur. */
 .t-code .kopf.mittel { font-size: calc(60px * var(--s, 1)); margin-bottom: 36px; }
 .erklaer .v1 .inhalt { margin: 0 auto 0 150px; width: 1340px; }
+
+/* Layout je Szene (08.12.2026): das Layout wechselt mit der Szenennummer, v2 und die grosse Figur mitten im Film
+   (avatar_gross) kommen jetzt regelmaessig vor. Der Inhalt endet vor der kleinen Figur (ab x 1594) und, wenn die
+   Wurzel figur-gross traegt, vor der grossen (ab x 1410). In v2 ist die Akzentflaeche dafuer schmaler. */
+.erklaer .v2 .deko { width: 320px; }
+.erklaer .v2 .inhalt { margin-left: 320px; width: 1260px; padding: 0 40px 0 100px; }    /* Inhalt x 420-1540 */
+.erklaer .v2 .codezeilen { font-size: calc(28px * var(--s, 1)); }
+.erklaer.figur-gross .v0 .inhalt { width: 1220px; }                                     /* x 160-1380 */
+.erklaer.figur-gross .v1 .inhalt { width: 1220px; }                                     /* x 150-1370 */
+.erklaer.figur-gross .v1 .agenda { width: 100%; }
+.erklaer.figur-gross .v2 .inhalt { width: 1060px; }                                     /* Inhalt x 420-1340 */
+.erklaer.figur-gross .codezeilen { font-size: calc(26px * var(--s, 1)); }
+.erklaer.figur-gross .v2 .codezeilen { font-size: calc(22px * var(--s, 1)); }
