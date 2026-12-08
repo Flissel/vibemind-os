@@ -352,7 +352,7 @@ STUFEN = ["Stufe 1: Prüfen und Code übertragen", "Stufe 2: Datenbank", "Stufe 
 MIGRATION_003 = "Migration 003 und Sales-Anbindung"
 RUECKWEG_003 = "Rückweg der Migration 003 und der Sales-Anbindung"
 # Abschnitte mit nummerierten Schritten, von denen jeder genau eine Kennzeichnung traegt.
-MIT_SCHRITTEN = ("Stufe", "Migration", "Lesewege")
+MIT_SCHRITTEN = ("Stufe", "Migration", "Lesewege", "Teil")
 # Dateien, die die Anleitung nennt, die aber in einem anderen Repo liegen (sales-claw).
 FREMDE_DATEIEN = {"db/abrechnung-bruecke.sql"}
 
@@ -398,6 +398,17 @@ def test_runbook_jeder_schritt_traegt_genau_eine_kennzeichnung() -> None:
                 assert schritt.split(". ", 1)[1].startswith(marken[0]), (name, schritt[:70])
             anzahl += 1
     assert anzahl >= 25
+
+
+def test_runbook_teil_e_druck_fuer_sales() -> None:
+    text = " ".join(_abschnitte()["Teil E: Druck für Sales"].split())
+    assert "keine Migration" in text
+    assert "„Angebot per Mail (Pipeline Teil E)“" in text and "docs/03_RUNBOOK.md" in text
+    probe = next(s for s in _schritte(_abschnitte()["Teil E: Druck für Sales"], r"\d+\. ") if "Rauchprobe des neuen Wegs" in s)
+    for status in ("`200`", "`401`", "`403`"):
+        assert status in probe, status
+    rueckweg = text.split("Rückweg, jeder Punkt")[1]
+    assert "Abbild des vorigen Stands" in rueckweg and "ABRECHNUNG_TAG=<voriger-Tag>" in rueckweg
 
 
 def test_runbook_lese_schritte_aendern_wirklich_nichts() -> None:
