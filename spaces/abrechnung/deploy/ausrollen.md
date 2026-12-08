@@ -17,7 +17,8 @@ Beteiligte Orte:
 - **Mini-PC** (kleiner Server): Supabase (PostgreSQL), der Zugangsdienst und später die Abrechnung. Der Dienst wird in
   einem eigenen Ordner `~/abrechnung-build` gebaut; alle Befehle dieser Anleitung für den Mini-PC laufen in
   `~/abrechnung-build/spaces/abrechnung`. Andere Checkouts auf dem Mini-PC werden nicht angefasst.
-- **PC** (Desktop): nur für das Übertragen des Codes und die Rauchprobe über das private Netz.
+- **PC** (Desktop): nur für das Übertragen des Codes und die Rauchprobe über das private Netz. Den
+  Abrechnungs-Agenten am PC richtet `agent/einrichten.md` ein.
 - Der Dienst läuft im Host-Netz und bindet nur `127.0.0.1:8176`. Nach außen geht er erst in Stufe 5, über
   `tailscale serve` als https auf Port 8176 („tailnet only“), wie der Zugangsdienst auf 8173
   (`spaces/zugang/deploy/ausrollen.md`).
