@@ -24,10 +24,12 @@
 -- Rechte: kein SECURITY DEFINER, keine eigenen GRANTs (Default Privileges aus 003); REVOKE ... FROM PUBLIC je
 -- neuer Funktion. Die Loesch-Funktion behaelt die Rechte wie in 104: kein REVOKE, kein GRANT.
 -- Firma loeschen: 107 zieht die Loesch-Funktion auf dem Rumpf aus 104 nach, weil chat_bitten eine neue Tabelle mit
--- Firmenbezug ist (im replica-Modus greift kein Fremdschluessel, sonst blieben Bitten als Waisen stehen). Zwei
--- Ergaenzungen: eine Bitte in Arbeit sperrt das Loeschen wie ein laufender Auftrag, und die Bitten der Firma werden
--- vor der Firma geloescht (Zahl unter dem Schluessel chat_bitten). Weil eine Bitte so verschwinden kann, werfen
--- fertig und zurueck auch, wenn die Zeile nicht mehr da ist.
+-- Firmenbezug ist (im replica-Modus greift kein Fremdschluessel, sonst blieben Bitten als Waisen stehen). Drei
+-- Ergaenzungen: die offenen Bitten der Firma werden vor der Pruefung gesperrt (naechster vergibt sie dann nicht mehr,
+-- wie 104 es fuer das Auftragsbuch macht), eine Bitte in Arbeit sperrt das Loeschen wie ein laufender Auftrag, und
+-- die Bitten der Firma werden vor der Firma geloescht (Zahl unter dem Schluessel chat_bitten). Eine Bitte, deren
+-- Vergabe abgelaufen ist, kann so verschwinden, waehrend der Arbeiter noch an ihr sitzt: darum werfen fertig und
+-- zurueck auch, wenn die Zeile nicht mehr da ist.
 BEGIN;
 SET LOCAL lock_timeout = '5s';
 
@@ -466,8 +468,9 @@ REVOKE ALL ON FUNCTION marketing.chat_bitte_zurueck(uuid, text) FROM PUBLIC;
 REVOKE ALL ON FUNCTION marketing.chat_bitte_stoppen(text, uuid) FROM PUBLIC;
 REVOKE ALL ON FUNCTION marketing.chat_verlauf(text, int) FROM PUBLIC;
 
--- 15) Firma loeschen: Rumpf aus 104 (Sperre, Auftragsbuch schliessen, Video-Werkbank), dazu sperrt eine Bitte in
---     Arbeit, und die Bitten der Firma gehen vor der Firma mit. Rechte wie 104 (kein REVOKE, kein GRANT).
+-- 15) Firma loeschen: Rumpf aus 104 (Sperre, Auftragsbuch schliessen, Video-Werkbank), dazu werden offene Bitten vor
+--     der Pruefung gesperrt, eine Bitte in Arbeit sperrt, und die Bitten der Firma gehen vor der Firma mit. Rechte
+--     wie 104 (kein REVOKE, kein GRANT).
 CREATE OR REPLACE FUNCTION marketing.pult_mandant_loeschen(p_mandant text, p_bestaetigung text, p_von text)
 RETURNS jsonb LANGUAGE plpgsql AS $$
 DECLARE
@@ -487,6 +490,8 @@ BEGIN
   -- Auftragszeilen sperren, bevor geprueft wird: naechster/video_naechster ueberspringen sie dann (SKIP LOCKED)
   PERFORM 1 FROM auftrag.auftraege WHERE mandant = p_mandant AND an = 'marketing'
      AND stand IN ('offen', 'in_arbeit', 'werkbank', 'erzeugt', 'wartet_freigabe') FOR UPDATE;
+  -- Offene Bitten sperren, bevor geprueft wird: chat_bitte_naechster ueberspringt sie dann (SKIP LOCKED)
+  PERFORM 1 FROM marketing.chat_bitten WHERE mandant = p_mandant AND status = 'offen' FOR UPDATE;
   IF EXISTS (SELECT 1 FROM marketing.bild_auftraege b JOIN marketing.inhalte i ON i.id = b.inhalt
               WHERE i.mandant = p_mandant AND b.status = 'in_arbeit')
      OR EXISTS (SELECT 1 FROM marketing.chat_auftraege c JOIN marketing.inhalte i ON i.id = c.inhalt

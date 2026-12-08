@@ -111,25 +111,49 @@ def test_loeschfunktion_traegt_alles_aus_104_und_sperrt_bei_bitte_in_arbeit():
                  "SELECT * INTO m FROM marketing.mandanten WHERE id = p_mandant FOR UPDATE;"):
         assert teil in rumpf, teil
     # die Bitte in Arbeit ist eine weitere Bedingung derselben Sperre, mit derselben Meldung
-    sperre = rumpf.split("IF EXISTS (SELECT 1 FROM marketing.bild_auftraege", 1)[1].split(" THEN\n", 1)[0]
+    beginn_sperre = rumpf.index("IF EXISTS (SELECT 1 FROM marketing.bild_auftraege")
+    sperre = rumpf[beginn_sperre:].split(" THEN\n", 1)[0]
     assert re.search(r"OR EXISTS \(SELECT 1 FROM marketing\.chat_bitten WHERE mandant = p_mandant "
                      r"AND status = 'in_arbeit'\)", sperre)
     assert rumpf.count(LAEUFT) == 1
-    assert rumpf.index("FOR UPDATE;") < rumpf.index("FROM marketing.chat_bitten WHERE mandant = p_mandant AND status")
+    # die uebrigen Bedingungen der Sperre aus 104
+    assert re.search(r"OR EXISTS \(SELECT 1 FROM marketing\.video_szenen s JOIN marketing\.video_werke w "
+                     r"ON w\.auftrag = s\.auftrag\s+WHERE w\.mandant = p_mandant AND s\.vergeben_bis > now\(\)\)", sperre)
+    assert re.search(r"OR EXISTS \(SELECT 1 FROM marketing\.video_hf_clips h JOIN marketing\.video_werke w "
+                     r"ON w\.auftrag = h\.auftrag\s+WHERE w\.mandant = p_mandant "
+                     r"AND \(h\.vergeben_bis > now\(\) OR h\.stand = 'bestellt'\)\)", sperre)
+    assert re.search(r"OR EXISTS \(SELECT 1 FROM auftrag\.auftraege WHERE mandant = p_mandant AND an = 'marketing'\s+"
+                     r"AND stand = 'in_arbeit' AND vergeben_bis > now\(\)\)$", sperre)
+    # Zeilensperren vor der Pruefung: erst das Auftragsbuch (104), direkt danach die offenen Bitten (107)
+    auftragsbuch = re.search(r"PERFORM 1 FROM auftrag\.auftraege WHERE[^;]*FOR UPDATE;", rumpf)
+    bitten = re.search(r"PERFORM 1 FROM marketing\.chat_bitten WHERE mandant = p_mandant AND status = 'offen' "
+                       r"FOR UPDATE;", rumpf)
+    assert auftragsbuch and bitten
+    assert rumpf[auftragsbuch.end():bitten.start()].strip() == ""
+    assert bitten.end() < beginn_sperre
     # Firma zuerst gesperrt (Sperrreihenfolge mandanten -> chat_bitten)
     assert rumpf.index("FROM marketing.mandanten WHERE id = p_mandant FOR UPDATE") < rumpf.index("chat_bitten")
+    # Auftragsbuch schliessen vor dem replica-Modus; Nachfolger anderer Firmen verlieren nur den Vorgaenger
+    replica = rumpf.index("PERFORM set_config('session_replication_role', 'replica', true);")
+    assert beginn_sperre < rumpf.index("UPDATE auftrag.auftraege") < replica
+    assert re.search(r"UPDATE marketing\.video_auftraege SET vorgaenger = NULL\s+WHERE vorgaenger IN "
+                     r"\(SELECT id FROM marketing\.video_auftraege WHERE mandant = p_mandant\)\s+"
+                     r"AND mandant IS DISTINCT FROM p_mandant;", rumpf)
+    assert rumpf.index("SET vorgaenger = NULL") < rumpf.index("DELETE FROM marketing.video_auftraege")
 
 
 def test_fertig_und_zurueck_werfen_bei_fehlender_zeile():
     f = _funktionen(_sql())
     fertig = _ohne_kommentare(f["chat_bitte_fertig"])
-    sperre = fertig.index("SELECT * INTO b FROM marketing.chat_bitten WHERE id = p_bitte FOR UPDATE;")
-    assert fertig.index(f"IF NOT FOUND OR b.status IS DISTINCT FROM 'in_arbeit' THEN {NICHT_IN_ARBEIT}", sperre) > sperre
+    sperre = "SELECT * INTO b FROM marketing.chat_bitten WHERE id = p_bitte FOR UPDATE;"
+    # die Pruefung steht unmittelbar nach der Sperre der Zeile (dazwischen nur Leerraum/Kommentar)
+    nach = fertig.split(sperre, 1)[1].lstrip()
+    assert nach.startswith(f"IF NOT FOUND OR b.status IS DISTINCT FROM 'in_arbeit' THEN {NICHT_IN_ARBEIT}; END IF;")
     zurueck = _ohne_kommentare(f["chat_bitte_zurueck"])
-    sperre = zurueck.index("SELECT * INTO b FROM marketing.chat_bitten WHERE id = p_bitte FOR UPDATE;")
-    nach = zurueck[sperre:]
-    assert nach.index(f"IF NOT FOUND THEN {NICHT_IN_ARBEIT}") < nach.index("IF b.status")
-    assert "IF b.status IS DISTINCT FROM 'in_arbeit' THEN RETURN b.status;" in nach
+    nach = zurueck.split(sperre, 1)[1].lstrip()
+    assert nach.startswith(f"IF NOT FOUND THEN {NICHT_IN_ARBEIT}; END IF;")
+    nach = nach.split("END IF;", 1)[1].lstrip()
+    assert nach.startswith("IF b.status IS DISTINCT FROM 'in_arbeit' THEN RETURN b.status; END IF;")
     assert "b.status <> " not in fertig and "b.status <> " not in zurueck
 
 
