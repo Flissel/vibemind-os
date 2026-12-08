@@ -210,9 +210,27 @@ boolean`, `nachricht` (≤ 2000),
 `anhaenge jsonb`, `status` (`wartet` | `offen` | `in_arbeit` | `fertig` | `fehler`), `antwort`, `hinweise jsonb`,
 `angelegt jsonb` (was die Runde in Bereichen angelegt hat, für die Knöpfe), `bestellung jsonb` (Abschnitt 7),
 `stopp`, `versuche`, `vergeben_bis`, `erstellt_am`, `fertig_am`. Kein Titel und kein Text in Logzeilen.
-Die Tabelle hat einen Firmenbezug: `marketing.pult_mandant_loeschen` muss sie kennen. Diese Funktion ändert die
-Marken-Sitzung (104, 108); wer die Liste zuletzt nachzieht, legt die Koordination fest. 107 selbst fasst die
-Funktion nicht an.
+**Löschen einer Firma.** Die Tabelle hat einen Firmenbezug, also muss `marketing.pult_mandant_loeschen` sie
+kennen. Festlegung der Koordination vom 08.12.2026: 107 zieht die Funktion selbst nach.
+
+- Die Funktion wird immer als ganzer Rumpf neu angelegt, und eingespielt wird nach Nummer: die höchste Nummer
+  gewinnt. Die Reihenfolge beim Zusammenführen und Einspielen ist fest 104, dann 107, dann 108.
+- 107 trägt deshalb die volle Funktion: den Rumpf aus 104 der Marken-Sitzung (Zweig `cc/mk-marke`; dort kommen
+  `video_werke`, `video_szenen`, `video_vorschlaege` und `video_hf_clips` dazu) plus Löschen und Zählen von
+  `chat_bitten`. Nicht auf 095 aufsetzen, sonst fallen die Video-Tabellen wieder heraus.
+- Ohne das blieben nach dem Löschen einer Marke Zeilen in `chat_bitten` liegen, bis 108 kommt: die Funktion
+  schaltet die Fremdschlüssel für den Lauf ab (`session_replication_role = replica`), ein `ON DELETE CASCADE`
+  griffe also nicht.
+- Eine Bitte im Stand `in_arbeit` sperrt das Löschen wie die anderen laufenden Aufträge, mit derselben Meldung
+  („Ein Auftrag dieser Marke laeuft gerade - danach erneut versuchen“). Wartende und offene Bitten sperren nicht;
+  sie werden mit der Firma gelöscht.
+- 104 gibt es noch nicht (die Marken-Sitzung wartet auf das Ja des Betreibers). Bis dahin entsteht 107 ohne die
+  Funktion, und der offene Teil steht als Vermerk in der Migration und in der Übergabe. Der Zweig ist erst
+  zusammenführbar, wenn die Funktion in 107 steht.
+- Die Marken-Sitzung baut mit 104 einen Wächter-Test: die höchste Migration, die die Funktion anlegt, muss jede
+  Tabelle mit Firmenbezug nennen. 107 muss ihn bestehen; der Test wird nicht gelockert.
+- Dreht sich die Reihenfolge, weil das Grundgerüst vor Stufe 1 der Marke fertig ist, geht eine Meldung an die
+  Koordination; sie vergibt dann die Nummern neu, statt dass 104 nach 107 eingespielt wird.
 
 **Funktionen** (Stil und Schranken wie 066/067, `REVOKE ALL ... FROM PUBLIC`):
 `chat_bitte_anlegen` (je Firma höchstens eine laufende und fünf wartende Bitte), `chat_bitte_naechster`
@@ -340,7 +358,7 @@ Sales-Sitzung und ein eigenes Ja. Für Stufe 3 gibt es vor dem Bau einen eigenen
 ## Stufen
 
 **Stufe 1: Grundgerüst und Marke.** Paket `chat/` mit `bereiche.py` und `verteiler.py`; Migration 107 mit
-`chat_bitten` und `chat_verlauf`; Leiste auf allen Seiten mit „Hier“, Etikett, Einklappen, Senden ohne Sperre;
+`chat_bitten`, `chat_verlauf` und der nachgezogenen Lösch-Funktion (sobald 104 vorliegt, Abschnitt 5); Leiste auf allen Seiten mit „Hier“, Etikett, Einklappen, Senden ohne Sperre;
 Platz „bereich“ mit Werkzeug-Server je Runde; fester Satz (`plan_lesen`, neues `marke_lesen`, `uebergeben`);
 Bereich `marke` über den bestehenden Assistenten samt Antwortfeld `uebergabe` und Warteschlange davor; Bereich
 `plan` mit den heute vorhandenen Werkzeugen, soweit sie firmenfest sind (`plan_lesen`, `plan_vorschlagen`, über
@@ -362,7 +380,7 @@ mit dem Ja des Betreibers.
 | Sitzung | Liefert |
 |---|---|
 | Kampagnenplan | baut seine Werkzeuge selbst (Stufe 1 dort: `kampagne_vorschlagen`, `kampagne_ausschreiben`, `kampagne_lesen`, `zielgruppe_zaehlen` in `claw/werkzeuge.py`, `claw/server.py`, `claw/shim/marketing-mcp.json`); diese Sitzung baut keines davon. Danach: Eintrag `plan` in `BEREICHE` nach `mk-kampagnenplan-chat-schnittstelle.md`; jedes Werkzeug im Satz mit Parameter `firma` (heute fehlt er bei `kampagnen_offen`, `kampagne_beitrag_vorschlagen`, `kampagne_geplant`); `k.chat` auf `/plan` und `/plan/kampagne/{id}`. Kein Werkzeug bestätigt, lehnt ab oder streicht |
-| Marke | `k.chat` auf der Markenseite; Aufruf der Leiste über die Hülle statt `assistent.leiste(k, "marke")`; Zustimmung zum Antwortfeld `uebergabe`; die Ablage „Unterlagen“ (108) mit einer Ablege-Funktion, die der Chat für Dateien benutzt; `marke_lesen` baut diese Sitzung auf `api/marke.marke_stand` |
+| Marke | Migration 104 als eigener früher Commit (Rumpf der Lösch-Funktion mit den Video-Tabellen, dazu der Wächter-Test), darauf setzt 107 auf; `k.chat` auf der Markenseite; Aufruf der Leiste über die Hülle statt `assistent.leiste(k, "marke")`; Zustimmung zum Antwortfeld `uebergabe`; die Ablage „Unterlagen“ (108) mit einer Ablege-Funktion, die der Chat für Dateien benutzt; `marke_lesen` baut diese Sitzung auf `api/marke.marke_stand` |
 | Löschen (Reels, Podcast) | nichts Neues; `k.chat` auf `/reels` und `/podcast` setzt diese Sitzung. Löschen wird kein Werkzeug |
 | Lange Videos | `k.chat` mit `werk` auf der Prüfseite; für Stufe 2 Lese-Werkzeuge der Werkbank (Stand eines Videos, Szenen) |
 | Sales (Editor) | für Stufe 3 den Schalter `chat_aussen` und die Brücke im Editor-Paket |
@@ -391,6 +409,8 @@ ohne das Antwortfeld `uebergabe` kann der Marken-Assistent nur noch nicht selbst
   (nur der Satz des Bereichs, Firma gebunden, mit Datei nur Lesen), Leiste (auf jeder Seite, Bezug, Sprachen,
   CSRF, Firma aus dem Cookie), Arbeiter mit einer Attrappe der Modell-Tür, Migration 107 statisch und in der
   zurückgerollten Probe gegen eine Wegwerf-Datenbank (`verify_107.sql`), Sprachtest für alle neuen Texte.
+- `verify_107.sql` prüft auch das Löschen: nach dem Löschen einer Probe-Firma ist keine Bitte von ihr übrig, und
+  eine Bitte im Stand `in_arbeit` sperrt das Löschen. Dazu der Wächter-Test der Marken-Sitzung (Abschnitt 5).
 - Bilder der Leiste auf mindestens drei Seiten, eingeklappt und offen, mit erfundenen Daten.
 - Ein echter Lauf mit Modell braucht ein eigenes Ja des Betreibers.
 - Gebaut wird testgetrieben über Unteragenten; jeder Unteragent, der Code schreibt oder nachbessert, läuft mit
@@ -398,9 +418,10 @@ ohne das Antwortfeld `uebergabe` kann der Marken-Assistent nur noch nicht selbst
 
 ## Zum Ausrollen nötig (nicht Teil dieser Arbeit)
 
-Migration 107 auf der echten Datenbank; Neustart der Marketing-API, des Chat-Dienstes am PC und der Modell-Tür;
-nichts an der VM-Konfiguration. Rückweg: Zweig nicht zusammenführen; die Migration legt nur Neues an und ändert
-keine bestehende Tabelle.
+Migration 107 auf der echten Datenbank, in der festen Reihenfolge 104, dann 107, dann 108; Neustart der
+Marketing-API, des Chat-Dienstes am PC und der Modell-Tür; nichts an der VM-Konfiguration. Rückweg: Zweig nicht
+zusammenführen. Die Migration ändert keine bestehende Tabelle; sie legt Neues an und ersetzt eine bestehende
+Funktion, `pult_mandant_loeschen`. Deren Stand davor steht in 104 und lässt sich von dort wieder einspielen.
 
 ## Offen für den Bau (Entscheidungen des Bauenden)
 
