@@ -1,0 +1,434 @@
+"""Lange Videos (08.12.): eine Pruefseite je Video. Oben die Leiste der vier Schritte, links der Player (das fertige
+Video oder die Clips der Szenen), rechts alle Szenen mit Sprechtext und je einem Urteil im SELBEN Formular; erst
+"Abgeben" schickt alles los (Abgabe: eigener Weg). Entwurf: docs/superpowers/specs/2026-12-08-lange-videos-
+pruefseite-design.md.
+
+- GET /oberflaeche/werkbank/{aid}: die Seite (lesen geht immer; Abgeben hinter dem Kosten-Schalter).
+- GET /oberflaeche/werkbank/{aid}/szene/{nr}: alte Szenenadresse, leitet auf /{aid}#szene-{nr} um.
+
+Die Seite ist ohne Skript benutzbar: der Player zeigt die erste Quelle mit Bedienleiste, jede Szene hat einen
+Verweis auf ihren Clip. Das Skript (/oberflaeche/werkbank/pruefen.js) liest nur data-Angaben aus diesem HTML
+(Modus, Start, Laenge, Quelle je Szene) und ruft selbst nichts ab: darum script-src 'self' ohne connect-src.
+Kennungen der Vorschlaege stehen nicht im Formular; die Abgabe liest sie frisch aus der API."""
+from __future__ import annotations
+
+from fastapi import Request
+from fastapi.responses import RedirectResponse, Response
+from starlette.concurrency import run_in_threadpool
+
+from spaces.marketing.api.oberflaeche import bestellen, daten, huelle, medien, werkbank
+from spaces.marketing.api.oberflaeche.huelle import Kontext, e
+from spaces.marketing.api.oberflaeche.werkbank import (MIT_CLIP, SEITE, WARTET, WUNSCH_MAX, _CLIP, _KENNUNG, _ganz,
+                                                       _kurz, _liste)
+
+SKRIPT = f"{SEITE}/pruefen.js"
+TEXT_MAX = 4000
+SCHRITTE = ("gliederung", "texte", "clips", "video")
+SELBST_STAENDE = ("text_wartet", "text_ok", "clip_wartet", "fertig")
+ZAHLEN = ("passt", "nochmal", "selbst", "offen")
+
+TEXTE = {
+    "de": {
+        "hinweis": "Video ansehen, Texte lesen und je Szene entscheiden. Abgegeben wird alles auf einmal.",
+        "ablauf": "Arbeitsschritte",
+        "k_gliederung": "Gliederung", "k_texte": "Texte", "k_clips": "Clips", "k_video": "Fertiges Video",
+        "z_fertig": "fertig", "z_wartet": "wartet auf dich ({n})", "z_laeuft": "in Arbeit",
+        "z_spaeter": "noch nicht dran",
+        "satz_wartet": "Als Nächstes wartet auf dich: {schritt}.", "satz_laeuft": "Gerade in Arbeit: {schritt}.",
+        "satz_fertig": "Alles fertig.",
+        "ue_wartet": "{n} Übergänge warten in Sales auf deine Freigabe.",
+        "player": "Video zum Prüfen", "lauf": "Szene {nr} von {n}",
+        "abspielfehler": "Das Video lässt sich gerade nicht abspielen. Bitte die Seite neu laden.",
+        "p_titel": "Noch nichts zu sehen",
+        "p_gliederung": "Zuerst die Gliederung: Sie wartet auf dein Ja. Danach entstehen Texte und Clips.",
+        "p_texte": "Clips entstehen nach deinem Ja zu den Texten.",
+        "p_entstehen": "Die ersten Clips entstehen gerade. Schau bald wieder vorbei.",
+        "p_vorbereitet": "Das Video wird vorbereitet.",
+        "szene_kurz": "Szene {nr} · {kurz}", "kein_clip": "noch kein Clip", "clip_verweis": "Clip einzeln ansehen",
+        "mehr": "Aussagen, Bildidee und Belege",
+        "frage_oeffnen": "Soll die Szene noch einmal gemacht werden?", "frage_neu": "Nochmal schreiben lassen?",
+        "offen": "noch offen", "lassen": "So lassen",
+        "selbst": "Text selbst ändern", "selbst_feld": "Dein Wortlaut (bis {n} Zeichen)",
+        "selbst_hinweis": "Dein Text gilt beim Abgeben sofort als abgenommen, und der Clip entsteht damit neu.",
+        "selbst_chip": "selbst geändert", "selbst_satz": "Aussagen nicht neu gegen die Quellen geprüft.",
+        "zaehlung": "Deine Markierungen",
+        "n_passt": "passt", "n_nochmal": "nochmal", "n_selbst": "eigener Text", "n_offen": "noch offen",
+        "abgeben": "Abgeben", "wuensche_speichern": "Wünsche speichern",
+        "abgeben_hinweis": "Erst „Abgeben“ schickt alles los. „Wünsche speichern“ löst nichts aus.",
+    },
+    "en": {
+        "hinweis": "Watch the video, read the texts and decide scene by scene. Everything is handed in at once.",
+        "ablauf": "Steps",
+        "k_gliederung": "Outline", "k_texte": "Texts", "k_clips": "Clips", "k_video": "Finished video",
+        "z_fertig": "done", "z_wartet": "waiting for you ({n})", "z_laeuft": "in progress",
+        "z_spaeter": "not yet",
+        "satz_wartet": "Next up for you: {schritt}.", "satz_laeuft": "In progress right now: {schritt}.",
+        "satz_fertig": "All done.",
+        "ue_wartet": "{n} transitions are waiting in Sales for your approval.",
+        "player": "Video to review", "lauf": "Scene {nr} of {n}",
+        "abspielfehler": "The video can't be played right now. Please reload the page.",
+        "p_titel": "Nothing to watch yet",
+        "p_gliederung": "The outline comes first: it is waiting for your yes. Texts and clips follow.",
+        "p_texte": "Clips are made after your yes to the texts.",
+        "p_entstehen": "The first clips are being made. Check back soon.",
+        "p_vorbereitet": "The video is being prepared.",
+        "szene_kurz": "Scene {nr} · {kurz}", "kein_clip": "no clip yet", "clip_verweis": "Watch this clip on its own",
+        "mehr": "Claims, visual idea and evidence",
+        "frage_oeffnen": "Should this scene be made again?", "frage_neu": "Have it written again?",
+        "offen": "still open", "lassen": "Leave as is",
+        "selbst": "Change the text yourself", "selbst_feld": "Your wording (up to {n} characters)",
+        "selbst_hinweis": "When handed in, your text counts as approved right away and the clip is made again from it.",
+        "selbst_chip": "changed by you", "selbst_satz": "Claims not re-checked against the sources.",
+        "zaehlung": "Your marks",
+        "n_passt": "looks good", "n_nochmal": "again", "n_selbst": "own text", "n_offen": "still open",
+        "abgeben": "Hand in", "wuensche_speichern": "Save wishes",
+        "abgeben_hinweis": "Nothing is sent off until you press “Hand in”. “Save wishes” triggers nothing.",
+    },
+}
+
+
+def _wt(k: Kontext, schluessel: str, **werte) -> str:
+    """Text aus dem Woerterbuch der Werkbank (Staende, Fragen, Knoepfe wie bisher)."""
+    return k.t(werkbank.TEXTE, schluessel, **werte)
+
+
+def _sek(wert, null_ok: bool = False) -> str:
+    """Sekunden als schlichte Zahl mit Punkt (fuer data-Angaben); leer, wenn unbekannt."""
+    if isinstance(wert, bool) or not isinstance(wert, (int, float)) or wert < 0 or (wert == 0 and not null_ok):
+        return ""
+    return str(round(float(wert), 3))
+
+
+def _szenen(werk: dict) -> list[dict]:
+    return [s for s in _liste(werk.get("szenen")) if isinstance(s, dict) and 0 < (_ganz(s.get("nr")) or 0)
+            <= werkbank.NR_MAX]
+
+
+def _clip_name(s: dict) -> str | None:
+    datei = s.get("clip_datei")
+    return datei if s.get("stand") in MIT_CLIP and isinstance(datei, str) and _CLIP.fullmatch(datei) else None
+
+
+# --- Regeln (ohne HTML) ------------------------------------------------------------------------------
+
+def zeitplan(szenen: list[dict], uebergaenge) -> dict[int, float]:
+    """Startsekunde je Szenennummer im zusammengefuegten Video: alle frueheren Szenen plus jeder fertige Uebergang
+    in eine Szene bis zu dieser (nach_nr <= nr). Szenen ohne Laenge zaehlen 0."""
+    def laenge(wert) -> float:
+        return float(wert) if isinstance(wert, (int, float)) and not isinstance(wert, bool) and wert > 0 else 0.0
+    ue = [(u["nach_nr"], laenge(u.get("dauer_s"))) for u in _liste(uebergaenge)
+          if isinstance(u, dict) and _ganz(u.get("nach_nr")) is not None]
+    plan, bisher = {}, 0.0
+    for s in sorted((s for s in _liste(szenen) if isinstance(s, dict) and _ganz(s.get("nr")) is not None),
+                    key=lambda s: s["nr"]):
+        nr = s["nr"]
+        plan[nr] = bisher + sum(d for n, d in ue if n <= nr)
+        bisher += laenge(s.get("dauer_s"))
+    return plan
+
+
+def modus(werk: dict, zeile: dict | None) -> str:
+    datei = zeile.get("datei") if isinstance(zeile, dict) else None
+    if (werk.get("alle_fertig") is True and werk.get("video_veraltet") is not True and isinstance(datei, str)
+            and _CLIP.fullmatch(datei)):
+        return "video"
+    return "clips" if any(_clip_name(s) for s in _szenen(werk)) else "leer"
+
+
+def bedienung(szene: dict, kennung: str | None) -> str:
+    """Welches Urteil die Szene annimmt: urteil (wartend, mit lebendem Vorschlag), oeffnen (fertig), neu
+    (aufgegeben) oder nichts."""
+    stand = szene.get("stand")
+    if stand in WARTET:
+        return "urteil" if isinstance(kennung, str) and _KENNUNG.fullmatch(kennung) else ""
+    if stand == "fertig":
+        return "oeffnen"
+    return "neu" if stand == "geplant" and _kurz(szene.get("aufgegeben")) else ""
+
+
+def selbst_erlaubt(szene: dict) -> bool:
+    return szene.get("stand") in SELBST_STAENDE and bool(str(szene.get("sprechtext") or "").strip())
+
+
+def _selbst_geaendert(szene: dict) -> bool:
+    eigen, fassung = _ganz(szene.get("text_selbst_fassung")), _ganz(szene.get("fassung"))
+    return eigen is not None and eigen == fassung
+
+
+def schritte(werk: dict, szenen: list[dict], m: str) -> list[tuple[str, str, int]]:
+    """Leiste: (schritt, zustand, zahl) mit zustand fertig | wartet | laeuft | spaeter."""
+    staende = [s.get("stand") for s in szenen]
+    gl = werk.get("gliederung_stand")
+    if gl == "text_wartet":
+        gliederung = ("wartet", 1)
+    else:
+        gliederung = ("fertig", 0) if staende or gl == "text_ok" else ("laeuft", 0)
+    n = staende.count("text_wartet")
+    texte = ("wartet", n) if n else ("spaeter", 0) if not staende else (
+        ("laeuft", 0) if "geplant" in staende else ("fertig", 0))
+    n = staende.count("clip_wartet")
+    if n:
+        clips = ("wartet", n)
+    elif staende and all(x == "fertig" for x in staende):
+        clips = ("fertig", 0)
+    else:
+        clips = ("laeuft", 0) if {"text_ok", "wird_erzeugt"} & set(staende) else ("spaeter", 0)
+    video = ("fertig", 0) if m == "video" else ("laeuft", 0) if werk.get("alle_fertig") is True else ("spaeter", 0)
+    return [(name, *wert) for name, wert in zip(SCHRITTE, (gliederung, texte, clips, video))]
+
+
+# --- Seitenteile -------------------------------------------------------------------------------------
+
+def leiste_html(k: Kontext, liste: list[tuple[str, str, int]]) -> str:
+    punkte = "".join(
+        f'<li class="{zustand}"><span class="schritt">{e(k.t(TEXTE, "k_" + name))}</span>'
+        f'<span class="zustand">{e(k.t(TEXTE, "z_" + zustand, n=zahl))}</span></li>' for name, zustand, zahl in liste)
+    naechster = next((x for x in liste if x[1] == "wartet"), None) or next((x for x in liste if x[1] == "laeuft"), None)
+    if naechster is None:
+        satz = k.t(TEXTE, "satz_fertig")
+    else:
+        art = "satz_wartet" if naechster[1] == "wartet" else "satz_laeuft"
+        satz = k.t(TEXTE, art, schritt=k.t(TEXTE, "k_" + naechster[0]))
+    return (f'<ol class="ablauf" aria-label="{e(k.t(TEXTE, "ablauf"))}">{punkte}</ol>'
+            f'<p class="ablauf-satz">{e(satz)}</p>')
+
+
+def _platzhalter_grund(werk: dict, szenen: list[dict]) -> str:
+    staende = {s.get("stand") for s in szenen}
+    if werk.get("gliederung_stand") == "text_wartet":
+        return "p_gliederung"
+    if "text_wartet" in staende:
+        return "p_texte"
+    return "p_entstehen" if {"text_ok", "wird_erzeugt"} & staende else "p_vorbereitet"
+
+
+def player_html(k: Kontext, werk: dict, szenen: list[dict], zeile: dict | None, m: str) -> str:
+    firma = str(k.firma or "")
+    quelle = None
+    if m == "video" and isinstance(zeile, dict):
+        quelle = medien.adresse(firma, str(zeile.get("datei")))
+    elif m == "clips":
+        quelle = next((medien.adresse(firma, n) for n in (_clip_name(s) for s in szenen) if n), None)
+    if quelle:
+        buehne = (f'<video id="wb-player" controls playsinline preload="metadata" src="{e(quelle)}" '
+                  f'aria-label="{e(k.t(TEXTE, "player"))}"></video>')
+    else:
+        buehne = (f'<div class="platzhalter"><p class="platzhalter-titel">{e(k.t(TEXTE, "p_titel"))}</p>'
+                  f'<p>{e(k.t(TEXTE, _platzhalter_grund(werk, szenen)))}</p></div>')
+    ohne = ' class="ohne"'
+    abschnitte = "".join(
+        f'<span{"" if m == "video" or (m == "clips" and _clip_name(s)) else ohne} data-nr="{s["nr"]}" '
+        f'data-dauer="{_sek(s.get("dauer_s"))}">{s["nr"]}</span>' for s in szenen)
+    spur = f'<div class="spur" aria-hidden="true">{abschnitte}</div>' if szenen else ""
+    return (f'<section class="buehne"><div class="spieler">{buehne}{spur}'
+            f'<p class="lauf" data-lauf hidden data-vorlage="{e(k.t(TEXTE, "lauf"))}"></p>'
+            f'<p class="fehler" data-abspielfehler hidden>{e(k.t(TEXTE, "abspielfehler"))}</p></div></section>')
+
+
+def _wahl(name: str, werte: list[tuple[str, str]], frage: str, wunsch_name: str, wunsch: str,
+          wunsch_text: str) -> str:
+    """Radios (Vorgabe offen) und Wunschfeld eines Urteils, fuer eine Szene oder die Gliederung."""
+    knoepfe = "".join(f'<label><input type="radio" name="{name}" value="{wert}"{" checked" if wert == "offen" else ""}>'
+                      f' {e(text)}</label>' for wert, text in werte)
+    return (f'<fieldset class="urteil"><legend>{e(frage)}</legend><div class="wahl">{knoepfe}</div>'
+            f'<label class="wunsch">{e(wunsch_text)} <textarea name="{wunsch_name}" maxlength="{WUNSCH_MAX}" rows="2">'
+            f'{e(wunsch)}</textarea></label></fieldset>')
+
+
+def _urteil_html(k: Kontext, s: dict, art: str) -> str:
+    nr, stand = s["nr"], s.get("stand")
+    if art == "urteil":
+        werte = [("passt", _wt(k, "passt")), ("nochmal", _wt(k, "nochmal")), ("offen", k.t(TEXTE, "offen"))]
+        frage = _wt(k, "text_frage" if stand == "text_wartet" else "clip_frage")
+        wunsch_text = _wt(k, "wunsch", n=WUNSCH_MAX)
+    elif art == "oeffnen":
+        werte = [("nochmal", _wt(k, "oeffnen")), ("offen", k.t(TEXTE, "lassen"))]
+        frage, wunsch_text = k.t(TEXTE, "frage_oeffnen"), _wt(k, "wunsch", n=WUNSCH_MAX)
+    else:
+        werte = [("nochmal", _wt(k, "neu_schreiben")), ("offen", k.t(TEXTE, "offen"))]
+        frage, wunsch_text = k.t(TEXTE, "frage_neu"), _wt(k, "anders")
+    return _wahl(f"u-{nr}", werte, frage, f"w-{nr}", str(s.get("wunsch") or ""), wunsch_text)
+
+
+def _mehr_html(k: Kontext, s: dict) -> str:
+    teile = []
+    paare = werkbank._aussagen(s.get("belege"))
+    if paare:
+        teile.append(f'<h3>{e(_wt(k, "aussagen"))}</h3><ul>' + "".join(
+            f'<li>{e(a)}' + (f' <span class="meta">{e(_wt(k, "quelle", q=q))}</span>' if q else "") + "</li>"
+            for a, q in paare) + "</ul>")
+    teile.append(f'<h3>{e(_wt(k, "bildidee"))}</h3>'
+                 + (werkbank._schritte_html(k, s) or f'<p class="meta">{e(_wt(k, "keine_bildidee"))}</p>'))
+    belege = [q for q in (werkbank._quelle_text(x) for x in _liste(s.get("quellen"))) if q]
+    teile.append(f'<h3>{e(_wt(k, "belege"))}</h3>' + (
+        "<ul>" + "".join(f"<li>{e(b)}</li>" for b in belege) + "</ul>" if belege
+        else f'<p class="meta">{e(_wt(k, "keine_belege"))}</p>'))
+    wuensche = [_kurz(w.get("text") if isinstance(w, dict) else w, WUNSCH_MAX) for w in _liste(s.get("wuensche"))]
+    wuensche = [w for w in wuensche if w]
+    if wuensche:
+        teile.append(f'<h3>{e(_wt(k, "wuensche"))}</h3><ul>' + "".join(f"<li>{e(w)}</li>" for w in wuensche) + "</ul>")
+    return f'<details class="mehr"><summary>{e(k.t(TEXTE, "mehr"))}</summary>{"".join(teile)}</details>'
+
+
+def _szene_kopf(k: Kontext, s: dict) -> str:
+    nr, stand = s["nr"], str(s.get("stand") or "")
+    kurz = _kurz(s.get("kurz"), 160)
+    kopf = k.t(TEXTE, "szene_kurz", nr=nr, kurz=kurz) if kurz else _wt(k, "szene", nr=nr)
+    chips = werkbank._stand_chip(k, stand, bool(s.get("fehler")))
+    if stand == "geplant" and _kurz(s.get("aufgegeben")):
+        chips += f' <span class="chip schlecht">{e(_wt(k, "braucht_wunsch"))}</span>'
+    if _selbst_geaendert(s):
+        chips += f' <span class="chip warn">{e(k.t(TEXTE, "selbst_chip"))}</span>'
+    stufe = f'<span class="meta">{e(_kurz(s.get("stufe"), 120))}</span>' if _kurz(s.get("stufe")) else ""
+    return (f'<div class="szene-kopf"><button type="button" class="sprung" data-nr="{nr}">{e(kopf)}</button>'
+            f'<span class="chips">{chips}</span>{stufe}</div>')
+
+
+def _clip_zeile(k: Kontext, s: dict, quelle: str, m: str) -> str:
+    """Mit Clip ein Verweis darauf (Rueckfall ohne Skript), sonst der Hinweis; ohne jeden Clip nichts."""
+    if not quelle:
+        return f'<p class="meta kein-clip">{e(k.t(TEXTE, "kein_clip"))}</p>' if m != "leer" else ""
+    zeit = werkbank._minuten(s.get("dauer_s"))
+    laenge = f' <span class="meta">{e(_wt(k, "laenge", zeit=zeit))}</span>' if zeit else ""
+    return (f'<p class="clip-zeile"><a class="clip-verweis" href="{e(quelle)}">{e(k.t(TEXTE, "clip_verweis"))}</a>'
+            f'{laenge}</p>')
+
+
+def _selbst_html(k: Kontext, s: dict) -> str:
+    return (f'<details class="selbst"><summary>{e(k.t(TEXTE, "selbst"))}</summary>'
+            f'<label>{e(k.t(TEXTE, "selbst_feld", n=TEXT_MAX))} <textarea name="t-{s["nr"]}" maxlength="{TEXT_MAX}" '
+            f'rows="6">{e(str(s.get("sprechtext") or ""))}</textarea></label>'
+            f'<p class="meta">{e(k.t(TEXTE, "selbst_hinweis"))}</p></details>')
+
+
+def szene_html(k: Kontext, s: dict, kennung: str | None, m: str, start: float | None, sperre: str) -> str:
+    nr = s["nr"]
+    name = _clip_name(s)
+    quelle = (medien.adresse(str(k.firma or ""), name) if name else None) or ""
+    teile = [_szene_kopf(k, s)]
+    if _selbst_geaendert(s):
+        teile.append(f'<p class="meta vermerk">{e(k.t(TEXTE, "selbst_satz"))}</p>')
+    if s.get("fehler"):
+        teile.append(f'<div class="erzeugen-fehler"><p class="fehler">'
+                     f'{e(_wt(k, "erzeugen_fehler", text=_kurz(s.get("fehler"))))}</p>'
+                     f'<button type="submit" form="wb-nochmal-{nr}" class="leise"{sperre}>'
+                     f'{e(_wt(k, "nochmal_versuchen"))}</button></div>')
+    if s.get("stand") == "geplant" and _kurz(s.get("aufgegeben")):
+        teile.append(f'<p class="fehler">{e(_kurz(s.get("aufgegeben")))}</p>')
+    sprech = str(s.get("sprechtext") or "").strip()
+    teile.append(f'<p class="lesetext">{e(sprech)}</p>' if sprech else f'<p class="meta">{e(_wt(k, "kein_text"))}</p>')
+    teile += [_clip_zeile(k, s, quelle, m), _mehr_html(k, s)]
+    art = bedienung(s, kennung)
+    if art:
+        teile.append(_urteil_html(k, s, art))
+    if selbst_erlaubt(s):
+        teile.append(_selbst_html(k, s))
+    fassung = _ganz(s.get("fassung"))
+    teile.append(f'<input type="hidden" name="f-{nr}" value="{"" if fassung is None else fassung}">')
+    return (f'<li class="szene" id="szene-{nr}" data-nr="{nr}" data-start="{_sek(start, True)}" '
+            f'data-dauer="{_sek(s.get("dauer_s"))}" data-src="{e(quelle)}">{"".join(teile)}</li>')
+
+
+def gliederung_html(k: Kontext, werk: dict, kennung: str | None) -> tuple[str, bool]:
+    """Erster Abschnitt der Liste; -> (HTML, hat ein Urteil). Offen, solange sie auf dich wartet."""
+    stand = werk.get("gliederung_stand")
+    grund = _kurz(werk.get("gliederung_aufgegeben"))
+    wunsch = str(werk.get("gliederung_wunsch") or "")
+    if stand == "text_wartet" and isinstance(kennung, str) and _KENNUNG.fullmatch(kennung):
+        werte = [("passt", _wt(k, "passt")), ("nochmal", _wt(k, "nochmal")), ("offen", k.t(TEXTE, "offen"))]
+        urteil = _wahl("u-g", werte, _wt(k, "gliederung_frage"), "w-g", wunsch, _wt(k, "wunsch", n=WUNSCH_MAX))
+    elif stand == "geplant" and grund:
+        werte = [("nochmal", _wt(k, "neu_schreiben")), ("offen", k.t(TEXTE, "offen"))]
+        urteil = (f'<p class="fehler">{e(grund)}</p>'
+                  + _wahl("u-g", werte, k.t(TEXTE, "frage_neu"), "w-g", wunsch, _wt(k, "anders")))
+    else:
+        urteil = ""
+    inhalt = werkbank.gliederung_html(k, werk)
+    if not (inhalt or urteil):
+        return "", False
+    chip = werkbank._stand_chip(k, str(stand or ""))
+    offen = " open" if urteil else ""
+    return (f'<details class="gliederung" id="gliederung"{offen}><summary>{e(k.t(TEXTE, "k_gliederung"))} {chip}'
+            f'</summary>{inhalt}{urteil}</details>'), bool(urteil)
+
+
+def fuss_html(k: Kontext, aid: str, offen: int) -> str:
+    zahlen = " · ".join(f'<span data-zahl="{z}">{offen if z == "offen" else 0}</span> {e(k.t(TEXTE, "n_" + z))}'
+                        for z in ZAHLEN)
+    gesperrt = "" if bestellen.an() else f'<p class="gesperrt">{e(_wt(k, "aus"))}</p>'
+    sperre = "" if bestellen.an() else " disabled"
+    return (f'<div class="abgabe-fuss"><p class="zaehlung" aria-label="{e(k.t(TEXTE, "zaehlung"))}">{zahlen}</p>'
+            f'{gesperrt}<div class="knoepfe">'
+            f'<button type="submit" name="weg" value="abgabe"{sperre}>{e(k.t(TEXTE, "abgeben"))}</button>'
+            f'<button type="submit" formaction="{SEITE}/{aid}/wuensche" class="leise">'
+            f'{e(k.t(TEXTE, "wuensche_speichern"))}</button></div>'
+            f'<p class="meta">{e(k.t(TEXTE, "abgeben_hinweis"))}</p></div>')
+
+
+def _fertig_html(k: Kontext, werk: dict, zeile: dict | None, sperre: str) -> str:
+    teile = [werkbank._video_html(k, werk, zeile)]
+    fehler = _kurz(werk.get("video_fehler"))
+    if fehler and werk.get("alle_fertig") is True:
+        teile.append(f'<p class="fehler">{e(fehler)}</p><p><button type="submit" form="wb-neu-bauen"{sperre}>'
+                     f'{e(_wt(k, "neu_bauen"))}</button></p>')
+    inhalt = "".join(teile)
+    return f'<section class="fertig-video">{inhalt}</section>' if inhalt else ""
+
+
+def _kleine_formulare(aid: str, szenen: list[dict], werk: dict) -> str:
+    """Nochmal versuchen und Neu zusammenfuegen: eigene Formulare NACH dem grossen (keine verschachtelten)."""
+    marke = werkbank._csrf()
+    teile = [f'<form id="wb-nochmal-{s["nr"]}" method="post" action="{SEITE}/{aid}/szene/{s["nr"]}/nochmal">'
+             f'{marke}</form>' for s in szenen if s.get("fehler")]
+    if _kurz(werk.get("video_fehler")) and werk.get("alle_fertig") is True:
+        teile.append(f'<form id="wb-neu-bauen" method="post" action="{SEITE}/{aid}/neu-bauen">{marke}</form>')
+    return "".join(teile)
+
+
+# --- Seite und Umleitung -----------------------------------------------------------------------------
+
+async def seite_bauen(k: Kontext) -> tuple[str, str]:
+    k.hinweis = k.t(TEXTE, "hinweis")
+    aid = werkbank._aid(k.request, k.sprache)
+    firma = str(k.firma)
+    d = await run_in_threadpool(daten.werk, firma, aid)
+    werk = d.get("werk") if isinstance(d.get("werk"), dict) else {}
+    zeile = next((w for w in await run_in_threadpool(daten.werke, firma) if str(w.get("id")) == aid), None)
+    kennungen = d.get("kennungen") if isinstance(d.get("kennungen"), dict) else {}
+    zaehler = d.get("werkbank") if isinstance(d.get("werkbank"), dict) else {}
+    szenen = _szenen(werk)
+    m = modus(werk, zeile)
+    starts = zeitplan(szenen, werk.get("hf_uebergaenge")) if m == "video" else {}
+    sperre = "" if bestellen.an() else " disabled"
+    titel = (_kurz(zeile.get("thema")) or _kurz(zeile.get("titel")) if zeile else "") or _wt(k, "titel")
+
+    kopf = [werkbank._meldung(k), f'<p class="zurueck"><a href="{SEITE}">{e(_wt(k, "alle"))}</a></p>',
+            leiste_html(k, schritte(werk, szenen, m))]
+    hf = _ganz(zaehler.get("hf_wartet"))
+    if hf and hf > 0:
+        kopf.append(f'<p class="hinweis">{e(k.t(TEXTE, "ue_wartet", n=hf))}</p>')
+    gliederung, gl_urteil = gliederung_html(k, werk, d.get("gliederung_kennung"))
+    liste = [szene_html(k, s, kennungen.get(str(s["nr"])), m, starts.get(s["nr"]), sperre) for s in szenen]
+    leer = "" if gliederung or liste else f'<p class="leer">{e(_wt(k, "noch_kein_werk"))}</p>'
+    offen = int(gl_urteil) + sum(1 for s in szenen if bedienung(s, kennungen.get(str(s["nr"]))))
+    formular = (f'<form id="wb-abgabe" method="post" action="{SEITE}/{aid}/abgabe">{werkbank._csrf()}'
+                f'{gliederung}{leer}<ol class="szenen">{"".join(liste)}</ol>{fuss_html(k, aid, offen)}</form>')
+    flaeche = f'<div class="flaeche">{player_html(k, werk, szenen, zeile, m)}{formular}</div>'
+    rumpf = (f'<div class="werkbank pruefen" data-modus="{m}" data-aid="{aid}">{"".join(kopf)}{flaeche}'
+             f'{_fertig_html(k, werk, zeile, sperre)}{_kleine_formulare(aid, szenen, werk)}'
+             f'<script src="{SKRIPT}" defer></script></div>')
+    k.skript_still = True
+    return titel, rumpf
+
+
+async def zur_szene(request: Request) -> Response:
+    """Alte Adresse einer Szenenseite: Zugang pruefen, dann auf das Sprungziel der Pruefseite umleiten."""
+    fehler = huelle.zugang_fehler(request)
+    if fehler is not None:
+        return fehler
+    s = huelle.sprache_von(request)
+    try:
+        aid, nr = werkbank._aid(request, s), werkbank._nr(request, s)
+    except daten.DatenFehler as f:
+        return huelle.abgelehnt(s, f.grund)
+    return RedirectResponse(werkbank.seite_url(aid, nr), status_code=303)

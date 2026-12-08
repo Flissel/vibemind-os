@@ -15,12 +15,12 @@ from fastapi import APIRouter, Depends, Request
 from fastapi.responses import RedirectResponse, Response
 
 from spaces.marketing.api.oberflaeche import (assistent, bestellen, editor, entwuerfe, huelle, marke, medien, newsletter,
-                                              plan, podcast, reels, teilen, vorlagen, werkbank)
+                                              plan, podcast, reels, teilen, vorlagen, werkbank, werkbank_pruefen)
 
 SEITEN = (("/newsletter", newsletter), ("/entwuerfe", entwuerfe), ("/editor", editor), ("/vorlagen", vorlagen), ("/plan", plan), ("/marke", marke), ("/reels", reels),
           ("/podcast", podcast), ("/werkbank", werkbank))
 # Module mit eigenem Woerterbuch (der Sprachtest prueft jedes)
-MODULE_MIT_TEXTEN = (huelle, assistent, bestellen, teilen) + tuple(m for _, m in SEITEN)
+MODULE_MIT_TEXTEN = (huelle, assistent, bestellen, teilen, werkbank_pruefen) + tuple(m for _, m in SEITEN)
 
 router = APIRouter(prefix=huelle.PFAD, include_in_schema=False, dependencies=[Depends(huelle.zugang_vorab)])
 
@@ -86,9 +86,10 @@ router.add_api_route("/reels/{aid}/abbrechen", bestellen.reel_abbrechen, methods
 router.add_api_route("/podcast/bestellen", bestellen.folge_bestellen, methods=["POST"])
 router.add_api_route("/podcast/{aid}/abbrechen", bestellen.folge_abbrechen, methods=["POST"])
 # Stufe B, Punkt 3: Werkbank (lesen immer; Abnahme hinter dem Kosten-Schalter, Wunsch speichern immer)
-router.add_api_route("/werkbank/{aid}", huelle.seiten_route("/werkbank", werkbank.werk_bauen), methods=["GET"])
-router.add_api_route("/werkbank/{aid}/szene/{nr}", huelle.seiten_route("/werkbank", werkbank.szene_bauen),
+# Lange Videos (08.12.): eine Pruefseite je Video; die alte Szenenseite leitet auf ihr Sprungziel um
+router.add_api_route("/werkbank/{aid}", huelle.seiten_route("/werkbank", werkbank_pruefen.seite_bauen),
                      methods=["GET"])
+router.add_api_route("/werkbank/{aid}/szene/{nr}", werkbank_pruefen.zur_szene, methods=["GET"])
 router.add_api_route("/werkbank/{aid}/urteil", werkbank.urteil, methods=["POST"])
 router.add_api_route("/werkbank/{aid}/wunsch", werkbank.wunsch_speichern, methods=["POST"])
 router.add_api_route("/werkbank/{aid}/szene/{nr}/nochmal", werkbank.szene_nochmal, methods=["POST"])

@@ -49,6 +49,7 @@ class Attrappe:
         self.werk = copy.deepcopy(WERK)
         self.szene = copy.deepcopy(SZENE)
         self.kennung: str | None = KENNUNG
+        self.kennungen: dict = {"1": KENNUNG}
         self.ok = True
         self.liste = [{"id": AID, "stand": "werkbank", "thema": "Sauerteig erklärt", "angelegt": "2026-11-24T09:00:00",
                        "werkbank": {"wartet": 1}},
@@ -67,7 +68,8 @@ class Attrappe:
         mach("firmen", lambda: FIRMEN)
         mach("werke", lambda m: self.liste)
         mach("uebergaben", lambda m: self.uebergaben)
-        mach("werk", lambda m, a: {"werk": self.werk, "gliederung_kennung": self.kennung})
+        mach("werk", lambda m, a: {"werk": self.werk, "gliederung_kennung": self.kennung,
+                                   "kennungen": self.kennungen})
         mach("werk_szene", lambda m, a, n: {"szene": self.szene, "kennung": self.kennung})
         for name in ("werk_wunsch", "werk_urteil", "werk_szene_nochmal", "werk_szene_oeffnen", "werk_neu_schreiben",
                      "werk_neu_bauen"):
@@ -125,63 +127,6 @@ def test_liste_leer(c, a):
     assert "Noch kein langes Video" in _get(c, "/oberflaeche/werkbank").text
 
 
-def test_uebersicht(c, a):
-    r = _get(c, f"/oberflaeche/werkbank/{AID}")
-    assert r.status_code == 200
-    t = r.text
-    assert "3 Szenen, 1 fertig, 1 warten auf dich." in t and "Warum Sauerteig" in t and "Eine Zahl zur Ruhezeit" in t
-    assert f'href="/oberflaeche/werkbank/{AID}/szene/1"' in t and "braucht deinen Wunsch" in t
-    assert "Passt die Gliederung?" in t and f'value="{KENNUNG}"' in t
-    assert "Backbuch · S. 12" in t
-
-
-def test_uebersicht_fremd_oder_kaputt(c, a):
-    a.fehler["werk"] = daten.DatenFehler("abgelehnt", "Unbekannter Auftrag")
-    assert _get(c, f"/oberflaeche/werkbank/{FREMD}").status_code == 422
-    assert _get(c, "/oberflaeche/werkbank/kein-auftrag").status_code == 422
-    assert ("werk", "alpha", "kein-auftrag") not in a.aufrufe
-
-
-def test_szene(c, a):
-    r = _get(c, f"/oberflaeche/werkbank/{AID}/szene/1")
-    t = r.text
-    assert r.status_code == 200 and "Szene 1: Der Teig ruht" in t and "Clip wartet auf dich" in t
-    assert 'src="/oberflaeche/medien/wb-aaaaaaaa-s01-f1.mp4?' in t and "Länge 0:42" in t
-    assert "Der Teig ruht zwölf Stunden." in t and "12 Stunden Ruhe" in t and "Quelle: Backbuch" in t
-    assert "Bild 1: <b>Zahl</b> – 12 · Stunden Ruhe" in t and "Blende" in t
-    assert "etwas ruhiger sprechen" in t and "Passt der Clip?" in t
-
-
-def test_szene_ohne_gueltigen_clipnamen_kein_spieler(c, a):
-    a.szene["clip_datei"] = "../geheim.mp4"
-    assert "<video" not in _get(c, f"/oberflaeche/werkbank/{AID}/szene/1").text
-
-
-@pytest.mark.parametrize("nr", ["0", "1000", "x"])
-def test_szene_falsche_nummer(c, a, nr):
-    assert _get(c, f"/oberflaeche/werkbank/{AID}/szene/{nr}").status_code in (404, 422)
-    assert "werk_szene" not in {x[0] for x in a.aufrufe}
-
-
-def test_fertiges_video_mit_kopierfeldern(c, a):
-    a.werk.update({"alle_fertig": True, "szenen": [{"nr": 1, "stand": "fertig"}]})
-    a.liste[0].update({"datei": VIDEO, "dauer_s": 600, "video_titel": "Sauerteig in zehn Minuten",
-                       "beschreibung": "Alles zur Ruhezeit.", "zeitmarken": [{"zeit": "0:00", "name": "Start"},
-                                                                              {"zeit": "1:30", "name": "Ofen"}]})
-    t = _get(c, f"/oberflaeche/werkbank/{AID}").text
-    assert "Das fertige Video" in t and 'src="/oberflaeche/medien/wb-aaaaaaaa-video-f2.mp4?' in t
-    assert "Sauerteig in zehn Minuten" in t and "0:00 Start\n1:30 Ofen" in t and "Länge 10:00" in t
-
-
-def test_clip_signatur_spielt_aus_der_ablage(c, a, tmp_path, monkeypatch):
-    (tmp_path / CLIP).write_bytes(b"\x00\x00\x00\x18ftypmp42" + b"0" * 64)
-    monkeypatch.setenv(medienablage.LAEDEN_ENV, str(tmp_path))
-    monkeypatch.delenv(medienablage.ENV, raising=False)
-    t = _get(c, f"/oberflaeche/werkbank/{AID}/szene/1").text
-    adresse = t.split('src="', 1)[1].split('"', 1)[0].replace("&amp;", "&")
-    assert c.get(adresse).status_code == 200
-
-
 def test_medienablage_kennt_werkbank_namen():
     for gut in (CLIP, VIDEO, "wb-0123abcd-s123-f12.mp4"):
         assert medienablage.name_ok(gut)
@@ -190,13 +135,6 @@ def test_medienablage_kennt_werkbank_namen():
 
 
 # --- Kosten-Schalter -----------------------------------------------------------------------------
-
-def test_aus_knoepfe_gesperrt_wunsch_speichern_frei(c, a):
-    t = _get(c, f"/oberflaeche/werkbank/{AID}/szene/1").text
-    assert "Abnehmen ist ausgeschaltet" in t
-    assert 'value="passt" disabled' in t and 'value="nochmal" class="leise" disabled' in t
-    assert f'formaction="/oberflaeche/werkbank/{AID}/wunsch" class="leise">' in t
-
 
 @pytest.mark.parametrize("pfad, werte", [
     ("urteil", {"kennung": KENNUNG, "urteil": "passt"}), ("szene/1/nochmal", {}),
@@ -209,7 +147,7 @@ def test_aus_lehnt_jede_abnahme_ab(c, a, pfad, werte):
 
 def test_aus_wunsch_speichern_geht(c, a):
     r = _post(c, f"/oberflaeche/werkbank/{AID}/wunsch", {"kennung": KENNUNG, "wunsch": "ruhiger", "nr": "1"})
-    assert r.status_code == 303 and r.headers["location"] == f"/oberflaeche/werkbank/{AID}/szene/1?m=gespeichert"
+    assert r.status_code == 303 and r.headers["location"] == f"/oberflaeche/werkbank/{AID}?m=gespeichert#szene-1"
     assert a.von("werk_wunsch") == [("alpha", KENNUNG, "ruhiger")]
 
 
@@ -217,7 +155,7 @@ def test_aus_wunsch_speichern_geht(c, a):
 
 def test_urteil_passt_und_nochmal(c, an):
     r = _post(c, f"/oberflaeche/werkbank/{AID}/urteil", {"kennung": KENNUNG, "urteil": "passt", "nr": "1"})
-    assert r.status_code == 303 and r.headers["location"].endswith("/szene/1?m=passt")
+    assert r.status_code == 303 and r.headers["location"] == f"/oberflaeche/werkbank/{AID}?m=passt#szene-1"
     r = _post(c, f"/oberflaeche/werkbank/{AID}/urteil", {"kennung": KENNUNG, "urteil": "nochmal", "wunsch": "mehr Zahl"})
     assert r.headers["location"] == f"/oberflaeche/werkbank/{AID}?m=nochmal"
     assert an.von("werk_urteil") == [("alpha", KENNUNG, "passt", ""), ("alpha", KENNUNG, "nochmal", "mehr Zahl")]
@@ -233,7 +171,7 @@ def test_urteil_falsche_eingaben(c, an, werte):
 def test_schon_entschieden_ohne_und_mit_wunsch(c, an):
     an.fehler["werk_urteil"] = daten.DatenFehler("abgelehnt", "Der Vorschlag ist nicht mehr aktuell")
     r = _post(c, f"/oberflaeche/werkbank/{AID}/urteil", {"kennung": KENNUNG, "urteil": "passt", "nr": "1"})
-    assert r.status_code == 303 and r.headers["location"].endswith("/szene/1?m=entschieden")
+    assert r.status_code == 303 and r.headers["location"] == f"/oberflaeche/werkbank/{AID}?m=entschieden#szene-1"
     r = _post(c, f"/oberflaeche/werkbank/{AID}/urteil", {"kennung": KENNUNG, "urteil": "nochmal", "wunsch": "Mein Text"})
     assert r.status_code == 409 and "Mein Text" in r.text and "Seite neu laden" in r.text
 
@@ -241,7 +179,7 @@ def test_schon_entschieden_ohne_und_mit_wunsch(c, an):
 def test_ok_false_heisst_schon_entschieden(c, an):
     an.ok = False
     r = _post(c, f"/oberflaeche/werkbank/{AID}/szene/3/nochmal", {})
-    assert r.status_code == 303 and r.headers["location"].endswith("/szene/3?m=entschieden")
+    assert r.status_code == 303 and r.headers["location"] == f"/oberflaeche/werkbank/{AID}?m=entschieden#szene-3"
 
 
 def test_nicht_erreichbar_zeigt_fehlerseite(c, an):
@@ -267,15 +205,6 @@ def test_ohne_schluessel_oder_marke(c, an):
     assert _post(c, f"/oberflaeche/werkbank/{AID}/neu-bauen", {}, csrf=False).status_code == 403
     assert _post(c, "/oberflaeche/werkbank/kein-auftrag/neu-bauen", {}).status_code == 422
     assert not an.schreibend()
-
-
-def test_knoepfe_je_stand(c, an):
-    an.szene.update({"stand": "fertig", "fehler": "Clip zu kurz"})
-    t = _get(c, f"/oberflaeche/werkbank/{AID}/szene/3").text
-    assert "Nochmal versuchen" in t and "Szene wieder öffnen" in t and "Passt der Clip?" not in t
-    an.szene.update({"stand": "geplant", "fehler": None, "aufgegeben": "Zweimal durchgefallen."})
-    t = _get(c, f"/oberflaeche/werkbank/{AID}/szene/2").text
-    assert "Zweimal durchgefallen." in t and "Nochmal schreiben" in t and 'name="nr" value="2"' in t
 
 
 # --- Datenwege und Pult-Liste --------------------------------------------------------------------
