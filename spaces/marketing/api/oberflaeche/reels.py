@@ -4,12 +4,13 @@ Reiter Fertig, In Arbeit, Fehlgeschlagen, Archiv mit Karten (Titel, Status, Art,
 Datum). Seit Stufe B, Tag 4 spielen fertige Reels direkt in der Karte (medien.py, eigene Medienablage
 je Firma). Seit Punkt 2 bestellen, neu bauen und abbrechen (bestellen.py, Kosten-Schalter); seit Punkt 5
 teilen als Versandauftrag an Sales (teilen.py, derselbe Schalter).
+Seit 105 loeschen, was nicht laeuft, einzeln und alle fehlgeschlagenen (loeschen.py, kostet nichts, ohne Schalter).
 Daten: GET /api/pult/video."""
 from __future__ import annotations
 
 from starlette.concurrency import run_in_threadpool
 
-from spaces.marketing.api.oberflaeche import bestellen, daten, medien, teilen
+from spaces.marketing.api.oberflaeche import bestellen, daten, loeschen, medien, teilen
 from spaces.marketing.api.oberflaeche.huelle import PFAD, Kontext, e, reiter
 
 SEITE = f"{PFAD}/reels"
@@ -84,7 +85,7 @@ def dauer(k: Kontext, sekunden) -> str:
     return k.t(TEXTE, "sekunden", n=text)
 
 
-def karte(k: Kontext, a: dict, stand: dict | None = None) -> str:
+def karte(k: Kontext, a: dict, stand: dict | None = None, reiter: str = "") -> str:
     st = str(a.get("status") or "")
     chip = (f'<span class="chip {CHIP.get(st, "warn")}">{e(k.t(TEXTE, "st_" + st))}</span>' if st in STATUS else "")
     art = art_von(a)
@@ -104,6 +105,7 @@ def karte(k: Kontext, a: dict, stand: dict | None = None) -> str:
             + bestellen.ki_pruefen(k, a)
             + bestellen.reel_knoepfe(k, a)
             + teilen.formular(k, "reel", a, stand)
+            + loeschen.knopf(k, "reel", a, stand, reiter)
             + '</article>')
 
 
@@ -125,7 +127,7 @@ async def bauen(k: Kontext) -> tuple[str, str]:
             stand = teilen.je_auftrag(await run_in_threadpool(daten.geteilt, str(k.firma), "reel"))
         except daten.DatenFehler:
             stand = None
-    karten = "".join(karte(k, a, stand) for a in je[gewaehlt])
+    karten = "".join(karte(k, a, stand, gewaehlt) for a in je[gewaehlt])
     inhalt = f'<div class="karten">{karten}</div>' if karten else f'<p class="leer">{e(k.t(TEXTE, "leer"))}</p>'
     try:
         namen = await run_in_threadpool(daten.bilder, str(k.firma)) if bestellen.an() else []
@@ -135,8 +137,10 @@ async def bauen(k: Kontext) -> tuple[str, str]:
         material = await run_in_threadpool(daten.material) if bestellen.an() else None
     except daten.DatenFehler:
         material = None
-    return k.t(TEXTE, "titel"), (bestellen.meldung(k) + teilen.meldung(k) + bestellen.reel_formular(k, namen)
+    return k.t(TEXTE, "titel"), (bestellen.meldung(k) + teilen.meldung(k) + loeschen.meldung(k)
+                                 + bestellen.reel_formular(k, namen)
                                  + bestellen.weitere_formulare(k, material) + nav
+                                 + (loeschen.sammel(k, "reel", len(je["fehler"])) if gewaehlt == "fehler" else "")
                                  # der Satz zum Abspielen und Teilen gilt nur fuer fertige Reels
                                  + (f'<p class="meta">{e(k.t(TEXTE, "abspielen"))}</p>' if gewaehlt == "fertig"
                                     else "") + inhalt)
