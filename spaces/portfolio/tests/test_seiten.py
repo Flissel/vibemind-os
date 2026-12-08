@@ -238,14 +238,18 @@ def test_vorschau_hinweis_nur_wenn_die_vorschau_antwortet():
     assert '<p id="vorfuehrung" class="hinweis" hidden></p>' in _text("eingang.html")
 
 
-def test_seite_hat_eigenen_hellen_hintergrund():
+def test_seite_hat_eigenen_dunklen_hintergrund():
     """In der App steht die Seite in einer durchsichtigen Ansicht ueber der dunklen 3D-Welt: ohne eigenen
-    Hintergrund schiene sie durch. Wie die Abrechnung: html mit Canvas und CanvasText; das Farbschema bleibt
-    fest hell, weil stil.css helle Farben fest setzt (Hinweis, Tabellen)."""
+    Hintergrund schiene sie durch. Wie die Verwaltung des Zugangsdienstes (Aussehen der App): html mit dem
+    undurchsichtigen Grund der App und hellem Text; das Farbschema bleibt fest dunkel, weil stil.css dunkle
+    Flaechen fest setzt (Panels, Tabellen, Hinweis)."""
     stil = _text("stil.css")
-    assert re.search(r"(?m)^html\s*\{\s*background:\s*Canvas;\s*color:\s*CanvasText;\s*\}", stil)
-    assert re.search(r":root\s*\{[^}]*color-scheme:\s*light;", stil)
+    assert re.search(r"(?m)^html\s*\{\s*background:\s*#0a0812;\s*color:\s*#f0e8ff;\s*\}", stil)
+    assert re.search(r":root\s*\{[^}]*color-scheme:\s*dark;", stil)
     assert "light dark" not in stil
+    # Keine hellen Flaechen mehr, die auf dem dunklen Grund grell stuenden (frueher Hinweis und Tabellenzellen).
+    for hell in ("#fff6d8", "Canvas;", "#777"):
+        assert hell not in stil, hell
 
 
 @pytest.mark.parametrize("name", SEITEN_NAMEN)

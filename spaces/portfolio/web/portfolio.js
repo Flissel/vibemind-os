@@ -50,7 +50,7 @@
     const gesamt = p.fortschritt;
     const kopf = el("div", { className: "kopfzeile" },
       el("a", { href: "/projekt?id=" + encodeURIComponent(p.id), textContent: p.name }),
-      el("span", { className: "klein", textContent: STAND[p.stand] || p.stand }));
+      el("span", { className: "klein stand", textContent: STAND[p.stand] || p.stand }));
     if (p.termin) kopf.append(el("span", { className: "klein", textContent: "Termin " + datum(p.termin) }));
     const rang = rangUndBewertung(p);
     if (rang) kopf.append(el("span", { className: "rang", textContent: rang }));

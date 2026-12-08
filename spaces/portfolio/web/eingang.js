@@ -65,7 +65,7 @@
     const kopf = el("div", { className: "kopfzeile" },
       el("a", { href: aufgeklappt ? "/eingang" : pfad("/eingang?id=", v.id), textContent: v.name,
         title: aufgeklappt ? "zuklappen" : "aufklappen" }),
-      el("span", { className: "klein", textContent: STAND[v.stand] || v.stand }),
+      el("span", { className: "klein stand", textContent: STAND[v.stand] || v.stand }),
       el("span", { className: "klein", textContent: "eingereicht von " + v.eingereicht_von.name
         + " (" + v.eingereicht_von.abteilung + ")" }));
     if (v.eigen) kopf.append(el("span", { className: "marke", textContent: "von dir" }));

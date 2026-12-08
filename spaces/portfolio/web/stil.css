@@ -1,105 +1,209 @@
-:root { color-scheme: light; --rand: #8884; --akzent: #2f6fde; --warn: #b3261e; --zart: #2f6fde14; }
+/* Aussehen wie die VibeMind-App (Vorlage: die Verwaltungsseite des Zugangsdienstes, spaces/zugang/web/stil.css):
+   dunkles Violett-Schwarz, Panels, ein Akzent, runde Chips, ruhige Knoepfe. Immer dunkel, im Reiter der App wie im
+   Browser. Die Werte sind kopiert, nicht eingebunden: der Portfolio-Dienst liefert nur seine eigenen Dateien aus. */
+:root {
+  color-scheme: dark;
+  --akzent: #4488ff;
+  --akzent-rgb: 68, 136, 255;
+  --akzent-hell: #8fb4ff;
+  --flaeche: rgba(20, 18, 32, 0.92);
+  --flaeche-hoch: rgba(30, 27, 48, 0.97);
+  --leiste: rgba(16, 14, 28, 0.85);
+  --text: #f0e8ff;
+  --text-2: rgba(230, 220, 245, 0.65);
+  --text-3: rgba(200, 190, 220, 0.45);
+  --linie: rgba(255, 255, 255, 0.07);
+  --rand: rgba(var(--akzent-rgb), 0.20);
+  --feld: rgba(10, 8, 18, 0.6);
+  --innen: rgba(10, 8, 18, 0.5);
+  --fehler: #ff5a6e;
+  --warn: #ff8a98;
+  --ok: #5eff8a;
+  --gut: #7ee2a0;
+  --gelb: #ffc46b;
+  --zart: rgba(var(--akzent-rgb), 0.10);
+}
 * { box-sizing: border-box; }
-/* Eigener Hintergrund: In der App steht die Seite in einer Ansicht, die sonst durchsichtig ist und die
-   3D-Welt durchscheinen liesse. Das Farbschema bleibt fest hell (:root), weil hier helle Farben fest gesetzt
-   sind (Hinweis, Tabellen); so ist Canvas weiss und CanvasText schwarz. */
-html { background: Canvas; color: CanvasText; }
-body { font: 15px/1.5 system-ui, sans-serif; margin: 0 auto; max-width: 1100px; padding: 24px 16px 64px; }
-h1 { font-size: 22px; margin: 0 0 4px; }
-h2 { font-size: 17px; margin: 32px 0 8px; }
-h3 { font-size: 15px; margin: 24px 0 4px; }
-a { color: var(--akzent); }
-p.klein, td.klein, span.klein { color: #777; font-size: 13px; }
-.hinweis { background: #fff6d8; border-radius: 6px; font-size: 13px; margin: 8px 0 16px; padding: 6px 10px; }
-form.reihe, div.reihe { align-items: end; display: flex; flex-wrap: wrap; gap: 8px 12px; margin: 8px 0; }
-label { display: flex; flex-direction: column; font-size: 13px; gap: 2px; }
-input[type=text], input[type=number], input[type=month], select {
-  border: 1px solid var(--rand); border-radius: 6px; font: inherit; padding: 6px 8px; }
+/* Eigener, undurchsichtiger Hintergrund: In der App steht die Seite in einer Ansicht, die sonst durchsichtig ist
+   und die 3D-Welt durchscheinen liesse. */
+html { background: #0a0812; color: #f0e8ff; }
+body { font: 14px/1.5 'Segoe UI', system-ui, sans-serif; margin: 0 auto; max-width: 1100px; padding: 24px 24px 64px; }
+h1 { font-size: 22px; font-weight: 600; letter-spacing: -0.01em; margin: 0 0 12px; }
+h2 { font-size: 16px; font-weight: 600; margin: 0 0 10px; }
+h3 { font-size: 14px; font-weight: 600; margin: 20px 0 6px; }
+h4 { font-size: 13px; font-weight: 600; margin: 12px 0 4px; }
+p { margin: 6px 0; }
+a { color: var(--akzent-hell); text-decoration: none; }
+a:hover { text-decoration: underline; }
+p.klein, td.klein, span.klein, li.klein, div.klein { color: var(--text-2); font-size: 13px; }
+ul { margin: 6px 0; padding-left: 20px; }
+li { margin: 4px 0; }
+
+/* Navigation oben: eine ruhige Leiste, der aktuelle Eintrag hervorgehoben */
+header { margin: 0 0 18px; }
+nav.navigation { align-items: center; background: var(--leiste); border: 1px solid var(--linie); border-radius: 12px;
+  display: flex; flex-wrap: wrap; gap: 2px; margin: 0 0 22px; padding: 4px; }
+nav.navigation a { border: 1px solid transparent; border-radius: 8px; color: var(--text-2); font-size: 13px;
+  padding: 5px 12px; transition: background 0.15s, color 0.15s; }
+nav.navigation a:hover { background: rgba(255, 255, 255, 0.05); color: var(--text); text-decoration: none; }
+nav.navigation a[aria-current] { background: rgba(var(--akzent-rgb), 0.14); border-color: rgba(var(--akzent-rgb), 0.35);
+  color: var(--text); font-weight: 500; }
+header .reihe { margin: 12px 0 4px; }
+
+/* Hinweis (Vorschau, Vorfuehrung): eine ruhige Karte in Bernstein */
+.hinweis { background: rgba(255, 179, 107, 0.07); border: 1px solid rgba(255, 179, 107, 0.25);
+  border-left: 3px solid #ffb36b; border-radius: 10px; color: #ffe2c2; font-size: 13px; margin: 8px 0 14px; padding: 8px 14px; }
+
+/* Eingaben und Knoepfe */
+form.reihe, div.reihe { align-items: end; display: flex; flex-wrap: wrap; gap: 10px 12px; margin: 10px 0; }
+label { color: var(--text-2); display: flex; flex-direction: column; font-size: 12px; gap: 4px; }
+label.breit { flex: 1; }
+input[type=text], input[type=number], input[type=month], input[type=date], select, textarea {
+  background: var(--feld); border: 1px solid rgba(255, 255, 255, 0.12); border-radius: 8px; color: var(--text);
+  font: inherit; padding: 7px 10px; }
 input[type=text], select { min-width: 220px; }
 input[type=number] { width: 90px; }
 input[type=month] { width: 150px; }
-button { background: var(--akzent); border: 0; border-radius: 6px; color: #fff; cursor: pointer; font: inherit; padding: 5px 10px; }
-button.still { background: transparent; border: 1px solid var(--rand); color: inherit; }
-button:disabled { cursor: default; opacity: 0.45; }
-table { border-collapse: collapse; margin: 8px 0; width: 100%; }
-th, td { border-bottom: 1px solid var(--rand); padding: 6px 8px; text-align: left; vertical-align: top; }
-th { font-size: 13px; font-weight: 600; }
-td.zahl, th.zahl { text-align: right; white-space: nowrap; }
-td.knoepfe { white-space: nowrap; }
-td.knoepfe button, td.knoepfe input { margin: 0 4px 4px 0; }
-.meldung { border-left: 3px solid var(--akzent); margin: 12px 0; padding: 6px 10px; }
-.meldung.fehler { border-color: var(--warn); color: var(--warn); }
-.karte { border: 1px solid var(--rand); border-radius: 8px; margin: 12px 0; padding: 10px 14px; }
-.kopfzeile { align-items: baseline; display: flex; flex-wrap: wrap; gap: 4px 16px; }
-.kopfzeile a { font-size: 16px; font-weight: 600; }
+input[type=date] { width: 170px; }
+input.breit, textarea { min-width: 320px; }
+option { background: #14121f; color: var(--text); }
+input::placeholder, textarea::placeholder { color: var(--text-3); }
+input:focus, select:focus, textarea:focus { border-color: rgba(var(--akzent-rgb), 0.7); outline: none; }
+/* Hauptknoepfe im Akzent; „still“ ist der ruhige Knopf daneben */
+button { background: var(--akzent); border: 1px solid var(--akzent); border-radius: 8px; color: #fff; cursor: pointer;
+  font: inherit; padding: 7px 14px; transition: background 0.15s, border-color 0.15s; }
+button:hover { background: #5a96ff; }
+button:focus-visible { outline: 2px solid rgba(var(--akzent-rgb), 0.6); outline-offset: 1px; }
+button.still { background: rgba(255, 255, 255, 0.04); border-color: rgba(255, 255, 255, 0.12); color: var(--text); }
+button.still:hover { background: rgba(255, 255, 255, 0.08); }
+button.warn { background: transparent; border-color: rgba(255, 90, 110, 0.3); color: var(--fehler); }
+button.warn:hover { background: rgba(255, 90, 110, 0.1); }
+button:disabled, button:disabled:hover { cursor: default; opacity: 0.45; }
+
+/* Meldungen: eine Karte mit Leiste links */
+.meldung { background: var(--flaeche-hoch); border: 1px solid rgba(var(--akzent-rgb), 0.3); border-left: 3px solid var(--akzent);
+  border-radius: 10px; font-size: 13px; margin: 12px 0 16px; padding: 10px 14px; }
+.meldung.fehler { border-color: rgba(255, 90, 110, 0.35); border-left-color: var(--fehler); color: #ffc2ca; }
+
+/* Panels: Abschnitte, Projekte, Vorhaben, Anteile */
+body > section, #anteile > section.anteil, body > dl.angaben, .karte {
+  background: var(--flaeche); border: 1px solid var(--rand); border-radius: 14px; margin: 0 0 16px; padding: 18px 20px; }
+.karte { padding: 14px 18px; }
+.karte.offen { border-color: rgba(var(--akzent-rgb), 0.55); }
+/* Karten in einem Abschnitt (Plaene, Anwaerter) sitzen eingelassen */
+section .karte { background: var(--innen); border-color: var(--linie); margin: 10px 0; }
+section .karte.offen { border-color: rgba(var(--akzent-rgb), 0.45); }
+body > section > h2:first-child, section.anteil > h3:first-child { margin-top: 0; }
+section.anteil > h3:first-child { font-size: 15px; }
+.kopfzeile { align-items: center; display: flex; flex-wrap: wrap; gap: 6px 14px; }
+.kopfzeile a, .kopfzeile strong { font-size: 16px; font-weight: 600; }
 .kopfzeile .gesamt { font-weight: 600; margin-left: auto; }
-progress { height: 8px; width: 100%; }
-.karte table td { border: 0; padding: 2px 8px; }
-tr.eigen td { background: var(--zart); font-weight: 600; }
-.marke { background: var(--akzent); border-radius: 4px; color: #fff; font-size: 12px; font-weight: 600; padding: 1px 6px; }
+
+/* Marken als runde Chips (wie die Bereichs-Chips der Verwaltung) */
+.marke, .rang, .stand { align-items: center; border: 1px solid transparent; border-radius: 999px; display: inline-flex;
+  font-size: 12px; line-height: 18px; padding: 1px 10px; white-space: nowrap; }
+.marke { background: rgba(var(--akzent-rgb), 0.16); border-color: rgba(var(--akzent-rgb), 0.55); color: var(--text); }
+.marke.warn { background: rgba(255, 90, 110, 0.14); border-color: rgba(255, 90, 110, 0.45); color: #ffb3bd; }
+.marke.space { background: rgba(94, 255, 138, 0.10); border-color: rgba(94, 255, 138, 0.40); color: #a8f5c0; }
+.rang { background: rgba(var(--akzent-rgb), 0.16); color: #a9c6ff; font-weight: 600; }
+span.klein.stand, .stand { background: rgba(255, 255, 255, 0.07); color: var(--text-2); }
 .ungeplant { color: var(--warn); }
-dl.angaben { display: grid; gap: 2px 16px; grid-template-columns: max-content 1fr; margin: 12px 0; }
-dl.angaben dt { color: #777; font-size: 13px; }
-dl.angaben dd { margin: 0; }
-section.anteil { border-top: 1px solid var(--rand); margin-top: 24px; }
-/* Navigation, Eingang und Rangfolge */
-nav.navigation { display: flex; font-size: 14px; gap: 16px; margin: 0 0 8px; }
-nav.navigation a[aria-current] { color: inherit; font-weight: 600; text-decoration: none; }
-h4 { font-size: 14px; margin: 12px 0 4px; }
-textarea { border: 1px solid var(--rand); border-radius: 6px; font: inherit; min-width: 320px; padding: 6px 8px; }
-label.breit { flex: 1; }
-dl.angaben dd { white-space: pre-wrap; }
-.rang { font-weight: 600; }
-.marke.warn, button.warn { background: var(--warn); }
-.empfehlung { color: #1e7a3c; font-size: 13px; font-weight: 600; }
+.empfehlung { color: var(--gut); font-size: 13px; font-weight: 600; }
 .empfehlung.nein { color: var(--warn); }
-.karte.offen { border-color: var(--akzent); }
 .bewertung-kopf { font-weight: 600; }
-details.sicht { border: 1px solid var(--rand); border-radius: 6px; margin: 6px 0; padding: 4px 10px; }
-details.sicht summary { cursor: pointer; font-weight: 600; }
-td.verweis { font-family: ui-monospace, monospace; font-size: 13px; word-break: break-all; }
-tr.zurueckgezogen td { color: #777; }
+
+/* Fortschritt */
+progress { appearance: none; background: rgba(255, 255, 255, 0.08); border: 0; border-radius: 999px; display: block;
+  height: 6px; margin: 12px 0 8px; overflow: hidden; width: 100%; }
+progress::-webkit-progress-bar { background: rgba(255, 255, 255, 0.08); border-radius: 999px; }
+progress::-webkit-progress-value { background: var(--akzent); border-radius: 999px; }
+progress::-moz-progress-bar { background: var(--akzent); border-radius: 999px; }
+
+/* Tabellen mit feinen Linien; Kopf als Etikett in Grossbuchstaben */
+table { border-collapse: collapse; margin: 8px 0; width: 100%; }
+th, td { border-bottom: 1px solid var(--linie); padding: 8px 10px; text-align: left; vertical-align: middle; }
+thead th { color: var(--text-3); font-size: 11px; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; }
+tbody th { font-weight: 500; }
+tbody tr:last-child td, tbody tr:last-child th { border-bottom: 0; }
+tbody tr:hover td, tbody tr:hover th { background: rgba(255, 255, 255, 0.02); }
+td.zahl, th.zahl { font-variant-numeric: tabular-nums; text-align: right; white-space: nowrap; }
+td.knoepfe { white-space: nowrap; }
+td.knoepfe button, td.knoepfe input, td.knoepfe select { margin: 0 4px 4px 0; }
+td form.reihe { flex-wrap: nowrap; margin: 0; }
+td form.reihe input[type=text] { min-width: 150px; }
+td button { white-space: nowrap; }
+td.verweis, td.code { color: var(--text-2); font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace; font-size: 12px; word-break: break-all; }
+tr.zurueckgezogen td, tr.beendet td { color: var(--text-3); }
 .breite-tabelle { overflow-x: auto; }
-table.auslastung td.zelle { font-size: 13px; min-width: 72px; text-align: right; white-space: nowrap; }
-table.auslastung td.ueberbucht { background: #b3261e14; color: var(--warn); }
-table.auslastung td.ungepflegt { background: #fff6d8; }
-table.auslastung .wort { font-size: 12px; font-weight: 600; }
-table.auslastung input[type=number] { width: 64px; }
-table.auslastung .pflegen { align-items: flex-end; display: flex; flex-direction: column; gap: 2px; margin-top: 4px; }
+/* Anteile in einer Projektkarte: ohne Linien, die eigene Zeile hervorgehoben */
+.karte table { margin: 4px 0 0; }
+.karte table td { border: 0; padding: 4px 10px; }
+.karte tbody tr:hover td { background: transparent; }
+tr.eigen td, .karte tr.eigen td { background: var(--zart); font-weight: 600; }
+tr.eigen td:first-child { border-radius: 8px 0 0 8px; }
+tr.eigen td:last-child { border-radius: 0 8px 8px 0; }
+/* Auslastung je Abteilung und Monat */
+table.auslastung td.zelle { font-size: 13px; font-variant-numeric: tabular-nums; min-width: 72px; text-align: right; white-space: nowrap; }
+table.auslastung td.ueberbucht { background: rgba(255, 90, 110, 0.12); color: #ffb3bd; }
+table.auslastung td.ungepflegt { background: rgba(255, 179, 107, 0.08); color: #ffd3a3; }
+table.auslastung .wort { font-size: 11px; font-weight: 600; letter-spacing: 0.02em; }
+table.auslastung input[type=number] { min-width: 0; padding: 4px 6px; width: 64px; }
+table.auslastung .pflegen { align-items: flex-end; display: flex; flex-direction: column; gap: 4px; margin-top: 6px; }
+table.auslastung .pflegen button { font-size: 12px; padding: 3px 10px; }
+
+/* Angaben als Liste aus Begriff und Wert */
+dl.angaben { display: grid; gap: 4px 18px; grid-template-columns: max-content 1fr; margin: 12px 0; }
+dl.angaben dt { color: var(--text-2); font-size: 13px; }
+dl.angaben dd { margin: 0; white-space: pre-wrap; }
+body > dl.angaben { margin: 0 0 16px; }
+details.sicht { background: var(--innen); border: 1px solid var(--linie); border-radius: 10px; margin: 8px 0; padding: 8px 14px; }
+details.sicht summary { cursor: pointer; font-weight: 600; }
+details.sicht[open] summary { margin-bottom: 6px; }
+
 /* Gespraech auf der Seite Eingang: das gemeinsame Chatfenster <vm-chat> (Klassen aus vm-chat.js) und der Entwurf */
-div.gespraech { display: grid; gap: 16px; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); margin: 12px 0; }
+div.gespraech { display: grid; gap: 18px; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); margin: 12px 0; }
 @media (max-width: 800px) { div.gespraech { grid-template-columns: 1fr; } }
+aside.entwurf { background: var(--innen); border: 1px solid var(--linie); border-radius: 12px; padding: 14px 16px; }
 aside.entwurf h3 { margin-top: 0; }
-.vm-chat { border: 1px solid var(--rand); border-radius: 8px; display: flex; flex-direction: column; height: 520px; }
-.vm-chat-kopf { border-bottom: 1px solid var(--rand); font-size: 13px; font-weight: 600; padding: 8px 12px; }
-.vm-chat-leer { color: #777; margin: 0; padding: 12px; }
-.vm-chat-verlauf { flex: 1; list-style: none; margin: 0; overflow: auto; padding: 4px 12px; }
-.vm-chat-paar { border-bottom: 1px solid var(--rand); padding: 8px 0; }
-.vm-chat-satz { font: 13px/1.5 ui-monospace, monospace; margin: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
-.vm-chat-antwort { border-left: 2px solid var(--akzent); margin: 6px 0 0 6px; padding-left: 10px; }
-.vm-chat-text { margin: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
-.vm-chat-zeile { color: #777; font-size: 12px; margin: 0; overflow-wrap: anywhere; }
-.vm-chat-knopf { font-size: 12px; margin: 6px 8px 0 0; }
-.vm-chat-marke { color: #777; display: inline-block; font-size: 12px; margin-top: 4px; }
-.vm-chat-marke[data-marke="fertig"] { color: #1e7a3c; }
+.vm-chat { background: var(--feld); border: 1px solid rgba(255, 255, 255, 0.10); border-radius: 12px; display: flex;
+  flex-direction: column; height: 520px; overflow: hidden; }
+.vm-chat-kopf { background: rgba(255, 255, 255, 0.03); border-bottom: 1px solid var(--linie); font-size: 13px; font-weight: 600; padding: 10px 14px; }
+.vm-chat-leer { color: var(--text-3); margin: 0; padding: 14px; }
+.vm-chat-verlauf { flex: 1; list-style: none; margin: 0; overflow: auto; padding: 4px 14px; }
+.vm-chat-paar { border-bottom: 1px solid var(--linie); margin: 0; padding: 10px 0; }
+.vm-chat-satz { color: var(--text); font: 13px/1.5 ui-monospace, 'Cascadia Mono', Consolas, monospace; margin: 0;
+  overflow-wrap: anywhere; white-space: pre-wrap; }
+.vm-chat-antwort { border-left: 2px solid rgba(var(--akzent-rgb), 0.7); margin: 8px 0 0 6px; padding-left: 12px; }
+.vm-chat-text { color: var(--text); margin: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
+.vm-chat-zeile { color: var(--text-2); font-size: 12px; margin: 0; overflow-wrap: anywhere; }
+button.vm-chat-knopf { font-size: 12px; margin: 6px 8px 0 0; padding: 3px 10px; }
+.vm-chat-marke { color: var(--text-3); display: inline-block; font-size: 12px; margin-top: 4px; }
+.vm-chat-marke[data-marke="fertig"] { color: var(--gut); }
 .vm-chat-marke[data-marke="fehler"] { color: var(--warn); }
-.vm-chat-marke[data-marke="rueckfrage"], .vm-chat-marke[data-marke="angenommen"] { color: #9a6700; }
-.vm-chat-status { color: #9a6700; font-size: 12px; margin: 0; padding: 0 12px; }
+.vm-chat-marke[data-marke="rueckfrage"], .vm-chat-marke[data-marke="angenommen"] { color: var(--gelb); }
+.vm-chat-status { color: var(--gelb); font-size: 12px; margin: 0; padding: 4px 14px; }
 .vm-chat-status:empty { display: none; }
-.vm-chat-eingabe { border-top: 1px solid var(--rand); display: flex; gap: 8px; padding: 8px; }
+.vm-chat-eingabe { background: rgba(255, 255, 255, 0.02); border-top: 1px solid var(--linie); display: flex; gap: 8px; padding: 10px; }
 .vm-chat-eingabe textarea { flex: 1; min-width: 0; resize: none; }
+.vm-chat-eingabe button { padding: 7px 12px; }
 /* Plan-Vorschlag (Hinweise und Projekt) */
 div.plan h4 { margin-top: 16px; }
 div.plan ul { margin: 4px 0; }
-.marke.space { background: #1e7a3c; }
+
 /* Noch nicht eingeordnet: nur Kopf, Meldung und Melden oder Warten (gemeinsam.js) */
 body.nur-anmeldung > :not(header):not(.meldung):not(.anmeldung):not(script) { display: none !important; }
-section.anmeldung { border: 1px solid var(--rand); border-radius: 8px; margin: 16px 0; padding: 4px 14px 10px; }
-section.anmeldung h2 { margin-top: 12px; }
-/* Projekt: Vertrag und Pflege; Verwaltung; Fragen */
-input[type=date] { border: 1px solid var(--rand); border-radius: 6px; font: inherit; padding: 6px 8px; width: 170px; }
-input.breit { min-width: 320px; }
-td.code { font-family: ui-monospace, monospace; font-size: 13px; word-break: break-all; }
-tr.beendet td { color: #777; }
-section.fragen .vm-chat { height: 600px; }
+section.anmeldung h2 { margin-top: 0; }
+/* Fragen */
+section.fragen .vm-chat { height: 600px; margin-top: 12px; }
+
+::-webkit-scrollbar { height: 8px; width: 8px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb { background: rgba(var(--akzent-rgb), 0.3); border-radius: 4px; }
+
+@media (max-width: 640px) {
+  body { padding: 16px 12px 48px; }
+  body > section, #anteile > section.anteil, body > dl.angaben { padding: 14px; }
+  input[type=text], select, input.breit, textarea { min-width: 0; width: 100%; }
+}
+
 [hidden] { display: none !important; }
