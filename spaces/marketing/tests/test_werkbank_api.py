@@ -672,7 +672,7 @@ def test_nochmal_versuchen_und_oeffnen(db, c):
 @pytest.mark.parametrize("wunsch", ["", "   ", None])
 def test_oeffnen_ohne_wunsch_neuer_clip_gleicher_text(db, c, wunsch):
     """Entwurf 08.12.: ohne Wunsch nur ein neuer Clip; die SQL-Funktion nimmt leer/NULL (nullif(btrim(...)))."""
-    body = {"mandant": "fin2gether", "von": "felix", **({} if wunsch is None else {"wunsch": wunsch})}
+    body = {"mandant": KOPF_OK["mandant"], "von": "seite", **({} if wunsch is None else {"wunsch": wunsch})}
     db.antworten = [[KOPF_OK], [{"id": SID}], [{"ok": True}]]
     r = c.post(f"{PW}/{AID}/szene/2/oeffnen", json=body, headers=P)
     assert r.status_code == 200 and r.json() == {"ok": True}
@@ -681,7 +681,7 @@ def test_oeffnen_ohne_wunsch_neuer_clip_gleicher_text(db, c, wunsch):
 
 
 def test_oeffnen_wunsch_zu_lang_422(db, c):
-    body = {"mandant": "fin2gether", "von": "felix", "wunsch": "x" * 2001}
+    body = {"mandant": KOPF_OK["mandant"], "von": "seite", "wunsch": "x" * 2001}
     assert c.post(f"{PW}/{AID}/szene/2/oeffnen", json=body, headers=P).status_code == 422 and db.sql == []
 
 
