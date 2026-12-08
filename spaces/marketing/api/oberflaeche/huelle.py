@@ -845,6 +845,8 @@ ol.verlauf li { border-left: 3px solid var(--akzent); background: var(--flaeche2
   .vm-chat { height: 60vh; }
 }
 /* --- Lange Videos: Pruefseite (08.12.) --- */
+/* body ohne overflow-x: sonst ist body ein Scroll-Container und position: sticky greift nie (html schneidet weiter) */
+body:has(.pruefen) { overflow-x: visible; }
 .pruefen .zurueck { margin: 0 0 1rem; font-size: .9rem; }
 .pruefen ol.ablauf { list-style: none; display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 .6rem; padding: 0;
   counter-reset: schritt; }
@@ -870,9 +872,9 @@ ol.verlauf li { border-left: 3px solid var(--akzent); background: var(--flaeche2
 .pruefen .flaeche { display: grid; grid-template-columns: minmax(0, 1fr); gap: 1rem; align-items: start; }
 .pruefen .buehne { position: sticky; top: 0; z-index: 2; padding: 8px 0; background: var(--grund2); }
 .pruefen .spieler { display: flex; flex-direction: column; gap: 8px; }
-.pruefen .spieler video { display: block; width: 100%; aspect-ratio: 16 / 9; max-height: 32vh; border-radius: 14px;
+.pruefen .spieler video { display: block; width: 100%; aspect-ratio: 16 / 9; max-height: 26vh; border-radius: 14px;
   border: 1px solid var(--linie); background: #000; }
-.pruefen .platzhalter { aspect-ratio: 16 / 9; max-height: 32vh; display: flex; flex-direction: column;
+.pruefen .platzhalter { aspect-ratio: 16 / 9; max-height: 26vh; display: flex; flex-direction: column;
   justify-content: center; align-items: center; gap: 4px; padding: 1rem 1.4rem; text-align: center;
   border: 1px dashed var(--linie); border-radius: 14px; background: var(--flaeche2); color: var(--leise); }
 .pruefen .platzhalter p { margin: 0; max-width: 42ch; }
