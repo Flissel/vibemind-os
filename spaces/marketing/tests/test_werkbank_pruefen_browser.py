@@ -1,0 +1,287 @@
+"""Pruefseite langer Videos (08.12.) im echten headless Chromium: das Skript (werkbank_pruefen.js) gegen den Probelauf
+mit erfundenen Daten und kleinen ffmpeg-Clips (werkbank_probelauf.py). Ein Server je Modul (uvicorn in einem Thread,
+nur 127.0.0.1), je Test ein frischer Browser-Kontext. Ohne Playwright-Chromium oder ffmpeg ueberspringt sich das
+Modul. Ausgeloest oder versendet wird nichts: alle Datenwege sind die des Probelaufs im Speicher."""
+from __future__ import annotations
+
+import shutil
+import socket
+import threading
+import time
+
+import pytest
+
+from spaces.marketing.api.oberflaeche import bestellen
+from spaces.marketing.tests import werkbank_probelauf as probelauf
+
+pytestmark = pytest.mark.browser
+
+SPEICHER = "wb-pruefen:"
+
+
+def _freier_port() -> int:
+    with socket.socket() as s:
+        s.bind((probelauf.HOST, 0))
+        return s.getsockname()[1]
+
+
+@pytest.fixture(scope="module")
+def lauf(tmp_path_factory):
+    if not shutil.which("ffmpeg"):
+        pytest.skip("ffmpeg fehlt im PATH")
+    try:
+        from playwright.sync_api import sync_playwright
+    except ImportError:
+        pytest.skip("Playwright fehlt")
+    import uvicorn
+    app = probelauf.app_bauen(tmp_path_factory.mktemp("probelauf"))
+    port = _freier_port()
+    server = uvicorn.Server(uvicorn.Config(app, host=probelauf.HOST, port=port, log_level="warning"))
+    faden = threading.Thread(target=server.run, daemon=True)
+    faden.start()
+    ende = time.monotonic() + 15
+    while not server.started:
+        assert faden.is_alive() and time.monotonic() < ende, "Probelauf startet nicht"
+        time.sleep(0.05)
+    try:
+        with sync_playwright() as p:
+            try:
+                browser = p.chromium.launch(headless=True, args=["--autoplay-policy=no-user-gesture-required"])
+            except Exception as f:  # noqa: BLE001
+                pytest.skip(f"Chromium fehlt ({type(f).__name__})")
+            yield {"app": app, "browser": browser, "url": probelauf.adressen(port)}
+            browser.close()
+    finally:
+        server.should_exit = True
+        faden.join(timeout=10)
+
+
+@pytest.fixture
+def seite(lauf):
+    lauf["app"].state.probe.zuruecksetzen()
+    kontext = lauf["browser"].new_context(viewport={"width": 1400, "height": 900})
+    page = kontext.new_page()
+    page.konsole = []
+    page.on("console", lambda m: page.konsole.append(m.text))
+    page.on("pageerror", lambda f: page.konsole.append(f"pageerror: {f}"))
+    page.set_default_timeout(10000)
+    yield page
+    kontext.close()
+
+
+def _warte(page, ausdruck: str, sekunden: float = 10) -> None:
+    """Wie wait_for_function, aber ueber evaluate: wait_for_function (Playwright 1.40) wertet die Bedingung mit eval
+    in der Seite aus, und das verbietet deren CSP (script-src 'self' ohne 'unsafe-eval') - zu Recht."""
+    ende = time.monotonic() + sekunden
+    while not page.evaluate(ausdruck):
+        assert time.monotonic() < ende, f"Zeit abgelaufen: {ausdruck}"
+        time.sleep(0.05)
+
+
+def _oeffnen(page, url: str) -> None:
+    page.goto(url)
+    _warte(page, "document.querySelector('.pruefen') && document.querySelector('.pruefen').dataset.bereit")
+
+
+def _laeuft(page) -> str | None:
+    return page.evaluate("(document.querySelector('li.szene.laeuft') || {dataset: {}}).dataset.nr || null")
+
+
+def _quelle(page) -> str:
+    return page.evaluate("document.getElementById('wb-player').currentSrc || document.getElementById('wb-player').src")
+
+
+def _bis_kurz_vor_ende(page) -> None:
+    """Den geladenen Clip kurz vor sein Ende spulen und abspielen (ended kommt dann gleich)."""
+    _warte(page, "document.getElementById('wb-player').readyState >= 1")
+    page.evaluate("(() => { const v = document.getElementById('wb-player'); v.muted = true;"
+                  " v.currentTime = Math.max(0, v.duration - 0.3); return v.play(); })()")
+
+
+# --- Clipfolge und Springen -------------------------------------------------------------------------
+
+def test_clips_laufen_nacheinander_und_markierung_folgt(lauf, seite):
+    _oeffnen(seite, lauf["url"]["gemischt"])
+    assert seite.get_attribute(".pruefen", "data-modus") == "clips"
+    assert _laeuft(seite) == "1" and seite.is_visible("[data-lauf]")
+    assert seite.text_content("[data-lauf]") == "Szene 1 von 9"
+    assert seite.evaluate("document.querySelector('.spur span[data-nr=\"1\"]').classList.contains('laeuft')")
+    _bis_kurz_vor_ende(seite)
+    _warte(seite, "document.querySelector('li.szene.laeuft').dataset.nr === '2'")
+    assert probelauf.clip_name(probelauf.GEMISCHT, 2) in _quelle(seite)
+    assert seite.text_content("[data-lauf]") == "Szene 2 von 9"
+    assert seite.evaluate("document.querySelector('.spur span.laeuft').dataset.nr") == "2"
+    _warte(seite, "!document.getElementById('wb-player').paused")       # spielt weiter
+
+
+def test_nach_dem_letzten_clip_stopp_beim_ersten(lauf, seite):
+    _oeffnen(seite, lauf["url"]["gemischt"])
+    seite.click("button.sprung[data-nr='8']")
+    _warte(seite, "document.querySelector('li.szene.laeuft').dataset.nr === '8'")
+    _bis_kurz_vor_ende(seite)
+    _warte(seite, "document.querySelector('li.szene.laeuft').dataset.nr === '1'")
+    assert probelauf.clip_name(probelauf.GEMISCHT, 1) in _quelle(seite)
+    assert seite.evaluate("document.getElementById('wb-player').paused")
+
+
+def test_klick_auf_szene_springt(lauf, seite):
+    _oeffnen(seite, lauf["url"]["fertig"])
+    assert seite.get_attribute(".pruefen", "data-modus") == "video"
+    start = float(seite.get_attribute("#szene-3", "data-start"))
+    assert start == 9.0
+    seite.click("button.sprung[data-nr='3']")
+    _warte(seite, f"Math.abs(document.getElementById('wb-player').currentTime - {start}) < 0.5"
+                            " && !document.getElementById('wb-player').paused")
+    assert _laeuft(seite) == "3" and seite.text_content("[data-lauf]") == "Szene 3 von 4"
+    seite.click(".spur span[data-nr='2']")
+    _warte(seite, "document.querySelector('li.szene.laeuft').dataset.nr === '2'")
+    assert abs(seite.evaluate("document.getElementById('wb-player').currentTime") - 4.0) < 0.5
+
+
+def test_markierung_folgt_der_zeit_im_video(lauf, seite):
+    _oeffnen(seite, lauf["url"]["fertig"])
+    seite.evaluate("(() => { const v = document.getElementById('wb-player'); v.muted = true; v.currentTime = 15.2;"
+                   " return v.play(); })()")
+    _warte(seite, "document.querySelector('li.szene.laeuft').dataset.nr === '4'")
+    assert seite.evaluate("document.querySelector('.spur span.laeuft').dataset.nr") == "4"
+
+
+def test_szene_ohne_clip_wird_uebersprungen(lauf, seite):
+    _oeffnen(seite, lauf["url"]["gemischt"])
+    assert seite.is_disabled("button.sprung[data-nr='3']") and seite.is_enabled("button.sprung[data-nr='2']")
+    seite.click("button.sprung[data-nr='2']")
+    _warte(seite, "document.querySelector('li.szene.laeuft').dataset.nr === '2'")
+    _bis_kurz_vor_ende(seite)
+    _warte(seite, "document.querySelector('li.szene.laeuft').dataset.nr === '4'")
+    assert probelauf.clip_name(probelauf.GEMISCHT, 4, 2) in _quelle(seite)
+
+
+def test_spur_breite_nach_laenge(lauf, seite):
+    _oeffnen(seite, lauf["url"]["fertig"])
+    breiten = seite.evaluate("[...document.querySelectorAll('.spur span')].map(s => s.style.flexGrow)")
+    assert breiten == ["4", "5", "6", "5"]
+
+
+def test_sprungziel_in_der_adresse(lauf, seite):
+    _oeffnen(seite, lauf["url"]["fertig"] + "#szene-4")
+    _warte(seite, "Math.abs(document.getElementById('wb-player').currentTime - 15) < 0.5")
+    assert _laeuft(seite) == "4" and seite.evaluate("document.getElementById('wb-player').paused")
+    _oeffnen(seite, lauf["url"]["gemischt"] + "#szene-4")
+    assert _laeuft(seite) == "4" and probelauf.clip_name(probelauf.GEMISCHT, 4, 2) in _quelle(seite)
+    assert seite.evaluate("document.getElementById('wb-player').paused")
+
+
+def test_abspielfehler_zeigt_hinweis(lauf, seite):
+    """Der erste Clip fehlt (404 wie eine fehlende Datei): Hinweis sichtbar, weiter zum naechsten Clip."""
+    seite.route(f"**/{probelauf.clip_name(probelauf.GEMISCHT, 1)}*", lambda r: r.fulfill(status=404, body=""))
+    _oeffnen(seite, lauf["url"]["gemischt"])
+    _warte(seite, "!document.querySelector('[data-abspielfehler]').hidden")
+    _warte(seite, "document.querySelector('li.szene.laeuft').dataset.nr === '2'")
+    assert probelauf.clip_name(probelauf.GEMISCHT, 2) in _quelle(seite)
+
+
+# --- Zaehlung und Markierungen ------------------------------------------------------------------------
+
+def _zahlen(page) -> dict:
+    return page.evaluate("Object.fromEntries([...document.querySelectorAll('[data-zahl]')]"
+                         ".map(s => [s.dataset.zahl, s.textContent]))")
+
+
+def test_zaehlung_folgt_den_markierungen(lauf, seite):
+    _oeffnen(seite, lauf["url"]["gemischt"])
+    assert _zahlen(seite) == {"passt": "0", "nochmal": "0", "selbst": "0", "offen": "6"}
+    seite.check("input[name='u-2'][value='passt']")
+    seite.check("input[name='u-3'][value='nochmal']")
+    assert _zahlen(seite) == {"passt": "1", "nochmal": "1", "selbst": "0", "offen": "4"}
+    seite.click("#szene-4 details.selbst summary")
+    seite.fill("textarea[name='t-4']", "Ich falte den Teig viermal.")
+    assert _zahlen(seite) == {"passt": "1", "nochmal": "1", "selbst": "1", "offen": "3"}
+    seite.fill("textarea[name='t-4']", "Ich falte den Teig dreimal, mit nassen Haenden.\n")
+    assert _zahlen(seite)["selbst"] == "0"
+
+
+def test_markierungen_ueberstehen_neuladen(lauf, seite):
+    _oeffnen(seite, lauf["url"]["gemischt"])
+    seite.check("input[name='u-2'][value='nochmal']")
+    seite.fill("textarea[name='w-2']", "heller und ruhiger")
+    seite.click("#szene-5 details.selbst summary")
+    seite.fill("textarea[name='t-5']", "Dampf im Ofen macht die Kruste.")
+    seite.reload()
+    _warte(seite, "document.querySelector('.pruefen').dataset.bereit")
+    assert seite.is_checked("input[name='u-2'][value='nochmal']")
+    assert seite.input_value("textarea[name='w-2']") == "heller und ruhiger"
+    assert seite.input_value("textarea[name='t-5']") == "Dampf im Ofen macht die Kruste."
+    assert seite.evaluate("document.querySelector('#szene-5 details.selbst').open")
+    assert _zahlen(seite)["nochmal"] == "1" and _zahlen(seite)["selbst"] == "1"
+    _oeffnen(seite, lauf["url"]["gemischt"] + "?m=abgabe&n=2")                # erfolgreiche Abgabe: weg damit
+    assert seite.evaluate(f"sessionStorage.getItem('{SPEICHER}{probelauf.GEMISCHT}')") is None
+    assert seite.is_checked("input[name='u-2'][value='offen']")
+
+
+def test_wiederherstellen_nur_was_die_seite_anbietet(lauf, seite):
+    """Kein Radio, das die Seite fuer die Szene nicht mehr anbietet; nichts in eine Szene mit neuer Fassung."""
+    _oeffnen(seite, lauf["url"]["gemischt"])
+    alt = {"u-1": {"w": "passt", "f": "1"},                 # fertige Szene bietet kein Passt an
+           "u-2": {"w": "nochmal", "f": "1"}, "w-2": {"w": "ruhiger", "f": "1"},
+           "u-3": {"w": "passt", "f": "7"}, "w-3": {"w": "alte Fassung", "f": "7"},
+           "t-4": {"w": "Alter Text.", "f": "1"},           # Szene 4 steht inzwischen bei Fassung 2
+           "u-g": {"w": "passt", "f": "g"}, "w-99": {"w": "weg", "f": "1"}}
+    seite.evaluate("([k, v]) => sessionStorage.setItem(k, JSON.stringify(v))", [SPEICHER + probelauf.GEMISCHT, alt])
+    seite.reload()
+    _warte(seite, "document.querySelector('.pruefen').dataset.bereit")
+    assert seite.is_checked("input[name='u-1'][value='offen']")
+    assert not seite.locator("input[name='u-1'][value='passt']").count()
+    assert seite.is_checked("input[name='u-2'][value='nochmal']")
+    assert seite.input_value("textarea[name='w-2']") == "ruhiger"
+    assert seite.is_checked("input[name='u-3'][value='offen']") and seite.input_value("textarea[name='w-3']") == ""
+    assert seite.input_value("textarea[name='t-4']") == "Ich falte den Teig dreimal, mit nassen Haenden."
+    assert not seite.locator("input[name='u-g']").count() and not seite.locator("textarea[name='w-99']").count()
+    assert not [m for m in seite.konsole if "pageerror" in m]
+
+
+def test_eingaben_ueberstehen_ablehnung_bis_zur_abgabe(lauf, seite, monkeypatch):
+    """422 (Nochmal schreiben ohne Wunsch): nach dem Zurueck steht alles wieder da; erst die gelungene Abgabe
+    leert den Speicher."""
+    monkeypatch.setenv(bestellen.SCHALTER_ENV, "an")
+    _oeffnen(seite, lauf["url"]["gemischt"])
+    seite.check("input[name='u-6'][value='nochmal']")
+    seite.check("input[name='u-2'][value='passt']")
+    seite.click("#szene-5 details.selbst summary")
+    seite.fill("textarea[name='t-5']", "Dampf im Ofen macht die Kruste.")
+    with seite.expect_navigation():
+        seite.click("button[value='abgabe']")
+    assert "Schreib bitte auf" in seite.content()
+    assert lauf["app"].state.probe.werke[probelauf.GEMISCHT]["werk"]["szenen"][1]["stand"] == "clip_wartet"
+    seite.go_back()
+    _warte(seite, "document.querySelector('.pruefen').dataset.bereit")
+    assert seite.is_checked("input[name='u-6'][value='nochmal']")
+    assert seite.is_checked("input[name='u-2'][value='passt']")
+    assert seite.input_value("textarea[name='t-5']") == "Dampf im Ofen macht die Kruste."
+    seite.fill("textarea[name='w-6']", "mit Quelle fuer die Zahl")
+    with seite.expect_navigation():
+        seite.click("button[value='abgabe']")
+    _warte(seite, "document.querySelector('.pruefen').dataset.bereit")
+    assert "?m=abgabe&n=3" in seite.url and "3 abgegeben." in seite.content()
+    assert seite.evaluate(f"sessionStorage.getItem('{SPEICHER}{probelauf.GEMISCHT}')") is None
+    szenen = lauf["app"].state.probe.werke[probelauf.GEMISCHT]["werk"]["szenen"]
+    assert szenen[1]["stand"] == "fertig" and szenen[4]["text_selbst_fassung"] == 2 and szenen[5]["aufgegeben"] is None
+
+
+# --- Ruhe ohne Player und Inhaltsrichtlinie -------------------------------------------------------------
+
+def test_ohne_player_bleibt_die_seite_ruhig(lauf, seite):
+    _oeffnen(seite, lauf["url"]["texte"])
+    assert seite.get_attribute(".pruefen", "data-modus") == "leer" and not seite.locator("#wb-player").count()
+    assert seite.is_disabled("button.sprung[data-nr='1']") and seite.is_hidden("[data-lauf]")
+    seite.check("input[name='u-1'][value='passt']")
+    assert _zahlen(seite)["passt"] == "1"
+    assert not [m for m in seite.konsole if "pageerror" in m]
+
+
+def test_keine_csp_verletzung(lauf, seite):
+    for name in ("fertig", "gemischt", "texte", "uebersicht"):
+        seite.goto(lauf["url"][name])
+        seite.wait_for_load_state("load")
+        if name != "uebersicht":
+            _warte(seite, "document.querySelector('.pruefen').dataset.bereit")
+    assert not [m for m in seite.konsole if "Content Security Policy" in m or "pageerror" in m], seite.konsole

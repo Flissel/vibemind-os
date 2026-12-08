@@ -664,6 +664,59 @@ def test_daten_werk_text_selbst_ruft_die_pult_route(monkeypatch):
     assert f.value.art == "abgelehnt"
 
 
+def test_skript_wird_ausgeliefert_und_ruft_nichts_ab(c, a):
+    r = c.get("/oberflaeche/werkbank/pruefen.js", headers=H)
+    assert r.status_code == 200 and r.headers["content-type"].startswith("text/javascript")
+    for verboten in ("fetch(", "XMLHttpRequest", "WebSocket", "sendBeacon", "EventSource", "import(", "eval(",
+                     "console."):
+        assert verboten not in r.text
+    assert c.get("/oberflaeche/werkbank/pruefen.js").status_code == 401
+
+
+def test_skript_kopf_und_ohne_daten(c, a):
+    r = c.get("/oberflaeche/werkbank/pruefen.js", headers=H)
+    assert r.headers["cache-control"] == "no-cache" and r.headers["x-content-type-options"] == "nosniff"
+    assert "innerHTML" not in r.text and "style=" not in r.text and '"use strict"' in r.text
+    assert not a.aufrufe                                         # das Skript liest keine Daten
+
+
+def _ohne_signatur(monkeypatch):
+    """Signieren geht nicht (kein Schluessel fuer die Medien, ungueltige Firma): medien.adresse gibt None."""
+    monkeypatch.setattr(werkbank_pruefen.medien, "adresse", lambda *w, **k: None)
+
+
+def test_ohne_signatur_clips_wie_leer(c, a, monkeypatch):
+    _ohne_signatur(monkeypatch)
+    t = _seite(c)
+    assert 'data-modus="leer"' in t and 'id="wb-player"' not in t and "<video" not in t
+    assert 'class="platzhalter"' in t and "Das Video kann gerade nicht gezeigt werden." in t
+    assert '<span class="ohne" data-nr="1"' in t and '<span data-nr=' not in t
+    assert 'data-src=""' in t and 'data-src="/' not in t and "clip-verweis" not in t and "noch kein Clip" not in t
+    assert "The video can&#x27;t be shown right now." in c.get(f"/oberflaeche/werkbank/{AID}", headers=EN).text
+
+
+def test_ohne_signatur_fertiges_video_wie_leer(c, a, monkeypatch):
+    a.werk.update({"alle_fertig": True, "gliederung_stand": "text_ok",
+                   "szenen": [{"nr": 1, "stand": "fertig", "clip_datei": CLIP, "dauer_s": 30}]})
+    a.liste[0].update({"datei": VIDEO, "dauer_s": 30})
+    _ohne_signatur(monkeypatch)
+    t = _seite(c)
+    assert 'data-modus="leer"' in t and 'id="wb-player"' not in t and "Das Video kann gerade nicht gezeigt" in t
+    assert '<span class="ohne" data-nr="1"' in t and 'data-start=""' in t
+
+
+def test_video_ohne_signatur_aber_mit_clips_spielt_clips(c, a, monkeypatch):
+    """Nur das zusammengefuegte Video laesst sich nicht signieren: dann die Clips, ohne Startzeiten im Video."""
+    a.werk.update({"alle_fertig": True, "gliederung_stand": "text_ok",
+                   "szenen": [{"nr": 1, "stand": "fertig", "clip_datei": CLIP, "dauer_s": 30}]})
+    a.liste[0].update({"datei": VIDEO, "dauer_s": 30})
+    echt = werkbank_pruefen.medien.adresse
+    monkeypatch.setattr(werkbank_pruefen.medien, "adresse", lambda f, n, *w: None if n == VIDEO else echt(f, n, *w))
+    t = _seite(c)
+    assert 'data-modus="clips"' in t and 'id="wb-player"' in t and f"{CLIP}?" in t and VIDEO not in t
+    assert '<span data-nr="1"' in t and 'data-start=""' in t
+
+
 def test_meldung_nach_abgabe(c, a):
     assert '<p class="erfolg">4 abgegeben.</p>' in _get(c, f"/oberflaeche/werkbank/{AID}?m=abgabe&n=4").text
     assert "2 Wünsche gespeichert." in _get(c, f"/oberflaeche/werkbank/{AID}?m=wuensche&n=2").text

@@ -14,9 +14,10 @@ Kennungen der Vorschlaege stehen nicht im Formular; die Abgabe liest sie frisch 
 from __future__ import annotations
 
 import re
+from pathlib import Path
 
 from fastapi import Request
-from fastapi.responses import RedirectResponse, Response
+from fastapi.responses import FileResponse, RedirectResponse, Response
 from starlette.concurrency import run_in_threadpool
 
 from spaces.marketing.api.oberflaeche import bestellen, daten, huelle, medien, werkbank
@@ -25,6 +26,7 @@ from spaces.marketing.api.oberflaeche.werkbank import (MIT_CLIP, SEITE, WARTET, 
                                                        _kurz, _liste)
 
 SKRIPT = f"{SEITE}/pruefen.js"
+SKRIPT_DATEI = Path(__file__).resolve().parent / "werkbank_pruefen.js"
 _ZAHL = re.compile(r"^[0-9]{1,3}$")
 TEXT_MAX = 4000
 SCHRITTE = ("gliederung", "texte", "clips", "video")
@@ -48,6 +50,7 @@ TEXTE = {
         "p_texte": "Clips entstehen nach deinem Ja zu den Texten.",
         "p_entstehen": "Die ersten Clips entstehen gerade. Schau bald wieder vorbei.",
         "p_vorbereitet": "Das Video wird vorbereitet.",
+        "p_nicht_zeigbar": "Das Video kann gerade nicht gezeigt werden. Bitte die Seite später neu laden.",
         "szene_kurz": "Szene {nr} · {kurz}", "kein_clip": "noch kein Clip", "clip_verweis": "Clip einzeln ansehen",
         "mehr": "Aussagen, Bildidee und Belege",
         "frage_oeffnen": "Soll die Szene noch einmal gemacht werden?", "frage_neu": "Nochmal schreiben lassen?",
@@ -93,6 +96,7 @@ TEXTE = {
         "p_texte": "Clips are made after your yes to the texts.",
         "p_entstehen": "The first clips are being made. Check back soon.",
         "p_vorbereitet": "The video is being prepared.",
+        "p_nicht_zeigbar": "The video can't be shown right now. Please reload the page later.",
         "szene_kurz": "Scene {nr} · {kurz}", "kein_clip": "no clip yet", "clip_verweis": "Watch this clip on its own",
         "mehr": "Claims, visual idea and evidence",
         "frage_oeffnen": "Should this scene be made again?", "frage_neu": "Have it written again?",
@@ -256,22 +260,41 @@ def _platzhalter_grund(werk: dict, szenen: list[dict]) -> str:
     return "p_entstehen" if {"text_ok", "wird_erzeugt"} & staende else "p_vorbereitet"
 
 
-def player_html(k: Kontext, werk: dict, szenen: list[dict], zeile: dict | None, m: str) -> str:
+def quellen(k: Kontext, szenen: list[dict], zeile: dict | None, m: str) -> tuple[str, dict[int, str]]:
+    """Signierte Adressen, einmal je Seite: (fertiges Video, {nr: Clip}). Leer, wo nichts signiert werden kann
+    (kein Schluessel, ungueltige Firma): dann steht auf der Seite auch nichts, was darauf zeigt."""
     firma = str(k.firma or "")
-    quelle = None
+    video = ""
     if m == "video" and isinstance(zeile, dict):
-        quelle = medien.adresse(firma, str(zeile.get("datei")))
-    elif m == "clips":
-        quelle = next((medien.adresse(firma, n) for n in (_clip_name(s) for s in szenen) if n), None)
+        video = medien.adresse(firma, str(zeile.get("datei"))) or ""
+    clips = {}
+    for s in szenen:
+        name = _clip_name(s)
+        clips[s["nr"]] = (medien.adresse(firma, name) or "") if name else ""
+    return video, clips
+
+
+def gezeigt(m: str, video: str, clips: dict[int, str]) -> str:
+    """Der Modus nach den Adressen, die wirklich auf der Seite stehen: data-modus, Player und Spur folgen ihm."""
+    if m == "video" and video:
+        return "video"
+    return "clips" if any(clips.values()) else "leer"
+
+
+def player_html(k: Kontext, werk: dict, szenen: list[dict], m: str, video: str, clips: dict[int, str],
+                nicht_zeigbar: bool = False) -> str:
+    """m ist der gezeigte Modus (gezeigt); nicht_zeigbar: es gaebe etwas zu sehen, aber keine Adresse dafuer."""
+    quelle = video if m == "video" else next((q for q in clips.values() if q), "") if m == "clips" else ""
     if quelle:
         buehne = (f'<video id="wb-player" controls playsinline preload="metadata" src="{e(quelle)}" '
                   f'aria-label="{e(k.t(TEXTE, "player"))}"></video>')
     else:
+        grund = "p_nicht_zeigbar" if nicht_zeigbar else _platzhalter_grund(werk, szenen)
         buehne = (f'<div class="platzhalter"><p class="platzhalter-titel">{e(k.t(TEXTE, "p_titel"))}</p>'
-                  f'<p>{e(k.t(TEXTE, _platzhalter_grund(werk, szenen)))}</p></div>')
+                  f'<p>{e(k.t(TEXTE, grund))}</p></div>')
     ohne = ' class="ohne"'
     abschnitte = "".join(
-        f'<span{"" if m == "video" or (m == "clips" and _clip_name(s)) else ohne} data-nr="{s["nr"]}" '
+        f'<span{"" if m == "video" or (m == "clips" and clips.get(s["nr"])) else ohne} data-nr="{s["nr"]}" '
         f'data-dauer="{_sek(s.get("dauer_s"))}">{s["nr"]}</span>' for s in szenen)
     spur = f'<div class="spur" aria-hidden="true">{abschnitte}</div>' if szenen else ""
     return (f'<section class="buehne"><div class="spieler">{buehne}{spur}'
@@ -359,11 +382,10 @@ def _selbst_html(k: Kontext, s: dict) -> str:
 
 
 def szene_html(k: Kontext, s: dict, kennung: str | None, m: str, start: float | None, sperre: str,
-               meldung: str = "") -> str:
-    """meldung: Rueckmeldung eines Einzel-Formulars dieser Szene (?s=nr), oben in der Szene statt oben auf der Seite."""
+               meldung: str = "", quelle: str = "") -> str:
+    """meldung: Rueckmeldung eines Einzel-Formulars dieser Szene (?s=nr), oben in der Szene statt oben auf der Seite.
+    quelle: signierte Adresse des Clips (quellen), leer ohne Clip."""
     nr = s["nr"]
-    name = _clip_name(s)
-    quelle = (medien.adresse(str(k.firma or ""), name) if name else None) or ""
     teile = [f'<p class="meldung">{e(meldung)}</p>'] if meldung else []
     teile.append(_szene_kopf(k, s))
     if _selbst_geaendert(s):
@@ -475,7 +497,9 @@ async def seite_bauen(k: Kontext) -> tuple[str, str]:
     kennungen = d.get("kennungen") if isinstance(d.get("kennungen"), dict) else {}
     zaehler = d.get("werkbank") if isinstance(d.get("werkbank"), dict) else {}
     szenen = _szenen(werk)
-    m = modus(werk, zeile)
+    roh = modus(werk, zeile)
+    video, clips = quellen(k, szenen, zeile, roh)
+    m = gezeigt(roh, video, clips)
     starts = zeitplan(szenen, werk.get("hf_uebergaenge")) if m == "video" else {}
     an = bestellen.an()     # einmal je Seite lesen: Fuss und Einzelknoepfe zeigen denselben Stand
     sperre = "" if an else " disabled"
@@ -491,17 +515,28 @@ async def seite_bauen(k: Kontext) -> tuple[str, str]:
         kopf.append(f'<p class="hinweis">{e(k.t(TEXTE, "ue_wartet", n=hf))}</p>')
     gliederung, gl_urteil = gliederung_abschnitt(k, werk, d.get("gliederung_kennung"))
     liste = [szene_html(k, s, kennungen.get(str(s["nr"])), m, starts.get(s["nr"]), sperre,
-                        meldung if s["nr"] == bei else "") for s in szenen]
+                        meldung if s["nr"] == bei else "", clips.get(s["nr"], "")) for s in szenen]
     leer = "" if gliederung or liste else f'<p class="leer">{e(_wt(k, "noch_kein_werk"))}</p>'
     offen = int(gl_urteil) + sum(1 for s in szenen if bedienung(s, kennungen.get(str(s["nr"]))))
     formular = (f'<form id="wb-abgabe" method="post" action="{SEITE}/{aid}/abgabe">{werkbank._csrf()}'
                 f'{gliederung}{leer}<ol class="szenen">{"".join(liste)}</ol>{fuss_html(k, aid, offen, an)}</form>')
-    flaeche = f'<div class="flaeche">{player_html(k, werk, szenen, zeile, m)}{formular}</div>'
+    spieler = player_html(k, werk, szenen, m, video, clips, nicht_zeigbar=roh != "leer" and m == "leer")
+    flaeche = f'<div class="flaeche">{spieler}{formular}</div>'
     rumpf = (f'<div class="werkbank pruefen" data-modus="{m}" data-aid="{aid}">{"".join(kopf)}{flaeche}'
              f'{_fertig_html(k, werk, zeile, sperre)}{_kleine_formulare(aid, szenen, werk)}'
              f'<script src="{SKRIPT}" defer></script></div>')
     k.skript_still = True
     return titel, rumpf
+
+
+async def skript(request: Request) -> Response:
+    """Das Skript der Pruefseite (und der Vorschau in der Uebersicht), hinter dem Schluessel wie assistent.skript."""
+    status = huelle.zugang_pruefen(request)
+    if status is not None:
+        status = status if status in (403, 503) else 401
+        return Response(huelle.zugang_kurztext(status), status_code=status, media_type="text/plain")
+    return FileResponse(SKRIPT_DATEI, media_type="text/javascript; charset=utf-8",
+                        headers={"Cache-Control": "no-cache", "X-Content-Type-Options": "nosniff"})
 
 
 async def zur_szene(request: Request) -> Response:

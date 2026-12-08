@@ -962,6 +962,13 @@ body:has(.pruefen) { overflow-x: visible; }
   .pruefen .abgabe-fuss { position: sticky; bottom: 0; z-index: 1; box-shadow: 0 -10px 24px rgba(10,8,18,.6); }
 }
 @media (prefers-reduced-motion: reduce) { .pruefen ol.szenen li.szene { transition: none; } }
+/* Skript (Task 4): Abschnitte der Spur mit Ziel sind anklickbar; schmal deckt der Player den Schein der laufenden
+   Szene ab, und ein Sprung oder Mitrollen laesst die Szene unter dem klebenden Player sichtbar */
+.pruefen .spur span:not(.ohne) { cursor: pointer; }
+@media (max-width: 899px) {
+  .pruefen .buehne { margin: 0 -1rem; padding: 8px 1rem; }
+  .pruefen ol.szenen li.szene { scroll-margin-top: calc(26vh + 5rem); }
+}
 """
 
 

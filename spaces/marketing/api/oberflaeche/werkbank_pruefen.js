@@ -1,0 +1,281 @@
+// Lange Videos (08.12.): Pruefseite und Vorschau der Uebersicht. Nur Bequemlichkeit: ohne dieses Skript bleibt
+// alles benutzbar. Es liest nur data-Angaben aus dem HTML (Modus, Start, Laenge, Quelle je Szene), ruft nichts ab
+// und merkt sich noch nicht abgegebene Eingaben nur in sessionStorage dieses Tabs. Seitenvertrag:
+// werkbank_pruefen.py (.werkbank.pruefen[data-modus][data-aid], #wb-player, .spur, li.szene, #wb-abgabe).
+(function () {
+  "use strict";
+
+  const SPEICHER = "wb-pruefen:";
+  const FELD = /^([uwt])-(g|[1-9][0-9]{0,2})$/;
+
+  const alle = (wurzel, auswahl) => Array.from(wurzel.querySelectorAll(auswahl));
+  const zahl = (roh) => (roh === null || roh === "" || !isFinite(Number(roh)) ? null : Number(roh));
+  const ruhig = (versprechen) => { if (versprechen && versprechen.catch) versprechen.catch(() => {}); };
+
+  // --- Uebersicht: Vorschau der Karten ---------------------------------------------------------------
+
+  function vorschauLaden(video) {
+    if (video.getAttribute("src")) return;
+    video.preload = "metadata";
+    video.src = video.getAttribute("data-src") + "#t=1";
+  }
+
+  function vorschauSpielen(video) {
+    vorschauLaden(video);
+    try { video.currentTime = 0; } catch (_) { /* noch ohne Daten */ }
+    ruhig(video.play());
+  }
+
+  function vorschauStoppen(video) {
+    video.pause();
+    try { video.currentTime = 1; } catch (_) { /* noch ohne Daten */ }
+  }
+
+  function uebersicht() {
+    const videos = alle(document, ".vorschau video[data-src]");
+    if (!videos.length) return;
+    const beobachter = "IntersectionObserver" in window ? new IntersectionObserver((eintraege) => {
+      eintraege.forEach((e) => {
+        if (e.isIntersecting) { vorschauLaden(e.target); beobachter.unobserve(e.target); }
+      });
+    }) : null;
+    videos.forEach((video) => {
+      if (beobachter) beobachter.observe(video); else vorschauLaden(video);
+      const karte = video.closest(".karte") || video.closest(".vorschau");
+      karte.addEventListener("mouseenter", () => vorschauSpielen(video));
+      karte.addEventListener("focusin", () => vorschauSpielen(video));
+      karte.addEventListener("touchstart", () => vorschauSpielen(video), { passive: true });
+      karte.addEventListener("mouseleave", () => vorschauStoppen(video));
+      karte.addEventListener("focusout", () => vorschauStoppen(video));
+    });
+  }
+
+  // --- Pruefseite: Eingaben merken und zaehlen ---------------------------------------------------------
+
+  function textGleich(a, b) {
+    const norm = (x) => x.replace(/\r\n?/g, "\n").split("\n").map((z) => z.replace(/\s+$/, "")).join("\n").trim();
+    return norm(a) === norm(b);
+  }
+
+  function fassung(form, wo) {
+    if (wo === "g") return "g";
+    const feld = form.elements.namedItem("f-" + wo);
+    return feld && feld.value !== undefined ? feld.value : null;
+  }
+
+  // Nur was vom Anfangswert abweicht, je Feld mit der Fassung der Szene, die die Seite zeigte.
+  function eingabenSammeln(form) {
+    const gemerkt = {};
+    alle(form, "input[type=radio], textarea").forEach((feld) => {
+      const teile = FELD.exec(feld.name);
+      if (!teile) return;
+      const f = fassung(form, teile[2]);
+      if (f === null) return;
+      if (feld.type === "radio" && feld.checked && !feld.defaultChecked) gemerkt[feld.name] = { w: feld.value, f };
+      if (feld.type !== "radio" && feld.value !== feld.defaultValue) gemerkt[feld.name] = { w: feld.value, f };
+    });
+    return gemerkt;
+  }
+
+  function speichern(schluessel, form) {
+    try {
+      const gemerkt = eingabenSammeln(form);
+      if (Object.keys(gemerkt).length) sessionStorage.setItem(schluessel, JSON.stringify(gemerkt));
+      else sessionStorage.removeItem(schluessel);
+    } catch (_) { /* ohne Speicher geht nur das Merken verloren */ }
+  }
+
+  function lesen(schluessel) {
+    try {
+      const roh = JSON.parse(sessionStorage.getItem(schluessel) || "{}");
+      return roh && typeof roh === "object" ? roh : {};
+    } catch (_) {
+      return {};
+    }
+  }
+
+  // Nie in eine Szene mit neuer Fassung, nie ein Radio, das die Seite fuer die Szene nicht (mehr) anbietet.
+  function einsetzen(form, gemerkt) {
+    Object.keys(gemerkt).forEach((name) => {
+      const teile = FELD.exec(name);
+      const eintrag = gemerkt[name];
+      if (!teile || !eintrag || typeof eintrag.w !== "string" || eintrag.f !== fassung(form, teile[2])) return;
+      if (teile[1] === "u") {
+        const knopf = alle(form, "input[type=radio]").find((r) => r.name === name && r.value === eintrag.w);
+        if (knopf) knopf.checked = true;
+        return;
+      }
+      const feld = alle(form, "textarea").find((t) => t.name === name);
+      if (!feld) return;
+      feld.value = eintrag.w;
+      const huelle = feld.closest("details");
+      if (huelle && teile[1] === "t" && !textGleich(feld.value, feld.defaultValue)) huelle.open = true;
+    });
+  }
+
+  function zaehlen(wurzel, form) {
+    const stand = { passt: 0, nochmal: 0, selbst: 0, offen: 0 };
+    const orte = new Set();
+    alle(form, "input[type=radio], textarea").forEach((feld) => {
+      const teile = FELD.exec(feld.name);
+      if (teile && (teile[1] === "u" || teile[1] === "t")) orte.add(teile[2]);
+    });
+    orte.forEach((wo) => {
+      const text = form.elements.namedItem("t-" + wo);
+      if (text && text.tagName === "TEXTAREA" && !textGleich(text.value, text.defaultValue)) {
+        stand.selbst += 1;                  // eigener Text hat beim Abgeben Vorrang vor der Wahl
+        return;
+      }
+      const gewaehlt = alle(form, "input[type=radio]:checked").find((r) => r.name === "u-" + wo);
+      if (gewaehlt && gewaehlt.value in stand) stand[gewaehlt.value] += 1;
+    });
+    alle(wurzel, "[data-zahl]").forEach((s) => {
+      if (s.dataset.zahl in stand) s.textContent = String(stand[s.dataset.zahl]);
+    });
+  }
+
+  function formularAnschliessen(wurzel) {
+    const form = document.getElementById("wb-abgabe");
+    if (!form) return;
+    const schluessel = SPEICHER + wurzel.dataset.aid;
+    const meldung = new URLSearchParams(window.location.search).get("m");
+    if (meldung === "abgabe" || meldung === "wuensche") {
+      try { sessionStorage.removeItem(schluessel); } catch (_) { /* nichts zu leeren */ }
+    } else {
+      einsetzen(form, lesen(schluessel));
+    }
+    const aenderung = () => { zaehlen(wurzel, form); speichern(schluessel, form); };
+    form.addEventListener("change", aenderung);
+    form.addEventListener("input", aenderung);
+    zaehlen(wurzel, form);
+  }
+
+  // --- Pruefseite: Player, Spur und laufende Szene --------------------------------------------------------
+
+  function szenenLesen(wurzel) {
+    return alle(wurzel, "li.szene[data-nr]").map((li) => ({
+      nr: li.dataset.nr, li, start: zahl(li.dataset.start), src: li.dataset.src || "",
+      knopf: li.querySelector("button.sprung"),
+      abschnitt: alle(wurzel, ".spur span[data-nr]").find((s) => s.dataset.nr === li.dataset.nr) || null,
+    }));
+  }
+
+  function spurBreiten(wurzel) {
+    const abschnitte = alle(wurzel, ".spur span[data-nr]");
+    const laengen = abschnitte.map((s) => zahl(s.dataset.dauer)).filter((d) => d !== null && d > 0);
+    const mittel = laengen.length ? laengen.reduce((a, b) => a + b, 0) / laengen.length : 1;
+    abschnitte.forEach((s) => {
+      const d = zahl(s.dataset.dauer);
+      s.style.flexGrow = String(d !== null && d > 0 ? d : mittel);
+    });
+  }
+
+  function feldHatFokus(liste) {
+    const aktiv = document.activeElement;
+    return Boolean(liste && aktiv && liste.contains(aktiv) && /^(INPUT|TEXTAREA|SELECT)$/.test(aktiv.tagName));
+  }
+
+  function playerAnschliessen(wurzel, szenen) {
+    const player = document.getElementById("wb-player");
+    const modus = player ? wurzel.dataset.modus : "leer";
+    const lauf = wurzel.querySelector("[data-lauf]");
+    const fehler = wurzel.querySelector("[data-abspielfehler]");
+    const liste = wurzel.querySelector("ol.szenen");
+    const ziele = szenen.filter((s) => (modus === "video" ? s.start !== null : modus === "clips" && s.src));
+    let aktuell = null;
+    let gestartet = false;
+    const versucht = new Set();
+
+    szenen.forEach((s) => { if (s.knopf) s.knopf.disabled = ziele.indexOf(s) < 0; });
+
+    function markieren(s, rollen) {
+      if (!s || s === aktuell) return;
+      if (aktuell) {
+        aktuell.li.classList.remove("laeuft");
+        if (aktuell.abschnitt) aktuell.abschnitt.classList.remove("laeuft");
+      }
+      aktuell = s;
+      s.li.classList.add("laeuft");
+      if (s.abschnitt) s.abschnitt.classList.add("laeuft");
+      if (lauf) {
+        lauf.textContent = (lauf.dataset.vorlage || "").replace("{nr}", s.nr).replace("{n}", String(szenen.length));
+        lauf.hidden = false;
+      }
+      if (rollen && !feldHatFokus(liste)) s.li.scrollIntoView({ block: "nearest" });
+    }
+
+    function spielen() { ruhig(player.play()); }
+
+    function spulen(sekunden) {
+      if (player.readyState >= 1) { player.currentTime = sekunden; return; }
+      player.addEventListener("loadedmetadata", () => { player.currentTime = sekunden; }, { once: true });
+    }
+
+    function clipLaden(i, abspielen) {
+      const s = ziele[i];
+      if (!s) return;
+      if (player.getAttribute("src") !== s.src) player.src = s.src;
+      markieren(s, abspielen);
+      if (abspielen) spielen();
+    }
+
+    function springen(s) {
+      if (modus === "video") { spulen(s.start); markieren(s, false); spielen(); }
+      else clipLaden(ziele.indexOf(s), true);
+    }
+
+    function abspielfehler() {
+      if (fehler) fehler.hidden = false;
+      if (modus !== "clips") return;
+      const i = ziele.indexOf(aktuell);
+      if (i < 0 || versucht.has(i)) return;
+      versucht.add(i);
+      if (i + 1 < ziele.length) clipLaden(i + 1, gestartet);
+    }
+
+    if (!player || !ziele.length) return;
+    ziele.forEach((s) => {
+      if (s.knopf) s.knopf.addEventListener("click", () => springen(s));
+      if (s.abschnitt) s.abschnitt.addEventListener("click", () => springen(s));
+    });
+    player.addEventListener("play", () => { gestartet = true; });
+    player.addEventListener("error", abspielfehler);
+    if (modus === "video") {
+      const folgen = () => {
+        const t = player.currentTime + 0.05;
+        markieren(ziele.filter((s) => s.start <= t).pop() || ziele[0], !player.paused);
+      };
+      player.addEventListener("timeupdate", folgen);
+      player.addEventListener("seeked", folgen);
+    } else {
+      player.addEventListener("ended", () => {
+        const i = ziele.indexOf(aktuell);
+        if (i + 1 < ziele.length) clipLaden(i + 1, true); else clipLaden(0, false);
+      });
+    }
+
+    const ziel = /^#szene-([0-9]{1,3})$/.exec(window.location.hash);
+    const anfang = (ziel && ziele.find((s) => s.nr === ziel[1])) || null;
+    if (modus === "video") {
+      if (anfang) spulen(anfang.start);
+      markieren(anfang || ziele[0], false);
+    } else {
+      const quelle = player.getAttribute("src");
+      const i = anfang ? ziele.indexOf(anfang) : Math.max(0, ziele.findIndex((s) => s.src === quelle));
+      clipLaden(i, false);
+    }
+    if (player.error) abspielfehler();          // Fehler kam schon vor diesem Skript
+  }
+
+  function pruefseite() {
+    const wurzel = document.querySelector(".werkbank.pruefen[data-modus]");
+    if (!wurzel) return;
+    spurBreiten(wurzel);
+    playerAnschliessen(wurzel, szenenLesen(wurzel));
+    formularAnschliessen(wurzel);
+    wurzel.dataset.bereit = "1";
+  }
+
+  pruefseite();
+  uebersicht();
+}());

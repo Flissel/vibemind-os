@@ -88,6 +88,7 @@ router.add_api_route("/podcast/bestellen", bestellen.folge_bestellen, methods=["
 router.add_api_route("/podcast/{aid}/abbrechen", bestellen.folge_abbrechen, methods=["POST"])
 # Stufe B, Punkt 3: Werkbank (lesen immer; Abnahme hinter dem Kosten-Schalter, Wunsch speichern immer)
 # Lange Videos (08.12.): eine Pruefseite je Video; die alte Szenenseite leitet auf ihr Sprungziel um
+router.add_api_route("/werkbank/pruefen.js", werkbank_pruefen.skript, methods=["GET"])     # vor {aid}
 router.add_api_route("/werkbank/{aid}", huelle.seiten_route("/werkbank", werkbank_pruefen.seite_bauen),
                      methods=["GET"])
 router.add_api_route("/werkbank/{aid}/szene/{nr}", werkbank_pruefen.zur_szene, methods=["GET"])
