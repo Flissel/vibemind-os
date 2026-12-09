@@ -1,5 +1,6 @@
 """Wege des gemeinsamen Chats (Spec 2026-12-08-marketing-chat-gemeinsam-design.md Abschnitt 3 bis 6, Migration 107).
-  /api/pult/chat/...                    Oberflaeche (X-Pult-Key, pult._schluessel): Verlauf lesen, Bitte anlegen
+  /api/pult/chat/...                    Oberflaeche (X-Pult-Key, pult._schluessel): Verlauf lesen, Bitte anlegen,
+                                        Bitte stoppen (Stufe 2)
   /api/chat/arbeiter/bitten/...         Platz "bereich" im Chat-Dienst und Werkzeug-Server je Runde
                                         (X-Bild-Key, bilder._bild_schluessel; in server.py ohne X-API-Key);
                                         dazu schreibt (Anmeldung vor jedem Schreiben) und merkzettel (110)
@@ -134,6 +135,23 @@ def bitte_anlegen(payload: dict = Body(...), x_pult_key: str | None = Header(Non
     f = _felder_pruefen(payload)
     b = _anlegen({**payload, "bezug": _seitenbezug(f["mandant"], f["bezug"])})
     return {**b, "kennung": str(b["weitergereicht"]) if b["weitergereicht"] else f"bitte:{b['id']}"}
+
+
+@pult_router.post("/bitten/{bid}/stoppen")
+def bitte_stoppen(bid: str, mandant: str | None = None, x_pult_key: str | None = Header(None)):
+    """Stopp des Betreibers (chat_bitte_stoppen, 107): wartend/offen endet sofort, in Arbeit bekommt den Stopp (der
+    Werkzeug-Server legt danach nichts mehr an, fertig setzt "Gestoppt"). Die DB findet nur eine Bitte der Firma
+    aus ?mandant=; jede ihrer Ablehnungen (fremde oder unbekannte Bitte, inaktive Firma) ist 404."""
+    _schluessel(x_pult_key)
+    m = _mandant_pflicht(mandant)
+    b = _bitte_id(bid)
+    try:
+        zeile = _schreiben(lambda: f"SELECT marketing.chat_bitte_stoppen({lit(m)}, {lit(b)}::uuid) AS s")
+    except HTTPException as f:
+        if f.status_code == 422:
+            raise HTTPException(404, "Unbekannte Bitte")
+        raise
+    return {"status": zeile.get("s")}
 
 
 # ─── Arbeiter ───────────────────────────────────────────────────────────

@@ -724,6 +724,15 @@ def chat_bitte(mandant: str, bezug: object, nachricht: str, quelle: str = "leist
     return verteiler.annehmen(anlegen, mandant, bezug, nachricht, quelle=quelle)
 
 
+def chat_bitte_stoppen(mandant: str, bid: str) -> str:
+    """Eine wartende oder laufende Bitte der Firma stoppen (Pult-Weg, chat_bitte_stoppen aus 107); gibt den Stand
+    danach zurueck. Fremde oder unbekannte Bitte: DatenFehler abgelehnt. Nicht chat_stoppen: das ist der Stopp
+    einer Runde des Newsletter-Editors."""
+    from spaces.marketing.api import chat_bitten
+    antwort = _rufen(chat_bitten.bitte_stoppen, bid=bid, mandant=mandant)
+    return str(antwort.get("status") or "") if isinstance(antwort, dict) else ""
+
+
 # --- Neue Marke mit Unterlagen (Markenseite Stufe 3, 09.12.2026) ---
 
 def marke_neu_mit_unterlagen(name: str, webseite: str, unterlagen: list[tuple[str, bytes]], von: str) -> dict:

@@ -54,6 +54,7 @@ def umg(monkeypatch):
 PULT_ROUTEN = [
     ("get", "/api/pult/chat/verlauf?mandant=alpha"),
     ("post", "/api/pult/chat/bitten"),
+    ("post", f"/api/pult/chat/bitten/{BID}/stoppen?mandant=firma-a"),
 ]
 ARBEITER_ROUTEN = [
     ("post", "/api/chat/arbeiter/bitten/naechster"),
@@ -295,6 +296,41 @@ def test_seitenbezug_wird_vor_dem_speichern_bereinigt(umg):
     assert r.status_code == 200, r.text
     assert _gespeicherter_bezug(f) == {"bereich": "werkbank", "titel": "Thema A"}
     assert len(f.sql) == 1
+
+
+# ─── Pult: Bitte stoppen (Stufe 2, Task 7) ──────────────────────────────
+
+STOPPEN = f"/api/pult/chat/bitten/{BID}/stoppen"
+
+
+@pytest.mark.parametrize("stand", ["in_arbeit", "fehler", "fertig"])
+def test_stoppen_eigene_bitte(umg, stand):
+    """Die Firma kommt aus ?mandant=, die Bitte aus dem Pfad; chat_bitte_stoppen (107) prueft, dass sie zusammen
+    gehoeren, und meldet den Stand danach (in_arbeit: stopp gesetzt; wartend: sofort fehler; erledigt: unveraendert)."""
+    f, c = umg
+    f.antworten.append([{"s": stand}])
+    r = c.post(f"{STOPPEN}?mandant=firma-a", headers=H)
+    assert r.status_code == 200, r.text
+    assert r.json() == {"status": stand}
+    assert f.sql == [f"SELECT marketing.chat_bitte_stoppen('firma-a', '{BID}'::uuid) AS s"]
+
+
+@pytest.mark.parametrize("satz", ["Unbekannte Bitte", "Unbekannte oder inaktive Firma"])
+def test_stoppen_fremde_bitte_404(umg, satz):
+    """Eine Bitte einer anderen Firma findet chat_bitte_stoppen nicht (WHERE mandant = p_mandant): 404, wie eine
+    unbekannte Bitte oder eine inaktive Firma. Kaputte Kennung 404 ohne SQL, fehlende Firma 422 ohne SQL."""
+    f, c = umg
+    f.fehler.append(_db_fehler(satz))
+    r = c.post(f"{STOPPEN}?mandant=firma-b", headers=H)
+    assert r.status_code == 404 and r.json()["detail"] == "Unbekannte Bitte"
+    assert f.sql == [f"SELECT marketing.chat_bitte_stoppen('firma-b', '{BID}'::uuid) AS s"]
+    assert c.post("/api/pult/chat/bitten/kein-uuid/stoppen?mandant=firma-a", headers=H).status_code == 404
+    assert c.post(STOPPEN, headers=H).status_code == 422
+    assert c.post(f"{STOPPEN}?mandant=GROSS", headers=H).status_code == 422
+    assert len(f.sql) == 1
+    f.fehler.append(RuntimeError("ssh: connect to host 10.0.0.9 refused"))
+    r = c.post(f"{STOPPEN}?mandant=firma-a", headers=H)
+    assert r.status_code == 503 and "10.0.0.9" not in r.text
 
 
 # ─── Arbeiter: naechster, weiter ────────────────────────────────────────

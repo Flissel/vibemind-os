@@ -10,6 +10,9 @@
 // - Waehrend eine Bitte unterwegs ist, wird nicht neu gezeichnet (die vorlaeufige Zeile braucht ihre Antwort);
 //   abgelehnte Bitten kennt der Server nicht, die Leiste zeichnet sie mit Grund selbst weiter mit.
 // - Ein- und Ausklappen: Klasse "zu" an .mit-chat, Cookie mk_chat (der Server liest es beim Bauen der Seite).
+// - Stoppen (Stufe 2, 09.12.2026): eine Zeile einer Bitte (Kennung "bitte:"), deren kann "stoppen" enthaelt, zeigt
+//   den Knopf data-t-stoppen statt des Knopfs aus angelegt (vm-chat zeigt einen Knopf je Zeile). Klick: POST an
+//   data-stoppen (X-CSRF, Formularfeld kennung), danach gleich lesen.
 // Ohne fremde Quellen, ohne HTML aus Text (nur textContent und DOM-Methoden), ohne Inline-Stil; Texte nur aus den
 // Attributen der Leiste.
 (function () {
@@ -33,6 +36,8 @@
       stand: chat.getAttribute("data-stand") || "",
       senden: chat.getAttribute("data-senden") || "",
       csrf: chat.getAttribute("data-csrf") || "",
+      stoppen: chat.getAttribute("data-stoppen") || "",
+      tStoppen: chat.getAttribute("data-t-stoppen") || "",
       bezug: bezug && typeof bezug === "object" && !Array.isArray(bezug) ? bezug : null,
       nichtLesbar: chat.getAttribute("data-t-nicht-lesbar") || "",
       nichtAngekommen: chat.getAttribute("data-t-nicht-angekommen") || "",
@@ -43,13 +48,15 @@
 
   function text(wert) { return typeof wert === "string" ? wert : ""; }
 
-  // GET data-stand -> {verlauf: [{kennung, satz, text, status, etikett, kind, knopf: {text, ziel} | null}], laeuft}
+  // GET data-stand -> {verlauf: [{kennung, satz, text, status, etikett, kind, knopf: {text, ziel} | null, kann}],
+  //                    laeuft}
   function ausStand(j) {
     const roh = j && Array.isArray(j.verlauf) ? j.verlauf : [];
     const zeilen = roh.filter((z) => z && typeof z === "object").map((z) => ({
       kennung: text(z.kennung), satz: text(z.satz), text: text(z.text), status: text(z.status),
       etikett: text(z.etikett), kind: z.kind === true,
       knopf: z.knopf && typeof z.knopf === "object" ? { text: text(z.knopf.text), ziel: text(z.knopf.ziel) } : null,
+      kann: Array.isArray(z.kann) ? z.kann.filter((k) => typeof k === "string") : [],
     }));
     return { zeilen, laeuft: Boolean(j && j.laeuft) };
   }
@@ -63,6 +70,12 @@
     return { angenommen: Boolean(j && text(j.kennung)), grund: j ? text(j.grund) : "" };
   }
 
+  // POST data-stoppen, Formularfeld kennung -> {status} bzw. {grund}
+  const STOPP_ANFANG = "bitte:";
+  const STOPP_KANN = "stoppen";
+
+  function stoppKoerper(kennung) { return new URLSearchParams({ kennung }); }
+
   // --- Zeichnen ---------------------------------------------------------------------------------------------
 
   const ABGESCHLOSSEN = ["fertig", "fehler"];
@@ -72,9 +85,14 @@
   // nur Seiten dieser Oberflaeche
   function zielOk(ziel) { return ziel.startsWith(ZIEL_ANFANG) && !ziel.includes("..") && !ziel.includes("\\"); }
 
-  function paar(z) {
+  // stoppen: {text, aktion(kennung)} oder null (ohne data-stoppen). Ein Knopf je Zeile: der Stopp einer Bitte geht
+  // vor; newsletter:- und marke:-Zeilen haben ihren Stopp anderswo.
+  function paar(z, stoppen) {
     const p = { satz: z.satz, text: z.text, marke: marke(z.status) };
-    if (z.knopf && z.knopf.text && zielOk(z.knopf.ziel)) {
+    if (stoppen && z.kennung.startsWith(STOPP_ANFANG) && z.kann.includes(STOPP_KANN)) {
+      const kennung = z.kennung;
+      p.knopf = { text: stoppen.text, aktion: () => stoppen.aktion(kennung) };
+    } else if (z.knopf && z.knopf.text && zielOk(z.knopf.ziel)) {
       const ziel = z.knopf.ziel;
       p.knopf = { text: z.knopf.text, aktion: () => location.assign(ziel) };
     }
@@ -82,8 +100,8 @@
   }
 
   // zeilen aus dem Stand, danach die abgelehnten Bitten dieser Seite ({satz, text, marke: "fehler"})
-  function zeichnen(chat, zeilen, fehlversuche) {
-    chat.verlauf(zeilen.map(paar).concat(fehlversuche));
+  function zeichnen(chat, zeilen, fehlversuche, stoppen) {
+    chat.verlauf(zeilen.map((z) => paar(z, stoppen)).concat(fehlversuche));
     const liste = chat.querySelector(".vm-chat-verlauf");
     const reihen = liste ? Array.from(liste.children) : [];
     zeilen.forEach((z, i) => {
@@ -139,6 +157,7 @@
     let wecker = null;
 
     const zu = () => Boolean(rahmen && rahmen.classList.contains("zu"));
+    const stoppen = a.stoppen && a.tStoppen ? { text: a.tStoppen, aktion: (k) => stoppenSenden(k) } : null;
 
     function punktZeigen() {
       if (!punkt) return;
@@ -170,7 +189,7 @@
       const soll = JSON.stringify([zeilen, fehlversuche]);
       if (soll === gezeichnet) return;
       try {
-        zeichnen(chat, zeilen, fehlversuche);
+        zeichnen(chat, zeilen, fehlversuche, stoppen);
         gezeichnet = soll;
       } catch (_) {
         gezeichnet = null;
@@ -221,6 +240,25 @@
       } catch (_) {
         return a.nichtAngekommen;                       // Netzfehler oder Abbruch
       }
+    }
+
+    // vm-chat sperrt den Knopf beim Klick. Gelingt der Stopp, zeigt das naechste Lesen den neuen Stand (bei einer
+    // laufenden Bitte bleibt der Knopf gesperrt, bis sich der Verlauf aendert, meist am Ende ihrer Runde);
+    // misslingt er, wird neu gezeichnet und der Knopf ist wieder frei.
+    async function stoppenSenden(kennung) {
+      let ok = false;
+      try {
+        ({ ok } = await abrufen(a.stoppen, {
+          method: "POST",
+          headers: { Accept: "application/json", "X-CSRF": a.csrf },
+          body: stoppKoerper(kennung),
+        }));
+      } catch (_) {
+        ok = false;                                     // Netzfehler oder Abbruch
+      }
+      if (!ok) gezeichnet = null;
+      schnellBis = Date.now() + NACH_SENDEN_MS;
+      lesen();
     }
 
     chat.connect({

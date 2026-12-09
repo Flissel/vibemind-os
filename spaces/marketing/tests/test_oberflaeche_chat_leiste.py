@@ -65,7 +65,7 @@ def _marke_stand(m):
 @pytest.fixture
 def d(monkeypatch):
     monkeypatch.setenv(huelle.SCHLUESSEL_ENV, KEY)
-    gerufen = {"verlauf": [], "bitten": [], "marke": [], "marke_chat": []}
+    gerufen = {"verlauf": [], "bitten": [], "marke": [], "marke_chat": [], "stopps": []}
     werte = {"verlauf": [dict(z) for z in VERLAUF], "firmen": FIRMEN}
 
     def _verlauf(m, limit=40):
@@ -87,7 +87,14 @@ def d(monkeypatch):
         gerufen["marke_chat"].append((m, n))
         return R1
 
+    def _stoppen(m, bid):
+        gerufen["stopps"].append((m, bid))
+        if bid != B1:                                   # nur B1 gehoert der Firma (wie WHERE mandant = p_mandant)
+            raise daten.DatenFehler("abgelehnt", "Unbekannte Bitte")
+        return "in_arbeit"
+
     monkeypatch.setattr(daten, "firmen", lambda: werte["firmen"])
+    monkeypatch.setattr(daten, "chat_bitte_stoppen", _stoppen, raising=False)
     monkeypatch.setattr(daten, "chat_verlauf", _verlauf, raising=False)
     monkeypatch.setattr(daten, "chat_bitte", _bitte, raising=False)
     monkeypatch.setattr(daten, "marke", _marke)
@@ -300,7 +307,8 @@ def test_einrichtung_zeigt_nur_ihren_faden(c, d):
         j = c.get(weg, headers=H).json()
         assert j["laeuft"] is True and [z["satz"] for z in j["verlauf"]] == ["Wir heißen Beispiel"]
         assert j["verlauf"][0] == {"kennung": f"marke:{K1}", "satz": "Wir heißen Beispiel", "text": "Notiert.",
-                                   "status": "fertig", "etikett": "Marke", "kind": False, "knopf": None}
+                                   "status": "fertig", "etikett": "Marke", "kind": False, "knopf": None,
+                                   "kann": []}
     assert d["verlauf"] == [] and d["marke"][-1] == NEU
     r = c.post(senden, headers={**H, "X-CSRF": huelle.csrf_marke()}, content=json.dumps({"nachricht": "Hallo"}))
     assert r.status_code == 200 and r.json() == {"kennung": f"marke:{R1}"}
@@ -392,12 +400,12 @@ def test_stand_form_etikett_kind_knopf(c, d):
     assert j["laeuft"] is True
     assert j["verlauf"] == [
         {"kennung": f"marke:{R1}", "satz": "Wärmer bitte", "text": "Vorschlag liegt oben.\nKontrast geprüft",
-         "status": "fertig", "etikett": "Marke", "kind": False, "knopf": None},
+         "status": "fertig", "etikett": "Marke", "kind": False, "knopf": None, "kann": ["rueckgaengig"]},
         {"kennung": "bitte:b2", "satz": "Was steht im Mai an?", "text": "In der Warteschlange.", "status": "wartet",
-         "etikett": "Kampagnenplan · Mai 2027", "kind": False, "knopf": None},
+         "etikett": "Kampagnenplan · Mai 2027", "kind": False, "knopf": None, "kann": ["stoppen"]},
         {"kennung": "bitte:b3", "satz": "Termin für den Mai-Newsletter", "text": "Termin vorgeschlagen.",
          "status": "fertig", "etikett": "Kampagnenplan", "kind": True,
-         "knopf": {"text": "In Kampagnenplan ansehen", "ziel": "/oberflaeche/plan?monat=2027-05"}}]
+         "knopf": {"text": "In Kampagnenplan ansehen", "ziel": "/oberflaeche/plan?monat=2027-05"}, "kann": []}]
     assert d["verlauf"] == [("alpha", 40)]
     c.cookies.set(sprache.COOKIE, "en")
     v = c.get("/oberflaeche/chat.json", headers=H).json()["verlauf"]
@@ -503,6 +511,95 @@ def test_senden_abgelehnt_zeigt_grund(c, d, monkeypatch):
     monkeypatch.setattr(daten, "chat_bitte", _weg)
     r = _senden(c, "Noch was", {"bereich": "plan"})
     assert r.status_code == 503 and r.json()["grund"] == assistent.TEXTE["de"]["js_nicht_angekommen"]
+
+
+# --- Stoppen (Stufe 2, Task 7) ------------------------------------------------------------------
+
+def test_zeile_reicht_kann_durch(c, d):
+    """kann aus chat_verlauf geht als Liste von Texten in den Stand (den Knopf baut chat_leiste.js); alles andere
+    wird zu [] bzw. faellt weg."""
+    d["werte"]["verlauf"] = [
+        {**VERLAUF[1], "kennung": "bitte:x1", "status": "in_arbeit", "kann": ["stoppen"]},
+        {**VERLAUF[1], "kennung": "newsletter:x2", "status": "in_arbeit", "kann": ["stoppen"]},
+        {**VERLAUF[1], "kennung": "bitte:x3", "kann": ["stoppen", 7, None, {"a": 1}]},
+        {**VERLAUF[1], "kennung": "bitte:x4", "kann": "stoppen"},
+        {**{k: v for k, v in VERLAUF[1].items() if k != "kann"}, "kennung": "bitte:x5"}]
+    v = c.get("/oberflaeche/chat.json", headers=H).json()["verlauf"]
+    assert [z["kann"] for z in v] == [["stoppen"], ["stoppen"], ["stoppen"], [], []]
+    assert assistent._zeile({"kennung": "bitte:x", "kann": ["stoppen"]}, "de")["kann"] == ["stoppen"]
+
+
+def test_leiste_hat_stopp_attribute(c, d):
+    text = c.get("/oberflaeche/plan", headers=H).text
+    assert _attr(text, "data-stoppen") == "/oberflaeche/chat/stoppen"
+    assert _attr(text, "data-t-stoppen") == "Stoppen"
+    c.cookies.set(sprache.COOKIE, "en")
+    assert _attr(c.get("/oberflaeche/plan", headers=H).text, "data-t-stoppen") == "Stop"
+    assert assistent.TEXTE["de"]["stoppen"] == "Stoppen" and assistent.TEXTE["en"]["stoppen"] == "Stop"
+
+
+def _stoppen(c, kennung, csrf=True, kopf=None, koerper=None):
+    k = {**H, "Content-Type": "application/x-www-form-urlencoded",
+         **({"X-CSRF": huelle.csrf_marke()} if csrf else {}), **(kopf or {})}
+    return c.post("/oberflaeche/chat/stoppen", headers=k,
+                  content=koerper if koerper is not None else f"kennung={kennung}")
+
+
+def test_oberflaeche_stoppen_braucht_csrf(c, d):
+    kennung = f"bitte:{B1}"
+    assert _stoppen(c, kennung, csrf=False).status_code == 403
+    assert _stoppen(c, kennung, csrf=False, kopf={"X-CSRF": "falsch"}).status_code == 403
+    assert _stoppen(c, kennung, kopf={"Sec-Fetch-Site": "cross-site"}).status_code == 403
+    assert c.post("/oberflaeche/chat/stoppen", headers={"X-CSRF": huelle.csrf_marke()},
+                  content=f"kennung={kennung}").status_code == 401
+    # Ein Formularfeld csrf ersetzt den Kopf nicht
+    assert _stoppen(c, kennung, csrf=False, koerper=f"kennung={kennung}&csrf={huelle.csrf_marke()}"
+                    ).status_code == 403
+    assert d["stopps"] == []
+    # Mit Kopf: die eigene Bitte, Firma aus dem Cookie (nicht aus dem Koerper)
+    c.cookies.set(huelle.COOKIE_FIRMA, "beta")
+    r = _stoppen(c, kennung, koerper=f"kennung=bitte%3A{B1}&mandant=alpha&firma=alpha")
+    assert r.status_code == 200 and r.json() == {"status": "in_arbeit"}
+    assert d["stopps"] == [("beta", B1)]
+    # Fremde oder unbekannte Bitte: 404
+    r = _stoppen(c, f"bitte:{R1}")
+    assert r.status_code == 404 and r.json()["grund"] == assistent.TEXTE["de"]["f_auftrag"]
+    assert d["stopps"][-1] == ("beta", R1)
+    # Nur Bitten: andere Kennungen, kaputte Kennungen und zu grosse Koerper ohne Aufruf 422
+    n = len(d["stopps"])
+    for falsch in (f"newsletter:{B1}", f"marke:{B1}", "bitte:kein-uuid", "", f"bitte:{B1}&kennung=bitte:{R1}"):
+        assert _stoppen(c, falsch).status_code == 422, falsch
+    assert _stoppen(c, "", koerper=f"kennung=bitte:{B1}&rest=" + "x" * 2000).status_code == 422
+    assert len(d["stopps"]) == n
+
+
+def test_oberflaeche_stoppen_daten_weg_503(c, d, monkeypatch):
+    def _weg(*_w, **_k):
+        raise daten.DatenFehler("nicht_erreichbar")
+    monkeypatch.setattr(daten, "chat_bitte_stoppen", _weg)
+    r = _stoppen(c, f"bitte:{B1}")
+    assert r.status_code == 503 and r.json()["grund"] == assistent.TEXTE["de"]["f_stoppen"]
+
+
+def test_daten_chat_bitte_stoppen_ruft_den_pult_weg(monkeypatch):
+    from spaces.marketing.api import chat_bitten
+    monkeypatch.setenv(daten.PULT_ENV, "test-pult-schluessel")
+    gesehen = []
+
+    def _pult(bid, mandant=None, x_pult_key=None):
+        gesehen.append((bid, mandant, x_pult_key))
+        return {"status": "in_arbeit"}
+
+    monkeypatch.setattr(chat_bitten, "bitte_stoppen", _pult)
+    assert daten.chat_bitte_stoppen("beta", B1) == "in_arbeit"
+    assert gesehen == [(B1, "beta", "test-pult-schluessel")]
+
+    def _fremd(bid, mandant=None, x_pult_key=None):
+        raise HTTPException(404, "Unbekannte Bitte")
+    monkeypatch.setattr(chat_bitten, "bitte_stoppen", _fremd)
+    with pytest.raises(daten.DatenFehler) as fehler:
+        daten.chat_bitte_stoppen("beta", B1)
+    assert fehler.value.art == "abgelehnt"
 
 
 # --- Alte Wege ----------------------------------------------------------------------------------

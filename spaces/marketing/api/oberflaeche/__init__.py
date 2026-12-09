@@ -133,6 +133,7 @@ for _pfad, _funktion, _methode in editor.ROUTEN:
 # Gemeinsamer Chat (08.12.): eine Leiste je Seite mit Firma, ein Verlauf je Firma; die alten Faeden leiten weiter
 router.add_api_route("/chat.json", assistent.stand, methods=["GET"])
 router.add_api_route("/chat", assistent.senden_leiste, methods=["POST"])
+router.add_api_route("/chat/stoppen", assistent.stoppen_leiste, methods=["POST"])    # Stufe 2; vor /chat/{faden}
 router.add_api_route("/chat/{faden}.json", assistent.leiste_stand, methods=["GET"])   # vor {datei}
 router.add_api_route("/chat/{datei}", assistent.skript, methods=["GET"])
 router.add_api_route("/chat/{faden}", assistent.leiste_senden, methods=["POST"])
