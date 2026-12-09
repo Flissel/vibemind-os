@@ -878,6 +878,15 @@ details.loeschen .anlegen { display: block; margin: 4px 0 0; }
   .chat-leiste { position: static; }
   .chat-klappe { align-self: flex-start; }
 }
+/* Knopf "In ... ansehen" (button.vm-chat-knopf in div.vm-chat-antwort, vor span.vm-chat-marke): ein leiser Knopf
+   der Oberflaeche, nur kleiner, mit Abstand zur Marke. Etikett vor dem Satz in der Schrift der Oberflaeche, nicht in
+   der Monospace von p.vm-chat-satz. */
+.vm-chat-knopf { display: inline-flex; align-items: center; margin: 6px 8px 0 0; padding: 3px 11px; font: inherit;
+  font-size: .8rem; font-weight: 600; color: var(--text); background: transparent; border: 1px solid var(--linie);
+  border-radius: 10px; cursor: pointer; }
+.vm-chat-knopf:hover { border-color: var(--akzent); }
+.vm-chat-knopf:disabled { opacity: .45; cursor: not-allowed; }
+.vm-chat-satz .mk-etikett { font-family: "Segoe UI", Tahoma, system-ui, sans-serif; }
 """
 
 

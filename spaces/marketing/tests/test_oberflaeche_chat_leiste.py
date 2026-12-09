@@ -484,3 +484,30 @@ def test_texte_beider_sprachen():
     assert de["wartet"] == "In der Warteschlange."
     for alt in ("leiste_marke", "leiste_einrichtung", "leiste_einrichtung_leer", "f_befehl", "f_firma"):
         assert alt in de
+
+
+def _regel(block: str, auswahl: str) -> str:
+    """Rumpf der ersten Regel, deren Auswahl genau `auswahl` ist (ohne @media)."""
+    treffer = re.search(r"(?m)^" + re.escape(auswahl) + r" \{([^}]*)\}", block)
+    assert treffer, auswahl
+    return treffer.group(1)
+
+
+def test_stil_knopf_und_etikett_der_leiste():
+    """Knopf "In ... ansehen" (button.vm-chat-knopf in div.vm-chat-antwort, neben span.vm-chat-marke) und Etikett
+    (span.mk-etikett in p.vm-chat-satz, das monospace setzt) haben Regeln im eigenen Block am Ende von STIL; aeltere
+    Regeln bleiben unberuehrt, und es kommt keine neue Farbe dazu (nur die Variablen des Stils)."""
+    stil = huelle.STIL
+    anfang = stil.index("/* Gemeinsame Chat-Leiste (08.12.)")
+    alt, block = stil[:anfang], stil[anfang:]
+    assert "vm-chat-knopf" not in alt and "mk-etikett" not in alt
+    knopf = _regel(block, ".vm-chat-knopf")
+    for teil in ("font: inherit", "background: transparent", "color: var(--text)", "border: 1px solid var(--linie)",
+                 "border-radius: 10px", "cursor: pointer", "margin: 6px 8px 0 0"):
+        assert teil in knopf, teil
+    assert "border-color: var(--akzent)" in _regel(block, ".vm-chat-knopf:hover")
+    assert "opacity: .45" in _regel(block, ".vm-chat-knopf:disabled")
+    etikett = _regel(block, ".vm-chat-satz .mk-etikett")
+    assert '"Segoe UI"' in etikett and "monospace" not in etikett
+    neu = block[block.index(".vm-chat-knopf {"):]
+    assert not re.search(r"#[0-9a-fA-F]{3,8}\b|rgba?\(\d", neu), "neue Farbe"

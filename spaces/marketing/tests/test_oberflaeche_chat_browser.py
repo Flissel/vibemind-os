@@ -187,6 +187,36 @@ def test_leiste_auf_plan_zeigt_hier_und_verlauf(tab):
 
 
 @pytest.mark.browser
+def test_knopf_und_etikett_haben_den_stil_der_oberflaeche(tab):
+    """Knopf wie ein leiser Knopf der Oberflaeche (Rahmen in --linie, kein Grau des Browsers), mit Abstand zur Marke;
+    Etikett in der Schrift der Oberflaeche, nicht in der Monospace des Satzes."""
+    tab.oeffnen("/oberflaeche/plan")
+    tab.paare(3)
+    werte = tab.seite.evaluate(
+        "(() => { const k = document.querySelector('vm-chat .vm-chat-knopf');"
+        " const m = k.parentElement.querySelector('.vm-chat-marke');"
+        " const e = document.querySelector('vm-chat .vm-chat-satz .mk-etikett');"
+        " const s = e.parentElement, ks = getComputedStyle(k), es = getComputedStyle(e), ss = getComputedStyle(s);"
+        # vm-chat selbst hat "border: 1px solid var(--linie)": so steht --linie aufgeloest da
+        " const linie = getComputedStyle(document.querySelector('vm-chat')).borderTopColor;"
+        " const kb = k.getBoundingClientRect(), mb = m.getBoundingClientRect();"
+        " return {rahmen: ks.borderTopColor, rahmenbreite: ks.borderTopWidth, grund: ks.backgroundColor,"
+        " radius: ks.borderTopLeftRadius, schrift_knopf: ks.fontFamily, linie,"
+        " abstand: mb.top >= kb.bottom ? 99 : mb.left - kb.right,"
+        " schrift_etikett: es.fontFamily, schrift_satz: ss.fontFamily,"
+        " groesse_etikett: parseFloat(es.fontSize), groesse_satz: parseFloat(ss.fontSize)}; })()")
+    assert werte["rahmenbreite"] == "1px" and werte["radius"] == "10px"
+    assert werte["grund"] in ("rgba(0, 0, 0, 0)", "transparent")
+    assert werte["rahmen"] == werte["linie"], werte
+    assert "Segoe UI" in werte["schrift_knopf"]
+    assert werte["abstand"] >= 6, werte
+    assert "monospace" in werte["schrift_satz"] and "monospace" not in werte["schrift_etikett"], werte
+    assert "Segoe UI" in werte["schrift_etikett"]
+    assert werte["groesse_etikett"] < werte["groesse_satz"]
+    assert tab.csp() == [] and not tab.fehler
+
+
+@pytest.mark.browser
 def test_senden_sperrt_das_feld_nicht(tab):
     leiste_schau.senden_verzoegern(4.0)          # der Server laesst sich Zeit: das Feld darf trotzdem nicht warten
     tab.oeffnen("/oberflaeche/plan")
