@@ -438,7 +438,7 @@ async def reiter_html(k: Kontext, aktiv: str) -> tuple[str, list[dict] | None]:
 
 
 async def bauen(k: Kontext) -> tuple[str, str]:
-    from spaces.marketing.api.oberflaeche import marken_liste
+    from spaces.marketing.api.oberflaeche import marke_unterlagen, marken_liste
     if k.request.query_params.get("ansicht") == marken_liste.ANSICHT:
         # Reiter "Alle Marken" (09.12.): keine eigene Chat-Leiste, kein Profil gelesen
         k.hinweis = k.t(marken_liste.TEXTE, "hinweis")
@@ -471,6 +471,7 @@ async def bauen(k: Kontext) -> tuple[str, str]:
         k.aktionen = [(k.t(TEXTE, "neue_marke"), marken_liste.adresse(), False)]
         haupt = (_meldung(k) + in_einrichtung_html(k, laufend)
                  + "".join(stand) + vorschlag_html(k, d) + profil_html(k, d, von_hand=True))
+        haupt += await marke_unterlagen.abschnitt_html(k)        # Unterlagen (Stufe 2, 09.12.), nach den Gruppen
     leiste = assistent.leiste(k, "marke", ein)
     if not leiste:
         return titel, reiter + haupt

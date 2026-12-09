@@ -42,3 +42,14 @@ def _keine_markenliste_aus_der_db(monkeypatch):
     Umgebung gegen eine echte Datenbank. Tests der Liste setzen daten.marken_alle selbst."""
     from spaces.marketing.api.oberflaeche import daten
     monkeypatch.setattr(daten, "marken_alle", lambda: [])
+
+
+@pytest.fixture(autouse=True)
+def _keine_unterlagen_aus_der_db(monkeypatch):
+    """Der Reiter "Diese Marke" liest bei jedem Aufruf die Unterlagen der Marke (Abschnitt "Unterlagen", 09.12.).
+    Ohne diese Attrappe liefe jeder Seitentest der Marke gegen die Pult-Funktion. Tests der Unterlagen setzen
+    daten.marke_unterlagen selbst."""
+    from spaces.marketing.api.oberflaeche import daten
+    monkeypatch.setattr(daten, "marke_unterlagen", lambda mandant: {
+        "eingerichtet": True, "unterlagen": [],
+        "grenzen": {"groesse": 10485760, "text": 200000, "je_marke": 50, "je_lauf": 5}})

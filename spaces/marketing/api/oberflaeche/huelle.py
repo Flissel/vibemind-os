@@ -915,6 +915,16 @@ p.fortschritt .balken-voll { fill: var(--akzent); }
 .einrichtung .einrichtung-schritte { list-style: none; margin-left: 0; }
 .einrichtung .einrichtung-schritte li.offen { color: var(--text); }
 p.loeschen-absage { color: var(--schlecht); font-weight: 600; margin: 10px 0 6px; }
+section.unterlagen h3 { margin: 1.1rem 0 .3rem; font-size: .95rem; }
+section.unterlagen > .anlegen { margin: 8px 0 4px; }
+ul.unterlagen-liste { list-style: none; padding: 0; margin: 10px 0; display: flex; flex-direction: column; gap: .6rem; }
+ul.unterlagen-liste li { border-top: 1px solid var(--linie-leise); padding-top: .6rem; }
+ul.unterlagen-liste p.titel { margin: 0; font-weight: 600; overflow-wrap: anywhere; }
+ul.unterlagen-liste p.meta { margin: 2px 0 0; } ul.unterlagen-liste .marke-aktionen { margin-top: 6px; }
+section.unterlagen .editor input[type=file] { font: inherit; font-weight: 400; width: 100%; max-width: 100%;
+  box-sizing: border-box; padding: 14px 10px; border: 1px dashed var(--linie); border-radius: 10px;
+  background: var(--flaeche2); color: var(--text); }
+section.unterlagen .editor textarea { width: 100%; box-sizing: border-box; }
 """
 
 
