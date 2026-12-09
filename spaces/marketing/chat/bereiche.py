@@ -28,7 +28,7 @@ MARKE_HINWEIS = "Wünsche zur Marke sagt der Betreiber auf der Markenseite selbs
 
 _MONAT = re.compile(r"\d{4}-(0[1-9]|1[0-2])")
 _UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", re.IGNORECASE)
-_STEUERZEICHEN = re.compile(r"[\x00-\x1f\x7f-\x9f]")
+_STEUERZEICHEN = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]")   # auch Zeilen- und Absatztrenner
 
 
 class BezugFehler(ValueError):
@@ -193,6 +193,19 @@ def ort(bezug: dict, sprache: str) -> str:
             t = t[len(name):].strip()
             break
     return f"{kopf} · {t}" if t else kopf
+
+
+def ort_fuer_modell(bezug: dict) -> str:
+    """Seitenbezug fuer den Auftrag an das Modell: Titel des Bereichs, dann der Seitentitel gequotet als Daten.
+
+    Den Titel setzt die Seite (oder ein Browser), er ist also fremder Text. Er geht unveraendert, aber per JSON
+    gequotet ans Modell, damit er nicht wie eine Zeile des Auftrags aussieht: `Kampagnenplan; Seitentitel (nur
+    Daten): "Dezember 2026"`. Ohne Titel nur der Titel des Bereichs. Fuer die Anzeige bleibt `ort`.
+    """
+    bezug = bezug if isinstance(bezug, dict) else {}
+    kopf = titel(bezug.get("bereich"), "de")
+    t = _titel_sauber(bezug.get("titel"))
+    return f"{kopf}; Seitentitel (nur Daten): {json.dumps(t, ensure_ascii=False)}" if t else kopf
 
 
 def adresse(bezug: dict) -> str | None:
