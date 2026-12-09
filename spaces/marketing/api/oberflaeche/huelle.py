@@ -476,8 +476,11 @@ def seite(k: Kontext, aktiv: str, titel: str, rumpf: str) -> Response:
     return _koepfe(HTMLResponse(_dokument(s, titel, kopf, inhalt)), s, csp)
 
 
-def fehlerseite(sprache: str, status: int, titel: str, text: str, mit_zurueck: bool = True) -> Response:
+def fehlerseite(sprache: str, status: int, titel: str, text: str, mit_zurueck: bool = True,
+                ziel: tuple[str, str] | None = None) -> Response:
     zurueck = f'<p><a href="{PFAD}/newsletter">{e(t(sprache, "zurueck"))}</a></p>' if mit_zurueck else ""
+    if mit_zurueck and ziel is not None:            # (09.12.) eigener Rueckweg (Adresse, Text), etwa "Alle Marken"
+        zurueck = f'<p><a href="{e(ziel[0])}">{e(ziel[1])}</a></p>'
     kopf = f'<nav class="seite" aria-label="{e(t(sprache, "menue"))}">{_marke(sprache)}</nav>'
     rumpf = f'<h1>{e(titel)}</h1><p class="fehler">{e(text)}</p>{zurueck}'
     return _koepfe(HTMLResponse(_dokument(sprache, titel, kopf, rumpf), status_code=status), sprache)
@@ -579,8 +582,8 @@ async def formular_mit_firma(request: Request, grenze: int = FORM_MAX
     return None, s, form, firma
 
 
-def abgelehnt(s: str, text: str) -> Response:
-    return fehlerseite(s, 422, t(s, "f_eingabe_titel"), text)
+def abgelehnt(s: str, text: str, ziel: tuple[str, str] | None = None) -> Response:
+    return fehlerseite(s, 422, t(s, "f_eingabe_titel"), text, ziel=ziel)
 
 
 def _zurueck(form: dict) -> str:
@@ -860,6 +863,58 @@ dl.kp-steckbrief dd { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere;
   display: flex; flex-wrap: wrap; gap: 6px 16px; } .editor fieldset.kp-wahl p.meta { flex-basis: 100%; margin: 0; }
 .editor fieldset.kp-wahl label { flex-direction: row; align-items: center; gap: 6px; font-weight: 400; }
 @media (max-width: 767px) { dl.kp-steckbrief { grid-template-columns: minmax(0, 1fr); } dl.kp-steckbrief dd { margin-bottom: 6px; } }
+/* Marke (08.12.): Markenblatt, Gruppen, Liste aller Marken */
+section.markenblatt, section.gruppe { display: block; background: var(--flaeche); border: 1px solid var(--linie-leise);
+  border-radius: 14px; padding: 14px 18px; margin: 0 0 1rem; }
+section.markenblatt { margin-top: 1.4rem; }
+section.markenblatt > h2 { margin: 0 0 .7rem; }
+.farben-blatt { display: flex; flex-wrap: wrap; gap: 12px 20px; margin: 12px 0; }
+.farben-blatt figure { margin: 0; display: flex; flex-direction: column; gap: 6px; font-size: .85rem; }
+.farben-blatt figcaption .meta { display: block; font-variant-numeric: tabular-nums; }
+svg.farbe-gross { display: block; }
+ul.blatt-angaben { list-style: none; padding: 0; margin: 8px 0; } ul.blatt-angaben li { margin: 2px 0; }
+section.gruppe > h2 { display: flex; flex-wrap: wrap; align-items: baseline; gap: .6rem; margin: 0 0 .5rem;
+  font-size: 1rem; font-weight: 600; text-transform: none; letter-spacing: 0; color: var(--text); }
+section.gruppe .stand { font-size: .8rem; font-weight: 600; color: var(--leise); font-variant-numeric: tabular-nums; }
+dl.punkte { margin: 0; } dl.punkte dt { font-weight: 600; margin-top: 8px; }
+dl.punkte dd { margin: 2px 0 0; color: var(--leise); max-width: 72ch; }
+p.offen { margin: 10px 0 0; padding: .5rem .8rem; border-left: 3px solid var(--linie); background: var(--flaeche2);
+  border-radius: 0 10px 10px 0; font-size: .9rem; color: var(--leise); }
+details.aufklapp.recht { margin: 4px 0 0; }
+p.vorhanden { margin: 0 0 6px; font-size: .88rem; color: var(--leise); }
+p.von-hand { margin: 10px 0 0; }
+a.knopf.leise { min-height: 32px; padding: 3px 12px; font-size: .85rem; color: var(--leise);
+  border-color: var(--linie-leise); }
+a.knopf.leise:hover { color: var(--text); border-color: var(--linie); }
+section.gruppe .editor { margin: 6px 0 0; }
+.editor p.knoepfe { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.marke-reiter .reiter { margin-top: 0; }
+section.neue-marke { margin: 0 0 1.2rem; } section.neue-marke > h2 { margin: 0 0 .4rem; }
+.neue-marke .anlegen input[type=url] { font: inherit; padding: 6px 10px; min-width: 260px; border: 1px solid var(--linie);
+  border-radius: 10px; background: var(--flaeche2); color: var(--text); }
+ul.marken-liste { list-style: none; padding: 0; margin: 0; display: flex; flex-direction: column; gap: .7rem; }
+.marke-zeile p.titel { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; }
+.marke-aktionen { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 8px; }
+.marke-aktionen .anlegen { margin: 0; }
+.marke-aktionen .anlegen button { background: transparent; color: var(--text); border-color: var(--linie); }
+.marke-aktionen .anlegen button:hover { border-color: var(--akzent); }
+.marke-aktionen .anlegen button.leise { min-height: 32px; padding: 3px 12px; font-size: .85rem; color: var(--leise);
+  border-color: var(--linie-leise); }
+.marke-aktionen .anlegen button.leise:hover { color: var(--text); border-color: var(--linie); }
+a.knopf.leise.gefahr { color: var(--schlecht); border-color: rgba(255,90,110,.35); }
+a.knopf.leise.gefahr:hover { color: var(--schlecht); border-color: var(--schlecht); }
+section.marke-loeschen { display: block; background: var(--flaeche); border: 1px solid var(--linie-leise);
+  border-radius: 14px; padding: 14px 18px; margin: 0 0 1rem; max-width: 72ch; }
+section.marke-loeschen > h2 { margin: 0 0 .6rem; }
+ul.loeschen-liste { margin: 4px 0 10px; padding-left: 18px; } ul.loeschen-liste li { margin: 2px 0; }
+.marke-loeschen .anlegen label { display: flex; flex-direction: column; gap: 6px; flex-basis: 100%; }
+p.fortschritt { display: flex; flex-wrap: wrap; align-items: center; gap: .6rem; margin: 6px 0 8px; font-weight: 600;
+  font-variant-numeric: tabular-nums; }
+p.fortschritt .balken svg { display: block; } p.fortschritt .balken-grund { fill: var(--linie); }
+p.fortschritt .balken-voll { fill: var(--akzent); }
+.einrichtung .einrichtung-schritte { list-style: none; margin-left: 0; }
+.einrichtung .einrichtung-schritte li.offen { color: var(--text); }
+p.loeschen-absage { color: var(--schlecht); font-weight: 600; margin: 10px 0 6px; }
 """
 
 
