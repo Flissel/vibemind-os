@@ -13,8 +13,9 @@ Formular "Neue Marke". Eine Chat-Leiste baut diese Ansicht nicht. Ein Lesefehler
 nie eine leere Liste.
 
 Loeschen (Task 6): jede Zeile hat hinten leise "Löschen", ein Verweis auf ?ansicht=alle&loeschen=<id>. Diese Seite
-liest nur die Vorschau (GET /api/pult/marke/loeschen/vorschau) und zaehlt auf, was verschwindet; bei Verteiler oder
-laufender Arbeit steht der Grund oben und es gibt kein Formular. Geloescht wird nur per POST /marke/loeschen, wenn
+liest nur die Vorschau (GET /api/pult/marke/loeschen/vorschau) und zaehlt auf, was verschwindet; bei Verteiler,
+laufender Arbeit oder der einzigen aktiven Marke (ohne sie geht keine Seite mehr) steht der Grund oben und es gibt
+kein Formular; der POST prueft die letzte aktive frisch noch einmal. Geloescht wird nur per POST /marke/loeschen, wenn
 der getippte Name dem Namen gleicht, den der Server in dem Moment liest (nie ein mitgeschicktes Feld). Jede Absage
 der DB erscheint als Absage mit Grund. War die geloeschte Marke die gewaehlte, faellt das Cookie weg."""
 from __future__ import annotations
@@ -54,6 +55,9 @@ TEXTE = {
         "loeschen": "Löschen",
         "l_titel": "{name} löschen",
         "l_verschwindet": "Das verschwindet:",
+        "l_wuerde_verschwinden": "Das würde verschwinden:",
+        "l_letzte": "Das ist deine einzige aktive Marke. Ohne aktive Marke lässt sich das Marketing nicht bedienen. "
+                    "Lege zuerst eine andere Marke an und schließe ihre Einrichtung ab.",
         "l_inhalte": "Newsletter und Entwürfe: {n}", "l_plan": "Einträge im Kampagnenplan: {n}",
         "l_kampagnen": "Kampagnen: {n}", "l_reels": "Reels: {n}", "l_folgen": "Podcast-Folgen: {n}",
         "l_lange_videos": "Lange Videos: {n}", "l_vorlagen": "Vorlagen und Layouts: {n}",
@@ -91,6 +95,9 @@ TEXTE = {
         "loeschen": "Delete",
         "l_titel": "Delete {name}",
         "l_verschwindet": "This goes away:",
+        "l_wuerde_verschwinden": "This would be removed:",
+        "l_letzte": "This is your only active brand. Without an active brand, marketing cannot be used. First "
+                    "create another brand and finish its setup.",
         "l_inhalte": "Newsletters and drafts: {n}", "l_plan": "Entries in the campaign plan: {n}",
         "l_kampagnen": "Campaigns: {n}", "l_reels": "Reels: {n}", "l_folgen": "Podcast episodes: {n}",
         "l_lange_videos": "Long videos: {n}", "l_vorlagen": "Templates and layouts: {n}",
@@ -226,7 +233,7 @@ async def fortsetzen(request: Request) -> Response:
     try:
         marken = await run_in_threadpool(daten.marken_alle) if mid else []
         eintrag = next((m for m in marken if m["id"] == mid), None)
-        name = " ".join(str(_dict(eintrag).get("name") or "").split())
+        name = _name(_dict(eintrag).get("name"))
         if eintrag is None or eintrag.get("einrichtung") != "abgebrochen" or not name:
             return huelle.abgelehnt(s, huelle._sprache.text(TEXTE, s, "f_fortsetzen"))
         ein = await run_in_threadpool(daten.marke_neu, name, "", marke.VON)
@@ -240,6 +247,14 @@ async def fortsetzen(request: Request) -> Response:
 def _name(wert: object) -> str:
     """Name zum Vergleich: Leerraum zusammengefasst, Gross/Klein bleibt."""
     return " ".join(str(wert or "").split())
+
+
+def einzige_aktive(marken: list[dict], mid: str) -> bool:
+    """Ist mid die einzige aktive Marke? Ohne aktive Marke zeigt jede Seite nur "keine Firma" und kein Formular geht
+    mehr (auch nicht "Neue Marke"): die letzte aktive laesst sich deshalb nicht loeschen. Nur aus der Liste des
+    Servers, nie aus dem Formular."""
+    aktive = [m["id"] for m in marken if m.get("aktiv") is True]
+    return aktive == [mid]
 
 
 def _anzahl(wert: object) -> int | None:
@@ -274,16 +289,20 @@ async def loeschen_html(k: Kontext, marke_id: str) -> str:
         return (f'<section class="marke-loeschen"><p class="fehler">{e(k.t(TEXTE, "f_marke_unbekannt"))}</p>'
                 f'{zurueck}</section>')
     zahlen, offen, sperren = _vorschau_lesen(v)
+    if einzige_aktive(await alle(k), marke_id):              # Liste nicht lesbar: DatenFehler, kein Formular
+        sperren.insert(0, "letzte")
     name = str(v.get("name") or marke_id)
     punkte = [k.t(TEXTE, "l_" + f, n=zahlen[f]) for f in ZAHLEN if zahlen[f] > 0] + [k.t(TEXTE, "l_profil")]
     if offen:
         punkte.append(k.t(TEXTE, "l_auftraege_1") if offen == 1 else k.t(TEXTE, "l_auftraege_n", n=offen))
     teile = [f'<h2>{e(k.t(TEXTE, "l_titel", name=name))}</h2>']
     teile += [f'<p class="fehler">{e(k.t(TEXTE, "l_" + g))}</p>' for g in sperren]     # der Grund zuerst
-    teile.append(f'<p>{e(k.t(TEXTE, "l_verschwindet"))}</p><ul class="loeschen-liste">'
+    kopf = "l_wuerde_verschwinden" if sperren else "l_verschwindet"
+    teile.append(f'<p>{e(k.t(TEXTE, kopf))}</p><ul class="loeschen-liste">'
                  + "".join(f"<li>{e(p)}</li>" for p in punkte) + "</ul>")
-    teile += [f'<p><strong>{e(k.t(TEXTE, "l_endgueltig"))}</strong></p>',
-              f'<p class="meta">{e(k.t(TEXTE, "l_dateien"))}</p>']
+    if not sperren:                                           # gesperrt: nichts zu bereuen, kein Satz dazu
+        teile.append(f'<p><strong>{e(k.t(TEXTE, "l_endgueltig"))}</strong></p>')
+    teile.append(f'<p class="meta">{e(k.t(TEXTE, "l_dateien"))}</p>')
     if sperren:
         teile.append(zurueck)
     else:
@@ -309,6 +328,8 @@ async def loeschen(request: Request) -> Response:
         eintrag = next((m for m in marken if m["id"] == mid), None)
         if eintrag is None:
             return huelle.abgelehnt(s, huelle._sprache.text(TEXTE, s, "f_marke_unbekannt"))
+        if einzige_aktive(marken, mid):                       # frisch gelesen: auch wenn die Seite anderes zeigte
+            return huelle.abgelehnt(s, huelle._sprache.text(TEXTE, s, "l_letzte"))
         soll = _name(eintrag.get("name"))
         if not soll or getippt != soll:
             return huelle.abgelehnt(s, huelle._sprache.text(TEXTE, s, "f_name_falsch"))

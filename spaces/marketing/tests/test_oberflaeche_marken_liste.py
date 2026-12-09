@@ -483,18 +483,34 @@ def test_loeschseite_gesperrt_ohne_formular(c, d, sperre, satz):
     assert haupt.index(satz) < haupt.index("loeschen-liste")
     assert '<a href="/oberflaeche/marke?ansicht=alle">Zurück zu allen Marken</a>' in haupt
     assert d["loeschen"] == []
+    _gesperrter_wortlaut(haupt)
+
+
+def _gesperrter_wortlaut(haupt: str) -> None:
+    """Gesperrt (V4): "Das würde verschwinden:", kein Satz zur Endgueltigkeit; die Aufzaehlung bleibt."""
+    assert "<p>Das würde verschwinden:</p>" in haupt and "Das verschwindet:" not in haupt
+    assert PFLICHT_SAETZE[0] not in haupt and 'class="loeschen-liste"' in haupt
 
 
 def test_loeschseite_bei_verteiler_ohne_formular(c, d):
     d["sperre"] = {"verteiler": True}
     haupt = _main(c.get(_bestaetigung("alpha"), headers=H).text)
     assert "Verteiler" in haupt and f'action="{LOESCHEN}"' not in haupt
+    assert "läuft gerade noch Arbeit" not in haupt
+    _gesperrter_wortlaut(haupt)
 
 
 def test_loeschseite_bei_laufendem_auftrag_ohne_formular(c, d):
-    d["sperre"] = {"laeuft": True, "verteiler": True}                       # beide Gruende stehen da
+    d["sperre"] = {"laeuft": True}
     haupt = _main(c.get(_bestaetigung("gamma"), headers=H).text)
-    assert "läuft gerade noch Arbeit" in haupt and "Verteiler" in haupt and f'action="{LOESCHEN}"' not in haupt
+    assert "läuft gerade noch Arbeit" in haupt and f'action="{LOESCHEN}"' not in haupt
+    assert "Verteiler" not in haupt
+    _gesperrter_wortlaut(haupt)
+
+
+def test_loeschseite_ungesperrt_unveraenderter_wortlaut(c, d):
+    haupt = _main(c.get(_bestaetigung("beta"), headers=H).text)
+    assert "<p>Das verschwindet:</p>" in haupt and "würde" not in haupt and PFLICHT_SAETZE[0] in haupt
 
 
 @pytest.mark.parametrize("mid", ["erfunden", "", "a%22%3E%3Cb%3E"])
@@ -619,7 +635,11 @@ def test_marke_in_einrichtung_und_abgebrochene_loeschbar(c, d, mid, name):
 
 
 def test_aktive_marke_loeschbar(c, d):
-    assert f'action="{LOESCHEN}"' in c.get(_bestaetigung("beta"), headers=H).text
+    """Auch test_aktive_marke_loeschbar_wenn_eine_andere_aktiv_bleibt: nur alpha und beta, beide aktiv; beta geht,
+    weil alpha aktiv bleibt."""
+    d["marken"] = marken()[:2]
+    seite = c.get(_bestaetigung("beta"), headers=H).text
+    assert f'action="{LOESCHEN}"' in seite and "einzige aktive Marke" not in seite
     r = _post(c, LOESCHEN, {"id": "beta", "name": "Muster Werkstatt"})
     assert r.status_code == 303 and d["loeschen"] == [("beta", marke.VON)]
     # nicht die gewaehlte Firma: das Cookie bleibt unberuehrt
@@ -642,6 +662,57 @@ def test_gewaehlte_marke_geloescht_seite_laedt_weiter(c, d, monkeypatch):
     liste = c.get(r.headers["location"], headers=H)
     assert liste.status_code == 200 and 'id="marke-alpha"' not in liste.text
     assert '<span class="chip akzent">gewählt</span>' in _zeile(liste.text, "beta")
+
+
+LETZTE_DE = ("Das ist deine einzige aktive Marke. Ohne aktive Marke lässt sich das Marketing nicht bedienen. Lege "
+             "zuerst eine andere Marke an und schließe ihre Einrichtung ab.")
+LETZTE_EN = ("This is your only active brand. Without an active brand, marketing cannot be used. First create "
+             "another brand and finish its setup.")
+
+
+def test_letzte_aktive_marke_nicht_loeschbar(c, d):
+    d["marken"] = [marken()[0], marken()[2], marken()[3]]           # alpha einzige aktive, dazu gamma und delta
+    r = c.get(_bestaetigung("alpha"), headers=H)
+    assert r.status_code == 200
+    haupt = _main(r.text)
+    assert LETZTE_DE in haupt and haupt.index(LETZTE_DE) < haupt.index("loeschen-liste")
+    assert f'action="{LOESCHEN}"' not in haupt and 'name="name"' not in haupt and "Endgültig löschen" not in haupt
+    _gesperrter_wortlaut(haupt)
+    c.cookies.set(sprache.COOKIE, "en")
+    haupt = _main(c.get(_bestaetigung("alpha"), headers=H).text)
+    assert LETZTE_EN in haupt and "<p>This would be removed:</p>" in haupt and "This cannot be undone." not in haupt
+    assert 'name="name"' not in haupt
+    c.cookies.set(sprache.COOKIE, "de")
+    r = _post(c, LOESCHEN, {"id": "alpha", "name": "Beispiel Blumenladen"})
+    assert r.status_code == 422 and LETZTE_DE in r.text and "location" not in r.headers
+    assert d["loeschen"] == []
+
+
+def test_nicht_aktive_marke_loeschbar_neben_einer_aktiven(c, d):
+    d["marken"] = [marken()[0], marken()[3]]                        # alpha aktiv, delta abgebrochen
+    seite = _main(c.get(_bestaetigung("delta"), headers=H).text)
+    assert f'action="{LOESCHEN}"' in seite and LETZTE_DE not in seite
+    assert _post(c, LOESCHEN, {"id": "delta", "name": "Muster Laden"}).status_code == 303
+    assert d["loeschen"] == [("delta", marke.VON)]
+
+
+@pytest.mark.parametrize("danach", ["inaktiv", "weg"])
+def test_letzte_aktive_marke_wettlauf(c, d, danach):
+    """Seite mit zwei aktiven geoeffnet; vor dem Klick wird die andere inaktiv oder verschwindet: der POST liest
+    frisch und lehnt ab."""
+    d["marken"] = marken()[:2]
+    assert f'action="{LOESCHEN}"' in c.get(_bestaetigung("beta"), headers=H).text
+    d["marken"] = [{**marken()[0], "aktiv": False}, marken()[1]] if danach == "inaktiv" else [marken()[1]]
+    r = _post(c, LOESCHEN, {"id": "beta", "name": "Muster Werkstatt"})
+    assert r.status_code == 422 and LETZTE_DE in r.text and d["loeschen"] == []
+
+
+def test_loeschseite_liste_nicht_lesbar_ohne_formular(c, d, monkeypatch):
+    def _weg():
+        raise daten.DatenFehler("nicht_erreichbar")
+    monkeypatch.setattr(daten, "marken_alle", _weg)
+    r = c.get(_bestaetigung("beta"), headers=H)
+    assert r.status_code == 503 and f'action="{LOESCHEN}"' not in r.text and d["loeschen"] == []
 
 
 def test_kein_markenname_im_log(c, d, caplog):
