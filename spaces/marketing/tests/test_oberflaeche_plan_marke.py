@@ -13,7 +13,7 @@ from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 
 from spaces.marketing.api import oberflaeche
-from spaces.marketing.api.oberflaeche import daten, huelle, marke, plan
+from spaces.marketing.api.oberflaeche import daten, huelle, marke, marke_ansicht, plan
 from spaces.marketing.claw.markenprofil import ABSCHNITT_REIHENFOLGE
 
 KEY = "test-ui-schluessel"
@@ -527,12 +527,16 @@ def test_marke_zeigt_vorschlag_und_formular(c, a):
     assert "Vorschlag des Assistenten" in r.text and "Akzentfarbe" in r.text
     assert "Freundlich &amp; &lt;direkt&gt;" in r.text and "<direkt>" not in r.text
     assert f'name="id" value="{V1}"' in r.text and 'value="uebernehmen">Übernehmen' in r.text
-    assert "Profil bearbeiten" in r.text and "Jede Änderung geht als Auftrag" in r.text
-    werte = formularwerte(r.text, f"{MARKE}/bearbeiten")
+    assert "Von Hand ändern" in r.text and "Jede Änderung geht als Auftrag" in r.text
+    # Seit 08.12. je Gruppe (?aendern=<gruppe>) statt eines langen Formulars; vorbefuellt wie bisher
+    werte = _marke_formular(c, "auftritt")
     assert werte["akzent"] == "#C2185B" and werte["zweitfarbe"] == "#fce4ec" and werte["grund"] == "#ffffff"
-    assert werte["schrift_anzeige"] == "inter" and werte["stimme"] == "warm"
-    assert werte[f"ab{ABSCHNITT_REIHENFOLGE.index('Ton')}"] == "Freundlich <und> klar"
-    assert werte["ab0"] == "Wir bauen Dinge." and len([n for n in werte if n.startswith("ab")]) == len(ABSCHNITT_REIHENFOLGE)
+    assert werte["schrift_anzeige"] == "inter"
+    werte = _marke_formular(c, "stimme")
+    assert werte["stimme"] == "warm" and werte[f"ab{ABSCHNITT_REIHENFOLGE.index('Ton')}"] == "Freundlich <und> klar"
+    assert _marke_formular(c, "inhalt")["ab0"] == "Wir bauen Dinge."
+    alle = [n for g, _, _ in marke_ansicht.GRUPPEN for n in _marke_formular(c, g) if n.startswith("ab")]
+    assert sorted(alle) == sorted(f"ab{i}" for i in range(len(ABSCHNITT_REIHENFOLGE)))
 
 
 def test_marke_ohne_vorschlag_und_mit_lauf(c, a):
@@ -540,7 +544,7 @@ def test_marke_ohne_vorschlag_und_mit_lauf(c, a):
     a.marke["laeuft"] = True
     a.marke["uebernahme"] = "laeuft"
     r = c.get(MARKE, headers={**H, "Accept-Language": "en"})
-    assert "Suggestion from the assistant" not in r.text and "Edit profile" in r.text
+    assert "Suggestion from the assistant" not in r.text and "Change by hand" in r.text
     assert "The assistant is working on a task right now." in r.text and "A takeover is running" in r.text
 
 
@@ -553,21 +557,27 @@ def test_marke_vorschlag_ohne_liste_mit_logo(c, a):
 
 # --- Marke: Bearbeiten --------------------------------------------------------------------------
 
-def _marke_formular(c) -> dict:
-    return formularwerte(c.get(MARKE, headers=H).text, f"{MARKE}/bearbeiten")
+def _marke_formular(c, gruppe: str = "auftritt") -> dict:
+    """Seit 08.12.: das kleine Formular "Von Hand ändern" einer Gruppe statt des langen Formulars."""
+    return formularwerte(c.get(f"{MARKE}?aendern={gruppe}", headers=H).text, f"{MARKE}/bearbeiten")
 
 
 def test_marke_bearbeiten_legt_auftrag_an(c, a):
-    werte = _marke_formular(c)
+    werte = _marke_formular(c, "auftritt")
     werte["akzent"] = "#00897b"
-    werte["ab0"] = "Wir bauen\r\nbessere Dinge.  "
     r = _post(c, f"{MARKE}/bearbeiten", werte)
     assert r.status_code == 303 and r.headers["location"] == f"{MARKE}?gesendet=1"
-    _, firma, formular = a.aufruf("marke_bearbeiten")
+    werte = _marke_formular(c, "inhalt")
+    werte["ab0"] = "Wir bauen\r\nbessere Dinge.  "
+    assert _post(c, f"{MARKE}/bearbeiten", werte).headers["location"] == f"{MARKE}?gesendet=1"
+    (_, firma, formular), (_, _, formular2) = [x for x in a.aufrufe if x[0] == "marke_bearbeiten"]
+    # jedes Mal das ganze Formular: die eigene Aenderung, alles andere wie bisher
     assert firma == "alpha" and formular["akzent"] == "#00897b" and formular["stimme"] == "warm"
     assert set(formular) == set(marke.WERTE) | {"abschnitte"}
     assert list(formular["abschnitte"]) == list(ABSCHNITT_REIHENFOLGE)
-    assert formular["abschnitte"]["Kurz gesagt"] == "Wir bauen\nbessere Dinge."
+    assert formular["abschnitte"]["Kurz gesagt"] == "Wir bauen Dinge."
+    assert formular["abschnitte"]["Ton"] == "Freundlich <und> klar"
+    assert formular2["abschnitte"]["Kurz gesagt"] == "Wir bauen\nbessere Dinge." and formular2["akzent"] == "#C2185B"
 
 
 def test_marke_bearbeiten_ohne_aenderung_kein_auftrag(c, a):
@@ -581,7 +591,7 @@ def test_marke_bearbeiten_zu_lang(c, a):
     werte = {**_marke_formular(c), "webseite": "https://example.org/" + "x" * 300}
     r = _post(c, f"{MARKE}/bearbeiten", werte)
     assert r.status_code == 422 and "Webseite, höchstens 300 Zeichen" in r.text
-    werte = {**_marke_formular(c), "ab1": "x" * 8001}
+    werte = {**_marke_formular(c, "inhalt"), "ab1": "x" * 8001}
     r = _post(c, f"{MARKE}/bearbeiten", werte)
     assert r.status_code == 422 and f"{ABSCHNITT_REIHENFOLGE[1]}, höchstens 8000 Zeichen" in r.text
     assert "marke_bearbeiten" not in a.namen()
@@ -703,7 +713,11 @@ def test_daten_marke(monkeypatch):
 def test_echte_formularwerte_passen_zur_api():
     """Was das Formular baut, nimmt _formular der API an (ohne Datenbank)."""
     from spaces.marketing.api import marke as api_marke
-    formular = marke.formular_lesen({"akzent": "#123456", "ab0": "Text", "stimme": "warm"}, "de")
+    for gruppe, mehr in (("auftritt", {"akzent": "#123456"}), ("stimme", {"stimme": "warm"}),
+                         ("inhalt", {"ab0": "Text"}), ("recht", {})):
+        formular = marke.formular_lesen({"gruppe": gruppe, **mehr}, "de", {})   # auch eine Marke ohne Profil
+        assert api_marke._formular(formular) == formular, gruppe
+    formular = marke.formular_lesen({"gruppe": "inhalt", "ab0": "Text"}, "de", {})
     assert api_marke._formular(formular)["abschnitte"]["Kurz gesagt"] == "Text"
     neu = plan.eintrag_lesen({"datum": "2026-12-01", "art": "post", "titel": "T"}, "de")
     from spaces.marketing.api import plan as api_plan
@@ -719,7 +733,7 @@ def test_server_haengt_die_wege_ein():
         assert pfad in pfade
 
 
-def test_plan_und_marke_haben_einen_hauptknopf(c, a):
+def test_plan_hat_einen_hauptknopf_marke_keinen(c, a):
     r = c.get(f"{PLAN}?monat=2026-12", headers=H)
     kopf = r.text.split("</header>")[0]
     assert kopf.count('class="knopf primaer"') == 1
@@ -728,9 +742,12 @@ def test_plan_und_marke_haben_einen_hauptknopf(c, a):
     assert '<a class="knopf" href="/oberflaeche/plan?monat=2026-12&amp;neu=kampagne">' in kopf
     assert 'id="neu-eintrag">' in r.text and 'id="neu-kampagne">' in r.text
     assert 'id="neu-kampagne" open>' in c.get(f"{PLAN}?monat=2026-12&neu=kampagne", headers=H).text
+    # Marke seit 08.12.: kein "Profil bearbeiten" mehr (Hauptweg ist der Chat), im Kopf nur "Neue Marke";
+    # ein alter Verweis ?neu=profil zeigt einfach die Seite. Seit 09.12. fuehrt "Neue Marke" in den Reiter
+    # "Alle Marken" (dort steht das Formular offen); ein alter Verweis ?neu=marke zeigt ebenfalls die Seite.
     r = c.get(f"{MARKE}?neu=profil", headers=H)
     kopf = r.text.split("</header>")[0]
-    assert kopf.count('class="knopf primaer"') == 1
-    assert '<a class="knopf primaer" href="/oberflaeche/marke?neu=profil">Profil bearbeiten</a>' in kopf
-    assert '<a class="knopf" href="/oberflaeche/marke?neu=marke">Neue Marke</a>' in kopf
-    assert 'id="neu-profil" open>' in r.text and 'id="neu-marke">' in r.text
+    assert kopf.count('class="knopf primaer"') == 0 and 'href="/oberflaeche/marke?neu=profil"' not in kopf
+    assert '<a class="knopf" href="/oberflaeche/marke?ansicht=alle">Neue Marke</a>' in kopf
+    assert 'id="neu-profil"' not in r.text and 'id="neu-marke"' not in r.text
+    assert c.get(f"{MARKE}?neu=marke", headers=H).status_code == 200
