@@ -27,7 +27,9 @@ VERIFY = DB / "verify_110.sql"
 UNTERBAU = HILFEN / "unterbau_110.sql"
 
 KOPF = "-- RUNBOOK: nach 109. Idempotent, eine Transaktion. Danach verify_110 (in ROLLBACK)."
-REGEL = "-- 104, 107 und 108 nie erneut einspielen ohne danach 110."
+REGEL = "-- 094, 095, 104, 107 und 108 nie erneut einspielen ohne danach 110."
+# Python-.strip() der Seite trimmt auch Umbrueche und Tabs; btrim ohne zweites Argument nur Leerzeichen
+TRIM = "btrim(p_text, E' \\t\\r\\n')"
 LOESCHEN = "pult_mandant_loeschen"
 AUFRAEUMEN = "_chat_bitten_aufraeumen"
 
@@ -114,11 +116,23 @@ def test_kopf_regel_und_eine_transaktion():
     assert s.startswith(KOPF)
     kopf = s.split("\nBEGIN;", 1)[0]
     assert REGEL in kopf.splitlines()
+    assert s.splitlines()[1] == REGEL
     zeilen = _code_zeilen(s)
     assert zeilen[:2] == ["BEGIN;", "SET LOCAL lock_timeout = '5s';"]
     assert zeilen[-1] == "COMMIT;"
     assert zeilen.count("BEGIN;") == 1 and zeilen.count("COMMIT;") == 1
     assert sum("lock_timeout" in z for z in zeilen) == 1
+
+
+def test_regel_nennt_jede_migration_die_die_loesch_funktion_neu_schreibt():
+    """Wer pult_mandant_loeschen neu schreibt und danach erneut eingespielt wird, nimmt das Loeschen der Merkzettel
+    wieder heraus: jede solche Migration vor 110 steht in der Regel."""
+    schreiben = sorted(p.name[:3] for p in DB.glob("[0-9][0-9][0-9]_*.sql")
+                       if p.name[:3] < "110" and re.search(rf"CREATE\s+OR\s+REPLACE\s+FUNCTION\s+marketing\.{LOESCHEN}\(",
+                                                           _ohne_kommentare(p.read_text(encoding="utf-8"))))
+    assert schreiben == ["094", "095", "104", "107", "108"]
+    genannt = re.findall(r"\d{3}", REGEL.split("nie erneut")[0])
+    assert genannt == schreiben
 
 
 def test_idempotent_ohne_drop_grant_security_definer():
@@ -214,8 +228,20 @@ def test_vorschlagen_prueft_laenge_gleichen_text_und_grenze_in_dieser_reihenfolg
     grenze = r.index(f"RAISE EXCEPTION '{VOLL}'")
     einfuegen = r.index("INSERT INTO marketing.chat_merkzettel")
     assert r.index(BITTENSPERRE) < laenge < gleich < grenze < einfuegen
-    assert "v_text text := btrim(p_text)" in r or "v_text := btrim(p_text)" in r
+    assert f"v_text text := {TRIM};" in r
     assert ">= 50" in r and "'vorschlag'" in r
+
+
+def test_jeder_text_wird_gleich_getrimmt():
+    """Laengenpruefung, gespeicherter Wert und Vergleich auf gleichen Text nehmen alle v_text, das ueberall gleich
+    getrimmt wird (Leerzeichen, Tab, CR, LF), nie ein btrim nur auf Leerzeichen."""
+    f = {n: _ohne_kommentare(r) for n, r in _funktionen(_sql()).items()}
+    for name in ("chat_merkzettel_vorschlagen", "pult_merkzettel_anlegen", "pult_merkzettel_aendern"):
+        assert f[name].count(TRIM) == 1 and f"v_text text := {TRIM};" in f[name], name
+        assert "btrim(p_text)" not in f[name], name
+        assert "char_length(v_text) BETWEEN 1 AND 300" in f[name], name
+    alle = "\n".join(r for n, r in f.items() if n != LOESCHEN)
+    assert alle.count("btrim(") == 3
 
 
 def test_pult_funktionen_sperren_die_firma_und_pruefen_die_zeile():
@@ -536,6 +562,36 @@ def test_text_301_zeichen_abgelehnt(pg):
           + "  IF (SELECT text FROM marketing.chat_merkzettel WHERE id = y) IS DISTINCT FROM 'Neu' THEN\n"
           + "    RAISE EXCEPTION 'aendern falsch'; END IF;\n"
           + "END $$;\n", "laenge")
+
+
+@_OHNE_PG
+def test_umbrueche_und_tabs_zaehlen_wie_leerzeichen(pg):
+    """Wie .strip() der Seite: ein Eintrag nur aus Umbruechen ist leer (Satz mit "Merkzettel: "), und "x\\n" ist
+    derselbe Text wie "x" (gleiche id, keine zweite Zeile), auch ueber Pult anlegen und aendern."""
+    _lauf(pg, _bitte("ws1")
+          + _wirft(f"marketing.chat_merkzettel_vorschlagen({_id('ws1')}, E'\\n')", LAENGE)
+          + _wirft(f"marketing.chat_merkzettel_vorschlagen({_id('ws1')}, E' \\t\\r\\n ')", LAENGE)
+          + _wirft("marketing.pult_merkzettel_anlegen('firma-a', E'\\n\\n')", LAENGE)
+          + "DO $$ DECLARE x uuid; y uuid; z uuid; BEGIN\n"
+          + f"  x := marketing.chat_merkzettel_vorschlagen({_id('ws1')}, 'x');\n"
+          + f"  y := marketing.chat_merkzettel_vorschlagen({_id('ws1')}, E'x\\n');\n"
+          + f"  z := marketing.chat_merkzettel_vorschlagen({_id('ws1')}, E'\\t x \\r\\n');\n"
+          + "  IF x IS NULL OR x IS DISTINCT FROM y OR x IS DISTINCT FROM z THEN RAISE EXCEPTION 'ids falsch'; END IF;\n"
+          + "  y := marketing.pult_merkzettel_anlegen('firma-a', E'Gilt\\n');\n"
+          + "  IF (SELECT text FROM marketing.chat_merkzettel WHERE id = y) IS DISTINCT FROM 'Gilt' THEN\n"
+          + "    RAISE EXCEPTION 'anlegen nicht getrimmt'; END IF;\n"
+          + "  PERFORM marketing.pult_merkzettel_aendern('firma-a', y, E'\\tNeu\\n');\n"
+          + "  IF (SELECT text FROM marketing.chat_merkzettel WHERE id = y) IS DISTINCT FROM 'Neu' THEN\n"
+          + "    RAISE EXCEPTION 'aendern nicht getrimmt'; END IF;\n"
+          + "  BEGIN\n"
+          + "    PERFORM marketing.pult_merkzettel_aendern('firma-a', y, E'\\r\\n');\n"
+          + "    RAISE EXCEPTION 'aendern nur Umbruch angenommen';\n"
+          + "  EXCEPTION WHEN raise_exception THEN\n"
+          + f"    IF SQLERRM IS DISTINCT FROM '{LAENGE}' THEN RAISE; END IF;\n"
+          + "  END;\n"
+          + "  IF (SELECT count(*) FROM marketing.chat_merkzettel WHERE mandant = 'firma-a') <> 2 THEN\n"
+          + "    RAISE EXCEPTION 'Zeilen falsch'; END IF;\n"
+          + "END $$;\n", "umbruch")
 
 
 @_OHNE_PG

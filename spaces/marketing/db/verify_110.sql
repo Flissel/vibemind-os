@@ -209,7 +209,7 @@ DO $$ DECLARE ba uuid; bb uuid; st uuid; ab uuid; x uuid; y uuid; erste uuid; f 
   f := pg_temp.v110_fehler(format('SELECT marketing.chat_merkzettel_vorschlagen(%L, %L)', ab, 'Ab'));
   IF f IS DISTINCT FROM 'P0001 Bitte ist nicht (mehr) in Arbeit' THEN
     RAISE EXCEPTION 'verify_110: (d) abgelaufen: %', f; END IF;
-  FOREACH f IN ARRAY ARRAY[repeat('x', 301), '   ', ''] LOOP
+  FOREACH f IN ARRAY ARRAY[repeat('x', 301), '   ', '', E'\n', E' \t\r\n '] LOOP
     DECLARE t text := f; BEGIN
       f := pg_temp.v110_fehler(format('SELECT marketing.chat_merkzettel_vorschlagen(%L, %L)', ba, t));
       IF f IS DISTINCT FROM 'P0001 Merkzettel: Ein Eintrag hat 1 bis 300 Zeichen.' THEN
@@ -238,6 +238,9 @@ DO $$ DECLARE ba uuid; bb uuid; st uuid; ab uuid; x uuid; y uuid; erste uuid; f 
     RAISE EXCEPTION 'verify_110: (d) 51. Anlegen: %', f; END IF;
   IF marketing.chat_merkzettel_vorschlagen(ba, ' Immer duzen') IS DISTINCT FROM erste THEN
     RAISE EXCEPTION 'verify_110: (d) gleicher Text bei 50 abgelehnt'; END IF;
+  -- Umbrueche und Tabs zaehlen beim Trimmen wie Leerzeichen (wie .strip() der Seite)
+  IF marketing.chat_merkzettel_vorschlagen(ba, E'\tImmer duzen\r\n') IS DISTINCT FROM erste THEN
+    RAISE EXCEPTION 'verify_110: (d) gleicher Text mit Umbruch nicht erkannt'; END IF;
   IF (SELECT count(*) FROM marketing.chat_merkzettel WHERE mandant = 'probe_110a') <> 50
      OR (SELECT count(*) FROM marketing.chat_merkzettel WHERE mandant = 'probe_110b') <> 1 THEN
     RAISE EXCEPTION 'verify_110: (d) Grenze hat Zeilen hinterlassen oder die andere Firma beruehrt'; END IF;

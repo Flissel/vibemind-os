@@ -1,8 +1,8 @@
 -- RUNBOOK: nach 109. Idempotent, eine Transaktion. Danach verify_110 (in ROLLBACK).
--- 104, 107 und 108 nie erneut einspielen ohne danach 110.
---   (104, 107 und 108 schreiben pult_mandant_loeschen neu, 107 auch _chat_bitten_aufraeumen: ohne 110 danach
---   blieben die Merkzettel einer geloeschten Firma als Waisen stehen, und eine unterbrochene Bitte, die schon etwas
---   angelegt hat, liefe noch einmal.)
+-- 094, 095, 104, 107 und 108 nie erneut einspielen ohne danach 110.
+--   (094, 095, 104, 107 und 108 schreiben pult_mandant_loeschen neu, 107 auch _chat_bitten_aufraeumen: ohne 110
+--   danach blieben die Merkzettel einer geloeschten Firma als Waisen stehen, und eine unterbrochene Bitte, die schon
+--   etwas angelegt hat, liefe noch einmal.)
 -- 110: Merkzettel je Firma und Schreibanmeldung der Chat-Bitten (Plan Marketing-Projektleiter Stufe 2, Task 3).
 --   1) marketing.chat_merkzettel: kurze Saetze, die der Chat ueber eine Firma wissen soll. stand 'vorschlag' (vom
 --      Assistenten vorgeschlagen, wartet auf den Betreiber) oder 'gilt'. Text 1 bis 300 Zeichen, hoechstens 50
@@ -15,13 +15,15 @@
 --   3) chat_bitte_schreibt(id): erst die Firma, dann die Bitte sperren; wirft, wenn die Bitte fehlt, nicht in Arbeit
 --      ist, gestoppt wurde oder ihre Vergabe abgelaufen ist; sonst geschrieben = true.
 --   4) chat_merkzettel_vorschlagen(bitte, text) -> id: Firma aus der Bitte, Firma und Bitte gesperrt wie 3), dieselben
---      Pruefungen wie 3), Laenge nach btrim, gleicher Text der Firma (nach btrim, gleich welcher Stand) => dessen id
+--      Pruefungen wie 3), Laenge nach dem Trimmen, gleicher Text der Firma (getrimmt, gleich welcher Stand) => dessen id
 --      ohne neue Zeile (auch bei 50, ohne Anmeldung), sonst Grenze 50; eine neue Zeile ('vorschlag') meldet die Bitte
 --      als geschrieben an wie 3): ein zweiter Lauf nach abgelaufener Vergabe legt keinen zweiten, anders formulierten
 --      Vorschlag an.
 --   5) Pult: anlegen (stand 'gilt', Grenze 50), annehmen (nur vorschlag -> gilt), verwerfen (loescht nur einen
 --      Vorschlag), aendern (Text, Stand bleibt), loeschen (jeder Stand). Jede sperrt die aktive Firma und wirft bei
 --      einer Zeile, die fehlt oder einer anderen Firma gehoert. Texte werden getrimmt gespeichert.
+--   Trimmen heisst ueberall btrim(p_text, E' \t\r\n'): Leerzeichen, Tab, CR und LF wie .strip() der Seite (ein
+--      Eintrag nur aus Umbruechen ist leer, "x\n" und "x" sind derselbe Text).
 --   6) chat_merkzettel_lesen(mandant) -> {"gilt": [...], "vorschlaege": [...]}, je {id, text, erstellt_am}, nach
 --      erstellt_am. Nur lesen, keine Sperre, nur die Zeilen dieser Firma.
 --   7) _chat_bitten_aufraeumen: Rumpf aus 107 plus eine Regel vor der Behandlung abgelaufener Vergaben: in Arbeit,
@@ -79,7 +81,7 @@ END $$;
 -- 3) Vorschlag des Assistenten fuer den Merkzettel seiner Firma (die Firma kommt nur aus der Bitte)
 CREATE OR REPLACE FUNCTION marketing.chat_merkzettel_vorschlagen(p_bitte uuid, p_text text) RETURNS uuid
 LANGUAGE plpgsql AS $$
-DECLARE b marketing.chat_bitten; v_mandant text; v_text text := btrim(p_text); v_id uuid;
+DECLARE b marketing.chat_bitten; v_mandant text; v_text text := btrim(p_text, E' \t\r\n'); v_id uuid;
 BEGIN
   SELECT mandant INTO v_mandant FROM marketing.chat_bitten WHERE id = p_bitte;
   IF NOT FOUND THEN RAISE EXCEPTION 'Bitte ist nicht (mehr) in Arbeit'; END IF;
@@ -111,7 +113,7 @@ END $$;
 -- 4) Pult: anlegen (gilt sofort)
 CREATE OR REPLACE FUNCTION marketing.pult_merkzettel_anlegen(p_mandant text, p_text text) RETURNS uuid
 LANGUAGE plpgsql AS $$
-DECLARE v_text text := btrim(p_text); v_id uuid;
+DECLARE v_text text := btrim(p_text, E' \t\r\n'); v_id uuid;
 BEGIN
   PERFORM 1 FROM marketing.mandanten WHERE id = p_mandant AND aktiv FOR NO KEY UPDATE;
   IF NOT FOUND THEN RAISE EXCEPTION 'Unbekannte oder inaktive Firma'; END IF;
@@ -156,7 +158,7 @@ END $$;
 -- 7) Pult: Text aendern (der Stand bleibt)
 CREATE OR REPLACE FUNCTION marketing.pult_merkzettel_aendern(p_mandant text, p_id uuid, p_text text) RETURNS void
 LANGUAGE plpgsql AS $$
-DECLARE z marketing.chat_merkzettel; v_text text := btrim(p_text);
+DECLARE z marketing.chat_merkzettel; v_text text := btrim(p_text, E' \t\r\n');
 BEGIN
   PERFORM 1 FROM marketing.mandanten WHERE id = p_mandant AND aktiv FOR NO KEY UPDATE;
   IF NOT FOUND THEN RAISE EXCEPTION 'Unbekannte oder inaktive Firma'; END IF;
