@@ -145,6 +145,14 @@ class Kampagnen(unittest.TestCase):
         self.assertFalse(r["ok"])
         self.assertIn("Kampagne ist nicht in Planung", r["fehler"])
 
+    def test_beitrag_zu_spaet_liefert_den_satz(self):
+        """B7: die API gibt beim Beitrag jetzt 409; das Werkzeug liefert ok False mit dem Satz."""
+        vorbei = (409, json.dumps({"detail": "Kampagne ist abgeschlossen oder abgesagt"}))
+        r, _ = self._lauf([vorbei], werkzeuge.kampagne_beitrag_vorschlagen, kampagne="k-1", datum="2027-01-10",
+                          art="post", titel="Auftakt")
+        self.assertFalse(r["ok"])
+        self.assertIn("Kampagne ist abgeschlossen oder abgesagt", r["fehler"])
+
     # --- kampagne_lesen und zielgruppe_zaehlen ----------------------------------------------------------------
 
     def test_lesen(self):
@@ -242,3 +250,5 @@ class Kampagnen(unittest.TestCase):
         self.assertIn("Archivierte", werkzeuge.zielgruppe_zaehlen.__doc__)
         self.assertIn("geschaeftsfakten", werkzeuge.zielgruppe_zaehlen.__doc__)
         self.assertIn("wunsch", werkzeuge.kampagnen_offen.__doc__)
+        self.assertIn("kampagne_lesen", werkzeuge.kampagne_ausschreiben.__doc__)
+        self.assertIn("firma: freiwillig", werkzeuge.kampagne_ausschreiben.__doc__)

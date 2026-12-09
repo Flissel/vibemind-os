@@ -217,7 +217,9 @@ def pult_eine(kid: str, mandant: str = Query(...), x_pult_key: str | None = Head
 
 @pult_router.post("/{kid}")
 def pult_aendern(kid: str, payload: dict = Body(...), x_pult_key: str | None = Header(None)):
-    """Ein Mensch aendert (p_nur_offen = false). Fehlende Felder bleiben, wie sie sind."""
+    """Ein Mensch aendert (p_nur_offen = false). Ein fehlender Schluessel bleibt, wie er ist. Leere Werte:
+    kernbotschaft, anlass, ziel "" und kanaele [] leeren das Feld; art, von, bis "" bleiben unveraendert; stufen
+    leer heisst alle Stufen; name "" und zielgruppe "" sind 422. "Kampagne ist ..." gibt 409."""
     _schluessel(x_pult_key)
     k = _uuid_oder_404(kid)
     m = _mandant(payload.get("mandant"))
@@ -232,7 +234,7 @@ def pult_aendern(kid: str, payload: dict = Body(...), x_pult_key: str | None = H
     von = _datum(payload["von"], "von") if payload.get("von") else None
     bis = _datum(payload["bis"], "bis") if payload.get("bis") else None
     _gehoert(k, m)
-    zeile = _schreiben(lambda:
+    zeile = _schreiben_stand(lambda:
         f"SELECT marketing.kampagne_aendern({lit(k)}::uuid, {_opt(name)}, {_opt(ziel)}, {_opt(kern)}, "
         f"{_opt(anlass)}, {_array(kanaele)}, {_opt(gruppe)}, {_json(filt)}, {_opt(von, '::date')}, "
         f"{_opt(bis, '::date')}, false) AS s")
@@ -362,7 +364,7 @@ def agent_beitrag(kid: str, payload: dict = Body(...), x_agent_key: str | None =
     m = _firma(payload.get("firma"))
     if m is not None:
         _gehoert(k, m)
-    zeile = _schreiben(lambda:
+    zeile = _schreiben_stand(lambda:
         f"SELECT marketing.kampagne_beitrag({lit(k)}::uuid, {lit(datum)}::date, {lit(art)}, "
         f"{lit(titel.strip())}, {lit(notiz)}, 'agent') AS id")
     return {"id": str(zeile.get("id")), "status": "vorschlag"}

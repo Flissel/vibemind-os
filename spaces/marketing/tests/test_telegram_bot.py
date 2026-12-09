@@ -344,3 +344,14 @@ def test_telegram_prompt_nennt_dieselbe_abfolge():
     for wort in ("kampagnen_offen", "wunsch", "zielgruppe_zaehlen", "kampagne_ausschreiben",
                  "kampagne_beitrag_vorschlagen", "kampagne_geplant", "nicht in Planung"):
         assert wort in text
+
+
+def test_telegram_prompt_im_gespraech_nur_vorschlagen():
+    """A1: ein Planer. Im Gespraech legt der Agent eine gewuenschte Kampagne nur an (kampagne_vorschlagen) und
+    plant sie nicht; die volle Abfolge gilt nur fuer den Auftrag des Arbeiters."""
+    text = tb.systemprompt()
+    assert "kampagne_vorschlagen" in text
+    assert "Im Gespraech planst du sie nicht" in text
+    auftrag = tb.KAMPAGNEN_AUFTRAG.split(".", 1)[0]          # "Es gibt Kampagnen in Planung"
+    assert f'"{auftrag}"' in text
+    assert text.index("kampagne_vorschlagen") < text.index(auftrag) < text.index("kampagne_beitrag_vorschlagen")

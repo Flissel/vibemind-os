@@ -654,7 +654,8 @@ def kampagne_ausschreiben(kampagne: str, kernbotschaft: str = "", anlass: str = 
                           ziel: str = "", stufen: list | str = "", art: str = "", firma: str = "") -> dict:
     """Schreibt eine Kampagne aus, nur solange sie in_planung ist: kernbotschaft (hoechstens 500 Zeichen),
     anlass (300), kanaele (hoechstens 7), ziel, bei Zielgruppe sales stufen und art (alle | firma | person).
-    Leere Angaben bleiben, wie sie sind. Fuelle nur leere Felder, ausser der wunsch verlangt anderes. Sagt die
+    Sieh vorher mit kampagne_lesen nach, was schon steht. Leere Angaben bleiben, wie sie sind. Fuelle nur leere
+    Felder, ausser der wunsch verlangt anderes. firma: freiwillig, dann muss die Kampagne zu ihr gehoeren. Sagt die
     Antwort "Kampagne ist nicht in Planung", hat ein Mensch schon entschieden: nicht wiederholen."""
     nutzlast: dict = {}
     for feld, wert in (("kernbotschaft", kernbotschaft), ("anlass", anlass)):

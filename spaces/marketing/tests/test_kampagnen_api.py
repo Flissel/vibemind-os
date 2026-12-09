@@ -139,10 +139,26 @@ def test_agent_zu_spaet_409(db, c, pfad):
 
 def test_pult_entscheiden_stand_409(db, c):
     db.antworten = [[{"id": KID}]]
-    db.fehler = [None, _ablehnung("Kampagne ist nicht in Planung")]
+    db.fehler = [None, _ablehnung("Kampagne ist abgeschlossen oder abgesagt")]
     r = c.post(f"/api/pult/kampagnen/{KID}/entscheiden", headers=P,
                json={"mandant": "beispiel", "wahl": "bestaetigen"})
-    assert r.status_code == 409 and r.json()["detail"] == "Kampagne ist nicht in Planung"
+    assert r.status_code == 409 and r.json()["detail"] == "Kampagne ist abgeschlossen oder abgesagt"
+
+
+@pytest.mark.parametrize("pfad, kopf, koerper, lesen", [
+    ("/api/plan/kampagnen/{kid}/beitrag", A, {"datum": "2026-12-05", "art": "post", "titel": "Teaser"}, False),
+    ("/api/pult/kampagnen/{kid}", P, {"mandant": "beispiel", "anlass": "Winter"}, True),
+])
+def test_stand_der_kampagne_ist_ueberall_409(db, c, pfad, kopf, koerper, lesen):
+    """B7: "Kampagne ist ..." gibt auch beim Beitrag des Agenten und beim Aendern im Pult 409, andere Saetze 422."""
+    db.antworten = [[{"id": KID}]] if lesen else []
+    db.fehler = ([None] if lesen else []) + [_ablehnung("Kampagne ist abgeschlossen oder abgesagt")]
+    r = c.post(pfad.format(kid=KID), headers=kopf, json=koerper)
+    assert r.status_code == 409 and r.json()["detail"] == "Kampagne ist abgeschlossen oder abgesagt"
+    db.antworten = [[{"id": KID}]] if lesen else []
+    db.fehler = ([None] if lesen else []) + [_ablehnung("Datum liegt in der Vergangenheit")]
+    r = c.post(pfad.format(kid=KID), headers=kopf, json=koerper)
+    assert r.status_code == 422 and r.json()["detail"] == "Datum liegt in der Vergangenheit"
 
 
 def test_andere_ablehnung_bleibt_422(db, c):
@@ -220,7 +236,7 @@ def test_agent_ausschreiben(db, c):
     db.antworten = [[{"s": "in_planung"}]]
     r = c.post(f"/api/plan/kampagnen/{KID}/ausschreiben", headers=A, json={
         "kernbotschaft": "Wir sind's", "anlass": "Winter", "kanaele": "newsletter", "ziel": "Termine",
-        "stufen": ["contacted"], "name": "Anders", "zielgruppe": "verteiler", "von": "2026-01-01",
+        "stufen": ["contacted"], "name": "Andere Aktion", "zielgruppe": "verteiler", "von": "2026-01-01",
         "bis": "2026-01-31"})
     assert r.status_code == 200 and r.json() == {"status": "in_planung"}
     a = _argumente(db.sql[0], "kampagne_aendern")
