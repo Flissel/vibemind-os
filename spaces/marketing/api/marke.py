@@ -708,8 +708,10 @@ def marke_loeschen_vorschau(mandant: str | None = None, x_pult_key: str | None =
 # Dateien an), auflisten, entfernen und dem Assistenten als Anhaenge EINES Auftrags geben. Der Name auf der Platte
 # (unt-<hash>.<endung>) bleibt innen: Antworten nennen Kennung und Anzeigename. Nur der Arbeiter holt die Datei ueber
 # ihren Plattennamen, und nur, wenn sie in den Anhaengen seines laufenden Auftrags steht (arbeiter_medien).
-# Protokollzeilen nennen hoechstens den Fehlertyp, nie Datei, Anzeigename, Marke oder Inhalt. Die Saetze unten zeigt
-# die Oberflaeche woertlich (detail).
+# Protokollzeilen nennen hoechstens den Fehlertyp, nie Datei, Anzeigename, Marke oder Inhalt. Die Saetze unten gehen
+# als detail einer 422 oder 404 an die Oberflaeche (daten._rufen reicht sie als "abgelehnt" durch; englisch ueber
+# marke_unterlagen.grund). UNTERLAGE_NICHT_GESPEICHERT und UNTERLAGE_NICHT_ENTFERNT sind 503: die Seite sagt dann
+# nur "die Datenbank antwortet nicht", der Satz selbst bleibt fuer andere Rufer der API.
 
 UNTERLAGEN_AUFTRAG = "Lies diese Unterlagen und übernimm, was zur Marke gehört."
 UNTERLAGE_ABGELEHNT = {
@@ -793,8 +795,8 @@ def unterlage_ablegen(mandant: str, name: str, roh: bytes, von: str, x_pult_key:
     noch Zeile zurueck. Scheitert die Zeile nach einer von HIER neu geschriebenen Datei, entscheidet eine frische
     Lesung (_unterlage_nachlesen); eine schon vorher liegende Datei wird nie entfernt.
     -> {"id", "anzeigename", "art", "neu"} (nie der Plattenname); "neu" False: die Unterlage lag schon da.
-    422: Datei abgelehnt (Satz je Grund), Grenze je Marke erreicht, Ablehnung der Datenbank; 404: Marke unbekannt;
-    503: Ablage nicht eingerichtet, Platte oder Datenbank gestoert."""
+    422: Datei abgelehnt (Satz je Grund), Ablage nicht eingerichtet, Grenze je Marke erreicht, Ablehnung der
+    Datenbank; 404: Marke unbekannt; 503: Platte oder Datenbank gestoert."""
     _schluessel(x_pult_key)
     m = _marke_kennung(mandant)
     von = _von({"von": von})
@@ -803,7 +805,7 @@ def unterlage_ablegen(mandant: str, name: str, roh: bytes, von: str, x_pult_key:
     except unterlagen_ablage.Abgelehnt as a:
         raise HTTPException(422, UNTERLAGE_ABGELEHNT.get(a.grund, UNTERLAGE_ABGELEHNT["inhalt"]))
     if not unterlagen_ablage.eingerichtet():
-        raise HTTPException(503, UNTERLAGEN_ABLAGE_FEHLT)
+        raise HTTPException(422, UNTERLAGEN_ABLAGE_FEHLT)
     roh = bytes(roh)
     datei = unterlagen_ablage.plattenname(roh, endung)
     anzeige = unterlagen_ablage.anzeigename(name)
@@ -819,7 +821,9 @@ def unterlage_ablegen(mandant: str, name: str, roh: bytes, von: str, x_pult_key:
         neu_geschrieben = unterlagen_ablage.ablegen(m, datei, roh)
     except unterlagen_ablage.NichtAblegbar as f:
         log.warning("Unterlagen: Datei nicht abgelegt (%s)", f.grund)
-        raise HTTPException(503, UNTERLAGEN_ABLAGE_FEHLT if f.grund == "keine_ablage" else UNTERLAGE_NICHT_GESPEICHERT)
+        if f.grund == "keine_ablage":
+            raise HTTPException(422, UNTERLAGEN_ABLAGE_FEHLT)
+        raise HTTPException(503, UNTERLAGE_NICHT_GESPEICHERT)
     except OSError as f:
         log.warning("Unterlagen: Datei nicht abgelegt (%s)", type(f).__name__)
         raise HTTPException(503, UNTERLAGE_NICHT_GESPEICHERT)
@@ -901,7 +905,8 @@ def marke_unterlagen(mandant: str | None = None, x_pult_key: str | None = Header
 @pult_router.post("/marke/unterlagen/entfernen")
 def marke_unterlage_entfernen(payload: dict = Body(...), x_pult_key: str | None = Header(None)) -> dict:
     """Erst die Datei, dann die Zeile (marketing.pult_unterlage_entfernen). Unbekannt oder einer anderen Marke: 404.
-    Laesst sich die Datei nicht entfernen (oder ist die Ablage nicht eingerichtet), 503 und die Zeile bleibt."""
+    Ist die Ablage nicht eingerichtet, 422 (UNTERLAGEN_ABLAGE_FEHLT); laesst sich die Datei nicht entfernen, 503. In
+    beiden Faellen bleibt die Zeile."""
     _schluessel(x_pult_key)
     m = _marke_kennung(payload.get("mandant"))
     von = _von(payload)
@@ -911,7 +916,7 @@ def marke_unterlage_entfernen(payload: dict = Body(...), x_pult_key: str | None 
     if not z or not isinstance(z.get("dateiname"), str):
         raise HTTPException(404, UNTERLAGE_UNBEKANNT)
     if not unterlagen_ablage.eingerichtet():
-        raise HTTPException(503, UNTERLAGEN_ABLAGE_FEHLT)
+        raise HTTPException(422, UNTERLAGEN_ABLAGE_FEHLT)
     if not unterlagen_ablage.entfernen(m, z["dateiname"]):
         log.warning("Unterlagen: Datei nicht entfernt, Zeile bleibt")
         raise HTTPException(503, UNTERLAGE_NICHT_ENTFERNT)
@@ -938,7 +943,7 @@ def marke_unterlagen_lesen(payload: dict = Body(...), x_pult_key: str | None = H
         raise HTTPException(422, UNTERLAGEN_ZAHL)
     ids = list(dict.fromkeys(_unterlage_id(i) for i in roh))
     if not unterlagen_ablage.eingerichtet():
-        raise HTTPException(503, UNTERLAGEN_ABLAGE_FEHLT)
+        raise HTTPException(422, UNTERLAGEN_ABLAGE_FEHLT)
 
     def liste() -> str:
         return ", ".join(f"{lit(i)}::uuid" for i in ids)

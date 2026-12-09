@@ -217,17 +217,30 @@ def test_ablehnungssaetze_klar_und_ohne_feldnamen():
     assert marke.UNTERLAGEN_AUFTRAG == "Lies diese Unterlagen und übernimm, was zur Marke gehört."
 
 
-def test_ablegen_ohne_ablage_503(umg, monkeypatch, tmp_path):
+def test_ablegen_ohne_ablage_422(umg, monkeypatch, tmp_path):
+    """Fix-Welle M1: "nicht eingerichtet" ist 422 mit Satz (daten._rufen reicht ihn als abgelehnt durch), nicht 503."""
     f, ablage, _ = umg
     monkeypatch.delenv("MARKETING_FIRMEN_ABLAGE")
     f.antworten += [NEU, _zeile()]
     e = _abgelehnt(lambda: _ablegen())
-    assert e.status_code == 503 and e.detail == marke.UNTERLAGEN_ABLAGE_FEHLT
+    assert e.status_code == 422 and e.detail == marke.UNTERLAGEN_ABLAGE_FEHLT
     # zeigt die Ablage auf den flachen Bildordner, gilt sie als nicht eingerichtet
     monkeypatch.setenv("MARKETING_FIRMEN_ABLAGE", str(tmp_path / "bilder"))
     e = _abgelehnt(lambda: _ablegen())
-    assert e.status_code == 503 and e.detail == marke.UNTERLAGEN_ABLAGE_FEHLT
+    assert e.status_code == 422 and e.detail == marke.UNTERLAGEN_ABLAGE_FEHLT
     assert f.sql == [] and _dateien(ablage) == [] and _dateien(tmp_path / "bilder") == []
+
+
+def test_ablegen_ablage_verschwindet_vor_der_datei_422(umg, monkeypatch):
+    f, ablage, _ = umg
+
+    def weg(*a, **k):
+        raise unterlagen_ablage.NichtAblegbar("keine_ablage")
+    f.antworten += [NEU, _zeile()]
+    monkeypatch.setattr(unterlagen_ablage, "ablegen", weg)
+    e = _abgelehnt(lambda: _ablegen())
+    assert e.status_code == 422 and e.detail == marke.UNTERLAGEN_ABLAGE_FEHLT
+    assert not any("pult_unterlage" in s for s in f.sql)
 
 
 def test_ablegen_unbekannte_marke_404_ohne_ordner(umg):
@@ -507,12 +520,12 @@ def test_entfernen_datei_bleibt_zeile_bleibt_503(umg, monkeypatch):
     assert (_ordner(ablage) / PDF_PLATTE).read_bytes() == PDF
 
 
-def test_entfernen_ohne_ablage_503_zeile_bleibt(umg, monkeypatch):
+def test_entfernen_ohne_ablage_422_zeile_bleibt(umg, monkeypatch):
     f, _, c = umg
     monkeypatch.delenv("MARKETING_FIRMEN_ABLAGE")
     f.antworten += [[{"dateiname": PDF_PLATTE}], [{"ergebnis": True}]]
     r = c.post("/api/pult/marke/unterlagen/entfernen", headers=H, json={"mandant": "blumen", "id": U1, "von": "Anna"})
-    assert r.status_code == 503 and r.json()["detail"] == marke.UNTERLAGEN_ABLAGE_FEHLT
+    assert r.status_code == 422 and r.json()["detail"] == marke.UNTERLAGEN_ABLAGE_FEHLT
     assert not any("pult_unterlage_entfernen" in s for s in f.sql)
 
 
@@ -668,11 +681,11 @@ def test_lesen_assistent_arbeitet_422(umg):
     assert _lesen(c, [U1]).status_code == 503
 
 
-def test_lesen_ohne_ablage_503(umg, monkeypatch):
+def test_lesen_ohne_ablage_422(umg, monkeypatch):
     f, _, c = umg
     monkeypatch.delenv("MARKETING_FIRMEN_ABLAGE")
     r = _lesen(c, [U1])
-    assert r.status_code == 503 and r.json()["detail"] == marke.UNTERLAGEN_ABLAGE_FEHLT
+    assert r.status_code == 422 and r.json()["detail"] == marke.UNTERLAGEN_ABLAGE_FEHLT
     assert not any("pult_unterlagen_geben" in s for s in f.sql)
 
 

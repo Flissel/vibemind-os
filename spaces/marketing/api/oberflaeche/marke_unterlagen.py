@@ -10,8 +10,10 @@ daten.unterlagen_lesen (EIN Auftrag fuer alle Unterlagen eines Laufs). Gespeiche
   email/cgi). Die Laenge wird vorab am Kopf geprueft und beim Lesen hart begrenzt (koerper_max); was darueber geht,
   wird gar nicht erst gelesen. Hoechstens DATEIEN_MAX Dateien; eine abgelehnte Datei haelt die anderen nicht auf.
 - Text einfuegen: als .txt (UTF-8) abgelegt, Anzeigename = Titel oder "Eingefuegter Text vom <Datum>".
-- Danach EIN Aufruf daten.unterlagen_lesen mit allen in diesem Lauf abgelegten Kennungen. Ist der Assistent
-  beschaeftigt, bleibt alles abgelegt; die Meldung sagt, dass sich das Lesen spaeter anstossen laesst.
+- Danach EIN Aufruf daten.unterlagen_lesen mit allen in diesem Lauf abgelegten Kennungen. Lehnt die API ab (etwa:
+  der Assistent arbeitet gerade), zeigt die Seite ihren Satz; bei jeder anderen Stoerung sagt sie, dass die
+  Uebergabe gerade nicht ging. In beiden Faellen bleibt alles abgelegt, das Lesen laesst sich spaeter anstossen.
+- Ablehnungssaetze der API (api/marke.py) zeigt die deutsche Seite woertlich, die englische ueber `grund`.
 - Entfernen und Lesen nehmen nur Kennungen aus der frisch gelesenen Liste der gewaehlten Marke.
 - Jedes Formular traegt die Marke, fuer die die Seite gebaut wurde (verstecktes Feld "firma"); weicht die Marke des
   Cookies beim POST ab, wird nichts geschrieben (wie loeschen.py). Die Marke selbst kommt nur aus dem Cookie.
@@ -29,6 +31,7 @@ from fastapi import Request
 from fastapi.responses import RedirectResponse, Response
 from starlette.concurrency import run_in_threadpool
 
+from spaces.marketing.api import marke as api_marke
 from spaces.marketing.api import unterlagen_ablage
 from spaces.marketing.api.oberflaeche import daten, huelle, marke, sprache
 from spaces.marketing.api.oberflaeche.huelle import Kontext, e
@@ -42,7 +45,9 @@ KOPF_MAX = 8 * 1024                 # Bytes der Kopfzeilen je Teil
 GRENZE_MAX = 70                     # Zeichen der Grenze (RFC 2046)
 TITEL_MAX = 190                     # Titel eines eingefuegten Textes, ".txt" passt noch unter 200
 UNGELESEN = "ungelesen"             # Wert des Knopfs "Alle ungelesenen lesen lassen"
-MELDUNGEN = ("abgelegt", "spaeter", "gelesen", "entfernt")      # die einzigen Kennworte in der Adresse
+# die einzigen Kennworte in der Adresse; "spaeter" setzt seit der Fix-Welle (M2) niemand mehr, es bleibt fuer alte
+# Adressen lesbar
+MELDUNGEN = ("abgelegt", "spaeter", "gelesen", "entfernt")
 ARTEN = ("pdf", "word", "folien", "text", "bild")
 ANNEHMEN = ".pdf,.docx,.pptx,.txt,.md,.png,.jpg,.jpeg"
 
@@ -96,11 +101,27 @@ TEXTE = {
         "f_firma": "Die Marke wurde inzwischen gewechselt. Bitte die Seite neu laden und noch einmal versuchen. "
                    "Geändert wurde nichts.",
         "f_rest_gelesen": "Die übrigen sind abgelegt, der Assistent liest sie jetzt.",
-        "f_rest_spaeter": "Die übrigen sind abgelegt. Der Assistent ist gerade beschäftigt: lass sie später lesen.",
+        "f_rest_abgelehnt": "Die übrigen sind abgelegt, der Assistent hat sie aber noch nicht gelesen. Grund: {grund} "
+                            "Lass sie später mit „Alle ungelesenen lesen lassen“ lesen.",
+        "f_rest_gestoert": "Die übrigen sind abgelegt, ließen sich dem Assistenten gerade nicht übergeben. Lass sie "
+                           "später mit „Alle ungelesenen lesen lassen“ lesen.",
+        "f_lesen_abgelehnt": "Die Unterlagen sind abgelegt, der Assistent hat sie aber noch nicht gelesen. Grund: "
+                             "{grund} Lass sie später mit „Alle ungelesenen lesen lassen“ lesen.",
+        "f_lesen_gestoert": "Die Unterlagen sind abgelegt, ließen sich dem Assistenten gerade nicht übergeben. Lass "
+                            "sie später mit „Alle ungelesenen lesen lassen“ lesen.",
         "f_text_leer": "Der Text ist leer. Abgelegt wurde nichts.",
         "f_text_lang": "Der Text ist zu lang. Erlaubt sind höchstens {max} Zeichen.",
         "f_unbekannt": "Diese Unterlage gibt es bei dieser Marke nicht (mehr). Bitte die Seite neu laden.",
         "f_keine_ungelesenen": "Es gibt keine ungelesenen Unterlagen.",
+        # Ablehnungen der API: deutsch genau ihr Satz (aus api/marke.py, nicht abgeschrieben), englisch eigener Text
+        "g_leer": api_marke.UNTERLAGE_ABGELEHNT["leer"],
+        "g_zu_gross": api_marke.UNTERLAGE_ABGELEHNT["zu_gross"],
+        "g_art": api_marke.UNTERLAGE_ABGELEHNT["art"],
+        "g_inhalt": api_marke.UNTERLAGE_ABGELEHNT["inhalt"],
+        "g_ablage_fehlt": api_marke.UNTERLAGEN_ABLAGE_FEHLT,
+        "g_grenze": api_marke.UNTERLAGEN_GRENZE,
+        "g_unbekannt": api_marke.UNTERLAGE_UNBEKANNT,
+        "g_zahl": api_marke.UNTERLAGEN_ZAHL,
     },
     "en": {
         "titel": "Documents",
@@ -150,11 +171,29 @@ TEXTE = {
         "f_firma": "The brand was switched in the meantime. Please reload the page and try again. Nothing was "
                    "changed.",
         "f_rest_gelesen": "The others are saved, and the assistant is reading them now.",
-        "f_rest_spaeter": "The others are saved. The assistant is busy right now: have them read later.",
+        "f_rest_abgelehnt": "The others are saved, but the assistant has not read them yet. Reason: {grund} Have "
+                            "them read later with “Read all unread documents”.",
+        "f_rest_gestoert": "The others are saved, but they could not be handed to the assistant right now. Have them "
+                           "read later with “Read all unread documents”.",
+        "f_lesen_abgelehnt": "The documents are saved, but the assistant has not read them yet. Reason: {grund} Have "
+                             "them read later with “Read all unread documents”.",
+        "f_lesen_gestoert": "The documents are saved, but they could not be handed to the assistant right now. Have "
+                            "them read later with “Read all unread documents”.",
         "f_text_leer": "The text is empty. Nothing was saved.",
         "f_text_lang": "The text is too long. At most {max} characters are allowed.",
         "f_unbekannt": "This document does not exist for this brand (any more). Please reload the page.",
         "f_keine_ungelesenen": "There are no unread documents.",
+        "g_leer": "The file is empty.",
+        "g_zu_gross": (f"The file is too large. At most {unterlagen_ablage.GROESSE_MAX // (1024 * 1024)} MB per file "
+                       "are allowed."),
+        "g_art": "This kind of file is not supported. PDF, Word, PowerPoint, text and images (PNG or JPG) are "
+                 "possible.",
+        "g_inhalt": "The content does not match the kind of file, or the file is damaged.",
+        "g_ablage_fehlt": "The document store is not set up.",
+        "g_grenze": (f"This brand already has {unterlagen_ablage.JE_MARKE_MAX} documents. Please first remove one "
+                     "you no longer need."),
+        "g_unbekannt": "This document does not exist for this brand (any more).",
+        "g_zahl": f"Choose one to {api_marke.ANHAENGE_MAX} documents.",
     },
 }
 
@@ -162,6 +201,21 @@ TEXTE = {
 def tx(s: str, schluessel: str, **werte) -> str:
     """Text dieses Moduls ohne Kontext (POST-Wege), wie marken_liste.tx."""
     return sprache.text(TEXTE, s, schluessel, **werte)
+
+
+def _api_saetze() -> dict[str, str]:
+    """Satz der API -> Schluessel in TEXTE. Gebaut aus den Konstanten von api/marke.py: ein neuer Grund in
+    UNTERLAGE_ABGELEHNT ohne Text faellt im Test auf."""
+    return {**{satz: "g_" + grund for grund, satz in api_marke.UNTERLAGE_ABGELEHNT.items()},
+            api_marke.UNTERLAGEN_ABLAGE_FEHLT: "g_ablage_fehlt", api_marke.UNTERLAGEN_GRENZE: "g_grenze",
+            api_marke.UNTERLAGE_UNBEKANNT: "g_unbekannt", api_marke.UNTERLAGEN_ZAHL: "g_zahl"}
+
+
+def grund(s: str, satz: str) -> str:
+    """Ablehnungssatz der API in der Sprache der Seite (deutsch bleibt er, wie er ist); ein unbekannter Satz (etwa
+    durchgereicht von der Datenbank) bleibt ebenso, wie er ist."""
+    schluessel = _api_saetze().get(satz)
+    return tx(s, schluessel) if schluessel else satz
 
 
 def koerper_max() -> int:
@@ -449,16 +503,30 @@ async def _firma(request: Request, s: str) -> tuple[Response | None, str | None]
     return None, firma
 
 
-async def _lesen_lassen(firma: str, ids: list[str]) -> bool:
-    """EIN Lauf des Assistenten fuer alle ids. False: er nahm ihn nicht an (beschaeftigt oder gestoert); abgelegt
-    bleibt alles, das Lesen laesst sich spaeter anstossen."""
+@dataclass
+class NichtGelesen:
+    """Der Lauf kam nicht zustande. grund: der Satz der Ablehnung (etwa: der Assistent arbeitet gerade), schon in
+    der Sprache der Seite; None: eine andere Stoerung (Datenbank, Verbindung) - dann sagt die Seite nur, dass die
+    Uebergabe gerade nicht ging. Abgelegt bleibt in beiden Faellen alles."""
+    grund: str | None
+
+
+async def _lesen_lassen(s: str, firma: str, ids: list[str]) -> NichtGelesen | None:
+    """EIN Lauf des Assistenten fuer alle ids; None, wenn er ihn annahm (oder es nichts zu lesen gibt). Nur eine
+    Ablehnung (abgelehnt) heisst "spaeter lesen" mit ihrem Satz; jede andere Art ist eine Stoerung."""
     if not ids:
-        return True
+        return None
     try:
         await run_in_threadpool(daten.unterlagen_lesen, firma, list(dict.fromkeys(ids)), marke.VON)
-    except daten.DatenFehler:
-        return False
-    return True
+    except daten.DatenFehler as f:
+        return NichtGelesen(grund(s, f.grund) if f.art == "abgelehnt" and f.grund else None)
+    return None
+
+
+def _nicht_gelesen(s: str, n: NichtGelesen, rest: bool) -> str:
+    """Satz zu einem Lauf, der nicht zustande kam: fuer alle Unterlagen oder (rest) die uebrigen eines Hochladens."""
+    vorsilbe = "f_rest_" if rest else "f_lesen_"
+    return tx(s, vorsilbe + "abgelehnt", grund=n.grund) if n.grund else tx(s, vorsilbe + "gestoert")
 
 
 def _marke_der_seite(s: str, form: dict, firma: str | None) -> Response | None:
@@ -470,15 +538,17 @@ def _marke_der_seite(s: str, form: dict, firma: str | None) -> Response | None:
     return None
 
 
-def _nach_ablage(s: str, ids: list[str], gelesen: bool, gruende: list[str], gesamt: int) -> Response:
-    """303 zurueck mit Kennwort; mit wenigstens einer abgelehnten Datei statt dessen die Seite mit Zahl und Gruenden
-    (422), denn in die Adresse darf nichts als ein Kennwort."""
+def _nach_ablage(s: str, ids: list[str], nicht: NichtGelesen | None, gruende: list[str], gesamt: int) -> Response:
+    """303 zurueck mit Kennwort, wenn alles abgelegt ist und der Assistent liest; sonst die Seite mit Zahl, Gruenden
+    und dem Stand des Lesens (422), denn in die Adresse darf nichts als ein Kennwort."""
     if not gruende:
-        return RedirectResponse(_adresse("abgelegt" if gelesen else "spaeter"), status_code=303)
+        if nicht is None:
+            return RedirectResponse(_adresse("abgelegt"), status_code=303)
+        return _abgelehnt(s, _nicht_gelesen(s, nicht, rest=False))
     satz = " ".join(dict.fromkeys(gruende))
     if not ids:
         return _abgelehnt(s, tx(s, "f_nichts", gruende=satz))
-    rest = tx(s, "f_rest_gelesen" if gelesen else "f_rest_spaeter")
+    rest = tx(s, "f_rest_gelesen") if nicht is None else _nicht_gelesen(s, nicht, rest=True)
     schluessel = "f_teils_1" if len(gruende) == 1 else "f_teils_n"
     return _abgelehnt(s, tx(s, schluessel, n=len(gruende), gesamt=gesamt, gruende=satz) + " " + rest)
 
@@ -535,11 +605,11 @@ async def hochladen(request: Request) -> Response:
         except daten.DatenFehler as f:
             if f.art != "abgelehnt":
                 return huelle.daten_fehlerseite(s, f)
-            gruende.append(f.grund or tx(s, "f_datei"))
+            gruende.append(grund(s, f.grund) if f.grund else tx(s, "f_datei"))
             continue
         ids.append(antwort["id"])
-    gelesen = await _lesen_lassen(str(firma), ids)
-    return _nach_ablage(s, ids, gelesen, gruende, len(dateien))
+    nicht = await _lesen_lassen(s, str(firma), ids)
+    return _nach_ablage(s, ids, nicht, gruende, len(dateien))
 
 
 def _titel(s: str, roh: object) -> str:
@@ -584,10 +654,12 @@ async def text(request: Request) -> Response:
                                           inhalt.encode("utf-8"), marke.VON)
     except daten.DatenFehler as f:
         if f.art == "abgelehnt":
-            return _abgelehnt(s, huelle.t(s, "f_abgelehnt_text", grund=f.grund))
+            return _abgelehnt(s, huelle.t(s, "f_abgelehnt_text", grund=grund(s, f.grund)))
         return huelle.daten_fehlerseite(s, f)
-    gelesen = await _lesen_lassen(str(firma), [antwort["id"]])
-    return RedirectResponse(_adresse("abgelegt" if gelesen else "spaeter"), status_code=303)
+    nicht = await _lesen_lassen(s, str(firma), [antwort["id"]])
+    if nicht is not None:
+        return _abgelehnt(s, _nicht_gelesen(s, nicht, rest=False))
+    return RedirectResponse(_adresse("abgelegt"), status_code=303)
 
 
 async def _liste(s: str, firma: str) -> tuple[Response | None, list[dict], int]:
@@ -617,7 +689,7 @@ async def entfernen(request: Request) -> Response:
         await run_in_threadpool(daten.unterlage_entfernen, firma, uid, marke.VON)
     except daten.DatenFehler as f:
         if f.art == "abgelehnt":
-            return _abgelehnt(s, huelle.t(s, "f_abgelehnt_text", grund=f.grund))
+            return _abgelehnt(s, huelle.t(s, "f_abgelehnt_text", grund=grund(s, f.grund)))
         return huelle.daten_fehlerseite(s, f)
     return RedirectResponse(_adresse("entfernt"), status_code=303)
 
@@ -646,6 +718,6 @@ async def lesen(request: Request) -> Response:
         await run_in_threadpool(daten.unterlagen_lesen, firma, ids, marke.VON)
     except daten.DatenFehler as f:
         if f.art == "abgelehnt":
-            return _abgelehnt(s, huelle.t(s, "f_abgelehnt_text", grund=f.grund))
+            return _abgelehnt(s, huelle.t(s, "f_abgelehnt_text", grund=grund(s, f.grund)))
         return huelle.daten_fehlerseite(s, f)
     return RedirectResponse(_adresse("gelesen"), status_code=303)

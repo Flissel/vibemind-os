@@ -347,11 +347,12 @@ def test_hochladen_andere_stoerung_haelt_an(c, d):
 def test_hochladen_assistent_beschaeftigt_bleibt_abgelegt(c, d):
     d["lese_fehler"] = daten.DatenFehler("abgelehnt", "Der Assistent arbeitet gerade")
     r = _hochladen(c, [("datei", "a.pdf", PDF)])
-    assert r.status_code == 303 and r.headers["location"] == f"{SEITE}?unterlagen=spaeter#unterlagen"
+    # Fix-Welle M2: statt der Weiterleitung "spaeter" eine Seite mit dem Satz der Datenbank
+    assert r.status_code == 422 and "Der Assistent arbeitet gerade" in r.text
     assert len(d["abgelegt"]) == 1 and len(d["lesen"]) == 1
     d["ablege_fehler"]["b.pdf"] = daten.DatenFehler("abgelehnt", "Die Datei ist leer.")
     r = _hochladen(c, [("datei", "a.pdf", PDF), ("datei", "b.pdf", b"")])
-    assert r.status_code == 422 and "Der Assistent ist gerade beschäftigt" in r.text
+    assert r.status_code == 422 and "Die übrigen sind abgelegt" in r.text and "Der Assistent arbeitet gerade" in r.text
 
 
 def test_hochladen_schon_vorhanden_wird_trotzdem_gelesen(c, d, monkeypatch):
@@ -516,7 +517,7 @@ def test_text_abgelehnt_zeigt_grund(c, d):
 def test_text_assistent_beschaeftigt(c, d):
     d["lese_fehler"] = daten.DatenFehler("abgelehnt", "Der Assistent arbeitet gerade")
     r = _post(c, f"{WEG}/text", {"text": "x"})
-    assert r.status_code == 303 and r.headers["location"] == f"{SEITE}?unterlagen=spaeter#unterlagen"
+    assert r.status_code == 422 and "Der Assistent arbeitet gerade" in r.text and len(d["abgelegt"]) == 1
 
 
 # --- Entfernen und Lesen ----------------------------------------------------------------------------------------
@@ -649,13 +650,15 @@ def test_kein_dateiname_in_der_adresse(c, d):
     antworten = [_hochladen(c, [("datei", "geheim-a.pdf", PDF)]),
                  _post(c, f"{WEG}/text", {"titel": "geheim-t", "text": "x"}),
                  _post(c, f"{WEG}/entfernen", {"id": U_TXT}), _post(c, f"{WEG}/lesen", {"id": U_PDF})]
-    d["lese_fehler"] = daten.DatenFehler("abgelehnt", "Der Assistent arbeitet gerade")
-    antworten.append(_hochladen(c, [("datei", "geheim-c.pdf", PDF)]))
     for r in antworten:
         ort = r.headers["location"]
         assert r.status_code == 303 and ort.startswith(f"{SEITE}?unterlagen=") and ort.endswith("#unterlagen")
         assert ort.split("=", 1)[1].split("#")[0] in marke_unterlagen.MELDUNGEN
         assert "geheim" not in ort and "alpha" not in ort and U_TXT not in ort and U_PDF not in ort
+    # Assistent nimmt nicht an (Fix-Welle M2): Seite mit dem Satz statt Weiterleitung, kein Name darin
+    d["lese_fehler"] = daten.DatenFehler("abgelehnt", "Der Assistent arbeitet gerade")
+    r = _hochladen(c, [("datei", "geheim-c.pdf", PDF)])
+    assert r.status_code == 422 and "location" not in r.headers and "geheim" not in r.text
 
 
 def test_kein_name_im_protokoll(c, d, caplog):
@@ -908,6 +911,88 @@ def test_teilweise_abgelehnt_einzahl_und_mehrzahl(c, d):
     assert "1 of 2 files was not saved" in r.text
     r = _hochladen(c, [("datei", "a.pdf", PDF), ("datei", "b.pdf", PDF), ("datei", "c.pdf", PDF)])
     assert "2 of 3 files were not saved" in r.text
+
+
+def _alle_api_saetze() -> list[str]:
+    from spaces.marketing.api import marke as api_marke
+    return [*api_marke.UNTERLAGE_ABGELEHNT.values(), api_marke.UNTERLAGEN_GRENZE, api_marke.UNTERLAGEN_ABLAGE_FEHLT,
+            api_marke.UNTERLAGE_UNBEKANNT, api_marke.UNTERLAGEN_ZAHL]
+
+
+def test_jeder_satz_der_api_hat_einen_englischen_text():
+    """Fix-Welle F3: jede erwartete Ablehnung der API (deutsch) hat einen englischen Text; deutsch bleibt sie, wie
+    die API sie sagt. Ein unbekannter Satz (aus der Datenbank) bleibt, wie er ist."""
+    saetze = _alle_api_saetze()
+    assert len(saetze) == len(set(saetze)) == len(marke_unterlagen._api_saetze())
+    for satz in saetze:
+        schluessel = marke_unterlagen._api_saetze().get(satz)
+        assert schluessel, f"kein Schluessel fuer: {satz}"
+        en = marke_unterlagen.TEXTE["en"].get(schluessel)
+        assert en and en != satz and not any(w in en for w in ("Datei", "Unterlage", "Marke ")), (satz, en)
+        assert marke_unterlagen.grund("en", satz) == en and marke_unterlagen.grund("de", satz) == satz
+    for fremd in ("Der Assistent arbeitet gerade", ""):
+        assert marke_unterlagen.grund("en", fremd) == fremd == marke_unterlagen.grund("de", fremd)
+
+
+@pytest.mark.parametrize("weg", ["hochladen", "text", "entfernen", "lesen"])
+def test_ablehnung_der_api_englisch_auf_der_englischen_seite(c, d, weg):
+    from spaces.marketing.api import marke as api_marke
+    satz = {"hochladen": api_marke.UNTERLAGE_ABGELEHNT["leer"], "text": api_marke.UNTERLAGEN_GRENZE,
+            "entfernen": api_marke.UNTERLAGEN_ABLAGE_FEHLT, "lesen": api_marke.UNTERLAGE_UNBEKANNT}[weg]
+    fehler = daten.DatenFehler("abgelehnt", satz)
+    d["ablege_fehler"].update({"a.pdf": fehler, "Leitbild.txt": fehler})
+    d["entferne_fehler"] = d["lese_fehler"] = fehler
+
+    def senden():
+        if weg == "hochladen":
+            return _hochladen(c, [("datei", "a.pdf", PDF)])
+        return _post(c, f"{WEG}/{weg}", {"titel": "Leitbild", "text": "x"} if weg == "text" else {"id": U_PDF})
+    r = senden()
+    assert r.status_code == 422 and satz in r.text
+    c.cookies.set(sprache.COOKIE, "en")
+    r = senden()
+    en = marke_unterlagen.TEXTE["en"][marke_unterlagen._api_saetze()[satz]]
+    assert r.status_code == 422 and en in r.text and satz not in r.text
+
+
+def test_lesen_nach_dem_ablegen_abgelehnt_zeigt_den_satz(c, d):
+    """Fix-Welle M2: nur eine Ablehnung (etwa: der Assistent arbeitet gerade) heisst "spaeter lesen", mit dem Satz;
+    abgelegt bleibt alles."""
+    from spaces.marketing.api import marke as api_marke
+    d["lese_fehler"] = daten.DatenFehler("abgelehnt", "Der Assistent arbeitet gerade")
+    for r in (_hochladen(c, [("datei", "a.pdf", PDF)]), _post(c, f"{WEG}/text", {"text": "x"})):
+        assert r.status_code == 422 and "Der Assistent arbeitet gerade" in r.text
+        assert "sind abgelegt" in r.text and "Alle ungelesenen lesen lassen" in r.text
+        assert 'href="/oberflaeche/marke#unterlagen"' in r.text
+    assert len(d["abgelegt"]) == 2 and len(d["lesen"]) == 2
+    c.cookies.set(sprache.COOKIE, "en")
+    d["lese_fehler"] = daten.DatenFehler("abgelehnt", api_marke.UNTERLAGE_UNBEKANNT)
+    r = _hochladen(c, [("datei", "a.pdf", PDF)])
+    assert r.status_code == 422 and "are saved" in r.text and "does not exist for this brand" in r.text
+    assert api_marke.UNTERLAGE_UNBEKANNT not in r.text
+
+
+@pytest.mark.parametrize("art", ["nicht_erreichbar", "nicht_verbunden", "kaputt"])
+def test_lesen_nach_dem_ablegen_gestoert_ist_nicht_beschaeftigt(c, d, art):
+    d["lese_fehler"] = daten.DatenFehler(art)
+    for r in (_hochladen(c, [("datei", "a.pdf", PDF)]), _post(c, f"{WEG}/text", {"text": "x"})):
+        assert r.status_code == 422 and "beschäftigt" not in r.text
+        assert "ließen sich dem Assistenten gerade nicht übergeben" in r.text and "Alle ungelesenen" in r.text
+    d["ablege_fehler"]["b.pdf"] = daten.DatenFehler("abgelehnt", "Die Datei ist leer.")
+    r = _hochladen(c, [("datei", "a.pdf", PDF), ("datei", "b.pdf", b"")])
+    assert r.status_code == 422 and "1 von 2 Dateien" in r.text and "nicht übergeben" in r.text
+    c.cookies.set(sprache.COOKIE, "en")
+    r = _post(c, f"{WEG}/text", {"text": "x"})
+    assert "could not be handed to the assistant right now" in r.text
+
+
+@pytest.mark.parametrize("kopf", [{"sec-fetch-site": "same-origin"}, {"sec-fetch-site": "none"},
+                                  {"sec-fetch-site": "SAME-ORIGIN"}, {}], ids=["same_origin", "none", "gross", "ohne"])
+def test_hochladen_eigene_seite_kommt_durch(c, d, kopf):
+    """Fix-Welle M5: nur cross-site wird vor dem Lesen abgewiesen; same-origin, none und ohne Kopf legen ab."""
+    r = _hochladen(c, [("datei", "a.pdf", PDF)], kopf=kopf)
+    assert r.status_code == 303 and r.headers["location"] == f"{SEITE}?unterlagen=abgelegt#unterlagen"
+    assert [x[1] for x in d["abgelegt"]] == ["a.pdf"] and len(d["lesen"]) == 1
 
 
 def test_englische_worte_klar(c, d):
