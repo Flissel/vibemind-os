@@ -55,6 +55,8 @@ PULT_ROUTEN = [
     ("get", "/api/pult/chat/verlauf?mandant=alpha"),
     ("post", "/api/pult/chat/bitten"),
     ("post", f"/api/pult/chat/bitten/{BID}/stoppen?mandant=firma-a"),
+    ("get", "/api/pult/chat/merkzettel?mandant=alpha"),
+    ("post", "/api/pult/chat/merkzettel/anlegen"),
 ]
 ARBEITER_ROUTEN = [
     ("post", "/api/chat/arbeiter/bitten/naechster"),
