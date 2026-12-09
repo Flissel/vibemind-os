@@ -48,7 +48,7 @@ MELDUNGEN = ("bestaetigt", "abgelehnt", "neu_planen", "gespeichert", "unveraende
 # Saetze der Datenbank, die eine Person hier erreichen: Satzanfang -> Schluessel (?fehler=..., Text f_db_...)
 DB_SAETZE = {"Zeitraum schliesst Beitraege aus": "zeitraum", "Kampagne ist abgeschlossen oder abgesagt": "vorbei",
              "Kampagne ist nicht in Planung": "nicht_in_planung", "Datum liegt in der Vergangenheit": "vergangen"}
-NOCH_IM_KALENDER = ("geplant", "verschoben")       # bestaetigte Beitraege, die ein Ablehnen nicht absagt
+NOCH_IM_KALENDER = ("geplant", "verschoben")       # bestaetigte Beitraege (Ablehnen sagt sie seit 109 mit ab)
 SATZ_MAX = 300
 FORM_GRENZE = 32 * 1024    # "Kampagne bearbeiten" schickt alle Felder mit; ein Umlaut kostet kodiert 6 Bytes
 
@@ -92,8 +92,10 @@ TEXTE = {
         "f_art_kontakt": "Art der Kontakte",
         "nur_sales": "Stufen und Art gelten nur für die Zielgruppe „Sales-Kontakte“.",
         "m_bestaetigt": "Kampagne bestätigt. Neu fest geplante Beiträge: {n}.",
-        "m_abgelehnt": "Kampagne abgesagt. Offene Vorschläge sind gestrichen; schon bestätigte Beiträge stehen "
-                       "weiter im Kalender.",
+        "m_abgelehnt": "Kampagne abgesagt. Abgesagte Beiträge: {n}. Erledigte Beiträge bleiben stehen.",
+        "rueckfrage_absagen": "Das sagt auch die schon bestätigten Beiträge ab: {m}. Erledigte Beiträge bleiben "
+                              "stehen.",
+        "ja_absagen": "Ja, Kampagne absagen",
         "m_neu_planen": "Der Agent plant die Kampagne neu. Offene Vorschläge sind gestrichen.",
         "m_gespeichert": "Kampagne gespeichert.",
         "m_unveraendert": "Nichts geändert.",
@@ -153,8 +155,9 @@ TEXTE = {
         "f_art_kontakt": "Kind of contacts",
         "nur_sales": "Stages and kind only apply to the audience “Sales contacts”.",
         "m_bestaetigt": "Campaign confirmed. Newly planned items: {n}.",
-        "m_abgelehnt": "Campaign cancelled. Open suggestions were removed; items you already confirmed stay in the "
-                       "calendar.",
+        "m_abgelehnt": "Campaign cancelled. Cancelled items: {n}. Completed items stay.",
+        "rueckfrage_absagen": "This also cancels the items you already confirmed: {m}. Completed items stay.",
+        "ja_absagen": "Yes, cancel campaign",
         "m_neu_planen": "The agent is planning the campaign again. Open suggestions were removed.",
         "m_gespeichert": "Campaign saved.",
         "m_unveraendert": "Nothing changed.",
@@ -262,7 +265,8 @@ def _meldung(k: Kontext, kid: str) -> str:
         return ""
     n = q.get("n") or ""
     zahl = int(n) if n.isascii() and n.isdigit() and len(n) <= 5 else 0
-    return f'<p class="erfolg">{e(k.t(TEXTE, "m_" + ok, n=zahl) if ok == "bestaetigt" else k.t(TEXTE, "m_" + ok))}</p>'
+    mit_zahl = ok in ("bestaetigt", "abgelehnt")
+    return f'<p class="erfolg">{e(k.t(TEXTE, "m_" + ok, n=zahl) if mit_zahl else k.t(TEXTE, "m_" + ok))}</p>'
 
 
 def _chip(k: Kontext, st: str) -> str:
@@ -321,11 +325,22 @@ def entscheidung_html(k: Kontext, kp: dict, kid: str) -> str:
            '<input type="hidden" name="wahl" value="neu_planen">'
            + _feld(k, "was_anders", f'<textarea name="wunsch" rows="3" maxlength="{WUNSCH_MAX}"></textarea>')
            + f'<p><button type="submit">{e(k.t(TEXTE, "neu_planen"))}</button></p></form></details>')
+    m = sum(1 for b in kp.get("beitraege") or [] if isinstance(b, dict) and b.get("status") in NOCH_IM_KALENDER)
+
+    def mit_absage(schluessel: str, *knoepfe: str) -> str:
+        """Ablehnen/Absagen sagt auch bestaetigte Beitraege ab (109): gibt es welche, fragt ein Aufklapper nach."""
+        if not m:
+            return form(*knoepfe, _knopf(k, "ablehnen", schluessel, True))
+        return ((form(*knoepfe) if knoepfe else "")
+                + f'<details class="aufklapp"><summary>{e(k.t(TEXTE, schluessel))}</summary>'
+                  f'<form method="post" action="{ziel}" class="editor">{_plan._csrf()}'
+                  f'<p>{e(k.t(TEXTE, "rueckfrage_absagen", m=m))}</p>'
+                  f'<p>{_knopf(k, "ablehnen", "ja_absagen")}</p></form></details>')
     if st == "vorschlag":
-        teile = [form(_knopf(k, "bestaetigen", "bestaetigen"), _knopf(k, "ablehnen", "ablehnen", True)), neu]
+        teile = [mit_absage("ablehnen", _knopf(k, "bestaetigen", "bestaetigen")), neu]
     elif st == "in_planung":
         teile = [f'<p>{e(k.t(TEXTE, "agent_plant"))}</p>',
-                 form(_knopf(k, "bestaetigen", "nicht_warten", True), _knopf(k, "ablehnen", "ablehnen", True))]
+                 mit_absage("ablehnen", _knopf(k, "bestaetigen", "nicht_warten", True))]
     elif st in ("geplant", "laeuft"):
         weiter, text = ("laeuft", "laeuft") if st == "geplant" else ("abgeschlossen", "abschliessen")
         offen = sum(1 for b in kp.get("beitraege") or [] if isinstance(b, dict) and b.get("status") == "vorschlag")
@@ -335,7 +350,7 @@ def entscheidung_html(k: Kontext, kp: dict, kid: str) -> str:
                   f'<input type="hidden" name="zurueck_kampagne" value="{e(kid)}">'
                   f'<button type="submit">{e(k.t(TEXTE, text))}</button></form>')
         knoepfe = [_knopf(k, "bestaetigen", "offene_bestaetigen", n=offen)] if offen else []
-        teile = [status + form(*knoepfe, _knopf(k, "ablehnen", "absagen", True)), neu]
+        teile = [status + mit_absage("absagen", *knoepfe), neu]
     else:
         return ""
     teile[0] = f'<div class="kp-knoepfe">{teile[0]}</div>'
@@ -343,8 +358,9 @@ def entscheidung_html(k: Kontext, kp: dict, kid: str) -> str:
 
 
 def noch_im_kalender_html(k: Kontext, kp: dict) -> str:
-    """Auf einer abgesagten Kampagne: bestaetigte Beitraege bleiben im Kalender (Ablehnen sagt nur Vorschlaege
-    ab). Ein Verweis fuehrt in den Monat des ersten davon; abgesagt wird dort, einzeln."""
+    """Auf einer abgesagten Kampagne: bestaetigte Beitraege, die noch im Kalender stehen (seit 109 sagt Absagen sie
+    mit ab; das trifft Kampagnen, die vorher abgesagt wurden). Ein Verweis fuehrt in den Monat des ersten davon;
+    abgesagt wird dort, einzeln."""
     bleiben = [b for b in kp.get("beitraege") or [] if isinstance(b, dict) and b.get("status") in NOCH_IM_KALENDER]
     if not bleiben:
         return ""
@@ -559,7 +575,7 @@ async def entscheiden(request: Request) -> Response:
     if wahl not in WAHLEN:
         return _zurueck(kid, satz=tx(s, "f_wahl"))
     if wahl == "ablehnen" and kp.get("status") == "abgesagt":
-        return _zurueck(kid, "abgelehnt")         # zweiter Klick: schon getan, was gewollt war
+        return _zurueck(kid, "abgelehnt", n=0)    # zweiter Klick: schon getan, was gewollt war
     try:
         wunsch = _text(form.get("wunsch"), s, WUNSCH_MAX, "f_wunsch_laenge", False) if wahl == "neu_planen" else ""
     except _plan.Abgelehnt as f:
@@ -568,10 +584,11 @@ async def entscheiden(request: Request) -> Response:
         antwort = await run_in_threadpool(daten.kampagne_entscheiden, firma, kid, wahl, wunsch)
     except daten.DatenFehler as f:
         return _daten_fehler(s, kid, f)
-    if wahl != "bestaetigen":
-        return _zurueck(kid, "abgelehnt" if wahl == "ablehnen" else "neu_planen")
-    n = antwort.get("bestaetigt") if isinstance(antwort, dict) else None
-    return _zurueck(kid, "bestaetigt", n=n if isinstance(n, int) and not isinstance(n, bool) and n >= 0 else 0)
+    if wahl == "neu_planen":
+        return _zurueck(kid, "neu_planen")
+    ok, feld = ("bestaetigt", "bestaetigt") if wahl == "bestaetigen" else ("abgelehnt", "abgesagt")
+    n = antwort.get(feld) if isinstance(antwort, dict) else None
+    return _zurueck(kid, ok, n=n if isinstance(n, int) and not isinstance(n, bool) and n >= 0 else 0)
 
 
 def aenderung_lesen(form: dict, alt: dict, s: str) -> dict:

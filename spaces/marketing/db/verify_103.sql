@@ -221,10 +221,12 @@ BEGIN
   EXCEPTION WHEN raise_exception THEN IF SQLERRM <> 'Kampagne unbekannt' THEN RAISE; END IF;
   END;
 
-  -- ablehnen: Kampagne abgesagt, offene Vorschlaege abgesagt
+  -- ablehnen: Kampagne abgesagt, offene Vorschlaege abgesagt. Die Zahl ist mindestens 1: vor 109 nur der
+  -- Vorschlag, ab 109 auch die bestaetigten Beitraege (verify_103 gilt vor und nach 109).
   b5 := marketing.kampagne_beitrag(k1, current_date + 8, 'aktion', 'Gutscheinaktion', '', 'agent');
   r := marketing.kampagne_entscheiden(k1, 'ablehnen', NULL);
-  IF r <> '{"status": "abgesagt", "bestaetigt": 0, "abgesagt": 1}'::jsonb
+  IF r->>'status' IS DISTINCT FROM 'abgesagt' OR (r->>'bestaetigt') IS DISTINCT FROM '0'
+     OR coalesce((r->>'abgesagt')::int, 0) < 1
      OR (SELECT status FROM marketing.kampagnen WHERE id = k1) <> 'abgesagt'
      OR (SELECT status FROM marketing.kampagnen_plan WHERE id = b5) <> 'abgesagt' THEN
     RAISE EXCEPTION '103.5: ablehnen falsch: %', r; END IF;

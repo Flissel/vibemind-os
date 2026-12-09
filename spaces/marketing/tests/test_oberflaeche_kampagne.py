@@ -215,8 +215,12 @@ def test_seite_geplant(c, a):
     status = formulare(t, f"{PLAN}/kampagne/status")
     assert status == [{"csrf": huelle.csrf_marke(), "id": K1, "status": "laeuft", "zurueck_kampagne": K1}]
     assert ">Läuft jetzt</button>" in t and "Neu planen lassen" in t
-    assert 'value="ablehnen" class="leise">Absagen</button>' in t
+    # drei bestaetigte Beitraege: Absagen fragt erst nach (Nachtrag 09.12.)
+    assert 'value="ablehnen" class="leise">Absagen</button>' not in t
+    assert '<details class="aufklapp"><summary>Absagen</summary>' in t
+    assert "Das sagt auch die schon bestätigten Beiträge ab: 3. Erledigte Beiträge bleiben stehen." in t
     assert "Offene Vorschläge bestätigen" not in t and "Kampagne bestätigen" not in t
+    assert len(formulare(t, f"{SEITE}/entscheiden")) == 2        # Rueckfrage und Neu planen, kein leeres Formular
 
 
 def test_seite_geplant_mit_nachgereichtem_vorschlag(c, a):
@@ -500,22 +504,78 @@ def test_ablehnen_einer_schon_abgesagten_kampagne_ist_erfolg(c, a):
     """B3: der zweite Klick auf Ablehnen/Absagen zeigt die Absage, keine rote Zeile, und ruft nichts."""
     a.kp = winteraktion("abgesagt")
     r = _post(c, f"{SEITE}/entscheiden", {**_csrf(), "wahl": "ablehnen"})
-    assert r.status_code == 303 and r.headers["location"] == f"{kampagne.pfad(K1)}?ok=abgelehnt"
+    assert r.status_code == 303 and r.headers["location"] == f"{kampagne.pfad(K1)}?ok=abgelehnt&n=0"
     assert "kampagne_entscheiden" not in a.namen()
     t = _knoepfe(c.get(r.headers["location"], headers=H).text)
-    assert '<p class="erfolg">Kampagne abgesagt.' in t and 'class="fehler"' not in t
+    assert '<p class="erfolg">Kampagne abgesagt. Abgesagte Beiträge: 0.' in t and 'class="fehler"' not in t
     for wahl in ("bestaetigen", "neu_planen"):          # nur Ablehnen ist schon getan
         _post(c, f"{SEITE}/entscheiden", {**_csrf(), "wahl": wahl})
     assert a.namen().count("kampagne_entscheiden") == 2
 
 
-def test_absage_meldung_sagt_was_im_kalender_bleibt(c, a):
-    """A2: Ablehnen sagt nur Vorschlaege ab; bestaetigte Beitraege bleiben, und das sagt die Meldung."""
-    t = c.get(f"{SEITE}?ok=abgelehnt", headers=H).text
-    assert ("Kampagne abgesagt. Offene Vorschläge sind gestrichen; schon bestätigte Beiträge stehen weiter im "
-            "Kalender.") in t and "Davon wird nichts umgesetzt" not in t
-    t = c.get(f"{SEITE}?ok=abgelehnt", headers=EN).text
-    assert "Campaign cancelled. Open suggestions were removed; items you already confirmed stay in the calendar." in t
+def test_absage_meldung_nennt_die_zahl_aus_der_antwort(c, a):
+    """Nachtrag 09.12.: Absagen sagt auch bestaetigte Beitraege ab; die Meldung nennt die Zahl der Datenbank."""
+    a.entscheide = [{"status": "abgesagt", "bestaetigt": 0, "abgesagt": 4}]
+    r = _post(c, f"{SEITE}/entscheiden", {**_csrf(), "wahl": "ablehnen"})
+    assert r.status_code == 303 and r.headers["location"] == f"{kampagne.pfad(K1)}?ok=abgelehnt&n=4"
+    t = c.get(r.headers["location"], headers=H).text
+    assert ('<p class="erfolg">Kampagne abgesagt. Abgesagte Beiträge: 4. Erledigte Beiträge bleiben stehen.</p>'
+            in t) and "stehen weiter im Kalender" not in t
+    t = c.get(r.headers["location"], headers=EN).text
+    assert '<p class="erfolg">Campaign cancelled. Cancelled items: 4. Completed items stay.</p>' in t
+
+
+@pytest.mark.parametrize("antwort", [{}, {"abgesagt": "drei"}, {"abgesagt": True}, {"abgesagt": -1}])
+def test_abgesagt_nur_als_zahl(c, a, antwort):
+    a.entscheide = [antwort]
+    r = _post(c, f"{SEITE}/entscheiden", {**_csrf(), "wahl": "ablehnen"})
+    assert r.status_code == 303 and r.headers["location"].endswith("?ok=abgelehnt&n=0")
+
+
+@pytest.mark.parametrize("status", ["vorschlag", "in_planung", "geplant", "laeuft"])
+@pytest.mark.parametrize("staende, m", [(("geplant", "verschoben", "vorschlag"), 2), (("geplant", "erledigt",
+                                                                                         "abgesagt"), 1)])
+def test_absagen_fragt_nach_wenn_bestaetigte_beitraege_da_sind(c, a, status, staende, m):
+    a.kp = winteraktion(status)
+    for b, st in zip(a.kp["beitraege"], staende):
+        b["status"] = st
+    wort = "Absagen" if status in ("geplant", "laeuft") else "Ablehnen"
+    t = _knoepfe(c.get(SEITE, headers=H).text)
+    assert f'value="ablehnen" class="leise">{wort}</button>' not in t
+    assert f'<details class="aufklapp"><summary>{wort}</summary>' in t
+    assert f"Das sagt auch die schon bestätigten Beiträge ab: {m}. Erledigte Beiträge bleiben stehen." in t
+    assert t.count('name="wahl" value="ablehnen"') == 1 and 'value="ablehnen">Ja, Kampagne absagen</button>' in t
+    assert all(f["csrf"] == huelle.csrf_marke() for f in formulare(t, f"{SEITE}/entscheiden"))
+    assert "Bestätigen versendet nichts und bestellt nichts." in t
+    t = _knoepfe(c.get(SEITE, headers=EN).text)
+    wort_en = "Cancel campaign" if status in ("geplant", "laeuft") else "Decline"
+    assert f'<details class="aufklapp"><summary>{wort_en}</summary>' in t
+    assert f"This also cancels the items you already confirmed: {m}. Completed items stay." in t
+    assert 'value="ablehnen">Yes, cancel campaign</button>' in t
+    assert a.nichts_geschrieben()
+
+
+@pytest.mark.parametrize("status", ["vorschlag", "in_planung", "geplant", "laeuft"])
+@pytest.mark.parametrize("beitrag", ["vorschlag", "erledigt", "abgesagt"])
+def test_ohne_bestaetigte_beitraege_der_einfache_knopf(c, a, status, beitrag):
+    a.kp = winteraktion(status)
+    for b in a.kp["beitraege"]:
+        b["status"] = beitrag
+    wort = "Absagen" if status in ("geplant", "laeuft") else "Ablehnen"
+    t = _knoepfe(c.get(SEITE, headers=H).text)
+    assert f'value="ablehnen" class="leise">{wort}</button>' in t
+    assert "Das sagt auch die schon bestätigten Beiträge ab" not in t and "Ja, Kampagne absagen" not in t
+
+
+def test_rueckfrage_schickt_ablehnen(c, a):
+    a.kp["beitraege"][0]["status"] = "geplant"
+    t = _knoepfe(c.get(SEITE, headers=H).text)
+    rueckfrage = t.split('<details class="aufklapp"><summary>Ablehnen</summary>', 1)[1].split("</details>", 1)[0]
+    assert f'action="{SEITE}/entscheiden"' in rueckfrage and "<textarea" not in rueckfrage
+    a.entscheide = [{"status": "abgesagt", "bestaetigt": 0, "abgesagt": 3}]
+    r = _post(c, f"{SEITE}/entscheiden", {**formulare(rueckfrage, f"{SEITE}/entscheiden")[0], "wahl": "ablehnen"})
+    assert r.status_code == 303 and r.headers["location"].endswith("?ok=abgelehnt&n=3")
+    assert a.aufruf("kampagne_entscheiden") == ("kampagne_entscheiden", "probe_103", K1, "ablehnen", "")
 
 
 def test_abgesagte_kampagne_nennt_bestaetigte_beitraege(c, a):
@@ -831,7 +891,13 @@ def test_woerterbuch():
             "sagt": ("sagt:", "says:"), "streichen": ("Streichen", "Remove"),
             "offene_bestaetigen": ("Offene Vorschläge bestätigen ({n})", "Confirm open suggestions ({n})"),
             "dein_wunsch": ("Dein Wunsch", "Your wish"),
-            "nicht_warten": ("Nicht warten: so bestätigen", "Don't wait: confirm as is")}
+            "nicht_warten": ("Nicht warten: so bestätigen", "Don't wait: confirm as is"),
+            "m_abgelehnt": ("Kampagne abgesagt. Abgesagte Beiträge: {n}. Erledigte Beiträge bleiben stehen.",
+                            "Campaign cancelled. Cancelled items: {n}. Completed items stay."),
+            "rueckfrage_absagen": ("Das sagt auch die schon bestätigten Beiträge ab: {m}. Erledigte Beiträge "
+                                   "bleiben stehen.",
+                                   "This also cancels the items you already confirmed: {m}. Completed items stay."),
+            "ja_absagen": ("Ja, Kampagne absagen", "Yes, cancel campaign")}
     for schluessel, (d, e_) in fest.items():
         assert (de[schluessel], en[schluessel]) == (d, e_), schluessel
     worte_de = ["neu", "recherchiert", "qualifiziert", "kontaktiert", "geantwortet", "Termin", "gewonnen", "verloren"]
