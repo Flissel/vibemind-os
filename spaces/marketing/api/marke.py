@@ -687,6 +687,8 @@ def marke_loeschen_vorschau(mandant: str | None = None, x_pult_key: str | None =
             f"OR EXISTS (SELECT 1 FROM marketing.video_auftraege WHERE mandant = {k} "
             "AND status IN ('in_arbeit', 'bilder_laufen')) "
             f"OR EXISTS (SELECT 1 FROM marketing.marken_auftraege WHERE mandant = {k} AND status = 'in_arbeit') "
+            # 107 (gemeinsamer Chat) sperrt auch, solange eine Bitte der Firma in Arbeit ist
+            f"OR EXISTS (SELECT 1 FROM marketing.chat_bitten WHERE mandant = {k} AND status = 'in_arbeit') "
             "OR EXISTS (SELECT 1 FROM marketing.video_szenen s JOIN marketing.video_werke w ON w.auftrag = s.auftrag "
             f"WHERE w.mandant = {k} AND s.vergeben_bis > now()) "
             "OR EXISTS (SELECT 1 FROM marketing.video_hf_clips h JOIN marketing.video_werke w ON w.auftrag = h.auftrag "

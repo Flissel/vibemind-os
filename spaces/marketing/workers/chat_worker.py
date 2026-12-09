@@ -1513,6 +1513,7 @@ def main() -> None:
     if not basis or not schluessel:
         raise SystemExit("MARKETING_BILD_URL/MARKETING_BILD_KEY fehlen in Vibemind_V1/.env")
     from spaces.marketing.workers import marken_arbeiter, wissen_arbeiter   # importieren dieses Modul selbst
+    from spaces.marketing.workers import bereich_arbeiter                  # importiert dieses Modul selbst
     api = ChatApi(basis, schluessel)
     marke = marken_arbeiter.MarkenApi(basis, schluessel)
     abgleich = marken_arbeiter.Abgleich()                    # erster Schritt = Abgleich beim Start
@@ -1520,6 +1521,8 @@ def main() -> None:
     stopp = threading.Event()
     faeden = [marken_starten(marke, abgleich, marken_arbeiter.ein_durchlauf, stopp),
               wissen_starten(marken_arbeiter.MarkenApi(basis, schluessel), wissen_arbeiter.ein_durchlauf, stopp),
+              bereich_arbeiter.bereich_starten(bereich_arbeiter.BittenApi(basis, schluessel),
+                                               bereich_arbeiter.ein_durchlauf, stopp),
               *editor_starten(api, ein_durchlauf, stopp)]
     try:
         _warten(stopp)
