@@ -64,7 +64,10 @@ TEXTE = {
         "l_auftraege_1": "1 offener Auftrag wird geschlossen (nicht gelöscht)",
         "l_auftraege_n": "{n} offene Aufträge werden geschlossen (nicht gelöscht)",
         "l_endgueltig": "Das lässt sich nicht zurückholen.",
-        "l_dateien": "Bild- und Videodateien bleiben auf dem Server liegen, gehören danach aber keiner Marke mehr.",
+        "l_dateien": "Bild- und Videodateien bleiben auf dem Server. Danach kann jede Marke sie auswählen, nur die "
+                     "Logos nicht.",
+        "l_dateien_gesperrt": "Bild- und Videodateien blieben auf dem Server. Danach könnte jede Marke sie auswählen, "
+                              "nur die Logos nicht.",
         "l_verteiler": "Diese Marke hat noch einen Verteiler mit Empfängern. Solange es ihn gibt, lässt sie sich "
                        "nicht löschen.",
         "l_laeuft": "Für diese Marke läuft gerade noch Arbeit, zum Beispiel ein Reel, eine Folge oder der "
@@ -104,7 +107,9 @@ TEXTE = {
         "l_auftraege_1": "1 open task will be closed (not deleted)",
         "l_auftraege_n": "{n} open tasks will be closed (not deleted)",
         "l_endgueltig": "This cannot be undone.",
-        "l_dateien": "Image and video files stay on the server, but no longer belong to any brand.",
+        "l_dateien": "Image and video files stay on the server. Afterwards every brand can pick them, except the logos.",
+        "l_dateien_gesperrt": "Image and video files would stay on the server. Afterwards every brand could pick them, "
+                              "except the logos.",
         "l_verteiler": "This brand still has a mailing list with recipients. As long as it exists, the brand cannot "
                        "be deleted.",
         "l_laeuft": "Work is still running for this brand, for example a reel, an episode or the assistant. You can "
@@ -296,7 +301,8 @@ async def loeschen_html(k: Kontext, marke_id: str) -> str:
                  + "".join(f"<li>{e(p)}</li>" for p in punkte) + "</ul>")
     if not sperren:                                           # gesperrt: nichts zu bereuen, kein Satz dazu
         teile.append(f'<p><strong>{e(k.t(TEXTE, "l_endgueltig"))}</strong></p>')
-    teile.append(f'<p class="meta">{e(k.t(TEXTE, "l_dateien"))}</p>')
+    # Dateien ohne Zuordnung gelten als Gemeinsam (api/medien_mandant.py): jede Marke sieht sie, Logos nicht
+    teile.append(f'<p class="meta">{e(k.t(TEXTE, "l_dateien_gesperrt" if sperren else "l_dateien"))}</p>')
     if sperren:
         teile.append(zurueck)
     else:

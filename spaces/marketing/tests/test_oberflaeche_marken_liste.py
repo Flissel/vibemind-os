@@ -389,8 +389,13 @@ def test_texte_beider_sprachen():
 # --- Task 6: Marke loeschen mit Bestaetigungsseite ------------------------------------------------------------
 
 LOESCHEN = f"{SEITE}/loeschen"
+# Dateien ohne Zuordnung sind "Gemeinsam" und fuer jede Marke waehlbar (api/medien_mandant.py); Logos bleiben ueber
+# ihren Dateinamen verborgen
 PFLICHT_SAETZE = ("Das lässt sich nicht zurückholen.",
-                  "Bild- und Videodateien bleiben auf dem Server liegen, gehören danach aber keiner Marke mehr.")
+                  "Bild- und Videodateien bleiben auf dem Server. Danach kann jede Marke sie auswählen, nur die Logos "
+                  "nicht.")
+DATEIEN_GESPERRT = ("Bild- und Videodateien blieben auf dem Server. Danach könnte jede Marke sie auswählen, nur die "
+                    "Logos nicht.")
 
 
 def _bestaetigung(mid: str) -> str:
@@ -491,6 +496,9 @@ def _gesperrter_wortlaut(haupt: str) -> None:
     """Gesperrt (V4): "Das würde verschwinden:", kein Satz zur Endgueltigkeit; die Aufzaehlung bleibt."""
     assert "<p>Das würde verschwinden:</p>" in haupt and "Das verschwindet:" not in haupt
     assert PFLICHT_SAETZE[0] not in haupt and 'class="loeschen-liste"' in haupt
+    # der Satz zu den Dateien im Konjunktiv wie die Ueberschrift
+    assert DATEIEN_GESPERRT in haupt and PFLICHT_SAETZE[1] not in haupt
+    assert "keiner Marke mehr" not in haupt
 
 
 def test_loeschseite_bei_verteiler_ohne_formular(c, d):
@@ -512,6 +520,7 @@ def test_loeschseite_bei_laufendem_auftrag_ohne_formular(c, d):
 def test_loeschseite_ungesperrt_unveraenderter_wortlaut(c, d):
     haupt = _main(c.get(_bestaetigung("beta"), headers=H).text)
     assert "<p>Das verschwindet:</p>" in haupt and "würde" not in haupt and PFLICHT_SAETZE[0] in haupt
+    assert PFLICHT_SAETZE[1] in haupt and DATEIEN_GESPERRT not in haupt and "keiner Marke mehr" not in haupt
 
 
 @pytest.mark.parametrize("mid", ["erfunden", "", "a%22%3E%3Cb%3E"])
@@ -544,7 +553,13 @@ def test_loeschseite_englisch(c, d):
     haupt = _main(c.get(_bestaetigung("beta"), headers=H).text)
     assert "<h2>Delete Muster Werkstatt</h2>" in haupt and "Delete for good" in haupt and "Never mind" in haupt
     assert "2 open tasks will be closed (not deleted)" in haupt and "This cannot be undone." in haupt
+    assert "Image and video files stay on the server. Afterwards every brand can pick them, except the logos." \
+        in haupt
     assert ">Delete</a>" in _zeile(c.get(LISTE, headers=H).text, "beta")
+    d["sperre"] = {"verteiler": True}
+    haupt = _main(c.get(_bestaetigung("beta"), headers=H).text)
+    assert "Image and video files would stay on the server. Afterwards every brand could pick them, except the " \
+           "logos." in haupt and "no longer belong" not in haupt
 
 
 @pytest.mark.parametrize("getippt", ["Muster Werkstatt", "  Muster   Werkstatt ", "Muster\tWerkstatt"])
