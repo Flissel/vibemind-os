@@ -562,15 +562,38 @@ def marke_einrichtung_abbrechen(payload: dict = Body(...), x_pult_key: str | Non
     return {"ok": True}
 
 
+EINZIGE_AKTIVE = ("Die einzige aktive Marke lässt sich nicht löschen; lege zuerst eine andere an und schließe ihre "
+                  "Einrichtung ab")
+_WAHRHEIT = ("t", "f", "true", "false")
+
+
+def _nicht_die_einzige_aktive(m: str) -> None:
+    """Eine lesende Abfrage, genau eine Zeile: ist m aktiv, ist eine andere aktiv? m aktiv und keine andere -> 422.
+    Fail closed: scheitert die Abfrage oder ist ein Wert kein lesbarer Wahrheitswert, 503 (nie weiter zum Loeschen)."""
+    k = lit(m)
+    z = _lesen_einer(lambda:
+        f"SELECT EXISTS (SELECT 1 FROM marketing.mandanten WHERE id = {k} AND aktiv IS TRUE) AS aktiv, "
+        f"EXISTS (SELECT 1 FROM marketing.mandanten WHERE id <> {k} AND aktiv IS TRUE) AS andere_aktiv")
+    werte = [z.get(f) for f in ("aktiv", "andere_aktiv")] if isinstance(z, dict) else [None, None]
+    if not all(isinstance(w, bool) or (isinstance(w, str) and w.strip().lower() in _WAHRHEIT) for w in werte):
+        raise HTTPException(503, _NICHT_ERREICHBAR)
+    if _wahr(werte[0]) and not _wahr(werte[1]):
+        raise HTTPException(422, EINZIGE_AKTIVE)
+
+
 @pult_router.post("/marke/loeschen")
 def marke_loeschen(payload: dict = Body(...), x_pult_key: str | None = Header(None)):
     """Marke endgueltig loeschen (094, Betreiber 28.10.2026): `bestaetigung` muss die Kennung woertlich
     wiederholen. Die DB lehnt Marken mit Verteiler und mit laufenden Auftraegen ab (422 mit Grund) und
-    liefert die Zahl geloeschter Zeilen je Tabelle."""
+    liefert die Zahl geloeschter Zeilen je Tabelle.
+    Seit 09.12. (Task 6): die einzige aktive Marke loescht sie nicht (422). Ohne aktive Marke zeigt die
+    Marketing-Oberflaeche nur "keine Firma" und kein Formular geht mehr, auch "Neue Marke" nicht. Eine unbekannte
+    Marke ist nicht aktiv; ueber sie entscheidet wie bisher die DB."""
     _schluessel(x_pult_key)
     m = _mandant_pflicht(payload.get("mandant"))
     von = _von(payload)
     bestaetigung = str(payload.get("bestaetigung") or "").strip()
+    _nicht_die_einzige_aktive(m)
     zeile = _schreiben(lambda: f"SELECT marketing.pult_mandant_loeschen({lit(m)}, {lit(bestaetigung)}, "
                                f"{lit(von)}) AS ergebnis")
     return {"ok": True, "geloescht": zeile["ergebnis"]}

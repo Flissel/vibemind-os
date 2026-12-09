@@ -1671,16 +1671,20 @@ def test_abschliessen_und_abbrechen(umg):
     assert len(f.sql) == n
 
 
+ANDERE_AKTIV = [{"aktiv": True, "andere_aktiv": True}]      # Pruefung "einzige aktive Marke?" vor dem Loeschen
+
+
 def test_marke_loeschen(umg):
     """094 (Betreiber 28.10.2026): endgueltig loeschen mit woertlicher Bestaetigung; die Regeln
     (Verteiler, laufende Auftraege) setzt die DB durch, ihre Ablehnung ist 422 mit Grund."""
     f, _, c = umg
-    f.antworten.append([{"ergebnis": {"inhalte": 2, "mandant": "probe_gmbh"}}])
+    f.antworten += [ANDERE_AKTIV, [{"ergebnis": {"inhalte": 2, "mandant": "probe_gmbh"}}]]   # erst die Pruefung
     r = c.post("/api/pult/marke/loeschen", headers=H,
                json={"mandant": "probe_gmbh", "von": "Anna", "bestaetigung": "probe_gmbh"})
     assert r.status_code == 200 and r.json()["ok"] is True
     assert "marketing.pult_mandant_loeschen('probe_gmbh', 'probe_gmbh', 'Anna')" in f.sql[-1]
-    f.fehler += [_db_fehler("Marke versendet ueber einen Laden (Verteiler {sales}) - erst den Verteiler leeren")]
+    f.antworten += [ANDERE_AKTIV]
+    f.fehler += [None, _db_fehler("Marke versendet ueber einen Laden (Verteiler {sales}) - erst den Verteiler leeren")]
     r = c.post("/api/pult/marke/loeschen", headers=H,
                json={"mandant": "vibemind", "von": "Anna", "bestaetigung": "vibemind"})
     assert r.status_code == 422 and r.json()["detail"].startswith("Marke versendet")
@@ -2034,3 +2038,70 @@ def test_loeschen_vorschau_raeumt_nur_auf(umg):
     for sql in f.sql:
         assert "DELETE" not in sql.upper() and "UPDATE" not in sql.upper()
         assert "pult_mandant_loeschen" not in sql
+
+
+# ─── Loeschen: die einzige aktive Marke bleibt (Task 6, Fix-Runde 1) ─────
+# Ohne aktive Marke zeigt die Marketing-Oberflaeche nur "keine Firma" und kein Formular geht mehr. Die Regel steht
+# deshalb in der Pult-Route selbst, nicht nur auf der Bestaetigungsseite.
+
+EINZIGE = "Die einzige aktive Marke lässt sich nicht löschen; lege zuerst eine andere an und schließe ihre " \
+          "Einrichtung ab"
+LOESCH_BODY = {"mandant": "probe_gmbh", "von": "Anna", "bestaetigung": "probe_gmbh"}
+GELOESCHT = [{"ergebnis": {"inhalte": 0, "mandant": "probe_gmbh"}}]
+
+
+def _keine_loeschung(f):
+    assert not any("pult_mandant_loeschen" in sql for sql in f.sql), f.sql
+
+
+@pytest.mark.parametrize("zeile", [{"aktiv": True, "andere_aktiv": False}, {"aktiv": "t", "andere_aktiv": "f"}])
+def test_marke_loeschen_einzige_aktive_422(umg, zeile):
+    f, _, c = umg
+    f.antworten += [[zeile], GELOESCHT]
+    r = c.post("/api/pult/marke/loeschen", headers=H, json=LOESCH_BODY)
+    assert r.status_code == 422 and r.json()["detail"] == EINZIGE
+    _keine_loeschung(f)
+    # eine Abfrage, nur lesend: diese Marke aktiv? eine andere aktiv?
+    assert len(f.sql) == 1
+    sql = _flach(f.sql[0])
+    assert "id = 'probe_gmbh'" in sql and "id <> 'probe_gmbh'" in sql and "marketing.mandanten" in sql
+    assert "DELETE" not in sql.upper() and "UPDATE" not in sql.upper()
+
+
+@pytest.mark.parametrize("zeile", [
+    {"aktiv": True, "andere_aktiv": True},          # aktiv, eine andere bleibt aktiv
+    {"aktiv": "f", "andere_aktiv": "t"},            # nicht aktiv (Einrichtung, abgebrochen, ruht) neben einer aktiven
+    {"aktiv": False, "andere_aktiv": False},        # nicht aktiv und gar keine aktive: aendert nichts an der Lage
+])
+def test_marke_loeschen_erlaubt(umg, zeile):
+    f, _, c = umg
+    f.antworten += [[zeile], GELOESCHT]
+    r = c.post("/api/pult/marke/loeschen", headers=H, json=LOESCH_BODY)
+    assert r.status_code == 200 and r.json()["ok"] is True
+    assert len(f.sql) == 2 and "marketing.pult_mandant_loeschen('probe_gmbh', 'probe_gmbh', 'Anna')" in f.sql[1]
+
+
+def test_marke_loeschen_unbekannte_marke_entscheidet_die_db(umg):
+    """Unbekannt ist nicht aktiv: die Pruefung haelt nicht auf, die DB-Funktion antwortet wie bisher."""
+    f, _, c = umg
+    f.antworten += [[{"aktiv": False, "andere_aktiv": True}]]
+    f.fehler += [None, _db_fehler("Unbekannter Mandant")]
+    r = c.post("/api/pult/marke/loeschen", headers=H, json=LOESCH_BODY)
+    assert r.status_code == 422 and r.json()["detail"] == "Unbekannter Mandant"
+
+
+@pytest.mark.parametrize("fall", ["db_weg", "keine_zeile", "aktiv_unlesbar", "andere_unlesbar"])
+def test_marke_loeschen_pruefung_scheitert_503(umg, fall):
+    """Fail closed: scheitert die Pruefung oder ist sie unlesbar, wird nie geloescht."""
+    f, _, c = umg
+    if fall == "db_weg":
+        f.fehler += [RuntimeError("db weg")]
+    elif fall == "keine_zeile":
+        f.antworten += [[]]
+    else:
+        f.antworten += [[{"aktiv": None if fall == "aktiv_unlesbar" else True,
+                          "andere_aktiv": "vielleicht" if fall == "andere_unlesbar" else True}]]
+    f.antworten += [GELOESCHT]
+    r = c.post("/api/pult/marke/loeschen", headers=H, json=LOESCH_BODY)
+    assert r.status_code == 503 and r.json()["detail"] == "Marketing-Datenbank nicht erreichbar"
+    _keine_loeschung(f)
