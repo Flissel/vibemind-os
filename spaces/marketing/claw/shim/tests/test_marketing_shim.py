@@ -1025,6 +1025,51 @@ class _HandlerAttrappe(shim.Handler):
         self.gesendet.append((status, body))
 
 
+def _ohne_mcp(monkeypatch) -> list[str]:
+    """find_spec meldet das Paket mcp als fehlend; andere Namen gehen an das echte find_spec."""
+    echt = shim.importlib.util.find_spec
+    gefragt: list[str] = []
+
+    def find_spec(name, *a, **kw):
+        if name == "mcp":
+            gefragt.append(name)
+            return None
+        return echt(name, *a, **kw)
+    monkeypatch.setattr(shim.importlib.util, "find_spec", find_spec)
+    return gefragt
+
+
+def test_chat_ohne_mcp_im_python_der_tuer_ist_sauberer_fehler(monkeypatch):
+    """Ohne MARKETING_CHAT_MCP_PYTHON startet der Werkzeug-Server mit dem Python der Tuer. Fehlt dort mcp, startete
+    er nie und die Runde endete als "fertig" ohne Werkzeuge: stattdessen scheitert nur diese Anfrage (502), ohne
+    CLI und ohne Buchung im Budget."""
+    monkeypatch.delenv("MARKETING_CHAT_MCP_PYTHON", raising=False)
+    gefragt = _ohne_mcp(monkeypatch)
+    aufrufe, gebucht = [], []
+    monkeypatch.setattr(shim, "run_claude", lambda **kw: aufrufe.append(kw) or {"result": "x"})
+    monkeypatch.setattr(shim, "budget_buchen", lambda *a: gebucht.append(a))
+    with pytest.raises(shim.ShimError):
+        shim.chat_runde({"marketing_chat": _chat()})
+    assert gefragt == ["mcp"]
+    h = _HandlerAttrappe()
+    h._antworten(_chat_body(), _chat_body()["messages"], "claude-code", None, time.monotonic())
+    assert [s for s, _ in h.gesendet] == [502] and h.gesendet[0][1]["error"]["type"] == "shim_error"
+    assert aufrufe == [] and gebucht == []
+    # ungueltige Felder bleiben 400 (vor der Pruefung des Pakets)
+    with pytest.raises(shim.ShimEingabeFehler):
+        shim.chat_runde({"marketing_chat": _chat(firma="Alpha")})
+    # Anfragen ohne das Feld fragen nicht nach mcp
+    gefragt.clear()
+    assert shim.chat_runde({"messages": []}) is None and gefragt == []
+
+
+def test_chat_mit_eigenem_mcp_python_prueft_das_paket_nicht(monkeypatch):
+    monkeypatch.setenv("MARKETING_CHAT_MCP_PYTHON", r"C:\erfunden\python.exe")
+    gefragt = _ohne_mcp(monkeypatch)
+    assert shim.chat_runde({"marketing_chat": _chat()})["firma"] == "alpha"
+    assert gefragt == []
+
+
 def test_chat_modul_nicht_ladbar_ist_sauberer_fehler(monkeypatch):
     monkeypatch.setattr(shim, "_CHAT_CACHE", {})
 

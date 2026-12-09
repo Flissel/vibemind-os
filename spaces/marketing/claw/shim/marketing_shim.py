@@ -303,7 +303,25 @@ def chat_runde(body: dict) -> dict | None:
     # Der Bezug geht als JSON in die Umgebung des Servers; die Seite schickt ihn bereits geprueft und klein.
     if len(json.dumps(bezug, ensure_ascii=False).encode("utf-8")) > modul["bereiche"].BEZUG_MAX_BYTES:
         raise ShimEingabeFehler("marketing_chat: bezug zu gross")
+    _chat_python()                      # fehlt mcp: ShimError (502) vor der CLI, ohne Buchung im Budget
     return {"firma": firma, "bereich": bereich, "bezug": bezug, "bitte": bitte, "quelle": quelle}
+
+
+def _chat_python() -> str:
+    """Python des Werkzeug-Servers: MARKETING_CHAT_MCP_PYTHON, sonst der Interpreter der Tuer. Im zweiten Fall muss
+    dort das Paket mcp liegen, sonst startet der Server nie und die Runde endete still ohne Werkzeuge -> ShimError
+    (nur diese Anfrage scheitert, wie bei einem nicht ladbaren Werkzeug-Modul)."""
+    eigener = os.environ.get("MARKETING_CHAT_MCP_PYTHON", "").strip()
+    if eigener:
+        return eigener
+    try:
+        vorhanden = importlib.util.find_spec("mcp") is not None
+    except (ImportError, ValueError):
+        vorhanden = False
+    if not vorhanden:
+        sys.stderr.write("chat tools unavailable: package mcp missing in the door's python\n")
+        raise ShimError("chat tools unavailable (mcp missing)")
+    return sys.executable
 
 
 def _chat_server(chat: dict) -> tuple[dict[str, Any], list[str]]:
@@ -313,7 +331,7 @@ def _chat_server(chat: dict) -> tuple[dict[str, Any], list[str]]:
     modul = _chat_module()
     werkzeuge = modul["werkzeuge"]
     spec = {
-        "command": os.environ.get("MARKETING_CHAT_MCP_PYTHON", "").strip() or sys.executable,
+        "command": _chat_python(),
         "args": ["-m", _CHAT_MODUL],
         "env": {
             "MK_CHAT_FIRMA": chat["firma"],
