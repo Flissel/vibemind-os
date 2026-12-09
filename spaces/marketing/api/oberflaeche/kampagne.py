@@ -50,7 +50,7 @@ DB_SAETZE = {"Zeitraum schliesst Beitraege aus": "zeitraum", "Kampagne ist abges
              "Kampagne ist nicht in Planung": "nicht_in_planung", "Datum liegt in der Vergangenheit": "vergangen"}
 NOCH_IM_KALENDER = ("geplant", "verschoben")       # bestaetigte Beitraege, die ein Ablehnen nicht absagt
 SATZ_MAX = 300
-FORM_GRENZE = 16 * 1024    # "Kampagne bearbeiten" schickt alle Felder mit; ein Umlaut kostet kodiert 6 Bytes
+FORM_GRENZE = 32 * 1024    # "Kampagne bearbeiten" schickt alle Felder mit; ein Umlaut kostet kodiert 6 Bytes
 
 TEXTE = {
     "de": {
@@ -464,6 +464,9 @@ async def bauen(k: Kontext, kid: str | None = None) -> tuple[str, str]:
     if not _gehoert(kp, k.firma):
         k.request.state.kampagne_weg = True        # seite_route macht daraus 404
         raise daten.DatenFehler("abgelehnt", k.t(TEXTE, "f_weg"))
+    # Seitenbezug fuer den gemeinsamen Chat, nur fuer eine gefundene Kampagne dieser Firma (kid ist kanonisch)
+    k.chat = {"bereich": "plan", "kampagne": kid,
+              "titel": _plan.chat_titel(kp.get("name")) or k.t(TEXTE, "titel")}
     st = str(kp.get("status") or "")
     offen = st not in VORBEI
     zahlen = None

@@ -129,6 +129,32 @@ def test_plan_zeigt_formulare_und_neuen_hinweis(c, a):
     assert "Bestätigen oder absagen direkt am Eintrag" in r.text
 
 
+@pytest.mark.parametrize("anfrage, kopf, monat, titel", [
+    ("?monat=2026-12", {}, "2026-12", "Kampagnenplan Dezember 2026"),
+    ("?monat=2030-03", {"Accept-Language": "en"}, "2030-03", "Campaign plan March 2030"),
+    ("?monat=kaputt", {}, None, None),
+])
+def test_plan_chat_bezug_ist_der_gezeigte_monat(c, a, monkeypatch, anfrage, kopf, monat, titel):
+    """Seitenbezug fuer den gemeinsamen Chat: genau der gezeigte Monat als JJJJ-MM, Titel in der Seitensprache."""
+    gesehen: list = []
+    echt = huelle.seite
+
+    def seite(k, *w, **kw):
+        gesehen.append(k)
+        return echt(k, *w, **kw)
+    monkeypatch.setattr(huelle, "seite", seite)
+    assert c.get(f"{PLAN}{anfrage}", headers={**H, **kopf}).status_code == 200
+    (k,) = gesehen
+    chat = k.chat
+    assert chat["bereich"] == "plan" and set(chat) == {"bereich", "titel", "monat"}
+    assert re.fullmatch(r"\d{4}-\d{2}", chat["monat"])
+    assert 0 < len(chat["titel"]) <= 80 and not re.search(r"[\x00-\x1f\x7f-\x9f]", chat["titel"])
+    if monat is None:       # ungueltiger Monat: die Seite zeigt den heutigen, der Bezug auch
+        heute = date.today()
+        monat, titel = f"{heute.year:04d}-{heute.month:02d}", None
+    assert chat["monat"] == monat and (titel is None or chat["titel"] == titel)
+
+
 def test_plan_neuer_eintrag_vorgabe_ist_monatsanfang(c, a):
     r = c.get(f"{PLAN}?monat=2030-05", headers=H)
     werte = formularwerte(r.text, f"{PLAN}/anlegen")

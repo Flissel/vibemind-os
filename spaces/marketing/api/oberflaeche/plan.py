@@ -16,6 +16,7 @@ den Eintrag bzw. die Kampagne; ein Eintrag wird ueber sein bisheriges Datum gefu
 auf, wenn ihn inzwischen jemand anders verschoben hat."""
 from __future__ import annotations
 
+import unicodedata
 import urllib.parse
 import uuid
 from datetime import date, timedelta
@@ -40,6 +41,7 @@ KERN_KURZ = 140
 ZIELGRUPPEN = ("sales", "oeffentlich", "verteiler")
 VON = "Betreiber (Marketing-Reiter)"
 TITEL_MAX, NOTIZ_MAX, NAME_MAX, ZIEL_MAX = 120, 1000, 120, 2000
+CHAT_TITEL_MAX = 80         # Seitenbezug fuer den gemeinsamen Marketing-Chat (k.chat)
 
 TEXTE = {
     "de": {
@@ -191,6 +193,12 @@ TEXTE = {
 
 def tx(s: str, schluessel: str, **werte) -> str:
     return huelle._sprache.text(TEXTE, s, schluessel, **werte)
+
+
+def chat_titel(text) -> str:
+    """Titel fuer den Seitenbezug des Chats: Steuerzeichen werden Leerzeichen, Leerraum einfach, hoechstens 80."""
+    sauber = "".join(" " if unicodedata.category(z) == "Cc" else z for z in str(text or ""))
+    return " ".join(sauber.split())[:CHAT_TITEL_MAX].rstrip()
 
 
 def monat_lesen(roh: str | None, heute: date | None = None) -> date:
@@ -441,6 +449,9 @@ async def bauen(k: Kontext) -> tuple[str, str]:
     gewaehlt = [p for p in sichtbar if art is None or _art(p) == art]
     vorschlaege = sum(1 for p in eintraege if p.get("status") == "vorschlag")
     monat_name = k.t(TEXTE, "monat", name=k.t(TEXTE, f"m_{erster.month}"), jahr=erster.year)
+    # Seitenbezug fuer den gemeinsamen Chat (die Chat-Leiste liest k.chat; bis dahin ohne Wirkung)
+    k.chat = {"bereich": "plan", "monat": f"{erster.year:04d}-{erster.month:02d}",
+              "titel": chat_titel(f'{k.t(TEXTE, "titel")} {monat_name}')}
 
     # wartet nichts, steht der Satz dazu oben in „Wartet auf dich“
     unter = (f'<p class="meta">{e(k.t(TEXTE, "vorschlaege", n=vorschlaege))}</p>' if vorschlaege else "")

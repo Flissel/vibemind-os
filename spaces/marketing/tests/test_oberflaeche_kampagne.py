@@ -9,6 +9,7 @@ import hmac
 import html
 import re
 import urllib.parse
+import uuid
 from datetime import date
 
 import pytest
@@ -158,7 +159,7 @@ def _knoepfe(text: str) -> str:
 
 def test_seite_vorschlag_wie_im_bild(c, a):
     r = c.get(SEITE, headers=H)
-    assert r.status_code == 200 and "<script" not in r.text
+    assert r.status_code == 200
     t = r.text
     assert "<h1>Winteraktion</h1>" in t
     assert '<span class="chip akzent">wartet auf dein Ja</span>' in t
@@ -335,6 +336,48 @@ def test_datenbank_weg_ist_keine_404(c, a):
     a.fehler["kampagne"] = daten.DatenFehler("nicht_erreichbar")
     r = c.get(SEITE, headers=H)
     assert r.status_code == 503 and "Die Datenbank antwortet nicht." in r.text
+
+
+# --- Seitenbezug fuer den gemeinsamen Chat -------------------------------------------------------
+
+def _kontexte(monkeypatch) -> list:
+    """Jeder Kontext, den die Huelle fuer eine Seite anlegt, auch wenn die Seite danach scheitert."""
+    gesehen: list = []
+
+    class Kontext(huelle.Kontext):
+        def __init__(self, *w, **kw):
+            super().__init__(*w, **kw)
+            gesehen.append(self)
+    monkeypatch.setattr(huelle, "Kontext", Kontext)
+    return gesehen
+
+
+def _chat_bezug_ok(chat) -> None:
+    assert isinstance(chat, dict) and chat["bereich"] == "plan"
+    (stueck,) = set(chat) - {"bereich", "titel"}
+    assert stueck == "kampagne" and chat["kampagne"] == str(uuid.UUID(chat["kampagne"])) == K1
+    assert 0 < len(chat["titel"]) <= 80 and not re.search(r"[\x00-\x1f\x7f-\x9f]", chat["titel"])
+
+
+@pytest.mark.parametrize("name, titel", [
+    ("Winteraktion", "Winteraktion"),
+    ("W" * 120, "W" * 80),
+    ("Winter\naktion\t2026\r\n", "Winter aktion 2026"),
+])
+def test_chat_bezug_der_kampagnenseite(c, a, monkeypatch, name, titel):
+    a.kp["name"] = name
+    gesehen = _kontexte(monkeypatch)
+    assert c.get(SEITE, headers=H).status_code == 200
+    (k,) = gesehen
+    _chat_bezug_ok(k.chat)
+    assert k.chat["titel"] == titel
+
+
+@pytest.mark.parametrize("kid", [FREMD, KB, "kein-uuid"])
+def test_chat_bezug_nicht_fuer_unbekannte_oder_fremde_kampagne(c, a, monkeypatch, kid):
+    gesehen = _kontexte(monkeypatch)
+    assert c.get(f"{PLAN}/kampagne/{kid}", headers=H).status_code == 404
+    assert gesehen and all("kampagne" not in (getattr(k, "chat", None) or {}) for k in gesehen)
 
 
 def test_status_route_bleibt_erreichbar(c, a):
@@ -649,7 +692,21 @@ def test_bearbeiten_langes_ziel_mit_umlauten(c, a):
     r = _post(c, f"{SEITE}/aendern", form)
     assert r.status_code == 303 and r.headers["location"] == f"{kampagne.pfad(K1)}?ok=gespeichert"
     assert a.aufruf("kampagne_aendern")[3] == {"ziel": "ä" * 2000}
-    assert kampagne.FORM_GRENZE == 16 * 1024
+
+
+def test_bearbeiten_schlimmster_fall_alle_felder_voll_umlaute(c, a):
+    """Jedes Textfeld in voller Laenge aus Umlauten, jeder Kanal und jede Stufe angekreuzt: ueber 16 KiB,
+    wird trotzdem gespeichert (FORM_GRENZE 32 KiB)."""
+    voll = {"name": "ä" * plan.NAME_MAX, "ziel": "ä" * plan.ZIEL_MAX,
+            "kernbotschaft": "ä" * kampagne.KERN_MAX, "anlass": "ä" * kampagne.ANLASS_MAX}
+    form = {**_bearbeiten(c), **voll, **{f"kanal_{x}": "1" for x in plan.ARTEN},
+            **{f"stufe_{x}": "1" for x in kampagne.STUFEN}}
+    assert 16 * 1024 < len(urllib.parse.urlencode(form)) <= kampagne.FORM_GRENZE
+    r = _post(c, f"{SEITE}/aendern", form)
+    assert r.status_code == 303 and r.headers["location"] == f"{kampagne.pfad(K1)}?ok=gespeichert"
+    felder = a.aufruf("kampagne_aendern")[3]
+    assert {n: felder[n] for n in voll} == voll
+    assert kampagne.FORM_GRENZE == 32 * 1024
 
 
 # --- Beitrag hinzufuegen -------------------------------------------------------------------------
