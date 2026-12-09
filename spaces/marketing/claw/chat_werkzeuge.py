@@ -1,0 +1,241 @@
+"""Werkzeug-Server je Chat-Runde (Spec 2026-12-08-marketing-chat-gemeinsam-design.md Abschnitt 5 und 6).
+
+Die Tuer (`claw/shim/marketing_shim.py`) startet ihn fuer genau einen Aufruf mit `marketing_chat` als stdio-Server,
+Firma, Bereich, Bezug und Bitte stehen in der Umgebung (MK_CHAT_*). Er meldet nur den Satz des Bereichs
+(`chat.bereiche.satz`) und `uebergeben` an, jeweils mit fest gebundener Firma: das Modell sieht `firma` in keinem
+Schema und kann sie nicht setzen. Was ein Werkzeug anlegt, meldet der Server selbst zur Bitte (`angelegt`), nicht
+das Modell. Schluessel laedt er selbst: die der Arbeiter-Wege wie die Arbeiter (`umgebung_laden`), die der
+Marketing-API fuer `claw.werkzeuge._api` wie `claw/server.py` (`schluessel_laden`, bewusst mit denselben Namen wie
+dort, also ohne die Adresse der API). Sie stehen nie in einer Ausgabe,
+und auf stdout steht nur das Protokoll (Log nach stderr). Rohtext der Marketing-API (HTTP-Rumpf, Netzfehler) geht
+nie an das Modell (`_api_fehler_glaetten`).
+
+Start: python -m spaces.marketing.claw.chat_werkzeuge
+"""
+from __future__ import annotations
+
+import inspect
+import json
+import logging
+import os
+import re
+import sys
+from pathlib import Path
+from typing import Callable
+
+# Startbar als Modul und als Datei (Muster claw/server.py).
+PKG_ROOT = next(p.parent for p in Path(__file__).resolve().parents if p.name == "spaces")
+if str(PKG_ROOT) not in sys.path:
+    sys.path.insert(0, str(PKG_ROOT))
+
+from spaces.marketing.chat.arbeiter_api import ApiFehler, BittenApi  # noqa: E402
+from spaces.marketing.chat.bereiche import BEREICHE, MARKE_HINWEIS, SPERRLISTE, satz, titel  # noqa: E402
+from spaces.marketing.workers.bild_worker import umgebung_laden  # noqa: E402
+
+log = logging.getLogger(__name__)
+
+SERVER = "mkchat"
+UEBERGEBEN = "uebergeben"
+KEINE_ANTWORT = "Das Werkzeug hat gerade nicht geantwortet."
+UEBERGABE_ABGELEHNT = "Die Übergabe wurde abgelehnt."
+PFLICHT = ("MK_CHAT_FIRMA", "MK_CHAT_BEREICH", "MK_CHAT_BEZUG", "MK_CHAT_BITTE")
+
+# Schluessel der Marketing-API, die `claw.werkzeuge._api` nur aus der Umgebung liest. Die Tuer gibt sie dem Server
+# nicht mit; er laedt sie aus derselben Datei und mit demselben Vorrang wie `claw/server.py` (`_load_env_fallback`).
+# Dessen Lader wird nicht importiert: `claw.server` liest beim Import MARKETING_CLAW_MCP_PORT mit int() und kann
+# daran scheitern.
+# Die Namen sind bewusst dieselben, die auch `claw/server.py` fuer `_api` aus der Datei laedt, damit beide Server
+# dieselbe API rufen; die Adresse (MARKETING_API_URL) laedt keiner von beiden aus der Datei, sie kommt aus der
+# Umgebung des Prozesses oder aus der Vorgabe in `claw.werkzeuge._api`.
+API_NAMEN = ("MARKETING_API_KEY", "MARKETING_AGENT_KEY")
+REPO_ROOT = next((p for p in (PKG_ROOT, *PKG_ROOT.parents) if (p / "vibemind-os").is_dir()), PKG_ROOT)
+ENV_DATEI = REPO_ROOT / ".env"
+
+# Fehlertexte aus `claw.werkzeuge._api`: "Marketing-API HTTP <status>: <rumpf>" oder "Marketing-API nicht
+# erreichbar (...)". Nur der Satz einer 400/422-Pruefung (FastAPI `detail` als Text) ist ein Grund fuer den
+# Aufrufer; alles andere wird KEINE_ANTWORT.
+_API_PRAEFIX = "Marketing-API "
+_API_HTTP = re.compile(r"Marketing-API HTTP (\d{3}): (.*)", re.DOTALL)
+_PRUEF_STATUS = ("400", "422")
+_STEUERZEICHEN = re.compile(r"[\x00-\x1f\x7f-\x9f]")
+GRUND_MAX = 200
+
+
+def _keine_antwort() -> dict:
+    return {"ok": False, "fehler": KEINE_ANTWORT}
+
+
+def schluessel_laden(datei: Path | None = None) -> None:
+    """API_NAMEN aus `datei` (Vorgabe ENV_DATEI) nachladen, wenn sie in der Umgebung fehlen oder leer sind; ein
+    gesetzter Wert gewinnt. Wie `claw/server.py`: fehlt nichts oder fehlt die Datei, wird nichts gelesen. Werte
+    stehen nie in einer Ausgabe."""
+    datei = ENV_DATEI if datei is None else datei
+    fehlend = [k for k in API_NAMEN if not os.environ.get(k)]
+    if not fehlend or not datei.exists():
+        return
+    for zeile in datei.read_text(encoding="utf-8", errors="replace").splitlines():
+        zeile = zeile.strip()
+        for k in fehlend:
+            if zeile.startswith(k + "="):
+                os.environ[k] = zeile.split("=", 1)[1].strip().strip('"').strip("'")
+
+
+def _pruefgrund(status: str, rumpf: str) -> str | None:
+    """Der Satz einer 400/422-Pruefung der API (`detail` als Text), ohne Steuerzeichen und gekuerzt; sonst None."""
+    if status not in _PRUEF_STATUS:
+        return None
+    try:
+        detail = json.loads(rumpf).get("detail")
+    except (ValueError, AttributeError):
+        return None
+    if not isinstance(detail, str):
+        return None
+    grund = _STEUERZEICHEN.sub("", detail).strip()[:GRUND_MAX].strip()
+    return grund or None
+
+
+def _api_fehler_glaetten(name: str, ergebnis: dict) -> dict:
+    """Ein Ergebnis ohne `ok`, dessen `fehler` aus der API-Schicht von `claw.werkzeuge` stammt, wird zu einem festen
+    Satz (bei einer 400/422-Pruefung zu deren Grund). Eigene Meldungen der Werkzeuge bleiben. Im Log steht nur der
+    Name des Werkzeugs und die Art des Fehlers."""
+    fehler = ergebnis.get("fehler")
+    if ergebnis.get("ok") is True or not isinstance(fehler, str) or not fehler.startswith(_API_PRAEFIX):
+        return ergebnis
+    treffer = _API_HTTP.fullmatch(fehler)
+    art = f"HTTP {treffer.group(1)}" if treffer else "nicht erreichbar"
+    grund = _pruefgrund(treffer.group(1), treffer.group(2)) if treffer else None
+    log.warning("Werkzeug %s: Marketing-API %s", name, art)
+    return {"ok": False, "fehler": grund or KEINE_ANTWORT}
+
+
+def gebunden(fn: Callable, firma: str, melden: Callable[[dict], None] | None = None) -> Callable:
+    """`fn` mit fest gebundener Firma: gleicher Name, gleiche Doku, Signatur ohne `firma`.
+
+    Wirft `fn` oder liefert es kein Objekt, ist das Ergebnis `{"ok": False, ...}` ohne den Rohtext des Fehlers (im
+    Log steht nur der Typname). Rohtext der Marketing-API wird ein fester Satz (`_api_fehler_glaetten`). Ein
+    Ergebnis mit `ok` und einem Objekt `angelegt` geht an `melden`; scheitert das Melden, bleibt das Ergebnis des
+    Werkzeugs.
+    """
+    name = fn.__name__
+    sig = inspect.signature(fn, eval_str=True)
+    ohne = sig.replace(parameters=[p for n, p in sig.parameters.items() if n != "firma"])
+
+    def werkzeug(**kw):
+        if "firma" in kw:                 # die Firma setzt nie der Aufrufer
+            log.warning("Werkzeug %s: Aufruf mit eigener Firma abgewiesen", name)
+            return _keine_antwort()
+        try:
+            ergebnis = fn(firma=firma, **kw)
+        except Exception as e:  # noqa: BLE001 - jeder Fehler wird ok False, nie der Rohtext
+            log.warning("Werkzeug %s gescheitert (%s)", name, type(e).__name__)
+            return _keine_antwort()
+        if not isinstance(ergebnis, dict):
+            log.warning("Werkzeug %s lieferte kein Objekt (%s)", name, type(ergebnis).__name__)
+            return _keine_antwort()
+        ergebnis = _api_fehler_glaetten(name, ergebnis)
+        angelegt = ergebnis.get("angelegt")
+        if melden is not None and ergebnis.get("ok") is True and isinstance(angelegt, dict):
+            try:
+                melden(angelegt)
+            except Exception as e:  # noqa: BLE001 - das Ergebnis des Werkzeugs bleibt
+                log.warning("Werkzeug %s: Melden von angelegt gescheitert (%s)", name, type(e).__name__)
+        return ergebnis
+
+    werkzeug.__name__ = werkzeug.__qualname__ = name
+    werkzeug.__doc__ = fn.__doc__
+    werkzeug.__module__ = fn.__module__
+    werkzeug.__signature__ = ohne
+    annotationen = {n: p.annotation for n, p in ohne.parameters.items() if p.annotation is not inspect.Parameter.empty}
+    if ohne.return_annotation is not inspect.Signature.empty:
+        annotationen["return"] = ohne.return_annotation
+    werkzeug.__annotations__ = annotationen
+    return werkzeug
+
+
+def namen(bereich: str, quelle: str = "leiste") -> tuple[str, ...]:
+    """Namen der Werkzeuge einer Runde: der Satz des Bereichs, dazu `uebergeben` (nicht in einer Uebergabe-Runde).
+    Unbekannter Bereich -> KeyError."""
+    if bereich not in BEREICHE:
+        raise KeyError(bereich)
+    eigene = tuple(fn.__name__ for fn in satz(bereich) if fn.__name__ not in SPERRLISTE)
+    return eigene if quelle == "uebergabe" else (*eigene, UEBERGEBEN)
+
+
+def _uebergeben_bauen(eigener: str, bitte_id: str, api) -> Callable:
+    """`uebergeben` fuer die Runde der Bitte `bitte_id` im Bereich `eigener`; die Regeln prueft die API."""
+    # keine Ziele mit platz "marke" (Stufe 1, MARKE_HINWEIS); der Verteiler lehnt sie ohnehin ab
+    ziele = [b for b in BEREICHE.values() if b.name not in ("allgemein", eigener) and b.platz != "marke"]
+
+    def uebergeben(bereich: str, bitte: str) -> dict:
+        try:
+            api.uebergeben(bitte_id, bereich, bitte)
+        except ApiFehler as e:
+            log.info("Uebergabe abgelehnt (%s)", e.code)
+            if e.code == 422:
+                return {"ok": False, "fehler": e.grund or UEBERGABE_ABGELEHNT}
+            return _keine_antwort()
+        except Exception as e:  # noqa: BLE001 - nie der Rohtext
+            log.warning("Werkzeug uebergeben gescheitert (%s)", type(e).__name__)
+            return _keine_antwort()
+        return {"ok": True, "hinweis": f"Im Bereich „{titel(bereich, 'de')}“ entsteht jetzt ein Vorschlag; "
+                                       "der Betreiber nimmt ihn dort auf der Seite an."}
+
+    uebergeben.__doc__ = (
+        "Gibt einen Wunsch an einen anderen Bereich weiter, wenn er dort hingehört. Dort entsteht ein Vorschlag, "
+        "den der Betreiber auf der Seite des Bereichs annimmt.\n"
+        "Nutze das höchstens einmal je Antwort.\n"
+        "bereich: einer von " + ", ".join(f"{b.name} ({b.titel['de']})" for b in ziele) + ".\n"
+        "bitte: der Wunsch in ganzen Sätzen, so dass er ohne diese Unterhaltung verständlich ist.\n"
+        + MARKE_HINWEIS)
+    return uebergeben
+
+
+def werkzeuge(firma: str, bereich: str, bitte: str, quelle: str, api) -> list[Callable]:
+    """Die gebundenen Werkzeuge einer Runde in der Reihenfolge von `namen`. `bitte` ist die id der laufenden Bitte;
+    `angelegt` und Uebergaben gehen ueber `api` (BittenApi) nur zu ihr."""
+    fns = {fn.__name__: fn for fn in satz(bereich)}
+
+    def melden(eintrag: dict) -> None:
+        api.angelegt(bitte, eintrag)
+
+    return [_uebergeben_bauen(bereich, bitte, api) if n == UEBERGEBEN else gebunden(fns[n], firma, melden)
+            for n in namen(bereich, quelle)]
+
+
+def _abbrechen(grund: str) -> None:
+    sys.stderr.write(f"{SERVER}: {grund}\n")
+    sys.stderr.flush()
+    raise SystemExit(2)
+
+
+def main() -> None:
+    """Liest MK_CHAT_FIRMA, MK_CHAT_BEREICH, MK_CHAT_BEZUG, MK_CHAT_BITTE (Pflicht) und MK_CHAT_QUELLE (freiwillig,
+    Vorgabe leiste) und startet den stdio-Server. Fehlt etwas oder ist der Bereich unbekannt: Rueckgabewert 2 und
+    eine Zeile auf stderr, kein Werkzeug angemeldet."""
+    angaben = {k: os.environ.get(k, "").strip() for k in PFLICHT}
+    fehlend = [k for k, v in angaben.items() if not v]
+    if fehlend:
+        _abbrechen("es fehlt " + ", ".join(fehlend))
+    firma, bereich, bitte = angaben["MK_CHAT_FIRMA"], angaben["MK_CHAT_BEREICH"], angaben["MK_CHAT_BITTE"]
+    quelle = os.environ.get("MK_CHAT_QUELLE", "").strip() or "leiste"
+    if bereich not in BEREICHE:
+        _abbrechen("unbekannter Bereich")
+    umgebung_laden()
+    schluessel_laden()          # vor den Werkzeugen: sonst antwortet jedes mit HTTP 401
+    basis, schluessel = os.environ.get("MARKETING_BILD_URL", "").strip(), os.environ.get("MARKETING_BILD_KEY", "")
+    if not basis or not schluessel.strip():
+        _abbrechen("es fehlt MARKETING_BILD_URL oder MARKETING_BILD_KEY")
+    liste = werkzeuge(firma, bereich, bitte, quelle, BittenApi(basis, schluessel.strip()))
+
+    from mcp.server.fastmcp import FastMCP
+
+    from spaces.marketing.claw.mcp_huelle import im_thread
+
+    server = FastMCP(SERVER, log_level="WARNING")
+    for fn in liste:
+        server.tool()(im_thread(fn))
+    server.run("stdio")
+
+
+if __name__ == "__main__":
+    main()

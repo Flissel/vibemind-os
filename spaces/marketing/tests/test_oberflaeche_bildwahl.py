@@ -87,7 +87,7 @@ def _post(c, werte):
 
 def test_bildblock_zeigt_vorschau_wahl_und_galerie(c, a):
     r = c.get(EDITOR, headers=H)
-    assert r.status_code == 200 and "<script" not in r.text.lower() and " style=" not in r.text
+    assert r.status_code == 200 and r.text.lower().count("<script") == 2 and " style=" not in r.text
     assert auswahl(r.text) == {"b:bild": "fruehling.jpg"}
     assert optionen(r.text, "b:bild") == BILDER                 # aktuelles Bild steht in der Liste: kein Leereintrag
     assert '<img class="bildchen" src="/oberflaeche/bild/fruehling.jpg?' in r.text
@@ -164,7 +164,7 @@ def test_bilderliste_nicht_lesbar(c, a):
 def test_collage_editor_felder_in_lesereihenfolge(c, a):
     _collage(a)
     r = c.get(EDITOR, headers=H)
-    assert r.status_code == 200 and "<script" not in r.text.lower() and " style=" not in r.text
+    assert r.status_code == 200 and r.text.lower().count("<script") == 2 and " style=" not in r.text
     namen = re.findall(r'name="([tuq]:[a-z]+|hg)"', r.text)
     assert namen == ["hg", "t:titel", "t:text", "q:foto", "t:knopf", "u:knopf"]   # nach y; Formen nie
     assert "Text: Überschrift" in r.text and "Text: Fließtext" in r.text and "Collage: Texte" in r.text

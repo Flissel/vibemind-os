@@ -245,7 +245,7 @@ def test_seite_vorbei_ohne_knoepfe(c, a, status):
     a.kp = winteraktion(status)
     r = c.get(SEITE, headers=H)
     t = _knoepfe(r.text)
-    assert "<button" not in t and "<form" not in t
+    assert "<button" not in t.split('<aside class="chat-leiste"', 1)[0] and "<form" not in t
     assert "Beitrag hinzufügen" not in t and "Kampagne bearbeiten" not in t
     assert "<h1>Winteraktion</h1>" in r.text and t.count("sagt:") == 3
 
@@ -588,7 +588,7 @@ def test_abgesagte_kampagne_nennt_bestaetigte_beitraege(c, a):
     t = _knoepfe(c.get(SEITE, headers=H).text)
     assert "Bestätigte Beiträge stehen noch im Kalender: 2. Dort kannst du sie einzeln absagen." in t
     assert f'<a href="{PLAN}?monat=2026-12">Zum Kalender</a>' in t
-    assert "<form" not in t and "<button" not in t
+    assert "<form" not in t and "<button" not in t.split('<aside class="chat-leiste"', 1)[0]
     t = _knoepfe(c.get(SEITE, headers=EN).text)
     assert "Confirmed items still in the calendar: 2. You can cancel them there one by one." in t
     assert ">Go to the calendar</a>" in t

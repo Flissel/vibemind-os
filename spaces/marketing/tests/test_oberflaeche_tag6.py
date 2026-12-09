@@ -64,7 +64,7 @@ def _verlauf(a, laeuft=False):
 def test_assistent_abschnitt_mit_verlauf(c, a):
     _verlauf(a)
     r = c.get(EDITOR, headers=H)
-    assert r.status_code == 200 and "<script" not in r.text.lower() and " style=" not in r.text
+    assert r.status_code == 200 and r.text.lower().count("<script") == 2 and " style=" not in r.text
     assert "Mach die Überschrift kürzer" in r.text and "Bild fehlt noch" in r.text and "nicht geklappt" in r.text
     assert "intern" not in r.text                                          # nur Chat-Runden
     assert r.text.count(f'action="{EDITOR}/assistent/rueckgaengig"') == 1

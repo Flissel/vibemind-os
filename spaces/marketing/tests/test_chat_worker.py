@@ -1687,6 +1687,12 @@ def test_main_startet_editor_plaetze_marke_und_wissen(monkeypatch):
     monkeypatch.setattr(cw, "marken_starten", marken)
     monkeypatch.setattr(cw, "wissen_starten", wissen)
     monkeypatch.setattr(cw, "editor_starten", editor)
+
+    def bereich(api, ein, stopp, takt_s=cw.TAKT_S):
+        gestartet["bereich"] = (api, ein, stopp, Faden("bereich"))
+        return gestartet["bereich"][3]
+    from spaces.marketing.workers import bereich_arbeiter
+    monkeypatch.setattr(bereich_arbeiter, "bereich_starten", bereich)
     monkeypatch.setattr(cw, "HTTPServer", lambda *a, **kw: type("S", (), {"serve_forever": lambda self: None})())
     monkeypatch.setattr(cw, "_warten", lambda stopp: (_ for _ in ()).throw(Ende()))
     with pytest.raises(Ende):
@@ -1698,6 +1704,7 @@ def test_main_startet_editor_plaetze_marke_und_wissen(monkeypatch):
     assert gestartet["marke"][2].is_set() and gestartet["marke"][2] is gestartet["wissen"][2] is gestartet["editor"][2]
     assert gestartet["marke"][3].gejoint and gestartet["wissen"][3].gejoint
     assert all(f.gejoint for f in gestartet["editor"][4])
+    assert gestartet["bereich"][1] is bereich_arbeiter.ein_durchlauf and gestartet["bereich"][3].gejoint
 
 
 def test_drei_editor_plaetze_laufen_gleichzeitig(monkeypatch):

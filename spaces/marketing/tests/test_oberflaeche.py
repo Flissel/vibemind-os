@@ -23,7 +23,7 @@ FIRMEN = [{"id": "alpha", "name": "Alpha GmbH", "aktiv": True},
           {"id": "ruhend", "name": "Ruhend KG", "aktiv": False}]
 SEITEN = ("/oberflaeche/newsletter", "/oberflaeche/plan", "/oberflaeche/marke", "/oberflaeche/reels",
           "/oberflaeche/podcast")
-MIT_CHAT_LEISTE = ("/oberflaeche/marke",)
+MIT_CHAT_LEISTE = SEITEN
 LOGO = "data:image/png;base64,iVBORw0KGgo="
 
 
