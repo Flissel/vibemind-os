@@ -727,6 +727,33 @@ UNTERLAGE_NICHT_ENTFERNT = "Die Unterlage ließ sich gerade nicht entfernen. Bit
 UNTERLAGE_UNBEKANNT = "Diese Unterlage gibt es bei dieser Marke nicht (mehr)."
 UNTERLAGEN_ZAHL = f"Wähle eine bis {ANHAENGE_MAX} Unterlagen aus."
 _UNTERLAGE_FELDER = ("id", "anzeigename", "art", "groesse", "angelegt_am", "angelegt_von", "gegeben_am")
+# titel je Anhang, wie ihn marketing.pult_unterlagen_geben (108) baut: Steuer- und Formatzeichen (Cc, Cf nach
+# Unicode 15, U+2028/U+2029) fallen weg, Leerraum (Zs) wird ein Leerzeichen, aussen getrimmt, hoechstens 80 Zeichen.
+# Dieselben Bereiche stehen als Regex-Klassen in der Funktion der Datenbank (c_weg, c_leer).
+TITEL_MAX = 80
+_TITEL_WEG_BEREICHE = (
+    (0x01, 0x1F), (0x7F, 0x9F), (0xAD, 0xAD), (0x600, 0x605), (0x61C, 0x61C), (0x6DD, 0x6DD), (0x70F, 0x70F),
+    (0x890, 0x891), (0x8E2, 0x8E2), (0x180E, 0x180E), (0x200B, 0x200F), (0x2028, 0x202E), (0x2060, 0x2064),
+    (0x2066, 0x206F), (0xFEFF, 0xFEFF), (0xFFF9, 0xFFFB), (0x110BD, 0x110BD), (0x110CD, 0x110CD),
+    (0x13430, 0x1343F), (0x1BCA0, 0x1BCA3), (0x1D173, 0x1D17A), (0xE0001, 0xE0001), (0xE0020, 0xE007F))
+_TITEL_LEER_BEREICHE = ((0x20, 0x20), (0xA0, 0xA0), (0x1680, 0x1680), (0x2000, 0x200A), (0x202F, 0x202F),
+                        (0x205F, 0x205F), (0x3000, 0x3000))
+
+
+def _klasse(bereiche) -> str:
+    return "[" + "".join(f"{re.escape(chr(a))}-{re.escape(chr(b))}" for a, b in bereiche) + "]"
+
+
+_TITEL_WEG = re.compile(_klasse(_TITEL_WEG_BEREICHE))
+_TITEL_LEER = re.compile(_klasse(_TITEL_LEER_BEREICHE) + "+")
+
+
+def _unterlage_titel(anzeigename) -> str | None:
+    """titel eines Anhangs aus dem Anzeigenamen (wie pult_unterlagen_geben); bleibt nichts, None (kein Schluessel)."""
+    if not isinstance(anzeigename, str):
+        return None
+    titel = _TITEL_LEER.sub(" ", _TITEL_WEG.sub("", anzeigename)).strip(" ")[:TITEL_MAX].rstrip(" ")
+    return titel or None
 
 
 def _marke_kennung(wert) -> str:
@@ -897,7 +924,8 @@ def marke_unterlage_entfernen(payload: dict = Body(...), x_pult_key: str | None 
 @pult_router.post("/marke/unterlagen/lesen")
 def marke_unterlagen_lesen(payload: dict = Body(...), x_pult_key: str | None = Header(None)) -> dict:
     """Unterlagen dem Assistenten geben: EIN Marken-Auftrag mit dem festen Auftragstext und den Unterlagen als
-    Anhaengen {"art": "bild"|"dokument", "name": <plattenname>} in der Reihenfolge der Auswahl (doppelte einmal).
+    Anhaengen {"art": "bild"|"dokument", "name": <plattenname>, "titel"?: <Anzeigename gesaeubert, _unterlage_titel>}
+    in der Reihenfolge der Auswahl (doppelte einmal).
     Jede Kennung muss der Marke gehoeren (sonst 404); die Anhaenge laufen durch dieselbe Pruefung wie der Marken-
     Chat (_nachricht_und_kontext). Dann EIN Aufruf marketing.pult_unterlagen_geben: die Datenbank baut kontext, legt
     den Auftrag an (pult_marke_anlegen) und setzt gegeben_am in einer Transaktion; ihre Ablehnung (der Assistent
@@ -914,13 +942,16 @@ def marke_unterlagen_lesen(payload: dict = Body(...), x_pult_key: str | None = H
 
     def liste() -> str:
         return ", ".join(f"{lit(i)}::uuid" for i in ids)
-    zeilen = _lesen(lambda: "SELECT id::text AS id, dateiname, art FROM marketing.marken_unterlagen "
+    zeilen = _lesen(lambda: "SELECT id::text AS id, dateiname, art, anzeigename FROM marketing.marken_unterlagen "
                             f"WHERE mandant = {lit(m)} AND id IN ({liste()})")
     je_id = {str(z.get("id")): z for z in zeilen if isinstance(z, dict)}
     if any(not isinstance(je_id.get(i, {}).get("dateiname"), str) for i in ids):
         raise HTTPException(404, UNTERLAGE_UNBEKANNT)
-    anhaenge = [{"art": "bild" if je_id[i].get("art") == "bild" else "dokument", "name": je_id[i]["dateiname"]}
-                for i in ids]
+    anhaenge = []
+    for i in ids:     # wie pult_unterlagen_geben den kontext baut (mit titel): KONTEXT_MAX sieht die echte Groesse
+        titel = _unterlage_titel(je_id[i].get("anzeigename"))
+        anhaenge.append({"art": "bild" if je_id[i].get("art") == "bild" else "dokument", "name": je_id[i]["dateiname"],
+                         **({"titel": titel} if titel else {})})
     # dieselbe Pruefung wie der Marken-Chat; den kontext baut danach die Datenbank genauso (pult_unterlagen_geben)
     nachricht, _ = _nachricht_und_kontext({"nachricht": UNTERLAGEN_AUFTRAG, "kontext": {"anhaenge": anhaenge}})
     zeile = _schreiben(lambda:

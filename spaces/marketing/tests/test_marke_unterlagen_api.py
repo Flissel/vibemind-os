@@ -574,6 +574,53 @@ def test_lesen_baut_anhaenge(umg, monkeypatch):
     assert len(f.sql) == 2
 
 
+def test_lesen_anhaenge_tragen_den_titel_wie_die_datenbank(umg, monkeypatch):
+    """Fix-Welle F2: die Pruefung (KONTEXT_MAX) sieht den kontext so, wie ihn pult_unterlagen_geben baut - mit titel
+    (Anzeigename gesaeubert, hoechstens 80 Zeichen; ohne Rest kein Schluessel)."""
+    f, _, c = umg
+    geprueft = []
+    echt = marke._nachricht_und_kontext
+    monkeypatch.setattr(marke, "_nachricht_und_kontext", lambda p: geprueft.append(p) or echt(p))
+    f.antworten += [[{"id": U1, "dateiname": PDF_PLATTE, "art": "pdf", "anzeigename": "  leit\u200bfaden  2026.pdf"},
+                     {"id": U2, "dateiname": PNG_PLATTE, "art": "bild", "anzeigename": "\u200e\ufeff"}],
+                    [{"ergebnis": AUFTRAG}]]
+    assert _lesen(c, [U1, U2]).status_code == 200
+    assert "anzeigename" in f.sql[0]
+    assert geprueft[0]["kontext"] == {"anhaenge": [
+        {"art": "dokument", "name": PDF_PLATTE, "titel": "leitfaden 2026.pdf"}, {"art": "bild", "name": PNG_PLATTE}]}
+
+
+@pytest.mark.parametrize("anzeige,titel", [
+    ("leitfaden.pdf", "leitfaden.pdf"),
+    ("a" * 200, "a" * 80),
+    ("x" * 79 + " " + "y" * 10, "x" * 79),
+    ("\u00e4" * 79 + "\U0001F600\U0001F600", "\u00e4" * 79 + "\U0001F600"),
+    ("leit\u200bfa\u00adden\u202e\ufeff.pdf", "leitfaden.pdf"),
+    ("leit\u0085faden\u009f.pdf", "leitfaden.pdf"),
+    ("leit\u2028fa\u2029den.pdf", "leitfaden.pdf"),
+    ("leit\U000E0041fa\U000110BDden.pdf", "leitfaden.pdf"),
+    ("  Marken\u00a0\u00a0leit \u2003\u3000 faden  .pdf  ", "Marken leit faden .pdf"),
+    ("\u200b\u200e\ufeff", None),
+    ("   ", None),
+    (None, None),
+    (5, None),
+], ids=["normal", "schnitt_80", "schnitt_leerzeichen", "zeichen_nicht_bytes", "formatzeichen", "c1", "trenner",
+        "ausserhalb_bmp", "leerraum", "nichts_bleibt", "nur_leerzeichen", "none", "zahl"])
+def test_titel_gleiche_faelle_wie_verify_108(anzeige, titel):
+    """Dieselben Faelle wie verify-108 (h): der Spiegel in der API rechnet wie pult_unterlagen_geben."""
+    assert marke._unterlage_titel(anzeige) == titel
+
+
+def test_titel_entfernt_alle_steuer_und_formatzeichen_und_fasst_leerraum():
+    import unicodedata
+    weg = [chr(c) for c in range(1, 0x110000) if unicodedata.category(chr(c)) in ("Cc", "Cf")] + ["\u2028", "\u2029"]
+    assert all(marke._TITEL_WEG.fullmatch(z) for z in weg)
+    leer = [chr(c) for c in range(0x110000) if chr(c).isspace() and not marke._TITEL_WEG.fullmatch(chr(c))]
+    assert all(marke._TITEL_LEER.fullmatch(z) for z in leer) and leer
+    for z in ("a", "\u00e4", "-", ".", "\U0001F600", "\u4e2d"):
+        assert not marke._TITEL_WEG.fullmatch(z) and not marke._TITEL_LEER.fullmatch(z)
+
+
 def test_lesen_doppelte_id_einmal(umg):
     f, _, c = umg
     f.antworten += [[{"id": U1, "dateiname": PDF_PLATTE, "art": "pdf"}], [{"ergebnis": AUFTRAG}]]

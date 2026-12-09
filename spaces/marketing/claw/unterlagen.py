@@ -247,21 +247,22 @@ def text_aus(name: str, roh: bytes) -> str:
 
 
 def unterlagen_text(
-    dateien: list[tuple[str, bytes]], max_zeichen: int = MAX_ZEICHEN
+    dateien: list[tuple[str, bytes]], max_zeichen: int = MAX_ZEICHEN, titel: dict[str, str] | None = None
 ) -> tuple[str, list[str]]:
     """("Unterlage: a.pdf\\n…\\n\\nUnterlage: b.docx\\n…", hinweise).
 
     Ueberlange Summen werden anteilig gekuerzt, jede gekuerzte Unterlage endet auf
-    "[gekürzt]". Dateien ohne Text erscheinen nur als Hinweis.
+    "[gekürzt]". Dateien ohne Text erscheinen nur als Hinweis. titel (Name -> Titel, Unterlagen
+    der Marke) ersetzt den Namen in Kopf und Hinweis; gelesen wird ueber den Namen.
     """
     gelesen: list[tuple[str, str]] = []
     hinweise: list[str] = []
     for name, roh in dateien:
         t = text_aus(name, roh)
         if t:
-            gelesen.append((name, t))
+            gelesen.append(((titel or {}).get(name, name), t))
         else:
-            hinweise.append(f"{name} hat keinen lesbaren Text")
+            hinweise.append(f"{(titel or {}).get(name, name)} hat keinen lesbaren Text")
     koepfe = [f"Unterlage: {name}\n" for name, _ in gelesen]
     frei = max_zeichen - sum(len(k) for k in koepfe) - 2 * max(0, len(gelesen) - 1)
     gesamt = sum(len(t) for _, t in gelesen)
