@@ -458,6 +458,21 @@ def test_werkbank_liste_mit_uebergaben(umg):
     assert d["uebergaben"][0]["thema"] == "Konzept nur-a" and "firma_fehlt" not in d["uebergaben"][0]
 
 
+def test_uebergaben_nur_bekannte_felder(umg):
+    """Erlaubnisliste statt Sperrliste: eine Spalte, die Sales spaeter dazunimmt (etwa Kontaktdaten), geht nicht
+    ungefragt an das Modell. Bleiben: die Felder der Werkbank-Karte und die Konzepttexte."""
+    db, fake, c = umg
+    fake.uebergaben_daten["firma-a"]["uebergaben"] = [{
+        "id": "u1", "erstellt_am": "2026-12-09T10:00:00Z", "alter_s": 120, "thema": "Konzept nur-a", "minuten": "4",
+        "stufen": 3, "szenen": 9, "zielgruppe": "Z", "hook": "Hook", "kernaussage": "K", "abschluss": "A",
+        "fehler": None, "schon_uebergeben": False, "firma_fehlt": False, "mandant": "firma-a", "firma": "firma-a",
+        "kontakt_email": "neu@example.invalid", "telefon": "0000"}]
+    u = _get(c, "/werkbank").json()["uebergaben"]
+    assert u == [{"id": "u1", "alter_s": 120, "thema": "Konzept nur-a", "minuten": "4", "stufen": 3, "szenen": 9,
+                  "zielgruppe": "Z", "hook": "Hook", "kernaussage": "K", "abschluss": "A", "fehler": None,
+                  "schon_uebergeben": False}]
+
+
 def test_werk_mit_gliederung_szenen_und_vorschlag(umg):
     db, fake, c = umg
     w = _get(c, f"/werkbank/{A_WERK}").json()["werk"]

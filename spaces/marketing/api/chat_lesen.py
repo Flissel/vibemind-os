@@ -314,8 +314,15 @@ def _werke(m: str) -> list[dict]:
     return aus
 
 
+# Erlaubnisliste: was die Karte der Werkbank zeigt (api/oberflaeche/werkbank.py, _uebergabe_karte) und die
+# Konzepttexte aus sales.video_uebergaben_fuer_marketing. Eine Spalte, die Sales spaeter dazunimmt (etwa
+# Kontaktdaten), geht so nicht ungefragt an das Modell.
+_UEBERGABE_FELDER = ("id", "thema", "minuten", "stufen", "szenen", "schon_uebergeben", "fehler", "alter_s",
+                     "zielgruppe", "hook", "kernaussage", "abschluss")
+
+
 def _uebergaben(m: str) -> list[dict]:
-    return [{k: v for k, v in z.items() if k not in ("firma_fehlt", "mandant", "firma")}
+    return [{k: z[k] for k in _UEBERGABE_FELDER if k in z}
             for z in _zeilen(_dict(_lesen(daten.uebergaben, m)).get("uebergaben"))]
 
 
