@@ -5,7 +5,10 @@
 //   (span.mk-etikett vor dem Satz) und die Einrueckung der Uebergaben (li.mk-kind) im DOM der Leiste ergaenzen.
 // - Senden (data-senden, X-CSRF) sperrt das Feld nicht: die send-Funktion kommt gleich zurueck, danach wird
 //   schnell gelesen. Takt: 3 s, solange eine Antwort laeuft oder bis 15 s nach dem Senden, sonst 30 s; nach einem
-//   Lesefehler 30 s; gar nicht, solange das Dokument verborgen ist.
+//   Lesefehler 30 s; gar nicht, solange das Dokument verborgen ist. Jeder Abruf bricht nach 15 s ab (haengt er,
+//   zaehlt das als Lesefehler bzw. als "nicht angekommen").
+// - Waehrend eine Bitte unterwegs ist, wird nicht neu gezeichnet (die vorlaeufige Zeile braucht ihre Antwort);
+//   abgelehnte Bitten kennt der Server nicht, die Leiste zeichnet sie mit Grund selbst weiter mit.
 // - Ein- und Ausklappen: Klasse "zu" an .mit-chat, Cookie mk_chat (der Server liest es beim Bauen der Seite).
 // Ohne fremde Quellen, ohne HTML aus Text (nur textContent und DOM-Methoden), ohne Inline-Stil; Texte nur aus den
 // Attributen der Leiste.
@@ -13,7 +16,9 @@
   const SCHNELL_MS = 3000;
   const LANGSAM_MS = 30000;
   const NACH_SENDEN_MS = 15000;
-  const SENDEN_WARTEN_MS = 800;        // so lange wartet send hoechstens auf die Antwort des Servers
+  const SENDEN_WARTEN_MS = 300;        // so lange wartet send hoechstens auf die Antwort des Servers
+  const ABBRUCH_MS = 15000;            // ein Abruf, der so lange nicht fertig ist, wird abgebrochen
+  const FEHLVERSUCHE_MAX = 10;
   const ZIEL_ANFANG = "/oberflaeche/";
   const COOKIE = "mk_chat";
   const COOKIE_REST = "; path=/oberflaeche; max-age=31536000; samesite=lax";
@@ -64,7 +69,8 @@
 
   function marke(status) { return ABGESCHLOSSEN.includes(status) ? status : "angenommen"; }
 
-  function zielOk(ziel) { return ziel.startsWith(ZIEL_ANFANG); }   // nur Seiten dieser Oberflaeche
+  // nur Seiten dieser Oberflaeche
+  function zielOk(ziel) { return ziel.startsWith(ZIEL_ANFANG) && !ziel.includes("..") && !ziel.includes("\\"); }
 
   function paar(z) {
     const p = { satz: z.satz, text: z.text, marke: marke(z.status) };
@@ -75,8 +81,9 @@
     return p;
   }
 
-  function zeichnen(chat, zeilen) {
-    chat.verlauf(zeilen.map(paar));
+  // zeilen aus dem Stand, danach die abgelehnten Bitten dieser Seite ({satz, text, marke: "fehler"})
+  function zeichnen(chat, zeilen, fehlversuche) {
+    chat.verlauf(zeilen.map(paar).concat(fehlversuche));
     const liste = chat.querySelector(".vm-chat-verlauf");
     const reihen = liste ? Array.from(liste.children) : [];
     zeilen.forEach((z, i) => {
@@ -95,6 +102,20 @@
 
   // --- Lesen, Senden, Klappe --------------------------------------------------------------------------------
 
+  // fetch mit Abbruch nach ABBRUCH_MS (auch waehrend der Koerper gelesen wird); {ok, j}, j = null ohne JSON
+  async function abrufen(url, optionen) {
+    const halt = new AbortController();
+    const uhr = setTimeout(() => halt.abort(), ABBRUCH_MS);
+    try {
+      const r = await fetch(url, { ...optionen, credentials: "same-origin", signal: halt.signal });
+      let j = null;
+      try { j = await r.json(); } catch (_) { j = null; }
+      return { ok: r.ok, j };
+    } finally {
+      clearTimeout(uhr);
+    }
+  }
+
   function anschliessen(chat) {
     const a = attribute(chat);
     const leiste = chat.closest(".chat-leiste");
@@ -102,7 +123,10 @@
     const klappe = leiste ? leiste.querySelector(".chat-klappe") : null;
     const punkt = leiste ? leiste.querySelector(".chat-punkt") : null;
 
-    let letzter = null;          // JSON-Text des zuletzt gezeichneten Verlaufs
+    let zeilen = [];             // Zeilen des zuletzt gelesenen Stands
+    let fehlversuche = [];       // abgelehnte Bitten dieser Seite, mit Grund (der Server kennt sie nicht)
+    let gezeichnet = null;       // JSON-Text dessen, was zuletzt erfolgreich gezeichnet wurde
+    let sendungen = 0;           // Bitten, deren Antwort vom Server noch aussteht
     let laeuft = false;
     let fertige = new Set();     // Kennungen abgeschlossener Zeilen im letzten Stand
     let beimEinklappen = null;   // abgeschlossene Kennungen, als eingeklappt wurde (null = offen)
@@ -137,6 +161,22 @@
 
     function weiter() { planen(takt() - (Date.now() - zuletzt)); }
 
+    // Zeichnet Stand und Fehlversuche, wenn sich etwas geaendert hat - nie, waehrend eine Bitte unterwegs ist:
+    // chat.verlauf() nimmt sonst die vorlaeufige Zeile weg, und ihre Antwort (z. B. ein Ablehnungsgrund) ginge ins
+    // Leere. Nach dem Senden wird gleich gelesen und dabei nachgezeichnet. Ein Fehler beim Zeichnen ist kein
+    // Lesefehler; das naechste Lesen versucht es wieder.
+    function auffrischen() {
+      if (sendungen > 0) return;
+      const soll = JSON.stringify([zeilen, fehlversuche]);
+      if (soll === gezeichnet) return;
+      try {
+        zeichnen(chat, zeilen, fehlversuche);
+        gezeichnet = soll;
+      } catch (_) {
+        gezeichnet = null;
+      }
+    }
+
     async function lesen() {
       clearTimeout(wecker);
       wecker = null;
@@ -144,58 +184,64 @@
       if (unterwegs) { nochmal = true; return; }
       unterwegs = true;
       zuletzt = Date.now();
+      let stand = null;
       try {
-        const r = await fetch(a.stand, { headers: { Accept: "application/json" }, credentials: "same-origin",
-                                         cache: "no-store" });
-        if (!r.ok) throw new Error(String(r.status));
-        const stand = ausStand(await r.json());
-        lesefehler = false;
-        if (fehlerZeigt) { chat.status(""); fehlerZeigt = false; }
-        const jetzt = JSON.stringify(stand.zeilen);
-        if (jetzt !== letzter) {
-          letzter = jetzt;
-          zeichnen(chat, stand.zeilen);
-        }
-        laeuft = stand.laeuft;
-        fertige = new Set(stand.zeilen.filter((z) => ABGESCHLOSSEN.includes(z.status)).map((z) => z.kennung));
-        punktZeigen();
+        const { ok, j } = await abrufen(a.stand, { headers: { Accept: "application/json" }, cache: "no-store" });
+        if (ok && j !== null) stand = ausStand(j);
       } catch (_) {
+        stand = null;                                   // Netzfehler oder Abbruch
+      }
+      unterwegs = false;
+      if (stand === null) {
         lesefehler = true;
         fehlerZeigt = true;
         chat.status(a.nichtLesbar);
-      } finally {
-        unterwegs = false;
+      } else {
+        lesefehler = false;
+        if (fehlerZeigt) { chat.status(""); fehlerZeigt = false; }
+        zeilen = stand.zeilen;
+        laeuft = stand.laeuft;
+        fertige = new Set(zeilen.filter((z) => ABGESCHLOSSEN.includes(z.status)).map((z) => z.kennung));
+        auffrischen();
+        punktZeigen();
       }
       if (nochmal) { nochmal = false; planen(0); } else { planen(takt()); }
     }
 
+    // null = angenommen, sonst der Grund (Text des Servers oder data-t-nicht-angekommen)
     async function posten(nachricht) {
       try {
-        const r = await fetch(a.senden, {
-          method: "POST", credentials: "same-origin",
+        const { ok, j } = await abrufen(a.senden, {
+          method: "POST",
           headers: { "Content-Type": "application/json", Accept: "application/json", "X-CSRF": a.csrf },
           body: koerper(nachricht, a),
         });
-        let j = null;
-        try { j = await r.json(); } catch (_) { j = null; }
         const antwort = ausAntwort(j);
-        return r.ok && antwort.angenommen ? null : (antwort.grund || a.nichtAngekommen);
+        return ok && antwort.angenommen ? null : (antwort.grund || a.nichtAngekommen);
       } catch (_) {
-        return a.nichtAngekommen;
+        return a.nichtAngekommen;                       // Netzfehler oder Abbruch
       }
     }
 
     chat.connect({
-      // Kommt sofort zurueck, damit das Feld nicht sperrt: mit der Antwort des Servers, wenn sie schnell da ist,
-      // sonst als "angenommen"; ein spaeter Fehler steht dann in der Statuszeile, und der Verlauf wird neu gelesen.
+      // Kommt nach hoechstens SENDEN_WARTEN_MS zurueck, damit das Feld nicht sperrt: mit der Antwort des Servers,
+      // wenn sie so schnell da ist, sonst als "angenommen". Eine Ablehnung bleibt als Fehlversuch mit Grund im
+      // Verlauf, auch wenn sie erst spaeter kommt; danach wird gleich gelesen und nachgezeichnet.
       send(nachricht) {
         schnellBis = Date.now() + NACH_SENDEN_MS;
+        sendungen += 1;
+        if (!unterwegs) weiter();                       // ab jetzt der schnelle Takt, auch wenn der Server haengt
         let frueh = true;
         const gepostet = posten(nachricht).then((grund) => {
-          if (!frueh && grund) {
-            chat.status(grund);
-            letzter = null;                            // die vorlaeufige Zeile verschwindet beim Neuzeichnen
+          sendungen -= 1;
+          if (grund !== null) {
+            fehlversuche = fehlversuche.concat([{ satz: nachricht, text: grund, marke: "fehler" }])
+              .slice(-FEHLVERSUCHE_MAX);
           }
+          // Spaete Ablehnung: vm-chat hat die vorlaeufige Zeile schon als "angenommen" beantwortet -> gleich neu
+          // zeichnen. Sonst beantwortet vm-chat sie jetzt bzw. hat es getan; nachgezeichnet wird beim Lesen danach
+          // (der frische Stand enthaelt eine angenommene Bitte schon).
+          if (!frueh && grund !== null) auffrischen();
           schnellBis = Date.now() + NACH_SENDEN_MS;
           lesen();
           return grund === null ? { text: "", marke: "angenommen" } : { text: grund, marke: "fehler" };

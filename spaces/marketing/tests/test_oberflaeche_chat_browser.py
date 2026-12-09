@@ -31,7 +31,8 @@ def test_skript_ohne_html_aus_text_ohne_inline_stil_ohne_fremde_quellen():
                      ".style", '"style"', "'style'", "http:", "https:", "localStorage", "import("):
         assert verboten not in js, verboten
     # Kein Text fuer die Seite im Skript: jeder Zeichenkettenwert ist ein Name, eine Adresse oder ein Zeichen
-    texte = re.findall(r'"([^"\\]*)"', js.split("\n", 1)[1])       # ohne die Zeile "use strict"
+    code = re.sub(r"(^|\s)//.*$", "", js.split("\n", 1)[1], flags=re.M)    # ohne "use strict" und Kommentare
+    texte = re.findall(r'"((?:[^"\\\n]|\\.)*)"', code)
     assert not [t for t in texte if " " in t.strip() and not t.startswith("; path=")], texte
 
 
@@ -112,6 +113,37 @@ class Tab:
     def attr(self, name: str) -> str:
         return self.seite.get_attribute("vm-chat", name) or ""
 
+    def zeitraffer(self, faktor: int) -> None:
+        """Vor oeffnen(): jede Wartezeit der Seite (setTimeout) laeuft faktor-mal schneller - Takt, Sendefenster und
+        Abbruch gleichermassen. Nur dieser Test, von aussen eingesetzt; das Skript selbst kennt keinen Testweg."""
+        self.seite.add_init_script(
+            "(() => { const echt = window.setTimeout.bind(window);"
+            f" window.setTimeout = (f, ms, ...r) => echt(f, Math.round((Number(ms) || 0) / {int(faktor)}), ...r);"
+            " })();")
+
+    def festhalten(self, muster: str, methode: str, erste: int | None = None) -> list:
+        """Anfragen auf muster (Regex) mit methode bleiben ohne Antwort (die ersten `erste`, None = alle); die
+        festgehaltenen Routen kommen zurueck (z. B. zum spaeteren fulfill)."""
+        gehalten: list = []
+
+        def weiche(route) -> None:
+            if route.request.method == methode and (erste is None or len(gehalten) < erste):
+                gehalten.append(route)
+            else:
+                route.continue_()
+        self.seite.route(re.compile(muster), weiche)
+        return gehalten
+
+    def letztes(self) -> dict:
+        return self.seite.evaluate(
+            "(() => { const p = [...document.querySelectorAll('vm-chat .vm-chat-paar')].pop();"
+            " const t = p.querySelector('.vm-chat-text'), m = p.querySelector('.vm-chat-marke');"
+            " return {satz: p.querySelector('.vm-chat-satz').textContent, text: t ? t.textContent : '',"
+            " marke: m ? m.dataset.marke : '', etikett: !!p.querySelector('.mk-etikett')}; })()")
+
+    def status(self) -> str:
+        return self.seite.evaluate("document.querySelector('vm-chat .vm-chat-status').textContent")
+
     def csp(self) -> list[str]:
         return list(self.seite.evaluate("window.__csp || []"))
 
@@ -162,8 +194,8 @@ def test_senden_sperrt_das_feld_nicht(tab):
     feld = tab.seite.locator("vm-chat textarea")
     beginn = time.monotonic()
     tab.senden("Was steht im Mai an?")
-    tab.feld_frei(1.0)
-    assert time.monotonic() - beginn < 1.0
+    tab.feld_frei(1.5)
+    assert time.monotonic() - beginn < 1.5           # weit unter den 4 s des Servers: das Feld wartet nicht
     assert feld.input_value() == ""
     letzte = tab.seite.locator("vm-chat .vm-chat-paar").last
     assert "Was steht im Mai an?" in letzte.locator(".vm-chat-satz").inner_text()
@@ -304,3 +336,80 @@ def test_einrichtung_sendet_an_den_alten_weg(tab):
     assert leiste_schau.einrichtung_gesendet() == ["Die Anschrift reiche ich später nach"]
     assert leiste_schau.gesendet() == []                # nicht in den Verlauf der Firma
     assert tab.csp() == [] and tab.fehler == []
+
+
+# --- Fix-Runde 1: haengende Abrufe, Ablehnung waehrend eines Neuzeichnens ---------------------------------------
+
+GRUND = "Es warten schon fünf Bitten."
+
+
+def _ist_fehlversuch(z: dict, satz: str, text: str) -> bool:
+    return z["satz"].endswith(satz) and z["text"] == text and z["marke"] == "fehler" and not z["etikett"]
+
+
+@pytest.mark.browser
+def test_fruehe_ablehnung_ueberlebt_das_neuzeichnen(tab):
+    # Der Server lehnt sofort ab, und der Verlauf hat sich geaendert: das Lesen nach dem Senden zeichnet neu
+    # und darf die Zeile mit dem Grund nicht wegnehmen.
+    tab.oeffnen("/oberflaeche/reels")
+    tab.paare(3)
+    leiste_schau.senden_ablehnen(GRUND)
+    leiste_schau.zeile_anfuegen("Wie lang war der letzte Clip?", "Vierzig Sekunden.")
+    tab.senden("Noch ein Reel bitte")
+    tab.paare(5)
+    assert _ist_fehlversuch(tab.letztes(), "Noch ein Reel bitte", GRUND), tab.letztes()
+    assert "Wie lang war der letzte Clip?" in tab.seite.inner_text("vm-chat .vm-chat-verlauf")
+    tab.seite.wait_for_timeout(3500)                    # ein weiteres Lesen: der Grund bleibt
+    assert tab.seite.locator("vm-chat .vm-chat-paar").count() == 5
+    assert _ist_fehlversuch(tab.letztes(), "Noch ein Reel bitte", GRUND)
+    assert leiste_schau.gesendet() == [] and tab.fehler == []
+
+
+@pytest.mark.browser
+def test_kein_neuzeichnen_solange_eine_bitte_unterwegs_ist(tab):
+    gehalten = tab.festhalten(r".*/oberflaeche/chat$", "POST")
+    tab.oeffnen("/oberflaeche/reels")
+    tab.paare(3)
+    tab.senden("Noch ein Reel bitte")
+    tab.paare(4)
+    leiste_schau.zeile_anfuegen("Wie lang war der letzte Clip?", "Vierzig Sekunden.")
+    n = len(tab.lesen)
+    ende = time.monotonic() + 6
+    while len(tab.lesen) <= n and time.monotonic() < ende:   # die Leiste liest den geaenderten Verlauf ...
+        tab.seite.wait_for_timeout(50)
+    assert len(tab.lesen) > n and len(gehalten) == 1
+    tab.seite.wait_for_timeout(300)
+    assert tab.seite.locator("vm-chat .vm-chat-paar").count() == 4      # ... zeichnet aber nicht neu
+    assert tab.letztes()["satz"].endswith("Noch ein Reel bitte")
+    gehalten[0].fulfill(status=422, content_type="application/json", body=json.dumps({"grund": GRUND}))
+    tab.paare(5)                                        # jetzt: neue Zeile des Servers und der Fehlversuch
+    assert _ist_fehlversuch(tab.letztes(), "Noch ein Reel bitte", GRUND), tab.letztes()
+    assert "Wie lang war der letzte Clip?" in tab.seite.inner_text("vm-chat .vm-chat-verlauf")
+
+
+@pytest.mark.browser
+def test_haengendes_lesen_bricht_ab_und_liest_weiter(tab):
+    tab.zeitraffer(20)                                  # Abbruch 15 s -> 0,75 s, langsamer Takt 30 s -> 1,5 s
+    gehalten = tab.festhalten(r".*/oberflaeche/chat\.json", "GET", erste=1)
+    tab.oeffnen("/oberflaeche/plan")
+    tab.warten("document.querySelector('vm-chat .vm-chat-status').textContent.length > 0", 5)
+    assert tab.status() == tab.attr("data-t-nicht-lesbar") and len(gehalten) == 1
+    assert tab.seite.locator("vm-chat .vm-chat-paar").count() == 0
+    tab.paare(3)                                        # das naechste Lesen gelingt
+    tab.warten("document.querySelector('vm-chat .vm-chat-status').textContent === ''", 5)
+    assert tab.fehler == []
+
+
+@pytest.mark.browser
+def test_haengendes_senden_endet_als_nicht_angekommen(tab):
+    tab.zeitraffer(20)
+    gehalten = tab.festhalten(r".*/oberflaeche/chat$", "POST")
+    tab.oeffnen("/oberflaeche/plan")
+    tab.paare(3)
+    tab.senden("Kommt das an?")
+    tab.feld_frei(1.5)
+    tab.paare(4)
+    tab.warten("[...document.querySelectorAll('vm-chat .vm-chat-paar')].pop()"
+               ".querySelector('.vm-chat-marke').dataset.marke === 'fehler'", 5)
+    assert _ist_fehlversuch(tab.letztes(), "Kommt das an?", tab.attr("data-t-nicht-angekommen")), tab.letztes()
+    assert len(gehalten) == 1 and leiste_schau.gesendet() == [] and tab.fehler == []

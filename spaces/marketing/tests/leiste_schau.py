@@ -68,7 +68,7 @@ def zuruecksetzen() -> None:
         _stand.clear()
         _stand.update({"verlauf": {"alpha": copy.deepcopy(VERLAUF), "beta": []},
                        "einrichtung": copy.deepcopy(EINRICHTUNG_RUNDEN), "bitten": [], "lesen_kaputt": False,
-                       "verzoegerung": 0.0})
+                       "verzoegerung": 0.0, "ablehnen": ""})
 
 
 def gesendet() -> list[dict]:
@@ -93,6 +93,21 @@ def senden_verzoegern(sekunden: float) -> None:
     """Das Anlegen einer Bitte dauert so lange (ein langsamer Server); 0 = sofort."""
     with _sperre:
         _stand["verzoegerung"] = max(0.0, float(sekunden))
+
+
+def senden_ablehnen(grund: str) -> None:
+    """Jede weitere Bitte lehnt der Datenzugang mit diesem Grund ab (422 mit grund); "" = wieder annehmen."""
+    with _sperre:
+        _stand["ablehnen"] = str(grund)
+
+
+def zeile_anfuegen(nachricht: str, antwort: str, mandant: str = "alpha") -> None:
+    """Eine fertige Runde erscheint im Verlauf, als haette ein Bereich sie gerade abgeschlossen."""
+    with _sperre:
+        _stand["verlauf"].setdefault(mandant, []).append({
+            "kennung": f"bitte:{uuid.uuid4()}", "bereich": "reels", "bezug": {"bereich": "reels"}, "quelle": "leiste",
+            "nachricht": nachricht, "antwort": antwort, "hinweise": [], "status": "fertig", "angelegt": [],
+            "eltern": None, "kann": [], "erstellt_am": "2026-12-08T09:10:00+00:00"})
 
 
 def alle_fertig(antwort: str = "Erledigt.") -> None:
@@ -127,9 +142,11 @@ def _anlegen(felder: dict) -> dict:
 
 def _chat_bitte(mandant: str, bezug: object, nachricht: str, quelle: str = "leiste") -> str:
     with _sperre:
-        warten = _stand.get("verzoegerung", 0.0)
+        warten, grund = _stand.get("verzoegerung", 0.0), _stand.get("ablehnen", "")
     if warten:
         time.sleep(warten)                  # laeuft im Threadpool des Servers, wie der echte Datenzugriff
+    if grund:
+        raise daten.DatenFehler("abgelehnt", grund)
     return verteiler.annehmen(_anlegen, mandant, bezug, nachricht, quelle=quelle)
 
 
