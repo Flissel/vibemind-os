@@ -130,3 +130,5 @@ def test_marke_neu_inhalt():
     assert fliess.index("**Webseite zuerst auswerten.**") < fliess.index("**Unterlagen zuerst auswerten.**") \
         < fliess.index("Nennt der Betreiber mehrere Angaben")
     assert "—" not in s.anweisung
+    # die Vermittlerfrage entscheidet der Assistent weder aus der Webseite noch aus den Unterlagen
+    assert "du entscheidest sie nie selbst, auch nicht aus der Webseite und nicht aus den Unterlagen." in fliess

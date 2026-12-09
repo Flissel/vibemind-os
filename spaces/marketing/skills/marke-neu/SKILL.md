@@ -25,7 +25,7 @@ Ein Schritt ist erledigt, sobald seine Felder gefüllt oder bewusst übersprunge
      weil du dich eingetragen hast. Abmelden: {abmeldelink}`
    - Stelle einmal die Frage: „Seid ihr Finanz- oder Versicherungsvermittler?“ Nur bei Ja
      sind Vermittlerangaben nötig. Du stellst die Frage, du entscheidest sie nie selbst,
-     auch nicht aus der Webseite.
+     auch nicht aus der Webseite und nicht aus den Unterlagen.
 3. **Wer und was** - Kurz gesagt, Wer wir sind, Angebote, Zielgruppe, Abgrenzung.
 4. **Aussehen** - Logo (Upload im Chat oder von der Webseite), Akzent-, Zweit-, Grund- und
    Textfarbe, Schriften.

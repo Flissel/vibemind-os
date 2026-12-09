@@ -496,11 +496,13 @@ def _einrichtung_stand(auftrag: dict) -> dict:
     return stand if isinstance(stand, dict) else {}
 
 
-def _pflichtteil_melden(api, aid, auftrag: dict, erg: dict, belege: list[str], hinweise: list[str]) -> None:
+def _pflichtteil_melden(api, aid, auftrag: dict, erg: dict, belege: list[str], hinweise: list[str],
+                        mit_unterlagen: bool = False) -> None:
     """Einrichtung: Pflichtangaben gegen die Belege pruefen und mit dem Stand (uebersprungen, vermittler) an die
-    VM. Lehnt sie mit 422 ab, nur ein Hinweis - der Auftrag laeuft weiter."""
+    VM. Lehnt sie mit 422 ab, nur ein Hinweis - der Auftrag laeuft weiter. mit_unterlagen: unter den Belegen ist
+    gelesener Unterlagen-Text (der Hinweis zu Verworfenem nennt dann die Unterlagen)."""
     pflicht, pflicht_hinweise = ({}, []) if erg["pflichtteil"] is None else einrichtung.pflichtteil_pruefen(
-        erg["pflichtteil"], belege)
+        erg["pflichtteil"], belege, mit_unterlagen=mit_unterlagen)
     hinweise += pflicht_hinweise
     daten: dict = {}
     if pflicht:
@@ -622,8 +624,9 @@ def _chat_mit_spur(api, auftrag: dict, aid: str, spur, fragen_strom, webseite_le
             pflichtteil, _einrichtung_stand(auftrag)), pflichtteil, _einrichtung_stand(auftrag))
     if formular is None:            # Belege fuer Rechtsangaben: Nachricht + gelesene Seiten (Einrichtung und 091)
         belege = [str(auftrag.get("nachricht") or "")] + ([s.text for s in fund.seiten if s.text] if fund else [])
-    if in_einrichtung:              # dazu in der Einrichtung der gelesene Text der Unterlagen (nie Bilder)
-        belege += _unterlagen_belege(unterlagen_text)
+    # dazu in der Einrichtung der gelesene Text der Unterlagen (nie Bilder)
+    unterlagen_belege = _unterlagen_belege(unterlagen_text) if in_einrichtung else []
+    belege += unterlagen_belege
     text_nutzer = marken_prompt.nutzer_text(auftrag, profil, fund, unterlagen_text, bilder, hinweise,
                                             firmenwissen=wissen.text, notizen=wissen.notizen, formular=formular,
                                             einrichtung_stand=stand_text)
@@ -682,7 +685,7 @@ def _chat_mit_spur(api, auftrag: dict, aid: str, spur, fragen_strom, webseite_le
     _quellen_melden(api, aid, gelesen, marken_prompt.quellen_pruefen(websuche), spur)
     pflicht: dict = {}
     if in_einrichtung:
-        _pflichtteil_melden(api, aid, auftrag, erg, belege, hinweise)
+        _pflichtteil_melden(api, aid, auftrag, erg, belege, hinweise, mit_unterlagen=bool(unterlagen_belege))
     elif formular is None and erg["pflichtteil"] is not None:
         # Normaler Chat (091): belegte Pflichtangaben nur als Vorschlag, gespeichert erst mit "Übernehmen"
         pflicht, pflicht_hinweise = einrichtung.pflichtteil_pruefen(erg["pflichtteil"], belege)

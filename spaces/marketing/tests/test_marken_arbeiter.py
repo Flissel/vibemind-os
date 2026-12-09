@@ -1729,7 +1729,7 @@ def test_einrichtung_erfundenes_impressum_nicht_gespeichert():
     assert _lauf(api, Fragen(_einr_antwort(pflichtteil={"impressum": IMPRESSUM}))) == "fertig"
     assert not any("impressum" in (e[2].get("pflichtteil") or {}) for e in api.aufrufe("pflichtteil"))
     (_, _, daten), = api.aufrufe("fertig")
-    assert any(h.startswith("Impressum nicht übernommen") for h in daten["hinweise"])
+    assert "Impressum " + NICHT_BELEGT in daten["hinweise"]        # ohne Unterlage der bisherige Satz
 
 
 def test_einrichtung_impressum_von_gelesener_seite():
@@ -1820,7 +1820,7 @@ def test_chat_erfundenes_impressum_nicht_im_vorschlag():
     assert _lauf(api, Fragen(_einr_antwort(VORSCHLAG, pflichtteil={"impressum": IMPRESSUM}))) == "fertig"
     daten = _gesendet(api)
     assert "pflichtteil" not in daten["vorschlag"]
-    assert any(h.startswith("Impressum nicht übernommen") for h in daten["hinweise"])
+    assert "Impressum " + NICHT_BELEGT in daten["hinweise"]
 
 
 def test_chat_nur_pflichtangaben_ohne_profilvorschlag():
@@ -2071,6 +2071,8 @@ UNT_TEXT_2 = "unt-" + "00112233445566778899aabbccddeeff" + ".txt"
 UNT_TITEL = "Leitfaden Blumenladen"
 LEITFADEN = f"Wir binden Sträuße aus der Region.\nImpressum\n{BL_IMPRESSUM}\nTelefon 0000 000000".encode()
 UNTERLAGEN_TEXT = "Lies diese Unterlagen und übernimm, was zur Marke gehört."    # wie api.marke.UNTERLAGEN_AUFTRAG
+NICHT_BELEGT = "nicht übernommen: steht weder in deiner Nachricht noch auf einer gelesenen Seite"
+NICHT_BELEGT_UNT = NICHT_BELEGT + " noch wörtlich in einer mitgegebenen Unterlage"
 
 
 def _mit_unterlagen(auftrag: dict, *anhaenge: dict) -> dict:
@@ -2102,7 +2104,7 @@ def test_einrichtung_impressum_aus_zweiter_unterlage_und_startnachricht():
     (_, _, daten), = api.aufrufe("pflichtteil")
     assert daten == {"pflichtteil": {"impressum": BL_IMPRESSUM}}
     (_, _, fertig), = api.aufrufe("fertig")
-    assert any(h.startswith("Vermittlerangaben nicht übernommen") for h in fertig["hinweise"])
+    assert "Vermittlerangaben " + NICHT_BELEGT_UNT in fertig["hinweise"]
 
 
 def test_einrichtung_umformuliertes_impressum_aus_unterlage_nicht_gespeichert():
@@ -2111,7 +2113,8 @@ def test_einrichtung_umformuliertes_impressum_aus_unterlage_nicht_gespeichert():
     assert _lauf(api, Fragen(_einr_antwort(pflichtteil={"impressum": anders}))) == "fertig"
     assert api.aufrufe("pflichtteil") == []
     (_, _, daten), = api.aufrufe("fertig")
-    assert any(h.startswith("Impressum nicht übernommen") for h in daten["hinweise"])
+    # der Hinweis nennt die Unterlagen: ihr gelesener Text war in dieser Runde Beleg
+    assert "Impressum " + NICHT_BELEGT_UNT in daten["hinweise"]
 
 
 @pytest.mark.parametrize("anhang, medien", [
@@ -2128,7 +2131,8 @@ def test_einrichtung_impressum_nur_aus_bild_nicht_gespeichert(anhang, medien):
     assert any(t.get("type") == "image_url" for t in fragen.gesehen[0][1][0]["content"])
     assert api.aufrufe("pflichtteil") == []
     (_, _, daten), = api.aufrufe("fertig")
-    assert any(h.startswith("Impressum nicht übernommen") for h in daten["hinweise"])
+    # kein gelesener Unterlagen-Text in dieser Runde: der bisherige Satz
+    assert "Impressum " + NICHT_BELEGT in daten["hinweise"]
 
 
 def test_einrichtung_abgeschnittener_teil_einer_unterlage_ist_kein_beleg():
@@ -2159,6 +2163,16 @@ def test_einrichtung_vermittler_nie_aus_der_unterlagen_runde():
     assert daten == {"stand": {"vermittler": True}}
 
 
+def test_einrichtung_laengere_nachricht_mit_dem_unterlagen_satz_entscheidet_vermittler():
+    """Der Schutz vergleicht auf Gleichheit, nicht auf Enthaltensein: schreibt der Betreiber mehr als den festen
+    Satz, ist es seine Antwort, und die Vermittlerfrage gilt als beantwortet."""
+    nachricht = f"{UNTERLAGEN_TEXT} Und nein, wir vermitteln nichts."
+    api = Api(_mit_unterlagen({**EINR, "nachricht": nachricht}, _leitfaden()), medien={UNT_TEXT: LEITFADEN})
+    assert _lauf(api, Fragen(_einr_antwort(vermittler=False))) == "fertig"
+    (_, _, daten), = api.aufrufe("pflichtteil")
+    assert daten == {"stand": {"vermittler": False}}
+
+
 def test_aktive_marke_unterlage_ist_kein_beleg_wie_bisher():
     """Ausserhalb der Einrichtung aendert sich nichts: im normalen Chat (091) belegen nur Nachricht und gelesene
     Seiten."""
@@ -2167,7 +2181,7 @@ def test_aktive_marke_unterlage_ist_kein_beleg_wie_bisher():
     assert _lauf(api, Fragen(_einr_antwort(VORSCHLAG, pflichtteil={"impressum": BL_IMPRESSUM}))) == "fertig"
     daten = _gesendet(api)
     assert "pflichtteil" not in daten["vorschlag"] and api.aufrufe("pflichtteil") == []
-    assert any(h.startswith("Impressum nicht übernommen") for h in daten["hinweise"])
+    assert "Impressum " + NICHT_BELEGT in daten["hinweise"]          # der bisherige Satz, Unterlagen zaehlen hier nicht
 
 
 def test_einrichtung_unterlagen_nie_im_protokoll(caplog, capsys):

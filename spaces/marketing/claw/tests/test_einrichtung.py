@@ -120,6 +120,22 @@ def test_pflichtteil_erfunden_verworfen():
     assert hinweise[0].startswith("Impressum nicht übernommen")
 
 
+def test_pflichtteil_hinweis_wortlaut_ohne_und_mit_unterlagen():
+    """Ohne Angabe (091, Einrichtung ohne gelesene Unterlage) der bisherige Satz, Byte fuer Byte; mit
+    mit_unterlagen=True (Einrichtung, Unterlagen-Text war Beleg) nennt er die mitgegebenen Unterlagen."""
+    roh = {"impressum": "Erfunden AG", "vermittlerangaben": "D-999"}
+    _, hinweise = pflichtteil_pruefen(roh, ["etwas ganz anderes"])
+    assert hinweise == ["Impressum nicht übernommen: steht weder in deiner Nachricht noch auf einer gelesenen Seite",
+                        "Vermittlerangaben nicht übernommen: steht weder in deiner Nachricht noch auf einer gelesenen "
+                        "Seite"]
+    assert pflichtteil_pruefen(roh, ["etwas ganz anderes"], mit_unterlagen=False)[1] == hinweise
+    _, hinweise = pflichtteil_pruefen(roh, ["etwas ganz anderes"], mit_unterlagen=True)
+    assert hinweise == ["Impressum nicht übernommen: steht weder in deiner Nachricht noch auf einer gelesenen Seite "
+                        "noch wörtlich in einer mitgegebenen Unterlage",
+                        "Vermittlerangaben nicht übernommen: steht weder in deiner Nachricht noch auf einer gelesenen "
+                        "Seite noch wörtlich in einer mitgegebenen Unterlage"]
+
+
 def test_vermittlerangaben_erfunden_verworfen():
     ok, hinweise = pflichtteil_pruefen({"vermittlerangaben": "D-999"}, [])
     assert ok == {} and hinweise[0].startswith("Vermittlerangaben nicht übernommen")
