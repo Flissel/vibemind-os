@@ -281,6 +281,7 @@ def test_kampagne_anlegen_abgewiesen(c, a, aenderung, text):
 
 def test_kampagne_status(c, a):
     # Die Karte hat keine Statuswahl mehr (Kampagnenplan Stufe 1); der Weg nimmt laeuft und abgeschlossen an
+    a.kampagnen[0]["status"] = "geplant"             # nur geplant -> laeuft und laeuft -> abgeschlossen (A3)
     werte = {**_csrf(), "monat": "2026-12", "id": K1}
     r = _post(c, f"{PLAN}/kampagne/status", {**werte, "status": "laeuft"})
     assert r.headers["location"] == f"{PLAN}?monat=2026-12&k_geaendert=1"
@@ -333,7 +334,7 @@ def test_wartet_auf_dich_nennt_vorschlag_kampagne_und_einzelne(c, a):
     assert f'<a href="{kampagne.pfad(K1)}">Winteraktion</a>' in w
     assert "01.12.2026 bis 24.12.2026" in w and "Beiträge: 2" in w
     assert f'<a class="knopf" href="{kampagne.pfad(K1)}">Ansehen</a>' in w
-    assert "1 einzelne Vorschläge in diesem Monat" in w
+    assert "Vorschläge ohne Kampagne in diesem Monat: 1" in w
     assert "Nichts wartet auf eine Bestätigung." not in t
 
 
@@ -344,12 +345,13 @@ def test_wartet_auf_dich_nennt_neue_vorschlaege_geplanter_kampagnen(c, a):
                    _kp(K3, "Sommer", "laeuft", [_b("geplant"), _b("erledigt")])]
     a.plan = [{**p, "kampagne": K2} for p in a.plan]       # kein Vorschlag ohne Kampagne
     w = _wartet(c.get(f"{PLAN}?monat=2026-12", headers=H).text)
-    assert f'<a href="{kampagne.pfad(K2)}">Fruehjahr</a>' in w and "1 neue Vorschläge" in w
-    assert "Planung" not in w and "Sommer" not in w and "einzelne" not in w and "Ansehen" not in w
+    assert f'<a href="{kampagne.pfad(K2)}">Fruehjahr</a>' in w and "Neue Vorschläge: 1" in w
+    assert "Planung" not in w and "Sommer" not in w and "ohne Kampagne" not in w and "Ansehen" not in w
+    assert "der Agent noch plant" not in w
     a.kampagnen[2]["beitraege"].append(_b("vorschlag"))
     a.kampagnen[2]["beitraege"].append(_b("vorschlag"))
     w = _wartet(c.get(f"{PLAN}?monat=2026-12", headers=H).text)
-    assert f'<a href="{kampagne.pfad(K3)}">Sommer</a>' in w and "2 neue Vorschläge" in w
+    assert f'<a href="{kampagne.pfad(K3)}">Sommer</a>' in w and "Neue Vorschläge: 2" in w
 
 
 def test_wartet_auf_dich_nichts(c, a):
@@ -360,10 +362,36 @@ def test_wartet_auf_dich_nichts(c, a):
     assert "<ul" not in w and "<li" not in w
 
 
+@pytest.mark.parametrize("status", ["in_planung", None])
+def test_wartet_auf_dich_vorschlaege_ausserhalb_der_regeln(c, a, status):
+    """B5: Vorschlaege einer Kampagne in Planung (oder einer nicht gelesenen) zaehlen extra, nie „Nichts wartet“
+    neben „Vorschläge: n“."""
+    a.kampagnen = [_kp(K1, "Planung", status, [_b("vorschlag")])] if status else []
+    a.plan = [{**p, "kampagne": K1} for p in a.plan]      # P1 ist ein Vorschlag dieser Kampagne
+    a.plan.append({**_b("vorschlag"), "id": V1, "kampagne": K1.upper()})
+    t = c.get(f"{PLAN}?monat=2026-12", headers=H).text
+    w = _wartet(t)
+    assert "Nichts wartet" not in t and "Vorschläge vom Agenten in diesem Monat: 2" in t
+    assert "Vorschläge in Kampagnen, die der Agent noch plant: 2" in w
+    t = c.get(f"{PLAN}?monat=2026-12", headers={**H, "Accept-Language": "en"}).text
+    assert "Suggestions in campaigns the agent is still planning: 2" in _wartet_en(t)
+
+
+def test_wartet_auf_dich_regeln_und_rest_zusammen(c, a):
+    a.kampagnen = [_kp(K1, "Planung", "in_planung"), _kp(K2, "Fruehjahr", "geplant", [_b("vorschlag")])]
+    a.plan = [{**a.plan[0], "kampagne": K1}, {**_b("vorschlag"), "id": V1, "kampagne": K2}]
+    w = _wartet(c.get(f"{PLAN}?monat=2026-12", headers=H).text)
+    assert "Neue Vorschläge: 1" in w and "Vorschläge in Kampagnen, die der Agent noch plant: 1" in w
+
+
+def _wartet_en(text: str) -> str:
+    return text.split("Waiting for you</h2>", 1)[1].split("<h2>", 1)[0]
+
+
 def test_wartet_auf_dich_unabhaengig_von_reiter_und_abgesagten(c, a):
     for frage in ("art=post", "art=sales", "abgesagt=1"):
         w = _wartet(c.get(f"{PLAN}?monat=2026-12&{frage}", headers=H).text)
-        assert "1 einzelne Vorschläge in diesem Monat" in w, frage
+        assert "Vorschläge ohne Kampagne in diesem Monat: 1" in w, frage
 
 
 def test_kampagnenkarte_mit_verweis_kernbotschaft_und_ohne_statuswahl(c, a):
@@ -397,14 +425,36 @@ def test_kampagnenkarte_ohne_gueltige_kennung_ohne_verweis(c, a):
 @pytest.mark.parametrize("status, ok", [("laeuft", True), ("abgeschlossen", True), ("geplant", False),
                                         ("vorschlag", False), ("in_planung", False), ("abgesagt", False)])
 def test_kampagne_status_nur_laeuft_und_abgeschlossen(c, a, status, ok):
-    a.kampagnen[0]["status"] = "geplant" if status != "geplant" else "laeuft"
+    a.kampagnen[0]["status"] = {"laeuft": "geplant", "abgeschlossen": "laeuft", "geplant": "laeuft"}.get(status,
+                                                                                                     "geplant")
     r = _post(c, f"{PLAN}/kampagne/status", {**_csrf(), "monat": "2026-12", "id": K1, "status": status})
     if ok:
         assert r.status_code == 303 and a.aufruf("kampagne_status") == ("kampagne_status", K1, status)
-    else:
-        assert r.status_code == 422 and "Diesen Status gibt es nicht." in r.text
+    else:       # den Stand gibt es, nur nicht auf diesem Weg (A3: derselbe Satz wie ein falscher Uebergang)
+        assert r.status_code == 422 and "Das geht bei diesem Stand der Kampagne nicht." in r.text
         assert "kampagne_status" not in a.namen()
     assert plan.K_STATUS_KARTE == ("laeuft", "abgeschlossen")
+
+
+@pytest.mark.parametrize("alt", plan.K_STATUS)
+@pytest.mark.parametrize("ziel", plan.K_STATUS_KARTE)
+def test_kampagne_status_nur_erlaubte_uebergaenge(c, a, alt, ziel):
+    """A3: eine veraltete Seite setzt keine Kampagne in Planung, mit Vorschlag, abgesagt oder abgeschlossen auf
+    laeuft; nur geplant -> laeuft und laeuft -> abgeschlossen, gleicher Stand bleibt unveraendert."""
+    a.kampagnen[0]["status"] = alt
+    for s, kopf in (("de", H), ("en", {**H, "Accept-Language": "en"})):
+        r = c.post(f"{PLAN}/kampagne/status", headers=kopf, follow_redirects=False,
+                   data={**_csrf(), "monat": "2026-12", "id": K1, "status": ziel})
+        if (alt, ziel) in (("geplant", "laeuft"), ("laeuft", "abgeschlossen")):
+            assert r.status_code == 303 and r.headers["location"].endswith("&k_geaendert=1")
+            assert a.aufrufe[-1] == ("kampagne_status", K1, ziel)
+        elif alt == ziel:
+            assert r.status_code == 303 and r.headers["location"].endswith("&unveraendert=1")
+        else:
+            satz = {"de": "Das geht bei diesem Stand der Kampagne nicht.",
+                    "en": "That is not possible while the campaign is in this state."}[s]
+            assert r.status_code == 422 and html.escape(satz, quote=False) in r.text
+            assert "kampagne_status" not in a.namen()
 
 
 def test_kalender_reiter_sales_und_verweis_auf_die_kampagne(c, a):
@@ -435,8 +485,8 @@ def test_neuer_eintrag_kennt_sales_und_englisch(c, a):
                    _kp(K2, "Fruehjahr", "laeuft", [_b("vorschlag")])]
     t = c.get(f"{PLAN}?monat=2026-12", headers={**H, "Accept-Language": "en"}).text
     assert "Waiting for you</h2>" in t and ">View</a>" in t and "waiting for your yes" in t
-    assert "1 new suggestions" in t and "1 single suggestions this month" in t
-    assert "Wartet auf dich" not in t and "Ansehen" not in t and "neue Vorschläge" not in t
+    assert "New suggestions: 1" in t and "Suggestions without a campaign this month: 1" in t
+    assert "Wartet auf dich" not in t and "Ansehen" not in t and "Neue Vorschläge" not in t
     a.kampagnen, a.plan = [], []
     t = c.get(f"{PLAN}?monat=2026-12", headers={**H, "Accept-Language": "en"}).text
     assert "Nothing is waiting for confirmation." in t

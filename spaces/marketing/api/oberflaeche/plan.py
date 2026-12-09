@@ -9,8 +9,8 @@ Seit Stufe B, Tag 3 (25.11.2026) auch schreibend, ohne Skript:
 - Kampagne anlegen ('in_planung'; der Kampagnen-Arbeiter schlaegt danach Beitraege vor) und ihren
   Status setzen.
 Seit Kampagnenplan Stufe 1 (08.12.2026) oben ein Bereich „Wartet auf dich“; die Karte einer Kampagne fuehrt auf
-ihre eigene Seite (kampagne.py), entschieden wird dort. Der Statusweg nimmt nur noch 'laeuft' und
-'abgeschlossen' an (Knoepfe der Kampagnenseite).
+ihre eigene Seite (kampagne.py), entschieden wird dort. Der Statusweg nimmt nur noch 'geplant' -> 'laeuft' und
+'laeuft' -> 'abgeschlossen' an (Knoepfe der Kampagnenseite).
 Ein Planeintrag und eine Kampagne versenden nichts. Jeder Schritt prueft die Firma (Cookie) gegen
 den Eintrag bzw. die Kampagne; ein Eintrag wird ueber sein bisheriges Datum gefunden, so faellt auch
 auf, wenn ihn inzwischen jemand anders verschoben hat."""
@@ -34,6 +34,7 @@ STATUS_BETREIBER = ("geplant", "verschoben", "erledigt", "abgesagt")
 STATUS_CHIP = {"vorschlag": "akzent", "geplant": "", "verschoben": "warn", "erledigt": "gut", "abgesagt": "schlecht"}
 K_STATUS = ("in_planung", "vorschlag", "geplant", "laeuft", "abgeschlossen", "abgesagt")
 K_STATUS_KARTE = ("laeuft", "abgeschlossen")     # was POST .../kampagne/status noch annimmt
+K_UEBERGAENGE = (("geplant", "laeuft"), ("laeuft", "abgeschlossen"))    # und nur aus diesem Stand
 K_WARTET = ("geplant", "laeuft")                 # Staende, in denen nachgereichte Vorschlaege warten
 KERN_KURZ = 140
 ZIELGRUPPEN = ("sales", "oeffentlich", "verteiler")
@@ -78,8 +79,8 @@ TEXTE = {
         # Stufe B, Tag 3
         "neu_eintrag": "Neuer Eintrag",
         "neu_kampagne": "Neue Kampagne",
-        "kampagne_hinweis": "Eine neue Kampagne ist „in Planung“: der Agent schlägt danach Beiträge vor, die du "
-                            "hier im Kalender bestätigst.",
+        "kampagne_hinweis": "Eine neue Kampagne ist „in Planung“: der Agent schlägt danach Beiträge vor. Auf der "
+                            "Seite der Kampagne sagst du dann einmal Ja dazu.",
         "f_datum": "Datum", "f_art": "Art", "f_titel": "Titel", "f_notiz": "Notiz", "f_status": "Status",
         "f_name": "Name", "f_ziel": "Ziel", "f_zielgruppe": "Zielgruppe", "f_von": "Von", "f_bis": "Bis",
         "status_bleibt": "unverändert ({status})",
@@ -109,8 +110,10 @@ TEXTE = {
         "wartet_titel": "Wartet auf dich",
         "wartet_nichts": "Nichts wartet auf eine Bestätigung.",
         "ansehen": "Ansehen",
-        "neue_vorschlaege": "{n} neue Vorschläge",
-        "einzelne_vorschlaege": "{n} einzelne Vorschläge in diesem Monat",
+        "neue_vorschlaege": "Neue Vorschläge: {n}",
+        "einzelne_vorschlaege": "Vorschläge ohne Kampagne in diesem Monat: {n}",
+        "vorschlaege_in_planung": "Vorschläge in Kampagnen, die der Agent noch plant: {n}",
+        "f_status_stand": "Das geht bei diesem Stand der Kampagne nicht.",
     },
     "en": {
         "titel": "Campaign plan",
@@ -148,8 +151,8 @@ TEXTE = {
         "w_0": "Mon", "w_1": "Tue", "w_2": "Wed", "w_3": "Thu", "w_4": "Fri", "w_5": "Sat", "w_6": "Sun",
         "neu_eintrag": "New entry",
         "neu_kampagne": "New campaign",
-        "kampagne_hinweis": "A new campaign is “being planned”: the agent then suggests items, which you confirm "
-                            "here in the calendar.",
+        "kampagne_hinweis": "A new campaign is “being planned”: the agent suggests items for it. Then you say yes "
+                            "once, on the campaign's page.",
         "f_datum": "Date", "f_art": "Type", "f_titel": "Title", "f_notiz": "Note", "f_status": "Status",
         "f_name": "Name", "f_ziel": "Goal", "f_zielgruppe": "Audience", "f_von": "From", "f_bis": "To",
         "status_bleibt": "unchanged ({status})",
@@ -178,8 +181,10 @@ TEXTE = {
         "wartet_titel": "Waiting for you",
         "wartet_nichts": "Nothing is waiting for confirmation.",
         "ansehen": "View",
-        "neue_vorschlaege": "{n} new suggestions",
-        "einzelne_vorschlaege": "{n} single suggestions this month",
+        "neue_vorschlaege": "New suggestions: {n}",
+        "einzelne_vorschlaege": "Suggestions without a campaign this month: {n}",
+        "vorschlaege_in_planung": "Suggestions in campaigns the agent is still planning: {n}",
+        "f_status_stand": "That is not possible while the campaign is in this state.",
     },
 }
 
@@ -301,10 +306,16 @@ def _beitraege(kp: dict) -> list[dict]:
     return [b for b in kp.get("beitraege") or [] if isinstance(b, dict)]
 
 
+def _kennung(roh) -> str:
+    """Kennung einer Kampagne zum Vergleichen (UUID in einer Schreibweise)."""
+    return str(uuid.UUID(str(roh))) if _uuid_ok(roh) else str(roh or "")
+
+
 def wartet_html(k: Kontext, kampagnen: list[dict], eintraege: list[dict]) -> str:
     """Was auf ein Ja wartet: Kampagnen im Stand 'vorschlag', geplante oder laufende Kampagnen mit neuen
-    Vorschlaegen und die Vorschlaege ohne Kampagne im gezeigten Monat. Unabhaengig von Reiter und Abgesagten."""
-    zeilen = []
+    Vorschlaegen und die Vorschlaege ohne Kampagne im gezeigten Monat; uebrige Vorschlaege des Monats (Kampagne in
+    Planung oder nicht gelesen) als eine Zahl. Unabhaengig von Reiter und Abgesagten."""
+    zeilen, genannt = [], set()        # genannt: Kennungen der Kampagnen mit eigener Zeile
     for kp in kampagnen:
         if kp.get("status") != "vorschlag":
             continue
@@ -314,13 +325,20 @@ def wartet_html(k: Kontext, kampagnen: list[dict], eintraege: list[dict]) -> str
         ziel = _kampagne_pfad(kp.get("id"))
         knopf = f' <a class="knopf" href="{e(ziel)}">{e(k.t(TEXTE, "ansehen"))}</a>' if ziel else ""
         zeilen.append(f'<li>{_kampagne_name(kp)} · {e(meta)}{knopf}</li>')
+        genannt.add(_kennung(kp.get("id")))
     for kp in kampagnen:
         n = sum(1 for b in _beitraege(kp) if b.get("status") == "vorschlag")
         if kp.get("status") in K_WARTET and n:
             zeilen.append(f'<li>{_kampagne_name(kp)} · {e(k.t(TEXTE, "neue_vorschlaege", n=n))}</li>')
+            genannt.add(_kennung(kp.get("id")))
     einzeln = sum(1 for p in eintraege if p.get("status") == "vorschlag" and not p.get("kampagne"))
     if einzeln:
         zeilen.append(f'<li>{e(k.t(TEXTE, "einzelne_vorschlaege", n=einzeln))}</li>')
+    # Vorschlaege, die keine Regel nennt (Kampagne in Planung oder nicht gelesen): nie „Nichts wartet“ daneben
+    rest = sum(1 for p in eintraege if p.get("status") == "vorschlag" and p.get("kampagne")
+               and _kennung(p.get("kampagne")) not in genannt)
+    if rest:
+        zeilen.append(f'<li>{e(k.t(TEXTE, "vorschlaege_in_planung", n=rest))}</li>')
     if not zeilen:
         return f'<p class="meta">{e(k.t(TEXTE, "wartet_nichts"))}</p>'
     return f'<ul class="geteilt">{"".join(zeilen)}</ul>'
@@ -624,7 +642,7 @@ async def kampagne_status(request: Request) -> Response:
         return fehler
     kid, status = str(form.get("id") or ""), str(form.get("status") or "")
     if status not in K_STATUS_KARTE:
-        return huelle.abgelehnt(s, tx(s, "f_status_ungueltig"))
+        return huelle.abgelehnt(s, tx(s, "f_status_stand" if status in K_STATUS else "f_status_ungueltig"))
     if not _uuid_ok(kid):
         return huelle.abgelehnt(s, tx(s, "f_kampagne_weg"))
     try:
@@ -636,6 +654,8 @@ async def kampagne_status(request: Request) -> Response:
         return huelle.abgelehnt(s, tx(s, "f_kampagne_weg"))
     if alt.get("status") == status:
         return _zurueck_oder_kampagne(form, "unveraendert")
+    if (alt.get("status"), status) not in K_UEBERGAENGE:      # etwa eine veraltete Seite
+        return huelle.abgelehnt(s, tx(s, "f_status_stand"))
     try:
         await run_in_threadpool(daten.kampagne_status, kid, status)
     except daten.DatenFehler as f:
