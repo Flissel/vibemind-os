@@ -161,6 +161,8 @@ def bezug_pruefen(roh: object) -> dict:
         groesse = len(json.dumps(roh, ensure_ascii=False, default=str).encode("utf-8"))
     except (TypeError, ValueError) as e:      # z. B. Schluessel, die kein Text sind, oder Kreise
         raise BezugFehler("bezug_unlesbar") from e
+    except RecursionError as e:               # so tief verschachtelt, dass er weit ueber BEZUG_MAX_BYTES laege
+        raise BezugFehler("bezug_zu_gross") from e
     if groesse > BEZUG_MAX_BYTES:
         raise BezugFehler("bezug_zu_gross")
     # Gezaehlt wird vor der Pruefung der Werte: zwei genannte Stuecke sind ein Fehler der Seite, auch wenn eins

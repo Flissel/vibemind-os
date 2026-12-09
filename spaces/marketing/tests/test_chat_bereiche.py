@@ -169,6 +169,21 @@ def test_bezug_genau_an_der_grenze_geht_noch():
         bereiche.bezug_pruefen(roh)
 
 
+def _tief(stufen: int) -> dict:
+    """{"bereich": "plan", "a": {"a": {...}}} mit `stufen` Ebenen, ohne Rekursion gebaut."""
+    innen: dict = {}
+    for _ in range(stufen):
+        innen = {"a": innen}
+    return {"bereich": "plan", **innen}
+
+
+def test_tief_verschachtelter_bezug_ist_bezug_fehler():
+    """json.dumps wirft bei tiefer Verschachtelung RecursionError; das ist ein zu grosser Bezug, kein 500."""
+    with pytest.raises(BezugFehler) as fehler:
+        bereiche.bezug_pruefen(_tief(100_000))
+    assert str(fehler.value) == "bezug_zu_gross"
+
+
 def test_bezug_fehler_ist_value_error():
     assert issubclass(BezugFehler, ValueError)
 

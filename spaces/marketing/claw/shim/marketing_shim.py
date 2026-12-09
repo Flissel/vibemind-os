@@ -301,7 +301,11 @@ def chat_runde(body: dict) -> dict | None:
     if not isinstance(bereich, str) or bereich not in modul["bereiche"].BEREICHE:
         raise ShimEingabeFehler("marketing_chat: bereich unbekannt")
     # Der Bezug geht als JSON in die Umgebung des Servers; die Seite schickt ihn bereits geprueft und klein.
-    if len(json.dumps(bezug, ensure_ascii=False).encode("utf-8")) > modul["bereiche"].BEZUG_MAX_BYTES:
+    try:
+        zu_gross = len(json.dumps(bezug, ensure_ascii=False).encode("utf-8")) > modul["bereiche"].BEZUG_MAX_BYTES
+    except RecursionError:                  # so tief verschachtelt, dass er weit ueber der Grenze laege
+        zu_gross = True
+    if zu_gross:
         raise ShimEingabeFehler("marketing_chat: bezug zu gross")
     _chat_python()                      # fehlt mcp: ShimError (502) vor der CLI, ohne Buchung im Budget
     return {"firma": firma, "bereich": bereich, "bezug": bezug, "bitte": bitte, "quelle": quelle}

@@ -96,6 +96,17 @@ def test_annehmen_lehnt_bezug_ab():
     assert anlegen.zeilen == []
 
 
+def test_annehmen_lehnt_tief_verschachtelten_bezug_ab():
+    innen: dict = {}
+    for _ in range(100_000):
+        innen = {"a": innen}
+    anlegen = Anlegen()
+    with pytest.raises(Abgelehnt) as fehler:
+        verteiler.annehmen(anlegen, "alpha", {"bereich": "plan", "a": innen}, "Hallo")
+    assert fehler.value.grund == "f_bezug"
+    assert anlegen.zeilen == []
+
+
 def test_abgelehnt_ist_value_error_mit_grund():
     fehler = Abgelehnt("f_leer")
     assert isinstance(fehler, ValueError)

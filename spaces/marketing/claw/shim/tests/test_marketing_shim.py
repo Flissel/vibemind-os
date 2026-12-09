@@ -860,6 +860,15 @@ def test_chat_runde_nicht_mit_strom_websuche_bildern(extra):
         shim.chat_runde(_chat_body(**extra))
 
 
+def test_chat_runde_tief_verschachtelter_bezug_ist_400():
+    """json.dumps wirft bei tiefer Verschachtelung RecursionError: das ist ein zu grosser Bezug (400), kein Absturz."""
+    innen: dict = {}
+    for _ in range(100_000):
+        innen = {"a": innen}
+    with pytest.raises(shim.ShimEingabeFehler):
+        shim.chat_runde({"marketing_chat": _chat(bezug={"bereich": "plan", "a": innen})})
+
+
 def test_chat_runde_mit_ohne_werkzeuge_ist_dieselbe_runde(tmp_path, monkeypatch):
     """Der Arbeiter schickt zum Feld auch marketing_ohne_werkzeuge (eine alte Tuer faellt so auf "keine Werkzeuge"
     statt auf die grosse Liste zurueck). marketing_chat gewinnt: gleiche Runde, gleiche Kommandozeile."""
