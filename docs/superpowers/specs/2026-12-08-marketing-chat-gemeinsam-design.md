@@ -428,3 +428,31 @@ Funktion, `pult_mandant_loeschen`. Deren Stand davor steht in 104 und lässt sic
 - Genaue Texte der Leiste in Deutsch und Englisch, Breite und Aussehen des eingeklappten Streifens.
 - Wie viel Verlauf in den Auftrag an das Modell geht (Vorschlag: die letzten sechs Runden, je 400 Zeichen).
 - Namen der Routen im Arbeiter-Teil von `api/chat_bitten.py` (Vorbild `api/marke.py`).
+
+## Stand nach dem Bau von Stufe 1 (09.12.2026): was vom Entwurf abweicht
+
+Der Text oben ist der abgestimmte Entwurf. Beim Bau kam Folgendes anders; diese Liste gilt, wo sie dem Text oben
+widerspricht.
+
+- **Reihenfolge der Migrationen:** 104, 105, dann 107, dann 108 (105 kam dazu). 107 trägt den Vermerk
+  „nach 105“.
+- **Lösch-Funktion in 107:** der Rumpf aus 104 plus genau drei Ergänzungen: eine Vorsperre der offenen Bitten
+  der Firma direkt nach der Sperre auf die Aufträge, die Sperre bei einer Bitte in Arbeit, und das Löschen der
+  Bitten der Firma (gezählt unter `chat_bitten`). Die Vorschau des Löschens in `api/marke.py` prüft dieselbe
+  Sperre.
+- **Keine Übergabe an die Marke.** Der Chat übergibt an jeden Bereich außer an die Marke. Das Antwortfeld
+  `uebergabe` des Marken-Assistenten und die Kennzeichnung einer Übergabe im Marken-Auftrag sind nicht gebaut;
+  ohne die Kennzeichnung würde der Marken-Assistent Text des Modells wie Worte des Betreibers behandeln. Der Chat
+  sagt stattdessen, dass Wünsche zur Marke auf der Markenseite gesagt werden. Eine Bitte, die der Betreiber auf
+  der Markenseite selbst schreibt, geht wie bisher an den Marken-Assistenten.
+- **Einrichtung einer neuen Marke:** bleibt auf den alten Wegen `/oberflaeche/chat/marke(.json)?einrichtung=`;
+  die Leiste nimmt beide Adressen aus ihren Attributen.
+- **Arbeiter und Tür:** der Arbeiter schickt neben `marketing_chat` auch `marketing_ohne_werkzeuge`; in der Tür
+  gewinnt `marketing_chat`. Eine Tür, die das Feld noch nicht kennt, gibt der Runde so keine Werkzeuge statt
+  aller. Beim Ausrollen kommt die Tür vor dem Arbeiter.
+- **Werkzeug-Server:** lädt die zwei Schlüssel der Marketing-API selbst (dieselben Namen wie `claw/server.py`)
+  und reicht von Fehlern der API nur den Grund einer abgelehnten Eingabe ans Modell, sonst einen festen Satz.
+- **Weiterreichen an den Marken-Assistenten:** scheitert es für eine einzelne Bitte, endet nur diese Bitte mit
+  einem festen Satz; das Abholen der anderen läuft weiter.
+- **Seitenbezug:** Plan und Kampagnenseite setzen ihn selbst (`monat` bzw. `kampagne`), die Markenseite setzt
+  keinen; Reels und Podcast folgen später.

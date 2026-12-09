@@ -748,3 +748,11 @@ nicht selbst übergeben.
 - [ ] **Step 4: Übergabe-Notiz** `mk-chat-uebergabe.md` im Notizordner der Koordination: Commits, angefasste
   Dateien, zu erwartende Konflikte, offener Teil (Lösch-Funktion nach 104), was zum Ausrollen nötig ist.
   Wegwerf-Container `mk-chat-pg` stoppen und entfernen.
+
+---
+
+## Nachtrag nach dem Bau (09.12.2026)
+
+Gebaut sind die Schritte 1, 1b und 2 bis 8; Schritt 9 (Kennzeichnung „Übergabe“ im Marken-Auftrag) entfiel und
+liegt bei der Marke. Nach der Schlussprüfung kam eine Nachbesserungsrunde dazu. Was vom Plan abweicht, steht im
+Entwurf im Abschnitt „Stand nach dem Bau von Stufe 1“.
