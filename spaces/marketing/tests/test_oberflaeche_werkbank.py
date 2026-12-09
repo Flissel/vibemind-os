@@ -323,7 +323,8 @@ def test_uebergaben_csp_unveraendert(c, a, monkeypatch):
     mit = _get(c, "/oberflaeche/werkbank")
     assert 'id="uebergaben"' not in ohne.text and 'id="uebergaben"' in mit.text
     assert mit.headers["content-security-policy"] == ohne.headers["content-security-policy"]
-    assert "connect-src" not in mit.headers["content-security-policy"]
+    # mit der gemeinsamen Chat-Leiste: genau script-src und connect-src 'self', nichts sonst dazu
+    assert mit.headers["content-security-policy"] == huelle.CSP + "; script-src 'self'; connect-src 'self'"
 
 
 def test_menue_zahl_an_lange_videos(c, a):
@@ -458,7 +459,7 @@ def test_karte_ungueltiger_name_platzhalter(c, a, anders):
     r = _get(c, "/oberflaeche/werkbank")
     assert "<video" not in r.text and "data-src" not in r.text and "<x" not in r.text
     assert "Noch kein Bild" in _karte(r.text)
-    assert r.headers["content-security-policy"] == huelle.CSP and SKRIPT_TAG not in r.text
+    assert r.headers["content-security-policy"] == huelle.CSP + "; script-src 'self'; connect-src 'self'" and SKRIPT_TAG not in r.text
 
 
 @pytest.mark.parametrize("ergebnis", [None, ""])
@@ -469,7 +470,7 @@ def test_karte_ohne_signierte_adresse_platzhalter(c, a, monkeypatch, ergebnis):
     a.liste = [_zeile(stand="erzeugt", datei=VIDEO, vorschau_clip=CLIP)]
     r = _get(c, "/oberflaeche/werkbank")
     assert "<video" not in r.text and "data-src" not in r.text and "Noch kein Bild" in _karte(r.text)
-    assert r.headers["content-security-policy"] == huelle.CSP and SKRIPT_TAG not in r.text
+    assert r.headers["content-security-policy"] == huelle.CSP + "; script-src 'self'; connect-src 'self'" and SKRIPT_TAG not in r.text
 
 
 def test_wartet_zahl_zaehlt_texte_clips_gliederung():
@@ -497,10 +498,10 @@ def test_karte_chip_einzahl(c, a):
 def test_liste_ohne_vorschau_ohne_skript(c, a):
     a.liste = [_zeile(), _zeile(id=AID_2, gliederung_stand="text_wartet")]
     r = _get(c, "/oberflaeche/werkbank")
-    assert r.headers["content-security-policy"] == huelle.CSP
-    assert "pruefen.js" not in r.text and "<script" not in r.text and "<video" not in r.text
+    assert r.headers["content-security-policy"] == huelle.CSP + "; script-src 'self'; connect-src 'self'"
+    assert "pruefen.js" not in r.text and r.text.count("<script") == 2 and "<video" not in r.text
     a.liste = []
-    assert _get(c, "/oberflaeche/werkbank").headers["content-security-policy"] == huelle.CSP
+    assert _get(c, "/oberflaeche/werkbank").headers["content-security-policy"] == huelle.CSP + "; script-src 'self'; connect-src 'self'"
 
 
 def test_liste_mit_vorschau_skript_ohne_abrufe(c, a):
@@ -508,8 +509,8 @@ def test_liste_mit_vorschau_skript_ohne_abrufe(c, a):
     a.liste = [_zeile(), _zeile(id=AID_2, stand="erzeugt", datei=VIDEO), _zeile(id=AID_3, vorschau_clip=CLIP)]
     r = _get(c, "/oberflaeche/werkbank")
     csp = r.headers["content-security-policy"]
-    assert csp == huelle.CSP + "; script-src 'self'" and "connect-src" not in csp
-    assert r.text.count("<script") == 1 and r.text.count(SKRIPT_TAG) == 1
+    assert csp == huelle.CSP + "; script-src 'self'; connect-src 'self'"
+    assert r.text.count("<script") == 3 and r.text.count(SKRIPT_TAG) == 1
     assert r.text.count("<video") == 2 and 'data-src=""' not in r.text
     skript = werkbank_pruefen.SKRIPT_DATEI.read_text(encoding="utf-8")
     for verboten in ("fetch", "XMLHttpRequest", "WebSocket", "sendBeacon", "EventSource", "import("):

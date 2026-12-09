@@ -182,7 +182,7 @@ def test_editor_liste_ist_die_newsletter_seite(c, p, monkeypatch):
     assert r.status_code == 303 and r.headers["location"] == "/oberflaeche/newsletter"
     assert c.get("/oberflaeche/editor", follow_redirects=False).status_code == 401
     r = c.get("/oberflaeche/newsletter", headers=H)
-    assert r.status_code == 200 and "script-src" not in r.headers["content-security-policy"]
+    assert r.status_code == 200 and r.headers["content-security-policy"] == huelle.CSP + "; script-src 'self'; connect-src 'self'"
     assert f'href="/oberflaeche/editor/{IID}"' in r.text and f"/oberflaeche/editor/{NEU}" not in r.text
     assert "Herbst &lt;b&gt;neu&lt;/b&gt;" in r.text
     assert all(pfad != "/editor" for pfad, _ in huelle.MENUE) and huelle.MENUE_UNTER["/editor"] == "/newsletter"
@@ -348,4 +348,4 @@ def test_entwurfsseite_verweist_auf_den_editor(monkeypatch):
     app.include_router(oberflaeche.router)
     r = TestClient(app).get(te.EDITOR, headers=te.H)
     assert r.status_code == 200 and f'href="/oberflaeche/editor/{te.IID}"' in r.text
-    assert "script-src" not in r.headers["content-security-policy"]
+    assert r.headers["content-security-policy"] == huelle.CSP_RAHMEN + "; script-src 'self'; connect-src 'self'"

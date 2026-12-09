@@ -86,10 +86,10 @@ def test_vorlagen_seite_listet_und_bleibt_streng(c, a):
     r = c.get("/oberflaeche/vorlagen", headers=H)
     assert r.status_code == 200
     csp = r.headers["Content-Security-Policy"]
-    assert csp == huelle.CSP_RAHMEN and "frame-src 'self'" in csp
+    assert csp == huelle.CSP_RAHMEN + "; script-src 'self'; connect-src 'self'" and "frame-src 'self'" in csp
     assert "default-src 'none'" in csp and "frame-ancestors 'none'" in csp
-    assert "script-src" not in csp and "unsafe-inline" not in csp
-    assert "<script" not in r.text.lower() and " style=" not in r.text and "<style" not in r.text
+    assert "script-src 'self'; connect-src 'self'" in csp and "unsafe-inline" not in csp
+    assert r.text.lower().count("<script") == 2 and " style=" not in r.text and "<style" not in r.text
     assert "<title>Marketing – Vorlagen</title>" in r.text
     assert "fruehling" in r.text and "collage-gross" in r.text and "für alle Firmen" in r.text
     assert "<iframe" not in r.text                         # erst nach der Wahl
@@ -102,7 +102,7 @@ def test_vorlagen_seite_listet_und_bleibt_streng(c, a):
 def test_andere_seiten_erlauben_keinen_rahmen(c, a, monkeypatch):
     monkeypatch.setattr(daten, "newsletter", lambda m: [])
     r = c.get("/oberflaeche/newsletter", headers=H)
-    assert r.headers["Content-Security-Policy"] == huelle.CSP and "frame-src" not in huelle.CSP
+    assert r.headers["Content-Security-Policy"] == huelle.CSP + "; script-src 'self'; connect-src 'self'" and "frame-src" not in huelle.CSP
     assert 'href="/oberflaeche/vorlagen"' in r.text        # im Menue
 
 
@@ -208,12 +208,12 @@ def test_anlegen_kaputte_id(c, a, monkeypatch):
 def test_entwurf_zeigt_vorschau_der_neuesten_fassung(c, a):
     r = c.get(f"/oberflaeche/vorlagen/entwurf/{IID}", headers=H)
     assert r.status_code == 200
-    assert r.headers["Content-Security-Policy"] == huelle.CSP_RAHMEN
+    assert r.headers["Content-Security-Policy"] == huelle.CSP_RAHMEN + "; script-src 'self'; connect-src 'self'"
     assert "Entwurf angelegt: Newsletter Probe" in r.text and "Fassung 1" in r.text
     src = rahmen_src(r.text)
     assert src.startswith(f"/oberflaeche/vorschau/entwurf/{IID}?")
     assert dict(urllib.parse.parse_qsl(src.partition("?")[2]))["fassung"] == "1"
-    assert "<script" not in r.text.lower() and " style=" not in r.text
+    assert r.text.lower().count("<script") == 2 and " style=" not in r.text
 
 
 def test_entwurf_fremder_firma(c, a):

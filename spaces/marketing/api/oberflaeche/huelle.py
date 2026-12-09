@@ -347,6 +347,10 @@ class Kontext:
     # Plan 04.12.: offene Video-Uebergaben aus Sales, einmal je Seite gelesen (Menuezahl und Werkbank-Abschnitt).
     # None = nicht gelesen oder nicht lesbar; dann fehlt nur die Zahl.
     uebergaben: dict | None = None
+    # Gemeinsamer Chat (08.12.): Seitenbezug, den eine Seite in bauen setzt (sonst gilt der Menuepunkt), und die
+    # laufende Einrichtung einer neuen Marke (nur die Markenseite). Die Leiste haengt seite an (assistent.leiste_fuer).
+    chat: dict | None = None
+    chat_einrichtung: str | None = None
 
     def t(self, texte: dict, schluessel: str, **werte) -> str:
         return _sprache.text(texte, self.sprache, schluessel, **werte)
@@ -472,6 +476,11 @@ def seite(k: Kontext, aktiv: str, titel: str, rumpf: str) -> Response:
     inhalt = (f'<header class="kopf"><div class="kopf-text"><h1>{e(titel)}</h1>'
               f'<p class="untertitel">{e(hinweis)}</p></div>'
               f'<div class="kopf-rechts">{_aktionen(k)}{_firmen_umschalter(k)}</div></header>{rumpf}')
+    from spaces.marketing.api.oberflaeche import assistent   # im Rumpf: assistent bindet huelle ein
+    leiste = assistent.leiste_fuer(k, aktiv) if k.firma else ""   # gemeinsamer Chat (08.12.), setzt k.skript
+    if leiste:
+        inhalt = (f'<div class="mit-chat{" zu" if assistent.eingeklappt(k) else ""}"><div class="haupt">{inhalt}</div>'
+                  f'{leiste}</div>')
     csp = CSP_RAHMEN if k.rahmen else CSP
     if k.skript:
         csp += "; script-src 'self'; connect-src 'self'"
@@ -1078,6 +1087,40 @@ body:has(.pruefen) { overflow-x: visible; }
 .werkbank.ergebnis .kopierfeld textarea { width: 100%; min-height: 6rem; padding: 8px 10px;
   border: 1px solid var(--linie); border-radius: 10px; background: var(--flaeche2); color: var(--text); font: inherit;
   font-size: 1rem; font-weight: 400; line-height: 1.5; resize: vertical; }
+/* Gemeinsame Chat-Leiste (08.12.): auf jeder Seite mit Firma. Eingeklappt (Cookie mk_chat=zu) bleibt ein schmaler
+   Streifen mit dem Knopf und einem Punkt, wenn eine Antwort laeuft oder neu ist. Etikett und Einrueckung je Runde. */
+.chat-leiste { display: flex; flex-direction: column; gap: 6px; }
+.chat-klappe { align-self: flex-end; display: inline-flex; align-items: center; justify-content: center; gap: 4px;
+  width: 2.6rem; min-height: 2.2rem; padding: 0; font: inherit; font-weight: 700; color: var(--leise); cursor: pointer;
+  background: var(--flaeche2); border: 1px solid var(--linie-leise); border-radius: 10px; }
+.chat-klappe:hover { color: var(--text); border-color: var(--linie); }
+.chat-klappe::before { content: "\\00BB"; }
+.mit-chat.zu { grid-template-columns: minmax(0, 1fr) 2.6rem; }
+.mit-chat.zu .chat-klappe::before { content: "\\00AB"; }
+.mit-chat.zu vm-chat { display: none; }
+.chat-punkt { width: .55rem; height: .55rem; border-radius: 50%; background: var(--akzent);
+  box-shadow: 0 0 8px rgba(var(--akzent-rgb), .6); }
+.chat-punkt[hidden] { display: none; }
+.mk-etikett { display: inline-block; margin: 0 6px 2px 0; padding: 0 7px; border-radius: 999px; font-size: .7rem;
+  font-weight: 600; line-height: 1.6; color: var(--still); border: 1px solid var(--linie-leise); vertical-align: middle; }
+.mk-kind { margin-left: 14px; padding-left: 10px; border-left: 2px solid var(--linie-leise); }
+/* Klappe (2.2rem) und Abstand (6px) stehen ueber dem Fenster: die Leiste passt so ganz ins Fenster */
+.mit-chat .vm-chat { height: calc(100vh - 2rem - 2.2rem - 6px); }
+@media (max-width: 1100px) { .mit-chat .vm-chat { height: 60vh; } }
+@media (max-width: 767px) {
+  .mit-chat, .mit-chat.zu { grid-template-columns: minmax(0, 1fr); }
+  .chat-leiste { position: static; }
+  .chat-klappe { align-self: flex-start; }
+}
+/* Knopf "In ... ansehen" (button.vm-chat-knopf in div.vm-chat-antwort, vor span.vm-chat-marke): ein leiser Knopf
+   der Oberflaeche, nur kleiner, mit Abstand zur Marke. Etikett vor dem Satz in der Schrift der Oberflaeche, nicht in
+   der Monospace von p.vm-chat-satz. */
+.vm-chat-knopf { display: inline-flex; align-items: center; margin: 6px 8px 0 0; padding: 3px 11px; font: inherit;
+  font-size: .8rem; font-weight: 600; color: var(--text); background: transparent; border: 1px solid var(--linie);
+  border-radius: 10px; cursor: pointer; }
+.vm-chat-knopf:hover { border-color: var(--akzent); }
+.vm-chat-knopf:disabled { opacity: .45; cursor: not-allowed; }
+.vm-chat-satz .mk-etikett { font-family: "Segoe UI", Tahoma, system-ui, sans-serif; }
 """
 
 

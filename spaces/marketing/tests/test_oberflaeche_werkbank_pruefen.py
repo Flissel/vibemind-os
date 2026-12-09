@@ -387,12 +387,12 @@ def test_alles_maskiert(c, a):
 
 def test_csp_skript_ohne_abrufe(c, a):
     kopf = _get(c, f"/oberflaeche/werkbank/{AID}").headers["content-security-policy"]
-    assert "script-src 'self'" in kopf and "connect-src" not in kopf
+    assert kopf == huelle.CSP + "; script-src 'self'; connect-src 'self'"
 
 
 def test_skript_am_ende(c, a):
     t = _seite(c)
-    assert t.count("<script") == 1
+    assert t.count("<script") == 3
     assert '<script src="/oberflaeche/werkbank/pruefen.js" defer></script>' in t
     assert t.index("<script") > t.index('<div class="abgabe-fuss">')
 
