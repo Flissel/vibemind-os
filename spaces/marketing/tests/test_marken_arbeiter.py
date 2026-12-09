@@ -1958,3 +1958,45 @@ def test_markenapi_pflichtteil_route(monkeypatch):
     assert ma.MarkenApi("https://vm/", "K").pflichtteil("a1", daten) == {"pflichtteil": {}, "stand": {}}
     assert gesehen[-1][:2] == ("https://vm/api/marke/arbeiter/a1/pflichtteil", "POST")
     assert json.loads(gesehen[-1][2]) == daten
+
+
+# --- Bild aus den Unterlagen als Logo (Unterlagen der Marke, 09.12.) ------------------
+
+UNT_BILD = "unt-" + "0123456789abcdef" * 2 + ".png"
+UNT_CHAT = {**CHAT, "kontext": {"anhaenge": [{"name": UNT_BILD, "art": "bild"}]}}
+
+
+class NurImAuftrag(Api):
+    """Wie api.marke._unterlage_ausliefern: eine Unterlage gibt es nur im Auftrag, der sie als Anhang traegt (a1);
+    das Uebernehmen ist ein eigener Auftrag ohne Anhaenge. Medien der Firma gibt es immer."""
+
+    def medium(self, aid, name):
+        self.log.append(("medium", aid, name))
+        if name == UNT_BILD and aid != "a1":
+            return None
+        return self.medien.get(name)
+
+
+@pytest.mark.parametrize("antwort", [
+    {**VORSCHLAG, "logo": "anhang:" + UNT_BILD},
+    {**VORSCHLAG, "logo": "anhang:" + UNT_BILD, "logo_bearbeiten": {**LB, "quelle": "anhang:" + UNT_BILD}},
+], ids=["logo", "logo_bearbeiten"])
+def test_bild_aus_den_unterlagen_als_logo_laesst_sich_uebernehmen(wurzel, antwort):
+    karte = _karte()
+    namen = ["marke-radhaus-logo-a.png", "marke-radhaus-logo-b.png", "marke-radhaus-logo-c.png"]
+    api = NurImAuftrag(dict(UNT_CHAT), medien={UNT_BILD: karte}, logo_name=list(namen))
+    assert _lauf(api, Fragen(_antwort(antwort))) == "fertig"
+    v = api.aufrufe("vorschlag")[0][2]["vorschlag"]
+    # der Vorschlag nennt nur Medien der Firma, nie den Namen der Unterlage (den gibt es beim Uebernehmen nicht)
+    assert not any("unt-" in str(v.get(k)) for k in ("logo", "logo_dunkel", "logo_original")), v
+    assert v["logo"] in namen and api.aufrufe("logo")[0][2] in (karte, ma.logo_bearbeiten.als_png(karte))
+    # Uebernehmen: eigener Auftrag ohne Anhaenge, das Logo kommt aus den Medien der Firma
+    medien = {n: karte for n in namen if n in (v.get("logo"), v.get("logo_dunkel"))}
+    weiter = NurImAuftrag(_uebernehmen(v), medien={**medien, UNT_BILD: karte})
+    assert _lauf(weiter, Fragen()) == "fertig", weiter.aufrufe("zurueck")
+    assert mp.lesen(str(wurzel), "radhaus", "Radhaus").logo_pfad
+
+
+def test_name_der_unterlagen_gleich_wie_die_ablage():
+    from spaces.marketing.api import unterlagen_ablage
+    assert ma._UNTERLAGE.pattern == unterlagen_ablage.NAME.pattern

@@ -48,6 +48,11 @@ NICHT_TEXT = (*marken_prompt.FARBEN, *marken_prompt.SCHRIFTEN, "stimme", "logo",
 _ADRESSE = re.compile(r"\bhttps?://[^\s<>\"'`]+", re.IGNORECASE)
 _SATZZEICHEN = ".,;:!?)]}–—»“”'\""
 _PNG = b"\x89PNG\r\n\x1a\n"
+# Name einer Unterlage der Marke, wie api/unterlagen_ablage.NAME (der Arbeiter importiert die API nicht; ein Test haelt
+# beide gleich). Eine Unterlage liefert die VM nur im Auftrag, der sie als Anhang traegt - das Uebernehmen ist ein
+# eigener Auftrag ohne Anhaenge. Als Logo wird sie deshalb noch in der Runde in die Medien der Firma gelegt.
+_UNTERLAGE = re.compile(r"unt-[0-9a-f]{32}\.(?:pdf|docx|pptx|txt|md|png|jpg)")
+UNTERLAGE_LOGO_NICHT = "Logo aus den Unterlagen nicht übernommen: "
 
 
 class MarkenApi(cw.ChatApi):
@@ -192,7 +197,26 @@ def _web_logo(api, aid, url: str, logo_laden, hinweise: list[str]) -> str | None
         return None
 
 
-LOGO_NICHT = "Logo nicht bearbeitet: "
+def _unterlage_logo(api, aid, name: str, hinweise: list[str]) -> str | None:
+    """Bild aus den Unterlagen als Logo: jetzt (im Auftrag, der es als Anhang traegt) holen und wie _web_logo in den
+    Medien der Firma ablegen -> der Name, den die VM vergibt. Scheitert es, Hinweis und kein Logo."""
+    try:
+        roh = api.medium(aid, name)
+    except (ApiFehler, OSError, ValueError):
+        roh = None
+    if not roh:
+        hinweise.append(UNTERLAGE_LOGO_NICHT + "Bild nicht ladbar – ohne Logo vorgeschlagen.")
+        return None
+    try:
+        return api.logo(aid, roh, "image/png" if roh.startswith(_PNG) else "image/jpeg")
+    except ApiFehler as e:
+        if e.code in cw.FREMD and "in Arbeit" in e.grund:
+            raise
+        hinweise.append(UNTERLAGE_LOGO_NICHT + e.grund[:150])
+        return None
+
+
+LOGO_NICHT ="Logo nicht bearbeitet: "
 LOGO_BLEIBT = "Logo bleibt bei der Formular-Bearbeitung unverändert"
 LOGO_WEB_ANSICHTEN = 3
 LOGO_KI_ZEIT_S = 120       # kuerzer als die Vergabe (5 min): ein traeges ComfyUI heisst "Logo unbearbeitet"
@@ -287,7 +311,8 @@ def _logo_quelle(api, aid, quelle: str, bilder, logos, laden, bisher, profil) ->
     roh = api.medium(aid, name)
     if not roh:
         raise logo_bearbeiten.LogoFehler(f"{name} fehlt in den Medien")
-    return roh, name
+    # eine Unterlage ist kein Medium der Firma: das Original legt _logo_bearbeiten erst ab (None)
+    return roh, None if _UNTERLAGE.fullmatch(name) else name
 
 
 def _ki(comfy):
@@ -680,6 +705,8 @@ def _chat_mit_spur(api, auftrag: dict, aid: str, spur, fragen_strom, webseite_le
         logo = vorschlag.get("logo")
         if isinstance(logo, str) and logo.startswith("web:"):
             vorschlag["logo"] = _web_logo(api, aid, logos[int(logo[4:]) - 1], laden, hinweise)
+        elif isinstance(logo, str) and logo != bisher and _UNTERLAGE.fullmatch(logo.removeprefix("anhang:")):
+            vorschlag["logo"] = _unterlage_logo(api, aid, logo.removeprefix("anhang:"), hinweise)
         elif logo is None and bisher:
             vorschlag["logo"] = bisher        # null = "Logo bleibt" - beim offenen Vorschlag also dessen Logo
         if bisher and vorschlag.get("logo") == bisher:     # dunkle Fassung und Original gehoeren zum Logo
