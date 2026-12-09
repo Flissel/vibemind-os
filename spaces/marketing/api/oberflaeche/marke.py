@@ -1,27 +1,17 @@
-"""Marken-Profil. Vorbild: sales-claw ui_marke, Reiter "Profil".
+"""Markenseite. Vorbild: sales-claw ui_marke. Daten: GET /api/pult/marke.
 
-Farben, Schriften, Logos (als data:-URL aus dem Spiegel), Stand, Stimme, Pflichtangaben und die
-Abschnitte der Marke.md. Die Abschnitte und ihre Namen sind Inhalt und bleiben in ihrer Sprache.
-Daten: GET /api/pult/marke.
-
-Seit Stufe B, Tag 3 (25.11.2026) auch bearbeitbar, ohne Skript und wie in Sales nie direkt:
-- "Profil bearbeiten" legt nur einen Bearbeitungs-Auftrag an (/api/pult/marke/bearbeiten). Der
-  Marken-Assistent macht daraus einen Vorschlag; reine Textaenderungen darf er wie bisher selbst
-  uebernehmen.
-- Ein offener Vorschlag steht oben mit seinen Aenderungen (vorher/nachher) und wird hier
-  uebernommen oder verworfen. Die Datenbank prueft dabei die Firma noch einmal.
-- Logo, Pflichtangaben und Rueckgaengig bleiben vorerst in Sales.
-- Seit M2 (29.11.2026) steht rechts die Chat-Leiste mit dem Marken-Assistenten (assistent.leiste).
-- Seit M3 (29.11.2026) legt "+ Neue Marke" eine Marke an wie /marke_neu in Sales: die Einrichtung
-  (?einrichtung=<id>) zeigt Fortschritt, Profil und die Leiste mit dem Einrichtungs-Assistenten; "Marke
-  anlegen" setzt sie aktiv (die DB prueft die Pflichtangaben), "Einrichtung abbrechen" loescht nichts.
-- Seit 08.12.2026 zeigt das Profil oben das Markenblatt und darunter vier Gruppen statt 16 Kaesten
-  (marke_ansicht.py). Das lange Formular "Profil bearbeiten" ist weg: Hauptweg ist der Chat, still daneben
-  "Von Hand ändern" je Gruppe mit nur ihren Feldern. Der Server setzt daraus das ganze Formular zusammen
-  (formular_lesen), weil die API fehlende Abschnitte sonst leert.
-- Seit 09.12.2026 zwei Reiter: "Diese Marke" (Profil wie bisher) und "Alle Marken" (?ansicht=alle,
-  marken_liste.py) mit jeder Marke, ihrem Stand und Oeffnen/Fortsetzen/Abbrechen. "Neue Marke" steht dort offen;
-  Abbrechen fuehrt dorthin, die Einrichtungsseite fuehrt dorthin zurueck."""
+Zwei Reiter (09.12.2026): "Diese Marke" und "Alle Marken" (?ansicht=alle, marken_liste.py: jede Marke mit Stand,
+Oeffnen/Fortsetzen/Abbrechen/Loeschen, oben "Neue Marke").
+- "Diese Marke": oben das Markenblatt, darunter vier Gruppen (marke_ansicht.py). Hauptweg fuer Aenderungen ist der
+  Marken-Assistent in der Chat-Leiste rechts (assistent.leiste); still daneben "Von Hand ändern" je Gruppe
+  (?aendern=<gruppe>, gruppe_formular_html) mit nur ihren Feldern. Der Server setzt daraus das ganze Formular
+  zusammen (formular_lesen), weil die API fehlende Abschnitte sonst leert. Jede Aenderung ist nur ein Auftrag an
+  /api/pult/marke/bearbeiten; der Vorschlag des Assistenten steht oben (vorher/nachher) und wird hier uebernommen
+  oder verworfen. Rechtsangaben haben kein Formular. Abschnitte und ihre Namen sind Inhalt und bleiben in ihrer
+  Sprache.
+- Einrichtung (?einrichtung=<id>, angelegt ueber "Neue Marke" wie /marke_neu in Sales): Fortschritt der Schritte 1
+  bis 6, das Profil ohne "Von Hand ändern" und die Leiste mit dem Einrichtungs-Assistenten; "Marke anlegen" setzt
+  sie aktiv (die DB prueft die Pflichtangaben), "Einrichtung abbrechen" loescht nichts und fuehrt in die Liste."""
 from __future__ import annotations
 
 import re

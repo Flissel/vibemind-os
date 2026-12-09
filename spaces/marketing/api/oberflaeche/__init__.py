@@ -22,8 +22,8 @@ from spaces.marketing.api.oberflaeche import marken_liste                       
 SEITEN = (("/newsletter", newsletter), ("/entwuerfe", entwuerfe), ("/editor", editor), ("/vorlagen", vorlagen), ("/plan", plan), ("/marke", marke), ("/reels", reels),
           ("/podcast", podcast), ("/werkbank", werkbank))
 # Module mit eigenem Woerterbuch (der Sprachtest prueft jedes)
-MODULE_MIT_TEXTEN = (huelle, assistent, bestellen, teilen, loeschen, marke_ansicht) + tuple(m for _, m in SEITEN)
-MODULE_MIT_TEXTEN += (marken_liste,)                                                    # Alle Marken (09.12.)
+MODULE_MIT_TEXTEN = (huelle, assistent, bestellen, teilen, loeschen) + tuple(m for _, m in SEITEN)
+MODULE_MIT_TEXTEN += (marke_ansicht, marken_liste)                                      # Marke (08./09.12.)
 
 router = APIRouter(prefix=huelle.PFAD, include_in_schema=False, dependencies=[Depends(huelle.zugang_vorab)])
 
