@@ -107,6 +107,14 @@ def _get(c, pfad):
     return c.get(pfad, headers={**H, **C})
 
 
+def _kontexte(monkeypatch) -> list:
+    """Haelt den Kontext jeder gebauten Seite fest: huelle.seite bekommt ihn, nachdem die Seite gebaut ist."""
+    gesehen = []
+    echt = huelle.seite
+    monkeypatch.setattr(huelle, "seite", lambda k, *werte: gesehen.append(k) or echt(k, *werte))
+    return gesehen
+
+
 def _post(c, pfad, werte, csrf=True):
     daten_ = {**({"csrf": huelle.csrf_marke()} if csrf else {}), **werte}
     return c.post(pfad, headers={**H, **C}, data=daten_, follow_redirects=False)
@@ -507,6 +515,13 @@ def test_liste_mit_vorschau_skript_ohne_abrufe(c, a):
     for verboten in ("fetch", "XMLHttpRequest", "WebSocket", "sendBeacon", "EventSource", "import("):
         assert verboten not in skript
     assert '.vorschau video[data-src]:not([data-src=""])' in skript      # leeres data-src nie laden
+
+
+def test_uebersicht_nennt_dem_chat_den_bereich(c, a, monkeypatch):
+    """Bezug fuer die Chat-Leiste (anderer Zweig): die Uebersicht nennt nur den Bereich, kein einzelnes Video."""
+    gesehen = _kontexte(monkeypatch)
+    assert _get(c, "/oberflaeche/werkbank").status_code == 200
+    assert len(gesehen) == 1 and gesehen[0].chat == {"bereich": "werkbank"}
 
 
 def test_uebersicht_uebergaben_bleiben_wie_sie_sind(c, a, monkeypatch):

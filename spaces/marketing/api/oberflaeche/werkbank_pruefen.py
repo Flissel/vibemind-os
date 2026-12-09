@@ -16,6 +16,8 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import unicodedata
+import uuid
 from pathlib import Path
 
 from fastapi import Request
@@ -31,6 +33,7 @@ SKRIPT = f"{SEITE}/pruefen.js"
 SKRIPT_DATEI = Path(__file__).resolve().parent / "werkbank_pruefen.js"
 _ZAHL = re.compile(r"^[0-9]{1,3}$")
 TEXT_MAX = 4000
+CHAT_TITEL_MAX = 80
 SCHRITTE = ("gliederung", "texte", "clips", "video")
 SELBST_STAENDE = ("text_wartet", "text_ok", "clip_wartet", "fertig")
 ZAHLEN = ("passt", "nochmal", "selbst", "offen")
@@ -558,6 +561,15 @@ def meldung_text(k: Kontext) -> str:
     return k.t(werkbank.TEXTE, "m_" + m) if m in werkbank.MELDUNGEN else ""
 
 
+def _chat_titel(roh) -> str:
+    """Titel fuer den Chat-Bezug: Leerraum zu einem Leerzeichen, Steuer- und Formatzeichen weg, hoechstens
+    CHAT_TITEL_MAX Zeichen; leer, wenn nichts bleibt."""
+    if not isinstance(roh, str):
+        return ""
+    ohne = "".join(" " if z.isspace() else "" if unicodedata.category(z).startswith("C") else z for z in roh)
+    return " ".join(ohne.split())[:CHAT_TITEL_MAX].rstrip()
+
+
 def _meldung_szene(k: Kontext, szenen: list[dict]) -> int | None:
     """?s=nr: die Szene, in der die Meldung steht (nur Ziffern, hoechstens drei, eine Szene dieses Videos)."""
     roh = k.request.query_params.get("s", "")
@@ -566,6 +578,7 @@ def _meldung_szene(k: Kontext, szenen: list[dict]) -> int | None:
 
 async def seite_bauen(k: Kontext) -> tuple[str, str]:
     k.hinweis = k.t(TEXTE, "hinweis")
+    k.chat = {"bereich": "werkbank"}       # Bezug fuer die Chat-Leiste (huelle.seite); unbekanntes Video: nur Bereich
     aid = werkbank._aid(k.request, k.sprache)
     firma = str(k.firma)
     d = await run_in_threadpool(daten.werk, firma, aid)
@@ -580,7 +593,11 @@ async def seite_bauen(k: Kontext) -> tuple[str, str]:
     starts = zeitplan(szenen, werk.get("hf_uebergaenge")) if m == "video" else {}
     an = bestellen.an()     # einmal je Seite lesen: Fuss und Einzelknoepfe zeigen denselben Stand
     sperre = "" if an else " disabled"
-    titel = (_kurz(zeile.get("thema")) or _kurz(zeile.get("titel")) if zeile else "") or _wt(k, "titel")
+    eigen = (_kurz(zeile.get("thema")) or _kurz(zeile.get("titel"))) if zeile else ""
+    titel = eigen or _wt(k, "titel")
+    if zeile or werk:      # bekanntes Video (aid ist per _AID eine UUID): Bereich, Video und, falls da, sein Titel
+        chat_titel = _chat_titel(eigen)
+        k.chat = {"bereich": "werkbank", "werk": str(uuid.UUID(aid)), **({"titel": chat_titel} if chat_titel else {})}
     meldung = meldung_text(k)
     bei = _meldung_szene(k, szenen) if meldung else None
 

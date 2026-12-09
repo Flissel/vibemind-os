@@ -373,6 +373,8 @@ def _fortschritt(k: Kontext, w: dict) -> str:
 async def bauen(k: Kontext) -> tuple[str, str]:
     from spaces.marketing.api.oberflaeche import werkbank_pruefen     # spaet: das Modul importiert dieses hier
     k.hinweis = k.t(TEXTE, "hinweis")
+    # Bezug fuer die Chat-Leiste (huelle.seite, anderer Zweig): die Uebersicht nennt nur den Bereich
+    k.chat = {"bereich": "werkbank"}
     werke = [w for w in await run_in_threadpool(daten.werke, str(k.firma)) if _AID.fullmatch(str(w.get("id") or ""))]
     karten = []
     for w in werke:

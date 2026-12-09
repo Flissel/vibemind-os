@@ -13,7 +13,7 @@ from spaces.marketing.api import medienablage
 from spaces.marketing.api import werkbank as werkbank_api
 from spaces.marketing.api.oberflaeche import bestellen, daten, huelle, werkbank_abgabe, werkbank_pruefen
 from spaces.marketing.tests.test_oberflaeche_werkbank import (  # noqa: F401 (Fixtures a, an, c)
-    AID, C, CLIP, FREMD, H, KENNUNG, SZENE, VIDEO, _get, _post, a, an, c)
+    AID, C, CLIP, FREMD, H, KENNUNG, SZENE, VIDEO, _get, _kontexte, _post, a, an, c)
 
 CLIP3 = "wb-aaaaaaaa-s03-f1.mp4"
 EN = {**H, "cookie": "mk_firma=alpha; sprache=en"}
@@ -929,6 +929,40 @@ def test_alte_einzelwege_sind_weg(c, an):
     assert not hasattr(daten, "werk_szene")
     for s in ("de", "en"):
         assert not {"zaehlung", "alle_szenen", "szenen", "speichern"} & set(werkbank.TEXTE[s])
+
+
+# --- Bezug fuer die Chat-Leiste (anderer Zweig; hier noch ohne Wirkung) ------------------------------------------
+
+def _chat_bezug(c, gesehen: list) -> dict:
+    assert _get(c, f"/oberflaeche/werkbank/{AID}").status_code == 200
+    return gesehen[-1].chat
+
+
+def test_chat_bezug_bereich_video_und_titel(c, a, monkeypatch):
+    gesehen = _kontexte(monkeypatch)
+    assert _chat_bezug(c, gesehen) == {"bereich": "werkbank", "werk": AID, "titel": "Sauerteig erklärt"}
+    a.liste[0].update({"thema": "", "titel": "Brot am Morgen"})
+    assert _chat_bezug(c, gesehen) == {"bereich": "werkbank", "werk": AID, "titel": "Brot am Morgen"}
+
+
+def test_chat_titel_bereinigt_und_gekuerzt(c, a, monkeypatch):
+    gesehen = _kontexte(monkeypatch)
+    a.liste[0]["thema"] = "Sauer\x07teig\tganz\n\n  in Ruhe " + "x" * 100
+    titel = _chat_bezug(c, gesehen)["titel"]
+    assert titel == ("Sauerteig ganz in Ruhe " + "x" * 100)[:80] and len(titel) == 80
+    a.liste[0]["thema"] = "\x00\x01​"                      # nach dem Bereinigen leer: kein Titel
+    assert _chat_bezug(c, gesehen) == {"bereich": "werkbank", "werk": AID}
+    t = werkbank_pruefen._chat_titel
+    assert t(None) == "" and t("  ") == "" and t("a" * 79 + " b") == "a" * 79 and t("Brot\r\nam\x7fMorgen") == (
+        "Brot amMorgen")
+
+
+def test_chat_bezug_unbekanntes_video_nur_bereich(c, a, monkeypatch):
+    gesehen = _kontexte(monkeypatch)
+    a.liste = []                                   # nicht in der Liste der Firma: kein Titel
+    assert _chat_bezug(c, gesehen) == {"bereich": "werkbank", "werk": AID}
+    a.werk = {}                                    # und kein Werk: unbekannt, nur der Bereich
+    assert _chat_bezug(c, gesehen) == {"bereich": "werkbank"}
 
 
 def test_abgabe_formular_ohne_autovervollstaendigen(c, a):
