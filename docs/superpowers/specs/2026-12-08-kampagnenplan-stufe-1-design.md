@@ -156,7 +156,7 @@ Alle `LANGUAGE plpgsql`, `REVOKE ALL ... FROM PUBLIC` wie in 071.
     `geplant` und `laeuft` ist das der Weg für später nachgereichte Vorschläge; aus `in_planung` der Weg,
     wenn der Mensch nicht auf den Agenten warten will.)
   - `ablehnen`: aus jedem Stand außer `abgeschlossen` und `abgesagt`. Kampagne `abgesagt`, ihre Beiträge im
-    Stand `vorschlag` werden `abgesagt`.
+    Stand `vorschlag` werden `abgesagt` (geändert, siehe Nachtrag 09.12.).
   - `neu_planen`: aus jedem Stand außer `abgeschlossen` und `abgesagt`. Kampagne `in_planung`, ihre Beiträge
     im Stand `vorschlag` werden `abgesagt` (der Agent plant frisch; bestätigte Beiträge bleiben). Ein nicht
     leeres `p_wunsch` ersetzt `wunsch`.
@@ -474,3 +474,18 @@ Empfehlung; der Betreiber hat am 08.12. entschieden, dass Stufe 1 mit der Bremse
 - Stufen sind `leads.status`; Art ist `firma`, `person` oder alle.
 - Die zwei Formulare bleiben als Notweg.
 - Kein Chat-Format im Code, nur die benannte Schnittstelle.
+
+## Nachtrag 09.12.: Absagen sagt auch bestätigte Beiträge ab
+
+Entscheidung des Betreibers am 09.12., wörtlich: „Ja, mit absagen“ (auf die Frage: „Soll das Absagen einer
+Kampagne auch ihre schon bestätigten Beiträge absagen?“).
+
+Wer eine Kampagne ablehnt oder absagt, sagt damit alle ihre Beiträge in `vorschlag`, `geplant` und `verschoben`
+ab; das gilt für `kampagne_entscheiden('ablehnen')` und für `kampagne_status(…, 'abgesagt')`. Erledigte Beiträge
+bleiben stehen, und die Antwort nennt in `abgesagt` die Zahl aller dabei abgesagten Beiträge. Hat die Kampagne
+bestätigte Beiträge, fragt die Seite vorher nach und nennt deren Zahl („Ja, Kampagne absagen“).
+
+Umgesetzt in Migration 109 (`db/109_kampagne_absagen_alles.sql`, Probe `db/verify_109.sql`); 103 bleibt
+unverändert. Unverändert bleiben `neu_planen` (sagt nur Vorschläge ab, bestätigte Beiträge bleiben) und
+`erledigt`. Der Hinweis „Bestätigte Beiträge stehen noch im Kalender“ bleibt für Kampagnen, die vor dieser Regel
+abgesagt wurden.
