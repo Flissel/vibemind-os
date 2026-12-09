@@ -652,6 +652,55 @@ def test_englisch_einrichtung(c, d, monkeypatch):
     assert "○ Look – missing: Accent colour, Heading font, Logo" in _worte(liste)
 
 
+def _recht_einrichtung(c, d, monkeypatch, pflichtteil: dict, vermittler) -> str:
+    """Einrichtungsseite mit dem echten Stand der API (claw.einrichtung.stand) und demselben Pflichtteil im Profil."""
+    profil = {"werte": {"webseite": "https://probe.test"}, "abschnitte": {n: "Text" for n in einrichtung.FELDER[3]}}
+    stand = einrichtung.stand("Probe Bäckerei", profil, False, pflichtteil, {"vermittler": vermittler})
+    return _einrichtung(c, d, monkeypatch, stand, profil=profil, pflichtteil=pflichtteil)
+
+
+def test_einrichtung_recht_vermittlerangaben_fehlen(c, d, monkeypatch):
+    """Vermittler ja, Angaben leer: die Schritte sagen "es fehlt: Vermittlerangaben", also darf die Gruppe Recht
+    nicht "vollständig" sagen (vorher zaehlte sie Vermittlerangaben nur, wenn sie gefuellt waren)."""
+    pflicht = {"impressum": "Probe Bäckerei, Musterweg 2", "abmelde_hinweis": einrichtung.ABMELDE_VORGABE,
+               "vermittlerangaben": ""}
+    text = _recht_einrichtung(c, d, monkeypatch, pflicht, True)
+    assert "○ Pflichtangaben für Newsletter – es fehlt: Vermittlerangaben" in _worte(_liste(text))
+    kopf = _summary(text)
+    assert "vollständig" not in kopf and kopf == "Rechtsangaben ansehen (es fehlt: Vermittlerangaben)"
+    assert "Rechtsangaben ansehen (vollständig)" not in text
+    c.cookies.set(sprache.COOKIE, "en")
+    kopf = _summary(_recht_einrichtung(c, d, monkeypatch, pflicht, True))
+    assert kopf == "Show legal details (missing: Intermediary details)"
+
+
+def test_einrichtung_recht_abmeldehinweis_ohne_platzhalter(c, d, monkeypatch):
+    """Hinweis ohne {abmeldelink}: fuer die Einrichtung fehlt der Abmeldehinweis, auch wenn Text dasteht."""
+    pflicht = {"impressum": "Probe Bäckerei, Musterweg 2", "abmelde_hinweis": "Abmelden per Mail an uns."}
+    text = _recht_einrichtung(c, d, monkeypatch, pflicht, False)
+    assert "○ Pflichtangaben für Newsletter – es fehlt: Abmeldehinweis" in _worte(_liste(text))
+    kopf = _summary(text)
+    assert "vollständig" not in kopf and kopf == "Rechtsangaben ansehen (es fehlt: Abmeldehinweis)"
+    # Schritt 2 erledigt: dann sagt auch die Gruppe "vollständig"
+    pflicht["abmelde_hinweis"] = einrichtung.ABMELDE_VORGABE
+    text = _recht_einrichtung(c, d, monkeypatch, pflicht, False)
+    assert "✓ Pflichtangaben für Newsletter" in _liste(text)
+    assert _summary(text) == "Rechtsangaben ansehen (vollständig)"
+    # Schritt 2 offen ohne Namen: nie "vollständig"
+    text = _einrichtung(c, d, monkeypatch, _stand((2, False, [])), pflichtteil=pflicht)
+    assert _summary(text) == "Rechtsangaben ansehen (noch nicht fertig)"
+
+
+def test_aktive_marke_recht_unveraendert(c, d):
+    """Ausserhalb einer Einrichtung (kein einrichtung_stand) bleibt die Regel der Gruppe: Hinweis ohne {abmeldelink}
+    und leere Vermittlerangaben gelten dort nicht als fehlend."""
+    assert "{abmeldelink}" not in d["marke"]["pflichtteil"]["abmelde_hinweis"]
+    d["marke"]["einrichtung_stand"] = None
+    r = c.get(SEITE, headers=H)
+    assert r.status_code == 200 and _summary(r.text) == "Rechtsangaben ansehen (vollständig)"
+    assert '<span class="stand">2 von 3</span>' in _gruppe_html(r.text, "recht")
+
+
 def test_schritt_titel_wie_die_api():
     titel = {nr: t for nr, t in einrichtung.SCHRITTE if nr <= marke.EINRICHTUNG_SCHRITTE_BIS}
     assert {nr: marke.TEXTE["de"][schluessel] for nr, schluessel in marke.SCHRITT_TITEL.items()} == titel

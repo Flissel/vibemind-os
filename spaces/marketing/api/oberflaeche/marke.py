@@ -379,6 +379,9 @@ def _offen_wort(k: Kontext, name: str) -> str:
     return k.t(TEXTE, schluessel) if schluessel else name
 
 
+offen_wort = _offen_wort            # oeffentlich fuer marke_ansicht: Rechtsangaben mit denselben Worten wie Schritt 2
+
+
 def _schritt_html(k: Kontext, s: dict) -> str:
     """Ein Schritt: erledigt "✓ Titel", offen "○ Titel – es fehlt: …" mit Namen in Worten."""
     schluessel = SCHRITT_TITEL.get(s["nr"])

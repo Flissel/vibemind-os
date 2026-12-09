@@ -59,6 +59,7 @@ TEXTE = {
         "ruf_recht": "Gib die Angaben dem Assistenten im Chat.",
         "recht_voll": "Rechtsangaben ansehen (vollständig)",
         "recht_fehlt": "Rechtsangaben ansehen (es fehlt: {was})",
+        "recht_offen": "Rechtsangaben ansehen (noch nicht fertig)",
         "von_hand": "Von Hand ändern",
     },
     "en": {
@@ -87,6 +88,7 @@ TEXTE = {
         "ruf_recht": "Give the details to the assistant in the chat.",
         "recht_voll": "Show legal details (complete)",
         "recht_fehlt": "Show legal details (missing: {was})",
+        "recht_offen": "Show legal details (not done yet)",
         "von_hand": "Change by hand",
     },
 }
@@ -260,6 +262,26 @@ def _weitere_abschnitte(d: dict, abschnitte: dict) -> list[str]:
     return [n for n in namen if n not in ABSCHNITT_REIHENFOLGE and _text(abschnitte, n)]
 
 
+def _recht_kopf(k: Kontext, d: dict, g: dict) -> str:
+    """Ueberschrift der eingeklappten Rechtsangaben. Sie spricht nur vom Pflichtteil; der Profil-Abschnitt zaehlt im
+    Stand und in "Noch offen". In einer Einrichtung (einrichtung_stand mit Schritt 2) gilt deren strengere Regel
+    (claw/einrichtung: Abmeldehinweis mit {abmeldelink}, Vermittlerangaben nach der Frage), damit Schrittliste und
+    Gruppe nie widersprechen; die Namen in denselben Worten wie die Schrittliste. Ausserhalb die Regel der Gruppe."""
+    from spaces.marketing.api.oberflaeche import marke       # im Rumpf gegen Kreisimporte
+    schritt = next((x for x in marke.einrichtung_schritte(d.get("einrichtung_stand")) if x["nr"] == 2), None)
+    if schritt is None:
+        fehlt = ", ".join(_punkt_name(k, p) for p in g["punkte"] if p["art"] == "pflicht" and not p["gefuellt"])
+    elif schritt.get("erledigt") is True:
+        fehlt = ""
+    else:
+        roh = schritt.get("offen")
+        fehlt = ", ".join(marke.offen_wort(k, x) for x in roh if isinstance(x, str) and x) if isinstance(roh, list) \
+            else ""
+        if not fehlt:                                       # offen ohne Namen: nie "vollständig"
+            return k.t(TEXTE, "recht_offen")
+    return k.t(TEXTE, "recht_fehlt", was=fehlt) if fehlt else k.t(TEXTE, "recht_voll")
+
+
 def gruppen_html(k: Kontext, d: dict, aendern: str | None = None,
                  formular: Callable[[str], str] | None = None) -> str:
     """Die vier Gruppen. Mit `formular` (nur ausserhalb einer Einrichtung) zeigt die Gruppe, die `aendern` nennt,
@@ -279,10 +301,7 @@ def gruppen_html(k: Kontext, d: dict, aendern: str | None = None,
                           for n in _weitere_abschnitte(d, abschnitte)]
         liste = f'<dl class="punkte">{"".join(eintraege)}</dl>' if eintraege else ""
         if s == "recht" and liste:
-            # Die Ueberschrift spricht nur vom Pflichtteil; der Profil-Abschnitt zaehlt im Stand und in "Noch offen"
-            fehlt = ", ".join(_punkt_name(k, p) for p in g["punkte"] if p["art"] == "pflicht" and not p["gefuellt"])
-            kopf = k.t(TEXTE, "recht_fehlt", was=fehlt) if fehlt else k.t(TEXTE, "recht_voll")
-            liste = f'<details class="aufklapp recht"><summary>{e(kopf)}</summary>{liste}</details>'
+            liste = f'<details class="aufklapp recht"><summary>{e(_recht_kopf(k, d, g))}</summary>{liste}</details>'
         leer = ", ".join(_punkt_name(k, p) for p in g["punkte"] if not p["gefuellt"])
         offen = (f'<p class="offen">{e(k.t(TEXTE, "offen", was=leer, ruf=k.t(TEXTE, "ruf_" + s)))}</p>'
                  if leer else "")
