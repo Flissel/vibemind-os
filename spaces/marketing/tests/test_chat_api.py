@@ -1536,3 +1536,30 @@ def test_naechster_kompositionen_kurzform(umg):
     assert next(e for e in kurz["ebenen"] if e["art"] == "form")["form"] == "kreis"
     assert not any("quelle" in e or "farbe" in e or "link" in e for e in kurz["ebenen"])
     assert seite_prompt.komposition_kurz(kurz) == seite_prompt.komposition_kurz(voll)
+
+
+# --- Marke Stufe 2, Aufgabe 1: Folien (.pptx) als Unterlage ---------------------------
+
+UNT_PPTX = "unt-" + "0123456789abcdef" * 2 + ".pptx"
+
+
+def test_arbeiter_datei_nimmt_pptx(umg):
+    from spaces.marketing.api import chat
+    assert chat._ARBEITER_DATEI.fullmatch(UNT_PPTX)
+    assert chat._ARBEITER_DATEI.fullmatch("Vortrag.PPTX")
+    assert not chat._ARBEITER_DATEI.fullmatch("x.pptx.exe") and not chat._ARBEITER_DATEI.fullmatch(".x.pptx")
+    f, _, c = umg
+    f.antworten.append([{"s": {"id": AID, "status": "offen"}}])
+    assert _anlegen_mit(c, {"anhaenge": [{"name": UNT_PPTX, "art": "dokument"}]}).status_code == 200
+
+
+def test_dok_typ_pptx(umg):
+    from spaces.marketing.api import chat
+    typ = "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+    assert chat._DOK_TYP[".pptx"] == typ
+    f, ordner, c = umg
+    (ordner / UNT_PPTX).write_bytes(b"PK\x03\x04 folien")
+    f.antworten += [[JOB], _sicht()]
+    r = c.get(f"/api/chat/arbeiter/{AID}/medien/{UNT_PPTX}", headers=HB)
+    assert r.status_code == 200 and r.content == b"PK\x03\x04 folien"
+    assert r.headers["content-type"] == typ

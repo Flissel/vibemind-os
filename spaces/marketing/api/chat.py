@@ -64,9 +64,10 @@ _ENTWURF = re.compile(r"gs-[0-9a-f]{12}\.jpg")                                  
 _MEDIEN_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,119}\.(png|jpe?g|gif|webp)")   # DB-URL-Regex ohne medien:
 # nur Arbeiter-Medienroute und Anhaenge: wie _MEDIEN_NAME, dazu Dokumente (Medienliste/DB bleiben bilderrein)
 # Nur die Endung gross/klein-unabhaengig (Handyfotos: IMG_1234.JPG); der Zeichensatz davor bleibt streng.
-_ARBEITER_DATEI = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,119}\.(?i:png|jpe?g|gif|webp|pdf|docx|txt|md)")
+_ARBEITER_DATEI = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,119}\.(?i:png|jpe?g|gif|webp|pdf|docx|pptx|txt|md)")
 _DOK_TYP = {".pdf": "application/pdf", ".txt": "text/plain; charset=utf-8", ".md": "text/markdown; charset=utf-8",
-            ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document"}
+            ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            ".pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation"}
 _KONTEXT_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
 KONTEXT_MAX = 4096
 AUSWAHL_MAX, ANHAENGE_MAX, KURZ_MAX = 8, 5, 80

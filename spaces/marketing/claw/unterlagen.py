@@ -1,11 +1,13 @@
-"""Text aus hochgeladenen Unterlagen (PDF, DOCX, TXT, MD) fuer den Gestaltungs-Agenten.
+"""Text aus hochgeladenen Unterlagen (PDF, DOCX, PPTX, TXT, MD) fuer den Gestaltungs-Agenten.
 
 Rein: kein Modell, kein Netz, keine Dateien. `text_aus` wirft nie; was nicht
 lesbar ist (kaputt, verschluesselt, leer, fremde Endung), ergibt "".
 Grosse Eingaben werden schon beim Lesen begrenzt, nicht erst danach.
 """
+import html
 import io
 import os
+import re
 import zipfile
 
 MAX_ZEICHEN = 20_000
@@ -70,6 +72,118 @@ def _docx_text(roh: bytes) -> str:
     return " ".join(teile)
 
 
+# Folien (.pptx) ohne fremdes Paket: nur die XML-Teile, tolerant gegen Reihenfolge/Abstand der Attribute.
+# Alle Muster bleiben linear: kein ".*?" ueber Tag-Grenzen, Tags enden spaetestens am naechsten "<".
+_FOLIE = re.compile(r"ppt/slides/slide([0-9]{1,6})\.xml")
+_FARBE = re.compile(r"<a:(srgbClr|sysClr)\b([^<>]*)>")
+_FARBWERT = {"srgbClr": re.compile(r"\bval\s*=\s*[\"']([0-9A-Fa-f]{6})[\"']"),
+             "sysClr": re.compile(r"\blastClr\s*=\s*[\"']([0-9A-Fa-f]{6})[\"']")}
+_LATIN = re.compile(r"<a:latin\b[^<>]*?\btypeface\s*=\s*(?:\"([^\"<>]*)\"|'([^'<>]*)')")
+# Text eines Laufs (XML-Text enthaelt kein rohes "<"), Zeilenumbruch, Anfang/Ende eines Feldes
+_LAUF = re.compile(r"<a:t(?:\s[^<>]*)?>([^<]*)</a:t>|<a:(br|fld)\b[^<>]*?(/?)>|</a:(fld)>")
+_BEZIEHUNG = re.compile(r"<Relationship\b[^<>]*>")
+_NOTIZ_ZIEL = re.compile(r"\bTarget\s*=\s*[\"'][^\"']*?notesSlide([0-9]{1,6})\.xml[\"']")
+_NOTIZ_TYP = re.compile(r"\bType\s*=\s*[\"'][^\"']*/notesSlide[\"']")
+
+
+def _zip_xml(z: zipfile.ZipFile, info: zipfile.ZipInfo | None) -> str:
+    """Inhalt eines XML-Teils; "" wenn er fehlt, ueber _MAX_DOCUMENT_XML liegt oder kaputt ist."""
+    if info is None or info.file_size > _MAX_DOCUMENT_XML:
+        return ""
+    try:
+        return z.read(info).decode("utf-8", "replace")   # zipfile liefert hoechstens file_size Bytes
+    except Exception:  # kaputter oder verschluesselter Teil: nur diesen ueberspringen
+        return ""
+
+
+def _absaetze(xml: str) -> list[str]:
+    """Je Absatz (</a:p>) eine Zeile aus den Laeufen, ohne Felder (Foliennummer, Datum); leere entfallen."""
+    zeilen = []
+    for absatz in xml.split("</a:p>"):
+        teile: list[str] = []
+        im_feld = False
+        for m in _LAUF.finditer(absatz):
+            text, tag, zu, _ = m.groups()
+            if text is not None:
+                if not im_feld:
+                    teile.append(html.unescape(text))
+            elif tag == "br":
+                teile.append(" ")
+            else:
+                im_feld = tag == "fld" and not zu
+        zeile = "".join(teile)
+        if zeile.strip():
+            zeilen.append(zeile)
+    return zeilen
+
+
+def _block(xml: str, tag: str) -> str:
+    """Erstes <a:tag …>…</a:tag> per find (linear), sonst ""."""
+    anfang = xml.find(f"<a:{tag}")
+    ende = xml.find(f"</a:{tag}>", anfang) if anfang >= 0 else -1
+    return xml[anfang:ende] if ende >= 0 else ""
+
+
+def _thema_zeilen(xml: str) -> list[str]:
+    zeilen = []
+    farben: list[str] = []
+    for art, attribute in _FARBE.findall(_block(xml, "clrScheme")):
+        wert = _FARBWERT[art].search(attribute)
+        if wert and "#" + wert.group(1).lower() not in farben:
+            farben.append("#" + wert.group(1).lower())
+    if farben:
+        zeilen.append("Farben der Folienvorlage: " + ", ".join(farben))
+    schriften = []
+    for art, wort in (("majorFont", "Überschriften"), ("minorFont", "Text")):
+        latin = _LATIN.search(_block(xml, art))
+        name = html.unescape(latin.group(1) or latin.group(2) or "").strip() if latin else ""
+        if name:
+            schriften.append(f"{wort} {name}")
+    if schriften:
+        zeilen.append("Schriften der Folienvorlage: " + ", ".join(schriften))
+    return zeilen
+
+
+def _notiz_nummer(z: zipfile.ZipFile, infos: dict, n: int) -> int | None:
+    """Nummer der Notizseite zu Folie n: laut Beziehungen der Folie, ohne diese wie die Folie."""
+    rels = infos.get(f"ppt/slides/_rels/slide{n}.xml.rels")
+    if rels is None:
+        return n
+    for tag in _BEZIEHUNG.findall(_zip_xml(z, rels)):
+        ziel = _NOTIZ_ZIEL.search(tag)
+        if ziel and _NOTIZ_TYP.search(tag):
+            return int(ziel.group(1))
+    return None
+
+
+def _pptx_text(roh: bytes) -> str:
+    """Thema (Farben, Schriften), dann je Folie Text und Notizen; "" wenn nichts lesbar. Wirft nie."""
+    try:
+        with zipfile.ZipFile(io.BytesIO(roh)) as z:
+            liste = z.infolist()
+            if sum(i.file_size for i in liste) > _MAX_ENTPACKT:
+                return ""
+            infos = {i.filename: i for i in liste}
+            zeilen = _thema_zeilen(_zip_xml(z, infos.get("ppt/theme/theme1.xml")))
+            laenge = sum(len(t) + 1 for t in zeilen)
+            folien = sorted((int(m.group(1)), name) for name in infos if (m := _FOLIE.fullmatch(name)))
+            for n, name in folien[:_MAX_SEITEN]:
+                if laenge >= LESE_GRENZE:
+                    break
+                text = _absaetze(_zip_xml(z, infos[name]))
+                k = _notiz_nummer(z, infos, n)
+                notiz = [] if k is None else _absaetze(_zip_xml(z, infos.get(f"ppt/notesSlides/notesSlide{k}.xml")))
+                if notiz:
+                    text.append("Notizen: " + "\n".join(notiz))
+                if text:
+                    block = [f"Folie {n}:", *text]
+                    zeilen += block
+                    laenge += sum(len(t) + 1 for t in block)
+    except Exception:  # kein Zip, kaputtes Verzeichnis: nicht lesbar
+        return ""
+    return "\n".join(zeilen)[:LESE_GRENZE]
+
+
 def _klartext(roh: bytes) -> str:
     roh = roh[: LESE_GRENZE * 4]
     if roh.startswith((b"\xff\xfe", b"\xfe\xff")):
@@ -88,6 +202,7 @@ _LESER = {
     ".docx": _docx_text,
     ".txt": _klartext,
     ".md": _klartext,
+    ".pptx": _pptx_text,
 }
 
 
