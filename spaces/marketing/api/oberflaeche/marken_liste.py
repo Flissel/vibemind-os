@@ -30,7 +30,6 @@ from spaces.marketing.api.oberflaeche import daten, huelle, marke, marke_ansicht
 from spaces.marketing.api.oberflaeche.huelle import PFAD, Kontext, e
 
 ANSICHT = "alle"
-SCHRITTE_BIS = 6                      # Schritt 7 (Bestaetigung) ist nie vorab erledigt und zaehlt nicht
 STATUS_FARBE = {"aktiv": "gut", "laeuft": "warn", "abgebrochen": "schlecht", "ruht": ""}
 # Zahlen der Loesch-Vorschau in der Reihenfolge der Seite; auftraege_offen (geschlossen, nicht geloescht) eigens
 ZAHLEN = ("inhalte", "plan", "kampagnen", "reels", "folgen", "lange_videos", "vorlagen")
@@ -150,13 +149,8 @@ def status(m: dict) -> str:
 
 def _stand_text(k: Kontext, m: dict, art: str) -> str:
     if art == "laeuft":
-        roh = _dict(m.get("einrichtung_stand")).get("schritte")
-        schritte = [s for s in roh if isinstance(s, dict) and isinstance(s.get("nr"), int)
-                    and 1 <= s["nr"] <= SCHRITTE_BIS] if isinstance(roh, list) else []
-        if not schritte:
-            return ""
-        fertig = sum(s.get("erledigt") is True for s in schritte)
-        return k.t(TEXTE, "schritte", fertig=fertig, gesamt=len(schritte))
+        fertig, gesamt = marke.einrichtung_fortschritt(m.get("einrichtung_stand"))   # dieselbe Zahl wie die Seite
+        return k.t(TEXTE, "schritte", fertig=fertig, gesamt=gesamt) if gesamt else ""
     # dieselbe Zaehlung wie die Gruppen der Markenseite, aus denselben Quellen (GET /api/pult/marken liefert sie in
     # der Form von daten.marke; das Logo hat die API mit derselben Regel schon entschieden)
     zustand = {"profil": m.get("profil"), "aktuell": m.get("aktuell"), "pflichtteil": m.get("pflichtteil"),

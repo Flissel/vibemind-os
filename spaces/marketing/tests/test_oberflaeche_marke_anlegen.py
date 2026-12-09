@@ -102,8 +102,9 @@ def test_neue_marke_ohne_csrf_oder_schluessel(c, d):
 def test_einrichtungsseite_zeigt_schritte_und_leiste_der_einrichtung(c, d):
     r = c.get(f"/oberflaeche/marke?einrichtung={NEU}", headers=H)
     assert r.status_code == 200
-    assert "Beispiel Werkstatt – in Einrichtung" in r.text and "Schritt 2 von 2" in r.text
-    assert "fehlt: Impressum" in r.text
+    # seit Task 7 Fortschritt "n von m fertig" statt "Schritt n von m"; Unbekanntes wie "Impressum" bleibt stehen
+    assert "Beispiel Werkstatt – in Einrichtung" in r.text and "1 von 2 fertig" in r.text
+    assert "Schritt 2 von 2" not in r.text and "es fehlt: Impressum" in r.text
     assert 'action="/oberflaeche/marke/einrichtung/abschliessen"' not in r.text      # noch nicht abschliessbar
     assert 'action="/oberflaeche/marke/einrichtung/abbrechen"' in r.text
     assert f'data-stand="/oberflaeche/chat/marke.json?einrichtung={NEU}"' in r.text

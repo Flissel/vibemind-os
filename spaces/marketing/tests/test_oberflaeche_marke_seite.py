@@ -20,6 +20,7 @@ from fastapi.testclient import TestClient
 
 from spaces.marketing.api import oberflaeche
 from spaces.marketing.api.oberflaeche import daten, huelle, marke, marke_ansicht, sprache
+from spaces.marketing.claw import einrichtung
 from spaces.marketing.claw.markenprofil import ABSCHNITT_REIHENFOLGE
 
 KEY = "test-ui-schluessel-marke-seite"
@@ -449,3 +450,194 @@ def test_einrichtung_hat_kein_von_hand_aendern(c, d, monkeypatch):
         assert "Von Hand ändern" not in r.text and f'href="{SEITE}?aendern=' not in r.text
         assert f'action="{SEITE}/bearbeiten"' not in r.text and 'name="gruppe"' not in r.text
         assert 'class="offen"' in _gruppe_html(r.text, "stimme")              # die Anzeige bleibt
+
+
+# --- Einrichtung: Fortschritt und klare Worte (Task 7) ------------------------------------------
+# Der Kopf einer Einrichtung zeigt "n von 6 fertig" mit Balken, je Schritt Haken oder Kreis und was fehlt in
+# Worten. Schritt 7 (Zusammenfassung und Bestaetigung) ist der Knopf "Marke anlegen": nie gezaehlt, nie gelistet.
+# Faengt: technische Feldnamen auf der Seite; Schritt 7 in Zahl oder Liste; eine zweite Zaehlregel neben der Liste
+# aller Marken; ein Balken mit style-Attribut oder Breite ausserhalb der Grenzen; ein Stand fremden Typs, der die
+# Seite umwirft; unbekannte Namen, die verschwinden oder unmaskiert landen; eine geaenderte Anlegen-Regel.
+
+EIN = "neu-1"
+
+
+def _kopf(text: str) -> str:
+    return text.split('<section class="karte einrichtung">', 1)[1].split("</section>", 1)[0]
+
+
+def _liste(text: str) -> str:
+    return _kopf(text).split('<ol class="einrichtung-schritte">', 1)[1].split("</ol>", 1)[0]
+
+
+def _worte(teil: str) -> str:
+    """Nur der Text (Tags weg, Maskierung bleibt): so liest der Betreiber die Zeile."""
+    return re.sub(r"<[^>]+>", "", teil)
+
+
+def _einrichtung(c, d, monkeypatch, stand, **mehr) -> str:
+    monkeypatch.setattr(daten, "einrichtungen", lambda: [{"id": EIN, "name": "Probe Bäckerei"}])
+    d["marke"] = {"name": "Probe Bäckerei", "einrichtung": "laeuft", "laeuft": False, "auftraege": [],
+                  "einrichtung_stand": stand, **mehr}
+    r = c.get(f"{SEITE}?einrichtung={EIN}", headers=H)
+    assert r.status_code == 200
+    return r.text
+
+
+def _echter_stand(**pflichtteil) -> dict:
+    """Wie die API (claw.einrichtung.stand): Name und Webseite da, Wer und was da, sonst alles offen -> 2 von 6."""
+    profil = {"werte": {"webseite": "https://probe.test"}, "abschnitte": {n: "Text" for n in einrichtung.FELDER[3]}}
+    return einrichtung.stand("Probe Bäckerei", profil, False, pflichtteil, {})
+
+
+def _stand(*schritte: tuple) -> dict:
+    """Schritte als (nr, erledigt, offen); Titel wie die API."""
+    titel = dict(einrichtung.SCHRITTE)
+    return {"schritte": [{"nr": nr, "titel": titel.get(nr, "?"), "erledigt": fertig, "offen": offen}
+                         for nr, fertig, offen in schritte], "naechster": 2, "abschliessbar": False}
+
+
+def test_fortschritt_zaehlt_ohne_bestaetigung(c, d, monkeypatch):
+    stand = _echter_stand()
+    assert [s["nr"] for s in stand["schritte"]] == [1, 2, 3, 4, 5, 6, 7]
+    text = _einrichtung(c, d, monkeypatch, stand)
+    kopf = _kopf(text)
+    assert "2 von 6 fertig</p>" in kopf and '<p class="fortschritt"><span class="balken"><svg' in kopf
+    liste = _liste(text)
+    assert liste.count("<li") == 6
+    assert "✓ Name und Webseite" in liste and "✓ Wer und was" in liste
+    assert "○ Pflichtangaben für Newsletter" in liste and "○ Aussehen" in liste and "○ Belege" in liste
+    assert "Zusammenfassung und Bestätigung" not in text and "bestaetigung" not in text
+    assert "Schritt 2 von" not in text and "Schritt 7" not in text
+    assert marke.einrichtung_fortschritt(stand) == (2, 6)
+
+
+def test_offenes_in_klaren_worten(c, d, monkeypatch):
+    stand = _stand((1, True, []), (2, False, ["impressum", "vermittler", "schrift_anzeige"]),
+                   (7, False, ["bestaetigung"]))
+    text = _einrichtung(c, d, monkeypatch, stand)
+    liste = _liste(text)
+    assert "○ Pflichtangaben für Newsletter – es fehlt: Impressum, Frage: Vermittler ja oder nein, Schrift für " \
+           "Überschriften" in _worte(liste)
+    assert "schrift_anzeige" not in text and "bestaetigung" not in text
+    assert "1 von 2 fertig" in _kopf(text)
+    # jeder Name der API in Worten, kein technischer Name in der Liste
+    namen = list(marke.OFFEN_NAMEN)
+    assert set(namen) == {"name", "webseite", "impressum", "abmelde_hinweis", "vermittler", "vermittlerangaben",
+                          "akzent", "zweitfarbe", "grund", "text", "schrift_anzeige", "schrift_text", "logo"}
+    liste = _liste(_einrichtung(c, d, monkeypatch, _stand((4, False, namen))))
+    for name in namen:
+        assert re.search(rf"\b{name}\b", liste) is None, name
+    for wort in ("Name", "Webseite", "Abmeldehinweis", "Vermittlerangaben", "Akzentfarbe", "Flächenfarbe",
+                 "Grundfarbe", "Textfarbe", "Schrift für Text", "Logo"):
+        assert wort in liste, wort
+    # Abschnittsnamen bleiben, wie sie sind
+    liste = _liste(_einrichtung(c, d, monkeypatch, _stand((5, False, ["Ton", "Do & Don'ts"]))))
+    assert "○ Stimme – es fehlt: Ton, " + huelle.e("Do & Don'ts") in _worte(liste)
+
+
+def test_unbekanntes_offenes_bleibt_sichtbar(c, d, monkeypatch):
+    stand = _stand((3, False, ["zauberfeld", "<b>neu</b>", 7, None, "impressum"]))
+    text = _einrichtung(c, d, monkeypatch, stand)
+    liste = _liste(text)
+    assert "es fehlt: zauberfeld, &lt;b&gt;neu&lt;/b&gt;, Impressum" in liste
+    assert "<b>neu</b>" not in text
+    # erledigte Schritte nennen nichts, ein offener ohne Liste nur seinen Titel
+    liste = _liste(_einrichtung(c, d, monkeypatch, _stand((1, True, ["webseite"]), (4, False, []))))
+    assert "es fehlt" not in liste and "✓ Name und Webseite</li>" in liste and "○ Aussehen</li>" in liste
+
+
+def _balken(text: str) -> tuple[int, int]:
+    svg = _kopf(text).split('<span class="balken">', 1)[1].split("</svg>", 1)[0]
+    grund = re.search(r'<rect class="balken-grund"[^>]* width="(\d+)"', svg)
+    voll = re.search(r'<rect class="balken-voll"[^>]* width="(\d+)"', svg)
+    assert svg.count("<rect") == 2 and grund and voll
+    return int(voll.group(1)), int(grund.group(1))
+
+
+def test_balken_ohne_style_attribut(c, d, monkeypatch):
+    rumpf = _einrichtung(c, d, monkeypatch, _echter_stand()).split("<body", 1)[1]
+    assert "style=" not in rumpf
+    voll, gesamt = _balken(rumpf)
+    assert gesamt > 0 and voll == round(gesamt * 2 / 6)
+    keiner = _stand(*((n, False, ["x"]) for n in range(1, 8)))
+    text = _einrichtung(c, d, monkeypatch, keiner)
+    assert "0 von 6 fertig" in text and _balken(text)[0] == 0
+    alle = _stand(*((n, n != 7, [] if n != 7 else ["bestaetigung"]) for n in range(1, 8)))
+    text = _einrichtung(c, d, monkeypatch, alle)
+    voll, gesamt = _balken(text)
+    assert "6 von 6 fertig" in text and voll == gesamt and "style=" not in text.split("<body", 1)[1]
+
+
+def test_einrichtung_stand_fremder_typen(c, d, monkeypatch):
+    for stand in (None, "x", [], {"schritte": "x"}, {"schritte": None}, {"schritte": []},
+                  {"schritte": [None, 3, {"nr": 7, "erledigt": True}]}):
+        text = _einrichtung(c, d, monkeypatch, stand)
+        assert 'class="fortschritt"' not in text and "einrichtung-schritte" not in text, stand
+        assert 'action="/oberflaeche/marke/einrichtung/abbrechen"' in text
+    stand = {"schritte": [None, {"nr": "1", "erledigt": True}, {"nr": True, "erledigt": True}, {"nr": 1.0},
+                          {"nr": 2, "erledigt": "ja", "offen": "impressum"}, {"nr": 9, "erledigt": True},
+                          {"nr": 0, "erledigt": True}, {"nr": 3, "erledigt": True, "titel": None}]}
+    text = _einrichtung(c, d, monkeypatch, stand)
+    assert "1 von 2 fertig" in text and _liste(text).count("<li") == 2
+    assert "es fehlt" not in text and "○ Pflichtangaben für Newsletter" in text and "✓ Wer und was" in text
+    assert marke.einrichtung_fortschritt(stand) == (1, 2) and marke.einrichtung_fortschritt(None) == (0, 0)
+
+
+def test_gleiche_zahl_wie_liste_aller_marken(c, d, monkeypatch):
+    from spaces.marketing.api.oberflaeche import marken_liste
+    for stand, zahl in ((_echter_stand(), "2 von 6"),
+                        (_stand(*((n, n in (1, 2, 5), ["x"]) for n in range(1, 8))), "3 von 6"),
+                        (_stand((1, True, []), (2, False, ["impressum"])), "1 von 2"),
+                        ({"schritte": [{"nr": True, "erledigt": True}, {"nr": 4, "erledigt": True}]}, "1 von 1")):
+        eintrag = {"id": EIN, "name": "Probe Bäckerei", "aktiv": False, "einrichtung": "laeuft",
+                   "einrichtung_stand": stand}
+        monkeypatch.setattr(daten, "marken_alle", lambda e=eintrag: [e])
+        liste = c.get(f"{SEITE}?ansicht=alle", headers=H).text
+        assert f"Schritte: {zahl} fertig" in liste, zahl
+        assert f"{zahl} fertig</p>" in _kopf(_einrichtung(c, d, monkeypatch, stand)), zahl
+    # eine Regel: die Liste fragt dieselbe Funktion
+    monkeypatch.setattr(marke, "einrichtung_fortschritt", lambda stand: (5, 9))
+    assert "Schritte: 5 von 9 fertig" in c.get(f"{SEITE}?ansicht=alle", headers=H).text
+    assert not hasattr(marken_liste, "SCHRITTE_BIS")                       # keine eigene Grenze mehr in der Liste
+
+
+def test_anlegen_regel_unveraendert(c, d, monkeypatch):
+    anlegen = 'action="/oberflaeche/marke/einrichtung/abschliessen"'
+    offen = _echter_stand()                                    # 2 von 6, aber abschliessbar ist allein die API
+    for abschliessbar, mehr, erwartet in ((True, {}, True), (False, {}, False), ("ja", {}, False), (1, {}, False),
+                                          (True, {"laeuft": True}, False), (True, {"uebernahme": "laeuft"}, False)):
+        text = _einrichtung(c, d, monkeypatch, {**offen, "abschliessbar": abschliessbar}, **mehr)
+        assert (anlegen in text) is erwartet, (abschliessbar, mehr)
+        assert 'action="/oberflaeche/marke/einrichtung/abbrechen"' in text
+        if mehr:
+            assert "Der Assistent arbeitet gerade" in text
+        elif not erwartet:
+            assert "Anlegen geht, sobald Name und Rechtsangaben vollständig sind." in text
+    assert anlegen in _einrichtung(c, d, monkeypatch, {"abschliessbar": True})    # auch ganz ohne Schritte
+
+
+def test_englisch_einrichtung(c, d, monkeypatch):
+    c.cookies.set(sprache.COOKIE, "en")
+    stand = _echter_stand()
+    text = _einrichtung(c, d, monkeypatch, stand)
+    kopf = _kopf(text)
+    assert "2 of 6 done</p>" in kopf and "Probe Bäckerei – in setup" in kopf
+    liste = _liste(text)
+    assert "✓ Name and website" in liste and "✓ Who and what" in liste
+    assert "○ Legal details for newsletters – missing: Imprint, Unsubscribe notice, Question: intermediary yes or " \
+           "no" in _worte(liste)
+    for deutsch in (" von 6", "fertig", "es fehlt", "Pflichtangaben", "Aussehen", "Impressum", "Frage:",
+                    "Zusammenfassung"):
+        assert deutsch not in kopf, deutsch
+    liste = _liste(_einrichtung(c, d, monkeypatch, _stand((4, False, ["akzent", "schrift_anzeige", "logo"]))))
+    assert "○ Look – missing: Accent colour, Heading font, Logo" in _worte(liste)
+
+
+def test_schritt_titel_wie_die_api():
+    titel = {nr: t for nr, t in einrichtung.SCHRITTE if nr <= marke.EINRICHTUNG_SCHRITTE_BIS}
+    assert {nr: marke.TEXTE["de"][schluessel] for nr, schluessel in marke.SCHRITT_TITEL.items()} == titel
+    assert set(marke.SCHRITT_TITEL) == set(range(1, 7)) and 7 not in marke.SCHRITT_TITEL
+    assert all(marke.TEXTE["en"][s] != marke.TEXTE["de"][s] for s in marke.SCHRITT_TITEL.values())
+    assert set(marke.OFFEN_NAMEN.values()) <= set(marke.TEXTE["de"])
+    assert set(marke.TEXTE["de"]) == set(marke.TEXTE["en"])

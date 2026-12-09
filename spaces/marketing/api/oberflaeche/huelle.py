@@ -889,6 +889,12 @@ section.marke-loeschen { display: block; background: var(--flaeche); border: 1px
 section.marke-loeschen > h2 { margin: 0 0 .6rem; }
 ul.loeschen-liste { margin: 4px 0 10px; padding-left: 18px; } ul.loeschen-liste li { margin: 2px 0; }
 .marke-loeschen .anlegen label { display: flex; flex-direction: column; gap: 6px; flex-basis: 100%; }
+p.fortschritt { display: flex; flex-wrap: wrap; align-items: center; gap: .6rem; margin: 6px 0 8px; font-weight: 600;
+  font-variant-numeric: tabular-nums; }
+p.fortschritt .balken svg { display: block; } p.fortschritt .balken-grund { fill: var(--linie); }
+p.fortschritt .balken-voll { fill: var(--akzent); }
+.einrichtung .einrichtung-schritte { list-style: none; margin-left: 0; }
+.einrichtung .einrichtung-schritte li.offen { color: var(--text); }
 """
 
 

@@ -50,6 +50,17 @@ FORM_GRENZE = 256 * 1024
 NAME_MAX = 80                       # wie sales-claw ui_marke.NAME_MAX
 WEBSEITE_MAX = 300
 _WEBSEITE = re.compile(r"https?://\S+", re.IGNORECASE)
+# Einrichtung (Task 7): gezaehlt und gelistet werden nur die Arbeitsschritte 1 bis 6; Schritt 7 (Zusammenfassung und
+# Bestaetigung) ist der Knopf "Marke anlegen". Eine Regel fuer die Einrichtungsseite und die Liste aller Marken.
+EINRICHTUNG_SCHRITTE_BIS = 6
+SCHRITT_TITEL = {nr: f"schritt_{nr}" for nr in range(1, EINRICHTUNG_SCHRITTE_BIS + 1)}
+# Namen, die die API (claw/einrichtung.stand) in "offen" nennt -> TEXTE; Abschnittsnamen und Unbekanntes bleiben
+OFFEN_NAMEN = {"name": "o_name", "webseite": "w_webseite", "impressum": "o_impressum",
+               "abmelde_hinweis": "o_abmelde_hinweis", "vermittler": "o_vermittler",
+               "vermittlerangaben": "o_vermittlerangaben", "akzent": "w_akzent", "zweitfarbe": "w_zweitfarbe",
+               "grund": "w_grund", "text": "w_text", "schrift_anzeige": "w_schrift_anzeige",
+               "schrift_text": "w_schrift_text", "logo": "o_logo"}
+BALKEN_BREITE = 120
 
 TEXTE = {
     "de": {
@@ -98,8 +109,13 @@ TEXTE = {
         "e_titel": "Neue Marke",
         "e_kopf": "{name} – in Einrichtung",
         "e_zurueck": "Zurück zu allen Marken",
-        "e_schritt": "Schritt {n} von {gesamt}",
-        "e_fehlt": "fehlt: {was}",
+        "e_fortschritt": "{n} von {gesamt} fertig",
+        "e_fehlt": "es fehlt: {was}",
+        # Schritte der Einrichtung (Task 7): Titel wie claw/einrichtung.SCHRITTE, offene Punkte in Worten
+        "schritt_1": "Name und Webseite", "schritt_2": "Pflichtangaben für Newsletter", "schritt_3": "Wer und was",
+        "schritt_4": "Aussehen", "schritt_5": "Stimme", "schritt_6": "Belege",
+        "o_name": "Name", "o_impressum": "Impressum", "o_abmelde_hinweis": "Abmeldehinweis",
+        "o_vermittler": "Frage: Vermittler ja oder nein", "o_vermittlerangaben": "Vermittlerangaben", "o_logo": "Logo",
         "e_hinweis": "Der Assistent rechts fragt nach, was noch fehlt. Was er einträgt, steht unten im Profil.",
         "e_arbeitet": "Der Assistent arbeitet gerade – anlegen geht, sobald er fertig ist.",
         "e_noch_nicht": "Anlegen geht, sobald Name und Rechtsangaben vollständig sind.",
@@ -152,8 +168,13 @@ TEXTE = {
         "e_titel": "New brand",
         "e_kopf": "{name} – in setup",
         "e_zurueck": "Back to all brands",
-        "e_schritt": "Step {n} of {gesamt}",
+        "e_fortschritt": "{n} of {gesamt} done",
         "e_fehlt": "missing: {was}",
+        "schritt_1": "Name and website", "schritt_2": "Legal details for newsletters", "schritt_3": "Who and what",
+        "schritt_4": "Look", "schritt_5": "Voice", "schritt_6": "Evidence",
+        "o_name": "Name", "o_impressum": "Imprint", "o_abmelde_hinweis": "Unsubscribe notice",
+        "o_vermittler": "Question: intermediary yes or no", "o_vermittlerangaben": "Intermediary details",
+        "o_logo": "Logo",
         "e_hinweis": "The assistant on the right asks for what is still missing. What it fills in shows up in "
                      "the profile below.",
         "e_arbeitet": "The assistant is working right now – you can create the brand once it is done.",
@@ -328,30 +349,65 @@ def in_einrichtung_html(k: Kontext, anzahl: int) -> str:
     return f'<p class="meta"><a href="{e(marken_liste.adresse())}">{e(text)}</a></p>'
 
 
+def einrichtung_schritte(stand: object) -> list[dict]:
+    """Die Arbeitsschritte (nr 1 bis 6) aus einrichtung_stand, in ihrer Reihenfolge; Schritt 7, fremde Typen und
+    Nummern ausserhalb fallen weg. Dieselbe Regel nutzt die Liste aller Marken (marken_liste)."""
+    roh = _dict(stand).get("schritte")
+    if not isinstance(roh, list):
+        return []
+    return [s for s in roh if isinstance(s, dict) and isinstance(s.get("nr"), int) and not isinstance(s["nr"], bool)
+            and 1 <= s["nr"] <= EINRICHTUNG_SCHRITTE_BIS]
+
+
+def einrichtung_fortschritt(stand: object) -> tuple[int, int]:
+    """(fertig, gesamt) der Arbeitsschritte: "n von 6 fertig" auf der Einrichtungsseite und in der Liste."""
+    schritte = einrichtung_schritte(stand)
+    return sum(s.get("erledigt") is True for s in schritte), len(schritte)
+
+
+def _balken(fertig: int, gesamt: int) -> str:
+    """Fortschrittsbalken als SVG; die Breite steht als Attribut (CSP ohne style), Farben kommen aus dem STIL."""
+    voll = round(BALKEN_BREITE * fertig / gesamt) if gesamt else 0
+    voll = max(0, min(BALKEN_BREITE, voll))
+    return (f'<svg width="{BALKEN_BREITE}" height="8" viewBox="0 0 {BALKEN_BREITE} 8" aria-hidden="true">'
+            f'<rect class="balken-grund" x="0" y="0" width="{BALKEN_BREITE}" height="8" rx="4"/>'
+            f'<rect class="balken-voll" x="0" y="0" width="{voll}" height="8" rx="4"/></svg>')
+
+
+def _offen_wort(k: Kontext, name: str) -> str:
+    schluessel = OFFEN_NAMEN.get(name)
+    return k.t(TEXTE, schluessel) if schluessel else name
+
+
+def _schritt_html(k: Kontext, s: dict) -> str:
+    """Ein Schritt: erledigt "✓ Titel", offen "○ Titel – es fehlt: …" mit Namen in Worten."""
+    schluessel = SCHRITT_TITEL.get(s["nr"])
+    titel = k.t(TEXTE, schluessel) if schluessel else str(s.get("titel") or "")
+    if s.get("erledigt") is True:
+        return f'<li class="erledigt">✓ {e(titel)}</li>'
+    roh = s.get("offen")
+    offen = [_offen_wort(k, x) for x in roh if isinstance(x, str) and x] if isinstance(roh, list) else []
+    fehlt = f' <span class="meta">– {e(k.t(TEXTE, "e_fehlt", was=", ".join(offen)))}</span>' if offen else ""
+    return f'<li class="offen">○ {e(titel)}{fehlt}</li>'
+
+
 def einrichtung_kopf_html(k: Kontext, d: dict, eintrag: dict) -> str:
-    """Ueber dem Profil einer Einrichtung: Name, Rueckweg (seit 09.12. in den Reiter "Alle Marken"), Fortschritt
-    je Schritt, Anlegen nur wenn die API es erlaubt und der Assistent nicht arbeitet, Abbrechen immer (wie
+    """Ueber dem Profil einer Einrichtung: Name, Rueckweg (seit 09.12. in den Reiter "Alle Marken"), seit Task 7
+    Fortschritt "n von 6 fertig" mit Balken und je Arbeitsschritt Haken oder Kreis mit dem Fehlenden in Worten (Schritt
+    7 ist der Knopf), Anlegen nur wenn die API es erlaubt und der Assistent nicht arbeitet, Abbrechen immer (wie
     sales-claw einrichtung_kopf_html)."""
     from spaces.marketing.api.oberflaeche import marken_liste     # im Rumpf: marken_liste importiert marke
     ein = eintrag["id"]
     name = str(d.get("name") or eintrag.get("name") or ein)
     stand = _dict(d.get("einrichtung_stand"))
-    roh = stand.get("schritte")
-    schritte = [s for s in roh if isinstance(s, dict)] if isinstance(roh, list) else []
+    schritte = einrichtung_schritte(stand)
     teile = [f'<p><a href="{e(marken_liste.adresse())}">{e(k.t(TEXTE, "e_zurueck"))}</a></p>',
              f'<h2>{e(k.t(TEXTE, "e_kopf", name=name))}</h2>']
     if schritte:
-        n = stand.get("naechster") if isinstance(stand.get("naechster"), int) else len(schritte)
-        punkte = []
-        for s in schritte:
-            fertig = s.get("erledigt") is True
-            offen = [x for x in s.get("offen") or [] if isinstance(x, str)] if isinstance(s.get("offen"), list) else []
-            fehlt = (f' <span class="meta">– {e(k.t(TEXTE, "e_fehlt", was=", ".join(offen)))}</span>'
-                     if offen and not fertig else "")
-            punkte.append(f'<li class="{"erledigt" if fertig else "offen"}">{"✓ " if fertig else ""}'
-                          f'{e(str(s.get("titel") or ""))}{fehlt}</li>')
-        teile.append(f'<p class="meta">{e(k.t(TEXTE, "e_schritt", n=min(n, len(schritte)), gesamt=len(schritte)))}</p>'
-                     f'<ol class="einrichtung-schritte">{"".join(punkte)}</ol>')
+        fertig, gesamt = einrichtung_fortschritt(stand)
+        teile.append(f'<p class="fortschritt"><span class="balken">{_balken(fertig, gesamt)}</span> '
+                     f'{e(k.t(TEXTE, "e_fortschritt", n=fertig, gesamt=gesamt))}</p>'
+                     f'<ol class="einrichtung-schritte">{"".join(_schritt_html(k, s) for s in schritte)}</ol>')
     feld = _csrf() + _einrichtung_feld(ein)
     knoepfe = []
     if d.get("laeuft") or d.get("uebernahme"):
