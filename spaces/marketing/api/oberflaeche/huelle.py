@@ -1141,6 +1141,26 @@ body:has(.pruefen) { overflow-x: visible; }
 .vm-chat-knopf:hover { border-color: var(--akzent); }
 .vm-chat-knopf:disabled { opacity: .45; cursor: not-allowed; }
 .vm-chat-satz .mk-etikett { font-family: "Segoe UI", Tahoma, system-ui, sans-serif; }
+/* Ganze Breite (Stufe 2, 09.12.): ab 1101 px fuellt eine Seite mit Leiste das Fenster, die Leiste steht am rechten
+   Rand und waechst mit (22 bis 36rem); eingeklappt bleibt 2.6rem (.mit-chat.zu ist spezifischer). Nur in dieser
+   Abfrage, sonst ueberschriebe main:has() das Polster der 767-px-Abfrage und die Videohoehe die 26vh schmal. Seiten
+   ohne Leiste behalten 80rem. Das Video waechst mit der Spalte, aber nie ueber das Fenster hinaus. */
+@media (min-width: 1101px) {
+  main:has(> .mit-chat) { max-width: none; padding-right: 1rem; }
+  .mit-chat { grid-template-columns: minmax(0, 1fr) clamp(22rem, 25vw, 36rem); }
+  .mit-chat > .haupt { max-width: 120rem; }
+  .pruefen .spieler video { max-height: calc(100vh - 8rem); }
+}
+/* Szenentitel kleiner und hoechstens zwei Zeilen (Zeile 1.5em, Polster 2x6px; border-box); min-height 44px bleibt
+   (Ziel fuer Finger). Chromium klemmt die Zeilen eines <button> nicht, darum die Hoehe. Die Maske hat feste
+   Stopps: sie blendet nur das untere Stueck der zweiten Zeile (und was von einer dritten ins Polster ragt) aus, ein
+   einzeiliger Titel (1.5em + 12px) bleibt ganz deckend. Die Maske zaehlt nur die Deckung (black = deckend), sie malt
+   keine Farbe. Mit Fokus ohne Maske, sonst schnitte sie den Fokusrahmen ab, der ausserhalb des Knopfs liegt. */
+.pruefen button.sprung { font-size: .95rem; font-weight: 600; text-align: left; max-height: calc(3em + 12px);
+  overflow: hidden;
+  -webkit-mask-image: linear-gradient(to bottom, black calc(1.8em + 12px), transparent calc(3em + 12px));
+  mask-image: linear-gradient(to bottom, black calc(1.8em + 12px), transparent calc(3em + 12px)); }
+.pruefen button.sprung:focus-visible { -webkit-mask-image: none; mask-image: none; }
 """
 
 

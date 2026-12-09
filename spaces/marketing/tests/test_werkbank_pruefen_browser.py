@@ -399,6 +399,30 @@ def test_fuss_verdeckt_das_feld_nicht(lauf, seite):
     assert 0 <= oben and unten <= fuss, (oben, unten, fuss, hoehe)
 
 
+# --- Breite und Szenentitel (Stufe 2) ----------------------------------------------------------------
+
+def test_video_nicht_hoeher_als_fenster_bei_2560(lauf, seite):
+    """Ganz breit waechst das Video mit der Spalte, aber nie ueber das Fenster hinaus."""
+    seite.set_viewport_size({"width": 2560, "height": 1440})
+    _oeffnen(seite, lauf["url"]["fertig"])
+    assert seite.locator(".pruefen .spieler video").bounding_box()["height"] <= 1440
+
+
+def test_szenentitel_hoechstens_zwei_zeilen(lauf, seite):
+    """Ein Szenentitel mit 160 Zeichen (die Grenze der Seite) bricht hoechstens auf zwei Zeilen um."""
+    probe = lauf["app"].state.probe
+    with probe.sperre:
+        probe.werke[probelauf.FERTIG]["werk"]["szenen"][0]["kurz"] = ("Der Ansatz braucht Mehl und Wasser " * 5)[:160]
+    seite.set_viewport_size({"width": 1400, "height": 900})
+    _oeffnen(seite, lauf["url"]["fertig"])
+    knopf = seite.locator(".pruefen button.sprung").first
+    zeile = float(knopf.evaluate("e => parseFloat(getComputedStyle(e).lineHeight)"))
+    assert knopf.bounding_box()["height"] <= 2 * zeile + 12 + 1     # 2 Zeilen + 2x6px Polster
+    assert knopf.bounding_box()["height"] >= 2 * zeile + 12 - 1     # und wirklich zwei, nicht weniger
+    kurz = seite.locator(".pruefen button.sprung").nth(1)            # ein kurzer Titel bleibt eine Zeile
+    assert kurz.bounding_box()["height"] <= max(44, zeile + 12) + 1
+
+
 def test_nach_409_kommt_die_geaenderte_szene_nicht_zurueck(lauf, seite, monkeypatch):
     """Szene 2 aendert sich nach dem Laden (neuer Clip), Szene 3 wird abgelehnt (unveraendert): die Abgabe zeigt
     beides zum Kopieren; nach dem Neuladen steht die Markierung nur noch bei Szene 3."""

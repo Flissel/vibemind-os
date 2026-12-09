@@ -601,3 +601,17 @@ def test_stil_knopf_und_etikett_der_leiste():
     assert '"Segoe UI"' in etikett and "monospace" not in etikett
     neu = block[block.index(".vm-chat-knopf {"):]
     assert not re.search(r"#[0-9a-fA-F]{3,8}\b|rgba?\(\d", neu), "neue Farbe"
+
+
+def test_breite_regeln_nach_dem_leistenkommentar_und_nur_breit():
+    stil = huelle.STIL
+    block = stil[stil.index("/* Gemeinsame Chat-Leiste (08.12.)"):]
+    breit = block[block.index("@media (min-width: 1101px)"):]
+    assert "main:has(> .mit-chat) { max-width: none;" in breit
+    assert "clamp(22rem, 25vw, 36rem)" in breit
+    assert ".pruefen .spieler video { max-height: calc(100vh - 8rem); }" in breit
+    assert (".pruefen button.sprung { font-size: .95rem; font-weight: 600; text-align: left;"
+            " max-height: calc(3em + 12px);") in stil
+    assert "line-clamp" not in stil                     # wirkt in Chromium nicht auf <button>
+    assert ".pruefen button.sprung:focus-visible { -webkit-mask-image: none; mask-image: none; }" in stil
+    assert "main { flex: 1 1 auto; min-width: 0; max-width: 80rem;" in stil   # Seiten ohne Leiste unveraendert

@@ -464,3 +464,40 @@ def test_haengendes_senden_endet_als_nicht_angekommen(tab):
                ".querySelector('.vm-chat-marke').dataset.marke === 'fehler'", 5)
     assert _ist_fehlversuch(tab.letztes(), "Kommt das an?", tab.attr("data-t-nicht-angekommen")), tab.letztes()
     assert len(gehalten) == 1 and leiste_schau.gesendet() == [] and tab.fehler == []
+
+
+# --- Breite der Leiste (Stufe 2) ---------------------------------------------------------------------
+
+@pytest.fixture
+def seite_mit_groesse(browser, adresse):
+    """Oeffnet die Plan-Seite des Schau-Servers in einem neuen Kontext mit diesem Fenster (breite x hoehe)."""
+    leiste_schau.zuruecksetzen()
+    kontexte: list = []
+
+    def oeffnen(breite: int, hoehe: int):
+        kontext = browser.new_context(viewport={"width": breite, "height": hoehe},
+                                      extra_http_headers=leiste_schau.KOPF)
+        kontexte.append(kontext)
+        s = kontext.new_page()
+        s.goto(adresse + "/oberflaeche/plan")
+        s.wait_for_selector("vm-chat .vm-chat-eingabe", state="attached")
+        return s
+    yield oeffnen
+    for kontext in kontexte:
+        kontext.close()
+    leiste_schau.zuruecksetzen()
+
+
+@pytest.mark.browser
+@pytest.mark.parametrize("breite,hoehe", [(2560, 1440), (1920, 1080)])
+def test_leiste_am_rechten_rand(seite_mit_groesse, breite, hoehe):
+    leiste = seite_mit_groesse(breite, hoehe).locator("aside.chat-leiste").bounding_box()
+    assert leiste["x"] + leiste["width"] >= breite - 24
+    assert 22 * 16 <= leiste["width"] <= 36 * 16
+
+
+@pytest.mark.browser
+def test_unter_1100_wie_heute(seite_mit_groesse):
+    s = seite_mit_groesse(1000, 800)
+    haupt, leiste = s.locator(".haupt").bounding_box(), s.locator("aside.chat-leiste").bounding_box()
+    assert leiste["y"] >= haupt["y"] + haupt["height"] - 1     # Leiste unter dem Inhalt
