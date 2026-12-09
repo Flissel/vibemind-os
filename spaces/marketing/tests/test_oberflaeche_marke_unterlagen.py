@@ -97,7 +97,10 @@ def c():
     return TestClient(app)
 
 
-def _post(c, pfad, felder, csrf=True):
+def _post(c, pfad, felder, csrf=True, firma="alpha"):
+    """firma: die Marke, fuer die die Seite gezeigt wurde (verstecktes Feld); None laesst das Feld weg."""
+    if firma is not None:
+        felder = {"firma": firma, **felder}
     if csrf:
         felder = {**felder, "csrf": huelle.csrf_marke()}
     return c.post(pfad, headers=H, data=felder, follow_redirects=False)
@@ -121,8 +124,8 @@ def _mehrteilig(felder: dict, dateien: list[tuple[str, str, bytes]], grenze: str
     return b"".join(teile), f"multipart/form-data; boundary={grenze}"
 
 
-def _hochladen(c, dateien, csrf=True, felder=None, kopf=None):
-    f = dict(felder or {})
+def _hochladen(c, dateien, csrf=True, felder=None, kopf=None, firma="alpha"):
+    f = ({"firma": firma} if firma is not None else {}) | dict(felder or {})
     if csrf:
         f["csrf"] = huelle.csrf_marke()
     body, ct = _mehrteilig(f, dateien)
@@ -164,6 +167,8 @@ def test_abschnitt_zeigt_liste_und_grenzen(c, d):
     assert "Dateien lassen sich auch auf das Feld ziehen." in a
     assert f'action="{WEG}/text"' in a and '<textarea name="text"' in a and 'name="titel"' in a
     assert a.count('name="csrf"') == a.count("<form")
+    # jedes Formular nennt die Marke, fuer die die Seite gebaut wurde (Fix-Runde 1)
+    assert a.count('<input type="hidden" name="firma" value="alpha">') == a.count("<form") == 7
 
 
 def test_abschnitt_ohne_ungelesene_kein_alle_knopf(c, d):
@@ -321,7 +326,7 @@ def test_hochladen_eine_abgelehnt_rest_abgelegt(c, d):
     assert r.status_code == 422
     assert [x[1] for x in d["abgelegt"]] == ["gut.pdf", "kaputt.pdf", "auch.pdf"]
     assert d["lesen"] == [("alpha", ["id-1", "id-3"], marke.VON)]
-    assert "1 von 3 Dateien wurden nicht abgelegt" in r.text and "oder die Datei ist beschädigt." in r.text
+    assert "1 von 3 Dateien wurde nicht abgelegt" in r.text and "oder die Datei ist beschädigt." in r.text
     assert "Die übrigen sind abgelegt, der Assistent liest sie jetzt." in r.text
     assert "kaputt.pdf" not in r.text and 'href="/oberflaeche/marke#unterlagen"' in r.text
 
@@ -361,7 +366,8 @@ def test_hochladen_zerbrochen_nichts_abgelegt(c, d):
     for kaputt, art in ((body[:-12], ct), (body.replace(b"\r\n", b"\n"), ct), (body, "multipart/form-data"),
                         (body, "application/x-www-form-urlencoded")):
         r = c.post(f"{WEG}/hochladen", headers={**H, "content-type": art}, content=kaputt, follow_redirects=False)
-        assert r.status_code in (403, 422) and d["abgelegt"] == []
+        assert r.status_code == 422 and d["abgelegt"] == []           # zerlegt wird vor der CSRF-Pruefung
+        assert "Das Hochladen kam nicht vollständig an." in r.text
 
 
 def test_hochladen_ohne_firma(c, d, monkeypatch):
@@ -560,6 +566,16 @@ def test_lesen_alle_ungelesenen_hoechstens_fuenf(c, d):
     assert r.status_code == 422 and "keine ungelesenen" in r.text and len(d["lesen"]) == 1
 
 
+def test_lesen_alle_ungelesenen_nach_der_grenze_der_api(c, d, monkeypatch):
+    viele = [{**unterlagen()[0], "id": f"{n:08d}-1111-4111-8111-111111111111"} for n in range(7)]
+    d["unterlagen"] = viele
+    monkeypatch.setitem(GRENZEN, "je_lauf", 3)
+    assert _post(c, f"{WEG}/lesen", {"id": "ungelesen"}).status_code == 303
+    assert d["lesen"][-1][1] == [u["id"] for u in viele[:3]]
+    a = _abschnitt(c.get(SEITE, headers=H).text)
+    assert "Der Assistent liest je Lauf 3" in a
+
+
 def test_lesen_assistent_beschaeftigt_sagt_es(c, d):
     d["lese_fehler"] = daten.DatenFehler("abgelehnt", "Der Assistent arbeitet gerade")
     r = _post(c, f"{WEG}/lesen", {"id": U_PDF})
@@ -626,6 +642,10 @@ def test_kein_style_attribut(c, d):
 
 def test_kein_dateiname_in_der_adresse(c, d):
     d["ablege_fehler"]["geheim-b.pdf"] = daten.DatenFehler("abgelehnt", "Die Datei ist leer.")
+    # eine abgelehnte Datei neben einer angenommenen: Seite statt Weiterleitung, kein Name darin
+    r = _hochladen(c, [("datei", "geheim-a.pdf", PDF), ("datei", "geheim-b.pdf", b"")])
+    assert r.status_code == 422 and "location" not in r.headers and "geheim" not in r.text
+    assert [x[1] for x in d["abgelegt"]] == ["geheim-a.pdf", "geheim-b.pdf"]
     antworten = [_hochladen(c, [("datei", "geheim-a.pdf", PDF)]),
                  _post(c, f"{WEG}/text", {"titel": "geheim-t", "text": "x"}),
                  _post(c, f"{WEG}/entfernen", {"id": U_TXT}), _post(c, f"{WEG}/lesen", {"id": U_PDF})]
@@ -720,3 +740,178 @@ def test_wege_sind_eingehaengt():
     for weg in ("hochladen", "text", "entfernen", "lesen"):
         assert (f"{WEG}/{weg}", "POST") in wege
         assert (f"{WEG}/{weg}", "GET") not in wege
+
+
+# --- Fix-Runde 1: sparsam einlesen, Marke der Seite, Textgrenze --------------------------------------------------
+
+def _gezaehlt(monkeypatch) -> list[int]:
+    """Zaehlt die Aufrufe des Teil-Zerlegers (jeder ist ein gebauter Teil oder ein Abbruch)."""
+    echt, n = marke_unterlagen._teil, []
+
+    def zaehlen(*a, **k):
+        n.append(1)
+        return echt(*a, **k)
+    monkeypatch.setattr(marke_unterlagen, "_teil", zaehlen)
+    return n
+
+
+def _spitze(f, *a):
+    """(Ergebnis oder Ausnahme, groesste zusaetzliche Speicherbelegung in Bytes) waehrend f(*a)."""
+    import tracemalloc
+    tracemalloc.start()
+    try:
+        try:
+            aus = f(*a)
+        except Exception as fehler:  # noqa: BLE001
+            aus = fehler
+        return aus, tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+
+
+def test_teile_trennerflut_kostet_keinen_speicher(monkeypatch):
+    ct = "multipart/form-data; boundary=xyz"
+    flut = b"--xyz" + b"\r\n--xyz" * 400_000                         # 2.8 MB nichts als Trenner
+    n = _gezaehlt(monkeypatch)
+    aus, spitze = _spitze(marke_unterlagen.teile, ct, flut)
+    assert isinstance(aus, marke_unterlagen.Kaputt) and len(n) <= marke_unterlagen.TEILE_MAX + 1
+    assert spitze < 256 * 1024, spitze                               # keine Kopie, keine Stueckliste
+    viele = _roh(*[_feld("f", b"1")] * 100_000)                       # gueltige Teile weit ueber der Grenze
+    n.clear()
+    aus, spitze = _spitze(marke_unterlagen.teile, ct, viele)
+    assert isinstance(aus, marke_unterlagen.Kaputt) and len(n) == marke_unterlagen.TEILE_MAX
+    assert spitze < 256 * 1024, spitze
+
+
+def test_teile_kopiert_den_inhalt_hoechstens_einmal():
+    inhalt = bytes(range(256)) * 16_384                               # 4 MB ohne Trenner
+    roh = bytearray(_roh(_datei(b'filename="gross.pdf"', inhalt)))
+    aus, spitze = _spitze(marke_unterlagen.teile, "multipart/form-data; boundary=xyz", roh)
+    assert [t.inhalt for t in aus] == [inhalt]
+    assert spitze < len(inhalt) + 256 * 1024, spitze
+
+
+def test_koerper_zaehlt_mit_und_bricht_ab():
+    import asyncio
+
+    class Anfrage:                                                     # sagt wenig an, liefert mehr
+        def __init__(self, stuecke):
+            self.stuecke, self.gelesen = stuecke, 0
+
+        async def stream(self):
+            for s in self.stuecke:
+                self.gelesen += 1
+                yield s
+    a = Anfrage([b"x" * 6, b"x" * 6, b"x" * 6])
+    assert asyncio.run(marke_unterlagen._koerper(a, 10)) is None and a.gelesen == 2
+    a = Anfrage([b"ab", b"", b"cd"])
+    assert bytes(asyncio.run(marke_unterlagen._koerper(a, 10))) == b"abcd"
+
+
+def test_hochladen_zerlegt_nicht_in_der_schleife(c, d, monkeypatch):
+    gerufen = []
+
+    async def _im_pool(f, *a, **k):
+        gerufen.append(getattr(f, "__name__", ""))
+        return f(*a, **k)
+    monkeypatch.setattr(marke_unterlagen, "run_in_threadpool", _im_pool)
+    assert _hochladen(c, [("datei", "a.pdf", PDF)]).status_code == 303
+    assert "teile" in gerufen
+
+
+def test_hochladen_fremde_seite_liest_nichts(c, d, monkeypatch):
+    gelesen = []
+
+    async def _nie(self):
+        gelesen.append(1)
+        yield b""
+    monkeypatch.setattr("starlette.requests.Request.stream", _nie)
+    r = _hochladen(c, [("datei", "a.pdf", PDF)], kopf={"sec-fetch-site": "cross-site"})
+    assert r.status_code == 403 and gelesen == [] and d["abgelegt"] == []
+    assert "Fehlende oder falsche Formularmarke" in r.text
+
+
+@pytest.mark.parametrize("firma", ["beta", "", None])
+def test_marke_der_seite_muss_passen(c, d, firma):
+    antworten = [_hochladen(c, [("datei", "a.pdf", PDF)], firma=firma),
+                 _post(c, f"{WEG}/text", {"text": "x"}, firma=firma),
+                 _post(c, f"{WEG}/entfernen", {"id": U_TXT}, firma=firma),
+                 _post(c, f"{WEG}/lesen", {"id": U_PDF}, firma=firma)]
+    for r in antworten:
+        assert r.status_code == 422 and "Die Marke wurde inzwischen gewechselt." in r.text
+        assert 'href="/oberflaeche/marke#unterlagen"' in r.text
+    assert d["abgelegt"] == [] and d["lesen"] == [] and d["entfernt"] == []
+
+
+def test_marke_der_seite_englisch(c, d):
+    c.cookies.set(sprache.COOKIE, "en")
+    r = _post(c, f"{WEG}/lesen", {"id": U_PDF}, firma="beta")
+    assert r.status_code == 422 and "The brand was switched in the meantime." in r.text
+
+
+def test_marke_der_seite_folgt_dem_cookie(c, d):
+    c.cookies.set(huelle.COOKIE_FIRMA, "beta")
+    a = _abschnitt(c.get(SEITE, headers=H).text)
+    assert '<input type="hidden" name="firma" value="beta">' in a and 'value="alpha"' not in a
+    assert d["liste"] == ["beta"]
+    assert _post(c, f"{WEG}/text", {"text": "x"}, firma="beta").status_code == 303
+    assert d["abgelegt"][-1][0] == "beta"
+    assert _post(c, f"{WEG}/text", {"text": "x"}, firma="alpha").status_code == 422
+    assert len(d["abgelegt"]) == 1
+
+
+def test_text_volle_laenge_mehrbyte_angenommen(c, d):
+    r = _post(c, f"{WEG}/text", {"titel": "lang", "text": "€" * unterlagen_ablage.TEXT_MAX})
+    assert r.status_code == 303 and d["abgelegt"][-1][2] == ("€" * unterlagen_ablage.TEXT_MAX).encode()
+
+
+def test_text_ein_zeichen_zu_viel_ist_zu_lang_nicht_403(c, d):
+    r = _post(c, f"{WEG}/text", {"text": "€" * (unterlagen_ablage.TEXT_MAX + 1)})
+    assert r.status_code == 422 and "Der Text ist zu lang." in r.text and d["abgelegt"] == []
+
+
+def test_text_zu_grosse_ansage_liest_nichts(c, d, monkeypatch):
+    gelesen = []
+
+    async def _nie(self):
+        gelesen.append(1)
+        yield b""
+    monkeypatch.setattr("starlette.requests.Request.stream", _nie)
+    grenze = 12 * unterlagen_ablage.TEXT_MAX + 4096
+    for laenge in (str(grenze + 1), "", "zwoelf"):
+        r = c.post(f"{WEG}/text", headers={**H, "content-type": "application/x-www-form-urlencoded",
+                                           "content-length": laenge}, content=b"text=x", follow_redirects=False)
+        assert r.status_code == 422 and "Der Text ist zu lang." in r.text, laenge
+        assert 'href="/oberflaeche/marke#unterlagen"' in r.text
+    assert gelesen == [] and d["abgelegt"] == []
+
+
+def test_text_ohne_schluessel_zuerst_401(c, d):
+    r = c.post(f"{WEG}/text", headers={"content-length": "999999999"}, content=b"", follow_redirects=False)
+    assert r.status_code == 401
+
+
+def test_abgelehnt_ohne_grund_neutraler_satz(c, d):
+    d["ablege_fehler"]["a.pdf"] = daten.DatenFehler("abgelehnt", "")
+    r = _hochladen(c, [("datei", "a.pdf", PDF), ("datei", "b.pdf", PDF)])
+    assert r.status_code == 422 and "Diese Datei wurde nicht angenommen." in r.text
+    assert "kam nicht vollständig an" not in r.text
+
+
+def test_teilweise_abgelehnt_einzahl_und_mehrzahl(c, d):
+    for n in ("a.pdf", "b.pdf"):
+        d["ablege_fehler"][n] = daten.DatenFehler("abgelehnt", "Die Datei ist leer.")
+    r = _hochladen(c, [("datei", "a.pdf", PDF), ("datei", "b.pdf", PDF), ("datei", "c.pdf", PDF)])
+    assert "2 von 3 Dateien wurden nicht abgelegt" in r.text
+    c.cookies.set(sprache.COOKIE, "en")
+    r = _hochladen(c, [("datei", "a.pdf", PDF), ("datei", "c.pdf", PDF)])
+    assert "1 of 2 files was not saved" in r.text
+    r = _hochladen(c, [("datei", "a.pdf", PDF), ("datei", "b.pdf", PDF), ("datei", "c.pdf", PDF)])
+    assert "2 of 3 files were not saved" in r.text
+
+
+def test_englische_worte_klar(c, d):
+    c.cookies.set(sprache.COOKIE, "en")
+    a = _abschnitt(c.get(SEITE, headers=H).text)
+    assert "Add what already exists about the brand" in a and "Read all unread documents" in a
+    assert "Put here" not in a and "unread ones" not in a

@@ -13,6 +13,8 @@ daten.unterlagen_lesen (EIN Auftrag fuer alle Unterlagen eines Laufs). Gespeiche
 - Danach EIN Aufruf daten.unterlagen_lesen mit allen in diesem Lauf abgelegten Kennungen. Ist der Assistent
   beschaeftigt, bleibt alles abgelegt; die Meldung sagt, dass sich das Lesen spaeter anstossen laesst.
 - Entfernen und Lesen nehmen nur Kennungen aus der frisch gelesenen Liste der gewaehlten Marke.
+- Jedes Formular traegt die Marke, fuer die die Seite gebaut wurde (verstecktes Feld "firma"); weicht die Marke des
+  Cookies beim POST ab, wird nichts geschrieben (wie loeschen.py). Die Marke selbst kommt nur aus dem Cookie.
 
 In die Adresse geht nach einem POST nur ein festes Kennwort (MELDUNGEN), nie ein Dateiname, eine Zahl oder ein Satz
 der API. Hier wird nichts protokolliert: kein Dateiname, kein Anzeigename, keine Marke, kein Inhalt."""
@@ -87,8 +89,12 @@ TEXTE = {
         "f_kaputt": "Das Hochladen kam nicht vollständig an. Abgelegt wurde nichts. Bitte versuche es noch einmal.",
         "f_keine_datei": "Bitte wähle mindestens eine Datei aus.",
         "f_zu_viele": "Höchstens {anzahl} Dateien auf einmal. Abgelegt wurde nichts.",
-        "f_teils": "{n} von {gesamt} Dateien wurden nicht abgelegt. Grund: {gruende}",
+        "f_teils_1": "{n} von {gesamt} Dateien wurde nicht abgelegt. Grund: {gruende}",
+        "f_teils_n": "{n} von {gesamt} Dateien wurden nicht abgelegt. Grund: {gruende}",
         "f_nichts": "Abgelegt wurde nichts. Grund: {gruende}",
+        "f_datei": "Diese Datei wurde nicht angenommen.",
+        "f_firma": "Die Marke wurde inzwischen gewechselt. Bitte die Seite neu laden und noch einmal versuchen. "
+                   "Geändert wurde nichts.",
         "f_rest_gelesen": "Die übrigen sind abgelegt, der Assistent liest sie jetzt.",
         "f_rest_spaeter": "Die übrigen sind abgelegt. Der Assistent ist gerade beschäftigt: lass sie später lesen.",
         "f_text_leer": "Der Text ist leer. Abgelegt wurde nichts.",
@@ -98,8 +104,8 @@ TEXTE = {
     },
     "en": {
         "titel": "Documents",
-        "wozu": "Put here what already exists about the brand: guidelines, profile, presentation, notes or images. "
-                "The assistant reads it and suggests what belongs in the brand profile.",
+        "wozu": "Add what already exists about the brand: guidelines, profile, presentations, notes or images. The "
+                "assistant reads it and suggests what belongs in the brand profile.",
         "grenzen": "Per run the assistant reads at most {je_lauf} documents and roughly the first {zeichen} characters "
                    "of them. A file may be up to {groesse}; each brand can have up to {je_marke} documents. PDF, Word "
                    "(.docx), slides (.pptx), text and images (PNG, JPG) are possible.",
@@ -114,7 +120,7 @@ TEXTE = {
         "ungelesen": "not read yet",
         "nochmal": "Read again",
         "entfernen": "Remove",
-        "alle_lesen": "Have all unread ones read",
+        "alle_lesen": "Read all unread documents",
         "mehr_ungelesen": "{n} documents are still unread. The assistant reads {je_lauf} per run; the rest follow "
                           "with the next click.",
         "hochladen_titel": "Upload a document",
@@ -127,8 +133,8 @@ TEXTE = {
         "text_ablegen": "Save text",
         "standard_titel": "Pasted text, {datum}",
         "m_abgelegt": "Saved. The assistant is reading the documents now and will suggest what to take over.",
-        "m_spaeter": "Saved. The assistant is busy right now: have the documents read later with “Have all unread "
-                     "ones read”.",
+        "m_spaeter": "Saved. The assistant is busy right now: start reading later with “Read all unread "
+                     "documents”.",
         "m_gelesen": "The assistant is reading the documents now.",
         "m_entfernt": "The document has been removed.",
         "zurueck": "Back to the documents",
@@ -137,8 +143,12 @@ TEXTE = {
         "f_kaputt": "The upload did not arrive completely. Nothing was saved. Please try again.",
         "f_keine_datei": "Please choose at least one file.",
         "f_zu_viele": "At most {anzahl} files at once. Nothing was saved.",
-        "f_teils": "{n} of {gesamt} files were not saved. Reason: {gruende}",
+        "f_teils_1": "{n} of {gesamt} files was not saved. Reason: {gruende}",
+        "f_teils_n": "{n} of {gesamt} files were not saved. Reason: {gruende}",
         "f_nichts": "Nothing was saved. Reason: {gruende}",
+        "f_datei": "This file was not accepted.",
+        "f_firma": "The brand was switched in the meantime. Please reload the page and try again. Nothing was "
+                   "changed.",
         "f_rest_gelesen": "The others are saved, and the assistant is reading them now.",
         "f_rest_spaeter": "The others are saved. The assistant is busy right now: have them read later.",
         "f_text_leer": "The text is empty. Nothing was saved.",
@@ -199,9 +209,15 @@ def _ganz(wert: object) -> int | None:
     return wert if isinstance(wert, int) and not isinstance(wert, bool) and wert > 0 else None
 
 
+def _kopf(k: Kontext) -> str:
+    """CSRF und die Marke, fuer die diese Seite gebaut wurde: der POST vergleicht sie mit der Marke des Cookies
+    (Quelle bleibt das Cookie), damit nichts in einer inzwischen anderswo gewechselten Marke landet."""
+    return f'{marke.csrf_feld()}<input type="hidden" name="firma" value="{e(str(k.firma or ""))}">'
+
+
 def _knopf(k: Kontext, ziel: str, uid: str, text: str, leise: bool = True) -> str:
     klasse = ' class="leise"' if leise else ""
-    return (f'<form method="post" action="{ziel}" class="anlegen">{marke.csrf_feld()}'
+    return (f'<form method="post" action="{ziel}" class="anlegen">{_kopf(k)}'
             f'<input type="hidden" name="id" value="{e(uid)}">'
             f'<button type="submit"{klasse}>{e(k.t(TEXTE, text))}</button></form>')
 
@@ -233,13 +249,13 @@ def _formulare(k: Kontext, grenzen: dict) -> str:
     laenge = f' maxlength="{text_max}"' if text_max else ""
     hochladen = (f'<h3>{e(k.t(TEXTE, "hochladen_titel"))}</h3>'
                  f'<form method="post" action="{WEG}/hochladen" enctype="multipart/form-data" class="editor">'
-                 f'{marke.csrf_feld()}'
+                 f'{_kopf(k)}'
                  f'<label><span>{e(k.t(TEXTE, "dateien"))}</span> '
                  f'<input type="file" name="datei" multiple accept="{ANNEHMEN}" required></label>'
                  f'<p class="meta">{e(k.t(TEXTE, "ziehen"))}</p>'
                  f'<p class="knoepfe"><button type="submit">{e(k.t(TEXTE, "hochladen"))}</button></p></form>')
     text = (f'<h3>{e(k.t(TEXTE, "text_titel"))}</h3>'
-            f'<form method="post" action="{WEG}/text" class="editor">{marke.csrf_feld()}'
+            f'<form method="post" action="{WEG}/text" class="editor">{_kopf(k)}'
             f'<label><span>{e(k.t(TEXTE, "t_titel"))}</span> '
             f'<input type="text" name="titel" maxlength="{TITEL_MAX}"></label>'
             f'<label><span>{e(k.t(TEXTE, "t_text"))}</span> '
@@ -346,18 +362,19 @@ def _dateiname(werte: dict[str, str]) -> str | None:
     return None
 
 
-def _teil(stueck: bytes) -> Teil:
-    if not stueck.startswith(b"\r\n"):
+def _teil(roh: bytes | bytearray, sicht: memoryview, anfang: int, ende: int) -> Teil:
+    """Ein Teil zwischen zwei Trennern (roh[anfang:ende]): CRLF, Kopfzeilen bis zur ersten Leerzeile (hoechstens
+    KOPF_MAX), dann der Inhalt. Gesucht wird in roh mit Grenzen; kopiert werden nur Kopf und Inhalt, je einmal."""
+    if ende - anfang < 2 or roh[anfang:anfang + 2] != b"\r\n":
         raise Kaputt("zeile")
-    stueck = stueck[2:]
-    if stueck.startswith(b"\r\n"):                    # keine Kopfzeilen
-        kopf, inhalt = b"", stueck[2:]
+    anfang += 2
+    if roh[anfang:anfang + 2] == b"\r\n" and anfang + 2 <= ende:     # keine Kopfzeilen
+        kopf, start = b"", anfang + 2
     else:
-        kopf, trenner, inhalt = stueck.partition(b"\r\n\r\n")
-        if not trenner:
+        leer = roh.find(b"\r\n\r\n", anfang, min(ende, anfang + KOPF_MAX + 4))
+        if leer < 0 or leer - anfang > KOPF_MAX:
             raise Kaputt("kopf")
-    if len(kopf) > KOPF_MAX:
-        raise Kaputt("kopf")
+        kopf, start = bytes(sicht[anfang:leer]), leer + 4
     disposition = None
     for zeile in kopf.decode("utf-8", errors="replace").split("\r\n") if kopf else []:
         name, doppelpunkt, wert = zeile.partition(":")
@@ -372,39 +389,52 @@ def _teil(stueck: bytes) -> Teil:
     art, werte = _parameter(disposition)
     if art != "form-data" or "name" not in werte:
         raise Kaputt("kopf")
-    return Teil(name=werte["name"].replace("%22", '"'), dateiname=_dateiname(werte), inhalt=inhalt)
+    return Teil(name=werte["name"].replace("%22", '"'), dateiname=_dateiname(werte),
+                inhalt=bytes(sicht[start:ende]))
 
 
-def teile(inhaltstyp: str, roh: bytes) -> list[Teil]:
-    """multipart/form-data zerlegen. Trenner ist CRLF--<grenze> (die Zeile vor der Grenze gehoert zum Trenner); das
-    erste Stueck ist der Vorspann, nach --<grenze>-- folgt nur noch Nachspann. Inhalte bleiben Byte fuer Byte gleich.
-    Ohne schliessende Grenze, mit mehr als TEILE_MAX Teilen oder sonst unvollstaendig: Kaputt."""
-    trenner = b"\r\n--" + _grenze(inhaltstyp)
-    stuecke = (b"\r\n" + bytes(roh)).split(trenner)
-    if len(stuecke) < 2:
-        raise Kaputt("grenze")
+def teile(inhaltstyp: str, roh: bytes | bytearray) -> list[Teil]:
+    """multipart/form-data zerlegen. Trenner ist CRLF--<grenze> (die Zeile vor der Grenze gehoert zum Trenner), nur
+    der erste darf ohne CRLF ganz am Anfang stehen; davor ist Vorspann, nach --<grenze>-- folgt nur noch Nachspann.
+    Inhalte bleiben Byte fuer Byte gleich. Ohne schliessende Grenze, mit mehr als TEILE_MAX Teilen oder sonst
+    unvollstaendig: Kaputt.
+
+    Sparsam (Fix-Runde 1): kein split und keine Kopie des Koerpers; der Trenner wird mit find von Stelle zu Stelle
+    gesucht und das Zerlegen endet beim TEILE_MAX + 1. Teil. Jeder Inhalt wird genau einmal kopiert."""
+    grenze = _grenze(inhaltstyp)
+    trenner = b"\r\n--" + grenze
+    if roh[:len(grenze) + 2] == b"--" + grenze:
+        pos = len(grenze) + 2
+    else:
+        erster = roh.find(trenner)
+        if erster < 0:
+            raise Kaputt("grenze")
+        pos = erster + len(trenner)
     aus: list[Teil] = []
-    for stueck in stuecke[1:]:
-        if stueck.startswith(b"--"):
-            return aus
-        if len(aus) >= TEILE_MAX:
-            raise Kaputt("zahl")
-        aus.append(_teil(stueck))
-    raise Kaputt("schluss")
+    with memoryview(roh) as sicht:
+        while True:                                   # pos steht direkt hinter einem Trenner
+            if roh[pos:pos + 2] == b"--":
+                return aus
+            if len(aus) >= TEILE_MAX:
+                raise Kaputt("zahl")
+            ende = roh.find(trenner, pos)
+            if ende < 0:
+                raise Kaputt("schluss")
+            aus.append(_teil(roh, sicht, pos, ende))
+            pos = ende + len(trenner)
 
 
 # --- Formulare --------------------------------------------------------------------------------------------------
 
-async def _koerper(request: Request, grenze: int) -> bytes | None:
-    """Koerper stueckweise lesen; None, sobald er die Grenze ueberschreitet (der Rest wird nie gelesen)."""
-    gelesen: list[bytes] = []
-    n = 0
+async def _koerper(request: Request, grenze: int) -> bytearray | None:
+    """Koerper stueckweise in EINEN Puffer lesen; None, sobald er die Grenze ueberschreiten wuerde (gezaehlt wird,
+    was ankommt, nicht was angesagt war; der Rest wird nie gelesen)."""
+    puffer = bytearray()
     async for stueck in request.stream():
-        n += len(stueck)
-        if n > grenze:
+        if len(puffer) + len(stueck) > grenze:
             return None
-        gelesen.append(stueck)
-    return b"".join(gelesen)
+        puffer += stueck
+    return puffer
 
 
 async def _firma(request: Request, s: str) -> tuple[Response | None, str | None]:
@@ -431,6 +461,15 @@ async def _lesen_lassen(firma: str, ids: list[str]) -> bool:
     return True
 
 
+def _marke_der_seite(s: str, form: dict, firma: str | None) -> Response | None:
+    """Absage, wenn das Formular fuer eine andere Marke gezeigt wurde als die, die das Cookie jetzt waehlt (wie
+    loeschen.py, g_firma). Fehlt das Feld, gilt das ebenso: geschrieben wird nur in die Marke, die zu sehen war."""
+    gezeigt = form.get("firma")
+    if not isinstance(gezeigt, str) or not gezeigt or gezeigt != firma:
+        return _abgelehnt(s, tx(s, "f_firma"))
+    return None
+
+
 def _nach_ablage(s: str, ids: list[str], gelesen: bool, gruende: list[str], gesamt: int) -> Response:
     """303 zurueck mit Kennwort; mit wenigstens einer abgelehnten Datei statt dessen die Seite mit Zahl und Gruenden
     (422), denn in die Adresse darf nichts als ein Kennwort."""
@@ -440,7 +479,8 @@ def _nach_ablage(s: str, ids: list[str], gelesen: bool, gruende: list[str], gesa
     if not ids:
         return _abgelehnt(s, tx(s, "f_nichts", gruende=satz))
     rest = tx(s, "f_rest_gelesen" if gelesen else "f_rest_spaeter")
-    return _abgelehnt(s, tx(s, "f_teils", n=len(gruende), gesamt=gesamt, gruende=satz) + " " + rest)
+    schluessel = "f_teils_1" if len(gruende) == 1 else "f_teils_n"
+    return _abgelehnt(s, tx(s, schluessel, n=len(gruende), gesamt=gesamt, gruende=satz) + " " + rest)
 
 
 async def hochladen(request: Request) -> Response:
@@ -451,6 +491,8 @@ async def hochladen(request: Request) -> Response:
     s = huelle.sprache_von(request)
     if fehler is not None:
         return fehler
+    if (request.headers.get("sec-fetch-site") or "").lower() == "cross-site":   # wie csrf_ok, aber vor dem Lesen
+        return huelle.fehlerseite(s, 403, huelle.t(s, "f_csrf_titel"), huelle.t(s, "f_csrf_text"))
     grenze = koerper_max()
     zu_gross = tx(s, "f_zu_gross", anzahl=DATEIEN_MAX, groesse=_groesse(s, unterlagen_ablage.GROESSE_MAX, knapp=True))
     laenge = request.headers.get("content-length") or ""
@@ -461,10 +503,11 @@ async def hochladen(request: Request) -> Response:
     roh = await _koerper(request, grenze)
     if roh is None:
         return _abgelehnt(s, zu_gross, status=413)
-    try:
-        stuecke = teile(request.headers.get("content-type") or "", roh)
+    try:                                              # im Threadpool: ein grosser Koerper haelt die Schleife nicht
+        stuecke = await run_in_threadpool(teile, request.headers.get("content-type") or "", roh)
     except Kaputt:
         return _abgelehnt(s, tx(s, "f_kaputt"))
+    del roh                                           # die Inhalte sind kopiert; der Puffer kann weg
     felder: dict[str, str] = {}
     for t in stuecke:
         if t.dateiname is None:
@@ -472,6 +515,9 @@ async def hochladen(request: Request) -> Response:
     if not huelle.csrf_ok(request, felder):
         return huelle.fehlerseite(s, 403, huelle.t(s, "f_csrf_titel"), huelle.t(s, "f_csrf_text"))
     fehler, firma = await _firma(request, s)
+    if fehler is not None:
+        return fehler
+    fehler = _marke_der_seite(s, felder, firma)
     if fehler is not None:
         return fehler
     # Nur das Dateifeld zaehlt; ein leeres (keine Datei gewaehlt) schickt der Browser trotzdem mit
@@ -489,7 +535,7 @@ async def hochladen(request: Request) -> Response:
         except daten.DatenFehler as f:
             if f.art != "abgelehnt":
                 return huelle.daten_fehlerseite(s, f)
-            gruende.append(f.grund or tx(s, "f_kaputt"))
+            gruende.append(f.grund or tx(s, "f_datei"))
             continue
         ids.append(antwort["id"])
     gelesen = await _lesen_lassen(str(firma), ids)
@@ -505,10 +551,27 @@ def _titel(s: str, roh: object) -> str:
     return titel if titel.lower().endswith((".txt", ".md")) else titel + ".txt"
 
 
+def text_grenze() -> int:
+    """Hoechste Laenge des Text-Formulars in Bytes: urlencodiert braucht ein Zeichen bis zu 12 Bytes (4 UTF-8-Bytes
+    als %XX), dazu Titel und Felder. So entscheidet immer die Zeichenpruefung, nie ein geleertes Formular (403)."""
+    return 12 * unterlagen_ablage.TEXT_MAX + 4096
+
+
 async def text(request: Request) -> Response:
-    """Eingefuegten Text als .txt (UTF-8) ablegen und lesen lassen wie beim Hochladen."""
+    """Eingefuegten Text als .txt (UTF-8) ablegen und lesen lassen wie beim Hochladen. Die angesagte Laenge wird vor
+    dem Lesen geprueft (nach dem Zugang): darueber, fehlend oder unlesbar ist der Text zu lang (422)."""
     text_max = unterlagen_ablage.TEXT_MAX
-    fehler, s, form, firma = await huelle.formular_mit_firma(request, 4 * text_max + 4096)
+    fehler = huelle.zugang_fehler(request)
+    if fehler is not None:
+        return fehler
+    laenge = request.headers.get("content-length") or ""
+    if not (laenge.isascii() and laenge.isdigit()) or int(laenge) > text_grenze():
+        s = huelle.sprache_von(request)
+        return _abgelehnt(s, tx(s, "f_text_lang", max=_zahl(s, text_max)))
+    fehler, s, form, firma = await huelle.formular_mit_firma(request, text_grenze())
+    if fehler is not None:
+        return fehler
+    fehler = _marke_der_seite(s, form, firma)
     if fehler is not None:
         return fehler
     inhalt = str(form.get("text") or "").replace("\r\n", "\n").replace("\r", "\n")
@@ -527,21 +590,26 @@ async def text(request: Request) -> Response:
     return RedirectResponse(_adresse("abgelegt" if gelesen else "spaeter"), status_code=303)
 
 
-async def _liste(s: str, firma: str) -> tuple[Response | None, list[dict]]:
-    """Frisch gelesene Liste der gewaehlten Marke; nicht eingerichtet: Absage mit Satz."""
+async def _liste(s: str, firma: str) -> tuple[Response | None, list[dict], int]:
+    """Frisch gelesene Liste der gewaehlten Marke und je_lauf der API (sonst DATEIEN_MAX); nicht eingerichtet:
+    Absage mit Satz."""
     stand = await run_in_threadpool(daten.marke_unterlagen, firma)
+    je_lauf = _ganz(stand["grenzen"].get("je_lauf")) or DATEIEN_MAX
     if not stand["eingerichtet"]:
-        return _abgelehnt(s, tx(s, "nicht_eingerichtet")), []
-    return None, stand["unterlagen"]
+        return _abgelehnt(s, tx(s, "nicht_eingerichtet")), [], je_lauf
+    return None, stand["unterlagen"], je_lauf
 
 
 async def entfernen(request: Request) -> Response:
     fehler, s, form, firma = await huelle.formular_mit_firma(request)
     if fehler is not None:
         return fehler
+    fehler = _marke_der_seite(s, form, firma)
+    if fehler is not None:
+        return fehler
     uid = str(form.get("id") or "")
     try:
-        fehler, liste = await _liste(s, str(firma))
+        fehler, liste, _ = await _liste(s, str(firma))
         if fehler is not None:
             return fehler
         if not uid or uid not in {u["id"] for u in liste}:
@@ -559,13 +627,16 @@ async def lesen(request: Request) -> Response:
     fehler, s, form, firma = await huelle.formular_mit_firma(request)
     if fehler is not None:
         return fehler
+    fehler = _marke_der_seite(s, form, firma)
+    if fehler is not None:
+        return fehler
     uid = str(form.get("id") or "")
     try:
-        fehler, liste = await _liste(s, str(firma))
+        fehler, liste, je_lauf = await _liste(s, str(firma))
         if fehler is not None:
             return fehler
         if uid == UNGELESEN:
-            ids = [u["id"] for u in liste if not u.get("gegeben_am")][:DATEIEN_MAX]
+            ids = [u["id"] for u in liste if not u.get("gegeben_am")][:je_lauf]
             if not ids:
                 return _abgelehnt(s, tx(s, "f_keine_ungelesenen"))
         elif uid and uid in {u["id"] for u in liste}:
