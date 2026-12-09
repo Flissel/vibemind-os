@@ -927,3 +927,18 @@ def test_pult_liste_liefert_vorschau_und_gliederung(db, c):
     assert "ORDER BY s.nr LIMIT 1) AS vorschau_clip" in sql
     assert "an = 'marketing'" in sql and "art = 'video'" in sql and "LIMIT 5" in sql
     assert not re.search(r"\b(INSERT|UPDATE|DELETE)\b", sql, re.IGNORECASE)
+
+
+@pytest.mark.parametrize("wunsch", ["", "   ", None])
+def test_wunsch_leer_loescht_den_gespeicherten(db, c, wunsch):
+    db.antworten = [[VZ], [{"ok": True}]]
+    r = c.post(f"{PW}/v/{KENNUNG}/wunsch", json={"wunsch": wunsch, "mandant": "fin2gether", "von": "felix"}, headers=P)
+    assert r.status_code == 200 and r.json() == {"ok": True}
+    assert db.sql[1] == f"SELECT marketing.video_wunsch_setzen('{KENNUNG}', '') AS ok"
+
+
+def test_wunsch_zu_lang_oder_kein_text_422(db, c):
+    for wunsch in ["x" * 2001, 5]:
+        r = c.post(f"{PW}/v/{KENNUNG}/wunsch", json={"wunsch": wunsch, "mandant": "fin2gether", "von": "f"}, headers=P)
+        assert r.status_code == 422
+    assert db.sql == []

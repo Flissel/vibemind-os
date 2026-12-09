@@ -6,6 +6,8 @@
 -- von selbst weg - keine bestehende Funktion wird ersetzt. Spec: docs/superpowers/specs/2026-12-08-lange-videos-
 -- pruefseite-design.md (Abschnitt "Eigener Text").
 BEGIN;
+-- Ein Sperrwunsch auf der echten Tabelle bricht nach 5 Sekunden ab, statt den Betrieb warten zu lassen.
+SET LOCAL lock_timeout = '5s';
 
 ALTER TABLE marketing.video_szenen ADD COLUMN IF NOT EXISTS text_selbst_fassung int;
 
@@ -13,10 +15,12 @@ ALTER TABLE marketing.video_szenen ADD COLUMN IF NOT EXISTS text_selbst_fassung 
 -- Auftrag in werkbank, erzeugt oder wartet_freigabe steht, nur fuer die Fassung, die der Inhaber gesehen hat
 -- (p_fassung), und nur mit 1 bis 4000 Zeichen (nach dem Trimmen). Sonst false und nichts aendert sich.
 -- Danach: neue Fassung, Stand text_ok, neue Variante (der alte Clip gehoert zum alten Text); Bild, Bildart,
--- Quellen und Belege bleiben. Ein offener Wunsch geht nicht verloren: er kommt ans Ende der Wunsch-Historie
--- (tor = rueckgabe_von, sonst text), danach ist wunsch leer. Lebende Vorschlaege der Szene werden geschlossen wie beim
--- Entscheiden auf der Seite (offen -> zurueckziehen, wartend -> erledigt). War die Szene fertig, ist das Video
--- veraltet und der Auftrag geht zurueck auf werkbank (wie video_szene_oeffnen).
+-- Quellen und Belege bleiben. Ein offener Wunsch geht nicht verloren: er kommt ans Ende der Wunsch-Historie, danach
+-- ist wunsch leer. Sein Tor wie bei den Nachbarn: am Clip-Tor (clip_wartet, fertig) clip wie video_entscheiden und
+-- video_szene_bild_setzen, sonst rueckgabe_von bzw. text wie video_szene_text_setzen. Lebende Vorschlaege der Szene
+-- werden geschlossen wie beim Entscheiden auf der Seite (offen -> zurueckziehen, wartend -> erledigt). War die Szene
+-- fertig, ist das Video veraltet und der Auftrag geht zurueck auf werkbank (wie video_szene_oeffnen).
+-- Sperrfolge wie video_entscheiden und video_wunsch_setzen: erst die lebenden Vorschlaege der Szene, dann die Szene.
 CREATE OR REPLACE FUNCTION marketing.video_szene_text_selbst(p_szene uuid, p_text text, p_fassung int)
 RETURNS boolean
 LANGUAGE plpgsql AS $$
@@ -25,6 +29,7 @@ DECLARE
     v_t text := btrim(p_text);
     v_stand text;
 BEGIN
+    PERFORM 1 FROM marketing.video_vorschlaege WHERE szene = p_szene AND stand IN ('wartend', 'offen') FOR UPDATE;
     SELECT * INTO v_s FROM marketing.video_szenen WHERE id = p_szene FOR UPDATE;
     IF v_s.id IS NULL THEN RETURN false; END IF;
     IF coalesce(v_t, '') = '' OR length(v_t) > 4000 THEN RETURN false; END IF;
@@ -39,7 +44,8 @@ BEGIN
            stand = 'text_ok',
            variante = variante + 1,
            -- SET sieht die alten Werte: der offene Wunsch kommt in die Historie, bevor wunsch leer wird
-           wuensche = marketing._video_wunsch_anhaengen(wuensche, wunsch, coalesce(rueckgabe_von, 'text')),
+           wuensche = marketing._video_wunsch_anhaengen(wuensche, wunsch,
+               CASE WHEN v_s.stand IN ('clip_wartet', 'fertig') THEN 'clip' ELSE coalesce(rueckgabe_von, 'text') END),
            clip_datei = NULL, dauer_s = NULL, fehler = NULL, aufgegeben = NULL, wunsch = NULL,
            rueckgabe_von = NULL, vergeben_bis = NULL,
            geaendert = now()

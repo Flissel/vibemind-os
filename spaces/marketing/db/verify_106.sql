@@ -3,8 +3,10 @@
 -- Fremde Zeilen werden nicht angefasst: der Probe-Auftrag wird direkt auf in_arbeit gesetzt (nicht ueber
 -- video_naechster), vergeben wird nur ueber video_szene_nehmen des eigenen Auftrags. Ein Auftrag (o1) mit vier
 -- Szenen; die Bloecke bauen aufeinander auf.
+-- Kein eigenes BEGIN/COMMIT: die Probe laeuft in der umschliessenden Transaktion. Ohne sie verschwindet t106
+-- (ON COMMIT DROP) nach der ersten Anweisung, und der erste Block bricht ab, bevor etwas bleibt.
 
-CREATE TEMP TABLE t106 (k text PRIMARY KEY, v uuid);
+CREATE TEMP TABLE t106 (k text PRIMARY KEY, v uuid) ON COMMIT DROP;
 
 -- Eine Szene von geplant bzw. text_ok bis fertig bringen (Text, Freigabe, Erzeugen, Clip, Freigabe).
 CREATE FUNCTION pg_temp.szene_fertig(p_szene uuid) RETURNS void LANGUAGE plpgsql AS $$
@@ -135,7 +137,25 @@ BEGIN
   c1 := marketing.video_szene_clip_setzen(s1, 1, 'p1.mp4', 4, 'standard', 'chatterbox');
   IF c1 IS NULL OR (SELECT stand FROM marketing.video_szenen WHERE id = s1) IS DISTINCT FROM 'clip_wartet' THEN
     RAISE EXCEPTION '106.2: Vorbereitung Clip'; END IF;
+  -- offener Wunsch am Clip-Tor; dazu Felder, die der eigene Text leeren bzw. stehen lassen muss (nur in der Probe
+  -- von Hand gesetzt)
+  IF NOT marketing.video_wunsch_setzen(c1, 'Clip ruhiger') THEN RAISE EXCEPTION '106.2: Vorbereitung Wunsch'; END IF;
+  UPDATE marketing.video_szenen
+     SET fehler = 'Probefehler', rueckgabe_von = 'text', vergeben_bis = now() + interval '5 min',
+         aufgegeben = 'Probegrund', bild = '{"probe": 1}', quellen = '["Probequelle"]',
+         belege = '[{"aussage": "Probe", "quelle": "auftrag"}]'
+   WHERE id = s1;
   IF NOT marketing.video_szene_text_selbst(s1, 'Dritter Satz.', 2) THEN RAISE EXCEPTION '106.2: abgelehnt'; END IF;
+  IF (SELECT (wuensche[cardinality(wuensche)]->>'text') || ':' || (wuensche[cardinality(wuensche)]->>'tor')
+        FROM marketing.video_szenen WHERE id = s1) IS DISTINCT FROM 'Clip ruhiger:clip' THEN
+    RAISE EXCEPTION '106.2: Wunsch am Clip-Tor nicht mit tor clip in der Historie'; END IF;
+  IF (SELECT fehler IS NULL AND rueckgabe_von IS NULL AND vergeben_bis IS NULL AND aufgegeben IS NULL
+             AND wunsch IS NULL FROM marketing.video_szenen WHERE id = s1) IS DISTINCT FROM true THEN
+    RAISE EXCEPTION '106.2: fehler, rueckgabe_von, vergeben_bis oder aufgegeben nicht geleert'; END IF;
+  IF (SELECT bild = '{"probe": 1}'::jsonb AND quellen = '["Probequelle"]'::jsonb
+             AND belege = '[{"aussage": "Probe", "quelle": "auftrag"}]'::jsonb
+        FROM marketing.video_szenen WHERE id = s1) IS DISTINCT FROM true THEN
+    RAISE EXCEPTION '106.2: Bild, Quellen oder Belege veraendert'; END IF;
   IF (SELECT stand || ':' || variante || ':' || coalesce(clip_datei, '-') || ':' || coalesce(dauer_s::text, '-') || ':'
              || fassung || ':' || text_selbst_fassung FROM marketing.video_szenen WHERE id = s1)
      IS DISTINCT FROM 'text_ok:2:-:-:3:3' THEN RAISE EXCEPTION '106.2: Szene nach eigenem Text'; END IF;
@@ -172,10 +192,12 @@ BEGIN
   UPDATE marketing.video_werke SET video_fehler = 'Probefehler' WHERE auftrag = a;
   -- ein Uebergang IN s3 (nur in der Probe von Hand angelegt), passend zu den aktuellen Varianten
   UPDATE marketing.video_szenen SET uebergang = 'higgsfield' WHERE id = s3;
-  INSERT INTO marketing.video_hf_clips (auftrag, von_szene, nach_szene, von_variante, nach_variante, versuch, prompt,
-                                        modell, dauer_s, preis, stand)
-  VALUES (a, s2, s3, (SELECT variante FROM marketing.video_szenen WHERE id = s2),
-          (SELECT variante FROM marketing.video_szenen WHERE id = s3), 1, 'Probe', 'kling3_0', 3, 1, 'verworfen')
+  -- jede Pflichtspalte ausdruecklich (die echte Datenbank kann Pflichtspalten ohne Vorgabe haben)
+  INSERT INTO marketing.video_hf_clips (id, auftrag, art, von_szene, nach_szene, von_variante, nach_variante, versuch,
+                                        prompt, modell, dauer_s, preis, stand, angelegt, geaendert)
+  VALUES (gen_random_uuid(), a, 'uebergang', s2, s3, (SELECT variante FROM marketing.video_szenen WHERE id = s2),
+          (SELECT variante FROM marketing.video_szenen WHERE id = s3), 1, 'Probe', 'kling3_0', 3, 1, 'verworfen',
+          now(), now())
   RETURNING id INTO h;
   IF NOT (SELECT marketing._video_hf_aktuell(x) FROM marketing.video_hf_clips x WHERE x.id = h) THEN
     RAISE EXCEPTION '106.3: Vorbereitung Uebergang'; END IF;
@@ -270,6 +292,65 @@ BEGIN
      OR has_function_privilege('authenticated', 'marketing.video_szene_text_selbst(uuid, text, int)',
                                'EXECUTE') THEN
     RAISE EXCEPTION '106.7: fremde Rolle darf die Funktion rufen'; END IF;
+END $$;
+
+-- 8: Auftragsstand an einer Szene in text_ok: fertig wird abgelehnt, wartet_freigabe angenommen
+DO $$
+DECLARE a uuid := (SELECT t106.v FROM t106 WHERE t106.k = 'o1');
+        s3 uuid := (SELECT t106.v FROM t106 WHERE t106.k = 's3'); ka text; r jsonb; f3 int;
+BEGIN
+  ka := (SELECT kennung FROM marketing.video_vorschlaege WHERE szene = s3 AND stand IN ('wartend', 'offen'));
+  r := marketing.video_entscheiden(ka, 'passt', 'seite');
+  IF (SELECT stand FROM marketing.video_szenen WHERE id = s3) IS DISTINCT FROM 'text_ok' THEN
+    RAISE EXCEPTION '106.8: Vorbereitung text_ok %', r; END IF;
+  f3 := (SELECT fassung FROM marketing.video_szenen WHERE id = s3);
+  UPDATE auftrag.auftraege SET stand = 'fertig' WHERE id = a;
+  IF marketing.video_szene_text_selbst(s3, 'Zu spaet.', f3) THEN
+    RAISE EXCEPTION '106.8: Auftrag fertig mit Szene in text_ok angenommen'; END IF;
+  IF (SELECT stand || ':' || fassung || ':' || sprechtext FROM marketing.video_szenen WHERE id = s3)
+     IS DISTINCT FROM 'text_ok:' || f3 || ':Agententext' THEN
+    RAISE EXCEPTION '106.8: abgelehnter Text hat etwas veraendert'; END IF;
+  UPDATE auftrag.auftraege SET stand = 'wartet_freigabe' WHERE id = a;
+  IF NOT marketing.video_szene_text_selbst(s3, 'Waehrend der Freigabe.', f3) THEN
+    RAISE EXCEPTION '106.8: Auftrag wartet_freigabe abgelehnt'; END IF;
+  IF (SELECT stand || ':' || fassung || ':' || text_selbst_fassung FROM marketing.video_szenen WHERE id = s3)
+     IS DISTINCT FROM 'text_ok:' || (f3 + 1) || ':' || (f3 + 1)
+     OR (SELECT stand FROM auftrag.auftraege WHERE id = a) IS DISTINCT FROM 'wartet_freigabe' THEN
+    RAISE EXCEPTION '106.8: Szene oder Auftrag nach eigenem Text bei wartet_freigabe'; END IF;
+  UPDATE auftrag.auftraege SET stand = 'werkbank' WHERE id = a;
+END $$;
+
+-- 9: was die Oberflaeche liest (gleichwertig zu pult_liste und pult_werk in api/werkbank.py) und ein leerer
+-- Wunsch loescht den gespeicherten (video_wunsch_setzen). Danach steht s3 in clip_wartet mit lebendem Vorschlag.
+DO $$
+DECLARE a uuid := (SELECT t106.v FROM t106 WHERE t106.k = 'o1');
+        s3 uuid := (SELECT t106.v FROM t106 WHERE t106.k = 's3'); r jsonb; kc text; vc text; gs text; kg jsonb;
+        w3 jsonb[];
+BEGIN
+  r := marketing.video_szene_nehmen(a, interval '20 min');
+  IF (r->>'id')::uuid IS DISTINCT FROM s3 THEN RAISE EXCEPTION '106.9: nehmen s3 %', r; END IF;
+  kc := marketing.video_szene_clip_setzen(s3, (r->>'variante')::int, 'p3c.mp4', 4, 'standard', 'chatterbox');
+  IF kc IS NULL THEN RAISE EXCEPTION '106.9: Vorbereitung Clip s3'; END IF;
+  -- vorschau_clip und gliederung_stand
+  SELECT (SELECT s.clip_datei FROM marketing.video_szenen s WHERE s.auftrag = x.id
+           AND s.clip_datei IS NOT NULL AND s.stand IN ('clip_wartet', 'fertig') ORDER BY s.nr LIMIT 1),
+         (SELECT w.gliederung_stand FROM marketing.video_werke w WHERE w.auftrag = x.id)
+    INTO vc, gs FROM auftrag.auftraege x WHERE x.id = a;
+  IF vc IS DISTINCT FROM 'p1b.mp4' OR gs IS DISTINCT FROM 'text_ok' THEN
+    RAISE EXCEPTION '106.9: vorschau_clip % oder gliederung_stand %', vc, gs; END IF;
+  -- kennungen: je Szene der juengste lebende Vorschlag
+  SELECT coalesce(jsonb_object_agg(k.nr::text, k.kennung), '{}'::jsonb) INTO kg FROM (
+    SELECT DISTINCT ON (s.nr) s.nr, v.kennung FROM marketing.video_vorschlaege v
+      JOIN marketing.video_szenen s ON s.id = v.szene
+     WHERE v.auftrag = a AND v.stand IN ('wartend', 'offen') ORDER BY s.nr, v.angelegt DESC) k;
+  IF kg IS DISTINCT FROM jsonb_build_object('3', kc) THEN RAISE EXCEPTION '106.9: kennungen %', kg; END IF;
+  -- leerer Wunsch loescht, die Historie bleibt
+  w3 := (SELECT wuensche FROM marketing.video_szenen WHERE id = s3);
+  IF NOT marketing.video_wunsch_setzen(kc, 'Weicher bitte') THEN RAISE EXCEPTION '106.9: Wunsch'; END IF;
+  IF NOT marketing.video_wunsch_setzen(kc, '   ') THEN RAISE EXCEPTION '106.9: leerer Wunsch abgelehnt'; END IF;
+  IF (SELECT wunsch FROM marketing.video_szenen WHERE id = s3) IS NOT NULL
+     OR (SELECT wuensche FROM marketing.video_szenen WHERE id = s3) IS DISTINCT FROM w3 THEN
+    RAISE EXCEPTION '106.9: leerer Wunsch hat nicht geloescht'; END IF;
 END $$;
 
 SELECT 'verify_106 ok' AS ergebnis;
