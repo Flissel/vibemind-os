@@ -577,10 +577,66 @@ def test_loeschen_falscher_name_loescht_nicht(c, d, getippt):
     r = _post(c, LOESCHEN, {"id": "beta", "name": getippt})
     assert r.status_code == 422 and "Der getippte Name passt nicht zur Marke. Gelöscht wurde nichts." in r.text
     assert d["loeschen"] == []
+    _nochmal_bestaetigen(r.text, getippt)
+
+
+ABSAGE_NAME = '<p class="loeschen-absage">Der getippte Name passt nicht zur Marke. Gelöscht wurde nichts.</p>'
+
+
+def _nochmal_bestaetigen(text: str, getippt: str) -> None:
+    """Falscher oder leerer Name (F4): dieselbe Bestaetigungsseite noch einmal, der Satz ueber dem Formular, das
+    Namensfeld leer (nie das Getippte); die Reiter bleiben, kein Weg endet auf der Newsletter-Seite."""
+    haupt = _main(text)
+    assert "<h2>Muster Werkstatt löschen</h2>" in haupt and ABSAGE_NAME in haupt
+    form = haupt.split(f'<form method="post" action="{LOESCHEN}"', 1)[1].split("</form>", 1)[0]
+    assert '<input type="text" name="name" autocomplete="off" spellcheck="false" required>' in form
+    assert 'name="id" value="beta"' in form and f'name="csrf" value="{huelle.csrf_marke()}"' in form
+    # nie vorbefuellt: genau csrf, id und das leere Namensfeld (das Getippte reist nicht als Wert zurueck)
+    assert form.count("<input") == 3 and 'name="name" value=' not in haupt
+    assert getippt == "beta" or not getippt.strip() or f'value="{huelle.e(getippt)}"' not in haupt
+    assert haupt.index(ABSAGE_NAME) < haupt.index(f'action="{LOESCHEN}"')
+    assert ">Alle Marken (4)</a>" in _reiter(text) and "/oberflaeche/newsletter" not in haupt
+    # Sprach- und Firmenwahl fuehren zurueck auf die Bestaetigungsseite, nicht auf den POST-Weg
+    assert 'name="zurueck" value="/oberflaeche/marke?ansicht=alle&amp;loeschen=beta"' in text
+    # Warnfarbe im Marke-Block
+    block = huelle.STIL.split("/* Marke (08.12.)", 1)[1]
+    assert "p.loeschen-absage {" in block and "var(--schlecht)" in block.split("p.loeschen-absage {", 1)[1]
 
 
 def test_loeschen_ohne_namensfeld_loescht_nicht(c, d):
-    assert _post(c, LOESCHEN, {"id": "beta"}).status_code == 422 and d["loeschen"] == []
+    r = _post(c, LOESCHEN, {"id": "beta"})
+    assert r.status_code == 422 and d["loeschen"] == []
+    _nochmal_bestaetigen(r.text, "")
+
+
+def test_loeschen_falscher_name_englisch(c, d):
+    c.cookies.set(sprache.COOKIE, "en")
+    r = _post(c, LOESCHEN, {"id": "beta", "name": "Muster"})
+    assert r.status_code == 422 and d["loeschen"] == []
+    assert '<p class="loeschen-absage">The typed name does not match the brand. Nothing was deleted.</p>' in r.text
+    assert "<h2>Delete Muster Werkstatt</h2>" in r.text and 'value="Muster"' not in r.text
+
+
+ZURUECK_LISTE = '<a href="/oberflaeche/marke?ansicht=alle">Zurück zu allen Marken</a>'
+
+
+def test_andere_absagen_fuehren_zurueck_in_die_liste(c, d):
+    """Unbekannte Marke, letzte aktive und Absage der DB bleiben Fehlerseiten, aber mit Rueckweg in die Liste."""
+    r = _post(c, LOESCHEN, {"id": "erfunden", "name": "Muster Werkstatt"})
+    assert r.status_code == 422 and ZURUECK_LISTE in r.text
+    d["marken"] = [marken()[0], marken()[3]]
+    r = _post(c, LOESCHEN, {"id": "alpha", "name": "Beispiel Blumenladen"})
+    assert r.status_code == 422 and LETZTE_DE in r.text and ZURUECK_LISTE in r.text
+    d["marken"] = marken()
+    d["loesch_fehler"] = daten.DatenFehler("abgelehnt", "Marke hat noch einen Verteiler")
+    r = _post(c, LOESCHEN, {"id": "beta", "name": "Muster Werkstatt"})
+    assert r.status_code == 422 and "Grund: Marke hat noch einen Verteiler" in r.text and ZURUECK_LISTE in r.text
+    c.cookies.set(sprache.COOKIE, "en")
+    r = _post(c, LOESCHEN, {"id": "erfunden", "name": "x"})
+    assert '<a href="/oberflaeche/marke?ansicht=alle">Back to all brands</a>' in r.text
+    # andere Aufrufer behalten den Rueckweg auf die Uebersicht
+    assert f'<a href="{huelle.PFAD}/newsletter">' in huelle.abgelehnt("de", "Nein").body.decode()
+    assert d["loeschen"] == [("beta", marke.VON)]
 
 
 @pytest.mark.parametrize("mid", ["erfunden", "", "BETA"])

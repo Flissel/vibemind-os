@@ -26,7 +26,7 @@ from fastapi import Request
 from fastapi.responses import RedirectResponse, Response
 from starlette.concurrency import run_in_threadpool
 
-from spaces.marketing.api.oberflaeche import daten, huelle, marke, marke_ansicht
+from spaces.marketing.api.oberflaeche import daten, huelle, marke, marke_ansicht, sprache
 from spaces.marketing.api.oberflaeche.huelle import PFAD, Kontext, e
 
 ANSICHT = "alle"
@@ -123,6 +123,11 @@ TEXTE = {
         "f_name_falsch": "The typed name does not match the brand. Nothing was deleted.",
     },
 }
+
+
+def tx(s: str, schluessel: str, **werte) -> str:
+    """Text dieses Moduls ohne Kontext (POST-Wege), wie marke.tx fuer dessen Woerterbuch."""
+    return sprache.text(TEXTE, s, schluessel, **werte)
 
 
 def adresse(**werte) -> str:
@@ -234,7 +239,7 @@ async def fortsetzen(request: Request) -> Response:
         eintrag = next((m for m in marken if m["id"] == mid), None)
         name = _name(_dict(eintrag).get("name"))
         if eintrag is None or eintrag.get("einrichtung") != "abgebrochen" or not name:
-            return huelle.abgelehnt(s, huelle._sprache.text(TEXTE, s, "f_fortsetzen"))
+            return huelle.abgelehnt(s, tx(s, "f_fortsetzen"))
         ein = await run_in_threadpool(daten.marke_neu, name, "", marke.VON)
     except daten.DatenFehler as f:
         return huelle.daten_fehlerseite(s, f)
@@ -273,9 +278,10 @@ def _vorschau_lesen(v: dict) -> tuple[dict[str, int], int, list[str]]:
     return zahlen, offen, [g for g, w in sperren.items() if w]
 
 
-async def loeschen_html(k: Kontext, marke_id: str) -> str:
+async def loeschen_html(k: Kontext, marke_id: str, absage: str = "") -> str:
     """Bestaetigungsseite (?ansicht=alle&loeschen=<id>), nur lesend: was verschwindet, die Saetze zur Folge und, wenn
-    die DB das Loeschen nicht ablehnen wuerde, das Formular mit dem Namensfeld. Unbekannte Kennung: ein Satz."""
+    die DB das Loeschen nicht ablehnen wuerde, das Formular mit dem Namensfeld. Unbekannte Kennung: ein Satz.
+    absage: Satz nach einem falschen Namen, direkt ueber dem Formular (das Namensfeld ist immer leer)."""
     zurueck = f'<p><a href="{e(adresse())}">{e(k.t(TEXTE, "l_zurueck"))}</a></p>'
     v = None
     if marke_id:
@@ -303,6 +309,8 @@ async def loeschen_html(k: Kontext, marke_id: str) -> str:
         teile.append(f'<p><strong>{e(k.t(TEXTE, "l_endgueltig"))}</strong></p>')
     # Dateien ohne Zuordnung gelten als Gemeinsam (api/medien_mandant.py): jede Marke sieht sie, Logos nicht
     teile.append(f'<p class="meta">{e(k.t(TEXTE, "l_dateien_gesperrt" if sperren else "l_dateien"))}</p>')
+    if absage:
+        teile.append(f'<p class="loeschen-absage">{e(absage)}</p>')
     if sperren:
         teile.append(zurueck)
     else:
@@ -315,11 +323,35 @@ async def loeschen_html(k: Kontext, marke_id: str) -> str:
     return f'<section class="marke-loeschen" id="marke-loeschen">{"".join(teile)}</section>'
 
 
+def _zur_liste(s: str) -> tuple[str, str]:
+    """Rueckweg einer Fehlerseite in diese Liste statt auf die Newsletter-Seite."""
+    return adresse(), tx(s, "l_zurueck")
+
+
+async def _nochmal_bestaetigen(request: Request, s: str, firma: str, mid: str, marken: list[dict]) -> Response:
+    """Falscher oder leerer Name: dieselbe Bestaetigungsseite noch einmal, Status 422, der Satz direkt ueber dem
+    Formular, das Namensfeld leer (nie das Getippte). Geloescht ist nichts. Die Seite baut sich wie der GET
+    (?ansicht=alle&loeschen=<id>), damit Sprach- und Firmenwahl dorthin zurueckfuehren statt auf diesen POST-Weg."""
+    scope = {**request.scope, "method": "GET", "path": request.scope["path"].removesuffix("/loeschen"),
+             "query_string": urllib.parse.urlencode([("ansicht", ANSICHT), ("loeschen", mid)]).encode()}
+    k = Kontext(request=Request(scope), sprache=s, firma=firma)
+    k.request.state.marken_alle = marken                      # eben frisch gelesen: kein zweiter Lesezugriff
+    k.firmen = await run_in_threadpool(daten.firmen)
+    await run_in_threadpool(huelle.uebergaben_lesen, k)
+    k.hinweis = k.t(TEXTE, "hinweis")
+    reiter, _ = await marke.reiter_html(k, ANSICHT)
+    rumpf = reiter + await loeschen_html(k, mid, absage=tx(s, "f_name_falsch"))
+    antwort = huelle.seite(k, "/marke", k.t(TEXTE, "titel"), rumpf)
+    antwort.status_code = 422
+    return antwort
+
+
 async def loeschen(request: Request) -> Response:
     """Marke endgueltig loeschen: nur eine Marke aus der Liste, und nur wenn der getippte Name dem Namen gleicht, den
     der Server jetzt liest. Die Bestaetigung fuer die DB setzt daten.marke_loeschen selbst; jede Absage der DB ist
-    eine Fehlerseite mit ihrem Grund, nie ein Erfolg. Hier wird nichts geloggt (kein Markenname im Log)."""
-    fehler, s, form, _firma = await huelle.formular_mit_firma(request)
+    eine Fehlerseite mit ihrem Grund, nie ein Erfolg. Ein falscher oder leerer Name zeigt die Bestaetigung noch
+    einmal (422); jede andere Absage fuehrt zurueck in die Liste. Hier wird nichts geloggt (kein Markenname im Log)."""
+    fehler, s, form, firma = await huelle.formular_mit_firma(request)
     if fehler is not None:
         return fehler
     mid, getippt = str(form.get("id") or ""), _name(form.get("name"))
@@ -327,14 +359,16 @@ async def loeschen(request: Request) -> Response:
         marken = await run_in_threadpool(daten.marken_alle) if mid else []
         eintrag = next((m for m in marken if m["id"] == mid), None)
         if eintrag is None:
-            return huelle.abgelehnt(s, huelle._sprache.text(TEXTE, s, "f_marke_unbekannt"))
+            return huelle.abgelehnt(s, tx(s, "f_marke_unbekannt"), ziel=_zur_liste(s))
         if einzige_aktive(marken, mid):                       # frisch gelesen: auch wenn die Seite anderes zeigte
-            return huelle.abgelehnt(s, huelle._sprache.text(TEXTE, s, "l_letzte"))
+            return huelle.abgelehnt(s, tx(s, "l_letzte"), ziel=_zur_liste(s))
         soll = _name(eintrag.get("name"))
         if not soll or getippt != soll:
-            return huelle.abgelehnt(s, huelle._sprache.text(TEXTE, s, "f_name_falsch"))
+            return await _nochmal_bestaetigen(request, s, firma, mid, marken)
         await run_in_threadpool(daten.marke_loeschen, mid, marke.VON)
     except daten.DatenFehler as f:
+        if f.art == "abgelehnt":                              # Absage der DB: ihr Grund, Rueckweg in die Liste
+            return huelle.abgelehnt(s, huelle.t(s, "f_abgelehnt_text", grund=f.grund), ziel=_zur_liste(s))
         return huelle.daten_fehlerseite(s, f)
     antwort = RedirectResponse(adresse(geloescht=1), status_code=303)
     if request.cookies.get(huelle.COOKIE_FIRMA) == mid:       # die gewaehlte Marke ist weg: Wahl neu wie ohne Cookie

@@ -476,8 +476,11 @@ def seite(k: Kontext, aktiv: str, titel: str, rumpf: str) -> Response:
     return _koepfe(HTMLResponse(_dokument(s, titel, kopf, inhalt)), s, csp)
 
 
-def fehlerseite(sprache: str, status: int, titel: str, text: str, mit_zurueck: bool = True) -> Response:
+def fehlerseite(sprache: str, status: int, titel: str, text: str, mit_zurueck: bool = True,
+                ziel: tuple[str, str] | None = None) -> Response:
     zurueck = f'<p><a href="{PFAD}/newsletter">{e(t(sprache, "zurueck"))}</a></p>' if mit_zurueck else ""
+    if mit_zurueck and ziel is not None:            # (09.12.) eigener Rueckweg (Adresse, Text), etwa "Alle Marken"
+        zurueck = f'<p><a href="{e(ziel[0])}">{e(ziel[1])}</a></p>'
     kopf = f'<nav class="seite" aria-label="{e(t(sprache, "menue"))}">{_marke(sprache)}</nav>'
     rumpf = f'<h1>{e(titel)}</h1><p class="fehler">{e(text)}</p>{zurueck}'
     return _koepfe(HTMLResponse(_dokument(sprache, titel, kopf, rumpf), status_code=status), sprache)
@@ -579,8 +582,8 @@ async def formular_mit_firma(request: Request, grenze: int = FORM_MAX
     return None, s, form, firma
 
 
-def abgelehnt(s: str, text: str) -> Response:
-    return fehlerseite(s, 422, t(s, "f_eingabe_titel"), text)
+def abgelehnt(s: str, text: str, ziel: tuple[str, str] | None = None) -> Response:
+    return fehlerseite(s, 422, t(s, "f_eingabe_titel"), text, ziel=ziel)
 
 
 def _zurueck(form: dict) -> str:
@@ -895,6 +898,7 @@ p.fortschritt .balken svg { display: block; } p.fortschritt .balken-grund { fill
 p.fortschritt .balken-voll { fill: var(--akzent); }
 .einrichtung .einrichtung-schritte { list-style: none; margin-left: 0; }
 .einrichtung .einrichtung-schritte li.offen { color: var(--text); }
+p.loeschen-absage { color: var(--schlecht); font-weight: 600; margin: 10px 0 6px; }
 """
 
 
