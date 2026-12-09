@@ -32,7 +32,7 @@ from spaces.marketing.api.oberflaeche.huelle import PFAD, Kontext, e
 ANSICHT = "alle"
 STATUS_FARBE = {"aktiv": "gut", "laeuft": "warn", "abgebrochen": "schlecht", "ruht": ""}
 # Zahlen der Loesch-Vorschau in der Reihenfolge der Seite; auftraege_offen (geschlossen, nicht geloescht) eigens
-ZAHLEN = ("inhalte", "plan", "kampagnen", "reels", "folgen", "lange_videos", "vorlagen")
+ZAHLEN = ("inhalte", "plan", "kampagnen", "reels", "folgen", "lange_videos", "vorlagen", "unterlagen")
 
 TEXTE = {
     "de": {
@@ -62,14 +62,17 @@ TEXTE = {
         "l_inhalte": "Newsletter und Entwürfe: {n}", "l_plan": "Einträge im Kampagnenplan: {n}",
         "l_kampagnen": "Kampagnen: {n}", "l_reels": "Reels: {n}", "l_folgen": "Podcast-Folgen: {n}",
         "l_lange_videos": "Lange Videos: {n}", "l_vorlagen": "Vorlagen und Layouts: {n}",
+        "l_unterlagen": "Unterlagen: {n}",
         "l_profil": "Markenprofil und Verlauf mit dem Assistenten",
         "l_auftraege_1": "1 offener Auftrag wird geschlossen (nicht gelöscht)",
         "l_auftraege_n": "{n} offene Aufträge werden geschlossen (nicht gelöscht)",
         "l_endgueltig": "Das lässt sich nicht zurückholen.",
         "l_dateien": "Bild- und Videodateien bleiben auf dem Server. Danach kann jede Marke sie auswählen, nur die "
-                     "Logos nicht.",
+                     "Logos nicht. Die abgelegten Unterlagen der Marke werden dagegen mit gelöscht, auch Bilder "
+                     "darunter.",
         "l_dateien_gesperrt": "Bild- und Videodateien blieben auf dem Server. Danach könnte jede Marke sie auswählen, "
-                              "nur die Logos nicht.",
+                              "nur die Logos nicht. Die abgelegten Unterlagen der Marke würden dagegen mit gelöscht, "
+                              "auch Bilder darunter.",
         "l_verteiler": "Diese Marke hat noch einen Verteiler mit Empfängern. Solange es ihn gibt, lässt sie sich "
                        "nicht löschen.",
         "l_laeuft": "Für diese Marke läuft gerade noch Arbeit, zum Beispiel ein Reel, eine Folge oder der "
@@ -106,13 +109,16 @@ TEXTE = {
         "l_inhalte": "Newsletters and drafts: {n}", "l_plan": "Entries in the campaign plan: {n}",
         "l_kampagnen": "Campaigns: {n}", "l_reels": "Reels: {n}", "l_folgen": "Podcast episodes: {n}",
         "l_lange_videos": "Long videos: {n}", "l_vorlagen": "Templates and layouts: {n}",
+        "l_unterlagen": "Documents: {n}",
         "l_profil": "Brand profile and the history with the assistant",
         "l_auftraege_1": "1 open task will be closed (not deleted)",
         "l_auftraege_n": "{n} open tasks will be closed (not deleted)",
         "l_endgueltig": "This cannot be undone.",
-        "l_dateien": "Image and video files stay on the server. Afterwards every brand can pick them, except the logos.",
+        "l_dateien": "Image and video files stay on the server. Afterwards every brand can pick them, except the logos. "
+                     "The stored documents of the brand, images among them, are deleted with it.",
         "l_dateien_gesperrt": "Image and video files would stay on the server. Afterwards every brand could pick them, "
-                              "except the logos.",
+                              "except the logos. The stored documents of the brand, images among them, would be "
+                              "deleted with it.",
         "l_verteiler": "This brand still has a mailing list with recipients. As long as it exists, the brand cannot "
                        "be deleted.",
         "l_laeuft": "Work is still running for this brand, for example a reel, an episode or the assistant. You can "

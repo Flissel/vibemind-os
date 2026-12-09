@@ -675,6 +675,8 @@ def marke_loeschen_vorschau(mandant: str | None = None, x_pult_key: str | None =
             f"(SELECT count(*) FROM marketing.video_werke WHERE mandant = {k}) AS lange_videos, "
             f"(SELECT count(*) FROM marketing.newsletter_vorlagen WHERE mandant = {k}) "
             f"+ (SELECT count(*) FROM marketing.layout_vorlagen WHERE mandant = {k}) AS vorlagen, "
+            # die Zeilen, die pult_mandant_loeschen (108) unter "unterlagen" loescht
+            f"(SELECT count(*) FROM marketing.marken_unterlagen WHERE mandant = {k}) AS unterlagen, "
             # die Zeilen, die das UPDATE in 104 schliesst (gleiche Bedingung, gleiche fuenf Staende)
             f"(SELECT count(*) FROM auftrag.auftraege WHERE mandant = {k} AND an = 'marketing' "
             "AND stand IN ('offen', 'in_arbeit', 'werkbank', 'erzeugt', 'wartet_freigabe')) AS auftraege_offen, "
@@ -701,7 +703,7 @@ def marke_loeschen_vorschau(mandant: str | None = None, x_pult_key: str | None =
         raise HTTPException(404, "Unbekannter Mandant")
     zahlen = {feld: _anzahl(z, feld)
               for feld in ("inhalte", "plan", "kampagnen", "reels", "folgen", "lange_videos", "vorlagen",
-                           "auftraege_offen")}
+                           "unterlagen", "auftraege_offen")}
     return {"mandant": m, "name": str(z.get("name") or m), "aktiv": _wahr(z.get("aktiv")), "zahlen": zahlen,
             "verteiler": _wahr(z.get("verteiler")), "laeuft": _wahr(z.get("laeuft"))}
 
