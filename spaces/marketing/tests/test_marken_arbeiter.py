@@ -2173,6 +2173,71 @@ def test_einrichtung_laengere_nachricht_mit_dem_unterlagen_satz_entscheidet_verm
     assert daten == {"stand": {"vermittler": False}}
 
 
+# --- feste Auftragstexte sind kein Beleg (Fix-Welle F1, 09.12.) ---
+
+def test_einrichtung_fester_unterlagen_satz_ist_kein_beleg():
+    """Den festen Auftragstext hat nicht der Betreiber geschrieben: ein Bruchstueck daraus ist nie eine Rechtsangabe,
+    weder als Impressum noch als Vermittlerangaben."""
+    api = Api(_mit_unterlagen({**EINR, "nachricht": UNTERLAGEN_TEXT}, _leitfaden(UNT_TEXT_2, "Preise")),
+              medien={UNT_TEXT_2: "Strauß klein 15 Euro".encode()})
+    fragen = Fragen(_einr_antwort(pflichtteil={"impressum": "Lies diese Unterlagen",
+                                               "vermittlerangaben": "was zur Marke gehört"}))
+    assert _lauf(api, fragen) == "fertig"
+    assert api.aufrufe("pflichtteil") == []
+    (_, _, fertig), = api.aufrufe("fertig")
+    assert "Impressum " + NICHT_BELEGT_UNT in fertig["hinweise"]
+    assert "Vermittlerangaben " + NICHT_BELEGT_UNT in fertig["hinweise"]
+
+
+def test_einrichtung_fester_unterlagen_satz_mit_leerraum_ist_kein_beleg():
+    api = Api(_mit_unterlagen({**EINR, "nachricht": f"  {UNTERLAGEN_TEXT}\n"}, _leitfaden(UNT_TEXT_2, "Preise")),
+              medien={UNT_TEXT_2: "Strauß klein 15 Euro".encode()})
+    assert _lauf(api, Fragen(_einr_antwort(pflichtteil={"impressum": "übernimm, was zur Marke"}))) == "fertig"
+    assert api.aufrufe("pflichtteil") == []
+
+
+def test_einrichtung_anfang_der_startnachricht_ist_kein_beleg():
+    """In der Startnachricht hat der Betreiber nur Name und Webseite getippt, nicht den Anfang der API."""
+    api = Api({**EINR, "nachricht": "Neue Marke einrichten: Beispiel Blumenladen"})
+    fragen = Fragen(_einr_antwort(pflichtteil={"impressum": "Neue Marke einrichten",
+                                               "vermittlerangaben": "Marke einrichten:"}))
+    assert _lauf(api, fragen) == "fertig"
+    assert api.aufrufe("pflichtteil") == []
+
+
+def test_einrichtung_name_aus_der_startnachricht_bleibt_beleg():
+    """Gegenprobe: der getippte Teil nach dem Anfang zaehlt weiter."""
+    api = Api({**EINR, "nachricht": "Neue Marke einrichten: Beispiel Blumenladen"})
+    assert _lauf(api, Fragen(_einr_antwort(pflichtteil={"impressum": "Beispiel Blumenladen"}))) == "fertig"
+    (_, _, daten), = api.aufrufe("pflichtteil")
+    assert daten == {"pflichtteil": {"impressum": "Beispiel Blumenladen"}}
+
+
+def test_einrichtung_impressum_vom_betreiber_getippt_bleibt_beleg():
+    api = Api({**EINR, "nachricht": f"Unser Impressum: {BL_IMPRESSUM}"})
+    assert _lauf(api, Fragen(_einr_antwort(pflichtteil={"impressum": BL_IMPRESSUM}))) == "fertig"
+    (_, _, daten), = api.aufrufe("pflichtteil")
+    assert daten == {"pflichtteil": {"impressum": BL_IMPRESSUM}}
+
+
+def test_einrichtung_unterlage_bleibt_beleg_im_festen_satz():
+    """Die Unterlage belegt weiter, auch wenn die Runde mit dem festen Satz lief; nur das Bruchstueck daraus nicht."""
+    api = Api(_mit_unterlagen({**EINR, "nachricht": UNTERLAGEN_TEXT}, _leitfaden()), medien={UNT_TEXT: LEITFADEN})
+    fragen = Fragen(_einr_antwort(pflichtteil={"impressum": BL_IMPRESSUM, "vermittlerangaben": "was zur Marke"}))
+    assert _lauf(api, fragen) == "fertig"
+    (_, _, daten), = api.aufrufe("pflichtteil")
+    assert daten == {"pflichtteil": {"impressum": BL_IMPRESSUM}}
+
+
+def test_aktive_marke_fester_unterlagen_satz_ist_kein_beleg():
+    """Auch im normalen Chat (091) ist der feste Satz keine Nachricht des Betreibers."""
+    api = Api(_mit_unterlagen({**AKTIV, "nachricht": UNTERLAGEN_TEXT}, _leitfaden()), medien={UNT_TEXT: LEITFADEN})
+    assert _lauf(api, Fragen(_einr_antwort(VORSCHLAG, pflichtteil={"impressum": "was zur Marke gehört"}))) == "fertig"
+    daten = _gesendet(api)
+    assert "pflichtteil" not in daten["vorschlag"]
+    assert "Impressum " + NICHT_BELEGT in daten["hinweise"]
+
+
 def test_aktive_marke_unterlage_ist_kein_beleg_wie_bisher():
     """Ausserhalb der Einrichtung aendert sich nichts: im normalen Chat (091) belegen nur Nachricht und gelesene
     Seiten."""

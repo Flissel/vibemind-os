@@ -496,6 +496,25 @@ def _einrichtung_stand(auftrag: dict) -> dict:
     return stand if isinstance(stand, dict) else {}
 
 
+def _vom_betreiber(nachricht: str) -> bool:
+    """Hat der Betreiber diese Nachricht selbst geschrieben? Nein bei der Startnachricht der API (/marke_neu) und beim
+    festen Auftragstext der Unterlagen."""
+    return not (nachricht.startswith(einrichtung.START_NACHRICHT)
+                or nachricht.strip() == einrichtung.UNTERLAGEN_AUFTRAG)
+
+
+def _nachricht_beleg(nachricht: str) -> list[str]:
+    """Der Teil der Nachricht, der Rechtsangaben belegen darf: nur was der Betreiber getippt hat. Der feste
+    Auftragstext belegt nichts, von der Startnachricht nur Name und Webseite hinter dem Anfang der API."""
+    if _vom_betreiber(nachricht):
+        teil = nachricht
+    elif nachricht.startswith(einrichtung.START_NACHRICHT):
+        teil = nachricht[len(einrichtung.START_NACHRICHT):]
+    else:
+        teil = ""
+    return [teil] if teil.strip() else []
+
+
 def _pflichtteil_melden(api, aid, auftrag: dict, erg: dict, belege: list[str], hinweise: list[str],
                         mit_unterlagen: bool = False) -> None:
     """Einrichtung: Pflichtangaben gegen die Belege pruefen und mit dem Stand (uebersprungen, vermittler) an die
@@ -515,10 +534,7 @@ def _pflichtteil_melden(api, aid, auftrag: dict, erg: dict, belege: list[str], h
     # Die Vermittlerfrage beantwortet nur der Betreiber: in der Runde der Startnachricht der API und in der Runde
     # mit dem festen Auftragstext der Unterlagen hat er nichts gesagt, eine Antwort des Modells dort waere still
     # entschieden.
-    nachricht = str(auftrag.get("nachricht") or "")
-    vom_betreiber = not (nachricht.startswith(einrichtung.START_NACHRICHT)
-                         or nachricht.strip() == einrichtung.UNTERLAGEN_AUFTRAG)
-    if erg["vermittler"] is not None and vom_betreiber:
+    if erg["vermittler"] is not None and _vom_betreiber(str(auftrag.get("nachricht") or "")):
         stand["vermittler"] = erg["vermittler"]
     if stand:
         daten["stand"] = stand
@@ -623,7 +639,9 @@ def _chat_mit_spur(api, auftrag: dict, aid: str, spur, fragen_strom, webseite_le
             name, {"werte": profil.werte, "abschnitte": profil.abschnitte}, bool(profil.logo_pfad),
             pflichtteil, _einrichtung_stand(auftrag)), pflichtteil, _einrichtung_stand(auftrag))
     if formular is None:            # Belege fuer Rechtsangaben: Nachricht + gelesene Seiten (Einrichtung und 091)
-        belege = [str(auftrag.get("nachricht") or "")] + ([s.text for s in fund.seiten if s.text] if fund else [])
+        # von der Nachricht nur, was der Betreiber selbst getippt hat (feste Auftragstexte belegen nichts)
+        belege = (_nachricht_beleg(str(auftrag.get("nachricht") or ""))
+                  + ([s.text for s in fund.seiten if s.text] if fund else []))
     # dazu in der Einrichtung der gelesene Text der Unterlagen (nie Bilder)
     unterlagen_belege = _unterlagen_belege(unterlagen_text) if in_einrichtung else []
     belege += unterlagen_belege
