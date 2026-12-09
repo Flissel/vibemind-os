@@ -1,20 +1,17 @@
-"""Marken-Profil. Vorbild: sales-claw ui_marke, Reiter "Profil".
+"""Markenseite. Vorbild: sales-claw ui_marke. Daten: GET /api/pult/marke.
 
-Farben, Schriften, Logos (als data:-URL aus dem Spiegel), Stand, Stimme, Pflichtangaben und die
-Abschnitte der Marke.md. Die Abschnitte und ihre Namen sind Inhalt und bleiben in ihrer Sprache.
-Daten: GET /api/pult/marke.
-
-Seit Stufe B, Tag 3 (25.11.2026) auch bearbeitbar, ohne Skript und wie in Sales nie direkt:
-- "Profil bearbeiten" legt nur einen Bearbeitungs-Auftrag an (/api/pult/marke/bearbeiten). Der
-  Marken-Assistent macht daraus einen Vorschlag; reine Textaenderungen darf er wie bisher selbst
-  uebernehmen.
-- Ein offener Vorschlag steht oben mit seinen Aenderungen (vorher/nachher) und wird hier
-  uebernommen oder verworfen. Die Datenbank prueft dabei die Firma noch einmal.
-- Logo, Pflichtangaben und Rueckgaengig bleiben vorerst in Sales.
-- Seit M2 (29.11.2026) steht rechts die Chat-Leiste mit dem Marken-Assistenten (assistent.leiste).
-- Seit M3 (29.11.2026) legt "+ Neue Marke" eine Marke an wie /marke_neu in Sales: die Einrichtung
-  (?einrichtung=<id>) zeigt Fortschritt, Profil und die Leiste mit dem Einrichtungs-Assistenten; "Marke
-  anlegen" setzt sie aktiv (die DB prueft die Pflichtangaben), "Einrichtung abbrechen" loescht nichts."""
+Zwei Reiter (09.12.2026): "Diese Marke" und "Alle Marken" (?ansicht=alle, marken_liste.py: jede Marke mit Stand,
+Oeffnen/Fortsetzen/Abbrechen/Loeschen, oben "Neue Marke").
+- "Diese Marke": oben das Markenblatt, darunter vier Gruppen (marke_ansicht.py). Hauptweg fuer Aenderungen ist der
+  Marken-Assistent in der Chat-Leiste rechts (assistent.leiste); still daneben "Von Hand ändern" je Gruppe
+  (?aendern=<gruppe>, gruppe_formular_html) mit nur ihren Feldern. Der Server setzt daraus das ganze Formular
+  zusammen (formular_lesen), weil die API fehlende Abschnitte sonst leert. Jede Aenderung ist nur ein Auftrag an
+  /api/pult/marke/bearbeiten; der Vorschlag des Assistenten steht oben (vorher/nachher) und wird hier uebernommen
+  oder verworfen. Rechtsangaben haben kein Formular. Abschnitte und ihre Namen sind Inhalt und bleiben in ihrer
+  Sprache.
+- Einrichtung (?einrichtung=<id>, angelegt ueber "Neue Marke" wie /marke_neu in Sales): Fortschritt der Schritte 1
+  bis 6, das Profil ohne "Von Hand ändern" und die Leiste mit dem Einrichtungs-Assistenten; "Marke anlegen" setzt
+  sie aktiv (die DB prueft die Pflichtangaben), "Einrichtung abbrechen" loescht nichts und fuehrt in die Liste."""
 from __future__ import annotations
 
 import re
@@ -24,15 +21,13 @@ from fastapi import Request
 from fastapi.responses import RedirectResponse, Response
 from starlette.concurrency import run_in_threadpool
 
-from spaces.marketing.api.oberflaeche import daten, huelle
+from spaces.marketing.api.oberflaeche import daten, huelle, marke_ansicht
 from spaces.marketing.api.oberflaeche.huelle import PFAD, Kontext, e, farbfeld
 from spaces.marketing.claw.markenprofil import ABSCHNITT_REIHENFOLGE
 from spaces.marketing.claw.schriften import REGISTER as SCHRIFTEN
 
-LOGO_BASE64_MAX = 210_000
-_BILD_DATEN = re.compile(rf"data:image/(?:png|jpeg);base64,[A-Za-z0-9+/=]{{1,{LOGO_BASE64_MAX}}}")
+# Logo-Regel (LOGO_BASE64_MAX, gueltiges Bild) seit 09.12. nur noch in api/marke.py (logo_gueltig)
 _SCHRIFT = re.compile(r"[a-z0-9][a-z0-9_-]{0,39}")
-PFLICHT = ("impressum", "vermittlerangaben", "abmelde_hinweis")
 SEITE = f"{PFAD}/marke"
 VON = "Betreiber (Marketing-Reiter)"
 # Dieselben Grenzen wie api/marke.py (FORMULAR_GRENZEN, FORMULAR_OPTIONAL, ABSCHNITT_FORM_MAX); ein Test
@@ -45,36 +40,31 @@ FORM_GRENZE = 256 * 1024
 NAME_MAX = 80                       # wie sales-claw ui_marke.NAME_MAX
 WEBSEITE_MAX = 300
 _WEBSEITE = re.compile(r"https?://\S+", re.IGNORECASE)
+# Einrichtung (Task 7): gezaehlt und gelistet werden nur die Arbeitsschritte 1 bis 6; Schritt 7 (Zusammenfassung und
+# Bestaetigung) ist der Knopf "Marke anlegen". Eine Regel fuer die Einrichtungsseite und die Liste aller Marken.
+EINRICHTUNG_SCHRITTE_BIS = 6
+SCHRITT_TITEL = {nr: f"schritt_{nr}" for nr in range(1, EINRICHTUNG_SCHRITTE_BIS + 1)}
+# Namen, die die API (claw/einrichtung.stand) in "offen" nennt -> TEXTE; Abschnittsnamen und Unbekanntes bleiben
+OFFEN_NAMEN = {"name": "o_name", "webseite": "w_webseite", "impressum": "o_impressum",
+               "abmelde_hinweis": "o_abmelde_hinweis", "vermittler": "o_vermittler",
+               "vermittlerangaben": "o_vermittlerangaben", "akzent": "w_akzent", "zweitfarbe": "w_zweitfarbe",
+               "grund": "w_grund", "text": "w_text", "schrift_anzeige": "w_schrift_anzeige",
+               "schrift_text": "w_schrift_text", "logo": "o_logo"}
+BALKEN_BREITE = 120
 
 TEXTE = {
     "de": {
         "titel": "Marke",
-        "kein_profil": "Noch kein Branding für diese Firma.",
-        "farben": "Farben",
-        "f_akzent": "Akzent", "f_zweitfarbe": "Fläche", "f_grund": "Grund", "f_text": "Text",
-        "schriften": "Schriften",
-        "s_anzeige": "Überschrift: {name}",
-        "s_text": "Text: {name}",
-        "logo": "Logo",
-        "logo_dunkel": "Logo für dunkle Flächen",
-        "stand": "Stand: {stand}",
-        "spiegel_nie": "Spiegel noch nie gesetzt: {grund}",
-        "spiegel_alt": "Spiegel veraltet seit {datum}: {grund}",
-        "stimme": "Stimme für Reels und Podcast",
-        "keine_stimme": "Noch keine festgelegt",
-        "pflicht": "Pflichtangaben",
-        "p_impressum": "Impressum",
-        "p_vermittlerangaben": "Vermittlerangaben",
-        "p_abmelde_hinweis": "Abmeldehinweis",
-        "fehlt": "fehlt",
-        "abschnitte": "Profil",
-        "noch_leer": "Noch leer",
         # Stufe B, Tag 3
         "hinweis": "Hier bearbeitest du das Markenprofil. Jede Änderung geht als Auftrag an den "
                    "Marken-Assistenten; du übernimmst oder verwirfst seinen Vorschlag.",
-        "bearbeiten": "Profil bearbeiten",
         "bearbeiten_hinweis": "Der Assistent prüft die Angaben und macht daraus einen Vorschlag. Reine "
                               "Textänderungen übernimmt er selbst, alles andere wartet hier auf dich.",
+        # Von Hand aendern je Gruppe (08.12.)
+        "abbrechen": "Abbrechen",
+        "recht_beleg": "Die Rechtsangaben selbst (Impressum, Abmeldehinweis, Vermittlerangaben) änderst du über "
+                       "den Assistenten im Chat, mit Beleg.",
+        "f_gruppe": "Diesen Bereich gibt es nicht. Bitte die Seite neu laden.",
         "w_akzent": "Akzentfarbe", "w_zweitfarbe": "Flächenfarbe", "w_grund": "Grundfarbe", "w_text": "Textfarbe",
         "w_schrift_anzeige": "Schrift für Überschriften", "w_schrift_text": "Schrift für Text",
         "w_webseite": "Webseite", "w_stimme": "Stimme für Reels und Podcast",
@@ -102,51 +92,40 @@ TEXTE = {
         "n_name": "Firmenname",
         "n_webseite": "Webseite (optional)",
         "n_starten": "Einrichtung starten",
-        "in_einrichtung": "In Einrichtung:",
+        "in_einrichtung_1": "1 Marke ist in Einrichtung",
+        "in_einrichtung_n": "{n} Marken sind in Einrichtung",
+        # Reiter (09.12.)
+        "r_diese": "Diese Marke", "r_alle": "Alle Marken", "r_beschriftung": "Ansicht der Marken",
         "e_titel": "Neue Marke",
         "e_kopf": "{name} – in Einrichtung",
-        "e_zurueck": "Zurück zu {name}",
-        "e_schritt": "Schritt {n} von {gesamt}",
-        "e_fehlt": "fehlt: {was}",
+        "e_zurueck": "Zurück zu allen Marken",
+        "e_fortschritt": "{n} von {gesamt} fertig",
+        "e_fehlt": "es fehlt: {was}",
+        # Schritte der Einrichtung (Task 7): Titel wie claw/einrichtung.SCHRITTE, offene Punkte in Worten
+        "schritt_1": "Name und Webseite", "schritt_2": "Pflichtangaben für Newsletter", "schritt_3": "Wer und was",
+        "schritt_4": "Aussehen", "schritt_5": "Stimme", "schritt_6": "Belege",
+        "o_name": "Name", "o_impressum": "Impressum", "o_abmelde_hinweis": "Abmeldehinweis",
+        "o_vermittler": "Frage: Vermittler ja oder nein", "o_vermittlerangaben": "Vermittlerangaben", "o_logo": "Logo",
         "e_hinweis": "Der Assistent rechts fragt nach, was noch fehlt. Was er einträgt, steht unten im Profil.",
         "e_arbeitet": "Der Assistent arbeitet gerade – anlegen geht, sobald er fertig ist.",
         "e_noch_nicht": "Anlegen geht, sobald Name und Rechtsangaben vollständig sind.",
         "e_anlegen": "Marke anlegen",
         "e_abbrechen": "Einrichtung abbrechen",
         "angelegt": "Die Marke ist angelegt und jetzt die gewählte Firma.",
-        "abgebrochen": "Die Einrichtung ist abgebrochen. Gelöscht wurde nichts: mit „Neue Marke“ und "
-                       "demselben Namen geht es später weiter.",
         "f_name": "Bitte einen Firmennamen angeben (höchstens {max} Zeichen).",
         "f_webseite": "Bitte eine Webseite mit https:// angeben oder das Feld leer lassen.",
         "f_einrichtung": "Diese Einrichtung läuft nicht mehr. Bitte die Seite neu laden.",
     },
     "en": {
         "titel": "Brand",
-        "kein_profil": "No branding for this company yet.",
-        "farben": "Colours",
-        "f_akzent": "Accent", "f_zweitfarbe": "Surface", "f_grund": "Background", "f_text": "Text",
-        "schriften": "Fonts",
-        "s_anzeige": "Headings: {name}",
-        "s_text": "Body: {name}",
-        "logo": "Logo",
-        "logo_dunkel": "Logo for dark backgrounds",
-        "stand": "As of: {stand}",
-        "spiegel_nie": "Mirror never set: {grund}",
-        "spiegel_alt": "Mirror out of date since {datum}: {grund}",
-        "stimme": "Voice for reels and podcast",
-        "keine_stimme": "None chosen yet",
-        "pflicht": "Legal information",
-        "p_impressum": "Imprint",
-        "p_vermittlerangaben": "Intermediary details",
-        "p_abmelde_hinweis": "Unsubscribe notice",
-        "fehlt": "missing",
-        "abschnitte": "Profile",
-        "noch_leer": "Still empty",
         "hinweis": "Edit the brand profile here. Every change goes to the brand assistant as a task; you "
                    "accept or discard its suggestion.",
-        "bearbeiten": "Edit profile",
         "bearbeiten_hinweis": "The assistant checks the details and turns them into a suggestion. It applies pure "
                               "text changes itself; everything else waits here for you.",
+        "abbrechen": "Cancel",
+        "recht_beleg": "You change the legal details themselves (imprint, unsubscribe notice, intermediary details) "
+                       "through the assistant in the chat, with proof.",
+        "f_gruppe": "This section does not exist. Please reload the page.",
         "w_akzent": "Accent colour", "w_zweitfarbe": "Surface colour", "w_grund": "Background colour",
         "w_text": "Text colour", "w_schrift_anzeige": "Heading font", "w_schrift_text": "Body font",
         "w_webseite": "Website", "w_stimme": "Voice for reels and podcast",
@@ -173,12 +152,19 @@ TEXTE = {
         "n_name": "Company name",
         "n_webseite": "Website (optional)",
         "n_starten": "Start setup",
-        "in_einrichtung": "In setup:",
+        "in_einrichtung_1": "1 brand is in setup",
+        "in_einrichtung_n": "{n} brands are in setup",
+        "r_diese": "This brand", "r_alle": "All brands", "r_beschriftung": "Brand view",
         "e_titel": "New brand",
         "e_kopf": "{name} – in setup",
-        "e_zurueck": "Back to {name}",
-        "e_schritt": "Step {n} of {gesamt}",
+        "e_zurueck": "Back to all brands",
+        "e_fortschritt": "{n} of {gesamt} done",
         "e_fehlt": "missing: {was}",
+        "schritt_1": "Name and website", "schritt_2": "Legal details for newsletters", "schritt_3": "Who and what",
+        "schritt_4": "Look", "schritt_5": "Voice", "schritt_6": "Evidence",
+        "o_name": "Name", "o_impressum": "Imprint", "o_abmelde_hinweis": "Unsubscribe notice",
+        "o_vermittler": "Question: intermediary yes or no", "o_vermittlerangaben": "Intermediary details",
+        "o_logo": "Logo",
         "e_hinweis": "The assistant on the right asks for what is still missing. What it fills in shows up in "
                      "the profile below.",
         "e_arbeitet": "The assistant is working right now – you can create the brand once it is done.",
@@ -186,8 +172,6 @@ TEXTE = {
         "e_anlegen": "Create brand",
         "e_abbrechen": "Cancel setup",
         "angelegt": "The brand has been created and is now the selected company.",
-        "abgebrochen": "The setup has been cancelled. Nothing was deleted: use “New brand” with the same name "
-                       "to continue later.",
         "f_name": "Please enter a company name (at most {max} characters).",
         "f_webseite": "Please enter a website starting with https:// or leave the field empty.",
         "f_einrichtung": "This setup is no longer running. Please reload the page.",
@@ -205,73 +189,12 @@ def profil_quelle(d: dict) -> tuple[dict, dict]:
     return _dict(p.get("werte")), _dict(p.get("abschnitte"))
 
 
-def abschnitt_namen(d: dict, abschnitte: dict) -> list[str]:
-    namen = [n for n in d.get("abschnitt_namen") or [] if isinstance(n, str) and n.strip()] \
-        if isinstance(d.get("abschnitt_namen"), list) else []
-    return namen + [n for n in abschnitte if isinstance(n, str) and n not in namen]
-
-
-def _absatz(text: str) -> str:
-    return e(text).replace("\n", "<br>")
-
-
-def profil_html(k: Kontext, d: dict) -> str:
-    sp = _dict(d.get("spiegel"))
-    g = _dict(sp.get("gestalt"))
-    stand = str(sp.get("stand") or "")
-    werte, ab = profil_quelle(d)
-    teile = []
-    if not g and not stand:
-        teile.append(f'<p><b>{e(k.t(TEXTE, "kein_profil"))}</b></p>')
-    else:
-        quelle = {"akzent": g.get("akzent"), "zweitfarbe": g.get("flaeche"),
-                  "grund": werte.get("grund"), "text": werte.get("text")}
-        farben = "".join(
-            f'<span class="farbe">{farbfeld(quelle[n])}{e(k.t(TEXTE, "f_" + n))} {e(str(quelle[n]))}</span>'
-            for n in ("akzent", "zweitfarbe", "grund", "text") if farbfeld(quelle[n]))
-        if farben:
-            teile.append(f'<h2>{e(k.t(TEXTE, "farben"))}</h2><div class="farben">{farben}</div>')
-        schrift = _dict(g.get("schriften"))
-        zeilen = [k.t(TEXTE, "s_" + art, name=str(schrift[art])) for art in ("anzeige", "text")
-                  if isinstance(schrift.get(art), str) and _SCHRIFT.fullmatch(schrift[art])]
-        if zeilen:
-            teile.append(f'<h2>{e(k.t(TEXTE, "schriften"))}</h2><p>{"<br>".join(e(z) for z in zeilen)}</p>')
-        logos = []
-        for schluessel, klasse in (("logo", ""), ("logo_dunkel", "dunkel")):
-            bild = str(g.get(schluessel) or "")
-            if _BILD_DATEN.fullmatch(bild):
-                logos.append(f'<div class="{klasse}"><img src="{bild}" alt="{e(k.t(TEXTE, schluessel))}"></div>')
-        if logos:
-            teile.append(f'<div class="logos">{"".join(logos)}</div>')
-        if stand:
-            teile.append(f'<p class="meta">{e(k.t(TEXTE, "stand", stand=stand))}</p>')
-    if sp.get("fehler"):
-        grund = str(sp["fehler"])
-        satz = (k.t(TEXTE, "spiegel_alt", datum=k.datum(sp.get("gespiegelt_am")), grund=grund)
-                if sp.get("gespiegelt_am") else k.t(TEXTE, "spiegel_nie", grund=grund))
-        teile.append(f'<p class="fehler">{e(satz)}</p>')
-    hinweise = [str(h) for h in d.get("profil_hinweise") or [] if str(h).strip()]
-    if hinweise:
-        teile.append('<ul class="fehler">' + "".join(f"<li>{e(h)}</li>" for h in hinweise) + "</ul>")
-
-    stimme = werte.get("stimme") if isinstance(werte.get("stimme"), str) else ""
-    karten = [f'<article class="karte"><h3>{e(k.t(TEXTE, "stimme"))}</h3>'
-              + (f'<p>{e(stimme)}</p>' if stimme.strip() else f'<p class="leer">{e(k.t(TEXTE, "keine_stimme"))}</p>')
-              + '</article>']
-    pflicht = _dict(d.get("pflichtteil"))
-    angaben = ""
-    for p in PFLICHT:
-        wert = pflicht.get(p).strip() if isinstance(pflicht.get(p), str) else ""
-        angaben += (f'<dt>{e(k.t(TEXTE, "p_" + p))}</dt>'
-                    + (f'<dd>{e(wert)}</dd>' if wert else f'<dd class="leer">{e(k.t(TEXTE, "fehlt"))}</dd>'))
-    karten.append(f'<article class="karte"><h3>{e(k.t(TEXTE, "pflicht"))}</h3>'
-                  f'<dl class="angaben">{angaben}</dl></article>')
-    for n in abschnitt_namen(d, ab):
-        text = ab.get(n) if isinstance(ab.get(n), str) else ""
-        karten.append(f'<article class="karte"><h3>{e(n)}</h3>'
-                      + (f'<p>{_absatz(text)}</p>' if text.strip() else f'<p class="leer">{e(k.t(TEXTE, "noch_leer"))}</p>')
-                      + '</article>')
-    return "".join(teile) + f'<h2>{e(k.t(TEXTE, "abschnitte"))}</h2><div class="karten">{"".join(karten)}</div>'
+def profil_html(k: Kontext, d: dict, von_hand: bool = False) -> str:
+    """Seit 08.12.: Markenblatt oben, darunter die vier Gruppen (marke_ansicht). Mit von_hand (nur ausserhalb einer
+    Einrichtung) hat jede Gruppe "Von Hand ändern", und ?aendern=<gruppe> zeigt dort ihr Formular."""
+    aendern = k.request.query_params.get("aendern") if von_hand else None
+    formular = (lambda gruppe: gruppe_formular_html(k, d, gruppe)) if von_hand else None
+    return marke_ansicht.markenblatt_html(k, d) + marke_ansicht.gruppen_html(k, d, aendern, formular)
 
 
 def tx(s: str, schluessel: str, **werte) -> str:
@@ -306,25 +229,37 @@ def _schrift_wahl(k: Kontext, name: str, aktuell: str) -> str:
         + "</select>")
 
 
-def bearbeiten_html(k: Kontext, d: dict) -> str:
+def _gruppe(name: object) -> tuple[str, tuple[str, ...], tuple[str, ...]] | None:
+    return next((g for g in marke_ansicht.GRUPPEN if g[0] == name), None)
+
+
+def gruppe_formular_html(k: Kontext, d: dict, gruppe: str) -> str:
+    """"Von Hand ändern" einer Gruppe (08.12., statt des langen Formulars): nur ihre Felder, vorbefuellt wie
+    formular_werte; das Logo hat kein Feld (es geht ueber den Assistenten). Abschnitte heissen ab{i} mit i = Index
+    in ABSCHNITT_REIHENFOLGE. formular_lesen setzt daraus wieder das ganze Formular zusammen."""
+    eintrag = _gruppe(gruppe)
+    if eintrag is None:
+        return ""
+    _, felder, namen = eintrag
     werte, ab = formular_werte(d)
-    felder = []
-    for name, grenze in WERTE.items():
+    zeile = []
+    for name in felder:
         if name.startswith("schrift_"):
             eingabe = _schrift_wahl(k, name, werte[name])
         else:
-            eingabe = f'<input type="text" name="{name}" value="{e(werte[name])}" maxlength="{grenze}">'
+            eingabe = f'<input type="text" name="{name}" value="{e(werte[name])}" maxlength="{WERTE[name]}">'
         vorschau = farbfeld(werte[name]) if name in FARBEN else ""
-        felder.append(f'<label><span>{vorschau} {e(k.t(TEXTE, "w_" + name))}</span> {eingabe}</label>')
+        zeile.append(f'<label><span>{vorschau} {e(k.t(TEXTE, "w_" + name))}</span> {eingabe}</label>')
     abschnitte = "".join(
-        f'<label>{e(n)} <textarea name="ab{i}" rows="4" maxlength="{ABSCHNITT_MAX}">{e(ab[n])}</textarea></label>'
-        for i, n in enumerate(ABSCHNITT_REIHENFOLGE))
-    return (huelle.neu_bereich(k, "profil") + f'<summary>{e(k.t(TEXTE, "bearbeiten"))}</summary>'
-            f'<form method="post" action="{SEITE}/bearbeiten" class="editor">{_csrf()}'
-            f'<p class="meta">{e(k.t(TEXTE, "bearbeiten_hinweis"))}</p>'
-            f'<div class="zeile">{"".join(felder)}</div>'
-            f'<h3>{e(k.t(TEXTE, "abschnitte"))}</h3>{abschnitte}'
-            f'<p><button type="submit">{e(k.t(TEXTE, "senden"))}</button></p></form></details>')
+        f'<label>{e(n)} <textarea name="ab{ABSCHNITT_REIHENFOLGE.index(n)}" rows="4" maxlength="{ABSCHNITT_MAX}">'
+        f'{e(ab[n])}</textarea></label>' for n in namen)
+    recht = f'<p class="meta">{e(k.t(TEXTE, "recht_beleg"))}</p>' if gruppe == "recht" else ""
+    return (f'<form method="post" action="{SEITE}/bearbeiten" class="editor">{_csrf()}'
+            f'<input type="hidden" name="gruppe" value="{e(gruppe)}">'
+            f'<p class="meta">{e(k.t(TEXTE, "bearbeiten_hinweis"))}</p>{recht}'
+            + (f'<div class="zeile">{"".join(zeile)}</div>' if zeile else "") + abschnitte
+            + f'<p class="knoepfe"><button type="submit">{e(k.t(TEXTE, "senden"))}</button> '
+            f'<a class="knopf leise" href="{SEITE}#gruppe-{e(gruppe)}">{e(k.t(TEXTE, "abbrechen"))}</a></p></form>')
 
 
 def _aenderungen(inhalt: dict) -> list[dict]:
@@ -371,6 +306,10 @@ def _adresse(einrichtung: str | None, meldung: str = "") -> str:
     return SEITE + ("?" + "&".join(teile) if teile else "")
 
 
+csrf_feld = _csrf                   # oeffentlich fuer marken_liste (09.12.); die alten Namen bleiben
+einrichtung_adresse = _adresse
+
+
 async def einrichtung_finden(wert: object) -> dict | None:
     """Nur eine laufende Einrichtung (GET /mandanten?einrichtung=1) gilt; das Cookie bleibt unberuehrt."""
     wert = str(wert or "")
@@ -380,44 +319,88 @@ async def einrichtung_finden(wert: object) -> dict | None:
 
 
 def neue_marke_html(k: Kontext) -> str:
-    return (huelle.neu_bereich(k, "marke", "neue-marke") + f'<summary>{e(k.t(TEXTE, "neue_marke"))}</summary>'
+    """Formular "Neue Marke"; seit 09.12. offen oben im Reiter "Alle Marken" statt aufklappbar."""
+    return (f'<section class="karte neue-marke" id="neue-marke"><h2>{e(k.t(TEXTE, "neue_marke"))}</h2>'
             f'<form method="post" action="{SEITE}/neu" class="anlegen">{_csrf()}'
             f'<p class="meta">{e(k.t(TEXTE, "neue_marke_hinweis"))}</p>'
             f'<label><span>{e(k.t(TEXTE, "n_name"))}</span> '
             f'<input type="text" name="name" maxlength="{NAME_MAX}" required></label>'
             f'<label><span>{e(k.t(TEXTE, "n_webseite"))}</span> '
             f'<input type="url" name="webseite" maxlength="{WEBSEITE_MAX}" placeholder="https://…"></label>'
-            f'<p><button type="submit">{e(k.t(TEXTE, "n_starten"))}</button></p></form></details>')
+            f'<p><button type="submit">{e(k.t(TEXTE, "n_starten"))}</button></p></form></section>')
 
 
-def in_einrichtung_html(k: Kontext, offene: list[dict]) -> str:
-    links = " · ".join(f'<a href="{e(_adresse(x["id"]))}">{e(str(x.get("name") or x["id"]))}</a>' for x in offene)
-    return f'<p class="meta">{e(k.t(TEXTE, "in_einrichtung"))} {links}</p>' if links else ""
+def in_einrichtung_html(k: Kontext, anzahl: int) -> str:
+    """Seit 09.12. nur die Zahl laufender Einrichtungen; der Verweis fuehrt in den Reiter "Alle Marken"."""
+    from spaces.marketing.api.oberflaeche import marken_liste     # im Rumpf: marken_liste importiert marke
+    if anzahl < 1:
+        return ""
+    text = k.t(TEXTE, "in_einrichtung_1") if anzahl == 1 else k.t(TEXTE, "in_einrichtung_n", n=anzahl)
+    return f'<p class="meta"><a href="{e(marken_liste.adresse())}">{e(text)}</a></p>'
+
+
+def einrichtung_schritte(stand: object) -> list[dict]:
+    """Die Arbeitsschritte (nr 1 bis 6) aus einrichtung_stand, in ihrer Reihenfolge; Schritt 7, fremde Typen und
+    Nummern ausserhalb fallen weg. Dieselbe Regel nutzt die Liste aller Marken (marken_liste)."""
+    roh = _dict(stand).get("schritte")
+    if not isinstance(roh, list):
+        return []
+    return [s for s in roh if isinstance(s, dict) and isinstance(s.get("nr"), int) and not isinstance(s["nr"], bool)
+            and 1 <= s["nr"] <= EINRICHTUNG_SCHRITTE_BIS]
+
+
+def einrichtung_fortschritt(stand: object) -> tuple[int, int]:
+    """(fertig, gesamt) der Arbeitsschritte: "n von 6 fertig" auf der Einrichtungsseite und in der Liste."""
+    schritte = einrichtung_schritte(stand)
+    return sum(s.get("erledigt") is True for s in schritte), len(schritte)
+
+
+def _balken(fertig: int, gesamt: int) -> str:
+    """Fortschrittsbalken als SVG; die Breite steht als Attribut (CSP ohne style), Farben kommen aus dem STIL."""
+    voll = round(BALKEN_BREITE * fertig / gesamt) if gesamt else 0
+    voll = max(0, min(BALKEN_BREITE, voll))
+    return (f'<svg width="{BALKEN_BREITE}" height="8" viewBox="0 0 {BALKEN_BREITE} 8" aria-hidden="true">'
+            f'<rect class="balken-grund" x="0" y="0" width="{BALKEN_BREITE}" height="8" rx="4"/>'
+            f'<rect class="balken-voll" x="0" y="0" width="{voll}" height="8" rx="4"/></svg>')
+
+
+def _offen_wort(k: Kontext, name: str) -> str:
+    schluessel = OFFEN_NAMEN.get(name)
+    return k.t(TEXTE, schluessel) if schluessel else name
+
+
+offen_wort = _offen_wort            # oeffentlich fuer marke_ansicht: Rechtsangaben mit denselben Worten wie Schritt 2
+
+
+def _schritt_html(k: Kontext, s: dict) -> str:
+    """Ein Schritt: erledigt "✓ Titel", offen "○ Titel – es fehlt: …" mit Namen in Worten."""
+    schluessel = SCHRITT_TITEL.get(s["nr"])
+    titel = k.t(TEXTE, schluessel) if schluessel else str(s.get("titel") or "")
+    if s.get("erledigt") is True:
+        return f'<li class="erledigt">✓ {e(titel)}</li>'
+    roh = s.get("offen")
+    offen = [_offen_wort(k, x) for x in roh if isinstance(x, str) and x] if isinstance(roh, list) else []
+    fehlt = f' <span class="meta">– {e(k.t(TEXTE, "e_fehlt", was=", ".join(offen)))}</span>' if offen else ""
+    return f'<li class="offen">○ {e(titel)}{fehlt}</li>'
 
 
 def einrichtung_kopf_html(k: Kontext, d: dict, eintrag: dict) -> str:
-    """Ueber dem Profil einer Einrichtung: Name, Rueckweg, Fortschritt je Schritt, Anlegen nur wenn die API es
-    erlaubt und der Assistent nicht arbeitet, Abbrechen immer (wie sales-claw einrichtung_kopf_html)."""
+    """Ueber dem Profil einer Einrichtung: Name, Rueckweg (seit 09.12. in den Reiter "Alle Marken"), seit Task 7
+    Fortschritt "n von 6 fertig" mit Balken und je Arbeitsschritt Haken oder Kreis mit dem Fehlenden in Worten (Schritt
+    7 ist der Knopf), Anlegen nur wenn die API es erlaubt und der Assistent nicht arbeitet, Abbrechen immer (wie
+    sales-claw einrichtung_kopf_html)."""
+    from spaces.marketing.api.oberflaeche import marken_liste     # im Rumpf: marken_liste importiert marke
     ein = eintrag["id"]
     name = str(d.get("name") or eintrag.get("name") or ein)
-    bisher = next((str(f.get("name") or f["id"]) for f in k.firmen if f.get("id") == k.firma), k.firma or "")
     stand = _dict(d.get("einrichtung_stand"))
-    roh = stand.get("schritte")
-    schritte = [s for s in roh if isinstance(s, dict)] if isinstance(roh, list) else []
-    teile = [f'<p><a href="{SEITE}">{e(k.t(TEXTE, "e_zurueck", name=bisher))}</a></p>',
+    schritte = einrichtung_schritte(stand)
+    teile = [f'<p><a href="{e(marken_liste.adresse())}">{e(k.t(TEXTE, "e_zurueck"))}</a></p>',
              f'<h2>{e(k.t(TEXTE, "e_kopf", name=name))}</h2>']
     if schritte:
-        n = stand.get("naechster") if isinstance(stand.get("naechster"), int) else len(schritte)
-        punkte = []
-        for s in schritte:
-            fertig = s.get("erledigt") is True
-            offen = [x for x in s.get("offen") or [] if isinstance(x, str)] if isinstance(s.get("offen"), list) else []
-            fehlt = (f' <span class="meta">– {e(k.t(TEXTE, "e_fehlt", was=", ".join(offen)))}</span>'
-                     if offen and not fertig else "")
-            punkte.append(f'<li class="{"erledigt" if fertig else "offen"}">{"✓ " if fertig else ""}'
-                          f'{e(str(s.get("titel") or ""))}{fehlt}</li>')
-        teile.append(f'<p class="meta">{e(k.t(TEXTE, "e_schritt", n=min(n, len(schritte)), gesamt=len(schritte)))}</p>'
-                     f'<ol class="einrichtung-schritte">{"".join(punkte)}</ol>')
+        fertig, gesamt = einrichtung_fortschritt(stand)
+        teile.append(f'<p class="fortschritt"><span class="balken">{_balken(fertig, gesamt)}</span> '
+                     f'{e(k.t(TEXTE, "e_fortschritt", n=fertig, gesamt=gesamt))}</p>'
+                     f'<ol class="einrichtung-schritte">{"".join(_schritt_html(k, s) for s in schritte)}</ol>')
     feld = _csrf() + _einrichtung_feld(ein)
     knoepfe = []
     if d.get("laeuft") or d.get("uebernahme"):
@@ -434,13 +417,34 @@ def einrichtung_kopf_html(k: Kontext, d: dict, eintrag: dict) -> str:
 
 def _meldung(k: Kontext) -> str:
     q = k.request.query_params
-    for schluessel in ("gesendet", "unveraendert", "uebernommen", "verworfen", "angelegt", "abgebrochen"):
+    for schluessel in ("gesendet", "unveraendert", "uebernommen", "verworfen", "angelegt"):
         if q.get(schluessel) == "1":
             return f'<p class="erfolg">{e(k.t(TEXTE, schluessel))}</p>'
     return ""
 
 
+async def reiter_html(k: Kontext, aktiv: str) -> tuple[str, list[dict] | None]:
+    """Reiter "Diese Marke" und "Alle Marken (n)" und die gelesenen Marken; ein Lesefehler kostet nur die Zahl."""
+    from spaces.marketing.api.oberflaeche import marken_liste
+    try:
+        marken = await marken_liste.alle(k)
+    except daten.DatenFehler:
+        marken = None
+    eintraege = [("diese", k.t(TEXTE, "r_diese"), None),
+                 (marken_liste.ANSICHT, k.t(TEXTE, "r_alle"), len(marken) if marken is not None else None)]
+    nav = huelle.reiter(eintraege, aktiv, lambda s: marken_liste.adresse() if s == marken_liste.ANSICHT else SEITE,
+                        k.t(TEXTE, "r_beschriftung"))
+    return f'<div class="marke-reiter">{nav}</div>', marken
+
+
 async def bauen(k: Kontext) -> tuple[str, str]:
+    from spaces.marketing.api.oberflaeche import marken_liste
+    if k.request.query_params.get("ansicht") == marken_liste.ANSICHT:
+        # Reiter "Alle Marken" (09.12.): keine eigene Chat-Leiste, kein Profil gelesen
+        k.hinweis = k.t(marken_liste.TEXTE, "hinweis")
+        liste = await marken_liste.liste_html(k)
+        reiter, _ = await reiter_html(k, marken_liste.ANSICHT)
+        return k.t(marken_liste.TEXTE, "titel"), reiter + liste
     k.hinweis = k.t(TEXTE, "hinweis")
     eintrag = await einrichtung_finden(k.request.query_params.get("einrichtung"))
     ein = eintrag["id"] if eintrag else None
@@ -455,23 +459,22 @@ async def bauen(k: Kontext) -> tuple[str, str]:
     if d.get("uebernahme") == "laeuft":
         stand.append(f'<p class="meta">{e(k.t(TEXTE, "uebernahme_laeuft"))}</p>')
     from spaces.marketing.api.oberflaeche import assistent   # im Rumpf wie in entwuerfe
+    reiter = ""
     if ein:
         haupt = (einrichtung_kopf_html(k, d, eintrag) + "".join(stand) + vorschlag_html(k, d, ein)
                  + profil_html(k, d))
     else:
-        try:
-            offene = await run_in_threadpool(daten.einrichtungen)
-        except daten.DatenFehler:
-            offene = []                       # die Liste ist Beiwerk: ein Fehler blendet sie nur aus
-        # Hauptknopf (30.11.): Profil bearbeiten; Neue Marke daneben. Beide Formulare oeffnen sich oben.
-        k.aktionen = [(k.t(TEXTE, "neue_marke"), k.neu_ziel("marke"), False),
-                      (k.t(TEXTE, "bearbeiten"), k.neu_ziel("profil"), True)]
-        haupt = (_meldung(k) + neue_marke_html(k) + bearbeiten_html(k, d) + in_einrichtung_html(k, offene)
-                 + "".join(stand) + vorschlag_html(k, d) + profil_html(k, d))
+        reiter, marken = await reiter_html(k, "diese")
+        laufend = sum(1 for m in marken or [] if m.get("einrichtung") == "laeuft")  # Lesefehler: kein Hinweis
+        # Seit 08.12. kein "Profil bearbeiten" mehr: der Weg ist der Chat rechts, still daneben "Von Hand ändern"
+        # je Gruppe. Im Kopf bleibt nur "Neue Marke"; seit 09.12. fuehrt es in den Reiter "Alle Marken".
+        k.aktionen = [(k.t(TEXTE, "neue_marke"), marken_liste.adresse(), False)]
+        haupt = (_meldung(k) + in_einrichtung_html(k, laufend)
+                 + "".join(stand) + vorschlag_html(k, d) + profil_html(k, d, von_hand=True))
     leiste = assistent.leiste(k, "marke", ein)
     if not leiste:
-        return titel, haupt
-    return titel, f'<div class="mit-chat"><div class="haupt">{haupt}</div>{leiste}</div>'
+        return titel, reiter + haupt
+    return titel, f'{reiter}<div class="mit-chat"><div class="haupt">{haupt}</div>{leiste}</div>'
 
 
 # --- Formulare ----------------------------------------------------------------------------------
@@ -480,22 +483,32 @@ class Abgelehnt(ValueError):
     """Eingabe passt nicht; die Nachricht ist schon der Satz fuer die Seite."""
 
 
-def formular_lesen(form: dict, s: str) -> dict:
-    """Das Formular in der Form, die /api/pult/marke/bearbeiten erwartet. Fehlende Felder sind leer."""
-    aus: dict = {}
+def formular_lesen(form: dict, s: str, d: dict) -> dict:
+    """Das GANZE Formular, wie /api/pult/marke/bearbeiten es erwartet. Die API fuellt fehlende Abschnitte mit
+    leerem Text, ein Teilformular loeschte also alle anderen: Ausgang ist deshalb der jetzige Stand
+    (formular_werte(d), alle Werte, alle 14 Abschnitte), ueberschrieben werden nur die Felder der Gruppe
+    form["gruppe"]. Fremde Felder zaehlen nicht; ein Feld der Gruppe, das gar nicht mitkommt, bleibt wie es ist.
+    Unbekannte Gruppe: Abgelehnt. Die Grenzen gelten fuer das ganze Ergebnis, damit nie mehr an die API geht, als
+    sie annimmt."""
+    eintrag = _gruppe(form.get("gruppe"))
+    if eintrag is None:
+        raise Abgelehnt(tx(s, "f_gruppe"))
+    _, felder, namen = eintrag
+    werte, ab = formular_werte(d)
+    for name in felder:
+        if name in form:
+            werte[name] = " ".join(str(form.get(name) or "").split())
+    for n in namen:
+        feld = f"ab{ABSCHNITT_REIHENFOLGE.index(n)}"
+        if feld in form:
+            ab[n] = str(form.get(feld) or "").replace("\r\n", "\n").replace("\r", "\n").strip()
     for name, grenze in WERTE.items():
-        wert = " ".join(str(form.get(name) or "").split())
-        if len(wert) > grenze:
+        if len(werte[name]) > grenze:
             raise Abgelehnt(tx(s, "f_zu_lang", feld=tx(s, "w_" + name), max=grenze))
-        aus[name] = wert
-    ab = {}
-    for i, n in enumerate(ABSCHNITT_REIHENFOLGE):
-        text = str(form.get(f"ab{i}") or "").replace("\r\n", "\n").replace("\r", "\n").strip()
-        if len(text) > ABSCHNITT_MAX:
+    for n in ABSCHNITT_REIHENFOLGE:
+        if len(ab[n]) > ABSCHNITT_MAX:
             raise Abgelehnt(tx(s, "f_zu_lang", feld=n, max=ABSCHNITT_MAX))
-        ab[n] = text
-    aus["abschnitte"] = ab
-    return aus
+    return {**werte, "abschnitte": ab}
 
 
 def unveraendert(neu: dict, d: dict) -> bool:
@@ -509,11 +522,11 @@ async def bearbeiten(request: Request) -> Response:
     if fehler is not None:
         return fehler
     try:
-        neu = formular_lesen(form, s)
-    except Abgelehnt as f:
-        return huelle.abgelehnt(s, str(f))
-    try:
-        d = await run_in_threadpool(daten.marke, firma)
+        d = await run_in_threadpool(daten.marke, firma)       # einmal: Ausgang des Formulars und Vergleich
+        try:
+            neu = formular_lesen(form, s, d)
+        except Abgelehnt as f:
+            return huelle.abgelehnt(s, str(f))
         if unveraendert(neu, d):
             return RedirectResponse(f"{SEITE}?unveraendert=1", status_code=303)
         await run_in_threadpool(daten.marke_bearbeiten, firma, neu)
@@ -586,8 +599,9 @@ def _einrichtung_aktion(aktion: str):
                 await run_in_threadpool(daten.einrichtung_abbrechen, eintrag["id"], VON)
         except daten.DatenFehler as f:
             return huelle.daten_fehlerseite(s, f)
-        if aktion == "abbrechen":
-            return RedirectResponse(_adresse(None, "abgebrochen"), status_code=303)
+        if aktion == "abbrechen":                 # seit 09.12. in den Reiter "Alle Marken"
+            from spaces.marketing.api.oberflaeche import marken_liste
+            return RedirectResponse(marken_liste.adresse(abgebrochen=1), status_code=303)
         # Jetzt aktiv: sie wird die gewaehlte Firma (wie in Sales)
         antwort = RedirectResponse(_adresse(None, "angelegt"), status_code=303)
         antwort.set_cookie(huelle.COOKIE_FIRMA, eintrag["id"], max_age=huelle.COOKIE_JAHR, httponly=True,

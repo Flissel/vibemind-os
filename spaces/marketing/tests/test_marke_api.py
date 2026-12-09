@@ -11,6 +11,7 @@ from PIL import Image
 
 from spaces.marketing.api import server
 from spaces.marketing.claw import marken_prompt, markenprofil, schriften
+from spaces.marketing.tests.test_marke_loeschen_waechter import _UNSICHTBAR, hoechste_loesch_migration
 from spaces.marketing.tests.test_medien_mandant import FalschePsql
 from spaces.marketing.tests.test_pult_api import FalscheDB
 
@@ -1670,16 +1671,20 @@ def test_abschliessen_und_abbrechen(umg):
     assert len(f.sql) == n
 
 
+ANDERE_AKTIV = [{"aktiv": True, "andere_aktiv": True}]      # Pruefung "einzige aktive Marke?" vor dem Loeschen
+
+
 def test_marke_loeschen(umg):
     """094 (Betreiber 28.10.2026): endgueltig loeschen mit woertlicher Bestaetigung; die Regeln
     (Verteiler, laufende Auftraege) setzt die DB durch, ihre Ablehnung ist 422 mit Grund."""
     f, _, c = umg
-    f.antworten.append([{"ergebnis": {"inhalte": 2, "mandant": "probe_gmbh"}}])
+    f.antworten += [ANDERE_AKTIV, [{"ergebnis": {"inhalte": 2, "mandant": "probe_gmbh"}}]]   # erst die Pruefung
     r = c.post("/api/pult/marke/loeschen", headers=H,
                json={"mandant": "probe_gmbh", "von": "Anna", "bestaetigung": "probe_gmbh"})
     assert r.status_code == 200 and r.json()["ok"] is True
     assert "marketing.pult_mandant_loeschen('probe_gmbh', 'probe_gmbh', 'Anna')" in f.sql[-1]
-    f.fehler += [_db_fehler("Marke versendet ueber einen Laden (Verteiler {sales}) - erst den Verteiler leeren")]
+    f.antworten += [ANDERE_AKTIV]
+    f.fehler += [None, _db_fehler("Marke versendet ueber einen Laden (Verteiler {sales}) - erst den Verteiler leeren")]
     r = c.post("/api/pult/marke/loeschen", headers=H,
                json={"mandant": "vibemind", "von": "Anna", "bestaetigung": "vibemind"})
     assert r.status_code == 422 and r.json()["detail"].startswith("Marke versendet")
@@ -1807,3 +1812,296 @@ def test_vorschlag_direkt_text_mit_unveraenderten_werten(umg):
     f.antworten += [[{"id": VID}], [{"mandant": "radhaus", "einrichtung": None}]]
     r = c.post(f"/api/marke/arbeiter/{AID}/vorschlag", headers=HB, json={"vorschlag": v2, "antwort": "a", "direkt": True})
     assert r.json() == {"vorschlag": VID, "direkt": False}
+
+
+# ─── Pult: alle Marken, Vorschau fuers Loeschen (08.12.) ────────────────
+
+
+def test_marken_uebersicht_liefert_stand_je_marke(umg):
+    from spaces.marketing.api import marke as api_marke
+    f, _, c = umg
+    ton = markenprofil.ABSCHNITT_REIHENFOLGE[0]
+    profil = {"werte": {"akzent": "#b45309", "fremd": "x", "grund": 7}, "abschnitte": {ton: "warm", "Fremd": "y"}}
+    # seit 09.12. die Gestalt des Spiegels statt einer eigenen Logo-Spalte (dieselbe Quelle wie marke_stand)
+    f.antworten.append([
+        {"id": "alpha_gmbh", "name": "Alpha GmbH", "aktiv": True, "einrichtung": None, "einrichtung_stand": None,
+         "pflichtteil": {"impressum": "Alpha GmbH, Musterweg 1"}, "profil": profil,
+         "gestalt": {"logo": LOGO_URL}, "angenommen": None},
+        {"id": "beispiel_werkstatt", "name": "Beispiel Werkstatt", "aktiv": False, "einrichtung": "laeuft",
+         "einrichtung_stand": {"vermittler": False}, "pflichtteil": {}, "profil": None,
+         "gestalt": {"logo": ""}, "angenommen": None},
+        {"id": "gamma_laden", "name": "Gamma Laden", "aktiv": False, "einrichtung": "abgebrochen",
+         "einrichtung_stand": {"vermittler": False}, "pflichtteil": None, "profil": None, "gestalt": None},
+    ])
+    r = c.get("/api/pult/marken", headers=H)
+    assert r.status_code == 200, r.text
+    marken = r.json()["marken"]
+    assert [m["id"] for m in marken] == ["alpha_gmbh", "beispiel_werkstatt", "gamma_laden"]   # Reihenfolge der DB
+    assert [m["name"] for m in marken] == ["Alpha GmbH", "Beispiel Werkstatt", "Gamma Laden"]
+    assert [m["aktiv"] for m in marken] == [True, False, False]
+    assert [m["hat_logo"] for m in marken] == [True, False, False]
+    assert [m["einrichtung"] for m in marken] == [None, "laeuft", "abgebrochen"]
+    assert marken[0]["profil"] == {"werte": {"akzent": "#b45309"}, "abschnitte": {ton: "warm"}}
+    assert marken[1]["profil"] is None and marken[2]["profil"] is None
+    assert [m["pflichtteil"] for m in marken] == [{"impressum": "Alpha GmbH, Musterweg 1"}, {}, {}]
+    assert marken[0]["einrichtung_stand"] is None and marken[2]["einrichtung_stand"] is None
+    stand = marken[1]["einrichtung_stand"]
+    assert stand["abschliessbar"] is False and "impressum" in stand["schritte"][1]["offen"]
+    assert "logo" in stand["schritte"][3]["offen"]                          # hat_logo False reicht bis in den Stand
+    assert len(f.sql) == 1                                                  # eine Abfrage fuer alle
+    sql = f.sql[0]
+    assert "FROM marketing.mandanten m LEFT JOIN marketing.marken_spiegel s ON s.mandant = m.id" in sql
+    # Gestalt und Rueckfall-Profil aus denselben Abfrage-Teilen wie marke_stand (09.12.)
+    assert ("(SELECT l.gestalt FROM marketing.layout_vorlagen l WHERE l.mandant = m.id AND l.standard "
+            "AND l.inhaltsart = 'newsletter' AND l.art = 'layout') AS gestalt") in sql
+    assert f"({api_marke._angenommen_sql('m.id')}) AS angenommen" in sql and "AS hat_logo" not in sql
+    assert "data:image" not in r.text                                       # nie Bilddaten in der Liste
+    assert marken[0]["gestalt"] == {} and marken[2]["gestalt"] == {} and marken[2]["aktuell"] is None
+    assert "IS NOT NULL" not in sql
+    assert "ORDER BY m.aktiv DESC, m.name" in sql
+    assert "_marke_aufraeumen" not in sql
+
+
+def test_marken_uebersicht_zaehlt_aus_denselben_quellen_wie_marke_stand(umg):
+    """09.12.: Farben und Schriften des Spiegels ohne Bilddaten, Logo nach der Regel der Markenseite (gueltiges Bild,
+    auch nur das dunkle), Rueckfall-Profil aus dem angenommenen Vorschlag ohne Logo-Felder."""
+    from spaces.marketing.api import marke as api_marke
+    f, _, c = umg
+    gestalt = {"akzent": "#c2185b", "flaeche": "#fce4ec", "schriften": {"anzeige": "playfair", "text": 7, "x": "y"},
+               "logo": "javascript:alert(1)", "logo_dunkel": LOGO_URL, "grund": "#ffffff"}
+    angenommen = {"abschnitte": {"Ton": "warm", "Fremd": "y"}, "akzent": "#123456", "logo": LOGO_URL,
+                  "mustertext": "m", "pflichtteil": {"impressum": "x"}}
+    f.antworten.append([
+        {"id": "alpha_gmbh", "name": "Alpha GmbH", "aktiv": True, "profil": None, "gestalt": gestalt,
+         "angenommen": angenommen},
+        {"id": "beta", "name": "Beta", "aktiv": True, "profil": None, "gestalt": {"logo": "data:image/gif;base64,R0"},
+         "angenommen": {"vermittler": True}},                               # ohne Abschnitte: kein ganzes Profil
+    ])
+    marken = c.get("/api/pult/marken", headers=H).json()["marken"]
+    alpha, beta = marken
+    assert alpha["gestalt"] == {"akzent": "#c2185b", "flaeche": "#fce4ec", "schriften": {"anzeige": "playfair"}}
+    assert alpha["hat_logo"] is True and beta["hat_logo"] is False
+    assert alpha["aktuell"] == {"werte": {"akzent": "#123456"}, "abschnitte": {"Ton": "warm"}}
+    assert beta["aktuell"] == {"werte": {}, "abschnitte": {}}
+    # dieselben Regeln wie marke_stand und die Markenseite
+    assert api_marke.spiegel_hat_logo(gestalt) is True and api_marke.spiegel_hat_logo({"logo": ""}) is False
+    assert api_marke.logo_gueltig(LOGO_URL) and not api_marke.logo_gueltig("data:image/png;base64," + "A" * 210_001)
+    f.antworten += [[{"ok": True}], [{**KOPF[0], "gestalt": gestalt}], [], [], [], []]
+    stand = c.get("/api/pult/marke?mandant=radhaus", headers=H).json()
+    assert stand["spiegel"]["gestalt"] == api_marke.spiegel_gestalt(gestalt)
+    assert api_marke.GESTALT_SQL in f.sql[2]                    # Kopf-Abfrage von marke_stand (nach dem Aufraeumen)
+    assert f.sql[6] == api_marke._angenommen_sql(f.sql[6].split("v.mandant = ", 1)[1].split(" ", 1)[0])
+
+
+def test_marken_uebersicht_braucht_schluessel(umg):
+    f, _, c = umg
+    for pfad in ("/api/pult/marken", "/api/pult/marke/loeschen/vorschau?mandant=alpha_gmbh"):
+        assert c.get(pfad).status_code == 401
+        assert c.get(pfad, headers={"X-Pult-Key": "falsch"}).status_code == 401
+    assert f.sql == []
+
+
+AUFGERAEUMT = [{"ok": True}]          # Antwort auf marketing._marke_aufraeumen (erste Abfrage der Vorschau)
+VORSCHAU_ZEILE = {"name": "Alpha GmbH", "aktiv": True, "inhalte": 0, "plan": 0, "kampagnen": 0, "reels": 0,
+                  "folgen": 0, "lange_videos": 0, "vorlagen": 0, "auftraege_offen": 0,
+                  "verteiler": False, "laeuft": False}
+
+
+def test_loeschen_vorschau_zaehlt(umg):
+    f, _, c = umg
+    f.antworten += [AUFGERAEUMT, [{"name": "Alpha GmbH", "aktiv": "t", "inhalte": "3", "plan": 2, "kampagnen": "1",
+                                   "reels": 0, "folgen": "4", "lange_videos": "5", "vorlagen": "6",
+                                   "auftraege_offen": "7", "verteiler": "f", "laeuft": True}]]
+    r = c.get("/api/pult/marke/loeschen/vorschau?mandant=alpha_gmbh", headers=H)
+    assert r.status_code == 200, r.text
+    j = r.json()
+    assert j == {"mandant": "alpha_gmbh", "name": "Alpha GmbH", "aktiv": True,
+                 "zahlen": {"inhalte": 3, "plan": 2, "kampagnen": 1, "reels": 0, "folgen": 4, "lange_videos": 5,
+                            "vorlagen": 6, "auftraege_offen": 7},
+                 "verteiler": False, "laeuft": True}
+    assert all(type(v) is int for v in j["zahlen"].values())
+    assert type(j["aktiv"]) is bool and type(j["verteiler"]) is bool and type(j["laeuft"]) is bool
+    sql = f.sql[1]
+    assert len(f.sql) == 2 and "WHERE m.id = 'alpha_gmbh'" in sql
+    for tabelle in ("inhalte", "kampagnen_plan", "kampagnen", "video_auftraege", "ton_auftraege", "video_werke",
+                    "newsletter_vorlagen", "layout_vorlagen"):
+        assert f"FROM marketing.{tabelle} " in sql, tabelle
+    assert ("(SELECT count(*) FROM auftrag.auftraege WHERE mandant = 'alpha_gmbh' AND an = 'marketing'"
+            in re.sub(r"\s+", " ", sql))
+    # umgekehrt: verteiler, laeuft und aktiv als Text wahr; "0" als Text ist 0
+    f.antworten += [AUFGERAEUMT, [{**VORSCHAU_ZEILE, "aktiv": False, "plan": "0", "verteiler": "t", "laeuft": "f"}]]
+    j = c.get("/api/pult/marke/loeschen/vorschau?mandant=alpha_gmbh", headers=H).json()
+    assert j["aktiv"] is False and j["verteiler"] is True and j["laeuft"] is False
+    assert j["zahlen"]["plan"] == 0 and j["zahlen"]["auftraege_offen"] == 0
+
+
+@pytest.mark.parametrize("wert", [None, "", "x", "-1", -1, "3.5", 3.5, True, "１"])
+def test_loeschen_vorschau_unlesbarer_zaehler_503(umg, wert):
+    """Fail closed: eine Bestaetigungsseite zeigt nie still eine 0, wenn die DB keine lesbare Zahl liefert."""
+    f, _, c = umg
+    f.antworten += [AUFGERAEUMT, [{**VORSCHAU_ZEILE, "reels": wert}]]
+    r = c.get("/api/pult/marke/loeschen/vorschau?mandant=alpha_gmbh", headers=H)
+    assert r.status_code == 503 and r.json()["detail"] == "Marketing-Datenbank nicht erreichbar"
+
+
+def test_loeschen_vorschau_fehlender_zaehler_503(umg):
+    f, _, c = umg
+    zeile = {k: v for k, v in VORSCHAU_ZEILE.items() if k != "auftraege_offen"}
+    f.antworten += [AUFGERAEUMT, [zeile]]
+    r = c.get("/api/pult/marke/loeschen/vorschau?mandant=alpha_gmbh", headers=H)
+    assert r.status_code == 503 and r.json()["detail"] == "Marketing-Datenbank nicht erreichbar"
+
+
+def test_marken_uebersicht_db_weg_503(umg):
+    f, _, c = umg
+    f.fehler += [RuntimeError("db weg")]
+    r = c.get("/api/pult/marken", headers=H)
+    assert r.status_code == 503 and "marken" not in r.json()
+
+
+def _flach(text):
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def _ohne_kommentare(sql):
+    """Nur Kommentare durch Leerzeichen ersetzen. _UNSICHTBAR des Waechters erkennt Zeichenketten zuerst ('--' in
+    einer Zeichenkette ist kein Kommentar); die Zeichenketten selbst bleiben stehen, denn die Staende und
+    'marketing' sind Zeichenketten und gehoeren zum Vergleich (darum nicht _ausblenden)."""
+    return _UNSICHTBAR.sub(lambda t: re.sub(r"[^\n]", " ", t.group(0)) if t.group(0).startswith(("--", "/*"))
+                           else t.group(0), sql)
+
+
+def _sperren_der_loesch_funktion(rumpf, mandant):
+    """(laeuft, verteiler, schliessen) aus dem Rumpf von pult_mandant_loeschen, flach, p_mandant -> Kennung."""
+    sauber = _ohne_kommentare(rumpf).replace("p_mandant", mandant)
+    laeuft = re.search(r"IF (EXISTS .*?) THEN\s+RAISE EXCEPTION 'Ein Auftrag dieser Marke", sauber, re.S)
+    verteiler = re.search(r"IF (coalesce\(cardinality\(m\.verteiler\), 0\) > 0) THEN", sauber)
+    schliessen = re.search(r"UPDATE auftrag\.auftraege\s+SET stand = 'fehler'.*?WHERE (mandant = \S+ .*?\));",
+                           sauber, re.S)
+    assert laeuft and verteiler and schliessen, "Sperre, Verteiler-Regel oder Schliessen nicht gefunden"
+    return _flach(laeuft.group(1)), _flach(verteiler.group(1)), _flach(schliessen.group(1))
+
+
+def test_loeschen_vorschau_gleiche_sperren_wie_die_loesch_funktion(umg):
+    """verteiler und laeuft pruefen dieselben Tabellen mit denselben Bedingungen wie die neueste Definition von
+    pult_mandant_loeschen (hoechste Migration, die sie definiert): die Vorschau sagt nie "geht", wo die DB dann
+    ablehnt. auftraege_offen zaehlt genau die Zeilen, die das UPDATE dort schliesst (gleiche Bedingung, gleiche
+    Staende)."""
+    f, _, c = umg
+    datei, rumpf = hoechste_loesch_migration()
+    laeuft, verteiler, schliessen = _sperren_der_loesch_funktion(rumpf, "'alpha_gmbh'")
+    assert "stand IN (" in schliessen, datei                                # die Staendeliste ist mit im Vergleich
+    # ein Kommentar mitten in Sperre oder UPDATE einer spaeteren Migration stoert den Vergleich nicht
+    mit_kommentar = (rumpf.replace("\n     OR EXISTS", "\n     -- Hinweis; mit 'Text' und ) THEN\n     OR EXISTS", 1)
+                     .replace("AND an = 'marketing'\n", "AND an = 'marketing' /* offen; ) */\n"))
+    assert mit_kommentar != rumpf
+    assert _sperren_der_loesch_funktion(mit_kommentar, "'alpha_gmbh'") == (laeuft, verteiler, schliessen)
+    f.antworten += [AUFGERAEUMT, [VORSCHAU_ZEILE]]
+    assert c.get("/api/pult/marke/loeschen/vorschau?mandant=alpha_gmbh", headers=H).status_code == 200
+    sql = _flach(f.sql[1])
+    assert laeuft + ") AS laeuft" in sql, datei
+    assert verteiler + " AS verteiler" in sql, datei
+    assert "(SELECT count(*) FROM auftrag.auftraege WHERE " + schliessen + ") AS auftraege_offen" in sql, datei
+
+
+def test_loeschen_vorschau_unbekannt_404(umg):
+    """_marke_aufraeumen (066) ist fuer eine unbekannte Kennung harmlos (aendert keine Zeile, wirft nicht): wie in
+    marke_stand erst aufraeumen, dann lesen; keine Zeile -> 404."""
+    f, _, c = umg
+    f.antworten += [AUFGERAEUMT, []]
+    assert c.get("/api/pult/marke/loeschen/vorschau?mandant=gibtsnicht", headers=H).status_code == 404
+    assert "_marke_aufraeumen('gibtsnicht')" in f.sql[0] and len(f.sql) == 2
+    n = len(f.sql)
+    assert c.get("/api/pult/marke/loeschen/vorschau", headers=H).status_code == 422
+    assert c.get("/api/pult/marke/loeschen/vorschau?mandant=x y", headers=H).status_code == 422
+    assert len(f.sql) == n
+    f.fehler += [RuntimeError("db weg")]                                    # schon das Aufraeumen scheitert
+    assert c.get("/api/pult/marke/loeschen/vorschau?mandant=alpha_gmbh", headers=H).status_code == 503
+    f.antworten += [AUFGERAEUMT]
+    f.fehler += [None, RuntimeError("db weg")]                              # erst das Lesen scheitert
+    assert c.get("/api/pult/marke/loeschen/vorschau?mandant=alpha_gmbh", headers=H).status_code == 503
+
+
+def test_loeschen_vorschau_raeumt_nur_auf(umg):
+    """Die Vorschau raeumt wie marke_stand zuerst verwaiste Marken-Auftraege auf (sonst stuende ein haengender
+    in_arbeit-Auftrag als "laeuft gerade" auf der Loeschseite) - das ist ihr einziger Schreibvorgang. Die Liste aller
+    Marken schreibt gar nicht."""
+    f, _, c = umg
+    f.antworten += [AUFGERAEUMT, [VORSCHAU_ZEILE]]
+    assert c.get("/api/pult/marke/loeschen/vorschau?mandant=alpha_gmbh", headers=H).status_code == 200
+    assert len(f.sql) == 2
+    assert f.sql[0] == "SELECT marketing._marke_aufraeumen('alpha_gmbh') IS NULL AS ok"   # zuerst, nur diese Marke
+    assert "_marke_aufraeumen" not in f.sql[1]
+    f.antworten.append([{"id": "alpha_gmbh", "name": "Alpha GmbH", "aktiv": True}])
+    assert c.get("/api/pult/marken", headers=H).status_code == 200
+    assert len(f.sql) == 3 and "_marke_aufraeumen" not in f.sql[2]
+    for sql in f.sql:
+        assert "DELETE" not in sql.upper() and "UPDATE" not in sql.upper()
+        assert "pult_mandant_loeschen" not in sql
+
+
+# ─── Loeschen: die einzige aktive Marke bleibt (Task 6, Fix-Runde 1) ─────
+# Ohne aktive Marke zeigt die Marketing-Oberflaeche nur "keine Firma" und kein Formular geht mehr. Die Regel steht
+# deshalb in der Pult-Route selbst, nicht nur auf der Bestaetigungsseite.
+
+EINZIGE = "Die einzige aktive Marke lässt sich nicht löschen; lege zuerst eine andere an und schließe ihre " \
+          "Einrichtung ab"
+LOESCH_BODY = {"mandant": "probe_gmbh", "von": "Anna", "bestaetigung": "probe_gmbh"}
+GELOESCHT = [{"ergebnis": {"inhalte": 0, "mandant": "probe_gmbh"}}]
+
+
+def _keine_loeschung(f):
+    assert not any("pult_mandant_loeschen" in sql for sql in f.sql), f.sql
+
+
+@pytest.mark.parametrize("zeile", [{"aktiv": True, "andere_aktiv": False}, {"aktiv": "t", "andere_aktiv": "f"}])
+def test_marke_loeschen_einzige_aktive_422(umg, zeile):
+    f, _, c = umg
+    f.antworten += [[zeile], GELOESCHT]
+    r = c.post("/api/pult/marke/loeschen", headers=H, json=LOESCH_BODY)
+    assert r.status_code == 422 and r.json()["detail"] == EINZIGE
+    _keine_loeschung(f)
+    # eine Abfrage, nur lesend: diese Marke aktiv? eine andere aktiv?
+    assert len(f.sql) == 1
+    sql = _flach(f.sql[0])
+    assert "id = 'probe_gmbh'" in sql and "id <> 'probe_gmbh'" in sql and "marketing.mandanten" in sql
+    assert "DELETE" not in sql.upper() and "UPDATE" not in sql.upper()
+
+
+@pytest.mark.parametrize("zeile", [
+    {"aktiv": True, "andere_aktiv": True},          # aktiv, eine andere bleibt aktiv
+    {"aktiv": "f", "andere_aktiv": "t"},            # nicht aktiv (Einrichtung, abgebrochen, ruht) neben einer aktiven
+    {"aktiv": False, "andere_aktiv": False},        # nicht aktiv und gar keine aktive: aendert nichts an der Lage
+])
+def test_marke_loeschen_erlaubt(umg, zeile):
+    f, _, c = umg
+    f.antworten += [[zeile], GELOESCHT]
+    r = c.post("/api/pult/marke/loeschen", headers=H, json=LOESCH_BODY)
+    assert r.status_code == 200 and r.json()["ok"] is True
+    assert len(f.sql) == 2 and "marketing.pult_mandant_loeschen('probe_gmbh', 'probe_gmbh', 'Anna')" in f.sql[1]
+
+
+def test_marke_loeschen_unbekannte_marke_entscheidet_die_db(umg):
+    """Unbekannt ist nicht aktiv: die Pruefung haelt nicht auf, die DB-Funktion antwortet wie bisher."""
+    f, _, c = umg
+    f.antworten += [[{"aktiv": False, "andere_aktiv": True}]]
+    f.fehler += [None, _db_fehler("Unbekannter Mandant")]
+    r = c.post("/api/pult/marke/loeschen", headers=H, json=LOESCH_BODY)
+    assert r.status_code == 422 and r.json()["detail"] == "Unbekannter Mandant"
+
+
+@pytest.mark.parametrize("fall", ["db_weg", "keine_zeile", "aktiv_unlesbar", "andere_unlesbar"])
+def test_marke_loeschen_pruefung_scheitert_503(umg, fall):
+    """Fail closed: scheitert die Pruefung oder ist sie unlesbar, wird nie geloescht."""
+    f, _, c = umg
+    if fall == "db_weg":
+        f.fehler += [RuntimeError("db weg")]
+    elif fall == "keine_zeile":
+        f.antworten += [[]]
+    else:
+        f.antworten += [[{"aktiv": None if fall == "aktiv_unlesbar" else True,
+                          "andere_aktiv": "vielleicht" if fall == "andere_unlesbar" else True}]]
+    f.antworten += [GELOESCHT]
+    r = c.post("/api/pult/marke/loeschen", headers=H, json=LOESCH_BODY)
+    assert r.status_code == 503 and r.json()["detail"] == "Marketing-Datenbank nicht erreichbar"
+    _keine_loeschung(f)
