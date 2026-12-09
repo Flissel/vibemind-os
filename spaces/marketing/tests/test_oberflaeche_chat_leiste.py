@@ -218,11 +218,72 @@ def test_markenseite_hat_genau_eine_leiste_mit_bereich_marke(c, d):
     assert r.text.count('<div class="haupt">') == 1
     assert _bezug(r.text) == {"bereich": "marke"} and _attr(r.text, "titel") == "Hier: Marke"
     _skripte_nur_von_hier(r.text)
+    haupt, _ = _eine_leiste_ohne_alten_rahmen(r.text)       # Reiter (Markenseite Stufe 1) im Hauptteil
+    assert haupt.index('<div class="haupt">') < haupt.index('<div class="marke-reiter">')
+    # "Von Hand ändern" (?aendern=<gruppe>): das Formular der Gruppe steht im Hauptteil, die Leiste bleibt eine
+    r = c.get("/oberflaeche/marke?aendern=auftritt", headers=H)
+    haupt, _ = _eine_leiste_ohne_alten_rahmen(r.text)
+    assert r.status_code == 200 and "<form" in haupt and _bezug(r.text) == {"bereich": "marke"}
+
+
+MARKEN = [{"id": "alpha", "name": "Alpha GmbH", "aktiv": True, "einrichtung": None, "profil": None, "pflichtteil": {}},
+          {"id": "beta", "name": "Beta KG", "aktiv": True, "einrichtung": None, "profil": None, "pflichtteil": {}}]
+ALLE = "/oberflaeche/marke?ansicht=alle"
+
+
+@pytest.fixture
+def marken(d, monkeypatch):
+    """Reiter "Alle Marken" und Loeschen (Markenseite Stufe 1): erfundene Marken, die Vorschau nur lesend, das
+    Loeschen wird nur gemerkt (nie echt)."""
+    d["geloescht"] = []
+    monkeypatch.setattr(daten, "marken_alle", lambda: [dict(m) for m in MARKEN])
+    monkeypatch.setattr(daten, "marke_loeschen_vorschau", lambda mid: {
+        "mandant": mid, "name": next(m["name"] for m in MARKEN if m["id"] == mid), "aktiv": True, "verteiler": False,
+        "laeuft": False, "zahlen": {"inhalte": 1, "plan": 0, "kampagnen": 0, "reels": 0, "folgen": 0,
+                                    "lange_videos": 0, "vorlagen": 0, "auftraege_offen": 0}})
+    monkeypatch.setattr(daten, "marke_loeschen", lambda mid, von: d["geloescht"].append(mid))
+    return d
+
+
+def _eine_leiste_ohne_alten_rahmen(text: str) -> tuple[str, str]:
+    """Genau eine Leiste (die gemeinsame aus huelle.seite), kein zweiter Rahmen; gibt (Hauptteil, Leiste)."""
+    assert text.count("<vm-chat") == 1 and text.count('class="chat-leiste"') == 1
+    assert text.count('class="mit-chat') == 1 and text.count('<div class="haupt">') == 1
+    _skripte_nur_von_hier(text)
+    haupt, leiste = text.split('<aside class="chat-leiste"', 1)
+    assert "</aside>" not in haupt and "<form" not in leiste.split("</aside>", 1)[0]
+    return haupt, leiste
+
+
+def test_alle_marken_hat_genau_eine_leiste_mit_bereich_marke(c, marken):
+    r = c.get(ALLE, headers=H)
+    assert r.status_code == 200
+    haupt, _ = _eine_leiste_ohne_alten_rahmen(r.text)
+    assert '<div class="marke-reiter">' in haupt and '<ul class="marken-liste">' in haupt
+    assert haupt.index('<div class="haupt">') < haupt.index('<div class="marke-reiter">')    # Reiter im Hauptteil
+    assert _bezug(r.text) == {"bereich": "marke"} and _attr(r.text, "titel") == "Hier: Marke"
+    assert 'data-stand="/oberflaeche/chat.json"' in r.text and 'data-senden="/oberflaeche/chat"' in r.text
+
+
+def test_loeschen_bestaetigung_hat_die_leiste_und_ihr_formular_bleibt(c, marken):
+    """Die Bestaetigung (GET ?ansicht=alle&loeschen=<id>) und ihre Wiederholung nach einem falschen Namen (422):
+    eine Leiste daneben, das Formular mit CSRF, Kennung, Namensfeld und Knopf steht ganz im Hauptteil."""
+    for r in (c.get(f"{ALLE}&loeschen=beta", headers=H),
+              c.post("/oberflaeche/marke/loeschen", headers=H, follow_redirects=False,
+                     data={"id": "beta", "name": "falsch", "csrf": huelle.csrf_marke()})):
+        assert r.status_code in (200, 422)
+        haupt, _ = _eine_leiste_ohne_alten_rahmen(r.text)
+        form = haupt.split('<form method="post" action="/oberflaeche/marke/loeschen"', 1)[1].split("</form>", 1)[0]
+        assert f'name="csrf" value="{huelle.csrf_marke()}"' in form and 'name="id" value="beta"' in form
+        assert '<input type="text" name="name"' in form and '<button type="submit" class="gefahr">' in form
+        assert "vm-chat" not in form and _bezug(r.text) == {"bereich": "marke"}
+    assert r.status_code == 422 and marken["geloescht"] == []
 
 
 def test_einrichtung_zeigt_nur_ihren_faden(c, d):
     r = c.get(f"/oberflaeche/marke?einrichtung={NEU}", headers=H)
     assert r.status_code == 200 and r.text.count("<vm-chat") == 1
+    _eine_leiste_ohne_alten_rahmen(r.text)
     stand, senden = _attr(r.text, "data-stand"), _attr(r.text, "data-senden")
     assert stand.endswith(f"?einrichtung={NEU}") and senden.endswith(f"?einrichtung={NEU}")
     assert _attr(r.text, "titel") == assistent.TEXTE["de"]["leiste_einrichtung"]

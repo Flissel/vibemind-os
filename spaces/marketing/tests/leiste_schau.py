@@ -184,6 +184,8 @@ def _ersatz() -> dict[str, object]:
         "uebergaben": lambda *_w, **_k: {"uebergaben": [], "ohne_firma": 0, "nicht_eingerichtet": 0},
         "reels_bleiben_bei_sales": lambda *_w, **_k: set(),
         "chat_verlauf": _chat_verlauf, "chat_bitte": _chat_bitte, "marke": _marke, "marke_chat": _marke_chat,
+        # Reiter "Alle Marken" (Markenseite Stufe 1): die beiden Firmen als Marken, ohne Profil
+        "marken_alle": lambda: [{**f, "einrichtung": None, "profil": None, "pflichtteil": {}} for f in FIRMEN],
     })
     return werte
 

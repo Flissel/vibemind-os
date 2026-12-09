@@ -187,6 +187,26 @@ def test_leiste_auf_plan_zeigt_hier_und_verlauf(tab):
 
 
 @pytest.mark.browser
+def test_alle_marken_hat_eine_leiste_neben_reiter_und_liste(tab, monkeypatch):
+    """Reiter "Alle Marken" (Markenseite Stufe 1): baut keinen eigenen Rahmen; die gemeinsame Leiste steht einmal
+    rechts neben Reitern und Liste, ohne Skriptfehler und ohne CSP-Meldung."""
+    # conftest setzt daten.marken_alle fuer jeden Test auf []; der Schau-Server laeuft im selben Prozess
+    monkeypatch.setattr(leiste_schau.daten, "marken_alle", leiste_schau._ersatz()["marken_alle"])
+    tab.oeffnen("/oberflaeche/marke?ansicht=alle")
+    s = tab.seite
+    assert s.locator("vm-chat").count() == 1 and s.locator("aside.chat-leiste").count() == 1
+    assert s.inner_text("vm-chat .vm-chat-kopf") == "Hier: Marke"
+    reiter, liste = s.locator(".marke-reiter"), s.locator("ul.marken-liste")
+    assert reiter.is_visible() and liste.is_visible() and liste.locator("li").count() == 2
+    leiste = s.locator("aside.chat-leiste").bounding_box()
+    for teil in (reiter, liste):
+        kasten = teil.bounding_box()
+        assert kasten["x"] + kasten["width"] <= leiste["x"], (kasten, leiste)      # daneben, nicht darunter
+    assert s.locator(".haupt .chat-leiste, .haupt .mit-chat").count() == 0          # kein zweiter Rahmen
+    assert tab.csp() == [] and not tab.fehler
+
+
+@pytest.mark.browser
 def test_knopf_und_etikett_haben_den_stil_der_oberflaeche(tab):
     """Knopf wie ein leiser Knopf der Oberflaeche (Rahmen in --linie, kein Grau des Browsers), mit Abstand zur Marke;
     Etikett in der Schrift der Oberflaeche, nicht in der Monospace des Satzes."""

@@ -471,10 +471,9 @@ async def bauen(k: Kontext) -> tuple[str, str]:
         k.aktionen = [(k.t(TEXTE, "neue_marke"), marken_liste.adresse(), False)]
         haupt = (_meldung(k) + in_einrichtung_html(k, laufend)
                  + "".join(stand) + vorschlag_html(k, d) + profil_html(k, d, von_hand=True))
-    leiste = assistent.leiste(k, "marke", ein)
-    if not leiste:
-        return titel, reiter + haupt
-    return titel, f'{reiter}<div class="mit-chat"><div class="haupt">{haupt}</div>{leiste}</div>'
+    # Gemeinsamer Chat (08.12.): setzt nur Bezug und Einrichtung; die eine Leiste haengt huelle.seite an
+    assistent.leiste(k, "marke", ein)
+    return titel, reiter + haupt
 
 
 # --- Formulare ----------------------------------------------------------------------------------
