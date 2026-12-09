@@ -153,7 +153,7 @@ class _Antwort:
         return False
 
 
-def test_frage_chat_schickt_marketing_chat_und_kein_ohne_werkzeuge(monkeypatch):
+def test_frage_chat_schickt_marketing_chat_und_ohne_werkzeuge(monkeypatch):
     gesendet = {}
 
     def urlopen(req, timeout=None, **kw):
@@ -167,7 +167,10 @@ def test_frage_chat_schickt_marketing_chat_und_kein_ohne_werkzeuge(monkeypatch):
     k = gesendet["koerper"]
     assert gesendet["url"] == "http://127.0.0.1:9/v1/chat/completions"
     assert k["marketing_chat"] == runde and set(k["marketing_chat"]) == {"firma", "bereich", "bezug", "bitte", "quelle"}
-    assert "marketing_ohne_werkzeuge" not in k and "stream" not in k and "marketing_stream" not in k
+    # Eine alte Tuer, die marketing_chat nicht kennt, faellt so auf "keine Werkzeuge" statt auf die grosse Liste
+    # mit den bestellenden Werkzeugen zurueck (die neue Tuer laesst marketing_chat gewinnen).
+    assert k["marketing_ohne_werkzeuge"] is True
+    assert "stream" not in k and "marketing_stream" not in k and "marketing_websuche" not in k
     assert k["model"] == "m"
     assert k["messages"] == [{"role": "system", "content": "SYS"}, {"role": "user", "content": "hallo"}]
 

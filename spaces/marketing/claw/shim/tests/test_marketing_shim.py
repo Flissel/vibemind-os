@@ -852,12 +852,28 @@ def test_chat_runde_lehnt_unvollstaendiges_ab(feld):
 @pytest.mark.parametrize("extra", [
     {"marketing_stream": True, "stream": True},
     {"marketing_websuche": True},
-    {"marketing_ohne_werkzeuge": True},
+    {"marketing_websuche": True, "marketing_ohne_werkzeuge": True},
     {"messages": [{"role": "user", "content": [{"type": "text", "text": "Schau"}, _bild()]}]},
 ])
 def test_chat_runde_nicht_mit_strom_websuche_bildern(extra):
     with pytest.raises(shim.ShimEingabeFehler):
         shim.chat_runde(_chat_body(**extra))
+
+
+def test_chat_runde_mit_ohne_werkzeuge_ist_dieselbe_runde(tmp_path, monkeypatch):
+    """Der Arbeiter schickt zum Feld auch marketing_ohne_werkzeuge (eine alte Tuer faellt so auf "keine Werkzeuge"
+    statt auf die grosse Liste zurueck). marketing_chat gewinnt: gleiche Runde, gleiche Kommandozeile."""
+    _volle_umgebung(tmp_path, monkeypatch)
+    allein = shim.chat_runde(_chat_body())
+    beide = shim.chat_runde(_chat_body(marketing_ohne_werkzeuge=True))
+    assert beide == allein
+    argv_allein, system_allein = _bauen_mit_system(chat=allein)
+    argv_beide, system_beide = _bauen_mit_system(chat=beide, ohne_werkzeuge=True)
+    # das letzte Stueck ist der Pfad der Systemprompt-Datei (je Aufruf eine neue Temp-Datei)
+    assert argv_beide[:-1] == argv_allein[:-1] and system_beide == system_allein
+    konfig = json.loads(argv_beide[argv_beide.index("--mcp-config") + 1])["mcpServers"]
+    assert list(konfig) == ["mkchat"]
+    assert _tools(argv_beide) == [""]
 
 
 def test_chat_befehl_hat_genau_einen_server(tmp_path, monkeypatch):
@@ -972,6 +988,18 @@ def test_chat_runde_erreicht_die_cli(server, protokoll, tmp_path, monkeypatch):
     konfig = json.loads(argv[argv.index("--mcp-config") + 1])["mcpServers"]
     assert list(konfig) == ["mkchat"]
     assert konfig["mkchat"]["env"]["MK_CHAT_BITTE"] == BITTE
+    assert not any(a.startswith("mcp__marketing") for a in argv)
+    assert _tools(argv) == [""]
+
+
+def test_chat_runde_mit_ohne_werkzeuge_erreicht_die_cli(server, protokoll, tmp_path, monkeypatch):
+    _extra_config(tmp_path, monkeypatch)
+    resp = _post_body(server(), _chat_body(marketing_ohne_werkzeuge=True))
+    assert resp.status == 200
+    resp.read()
+    argv = _geladen(protokoll)["argv"]
+    konfig = json.loads(argv[argv.index("--mcp-config") + 1])["mcpServers"]
+    assert list(konfig) == ["mkchat"]
     assert not any(a.startswith("mcp__marketing") for a in argv)
     assert _tools(argv) == [""]
 

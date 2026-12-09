@@ -108,9 +108,11 @@ def auftrag_bauen(bitte: dict) -> tuple[str, list[dict]]:
 
 def frage_chat(system: str, nachrichten: list[dict], runde: dict, url: str = chat_worker.LLM_URL,
                modell: str = chat_worker.MODELL) -> str:
-    """Wie chat_worker.frage, aber mit `marketing_chat = runde` statt `marketing_ohne_werkzeuge`, kein Strom.
+    """Wie chat_worker.frage, aber mit `marketing_chat = runde`, kein Strom. `marketing_ohne_werkzeuge` geht
+    trotzdem mit: eine Tuer, die `marketing_chat` nicht kennt, laedt sonst die grosse Werkzeugliste (mit den
+    bestellenden Werkzeugen); so faellt sie auf "keine Werkzeuge". Die neue Tuer laesst `marketing_chat` gewinnen.
     Jeder Fehler (Netz, HTTP, Muell, leere Antwort) -> chat_worker.LlmFehler."""
-    koerper = {"model": modell, "marketing_chat": runde,
+    koerper = {"model": modell, "marketing_chat": runde, "marketing_ohne_werkzeuge": True,
                "messages": [{"role": "system", "content": system}, *nachrichten]}
     req = urllib.request.Request(url.rstrip("/") + "/chat/completions",
                                  data=json.dumps(koerper).encode("utf-8"), method="POST",

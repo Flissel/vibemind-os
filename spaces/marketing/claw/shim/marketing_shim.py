@@ -246,7 +246,9 @@ _CHAT_PFLICHT = ("firma", "bereich", "bezug", "bitte")
 _CHAT_FIRMA = re.compile(r"[a-z][a-z0-9_-]{0,40}")
 _CHAT_BITTE = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", re.IGNORECASE)
 _CHAT_MODUL = "spaces.marketing.claw.chat_werkzeuge"
-_CHAT_NICHT_MIT = ("marketing_stream", "marketing_websuche", "marketing_ohne_werkzeuge")
+# marketing_ohne_werkzeuge darf dabei sein (der Arbeiter schickt es mit, damit eine alte Tuer ohne marketing_chat
+# auf "keine Werkzeuge" faellt); marketing_chat gewinnt, die Runde bleibt genau dieselbe.
+_CHAT_NICHT_MIT = ("marketing_stream", "marketing_websuche")
 _CHAT_CACHE: dict[str, Any] = {}
 
 
