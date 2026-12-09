@@ -132,3 +132,7 @@ def test_marke_neu_inhalt():
     assert "—" not in s.anweisung
     # die Vermittlerfrage entscheidet der Assistent weder aus der Webseite noch aus den Unterlagen
     assert "du entscheidest sie nie selbst, auch nicht aus der Webseite und nicht aus den Unterlagen." in fliess
+    # Fix-Welle M3: ein Bild unter den Unterlagen ist eine Logo-Quelle; Verworfenes erfaehrt der Betreiber
+    assert "Logo (Upload im Chat, ein Bild aus den Unterlagen oder von der Webseite)" in fliess
+    assert "Der Code verwirft alles, was nicht wörtlich belegt ist, und sagt es dem Betreiber." in fliess
+    assert "still" not in fliess

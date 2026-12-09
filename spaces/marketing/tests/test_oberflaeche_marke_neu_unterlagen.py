@@ -16,6 +16,7 @@ from __future__ import annotations
 import logging
 
 import pytest
+from fastapi import HTTPException
 
 from spaces.marketing.api import marke as api_marke
 from spaces.marketing.api import unterlagen_ablage
@@ -194,6 +195,61 @@ def test_text_zu_lang_nichts_angelegt(c, d, n, monkeypatch):
     monkeypatch.setattr(unterlagen_ablage, "TEXT_MAX", 10)
     r = _neu(c, {"text": "x" * 11}, [("datei", "a.pdf", PDF)])
     assert r.status_code == 422 and "höchstens 10 Zeichen" in r.text and "Angelegt wurde nichts." in r.text
+    assert n["mit"] == [] and n["neu"] == []
+
+
+# Fix-Welle M4: die Webseiten-Pruefung gibt es zweimal (Seite: marke._name_und_webseite, API:
+# api/marke.marke_neu_mit_unterlagen). Gemeinsame, erfundene Faelle: was die API ablehnt, lehnt schon das Formular ab.
+WEBSEITE_GUT = ["https://beispiel-blumen.example", "http://beispiel.example/pfad?x=1#oben", "HTTPS://BEISPIEL.EXAMPLE",
+                "https://beispiel-blumen.example/team/@anna", "https://beispiel-blumen.example/kontakt?an=a@b",
+                "  https://beispiel-blumen.example  "]
+WEBSEITE_SCHLECHT = ["beispiel-blumen.example", "ftp://beispiel.example", "https://bei spiel.example",
+                     "https://beispiel.example/a\nb", "https://beispiel.example/a\tb",
+                     "https://anna:erfunden@beispiel.example/", "HTTPS://anna@beispiel.example", "http://@beispiel.example/",
+                     "https://beispiel.example/a\x00b", "https://beispiel.example/a\x1bb", "https://beispiel.example/a\x7fb",
+                     "https://beispiel.example/a\x85b", "https://beispiel.example/a\x9fb", "https://beispiel.example/a\xa0b",
+                     "https://beispiel.example/a​b", "https://beispiel.example/a b",
+                     "https://beispiel.example/a　b", "https://beispiel.example/a﻿b"]
+
+
+class _Durch(Exception):
+    """Die API hat die Webseite angenommen und wollte die Einrichtung anlegen (hier abgefangen, keine Datenbank)."""
+
+
+def _api_lehnt_ab(webseite: str, monkeypatch) -> bool:
+    monkeypatch.setenv("MARKETING_PULT_KEY", "pult-k")
+
+    def _durch(*a, **k):
+        raise _Durch
+    monkeypatch.setattr(api_marke, "_einrichten", _durch)
+    try:
+        api_marke.marke_neu_mit_unterlagen("Beispiel Blumenladen", webseite, [], "Anna", x_pult_key="pult-k")
+    except _Durch:
+        return False
+    except HTTPException as f:
+        assert f.status_code == 422 and f.detail == api_marke.WEBSEITE_UNGUELTIG, (webseite, f.detail)
+        return True
+    raise AssertionError("weder angenommen noch abgelehnt")
+
+
+def _seite_lehnt_ab(webseite: str) -> bool:
+    _, _, fehler = marke._name_und_webseite("de", {"name": "Beispiel Blumenladen", "webseite": webseite})
+    return fehler is not None
+
+
+@pytest.mark.parametrize("webseite", WEBSEITE_GUT + WEBSEITE_SCHLECHT)
+def test_webseite_seite_lehnt_ab_was_die_api_ablehnt(monkeypatch, webseite):
+    api = _api_lehnt_ab(webseite, monkeypatch)
+    assert api == (webseite in WEBSEITE_SCHLECHT)            # die Faelle pruefen, was sie sagen
+    if api:
+        assert _seite_lehnt_ab(webseite), repr(webseite)
+    else:
+        assert not _seite_lehnt_ab(webseite), repr(webseite)
+
+
+def test_webseite_mit_steuerzeichen_absage_im_formular(c, d, n):
+    r = _neu(c, {"webseite": "https://beispiel.example/a​b"}, [("datei", "a.pdf", PDF)])
+    assert r.status_code == 422 and "Bitte eine Webseite mit https://" in r.text
     assert n["mit"] == [] and n["neu"] == []
 
 

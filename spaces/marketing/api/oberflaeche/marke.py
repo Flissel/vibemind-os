@@ -43,6 +43,9 @@ NAME_MAX = 80                       # wie sales-claw ui_marke.NAME_MAX
 WEBSEITE_MAX = 300
 _WEBSEITE = re.compile(r"https?://\S+", re.IGNORECASE)
 _ZUGANG = re.compile(r"https?://[^/?#]*@", re.IGNORECASE)      # Benutzer/Passwort vor dem Rechner, wie api/marke.py
+# Leer- und Steuerzeichen wie api/marke._QUELLE_ZEICHEN (Fix-Welle M4): \S liesse etwa \x00 oder ​ durch, die
+# API lehnte dann erst nach dem Absenden ab. Ein Test mit gemeinsamen Faellen haelt Seite und API gleich.
+_ZEICHEN = re.compile(r"[\s\x00-\x1f\x7f-\x9f   -​    　﻿]")
 # Einrichtung (Task 7): gezaehlt und gelistet werden nur die Arbeitsschritte 1 bis 6; Schritt 7 (Zusammenfassung und
 # Bestaetigung) ist der Knopf "Marke anlegen". Eine Regel fuer die Einrichtungsseite und die Liste aller Marken.
 EINRICHTUNG_SCHRITTE_BIS = 6
@@ -631,7 +634,8 @@ def _name_und_webseite(s: str, form: dict) -> tuple[str, str, Response | None]:
     if not name or len(name) > NAME_MAX:
         return name, "", huelle.abgelehnt(s, tx(s, "f_name", max=NAME_MAX))
     webseite = str(form.get("webseite") or "").strip()
-    if webseite and (len(webseite) > WEBSEITE_MAX or not _WEBSEITE.fullmatch(webseite) or _ZUGANG.match(webseite)):
+    if webseite and (len(webseite) > WEBSEITE_MAX or not _WEBSEITE.fullmatch(webseite) or _ZEICHEN.search(webseite)
+                     or _ZUGANG.match(webseite)):
         return name, webseite, huelle.abgelehnt(s, tx(s, "f_webseite"))
     return name, webseite, None
 
