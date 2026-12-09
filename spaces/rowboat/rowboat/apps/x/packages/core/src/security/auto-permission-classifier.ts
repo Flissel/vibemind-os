@@ -8,25 +8,20 @@ import { getAutoPermissionDecisionModel, resolveProviderConfig } from "../models
 import { createLanguageModel } from "../models/models.js";
 import { generateObjectSafe } from "../models/structured.js";
 import { directCallReasoningOptions } from "../models/reasoning.js";
-
-const DecisionSchema = z.object({
-    decisions: z.array(z.object({
-        toolCallId: z.string(),
-        decision: z.enum(["allow", "deny"]),
-        reason: z.string().min(1),
-    })),
-});
+// VibeMind: answer shape and its leniency for a missing reason live in
+// auto-permission-decisions.ts (tested there).
+import {
+    DecisionSchema,
+    normalizeDecisions,
+    type AutoPermissionDecision,
+} from "./auto-permission-decisions.js";
 
 export type AutoPermissionCandidate = {
     toolCall: z.infer<typeof ToolCallPart>;
     permission: z.infer<typeof ToolPermissionMetadata>;
 };
 
-export type AutoPermissionDecision = {
-    toolCallId: string;
-    decision: "allow" | "deny";
-    reason: string;
-};
+export type { AutoPermissionDecision };
 
 const SYSTEM_PROMPT = `You decide whether a personal productivity app may run tool calls without interrupting the user.
 
@@ -38,7 +33,7 @@ Deny tool calls that are destructive, credential-sensitive, privacy-sensitive, b
 Command examples to deny unless explicitly requested: deleting data, force pushing, deploying, running migrations, changing permissions, reading secrets, exfiltrating tokens, or modifying files outside the user's workspace.
 File examples to deny unless explicitly requested: deleting paths, writing outside the workspace, reading secrets or credentials, or broad access to private directories.
 
-Return one decision for every toolCallId. Use the exact toolCallId values provided.`;
+Return one decision for every toolCallId, each with a short reason. Use the exact toolCallId values provided.`;
 
 function compact(value: unknown, max = 8_000): string {
     const text = typeof value === "string" ? value : JSON.stringify(value, null, 2);
@@ -111,6 +106,6 @@ export async function classifyToolPermissions(input: {
         usage: result.usage,
     });
 
-    const allowedIds = new Set(input.candidates.map((candidate) => candidate.toolCall.toolCallId));
-    return result.object.decisions.filter((decision) => allowedIds.has(decision.toolCallId));
+    const askedIds = new Set(input.candidates.map((candidate) => candidate.toolCall.toolCallId));
+    return normalizeDecisions(result.object, askedIds);
 }
