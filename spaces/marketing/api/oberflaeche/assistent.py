@@ -378,18 +378,20 @@ async def skript(request: Request) -> Response:
                         headers={"Cache-Control": "no-cache", "X-Content-Type-Options": "nosniff"})
 
 
-async def _firma(request: Request, s: str) -> tuple[str | None, JSONResponse | None]:
+async def _firma(request: Request, s: str, fehlertext: str = "f_nicht_lesbar"
+                 ) -> tuple[str | None, JSONResponse | None]:
+    """Firma aus dem Cookie bzw. die laufende Einrichtung. fehlertext: Schluessel fuer 503 (Lesen oder Senden)."""
     try:
         firmen = await run_in_threadpool(daten.firmen)
     except daten.DatenFehler:
-        return None, _json({"grund": tx(s, "f_nicht_lesbar")}, 503)
+        return None, _json({"grund": tx(s, fehlertext)}, 503)
     einrichtung = str(request.query_params.get("einrichtung") or "")
     if einrichtung:
         # Nur eine laufende Einrichtung; das Cookie bleibt bei den aktiven Firmen
         try:
             offen = await run_in_threadpool(daten.einrichtungen)
         except daten.DatenFehler:
-            return None, _json({"grund": tx(s, "f_nicht_lesbar")}, 503)
+            return None, _json({"grund": tx(s, fehlertext)}, 503)
         if any(x["id"] == einrichtung for x in offen):
             return einrichtung, None
         return None, _json({"grund": tx(s, "f_einrichtung")}, 422)
@@ -456,12 +458,23 @@ def _csrf_kopf_ok(request: Request) -> bool:
                 or not hmac.compare_digest(marke.encode("utf-8", errors="replace"), erwartet.encode()))
 
 
-async def _koerper(request: Request) -> dict:
-    roh = await request.body()
-    if len(roh) > LEISTE_KOERPER_MAX:
-        return {}
+async def _koerper(request: Request, grenze: int = LEISTE_KOERPER_MAX) -> dict:
+    """JSON-Objekt des Koerpers oder {} (zu gross, kein JSON, kein Objekt; der Aufrufer lehnt dann als leer ab).
+    Die Grenze wirkt schon beim Lesen: ein Content-Length darueber liest nichts, und der Strom wird abgebrochen,
+    sobald er die Grenze ueberschreitet (auch ohne oder mit falschem Content-Length). Muster wie editor._koerper."""
     try:
-        body = json.loads(roh)
+        laenge = int(request.headers.get("content-length") or 0)
+    except ValueError:
+        laenge = 0
+    if laenge > grenze:
+        return {}
+    roh = bytearray()
+    async for stueck in request.stream():
+        roh += stueck
+        if len(roh) > grenze:
+            return {}
+    try:
+        body = json.loads(bytes(roh))
     except (ValueError, UnicodeDecodeError):
         return {}
     return body if isinstance(body, dict) else {}
@@ -482,8 +495,9 @@ def _ablehnung(s: str, grund: str) -> JSONResponse:
 
 
 def _daten_fehler(s: str, f: daten.DatenFehler) -> JSONResponse:
+    """Fehler beim Senden: Grund der Datenbank (422) oder der Satz, dass die Bitte nicht angekommen ist (503)."""
     abgelehnt = f.art == "abgelehnt"
-    return _json({"grund": f.grund if abgelehnt else tx(s, "f_nicht_lesbar")}, 422 if abgelehnt else 503)
+    return _json({"grund": f.grund if abgelehnt else tx(s, "js_nicht_angekommen")}, 422 if abgelehnt else 503)
 
 
 async def _senden(request: Request, bezug_fest: dict | None) -> Response:
@@ -499,7 +513,7 @@ async def _senden(request: Request, bezug_fest: dict | None) -> Response:
     grund = _nachricht_grund(nachricht)
     if grund is not None:
         return _ablehnung(s, grund)
-    firma, fehler = await _firma(request, s)          # nur aus dem Cookie bzw. der laufenden Einrichtung
+    firma, fehler = await _firma(request, s, "js_nicht_angekommen")   # nur Cookie bzw. laufende Einrichtung
     if fehler is not None:
         return fehler
     try:

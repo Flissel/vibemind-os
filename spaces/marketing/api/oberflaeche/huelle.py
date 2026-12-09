@@ -870,6 +870,9 @@ details.loeschen .anlegen { display: block; margin: 4px 0 0; }
 .mk-etikett { display: inline-block; margin: 0 6px 2px 0; padding: 0 7px; border-radius: 999px; font-size: .7rem;
   font-weight: 600; line-height: 1.6; color: var(--still); border: 1px solid var(--linie-leise); vertical-align: middle; }
 .mk-kind { margin-left: 14px; padding-left: 10px; border-left: 2px solid var(--linie-leise); }
+/* Klappe (2.2rem) und Abstand (6px) stehen ueber dem Fenster: die Leiste passt so ganz ins Fenster */
+.mit-chat .vm-chat { height: calc(100vh - 2rem - 2.2rem - 6px); }
+@media (max-width: 1100px) { .mit-chat .vm-chat { height: 60vh; } }
 @media (max-width: 767px) {
   .mit-chat, .mit-chat.zu { grid-template-columns: minmax(0, 1fr); }
   .chat-leiste { position: static; }

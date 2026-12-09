@@ -412,7 +412,7 @@ def test_senden_abgelehnt_zeigt_grund(c, d, monkeypatch):
         raise daten.DatenFehler("nicht_erreichbar")
     monkeypatch.setattr(daten, "chat_bitte", _weg)
     r = _senden(c, "Noch was", {"bereich": "plan"})
-    assert r.status_code == 503 and r.json()["grund"] == assistent.TEXTE["de"]["f_nicht_lesbar"]
+    assert r.status_code == 503 and r.json()["grund"] == assistent.TEXTE["de"]["js_nicht_angekommen"]
 
 
 # --- Alte Wege ----------------------------------------------------------------------------------
