@@ -6,12 +6,13 @@ from __future__ import annotations
 
 import shutil
 import socket
+import subprocess
 import threading
 import time
 
 import pytest
 
-from spaces.marketing.api.oberflaeche import bestellen
+from spaces.marketing.api.oberflaeche import bestellen, daten
 from spaces.marketing.tests import werkbank_probelauf as probelauf
 
 pytestmark = pytest.mark.browser
@@ -25,10 +26,25 @@ def _freier_port() -> int:
         return s.getsockname()[1]
 
 
+def _ffmpeg_kann_clips() -> str:
+    """Leer, wenn ffmpeg da ist und die Clips des Probelaufs bauen kann (VP9 mit Opus), sonst der Grund."""
+    pfad = shutil.which("ffmpeg")
+    if not pfad:
+        return "ffmpeg fehlt im PATH"
+    try:
+        liste = subprocess.run([pfad, "-hide_banner", "-encoders"], capture_output=True, text=True, timeout=30,
+                               stdin=subprocess.DEVNULL).stdout
+    except (OSError, subprocess.SubprocessError) as f:
+        return f"ffmpeg antwortet nicht ({type(f).__name__})"
+    fehlt = [n for n in ("libvpx-vp9", "libopus") if n not in liste]
+    return f"ffmpeg ohne {', '.join(fehlt)}" if fehlt else ""
+
+
 @pytest.fixture(scope="module")
 def lauf(tmp_path_factory):
-    if not shutil.which("ffmpeg"):
-        pytest.skip("ffmpeg fehlt im PATH")
+    grund = _ffmpeg_kann_clips()
+    if grund:
+        pytest.skip(grund)
     try:
         from playwright.sync_api import sync_playwright
     except ImportError:
@@ -54,6 +70,7 @@ def lauf(tmp_path_factory):
     finally:
         server.should_exit = True
         faden.join(timeout=10)
+        assert not faden.is_alive(), "Probelauf-Server laeuft nach dem Modul noch"
 
 
 @pytest.fixture
@@ -203,6 +220,31 @@ def test_abspielfehler_zeigt_hinweis(lauf, seite):
     assert probelauf.clip_name(probelauf.GEMISCHT, 2) in _quelle(seite)
 
 
+def test_alle_clips_kaputt_hinweis_und_keine_schleife(lauf, seite):
+    """Jeder Clip fehlt: der Hinweis steht, jeder Clip wird hoechstens einmal versucht, dann ist Ruhe."""
+    abrufe = []
+    muster = f"**/wb-{probelauf.GEMISCHT[:8]}-*.mp4*"
+    seite.route(muster, lambda r: (abrufe.append(r.request.url), r.fulfill(status=404, body="")))
+    _oeffnen(seite, lauf["url"]["gemischt"])
+    _warte(seite, "!document.querySelector('[data-abspielfehler]').hidden")
+    seite.wait_for_timeout(1500)                            # wait_for_timeout: Routen laufen nur waehrend Aufrufen
+    zahl = len(abrufe)
+    seite.wait_for_timeout(1500)
+    assert len(abrufe) == zahl, "der Player versucht die Clips immer wieder"
+    clips = seite.locator("li.szene[data-src]:not([data-src=''])").count()
+    assert 0 < zahl <= clips
+    assert seite.is_visible("[data-abspielfehler]")
+    assert not [m for m in seite.konsole if "pageerror" in m]
+
+
+def test_abspielfehler_verschwindet_wenn_es_wieder_laeuft(lauf, seite):
+    seite.route(f"**/{probelauf.clip_name(probelauf.GEMISCHT, 1)}*", lambda r: r.fulfill(status=404, body=""))
+    _oeffnen(seite, lauf["url"]["gemischt"])
+    _warte(seite, "!document.querySelector('[data-abspielfehler]').hidden")
+    seite.click("button.sprung[data-nr='2']")
+    _warte(seite, "document.querySelector('[data-abspielfehler]').hidden")
+
+
 # --- Zaehlung und Markierungen ------------------------------------------------------------------------
 
 def _zahlen(page) -> dict:
@@ -241,14 +283,20 @@ def test_markierungen_ueberstehen_neuladen(lauf, seite):
     assert seite.is_checked("input[name='u-2'][value='offen']")
 
 
+def _marke(page, wo) -> str:
+    return page.evaluate(f"document.querySelector(\"#wb-abgabe [name='v-{wo}']\").value")
+
+
 def test_wiederherstellen_nur_was_die_seite_anbietet(lauf, seite):
-    """Kein Radio, das die Seite fuer die Szene nicht mehr anbietet; nichts in eine Szene mit neuer Fassung."""
+    """Kein Radio, das die Seite fuer die Szene nicht mehr anbietet; nichts in eine Szene, die sich geaendert hat
+    (andere Marke)."""
     _oeffnen(seite, lauf["url"]["gemischt"])
-    alt = {"u-1": {"w": "passt", "f": "1"},                 # fertige Szene bietet kein Passt an
-           "u-2": {"w": "nochmal", "f": "1"}, "w-2": {"w": "ruhiger", "f": "1"},
-           "u-3": {"w": "passt", "f": "7"}, "w-3": {"w": "alte Fassung", "f": "7"},
-           "t-4": {"w": "Alter Text.", "f": "1"},           # Szene 4 steht inzwischen bei Fassung 2
-           "u-g": {"w": "passt", "f": "g"}, "w-99": {"w": "weg", "f": "1"}}
+    v1, v2 = _marke(seite, 1), _marke(seite, 2)
+    alt = {"u-1": {"w": "passt", "v": v1},                  # fertige Szene bietet kein Passt an
+           "u-2": {"w": "nochmal", "v": v2}, "w-2": {"w": "ruhiger", "v": v2},
+           "u-3": {"w": "passt", "v": "0" * 16}, "w-3": {"w": "alte Fassung", "v": "0" * 16},
+           "t-4": {"w": "Alter Text.", "f": "1"},           # altes Format ohne Marke: nie eingesetzt
+           "u-g": {"w": "passt", "v": ""}, "w-99": {"w": "weg", "v": ""}}
     seite.evaluate("([k, v]) => sessionStorage.setItem(k, JSON.stringify(v))", [SPEICHER + probelauf.GEMISCHT, alt])
     seite.reload()
     _warte(seite, "document.querySelector('.pruefen').dataset.bereit")
@@ -260,6 +308,53 @@ def test_wiederherstellen_nur_was_die_seite_anbietet(lauf, seite):
     assert seite.input_value("textarea[name='t-4']") == "Ich falte den Teig dreimal, mit nassen Händen."
     assert not seite.locator("input[name='u-g']").count() and not seite.locator("textarea[name='w-99']").count()
     assert not [m for m in seite.konsole if "pageerror" in m]
+    gemerkt = seite.evaluate(f"JSON.parse(sessionStorage.getItem('{SPEICHER}{probelauf.GEMISCHT}'))")
+    assert set(gemerkt) == {"u-2", "w-2"}                   # Veraltetes faellt beim Einsetzen aus dem Speicher
+
+
+def test_nach_409_kommt_die_geaenderte_szene_nicht_zurueck(lauf, seite, monkeypatch):
+    """Szene 2 aendert sich nach dem Laden (neuer Clip), Szene 3 wird abgelehnt (unveraendert): die Abgabe zeigt
+    beides zum Kopieren; nach dem Neuladen steht die Markierung nur noch bei Szene 3."""
+    monkeypatch.setenv(bestellen.SCHALTER_ENV, "an")
+    _oeffnen(seite, lauf["url"]["gemischt"])
+    seite.check("input[name='u-2'][value='passt']")
+    seite.check("input[name='u-3'][value='passt']")
+    probe = lauf["app"].state.probe
+    with probe.sperre:
+        probe.werke[probelauf.GEMISCHT]["werk"]["szenen"][1]["variante"] = 2
+    gerufen = []
+    monkeypatch.setattr(daten, "werk_urteil", lambda *werte: gerufen.append(werte) or False)
+    with seite.expect_navigation():
+        seite.click("button[value='abgabe']")
+    inhalt = seite.content()
+    assert "Diese Szene hat sich inzwischen geändert." in inhalt and "Inzwischen anders entschieden" in inhalt
+    assert len(gerufen) == 1                                # nur Szene 3; Szene 2 ging gar nicht hinaus
+    _oeffnen(seite, lauf["url"]["gemischt"])
+    assert seite.is_checked("input[name='u-2'][value='offen']")
+    assert seite.is_checked("input[name='u-3'][value='passt']")
+    gemerkt = seite.evaluate(f"JSON.parse(sessionStorage.getItem('{SPEICHER}{probelauf.GEMISCHT}'))")
+    assert set(gemerkt) == {"u-3"}
+
+
+def test_doppelt_gedrueckt_schickt_einmal(lauf, seite, monkeypatch):
+    monkeypatch.setenv(bestellen.SCHALTER_ENV, "an")
+    _oeffnen(seite, lauf["url"]["gemischt"])
+    seite.check("input[name='u-2'][value='passt']")
+    posts = []
+    seite.on("request", lambda r: posts.append(r.url) if r.method == "POST" else None)
+    lesen = daten.werk
+
+    def langsam(*werte):
+        time.sleep(1.0)                                     # die Antwort kommt spaet: Zeit fuer den zweiten Klick
+        return lesen(*werte)
+    monkeypatch.setattr(daten, "werk", langsam)
+    # zwei Klicks im Abstand von 0,3 s: der erste ist dann unterwegs, die Seite steht noch
+    seite.evaluate("(() => { const b = document.querySelector(\"button[value='abgabe']\"); b.click();"
+                   " setTimeout(() => b.click(), 300); })()")
+    seite.wait_for_timeout(4000)                            # beide Antworten (falls zwei) sind dann da; Ereignisse
+    seite.wait_for_load_state("load")                       # kommen nur waehrend Playwright-Aufrufen an
+    assert len(posts) == 1, posts
+    assert "1 abgegeben." in seite.content()
 
 
 def test_eingaben_ueberstehen_ablehnung_bis_zur_abgabe(lauf, seite, monkeypatch):
@@ -342,7 +437,7 @@ def test_markierungen_ueberstehen_das_speichern_der_wuensche(lauf, seite, monkey
     assert seite.is_checked("input[name='u-2'][value='passt']")
     assert seite.input_value("textarea[name='w-3']") == "kürzer und ruhiger"
     gemerkt = seite.evaluate(f"JSON.parse(sessionStorage.getItem('{schluessel}'))")
-    gemerkt["t-5"] = {"w": "Dampf im Ofen macht die Kruste.", "f": "1"}
+    gemerkt["t-5"] = {"w": "Dampf im Ofen macht die Kruste.", "v": _marke(seite, 5)}
     seite.evaluate("([k, v]) => sessionStorage.setItem(k, JSON.stringify(v))", [schluessel, gemerkt])
     seite.reload()                                                     # weiter mit ?m=wuensche in der Adresse
     _warte(seite, "document.querySelector('.pruefen').dataset.bereit")
@@ -422,9 +517,18 @@ def test_klick_auf_die_vorschau_oeffnet_die_pruefseite(lauf, seite):
 
 
 def test_keine_csp_verletzung(lauf, seite):
+    """Auch beim Abspielen (Video und Clipfolge) und beim Vorschauen der Karten keine Verletzung."""
     for name in ("fertig", "gemischt", "texte", "uebersicht"):
         seite.goto(lauf["url"][name])
         seite.wait_for_load_state("load")
-        if name != "uebersicht":
+        if name in ("fertig", "gemischt"):
             _warte(seite, "document.querySelector('.pruefen').dataset.bereit")
+            seite.click("button.sprung[data-nr='2']")
+            _warte(seite, "!document.getElementById('wb-player').paused"
+                          " && document.getElementById('wb-player').currentTime > 0")
+        elif name == "texte":
+            _warte(seite, "document.querySelector('.pruefen').dataset.bereit")
+        else:
+            seite.hover(_karte(probelauf.GEMISCHT))
+            _warte(seite, f"!{_vorschau(probelauf.GEMISCHT)}.paused")
     assert not [m for m in seite.konsole if "Content Security Policy" in m or "pageerror" in m], seite.konsole

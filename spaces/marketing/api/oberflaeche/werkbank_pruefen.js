@@ -57,22 +57,22 @@
     return norm(a) === norm(b);
   }
 
-  function fassung(form, wo) {
-    if (wo === "g") return "g";
-    const feld = form.elements.namedItem("f-" + wo);
-    return feld && feld.value !== undefined ? feld.value : null;
+  // Die Marke dessen, was die Seite fuer diese Stelle zeigte (v-{nr}, v-g; Stand, Fassung, Clip, Vorschlag).
+  // Ohne Marke (Gliederung ohne Urteil) zaehlt sie als leer.
+  function marke(form, wo) {
+    const feld = form.elements.namedItem("v-" + wo);
+    return feld && typeof feld.value === "string" ? feld.value : "";
   }
 
-  // Nur was vom Anfangswert abweicht, je Feld mit der Fassung der Szene, die die Seite zeigte.
+  // Nur was vom Anfangswert abweicht, je Feld mit der Marke der Stelle, die die Seite zeigte.
   function eingabenSammeln(form) {
     const gemerkt = {};
     alle(form, "input[type=radio], textarea").forEach((feld) => {
       const teile = FELD.exec(feld.name);
       if (!teile) return;
-      const f = fassung(form, teile[2]);
-      if (f === null) return;
-      if (feld.type === "radio" && feld.checked && !feld.defaultChecked) gemerkt[feld.name] = { w: feld.value, f };
-      if (feld.type !== "radio" && feld.value !== feld.defaultValue) gemerkt[feld.name] = { w: feld.value, f };
+      const v = marke(form, teile[2]);
+      if (feld.type === "radio" && feld.checked && !feld.defaultChecked) gemerkt[feld.name] = { w: feld.value, v };
+      if (feld.type !== "radio" && feld.value !== feld.defaultValue) gemerkt[feld.name] = { w: feld.value, v };
     });
     return gemerkt;
   }
@@ -94,12 +94,13 @@
     }
   }
 
-  // Nie in eine Szene mit neuer Fassung, nie ein Radio, das die Seite fuer die Szene nicht (mehr) anbietet.
+  // Nie in eine Stelle, die sich seitdem geaendert hat (andere Marke: neue Fassung, neuer Clip, neuer Vorschlag),
+  // nie ein Radio, das die Seite fuer die Szene nicht (mehr) anbietet.
   function einsetzen(form, gemerkt) {
     Object.keys(gemerkt).forEach((name) => {
       const teile = FELD.exec(name);
       const eintrag = gemerkt[name];
-      if (!teile || !eintrag || typeof eintrag.w !== "string" || eintrag.f !== fassung(form, teile[2])) return;
+      if (!teile || !eintrag || typeof eintrag.w !== "string" || eintrag.v !== marke(form, teile[2])) return;
       if (teile[1] === "u") {
         const knopf = alle(form, "input[type=radio]").find((r) => r.name === name && r.value === eintrag.w);
         if (knopf) knopf.checked = true;
@@ -151,11 +152,26 @@
       } catch (_) { /* Adresse bleibt, nur Neuladen leert dann noch einmal */ }
     } else {
       einsetzen(form, lesen(schluessel));
+      speichern(schluessel, form);          // nur behalten, was eingesetzt wurde: Veraltetes faellt heraus
     }
     const aenderung = () => { zaehlen(wurzel, form); speichern(schluessel, form); };
     form.addEventListener("change", aenderung);
     form.addEventListener("input", aenderung);
     zaehlen(wurzel, form);
+  }
+
+  // Doppelt gedrueckt schickt nur einmal: das zweite Absenden derselben Seite faellt weg. Der Knopf bleibt
+  // bedienbar (nicht disabled, sonst fehlt sein Wert im Formular); kommt die Seite aus dem Verlauf zurueck, gilt
+  // sie wieder als frisch.
+  function einmalSenden() {
+    const formulare = alle(document, "form#wb-abgabe, form[id^='wb-nochmal-'], form#wb-neu-bauen");
+    formulare.forEach((form) => {
+      form.addEventListener("submit", (ereignis) => {
+        if (form.dataset.gesendet === "1") { ereignis.preventDefault(); return; }
+        form.dataset.gesendet = "1";
+      });
+    });
+    window.addEventListener("pageshow", () => { formulare.forEach((form) => { delete form.dataset.gesendet; }); });
   }
 
   // --- Pruefseite: Player, Spur und laufende Szene --------------------------------------------------------
@@ -250,6 +266,7 @@
       if (s.abschnitt) s.abschnitt.addEventListener("click", () => springen(s, true));
     });
     player.addEventListener("play", () => { gestartet = true; });
+    player.addEventListener("playing", () => { if (fehler) fehler.hidden = true; });   // laeuft wieder: Hinweis weg
     player.addEventListener("error", abspielfehler);
     if (modus === "video") {
       const folgen = () => {
@@ -284,6 +301,7 @@
     spurBreiten(wurzel);
     playerAnschliessen(wurzel, szenenLesen(wurzel));
     formularAnschliessen(wurzel);
+    einmalSenden();
     wurzel.dataset.bereit = "1";
   }
 

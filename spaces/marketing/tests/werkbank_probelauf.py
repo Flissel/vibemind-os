@@ -230,7 +230,10 @@ class Probe:
                 return True
             if wahl == "passt":
                 s["stand"] = "text_ok" if s["stand"] == "text_wartet" else "fertig"
-            else:
+            elif s["stand"] == "clip_wartet" and not wunsch:     # wie video_entscheiden: neuer Clip, gleicher Text
+                s.update({"stand": "text_ok", "variante": (s.get("variante") or 1) + 1, "clip_datei": None,
+                          "dauer_s": None})
+            else:                                                 # Text nochmal, oder Clip mit Wunsch: neu schreiben
                 s.update({"stand": "geplant", "clip_datei": None, "dauer_s": None})
             self._wunsch_merken(s, wunsch or "")
             return True
