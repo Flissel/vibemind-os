@@ -7,6 +7,7 @@ Grosse Eingaben werden schon beim Lesen begrenzt, nicht erst danach.
 import html
 import io
 import os
+import posixpath
 import re
 import zipfile
 
@@ -82,18 +83,34 @@ _LATIN = re.compile(r"<a:latin\b[^<>]*?\btypeface\s*=\s*(?:\"([^\"<>]*)\"|'([^'<
 # Text eines Laufs (XML-Text enthaelt kein rohes "<"), Zeilenumbruch, Anfang/Ende eines Feldes
 _LAUF = re.compile(r"<a:t(?:\s[^<>]*)?>([^<]*)</a:t>|<a:(br|fld)\b[^<>]*?(/?)>|</a:(fld)>")
 _BEZIEHUNG = re.compile(r"<Relationship\b[^<>]*>")
-_NOTIZ_ZIEL = re.compile(r"\bTarget\s*=\s*[\"'][^\"']*?notesSlide([0-9]{1,6})\.xml[\"']")
+_ZIEL = re.compile(r"\bTarget\s*=\s*(?:\"([^\"]*)\"|'([^']*)')")
 _NOTIZ_TYP = re.compile(r"\bType\s*=\s*[\"'][^\"']*/notesSlide[\"']")
+_NOTIZ_DATEI = re.compile(r"ppt/notesSlides/[^/]+\.xml")
 
 
-def _zip_xml(z: zipfile.ZipFile, info: zipfile.ZipInfo | None) -> str:
-    """Inhalt eines XML-Teils; "" wenn er fehlt, ueber _MAX_DOCUMENT_XML liegt oder kaputt ist."""
-    if info is None or info.file_size > _MAX_DOCUMENT_XML:
-        return ""
-    try:
-        return z.read(info).decode("utf-8", "replace")   # zipfile liefert hoechstens file_size Bytes
-    except Exception:  # kaputter oder verschluesselter Teil: nur diesen ueberspringen
-        return ""
+class _BudgetAus(Exception):
+    """Die Summe der gelesenen Teile erreichte _MAX_ENTPACKT: aufhoeren, Gelesenes behalten."""
+
+
+class _ZipLeser:
+    """Liest jeden Teil eines Archivs hoechstens einmal und haelt ein Byte-Budget fuer den ganzen Aufruf."""
+
+    def __init__(self, z: zipfile.ZipFile, infos: dict):
+        self.z, self.infos, self.gelesen, self.rest = z, infos, set(), _MAX_ENTPACKT
+
+    def xml(self, name: str) -> str:
+        """Inhalt des Teils; "" wenn er fehlt, schon gelesen ist, ueber _MAX_DOCUMENT_XML liegt oder kaputt ist."""
+        info = self.infos.get(name)
+        if info is None or name in self.gelesen or info.file_size > _MAX_DOCUMENT_XML:
+            return ""
+        if info.file_size > self.rest:
+            raise _BudgetAus
+        self.gelesen.add(name)
+        self.rest -= info.file_size
+        try:
+            return self.z.read(info).decode("utf-8", "replace")   # zipfile liefert hoechstens file_size Bytes
+        except Exception:  # kaputter oder verschluesselter Teil: nur diesen ueberspringen
+            return ""
 
 
 def _absaetze(xml: str) -> list[str]:
@@ -144,41 +161,53 @@ def _thema_zeilen(xml: str) -> list[str]:
     return zeilen
 
 
-def _notiz_nummer(z: zipfile.ZipFile, infos: dict, n: int) -> int | None:
-    """Nummer der Notizseite zu Folie n: laut Beziehungen der Folie, ohne diese wie die Folie."""
-    rels = infos.get(f"ppt/slides/_rels/slide{n}.xml.rels")
-    if rels is None:
-        return n
-    for tag in _BEZIEHUNG.findall(_zip_xml(z, rels)):
-        ziel = _NOTIZ_ZIEL.search(tag)
+def _notiz_datei(leser: _ZipLeser, folie: str, n: int) -> str | None:
+    """Teilname der Notizseite zu einer Folie: laut Beziehungen der Folie (Ziel wie geschrieben, relativ zu
+    ppt/slides/ aufgeloest), ohne diese notesSlide<n>.xml; None, wenn die Folie keine Notizseite hat."""
+    rels = posixpath.join("ppt/slides/_rels", posixpath.basename(folie) + ".rels")
+    if rels not in leser.infos:
+        return f"ppt/notesSlides/notesSlide{n}.xml"
+    for tag in _BEZIEHUNG.findall(leser.xml(rels)):
+        ziel = _ZIEL.search(tag)
         if ziel and _NOTIZ_TYP.search(tag):
-            return int(ziel.group(1))
+            roh = html.unescape(ziel.group(1) if ziel.group(1) is not None else ziel.group(2)).strip()
+            name = posixpath.normpath(roh.lstrip("/") if roh.startswith("/") else posixpath.join("ppt/slides", roh))
+            return name if _NOTIZ_DATEI.fullmatch(name) else None
     return None
 
 
 def _pptx_text(roh: bytes) -> str:
-    """Thema (Farben, Schriften), dann je Folie Text und Notizen; "" wenn nichts lesbar. Wirft nie."""
+    """Thema (Farben, Schriften), dann je Folie Text und Notizen; "" wenn nichts lesbar. Wirft nie.
+    Jeder Teil wird hoechstens einmal gelesen (eine Notizseite gehoert zur ersten Folie, die auf sie zeigt),
+    und alle gelesenen Teile zusammen bleiben unter _MAX_ENTPACKT; ist das Budget aus, gilt das Gelesene."""
+    zeilen: list[str] = []
     try:
         with zipfile.ZipFile(io.BytesIO(roh)) as z:
             liste = z.infolist()
             if sum(i.file_size for i in liste) > _MAX_ENTPACKT:
                 return ""
-            infos = {i.filename: i for i in liste}
-            zeilen = _thema_zeilen(_zip_xml(z, infos.get("ppt/theme/theme1.xml")))
-            laenge = sum(len(t) + 1 for t in zeilen)
-            folien = sorted((int(m.group(1)), name) for name in infos if (m := _FOLIE.fullmatch(name)))
-            for n, name in folien[:_MAX_SEITEN]:
-                if laenge >= LESE_GRENZE:
-                    break
-                text = _absaetze(_zip_xml(z, infos[name]))
-                k = _notiz_nummer(z, infos, n)
-                notiz = [] if k is None else _absaetze(_zip_xml(z, infos.get(f"ppt/notesSlides/notesSlide{k}.xml")))
-                if notiz:
-                    text.append("Notizen: " + "\n".join(notiz))
-                if text:
-                    block = [f"Folie {n}:", *text]
-                    zeilen += block
-                    laenge += sum(len(t) + 1 for t in block)
+            leser = _ZipLeser(z, {i.filename: i for i in liste})
+            try:
+                zeilen += _thema_zeilen(leser.xml("ppt/theme/theme1.xml"))
+                laenge = sum(len(t) + 1 for t in zeilen)
+                folien: dict[int, str] = {}
+                for name in sorted(leser.infos):                   # je Nummer die erste nach Name
+                    if (m := _FOLIE.fullmatch(name)):
+                        folien.setdefault(int(m.group(1)), name)
+                for n in sorted(folien)[:_MAX_SEITEN]:
+                    if laenge >= LESE_GRENZE:
+                        break
+                    text = _absaetze(leser.xml(folien[n]))
+                    notiz_name = _notiz_datei(leser, folien[n], n)
+                    notiz = _absaetze(leser.xml(notiz_name)) if notiz_name else []
+                    if notiz:
+                        text.append("Notizen: " + "\n".join(notiz))
+                    if text:
+                        block = [f"Folie {n}:", *text]
+                        zeilen += block
+                        laenge += sum(len(t) + 1 for t in block)
+            except _BudgetAus:
+                pass
     except Exception:  # kein Zip, kaputtes Verzeichnis: nicht lesbar
         return ""
     return "\n".join(zeilen)[:LESE_GRENZE]

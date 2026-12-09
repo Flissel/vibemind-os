@@ -90,6 +90,86 @@ def test_notizen_folgen_der_beziehung_der_folie():
     assert _pptx_text(roh) == "Folie 1:\nEins\nFolie 2:\nZwei\nNotizen: gehört zu zwei"
 
 
+def _rels_auf(ziel: str) -> str:
+    return ('<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="x">'
+            f'<Relationship Id="rId2" Target="{ziel}" '
+            'Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/notesSlide"/>'
+            '</Relationships>')
+
+
+def _lesen_zaehlen(monkeypatch) -> dict[str, list[int]]:
+    """Name -> Groessen je tatsaechlichem Lesen eines Mitglieds."""
+    gelesen: dict[str, list[int]] = {}
+    echt = zipfile.ZipFile.read
+
+    def zaehlen(self, name, pwd=None):
+        daten = echt(self, name, pwd)
+        gelesen.setdefault(getattr(name, "filename", name), []).append(len(daten))
+        return daten
+
+    monkeypatch.setattr(zipfile.ZipFile, "read", zaehlen)
+    return gelesen
+
+
+def test_gemeinsame_grosse_notiz_wird_nur_einmal_gelesen(monkeypatch):
+    # 200 Folien, deren Beziehungen alle auf dieselbe grosse Notizseite ohne Text zeigen
+    notiz = _notiz(_absatz("")).replace("</p:spTree>", "<p:sp>" + "<a:p></a:p>" * 150_000 + "</p:sp></p:spTree>")
+    folien = {n: _folie(_absatz(f"Text {n}")) for n in range(1, 201)}
+    extra = {f"ppt/slides/_rels/slide{n}.xml.rels": _rels_auf("../notesSlides/notesSlide1.xml") for n in folien}
+    roh = _pptx(folien, notizen={1: notiz}, extra=extra)
+    assert len(roh) < 200_000
+    gelesen = _lesen_zaehlen(monkeypatch)
+    beginn = time.perf_counter()
+    assert _pptx_text(roh) == "\n".join(f"Folie {n}:\nText {n}" for n in range(1, 201))
+    assert time.perf_counter() - beginn < 3
+    assert max(len(v) for v in gelesen.values()) == 1
+    assert sum(sum(v) for v in gelesen.values()) <= unterlagen._MAX_ENTPACKT
+
+
+def test_gemeinsame_notiz_nur_bei_der_ersten_folie():
+    extra = {f"ppt/slides/_rels/slide{n}.xml.rels": _rels_auf("../notesSlides/notesSlide1.xml") for n in (1, 2)}
+    roh = _pptx({1: _folie(_absatz("Eins")), 2: _folie(_absatz("Zwei"))},
+                notizen={1: _notiz(_absatz("Frische Sträusse"))}, extra=extra)
+    assert _pptx_text(roh) == "Folie 1:\nEins\nNotizen: Frische Sträusse\nFolie 2:\nZwei"
+
+
+def test_byte_budget_aus_haelt_an_und_behaelt_das_gelesene(monkeypatch):
+    # Vorab-Pruefung und Budget nutzen dieselbe Grenze; ohne Mehrfachlesen wird das Budget daher nie
+    # erreicht. Hier startet der Leser mit kleinerem Budget: Thema und Folie 1 passen, Folie 2 nicht mehr.
+    folien = {n: _folie(_absatz(f"Text {n}")) for n in range(1, 4)}
+    roh = _pptx(folien, thema=THEMA)
+    knapp = len(THEMA.encode()) + len(folien[1].encode())
+
+    class KnapperLeser(unterlagen._ZipLeser):
+        def __init__(self, z, infos):
+            super().__init__(z, infos)
+            self.rest = knapp
+
+    monkeypatch.setattr(unterlagen, "_ZipLeser", KnapperLeser)
+    zeilen = _pptx_text(roh).split("\n")
+    assert zeilen[0].startswith("Farben der Folienvorlage: ") and zeilen[2:] == ["Folie 1:", "Text 1"]
+
+
+def test_doppelte_foliennummer_nur_einmal():
+    roh = _pptx({}, extra={"ppt/slides/slide0001.xml": _folie(_absatz("Erste")),
+                           "ppt/slides/slide1.xml": _folie(_absatz("Zweite"))})
+    assert _pptx_text(roh) == "Folie 1:\nErste"
+
+
+def test_notiz_ziel_wie_im_verweis_geschrieben():
+    roh = _pptx({1: _folie(_absatz("Eins"))},
+                extra={"ppt/notesSlides/notesSlide007.xml": _notiz(_absatz("Sieben")),
+                       "ppt/notesSlides/notesSlide7.xml": _notiz(_absatz("Falsch")),
+                       "ppt/slides/_rels/slide1.xml.rels": _rels_auf("../notesSlides/notesSlide007.xml")})
+    assert _pptx_text(roh) == "Folie 1:\nEins\nNotizen: Sieben"
+
+
+def test_notiz_ziel_ausserhalb_der_notizen_zaehlt_nicht():
+    roh = _pptx({1: _folie(_absatz("Eins")), 2: _folie(_absatz("Zwei"))},
+                extra={"ppt/slides/_rels/slide1.xml.rels": _rels_auf("slide2.xml")})
+    assert _pptx_text(roh) == "Folie 1:\nEins\nFolie 2:\nZwei"
+
+
 def test_farben_und_schriften_aus_dem_thema():
     zeilen = _pptx_text(_pptx({1: _folie(_absatz("Hallo"))}, thema=THEMA)).split("\n")
     assert zeilen[0] == "Farben der Folienvorlage: #000000, #ffffff, #2f7d5b, #f4ede4"
