@@ -4,11 +4,13 @@ Nur erfundene Daten (Marken blumen und werkstatt)."""
 import json
 import logging
 import os
+import re
 import time
+import typing
 import urllib.parse
 
 import pytest
-from fastapi import HTTPException
+from fastapi import HTTPException, Request, UploadFile
 from fastapi.testclient import TestClient
 
 from spaces.marketing.api import marke, server, unterlagen_ablage, video
@@ -38,11 +40,25 @@ def _db_fehler(text):
 
 
 def _zeile(id_=U1, anzeige="leitfaden.pdf", art="pdf", neu=True):
-    return [{"id": id_, "anzeigename": anzeige, "art": art, "neu": neu}]
+    """Antwort von marketing.pult_unterlage_anlegen (jsonb) unter `ergebnis`."""
+    return [{"ergebnis": {"id": id_, "anzeigename": anzeige, "art": art, "neu": neu}}]
+
+
+# Postgres nimmt keine datenmodifizierende Anweisung in der Unterabfrage, in die _db.query_one jede Abfrage packt:
+# die API schreibt nur ueber Funktionen der Datenbank (db-vertrag-unterlagen.md).
+_SCHREIBEND = re.compile(r"(?i)\b(insert\s+into|update\s+\S+\s+set|delete\s+from)\b")
 
 
 @pytest.fixture
 def umg(monkeypatch, tmp_path):
+    """Falsche DB und Ablage in tmp_path. Nach jedem Test: keine aufgezeichnete Anweisung schreibt selbst."""
+    f, ablage, c = _umgebung(monkeypatch, tmp_path)
+    yield f, ablage, c
+    schreibend = [s for s in f.sql if _SCHREIBEND.search(s)]
+    assert schreibend == [], schreibend
+
+
+def _umgebung(monkeypatch, tmp_path):
     from spaces.marketing.sync import _db
     f = FalscheDB()
     f.psql = FalschePsql()
@@ -110,10 +126,50 @@ def test_ablegen_legt_datei_und_zeile_an(umg):
     assert "marketing.mandanten" in f.sql[0] and "id = 'blumen'" in f.sql[0]
     assert "aktiv OR einrichtung = 'laeuft'" in f.sql[0]
     assert "count(*) FROM marketing.marken_unterlagen WHERE mandant = 'blumen'" in f.sql[0]
-    assert "INSERT INTO marketing.marken_unterlagen" in f.sql[1]
-    assert "ON CONFLICT (mandant, dateiname) DO NOTHING" in f.sql[1]
-    assert f"'blumen', '{PDF_PLATTE}', 'leitfaden.pdf', 'pdf', {len(PDF)}, 'Anna'" in f.sql[1]
+    assert f.sql[1] == (f"SELECT marketing.pult_unterlage_anlegen('blumen', '{PDF_PLATTE}', 'leitfaden.pdf', "
+                        f"'pdf', {len(PDF)}, 'Anna') AS ergebnis")
     assert PDF_PLATTE not in json.dumps(aus)
+
+
+@pytest.mark.parametrize("ergebnis", [
+    {"id": U1, "anzeigename": "leitfaden.pdf", "art": "pdf", "neu": True},
+    json.dumps({"id": U1, "anzeigename": "leitfaden.pdf", "art": "pdf", "neu": True}),
+])
+def test_ablegen_nimmt_objekt_und_json_text(umg, ergebnis):
+    f, _, _ = umg
+    f.antworten += [NEU, [{"ergebnis": ergebnis}]]
+    assert _ablegen() == {"id": U1, "anzeigename": "leitfaden.pdf", "art": "pdf", "neu": True}
+
+
+def test_drei_schreibwege_je_eine_funktion(umg):
+    """Jeder Schreibweg schickt genau eine Anweisung, und die ist der Aufruf einer Funktion der Datenbank."""
+    f, _, c = umg
+    f.antworten += [NEU, _zeile()]
+    _ablegen()
+    schreibend = [s for s in f.sql if "pult_unterlage" in s]
+    assert len(schreibend) == 1 and schreibend[0].startswith("SELECT marketing.pult_unterlage_anlegen(")
+    f.sql.clear()
+    f.antworten += [[{"dateiname": PDF_PLATTE}], [{"ergebnis": True}]]
+    assert c.post("/api/pult/marke/unterlagen/entfernen", headers=H,
+                  json={"mandant": "blumen", "id": U1, "von": "Anna"}).status_code == 200
+    schreibend = [s for s in f.sql if "pult_unterlage" in s]
+    assert len(schreibend) == 1 and schreibend[0].startswith("SELECT marketing.pult_unterlage_entfernen(")
+    assert schreibend[0] == f"SELECT marketing.pult_unterlage_entfernen('blumen', '{U1}'::uuid, 'Anna') AS ergebnis"
+    f.sql.clear()
+    f.antworten += [[{"id": U1, "dateiname": PDF_PLATTE, "art": "pdf"}], [{"ergebnis": AUFTRAG}]]
+    assert _lesen(c, [U1]).status_code == 200
+    schreibend = [s for s in f.sql if "pult_unterlage" in s]
+    assert len(schreibend) == 1 and schreibend[0].startswith("SELECT marketing.pult_unterlagen_geben(")
+    assert not any("pult_marke_anlegen" in s for s in f.sql)
+
+
+def test_schreibende_anweisung_waere_aufgefallen():
+    """Der Waechter der Fixture erkennt, was Postgres in der Unterabfrage ablehnen wuerde."""
+    for sql in ("WITH n AS (INSERT INTO marketing.marken_unterlagen (a) VALUES (1) RETURNING 1) SELECT 1",
+                "WITH g AS (UPDATE marketing.marken_unterlagen SET gegeben_am = now() RETURNING 1) SELECT 1",
+                "WITH w AS (DELETE FROM marketing.marken_unterlagen RETURNING 1) SELECT 1"):
+        assert _SCHREIBEND.search(sql)
+    assert not _SCHREIBEND.search("SELECT marketing.pult_unterlage_entfernen('blumen', 'x'::uuid, 'A') AS ergebnis")
 
 
 def test_ablegen_anzeigename_ohne_pfad(umg):
@@ -179,7 +235,7 @@ def test_ablegen_unbekannte_marke_404_ohne_ordner(umg):
     f.antworten += [[]]
     e = _abgelehnt(lambda: _ablegen(mandant="werkstatt"))
     assert e.status_code == 404
-    assert os.listdir(ablage) == [] and len(f.sql) == 1 and "INSERT" not in f.sql[0]
+    assert os.listdir(ablage) == [] and len(f.sql) == 1 and "pult_unterlage" not in f.sql[0]
     for boese in ("../x", "Blumen", "", None, "blumen\n"):
         n = len(f.sql)
         assert _abgelehnt(lambda: _ablegen(mandant=boese)).status_code == 422
@@ -221,34 +277,89 @@ def test_ablegen_db_weg_vor_der_datei_503(umg):
     assert os.listdir(ablage) == []
 
 
+def _nachgelesen(f) -> str:
+    """Die frische Lesung nach einer gescheiterten Zeile (die letzte Anweisung)."""
+    sql = f.sql[-1]
+    assert sql.startswith("SELECT id::text AS id, anzeigename, art FROM marketing.marken_unterlagen")
+    assert f"mandant = 'blumen' AND dateiname = '{PDF_PLATTE}'" in sql
+    return sql
+
+
 def test_einfuegen_scheitert_datei_wieder_weg(umg):
+    """Die frische Lesung zeigt sicher keine Zeile: die eben geschriebene Datei verschwindet, der Fehler bleibt."""
     f, ablage, _ = umg
-    # Datenbank weg beim Einfuegen: die eben geschriebene Datei verschwindet wieder
-    f.antworten += [NEU]
+    # Datenbank weg beim Einfuegen
+    f.antworten += [NEU, []]
     f.fehler += [None, RuntimeError("db weg")]
     e = _abgelehnt(lambda: _ablegen())
-    assert e.status_code == 503
-    assert _dateien(ablage) == []
-    # Ablehnung der Datenbank: 422 mit ihrem Satz, Datei ebenfalls weg
-    f.antworten += [NEU]
-    f.fehler += [None, _db_fehler("Anzeigename ungueltig")]
-    e = _abgelehnt(lambda: _ablegen())
-    assert e.status_code == 422 and e.detail == "Anzeigename ungueltig"
-    assert _dateien(ablage) == []
-    # keine Zeile zurueck (unerwartet): ebenfalls weg
+    assert e.status_code == 503 and e.detail == "Marketing-Datenbank nicht erreichbar"
+    assert _dateien(ablage) == [] and len(f.sql) == 3
+    _nachgelesen(f)
+    # Ablehnung der Datenbank (z. B. Grenze inzwischen erreicht): 422 mit ihrem Satz, Datei ebenfalls weg
+    f.sql.clear()
     f.antworten += [NEU, []]
-    assert _abgelehnt(lambda: _ablegen()).status_code == 503
-    assert _dateien(ablage) == []
+    f.fehler += [None, _db_fehler(marke.UNTERLAGEN_GRENZE)]
+    e = _abgelehnt(lambda: _ablegen())
+    assert e.status_code == 422 and e.detail == marke.UNTERLAGEN_GRENZE
+    assert _dateien(ablage) == [] and len(f.sql) == 3
+
+
+@pytest.mark.parametrize("antwort", [[], [{"ergebnis": None}], [{"ergebnis": "kaputt"}], [{"ergebnis": 5}],
+                                     [{"ergebnis": {"anzeigename": "x"}}], [{"ergebnis": "[1, 2]"}]],
+                         ids=["keine_zeile", "null", "kein_json", "zahl", "ohne_id", "json_liste"])
+def test_ergebnis_unbrauchbar_503_datei_weg(umg, antwort):
+    f, ablage, _ = umg
+    f.antworten += [NEU, antwort, []]
+    e = _abgelehnt(lambda: _ablegen())
+    assert e.status_code == 503
+    assert _dateien(ablage) == [] and len(f.sql) == 3
+    _nachgelesen(f)
+
+
+def test_zeile_scheitert_aber_zeile_da_datei_bleibt(umg):
+    """Zwei gleiche Ablagen zugleich: scheitert die eigene Zeile, steht aber eine (der anderen), bleibt die Datei
+    und die Ablage gilt als gelungen (neu False)."""
+    f, ablage, _ = umg
+    f.antworten += [NEU, [{"id": U2, "anzeigename": "zuerst.pdf", "art": "pdf"}]]
+    f.fehler += [None, RuntimeError("db weg")]
+    assert _ablegen() == {"id": U2, "anzeigename": "zuerst.pdf", "art": "pdf", "neu": False}
+    assert (_ordner(ablage) / PDF_PLATTE).read_bytes() == PDF
+    _nachgelesen(f)
+    # ebenso bei einer Ablehnung der Datenbank und bei einem unbrauchbaren Ergebnis
+    for fehler, antwort in ((_db_fehler("Diese Unterlage lässt sich so nicht ablegen."), None),
+                            (None, [{"ergebnis": "kaputt"}])):
+        os.remove(_ordner(ablage) / PDF_PLATTE)
+        f.antworten.clear()
+        f.antworten += [NEU] + ([antwort] if antwort else []) + [[{"id": U2, "anzeigename": "zuerst.pdf",
+                                                                    "art": "pdf"}]]
+        f.fehler += [None, fehler]
+        assert _ablegen()["neu"] is False
+        assert (_ordner(ablage) / PDF_PLATTE).read_bytes() == PDF
+
+
+def test_zeile_scheitert_lesen_scheitert_datei_bleibt(umg):
+    """Laesst sich nicht klaeren, ob eine Zeile steht, bleibt die Datei (ein Waisenkind ist harmlos und geht mit
+    der Marke); der urspruengliche Fehler geht durch."""
+    f, ablage, _ = umg
+    f.antworten += [NEU]
+    f.fehler += [None, _db_fehler("Diese Marke gibt es nicht."), RuntimeError("db weg")]
+    e = _abgelehnt(lambda: _ablegen())
+    assert e.status_code == 422 and e.detail == "Diese Marke gibt es nicht."
+    assert (_ordner(ablage) / PDF_PLATTE).read_bytes() == PDF
+    _nachgelesen(f)
 
 
 def test_einfuegen_scheitert_fremde_datei_bleibt(umg):
-    """Lag die Datei schon da (nicht von diesem Aufruf geschrieben), bleibt sie beim Scheitern liegen."""
+    """Lag die Datei schon da (nicht von diesem Aufruf geschrieben), wird sie nie entfernt."""
     f, ablage, _ = umg
     assert unterlagen_ablage.ablegen("blumen", PDF_PLATTE, PDF) is True
-    f.antworten += [NEU]
-    f.fehler += [None, RuntimeError("db weg")]
-    assert _abgelehnt(lambda: _ablegen()).status_code == 503
-    assert (_ordner(ablage) / PDF_PLATTE).read_bytes() == PDF
+    for fehler, antworten in ((RuntimeError("db weg"), [NEU, []]), (_db_fehler("Nein."), [NEU, []]),
+                              (None, [NEU, [{"ergebnis": "kaputt"}], []])):
+        f.antworten.clear()
+        f.antworten += antworten
+        f.fehler += [None, fehler]
+        assert _abgelehnt(lambda: _ablegen()).status_code in (422, 503)
+        assert (_ordner(ablage) / PDF_PLATTE).read_bytes() == PDF
 
 
 def test_ablegen_platte_scheitert_503(umg, monkeypatch):
@@ -261,7 +372,7 @@ def test_ablegen_platte_scheitert_503(umg, monkeypatch):
         m.setattr(unterlagen_ablage, "ablegen", kaputt)
         e = _abgelehnt(lambda: _ablegen())
     assert e.status_code == 503 and e.detail == marke.UNTERLAGE_NICHT_GESPEICHERT
-    assert len(f.sql) == 1 and "INSERT" not in f.sql[0]
+    assert len(f.sql) == 1 and "pult_unterlage" not in f.sql[0]
 
     def nicht_ablegbar(*a, **k):
         raise unterlagen_ablage.NichtAblegbar("ordner")
@@ -271,15 +382,24 @@ def test_ablegen_platte_scheitert_503(umg, monkeypatch):
         m.setattr(unterlagen_ablage, "ablegen", nicht_ablegbar)
         e = _abgelehnt(lambda: _ablegen())
     assert e.status_code == 503 and e.detail == marke.UNTERLAGE_NICHT_GESPEICHERT
-    assert not any("INSERT" in s for s in f.sql)
+    assert not any("pult_unterlage" in s for s in f.sql)
 
 
 def test_keine_route_nimmt_unterlagen_an():
-    """Hochladen geht nur ueber die Funktion (die Oberflaeche ruft sie); die API hat dafuer keine Route."""
-    routen = {(r.path, m) for r in server.app.routes for m in (getattr(r, "methods", None) or ())
-              if "unterlage" in r.path}
+    """Hochladen geht nur ueber die Funktion (die Oberflaeche ruft sie, hinter Anmeldung und CSRF); unter /api/ gibt
+    es nur Liste, Entfernen und Lesen-lassen, und keine dieser Routen nimmt eine Datei oder rohe Bytes an."""
+    api = [r for r in server.app.routes if r.path.startswith("/api/") and "unterlage" in r.path]
+    routen = {(r.path, m) for r in api for m in (getattr(r, "methods", None) or ())}
     assert routen == {("/api/pult/marke/unterlagen", "GET"), ("/api/pult/marke/unterlagen/entfernen", "POST"),
                       ("/api/pult/marke/unterlagen/lesen", "POST")}
+    for r in api:
+        hinweise = typing.get_type_hints(r.endpoint)
+        for name, typ in hinweise.items():
+            assert typ not in (bytes, bytearray, UploadFile, Request, list[UploadFile]), (r.path, name)
+        body = [p.name for p in r.dependant.body_params]
+        assert body in ([], ["payload"]), (r.path, body)
+        if body:
+            assert hinweise["payload"] is dict, r.path
 
 
 # ─── Liste ──────────────────────────────────────────────────────────────
@@ -343,15 +463,35 @@ def test_entfernen_erst_datei_dann_zeile(umg, monkeypatch):
         schritte.append(("datei", len(f.sql)))
         return echt(m, d)
     monkeypatch.setattr(unterlagen_ablage, "entfernen", beobachtet)
-    f.antworten += [[{"dateiname": PDF_PLATTE}], [{"n": 1}]]
+    f.antworten += [[{"dateiname": PDF_PLATTE}], [{"ergebnis": True}]]
     r = c.post("/api/pult/marke/unterlagen/entfernen", headers=H, json={"mandant": "blumen", "id": U1, "von": "Anna"})
     assert r.status_code == 200 and r.json() == {"ok": True}
     assert schritte == [("datei", 1)]                      # nach dem Lesen, vor dem Loeschen der Zeile
     assert len(f.sql) == 2
     assert f"id = '{U1}'::uuid AND mandant = 'blumen'" in f.sql[0] and "SELECT dateiname" in f.sql[0]
-    assert "DELETE FROM marketing.marken_unterlagen" in f.sql[1]
-    assert f"id = '{U1}'::uuid AND mandant = 'blumen'" in f.sql[1]
+    assert f.sql[1] == f"SELECT marketing.pult_unterlage_entfernen('blumen', '{U1}'::uuid, 'Anna') AS ergebnis"
     assert _dateien(ablage) == []
+
+
+@pytest.mark.parametrize("ergebnis", [True, False, "t", "f"])
+def test_entfernen_wahr_und_falsch_sind_erfolg(umg, ergebnis):
+    """false = die Zeile war schon weg: wiederholbar, also ebenfalls Erfolg."""
+    f, _, c = umg
+    f.antworten += [[{"dateiname": PDF_PLATTE}], [{"ergebnis": ergebnis}]]
+    r = c.post("/api/pult/marke/unterlagen/entfernen", headers=H, json={"mandant": "blumen", "id": U1, "von": "Anna"})
+    assert r.status_code == 200 and r.json() == {"ok": True}
+
+
+def test_entfernen_zeile_scheitert(umg):
+    f, _, c = umg
+    f.antworten += [[{"dateiname": PDF_PLATTE}]]
+    f.fehler += [None, RuntimeError("db weg")]
+    r = c.post("/api/pult/marke/unterlagen/entfernen", headers=H, json={"mandant": "blumen", "id": U1, "von": "Anna"})
+    assert r.status_code == 503
+    f.antworten += [[{"dateiname": PDF_PLATTE}]]
+    f.fehler += [None, _db_fehler("Nein.")]
+    r = c.post("/api/pult/marke/unterlagen/entfernen", headers=H, json={"mandant": "blumen", "id": U1, "von": "Anna"})
+    assert r.status_code == 422 and r.json()["detail"] == "Nein."
 
 
 def test_entfernen_datei_bleibt_zeile_bleibt_503(umg, monkeypatch):
@@ -363,24 +503,24 @@ def test_entfernen_datei_bleibt_zeile_bleibt_503(umg, monkeypatch):
         r = c.post("/api/pult/marke/unterlagen/entfernen", headers=H,
                    json={"mandant": "blumen", "id": U1, "von": "Anna"})
     assert r.status_code == 503 and r.json()["detail"] == marke.UNTERLAGE_NICHT_ENTFERNT
-    assert len(f.sql) == 1 and not any("DELETE" in s for s in f.sql)
+    assert len(f.sql) == 1 and not any("pult_unterlage_entfernen" in s for s in f.sql)
     assert (_ordner(ablage) / PDF_PLATTE).read_bytes() == PDF
 
 
 def test_entfernen_ohne_ablage_503_zeile_bleibt(umg, monkeypatch):
     f, _, c = umg
     monkeypatch.delenv("MARKETING_FIRMEN_ABLAGE")
-    f.antworten += [[{"dateiname": PDF_PLATTE}], [{"n": 1}]]
+    f.antworten += [[{"dateiname": PDF_PLATTE}], [{"ergebnis": True}]]
     r = c.post("/api/pult/marke/unterlagen/entfernen", headers=H, json={"mandant": "blumen", "id": U1, "von": "Anna"})
     assert r.status_code == 503 and r.json()["detail"] == marke.UNTERLAGEN_ABLAGE_FEHLT
-    assert not any("DELETE" in s for s in f.sql)
+    assert not any("pult_unterlage_entfernen" in s for s in f.sql)
 
 
 def test_entfernen_fehlende_datei_loescht_die_zeile(umg):
     f, _, c = umg
-    f.antworten += [[{"dateiname": PDF_PLATTE}], [{"n": 1}]]
+    f.antworten += [[{"dateiname": PDF_PLATTE}], [{"ergebnis": True}]]
     r = c.post("/api/pult/marke/unterlagen/entfernen", headers=H, json={"mandant": "blumen", "id": U1, "von": "Anna"})
-    assert r.status_code == 200 and "DELETE" in f.sql[-1]
+    assert r.status_code == 200 and "pult_unterlage_entfernen" in f.sql[-1]
 
 
 def test_entfernen_fremde_marke_404(umg):
@@ -409,30 +549,43 @@ def _lesen(c, ids, mandant="blumen", von="Anna"):
     return c.post("/api/pult/marke/unterlagen/lesen", headers=H, json={"mandant": mandant, "ids": ids, "von": von})
 
 
-def test_lesen_baut_anhaenge(umg):
+def test_lesen_baut_anhaenge(umg, monkeypatch):
+    """Die Datenbank baut kontext, legt den Auftrag an und setzt gegeben_am (pult_unterlagen_geben); die API prueft
+    die Kennungen vorher (404) und laesst die Anhaenge durch dieselbe Pruefung wie der Marken-Chat."""
     f, _, c = umg
+    geprueft = []
+    echt = marke._nachricht_und_kontext
+
+    def beobachtet(payload):
+        geprueft.append(payload)
+        return echt(payload)
+    monkeypatch.setattr(marke, "_nachricht_und_kontext", beobachtet)
     # die Datenbank liefert in beliebiger Reihenfolge; die Anhaenge folgen der Auswahl
     f.antworten += [[{"id": U2, "dateiname": PNG_PLATTE, "art": "bild"},
-                     {"id": U1, "dateiname": PDF_PLATTE, "art": "pdf"}], [{"id": AUFTRAG}]]
+                     {"id": U1, "dateiname": PDF_PLATTE, "art": "pdf"}], [{"ergebnis": AUFTRAG}]]
     r = _lesen(c, [U1, U2])
     assert r.status_code == 200, r.text
     assert r.json() == {"auftrag": AUFTRAG}
     assert "WHERE mandant = 'blumen'" in f.sql[0] and f"'{U1}'::uuid" in f.sql[0] and f"'{U2}'::uuid" in f.sql[0]
     kontext = {"anhaenge": [{"art": "dokument", "name": PDF_PLATTE}, {"art": "bild", "name": PNG_PLATTE}]}
-    erwartet = (f"marketing.pult_marke_anlegen('blumen', {lit(marke.UNTERLAGEN_AUFTRAG)}, "
-                f"{lit(json.dumps(kontext, ensure_ascii=False))}::jsonb)")
-    assert erwartet in f.sql[1]
-    assert "UPDATE marketing.marken_unterlagen SET gegeben_am = now()" in f.sql[1]
-    gesetzt = f.sql[1].split("UPDATE", 1)[1]
-    assert "mandant = 'blumen'" in gesetzt and f"'{U1}'::uuid" in gesetzt and f"'{U2}'::uuid" in gesetzt
+    assert geprueft == [{"nachricht": marke.UNTERLAGEN_AUFTRAG, "kontext": kontext}]
+    assert f.sql[1] == (f"SELECT marketing.pult_unterlagen_geben('blumen', ARRAY['{U1}'::uuid, '{U2}'::uuid]::uuid[], "
+                        f"{lit(marke.UNTERLAGEN_AUFTRAG)}) AS ergebnis")
     assert len(f.sql) == 2
 
 
 def test_lesen_doppelte_id_einmal(umg):
     f, _, c = umg
-    f.antworten += [[{"id": U1, "dateiname": PDF_PLATTE, "art": "pdf"}], [{"id": AUFTRAG}]]
+    f.antworten += [[{"id": U1, "dateiname": PDF_PLATTE, "art": "pdf"}], [{"ergebnis": AUFTRAG}]]
     assert _lesen(c, [U1, U1.upper()]).status_code == 200
-    assert f.sql[1].count(PDF_PLATTE) == 1
+    assert f.sql[1].count(U1) == 1
+
+
+@pytest.mark.parametrize("antwort", [[], [{"ergebnis": None}], [{"ergebnis": ""}]], ids=["keine", "null", "leer"])
+def test_lesen_ohne_auftrag_503(umg, antwort):
+    f, _, c = umg
+    f.antworten += [[{"id": U1, "dateiname": PDF_PLATTE, "art": "pdf"}], antwort]
+    assert _lesen(c, [U1]).status_code == 503
 
 
 def test_lesen_zu_viele_422(umg):
@@ -449,10 +602,10 @@ def test_lesen_zu_viele_422(umg):
 
 def test_lesen_fremde_id_404(umg):
     f, _, c = umg
-    f.antworten += [[{"id": U1, "dateiname": PDF_PLATTE, "art": "pdf"}], [{"id": AUFTRAG}]]
+    f.antworten += [[{"id": U1, "dateiname": PDF_PLATTE, "art": "pdf"}], [{"ergebnis": AUFTRAG}]]
     r = _lesen(c, [U1, U2])                                # U2 gehoert nicht zu blumen
     assert r.status_code == 404 and r.json()["detail"] == marke.UNTERLAGE_UNBEKANNT
-    assert len(f.sql) == 1 and not any("pult_marke_anlegen" in s for s in f.sql)
+    assert len(f.sql) == 1 and not any("pult_unterlagen_geben" in s for s in f.sql)
     r = _lesen(c, [U1, "kein-uuid"])
     assert r.status_code == 404 and len(f.sql) == 1
 
@@ -473,7 +626,7 @@ def test_lesen_ohne_ablage_503(umg, monkeypatch):
     monkeypatch.delenv("MARKETING_FIRMEN_ABLAGE")
     r = _lesen(c, [U1])
     assert r.status_code == 503 and r.json()["detail"] == marke.UNTERLAGEN_ABLAGE_FEHLT
-    assert not any("pult_marke_anlegen" in s for s in f.sql)
+    assert not any("pult_unterlagen_geben" in s for s in f.sql)
 
 
 # ─── Arbeiter holt die Datei ────────────────────────────────────────────
@@ -570,7 +723,7 @@ def test_keine_route_ohne_schluessel_liefert_unterlage(umg, monkeypatch):
     assert len(antworten) == 2 * (3 + 9 + 1) + 2
     for r in antworten:
         assert not (r.status_code == 200 and any(i in r.content for i in inhalte)), (r.request.url, r.status_code)
-    assert not any("pult_marke_anlegen" in s for s in f.sql)
+    assert not any("pult_unterlagen_geben" in s for s in f.sql)
 
 
 # ─── Marke loeschen raeumt die Ablage ───────────────────────────────────
@@ -620,17 +773,28 @@ def test_kein_name_im_protokoll(umg, monkeypatch, caplog):
         f.antworten += [NEU]
         _abgelehnt(lambda: _ablegen(name="geheimer-leitfaden.pdf"))
     f.antworten.clear()
-    f.antworten += [NEU]
+    f.antworten += [NEU, []]
     f.fehler += [None, RuntimeError("db weg blumen")]
     with monkeypatch.context() as m:
         m.setattr(os, "remove", lambda *a, **k: (_ for _ in ()).throw(PermissionError("gesperrt")))
         _abgelehnt(lambda: _ablegen(name="geheimer-leitfaden.png", roh=PNG))
+    os.remove(_ordner(ablage) / PNG_PLATTE)
+    # Zeile scheitert, aber eine steht schon; Zeile scheitert und das Nachlesen auch
+    f.antworten.clear()
+    f.fehler.clear()
+    f.antworten += [NEU, [{"id": U2, "anzeigename": "geheimer-leitfaden.png", "art": "bild"}]]
+    f.fehler += [None, RuntimeError("db weg")]
+    _ablegen(name="geheimer-leitfaden.png", roh=PNG)
+    os.remove(_ordner(ablage) / PNG_PLATTE)
+    f.antworten += [NEU]
+    f.fehler += [None, RuntimeError("db weg"), RuntimeError("db weg")]
+    _abgelehnt(lambda: _ablegen(name="geheimer-leitfaden.png", roh=PNG))
     f.antworten.clear()
     f.fehler.clear()
     f.antworten += [[{"n": "unlesbar", "vorhanden": False}]]
     _abgelehnt(lambda: _ablegen(name="geheimer-leitfaden.pdf"))
     # entfernen: gut und gescheitert
-    f.antworten += [[{"dateiname": PDF_PLATTE}], [{"n": 1}]]
+    f.antworten += [[{"dateiname": PDF_PLATTE}], [{"ergebnis": True}]]
     c.post("/api/pult/marke/unterlagen/entfernen", headers=H, json={"mandant": "blumen", "id": U1, "von": "Anna"})
     unterlagen_ablage.ablegen("blumen", PDF_PLATTE, PDF)
     f.antworten += [[{"dateiname": PDF_PLATTE}]]
@@ -638,7 +802,7 @@ def test_kein_name_im_protokoll(umg, monkeypatch, caplog):
         m.setattr(os, "remove", lambda *a, **k: (_ for _ in ()).throw(PermissionError("gesperrt")))
         c.post("/api/pult/marke/unterlagen/entfernen", headers=H, json={"mandant": "blumen", "id": U1, "von": "Anna"})
     # lesen: gut und abgelehnt; Liste
-    f.antworten += [[{"id": U1, "dateiname": PDF_PLATTE, "art": "pdf"}], [{"id": AUFTRAG}]]
+    f.antworten += [[{"id": U1, "dateiname": PDF_PLATTE, "art": "pdf"}], [{"ergebnis": AUFTRAG}]]
     _lesen(c, [U1])
     f.antworten += [[{"id": U1, "dateiname": PDF_PLATTE, "art": "pdf"}]]
     f.fehler += [None, _db_fehler("Der Assistent arbeitet gerade")]

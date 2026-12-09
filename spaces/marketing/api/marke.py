@@ -760,9 +760,11 @@ def unterlage_ablegen(mandant: str, name: str, roh: bytes, von: str, x_pult_key:
     """Eine Unterlage der Marke ablegen. KEINE HTTP-Route: die Oberflaeche liest die Datei selbst und ruft das auf.
     Reihenfolge: Schluessel, Kennung, von, Inhalt pruefen (unterlagen_ablage.pruefen), Ablage eingerichtet, EINE
     Lesung (die Marke gibt es, aktiv oder in Einrichtung wie in pult_marke_anlegen; Zahl ihrer Unterlagen streng;
-    liegt dieselbe Datei schon da), dann die Datei, dann die Zeile. Jede Ablehnung vor der Datei laesst weder Datei
-    noch Zeile zurueck. Scheitert die Zeile nach einer von HIER neu geschriebenen Datei, wird genau sie wieder
-    entfernt; eine schon vorher liegende Datei bleibt.
+    liegt dieselbe Datei schon da; die fruehe, billige Ablehnung - so legt eine unbekannte Marke nie einen Ordner
+    an), dann die Datei, dann die Zeile ueber marketing.pult_unterlage_anlegen (die Datenbank ist die Instanz fuer
+    Marke und Grenze; geschrieben wird nur ueber ihre Funktion). Jede Ablehnung vor der Datei laesst weder Datei
+    noch Zeile zurueck. Scheitert die Zeile nach einer von HIER neu geschriebenen Datei, entscheidet eine frische
+    Lesung (_unterlage_nachlesen); eine schon vorher liegende Datei wird nie entfernt.
     -> {"id", "anzeigename", "art", "neu"} (nie der Plattenname); "neu" False: die Unterlage lag schon da.
     422: Datei abgelehnt (Satz je Grund), Grenze je Marke erreicht, Ablehnung der Datenbank; 404: Marke unbekannt;
     503: Ablage nicht eingerichtet, Platte oder Datenbank gestoert."""
@@ -795,23 +797,56 @@ def unterlage_ablegen(mandant: str, name: str, roh: bytes, von: str, x_pult_key:
         log.warning("Unterlagen: Datei nicht abgelegt (%s)", type(f).__name__)
         raise HTTPException(503, UNTERLAGE_NICHT_GESPEICHERT)
     try:
-        # genau eine Zeile: die neu eingefuegte, sonst (gab es sie schon) die vorhandene
+        # die Datenbank ist die Instanz fuer Marke und Grenze; gab es die Zeile schon, kommt sie mit neu false
         zeile = _schreiben(lambda:
-            "WITH neu AS (INSERT INTO marketing.marken_unterlagen "
-            "(mandant, dateiname, anzeigename, art, groesse, angelegt_von) "
-            f"VALUES ({lit(m)}, {lit(datei)}, {lit(anzeige)}, {lit(art)}, {len(roh)}, {lit(von)}) "
-            "ON CONFLICT (mandant, dateiname) DO NOTHING RETURNING id, anzeigename, art) "
-            "SELECT id::text AS id, anzeigename, art, true AS neu FROM neu "
-            "UNION ALL SELECT id::text, anzeigename, art, false FROM marketing.marken_unterlagen "
-            f"WHERE mandant = {lit(m)} AND dateiname = {lit(datei)} AND NOT EXISTS (SELECT 1 FROM neu)")
-        if not zeile.get("id"):
+            f"SELECT marketing.pult_unterlage_anlegen({lit(m)}, {lit(datei)}, {lit(anzeige)}, {lit(art)}, "
+            f"{len(roh)}, {lit(von)}) AS ergebnis")
+        ergebnis = _unterlage_ergebnis(zeile.get("ergebnis"))
+        if ergebnis is None:
             raise HTTPException(503, _NICHT_ERREICHBAR)
+    except HTTPException as fehler:
+        if not neu_geschrieben:
+            raise                                    # die Datei lag schon vorher da: nie entfernen
+        vorhanden = _unterlage_nachlesen(m, datei)
+        if vorhanden is not None:
+            log.warning("Unterlagen: eigene Zeile gescheitert, vorhandene Zeile genommen")
+            return vorhanden
+        raise fehler
+    return {"id": ergebnis["id"], "anzeigename": str(ergebnis.get("anzeigename") or anzeige),
+            "art": str(ergebnis.get("art") or art), "neu": _wahr(ergebnis.get("neu"))}
+
+
+def _unterlage_ergebnis(roh) -> dict | None:
+    """Ergebnis von pult_unterlage_anlegen (jsonb): ein Objekt mit id, defensiv auch als JSON-Text; sonst None."""
+    if isinstance(roh, str):
+        try:
+            roh = json.loads(roh)
+        except ValueError:
+            return None
+    if not isinstance(roh, dict) or not isinstance(roh.get("id"), str) or not roh["id"]:
+        return None
+    return roh
+
+
+def _unterlage_nachlesen(m: str, datei: str) -> dict | None:
+    """Nach einer gescheiterten Zeile zu einer HIER neu geschriebenen Datei: frisch lesen, ob (m, datei) eine Zeile
+    hat (etwa von einer gleichzeitigen gleichen Ablage). Zeile da -> sie als {"neu": False} (die Datei bleibt). Sicher
+    keine Zeile -> Datei entfernen, None. Lesen scheitert -> Datei bleibt (ein Waisenkind ist harmlos und geht mit
+    der Marke), None. Der Aufrufer gibt dann seinen urspruenglichen Fehler weiter."""
+    try:
+        zeilen = _lesen(lambda:
+            "SELECT id::text AS id, anzeigename, art FROM marketing.marken_unterlagen "
+            f"WHERE mandant = {lit(m)} AND dateiname = {lit(datei)}")
     except HTTPException:
-        if neu_geschrieben and not unterlagen_ablage.entfernen(m, datei):
-            log.warning("Unterlagen: eben abgelegte Datei nach gescheiterter Zeile nicht entfernt")
-        raise
-    return {"id": str(zeile["id"]), "anzeigename": str(zeile.get("anzeigename") or anzeige),
-            "art": str(zeile.get("art") or art), "neu": _wahr(zeile.get("neu"))}
+        log.warning("Unterlagen: Zeile nicht nachlesbar, Datei bleibt")
+        return None
+    z = next((z for z in zeilen if isinstance(z, dict) and z.get("id")), None)
+    if z is not None:
+        return {"id": str(z["id"]), "anzeigename": str(z.get("anzeigename") or ""), "art": str(z.get("art") or ""),
+                "neu": False}
+    if not unterlagen_ablage.entfernen(m, datei):
+        log.warning("Unterlagen: eben abgelegte Datei nach gescheiterter Zeile nicht entfernt")
+    return None
 
 
 @pult_router.get("/marke/unterlagen")
@@ -838,11 +873,11 @@ def marke_unterlagen(mandant: str | None = None, x_pult_key: str | None = Header
 
 @pult_router.post("/marke/unterlagen/entfernen")
 def marke_unterlage_entfernen(payload: dict = Body(...), x_pult_key: str | None = Header(None)) -> dict:
-    """Erst die Datei, dann die Zeile. Unbekannt oder einer anderen Marke: 404. Laesst sich die Datei nicht
-    entfernen (oder ist die Ablage nicht eingerichtet), 503 und die Zeile bleibt."""
+    """Erst die Datei, dann die Zeile (marketing.pult_unterlage_entfernen). Unbekannt oder einer anderen Marke: 404.
+    Laesst sich die Datei nicht entfernen (oder ist die Ablage nicht eingerichtet), 503 und die Zeile bleibt."""
     _schluessel(x_pult_key)
     m = _marke_kennung(payload.get("mandant"))
-    _von(payload)
+    von = _von(payload)
     u = _unterlage_id(payload.get("id"))
     z = _lesen_einer(lambda: "SELECT dateiname FROM marketing.marken_unterlagen "
                              f"WHERE id = {lit(u)}::uuid AND mandant = {lit(m)}")
@@ -853,19 +888,20 @@ def marke_unterlage_entfernen(payload: dict = Body(...), x_pult_key: str | None 
     if not unterlagen_ablage.entfernen(m, z["dateiname"]):
         log.warning("Unterlagen: Datei nicht entfernt, Zeile bleibt")
         raise HTTPException(503, UNTERLAGE_NICHT_ENTFERNT)
+    # true (geloescht) und false (war schon weg) sind beide Erfolg: wiederholbar
     _schreiben(lambda:
-        f"WITH weg AS (DELETE FROM marketing.marken_unterlagen WHERE id = {lit(u)}::uuid AND mandant = {lit(m)} "
-        "RETURNING 1) SELECT count(*) AS n FROM weg")
+        f"SELECT marketing.pult_unterlage_entfernen({lit(m)}, {lit(u)}::uuid, {lit(von)}) AS ergebnis")
     return {"ok": True}
 
 
 @pult_router.post("/marke/unterlagen/lesen")
 def marke_unterlagen_lesen(payload: dict = Body(...), x_pult_key: str | None = Header(None)) -> dict:
-    """Unterlagen dem Assistenten geben: EIN Marken-Auftrag (pult_marke_anlegen) mit dem festen Auftragstext und
-    kontext {"anhaenge": [{"art": "bild"|"dokument", "name": <plattenname>}]} in der Reihenfolge der Auswahl
-    (doppelte einmal). Jede Kennung muss der Marke gehoeren (sonst 404). In derselben Anweisung wird gegeben_am
-    gesetzt - lehnt die Datenbank den Auftrag ab (der Assistent arbeitet gerade), bleibt auch gegeben_am, wie es
-    war (422 mit ihrem Satz). kontext laeuft durch dieselbe Pruefung wie der Marken-Chat (_nachricht_und_kontext)."""
+    """Unterlagen dem Assistenten geben: EIN Marken-Auftrag mit dem festen Auftragstext und den Unterlagen als
+    Anhaengen {"art": "bild"|"dokument", "name": <plattenname>} in der Reihenfolge der Auswahl (doppelte einmal).
+    Jede Kennung muss der Marke gehoeren (sonst 404); die Anhaenge laufen durch dieselbe Pruefung wie der Marken-
+    Chat (_nachricht_und_kontext). Dann EIN Aufruf marketing.pult_unterlagen_geben: die Datenbank baut kontext, legt
+    den Auftrag an (pult_marke_anlegen) und setzt gegeben_am in einer Transaktion; ihre Ablehnung (der Assistent
+    arbeitet gerade) ist 422 mit ihrem Satz. -> {"auftrag": <Auftragskennung>}"""
     _schluessel(x_pult_key)
     m = _marke_kennung(payload.get("mandant"))
     _von(payload)
@@ -885,14 +921,14 @@ def marke_unterlagen_lesen(payload: dict = Body(...), x_pult_key: str | None = H
         raise HTTPException(404, UNTERLAGE_UNBEKANNT)
     anhaenge = [{"art": "bild" if je_id[i].get("art") == "bild" else "dokument", "name": je_id[i]["dateiname"]}
                 for i in ids]
-    nachricht, kontext = _nachricht_und_kontext({"nachricht": UNTERLAGEN_AUFTRAG, "kontext": {"anhaenge": anhaenge}})
+    # dieselbe Pruefung wie der Marken-Chat; den kontext baut danach die Datenbank genauso (pult_unterlagen_geben)
+    nachricht, _ = _nachricht_und_kontext({"nachricht": UNTERLAGEN_AUFTRAG, "kontext": {"anhaenge": anhaenge}})
     zeile = _schreiben(lambda:
-        f"WITH a AS (SELECT marketing.pult_marke_anlegen({lit(m)}, {lit(nachricht)}, "
-        f"{lit(json.dumps(kontext, ensure_ascii=False))}::jsonb) AS id), "
-        "g AS (UPDATE marketing.marken_unterlagen SET gegeben_am = now() "
-        f"WHERE mandant = {lit(m)} AND id IN ({liste()}) AND EXISTS (SELECT 1 FROM a) RETURNING 1) "
-        "SELECT id FROM a")
-    return {"auftrag": str(zeile["id"])}
+        f"SELECT marketing.pult_unterlagen_geben({lit(m)}, ARRAY[{liste()}]::uuid[], {lit(nachricht)}) AS ergebnis")
+    auftrag = zeile.get("ergebnis")
+    if not isinstance(auftrag, str) or not auftrag:
+        raise HTTPException(503, _NICHT_ERREICHBAR)
+    return {"auftrag": auftrag}
 
 
 def _unterlage_ausliefern(a: str, name: str):
