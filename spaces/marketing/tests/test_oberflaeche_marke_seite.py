@@ -442,7 +442,9 @@ def test_kein_langes_formular_mehr(c, d):
     for adresse in (SEITE, f"{SEITE}?neu=profil"):                           # alter Verweis: normale Ansicht
         r = c.get(adresse, headers=H)
         assert r.status_code == 200 and r.text.count('class="gruppe"') == 4, adresse
-        assert "<textarea" not in r.text and f'action="{SEITE}/bearbeiten"' not in r.text
+        # der Abschnitt Unterlagen (09.12.) hat sein eigenes Feld "Text einfügen"; gemeint ist das Profilformular
+        ohne_unterlagen = re.sub(r'<section class="gruppe unterlagen".*?</section>', "", r.text, flags=re.S)
+        assert "<textarea" not in ohne_unterlagen and f'action="{SEITE}/bearbeiten"' not in r.text
         assert 'id="neu-profil"' not in r.text and "Profil bearbeiten" not in r.text
         assert f'href="{SEITE}?neu=profil"' not in r.text
         assert r.text.count(">Von Hand ändern</a>") == 4

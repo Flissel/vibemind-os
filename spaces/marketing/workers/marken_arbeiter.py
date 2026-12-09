@@ -22,7 +22,7 @@ import time
 import urllib.parse
 
 from spaces.marketing.claw import (bild_comfy, denkspur, einrichtung, logo_bearbeiten, markenprofil, marken_prompt,
-                                   markenwissen, pdf_bilder, skills, stimmen, webseite, webseite_speicher)
+                                   markenwissen, pdf_bilder, skills, stimmen, unterlagen, webseite, webseite_speicher)
 from spaces.marketing.workers import chat_worker as cw
 from spaces.marketing.workers.bild_worker import ApiFehler
 
@@ -48,6 +48,11 @@ NICHT_TEXT = (*marken_prompt.FARBEN, *marken_prompt.SCHRIFTEN, "stimme", "logo",
 _ADRESSE = re.compile(r"\bhttps?://[^\s<>\"'`]+", re.IGNORECASE)
 _SATZZEICHEN = ".,;:!?)]}–—»“”'\""
 _PNG = b"\x89PNG\r\n\x1a\n"
+# Name einer Unterlage der Marke, wie api/unterlagen_ablage.NAME (der Arbeiter importiert die API nicht; ein Test haelt
+# beide gleich). Eine Unterlage liefert die VM nur im Auftrag, der sie als Anhang traegt - das Uebernehmen ist ein
+# eigener Auftrag ohne Anhaenge. Als Logo wird sie deshalb noch in der Runde in die Medien der Firma gelegt.
+_UNTERLAGE = re.compile(r"unt-[0-9a-f]{32}\.(?:pdf|docx|pptx|txt|md|png|jpg)")
+UNTERLAGE_LOGO_NICHT = "Logo aus den Unterlagen nicht übernommen: "
 
 
 class MarkenApi(cw.ChatApi):
@@ -192,6 +197,25 @@ def _web_logo(api, aid, url: str, logo_laden, hinweise: list[str]) -> str | None
         return None
 
 
+def _unterlage_logo(api, aid, name: str, hinweise: list[str]) -> str | None:
+    """Bild aus den Unterlagen als Logo: jetzt (im Auftrag, der es als Anhang traegt) holen und wie _web_logo in den
+    Medien der Firma ablegen -> der Name, den die VM vergibt. Scheitert es, Hinweis und kein Logo."""
+    try:
+        roh = api.medium(aid, name)
+    except (ApiFehler, OSError, ValueError):
+        roh = None
+    if not roh:
+        hinweise.append(UNTERLAGE_LOGO_NICHT + "Bild nicht ladbar – ohne Logo vorgeschlagen.")
+        return None
+    try:
+        return api.logo(aid, roh, "image/png" if roh.startswith(_PNG) else "image/jpeg")
+    except ApiFehler as e:
+        if e.code in cw.FREMD and "in Arbeit" in e.grund:
+            raise
+        hinweise.append(UNTERLAGE_LOGO_NICHT + e.grund[:150])
+        return None
+
+
 LOGO_NICHT = "Logo nicht bearbeitet: "
 LOGO_BLEIBT = "Logo bleibt bei der Formular-Bearbeitung unverändert"
 LOGO_WEB_ANSICHTEN = 3
@@ -287,7 +311,8 @@ def _logo_quelle(api, aid, quelle: str, bilder, logos, laden, bisher, profil) ->
     roh = api.medium(aid, name)
     if not roh:
         raise logo_bearbeiten.LogoFehler(f"{name} fehlt in den Medien")
-    return roh, name
+    # eine Unterlage ist kein Medium der Firma: das Original legt _logo_bearbeiten erst ab (None)
+    return roh, None if _UNTERLAGE.fullmatch(name) else name
 
 
 def _ki(comfy):
@@ -435,6 +460,26 @@ def _seiten_lesen(urls: list[str], seite_lesen, hinweise: list[str], spur, geles
     return "\n".join(teile)
 
 
+_UNTERLAGE_KOPF = "Unterlage: "     # Kopf je Unterlage in claw/unterlagen.unterlagen_text
+
+
+def _unterlagen_belege(unterlagen_text: str) -> list[str]:
+    """Einrichtung: je Unterlage der Text, den das Modell in dieser Runde gelesen hat, als Beleg fuer Rechtsangaben.
+    Quelle ist der Unterlagen-Text von cw.anhaenge_vorbereiten (claw/unterlagen.unterlagen_text): Abschnitte
+    "Unterlage: <Titel>\\n<Text>", durch Leerzeilen getrennt; der Text ist leerraum-normalisiert (keine Zeilenumbrueche)
+    und schon auf das Budget der Runde gekuerzt. Der Kopf (Titel oder Name) und der Kuerzungsvermerk sind kein Beleg,
+    der abgeschnittene Rest einer Unterlage kommt hier nie an. Bilder und PDF-Seiten als Bild stehen nicht darin."""
+    belege = []
+    for abschnitt in unterlagen_text.split("\n\n"):
+        kopf, umbruch, text = abschnitt.partition("\n")
+        if not umbruch or not kopf.startswith(_UNTERLAGE_KOPF):
+            continue
+        text = text.removesuffix(unterlagen._VERMERK)
+        if text.strip():
+            belege.append(text)
+    return belege
+
+
 def _einrichtung_skill():
     """Der Skill marke-neu, je Runde frisch gelesen. Fehlt er oder ist eine Skill-Datei kaputt, _Aufgeben."""
     try:
@@ -451,11 +496,32 @@ def _einrichtung_stand(auftrag: dict) -> dict:
     return stand if isinstance(stand, dict) else {}
 
 
-def _pflichtteil_melden(api, aid, auftrag: dict, erg: dict, belege: list[str], hinweise: list[str]) -> None:
+def _vom_betreiber(nachricht: str) -> bool:
+    """Hat der Betreiber diese Nachricht selbst geschrieben? Nein bei der Startnachricht der API (/marke_neu) und beim
+    festen Auftragstext der Unterlagen."""
+    return not (nachricht.startswith(einrichtung.START_NACHRICHT)
+                or nachricht.strip() == einrichtung.UNTERLAGEN_AUFTRAG)
+
+
+def _nachricht_beleg(nachricht: str) -> list[str]:
+    """Der Teil der Nachricht, der Rechtsangaben belegen darf: nur was der Betreiber getippt hat. Der feste
+    Auftragstext belegt nichts, von der Startnachricht nur Name und Webseite hinter dem Anfang der API."""
+    if _vom_betreiber(nachricht):
+        teil = nachricht
+    elif nachricht.startswith(einrichtung.START_NACHRICHT):
+        teil = nachricht[len(einrichtung.START_NACHRICHT):]
+    else:
+        teil = ""
+    return [teil] if teil.strip() else []
+
+
+def _pflichtteil_melden(api, aid, auftrag: dict, erg: dict, belege: list[str], hinweise: list[str],
+                        mit_unterlagen: bool = False) -> None:
     """Einrichtung: Pflichtangaben gegen die Belege pruefen und mit dem Stand (uebersprungen, vermittler) an die
-    VM. Lehnt sie mit 422 ab, nur ein Hinweis - der Auftrag laeuft weiter."""
+    VM. Lehnt sie mit 422 ab, nur ein Hinweis - der Auftrag laeuft weiter. mit_unterlagen: unter den Belegen ist
+    gelesener Unterlagen-Text (der Hinweis zu Verworfenem nennt dann die Unterlagen)."""
     pflicht, pflicht_hinweise = ({}, []) if erg["pflichtteil"] is None else einrichtung.pflichtteil_pruefen(
-        erg["pflichtteil"], belege)
+        erg["pflichtteil"], belege, mit_unterlagen=mit_unterlagen)
     hinweise += pflicht_hinweise
     daten: dict = {}
     if pflicht:
@@ -465,9 +531,10 @@ def _pflichtteil_melden(api, aid, auftrag: dict, erg: dict, belege: list[str], h
         bisher = _einrichtung_stand(auftrag).get("uebersprungen")
         bisher = [n for n in bisher if n in marken_prompt.UEBERSPRINGBAR] if isinstance(bisher, list) else []
         stand["uebersprungen"] = sorted({*bisher, *erg["uebersprungen"]})
-    # Die Vermittlerfrage beantwortet nur der Betreiber: in der Runde der Startnachricht der API hat er noch
-    # nichts gesagt, eine Antwort des Modells dort waere still entschieden.
-    if erg["vermittler"] is not None and not str(auftrag.get("nachricht") or "").startswith(einrichtung.START_NACHRICHT):
+    # Die Vermittlerfrage beantwortet nur der Betreiber: in der Runde der Startnachricht der API und in der Runde
+    # mit dem festen Auftragstext der Unterlagen hat er nichts gesagt, eine Antwort des Modells dort waere still
+    # entschieden.
+    if erg["vermittler"] is not None and _vom_betreiber(str(auftrag.get("nachricht") or "")):
         stand["vermittler"] = erg["vermittler"]
     if stand:
         daten["stand"] = stand
@@ -572,7 +639,12 @@ def _chat_mit_spur(api, auftrag: dict, aid: str, spur, fragen_strom, webseite_le
             name, {"werte": profil.werte, "abschnitte": profil.abschnitte}, bool(profil.logo_pfad),
             pflichtteil, _einrichtung_stand(auftrag)), pflichtteil, _einrichtung_stand(auftrag))
     if formular is None:            # Belege fuer Rechtsangaben: Nachricht + gelesene Seiten (Einrichtung und 091)
-        belege = [str(auftrag.get("nachricht") or "")] + ([s.text for s in fund.seiten if s.text] if fund else [])
+        # von der Nachricht nur, was der Betreiber selbst getippt hat (feste Auftragstexte belegen nichts)
+        belege = (_nachricht_beleg(str(auftrag.get("nachricht") or ""))
+                  + ([s.text for s in fund.seiten if s.text] if fund else []))
+    # dazu in der Einrichtung der gelesene Text der Unterlagen (nie Bilder)
+    unterlagen_belege = _unterlagen_belege(unterlagen_text) if in_einrichtung else []
+    belege += unterlagen_belege
     text_nutzer = marken_prompt.nutzer_text(auftrag, profil, fund, unterlagen_text, bilder, hinweise,
                                             firmenwissen=wissen.text, notizen=wissen.notizen, formular=formular,
                                             einrichtung_stand=stand_text)
@@ -631,7 +703,7 @@ def _chat_mit_spur(api, auftrag: dict, aid: str, spur, fragen_strom, webseite_le
     _quellen_melden(api, aid, gelesen, marken_prompt.quellen_pruefen(websuche), spur)
     pflicht: dict = {}
     if in_einrichtung:
-        _pflichtteil_melden(api, aid, auftrag, erg, belege, hinweise)
+        _pflichtteil_melden(api, aid, auftrag, erg, belege, hinweise, mit_unterlagen=bool(unterlagen_belege))
     elif formular is None and erg["pflichtteil"] is not None:
         # Normaler Chat (091): belegte Pflichtangaben nur als Vorschlag, gespeichert erst mit "Übernehmen"
         pflicht, pflicht_hinweise = einrichtung.pflichtteil_pruefen(erg["pflichtteil"], belege)
@@ -680,6 +752,8 @@ def _chat_mit_spur(api, auftrag: dict, aid: str, spur, fragen_strom, webseite_le
         logo = vorschlag.get("logo")
         if isinstance(logo, str) and logo.startswith("web:"):
             vorschlag["logo"] = _web_logo(api, aid, logos[int(logo[4:]) - 1], laden, hinweise)
+        elif isinstance(logo, str) and logo != bisher and _UNTERLAGE.fullmatch(logo.removeprefix("anhang:")):
+            vorschlag["logo"] = _unterlage_logo(api, aid, logo.removeprefix("anhang:"), hinweise)
         elif logo is None and bisher:
             vorschlag["logo"] = bisher        # null = "Logo bleibt" - beim offenen Vorschlag also dessen Logo
         if bisher and vorschlag.get("logo") == bisher:     # dunkle Fassung und Original gehoeren zum Logo

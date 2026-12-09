@@ -1729,7 +1729,7 @@ def test_einrichtung_erfundenes_impressum_nicht_gespeichert():
     assert _lauf(api, Fragen(_einr_antwort(pflichtteil={"impressum": IMPRESSUM}))) == "fertig"
     assert not any("impressum" in (e[2].get("pflichtteil") or {}) for e in api.aufrufe("pflichtteil"))
     (_, _, daten), = api.aufrufe("fertig")
-    assert any(h.startswith("Impressum nicht übernommen") for h in daten["hinweise"])
+    assert "Impressum " + NICHT_BELEGT in daten["hinweise"]        # ohne Unterlage der bisherige Satz
 
 
 def test_einrichtung_impressum_von_gelesener_seite():
@@ -1820,7 +1820,7 @@ def test_chat_erfundenes_impressum_nicht_im_vorschlag():
     assert _lauf(api, Fragen(_einr_antwort(VORSCHLAG, pflichtteil={"impressum": IMPRESSUM}))) == "fertig"
     daten = _gesendet(api)
     assert "pflichtteil" not in daten["vorschlag"]
-    assert any(h.startswith("Impressum nicht übernommen") for h in daten["hinweise"])
+    assert "Impressum " + NICHT_BELEGT in daten["hinweise"]
 
 
 def test_chat_nur_pflichtangaben_ohne_profilvorschlag():
@@ -1958,3 +1958,310 @@ def test_markenapi_pflichtteil_route(monkeypatch):
     assert ma.MarkenApi("https://vm/", "K").pflichtteil("a1", daten) == {"pflichtteil": {}, "stand": {}}
     assert gesehen[-1][:2] == ("https://vm/api/marke/arbeiter/a1/pflichtteil", "POST")
     assert json.loads(gesehen[-1][2]) == daten
+
+
+# --- Bild aus den Unterlagen als Logo (Unterlagen der Marke, 09.12.) ------------------
+
+UNT_BILD = "unt-" + "0123456789abcdef" * 2 + ".png"
+UNT_CHAT = {**CHAT, "kontext": {"anhaenge": [{"name": UNT_BILD, "art": "bild"}]}}
+
+
+class NurImAuftrag(Api):
+    """Wie api.marke._unterlage_ausliefern: eine Unterlage gibt es nur im Auftrag, der sie als Anhang traegt (a1);
+    das Uebernehmen ist ein eigener Auftrag ohne Anhaenge. Medien der Firma gibt es immer."""
+
+    def medium(self, aid, name):
+        self.log.append(("medium", aid, name))
+        if name == UNT_BILD and aid != "a1":
+            return None
+        return self.medien.get(name)
+
+
+@pytest.mark.parametrize("antwort", [
+    {**VORSCHLAG, "logo": "anhang:" + UNT_BILD},
+    {**VORSCHLAG, "logo": "anhang:" + UNT_BILD, "logo_bearbeiten": {**LB, "quelle": "anhang:" + UNT_BILD}},
+], ids=["logo", "logo_bearbeiten"])
+def test_bild_aus_den_unterlagen_als_logo_laesst_sich_uebernehmen(wurzel, antwort):
+    karte = _karte()
+    namen = ["marke-radhaus-logo-a.png", "marke-radhaus-logo-b.png", "marke-radhaus-logo-c.png"]
+    api = NurImAuftrag(dict(UNT_CHAT), medien={UNT_BILD: karte}, logo_name=list(namen))
+    assert _lauf(api, Fragen(_antwort(antwort))) == "fertig"
+    v = api.aufrufe("vorschlag")[0][2]["vorschlag"]
+    # der Vorschlag nennt nur Medien der Firma, nie den Namen der Unterlage (den gibt es beim Uebernehmen nicht)
+    assert not any("unt-" in str(v.get(k)) for k in ("logo", "logo_dunkel", "logo_original")), v
+    assert v["logo"] in namen and api.aufrufe("logo")[0][2] in (karte, ma.logo_bearbeiten.als_png(karte))
+    # Uebernehmen: eigener Auftrag ohne Anhaenge, das Logo kommt aus den Medien der Firma
+    medien = {n: karte for n in namen if n in (v.get("logo"), v.get("logo_dunkel"))}
+    weiter = NurImAuftrag(_uebernehmen(v), medien={**medien, UNT_BILD: karte})
+    assert _lauf(weiter, Fragen()) == "fertig", weiter.aufrufe("zurueck")
+    assert mp.lesen(str(wurzel), "radhaus", "Radhaus").logo_pfad
+
+
+class BildNichtLadbar(Api):
+    """Die Unterlage kommt fuer das Gespraech mit dem Modell an (erster Abruf), laesst sich fuer das Logo aber nicht
+    mehr holen: die API wirft oder gibt nichts."""
+
+    def __init__(self, *a, fehler=None, **kw):
+        super().__init__(*a, **kw)
+        self.fehler = fehler
+
+    def medium(self, aid, name):
+        self.log.append(("medium", aid, name))
+        if len(self.aufrufe("medium")) == 1:
+            return self.medien.get(name)
+        if self.fehler is not None:
+            raise self.fehler
+        return None
+
+
+@pytest.mark.parametrize("fehler", [None, ma.ApiFehler(404, "Unbekannte Datei"), OSError("netz"), ValueError("json")],
+                         ids=["leer", "api", "netz", "json"])
+def test_bild_aus_den_unterlagen_nicht_ladbar_vorschlag_ohne_logo(fehler):
+    api = BildNichtLadbar(dict(UNT_CHAT), medien={UNT_BILD: _karte()}, fehler=fehler)
+    assert _lauf(api, Fragen(_antwort({**VORSCHLAG, "logo": "anhang:" + UNT_BILD}))) == "fertig"
+    assert api.aufrufe("medium") == [("medium", "a1", UNT_BILD)] * 2 and api.aufrufe("logo") == []
+    (_, aid, daten), = api.aufrufe("vorschlag")
+    assert aid == "a1" and daten["vorschlag"].get("logo") is None              # gespeichert, nur ohne Logo
+    assert daten["vorschlag"]["akzent"] == VORSCHLAG["akzent"]
+    assert ma.UNTERLAGE_LOGO_NICHT + "Bild nicht ladbar – ohne Logo vorgeschlagen." in daten["hinweise"]
+    assert not any(UNT_BILD in h for h in daten["hinweise"])                    # der Plattenname bleibt innen
+
+
+class LogoAbgelehnt(Api):
+    """api.logo lehnt ab (die VM nimmt das Bild nicht als Logo)."""
+
+    def __init__(self, *a, fehler, **kw):
+        super().__init__(*a, **kw)
+        self.fehler = fehler
+
+    def logo(self, aid, roh, typ):
+        self.log.append(("logo", aid, roh, typ))
+        raise self.fehler
+
+
+def test_bild_aus_den_unterlagen_als_logo_abgelehnt_vorschlag_ohne_logo():
+    karte = _karte()
+    api = LogoAbgelehnt(dict(UNT_CHAT), medien={UNT_BILD: karte}, fehler=ma.ApiFehler(422, "Bild zu klein"))
+    assert _lauf(api, Fragen(_antwort({**VORSCHLAG, "logo": "anhang:" + UNT_BILD}))) == "fertig"
+    assert len(api.aufrufe("logo")) == 1 and api.aufrufe("logo")[0][2] == karte
+    (_, _, daten), = api.aufrufe("vorschlag")
+    assert daten["vorschlag"].get("logo") is None
+    assert ma.UNTERLAGE_LOGO_NICHT + "Bild zu klein" in daten["hinweise"]
+
+
+def test_bild_aus_den_unterlagen_als_logo_auftrag_nicht_mehr_in_arbeit_bricht_ab():
+    """Nur der Fehler "Auftrag nicht in Arbeit" geht weiter: dann gehoert der Auftrag nicht mehr uns, es wird nichts
+    mehr abgelegt."""
+    api = LogoAbgelehnt(dict(UNT_CHAT), medien={UNT_BILD: _karte()},
+                        fehler=ma.ApiFehler(409, "Auftrag nicht in Arbeit"))
+    assert _lauf(api, Fragen(_antwort({**VORSCHLAG, "logo": "anhang:" + UNT_BILD}))) == "fehler"
+    assert len(api.aufrufe("logo")) == 1 and api.aufrufe("vorschlag") == []
+
+
+def test_name_der_unterlagen_gleich_wie_die_ablage():
+    from spaces.marketing.api import unterlagen_ablage
+    assert ma._UNTERLAGE.pattern == unterlagen_ablage.NAME.pattern
+
+
+# --- Einrichtung wertet mitgegebene Unterlagen aus (Markenseite Stufe 3, 09.12.) ---------------
+
+BL_IMPRESSUM = "Beispiel Blumenladen GmbH, Musterweg 1, 12345 Musterstadt"
+UNT_TEXT = "unt-" + "fedcba9876543210" * 2 + ".txt"
+UNT_TEXT_2 = "unt-" + "00112233445566778899aabbccddeeff" + ".txt"
+UNT_TITEL = "Leitfaden Blumenladen"
+LEITFADEN = f"Wir binden Sträuße aus der Region.\nImpressum\n{BL_IMPRESSUM}\nTelefon 0000 000000".encode()
+UNTERLAGEN_TEXT = "Lies diese Unterlagen und übernimm, was zur Marke gehört."    # wie api.marke.UNTERLAGEN_AUFTRAG
+NICHT_BELEGT = "nicht übernommen: steht weder in deiner Nachricht noch auf einer gelesenen Seite"
+NICHT_BELEGT_UNT = NICHT_BELEGT + " noch wörtlich in einer mitgegebenen Unterlage"
+
+
+def _mit_unterlagen(auftrag: dict, *anhaenge: dict) -> dict:
+    return {**auftrag, "kontext": {"anhaenge": list(anhaenge)}}
+
+
+def _leitfaden(name=UNT_TEXT, titel=UNT_TITEL) -> dict:
+    return {"name": name, "art": "dokument", "titel": titel}
+
+
+def test_einrichtung_impressum_aus_unterlage_gespeichert():
+    api = Api(_mit_unterlagen({**EINR, "nachricht": UNTERLAGEN_TEXT}, _leitfaden()), medien={UNT_TEXT: LEITFADEN})
+    fragen = Fragen(_einr_antwort(VORSCHLAG, pflichtteil={"impressum": BL_IMPRESSUM}))
+    assert _lauf(api, fragen) == "fertig"
+    assert BL_IMPRESSUM in _text(fragen)                    # das Modell hat den gelesenen Text gesehen
+    (_, aid, daten), = api.aufrufe("pflichtteil")
+    assert aid == "a1" and daten == {"pflichtteil": {"impressum": BL_IMPRESSUM}}
+
+
+def test_einrichtung_impressum_aus_zweiter_unterlage_und_startnachricht():
+    """Erste Runde mit Unterlagen (Startnachricht der API): die zweite Unterlage belegt das Impressum; der Titel einer
+    Unterlage ist kein Beleg, und die Vermittlerfrage bleibt offen."""
+    api = Api(_mit_unterlagen({**EINR, "nachricht": "Neue Marke einrichten: Beispiel Blumenladen"},
+                              _leitfaden(UNT_TEXT_2, "Preise"), _leitfaden()),
+              medien={UNT_TEXT_2: "Strauß klein 15 Euro".encode(), UNT_TEXT: LEITFADEN})
+    fragen = Fragen(_einr_antwort(pflichtteil={"impressum": BL_IMPRESSUM, "vermittlerangaben": UNT_TITEL},
+                                  vermittler=True))
+    assert _lauf(api, fragen) == "fertig"
+    (_, _, daten), = api.aufrufe("pflichtteil")
+    assert daten == {"pflichtteil": {"impressum": BL_IMPRESSUM}}
+    (_, _, fertig), = api.aufrufe("fertig")
+    assert "Vermittlerangaben " + NICHT_BELEGT_UNT in fertig["hinweise"]
+
+
+def test_einrichtung_umformuliertes_impressum_aus_unterlage_nicht_gespeichert():
+    api = Api(_mit_unterlagen({**EINR, "nachricht": UNTERLAGEN_TEXT}, _leitfaden()), medien={UNT_TEXT: LEITFADEN})
+    anders = "Beispiel Blumenladen GmbH, Musterweg 1 in 12345 Musterstadt"
+    assert _lauf(api, Fragen(_einr_antwort(pflichtteil={"impressum": anders}))) == "fertig"
+    assert api.aufrufe("pflichtteil") == []
+    (_, _, daten), = api.aufrufe("fertig")
+    # der Hinweis nennt die Unterlagen: ihr gelesener Text war in dieser Runde Beleg
+    assert "Impressum " + NICHT_BELEGT_UNT in daten["hinweise"]
+
+
+@pytest.mark.parametrize("anhang, medien", [
+    ({"name": "unt-" + "ab" * 16 + ".png", "art": "bild", "titel": "Visitenkarte"}, _png()),
+    ({"name": "unt-" + "cd" * 16 + ".pdf", "art": "dokument", "titel": "Visitenkarte"}, None),
+], ids=["bild", "pdf-seite-als-bild"])
+def test_einrichtung_impressum_nur_aus_bild_nicht_gespeichert(anhang, medien):
+    """Ein Bild (auch eine PDF-Seite ohne Textebene, die nur als Bild mitgeht) ist nie Beleg: das Modell mag das
+    Impressum darin lesen, gespeichert wird es nicht."""
+    api = Api(_mit_unterlagen({**EINR, "nachricht": UNTERLAGEN_TEXT}, anhang),
+              medien={anhang["name"]: medien if medien is not None else _karten_pdf()})
+    fragen = Fragen(_einr_antwort(pflichtteil={"impressum": BL_IMPRESSUM}))
+    assert _lauf(api, fragen) == "fertig"
+    assert any(t.get("type") == "image_url" for t in fragen.gesehen[0][1][0]["content"])
+    assert api.aufrufe("pflichtteil") == []
+    (_, _, daten), = api.aufrufe("fertig")
+    # kein gelesener Unterlagen-Text in dieser Runde: der bisherige Satz
+    assert "Impressum " + NICHT_BELEGT in daten["hinweise"]
+
+
+def test_einrichtung_abgeschnittener_teil_einer_unterlage_ist_kein_beleg():
+    """Nur der in dieser Runde gelesene Text zaehlt: steht das Impressum hinter der Grenze der Unterlagen
+    (unterlagen.MAX_ZEICHEN), hat das Modell es nie gesehen, und es ist kein Beleg."""
+    lang = ("Blumen " * 4000 + "Impressum " + BL_IMPRESSUM).encode()
+    api = Api(_mit_unterlagen({**EINR, "nachricht": UNTERLAGEN_TEXT}, _leitfaden()), medien={UNT_TEXT: lang})
+    fragen = Fragen(_einr_antwort(pflichtteil={"impressum": BL_IMPRESSUM}))
+    assert _lauf(api, fragen) == "fertig"
+    assert BL_IMPRESSUM not in _text(fragen)
+    assert api.aufrufe("pflichtteil") == []
+
+
+def test_einrichtung_vermittler_nie_aus_der_unterlagen_runde():
+    """Der feste Auftragstext der Unterlagen ist keine Antwort des Betreibers: die Vermittlerfrage bleibt offen."""
+    api = Api(_mit_unterlagen({**EINR, "nachricht": UNTERLAGEN_TEXT}, _leitfaden()), medien={UNT_TEXT: LEITFADEN})
+    assert _lauf(api, Fragen(_einr_antwort(vermittler=True))) == "fertig"
+    assert api.aufrufe("pflichtteil") == []
+    api = Api(_mit_unterlagen({**EINR, "nachricht": UNTERLAGEN_TEXT}, _leitfaden()), medien={UNT_TEXT: LEITFADEN})
+    assert _lauf(api, Fragen(_einr_antwort(pflichtteil={"impressum": BL_IMPRESSUM}, vermittler=False))) == "fertig"
+    (_, _, daten), = api.aufrufe("pflichtteil")
+    assert daten == {"pflichtteil": {"impressum": BL_IMPRESSUM}}
+    # Gegenprobe: eine gewoehnliche Antwort des Betreibers mit derselben Unterlage entscheidet sie
+    api = Api(_mit_unterlagen({**EINR, "nachricht": "Ja, wir vermitteln Versicherungen."}, _leitfaden()),
+              medien={UNT_TEXT: LEITFADEN})
+    assert _lauf(api, Fragen(_einr_antwort(vermittler=True))) == "fertig"
+    (_, _, daten), = api.aufrufe("pflichtteil")
+    assert daten == {"stand": {"vermittler": True}}
+
+
+def test_einrichtung_laengere_nachricht_mit_dem_unterlagen_satz_entscheidet_vermittler():
+    """Der Schutz vergleicht auf Gleichheit, nicht auf Enthaltensein: schreibt der Betreiber mehr als den festen
+    Satz, ist es seine Antwort, und die Vermittlerfrage gilt als beantwortet."""
+    nachricht = f"{UNTERLAGEN_TEXT} Und nein, wir vermitteln nichts."
+    api = Api(_mit_unterlagen({**EINR, "nachricht": nachricht}, _leitfaden()), medien={UNT_TEXT: LEITFADEN})
+    assert _lauf(api, Fragen(_einr_antwort(vermittler=False))) == "fertig"
+    (_, _, daten), = api.aufrufe("pflichtteil")
+    assert daten == {"stand": {"vermittler": False}}
+
+
+# --- feste Auftragstexte sind kein Beleg (Fix-Welle F1, 09.12.) ---
+
+def test_einrichtung_fester_unterlagen_satz_ist_kein_beleg():
+    """Den festen Auftragstext hat nicht der Betreiber geschrieben: ein Bruchstueck daraus ist nie eine Rechtsangabe,
+    weder als Impressum noch als Vermittlerangaben."""
+    api = Api(_mit_unterlagen({**EINR, "nachricht": UNTERLAGEN_TEXT}, _leitfaden(UNT_TEXT_2, "Preise")),
+              medien={UNT_TEXT_2: "Strauß klein 15 Euro".encode()})
+    fragen = Fragen(_einr_antwort(pflichtteil={"impressum": "Lies diese Unterlagen",
+                                               "vermittlerangaben": "was zur Marke gehört"}))
+    assert _lauf(api, fragen) == "fertig"
+    assert api.aufrufe("pflichtteil") == []
+    (_, _, fertig), = api.aufrufe("fertig")
+    assert "Impressum " + NICHT_BELEGT_UNT in fertig["hinweise"]
+    assert "Vermittlerangaben " + NICHT_BELEGT_UNT in fertig["hinweise"]
+
+
+def test_einrichtung_fester_unterlagen_satz_mit_leerraum_ist_kein_beleg():
+    api = Api(_mit_unterlagen({**EINR, "nachricht": f"  {UNTERLAGEN_TEXT}\n"}, _leitfaden(UNT_TEXT_2, "Preise")),
+              medien={UNT_TEXT_2: "Strauß klein 15 Euro".encode()})
+    assert _lauf(api, Fragen(_einr_antwort(pflichtteil={"impressum": "übernimm, was zur Marke"}))) == "fertig"
+    assert api.aufrufe("pflichtteil") == []
+
+
+def test_einrichtung_anfang_der_startnachricht_ist_kein_beleg():
+    """In der Startnachricht hat der Betreiber nur Name und Webseite getippt, nicht den Anfang der API."""
+    api = Api({**EINR, "nachricht": "Neue Marke einrichten: Beispiel Blumenladen"})
+    fragen = Fragen(_einr_antwort(pflichtteil={"impressum": "Neue Marke einrichten",
+                                               "vermittlerangaben": "Marke einrichten:"}))
+    assert _lauf(api, fragen) == "fertig"
+    assert api.aufrufe("pflichtteil") == []
+
+
+def test_einrichtung_name_aus_der_startnachricht_bleibt_beleg():
+    """Gegenprobe: der getippte Teil nach dem Anfang zaehlt weiter."""
+    api = Api({**EINR, "nachricht": "Neue Marke einrichten: Beispiel Blumenladen"})
+    assert _lauf(api, Fragen(_einr_antwort(pflichtteil={"impressum": "Beispiel Blumenladen"}))) == "fertig"
+    (_, _, daten), = api.aufrufe("pflichtteil")
+    assert daten == {"pflichtteil": {"impressum": "Beispiel Blumenladen"}}
+
+
+def test_einrichtung_impressum_vom_betreiber_getippt_bleibt_beleg():
+    api = Api({**EINR, "nachricht": f"Unser Impressum: {BL_IMPRESSUM}"})
+    assert _lauf(api, Fragen(_einr_antwort(pflichtteil={"impressum": BL_IMPRESSUM}))) == "fertig"
+    (_, _, daten), = api.aufrufe("pflichtteil")
+    assert daten == {"pflichtteil": {"impressum": BL_IMPRESSUM}}
+
+
+def test_einrichtung_unterlage_bleibt_beleg_im_festen_satz():
+    """Die Unterlage belegt weiter, auch wenn die Runde mit dem festen Satz lief; nur das Bruchstueck daraus nicht."""
+    api = Api(_mit_unterlagen({**EINR, "nachricht": UNTERLAGEN_TEXT}, _leitfaden()), medien={UNT_TEXT: LEITFADEN})
+    fragen = Fragen(_einr_antwort(pflichtteil={"impressum": BL_IMPRESSUM, "vermittlerangaben": "was zur Marke"}))
+    assert _lauf(api, fragen) == "fertig"
+    (_, _, daten), = api.aufrufe("pflichtteil")
+    assert daten == {"pflichtteil": {"impressum": BL_IMPRESSUM}}
+
+
+def test_aktive_marke_fester_unterlagen_satz_ist_kein_beleg():
+    """Auch im normalen Chat (091) ist der feste Satz keine Nachricht des Betreibers."""
+    api = Api(_mit_unterlagen({**AKTIV, "nachricht": UNTERLAGEN_TEXT}, _leitfaden()), medien={UNT_TEXT: LEITFADEN})
+    assert _lauf(api, Fragen(_einr_antwort(VORSCHLAG, pflichtteil={"impressum": "was zur Marke gehört"}))) == "fertig"
+    daten = _gesendet(api)
+    assert "pflichtteil" not in daten["vorschlag"]
+    assert "Impressum " + NICHT_BELEGT in daten["hinweise"]
+
+
+def test_aktive_marke_unterlage_ist_kein_beleg_wie_bisher():
+    """Ausserhalb der Einrichtung aendert sich nichts: im normalen Chat (091) belegen nur Nachricht und gelesene
+    Seiten."""
+    api = Api(_mit_unterlagen({**AKTIV, "nachricht": "Bitte übernimm das Impressum."}, _leitfaden()),
+              medien={UNT_TEXT: LEITFADEN})
+    assert _lauf(api, Fragen(_einr_antwort(VORSCHLAG, pflichtteil={"impressum": BL_IMPRESSUM}))) == "fertig"
+    daten = _gesendet(api)
+    assert "pflichtteil" not in daten["vorschlag"] and api.aufrufe("pflichtteil") == []
+    assert "Impressum " + NICHT_BELEGT in daten["hinweise"]          # der bisherige Satz, Unterlagen zaehlen hier nicht
+
+
+def test_einrichtung_unterlagen_nie_im_protokoll(caplog, capsys):
+    caplog.set_level("DEBUG")
+    auftrag = _mit_unterlagen({**EINR, "mandant": "blumen", "firma": "Beispiel Blumenladen",
+                               "nachricht": UNTERLAGEN_TEXT}, _leitfaden())
+    api = Api(auftrag, medien={UNT_TEXT: LEITFADEN})
+    assert _lauf(api, Fragen(_einr_antwort(pflichtteil={"impressum": BL_IMPRESSUM}))) == "fertig"
+    assert api.aufrufe("pflichtteil")
+    aus = capsys.readouterr()
+    protokoll = "\n".join([r.getMessage() for r in caplog.records] + [aus.out, aus.err]).lower()
+    for geheim in (UNT_TITEL, UNT_TEXT, "unt-", "Musterweg", "Sträuße", "blumen", "Blumenladen"):
+        assert geheim.lower() not in protokoll, geheim
+
+
+def test_unterlagen_auftrag_gleich_wie_die_api():
+    from spaces.marketing.api import marke
+    assert ma.einrichtung.UNTERLAGEN_AUFTRAG == marke.UNTERLAGEN_AUFTRAG == UNTERLAGEN_TEXT

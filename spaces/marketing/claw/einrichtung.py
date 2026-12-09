@@ -28,6 +28,9 @@ FELDER: dict[int, tuple[str, ...]] = {
 }
 
 START_NACHRICHT = "Neue Marke einrichten:"   # Anfang der ersten Runde, von der API (/marke_neu) geschrieben
+# Fester Auftragstext, mit dem die API Unterlagen der Marke zum Lesen gibt (wie api/marke.UNTERLAGEN_AUFTRAG; der
+# Arbeiter importiert die API nicht, ein Test haelt beide gleich). Wie die Startnachricht keine Antwort des Betreibers.
+UNTERLAGEN_AUFTRAG = "Lies diese Unterlagen und übernimm, was zur Marke gehört."
 ABMELDE_VORGABE ="Du bekommst diese Mail, weil du dich eingetragen hast. Abmelden: {abmeldelink}"
 _PLATZHALTER = "{abmeldelink}"
 _UEBERSPRINGBAR = (1, 3, 4, 5, 6)
@@ -130,8 +133,10 @@ def stand_text(s: dict, pflichtteil: dict | None = None, einrichtung_stand: dict
     return "\n".join(zeilen)
 
 
-def pflichtteil_pruefen(roh: object, belege: list[str]) -> tuple[dict, list[str]]:
-    """Uebernehmbare Pflichtfelder und Hinweise. Rechtsangaben nur, wenn sie in einem Beleg stehen."""
+def pflichtteil_pruefen(roh: object, belege: list[str], *, mit_unterlagen: bool = False) -> tuple[dict, list[str]]:
+    """Uebernehmbare Pflichtfelder und Hinweise. Rechtsangaben nur, wenn sie in einem Beleg stehen.
+    mit_unterlagen: unter den Belegen ist gelesener Text mitgegebener Unterlagen (Einrichtung); der Hinweis zu einer
+    verworfenen Rechtsangabe nennt sie dann. Ohne Angabe bleibt der Satz wie bisher (091)."""
     if not isinstance(roh, dict):
         return {}, ["Pflichtangaben nicht übernommen: erwartet ein Objekt mit impressum, abmelde_hinweis, "
                     "vermittlerangaben"]
@@ -154,5 +159,6 @@ def pflichtteil_pruefen(roh: object, belege: list[str]) -> tuple[dict, list[str]
             ergebnis[schluessel] = wert.strip()
         else:
             hinweise.append(f"{_ANZEIGE[schluessel]} nicht übernommen: steht weder in deiner Nachricht "
-                            "noch auf einer gelesenen Seite")
+                            "noch auf einer gelesenen Seite"
+                            + (" noch wörtlich in einer mitgegebenen Unterlage" if mit_unterlagen else ""))
     return ergebnis, hinweise

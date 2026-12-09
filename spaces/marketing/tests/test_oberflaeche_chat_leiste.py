@@ -247,7 +247,7 @@ def marken(d, monkeypatch):
     monkeypatch.setattr(daten, "marke_loeschen_vorschau", lambda mid: {
         "mandant": mid, "name": next(m["name"] for m in MARKEN if m["id"] == mid), "aktiv": True, "verteiler": False,
         "laeuft": False, "zahlen": {"inhalte": 1, "plan": 0, "kampagnen": 0, "reels": 0, "folgen": 0,
-                                    "lange_videos": 0, "vorlagen": 0, "auftraege_offen": 0}})
+                                    "lange_videos": 0, "vorlagen": 0, "unterlagen": 0, "auftraege_offen": 0}})
     monkeypatch.setattr(daten, "marke_loeschen", lambda mid, von: d["geloescht"].append(mid))
     return d
 

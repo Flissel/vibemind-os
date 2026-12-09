@@ -1903,7 +1903,7 @@ def test_marken_uebersicht_braucht_schluessel(umg):
 
 AUFGERAEUMT = [{"ok": True}]          # Antwort auf marketing._marke_aufraeumen (erste Abfrage der Vorschau)
 VORSCHAU_ZEILE = {"name": "Alpha GmbH", "aktiv": True, "inhalte": 0, "plan": 0, "kampagnen": 0, "reels": 0,
-                  "folgen": 0, "lange_videos": 0, "vorlagen": 0, "auftraege_offen": 0,
+                  "folgen": 0, "lange_videos": 0, "vorlagen": 0, "unterlagen": 0, "auftraege_offen": 0,
                   "verteiler": False, "laeuft": False}
 
 
@@ -1911,20 +1911,20 @@ def test_loeschen_vorschau_zaehlt(umg):
     f, _, c = umg
     f.antworten += [AUFGERAEUMT, [{"name": "Alpha GmbH", "aktiv": "t", "inhalte": "3", "plan": 2, "kampagnen": "1",
                                    "reels": 0, "folgen": "4", "lange_videos": "5", "vorlagen": "6",
-                                   "auftraege_offen": "7", "verteiler": "f", "laeuft": True}]]
+                                   "unterlagen": "8", "auftraege_offen": "7", "verteiler": "f", "laeuft": True}]]
     r = c.get("/api/pult/marke/loeschen/vorschau?mandant=alpha_gmbh", headers=H)
     assert r.status_code == 200, r.text
     j = r.json()
     assert j == {"mandant": "alpha_gmbh", "name": "Alpha GmbH", "aktiv": True,
                  "zahlen": {"inhalte": 3, "plan": 2, "kampagnen": 1, "reels": 0, "folgen": 4, "lange_videos": 5,
-                            "vorlagen": 6, "auftraege_offen": 7},
+                            "vorlagen": 6, "unterlagen": 8, "auftraege_offen": 7},
                  "verteiler": False, "laeuft": True}
     assert all(type(v) is int for v in j["zahlen"].values())
     assert type(j["aktiv"]) is bool and type(j["verteiler"]) is bool and type(j["laeuft"]) is bool
     sql = f.sql[1]
     assert len(f.sql) == 2 and "WHERE m.id = 'alpha_gmbh'" in sql
     for tabelle in ("inhalte", "kampagnen_plan", "kampagnen", "video_auftraege", "ton_auftraege", "video_werke",
-                    "newsletter_vorlagen", "layout_vorlagen"):
+                    "newsletter_vorlagen", "layout_vorlagen", "marken_unterlagen"):
         assert f"FROM marketing.{tabelle} " in sql, tabelle
     assert ("(SELECT count(*) FROM auftrag.auftraege WHERE mandant = 'alpha_gmbh' AND an = 'marketing'"
             in re.sub(r"\s+", " ", sql))
@@ -1944,12 +1944,36 @@ def test_loeschen_vorschau_unlesbarer_zaehler_503(umg, wert):
     assert r.status_code == 503 and r.json()["detail"] == "Marketing-Datenbank nicht erreichbar"
 
 
-def test_loeschen_vorschau_fehlender_zaehler_503(umg):
+@pytest.mark.parametrize("feld", ["auftraege_offen", "unterlagen"])
+def test_loeschen_vorschau_fehlender_zaehler_503(umg, feld):
     f, _, c = umg
-    zeile = {k: v for k, v in VORSCHAU_ZEILE.items() if k != "auftraege_offen"}
+    zeile = {k: v for k, v in VORSCHAU_ZEILE.items() if k != feld}
     f.antworten += [AUFGERAEUMT, [zeile]]
     r = c.get("/api/pult/marke/loeschen/vorschau?mandant=alpha_gmbh", headers=H)
     assert r.status_code == 503 and r.json()["detail"] == "Marketing-Datenbank nicht erreichbar"
+
+
+@pytest.mark.parametrize("wert", [None, "x", -1, True])
+def test_loeschen_vorschau_unterlagen_streng_wie_die_nachbarn(umg, wert):
+    f, _, c = umg
+    f.antworten += [AUFGERAEUMT, [{**VORSCHAU_ZEILE, "unterlagen": wert}]]
+    r = c.get("/api/pult/marke/loeschen/vorschau?mandant=alpha_gmbh", headers=H)
+    assert r.status_code == 503 and "zahlen" not in r.json()
+
+
+def test_loeschen_vorschau_zaehlt_die_unterlagen_die_die_loesch_funktion_loescht(umg):
+    """Die Vorschau zaehlt unter "unterlagen" genau die Zeilen, die die neueste pult_mandant_loeschen loescht und unter
+    demselben Schluessel zaehlt (108): gleiche Tabelle, gleiche Bedingung."""
+    f, _, c = umg
+    datei, rumpf = hoechste_loesch_migration()
+    sauber = _flach(_ohne_kommentare(rumpf))
+    assert ("DELETE FROM marketing.marken_unterlagen WHERE mandant = p_mandant; GET DIAGNOSTICS k = ROW_COUNT; "
+            "n := n || jsonb_build_object('unterlagen', k);") in sauber, datei
+    f.antworten += [AUFGERAEUMT, [{**VORSCHAU_ZEILE, "unterlagen": 2}]]
+    r = c.get("/api/pult/marke/loeschen/vorschau?mandant=alpha_gmbh", headers=H)
+    assert r.status_code == 200 and r.json()["zahlen"]["unterlagen"] == 2
+    assert ("(SELECT count(*) FROM marketing.marken_unterlagen WHERE mandant = 'alpha_gmbh') AS unterlagen"
+            in _flach(f.sql[1]))
 
 
 def test_marken_uebersicht_db_weg_503(umg):
