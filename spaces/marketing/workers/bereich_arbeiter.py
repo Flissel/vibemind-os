@@ -182,15 +182,22 @@ def ein_durchlauf(api, fragen=frage_chat, halten=chat_worker.halten) -> str:
     return "fertig"
 
 
-def bereich_schleife(api, ein, stopp: threading.Event, takt_s: float = chat_worker.TAKT_S) -> None:
-    """Eigene Schleife des Platzes "bereich" (wie wissen_schleife): eine Bitte zur Zeit ueber alle Firmen."""
+def bereich_schleife(api, ein, stopp: threading.Event, takt_s: float = chat_worker.TAKT_S, schritt=None) -> None:
+    """Eigene Schleife des Platzes "bereich" (wie wissen_schleife): eine Bitte zur Zeit ueber alle Firmen.
+    `schritt` ist der schleifenschritt des laufenden Chat-Diensts (main() gibt seinen eigenen mit): laeuft der Dienst
+    als `__main__`, ist `chat_worker` hier eine zweite Kopie mit eigenem STAND, den /health nicht zeigt. Ohne
+    `schritt` gilt chat_worker.schleifenschritt."""
+    if schritt is None:
+        schritt = chat_worker.schleifenschritt
     while not stopp.is_set():
-        chat_worker.schleifenschritt(api, ein, "bereich")
+        schritt(api, ein, "bereich")
         stopp.wait(takt_s)
 
 
-def bereich_starten(api, ein, stopp: threading.Event, takt_s: float = chat_worker.TAKT_S) -> threading.Thread:
+def bereich_starten(api, ein, stopp: threading.Event, takt_s: float = chat_worker.TAKT_S,
+                    schritt=None) -> threading.Thread:
     """Startet bereich_schleife als Daemon-Faden und gibt ihn zurueck."""
-    faden = threading.Thread(target=bereich_schleife, args=(api, ein, stopp, takt_s), name="bereich", daemon=True)
+    faden = threading.Thread(target=bereich_schleife, args=(api, ein, stopp, takt_s, schritt), name="bereich",
+                             daemon=True)
     faden.start()
     return faden

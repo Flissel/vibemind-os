@@ -3,6 +3,7 @@ halten sind Attrappen; der echte Arbeiter startet nie. Testdaten erfunden (Firme
 from __future__ import annotations
 
 import contextlib
+import importlib.util
 import json
 import logging
 import threading
@@ -313,6 +314,80 @@ def test_bereich_faden_laeuft_mit_eigenem_feld(monkeypatch):
     assert gerufen == [api] and cw.STAND["bereich"] == "leer"
 
 
+def _zweite_kopie():
+    """chat_worker.py noch einmal unter anderem Namen laden: die Rolle von `__main__` bei `python -m ...chat_worker`,
+    neben der Paket-Kopie, die bereich_arbeiter importiert (eigenes STAND, eigene Sperre)."""
+    spec = importlib.util.spec_from_file_location("chat_worker_als_main", cw.__file__)
+    kopie = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(kopie)
+    return kopie
+
+
+def test_main_als_zweite_kopie_zeigt_bereich_in_der_gesundheit(monkeypatch):
+    """Laeuft der Chat-Dienst als `__main__`, landet der Stand des Platzes "bereich" in dem STAND, den /health
+    dieser Kopie ausgibt, nicht in der Paket-Kopie. Kein Port, kein Netz: Server, Api und die anderen Faeden sind
+    Attrappen, nur der Bereichs-Faden laeuft echt."""
+    kopie = _zweite_kopie()
+    assert kopie is not cw and kopie.STAND is not cw.STAND
+    monkeypatch.setattr(cw, "STAND", {"letzter_lauf": None, "letztes_ergebnis": None})
+    monkeypatch.setattr(kopie, "umgebung_laden", lambda: None)
+    monkeypatch.setenv("MARKETING_BILD_URL", "https://vm.example")
+    monkeypatch.setenv("MARKETING_BILD_KEY", "k")
+
+    class Faden:
+        def join(self, timeout=None):
+            pass
+    monkeypatch.setattr(kopie, "marken_starten", lambda *a, **kw: Faden())
+    monkeypatch.setattr(kopie, "wissen_starten", lambda *a, **kw: Faden())
+    monkeypatch.setattr(kopie, "editor_starten", lambda *a, **kw: [Faden()])
+    monkeypatch.setattr(kopie, "HTTPServer", lambda *a, **kw: type("S", (), {"serve_forever": lambda self: None})())
+    monkeypatch.setattr(ba, "BittenApi", lambda basis, schluessel: Api(None))
+    gelaufen = threading.Event()
+
+    def ein(api):
+        gelaufen.set()
+        return "leer"
+    monkeypatch.setattr(ba, "ein_durchlauf", ein)
+
+    def warten(stopp):                # ein Schritt des Bereichs-Fadens, dann endet main (stopp, join)
+        assert gelaufen.wait(5)
+        for _ in range(500):
+            if "bereich" in kopie.STAND or "bereich" in cw.STAND:
+                return
+            stopp.wait(0.01)
+    monkeypatch.setattr(kopie, "_warten", warten)
+    kopie.main()
+    assert kopie.STAND.get("bereich") == "leer"
+    assert json.loads(kopie._stand_json())["bereich"] == "leer"
+    assert "bereich" not in cw.STAND
+
+
+def test_bereich_schleife_ohne_schritt_nimmt_den_des_chat_worker(monkeypatch):
+    """Ohne eigenen Schritt wie bisher: chat_worker.schleifenschritt schreibt das Feld "bereich"."""
+    monkeypatch.setattr(cw, "STAND", {"letzter_lauf": None, "letztes_ergebnis": None})
+    stopp = threading.Event()
+
+    def ein(api):
+        stopp.set()
+        return "fertig"
+    ba.bereich_schleife(object(), ein, stopp, takt_s=0.01)
+    assert cw.STAND["bereich"] == "fertig"
+
+
+def test_bereich_starten_mit_eigenem_schritt(monkeypatch):
+    monkeypatch.setattr(cw, "STAND", {"letzter_lauf": None, "letztes_ergebnis": None})
+    stopp, gerufen = threading.Event(), []
+
+    def schritt(api, ein, feld):
+        gerufen.append((api, ein, feld))
+        stopp.set()
+    api, ein = object(), (lambda a: pytest.fail("nur ueber den Schritt"))
+    faden = ba.bereich_starten(api, ein, stopp, takt_s=0.01, schritt=schritt)
+    faden.join(5)
+    assert not faden.is_alive() and faden.name == "bereich"
+    assert gerufen == [(api, ein, "bereich")] and "bereich" not in cw.STAND
+
+
 def test_main_startet_den_faden(monkeypatch):
     monkeypatch.setattr(cw, "umgebung_laden", lambda: None)
     monkeypatch.setenv("MARKETING_BILD_URL", "https://vm.example")
@@ -326,8 +401,9 @@ def test_main_startet_den_faden(monkeypatch):
         def join(self, timeout=None):
             self.gejoint = True
 
-    def bereich(api, ein, stopp, takt_s=cw.TAKT_S):
+    def bereich(api, ein, stopp, takt_s=cw.TAKT_S, schritt=None):
         gestartet["bereich"] = (api, ein, stopp, Faden())
+        gestartet["schritt"] = schritt
         return gestartet["bereich"][3]
 
     class Ende(Exception):
@@ -342,5 +418,5 @@ def test_main_startet_den_faden(monkeypatch):
         cw.main()
     api, ein, stopp, faden = gestartet["bereich"]
     assert isinstance(api, BittenApi) and api.basis == "https://vm.example" and api.schluessel == "k"
-    assert ein is ba.ein_durchlauf
+    assert ein is ba.ein_durchlauf and gestartet["schritt"] is cw.schleifenschritt
     assert stopp.is_set() and faden.gejoint
