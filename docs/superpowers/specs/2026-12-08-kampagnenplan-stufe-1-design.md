@@ -360,7 +360,7 @@ Mi 16.12.  Video       Kurzfilm aus der Backstube  Vorschlag
   dort offene Vorschläge (nachgereicht), steht zusätzlich „Offene Vorschläge bestätigen (n)“.
 - „Neu planen lassen“ klappt ein Feld auf: „Was soll anders werden?“ (freiwillig, geht in `wunsch`).
 - Steht ein `wunsch` an der Kampagne, zeigt der Steckbrief ihn als Zeile „Dein Wunsch“.
-- Leere ausgeschriebene Felder werden als „noch nicht ausgeschrieben“ gezeigt, nicht ausgelassen.
+- Leere ausgeschriebene Felder werden als „steht noch nicht fest“ gezeigt, nicht ausgelassen.
 - „Streichen“ setzt den Beitrag auf `abgesagt` (vorhandener Weg `plan_aendern`). Abgesagte Beiträge stehen
   ausgegraut am Ende.
 - „Bearbeiten“ je Beitrag: Datum, Titel, „sagt“ (Notiz), wie im Kalender.

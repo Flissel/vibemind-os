@@ -10,8 +10,9 @@ frei, und Geld kostet nur eine eigene Bestellung.
 Jeder Schritt prueft Zugang, CSRF und dass die Kampagne der gewaehlten Firma gehoert; eine unbekannte, fremde oder
 kaputte Kennung gibt 404. Aus Sales kommen nur Zahlen, nie Namen. Kein Skript; Aufklappbares mit <details>.
 
-Meldungen nach einem Schritt stehen in der Adresse: feste Schluessel (?ok=...) oder ein Satz (Ablehnung der
-Datenbank oder eigene Pruefung) mit einer Marke. Die Marke ist ein HMAC ueber Kennung und Satz mit einem Schluessel,
+Meldungen nach einem Schritt stehen in der Adresse: feste Schluessel (?ok=..., ?fehler=... fuer die Saetze der
+Datenbank aus DB_SAETZE, die hier in eigenen Worten stehen) oder ein anderer Satz (Ablehnung der Datenbank oder
+eigene Pruefung) mit einer Marke. Die Marke ist ein HMAC ueber Kennung und Satz mit einem Schluessel,
 der nur auf dem Server aus MARKETING_UI_KEY abgeleitet wird (eigener Zweck, nicht die CSRF-Marke, die in jedem
 Formular steht). Sie verhindert, dass jemand ohne diesen Schluessel einen eigenen Satz auf die Seite legt, und dass
 ein echter Satz auf der Seite einer anderen Kampagne erscheint. Sie verhindert nicht, dass ein echter Satz derselben
@@ -44,7 +45,12 @@ STUFEN_NAMEN = {s: f"stufe_{s}" for s in STUFEN}
 VORBEI = ("abgeschlossen", "abgesagt")
 MELDUNGEN = ("bestaetigt", "abgelehnt", "neu_planen", "gespeichert", "unveraendert", "beitrag", "geaendert",
              "k_geaendert")
+# Saetze der Datenbank, die eine Person hier erreichen: Satzanfang -> Schluessel (?fehler=..., Text f_db_...)
+DB_SAETZE = {"Zeitraum schliesst Beitraege aus": "zeitraum", "Kampagne ist abgeschlossen oder abgesagt": "vorbei",
+             "Kampagne ist nicht in Planung": "nicht_in_planung", "Datum liegt in der Vergangenheit": "vergangen"}
+NOCH_IM_KALENDER = ("geplant", "verschoben")       # bestaetigte Beitraege, die ein Ablehnen nicht absagt
 SATZ_MAX = 300
+FORM_GRENZE = 16 * 1024    # "Kampagne bearbeiten" schickt alle Felder mit; ein Umlaut kostet kodiert 6 Bytes
 
 TEXTE = {
     "de": {
@@ -58,8 +64,8 @@ TEXTE = {
         "absagen": "Absagen",
         "nichts_raus": "Bestätigen versendet nichts und bestellt nichts.",
         "was_anders": "Was soll anders werden?",
-        "nicht_ausgeschrieben": "noch nicht ausgeschrieben",
-        "zahlen": "{k} Kontakte, davon {n} mit Newsletter-Einwilligung, {o} ohne",
+        "nicht_ausgeschrieben": "steht noch nicht fest",
+        "zahlen": "Kontakte: {k} · mit Newsletter-Einwilligung: {n} · ohne: {o}",
         "keine_zahlen": "Für diese Firma liegen keine Zahlen aus Sales vor.",
         "sagt": "sagt:",
         "streichen": "Streichen",
@@ -85,8 +91,9 @@ TEXTE = {
         "f_stufen": "Stufen",
         "f_art_kontakt": "Art der Kontakte",
         "nur_sales": "Stufen und Art gelten nur für die Zielgruppe „Sales-Kontakte“.",
-        "m_bestaetigt": "Kampagne bestätigt. Neu fest geplant: {n} Beiträge.",
-        "m_abgelehnt": "Kampagne abgesagt. Davon wird nichts umgesetzt.",
+        "m_bestaetigt": "Kampagne bestätigt. Neu fest geplante Beiträge: {n}.",
+        "m_abgelehnt": "Kampagne abgesagt. Offene Vorschläge sind gestrichen; schon bestätigte Beiträge stehen "
+                       "weiter im Kalender.",
         "m_neu_planen": "Der Agent plant die Kampagne neu. Offene Vorschläge sind gestrichen.",
         "m_gespeichert": "Kampagne gespeichert.",
         "m_unveraendert": "Nichts geändert.",
@@ -100,6 +107,12 @@ TEXTE = {
         "f_anlass_laenge": "Der Anlass darf höchstens {max} Zeichen haben.",
         "f_art_kontakt_ungueltig": "Bitte eine Art der Kontakte wählen.",
         "f_im_zeitraum": "Das Datum liegt nicht im Zeitraum der Kampagne.",
+        "f_db_zeitraum": "Im neuen Zeitraum haben nicht alle Beiträge Platz. Verschieb oder streich sie zuerst.",
+        "f_db_vorbei": "Diese Kampagne ist schon abgeschlossen oder abgesagt.",
+        "f_db_nicht_in_planung": "Diese Kampagne wird gerade nicht geplant.",
+        "f_db_vergangen": "Das Datum liegt in der Vergangenheit.",
+        "noch_im_kalender": "Bestätigte Beiträge stehen noch im Kalender: {n}. Dort kannst du sie einzeln absagen.",
+        "zum_kalender": "Zum Kalender",
     },
     "en": {
         "titel": "Campaign",
@@ -112,15 +125,15 @@ TEXTE = {
         "absagen": "Cancel campaign",
         "nichts_raus": "Confirming sends nothing and orders nothing.",
         "was_anders": "What should change?",
-        "nicht_ausgeschrieben": "not written out yet",
-        "zahlen": "{k} contacts, {n} of them with newsletter consent, {o} without",
+        "nicht_ausgeschrieben": "not filled in yet",
+        "zahlen": "Contacts: {k} · with newsletter consent: {n} · without: {o}",
         "keine_zahlen": "There are no numbers from Sales for this company.",
         "sagt": "says:",
         "streichen": "Remove",
         "offene_bestaetigen": "Confirm open suggestions ({n})",
         "dein_wunsch": "Your wish",
         "nicht_warten": "Don't wait: confirm as is",
-        "laeuft": "It's running now",
+        "laeuft": "Mark as running",
         "abschliessen": "Finish",
         "kernbotschaft": "Core message", "anlass": "Occasion", "ziel": "Goal", "zielgruppe": "Audience",
         "kanaele": "Channels",
@@ -139,8 +152,9 @@ TEXTE = {
         "f_stufen": "Stages",
         "f_art_kontakt": "Kind of contacts",
         "nur_sales": "Stages and kind only apply to the audience “Sales contacts”.",
-        "m_bestaetigt": "Campaign confirmed. Newly planned: {n} items.",
-        "m_abgelehnt": "Campaign cancelled. None of it will be carried out.",
+        "m_bestaetigt": "Campaign confirmed. Newly planned items: {n}.",
+        "m_abgelehnt": "Campaign cancelled. Open suggestions were removed; items you already confirmed stay in the "
+                       "calendar.",
         "m_neu_planen": "The agent is planning the campaign again. Open suggestions were removed.",
         "m_gespeichert": "Campaign saved.",
         "m_unveraendert": "Nothing changed.",
@@ -154,6 +168,12 @@ TEXTE = {
         "f_anlass_laenge": "The occasion may have at most {max} characters.",
         "f_art_kontakt_ungueltig": "Please choose a kind of contacts.",
         "f_im_zeitraum": "The date is not within the campaign period.",
+        "f_db_zeitraum": "Not all items fit into the new period. Move or remove them first.",
+        "f_db_vorbei": "This campaign is already finished or cancelled.",
+        "f_db_nicht_in_planung": "This campaign is not being planned right now.",
+        "f_db_vergangen": "The date is in the past.",
+        "noch_im_kalender": "Confirmed items still in the calendar: {n}. You can cancel them there one by one.",
+        "zum_kalender": "Go to the calendar",
     },
 }
 
@@ -207,7 +227,8 @@ def _text_von(kp: dict, feld: str) -> str:
 
 
 def _gehoert(kp, firma) -> bool:
-    return isinstance(kp, dict) and kp.get("mandant") in (None, firma)
+    """Fail closed: ohne mandant gehoert die Kampagne niemandem."""
+    return isinstance(kp, dict) and kp.get("mandant") == firma
 
 
 # --- Seite ---------------------------------------------------------------------------------------
@@ -233,6 +254,9 @@ def _meldung(k: Kontext, kid: str) -> str:
     erwartet = _marke(kid, satz) if satz and len(satz) <= SATZ_MAX else ""
     if erwartet and hmac.compare_digest(marke.encode("utf-8", errors="replace"), erwartet.encode("utf-8")):
         return f'<p class="fehler">{e(satz)}</p>'
+    fehler = q.get("fehler")
+    if fehler in DB_SAETZE.values():
+        return f'<p class="fehler">{e(k.t(TEXTE, "f_db_" + fehler))}</p>'
     ok = q.get("ok")
     if ok not in MELDUNGEN:
         return ""
@@ -316,6 +340,18 @@ def entscheidung_html(k: Kontext, kp: dict, kid: str) -> str:
         return ""
     teile[0] = f'<div class="kp-knoepfe">{teile[0]}</div>'
     return ("".join(teile) + f'<p class="meta">{e(k.t(TEXTE, "nichts_raus"))}</p>')
+
+
+def noch_im_kalender_html(k: Kontext, kp: dict) -> str:
+    """Auf einer abgesagten Kampagne: bestaetigte Beitraege bleiben im Kalender (Ablehnen sagt nur Vorschlaege
+    ab). Ein Verweis fuehrt in den Monat des ersten davon; abgesagt wird dort, einzeln."""
+    bleiben = [b for b in kp.get("beitraege") or [] if isinstance(b, dict) and b.get("status") in NOCH_IM_KALENDER]
+    if not bleiben:
+        return ""
+    tage = sorted(d for d in (_plan._tag(b.get("datum")) for b in bleiben) if d is not None)
+    ziel = _plan.pfad(tage[0].replace(day=1), None, False) if tage else _plan.SEITE
+    return (f'<p>{e(k.t(TEXTE, "noch_im_kalender", n=len(bleiben)))} '
+            f'<a href="{e(ziel)}">{e(k.t(TEXTE, "zum_kalender"))}</a></p>')
 
 
 def _beitrag_formulare(k: Kontext, b: dict, kid: str, d: date) -> str:
@@ -438,6 +474,7 @@ async def bauen(k: Kontext, kid: str | None = None) -> tuple[str, str]:
     rumpf = (_meldung(k, kid) + f'<p><a href="{_plan.SEITE}">{e(k.t(TEXTE, "zurueck"))}</a></p>'
              f'<p>{_chip(k, st)}</p>' + steckbrief_html(k, kp, zahlen)
              + (entscheidung_html(k, kp, kid) if offen else "")
+             + (noch_im_kalender_html(k, kp) if st == "abgesagt" else "")
              + beitraege_html(k, kp, kid, offen)
              + (neuer_beitrag_html(k, kp, kid) + bearbeiten_html(k, kp, kid) if offen else ""))
     return str(kp.get("name") or "") or k.t(TEXTE, "titel"), rumpf
@@ -461,9 +498,11 @@ def _weg(s: str) -> Response:
     return huelle.fehlerseite(s, 404, huelle.t(s, "f_unbekannt_titel"), tx(s, "f_weg"))
 
 
-def _zurueck(kid: str, ok: str = "", satz: str = "", n: int | None = None) -> RedirectResponse:
-    """Zurueck auf die Seite der Kampagne, mit fester Meldung oder einem Satz (mit Marke)."""
+def _zurueck(kid: str, ok: str = "", satz: str = "", n: int | None = None, fehler: str = "") -> RedirectResponse:
+    """Zurueck auf die Seite der Kampagne, mit fester Meldung (ok, fehler) oder einem Satz (mit Marke)."""
     q: list[tuple[str, str]] = [("ok", ok)] if ok else []
+    if fehler:
+        q.append(("fehler", fehler))
     if n is not None:
         q.append(("n", str(n)))
     marke = _marke(kid, satz[:SATZ_MAX]) if satz else ""
@@ -473,15 +512,19 @@ def _zurueck(kid: str, ok: str = "", satz: str = "", n: int | None = None) -> Re
 
 
 def _daten_fehler(s: str, kid: str, f: daten.DatenFehler) -> Response:
-    """Eine Ablehnung der API (409 oder 422, ein Satz) wird Meldung auf der Seite; sonst die Fehlerseite."""
+    """Eine Ablehnung der API (409 oder 422, ein Satz) wird Meldung auf der Seite; sonst die Fehlerseite. Die Saetze
+    aus DB_SAETZE gehen als fester Schluessel, alle anderen wie bisher mit Marke."""
     if f.art == "abgelehnt" and f.grund:
+        for anfang, schluessel in DB_SAETZE.items():
+            if f.grund.startswith(anfang):
+                return _zurueck(kid, fehler=schluessel)
         return _zurueck(kid, satz=f.grund)
     return huelle.daten_fehlerseite(s, f)
 
 
 async def _anfang(request: Request) -> tuple[Response | None, str, dict, str, str, dict]:
     """Zugang, CSRF, Firma und dass die Kampagne der Firma gehoert (sonst 404), vor jedem Schreiben."""
-    fehler, s, form, firma = await huelle.formular_mit_firma(request)
+    fehler, s, form, firma = await huelle.formular_mit_firma(request, FORM_GRENZE)
     if fehler is not None:
         return fehler, s, form, "", "", {}
     kid = str(request.path_params.get("kid") or "")
@@ -506,12 +549,14 @@ def _text(roh, s: str, hoechstens: int, fehler: str, einzeilig: bool) -> str:
 
 
 async def entscheiden(request: Request) -> Response:
-    fehler, s, form, firma, kid, _kp = await _anfang(request)
+    fehler, s, form, firma, kid, kp = await _anfang(request)
     if fehler is not None:
         return fehler
     wahl = str(form.get("wahl") or "")
     if wahl not in WAHLEN:
         return _zurueck(kid, satz=tx(s, "f_wahl"))
+    if wahl == "ablehnen" and kp.get("status") == "abgesagt":
+        return _zurueck(kid, "abgelehnt")         # zweiter Klick: schon getan, was gewollt war
     try:
         wunsch = _text(form.get("wunsch"), s, WUNSCH_MAX, "f_wunsch_laenge", False) if wahl == "neu_planen" else ""
     except _plan.Abgelehnt as f:

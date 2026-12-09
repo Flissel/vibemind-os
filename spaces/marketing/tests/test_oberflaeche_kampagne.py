@@ -169,7 +169,7 @@ def test_seite_vorschlag_wie_im_bild(c, a):
                   "Kontakte aus Sales: kontaktiert, geantwortet (alle Arten)", "Kanäle",
                   "Newsletter · Video · Sales"):
         assert html.escape(zeile, quote=False) in t, zeile
-    assert "84 Kontakte, davon 51 mit Newsletter-Einwilligung, 33 ohne" in t
+    assert "Kontakte: 84 · mit Newsletter-Einwilligung: 51 · ohne: 33" in t
     assert a.aufruf("zielgruppe_zahlen") == ("zielgruppe_zahlen", "probe_103", ["contacted", "replied"], "alle")
     assert 'value="bestaetigen">Kampagne bestätigen</button>' in t
     assert 'value="ablehnen" class="leise">Ablehnen</button>' in t
@@ -264,12 +264,12 @@ def test_wunsch_steht_im_steckbrief(c, a):
 # --- Altbestand und Zahlen (Review Focus 2 und 5) -----------------------------------------------
 
 @pytest.mark.parametrize("filt", [{"beziehung": "kunde"}, {}, None, "kaputt"])
-def test_altbestand_noch_nicht_ausgeschrieben_alle_stufen(c, a, filt):
+def test_altbestand_steht_noch_nicht_fest_alle_stufen(c, a, filt):
     a.kp = winteraktion(kernbotschaft="", anlass="", ziel="", kanaele=[], beitraege=[])
     a.kp["filter"] = filt
     r = c.get(SEITE, headers=H)
     assert r.status_code == 200
-    assert r.text.count("noch nicht ausgeschrieben") == 4
+    assert r.text.count("steht noch nicht fest") == 4
     assert "Kontakte aus Sales: alle Stufen (alle Arten)" in r.text
     assert a.aufruf("zielgruppe_zahlen") == ("zielgruppe_zahlen", "probe_103", [], "alle")
     assert "Noch keine Beiträge." in r.text
@@ -281,7 +281,8 @@ def test_zahlen_nicht_lesbar(c, a, zahlen):
     a.zahlen = zahlen
     r = c.get(SEITE, headers=H)
     assert r.status_code == 200
-    assert "Für diese Firma liegen keine Zahlen aus Sales vor." in r.text and "Kontakte, davon" not in r.text
+    assert "Für diese Firma liegen keine Zahlen aus Sales vor." in r.text
+    assert "mit Newsletter-Einwilligung" not in r.text
 
 
 def test_zielgruppe_oeffentlich_ohne_zahlen(c, a):
@@ -317,6 +318,19 @@ def test_kampagne_einer_anderen_firma_ueber_cookie(c, a):
     assert c.get(f"{PLAN}/kampagne/{KB}", headers=H).status_code == 200
 
 
+@pytest.mark.parametrize("mandant", [None, "", "beispiel"])
+def test_kampagne_ohne_passende_firma_404(c, a, monkeypatch, mandant):
+    """Fail closed: eine Kampagne ohne (oder mit fremdem) mandant gehoert niemandem, auch wenn die Daten sie liefern."""
+    kp = {**winteraktion(), "mandant": mandant}
+    if mandant is None:
+        kp.pop("mandant")
+    monkeypatch.setattr(daten, "kampagne", lambda m, kid: copy.deepcopy(kp))
+    assert c.get(SEITE, headers=H).status_code == 404
+    assert _post(c, f"{SEITE}/entscheiden", {**_csrf(), "wahl": "bestaetigen"}).status_code == 404
+    assert a.nichts_geschrieben()
+    assert not kampagne._gehoert({"mandant": None}, "probe_103")
+
+
 def test_datenbank_weg_ist_keine_404(c, a):
     a.fehler["kampagne"] = daten.DatenFehler("nicht_erreichbar")
     r = c.get(SEITE, headers=H)
@@ -324,6 +338,7 @@ def test_datenbank_weg_ist_keine_404(c, a):
 
 
 def test_status_route_bleibt_erreichbar(c, a):
+    a.kp = winteraktion("geplant")          # nur geplant -> laeuft und laeuft -> abgeschlossen (A3)
     r = _post(c, f"{PLAN}/kampagne/status", {**_csrf(), "id": K1, "status": "laeuft"})
     assert r.status_code == 303 and a.aufruf("kampagne_status") == ("kampagne_status", K1, "laeuft")
 
@@ -376,9 +391,9 @@ def test_zweimal_bestaetigen(c, a):
     erst = _post(c, f"{SEITE}/entscheiden", {**_csrf(), "wahl": "bestaetigen"})
     zweit = _post(c, f"{SEITE}/entscheiden", {**_csrf(), "wahl": "bestaetigen"})
     assert erst.status_code == zweit.status_code == 303
-    assert "Neu fest geplant: 3 Beiträge" in c.get(erst.headers["location"], headers=H).text
+    assert "Neu fest geplante Beiträge: 3." in c.get(erst.headers["location"], headers=H).text
     seite = c.get(zweit.headers["location"], headers=H)
-    assert seite.status_code == 200 and "Neu fest geplant: 0 Beiträge" in seite.text
+    assert seite.status_code == 200 and "Neu fest geplante Beiträge: 0." in seite.text
     assert a.namen().count("kampagne_entscheiden") == 2
 
 
@@ -395,7 +410,95 @@ def test_entscheiden_stand_satz_als_meldung(c, a):
     assert r.status_code == 303 and r.headers["location"].startswith(kampagne.pfad(K1) + "?")
     seite = c.get(r.headers["location"], headers=H)
     assert seite.status_code == 200
-    assert '<p class="fehler">Kampagne ist abgeschlossen oder abgesagt</p>' in seite.text
+    assert '<p class="fehler">Diese Kampagne ist schon abgeschlossen oder abgesagt.</p>' in seite.text
+    assert "Kampagne ist abgeschlossen oder abgesagt" not in seite.text
+
+
+def test_entscheiden_anderer_satz_der_api_laeuft_signiert_durch(c, a):
+    a.fehler["kampagne_entscheiden"] = daten.DatenFehler("abgelehnt", "Wunsch zu lang")
+    r = _post(c, f"{SEITE}/entscheiden", {**_csrf(), "wahl": "neu_planen"})
+    assert "satz=" in r.headers["location"] and "marke=" in r.headers["location"]
+    assert '<p class="fehler">Wunsch zu lang</p>' in c.get(r.headers["location"], headers=H).text
+
+
+@pytest.mark.parametrize("weg, werte, satz, de, en", [
+    ("aendern", {"bis": "2026-12-05"}, "Zeitraum schliesst Beitraege aus",
+     "Im neuen Zeitraum haben nicht alle Beiträge Platz. Verschieb oder streich sie zuerst.",
+     "Not all items fit into the new period. Move or remove them first."),
+    ("beitrag", {"datum": "2026-12-12", "art": "post", "titel": "Gut"}, "Kampagne ist abgeschlossen oder abgesagt",
+     "Diese Kampagne ist schon abgeschlossen oder abgesagt.", "This campaign is already finished or cancelled."),
+    ("entscheiden", {"wahl": "bestaetigen"}, "Kampagne ist nicht in Planung",
+     "Diese Kampagne wird gerade nicht geplant.", "This campaign is not being planned right now."),
+    ("beitrag", {"datum": "2026-12-12", "art": "post", "titel": "Gut"}, "Datum liegt in der Vergangenheit",
+     "Das Datum liegt in der Vergangenheit.", "The date is in the past."),
+])
+def test_saetze_der_datenbank_in_eigenen_worten(c, a, weg, werte, satz, de, en):
+    """B6: Saetze, die eine Person wirklich erreicht, stehen in TEXTE (beide Sprachen) und gehen als fester
+    Schluessel durch die Adresse, nicht als freier Satz."""
+    funktion = {"aendern": "kampagne_aendern", "beitrag": "kampagne_beitrag", "entscheiden": "kampagne_entscheiden"}
+    a.fehler[funktion[weg]] = daten.DatenFehler("abgelehnt", satz)
+    form = {**_bearbeiten(c), **werte} if weg == "aendern" else {**_csrf(), **werte}
+    r = _post(c, f"{SEITE}/{weg}", form)
+    ort = r.headers["location"]
+    assert r.status_code == 303 and ort.startswith(kampagne.pfad(K1) + "?fehler=")
+    assert "satz=" not in ort and "marke=" not in ort
+    assert f'<p class="fehler">{html.escape(de, quote=False)}</p>' in c.get(ort, headers=H).text
+    englisch = _knoepfe(c.get(ort, headers=EN).text)
+    assert f'<p class="fehler">{html.escape(en, quote=False)}</p>' in englisch and satz not in englisch
+
+
+@pytest.mark.parametrize("schluessel", ["egal", "<b>", "weg", "f_db_vorbei"])
+def test_unbekannter_fehler_schluessel_zeigt_nichts(c, a, schluessel):
+    t = _knoepfe(c.get(f"{SEITE}?{urllib.parse.urlencode({'fehler': schluessel})}", headers=H).text)
+    assert 'class="fehler"' not in t
+
+
+def test_ablehnen_einer_schon_abgesagten_kampagne_ist_erfolg(c, a):
+    """B3: der zweite Klick auf Ablehnen/Absagen zeigt die Absage, keine rote Zeile, und ruft nichts."""
+    a.kp = winteraktion("abgesagt")
+    r = _post(c, f"{SEITE}/entscheiden", {**_csrf(), "wahl": "ablehnen"})
+    assert r.status_code == 303 and r.headers["location"] == f"{kampagne.pfad(K1)}?ok=abgelehnt"
+    assert "kampagne_entscheiden" not in a.namen()
+    t = _knoepfe(c.get(r.headers["location"], headers=H).text)
+    assert '<p class="erfolg">Kampagne abgesagt.' in t and 'class="fehler"' not in t
+    for wahl in ("bestaetigen", "neu_planen"):          # nur Ablehnen ist schon getan
+        _post(c, f"{SEITE}/entscheiden", {**_csrf(), "wahl": wahl})
+    assert a.namen().count("kampagne_entscheiden") == 2
+
+
+def test_absage_meldung_sagt_was_im_kalender_bleibt(c, a):
+    """A2: Ablehnen sagt nur Vorschlaege ab; bestaetigte Beitraege bleiben, und das sagt die Meldung."""
+    t = c.get(f"{SEITE}?ok=abgelehnt", headers=H).text
+    assert ("Kampagne abgesagt. Offene Vorschläge sind gestrichen; schon bestätigte Beiträge stehen weiter im "
+            "Kalender.") in t and "Davon wird nichts umgesetzt" not in t
+    t = c.get(f"{SEITE}?ok=abgelehnt", headers=EN).text
+    assert "Campaign cancelled. Open suggestions were removed; items you already confirmed stay in the calendar." in t
+
+
+def test_abgesagte_kampagne_nennt_bestaetigte_beitraege(c, a):
+    """A2: dauerhaft, nicht nur als Meldung; mit Verweis auf den Monat des ersten solchen Beitrags."""
+    a.kp = winteraktion("abgesagt")
+    a.kp["beitraege"][0]["status"] = "abgesagt"
+    a.kp["beitraege"][1]["status"] = "verschoben"
+    a.kp["beitraege"][2]["status"] = "geplant"
+    a.kp["beitraege"][2]["datum"] = "2027-01-08"
+    t = _knoepfe(c.get(SEITE, headers=H).text)
+    assert "Bestätigte Beiträge stehen noch im Kalender: 2. Dort kannst du sie einzeln absagen." in t
+    assert f'<a href="{PLAN}?monat=2026-12">Zum Kalender</a>' in t
+    assert "<form" not in t and "<button" not in t
+    t = _knoepfe(c.get(SEITE, headers=EN).text)
+    assert "Confirmed items still in the calendar: 2. You can cancel them there one by one." in t
+    assert ">Go to the calendar</a>" in t
+
+
+@pytest.mark.parametrize("status, beitrag", [("abgesagt", "vorschlag"), ("abgesagt", "erledigt"),
+                                             ("abgeschlossen", "geplant"), ("geplant", "geplant")])
+def test_ohne_bestaetigte_beitraege_einer_abgesagten_kampagne_kein_hinweis(c, a, status, beitrag):
+    a.kp = winteraktion(status)
+    for b in a.kp["beitraege"]:
+        b["status"] = beitrag
+    t = c.get(SEITE, headers=H).text
+    assert "stehen noch im Kalender" not in t and "Zum Kalender" not in t
 
 
 def test_entscheiden_datenbank_weg(c, a):
@@ -406,7 +509,7 @@ def test_entscheiden_datenbank_weg(c, a):
 
 def test_meldung_nur_mit_echter_marke(c, a):
     """Ein Satz in der Adresse erscheint nur, wenn die Seite ihn selbst dorthin gelegt hat."""
-    a.fehler["kampagne_entscheiden"] = daten.DatenFehler("abgelehnt", "Kampagne ist abgeschlossen oder abgesagt")
+    a.fehler["kampagne_entscheiden"] = daten.DatenFehler("abgelehnt", "Das Ende liegt vor dem Beginn")
     ort = _post(c, f"{SEITE}/entscheiden", {**_csrf(), "wahl": "bestaetigen"}).headers["location"]
     q = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(ort).query))
     gefaelscht = {**q, "satz": "Ruf diese Nummer an"}
@@ -415,7 +518,7 @@ def test_meldung_nur_mit_echter_marke(c, a):
     t = _knoepfe(c.get(f"{SEITE}?satz=Hallo", headers=H).text)
     assert "Hallo" not in t and 'class="fehler"' not in t
     t = _knoepfe(c.get(ort, headers=H).text)
-    assert '<p class="fehler">Kampagne ist abgeschlossen oder abgesagt</p>' in t
+    assert '<p class="fehler">Das Ende liegt vor dem Beginn</p>' in t
 
 
 def test_marke_aus_der_formularmarke_gilt_nicht(c, a):
@@ -431,14 +534,14 @@ def test_marke_aus_der_formularmarke_gilt_nicht(c, a):
 
 
 def test_echter_satz_gilt_nur_fuer_seine_kampagne(c, a):
-    a.fehler["kampagne_entscheiden"] = daten.DatenFehler("abgelehnt", "Kampagne ist abgeschlossen oder abgesagt")
+    a.fehler["kampagne_entscheiden"] = daten.DatenFehler("abgelehnt", "Das Ende liegt vor dem Beginn")
     ort = _post(c, f"{SEITE}/entscheiden", {**_csrf(), "wahl": "bestaetigen"}).headers["location"]
     abfrage = urllib.parse.urlsplit(ort).query
-    assert "Kampagne ist abgeschlossen" in _knoepfe(c.get(ort, headers=H).text)
+    assert "Das Ende liegt vor dem Beginn" in _knoepfe(c.get(ort, headers=H).text)
     c.cookies.set(huelle.COOKIE_FIRMA, "beispiel")
     r = c.get(f"{PLAN}/kampagne/{KB}?{abfrage}", headers=H)
     assert r.status_code == 200 and "Fremde Aktion" in r.text
-    assert "Kampagne ist abgeschlossen" not in _knoepfe(r.text) and 'class="fehler"' not in _knoepfe(r.text)
+    assert "Das Ende liegt vor dem Beginn" not in _knoepfe(r.text) and 'class="fehler"' not in _knoepfe(r.text)
 
 
 @pytest.mark.parametrize("ok, text", [("gespeichert", "Kampagne gespeichert."), ("unveraendert", "Nichts geändert."),
@@ -534,7 +637,19 @@ def test_bearbeiten_zeitraum_von_der_db_abgelehnt(c, a):
     a.fehler["kampagne_aendern"] = daten.DatenFehler("abgelehnt", "Zeitraum schliesst Beitraege aus")
     r = _post(c, f"{SEITE}/aendern", {**_bearbeiten(c), "bis": "2026-12-05"})
     assert r.status_code == 303 and a.aufruf("kampagne_aendern")[3] == {"bis": "2026-12-05"}
-    assert '<p class="fehler">Zeitraum schliesst Beitraege aus</p>' in c.get(r.headers["location"], headers=H).text
+    t = c.get(r.headers["location"], headers=H).text
+    assert '<p class="fehler">Im neuen Zeitraum haben nicht alle Beiträge Platz.' in t
+    assert "Zeitraum schliesst Beitraege aus" not in t
+
+
+def test_bearbeiten_langes_ziel_mit_umlauten(c, a):
+    """B1: das Formular schickt alle vorbefuellten Felder; mit 2000 Zeichen Umlauten ist es ueber 4 KiB."""
+    form = {**_bearbeiten(c), "ziel": "ä" * 2000}
+    assert len(urllib.parse.urlencode(form)) > huelle.FORM_MAX
+    r = _post(c, f"{SEITE}/aendern", form)
+    assert r.status_code == 303 and r.headers["location"] == f"{kampagne.pfad(K1)}?ok=gespeichert"
+    assert a.aufruf("kampagne_aendern")[3] == {"ziel": "ä" * 2000}
+    assert kampagne.FORM_GRENZE == 16 * 1024
 
 
 # --- Beitrag hinzufuegen -------------------------------------------------------------------------
@@ -572,7 +687,7 @@ def test_beitrag_db_lehnt_ab(c, a):
     a.fehler["kampagne_beitrag"] = daten.DatenFehler("abgelehnt", "Kampagne ist abgeschlossen oder abgesagt")
     r = _post(c, f"{SEITE}/beitrag", {**_csrf(), "datum": "2026-12-12", "art": "post", "titel": "Gut"})
     assert r.status_code == 303
-    assert "Kampagne ist abgeschlossen oder abgesagt" in c.get(r.headers["location"], headers=H).text
+    assert "Diese Kampagne ist schon abgeschlossen oder abgesagt." in c.get(r.headers["location"], headers=H).text
 
 
 # --- Rueckweg ueber plan.aendern und plan.kampagne_status -----------------------------------------
@@ -616,11 +731,19 @@ def test_englisch(c, a):
     t = _knoepfe(c.get(SEITE, headers=EN).text)
     assert "waiting for your yes" in t and "Confirm campaign" in t and "Have it planned again" in t
     assert "Confirming sends nothing and orders nothing." in t and "says:" in t
-    assert "84 contacts, 51 of them with newsletter consent, 33 without" in t
+    assert "Contacts: 84 · with newsletter consent: 51 · without: 33" in t
     assert "Contacts from Sales: contacted, replied (all kinds)" in t and "Thu 3 Dec 2026" in t
     for deutsch in ("Kampagne bestätigen", "Ablehnen", "Neu planen lassen", "Streichen", "sagt:", "Zurück zum Plan",
                     "Beitrag hinzufügen", "Kampagne bearbeiten"):
         assert deutsch not in t, deutsch
+
+
+def test_englisch_statusknoepfe_und_leere_felder(c, a):
+    a.kp = winteraktion("geplant", anlass="")
+    t = _knoepfe(c.get(SEITE, headers=EN).text)
+    assert ">Mark as running</button>" in t and "It's running now" not in t
+    assert "not filled in yet" in t and "not written out yet" not in t
+    assert ">Läuft jetzt</button>" in _knoepfe(c.get(SEITE, headers=H).text)
 
 
 def test_nichts_eingeschleust(c, a):
@@ -640,9 +763,12 @@ def test_woerterbuch():
             "nichts_raus": ("Bestätigen versendet nichts und bestellt nichts.",
                             "Confirming sends nothing and orders nothing."),
             "was_anders": ("Was soll anders werden?", "What should change?"),
-            "nicht_ausgeschrieben": ("noch nicht ausgeschrieben", "not written out yet"),
-            "zahlen": ("{k} Kontakte, davon {n} mit Newsletter-Einwilligung, {o} ohne",
-                       "{k} contacts, {n} of them with newsletter consent, {o} without"),
+            "nicht_ausgeschrieben": ("steht noch nicht fest", "not filled in yet"),
+            "laeuft": ("Läuft jetzt", "Mark as running"),
+            "zahlen": ("Kontakte: {k} · mit Newsletter-Einwilligung: {n} · ohne: {o}",
+                       "Contacts: {k} · with newsletter consent: {n} · without: {o}"),
+            "m_bestaetigt": ("Kampagne bestätigt. Neu fest geplante Beiträge: {n}.",
+                             "Campaign confirmed. Newly planned items: {n}."),
             "keine_zahlen": ("Für diese Firma liegen keine Zahlen aus Sales vor.",
                              "There are no numbers from Sales for this company."),
             "sagt": ("sagt:", "says:"), "streichen": ("Streichen", "Remove"),
@@ -748,6 +874,11 @@ def test_daten_schreiben(monkeypatch):
                         FalscheRoute(fehler=HTTPException(409, "Kampagne ist abgeschlossen oder abgesagt")))
     with pytest.raises(daten.DatenFehler) as f:
         daten.kampagne_entscheiden("probe_103", K1, "bestaetigen")
+    assert f.value.art == "abgelehnt" and f.value.grund == "Kampagne ist abgeschlossen oder abgesagt"
+    monkeypatch.setattr(api_kampagnen, "pult_aendern",            # B7: aendern gibt den Stand jetzt als 409
+                        FalscheRoute(fehler=HTTPException(409, "Kampagne ist abgeschlossen oder abgesagt")))
+    with pytest.raises(daten.DatenFehler) as f:
+        daten.kampagne_aendern("probe_103", K1, {"anlass": "Neu"})
     assert f.value.art == "abgelehnt" and f.value.grund == "Kampagne ist abgeschlossen oder abgesagt"
     monkeypatch.setattr(api_plan, "pult_anlegen", FalscheRoute({}))
     with pytest.raises(daten.DatenFehler):

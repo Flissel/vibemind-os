@@ -847,7 +847,8 @@ details.loeschen .anlegen { display: block; margin: 4px 0 0; }
 /* mk-kampagnenplan */
 dl.kp-steckbrief { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 6px 18px; max-width: 900px;
   margin: 12px 0 18px; } dl.kp-steckbrief dt { color: var(--leise); font-weight: 600; }
-dl.kp-steckbrief dd { margin: 0; white-space: pre-wrap; } .kp-offen { color: var(--still); font-style: italic; }
+dl.kp-steckbrief dd { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.kp-offen { color: var(--still); font-style: italic; } .kp-beitrag .kp-titel { overflow-wrap: anywhere; }
 .kp-knoepfe { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; } .kp-knoepfe .anlegen { margin: 8px 0 0; }
 .kp-beitraege { display: flex; flex-direction: column; gap: 8px; max-width: 900px; margin: 0 0 16px; }
 .kp-beitrag { background: var(--flaeche); border: 1px solid var(--linie-leise); border-radius: 12px; padding: 10px 14px; }
