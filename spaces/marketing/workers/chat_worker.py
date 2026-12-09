@@ -1507,8 +1507,10 @@ def main() -> None:
     stopp = threading.Event()
     faeden = [marken_starten(marke, abgleich, marken_arbeiter.ein_durchlauf, stopp),
               wissen_starten(marken_arbeiter.MarkenApi(basis, schluessel), wissen_arbeiter.ein_durchlauf, stopp),
+              # eigener schleifenschritt: als __main__ gestartet, haette bereich_arbeiter sonst den STAND einer
+              # zweiten Kopie dieses Moduls, den /health nicht zeigt
               bereich_arbeiter.bereich_starten(bereich_arbeiter.BittenApi(basis, schluessel),
-                                               bereich_arbeiter.ein_durchlauf, stopp),
+                                               bereich_arbeiter.ein_durchlauf, stopp, schritt=schleifenschritt),
               *editor_starten(api, ein_durchlauf, stopp)]
     try:
         _warten(stopp)

@@ -1688,8 +1688,8 @@ def test_main_startet_editor_plaetze_marke_und_wissen(monkeypatch):
     monkeypatch.setattr(cw, "wissen_starten", wissen)
     monkeypatch.setattr(cw, "editor_starten", editor)
 
-    def bereich(api, ein, stopp, takt_s=cw.TAKT_S):
-        gestartet["bereich"] = (api, ein, stopp, Faden("bereich"))
+    def bereich(api, ein, stopp, takt_s=cw.TAKT_S, schritt=None):
+        gestartet["bereich"] = (api, ein, stopp, Faden("bereich"), schritt)
         return gestartet["bereich"][3]
     from spaces.marketing.workers import bereich_arbeiter
     monkeypatch.setattr(bereich_arbeiter, "bereich_starten", bereich)
@@ -1705,6 +1705,7 @@ def test_main_startet_editor_plaetze_marke_und_wissen(monkeypatch):
     assert gestartet["marke"][3].gejoint and gestartet["wissen"][3].gejoint
     assert all(f.gejoint for f in gestartet["editor"][4])
     assert gestartet["bereich"][1] is bereich_arbeiter.ein_durchlauf and gestartet["bereich"][3].gejoint
+    assert gestartet["bereich"][4] is cw.schleifenschritt    # STAND des laufenden Diensts, nicht einer Modul-Kopie
 
 
 def test_drei_editor_plaetze_laufen_gleichzeitig(monkeypatch):
