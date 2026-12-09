@@ -11,7 +11,9 @@ Oeffnen/Fortsetzen/Abbrechen/Loeschen, oben "Neue Marke").
   Sprache.
 - Einrichtung (?einrichtung=<id>, angelegt ueber "Neue Marke" wie /marke_neu in Sales): Fortschritt der Schritte 1
   bis 6, das Profil ohne "Von Hand ändern" und die Leiste mit dem Einrichtungs-Assistenten; "Marke anlegen" setzt
-  sie aktiv (die DB prueft die Pflichtangaben), "Einrichtung abbrechen" loescht nichts und fuehrt in die Liste."""
+  sie aktiv (die DB prueft die Pflichtangaben), "Einrichtung abbrechen" loescht nichts und fuehrt in die Liste.
+  Seit Stufe 3 (09.12.) steht unter dem Kopf der Abschnitt "Unterlagen" der Einrichtung (marke_unterlagen), und
+  "Neue Marke" nimmt Dateien und einen Text gleich beim Anlegen (neu, mehrteilig)."""
 from __future__ import annotations
 
 import re
@@ -115,6 +117,20 @@ TEXTE = {
         "f_name": "Bitte einen Firmennamen angeben (höchstens {max} Zeichen).",
         "f_webseite": "Bitte eine Webseite mit https:// angeben oder das Feld leer lassen.",
         "f_einrichtung": "Diese Einrichtung läuft nicht mehr. Bitte die Seite neu laden.",
+        # Neue Marke mit Unterlagen (Stufe 3, 09.12.)
+        "n_unterlagen": "Unterlagen (freiwillig)",
+        "n_unterlagen_hinweis": "Gib gleich mit, was es zur Marke schon gibt: bis zu {anzahl} Dateien mit je bis zu "
+                                "{groesse} und einen Text mit höchstens {zeichen} Zeichen. Möglich sind PDF, Word "
+                                "(.docx), Folien (.pptx), Text und Bilder (PNG, JPG). Der Assistent liest zu Beginn "
+                                "bis zu {je_lauf} davon. Das alles geht auch später in der Einrichtung.",
+        "n_dateien": "Dateien",
+        "n_titel": "Titel des Textes (freiwillig)",
+        "n_text": "Text (freiwillig)",
+        "n_zu_gross": "Das ist zu viel auf einmal. Erlaubt sind höchstens {anzahl} Dateien mit je bis zu {groesse} "
+                      "und ein Text. Angelegt wurde nichts.",
+        "n_kaputt": "Das Formular kam nicht vollständig an. Angelegt wurde nichts. Bitte versuche es noch einmal.",
+        "n_zu_viele": "Höchstens {anzahl} Dateien auf einmal. Angelegt wurde nichts.",
+        "n_text_lang": "Der Text ist zu lang. Erlaubt sind höchstens {max} Zeichen. Angelegt wurde nichts.",
     },
     "en": {
         "titel": "Brand",
@@ -175,6 +191,19 @@ TEXTE = {
         "f_name": "Please enter a company name (at most {max} characters).",
         "f_webseite": "Please enter a website starting with https:// or leave the field empty.",
         "f_einrichtung": "This setup is no longer running. Please reload the page.",
+        "n_unterlagen": "Documents (optional)",
+        "n_unterlagen_hinweis": "Add what already exists about the brand right away: up to {anzahl} files of up to "
+                                "{groesse} each and one text of at most {zeichen} characters. PDF, Word (.docx), "
+                                "slides (.pptx), text and images (PNG, JPG) are possible. The assistant reads up to "
+                                "{je_lauf} of them at the start. You can also do all of this later in the setup.",
+        "n_dateien": "Files",
+        "n_titel": "Title of the text (optional)",
+        "n_text": "Text (optional)",
+        "n_zu_gross": "That is too much at once. At most {anzahl} files of up to {groesse} each and one text are "
+                      "allowed. Nothing was created.",
+        "n_kaputt": "The form did not arrive completely. Nothing was created. Please try again.",
+        "n_zu_viele": "At most {anzahl} files at once. Nothing was created.",
+        "n_text_lang": "The text is too long. At most {max} characters are allowed. Nothing was created.",
     },
 }
 
@@ -319,14 +348,28 @@ async def einrichtung_finden(wert: object) -> dict | None:
 
 
 def neue_marke_html(k: Kontext) -> str:
-    """Formular "Neue Marke"; seit 09.12. offen oben im Reiter "Alle Marken" statt aufklappbar."""
+    """Formular "Neue Marke"; seit 09.12. offen oben im Reiter "Alle Marken" statt aufklappbar. Seit Stufe 3
+    mehrteilig: freiwillig Dateien (mehrere) und ein eingefuegter Text mit Titel, die neu() gleich bei der
+    Einrichtung ablegt; die Grenzen im Hinweis kommen aus den Konstanten."""
+    from spaces.marketing.api import unterlagen_ablage
+    from spaces.marketing.api.oberflaeche import marke_unterlagen     # im Rumpf: marke_unterlagen importiert marke
+    grenzen = marke_unterlagen.neue_marke_grenzen(k.sprache)
     return (f'<section class="karte neue-marke" id="neue-marke"><h2>{e(k.t(TEXTE, "neue_marke"))}</h2>'
-            f'<form method="post" action="{SEITE}/neu" class="anlegen">{_csrf()}'
+            f'<form method="post" action="{SEITE}/neu" enctype="multipart/form-data" class="anlegen">{_csrf()}'
             f'<p class="meta">{e(k.t(TEXTE, "neue_marke_hinweis"))}</p>'
             f'<label><span>{e(k.t(TEXTE, "n_name"))}</span> '
             f'<input type="text" name="name" maxlength="{NAME_MAX}" required></label>'
             f'<label><span>{e(k.t(TEXTE, "n_webseite"))}</span> '
             f'<input type="url" name="webseite" maxlength="{WEBSEITE_MAX}" placeholder="https://…"></label>'
+            f'<fieldset class="neu-unterlagen"><legend>{e(k.t(TEXTE, "n_unterlagen"))}</legend>'
+            f'<p class="meta">{e(k.t(TEXTE, "n_unterlagen_hinweis", **grenzen))}</p>'
+            f'<label><span>{e(k.t(TEXTE, "n_dateien"))}</span> '
+            f'<input type="file" name="datei" multiple accept="{e(marke_unterlagen.ANNEHMEN)}"></label>'
+            f'<label><span>{e(k.t(TEXTE, "n_titel"))}</span> '
+            f'<input type="text" name="titel" maxlength="{marke_unterlagen.TITEL_MAX}"></label>'
+            f'<label><span>{e(k.t(TEXTE, "n_text"))}</span> '
+            f'<textarea name="text" rows="5" maxlength="{unterlagen_ablage.TEXT_MAX}"></textarea></label>'
+            f'</fieldset>'
             f'<p><button type="submit">{e(k.t(TEXTE, "n_starten"))}</button></p></form></section>')
 
 
@@ -461,8 +504,9 @@ async def bauen(k: Kontext) -> tuple[str, str]:
     from spaces.marketing.api.oberflaeche import assistent   # im Rumpf wie in entwuerfe
     reiter = ""
     if ein:
-        haupt = (einrichtung_kopf_html(k, d, eintrag) + "".join(stand) + vorschlag_html(k, d, ein)
-                 + profil_html(k, d))
+        # Unterlagen der Einrichtung (Stufe 3, 09.12.) gleich unter dem Kopf mit Fortschritt und Knoepfen
+        haupt = (einrichtung_kopf_html(k, d, eintrag) + await marke_unterlagen.abschnitt_html(k, ein)
+                 + "".join(stand) + vorschlag_html(k, d, ein) + profil_html(k, d))
     else:
         reiter, marken = await reiter_html(k, "diese")
         laufend = sum(1 for m in marken or [] if m.get("einrichtung") == "laeuft")  # Lesefehler: kein Hinweis
@@ -567,21 +611,95 @@ async def vorschlag(request: Request) -> Response:
 
 async def neu(request: Request) -> Response:
     """+ Neue Marke: derselbe Weg wie /marke_neu in Sales. Legt nur die Einrichtung an (inaktiv) und startet
-    die erste Runde des Assistenten; weiter geht es auf der Einrichtungs-Seite."""
+    die erste Runde des Assistenten; weiter geht es auf der Einrichtungs-Seite. Das Formular ist seit Stufe 3
+    mehrteilig (_neu_mit_unterlagen); das urlencodierte (ohne Datei) bleibt gueltig."""
+    if (request.headers.get("content-type") or "").partition(";")[0].strip().lower() == "multipart/form-data":
+        return await _neu_mit_unterlagen(request)
     fehler, s, form, _firma = await huelle.formular_mit_firma(request)
     if fehler is not None:
         return fehler
+    name, webseite, fehler = _name_und_webseite(s, form)
+    if fehler is not None:
+        return fehler
+    return await _neu_ohne_unterlagen(s, name, webseite)
+
+
+def _name_und_webseite(s: str, form: dict) -> tuple[str, str, Response | None]:
+    """Name (Leerraum zusammengefasst, 1 bis NAME_MAX Zeichen) und Webseite (leer oder http(s)://) wie bisher."""
     name = " ".join(str(form.get("name") or "").split())
     if not name or len(name) > NAME_MAX:
-        return huelle.abgelehnt(s, tx(s, "f_name", max=NAME_MAX))
+        return name, "", huelle.abgelehnt(s, tx(s, "f_name", max=NAME_MAX))
     webseite = str(form.get("webseite") or "").strip()
     if webseite and (len(webseite) > WEBSEITE_MAX or not _WEBSEITE.fullmatch(webseite)):
-        return huelle.abgelehnt(s, tx(s, "f_webseite"))
+        return name, webseite, huelle.abgelehnt(s, tx(s, "f_webseite"))
+    return name, webseite, None
+
+
+async def _neu_ohne_unterlagen(s: str, name: str, webseite: str) -> Response:
+    """Der Weg von heute (daten.marke_neu): weiter auf die Einrichtungsseite, ohne Kennwort."""
     try:
         ein = await run_in_threadpool(daten.marke_neu, name, webseite, VON)
     except daten.DatenFehler as f:
         return huelle.daten_fehlerseite(s, f)
     return RedirectResponse(_adresse(ein), status_code=303)
+
+
+def neu_koerper_max() -> int:
+    """Hoechste Laenge des mehrteiligen Formulars "Neue Marke" in Bytes: die Dateien wie beim Hochladen
+    (marke_unterlagen.koerper_max) und ein Text mit TEXT_MAX Zeichen zu hoechstens 4 Bytes (roh als UTF-8; ein
+    Zeilenende kommt als \\r\\n mit 2 Bytes)."""
+    from spaces.marketing.api import unterlagen_ablage
+    from spaces.marketing.api.oberflaeche import marke_unterlagen
+    return marke_unterlagen.koerper_max() + 4 * unterlagen_ablage.TEXT_MAX + 4096
+
+
+def _neu_abgelehnt(s: str, text: str, status: int = 422) -> Response:
+    """Absage von "Neue Marke", bevor etwas angelegt ist; zurueck in den Reiter "Alle Marken"."""
+    from spaces.marketing.api.oberflaeche import marken_liste
+    ziel = (marken_liste.adresse(), tx(s, "e_zurueck"))
+    return huelle.fehlerseite(s, status, huelle.t(s, "f_eingabe_titel"), text, ziel=ziel)
+
+
+async def _neu_mit_unterlagen(request: Request) -> Response:
+    """Neue Marke aus dem mehrteiligen Formular. Gelesen wie beim Hochladen (marke_unterlagen.mehrteilig_lesen:
+    cross-site und Groesse vor dem Lesen, harte Grenze, Zerlegen im Threadpool, CSRF aus den Feldern), dann
+    Firma, Name und Webseite wie bisher. Hoechstens DATEIEN_MAX Dateien und ein Text (als .txt mit denselben Regeln
+    wie "Text einfuegen"), in dieser Reihenfolge. Ohne Datei und Text der Weg von heute; sonst EIN Aufruf
+    daten.marke_neu_mit_unterlagen. Eine Ablehnung vorher (zu viele, zu lang, Satz der API vor dem Anlegen): nichts
+    angelegt. Danach entscheidet marke_unterlagen.nach_neuer_marke (Kennwort oder Seite mit Gruenden)."""
+    from spaces.marketing.api import unterlagen_ablage
+    from spaces.marketing.api.oberflaeche import marke_unterlagen as mu
+    fehler, s, stuecke, felder = await mu.mehrteilig_lesen(request, neu_koerper_max())
+    if isinstance(fehler, Response):
+        return fehler
+    if fehler == mu.ZU_GROSS:
+        return _neu_abgelehnt(s, tx(s, "n_zu_gross", **mu.neue_marke_grenzen(s)), status=413)
+    if fehler == mu.KAPUTT:
+        return _neu_abgelehnt(s, tx(s, "n_kaputt"))
+    fehler, _firma = await mu.firma_lesen(request, s)
+    if fehler is not None:
+        return fehler
+    name, webseite, fehler = _name_und_webseite(s, felder)
+    if fehler is not None:
+        return fehler
+    gewaehlt = mu.dateien(stuecke)
+    if len(gewaehlt) > mu.DATEIEN_MAX:
+        return _neu_abgelehnt(s, tx(s, "n_zu_viele", anzahl=mu.DATEIEN_MAX))
+    unterlagen = [(str(t.dateiname), t.inhalt) for t in gewaehlt]
+    text = mu.text_inhalt(felder.get("text"))
+    if text.strip():
+        if len(text) > unterlagen_ablage.TEXT_MAX:
+            return _neu_abgelehnt(s, tx(s, "n_text_lang", max=mu.neue_marke_grenzen(s)["zeichen"]))
+        unterlagen.append((mu.text_titel(s, felder.get("titel")), text.encode("utf-8")))
+    if not unterlagen:
+        return await _neu_ohne_unterlagen(s, name, webseite)
+    try:
+        antwort = await run_in_threadpool(daten.marke_neu_mit_unterlagen, name, webseite, unterlagen, VON)
+    except daten.DatenFehler as f:
+        if f.art == "abgelehnt":       # vor dem Anlegen (Name, Webseite, zu lang): nichts angelegt
+            return _neu_abgelehnt(s, huelle.t(s, "f_abgelehnt_text", grund=mu.grund(s, f.grund)))
+        return huelle.daten_fehlerseite(s, f)
+    return mu.nach_neuer_marke(s, antwort, len(unterlagen))
 
 
 def _einrichtung_aktion(aktion: str):

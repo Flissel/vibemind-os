@@ -215,10 +215,13 @@ def test_leere_liste_freundlicher_satz(c, d):
 
 
 def test_nicht_auf_einrichtung_und_liste(c, d):
-    for adresse in (f"{SEITE}?einrichtung=gamma", f"{SEITE}?ansicht=alle"):
-        r = c.get(adresse, headers=H)
-        assert r.status_code == 200 and 'id="unterlagen"' not in r.text, adresse
+    """Seit Stufe 3 (Task 3) auf der Einrichtungsseite mit den Unterlagen der Einrichtung; in der Liste weiter nie."""
+    r = c.get(f"{SEITE}?ansicht=alle", headers=H)
+    assert r.status_code == 200 and 'id="unterlagen"' not in r.text
     assert d["liste"] == []
+    r = c.get(f"{SEITE}?einrichtung=gamma", headers=H)
+    assert r.status_code == 200 and 'id="unterlagen"' in r.text
+    assert d["liste"] == ["gamma"]
 
 
 @pytest.mark.parametrize("code, satz", [
@@ -919,7 +922,10 @@ def test_teilweise_abgelehnt_einzahl_und_mehrzahl(c, d):
 def _alle_api_saetze() -> list[str]:
     from spaces.marketing.api import marke as api_marke
     return [*api_marke.UNTERLAGE_ABGELEHNT.values(), api_marke.UNTERLAGEN_GRENZE, api_marke.UNTERLAGEN_ABLAGE_FEHLT,
-            api_marke.UNTERLAGE_UNBEKANNT, api_marke.UNTERLAGEN_ZAHL]
+            api_marke.UNTERLAGE_UNBEKANNT, api_marke.UNTERLAGEN_ZAHL,
+            # Stufe 3 (Task 3): neue Marke mit Unterlagen, und je Datei moegliche Stoerungen beim Ablegen
+            api_marke.NEUE_MARKE_ZU_LANG, api_marke.WEBSEITE_UNGUELTIG, api_marke.UNTERLAGE_NICHT_GESPEICHERT,
+            api_marke._NICHT_ERREICHBAR]
 
 
 def test_jeder_satz_der_api_hat_einen_englischen_text():

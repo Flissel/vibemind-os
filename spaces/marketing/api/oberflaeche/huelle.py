@@ -938,6 +938,16 @@ section.unterlagen .editor input[type=file] { font: inherit; font-weight: 400; w
   box-sizing: border-box; padding: 14px 10px; border: 1px dashed var(--linie); border-radius: 10px;
   background: var(--flaeche2); color: var(--text); }
 section.unterlagen .editor textarea { width: 100%; box-sizing: border-box; }
+.neue-marke fieldset.neu-unterlagen { flex-basis: 100%; display: flex; flex-direction: column; gap: 8px; margin: 4px 0 0;
+  padding: 10px 14px; border: 1px solid var(--linie-leise); border-radius: 10px; min-width: 0; }
+.neue-marke fieldset.neu-unterlagen legend { font-weight: 600; padding: 0 4px; }
+.neue-marke fieldset.neu-unterlagen p.meta { margin: 0; }
+.neue-marke fieldset.neu-unterlagen label { display: flex; flex-direction: column; gap: 4px; font-weight: 600; }
+.neue-marke fieldset.neu-unterlagen input[type=file], .neue-marke fieldset.neu-unterlagen textarea { font: inherit;
+  font-weight: 400; width: 100%; box-sizing: border-box; padding: 10px; border: 1px solid var(--linie);
+  border-radius: 10px; background: var(--flaeche2); color: var(--text); }
+.neue-marke fieldset.neu-unterlagen input[type=file] { border-style: dashed; }
+.neue-marke fieldset.neu-unterlagen textarea { resize: vertical; min-height: 5rem; }
 /* --- Lange Videos: Pruefseite (08.12.) --- */
 /* body ohne overflow-x: sonst ist body ein Scroll-Container und position: sticky greift nie (html schneidet weiter) */
 body:has(.pruefen) { overflow-x: visible; }
