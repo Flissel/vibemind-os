@@ -307,9 +307,9 @@ def chat_runde(body: dict) -> dict | None:
 
 
 def _chat_server(chat: dict) -> tuple[dict[str, Any], list[str]]:
-    """Der eine MCP-Server einer Chat-Runde und die Namen fuer --allowedTools. In `env` stehen nur die Angaben der
-    Runde und PYTHONPATH, nie ein Schluessel (die Kommandozeile ist in Prozesslisten sichtbar); die Schluessel laedt
-    der Server selbst."""
+    """Der eine MCP-Server einer Chat-Runde und die Namen fuer --allowedTools. Im Block `env` der Konfiguration
+    stehen nur die Angaben der Runde und PYTHONPATH, nie ein Schluessel (die Kommandozeile ist in Prozesslisten
+    sichtbar). Der Kindprozess erbt zusaetzlich die Umgebung der Tuer; fehlende Schluessel laedt er selbst."""
     modul = _chat_module()
     werkzeuge = modul["werkzeuge"]
     spec = {

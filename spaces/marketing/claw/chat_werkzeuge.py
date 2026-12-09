@@ -4,16 +4,20 @@ Die Tuer (`claw/shim/marketing_shim.py`) startet ihn fuer genau einen Aufruf mit
 Firma, Bereich, Bezug und Bitte stehen in der Umgebung (MK_CHAT_*). Er meldet nur den Satz des Bereichs
 (`chat.bereiche.satz`) und `uebergeben` an, jeweils mit fest gebundener Firma: das Modell sieht `firma` in keinem
 Schema und kann sie nicht setzen. Was ein Werkzeug anlegt, meldet der Server selbst zur Bitte (`angelegt`), nicht
-das Modell. Schluessel laedt er wie die Arbeiter (`umgebung_laden`); sie stehen nie in einer Ausgabe, und auf
-stdout steht nur das Protokoll (Log nach stderr).
+das Modell. Schluessel laedt er selbst: die der Arbeiter-Wege wie die Arbeiter (`umgebung_laden`), die der
+Marketing-API fuer `claw.werkzeuge._api` wie `claw/server.py` (`schluessel_laden`). Sie stehen nie in einer Ausgabe,
+und auf stdout steht nur das Protokoll (Log nach stderr). Rohtext der Marketing-API (HTTP-Rumpf, Netzfehler) geht
+nie an das Modell (`_api_fehler_glaetten`).
 
 Start: python -m spaces.marketing.claw.chat_werkzeuge
 """
 from __future__ import annotations
 
 import inspect
+import json
 import logging
 import os
+import re
 import sys
 from pathlib import Path
 from typing import Callable
@@ -35,17 +39,78 @@ KEINE_ANTWORT = "Das Werkzeug hat gerade nicht geantwortet."
 UEBERGABE_ABGELEHNT = "Die Übergabe wurde abgelehnt."
 PFLICHT = ("MK_CHAT_FIRMA", "MK_CHAT_BEREICH", "MK_CHAT_BEZUG", "MK_CHAT_BITTE")
 
+# Schluessel der Marketing-API, die `claw.werkzeuge._api` nur aus der Umgebung liest. Die Tuer gibt sie dem Server
+# nicht mit; er laedt sie aus derselben Datei und mit demselben Vorrang wie `claw/server.py` (`_load_env_fallback`).
+# Dessen Lader wird nicht importiert: `claw.server` liest beim Import MARKETING_CLAW_MCP_PORT mit int() und kann
+# daran scheitern.
+API_NAMEN = ("MARKETING_API_URL", "MARKETING_API_KEY", "MARKETING_AGENT_KEY")
+REPO_ROOT = next((p for p in (PKG_ROOT, *PKG_ROOT.parents) if (p / "vibemind-os").is_dir()), PKG_ROOT)
+ENV_DATEI = REPO_ROOT / ".env"
+
+# Fehlertexte aus `claw.werkzeuge._api`: "Marketing-API HTTP <status>: <rumpf>" oder "Marketing-API nicht
+# erreichbar (...)". Nur der Satz einer 400/422-Pruefung (FastAPI `detail` als Text) ist ein Grund fuer den
+# Aufrufer; alles andere wird KEINE_ANTWORT.
+_API_PRAEFIX = "Marketing-API "
+_API_HTTP = re.compile(r"Marketing-API HTTP (\d{3}): (.*)", re.DOTALL)
+_PRUEF_STATUS = ("400", "422")
+_STEUERZEICHEN = re.compile(r"[\x00-\x1f\x7f-\x9f]")
+GRUND_MAX = 200
+
 
 def _keine_antwort() -> dict:
     return {"ok": False, "fehler": KEINE_ANTWORT}
+
+
+def schluessel_laden(datei: Path | None = None) -> None:
+    """API_NAMEN aus `datei` (Vorgabe ENV_DATEI) nachladen, wenn sie in der Umgebung fehlen oder leer sind; ein
+    gesetzter Wert gewinnt. Wie `claw/server.py`: fehlt nichts oder fehlt die Datei, wird nichts gelesen. Werte
+    stehen nie in einer Ausgabe."""
+    datei = ENV_DATEI if datei is None else datei
+    fehlend = [k for k in API_NAMEN if not os.environ.get(k)]
+    if not fehlend or not datei.exists():
+        return
+    for zeile in datei.read_text(encoding="utf-8", errors="replace").splitlines():
+        zeile = zeile.strip()
+        for k in fehlend:
+            if zeile.startswith(k + "="):
+                os.environ[k] = zeile.split("=", 1)[1].strip().strip('"').strip("'")
+
+
+def _pruefgrund(status: str, rumpf: str) -> str | None:
+    """Der Satz einer 400/422-Pruefung der API (`detail` als Text), ohne Steuerzeichen und gekuerzt; sonst None."""
+    if status not in _PRUEF_STATUS:
+        return None
+    try:
+        detail = json.loads(rumpf).get("detail")
+    except (ValueError, AttributeError):
+        return None
+    if not isinstance(detail, str):
+        return None
+    grund = _STEUERZEICHEN.sub("", detail).strip()[:GRUND_MAX].strip()
+    return grund or None
+
+
+def _api_fehler_glaetten(name: str, ergebnis: dict) -> dict:
+    """Ein Ergebnis ohne `ok`, dessen `fehler` aus der API-Schicht von `claw.werkzeuge` stammt, wird zu einem festen
+    Satz (bei einer 400/422-Pruefung zu deren Grund). Eigene Meldungen der Werkzeuge bleiben. Im Log steht nur der
+    Name des Werkzeugs und die Art des Fehlers."""
+    fehler = ergebnis.get("fehler")
+    if ergebnis.get("ok") is True or not isinstance(fehler, str) or not fehler.startswith(_API_PRAEFIX):
+        return ergebnis
+    treffer = _API_HTTP.fullmatch(fehler)
+    art = f"HTTP {treffer.group(1)}" if treffer else "nicht erreichbar"
+    grund = _pruefgrund(treffer.group(1), treffer.group(2)) if treffer else None
+    log.warning("Werkzeug %s: Marketing-API %s", name, art)
+    return {"ok": False, "fehler": grund or KEINE_ANTWORT}
 
 
 def gebunden(fn: Callable, firma: str, melden: Callable[[dict], None] | None = None) -> Callable:
     """`fn` mit fest gebundener Firma: gleicher Name, gleiche Doku, Signatur ohne `firma`.
 
     Wirft `fn` oder liefert es kein Objekt, ist das Ergebnis `{"ok": False, ...}` ohne den Rohtext des Fehlers (im
-    Log steht nur der Typname). Ein Ergebnis mit `ok` und einem Objekt `angelegt` geht an `melden`; scheitert das
-    Melden, bleibt das Ergebnis des Werkzeugs.
+    Log steht nur der Typname). Rohtext der Marketing-API wird ein fester Satz (`_api_fehler_glaetten`). Ein
+    Ergebnis mit `ok` und einem Objekt `angelegt` geht an `melden`; scheitert das Melden, bleibt das Ergebnis des
+    Werkzeugs.
     """
     name = fn.__name__
     sig = inspect.signature(fn, eval_str=True)
@@ -63,6 +128,7 @@ def gebunden(fn: Callable, firma: str, melden: Callable[[dict], None] | None = N
         if not isinstance(ergebnis, dict):
             log.warning("Werkzeug %s lieferte kein Objekt (%s)", name, type(ergebnis).__name__)
             return _keine_antwort()
+        ergebnis = _api_fehler_glaetten(name, ergebnis)
         angelegt = ergebnis.get("angelegt")
         if melden is not None and ergebnis.get("ok") is True and isinstance(angelegt, dict):
             try:
@@ -149,6 +215,7 @@ def main() -> None:
     if bereich not in BEREICHE:
         _abbrechen("unbekannter Bereich")
     umgebung_laden()
+    schluessel_laden()          # vor den Werkzeugen: sonst antwortet jedes mit HTTP 401
     basis, schluessel = os.environ.get("MARKETING_BILD_URL", "").strip(), os.environ.get("MARKETING_BILD_KEY", "")
     if not basis or not schluessel.strip():
         _abbrechen("es fehlt MARKETING_BILD_URL oder MARKETING_BILD_KEY")

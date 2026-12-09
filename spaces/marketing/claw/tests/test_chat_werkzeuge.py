@@ -9,6 +9,7 @@ import inspect
 import io
 import json
 import logging
+import os
 import sys
 import urllib.error
 import urllib.request
@@ -19,6 +20,7 @@ import pytest
 from spaces.marketing.chat import arbeiter_api
 from spaces.marketing.chat.arbeiter_api import ApiFehler, BittenApi
 from spaces.marketing.claw import chat_werkzeuge
+from spaces.marketing.chat.bereiche import BEREICHE
 from spaces.marketing.claw.chat_werkzeuge import SERVER, UEBERGEBEN, gebunden, namen, werkzeuge
 
 WURZEL = Path(__file__).resolve().parents[4]
@@ -129,6 +131,76 @@ def test_angelegt_geht_ueber_die_api_zur_bitte(monkeypatch):
                                                    "titel": "Probe"})]
 
 
+# ─── Rohtext der Marketing-API (M4) ─────────────────────────────────────
+
+
+def _api_antwortet(monkeypatch, status: int | None, rumpf: str = "") -> list[dict]:
+    """Ersetzt den einzigen Netzgriff von claw.werkzeuge; status None -> Netzfehler mit Rohtext."""
+    from spaces.marketing.claw import werkzeuge as claw
+
+    aufrufe: list[dict] = []
+
+    def roh(url, daten, kopf):
+        aufrufe.append({"url": url, "kopf": dict(kopf)})
+        if status is None:
+            raise OSError(f"Verbindung zu 10.0.0.9 verweigert {rumpf}")
+        return status, rumpf
+    monkeypatch.setattr(claw, "_roh_anfrage", roh)
+    return aufrufe
+
+
+def _plan_werkzeuge() -> dict:
+    return {f.__name__: f for f in werkzeuge("alpha", "plan", BITTE_ID, "leiste", FalscheApi())}
+
+
+ROHTEXT = "Traceback interner-pfad C:/dienst/geheim.py Zeile 42"
+
+
+@pytest.mark.parametrize("status, rumpf", [
+    (401, json.dumps({"detail": "X-Agent-Key fehlt oder falsch " + ROHTEXT})),
+    (403, json.dumps({"detail": ROHTEXT})),
+    (404, json.dumps({"detail": ROHTEXT})),
+    (500, "<html>" + ROHTEXT + "</html>"),
+    (503, json.dumps({"detail": ROHTEXT})),
+    (422, json.dumps({"detail": [{"loc": ["body"], "msg": ROHTEXT}]})),   # Liste der Bibliothek: kein Grund
+    (422, '{"detail": "abgeschnitten ' + ROHTEXT),                           # kein JSON (gekuerzt)
+    (None, ROHTEXT),                                                       # Netz weg
+])
+def test_rohtext_der_api_wird_ein_fester_satz(monkeypatch, caplog, status, rumpf):
+    _api_antwortet(monkeypatch, status, rumpf)
+    with caplog.at_level(logging.DEBUG):
+        antwort = _plan_werkzeuge()["plan_lesen"](tage=7)
+    assert antwort == {"ok": False, "fehler": KEINE_ANTWORT}
+    assert ROHTEXT not in caplog.text and "10.0.0.9" not in caplog.text
+    assert "plan_lesen" in caplog.text            # im Log nur Name und Art des Fehlers
+
+
+@pytest.mark.parametrize("status", [400, 422])
+def test_grund_einer_pruefung_bleibt_lesbar(monkeypatch, status):
+    """Eine 4xx-Pruefung der API mit einem Satz in `detail` sagt dem Modell, was es am Aufruf aendern muss."""
+    _api_antwortet(monkeypatch, status, json.dumps({"detail": "datum muss JJJJ-MM-TT sein"}))
+    antwort = _plan_werkzeuge()["plan_vorschlagen"](datum="3. Mai", art="post", titel="Probe")
+    assert antwort == {"ok": False, "fehler": "datum muss JJJJ-MM-TT sein"}
+
+
+def test_grund_ohne_steuerzeichen_und_gekuerzt(monkeypatch):
+    # Rumpf unter den 300 Zeichen, die claw.werkzeuge weitergibt, der Satz selbst ueber GRUND_MAX
+    _api_antwortet(monkeypatch, 422, json.dumps({"detail": "titel:\x07 1 bis 120 Zeichen" + "x" * 230}))
+    fehler = _plan_werkzeuge()["plan_vorschlagen"](datum="2027-05-03", art="post", titel="Probe")["fehler"]
+    assert fehler.startswith("titel: 1 bis 120 Zeichen") and "\x07" not in fehler
+    assert len(fehler) <= chat_werkzeuge.GRUND_MAX
+
+
+def test_eigene_meldungen_der_werkzeuge_bleiben(monkeypatch):
+    aufrufe = _api_antwortet(monkeypatch, 200, "{}")
+    from spaces.marketing.chat import werkzeuge as chat
+
+    assert gebunden(chat.plan_lesen, "")() == {"ok": False, "fehler": "Keine Firma gebunden."}
+    assert _plan_werkzeuge()["plan_vorschlagen"](datum="2027-05-03", art="post", titel="  ") == \
+        {"ok": False, "fehler": "Der Titel ist leer."}
+    assert aufrufe == []                          # beides scheitert vor dem Netz
+
+
 # ─── namen / werkzeuge ──────────────────────────────────────────────────
 
 
@@ -144,6 +216,17 @@ def test_nur_der_satz_des_bereichs():
     assert tuple(f.__name__ for f in fns) == plan
     for f in fns:
         assert "firma" not in inspect.signature(f).parameters
+
+
+@pytest.mark.parametrize("quelle", ["leiste", "uebergabe"])
+@pytest.mark.parametrize("bereich", sorted(BEREICHE))
+def test_werkzeuge_jedes_bereichs_lassen_sich_bauen(bereich, quelle):
+    """Nur bauen, kein Server: eine Anmerkung, die sich nicht aufloesen laesst (eval_str), faellt hier auf."""
+    fns = werkzeuge("alpha", bereich, BITTE_ID, quelle, FalscheApi())
+    assert tuple(f.__name__ for f in fns) == namen(bereich, quelle)
+    for f in fns:
+        sig = inspect.signature(f)
+        assert "firma" not in sig.parameters and "firma" not in f.__annotations__
 
 
 def test_uebergabe_runde_kann_nicht_uebergeben():
@@ -185,8 +268,9 @@ _VOLL = {"MK_CHAT_FIRMA": "alpha", "MK_CHAT_BEREICH": "plan", "MK_CHAT_BEZUG": '
     {"MK_CHAT_FIRMA": "  "}, {"MK_CHAT_BEREICH": "gibt_es_nicht"},
     {"MARKETING_BILD_URL": None}, {"MARKETING_BILD_KEY": None},
 ])
-def test_main_ohne_angaben_endet_mit_2(monkeypatch, capsys, aenderung):
+def test_main_ohne_angaben_endet_mit_2(monkeypatch, capsys, tmp_path, aenderung):
     monkeypatch.setattr(chat_werkzeuge, "umgebung_laden", lambda: None)
+    monkeypatch.setattr(chat_werkzeuge, "ENV_DATEI", tmp_path / "gibt-es-nicht.env")   # nie die echte .env
     angemeldet: list = []
     monkeypatch.setattr(chat_werkzeuge, "werkzeuge", lambda *a, **k: angemeldet.append(a) or [])
     umgebung = {**_VOLL, "MK_CHAT_QUELLE": None, "MARKETING_BILD_URL": "http://127.0.0.1:9",
@@ -206,6 +290,76 @@ def test_main_ohne_angaben_endet_mit_2(monkeypatch, capsys, aenderung):
     assert SCHLUESSEL not in aus.err
 
 
+API_WERTE = {"MARKETING_API_URL": "http://127.0.0.1:5999", "MARKETING_API_KEY": "api-erfunden-5e61b7",
+             "MARKETING_AGENT_KEY": "agent-erfunden-2c84d0"}
+
+
+def _ungesetzt(monkeypatch, *namen_: str) -> None:
+    """Erst setzen, dann loeschen: so stellt monkeypatch am Ende auch einen vom Lader gesetzten Wert zurueck."""
+    for n in namen_:
+        monkeypatch.setenv(n, "vorher")
+        monkeypatch.delenv(n)
+
+
+def _env_datei(tmp_path: Path, werte: dict) -> Path:
+    datei = tmp_path / "probe.env"
+    datei.write_text("# erfunden\nANDERES=1\n" + "".join(f'{k}="{v}"\n' for k, v in werte.items()), encoding="utf-8")
+    return datei
+
+
+class _Halt(Exception):
+    pass
+
+
+def test_main_laedt_die_api_schluessel_vor_den_werkzeugen(monkeypatch, capsys, caplog, tmp_path):
+    """Die Werkzeuge rufen claw.werkzeuge._api, das MARKETING_API_URL/_KEY/AGENT_KEY nur aus der Umgebung liest.
+    main() laedt sie wie claw/server.py aus der .env (hier eine Temp-Datei), bevor die Werkzeuge entstehen."""
+    from spaces.marketing.claw import werkzeuge as claw
+
+    _ungesetzt(monkeypatch, *API_WERTE)
+    monkeypatch.setattr(chat_werkzeuge, "ENV_DATEI", _env_datei(tmp_path, API_WERTE))
+    monkeypatch.setattr(chat_werkzeuge, "umgebung_laden", lambda: None)
+    for k, v in {**_VOLL, "MARKETING_BILD_URL": "http://127.0.0.1:9", "MARKETING_BILD_KEY": SCHLUESSEL}.items():
+        monkeypatch.setenv(k, v)
+    gesendet: list[tuple] = []
+    monkeypatch.setattr(claw, "_roh_anfrage", lambda url, daten, kopf: gesendet.append((url, dict(kopf))) or
+                        (200, json.dumps({"eintraege": []})))
+
+    def werkzeuge_(*a, **kw):
+        assert claw.plan_lesen(firma="alpha", tage=7) == {"ok": True, "daten": []}
+        raise _Halt
+    monkeypatch.setattr(chat_werkzeuge, "werkzeuge", werkzeuge_)
+    with caplog.at_level(logging.DEBUG), pytest.raises(_Halt):
+        chat_werkzeuge.main()
+    (url, kopf), = gesendet
+    assert url.startswith("http://127.0.0.1:5999/api/plan?")
+    assert kopf == {"X-API-Key": API_WERTE["MARKETING_API_KEY"], "X-Agent-Key": API_WERTE["MARKETING_AGENT_KEY"]}
+    aus = capsys.readouterr()
+    for wert in API_WERTE.values():
+        assert wert not in aus.out and wert not in aus.err and wert not in caplog.text
+
+
+def test_schluessel_laden_ueberschreibt_nichts(monkeypatch, tmp_path):
+    _ungesetzt(monkeypatch, "MARKETING_API_URL", "MARKETING_AGENT_KEY")
+    monkeypatch.setenv("MARKETING_API_KEY", "schon-gesetzt-erfunden")
+    chat_werkzeuge.schluessel_laden(_env_datei(tmp_path, API_WERTE))
+    assert os.environ["MARKETING_API_KEY"] == "schon-gesetzt-erfunden"
+    assert os.environ["MARKETING_API_URL"] == API_WERTE["MARKETING_API_URL"]
+    assert os.environ["MARKETING_AGENT_KEY"] == API_WERTE["MARKETING_AGENT_KEY"]
+
+
+def test_schluessel_laden_ohne_datei_und_ohne_luecke_liest_nichts(monkeypatch, tmp_path):
+    _ungesetzt(monkeypatch, *API_WERTE)
+    chat_werkzeuge.schluessel_laden(tmp_path / "gibt-es-nicht.env")      # keine Datei: still, nichts gesetzt
+    assert not any(os.environ.get(k) for k in API_WERTE)
+    for k, v in API_WERTE.items():
+        monkeypatch.setenv(k, v)
+    gelesen: list = []
+    monkeypatch.setattr(Path, "read_text", lambda self, *a, **kw: gelesen.append(self) or "")
+    chat_werkzeuge.schluessel_laden(_env_datei(tmp_path, {}))
+    assert gelesen == [] and chat_werkzeuge.API_NAMEN == tuple(API_WERTE)
+
+
 # ─── Server als eigener Prozess ─────────────────────────────────────────
 
 
@@ -217,9 +371,9 @@ def test_server_meldet_genau_die_namen(tmp_path):
 
     umgebung = {**_VOLL, "MK_CHAT_QUELLE": "leiste",
                 "MARKETING_BILD_URL": "http://127.0.0.1:9", "MARKETING_BILD_KEY": SCHLUESSEL,
-                # alle Namen, die umgebung_laden sucht: dann liest der Prozess keine .env
+                # alle Namen, die umgebung_laden und schluessel_laden suchen: dann liest der Prozess keine .env
                 "FASTEMBED_CACHE_PATH": str(tmp_path), "MARKETING_BILDMODELL": "probe",
-                "MARKETING_BILD_ZEITLIMIT_S": "60", "PYTHONIOENCODING": "utf-8"}
+                "MARKETING_BILD_ZEITLIMIT_S": "60", **API_WERTE, "PYTHONIOENCODING": "utf-8"}
     parameter = StdioServerParameters(command=sys.executable, args=["-m", "spaces.marketing.claw.chat_werkzeuge"],
                                       env=umgebung, cwd=str(WURZEL))
     fehlerlog = tmp_path / "stderr.txt"
@@ -238,7 +392,9 @@ def test_server_meldet_genau_die_namen(tmp_path):
     for t in tools:
         assert "firma" not in json.dumps(t.inputSchema), t.name
         assert "firma" not in (t.description or ""), t.name
-    assert SCHLUESSEL not in fehlerlog.read_text(encoding="utf-8")
+    fehler = fehlerlog.read_text(encoding="utf-8")
+    assert SCHLUESSEL not in fehler and not any(w in fehler for w in API_WERTE.values())
+    assert set(chat_werkzeuge.API_NAMEN) <= set(umgebung)
 
 
 # ─── BittenApi ──────────────────────────────────────────────────────────
