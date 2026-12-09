@@ -5,7 +5,8 @@ Firma, Bereich, Bezug und Bitte stehen in der Umgebung (MK_CHAT_*). Er meldet nu
 (`chat.bereiche.satz`) und `uebergeben` an, jeweils mit fest gebundener Firma: das Modell sieht `firma` in keinem
 Schema und kann sie nicht setzen. Was ein Werkzeug anlegt, meldet der Server selbst zur Bitte (`angelegt`), nicht
 das Modell. Schluessel laedt er selbst: die der Arbeiter-Wege wie die Arbeiter (`umgebung_laden`), die der
-Marketing-API fuer `claw.werkzeuge._api` wie `claw/server.py` (`schluessel_laden`). Sie stehen nie in einer Ausgabe,
+Marketing-API fuer `claw.werkzeuge._api` wie `claw/server.py` (`schluessel_laden`, bewusst mit denselben Namen wie
+dort, also ohne die Adresse der API). Sie stehen nie in einer Ausgabe,
 und auf stdout steht nur das Protokoll (Log nach stderr). Rohtext der Marketing-API (HTTP-Rumpf, Netzfehler) geht
 nie an das Modell (`_api_fehler_glaetten`).
 
@@ -43,7 +44,10 @@ PFLICHT = ("MK_CHAT_FIRMA", "MK_CHAT_BEREICH", "MK_CHAT_BEZUG", "MK_CHAT_BITTE")
 # nicht mit; er laedt sie aus derselben Datei und mit demselben Vorrang wie `claw/server.py` (`_load_env_fallback`).
 # Dessen Lader wird nicht importiert: `claw.server` liest beim Import MARKETING_CLAW_MCP_PORT mit int() und kann
 # daran scheitern.
-API_NAMEN = ("MARKETING_API_URL", "MARKETING_API_KEY", "MARKETING_AGENT_KEY")
+# Die Namen sind bewusst dieselben, die auch `claw/server.py` fuer `_api` aus der Datei laedt, damit beide Server
+# dieselbe API rufen; die Adresse (MARKETING_API_URL) laedt keiner von beiden aus der Datei, sie kommt aus der
+# Umgebung des Prozesses oder aus der Vorgabe in `claw.werkzeuge._api`.
+API_NAMEN = ("MARKETING_API_KEY", "MARKETING_AGENT_KEY")
 REPO_ROOT = next((p for p in (PKG_ROOT, *PKG_ROOT.parents) if (p / "vibemind-os").is_dir()), PKG_ROOT)
 ENV_DATEI = REPO_ROOT / ".env"
 

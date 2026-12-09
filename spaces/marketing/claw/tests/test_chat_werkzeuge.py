@@ -306,8 +306,29 @@ def test_main_ohne_angaben_endet_mit_2(monkeypatch, capsys, tmp_path, aenderung)
     assert SCHLUESSEL not in aus.err
 
 
-API_WERTE = {"MARKETING_API_URL": "http://127.0.0.1:5999", "MARKETING_API_KEY": "api-erfunden-5e61b7",
-             "MARKETING_AGENT_KEY": "agent-erfunden-2c84d0"}
+API_WERTE = {"MARKETING_API_KEY": "api-erfunden-5e61b7", "MARKETING_AGENT_KEY": "agent-erfunden-2c84d0"}
+# steht in der Datei, wird aber nicht geladen (claw/server.py laedt die Adresse auch nicht)
+DATEI_URL = {"MARKETING_API_URL": "http://127.0.0.1:5999"}
+VORGABE_URL = "http://127.0.0.1:5510"          # Vorgabe in claw/werkzeuge.py:_api
+
+
+def _server_namen() -> tuple[str, ...]:
+    """_ENV_KEYS aus claw/server.py, aus dem Quelltext gelesen (der Import haette Nebenwirkungen)."""
+    import ast
+
+    from spaces.marketing.claw import chat_werkzeuge as cw
+    baum = ast.parse((Path(cw.__file__).parent / "server.py").read_text(encoding="utf-8"))
+    for knoten in baum.body:
+        if isinstance(knoten, ast.Assign) and any(getattr(z, "id", "") == "_ENV_KEYS" for z in knoten.targets):
+            return tuple(ast.literal_eval(knoten.value))
+    raise AssertionError("_ENV_KEYS fehlt in claw/server.py")
+
+
+def test_namen_wie_der_agenten_server():
+    """Kein Name, den claw/server.py nicht auch laedt; die Adresse der API laedt keiner der beiden."""
+    assert chat_werkzeuge.API_NAMEN == ("MARKETING_API_KEY", "MARKETING_AGENT_KEY")
+    assert set(chat_werkzeuge.API_NAMEN) <= set(_server_namen())
+    assert "MARKETING_API_URL" not in _server_namen()
 
 
 def _ungesetzt(monkeypatch, *namen_: str) -> None:
@@ -328,12 +349,13 @@ class _Halt(Exception):
 
 
 def test_main_laedt_die_api_schluessel_vor_den_werkzeugen(monkeypatch, capsys, caplog, tmp_path):
-    """Die Werkzeuge rufen claw.werkzeuge._api, das MARKETING_API_URL/_KEY/AGENT_KEY nur aus der Umgebung liest.
-    main() laedt sie wie claw/server.py aus der .env (hier eine Temp-Datei), bevor die Werkzeuge entstehen."""
+    """Die Werkzeuge rufen claw.werkzeuge._api, das MARKETING_API_KEY/AGENT_KEY nur aus der Umgebung liest.
+    main() laedt sie wie claw/server.py aus der .env (hier eine Temp-Datei), bevor die Werkzeuge entstehen. Die
+    Adresse aus der Datei bleibt liegen: ohne Wert in der Umgebung gilt die Vorgabe, wie beim Agenten-Server."""
     from spaces.marketing.claw import werkzeuge as claw
 
-    _ungesetzt(monkeypatch, *API_WERTE)
-    monkeypatch.setattr(chat_werkzeuge, "ENV_DATEI", _env_datei(tmp_path, API_WERTE))
+    _ungesetzt(monkeypatch, *API_WERTE, *DATEI_URL)
+    monkeypatch.setattr(chat_werkzeuge, "ENV_DATEI", _env_datei(tmp_path, {**DATEI_URL, **API_WERTE}))
     monkeypatch.setattr(chat_werkzeuge, "umgebung_laden", lambda: None)
     for k, v in {**_VOLL, "MARKETING_BILD_URL": "http://127.0.0.1:9", "MARKETING_BILD_KEY": SCHLUESSEL}.items():
         monkeypatch.setenv(k, v)
@@ -348,7 +370,8 @@ def test_main_laedt_die_api_schluessel_vor_den_werkzeugen(monkeypatch, capsys, c
     with caplog.at_level(logging.DEBUG), pytest.raises(_Halt):
         chat_werkzeuge.main()
     (url, kopf), = gesendet
-    assert url.startswith("http://127.0.0.1:5999/api/plan?")
+    assert url.startswith(VORGABE_URL + "/api/plan?")
+    assert "MARKETING_API_URL" not in os.environ
     assert kopf == {"X-API-Key": API_WERTE["MARKETING_API_KEY"], "X-Agent-Key": API_WERTE["MARKETING_AGENT_KEY"]}
     aus = capsys.readouterr()
     for wert in API_WERTE.values():
@@ -356,11 +379,18 @@ def test_main_laedt_die_api_schluessel_vor_den_werkzeugen(monkeypatch, capsys, c
 
 
 def test_schluessel_laden_ueberschreibt_nichts(monkeypatch, tmp_path):
+    datei = _env_datei(tmp_path, {**DATEI_URL, **API_WERTE})
     _ungesetzt(monkeypatch, "MARKETING_API_URL", "MARKETING_AGENT_KEY")
     monkeypatch.setenv("MARKETING_API_KEY", "schon-gesetzt-erfunden")
-    chat_werkzeuge.schluessel_laden(_env_datei(tmp_path, API_WERTE))
+    chat_werkzeuge.schluessel_laden(datei)
     assert os.environ["MARKETING_API_KEY"] == "schon-gesetzt-erfunden"
-    assert os.environ["MARKETING_API_URL"] == API_WERTE["MARKETING_API_URL"]
+    assert os.environ["MARKETING_AGENT_KEY"] == API_WERTE["MARKETING_AGENT_KEY"]
+    assert "MARKETING_API_URL" not in os.environ                  # die Zeile in der Datei wird nicht uebernommen
+    # eine Adresse aus der Umgebung des Prozesses bleibt
+    monkeypatch.setenv("MARKETING_API_URL", "http://127.0.0.1:5888")
+    _ungesetzt(monkeypatch, "MARKETING_AGENT_KEY")
+    chat_werkzeuge.schluessel_laden(datei)
+    assert os.environ["MARKETING_API_URL"] == "http://127.0.0.1:5888"
     assert os.environ["MARKETING_AGENT_KEY"] == API_WERTE["MARKETING_AGENT_KEY"]
 
 
@@ -389,7 +419,7 @@ def test_server_meldet_genau_die_namen(tmp_path):
                 "MARKETING_BILD_URL": "http://127.0.0.1:9", "MARKETING_BILD_KEY": SCHLUESSEL,
                 # alle Namen, die umgebung_laden und schluessel_laden suchen: dann liest der Prozess keine .env
                 "FASTEMBED_CACHE_PATH": str(tmp_path), "MARKETING_BILDMODELL": "probe",
-                "MARKETING_BILD_ZEITLIMIT_S": "60", **API_WERTE, "PYTHONIOENCODING": "utf-8"}
+                "MARKETING_BILD_ZEITLIMIT_S": "60", **API_WERTE, **DATEI_URL, "PYTHONIOENCODING": "utf-8"}
     parameter = StdioServerParameters(command=sys.executable, args=["-m", "spaces.marketing.claw.chat_werkzeuge"],
                                       env=umgebung, cwd=str(WURZEL))
     fehlerlog = tmp_path / "stderr.txt"
