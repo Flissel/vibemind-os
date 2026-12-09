@@ -722,3 +722,17 @@ def chat_bitte(mandant: str, bezug: object, nachricht: str, quelle: str = "leist
         return antwort
 
     return verteiler.annehmen(anlegen, mandant, bezug, nachricht, quelle=quelle)
+
+
+# --- Neue Marke mit Unterlagen (Markenseite Stufe 3, 09.12.2026) ---
+
+def marke_neu_mit_unterlagen(name: str, webseite: str, unterlagen: list[tuple[str, bytes]], von: str) -> dict:
+    """Neue Marke einrichten und dabei Unterlagen ablegen (marke.marke_neu_mit_unterlagen, keine HTTP-Route). Gibt
+    die Antwort unveraendert zurueck: {"auftrag", "einrichtung", "unterlagen": {"abgelegt", "gegeben", "abgelehnt",
+    "uebergabe"}}. Ablehnung vor dem Anlegen (Name, Webseite, zu lang) als DatenFehler abgelehnt mit dem Satz."""
+    from spaces.marketing.api import marke as _marke
+    antwort = _rufen(_marke.marke_neu_mit_unterlagen, name=name, webseite=webseite, unterlagen=unterlagen, von=von)
+    ein = antwort.get("einrichtung") if isinstance(antwort, dict) else None
+    if not (isinstance(ein, dict) and isinstance(ein.get("id"), str) and ein["id"]):
+        raise DatenFehler("nicht_erreichbar")
+    return antwort

@@ -417,6 +417,38 @@ def _befehl_fehler() -> HTTPException:
     return HTTPException(400, f"Unbekannter Befehl. Verfügbar: {verfuegbar}")
 
 
+ASSISTENT_ARBEITET = "Der Assistent arbeitet gerade"     # Satz der Datenbank (pult_marke_anlegen)
+
+
+def _einrichten(name: str, von: str) -> dict:
+    """Einrichtung anlegen oder fortsetzen (086); die Datenbank prueft den Namen (422) und vergibt die Kennung.
+    -> {"id", "name", "fortgesetzt"}"""
+    zeile = _schreiben(lambda: f"SELECT marketing.pult_mandant_einrichten({lit(name)}, {lit(von)}) AS e")
+    e = zeile.get("e")
+    if not (isinstance(e, dict) and isinstance(e.get("id"), str)):
+        raise HTTPException(503, "Marketing-Datenbank nicht erreichbar")
+    return {"id": e["id"], "name": e.get("name") or name, "fortgesetzt": e.get("fortgesetzt") is True}
+
+
+def _start_nachricht(name: str, webseite: str | None) -> str:
+    """Erste Nachricht einer Einrichtung; der Arbeiter erkennt die Runde an einrichtung.START_NACHRICHT."""
+    return f"{einrichtung.START_NACHRICHT} {name}" + (f" Webseite: {webseite}" if webseite else "")
+
+
+def _erste_runde(mandant: str, nachricht: str) -> str | None:
+    """Erste Runde mit dem Skill marke-neu; arbeitet der Assistent gerade, keine (None), jede andere Ablehnung geht
+    durch."""
+    try:
+        runde = _schreiben(lambda:
+            f"SELECT marketing.pult_marke_anlegen({lit(mandant)}, {lit(nachricht)}, "
+            f"{lit(json.dumps({'skill': 'marke-neu'}, ensure_ascii=False))}::jsonb) AS id")
+        return str(runde["id"])
+    except HTTPException as fehler:
+        if fehler.status_code != 422 or fehler.detail != ASSISTENT_ARBEITET:
+            raise
+        return None
+
+
 def _marke_neu(rest: str, kontext: dict, payload: dict) -> dict:
     """/marke_neu Firmenname [Webseite]: Einrichtung anlegen oder fortsetzen (086), dann die erste Runde mit dem
     Skill. Arbeitet der Assistent gerade (fortgesetzte Einrichtung), gibt es keine neue Runde (auftrag None)."""
@@ -429,21 +461,8 @@ def _marke_neu(rest: str, kontext: dict, payload: dict) -> dict:
         raise HTTPException(400, "Bitte so: /marke_neu Firmenname [Webseite]")
     von = payload.get("von")
     von = von.strip() if isinstance(von, str) and von.strip() and len(von) <= 200 else "Marken-Chat"
-    zeile = _schreiben(lambda: f"SELECT marketing.pult_mandant_einrichten({lit(name)}, {lit(von)}) AS e")
-    e = zeile.get("e")
-    if not (isinstance(e, dict) and isinstance(e.get("id"), str)):
-        raise HTTPException(503, "Marketing-Datenbank nicht erreichbar")
-    ergebnis = {"id": e["id"], "name": e.get("name") or name, "fortgesetzt": e.get("fortgesetzt") is True}
-    nachricht = f"{einrichtung.START_NACHRICHT} {ergebnis['name']}" + (f" Webseite: {webseite}" if webseite else "")
-    try:
-        runde = _schreiben(lambda:
-            f"SELECT marketing.pult_marke_anlegen({lit(ergebnis['id'])}, {lit(nachricht)}, "
-            f"{lit(json.dumps({'skill': 'marke-neu'}, ensure_ascii=False))}::jsonb) AS id")
-        auftrag = str(runde["id"])
-    except HTTPException as fehler:
-        if fehler.status_code != 422 or fehler.detail != "Der Assistent arbeitet gerade":
-            raise
-        auftrag = None
+    ergebnis = _einrichten(name, von)
+    auftrag = _erste_runde(ergebnis["id"], _start_nachricht(ergebnis["name"], webseite))
     return {"auftrag": auftrag, "einrichtung": ergebnis}
 
 
@@ -949,7 +968,14 @@ def marke_unterlagen_lesen(payload: dict = Body(...), x_pult_key: str | None = H
     ids = list(dict.fromkeys(_unterlage_id(i) for i in roh))
     if not unterlagen_ablage.eingerichtet():
         raise HTTPException(422, UNTERLAGEN_ABLAGE_FEHLT)
+    return {"auftrag": _unterlagen_geben(m, ids, UNTERLAGEN_AUFTRAG)}
 
+
+def _unterlagen_geben(m: str, ids: list[str], nachricht: str) -> str:
+    """Die Unterlagen `ids` (normalisiert, ohne doppelte, hoechstens ANHAENGE_MAX) der Marke `m` mit `nachricht` in
+    EINEN Auftrag (marketing.pult_unterlagen_geben). Jede Kennung muss der Marke gehoeren (sonst 404); Nachricht und
+    Anhaenge laufen vorher durch die Pruefung des Marken-Chats. Ablehnung der Datenbank 422 mit ihrem Satz.
+    -> Kennung des Auftrags"""
     def liste() -> str:
         return ", ".join(f"{lit(i)}::uuid" for i in ids)
     zeilen = _lesen(lambda: "SELECT id::text AS id, dateiname, art, anzeigename FROM marketing.marken_unterlagen "
@@ -963,13 +989,77 @@ def marke_unterlagen_lesen(payload: dict = Body(...), x_pult_key: str | None = H
         anhaenge.append({"art": "bild" if je_id[i].get("art") == "bild" else "dokument", "name": je_id[i]["dateiname"],
                          **({"titel": titel} if titel else {})})
     # dieselbe Pruefung wie der Marken-Chat; den kontext baut danach die Datenbank genauso (pult_unterlagen_geben)
-    nachricht, _ = _nachricht_und_kontext({"nachricht": UNTERLAGEN_AUFTRAG, "kontext": {"anhaenge": anhaenge}})
+    nachricht, _ = _nachricht_und_kontext({"nachricht": nachricht, "kontext": {"anhaenge": anhaenge}})
     zeile = _schreiben(lambda:
         f"SELECT marketing.pult_unterlagen_geben({lit(m)}, ARRAY[{liste()}]::uuid[], {lit(nachricht)}) AS ergebnis")
     auftrag = zeile.get("ergebnis")
     if not isinstance(auftrag, str) or not auftrag:
         raise HTTPException(503, _NICHT_ERREICHBAR)
-    return {"auftrag": auftrag}
+    return auftrag
+
+
+# Neue Marke mit Unterlagen (Markenseite Stufe 3, 09.12.2026): keine Route (Bytes gehen nicht durch JSON).
+NEUE_MARKE_ZU_LANG = "Name und Webseite sind zusammen zu lang. Bitte kürze die Webseite."
+WEBSEITE_UNGUELTIG = "Die Webseite bitte als eine Adresse mit http:// oder https:// angeben, ohne Leerzeichen."
+UNTERLAGEN_FORM = "unterlagen muss eine Liste aus (Name, Inhalt) sein"
+_WEBSEITE = re.compile(r"(?i)https?://\S+")
+
+
+def marke_neu_mit_unterlagen(name: str, webseite: str, unterlagen: list[tuple[str, bytes]], von: str,
+                             x_pult_key: str | None = None) -> dict:
+    """Neue Marke wie /marke_neu und dabei gleich Unterlagen ablegen. KEINE HTTP-Route: die Oberflaeche liest die
+    Dateien selbst und ruft das auf. Reihenfolge: Schluessel, von, Webseite, Form der Liste, Groesse der
+    Startnachricht (zu lang: 422 NEUE_MARKE_ZU_LANG, bevor etwas entsteht; nie gekuerzt), Einrichtung (die
+    Datenbank prueft den Namen und vergibt die Kennung; fortgesetzt legt die Unterlagen bei dieser Einrichtung ab),
+    dann jede Unterlage einzeln ueber unterlage_ablegen - eine Ablehnung haelt die anderen nicht auf.
+    Erste Runde: ohne abgelegte Unterlage wie _marke_neu (pult_marke_anlegen mit dem Skill); sonst EIN Aufruf
+    pult_unterlagen_geben mit derselben Startnachricht und den ersten ANHAENGE_MAX Unterlagen (der Rest bleibt
+    abgelegt und ungelesen). Scheitert das, bleiben Einrichtung und Unterlagen: uebergabe "spaeter" (der Assistent
+    arbeitet gerade) oder "fehler" (jede andere Stoerung), auftrag None.
+    -> {"auftrag", "einrichtung": {"id", "name", "fortgesetzt"}, "unterlagen": {"abgelegt": [<id>...], "gegeben",
+    "abgelehnt": [{"name": <Anzeigename>, "grund": <Satz>}...], "uebergabe": None|"spaeter"|"fehler"}}"""
+    _schluessel(x_pult_key)
+    von = _von({"von": von})
+    name = " ".join(name.split()) if isinstance(name, str) else ""
+    if not isinstance(webseite, str):
+        raise HTTPException(422, WEBSEITE_UNGUELTIG)
+    webseite = webseite.strip()
+    if webseite and (not _WEBSEITE.fullmatch(webseite) or _QUELLE_ZEICHEN.search(webseite)):
+        raise HTTPException(422, WEBSEITE_UNGUELTIG)
+    if not isinstance(unterlagen, list) or not all(
+            isinstance(u, (tuple, list)) and len(u) == 2 and isinstance(u[0], str) for u in unterlagen):
+        raise HTTPException(422, UNTERLAGEN_FORM)
+    try:   # der Name aendert sich in der Datenbank nur um Leerraum aussen (btrim): die Groesse steht hier fest
+        _nachricht_und_kontext({"nachricht": _start_nachricht(name, webseite)})
+    except HTTPException:
+        raise HTTPException(422, NEUE_MARKE_ZU_LANG)
+    ein = _einrichten(name, von)
+    abgelegt: list[str] = []
+    abgelehnt: list[dict] = []
+    for anzeige, roh in unterlagen:
+        try:
+            u = unterlage_ablegen(ein["id"], anzeige, roh, von, x_pult_key=x_pult_key)
+        except HTTPException as f:
+            abgelehnt.append({"name": unterlagen_ablage.anzeigename(anzeige), "grund": str(f.detail or "")})
+            continue
+        if u["id"] not in abgelegt:            # dieselbe Datei zweimal: eine Unterlage
+            abgelegt.append(u["id"])
+    stand = {"abgelegt": abgelegt, "gegeben": 0, "abgelehnt": abgelehnt, "uebergabe": None}
+    nachricht = _start_nachricht(ein["name"], webseite)
+    if not abgelegt:
+        return {"auftrag": _erste_runde(ein["id"], nachricht), "einrichtung": ein, "unterlagen": stand}
+    ids = abgelegt[:ANHAENGE_MAX]
+    try:
+        auftrag = _unterlagen_geben(ein["id"], ids, nachricht)
+    except HTTPException as f:
+        if f.status_code == 422 and f.detail == ASSISTENT_ARBEITET:
+            stand["uebergabe"] = "spaeter"
+        else:
+            log.warning("Neue Marke: Unterlagen nicht uebergeben (%s)", f.status_code)
+            stand["uebergabe"] = "fehler"
+        return {"auftrag": None, "einrichtung": ein, "unterlagen": stand}
+    stand["gegeben"] = len(ids)
+    return {"auftrag": auftrag, "einrichtung": ein, "unterlagen": stand}
 
 
 def _unterlage_ausliefern(a: str, name: str):
