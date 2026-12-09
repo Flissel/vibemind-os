@@ -605,15 +605,16 @@ def _wahr(wert) -> bool:
     return wert is True or (isinstance(wert, str) and wert.strip().lower() in ("t", "true"))
 
 
-def _anzahl(zeile: dict, feld: str) -> int:
+def _anzahl(zeile: dict, feld: str, wofuer: str = "Loesch-Vorschau") -> int:
     """Zaehler `feld` aus der DB als int (auch als Text aus Ziffern). Fehlt er oder ist er keine ganze Zahl >= 0,
-    ist die Antwort nicht verlaesslich: 503 (fail closed) statt einer stillen 0 auf der Bestaetigungsseite."""
+    ist die Antwort nicht verlaesslich: 503 (fail closed) statt einer stillen 0 auf der Bestaetigungsseite.
+    `wofuer` steht vorn in der Protokollzeile (die Unterlagen zaehlen mit "Unterlagen")."""
     wert = zeile.get(feld)
     if isinstance(wert, int) and not isinstance(wert, bool) and wert >= 0:
         return wert
     if isinstance(wert, str) and re.fullmatch(r"[0-9]+", wert.strip()):
         return int(wert.strip())
-    log.warning("Loesch-Vorschau: Zaehler %s fehlt oder ist unlesbar (%r)", feld, type(wert).__name__)
+    log.warning("%s: Zaehler %s fehlt oder ist unlesbar (%r)", wofuer, feld, type(wert).__name__)
     raise HTTPException(503, _NICHT_ERREICHBAR)
 
 
@@ -815,7 +816,7 @@ def unterlage_ablegen(mandant: str, name: str, roh: bytes, von: str, x_pult_key:
         f"AS vorhanden FROM marketing.mandanten WHERE id = {lit(m)} AND (aktiv OR einrichtung = 'laeuft')")
     if not z:
         raise HTTPException(404, "Unbekannter Mandant")
-    if not _wahr(z.get("vorhanden")) and _anzahl(z, "n") >= unterlagen_ablage.JE_MARKE_MAX:
+    if not _wahr(z.get("vorhanden")) and _anzahl(z, "n", "Unterlagen") >= unterlagen_ablage.JE_MARKE_MAX:
         raise HTTPException(422, UNTERLAGEN_GRENZE)
     try:
         neu_geschrieben = unterlagen_ablage.ablegen(m, datei, roh)
@@ -1325,7 +1326,9 @@ def arbeiter_zurueck(aid: str, payload: dict = Body(...), x_bild_key: str | None
 
 @arbeiter_router.get("/{aid}/medien/{name}")
 def arbeiter_medien(aid: str, name: str, x_bild_key: str | None = Header(None)):
-    """Nur Medien der Firma des Auftrags und Gemeinsames (geteilte Regel: chat._medien_ausliefern)."""
+    """Datei fuer den Marken-Arbeiter: Medien der Firma des Auftrags und Gemeinsames (geteilte Regel:
+    chat._medien_ausliefern); ein Name nach unterlagen_ablage.NAME ist eine Unterlage der Marke und kommt nur aus
+    ihrer Ablage, solange sie in den Anhaengen des laufenden Auftrags steht (_unterlage_ausliefern)."""
     _bild_schluessel(x_bild_key)
     a = _auftrag_id(aid)
     if not _ARBEITER_DATEI.fullmatch(name):

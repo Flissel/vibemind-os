@@ -453,7 +453,7 @@ def teile(inhaltstyp: str, roh: bytes | bytearray) -> list[Teil]:
     Inhalte bleiben Byte fuer Byte gleich. Ohne schliessende Grenze, mit mehr als TEILE_MAX Teilen oder sonst
     unvollstaendig: Kaputt.
 
-    Sparsam (Fix-Runde 1): kein split und keine Kopie des Koerpers; der Trenner wird mit find von Stelle zu Stelle
+    Sparsam: kein split und keine Kopie des Koerpers; der Trenner wird mit find von Stelle zu Stelle
     gesucht und das Zerlegen endet beim TEILE_MAX + 1. Teil. Jeder Inhalt wird genau einmal kopiert."""
     grenze = _grenze(inhaltstyp)
     trenner = b"\r\n--" + grenze

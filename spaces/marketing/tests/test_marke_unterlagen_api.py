@@ -283,6 +283,20 @@ def test_ablegen_zahl_unlesbar_503(umg, n):
     assert len(f.sql) == 1 and os.listdir(ablage) == []
 
 
+def test_zahl_unlesbar_eigene_protokollzeile_loesch_vorschau_unveraendert(umg, caplog):
+    """Fix-Welle M4: die Zahl der Unterlagen protokolliert als "Unterlagen", nicht als "Loesch-Vorschau"; die Zeile
+    der Loesch-Vorschau bleibt Byte fuer Byte."""
+    f, _, _ = umg
+    caplog.set_level(logging.WARNING, logger=marke.log.name)
+    f.antworten += [[{"n": None, "vorhanden": False}], _zeile()]
+    _abgelehnt(lambda: _ablegen())
+    with pytest.raises(HTTPException):
+        marke._anzahl({"inhalte": "viel"}, "inhalte")
+    zeilen = [r.getMessage() for r in caplog.records if r.name == marke.log.name]
+    assert zeilen == ["Unterlagen: Zaehler n fehlt oder ist unlesbar ('NoneType')",
+                      "Loesch-Vorschau: Zaehler inhalte fehlt oder ist unlesbar ('str')"]
+
+
 def test_ablegen_db_weg_vor_der_datei_503(umg):
     f, ablage, _ = umg
     f.fehler += [RuntimeError("db weg")]
