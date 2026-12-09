@@ -208,8 +208,8 @@ WEBSEITE_SCHLECHT = ["beispiel-blumen.example", "ftp://beispiel.example", "https
                      "https://anna:erfunden@beispiel.example/", "HTTPS://anna@beispiel.example", "http://@beispiel.example/",
                      "https://beispiel.example/a\x00b", "https://beispiel.example/a\x1bb", "https://beispiel.example/a\x7fb",
                      "https://beispiel.example/a\x85b", "https://beispiel.example/a\x9fb", "https://beispiel.example/a\xa0b",
-                     "https://beispiel.example/a​b", "https://beispiel.example/a b",
-                     "https://beispiel.example/a　b", "https://beispiel.example/a﻿b"]
+                     "https://beispiel.example/a\u200bb", "https://beispiel.example/a\u2028b",
+                     "https://beispiel.example/a\u3000b", "https://beispiel.example/a\ufeffb"]
 
 
 class _Durch(Exception):
@@ -248,7 +248,7 @@ def test_webseite_seite_lehnt_ab_was_die_api_ablehnt(monkeypatch, webseite):
 
 
 def test_webseite_mit_steuerzeichen_absage_im_formular(c, d, n):
-    r = _neu(c, {"webseite": "https://beispiel.example/a​b"}, [("datei", "a.pdf", PDF)])
+    r = _neu(c, {"webseite": "https://beispiel.example/a\u200bb"}, [("datei", "a.pdf", PDF)])
     assert r.status_code == 422 and "Bitte eine Webseite mit https://" in r.text
     assert n["mit"] == [] and n["neu"] == []
 
