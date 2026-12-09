@@ -12,6 +12,16 @@ from typing import Callable
 from spaces.marketing.chat.bereiche import BEREICHE, BezugFehler, bezug_pruefen
 
 NACHRICHT_MAX = 2000
+# Saetze zu den Ablehnungen einer Uebergabe (Abgelehnt.grund); die API (chat_bitten.UEBERGABE_ABGELEHNT) und der
+# Werkzeug-Server (Vorpruefung vor der Anmeldung des Schreibens) nehmen beide diese eine Liste.
+UEBERGABE_SAETZE = {
+    "f_leer": "Ohne Text gibt es keine Übergabe",
+    "f_zu_lang": f"Die Bitte ist zu lang (höchstens {NACHRICHT_MAX} Zeichen)",
+    "f_befehl": "Befehle mit / gibt es bei einer Übergabe nicht",
+    "f_bezug": "Der Bezug der Übergabe ist ungültig",
+    "f_ziel": "Dorthin kann diese Runde nicht übergeben",
+    "f_weiter": "Aus einer Übergabe wird nicht weiter übergeben",
+}
 
 
 class Abgelehnt(ValueError):

@@ -32,20 +32,15 @@ FRIST = "5 minutes"
 VERLAUF_MAX = 100
 EINTRAG_TITEL_MAX = 120
 FELDER = ("mandant", "bereich", "bezug", "quelle", "nachricht", "eltern", "ziel", "fremdtext")
-# Saetze zu den Ablehnungen des Verteilers (verteiler.Abgelehnt.grund) bei einer Uebergabe
-UEBERGABE_ABGELEHNT = {
-    "f_leer": "Ohne Text gibt es keine Übergabe",
-    "f_zu_lang": f"Die Bitte ist zu lang (höchstens {verteiler.NACHRICHT_MAX} Zeichen)",
-    "f_befehl": "Befehle mit / gibt es bei einer Übergabe nicht",
-    "f_bezug": "Der Bezug der Übergabe ist ungültig",
-    "f_ziel": "Dorthin kann diese Runde nicht übergeben",
-    "f_weiter": "Aus einer Übergabe wird nicht weiter übergeben",
-}
+# Saetze zu den Ablehnungen des Verteilers (verteiler.Abgelehnt.grund) bei einer Uebergabe; dieselbe Liste nimmt der
+# Werkzeug-Server fuer seine Vorpruefung
+UEBERGABE_ABGELEHNT = verteiler.UEBERGABE_SAETZE
 UEBERGABE_SONST = "Die Übergabe wurde abgelehnt"
 # Fehlervertrag aus 110 (alle Ablehnungen P0001, unterschieden am Satzanfang): "Bitte ist ..." = Stopp oder Ablauf
 # (409), "Merkzettel: ..." = zu lang oder voll (bleibt 422 mit dem Satz)
 STOPP_PRAEFIX = "Bitte ist "
-# Grobe Schranke vor dem SQL; die Regel (1 bis 300 Zeichen nach btrim) prueft chat_merkzettel_vorschlagen
+# Grobe Schranke vor dem SQL; die Regel (1 bis 300 Zeichen nach dem Trimmen von Leerzeichen, Tab, CR und LF) prueft
+# chat_merkzettel_vorschlagen
 MERKZETTEL_ROH_MAX = 2000
 MERKZETTEL_ZU_LANG = "Merkzettel: Ein Eintrag hat 1 bis 300 Zeichen."
 

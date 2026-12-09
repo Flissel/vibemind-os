@@ -233,6 +233,47 @@ def test_lesende_werkzeuge_melden_kein_schreiben(monkeypatch, fake_api):
     assert not (chat_werkzeuge.SCHREIBEND & {"plan_lesen", "marke_lesen", "kampagnen_lesen", "merkzettel_lesen"})
 
 
+def test_jedes_bereichswerkzeug_ist_schreibend_und_feste_nur_lesend():
+    """Waechter fuer SCHREIBEND (feste Namensliste): ein Werkzeug, das spaeter in `Bereich.werkzeuge` dazukommt,
+    muss hier eingetragen werden, sonst liefe es ohne Anmeldung des Schreibens. Die festen Werkzeuge (jede Seite)
+    lesen nur: Name `*_lesen` oder `wartet_auf_dich`."""
+    bereichs = {fn.__name__ for b in BEREICHE.values() for fn in b.werkzeuge}
+    assert bereichs, "kein Bereich meldet ein eigenes Werkzeug an"
+    assert bereichs <= chat_werkzeuge.SCHREIBEND, sorted(bereichs - chat_werkzeuge.SCHREIBEND)
+    for b in BEREICHE.values():
+        for fn in b.fest:
+            assert fn.__name__.endswith("_lesen") or fn.__name__ == "wartet_auf_dich", (b.name, fn.__name__)
+            assert fn.__name__ not in chat_werkzeuge.SCHREIBEND, fn.__name__
+
+
+@pytest.mark.parametrize("ziel", ["allgemein", "plan", "marke", "merkzettel", "gibt-es-nicht"])
+def test_uebergeben_an_falsches_ziel_meldet_kein_schreiben(fake_api, ziel):
+    """Ein Ziel, das der Verteiler ablehnt (f_ziel), wird vor `schreibt` geprueft: die Bitte gilt danach nicht als
+    geschrieben (sonst endete sie spaeter als "Unterbrochen, nachdem schon etwas angelegt wurde")."""
+    ueb = {f.__name__: f for f in chat_werkzeuge.werkzeuge("firma-a", "plan", BITTE_ID, "leiste",
+                                                           fake_api)}[UEBERGEBEN]
+    assert ueb(bereich=ziel, bitte="Einen Post vorschlagen") == \
+        {"ok": False, "fehler": "Dorthin kann diese Runde nicht übergeben"}
+    assert fake_api.aufrufe == []                                # kein schreibt, kein uebergeben
+
+
+@pytest.mark.parametrize("bitte,grund", [("   ", "f_leer"), ("x" * 2001, "f_zu_lang"), ("/hilfe", "f_befehl")],
+                         ids=["leer", "zu_lang", "befehl"])
+def test_uebergeben_ungueltiger_text_meldet_kein_schreiben(fake_api, bitte, grund):
+    from spaces.marketing.api import chat_bitten
+    ueb = {f.__name__: f for f in chat_werkzeuge.werkzeuge("firma-a", "allgemein", BITTE_ID, "leiste",
+                                                           fake_api)}[UEBERGEBEN]
+    assert ueb(bereich="plan", bitte=bitte) == {"ok": False, "fehler": chat_bitten.UEBERGABE_ABGELEHNT[grund]}
+    assert fake_api.aufrufe == []
+
+
+def test_uebergeben_aus_einer_uebergabe_meldet_kein_schreiben(fake_api):
+    ueb = chat_werkzeuge._uebergeben_bauen("allgemein", BITTE_ID, fake_api, quelle="uebergabe")
+    assert ueb(bereich="plan", bitte="Einen Post vorschlagen") == \
+        {"ok": False, "fehler": "Aus einer Übergabe wird nicht weiter übergeben"}
+    assert fake_api.aufrufe == []
+
+
 def test_uebergeben_nach_stopp_legt_keine_kind_bitte_an(fake_api):
     fake_api.schreibt_wirft = True
     ueb = {f.__name__: f for f in chat_werkzeuge.werkzeuge("firma-a", "allgemein", BITTE_ID, "leiste",

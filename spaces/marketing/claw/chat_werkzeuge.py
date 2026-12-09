@@ -30,6 +30,7 @@ if str(PKG_ROOT) not in sys.path:
     sys.path.insert(0, str(PKG_ROOT))
 
 from spaces.marketing.chat.arbeiter_api import ApiFehler, BittenApi  # noqa: E402
+from spaces.marketing.chat import verteiler  # noqa: E402
 from spaces.marketing.chat.bereiche import BEREICHE, MARKE_HINWEIS, SPERRLISTE, satz, titel  # noqa: E402
 from spaces.marketing.workers.bild_worker import umgebung_laden  # noqa: E402
 
@@ -186,15 +187,33 @@ def namen(bereich: str, quelle: str = "leiste") -> tuple[str, ...]:
     return eigene if quelle == "uebergabe" else (*eigene, UEBERGEBEN)
 
 
-def _uebergeben_bauen(eigener: str, bitte_id: str, api) -> Callable:
-    """`uebergeben` fuer die Runde der Bitte `bitte_id` im Bereich `eigener`; die Regeln prueft die API. Vor der
-    Uebergabe meldet sie das Schreiben an (`api.schreibt`): nach einem Stopp entsteht keine Kind-Bitte mehr."""
+def _uebergabe_vorpruefen(eigener: str, bitte_id: str, quelle: str, bereich: object, bitte: object) -> str | None:
+    """Dieselben Regeln, die die API mit dem Verteiler prueft (Ziel, Weitergabe, Text), hier ohne Anlegen: der Satz
+    der Ablehnung oder None. So meldet eine Uebergabe, die ohnehin abgelehnt wuerde, kein Schreiben an (sonst endete
+    die Bitte spaeter als "Unterbrochen, nachdem schon etwas angelegt wurde", obwohl nichts entstand)."""
+    eltern = {"id": bitte_id, "bereich": eigener, "quelle": quelle, "mandant": "", "fremdtext": False}
+    try:
+        verteiler.uebergeben(lambda felder: {"id": bitte_id}, eltern, bereich, bitte)    # legt nichts an
+    except verteiler.Abgelehnt as e:
+        return verteiler.UEBERGABE_SAETZE.get(e.grund, UEBERGABE_ABGELEHNT)
+    return None
+
+
+def _uebergeben_bauen(eigener: str, bitte_id: str, api, quelle: str = "leiste") -> Callable:
+    """`uebergeben` fuer die Runde der Bitte `bitte_id` im Bereich `eigener`; die Regeln prueft die API. Was die API
+    sicher ablehnte (Ziel, Weitergabe, Text), lehnt das Werkzeug schon vorher ab (`_uebergabe_vorpruefen`), ohne
+    Anmeldung. Sonst meldet es vor der Uebergabe das Schreiben an (`api.schreibt`): nach einem Stopp entsteht keine
+    Kind-Bitte mehr."""
     # keine Ziele mit platz "marke" (Stufe 1, MARKE_HINWEIS) und keine ohne `uebergabe` (Merkzettel); der Verteiler
     # lehnt beide ohnehin ab
     ziele = [b for b in BEREICHE.values()
              if b.name not in ("allgemein", eigener) and b.platz != "marke" and b.uebergabe]
 
     def uebergeben(bereich: str, bitte: str) -> dict:
+        abgelehnt = _uebergabe_vorpruefen(eigener, bitte_id, quelle, bereich, bitte)
+        if abgelehnt is not None:
+            log.info("Uebergabe vor dem Schreiben abgelehnt")
+            return {"ok": False, "fehler": abgelehnt}
         try:
             api.schreibt(bitte_id)
         except Exception as e:  # noqa: BLE001 - Stopp, Ablauf oder Netz: keine Kind-Bitte
@@ -271,7 +290,7 @@ def werkzeuge(firma: str, bereich: str, bitte: str, quelle: str, api) -> list[Ca
 
     def bauen(n: str) -> Callable:
         if n == UEBERGEBEN:
-            return _uebergeben_bauen(bereich, bitte, api)
+            return _uebergeben_bauen(bereich, bitte, api, quelle)
         if n == MERKZETTEL_VORSCHLAGEN:
             return _merkzettel_bauen(bitte, api)
         return gebunden(fns[n], firma, melden, vor_schreiben=vor_schreiben if n in SCHREIBEND else None)
