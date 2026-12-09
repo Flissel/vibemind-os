@@ -393,7 +393,10 @@ def podcast_beauftragen(titel: str, skript: list, firma: str = "vibemind", sprac
     firma: Mandant (vibemind, fin2gether ...). sprache: zwei Buchstaben, Standard de.
 
     Fertig liegt die Folge als pod-<id>-<titel>.mp3 in den Medien. Hinaus geht sie NUR ueber
-    versand_beauftragen(..., medien_datei="pod-....mp3") - ein Mensch gibt jeden Entwurf frei."""
+    versand_beauftragen(..., medien_datei="pod-....mp3") - ein Mensch gibt jeden Entwurf frei.
+
+    Bestellen geht nur, solange der Betreiber es eingeschaltet hat (Kostenschalter). Lehnt die API mit dem
+    Hinweis auf den Schalter ab, sag das dem Betreiber und versuche es nicht erneut."""
     if not isinstance(skript, list) or not skript:
         return {"ok": False, "fehler": "Das Skript ist leer - mindestens ein Abschnitt {sprecher, text}."}
     sauber = []
@@ -488,7 +491,10 @@ def reel_beauftragen(art: str, titel: str, thema: str, sprechertext: str = "", f
 
     Fertig liegt das Reel als vid-<id>-<titel>.mp4 (hoechstens 15 MB) in den Medien, mit Untertiteln und
     dem Hinweis "Stimme: KI". Hinaus geht es NUR ueber versand_beauftragen(..., medien_datei="vid-....mp4")
-    (LinkedIn-Post oder WhatsApp) - ein Mensch gibt jeden Entwurf frei."""
+    (LinkedIn-Post oder WhatsApp) - ein Mensch gibt jeden Entwurf frei.
+
+    Bestellen geht nur, solange der Betreiber es eingeschaltet hat (Kostenschalter). Lehnt die API mit dem
+    Hinweis auf den Schalter ab, sag das dem Betreiber und versuche es nicht erneut."""
     titel_sauber, _ = stil.hausstil(titel or "")
     thema_sauber, _ = stil.hausstil(thema or "")
     text_sauber, _ = stil.hausstil(sprechertext or "")

@@ -13,17 +13,17 @@ pult_abbrechen, reel_bilder.pult_ki_neu, pult_ki_freigeben, ton.pult_anlegen, to
 Folgen gehen weiter nur ueber den Versandweg mit Freigabe durch einen Menschen."""
 from __future__ import annotations
 
-import os
 import uuid
 
 from fastapi import Request
 from fastapi.responses import RedirectResponse, Response
 from starlette.concurrency import run_in_threadpool
 
+from spaces.marketing.api import kostenschalter
 from spaces.marketing.api.oberflaeche import daten, huelle, medien
 from spaces.marketing.api.oberflaeche.huelle import PFAD, Kontext, e
 
-SCHALTER_ENV = "MARKETING_BESTELLEN"
+SCHALTER_ENV = kostenschalter.SCHALTER_ENV     # Regel steht in api/kostenschalter.py (auch fuer die Agent-Routen)
 REELS, PODCAST = f"{PFAD}/reels", f"{PFAD}/podcast"
 # Grenzen wie in video.py / ton.py (die Pult-Funktionen pruefen sie noch einmal)
 TITEL_MAX, THEMA_MAX, TEXT_MAX, HOOK_MAX, WUNSCH_MAX = 120, 300, 900, 120, 500
@@ -169,8 +169,8 @@ TEXTE = {
 
 
 def an() -> bool:
-    """Kosten-Schalter: nur der ausdrueckliche Wert 'an' schaltet Bestellen ein."""
-    return os.environ.get(SCHALTER_ENV, "").strip().lower() == "an"
+    """Kosten-Schalter: nur der ausdrueckliche Wert 'an' schaltet Bestellen ein (api/kostenschalter.py)."""
+    return kostenschalter.an()
 
 
 def tx(s: str, schluessel: str, **werte) -> str:

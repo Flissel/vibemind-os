@@ -23,6 +23,7 @@ def db(monkeypatch, tmp_path):
     monkeypatch.setattr(_db, "_run_psql", f.psql)
     monkeypatch.setenv("MARKETING_BILD_KEY", BK)
     monkeypatch.setenv("MARKETING_BILD_ORDNER", str(tmp_path))
+    monkeypatch.setenv("MARKETING_BESTELLEN", "an")     # Kostenschalter; die Schalter-Tests schalten ihn aus
     monkeypatch.setattr(server, "API_KEY", AK)
     f.ordner = tmp_path
     return f
@@ -146,6 +147,79 @@ def test_ohne_jeden_schluessel_503(db, c, monkeypatch):
     assert r.status_code == 503 and "MARKETING_AGENT_KEY" in r.json()["detail"]
 
 
+# --- Kostenschalter (MARKETING_BESTELLEN) an der Agent-Route --------------------------------------------
+# Der Telegram-Agent bestellt Folgen ueber POST /api/ton/auftraege. Nur MARKETING_BESTELLEN=an laesst das
+# zu; der Schluessel wird VOR dem Schalter geprueft, Eingabe und DB erst danach. Pult, Liste, Arbeiter
+# haengen nicht am Schalter.
+
+KOERPER = {"firma": "vibemind", "titel": "Herbst im Laden", "skript": SKRIPT}
+
+
+def _gesperrt() -> str:
+    from spaces.marketing.api import kostenschalter
+    return kostenschalter.GESPERRT
+
+
+def test_agent_schalter_nicht_gesetzt_lehnt_ab(db, c, monkeypatch):
+    monkeypatch.delenv("MARKETING_BESTELLEN", raising=False)
+    db.antworten = [[{"id": AID}]]
+    r = c.post("/api/ton/auftraege", headers=A, json=KOERPER)
+    assert r.status_code == 422 and r.json()["detail"] == _gesperrt()
+    assert not db.sql and not db.psql.sql
+
+
+@pytest.mark.parametrize("wert", ["aus", "", "1", "true", "ja"])
+def test_agent_schalter_andere_werte_lehnen_ab(db, c, monkeypatch, wert):
+    monkeypatch.setenv("MARKETING_BESTELLEN", wert)
+    r = c.post("/api/ton/auftraege", headers=A, json=KOERPER)
+    assert r.status_code == 422 and r.json()["detail"] == _gesperrt() and not db.sql
+
+
+def test_agent_schalter_vor_eingabepruefung(db, c, monkeypatch):
+    monkeypatch.delenv("MARKETING_BESTELLEN", raising=False)
+    r = c.post("/api/ton/auftraege", headers=A, json={"titel": "", "skript": []})
+    assert r.status_code == 422 and r.json()["detail"] == _gesperrt() and not db.sql
+
+
+def test_agent_schalter_an_mit_leerzeichen_und_gross(db, c, monkeypatch):
+    monkeypatch.setenv("MARKETING_BESTELLEN", " An ")
+    db.antworten = [[{"id": AID}]]
+    r = c.post("/api/ton/auftraege", headers=A, json=KOERPER)
+    assert r.status_code == 200 and r.json() == {"auftrag": AID}
+    assert "marketing.ton_auftrag_anlegen(" in db.sql[-1]
+
+
+@pytest.mark.parametrize("kopf", [{}, {"X-API-Key": "falsch"}])
+def test_agent_schalter_aus_falscher_api_schluessel_bleibt_401(db, c, monkeypatch, kopf):
+    monkeypatch.delenv("MARKETING_BESTELLEN", raising=False)
+    r = c.post("/api/ton/auftraege", headers=kopf, json=KOERPER)
+    assert r.status_code == 401 and "Kosten" not in r.text and not db.sql
+
+
+@pytest.mark.parametrize("kopf", [{}, {"X-Agent-Key": "falsch"}])
+def test_agent_schalter_aus_falscher_agent_schluessel_bleibt_401(db, c, monkeypatch, kopf):
+    monkeypatch.delenv("MARKETING_BESTELLEN", raising=False)
+    monkeypatch.setattr(server, "API_KEY", "")
+    monkeypatch.setenv("MARKETING_AGENT_KEY", "agent-k")
+    r = c.post("/api/ton/auftraege", headers=kopf, json=KOERPER)
+    assert r.status_code == 401 and "Kosten" not in r.text and not db.sql
+
+
+def test_agent_schalter_aus_ohne_jeden_schluessel_bleibt_503(db, c, monkeypatch):
+    monkeypatch.delenv("MARKETING_BESTELLEN", raising=False)
+    monkeypatch.setattr(server, "API_KEY", "")
+    monkeypatch.delenv("MARKETING_AGENT_KEY", raising=False)
+    r = c.post("/api/ton/auftraege", headers={"X-Agent-Key": "irgendwas"}, json=KOERPER)
+    assert r.status_code == 503 and "Kosten" not in r.text and not db.sql
+
+
+def test_agent_schalter_aus_liste_geht_weiter(db, c, monkeypatch):
+    monkeypatch.delenv("MARKETING_BESTELLEN", raising=False)
+    db.antworten = [[{"id": AID, "titel": "T", "status": "offen"}]]
+    r = c.get("/api/ton/auftraege?limit=5", headers=A)
+    assert r.status_code == 200 and r.json()["auftraege"][0]["id"] == AID
+
+
 # --- Pult (Betreiber, Migration 074) ------------------------------------------
 
 P = {"X-Pult-Key": "pult-k"}
@@ -221,3 +295,11 @@ def test_pult_abbrechen_rennen_wird_409(pult, c):
     pult.fehler = [None, RuntimeError("psql failed: ERROR:  Auftrag ist nicht mehr offen\nCONTEXT: PL/pgSQL")]
     r = c.post(f"/api/pult/ton/{AID}/abbrechen", headers=P)
     assert r.status_code == 409
+
+
+def test_pult_anlegen_haengt_nicht_am_kostenschalter(pult, c, monkeypatch):
+    monkeypatch.delenv("MARKETING_BESTELLEN", raising=False)
+    pult.antworten = [[{"id": AID}]]
+    r = c.post("/api/pult/ton", headers=P, json={"mandant": "vibemind", "titel": "Folge", "skript": SKRIPT})
+    assert r.status_code == 200 and r.json() == {"auftrag": AID}
+    assert "ton_auftrag_anlegen_von(" in pult.sql[-1] and "'betreiber'" in pult.sql[-1]

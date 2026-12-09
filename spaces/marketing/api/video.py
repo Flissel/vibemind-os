@@ -30,7 +30,7 @@ from fastapi import APIRouter, Body, Header, HTTPException, Query, Request
 from fastapi.responses import FileResponse
 from starlette.concurrency import run_in_threadpool
 
-from spaces.marketing.api import medien_mandant, medienablage
+from spaces.marketing.api import kostenschalter, medien_mandant, medienablage
 from spaces.marketing.api.bilder import _agent_schluessel, _auftrag_id, _bild_schluessel, _ordner
 from spaces.marketing.api.pult import _lesen, _lesen_einer, _schluessel, _schreiben, _uuid_oder_404, lit
 from spaces.marketing.api.chat import _markenlogos
@@ -295,6 +295,9 @@ def _auftrag_der_firma(aid: str, mandant) -> str:
 @router.post("/auftraege")
 def agent_anlegen(payload: dict = Body(...), x_agent_key: str | None = Header(None)):
     _agent_schluessel(x_agent_key)
+    # Kosten-Schalter erst nach dem Schluessel (ein Fremder erfaehrt den Stand nicht), vor Eingabe und DB.
+    if not kostenschalter.an():
+        raise HTTPException(422, kostenschalter.GESPERRT)
     return {"auftrag": _anlegen(payload, "firma", "agent")}
 
 

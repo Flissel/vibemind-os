@@ -13,7 +13,7 @@ import unicodedata
 
 from fastapi import APIRouter, Body, Header, HTTPException, Query, Request
 
-from spaces.marketing.api import medien_mandant, medienablage
+from spaces.marketing.api import kostenschalter, medien_mandant, medienablage
 from spaces.marketing.api.bilder import _agent_schluessel, _auftrag_id, _bild_schluessel, _ordner
 from spaces.marketing.api.pult import _lesen, _lesen_einer, _NAME, _schluessel, _schreiben, _uuid_oder_404, lit
 
@@ -58,6 +58,9 @@ def _skript_pruefen(skript) -> list[dict]:
 @router.post("/auftraege")
 def auftrag_anlegen(payload: dict = Body(...), x_agent_key: str | None = Header(None)):
     _agent_schluessel(x_agent_key)
+    # Kosten-Schalter erst nach dem Schluessel (ein Fremder erfaehrt den Stand nicht), vor Eingabe und DB.
+    if not kostenschalter.an():
+        raise HTTPException(422, kostenschalter.GESPERRT)
     firma, titel, sprache = payload.get("firma"), payload.get("titel"), payload.get("sprache", "de")
     if not isinstance(firma, str) or not firma.strip():
         raise HTTPException(422, "firma (Mandant) fehlt")

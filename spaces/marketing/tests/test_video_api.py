@@ -30,6 +30,7 @@ def db(monkeypatch, tmp_path):
     monkeypatch.setenv("MARKETING_BILD_KEY", BK)
     monkeypatch.setenv("MARKETING_PULT_KEY", PK)
     monkeypatch.setenv("MARKETING_BILD_ORDNER", str(tmp_path))
+    monkeypatch.setenv("MARKETING_BESTELLEN", "an")     # Kostenschalter; die Schalter-Tests schalten ihn aus
     monkeypatch.delenv("MARKETING_MEDIEN_ORDNER", raising=False)
     monkeypatch.delenv("MARKETING_VIDEO_MEDIEN_BASIS", raising=False)
     monkeypatch.delenv("MARKETING_STIMMEN", raising=False)
@@ -121,6 +122,87 @@ def test_schluessel_pflicht(db, c):
     assert c.post(f"/api/video/arbeiter/{AID}/poster", content=JPEG).status_code == 401
     assert c.post(f"/api/video/arbeiter/{AID}/poster", headers=P, content=JPEG).status_code == 401
     assert not db.sql
+
+
+# --- Kostenschalter (MARKETING_BESTELLEN) an der Agent-Route --------------------------------------------
+# Der Telegram-Agent bestellt Reels ueber POST /api/video/auftraege. Nur MARKETING_BESTELLEN=an laesst das
+# zu; der Schluessel wird VOR dem Schalter geprueft, Eingabe und DB erst danach. Pult, Listen, Arbeiter
+# haengen nicht am Schalter.
+
+AGENT_KOERPER = {"firma": "vibemind", "art": "bilder", "titel": "Herbst-Reel", "briefing": BILDER}
+
+
+def _gesperrt() -> str:
+    from spaces.marketing.api import kostenschalter
+    return kostenschalter.GESPERRT
+
+
+def test_agent_schalter_nicht_gesetzt_lehnt_ab(db, c, monkeypatch):
+    monkeypatch.delenv("MARKETING_BESTELLEN", raising=False)
+    db.antworten = [[], [{"id": AID}]]
+    r = c.post("/api/video/auftraege", headers=A, json=AGENT_KOERPER)
+    assert r.status_code == 422 and r.json()["detail"] == _gesperrt()
+    assert not db.sql and not db.psql.sql
+
+
+@pytest.mark.parametrize("wert", ["aus", "", "1", "true", "ja"])
+def test_agent_schalter_andere_werte_lehnen_ab(db, c, monkeypatch, wert):
+    monkeypatch.setenv("MARKETING_BESTELLEN", wert)
+    r = c.post("/api/video/auftraege", headers=A, json=AGENT_KOERPER)
+    assert r.status_code == 422 and r.json()["detail"] == _gesperrt() and not db.sql
+
+
+def test_agent_schalter_vor_eingabepruefung(db, c, monkeypatch):
+    monkeypatch.delenv("MARKETING_BESTELLEN", raising=False)
+    r = c.post("/api/video/auftraege", headers=A, json={"firma": "vibemind", "art": "film", "titel": ""})
+    assert r.status_code == 422 and r.json()["detail"] == _gesperrt() and not db.sql
+
+
+def test_agent_schalter_an_mit_leerzeichen_und_gross(db, c, monkeypatch):
+    monkeypatch.setenv("MARKETING_BESTELLEN", " An ")
+    db.antworten = [[], [{"id": AID}]]
+    r = c.post("/api/video/auftraege", headers=A, json=AGENT_KOERPER)
+    assert r.status_code == 200 and r.json() == {"auftrag": AID}
+    assert "marketing.video_auftrag_anlegen(" in db.sql[-1]
+
+
+@pytest.mark.parametrize("kopf", [{}, {"X-API-Key": "falsch"}])
+def test_agent_schalter_aus_falscher_api_schluessel_bleibt_401(db, c, monkeypatch, kopf):
+    monkeypatch.delenv("MARKETING_BESTELLEN", raising=False)
+    r = c.post("/api/video/auftraege", headers=kopf, json=AGENT_KOERPER)
+    assert r.status_code == 401 and "Kosten" not in r.text and not db.sql
+
+
+@pytest.mark.parametrize("kopf", [{}, {"X-Agent-Key": "falsch"}])
+def test_agent_schalter_aus_falscher_agent_schluessel_bleibt_401(db, c, monkeypatch, kopf):
+    monkeypatch.delenv("MARKETING_BESTELLEN", raising=False)
+    monkeypatch.setattr(server, "API_KEY", "")
+    monkeypatch.setenv("MARKETING_AGENT_KEY", "agent-k")
+    r = c.post("/api/video/auftraege", headers=kopf, json=AGENT_KOERPER)
+    assert r.status_code == 401 and "Kosten" not in r.text and not db.sql
+
+
+def test_agent_schalter_aus_ohne_jeden_schluessel_bleibt_503(db, c, monkeypatch):
+    monkeypatch.delenv("MARKETING_BESTELLEN", raising=False)
+    monkeypatch.setattr(server, "API_KEY", "")
+    monkeypatch.delenv("MARKETING_AGENT_KEY", raising=False)
+    r = c.post("/api/video/auftraege", headers={"X-Agent-Key": "irgendwas"}, json=AGENT_KOERPER)
+    assert r.status_code == 503 and "Kosten" not in r.text and not db.sql
+
+
+def test_agent_schalter_aus_liste_geht_weiter(db, c, monkeypatch):
+    monkeypatch.delenv("MARKETING_BESTELLEN", raising=False)
+    db.antworten = [[{"id": AID, "mandant": "vibemind", "art": "bilder", "titel": "T", "status": "offen"}]]
+    r = c.get("/api/video/auftraege?firma=vibemind", headers=A)
+    assert r.status_code == 200 and r.json()["auftraege"][0]["id"] == AID
+
+
+def test_agent_schalter_aus_pult_legt_weiter_an(db, c, monkeypatch):
+    monkeypatch.delenv("MARKETING_BESTELLEN", raising=False)
+    db.antworten = [[], [{"id": AID}]]
+    r = c.post("/api/pult/video", headers=P, json={"mandant": "vibemind", "art": "bilder", "titel": "T",
+                                                   "briefing": BILDER})
+    assert r.status_code == 200 and r.json() == {"auftrag": AID} and "'betreiber'" in db.sql[-1]
 
 
 # --- Arbeiter ----------------------------------------------------------------
