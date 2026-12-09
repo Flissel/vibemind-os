@@ -733,6 +733,34 @@ def chat_bitte_stoppen(mandant: str, bid: str) -> str:
     return str(antwort.get("status") or "") if isinstance(antwort, dict) else ""
 
 
+# --- Merkzettel je Firma (110, Projektleiter Stufe 2) ---
+
+def merkzettel(mandant: str) -> dict:
+    """{"gilt": [...], "vorschlaege": [...]} der aktiven Firma, je {id, text, erstellt_am}. Nur mit der Firma aus dem
+    Cookie aufrufen: der Pult-Weg prueft, dass sie aktiv ist, die Lesefunktion der DB filtert nur nach ihr."""
+    from spaces.marketing.api import chat_bitten
+    antwort = _rufen(chat_bitten.merkzettel_lesen, mandant=mandant)
+    return {"gilt": _liste(antwort, "gilt"), "vorschlaege": _liste(antwort, "vorschlaege")}
+
+
+def merkzettel_aendern(mandant: str, aktion: str, mid: str | None, text: str | None) -> str | None:
+    """Eine der Pult-Funktionen aus 110 (anlegen, annehmen, verwerfen, aendern, loeschen) fuer die Firma; anlegen
+    gibt die id des neuen Eintrags zurueck, sonst None. Ablehnung als DatenFehler abgelehnt mit dem Satz der DB."""
+    from spaces.marketing.api import chat_bitten
+    payload: dict = {"mandant": mandant}
+    if mid is not None:
+        payload["id"] = mid
+    if text is not None:
+        payload["text"] = text
+    antwort = _rufen(chat_bitten.merkzettel_aendern, aktion=aktion, payload=payload)
+    if aktion != "anlegen":
+        return None
+    neu = antwort.get("id") if isinstance(antwort, dict) else None
+    if not isinstance(neu, str) or not neu:
+        raise DatenFehler("nicht_erreichbar")
+    return neu
+
+
 # --- Neue Marke mit Unterlagen (Markenseite Stufe 3, 09.12.2026) ---
 
 def marke_neu_mit_unterlagen(name: str, webseite: str, unterlagen: list[tuple[str, bytes]], von: str) -> dict:

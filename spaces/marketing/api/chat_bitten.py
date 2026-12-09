@@ -1,6 +1,6 @@
 """Wege des gemeinsamen Chats (Spec 2026-12-08-marketing-chat-gemeinsam-design.md Abschnitt 3 bis 6, Migration 107).
   /api/pult/chat/...                    Oberflaeche (X-Pult-Key, pult._schluessel): Verlauf lesen, Bitte anlegen,
-                                        Bitte stoppen (Stufe 2)
+                                        Bitte stoppen (Stufe 2), Merkzettel lesen und pflegen (Stufe 2, 110)
   /api/chat/arbeiter/bitten/...         Platz "bereich" im Chat-Dienst und Werkzeug-Server je Runde
                                         (X-Bild-Key, bilder._bild_schluessel; in server.py ohne X-API-Key);
                                         dazu schreibt (Anmeldung vor jedem Schreiben) und merkzettel (110)
@@ -152,6 +152,67 @@ def bitte_stoppen(bid: str, mandant: str | None = None, x_pult_key: str | None =
             raise HTTPException(404, "Unbekannte Bitte")
         raise
     return {"status": zeile.get("s")}
+
+
+# Merkzettel-Seite (Stufe 2, Task 8): lesen und die fuenf Pult-Funktionen aus 110. Die Firma kommt aus ?mandant= bzw.
+# dem Feld mandant, das die Oberflaeche nur aus ihrem Cookie fuellt. Fremder oder fehlender Eintrag, inaktive Firma:
+# 404 mit dem Satz der DB; Laenge, Grenze und "Nur ein Vorschlag ..." bleiben 422 mit dem Satz.
+MERKZETTEL_AKTIONEN = ("anlegen", "annehmen", "verwerfen", "aendern", "loeschen")
+MERKZETTEL_NICHT_DA = ("Unbekannte oder inaktive Firma", "Unbekannter Merkzettel-Eintrag")
+
+
+@pult_router.get("/merkzettel")
+def merkzettel_lesen(mandant: str | None = None, x_pult_key: str | None = Header(None)):
+    """Vorschlaege und geltende Eintraege der aktiven Firma ({gilt, vorschlaege}, je {id, text, erstellt_am}).
+    chat_merkzettel_lesen prueft die Firma nicht: darum hier vorher die aktive Firma (sonst 404)."""
+    _schluessel(x_pult_key)
+    m = _mandant_pflicht(mandant)
+    if not _lesen_einer(lambda: f"SELECT 1 AS da FROM marketing.mandanten WHERE id = {lit(m)} AND aktiv"):
+        raise HTTPException(404, "Unbekannte oder inaktive Firma")
+    return chat_lesen._merkzettel(m)
+
+
+def _merkzettel_text(payload: dict) -> str:
+    text = payload.get("text")
+    if not isinstance(text, str):
+        raise HTTPException(422, "text muss Text sein")
+    if len(text) > MERKZETTEL_ROH_MAX:
+        raise HTTPException(422, MERKZETTEL_ZU_LANG)
+    return text
+
+
+@pult_router.post("/merkzettel/{aktion}")
+def merkzettel_aendern(aktion: str, payload: dict = Body(...), x_pult_key: str | None = Header(None)):
+    """anlegen ({mandant, text} -> {id}, gilt sofort), annehmen, verwerfen, loeschen ({mandant, id}) und aendern
+    ({mandant, id, text}) -> {ok}. Die Regeln (Firma aktiv, Eintrag der Firma, 1 bis 300 Zeichen, hoechstens 50,
+    nur ein Vorschlag laesst sich annehmen oder verwerfen) setzen die Funktionen aus 110 durch."""
+    _schluessel(x_pult_key)
+    if aktion not in MERKZETTEL_AKTIONEN:
+        raise HTTPException(404, "Unbekannte Aktion")
+    m = _mandant_pflicht(payload.get("mandant"))
+    text = _merkzettel_text(payload) if aktion in ("anlegen", "aendern") else None
+    if aktion == "anlegen":
+        bauen = lambda: f"SELECT marketing.pult_merkzettel_anlegen({lit(m)}, {lit(text)}) AS id"  # noqa: E731
+    else:
+        roh = payload.get("id")
+        try:
+            mid = _uuid_oder_404(roh if isinstance(roh, str) else "")
+        except HTTPException:
+            raise HTTPException(404, "Unbekannter Merkzettel-Eintrag")
+        rest = f", {lit(text)}" if aktion == "aendern" else ""
+        bauen = lambda: (f"SELECT marketing.pult_merkzettel_{aktion}({lit(m)}, {lit(mid)}::uuid{rest}) "  # noqa: E731
+                         "IS NULL AS ok")
+    try:
+        zeile = _schreiben(bauen)
+    except HTTPException as f:
+        if f.status_code == 422 and str(f.detail) in MERKZETTEL_NICHT_DA:
+            raise HTTPException(404, f.detail)
+        raise
+    if aktion == "anlegen":
+        if not zeile.get("id"):
+            raise HTTPException(503, "Marketing-Datenbank nicht erreichbar")
+        return {"id": str(zeile["id"])}
+    return {"ok": True}
 
 
 # ─── Arbeiter ───────────────────────────────────────────────────────────

@@ -92,6 +92,7 @@ TEXTE = {
         "js_nicht_angekommen": "Die Bitte ist nicht angekommen. Bitte noch einmal senden.",
         "stoppen": "Stoppen",
         "f_stoppen": "Stoppen hat gerade nicht geklappt. Bitte noch einmal versuchen.",
+        "merkzettel": "Merkzettel",
     },
     "en": {
         "titel": "Assistant",
@@ -143,6 +144,7 @@ TEXTE = {
         "js_nicht_angekommen": "The request did not arrive. Please send it again.",
         "stoppen": "Stop",
         "f_stoppen": "Stopping did not work just now. Please try again.",
+        "merkzettel": "Notes",
     },
 }
 
@@ -294,11 +296,13 @@ COOKIE_LEISTE = "mk_chat"              # "zu" = eingeklappt (setzt das Skript de
 # Menuepunkt -> Bereich, wenn die Seite keinen eigenen Bezug setzt (Schluessel: aktiv aus SEITEN und seiten_route)
 MENUE_BEREICH = {"/newsletter": "newsletter", "/entwuerfe": "newsletter", "/editor": "newsletter",
                  "/vorlagen": "newsletter", "/plan": "plan", "/marke": "marke", "/reels": "reels",
-                 "/podcast": "podcast", "/werkbank": "werkbank"}
+                 "/podcast": "podcast", "/werkbank": "werkbank", "/merkzettel": "merkzettel"}
 # Stufe 3: der Newsletter-Editor baut sein HTML selbst und hat sein eigenes Feld; unter diesem Pfad keine Leiste
 OHNE_LEISTE = ("/editor",)
 LAEUFT_STATUS = ("wartet", "offen", "in_arbeit")
 ABLEHNUNGEN = ("f_leer", "f_zu_lang", "f_befehl", "f_bezug")     # Gruende aus verteiler.Abgelehnt
+MERKZETTEL_AKTIV = "/merkzettel"                                  # wie merkzettel.AKTIV (Seite unter huelle.PFAD)
+MERKZETTEL_PFAD = huelle.PFAD + MERKZETTEL_AKTIV
 
 
 def _ohne_leiste(k: Kontext, aktiv: str) -> bool:
@@ -332,6 +336,7 @@ def leiste_fuer(k: Kontext, aktiv: str) -> str:
     if not VM_CHAT.is_file() or _ohne_leiste(k, aktiv):
         return ""
     k.skript = True
+    merkzettel = ""
     if k.chat_einrichtung:
         # M3: in einer Einrichtung spricht die Leiste nur mit dem Assistenten der neuen Marke (Faden marke)
         frage = "?einrichtung=" + urllib.parse.quote(k.chat_einrichtung, safe="")
@@ -342,6 +347,11 @@ def leiste_fuer(k: Kontext, aktiv: str) -> str:
         bezug = bezug_der_seite(k, aktiv)
         titel, leer = k.t(TEXTE, "hier", ort=bereiche.ort(bezug, k.sprache)), k.t(TEXTE, "leiste_leer")
         stand_ziel, senden_ziel = STAND_PFAD, LEISTE_PFAD
+        # Stufe 2: unter der Leiste der Weg zum Merkzettel der Firma (nicht in einer Einrichtung: dort spricht die
+        # Leiste mit der neuen Marke, der Merkzettel gehoert der gewaehlten Firma)
+        hier = ' aria-current="page"' if aktiv == MERKZETTEL_AKTIV else ""
+        merkzettel = (f'<a class="chat-merkzettel" href="{MERKZETTEL_PFAD}"{hier}>'
+                      f'{e(k.t(TEXTE, "merkzettel"))}</a>')
     zu = eingeklappt(k)
     knopf = k.t(TEXTE, "ausklappen" if zu else "einklappen")
     return (f'<aside class="chat-leiste" aria-label="{e(k.t(TEXTE, "leiste_titel"))}">'
@@ -356,7 +366,7 @@ def leiste_fuer(k: Kontext, aktiv: str) -> str:
             f'data-t-nicht-lesbar="{e(k.t(TEXTE, "js_nicht_lesbar"))}" '
             f'data-t-nicht-angekommen="{e(k.t(TEXTE, "js_nicht_angekommen"))}" '
             f'data-t-einklappen="{e(k.t(TEXTE, "einklappen"))}" data-t-ausklappen="{e(k.t(TEXTE, "ausklappen"))}">'
-            '</vm-chat></aside>'
+            f'</vm-chat>{merkzettel}</aside>'
             f'<script src="{LEISTE_PFAD}/vm-chat.js" defer></script>'
             f'<script src="{LEISTE_PFAD}/leiste.js" defer></script>')
 

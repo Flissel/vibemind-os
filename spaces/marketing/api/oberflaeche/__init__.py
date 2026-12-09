@@ -21,12 +21,14 @@ from spaces.marketing.api.oberflaeche import marke_ansicht                      
 from spaces.marketing.api.oberflaeche import marken_liste                               # Alle Marken (09.12.)
 from spaces.marketing.api.oberflaeche import marke_unterlagen                           # Unterlagen (09.12.)
 from spaces.marketing.api.oberflaeche import werkbank_abgabe
+from spaces.marketing.api.oberflaeche import merkzettel                                 # Merkzettel (Stufe 2)
 
 SEITEN = (("/newsletter", newsletter), ("/entwuerfe", entwuerfe), ("/editor", editor), ("/vorlagen", vorlagen), ("/plan", plan), ("/marke", marke), ("/reels", reels),
           ("/podcast", podcast), ("/werkbank", werkbank))
 # Module mit eigenem Woerterbuch (der Sprachtest prueft jedes)
 MODULE_MIT_TEXTEN = (huelle, assistent, bestellen, teilen, loeschen, kampagne, werkbank_pruefen) + tuple(m for _, m in SEITEN)
 MODULE_MIT_TEXTEN += (marke_ansicht, marken_liste, marke_unterlagen)                    # Marke (08./09.12.)
+MODULE_MIT_TEXTEN += (merkzettel,)                                                      # Merkzettel (Stufe 2)
 
 router = APIRouter(prefix=huelle.PFAD, include_in_schema=False, dependencies=[Depends(huelle.zugang_vorab)])
 
@@ -124,6 +126,9 @@ router.add_api_route("/reels/aufraeumen", loeschen.reels_aufraeumen, methods=["P
 router.add_api_route("/reels/{aid}/loeschen", loeschen.reel_loeschen, methods=["POST"])
 router.add_api_route("/podcast/aufraeumen", loeschen.folgen_aufraeumen, methods=["POST"])
 router.add_api_route("/podcast/{aid}/loeschen", loeschen.folge_loeschen, methods=["POST"])
+# Projektleiter Stufe 2: Merkzettel je Firma (Vorschlaege annehmen oder verwerfen, Eintraege pflegen; versendet nichts)
+router.add_api_route("/merkzettel", huelle.seiten_route(merkzettel.AKTIV, merkzettel.bauen), methods=["GET"])
+router.add_api_route("/merkzettel/{aktion}", merkzettel.aktion, methods=["POST"])
 
 # M1: Newsletter-Editor aus Sales (einzige Seite mit Skript, CSP nur dort; versendet nichts)
 for _pfad, _funktion, _methode in editor.ROUTEN:

@@ -1161,6 +1161,19 @@ body:has(.pruefen) { overflow-x: visible; }
   -webkit-mask-image: linear-gradient(to bottom, black calc(1.8em + 12px), transparent calc(3em + 12px));
   mask-image: linear-gradient(to bottom, black calc(1.8em + 12px), transparent calc(3em + 12px)); }
 .pruefen button.sprung:focus-visible { -webkit-mask-image: none; mask-image: none; }
+/* Merkzettel (Stufe 2): Vorschlaege und geltende Eintraege je Firma, Knoepfe wie "Alle Marken". Der Verweis unter der
+   Leiste ist 1.5rem hoch (Zeilenhoehe) plus der Abstand der Leiste (6px); ab 1101 px zieht das Fenster beides ab, damit
+   die Leiste weiter ganz ins Fenster passt. Eingeklappt verschwindet der Verweis mit dem Fenster. */
+ul.merkzettel-liste { list-style: none; padding: 0; margin: 0; display: flex; flex-direction: column; gap: .7rem; }
+ul.merkzettel-liste p.titel { white-space: pre-wrap; }
+.merkzettel-aktionen { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 8px; }
+.merkzettel-aktionen .anlegen { margin: 0; }
+section.merkzettel .editor textarea { min-height: 4.5rem; }
+.chat-merkzettel { align-self: flex-start; font-size: .85rem; font-weight: 600; line-height: 1.5rem; }
+.mit-chat.zu .chat-merkzettel { display: none; }
+@media (min-width: 1101px) {
+  .mit-chat .chat-leiste:has(> .chat-merkzettel) .vm-chat { height: calc(100vh - 2rem - 2.2rem - 6px - 1.5rem - 6px); }
+}
 """
 
 
