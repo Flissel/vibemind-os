@@ -109,8 +109,6 @@ TEXTE = {
         "f_wunsch_lang": "Der Wunsch darf höchstens {n} Zeichen haben.",
         "f_wunsch_leer": "Schreib bitte auf, was anders werden soll.",
         "f_unbekannt": "Das gibt es bei dieser Firma nicht.",
-        "f_schon": "Schon entschieden oder gerade nicht möglich. Dein Wunsch ist nicht gespeichert; hier steht er "
-                   "zum Kopieren.",
         "zurueck_seite": "Seite neu laden",
     },
     "en": {
@@ -169,7 +167,6 @@ TEXTE = {
         "f_wunsch_lang": "The wish may have at most {n} characters.",
         "f_wunsch_leer": "Please write down what should change.",
         "f_unbekannt": "That doesn't exist for this company.",
-        "f_schon": "Already decided or not possible right now. Your wish wasn't saved; here it is to copy.",
         "zurueck_seite": "Reload page",
     },
 }

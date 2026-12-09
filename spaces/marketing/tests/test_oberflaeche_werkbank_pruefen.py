@@ -319,10 +319,29 @@ def test_meldung_steht_in_der_szene(c, an):
     assert r.headers["location"] == f"/oberflaeche/werkbank/{AID}?m=neu_bauen"
 
 
-def test_zaehlung_anfangswerte(c, a):
+def _zaehlung(c) -> dict[str, str]:
     zaehlung = _seite(c).split('<p class="zaehlung"', 1)[1].split("</p>", 1)[0]
-    assert '<span data-zahl="passt">0</span>' in zaehlung and '<span data-zahl="nochmal">0</span>' in zaehlung
-    assert '<span data-zahl="selbst">0</span>' in zaehlung and '<span data-zahl="offen">4</span>' in zaehlung
+    return dict(re.findall(r'<span data-zahl="(\w+)">(\d+)</span>', zaehlung))
+
+
+def test_zaehlung_anfangswerte(c, a):
+    """Noch offen zaehlt nur, was auf dich wartet (Gliederung, Szene 1, aufgegebene Szene 2); die fertige Szene 3
+    steht auf "So lassen" und zaehlt nirgends."""
+    assert _zaehlung(c) == {"passt": "0", "nochmal": "0", "selbst": "0", "offen": "3"}
+    t = _seite(c)
+    assert '<fieldset class="urteil" data-art="oeffnen">' in _li(t, 3)
+    assert '<fieldset class="urteil" data-art="neu">' in _li(t, 2)
+    assert '<fieldset class="urteil" data-art="urteil">' in _li(t, 1)
+
+
+def test_zaehlung_fertiges_video_nichts_offen(c, a):
+    a.werk.update({"gliederung_stand": "text_ok", "alle_fertig": True})
+    for s in a.werk["szenen"]:
+        s.update({"stand": "fertig", "aufgegeben": None})
+    a.kennungen, a.kennung = {}, None
+    assert _zaehlung(c) == {"passt": "0", "nochmal": "0", "selbst": "0", "offen": "0"}
+    _vier(a)                                   # gemischt: drei warten, die fertige Szene 3 nicht
+    assert _zaehlung(c) == {"passt": "0", "nochmal": "0", "selbst": "0", "offen": "3"}
 
 
 def test_gliederung_als_erster_abschnitt(c, a):
@@ -903,6 +922,38 @@ def test_ergebnis_ruhiger_titel_nur_bei_nicht_uebernommen(c, a):
     r = c.post(WUENSCHE, headers={**H, **EN}, data={"csrf": huelle.csrf_marke(), "t-3": "Neu drei.", "f-3": "4"},
                follow_redirects=False)
     assert "<h1>A note on your entries</h1>" in r.text
+
+
+def test_ergebnis_zahl_nur_gruen_wenn_etwas_durchging(c, an):
+    """Auf der Fehlerseite und bei 0 steht die Zahl neutral, nie im Gruen der Erfolgsmeldung."""
+    _vier(an)
+    an.fehler["werk_text_selbst"] = daten.DatenFehler("abgelehnt", "Der Text kann gerade nicht geändert werden")
+    r = _post(c, ABGABE, {**_marken(an), "u-2": "passt", "f-2": "1", "u-3": "offen", "f-3": "4", "t-3": "Mein drei."})
+    assert r.status_code == 409 and "<h1>Nicht alles ist durchgegangen</h1>" in r.text
+    assert "<p>1 abgegeben.</p>" in r.text and 'class="erfolg"' not in r.text
+    assert '<div class="werkbank ergebnis">' in r.text
+    r = _post(c, WUENSCHE, {**_marken(an), "u-3": "offen", "f-3": "4", "t-3": "Mein drei."})
+    assert r.status_code == 409 and "<h1>Hinweis zu deinen Eingaben</h1>" in r.text
+    assert "<p>0 Wünsche gespeichert.</p>" in r.text and 'class="erfolg"' not in r.text
+    r = _post(c, WUENSCHE, {**_marken(an), "u-4": "offen", "w-4": "später", "f-4": "1", "u-3": "offen", "f-3": "4",
+                            "t-3": "Mein drei."})
+    assert r.status_code == 409 and '<p class="erfolg">1 Wunsch gespeichert.</p>' in r.text
+    t = _get(c, f"/oberflaeche/werkbank/{AID}?m=abgabe&n=0").text
+    assert "<p>0 abgegeben.</p>" in t and 'class="erfolg"' not in t
+
+
+def test_ein_wunsch_in_der_einzahl(c, a):
+    _vier(a)
+    r = _post(c, WUENSCHE, {**_marken(a), "u-4": "offen", "w-4": "später", "f-4": "1"})
+    assert r.status_code == 303 and r.headers["location"].endswith("?m=wuensche&n=1")
+    assert '<p class="erfolg">1 Wunsch gespeichert.</p>' in _get(c, r.headers["location"]).text
+    assert "1 wish saved." in c.get(r.headers["location"], headers=EN).text
+    assert "2 Wünsche gespeichert." in _get(c, f"/oberflaeche/werkbank/{AID}?m=wuensche&n=2").text
+    assert "1 abgegeben." in _get(c, f"/oberflaeche/werkbank/{AID}?m=abgabe&n=1").text
+    r = c.post(WUENSCHE, headers={**H, **EN}, data={"csrf": huelle.csrf_marke(), **_marken(a), "u-4": "offen",
+                                                    "w-4": "anders", "f-4": "1", "t-3": "Mein drei.", "f-3": "4"},
+               follow_redirects=False)
+    assert r.status_code == 409 and "1 wish saved." in r.text and "1 wishes" not in r.text
 
 
 def test_kleine_formulare_tragen_und_pruefen_die_marke(c, an):

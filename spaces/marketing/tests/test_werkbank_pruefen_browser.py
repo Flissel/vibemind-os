@@ -253,16 +253,29 @@ def _zahlen(page) -> dict:
 
 
 def test_zaehlung_folgt_den_markierungen(lauf, seite):
+    """Noch offen zaehlt nur, was wartet (Szenen 2, 3, 4 und die aufgegebene 6); fertige Szenen auf "So lassen"
+    zaehlen nirgends, "wieder oeffnen" zaehlt als nochmal."""
     _oeffnen(seite, lauf["url"]["gemischt"])
-    assert _zahlen(seite) == {"passt": "0", "nochmal": "0", "selbst": "0", "offen": "6"}
+    assert _zahlen(seite) == {"passt": "0", "nochmal": "0", "selbst": "0", "offen": "4"}
     seite.check("input[name='u-2'][value='passt']")
     seite.check("input[name='u-3'][value='nochmal']")
-    assert _zahlen(seite) == {"passt": "1", "nochmal": "1", "selbst": "0", "offen": "4"}
+    assert _zahlen(seite) == {"passt": "1", "nochmal": "1", "selbst": "0", "offen": "2"}
     seite.click("#szene-4 details.selbst summary")
     seite.fill("textarea[name='t-4']", "Ich falte den Teig viermal.")
-    assert _zahlen(seite) == {"passt": "1", "nochmal": "1", "selbst": "1", "offen": "3"}
+    assert _zahlen(seite) == {"passt": "1", "nochmal": "1", "selbst": "1", "offen": "1"}
     seite.fill("textarea[name='t-4']", "Ich falte den Teig dreimal, mit nassen Händen.\n")
-    assert _zahlen(seite)["selbst"] == "0"
+    assert _zahlen(seite) == {"passt": "1", "nochmal": "1", "selbst": "0", "offen": "2"}
+    seite.check("input[name='u-1'][value='nochmal']")                  # fertige Szene wieder oeffnen
+    assert _zahlen(seite) == {"passt": "1", "nochmal": "2", "selbst": "0", "offen": "2"}
+    seite.check("input[name='u-1'][value='offen']")                    # So lassen: zaehlt wieder nirgends
+    assert _zahlen(seite) == {"passt": "1", "nochmal": "1", "selbst": "0", "offen": "2"}
+
+
+def test_zaehlung_fertiges_video_nichts_offen(lauf, seite):
+    _oeffnen(seite, lauf["url"]["fertig"])
+    assert _zahlen(seite) == {"passt": "0", "nochmal": "0", "selbst": "0", "offen": "0"}
+    seite.check("input[name='u-2'][value='nochmal']")
+    assert _zahlen(seite) == {"passt": "0", "nochmal": "1", "selbst": "0", "offen": "0"}
 
 
 def test_markierungen_ueberstehen_neuladen(lauf, seite):
@@ -291,9 +304,12 @@ def test_wiederherstellen_nur_was_die_seite_anbietet(lauf, seite):
     """Kein Radio, das die Seite fuer die Szene nicht mehr anbietet; nichts in eine Szene, die sich geaendert hat
     (andere Marke)."""
     _oeffnen(seite, lauf["url"]["gemischt"])
-    v1, v2 = _marke(seite, 1), _marke(seite, 2)
+    from spaces.marketing.api.oberflaeche import werkbank_pruefen
+    v1, v2, v4 = _marke(seite, 1), _marke(seite, 2), _marke(seite, 4)
+    leer = werkbank_pruefen.text_marke("")
     alt = {"u-1": {"w": "passt", "v": v1},                  # fertige Szene bietet kein Passt an
-           "u-2": {"w": "nochmal", "v": v2}, "w-2": {"w": "ruhiger", "v": v2},
+           "u-2": {"w": "nochmal", "v": v2}, "w-2": {"w": "ruhiger", "v": v2, "ws": leer},
+           "w-4": {"w": "ohne Wunschmarke", "v": v4},       # Wunsch ohne Marke des gezeigten Wunsches: nie
            "u-3": {"w": "passt", "v": "0" * 16}, "w-3": {"w": "alte Fassung", "v": "0" * 16},
            "t-4": {"w": "Alter Text.", "f": "1"},           # altes Format ohne Marke: nie eingesetzt
            "u-g": {"w": "passt", "v": ""}, "w-99": {"w": "weg", "v": ""},
@@ -307,13 +323,80 @@ def test_wiederherstellen_nur_was_die_seite_anbietet(lauf, seite):
     assert seite.input_value("textarea[name='w-2']") == "ruhiger"
     assert seite.is_checked("input[name='u-3'][value='offen']") and seite.input_value("textarea[name='w-3']") == ""
     assert seite.input_value("textarea[name='t-4']") == "Ich falte den Teig dreimal, mit nassen Händen."
+    assert seite.input_value("textarea[name='w-4']") == ""
     assert not seite.locator("input[name='u-g']").count() and not seite.locator("textarea[name='w-99']").count()
     assert not [m for m in seite.konsole if "pageerror" in m]
-    from spaces.marketing.api.oberflaeche import werkbank_pruefen
-    assert seite.evaluate("document.querySelector(\"#wb-abgabe [name='ws-2']\").value") == (
-        werkbank_pruefen.text_marke(""))
+    assert seite.evaluate("document.querySelector(\"#wb-abgabe [name='ws-2']\").value") == leer
     gemerkt = seite.evaluate(f"JSON.parse(sessionStorage.getItem('{SPEICHER}{probelauf.GEMISCHT}'))")
     assert set(gemerkt) == {"u-2", "w-2"}                   # Veraltetes faellt beim Einsetzen aus dem Speicher
+
+
+def _wunsch_setzen(lauf, aid: str, nr: int, wunsch: str) -> None:
+    """Den gespeicherten Wunsch einer Szene im Probelauf aendern (wie ein Speichern aus einem anderen Tab)."""
+    probe = lauf["app"].state.probe
+    with probe.sperre:
+        next(s for s in probe.werke[aid]["werk"]["szenen"] if s["nr"] == nr)["wunsch"] = wunsch
+
+
+def _gemerkt(page, aid: str) -> dict:
+    return page.evaluate(f"JSON.parse(sessionStorage.getItem('{SPEICHER}{aid}') || '{{}}')")
+
+
+def test_wunsch_kommt_nur_zum_gezeigten_wunsch_zurueck(lauf, seite):
+    """Geleert oder getippt, dann speichert jemand anderes einen anderen Wunsch: nach dem Neuladen steht der neue
+    Wunsch im Feld, und der alte Eintrag ist aus dem Speicher (sonst loeschte das leere Feld den neuen Wunsch)."""
+    g = probelauf.GEMISCHT
+    _wunsch_setzen(lauf, g, 2, "etwas ruhiger")
+    _oeffnen(seite, lauf["url"]["gemischt"])
+    assert seite.input_value("textarea[name='w-2']") == "etwas ruhiger"
+    seite.fill("textarea[name='w-2']", "")
+    seite.fill("textarea[name='w-4']", "mit Mehl auf dem Brett")
+    seite.fill("textarea[name='w-3']", "wärmer erzählen")             # hier aendert sich nichts: bleibt
+    assert {"w-2", "w-3", "w-4"} <= set(_gemerkt(seite, g))
+    _wunsch_setzen(lauf, g, 2, "lieber schneller")
+    _wunsch_setzen(lauf, g, 4, "mit Nahaufnahme")
+    seite.reload()
+    _warte(seite, "document.querySelector('.pruefen').dataset.bereit")
+    assert seite.input_value("textarea[name='w-2']") == "lieber schneller"
+    assert seite.input_value("textarea[name='w-4']") == "mit Nahaufnahme"
+    assert seite.input_value("textarea[name='w-3']") == "wärmer erzählen"
+    gemerkt = _gemerkt(seite, g)
+    assert "w-2" not in gemerkt and "w-4" not in gemerkt and gemerkt["w-3"]["w"] == "wärmer erzählen"
+
+
+def test_wunsch_bleibt_wenn_sich_nichts_geaendert_hat(lauf, seite):
+    g = probelauf.GEMISCHT
+    _wunsch_setzen(lauf, g, 2, "etwas ruhiger")
+    _oeffnen(seite, lauf["url"]["gemischt"])
+    seite.fill("textarea[name='w-2']", "")
+    seite.fill("textarea[name='w-4']", "mit Mehl auf dem Brett")
+    seite.reload()
+    _warte(seite, "document.querySelector('.pruefen').dataset.bereit")
+    assert seite.input_value("textarea[name='w-2']") == ""
+    assert seite.input_value("textarea[name='w-4']") == "mit Mehl auf dem Brett"
+    gemerkt = _gemerkt(seite, g)
+    assert gemerkt["w-2"]["w"] == "" and gemerkt["w-4"]["w"] == "mit Mehl auf dem Brett"
+
+
+def test_fuss_verdeckt_das_feld_nicht(lauf, seite):
+    """Breit klebt der Fuss unten: ein Feld weit unten, per Tastatur in den Blick geholt, liegt ueber ihm."""
+    seite.set_viewport_size({"width": 1400, "height": 700})
+    _oeffnen(seite, lauf["url"]["gemischt"])
+    feld = "textarea[name='w-6']"
+    # das Feld knapp ueber den unteren Fensterrand legen: im Fenster, aber hinter dem klebenden Fuss
+    seite.evaluate(f"(() => {{ const r = document.querySelector(\"{feld}\").getBoundingClientRect();"
+                   " window.scrollBy(0, r.bottom - window.innerHeight + 10); })()")
+    lage = (f"(() => {{ const f = document.querySelector(\"{feld}\").getBoundingClientRect();"
+            " const u = document.querySelector('.abgabe-fuss').getBoundingClientRect();"
+            " return [f.top, f.bottom, u.top, window.innerHeight]; })()")
+    oben, unten, fuss, hoehe = seite.evaluate(lage)
+    assert oben < hoehe and unten > fuss, (oben, unten, fuss, hoehe)          # Ausgangslage: verdeckt
+    seite.focus("input[name='u-6'][value='offen']")
+    seite.keyboard.press("Tab")                                              # aus der Wahl ins Wunschfeld
+    assert seite.evaluate(f"document.activeElement === document.querySelector(\"{feld}\")")
+    seite.wait_for_timeout(100)
+    oben, unten, fuss, hoehe = seite.evaluate(lage)
+    assert 0 <= oben and unten <= fuss, (oben, unten, fuss, hoehe)
 
 
 def test_nach_409_kommt_die_geaenderte_szene_nicht_zurueck(lauf, seite, monkeypatch):

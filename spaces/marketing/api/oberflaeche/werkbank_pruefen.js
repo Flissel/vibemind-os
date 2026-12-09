@@ -64,7 +64,15 @@
     return feld && typeof feld.value === "string" ? feld.value : "";
   }
 
-  // Nur was vom Anfangswert abweicht, je Feld mit der Marke der Stelle, die die Seite zeigte.
+  // Die Marke des gespeicherten Wunsches, den die Seite zeigte (ws-{nr}, ws-g); fehlt sie, null. Das Skript liest
+  // sie nur, setzt und speichert sie nie als Feld.
+  function wunschMarke(form, wo) {
+    const feld = form.elements.namedItem("ws-" + wo);
+    return feld && typeof feld.value === "string" ? feld.value : null;
+  }
+
+  // Nur was vom Anfangswert abweicht, je Feld mit der Marke der Stelle, die die Seite zeigte; ein Wunsch dazu mit
+  // der Marke des Wunsches, den die Seite dabei zeigte.
   function eingabenSammeln(form) {
     const gemerkt = {};
     alle(form, "input[type=radio], textarea").forEach((feld) => {
@@ -72,7 +80,10 @@
       if (!teile) return;
       const v = marke(form, teile[2]);
       if (feld.type === "radio" && feld.checked && !feld.defaultChecked) gemerkt[feld.name] = { w: feld.value, v };
-      if (feld.type !== "radio" && feld.value !== feld.defaultValue) gemerkt[feld.name] = { w: feld.value, v };
+      if (feld.type !== "radio" && feld.value !== feld.defaultValue) {
+        gemerkt[feld.name] = teile[1] === "w" ? { w: feld.value, v, ws: wunschMarke(form, teile[2]) }
+          : { w: feld.value, v };
+      }
     });
     return gemerkt;
   }
@@ -95,12 +106,15 @@
   }
 
   // Nie in eine Stelle, die sich seitdem geaendert hat (andere Marke: neue Fassung, neuer Clip, neuer Vorschlag),
-  // nie ein Radio, das die Seite fuer die Szene nicht (mehr) anbietet.
+  // nie ein Radio, das die Seite fuer die Szene nicht (mehr) anbietet. Ein Wunsch nur, wenn die Seite noch denselben
+  // gespeicherten Wunsch zeigt wie beim Merken: sonst loeschte ein gemerktes leeres Feld einen Wunsch, den niemand
+  // gesehen hat. Was nicht passt, faellt beim anschliessenden Speichern aus dem Speicher.
   function einsetzen(form, gemerkt) {
     Object.keys(gemerkt).forEach((name) => {
       const teile = FELD.exec(name);
       const eintrag = gemerkt[name];
       if (!teile || !eintrag || typeof eintrag.w !== "string" || eintrag.v !== marke(form, teile[2])) return;
+      if (teile[1] === "w" && (typeof eintrag.ws !== "string" || eintrag.ws !== wunschMarke(form, teile[2]))) return;
       if (teile[1] === "u") {
         const knopf = alle(form, "input[type=radio]").find((r) => r.name === name && r.value === eintrag.w);
         if (knopf) knopf.checked = true;
@@ -114,6 +128,8 @@
     });
   }
 
+  // Wie werkbank_pruefen.py zaehlt: "noch offen" nur, wo eine Entscheidung auf dich wartet. Eine fertige Szene
+  // (data-art="oeffnen") auf "So lassen" zaehlt nirgends, "wieder oeffnen" zaehlt als nochmal.
   function zaehlen(wurzel, form) {
     const stand = { passt: 0, nochmal: 0, selbst: 0, offen: 0 };
     const orte = new Set();
@@ -128,7 +144,10 @@
         return;
       }
       const gewaehlt = alle(form, "input[type=radio]:checked").find((r) => r.name === "u-" + wo);
-      if (gewaehlt && gewaehlt.value in stand) stand[gewaehlt.value] += 1;
+      if (!gewaehlt || !(gewaehlt.value in stand)) return;
+      const urteil = gewaehlt.closest("fieldset[data-art]");
+      if (gewaehlt.value === "offen" && urteil && urteil.dataset.art === "oeffnen") return;
+      stand[gewaehlt.value] += 1;
     });
     alle(wurzel, "[data-zahl]").forEach((s) => {
       if (s.dataset.zahl in stand) s.textContent = String(stand[s.dataset.zahl]);

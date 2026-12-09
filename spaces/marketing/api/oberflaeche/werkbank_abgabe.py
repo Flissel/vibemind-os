@@ -273,16 +273,23 @@ def _posten_html(s: str, gruppe: list[Posten]) -> str:
 
 def _ergebnis(s: str, aid: str, meldung: str, n: int, posten: list[Posten], abbruch: bool) -> Response:
     """Regel 6: nicht alles durchgegangen -> eine Seite (409, bei Abbruch 503) mit allem zum Kopieren, je Stelle
-    ein Abschnitt. Sagt sie nur, was "Wuensche speichern" nicht tut, steht ein ruhiger Titel darueber."""
+    ein Abschnitt. Sagt sie nur, was "Wuensche speichern" nicht tut, steht ein ruhiger Titel darueber. Die Zahl steht
+    nur auf dieser ruhigen Seite und nur ab 1 in der Erfolgsfarbe, sonst neutral.
+
+    Ohne Seitenleiste und Sprachwahl (wie huelle.fehlerseite): huelle.seite nimmt das Rueckziel der Sprachwahl aus
+    der Adresse der Anfrage, hier dem POST-Weg (GET darauf: 405), und jeder Weg weg von hier verwirft, was nur auf
+    dieser Antwort zum Kopieren steht."""
     weich = not abbruch and all(p.grund in WEICH for p in posten)
     titel = _tx(s, "e_titel_abbruch" if abbruch else "e_titel_hinweis" if weich else "e_titel")
     gruppen: dict[int, list[Posten]] = {}
     for p in posten:
         gruppen.setdefault(p.wo, []).append(p)
     kopf = f'<nav class="seite" aria-label="{e(huelle.t(s, "menue"))}">{huelle._marke(s)}</nav>'
-    rumpf = (f'<h1>{e(titel)}</h1><p class="erfolg">{e(_tx(s, "m_" + meldung, n=n))}</p>'
+    zahl = _tx(s, pruefen.meldung_schluessel(meldung, n), n=n)
+    zeile = f'<p class="erfolg">{e(zahl)}</p>' if weich and n > 0 else f'<p>{e(zahl)}</p>'
+    rumpf = (f'<div class="werkbank ergebnis"><h1>{e(titel)}</h1>{zeile}'
              f'<p>{e(_tx(s, "e_satz"))}</p>' + "".join(_posten_html(s, gruppen[wo]) for wo in sorted(gruppen))
-             + f'<p><a href="{werkbank.SEITE}/{aid}">{e(werkbank.tx(s, "zurueck_seite"))}</a></p>')
+             + f'<p><a href="{werkbank.SEITE}/{aid}">{e(werkbank.tx(s, "zurueck_seite"))}</a></p></div>')
     antwort = HTMLResponse(huelle._dokument(s, titel, kopf, rumpf), status_code=503 if abbruch else 409)
     return huelle._koepfe(antwort, s)
 

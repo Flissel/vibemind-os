@@ -988,6 +988,25 @@ body:has(.pruefen) { overflow-x: visible; }
   align-items: center; gap: 4px; padding: .8rem 1rem; text-align: center; }
 .werkbank .vorschau .platzhalter p { margin: 0; max-width: 34ch; }
 .werkbank .vorschau p.platzhalter-titel { color: var(--text); font-size: .95rem; font-weight: 600; }
+/* Abschluss 09.12.: breit klebt der Fuss (gut 12rem hoch); was der Browser (Fokus, auch die Schreibmarke eines
+   Textfelds) oder das Skript (Szene) ins Bild holt, bleibt darueber. Die Seite scrollt in html (body ohne overflow-x,
+   s. o.), darum dort der Innenabstand. Am Ende der Liste steht der Fuss ohnehin unter der letzten Szene. */
+@media (min-width: 900px) {
+  html:has(.pruefen) { scroll-padding-bottom: 16rem; }
+}
+/* Ergebnisseite der Abgabe (werkbank_abgabe._ergebnis): je Stelle eine Karte, Kopierfelder wie die Felder der
+   Pruefseite, die Beschriftung darueber */
+.werkbank.ergebnis { max-width: 48rem; }
+.werkbank.ergebnis h1 { margin: 0 0 .8rem; }
+.werkbank.ergebnis .posten { margin: 14px 0; padding: 12px 16px 14px; border: 1px solid var(--linie-leise);
+  border-radius: 14px; background: var(--flaeche); }
+.werkbank.ergebnis .posten h2 { margin: 0 0 6px; }
+.werkbank.ergebnis .posten p { margin: 4px 0; }
+.werkbank.ergebnis .kopierfeld { display: flex; flex-direction: column; gap: 4px; max-width: none; margin: 10px 0 0;
+  color: var(--leise); font-size: .85rem; font-weight: 600; }
+.werkbank.ergebnis .kopierfeld textarea { width: 100%; min-height: 6rem; padding: 8px 10px;
+  border: 1px solid var(--linie); border-radius: 10px; background: var(--flaeche2); color: var(--text); font: inherit;
+  font-size: 1rem; font-weight: 400; line-height: 1.5; resize: vertical; }
 """
 
 

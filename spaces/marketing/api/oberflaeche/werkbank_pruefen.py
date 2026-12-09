@@ -73,6 +73,7 @@ TEXTE = {
         "p_wunsch": "Eine Szene braucht deinen Wunsch. Danach geht es weiter.",
         # Abgabe (werkbank_abgabe.py)
         "m_abgabe": "{n} abgegeben.", "m_wuensche": "{n} Wünsche gespeichert.",
+        "m_wuensche_eins": "1 Wunsch gespeichert.",
         "f_gross": "Die Eingabe ist zu groß. Bitte kürzen.",
         "f_feld": "{wo}: Diese Angabe passt nicht. Bitte die Seite neu laden.",
         "f_wunsch_lang": "{wo}: Der Wunsch darf höchstens {n} Zeichen haben.",
@@ -121,7 +122,7 @@ TEXTE = {
         "abgeben_hinweis": "Nothing is sent off until you press “Hand in”. “Save wishes” triggers nothing.",
         "p_gliederung_wunsch": "The outline needs your wish. Texts and clips follow.",
         "p_wunsch": "A scene needs your wish before things can go on.",
-        "m_abgabe": "{n} handed in.", "m_wuensche": "{n} wishes saved.",
+        "m_abgabe": "{n} handed in.", "m_wuensche": "{n} wishes saved.", "m_wuensche_eins": "1 wish saved.",
         "f_gross": "The input is too large. Please shorten it.",
         "f_feld": "{wo}: this entry doesn't fit. Please reload the page.",
         "f_wunsch_lang": "{wo}: the wish may have at most {n} characters.",
@@ -361,11 +362,12 @@ def player_html(k: Kontext, werk: dict, szenen: list[dict], m: str, video: str, 
 
 
 def _wahl(name: str, werte: list[tuple[str, str]], frage: str, wunsch_name: str, wunsch: str,
-          wunsch_text: str) -> str:
-    """Radios (Vorgabe offen) und Wunschfeld eines Urteils, fuer eine Szene oder die Gliederung."""
+          wunsch_text: str, art: str) -> str:
+    """Radios (Vorgabe offen) und Wunschfeld eines Urteils, fuer eine Szene oder die Gliederung. art (bedienung):
+    das Skript zaehlt "So lassen" einer fertigen Szene (oeffnen) nicht als offen."""
     knoepfe = "".join(f'<label><input type="radio" name="{name}" value="{wert}"{" checked" if wert == "offen" else ""}>'
                       f' {e(text)}</label>' for wert, text in werte)
-    return (f'<fieldset class="urteil"><legend>{e(frage)}</legend><div class="wahl">{knoepfe}</div>'
+    return (f'<fieldset class="urteil" data-art="{art}"><legend>{e(frage)}</legend><div class="wahl">{knoepfe}</div>'
             f'<label class="wunsch">{e(wunsch_text)} <textarea name="{wunsch_name}" maxlength="{WUNSCH_MAX}" rows="2">'
             f'{e(wunsch)}</textarea></label></fieldset>')
 
@@ -382,7 +384,7 @@ def _urteil_html(k: Kontext, s: dict, art: str) -> str:
     else:
         werte = [("nochmal", _wt(k, "neu_schreiben")), ("offen", k.t(TEXTE, "offen"))]
         frage, wunsch_text = k.t(TEXTE, "frage_neu"), _wt(k, "anders")
-    html = _wahl(f"u-{nr}", werte, frage, f"w-{nr}", str(s.get("wunsch") or ""), wunsch_text)
+    html = _wahl(f"u-{nr}", werte, frage, f"w-{nr}", str(s.get("wunsch") or ""), wunsch_text, art)
     if art == "oeffnen":
         html += f'<p class="meta">{e(k.t(TEXTE, "oeffnen_ohne"))}</p>'
     return html
@@ -482,11 +484,11 @@ def gliederung_abschnitt(k: Kontext, werk: dict, kennung: str | None) -> tuple[s
     art = gliederung_bedienung(werk, kennung)
     if art == "urteil":
         werte = [("passt", _wt(k, "passt")), ("nochmal", _wt(k, "nochmal")), ("offen", k.t(TEXTE, "offen"))]
-        urteil = _wahl("u-g", werte, _wt(k, "gliederung_frage"), "w-g", wunsch, _wt(k, "wunsch", n=WUNSCH_MAX))
+        urteil = _wahl("u-g", werte, _wt(k, "gliederung_frage"), "w-g", wunsch, _wt(k, "wunsch", n=WUNSCH_MAX), art)
     elif art == "neu":
         werte = [("nochmal", _wt(k, "neu_schreiben")), ("offen", k.t(TEXTE, "offen"))]
         urteil = (f'<p class="fehler">{e(grund)}</p>'
-                  + _wahl("u-g", werte, k.t(TEXTE, "frage_neu"), "w-g", wunsch, _wt(k, "anders")))
+                  + _wahl("u-g", werte, k.t(TEXTE, "frage_neu"), "w-g", wunsch, _wt(k, "anders"), art))
     else:
         urteil = ""
     if urteil:
@@ -556,12 +558,23 @@ def marke_passt(form: dict, d: dict, nr: int | None) -> bool:
 
 # --- Seite und Umleitung -----------------------------------------------------------------------------
 
+def meldung_schluessel(m: str, n: int) -> str:
+    """Schluessel der Rueckmeldung mit Zahl (abgabe, wuensche): ein einzelner Wunsch in der Einzahl."""
+    return "m_wuensche_eins" if m == "wuensche" and n == 1 else "m_" + m
+
+
+def _meldung_zahl(k: Kontext) -> int | None:
+    """?n= zu ?m=abgabe oder ?m=wuensche (nur Ziffern, hoechstens drei); sonst None."""
+    m, n = k.request.query_params.get("m", ""), k.request.query_params.get("n", "")
+    return int(n) if m in ("abgabe", "wuensche") and _ZAHL.fullmatch(n) else None
+
+
 def meldung_text(k: Kontext) -> str:
     """Rueckmeldung nach einem POST (?m=...): Abgabe und Wuensche mit Zahl (?n=, nur Ziffern, hoechstens drei),
     sonst die bekannten Meldungen der Werkbank; alles andere zeigt nichts."""
-    m, n = k.request.query_params.get("m", ""), k.request.query_params.get("n", "")
+    m, n = k.request.query_params.get("m", ""), _meldung_zahl(k)
     if m in ("abgabe", "wuensche"):
-        return k.t(TEXTE, "m_" + m, n=int(n)) if _ZAHL.fullmatch(n) else ""
+        return k.t(TEXTE, meldung_schluessel(m, n), n=n) if n is not None else ""
     return k.t(werkbank.TEXTE, "m_" + m) if m in werkbank.MELDUNGEN else ""
 
 
@@ -605,7 +618,8 @@ async def seite_bauen(k: Kontext) -> tuple[str, str]:
     meldung = meldung_text(k)
     bei = _meldung_szene(k, szenen) if meldung else None
 
-    kopf = [f'<p class="erfolg">{e(meldung)}</p>' if meldung and bei is None else "",
+    gruen = ' class="erfolg"' if _meldung_zahl(k) != 0 else ""     # "0 abgegeben." ist kein Erfolg: neutral
+    kopf = [f'<p{gruen}>{e(meldung)}</p>' if meldung and bei is None else "",
             f'<p class="zurueck"><a href="{SEITE}">{e(_wt(k, "alle"))}</a></p>',
             leiste_html(k, schritte(werk, szenen, m))]
     hf = _ganz(zaehler.get("hf_wartet"))
@@ -615,7 +629,8 @@ async def seite_bauen(k: Kontext) -> tuple[str, str]:
     liste = [szene_html(k, s, kennungen.get(str(s["nr"])), m, starts.get(s["nr"]), sperre,
                         meldung if s["nr"] == bei else "", clips.get(s["nr"], "")) for s in szenen]
     leer = "" if gliederung or liste else f'<p class="leer">{e(_wt(k, "noch_kein_werk"))}</p>'
-    offen = int(gl_urteil) + sum(1 for s in szenen if bedienung(s, kennungen.get(str(s["nr"]))))
+    # Noch offen: nur was auf dich wartet (Urteil oder Neu schreiben); "So lassen" einer fertigen Szene zaehlt nicht
+    offen = int(gl_urteil) + sum(1 for s in szenen if bedienung(s, kennungen.get(str(s["nr"]))) in ("urteil", "neu"))
     formular = (f'<form id="wb-abgabe" method="post" action="{SEITE}/{aid}/abgabe" autocomplete="off">'
                 f'{werkbank._csrf()}'
                 f'{gliederung}{leer}<ol class="szenen">{"".join(liste)}</ol>{fuss_html(k, aid, offen, an)}</form>')
