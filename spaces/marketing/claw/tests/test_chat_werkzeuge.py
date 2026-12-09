@@ -339,7 +339,7 @@ ROHTEXT = "Traceback interner-pfad C:/dienst/geheim.py Zeile 42"
 @pytest.mark.parametrize("status, rumpf", [
     (401, json.dumps({"detail": "X-Agent-Key fehlt oder falsch " + ROHTEXT})),
     (403, json.dumps({"detail": ROHTEXT})),
-    (404, json.dumps({"detail": ROHTEXT})),
+    (404, json.dumps({"detail": ROHTEXT})),        # plan_lesen ist eine Liste: 404 = Stoerung; Stueck siehe unten
     (500, "<html>" + ROHTEXT + "</html>"),
     (503, json.dumps({"detail": ROHTEXT})),
     (422, json.dumps({"detail": [{"loc": ["body"], "msg": ROHTEXT}]})),   # Liste der Bibliothek: kein Grund
@@ -353,6 +353,29 @@ def test_rohtext_der_api_wird_ein_fester_satz(monkeypatch, caplog, status, rumpf
     assert antwort == {"ok": False, "fehler": KEINE_ANTWORT}
     assert ROHTEXT not in caplog.text and "10.0.0.9" not in caplog.text
     assert "plan_lesen" in caplog.text            # im Log nur Name und Art des Fehlers
+
+
+STUECK_HUELLEN = {"kampagne_lesen": "kampagne", "entwurf_lesen": "entwurf", "reel_lesen": "reel",
+                  "folge_lesen": "folge", "video_lesen": "video"}
+STUECK_ID = "0b6c3f1e-9a4d-4c2e-8f10-1a2b3c4d5e6f"
+NICHT_DA = "Das gibt es nicht oder nicht mehr unter den letzten Einträgen; nimm eine id aus der Liste."
+
+
+@pytest.mark.parametrize("name, parameter", sorted(STUECK_HUELLEN.items()))
+def test_stueck_nicht_da_ist_ein_fester_satz_keine_stoerung(monkeypatch, caplog, name, parameter):
+    """Anders als oben (404 einer Liste = Stoerung): fehlt ein Stueck, sagt das Werkzeug "gibt es nicht", ohne den
+    Rohtext des Grundes."""
+    _api_antwortet(monkeypatch, 404, json.dumps({"detail": "Dieses Reel ist nicht unter den letzten " + ROHTEXT}))
+    with caplog.at_level(logging.DEBUG):
+        antwort = _plan_werkzeuge()[name](**{parameter: STUECK_ID})
+    assert antwort == {"ok": False, "fehler": NICHT_DA}
+    assert ROHTEXT not in caplog.text
+
+
+@pytest.mark.parametrize("name, parameter", sorted(STUECK_HUELLEN.items()))
+def test_stueck_andere_fehler_bleiben_stoerung(monkeypatch, name, parameter):
+    _api_antwortet(monkeypatch, 500, "<html>" + ROHTEXT + "</html>")
+    assert _plan_werkzeuge()[name](**{parameter: STUECK_ID}) == {"ok": False, "fehler": KEINE_ANTWORT}
 
 
 @pytest.mark.parametrize("status", [400, 422])

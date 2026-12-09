@@ -17,6 +17,8 @@ import urllib.parse
 WEG = "/api/agent/chat"
 TAGE_VORGABE, TAGE_MAX = 30, 120          # Grenzen des Wegs /plan (1 bis 120)
 UNGUELTIGE_KENNUNG = "Ungültige Kennung; nimm die id aus der Liste."
+NICHT_DA = "Das gibt es nicht oder nicht mehr unter den letzten Einträgen; nimm eine id aus der Liste."
+_HTTP_404 = "Marketing-API HTTP 404:"          # Fehlertext von claw.werkzeuge._api bei Status 404
 _UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", re.IGNORECASE)
 
 
@@ -39,7 +41,14 @@ def _lesen(firma: str, pfad: str, kennung: object = None, **abfrage) -> dict:
         pfad += "/" + urllib.parse.quote(kennung.strip().lower(), safe="")
     from spaces.marketing.claw import werkzeuge as claw
 
-    return claw._api(WEG + pfad + "?" + urllib.parse.urlencode({"firma": firma, **abfrage}))
+    antwort = claw._api(WEG + pfad + "?" + urllib.parse.urlencode({"firma": firma, **abfrage}))
+    # Ein Stueck, das der Weg nicht (mehr) findet, ist 404 mit einem teils dynamischen Grund: das Modell bekommt einen
+    # festen Satz, nie den Rohtext. Bei einer Liste heisst 404 "Firma unbekannt" (eine Stoerung, die Firma bindet der
+    # Server): das bleibt der feste Satz aus chat_werkzeuge._api_fehler_glaetten.
+    if kennung is not None and antwort.get("ok") is not True \
+            and str(antwort.get("fehler") or "").startswith(_HTTP_404):
+        return {"ok": False, "fehler": NICHT_DA}
+    return antwort
 
 
 def _stueck(kennung: object) -> object:

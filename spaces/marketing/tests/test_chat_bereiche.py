@@ -399,6 +399,36 @@ def test_lese_huelle_ungueltige_kennung_kein_netzgriff(netz, name, weg, stueck, 
     assert rekorder.aufrufe == []
 
 
+NICHT_DA = "Das gibt es nicht oder nicht mehr unter den letzten Einträgen; nimm eine id aus der Liste."
+ROH_GRUND = "Dieses Reel ist nicht unter den letzten Reels der Firma 7d8e9f00 interner-pfad"
+
+
+@pytest.mark.parametrize("name, weg, stueck", [w for w in LESEWEGE if w[2]])
+def test_stueck_huelle_404_ist_ein_fester_satz(netz, name, weg, stueck):
+    """Task 4 antwortet bei einem fremden, alten oder unbekannten Stueck 404 mit einem teils dynamischen Grund. Das
+    Modell bekommt einen festen Satz ("gibt es nicht"), nie den Rohtext und keine "Stoerung"."""
+    netz([(404, json.dumps({"detail": ROH_GRUND}))])
+    r = getattr(werkzeuge, name)("alpha", **{stueck: UUID_A})
+    assert r == {"ok": False, "fehler": NICHT_DA}
+    assert werkzeuge.NICHT_DA == NICHT_DA
+
+
+@pytest.mark.parametrize("name, weg, stueck", [w for w in LESEWEGE if w[2]])
+@pytest.mark.parametrize("status", [401, 422, 500, 503])
+def test_stueck_huelle_andere_fehler_bleiben(netz, name, weg, stueck, status):
+    netz([(status, json.dumps({"detail": ROH_GRUND}))])
+    r = getattr(werkzeuge, name)("alpha", **{stueck: UUID_A})
+    assert r["ok"] is False and r["fehler"].startswith(f"Marketing-API HTTP {status}:")
+
+
+@pytest.mark.parametrize("name, weg, stueck", [w for w in LESEWEGE if not w[2]])
+def test_listen_huelle_404_bleibt_eine_stoerung(netz, name, weg, stueck):
+    """Bei einer Liste heisst 404 "Unbekannte Firma"; die Firma bindet der Server, also eine Stoerung."""
+    netz([(404, json.dumps({"detail": "Unbekannte Firma"}))])
+    r = getattr(werkzeuge, name)("alpha")
+    assert r["ok"] is False and r["fehler"].startswith("Marketing-API HTTP 404:")
+
+
 def test_lese_huelle_ohne_firma_fail_closed():
     assert werkzeuge.video_lesen("", video=UUID_A)["ok"] is False
 
