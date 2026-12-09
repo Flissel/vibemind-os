@@ -13,6 +13,8 @@ Verweis auf ihren Clip. Das Skript (/oberflaeche/werkbank/pruefen.js) liest nur 
 Kennungen der Vorschlaege stehen nicht im Formular; die Abgabe liest sie frisch aus der API."""
 from __future__ import annotations
 
+import hashlib
+import json
 import re
 from pathlib import Path
 
@@ -58,6 +60,7 @@ TEXTE = {
         "oeffnen_ohne": "Ohne Wunsch entsteht nur der Clip neu, der Text bleibt.",
         "selbst": "Text selbst ändern", "selbst_feld": "Dein Wortlaut (bis {n} Zeichen)",
         "selbst_hinweis": "Dein Text gilt beim Abgeben sofort als abgenommen, und der Clip entsteht damit neu.",
+        "selbst_wunsch": "Mit eigenem Text wird ein Wunsch nur vermerkt, nicht ausgeführt.",
         "selbst_chip": "selbst geändert", "selbst_satz": "Aussagen nicht neu gegen die Quellen geprüft.",
         "zaehlung": "Deine Markierungen",
         "n_passt": "passt", "n_nochmal": "nochmal", "n_selbst": "eigener Text", "n_offen": "noch offen",
@@ -73,8 +76,11 @@ TEXTE = {
         "f_text_lang": "{wo}: Dein Text darf höchstens {n} Zeichen haben.",
         "f_wunsch_leer": "{wo}: Schreib bitte auf, was anders werden soll.",
         "e_titel": "Nicht alles ist durchgegangen", "e_titel_abbruch": "Die Verbindung ist abgebrochen",
+        "e_titel_hinweis": "Hinweis zu deinen Eingaben",
         "e_satz": "Was du geschrieben hast, steht hier zum Kopieren. Lade danach die Seite neu.",
         "e_abgelehnt": "Inzwischen anders entschieden oder gerade nicht möglich.",
+        "e_geaendert": "Diese Szene hat sich inzwischen geändert. Sieh sie dir noch einmal an.",
+        "e_wunsch_ohne_ort": "Dein Wunsch konnte hier nicht gespeichert werden.",
         "e_nicht_gesendet": "Nicht sicher angekommen: Die Verbindung ist abgebrochen.",
         "e_nicht_uebernommen": "Nicht übernommen: Ein eigener Text zählt erst mit „Abgeben“. Ein Wunsch an dieser "
                                "Stelle zählt nur, wenn sie neu gemacht werden soll.",
@@ -104,6 +110,7 @@ TEXTE = {
         "oeffnen_ohne": "Without a wish only the clip is made again; the text stays.",
         "selbst": "Change the text yourself", "selbst_feld": "Your wording (up to {n} characters)",
         "selbst_hinweis": "When handed in, your text counts as approved right away and the clip is made again from it.",
+        "selbst_wunsch": "With your own text, a wish is only noted, not carried out.",
         "selbst_chip": "changed by you", "selbst_satz": "Claims not re-checked against the sources.",
         "zaehlung": "Your marks",
         "n_passt": "looks good", "n_nochmal": "again", "n_selbst": "own text", "n_offen": "still open",
@@ -118,8 +125,11 @@ TEXTE = {
         "f_text_lang": "{wo}: your text may have at most {n} characters.",
         "f_wunsch_leer": "{wo}: please write down what should change.",
         "e_titel": "Not everything went through", "e_titel_abbruch": "The connection was interrupted",
+        "e_titel_hinweis": "A note on your entries",
         "e_satz": "What you wrote is here to copy. Then reload the page.",
         "e_abgelehnt": "Decided differently in the meantime or not possible right now.",
+        "e_geaendert": "This scene has changed in the meantime. Please look at it again.",
+        "e_wunsch_ohne_ort": "Your wish could not be saved here.",
         "e_nicht_gesendet": "May not have arrived: the connection was interrupted.",
         "e_nicht_uebernommen": "Not taken over: your own text only counts with “Hand in”. A wish here only counts if "
                                "it is to be made again.",
@@ -200,7 +210,50 @@ def _aufgegeben(szene: dict) -> bool:
 
 
 def selbst_erlaubt(szene: dict) -> bool:
-    return szene.get("stand") in SELBST_STAENDE and bool(str(szene.get("sprechtext") or "").strip())
+    """Eigener Text nur in den Staenden von 106 und nur, wenn die Daten schon von 106 kommen (Schluessel
+    text_selbst_fassung, auch mit null): laeuft der Code vor der Migration, bleibt das Feld weg."""
+    return (szene.get("stand") in SELBST_STAENDE and bool(str(szene.get("sprechtext") or "").strip())
+            and "text_selbst_fassung" in szene)
+
+
+# --- Marken der Seite: was die Seite zeigte, damit die Abgabe eine veraltete Seite erkennt ------------------
+
+def _marke(*teile) -> str:
+    """Kurzer Fingerabdruck (16 Hex-Zeichen) ueber die Teile; None zaehlt wie leer."""
+    roh = "\x1f".join("" if t is None else str(t) for t in teile)
+    return hashlib.sha256(roh.encode("utf-8")).hexdigest()[:16]
+
+
+def szene_marke(szene: dict, kennung) -> str:
+    """Stand, Fassung, Variante, Clip und lebender Vorschlag einer Szene: aendert sich einer davon, gilt ein Urteil
+    von der alten Seite nicht mehr (auch ein neuer Clip bei gleicher Textfassung)."""
+    return _marke("szene", szene.get("stand"), _ganz(szene.get("fassung")), _ganz(szene.get("variante")),
+                  szene.get("clip_datei"), kennung if isinstance(kennung, str) else "")
+
+
+def gliederung_marke(werk: dict, kennung) -> str:
+    """Wie szene_marke fuer die Gliederung: Stand, Fassung, lebender Vorschlag und der gezeigte Inhalt."""
+    inhalt = json.dumps([werk.get("gliederung"), werk.get("quellen"), werk.get("gliederung_aufgegeben")],
+                        sort_keys=True, ensure_ascii=False, default=str)
+    return _marke("gliederung", werk.get("gliederung_stand"), _ganz(werk.get("gliederung_fassung")),
+                  kennung if isinstance(kennung, str) else "", hashlib.sha256(inhalt.encode("utf-8")).hexdigest())
+
+
+def video_marke(werk: dict) -> str:
+    """Fuer "Video neu zusammenfuegen": Fassung, Versuch, Fehler und veraltet des fertigen Videos."""
+    return _marke("video", werk.get("video_fassung"), werk.get("video_versuch"), werk.get("video_fehler"),
+                  werk.get("video_veraltet"))
+
+
+def text_norm(text) -> str:
+    """Ein Text wie im Textfeld: Zeilenenden LF, Leerraum am Zeilenende und am Rand weg."""
+    roh = str(text or "").replace("\r\n", "\n").replace("\r", "\n").strip()
+    return "\n".join(z.rstrip() for z in roh.split("\n")).strip()
+
+
+def text_marke(text) -> str:
+    """Der Text, den die Seite im Feld zeigte (h-{nr}): nur was davon abweicht, ist ein eigener Text."""
+    return _marke("text", text_norm(text))
 
 
 def _selbst_geaendert(szene: dict) -> bool:
@@ -375,10 +428,13 @@ def _clip_zeile(k: Kontext, s: dict, quelle: str, m: str) -> str:
 
 
 def _selbst_html(k: Kontext, s: dict) -> str:
+    sprech = str(s.get("sprechtext") or "")
     return (f'<details class="selbst"><summary>{e(k.t(TEXTE, "selbst"))}</summary>'
             f'<label>{e(k.t(TEXTE, "selbst_feld", n=TEXT_MAX))} <textarea name="t-{s["nr"]}" maxlength="{TEXT_MAX}" '
-            f'rows="6">{e(str(s.get("sprechtext") or ""))}</textarea></label>'
-            f'<p class="meta">{e(k.t(TEXTE, "selbst_hinweis"))}</p></details>')
+            f'rows="6">{e(sprech)}</textarea></label>'
+            f'<input type="hidden" name="h-{s["nr"]}" value="{e(text_marke(sprech))}">'
+            f'<p class="meta">{e(k.t(TEXTE, "selbst_hinweis"))}</p>'
+            f'<p class="meta">{e(k.t(TEXTE, "selbst_wunsch"))}</p></details>')
 
 
 def szene_html(k: Kontext, s: dict, kennung: str | None, m: str, start: float | None, sperre: str,
@@ -406,7 +462,8 @@ def szene_html(k: Kontext, s: dict, kennung: str | None, m: str, start: float | 
     if selbst_erlaubt(s):
         teile.append(_selbst_html(k, s))
     fassung = _ganz(s.get("fassung"))
-    teile.append(f'<input type="hidden" name="f-{nr}" value="{"" if fassung is None else fassung}">')
+    teile.append(f'<input type="hidden" name="f-{nr}" value="{"" if fassung is None else fassung}">'
+                 f'<input type="hidden" name="v-{nr}" value="{e(szene_marke(s, kennung))}">')
     return (f'<li class="szene" id="szene-{nr}" data-nr="{nr}" data-start="{_sek(start, True)}" '
             f'data-dauer="{_sek(s.get("dauer_s"))}" data-src="{e(quelle)}">{"".join(teile)}</li>')
 
@@ -426,6 +483,8 @@ def gliederung_abschnitt(k: Kontext, werk: dict, kennung: str | None) -> tuple[s
                   + _wahl("u-g", werte, k.t(TEXTE, "frage_neu"), "w-g", wunsch, _wt(k, "anders")))
     else:
         urteil = ""
+    if urteil:
+        urteil += f'<input type="hidden" name="v-g" value="{e(gliederung_marke(werk, kennung))}">'
     inhalt = werkbank.gliederung_html(k, werk)
     if not (inhalt or urteil):
         return "", False
@@ -460,14 +519,32 @@ def _fertig_html(k: Kontext, werk: dict, zeile: dict | None, sperre: str) -> str
     return f'<section class="fertig-video">{inhalt}</section>' if inhalt else ""
 
 
-def _kleine_formulare(aid: str, szenen: list[dict], werk: dict) -> str:
-    """Nochmal versuchen und Neu zusammenfuegen: eigene Formulare NACH dem grossen (keine verschachtelten)."""
+def _kleine_formulare(aid: str, szenen: list[dict], werk: dict, kennungen: dict) -> str:
+    """Nochmal versuchen und Neu zusammenfuegen: eigene Formulare NACH dem grossen (keine verschachtelten). Jedes
+    traegt die Marke dessen, was die Seite zeigte (v); der Weg prueft sie gegen den frischen Stand."""
     marke = werkbank._csrf()
     teile = [f'<form id="wb-nochmal-{s["nr"]}" method="post" action="{SEITE}/{aid}/szene/{s["nr"]}/nochmal">'
-             f'{marke}</form>' for s in szenen if s.get("fehler")]
+             f'{marke}<input type="hidden" name="v" value="{e(szene_marke(s, kennungen.get(str(s["nr"]))))}">'
+             f'</form>' for s in szenen if s.get("fehler")]
     if _kurz(werk.get("video_fehler")) and werk.get("alle_fertig") is True:
-        teile.append(f'<form id="wb-neu-bauen" method="post" action="{SEITE}/{aid}/neu-bauen">{marke}</form>')
+        teile.append(f'<form id="wb-neu-bauen" method="post" action="{SEITE}/{aid}/neu-bauen">{marke}'
+                     f'<input type="hidden" name="v" value="{e(video_marke(werk))}"></form>')
     return "".join(teile)
+
+
+def marke_passt(form: dict, d: dict, nr: int | None) -> bool:
+    """Fuer die kleinen Formulare: passt die Marke v aus dem Formular zum frischen Stand (daten.werk)? nr None:
+    das fertige Video. Fehlt sie oder die Szene: nein."""
+    werk = d.get("werk") if isinstance(d.get("werk"), dict) else {}
+    if nr is None:
+        jetzt = video_marke(werk)
+    else:
+        szene = next((s for s in _szenen(werk) if s["nr"] == nr), None)
+        if szene is None:
+            return False
+        kennungen = d.get("kennungen") if isinstance(d.get("kennungen"), dict) else {}
+        jetzt = szene_marke(szene, kennungen.get(str(nr)))
+    return str(form.get("v") or "") == jetzt
 
 
 # --- Seite und Umleitung -----------------------------------------------------------------------------
@@ -518,12 +595,13 @@ async def seite_bauen(k: Kontext) -> tuple[str, str]:
                         meldung if s["nr"] == bei else "", clips.get(s["nr"], "")) for s in szenen]
     leer = "" if gliederung or liste else f'<p class="leer">{e(_wt(k, "noch_kein_werk"))}</p>'
     offen = int(gl_urteil) + sum(1 for s in szenen if bedienung(s, kennungen.get(str(s["nr"]))))
-    formular = (f'<form id="wb-abgabe" method="post" action="{SEITE}/{aid}/abgabe">{werkbank._csrf()}'
+    formular = (f'<form id="wb-abgabe" method="post" action="{SEITE}/{aid}/abgabe" autocomplete="off">'
+                f'{werkbank._csrf()}'
                 f'{gliederung}{leer}<ol class="szenen">{"".join(liste)}</ol>{fuss_html(k, aid, offen, an)}</form>')
     spieler = player_html(k, werk, szenen, m, video, clips, nicht_zeigbar=roh != "leer" and m == "leer")
     flaeche = f'<div class="flaeche">{spieler}{formular}</div>'
     rumpf = (f'<div class="werkbank pruefen" data-modus="{m}" data-aid="{aid}">{"".join(kopf)}{flaeche}'
-             f'{_fertig_html(k, werk, zeile, sperre)}{_kleine_formulare(aid, szenen, werk)}'
+             f'{_fertig_html(k, werk, zeile, sperre)}{_kleine_formulare(aid, szenen, werk, kennungen)}'
              f'<script src="{SKRIPT}" defer></script></div>')
     k.skript_still = True
     return titel, rumpf

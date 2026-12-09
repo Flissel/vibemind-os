@@ -70,7 +70,6 @@ class Attrappe:
         mach("uebergaben", lambda m: self.uebergaben)
         mach("werk", lambda m, a: {"werk": self.werk, "gliederung_kennung": self.kennung,
                                    "kennungen": self.kennungen})
-        mach("werk_szene", lambda m, a, n: {"szene": self.szene, "kennung": self.kennung})
         for name in ("werk_wunsch", "werk_urteil", "werk_szene_nochmal", "werk_szene_oeffnen", "werk_neu_schreiben",
                      "werk_neu_bauen", "werk_text_selbst"):
             mach(name, lambda *w: self.ok)
@@ -136,67 +135,28 @@ def test_medienablage_kennt_werkbank_namen():
 
 # --- Kosten-Schalter -----------------------------------------------------------------------------
 
-@pytest.mark.parametrize("pfad, werte", [
-    ("urteil", {"kennung": KENNUNG, "urteil": "passt"}), ("szene/1/nochmal", {}),
-    ("szene/3/oeffnen", {"wunsch": "heller"}), ("neu-schreiben", {"wunsch": "kürzer", "nr": "2"}),
-    ("neu-bauen", {})])
+@pytest.mark.parametrize("pfad, werte", [("szene/1/nochmal", {}), ("neu-bauen", {})])
 def test_aus_lehnt_jede_abnahme_ab(c, a, pfad, werte):
     r = _post(c, f"/oberflaeche/werkbank/{AID}/{pfad}", werte)
     assert r.status_code == 422 and "Kosten-Schalter" in r.text and not a.schreibend()
 
 
-def test_aus_wunsch_speichern_geht(c, a):
-    r = _post(c, f"/oberflaeche/werkbank/{AID}/wunsch", {"kennung": KENNUNG, "wunsch": "ruhiger", "nr": "1"})
-    assert r.status_code == 303 and r.headers["location"] == f"/oberflaeche/werkbank/{AID}?m=gespeichert&s=1#szene-1"
-    assert a.von("werk_wunsch") == [("alpha", KENNUNG, "ruhiger")]
-
-
 # --- Abnahme mit Schalter an -------------------------------------------------------------------
 
-def test_urteil_passt_und_nochmal(c, an):
-    r = _post(c, f"/oberflaeche/werkbank/{AID}/urteil", {"kennung": KENNUNG, "urteil": "passt", "nr": "1"})
-    assert r.status_code == 303 and r.headers["location"] == f"/oberflaeche/werkbank/{AID}?m=passt&s=1#szene-1"
-    r = _post(c, f"/oberflaeche/werkbank/{AID}/urteil", {"kennung": KENNUNG, "urteil": "nochmal", "wunsch": "mehr Zahl"})
-    assert r.headers["location"] == f"/oberflaeche/werkbank/{AID}?m=nochmal"
-    assert an.von("werk_urteil") == [("alpha", KENNUNG, "passt", ""), ("alpha", KENNUNG, "nochmal", "mehr Zahl")]
-
-
-@pytest.mark.parametrize("werte", [{"kennung": "wb-x", "urteil": "passt"}, {"kennung": KENNUNG, "urteil": "egal"},
-                                   {"kennung": KENNUNG, "urteil": "passt", "wunsch": "x" * 2001},
-                                   {"kennung": KENNUNG, "urteil": "passt", "nr": "0"}])
-def test_urteil_falsche_eingaben(c, an, werte):
-    assert _post(c, f"/oberflaeche/werkbank/{AID}/urteil", werte).status_code == 422 and not an.schreibend()
-
-
-def test_schon_entschieden_ohne_und_mit_wunsch(c, an):
-    an.fehler["werk_urteil"] = daten.DatenFehler("abgelehnt", "Der Vorschlag ist nicht mehr aktuell")
-    r = _post(c, f"/oberflaeche/werkbank/{AID}/urteil", {"kennung": KENNUNG, "urteil": "passt", "nr": "1"})
-    assert r.status_code == 303 and r.headers["location"] == f"/oberflaeche/werkbank/{AID}?m=entschieden&s=1#szene-1"
-    r = _post(c, f"/oberflaeche/werkbank/{AID}/urteil", {"kennung": KENNUNG, "urteil": "nochmal", "wunsch": "Mein Text"})
-    assert r.status_code == 409 and "Mein Text" in r.text and "Seite neu laden" in r.text
-
-
 def test_ok_false_heisst_schon_entschieden(c, an):
+    from spaces.marketing.api.oberflaeche import werkbank_pruefen
     an.ok = False
-    r = _post(c, f"/oberflaeche/werkbank/{AID}/szene/3/nochmal", {})
+    r = _post(c, f"/oberflaeche/werkbank/{AID}/szene/3/nochmal",
+              {"v": werkbank_pruefen.szene_marke(an.werk["szenen"][2], None)})
     assert r.status_code == 303 and r.headers["location"] == f"/oberflaeche/werkbank/{AID}?m=entschieden&s=3#szene-3"
+    assert an.von("werk_szene_nochmal") == [("alpha", AID, 3)]
 
 
 def test_nicht_erreichbar_zeigt_fehlerseite(c, an):
+    from spaces.marketing.api.oberflaeche import werkbank_pruefen
     an.fehler["werk_neu_bauen"] = daten.DatenFehler("nicht_erreichbar")
-    assert _post(c, f"/oberflaeche/werkbank/{AID}/neu-bauen", {}).status_code == 503
-
-
-def test_oeffnen_braucht_wunsch(c, an):
-    assert _post(c, f"/oberflaeche/werkbank/{AID}/szene/3/oeffnen", {"wunsch": " "}).status_code == 422
-    r = _post(c, f"/oberflaeche/werkbank/{AID}/szene/3/oeffnen", {"wunsch": "heller"})
-    assert r.status_code == 303 and an.von("werk_szene_oeffnen") == [("alpha", AID, 3, "heller")]
-
-
-def test_neu_schreiben_szene_und_gliederung(c, an):
-    _post(c, f"/oberflaeche/werkbank/{AID}/neu-schreiben", {"wunsch": "kürzer", "nr": "2"})
-    _post(c, f"/oberflaeche/werkbank/{AID}/neu-schreiben", {"wunsch": "eine Szene weniger"})
-    assert an.von("werk_neu_schreiben") == [("alpha", AID, 2, "kürzer"), ("alpha", AID, None, "eine Szene weniger")]
+    r = _post(c, f"/oberflaeche/werkbank/{AID}/neu-bauen", {"v": werkbank_pruefen.video_marke(an.werk)})
+    assert r.status_code == 503
 
 
 def test_ohne_schluessel_oder_marke(c, an):
@@ -580,3 +540,12 @@ def test_karte_englisch(c, a):
     t = c.get("/oberflaeche/werkbank", headers={**H, "cookie": "mk_firma=alpha; sprache=en"}).text
     assert "2 texts waiting for your yes" in _karte(t) and "Clips are being made" in _karte(t, AID_2)
     assert "Being prepared" in _karte(t, AID_3)
+
+
+@pytest.mark.parametrize("stand", ["fehler", "abgebrochen", "abgelaufen"])
+def test_karte_ohne_wartet_chip_bei_ende(c, a, stand):
+    """Bei einem beendeten Auftrag ist nichts mehr zu entscheiden: kein "warten auf dich"."""
+    a.liste = [_zeile(stand=stand, gliederung_stand="text_wartet",
+                      werkbank={"szenen": 4, "je_stand": _je(text_wartet=2, clip_wartet=1), "wartet": 3})]
+    karte = _karte(_get(c, "/oberflaeche/werkbank").text)
+    assert "auf dich" not in karte and 'class="chip' not in karte

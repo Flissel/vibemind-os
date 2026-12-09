@@ -1,5 +1,6 @@
 """Lange Videos (08.12.): die Abgabe der Pruefseite (werkbank_pruefen.py). Ein Formular fuer alle Szenen; erst hier
-wird etwas ausgeloest, je Szene hoechstens ein Aufruf der vorhandenen Datenwege. Entwurf, Abschnitt "Abgabe":
+wird etwas ausgeloest, je Szene hoechstens ein ausloesender Aufruf der vorhandenen Datenwege (davor allenfalls das
+Speichern oder Loeschen ihres Wunsches). Entwurf, Abschnitt "Abgabe":
 docs/superpowers/specs/2026-12-08-lange-videos-pruefseite-design.md.
 
 - POST /oberflaeche/werkbank/{aid}/abgabe: nur mit dem Kosten-Schalter ("Passt" loest bezahlte Clips aus,
@@ -10,7 +11,12 @@ docs/superpowers/specs/2026-12-08-lange-videos-pruefseite-design.md.
 Ablauf: Zugang, Groesse (VOR der CSRF-Pruefung: huelle._formular leert zu grosse Formulare still), CSRF, Firma,
 Schalter, dann die Daten frisch lesen (Kennungen nie aus dem Formular), alles pruefen und planen (planen: rein, ohne
 HTTP), erst danach rufen. Was nicht durchgeht (inzwischen anders entschieden, Verbindung weg, hier nicht moeglich),
-steht auf der Antwortseite zum Kopieren: nichts, was der Inhaber geschrieben hat, geht verloren."""
+steht auf der Antwortseite zum Kopieren: nichts, was der Inhaber geschrieben hat, geht verloren.
+
+Veraltete Seite (Abschlusswelle 09.12.): jede Szene traegt die Marke dessen, was die Seite zeigte (v-{nr}, v-g,
+werkbank_pruefen.szene_marke), jedes Textfeld die Marke seines gezeigten Textes (h-{nr}). Ein Urteil oder eigener
+Text, dessen Marke nicht (mehr) passt, wird nicht geschickt, sondern steht auf der Antwortseite; nur Wuensche
+speichern braucht keine Marke. Ein geleertes Wunschfeld ueber einem gespeicherten Wunsch loescht ihn."""
 from __future__ import annotations
 
 import dataclasses
@@ -29,7 +35,8 @@ FORM_GRENZE = 512 * 1024          # 15 Szenen mit eigenem Text (4000) und Wunsch
 WAHL = ("passt", "nochmal", "offen")
 # Welche Wahl eine Bedienung anbietet (wie die Seite sie zeigt); alles andere kommt von einer veralteten Seite
 ANGEBOT = {"urteil": WAHL, "oeffnen": ("nochmal", "offen"), "neu": ("nochmal", "offen"), "": ("offen",)}
-_FELD = re.compile(r"^([uwtf])-(g|[1-9][0-9]{0,2})$")
+_FELD = re.compile(r"^([uwtfvh])-(g|[1-9][0-9]{0,2})$")
+WEICH = ("nicht_uebernommen",)     # Posten, die nur sagen, was "Wuensche speichern" nicht tut: ruhiger Titel
 _FASSUNG = re.compile(r"^[0-9]{0,6}$")
 GLIEDERUNG = 0                    # "wo" der Gliederung; Szenen haben ihre Nummer (1..999)
 
@@ -40,7 +47,8 @@ class Ungueltig(ValueError):
 
 @dataclass
 class Posten:
-    """Was nicht durchging, zum Kopieren. grund: abgelehnt | nicht_gesendet | nicht_uebernommen."""
+    """Was nicht durchging, zum Kopieren. grund: abgelehnt | nicht_gesendet | nicht_uebernommen | geaendert (die
+    Seite war veraltet, nichts geschickt) | wunsch_ohne_ort (Wunsch neben eigenem Text, kein Ort dafuer)."""
     wo: int
     grund: str
     wahl: str = ""
@@ -50,10 +58,14 @@ class Posten:
 
 @dataclass
 class Handlung:
-    """Ein Aufruf daten.<weg>(firma, *werte); posten zeigt ihn, falls er nicht durchgeht."""
+    """Ein Aufruf daten.<weg>(firma, *werte); posten zeigt ihn, falls er nicht durchgeht. haengt: nur senden, wenn
+    die Handlung davor (gleiche Stelle) durchging. zaehlt: in "n abgegeben" mitzaehlen (nicht der Wunsch, der vor
+    einem Urteil oder eigenen Text gespeichert bzw. geloescht wird)."""
     weg: str
     werte: tuple
     posten: Posten
+    haengt: bool = False
+    zaehlt: bool = True
 
 
 @dataclass
@@ -77,28 +89,27 @@ def _rein(wert) -> str:
 
 def gleich(a: str, b: str) -> bool:
     """Derselbe Text bis auf Zeilenenden (CRLF/LF), Leerraum am Zeilenende und am Rand."""
-    def norm(x: str) -> str:
-        return "\n".join(z.rstrip() for z in _rein(x).split("\n")).strip()
-    return norm(a) == norm(b)
+    return pruefen.text_norm(a) == pruefen.text_norm(b)
 
 
 # --- Planen (rein) -------------------------------------------------------------------------------------
 
 def _felder(form: dict, s: str) -> dict[int, dict[str, str]]:
-    """Formular -> {wo: {u, w, t?, f?}}, geprueft (Regel 3). Fremde Felder (csrf, weg) zaehlen nicht; die Gliederung
-    hat nur u und w."""
+    """Formular -> {wo: {u, w, w_da, t?, f?, v?, h?}}, geprueft (Regel 3). Fremde Felder (csrf, weg) zaehlen nicht;
+    die Gliederung hat nur u, w und v. w_da: das Wunschfeld kam mit (nur dann heisst leer "Wunsch loeschen")."""
     felder: dict[int, dict[str, str]] = {}
     for name, roh in form.items():
         treffer = _FELD.fullmatch(str(name))
         if not treffer:
             continue
         art, wo = treffer.group(1), GLIEDERUNG if treffer.group(2) == "g" else int(treffer.group(2))
-        if wo != GLIEDERUNG or art in ("u", "w"):
+        if wo != GLIEDERUNG or art in ("u", "w", "v"):
             felder.setdefault(wo, {})[art] = str(roh)
     for wo in sorted(felder):
         f, ort = felder[wo], _ort(s, wo)
         if f.setdefault("u", "offen") not in WAHL or not _FASSUNG.fullmatch(f.get("f", "")):
             raise Ungueltig(_tx(s, "f_feld", wo=ort))
+        f["w_da"] = "1" if "w" in f else ""
         f["w"] = _rein(f.get("w", ""))
         if len(f["w"]) > werkbank.WUNSCH_MAX:
             raise Ungueltig(_tx(s, "f_wunsch_lang", wo=ort, n=werkbank.WUNSCH_MAX))
@@ -118,20 +129,31 @@ def _fassung_passt(roh: str | None, frisch) -> bool:
 
 
 def _eine(plan: Plan, s: str, aid: str, nur_wuensche: bool, wo: int, f: dict[str, str], *, art: str,
-          kennung, gespeichert, frisch: bool, sprechtext: str, selbst: bool, fassung) -> None:
-    """Eine Szene oder die Gliederung (Regel 4): hoechstens eine Handlung, sonst ein Posten zum Kopieren."""
+          kennung, gespeichert, frisch: bool, sprechtext: str, selbst: bool, fassung, marke) -> None:
+    """Eine Szene oder die Gliederung (Regel 4): ein Urteil oder ein eigener Text, davor hoechstens das Speichern
+    bzw. Loeschen des Wunsches; sonst ein Posten zum Kopieren. marke: was die Seite jetzt zeigen wuerde (v)."""
     wahl, wunsch, text = f["u"], f["w"], f.get("t") or ""
-    eigen = bool(text) and not gleich(text, sprechtext)          # eigener Text, anders als der gespeicherte
-    neuer_wunsch = bool(wunsch) and wunsch != _rein(gespeichert or "")
-    if not (eigen or neuer_wunsch or (wahl != "offen" and not nur_wuensche)):
+    if "h" in f:                                                  # eigener Text: anders als der GEZEIGTE
+        eigen = bool(text) and pruefen.text_marke(text) != f["h"]
+    else:
+        eigen = bool(text) and not gleich(text, sprechtext)
+    alt = _rein(gespeichert or "")
+    neuer_wunsch = bool(wunsch) and wunsch != alt
+    leeren = bool(f.get("w_da")) and not wunsch and bool(alt) and art == "urteil"   # Feld geleert: Wunsch weg
+    urteil = wahl != "offen" and not nur_wuensche
+    if not (eigen or neuer_wunsch or leeren or urteil):
         return                                                    # nichts zu tun: nichts pruefen
     posten = Posten(wo, "abgelehnt", "" if nur_wuensche else wahl, wunsch, text if eigen else "")
+    if not nur_wuensche and (urteil or eigen) and ("v" not in f or f["v"] != marke):
+        plan.posten.append(dataclasses.replace(posten, grund="geaendert"))      # Seite veraltet: nichts ausloesen
+        return
     if not frisch or not art and not (eigen and selbst):          # Seite veraltet (Fassung, Szene weg, Bedienung)
         plan.posten.append(posten)
         return
+    vorher = (neuer_wunsch or leeren) and art == "urteil"         # Wunsch am lebenden Vorschlag setzen/loeschen
     if nur_wuensche:                                              # nur Regel 4d; Markierungen loesen nichts aus
         uebrig = ""
-        if neuer_wunsch and art == "urteil":
+        if vorher:
             plan.handlungen.append(Handlung("werk_wunsch", (kennung, wunsch), dataclasses.replace(posten, text="")))
         elif neuer_wunsch:
             uebrig = wunsch
@@ -139,10 +161,15 @@ def _eine(plan: Plan, s: str, aid: str, nur_wuensche: bool, wo: int, f: dict[str
             plan.posten.append(dataclasses.replace(posten, grund="nicht_uebernommen", wunsch=uebrig))
         return
     if eigen:                                                     # (a) eigener Text hat Vorrang, der Wunsch ruht
-        if selbst and fassung is not None:
-            plan.handlungen.append(Handlung("werk_text_selbst", (aid, wo, text, fassung), posten))
-        else:
+        if not (selbst and fassung is not None):
             plan.posten.append(posten)
+            return
+        if vorher:                                                # zuerst speichern: 106 legt ihn in die Historie
+            plan.handlungen.append(Handlung("werk_wunsch", (kennung, wunsch), dataclasses.replace(posten, text=""),
+                                            zaehlt=False))
+        elif neuer_wunsch:                                        # kein lebender Vorschlag: zum Kopieren
+            plan.posten.append(Posten(wo, "wunsch_ohne_ort", "", wunsch))
+        plan.handlungen.append(Handlung("werk_text_selbst", (aid, wo, text, fassung), posten))
         return
     if wahl not in ANGEBOT[art]:
         plan.posten.append(posten)
@@ -150,9 +177,12 @@ def _eine(plan: Plan, s: str, aid: str, nur_wuensche: bool, wo: int, f: dict[str
     if wahl == "nochmal" and art == "neu" and not wunsch:        # oeffnen ohne Wunsch: neuer Clip, gleicher Text
         raise Ungueltig(_tx(s, "f_wunsch_leer", wo=_ort(s, wo)))
     nr = None if wo == GLIEDERUNG else wo
-    if art == "urteil" and wahl != "offen":                       # (b), (c) wartend
+    if art == "urteil" and wahl != "offen" and leeren:            # erst den alten Wunsch loeschen, dann urteilen
+        plan.handlungen.append(Handlung("werk_wunsch", (kennung, ""), posten, zaehlt=False))
+        plan.handlungen.append(Handlung("werk_urteil", (kennung, wahl, ""), posten, haengt=True))
+    elif art == "urteil" and wahl != "offen":                     # (b), (c) wartend
         plan.handlungen.append(Handlung("werk_urteil", (kennung, wahl, wunsch), posten))
-    elif art == "urteil":                                         # (d) noch offen, neuer Wunsch
+    elif art == "urteil":                                         # (d) noch offen, neuer oder geleerter Wunsch
         plan.handlungen.append(Handlung("werk_wunsch", (kennung, wunsch), posten))
     elif wahl == "nochmal" and art == "oeffnen":                  # (c) fertig
         plan.handlungen.append(Handlung("werk_szene_oeffnen", (aid, wo, wunsch), posten))
@@ -175,15 +205,16 @@ def planen(form: dict, d: dict, aid: str, nur_wuensche: bool, s: str) -> Plan:
             kennung = d.get("gliederung_kennung")
             _eine(plan, s, aid, nur_wuensche, wo, felder[wo], art=pruefen.gliederung_bedienung(werk, kennung),
                   kennung=kennung, gespeichert=werk.get("gliederung_wunsch"), frisch=True, sprechtext="",
-                  selbst=False, fassung=None)
+                  selbst=False, fassung=None, marke=pruefen.gliederung_marke(werk, kennung))
             continue
         sz = szenen.get(wo)
         kennung = kennungen.get(str(wo))
         frisch = sz is not None and _fassung_passt(felder[wo].get("f"), sz.get("fassung"))
+        marke = pruefen.szene_marke(sz, kennung) if sz is not None else None
         sz = sz or {}
         _eine(plan, s, aid, nur_wuensche, wo, felder[wo], art=pruefen.bedienung(sz, kennung) if sz else "",
               kennung=kennung, gespeichert=sz.get("wunsch"), frisch=frisch, sprechtext=str(sz.get("sprechtext") or ""),
-              selbst=bool(sz) and pruefen.selbst_erlaubt(sz), fassung=werkbank._ganz(sz.get("fassung")))
+              selbst=bool(sz) and pruefen.selbst_erlaubt(sz), fassung=werkbank._ganz(sz.get("fassung")), marke=marke)
     return plan
 
 
@@ -191,9 +222,12 @@ def planen(form: dict, d: dict, aid: str, nur_wuensche: bool, s: str) -> Plan:
 
 async def _ausfuehren(firma: str, plan: Plan) -> tuple[int, list[Posten], bool]:
     """-> (angenommen, Posten, abgebrochen). Abgelehnt (False oder DatenFehler abgelehnt) zaehlt als Posten, die
-    uebrigen laufen weiter; jeder andere DatenFehler bricht ab, der Rest gilt als nicht gesendet (Regel 5)."""
-    n, posten = 0, list(plan.posten)
+    uebrigen laufen weiter; jeder andere DatenFehler bricht ab, der Rest gilt als nicht gesendet (Regel 5). Eine
+    haengende Handlung geht nur los, wenn die davor durchging (ihr Posten steht dann schon da)."""
+    n, posten, davor_ok = 0, list(plan.posten), True
     for i, h in enumerate(plan.handlungen):
+        if h.haengt and not davor_ok:
+            continue
         try:
             ok = await run_in_threadpool(getattr(daten, h.weg), firma, *h.werte)
         except daten.DatenFehler as f:
@@ -201,9 +235,10 @@ async def _ausfuehren(firma: str, plan: Plan) -> tuple[int, list[Posten], bool]:
                 posten += [dataclasses.replace(x.posten, grund="nicht_gesendet") for x in plan.handlungen[i:]]
                 return n, posten, True
             ok = False
-        if ok is False:
+        davor_ok = ok is not False
+        if not davor_ok:
             posten.append(h.posten)
-        else:
+        elif h.zaehlt:
             n += 1
     return n, posten, False
 
@@ -212,11 +247,16 @@ def _wahl_text(s: str, wahl: str) -> str:
     return werkbank.tx(s, wahl) if wahl in ("passt", "nochmal") else ""
 
 
-def _posten_html(s: str, p: Posten) -> str:
-    teile = [f'<section class="posten"><h2>{e(_ort(s, p.wo))}</h2><p class="fehler">{e(_tx(s, "e_" + p.grund))}</p>']
-    if _wahl_text(s, p.wahl):
-        teile.append(f'<p class="meta">{e(_tx(s, "e_wahl", wahl=_wahl_text(s, p.wahl)))}</p>')
-    for schluessel, inhalt, zeilen in (("e_wunsch", p.wunsch, 4), ("e_text", p.text, 8)):
+def _posten_html(s: str, gruppe: list[Posten]) -> str:
+    """Alle Posten EINER Stelle in einem Abschnitt: jeder Grund einmal, Wahl, Wunsch und Text je einmal."""
+    gruende = list(dict.fromkeys(p.grund for p in gruppe))
+    teile = [f'<section class="posten"><h2>{e(_ort(s, gruppe[0].wo))}</h2>']
+    teile += [f'<p class="fehler">{e(_tx(s, "e_" + g))}</p>' for g in gruende]
+    wahl = next((_wahl_text(s, p.wahl) for p in gruppe if _wahl_text(s, p.wahl)), "")
+    if wahl:
+        teile.append(f'<p class="meta">{e(_tx(s, "e_wahl", wahl=wahl))}</p>')
+    for schluessel, feld, zeilen in (("e_wunsch", "wunsch", 4), ("e_text", "text", 8)):
+        inhalt = next((getattr(p, feld) for p in gruppe if getattr(p, feld)), "")
         if inhalt:
             teile.append(f'<label class="kopierfeld">{e(_tx(s, schluessel))} '
                          f'<textarea readonly rows="{zeilen}">{e(inhalt)}</textarea></label>')
@@ -224,11 +264,16 @@ def _posten_html(s: str, p: Posten) -> str:
 
 
 def _ergebnis(s: str, aid: str, meldung: str, n: int, posten: list[Posten], abbruch: bool) -> Response:
-    """Regel 6: nicht alles durchgegangen -> eine Seite (409, bei Abbruch 503) mit allem zum Kopieren."""
-    titel = _tx(s, "e_titel_abbruch" if abbruch else "e_titel")
+    """Regel 6: nicht alles durchgegangen -> eine Seite (409, bei Abbruch 503) mit allem zum Kopieren, je Stelle
+    ein Abschnitt. Sagt sie nur, was "Wuensche speichern" nicht tut, steht ein ruhiger Titel darueber."""
+    weich = not abbruch and all(p.grund in WEICH for p in posten)
+    titel = _tx(s, "e_titel_abbruch" if abbruch else "e_titel_hinweis" if weich else "e_titel")
+    gruppen: dict[int, list[Posten]] = {}
+    for p in posten:
+        gruppen.setdefault(p.wo, []).append(p)
     kopf = f'<nav class="seite" aria-label="{e(huelle.t(s, "menue"))}">{huelle._marke(s)}</nav>'
     rumpf = (f'<h1>{e(titel)}</h1><p class="erfolg">{e(_tx(s, "m_" + meldung, n=n))}</p>'
-             f'<p>{e(_tx(s, "e_satz"))}</p>' + "".join(_posten_html(s, p) for p in sorted(posten, key=lambda p: p.wo))
+             f'<p>{e(_tx(s, "e_satz"))}</p>' + "".join(_posten_html(s, gruppen[wo]) for wo in sorted(gruppen))
              + f'<p><a href="{werkbank.SEITE}/{aid}">{e(werkbank.tx(s, "zurueck_seite"))}</a></p>')
     antwort = HTMLResponse(huelle._dokument(s, titel, kopf, rumpf), status_code=503 if abbruch else 409)
     return huelle._koepfe(antwort, s)

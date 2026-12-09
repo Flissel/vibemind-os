@@ -7,10 +7,10 @@ Vorbild: sales-claw ui_werkbank (Liste, Uebersicht, Szenenseite, fertiges Video)
   ein Formular); die alte Szenenseite /{aid}/szene/{nr} leitet auf /{aid}#szene-{nr} um. Hier bleiben die
   Liste, die POST-Wege und die Helfer, die die Pruefseite mitbenutzt.
 
-Lesen geht immer. Wer abnimmt, loest Arbeit aus (Text -> Clip, Nochmal, Zusammenfuegen): darum stehen
-Urteil, Nochmal versuchen, Wieder oeffnen, Nochmal schreiben und Neu zusammenfuegen hinter demselben
-Kosten-Schalter wie das Bestellen (bestellen.an, MARKETING_BESTELLEN, Vorgabe aus). Nur "Wunsch speichern"
-loest nichts aus und geht immer. Geprueft wird in der Marketing-API (werkbank.py, eine Wahrheit); die Seite
+Lesen geht immer. Wer abnimmt, loest Arbeit aus (Text -> Clip, Nochmal, Zusammenfuegen): darum stehen die
+Abgabe (werkbank_abgabe.py), Nochmal versuchen und Neu zusammenfuegen hinter demselben Kosten-Schalter wie das
+Bestellen (bestellen.an, MARKETING_BESTELLEN, Vorgabe aus). Nur "Wuensche speichern" loest nichts aus und geht
+immer. Die alten Einzelwege (Urteil, Wunsch, Oeffnen, Neu schreiben) sind seit der Abschlusswelle 09.12. weg. Geprueft wird in der Marketing-API (werkbank.py, eine Wahrheit); die Seite
 schickt nur, was sie selbst anzeigen konnte. Clips und Video spielen ueber signierte Adressen (medien.py).
 Der Handy-Sprung (/v/{kennung}) bleibt vorerst in Sales. Uebergaben aus Rowboat (Plan 04.12.): die Liste zeigt die
 offenen der gewaehlten Firma NUR LESEND ("Warten in Sales auf dein Ja") mit einem Verweis auf die Sales-Freigaben;
@@ -68,9 +68,8 @@ TEXTE = {
         "s_geplant": "wird geplant", "s_text_wartet": "Text wartet auf dich", "s_text_ok": "Text ist ok",
         "s_wird_erzeugt": "Clip entsteht", "s_clip_wartet": "Clip wartet auf dich", "s_fertig": "fertig",
         "fehler_chip": "Fehler beim Erzeugen", "braucht_wunsch": "braucht deinen Wunsch",
-        "zaehlung": "{n} Szenen, {fertig} fertig, {warten} warten auf dich.",
-        "alle": "Alle langen Videos", "alle_szenen": "Alle Szenen",
-        "szenen": "Szenen", "szene": "Szene {nr}", "quellen": "Quellen", "fehlt": "Dazu fehlt mir noch etwas:",
+        "alle": "Alle langen Videos",
+        "szene": "Szene {nr}", "quellen": "Quellen", "fehlt": "Dazu fehlt mir noch etwas:",
         "noch_kein_werk": "Für dieses Video gibt es noch keine Gliederung.",
         "gliederung_frage": "Passt die Gliederung?", "text_frage": "Ist der Text so gut?",
         "ue_titel": "Warten in Sales auf dein Ja",
@@ -84,7 +83,7 @@ TEXTE = {
         "ue_nicht_lesbar": "Übergaben aus Sales sind gerade nicht lesbar.",
         "clip_frage": "Passt der Clip?",
         "wunsch": "Dein Wunsch (freiwillig, bis {n} Zeichen)", "anders": "Was soll anders werden?",
-        "passt": "Passt", "nochmal": "Nochmal", "speichern": "Wunsch speichern",
+        "passt": "Passt", "nochmal": "Nochmal",
         "nochmal_versuchen": "Nochmal versuchen", "oeffnen": "Szene wieder öffnen",
         "neu_schreiben": "Nochmal schreiben", "neu_bauen": "Video neu zusammenfügen",
         "aus": "Abnehmen ist ausgeschaltet (Kosten-Schalter): jede Abnahme löst Arbeit aus. Lesen und Wünsche "
@@ -129,9 +128,8 @@ TEXTE = {
         "s_geplant": "being planned", "s_text_wartet": "text waiting for you", "s_text_ok": "text is ok",
         "s_wird_erzeugt": "clip being made", "s_clip_wartet": "clip waiting for you", "s_fertig": "done",
         "fehler_chip": "error while making", "braucht_wunsch": "needs your wish",
-        "zaehlung": "{n} scenes, {fertig} done, {warten} waiting for you.",
-        "alle": "All long videos", "alle_szenen": "All scenes",
-        "szenen": "Scenes", "szene": "Scene {nr}", "quellen": "Sources", "fehlt": "I'm still missing something:",
+        "alle": "All long videos",
+        "szene": "Scene {nr}", "quellen": "Sources", "fehlt": "I'm still missing something:",
         "noch_kein_werk": "This video has no outline yet.",
         "gliederung_frage": "Is the outline right?", "text_frage": "Is the text good?",
         "ue_titel": "Waiting for your yes in Sales",
@@ -145,7 +143,7 @@ TEXTE = {
         "ue_nicht_lesbar": "Handovers from Sales cannot be read right now.",
         "clip_frage": "Is the clip right?",
         "wunsch": "Your wish (optional, up to {n} characters)", "anders": "What should change?",
-        "passt": "Looks good", "nochmal": "Again", "speichern": "Save wish",
+        "passt": "Looks good", "nochmal": "Again",
         "nochmal_versuchen": "Try again", "oeffnen": "Reopen scene",
         "neu_schreiben": "Write again", "neu_bauen": "Put the video together again",
         "aus": "Reviewing is switched off (cost switch): every review triggers work. Reading and saving wishes "
@@ -208,11 +206,6 @@ def _mit_meldung(ziel: str, meldung: str) -> str:
     pfad, raute, anker = ziel.partition("#")
     szene = f"&s={anker[len('szene-'):]}" if anker.startswith("szene-") else ""
     return pfad + ("&" if "?" in pfad else "?") + f"m={meldung}{szene}" + raute + anker
-
-
-def _meldung(k: Kontext) -> str:
-    m = k.request.query_params.get("m", "")
-    return f'<p class="erfolg">{e(k.t(TEXTE, "m_" + m))}</p>' if m in MELDUNGEN else ""
 
 
 def _quelle_text(q) -> str:
@@ -384,7 +377,7 @@ async def bauen(k: Kontext) -> tuple[str, str]:
     karten = []
     for w in werke:
         stand = str(w.get("stand") or "")
-        n = wartet_zahl(w)
+        n = wartet_zahl(w) if stand not in ENDE else 0      # beendet: nichts mehr zu entscheiden
         warten = (f' <span class="chip akzent">{e(k.t(TEXTE, "warten_eins" if n == 1 else "warten", n=n))}</span>'
                   if n > 0 else "")
         meta = " · ".join(x for x in (k.t(TEXTE, "a_" + stand) if stand in AUFTRAG else "",
@@ -517,15 +510,6 @@ async def _anfang(request: Request, kostet: bool):
     return None, s, form, str(firma), aid
 
 
-def _wunsch(form: dict, s: str, pflicht: bool) -> str:
-    wunsch = str(form.get("wunsch") or "").replace("\r\n", "\n").strip()
-    if len(wunsch) > WUNSCH_MAX:
-        raise ValueError(tx(s, "f_wunsch_lang", n=WUNSCH_MAX))
-    if pflicht and not wunsch:
-        raise ValueError(tx(s, "f_wunsch_leer"))
-    return wunsch
-
-
 def _nr_aus(roh, s: str) -> int | None:
     roh = str(roh or "")
     if not roh:
@@ -560,75 +544,38 @@ async def _senden(s: str, ziel: str, wunsch: str, erfolg: str, aufruf, *werte) -
     return RedirectResponse(_mit_meldung(ziel, erfolg), status_code=303)
 
 
-async def _kennung_weg(request: Request, kostet: bool) -> Response:
-    fehler, s, form, firma, aid = await _anfang(request, kostet)
-    if fehler is not None:
-        return fehler
+async def _marke_passt(s: str, form: dict, firma: str, aid: str, nr: int | None) -> Response | None:
+    """Die kleinen Formulare tragen die Marke dessen, was die Seite zeigte (v): frisch lesen und vergleichen. Passt
+    sie nicht (veraltete Seite, doppelt gedrueckt), wird nichts geschickt -> zurueck mit "schon entschieden"."""
+    from spaces.marketing.api.oberflaeche import werkbank_pruefen     # spaet: das Modul importiert dieses hier
     try:
-        kennung = str(form.get("kennung") or "")
-        if not _KENNUNG.fullmatch(kennung):
-            raise ValueError(tx(s, "f_unbekannt"))
-        nr = _nr_aus(form.get("nr"), s)
-        ziel = seite_url(aid, nr)
-        if not kostet:
-            wunsch = _wunsch(form, s, True)
-            return await _senden(s, ziel, wunsch, "gespeichert", daten.werk_wunsch, firma, kennung, wunsch)
-        urteil = str(form.get("urteil") or "")
-        if urteil not in ("passt", "nochmal"):
-            raise ValueError(tx(s, "f_unbekannt"))
-        wunsch = _wunsch(form, s, False)
-    except ValueError as f:
-        return huelle.abgelehnt(s, str(f))
-    return await _senden(s, ziel, wunsch, urteil, daten.werk_urteil, firma, kennung, urteil, wunsch)
-
-
-async def urteil(request: Request) -> Response:
-    return await _kennung_weg(request, kostet=True)
-
-
-async def wunsch_speichern(request: Request) -> Response:
-    """Wunsch zu einem wartenden Vorschlag speichern: loest nichts aus, geht darum immer."""
-    return await _kennung_weg(request, kostet=False)
+        d = await run_in_threadpool(daten.werk, firma, aid)
+    except daten.DatenFehler as f:
+        return huelle.daten_fehlerseite(s, f) if f.art != "abgelehnt" else _schon(s, seite_url(aid, nr), "")
+    if not werkbank_pruefen.marke_passt(form, d if isinstance(d, dict) else {}, nr):
+        return _schon(s, seite_url(aid, nr), "")
+    return None
 
 
 async def szene_nochmal(request: Request) -> Response:
-    fehler, s, _form, firma, aid = await _anfang(request, kostet=True)
+    fehler, s, form, firma, aid = await _anfang(request, kostet=True)
     if fehler is not None:
         return fehler
     try:
         nr = _nr_aus(request.path_params.get("nr"), s)
     except ValueError as f:
         return huelle.abgelehnt(s, str(f))
+    veraltet = await _marke_passt(s, form, firma, aid, nr)
+    if veraltet is not None:
+        return veraltet
     return await _senden(s, seite_url(aid, nr), "", "versucht", daten.werk_szene_nochmal, firma, aid, nr)
 
 
-async def szene_oeffnen(request: Request) -> Response:
-    fehler, s, form, firma, aid = await _anfang(request, kostet=True)
-    if fehler is not None:
-        return fehler
-    try:
-        nr = _nr_aus(request.path_params.get("nr"), s)
-        wunsch = _wunsch(form, s, True)
-    except ValueError as f:
-        return huelle.abgelehnt(s, str(f))
-    return await _senden(s, seite_url(aid, nr), wunsch, "geoeffnet", daten.werk_szene_oeffnen, firma, aid, nr, wunsch)
-
-
-async def neu_schreiben(request: Request) -> Response:
-    """Neuer Wunsch an eine aufgegebene Szene (mit nr) oder die Gliederung (ohne nr)."""
-    fehler, s, form, firma, aid = await _anfang(request, kostet=True)
-    if fehler is not None:
-        return fehler
-    try:
-        nr = _nr_aus(form.get("nr"), s)
-        wunsch = _wunsch(form, s, True)
-    except ValueError as f:
-        return huelle.abgelehnt(s, str(f))
-    return await _senden(s, seite_url(aid, nr), wunsch, "neu", daten.werk_neu_schreiben, firma, aid, nr, wunsch)
-
-
 async def neu_bauen(request: Request) -> Response:
-    fehler, s, _form, firma, aid = await _anfang(request, kostet=True)
+    fehler, s, form, firma, aid = await _anfang(request, kostet=True)
     if fehler is not None:
         return fehler
+    veraltet = await _marke_passt(s, form, firma, aid, None)
+    if veraltet is not None:
+        return veraltet
     return await _senden(s, seite_url(aid), "", "neu_bauen", daten.werk_neu_bauen, firma, aid)

@@ -92,11 +92,7 @@ router.add_api_route("/werkbank/pruefen.js", werkbank_pruefen.skript, methods=["
 router.add_api_route("/werkbank/{aid}", huelle.seiten_route("/werkbank", werkbank_pruefen.seite_bauen),
                      methods=["GET"])
 router.add_api_route("/werkbank/{aid}/szene/{nr}", werkbank_pruefen.zur_szene, methods=["GET"])
-router.add_api_route("/werkbank/{aid}/urteil", werkbank.urteil, methods=["POST"])
-router.add_api_route("/werkbank/{aid}/wunsch", werkbank.wunsch_speichern, methods=["POST"])
 router.add_api_route("/werkbank/{aid}/szene/{nr}/nochmal", werkbank.szene_nochmal, methods=["POST"])
-router.add_api_route("/werkbank/{aid}/szene/{nr}/oeffnen", werkbank.szene_oeffnen, methods=["POST"])
-router.add_api_route("/werkbank/{aid}/neu-schreiben", werkbank.neu_schreiben, methods=["POST"])
 router.add_api_route("/werkbank/{aid}/neu-bauen", werkbank.neu_bauen, methods=["POST"])
 # Lange Videos (08.12.): einmal abgeben (Kosten-Schalter), Wuensche speichern (immer)
 router.add_api_route("/werkbank/{aid}/abgabe", werkbank_abgabe.abgabe, methods=["POST"])

@@ -419,12 +419,6 @@ def werk(mandant: str, aid: str) -> dict:
     return antwort if isinstance(antwort, dict) else {}
 
 
-def werk_szene(mandant: str, aid: str, nr: int) -> dict:
-    from spaces.marketing.api import werkbank
-    antwort = _rufen(werkbank.pult_szene, aid=aid, nr=nr, mandant=mandant)
-    return antwort if isinstance(antwort, dict) else {}
-
-
 def werk_wunsch(mandant: str, kennung: str, wunsch: str) -> bool:
     from spaces.marketing.api import werkbank
     return _ok(_rufen(werkbank.pult_wunsch, kennung=kennung,
