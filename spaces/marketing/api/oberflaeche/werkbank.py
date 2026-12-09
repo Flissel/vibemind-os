@@ -22,7 +22,7 @@ import re
 import unicodedata
 
 from fastapi import Request
-from fastapi.responses import HTMLResponse, RedirectResponse, Response
+from fastapi.responses import RedirectResponse, Response
 from starlette.concurrency import run_in_threadpool
 
 from spaces.marketing.api.oberflaeche import bestellen, daten, huelle, medien
@@ -521,28 +521,21 @@ def _nr_aus(roh, s: str) -> int | None:
     return int(roh)
 
 
-def _schon(s: str, ziel: str, wunsch: str) -> Response:
-    """Abgelehnt (schon entschieden, fremd oder gerade nicht moeglich): ohne Wunsch zurueck mit Hinweis,
-    mit Wunsch eine Seite, auf der er zum Kopieren steht (nichts geht verloren)."""
-    if not wunsch:
-        return RedirectResponse(_mit_meldung(ziel, "entschieden"), status_code=303)
-    titel = tx(s, "m_entschieden")
-    kopf = f'<nav class="seite" aria-label="{e(huelle.t(s, "menue"))}">{huelle._marke(s)}</nav>'
-    rumpf = (f'<h1>{e(titel)}</h1><p class="fehler">{e(tx(s, "f_schon"))}</p>'
-             f'<textarea readonly rows="6">{e(wunsch)}</textarea>'
-             f'<p><a href="{e(ziel)}">{e(tx(s, "zurueck_seite"))}</a></p>')
-    return huelle._koepfe(HTMLResponse(huelle._dokument(s, titel, kopf, rumpf), status_code=409), s)
+def _schon(s: str, ziel: str) -> Response:
+    """Abgelehnt (schon entschieden, fremd, veraltet oder gerade nicht moeglich): zurueck mit Hinweis. Die kleinen
+    Formulare tragen nichts Getipptes, darum geht hier nichts verloren."""
+    return RedirectResponse(_mit_meldung(ziel, "entschieden"), status_code=303)
 
 
-async def _senden(s: str, ziel: str, wunsch: str, erfolg: str, aufruf, *werte) -> Response:
+async def _senden(s: str, ziel: str, erfolg: str, aufruf, *werte) -> Response:
     try:
         ok = await run_in_threadpool(aufruf, *werte)
     except daten.DatenFehler as f:
         if f.art != "abgelehnt":
             return huelle.daten_fehlerseite(s, f)
-        return _schon(s, ziel, wunsch)
+        return _schon(s, ziel)
     if ok is False:
-        return _schon(s, ziel, wunsch)
+        return _schon(s, ziel)
     return RedirectResponse(_mit_meldung(ziel, erfolg), status_code=303)
 
 
@@ -553,9 +546,9 @@ async def _marke_passt(s: str, form: dict, firma: str, aid: str, nr: int | None)
     try:
         d = await run_in_threadpool(daten.werk, firma, aid)
     except daten.DatenFehler as f:
-        return huelle.daten_fehlerseite(s, f) if f.art != "abgelehnt" else _schon(s, seite_url(aid, nr), "")
+        return huelle.daten_fehlerseite(s, f) if f.art != "abgelehnt" else _schon(s, seite_url(aid, nr))
     if not werkbank_pruefen.marke_passt(form, d if isinstance(d, dict) else {}, nr):
-        return _schon(s, seite_url(aid, nr), "")
+        return _schon(s, seite_url(aid, nr))
     return None
 
 
@@ -570,7 +563,7 @@ async def szene_nochmal(request: Request) -> Response:
     veraltet = await _marke_passt(s, form, firma, aid, nr)
     if veraltet is not None:
         return veraltet
-    return await _senden(s, seite_url(aid, nr), "", "versucht", daten.werk_szene_nochmal, firma, aid, nr)
+    return await _senden(s, seite_url(aid, nr), "versucht", daten.werk_szene_nochmal, firma, aid, nr)
 
 
 async def neu_bauen(request: Request) -> Response:
@@ -580,4 +573,4 @@ async def neu_bauen(request: Request) -> Response:
     veraltet = await _marke_passt(s, form, firma, aid, None)
     if veraltet is not None:
         return veraltet
-    return await _senden(s, seite_url(aid), "", "neu_bauen", daten.werk_neu_bauen, firma, aid)
+    return await _senden(s, seite_url(aid), "neu_bauen", daten.werk_neu_bauen, firma, aid)

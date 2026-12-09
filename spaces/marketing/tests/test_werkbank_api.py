@@ -929,16 +929,24 @@ def test_pult_liste_liefert_vorschau_und_gliederung(db, c):
     assert not re.search(r"\b(INSERT|UPDATE|DELETE)\b", sql, re.IGNORECASE)
 
 
-@pytest.mark.parametrize("wunsch", ["", "   ", None])
+@pytest.mark.parametrize("wunsch", ["", "   "])
 def test_wunsch_leer_loescht_den_gespeicherten(db, c, wunsch):
     db.antworten = [[VZ], [{"ok": True}]]
-    r = c.post(f"{PW}/v/{KENNUNG}/wunsch", json={"wunsch": wunsch, "mandant": "fin2gether", "von": "felix"}, headers=P)
+    body = {"wunsch": wunsch, "mandant": KOPF_OK["mandant"], "von": "seite"}
+    r = c.post(f"{PW}/v/{KENNUNG}/wunsch", json=body, headers=P)
     assert r.status_code == 200 and r.json() == {"ok": True}
     assert db.sql[1] == f"SELECT marketing.video_wunsch_setzen('{KENNUNG}', '') AS ok"
 
 
 def test_wunsch_zu_lang_oder_kein_text_422(db, c):
-    for wunsch in ["x" * 2001, 5]:
-        r = c.post(f"{PW}/v/{KENNUNG}/wunsch", json={"wunsch": wunsch, "mandant": "fin2gether", "von": "f"}, headers=P)
-        assert r.status_code == 422
+    for wunsch in ["x" * 2001, 5, None]:
+        body = {"wunsch": wunsch, "mandant": KOPF_OK["mandant"], "von": "seite"}
+        assert c.post(f"{PW}/v/{KENNUNG}/wunsch", json=body, headers=P).status_code == 422
+    assert db.sql == []
+
+
+def test_wunsch_ohne_schluessel_abgelehnt_wie_vorher(db, c):
+    """Nur ein mitgeschicktes leeres Feld loescht; fehlt der Schluessel wunsch, bleibt es bei 422."""
+    body = {"mandant": KOPF_OK["mandant"], "von": "seite"}
+    assert c.post(f"{PW}/v/{KENNUNG}/wunsch", json=body, headers=P).status_code == 422
     assert db.sql == []

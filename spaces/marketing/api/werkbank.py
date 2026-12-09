@@ -1019,8 +1019,10 @@ def pult_szene(aid: str, nr: int, mandant: str = Query(...), x_pult_key: str | N
 def pult_wunsch(kennung: str, payload: dict = Body(...), x_pult_key: str | None = Header(None)):
     _schluessel(x_pult_key)
     mandant = _kopf(payload)
-    # leer (oder fehlend) loescht den gespeicherten Wunsch: video_wunsch_setzen speichert '' als NULL
-    wunsch = _text(payload.get("wunsch"), "wunsch", WUNSCH_MAX, pflicht=False) or ""
+    # mitgeschickt und leer loescht den gespeicherten Wunsch (video_wunsch_setzen speichert '' als NULL); fehlt der
+    # Schluessel oder ist er kein Text, bleibt es bei 422 wie zuvor
+    roh = payload.get("wunsch")
+    wunsch = _text(roh, "wunsch", WUNSCH_MAX, pflicht=not isinstance(roh, str)) or ""
     _vorschlag(kennung, mandant)
     zeile = _schreiben(lambda: f"SELECT marketing.video_wunsch_setzen({lit(kennung)}, {lit(wunsch)}) AS ok")
     return {"ok": _bool(zeile)}

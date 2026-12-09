@@ -228,10 +228,12 @@ def _marke(*teile) -> str:
 
 
 def szene_marke(szene: dict, kennung) -> str:
-    """Stand, Fassung, Variante, Clip und lebender Vorschlag einer Szene: aendert sich einer davon, gilt ein Urteil
-    von der alten Seite nicht mehr (auch ein neuer Clip bei gleicher Textfassung)."""
+    """Stand, Fassung, Variante, Clip, lebender Vorschlag, Aufgabegrund und Fehler einer Szene: aendert sich einer
+    davon, gilt ein Urteil von der alten Seite nicht mehr (auch ein neuer Clip bei gleicher Textfassung, oder derselbe
+    Schritt ist inzwischen aus anderem Grund gescheitert)."""
     return _marke("szene", szene.get("stand"), _ganz(szene.get("fassung")), _ganz(szene.get("variante")),
-                  szene.get("clip_datei"), kennung if isinstance(kennung, str) else "")
+                  szene.get("clip_datei"), kennung if isinstance(kennung, str) else "", szene.get("aufgegeben"),
+                  szene.get("fehler"))
 
 
 def gliederung_marke(werk: dict, kennung) -> str:
@@ -466,7 +468,8 @@ def szene_html(k: Kontext, s: dict, kennung: str | None, m: str, start: float | 
         teile.append(_selbst_html(k, s))
     fassung = _ganz(s.get("fassung"))
     teile.append(f'<input type="hidden" name="f-{nr}" value="{"" if fassung is None else fassung}">'
-                 f'<input type="hidden" name="v-{nr}" value="{e(szene_marke(s, kennung))}">')
+                 f'<input type="hidden" name="v-{nr}" value="{e(szene_marke(s, kennung))}">'
+                 f'<input type="hidden" name="ws-{nr}" value="{e(text_marke(s.get("wunsch")))}">')
     return (f'<li class="szene" id="szene-{nr}" data-nr="{nr}" data-start="{_sek(start, True)}" '
             f'data-dauer="{_sek(s.get("dauer_s"))}" data-src="{e(quelle)}">{"".join(teile)}</li>')
 
@@ -487,7 +490,8 @@ def gliederung_abschnitt(k: Kontext, werk: dict, kennung: str | None) -> tuple[s
     else:
         urteil = ""
     if urteil:
-        urteil += f'<input type="hidden" name="v-g" value="{e(gliederung_marke(werk, kennung))}">'
+        urteil += (f'<input type="hidden" name="v-g" value="{e(gliederung_marke(werk, kennung))}">'
+                   f'<input type="hidden" name="ws-g" value="{e(text_marke(wunsch))}">')
     inhalt = werkbank.gliederung_html(k, werk)
     if not (inhalt or urteil):
         return "", False

@@ -353,4 +353,5 @@ BEGIN
     RAISE EXCEPTION '106.9: leerer Wunsch hat nicht geloescht'; END IF;
 END $$;
 
-SELECT 'verify_106 ok' AS ergebnis;
+-- an die Hilfstabelle gebunden: ausserhalb einer Transaktion ist t106 schon weg, dann erscheint kein "ok"
+SELECT 'verify_106 ok' AS ergebnis FROM t106 WHERE k = 'o1';

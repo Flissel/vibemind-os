@@ -16,7 +16,8 @@ steht auf der Antwortseite zum Kopieren: nichts, was der Inhaber geschrieben hat
 Veraltete Seite (Abschlusswelle 09.12.): jede Szene traegt die Marke dessen, was die Seite zeigte (v-{nr}, v-g,
 werkbank_pruefen.szene_marke), jedes Textfeld die Marke seines gezeigten Textes (h-{nr}). Ein Urteil oder eigener
 Text, dessen Marke nicht (mehr) passt, wird nicht geschickt, sondern steht auf der Antwortseite; nur Wuensche
-speichern braucht keine Marke. Ein geleertes Wunschfeld ueber einem gespeicherten Wunsch loescht ihn."""
+speichern braucht keine Marke. Ein geleertes Wunschfeld loescht nur den Wunsch, den die Seite zeigte (ws-{nr},
+ws-g); ein inzwischen gespeicherter oder geaenderter Wunsch bleibt, und ein Urteil darauf gilt als veraltet."""
 from __future__ import annotations
 
 import dataclasses
@@ -35,7 +36,7 @@ FORM_GRENZE = 512 * 1024          # 15 Szenen mit eigenem Text (4000) und Wunsch
 WAHL = ("passt", "nochmal", "offen")
 # Welche Wahl eine Bedienung anbietet (wie die Seite sie zeigt); alles andere kommt von einer veralteten Seite
 ANGEBOT = {"urteil": WAHL, "oeffnen": ("nochmal", "offen"), "neu": ("nochmal", "offen"), "": ("offen",)}
-_FELD = re.compile(r"^([uwtfvh])-(g|[1-9][0-9]{0,2})$")
+_FELD = re.compile(r"^(ws|[uwtfvh])-(g|[1-9][0-9]{0,2})$")
 WEICH = ("nicht_uebernommen",)     # Posten, die nur sagen, was "Wuensche speichern" nicht tut: ruhiger Titel
 _FASSUNG = re.compile(r"^[0-9]{0,6}$")
 GLIEDERUNG = 0                    # "wo" der Gliederung; Szenen haben ihre Nummer (1..999)
@@ -95,15 +96,17 @@ def gleich(a: str, b: str) -> bool:
 # --- Planen (rein) -------------------------------------------------------------------------------------
 
 def _felder(form: dict, s: str) -> dict[int, dict[str, str]]:
-    """Formular -> {wo: {u, w, w_da, t?, f?, v?, h?}}, geprueft (Regel 3). Fremde Felder (csrf, weg) zaehlen nicht;
-    die Gliederung hat nur u, w und v. w_da: das Wunschfeld kam mit (nur dann heisst leer "Wunsch loeschen")."""
+    """Formular -> {wo: {u, w, w_da, t?, f?, v?, h?, ws?}}, geprueft (Regel 3). Fremde Felder (csrf, weg) zaehlen
+    nicht; die Gliederung hat nur u, w, v und ws. w_da: das Wunschfeld kam mit. ws: Marke des Wunsches, den die Seite
+    zeigte (nur ein gezeigter und geleerter Wunsch wird geloescht). Die Textgrenze gilt nur fuer einen eigenen Text:
+    ein langer Agententext, der unveraendert zurueckkommt (Marke h), ist kein Fehler."""
     felder: dict[int, dict[str, str]] = {}
     for name, roh in form.items():
         treffer = _FELD.fullmatch(str(name))
         if not treffer:
             continue
         art, wo = treffer.group(1), GLIEDERUNG if treffer.group(2) == "g" else int(treffer.group(2))
-        if wo != GLIEDERUNG or art in ("u", "w", "v"):
+        if wo != GLIEDERUNG or art in ("u", "w", "v", "ws"):
             felder.setdefault(wo, {})[art] = str(roh)
     for wo in sorted(felder):
         f, ort = felder[wo], _ort(s, wo)
@@ -115,7 +118,7 @@ def _felder(form: dict, s: str) -> dict[int, dict[str, str]]:
             raise Ungueltig(_tx(s, "f_wunsch_lang", wo=ort, n=werkbank.WUNSCH_MAX))
         if "t" in f:
             f["t"] = _rein(f["t"])
-            if len(f["t"]) > pruefen.TEXT_MAX:
+            if len(f["t"]) > pruefen.TEXT_MAX and pruefen.text_marke(f["t"]) != f.get("h"):
                 raise Ungueltig(_tx(s, "f_text_lang", wo=ort, n=pruefen.TEXT_MAX))
     return felder
 
@@ -138,14 +141,19 @@ def _eine(plan: Plan, s: str, aid: str, nur_wuensche: bool, wo: int, f: dict[str
     else:
         eigen = bool(text) and not gleich(text, sprechtext)
     alt = _rein(gespeichert or "")
+    # Den gespeicherten Wunsch hat die Seite so gezeigt (ws). Fehlt die Marke: nein.
+    wie_gezeigt = "ws" in f and f["ws"] == pruefen.text_marke(alt)
     neuer_wunsch = bool(wunsch) and wunsch != alt
-    leeren = bool(f.get("w_da")) and not wunsch and bool(alt) and art == "urteil"   # Feld geleert: Wunsch weg
+    # Feld geleert loescht nur den Wunsch, den der Inhaber gesehen und entfernt hat; sonst ist leer "keine Eingabe"
+    leeren = bool(f.get("w_da")) and not wunsch and bool(alt) and art == "urteil" and wie_gezeigt
     urteil = wahl != "offen" and not nur_wuensche
     if not (eigen or neuer_wunsch or leeren or urteil):
         return                                                    # nichts zu tun: nichts pruefen
     posten = Posten(wo, "abgelehnt", "" if nur_wuensche else wahl, wunsch, text if eigen else "")
-    if not nur_wuensche and (urteil or eigen) and ("v" not in f or f["v"] != marke):
-        plan.posten.append(dataclasses.replace(posten, grund="geaendert"))      # Seite veraltet: nichts ausloesen
+    # Seite veraltet: andere Marke, oder ein Urteil, dessen Bedeutung vom inzwischen anderen Wunsch abhaengt
+    # (Nochmal ohne Wunsch = neuer Clip, mit Wunsch = neu schreiben): nichts ausloesen
+    if not nur_wuensche and ((urteil or eigen) and ("v" not in f or f["v"] != marke) or urteil and not wie_gezeigt):
+        plan.posten.append(dataclasses.replace(posten, grund="geaendert"))
         return
     if not frisch or not art and not (eigen and selbst):          # Seite veraltet (Fassung, Szene weg, Bedienung)
         plan.posten.append(posten)

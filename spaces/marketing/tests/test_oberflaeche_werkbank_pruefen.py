@@ -388,7 +388,7 @@ def test_szenenseite_leitet_um(c, a):
     r = c.get(f"/oberflaeche/werkbank/{AID}/szene/3", headers={**H, **C}, follow_redirects=False)
     assert r.status_code == 303 and r.headers["location"] == f"/oberflaeche/werkbank/{AID}#szene-3"
     assert c.get(f"/oberflaeche/werkbank/{AID}/szene/3", headers=C, follow_redirects=False).status_code == 401
-    assert "werk_szene" not in {x[0] for x in a.aufrufe}
+    assert not {"werk", "werke"} & {x[0] for x in a.aufrufe}          # die Umleitung liest keine Daten
 
 
 @pytest.mark.parametrize("nr", ["0", "1000", "x"])
@@ -396,7 +396,7 @@ def test_szenenseite_falsche_nummer(c, a, nr):
     r = c.get(f"/oberflaeche/werkbank/{AID}/szene/{nr}", headers={**H, **C}, follow_redirects=False)
     assert r.status_code == 422
     assert _get(c, "/oberflaeche/werkbank/kein-auftrag/szene/1").status_code == 422
-    assert not {"werk", "werk_szene"} & {x[0] for x in a.aufrufe}
+    assert not {"werk", "werke"} & {x[0] for x in a.aufrufe}
 
 
 def test_englisch(c, a):
@@ -431,10 +431,11 @@ def _marken(a) -> dict:
     """Die Marken, die die Seite beim jetzigen Stand zeigt (v- je Szene und Gliederung, h- je Text): so sieht eine
     Abgabe von einer frisch geladenen Seite aus. Vor einer Aenderung gerufen, ist es eine veraltete Seite."""
     p = werkbank_pruefen
-    marken = {"v-g": p.gliederung_marke(a.werk, a.kennung)}
+    marken = {"v-g": p.gliederung_marke(a.werk, a.kennung), "ws-g": p.text_marke(a.werk.get("gliederung_wunsch"))}
     for s in a.werk["szenen"]:
         marken[f"v-{s['nr']}"] = p.szene_marke(s, a.kennungen.get(str(s["nr"])))
         marken[f"h-{s['nr']}"] = p.text_marke(s.get("sprechtext") or "")
+        marken[f"ws-{s['nr']}"] = p.text_marke(s.get("wunsch") or "")
     return marken
 
 
@@ -691,21 +692,24 @@ def test_planen_rein_ohne_http():
         {"nr": 2, "stand": "fertig", "fassung": 3, "sprechtext": "Zwei."}]}, "kennungen": {"1": KENNUNG}}
     v1 = werkbank_pruefen.szene_marke(d["werk"]["szenen"][0], KENNUNG)
     v2 = werkbank_pruefen.szene_marke(d["werk"]["szenen"][1], None)
+    ws = werkbank_pruefen.text_marke("")                         # die Seite zeigte keinen Wunsch
     plan = werkbank_abgabe.planen({"csrf": "x", "weg": "abgabe", "u-1": "nochmal", "w-1": "kürzer\r\n", "f-1": "1",
-                                   "v-1": v1, "u-2": "offen", "f-2": "3", "u-01": "passt"}, d, AID, False, "de")
+                                   "v-1": v1, "ws-1": ws, "u-2": "offen", "f-2": "3", "u-01": "passt"},
+                                  d, AID, False, "de")
     assert [(h.weg, h.werte) for h in plan.handlungen] == [("werk_urteil", (KENNUNG, "nochmal", "kürzer"))]
     assert plan.posten == []
     plan = werkbank_abgabe.planen({"u-1": "passt", "f-1": "1", "u-2": "nochmal", "f-2": "3"},
                                   d, AID, True, "de")
     assert plan.handlungen == [] and plan.posten == []        # Wuensche speichern: Markierungen loesen nichts aus
-    plan = werkbank_abgabe.planen({"u-2": "nochmal", "w-2": "", "f-2": "3", "v-2": v2}, d, AID, False, "de")
+    plan = werkbank_abgabe.planen({"u-2": "nochmal", "w-2": "", "f-2": "3", "v-2": v2, "ws-2": ws}, d, AID, False,
+                                  "de")
     assert [(h.weg, h.werte) for h in plan.handlungen] == [("werk_szene_oeffnen", (AID, 2, ""))]
     plan = werkbank_abgabe.planen({"u-2": "nochmal", "w-2": "", "f-2": "3"}, d, AID, False, "de")
     assert plan.handlungen == [] and [(p.wo, p.grund, p.wahl) for p in plan.posten] == [(2, "geaendert", "nochmal")]
     d["werk"]["szenen"].append({"nr": 3, "stand": "geplant", "aufgegeben": "Zweimal durchgefallen."})
     v3 = werkbank_pruefen.szene_marke(d["werk"]["szenen"][2], None)
     with pytest.raises(werkbank_abgabe.Ungueltig):                # aufgegeben: neu schreiben braucht den Wunsch
-        werkbank_abgabe.planen({"u-3": "nochmal", "w-3": "", "f-3": "", "v-3": v3}, d, AID, False, "de")
+        werkbank_abgabe.planen({"u-3": "nochmal", "w-3": "", "f-3": "", "v-3": v3, "ws-3": ws}, d, AID, False, "de")
     assert not hasattr(werkbank_pruefen, "werkbank_abgabe") and not hasattr(werkbank_pruefen, "abgabe")  # ohne Ring
 
 
@@ -876,7 +880,8 @@ def test_abgabe_geleerter_wunsch_wird_geloescht(c, an):
 def test_wuensche_geleerter_wunsch_wird_geloescht(c, a):
     _vier(a)
     a.werk["szenen"][1]["wunsch"] = "kürzer"
-    r = _post(c, WUENSCHE, {"u-2": "offen", "w-2": "", "f-2": "1", "u-4": "offen", "w-4": "", "f-4": "1"})
+    r = _post(c, WUENSCHE, {**_marken(a), "u-2": "offen", "w-2": "", "f-2": "1", "u-4": "offen", "w-4": "",
+                            "f-4": "1"})
     assert r.status_code == 303 and r.headers["location"].endswith("?m=wuensche&n=1")
     assert a.von("werk_wunsch") == [("alpha", K2, "")]
 
@@ -968,3 +973,112 @@ def test_chat_bezug_unbekanntes_video_nur_bereich(c, a, monkeypatch):
 def test_abgabe_formular_ohne_autovervollstaendigen(c, a):
     assert f'<form id="wb-abgabe" method="post" action="/oberflaeche/werkbank/{AID}/abgabe" autocomplete="off">' in (
         _seite(c))
+
+
+# --- Korrektur nach dem Gegenlesen (09.12.) ---------------------------------------------------------------
+
+def test_seite_zeigt_die_marke_des_gezeigten_wunsches(c, a):
+    _vier(a)
+    a.werk["szenen"][1]["wunsch"] = "kürzer"
+    a.werk.update({"gliederung_stand": "text_wartet", "gliederung_wunsch": "mit Zahl"})
+    t = _seite(c)
+    p = werkbank_pruefen
+    assert f'<input type="hidden" name="ws-2" value="{p.text_marke("kürzer")}">' in t
+    assert f'<input type="hidden" name="ws-1" value="{p.text_marke("")}">' in t
+    assert f'<input type="hidden" name="ws-g" value="{p.text_marke("mit Zahl")}">' in t
+
+
+@pytest.mark.parametrize("weg", [ABGABE, WUENSCHE])
+def test_wunsch_nach_dem_laden_bleibt_bei_leerem_feld(c, an, weg):
+    """Ein Wunsch, der nach dem Laden gespeichert wurde (anderer Tab, andere Person), steht nicht auf der Seite;
+    das leere Feld der alten Seite loescht ihn nicht und zaehlt nicht."""
+    _vier(an)
+    marken = _marken(an)                                     # die Seite zeigte keinen Wunsch
+    an.werk["szenen"][1]["wunsch"] = "von nebenan"
+    an.werk["szenen"][0]["wunsch"] = "auch von nebenan"
+    r = _post(c, weg, {**marken, "u-1": "offen", "w-1": "", "f-2": "1", "u-2": "offen", "w-2": "", "f-1": "2"})
+    assert r.status_code == 303 and r.headers["location"].endswith("&n=0") and not an.schreibend()
+
+
+def test_nochmal_nach_neuem_wunsch_wird_nicht_geschickt(c, an):
+    """Nochmal mit leerem Feld hiesse "neuer Clip, gleicher Text"; inzwischen steht ein Wunsch (dann: neu
+    schreiben). Die Bedeutung hat sich geaendert: nicht ausfuehren, als geaendert zeigen."""
+    _vier(an)
+    marken = _marken(an)
+    an.werk["szenen"][0]["wunsch"] = "von nebenan"
+    r = _post(c, ABGABE, {**marken, "u-1": "nochmal", "w-1": "", "f-1": "2"})
+    assert r.status_code == 409 and GEAENDERT in r.text and not an.schreibend()
+    an.werk["szenen"][0]["wunsch"] = "geaendert von nebenan"     # auch ein geaenderter Wunsch
+    marken_alt = {**marken, "ws-1": werkbank_pruefen.text_marke("von nebenan")}
+    r = _post(c, ABGABE, {**marken_alt, "u-1": "passt", "w-1": "von nebenan", "f-1": "2"})
+    assert r.status_code == 409 and GEAENDERT in r.text and not an.schreibend()
+
+
+def test_ohne_wunsch_marke_kein_loeschen_und_kein_urteil(c, an):
+    _vier(an)
+    an.werk["szenen"][0]["wunsch"] = "ruhiger"
+    marken = {k: v for k, v in _marken(an).items() if not k.startswith("ws-")}
+    r = _post(c, ABGABE, {**marken, "u-1": "offen", "w-1": "", "f-1": "2"})
+    assert r.status_code == 303 and not an.schreibend()
+    r = _post(c, ABGABE, {**marken, "u-1": "nochmal", "w-1": "", "f-1": "2"})
+    assert r.status_code == 409 and GEAENDERT in r.text and not an.schreibend()
+
+
+def test_gliederung_wunsch_nur_geloescht_wenn_gezeigt(c, an):
+    _vier(an)
+    an.werk["gliederung_stand"] = "text_wartet"
+    marken = _marken(an)                                     # gezeigt: kein Wunsch
+    an.werk["gliederung_wunsch"] = "von nebenan"
+    r = _post(c, ABGABE, {**marken, "u-g": "offen", "w-g": ""})
+    assert r.status_code == 303 and not an.schreibend()
+    r = _post(c, ABGABE, {**marken, "u-g": "nochmal", "w-g": ""})
+    assert r.status_code == 409 and GEAENDERT in r.text and not an.schreibend()
+    marken = _marken(an)                                     # jetzt gezeigt und geleert: loeschen
+    r = _post(c, ABGABE, {**marken, "u-g": "offen", "w-g": ""})
+    assert r.status_code == 303 and an.von("werk_wunsch") == [("alpha", KG, "")]
+
+
+def test_szenen_marke_deckt_aufgegeben_und_fehler(c, an):
+    p = werkbank_pruefen
+    s = {"nr": 2, "stand": "geplant", "fassung": 1, "aufgegeben": "Zahl ohne Quelle"}
+    assert p.szene_marke(s, None) != p.szene_marke({**s, "aufgegeben": "Zu lang"}, None)
+    assert p.szene_marke(s, None) != p.szene_marke({**s, "fehler": "Clip zu kurz"}, None)
+    v3 = p.szene_marke(an.werk["szenen"][2], None)
+    an.werk["szenen"][2]["fehler"] = "Ton fehlt"            # derselbe Schritt ist inzwischen anders gescheitert
+    r = _post(c, f"/oberflaeche/werkbank/{AID}/szene/3/nochmal", {"v": v3})
+    assert r.status_code == 303 and "m=entschieden" in r.headers["location"] and not an.schreibend()
+
+
+def test_langer_agententext_unveraendert_kein_422(c, an):
+    _vier(an)
+    lang = "Satz. " * 800                                    # 4800 Zeichen, vom Agenten
+    an.werk["szenen"][1]["sprechtext"] = lang
+    marken = _marken(an)
+    r = _post(c, ABGABE, {**marken, "u-2": "passt", "w-2": "", "f-2": "1", "t-2": lang})
+    assert r.status_code == 303 and an.von("werk_urteil") == [("alpha", K2, "passt", "")]
+    assert not an.von("werk_text_selbst")
+    an.aufrufe.clear()
+    r = _post(c, ABGABE, {**marken, "u-2": "passt", "w-2": "", "f-2": "1", "t-2": lang + "Neu."})
+    assert r.status_code == 422 and not an.schreibend()     # eigener Text: die Grenze gilt
+
+
+def test_kleine_formulare_datenfehler(c, an):
+    v3 = werkbank_pruefen.szene_marke(an.werk["szenen"][2], None)
+    an.fehler["werk_szene_nochmal"] = daten.DatenFehler("abgelehnt")
+    r = _post(c, f"/oberflaeche/werkbank/{AID}/szene/3/nochmal", {"v": v3})
+    assert r.status_code == 303 and r.headers["location"] == f"/oberflaeche/werkbank/{AID}?m=entschieden&s=3#szene-3"
+    del an.fehler["werk_szene_nochmal"]
+    an.aufrufe.clear()
+    an.fehler["werk"] = daten.DatenFehler("abgelehnt")         # Lesen fuer die Marke abgelehnt: zurueck
+    r = _post(c, f"/oberflaeche/werkbank/{AID}/szene/3/nochmal", {"v": v3})
+    assert r.status_code == 303 and "m=entschieden" in r.headers["location"] and not an.schreibend()
+    an.fehler["werk"] = daten.DatenFehler("nicht_erreichbar")  # Lesen nicht moeglich: Fehlerseite, nichts geschickt
+    r = _post(c, f"/oberflaeche/werkbank/{AID}/neu-bauen", {"v": werkbank_pruefen.video_marke(an.werk)})
+    assert r.status_code == 503 and not an.schreibend()
+
+
+def test_schon_ohne_wunschzweig():
+    import inspect
+    from spaces.marketing.api.oberflaeche import werkbank
+    assert list(inspect.signature(werkbank._schon).parameters) == ["s", "ziel"]
+    assert "wunsch" not in inspect.signature(werkbank._senden).parameters

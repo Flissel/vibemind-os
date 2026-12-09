@@ -296,7 +296,8 @@ def test_wiederherstellen_nur_was_die_seite_anbietet(lauf, seite):
            "u-2": {"w": "nochmal", "v": v2}, "w-2": {"w": "ruhiger", "v": v2},
            "u-3": {"w": "passt", "v": "0" * 16}, "w-3": {"w": "alte Fassung", "v": "0" * 16},
            "t-4": {"w": "Alter Text.", "f": "1"},           # altes Format ohne Marke: nie eingesetzt
-           "u-g": {"w": "passt", "v": ""}, "w-99": {"w": "weg", "v": ""}}
+           "u-g": {"w": "passt", "v": ""}, "w-99": {"w": "weg", "v": ""},
+           "ws-2": {"w": "0" * 16, "v": v2}}                # Marke des gezeigten Wunsches: nie aus dem Speicher
     seite.evaluate("([k, v]) => sessionStorage.setItem(k, JSON.stringify(v))", [SPEICHER + probelauf.GEMISCHT, alt])
     seite.reload()
     _warte(seite, "document.querySelector('.pruefen').dataset.bereit")
@@ -308,6 +309,9 @@ def test_wiederherstellen_nur_was_die_seite_anbietet(lauf, seite):
     assert seite.input_value("textarea[name='t-4']") == "Ich falte den Teig dreimal, mit nassen Händen."
     assert not seite.locator("input[name='u-g']").count() and not seite.locator("textarea[name='w-99']").count()
     assert not [m for m in seite.konsole if "pageerror" in m]
+    from spaces.marketing.api.oberflaeche import werkbank_pruefen
+    assert seite.evaluate("document.querySelector(\"#wb-abgabe [name='ws-2']\").value") == (
+        werkbank_pruefen.text_marke(""))
     gemerkt = seite.evaluate(f"JSON.parse(sessionStorage.getItem('{SPEICHER}{probelauf.GEMISCHT}'))")
     assert set(gemerkt) == {"u-2", "w-2"}                   # Veraltetes faellt beim Einsetzen aus dem Speicher
 
