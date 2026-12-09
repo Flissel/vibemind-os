@@ -1,0 +1,665 @@
+"""Unterlagen je Marke ueber die API (Markenseite Stufe 2, 09.12.2026): ablegen (nur als Funktion), auflisten,
+entfernen, dem Assistenten geben und dem Arbeiter ausliefern. Falsche DB wie test_marke_api; Ablage in tmp_path.
+Nur erfundene Daten (Marken blumen und werkstatt)."""
+import json
+import logging
+import os
+import time
+import urllib.parse
+
+import pytest
+from fastapi import HTTPException
+from fastapi.testclient import TestClient
+
+from spaces.marketing.api import marke, server, unterlagen_ablage, video
+from spaces.marketing.api.oberflaeche import medien as oberflaeche_medien
+from spaces.marketing.api.pult import lit
+from spaces.marketing.tests.test_medien_mandant import FalschePsql
+from spaces.marketing.tests.test_pult_api import FalscheDB
+
+PK, BK, AK = "pult-k", "bild-k", "api-k"
+H = {"X-Pult-Key": PK}
+HB = {"X-Bild-Key": BK}
+AID = "22222222-2222-2222-2222-222222222222"
+U1 = "44444444-4444-4444-4444-444444444444"
+U2 = "55555555-5555-5555-5555-555555555555"
+AUFTRAG = "66666666-6666-6666-6666-666666666666"
+PDF = b"%PDF-1.4 erfundener Leitfaden INHALT-PDF-7f3a"
+PNG = b"\x89PNG\r\n\x1a\n erfundenes Bild INHALT-PNG-9c1e"
+PDF_PLATTE = unterlagen_ablage.plattenname(PDF, ".pdf")
+PNG_PLATTE = unterlagen_ablage.plattenname(PNG, ".png")
+NEU = [{"n": 0, "vorhanden": False}]
+ANDERE_AKTIV = [{"aktiv": True, "andere_aktiv": True}]
+GELOESCHT = [{"ergebnis": {"inhalte": 0, "mandant": "blumen"}}]
+
+
+def _db_fehler(text):
+    return RuntimeError(f"ERROR:  {text}")
+
+
+def _zeile(id_=U1, anzeige="leitfaden.pdf", art="pdf", neu=True):
+    return [{"id": id_, "anzeigename": anzeige, "art": art, "neu": neu}]
+
+
+@pytest.fixture
+def umg(monkeypatch, tmp_path):
+    from spaces.marketing.sync import _db
+    f = FalscheDB()
+    f.psql = FalschePsql()
+    monkeypatch.setattr(_db, "query_via_docker", f.query)
+    monkeypatch.setattr(_db, "query_one", f.one)
+    monkeypatch.setattr(_db, "_run_psql", f.psql)
+    bilder, ablage = tmp_path / "bilder", tmp_path / "ablage"
+    bilder.mkdir()
+    ablage.mkdir()
+    monkeypatch.setenv("MARKETING_PULT_KEY", PK)
+    monkeypatch.setenv("MARKETING_BILD_KEY", BK)
+    monkeypatch.setenv("MARKETING_BILD_ORDNER", str(bilder))
+    monkeypatch.delenv("MARKETING_MEDIEN_ORDNER", raising=False)
+    monkeypatch.setenv("MARKETING_FIRMEN_ABLAGE", str(ablage))
+    monkeypatch.setattr(server, "API_KEY", AK)
+    return f, ablage, TestClient(server.app)
+
+
+def _ordner(ablage, marke_="blumen"):
+    return ablage / marke_ / "unterlagen"
+
+
+def _dateien(ablage) -> list[str]:
+    """Alle Dateien unter der Ablage (rekursiv), als relative Pfade."""
+    return sorted(os.path.relpath(os.path.join(w, n), ablage) for w, _, ns in os.walk(ablage) for n in ns)
+
+
+def _ablegen(name="leitfaden.pdf", roh=PDF, mandant="blumen", von="Anna", key=PK):
+    return marke.unterlage_ablegen(mandant, name, roh, von, x_pult_key=key)
+
+
+def _abgelehnt(aufruf) -> HTTPException:
+    with pytest.raises(HTTPException) as e:
+        aufruf()
+    return e.value
+
+
+def _job(mandant="blumen", anhaenge=None, **extra):
+    z = {"mandant": mandant, "status": "in_arbeit", "gueltig": True,
+         "anhaenge": anhaenge if anhaenge is not None else [{"art": "dokument", "name": PDF_PLATTE}]}
+    z.update(extra)
+    return [z]
+
+
+# ─── Ablegen ────────────────────────────────────────────────────────────
+
+
+def test_ablegen_ohne_schluessel_401(umg, monkeypatch):
+    f, ablage, _ = umg
+    assert _abgelehnt(lambda: _ablegen(key=None)).status_code == 401
+    assert _abgelehnt(lambda: _ablegen(key="falsch")).status_code == 401
+    monkeypatch.delenv("MARKETING_PULT_KEY")
+    assert _abgelehnt(lambda: _ablegen()).status_code == 503
+    assert f.sql == [] and _dateien(ablage) == []
+
+
+def test_ablegen_legt_datei_und_zeile_an(umg):
+    f, ablage, _ = umg
+    f.antworten += [NEU, _zeile()]
+    aus = _ablegen()
+    assert aus == {"id": U1, "anzeigename": "leitfaden.pdf", "art": "pdf", "neu": True}
+    assert (_ordner(ablage) / PDF_PLATTE).read_bytes() == PDF
+    assert len(f.sql) == 2
+    # erst die Marke (aktiv ODER in Einrichtung, wie pult_marke_anlegen) samt Zahl, dann die Zeile
+    assert "marketing.mandanten" in f.sql[0] and "id = 'blumen'" in f.sql[0]
+    assert "aktiv OR einrichtung = 'laeuft'" in f.sql[0]
+    assert "count(*) FROM marketing.marken_unterlagen WHERE mandant = 'blumen'" in f.sql[0]
+    assert "INSERT INTO marketing.marken_unterlagen" in f.sql[1]
+    assert "ON CONFLICT (mandant, dateiname) DO NOTHING" in f.sql[1]
+    assert f"'blumen', '{PDF_PLATTE}', 'leitfaden.pdf', 'pdf', {len(PDF)}, 'Anna'" in f.sql[1]
+    assert PDF_PLATTE not in json.dumps(aus)
+
+
+def test_ablegen_anzeigename_ohne_pfad(umg):
+    f, ablage, _ = umg
+    f.antworten += [NEU, _zeile()]
+    _ablegen(name="C:\\geheim\\ordner\\leitfaden.pdf")
+    assert "geheim" not in f.sql[1] and "'leitfaden.pdf'" in f.sql[1]
+
+
+def test_ablegen_zweimal_ist_kein_fehler(umg):
+    f, ablage, _ = umg
+    f.antworten += [NEU, _zeile()]
+    assert _ablegen()["neu"] is True
+    f.antworten += [[{"n": 1, "vorhanden": True}], _zeile(neu=False)]
+    aus = _ablegen(name="nochmal.pdf")
+    assert aus == {"id": U1, "anzeigename": "leitfaden.pdf", "art": "pdf", "neu": False}
+    assert _dateien(ablage) == [os.path.join("blumen", "unterlagen", PDF_PLATTE)]
+
+
+@pytest.mark.parametrize("name,roh,grund", [
+    ("leer.pdf", b"", "leer"),
+    ("gross.pdf", b"%PDF-" + b"x" * unterlagen_ablage.GROESSE_MAX, "zu_gross"),
+    ("programm.exe", b"MZ erfunden", "art"),
+    ("bild.pdf", PNG, "inhalt"),
+], ids=["leer", "zu_gross", "art", "inhalt"])
+def test_ablegen_abgelehnt_schreibt_nichts(umg, name, roh, grund):
+    f, ablage, _ = umg
+    f.antworten += [NEU, _zeile()]
+    e = _abgelehnt(lambda: _ablegen(name=name, roh=roh))
+    assert e.status_code == 422 and e.detail == marke.UNTERLAGE_ABGELEHNT[grund]
+    assert name not in e.detail
+    assert f.sql == [] and _dateien(ablage) == [] and os.listdir(ablage) == []
+
+
+def test_ablehnungssaetze_klar_und_ohne_feldnamen():
+    saetze = [*marke.UNTERLAGE_ABGELEHNT.values(), marke.UNTERLAGEN_ABLAGE_FEHLT, marke.UNTERLAGEN_GRENZE,
+              marke.UNTERLAGE_NICHT_GESPEICHERT, marke.UNTERLAGE_NICHT_ENTFERNT, marke.UNTERLAGE_UNBEKANNT,
+              marke.UNTERLAGEN_ZAHL]
+    assert set(marke.UNTERLAGE_ABGELEHNT) == {"leer", "zu_gross", "art", "inhalt"}
+    for s in saetze:
+        assert s and s[0].isupper()
+        for feld in ("mandant", "dateiname", "anzeigename", "ids", "zu_gross", "_"):
+            assert feld not in s, s
+    assert str(unterlagen_ablage.JE_MARKE_MAX) in marke.UNTERLAGEN_GRENZE
+    assert marke.UNTERLAGEN_AUFTRAG == "Lies diese Unterlagen und übernimm, was zur Marke gehört."
+
+
+def test_ablegen_ohne_ablage_503(umg, monkeypatch, tmp_path):
+    f, ablage, _ = umg
+    monkeypatch.delenv("MARKETING_FIRMEN_ABLAGE")
+    f.antworten += [NEU, _zeile()]
+    e = _abgelehnt(lambda: _ablegen())
+    assert e.status_code == 503 and e.detail == marke.UNTERLAGEN_ABLAGE_FEHLT
+    # zeigt die Ablage auf den flachen Bildordner, gilt sie als nicht eingerichtet
+    monkeypatch.setenv("MARKETING_FIRMEN_ABLAGE", str(tmp_path / "bilder"))
+    e = _abgelehnt(lambda: _ablegen())
+    assert e.status_code == 503 and e.detail == marke.UNTERLAGEN_ABLAGE_FEHLT
+    assert f.sql == [] and _dateien(ablage) == [] and _dateien(tmp_path / "bilder") == []
+
+
+def test_ablegen_unbekannte_marke_404_ohne_ordner(umg):
+    f, ablage, _ = umg
+    f.antworten += [[]]
+    e = _abgelehnt(lambda: _ablegen(mandant="werkstatt"))
+    assert e.status_code == 404
+    assert os.listdir(ablage) == [] and len(f.sql) == 1 and "INSERT" not in f.sql[0]
+    for boese in ("../x", "Blumen", "", None, "blumen\n"):
+        n = len(f.sql)
+        assert _abgelehnt(lambda: _ablegen(mandant=boese)).status_code == 422
+        assert len(f.sql) == n
+    assert os.listdir(ablage) == []
+
+
+def test_ablegen_von_fehlt_422(umg):
+    f, ablage, _ = umg
+    for von in ("", "  ", None, "x" * 201):
+        assert _abgelehnt(lambda: _ablegen(von=von)).status_code == 422
+    assert f.sql == [] and os.listdir(ablage) == []
+
+
+def test_ablegen_grenze_je_marke_422(umg):
+    f, ablage, _ = umg
+    f.antworten += [[{"n": unterlagen_ablage.JE_MARKE_MAX, "vorhanden": False}], _zeile()]
+    e = _abgelehnt(lambda: _ablegen())
+    assert e.status_code == 422 and e.detail == marke.UNTERLAGEN_GRENZE
+    assert len(f.sql) == 1 and os.listdir(ablage) == []
+    # liegt dieselbe Datei schon da, ist das kein Fehler, auch an der Grenze
+    f.antworten.clear()
+    f.antworten += [[{"n": unterlagen_ablage.JE_MARKE_MAX, "vorhanden": True}], _zeile(neu=False)]
+    assert _ablegen()["neu"] is False
+
+
+@pytest.mark.parametrize("n", [None, "viel", -1, True])
+def test_ablegen_zahl_unlesbar_503(umg, n):
+    f, ablage, _ = umg
+    f.antworten += [[{"n": n, "vorhanden": False}], _zeile()]
+    assert _abgelehnt(lambda: _ablegen()).status_code == 503
+    assert len(f.sql) == 1 and os.listdir(ablage) == []
+
+
+def test_ablegen_db_weg_vor_der_datei_503(umg):
+    f, ablage, _ = umg
+    f.fehler += [RuntimeError("db weg")]
+    assert _abgelehnt(lambda: _ablegen()).status_code == 503
+    assert os.listdir(ablage) == []
+
+
+def test_einfuegen_scheitert_datei_wieder_weg(umg):
+    f, ablage, _ = umg
+    # Datenbank weg beim Einfuegen: die eben geschriebene Datei verschwindet wieder
+    f.antworten += [NEU]
+    f.fehler += [None, RuntimeError("db weg")]
+    e = _abgelehnt(lambda: _ablegen())
+    assert e.status_code == 503
+    assert _dateien(ablage) == []
+    # Ablehnung der Datenbank: 422 mit ihrem Satz, Datei ebenfalls weg
+    f.antworten += [NEU]
+    f.fehler += [None, _db_fehler("Anzeigename ungueltig")]
+    e = _abgelehnt(lambda: _ablegen())
+    assert e.status_code == 422 and e.detail == "Anzeigename ungueltig"
+    assert _dateien(ablage) == []
+    # keine Zeile zurueck (unerwartet): ebenfalls weg
+    f.antworten += [NEU, []]
+    assert _abgelehnt(lambda: _ablegen()).status_code == 503
+    assert _dateien(ablage) == []
+
+
+def test_einfuegen_scheitert_fremde_datei_bleibt(umg):
+    """Lag die Datei schon da (nicht von diesem Aufruf geschrieben), bleibt sie beim Scheitern liegen."""
+    f, ablage, _ = umg
+    assert unterlagen_ablage.ablegen("blumen", PDF_PLATTE, PDF) is True
+    f.antworten += [NEU]
+    f.fehler += [None, RuntimeError("db weg")]
+    assert _abgelehnt(lambda: _ablegen()).status_code == 503
+    assert (_ordner(ablage) / PDF_PLATTE).read_bytes() == PDF
+
+
+def test_ablegen_platte_scheitert_503(umg, monkeypatch):
+    f, ablage, _ = umg
+
+    def kaputt(*a, **k):
+        raise PermissionError("kein Zugriff")
+    f.antworten += [NEU, _zeile()]
+    with monkeypatch.context() as m:
+        m.setattr(unterlagen_ablage, "ablegen", kaputt)
+        e = _abgelehnt(lambda: _ablegen())
+    assert e.status_code == 503 and e.detail == marke.UNTERLAGE_NICHT_GESPEICHERT
+    assert len(f.sql) == 1 and "INSERT" not in f.sql[0]
+
+    def nicht_ablegbar(*a, **k):
+        raise unterlagen_ablage.NichtAblegbar("ordner")
+    f.antworten.clear()
+    f.antworten += [NEU, _zeile()]
+    with monkeypatch.context() as m:
+        m.setattr(unterlagen_ablage, "ablegen", nicht_ablegbar)
+        e = _abgelehnt(lambda: _ablegen())
+    assert e.status_code == 503 and e.detail == marke.UNTERLAGE_NICHT_GESPEICHERT
+    assert not any("INSERT" in s for s in f.sql)
+
+
+def test_keine_route_nimmt_unterlagen_an():
+    """Hochladen geht nur ueber die Funktion (die Oberflaeche ruft sie); die API hat dafuer keine Route."""
+    routen = {(r.path, m) for r in server.app.routes for m in (getattr(r, "methods", None) or ())
+              if "unterlage" in r.path}
+    assert routen == {("/api/pult/marke/unterlagen", "GET"), ("/api/pult/marke/unterlagen/entfernen", "POST"),
+                      ("/api/pult/marke/unterlagen/lesen", "POST")}
+
+
+# ─── Liste ──────────────────────────────────────────────────────────────
+
+
+def test_liste_ohne_plattenname(umg):
+    f, _, c = umg
+    zeile = {"id": U1, "anzeigename": "leitfaden.pdf", "art": "pdf", "groesse": 1234,
+             "angelegt_am": "2026-12-09 10:00:00+01", "angelegt_von": "Anna", "gegeben_am": None,
+             "dateiname": PDF_PLATTE, "mandant": "blumen"}
+    f.antworten.append([zeile])
+    r = c.get("/api/pult/marke/unterlagen?mandant=blumen", headers=H)
+    assert r.status_code == 200, r.text
+    assert r.json() == {
+        "eingerichtet": True,
+        "unterlagen": [{"id": U1, "anzeigename": "leitfaden.pdf", "art": "pdf", "groesse": 1234,
+                        "angelegt_am": "2026-12-09 10:00:00+01", "angelegt_von": "Anna", "gegeben_am": None}],
+        "grenzen": {"groesse": unterlagen_ablage.GROESSE_MAX, "text": unterlagen_ablage.TEXT_MAX,
+                    "je_marke": unterlagen_ablage.JE_MARKE_MAX, "je_lauf": 5}}
+    assert PDF_PLATTE not in r.text and "dateiname" not in r.text
+    assert "WHERE mandant = 'blumen'" in f.sql[0]
+    assert "dateiname" not in f.sql[0].split("FROM")[0]
+
+
+def test_liste_ohne_ablage_und_falsche_eingaben(umg, monkeypatch):
+    f, _, c = umg
+    monkeypatch.delenv("MARKETING_FIRMEN_ABLAGE")
+    f.antworten.append([])
+    r = c.get("/api/pult/marke/unterlagen?mandant=blumen", headers=H)
+    assert r.status_code == 200 and r.json()["eingerichtet"] is False and r.json()["unterlagen"] == []
+    n = len(f.sql)
+    assert c.get("/api/pult/marke/unterlagen", headers=H).status_code == 422
+    assert c.get("/api/pult/marke/unterlagen?mandant=A", headers=H).status_code == 422
+    assert len(f.sql) == n
+    f.fehler += [RuntimeError("db weg")]
+    assert c.get("/api/pult/marke/unterlagen?mandant=blumen", headers=H).status_code == 503
+
+
+@pytest.mark.parametrize("methode,pfad", [("get", "/api/pult/marke/unterlagen?mandant=blumen"),
+                                          ("post", "/api/pult/marke/unterlagen/entfernen"),
+                                          ("post", "/api/pult/marke/unterlagen/lesen")])
+def test_unterlagen_routen_ohne_schluessel_401(umg, methode, pfad):
+    f, _, c = umg
+    body = {"mandant": "blumen", "id": U1, "ids": [U1], "von": "Anna"}
+    for kopf in ({}, {"X-Pult-Key": "falsch"}, HB):
+        r = c.get(pfad, headers=kopf) if methode == "get" else c.post(pfad, headers=kopf, json=body)
+        assert r.status_code == 401
+    assert f.sql == []
+
+
+# ─── Entfernen ──────────────────────────────────────────────────────────
+
+
+def test_entfernen_erst_datei_dann_zeile(umg, monkeypatch):
+    f, ablage, c = umg
+    assert unterlagen_ablage.ablegen("blumen", PDF_PLATTE, PDF) is True
+    echt = unterlagen_ablage.entfernen
+    schritte = []
+
+    def beobachtet(m, d):
+        schritte.append(("datei", len(f.sql)))
+        return echt(m, d)
+    monkeypatch.setattr(unterlagen_ablage, "entfernen", beobachtet)
+    f.antworten += [[{"dateiname": PDF_PLATTE}], [{"n": 1}]]
+    r = c.post("/api/pult/marke/unterlagen/entfernen", headers=H, json={"mandant": "blumen", "id": U1, "von": "Anna"})
+    assert r.status_code == 200 and r.json() == {"ok": True}
+    assert schritte == [("datei", 1)]                      # nach dem Lesen, vor dem Loeschen der Zeile
+    assert len(f.sql) == 2
+    assert f"id = '{U1}'::uuid AND mandant = 'blumen'" in f.sql[0] and "SELECT dateiname" in f.sql[0]
+    assert "DELETE FROM marketing.marken_unterlagen" in f.sql[1]
+    assert f"id = '{U1}'::uuid AND mandant = 'blumen'" in f.sql[1]
+    assert _dateien(ablage) == []
+
+
+def test_entfernen_datei_bleibt_zeile_bleibt_503(umg, monkeypatch):
+    f, ablage, c = umg
+    assert unterlagen_ablage.ablegen("blumen", PDF_PLATTE, PDF) is True
+    f.antworten += [[{"dateiname": PDF_PLATTE}], [{"n": 1}]]
+    with monkeypatch.context() as m:
+        m.setattr(os, "remove", lambda *a, **k: (_ for _ in ()).throw(PermissionError("gesperrt")))
+        r = c.post("/api/pult/marke/unterlagen/entfernen", headers=H,
+                   json={"mandant": "blumen", "id": U1, "von": "Anna"})
+    assert r.status_code == 503 and r.json()["detail"] == marke.UNTERLAGE_NICHT_ENTFERNT
+    assert len(f.sql) == 1 and not any("DELETE" in s for s in f.sql)
+    assert (_ordner(ablage) / PDF_PLATTE).read_bytes() == PDF
+
+
+def test_entfernen_ohne_ablage_503_zeile_bleibt(umg, monkeypatch):
+    f, _, c = umg
+    monkeypatch.delenv("MARKETING_FIRMEN_ABLAGE")
+    f.antworten += [[{"dateiname": PDF_PLATTE}], [{"n": 1}]]
+    r = c.post("/api/pult/marke/unterlagen/entfernen", headers=H, json={"mandant": "blumen", "id": U1, "von": "Anna"})
+    assert r.status_code == 503 and r.json()["detail"] == marke.UNTERLAGEN_ABLAGE_FEHLT
+    assert not any("DELETE" in s for s in f.sql)
+
+
+def test_entfernen_fehlende_datei_loescht_die_zeile(umg):
+    f, _, c = umg
+    f.antworten += [[{"dateiname": PDF_PLATTE}], [{"n": 1}]]
+    r = c.post("/api/pult/marke/unterlagen/entfernen", headers=H, json={"mandant": "blumen", "id": U1, "von": "Anna"})
+    assert r.status_code == 200 and "DELETE" in f.sql[-1]
+
+
+def test_entfernen_fremde_marke_404(umg):
+    f, ablage, c = umg
+    assert unterlagen_ablage.ablegen("blumen", PDF_PLATTE, PDF) is True
+    f.antworten += [[]]                                  # die Unterlage gehoert nicht zu werkstatt
+    r = c.post("/api/pult/marke/unterlagen/entfernen", headers=H,
+               json={"mandant": "werkstatt", "id": U1, "von": "Anna"})
+    assert r.status_code == 404 and r.json()["detail"] == marke.UNTERLAGE_UNBEKANNT
+    assert "mandant = 'werkstatt'" in f.sql[0] and len(f.sql) == 1
+    assert (_ordner(ablage) / PDF_PLATTE).read_bytes() == PDF
+    n = len(f.sql)
+    for boese in ("x", "", None, 5, ["a"]):
+        r = c.post("/api/pult/marke/unterlagen/entfernen", headers=H,
+                   json={"mandant": "blumen", "id": boese, "von": "Anna"})
+        assert r.status_code == 404
+    assert c.post("/api/pult/marke/unterlagen/entfernen", headers=H,
+                  json={"mandant": "blumen", "id": U1}).status_code == 422
+    assert len(f.sql) == n
+
+
+# ─── Dem Assistenten geben ──────────────────────────────────────────────
+
+
+def _lesen(c, ids, mandant="blumen", von="Anna"):
+    return c.post("/api/pult/marke/unterlagen/lesen", headers=H, json={"mandant": mandant, "ids": ids, "von": von})
+
+
+def test_lesen_baut_anhaenge(umg):
+    f, _, c = umg
+    # die Datenbank liefert in beliebiger Reihenfolge; die Anhaenge folgen der Auswahl
+    f.antworten += [[{"id": U2, "dateiname": PNG_PLATTE, "art": "bild"},
+                     {"id": U1, "dateiname": PDF_PLATTE, "art": "pdf"}], [{"id": AUFTRAG}]]
+    r = _lesen(c, [U1, U2])
+    assert r.status_code == 200, r.text
+    assert r.json() == {"auftrag": AUFTRAG}
+    assert "WHERE mandant = 'blumen'" in f.sql[0] and f"'{U1}'::uuid" in f.sql[0] and f"'{U2}'::uuid" in f.sql[0]
+    kontext = {"anhaenge": [{"art": "dokument", "name": PDF_PLATTE}, {"art": "bild", "name": PNG_PLATTE}]}
+    erwartet = (f"marketing.pult_marke_anlegen('blumen', {lit(marke.UNTERLAGEN_AUFTRAG)}, "
+                f"{lit(json.dumps(kontext, ensure_ascii=False))}::jsonb)")
+    assert erwartet in f.sql[1]
+    assert "UPDATE marketing.marken_unterlagen SET gegeben_am = now()" in f.sql[1]
+    gesetzt = f.sql[1].split("UPDATE", 1)[1]
+    assert "mandant = 'blumen'" in gesetzt and f"'{U1}'::uuid" in gesetzt and f"'{U2}'::uuid" in gesetzt
+    assert len(f.sql) == 2
+
+
+def test_lesen_doppelte_id_einmal(umg):
+    f, _, c = umg
+    f.antworten += [[{"id": U1, "dateiname": PDF_PLATTE, "art": "pdf"}], [{"id": AUFTRAG}]]
+    assert _lesen(c, [U1, U1.upper()]).status_code == 200
+    assert f.sql[1].count(PDF_PLATTE) == 1
+
+
+def test_lesen_zu_viele_422(umg):
+    f, _, c = umg
+    ids = [f"4444444{i}-4444-4444-4444-444444444444" for i in range(6)]
+    r = _lesen(c, ids)
+    assert r.status_code == 422 and r.json()["detail"] == marke.UNTERLAGEN_ZAHL
+    for falsch in ([], None, "x", {"a": 1}):
+        assert _lesen(c, falsch).status_code == 422
+    assert _lesen(c, [U1], von="").status_code == 422
+    assert _lesen(c, [U1], mandant="../x").status_code == 422
+    assert f.sql == []
+
+
+def test_lesen_fremde_id_404(umg):
+    f, _, c = umg
+    f.antworten += [[{"id": U1, "dateiname": PDF_PLATTE, "art": "pdf"}], [{"id": AUFTRAG}]]
+    r = _lesen(c, [U1, U2])                                # U2 gehoert nicht zu blumen
+    assert r.status_code == 404 and r.json()["detail"] == marke.UNTERLAGE_UNBEKANNT
+    assert len(f.sql) == 1 and not any("pult_marke_anlegen" in s for s in f.sql)
+    r = _lesen(c, [U1, "kein-uuid"])
+    assert r.status_code == 404 and len(f.sql) == 1
+
+
+def test_lesen_assistent_arbeitet_422(umg):
+    f, _, c = umg
+    f.antworten += [[{"id": U1, "dateiname": PDF_PLATTE, "art": "pdf"}]]
+    f.fehler += [None, _db_fehler("Der Assistent arbeitet gerade")]
+    r = _lesen(c, [U1])
+    assert r.status_code == 422 and r.json()["detail"] == "Der Assistent arbeitet gerade"
+    f.antworten += [[{"id": U1, "dateiname": PDF_PLATTE, "art": "pdf"}]]
+    f.fehler += [None, RuntimeError("db weg")]
+    assert _lesen(c, [U1]).status_code == 503
+
+
+def test_lesen_ohne_ablage_503(umg, monkeypatch):
+    f, _, c = umg
+    monkeypatch.delenv("MARKETING_FIRMEN_ABLAGE")
+    r = _lesen(c, [U1])
+    assert r.status_code == 503 and r.json()["detail"] == marke.UNTERLAGEN_ABLAGE_FEHLT
+    assert not any("pult_marke_anlegen" in s for s in f.sql)
+
+
+# ─── Arbeiter holt die Datei ────────────────────────────────────────────
+
+
+def _holen(c, name, kopf=HB, aid=AID):
+    return c.get(f"/api/marke/arbeiter/{aid}/medien/{name}", headers=kopf)
+
+
+def test_arbeiter_bekommt_eigene_unterlage(umg):
+    f, ablage, c = umg
+    unterlagen_ablage.ablegen("blumen", PDF_PLATTE, PDF)
+    unterlagen_ablage.ablegen("blumen", PNG_PLATTE, PNG)
+    f.antworten.append(_job())
+    r = _holen(c, PDF_PLATTE)
+    assert r.status_code == 200, r.text
+    assert r.content == PDF and r.headers["content-type"].startswith("application/pdf")
+    assert "content-disposition" not in r.headers and r.headers["cache-control"] == "no-store"
+    assert f"id = '{AID}'::uuid" in f.sql[0] and "anhaenge" in f.sql[0]
+    f.antworten.append(_job(anhaenge=[{"art": "dokument", "name": PDF_PLATTE}, {"art": "bild", "name": PNG_PLATTE}]))
+    r = _holen(c, PNG_PLATTE)
+    assert r.status_code == 200 and r.content == PNG and r.headers["content-type"] == "image/png"
+    assert len(f.sql) == 2                                 # je Abruf eine Lesung, keine Medien-Sicht
+
+
+def test_arbeiter_fremde_marke_404(umg):
+    f, ablage, c = umg
+    unterlagen_ablage.ablegen("werkstatt", PDF_PLATTE, PDF)
+    f.antworten.append(_job(mandant="blumen"))             # Auftrag von blumen nennt die Datei, sie liegt bei werkstatt
+    assert _holen(c, PDF_PLATTE).status_code == 404
+
+
+def test_arbeiter_nicht_im_auftrag_404(umg):
+    f, ablage, c = umg
+    unterlagen_ablage.ablegen("blumen", PDF_PLATTE, PDF)
+    for job in (_job(anhaenge=[]), _job(anhaenge=[{"art": "bild", "name": PNG_PLATTE}]),
+                _job(anhaenge=[PDF_PLATTE]), _job(anhaenge="x"),
+                [{"mandant": "blumen", "status": "in_arbeit", "gueltig": True}],
+                _job(status="fertig"), _job(gueltig=False), _job(gueltig="f"), []):
+        f.antworten.append(job)
+        r = _holen(c, PDF_PLATTE)
+        assert r.status_code == 404 and PDF not in r.content, job
+
+
+def test_arbeiter_unterlage_nie_aus_den_medienordnern(umg, tmp_path):
+    """Ein Name der Ablage wird nur aus der Ablage geliefert, nie (als Rueckfall) aus den flachen Medienordnern."""
+    f, ablage, c = umg
+    (tmp_path / "bilder" / PDF_PLATTE).write_bytes(PDF)
+    f.antworten += [_job(), [{"name": "Blumen", "eigene": [PDF_PLATTE], "fremde": [], "gemeinsam": []}]]
+    r = _holen(c, PDF_PLATTE)
+    assert r.status_code == 404 and PDF not in r.content
+
+
+def test_arbeiter_andere_namen_wie_bisher(umg, tmp_path):
+    f, ablage, c = umg
+    (tmp_path / "bilder" / "foto.jpg").write_bytes(b"BILD")
+    f.antworten += [[{"mandant": "blumen", "art": "chat", "status": "in_arbeit", "gueltig": True}],
+                    [{"name": "Blumen", "eigene": ["foto.jpg"], "fremde": [], "gemeinsam": []}]]
+    r = _holen(c, "foto.jpg")
+    assert r.status_code == 200 and r.content == b"BILD"
+
+
+def test_keine_route_ohne_schluessel_liefert_unterlage(umg, monkeypatch):
+    f, ablage, c = umg
+    monkeypatch.setenv("MARKETING_UI_KEY", "ui-k")
+    unterlagen_ablage.ablegen("blumen", PDF_PLATTE, PDF)
+    unterlagen_ablage.ablegen("blumen", PNG_PLATTE, PNG)
+    inhalte = (PDF, PNG)
+    antworten = []
+    for name in (PDF_PLATTE, PNG_PLATTE):
+        # signierter Video-Link (gueltige Signatur) und die signierten Adressen der Oberflaeche
+        ablauf = int(time.time()) + 60
+        antworten.append(c.get(f"/api/video/medien/{ablauf}/{video._signatur(ablauf, name)}/{name}"))
+        bis = str(int(time.time()) + 60)
+        for pfad, zweck in (("medien", oberflaeche_medien._ZWECK), ("bild", oberflaeche_medien._BILD_ZWECK)):
+            sig = oberflaeche_medien._signatur("blumen", name, bis, zweck)
+            q = urllib.parse.urlencode({"firma": "blumen", "bis": bis, "sig": sig})
+            antworten.append(c.get(f"/oberflaeche/{pfad}/{name}?{q}"))
+        # Arbeiter-Routen ohne, mit falschem und mit dem Pult-Schluessel
+        for kopf in ({}, {"X-Bild-Key": "falsch"}, H):
+            f.antworten.append(_job(anhaenge=[{"art": "dokument", "name": name}]))
+            antworten.append(_holen(c, name, kopf=kopf))
+            antworten.append(c.get(f"/api/chat/arbeiter/{AID}/medien/{name}", headers=kopf))
+            antworten.append(c.get(f"/api/bilder/arbeiter/{AID}/quelle?platz=b1", headers=kopf))
+        # Chat-Arbeiter mit richtigem Schluessel: liefert nur aus den Medienordnern
+        f.antworten.clear()
+        f.antworten += [[{"inhalt": "x", "art": "chat", "status": "in_arbeit", "gueltig": True, "kontext": {},
+                          "mandant": "blumen"}],
+                        [{"name": "Blumen", "eigene": [name], "fremde": [], "gemeinsam": []}]]
+        antworten.append(c.get(f"/api/chat/arbeiter/{AID}/medien/{name}", headers=HB))
+        f.antworten.clear()
+    antworten.append(c.get("/api/pult/marke/unterlagen?mandant=blumen"))
+    antworten.append(c.post("/api/pult/marke/unterlagen/lesen", json={"mandant": "blumen", "ids": [U1], "von": "A"}))
+    assert len(antworten) == 2 * (3 + 9 + 1) + 2
+    for r in antworten:
+        assert not (r.status_code == 200 and any(i in r.content for i in inhalte)), (r.request.url, r.status_code)
+    assert not any("pult_marke_anlegen" in s for s in f.sql)
+
+
+# ─── Marke loeschen raeumt die Ablage ───────────────────────────────────
+
+
+def test_marke_loeschen_raeumt_die_ablage(umg):
+    f, ablage, c = umg
+    unterlagen_ablage.ablegen("blumen", PDF_PLATTE, PDF)
+    unterlagen_ablage.ablegen("werkstatt", PNG_PLATTE, PNG)
+    body = {"mandant": "blumen", "von": "Anna", "bestaetigung": "blumen"}
+    # die Datenbank lehnt ab: die Unterlagen bleiben
+    f.antworten += [ANDERE_AKTIV]
+    f.fehler += [None, _db_fehler("Marke hat laufende Auftraege")]
+    r = c.post("/api/pult/marke/loeschen", headers=H, json=body)
+    assert r.status_code == 422
+    assert (_ordner(ablage) / PDF_PLATTE).exists()
+    # geloescht: die Ablage der Marke ist leer, die Antwort wie bisher, andere Marken unberuehrt
+    f.antworten += [ANDERE_AKTIV, GELOESCHT]
+    r = c.post("/api/pult/marke/loeschen", headers=H, json=body)
+    assert r.status_code == 200 and r.json() == {"ok": True, "geloescht": GELOESCHT[0]["ergebnis"]}
+    assert not (_ordner(ablage) / PDF_PLATTE).exists()
+    assert (_ordner(ablage, "werkstatt") / PNG_PLATTE).read_bytes() == PNG
+
+
+def test_marke_loeschen_ablage_fehler_aendert_die_antwort_nicht(umg, monkeypatch):
+    f, ablage, c = umg
+    monkeypatch.setattr(unterlagen_ablage, "alles_entfernen", lambda m: 0)
+    f.antworten += [ANDERE_AKTIV, GELOESCHT]
+    r = c.post("/api/pult/marke/loeschen", headers=H, json={"mandant": "blumen", "von": "Anna",
+                                                             "bestaetigung": "blumen"})
+    assert r.status_code == 200 and r.json()["ok"] is True
+
+
+# ─── Protokoll ──────────────────────────────────────────────────────────
+
+
+def test_kein_name_im_protokoll(umg, monkeypatch, caplog):
+    """Keine Protokollzeile nennt Datei, Anzeigename, Marke oder Inhalt - auch nicht auf den Fehlerwegen.
+    Ausgenommen sind nur httpx/httpcore: das ist der Testclient, der jede Adresse protokolliert."""
+    f, ablage, c = umg
+    caplog.set_level(logging.DEBUG)
+    # ablegen: gut, Platte scheitert, Zeile scheitert (Datei wird entfernt), Entfernen der Datei scheitert dabei auch
+    f.antworten += [NEU, _zeile()]
+    _ablegen(name="geheimer-leitfaden.pdf")
+    with monkeypatch.context() as m:
+        m.setattr(unterlagen_ablage, "ablegen", lambda *a: (_ for _ in ()).throw(PermissionError("x")))
+        f.antworten += [NEU]
+        _abgelehnt(lambda: _ablegen(name="geheimer-leitfaden.pdf"))
+    f.antworten.clear()
+    f.antworten += [NEU]
+    f.fehler += [None, RuntimeError("db weg blumen")]
+    with monkeypatch.context() as m:
+        m.setattr(os, "remove", lambda *a, **k: (_ for _ in ()).throw(PermissionError("gesperrt")))
+        _abgelehnt(lambda: _ablegen(name="geheimer-leitfaden.png", roh=PNG))
+    f.antworten.clear()
+    f.fehler.clear()
+    f.antworten += [[{"n": "unlesbar", "vorhanden": False}]]
+    _abgelehnt(lambda: _ablegen(name="geheimer-leitfaden.pdf"))
+    # entfernen: gut und gescheitert
+    f.antworten += [[{"dateiname": PDF_PLATTE}], [{"n": 1}]]
+    c.post("/api/pult/marke/unterlagen/entfernen", headers=H, json={"mandant": "blumen", "id": U1, "von": "Anna"})
+    unterlagen_ablage.ablegen("blumen", PDF_PLATTE, PDF)
+    f.antworten += [[{"dateiname": PDF_PLATTE}]]
+    with monkeypatch.context() as m:
+        m.setattr(os, "remove", lambda *a, **k: (_ for _ in ()).throw(PermissionError("gesperrt")))
+        c.post("/api/pult/marke/unterlagen/entfernen", headers=H, json={"mandant": "blumen", "id": U1, "von": "Anna"})
+    # lesen: gut und abgelehnt; Liste
+    f.antworten += [[{"id": U1, "dateiname": PDF_PLATTE, "art": "pdf"}], [{"id": AUFTRAG}]]
+    _lesen(c, [U1])
+    f.antworten += [[{"id": U1, "dateiname": PDF_PLATTE, "art": "pdf"}]]
+    f.fehler += [None, _db_fehler("Der Assistent arbeitet gerade")]
+    _lesen(c, [U1])
+    f.antworten += [[{"id": U1, "anzeigename": "geheimer-leitfaden.pdf", "art": "pdf", "groesse": 1}]]
+    c.get("/api/pult/marke/unterlagen?mandant=blumen", headers=H)
+    # ausliefern: gut, nicht im Auftrag, fremde Marke, Datei fehlt
+    f.antworten.append(_job())
+    assert _holen(c, PDF_PLATTE).status_code == 200
+    f.antworten.append(_job(anhaenge=[]))
+    _holen(c, PDF_PLATTE)
+    f.antworten.append(_job(mandant="werkstatt"))
+    _holen(c, PDF_PLATTE)
+    f.antworten.append(_job(anhaenge=[{"art": "bild", "name": PNG_PLATTE}]))
+    _holen(c, PNG_PLATTE)
+    # loeschen der Marke raeumt die Ablage
+    f.antworten += [ANDERE_AKTIV, GELOESCHT]
+    c.post("/api/pult/marke/loeschen", headers=H, json={"mandant": "blumen", "von": "Anna", "bestaetigung": "blumen"})
+    eigene = [r for r in caplog.records if not r.name.startswith(("httpx", "httpcore"))]
+    text = "\n".join(r.getMessage() for r in eigene)
+    assert any("Unterlagen" in r.getMessage() for r in eigene)   # die Fehlerwege protokollieren wirklich
+    for verboten in ("blumen", "werkstatt", "geheim", "leitfaden", PDF_PLATTE, PDF_PLATTE[4:20], PNG_PLATTE[4:20],
+                     "INHALT", "Anna"):
+        assert verboten not in text, verboten
