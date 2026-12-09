@@ -106,10 +106,13 @@ def _verlauf(roh: object) -> list[dict]:
 def _merkzettel_teil(merkzettel: Sequence[str] | None) -> str | None:
     """Die geltenden Eintraege als Daten: je Zeile ein JSON-String (ein Umbruch oder Anfuehrungszeichen im Text
     bildet so keine eigene Zeile oder Regel). Der Text ist vom Betreiber angenommen, aber vom Modell vorgeschlagen.
-    None = gerade nicht lesbar; leer = kein Teil."""
+    Steuerzeichen samt U+0085, U+2028 und U+2029 (die json.dumps mit ensure_ascii=False roh stehen laesst) werden wie
+    bei Titeln (bereiche._STEUERZEICHEN) entfernt, hier durch ein Leerzeichen ersetzt; ein Eintrag, der dadurch leer
+    wird, faellt weg. None = gerade nicht lesbar; leer = kein Teil."""
     if merkzettel is None:
         return MERKZETTEL_UNLESBAR
-    zeilen = ["- " + json.dumps(t, ensure_ascii=False) for t in merkzettel if isinstance(t, str)]
+    saubere = (" ".join(bereiche._STEUERZEICHEN.sub(" ", t).split()) for t in merkzettel if isinstance(t, str))
+    zeilen = ["- " + json.dumps(t, ensure_ascii=False) for t in saubere if t]
     return "\n".join([MERKZETTEL_KOPF, *zeilen]) if zeilen else None
 
 
