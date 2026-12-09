@@ -421,7 +421,7 @@ def test_uebergaben_englisch(c, a, monkeypatch):
 def test_uebergaben_csp_unveraendert(c, a, monkeypatch):
     monkeypatch.setenv(werkbank.SALES_URL_ENV, SALES)
     a.uebergaben = {"uebergaben": [_ue()], "ohne_firma": 0, "nicht_eingerichtet": 0}
-    assert _get(c, "/oberflaeche/werkbank").headers["content-security-policy"] == huelle.CSP
+    assert _get(c, "/oberflaeche/werkbank").headers["content-security-policy"] == huelle.CSP + "; script-src 'self'; connect-src 'self'"
 
 
 def test_menue_zahl_an_lange_videos(c, a):

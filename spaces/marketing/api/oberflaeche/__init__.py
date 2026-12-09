@@ -112,6 +112,9 @@ for _pfad, _funktion, _methode in editor.ROUTEN:
     router.add_api_route(f"/editor{_pfad}", _funktion, methods=[_methode])
 
 # M2: Chat-Leiste mit <vm-chat> (Skript nur auf Seiten mit Leiste; versendet nichts)
+# Gemeinsamer Chat (08.12.): eine Leiste je Seite mit Firma, ein Verlauf je Firma; die alten Faeden leiten weiter
+router.add_api_route("/chat.json", assistent.stand, methods=["GET"])
+router.add_api_route("/chat", assistent.senden_leiste, methods=["POST"])
 router.add_api_route("/chat/{faden}.json", assistent.leiste_stand, methods=["GET"])   # vor {datei}
 router.add_api_route("/chat/{datei}", assistent.skript, methods=["GET"])
 router.add_api_route("/chat/{faden}", assistent.leiste_senden, methods=["POST"])

@@ -125,7 +125,7 @@ def test_plan_zeigt_formulare_und_neuen_hinweis(c, a):
     assert r.text.count(f'action="{PLAN}/aendern"') == 3      # Bestaetigen/Absagen + zwei Bearbeiten
     assert 'value="geplant">Bestätigen</button>' in r.text
     assert f'action="{PLAN}/kampagne/status"' in r.text
-    assert "<script" not in r.text and "frame-src" not in r.headers["content-security-policy"]
+    assert r.text.count("<script") == 2 and "frame-src" not in r.headers["content-security-policy"]
     assert "Bestätigen oder absagen direkt am Eintrag" in r.text
 
 

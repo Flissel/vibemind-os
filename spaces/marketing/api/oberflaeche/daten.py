@@ -546,3 +546,26 @@ def reels_bleiben_bei_sales(mandant: str) -> set[str]:
     if not isinstance(ids, list) or not all(isinstance(i, str) for i in ids):
         raise DatenFehler("nicht_erreichbar")
     return set(ids)
+
+
+# --- Gemeinsamer Chat (107): ein Verlauf je Firma, Bitten ueber den Verteiler ---
+
+def chat_verlauf(mandant: str, limit: int = 40) -> list[dict]:
+    """Verlauf der Firma aus Marke, Newsletter-Editor und Bitten, neueste zuletzt (chat_verlauf raeumt dabei auf)."""
+    from spaces.marketing.api import chat_bitten
+    return _liste(_rufen(chat_bitten.verlauf, mandant=mandant, limit=limit), "verlauf")
+
+
+def chat_bitte(mandant: str, bezug: object, nachricht: str, quelle: str = "leiste") -> str:
+    """Bitte aus der Leiste ueber den Verteiler anlegen; gibt die Kennung der Runde zurueck. Die Firma kommt vom
+    Aufrufer (Cookie gegen die aktiven Firmen), nie aus dem Bezug. Wirft verteiler.Abgelehnt und DatenFehler."""
+    from spaces.marketing.api import chat_bitten
+    from spaces.marketing.chat import verteiler
+
+    def anlegen(felder: dict) -> dict:
+        antwort = _rufen(chat_bitten.bitte_anlegen, payload=felder)
+        if not isinstance(antwort, dict) or not antwort.get("id"):
+            raise DatenFehler("nicht_erreichbar")
+        return antwort
+
+    return verteiler.annehmen(anlegen, mandant, bezug, nachricht, quelle=quelle)
