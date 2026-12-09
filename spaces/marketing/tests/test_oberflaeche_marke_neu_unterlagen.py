@@ -169,10 +169,25 @@ def test_urlencoded_wie_heute(c, d, n):
     ({"name": ""}, "Bitte einen Firmennamen angeben"),
     ({"name": "x" * 81}, "Bitte einen Firmennamen angeben"),
     ({"webseite": "beispiel.example"}, "Bitte eine Webseite mit https://"),
+    ({"webseite": "https://anna:erfunden@beispiel-blumen.example/"}, "Bitte eine Webseite mit https://"),
 ])
 def test_name_und_webseite_wie_heute_geprueft(c, d, n, felder, satz):
     r = _neu(c, felder, [("datei", "a.pdf", PDF)])
     assert r.status_code == 422 and satz in r.text and n["mit"] == [] and n["neu"] == []
+
+
+@pytest.mark.parametrize("webseite", ["https://anna:erfunden@beispiel-blumen.example/",
+                                      "HTTP://anna@beispiel-blumen.example", "https://@beispiel-blumen.example"])
+def test_webseite_mit_zugangsdaten_auch_ohne_dateien_abgelehnt(c, d, n, webseite):
+    """Fix-Runde 1: mehrteilig ohne Dateien und urlencoded lehnen dieselbe Adresse ab wie der Weg mit Dateien."""
+    r = _neu(c, {"webseite": webseite}, [("datei", "", b"")])
+    assert r.status_code == 422 and "Bitte eine Webseite mit https://" in r.text
+    r = _post(c, NEU, {"name": "Beispiel Blumenladen", "webseite": webseite}, firma=None)
+    assert r.status_code == 422 and "Bitte eine Webseite mit https://" in r.text
+    assert n["neu"] == [] and n["mit"] == []
+    # ein @ hinter dem Rechnernamen bleibt erlaubt
+    r = _neu(c, {"webseite": "https://beispiel-blumen.example/kontakt?an=a@b"}, [("datei", "", b"")])
+    assert r.status_code == 303 and n["neu"][-1][1] == "https://beispiel-blumen.example/kontakt?an=a@b"
 
 
 def test_text_zu_lang_nichts_angelegt(c, d, n, monkeypatch):
@@ -190,8 +205,7 @@ def test_text_zu_lang_nichts_angelegt(c, d, n, monkeypatch):
      "Abgelegt. Der Assistent liest jetzt die ersten 5 Unterlagen. Die übrigen lässt du später mit „Alle ungelesenen "
      "lesen lassen“ lesen."),
     (_antwort(uebergabe="spaeter"), "spaeter", "Abgelegt. Der Assistent hat die Unterlagen noch nicht bekommen"),
-    (_antwort(uebergabe="fehler"), "uebergabe", "Abgelegt. Die Übergabe an den Assistenten hat gerade nicht geklappt."),
-], ids=["gegeben", "rest", "spaeter", "fehler"])
+], ids=["gegeben", "rest", "spaeter"])
 def test_rueckmeldung_als_kennwort_auf_der_einrichtung(c, d, n, monkeypatch, antwort, code, satz):
     monkeypatch.setattr(daten, "einrichtungen", lambda: [{"id": EIN, "name": "Beispiel Blumenladen"}])
     n["antwort"] = antwort
@@ -201,6 +215,41 @@ def test_rueckmeldung_als_kennwort_auf_der_einrichtung(c, d, n, monkeypatch, ant
     assert satz in a
 
 
+# Fix-Runde 1: die Startrunde lief nicht - die Webseite steht nur in ihr, also sagt die Seite, was zu tun ist
+NICHT_GESTARTET = ("Die Unterlagen sind abgelegt. Die erste Runde des Assistenten hat gerade nicht angefangen. Schreib "
+                   "ihm in der Einrichtung im Chat, sobald er frei ist.")
+NICHT_GESTARTET_WEB = ("Die Unterlagen sind abgelegt. Die erste Runde des Assistenten hat gerade nicht angefangen. "
+                       "Schreib ihm in der Einrichtung im Chat, sobald er frei ist, und nenne ihm dort die Webseite.")
+
+
+@pytest.mark.parametrize("webseite, code, satz", [
+    ("https://beispiel-blumen.example", "nicht_gestartet_web", NICHT_GESTARTET_WEB),
+    ("", "nicht_gestartet", NICHT_GESTARTET)], ids=["mit_webseite", "ohne_webseite"])
+def test_erste_runde_nicht_gestartet_eigenes_kennwort(c, d, n, monkeypatch, webseite, code, satz):
+    monkeypatch.setattr(daten, "einrichtungen", lambda: [{"id": EIN, "name": "Beispiel Blumenladen"}])
+    n["antwort"] = _antwort(uebergabe="fehler")
+    r = _neu(c, {"webseite": webseite}, [("datei", "a.pdf", PDF)])
+    assert r.status_code == 303 and r.headers["location"] == _ort(code)
+    assert "beispiel" not in r.headers["location"]
+    a = _abschnitt(c.get(r.headers["location"].split("#")[0], headers=H).text)
+    assert satz in a and "Starte das Lesen später" not in a and "Übergabe" not in a
+    if not webseite:
+        assert "Webseite" not in a.split('class="erfolg"', 1)[1].split("</p>", 1)[0]
+
+
+def test_nicht_gestartet_englisch_und_nur_feste_kennworte(c, d):
+    c.cookies.set(sprache.COOKIE, "en")
+    a = _abschnitt(c.get(f"{SEITE}?einrichtung=gamma&unterlagen=nicht_gestartet_web", headers=H).text)
+    assert ("The documents are saved. The assistant&#x27;s first round did not start just now. Write to it in the "
+            "setup chat once it is free, and mention the website there.") in a
+    a = _abschnitt(c.get(f"{SEITE}?einrichtung=gamma&unterlagen=nicht_gestartet", headers=H).text)
+    assert "Write to it in the setup chat once it is free." in a and "website" not in a.split("erfolg", 1)[1][:300]
+    for fremd in ("nicht_gestartet_x", "nicht_gestartet_web ", "<b>x</b>", "m_nicht_gestartet"):
+        a = _abschnitt(c.get(f"{SEITE}?einrichtung=gamma", params={"unterlagen": fremd}, headers=H).text)
+        assert 'class="erfolg"' not in a and "<b>x</b>" not in a, fremd
+    assert {"nicht_gestartet", "nicht_gestartet_web"} <= set(marke_unterlagen.MELDUNGEN)
+
+
 def test_rueckmeldung_rest_englisch(c, d, n):
     c.cookies.set(sprache.COOKIE, "en")
     a = _abschnitt(c.get(f"{SEITE}?einrichtung=gamma&unterlagen=rest", headers=H).text)
@@ -208,43 +257,79 @@ def test_rueckmeldung_rest_englisch(c, d, n):
 
 
 def test_ablehnung_je_datei_mit_satz_und_verweis_zur_einrichtung(c, d, n):
+    """Fix-Runde 1: jede abgelehnte Datei mit IHREM Grund (Name maskiert), nur im Text der Seite."""
     n["antwort"] = _antwort(abgelegt=["u-1"], abgelehnt=[
-        {"name": "geheim.exe", "grund": api_marke.UNTERLAGE_ABGELEHNT["art"]}])
-    r = _neu(c, {}, [("datei", "gut.pdf", PDF), ("datei", "geheim.exe", b"MZ")])
+        {"name": "<b>x</b>.exe", "grund": api_marke.UNTERLAGE_ABGELEHNT["art"]},
+        {"name": "leer.pdf", "grund": api_marke.UNTERLAGE_ABGELEHNT["leer"]},
+        {"name": "auch-leer.pdf", "grund": api_marke.UNTERLAGE_ABGELEHNT["leer"]}])
+    r = _neu(c, {}, [("datei", "gut.pdf", PDF), ("datei", "<b>x</b>.exe", b"MZ"), ("datei", "leer.pdf", b""),
+                     ("datei", "auch-leer.pdf", b"")])
     assert r.status_code == 422 and "location" not in r.headers
-    assert "1 von 2 Dateien wurde nicht abgelegt. Grund: Diese Art von Datei geht nicht." in r.text
+    assert "3 von 4 Dateien wurden nicht abgelegt:" in r.text
+    assert "„&lt;b&gt;x&lt;/b&gt;.exe“ – Diese Art von Datei geht nicht." in r.text and "<b>x</b>" not in r.text
+    assert "„leer.pdf“ – Die Datei ist leer." in r.text and "„auch-leer.pdf“ – Die Datei ist leer." in r.text
     assert "Die übrigen sind abgelegt, der Assistent liest sie jetzt." in r.text
     assert "Die neue Marke ist trotzdem angelegt und in Einrichtung." in r.text
     assert f'<a href="{SEITE}?einrichtung={EIN}#unterlagen">Zur Einrichtung</a>' in r.text
-    assert "geheim" not in r.text
 
 
-def test_alle_abgelehnt_und_erste_runde_gestoert(c, d, n):
+def test_ablehnung_je_datei_einzahl(c, d, n):
+    n["antwort"] = _antwort(abgelegt=["u-1"], abgelehnt=[
+        {"name": "b.pdf", "grund": api_marke.UNTERLAGE_ABGELEHNT["leer"]}])
+    r = _neu(c, {}, [("datei", "a.pdf", PDF), ("datei", "b.pdf", b"")])
+    assert "1 von 2 Dateien wurde nicht abgelegt: „b.pdf“ – Die Datei ist leer." in r.text
+
+
+@pytest.mark.parametrize("webseite, satz", [
+    ("https://beispiel-blumen.example",
+     "Schreib ihm in der Einrichtung im Chat, sobald er frei ist, und nenne ihm dort die Webseite."),
+    ("", "Schreib ihm in der Einrichtung im Chat, sobald er frei ist.")], ids=["mit_webseite", "ohne_webseite"])
+def test_alle_abgelehnt_und_erste_runde_gestoert(c, d, n, webseite, satz):
     n["antwort"] = _antwort(abgelegt=[], uebergabe="fehler", abgelehnt=[
         {"name": "a.pdf", "grund": api_marke.UNTERLAGE_ABGELEHNT["leer"]},
         {"name": "b.pdf", "grund": api_marke.UNTERLAGE_ABGELEHNT["leer"]}])
-    r = _neu(c, {}, [("datei", "a.pdf", b""), ("datei", "b.pdf", b"")])
+    r = _neu(c, {"webseite": webseite}, [("datei", "a.pdf", b""), ("datei", "b.pdf", b"")])
     assert r.status_code == 422
-    assert "Abgelegt wurde nichts. Grund: Die Datei ist leer." in r.text and r.text.count("Die Datei ist leer.") == 1
-    assert "Die erste Runde des Assistenten hat gerade nicht geklappt." in r.text
+    assert "2 von 2 Dateien wurden nicht abgelegt:" in r.text and r.text.count("Die Datei ist leer.") == 2
+    assert "Die erste Runde des Assistenten hat gerade nicht angefangen. " + satz in r.text
+    assert "Die übrigen" not in r.text and "Die Unterlagen sind abgelegt" not in r.text
+    assert ("nenne ihm dort die Webseite" in r.text) == bool(webseite)
     assert "Die neue Marke ist trotzdem angelegt" in r.text and f"einrichtung={EIN}#unterlagen" in r.text
 
 
-@pytest.mark.parametrize("uebergabe, satz", [("spaeter", "meist weil er gerade arbeitet"),
-                                             ("fehler", "Die Übergabe an den Assistenten hat gerade nicht geklappt.")])
-def test_ablehnung_und_uebergabe_gescheitert(c, d, n, uebergabe, satz):
+def test_alle_abgelehnt_assistent_beschaeftigt_kein_satz_zur_startrunde(c, d, n):
+    """uebergabe "spaeter" ohne abgelegte Unterlage: fortgesetzte Einrichtung, deren Startrunde es schon gibt."""
+    n["antwort"] = _antwort(abgelegt=[], uebergabe="spaeter", abgelehnt=[
+        {"name": "a.pdf", "grund": api_marke.UNTERLAGE_ABGELEHNT["leer"]}])
+    r = _neu(c, {}, [("datei", "a.pdf", b"")])
+    assert r.status_code == 422 and "erste Runde" not in r.text and "Die neue Marke ist trotzdem angelegt" in r.text
+
+
+@pytest.mark.parametrize("webseite, uebergabe, satz, nicht", [
+    ("https://beispiel-blumen.example", "spaeter", "Die übrigen sind abgelegt. Der Assistent hat sie noch nicht "
+                                                   "bekommen, meist weil er gerade arbeitet.", "erste Runde"),
+    ("https://beispiel-blumen.example", "fehler", "Die übrigen sind abgelegt. Die erste Runde des Assistenten hat "
+                                                  "gerade nicht angefangen. Schreib ihm in der Einrichtung im Chat, "
+                                                  "sobald er frei ist, und nenne ihm dort die Webseite.",
+     "Starte das Lesen später"),
+    ("", "fehler", "Die übrigen sind abgelegt. Die erste Runde des Assistenten hat gerade nicht angefangen. Schreib "
+                   "ihm in der Einrichtung im Chat, sobald er frei ist.", "Webseite"),
+], ids=["spaeter", "fehler_mit_webseite", "fehler_ohne_webseite"])
+def test_ablehnung_und_uebergabe_gescheitert(c, d, n, webseite, uebergabe, satz, nicht):
     n["antwort"] = _antwort(abgelegt=["u-1"], uebergabe=uebergabe, abgelehnt=[
         {"name": "b.pdf", "grund": api_marke.UNTERLAGE_ABGELEHNT["leer"]}])
-    r = _neu(c, {}, [("datei", "a.pdf", PDF), ("datei", "b.pdf", b"")])
-    assert r.status_code == 422 and satz in r.text and "Die übrigen sind abgelegt." in r.text
+    r = _neu(c, {"webseite": webseite}, [("datei", "a.pdf", PDF), ("datei", "b.pdf", b"")])
+    assert r.status_code == 422 and satz in r.text and nicht not in r.text
 
 
 def test_ablehnung_je_datei_englisch(c, d, n):
     c.cookies.set(sprache.COOKIE, "en")
-    n["antwort"] = _antwort(abgelegt=["u-1"], abgelehnt=[
+    n["antwort"] = _antwort(abgelegt=["u-1"], uebergabe="fehler", abgelehnt=[
         {"name": "b.pdf", "grund": api_marke.UNTERLAGE_ABGELEHNT["leer"]}])
     r = _neu(c, {}, [("datei", "a.pdf", PDF), ("datei", "b.pdf", b"")])
-    assert r.status_code == 422 and "1 of 2 files was not saved. Reason: The file is empty." in r.text
+    assert r.status_code == 422 and "1 of 2 files was not saved: “b.pdf” – The file is empty." in r.text
+    assert ("The others are saved. The assistant&#x27;s first round did not start just now. Write to it in the setup "
+            "chat once it is free, and mention the website there.") in r.text
     assert "The new brand has still been created and is in setup." in r.text and ">Go to the setup</a>" in r.text
     assert "Die Datei ist leer." not in r.text
 

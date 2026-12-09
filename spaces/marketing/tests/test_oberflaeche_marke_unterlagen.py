@@ -289,7 +289,9 @@ def test_hochladen_zu_gross_nichts_gelesen(c, d, monkeypatch):
     r = c.post(f"{WEG}/hochladen", headers={**H, "content-type": ct, "content-length": str(grenze + 1)},
                content=body, follow_redirects=False)
     assert r.status_code == 413 and gelesen == [] and d["abgelegt"] == [] and d["lesen"] == []
-    assert 'href="/oberflaeche/marke#unterlagen"' in r.text and "Abgelegt wurde nichts." in r.text
+    # vor dem Zerlegen weiss die Seite nicht, woher die Anfrage kam: neutral zur Liste aller Marken (Fix-Runde 1)
+    assert '<a href="/oberflaeche/marke?ansicht=alle">Zurück zu allen Marken</a>' in r.text
+    assert "#unterlagen" not in r.text and "Abgelegt wurde nichts." in r.text
     for laenge in ("", "zwoelf", "-1", "1e9", "+12"):
         r = c.post(f"{WEG}/hochladen", headers={**H, "content-type": ct, "content-length": laenge},
                    content=body, follow_redirects=False)
@@ -375,6 +377,30 @@ def test_hochladen_zerbrochen_nichts_abgelegt(c, d):
         r = c.post(f"{WEG}/hochladen", headers={**H, "content-type": art}, content=kaputt, follow_redirects=False)
         assert r.status_code == 422 and d["abgelegt"] == []           # zerlegt wird vor der CSRF-Pruefung
         assert "Das Hochladen kam nicht vollständig an." in r.text
+        assert '<a href="/oberflaeche/marke?ansicht=alle">Zurück zu allen Marken</a>' in r.text
+
+
+def test_vor_dem_zerlegen_abgelehnt_aus_der_einrichtung_neutral_zurueck(c, d, monkeypatch):
+    """Fix-Runde 1: zu gross, zerbrochen oder zu langer Text aus der Einrichtung - der Verweis fuehrt nicht zur
+    aktiven Marke, sondern neutral zur Liste aller Marken; das ungelesene Feld einrichtung zaehlt nicht."""
+    body, ct = _mehrteilig({"einrichtung": "gamma", "csrf": huelle.csrf_marke()}, [("datei", "a.pdf", PDF)])
+    echt = marke_unterlagen.koerper_max
+    monkeypatch.setattr(marke_unterlagen, "koerper_max", lambda: 50)
+    antworten = [c.post(f"{WEG}/hochladen", headers={**H, "content-type": ct}, content=body, follow_redirects=False)]
+    monkeypatch.setattr(marke_unterlagen, "koerper_max", echt)
+    antworten.append(c.post(f"{WEG}/hochladen", headers={**H, "content-type": ct}, content=body[:-12],
+                            follow_redirects=False))
+    antworten.append(c.post(f"{WEG}/text", headers={**H, "content-type": "application/x-www-form-urlencoded",
+                                                    "content-length": "zwoelf"},
+                            content=b"einrichtung=gamma&text=x", follow_redirects=False))
+    assert [r.status_code for r in antworten] == [413, 422, 422]
+    for r in antworten:
+        assert '<a href="/oberflaeche/marke?ansicht=alle">Zurück zu allen Marken</a>' in r.text
+        assert 'href="/oberflaeche/marke#unterlagen"' not in r.text and "gamma" not in r.text
+    assert d["abgelegt"] == [] and d["liste"] == []
+    c.cookies.set(sprache.COOKIE, "en")
+    r = c.post(f"{WEG}/hochladen", headers={**H, "content-type": ct}, content=body[:-12], follow_redirects=False)
+    assert '<a href="/oberflaeche/marke?ansicht=alle">Back to all brands</a>' in r.text
 
 
 def test_hochladen_ohne_firma(c, d, monkeypatch):
@@ -891,7 +917,7 @@ def test_text_zu_grosse_ansage_liest_nichts(c, d, monkeypatch):
         r = c.post(f"{WEG}/text", headers={**H, "content-type": "application/x-www-form-urlencoded",
                                            "content-length": laenge}, content=b"text=x", follow_redirects=False)
         assert r.status_code == 422 and "Der Text ist zu lang." in r.text, laenge
-        assert 'href="/oberflaeche/marke#unterlagen"' in r.text
+        assert '<a href="/oberflaeche/marke?ansicht=alle">Zurück zu allen Marken</a>' in r.text
     assert gelesen == [] and d["abgelegt"] == []
 
 

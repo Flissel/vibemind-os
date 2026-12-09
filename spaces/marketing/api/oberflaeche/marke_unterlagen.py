@@ -54,7 +54,9 @@ GRENZE_MAX = 70                     # Zeichen der Grenze (RFC 2046)
 TITEL_MAX = 190                     # Titel eines eingefuegten Textes, ".txt" passt noch unter 200
 UNGELESEN = "ungelesen"             # Wert des Knopfs "Alle ungelesenen lesen lassen"
 MELDUNGEN = ("abgelegt", "spaeter", "uebergabe", "gelesen", "entfernt",      # die einzigen Kennworte in der Adresse
-             "rest")                # neue Marke: mehr abgelegt, als der Assistent in der ersten Runde liest
+             "rest",                # neue Marke: mehr abgelegt, als der Assistent in der ersten Runde liest
+             # neue Marke: abgelegt, aber die erste Runde (mit der Startnachricht) lief nicht; _web: mit Webseite
+             "nicht_gestartet", "nicht_gestartet_web")
 UEBERGABE = ("spaeter", "uebergabe")       # Ablegen gelungen, Uebergabe an den Assistenten nicht (siehe _lesen_lassen)
 ARTEN = ("pdf", "word", "folien", "text", "bild")
 ANNEHMEN = ".pdf,.docx,.pptx,.txt,.md,.png,.jpg,.jpeg"
@@ -137,9 +139,26 @@ TEXTE = {
         "f_einrichtung": "Diese Einrichtung läuft nicht mehr. Bitte die Seite neu laden. Geändert wurde nichts.",
         "f_einrichtung_da": "Die neue Marke ist trotzdem angelegt und in Einrichtung. Weitere Unterlagen kannst du "
                             "dort ablegen.",
-        "f_nicht_gestartet": "Die erste Runde des Assistenten hat gerade nicht geklappt. Schreib ihm in der "
+        "f_nicht_gestartet": "Die erste Runde des Assistenten hat gerade nicht angefangen. Schreib ihm in der "
                              "Einrichtung im Chat, sobald er frei ist.",
         "zur_einrichtung": "Zur Einrichtung",
+        # Fix-Runde 1: erste Runde nicht gestartet (die Webseite stand nur in ihrer Startnachricht), je Datei ihr Grund
+        "f_nicht_gestartet_web": "Die erste Runde des Assistenten hat gerade nicht angefangen. Schreib ihm in der "
+                                 "Einrichtung im Chat, sobald er frei ist, und nenne ihm dort die Webseite.",
+        "m_nicht_gestartet": "Die Unterlagen sind abgelegt. Die erste Runde des Assistenten hat gerade nicht "
+                             "angefangen. Schreib ihm in der Einrichtung im Chat, sobald er frei ist.",
+        "m_nicht_gestartet_web": "Die Unterlagen sind abgelegt. Die erste Runde des Assistenten hat gerade nicht "
+                                 "angefangen. Schreib ihm in der Einrichtung im Chat, sobald er frei ist, und nenne "
+                                 "ihm dort die Webseite.",
+        "f_rest_nicht_gestartet": "Die übrigen sind abgelegt. Die erste Runde des Assistenten hat gerade nicht "
+                                  "angefangen. Schreib ihm in der Einrichtung im Chat, sobald er frei ist.",
+        "f_rest_nicht_gestartet_web": "Die übrigen sind abgelegt. Die erste Runde des Assistenten hat gerade nicht "
+                                      "angefangen. Schreib ihm in der Einrichtung im Chat, sobald er frei ist, und "
+                                      "nenne ihm dort die Webseite.",
+        "f_neu_teils_1": "{n} von {gesamt} Dateien wurde nicht abgelegt: {liste}",
+        "f_neu_teils_n": "{n} von {gesamt} Dateien wurden nicht abgelegt: {liste}",
+        "f_neu_datei": "„{name}“ – {grund}",
+        "alle_marken": "Zurück zu allen Marken",
         "g_neu_zu_lang": api_marke.NEUE_MARKE_ZU_LANG,
         "g_webseite": api_marke.WEBSEITE_UNGUELTIG,
         "g_nicht_gespeichert": api_marke.UNTERLAGE_NICHT_GESPEICHERT,
@@ -223,6 +242,20 @@ TEXTE = {
         "f_nicht_gestartet": "The assistant's first round did not start just now. Write to it in the setup chat once "
                              "it is free.",
         "zur_einrichtung": "Go to the setup",
+        "f_nicht_gestartet_web": "The assistant's first round did not start just now. Write to it in the setup chat "
+                                 "once it is free, and mention the website there.",
+        "m_nicht_gestartet": "The documents are saved. The assistant's first round did not start just now. Write to "
+                             "it in the setup chat once it is free.",
+        "m_nicht_gestartet_web": "The documents are saved. The assistant's first round did not start just now. Write "
+                                 "to it in the setup chat once it is free, and mention the website there.",
+        "f_rest_nicht_gestartet": "The others are saved. The assistant's first round did not start just now. Write to "
+                                  "it in the setup chat once it is free.",
+        "f_rest_nicht_gestartet_web": "The others are saved. The assistant's first round did not start just now. "
+                                      "Write to it in the setup chat once it is free, and mention the website there.",
+        "f_neu_teils_1": "{n} of {gesamt} files was not saved: {liste}",
+        "f_neu_teils_n": "{n} of {gesamt} files were not saved: {liste}",
+        "f_neu_datei": "“{name}” – {grund}",
+        "alle_marken": "Back to all brands",
         "g_neu_zu_lang": "Name and website are too long together. Please shorten the name or the website.",
         "g_webseite": "Please enter the website as one address starting with http:// or https://, without spaces "
                       "and without a user name or password.",
@@ -294,6 +327,14 @@ def _abgelehnt(s: str, text: str, status: int = 422, einrichtung: str | None = N
     if status == 422:
         return huelle.abgelehnt(s, text, ziel=_zurueck(s, einrichtung))
     return huelle.fehlerseite(s, status, huelle.t(s, "f_eingabe_titel"), text, ziel=_zurueck(s, einrichtung))
+
+
+def _vorab_abgelehnt(s: str, text: str, status: int = 422) -> Response:
+    """Absage, bevor die Felder gelesen sind (zu gross, zerbrochen, zu lange Ansage): ob die Anfrage von der Seite
+    der Marke oder einer Einrichtung kam, steht nur im ungelesenen Koerper. Darum neutral zur Liste aller Marken."""
+    from spaces.marketing.api.oberflaeche import marken_liste     # im Rumpf: marken_liste bindet marke ein
+    return huelle.fehlerseite(s, status, huelle.t(s, "f_eingabe_titel"), text,
+                              ziel=(marken_liste.adresse(), tx(s, "alle_marken")))
 
 
 # --- Anzeige ----------------------------------------------------------------------------------------------------
@@ -689,9 +730,9 @@ async def hochladen(request: Request) -> Response:
     if fehler == ZU_GROSS:
         zu_gross = tx(s, "f_zu_gross", anzahl=DATEIEN_MAX,
                       groesse=_groesse(s, unterlagen_ablage.GROESSE_MAX, knapp=True))
-        return _abgelehnt(s, zu_gross, status=413)
+        return _vorab_abgelehnt(s, zu_gross, status=413)
     if fehler == KAPUTT:
-        return _abgelehnt(s, tx(s, "f_kaputt"))
+        return _vorab_abgelehnt(s, tx(s, "f_kaputt"))
     fehler, firma = await _firma(request, s)
     if fehler is not None:
         return fehler
@@ -718,26 +759,46 @@ async def hochladen(request: Request) -> Response:
     return _nach_ablage(s, ids, nicht, gruende, len(gewaehlt), ein)
 
 
-def nach_neuer_marke(s: str, antwort: dict, gesamt: int) -> Response:
+def _abgelehnte_datei(s: str, x: dict) -> str:
+    """Eine abgelehnte Datei der neuen Marke mit IHREM Grund. Der Name steht nur im Text der Seite (huelle.fehlerseite
+    maskiert ihn mit e()), nie in einer Adresse oder Protokollzeile."""
+    satz = grund(s, x["grund"]) if isinstance(x.get("grund"), str) and x["grund"] else tx(s, "f_datei")
+    name = " ".join(str(x.get("name") or "").split())
+    return tx(s, "f_neu_datei", name=name, grund=satz) if name else satz
+
+
+def nach_neuer_marke(s: str, antwort: dict, gesamt: int, webseite: bool = False) -> Response:
     """Rueckmeldung nach daten.marke_neu_mit_unterlagen (marke.neu, Stufe 3) fuer `gesamt` mitgegebene Unterlagen.
-    Ohne Ablehnung: 303 auf die Seite der Einrichtung mit einem Kennwort - "spaeter"/"uebergabe", wenn die erste
-    Runde nicht lief, "rest", wenn mehr abgelegt ist, als der Assistent darin liest, sonst "abgelegt". Mit
-    Ablehnungen: die 422-Seite mit Zahl und Gruenden wie beim Hochladen, dazu der Satz, dass die Marke trotzdem in
-    Einrichtung ist, und ein Verweis dorthin (in die Adresse geht nur die Kennung der Einrichtung)."""
+    Ohne Ablehnung: 303 auf die Seite der Einrichtung mit einem Kennwort - "nicht_gestartet" (mit Webseite
+    "nicht_gestartet_web"), wenn die erste Runde nicht lief: die Webseite stand nur in deren Startnachricht, also sagt
+    die Seite, dass der Betreiber sie dem Assistenten im Chat nennt; "spaeter", wenn der Assistent gerade arbeitet
+    (fortgesetzte Einrichtung, die Startrunde gibt es schon); "rest", wenn mehr abgelegt ist, als der Assistent
+    darin liest, sonst "abgelegt". Mit Ablehnungen: die 422-Seite mit jeder abgelehnten Datei und ihrem Grund, dazu
+    derselbe Stand der uebrigen und der Satz, dass die Marke trotzdem in Einrichtung ist, und ein Verweis dorthin (in
+    die Adresse geht nur die Kennung der Einrichtung)."""
     ein = str(antwort["einrichtung"]["id"])                 # daten.marke_neu_mit_unterlagen hat sie geprueft
     u = antwort.get("unterlagen") if isinstance(antwort.get("unterlagen"), dict) else {}
     abgelegt = [x for x in u.get("abgelegt") or [] if isinstance(x, str)]
     gegeben = _ganz(u.get("gegeben")) or 0
     abgelehnt = [x for x in u.get("abgelehnt") or [] if isinstance(x, dict)]
-    nicht = {"spaeter": UEBERGABE[0], "fehler": UEBERGABE[1]}.get(u.get("uebergabe"))
+    uebergabe = u.get("uebergabe")
+    web = "_web" if webseite else ""
     if not abgelehnt:
-        code = nicht or ("rest" if gegeben < len(abgelegt) else "abgelegt")
+        if uebergabe == "fehler":
+            code = "nicht_gestartet" + web
+        elif uebergabe == "spaeter":
+            code = "spaeter"
+        else:
+            code = "rest" if gegeben < len(abgelegt) else "abgelegt"
         return RedirectResponse(_adresse(code, ein), status_code=303)
-    gruende = [grund(s, x["grund"]) if isinstance(x.get("grund"), str) and x["grund"] else tx(s, "f_datei")
-               for x in abgelehnt]
-    teile = [_ablehnungssatz(s, abgelegt, nicht, gruende, gesamt)]
-    if not abgelegt and nicht:
-        teile.append(tx(s, "f_nicht_gestartet"))
+    liste = " ".join(_abgelehnte_datei(s, x) for x in abgelehnt)
+    teile = [tx(s, "f_neu_teils_1" if len(abgelehnt) == 1 else "f_neu_teils_n", n=len(abgelehnt), gesamt=gesamt,
+                liste=liste)]
+    if abgelegt:
+        rest = {"fehler": "f_rest_nicht_gestartet" + web, "spaeter": "f_rest_spaeter"}.get(uebergabe, "f_rest_gelesen")
+        teile.append(tx(s, rest, knopf=tx(s, "alle_lesen")))
+    elif uebergabe == "fehler":
+        teile.append(tx(s, "f_nicht_gestartet" + web))
     teile.append(tx(s, "f_einrichtung_da"))
     return huelle.abgelehnt(s, " ".join(teile), ziel=(_seite(ein), tx(s, "zur_einrichtung")))
 
@@ -775,7 +836,7 @@ async def text(request: Request) -> Response:
     laenge = request.headers.get("content-length") or ""
     if not (laenge.isascii() and laenge.isdigit()) or int(laenge) > text_grenze():
         s = huelle.sprache_von(request)
-        return _abgelehnt(s, tx(s, "f_text_lang", max=_zahl(s, text_max)))
+        return _vorab_abgelehnt(s, tx(s, "f_text_lang", max=_zahl(s, text_max)))
     fehler, s, form, firma = await huelle.formular_mit_firma(request, text_grenze())
     if fehler is not None:
         return fehler

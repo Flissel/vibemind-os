@@ -42,6 +42,7 @@ FORM_GRENZE = 256 * 1024
 NAME_MAX = 80                       # wie sales-claw ui_marke.NAME_MAX
 WEBSEITE_MAX = 300
 _WEBSEITE = re.compile(r"https?://\S+", re.IGNORECASE)
+_ZUGANG = re.compile(r"https?://[^/?#]*@", re.IGNORECASE)      # Benutzer/Passwort vor dem Rechner, wie api/marke.py
 # Einrichtung (Task 7): gezaehlt und gelistet werden nur die Arbeitsschritte 1 bis 6; Schritt 7 (Zusammenfassung und
 # Bestaetigung) ist der Knopf "Marke anlegen". Eine Regel fuer die Einrichtungsseite und die Liste aller Marken.
 EINRICHTUNG_SCHRITTE_BIS = 6
@@ -630,7 +631,7 @@ def _name_und_webseite(s: str, form: dict) -> tuple[str, str, Response | None]:
     if not name or len(name) > NAME_MAX:
         return name, "", huelle.abgelehnt(s, tx(s, "f_name", max=NAME_MAX))
     webseite = str(form.get("webseite") or "").strip()
-    if webseite and (len(webseite) > WEBSEITE_MAX or not _WEBSEITE.fullmatch(webseite)):
+    if webseite and (len(webseite) > WEBSEITE_MAX or not _WEBSEITE.fullmatch(webseite) or _ZUGANG.match(webseite)):
         return name, webseite, huelle.abgelehnt(s, tx(s, "f_webseite"))
     return name, webseite, None
 
@@ -699,7 +700,7 @@ async def _neu_mit_unterlagen(request: Request) -> Response:
         if f.art == "abgelehnt":       # vor dem Anlegen (Name, Webseite, zu lang): nichts angelegt
             return _neu_abgelehnt(s, huelle.t(s, "f_abgelehnt_text", grund=mu.grund(s, f.grund)))
         return huelle.daten_fehlerseite(s, f)
-    return mu.nach_neuer_marke(s, antwort, len(unterlagen))
+    return mu.nach_neuer_marke(s, antwort, len(unterlagen), webseite=bool(webseite))
 
 
 def _einrichtung_aktion(aktion: str):
