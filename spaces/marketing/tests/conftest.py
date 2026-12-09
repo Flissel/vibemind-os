@@ -33,3 +33,12 @@ def _keine_uebergaben_aus_sales(monkeypatch):
     from spaces.marketing.api.oberflaeche import daten
     monkeypatch.setattr(daten, "uebergaben", lambda mandant: {"uebergaben": [], "ohne_firma": 0,
                                                              "nicht_eingerichtet": 0})
+
+
+@pytest.fixture(autouse=True)
+def _keine_markenliste_aus_der_db(monkeypatch):
+    """Der Reiter "Diese Marke" liest bei jedem Aufruf die Liste aller Marken (Zahl am Reiter "Alle Marken",
+    09.12.). Ohne diese Attrappe laeuft jeder Seitentest der Marke nur den Fehlerweg und mit einem Schluessel in der
+    Umgebung gegen eine echte Datenbank. Tests der Liste setzen daten.marken_alle selbst."""
+    from spaces.marketing.api.oberflaeche import daten
+    monkeypatch.setattr(daten, "marken_alle", lambda: [])
