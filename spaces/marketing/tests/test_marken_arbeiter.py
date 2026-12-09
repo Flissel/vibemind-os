@@ -1997,6 +1997,67 @@ def test_bild_aus_den_unterlagen_als_logo_laesst_sich_uebernehmen(wurzel, antwor
     assert mp.lesen(str(wurzel), "radhaus", "Radhaus").logo_pfad
 
 
+class BildNichtLadbar(Api):
+    """Die Unterlage kommt fuer das Gespraech mit dem Modell an (erster Abruf), laesst sich fuer das Logo aber nicht
+    mehr holen: die API wirft oder gibt nichts."""
+
+    def __init__(self, *a, fehler=None, **kw):
+        super().__init__(*a, **kw)
+        self.fehler = fehler
+
+    def medium(self, aid, name):
+        self.log.append(("medium", aid, name))
+        if len(self.aufrufe("medium")) == 1:
+            return self.medien.get(name)
+        if self.fehler is not None:
+            raise self.fehler
+        return None
+
+
+@pytest.mark.parametrize("fehler", [None, ma.ApiFehler(404, "Unbekannte Datei"), OSError("netz"), ValueError("json")],
+                         ids=["leer", "api", "netz", "json"])
+def test_bild_aus_den_unterlagen_nicht_ladbar_vorschlag_ohne_logo(fehler):
+    api = BildNichtLadbar(dict(UNT_CHAT), medien={UNT_BILD: _karte()}, fehler=fehler)
+    assert _lauf(api, Fragen(_antwort({**VORSCHLAG, "logo": "anhang:" + UNT_BILD}))) == "fertig"
+    assert api.aufrufe("medium") == [("medium", "a1", UNT_BILD)] * 2 and api.aufrufe("logo") == []
+    (_, aid, daten), = api.aufrufe("vorschlag")
+    assert aid == "a1" and daten["vorschlag"].get("logo") is None              # gespeichert, nur ohne Logo
+    assert daten["vorschlag"]["akzent"] == VORSCHLAG["akzent"]
+    assert ma.UNTERLAGE_LOGO_NICHT + "Bild nicht ladbar – ohne Logo vorgeschlagen." in daten["hinweise"]
+    assert not any(UNT_BILD in h for h in daten["hinweise"])                    # der Plattenname bleibt innen
+
+
+class LogoAbgelehnt(Api):
+    """api.logo lehnt ab (die VM nimmt das Bild nicht als Logo)."""
+
+    def __init__(self, *a, fehler, **kw):
+        super().__init__(*a, **kw)
+        self.fehler = fehler
+
+    def logo(self, aid, roh, typ):
+        self.log.append(("logo", aid, roh, typ))
+        raise self.fehler
+
+
+def test_bild_aus_den_unterlagen_als_logo_abgelehnt_vorschlag_ohne_logo():
+    karte = _karte()
+    api = LogoAbgelehnt(dict(UNT_CHAT), medien={UNT_BILD: karte}, fehler=ma.ApiFehler(422, "Bild zu klein"))
+    assert _lauf(api, Fragen(_antwort({**VORSCHLAG, "logo": "anhang:" + UNT_BILD}))) == "fertig"
+    assert len(api.aufrufe("logo")) == 1 and api.aufrufe("logo")[0][2] == karte
+    (_, _, daten), = api.aufrufe("vorschlag")
+    assert daten["vorschlag"].get("logo") is None
+    assert ma.UNTERLAGE_LOGO_NICHT + "Bild zu klein" in daten["hinweise"]
+
+
+def test_bild_aus_den_unterlagen_als_logo_auftrag_nicht_mehr_in_arbeit_bricht_ab():
+    """Nur der Fehler "Auftrag nicht in Arbeit" geht weiter: dann gehoert der Auftrag nicht mehr uns, es wird nichts
+    mehr abgelegt."""
+    api = LogoAbgelehnt(dict(UNT_CHAT), medien={UNT_BILD: _karte()},
+                        fehler=ma.ApiFehler(409, "Auftrag nicht in Arbeit"))
+    assert _lauf(api, Fragen(_antwort({**VORSCHLAG, "logo": "anhang:" + UNT_BILD}))) == "fehler"
+    assert len(api.aufrufe("logo")) == 1 and api.aufrufe("vorschlag") == []
+
+
 def test_name_der_unterlagen_gleich_wie_die_ablage():
     from spaces.marketing.api import unterlagen_ablage
     assert ma._UNTERLAGE.pattern == unterlagen_ablage.NAME.pattern

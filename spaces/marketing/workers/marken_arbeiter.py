@@ -216,7 +216,7 @@ def _unterlage_logo(api, aid, name: str, hinweise: list[str]) -> str | None:
         return None
 
 
-LOGO_NICHT ="Logo nicht bearbeitet: "
+LOGO_NICHT = "Logo nicht bearbeitet: "
 LOGO_BLEIBT = "Logo bleibt bei der Formular-Bearbeitung unverändert"
 LOGO_WEB_ANSICHTEN = 3
 LOGO_KI_ZEIT_S = 120       # kuerzer als die Vergabe (5 min): ein traeges ComfyUI heisst "Logo unbearbeitet"

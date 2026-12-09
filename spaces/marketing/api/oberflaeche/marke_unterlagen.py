@@ -511,7 +511,8 @@ async def _lesen_lassen(firma: str, ids: list[str]) -> str | None:
     try:
         await run_in_threadpool(daten.unterlagen_lesen, firma, list(dict.fromkeys(ids)), marke.VON)
     except daten.DatenFehler as f:
-        return "spaeter" if f.art == "abgelehnt" else "uebergabe"
+        spaeter, uebergabe = UEBERGABE
+        return spaeter if f.art == "abgelehnt" else uebergabe
     return None
 
 
