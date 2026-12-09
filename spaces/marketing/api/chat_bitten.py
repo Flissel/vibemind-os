@@ -13,6 +13,7 @@ import logging
 
 from fastapi import APIRouter, Body, Header, HTTPException, Query
 
+from spaces.marketing.api import chat_lesen
 from spaces.marketing.api.bilder import _agent_schluessel, _bild_schluessel
 from spaces.marketing.api.marke import _antwort, _hinweise, _profil_lesen
 from spaces.marketing.api.medien_mandant import _mandant_pflicht
@@ -103,11 +104,28 @@ def verlauf(mandant: str | None = None, limit: int = 40, x_pult_key: str | None 
     return {"verlauf": v if isinstance(v, list) else []}
 
 
+def _seitenbezug(firma: str, roh: dict) -> dict:
+    """Seitenbezug der Leiste vor dem Speichern: erst bereiche.bezug_pruefen, dann gehoert das Stueck der Firma
+    (chat_lesen.stueck_gehoert). Fremdes Stueck -> Stueck und Titel fallen weg, es bleibt nur der Bereich. Laesst
+    sich die Zugehoerigkeit nicht pruefen (DB), geht die 503 durch und die Bitte wird nicht angelegt."""
+    try:
+        bezug = bereiche.bezug_pruefen(roh)
+    except bereiche.BezugFehler:
+        raise HTTPException(422, "Der Bezug ist zu groß oder nennt mehr als ein Stück")
+    if any(s in bezug for s in bereiche.STUECKE) and not chat_lesen.stueck_gehoert(firma, bezug):
+        log.info("Seitenbezug einer Bitte nennt ein fremdes Stueck, nur der Bereich bleibt")
+        return {"bereich": bezug["bereich"]}
+    return bezug
+
+
 @pult_router.post("/bitten")
 def bitte_anlegen(payload: dict = Body(...), x_pult_key: str | None = Header(None)):
-    """Bitte aus der Leiste (der Oberflaeche ruft verteiler.annehmen mit diesem Weg als `anlegen`)."""
+    """Bitte aus der Leiste (der Oberflaeche ruft verteiler.annehmen mit diesem Weg als `anlegen`). Der Bezug wird
+    hier noch einmal geprueft, das Stueck samt Zugehoerigkeit zur Firma. Eine Uebergabe (arbeiter_uebergeben) geht
+    nicht ueber diesen Weg und nimmt den schon geprueften Bezug der Eltern-Bitte (nur den Bereich)."""
     _schluessel(x_pult_key)
-    b = _anlegen(payload)
+    f = _felder_pruefen(payload)
+    b = _anlegen({**payload, "bezug": _seitenbezug(f["mandant"], f["bezug"])})
     return {**b, "kennung": str(b["weitergereicht"]) if b["weitergereicht"] else f"bitte:{b['id']}"}
 
 

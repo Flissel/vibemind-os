@@ -225,6 +225,75 @@ def test_bitte_anlegen_db_ablehnung_422_mit_grund(umg):
     assert c.post("/api/pult/chat/bitten", headers=H, json=FELDER).status_code == 503
 
 
+# ─── Pult: Stueck im Seitenbezug gehoert der Firma ──────────────────────
+
+B_WERK = "66666666-6666-6666-6666-666666666666"
+WERKBANK = {"mandant": "firma-a", "bereich": "werkbank", "nachricht": "Was steht an?", "quelle": "leiste",
+            "eltern": None, "ziel": "", "fremdtext": False,
+            "bezug": {"bereich": "werkbank", "werk": B_WERK, "titel": "Thema B"}}
+ANGELEGT = [{"b": {"id": NEU, "status": "offen", "weitergereicht": None}}]
+
+
+def _gespeicherter_bezug(f) -> dict:
+    """Bezug aus dem letzten Aufruf von chat_bitte_anlegen (drittes Argument, jsonb)."""
+    anlegen = [s for s in f.sql if s.startswith("SELECT marketing.chat_bitte_anlegen(")]
+    assert anlegen, f.sql
+    treffer = re.search(r"'(\{.*?\})'::jsonb", anlegen[-1])
+    assert treffer, anlegen[-1]
+    return json.loads(treffer.group(1).replace("''", "'"))
+
+
+def test_fremdes_stueck_faellt_vor_dem_speichern_weg(umg):
+    f, c = umg
+    f.antworten += [[], ANGELEGT]          # das Werk gehoert nicht firma-a
+    r = c.post("/api/pult/chat/bitten", headers=H, json=WERKBANK)
+    assert r.status_code == 200, r.text
+    assert _gespeicherter_bezug(f) == {"bereich": "werkbank"}
+    assert "Thema B" not in f.sql[-1] and B_WERK not in f.sql[-1]
+    pruefung = f.sql[0]
+    assert "FROM auftrag.auftraege" in pruefung and f"'{B_WERK}'::uuid" in pruefung and "'firma-a'" in pruefung
+
+
+def test_eigenes_stueck_bleibt(umg):
+    f, c = umg
+    f.antworten += [[{"da": 1}], ANGELEGT]
+    r = c.post("/api/pult/chat/bitten", headers=H, json=WERKBANK)
+    assert r.status_code == 200, r.text
+    assert _gespeicherter_bezug(f) == {"bereich": "werkbank", "titel": "Thema B", "werk": B_WERK}
+    assert len(f.sql) == 2
+
+
+def test_stueckpruefung_ohne_db_speichert_nichts(umg):
+    """Fail-closed: laesst sich die Zugehoerigkeit nicht pruefen, wird die Bitte nicht angelegt (503)."""
+    f, c = umg
+    f.fehler.append(RuntimeError("ssh weg"))
+    r = c.post("/api/pult/chat/bitten", headers=H, json=WERKBANK)
+    assert r.status_code == 503
+    assert len(f.sql) == 1 and "chat_bitte_anlegen" not in f.sql[0]
+
+
+@pytest.mark.parametrize("bezug", [
+    {"bereich": "werkbank", "werk": B_WERK, "kampagne": B_WERK},
+    {"bereich": "werkbank", "titel": "x" * 3000},
+])
+def test_seitenbezug_falsche_form_422_ohne_sql(umg, bezug):
+    f, c = umg
+    r = c.post("/api/pult/chat/bitten", headers=H, json={**WERKBANK, "bezug": bezug})
+    assert r.status_code == 422, r.text
+    assert f.sql == []
+
+
+def test_seitenbezug_wird_vor_dem_speichern_bereinigt(umg):
+    """bezug_pruefen laeuft im Pult-Weg: Fremde Schluessel und ungueltige Kennungen fallen ohne Abfrage weg."""
+    f, c = umg
+    f.antworten.append(ANGELEGT)
+    bezug = {"bereich": "werkbank", "werk": "kein-werk", "titel": "Thema A", "extra": "weg"}
+    r = c.post("/api/pult/chat/bitten", headers=H, json={**WERKBANK, "bezug": bezug})
+    assert r.status_code == 200, r.text
+    assert _gespeicherter_bezug(f) == {"bereich": "werkbank", "titel": "Thema A"}
+    assert len(f.sql) == 1
+
+
 # ─── Arbeiter: naechster, weiter ────────────────────────────────────────
 
 
@@ -326,6 +395,7 @@ def test_uebergeben_nimmt_die_firma_aus_der_zeile(umg):
     assert "beta" not in anlegen
     assert f"'uebergabe', 'Plane einen Post', 'bitte:{BID}'::text, '', FALSE) AS b" in anlegen
     assert """'{"bereich": "plan"}'::jsonb""" in anlegen
+    assert len(f.sql) == 2          # die Uebergabe nimmt den schon geprueften Bezug, keine Stueckpruefung
 
 
 def test_uebergeben_vererbt_fremdtext(umg):
