@@ -21,8 +21,11 @@
 -- Sperrreihenfolge: mandanten -> marken_auftraege -> chat_bitten. Wer Zeilen einer Firma in chat_bitten aendert,
 -- haelt zuerst die Firma (FOR NO KEY UPDATE, bei mehreren nach id sortiert); nur naechster, weiter und angelegt
 -- fassen allein die eigene Zeile an. Das Loeschen einer Firma sperrt sie ebenfalls zuerst (FOR UPDATE, wie in 104).
--- Rechte: kein SECURITY DEFINER, keine eigenen GRANTs (Default Privileges aus 003); REVOKE ... FROM PUBLIC je
--- neuer Funktion. Die Loesch-Funktion behaelt die Rechte wie in 104: kein REVOKE, kein GRANT.
+-- Rechte: Wer diese Funktionen aufruft, laeuft als Besitzer des Schemas (ueber sync/_db). Darum braucht keine
+-- Funktion ein GRANT, und jede neue ist mit REVOKE ... FROM PUBLIC bewusst fuer alle anderen zu. Die Datei verlaesst
+-- sich nicht auf Vorgabe-Rechte (ALTER DEFAULT PRIVILEGES, wie 003 sie anlegt): die echte Datenbank hat fuer das
+-- Schema marketing keine. Kein SECURITY DEFINER. Die Loesch-Funktion behaelt die Rechte wie in 104: kein REVOKE,
+-- kein GRANT.
 -- Firma loeschen: 107 zieht die Loesch-Funktion auf dem Rumpf aus 104 nach, weil chat_bitten eine neue Tabelle mit
 -- Firmenbezug ist (im replica-Modus greift kein Fremdschluessel, sonst blieben Bitten als Waisen stehen). Drei
 -- Ergaenzungen: die offenen Bitten der Firma werden vor der Pruefung gesperrt (naechster vergibt sie dann nicht mehr,
@@ -465,7 +468,8 @@ BEGIN
   RETURN v;
 END $$;
 
--- 14) Rechte
+-- 14) Rechte: alle zwoelf neuen Funktionen bewusst zu fuer PUBLIC. Kein GRANT noetig, denn die Aufrufer laufen als
+--     Besitzer (ueber sync/_db); auf Vorgabe-Rechte wird nicht gebaut (die echte Datenbank hat fuer marketing keine).
 REVOKE ALL ON FUNCTION marketing._chat_bitten_pc_lebt() FROM PUBLIC;
 REVOKE ALL ON FUNCTION marketing._chat_bitten_nachruecken(text) FROM PUBLIC;
 REVOKE ALL ON FUNCTION marketing._chat_bitten_marke_nachreichen(text) FROM PUBLIC;

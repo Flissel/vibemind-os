@@ -317,3 +317,23 @@ def test_verify_107_inhalt():
     for sig in OEFFENTLICH.values():
         assert sig in v, sig
     assert "password" not in v.lower()
+
+
+def test_rechte_ohne_vorgabe_rechte_und_ohne_weitere_rollen():
+    # Die echte Datenbank hat fuer das Schema marketing keine Vorgabe-Rechte; die Aufrufer laufen als Besitzer.
+    # 107 vergibt darum keine Rechte und aendert keine Vorgaben; verify_107 verlangt nichts fuer eine andere Rolle.
+    code = _ohne_kommentare(_sql())
+    assert not re.search(r"\bGRANT\b", code, flags=re.IGNORECASE)
+    assert not re.search(r"ALTER\s+DEFAULT\s+PRIVILEGES", code, flags=re.IGNORECASE)
+    v = VERIFY.read_text(encoding="utf-8")
+    vcode = _ohne_kommentare(v)
+    for rolle in ("service_role", "anon", "authenticated", "supabase_admin", "sales_app"):
+        assert not re.search(rf"\b{rolle}\b", vcode), rolle
+    assert not re.search(r"\bSET\s+(LOCAL\s+)?ROLE\b|\bGRANT\b|ALTER\s+DEFAULT\s+PRIVILEGES", vcode, flags=re.IGNORECASE)
+    # has_function_privilege nur fuer PUBLIC, und zwar fuer alle zwoelf neuen Funktionen
+    assert set(re.findall(r"has_function_privilege\(\s*'([^']*)'", vcode)) == {"public"}
+    abschnitt = v.split("-- 107.9 Rechte", 1)[1].split("-- 107.10", 1)[0]
+    for sig in (*OEFFENTLICH.values(), *HILFEN.values()):
+        assert sig in abschnitt, sig
+    assert "has_function_privilege('public', s, 'EXECUTE') IS NOT FALSE" in abschnitt
+    assert "p.prosecdef" in abschnitt

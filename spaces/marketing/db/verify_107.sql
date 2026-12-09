@@ -4,6 +4,9 @@
 -- Streng: jeder Vergleich mit einem Wert, der fehlen kann (Zeile, Schluessel, Ergebnis), laeuft ueber
 -- IS DISTINCT FROM / IS NOT TRUE / IS NOT FALSE - eine fehlende Zeile laesst eine Pruefung nie still durchgehen.
 -- Zeilen des Verlaufs, die da sein muessen, holt pg_temp.da107 (wirft, wenn sie fehlen).
+-- Rollen: laeuft als Besitzer des Schemas (wie die Migration, mit dem Recht fuer session_replication_role in 107.10
+-- und fuer das zeitweise Ersetzen von pult_marke_anlegen in 107.5) und verlangt nichts fuer eine andere Rolle.
+-- Vorgabe-Rechte spielen keine Rolle: die Pruefung ist mit und ohne sie dieselbe.
 
 -- Hilfe: Bitte anlegen und um p_sek Sekunden zurueckdatieren (feste Reihenfolge trotz gleichem now())
 CREATE FUNCTION pg_temp.b107(p_mandant text, p_nachricht text, p_sek int, p_ziel text DEFAULT '',
@@ -581,7 +584,11 @@ BEGIN
   PERFORM marketing.chat_bitte_stoppen('probe_107', pg_temp.i107('Stopp vier'));
 END $$;
 
--- 107.9 Rechte: keine der acht oeffentlichen Funktionen (und keine Hilfe) fuer PUBLIC; service_role behaelt sie
+-- 107.9 Rechte: keine der zwoelf neuen Funktionen (acht oeffentliche, vier Hilfen) ist fuer PUBLIC ausfuehrbar,
+-- keine ist SECURITY DEFINER. Mehr wird nicht verlangt: die Aufrufer laufen als Besitzer (ueber sync/_db), und die
+-- echte Datenbank hat fuer das Schema marketing keine Vorgabe-Rechte. Ob eine weitere Rolle die Funktionen
+-- ausfuehren darf, haengt nur an solchen Vorgaben und wird darum nicht geprueft - die Pruefung ist mit und ohne
+-- Vorgabe-Rechte dieselbe.
 DO $$
 DECLARE s text;
 BEGIN
@@ -600,8 +607,6 @@ BEGIN
     'marketing._chat_bitten_aufraeumen(text)'] LOOP
     IF has_function_privilege('public', s, 'EXECUTE') IS NOT FALSE THEN
       RAISE EXCEPTION '107.9: PUBLIC darf % ausfuehren', s; END IF;
-    IF has_function_privilege('service_role', s, 'EXECUTE') IS NOT TRUE THEN
-      RAISE EXCEPTION '107.9: service_role darf % nicht ausfuehren', s; END IF;
   END LOOP;
   IF EXISTS (SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
               WHERE n.nspname = 'marketing' AND p.prosecdef
