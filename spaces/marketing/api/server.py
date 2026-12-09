@@ -3499,6 +3499,8 @@ from spaces.marketing.api import chat_bitten as _chat_bitten  # noqa: E402
 app.include_router(_chat_bitten.pult_router)
 app.include_router(_chat_bitten.arbeiter_router)
 app.include_router(_chat_bitten.agent_router)
+from spaces.marketing.api import chat_lesen as _chat_lesen  # noqa: E402
+app.include_router(_chat_lesen.router)        # Lesewege des Agenten je Bereich, nur die eigene Firma (X-Agent-Key)
 from spaces.marketing.api import freigabe as _freigabe  # noqa: E402
 app.include_router(_freigabe.router)
 from spaces.marketing.api import medien_mandant as _medien_mandant  # noqa: E402
