@@ -303,7 +303,70 @@ BEGIN
   IF e->>'status' IS DISTINCT FROM 'fehler'
      OR e->>'antwort' IS DISTINCT FROM 'Der Marken-Assistent war zu lange beschäftigt – bitte noch einmal senden' THEN
     RAISE EXCEPTION '107.5: zu lange wartende Marken-Bitte nicht fehler: %', e; END IF;
+  -- Giftpille: wartende Marken-Bitte, solange die Marke noch arbeitet; dazu eine offene Bitte einer dritten Firma
+  r := pg_temp.b107('probe_107', 'Marke gift', 5, 'marke', 'leiste', NULL, false, 'marke');
+  IF r->>'status' IS DISTINCT FROM 'wartet' THEN RAISE EXCEPTION '107.5: Gift-Bitte wartet nicht: %', r; END IF;
+  INSERT INTO marketing.mandanten (id, name, aktiv, verteiler, pflichtteil, einrichtung_stand)
+  VALUES ('probe_107c', 'Probe 107c', true, '{}', '{}', '{}');
+  r := pg_temp.b107('probe_107c', 'Dritte Firma', 3);
+  IF r->>'status' IS DISTINCT FROM 'offen' THEN RAISE EXCEPTION '107.5: Bitte von probe_107c nicht offen: %', r; END IF;
   UPDATE marketing.marken_auftraege SET status = 'fertig', antwort = 'Marke zwei fertig' WHERE id = m2;
+END $$;
+
+-- 107.5 (Fortsetzung) Giftpille: ein anderer Fehler als eine Ablehnung beim Weiterreichen an die Marke beendet nur
+-- diese Bitte; naechster holt im selben Aufruf die Bitte einer anderen Firma. pult_marke_anlegen wird dafuer in der
+-- Transaktion ersetzt (Definition per pg_get_functiondef gesichert, nicht kopiert) und danach wiederhergestellt.
+DO $$
+DECLARE v_oid oid; v_def text; v_gift uuid; v_c uuid; n jsonb; v jsonb; e jsonb; s text;
+        v_vorher jsonb; v_nachher jsonb;
+BEGIN
+  v_gift := pg_temp.i107('Marke gift');
+  v_c := (SELECT id FROM marketing.chat_bitten WHERE mandant = 'probe_107c' AND nachricht = 'Dritte Firma');
+  IF v_gift IS NULL OR v_c IS NULL THEN RAISE EXCEPTION '107.5: Gift- oder Dritte-Firma-Bitte fehlt'; END IF;
+  IF (SELECT count(*) FROM pg_proc p JOIN pg_namespace ns ON ns.oid = p.pronamespace
+       WHERE ns.nspname = 'marketing' AND p.proname = 'pult_marke_anlegen') IS DISTINCT FROM 1::bigint THEN
+    RAISE EXCEPTION '107.5: pult_marke_anlegen nicht genau einmal da'; END IF;
+  v_oid := (SELECT p.oid FROM pg_proc p JOIN pg_namespace ns ON ns.oid = p.pronamespace
+             WHERE ns.nspname = 'marketing' AND p.proname = 'pult_marke_anlegen');
+  v_def := pg_get_functiondef(v_oid);
+  -- alles andere als die beiden Bitten, vorher
+  v_vorher := (SELECT jsonb_build_object(
+                 'bitten', (SELECT jsonb_agg(to_jsonb(b) ORDER BY b.id) FROM marketing.chat_bitten b
+                             WHERE b.id NOT IN (v_gift, v_c)),
+                 'marke', (SELECT jsonb_agg(to_jsonb(a) ORDER BY a.id) FROM marketing.marken_auftraege a
+                            WHERE a.mandant IN ('probe_107', 'probe_107b', 'probe_107c'))));
+  EXECUTE format('CREATE OR REPLACE FUNCTION marketing.pult_marke_anlegen(%s) RETURNS %s LANGUAGE plpgsql AS %L',
+                 pg_get_function_arguments(v_oid), pg_get_function_result(v_oid),
+                 'BEGIN RAISE EXCEPTION ''Probe 107: Giftpille'' USING ERRCODE = ''23514''; END');
+  n := marketing.chat_bitte_naechster('5 minutes');
+  EXECUTE v_def;
+  IF pg_get_functiondef(v_oid) IS DISTINCT FROM v_def THEN
+    RAISE EXCEPTION '107.5: pult_marke_anlegen nicht wiederhergestellt'; END IF;
+  IF (n->>'id')::uuid IS DISTINCT FROM v_c OR n->>'mandant' IS DISTINCT FROM 'probe_107c' THEN
+    RAISE EXCEPTION '107.5: naechster holt nach der Giftpille nicht die Bitte der anderen Firma: %', n; END IF;
+  IF (SELECT status || '/' || antwort || '/' || (weitergereicht IS NULL) || '/' || (vergeben_bis IS NULL)
+             || '/' || (fertig_am IS NULL)
+        FROM marketing.chat_bitten WHERE id = v_gift)
+     IS DISTINCT FROM 'fehler/Der Wunsch ließ sich nicht an den Marken-Assistenten weitergeben – bitte auf der '
+                      || 'Markenseite noch einmal sagen/true/true/true' THEN
+    RAISE EXCEPTION '107.5: Gift-Bitte nicht mit dem festen Satz beendet: %',
+      (SELECT to_jsonb(b) FROM marketing.chat_bitten b WHERE id = v_gift); END IF;
+  IF (SELECT status || '/' || versuche FROM marketing.chat_bitten WHERE id = v_c) IS DISTINCT FROM 'in_arbeit/1' THEN
+    RAISE EXCEPTION '107.5: Bitte von probe_107c nicht in Arbeit'; END IF;
+  v_nachher := (SELECT jsonb_build_object(
+                  'bitten', (SELECT jsonb_agg(to_jsonb(b) ORDER BY b.id) FROM marketing.chat_bitten b
+                              WHERE b.id NOT IN (v_gift, v_c)),
+                  'marke', (SELECT jsonb_agg(to_jsonb(a) ORDER BY a.id) FROM marketing.marken_auftraege a
+                             WHERE a.mandant IN ('probe_107', 'probe_107b', 'probe_107c'))));
+  IF v_nachher IS DISTINCT FROM v_vorher OR v_vorher IS NULL THEN
+    RAISE EXCEPTION '107.5: die Giftpille hat noch etwas anderes veraendert'; END IF;
+  -- im Verlauf: eine beendete Bitte, nicht mehr stoppbar
+  v := marketing.chat_verlauf('probe_107', 100);
+  e := pg_temp.da107(v, 'bitte:' || v_gift, '107.5');
+  IF e->>'status' IS DISTINCT FROM 'fehler' OR e->'kann' IS DISTINCT FROM '[]'::jsonb THEN
+    RAISE EXCEPTION '107.5: Gift-Bitte im Verlauf falsch: %', e; END IF;
+  s := marketing.chat_bitte_fertig(v_c, 'Dritte fertig', NULL, false);
+  IF s IS DISTINCT FROM 'fertig' THEN RAISE EXCEPTION '107.5: Bitte von probe_107c nicht fertig: %', s; END IF;
 END $$;
 
 -- 107.6 Uebergabe: kein Kind einer Uebergabe, hoechstens ein Kind je Runde, fremdtext bleibt und wird geerbt

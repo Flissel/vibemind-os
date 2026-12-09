@@ -56,7 +56,9 @@ FESTE_TEXTE = (
     "Gestoppt, bevor der Assistent begonnen hat",
     "'Gestoppt'",
     "Bitte ist nicht (mehr) in Arbeit",
+    "Der Wunsch ließ sich nicht an den Marken-Assistenten weitergeben – bitte auf der Markenseite noch einmal sagen",
 )
+GIFT_TEXT = FESTE_TEXTE[-1]
 
 
 def _sql() -> str:
@@ -182,6 +184,27 @@ def test_wer_eine_bitte_offen_macht_sperrt_vorher_die_firma():
     loeschen = f[LOESCHEN]
     assert FIRMENSPERRE.search(loeschen).group(0).endswith("FOR UPDATE")
     assert FIRMENSPERRE.search(loeschen).start() < loeschen.index("PERFORM 1 FROM auftrag.auftraege")
+
+
+def test_nachreichen_ein_fehler_haelt_nur_die_eine_bitte_auf():
+    """Giftpille: ein unerwarteter Fehler beim Weiterreichen an die Marke darf naechster nicht abbrechen."""
+    r = _ohne_kommentare(_funktionen(_sql())["_chat_bitten_marke_nachreichen"])
+    block = r.split("v_auftrag := marketing.pult_marke_anlegen(", 1)[1].split("    END;\n", 1)[0]
+    zweige = re.split(r"\b(?:EXCEPTION\s+)?WHEN\s+(\w+)\s+THEN\b", block)
+    # [Aufruf, 'raise_exception', Rumpf, 'OTHERS', Rumpf]: erst die Ablehnung der Marke, dann alles andere
+    assert [z.lower() for z in zweige[1::2]] == ["raise_exception", "others"]
+    ablehnung, andere = zweige[2], zweige[4]
+    # Ablehnung unveraendert: der Grund der Marke wird die Antwort
+    assert "antwort = left(SQLERRM, 4000)" in ablehnung and "CONTINUE;" in ablehnung
+    # alles andere: fester Satz, kein SQLERRM, nur der SQLSTATE ins Protokoll, weiter mit der naechsten Firma
+    assert "SQLERRM" not in andere
+    assert f"antwort = '{GIFT_TEXT}'" in andere
+    assert re.search(r"RAISE WARNING '[^']*%[^']*', SQLSTATE;", andere)
+    assert re.search(r"SET status = 'fehler',", andere) and "WHERE id = v_id;" in andere
+    assert andere.rstrip().endswith("CONTINUE;")
+    assert "fertig_am" not in andere    # fertig_am setzen nur fertig und zurueck (Lebenszeichen des PCs)
+    # sonst schluckt die Datei nirgends Fehler
+    assert len(re.findall(r"\bWHEN\s+OTHERS\b", _ohne_kommentare(_sql()))) == 1
 
 
 def test_fertig_und_zurueck_werfen_bei_fehlender_zeile():

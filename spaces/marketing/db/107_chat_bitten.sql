@@ -100,7 +100,8 @@ END $$;
 
 -- 4) Nachreichen an den Marken-Assistenten: je Firma (nach id sortiert gesperrt, NULL = alle) die aelteste wartende
 --    Bitte mit ziel = 'marke', sobald die Marke frei ist (kein Marken-Auftrag ausser Wissens-Laeufen offen oder in
---    Arbeit). Die Regeln der Marke bleiben bei pult_marke_anlegen; lehnt sie ab, endet die Bitte mit dem Grund.
+--    Arbeit). Die Regeln der Marke bleiben bei pult_marke_anlegen; lehnt sie ab, endet die Bitte mit dem Grund. Jeder
+--    andere Fehler beendet nur diese eine Bitte (fester Satz), das Nachreichen geht mit der naechsten Firma weiter.
 --    Sperrreihenfolge: Firma, dann marken_auftraege (pult_marke_anlegen), dann die Zeile in chat_bitten.
 CREATE OR REPLACE FUNCTION marketing._chat_bitten_marke_nachreichen(p_mandant text) RETURNS int
 LANGUAGE plpgsql AS $$
@@ -123,6 +124,16 @@ BEGIN
     EXCEPTION WHEN raise_exception THEN
       UPDATE marketing.chat_bitten
          SET status = 'fehler', antwort = left(SQLERRM, 4000), vergeben_bis = NULL, geaendert_am = now()
+       WHERE id = v_id;
+      CONTINUE;
+    WHEN OTHERS THEN
+      -- Jeder andere Fehler beendet nur diese Bitte: naechster ruft hier fuer alle Firmen, ein Fehler darf das Abholen
+      -- nicht aufhalten. Kein SQLERRM in die Antwort (kann Daten enthalten), ins Protokoll nur der SQLSTATE.
+      RAISE WARNING '_chat_bitten_marke_nachreichen: Weiterreichen an die Marke gescheitert (SQLSTATE %)', SQLSTATE;
+      UPDATE marketing.chat_bitten
+         SET status = 'fehler',
+             antwort = 'Der Wunsch ließ sich nicht an den Marken-Assistenten weitergeben – bitte auf der Markenseite noch einmal sagen',
+             vergeben_bis = NULL, geaendert_am = now()
        WHERE id = v_id;
       CONTINUE;
     END;
