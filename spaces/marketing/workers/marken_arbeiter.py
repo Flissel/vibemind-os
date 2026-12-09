@@ -22,7 +22,7 @@ import time
 import urllib.parse
 
 from spaces.marketing.claw import (bild_comfy, denkspur, einrichtung, logo_bearbeiten, markenprofil, marken_prompt,
-                                   markenwissen, pdf_bilder, skills, stimmen, webseite, webseite_speicher)
+                                   markenwissen, pdf_bilder, skills, stimmen, unterlagen, webseite, webseite_speicher)
 from spaces.marketing.workers import chat_worker as cw
 from spaces.marketing.workers.bild_worker import ApiFehler
 
@@ -460,6 +460,26 @@ def _seiten_lesen(urls: list[str], seite_lesen, hinweise: list[str], spur, geles
     return "\n".join(teile)
 
 
+_UNTERLAGE_KOPF = "Unterlage: "     # Kopf je Unterlage in claw/unterlagen.unterlagen_text
+
+
+def _unterlagen_belege(unterlagen_text: str) -> list[str]:
+    """Einrichtung: je Unterlage der Text, den das Modell in dieser Runde gelesen hat, als Beleg fuer Rechtsangaben.
+    Quelle ist der Unterlagen-Text von cw.anhaenge_vorbereiten (claw/unterlagen.unterlagen_text): Abschnitte
+    "Unterlage: <Titel>\\n<Text>", durch Leerzeilen getrennt; der Text ist leerraum-normalisiert (keine Zeilenumbrueche)
+    und schon auf das Budget der Runde gekuerzt. Der Kopf (Titel oder Name) und der Kuerzungsvermerk sind kein Beleg,
+    der abgeschnittene Rest einer Unterlage kommt hier nie an. Bilder und PDF-Seiten als Bild stehen nicht darin."""
+    belege = []
+    for abschnitt in unterlagen_text.split("\n\n"):
+        kopf, umbruch, text = abschnitt.partition("\n")
+        if not umbruch or not kopf.startswith(_UNTERLAGE_KOPF):
+            continue
+        text = text.removesuffix(unterlagen._VERMERK)
+        if text.strip():
+            belege.append(text)
+    return belege
+
+
 def _einrichtung_skill():
     """Der Skill marke-neu, je Runde frisch gelesen. Fehlt er oder ist eine Skill-Datei kaputt, _Aufgeben."""
     try:
@@ -490,9 +510,13 @@ def _pflichtteil_melden(api, aid, auftrag: dict, erg: dict, belege: list[str], h
         bisher = _einrichtung_stand(auftrag).get("uebersprungen")
         bisher = [n for n in bisher if n in marken_prompt.UEBERSPRINGBAR] if isinstance(bisher, list) else []
         stand["uebersprungen"] = sorted({*bisher, *erg["uebersprungen"]})
-    # Die Vermittlerfrage beantwortet nur der Betreiber: in der Runde der Startnachricht der API hat er noch
-    # nichts gesagt, eine Antwort des Modells dort waere still entschieden.
-    if erg["vermittler"] is not None and not str(auftrag.get("nachricht") or "").startswith(einrichtung.START_NACHRICHT):
+    # Die Vermittlerfrage beantwortet nur der Betreiber: in der Runde der Startnachricht der API und in der Runde
+    # mit dem festen Auftragstext der Unterlagen hat er nichts gesagt, eine Antwort des Modells dort waere still
+    # entschieden.
+    nachricht = str(auftrag.get("nachricht") or "")
+    vom_betreiber = not (nachricht.startswith(einrichtung.START_NACHRICHT)
+                         or nachricht.strip() == einrichtung.UNTERLAGEN_AUFTRAG)
+    if erg["vermittler"] is not None and vom_betreiber:
         stand["vermittler"] = erg["vermittler"]
     if stand:
         daten["stand"] = stand
@@ -598,6 +622,8 @@ def _chat_mit_spur(api, auftrag: dict, aid: str, spur, fragen_strom, webseite_le
             pflichtteil, _einrichtung_stand(auftrag)), pflichtteil, _einrichtung_stand(auftrag))
     if formular is None:            # Belege fuer Rechtsangaben: Nachricht + gelesene Seiten (Einrichtung und 091)
         belege = [str(auftrag.get("nachricht") or "")] + ([s.text for s in fund.seiten if s.text] if fund else [])
+    if in_einrichtung:              # dazu in der Einrichtung der gelesene Text der Unterlagen (nie Bilder)
+        belege += _unterlagen_belege(unterlagen_text)
     text_nutzer = marken_prompt.nutzer_text(auftrag, profil, fund, unterlagen_text, bilder, hinweise,
                                             firmenwissen=wissen.text, notizen=wissen.notizen, formular=formular,
                                             einrichtung_stand=stand_text)

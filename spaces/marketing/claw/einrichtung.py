@@ -28,6 +28,9 @@ FELDER: dict[int, tuple[str, ...]] = {
 }
 
 START_NACHRICHT = "Neue Marke einrichten:"   # Anfang der ersten Runde, von der API (/marke_neu) geschrieben
+# Fester Auftragstext, mit dem die API Unterlagen der Marke zum Lesen gibt (wie api/marke.UNTERLAGEN_AUFTRAG; der
+# Arbeiter importiert die API nicht, ein Test haelt beide gleich). Wie die Startnachricht keine Antwort des Betreibers.
+UNTERLAGEN_AUFTRAG = "Lies diese Unterlagen und übernimm, was zur Marke gehört."
 ABMELDE_VORGABE ="Du bekommst diese Mail, weil du dich eingetragen hast. Abmelden: {abmeldelink}"
 _PLATZHALTER = "{abmeldelink}"
 _UEBERSPRINGBAR = (1, 3, 4, 5, 6)

@@ -120,3 +120,13 @@ def test_marke_neu_inhalt():
     for text in ("{abmeldelink}", "Finanz- oder Versicherungsvermittler", "genau eine", "pflichtteil",
                  "uebersprungen", "vermittler", "Marke anlegen"):
         assert text in s.anweisung, text
+    # Unterlagen (Markenseite Stufe 3): erst auswerten, dann nur nach dem Rest fragen; Titel als Herkunft;
+    # Rechtsangaben auch woertlich aus dem gelesenen Text einer Unterlage, nie aus einem Bild
+    fliess = " ".join(s.anweisung.split())
+    for text in ("**Webseite zuerst auswerten.**", "**Unterlagen zuerst auswerten.**",
+                 "Auftritt, Stimme, Inhalt und Kontakt", "nur noch nach dem Rest", "mit ihrem Titel",
+                 "wörtlich in einer mitgegebenen Unterlage (gelesener Text, nicht Bild)"):
+        assert text in fliess, text
+    assert fliess.index("**Webseite zuerst auswerten.**") < fliess.index("**Unterlagen zuerst auswerten.**") \
+        < fliess.index("Nennt der Betreiber mehrere Angaben")
+    assert "—" not in s.anweisung
