@@ -263,6 +263,23 @@ def test_abgebrochene_fortsetzen_startet_einrichtung(c, d):
     assert d["neu"] == [("Muster Laden", "", marke.VON)]
 
 
+def test_fortsetzen_mit_anderer_kennung_fuehrt_in_die_liste(c, d, monkeypatch):
+    """Zwei abgebrochene Einrichtungen gleichen Namens: die API setzt per Name fort und kann eine andere Marke
+    nennen als die geklickte. Dann nie still in deren Einrichtung, sondern in die Liste mit einem Satz."""
+    d["marken"] = marken() + [{**marken()[3], "id": "eps"}]                 # zweite "Muster Laden", abgebrochen
+    monkeypatch.setattr(daten, "marke_neu", lambda n, w, v: d["neu"].append((n, w, v)) or "eps")
+    r = _post(c, f"{SEITE}/fortsetzen", {"id": "delta"})
+    assert r.status_code == 303 and r.headers["location"] == "/oberflaeche/marke?ansicht=alle&andere=1"
+    assert d["neu"] == [("Muster Laden", "", marke.VON)] and "einrichtung=" not in r.headers["location"]
+    satz = ("Weitergeführt wurde eine andere Einrichtung mit demselben Namen. Sie steht in der Liste als „in "
+            "Einrichtung“.")
+    seite = c.get(r.headers["location"], headers=H).text
+    assert f'<p class="fehler">{satz}</p>' in seite
+    c.cookies.set(sprache.COOKIE, "en")
+    assert "Another setup with the same name was continued. It is in the list as “in setup”." in \
+        c.get(r.headers["location"], headers=H).text
+
+
 @pytest.mark.parametrize("mid", ["alpha", "gamma", "erfunden", ""])
 def test_fortsetzen_nur_abgebrochene(c, d, mid):
     r = _post(c, f"{SEITE}/fortsetzen", {"id": mid})

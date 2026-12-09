@@ -50,6 +50,8 @@ TEXTE = {
         "abgebrochen": "Die Einrichtung ist abgebrochen. Gelöscht wurde nichts: mit „Fortsetzen“ geht es später "
                        "weiter.",
         "f_fortsetzen": "Diese Einrichtung kann nicht fortgesetzt werden. Bitte die Seite neu laden.",
+        "andere": "Weitergeführt wurde eine andere Einrichtung mit demselben Namen. Sie steht in der Liste als „in "
+                  "Einrichtung“.",
         # Loeschen (Task 6)
         "loeschen": "Löschen",
         "l_titel": "{name} löschen",
@@ -94,6 +96,7 @@ TEXTE = {
         "liste_nicht_lesbar": "The list of brands cannot be read right now. Please reload later.",
         "abgebrochen": "The setup has been cancelled. Nothing was deleted: use “Continue” to pick it up later.",
         "f_fortsetzen": "This setup cannot be continued. Please reload the page.",
+        "andere": "Another setup with the same name was continued. It is in the list as “in setup”.",
         "loeschen": "Delete",
         "l_titel": "Delete {name}",
         "l_verschwindet": "This goes away:",
@@ -211,6 +214,8 @@ def _meldung(k: Kontext) -> str:
     for schluessel in ("abgebrochen", "geloescht"):
         if k.request.query_params.get(schluessel) == "1":
             return f'<p class="erfolg">{e(k.t(TEXTE, schluessel))}</p>'
+    if k.request.query_params.get("andere") == "1":         # Fortsetzen traf eine andere Marke gleichen Namens
+        return f'<p class="fehler">{e(k.t(TEXTE, "andere"))}</p>'
     return ""
 
 
@@ -243,6 +248,8 @@ async def fortsetzen(request: Request) -> Response:
         ein = await run_in_threadpool(daten.marke_neu, name, "", marke.VON)
     except daten.DatenFehler as f:
         return huelle.daten_fehlerseite(s, f)
+    if ein != mid:                  # die API setzt per Name fort: eine andere Marke gleichen Namens, nie still dorthin
+        return RedirectResponse(adresse(andere=1), status_code=303)
     return RedirectResponse(marke.einrichtung_adresse(ein), status_code=303)
 
 
