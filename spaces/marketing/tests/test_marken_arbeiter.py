@@ -2229,6 +2229,45 @@ def test_einrichtung_unterlage_bleibt_beleg_im_festen_satz():
     assert daten == {"pflichtteil": {"impressum": BL_IMPRESSUM}}
 
 
+# --- Nachtrag: das Wort "Webseite:" der Startnachricht ist kein Beleg (09.12.) ---
+
+START_WEB = "Neue Marke einrichten: Beispiel Blumenladen Webseite: https://beispiel-blumen.example"
+
+
+@pytest.mark.parametrize("wort", ["Webseite:", "Webseite", " Webseite: "])
+def test_einrichtung_wort_webseite_der_startnachricht_ist_kein_beleg(wort):
+    api = Api({**EINR, "nachricht": START_WEB})
+    fragen = Fragen(_einr_antwort(pflichtteil={"impressum": wort, "vermittlerangaben": wort}))
+    assert _lauf(api, fragen) == "fertig"
+    assert api.aufrufe("pflichtteil") == []
+    (_, _, fertig), = api.aufrufe("fertig")
+    assert "Impressum " + NICHT_BELEGT in fertig["hinweise"]
+    assert "Vermittlerangaben " + NICHT_BELEGT in fertig["hinweise"]
+
+
+def test_einrichtung_name_und_webseite_der_startnachricht_bleiben_beleg():
+    for wert in ("Beispiel Blumenladen", "https://beispiel-blumen.example", "beispiel-blumen.example"):
+        api = Api({**EINR, "nachricht": START_WEB})
+        assert _lauf(api, Fragen(_einr_antwort(pflichtteil={"impressum": wert}))) == "fertig"
+        (_, _, daten), = api.aufrufe("pflichtteil")
+        assert daten == {"pflichtteil": {"impressum": wert}}, wert
+
+
+def test_nachricht_beleg_der_startnachricht():
+    assert ma._nachricht_beleg(START_WEB) == ["Beispiel Blumenladen", "https://beispiel-blumen.example"]
+    assert ma._nachricht_beleg("Neue Marke einrichten: Beispiel Blumenladen") == ["Beispiel Blumenladen"]
+    # ein Name mit dem Wort darin und ohne Webseite bleibt ganz
+    assert ma._nachricht_beleg("Neue Marke einrichten: Laden Webseite: Muster GmbH") == ["Laden Webseite: Muster GmbH"]
+    # mit Webseite: getrennt am LETZTEN Vorkommen, der Name behaelt sein Wort
+    assert ma._nachricht_beleg("Neue Marke einrichten: Laden Webseite: Muster Webseite: https://muster.example") == [
+        "Laden Webseite: Muster", "https://muster.example"]
+    assert ma._nachricht_beleg("Neue Marke einrichten:") == []
+    assert ma._nachricht_beleg("Neue Marke einrichten:   ") == []
+    assert ma._nachricht_beleg(UNTERLAGEN_TEXT) == []
+    assert ma._nachricht_beleg("Hallo Webseite: https://x.example") == ["Hallo Webseite: https://x.example"]
+    assert ma.einrichtung.START_WEBSEITE == " Webseite: "
+
+
 def test_aktive_marke_fester_unterlagen_satz_ist_kein_beleg():
     """Auch im normalen Chat (091) ist der feste Satz keine Nachricht des Betreibers."""
     api = Api(_mit_unterlagen({**AKTIV, "nachricht": UNTERLAGEN_TEXT}, _leitfaden()), medien={UNT_TEXT: LEITFADEN})

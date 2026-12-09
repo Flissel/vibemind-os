@@ -505,14 +505,21 @@ def _vom_betreiber(nachricht: str) -> bool:
 
 def _nachricht_beleg(nachricht: str) -> list[str]:
     """Der Teil der Nachricht, der Rechtsangaben belegen darf: nur was der Betreiber getippt hat. Der feste
-    Auftragstext belegt nichts, von der Startnachricht nur Name und Webseite hinter dem Anfang der API."""
+    Auftragstext belegt nichts. Von der Startnachricht nur Name und Webseite, je ein eigener Eintrag, ohne den Anfang
+    und ohne das Wort einrichtung.START_WEBSEITE der API: endet der Rest auf "<Wort><ein Stueck ohne Leerraum>",
+    wird am LETZTEN Vorkommen getrennt (ein Name mit dem Wort darin bleibt ganz); sonst ist der Rest der Name."""
     if _vom_betreiber(nachricht):
-        teil = nachricht
+        teile = [nachricht]
     elif nachricht.startswith(einrichtung.START_NACHRICHT):
-        teil = nachricht[len(einrichtung.START_NACHRICHT):]
+        rest = nachricht[len(einrichtung.START_NACHRICHT):]
+        name, wort, webseite = rest.rpartition(einrichtung.START_WEBSEITE)
+        if wort and webseite and not any(c.isspace() for c in webseite):
+            teile = [name.strip(), webseite]
+        else:
+            teile = [rest.strip()]
     else:
-        teil = ""
-    return [teil] if teil.strip() else []
+        teile = []
+    return [t for t in teile if t.strip()]
 
 
 def _pflichtteil_melden(api, aid, auftrag: dict, erg: dict, belege: list[str], hinweise: list[str],

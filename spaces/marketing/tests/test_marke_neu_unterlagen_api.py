@@ -365,6 +365,16 @@ def test_webseite_mit_at_im_pfad_geht(umg):
     assert _neu(webseite="https://beispiel-blumen.example/team/@anna")["auftrag"] == AUFTRAG
 
 
+def test_startnachricht_bleibt_byte_gleich():
+    """Nachtrag Webseite-Wort: das Wort steht jetzt als einrichtung.START_WEBSEITE an einer Stelle; die Nachricht
+    bleibt genau so, wie sie war."""
+    assert (marke._start_nachricht("Beispiel Blumenladen", "https://beispiel-blumen.example")
+            == "Neue Marke einrichten: Beispiel Blumenladen Webseite: https://beispiel-blumen.example")
+    assert marke._start_nachricht("Beispiel Blumenladen", "") == "Neue Marke einrichten: Beispiel Blumenladen"
+    assert marke._start_nachricht("Beispiel Blumenladen", None) == "Neue Marke einrichten: Beispiel Blumenladen"
+    assert einrichtung.START_WEBSEITE == " Webseite: "
+
+
 def test_satz_webseite_nennt_zugangsdaten():
     assert "Passwort" in marke.WEBSEITE_UNGUELTIG
 

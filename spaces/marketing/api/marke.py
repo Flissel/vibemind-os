@@ -432,7 +432,7 @@ def _einrichten(name: str, von: str) -> dict:
 
 def _start_nachricht(name: str, webseite: str | None) -> str:
     """Erste Nachricht einer Einrichtung; der Arbeiter erkennt die Runde an einrichtung.START_NACHRICHT."""
-    return f"{einrichtung.START_NACHRICHT} {name}" + (f" Webseite: {webseite}" if webseite else "")
+    return f"{einrichtung.START_NACHRICHT} {name}" + (f"{einrichtung.START_WEBSEITE}{webseite}" if webseite else "")
 
 
 def _erste_runde(mandant: str, nachricht: str) -> str | None:

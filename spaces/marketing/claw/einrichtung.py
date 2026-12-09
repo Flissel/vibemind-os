@@ -28,6 +28,8 @@ FELDER: dict[int, tuple[str, ...]] = {
 }
 
 START_NACHRICHT = "Neue Marke einrichten:"   # Anfang der ersten Runde, von der API (/marke_neu) geschrieben
+# Von der API vor die Webseite gesetzt (am Ende der Startnachricht); wie START_NACHRICHT kein Text des Betreibers
+START_WEBSEITE = " Webseite: "
 # Fester Auftragstext, mit dem die API Unterlagen der Marke zum Lesen gibt (wie api/marke.UNTERLAGEN_AUFTRAG; der
 # Arbeiter importiert die API nicht, ein Test haelt beide gleich). Wie die Startnachricht keine Antwort des Betreibers.
 UNTERLAGEN_AUFTRAG = "Lies diese Unterlagen und übernimm, was zur Marke gehört."
