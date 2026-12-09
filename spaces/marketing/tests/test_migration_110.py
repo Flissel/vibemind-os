@@ -196,7 +196,15 @@ def test_schreibt_und_vorschlagen_sperren_erst_die_firma_dann_die_bitte():
             f"OR b.vergeben_bis < now() THEN RAISE EXCEPTION '{IN_ARBEIT}'; END IF; "
             f"IF b.stopp IS NOT NULL THEN RAISE EXCEPTION '{GESTOPPT}'; END IF;"), name
     assert "SET geschrieben = true" in f["chat_bitte_schreibt"]
-    assert "geschrieben" not in f["chat_merkzettel_vorschlagen"]
+    # vorschlagen meldet die Bitte nur im Einfuege-Zweig an (gleicher Text -> gleiche id schreibt nichts), mit
+    # genau den Spalten von schreibt, unmittelbar vor dem INSERT
+    v = f["chat_merkzettel_vorschlagen"]
+    anmelden = "UPDATE marketing.chat_bitten SET geschrieben = true, geaendert_am = now() WHERE id = b.id;"
+    assert anmelden in f["chat_bitte_schreibt"]
+    assert v.count("geschrieben") == 1 and v.count(anmelden) == 1
+    gleich = v.index("IF FOUND THEN RETURN v_id; END IF;")
+    assert gleich < v.index(f"RAISE EXCEPTION '{VOLL}'") < v.index(anmelden)
+    assert v[v.index(anmelden) + len(anmelden):].lstrip().startswith("INSERT INTO marketing.chat_merkzettel")
 
 
 def test_vorschlagen_prueft_laenge_gleichen_text_und_grenze_in_dieser_reihenfolge():
@@ -440,6 +448,26 @@ def test_vorschlag_nach_stopp_wirft(pg):
           + _wirft(f"marketing.chat_merkzettel_vorschlagen({_id('v1')}, 'Immer duzen')", GESTOPPT)
           + _wirft(f"marketing.chat_merkzettel_vorschlagen({_id('v2')}, 'Immer duzen')", IN_ARBEIT)
           + _pruefe("NOT EXISTS (SELECT 1 FROM marketing.chat_merkzettel)", "Zeile trotz Stopp"), "vstopp")
+
+
+@_OHNE_PG
+def test_vorschlag_dann_ablauf_aufraeumen_ist_fehler(pg):
+    """Eine Runde schlaegt nur einen Merkzettel vor und haengt: die Vergabe laeuft ab, die Bitte wird nicht neu
+    vergeben (ein zweiter Lauf formulierte anders und legte einen zweiten Vorschlag an), sondern endet."""
+    _lauf(pg, _bitte("p1") + _bitte("p2")
+          + f"SELECT marketing.chat_merkzettel_vorschlagen({_id('p1')}, 'Immer duzen');\n"
+          + _pruefe(f"(SELECT geschrieben FROM marketing.chat_bitten WHERE id = {_id('p1')})", "nicht angemeldet")
+          # gleicher Text einer anderen Bitte: dieselbe id, keine neue Zeile, keine Anmeldung
+          + f"SELECT marketing.chat_merkzettel_vorschlagen({_id('p2')}, ' Immer duzen ');\n"
+          + _pruefe(f"(SELECT geschrieben FROM marketing.chat_bitten WHERE id = {_id('p2')}) = false",
+                    "gleicher Text hat angemeldet")
+          + "UPDATE marketing.chat_bitten SET vergeben_bis = now() - interval '1 second';\n"
+          + "SELECT marketing._chat_bitten_aufraeumen('firma-a');\n"
+          + _pruefe(f"(SELECT status || '/' || antwort FROM marketing.chat_bitten WHERE id = {_id('p1')}) "
+                    f"= 'fehler/{UNTERBROCHEN}'", "Vorschlag-Bitte nicht unterbrochen")
+          + _pruefe(f"(SELECT status FROM marketing.chat_bitten WHERE id = {_id('p2')}) = 'offen'",
+                    "Bitte ohne neue Zeile nicht wie 107")
+          + _pruefe("(SELECT count(*) FROM marketing.chat_merkzettel) = 1", "Zeilen falsch"), "vorschlagablauf")
 
 
 @_OHNE_PG

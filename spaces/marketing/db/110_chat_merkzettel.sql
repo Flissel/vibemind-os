@@ -8,15 +8,17 @@
 --      Assistenten vorgeschlagen, wartet auf den Betreiber) oder 'gilt'. Text 1 bis 300 Zeichen, hoechstens 50
 --      Eintraege je Firma (Vorschlaege und geltende zusammen). bitte = die Bitte, aus der ein Vorschlag kam (ohne
 --      Fremdschluessel: die Bitte darf vor dem Eintrag verschwinden). Index (mandant, stand).
---   2) chat_bitten.geschrieben: die Bitte hat schon etwas angelegt (chat_bitte_schreibt, vor jedem Schreiben des
---      Werkzeug-Servers). Laeuft ihre Vergabe danach ab, wird sie nicht neu vergeben (ein zweiter Lauf legte dasselbe
---      noch einmal an), sondern endet als fehler mit dem Satz "Unterbrochen, ..." (Regel in 7).
+--   2) chat_bitten.geschrieben: die Bitte hat schon etwas angelegt (chat_bitte_schreibt vor jedem Schreiben des
+--      Werkzeug-Servers, chat_merkzettel_vorschlagen bei einer neuen Zeile). Laeuft ihre Vergabe danach ab, wird
+--      sie nicht neu vergeben (ein zweiter Lauf legte dasselbe noch einmal an), sondern endet als fehler mit dem Satz
+--      "Unterbrochen, ..." (Regel in 7).
 --   3) chat_bitte_schreibt(id): erst die Firma, dann die Bitte sperren; wirft, wenn die Bitte fehlt, nicht in Arbeit
 --      ist, gestoppt wurde oder ihre Vergabe abgelaufen ist; sonst geschrieben = true.
 --   4) chat_merkzettel_vorschlagen(bitte, text) -> id: Firma aus der Bitte, Firma und Bitte gesperrt wie 3), dieselben
---      Pruefungen wie 3) (ohne die Anmeldung: ein Vorschlag ist wiederholbar, gleicher Text gibt dieselbe id), Laenge
---      nach btrim, gleicher Text der Firma (nach btrim, gleich welcher Stand) => dessen id ohne neue Zeile (auch bei
---      50), sonst Grenze 50; neu als 'vorschlag'.
+--      Pruefungen wie 3), Laenge nach btrim, gleicher Text der Firma (nach btrim, gleich welcher Stand) => dessen id
+--      ohne neue Zeile (auch bei 50, ohne Anmeldung), sonst Grenze 50; eine neue Zeile ('vorschlag') meldet die Bitte
+--      als geschrieben an wie 3): ein zweiter Lauf nach abgelaufener Vergabe legt keinen zweiten, anders formulierten
+--      Vorschlag an.
 --   5) Pult: anlegen (stand 'gilt', Grenze 50), annehmen (nur vorschlag -> gilt), verwerfen (loescht nur einen
 --      Vorschlag), aendern (Text, Stand bleibt), loeschen (jeder Stand). Jede sperrt die aktive Firma und wirft bei
 --      einer Zeile, die fehlt oder einer anderen Firma gehoert. Texte werden getrimmt gespeichert.
@@ -97,6 +99,9 @@ BEGIN
   IF FOUND THEN RETURN v_id; END IF;
   IF (SELECT count(*) FROM marketing.chat_merkzettel WHERE mandant = v_mandant) >= 50 THEN
     RAISE EXCEPTION 'Merkzettel: Höchstens 50 Einträge je Firma.'; END IF;
+  -- neue Zeile: die Bitte hat geschrieben (laeuft ihre Vergabe ab, legt ein zweiter Lauf keinen zweiten, anders
+  -- formulierten Vorschlag an)
+  UPDATE marketing.chat_bitten SET geschrieben = true, geaendert_am = now() WHERE id = b.id;
   INSERT INTO marketing.chat_merkzettel (mandant, text, stand, bitte)
   VALUES (v_mandant, v_text, 'vorschlag', b.id)
   RETURNING id INTO v_id;

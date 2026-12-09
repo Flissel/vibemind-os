@@ -181,6 +181,7 @@ DO $$ DECLARE ba uuid; bb uuid; st uuid; ab uuid; x uuid; y uuid; erste uuid; f 
   bb := pg_temp.b110('d b', 'probe_110b', 'in_arbeit', NULL, now() + interval '5 minutes', 1, false);
   st := pg_temp.b110('d stopp', 'probe_110a', 'in_arbeit', now(), now() + interval '5 minutes', 1, false);
   ab := pg_temp.b110('d ab', 'probe_110a', 'in_arbeit', NULL, now() - interval '1 second', 1, false);
+  UPDATE marketing.chat_bitten SET geaendert_am = now() - interval '1 minute' WHERE id = ba;
   x := marketing.chat_merkzettel_vorschlagen(ba, '  Immer duzen  ');
   IF (SELECT mandant || '/' || text || '/' || stand || '/' || bitte::text || '/' || (erstellt_am = now())
         FROM marketing.chat_merkzettel WHERE id = x)
@@ -189,8 +190,16 @@ DO $$ DECLARE ba uuid; bb uuid; st uuid; ab uuid; x uuid; y uuid; erste uuid; f 
   y := marketing.chat_merkzettel_vorschlagen(ba, 'Immer duzen');
   IF y IS DISTINCT FROM x OR (SELECT count(*) FROM marketing.chat_merkzettel WHERE mandant = 'probe_110a') <> 1 THEN
     RAISE EXCEPTION 'verify_110: (d) gleicher Text gab neue Zeile'; END IF;
-  IF (SELECT geschrieben FROM marketing.chat_bitten WHERE id = ba) IS DISTINCT FROM false THEN
-    RAISE EXCEPTION 'verify_110: (d) Vorschlagen hat die Bitte als geschrieben angemeldet'; END IF;
+  -- eine neue Zeile meldet die Bitte als geschrieben an (geaendert_am wie chat_bitte_schreibt); gleicher Text einer
+  -- anderen Bitte gibt dieselbe id und meldet nichts an
+  IF (SELECT geschrieben::text || '/' || (geaendert_am = now()) FROM marketing.chat_bitten WHERE id = ba)
+     IS DISTINCT FROM 'true/true' THEN
+    RAISE EXCEPTION 'verify_110: (d) neuer Vorschlag hat die Bitte nicht als geschrieben angemeldet'; END IF;
+  y := pg_temp.b110('d gleich', 'probe_110a', 'in_arbeit', NULL, now() + interval '5 minutes', 1, false);
+  IF marketing.chat_merkzettel_vorschlagen(y, 'Immer duzen ') IS DISTINCT FROM x THEN
+    RAISE EXCEPTION 'verify_110: (d) gleicher Text aus einer anderen Bitte gab eine neue Zeile'; END IF;
+  IF (SELECT geschrieben FROM marketing.chat_bitten WHERE id = y) IS DISTINCT FROM false THEN
+    RAISE EXCEPTION 'verify_110: (d) gleicher Text hat die Bitte als geschrieben angemeldet'; END IF;
   -- dieselbe Firma nur ueber die Bitte: die Bitte von probe_110b legt bei probe_110b an
   y := marketing.chat_merkzettel_vorschlagen(bb, 'Immer duzen');
   IF y = x OR (SELECT mandant FROM marketing.chat_merkzettel WHERE id = y) IS DISTINCT FROM 'probe_110b' THEN
