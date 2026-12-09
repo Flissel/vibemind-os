@@ -1,0 +1,306 @@
+"""Gemeinsame Chat-Leiste im echten Browser (Stufe 1, 08.12.2026): chat_leiste.js an <vm-chat> auf den Seiten der
+Oberflaeche, unter der echten CSP. Server: tests/leiste_schau.py (erfundene Daten, nur 127.0.0.1, kein Modell, kein
+Dienst, keine Datenbank). Braucht ein headless Chromium (Playwright); ohne ueberspringt sich jeder Test.
+
+WELCHE KAPUTTE FASSUNG FAENGT DAS?
+-------------------------------------------------------------------------
+Senden, das das Feld bis zur Antwort sperrt; eine Leiste ohne Etikett, ohne Einrueckung der Uebergabe oder ohne
+Knopf; ein Knopf, der nicht in die Oberflaeche fuehrt; Einklappen, das den Seitenwechsel nicht ueberlebt; Inline-
+Stil oder -Skript, das die CSP verletzt; ein Lesefehler ohne Hinweis oder mit schnellem Nachfragen; Lesen bei
+verborgenem Dokument; die Einrichtung einer neuen Marke, deren Bitten nicht ankommen.
+"""
+from __future__ import annotations
+
+import json
+import re
+import time
+
+import pytest
+
+from spaces.marketing.api.oberflaeche import assistent
+from spaces.marketing.tests import leiste_schau
+
+FENSTER = {"width": 1440, "height": 900}
+CSP_WORTE = ("content security policy", "content-security-policy", "refused to")
+
+
+def test_skript_ohne_html_aus_text_ohne_inline_stil_ohne_fremde_quellen():
+    # Laeuft auch ohne Chromium: die Datei selbst
+    js = assistent.LEISTE_JS.read_text(encoding="utf-8")
+    for verboten in ("innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "eval(", "new Function",
+                     ".style", '"style"', "'style'", "http:", "https:", "localStorage", "import("):
+        assert verboten not in js, verboten
+    # Kein Text fuer die Seite im Skript: jeder Zeichenkettenwert ist ein Name, eine Adresse oder ein Zeichen
+    texte = re.findall(r'"([^"\\]*)"', js.split("\n", 1)[1])       # ohne die Zeile "use strict"
+    assert not [t for t in texte if " " in t.strip() and not t.startswith("; path=")], texte
+
+
+def _chromium_da():
+    try:
+        from playwright.sync_api import sync_playwright
+        with sync_playwright() as p:
+            p.chromium.launch(headless=True).close()
+        return True
+    except Exception:  # noqa: BLE001
+        return False
+
+
+@pytest.fixture(scope="module")
+def browser():
+    if not _chromium_da():
+        pytest.skip("Chromium fehlt")
+    from playwright.sync_api import sync_playwright
+    with sync_playwright() as p:
+        b = p.chromium.launch(headless=True)
+        yield b
+        b.close()
+
+
+@pytest.fixture(scope="module")
+def adresse(browser):
+    wo, stopp = leiste_schau.starten()
+    yield wo
+    stopp()
+
+
+class Tab:
+    """Eine Seite mit Bearer-Kopf, mitgeschriebener Konsole, Seitenfehlern, CSP-Meldungen und Lese-Anfragen."""
+
+    def __init__(self, browser, adresse: str):
+        self.adresse = adresse
+        self.kontext = browser.new_context(viewport=FENSTER, extra_http_headers=leiste_schau.KOPF)
+        self.seite = self.kontext.new_page()
+        self.konsole: list[str] = []
+        self.fehler: list[str] = []
+        self.lesen: list[float] = []
+        self.seite.on("console", lambda m: self.konsole.append(f"{m.type}: {m.text}"))
+        self.seite.on("pageerror", lambda f: self.fehler.append(str(f)))
+        self.seite.on("request", self._anfrage)
+        # Meldet jede CSP-Verletzung, auch die ohne Konsolenzeile (Init-Skripte laufen ausserhalb der CSP)
+        self.seite.add_init_script(
+            "window.__csp = []; document.addEventListener('securitypolicyviolation',"
+            " (e) => window.__csp.push(e.violatedDirective + ' ' + e.blockedURI));")
+
+    def _anfrage(self, anfrage) -> None:
+        if "/oberflaeche/chat" in anfrage.url and ".json" in anfrage.url and anfrage.method == "GET":
+            self.lesen.append(time.monotonic())
+
+    def oeffnen(self, pfad: str) -> None:
+        self.seite.goto(self.adresse + pfad)
+        self.seite.wait_for_selector("vm-chat .vm-chat-eingabe", state="attached")    # eingeklappt unsichtbar
+
+    def warten(self, ausdruck: str, sekunden: float = 10.0) -> None:
+        """Bis der Ausdruck in der Seite wahr ist. Nicht wait_for_function: das braucht eval, und die CSP der Seite
+        verbietet eval (zu Recht); evaluate geht ueber das DevTools-Protokoll."""
+        ende = time.monotonic() + sekunden
+        while not self.seite.evaluate(ausdruck):
+            if time.monotonic() > ende:
+                raise AssertionError(f"nicht erreicht binnen {sekunden} s: {ausdruck}")
+            self.seite.wait_for_timeout(40)
+
+    def paare(self, n: int) -> None:
+        self.warten(f"document.querySelectorAll('vm-chat .vm-chat-paar').length === {n}")
+
+    def feld_frei(self, sekunden: float) -> None:
+        self.warten("!document.querySelector('vm-chat textarea').disabled", sekunden)
+
+    def letztes_mit_etikett(self, text: str = "") -> None:
+        self.warten("(() => { const p = [...document.querySelectorAll('vm-chat .vm-chat-paar')].pop();"
+                    f" return !!(p && p.querySelector('.mk-etikett') && p.textContent.includes({json.dumps(text)}));"
+                    " })()")
+
+    def attr(self, name: str) -> str:
+        return self.seite.get_attribute("vm-chat", name) or ""
+
+    def csp(self) -> list[str]:
+        return list(self.seite.evaluate("window.__csp || []"))
+
+    def senden(self, text: str) -> None:
+        feld = self.seite.locator("vm-chat textarea")
+        feld.fill(text)
+        feld.press("Enter")
+
+
+@pytest.fixture
+def tab(browser, adresse):
+    leiste_schau.zuruecksetzen()
+    t = Tab(browser, adresse)
+    yield t
+    t.kontext.close()
+    leiste_schau.zuruecksetzen()
+
+
+@pytest.mark.browser
+def test_leiste_auf_plan_zeigt_hier_und_verlauf(tab):
+    tab.oeffnen("/oberflaeche/plan")
+    tab.paare(3)
+    s = tab.seite
+    assert s.inner_text("vm-chat .vm-chat-kopf") == "Hier: Kampagnenplan"
+    etiketten = s.locator("vm-chat .vm-chat-paar .vm-chat-satz .mk-etikett")
+    assert etiketten.all_inner_texts() == ["Marke", "Reels", "Kampagnenplan"]
+    assert etiketten.first.is_visible()
+    # Satz steht hinter dem Etikett, beide in derselben Zeile
+    assert s.locator("vm-chat .vm-chat-paar").first.locator(".vm-chat-satz").inner_text().endswith(
+        "Mach die Farben etwas wärmer")
+    kinder = s.locator("vm-chat .vm-chat-paar.mk-kind")
+    assert kinder.count() == 1 and "Frühlingsclip im April" in kinder.inner_text()
+    eltern_x = s.locator("vm-chat .vm-chat-paar").nth(1).bounding_box()["x"]
+    assert kinder.bounding_box()["x"] > eltern_x + 5                       # eingerueckt
+    knopf = s.locator("vm-chat .vm-chat-knopf")
+    assert knopf.count() == 1 and knopf.inner_text() == "In Kampagnenplan ansehen"
+    assert s.locator("vm-chat .vm-chat-marke[data-marke='fertig']").count() == 3
+    knopf.click()
+    s.wait_for_url(re.compile(r"^http://127\.0\.0\.1:\d+/oberflaeche/plan\?monat=2027-04$"))
+    assert not tab.fehler
+
+
+@pytest.mark.browser
+def test_senden_sperrt_das_feld_nicht(tab):
+    leiste_schau.senden_verzoegern(4.0)          # der Server laesst sich Zeit: das Feld darf trotzdem nicht warten
+    tab.oeffnen("/oberflaeche/plan")
+    tab.paare(3)
+    feld = tab.seite.locator("vm-chat textarea")
+    beginn = time.monotonic()
+    tab.senden("Was steht im Mai an?")
+    tab.feld_frei(1.0)
+    assert time.monotonic() - beginn < 1.0
+    assert feld.input_value() == ""
+    letzte = tab.seite.locator("vm-chat .vm-chat-paar").last
+    assert "Was steht im Mai an?" in letzte.locator(".vm-chat-satz").inner_text()
+    assert letzte.locator(".vm-chat-marke").get_attribute("data-marke") == "angenommen"
+    # Sobald der Server die Bitte hat, zeichnet die Leiste sie aus dem Stand: mit Etikett, weiter "angenommen"
+    tab.letztes_mit_etikett("Was steht im Mai an?")
+    letzte = tab.seite.locator("vm-chat .vm-chat-paar").last
+    assert letzte.locator(".vm-chat-marke").get_attribute("data-marke") == "angenommen"
+    assert letzte.locator(".mk-etikett").inner_text() == "Kampagnenplan"
+    assert tab.seite.locator("vm-chat .vm-chat-paar").count() == 4
+    ((bitte),) = leiste_schau.gesendet()
+    assert bitte["mandant"] == "alpha" and bitte["nachricht"] == "Was steht im Mai an?"
+    assert bitte["bezug"] == {"bereich": "plan"} and bitte["quelle"] == "leiste"
+    assert not tab.fehler
+
+
+@pytest.mark.browser
+def test_einklappen_bleibt_beim_seitenwechsel(tab):
+    tab.oeffnen("/oberflaeche/plan")
+    tab.paare(3)
+    s = tab.seite
+    klappe = s.locator(".chat-klappe")
+    assert klappe.get_attribute("aria-expanded") == "true"
+    klappe.click()
+    assert "zu" in (s.get_attribute(".mit-chat", "class") or "").split()
+    assert klappe.get_attribute("aria-expanded") == "false"
+    assert klappe.get_attribute("aria-label") == tab.attr("data-t-ausklappen")
+    assert klappe.get_attribute("title") == tab.attr("data-t-ausklappen")
+    assert not s.locator("vm-chat").is_visible()
+    keks = {c["name"]: c for c in tab.kontext.cookies()}[assistent.COOKIE_LEISTE]
+    assert keks["value"] == "zu" and keks["path"] == "/oberflaeche"
+    # Seitenwechsel: das HTML der neuen Seite kommt schon eingeklappt
+    html = tab.kontext.request.get(tab.adresse + "/oberflaeche/reels").text()
+    assert 'class="mit-chat zu"' in html and 'aria-expanded="false"' in html
+    tab.oeffnen("/oberflaeche/reels")
+    assert "zu" in (s.get_attribute(".mit-chat", "class") or "").split()
+    assert not s.locator("vm-chat").is_visible()
+    s.locator(".chat-klappe").click()
+    assert s.locator("vm-chat").is_visible()
+    assert s.get_attribute(".chat-klappe", "aria-label") == tab.attr("data-t-einklappen")
+    assert {c["name"]: c["value"] for c in tab.kontext.cookies()}[assistent.COOKIE_LEISTE] == "auf"
+    html = tab.kontext.request.get(tab.adresse + "/oberflaeche/plan").text()
+    assert 'class="mit-chat"' in html
+
+
+@pytest.mark.browser
+def test_punkt_eingeklappt_solange_eine_antwort_laeuft_oder_neu_ist(tab):
+    tab.oeffnen("/oberflaeche/reels")
+    tab.paare(3)
+    punkt = tab.seite.locator(".chat-punkt")
+    assert not punkt.is_visible()
+    tab.seite.locator(".chat-klappe").click()
+    tab.seite.wait_for_timeout(500)
+    assert not punkt.is_visible()                       # nichts laeuft, nichts neu
+    tab.seite.locator(".chat-klappe").click()
+    tab.senden("Schlag drei Ideen für ein Reel vor")
+    tab.paare(4)
+    tab.letztes_mit_etikett("Schlag drei Ideen")
+    tab.seite.locator(".chat-klappe").click()
+    punkt.wait_for(state="visible", timeout=5000)        # eine Antwort laeuft
+    leiste_schau.alle_fertig("Drei Ideen liegen bereit.")
+    tab.warten("document.querySelector('vm-chat .vm-chat-paar:last-child .vm-chat-marke').dataset.marke"
+               " === 'fertig'")
+    assert punkt.is_visible()                           # seit dem Einklappen neu fertig
+    tab.seite.locator(".chat-klappe").click()
+    assert not punkt.is_visible()
+
+
+@pytest.mark.browser
+def test_keine_csp_verletzung(tab):
+    for pfad in ("/oberflaeche/plan", "/oberflaeche/marke", "/oberflaeche/reels"):
+        tab.oeffnen(pfad)
+        tab.paare(3)
+        tab.seite.locator(".chat-klappe").click()
+        tab.seite.locator(".chat-klappe").click()
+        assert tab.csp() == [], (pfad, tab.csp())
+    tab.senden("Noch eine Frage zum Reel")
+    tab.paare(4)
+    tab.seite.wait_for_timeout(500)
+    assert tab.csp() == []
+    csp_zeilen = [z for z in tab.konsole if any(w in z.lower() for w in CSP_WORTE)]
+    assert csp_zeilen == [] and tab.fehler == []
+
+
+@pytest.mark.browser
+def test_lesefehler_zeigt_den_text_und_liest_langsam_weiter(tab):
+    leiste_schau.lesen_kaputt(True)
+    tab.oeffnen("/oberflaeche/plan")
+    status = tab.seite.locator("vm-chat .vm-chat-status")
+    status.wait_for(state="visible", timeout=5000)
+    assert status.inner_text() == tab.attr("data-t-nicht-lesbar")
+    vorher = len(tab.lesen)
+    tab.seite.wait_for_timeout(5000)
+    assert len(tab.lesen) == vorher                     # langsamer Takt: keine Anfrage binnen 5 s
+    assert tab.fehler == []
+
+
+@pytest.mark.browser
+def test_verborgenes_dokument_liest_nicht(tab):
+    # document.hidden steuerbar machen (headless ist jede Seite sichtbar)
+    tab.seite.add_init_script(
+        "window.__verborgen = false;"
+        "Object.defineProperty(document, 'hidden', {configurable: true, get: () => window.__verborgen});"
+        "Object.defineProperty(document, 'visibilityState', {configurable: true,"
+        " get: () => window.__verborgen ? 'hidden' : 'visible'});")
+    tab.oeffnen("/oberflaeche/plan")
+    tab.paare(3)
+    tab.senden("Was steht im Juni an?")            # danach laeuft eine Antwort: schneller Takt
+    tab.paare(4)
+    tab.seite.wait_for_timeout(1000)
+    ab = time.monotonic()
+    tab.seite.wait_for_timeout(7000)
+    schnell = [t for t in tab.lesen if t >= ab]
+    assert 2 <= len(schnell) <= 3, schnell              # alle 3 s, nie oefter
+    assert all(b - a >= 2.8 for a, b in zip(schnell, schnell[1:])), schnell
+    tab.seite.evaluate("window.__verborgen = true; document.dispatchEvent(new Event('visibilitychange'))")
+    still = len(tab.lesen)
+    tab.seite.wait_for_timeout(7000)
+    assert len(tab.lesen) == still                      # verborgen: gar nicht
+    tab.seite.evaluate("window.__verborgen = false; document.dispatchEvent(new Event('visibilitychange'))")
+    tab.seite.wait_for_timeout(3500)
+    assert len(tab.lesen) > still                       # sichtbar: setzt fort
+
+
+@pytest.mark.browser
+def test_einrichtung_sendet_an_den_alten_weg(tab):
+    tab.oeffnen(f"/oberflaeche/marke?einrichtung={leiste_schau.EINRICHTUNG}")
+    assert tab.attr("data-senden").startswith("/oberflaeche/chat/marke?einrichtung=")
+    assert tab.attr("data-stand").startswith("/oberflaeche/chat/marke.json?einrichtung=")
+    tab.paare(1)
+    assert tab.seite.inner_text("vm-chat .vm-chat-kopf") == assistent.TEXTE["de"]["leiste_einrichtung"]
+    tab.senden("Die Anschrift reiche ich später nach")
+    tab.feld_frei(1.0)
+    tab.paare(2)
+    tab.letztes_mit_etikett("Die Anschrift")
+    letzte = tab.seite.locator("vm-chat .vm-chat-paar").last
+    assert letzte.locator(".vm-chat-marke").get_attribute("data-marke") == "angenommen"
+    assert leiste_schau.einrichtung_gesendet() == ["Die Anschrift reiche ich später nach"]
+    assert leiste_schau.gesendet() == []                # nicht in den Verlauf der Firma
+    assert tab.csp() == [] and tab.fehler == []
