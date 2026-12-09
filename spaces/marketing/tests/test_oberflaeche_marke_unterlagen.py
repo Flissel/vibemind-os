@@ -226,7 +226,7 @@ def test_nicht_auf_einrichtung_und_liste(c, d):
 
 @pytest.mark.parametrize("code, satz", [
     ("abgelegt", "Abgelegt. Der Assistent liest die Unterlagen jetzt"),
-    ("spaeter", "Abgelegt. Der Assistent hat die Unterlagen noch nicht bekommen, meist weil er gerade arbeitet. "
+    ("spaeter", "Abgelegt. Der Assistent konnte das Lesen gerade nicht anfangen, meist weil er gerade arbeitet. "
                 "Starte das Lesen später mit „Alle ungelesenen lesen lassen“."),
     ("uebergabe", "Abgelegt. Die Übergabe an den Assistenten hat gerade nicht geklappt. Starte das Lesen später "
                   "mit „Alle ungelesenen lesen lassen“."),
@@ -1013,7 +1013,7 @@ def test_nach_dem_ablegen_gestoert_zurueck_mit_uebergabe(c, d, art):
     assert "Saved. Handing the documents to the assistant did not work just now." in a
     assert "“Read all unread documents”" in a
     a = _abschnitt(c.get(f"{SEITE}?unterlagen=spaeter", headers=H).text)
-    assert "Saved. The assistant has not received the documents yet, usually because it is working" in a
+    assert "Saved. The assistant could not start reading just now, usually because it is working" in a
 
 
 @pytest.mark.parametrize("art, satz", [("abgelehnt", "meist weil er gerade arbeitet"),
@@ -1027,7 +1027,7 @@ def test_eine_datei_abgelehnt_und_uebergabe_gescheitert_ein_satz_mehr(c, d, art,
     assert r.status_code == 422 and "location" not in r.headers
     assert "1 von 2 Dateien wurde nicht abgelegt. Grund: Die Datei ist leer." in r.text
     assert "Die übrigen sind abgelegt." in r.text and satz in r.text and r.text.count("Die übrigen") == 1
-    assert "Der Assistent arbeitet gerade" not in r.text and "„Alle ungelesenen lesen lassen“" in r.text
+    assert "Der Assistent arbeitet gerade" not in r.text and "mit dem Knopf über der Liste der Unterlagen" in r.text
 
 
 def test_lesen_knopf_zeigt_weiter_den_satz_der_api(c, d):
@@ -1056,3 +1056,160 @@ def test_englische_worte_klar(c, d):
     a = _abschnitt(c.get(SEITE, headers=H).text)
     assert "Add what already exists about the brand" in a and "Read all unread documents" in a
     assert "Put here" not in a and "unread ones" not in a
+
+
+# --- Fix-Welle F2/M1/M2 (09.12.): noch einmal lesen lassen, wenn der Assistent sie nie bekam ----------------------
+
+def _gegeben(n: int) -> list[dict]:
+    """n Unterlagen, alle schon dem Assistenten gegeben (etwa ein Auftrag, den kein Arbeiter abholte)."""
+    return [{**unterlagen()[1], "id": f"{i:08d}-2222-4222-8222-222222222222", "anzeigename": f"Notiz {i}.txt"}
+            for i in range(n)]
+
+
+ALLE_NOCHMAL = '<button type="submit" class="leise">Alle noch einmal lesen lassen</button>'
+
+
+def test_alle_gegeben_leiser_knopf_alle_noch_einmal(c, d):
+    d["unterlagen"] = _gegeben(2)
+    a = _abschnitt(c.get(SEITE, headers=H).text)
+    assert 'name="id" value="alle"' in a and ALLE_NOCHMAL in a
+    assert "Alle ungelesenen lesen lassen" not in a and 'value="ungelesen"' not in a
+    assert a.index(ALLE_NOCHMAL) < a.index("Notiz 0.txt")             # ueber der Liste, wie der Hauptknopf
+    assert a.count(f'action="{WEG}/lesen"') == 3                         # je Zeile einer, dazu dieser
+    assert a.count('name="csrf"') == a.count("<form")
+    assert a.count('<input type="hidden" name="firma" value="alpha">') == a.count("<form")
+
+
+def test_alle_gegeben_mehr_als_je_lauf_nennt_die_zahl(c, d, monkeypatch):
+    d["unterlagen"] = _gegeben(7)
+    a = _abschnitt(c.get(SEITE, headers=H).text)
+    assert '<button type="submit" class="leise">Die ersten 5 noch einmal lesen lassen</button>' in a
+    assert "Alle noch einmal lesen lassen" not in a
+    d["unterlagen"] = _gegeben(5)
+    assert ALLE_NOCHMAL in _abschnitt(c.get(SEITE, headers=H).text)
+    monkeypatch.setitem(GRENZEN, "je_lauf", 3)
+    d["unterlagen"] = _gegeben(5)
+    a = _abschnitt(c.get(SEITE, headers=H).text)
+    assert "Die ersten 3 noch einmal lesen lassen" in a
+    c.cookies.set(sprache.COOKIE, "en")
+    a = _abschnitt(c.get(SEITE, headers=H).text)
+    assert '<button type="submit" class="leise">Read the first 3 again</button>' in a
+    d["unterlagen"] = _gegeben(2)
+    assert '<button type="submit" class="leise">Read all again</button>' in _abschnitt(c.get(SEITE, headers=H).text)
+
+
+def test_mit_ungelesenen_oder_leer_kein_noch_einmal_knopf(c, d):
+    a = _abschnitt(c.get(SEITE, headers=H).text)                        # eine ungelesen, eine gegeben
+    assert "Alle ungelesenen lesen lassen" in a and 'value="alle"' not in a and "noch einmal lesen lassen" not in a
+    d["unterlagen"] = []
+    a = _abschnitt(c.get(SEITE, headers=H).text)
+    assert 'value="alle"' not in a and 'value="ungelesen"' not in a
+
+
+def test_noch_einmal_knopf_auf_der_einrichtung(c, d):
+    d["unterlagen"] = _gegeben(2)
+    a = _abschnitt(c.get(f"{SEITE}?einrichtung=gamma", headers=H).text)
+    assert d["liste"] == ["gamma"] and ALLE_NOCHMAL in a and 'name="id" value="alle"' in a
+    assert a.count('<input type="hidden" name="einrichtung" value="gamma">') == a.count("<form")
+    assert 'name="firma"' not in a
+
+
+def test_lesen_alle_gibt_die_ersten_je_lauf_unabhaengig_vom_stand(c, d, monkeypatch):
+    gemischt = _gegeben(4) + [{**unterlagen()[0], "id": f"{i:08d}-1111-4111-8111-111111111111"} for i in range(3)]
+    d["unterlagen"] = gemischt
+    r = _post(c, f"{WEG}/lesen", {"id": "alle"})
+    assert r.status_code == 303 and r.headers["location"] == f"{SEITE}?unterlagen=gelesen#unterlagen"
+    assert d["lesen"] == [("alpha", [u["id"] for u in gemischt[:5]], marke.VON)]
+    monkeypatch.setitem(GRENZEN, "je_lauf", 3)
+    assert _post(c, f"{WEG}/lesen", {"id": "alle"}).status_code == 303
+    assert d["lesen"][-1][1] == [u["id"] for u in gemischt[:3]]
+    # der bisherige Wert bleibt, wie er war: nur die ungelesenen
+    assert _post(c, f"{WEG}/lesen", {"id": "ungelesen"}).status_code == 303
+    assert d["lesen"][-1][1] == [u["id"] for u in gemischt[4:7]]
+
+
+def test_lesen_alle_ohne_unterlagen_abgelehnt(c, d):
+    d["unterlagen"] = []
+    r = _post(c, f"{WEG}/lesen", {"id": "alle"})
+    assert r.status_code == 422 and "Es liegen keine Unterlagen vor." in r.text and d["lesen"] == []
+    c.cookies.set(sprache.COOKIE, "en")
+    r = _post(c, f"{WEG}/lesen", {"id": "alle"})
+    assert r.status_code == 422 and "There are no documents." in r.text and d["lesen"] == []
+
+
+@pytest.mark.parametrize("wert", ["Alle", "alle ", "ALLE", "alles", "alle,ungelesen"])
+def test_lesen_nur_feste_knopfwerte(c, d, wert):
+    d["unterlagen"] = _gegeben(2)
+    r = _post(c, f"{WEG}/lesen", {"id": wert})
+    assert r.status_code == 422 and d["lesen"] == []
+
+
+def test_lesen_alle_ohne_csrf_und_fremde_marke(c, d):
+    d["unterlagen"] = _gegeben(2)
+    assert _post(c, f"{WEG}/lesen", {"id": "alle"}, csrf=False).status_code == 403
+    assert _post(c, f"{WEG}/lesen", {"id": "alle"}, firma="beta").status_code == 422
+    assert d["lesen"] == []
+
+
+def test_lesen_alle_in_der_einrichtung(c, d):
+    d["unterlagen"] = _gegeben(2)
+    r = _post(c, f"{WEG}/lesen", {"einrichtung": "gamma", "id": "alle"}, firma=None)
+    assert r.status_code == 303 and r.headers["location"] == f"{SEITE}?einrichtung=gamma&unterlagen=gelesen#unterlagen"
+    assert d["lesen"] == [("gamma", [u["id"] for u in _gegeben(2)], marke.VON)]
+
+
+RECHNER_AUS = "Kommt nach ein paar Minuten kein Vorschlag, ist der Rechner des Assistenten wohl aus."
+
+
+def test_abgelegt_sagt_was_tun_wenn_kein_vorschlag_kommt(c, d):
+    d["unterlagen"] = _gegeben(2)
+    a = _abschnitt(c.get(f"{SEITE}?unterlagen=abgelegt", headers=H).text)
+    assert (f"Abgelegt. Der Assistent liest die Unterlagen jetzt und schlägt vor, was er übernimmt. {RECHNER_AUS} "
+            "Dann starte das Lesen noch einmal mit „Alle noch einmal lesen lassen“.") in a
+    d["unterlagen"] = _gegeben(7)
+    a = _abschnitt(c.get(f"{SEITE}?einrichtung=gamma&unterlagen=abgelegt", headers=H).text)
+    assert "Dann starte das Lesen noch einmal mit „Die ersten 5 noch einmal lesen lassen“." in a
+    c.cookies.set(sprache.COOKIE, "en")
+    d["unterlagen"] = _gegeben(2)
+    a = _abschnitt(c.get(f"{SEITE}?unterlagen=abgelegt", headers=H).text)
+    assert ("If no suggestion appears within a few minutes, the assistant&#x27;s computer is probably off. Then start "
+            "reading again with “Read all again”.") in a
+
+
+def test_rest_sagt_was_tun_wenn_kein_vorschlag_kommt(c, d):
+    a = _abschnitt(c.get(f"{SEITE}?einrichtung=gamma&unterlagen=rest", headers=H).text)   # eine noch ungelesen
+    assert ("Abgelegt. Der Assistent liest jetzt die ersten 5 Unterlagen. Die übrigen lässt du später mit „Alle "
+            f"ungelesenen lesen lassen“ lesen. {RECHNER_AUS} Dann starte das Lesen mit demselben Knopf noch "
+            "einmal.") in a
+    c.cookies.set(sprache.COOKIE, "en")
+    a = _abschnitt(c.get(f"{SEITE}?einrichtung=gamma&unterlagen=rest", headers=H).text)
+    assert ("the assistant&#x27;s computer is probably off. Then start reading again with the same button.") in a
+
+
+@pytest.mark.parametrize("code", ["spaeter", "uebergabe"])
+def test_spaeter_und_uebergabe_nennen_den_knopf_der_da_ist(c, d, code):
+    """M1: nach einem doppelten Absenden ist schon alles gegeben - der Satz nennt dann den Knopf, den es gibt."""
+    d["unterlagen"] = _gegeben(2)
+    a = _abschnitt(c.get(f"{SEITE}?unterlagen={code}", headers=H).text)
+    assert "Starte das Lesen später mit „Alle noch einmal lesen lassen“." in a
+    assert "Alle ungelesenen lesen lassen" not in a and "noch nicht bekommen" not in a
+    d["unterlagen"] = unterlagen()
+    a = _abschnitt(c.get(f"{SEITE}?unterlagen={code}", headers=H).text)
+    assert "Starte das Lesen später mit „Alle ungelesenen lesen lassen“." in a
+    c.cookies.set(sprache.COOKIE, "en")
+    d["unterlagen"] = _gegeben(2)
+    a = _abschnitt(c.get(f"{SEITE}?unterlagen={code}", headers=H).text)
+    assert "Start reading later with “Read all again”." in a and "Read all unread documents" not in a
+
+
+def test_spaeter_neutral_auch_auf_der_seite_mit_gruenden(c, d):
+    """M1: die Seite mit den Gruenden zeigt keine Liste - der Satz verweist auf den Knopf ueber der Liste."""
+    d["ablege_fehler"]["b.pdf"] = daten.DatenFehler("abgelehnt", "Die Datei ist leer.")
+    for art in ("abgelehnt", "nicht_erreichbar"):
+        d["lese_fehler"] = daten.DatenFehler(art, "Der Assistent arbeitet gerade")
+        r = _hochladen(c, [("datei", "a.pdf", PDF), ("datei", "b.pdf", b"")])
+        assert r.status_code == 422 and "Starte das Lesen später mit dem Knopf über der Liste der Unterlagen." in r.text
+        assert "noch nicht bekommen" not in r.text
+    c.cookies.set(sprache.COOKIE, "en")
+    r = _hochladen(c, [("datei", "a.pdf", PDF), ("datei", "b.pdf", b"")])
+    assert "Start reading later with the button above the list of documents." in r.text

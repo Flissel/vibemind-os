@@ -204,7 +204,7 @@ def test_text_zu_lang_nichts_angelegt(c, d, n, monkeypatch):
     (_antwort(abgelegt=[f"u-{i}" for i in range(6)], gegeben=5), "rest",
      "Abgelegt. Der Assistent liest jetzt die ersten 5 Unterlagen. Die übrigen lässt du später mit „Alle ungelesenen "
      "lesen lassen“ lesen."),
-    (_antwort(uebergabe="spaeter"), "spaeter", "Abgelegt. Der Assistent hat die Unterlagen noch nicht bekommen"),
+    (_antwort(uebergabe="spaeter"), "spaeter", "Abgelegt. Der Assistent konnte das Lesen gerade nicht anfangen"),
 ], ids=["gegeben", "rest", "spaeter"])
 def test_rueckmeldung_als_kennwort_auf_der_einrichtung(c, d, n, monkeypatch, antwort, code, satz):
     monkeypatch.setattr(daten, "einrichtungen", lambda: [{"id": EIN, "name": "Beispiel Blumenladen"}])
@@ -216,10 +216,13 @@ def test_rueckmeldung_als_kennwort_auf_der_einrichtung(c, d, n, monkeypatch, ant
 
 
 # Fix-Runde 1: die Startrunde lief nicht - die Webseite steht nur in ihr, also sagt die Seite, was zu tun ist
+# Fix-Welle M2: dazu, dass die Unterlagen noch ungelesen sind und mit dem Knopf gegeben werden
 NICHT_GESTARTET = ("Die Unterlagen sind abgelegt. Die erste Runde des Assistenten hat gerade nicht angefangen. Schreib "
-                   "ihm in der Einrichtung im Chat, sobald er frei ist.")
+                   "ihm in der Einrichtung im Chat, sobald er frei ist, und gib ihm die noch ungelesenen Unterlagen mit "
+                   "„Alle ungelesenen lesen lassen“.")
 NICHT_GESTARTET_WEB = ("Die Unterlagen sind abgelegt. Die erste Runde des Assistenten hat gerade nicht angefangen. "
-                       "Schreib ihm in der Einrichtung im Chat, sobald er frei ist, und nenne ihm dort die Webseite.")
+                       "Schreib ihm in der Einrichtung im Chat, sobald er frei ist, nenne ihm dort die Webseite und gib "
+                       "ihm die noch ungelesenen Unterlagen mit „Alle ungelesenen lesen lassen“.")
 
 
 @pytest.mark.parametrize("webseite, code, satz", [
@@ -241,9 +244,11 @@ def test_nicht_gestartet_englisch_und_nur_feste_kennworte(c, d):
     c.cookies.set(sprache.COOKIE, "en")
     a = _abschnitt(c.get(f"{SEITE}?einrichtung=gamma&unterlagen=nicht_gestartet_web", headers=H).text)
     assert ("The documents are saved. The assistant&#x27;s first round did not start just now. Write to it in the "
-            "setup chat once it is free, and mention the website there.") in a
+            "setup chat once it is free, mention the website there, and hand it the still unread documents with "
+            "“Read all unread documents”.") in a
     a = _abschnitt(c.get(f"{SEITE}?einrichtung=gamma&unterlagen=nicht_gestartet", headers=H).text)
-    assert "Write to it in the setup chat once it is free." in a and "website" not in a.split("erfolg", 1)[1][:300]
+    assert ("Write to it in the setup chat once it is free, and hand it the still unread documents with “Read all "
+            "unread documents”.") in a and "website" not in a.split("erfolg", 1)[1][:300]
     for fremd in ("nicht_gestartet_x", "nicht_gestartet_web ", "<b>x</b>", "m_nicht_gestartet"):
         a = _abschnitt(c.get(f"{SEITE}?einrichtung=gamma", params={"unterlagen": fremd}, headers=H).text)
         assert 'class="erfolg"' not in a and "<b>x</b>" not in a, fremd
@@ -306,14 +311,18 @@ def test_alle_abgelehnt_assistent_beschaeftigt_kein_satz_zur_startrunde(c, d, n)
 
 
 @pytest.mark.parametrize("webseite, uebergabe, satz, nicht", [
-    ("https://beispiel-blumen.example", "spaeter", "Die übrigen sind abgelegt. Der Assistent hat sie noch nicht "
-                                                   "bekommen, meist weil er gerade arbeitet.", "erste Runde"),
+    ("https://beispiel-blumen.example", "spaeter", "Die übrigen sind abgelegt. Der Assistent konnte das Lesen "
+                                                   "gerade nicht anfangen, meist weil er gerade arbeitet. Starte das "
+                                                   "Lesen später mit dem Knopf über der Liste der Unterlagen.",
+     "erste Runde"),
     ("https://beispiel-blumen.example", "fehler", "Die übrigen sind abgelegt. Die erste Runde des Assistenten hat "
                                                   "gerade nicht angefangen. Schreib ihm in der Einrichtung im Chat, "
-                                                  "sobald er frei ist, und nenne ihm dort die Webseite.",
+                                                  "sobald er frei ist, nenne ihm dort die Webseite und gib ihm die "
+                                                  "noch ungelesenen Unterlagen mit „Alle ungelesenen lesen lassen“.",
      "Starte das Lesen später"),
     ("", "fehler", "Die übrigen sind abgelegt. Die erste Runde des Assistenten hat gerade nicht angefangen. Schreib "
-                   "ihm in der Einrichtung im Chat, sobald er frei ist.", "Webseite"),
+                   "ihm in der Einrichtung im Chat, sobald er frei ist, und gib ihm die noch ungelesenen Unterlagen "
+                   "mit „Alle ungelesenen lesen lassen“.", "Webseite"),
 ], ids=["spaeter", "fehler_mit_webseite", "fehler_ohne_webseite"])
 def test_ablehnung_und_uebergabe_gescheitert(c, d, n, webseite, uebergabe, satz, nicht):
     n["antwort"] = _antwort(abgelegt=["u-1"], uebergabe=uebergabe, abgelehnt=[
@@ -329,7 +338,8 @@ def test_ablehnung_je_datei_englisch(c, d, n):
     r = _neu(c, {}, [("datei", "a.pdf", PDF), ("datei", "b.pdf", b"")])
     assert r.status_code == 422 and "1 of 2 files was not saved: “b.pdf” – The file is empty." in r.text
     assert ("The others are saved. The assistant&#x27;s first round did not start just now. Write to it in the setup "
-            "chat once it is free, and mention the website there.") in r.text
+            "chat once it is free, mention the website there, and hand it the still unread documents with “Read all "
+            "unread documents”.") in r.text
     assert "The new brand has still been created and is in setup." in r.text and ">Go to the setup</a>" in r.text
     assert "Die Datei ist leer." not in r.text
 
@@ -479,7 +489,7 @@ def test_seite_der_aktiven_marke_unveraendert(c, d):
 
 def test_einrichtungsseite_meldung(c, d):
     a = _abschnitt(c.get(f"{SEITE}?einrichtung=gamma&unterlagen=spaeter", headers=H).text)
-    assert "Abgelegt. Der Assistent hat die Unterlagen noch nicht bekommen" in a
+    assert "Abgelegt. Der Assistent konnte das Lesen gerade nicht anfangen" in a
 
 
 def test_einrichtungsseite_englisch(c, d):

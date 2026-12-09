@@ -18,6 +18,9 @@ daten.unterlagen_lesen (EIN Auftrag fuer alle Unterlagen eines Laufs). Gespeiche
   meist arbeitet der Assistent gerade) oder "uebergabe" (jede andere Stoerung) - feste Saetze, nie einer der API.
   Mit einer abgelehnten Datei bleibt die Seite mit den Gruenden; dort steht derselbe feste Satz fuer die uebrigen.
 - Der Lesen-Knopf (nichts abgelegt in dieser Anfrage) zeigt bei einer Ablehnung den Satz der API.
+- Ueber der Liste steht genau ein Lesen-Knopf (_lese_knopf): mit ungelesenen "Alle ungelesenen lesen lassen", sonst
+  leise "Alle noch einmal lesen lassen" bzw. "Die ersten <je_lauf> ...", falls kein Arbeiter den Auftrag abholte
+  (gegeben_am bleibt gesetzt; Fix-Welle F2). Die Saetze nach einer Weiterleitung nennen diesen Knopf.
 - Ablehnungssaetze der API (api/marke.py) zeigt die deutsche Seite woertlich, die englische ueber `grund`.
 - Entfernen und Lesen nehmen nur Kennungen aus der frisch gelesenen Liste der gewaehlten Marke.
 - Jedes Formular traegt die Marke, fuer die die Seite gebaut wurde (verstecktes Feld "firma"); weicht die Marke des
@@ -53,6 +56,9 @@ KOPF_MAX = 8 * 1024                 # Bytes der Kopfzeilen je Teil
 GRENZE_MAX = 70                     # Zeichen der Grenze (RFC 2046)
 TITEL_MAX = 190                     # Titel eines eingefuegten Textes, ".txt" passt noch unter 200
 UNGELESEN = "ungelesen"             # Wert des Knopfs "Alle ungelesenen lesen lassen"
+# Wert des leisen Knopfs "Alle noch einmal lesen lassen" (Fix-Welle F2): die ersten je_lauf der Liste, gleich ob schon
+# gegeben (gegeben_am bleibt gesetzt, wenn kein Arbeiter den Auftrag abholte). Nur sichtbar ohne ungelesene.
+ALLE = "alle"
 MELDUNGEN = ("abgelegt", "spaeter", "uebergabe", "gelesen", "entfernt",      # die einzigen Kennworte in der Adresse
              "rest",                # neue Marke: mehr abgelegt, als der Assistent in der ersten Runde liest
              # neue Marke: abgelegt, aber die erste Runde (mit der Startnachricht) lief nicht; _web: mit Webseite
@@ -93,8 +99,10 @@ TEXTE = {
         "t_text": "Text",
         "text_ablegen": "Text ablegen",
         "standard_titel": "Eingefügter Text vom {datum}",
-        "m_abgelegt": "Abgelegt. Der Assistent liest die Unterlagen jetzt und schlägt vor, was er übernimmt.",
-        "m_spaeter": "Abgelegt. Der Assistent hat die Unterlagen noch nicht bekommen, meist weil er gerade arbeitet. "
+        "m_abgelegt": "Abgelegt. Der Assistent liest die Unterlagen jetzt und schlägt vor, was er übernimmt. Kommt nach "
+                      "ein paar Minuten kein Vorschlag, ist der Rechner des Assistenten wohl aus. Dann starte das Lesen "
+                      "noch einmal mit „{knopf}“.",
+        "m_spaeter": "Abgelegt. Der Assistent konnte das Lesen gerade nicht anfangen, meist weil er gerade arbeitet. "
                      "Starte das Lesen später mit „{knopf}“.",
         "m_uebergabe": "Abgelegt. Die Übergabe an den Assistenten hat gerade nicht geklappt. Starte das Lesen später "
                        "mit „{knopf}“.",
@@ -113,14 +121,18 @@ TEXTE = {
         "f_firma": "Die Marke wurde inzwischen gewechselt. Bitte die Seite neu laden und noch einmal versuchen. "
                    "Geändert wurde nichts.",
         "f_rest_gelesen": "Die übrigen sind abgelegt, der Assistent liest sie jetzt.",
-        "f_rest_spaeter": "Die übrigen sind abgelegt. Der Assistent hat sie noch nicht bekommen, meist weil er gerade "
-                          "arbeitet. Starte das Lesen später mit „{knopf}“.",
+        "f_rest_spaeter": "Die übrigen sind abgelegt. Der Assistent konnte das Lesen gerade nicht anfangen, meist weil "
+                          "er gerade arbeitet. Starte das Lesen später mit dem Knopf über der Liste der Unterlagen.",
         "f_rest_uebergabe": "Die übrigen sind abgelegt. Die Übergabe an den Assistenten hat gerade nicht geklappt. "
-                            "Starte das Lesen später mit „{knopf}“.",
+                            "Starte das Lesen später mit dem Knopf über der Liste der Unterlagen.",
         "f_text_leer": "Der Text ist leer. Abgelegt wurde nichts.",
         "f_text_lang": "Der Text ist zu lang. Erlaubt sind höchstens {max} Zeichen.",
         "f_unbekannt": "Diese Unterlage gibt es bei dieser Marke nicht (mehr). Bitte die Seite neu laden.",
         "f_keine_ungelesenen": "Es gibt keine ungelesenen Unterlagen.",
+        # Fix-Welle F2: alle noch einmal geben (gegeben_am bleibt gesetzt, wenn kein Arbeiter den Auftrag abholte)
+        "alle_nochmal": "Alle noch einmal lesen lassen",
+        "erste_nochmal": "Die ersten {je_lauf} noch einmal lesen lassen",
+        "f_keine_unterlagen": "Es liegen keine Unterlagen vor. Bitte die Seite neu laden.",
         # Ablehnungen der API: deutsch genau ihr Satz (aus api/marke.py, nicht abgeschrieben), englisch eigener Text
         "g_leer": api_marke.UNTERLAGE_ABGELEHNT["leer"],
         "g_zu_gross": api_marke.UNTERLAGE_ABGELEHNT["zu_gross"],
@@ -133,7 +145,8 @@ TEXTE = {
         # Stufe 3 (Task 3): Einrichtung und neue Marke mit Unterlagen
         "e_wozu": "Was hier liegt, liest der Assistent während der Einrichtung.",
         "m_rest": "Abgelegt. Der Assistent liest jetzt die ersten {je_lauf} Unterlagen. Die übrigen lässt du später "
-                  "mit „{knopf}“ lesen.",
+                  "mit „{knopf}“ lesen. Kommt nach ein paar Minuten kein Vorschlag, ist der Rechner des Assistenten "
+                  "wohl aus. Dann starte das Lesen mit demselben Knopf noch einmal.",
         "f_bezug": "Das Formular passt nicht zu dieser Seite. Bitte die Seite neu laden und noch einmal versuchen. "
                    "Geändert wurde nichts.",
         "f_einrichtung": "Diese Einrichtung läuft nicht mehr. Bitte die Seite neu laden. Geändert wurde nichts.",
@@ -146,15 +159,18 @@ TEXTE = {
         "f_nicht_gestartet_web": "Die erste Runde des Assistenten hat gerade nicht angefangen. Schreib ihm in der "
                                  "Einrichtung im Chat, sobald er frei ist, und nenne ihm dort die Webseite.",
         "m_nicht_gestartet": "Die Unterlagen sind abgelegt. Die erste Runde des Assistenten hat gerade nicht "
-                             "angefangen. Schreib ihm in der Einrichtung im Chat, sobald er frei ist.",
+                             "angefangen. Schreib ihm in der Einrichtung im Chat, sobald er frei ist, und gib ihm die "
+                             "noch ungelesenen Unterlagen mit „{knopf}“.",
         "m_nicht_gestartet_web": "Die Unterlagen sind abgelegt. Die erste Runde des Assistenten hat gerade nicht "
-                                 "angefangen. Schreib ihm in der Einrichtung im Chat, sobald er frei ist, und nenne "
-                                 "ihm dort die Webseite.",
+                                 "angefangen. Schreib ihm in der Einrichtung im Chat, sobald er frei ist, nenne ihm "
+                                 "dort die Webseite und gib ihm die noch ungelesenen Unterlagen mit „{knopf}“.",
         "f_rest_nicht_gestartet": "Die übrigen sind abgelegt. Die erste Runde des Assistenten hat gerade nicht "
-                                  "angefangen. Schreib ihm in der Einrichtung im Chat, sobald er frei ist.",
+                                  "angefangen. Schreib ihm in der Einrichtung im Chat, sobald er frei ist, und gib ihm "
+                                  "die noch ungelesenen Unterlagen mit „{knopf}“.",
         "f_rest_nicht_gestartet_web": "Die übrigen sind abgelegt. Die erste Runde des Assistenten hat gerade nicht "
-                                      "angefangen. Schreib ihm in der Einrichtung im Chat, sobald er frei ist, und "
-                                      "nenne ihm dort die Webseite.",
+                                      "angefangen. Schreib ihm in der Einrichtung im Chat, sobald er frei ist, nenne "
+                                      "ihm dort die Webseite und gib ihm die noch ungelesenen Unterlagen mit "
+                                      "„{knopf}“.",
         "f_neu_teils_1": "{n} von {gesamt} Dateien wurde nicht abgelegt: {liste}",
         "f_neu_teils_n": "{n} von {gesamt} Dateien wurden nicht abgelegt: {liste}",
         "f_neu_datei": "„{name}“ – {grund}",
@@ -194,9 +210,11 @@ TEXTE = {
         "t_text": "Text",
         "text_ablegen": "Save text",
         "standard_titel": "Pasted text, {datum}",
-        "m_abgelegt": "Saved. The assistant is reading the documents now and will suggest what to take over.",
-        "m_spaeter": "Saved. The assistant has not received the documents yet, usually because it is working right "
-                     "now. Start reading later with “{knopf}”.",
+        "m_abgelegt": "Saved. The assistant is reading the documents now and will suggest what to take over. If no "
+                      "suggestion appears within a few minutes, the assistant's computer is probably off. Then start "
+                      "reading again with “{knopf}”.",
+        "m_spaeter": "Saved. The assistant could not start reading just now, usually because it is working right now. "
+                     "Start reading later with “{knopf}”.",
         "m_uebergabe": "Saved. Handing the documents to the assistant did not work just now. Start reading later "
                        "with “{knopf}”.",
         "m_gelesen": "The assistant is reading the documents now.",
@@ -214,14 +232,17 @@ TEXTE = {
         "f_firma": "The brand was switched in the meantime. Please reload the page and try again. Nothing was "
                    "changed.",
         "f_rest_gelesen": "The others are saved, and the assistant is reading them now.",
-        "f_rest_spaeter": "The others are saved. The assistant has not received them yet, usually because it is "
-                          "working right now. Start reading later with “{knopf}”.",
+        "f_rest_spaeter": "The others are saved. The assistant could not start reading just now, usually because it is "
+                          "working right now. Start reading later with the button above the list of documents.",
         "f_rest_uebergabe": "The others are saved. Handing them to the assistant did not work just now. Start reading "
-                            "later with “{knopf}”.",
+                            "later with the button above the list of documents.",
         "f_text_leer": "The text is empty. Nothing was saved.",
         "f_text_lang": "The text is too long. At most {max} characters are allowed.",
         "f_unbekannt": "This document does not exist for this brand (any more). Please reload the page.",
         "f_keine_ungelesenen": "There are no unread documents.",
+        "alle_nochmal": "Read all again",
+        "erste_nochmal": "Read the first {je_lauf} again",
+        "f_keine_unterlagen": "There are no documents. Please reload the page.",
         "g_leer": "The file is empty.",
         "g_zu_gross": (f"The file is too large. At most {unterlagen_ablage.GROESSE_MAX // (1024 * 1024)} MB per file "
                        "are allowed."),
@@ -235,7 +256,8 @@ TEXTE = {
         "g_zahl": f"Choose one to {api_marke.ANHAENGE_MAX} documents.",
         "e_wozu": "The assistant reads what is stored here during setup.",
         "m_rest": "Saved. The assistant is reading the first {je_lauf} documents now. Start reading the rest later "
-                  "with “{knopf}”.",
+                  "with “{knopf}”. If no suggestion appears within a few minutes, the assistant's computer is "
+                  "probably off. Then start reading again with the same button.",
         "f_bezug": "This form does not match the page. Please reload the page and try again. Nothing was changed.",
         "f_einrichtung": "This setup is no longer running. Please reload the page. Nothing was changed.",
         "f_einrichtung_da": "The new brand has still been created and is in setup. You can add more documents there.",
@@ -245,13 +267,17 @@ TEXTE = {
         "f_nicht_gestartet_web": "The assistant's first round did not start just now. Write to it in the setup chat "
                                  "once it is free, and mention the website there.",
         "m_nicht_gestartet": "The documents are saved. The assistant's first round did not start just now. Write to "
-                             "it in the setup chat once it is free.",
+                             "it in the setup chat once it is free, and hand it the still unread documents with "
+                             "“{knopf}”.",
         "m_nicht_gestartet_web": "The documents are saved. The assistant's first round did not start just now. Write "
-                                 "to it in the setup chat once it is free, and mention the website there.",
+                                 "to it in the setup chat once it is free, mention the website there, and hand it the "
+                                 "still unread documents with “{knopf}”.",
         "f_rest_nicht_gestartet": "The others are saved. The assistant's first round did not start just now. Write to "
-                                  "it in the setup chat once it is free.",
+                                  "it in the setup chat once it is free, and hand it the still unread documents with "
+                                  "“{knopf}”.",
         "f_rest_nicht_gestartet_web": "The others are saved. The assistant's first round did not start just now. "
-                                      "Write to it in the setup chat once it is free, and mention the website there.",
+                                      "Write to it in the setup chat once it is free, mention the website there, and "
+                                      "hand it the still unread documents with “{knopf}”.",
         "f_neu_teils_1": "{n} of {gesamt} files was not saved: {liste}",
         "f_neu_teils_n": "{n} of {gesamt} files were not saved: {liste}",
         "f_neu_datei": "“{name}” – {grund}",
@@ -368,11 +394,21 @@ def _kopf(k: Kontext, einrichtung: str | None = None) -> str:
     return f'{marke.csrf_feld()}<input type="hidden" name="firma" value="{e(str(k.firma or ""))}">'
 
 
-def _knopf(k: Kontext, kopf: str, ziel: str, uid: str, text: str, leise: bool = True) -> str:
+def _knopf(k: Kontext, kopf: str, ziel: str, uid: str, text: str, leise: bool = True, **werte) -> str:
     klasse = ' class="leise"' if leise else ""
     return (f'<form method="post" action="{ziel}" class="anlegen">{kopf}'
             f'<input type="hidden" name="id" value="{e(uid)}">'
-            f'<button type="submit"{klasse}>{e(k.t(TEXTE, text))}</button></form>')
+            f'<button type="submit"{klasse}>{e(k.t(TEXTE, text, **werte))}</button></form>')
+
+
+def _lese_knopf(liste: list[dict], je_lauf: int) -> tuple[str, str] | None:
+    """Der Lesen-Knopf ueber der Liste -> (Wert, Text-Schluessel), oder None ohne Unterlagen. Mit ungelesenen der
+    Hauptknopf (UNGELESEN); sonst der leise ALLE, dessen Text die Zahl ehrlich nennt: alle oder die ersten je_lauf."""
+    if not liste:
+        return None
+    if any(not u.get("gegeben_am") for u in liste):
+        return UNGELESEN, "alle_lesen"
+    return ALLE, "alle_nochmal" if len(liste) <= je_lauf else "erste_nochmal"
 
 
 def _zeile(k: Kontext, kopf: str, u: dict) -> str:
@@ -392,11 +428,13 @@ def _zeile(k: Kontext, kopf: str, u: dict) -> str:
             f'{_knopf(k, kopf, f"{WEG}/entfernen", uid, "entfernen")}</div></li>')
 
 
-def _meldung(k: Kontext) -> str:
+def _meldung(k: Kontext, knopf: str | None = None) -> str:
+    """Satz zum Kennwort der Adresse. knopf: Text des Lesen-Knopfs, den der Abschnitt gerade zeigt (Fix-Welle M1:
+    nach einem doppelten Absenden ist schon alles gegeben, dann ist es der leise); ohne Liste der Hauptknopf."""
     code = k.request.query_params.get(ANKER)
     if code not in MELDUNGEN:
         return ""
-    satz = k.t(TEXTE, "m_" + code, knopf=k.t(TEXTE, "alle_lesen"), je_lauf=DATEIEN_MAX)
+    satz = k.t(TEXTE, "m_" + code, knopf=knopf or k.t(TEXTE, "alle_lesen"), je_lauf=DATEIEN_MAX)
     return f'<p class="erfolg">{e(satz)}</p>'
 
 
@@ -443,10 +481,13 @@ async def abschnitt_html(k: Kontext, einrichtung: str | None = None) -> str:
     teile.append(f'<p class="meta">{e(satz)}</p>')
     liste = stand["unterlagen"]
     ungelesen = [u for u in liste if not u.get("gegeben_am")]
-    if ungelesen:
-        teile.append(_knopf(k, kopf, f"{WEG}/lesen", UNGELESEN, "alle_lesen", leise=False))
-        if len(ungelesen) > je_lauf:
-            teile.append(f'<p class="meta">{e(k.t(TEXTE, "mehr_ungelesen", n=len(ungelesen), je_lauf=je_lauf))}</p>')
+    lese_knopf = _lese_knopf(liste, je_lauf)
+    if lese_knopf is not None:
+        wert, schluessel = lese_knopf
+        teile[1] = _meldung(k, k.t(TEXTE, schluessel, je_lauf=je_lauf))      # nennt den Knopf, den es hier gibt
+        teile.append(_knopf(k, kopf, f"{WEG}/lesen", wert, schluessel, leise=wert == ALLE, je_lauf=je_lauf))
+    if len(ungelesen) > je_lauf:
+        teile.append(f'<p class="meta">{e(k.t(TEXTE, "mehr_ungelesen", n=len(ungelesen), je_lauf=je_lauf))}</p>')
     if liste:
         teile.append(f'<ul class="unterlagen-liste">{"".join(_zeile(k, kopf, u) for u in liste)}</ul>')
     else:
@@ -892,7 +933,9 @@ async def entfernen(request: Request) -> Response:
 
 
 async def lesen(request: Request) -> Response:
-    """Eine Unterlage noch einmal lesen lassen, oder (id = UNGELESEN) die ersten je_lauf ungelesenen."""
+    """Eine Unterlage noch einmal lesen lassen, oder (id = UNGELESEN) die ersten je_lauf ungelesenen, oder (id = ALLE,
+    Fix-Welle F2) die ersten je_lauf der Liste, gleich ob schon gegeben. Jeder andere Wert muss eine Kennung der
+    frisch gelesenen Liste sein."""
     fehler, s, form, firma = await huelle.formular_mit_firma(request)
     if fehler is not None:
         return fehler
@@ -908,6 +951,10 @@ async def lesen(request: Request) -> Response:
             ids = [u["id"] for u in liste if not u.get("gegeben_am")][:je_lauf]
             if not ids:
                 return _abgelehnt(s, tx(s, "f_keine_ungelesenen"), einrichtung=ein)
+        elif uid == ALLE:
+            ids = [u["id"] for u in liste][:je_lauf]
+            if not ids:
+                return _abgelehnt(s, tx(s, "f_keine_unterlagen"), einrichtung=ein)
         elif uid and uid in {u["id"] for u in liste}:
             ids = [uid]
         else:
